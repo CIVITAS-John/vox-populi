@@ -1055,6 +1055,7 @@ public:
 	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
 	bool isBlockedByNonSimUnit(eTactPlotDomain eDomain = TD_BOTH, bool bMustBeFriendly = false) const;
+	void addNonSimFriendlyUnit(const CvUnit* pUnit);
 	bool isNicePlotForCitadel() const { return bMightWantCitadel; }
 
 	bool hasFriendlyCombatUnit() const;
@@ -1744,8 +1745,7 @@ public:
 	int countChildren() const;
 	float getAggressionBias() const;
 	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType) const;
-	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain) const;
-	int getFirstBlockingUnitIDAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain) const;
+	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain, int* piFirstBlockingUnitID = NULL) const;
 	pair<int,int> doVisibilityUpdate(const STacticalAssignment& newAssignment);
 	bool isAttackablePlot(int iPlotIndex) const;
 	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment);
@@ -1856,6 +1856,8 @@ protected:
 	int iLastToAttackPlotIndex;
 	DomainTypes eLastAttackerDomain;
 	int iWaitingUnits;
+	//the number of assignments when each support group ended, ie when the search moved on to the next attack
+	vector<size_t> supportGroupEnds;
 
 	//dummy to avoid returning temporaries
 	CvPlot dummyPlot;
@@ -1904,6 +1906,7 @@ public:
 	int GetLastToAttackPlotIndex() const { return iLastToAttackPlotIndex; }
 	// NO_DOMAIN marks a checkpoint used only for final positioning.
 	DomainTypes GetLastAttackerDomain() const { return eLastAttackerDomain; }
+	const vector<size_t>& GetSupportGroupEnds() const { return supportGroupEnds; }
 	int GetNumWaitingUnits() const { return iWaitingUnits; }
 };
 

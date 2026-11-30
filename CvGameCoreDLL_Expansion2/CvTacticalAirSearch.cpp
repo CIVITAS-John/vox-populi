@@ -335,11 +335,16 @@ bool TacticalAIHelpers::IsAirBaseEndangered(const CvUnit* pUnit)
 	return pCarrier && pCarrier->isProjectedToDieNextTurn();
 }
 
-// Vox Deorum: true if the aircraft can strike the target plot from the assumed base plot
+// Vox Deorum: true if the aircraft can strike the target plot from the assumed base plot. The target must also pass the
+// ranged-attack precondition in ExecuteUnitAssignments: an enemy city or a visible enemy that can defend. A plot whose only
+// defender is a hidden submarine would otherwise be planned and refused on every attempt.
 bool TacticalAIHelpers::CanAirUnitStrikeFrom(const CvUnit* pUnit, const CvPlot* pBasePlot, const CvPlot* pTarget)
 {
-	// the game's own target rules, which execution checks too, from the assumed base
-	return pUnit && pBasePlot && pTarget && pUnit->canRangeStrikeAt(pTarget->getX(), pTarget->getY(), true, true, pBasePlot);
+	if (!pUnit || !pBasePlot || !pTarget)
+		return false;
+	if (!pTarget->isEnemyCity(*pUnit) && !pTarget->isEnemyUnit(pUnit->getOwner(), true, true))
+		return false;
+	return pUnit->canRangeStrikeAt(pTarget->getX(), pTarget->getY(), true, true, pBasePlot);
 }
 
 // Vox Deorum: true if the aircraft can strike or sweep the target plot from the assumed base plot

@@ -2848,7 +2848,8 @@ public:
 		}
 	}
 
-	// Validates an order after previous actions have committed.
+	// Validates an order after previous actions have committed. The formation applies only at the stop, as in the search;
+	// the plots passed on the way are checked for ocean only.
 	virtual bool Allows(const CvUnit& unit, const CvPlot& stop, bool bEndpoint) const
 	{
 		if (admitted.count(unit.GetID()) == 0)
@@ -2862,6 +2863,8 @@ public:
 			return true;
 		if (!AllowsArmyOcean(stop, *pArmy))
 			return false;
+		if (!bEndpoint)
+			return true;
 		const SOperationalFormation* pFormation = FindFormation(*pArmy);
 		return pFormation && pFormation->Allows(unit, stop);
 	}
