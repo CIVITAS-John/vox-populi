@@ -15094,6 +15094,17 @@ static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& fi
 		GET_PLAYER(ePlayer).GetTacticalAI()->UnitProcessed(*it);
 }
 
+// Checks whether any later assignment targets the given plot.
+static bool LaterRowsDependOnPlot(const vector<STacticalAssignment>& vAssignments, size_t iIndex, int iPlotIndex)
+{
+	for (size_t j = iIndex + 1; j < vAssignments.size(); j++)
+	{
+		if (vAssignments[j].iToPlotIndex == iPlotIndex)
+			return true;
+	}
+	return false;
+}
+
 bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::vector<STacticalAssignment>& vAssignments, size_t* pnRowsRun,
 	STacticalMovementGate* pGate)
 {
@@ -15142,6 +15153,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		}
 		bool bPrecondition = false;
 		bool bPostcondition = false;
+		bool bUnexpectedRangedKill = false;
 
 		CvUnit* pEnemy = NULL;
 
@@ -15200,9 +15212,15 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			bool bUnitBefore = pToPlot->isEnemyUnit(ePlayer, true, true);
 			bPrecondition = (pUnit->plot() == pFromPlot) && (bCityBefore || bUnitBefore); //enemy present
 			pEnemy = pToPlot->getBestDefender(NO_PLAYER, ePlayer, pUnit);
+			const IDInfo kEnemy = pEnemy ? IDInfo(pEnemy->getOwner(), pEnemy->GetID()) : IDInfo();
+			const bool bSurfaceAttack = pUnit->getDomainType() != DOMAIN_AIR;
 			if (bPrecondition)
 				pUnit->PushMission(CvTypes::getMISSION_RANGE_ATTACK(), pToPlot->getX(), pToPlot->getY());
-			bPostcondition = (!bCityBefore || pToPlot->isEnemyCity(*pUnit)) && (!bUnitBefore || (pEnemy && !pEnemy->IsDead())); //enemy should survive
+			const bool bCitySurvived = !bCityBefore || pToPlot->isEnemyCity(*pUnit);
+			const CvUnit* pEnemyAfter = bUnitBefore && !kEnemy.isInvalid() ? ::GetPlayerUnit(kEnemy) : NULL;
+			bPostcondition = bCitySurvived && (!bUnitBefore || (pEnemyAfter && !pEnemyAfter->IsDead())); //enemy should survive
+			// Vox Deorum: air strikes share this row type and keep their strict outcome check.
+			bUnexpectedRangedKill = bPrecondition && bSurfaceAttack && bCitySurvived && bUnitBefore && !kEnemy.isInvalid() && !bPostcondition;
 			break;
 		}
 		case A_RANGEKILL:
@@ -15343,6 +15361,10 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			FinishTacticalAssignments(ePlayer, finishedUnits);
 			return false;
 		}
+
+		// A surprise ranged kill only removes danger. Keep going if no later row targets the plot.
+		if (bUnexpectedRangedKill && !LaterRowsDependOnPlot(vAssignments, i, vAssignments[i].iToPlotIndex))
+			bPostcondition = true;
 
 #ifdef TACTDEBUG
 		//this can happen sometimes because of randomness or splash damage etc

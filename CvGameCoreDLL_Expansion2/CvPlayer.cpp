@@ -45688,7 +45688,7 @@ void CvPlayer::UpdateAreaEffectUnit(CvUnit* pUnit)
 			m_unitsAreaEffectPositive.push_back(std::make_pair(pUnit->GetID(), pPlot->GetPlotIndex()));
 	}
 
-	if (pUnit->getNearbyEnemyCombatMod() < 0)
+	if (pUnit->getNearbyEnemyCombatMod() != 0)
 	{
 		bool bFound = false;
 		for ( size_t i=0; i<m_unitsAreaEffectNegative.size(); i++ )
@@ -45761,30 +45761,27 @@ void CvPlayer::UpdateAreaEffectUnits()
 	//special promotions
 	m_unitsAreaEffectPromotion.clear();
 
-	// Loop through our units
-	int iLoop = 0;
-	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit; pLoopUnit = nextUnit(&iLoop))
+	// Rebuild the lists in player unit order.
+	int iUnitIterator = 0;
+	for (CvUnit* pUnit = firstUnit(&iUnitIterator); pUnit; pUnit = nextUnit(&iUnitIterator))
 	{
-		CvPlot* pPlot = pLoopUnit->plot();
-
+		const CvPlot* pPlot = pUnit->plot();
 		if (!pPlot)
-		{
 			continue;
-		}
 
-		if (pLoopUnit->IsCombatSupportUnit())
-			m_unitsAreaEffectPositive.push_back(std::make_pair(pLoopUnit->GetID(), pPlot->GetPlotIndex()));
+		const std::pair<int, int> entry(pUnit->GetID(), pPlot->GetPlotIndex());
+		if (pUnit->IsCombatSupportUnit())
+			m_unitsAreaEffectPositive.push_back(entry);
 
-		if (pLoopUnit->getNearbyEnemyCombatMod() < 0)
-			m_unitsAreaEffectNegative.push_back(std::make_pair(pLoopUnit->GetID(), pPlot->GetPlotIndex()));
+		if (pUnit->getNearbyEnemyCombatMod() != 0)
+			m_unitsAreaEffectNegative.push_back(entry);
 
-		//do not include medics here, it kills performance
-		//medics are range 1, they can easily be found by iterating the 6 neighbor plots
-		if (pLoopUnit->isNearbyPromotion())
-			m_unitsAreaEffectPromotion.push_back(std::make_pair(pLoopUnit->GetID(), pPlot->GetPlotIndex()));
+		// Medics are found by checking the six adjacent plots.
+		if (pUnit->isNearbyPromotion())
+			m_unitsAreaEffectPromotion.push_back(entry);
 
-		if (pLoopUnit->canIntercept())
-			m_unitsWhichCanIntercept.push_back(std::make_pair(pLoopUnit->GetID(), pPlot->GetPlotIndex()));
+		if (pUnit->canIntercept())
+			m_unitsWhichCanIntercept.push_back(entry);
 	}
 
 	//might need to update the UI

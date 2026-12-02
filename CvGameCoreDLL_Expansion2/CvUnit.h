@@ -254,7 +254,7 @@ struct SCombatNeighborhood
 		short iGiveCombat;        // friendly aura values that reach this side's plot (the last eligible provider wins)
 		short iGiveDefense;
 		short iGiveOutsideLands;
-		short iReverseGeneral;    // the strongest enemy reverse-general aura that reaches this side's plot
+		short iReverseGeneral;    // lowest nonzero enemy aura modifier reaching this side's plot, or zero
 
 		/// Starts with no neighbors.
 		Side() : bFriendAdjacent(false), bNearbyClass(false), iFlankCount(0), iClassGeneric(0), iClassAttack(0), iClassDefense(0),

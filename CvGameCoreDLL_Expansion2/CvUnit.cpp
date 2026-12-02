@@ -17175,10 +17175,10 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 
 				// Attacking into Open Terrain
 				if (pTargetPlot->isOpenGround())
-					iModifier += openRangedAttackModifier();
+					iModifier += openAttackModifier() + openRangedAttackModifier();
 				// Attacking into Rough Terrain
 				else if (pTargetPlot->isRoughGround())
-					iModifier += roughRangedAttackModifier();
+					iModifier += roughAttackModifier() + roughRangedAttackModifier();
 
 				// Attacking into a Feature
 				if (pTargetPlot->getFeatureType() != NO_FEATURE)
@@ -24265,9 +24265,9 @@ static bool IsReverseGeneralInRange(const CvUnit* pProvider, DomainTypes eDomain
 		plotDistance(*pPlot, *placed.pPlot) <= iRange;
 }
 
-// Vox Deorum: the strongest enemy reverse-general aura at pAtPlot. Without a placement the providers stand on the real
-// board, as for the live getter; a neighborhood record passes its placement to supply their positions. pProviders, when
-// given, receives every provider that reaches pAtPlot and the modifier used for it.
+// Vox Deorum: the lowest enemy aura modifier at pAtPlot, or zero if none reaches it. Use each provider's actual range
+// and its position from the board or the supplied placement. pProviders, when given, receives each eligible provider
+// and its modifier.
 int CvUnit::ResolveReverseGeneral(const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement, std::vector<std::pair<const CvUnit*, int> >* pProviders) const
 {
 	VALIDATE_OBJECT();
@@ -24283,27 +24283,18 @@ int CvUnit::ResolveReverseGeneral(const CvPlot* pAtPlot, const CvUnitPlacement* 
 		const std::vector<std::pair<int,int>>& possibleUnits = kLoopPlayer.GetAreaEffectNegativeUnits();
 		for(std::vector<std::pair<int,int>>::const_iterator it = possibleUnits.begin(); it!=possibleUnits.end(); ++it)
 		{
-			//performance: very rough distance check first without looking up the unit pointer ...
-			//do not reuse the plot below (the stored plots are where units stand now)
-			if (!pPlacement)
-			{
-				CvPlot* pUnitPlot = GC.getMap().plotByIndexUnchecked(it->second);
-				if (plotDistance(*pUnitPlot, *pAtPlot) > 8)
-					continue;
-			}
-
 			CvUnit* pUnit = kLoopPlayer.getUnit(it->first);
 			if (!pUnit || pUnit->isDelayedDeath())
 				continue;
 
-			// Vox Deorum: the fork stores no modifier or range in its negative-aura provider list.
+			// Vox Deorum: the provider list stores no modifier or range.
 			int iMod = pUnit->getNearbyEnemyCombatMod();
 			if (!IsReverseGeneralInRange(pUnit, eDomain, iMod, pUnit->getNearbyEnemyCombatRange(), placement, pAtPlot))
 				continue;
 			if (pProviders)
 				pProviders->push_back(std::make_pair(pUnit, iMod));
-			// Vox Deorum: the most negative modifier wins, with zero when no negative aura reaches the plot.
-			iMinModifier = std::min(iMinModifier, iMod);
+			// Zero marks an empty result, so a positive first modifier can apply.
+			iMinModifier = iMinModifier == 0 ? iMod : std::min(iMinModifier, iMod);
 		}
 	}
 
@@ -34742,7 +34733,7 @@ int SNeighborhoodCache::getAttackerReverseGeneral(const CvUnitPlacement& placeme
 	{
 		SPlacedUnit placed;
 		if (placement.locate(itP->first, placed))
-			iMinModifier = std::min(iMinModifier, itP->second);
+			iMinModifier = iMinModifier == 0 ? itP->second : std::min(iMinModifier, itP->second);
 	}
 	return iMinModifier;
 }
@@ -34787,7 +34778,7 @@ int SNeighborhoodCache::getDefenderReverseGeneral(const CvUnitPlacement& placeme
 		if (itP->pUnit->isDelayedDeath() ||
 			!IsReverseGeneralInRange(itP->pUnit, eDomain, itP->iModifier, itP->iRange, placement, pPlot))
 			continue;
-		iMinModifier = std::min(iMinModifier, itP->iModifier);
+		iMinModifier = iMinModifier == 0 ? itP->iModifier : std::min(iMinModifier, itP->iModifier);
 	}
 	return iMinModifier;
 }
