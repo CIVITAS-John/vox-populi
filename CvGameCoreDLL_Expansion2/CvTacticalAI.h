@@ -1953,23 +1953,23 @@ public:
 	// reserves the spare lists up front so they never reallocate. Every buffer sits in
 	// a slot or a spare list, and new ones are made only when the list is empty, so a list never
 	// holds more buffers than the slots have fields of its type: one plot table and three unit lists.
-	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iUsableSize(iPreallocationSize), iCount(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
-		pHeldPosition(NULL)
+	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
+		iCapacity(iPreallocationSize), pHeldPosition(NULL)
 	{
 		spareTactPlots.reserve(iPreallocationSize);
 		spareUnitLists.reserve(3 * iPreallocationSize);
 	}
 	~CvTactPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
-	int getSizeLimit() const { return iSize; }
+	int getSizeLimit() const { return iCapacity; }
 	// Vox Deorum: a search takes at most this many positions of the pool, so the pool can be larger than the default search needs
-	void setUsableSize(int iLimit) { iUsableSize = iLimit < iSize ? iLimit : iSize; }
+	void setUsableSize(int iLimit) { iSize = iLimit < iCapacity ? iLimit : iCapacity; }
 	int getSize() const { return iCount; }
 	CvTacticalPosition* first() { return aPositions; }
 	// hands a slot that lost its buffers the spare ones before it is used
 	CvTacticalPosition* peekNext()
 	{
-		if (iCount >= iUsableSize)
+		if (iCount >= iSize)
 			return NULL;
 
 		CvTacticalPosition* pNext = aPositions + iCount;
@@ -2040,8 +2040,7 @@ public:
 	}
 
 protected:
-	int iSize; //how many do we have
-	int iUsableSize; //how many the current search may use
+	int iSize; //how many the current search may use
 	int iCount; //how many are currently in use
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
@@ -2098,6 +2097,8 @@ private:
 	//hide copy constructor and assignment operator
 	CvTactPosStorage(const CvTactPosStorage& other);
 	const CvTactPosStorage& operator=(const CvTactPosStorage& rhs);
+	// Vox Deorum: hard resets clear every allocated slot, including those outside the current search limit.
+	const int iCapacity;
 	// Vox Deorum: reused by every neighborhood record of a search; reset clears the cache
 	SNeighborhoodCache neighborhoodCache;
 	// Vox Deorum: the position whose units are being scored, and its planned-board index

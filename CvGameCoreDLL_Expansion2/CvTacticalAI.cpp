@@ -12811,25 +12811,6 @@ struct TacticalPosition_EqualRangeComparison
 	bool operator() (unsigned short a, const pair<unsigned short, unsigned char>& b) const { return a < b.first; }
 };
 
-// Vox Deorum: uses the dense root lookup first, then looks for plots the search revealed later.
-unsigned char CvTacticalPosition::findTactPlotSlot(int iPlotIndex) const
-{
-	const unsigned char slot = findRootTactPlotSlot(iPlotIndex);
-	if (slot != UCHAR_MAX)
-		return slot;
-
-	if (iPlotIndex >= 0 && iPlotIndex < USHRT_MAX)
-	{
-		const TactPlotIndexByPlotIndex& tactPlotLookup_r = tactPlotLookup.read();
-		TactPlotIndexByPlotIndex::const_iterator it =
-			lower_bound(tactPlotLookup_r.begin(), tactPlotLookup_r.end(),
-				(unsigned short)iPlotIndex, TacticalPosition_EqualRangeComparison());
-		if (it != tactPlotLookup_r.end() && it->first == (unsigned short)iPlotIndex)
-			return it->second;
-	}
-	return UCHAR_MAX;
-}
-
 CvTacticalPlot* CvTacticalPosition::findTactPlotMutable(int iPlotIndex)
 {
 	const unsigned char slot = findTactPlotSlot(iPlotIndex);
@@ -12838,8 +12819,27 @@ CvTacticalPlot* CvTacticalPosition::findTactPlotMutable(int iPlotIndex)
 
 const CvTacticalPlot* CvTacticalPosition::findTactPlot(int iPlotIndex) const
 {
-	const unsigned char slot = findTactPlotSlot(iPlotIndex);
-	return slot != UCHAR_MAX ? &tactPlots.read()[slot] : NULL;
+	const unsigned char slot = findRootTactPlotSlot(iPlotIndex);
+	if (slot != UCHAR_MAX)
+		return &tactPlots.read()[slot];
+
+	if (iPlotIndex >= 0 && iPlotIndex < USHRT_MAX)
+	{
+		const TactPlotIndexByPlotIndex& tactPlotLookup_r = tactPlotLookup.read();
+		TactPlotIndexByPlotIndex::const_iterator it =
+			lower_bound(tactPlotLookup_r.begin(), tactPlotLookup_r.end(),
+				(unsigned short)iPlotIndex, TacticalPosition_EqualRangeComparison());
+		if (it != tactPlotLookup_r.end() && it->first == (unsigned short)iPlotIndex)
+			return &tactPlots.read()[it->second];
+	}
+	return NULL;
+}
+
+// Vox Deorum: use the regular lookup to get a slot before any copy on write.
+unsigned char CvTacticalPosition::findTactPlotSlot(int iPlotIndex) const
+{
+	const CvTacticalPlot* pTactPlot = findTactPlot(iPlotIndex);
+	return pTactPlot ? static_cast<unsigned char>(pTactPlot - &tactPlots.read().front()) : UCHAR_MAX;
 }
 
 bool CvTacticalPosition::addTacticalPlot(const CvPlot* pPlot, const vector<const CvUnit*>& allOurUnits)
@@ -13163,8 +13163,6 @@ static STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, cons
 		if (bLastPosition)
 		{
 			const vector<SUnitStats>& finalCombatPositionUnits = assumedPosition.GetFinalCombatPositions();
-			const CvPlot* pLoopPlot;
-			const CvUnit* pLoopUnit;
 
 			if (bInNativeDomain)
 			{
@@ -13172,7 +13170,7 @@ static STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, cons
 				{
 					for (vector<SUnitStats>::const_iterator it = finalCombatPositionUnits.begin(); it != finalCombatPositionUnits.end(); ++it)
 					{
-						pLoopUnit = kPlayer.getUnit(it->iUnitID);
+						const CvUnit* pLoopUnit = kPlayer.getUnit(it->iUnitID);
 
 						if (pUnit->IsGreatGeneral() && (pLoopUnit->getDomainType() == DOMAIN_SEA || pLoopUnit->isEmbarked()))
 							continue;
@@ -13180,7 +13178,7 @@ static STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, cons
 						if (pUnit->IsGreatAdmiral() && pLoopUnit->getDomainType() != DOMAIN_SEA)
 							continue;
 
-						pLoopPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+						const CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 						int iPlotDistance = plotDistance(*pPlot, *pLoopPlot);
 
 						if (iPlotDistance <= iEffectRange)
@@ -13199,8 +13197,8 @@ static STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, cons
 				{
 					for (vector<SUnitStats>::const_iterator it = finalCombatPositionUnits.begin(); it != finalCombatPositionUnits.end(); ++it)
 					{
-						pLoopUnit = kPlayer.getUnit(it->iUnitID);
-						pLoopPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+						const CvUnit* pLoopUnit = kPlayer.getUnit(it->iUnitID);
+						const CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 
 						int iPlotDistance = plotDistance(*pPlot, *pLoopPlot);
 						int iBonusHeal = iPlotDistance == 0 ? iSameTileHeal : (iPlotDistance == 1 ? iAdjacentTileHeal : 0);
@@ -13288,12 +13286,11 @@ static STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, cons
 
 bool CvSupportPosition::HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const
 {
-	const CvUnit* pUnit;
 
 	const vector<SUnitStats>& availableUnits_r = availableUnits.read();
 	for (vector<SUnitStats>::const_iterator it = availableUnits_r.begin(); it != availableUnits_r.end(); ++it)
 	{
-		pUnit = it->pUnit;
+		const CvUnit* pUnit = it->pUnit;
 		bool bProvidesBuff = (pUnit->IsGreatGeneral() && eDomain != DOMAIN_SEA) || (pUnit->IsGreatAdmiral() && eDomain == DOMAIN_SEA);
 
 		if (!bProvidesBuff)
@@ -13309,7 +13306,7 @@ bool CvSupportPosition::HasCombatBonus(int iPlotIndex, DomainTypes eDomain) cons
 	const vector<SUnitStats>& notQuiteFinishedUnits_r = notQuiteFinishedUnits.read();
 	for (vector<SUnitStats>::const_iterator it = notQuiteFinishedUnits_r.begin(); it != notQuiteFinishedUnits_r.end(); ++it)
 	{
-		pUnit = it->pUnit;
+		const CvUnit* pUnit = it->pUnit;
 		bool bProvidesBuff = (pUnit->IsGreatGeneral() && eDomain != DOMAIN_SEA) || (pUnit->IsGreatAdmiral() && eDomain == DOMAIN_SEA);
 
 		if (!bProvidesBuff)
@@ -13327,7 +13324,6 @@ bool CvSupportPosition::HasCombatBonus(int iPlotIndex, DomainTypes eDomain) cons
 
 int CvSupportPosition::GetCityAttackBonus(int iPlotIndex) const
 {
-	const CvUnit* pUnit;
 
 	int iMaxBuff = 0;
 
@@ -13336,7 +13332,7 @@ int CvSupportPosition::GetCityAttackBonus(int iPlotIndex) const
 
 	for (vector<SUnitStats>::const_iterator it = availableUnits_r.begin(); it != availableUnits_r.end(); ++it)
 	{
-		pUnit = it->pUnit;
+		const CvUnit* pUnit = it->pUnit;
 
 		if (!pUnit->IsSapper())
 			continue;
@@ -13352,7 +13348,7 @@ int CvSupportPosition::GetCityAttackBonus(int iPlotIndex) const
 
 	for (vector<SUnitStats>::const_iterator it = notQuiteFinishedUnits_r.begin(); it != notQuiteFinishedUnits_r.end(); ++it)
 	{
-		pUnit = it->pUnit;
+		const CvUnit* pUnit = it->pUnit;
 
 		if (!pUnit->IsSapper())
 			continue;
@@ -15579,7 +15575,7 @@ void CvTactPosStorage::reset(bool bHard)
 	{
 		//PrintMemoryInfo("before hard reset");
 
-		for (int i = 0; i < iSize; i++)
+		for (int i = 0; i < iCapacity; i++)
 			aPositions[i].wipe();
 
 		// free the recycled buffers too, keeping the lists' reserved capacity
