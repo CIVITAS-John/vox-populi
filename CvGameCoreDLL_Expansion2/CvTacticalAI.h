@@ -656,7 +656,6 @@ public:
 	int GetRankBonus() const { return iRankBonus; }
 	void SetRankBonus(int iBonus) { iRankBonus = ClampShort(iBonus); }
 	bool IsAcceptable() const { return iDamageDelta != TACTICAL_COMBAT_IMPOSSIBLE_SCORE; }
-	// Clamp score storage without reversing the sign of large penalties.
 	static short ClampShort(int v)
 	{
 		if (v > SHRT_MAX) return SHRT_MAX;
@@ -1623,8 +1622,6 @@ protected:
 	bool bWithdraw;
 	// Vox Deorum: the sum of the units' final placement gains, which a Withdraw reads as its progress test
 	int iWithdrawPlacementGain;
-	bool bReturnToStartPositions;
-	unsigned short nSaveMovement;
 	// Vox Deorum: per-slot score weights in thousandths, 1000 at a neutral flavor
 	unsigned short aFlavorWeight[STacticalFlavors::NUM_SLOTS];
 	// Vox Deorum: the in-city bonus weight, HOLD_CITY's weight above 50 and linear to zero below it
@@ -1633,6 +1630,8 @@ protected:
 	unsigned short nGroundAttritionWeight;
 	// Vox Deorum: the position's trade score (computeTradeScore), kept so each assignment adds only its change to iTradeGain
 	int iTradeScore;
+	bool bReturnToStartPositions;
+	unsigned short nSaveMovement;
 
 	//------------
 	const vector<int>& getRangeAttackPlotsForUnit(const SUnitStats& unit) const;
@@ -1661,6 +1660,8 @@ protected:
 		lists[1] = &notQuiteFinishedUnits.read();
 		lists[2] = &finishedUnits.read();
 	}
+	// Vox Deorum: the planned board reads the unit lists
+	friend class CvPlannedPlacement;
 
 	virtual void wipeDerived()
 	{
@@ -1676,8 +1677,6 @@ protected:
 
 	// the pool releases expanded positions' state and recycles their buffers
 	friend class CvTactPosStorage;
-	// Vox Deorum: the planned board reads the unit lists
-	friend class CvPlannedPlacement;
 
 public:
 
@@ -1705,6 +1704,14 @@ public:
 		tactPlotLookup.write().reserve(MAX_TACT_PLOTS);
 	}
 
+	bool isEarlyFinish(bool bExtraKill = false) const;
+	bool haveEnemies() const;
+	bool addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore = NULL);
+	bool isKillOrImprovedPosition() const;
+	void countEnemiesAndCheckVisibility();
+	void refreshVolatilePlotProperties(bool bInitial = false);
+	void dropSuperfluousUnits(int iMaxUnitsToKeep);
+
 	// Vox Deorum: scales a score term by one flavor slot's weight, or divides by it when inverse
 	int scaleByFlavor(STacticalFlavors::eSlot eSlot, int iValue, bool bInverse = false) const;
 	// Vox Deorum: scales an attack term and limits the change to TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT
@@ -1722,13 +1729,6 @@ public:
 	// Vox Deorum: the ATTRITION weight for hits on enemy land units on our land, in thousandths
 	int getGroundAttritionWeight() const { return nGroundAttritionWeight; }
 
-	bool isEarlyFinish(bool bExtraKill = false) const;
-	bool haveEnemies() const;
-	bool addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore = NULL);
-	bool isKillOrImprovedPosition() const;
-	void countEnemiesAndCheckVisibility();
-	void refreshVolatilePlotProperties(bool bInitial = false);
-	void dropSuperfluousUnits(int iMaxUnitsToKeep);
 	// Vox Deorum: the units over the cap under the air search, where aircraft groups count once and carriers stay with the cargo
 	// that depends on them. Also records the idle groups from the best strike rank of each group leader (unit ID to rank).
 	vector<SUnitStats> getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks) const;
@@ -1835,81 +1835,6 @@ public:
 	void dumpChildren(ofstream& out) const;
 };
 
-class CvSupportPosition : public CvBasePosition
-{
-protected:
-	//the positions we can reach by adding more moves
-	vector<CvSupportPosition*> childPositions;
-
-	//so we can look up stuff we haven't cached locally
-	const CvSupportPosition* parentPosition;
-	//the position the combat units were in when we started our simulation
-	const CvTacticalPosition* tacticalPosition;
-	const CvTacticalPosition* finalTacticalPosition;
-	SCoWField<vector<SUnitStats>> finalCombatPositionUnits;
-
-	typedef vector<pair<unsigned short, unsigned char>> SupportPlotIndexByPlotIndex; //save some bits
-	SupportPlotIndexByPlotIndex supportPlotLookup; //map from plot index to storage index
-
-	const CvPlot* pCenterOfMass;
-	int iLastFromAttackPlotIndex;
-	int iLastToAttackPlotIndex;
-	DomainTypes eLastAttackerDomain;
-	int iWaitingUnits;
-	//the number of assignments when each support group ended, ie when the search moved on to the next attack
-	vector<size_t> supportGroupEnds;
-
-	//dummy to avoid returning temporaries
-	CvPlot dummyPlot;
-
-	size_t addChild(CvSupportPosition* pChild);
-	bool removeChild(CvSupportPosition* pChild);
-
-	virtual void wipeDerived()
-	{
-		finalCombatPositionUnits.wipe();
-	}
-
-public:
-	CvSupportPosition();
-
-	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits);
-	void initFromParent(const CvSupportPosition& parent);
-
-	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment, const CvTacticalPosition* nextTacticalPosition = NULL);
-	bool isUnique(int levelsToCheck = 2) const;
-	void updateMovePlotsForUnit(SUnitStats unit);
-	void updateMovePlotsIfRequired();
-	bool addInitialAssignments();
-	bool addFinishMovesIfAcceptable();
-	bool AddAvailableUnit(const CvUnit* pUnit);
-
-	const CvSupportPosition* getParent() const { return parentPosition; }
-	const CvTacticalPosition* GetTacticalPosition() const { return tacticalPosition; }
-	const CvTacticalPosition* GetFinalTacticalPosition() const { return finalTacticalPosition; }
-	void UpdateTacticalPosition(const CvTacticalPosition& tactPos);
-	const vector<SUnitStats>& GetFinalCombatPositions() const { return finalCombatPositionUnits.read(); }
-	const vector<CvSupportPosition*>& getChildren() const { return childPositions; }
-
-	bool makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvSupportPosStorage& storage,
-		vector<CvSupportPosition*>& openPositionsHeap, vector<CvSupportPosition*>& completedPositions,
-		const PrPositionSortHeapGeneration& heapSort,
-		const map<const CvTacticalPosition*, const CvTacticalPosition*>& nextAttackPosition);
-	void getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount, bool bLastPosition) const;
-	bool hasAcceptableMoveForUnit(const SUnitStats& unit, bool bLastPosition) const;
-
-	bool HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const;
-	int GetCityAttackBonus(int iPlotIndex) const;
-	int GetUnitDanger(const SUnitStats& unit, const CvPlot* pPlot, const CvUnit*& pDefender, int& iDefenderDamage) const;
-	const CvPlot* GetCenterOfMass() const { return pCenterOfMass; }
-	int GetLastFromAttackPlotIndex() const { return iLastFromAttackPlotIndex; }
-	int GetLastToAttackPlotIndex() const { return iLastToAttackPlotIndex; }
-	// NO_DOMAIN marks a checkpoint used only for final positioning.
-	DomainTypes GetLastAttackerDomain() const { return eLastAttackerDomain; }
-	const vector<size_t>& GetSupportGroupEnds() const { return supportGroupEnds; }
-	int GetNumWaitingUnits() const { return iWaitingUnits; }
-};
-
 // Vox Deorum: the planned board of a search position as a unit placement. Our search units stand at their planned plots
 // with their planned moves, every other unit stands where it is, and units the plan has killed are gone. bind indexes the
 // position's search units by plot and by ID once, so the queries of a record read short sorted lists. The real units on a
@@ -1945,6 +1870,82 @@ private:
 	vector<SPlacedUnit> m_placed;         // living search units at their planned plots, sorted by plot index
 	vector<pair<int, int> > m_plannedIDs;  // (unit ID, index in m_placed or -1), sorted
 };
+
+class CvSupportPosition : public CvBasePosition
+{
+protected:
+	//the positions we can reach by adding more moves
+	vector<CvSupportPosition*> childPositions;
+
+	//so we can look up stuff we haven't cached locally
+	const CvSupportPosition* parentPosition;
+	//the position the combat units were in when we started our simulation
+	const CvTacticalPosition* tacticalPosition;
+	const CvTacticalPosition* finalTacticalPosition;
+	SCoWField<vector<SUnitStats>> finalCombatPositionUnits;
+
+	typedef vector<pair<unsigned short, unsigned char>> SupportPlotIndexByPlotIndex; //save some bits
+	SupportPlotIndexByPlotIndex supportPlotLookup; //map from plot index to storage index
+
+	const CvPlot* pCenterOfMass;
+	int iLastFromAttackPlotIndex;
+	int iLastToAttackPlotIndex;
+	DomainTypes eLastAttackerDomain;
+	int iWaitingUnits;
+
+	//dummy to avoid returning temporaries
+	CvPlot dummyPlot;
+
+	//the number of assignments when each support group ended, ie when the search moved on to the next attack
+	vector<size_t> supportGroupEnds;
+	size_t addChild(CvSupportPosition* pChild);
+	bool removeChild(CvSupportPosition* pChild);
+
+	virtual void wipeDerived()
+	{
+		finalCombatPositionUnits.wipe();
+	}
+
+public:
+	CvSupportPosition();
+
+	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits);
+	void initFromParent(const CvSupportPosition& parent);
+
+	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment, const CvTacticalPosition* nextTacticalPosition);
+	bool isUnique(int levelsToCheck = 2) const;
+	void updateMovePlotsForUnit(SUnitStats unit);
+	void updateMovePlotsIfRequired();
+	bool addInitialAssignments();
+	bool addFinishMovesIfAcceptable();
+	bool AddAvailableUnit(const CvUnit* pUnit);
+
+	const CvSupportPosition* getParent() const { return parentPosition; }
+	const CvTacticalPosition* GetTacticalPosition() const { return tacticalPosition; }
+	const CvTacticalPosition* GetFinalTacticalPosition() const { return finalTacticalPosition; }
+	void UpdateTacticalPosition(const CvTacticalPosition& tactPos);
+	const vector<SUnitStats>& GetFinalCombatPositions() const { return finalCombatPositionUnits.read(); }
+	const vector<CvSupportPosition*>& getChildren() const { return childPositions; }
+
+	bool makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvSupportPosStorage& storage,
+		vector<CvSupportPosition*>& openPositionsHeap, vector<CvSupportPosition*>& completedPositions,
+		const PrPositionSortHeapGeneration& heapSort,
+		const map<const CvTacticalPosition*, const CvTacticalPosition*>& nextAttackPosition);
+	void getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount, bool bLastPosition) const;
+	bool hasAcceptableMoveForUnit(const SUnitStats& unit, bool bLastPosition) const;
+	const vector<size_t>& GetSupportGroupEnds() const { return supportGroupEnds; }
+
+	bool HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const;
+	int GetCityAttackBonus(int iPlotIndex) const;
+	int GetUnitDanger(const SUnitStats& unit, const CvPlot* pPlot, const CvUnit*& pDefender, int& iDefenderDamage) const;
+	const CvPlot* GetCenterOfMass() const { return pCenterOfMass; }
+	int GetLastFromAttackPlotIndex() const { return iLastFromAttackPlotIndex; }
+	int GetLastToAttackPlotIndex() const { return iLastToAttackPlotIndex; }
+	// NO_DOMAIN marks a checkpoint used only for final positioning.
+	DomainTypes GetLastAttackerDomain() const { return eLastAttackerDomain; }
+	int GetNumWaitingUnits() const { return iWaitingUnits; }
+};
+
 
 class CvTactPosStorage
 {
@@ -2045,11 +2046,6 @@ protected:
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
 	CDangerCache dangerCache; //performance optimization, unit strength calculation takes too long
-	// Vox Deorum: reused by every neighborhood record of a search; reset clears the cache
-	SNeighborhoodCache neighborhoodCache;
-	// Vox Deorum: the position whose units are being scored, and its planned-board index
-	const CvTacticalPosition* pHeldPosition;
-	CvPlannedPlacement heldPlacement;
 	// buffers released by expanded positions, waiting for a new child to take them
 	vector<vector<CvTacticalPlot>> spareTactPlots;
 	vector<vector<SUnitStats>> spareUnitLists;
@@ -2097,12 +2093,16 @@ protected:
 	}
 
 private:
-	//root plot slots shared with every child position of the current search
 	vector<unsigned char> rootTactPlotSlots;
 
 	//hide copy constructor and assignment operator
 	CvTactPosStorage(const CvTactPosStorage& other);
 	const CvTactPosStorage& operator=(const CvTactPosStorage& rhs);
+	// Vox Deorum: reused by every neighborhood record of a search; reset clears the cache
+	SNeighborhoodCache neighborhoodCache;
+	// Vox Deorum: the position whose units are being scored, and its planned-board index
+	const CvTacticalPosition* pHeldPosition;
+	CvPlannedPlacement heldPlacement;
 };
 
 class CvSupportPosStorage

@@ -137,12 +137,12 @@ map<int, int> gBadUnitsCount;
 SUnitIDValueContainer gEnemyDamageDealt;
 TUnitFlagLookup gSafePlotCount;
 tr1::unordered_map<int, int> gSafePlotTestBound; //per unit: plots offered to the safe plot count this sim (caps the count)
-// Vox Deorum: unit ID -> lowest danger on a plot outside a city where the unit can end the turn, or -1 without one. Only for
-// land units that can reach one of their own cities, filled once per search at the root position.
-tr1::unordered_map<int, int> gOpenPlotDanger;
 int gDefaultUnitLossThreshold;
 int gMedianUnitXP;
 int gMinHpForTactsim;
+// Vox Deorum: unit ID -> lowest danger on a plot outside a city where the unit can end the turn, or -1 without one. Only for
+// land units that can reach one of their own cities, filled once per search at the root position.
+tr1::unordered_map<int, int> gOpenPlotDanger;
 // Vox Deorum: enemy ID -> city-threat budget for this search. Empty turns the HOLD_CITY attack bonus off.
 map<int, SCityThreatCredit> gTacticalCityThreats;
 PlayerTypes eLastTactSimPlayer = NO_PLAYER;
@@ -1445,17 +1445,17 @@ void CvTacticalAI::PlotPillageMoves(AITacticalTargetType eTarget, bool bImmediat
 
 	int iBaseDamage = /*25*/ GD_INT_GET(PILLAGE_HEAL_AMOUNT);
 	CvString szTargetName = "";
+	// This block only names the target for the log. iBaseDamage used to be set to 0 here for citadels and improved
+	// resources ("also undamaged units may pillage this"), which made the pillage decision depend on AI logging.
 	if(GC.getLogging() && GC.getAILogging())
 	{
 		if (eTarget == AI_TACTICAL_TARGET_ENEMY_CITADEL)
 		{
 			szTargetName = "Citadel";
-			iBaseDamage = 0; //also undamaged units may pillage this
 		}
 		else if (eTarget == AI_TACTICAL_TARGET_IMPROVEMENT_RESOURCE)
 		{
 			szTargetName = "Improved Resource";
-			iBaseDamage = 0; //also undamaged units may pillage this
 		}
 		else if (eTarget == AI_TACTICAL_TARGET_IMPROVEMENT)
 		{
@@ -11380,7 +11380,6 @@ static int RelativeUnitPlacement(const SUnitStats& unit, const CvTacticalPositio
 
 //see if all the plots where our units would end their turn are acceptable
 //this is a deferred check because in the beginning it's not clear how many enemy units we can eliminate
-// Vox Deorum: shares one tracked-cargo snapshot across the final scoring pass
 bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore)
 { 
 	//we allow some "bad" units depending on context
@@ -12116,30 +12115,6 @@ size_t CvTacticalPosition::addChild(CvTacticalPosition* pChild)
 	}
 	return childPositions.size();
 }
-
-void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment& assignment, vector<int>& madeVisible) const
-{
-	madeVisible.clear();
-
-	CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(assignment.iUnitID);
-	CvPlot* pNewPlot = GC.getMap().plotByIndexUnchecked(assignment.iToPlotIndex);
-
-	for (int i=1; i<RING3_PLOTS; i++)
-	{
-		CvPlot* pTestPlot = iterateRingPlots(pNewPlot,i); //iterate around the new plot, not the old plot
-		if (!pTestPlot)
-			continue;
-
-		//todo: check for distance to target? TACTICAL_COMBAT_MAX_TARGET_DISTANCE
-
-		if (pTestPlot->getVisibilityCount(pUnit->getTeam())==0)
-		{
-			if (pNewPlot->canSeePlot(pTestPlot, pUnit->getTeam(), pUnit->visibilityRange(), pUnit->getFacingDirection(true)))
-				madeVisible.push_back(pTestPlot->GetPlotIndex());
-		}
-	}
-}
-
 // Vox Deorum: records in gOpenPlotDanger, once per search, the lowest danger a land unit can end its turn with outside a city,
 // when it can also reach one of its own cities. The hold bonus credits that city with the danger it spares the unit.
 static void UpdateOpenPlotDanger(const CvUnit* pUnit, const ReachablePlots& reachablePlots, const SUnitIDValueContainer& unitDamageDealt)
@@ -12169,6 +12144,29 @@ static void UpdateOpenPlotDanger(const CvUnit* pUnit, const ReachablePlots& reac
 			iLowestDanger = iDanger;
 	}
 	gOpenPlotDanger[pUnit->GetID()] = iLowestDanger;
+}
+
+void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment& assignment, vector<int>& madeVisible) const
+{
+	madeVisible.clear();
+
+	CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(assignment.iUnitID);
+	CvPlot* pNewPlot = GC.getMap().plotByIndexUnchecked(assignment.iToPlotIndex);
+
+	for (int i=1; i<RING3_PLOTS; i++)
+	{
+		CvPlot* pTestPlot = iterateRingPlots(pNewPlot,i); //iterate around the new plot, not the old plot
+		if (!pTestPlot)
+			continue;
+
+		//todo: check for distance to target? TACTICAL_COMBAT_MAX_TARGET_DISTANCE
+
+		if (pTestPlot->getVisibilityCount(pUnit->getTeam())==0)
+		{
+			if (pNewPlot->canSeePlot(pTestPlot, pUnit->getTeam(), pUnit->visibilityRange(), pUnit->getFacingDirection(true)))
+				madeVisible.push_back(pTestPlot->GetPlotIndex());
+		}
+	}
 }
 
 //gSafePlotCount is only ever tested for > 0 or == 0, so once a unit has a safe plot, counting more of them changes nothing.
@@ -13557,9 +13555,11 @@ bool CvSupportPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPer
 		if (!pNewChild)
 			break;
 
-		//important, hook it up to the parent so we can access the history (this also initializes the child)
+		//important, hook it up to the parent so we can access the history
 		addChild(pNewChild);
 		gCheckedPositions++;
+
+		pNewChild->initFromParent(*this);
 
 		AddAssignmentResult assignmentResult = pNewChild->addAssignment(*gOverAllChoices[i].option, nextPosIt->second);
 
@@ -13688,9 +13688,9 @@ CvSupportPosition::CvSupportPosition()
 	iBonusScore = 0;
 	iDamageDelta = 0;
 	iTotalScore = 0;
-	iFinalPlotAdjustment = 0;
 	iScoreOverParent = 0;
 	iRankBonusOverParent = 0;
+	iFinalPlotAdjustment = 0;
 	iTradeGain = 0;
 	parentPosition = NULL;
 	tacticalPosition = NULL;
@@ -13789,9 +13789,9 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	iBonusScore = 0;
 	iDamageDelta = 0;
 	iTotalScore = 0;
-	iFinalPlotAdjustment = 0;
 	iScoreOverParent = 0;
 	iRankBonusOverParent = 0;
+	iFinalPlotAdjustment = 0;
 	iTradeGain = 0;
 	parentPosition = NULL;
 	UpdateTacticalPosition(tactPos);
@@ -13857,9 +13857,10 @@ void CvSupportPosition::initFromParent(const CvSupportPosition& parent)
 	iBonusScore = parent.iBonusScore;
 	iDamageDelta = parent.iDamageDelta;
 	iTotalScore = parent.iTotalScore;
-	iFinalPlotAdjustment = parent.iFinalPlotAdjustment;
 	iScoreOverParent = 0;
 	iRankBonusOverParent = 0;
+	iFinalPlotAdjustment = parent.iFinalPlotAdjustment;
+	supportGroupEnds = parent.supportGroupEnds;
 	iTradeGain = 0;
 	parentPosition = &parent;
 	tacticalPosition = parent.tacticalPosition;
@@ -13875,7 +13876,6 @@ void CvSupportPosition::initFromParent(const CvSupportPosition& parent)
 	iGeneration = parent.iGeneration + 1;
 	pCenterOfMass = parent.pCenterOfMass;
 	iWaitingUnits = parent.iWaitingUnits;
-	supportGroupEnds = parent.supportGroupEnds;
 
 	//clever scheme to encode the tree structure into IDs
 	//works only if the tree is not too wide or too deep
@@ -13907,13 +13907,11 @@ bool CvSupportPosition::removeChild(CvSupportPosition* pChild)
 	return false;
 }
 
+// Links a child before its search state is initialized.
 size_t CvSupportPosition::addChild(CvSupportPosition* pChild)
 {
 	if (pChild)
-	{
 		childPositions.push_back(pChild); //this order is better for generating an ID for the child
-		pChild->initFromParent(*this);
-	}
 	return childPositions.size();
 }
 
@@ -14695,6 +14693,9 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	gRangeAttackPlotsLookup.clear();
 	gSafePlotCount.clear();
 	gSafePlotTestBound.clear();
+	gBadUnitsCount.clear();
+	unuseableUnits.clear();
+
 	gOpenPlotDanger.clear();
 	// Vox Deorum: rebuilds the trade steps only when a route changed since the last search. The search's own routes are set
 	// once the root is built.
@@ -14703,8 +14704,6 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	gTradeScoreUnits.clear();
 	gTradeStepThreats.clear();
 	TacticalAIHelpers::ResetAirSearchCaches();
-	gBadUnitsCount.clear();
-	unuseableUnits.clear();
 
 	// Vox Deorum: a caller that leaves the flavors unresolved gets the player's general flavors. RISK sets the
 	// accepted losses and the minimum HP.
@@ -15106,13 +15105,14 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	static const BuildTypes eOrdo = MOD_BALANCE_VP ? (BuildTypes)GC.getInfoTypeForString("BUILD_ORDO") : NO_BUILD;
 	static const BuildTypes eIsibaya = MOD_BALANCE_VP ? (BuildTypes)GC.getInfoTypeForString("BUILD_ISIBAYA") : NO_BUILD;
 
+	// Vox Deorum: a skipped row counts as run, a row whose precondition held counts even if its outcome failed
+	if (pnRowsRun)
+		*pnRowsRun = 0;
+
 	//take the assigned moves one by one and try to execute them faithfully. 
 	//may fail if a melee kill unexpectedly happens or does not happen
 
 	vector<int> finishedUnits; //IDs: a later assignment's attack can delete one of these units
-	// Vox Deorum: a skipped row counts as run, a row whose precondition held counts even if its outcome failed
-	if (pnRowsRun)
-		*pnRowsRun = 0;
 
 	for (size_t i = 0; i < vAssignments.size(); i++)
 	{
