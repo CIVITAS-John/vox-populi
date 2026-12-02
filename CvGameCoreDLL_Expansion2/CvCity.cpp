@@ -44,9 +44,9 @@
 #include "cvStopWatch.h"
 #include "CvCityManager.h"
 #include "CvBarbarians.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
 
 #include "CvDllNetMessageExt.h"
-#include "VoxDeorumRL/VoxRlCapture.h"
 // include after all other headers
 #include "LintFree.h"
 

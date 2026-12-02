@@ -163,10 +163,10 @@ void CvPlayerAI::AI_doTurnPost()
 
 void CvPlayerAI::AI_doTurnUnitsPre()
 {
+	int iLoop = 0;
 	// Vox Deorum: cleanup and validation changes are maintenance, including nested aborts.
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 		GetID(), GetID(), VOX_RL_OPERATION_CHANGE_MAINTENANCE);
-	int iLoop = 0;
 
 	//order is important. when a unit was killed, an army might become invalid, which might invalidate an operation
 

@@ -80,8 +80,8 @@ jobs:
       dll-source: ${{ steps.filter.outputs.dll-source }}
       build-scripts: ${{ steps.filter.outputs.build-scripts }}
       workflow: ${{ steps.filter.outputs.workflow }}
-      dependencies: ${{ steps.filter.outputs.dependencies }}
       installer-content: ${{ steps.filter.outputs.installer-content }}
+      dependencies: ${{ steps.filter.outputs.dependencies }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -107,15 +107,15 @@ jobs:
               - 'update_commit_id.bat'
             workflow:
               - '.github/workflows/**'
-            dependencies:
-              - '*.sln'
-              - '*.vcxproj'
             installer-content:
               - '(1) Community Patch/**'
               - '(2) Vox Populi/**'
               - '(3a) VP - EUI Compatibility Files/**'
               - 'VPUI/**'
               - 'UI_bc1/**'
+            dependencies:
+              - '*.sln'
+              - '*.vcxproj'
 
       - name: Changes Summary
         run: |

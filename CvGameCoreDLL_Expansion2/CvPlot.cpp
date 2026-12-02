@@ -34,8 +34,8 @@
 #include "CvDllUnit.h"
 #include "CvUnitMovement.h"
 #include "CvTargeting.h"
-#include "CvTypes.h"
 #include "VoxDeorumRL/VoxRlCapture.h"
+#include "CvTypes.h"
 // Include this after all other headers.
 #include "LintFree.h"
 

@@ -19,8 +19,8 @@
 #include "CvGrandStrategyAI.h"
 #include "CvMilitaryAI.h"
 #include "CvMinorCivAI.h"
-#include "CvNotifications.h"
 #include "VoxDeorumRL/VoxRlCapture.h"
+#include "CvNotifications.h"
 
 // must be included after all other headers
 #include "LintFree.h"

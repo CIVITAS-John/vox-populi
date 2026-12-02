@@ -22,7 +22,6 @@
 #include "CvLuaPlot.h"
 #include "CvLuaUnit.h"
 #include "CvLuaLeague.h"
-#include "../CvConnectionService.h"
 
 #include "../CvGame.h"
 #include "../CvGameCoreUtils.h"
@@ -31,6 +30,7 @@
 #include "../CvReplayMessage.h"
 #include "../cvStopWatch.h"
 #include "../CvPreGame.h"
+#include "../CvConnectionService.h"
 
 #pragma warning(disable:4800 ) //forcing value to bool 'true' or 'false'
 
@@ -101,6 +101,96 @@ int CvLuaGame::lIsNewspaperTextureAvailable(lua_State* L)
 	if (fileHandle != INVALID_HANDLE_VALUE) CloseHandle(fileHandle);
 	if (rootHandle != INVALID_HANDLE_VALUE) CloseHandle(rootHandle);
 	lua_pushboolean(L, valid);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Helper functions to allow Lua <=> External service communication.
+int CvLuaGame::lRegisterFunction(lua_State* L)
+{
+	// Get function name from first argument
+	const char* functionName = luaL_checkstring(L, 1);
+
+	// Verify second argument is a function
+	luaL_checktype(L, 2, LUA_TFUNCTION);
+
+	// Forward to ConnectionService with lua_State
+	CvConnectionService::GetInstance().RegisterLuaFunction(functionName, L, 2);
+
+	return 0;  // No return values
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Let a UI context drain the bridge's incoming queue.
+// The engine stops ticking CvGame::update while the leaderhead scene is up, which is
+// exactly when a diplomacy conversation needs its pushes delivered: without this the
+// queue sits untouched until the player leaves the scene. Call it from a per-frame
+// ContextPtr:SetUpdate on a context that stays alive there. Cheap when the queue is
+// empty, and a no-op if another thread is already draining.
+int CvLuaGame::lProcessConnectionMessages(lua_State* L)
+{
+	CvConnectionService::GetInstance().ProcessMessagesFromUI();
+	return 0;  // No return values
+}
+
+//------------------------------------------------------------------------------
+int CvLuaGame::lUnregisterFunction(lua_State* L)
+{
+	// Get function name from first argument
+	const char* functionName = luaL_checkstring(L, 1);
+
+	// Forward to ConnectionService to unregister
+	CvConnectionService::GetInstance().UnregisterLuaFunction(functionName);
+
+	return 0;  // No return values
+}
+
+//------------------------------------------------------------------------------
+int CvLuaGame::lCallExternal(lua_State* L)
+{
+	// Call the external function and return the number of values pushed onto the stack
+	return CvConnectionService::GetInstance().CallExternalFunction(L);
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Broadcast a custom game event from Lua through the IPC pipe.
+// Args: eventName (string, required), payload (table, optional),
+//       generateId (bool, optional) -- when true, attach a real turn-scoped
+//       event id so the event flows through the mcp-server's id-based handling
+//       (storage key, lastID resume marker, resync) rather than being treated
+//       as an id-less broadcast. Defaults to false; render events omit it.
+int CvLuaGame::lBroadcastEvent(lua_State* L)
+{
+	return CvConnectionService::GetInstance().BroadcastEventFromLua(L);
+}
+
+// Vox Deorum: Returns current wall-clock time as Unix epoch milliseconds.
+// Uses Win32 GetSystemTimeAsFileTime for MSVC compatibility.
+int CvLuaGame::lGetCurrentTimeEpochMs(lua_State* L)
+{
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	ULARGE_INTEGER uli;
+	uli.LowPart  = ft.dwLowDateTime;
+	uli.HighPart = ft.dwHighDateTime;
+	// Offset between 1601-01-01 and 1970-01-01 in 100ns units
+	const ULONGLONG EPOCH_OFFSET = 116444736000000000UI64;
+	lua_pushnumber(L, (lua_Number)((uli.QuadPart - EPOCH_OFFSET) / 10000ULL));
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+int CvLuaGame::lIsExternalRegistered(lua_State* L)
+{
+	// Get external function name from first argument
+	const char* functionName = luaL_checkstring(L, 1);
+
+	// Check if the function is registered
+	bool bRegistered = CvConnectionService::GetInstance().IsExternalFunctionRegistered(functionName);
+
+	// Return the result
+	lua_pushboolean(L, bRegistered);
+
 	return 1;
 }
 
@@ -4329,95 +4419,5 @@ int CvLuaGame::lIsExeWantForceResyncAvailable(lua_State* L)
 int CvLuaGame::lGetNumYieldTypes(lua_State* L) 
 {
 	lua_pushinteger(L, GC.getNUM_YIELD_TYPES());
-	return 1;
-}
-
-//------------------------------------------------------------------------------
-// Helper functions to allow Lua <=> External service communication.
-int CvLuaGame::lRegisterFunction(lua_State* L)
-{
-	// Get function name from first argument
-	const char* functionName = luaL_checkstring(L, 1);
-	
-	// Verify second argument is a function
-	luaL_checktype(L, 2, LUA_TFUNCTION);
-	
-	// Forward to ConnectionService with lua_State
-	CvConnectionService::GetInstance().RegisterLuaFunction(functionName, L, 2);
-	
-	return 0;  // No return values
-}
-
-//------------------------------------------------------------------------------
-// Vox Deorum: Let a UI context drain the bridge's incoming queue.
-// The engine stops ticking CvGame::update while the leaderhead scene is up, which is
-// exactly when a diplomacy conversation needs its pushes delivered: without this the
-// queue sits untouched until the player leaves the scene. Call it from a per-frame
-// ContextPtr:SetUpdate on a context that stays alive there. Cheap when the queue is
-// empty, and a no-op if another thread is already draining.
-int CvLuaGame::lProcessConnectionMessages(lua_State* L)
-{
-	CvConnectionService::GetInstance().ProcessMessagesFromUI();
-	return 0;  // No return values
-}
-
-//------------------------------------------------------------------------------
-int CvLuaGame::lUnregisterFunction(lua_State* L)
-{
-	// Get function name from first argument
-	const char* functionName = luaL_checkstring(L, 1);
-	
-	// Forward to ConnectionService to unregister
-	CvConnectionService::GetInstance().UnregisterLuaFunction(functionName);
-	
-	return 0;  // No return values
-}
-
-//------------------------------------------------------------------------------
-int CvLuaGame::lCallExternal(lua_State* L)
-{
-	// Call the external function and return the number of values pushed onto the stack
-	return CvConnectionService::GetInstance().CallExternalFunction(L);
-}
-
-//------------------------------------------------------------------------------
-// Vox Deorum: Broadcast a custom game event from Lua through the IPC pipe.
-// Args: eventName (string, required), payload (table, optional),
-//       generateId (bool, optional) -- when true, attach a real turn-scoped
-//       event id so the event flows through the mcp-server's id-based handling
-//       (storage key, lastID resume marker, resync) rather than being treated
-//       as an id-less broadcast. Defaults to false; render events omit it.
-int CvLuaGame::lBroadcastEvent(lua_State* L)
-{
-	return CvConnectionService::GetInstance().BroadcastEventFromLua(L);
-}
-
-// Vox Deorum: Returns current wall-clock time as Unix epoch milliseconds.
-// Uses Win32 GetSystemTimeAsFileTime for MSVC compatibility.
-int CvLuaGame::lGetCurrentTimeEpochMs(lua_State* L)
-{
-	FILETIME ft;
-	GetSystemTimeAsFileTime(&ft);
-	ULARGE_INTEGER uli;
-	uli.LowPart  = ft.dwLowDateTime;
-	uli.HighPart = ft.dwHighDateTime;
-	// Offset between 1601-01-01 and 1970-01-01 in 100ns units
-	const ULONGLONG EPOCH_OFFSET = 116444736000000000UI64;
-	lua_pushnumber(L, (lua_Number)((uli.QuadPart - EPOCH_OFFSET) / 10000ULL));
-	return 1;
-}
-
-//------------------------------------------------------------------------------
-int CvLuaGame::lIsExternalRegistered(lua_State* L)
-{
-	// Get external function name from first argument
-	const char* functionName = luaL_checkstring(L, 1);
-	
-	// Check if the function is registered
-	bool bRegistered = CvConnectionService::GetInstance().IsExternalFunctionRegistered(functionName);
-	
-	// Return the result
-	lua_pushboolean(L, bRegistered);
-	
 	return 1;
 }

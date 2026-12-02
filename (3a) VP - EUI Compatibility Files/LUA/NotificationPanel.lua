@@ -160,6 +160,7 @@ local g_SpareNotifications = {}
 local g_ActiveNotifications = {}
 local g_NotificationButtons = {}
 local g_voxDeorumDiplomacyData = {}
+local m_voxDeorumNewspaperData = {} -- Vox Deorum: keep the target for each newspaper notice
 --[[
 	{ (controls) Button etc..., (bundle) { { Id, type, toolTip, strSummary, iGameValue, iExtraGameData, playerID }, ... } }
 --]]
@@ -600,6 +601,12 @@ local function GenericLeftClick( Id )
 		LuaEvents.VoxDeorumDiplomacyNotificationActivated( Id, voxDeorumDiplomacyData.counterpartID, voxDeorumDiplomacyData.extra )
 		return
 	end
+	-- Vox Deorum: open the newspaper for bundled and generic notification instances
+	local voxDeorumNewspaperData = m_voxDeorumNewspaperData[ Id ]
+	if NotificationTypes.NOTIFICATION_VOX_DEORUM_NEWSPAPER and voxDeorumNewspaperData then
+		LuaEvents.VoxDeorumNewspaperNotificationActivated( Id, voxDeorumNewspaperData.cutoffTurn, voxDeorumNewspaperData.paperId, voxDeorumNewspaperData.ownerId )
+		return
+	end
 	UI.ActivateNotification( Id )
 end
 
@@ -646,6 +653,12 @@ function( Id, type, ... ) -- toolTip, strSummary, iGameValue, iExtraGameData, pl
 	if voxDeorumDiplomacyType and type == voxDeorumDiplomacyType then
 		local _, _, counterpartID, extra = ...
 		g_voxDeorumDiplomacyData[ Id ] = { counterpartID = counterpartID, extra = extra }
+	end
+	-- Vox Deorum: read the issue identity and real owner from the native notification
+	local voxDeorumNewspaperType = NotificationTypes.NOTIFICATION_VOX_DEORUM_NEWSPAPER
+	if voxDeorumNewspaperType and type == voxDeorumNewspaperType then
+		local _, _, cutoffTurn, paperId, ownerId = ...
+		m_voxDeorumNewspaperData[ Id ] = { cutoffTurn = cutoffTurn, paperId = paperId, ownerId = ownerId }
 	end
 
 	local name = not g_ActiveNotifications[ Id ] and (g_notificationNames[ type ] or "Generic")
@@ -708,6 +721,7 @@ local function RemoveNotificationID( Id )
 	local index = g_ActiveNotifications[ Id ]
 	g_ActiveNotifications[ Id ] = nil
 	g_voxDeorumDiplomacyData[ Id ] = nil
+	m_voxDeorumNewspaperData[ Id ] = nil -- Vox Deorum: discard the removed notice's target
 	local instance = g_NotificationButtons[ index ]
 	if instance then
 		for i = 1, #instance do

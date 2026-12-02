@@ -8,7 +8,6 @@ import tempfile
 from pathlib import Path
 import argparse
 from queue import Queue
-import sys
 
 class Config(Enum):
     Release = 0

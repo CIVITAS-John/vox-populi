@@ -16279,7 +16279,6 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 	size_t BeginColorPrefixFound;
 	std::string strColorSuffix = "]";
 	size_t BeginColorSuffixFound;
-	size_t PlaceholderPos;
 	std::string strIntensePositiveColor = "[COLOR_INTENSE_POSITIVE_TEXT]";
 	std::string strFullPositiveColor = "[COLOR_POSITIVE_TEXT]";
 	std::string strModeratePositiveColor = "[COLOR_MODERATE_POSITIVE_TEXT]";
@@ -16347,7 +16346,7 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 			strOutput.insert(0, strIntensePositiveColor);
 		}
 
-		PlaceholderPos = strOutput.find("%d");
+		const size_t PlaceholderPos = strOutput.find("%d");
 		// Vox Deorum: Replace %d placeholder with actual value
 		if (PlaceholderPos != string::npos)
 		{
@@ -16898,8 +16897,8 @@ int CvLuaPlayer::lGetTotalValueToMe(lua_State* L)
 {
 	CvPlayerAI* pkThisPlayer = GetInstance(L);
 	CvDeal* pkDeal = CvLuaDeal::GetInstance(L, 2);
-	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 	int iResult = 0;
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 	iResult = pkThisPlayer->GetDealAI()->GetDealValue(pkDeal, bTreatAsHumanToHuman);
 	if (iResult < 0)
 	{

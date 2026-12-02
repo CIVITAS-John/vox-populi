@@ -15,8 +15,8 @@
 #include "CvGrandStrategyAI.h"
 #include "CvCitySpecializationAI.h"
 #include "cvStopWatch.h"
-#include "CvSpanSerialization.h"
 #include "CvConnectionService.h"
+#include "CvSpanSerialization.h"
 
 // must be included after all other headers
 #include "VoxDeorumRL/VoxRlCapture.h"

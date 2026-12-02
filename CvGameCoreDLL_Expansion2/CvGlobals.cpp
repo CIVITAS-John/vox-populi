@@ -2438,6 +2438,20 @@ PlayerTypes GetCurrentPlayer()
 }
 
 #ifdef WIN32
+// Vox Deorum: When true, suppress all blocking MessageBoxA dialogs so the process
+// terminates quickly and can be auto-retried by the bridge service.
+static bool g_bVoxDeorumMode = false;
+
+void SetVoxDeorumMode()
+{
+	g_bVoxDeorumMode = true;
+}
+
+bool IsVoxDeorumMode()
+{
+	return g_bVoxDeorumMode;
+}
+
 #if defined(MOD_DEBUG_MINIDUMP)
 /************************************************************************************************/
 /* MINIDUMP_MOD                           04/10/11                                terkhen       */
@@ -2494,20 +2508,6 @@ static bool g_bPreconditionFired = false;
 void SetPreconditionFired()
 {
 	g_bPreconditionFired = true;
-}
-
-// Vox Deorum: When true, suppress all blocking MessageBoxA dialogs so the process
-// terminates quickly and can be auto-retried by the bridge service.
-static bool g_bVoxDeorumMode = false;
-
-void SetVoxDeorumMode()
-{
-	g_bVoxDeorumMode = true;
-}
-
-bool IsVoxDeorumMode()
-{
-	return g_bVoxDeorumMode;
 }
 
 // MessageBox constants (not included in minimal Windows headers)

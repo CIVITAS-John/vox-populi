@@ -1928,7 +1928,6 @@ void CvUnit::grantExperienceFromLostPromotions(int iNumLost)
 }
 
 //	--------------------------------------------------------------------------------
-// Vox Deorum: distinguishes actual gifts from other cross-owner conversions.
 void CvUnit::convert(CvUnit* pUnit, bool bIsUpgrade, bool bIsGift)
 {
 	VALIDATE_OBJECT();
@@ -6294,7 +6293,6 @@ void CvUnit::gift(bool bTestTransport)
 
 	if (pGiftUnit != NULL)
 	{
-		// Vox Deorum: mark this cross-owner conversion as an actual gift.
 		pGiftUnit->convert(this, false, true);
 		pGiftUnit->setupGraphical();
 
@@ -34171,7 +34169,6 @@ int CvUnit::TurnsToReachTarget(const CvPlot* pTarget, bool bIgnoreUnits, bool bI
 	return TurnsToReachTarget(pTarget,iFlags,iTargetTurns);
 }
 
-//	--------------------------------------------------------------------------------
 // Returns 0 or INT_MAX when cheap arrival checks settle the result; -1 requires a path search.
 int CvUnit::GetTurnsToReachTargetEstimate(const CvPlot* pTarget, int iFlags, int iTargetTurns) const
 {

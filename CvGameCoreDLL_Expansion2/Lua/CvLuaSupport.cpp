@@ -23,7 +23,6 @@
 #include "CvLuaGame.h"
 #include "CvLuaPlayer.h"
 #include "CvLuaTeam.h"
-#include "../CvConnectionService.h"
 #include "CvLuaCity.h"
 #include "CvLuaPlot.h"
 #include "CvLuaUnit.h"
@@ -31,6 +30,8 @@
 #include "CvLuaDeal.h"
 #include "CvLuaArea.h"
 #include "CvLuaLeague.h"
+
+#include "../CvConnectionService.h"
 
 #pragma warning(disable:4800 ) //forcing value to bool 'true' or 'false'
 

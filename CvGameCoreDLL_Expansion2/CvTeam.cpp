@@ -4067,11 +4067,11 @@ void CvTeam::makeHasMet(TeamTypes eIndex, bool bSuppressMessages)
 		return;
 
 	m_abHasMet[eIndex] = true;
+	SetTurnTeamMet(eIndex, GC.getGame().getGameTurn());
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		VoxRlCapture::GetInstance().NoteTeamRelationChanged(GetID(), eIndex);
-	SetTurnTeamMet(eIndex, GC.getGame().getGameTurn());
 
 	updateTechShare();
 
@@ -4323,8 +4323,8 @@ void CvTeam::setAtWar(TeamTypes eIndex, bool bNewValue, bool bAggressorPacifier)
 	if (eIndex == GetID())
 		return;
 
-	const bool bWarChanged = m_abAtWar[eIndex] != bNewValue;
 	m_abAggressorPacifier[eIndex] = bAggressorPacifier;
+	const bool bWarChanged = m_abAtWar[eIndex] != bNewValue;
 	m_abAtWar[eIndex] = bNewValue;
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.

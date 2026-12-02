@@ -15,6 +15,10 @@
 
 #undef min
 
+// Vox Deorum: Dialog suppression for crash auto-retry
+void SetVoxDeorumMode();
+bool IsVoxDeorumMode();
+
 void CvPreconditionDlg(const char* expr, const char* szFile, unsigned int uiLine, const char* msg);
 const char* ShortenFilePath(const char* szFile);
 
@@ -24,10 +28,6 @@ const char* GetLastMiniDumpPath();
 #endif
 
 void SetPreconditionFired();
-
-// Vox Deorum: Dialog suppression for crash auto-retry
-void SetVoxDeorumMode();
-bool IsVoxDeorumMode();
 
 inline int sqrti(int input)
 {

@@ -90,10 +90,10 @@ void CvBuilderTaskingAI::Uninit(void)
 	m_eFalloutFeature = NO_FEATURE;
 	m_eFalloutRemove = NO_BUILD;
 
-	m_uniqueImprovements.clear();
-
-	//a plan from a previous game would otherwise survive the longer refresh cadence
+	// A plan from a previous game would otherwise survive the longer refresh cadence.
 	m_canalWantedPlots.clear();
+
+	m_uniqueImprovements.clear();
 }
 
 template<typename BuilderTaskingAI, typename Visitor>
