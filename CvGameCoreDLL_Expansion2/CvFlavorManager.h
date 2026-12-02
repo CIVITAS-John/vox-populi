@@ -112,6 +112,7 @@ public:
 
 private:
 
+	int GetDefaultPersonalityFlavorForDiplomacy(FlavorTypes eType);
 	void RandomizeWeights();
 	void BroadcastFlavorsToCities(const CvEnumMap<FlavorTypes, int>& piDeltaFlavorValues, const char* reason, bool effectstart);
 	void BroadcastFlavorsToNonCities(const CvEnumMap<FlavorTypes, int>& piDeltaFlavorValues, const char* reason, bool effectstart);

@@ -406,22 +406,11 @@ CvEnumMap<FlavorTypes, int>& CvFlavorManager::GetAllPersonalityFlavors()
 	return m_piPersonalityFlavor;
 }
 
-/// Retrieve the value of one Personality flavor, modified for the diplomacy AI
-int CvFlavorManager::GetPersonalityFlavorForDiplomacy(FlavorTypes eType)
+/// Vox Deorum: Convert the default personality flavor to the diplomacy scale.
+int CvFlavorManager::GetDefaultPersonalityFlavorForDiplomacy(FlavorTypes eType)
 {
-	if ((int)eType < 0 || (int)eType >= GC.getNumFlavorTypes()) return 0;
-
-	// Vox Deorum: Override with custom flavor if active
-	if (m_bHasCustomFlavors)
-	{
-		// Convert MCP value (0-100) to 1-10 range
-		int mcpValue = m_CustomFlavors[eType];
-		int iValue = (int)(mcpValue / 10.0f + 0.5f); // Round to 0-10
-		return range(iValue, 1, 10); // Clamp to 1-10 for diplomacy
-	}
-
-	int iMax = range(GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
-	int iRawValue = GetPersonalityIndividualFlavor(eType);
+    int iMax = /*10*/ range(GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
+    int iRawValue = GetPersonalityIndividualFlavor(eType);
 
 	// If the flavor was zeroed out, always return the minimum value
 	if (iRawValue == 0)
@@ -438,6 +427,23 @@ int CvFlavorManager::GetPersonalityFlavorForDiplomacy(FlavorTypes eType)
 	// If Max isn't 10, map [1..iMax] -> [1..10] with rounding to nearest
 	int iScaled = ((iRawValue - 1) * 9 + (iMax - 1) / 2) / (iMax - 1) + 1;
 	return range(iScaled, 1, 10);
+}
+
+/// Retrieve the value of one Personality flavor, modified for the diplomacy AI
+int CvFlavorManager::GetPersonalityFlavorForDiplomacy(FlavorTypes eType)
+{
+	if ((int)eType < 0 || (int)eType >= GC.getNumFlavorTypes()) return 0;
+
+	// Vox Deorum: Override with custom flavor if active
+	if (m_bHasCustomFlavors)
+	{
+		// Convert MCP value (0-100) to 1-10 range
+		int mcpValue = m_CustomFlavors[eType];
+		int iValue = (int)(mcpValue / 10.0f + 0.5f); // Round to 0-10
+		return range(iValue, 1, 10); // Clamp to 1-10 for diplomacy
+	}
+
+	return GetDefaultPersonalityFlavorForDiplomacy(eType);
 }
 
 // PRIVATE METHODS

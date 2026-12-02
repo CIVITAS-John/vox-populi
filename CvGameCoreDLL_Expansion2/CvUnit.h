@@ -712,9 +712,11 @@ public:
 	static int CalcExperienceTimes100ForConvert(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, int iExperienceTimes100);
 	void grantExperienceFromLostPromotions(int iNumLost);
 
-	// Vox Deorum: distinguishes actual gifts from other cross-owner conversions.
-	void convert(CvUnit* pUnit, bool bIsUpgrade, bool bIsGift = false);
+	void convert(CvUnit* pUnit, bool bIsUpgrade, bool bIsGift);
 	void kill(bool bDelay, PlayerTypes ePlayer = NO_PLAYER);
+
+	// Vox Deorum: Keep the pre-5.5 Lua conversion path from classifying a conversion as a gift.
+	void convert(CvUnit* pUnit, bool bIsUpgrade) { convert(pUnit, bIsUpgrade, false); }
 
 	void doTurn();
 	bool isActionRecommended(int iAction);

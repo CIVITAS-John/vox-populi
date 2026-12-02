@@ -4744,7 +4744,7 @@ bool CvBeliefHelpers::ConvertBarbarianUnit(const CvUnit *pByUnit, CvUnit* pUnit)
 	// Convert the barbarian into our unit
 	pNewUnit = pPlayer->initUnit(pUnit->getUnitType(), pUnit->getX(), pUnit->getY(), pUnit->AI_getUnitAIType(), REASON_CONVERT, true /*bNoMove*/, false);
 	ASSERT(pNewUnit, "pNewUnit is not assigned a valid value");
-	pNewUnit->convert(pUnit, false);
+	pNewUnit->convert(pUnit, false, false);
 	pNewUnit->setupGraphical();
 	pNewUnit->finishMoves(); // No move first turn
 

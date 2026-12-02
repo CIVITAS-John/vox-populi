@@ -793,36 +793,12 @@ CvArmyAI* CvAIOperation::PrepareMove(SAIOperationMoveStart& start)
 		return NULL;
 	}
 
-	start.fVarX = start.fVarY = 0.0f;
-	start.pCenter = pThisArmy->GetCenterOfMass(false, &start.fVarX, &start.fVarY);
+	float fOldVarX, fOldVarY;
+	CvPlot* pOldCOM = pThisArmy->GetCenterOfMass(false,&fOldVarX,&fOldVarY);
+	start.pCenter = pOldCOM;
+	start.fVarX = pOldCOM ? fOldVarX : 0.0f;
+	start.fVarY = pOldCOM ? fOldVarY : 0.0f;
 	return pThisArmy;
-}
-
-// Vox Deorum: runs the post-movement abort check, releases on abort and stamps a successful move pass.
-bool CvAIOperation::FinishMove(CvArmyAI* pThisArmy, const SAIOperationMoveStart& start)
-{
-	//this might cause us to abort
-	if (ShouldAbort())
-	{
-		pThisArmy->ReleaseAllUnits();
-		return false;
-	}
-
-	//exclude rapid response ops etc
-	if (pThisArmy->GetNumSlotsFilled()>3)
-	{
-		float fNewVarX;
-		float fNewVarY;
-		//center of mass should be moving
-		CvPlot* pNewCOM = pThisArmy->GetCenterOfMass(false, &fNewVarX, &fNewVarY);
-		if (pNewCOM == start.pCenter && fNewVarX >= max(5.f, start.fVarX) && fNewVarY >= max(5.f, start.fVarY))
-		{
-			OutputDebugString(CvString::format("Warning: Operation %d with army at (%d,%d) not making movement progress!\n", m_iID, pNewCOM->getX(), pNewCOM->getY()).c_str());
-		}
-	}
-
-	SetLastTurnMoved(GC.getGame().getGameTurn());
-	return true;
 }
 
 // Vox Deorum: dispatches native movement between the same prepare and finish used by the loop.
@@ -852,6 +828,32 @@ bool CvAIOperation::Move()
 	}
 
 	return FinishMove(pThisArmy, start);
+}
+
+// Vox Deorum: runs the post-movement abort check, releases on abort and stamps a successful move pass.
+bool CvAIOperation::FinishMove(CvArmyAI* pThisArmy, const SAIOperationMoveStart& start)
+{
+	//this might cause us to abort
+	if (ShouldAbort())
+	{
+		pThisArmy->ReleaseAllUnits();
+		return false;
+	}
+
+	//exclude rapid response ops etc
+	if (pThisArmy->GetNumSlotsFilled()>3)
+	{
+		float fNewVarX, fNewVarY;
+		//center of mass should be moving
+		CvPlot* pNewCOM = pThisArmy->GetCenterOfMass(false, &fNewVarX, &fNewVarY);
+		if (pNewCOM == start.pCenter && fNewVarX >= max(5.f, start.fVarX) && fNewVarY >= max(5.f, start.fVarY))
+		{
+			OutputDebugString(CvString::format("Warning: Operation %d with army at (%d,%d) not making movement progress!\n", m_iID, pNewCOM->getX(), pNewCOM->getY()).c_str());
+		}
+	}
+
+	SetLastTurnMoved(GC.getGame().getGameTurn());
+	return true;
 }
 
 // Vox Deorum: applies the native stage transition once the operation has finished its move pass.
@@ -2158,8 +2160,8 @@ CvPlot* CvAIOperationCivilianFoundCity::FindBestTargetForUnit(CvUnit* pUnit)
 /// If at target, cash in; if at muster point, merge merchant and escort and move out
 bool CvAIOperationCivilianMerchantDelegation::PerformMission(CvUnit* pMerchant)
 {
-	// we can perform this mission on any plot of the target city-state
-	if (!pMerchant || pMerchant->plot()->getOwner() != GetTargetPlot()->getOwner() || !pMerchant->canMove())
+	CvPlot* pTargetPlot = GetTargetPlot();
+	if (!pMerchant || !pTargetPlot || !pMerchant->plot() || pMerchant->plot()->getOwner() != pTargetPlot->getOwner() || !pMerchant->canMove())
 		return false;
 
 	//venetian merchant sometimes wants to buy the whole shop
@@ -2234,7 +2236,7 @@ CvPlot* CvAIOperationCivilianDiplomatDelegation::FindBestTargetForUnit(CvUnit* p
 bool CvAIOperationCivilianDiplomatDelegation::PerformMission(CvUnit* pDiplomat)
 {
 	// we can perform this mission on any plot of the target city-state
-	if (!pDiplomat || pDiplomat->plot()->getOwner() != GetTargetPlot()->getOwner() || !pDiplomat->canMove())
+	if (!pDiplomat || !GetTargetPlot() || !pDiplomat->plot() || pDiplomat->plot()->getOwner() != GetTargetPlot()->getOwner() || !pDiplomat->canMove())
 		return false;
 
 	if(pDiplomat->canTrade(pDiplomat->plot()))
@@ -2285,7 +2287,7 @@ CvPlot* CvAIOperationCivilianConcertTour::FindBestTargetForUnit(CvUnit* pUnit)
 bool CvAIOperationCivilianConcertTour::PerformMission(CvUnit* pMusician)
 {
 	// we can perform this mission on any plot of the target player
-	if (!pMusician || pMusician->plot()->getOwner() != GetTargetPlot()->getOwner() || !pMusician->canMove())
+	if (!pMusician || !GetTargetPlot() || !pMusician->plot() || pMusician->plot()->getOwner() != GetTargetPlot()->getOwner() || !pMusician->canMove())
 		return false;
 
 	if(pMusician->canBlastTourism(pMusician->plot()))
