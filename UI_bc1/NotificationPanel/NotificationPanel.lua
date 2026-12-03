@@ -327,6 +327,11 @@ for k, v, w in ([[
 		g_notificationBundled[ n ] = w ~= ""
 	end
 end
+-- Vox Deorum: use the newspaper artwork only when the mod registers its notification type.
+local voxDeorumNewspaperType = NotificationTypes.NOTIFICATION_VOX_DEORUM_NEWSPAPER
+if voxDeorumNewspaperType then
+	g_notificationNames[ voxDeorumNewspaperType ] = "VoxDeorumNewspaper"
+end
 --for k,v in pairs(NotificationTypes) do print( k, g_notificationNames[v], g_notificationBundled[v] and "Bundled" or "Single" ) end
 
 -------------------------------------------------
@@ -610,7 +615,6 @@ function( Id, type, ... ) -- toolTip, strSummary, iGameValue, iExtraGameData, pl
 		g_voxDeorumDiplomacyData[ Id ] = { counterpartID = counterpartID, extra = extra }
 	end
 	-- Vox Deorum: read the issue identity and real owner from the native notification
-	local voxDeorumNewspaperType = NotificationTypes.NOTIFICATION_VOX_DEORUM_NEWSPAPER
 	if voxDeorumNewspaperType and type == voxDeorumNewspaperType then
 		local _, _, cutoffTurn, paperId, ownerId = ...
 		m_voxDeorumNewspaperData[ Id ] = { cutoffTurn = cutoffTurn, paperId = paperId, ownerId = ownerId }
