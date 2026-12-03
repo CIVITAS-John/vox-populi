@@ -34,6 +34,10 @@ Opens an IPC channel that exposes the game's internal state to external services
 static const char* const s_szFunctionsKey = "VoxDeorum.Functions";
 static const char* const s_szCallbacksKey = "VoxDeorum.Callbacks";
 
+// Nesting allowed when parsing bridge JSON. ArduinoJson's default of 10 is too shallow for
+// rich-text payloads such as newspaper issues, whose link targets sit about 11 levels deep.
+static const uint8_t s_iJsonNestingLimit = 32;
+
 // Push one of our private registry tables onto L's stack, creating it if it is missing.
 // Setup creates both tables before any concurrent access. The create-if-missing check is
 // not thread safe, so it only serves registrations that run before Setup (on the
@@ -1131,7 +1135,8 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 {
 	// Clear and reuse the read buffer for main thread message processing
 	m_pMainThreadReadBuffer->clear();
-	DeserializationError error = deserializeJson(*m_pMainThreadReadBuffer, messageJson);
+	DeserializationError error = deserializeJson(*m_pMainThreadReadBuffer, messageJson,
+		DeserializationOption::NestingLimit(s_iJsonNestingLimit));
 
 	if (error)
 	{
@@ -1207,7 +1212,8 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 			}
 
 			DynamicJsonDocument argsDoc(262144);
-			DeserializationError argsError = deserializeJson(argsDoc, argsStr);
+			DeserializationError argsError = deserializeJson(argsDoc, argsStr,
+				DeserializationOption::NestingLimit(s_iJsonNestingLimit));
 			if (argsError)
 			{
 				std::stringstream ss;
@@ -3226,7 +3232,8 @@ void CvConnectionService::ProcessExternalCallResult(lua_State* L, const External
 		if (!result.strData.empty())
 		{
 			DynamicJsonDocument doc(8192);
-			DeserializationError error = deserializeJson(doc, result.strData);
+			DeserializationError error = deserializeJson(doc, result.strData,
+				DeserializationOption::NestingLimit(s_iJsonNestingLimit));
 			
 			if (!error)
 			{
