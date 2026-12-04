@@ -165,6 +165,27 @@ local g_isPopupUp = false
 local g_requestTopPanelUpdate, g_requestToolTipControl, g_requestToolTipFunction
 local g_toolTipHandler = {}
 
+local function FormatCityCostPercentHundredths( iHundredths )
+	if iHundredths % 100 == 0 then
+		return tostring( math.floor( iHundredths / 100 ) )
+	end
+	if iHundredths % 10 == 0 then
+		return string.format( "%.1f", iHundredths / 100 )
+	end
+	return string.format( "%.2f", iHundredths / 100 )
+end
+
+-- One factor of a cost chain with its sign, e.g. "x1.16". bDivisor makes it a
+-- division and flips the colour: a cost divided by the factor gets cheaper as it grows.
+local function FormatCostFactor( iPct, bDivisor )
+	local sFactor = L( bDivisor and "TXT_KEY_TP_COST_FACTOR_DIVIDED" or "TXT_KEY_TP_COST_FACTOR_TIMES", FormatCityCostPercentHundredths( iPct ) )
+	if iPct == 100 then
+		return sFactor
+	end
+	local bCheaper = bDivisor and (iPct > 100) or ((not bDivisor) and (iPct < 100))
+	return (bCheaper and "[COLOR_POSITIVE_TEXT]" or "[COLOR_NEGATIVE_TEXT]") .. sFactor .. "[ENDCOLOR]"
+end
+
 local g_options = Modding.OpenUserData( "Enhanced User Interface Options", 1)
 local g_clockFormats = { "%H:%M", "%I:%M %p", "%X", "%c" }
 local g_clockFormat, g_alarmTime
@@ -467,7 +488,7 @@ local function UpdateTopPanelNow()
 	local traitType = "";
 	if g_activePlayer ~= nil then
 		leaderID = g_activePlayer:GetLeaderType();
-		for leaderTraits in DB.Query( "SELECT TraitType FROM Leader_Traits INNER JOIN Leaders on Leaders.Type = LeaderType WHERE Leaders.ID = " .. leaderID ) do
+		for leaderTraits in DB.Query( "SELECT TraitType FROM Leader_Traits INNER JOIN Leaders on Leaders.Type = LeaderType WHERE Leaders.ID = ?", leaderID ) do
 			traitType = leaderTraits.TraitType;
 			break;
 		end
@@ -754,15 +775,15 @@ local function UpdateTopPanelNow()
 
 		if ( iUnitsTotal > iUnitsSupplied ) then
 			if NoParentheses then
-				Controls.UnitSupplyString:SetText( S("  [ICON_WAR] [COLOR_NEGATIVE_TEXT]%i/%i[ENDCOLOR]", iUnitsTotal, iUnitsSupplied ) )
+				Controls.UnitSupplyString:SetText( S("  [ICON_SILVER_FIST] [COLOR_NEGATIVE_TEXT]%i/%i[ENDCOLOR]", iUnitsTotal, iUnitsSupplied ) )
 			else
-				Controls.UnitSupplyString:SetText( S("  [ICON_WAR] [COLOR_NEGATIVE_TEXT]%i/%i[ENDCOLOR]", iUnitsTotal, iUnitsSupplied ) )
+				Controls.UnitSupplyString:SetText( S("  [ICON_SILVER_FIST] [COLOR_NEGATIVE_TEXT]%i/%i[ENDCOLOR]", iUnitsTotal, iUnitsSupplied ) )
 			end
 		else
 			if NoParentheses then
-				Controls.UnitSupplyString:SetText( S("  [ICON_WAR] %i/%i", iUnitsTotal, iUnitsSupplied ) )
+				Controls.UnitSupplyString:SetText( S("  [ICON_SILVER_FIST] %i/%i", iUnitsTotal, iUnitsSupplied ) )
 			else
-				Controls.UnitSupplyString:SetText( S("  [ICON_WAR] (%i/%i)", iUnitsTotal, iUnitsSupplied ) )
+				Controls.UnitSupplyString:SetText( S("  [ICON_SILVER_FIST] (%i/%i)", iUnitsTotal, iUnitsSupplied ) )
 			end
 		end
 
@@ -1166,15 +1187,65 @@ g_toolTipHandler.SciencePerTurn = function()-- control )
 			tips:insertLocalizedIf( scienceFromDiplomacy < 0 and "TXT_KEY_TP_NEGATIVE_SCIENCE_FROM_DIPLOMACY", -scienceFromDiplomacy )
 		end
 
-		-- Compatibility with Gazebo's City-State Diplomacy Mod (CSD) for Brave New World v23
-		if g_activePlayer.GetScienceRateFromMinorAllies then
-			tips:insertLocalizedIfNonZeroFormatDecimal( "TXT_KEY_MINOR_SCIENCE_FROM_LEAGUE_ALLIES", g_activePlayer:GetScienceRateFromMinorAllies() )
-		end
-
 		-- Let people know that building more cities makes techs harder to get
 		if bnw_mode and g_isBasicHelp then
 			tips:insert( "" )
-			tips:insert( L( "TXT_KEY_TP_TECH_CITY_COST", Game.GetNumCitiesTechCostMod() * ( 100 + ( civBE_mode and g_activePlayer:GetNumCitiesResearchCostDiscount() or 0 ) ) / 100 ) )
+			local iTech = g_activePlayer:GetCurrentResearch()
+			
+			-- Display Technology cost modifier effects like dll does.
+			local totalCost, baseCost, cityCost, nextCityDelta, cHundredths, eHundredths, N_actual, baseFormulaHundredths, scalingFormulaHundredths = g_activePlayer:GetResearchCityCostBreakdown( iTech )
+			local bHasDiscounts = false
+			
+			if iTech >= 0 then
+				local iKnownWithTech, iTotalKnown, iCatchupModTimes100, iScholarDiscountTimes100, iAlliesDiscountTimes100, iBaseTeamCost, iPrereqModTimes100, iPreScholarModPct, iScholarModPct, iFinalResearchModPct = g_activePlayer:GetResearchTechDiscountBreakdown( iTech )
+				bHasDiscounts = (iCatchupModTimes100 > 0) or (iPrereqModTimes100 > 0) or (iScholarDiscountTimes100 > 0) or (iAlliesDiscountTimes100 > 0)
+				
+				-- As above, but the discounts sum into one divisor: a single division
+				if bHasDiscounts then
+					tips:insert( L( "TXT_KEY_TP_TECH_COST_BASE", iBaseTeamCost ) )
+
+					-- the divisor is one number, but Scholars in Residence splits it in two
+					local sScholarSplit = (iScholarModPct ~= 0 and iPreScholarModPct ~= 0) and ( " " .. L( "TXT_KEY_TP_TECH_DISCOUNT_SCHOLAR_SPLIT", FormatCityCostPercentHundredths( 100 + iPreScholarModPct ), FormatCityCostPercentHundredths( 100 + iScholarModPct ) ) ) or ""
+					tips:insert( L( "TXT_KEY_TP_TECH_DISCOUNT_HEADER", FormatCostFactor( iFinalResearchModPct, true ), sScholarSplit ) )
+
+					-- Catch-up: always-on when known civs have this tech (30% max in CP, 10% in VP)
+					if iCatchupModTimes100 > 0 then
+						local sCatchupPct = FormatCityCostPercentHundredths( iCatchupModTimes100 )
+						tips:insert( "    " .. L( "TXT_KEY_TP_TECH_CATCHUP_DISCOUNT", sCatchupPct, iKnownWithTech, iTotalKnown ) )
+					end
+
+					if iPrereqModTimes100 > 0 then
+						local sPrereqPct = FormatCityCostPercentHundredths( iPrereqModTimes100 )
+						tips:insert( "    " .. L( "TXT_KEY_TP_TECH_PREREQ_DISCOUNT", sPrereqPct ) )
+					end
+					
+					-- Scholars in Residence base discount (VP only)
+					if iScholarDiscountTimes100 > 0 then
+						local iScholarPct = math.floor( iScholarDiscountTimes100 / 100 )
+						tips:insert( "    " .. L( "TXT_KEY_TP_TECH_SCHOLAR_DISCOUNT", iScholarPct ) )
+					end
+					
+					-- Allies discount (VP only, requires Scholars in Residence + allies)
+					if iAlliesDiscountTimes100 > 0 then
+						local iAlliesPct = math.floor( iAlliesDiscountTimes100 / 100 )
+						local iMinorAllies = g_activePlayer:GetNumCSAllies()
+						tips:insert( "    " .. L( "TXT_KEY_TP_TECH_ALLIES_DISCOUNT", iAlliesPct, iMinorAllies ) )
+					end
+
+					tips:insert( L( "TXT_KEY_TP_TECH_COST_TOTAL", baseCost ) )
+					
+					tips:insert( "" )
+				end
+			end
+			
+			local baseFormulaStr = FormatCityCostPercentHundredths( baseFormulaHundredths )
+			local scalingFormulaStr = FormatCityCostPercentHundredths( scalingFormulaHundredths )
+			local cStr = FormatCityCostPercentHundredths( cHundredths )
+			local eStr = FormatCityCostPercentHundredths( eHundredths )
+			tips:insert( L( "TXT_KEY_TP_TECH_CITY_COST", baseFormulaStr, N_actual, scalingFormulaStr ) )
+			if totalCost >= 0 then
+				tips:insert( L( "TXT_KEY_TP_TECH_CITY_COST_DETAIL", totalCost, baseCost, cityCost, nextCityDelta, cStr, eStr, N_actual, L( bHasDiscounts and "TXT_KEY_TP_COST_ADJUSTED_LABEL" or "TXT_KEY_TP_COST_BASE_LABEL" ) ) )
+			end
 		end
 	end
 
@@ -1514,7 +1585,7 @@ if civ5_mode then
 			local BoredomUnhappiness = g_activePlayer:GetUnhappinessFromBoredom();
 			local ReligiousUnrestUnhappiness = g_activePlayer:GetUnhappinessFromReligiousUnrest();
 			local BuildingsUnhappiness = g_activePlayer:GetUnhappinessFromBuildings();
-			local UrbanizationUnhappiness = g_activePlayer:GetUnhappinessFromCitySpecialists() / 100;
+			local UrbanizationUnhappiness = g_activePlayer:GetUnhappinessFromCitySpecialists();
 			local UrbanizationPuppetUnhappiness = g_activePlayer:GetUnhappinessFromPuppetCitySpecialists();
 
 			tips:insert( "[COLOR:255:150:150:255]" )
@@ -1873,8 +1944,66 @@ g_toolTipHandler.CultureString = function()-- control )
 		-- Let people know that building more cities makes policies harder to get
 
 		if g_isBasicHelp then
+			local totalCost, baseCost, cityCost, nextCityDelta, cHundredths, eHundredths, N_actual, baseFormulaHundredths, scalingFormulaHundredths, iBasePolicyCostBeforeDiscount, iPolicyMultiplierPct, iTenetPenaltyPct, iTenetsAdopted, iTenetTier1PenaltyPct, iTenetTier2PenaltyPct, iTenetTier3PenaltyPct, iDifficultyPct = g_activePlayer:GetNextPolicyCostBreakdown()
+			local _, iPoliciesModPct, iBuildingsModPct, iMinorCivsModPct, iTraitsModPct, iUncappedPolicyModPct, iPolicyDiscountCapPct = g_activePlayer:GetPolicyCostModifierBreakdown()
+			local bTenetExplainer = g_activePlayer:GetNumPolicies(true, false) >= 17 or iTenetsAdopted > 0
+			if bTenetExplainer then
+				tips:insert( "" )
+				tips:insert( L( "TXT_KEY_TP_POLICY_TENET_PENALTY_EXPLAINER", iTenetTier1PenaltyPct, iTenetTier2PenaltyPct, iTenetTier3PenaltyPct ) )
+			end
+			-- Base (game speed included), one line per multiplication, then the result.
+			-- Discount sources are sub-lines: they sum into one multiplier.
+			-- Tenets first, under the explainer
+			local bAdjusted = (iPolicyMultiplierPct ~= 100) or (iTenetPenaltyPct > 0 and iTenetsAdopted > 0) or (iDifficultyPct ~= 100)
+			if bAdjusted then
+				if not bTenetExplainer then
+					tips:insert( "" )
+				end
+				tips:insert( L( "TXT_KEY_TP_POLICY_COST_BASE", iBasePolicyCostBeforeDiscount ) )
+
+				if iTenetPenaltyPct > 0 and iTenetsAdopted > 0 then
+					tips:insert( L( "TXT_KEY_TP_POLICY_TENET_PENALTY", FormatCostFactor( 100 + iTenetPenaltyPct, false ), iTenetsAdopted ) )
+				end
+
+				if iPolicyMultiplierPct ~= 100 then
+					local sCappedNote = (iUncappedPolicyModPct < iPolicyDiscountCapPct) and ( " " .. L( "TXT_KEY_TP_POLICY_DISCOUNT_CAPPED", iPolicyDiscountCapPct ) ) or ""
+					tips:insert( L( "TXT_KEY_TP_POLICY_DISCOUNT_HEADER", FormatCostFactor( iPolicyMultiplierPct, false ), sCappedNote ) )
+
+					local iPoliciesDiscountPct = math.max( 0, -iPoliciesModPct )
+					if iPoliciesDiscountPct > 0 then
+						tips:insert( "    " .. L( "TXT_KEY_TP_POLICY_DISCOUNT_FROM_POLICIES", iPoliciesDiscountPct ) )
+					end
+
+					local iBuildingsDiscountPct = math.max( 0, -iBuildingsModPct )
+					if iBuildingsDiscountPct > 0 then
+						tips:insert( "    " .. L( "TXT_KEY_TP_POLICY_DISCOUNT_FROM_BUILDINGS", iBuildingsDiscountPct ) )
+					end
+
+					local iMinorCivsDiscountPct = math.max( 0, -iMinorCivsModPct )
+					if iMinorCivsDiscountPct > 0 then
+						tips:insert( "    " .. L( "TXT_KEY_TP_POLICY_DISCOUNT_FROM_MINOR_CIVS", iMinorCivsDiscountPct ) )
+					end
+
+					local iTraitsDiscountPct = math.max( 0, -iTraitsModPct )
+					if iTraitsDiscountPct > 0 then
+						tips:insert( "    " .. L( "TXT_KEY_TP_POLICY_DISCOUNT_FROM_TRAITS", iTraitsDiscountPct ) )
+					end
+				end
+
+				if iDifficultyPct ~= 100 then
+					tips:insert( L( "TXT_KEY_TP_POLICY_DIFFICULTY", FormatCostFactor( iDifficultyPct, false ) ) )
+				end
+
+				tips:insert( L( "TXT_KEY_TP_POLICY_COST_TOTAL", baseCost ) )
+			end
+
 			tips:insert( "" )
-			tips:insert( L("TXT_KEY_TP_CULTURE_CITY_COST", Game.GetNumCitiesPolicyCostMod() * ( 100 + ( civBE_mode and g_activePlayer:GetNumCitiesPolicyCostDiscount() or 0 ) ) / 100 ) )
+			local baseFormulaStr = FormatCityCostPercentHundredths( baseFormulaHundredths )
+			local scalingFormulaStr = FormatCityCostPercentHundredths( scalingFormulaHundredths )
+			local cStr = FormatCityCostPercentHundredths( cHundredths )
+			local eStr = FormatCityCostPercentHundredths( eHundredths )
+			tips:insert( L( "TXT_KEY_TP_CULTURE_CITY_COST", baseFormulaStr, N_actual, scalingFormulaStr ) )
+			tips:insert( L( "TXT_KEY_TP_CULTURE_CITY_COST_DETAIL", totalCost, baseCost, cityCost, nextCityDelta, cStr, eStr, N_actual, L( bAdjusted and "TXT_KEY_TP_COST_ADJUSTED_LABEL" or "TXT_KEY_TP_COST_BASE_LABEL" ) ) )
 		end
 	end
 
@@ -2032,7 +2161,7 @@ if civ5_mode and gk_mode then
 			local tip = ""
 			for _, resource in pairs( g_luxuries) do
 				local resourceID = resource.ID
-				local quantity = g_activePlayer:GetNumResourceTotal( resourceID, false ) + g_activePlayer:GetResourceExport( resourceID ) - g_activePlayer:GetResourcesFromGP(resourceID)
+				local quantity = g_activePlayer:GetNumResourceTotal( resourceID, false ) + g_activePlayer:GetResourceExport( resourceID ) - g_activePlayer:GetResourcesFromGP(resourceID) - g_activePlayer:GetFreeResourceFromPolicies(resourceID)
 				if quantity > 0 then
 					tip = tip .. " " .. ColorizeAbs( quantity ) .. resource.IconString
 				end
@@ -2085,6 +2214,20 @@ if civ5_mode and gk_mode then
 			end
 			if #GPtip > 0 and (LuxuryResourcesMem == 0 or LuxuryResourcesMem == 4) then
 				tips:insert( "[COLOR_POSITIVE_TEXT]" .. L"TXT_KEY_EO_GP_RESOURCES" .. "[ENDCOLOR]" .. GPtip)
+			end
+
+			----------------------------
+			-- Policy Resources
+			----------------------------
+			local PolicyTip = ""
+			for _, resource in pairs( g_luxuries) do
+				local numResourcePolicy = g_activePlayer:GetFreeResourceFromPolicies(resource.ID)
+				if numResourcePolicy > 0 then
+					PolicyTip = PolicyTip .. "[NEWLINE][ICON_BULLET]" .. ColorizeAbs( numResourcePolicy ) .. resource.IconString
+				end
+			end
+			if #PolicyTip > 0 and (LuxuryResourcesMem == 0 or LuxuryResourcesMem == 4) then
+				tips:insert( "[COLOR_POSITIVE_TEXT]" .. L"TXT_KEY_EO_POLICY_RESOURCES" .. "[ENDCOLOR]" .. PolicyTip)
 			end
 
 			----------------------------
@@ -2275,51 +2418,79 @@ if civ5_mode and gk_mode then
 		local iPlayerID = g_activePlayerID;
 		local pPlayer = Players[iPlayerID];
 
-		local iUnitSupplyMod = pPlayer:GetUnitProductionMaintenanceMod();
-		local iUnitsSupplied = pPlayer:GetNumUnitsSupplied();
+		local kSupply = pPlayer:GetUnitSupplyBreakdown();
 		local iUnitsTotal = pPlayer:GetNumUnitsToSupply();
 		local iUnitsTotalMilitary = pPlayer:GetNumMilitaryUnits();
-		local iSupplyFromGreatPeople = pPlayer:GetUnitSupplyFromExpendedGreatPeople();
-		local iPercentPerPop = pPlayer:GetNumUnitsSuppliedByPopulation();
-		local iPerCity = pPlayer:GetNumUnitsSuppliedByCities();
-		local iPerHandicap = pPlayer:GetNumUnitsSuppliedByHandicap();
 		local iUnitsOver = pPlayer:GetNumUnitsOutOfSupply();
-		local iTechReduction = pPlayer:GetTechSupplyReduction();
-		local iCityCountReduction = pPlayer:GetCityCountSupplyReduction();
-		local iWarWearinessPercentReduction = pPlayer:GetSupplyReductionPercentFromWarWeariness();
-		local iWarWearinessReduction = pPlayer:GetSupplyReductionFromWarWeariness();
+		local iUnitSupplyMod = pPlayer:GetUnitProductionMaintenanceMod();
 		local iWarWearinessCostIncrease = pPlayer:GetUnitCostIncreaseFromWarWeariness();
 		local iHighestWarWearyPlayer = pPlayer:GetHighestWarWearinessPlayer();
-		local iPerCityGross = pPlayer:GetNumUnitsSuppliedByCities(true);
-		local iTechReductionPerCity = iPerCityGross - iPerCity;
-		local iPercentPerPopGross = pPlayer:GetNumUnitsSuppliedByPopulation(true);
-		local iTechReductionPerPop = iPercentPerPopGross - iPercentPerPop;
-		local iPerHandicapGross = pPlayer:GetNumUnitsSuppliedByHandicap(true);
-		-- Bonuses from unlisted sources are added to the handicap value
-		local iExtra = iUnitsSupplied - (iPerHandicapGross + iPerCityGross + iPercentPerPopGross + iSupplyFromGreatPeople - iTechReduction - iCityCountReduction - iWarWearinessReduction);
-		iPerHandicap = iPerHandicap + iExtra;
-		iPerHandicapGross = iPerHandicapGross + iExtra;
-		local iTechReductionPerEra = iPerHandicapGross - iPerHandicap;
 
-		local strUnitSupplyToolTip = "";
+		local strText = "";
 		if (iUnitsOver > 0) then
-			strUnitSupplyToolTip = "[COLOR_NEGATIVE_TEXT]";
-			strUnitSupplyToolTip = strUnitSupplyToolTip .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_REACHED_TOOLTIP", iUnitsSupplied, iUnitsOver, -iUnitSupplyMod);
-			strUnitSupplyToolTip = strUnitSupplyToolTip .. "[ENDCOLOR]";
+			strText = "[COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_REACHED_TOOLTIP", kSupply.Total, iUnitsOver, -iUnitSupplyMod) .. "[ENDCOLOR][NEWLINE][NEWLINE]";
 		end
 
-		local strUnitSupplyToolUnderTip = "";
-		if (iHighestWarWearyPlayer == -1) then
-			strUnitSupplyToolUnderTip = Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_REMAINING_TOOLTIP_NOT_WEARY", iUnitsSupplied, iUnitsTotal, iPercentPerPop, iPerCity, iPerHandicap, iWarWearinessPercentReduction, iWarWearinessReduction, iTechReduction, iCityCountReduction, iWarWearinessCostIncrease, iSupplyFromGreatPeople, iUnitsTotalMilitary, iPerCityGross, iTechReductionPerCity, iPercentPerPopGross, iTechReductionPerPop, iPerHandicapGross, iTechReductionPerEra);
-		else
-			local iWarWearyTargetPercent = pPlayer:GetWarWearinessPercent(iHighestWarWearyPlayer);
-			strUnitSupplyToolUnderTip = Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_REMAINING_TOOLTIP", iUnitsSupplied, iUnitsTotal, iPercentPerPop, iPerCity, iPerHandicap, iWarWearinessPercentReduction, iWarWearinessReduction, iTechReduction, iCityCountReduction, iWarWearinessCostIncrease, iSupplyFromGreatPeople, iUnitsTotalMilitary, iPerCityGross, iTechReductionPerCity, iPercentPerPopGross, iTechReductionPerPop, iPerHandicapGross, iTechReductionPerEra, Players[iHighestWarWearyPlayer]:GetCivilizationShortDescription(), iWarWearyTargetPercent);
+		strText = strText .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_HEADER", iUnitsTotalMilitary, iUnitsTotal, kSupply.Total) .. "[NEWLINE]";
+
+		-- Sources first, each with its own reduction; the steps after the subtotal are
+		-- the empire-wide ones. Lines are skipped when their value is neutral, so CP
+		-- (no tech or city count effect) drops them without a mod check here.
+		local sCitiesDetail = "";
+		if (kSupply.CitiesTechDivisorPct ~= 100) then
+			sCitiesDetail = " " .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TECH_DIVISOR", kSupply.CitiesGross, kSupply.CitiesTechDivisorPct);
 		end
-		if (strUnitSupplyToolTip ~= "") then
-			strUnitSupplyToolTip = strUnitSupplyToolTip .. "[NEWLINE][NEWLINE]" .. strUnitSupplyToolUnderTip;
-		else
-			strUnitSupplyToolTip = strUnitSupplyToolUnderTip;
+		strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_CITIES", kSupply.CitiesNet, sCitiesDetail);
+
+		local sPopulationDetail = "";
+		if (kSupply.PopulationTechDivisorPct ~= 100) then
+			sPopulationDetail = " " .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TECH_DIVISOR", kSupply.PopulationGross, kSupply.PopulationTechDivisorPct);
 		end
+		strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_POPULATION", kSupply.PopulationNet, sPopulationDetail);
+
+		local sDifficultyDetail = "";
+		if (kSupply.DifficultyGross ~= kSupply.DifficultyNet) then
+			sDifficultyDetail = " " .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_ERA_PENALTY", kSupply.DifficultyGross, kSupply.DifficultyGross - kSupply.DifficultyNet);
+		end
+		strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_DIFFICULTY", kSupply.DifficultyNet, sDifficultyDetail);
+
+		if (kSupply.GreatPeople ~= 0) then
+			strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_GREAT_PEOPLE", kSupply.GreatPeople);
+		end
+
+		local bAnyEmpireWide = (kSupply.EmpireSizeDivisorPct ~= 100) or (kSupply.DifficultyModifierPct ~= 100) or (kSupply.WarWearinessPct ~= 0);
+		if (bAnyEmpireWide) then
+			strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_SUBTOTAL", kSupply.Subtotal);
+
+			if (kSupply.EmpireSizeDivisorPct ~= 100) then
+				strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_EMPIRE_SIZE", kSupply.EmpireSizeDivisorPct, kSupply.EffectiveCities, kSupply.PerCityPenaltyPct);
+			end
+
+			if (kSupply.DifficultyModifierPct ~= 100) then
+		local sDifficultyFactor = (kSupply.DifficultyModifierPct > 100 and "[COLOR_POSITIVE_TEXT]" or "[COLOR_NEGATIVE_TEXT]") .. kSupply.DifficultyModifierPct .. "%[ENDCOLOR]";
+				strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_DIFFICULTY_MODIFIER", sDifficultyFactor);
+			end
+
+			if (kSupply.WarWearinessPct ~= 0) then
+				strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_WAR_WEARINESS", 100 - kSupply.WarWearinessPct);
+			end
+		end
+
+		strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TOTAL", kSupply.Total);
+
+		if (kSupply.CitiesTechDivisorPct ~= 100 or kSupply.PopulationTechDivisorPct ~= 100) then
+			strText = strText .. "[NEWLINE][NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TECH_EXPLAINER", kSupply.TechProgressPct);
+		end
+
+		if (iHighestWarWearyPlayer ~= -1) then
+			strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_HIGHEST_WEARINESS", Players[iHighestWarWearyPlayer]:GetCivilizationShortDescription(), pPlayer:GetWarWearinessPercent(iHighestWarWearyPlayer));
+		end
+
+		if (iWarWearinessCostIncrease > 0) then
+			strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_UNIT_SUPPLY_BREAKDOWN_UNIT_COST", iWarWearinessCostIncrease);
+		end
+
+		local strUnitSupplyToolTip = strText;
 
 		local tips = table()
 		tips:insert(strUnitSupplyToolTip)
@@ -2466,18 +2637,22 @@ local function ResourcesToolTip( control )
 
 
 				local numResourceGP = g_activePlayer:GetResourcesFromGP(resourceID)
+				local numResourcePolicy = g_activePlayer:GetFreeResourceFromPolicies(resourceID)
 				local numResourceCorp = g_activePlayer:GetResourcesFromCorporation(resourceID)
 				local numResourceFranchises = g_activePlayer:GetResourcesFromFranchises(resourceID)
 				local numResourceCSAlly = g_activePlayer:GetResourceFromCSAlliances(resourceID)
 
 				--want the total, but before GetStrategicResourceMod and GetResourceModFromReligion are applied, so have to remove Misc then add back in parts of it
-				local totalBeforeMod =  g_activePlayer:GetNumResourceTotal( resourceID, false ) - numResourceMisc + numResourceGP + numResourceCorp + numResourceFranchises + numResourceCSAlly
+				local totalBeforeMod =  g_activePlayer:GetNumResourceTotal( resourceID, false ) - numResourceMisc + numResourceGP + numResourcePolicy + numResourceCorp + numResourceFranchises + numResourceCSAlly
 
 				local stratResMod = g_activePlayer:GetStrategicResourceMod()
 				local resourceModRel = g_activePlayer:GetResourceModFromReligion(resourceID)
 
 				if numResourceGP > 0 then
 					tips:insert( "[ICON_BULLET]" .. Colorize(numResourceGP) .. resource.IconString .. " " .. L"TXT_KEY_EO_GP_RESOURCES" )
+				end
+				if numResourcePolicy > 0 then
+					tips:insert( "[ICON_BULLET]" .. Colorize(numResourcePolicy) .. resource.IconString .. " " .. L"TXT_KEY_EO_POLICY_RESOURCES" )
 				end
 				if numResourceCorp > 0 then
 					tips:insert( "[ICON_BULLET]" .. Colorize(numResourceCorp) .. resource.IconString .. " " .. L"TXT_KEY_EO_CORP_RESOURCES" )
@@ -2884,11 +3059,23 @@ local tStrategicResources = {}
 
 for resource in GameInfo.Resources() do
 	local resourceID = resource.ID
-	
+
 	if Game.GetResourceUsageType( resourceID ) == ResourceUsageTypes.RESOURCEUSAGE_STRATEGIC then
-		table.insert(tStrategicResources, resource.StrategicPriority, resource)
+		table.insert(tStrategicResources, resource)
 	end
 end
+
+-- Resources are iterated in ID order, which doesn't match StrategicPriority order,
+-- so sort explicitly. Inserting at the StrategicPriority index instead would rely on
+-- out-of-bounds table.insert positions, which behave differently on LuaJIT vs Lua 5.1
+-- and can leave holes that silently truncate the ipairs() below.
+table.sort(tStrategicResources, function(a, b)
+	if a.StrategicPriority == b.StrategicPriority then
+		return a.ID < b.ID
+	end
+
+	return a.StrategicPriority < b.StrategicPriority
+end)
 
 for i, resource in ipairs(tStrategicResources) do
 	local resourceID = resource.ID

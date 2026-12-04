@@ -12,10 +12,11 @@ WHERE Type = 'TRAIT_GREAT_EXPANSE';
 
 DELETE FROM Trait_FreePromotionUnitCombats WHERE TraitType = 'TRAIT_GREAT_EXPANSE' AND PromotionType = 'PROMOTION_HOMELAND_GUARDIAN_BOOGALOO';
 
-INSERT INTO Trait_FreePromotionUnitCombats
-	(TraitType, UnitCombatType, PromotionType)
+-- dont give AI warmonger eval to this promotion
+INSERT INTO Trait_FreePromotions
+	(TraitType, PromotionType)
 VALUES
-	('TRAIT_GREAT_EXPANSE', 'UNITCOMBAT_RECON', 'PROMOTION_GOODY_HUT_PICKER');
+	('TRAIT_GREAT_EXPANSE', 'PROMOTION_GOODY_HUT_PICKER');
 
 INSERT INTO Trait_TerrainClaimBoost
 	(TraitType, TerrainType)
@@ -145,8 +146,12 @@ SET
 	IsNoRiver = 0
 WHERE Type = 'BUILDING_BUFFALO_POUND';
 
+UPDATE Building_YieldChanges
+SET Yield = (SELECT Yield FROM Building_YieldChanges WHERE BuildingType = 'BUILDING_WELL' AND YieldType = 'YIELD_PRODUCTION') + 1
+WHERE BuildingType = 'BUILDING_BUFFALO_POUND' AND YieldType = 'YIELD_PRODUCTION';
+
 INSERT INTO Building_YieldChangesPerXTiles
 	(BuildingType, YieldType, Yield, NumRequired)
 VALUES
-	('BUILDING_BUFFALO_POUND', 'YIELD_FOOD', 1, 6),
-	('BUILDING_BUFFALO_POUND', 'YIELD_PRODUCTION', 1, 6);
+	('BUILDING_BUFFALO_POUND', 'YIELD_FOOD', 1, 8),
+	('BUILDING_BUFFALO_POUND', 'YIELD_PRODUCTION', 1, 8);

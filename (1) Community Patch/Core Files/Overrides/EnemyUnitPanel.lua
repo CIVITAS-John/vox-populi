@@ -403,7 +403,7 @@ function UpdateCombatSimulator(pMyUnit, pTheirUnit, pMyCity, pTheirCity)
 				iTheirStrength = pTheirUnit:GetMaxDefenseStrength(pToPlot, pMyUnit, pFromPlot, false, iMyRangedSupportDamageInflicted);
 
 				iWithdrawChance = pTheirUnit:GetWithdrawChance(pMyUnit);
-				
+
 				if (iMyRangedSupportDamageInflicted > pTheirUnit:GetCurrHitPoints()) then
 					-- defender killed by RangedSupportFire, no melee combat necessary
 					iMyDamageInflicted = iMyRangedSupportDamageInflicted
@@ -726,11 +726,11 @@ function UpdateCombatSimulator(pMyUnit, pTheirUnit, pMyCity, pTheirCity)
 
 		if pTheirUnit then
 			-- Target is in friendly lands (+ following a different religion)
-			iModifier = pMyUnit:GetCombatVersusOtherReligionOwnLands(pTheirUnit);
+			iModifier = pMyUnit:GetReligionCombatBonusOwnLands(pTheirUnit);
 			nBonus, iMiscModifier = ProcessModifier(iModifier, "TXT_KEY_EUPANEL_FRIENDLY_CITY_BELIEF_BONUS_CBP", nBonus, iMiscModifier, true, true);
 
 			-- Target is in lands friendly to them (+ following a different religion)
-			iModifier = pMyUnit:GetCombatVersusOtherReligionTheirLands(pTheirUnit);
+			iModifier = pMyUnit:GetReligionCombatBonusTheirLands(pTheirUnit);
 			nBonus, iMiscModifier = ProcessModifier(iModifier, "TXT_KEY_EUPANEL_ENEMY_CITY_BELIEF_BONUS_CBP", nBonus, iMiscModifier, true, true);
 		end
 
@@ -1150,7 +1150,7 @@ function UpdateCombatSimulator(pMyUnit, pTheirUnit, pMyCity, pTheirCity)
 
 					-- Defending in friendly lands (+ following a different religion)
 					if pMyUnit then
-						iModifier = pTheirUnit:GetCombatVersusOtherReligionOwnLands(pMyUnit);
+						iModifier = pTheirUnit:GetReligionCombatBonusOwnLands(pMyUnit);
 						nBonus, iMiscModifier = ProcessModifier(iModifier, "TXT_KEY_EUPANEL_FRIENDLY_CITY_BELIEF_BONUS_CBP", nBonus, iMiscModifier, false, true);
 					end
 				else
@@ -1165,7 +1165,7 @@ function UpdateCombatSimulator(pMyUnit, pTheirUnit, pMyCity, pTheirCity)
 
 				-- Defending in lands friendly to the attacker (+ following a different religion)
 				if pMyUnit and pToPlot:IsFriendlyTerritory(eMyPlayer) then
-					iModifier = pTheirUnit:GetCombatVersusOtherReligionTheirLands(pMyUnit);
+					iModifier = pTheirUnit:GetReligionCombatBonusTheirLands(pMyUnit);
 					nBonus, iMiscModifier = ProcessModifier(iModifier, "TXT_KEY_EUPANEL_ENEMY_CITY_BELIEF_BONUS_CBP", nBonus, iMiscModifier, false, true);
 				end
 
@@ -1483,8 +1483,7 @@ function OnMouseOverHex(hexX, hexY)
 		local pHeadCity = UI.GetHeadSelectedCity();
 
 		-- Air units are not combat units; need to check combat strength explicitly
-		-- Also suppress the popup if the unit can be promoted to avoid overlap
-		if pHeadUnit and (pHeadUnit:GetBaseCombatStrength() > 0 or pHeadUnit:GetBaseRangedCombatStrength() > 0) and not pHeadUnit:IsPromotionReady() then
+		if pHeadUnit and (pHeadUnit:GetBaseCombatStrength() > 0 or pHeadUnit:GetBaseRangedCombatStrength() > 0) then
 			if not pHeadUnit:IsRanged() then
 				-- Melee attacks and air strikes
 				local eTeam = Game.GetActiveTeam();

@@ -24,7 +24,7 @@
 			<Text>[NEWLINE] [ICON_BULLET]Advanced Spy Missions are disabled.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_SPY_POINTS_TT">
-			<Text>Your Current [ICON_SPY_POINT] Spy Points: {1_Num}/{2_Threshold}[NEWLINE][NEWLINE]You gain a new Spy whenever the number of [ICON_SPY_POINT] Spy Points exceeds the threshold of {2_Threshold}. The threshold value scales on the number of Civilizations and City-States existing at the start of the game. When the first Civilization reaches Renaissance, or when you reach any later Era, you gain 100 [ICON_SPY_POINT] Spy Points. Some Buildings and Policies also provide [ICON_SPY_POINT] Spy Points.[NEWLINE][NEWLINE]Total Number of [ICON_SPY_POINT] Spy Points ever accumulated: {3_NumTotal}</Text>
+			<Text>Your Current [ICON_SPY_POINT] Spy Points: {1_Num}/{2_Threshold}[NEWLINE][NEWLINE]You gain a new Spy whenever the number of [ICON_SPY_POINT] Spy Points exceeds the threshold of {2_Threshold}.[NEWLINE][NEWLINE]Total Number of [ICON_SPY_POINT] Spy Points ever accumulated: {3_NumTotal}</Text>
 		</Row>
 		<Row Tag="TXT_KEY_EVENT_NO_TECH_STEAL">
 			<Text>[NEWLINE] [ICON_BULLET] No Technologies to steal.</Text>
@@ -196,6 +196,9 @@
 		<Row Tag="TXT_KEY_EO_CITY_SECURITY_PREVIOUS_SPY_MISSIONS_TT">
 			<Text>[NEWLINE][ICON_BULLET]Previous Spy Missions in City: [COLOR_POSITIVE_TEXT]{1_Num}[ENDCOLOR]</Text>
 		</Row>
+		<Row Tag="TXT_KEY_EO_CITY_SECURITY_COUNTERSPY_TT">
+			<Text>[NEWLINE][ICON_BULLET]Current Counterspy Focus: [COLOR_NEGATIVE_TEXT]{1_Num}[ENDCOLOR]</Text>
+		</Row>
 		<Row Tag="TXT_KEY_EO_CITY_SECURITY_POPULATION_TT">
 			<Text>[NEWLINE][ICON_BULLET]City Population: [COLOR_NEGATIVE_TEXT]{1_Num}[ENDCOLOR]</Text>
 		</Row>
@@ -223,6 +226,9 @@
 		</Row>
 		<Row Tag="TXT_KEY_EO_NETWORK_POINTS_POLICIES_TT">
 			<Text>[NEWLINE][ICON_BULLET]Policies: [COLOR_POSITIVE_TEXT]{1_Num}[ENDCOLOR]</Text>
+		</Row>
+		<Row Tag="TXT_KEY_EO_NETWORK_POINTS_RELIGION_TT">
+			<Text>[NEWLINE][ICON_BULLET]Religion: [COLOR_POSITIVE_TEXT]{1_Num}[ENDCOLOR]</Text>
 		</Row>
 		<Row Tag="TXT_KEY_EO_NETWORK_POINTS_COUNTERSPY_NETWORK_TT">
 			<Text>[NEWLINE][ICON_BULLET]Enemy Counterspy Network: [COLOR_NEGATIVE_TEXT]{1_Num}[ENDCOLOR]</Text>
@@ -341,7 +347,7 @@
 			<Text>[COLOR_POSITIVE_TEXT]Married[ENDCOLOR]</Text>
 		</Row>
 		<Row Tag="TXT_KEY_DIPLO_MAJOR_CIV_DIPLO_STATE_MARRIED_TT">
-			<Text>[COLOR_POSITIVE_TEXT]Diplomatic Marriage:[ENDCOLOR] Your [ICON_INFLUENCE] Resting Influence is increased by 75, scaling with Era, and you gain +15% [ICON_GREAT_PEOPLE] Great Person Rate in your [ICON_CAPITAL] Capital.</Text>
+			<Text>[COLOR_POSITIVE_TEXT]Diplomatic Marriage:[ENDCOLOR] Your [ICON_INFLUENCE] Resting Influence is increased by 200 while at peace.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_POP_CSTATE_PROTECTED_BY">
 			<Text>Protected By:</Text>
@@ -384,46 +390,6 @@
 			<Text>Unfortunately, they have nothing to offer you, but as {2: gender *:an?an; other?a;} {2_Personality} City State your [COLOR_POSITIVE_TEXT]friendship increases by {1_NumFriendship}[ENDCOLOR].</Text>
 		</Row>
 		<!-- Quests -->
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_WAR_FORMAL">
-			<Text>They want you to declare war on {1_TargetName:textkey}.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_CONSTRUCT_NATIONAL_WONDER_FORMAL">
-			<Text>They want you to build the {1_NationalWonderName:textkey}.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_GIFT_SPECIFIC_UNIT_FORMAL">
-			<Text>They want you to send them {TXT_KEY_GRAMMAR_A_AN &lt;&lt; {1_UnitName}} with at least {2_XP} XP.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_FIND_CITY_STATE_FORMAL">
-			<Text>They want you to find the City-State of {1_CityStateName:textkey}.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_INFLUENCE_FORMAL">
-			<Text>Diplomatic Missions are temporarily more effective.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_INFLUENCE_TOURISM_FORMAL">
-			<Text>They will reward the player with the highest [ICON_TOURISM] Tourism per turn.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_CONTEST_TOURISM_WINNING_FORMAL">
-			<Text>{TXT_KEY_CITY_STATE_QUEST_INFLUENCE_TOURISM_FORMAL} So far, you have the lead with [ICON_TOURISM] [COLOR_POSITIVE_TEXT]{1_PlayerScore} per turn[ENDCOLOR].</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_CONTEST_TOURISM_LOSING_FORMAL">
-			<Text>{TXT_KEY_CITY_STATE_QUEST_INFLUENCE_TOURISM_FORMAL} So far, the leader has [ICON_TOURISM] {1_LeaderScore} per turn and you have [ICON_TOURISM] [COLOR_POSITIVE_TEXT]{2_PlayerScore} per turn[ENDCOLOR].</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_ARCHAEOLOGY_FORMAL">
-			<Text>Send an archaeologist to a site near this city-state.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_CIRCUMNAVIGATION_FORMAL">
-			<Text>Be the first to circumnavigate the world.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_LIBERATION_FORMAL">
-			<Text>They want you to liberate the city of {1_CityName:textkey}.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_HORDE_FORMAL">
-			<Text>Protect them from a barbarian horde! If there are barbarians next to the city when the quest ends, the city will be [COLOR_NEGATIVE_TEXT]sacked[ENDCOLOR]!</Text>
-		</Row>
-		<Row Tag="TXT_KEY_CITY_STATE_QUEST_REBELLION_FORMAL">
-			<Text>A revolution against their ally is occurring!</Text>
-		</Row>
-
 		<Row Tag="TXT_KEY_CITY_STATE_QUEST_GLOBAL_HEADER">
 			<Text>Global Quests:</Text>
 		</Row>
@@ -517,6 +483,9 @@
 		<Row Tag="TXT_KEY_CO_HISTORIC_EVENT_TRADE_CS">
 			<Text>[ICON_CARAVAN]/[ICON_CARGO_SHIP] Trade with a [ICON_CITY_STATE] City-State</Text>
 		</Row>
+		<Row Tag="TXT_KEY_CO_HISTORIC_EVENT_RELIGION_SPREAD">
+			<Text>[ICON_RELIGION] New City Converts</Text>
+		</Row>
 		<Row Tag="TXT_KEY_CO_HISTORIC_EVENT_ERA_CHANGE_TT">
 			<Text>Each [ICON_RESEARCH] Era you advance to will be a [COLOR_POSITIVE_TEXT]Historic Event[ENDCOLOR]!</Text>
 		</Row>
@@ -544,6 +513,9 @@
 		<Row Tag="TXT_KEY_CO_HISTORIC_EVENT_TRADE_CS_TT">
 			<Text>Each [ICON_INTERNATIONAL_TRADE] Trade Route completed either by land or sea with a [ICON_CITY_STATE] City-State will be a [COLOR_POSITIVE_TEXT]Historic Event[ENDCOLOR]! Unlike trading with a foreign Major City, this amount will be the same sent to all Civilizations.</Text>
 		</Row>
+		<Row Tag="TXT_KEY_CO_HISTORIC_EVENT_RELIGION_SPREAD_TT">
+			<Text>Every conversion of a City to your owned [ICON_RELIGION] Religion for the first time will be a [COLOR_POSITIVE_TEXT]Historic Event[ENDCOLOR]!</Text>
+		</Row>
 
 		<!-- Top panel -->
 		<!-- Science -->
@@ -565,11 +537,12 @@
 		<Row Tag="TXT_KEY_TP_SCIENCE_FROM_ESPIONAGE_NEGATIVE">
 			<Text>[ICON_BULLET][COLOR_NEGATIVE_TEXT]{1_Num}[ENDCOLOR] [ICON_RESEARCH] stolen by enemy [ICON_SPY] Spies.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MINOR_SCIENCE_FROM_LEAGUE_ALLIES">
-			<Text>[ICON_BULLET] [COLOR_POSITIVE_TEXT]-{1_Num}%[ENDCOLOR] [ICON_RESEARCH] cost for technologies known to other civilizations.</Text>
+
+		<Row Tag="TXT_KEY_TP_TECH_SCHOLAR_DISCOUNT">
+			<Text>[COLOR_POSITIVE_TEXT]+{1_Num}%[ENDCOLOR] from Scholars in Residence</Text>
 		</Row>
-		<Row Tag="TXT_KEY_SCIENCE_FUNDING_FROM_LEAGUE">
-			<Text>[ICON_BULLET] [COLOR_POSITIVE_TEXT]+{1_Num}%[ENDCOLOR] [ICON_RESEARCH] from Resolutions</Text>
+		<Row Tag="TXT_KEY_TP_TECH_ALLIES_DISCOUNT">
+			<Text>[COLOR_POSITIVE_TEXT]+{1_Num}%[ENDCOLOR] from {2_Num} allied {2_Num: plural 1?City-State; other?City-States;}</Text>
 		</Row>
 		<!-- Culture -->
 		<Row Tag="TXT_KEY_TP_CULTURE_FROM_ANNEXED_MINORS">
@@ -745,17 +718,62 @@
 		<Row Tag="TXT_KEY_TECH_SUPPLY">
 			<Text>Tech Reduction</Text>
 		</Row>
+		<Row Tag="TXT_KEY_DIFFICULTY_MODIFIER_SUPPLY_TT">
+			<Text>Changed by difficulty level</Text>
+		</Row>
+		<Row Tag="TXT_KEY_DIFFICULTY_MODIFIER_SUPPLY">
+			<Text>Difficulty Modifier</Text>
+		</Row>
 		<Row Tag="TXT_KEY_CITY_COUNT_SUPPLY_TT">
 			<Text>Reduced from number of Cities</Text>
 		</Row>
 		<Row Tag="TXT_KEY_CITY_COUNT_SUPPLY">
 			<Text>City Count Reduction</Text>
 		</Row>
-		<Row Tag="TXT_KEY_UNIT_SUPPLY_REMAINING_TOOLTIP_NOT_WEARY">
-			<Text>Number of Military Units: {12_Num} ({2_Num} Military Supply Used)[NEWLINE]Total Military Supply: {1_Num}[NEWLINE][COLOR_NEGATIVE_TEXT]War Weariness Supply Cap Reduction: {6_Num}%[ENDCOLOR][NEWLINE][NEWLINE]Military Supply Values:[NEWLINE]  [ICON_BULLET]+{4_Num} from [ICON_CITY_STATE] Cities ([ICON_WAR] {13_Num} - {14_Num} from [ICON_RESEARCH] Tech Maintenance)[NEWLINE]  [ICON_BULLET]+{3_Num} from [ICON_CITIZEN] Population ([ICON_SILVER_FIST] {15_Num} - {16_Num} from [ICON_RESEARCH] Tech Maintenance)[NEWLINE]  [ICON_BULLET]+{5_Num} from [ICON_CHECKBOX] Difficulty Level ([ICON_CAPITAL] {17_Num} - {18_Num} from [ICON_RESEARCH] Era Level)[NEWLINE]  [ICON_BULLET]+{11_Num} from [ICON_GREAT_GENERAL]/[ICON_GREAT_ADMIRAL] Great People[NEWLINE][NEWLINE][NEWLINE]Military Supply Reductions:[NEWLINE]  [ICON_BULLET] -{8_Num} from [ICON_RESEARCH] Total Tech Level[NEWLINE]  [ICON_BULLET] -{9_Num} from [ICON_CITY_STATE] City Count[NEWLINE]  [ICON_BULLET] -{7_Num} from [ICON_WAR] War Weariness[NEWLINE][NEWLINE]Each ([ICON_PUPPET] non-Puppet) City you own: +5% [ICON_CITY_STATE] City Count penalty.[NEWLINE]Military Unit [ICON_GOLD]/[ICON_PEACE] Costs increased by {10_Num}% due to [ICON_WAR] War Weariness.</Text>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_HEADER">
+			<Text>Military Units: {1_Num} ({2_Num} [ICON_SILVER_FIST] Military Supply Used)[NEWLINE]Total [ICON_SILVER_FIST] Military Supply: {3_Num}</Text>
 		</Row>
-		<Row Tag="TXT_KEY_UNIT_SUPPLY_REMAINING_TOOLTIP">
-			<Text>{TXT_KEY_UNIT_SUPPLY_REMAINING_TOOLTIP_NOT_WEARY}[NEWLINE]Highest War Weariness: {19_CivName} {20_Num}%</Text>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_CITIES">
+			<Text>[ICON_BULLET]+{1_Num} from [ICON_CITY_STATE] Cities{2_Str}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_POPULATION">
+			<Text>[ICON_BULLET]+{1_Num} from [ICON_CITIZEN] Population{2_Str}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_DIFFICULTY">
+			<Text>[ICON_BULLET]+{1_Num} from [ICON_CHECKBOX] Difficulty{2_Str}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_FROM_GREAT_PEOPLE">
+			<Text>[ICON_BULLET]+{1_Num} from [ICON_GREAT_GENERAL]/[ICON_GREAT_ADMIRAL] Great People</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TECH_DIVISOR">
+			<Text>({1_Num} / [COLOR_NEGATIVE_TEXT]{2_Num}%[ENDCOLOR] [ICON_RESEARCH] Tech Progress)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_ERA_PENALTY">
+			<Text>({1_Num} - [COLOR_NEGATIVE_TEXT]{2_Num}[ENDCOLOR] from [ICON_RESEARCH] Era progress)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_SUBTOTAL">
+			<Text>[ICON_BULLET]= {1_Num} before modifiers</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_EMPIRE_SIZE">
+			<Text>[ICON_BULLET]/ [COLOR_NEGATIVE_TEXT]{1_Num}%[ENDCOLOR] City Count penalty from {2_Num} [ICON_CITY_STATE] {2_Num: plural 1?City; other?Cities;} (+{3_Num}% each)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_DIFFICULTY_MODIFIER">
+			<Text>[ICON_BULLET]x {1_Str} from [ICON_CHECKBOX] Difficulty</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_WAR_WEARINESS">
+			<Text>[ICON_BULLET]x [COLOR_NEGATIVE_TEXT]{1_Num}%[ENDCOLOR] from [ICON_WAR] War Weariness</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TOTAL">
+			<Text>[ICON_BULLET]= {1_Num} [ICON_SILVER_FIST] Military Supply</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_TECH_EXPLAINER">
+			<Text>[ICON_RESEARCH] Tech Progress: {1_Num}% of all Technologies known.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_HIGHEST_WEARINESS">
+			<Text>Highest [ICON_WAR] War Weariness: {1_CivName} {2_Num}%.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_UNIT_SUPPLY_BREAKDOWN_UNIT_COST">
+			<Text>Military Unit [ICON_GOLD]/[ICON_PEACE] costs increased by [COLOR_NEGATIVE_TEXT]{1_Num}%[ENDCOLOR] from [ICON_WAR] War Weariness.</Text>
 		</Row>
 
 		<!-- Conquest picker -->
@@ -1104,7 +1122,7 @@
 		</Row>
 		<!-- Yield -->
 		<Row Tag="TXT_KEY_GROWTH_MOD_HAPPY">
-			<Text>[NEWLINE][ICON_BULLET]{1_Num}% from [ICON_HAPPINESS_1] Local Happiness</Text>
+			<Text>[NEWLINE][ICON_BULLET]+{1_Num}% from [ICON_HAPPINESS_1] Local Happiness</Text>
 		</Row>
 		<Row Tag="TXT_KEY_GROWTH_MOD_OVER_SUPPLY">
 			<Text>[NEWLINE][ICON_BULLET]{1: number "'+'##;'-'##"}% from [COLOR_NEGATIVE_TEXT]Exceeding Supply Cap[ENDCOLOR]</Text>
@@ -1135,8 +1153,11 @@
 		<Row Tag="TXT_KEY_CITY_HAS_OBSTACLE_WATER">
 			<Text>Enemy Naval Units and Embarked Units expend all [ICON_MOVES] Movement when entering water territory owned by this City.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_CITY_HAS_AIRPORT">
-			<Text>Allows [COLOR_POSITIVE_TEXT]Airlifts[ENDCOLOR] to or from this City. Increased Air Unit Capacity of the City. +10 [ICON_STRENGTH] Damage to Enemy Air Units during Air Strikes on the City.</Text>
+		<Row Tag="TXT_KEY_CITY_HAS_AIRLIFT">
+			<Text>Allows [COLOR_POSITIVE_TEXT]Airlifts[ENDCOLOR] to or from this City.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_CITY_HAS_SEALIFT">
+			<Text>Allows [COLOR_POSITIVE_TEXT]Transportation[ENDCOLOR] to or from this City.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_CORPORATION_OFFICEHQ_TT">
 			<Text>[ICON_CAPITAL] Headquarters of [COLOR_POSITIVE_TEXT]{1_Name}[ENDCOLOR]</Text>
@@ -1272,7 +1293,7 @@
 			<Text>[ICON_BULLET] [ICON_CULTURE] Other: {1: number "'+'##;'-'##"}%</Text>
 		</Row>
 		<Row Tag="TXT_KEY_MISC_RELIGIOUS_UNREST_UNHAPPINESS_MOD">
-			<Text>[ICON_BULLET] {1_Icon} Other: {1: number "'+'##;'-'##"}%</Text>
+			<Text>[ICON_BULLET] {1_Icon} Other: {2: number "'+'##;'-'##"}%</Text>
 		</Row>
 		<Row Tag="TXT_KEY_CITYCOUNT_UNHAPPINESS">
 			<Text>[ICON_BULLET] [COLOR_NEGATIVE_TEXT]{1_Num}[ENDCOLOR] from Number of Cities.</Text>
@@ -1800,51 +1821,6 @@
 		</Row>
 
 		<!-- Trade screen -->
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAP">
-			<Text>WORLD MAP</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAP_TT">
-			<Text>Reveals all land explored by this civilization.[NEWLINE][NEWLINE]Note: Will not receive contact with unmet civilizations and city-states.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAPS_NO_TECH_BOTH">
-			<Text>Both players don't yet have the Technology required to trade this item ({1_Tech:textkey}).</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAPS_NO_TECH_OTHER_PLAYER">
-			<Text>They don't yet have the Technology required to trade this item ({1_Tech:textkey}).</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAPS_NO_TECH_PLAYER">
-			<Text>You don't yet have the Technology required to trade this item ({1_Tech:textkey}).</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAPS_THEY_ALREADY_EXPLORED">
-			<Text>They have already explored all of the lands revealed in your World Map.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_MAPS_WE_ALREADY_EXPLORED">
-			<Text>We have already explored all of the lands revealed in their World Map.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_ITEMS_TECHNOLOGIES">
-			<Text>TECHNOLOGIES</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TECHNOLOGIES">
-			<Text>TECHNOLOGIES</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TO_TRADE_TECHNOLOGIES_TRADE_YES">
-			<Text>We have Technologies available to trade.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TO_TRADE_TECHNOLOGIES_TRADE_NO">
-			<Text>We have no Technologies available to trade.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TO_TRADE_TECHNOLOGIES_TRADE_YES_THEM">
-			<Text>The other leader has Technologies available to trade.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TO_TRADE_TECHNOLOGIES_TRADE_NO_THEM">
-			<Text>The other leader has no Technologies available to trade.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_TECHNOLOGIES_NO_TECH_OTHER_PLAYER">
-			<Text>They don't yet have the Technology to sell this item (Scientific Theory).</Text>
-		</Row>
-		<Row Tag="TXT_KEY_DIPLO_TRADE_TECHNOLOGIES_NO_TECH_PLAYER">
-			<Text>You don't yet have the Technology to sell this item (Scientific Theory).</Text>
-		</Row>
 		<Row Tag="TXT_KEY_DIPLO_VASSALAGE_PEACE">
 			<Text>VASSAL STATE</Text>
 		</Row>
@@ -2929,7 +2905,7 @@
 			<Text>[NEWLINE] [ICON_BULLET] Requires {1_Desc} Technology</Text>
 		</Row>
 		<Row Tag="TXT_KEY_NEED_GARRISON">
-			<Text>[NEWLINE] [ICON_BULLET] City needs a garrison</Text>
+			<Text>[NEWLINE] [ICON_BULLET] City needs a Garrison</Text>
 		</Row>
 		<Row Tag="TXT_KEY_EVENT_DISABLED_LUA">
 			<Text>[NEWLINE] [ICON_BULLET] Disabled for specific scenario reasons (ask Mom)</Text>
@@ -2962,10 +2938,13 @@
 			<Text>[NEWLINE] [ICON_BULLET] Barbarians are not allowed to enter owned territory yet</Text>
 		</Row>
 		<Row Tag="TXT_KEY_NEED_BE_RIVER">
-			<Text>[NEWLINE] [ICON_BULLET] City must be on a river</Text>
+			<Text>[NEWLINE] [ICON_BULLET] City must be on a River</Text>
+		</Row>
+		<Row Tag="TXT_KEY_NEED_NO_FRESH_WATER">
+			<Text>[NEWLINE] [ICON_BULLET] City must not have access to Fresh Water</Text>
 		</Row>
 		<Row Tag="TXT_KEY_NEED_BE_COASTAL">
-			<Text>[NEWLINE] [ICON_BULLET] City must be coastal</Text>
+			<Text>[NEWLINE] [ICON_BULLET] City must be Coastal</Text>
 		</Row>
 		<Row Tag="TXT_KEY_NEED_BE_CAPITAL">
 			<Text>[NEWLINE] [ICON_BULLET] City must be a Capital</Text>
@@ -2974,7 +2953,7 @@
 			<Text>[NEWLINE] [ICON_BULLET] Event choice can only be chosen once per game</Text>
 		</Row>
 		<Row Tag="TXT_KEY_ESPIONAGE_BLOCKED_BY_COUNTERSPY">
-			<Text>[NEWLINE] [ICON_BULLET] Blocked by enemy counterspy</Text>
+			<Text>[NEWLINE] [ICON_BULLET] Blocked by enemy Counterspy</Text>
 		</Row>
 		<Row Tag="TXT_KEY_EVENT_ACTIVE">
 			<Text>[NEWLINE] [ICON_BULLET] Event choice already active</Text>
@@ -3141,13 +3120,17 @@
 		<Row Tag="TXT_KEY_ANTIQUITY_LEGEND_HIDDEN_SITE">
 			<Text>Hidden Antiquity Site</Text>
 		</Row>
-		
-		<!-- Action tooltips -->
+
+		<!-- These conditionally replace TXT_KEY_MISSION_PLUNDER_TRADE_ROUTE_DISABLED_HELP -->
 		<Row Tag="TXT_KEY_MISSION_PLUNDER_TRADE_ROUTE_DISABLED_WITHOUT_WAR_HELP">
 			<Text>Can't plunder trade routes going to your own city.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_MISSION_PLUNDER_TRADE_ROUTE_DISABLED_CORPORATION_HELP">
 			<Text>Can't plunder trade routes protected by the trade route owner's corporation.</Text>
+		</Row>
+		<!-- Load screen, while deferred map graphics are laid out -->
+		<Row Tag="TXT_KEY_VP_LOADSCREEN_PREPARING_MAP">
+			<Text>Preparing map: {1_Percent}%</Text>
 		</Row>
 	</Language_en_US>
 </GameData>

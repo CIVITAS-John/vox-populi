@@ -247,6 +247,7 @@ struct SCombatNeighborhood
 	{
 		bool bFriendAdjacent;     // a same-team combat unit, embarked or not, next to this side's plot
 		bool bNearbyClass;        // a same-team unit of the class that gives this side's unit its nearby-class bonus is in range
+		int iFlankSupport;        // Vox Deorum: flank support from the opposing combatant's teammates
 		short iFlankCount;        // flank power of units at war with the other side, next to the other side's plot
 		short iClassGeneric;      // per-adjacent-class modifiers of this side's unit, summed over its adjacent friends
 		short iClassAttack;       // attacker side only
@@ -257,13 +258,13 @@ struct SCombatNeighborhood
 		short iReverseGeneral;    // lowest nonzero enemy aura modifier reaching this side's plot, or zero
 
 		/// Starts with no neighbors.
-		Side() : bFriendAdjacent(false), bNearbyClass(false), iFlankCount(0), iClassGeneric(0), iClassAttack(0), iClassDefense(0),
+		Side() : bFriendAdjacent(false), bNearbyClass(false), iFlankSupport(0), iFlankCount(0), iClassGeneric(0), iClassAttack(0), iClassDefense(0),
 			iGiveCombat(0), iGiveDefense(0), iGiveOutsideLands(0), iReverseGeneral(0) {}
 
 		/// Compares two sides field by field.
 		bool operator==(const Side& rhs) const
 		{
-			return bFriendAdjacent == rhs.bFriendAdjacent && bNearbyClass == rhs.bNearbyClass && iFlankCount == rhs.iFlankCount &&
+			return bFriendAdjacent == rhs.bFriendAdjacent && bNearbyClass == rhs.bNearbyClass && iFlankCount == rhs.iFlankCount && iFlankSupport == rhs.iFlankSupport &&
 				iClassGeneric == rhs.iClassGeneric && iClassAttack == rhs.iClassAttack && iClassDefense == rhs.iClassDefense &&
 				iGiveCombat == rhs.iGiveCombat && iGiveDefense == rhs.iGiveDefense && iGiveOutsideLands == rhs.iGiveOutsideLands &&
 				iReverseGeneral == rhs.iReverseGeneral;
@@ -290,9 +291,9 @@ struct SCombatNeighborhood
 		for (int i = 0; i < 2; i++)
 		{
 			const Side& s = sides[i];
-			int aValues[10] = { s.bFriendAdjacent, s.bNearbyClass, s.iFlankCount, s.iClassGeneric, s.iClassAttack, s.iClassDefense,
+			int aValues[11] = { s.bFriendAdjacent, s.bNearbyClass, s.iFlankCount, s.iFlankSupport, s.iClassGeneric, s.iClassAttack, s.iClassDefense,
 				s.iGiveCombat, s.iGiveDefense, s.iGiveOutsideLands, s.iReverseGeneral };
-			for (int j = 0; j < 10; j++)
+			for (int j = 0; j < 11; j++)
 				h ^= (size_t)aValues[j] + 0x9e3779b9 + (h << 6) + (h >> 2);
 		}
 		return h;
@@ -308,7 +309,7 @@ struct SCombatNeighborhood
 private:
 	/// One pass over the units next to a combatant: fills its side's adjacency terms and returns the other side's flank count.
 	static int scanNeighbors(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, const CvUnit* pOther,
-		bool bAttacking, bool bFlank, Side& side);
+		bool bAttacking, bool bFlank, Side& side, int& iFlankSupport);
 	/// Fills a side's aura and nearby-class terms.
 	static void fillAuras(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking, Side& side);
 	/// Whether every retreat tile of the defender away from the attacker is blocked.
@@ -614,7 +615,7 @@ struct SUnitIDValueContainer
 
 namespace std {
 	template<>
-	void swap(SUnitIDValueContainer& a, SUnitIDValueContainer& b)
+	inline void swap(SUnitIDValueContainer& a, SUnitIDValueContainer& b)
 	{
 		a.swap(b);
 	}
@@ -624,7 +625,6 @@ enum AreaEffectType
 {
 	AE_GREAT_GENERAL,
 	AE_SAPPER,
-	AE_SIEGETOWER,
 	AE_PASSIVE_HEAL
 };
 
@@ -710,13 +710,9 @@ public:
 
 	static bool IsRetainablePromotion(PromotionTypes ePromotion);
 	static int CalcExperienceTimes100ForConvert(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, int iExperienceTimes100);
-	void grantExperienceFromLostPromotions(int iNumLost);
 
 	void convert(CvUnit* pUnit, bool bIsUpgrade, bool bIsGift);
 	void kill(bool bDelay, PlayerTypes ePlayer = NO_PLAYER);
-
-	// Vox Deorum: Keep the pre-5.5 Lua conversion path from classifying a conversion as a gift.
-	void convert(CvUnit* pUnit, bool bIsUpgrade) { convert(pUnit, bIsUpgrade, false); }
 
 	void doTurn();
 	bool isActionRecommended(int iAction);
@@ -825,7 +821,7 @@ public:
 	bool isSetUpForRangedAttack() const; //no longer used
 	void setSetUpForRangedAttack(bool bValue); //no longer used
 
-	bool IsCityAttackSupport() const;
+	bool IsCityAttackOnly() const;
 	void ChangeCityAttackOnlyCount(int iChange);
 
 	bool IsCaptureDefeatedEnemy() const;
@@ -874,7 +870,7 @@ public:
 	int GetEmbarkAbilityCount() const;
 	void ChangeEmbarkAbilityCount(int iChange);
 
-	bool canHeal(const CvPlot* pPlot, bool bCheckMovement = true, CvString* toolTipSink = NULL) const;
+	bool canHeal(const CvPlot* pPlot, CvString* toolTipSink = NULL) const;
 	bool canSentry(const CvPlot* pPlot, bool bTestVisibility = false) const;
 
 	int healRate(const CvPlot* pPlot) const;
@@ -892,6 +888,13 @@ public:
 	bool canAirlift(const CvPlot* pPlot, bool bIgnoreMoves = false) const;
 	bool canAirliftAt(const CvPlot* pPlot, int iX, int iY, bool bIgnoreMoves = false) const;
 	bool airlift(int iX, int iY);
+
+	const CvPlot* getSealiftFromPlot(const CvPlot* pPlot, bool bIgnoreMoves = false) const;
+	const CvPlot* getSealiftToPlot(const CvPlot* pPlot, bool bIncludeCities) const;
+
+	bool canSealift(const CvPlot* pPlot, bool bIgnoreMoves = false) const;
+	bool canSealiftAt(const CvPlot* pPlot, int iX, int iY, bool bIgnoreMoves = false) const;
+	bool sealift(int iX, int iY);
 
 	bool isNukeVictim(const CvPlot* pPlot, TeamTypes eTeam) const;
 	bool canNuke() const;
@@ -1247,7 +1250,7 @@ public:
 	int getExtraFeatureDamageCount() const;
 	void changeExtraFeatureDamageCount(int iValue);
 
-	bool IsCannotHeal(bool bConsiderResourceShortage) const;
+	bool IsCannotHeal(bool bConsiderResourceShortage, CvString* toolTipSink = NULL) const;
 	int getCannotHealCount() const;
 	void changeCannotHealCount(int iValue);
 
@@ -1319,6 +1322,8 @@ public:
 	void ChangeNearbyHealFriendlyTerritory(int iValue);
 	int GetPassiveAoEHeal() const;
 	void ChangePassiveAoEHeal(int iValue);
+	int GetJammingRadius() const;
+	void ChangeJammingRadius(int iChange);
 	void ChangeIsGiveInvisibility(int iValue);
 	int GetIsGiveInvisibility() const;
 	bool isGiveInvisibility() const;
@@ -1372,6 +1377,10 @@ public:
 	bool IsGainsXPFromScouting() const;
 	int GetGainsXPFromScouting() const;
 	void ChangeGainsXPFromScouting(int iValue);
+
+	bool CanClaimGoody() const;
+	int GetCanClaimGoodyCount() const;
+	void ChangeCanClaimGoodyCount(int iValue);
 
 	bool IsGainsXPFromSpotting() const;
 	int GetGainsXPFromSpotting() const;
@@ -1429,6 +1438,10 @@ public:
 	bool hasFreePillageMove() const;
 	void changeFreePillageMoveCount(int iValue);
 	int getFreePillageMoveCount() const;
+
+	bool HasHalfPillageMove() const;
+	void ChangeHalfPillageMoveCount(int iValue);
+	int GetHalfPillageMoveCount() const;
 
 	bool hasHealOnPillage() const;
 	void changeHealOnPillageCount(int iValue);
@@ -1625,6 +1638,7 @@ public:
 	void changeExperienceTimes100(int iChangeTimes100, int iMax = -1, bool bFromCombat = false, bool bInBorders = false, bool bUpdateGlobal = false, bool bFromHuman = false, bool bStartingXP = false);
 
 	int getStartingExperienceTimes100() const;
+	void setStartingExperienceTimes100(int iValue);
 
 	int getLevel() const;
 	void setLevel(int iNewValue);
@@ -1861,6 +1875,9 @@ public:
 	int GetFlankAttackModifier() const;
 	void ChangeFlankAttackModifier(int iChange);
 
+	int GetFlankSupportModifier() const;
+	void ChangeFlankSupportModifier(int iChange);
+
 	int getExtraOpenDefensePercent() const;
 	void changeExtraOpenDefensePercent(int iChange);
 
@@ -1898,7 +1915,6 @@ public:
 	bool IsHiddenByNearbyUnit(const CvPlot * pAtPlot = NULL) const;
 
 	// Great General Stuff
-	bool IsNearCityAttackSupport(const CvPlot* pAtPlot = NULL, const CvUnit* pIgnoreThisGeneral = NULL) const;
 	bool IsNearGreatGeneral(const CvPlot* pAtPlot = NULL, const CvUnit* pIgnoreThisGeneral = NULL) const;
 
 	bool IsStackedGreatGeneral(const CvPlot* pLoopPlot = NULL, const CvUnit* pIgnoreThisGeneral = NULL) const;
@@ -2059,6 +2075,8 @@ public:
 	void ChangeExtraAirInterceptRange(int iChange);
 
 	bool canInterceptNow() const;
+	// Vox Deorum: scores this interceptor at the health the plan expects it to have.
+	int GetAirInterceptionValue(int iExtraDamage = 0) const;
 	int getMadeInterceptionCount() const;
 	void increaseInterceptionCount();
 	void resetInterceptionCount();
@@ -2260,6 +2278,8 @@ public:
 	void changeExtraFeatureAttackPercent(FeatureTypes eIndex, int iChange);
 	int getExtraFeatureDefensePercent(FeatureTypes eIndex) const;
 	void changeExtraFeatureDefensePercent(FeatureTypes eIndex, int iChange);
+	int GetTerrainHeal(TerrainTypes eTerrain) const;
+	void ChangeTerrainHeal(TerrainTypes eTerrain, int iChange);
 
 	int getUnitClassAttackMod(UnitClassTypes eIndex) const;
 	void changeUnitClassAttackMod(UnitClassTypes eIndex, int iChange);
@@ -2278,7 +2298,7 @@ public:
 	void changeYieldFromAncientRuins(YieldTypes eIndex, int iChange);
 	int getYieldFromTRPlunder(YieldTypes eIndex) const;
 	void changeYieldFromTRPlunder(YieldTypes eIndex, int iChange);
-	bool isCultureFromExperienceDisbandUpgrade() const;
+	int getCultureFromExperienceDisbandUpgrade() const;
 	bool isFreeUpgrade() const;
 	bool isUnitEraUpgrade() const;
 	bool isReligiousUnit() const;
@@ -2544,6 +2564,11 @@ public:
 	bool IsAdjacentToTerrain(TerrainTypes iTerrainType) const;
 	bool IsWithinDistanceOfTerrain(TerrainTypes iTerrainType, int iDistance) const;
 
+	void UpdateAreaEffect(bool bUpdateCityStrength = true);
+	int GetAreaEffectCacheIndex() const;
+	void SetAreaEffectCacheIndex(int iIndex);
+	void UpdateJammingCacheForPlot(const CvPlot* pPlot, bool bIncrease);
+
 	int TurnsToReachTarget(const CvPlot* pTarget,int iFlags, int iTargetTurns);
 	int TurnsToReachTarget(const CvPlot* pTarget, bool bIgnoreUnits = false, bool bIgnoreStacking = false, int iTargetTurns = MAX_INT);
 	// Returns a settled arrival result, or -1 when pathfinding is needed.
@@ -2551,7 +2576,7 @@ public:
 	bool CanSafelyReachInXTurns(const CvPlot* pTarget, int iTurns);
 	void ClearPathCache();
 
-	bool	getCaptureDefinition(CvUnitCaptureDefinition* pkCaptureDef, PlayerTypes eCapturingPlayer = NO_PLAYER);
+	bool getCaptureDefinition(CvUnitCaptureDefinition* pkCaptureDef, PlayerTypes eCapturingPlayer = NO_PLAYER);
 	static CvUnit* createCaptureUnit(const CvUnitCaptureDefinition& kCaptureDef, bool ForcedCapture = false);
 
 	void DoGreatPersonSpawnBonus(CvCity* pSpawnCity);
@@ -2635,7 +2660,7 @@ protected:
 	int m_iRivalTerritoryCount;
 	int m_iIsSlowInEnemyLandCount;
 	int m_iRangeAttackIgnoreLOSCount;
-    int m_iSeeThrough;
+	int m_iSeeThrough;
 	int m_iCityAttackOnlyCount;
 	int m_iCaptureDefeatedEnemyCount;
 	int m_iOriginCity;
@@ -2716,6 +2741,7 @@ protected:
 	int m_iRangedFlankAttack;
 	int m_iFlankPower;
 	int m_iFlankAttackModifier;
+	int m_iFlankSupportModifier;
 	int m_iExtraOpenDefensePercent;
 	int m_iExtraRoughDefensePercent;
 	int m_iExtraOpenFromPercent;
@@ -2776,6 +2802,7 @@ protected:
 	int m_iNearbyHealNeutralTerritory;
 	int m_iNearbyHealFriendlyTerritory;
 	int m_iPassiveAoEHeal;
+	int m_iJammingRadius;
 	int m_iCanCrossMountainsCount;
 	int m_iCanCrossOceansCount;
 	int m_iCanCrossIceCount;
@@ -2784,6 +2811,7 @@ protected:
 	bool m_bSpottedRuin;
 	bool m_bRevealedPlot;
 	int m_iGainsXPFromScouting;
+	int m_iCanClaimGoodyCount;
 	int m_iXPFromPillaging;
 	int m_iExtraXPOnKill;
 	int m_iGainsXPFromSpotting;
@@ -2812,6 +2840,7 @@ protected:
 	int m_iCanMoveAllTerrainCount;
 	int m_iCanMoveAfterAttackingCount;
 	int m_iFreePillageMoveCount;
+	int m_iHalfPillageMoveCount;
 	int m_iHealOnPillageCount;
 	int m_iHPHealedIfDefeatEnemy;
 	int m_iGoldenAgeValueFromKills;
@@ -2926,6 +2955,8 @@ protected:
 	FeatureTypeCounter m_extraFeatureAttackPercent;
 	FeatureTypeCounter m_extraFeatureDefensePercent;
 
+	vector<int> m_viTerrainHeal;
+
 	UnitClassCounter m_extraUnitClassAttackMod;
 	UnitClassCounter m_extraUnitClassDefenseMod;
 	std::vector<int> m_aiNumTimesAttackedThisTurn;
@@ -2979,6 +3010,8 @@ protected:
 	int m_iGAPBlastStrength;
 	std::vector<bool> m_abPromotionEverObtained;
 
+	int m_iAreaEffectCacheIndex;
+
 	CvString m_strUnitName;
 	CvString m_strName;
 	CvString m_strGreatName;
@@ -3019,6 +3052,8 @@ private:
 	int m_iHomelandMoveSetTurn;
 
 	friend class CvLuaUnit;
+public:
+	AutoInvalidatedPointerList m_PointerList;
 };
 
 FDataStream& operator<<(FDataStream&, const CvUnit&);
@@ -3035,8 +3070,10 @@ SYNC_ARCHIVE_VAR(PlayerTypes, m_eOwner)
 SYNC_ARCHIVE_VAR(PlayerTypes, m_eOriginalOwner)
 SYNC_ARCHIVE_VAR(PlayerTypes, m_eGiftedByPlayer)
 SYNC_ARCHIVE_VAR(UnitTypes, m_eUnitType)
-SYNC_ARCHIVE_VAR(int, m_iX)
-SYNC_ARCHIVE_VAR(int, m_iY)
+// When the game applies a received unit sync check that changes the unit's coordinates, it moves the unit to
+// the new plot's unit list. It finds these two variables by these names: without them the unit keeps its old plot.
+SYNC_ARCHIVE_VAR_NAMED(int, m_iX, "CvUnit::m_iX")
+SYNC_ARCHIVE_VAR_NAMED(int, m_iY, "CvUnit::m_iY")
 SYNC_ARCHIVE_VAR(int, m_iID)
 SYNC_ARCHIVE_VAR(int, m_iDamage)
 SYNC_ARCHIVE_VAR(int, m_iMoves)
@@ -3156,6 +3193,7 @@ SYNC_ARCHIVE_VAR(int, m_iExtraAttackBelowHealthMod)
 SYNC_ARCHIVE_VAR(int, m_iRangedFlankAttack)
 SYNC_ARCHIVE_VAR(int, m_iFlankPower)
 SYNC_ARCHIVE_VAR(int, m_iFlankAttackModifier)
+SYNC_ARCHIVE_VAR(int, m_iFlankSupportModifier)
 SYNC_ARCHIVE_VAR(int, m_iExtraOpenDefensePercent)
 SYNC_ARCHIVE_VAR(int, m_iExtraRoughDefensePercent)
 SYNC_ARCHIVE_VAR(int, m_iExtraOpenFromPercent)
@@ -3216,12 +3254,14 @@ SYNC_ARCHIVE_VAR(int, m_iNearbyHealEnemyTerritory)
 SYNC_ARCHIVE_VAR(int, m_iNearbyHealNeutralTerritory)
 SYNC_ARCHIVE_VAR(int, m_iNearbyHealFriendlyTerritory)
 SYNC_ARCHIVE_VAR(int, m_iPassiveAoEHeal)
+SYNC_ARCHIVE_VAR(int, m_iJammingRadius)
 SYNC_ARCHIVE_VAR(int, m_iCanCrossMountainsCount)
 SYNC_ARCHIVE_VAR(int, m_iCanCrossOceansCount)
 SYNC_ARCHIVE_VAR(int, m_iCanCrossIceCount)
 SYNC_ARCHIVE_VAR(int, m_iNumTilesRevealedThisTurn)
 SYNC_ARCHIVE_VAR(bool, m_bSpottedEnemy)
 SYNC_ARCHIVE_VAR(int, m_iGainsXPFromScouting)
+SYNC_ARCHIVE_VAR(int, m_iCanClaimGoodyCount)
 SYNC_ARCHIVE_VAR(int, m_iXPFromPillaging)
 SYNC_ARCHIVE_VAR(int, m_iExtraXPOnKill)
 SYNC_ARCHIVE_VAR(int, m_iGainsXPFromSpotting)
@@ -3250,6 +3290,7 @@ SYNC_ARCHIVE_VAR(int, m_iNoRevealMapCount)
 SYNC_ARCHIVE_VAR(int, m_iCanMoveAllTerrainCount)
 SYNC_ARCHIVE_VAR(int, m_iCanMoveAfterAttackingCount)
 SYNC_ARCHIVE_VAR(int, m_iFreePillageMoveCount)
+SYNC_ARCHIVE_VAR(int, m_iHalfPillageMoveCount)
 SYNC_ARCHIVE_VAR(int, m_iHealOnPillageCount)
 SYNC_ARCHIVE_VAR(int, m_iHPHealedIfDefeatEnemy)
 SYNC_ARCHIVE_VAR(int, m_iGoldenAgeValueFromKills)
@@ -3334,6 +3375,7 @@ SYNC_ARCHIVE_VAR(TerrainTypeCounter, m_vTerrainModifierAttack)
 SYNC_ARCHIVE_VAR(TerrainTypeCounter, m_vTerrainModifierDefense)
 SYNC_ARCHIVE_VAR(FeatureTypeCounter, m_extraFeatureAttackPercent)
 SYNC_ARCHIVE_VAR(FeatureTypeCounter, m_extraFeatureDefensePercent)
+SYNC_ARCHIVE_VAR(vector<int>, m_viTerrainHeal)
 SYNC_ARCHIVE_VAR(UnitClassCounter, m_extraUnitClassAttackMod)
 SYNC_ARCHIVE_VAR(UnitClassCounter, m_extraUnitClassDefenseMod)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiNumTimesAttackedThisTurn)
@@ -3381,6 +3423,7 @@ SYNC_ARCHIVE_VAR(int, m_iScienceBlastStrength)
 SYNC_ARCHIVE_VAR(int, m_iCultureBlastStrength)
 SYNC_ARCHIVE_VAR(int, m_iGAPBlastStrength)
 SYNC_ARCHIVE_VAR(std::vector<bool>, m_abPromotionEverObtained)
+SYNC_ARCHIVE_VAR(int, m_iAreaEffectCacheIndex)
 SYNC_ARCHIVE_VAR(AITacticalMove, m_eTacticalMove)
 SYNC_ARCHIVE_VAR(int, m_iTacticalMoveSetTurn)
 SYNC_ARCHIVE_VAR(AIHomelandMove, m_eHomelandMove)

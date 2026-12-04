@@ -99,6 +99,7 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\Lua\\CvLuaCity.cpp',
     'CvGameCoreDLL_Expansion2\\Lua\\CvLuaDeal.cpp',
     'CvGameCoreDLL_Expansion2\\Lua\\CvLuaEnums.cpp',
+    'CvGameCoreDLL_Expansion2\\Lua\\CvLuaExe.cpp',
     'CvGameCoreDLL_Expansion2\\Lua\\CvLuaFractal.cpp',
     'CvGameCoreDLL_Expansion2\\Lua\\CvLuaGame.cpp',
     'CvGameCoreDLL_Expansion2\\Lua\\CvLuaGameInfo.cpp',
@@ -167,6 +168,10 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvDllEraInfo.cpp',
     'CvGameCoreDLL_Expansion2\\CvDllFeatureInfo.cpp',
     'CvGameCoreDLL_Expansion2\\CvDllGame.cpp',
+    'CvGameCoreDLL_Expansion2\\Exe\\CvExe.cpp',
+    'CvGameCoreDLL_Expansion2\\Exe\\CvExeApi.cpp',
+    'CvGameCoreDLL_Expansion2\\Exe\\CvExeBuild.cpp',
+    'CvGameCoreDLL_Expansion2\\Exe\\CvExeSymbols.cpp',
     'CvGameCoreDLL_Expansion2\\CvDllGameAsynch.cpp',
     'CvGameCoreDLL_Expansion2\\CvDllGameDeals.cpp',
     'CvGameCoreDLL_Expansion2\\CvDllGameOptionInfo.cpp',
@@ -280,6 +285,7 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvVotingClasses.cpp',
     'CvGameCoreDLL_Expansion2\\CvWonderProductionAI.cpp',
     'CvGameCoreDLL_Expansion2\\CvWorldBuilderMapLoader.cpp',
+    'CvGameCoreDLL_Expansion2\\SqliteLogger.cpp',
 ]
 
 PCHLESS_CPP = {

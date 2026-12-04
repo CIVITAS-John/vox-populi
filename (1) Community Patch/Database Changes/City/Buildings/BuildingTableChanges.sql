@@ -37,7 +37,11 @@ ALTER TABLE Buildings ADD AllowsIndustrialWaterRoutes boolean DEFAULT 0;
 -- Allows city connections via the air
 ALTER TABLE Buildings ADD AllowsAirRoutes boolean DEFAULT 0;
 
+-- Allows airlift-type action to other sealift cities directly connected by water
+ALTER TABLE Buildings ADD Sealift boolean DEFAULT 0;
+
 -- Increase to border growth expansion rate
+-- OBSOLETE, use Building_YieldModifiers and Building_GlobalYieldModifiers instead
 ALTER TABLE Buildings ADD BorderGrowthRateIncrease integer DEFAULT 0; -- For the city
 ALTER TABLE Buildings ADD BorderGrowthRateIncreaseGlobal integer DEFAULT 0; -- For the empire
 
@@ -131,6 +135,9 @@ ALTER TABLE Buildings ADD ResourceType text REFERENCES Resources (Type);
 -- Allows for Building to be purchased in puppet city
 ALTER TABLE Buildings ADD PuppetPurchaseOverride boolean DEFAULT 0;
 
+-- The building can only be built in a puppet city
+ALTER TABLE Buildings ADD RequiresPuppet boolean DEFAULT 0;
+
 -- Allows for Building to grant a single WC vote (or any value) - not scaled by CS
 ALTER TABLE Buildings ADD SingleLeagueVotes integer DEFAULT 0;
 
@@ -146,10 +153,10 @@ ALTER TABLE Buildings ADD TradeReligionModifier integer DEFAULT 0;
 -- Allows you to define a building needed by this building (similar to BuildingClassNeeded) -->
 ALTER TABLE Buildings ADD NeedBuildingThisCity text REFERENCES Buildings (Type);
 
--- Allows you to define a number of WLTKD turns for the City -- 
+-- Allows you to define a number of WLTKD turns for the City --
 ALTER TABLE Buildings ADD WLTKDTurns integer DEFAULT 0;
 
--- Allows you to define an amount of Tourism gained from GP birth, WW creation, and CS quest completion. Scales with gamespeed. 
+-- Allows you to define an amount of Tourism gained from GP birth, WW creation, and CS quest completion. Scales with gamespeed.
 ALTER TABLE Buildings ADD EventTourism integer DEFAULT 0;
 
 -- Allows you to define an amount that a unit will heal in a city whether or not it took an action this turn.
@@ -230,6 +237,8 @@ ALTER TABLE Buildings ADD TRSpeedBoost integer DEFAULT 0;
 ALTER TABLE Buildings ADD TRVisionBoost integer DEFAULT 0;
 ALTER TABLE Buildings ADD TRTurnModGlobal integer DEFAULT 0; -- modifies the turns a TR takes to complete, an int between 100 and -100, like a percent
 ALTER TABLE Buildings ADD TRTurnModLocal integer DEFAULT 0;
+ALTER TABLE Buildings ADD RequiresXFranchises integer DEFAULT 0;
+ALTER TABLE Buildings ADD RequiresXPercentGlobalMonopolies integer DEFAULT 0;
 
 -- CSD
 ALTER TABLE Buildings ADD DPToVotes integer DEFAULT 0;
@@ -307,11 +316,27 @@ ALTER TABLE Buildings ADD GlobalMilitaryProductionModPerMajorWar integer DEFAULT
 -- Non-specialists cannot consume more than the city's food per turn
 ALTER TABLE Buildings ADD NoStarvationNonSpecialist boolean DEFAULT 0;
 
+-- City food is clamped below at this value (x100)
+ALTER TABLE Buildings ADD MinimumFood integer DEFAULT 0;
+
 -- 1 city strength per X national/world wonder
 ALTER TABLE Buildings ADD DefensePerXWonder integer DEFAULT 0;
 
 -- Modifier for ranged combat strength of garrison when attacking
 ALTER TABLE Buildings ADD GarrisonRangedAttackModifier integer DEFAULT 0;
+
+-- Chance of a random eligible franchise appearing in the city each turn
+-- Eligibility:
+-- City must not be being razed
+-- City is within trade route range of a foreign city that:
+	-- Is not nationalized
+	-- Has an office with a franchise that this city doesn't have
+-- City must be allowed to have franchises (not nationalized unless city owner is the vassal of the foreign city owner)
+-- City owner must be already trading with the foreign city owner (doesn't matter in which city or who originates)
+-- Basically the inverse of the CvPlayerCorporations::BuildRandomFranchiseInCity() function
+-- Unlike the above function, this picks from all eligible franchises randomly unweighted
+-- DOES NOTHING FOR MINOR/BARBARIAN CITIES
+ALTER TABLE Buildings ADD LocalFranchiseChance integer DEFAULT 0;
 
 -- GLOBAL_GREATWORK_YIELDTYPES
 ALTER TABLE Buildings ADD GreatWorkYieldType text REFERENCES Yields (Type) DEFAULT 'YIELD_CULTURE';

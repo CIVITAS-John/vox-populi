@@ -162,6 +162,15 @@ enum CLOSED_ENUM TimedModifierTypes
 	TIMED_MODIFIER_DIMINISHING,
 };
 
+enum CLOSED_ENUM WarmongerTriggerTypes
+{
+	WARMONGER_MINOR_ATTACKED,
+	WARMONGER_MAJOR_ATTACKED,
+	WARMONGER_MAJOR_PURCHASED_TERRITORY,
+	WARMONGER_MAJOR_CULTURE_BOMBED,
+	WARMONGER_NUKED_PLAYER,
+};
+
 enum CLOSED_ENUM TheftTypes
 {
 	THEFT_TYPE_CULTURE_BOMB,
@@ -318,7 +327,7 @@ inline FDataStream& operator<<(FDataStream& saveTo, const VictoryPursuitTypes& r
 }
 inline FDataStream& operator>>(FDataStream& loadFrom, VictoryPursuitTypes& writeTo)
 {
-	int v;
+	int v = 0;
 	loadFrom >> v;
 	writeTo = static_cast<VictoryPursuitTypes>(v);
 	return loadFrom;
@@ -331,7 +340,7 @@ inline FDataStream& operator<<(FDataStream& saveTo, const CoopWarStates& readFro
 }
 inline FDataStream& operator>>(FDataStream& loadFrom, CoopWarStates& writeTo)
 {
-	int v;
+	int v = 0;
 	loadFrom >> v;
 	writeTo = static_cast<CoopWarStates>(v);
 	return loadFrom;
@@ -344,7 +353,7 @@ inline FDataStream& operator<<(FDataStream& saveTo, const StateAllWars& readFrom
 }
 inline FDataStream& operator>>(FDataStream& loadFrom, StateAllWars& writeTo)
 {
-	int v;
+	int v = 0;
 	loadFrom >> v;
 	writeTo = static_cast<StateAllWars>(v);
 	return loadFrom;
@@ -357,7 +366,7 @@ inline FDataStream& operator<<(FDataStream& saveTo, const PeaceTreatyTypes& read
 }
 inline FDataStream& operator>>(FDataStream& loadFrom, PeaceTreatyTypes& writeTo)
 {
-	int v;
+	int v = 0;
 	loadFrom >> v;
 	writeTo = static_cast<PeaceTreatyTypes>(v);
 	return loadFrom;
@@ -370,7 +379,7 @@ inline FDataStream& operator<<(FDataStream& saveTo, const DiploStatementTypes& r
 }
 inline FDataStream& operator>>(FDataStream& loadFrom, DiploStatementTypes& writeTo)
 {
-	int v;
+	int v = 0;
 	loadFrom >> v;
 	writeTo = static_cast<DiploStatementTypes>(v);
 	return loadFrom;
@@ -383,7 +392,7 @@ inline FDataStream& operator<<(FDataStream& saveTo, const PublicDeclarationTypes
 }
 inline FDataStream& operator>>(FDataStream& loadFrom, PublicDeclarationTypes& writeTo)
 {
-	int v;
+	int v = 0;
 	loadFrom >> v;
 	writeTo = static_cast<PublicDeclarationTypes>(v);
 	return loadFrom;

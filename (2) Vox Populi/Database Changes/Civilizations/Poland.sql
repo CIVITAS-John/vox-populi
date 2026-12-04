@@ -46,7 +46,7 @@ SET
 			)
 		)
 	),
-	Combat = (SELECT Combat FROM Units WHERE Type = 'UNIT_HEAVY_SKIRMISHER') + 2,
+	Combat = (SELECT Combat FROM Units WHERE Type = 'UNIT_HEAVY_SKIRMISHER') + 3,
 	RangedCombat = (SELECT RangedCombat FROM Units WHERE Type = 'UNIT_HEAVY_SKIRMISHER') + 1
 WHERE Type = 'UNIT_PANCERNY';
 
@@ -62,9 +62,10 @@ VALUES
 DELETE FROM Building_LocalResourceOrs
 WHERE BuildingType = 'BUILDING_DUCAL_STABLE';
 
-UPDATE Building_UnitCombatProductionModifiers
-SET Modifier = (SELECT Modifier FROM Building_UnitCombatProductionModifiers WHERE BuildingType = 'BUILDING_STABLE' AND UnitCombatType = 'UNITCOMBAT_MOUNTED') * 150 / 100
-WHERE BuildingType = 'BUILDING_DUCAL_STABLE';
+INSERT INTO Building_UnitCombatProductionModifiers
+	(BuildingType, UnitCombatType, Modifier)
+VALUES
+	('BUILDING_DUCAL_STABLE', 'UNITCOMBAT_MOUNTED', 15);
 
 INSERT INTO Building_UnitCombatFreeExperiences
 	(BuildingType, UnitCombatType, Experience)

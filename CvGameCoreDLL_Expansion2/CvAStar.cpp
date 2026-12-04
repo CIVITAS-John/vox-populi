@@ -121,6 +121,7 @@ CvAStar::CvAStar()
       m_iTurnsCached(0),
 	  m_bAirliftCitiesChecked(false),
 	  m_bAirliftImprovementsChecked(false),
+	  m_bSealiftCitiesChecked(false),
 	  m_bChangePortCitiesChecked(false),
       m_strName("AStar") // for debugging
 {
@@ -258,6 +259,7 @@ void CvAStar::Reset()
 
 	m_bAirliftCitiesChecked = false;
 	m_bAirliftImprovementsChecked = false;
+	m_bSealiftCitiesChecked = false;
 	m_bChangePortCitiesChecked = false;
 
 	//will be set multiple times but who cares
@@ -642,7 +644,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 	{
 		vector<pair<int, int>> extraChildren;
 		GetExtraChildren(node,extraChildren);
-		if (extraChildren.size() > 0)
+		if (!extraChildren.empty())
 		{
 			// update the cache flags if we have found extra children
 			if (node->m_kCostCacheData.bCanAirliftFromPlotCity)
@@ -1019,6 +1021,8 @@ void UpdateNodeCacheData(CvAStarNode* node, const CvUnit* pUnit, const CvAStar* 
 	const CvPlot* pAirliftFromPlot = pUnit->getAirliftFromPlot(pPlot, true);
 	kToNodeCacheData.bCanAirliftFromPlotCity = pAirliftFromPlot && pAirliftFromPlot->isCity();
 	kToNodeCacheData.bCanAirliftFromPlotImprovement = pAirliftFromPlot && !pAirliftFromPlot->isCity();
+	const CvPlot* pSealiftFromPlot = pUnit->getSealiftFromPlot(pPlot, true);
+	kToNodeCacheData.bCanSealiftFromPlotCity = pSealiftFromPlot && pSealiftFromPlot->isCity();
 	kToNodeCacheData.bCanChangePortFromPlot = pUnit->canChangeAdmiralPort(pPlot);
 
 	kToNodeCacheData.bIsVisibleEnemyUnit = false;
@@ -1887,6 +1891,13 @@ int StepHeuristic(int /*iCurrentX*/, int /*iCurrentY*/, int iNextX, int iNextY, 
 }
 
 //	--------------------------------------------------------------------------------
+/// Heuristic cost for land trade routes. Plot costs can be much lower than PATH_BASE_COST, see TradePathLandCost
+int StepHeuristicTradeLand(int /*iCurrentX*/, int /*iCurrentY*/, int iNextX, int iNextY, int iDestX, int iDestY, int /*iBaseMoves*/)
+{
+	return plotDistance(iNextX, iNextY, iDestX, iDestY) * PATH_BASE_COST / 4;
+}
+
+//	--------------------------------------------------------------------------------
 /// Step path finder - compute cost of a path
 int StepCost(const CvAStarNode*, const CvAStarNode* node, const SPathFinderUserData&, CvAStar*)
 {
@@ -2276,9 +2287,10 @@ int UnitPathGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vec
 {
 	out.clear();
 
-	// Ordinary nodes have no nonlocal children, so avoid resolving their plot and unit.
+	// Vox Deorum: skip nodes with no special transport, including VP sealift.
 	if (!node->m_kCostCacheData.bCanAirliftFromPlotCity &&
 		!node->m_kCostCacheData.bCanAirliftFromPlotImprovement &&
+		!node->m_kCostCacheData.bCanSealiftFromPlotCity &&
 		!node->m_kCostCacheData.bCanChangePortFromPlot)
 		return 0;
 
@@ -2321,7 +2333,7 @@ int UnitPathGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vec
 
 			for (vector<PlayerTypes>::iterator it = vFriendlyPlayers.begin(); it != vFriendlyPlayers.end(); ++it)
 			{
-				int iCityLoop;
+				int iCityLoop = 0;
 				CvCity* pLoopCity = NULL;
 				for (pLoopCity = GET_PLAYER(*it).firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = GET_PLAYER(*it).nextCity(&iCityLoop))
 				{
@@ -2344,14 +2356,59 @@ int UnitPathGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vec
 
 		// todo: improvements that allow airlift
 
+	}	
+	if (node->m_kCostCacheData.bCanSealiftFromPlotCity)
+	{
+		// only with full moves
+		if (node->m_iMoves != pUnit->baseMoves(false) * GD_INT_GET(MOVE_DENOMINATOR) && node->m_iMoves != 0)
+			return 0;
+
+		if (node->m_kCostCacheData.bCanSealiftFromPlotCity)
+		{
+			// valid targets are all sealift cities owned by us or our minor civ allies
+			vector<PlayerTypes> vFriendlyPlayers;
+			vFriendlyPlayers.push_back(ePlayer);
+			for (uint iMinorLoop = MAX_MAJOR_CIVS; iMinorLoop < MAX_CIV_PLAYERS; iMinorLoop++)
+			{
+				PlayerTypes eMinor = (PlayerTypes)iMinorLoop;
+
+				if (!GET_PLAYER(eMinor).isAlive())
+					continue;
+
+				if (GET_PLAYER(eMinor).GetMinorCivAI()->GetAlly() == ePlayer)
+					vFriendlyPlayers.push_back(eMinor);
+			}
+
+			for (vector<PlayerTypes>::iterator it = vFriendlyPlayers.begin(); it != vFriendlyPlayers.end(); ++it)
+			{
+				int iCityLoop = 0;
+				CvCity* pLoopCity = NULL;
+				for (pLoopCity = GET_PLAYER(*it).firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = GET_PLAYER(*it).nextCity(&iCityLoop))
+				{
+					if (!pLoopCity->CanSealift())
+						continue;
+
+					CvPlot* pCityPlot = pLoopCity->plot();
+					for (int i = 0; i < RING1_PLOTS; i++)
+					{
+						CvPlot* pLoopPlot = iterateRingPlots(pCityPlot, i);
+						if (!pLoopPlot)
+							continue;
+
+						if (pUnit->canSealiftAt(pPlot, pLoopPlot->getX(), pLoopPlot->getY(), true))
+							out.push_back(make_pair(pLoopPlot->getX(), pLoopPlot->getY()));
+					}
+				}
+			}
+		}
 	}
-	else if (node->m_kCostCacheData.bCanChangePortFromPlot)
+	if (node->m_kCostCacheData.bCanChangePortFromPlot)
 	{
 		// great admiral target plots only need to be checked once during pathfinding. they don't depend on the starting plot so considering them early is always better
 		if (finder->IsChangePortCitiesChecked())
 			return 0;
 
-		int iCityLoop;
+		int iCityLoop = 0;
 		CvCity* pLoopCity = NULL;
 		for (pLoopCity = GET_PLAYER(ePlayer).firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = GET_PLAYER(ePlayer).nextCity(&iCityLoop))
 		{
@@ -2719,11 +2776,8 @@ static int BuildRouteVillageBonus(CvPlot* pPlot, RouteTypes eRouteType, CvBuilde
 		}
 	}
 
-	if (eBuilderTaskingAi->WillNeverBuildVillageOnPlot(pPlot, eRouteType, false/*bIgnoreUnowned*/))
-		return 0;
-
-	// Villages and towns can be built pretty much anywhere
-	return 2;
+	// Scaled by how much a village would beat the alternatives here, below existing villages and planned routes
+	return 60 * eBuilderTaskingAi->GetRouteImprovementGainPercent(pPlot) / 100;
 }
 
 //	--------------------------------------------------------------------------------
@@ -3118,8 +3172,9 @@ bool CvTwoLayerPathFinder::AddStopNodeIfRequired(const CvAStarNode* current, con
 	}
 
 	bool bAirlift = current->m_kCostCacheData.bCanAirliftFromPlotCity || current->m_kCostCacheData.bCanAirliftFromPlotImprovement;
+	bool bSealift = current->m_kCostCacheData.bCanSealiftFromPlotCity;
 
-	if (bBlockAhead || bTempPlotAhead || bAttrition || bAirlift)
+	if (bBlockAhead || bTempPlotAhead || bAttrition || bAirlift || bSealift)
 	{
 		CvPlot* pToPlot = GC.getMap().plot(current->m_iX, current->m_iY);
 		int iEndTurnCost = PathEndTurnCost(pToPlot, current->m_kCostCacheData, pUnitDataCache, current->m_iTurns, GetData().iFlags);
@@ -3253,7 +3308,7 @@ bool CvStepFinder::Configure(const SPathFinderUserData& config)
 		m_iBasicPlotCost = PATH_BASE_COST;
 		break;
 	case PT_TRADE_LAND:
-		SetFunctionPointers(NULL, StepHeuristic, TradePathLandCost, TradePathLandValid, NULL, TradePathInitialize, TradePathUninitialize);
+		SetFunctionPointers(NULL, StepHeuristicTradeLand, TradePathLandCost, TradePathLandValid, NULL, TradePathInitialize, TradePathUninitialize);
 		m_iBasicPlotCost = PATH_BASE_COST;
 		break;
 	case PT_BUILD_ROUTE:
@@ -3772,6 +3827,7 @@ void TradePathUninitialize(const SPathFinderUserData&, CvAStar*)
 // --------------------------------------------------------------------------------
 // need to be very careful here - trade distance is used in lots of places
 // what's more, there is a maximum trade distance and cities might appear unreachable
+// when adding discounts, make sure StepHeuristicTradeLand returns the lowest possible cost per step, otherwise the heuristic is inadmissible and paths can be missed
 // --------------------------------------------------------------------------------
 int TradePathLandCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData&, CvAStar* finder)
 {

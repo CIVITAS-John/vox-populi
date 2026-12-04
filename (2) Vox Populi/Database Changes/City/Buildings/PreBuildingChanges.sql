@@ -194,13 +194,11 @@ INSERT INTO Building_ResourceQuantityRequirements
 VALUES
 	('BUILDING_STEAM_MILL', 'RESOURCE_COAL', 1);
 
--- Japan: Armory
-INSERT INTO Building_DomainFreeExperiences
-	(BuildingType, DomainType, Experience)
+-- Japan: Forge
+INSERT INTO Building_DomainProductionModifiers
+	(BuildingType, DomainType, Modifier)
 VALUES
-	('BUILDING_DOJO', 'DOMAIN_LAND', 15),
-	('BUILDING_DOJO', 'DOMAIN_SEA', 15),
-	('BUILDING_DOJO', 'DOMAIN_AIR', 15);
+	('BUILDING_TATARA', 'DOMAIN_LAND', 15);
 
 -- Korea: University
 INSERT INTO Building_FeatureYieldChanges
@@ -238,6 +236,7 @@ SET
 	GreatWorkSlotType = (SELECT GreatWorkSlotType FROM Buildings WHERE Type = 'BUILDING_SCRIVENERS_OFFICE'),
 	GreatWorkCount = (SELECT GreatWorkCount FROM Buildings WHERE Type = 'BUILDING_SCRIVENERS_OFFICE'),
 	FreeGreatWork = (SELECT FreeGreatWork FROM Buildings WHERE Type = 'BUILDING_SCRIVENERS_OFFICE'),
+	ExtraSpies = (SELECT ExtraSpies FROM Buildings WHERE Type = 'BUILDING_SCRIVENERS_OFFICE'),
 	WonderSplashImage = NULL,
 	WonderSplashAudio = NULL
 WHERE Type = 'BUILDING_PARTHENON';
@@ -261,7 +260,6 @@ SET
 	FreeStartEra = (SELECT FreeStartEra FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),
 	CityIndirectFire = (SELECT CityIndirectFire FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),
 	RangedStrikeModifier = (SELECT RangedStrikeModifier FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),
-	CitySupplyModifier = (SELECT CitySupplyModifier FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),
 	HealRateChange = (SELECT HealRateChange FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),
 	EmpireSizeModifierReduction = (SELECT EmpireSizeModifierReduction FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),
 	PlotCultureCostModifier = (SELECT PlotCultureCostModifier FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT'),

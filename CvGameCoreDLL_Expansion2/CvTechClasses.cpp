@@ -69,12 +69,12 @@ CvTechEntry::CvTechEntry(void):
 	m_piFlavorValue(NULL),
 	m_piPrereqOrTechs(NULL),
 	m_piPrereqAndTechs(NULL),
-	m_iHappiness(0),
+	m_pabFreePromotion(NULL),
 	m_ppiTechYieldChanges(NULL),
+	m_iHappiness(0),
 	m_bCorporationsEnabled(false),
 	m_iEurekaPerMillion(0),
-	m_bVassalageTradingAllowed(false),
-	m_pabFreePromotion(NULL)
+	m_bVassalageTradingAllowed(false)
 {
 }
 
@@ -640,8 +640,8 @@ CvPlayerTechs::CvPlayerTechs():
 	m_bHasUUTech(false),
 	m_bWillHaveUUTechSoon(false),
 	m_peLocaleTechResources(NULL),
-	m_peCivTechUniqueBuildings(NULL),
 	m_peCivTechUniqueUnits(NULL),
+	m_peCivTechUniqueBuildings(NULL),
 	m_peCivTechUniqueImprovements(NULL),
 	m_pTechs(NULL),
 	m_pPlayer(NULL),
@@ -1518,7 +1518,6 @@ bool CvPlayerTechs::CanResearchForFree(TechTypes eTech) const
 {
 	PRECONDITION(eTech >= 0, "eTech is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTech < GC.getNumTechInfos(), "eTech is expected to be within maximum bounds (invalid Index)");
-	if(eTech < 0 || eTech >= GC.getNumTechInfos()) return false;
 
 	// We can pick any tech that we are able to research
 	return CanResearch(eTech);
@@ -1656,7 +1655,8 @@ int CvPlayerTechs::GetResearchTurnsLeft(TechTypes eTech, bool bOverflow, int iAs
 		return INT_MAX;
 	}
 
-	iTurnsLeft = (iTurnsLeft + 99) / 100; // round up
+	// round up (not (x + 99) / 100, which wraps for values near INT_MAX)
+	iTurnsLeft = iTurnsLeft / 100 + (iTurnsLeft % 100 > 0 ? 1 : 0);
 
 	return std::max(1, iTurnsLeft);
 }
@@ -1666,7 +1666,6 @@ int CvPlayerTechs::GetResearchTurnsLeftTimes100(TechTypes eTech, bool bOverflow,
 {
 	int iResearchRate = 0;
 	int iOverflow = 0;
-	int iTurnsLeft = 0;
 	int iI = 0;
 
 	if (iAssumedResearchRate>0)
@@ -1700,7 +1699,7 @@ int CvPlayerTechs::GetResearchTurnsLeftTimes100(TechTypes eTech, bool bOverflow,
 		return INT_MAX;
 	}
 
-	// Get our research cost (not the 'team' one which doesn't use our player modifier)
+	// Get our Technology cost (not the 'team' one which doesn't use our player modifier)
 	int iResearchCost = GetResearchCost(eTech) * 100;				
 	// Get the team progress
 	int iResearchProgress = GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->GetResearchProgressTimes100(eTech);
@@ -1713,16 +1712,19 @@ int CvPlayerTechs::GetResearchTurnsLeftTimes100(TechTypes eTech, bool bOverflow,
 		iResearchLeft -= iOverflow;
 	}
 
-	iResearchLeft *= 100;
+	// Turns x 100 = hundredths left x 100 / rate. In 64 bits: more than 21,474,836 hundredths (214,748 beakers) left,
+	// or that much overflow beyond the cost, would wrap an int when multiplied by 100.
+	// Overflow beyond the cost means the tech is done next turn, as before.
+	long long iResearchLeftTimes100 = static_cast<long long>(std::max(0, iResearchLeft)) * 100;
+	long long iTurnsLeftTimes100 = iResearchLeftTimes100 / iResearchRate;
 
-	iTurnsLeft = (iResearchLeft / iResearchRate);
-
-	if(iTurnsLeft * iResearchRate < iResearchLeft)
+	if(iTurnsLeftTimes100 * iResearchRate < iResearchLeftTimes100)
 	{
-		++iTurnsLeft;
+		++iTurnsLeftTimes100;
 	}
 
-	return std::max(1, iTurnsLeft);
+	// INT_MAX stays "never" (no research rate, above)
+	return static_cast<int>(std::max<long long>(1, std::min<long long>(iTurnsLeftTimes100, INT_MAX - 1)));
 }
 
 /// How many techs can we research at present?
@@ -1748,24 +1750,51 @@ CvTechXMLEntries* CvPlayerTechs::GetTechs() const
 }
 
 //	----------------------------------------------------------------------------
-/// Return the research cost for a tech for this player.  This will be different from the team research cost as it will
-/// include the player's research adjustment
-int CvPlayerTechs::GetResearchCost(TechTypes eTech) const
+int CvPlayerTechs::GetResearchCityModifierTimes100(int iCityOffset) const
 {
-	// Get the research cost for the team
+	int iMapBaseTimes100 = GC.getMap().getWorldInfo().GetNumCitiesTechCostModTimes100();
+	int iBaseTimes100 = iMapBaseTimes100 + m_pPlayer->GetTechCostXCitiesModifier() * 100;
+	int iScalingTimes100 = GD_INT_GET(NUM_CITIES_COST_MOD_SCALING); //  20 in VP (0.2%/city penalty scaling), 0 in CP
+	if (iMapBaseTimes100 > 0)
+	{
+		iScalingTimes100 = (iScalingTimes100 * iBaseTimes100 + iMapBaseTimes100 / 2) / iMapBaseTimes100;
+	}
+	int iNumCities = (m_pPlayer->getNumCities() > 0) ? m_pPlayer->GetNumEffectiveCities(/*bIncludePuppets*/ !MOD_BALANCE_PUPPET_CHANGES) : 0;
+	iNumCities = max(0, iNumCities + iCityOffset);
+	// Formula: flat_penalty * N + scaling_penalty * C(N,2)
+	// Where C(N,2) = N*(N-1)/2 is the number of city pairs ("N choose 2")
+	// Example: With base=5% and scaling=0.2%, 6 cities: 
+	// C(6,2) is 1+2+3+4+5=15; each city has higher penalty.
+	// 5%*6 + 0.2%*C(6,2) = 30% + 0.2%*15 = 33%
+	return iBaseTimes100 * iNumCities + iScalingTimes100 * iNumCities * (iNumCities - 1) / 2;
+}
+
+//	----------------------------------------------------------------------------
+int CvPlayerTechs::GetResearchOneMoreCityModifierTimes100(int iCityOffset) const
+{
+	return GetResearchCityModifierTimes100(iCityOffset + 1) - GetResearchCityModifierTimes100(iCityOffset);
+}
+
+//	----------------------------------------------------------------------------
+/// Return the Technology cost for a tech for this player.  This will be different from the team Technology cost as it will
+/// include the player's research adjustment
+int CvPlayerTechs::GetResearchCost(TechTypes eTech, bool bIgnoreCities, int iCityOffset) const
+{
+	// Get the Technology cost for the team
 	int iResearchCost = GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->GetResearchCost(eTech);
 	
 	// Adjust to the player's research modifier
 	int iResearchMod = std::max(1, m_pPlayer->calculateResearchModifier(eTech));
 	iResearchCost = (iResearchCost * 100) / iResearchMod;
 
-	// Mod for City Count
-	int iCityCountMod = GC.getMap().getWorldInfo().GetNumCitiesTechCostMod();	// Default is 40, gets smaller on larger maps
-	iCityCountMod += m_pPlayer->GetTechCostXCitiesModifier();
-	iCityCountMod *= m_pPlayer->GetNumEffectiveCities(/*bIncludePuppets*/ !MOD_BALANCE_PUPPET_CHANGES);
-
-	//apply the modifiers
-	iResearchCost = iResearchCost * (100 + iCityCountMod) / 100;
+	if (!bIgnoreCities)
+	{
+		// Unified city cost formula: cost *= (10000 + iTotalTimes100) / 10000
+		// With iScaling=0 (CP), this becomes linear. With iScaling>0 (VP), progressive.
+		int iTotalTimes100 = GetResearchCityModifierTimes100(iCityOffset);
+		long long iScaledCost = ((long long)iResearchCost * (10000 + iTotalTimes100)) / 10000;
+		iResearchCost = (int)std::min<long long>(std::max<long long>(iScaledCost, INT_MIN), INT_MAX);
+	}
 
 	return iResearchCost;
 }
@@ -1851,7 +1880,7 @@ void CvPlayerTechs::CheckHasUUTech()
 							continue;
 
 						// Must be a combat or combat support unit
-						if (pkUnitEntry->GetCombat() > 0 || pkUnitEntry->GetRangedCombat() > 0 || pkUnitEntry->GetCultureBombRadius() > 0 || pkUnitEntry->IsCanRepairFleet() || pkUnitEntry->IsCityAttackSupport() || pkUnitEntry->GetNukeDamageLevel() > 0)
+						if (pkUnitEntry->GetCombat() > 0 || pkUnitEntry->GetRangedCombat() > 0 || pkUnitEntry->GetCultureBombRadius() > 0 || pkUnitEntry->IsCanRepairFleet() || pkUnitEntry->GetNukeDamageLevel() > 0)
 						{
 							int iTech = pkUnitEntry->GetPrereqAndTech();
 							int iObsoleteTech = pkUnitEntry->GetObsoleteTech();
@@ -1919,7 +1948,7 @@ void CvPlayerTechs::CheckWillHaveUUTechSoon()
 							continue;
 
 						// Must be a combat or combat support unit
-						if (pkUnitEntry->GetCombat() > 0 || pkUnitEntry->GetRangedCombat() > 0 || pkUnitEntry->GetCultureBombRadius() > 0 || pkUnitEntry->IsCanRepairFleet() || pkUnitEntry->IsCityAttackSupport() || pkUnitEntry->GetNukeDamageLevel() > 0)
+						if (pkUnitEntry->GetCombat() > 0 || pkUnitEntry->GetRangedCombat() > 0 || pkUnitEntry->GetCultureBombRadius() > 0 || pkUnitEntry->IsCanRepairFleet() || pkUnitEntry->GetNukeDamageLevel() > 0)
 						{
 							int iTech = pkUnitEntry->GetPrereqAndTech();
 							if (iTech != NO_TECH && !m_pPlayer->HasTech((TechTypes)iTech))
@@ -2419,17 +2448,7 @@ void CvTeamTechs::SetResearchProgressTimes100(TechTypes eIndex, int iNewValue, P
 			GC.GetEngineUserInterface()->setDirty(Score_DIRTY_BIT, true);
 		}
 		long long iResearchProgress = (long long)GetResearchProgressTimes100(eIndex);
-		long long iResearchCost = (long long)GetResearchCost(eIndex) * 100;
-
-		// Player modifiers to cost
-		int iResearchMod = std::max(1, GET_PLAYER(ePlayer).calculateResearchModifier(eIndex));
-		iResearchCost = (iResearchCost * 100) / iResearchMod;
-		int iNumCitiesMod = GC.getMap().getWorldInfo().GetNumCitiesTechCostMod();	// Default is 40, gets smaller on larger maps
-		iNumCitiesMod += GET_PLAYER(ePlayer).GetTechCostXCitiesModifier();
-
-		iNumCitiesMod = iNumCitiesMod * GET_PLAYER(ePlayer).GetNumEffectiveCities(/*bIncludePuppets*/ !MOD_BALANCE_PUPPET_CHANGES);
-
-		iResearchCost = iResearchCost * (100 + iNumCitiesMod) / 100;
+		long long iResearchCost = (long long)GET_PLAYER(ePlayer).GetPlayerTechs()->GetResearchCost(eIndex) * 100;
 
 		long long iOverflow = iResearchProgress - iResearchCost;
 
@@ -2657,7 +2676,8 @@ bool CvTeamTechs::HasPrereqTechs(TechTypes eTech, const vector<TechTypes>& extra
 
 vector<TechTypes> CvTeamTechs::GetTechFrontier() const
 {
-	vector<TechTypes> l1, l2;
+	vector<TechTypes> l1;
+	vector<TechTypes> l2;
 
 	//first pass yields "level 1" frontier
 	for (int i = 0; i < GC.getNumTechInfos(); i++)
@@ -2726,29 +2746,6 @@ int CvTeamTechs::ChangeResearchProgressPercent(TechTypes eIndex, int iPercent, P
 	}
 
 	return iBeakers / 100;
-}
-
-// PRIVATE FUNCTIONS
-
-int CvTeamTechs::GetMaxResearchOverflow(TechTypes eTech, PlayerTypes ePlayer) const
-{
-	CvPlayer &kPlayer = GET_PLAYER(ePlayer);
-
-	// 5 turns of science is a reasonable allowance of overflow (about equal to a standard research agreement award)
-	int iReturnValue = kPlayer.GetScienceTimes100() * 5;   
-
-	// Alternatively let it be the raw cost of the tech (times 100)
-	CvTechEntry* pkTechInfo = GC.getTechInfo(eTech);
-	if(pkTechInfo == NULL)
-	{
-		return 0;
-	}
-
-	int iCost = pkTechInfo->GetResearchCost() * 100;
-
-	iReturnValue = max(iCost, iReturnValue);
-
-	return iReturnValue;
 }
 
 int CvTeamTechs::GetEurekaCounter(TechTypes eTech) const

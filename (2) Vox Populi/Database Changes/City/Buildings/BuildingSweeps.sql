@@ -5,16 +5,6 @@
 -- Base setting
 UPDATE Buildings SET ConquestProb = 80, NeverCapture = 0;
 
--- World Wonders should always be retained
-UPDATE Buildings SET ConquestProb = 100, NeverCapture = 0 WHERE WonderSplashImage IS NOT NULL;
-
--- National Wonders and other limited buildings should never be retained
-UPDATE Buildings SET ConquestProb = 0, NeverCapture = 1
-WHERE BuildingClass IN (
-	SELECT Type FROM BuildingClasses
-	WHERE MaxPlayerInstances <> -1
-);
-
 -- Instant benefit buildings, courthouse, and corporation buildings should never be retained
 UPDATE Buildings SET ConquestProb = 0, NeverCapture = 1
 WHERE BuildingClass IN (
@@ -49,7 +39,7 @@ WHERE BuildingClass IN (
 	'BUILDINGCLASS_POPULI_MEDICINE_FRANCHISE'
 );
 
--- Defensive, military and policy-exclusive buildings cannot be captured normally
+-- Defensive and military cannot be captured normally
 UPDATE Buildings SET ConquestProb = 0, NeverCapture = 0
 WHERE BuildingClass IN (
 	'BUILDINGCLASS_WALLS',
@@ -62,9 +52,20 @@ WHERE BuildingClass IN (
 	'BUILDINGCLASS_MILITARY_ACADEMY',
 	'BUILDINGCLASS_MINEFIELD',
 	'BUILDINGCLASS_AIRPORT',
-	'BUILDINGCLASS_BOMB_SHELTER',
-	'BUILDINGCLASS_OBSERVATORY',
-	'BUILDINGCLASS_MONASTERY'
+	'BUILDINGCLASS_BOMB_SHELTER'
+);
+
+-- Policy-exclusive buildings cannot be captured normally
+UPDATE Buildings SET ConquestProb = 0, NeverCapture = 0 WHERE PolicyType IS NOT NULL;
+
+-- World Wonders should always be retained (incl. Policy-exclusive ones)
+UPDATE Buildings SET ConquestProb = 100, NeverCapture = 0 WHERE WonderSplashImage IS NOT NULL;
+
+-- National Wonders and other limited buildings should never be retained
+UPDATE Buildings SET ConquestProb = 0, NeverCapture = 1
+WHERE BuildingClass IN (
+	SELECT Type FROM BuildingClasses
+	WHERE MaxPlayerInstances <> -1
 );
 
 -- Religious buildings should always be retained
@@ -79,7 +80,8 @@ WHERE BuildingClass IN (
 	'BUILDINGCLASS_SYNAGOGUE',
 	'BUILDINGCLASS_ORDER',
 	'BUILDINGCLASS_TEOCALLI',
-	'BUILDINGCLASS_GURDWARA'
+	'BUILDINGCLASS_GURDWARA',
+	'BUILDINGCLASS_DAOGUAN'
 );
 
 -----------------------------------------------------------------
@@ -134,7 +136,8 @@ WHERE Type IN (
 UPDATE Buildings SET NationalPopRequired = 12
 WHERE Type IN (
 	'BUILDING_HEROIC_EPIC',
-	'BUILDING_SCRIVENERS_OFFICE'
+	'BUILDING_SCRIVENERS_OFFICE',
+	'BUILDING_MASTER_SHIPWRIGHT'
 );
 
 -- Classical T2
@@ -162,13 +165,19 @@ WHERE Type IN (
 -- Renaissance T1
 UPDATE Buildings SET NationalPopRequired = 25
 WHERE Type IN (
-	'BUILDING_PRINTING_PRESS'
+	'BUILDING_MINISTERIAL_DISTRICT'
 );
 
 -- Renaissance T2
 UPDATE Buildings SET NationalPopRequired = 30
 WHERE Type IN (
 	'BUILDING_HERMITAGE'
+);
+
+-- Industrial T2
+UPDATE Buildings SET NationalPopRequired = 35
+WHERE Type IN (
+	'BUILDING_GENERAL_POST_OFFICE'
 );
 
 -- Modern T2 + Ideology NW
@@ -272,11 +281,7 @@ OR IsDummy = 1;
 -----------------------------------------------------------------
 
 UPDATE Buildings
-SET HurryCostModifier = -20;
-
-UPDATE Buildings
-SET HurryCostModifier = -5
-WHERE WonderSplashImage IS NOT NULL;
+SET HurryCostModifier = 0;
 
 UPDATE Buildings
 SET HurryCostModifier = -1
@@ -304,7 +309,7 @@ VALUES
 	('BUILDING_PALACE', 'TXT_KEY_THEMING_BONUS_PALACE', 6, 2), -- More slots than Amphitheater, but no requirements
 	('BUILDING_GYMNASION', 'TXT_KEY_THEMING_BONUS_AMPHITHEATER_GLOBAL', 6, 3), -- Has 3 slots with a lax requirement, should be lower priority
 	('BUILDING_NALANDA', 'TXT_KEY_THEMING_BONUS_BUILDING_NALANDA', 6, 3),
-	('BUILDING_ROYAL_LIBRARY', 'TXT_KEY_THEMING_BONUS_ROYAL_LIBRARY', 6, 3), 
+	('BUILDING_ROYAL_LIBRARY', 'TXT_KEY_THEMING_BONUS_ROYAL_LIBRARY', 6, 3),
 	('BUILDING_CHARTARIUM', 'TXT_KEY_THEMING_BONUS_RELIGIOUS_LIBRARY', 8, 4), -- Has 3 slots with no specified era requirement, can wait
 	('BUILDING_GREAT_LIBRARY', 'TXT_KEY_THEMING_BONUS_GREAT_LIBRARY', 10, 5),
 	('BUILDING_OXFORD_UNIVERSITY', 'TXT_KEY_THEMING_BONUS_OXFORD_UNIVERSITY', 10, 6), -- Strictly better yields than Great Library
@@ -417,8 +422,11 @@ WHERE Type IN (
 	'BUILDING_CHARTARIUM',
 	'BUILDING_DIVINE_COURT',
 	'BUILDING_SACRED_GARDEN',
+	'BUILDING_HEAVENLY_STAIR',
+	'BUILDING_MARTIAL_SANCTUM',
 	'BUILDING_HOLY_COUNCIL',
 	'BUILDING_GRAND_OSSUARY',
+	'BUILDING_HEAVENLY_GROTTO',
 	'BUILDING_APOSTOLIC_PALACE'
 );
 

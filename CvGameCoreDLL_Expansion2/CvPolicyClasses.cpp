@@ -22,6 +22,7 @@
 
 /// Constructor
 CvPolicyEntry::CvPolicyEntry(void):
+	m_iTechPrereq(NO_TECH),
 	m_iCultureCost(0),
 	m_iGridX(0),
 	m_iGridY(0),
@@ -59,10 +60,10 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iDomesticGreatGeneralRateModifier(0),
 	m_iGAPFromHappinessModifier(0),
 	m_iExtraHappiness(0),
-	m_iExtraHappinessPerCity(0),
 #if defined(HH_MOD_NATURAL_WONDER_MODULARITY)
-	m_iExtraNaturalWonderHappiness(0),
+	m_iExtraHappinessPerCity(0),
 #endif
+	m_iExtraNaturalWonderHappiness(0),
 	m_iUnhappinessMod(0),
 	m_iCityCountUnhappinessMod(0),
 	m_iOccupiedPopulationUnhappinessMod(0),
@@ -85,33 +86,6 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_ePolicyEraUnlock(NO_ERA),
 	m_iIdeologyPoint(0),
 	m_bNoXPLossUnitPurchase(false),
-	m_piGoldenAgeYieldMod(NULL),
-	m_bNoForeignCorpsInCities(false),
-	m_bNoFranchisesInForeignCities(false),
-	m_iCorporationOfficesAsFranchises(0),
-	m_iCorporationFreeFranchiseAbovePopular(0),
-	m_iCorporationRandomForeignFranchise(0),
-	m_iAdditionalNumFranchisesMod(0),
-	m_iAdditionalNumFranchises(0),
-	m_bUpgradeCSVassalTerritory(false),
-	m_iLandmarksTourismPercent(0),
-	m_iArchaeologicalDigTourism(0),
-	m_iGoldenAgeTourism(0),
-	m_bInternalTRTourism(false),
-	m_iExtraCultureandScienceTradeRoutes(0),
-	m_iTradeRouteLandDistanceModifier(0),
-	m_iTradeRouteSeaDistanceModifier(0),
-	m_iEspionageNetworkPoints(0),
-	m_iRigElectionInfluenceModifier(0),
-	m_iPassiveEspionageBonusModifier(0),
-	m_iXCSAlliesLowersPolicyNeedWonders(0),
-	m_iHappinessPerCityOverStrengthThreshold(0),
-	m_iTRSpeedBoost(0),
-	m_iTRVisionBoost(0),
-	m_iHappinessPerXPolicies(0),
-	m_iHappinessPerXGreatWorks(0),
-	m_iExtraMissionaryStrength(0),
-	m_iExtraMissionarySpreads(0),
 	m_iExtraHappinessPerLuxury(0),
 	m_iUnhappinessFromUnitsMod(0),
 	m_iNumExtraBuilders(0),
@@ -147,8 +121,6 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iUnitGoldMaintenanceMod(0),
 	m_iUnitSupplyMod(0),
 	m_iHappyPerMilitaryUnit(0),
-	m_iFreeSpecialist(0),
-	m_iTechPrereq(NO_TECH),
 	m_iExpModifier(0),
 	m_iExpInBorderModifier(0),
 	m_iMinorQuestFriendshipMod(0),
@@ -170,10 +142,14 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iMinorBullyScoreModifier(0),
 	m_iThemingBonusMultiplier(0),
 	m_iInternalTradeRouteYieldModifier(0),
+	m_iPositiveWarScoreTourismMod(0),
 	m_iInternalTradeRouteYieldModifierCapital(0),
 	m_iTradeRouteYieldModifierCapital(0),
 	m_iTradeRouteYieldModifier(0),
-	m_iPositiveWarScoreTourismMod(0),
+	m_eNewCityFreeBuilding(NO_BUILDINGCLASS),
+	m_eAllCityFreeBuilding(NO_BUILDINGCLASS),
+	m_eNewFoundCityFreeUnit(NO_UNITCLASS),
+	m_eNewFoundCityFreeBuilding(NO_BUILDINGCLASS),
 	m_bNoCSDecayAtWar(false),
 	m_iMinimumAllyInfluenceIncreaseAtWar(0),
 	m_bBullyFriendlyCS(false),
@@ -188,21 +164,20 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_bMinorGreatPeopleAllies(false),
 	m_bMinorScienceAllies(false),
 	m_bMinorResourceBonus(false),
-	m_bGoldenAgeCultureBonusDisabled(false),
-	m_bSecondReligionPantheon(false),
-	m_bAddReformationBelief(false),
-	m_bEnablesSSPartHurry(false),
-	m_bEnablesSSPartPurchase(false),
+	m_iFreeSpecialist(0),
 	m_iPolicyBranchType(NO_POLICY_BRANCH_TYPE),
+	m_iWoundedUnitDamageMod(0),
+	m_iUnitUpgradeCostMod(0),
+	m_iBarbarianCombatBonus(0),
 	m_iHappinessToCulture(0),
 	m_iHappinessToScience(0),
 	m_iNumCitiesFreeCultureBuilding(0),
 	m_iNumCitiesFreeFoodBuilding(0),
 	m_bHalfSpecialistUnhappiness(false),
 	m_bHalfSpecialistFood(false),
-	m_bHalfSpecialistFoodCapital(false),
 	m_iStealGWSlowerModifier(0),
 	m_iStealGWFasterModifier(0),
+	m_bHalfSpecialistFoodCapital(false),
 	m_iEventTourism(0),
 	m_iEventTourismCS(0),
 	m_iMonopolyModFlat(0),
@@ -212,20 +187,20 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iCityStateCombatModifier(0),
 	m_iGreatEngineerRateModifier(0),
 	m_iDefenseBoost(0),
-	m_eNewCityFreeBuilding(NO_BUILDINGCLASS),
-	m_eAllCityFreeBuilding(NO_BUILDINGCLASS),
-	m_eNewFoundCityFreeUnit(NO_UNITCLASS),
-	m_eNewFoundCityFreeBuilding(NO_BUILDINGCLASS),
 	m_bMilitaryFoodProduction(false),
-	m_iWoundedUnitDamageMod(0),
-	m_iUnitUpgradeCostMod(0),
-	m_iBarbarianCombatBonus(0),
 	m_bAlwaysSeeBarbCamps(false),
 	m_bRevealAllCapitals(false),
 	m_bGarrisonFreeMaintenance(false),
+	m_bGoldenAgeCultureBonusDisabled(false),
+	m_bSecondReligionPantheon(false),
+	m_bAddReformationBelief(false),
+	m_bEnablesSSPartHurry(false),
+	m_bEnablesSSPartPurchase(false),
 	m_bAbleToAnnexCityStates(false),
-	m_bOneShot(false),
+	m_bBorderSettle(false),
+	m_iGreatMerchantExtraLuxuries(0),
 	m_bIsOnlyTradeSameIdeology(false),
+	m_bOneShot(false),
 	m_bIncludesOneShotFreeUnits(false),
 	m_iDistressFlatReduction(0),
 	m_iPovertyFlatReduction(0),
@@ -249,6 +224,8 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iWarWearinessModifier(0),
 	m_iWarScoreModifier(0),
 	m_iGreatGeneralExtraBonus(0),
+	m_eFreeBuildingOnConquest(NO_BUILDING),
+	m_piYieldChangesPerReligion(NULL),
 	m_piPrereqOrPolicies(NULL),
 	m_piPrereqAndPolicies(NULL),
 	m_piYieldModifier(NULL),
@@ -263,6 +240,7 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_pabFreePromotion(NULL),
 	m_paiUnitCombatProductionModifiers(NULL),
 	m_paiUnitCombatFreeExperiences(NULL),
+	m_paiHurryModifier(NULL),
 	m_paiBuildingClassCultureChanges(NULL),
 	m_paiBuildingClassSecurityChanges(NULL),
 	m_paiBuildingClassProductionModifiers(NULL),
@@ -270,15 +248,14 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_paiBuildingClassHappiness(NULL),
 	m_paiFreeUnitClasses(NULL),
 	m_paiTourismOnUnitCreation(NULL),
-	m_paiHurryModifier(NULL),
-	m_pabSpecialistValid(NULL),
 	m_paiFreeChosenBuilding(NULL),
 	m_piResourcefromCSAlly(NULL),
+	m_piFreeResource(NULL),
 	m_piYieldFromBirth(NULL),
 	m_piYieldFromBirthCapital(NULL),
 	m_piYieldFromBirthRetroactive(NULL),
 	m_piYieldFromBirthCapitalRetroactive(NULL),
-    m_piInstantYield(NULL),
+	m_piInstantYield(NULL),
 	m_piYieldFromConstruction(NULL),
 	m_piYieldFromWorldWonderConstruction(NULL),
 	m_piYieldFromTech(NULL),
@@ -288,25 +265,26 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_bDoubleBorderGrowthGA(false),
 	m_bDoubleBorderGrowthWLTKD(false),
 	m_bKeepConqueredBuildings(false),
-	m_iIncreasedQuestInfluence(0),
 	m_iGreatScientistBeakerModifier(0),
 	m_iGreatEngineerHurryModifier(0),
 	m_iTechCostXCitiesMod(0),
 	m_iTourismCostXCitiesMod(0),
-	m_iInternalTradeGold(0),
+	m_iIncreasedQuestInfluence(0),
+	m_iPuppetProdMod(0),
+	m_iOccupiedProdMod(0),
 	m_iCultureBombBoost(0),
 	m_bCultureBombForeignTerritory(false),
 	m_bRetainRazedTerritory(false),
-	m_iPuppetProdMod(0),
-	m_iOccupiedProdMod(0),
+	m_iInternalTradeGold(0),
 	m_iFreeWCVotes(0),
 	m_iSpySecurityModifier(0),
 	m_iVotesPerFollowingCityTimes100(0),
 	m_iInfluenceGPExpend(0),
 	m_iFreeTradeRoute(0),
-	m_iFreeSpy(0),
+    m_iFreeSpy(0),
 	m_iReligionDistance(0),
 	m_iPressureMod(0),
+	m_iFranchisePressure(0),
 	m_piYieldFromUnitProduction(NULL),
 	m_piYieldFromBorderGrowth(NULL),
 	m_piYieldGPExpend(NULL),
@@ -325,10 +303,37 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iExtraSupplyPerPopulation(0),
 	m_iExtraSupplyFlat(0),
 	m_bNoPartisans(false),
+	m_bNoForeignCorpsInCities(false),
+	m_bNoFranchisesInForeignCities(false),
+	m_iCorporationOfficesAsFranchises(0),
+	m_iCorporationFreeFranchiseAbovePopular(0),
+	m_iCorporationRandomForeignFranchise(0),
+	m_iAdditionalNumFranchisesMod(0),
+	m_iAdditionalNumFranchises(0),
+	m_bUpgradeCSVassalTerritory(false),
+	m_iLandmarksTourismPercent(0),
+	m_iArchaeologicalDigTourism(0),
+	m_iGoldenAgeTourism(0),
+	m_bInternalTRTourism(false),
+	m_iExtraCultureandScienceTradeRoutes(0),
+	m_iTradeRouteLandDistanceModifier(0),
+	m_iTradeRouteSeaDistanceModifier(0),
+	m_iEspionageNetworkPoints(0),
+	m_iRigElectionInfluenceModifier(0),
+	m_iPassiveEspionageBonusModifier(0),
 	m_piConquerorYield(NULL),
 	m_piFounderYield(NULL),
 	m_piReligionYieldMod(NULL),
+	m_piGoldenAgeYieldMod(NULL),
 	m_ppiReligionBuildingYieldMod(NULL),
+	m_iXCSAlliesLowersPolicyNeedWonders(0),
+	m_iHappinessPerCityOverStrengthThreshold(0),
+	m_iTRSpeedBoost(0),
+	m_iTRVisionBoost(0),
+	m_iHappinessPerXPolicies(0),
+	m_iHappinessPerXGreatWorks(0),
+	m_iExtraMissionaryStrength(0),
+	m_iExtraMissionarySpreads(0),
 	m_piYieldForSpyID(NULL),
 	m_piYieldForLiberation(NULL),
 	m_iInfluenceForLiberation(0),
@@ -340,6 +345,7 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iCityCaptureHealGlobal(0),
 	m_iCityCaptureHealLocal(0),
 	m_iInvestmentModifier(0),
+	m_pabSpecialistValid(NULL),
 	m_ppiImprovementYieldChanges(NULL),
 	m_ppiPlotYieldChanges(NULL),
 	m_ppiFeatureYieldChanges(NULL),
@@ -368,7 +374,6 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_piYieldFromDelegateCount(NULL),
 	m_piYieldFromXMilitaryUnits(NULL),
 	m_piYieldPerCityOverStrengthThreshold(NULL),
-	m_piYieldChangesPerReligion(NULL),
 	m_iMissionInfluenceModifier(0),
 	m_iHappinessPerActiveTradeRoute(0),
 	m_bCSResourcesForMonopolies(false),
@@ -376,15 +381,15 @@ CvPolicyEntry::CvPolicyEntry(void):
 	m_iFlatDefenseFromAirUnits(0),
 	m_iPuppetYieldAndSupplyModifierChange(0),
 	m_iConquestPerEraBuildingProductionMod(0),
-	m_iAdmiralLuxuryBonus(0),
+	m_iPerPastEraBuildingProductionMod(0),
 #if defined(HH_MOD_API_TRADEROUTE_MODIFIERS)
-	m_piInternationalRouteYieldModifiers(NULL),
+	m_iAdmiralLuxuryBonus(0),
 #endif
+	m_piInternationalRouteYieldModifiers(NULL),
 	m_piUnitClassReplacements(),
 	m_ppiBuildingClassYieldModifiers(NULL),
 	m_ppiBuildingClassYieldChanges(NULL),
-	m_piFlavorValue(NULL),
-	m_eFreeBuildingOnConquest(NO_BUILDING)
+	m_piFlavorValue(NULL)
 {
 }
 
@@ -418,6 +423,7 @@ CvPolicyEntry::~CvPolicyEntry(void)
 	SAFE_DELETE_ARRAY(m_pabSpecialistValid);
 	SAFE_DELETE_ARRAY(m_paiFreeChosenBuilding);
 	SAFE_DELETE_ARRAY(m_piResourcefromCSAlly);
+	SAFE_DELETE_ARRAY(m_piFreeResource);
 	SAFE_DELETE_ARRAY(m_piYieldFromBirth);
 	SAFE_DELETE_ARRAY(m_piYieldFromBirthRetroactive);
 	SAFE_DELETE_ARRAY(m_piYieldFromBirthCapital);
@@ -686,6 +692,8 @@ bool CvPolicyEntry::CacheResults(Database::Results& kResults, CvDatabaseUtility&
 	m_bEnablesSSPartHurry = kResults.GetBool("EnablesSSPartHurry");
 	m_bEnablesSSPartPurchase = kResults.GetBool("EnablesSSPartPurchase");
 	m_bAbleToAnnexCityStates = kResults.GetBool("AbleToAnnexCityStates");
+	m_bBorderSettle = kResults.GetBool("BorderSettle");
+	m_iGreatMerchantExtraLuxuries = kResults.GetInt("GreatMerchantExtraLuxuries");
 	m_bOneShot = kResults.GetBool("OneShot");
 	m_bIsOnlyTradeSameIdeology = kResults.GetBool("IsOnlyTradeSameIdeology");
 	m_bIncludesOneShotFreeUnits = kResults.GetBool("IncludesOneShotFreeUnits");
@@ -750,6 +758,7 @@ bool CvPolicyEntry::CacheResults(Database::Results& kResults, CvDatabaseUtility&
 	m_iFreeSpy = kResults.GetInt("FreeSpy");
 	m_iReligionDistance = kResults.GetInt("ReligionDistance");
 	m_iPressureMod = kResults.GetInt("PressureMod");
+	m_iFranchisePressure = kResults.GetInt("FranchisePressure");
 	m_iMissionInfluenceModifier = kResults.GetInt("MissionInfluenceModifier");
 	m_iHappinessPerActiveTradeRoute = kResults.GetInt("HappinessPerActiveTradeRoute");
 	m_bCSResourcesForMonopolies = kResults.GetBool("CSResourcesCountForMonopolies");
@@ -757,6 +766,7 @@ bool CvPolicyEntry::CacheResults(Database::Results& kResults, CvDatabaseUtility&
 	m_iFlatDefenseFromAirUnits = kResults.GetInt("FlatDefenseFromAirUnits");
 	m_iPuppetYieldAndSupplyModifierChange = kResults.GetInt("PuppetYieldAndSupplyModifierChange");
 	m_iConquestPerEraBuildingProductionMod = kResults.GetInt("ConquestPerEraBuildingProductionMod");
+	m_iPerPastEraBuildingProductionMod = kResults.GetInt("PerPastEraBuildingProductionMod");
 	m_iAdmiralLuxuryBonus = kResults.GetInt("AdmiralLuxuryBonus");
 	m_iInvestmentModifier = kResults.GetInt("InvestmentModifier");
 	m_strWeLoveTheKingKey = kResults.GetText("WeLoveTheKing");
@@ -799,6 +809,7 @@ bool CvPolicyEntry::CacheResults(Database::Results& kResults, CvDatabaseUtility&
 	kUtility.SetYields(m_piYieldModifier, "Policy_YieldModifiers", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piCityYieldChange, "Policy_CityYieldChanges", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piCoastalCityYieldChange, "Policy_CoastalCityYieldChanges", "PolicyType", szPolicyType);
+	kUtility.SetYields(m_piMonopolyCityYieldChange, "Policy_CityYieldPerMonopoly", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piCapitalYieldChange, "Policy_CapitalYieldChanges", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piCapitalYieldPerPopChange, "Policy_CapitalYieldPerPopChanges", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piCapitalYieldPerPopChangeEmpire, "Policy_CapitalYieldPerPopChangeEmpire", "PolicyType", szPolicyType);
@@ -806,6 +817,7 @@ bool CvPolicyEntry::CacheResults(Database::Results& kResults, CvDatabaseUtility&
 	kUtility.SetYields(m_piGreatWorkYieldChange, "Policy_GreatWorkYieldChanges", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piSpecialistExtraYield, "Policy_SpecialistExtraYields", "PolicyType", szPolicyType);
 	kUtility.PopulateArrayByValue(m_piResourcefromCSAlly, "Resources", "Policy_ResourcefromCSAlly", "ResourceType", "PolicyType", szPolicyType, "Number");
+	kUtility.PopulateArrayByValue(m_piFreeResource, "Resources", "Policy_FreeResource", "ResourceType", "PolicyType", szPolicyType, "Number");
 	kUtility.SetYields(m_piYieldFromBirth, "Policy_YieldFromBirth", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piYieldFromBirthRetroactive, "Policy_YieldFromBirthRetroactive", "PolicyType", szPolicyType);
 	kUtility.SetYields(m_piYieldFromBirthCapital, "Policy_YieldFromBirthCapital", "PolicyType", szPolicyType);
@@ -1356,6 +1368,12 @@ bool CvPolicyEntry::CacheResults(Database::Results& kResults, CvDatabaseUtility&
 	{
 		m_ppiBuildingClassYieldChanges[iI][YIELD_CULTURE] += m_paiBuildingClassCultureChanges[iI];
 	}
+
+	if (m_bDoubleBorderGrowthWLTKD)
+		m_piYieldFromWLTKD[YIELD_CULTURE_LOCAL] += 100;
+
+	if (m_bDoubleBorderGrowthGA)
+		m_piGoldenAgeYieldMod[YIELD_CULTURE_LOCAL] += 100;
 
 	return true;
 }
@@ -2455,6 +2473,18 @@ bool CvPolicyEntry::IsAbleToAnnexCityStates() const
 	return m_bAbleToAnnexCityStates;
 }
 
+/// Do we ignore border adjancency restriction when founding cities?
+bool CvPolicyEntry::IsBorderSettle() const
+{
+	return m_bBorderSettle;
+}
+
+// Does this enable Great Merchants to copy luxuries?
+int CvPolicyEntry::GetGreatMerchantExtraLuxuries() const
+{
+	return m_iGreatMerchantExtraLuxuries;
+}
+
 /// Only trade with same ideologies
 bool CvPolicyEntry::IsOnlyTradeSameIdeology() const
 {
@@ -2659,6 +2689,20 @@ int* CvPolicyEntry::GetCoastalCityYieldChangeArray() const
 	return m_piCoastalCityYieldChange;
 }
 
+/// Change to yield per monopoly owned
+int CvPolicyEntry::GetMonopolyCityYieldChange(int i) const
+{
+	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piMonopolyCityYieldChange ? m_piMonopolyCityYieldChange[i] : -1;
+}
+
+/// Array of yield changes per monopoly owned
+int* CvPolicyEntry::GetMonopolyCityYieldChangeArray() const
+{
+	return m_piMonopolyCityYieldChange;
+}
+
 /// Change to yield in Capital by type
 int CvPolicyEntry::GetCapitalYieldChange(int i) const
 {
@@ -2782,7 +2826,7 @@ bool CvPolicyEntry::IsFreePromotionUnitCombat(const int promotionID, const int u
 
 bool CvPolicyEntry::HasFaithPurchaseUnitClasses() const
 {
-	return (m_FaithPurchaseUnitClasses.size() != 0);
+	return (!m_FaithPurchaseUnitClasses.empty());
 }
 
 bool CvPolicyEntry::IsFaithPurchaseUnitClass(const int eUnitClass, const int eCurrentEra) const
@@ -2884,6 +2928,13 @@ int CvPolicyEntry::GetResourceFromCSAlly(int i) const
 	PRECONDITION(i > -1, "Index out of bounds");
 	return m_piResourcefromCSAlly[i];
 }
+// Grants free resources when the policy is adopted
+int CvPolicyEntry::GetFreeResource(int i) const
+{
+	PRECONDITION(i < GC.getNumResourceInfos(), "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piFreeResource[i];
+}
 /// Does this Policy grant yields from citizen birth?
 int CvPolicyEntry::GetYieldFromBirth(int i) const
 {
@@ -2961,16 +3012,6 @@ bool CvPolicyEntry::GetNoUnhappinessExpansion() const
 bool CvPolicyEntry::GetNoUnhappyIsolation() const
 {
 	return m_bNoUnhappyIsolation;
-}
-/// Does this Policy generate double border growth during GAs?
-bool CvPolicyEntry::GetDoubleBorderGrowthGA() const
-{
-	return m_bDoubleBorderGrowthGA;
-}
-/// Does this Policy generate double border growth during WLTKD?
-bool CvPolicyEntry::GetDoubleBorderGrowthWLTKD() const
-{
-	return m_bDoubleBorderGrowthWLTKD;
 }
 /// Are all buildings kept on city conquest?
 bool CvPolicyEntry::IsKeepConqueredBuildings() const
@@ -3067,6 +3108,10 @@ int CvPolicyEntry::GetReligionDistance() const
 int CvPolicyEntry::GetPressureMod() const
 {
 	return m_iPressureMod;
+}
+int CvPolicyEntry::GetFranchisePressure() const
+{
+	return m_iFranchisePressure;
 }
 // Does this policy grant % of prod cost as yield on unit train?
 int CvPolicyEntry::GetYieldFromUnitProduction(int i) const
@@ -3564,6 +3609,10 @@ int CvPolicyEntry::GetConquestPerEraBuildingProductionMod() const
 {
 	return m_iConquestPerEraBuildingProductionMod;
 }
+int CvPolicyEntry::GetPerPastEraBuildingProductionMod() const
+{
+	return m_iPerPastEraBuildingProductionMod;
+}
 int CvPolicyEntry::GetAdmiralLuxuryBonus() const
 {
 	return m_iAdmiralLuxuryBonus;
@@ -3703,7 +3752,8 @@ CvPolicyBranchEntry::CvPolicyBranchEntry(void):
 	m_iFirstAdopterFreePolicies(0),
 	m_iSecondAdopterFreePolicies(0),
 	m_iNumPolicyRequirement(0),
-	m_piPolicyBranchDisables(NULL)
+	m_piPolicyBranchDisables(NULL),
+	m_pbVictories(NULL)
 {
 }
 
@@ -3711,6 +3761,7 @@ CvPolicyBranchEntry::CvPolicyBranchEntry(void):
 CvPolicyBranchEntry::~CvPolicyBranchEntry(void)
 {
 	SAFE_DELETE_ARRAY(m_piPolicyBranchDisables);
+	SAFE_DELETE_ARRAY(m_pbVictories);
 }
 
 /// Read from XML file (pass 1)
@@ -3745,6 +3796,8 @@ bool CvPolicyBranchEntry::CacheResults(Database::Results& kResults, CvDatabaseUt
 	m_iNumPolicyRequirement = kResults.GetInt("NumPolicyRequirement");
 	m_wstrIdeologyIcon = kResults.GetText("FontIcon");
 
+	kUtility.PopulateArrayByExistence(m_pbVictories, "Victories", "PolicyBranch_Victories", "VictoryType", "PolicyBranchType", szPolicyBranchType);
+
 	//PolicyBranch_Disables
 	{
 		kUtility.InitializeArray(m_piPolicyBranchDisables, "PolicyBranchTypes", (int)NO_POLICY_BRANCH_TYPE);
@@ -3768,7 +3821,7 @@ bool CvPolicyBranchEntry::CacheResults(Database::Results& kResults, CvDatabaseUt
 
 		pResults->Reset();
 	}
-
+	
 	return true;
 }
 
@@ -3806,6 +3859,12 @@ int CvPolicyBranchEntry::GetSecondAdopterFreePolicies() const
 int CvPolicyBranchEntry::GetPolicyBranchDisables(int i) const
 {
 	return m_piPolicyBranchDisables ? m_piPolicyBranchDisables[i] : -1;
+}
+
+/// Victory types that this branch is focussed on (AI eval)
+bool CvPolicyBranchEntry::IsVictorySupported(int i) const
+{
+	return m_pbVictories ? m_pbVictories[i] : false;
 }
 
 /// Are policies in this branch unlocked by buying lower-level prereq policies?
@@ -3946,8 +4005,8 @@ CvPlayerPolicies::CvPlayerPolicies():
 	m_pabPolicyBranchBlocked(NULL),
 	m_pabPolicyBranchFinished(NULL),
 	m_paePolicyBlockedBranchCheck(NULL),
-	m_pPolicyAI(NULL),
 	m_pPolicies(NULL),
+	m_pPolicyAI(NULL),
 	m_pPlayer(NULL)
 {
 	m_vBuildingClassHappinessModifier.resize(GC.getNumBuildingClassInfos(), 0);
@@ -4215,6 +4274,9 @@ void CvPlayerPolicies::SetPolicy(PolicyTypes eIndex, bool bNewValue, bool bFree)
 		GetPlayer()->ChangeNumPolicies(iChange);
 		UpdateModifierCache();
 
+		// The cost of the next policy scales with how many we own, so refresh it here rather than at the call sites
+		GetPlayer()->DoUpdateNextPolicyCost();
+
 		if (bNewValue)
 		{
 			if (GC.getGame().isFinalInitialized() && !pkPolicyInfo->IsDummy())
@@ -4267,8 +4329,9 @@ void CvPlayerPolicies::SetPolicy(PolicyTypes eIndex, bool bNewValue, bool bFree)
 			{
 				if (bBranchFinished)
 				{
-					GetPlayer()->setHasPolicy(eFinisher, true);
+					// Counts towards the next policy cost, so must be booked before the finisher is applied
 					GetPlayer()->ChangeNumFreePoliciesEver(1);
+					GetPlayer()->setHasPolicy(eFinisher, true);
 
 					if (GC.getGame().isFinalInitialized())
 					{
@@ -4687,8 +4750,85 @@ int CvPlayerPolicies::GetTourismFromUnitCreation(UnitClassTypes eUnitClass) cons
 	return iTourism;
 }
 
+int CvPlayerPolicies::GetPolicyCityModifierTimes100(int iCityOffset) const
+{
+	int iBaseTimes100 = GC.getMap().getWorldInfo().GetNumCitiesPolicyCostModTimes100();
+	int iPolicyModDiscount = m_pPlayer->GetNumCitiesPolicyCostDiscount();
+	if(iPolicyModDiscount != 0)
+	{
+		iBaseTimes100 = iBaseTimes100 * (100 + iPolicyModDiscount) / 100;
+	}
+	int iScalingTimes100 = GD_INT_GET(NUM_CITIES_COST_MOD_SCALING) * (100 + iPolicyModDiscount) / 100; //  20 in VP (0.2%/city penalty scaling), 0 in CP
+	int iNumCities = (m_pPlayer->getNumCities() > 0) ? m_pPlayer->GetNumEffectiveCities() : 0;
+	iNumCities += iCityOffset;
+	if (!MOD_BALANCE_VP)
+	{
+		// the first city is excluded in Community Patch
+		iNumCities--;
+	}
+	int iPolicyCities = max(0, iNumCities);
+	// Formula: flat_penalty * N + scaling_penalty * C(N,2)
+	// Where C(N,2) = N*(N-1)/2 is the number of city pairs ("N choose 2")
+	// Example: With base=5% and scaling=0.2%, 6 cities: 
+	// C(6,2) is 1+2+3+4+5=15; each city has higher penalty.
+	// 5%*6 + 0.2%*C(6,2) = 30% + 0.2%*15 = 33%
+	return iBaseTimes100 * iPolicyCities + iScalingTimes100 * iPolicyCities * (iPolicyCities - 1) / 2;
+}
+
+int CvPlayerPolicies::GetPolicyOneMoreCityModifierTimes100(int iCityOffset) const
+{
+	return GetPolicyCityModifierTimes100(iCityOffset + 1) - GetPolicyCityModifierTimes100(iCityOffset);
+}
+
+int CvPlayerPolicies::GetIdeologyTenetPolicyCostPenaltyByLevel(int iLevel) const
+{
+	if (!MOD_BALANCE_VP || iLevel <= 0)
+	{
+		return 0;
+	}
+
+	return (int)(GD_FLOAT_GET(POLICY_COST_EXPONENT) * iLevel);
+}
+
+int CvPlayerPolicies::GetIdeologyTenetPolicyCostPenalty(int* pTenetsAdopted) const
+{
+	int iTier1 = 0;
+	int iTier2 = 0;
+	int iTier3 = 0;
+
+	if (MOD_BALANCE_VP)
+	{
+		for (int iBranchLoop = 0; iBranchLoop < m_pPolicies->GetNumPolicyBranches(); iBranchLoop++)
+		{
+			PolicyBranchTypes eLoopBranch = (PolicyBranchTypes)iBranchLoop;
+
+			if (eLoopBranch != NO_POLICY_BRANCH_TYPE)
+			{
+				CvPolicyBranchEntry* pkPolicyBranchInfo = GC.getPolicyBranchInfo(eLoopBranch);
+				if (pkPolicyBranchInfo && pkPolicyBranchInfo->IsPurchaseByLevel())
+				{
+					iTier1 += GetNumTenetsOfLevel(eLoopBranch, 1);
+					iTier2 += GetNumTenetsOfLevel(eLoopBranch, 2);
+					iTier3 += GetNumTenetsOfLevel(eLoopBranch, 3);
+				}
+			}
+		}
+	}
+
+	if (pTenetsAdopted != NULL)
+	{
+		*pTenetsAdopted = iTier1 + iTier2 + iTier3;
+	}
+
+	int iPenaltyPct = 0;
+	iPenaltyPct += iTier1 * GetIdeologyTenetPolicyCostPenaltyByLevel(1);
+	iPenaltyPct += iTier2 * GetIdeologyTenetPolicyCostPenaltyByLevel(2);
+	iPenaltyPct += iTier3 * GetIdeologyTenetPolicyCostPenaltyByLevel(3);
+	return iPenaltyPct;
+}
+
 /// How much will the next policy cost?
-int CvPlayerPolicies::GetNextPolicyCost()
+int CvPlayerPolicies::GetNextPolicyCost(bool bIgnoreCities, int iCityOffset, int* pCostBeforePolicyDiscount, int* pDifficultyPct)
 {
 	int iActualNumPolicies = GetNumPoliciesOwned(false, true);
 
@@ -4704,59 +4844,35 @@ int CvPlayerPolicies::GetNextPolicyCost()
 	// Base cost that doesn't get exponent-ed
 	iCost += /*25 in CP, 50 in VP*/ GD_INT_GET(BASE_POLICY_COST);
 
-	// Mod for City Count
-	int iMod = GC.getMap().getWorldInfo().GetNumCitiesPolicyCostMod();	// Default is 40, gets smaller on larger maps
-	int iPolicyModDiscount = m_pPlayer->GetNumCitiesPolicyCostDiscount();
-	if(iPolicyModDiscount != 0)
+	if (!bIgnoreCities)
 	{
-		iMod = iMod * (100 + iPolicyModDiscount);
-		iMod /= 100;
+		// Unified city cost formula: cost *= (10000 + iTotalTimes100) / 10000
+		// Tech and policy now both use all effective cities in VP, including the first one. CP behavior unchanged (first city included in tech cost calculations, but excluded in policy cost calculations)
+		int iTotalTimes100 = GetPolicyCityModifierTimes100(iCityOffset);
+		long long iScaledCost = ((long long)iCost * (10000 + iTotalTimes100)) / 10000;
+		iCost = (int)std::min<long long>(std::max<long long>(iScaledCost, INT_MIN), INT_MAX);
 	}
 
-	int iNumCities = m_pPlayer->GetNumEffectiveCities();
+	// Game Speed Mod. Before pCostBeforePolicyDiscount, so the UI base includes it
+	iCost *= GC.getGame().getGameSpeedInfo().getCulturePercent();
+	iCost /= 100;
 
-	iMod = (iCost * (iNumCities - 1) * iMod);
-	iMod /= 100;
-	iCost += iMod;
+	if (pCostBeforePolicyDiscount != NULL)
+	{
+		*pCostBeforePolicyDiscount = iCost;
+	}
 
 	// Policy Cost Mod
 	iCost *= (100 + m_pPlayer->getPolicyCostModifier());
 	iCost /= 100;
 
-	// Game Speed Mod
-	iCost *= GC.getGame().getGameSpeedInfo().getCulturePercent();
+	// Adopting ideology tenets increases the cost of future policies/tenets.
+	const int iTenetPenaltyPct = GetIdeologyTenetPolicyCostPenalty();
+	iCost *= (100 + iTenetPenaltyPct);
 	iCost /= 100;
 
-	// Adopting Ideology tenets increases the cost of future policies/tenets
-	if (MOD_BALANCE_VP)
-	{
-		int iTier1 = 0;
-		int iTier2 = 0;
-		int iTier3 = 0;
-		for (int iBranchLoop = 0; iBranchLoop < m_pPolicies->GetNumPolicyBranches(); iBranchLoop++)
-		{
-			PolicyBranchTypes eLoopBranch = (PolicyBranchTypes) iBranchLoop;
-
-			if (eLoopBranch != NO_POLICY_BRANCH_TYPE)
-			{
-				CvPolicyBranchEntry* pkPolicyBranchInfo = GC.getPolicyBranchInfo(eLoopBranch);
-				if (pkPolicyBranchInfo && pkPolicyBranchInfo->IsPurchaseByLevel())
-				{
-					iTier1 += m_pPlayer->GetPlayerPolicies()->GetNumTenetsOfLevel(eLoopBranch, 1);
-					iTier2 += m_pPlayer->GetPlayerPolicies()->GetNumTenetsOfLevel(eLoopBranch, 2);
-					iTier3 += m_pPlayer->GetPlayerPolicies()->GetNumTenetsOfLevel(eLoopBranch, 3);
-				}
-			}
-		}
-
-		//% cost increases.
-		iTier1 *= /*2*/ (int)(GD_FLOAT_GET(POLICY_COST_EXPONENT));
-		iTier2 *= /*4*/ (int)(GD_FLOAT_GET(POLICY_COST_EXPONENT) * 2);
-		iTier3 *= /*6*/ (int)(GD_FLOAT_GET(POLICY_COST_EXPONENT) * 3);
-
-		iCost *= (100 + iTier1 + iTier2 + iTier3);
-		iCost /= 100;
-	}
+	// what the difficulty steps below did to the cost, for the UI
+	const int iCostBeforeDifficulty = iCost;
 
 	if (GetPlayer()->isMajorCiv())
 	{
@@ -4800,10 +4916,15 @@ int CvPlayerPolicies::GetNextPolicyCost()
 		}
 	}
 
+	if (pDifficultyPct != NULL)
+		*pDifficultyPct = iCostBeforeDifficulty > 0 ? (int)(((long long)iCost * 100) / iCostBeforeDifficulty) : 100;
+
+
 	// Make the number nice and even
-	int iDivisor = /*5*/ GD_INT_GET(POLICY_COST_VISIBLE_DIVISOR);
+	int iDivisor = /*5 in CP, 1 in VP*/ GD_INT_GET(POLICY_COST_VISIBLE_DIVISOR);
 	iCost /= iDivisor;
 	iCost *= iDivisor;
+
 
 	return iCost;
 }
@@ -5010,14 +5131,8 @@ void CvPlayerPolicies::DoUnlockPolicyBranch(PolicyBranchTypes eBranchType)
 		return;
 	}
 
-	// Set that we now have it
-	SetPolicyBranchUnlocked(eBranchType, true, false);
-
-	// Are we blocked? If so, unblock us
-	DoSwitchToPolicyBranch(eBranchType);
-
 	// Pay Culture cost - if applicable
-	if(GetPlayer()->GetNumFreePolicies() == 0)
+	if (GetPlayer()->GetNumFreePolicies() == 0)
 	{
 		GetPlayer()->changeJONSCulture(-GetPlayer()->getNextPolicyCost());
 	}
@@ -5028,6 +5143,12 @@ void CvPlayerPolicies::DoUnlockPolicyBranch(PolicyBranchTypes eBranchType)
 
 	// Update cost if trying to buy another policy this turn
 	GetPlayer()->DoUpdateNextPolicyCost();
+
+	// Set that we now have it
+	SetPolicyBranchUnlocked(eBranchType, true, false);
+
+	// Are we blocked? If so, unblock us
+	DoSwitchToPolicyBranch(eBranchType);
 
 	GC.GetEngineUserInterface()->setDirty(GameData_DIRTY_BIT, true);
 
@@ -5169,20 +5290,30 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 	{
 		CvPolicyBranchEntry* pkPolicyBranchInfo = GC.getPolicyBranchInfo(eBranchType);
 
+		// Must be worked out before the branch is flagged as unlocked below, otherwise this player counts
+		// as one of the previous adopters and loses the first/second adopter bonus
+		int iFreePolicies = 0;
+		if (bNewValue && pkPolicyBranchInfo != NULL)
+		{
+			iFreePolicies = PolicyHelpers::GetNumFreePolicies(eBranchType);
+
+			if (pkPolicyBranchInfo->IsPurchaseByLevel() && iFreePolicies > 0 && m_pPlayer->GetCulture()->GetTurnIdeologyAdopted() == -1)
+			{
+				iFreePolicies += m_pPlayer->GetPlayerTraits()->GetExtraTenetsFirstAdoption();
+			}
+		}
+
+		// Need to set this before instant yields etc. since those can trigger new policy unlocks which check this flag
+		m_pabPolicyBranchUnlocked[eBranchType] = bNewValue;
+
 		// Unlocked?
 		if (bNewValue)
 		{
-			int iFreePolicies = PolicyHelpers::GetNumFreePolicies(eBranchType);
-
 			// Late-game tree so want to issue notification?
 			if (pkPolicyBranchInfo != NULL)
 			{
 				if (pkPolicyBranchInfo->IsPurchaseByLevel())
 				{
-					if (iFreePolicies > 0 && m_pPlayer->GetCulture()->GetTurnIdeologyAdopted() == -1)
-					{
-						iFreePolicies += m_pPlayer->GetPlayerTraits()->GetExtraTenetsFirstAdoption();
-					}
 					m_pPlayer->ChangeNumFreeTenets(iFreePolicies, !bRevolution);
 
 					for (int iNotifyLoop = 0; iNotifyLoop < MAX_MAJOR_CIVS; ++iNotifyLoop) {
@@ -5241,8 +5372,6 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 				GetPlayer()->setHasPolicy(eFreePolicy, bNewValue, pkPolicyBranchInfo->IsPurchaseByLevel());
 			}
 		}
-
-		m_pabPolicyBranchUnlocked[eBranchType] = bNewValue;
 
 		if (!bRevolution)
 		{
@@ -6117,11 +6246,6 @@ void CvPlayerPolicies::DoPolicyAI()
 {
 	CvString strBuffer;
 
-	// Force an ideology update for human vassals, if applicable
-	m_pPolicyAI->DoConsiderIdeologySwitch(m_pPlayer);
-	if (m_pPlayer->isHuman(ISHUMAN_AI_POLICY_CHOICE))
-		return;
-
 	// Do we have enough points to buy a new policy?
 	if (m_pPlayer->getNextPolicyCost() > 0 || m_pPlayer->GetNumFreePolicies() > 0 || m_pPlayer->GetNumFreeTenets() > 0)
 	{
@@ -6144,6 +6268,11 @@ void CvPlayerPolicies::DoPolicyAI()
 			}
 		}
 	}
+}
+
+void CvPlayerPolicies::DoMasterIdeology()
+{
+	m_pPolicyAI->DoConsiderIdeologySwitch(m_pPlayer);
 }
 
 /// Get the policy AI to pick an ideology

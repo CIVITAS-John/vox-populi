@@ -390,8 +390,8 @@ const vector<int>& TacticalAIHelpers::GetAirTargetPlots(const CvUnit* pUnit, con
 	return result;
 }
 
-// Vox Deorum: the visible enemy interceptors within 11 plots of a target plot, a rough bound on interception range. Cached
-// per plot for the search, since only one player searches at a time.
+// Vox Deorum: the visible enemy interceptors that cover the target plot, using VP's cached ranges.
+// The list is cached per plot for the search, since only one player searches at a time.
 static const vector<SInterceptorCandidate>& GetInterceptorCandidates(const CvPlot* pTargetPlot, PlayerTypes eAttackingPlayer)
 {
 	map<int, vector<SInterceptorCandidate> >::const_iterator itCached = gInterceptorCandidates.find(pTargetPlot->GetPlotIndex());
@@ -404,20 +404,21 @@ static const vector<SInterceptorCandidate>& GetInterceptorCandidates(const CvPlo
 	for (size_t iI = 0; iI < vEnemies.size(); iI++)
 	{
 		CvPlayerAI& kLoopPlayer = GET_PLAYER(vEnemies[iI]);
-		const std::vector<std::pair<int, int>>& possibleUnits = kLoopPlayer.GetPossibleInterceptors();
-		for (std::vector<std::pair<int, int>>::const_iterator it = possibleUnits.begin(); it != possibleUnits.end(); ++it)
+		const vector<SAreaEffectUnitInfo>& possibleUnits = kLoopPlayer.GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator it = possibleUnits.begin(); it != possibleUnits.end(); ++it)
 		{
-			//we only know about visible interceptors
-			CvPlot* pInterceptorPlot = GC.getMap().plotByIndexUnchecked(it->second);
+			if (it->iInterceptRange == 0)
+				continue;
+			int iDistance = plotDistance(pTargetPlot->getX(), pTargetPlot->getY(), it->iX, it->iY);
+			if (iDistance > it->iInterceptRange)
+				continue;
+
+			// We only know about visible interceptors.
+			CvPlot* pInterceptorPlot = GC.getMap().plotUnchecked(it->iX, it->iY);
 			if (!pInterceptorPlot->isVisible(eAttackingTeam))
 				continue;
 
-			//first a very rough distance check to avoid expensive unit lookup
-			int iDistance = plotDistance(*pInterceptorPlot, *pTargetPlot);
-			if (iDistance > 11)
-				continue;
-
-			CvUnit* pInterceptorUnit = kLoopPlayer.getUnit(it->first);
+			CvUnit* pInterceptorUnit = kLoopPlayer.getUnit(it->iUnitID);
 			if (!pInterceptorUnit || pInterceptorUnit->isDelayedDeath())
 				continue;
 
@@ -426,6 +427,58 @@ static const vector<SInterceptorCandidate>& GetInterceptorCandidates(const CvPlo
 	}
 
 	return candidates;
+}
+
+// Vox Deorum: applies VP's land interceptor jamming to the board before the strike.
+bool CvTacticalPosition::isInterceptorJammed(const CvUnit* pInterceptor, PlayerTypes eAttackingPlayer) const
+{
+	if (pInterceptor->getDomainType() != DOMAIN_LAND)
+		return false;
+
+	const CvPlot* pInterceptorPlot = pInterceptor->plot();
+	const CivsList& teammates = GET_TEAM(GET_PLAYER(eAttackingPlayer).getTeam()).getPlayers();
+	const vector<SUnitStats>* lists[3];
+	getTrackedUnitLists(lists);
+	for (CivsList::const_iterator it = teammates.begin(); it != teammates.end(); ++it)
+	{
+		// Other teammates do not move during this search.
+		if (*it != getPlayer())
+		{
+			if (pInterceptorPlot->IsJammingActive(*it))
+				return true;
+			continue;
+		}
+
+		const vector<SAreaEffectUnitInfo>& effects = GET_PLAYER(*it).GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator itEffect = effects.begin(); itEffect != effects.end(); ++itEffect)
+		{
+			if (itEffect->iJammingRange == 0)
+				continue;
+
+			int iX = itEffect->iX, iY = itEffect->iY;
+			bool bTracked = false, bDead = false;
+			for (int iList = 0; iList < 3 && !bTracked; ++iList)
+			{
+				const vector<SUnitStats>& units = *lists[iList];
+				for (size_t i = 0; i < units.size(); ++i)
+				{
+					const SUnitStats& unit = units[i];
+					if (unit.iUnitID != itEffect->iUnitID)
+						continue;
+					bTracked = true;
+					bDead = unit.iSelfDamage >= unit.pUnit->GetCurrHitPoints();
+					const CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(unit.iPlotIndex);
+					iX = pPlot->getX();
+					iY = pPlot->getY();
+					break;
+				}
+			}
+
+			if (!bDead && plotDistance(pInterceptorPlot->getX(), pInterceptorPlot->getY(), iX, iY) <= itEffect->iJammingRange)
+				return true;
+		}
+	}
+	return false;
 }
 
 // Vox Deorum: the interceptor that would engage the attacker over the plot, given what the plan has done so far, or NULL.
@@ -451,7 +504,7 @@ CvUnit* TacticalAIHelpers::GetBestInterceptorInPosition(const CvPlot* pTargetPlo
 			continue;
 
 		//what the plan has done to this one
-		if (position.isInterceptorBaseLost(iUnitID))
+		if (position.isInterceptorBaseLost(iUnitID) || position.isInterceptorJammed(pInterceptorUnit, pAttacker->getOwner()))
 			continue;
 
 		int iValue = GetInterceptorValueInSearch(pTargetPlot, pInterceptorUnit, candidates[i].iDistance, position.GetUnitDamage(iUnitID), position.getInterceptionsUsed(iUnitID));

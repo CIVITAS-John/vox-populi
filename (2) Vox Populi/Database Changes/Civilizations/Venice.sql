@@ -21,7 +21,8 @@ VALUES
 UPDATE Traits
 SET
 	FreeUnitPrereqTech = 'TECH_HORSEBACK_RIDING', -- Trade
-	PuppetYieldAndSupplyModifierChange = 20
+	PuppetYieldAndSupplyModifierChange = 20,
+	NoTradeRouteDestinationRestriction = 1
 WHERE Type = 'TRAIT_SUPER_CITY_STATE';
 
 INSERT INTO Trait_NoTrain
@@ -169,7 +170,8 @@ SET
 	CitySupplyFlat = 5,
 	PurchaseCooldownReduction = 1,
 	PurchaseCooldownReductionCivilian = 3,
-	SpySecurityModifier = 10
+	SpySecurityModifier = 10,
+	ExtraSpies = 50
 WHERE Type = 'BUILDING_PIAZZA_SAN_MARCO';
 
 INSERT INTO Building_YieldChanges

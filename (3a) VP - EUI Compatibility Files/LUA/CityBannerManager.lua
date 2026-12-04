@@ -563,8 +563,11 @@ local g_cityToolTips = {
 	CityIsMined = function()
 		return L"TXT_KEY_CITY_MINED"
 	end,
-	CityHasAirport = function()
-		return L"TXT_KEY_CITY_HAS_AIRPORT"
+	CityCanAirlift = function()
+		return L"TXT_KEY_CITY_HAS_AIRLIFT"
+	end,
+	CityCanSealift = function()
+		return L"TXT_KEY_CITY_HAS_SEALIFT"
 	end,
 	CityHasOffice = function( city )
 		if Players[city:GetOwner()]:GetCorporation() ~= -1  then
@@ -1101,9 +1104,12 @@ local function RefreshCityBannersNow()
 			-- Has minefield ?
 			instance.CityIsMined:SetHide( not city:IsMined() )
 
-			-- Has airport ?
-			instance.CityHasAirport:SetHide( not city:IsHasBuilding(GameInfoTypes["BUILDING_AIRPORT"]) )
+			-- Can airlift ?
+			instance.CityCanAirlift:SetHide( not city:CanAirlift() )
 
+			-- Can sealift ?
+			instance.CityCanSealift:SetHide( not city:CanSealift() )
+					
 			-- Has office ?
 			instance.CityHasOffice:SetHide( not city:HasOffice() )
 
@@ -1132,7 +1138,7 @@ local function RefreshCityBannersNow()
 			end
 
 			-- Garrisoned ?
-			instance.GarrisonFrame:SetHide( not ( plot:IsVisible( activeTeamID, true ) and city:GetGarrisonedUnit() ) )
+			instance.GarrisonFrame:SetHide( not ( plot:IsVisible( g_activeTeamID, true ) and city:GetGarrisonedUnit() ) )
 
 			-- Happiness
 			instance.CityIsUnhappy:SetHide(true)
@@ -1312,7 +1318,7 @@ local function RefreshCityBannersNow()
 						instance.Pledge1:SetHide( not pledge or free )
 						instance.Pledge2:SetHide( not free )
 						-- UndeadDevel: include tributing information on City Strength element
-						if plot:IsVisible( activeTeamID ) then
+						if plot:IsVisible( g_activeTeamID ) then
 							--ttText = ttText .. ": [ICON_RANGE_STRENGTH] " .. math_floor(city:GetStrengthValue(true) / 100)
 							local iRange, iIndirect = city:GetBombardRange()
 							if (iIndirect == 1) then
@@ -1336,7 +1342,7 @@ local function RefreshCityBannersNow()
 					instance.CityQuests:SetHide( true )
 					local civInfo = GameInfo.Civilizations[ cityOwner:GetCivilizationType() ]
 
-					if plot:IsVisible( activeTeamID ) then
+					if plot:IsVisible( g_activeTeamID ) then
 						--ttText = ttText .. ": [ICON_RANGE_STRENGTH] " .. math_floor(city:GetStrengthValue(true) / 100)
 						local iRange, iIndirect = city:GetBombardRange()
 						if (iIndirect == 1) then
@@ -1371,7 +1377,7 @@ local function RefreshCityBannersNow()
 				else
 					otherCivAlpha = 0.5
 					otherCivID = g_activeTeam:IsHasMet( originalCityOwner:GetTeam() ) and originalCityOwnerID
-					if (Game.IsOption("GAMEOPTION_ENABLE_VASSALAGE") and not Players[originalCityOwnerID]:IsAlive() and Teams[Players[Game.GetActivePlayer()]:GetTeam()]:GetCurrentEra() >= Game.GetVassalageEnabledEra() and Players[Game.GetActivePlayer()]:CanLiberatePlayer(originalCityOwnerID)) then
+					if (Game.IsOption("GAMEOPTION_ENABLE_VASSALAGE") and not Game.IsOption("GAMEOPTION_NO_VOLUNTARY_VASSALAGE") and not Players[originalCityOwnerID]:IsAlive() and Teams[Players[Game.GetActivePlayer()]:GetTeam()]:GetCurrentEra() >= Game.GetVassalageEnabledEra() and Players[Game.GetActivePlayer()]:CanLiberatePlayer(originalCityOwnerID)) then
 							instance.CivIndicator:LocalizeAndSetToolTip( "TXT_KEY_POPUP_CITY_CAPTURE_INFO_LIBERATE_RESURRECT", originalCityOwner:GetCivilizationShortDescription() )
 						elseif (Players[Game.GetActivePlayer()]:CanLiberatePlayer(originalCityOwnerID)) then
 							instance.CivIndicator:LocalizeAndSetToolTip( "TXT_KEY_POPUP_CITY_CAPTURE_INFO_LIBERATE", originalCityOwner:GetCivilizationShortDescription() )

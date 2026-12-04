@@ -30,6 +30,27 @@ local function ConvertTextKeyFormatDecimal(textKey, ...)
 	return Locale.ConvertTextKey(textKey, unpack(args))
 end
 
+local function FormatCityCostPercentHundredths(iHundredths)
+	if (iHundredths % 100 == 0) then
+		return tostring(math.floor(iHundredths / 100));
+	end
+	if (iHundredths % 10 == 0) then
+		return string.format("%.1f", iHundredths / 100);
+	end
+	return string.format("%.2f", iHundredths / 100);
+end
+
+-- One factor of a cost chain with its sign, e.g. "x1.16". bDivisor makes it a
+-- division and flips the colour: a cost divided by the factor gets cheaper as it grows.
+local function FormatCostFactor(iPct, bDivisor)
+	local sFactor = Locale.ConvertTextKey(bDivisor and "TXT_KEY_TP_COST_FACTOR_DIVIDED" or "TXT_KEY_TP_COST_FACTOR_TIMES", FormatCityCostPercentHundredths(iPct));
+	if (iPct == 100) then
+		return sFactor;
+	end
+	local bCheaper = bDivisor and (iPct > 100) or ((not bDivisor) and (iPct < 100));
+	return (bCheaper and "[COLOR_POSITIVE_TEXT]" or "[COLOR_NEGATIVE_TEXT]") .. sFactor .. "[ENDCOLOR]";
+end
+
 function UpdateData()
 
 	local iPlayerID = g_activePlayerObserver;
@@ -527,8 +548,61 @@ function ScienceTipHandler( control )
 		
 		-- Let people know that building more cities makes techs harder to get
 		if (not OptionsManager.IsNoBasicHelp()) then
+			local iTech = pPlayer:GetCurrentResearch();
+			local totalCost, baseCost, cityCost, nextCityDelta, cHundredths, eHundredths, N_actual, baseFormulaHundredths, scalingFormulaHundredths = pPlayer:GetResearchCityCostBreakdown(iTech);
+			local bAnyDiscount = false;
+			
+			-- Display Technology cost modifier effects like dll does.
+			if (iTech >= 0) then
+				local iKnownWithTech, iTotalKnown, iCatchupModTimes100, iScholarDiscountTimes100, iAlliesDiscountTimes100, iBaseTeamCost, iPrereqModTimes100, iPreScholarModPct, iScholarModPct, iFinalResearchModPct = pPlayer:GetResearchTechDiscountBreakdown(iTech);
+				bAnyDiscount = (iCatchupModTimes100 > 0) or (iPrereqModTimes100 > 0) or (iScholarDiscountTimes100 > 0) or (iAlliesDiscountTimes100 > 0);
+				
+				-- As above, but the discounts sum into one divisor: a single division
+				if (bAnyDiscount) then
+					strText = strText .. "[NEWLINE][NEWLINE]";
+					strText = strText .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_COST_BASE", iBaseTeamCost);
+
+					-- the divisor is one number, but Scholars in Residence splits it in two
+					local sScholarSplit = (iScholarModPct ~= 0 and iPreScholarModPct ~= 0) and (" " .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_DISCOUNT_SCHOLAR_SPLIT", FormatCityCostPercentHundredths(100 + iPreScholarModPct), FormatCityCostPercentHundredths(100 + iScholarModPct))) or "";
+					strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_DISCOUNT_HEADER", FormatCostFactor(iFinalResearchModPct, true), sScholarSplit);
+
+					-- Catch-up: always-on when known civs have this tech (30% max in CP, 10% in VP)
+					if (iCatchupModTimes100 > 0) then
+						local sCatchupPct = FormatCityCostPercentHundredths(iCatchupModTimes100);
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_CATCHUP_DISCOUNT", sCatchupPct, iKnownWithTech, iTotalKnown);
+					end
+
+					if (iPrereqModTimes100 > 0) then
+						local sPrereqPct = FormatCityCostPercentHundredths(iPrereqModTimes100);
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_PREREQ_DISCOUNT", sPrereqPct);
+					end
+					
+					-- Scholars in Residence base discount (VP only)
+					if (iScholarDiscountTimes100 > 0) then
+						local iScholarPct = math.floor(iScholarDiscountTimes100 / 100);
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_SCHOLAR_DISCOUNT", iScholarPct);
+					end
+					
+					-- Allies discount (VP only, requires Scholars in Residence + allies)
+					if (iAlliesDiscountTimes100 > 0) then
+						local iAlliesPct = math.floor(iAlliesDiscountTimes100 / 100);
+						local iMinorAllies = pPlayer:GetNumCSAllies();
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_ALLIES_DISCOUNT", iAlliesPct, iMinorAllies);
+					end
+
+					strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_COST_TOTAL", baseCost);
+				end
+			end
+			
 			strText = strText .. "[NEWLINE][NEWLINE]";
-			strText = strText .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_CITY_COST", Game.GetNumCitiesTechCostMod());
+			local baseFormulaStr = FormatCityCostPercentHundredths(baseFormulaHundredths);
+			local scalingFormulaStr = FormatCityCostPercentHundredths(scalingFormulaHundredths);
+			local cStr = FormatCityCostPercentHundredths(cHundredths);
+			local eStr = FormatCityCostPercentHundredths(eHundredths);
+			strText = strText .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_CITY_COST", baseFormulaStr, N_actual, scalingFormulaStr);
+			if totalCost >= 0 then
+				strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_TECH_CITY_COST_DETAIL", totalCost, baseCost, cityCost, nextCityDelta, cStr, eStr, N_actual, Locale.ConvertTextKey(bAnyDiscount and "TXT_KEY_TP_COST_ADJUSTED_LABEL" or "TXT_KEY_TP_COST_BASE_LABEL"));
+			end
 		end
 	end
 	
@@ -966,8 +1040,62 @@ function CultureTipHandler( control )
 
 		-- Let people know that building more cities makes policies harder to get
 		if (not OptionsManager.IsNoBasicHelp()) then
+			local totalCost, baseCost, cityCost, nextCityDelta, cHundredths, eHundredths, N_actual, baseFormulaHundredths, scalingFormulaHundredths, iBasePolicyCostBeforeDiscount, iPolicyMultiplierPct, iTenetPenaltyPct, iTenetsAdopted, iTenetTier1PenaltyPct, iTenetTier2PenaltyPct, iTenetTier3PenaltyPct, iDifficultyPct = pPlayer:GetNextPolicyCostBreakdown();
+			local _, iPoliciesModPct, iBuildingsModPct, iMinorCivsModPct, iTraitsModPct, iUncappedPolicyModPct, iPolicyDiscountCapPct = pPlayer:GetPolicyCostModifierBreakdown();
+			local bTenetExplainer = (pPlayer:GetNumPolicies(true, false) >= 17) or (iTenetsAdopted > 0);
+			if (bTenetExplainer) then
+				strText = strText .. "[NEWLINE][NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_TENET_PENALTY_EXPLAINER", iTenetTier1PenaltyPct, iTenetTier2PenaltyPct, iTenetTier3PenaltyPct);
+			end
+			-- Base (game speed included), one line per multiplication, then the result.
+			-- Discount sources are sub-lines: they sum into one multiplier.
+			-- Tenets first, under the explainer
+			local bAdjusted = (iPolicyMultiplierPct ~= 100) or (iTenetPenaltyPct > 0 and iTenetsAdopted > 0) or (iDifficultyPct ~= 100);
+			if (bAdjusted) then
+				strText = strText .. (bTenetExplainer and "[NEWLINE]" or "[NEWLINE][NEWLINE]") .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_COST_BASE", iBasePolicyCostBeforeDiscount);
+
+				if (iTenetPenaltyPct > 0 and iTenetsAdopted > 0) then
+					strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_TENET_PENALTY", FormatCostFactor(100 + iTenetPenaltyPct, false), iTenetsAdopted);
+				end
+
+				if (iPolicyMultiplierPct ~= 100) then
+					local sCappedNote = (iUncappedPolicyModPct < iPolicyDiscountCapPct) and (" " .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DISCOUNT_CAPPED", iPolicyDiscountCapPct)) or "";
+					strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DISCOUNT_HEADER", FormatCostFactor(iPolicyMultiplierPct, false), sCappedNote);
+
+					local iPoliciesDiscountPct = math.max(0, -iPoliciesModPct);
+					if (iPoliciesDiscountPct > 0) then
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DISCOUNT_FROM_POLICIES", iPoliciesDiscountPct);
+					end
+
+					local iBuildingsDiscountPct = math.max(0, -iBuildingsModPct);
+					if (iBuildingsDiscountPct > 0) then
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DISCOUNT_FROM_BUILDINGS", iBuildingsDiscountPct);
+					end
+
+					local iMinorCivsDiscountPct = math.max(0, -iMinorCivsModPct);
+					if (iMinorCivsDiscountPct > 0) then
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DISCOUNT_FROM_MINOR_CIVS", iMinorCivsDiscountPct);
+					end
+
+					local iTraitsDiscountPct = math.max(0, -iTraitsModPct);
+					if (iTraitsDiscountPct > 0) then
+						strText = strText .. "[NEWLINE]    " .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DISCOUNT_FROM_TRAITS", iTraitsDiscountPct);
+					end
+				end
+
+				if (iDifficultyPct ~= 100) then
+					strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_DIFFICULTY", FormatCostFactor(iDifficultyPct, false));
+				end
+
+				strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_POLICY_COST_TOTAL", baseCost);
+			end
+
 			strText = strText .. "[NEWLINE][NEWLINE]";
-			strText = strText .. Locale.ConvertTextKey("TXT_KEY_TP_CULTURE_CITY_COST", Game.GetNumCitiesPolicyCostMod());
+			local baseFormulaStr = FormatCityCostPercentHundredths(baseFormulaHundredths);
+			local scalingFormulaStr = FormatCityCostPercentHundredths(scalingFormulaHundredths);
+			local cStr = FormatCityCostPercentHundredths(cHundredths);
+			local eStr = FormatCityCostPercentHundredths(eHundredths);
+			strText = strText .. Locale.ConvertTextKey("TXT_KEY_TP_CULTURE_CITY_COST", baseFormulaStr, N_actual, scalingFormulaStr);
+			strText = strText .. "[NEWLINE]" .. Locale.ConvertTextKey("TXT_KEY_TP_CULTURE_CITY_COST_DETAIL", totalCost, baseCost, cityCost, nextCityDelta, cStr, eStr, N_actual, Locale.ConvertTextKey(bAdjusted and "TXT_KEY_TP_COST_ADJUSTED_LABEL" or "TXT_KEY_TP_COST_BASE_LABEL"));
 		end
 	end
 	

@@ -446,17 +446,16 @@ void CvTacticalAI::UpdateVisibility()
 {
 	const TeamTypes eTeam = m_pPlayer->getTeam();
 
-	CvPlot* pLoopPlot;
 
 	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
 	{
-		pLoopPlot = GC.getMap().plotByIndexUnchecked(iI);
+		CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(iI);
 		pLoopPlot->ResetKnownVisibility();
 	}
 
 	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
 	{
-		pLoopPlot = GC.getMap().plotByIndexUnchecked(iI);
+		CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(iI);
 
 		if (!pLoopPlot->isRevealed(eTeam))
 			continue;
@@ -480,12 +479,11 @@ void CvTacticalAI::UpdateVisibilityFromUnits(CvPlot* pPlot)
 
 	if (pPlot->getNumUnits() > 0)
 	{
-		CvUnit* pLoopUnit;
 		TeamTypes eLoopUnitTeam;
 
 		for (int iI = 0; iI < pPlot->getNumUnits(); iI++)
 		{
-			pLoopUnit = pPlot->getUnitByIndex(iI);
+			CvUnit* pLoopUnit = pPlot->getUnitByIndex(iI);
 			if(pLoopUnit == NULL)
 			{
 				if(GC.getGame().isNetworkMultiPlayer())
@@ -2431,7 +2429,7 @@ void CvTacticalAI::ReviewUnassignedUnits()
 	}
 
 	//fallback - if a city can bombard a unit but the corresponding target was suppressed, we do the attack here
-	int iLoop;
+	int iLoop = 0;
 	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
 	{
 		CvUnit* pTarget = pLoopCity->getBestRangedStrikeTarget();
@@ -4035,11 +4033,11 @@ void CvTacticalAI::ExecuteMovesToSafestPlot(CvUnit* pUnit)
 		int iMovesRemaining = pBestPlotMove.second;
 
 		//pillage before retreat, if we have movement points to spare
-		if ((pUnit->hasFreePillageMove() || iMovesRemaining > GD_INT_GET(MOVE_DENOMINATOR)) && pUnit->shouldPillage(pUnitPlot))
+		int iPillageCost = pUnit->hasFreePillageMove() ? 0 : pUnit->HasHalfPillageMove() ? (GD_INT_GET(MOVE_DENOMINATOR) / 2) : GD_INT_GET(MOVE_DENOMINATOR);
+		if (iMovesRemaining > iPillageCost && pUnit->shouldPillage(pUnitPlot))
 		{
 			pUnit->PushMission(CvTypes::getMISSION_PILLAGE());
-			if (!pUnit->hasFreePillageMove())
-				iMovesRemaining -= GD_INT_GET(MOVE_DENOMINATOR);
+			iMovesRemaining -= iPillageCost;
 		}
 
 		//typical citadel case
@@ -4378,7 +4376,8 @@ int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetPro
 			if (pGate && (pUnit->GetPathEndFirstTurnPlot() != pTarget || !pGate->CommitTacticalPath(*pUnit)))
 				return iResult;
 			//pillage if it makes sense and we have movement points to spare
-			if (pUnit->shouldPillage(pUnit->plot(), true, true) && (pUnit->hasFreePillageMove() || pUnit->GetMovementPointsAtCachedTarget()>=GD_INT_GET(MOVE_DENOMINATOR)))
+			int iPillageCost = pUnit->hasFreePillageMove() ? 0 : pUnit->HasHalfPillageMove() ? (GD_INT_GET(MOVE_DENOMINATOR) / 2) : GD_INT_GET(MOVE_DENOMINATOR);
+			if (pUnit->shouldPillage(pUnit->plot(), true, true) && pUnit->GetMovementPointsAtCachedTarget() >= iPillageCost)
 			{
 				pUnit->PushMission(CvTypes::getMISSION_PILLAGE());
 				
@@ -4884,8 +4883,6 @@ void CvTacticalAI::FindAirUnitsToAirSweep(CvPlot* pTarget)
 
 CvUnit* CvTacticalAI::FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTarget, int iNumTurnsAway /* = -1 if any distance okay */)
 {
-	static UnitCombatTypes eReconType = (UnitCombatTypes)GC.getInfoTypeForString("UNITCOMBAT_RECON", true);
-
 	m_CurrentMoveUnits.clear();
 	std::vector<OptionWithScore<CvUnit*>> possibleUnits;
 
@@ -4895,15 +4892,10 @@ CvUnit* CvTacticalAI::FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTarget,
 		CvUnit* pLoopUnit = m_pPlayer->getUnit(*it);
 		if(pLoopUnit && pLoopUnit->getDomainType() != DOMAIN_AIR && pLoopUnit->IsCombatUnit() && !pLoopUnit->TurnProcessed())
 		{
-			// Mod option: only recon units can claim ruins
-			// Leaving this code here because A) this option can be turned off (is by default in Community Patch Only), and
-			// B) even though most explorers aren't available to tactical AI, some secondary explorer units with the Reconnaissance promotion, like Conquistadors, can make use of it
+			// Some units may not be able to claim goody huts
 			// Economic AI still places a high value on goody huts for AI explorers, so they'll still be prioritized; see EconomicAIHelpers::ScoreExplorePlot()
-			if (MOD_BALANCE_RECON_ONLY_ANCIENT_RUINS && eMove == AI_TACTICAL_GOODY && pTarget->isRevealedGoody(m_pPlayer->getTeam()))
-			{
-				if (pLoopUnit->getUnitCombatType() != eReconType && !pLoopUnit->IsGainsXPFromScouting())
-					continue;
-			}
+			if (eMove == AI_TACTICAL_GOODY && pTarget->isRevealedGoody(m_pPlayer->getTeam()) && !pLoopUnit->CanClaimGoody())
+				continue;
 
 			if(!pLoopUnit->canMove() || !pLoopUnit->IsCanAttack() || !pLoopUnit->canMoveInto(*pTarget,CvUnit::MOVEFLAG_DESTINATION))
 				continue;
@@ -4958,7 +4950,7 @@ CvUnit* CvTacticalAI::FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTarget,
 				iExtraScore += TacticalAIHelpers::GetGarrisonStrengthScore(pLoopUnit, pTargetCity);
 
 				// Naval garrisons cannot attack, so they're much worse
-				if (pLoopUnit->getDomainType() == DOMAIN_SEA && MOD_CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CANALS && !pLoopUnit->isNativeDomain(pTarget))
+				if (pLoopUnit->getDomainType() == DOMAIN_SEA && MOD_CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CITIES && !pLoopUnit->isNativeDomain(pTarget))
 					iExtraScore -= 50;
 
 				// Don't put units with a defense boosted from promotions in cities, these boosts are ignored
@@ -5199,7 +5191,7 @@ bool CvTacticalAI::FindCitiesWithinStrikingDistance(CvPlot* pTargetPlot)
 	m_CurrentMoveCities.clear();
 
 	// Loop through all of our cities
-	int iLoop;
+	int iLoop = 0;
 	for(CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
 	{
 		int iAttackStrength = 0;
@@ -6633,9 +6625,9 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 	std::stable_sort(aDangerList.begin(), aDangerList.end());
 
 	// Now that we've gathered up our lists of destinations, pick the most promising one
-	if (aCityList.size()>0)
+	if (!aCityList.empty())
 		return aCityList.back().option;
-	else if (aCoverList.size() > 0)
+	else if (!aCoverList.empty())
 	{
 		pair<CvPlot*, int> pPlotMove = aCoverList.back().option;
 		CvUnit* pDefender = pPlotMove.first->getBestDefender(pUnit->getOwner());
@@ -6652,9 +6644,9 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 		}
 		return pPlotMove;
 	}
-	else if (aZeroDangerList.size()>0)
+	else if (!aZeroDangerList.empty())
 		return aZeroDangerList.back().option;
-	else if (aDangerList.size()>0)
+	else if (!aDangerList.empty())
 		return aDangerList.back().option;
 
 	return make_pair(static_cast<CvPlot*>(NULL), 0);
@@ -6802,7 +6794,7 @@ bool TacticalAIHelpers::IsCloseToContestedBorder(CvPlayer* pPlayer, CvPlot* pPlo
 
 pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUnit, bool bConservative)
 {
-	if (!pUnit)
+	if (!pUnit || pUnit->IsCannotHeal(true))
 		return make_pair(static_cast<CvPlot*>(NULL), 0);
 
 	//first see if the current plot is good
@@ -6870,10 +6862,11 @@ pair<CvPlot*, int> TacticalAIHelpers::FindClosestSafePlotForHealing(CvUnit* pUni
 		//sometimes we want to ignore pillage health, it's a one-time effect and may lead into dead ends
 		if (bPillage && !bConservative)
 		{
-			if (!pUnit->hasFreePillageMove())
-				iHealRate = max(iHealRate, /*25*/ GD_INT_GET(PILLAGE_HEAL_AMOUNT));
+			int iPillageHeal = pUnit->getPillageHealAmount(pPlot, true);
+			if (pUnit->hasFreePillageMove())
+				iHealRate += iPillageHeal;
 			else
-				iHealRate += /*25*/ GD_INT_GET(PILLAGE_HEAL_AMOUNT);
+				iHealRate = max(iHealRate, iPillageHeal);
 		}
 
 		//make up a score function
@@ -8838,8 +8831,8 @@ static STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, cons
 
 	if (pUnit->canPillage(pTestPlot) && !assumedPosition.plotHasAssignmentOfType(testPlot->getPlotIndex(), A_PILLAGE))
 	{
-		if (!unit.pUnit->hasFreePillageMove())
-			result->iRemainingMoves -= min((int)result->iRemainingMoves, GD_INT_GET(MOVE_DENOMINATOR));
+		int iPillageCost = pUnit->hasFreePillageMove() ? 0 : pUnit->HasHalfPillageMove() ? (GD_INT_GET(MOVE_DENOMINATOR) / 2) : GD_INT_GET(MOVE_DENOMINATOR);
+		result->iRemainingMoves -= min((int)result->iRemainingMoves, iPillageCost);
 
 		int iImprovementDamage = TacticalAIHelpers::GetOtherPlayerImprovementDamage(pTestPlot, assumedPosition.getPlayer(), true);
 		if (iImprovementDamage > 0)
@@ -8852,9 +8845,9 @@ static STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, cons
 			iBonusScore += 10;
 		}
 		
-		if (pUnit->getPillageHealAmount(pTestPlot) > 0)
+		int iHealAmount = pUnit->getPillageHealAmount(pTestPlot);
+		if (iHealAmount > 0)
 		{
-			int iHealAmount = pUnit->getPillageHealAmount(pTestPlot);
 			if (iHealAmount > pUnit->getDamage() + unit.iSelfDamage)
 				iHealAmount = pUnit->getDamage() + unit.iSelfDamage;
 
@@ -9318,10 +9311,9 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	{
 		if (unit.iMovesLeft > 0 || testPlot->getNumAdjacentEnemies(CvTacticalPlot::TD_LAND) == 0)
 		{
-			CvUnit* pCivilian;
 			for (int iI = 0; iI < pTestPlot->getNumUnits(); iI++)
 			{
-				pCivilian = pTestPlot->getUnitByIndex(iI);
+				CvUnit* pCivilian = pTestPlot->getUnitByIndex(iI);
 				if (pCivilian && pCivilian->IsCivilianUnit() && GET_PLAYER(pUnit->getOwner()).IsAtWarWith(pCivilian->getOwner()))
 				{
 					//workers are not so important ...
@@ -9691,10 +9683,9 @@ static STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, cons
 	//combo bonus
 	if (result->eAssignmentType == A_MELEEKILL && enemyPlot->isEnemyCivilian())
 	{
-		CvUnit* pCivilian;
 		for (int iI = 0; iI < pEnemyPlot->getNumUnits(); iI++)
 		{
-			pCivilian = pEnemyPlot->getUnitByIndex(iI);
+			CvUnit* pCivilian = pEnemyPlot->getUnitByIndex(iI);
 			if (pCivilian && pCivilian->IsCivilianUnit() && GET_PLAYER(pUnit->getOwner()).IsAtWarWith(pCivilian->getOwner()))
 			{
 				//workers are not so important ...
@@ -11774,11 +11765,10 @@ void CvTacticalPosition::refreshVolatilePlotProperties(bool bInitial)
 	for (vector<CvTacticalPlot>::iterator it = tactPlots_w.begin(); it != tactPlots_w.end(); ++it)
 	{
 		const CvPlot* pSourcePlot = it->getPlot();
-		const CvPlot* pTargetPlot;
 		//pt1
 		for (size_t i = 0; i < gLandEnemies.size(); i++)
 		{
-			pTargetPlot = GC.getMap().plotByIndexUnchecked(gLandEnemies[i]);
+			const CvPlot* pTargetPlot = GC.getMap().plotByIndexUnchecked(gLandEnemies[i]);
 			int iDistance = plotDistance(*pSourcePlot, *pTargetPlot);
 			if (iDistance < it->getEnemyDistance(CvTacticalPlot::TD_BOTH))
 				it->setEnemyDistance(CvTacticalPlot::TD_BOTH, iDistance);
@@ -11804,7 +11794,7 @@ void CvTacticalPosition::refreshVolatilePlotProperties(bool bInitial)
 		//pt2
 		for (size_t i = 0; i < gSeaEnemies.size(); i++)
 		{
-			pTargetPlot = GC.getMap().plotByIndexUnchecked(gSeaEnemies[i]);
+			const CvPlot* pTargetPlot = GC.getMap().plotByIndexUnchecked(gSeaEnemies[i]);
 			int iDistance = plotDistance(*pSourcePlot, *pTargetPlot);
 			if (iDistance < it->getEnemyDistance(CvTacticalPlot::TD_BOTH))
 				it->setEnemyDistance(CvTacticalPlot::TD_BOTH, iDistance);
@@ -11830,7 +11820,7 @@ void CvTacticalPosition::refreshVolatilePlotProperties(bool bInitial)
 		//pt3
 		for (size_t i = 0; i < gCities.size(); i++)
 		{
-			pTargetPlot = GC.getMap().plotByIndexUnchecked(gCities[i]);
+			const CvPlot* pTargetPlot = GC.getMap().plotByIndexUnchecked(gCities[i]);
 			int iDistance = plotDistance(*pSourcePlot, *pTargetPlot);
 			if (iDistance < it->getEnemyDistance(CvTacticalPlot::TD_BOTH))
 				it->setEnemyDistance(CvTacticalPlot::TD_BOTH, iDistance);
@@ -12731,7 +12721,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	//any new enemies in sight or borders changed?
 	bool bCityCapture = (newAssignment.eAssignmentType == A_MELEEKILL && GC.getMap().plotByIndexUnchecked(newAssignment.iToPlotIndex)->isCity());
 	bool bRestartRequired = (visibilityResult.second > 0) || bCityCapture;
-	if (bRestartRequired && availableUnits_w.size() > 0)
+	if (bRestartRequired && !availableUnits_w.empty())
 		return RESULT_ADDED_W_VIS_CHANGE;
 
 	return RESULT_ADDED;
@@ -13833,7 +13823,8 @@ void CvSupportPosition::UpdateTacticalPosition(const CvTacticalPosition& tactPos
 	const STacticalAssignment* attack = tactPos.getSupportCheckpointAttack();
 	iLastFromAttackPlotIndex = attack ? attack->iFromPlotIndex : -1;
 	iLastToAttackPlotIndex = attack ? attack->iToPlotIndex : -1;
-	eLastAttackerDomain = attack ? GET_PLAYER(ePlayer).getUnit(attack->iUnitID)->getDomainType() : NO_DOMAIN;
+	const CvUnit* pAttacker = attack ? GET_PLAYER(ePlayer).getUnit(attack->iUnitID) : NULL;
+	eLastAttackerDomain = pAttacker ? pAttacker->getDomainType() : NO_DOMAIN;
 
 	//support moves are executed right before the attack they support, so the plot that attack frees is still occupied.
 	//eg a melee kill on a ship frees its plot, but an admiral cannot sail through it until the kill has happened.
@@ -15009,7 +15000,6 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 
 	if(GC.getLogging() && GC.getAILogging())
 	{
-		if (true)
 		{
 			GET_PLAYER(ePlayer).GetTacticalAI()->LogTacticalMessage(CvString::format("tactsim around (%d:%d) with agg %d finished in %d ms. started with %d units and %d enemies on %d plots. used %d positions, %d completed.",
 				pTarget->getX(),pTarget->getY(), eAggLvl, durationMs, initialPosition->GetNumAvailableUnits(), initialPosition->getNumEnemies(), initialPosition->getNumPlots(), iUsedPositions, completedPositions.size()));
@@ -15550,6 +15540,8 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 		const vector<size_t>& supportGroupEnds = pBestPosition->GetSupportGroupEnds();
 		size_t iSupportMove = 0;
 		size_t iSupportGroup = 0;
+
+		int iAvailableUnits = initialPosition->GetNumAvailableUnits();
 
 		while (combatIt != positionAfterCombatMoves.getAssignments().end())
 		{

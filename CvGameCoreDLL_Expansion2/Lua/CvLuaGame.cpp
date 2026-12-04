@@ -16,12 +16,8 @@
 #include "CvGameCoreDLLPCH.h"
 #include "../CvGameCoreDLLPCH.h"
 #include "../CustomMods.h"
-#include "CvLuaSupport.h"
-#include "CvLuaCity.h"
 #include "CvLuaGame.h"
-#include "CvLuaPlot.h"
-#include "CvLuaUnit.h"
-#include "CvLuaLeague.h"
+#include "CvLuaArgsHandle.h"
 
 #include "../CvGame.h"
 #include "../CvGameCoreUtils.h"
@@ -36,9 +32,7 @@
 
 #include "../CvLoggerCSV.h"
 
-#define Method(func) RegisterMethod(L, l##func, #func);
-
-using namespace CvLuaArgs;
+#define Method(func) lua_pushcclosure(L, l##func, 0); lua_setfield(L, 1, #func)
 
 // Vox Deorum: Open a UTF-8 newspaper path for a read-only availability check.
 static HANDLE OpenNewspaperPath(const char* path, bool directory)
@@ -195,19 +189,12 @@ int CvLuaGame::lIsExternalRegistered(lua_State* L)
 }
 
 //------------------------------------------------------------------------------
-const char* CvLuaGame::GetInstanceName()
-{
-	return "Game";
-}
+CvGame* CvLuaGame::GetStaticInstance(){ return &GC.getGame(); }
 //------------------------------------------------------------------------------
-CvGame* CvLuaGame::GetInstance(lua_State* L, int idx)
+void CvLuaGame::CreateFunctable(lua_State* L)
 {
-	(void)L; // Suppress unused parameter warning
-	return &GC.getGame();
-}
-//------------------------------------------------------------------------------
-void CvLuaGame::RegisterMembers(lua_State* L)
-{
+	lua_createtable(L,0,500);
+	
 	Method(CanHandleAction);
 	Method(HandleAction);
 	Method(UpdateScore);
@@ -348,6 +335,8 @@ void CvLuaGame::RegisterMembers(lua_State* L)
 	Method(IsFinalInitialized);
 
 	Method(GetActivePlayer);
+	Method(ContinueDeferredLayout);
+	Method(GetDeferredLayoutProgress);
 	Method(SetActivePlayer);
 	Method(GetObserverUIOverridePlayer);
 	Method(SetObserverUIOverridePlayer);
@@ -683,10 +672,14 @@ void CvLuaGame::RegisterMembers(lua_State* L)
 	Method(IsHost);
 	Method(GetTimeStringForYear);
 
-	Method(SetExeWantForceResyncValue);
-	Method(IsExeWantForceResyncAvailable);
-
 	Method(GetNumYieldTypes);
+	Method(GetBaseUnitUpgradeCost);
+
+	Method(DeleteMPMP);
+	Method(CreateMPMP);
+	Method(WriteMPMP);
+	Method(CopyModDataToMPMP);
+	Method(AddUIAddinToMPMP);
 }
 //------------------------------------------------------------------------------
 
@@ -697,8 +690,8 @@ void CvLuaGame::RegisterMembers(lua_State* L)
 int CvLuaGame::lCanHandleAction(lua_State* L)
 {
 	const int iAction = lua_tointeger(L, 1);
-	CvPlot* pkPlot = CvLuaPlot::GetInstance(L, 2, false);
-	const bool bTestVisible = luaL_optbool(L, 3, 0);
+	CvPlot* pkPlot = luaEx_toPlot(L, 2, false);
+	const bool bTestVisible = luaL_optbool(L, 3, false);
 	const bool bResult = GetInstance()->canHandleAction(iAction, pkPlot, bTestVisible);
 	lua_pushboolean(L, bResult);
 	return 1;
@@ -733,7 +726,7 @@ int CvLuaGame::lCycleUnits(lua_State* L)
 // bool cyclePlotUnits(CyPlot* pPlot, bool bForward, bool bAuto, int iCount);
 int CvLuaGame::lCyclePlotUnits(lua_State* L)
 {
-	CvPlot* pkPlot = CvLuaPlot::GetInstance(L, 1);
+	CvPlot* pkPlot = luaEx_toPlot(L, 1);
 	const bool bForward = lua_toboolean(L, 2);
 	const bool bAuto = lua_toboolean(L, 3);
 	const int iCount = lua_tointeger(L, 4);
@@ -746,7 +739,7 @@ int CvLuaGame::lCyclePlotUnits(lua_State* L)
 // void selectionListMove(CyPlot* pPlot, bool bAlt, bool bShift, bool bCtrl);
 int CvLuaGame::lSelectionListMove(lua_State* L)
 {
-	CvPlot* pkPlot = CvLuaPlot::GetInstance(L, 1);
+	CvPlot* pkPlot = luaEx_toPlot(L, 1);
 	const bool bShift = lua_toboolean(L, 3);
 
 	GetInstance()->selectionListMove(pkPlot, bShift);
@@ -761,8 +754,8 @@ int CvLuaGame::lSelectionListGameNetMessage(lua_State* L)
 	const int iData3	= luaL_optint(L, 3, -1);
 	const int iData4	= luaL_optint(L, 4, -1);
 	const int iFlags	= luaL_optint(L, 5, 0);
-	const bool bAlt		= luaL_optbool(L, 6, 0);
-	const bool bShift	= luaL_optbool(L, 7, 0);
+	const bool bAlt		= luaL_optbool(L, 6, false);
+	const bool bShift	= luaL_optbool(L, 7, false);
 
 	GetInstance()->selectionListGameNetMessage(eMessage, iData2, iData3, iData4, iFlags, bAlt, bShift);
 	return 0;
@@ -775,10 +768,10 @@ int CvLuaGame::lSelectedCitiesGameNetMessage(lua_State* L)
 	const int iData2 = luaL_optint(L, 2, -1);
 	const int iData3 = luaL_optint(L, 3, -1);
 	const int iData4 = luaL_optint(L, 4, -1);
-	const bool bOption	= luaL_optbool(L, 5, 0);
-	const bool bAlt		= luaL_optbool(L, 6, 0);
-	const bool bShift	= luaL_optbool(L, 7, 0);
-	const bool bCtrl	= luaL_optbool(L, 8, 0);
+	const bool bOption	= luaL_optbool(L, 5, false);
+	const bool bAlt		= luaL_optbool(L, 6, false);
+	const bool bShift	= luaL_optbool(L, 7, false);
+	const bool bCtrl	= luaL_optbool(L, 8, false);
 	GetInstance()->selectedCitiesGameNetMessage(eMessage, iData2, iData3, iData4, bOption, bAlt, bShift, bCtrl);
 	return 0;
 }
@@ -786,12 +779,12 @@ int CvLuaGame::lSelectedCitiesGameNetMessage(lua_State* L)
 // void cityPushOrder(CyCity* pCity, OrderTypes eOrder, int iData, bool bAlt, bool bShift, bool bCtrl);
 int CvLuaGame::lCityPushOrder(lua_State* L)
 {
-	CvCity* pkCity			= CvLuaCity::GetInstance(L, 1);
+	CvCity* pkCity			= luaEx_toCity(L, 1);
 	const OrderTypes eOrder	= (OrderTypes)lua_tointeger(L, 2);
 	const int iData			= lua_tointeger(L, 3);
-	const bool bAlt			= luaL_optbool(L, 4, 0);
-	const bool bShift		= luaL_optbool(L, 5, 0);
-	const bool bCtrl		= luaL_optbool(L, 6, 0);
+	const bool bAlt			= luaL_optbool(L, 4, false);
+	const bool bShift		= luaL_optbool(L, 5, false);
+	const bool bCtrl		= luaL_optbool(L, 6, false);
 
 	if (GET_PLAYER(pkCity->getOwner()).isTurnActive())
 	{
@@ -803,7 +796,7 @@ int CvLuaGame::lCityPushOrder(lua_State* L)
 // void cityPurchase(CyCity* pCity, UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectTypes);
 int CvLuaGame::lCityPurchaseUnit(lua_State* L)
 {
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 1);
+	CvCity* pkCity = luaEx_toCity(L, 1);
 	const UnitTypes eUnitType = (UnitTypes)lua_tointeger(L, 2);
 	const YieldTypes ePurchaseYield = (YieldTypes)lua_tointeger(L, 3);
 
@@ -814,7 +807,7 @@ int CvLuaGame::lCityPurchaseUnit(lua_State* L)
 // void cityPurchase(CyCity* pCity, UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectTypes);
 int CvLuaGame::lCityPurchaseBuilding(lua_State* L)
 {
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 1);
+	CvCity* pkCity = luaEx_toCity(L, 1);
 	const BuildingTypes eBuildingType = (BuildingTypes)lua_tointeger(L, 2);
 	const YieldTypes ePurchaseYield = (YieldTypes)lua_tointeger(L, 3);
 
@@ -825,7 +818,7 @@ int CvLuaGame::lCityPurchaseBuilding(lua_State* L)
 // void cityPurchase(CyCity* pCity, UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectTypes);
 int CvLuaGame::lCityPurchaseProject(lua_State* L)
 {
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 1);
+	CvCity* pkCity = luaEx_toCity(L, 1);
 	const ProjectTypes eProjectType = (ProjectTypes)lua_tointeger(L, 2);
 	const YieldTypes ePurchaseYield = (YieldTypes)lua_tointeger(L, 3);
 
@@ -1285,7 +1278,7 @@ int CvLuaGame::lIsNoNukes(lua_State* L)
 //void changeNoNukesCount(int iChange);
 int CvLuaGame::lChangeNoNukesCount(lua_State* L)
 {
-	int iNumNukes;
+	int iNumNukes = 0;
 	if (lua_gettop(L) == 1)
 		iNumNukes = lua_tointeger(L, 1); // The correct Game.ChangeNoNukesCount() usage
 	else
@@ -1304,7 +1297,7 @@ int CvLuaGame::lGetNukesExploded(lua_State* L)
 //void changeNukesExploded(int iChange);
 int CvLuaGame::lChangeNukesExploded(lua_State* L)
 {
-	int iNumNukes;
+	int iNumNukes = 0;
 	if (lua_gettop(L) == 1)
 		iNumNukes = lua_tointeger(L, 1); // The correct Game.ChangeNukesExploded() usage
 	else
@@ -1379,7 +1372,7 @@ int CvLuaGame::lGetNumWorldWonders(lua_State* L)
 int CvLuaGame::lIsWorldWonderClass(lua_State* L)
 {
 	bool bResult = false;
-	const BuildingClassTypes iIndex = toValue<BuildingClassTypes>(L, 2);
+	const BuildingClassTypes iIndex = luaEx_to<BuildingClassTypes>(L, 1);
 	if(iIndex != NO_BUILDINGCLASS)
 	{
 		CvBuildingClassInfo* pkBuildingClassInfo = GC.getBuildingClassInfo(iIndex);
@@ -1405,7 +1398,7 @@ int CvLuaGame::lSetAIAutoPlay(lua_State* L)
 }
 int CvLuaGame::lChangeActivePlayer(lua_State* L)
 {
-	const PlayerTypes eNewPlayer = toValue<PlayerTypes>(L, 2);
+	const PlayerTypes eNewPlayer = luaEx_to<PlayerTypes>(L, 2);
 	PlayerTypes eActivePlayer = CvPreGame::activePlayer();
 	if (eNewPlayer != eActivePlayer)
 	{
@@ -1516,6 +1509,24 @@ int CvLuaGame::lIsSimultaneousTeamTurns(lua_State* L)
 int CvLuaGame::lIsFinalInitialized(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvGame::isFinalInitialized);
+}
+//------------------------------------------------------------------------------
+//bool ContinueDeferredLayout();
+int CvLuaGame::lContinueDeferredLayout(lua_State* L)
+{
+	lua_pushboolean(L, ContinueDeferredLayout());
+	return 1;
+}
+//------------------------------------------------------------------------------
+//int, int GetDeferredLayoutProgress();
+int CvLuaGame::lGetDeferredLayoutProgress(lua_State* L)
+{
+	int iDone = 0;
+	int iTotal = 0;
+	GetDeferredLayoutProgress(iDone, iTotal);
+	lua_pushinteger(L, iDone);
+	lua_pushinteger(L, iTotal);
+	return 2;
 }
 //------------------------------------------------------------------------------
 //PlayerTypes getActivePlayer();
@@ -2388,7 +2399,7 @@ int CvLuaGame::lGetAdvisorCounsel(lua_State* L)
 //------------------------------------------------------------------------------
 int CvLuaGame::lSetAdvisorRecommenderCity(lua_State* L)
 {
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 1);
+	CvCity* pkCity = luaEx_toCity(L, 1);
 	GC.getGame().GetAdvisorRecommender()->UpdateCityRecommendations(pkCity);
 	return 1;
 }
@@ -2482,7 +2493,15 @@ int CvLuaGame::lIsHideOpinionTable(lua_State* L)
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetNumCitiesPolicyCostMod(lua_State* L)
 {
-	lua_pushinteger(L, GC.getMap().getWorldInfo().GetNumCitiesPolicyCostMod());
+	const PlayerTypes ePlayer = GC.getGame().getActivePlayer();
+	int iValueTimes100 = GC.getMap().getWorldInfo().GetNumCitiesPolicyCostModTimes100();
+	if (ePlayer != NO_PLAYER)
+	{
+		int iDiscount = GET_PLAYER(ePlayer).GetNumCitiesPolicyCostDiscount();
+		if (iDiscount != 0)
+			iValueTimes100 = iValueTimes100 * (100 + iDiscount) / 100;
+	}
+	lua_pushnumber(L, iValueTimes100 / 100.0);
 	return 1;
 }
 //------------------------------------------------------------------------------
@@ -2495,13 +2514,13 @@ int CvLuaGame::lGetNumCitiesTourismCostMod(lua_State* L)
 int CvLuaGame::lGetNumCitiesTechCostMod(lua_State* L)
 {
 	const PlayerTypes ePlayer = GC.getGame().getActivePlayer();
-	int iNormalValue = GC.getMap().getWorldInfo().GetNumCitiesTechCostMod();
+	int iNormalValueTimes100 = GC.getMap().getWorldInfo().GetNumCitiesTechCostModTimes100();
 	if (ePlayer != NO_PLAYER)
 	{
-		iNormalValue += GET_PLAYER(ePlayer).GetTechCostXCitiesModifier();
+		iNormalValueTimes100 += GET_PLAYER(ePlayer).GetTechCostXCitiesModifier() * 100;
 	}
 
-	lua_pushinteger(L, iNormalValue);
+	lua_pushnumber(L, iNormalValueTimes100 / 100.0);
 	return 1;
 }
 //------------------------------------------------------------------------------
@@ -2783,7 +2802,7 @@ int CvLuaGame::lGetCorporationHeadquarters(lua_State* L)
 		}
 	}
 
-	CvLuaCity::Push(L, pkCity);
+	luaEx_pushCity(L, pkCity);
 	return 1;
 }
 
@@ -2902,8 +2921,8 @@ int CvLuaGame::lGetUnitUpgradesTo(lua_State* L)
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetCombatPrediction(lua_State* L)
 {
-	const CvUnit* pAttackingUnit = CvLuaUnit::GetInstance(L, 1);
-	const CvUnit* pDefendingUnit = CvLuaUnit::GetInstance(L, 2);
+	const CvUnit* pAttackingUnit = luaEx_toUnit(L, 1);
+	const CvUnit* pDefendingUnit = luaEx_toUnit(L, 2);
 	CombatPredictionTypes ePrediction = GC.getGame().GetCombatPrediction(pAttackingUnit, pDefendingUnit);
 	lua_pushinteger(L, ePrediction);
 	return 1;
@@ -3072,20 +3091,18 @@ int CvLuaGame::lGetAvailableReformationBeliefs(lua_State* L)
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetNumFollowers(lua_State* L)
 {
-	int iRtnValue;
 	ReligionTypes eReligion;
 	eReligion = (ReligionTypes)lua_tointeger(L, 1);
-	iRtnValue = GC.getGame().GetGameReligions()->GetNumFollowers(eReligion);
+	int iRtnValue = GC.getGame().GetGameReligions()->GetNumFollowers(eReligion);
 	lua_pushinteger(L, iRtnValue);
 	return 1;
 }
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetNumCitiesFollowing(lua_State* L)
 {
-	int iRtnValue;
 	ReligionTypes eReligion;
 	eReligion = (ReligionTypes)lua_tointeger(L, 1);
-	iRtnValue = GC.getGame().GetGameReligions()->GetNumCitiesFollowing(eReligion);
+	int iRtnValue = GC.getGame().GetGameReligions()->GetNumCitiesFollowing(eReligion);
 	lua_pushinteger(L, iRtnValue);
 	return 1;
 }
@@ -3157,7 +3174,7 @@ int CvLuaGame::lGetHolyCityForReligion(lua_State* L)
 
 	if(pkHolyCity)
 	{
-		CvLuaCity::Push(L, pkHolyCity);
+		luaEx_pushCity(L, pkHolyCity);
 	}
 	else
 	{
@@ -3222,7 +3239,8 @@ int CvLuaGame::lEnhancePantheon(lua_State* L)
 	
 	// If this player has created a (local) religion, we need to enhance that instead!
 	ReligionTypes eReligion = GC.getGame().GetGameReligions()->GetReligionCreatedByPlayer(ePlayer, true);
-	if (eReligion == NO_RELIGION) eReligion = RELIGION_PANTHEON;
+	if (eReligion == NO_RELIGION)
+		eReligion = RELIGION_PANTHEON;
 
 	GC.getGame().GetGameReligions()->EnhanceReligion(ePlayer, eReligion, eBelief, NO_BELIEF, bNotify, bSetAsEnhanced);
 
@@ -3238,7 +3256,7 @@ int CvLuaGame::lFoundReligion(lua_State* L)
 	const BeliefTypes eBelief2 = static_cast<BeliefTypes>(luaL_checkint(L, 5));
 	const BeliefTypes eBelief3 = static_cast<BeliefTypes>(luaL_checkint(L, 6));
 	const BeliefTypes eBelief4 = static_cast<BeliefTypes>(luaL_checkint(L, 7));
-	CvCity* pkHolyCity	= CvLuaCity::GetInstance(L, 8);
+	CvCity* pkHolyCity	= luaEx_toCity(L, 8);
 
 	GC.getGame().GetGameReligions()->FoundReligion(ePlayer, eReligion, szCustomName, eBelief1, eBelief2, eBelief3, eBelief4, pkHolyCity);
 
@@ -3276,7 +3294,7 @@ int CvLuaGame::lAddReformation(lua_State* L)
 int CvLuaGame::lSetHolyCity(lua_State* L)
 {
 	const ReligionTypes eReligion = static_cast<ReligionTypes>(luaL_checkint(L, 1));
-	CvCity* pkHolyCity	= CvLuaCity::GetInstance(L, 2);
+	CvCity* pkHolyCity	= luaEx_toCity(L, 2);
 
 	GC.getGame().GetGameReligions()->SetHolyCity(eReligion, pkHolyCity);
 
@@ -3369,28 +3387,14 @@ int CvLuaGame::lGetLeague(lua_State* L)
 	const LeagueTypes eLeague = (LeagueTypes) lua_tointeger(L, 1);
 
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetLeague(eLeague);
-	if (pLeague != NULL)
-	{
-		CvLuaLeague::Push(L, pLeague);
-	}
-	else
-	{
-		lua_pushnil(L);
-	}
+	luaEx_pushLeague(L,pLeague);
 	return 1;
 }
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetActiveLeague(lua_State* L)
 {
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
-	if (pLeague != NULL)
-	{
-		CvLuaLeague::Push(L, pLeague);
-	}
-	else
-	{
-		lua_pushnil(L);
-	}
+	luaEx_pushLeague(L,pLeague);
 	return 1;
 }
 
@@ -3431,7 +3435,7 @@ int CvLuaGame::lIsBeliefValid(lua_State* L)
 {
 	const ReligionTypes iReligionType = static_cast<ReligionTypes>(luaL_checkint(L, 1));
 	const BeliefTypes iBeliefType = static_cast<BeliefTypes>(luaL_checkint(L, 2));
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 3);
+	CvCity* pkCity = luaEx_toCity(L, 3);
 	bool bHolyCityOnly = lua_toboolean(L, 4);
 
 	bool bResult = false;
@@ -3453,6 +3457,9 @@ int CvLuaGame::lScoreBelief(lua_State* L)
 {
 	const PlayerTypes ePlayer = static_cast<PlayerTypes>(luaL_checkint(L, 1));
 	const BeliefTypes eBeliefType = static_cast<BeliefTypes>(luaL_checkint(L, 2));
+	const BeliefTypes eSelectedBelief1 = static_cast<BeliefTypes>(luaL_optint(L, 3, -1));
+	const BeliefTypes eSelectedBelief2 = static_cast<BeliefTypes>(luaL_optint(L, 4, -1));
+	const BeliefTypes eSelectedBelief3 = static_cast<BeliefTypes>(luaL_optint(L, 5, -1));
 	int iScore = 0;
 
 	if (ePlayer != NO_PLAYER && eBeliefType != NO_BELIEF)
@@ -3460,8 +3467,8 @@ int CvLuaGame::lScoreBelief(lua_State* L)
 		CvBeliefEntry* pBelief = GC.GetGameBeliefs()->GetEntry(eBeliefType);
 		if (pBelief)
 		{
-			CvWeightedVector<int> viPlotWeights = GET_PLAYER(ePlayer).GetReligionAI()->CalculatePlotWeightsForBeliefSelection(/*bConsiderExpansion*/ pBelief->IsPantheonBelief());
-			iScore = GET_PLAYER(ePlayer).GetReligionAI()->ScoreBelief(pBelief, viPlotWeights);
+			CvWeightedVector<int> viPlotWeights = GET_PLAYER(ePlayer).GetReligionAI()->CalculatePlotWeightsForBeliefSelection();
+			iScore = GET_PLAYER(ePlayer).GetReligionAI()->ScoreBelief(pBelief, viPlotWeights, true, NO_RELIGION, eSelectedBelief1, eSelectedBelief2, eSelectedBelief3);
 		}
 	}
 
@@ -3649,7 +3656,7 @@ int CvLuaGame::lGetGreatWorkCurrentThemingBonus(lua_State* L)
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetArtifactName(lua_State* L)
 {
-	CvPlot* pkPlot = CvLuaPlot::GetInstance(L, 1, false);
+	CvPlot* pkPlot = luaEx_toPlot(L, 1, false);
 	GreatWorkType eGreatWork = CultureHelpers::GetArtifact(pkPlot);
 	CvString szName = CultureHelpers::GetGreatWorkName(eGreatWork);
 	lua_pushstring(L, szName);
@@ -3675,8 +3682,8 @@ int CvLuaGame::lGetLongestCityConnectionPlots(lua_State* L)
 
 		CvCity* pFirstCity = NULL;
 		CvCity* pSecondCity = NULL;
-		int iLoop1;
-		int iLoop2;
+		int iLoop1 = 0;
+		int iLoop2 = 0;
 
 		SPathFinderUserData data(ePlayer, PT_CITY_CONNECTION_LAND, NO_BUILD, ROUTE_RAILROAD, NO_ROUTE_PURPOSE, false);
 
@@ -3709,8 +3716,8 @@ int CvLuaGame::lGetLongestCityConnectionPlots(lua_State* L)
 		}
 	}
 
-	CvLuaPlot::Push(L, pPlot1);
-	CvLuaPlot::Push(L, pPlot2);
+	luaEx_pushPlot(L, pPlot1);
+	luaEx_pushPlot(L, pPlot2);
 	return 2;
 }
 
@@ -3741,7 +3748,7 @@ int CvLuaGame::lGetTradeRoute(lua_State* L)
 		lua_setfield(L, t, "FromID");
 		lua_pushstring(L, pFromCity->getName());
 		lua_setfield(L, t, "FromCityName");
-		CvLuaCity::Push(L, pFromCity);
+		luaEx_pushCity(L, pFromCity);
 		lua_setfield(L, t, "FromCity");
 		lua_pushinteger(L, GET_PLAYER(pConnection->m_eDestOwner).getCivilizationType());
 		lua_setfield(L, t, "ToCivilizationType");
@@ -3749,7 +3756,7 @@ int CvLuaGame::lGetTradeRoute(lua_State* L)
 		lua_setfield(L, t, "ToID");
 		lua_pushstring(L, pToCity->getName());
 		lua_setfield(L, t, "ToCityName");
-		CvLuaCity::Push(L, pToCity);
+		luaEx_pushCity(L, pToCity);
 		lua_setfield(L, t, "ToCity");
 		lua_pushinteger(L, pFromPlayer->GetTrade()->GetTradeConnectionValueTimes100(*pConnection, YIELD_GOLD, true));
 		lua_setfield(L, t, "FromGPT");
@@ -3802,7 +3809,7 @@ int CvLuaGame::lGetTradeRoute(lua_State* L)
 		lua_setfield(L, t, "CircuitsCompleted");
 		lua_pushinteger(L, pConnection->m_iCircuitsToComplete);
 		lua_setfield(L, t, "CircuitsToComplete");
-	    lua_pushboolean(L, pConnection->m_bTradeUnitMovingForward);
+		lua_pushboolean(L, pConnection->m_bTradeUnitMovingForward);
 		lua_setfield(L, t, "MovingForward");
 
 
@@ -3842,11 +3849,9 @@ int CvLuaGame::lSelectedUnit_SpeculativePopupTradeRoute_Hide(lua_State* L)
 //------------------------------------------------------------------------------
 int CvLuaGame::lMouseoverUnit(lua_State* L)
 {
-	CvUnit* pUnit;
-	bool bEnter;
 
-	pUnit = CvLuaUnit::GetInstance(L, 1);
-	bEnter = lua_toboolean(L, 2);
+	CvUnit* pUnit = luaEx_toUnit(L, 1);
+	bool bEnter = lua_toboolean(L, 2);
 
 	GC.getGame().mouseoverUnit(pUnit, bEnter);
 	return 0;
@@ -3925,7 +3930,7 @@ int CvLuaGame::lSpewTestEvents(lua_State* L)
 				args->Push(-1);
 				args->Push(-1);
 
-				bool bResult;
+				bool bResult = false;
 				LuaSupport::CallHook(pkScriptSystem, "TestEvent", args.get(), bResult);
 			}
 		}
@@ -4164,7 +4169,7 @@ int CvLuaGame::lFoundCorporation(lua_State* L)
 {
 	const PlayerTypes ePlayer = static_cast<PlayerTypes>(luaL_checkint(L, 1));
 	const CorporationTypes eCorporation = static_cast<CorporationTypes>(luaL_checkint(L, 2));
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 3);
+	CvCity* pkCity = luaEx_toCity(L, 3);
 	GC.getGame().GetGameCorporations()->FoundCorporation(ePlayer, eCorporation, pkCity);
 	return 1;
 }
@@ -4356,7 +4361,7 @@ int CvLuaGame::lGetActiveContractUnitList(lua_State* L)
 
 int CvLuaGame::lDoSpawnFreeCity(lua_State* L)
 {
-	CvCity* pkCity = CvLuaCity::GetInstance(L, 1);
+	CvCity* pkCity = luaEx_toCity(L, 1);
 	const bool bMajorFoundingCityState = luaL_optbool(L, 2, false);
 	//CvString strCustomName = luaL_optstring(L, "NO_NAME", 3);
 	GC.getGame().CreateFreeCityPlayer(pkCity, false, bMajorFoundingCityState);
@@ -4406,19 +4411,32 @@ int CvLuaGame::lGetTimeStringForYear(lua_State* L)
 	lua_pushstring(L, timeString.GetCString());
 	return 1;
 }
-int CvLuaGame::lSetExeWantForceResyncValue(lua_State* L)
-{
-	int value = lua_tointeger(L, 1);
-	GC.getGame().SetExeWantForceResyncValue(value);
-	return 0;
-}
-int CvLuaGame::lIsExeWantForceResyncAvailable(lua_State* L) 
-{
-	return BasicLuaMethod(L, &CvGame::IsExeWantForceResyncAvailable);
-}
 
 int CvLuaGame::lGetNumYieldTypes(lua_State* L) 
 {
 	lua_pushinteger(L, GC.getNUM_YIELD_TYPES());
 	return 1;
 }
+
+int CvLuaGame::lGetBaseUnitUpgradeCost(lua_State* L) 
+{
+	UnitTypes eCurrentUnit = static_cast<UnitTypes>(lua_tointeger(L, 1));
+	UnitTypes eNewUnit = static_cast<UnitTypes>(lua_tointeger(L, 2));
+	int iCost = GetBaseUnitUpgradeCost(eCurrentUnit, eNewUnit);
+
+	// Round down the cost
+	int iDivisor = /*5*/ GD_INT_GET(UNIT_UPGRADE_COST_VISIBLE_DIVISOR);
+	iCost /= iDivisor;
+	iCost *= iDivisor;
+
+	lua_pushinteger(L, max(iCost, iDivisor));
+	return 1;
+}
+
+LUAAPIIMPL(Game, DeleteMPMP)
+LUAAPIIMPL(Game, CreateMPMP)
+LUAAPIIMPL(Game, WriteMPMP)
+LUAAPIIMPL(Game, CopyModDataToMPMP)
+LUAAPIIMPL(Game, AddUIAddinToMPMP)
+
+LuaTypes_DefineStatic( CvGame, CvLuaGame );

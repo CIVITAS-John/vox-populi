@@ -12,21 +12,21 @@ UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Specialists[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_CITIES_SPECIALISTS_HEADING2_TITLE';
 UPDATE Language_en_US
-SET Text = 'Specialists are citizens who have been assigned to work in a building constructed in their city. There are [COLOR_YELLOW]seven[ENDCOLOR] kinds of specialists in Civilization V: Writers, Artists, Musicians, Scientists, Merchants, Engineers, [COLOR_YELLOW]and Civil Servants[ENDCOLOR]. An Artists'' Guild, for example, allows one or two citizens to be assigned to work in the building as Artist specialists. Not all buildings allow specialists to be assigned to them. See the individual building entries for details.'
+SET Text = 'Specialists are citizens who have been assigned to work in a building constructed in their city. There are [COLOR_YELLOW]seven[ENDCOLOR] kinds of specialists in Civilization V: Writers, Artists, Musicians, Scientists, Merchants, Engineers, [COLOR_YELLOW]and Civil Servants[ENDCOLOR]. An Artists'' Guild, for example, allows one or two citizens to be assigned to work in the building as Artist Specialists. Not all Buildings allow Specialists to be assigned to them. See the individual Building entries for details.'
 WHERE Tag = 'TXT_KEY_CITIES_SPECIALISTS_HEADING2_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Specialists and City Growth[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_BUILDINGS_SPECIALISTS_HEADING2_TITLE';
 UPDATE Language_en_US
-SET Text = 'Certain buildings allow you to create "specialists" out of your citizens to work those buildings. Specialists improve the output of the building, and they also increase the city''s output of Great People. [COLOR_YELLOW] However, they reduce the city''s growth because Specialists don''t produce food and also consume more food than other citizens. The amount of food a specialist consumes is based on your current Era.[ENDCOLOR][NEWLINE][NEWLINE]    [COLOR_CYAN]Ancient[ENDCOLOR]: Specialists consume [ICON_FOOD] 3 Food.[NEWLINE]    [COLOR_CYAN]Classical[ENDCOLOR]: Specialists consume [ICON_FOOD] 4 Food.[NEWLINE]    [COLOR_CYAN]Medieval[ENDCOLOR]: Specialists consume [ICON_FOOD] 5 Food.[NEWLINE]    [COLOR_CYAN]Renaissance[ENDCOLOR]: Specialists consume [ICON_FOOD] 6 Food.[NEWLINE]    [COLOR_CYAN]Industrial[ENDCOLOR]: Specialists consume [ICON_FOOD] 7 Food.[NEWLINE]    [COLOR_CYAN]Modern[ENDCOLOR]: Specialists consume [ICON_FOOD] 8 Food.[NEWLINE]    [COLOR_CYAN]Atomic[ENDCOLOR]: Specialists consume [ICON_FOOD] 9 Food.[NEWLINE]    [COLOR_CYAN]Information[ENDCOLOR]: Specialists consume [ICON_FOOD] 10 Food.'
+SET Text = 'Certain buildings allow you to create "Specialists" out of your citizens to work those buildings. Specialists improve the output of the Building, and they also increase the City''s output of Great People. [COLOR_YELLOW] However, they reduce the City''s growth because Specialists don''t produce [ICON_FOOD] Food and also consume more than other citizens. The amount of [ICON_FOOD] Food a Specialist consumes is based on your current Era.[ENDCOLOR][NEWLINE][NEWLINE]    [COLOR_CYAN]Ancient[ENDCOLOR]: Specialists consume [ICON_FOOD] 3 Food.[NEWLINE]    [COLOR_CYAN]Classical[ENDCOLOR]: Specialists consume [ICON_FOOD] 4 Food.[NEWLINE]    [COLOR_CYAN]Medieval[ENDCOLOR]: Specialists consume [ICON_FOOD] 5 Food.[NEWLINE]    [COLOR_CYAN]Renaissance[ENDCOLOR]: Specialists consume [ICON_FOOD] 6 Food.[NEWLINE]    [COLOR_CYAN]Industrial[ENDCOLOR]: Specialists consume [ICON_FOOD] 7 Food.[NEWLINE]    [COLOR_CYAN]Modern[ENDCOLOR]: Specialists consume [ICON_FOOD] 8 Food.[NEWLINE]    [COLOR_CYAN]Atomic[ENDCOLOR]: Specialists consume [ICON_FOOD] 9 Food.[NEWLINE]    [COLOR_CYAN]Information[ENDCOLOR]: Specialists consume [ICON_FOOD] 10 Food.'
 WHERE Tag = 'TXT_KEY_BUILDINGS_SPECIALISTS_HEADING2_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Benefits of Specialists[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_CITIES_BENEFITSSPECIALISTS_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = 'Specialists provide the following benefits:[NEWLINE][NEWLINE]Writers increase a city''s cultural output and speed the creation of Great Writers.[NEWLINE][NEWLINE]Artists increase a city''s cultural output and speed the creation of Great Artists.[NEWLINE][NEWLINE]Musicians increase a city''s cultural output and speed the creation of Great Musicians.[NEWLINE][NEWLINE]Merchants increase a city''s gold output and speed the creation of Great Merchants.[NEWLINE][NEWLINE]Scientists increase a city''s science output and speed the creation of Great Scientists.[NEWLINE][NEWLINE]Engineers increase a city''s production output and speed the creation of Great Engineers.[NEWLINE][NEWLINE][COLOR_YELLOW]Civil Servants provide a small amount of many yields and speed the creation of Great Diplomats.[ENDCOLOR]'
+SET Text = 'Specialists provide the following benefits:[NEWLINE][NEWLINE]Writers increase a city''s cultural output and speed the creation of Great Writers.[NEWLINE][NEWLINE]Artists increase a City''s cultural output and speed the creation of Great Artists.[NEWLINE][NEWLINE]Musicians increase a city''s cultural output and speed the creation of Great Musicians.[NEWLINE][NEWLINE]Merchants increase a City''s Gold output and speed the creation of Great Merchants.[NEWLINE][NEWLINE]Scientists increase a City''s science output and speed the creation of Great Scientists.[NEWLINE][NEWLINE]Engineers increase a City''s production output and speed the creation of Great Engineers.[NEWLINE][NEWLINE][COLOR_YELLOW]Civil Servants provide a small amount of many yields and speed the creation of Great Diplomats.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_CITIES_BENEFITSSPECIALISTS_HEADING3_BODY';
 
 UPDATE Language_en_US
@@ -40,49 +40,49 @@ UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Generating Great People[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GENERATING_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Great Writers, Artists, Musicians, Engineers, Scientists, Merchants and Diplomats[ENDCOLOR] are created in Cities by Specialists and Wonders which generate "Great People" (GP) points. Each City''s GP points are kept track of separately, points for different types of Great People are not pooled.[NEWLINE][NEWLINE]When a City has enough of a specific type of GP points, the points are expended to generate a Great Person of that type. Great People points in other Cities are not expended. Once a Great Person is generated, the amount required for the next Great Person of that type increases in all of the player''s Cities. Some buildings and policies increase the rate at which you generate Great People.[NEWLINE][NEWLINE][COLOR_CYAN]Great Generals and Admirals[ENDCOLOR] are generated somewhat differently from other Great People. Instead of being generated in cities by specialists, Great Generals and Admirals are generated by combat. Whenever one of your land units gains XPs, your civilization generates Great General points (except when fighting against barbarians). Whenever one of your navals units gains XPs, your civilization generates Great Admiral points. When you''ve got enough points, you earn a Great Person, and the amount of points needed for the next Great Person is increased.[NEWLINE][NEWLINE][COLOR_CYAN]Great Prophets[ENDCOLOR] are earned as the result of collecting [ICON_PEACE] Faith, and are the only unit that can found or enhance a religion. Once you''ve accumulated enough [ICON_PEACE] Faith (at least [COLOR_YELLOW]800[ENDCOLOR] in a standard speed game), a Great Prophet will spawn. The amount of Faith needed increases for each subsequent Great Prophet. [COLOR_YELLOW]The first Great Prophet you receive will always spawn in the Capital, and subsequent Great Prophets will spawn in your Holy City.[ENDCOLOR] After reaching the Industrial Era, Great Prophets are no longer spawned automatically, but can instead be purchased with Faith in cities.[NEWLINE][NEWLINE]Additionally, once you advance into the Industrial Age, you will be able to expend unused Faith to purchase Great People, depending on what Social Policy branches you have [COLOR_YELLOW]completed[ENDCOLOR].'
+SET Text = '[COLOR_CYAN]Great Writers, Artists, Musicians, Engineers, Scientists, Merchants and Diplomats[ENDCOLOR] are created in Cities by Specialists and Wonders which generate [ICON_GREAT_PEOPLE] "Great People" (GP) points. Each City''s GP points are kept track of separately, points for different types of Great People are not pooled.[NEWLINE][NEWLINE]When a City has enough of a specific type of GP points, the points are expended to generate a Great Person of that type. Great People points in other Cities are not expended. Once a Great Person is generated, the amount required for the next Great Person of that type increases in all of the player''s Cities. Some buildings and policies increase the rate at which you generate Great People.[NEWLINE][NEWLINE][COLOR_CYAN]Great Generals and Admirals[ENDCOLOR] are generated somewhat differently from other Great People. Instead of being generated in cities by specialists, Great Generals and Admirals are generated by combat. Whenever one of your land units gains XPs, your civilization generates Great General points (except when fighting against barbarians). Whenever one of your navals units gains XPs, your civilization generates Great Admiral points. When you''ve got enough points, you earn a Great Person, and the amount of points needed for the next Great Person is increased.[NEWLINE][NEWLINE][COLOR_CYAN]Great Prophets[ENDCOLOR] are earned as the result of collecting [ICON_PEACE] Faith, and are the only unit that can found or enhance a religion. Once you''ve accumulated enough [ICON_PEACE] Faith (at least [COLOR_YELLOW]800[ENDCOLOR] in a standard speed game), a Great Prophet will spawn. The amount of Faith needed increases for each subsequent Great Prophet. [COLOR_YELLOW]The first Great Prophet you receive will always spawn in the Capital, and subsequent Great Prophets will spawn in your Holy City.[ENDCOLOR] After reaching the Industrial Era, Great Prophets are no longer spawned automatically, but can instead be purchased with Faith in cities.[NEWLINE][NEWLINE]Additionally, once you advance into the Industrial Age, you will be able to expend unused Faith to purchase Great People, depending on what Social Policy branches you have [COLOR_YELLOW]completed[ENDCOLOR].'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GENERATING_HEADING3_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Great Writer[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATWRITER_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CREATE_GREAT_WORK}[ENDCOLOR][NEWLINE]A Great Writer can create a [ICON_GW_WRITING] Great Work of Writing (generates both [ICON_CULTURE] Culture and [ICON_TOURISM] Tourism) that is placed in the nearest city that has an appropriate building with an empty slot (like a Theater or Heroic Epic). The Great Writer is expended when used this way.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_GIVE_POLICIES}[ENDCOLOR][NEWLINE]A Great Writer can write a Political Treatise, which grants the player a large amount of [ICON_CULTURE] Culture, [COLOR_YELLOW]scaling by 3% for every owned Great Work[ENDCOLOR]. The Great Writer is expended when used this way.'
+SET Text = '[COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CREATE_GREAT_WORK}[ENDCOLOR][NEWLINE]A Great Writer can create a [ICON_GW_WRITING] Great Work of Writing (generates both [ICON_CULTURE] Culture and [ICON_TOURISM] Tourism) that is placed in the nearest city that has an appropriate Building with an empty slot (like a Theater or Heroic Epic). The Great Writer is expended when used this way.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_GIVE_POLICIES}[ENDCOLOR][NEWLINE]A Great Writer can write a Political Treatise, which grants the player a large amount of [ICON_CULTURE] Culture [COLOR_YELLOW]equal to that produced over the last ' || (SELECT BaseCultureTurnsToCount FROM Units WHERE Type = 'UNIT_WRITER') || ' turns, scaling by ' || (SELECT ScaleFromNumGWs FROM Units WHERE Type = 'UNIT_WRITER') || '% for every owned [ICON_GW_WRITING] Great Work of Writing[ENDCOLOR]. The Great Writer is expended when used this way.'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATWRITER_HEADING3_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Great Artist[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATARTIST_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CREATE_GREAT_WORK}[ENDCOLOR][NEWLINE]A Great Artist can create a [ICON_GW_ART] Great Work of Art (generates both [ICON_CULTURE] Culture and [ICON_TOURISM] Tourism) that is placed in the nearest city that has an appropriate building with an empty slot (like a Monument, a Gallery, or a Museum). The Great Artist is expended when used this way.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_START_GOLDENAGE}[ENDCOLOR][NEWLINE]A Great Artist can be expended to [COLOR_YELLOW]generate Golden Age Points, which may trigger a [ICON_GOLDEN_AGE] Golden Age (extra [ICON_PRODUCTION] Production, [ICON_GOLD] Gold, and [ICON_CULTURE] Culture). The amount of Golden Age Points generated is based on the [ICON_TOURISM] Tourism and [ICON_GOLDEN_AGE] Golden Age Point output of the past 10 turns, and is increased by 10% for every owned themed Great Work set.[ENDCOLOR]'
+SET Text = '[COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CREATE_GREAT_WORK}[ENDCOLOR][NEWLINE]A Great Artist can create a [ICON_GW_ART] Great Work of Art (generates both [ICON_CULTURE] Culture and [ICON_TOURISM] Tourism) that is placed in the nearest city that has an appropriate building with an empty slot (like a Monument, a Gallery, or a Museum). The Great Artist is expended when used this way.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_START_GOLDENAGE}[ENDCOLOR][NEWLINE]A Great Artist can be expended to [COLOR_YELLOW]generate Golden Age Points. The amount of Golden Age Points generated is based on the [ICON_TOURISM] Tourism and [ICON_GOLDEN_AGE] Golden Age Point output of the past ' || (SELECT BaseTurnsForGAPToCount FROM Units WHERE Type = 'UNIT_ARTIST') || ' turns, and is increased by ' || (SELECT ScaleFromNumThemes FROM Units WHERE Type = 'UNIT_ARTIST') || '% for every owned themed Great Work set.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATARTIST_HEADING3_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Great Musician[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATMUSICIAN_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CREATE_GREAT_WORK}[ENDCOLOR][NEWLINE]A Great Musician can create a [ICON_GW_MUSIC] Great Work of Music that is placed in the nearest city that has an appropriate building with an empty slot (like an Opera House or Broadcast Tower). The Great Musician is expended when used this way.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_ONE_SHOT_TOURISM}[ENDCOLOR][NEWLINE]A Great Musician can travel to another civilization and perform a Concert Tour, [COLOR_YELLOW]which will increase Tourism with the target Civilization by 100%, and all other Civilizations by 50%, for 10 Turns (plus 1 additional Turn for every owned [ICON_GW_MUSIC] Great Work of Music). You also receive 1 [ICON_HAPPINESS_1] Happiness in every City. You cannot perform this action if at war with the target Civilization, or if your [ICON_TOURISM] Cultural Influence over the Civilization is [ENDCOLOR][COLOR_MAGENTA]Influential[ENDCOLOR][COLOR_YELLOW] or greater.[ENDCOLOR] This action consumes the Great Musician.'
+SET Text = '[COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CREATE_GREAT_WORK}[ENDCOLOR][NEWLINE]A Great Musician can create a [ICON_GW_MUSIC] Great Work of Music that is placed in the nearest city that has an appropriate building with an empty slot (like an Opera House or Broadcast Tower). The Great Musician is expended when used this way.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_ONE_SHOT_TOURISM}[ENDCOLOR][NEWLINE]A Great Musician can travel to another civilization and perform a Concert Tour, [COLOR_YELLOW]which will increase Tourism with the target Civilization by 50%, and all other Civilizations by 25%, for ' || (SELECT TourismBonusTurns FROM Units WHERE Type = 'UNIT_MUSICIAN') || ' turns (plus 1 additional turn for every owned [ICON_GW_MUSIC] Great Work of Music). You also receive 1 [ICON_HAPPINESS_1] Happiness in every City. You cannot perform this action if at [ICON_WAR] War with the target Civilization, or if your [ICON_TOURISM] Cultural Influence over the Civilization is [ENDCOLOR][COLOR_MAGENTA]Influential[ENDCOLOR][COLOR_YELLOW] or greater.[ENDCOLOR] This action consumes the Great Musician.'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATMUSICIAN_HEADING3_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Great Scientist[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATSCIENTIST_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Special Improvement: Academy[ENDCOLOR][NEWLINE]You can expend a Great Scientist to create an Academy. [COLOR_YELLOW]The Academy counts as every type of Improvement for adjacency bonuses[ENDCOLOR] and, while worked, will give your city a big Science boost.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_DISCOVER_TECH}[ENDCOLOR][NEWLINE]You can expend your Great Scientist to immediately gain a lump sum of science. [COLOR_YELLOW]Every owned Academy you''ve created and own increases the amount of science gained by 10%.[ENDCOLOR]'
+SET Text = '[COLOR_CYAN]Special Improvement: Academy[ENDCOLOR][NEWLINE]You can expend a Great Scientist to create an Academy. [COLOR_YELLOW]The Academy counts as every type of Improvement for adjacency bonuses[ENDCOLOR] and, while worked, will give your city a big [ICON_RESEARCH] Science boost.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_DISCOVER_TECH}[ENDCOLOR][NEWLINE]You can expend your Great Scientist to immediately gain a lump sum of [ICON_RESEARCH] Science[COLOR_YELLOW] equal to that gained over the last ' || (SELECT BaseBeakersTurnsToCount FROM Units WHERE Type = 'UNIT_SCIENTIST') || ' turns. Every owned Academy you''ve created and own increases the amount of science gained by ' || (SELECT Amount FROM Unit_ScalingFromOwnedImprovements WHERE ImprovementType = 'IMPROVEMENT_ACADEMY' AND UnitType = 'UNIT_SCIENTIST') || '%.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATSCIENTIST_HEADING3_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Great Merchant[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATMERCHANT_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Special Improvement: Town[ENDCOLOR][NEWLINE]You can expend a Great Merchant to create a Town. The Town [COLOR_YELLOW]receives additional yields from being on routes[ENDCOLOR] and, while worked, produces a lot of [ICON_GOLD] Gold [COLOR_YELLOW]and [ICON_FOOD] Food.[ENCDOLOR][NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CONDUCT_TRADE_MISSION}[ENDCOLOR][NEWLINE]If the Great Merchant is inside City-State territory that you are not at war with, you can expend it to conduct a Trade Mission.[NEWLINE][NEWLINE]You will receive a large amount of [ICON_GOLD] Gold [COLOR_YELLOW]and an instant "We Love the King Day" in all owned cities. Every Town you''ve created and own increases the gold and length of the "We Love the King Day" by 25%.[ENDCOLOR]'
+SET Text = '[COLOR_CYAN]Special Improvement: Town[ENDCOLOR][NEWLINE]You can expend a Great Merchant to create a Town. The Town [COLOR_YELLOW]receives additional yields from being on routes[ENDCOLOR] and, while worked, produces a lot of [ICON_GOLD] Gold [COLOR_YELLOW]and [ICON_FOOD] Food.[ENDCOLOR][NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_CONDUCT_TRADE_MISSION}[ENDCOLOR][NEWLINE]If the Great Merchant is inside [ICON_CITY_STATE] City-State territory that you are not at [ICON_WAR] War with, you can expend it to conduct a Trade Mission.[NEWLINE][NEWLINE]You will receive a large amount of [ICON_GOLD] Gold [COLOR_YELLOW]equal to that gained over the last ' || (SELECT BaseGoldTurnsToCount FROM Units WHERE Type = 'UNIT_MERCHANT') || ' turns, and an instant "We Love the King Day" in all owned cities for ' || (SELECT BaseWLTKDTurns FROM Units WHERE Type = 'UNIT_MERCHANT') || ' turns. Every Town you''ve created and own increases the Gold and length of the "We Love the King Day" by ' || (SELECT Amount FROM Unit_ScalingFromOwnedImprovements WHERE ImprovementType = 'IMPROVEMENT_CUSTOMS_HOUSE' AND UnitType = 'UNIT_MERCHANT') || '%.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATMERCHANT_HEADING3_BODY';
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Great Engineer[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATENGINEER_HEADING3_TITLE';
 UPDATE Language_en_US
-SET Text = '[COLOR_CYAN]Special Improvement: Manufactory[ENDCOLOR][NEWLINE]You can expend a Great Engineer to create a Manufactory. [COLOR_YELLOW]When placed on a Strategic or Luxury Resource, the Manufactory connects it and provides an additional copy[ENDCOLOR] and, while worked, it grants huge amounts of Production (hammers).[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_HURRY_PRODUCTION}[ENDCOLOR][NEWLINE]You can expend a Great Engineer to hurry production on the city''s current effort. [COLOR_YELLOW]The amount of Production is equal to 5 turns of the best city''s average recent output. Every owned Manufactory you''ve created and own increases it by 10%.[ENDCOLOR]'
+SET Text = '[COLOR_CYAN]Special Improvement: Manufactory[ENDCOLOR][NEWLINE]You can expend a Great Engineer to create a Manufactory. [COLOR_YELLOW]When placed on a Resource, the Manufactory connects it and provides an additional copy if its a Luxury Resource, or +50% additional copies if its a Strategic Resource[ENDCOLOR] and, while worked, it grants huge amounts of [ICON_PRODUCTION] Production.[NEWLINE][NEWLINE][COLOR_CYAN]Special Ability: {TXT_KEY_MISSION_HURRY_PRODUCTION}[ENDCOLOR][NEWLINE]You can expend a Great Engineer to hurry production on the City''s current effort. [COLOR_YELLOW]The amount of Production is equal to ' || (SELECT BaseProductionTurnsToCount FROM Units WHERE Type = 'UNIT_ENGINEER') || ' turns of the best City''s average recent output. Every owned Manufactory you''ve created and own increases it by ' || (SELECT Amount FROM Unit_ScalingFromOwnedImprovements WHERE ImprovementType = 'IMPROVEMENT_MANUFACTORY' AND UnitType = 'UNIT_ENGINEER') || '%.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_SPECIALISTSANDGP_GREATENGINEER_HEADING3_BODY';
 
 UPDATE Language_en_US
@@ -180,13 +180,13 @@ SET Text = '[ICON_TOURISM] Tourism is the primary yield you will use to spread y
 
 [NEWLINE][NEWLINE]Your [ICON_TOURISM] Tourism is multiplied with each player in the following ways [COLOR_YELLOW](minimum [COLOR_NEGATIVE_TEXT]-100%[COLOR_YELLOW])[ENDCOLOR]:
 [NEWLINE][ICON_BULLET]Any Trade Route connecting your City with their City [COLOR_YELLOW]([COLOR_POSITIVE_TEXT]+10%[COLOR_YELLOW])[ENDCOLOR].
-[NEWLINE][ICON_BULLET][COLOR_YELLOW]Trade Open Borders to the player ([COLOR_POSITIVE_TEXT]+15%[COLOR_YELLOW]).[ENDCOLOR]
-[NEWLINE][ICON_BULLET]Share your Religion with the player [COLOR_YELLOW]([COLOR_POSITIVE_TEXT]+X%[COLOR_YELLOW], the percent of its followers in their empire, maximum [COLOR_POSITIVE_TEXT]+50%[COLOR_YELLOW])[ENDCOLOR].
+[NEWLINE][ICON_BULLET][COLOR_YELLOW]Trade Open Borders to the player ([COLOR_POSITIVE_TEXT]+10%[COLOR_YELLOW]).[ENDCOLOR]
+[NEWLINE][ICON_BULLET]Share your Religion with the player [COLOR_YELLOW]([COLOR_POSITIVE_TEXT]+X%[COLOR_YELLOW], the percent of its followers in their empire, maximum [COLOR_POSITIVE_TEXT]+40%[COLOR_YELLOW])[ENDCOLOR].
 [NEWLINE][ICON_BULLET][COLOR_YELLOW]Have a Diplomat in their Capital City ([COLOR_POSITIVE_TEXT]+20%[COLOR_YELLOW]).[ENDCOLOR]
 [NEWLINE][ICON_BULLET][COLOR_YELLOW]Have less Boredom in your Empire ([COLOR_POSITIVE_TEXT]+X%[COLOR_YELLOW], the difference in Boredom between your two Empires).[ENDCOLOR]
-[NEWLINE][ICON_BULLET][COLOR_YELLOW]Expend a Great Musician inside their borders ([COLOR_POSITIVE_TEXT]+100%[COLOR_YELLOW], and [COLOR_POSITIVE_TEXT]+50%[COLOR_YELLOW] with everyone else).[ENDCOLOR]
+[NEWLINE][ICON_BULLET][COLOR_YELLOW]Expend a Great Musician inside their borders ([COLOR_POSITIVE_TEXT]+50%[COLOR_YELLOW], and [COLOR_POSITIVE_TEXT]+25%[COLOR_YELLOW] with everyone else).[ENDCOLOR]
 [NEWLINE][ICON_BULLET][COLOR_YELLOW]Gain the player as a Vassal ([COLOR_POSITIVE_TEXT]+33%[COLOR_YELLOW]).[ENDCOLOR]
-[NEWLINE][ICON_BULLET]Have a different Ideology than the player [COLOR_YELLOW]([COLOR_NEGATIVE_TEXT]-10%[COLOR_YELLOW])[ENDCOLOR].
+[NEWLINE][ICON_BULLET]Have a different Ideology than the player [COLOR_YELLOW]([COLOR_NEGATIVE_TEXT]-20%[COLOR_YELLOW])[ENDCOLOR].
 [NEWLINE][ICON_BULLET][COLOR_YELLOW]Own more non-Puppet Cities than the player ([COLOR_NEGATIVE_TEXT]-5% per additional City[COLOR_YELLOW]).[ENDCOLOR]
 
 [NEWLINE][NEWLINE][COLOR_YELLOW]Additionally, certain player Abilities, Policies, Tenets, Corporations, and World Congress proposals can change this modifier.[ENDCOLOR] Other Abilities instead directly multiply the tourism generated in a city.'
@@ -293,12 +293,128 @@ UPDATE Language_en_US
 SET Text = 'If there is a road between your Capital and another of your cities, those cities have a City Connection. City Connections give your civilization gold bonuses each turn, the amount depending upon the size of the cities involved. ([COLOR_YELLOW]Lighthouses[ENDCOLOR] can also create city connections between coastal cities.) See the section on City Connections for details.'
 WHERE Tag = 'TXT_KEY_WORKERS_TRADEROUTES_HEADING3_BODY';
 
+-- Espionage section w/ old names in comment
 UPDATE Language_en_US
-SET Text = '[COLOR_YELLOW]Spies and City-States[ENDCOLOR]'
+SET Text = '[COLOR_YELLOW]Spies and Diplomats[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_SPIES_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Spies are gained by accumulating [ICON_SPY_POINT] Spy Points, and may be assigned in four different ways: as domestic Counterspies in your own Cities, as Diplomats in foreign [ICON_CAPITAL] Capitals, and as Agents in Foreign Cities to conduct Missions or in [ICON_CITY_STATE] City-States to Rig their Elections.[NEWLINE][NEWLINE]Counterspies[NEWLINE][ICON_BULLET] Generate yields when foreign Spies are Identified or Killed in the City.[NEWLINE][ICON_BULLET] Can choose a Focus that provides passive effects, such as decreased [ICON_HAPPINESS_3] Needs in exchange for reduced [ICON_TOURISM] Tourism output.[NEWLINE][ICON_BULLET] Blocks certain foreign Spy Missions from happening based on their Focus.[NEWLINE][NEWLINE]Diplomats[NEWLINE][ICON_BULLET] +20% [ICON_TOURISM] Tourism with the Civilization.[NEWLINE][ICON_BULLET] The ability to Purchase Votes from that Player at the World Congress.[NEWLINE][ICON_BULLET] Intrigue, which informs on domestic and military planning and can be shared with third parties for a Diplomatic boost.[NEWLINE][ICON_BULLET] Access to various screens of the Player, such as the Military Display which reveals the number (and type) of Units.[NEWLINE][NEWLINE]Agents in Major Cities[NEWLINE][ICON_BULLET] Gain Network Points to perform Spy Missions[NEWLINE]Siphon [ICON_RESEARCH] Science from the City, which gives you Yields equal to a percent of the City''s (does not reduce those gained by the owner) each turn.[NEWLINE][ICON_BULLET] Vision over the City Screen and nearby Tiles.[NEWLINE][NEWLINE]Agents in City-States[NEWLINE][ICON_BULLET] The ability to Rig the repeating Election event, increasing your [ICON_INFLUENCE] Influence in the City-State and decreasing that of all other Players.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_SPIES_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = 'Moving Spies'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_MOVING_SPIES_TOPIC';
+UPDATE Language_en_US
+SET Text = Text || '[NEWLINE][NEWLINE]The time it takes for Spies to move to Foreign Cities can be reduced by increasing your [ICON_TOURISM] Cultural Influence over the Civilization in question.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_MOVING_SPIES_SUMMARY';
+
+-- Less Advanced Civilizations
+UPDATE Language_en_US
+SET Text = '[COLOR_POSITIVE_TEXT]Network Points[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_ADVISOR_ESPIONAGE_CANT_STEAL_ANYMORE_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Network Points are passively gained every turn by Spies in the Cities of Major Civilizations. The amount of Network Points gained can be increased by attaining higher ranks of [ICON_TOURISM] Cultural Influence over the relevant Civilization, and by adopting certain Policies and building certain Wonders. The amount of Network Points is lowered by the [ICON_CITY_SECURITY] Security level of the City, which the owner can increase with certain Buildings, Wonders, and Policies. Security is lowered for every [ICON_CITIZEN] Citizen in the City, and each [ICON_INTERNATIONAL_TRADE] Trade Route sent to the City.'
+WHERE Tag = 'TXT_KEY_ADVISOR_ESPIONAGE_CANT_STEAL_ANYMORE_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]Residency Bonuses[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_SURVEILLANCE_TOPIC';
+UPDATE Language_en_US
+SET Text = 'When a Spy stationed in the City of a Major Civilization reaches certain thresholds of Network Points for the first time, they achieve a permanent bonus that lasts until they leave the City or are Killed:[NEWLINE][ICON_BULLET] For Agents this bonus includes a Siphon of [ICON_RESEARCH] Science, and vision over the City and its Tiles.[NEWLINE][ICON_BULLET] For Diplomats this bonus allows the trading of increasing numbers of Votes at the World Congress, and viewing various Civilization screens such as the Tech Tree and Policy Screen of the other Player. At higher levels the [ICON_GOLD] Gold from [ICON_INTERNATIONAL_TRADE] Trade Routes is increased by 20%, a large boost.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_SURVEILLANCE_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = '[COLOR_POSITIVE_TEXT]Spy Missions[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_ADVISOR_ESPIONAGE_TECH_STOLEN_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Agents stationed in the Cities of Major Civilizations can spend Network Points to conduct Spy Missions. There are several tiers of Missions with increasing power, culminating in the most expensive tier which includes the powerful "Steal a Technology" Mission.[NEWLINE][NEWLINE]Many Missions have requirements of the City (and/or Civilization) in which they are conducted. For example "{TXT_KEY_ESPIONAGE_EVENT_CHOICE_STEAL_FROM_TREASURY}" can only be performed in a [ICON_CAPITAL] Capital City.[NEWLINE][NEWLINE]There is an internal cooldown of 15 turns (equal in length to the time between Rigging attempts, see below) for a Spy before they can perform another Mission. Further, some sets of Missions share a cooldown that prevents multiple Civilizations using them back-to-back; the groups of missions that share cooldowns are listed in the page on {TXT_KEY_CONCEPT_ESPIONAGE_COUNTER_INTEL_TOPIC}, below.[NEWLINE][NEWLINE]Some Buildings and Wonders reward Yields when a Spy Mission is conducted by one of your Agents. Espionage can therefore be an engine for progress both from the effects of the Missions themselves, as well as the Yields that are earned in the process.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_STEALING_TECHS_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = Text || '[NEWLINE][NEWLINE]' || 'The list of [ICON_SPY] Spy Missions: ' || '[NEWLINE][NEWLINE]' ||
+(
+	SELECT GROUP_CONCAT(
+		'{' || Description || '} ([COLOR_POSITIVE_TEXT]' || NetworkPointsNeeded || ' NP[ENDCOLOR])' || '[NEWLINE]' || '{' || Pedia || '} ',
+		'[NEWLINE][NEWLINE]'
+	)
+	FROM CityEventChoices
+	WHERE IsEspionageMission = 1
+)
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_STEALING_TECHS_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]Rigging City-State Elections[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_RIG_ELECTION_TOPIC';
 UPDATE Language_en_US
-SET Text = 'Spies can be used to increase your influence with City-States by "rigging" their local elections or staging a coup. To interact with a City-State, first move a spy to a target City-State. Once the spy arrives, there will be a period of time when they are "Establishing Surveillance" (noted in the "Activity" column). Once surveillance is established, your espionage options become available. Rigging an election, a passive ability, occurs every 15 turns while your spy is located within the City-State. If you are the only spy in the City-State, your influence will increase while everyone else''s will drop. The presence of an enemy spy, especially one of a higher rank, can cause this mission to fail. No worries though, failing to rig an election is not dangerous to your spy.[NEWLINE][NEWLINE]Staging a coup is more powerful than rigging an election, but also much riskier. A successful coup essentially allows you to "steal" the allied status from another civiization. To stage a coup, target a City-State that is allied with another player, and place your spy the same way you would with rigging an election. Once surveillance is established, you will have a new button available to you called "Coup". Clicking it will open a pop-up message that gives you the odds of success. The closer you are in influence to the target civilization, the greater your odds. A high-level spy[COLOR_YELLOW] or having succesfully rigged elections in the City-State [ENDCOLOR] also increases your coup chances. The catch? If you fail, your spy is executed.'
+SET Text = 'Spies can be used to increase your influence with [ICON_CITY_STATE] City-States by [ICON_PUPPET] "Rigging Elections". Rigging an election, a passive ability, occurs every 15 turns while your Spy is located within a City-State. If you are the only Spy in the City-State, your [ICON_INFLUENCE] Influence will increase while everyone else''s will drop.[NEWLINE][NEWLINE]The presence of an enemy Spy can cause this mission to fail, as only one Civilization can succeed in Rigging the Election; the chance is higher the more turns of the Election cycle a Spy is present for. No worries if you do not succeed though, as failure is not dangerous to your Spy. Finally, if you Rig the Election consecutive times, the bonus is increased.'
 WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_RIG_ELECTION_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]Identifying and Killing Spies[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_GETTING_CAUGHT_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Spy Missions, unlike Rigging Elections, always succeed. However there are two negative outcomes that can occur:[NEWLINE][ICON_BULLET]The Spy may be [COLOR_YELLOW]Identified[ENDCOLOR]. In which case the opponent will be able to diplomatically adjust to your actions. If you use Spy Missions with a high chance to be Identified, you should expect the target to become more hostile. Missions which have a negative effect on their target have a higher chance of leading to Identification.[NEWLINE][ICON_BULLET]The Spy may be [COLOR_NEGATIVE_TEXT]Killed[ENDCOLOR]. In this event, not only will you lose all accumulated bonuses, but you will have to wait a number of turns to recruit a replacement. Missions which have a positive effect for you have a higher chance of resulting in a fatality.[NEWLINE]Note: A Spy may be both Identified and Killed in the same mission. The independent probabilities for these events are shown on each Spy Mission.[NEWLINE][NEWLINE]When Spies are Identified or Killed, the defending player may receive yields in compensation. These are determined by factors such as Buildings, Wonders, Policies, and finally the presence of a Counterspy.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_GETTING_CAUGHT_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]Counter-Intelligence[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_COUNTER_INTEL_TOPIC';
+UPDATE Language_en_US
+SET Text = 'By default there are 5 Counterspy Focus options. Each grants Yields when a foreign Spy in the City is Identified, and more if they are Killed. Therefore the first reason to use a Counterspy is because you have reason to believe subterfuge is likely to occur in your City.[NEWLINE][NEWLINE]The second reason is preventative. Certain Spy Missions are unavailable if particular Counterspy Focus operations are underway. For example it can be infuriating to have your [ICON_GREAT_WORK] Great Works stolen, especially if you are pursuing the [ICON_VICTORY_CULTURE] Cultural Victory. Hence, you may wish to protect them by using one of your Spies with the "Hunt Down Heretics" Focus.[NEWLINE][NEWLINE]Finally, each Focus has passive effects. So while you may enjoy the safety of those Great Works, your City will unfortunately lose some [ICON_FOOD] Growth when running the Focus. However, all Focus passive effects contain bonuses, and for "Hunt Down Heretics" that is a +25% [ICON_RELIGION] Pressure boost. The "Double-Cross Foreign Agents" focus, only available in the [ICON_CAPITAL] Capital, is a particularly double-edged option that makes it easier for your Spies to avoid getting Identified in foreign Cities, at the cost of substantially reducing the City''s [ICON_CITY_SECURITY] Security. A particularly focused Player will be able to derive additional benefit from certain Focus choices!'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_COUNTER_INTEL_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = Text || '[NEWLINE][NEWLINE]' || 'The following is the list of [ICON_SPY] Counterspy Focuses: ' || '[NEWLINE][NEWLINE]' ||
+(
+	SELECT GROUP_CONCAT(
+		'{' || c.Description || '} ([COLOR_CYAN]{' || t.Description || '}[ENDCOLOR])' || '[NEWLINE]' || '{' || c.Help || '} ',
+		'[NEWLINE][NEWLINE]'
+	)
+	FROM CityEventChoices c, Technologies t
+	WHERE IsCounterSpyMission = 1 AND t.Type = c.PrereqTech
+)
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_COUNTER_INTEL_SUMMARY';
+
+-- Constabularies and Police
+UPDATE Language_en_US
+SET Text = '[COLOR_POSITIVE_TEXT]City Security[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_POLICE_STATION_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Concerned you are too soft a target for other Civilizations'' Espionage? The best counterplay is to increase your [ICON_CITY_SECURITY] Security level in important Cities. Security acts as a percentage reduction to enemy Network Point generation: if you achieve 100 [ICON_CITY_SECURITY] Security in a City, no Network Points can be generated whatsoever! You start with 20 [ICON_CITY_SECURITY] Security, and lose 2 for every [ICON_CITIZEN] Citizen in the City, and 5 for every [ICON_INTERNATIONAL_TRADE] Trade Route to or from the City.[NEWLINE][NEWLINE]Certain buildings, like the Constabulary grant [ICON_CITY_SECURITY] Security, but might not otherwise be particularly attractive investments. Therefore if you are the one to build these first, you will dissuade foreign actors from Spying on you, as other targets will be more lucrative.[NEWLINE][NEWLINE]Other sources of [ICON_CITY_SECURITY] Security include Wonders, like the Forbidden Palace, and Policies, like the Finisher of the Rationalism Tree. If you have the "Double-Cross Foreign Agents" counterspy focus active, your [ICON_CAPITAL] Capital will lose 30 [ICON_CITY_SECURITY] Security. It is particularly important to guard your Cities as a Science-focused Player, as the "Steal a Technology" Mission can undermine your advantage.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_POLICE_STATION_SUMMARY';
+
+-- National Intelligence Agency
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]National Wonders[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_NATIONAL_INTELLIGENCE_TOPIC';
+UPDATE Language_en_US
+SET Text = 'An important concept in Espionage are National Wonders. Starting with the Scrivener''s Office at Writing, and ending with the National Intelligence Agency at Computers, these are the main way you will receive [ICON_SPY_POINT] Spy Points. Not only that, these are some of the places you will receive yields from [ICON_PUPPET] Rigging Elections and conducting [ICON_SPY] Spy Missions.[NEWLINE][NEWLINE]Furthermore, the [ICON_CIVIL_SERVANT] Civil Servant Slots available on National Wonders are the some of the only ways you can increase [ICON_DIPLOMAT] Great Diplomat production, which is key if you want to maximise your [ICON_SPY_POINT] Spy Points and fully flex your Espionage on the world stage!'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_NATIONAL_INTELLIGENCE_SUMMARY';
+
+-- The Great Firewall
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]World Wonders[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_GREAT_FIREWALL_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Some [ICON_WONDER] World Wonders boost [ICON_SPY_POINT] Spy Points and may also provide other relevant bonuses, such as Yields when you Conduct Spy Missions. Since only one Player can construct these, they represent a way to increase your Espionage ability whilst deny such bonuses to your enemies. Are there shady characters on your map, coveting your technological advances? Deprive them of these key sources of power by any means open to you, including perhaps the Assassination of their Governors?'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_GREAT_FIREWALL_SUMMARY';
+
+UPDATE Language_en_US
+SET Text = '[COLOR_POSITIVE_TEXT]Statecraft[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_MORE_TOPIC';
+UPDATE Language_en_US
+SET Text = 'An Empire that wants to make use of the Espionage system to its fullest extent should adopt the Statecraft Policy Branch. In addition to its benefits to City-State Influence and Trade, there are Policies that directly boost Espionage, immediately boosting Spy Points and increasing the rate at which Great Diplomats are produced. Further, your Capital will provide an increased amount of Culture based on the total number of Spy Points you have accumulated.[NEWLINE][NEWLINE]Note also that Trade Routes provide Tourism benefits, which in turn boost the power of your Spies. The most skillful operators will therefore blend together a number of methods in order to further their megalomaniacal interests.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_MORE_SUMMARY';
+
+-- Spy Experience
+UPDATE Language_en_US
+SET Text = '[COLOR_POSITIVE_TEXT]Ideologies[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_PROMOTIONS_TOPIC';
+UPDATE Language_en_US
+SET Text = 'Further to Statecraft, the various Ideologies on offer in the later part of the game all offer Tenets that interact with the Espionage system. Different bonuses are on offer, so if you are strongly invested in Espionage it may be worth taking this into account when you make your choice. For example in Freedom there is a powerful boost to Rigging City-State Elections, whereas Order has a focus on Research, siphoning more Science passively and generating Science from Identifying foreign Agents.'
+WHERE Tag = 'TXT_KEY_CONCEPT_ESPIONAGE_PROMOTIONS_SUMMARY';
+
+-- End of espionage section
 
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Purchasing an Item[ENDCOLOR]'
@@ -354,6 +470,11 @@ WHERE Tag = 'TXT_KEY_SOCIALPOLICY_IDEOLOGY_HEADING3_TITLE';
 UPDATE Language_en_US
 SET Text = 'The three Ideology trees, Freedom, Order, and Autocracy, have greatly expanded in Brave New World. All civilizations in the game, [COLOR_YELLOW]on acquiring 18 Policies and having advanced at least to the Industrial Era, or upon reaching the Atomic Era,[ENDCOLOR] will be required to choose an Ideology for their civilization. Each Ideology tree contains 3 tiers of "tenets" that you use to customize your Ideology, with the third and final tier holding the most powerful benefits. As with regular Social Policies, players use Culture to purchase additional tenets as they move through the game.[NEWLINE][NEWLINE]Civilizations that share a common Ideology will receive benefits with their diplomatic relationships. Civilizations that have conflicting Ideologies have multiple side-effects. For example, a negative effect on their diplomatic relationship and happiness penalties take effect if an opposing Ideology has a stronger Cultural influence on your people. If you let your people become too unhappy, there is a chance that your cities may declare that they are joining your opponents empire. As a last resort, you, or other players, can resort to a "Revolution" to switch Ideologies to one that is preferable to your people.[NEWLINE][NEWLINE]For more information on Ideological Tenets, click on the "Social Policies" tab along the top of the Civilopedia, and scroll down to the Order, Freedom, and Autocracy sections.'
 WHERE Tag = 'TXT_KEY_SOCIALPOLICY_IDEOLOGY_HEADING3_BODY';
+
+-- Open Borders Agreement
+UPDATE Language_en_US
+SET Text = 'Once you or another civ have discovered Philosophy, you can enter into an Open Borders agreement with any civ where you have established an Embassy. (City-States can''t make Open Borders agreements.) While an Open Borders agreement is in effect, the other civ''s units can enter your territory without automatically triggering war. If the agreement is mutual, either civ''s units can enter the other''s territory freely; however it doesn''t have to be mutual: one civ can grant another Open Borders without automatically receiving it in return.[NEWLINE][NEWLINE]An Open Borders agreement lasts for 50 turns. When 50 turns have passed, the agreement must be renegotiated or it lapses.'
+WHERE Tag = 'TXT_KEY_DIPLOMACY_OPENBORDERS_HEADING3_BODY';
 
 -- Fortification
 UPDATE Language_en_US
@@ -450,3 +571,9 @@ WHERE Tag = 'TXT_KEY_GAME_CONCEPT_SECTION_20';
 UPDATE Language_en_US
 SET Text = '[COLOR_YELLOW]Victory[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_GAME_CONCEPT_SECTION_21';
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]Espionage[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_GAME_CONCEPT_SECTION_22';
+UPDATE Language_en_US
+SET Text = '[COLOR_YELLOW]Religion[ENDCOLOR]'
+WHERE Tag = 'TXT_KEY_GAME_CONCEPT_SECTION_23';

@@ -545,8 +545,8 @@ void CvCombatInfo::setExtraDamageMembers(const std::vector<CvCombatMemberEntry>&
 //! \brief      Default constructor.
 //------------------------------------------------------------------------------------------------
 CvMissionDefinition::CvMissionDefinition() :
-	m_fMissionTime(0.0f),
 	m_eMissionType(NO_MISSION),
+	m_fMissionTime(0.0f),
 	m_pPlot(NULL),
 	m_pSecondaryPlot(NULL)
 {

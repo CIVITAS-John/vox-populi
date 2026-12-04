@@ -370,6 +370,7 @@ void CvNotifications::Dismiss(int iLookupIndex, bool bUserInvoked)
 				{
 					GC.GetEngineUserInterface()->SetPolicyNotificationSeen(true);
 				}
+				break;
 			}
 			default:
 				break;
@@ -801,7 +802,8 @@ void CvNotifications::Activate(Notification& notification)
 	break;
 	case NOTIFICATION_PRODUCTION:
 	{
-		CvCity* pCity = GC.getMap().plot(notification.m_iX, notification.m_iY)->getPlotCity();//GET_PLAYER(m_ePlayer).getCity(notification.m_iGameDataIndex);
+		CvPlot* pPlot = GC.getMap().plot(notification.m_iX, notification.m_iY);
+		CvCity* pCity = pPlot ? pPlot->getPlotCity() : NULL; //GET_PLAYER(m_ePlayer).getCity(notification.m_iGameDataIndex);
 		if(!pCity || (pCity->getOwner() != m_ePlayer))
 		{
 			return;
@@ -828,7 +830,8 @@ void CvNotifications::Activate(Notification& notification)
 	{
 		if (MOD_UI_CITY_EXPANSION)
 		{
-			CvCity* pCity = GC.getMap().plot(notification.m_iX, notification.m_iY)->getPlotCity();
+			CvPlot* pNotifPlot = GC.getMap().plot(notification.m_iX, notification.m_iY);
+			CvCity* pCity = pNotifPlot ? pNotifPlot->getPlotCity() : NULL;
 			if (!pCity)
 				return;
 
@@ -1524,6 +1527,7 @@ bool CvNotifications::IsNotificationExpired(int iIndex)
 		else if(!pCity->CanRangeStrikeNow())
 			return true;
 	}
+	break;
 
 	case NOTIFICATION_GOODY:
 	{
@@ -1782,6 +1786,7 @@ bool CvNotifications::IsNotificationExpired(int iIndex)
 			}
 		}
 	}
+	break;
 
 	case NOTIFICATION_FOUND_PANTHEON:
 	{
@@ -1814,9 +1819,9 @@ bool CvNotifications::IsNotificationExpired(int iIndex)
 		CvGameReligions* pkReligions(kGame.GetGameReligions());
 
 		ReligionTypes eReligion = GET_PLAYER(m_ePlayer).GetReligions()->GetOwnedReligion();
-		if (pkReligions->GetAvailableEnhancerBeliefs(m_ePlayer, eReligion).size() == 0)
+		if (pkReligions->GetAvailableEnhancerBeliefs(m_ePlayer, eReligion).empty())
 			return true;	// None left, dismiss the notification.
-		if (pkReligions->GetAvailableFollowerBeliefs(m_ePlayer, eReligion).size() == 0)
+		if (pkReligions->GetAvailableFollowerBeliefs(m_ePlayer, eReligion).empty())
 			return true;	// None left, dismiss the notification.		
 
 		const CvReligion* pReligion = pkReligions->GetReligion(eReligion, m_ePlayer);
@@ -1985,6 +1990,7 @@ bool CvNotifications::IsNotificationExpired(int iIndex)
 		if (!pCity->isPendingCapture())
 			return true;
 	}
+	break;
 
 	default:	// don't expire
 	{

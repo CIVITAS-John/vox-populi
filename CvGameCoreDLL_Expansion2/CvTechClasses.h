@@ -250,7 +250,9 @@ public:
 	int GetResearchTurnsLeftTimes100(TechTypes eTech, bool bOverflow, int iAssumedResearchRate=-1) const;
 	int GetNumTechsCanBeResearched() const;
 	CvTechXMLEntries* GetTechs() const;
-	int GetResearchCost(TechTypes eTech) const;
+	int GetResearchCityModifierTimes100(int iCityOffset = 0) const;
+	int GetResearchOneMoreCityModifierTimes100(int iCityOffset = 0) const;
+	int GetResearchCost(TechTypes eTech, bool bIgnoreCities = false, int iCityOffset = 0) const;
 	int GetResearchProgressTimes100(TechTypes eTech) const;
 	int GetMedianTechResearch() const;
 
@@ -338,8 +340,6 @@ public:
 	void SetEurekaCounter(TechTypes eTech, int newEurekaCount);
 
 private:
-	int GetMaxResearchOverflow(TechTypes eTech, PlayerTypes ePlayer) const;
-
 	TechTypes m_eLastTechAcquired;
 	int m_iNumTechs;
 
@@ -350,6 +350,8 @@ private:
 	int* m_paiTechCount;
 	CvTechXMLEntries* m_pTechs;
 	CvTeam* m_pTeam;
+public:
+	AutoInvalidatedPointerList m_PointerList;
 };
 FDataStream& operator<<(FDataStream&, const CvTeamTechs&);
 FDataStream& operator>>(FDataStream&, CvTeamTechs&);

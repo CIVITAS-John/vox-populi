@@ -23,6 +23,8 @@ end
 local alertTable = {};
 local mustRefreshAlerts = false;
 
+local g_IsGrowingUICommandStream = true
+
 local bHideDebug = true;
 local g_ShowWorkerRecommendation = not Game.IsNetworkMultiPlayer();
 local lastCityEntered = nil;
@@ -60,6 +62,7 @@ local InterfaceModeMessageHandler =
 	[InterfaceModeTypes.INTERFACEMODE_DISEMBARK] = {},
 	[InterfaceModeTypes.INTERFACEMODE_GIFT_UNIT] = {},
 	[InterfaceModeTypes.INTERFACEMODE_GIFT_TILE_IMPROVEMENT] = {},
+	[InterfaceModeTypes.INTERFACEMODE_SEALIFT] = {},
 };
 
 if g_isSquadsModEnabled then
@@ -712,6 +715,36 @@ function HideAirliftRangeIndicator()
 	ClearUnitHexHighlights();
 end
 
+
+function ShowSealiftRangeIndicator()
+
+	print ("In ShowSealiftRangeIndicator()");
+
+	local pHeadSelectedUnit = UI.GetHeadSelectedUnit();
+	if not pHeadSelectedUnit then
+		return;
+	end
+
+	local thisPlot = pHeadSelectedUnit:GetPlot();
+	if pHeadSelectedUnit:CanSealift(thisPlot, false) then
+		for iPlotLoop = 0, Map.GetNumPlots()-1, 1 do
+			pPlot = Map.GetPlotByIndex(iPlotLoop);
+			local plotX = pPlot:GetX();
+			local plotY = pPlot:GetY();
+			if pHeadSelectedUnit:CanSealiftAt(thisPlot, plotX, plotY) then
+				local hexID = ToHexFromGrid( Vector2( plotX, plotY) );
+				Events.SerialEventHexHighlight( hexID, true, turn1Color, pathBorderStyle );
+			end
+		end
+	end
+end
+
+function HideSealiftRangeIndicator()
+	print ("In HideSealiftRangeIndicator()");
+
+	ClearUnitHexHighlights();
+end
+
 function ShowAttackTargetsIndicator()
 	local unit = UI.GetHeadSelectedUnit();
 	if not unit then
@@ -820,6 +853,7 @@ local OldInterfaceModeChangeHandler =
 	--[InterfaceModeTypes.INTERFACEMODE_CITY_PLOT_SELECTION] = ExitCityPlotSelection
 	--[InterfaceModeTypes.INTERFACEMODE_PURCHASE_PLOT] = ClearUnitHexHighlights
 	[InterfaceModeTypes.INTERFACEMODE_GIFT_TILE_IMPROVEMENT] = ClearUnitHexHighlights,
+	[InterfaceModeTypes.INTERFACEMODE_SEALIFT] = HideSealiftRangeIndicator,
 };
 
 local NewInterfaceModeChangeHandler =
@@ -847,6 +881,7 @@ local NewInterfaceModeChangeHandler =
 	--[InterfaceModeTypes.INTERFACEMODE_CITY_PLOT_SELECTION] = EnterCityPlotSelection
 	--[InterfaceModeTypes.INTERFACEMODE_PURCHASE_PLOT] = nil
 	[InterfaceModeTypes.INTERFACEMODE_GIFT_TILE_IMPROVEMENT] = HighlightImprovableCityStatePlots,
+	[InterfaceModeTypes.INTERFACEMODE_SEALIFT] = ShowSealiftRangeIndicator,
 };
 
 local defaultCursor = GameInfoTypes[GameInfo.InterfaceModes[InterfaceModeTypes.INTERFACEMODE_SELECTION].CursorType];
@@ -1038,6 +1073,14 @@ Events.SerialEventUnitDestroyed.Add( OnUnitDestroyed );
 ----------------------------------------------------------------
 ----------------------------------------------------------------
 function OnUpdate(fDTime)
+
+	if g_IsGrowingUICommandStream then
+		local ok, reason = Exe.TryGrowUICommandStream()
+
+		if ok or reason ~= "pending" then
+			g_IsGrowingUICommandStream = false
+		end
+	end
 
 	if #alertTable > 0 then
 		for i, v in ipairs( alertTable ) do
@@ -1292,7 +1335,16 @@ end);
 ---------------------------------------------------------------------------------------
 -- Support for Modded Add-in UI's
 ---------------------------------------------------------------------------------------
-g_uiAddins = {};
+local g_uiAddins = {};
+
+-- Done this way so that modpacks can insert files to the table to have them be loaded
+setmetatable(g_uiAddins, {
+	__newindex = function(_, _, value)
+		ContextPtr:LoadNewContext(value);
+		-- Intentionally not calling rawset here
+	end
+});
+
 for addin in Modding.GetActivatedModEntryPoints("InGameUIAddin") do
 	local addinFile = Modding.GetEvaluatedFilePath(addin.ModID, addin.Version, addin.File);
 	local addinPath = addinFile.EvaluatedPath;
@@ -1301,5 +1353,7 @@ for addin in Modding.GetActivatedModEntryPoints("InGameUIAddin") do
 	local extension = Path.GetExtension(addinPath);
 	local path = string.sub(addinPath, 1, #addinPath - #extension);
 
-	table.insert(g_uiAddins, ContextPtr:LoadNewContext(path));
+	g_uiAddins[#g_uiAddins + 1] = path;
 end
+
+-- Modpacks will add "g_uiAddins[#g_uiAddins + 1] = fileName" lines below

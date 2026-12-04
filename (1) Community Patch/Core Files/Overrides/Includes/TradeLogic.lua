@@ -26,6 +26,7 @@ local g_bAllowResearchAgreements = not Game.IsOption("GAMEOPTION_DISABLE_RESEARC
 local g_bDisableScience = Game.IsOption("GAMEOPTION_NO_SCIENCE");
 local g_bDisableTechTrading = not Game.IsOption("GAMEOPTION_ENABLE_TECH_TRADING");
 local g_bDisableVassalage = (not MOD_BALANCE_VP) or (not Game.IsOption("GAMEOPTION_ENABLE_VASSALAGE"));
+local g_bDisableVoluntaryVassalage = Game.IsOption("GAMEOPTION_NO_VOLUNTARY_VASSALAGE");
 local g_bDisableLeague = Game.IsOption("GAMEOPTION_NO_LEAGUES");
 
 ----------------------------------------------------------------        
@@ -1272,7 +1273,7 @@ function ResetDisplay()
 	local bShowDefensivePact = (not bTeammates) and (not g_bAlwaysPeace) and (not g_bNoChangeWar);
 	local bShowResearchAgreement = g_bAllowResearchAgreements and (not bTeammates) and (not g_bDisableScience);
 	local bShowVotes = not g_bDisableLeague;
-	local bShowVassalage = (not bTeammates) and (not g_bDisableVassalage);
+	local bShowVassalage = (not bTeammates) and (not g_bDisableVassalage) and ((not g_bDisableVoluntaryVassalage) or Teams[g_iUsTeam]:IsAtWar(g_iThemTeam));
 	local bShowLiberation = (not bTeammates) and (not g_bDisableVassalage);
 	local bShowMap = (not bTeammates) and (MOD_BALANCE_VP or g_pUsTeam:IsMapTrading() or g_pThemTeam:IsMapTrading());
 	local bShowTechs = (not g_bDisableTechTrading) and (not g_bDisableScience) and (not bTeammates);
@@ -1807,8 +1808,8 @@ function ResetDisplay()
     ----------------------------------------------------------------------------------
 
 	if (Controls.UsPocketDoF ~= nil and Controls.ThemPocketDoF ~= nil) then
-		if (g_bPVPTrade) then	-- Only PvP trade, with the AI there is a dedicated interface for this trade.
-		
+		if (g_bPVPTrade and not bTeammates) then	-- Only PvP trade, with the AI there is a dedicated interface for this trade.
+
 			strTooltip = Locale.ConvertTextKey("TXT_KEY_DIPLO_DISCUSS_MESSAGE_DEC_FRIENDSHIP_TT");
 			bTradeAllowed = g_Deal:IsPossibleToTradeItem(g_iUs, g_iThem, TradeableItems.TRADE_ITEM_DECLARATION_OF_FRIENDSHIP, g_iDealDuration);
 
@@ -1817,12 +1818,7 @@ function ResetDisplay()
 				Controls.UsPocketDoF:GetTextControl():SetColorByName("Gray_Black");
 				Controls.ThemPocketDoF:SetDisabled(true);
 				Controls.ThemPocketDoF:GetTextControl():SetColorByName("Gray_Black");
-
-				if (g_pUsTeam:IsAtWar(g_iThemTeam)) then
-					strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_DECLARATION_OF_FRIENDSHIP_AT_WAR") .. "[ENDCOLOR]";
-				else
-					strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_DECLARATION_OF_FRIENDSHIP_ALREADY_EXISTS") .. "[ENDCOLOR]";
-				end
+				strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_DECLARATION_OF_FRIENDSHIP_ALREADY_EXISTS") .. "[ENDCOLOR]";
 			else
 				Controls.UsPocketDoF:SetDisabled(false);
 				Controls.UsPocketDoF:GetTextControl():SetColorByName("Beige_Black");
@@ -2450,19 +2446,32 @@ function ResetDisplay()
 			else
 				strTooltip = Locale.ConvertTextKey("TXT_KEY_DIPLO_TO_TRADE_TECHNOLOGIES_TRADE_NO");
 
+				-- No cities founded yet?
+				local bCityFoundingIssue = false;
+				if (not g_pUs:IsResearch()) then
+					strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_TRADE_TECHNOLOGIES_NO_RESEARCH_PLAYER") .. "[ENDCOLOR]";
+					bCityFoundingIssue = true;
+				end
+				if (not g_pThem:IsResearch()) then
+					strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_TRADE_TECHNOLOGIES_NO_RESEARCH_OTHER_PLAYER") .. "[ENDCOLOR]";
+					bCityFoundingIssue = true;
+				end
+
 				-- No tech?
 				if (not g_pUsTeam:IsTechTrading()) then
 					strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_TRADE_TECHNOLOGIES_NO_TECH_PLAYER") .. "[ENDCOLOR]";
 				end
 			
 				-- No embassy?
-				if ((not bAtWar) and ((not g_pUsTeam:HasEmbassyAtTeam(g_iThemTeam)) or (not g_pThemTeam:HasEmbassyAtTeam(g_iUsTeam)))) then
-					if ((not g_pUsTeam:HasEmbassyAtTeam(g_iThemTeam)) and (not g_pThemTeam:HasEmbassyAtTeam(g_iUsTeam))) then
-						strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_BOTH_NEED_EMBASSY_TT") .. "[ENDCOLOR]";
-					elseif (not g_pUsTeam:HasEmbassyAtTeam(g_iThemTeam)) then
-						strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_YOU_NEED_EMBASSY_TT") .. "[ENDCOLOR]";
-					elseif (not g_pThemTeam:HasEmbassyAtTeam(g_iUsTeam)) then
-						strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_THEY_NEED_EMBASSY_TT") .. "[ENDCOLOR]";
+				if (not bCityFoundingIssue) then
+					if ((not bAtWar) and ((not g_pUsTeam:HasEmbassyAtTeam(g_iThemTeam)) or (not g_pThemTeam:HasEmbassyAtTeam(g_iUsTeam)))) then
+						if ((not g_pUsTeam:HasEmbassyAtTeam(g_iThemTeam)) and (not g_pThemTeam:HasEmbassyAtTeam(g_iUsTeam))) then
+							strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_BOTH_NEED_EMBASSY_TT") .. "[ENDCOLOR]";
+						elseif (not g_pUsTeam:HasEmbassyAtTeam(g_iThemTeam)) then
+							strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_YOU_NEED_EMBASSY_TT") .. "[ENDCOLOR]";
+						elseif (not g_pThemTeam:HasEmbassyAtTeam(g_iUsTeam)) then
+							strTooltip = strTooltip .. "[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]" .. Locale.ConvertTextKey("TXT_KEY_DIPLO_THEY_NEED_EMBASSY_TT") .. "[ENDCOLOR]";
+						end
 					end
 				end
 

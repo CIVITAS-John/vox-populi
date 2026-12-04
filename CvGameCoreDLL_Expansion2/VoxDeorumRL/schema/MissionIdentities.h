@@ -22,6 +22,7 @@
     X(AIRPATROL) \
     X(HEAL) \
     X(AIRLIFT) \
+    X(SEALIFT) \
     X(NUKE) \
     X(PARADROP) \
     X(AIR_SWEEP) \

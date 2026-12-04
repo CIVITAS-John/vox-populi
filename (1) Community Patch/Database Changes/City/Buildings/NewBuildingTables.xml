@@ -17,13 +17,13 @@
 	</Table>
 	<Table name="Building_GrowthExtraYield">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
-		<Column name="YieldType" type="integer" reference="Yields(Type)" notnull="true"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
 		<Column name="Yield" type="integer" notnull="true"/>
 	</Table>
 	<!-- Allows you to define an instant yield granted when a building is constructed. -->
 	<Table name="Building_InstantYield">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
-		<Column name="YieldType" type="integer" reference="Yields(Type)" notnull="true"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
 		<Column name="Yield" type="integer" notnull="true"/>
 	</Table>
 	<!-- Allows you to define resources from workable plots that give happiness when this building is constructed. -->
@@ -239,7 +239,7 @@
 	<Table name="Building_YieldPerXImprovementLocal">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)"/>
 		<Column name="ImprovementType" type="text" reference="Improvements(Type)"/>
-		<Column name="YieldType" type="integer" reference="Yields(Type)"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)"/>
 		<Column name="Yield" type="integer" notnull="true"/>
 		<Column name="NumRequired" type="integer" notnull="true"/>
 	</Table>
@@ -247,7 +247,7 @@
 	<Table name="Building_YieldPerXImprovementGlobal">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)"/>
 		<Column name="ImprovementType" type="text" reference="Improvements(Type)"/>
-		<Column name="YieldType" type="integer" reference="Yields(Type)"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)"/>
 		<Column name="Yield" type="integer" notnull="true"/>
 		<Column name="NumRequired" type="integer" notnull="true"/>
 	</Table>
@@ -488,6 +488,14 @@
 		<Column name="Yield" type="integer" notnull="true"/>
 		<Column name="YieldCap" type="integer"/>
 	</Table>
+	<!-- Yield modifier in the city depending on the distance to capital: The yield modifier is calculated as (YieldBase + (Distance to Capital) * YieldFalloff)). It does not go above YieldLimit (if YieldFalloff > 0), or below YieldLimit (if YieldFalloff < 0) -->
+	<Table name="Building_YieldModifiersFromDistanceToCapital">
+		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
+		<Column name="YieldBase" type="integer"/>
+		<Column name="YieldFalloff" type="integer" notnull="true"/>
+		<Column name="YieldLimit" type="integer"/>
+	</Table>
 	<!-- Instant yields to the city when investing or purchasing buildings or units in any city -->
 	<Table name="Building_YieldFromPurchaseGlobal">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
@@ -572,6 +580,18 @@
 		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
 		<Column name="Yield" type="integer" notnull="true"/>
 	</Table>
+	<!-- Yield boost to city connection tiles -->
+	<Table name="Building_CityConnectionPlotYieldChanges">
+		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
+		<Column name="Yield" type="integer" notnull="true"/>
+	</Table>
+	<!-- Yield boost to city connection tiles in every city -->
+	<Table name="Building_CityConnectionPlotYieldChangesGlobal">
+		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
+		<Column name="Yield" type="integer" notnull="true"/>
+	</Table>
 	<!-- Instant yields to the city when it gains WLTKD turns, scaling with era -->
 	<Table name="Building_InstantYieldFromWLTKDStart">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
@@ -591,11 +611,19 @@
 		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
 		<Column name="Yield" type="integer" notnull="true"/>
 	</Table>
+	<!-- Yield modifier to the building per specified accomplishment that the player has achieved -->
+	<Table name="Building_YieldModifiersFromAccomplishments">
+		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
+		<Column name="AccomplishmentType" type="text" reference="Accomplishments(Type)" notnull="true"/>
+		<Column name="YieldType" type="text" reference="Yields(Type)" notnull="true"/>
+		<Column name="Yield" type="integer" notnull="true"/>
+	</Table>
 	<!-- Bonuses to the city per specified accomplishment that the player has achieved -->
 	<Table name="Building_BonusFromAccomplishments">
 		<Column name="BuildingType" type="text" reference="Buildings(Type)" notnull="true"/>
 		<Column name="AccomplishmentType" type="text" reference="Accomplishments(Type)" notnull="true"/>
 		<Column name="Happiness" type="integer" notnull="true" default="0"/>
+		<Column name="ExtraSpies" type="integer" notnull="true" default="0"/>
 		<!-- Extra XP for units of the specified domain -->
 		<Column name="DomainType" type="text" reference="Domains(Type)"/>
 		<Column name="DomainXP" type="integer" notnull="true" default="0"/>

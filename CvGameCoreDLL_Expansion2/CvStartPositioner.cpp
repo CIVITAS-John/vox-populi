@@ -73,7 +73,7 @@ void CvStartPositioner::DivideMapIntoRegions(int iNumRegions)
 		}
 	}
 
-	if(m_potentialStartingAreaVector.size() > 0)
+	if(!m_potentialStartingAreaVector.empty())
 	{
 		// Assign all the regions to continents
 		while(iNumRegionsPlaced < iNumRegions)
@@ -521,9 +521,11 @@ void CvStartPositioner::SubdivideRegion(CvStartRegion region, int iNumDivisions)
 void CvStartPositioner::ChopIntoTwoRegions(bool bTaller, CvStartRegion* region, CvStartRegion* secondRegion, int iChopPercent)
 {
 	ASSERT(region);
-	if(!region) return;
+	if(!region)
+		return;
 	ASSERT(secondRegion);
-	if(!secondRegion) return;
+	if(!secondRegion)
+		return;
 
 	int uiTargetFertility = 0;
 	int uiFertilitySoFar = 0;
@@ -589,11 +591,14 @@ void CvStartPositioner::ChopIntoTwoRegions(bool bTaller, CvStartRegion* region, 
 void CvStartPositioner::ChopIntoThreeRegions(bool bTaller, CvStartRegion* region, CvStartRegion* secondRegion, CvStartRegion* thirdRegion)
 {
 	ASSERT(region);
-	if(!region) return;
+	if(!region)
+		return;
 	ASSERT(secondRegion);
-	if(!secondRegion) return;
+	if(!secondRegion)
+		return;
 	ASSERT(thirdRegion);
-	if(!thirdRegion) return;
+	if(!thirdRegion)
+		return;
 
 	// Chop off the first third
 	ChopIntoTwoRegions(bTaller, region, secondRegion, 33);
@@ -847,8 +852,8 @@ struct SStartRegion
 
 	SStartRegion(int iIndex = 0, int iPlotWorth = 0)
 		: iID(iIndex),
-		  iTotalWorth(iPlotWorth),
-		  vPlots(1, iIndex)
+		  vPlots(1, iIndex),
+		  iTotalWorth(iPlotWorth)
 	{  
 	}
 
@@ -1010,7 +1015,6 @@ void CvStartPositionerMerge::Run(int iNumRegionsRequired)
 		map<int, SStartRegion>::iterator neighbor = regions.find(neighborId);
 
 		//debugging
-		if (true)
 		{
 			CvString msg = CvString::format("merging id %d (size %d, score %d) with id %d (size %d, score %d). nregions %d\n",
 				worstRegion->second.iID, worstRegion->second.vPlots.size(), worstRegion->second.iTotalWorth, 
@@ -1038,7 +1042,6 @@ void CvStartPositionerMerge::Run(int iNumRegionsRequired)
 	}
 
 	//log the result
-	if (true)
 	{
 		FILogFile* pLog = LOGFILEMGR.GetLog("StartRegions.txt", FILogFile::kDontTimeStamp);
 		if (pLog)

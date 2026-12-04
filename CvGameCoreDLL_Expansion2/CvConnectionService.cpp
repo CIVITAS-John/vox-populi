@@ -13,6 +13,7 @@ Opens an IPC channel that exposes the game's internal state to external services
 #include "FireWorks/FILogFile.h"
 #include "ICvDLLScriptSystem.h"
 #include "Lua/CvLuaSupport.h"
+#include <lua.hpp>
 #include <sstream>
 #include <iomanip>
 #include <cmath>

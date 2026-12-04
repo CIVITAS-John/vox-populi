@@ -25,6 +25,71 @@ All rights reserved.
 // global state ... it's a hack
 SPrecomputedExpensiveNumbers gCachedNumbers;
 
+// another city working plots we would like to take
+struct SWorkingCity
+{
+	CvCity* pCity;
+	SPrecomputedExpensiveNumbers cache;
+	YieldAndGPPList nextBestOption; // where its citizen would go instead
+	TileChange bestTakeOver; // the plot we would most like to take from it
+	int iBestTakeOverValue;
+
+	SWorkingCity() : pCity(NULL), iBestTakeOverValue(-INT_MAX) {}
+};
+
+// what does it cost us to take over a plot that another city is working? that city's citizen moves to its next best option.
+// the other city values its loss of food and production itself. its loss of gold, science, culture and faith counts with whichever of the
+// two cities values that yield more, so that neither city's focus makes the other city's yields look cheap. we value our own gain as always.
+// the loss counts 10% extra, so that two cities never pass a plot back and forth.
+// a city taking back its own plot from a puppet pays nothing, its choice comes first.
+// returns the index of the working city in vWorkingCities, or -1 if no other city is working the plot
+static int GetTakeOverCost(CvPlot* pPlot, CvCityCitizens* pTaker, SPrecomputedExpensiveNumbers& takerCache, vector<SWorkingCity>& vWorkingCities, int& iCost)
+{
+	iCost = 0;
+	CvCity* pWorkingCity = pPlot->getEffectiveOwningCity();
+	if (!pWorkingCity || !pWorkingCity->GetCityCitizens()->IsWorkingPlot(pPlot))
+		return -1;
+
+	CvCityCitizens* pCitizens = pWorkingCity->GetCityCitizens();
+
+	// the next best option doesn't depend on the plot, so look it up only once per city
+	size_t iIndex = 0;
+	while (iIndex < vWorkingCities.size() && vWorkingCities[iIndex].pCity != pWorkingCity)
+		iIndex++;
+
+	if (iIndex == vWorkingCities.size())
+	{
+		vWorkingCities.push_back(SWorkingCity());
+		SWorkingCity& kNew = vWorkingCities[iIndex];
+		kNew.pCity = pWorkingCity;
+		kNew.cache.update(pWorkingCity);
+		BuildingTypes eSpecialistBuilding = NO_BUILDING;
+		TileChange nextBest = pCitizens->GetBestOptionForUnassigned(kNew.cache, eSpecialistBuilding);
+		kNew.nextBestOption = nextBest.plot ? pCitizens->GetPlotYields(nextBest.plot, kNew.cache) : pCitizens->GetSpecialistYields(nextBest.specialist);
+	}
+	SWorkingCity& kWorkingCity = vWorkingCities[iIndex];
+	if (pWorkingCity->IsPuppet() && pPlot->getOwningCity() == pTaker->GetCity())
+		return (int)iIndex;
+
+	YieldAndGPPList lossYields = pCitizens->GetPlotYields(pPlot, kWorkingCity.cache).negative() + kWorkingCity.nextBestOption;
+	int iScore = pCitizens->ScoreYieldChange(lossYields, kWorkingCity.cache);
+
+	// gold, science, culture and faith go to the whole empire, food and production stay in the city
+	for (int iYield = 0; iYield < YIELD_TOURISM; iYield++)
+	{
+		if (iYield == YIELD_FOOD || iYield == YIELD_PRODUCTION || lossYields.yield[iYield] == 0)
+			continue;
+
+		int iWorkingCityWeight = max(1, pCitizens->GetBaseValuePerYield((YieldTypes)iYield, kWorkingCity.cache, false, false, kWorkingCity.cache.iNetGold < 0));
+		int iTakerWeight = max(1, pTaker->GetBaseValuePerYield((YieldTypes)iYield, takerCache, false, false, takerCache.iNetGold < 0));
+		if (iTakerWeight > iWorkingCityWeight)
+			iScore += lossYields.yield[iYield] * (iTakerWeight - iWorkingCityWeight);
+	}
+
+	iCost = max(0, -iScore) * 110 / 100;
+	return (int)iIndex;
+}
+
 
 //=====================================
 // CvCityCitizens
@@ -232,7 +297,7 @@ void CvCityCitizens::DoTurn()
 
 		static EconomicAIStrategyTypes eStrategyBuildingReligion = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_DEVELOPING_RELIGION", true);
 		bool bBuildingReligion = thisPlayer.GetEconomicAI()->IsUsingStrategy(eStrategyBuildingReligion);
-		bool bNeedFood = m_pCity->GetCityStrategyAI()->GetMostDeficientYield() == YIELD_FOOD;
+		bool bNeedFood = (m_pCity->GetCityStrategyAI()->GetMostDeficientYield() == YIELD_FOOD) && !(m_pCity->GetMinimumFood() > 0);
 
 		//---------------
 		// note that GetPlotValue already considers wonder/settler building so we don't do that here
@@ -477,6 +542,9 @@ YieldAndGPPList CvCityCitizens::GetPlotYields(CvPlot* pPlot, SPrecomputedExpensi
 		// modifiers 
 		iYield100 *= 100 + m_pCity->getYieldRateModifier(eYield);
 		iYield100 /= 100;
+		// puppets keep only part of some yields
+		iYield100 *= m_pCity->getYieldModifierMultiplicative(eYield);
+		iYield100 /= 100;
 		yieldList.yield[iI] = iYield100;
 	}
 	return yieldList;
@@ -697,18 +765,9 @@ BuildingTypes CvCityCitizens::GetAIBestSpecialistBuilding(int& iSpecialistValue,
 		}
 	}
 
-	if (bLogging && GC.getLogging() && pBestBuildingInfo)
-	{
-		CvString strBaseString;
-		CvString strOutBuf;
-		CvString strFileName = "CityTileScorer.csv";
-		FILogFile* pLog = LOGFILEMGR.GetLog(strFileName, FILogFile::kDontTimeStamp);
-		strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-		strOutBuf.Format("%s, focus %d, idle citizens %d, specialist building: %s, score %d", 
-			m_pCity->getName().GetCString(), m_eCityAIFocusTypes, GetNumUnassignedCitizens(), pBestBuildingInfo->GetDescription(), iSpecialistValue);
-		strBaseString += strOutBuf;
-		pLog->Msg(strBaseString);
-	}
+	if (bLogging && pBestBuildingInfo)
+		LogMsg(CvString::format("%s, focus %d, idle citizens %d, specialist building: %s, score %d",
+			m_pCity->getName().GetCString(), m_eCityAIFocusTypes, GetNumUnassignedCitizens(), pBestBuildingInfo->GetDescription(), iSpecialistValue));
 
 	return eBestBuilding;
 }
@@ -752,32 +811,14 @@ BuildingTypes CvCityCitizens::GetAIWorstSpecialistCurrentlyInBuilding(int& iSpec
 int CvCityCitizens::GetSpecialistGPPRate(SpecialistTypes eSpecialist, SPrecomputedExpensiveNumbers& cache)
 {
 	// update cached value if necessary
-	if (cache.iSpecialistGPPRates.size() == 0)
+	if (cache.iSpecialistGPPRates.empty())
 		cache.update(m_pCity);
 
 	if (cache.iSpecialistGPPRates[eSpecialist] == INT_MAX)
 	{
 		CvSpecialistInfo* pSpecialistInfo = GC.getSpecialistInfo(eSpecialist);
-		GreatPersonTypes eGreatPerson = GetGreatPersonFromSpecialist(eSpecialist);
 		int iGPPRate = (pSpecialistInfo->getGreatPeopleRateChange() + m_pCity->GetEventGPPFromSpecialists()) * 100;
-		int iGPPRateMod = m_pCity->getGreatPeopleRateModifier() + GetPlayer()->getGreatPeopleRateModifier() + m_pCity->GetSpecialistRateModifierFromBuildings(eSpecialist);
-
-		if (eGreatPerson != NO_GREATPERSON)
-		{
-			iGPPRateMod += GetPlayer()->GetGreatPersonRateModifier(eGreatPerson);
-			iGPPRateMod += GetPlayer()->getSpecificGreatPersonRateModifierFromMonopoly(eGreatPerson);
-			iGPPRateMod += GetCity()->GetReligionGreatPersonRateModifier(eGreatPerson);
-			int iNumPuppets = GetPlayer()->GetNumPuppetCities();
-			if (iNumPuppets > 0)
-			{
-				iGPPRateMod += (iNumPuppets * GetPlayer()->GetPlayerTraits()->GetPerPuppetGreatPersonRateModifier(eGreatPerson));
-			}
-
-			if (GetPlayer()->isGoldenAge())
-			{
-				iGPPRateMod += GetPlayer()->GetPlayerTraits()->GetGoldenAgeGreatPersonRateModifier(eGreatPerson);
-			}
-		}
+		int iGPPRateMod = m_pCity->getTotalSpecialistRateModifier(eSpecialist);
 
 		iGPPRate *= (100 + iGPPRateMod);
 		iGPPRate /= 100;
@@ -807,9 +848,6 @@ YieldAndGPPList CvCityCitizens::GetSpecialistYields(SpecialistTypes eSpecialist)
 		{
 			iYield100 += GET_PLAYER(GetOwner()).getYieldFromNonSpecialistCitizensTimes100(eYield);
 		}
-		//Culture is treated differently, sadly.
-		if (eYield == YIELD_CULTURE)
-			iYield100 += m_pCity->GetCultureFromSpecialist(eSpecialist) * 100;
 
 		//religion bonus
 		ReligionTypes eMajority = m_pCity->GetCityReligions()->GetReligiousMajority();
@@ -825,6 +863,9 @@ YieldAndGPPList CvCityCitizens::GetSpecialistYields(SpecialistTypes eSpecialist)
 		// modifiers 
 		iYield100 *= 100 + m_pCity->getYieldRateModifier(eYield);
 		iYield100 /= 100;
+		// puppets keep only part of some yields
+		iYield100 *= m_pCity->getYieldModifierMultiplicative(eYield);
+		iYield100 /= 100;
 		yieldList.yield[iI] = iYield100;
 	}
 
@@ -834,6 +875,7 @@ YieldAndGPPList CvCityCitizens::GetSpecialistYields(SpecialistTypes eSpecialist)
 
 	return yieldList;
 }
+
 
 int CvCityCitizens::GetPlotValueQuick(CvPlot* pPlot, bool bAdd, SPrecomputedExpensiveNumbers& cache, bool bAssumeStarving, bool bAssumeBelowGrowthThreshold, bool bAssumeInDebt)
 {
@@ -887,10 +929,14 @@ int CvCityCitizens::GetBaseValuePerYield(YieldTypes eYield, SPrecomputedExpensiv
 		// in small cities, treat being under the growth threshold like starvation, unless we focus on a yield other than food
 		if (bAssumeStarving)
 			iYieldMod =  /*500*/ GD_INT_GET(AI_CITIZEN_VALUE_FOOD_STARVING);
-		else if (bAssumeBelowGrowthThreshold || eFocus == CITY_AI_FOCUS_TYPE_FOOD || bFoodProcess)
+		else if (bAssumeBelowGrowthThreshold)
 			iYieldMod =  /*22*/ GD_INT_GET(AI_CITIZEN_VALUE_FOOD_NEED_GROWTH);
 		else
 			iYieldMod = /*8*/ GD_INT_GET(AI_CITIZEN_VALUE_FOOD);
+
+		if (eFocus == CITY_AI_FOCUS_TYPE_FOOD || bFoodProcess)
+			iYieldMod = max(iYieldMod, 3 * GD_INT_GET(AI_CITIZEN_VALUE_FOOD_NEED_GROWTH));
+
 		break;
 	case YIELD_PRODUCTION:
 		iYieldMod = /*12*/ GD_INT_GET(AI_CITIZEN_VALUE_PRODUCTION);
@@ -1020,6 +1066,10 @@ int CvCityCitizens::GetBaseValuePerGPP(SpecialistTypes eSpecialist, SPrecomputed
 		{
 			iMod += 50;
 		}
+		else
+		{
+			iMod += cache.iEspionage;  // <= 50
+		}
 	}
 
 	//Bonus for existing progress towards a Great Person of that type
@@ -1049,18 +1099,28 @@ int CvCityCitizens::ScoreYieldChangeQuick(YieldAndGPPList yieldChanges, SPrecomp
 		YieldTypes eYield = (YieldTypes)iI;
 		int iYield100 = yieldChanges.yield[iI];
 
-		// Inca exception: if we're already under the non-specialist food consumption threshold, we can safely remove even more food ...
-		if (m_pCity->IsNoStarvationNonSpecialist() && eYield == YIELD_FOOD && iYield100 < 0 && cache.iFoodConsumptionTimes100 <= cache.iFoodConsumptionAssumeNoReductionNonSpecialistsTimes100)
+		// Exception: if we're already under the food consumption threshold, and we arent food focus, we can safely remove even more food ...
+		if ((GetFocusType() != CITY_AI_FOCUS_TYPE_FOOD) && eYield == YIELD_FOOD && iYield100 < 0)
 		{
-			// ... unless we're adding a specialist
-			int iNumSpecialistAdded = 0;
-			for (int iI = 0; iI < (int)yieldChanges.iNumSpecialists.size(); iI++)
-			{
-				iNumSpecialistAdded += yieldChanges.iNumSpecialists[iI];
-			}
-			if (iNumSpecialistAdded <= 0)
-				continue;
+			if (m_pCity->GetMinimumFood() > 0)
+		    {
+		        continue;
+		    }
 
+			// but in this case, only if no specialists are added
+		    if (m_pCity->IsNoStarvationNonSpecialist() && cache.iFoodConsumptionTimes100 <= cache.iFoodConsumptionAssumeNoReductionNonSpecialistsTimes100)
+		    {
+		        int iNumSpecialistAdded = 0;
+		        for (int iI = 0; iI < (int)yieldChanges.iNumSpecialists.size(); iI++)
+		        {
+		            iNumSpecialistAdded += yieldChanges.iNumSpecialists[iI];
+		        }
+		
+		        if (iNumSpecialistAdded <= 0)
+		        {
+		            continue;
+		        }
+		    }
 		}
 
 		if (iYield100 != 0)
@@ -1246,6 +1306,11 @@ int CvCityCitizens::ScoreYieldChange(YieldAndGPPList yieldChanges, SPrecomputedE
 				iGrossFoodNow *= 100 + cache.iGrowthMod;
 				iGrossFoodNow /= 100;
 			}
+			// if we aren't growing but have this flag, clamp the gross food
+			else if (m_pCity->GetMinimumFood() > 0)
+			{
+				iGrossFoodNow = m_pCity->GetMinimumFood();
+			}
 			int iGrossFoodThen = iNetFoodThen;
 			if (iGrossFoodThen > 0)
 			{
@@ -1259,6 +1324,10 @@ int CvCityCitizens::ScoreYieldChange(YieldAndGPPList yieldChanges, SPrecomputedE
 					iGrossFoodThen *= 100 + cache.iGrowthMod;
 				}
 				iGrossFoodThen /= 100;
+			}
+			else if (m_pCity->GetMinimumFood() > 0)
+			{
+				iGrossFoodThen = m_pCity->GetMinimumFood();
 			}
 
 			if (iGrossFoodNow == iGrossFoodThen)
@@ -1405,8 +1474,14 @@ vector<TileChange> CvCityCitizens::GetBestOptionsQuick(int iNumOptions, bool bAd
 	// score all possible options
 	vector<OptionWithScore<TileChange>> vScoredOptions;
 
+	SpecialistTypes eLaborer = (SpecialistTypes)GD_INT_GET(DEFAULT_SPECIALIST);
+	int iLaborerValue = bIncludePlots ? GetSpecialistValueQuick(eLaborer, /*bAdd*/ bAdd, gCachedNumbers, bAssumeStarving, bAssumeBelowGrowthThreshold, bAssumeInDebt) : 0;
+
 	if (bIncludePlots)
 	{
+		// other cities working plots we could take over
+		vector<SWorkingCity> vWorkingCities;
+
 		// loop through all unworked plots
 		for (int iPlotLoop = 0; iPlotLoop < GetCity()->GetNumWorkablePlots(); iPlotLoop++)
 		{
@@ -1420,8 +1495,40 @@ vector<TileChange> CvCityCitizens::GetBestOptionsQuick(int iNumOptions, bool bAd
 
 			if ((bAdd && (bAllowOverride ? IsCanWorkWithOverride(pLoopPlot) : IsCanWork(pLoopPlot)) && !IsWorkingPlot(iPlotLoop)) || (!bAdd && IsWorkingPlot(pLoopPlot) && !IsForcedWorkingPlot(iPlotLoop)))
 			{
-				vScoredOptions.push_back(OptionWithScore<TileChange>(TileChange(pLoopPlot), GetPlotValueQuick(pLoopPlot, bAdd, gCachedNumbers, bAssumeStarving, bAssumeBelowGrowthThreshold, bAssumeInDebt)));
+				TileChange option(pLoopPlot);
+				int iValue = GetPlotValueQuick(pLoopPlot, bAdd, gCachedNumbers, bAssumeStarving, bAssumeBelowGrowthThreshold, bAssumeInDebt);
+
+				// taking over a plot another city is working: only worth it if we gain more than that city loses
+				if (bAdd && !pLoopPlot->isEffectiveOwner(m_pCity))
+				{
+					int iWorkingCity = GetTakeOverCost(pLoopPlot, this, gCachedNumbers, vWorkingCities, option.iTakeOverCost);
+					if (iWorkingCity >= 0)
+					{
+						iValue -= option.iTakeOverCost;
+
+						// if a laborer would do better, leave the plot alone
+						if (iValue <= iLaborerValue)
+							continue;
+
+						// take at most one plot from each city at a time. its cost assumes the other city only has to replace one citizen
+						SWorkingCity& kWorkingCity = vWorkingCities[iWorkingCity];
+						if (iValue > kWorkingCity.iBestTakeOverValue)
+						{
+							kWorkingCity.bestTakeOver = option;
+							kWorkingCity.iBestTakeOverValue = iValue;
+						}
+						continue;
+					}
+				}
+
+				vScoredOptions.push_back(OptionWithScore<TileChange>(option, iValue));
 			}
+		}
+
+		for (size_t i = 0; i < vWorkingCities.size(); i++)
+		{
+			if (vWorkingCities[i].bestTakeOver.plot)
+				vScoredOptions.push_back(OptionWithScore<TileChange>(vWorkingCities[i].bestTakeOver, vWorkingCities[i].iBestTakeOverValue));
 		}
 	}
 
@@ -1486,8 +1593,6 @@ vector<TileChange> CvCityCitizens::GetBestOptionsQuick(int iNumOptions, bool bAd
 
 	if (bIncludePlots)
 	{
-		SpecialistTypes eLaborer = (SpecialistTypes)GD_INT_GET(DEFAULT_SPECIALIST);
-		int iValue = GetSpecialistValueQuick(eLaborer, /*bAdd*/ bAdd, gCachedNumbers, bAssumeStarving, bAssumeBelowGrowthThreshold, bAssumeInDebt);
 		int iNumLaborers = 0;
 		if (bAdd)
 		{
@@ -1501,7 +1606,7 @@ vector<TileChange> CvCityCitizens::GetBestOptionsQuick(int iNumOptions, bool bAd
 
 		for (int i = 0; i < iNumLaborers; i++)
 		{
-			vScoredOptions.push_back(OptionWithScore<TileChange>(TileChange(eLaborer), iValue));
+			vScoredOptions.push_back(OptionWithScore<TileChange>(TileChange(eLaborer), iLaborerValue));
 		}
 	}
 
@@ -1545,7 +1650,6 @@ vector<TileChange> CvCityCitizens::GetBestOptionsQuick(int iNumOptions, bool bAd
 
 void CvCityCitizens::DoApplyTileChange(TileChange tileChange, bool bAdd, bool bLogging)
 {
-	FILogFile* pLog = bLogging && GC.getLogging() ? LOGFILEMGR.GetLog("CityTileScorer.csv", FILogFile::kDontTimeStamp) : NULL;
 	if (tileChange.plot)
 	{
 		if (bAdd == IsWorkingPlot(tileChange.plot))
@@ -1554,14 +1658,16 @@ void CvCityCitizens::DoApplyTileChange(TileChange tileChange, bool bAdd, bool bL
 			UNREACHABLE();
 		}
 
+		// log take-overs even if the caller doesn't want detailed logging, most reallocations don't
+		CvCity* pOtherCity = (GC.getLogging() && bAdd && !tileChange.plot->isEffectiveOwner(m_pCity)) ? tileChange.plot->getEffectiveOwningCity() : NULL;
+		if (pOtherCity && pOtherCity->GetCityCitizens()->IsWorkingPlot(tileChange.plot))
+			LogMsg(CvString::format("taking over plot %d:%d from %s, cost %d", tileChange.plot->getX(), tileChange.plot->getY(), pOtherCity->getName().GetCString(), tileChange.iTakeOverCost));
+
 		SetWorkingPlot(tileChange.plot, bAdd, CvCity::YIELD_UPDATE_LOCAL);
-		if (pLog)
+		if (bLogging)
 		{
 			const char* logStr = (bAdd ? "now working" : "no longer working");
-			int iExcessFoodTimes100 = m_pCity->getYieldRateTimes100(YIELD_FOOD);
-			CvString strOutBuf;
-			strOutBuf.Format("%s plot %d:%d, current net food %d", logStr, tileChange.plot->getX(), tileChange.plot->getY(), iExcessFoodTimes100);
-			pLog->Msg(strOutBuf);
+			LogMsg(CvString::format("%s plot %d:%d, current net food %d", logStr, tileChange.plot->getX(), tileChange.plot->getY(), m_pCity->getYieldRateTimes100(YIELD_FOOD)));
 		}
 	}
 	else if (tileChange.specialist != NO_SPECIALIST)
@@ -1570,13 +1676,10 @@ void CvCityCitizens::DoApplyTileChange(TileChange tileChange, bool bAdd, bool bL
 		{
 			// laborer
 			ChangeNumDefaultSpecialists(bAdd ? 1 : -1, CvCity::YIELD_UPDATE_LOCAL);
-			if (pLog)
+			if (bLogging)
 			{
 				const char* logStr = (bAdd ? "now working" : "no longer working");
-				int iExcessFoodTimes100 = m_pCity->getYieldRateTimes100(YIELD_FOOD);
-				CvString strOutBuf;
-				strOutBuf.Format("%s laborer, current net food % d", logStr, iExcessFoodTimes100);
-				pLog->Msg(strOutBuf);
+				LogMsg(CvString::format("%s laborer, current net food %d", logStr, m_pCity->getYieldRateTimes100(YIELD_FOOD)));
 			}
 		}
 		else
@@ -1615,14 +1718,11 @@ void CvCityCitizens::DoApplyTileChange(TileChange tileChange, bool bAdd, bool bL
 			if (!bFoundBuilding)
 				UNREACHABLE();
 
-			if (pLog)
+			if (bLogging)
 			{
 				const char* logStr = (bAdd ? "now working" : "no longer working");
-				int iExcessFoodTimes100 = m_pCity->getYieldRateTimes100(YIELD_FOOD);
 				CvSpecialistInfo* pSpecialistInfo = GC.getSpecialistInfo(tileChange.specialist);
-				CvString strOutBuf;
-				strOutBuf.Format("%s %s, current net food %d", logStr, pSpecialistInfo->GetDescription(), iExcessFoodTimes100);
-				pLog->Msg(strOutBuf);
+				LogMsg(CvString::format("%s %s, current net food %d", logStr, pSpecialistInfo->GetDescription(), m_pCity->getYieldRateTimes100(YIELD_FOOD)));
 			}
 		}
 	}
@@ -1671,7 +1771,7 @@ void CvCityCitizens::DoInitialAssigment(bool bAssumeStarving, bool bAssumeBelowG
 	gCachedNumbers.update(m_pCity);
 	
 	// score all possible options
-	vector<TileChange> vScoredOptions = GetBestOptionsQuick(iNumToAssign, /*bAdd*/ true, /*bAllowOverride*/ !GET_PLAYER(GetOwner()).isHuman(ISHUMAN_AI_CITY_MANAGEMENT), gCachedNumbers, bAssumeStarving, bAssumeBelowGrowthThreshold, gCachedNumbers.iNetGold < 0);
+	vector<TileChange> vScoredOptions = GetBestOptionsQuick(iNumToAssign, /*bAdd*/ true, /*bAllowOverride*/ true, gCachedNumbers, bAssumeStarving, bAssumeBelowGrowthThreshold, gCachedNumbers.iNetGold < 0);
 
 	// assign the best ones
 	for (int i = 0; i < (int)vScoredOptions.size(); i++)
@@ -1685,6 +1785,36 @@ void CvCityCitizens::DoInitialAssigment(bool bAssumeStarving, bool bAssumeBelowG
 	}
 }
 
+/// Where should an unassigned citizen go: the best unworked plot, the best specialist building, or a laborer?
+TileChange CvCityCitizens::GetBestOptionForUnassigned(SPrecomputedExpensiveNumbers& cache, BuildingTypes& eSpecialistBuilding, bool bLogging, bool bNoSpecialists)
+{
+	eSpecialistBuilding = NO_BUILDING;
+	SpecialistTypes eLaborer = (SpecialistTypes)GD_INT_GET(DEFAULT_SPECIALIST);
+	int iLaborerValue = GetSpecialistValue(eLaborer, /*bAdd*/ true, cache);
+
+	int iBestPlotValue = -1;
+	CvPlot* pBestPlot = GetBestCityPlotWithValue(iBestPlotValue, eBEST_UNWORKED_NO_OVERRIDE, cache, bLogging);
+
+	bool bSpecialistForbidden = GET_PLAYER(GetOwner()).isHuman(ISHUMAN_AI_CITY_MANAGEMENT) && ( IsNoAutoAssignSpecialists() || bNoSpecialists );
+	int iSpecialistValue = -1;
+	BuildingTypes eBestSpecialistBuilding = NO_BUILDING;
+
+	if (!bSpecialistForbidden)
+		eBestSpecialistBuilding = GetAIBestSpecialistBuilding(iSpecialistValue, cache, bLogging);
+
+	if (iBestPlotValue > iSpecialistValue && iBestPlotValue > iLaborerValue)
+		return TileChange(pBestPlot);
+
+	if (iSpecialistValue >= iBestPlotValue && iSpecialistValue > 0 && eBestSpecialistBuilding != NO_BUILDING) // does not include laborers
+	{
+		eSpecialistBuilding = eBestSpecialistBuilding;
+		return TileChange((SpecialistTypes)GC.getBuildingInfo(eBestSpecialistBuilding)->GetSpecialistType());
+	}
+
+	// Laborer if we can't do anything else or if they're better than both plots and specialists
+	return TileChange(eLaborer);
+}
+
 /// Pick the best Plot to work from one of our unassigned pool
 bool CvCityCitizens::DoAddBestCitizenFromUnassigned(CvCity::eUpdateMode updateMode, bool bLogging, bool NoSpecialists)
 {
@@ -1695,46 +1825,25 @@ bool CvCityCitizens::DoAddBestCitizenFromUnassigned(CvCity::eUpdateMode updateMo
 	//inside a loop, don't drop the global happiness!
 	gCachedNumbers.update(m_pCity, updateMode==CvCity::YIELD_UPDATE_LOCAL);
 
-	int iLaborerValue = GetSpecialistValue((SpecialistTypes)GD_INT_GET(DEFAULT_SPECIALIST), /*bAdd*/ true, gCachedNumbers);
-
-	int iBestPlotValue = -1;
-	CvPlot* pBestPlot = GetBestCityPlotWithValue(iBestPlotValue, eBEST_UNWORKED_NO_OVERRIDE, gCachedNumbers, bLogging);
-
-	bool bSpecialistForbidden = GET_PLAYER(GetOwner()).isHuman(ISHUMAN_AI_CITY_MANAGEMENT) && ( IsNoAutoAssignSpecialists() || NoSpecialists );
-	FILogFile* pLog = bLogging && GC.getLogging() ? LOGFILEMGR.GetLog("CityTileScorer.csv", FILogFile::kDontTimeStamp) : NULL;
-
-	int iSpecialistValue = -1;
 	BuildingTypes eBestSpecialistBuilding = NO_BUILDING;
+	TileChange bestOption = GetBestOptionForUnassigned(gCachedNumbers, eBestSpecialistBuilding, bLogging, NoSpecialists);
 
-	if (!bSpecialistForbidden)
-		eBestSpecialistBuilding = GetAIBestSpecialistBuilding(iSpecialistValue, gCachedNumbers, bLogging);
-
-	if (iBestPlotValue > iSpecialistValue && iBestPlotValue > iLaborerValue)
+	if (bestOption.plot)
 	{
 		// Plot is best
-		SetWorkingPlot(pBestPlot, true, updateMode);
+		SetWorkingPlot(bestOption.plot, true, updateMode);
 
-		if (pLog)
-		{
-			int iExcessFoodTimes100 = m_pCity->getYieldRateTimes100(YIELD_FOOD);
-			CvString strOutBuf;
-			strOutBuf.Format("now working plot %d:%d, current net food %d", pBestPlot->getX(), pBestPlot->getY(), iExcessFoodTimes100);
-			pLog->Msg(strOutBuf);
-		}
+		if (bLogging)
+			LogMsg(CvString::format("now working plot %d:%d, current net food %d", bestOption.plot->getX(), bestOption.plot->getY(), m_pCity->getYieldRateTimes100(YIELD_FOOD)));
 
 		return true;
 	}
-	else if (iSpecialistValue >= iBestPlotValue && iSpecialistValue > 0) // does not include laborers
+	else if (eBestSpecialistBuilding != NO_BUILDING) // does not include laborers
 	{
 		DoAddSpecialistToBuilding(eBestSpecialistBuilding, /*bForced*/ false, updateMode);
 
-		if (pLog)
-		{
-			int iExcessFoodTimes100 = m_pCity->getYieldRateTimes100(YIELD_FOOD);
-			CvString strOutBuf;
-			strOutBuf.Format("now working building %d, current net food %d", eBestSpecialistBuilding, iExcessFoodTimes100);
-			pLog->Msg(strOutBuf);
-		}
+		if (bLogging)
+			LogMsg(CvString::format("now working building %d, current net food %d", eBestSpecialistBuilding, m_pCity->getYieldRateTimes100(YIELD_FOOD)));
 
 		return true;
 	}
@@ -1743,13 +1852,8 @@ bool CvCityCitizens::DoAddBestCitizenFromUnassigned(CvCity::eUpdateMode updateMo
 		// Laborer if we can't do anything else or if they're better than both plots and specialists
 		ChangeNumDefaultSpecialists(1, updateMode);
 
-		if (pLog)
-		{
-			int iExcessFoodTimes100 = m_pCity->getYieldRateTimes100(YIELD_FOOD);
-			CvString strOutBuf;
-			strOutBuf.Format("now working laborer, current net food %d", iExcessFoodTimes100);
-			pLog->Msg(strOutBuf);
-		}
+		if (bLogging)
+			LogMsg(CvString::format("now working laborer, current net food %d", m_pCity->getYieldRateTimes100(YIELD_FOOD)));
 
 		return false;
 	}
@@ -1932,18 +2036,11 @@ CvPlot* CvCityCitizens::GetBestCityPlotWithValue(int& iChosenValue, ePlotSelecti
 	if (pBestPlot == NULL)
 		return NULL;
 
-	if (pLog)
-	{
-		CvString strBaseString;
-		CvString strOutBuf;
-		strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-		strOutBuf.Format("%s, focus %d%s, idle citizens %d, plot %d:%d (%df%dp%dg%do), score %d", 
-			m_pCity->getName().GetCString(), m_eCityAIFocusTypes, IsForcedAvoidGrowth()?" no growth":"", GetNumUnassignedCitizens(), pBestPlot->getX(), pBestPlot->getY(), 
-			pBestPlot->getYield(YIELD_FOOD), pBestPlot->getYield(YIELD_PRODUCTION), pBestPlot->getYield(YIELD_GOLD), 
-			pBestPlot->getYield(YIELD_SCIENCE) + pBestPlot->getYield(YIELD_CULTURE) + pBestPlot->getYield(YIELD_FAITH), iChosenValue);
-		strBaseString += strOutBuf;
-		pLog->Msg(strBaseString);
-	}
+	if (bLogging)
+		LogMsg(CvString::format("%s, focus %d%s, idle citizens %d, plot %d:%d (%df%dp%dg%do), score %d",
+			m_pCity->getName().GetCString(), m_eCityAIFocusTypes, IsForcedAvoidGrowth()?" no growth":"", GetNumUnassignedCitizens(), pBestPlot->getX(), pBestPlot->getY(),
+			pBestPlot->getYield(YIELD_FOOD), pBestPlot->getYield(YIELD_PRODUCTION), pBestPlot->getYield(YIELD_GOLD),
+			pBestPlot->getYield(YIELD_SCIENCE) + pBestPlot->getYield(YIELD_CULTURE) + pBestPlot->getYield(YIELD_FAITH), iChosenValue));
 
 	return pBestPlot;
 }
@@ -1966,32 +2063,27 @@ int CvCityCitizens::GetExcessFoodThreshold100() const
 			return m_pCity->getPopulation() * 150;
 
 		//default (other specializations)
-		return 200;
+		int iMinFood = m_pCity->GetMinimumFood();
+		return (iMinFood > 0) ? iMinFood : 200;
 	}
 }
 
 //see if we can find a better assignment when we're not assigning plots greedily from scratch but from the final state where all citizens are already fed
 void CvCityCitizens::OptimizeWorkedPlots(bool bLogging)
 {
-	if (CityStrategyAIHelpers::IsTestCityStrategy_IsPuppetAndAnnexable(m_pCity) || m_pCity->IsResistance())
-		// no need to do this for non-Venice puppets or cities being razed
+	// no need to do this for cities being razed
+	if (m_pCity->IsResistance())
 		return;
 
 	int iCount = 0;
-	FILogFile* pLog = bLogging && GC.getLogging() ? LOGFILEMGR.GetLog("CityTileScorer.csv", FILogFile::kDontTimeStamp) : NULL;
 	bool bIsHuman = GET_PLAYER(GetOwner()).isHuman(ISHUMAN_AI_CITY_MANAGEMENT);
 	bool bSpecialistForbidden = bIsHuman && IsNoAutoAssignSpecialists();
 
-	if (pLog)
+	if (bLogging)
 	{
-		pLog->Msg("==== starting optimization");
-		CvString strBaseString;
-		CvString strOutBuf;
-		strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-		strOutBuf.Format("%s, focus %d%s, idle citizens %d",
-			m_pCity->getName().GetCString(), m_eCityAIFocusTypes, IsForcedAvoidGrowth() ? " no growth" : "", GetNumUnassignedCitizens());
-		strBaseString += strOutBuf;
-		pLog->Msg(strBaseString);
+		LogMsg("==== starting optimization");
+		LogMsg(CvString::format("focus %d%s, idle citizens %d",
+			m_eCityAIFocusTypes, IsForcedAvoidGrowth() ? " no growth" : "", GetNumUnassignedCitizens()));
 	}
 
 	gCachedNumbers.update(m_pCity);
@@ -2012,18 +2104,17 @@ void CvCityCitizens::OptimizeWorkedPlots(bool bLogging)
 		bool bBelowGrowthThreshold = iNetFood100 < GetExcessFoodThreshold100();
 		bool bInDebt = gCachedNumbers.iNetGold < 0;
 		
-		bool bAllowOverride = !GET_PLAYER(GetOwner()).isHuman(ISHUMAN_AI_CITY_MANAGEMENT);
-		vector<TileChange> vRemoveOptions = GetBestOptionsQuick(iNumOptionsPlots, /*bAdd*/ false, bAllowOverride, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ true, /*bIncludeSpecialists*/ false, true);
+		vector<TileChange> vRemoveOptions = GetBestOptionsQuick(iNumOptionsPlots, /*bAdd*/ false, /*bAllowOverride*/ true, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ true, /*bIncludeSpecialists*/ false, true);
 		if (!bSpecialistForbidden)
 		{
-			vector<TileChange> tmp = GetBestOptionsQuick(iNumOptionsSpecialists, /*bAdd*/ false, bAllowOverride, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ false, /*bIncludeSpecialists*/ true, true);
+			vector<TileChange> tmp = GetBestOptionsQuick(iNumOptionsSpecialists, /*bAdd*/ false, /*bAllowOverride*/ true, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ false, /*bIncludeSpecialists*/ true, true);
 			vRemoveOptions.insert(vRemoveOptions.end(), tmp.begin(), tmp.end());
 		}
 
-		vector<TileChange> vAddOptions = GetBestOptionsQuick(iNumOptionsPlots, /*bAdd*/ true, bAllowOverride, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ true, /*bIncludeSpecialists*/ false, true);
+		vector<TileChange> vAddOptions = GetBestOptionsQuick(iNumOptionsPlots, /*bAdd*/ true, /*bAllowOverride*/ true, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ true, /*bIncludeSpecialists*/ false, true);
 		if (!bSpecialistForbidden)
 		{
-			vector<TileChange> tmp = GetBestOptionsQuick(iNumOptionsSpecialists, /*bAdd*/ true, bAllowOverride, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ false, /*bIncludeSpecialists*/ true, true);
+			vector<TileChange> tmp = GetBestOptionsQuick(iNumOptionsSpecialists, /*bAdd*/ true, /*bAllowOverride*/ true, gCachedNumbers, bStarving, bBelowGrowthThreshold, bInDebt, /*bIncludePlots*/ false, /*bIncludeSpecialists*/ true, true);
 			vAddOptions.insert(vAddOptions.end(), tmp.begin(), tmp.end());
 		}
 		int iBestScore = 0;
@@ -2053,7 +2144,8 @@ void CvCityCitizens::OptimizeWorkedPlots(bool bLogging)
 					// obviously a bad option
 					continue;
 
-				int iScore = ScoreYieldChange(thisOptionYields, gCachedNumbers);
+				// taking over a plot another city is working: count what that city loses
+				int iScore = ScoreYieldChange(thisOptionYields, gCachedNumbers) - vAddOptions[j].iTakeOverCost;
 				if (iScore > iBestScore)
 				{
 					// the initial value for iBestScore is 0: we accept only options with a positive score
@@ -2086,8 +2178,12 @@ void CvCityCitizens::OptimizeWorkedPlots(bool bLogging)
 		}
 
 		// did we find anything?
+		bool bTookPlotFromOtherCity = false;
 		if (iBestOptionAddIndex >= 0)
 		{
+			CvPlot* pAddedPlot = vAddOptions[iBestOptionAddIndex].plot;
+			bTookPlotFromOtherCity = pAddedPlot && !pAddedPlot->isEffectiveOwner(m_pCity);
+
 			DoApplyTileChange(vRemoveOptions[iBestOptionRemoveIndex], /*bRemove*/ false, true);
 			DoApplyTileChange(vAddOptions[iBestOptionAddIndex], /*bRemove*/ true, true);
 		}
@@ -2098,7 +2194,8 @@ void CvCityCitizens::OptimizeWorkedPlots(bool bLogging)
 		}
 
 		//inside a loop, update only the cached values affected by city tile selection
-		gCachedNumbers.update(m_pCity, true);
+		//unless we took a plot from another city: it reassigned its citizen and that overwrote the cache
+		gCachedNumbers.update(m_pCity, !bTookPlotFromOtherCity);
 
 		iCount++;
 	}
@@ -2179,17 +2276,11 @@ void CvCityCitizens::DoReallocateCitizens(bool bForce, bool bLogging)
 	if (!bForce && !NeedReworkCitizens())
 		return;
 
-	FILogFile* pLog = bLogging && GC.getLogging() ? LOGFILEMGR.GetLog("CityTileScorer.csv", FILogFile::kDontTimeStamp) : NULL;
-	if (pLog)
+	if (bLogging)
 	{
-		pLog->Msg("==== starting reallocation");
-		CvString strBaseString;
-		CvString strOutBuf;
-		strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-		strOutBuf.Format("%s, focus %d%s, idle citizens %d",
-			m_pCity->getName().GetCString(), m_eCityAIFocusTypes, IsForcedAvoidGrowth() ? " no growth" : "", GetNumUnassignedCitizens());
-		strBaseString += strOutBuf;
-		pLog->Msg(strBaseString);
+		LogMsg("==== starting reallocation");
+		LogMsg(CvString::format("focus %d%s, idle citizens %d",
+			m_eCityAIFocusTypes, IsForcedAvoidGrowth() ? " no growth" : "", GetNumUnassignedCitizens()));
 	}
 
 	// initial assigment is quick and simple, we'll optimize it later
@@ -2198,18 +2289,18 @@ void CvCityCitizens::DoReallocateCitizens(bool bForce, bool bLogging)
 	// are we below the growth threshold? retry the initial assigment with higher food valuation
 	if (m_pCity->getYieldRateTimes100(YIELD_FOOD) < GetExcessFoodThreshold100())
 	{
-		if (pLog)
-			pLog->Msg("==== repeating initial allocation with higher emphasis on food");
+		if (bLogging)
+			LogMsg("==== repeating initial allocation with higher emphasis on food");
 		DoInitialAssigment(false, true, bLogging);
 	}
-	// are we starving? 
+	// are we starving?
 	if (m_pCity->getYieldRateTimes100(YIELD_FOOD) < 0)
 	{
-		if (pLog)
-			pLog->Msg("==== repeating initial allocation with even higher emphasis on food");
+		if (bLogging)
+			LogMsg("==== repeating initial allocation with even higher emphasis on food");
 		DoInitialAssigment(true, true, bLogging);
 	}
-		
+
 
 	// now we check if we can switch some of the tiles to optimize the result
 	OptimizeWorkedPlots(bLogging);
@@ -2219,8 +2310,8 @@ void CvCityCitizens::DoReallocateCitizens(bool bForce, bool bLogging)
 
 	SetDirty(false);
 
-	if (pLog)
-		pLog->Msg("==== finished reallocation");
+	if (bLogging)
+		LogMsg("==== finished reallocation");
 }
 
 
@@ -2316,7 +2407,11 @@ void CvCityCitizens::SetWorkingPlot(CvPlot* pPlot, bool bNewValue, CvCity::eUpda
 				if (pPlot->getTerrainType() != NO_TERRAIN)
 				{
 					GetCity()->ChangeNumTerrainWorked(pPlot->getTerrainType(), 1);
-					if (pPlot->getFeatureType() == NO_FEATURE && !pPlot->isHills())
+					if (pPlot->isHills())
+					{
+						GetCity()->ChangeNumTerrainWorked(TERRAIN_HILL, 1);
+					}
+					else if (pPlot->getFeatureType() == NO_FEATURE)
 					{
 						GetCity()->ChangeNumFeaturelessTerrainWorked(pPlot->getTerrainType(), 1);
 					}
@@ -2348,7 +2443,11 @@ void CvCityCitizens::SetWorkingPlot(CvPlot* pPlot, bool bNewValue, CvCity::eUpda
 				if (pPlot->getTerrainType() != NO_TERRAIN)
 				{
 					GetCity()->ChangeNumTerrainWorked(pPlot->getTerrainType(), -1);
-					if (pPlot->getFeatureType() == NO_FEATURE && !pPlot->isHills())
+					if (pPlot->isHills())
+					{
+						GetCity()->ChangeNumTerrainWorked(TERRAIN_HILL, -1);
+					}
+					else if (pPlot->getFeatureType() == NO_FEATURE)
 					{
 						GetCity()->ChangeNumFeaturelessTerrainWorked(pPlot->getTerrainType(), -1);
 					}
@@ -2472,10 +2571,6 @@ void CvCityCitizens::DoAlterWorkingPlot(int iIndex)
 			{
 				CvCity* pOC = pPlot->getOwningCity();
 
-				// Can't take away plots from puppet cities by force unless venice (mainly because the AI doesn't have logic to do that)
-				if (pOC->IsPuppet() && pOC->IsWithinWorkRange(pPlot) && !GET_PLAYER(GetOwner()).GetPlayerTraits()->IsNoAnnexing() )
-					return;
-
 				// Can't take away plots from cities which were just conquered
 				if (pOC->IsResistance() || pOC->IsIgnoreCityForHappiness())
 					return;
@@ -2483,6 +2578,9 @@ void CvCityCitizens::DoAlterWorkingPlot(int iIndex)
 				pPlot->setOwningCityOverride(GetCity());
 				// check if the city governor wants to work the new tile
 				DoReallocateCitizens(true);
+				// a plot pulled into a puppet by hand stays there, its owner won't take it back (see IsCanWorkWithOverride)
+				if (m_pCity->IsPuppet() && IsWorkingPlot(pPlot))
+					SetForcedWorkingPlot(pPlot, true);
 			}
 		}
 	}
@@ -2645,11 +2743,30 @@ bool CvCityCitizens::IsCanWorkWithOverride(CvPlot* pPlot) const
 			return false;
 		}
 
-		//we do not want to steal plots which are currently being worked or in the innermost ring
-		//humans can still re-assign plots manually (see DoAlterWorkingPlot)
-		if (pEffectiveOwner->GetCityCitizens()->IsWorkingPlot(pPlot) || plotDistance(pPlot->getX(),pPlot->getY(),pEffectiveOwner->getX(),pEffectiveOwner->getY())<2)
+		//a regular city may always take back its own plot from a puppet that borrowed it, for free (see GetTakeOverCost)
+		bool bTakeBack = !m_pCity->IsPuppet() && pEffectiveOwner->IsPuppet() && pPlot->getOwningCity() == m_pCity;
+
+		//the governor of a human's regular city does nothing else, humans re-assign plots manually (see DoAlterWorkingPlot)
+		if (!bTakeBack && !m_pCity->IsPuppet() && GET_PLAYER(GetOwner()).isHuman(ISHUMAN_AI_CITY_MANAGEMENT))
 		{
 			return false;
+		}
+
+		//we do not want to steal plots in the innermost ring, or worked plots (with the exception below)
+		if (!bTakeBack && plotDistance(pPlot->getX(),pPlot->getY(),pEffectiveOwner->getX(),pEffectiveOwner->getY())<2)
+		{
+			return false;
+		}
+
+		//exception: a regular city may take a plot a puppet is working, unless either city was just conquered or the puppet must work it
+		//whether it's worth it depends on what the puppet loses (see GetTakeOverCost). a puppet only borrows plots nobody works, so plots don't bounce
+		if (pEffectiveOwner->GetCityCitizens()->IsWorkingPlot(pPlot))
+		{
+			bool bJustConquered = pEffectiveOwner->IsResistance() || pEffectiveOwner->IsIgnoreCityForHappiness() || m_pCity->IsResistance() || m_pCity->IsIgnoreCityForHappiness();
+			if (m_pCity->IsPuppet() || !pEffectiveOwner->IsPuppet() || bJustConquered || pEffectiveOwner->GetCityCitizens()->IsForcedWorkingPlot(pPlot))
+			{
+				return false;
+			}
 		}
 	}
 
@@ -2765,8 +2882,7 @@ int CvCityCitizens::GetSpecialistRate(SpecialistTypes eSpecialist, CvString* too
 	const CvGreatPersonInfo* pkGreatPersonInfo = GC.getGreatPersonInfo(eGreatPerson);
 	const char* szIconString = pkGreatPersonInfo->GetIconString();
 	const char* szGreatPerson = pkGreatPersonInfo->GetDescription();
-	const CvString strNewLine = CvString("[NEWLINE]");
-	const CvString strLineDivision = CvString("----------------");
+	const CvString strLineDivision = CvString("[NEWLINE]----------------[NEWLINE]");
 
 	int iCount = GetSpecialistCount(eSpecialist);
 
@@ -2799,76 +2915,28 @@ int CvCityCitizens::GetSpecialistRate(SpecialistTypes eSpecialist, CvString* too
 	int iBaseGPP = iGPPFromSpecialists + iGPPFromBuildings + iGPPFromReligion + iGPPFromMonopolies;
 	if (iBaseGPP > 0 || iProgressTimes100 > 0)
 	{
-		int iPlayerMod = GetPlayer()->getGreatPeopleRateModifier() + GetPlayer()->GetGreatPersonRateModifier(eGreatPerson);
-		int iNumPuppets = GetPlayer()->GetNumPuppetCities();
-		if (iNumPuppets > 0)
-		{
-			iPlayerMod += iNumPuppets * GetPlayer()->GetPlayerTraits()->GetPerPuppetGreatPersonRateModifier(eGreatPerson);
-		}
-
-		int iMonopolyMod = GetPlayer()->getSpecificGreatPersonRateModifierFromMonopoly(eGreatPerson);
-
-		int iCityMod = GetCity()->getGreatPeopleRateModifier() + GetCity()->GetSpecialistRateModifierFromBuildings(eSpecialist);
-
-		int iGoldenAgePolicyMod = 0;
-		int iGoldenAgeTraitMod = 0;
-		int iGoldenAgeReligionMod = GetCity()->GetReligionGreatPersonRateModifier(eGreatPerson);
-		if (GetPlayer()->isGoldenAge())
-		{
-			iGoldenAgePolicyMod += GetPlayer()->getGoldenAgeGreatPersonRateModifier(eGreatPerson);
-			iGoldenAgeTraitMod += GetPlayer()->GetPlayerTraits()->GetGoldenAgeGreatPersonRateModifier(eGreatPerson);
-		}
-
-		// Apply mod
-		int iGPP = iBaseGPP * (100 + iPlayerMod + iMonopolyMod + iCityMod + iGoldenAgePolicyMod + iGoldenAgeTraitMod + iGoldenAgeReligionMod) / 100;
+		CvString strModifierTooltip = "";
+		int iSpecialistRateMod = GetCity()->getTotalSpecialistRateModifier(eSpecialist, tooltip ? &strModifierTooltip : NULL);
 
 		if (tooltip)
 		{
 			if (!tooltip->IsEmpty())
-				*tooltip += strNewLine + strLineDivision + strNewLine;
-			
-			if (iPlayerMod + iMonopolyMod + iCityMod + iGoldenAgePolicyMod + iGoldenAgeTraitMod + iGoldenAgeReligionMod > 0)
+				*tooltip += strLineDivision;
+
+			if (iSpecialistRateMod > 0)
 			{
 				*tooltip += GetLocalizedText("TXT_KEY_GPP_BASE", szIconString, szGreatPerson, static_cast<float>(iBaseGPP) / 100);
-				*tooltip += strNewLine + strLineDivision;
-
-				// Player mod already includes league mod, so we separate them
-				// Unfortunately, this is still hardcoded
-				const GreatPersonTypes eEngineer = static_cast<GreatPersonTypes>(GC.getInfoTypeForString("GREATPERSON_ENGINEER"));
-				const GreatPersonTypes eScientist = static_cast<GreatPersonTypes>(GC.getInfoTypeForString("GREATPERSON_SCIENTIST"));
-				const GreatPersonTypes eMerchant = static_cast<GreatPersonTypes>(GC.getInfoTypeForString("GREATPERSON_MERCHANT"));
-				const GreatPersonTypes eArtist = static_cast<GreatPersonTypes>(GC.getInfoTypeForString("GREATPERSON_ARTIST"));
-				const GreatPersonTypes eMusician = static_cast<GreatPersonTypes>(GC.getInfoTypeForString("GREATPERSON_MUSICIAN"));
-				const GreatPersonTypes eWriter = static_cast<GreatPersonTypes>(GC.getInfoTypeForString("GREATPERSON_WRITER"));
-
-				int iLeagueMod = 0;
-				if (eGreatPerson == eEngineer || eGreatPerson == eScientist || eGreatPerson == eMerchant)
-				{
-					iLeagueMod += GC.getGame().GetGameLeagues()->GetScienceyGreatPersonRateModifier(GetOwner());
-				}
-				else if (eGreatPerson == eArtist || eGreatPerson == eMusician || eGreatPerson == eWriter)
-				{
-					iLeagueMod += GC.getGame().GetGameLeagues()->GetArtsyGreatPersonRateModifier(GetOwner());
-				}
-				iPlayerMod -= iLeagueMod;
-
-				// City mod can be further divided into buildings and others
-				int iImprovementMod = GetCity()->GetImprovementGreatPersonRateModifier();
-				int iCapitalMod = GetPlayer()->GetNumMarriedCityStatesNotAtWar() * /*15*/ GD_INT_GET(BALANCE_GPP_RATE_IN_CAPITAL_PER_MARRIAGE);
-				iCityMod -= iImprovementMod + iCapitalMod;
-
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_PLAYER", iPlayerMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_MONOPOLY", iMonopolyMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_CAPITAL", iCapitalMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_BUILDINGS", iCityMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_GA_TRAIT", iGoldenAgeTraitMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_GA_POLICY", iGoldenAgePolicyMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_GA_BELIEF", iGoldenAgeReligionMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_IMPROVEMENT", iImprovementMod);
-				GC.getGame().BuildProdModHelpText(tooltip, "TXT_KEY_GPP_MOD_LEAGUE", iLeagueMod);
-				*tooltip += strNewLine + strLineDivision + strNewLine;
+				*tooltip += strLineDivision;
+				*tooltip += strModifierTooltip;
+				*tooltip += strLineDivision;
 			}
+		}
 
+		// Apply mod
+		int iGPP = iBaseGPP * (100 + iSpecialistRateMod) / 100;
+
+		if (tooltip)
+		{
 			Localization::String localized = Localization::Lookup("TXT_KEY_GPP_TOTAL");
 			int iNextGPCost = GetSpecialistUpgradeThreshold(static_cast<UnitClassTypes>(pkGreatPersonInfo->GetUnitClassType()));
 			CvString strTurnsRemaining = (iGPP > 0) ? CvString::format("%d", (iNextGPCost * 100 - iProgressTimes100 - 1) / iGPP + 1) : "---"; // rounded up
@@ -3413,7 +3481,7 @@ void CvCityCitizens::DoClearForcedSpecialists()
 
 /// What upgrade progress does a Specialist need to level up?
 // TODO: move this to CvPlayer and take GreatPersonTypes as the parameter - this has nothing to do with the city and only a bit with unit class
-int CvCityCitizens::GetSpecialistUpgradeThreshold(UnitClassTypes eUnitClass) const
+int CvCityCitizens::GetSpecialistUpgradeThreshold(UnitClassTypes eUnitClass, int iAssumeExtraNumCreated) const
 {
 	int iThreshold = /*100 in CP, 150 in VP*/ GD_INT_GET(GREAT_PERSON_THRESHOLD_BASE);
 	int iNumCreated = 0;
@@ -3497,6 +3565,8 @@ int CvCityCitizens::GetSpecialistUpgradeThreshold(UnitClassTypes eUnitClass) con
 		iThreshold /= 100;
 	}
 
+	iNumCreated += iAssumeExtraNumCreated;
+
 	// Increase threshold based on how many GP have already been spawned
 	iThreshold += (/*100 in CP, 250 in VP*/ GD_INT_GET(GREAT_PERSON_THRESHOLD_INCREASE) * iNumCreated);
 
@@ -3522,6 +3592,18 @@ int CvCityCitizens::GetSpecialistUpgradeThreshold(UnitClassTypes eUnitClass) con
 	}
 
 	return iThreshold;
+}
+
+void CvCityCitizens::LogMsg(const CvString& msg)
+{
+	if (GC.getLogging())
+	{
+		CvString strBaseString;
+		strBaseString.Format("%03d, %s, %s, ", GC.getGame().getElapsedGameTurns(),
+			GET_PLAYER(m_pCity->getOwner()).getCivilizationShortDescription(), m_pCity->getName().GetCString());
+		FILogFile* pLog = LOGFILEMGR.GetLog("CityTileScorer.csv", FILogFile::kDontTimeStamp);
+		pLog->Msg((strBaseString + msg).c_str());
+	}
 }
 
 /// Create a GP!
@@ -3609,11 +3691,10 @@ YieldTypes CvCityCitizens::GetFocusTypeYield(CityAIFocusTypes eFocus)
 
 SPrecomputedExpensiveNumbers::SPrecomputedExpensiveNumbers() :
 	bNeedUpdate(true),
-	bonusForXFeature(YIELD_TOURISM, vector<int>(GC.getNumFeatureInfos(), INT_MAX)),
-	bonusForXTerrain(YIELD_TOURISM, vector<int>(GC.getNumTerrainInfos(), INT_MAX)),
-	iSpecialistGPPRates(vector<int>(GC.getNumSpecialistInfos(), INT_MAX)),
-	bAnySpecialistInOtherCity(vector<bool>(GC.getNumSpecialistInfos(), false)),
-	iYieldChangeAnySpecialist(YIELD_TOURISM, INT_MAX),
+	iFoodRateTimes100(0),
+	iFoodConsumptionTimes100(0),
+	iFoodConsumptionAssumeNoReductionNonSpecialistsTimes100(0),
+	iFoodCorpMod(0),
 	iDistress(0),
 	iPoverty(0),
 	iIlliteracy(0),
@@ -3633,14 +3714,16 @@ SPrecomputedExpensiveNumbers::SPrecomputedExpensiveNumbers() :
 	iScienceRateChangeForIncreasedIlliteracy(0),
 	iCultureRateChangeForIncreasedBoredom(0),
 	iOtherUnhappiness(0),
-	iFoodRateTimes100(0),
-	iFoodConsumptionTimes100(0),
-	iFoodConsumptionAssumeNoReductionNonSpecialistsTimes100(0),
-	iFoodCorpMod(0),
 	bWantArt(false),
 	bWantScience(false),
 	bWantDiplo(false),
-	iNetGold(0)
+	iEspionage(0),
+	iNetGold(0),
+	iSpecialistGPPRates(vector<int>(GC.getNumSpecialistInfos(), INT_MAX)),
+	bAnySpecialistInOtherCity(vector<bool>(GC.getNumSpecialistInfos(), false)),
+	iYieldChangeAnySpecialist(YIELD_TOURISM, INT_MAX),
+	bonusForXTerrain(YIELD_TOURISM, vector<int>(GC.getNumTerrainInfos(), INT_MAX)),
+	bonusForXFeature(YIELD_TOURISM, vector<int>(GC.getNumFeatureInfos(), INT_MAX))
 {
 }
 
@@ -3735,12 +3818,15 @@ void SPrecomputedExpensiveNumbers::update(CvCity* pCity, bool bInsideLoop)
 			bWantArt = false;
 			bWantScience = false;
 			bWantDiplo = false;
+			iEspionage = 0;
 		}
 		else
 		{
 			bWantArt = kPlayer.GetPlayerTraits()->IsTourism() || kPlayer.GetDiplomacyAI()->IsGoingForCultureVictory() || kPlayer.GetDiplomacyAI()->IsCloseToCultureVictory();
 			bWantScience = kPlayer.GetPlayerTraits()->IsNerd() || kPlayer.GetDiplomacyAI()->IsGoingForSpaceshipVictory() || kPlayer.GetDiplomacyAI()->IsCloseToSpaceshipVictory();
 			bWantDiplo = kPlayer.GetPlayerTraits()->IsDiplomat() || kPlayer.GetDiplomacyAI()->IsGoingForDiploVictory() || kPlayer.GetDiplomacyAI()->IsCloseToDiploVictory();
+			int iEspionageFlavor = kPlayer.GetFlavorManager()->GetPersonalityIndividualFlavor((FlavorTypes)GC.getInfoTypeForString("FLAVOR_ESPIONAGE"));
+			iEspionage = iEspionageFlavor * iEspionageFlavor / 2;  // max 50
 		}
 	}
 
@@ -3852,18 +3938,21 @@ YieldAndGPPList operator+(const YieldAndGPPList& lhs, const YieldAndGPPList& rhs
 
 TileChange::TileChange() :
 	plot(NULL),
-	specialist(NO_SPECIALIST)
+	specialist(NO_SPECIALIST),
+	iTakeOverCost(0)
 {
 }
 
 TileChange::TileChange(CvPlot* plot) :
 	plot(plot),
-	specialist(NO_SPECIALIST)
+	specialist(NO_SPECIALIST),
+	iTakeOverCost(0)
 {
 }
 
 TileChange::TileChange(SpecialistTypes eSpecialist) :
 	plot(NULL),
-	specialist(eSpecialist)
+	specialist(eSpecialist),
+	iTakeOverCost(0)
 {
 }

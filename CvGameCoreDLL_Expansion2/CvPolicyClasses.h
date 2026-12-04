@@ -233,6 +233,8 @@ public:
 	bool IsEnablesSSPartHurry() const;
 	bool IsEnablesSSPartPurchase() const;
 	bool IsAbleToAnnexCityStates() const;
+	bool IsBorderSettle() const;
+	int GetGreatMerchantExtraLuxuries() const;
 	std::string pyGetWeLoveTheKing()
 	{
 		return GetWeLoveTheKing();
@@ -249,6 +251,8 @@ public:
 	int* GetCityYieldChangeArray() const;
 	int GetCoastalCityYieldChange(int i) const;
 	int* GetCoastalCityYieldChangeArray() const;
+	int GetMonopolyCityYieldChange(int i) const;
+	int* GetMonopolyCityYieldChangeArray() const;
 	int GetCapitalYieldChange(int i) const;
 	int* GetCapitalYieldChangeArray() const;
 	int GetCapitalYieldPerPopChange(int i) const;
@@ -281,6 +285,7 @@ public:
 	bool IsSpecialistValid(int i) const;
 	int GetFreeChosenBuilding(int i) const;
 	int GetResourceFromCSAlly(int i) const;
+	int GetFreeResource(int i) const;
 	int GetYieldFromBirth(int i) const;
 	int GetYieldFromBirthCapital(int i) const;
 	int GetYieldFromBirthRetroactive(int i) const;
@@ -293,8 +298,6 @@ public:
 	int GetYieldFromTechRetroactive(int i) const;
 	bool GetNoUnhappinessExpansion() const;
 	bool GetNoUnhappyIsolation() const;
-	bool GetDoubleBorderGrowthGA() const;
-	bool GetDoubleBorderGrowthWLTKD() const;
 	bool IsKeepConqueredBuildings() const;
 	int GetIncreasedQuestInfluence() const;
 	int GetGreatScientistBeakerModifier() const;
@@ -315,6 +318,7 @@ public:
 	int GetFreeSpy() const;
 	int GetReligionDistance() const;
 	int GetPressureMod() const;
+	int GetFranchisePressure() const;
 	int GetYieldFromBorderGrowth(int i) const;
 	int GetYieldGPExpend(int i) const;
 	int GetGarrisonsOccupiedUnhappinessMod() const;
@@ -423,6 +427,7 @@ public:
 	int GetFlatDefenseFromAirUnits() const;
 	int GetPuppetYieldAndSupplyModifierChange() const;
 	int GetConquestPerEraBuildingProductionMod() const;
+	int GetPerPastEraBuildingProductionMod() const;
 	int GetAdmiralLuxuryBonus() const;
 
 #if defined(HH_MOD_API_TRADEROUTE_MODIFIERS)
@@ -652,6 +657,8 @@ private:
 	bool m_bEnablesSSPartHurry;
 	bool m_bEnablesSSPartPurchase;
 	bool m_bAbleToAnnexCityStates;
+	bool m_bBorderSettle;
+	int m_iGreatMerchantExtraLuxuries;
 
 	bool m_bIsOnlyTradeSameIdeology;
 	bool m_bOneShot;
@@ -699,6 +706,7 @@ private:
 	int* m_piYieldModifier;
 	int* m_piCityYieldChange;
 	int* m_piCoastalCityYieldChange;
+	int* m_piMonopolyCityYieldChange;
 	int* m_piCapitalYieldChange;
 	int* m_piCapitalYieldPerPopChange;
 	int* m_piCapitalYieldPerPopChangeEmpire;
@@ -719,6 +727,7 @@ private:
 	int* m_paiTourismOnUnitCreation;
 	int* m_paiFreeChosenBuilding;
 	int* m_piResourcefromCSAlly;
+	int* m_piFreeResource;
 	int* m_piYieldFromBirth;
 	int* m_piYieldFromBirthCapital;
 	int* m_piYieldFromBirthRetroactive;
@@ -752,6 +761,7 @@ private:
 	int m_iFreeSpy;
 	int m_iReligionDistance;
 	int m_iPressureMod;
+	int m_iFranchisePressure;
 	int* m_piYieldFromUnitProduction;
 	int* m_piYieldFromBorderGrowth;
 	int* m_piYieldGPExpend;
@@ -850,6 +860,7 @@ private:
 	int m_iFlatDefenseFromAirUnits;
 	int m_iPuppetYieldAndSupplyModifierChange;
 	int m_iConquestPerEraBuildingProductionMod;
+	int m_iPerPastEraBuildingProductionMod;
 	int m_iAdmiralLuxuryBonus;
 #if defined(HH_MOD_API_TRADEROUTE_MODIFIERS)
 	int* m_piInternationalRouteYieldModifiers;
@@ -892,6 +903,7 @@ public:
 
 	// Accessor Functions (Arrays)
 	int GetPolicyBranchDisables(int i) const;
+	bool IsVictorySupported(int i) const;
 
 private:
 	int m_iEraPrereq;
@@ -910,6 +922,7 @@ private:
 	CvString m_wstrIdeologyIcon;
 	// Arrays
 	int* m_piPolicyBranchDisables;
+	bool* m_pbVictories;
 };
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -1074,7 +1087,11 @@ public:
 	int GetTourismFromUnitCreation(UnitClassTypes eUnitClass) const;
 
 	// Functions to give current player status with respect to policies
-	int GetNextPolicyCost();
+	int GetPolicyCityModifierTimes100(int iCityOffset = 0) const;
+	int GetPolicyOneMoreCityModifierTimes100(int iCityOffset = 0) const;
+	int GetIdeologyTenetPolicyCostPenaltyByLevel(int iLevel) const;
+	int GetIdeologyTenetPolicyCostPenalty(int* pTenetsAdopted = NULL) const;
+	int GetNextPolicyCost(bool bIgnoreCities = false, int iCityOffset = 0, int* pCostBeforePolicyDiscount = NULL, int* pDifficultyPct = NULL);
 	bool CanAdoptPolicy(PolicyTypes eIndex, bool bIgnoreCost = false) const;
 	int GetNumPoliciesCanBeAdopted();
 
@@ -1133,6 +1150,7 @@ public:
 	// Functions to process AI each turn
 	void DoPolicyAI();
 	void DoChooseIdeology();
+	void DoMasterIdeology();
 
 	//for UI
 	int ScorePolicy(PolicyTypes ePolicy) const;

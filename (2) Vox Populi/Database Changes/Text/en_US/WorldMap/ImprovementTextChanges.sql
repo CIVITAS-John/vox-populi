@@ -17,6 +17,11 @@ UPDATE Language_en_US
 SET Text = 'It will increase the amount of [ICON_PRODUCTION] Production (Forest) or [ICON_GOLD] Gold (Jungle) provided by this tile, while keeping the Forest/Jungle intact. A Lumber Mill adjacent to two other Lumber Mills gains +1 [ICON_PRODUCTION] Production and [ICON_GOLD] Gold.'
 WHERE Tag = 'TXT_KEY_BUILD_LUMBERMILL_REC';
 
+-- Remove Jungle (now grants Production like Forests)
+UPDATE Language_en_US
+SET Text = 'Chop Down a Jungle'
+WHERE Tag = 'TXT_KEY_BUILD_REMOVE_JUNGLE';
+
 -- Village
 UPDATE Language_en_US
 SET Text = 'Village'
@@ -38,6 +43,32 @@ WHERE Tag = 'TXT_KEY_CIV5_IMPROVEMENTS_FORT_TEXT';
 UPDATE Language_en_US
 SET Text = '+50% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.'
 WHERE Tag = 'TXT_KEY_BUILD_FORT_HELP';
+
+-- Fishing Boat
+UPDATE Language_en_US
+SET Text = 'Constructs Fishing Boats on a Sea Resource, which increases the yields based on the Resource.'
+WHERE Tag = 'TXT_KEY_BUILD_FISHING_BOAT_HELP';
+
+UPDATE Language_en_US
+SET Text = 'It will increase the yields of this Sea Resource.'
+WHERE Tag = 'TXT_KEY_BUILD_FISHING_BOAT_REC';
+
+UPDATE Language_en_US
+SET Text = 'Fishing boats allow a civilization to harvest the valuable [ICON_RES_CRAB] Crab, [ICON_RES_WHALE] Whale, [ICON_RES_CORAL] Coral, and [ICON_RES_PEARLS] Pearls Luxury Resources, as well as improve sources of [ICON_RES_FISH] Fish. To construct a fishing boat you must have researched Fishing, which allows your workers to embark. It is [COLOR_NEGATIVE_TEXT]Destroyed when Pillaged[ENDCOLOR].'
+WHERE Tag = 'TXT_KEY_CIV5_IMPROVEMENTS_FISHINGBOATS_TEXT';
+
+-- Offshore Platform
+UPDATE Language_en_US
+SET Text = 'Constructs an Offshore Platform, which improves the [ICON_RES_OIL] Oil Strategic Resource when it appears on Sea Tiles. Generates a large increase in [ICON_PRODUCTION] Production and [ICON_GOLD] Gold.'
+WHERE Tag = 'TXT_KEY_BUILD_OFFSHORE_PLATFORMS_HELP';
+
+UPDATE Language_en_US
+SET Text = 'It will connect this source of [ICON_RES_OIL] Oil and improve Production and Gold output.'
+WHERE Tag = 'TXT_KEY_BUILD_OFFSHORE_PLATFORMS_REC';
+
+UPDATE Language_en_US
+SET Text = 'The offshore platform is an important late-game improvement as it provides access to the highly-prized [ICON_RES_OIL] Oil Strategic Resource, but only when it appears in the ocean. It is [COLOR_NEGATIVE_TEXT]Destroyed when Pillaged[ENDCOLOR].'
+WHERE Tag = 'TXT_KEY_CIV5_IMPROVEMENTS_OFFSHOREPLATFORM_TEXT';
 
 -- Town
 UPDATE Language_en_US
@@ -68,7 +99,7 @@ SET Text = 'A Citadel is a mighty fortification that can only be constructed by 
 WHERE Tag = 'TXT_KEY_CIV5_IMPROVEMENTS_CITADEL_TEXT';
 
 UPDATE Language_en_US
-SET Text = 'Can only be built in owned territory or adjacent to your own borders in an unowned tile, and cannot be adjacent to other Citadels. Constructing the Citadel will expand your Culture borders to surround the Citadel, increase your [ICON_WAR] Military Unit Supply Cap by 1, and consume this unit. If the new Culture border claims hexes already owned by another civilization, you will incur a diplomatic penalty as a result.[NEWLINE][NEWLINE]+100% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Any enemy unit which ends its turn next to this tile takes 30 damage (damage does not stack with other improvements). Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.'
+SET Text = 'Can only be built in owned territory or adjacent to your own borders in an unowned tile, and cannot be adjacent to other Citadels. Constructing the Citadel will expand your Culture borders to surround the Citadel, increase your [ICON_SILVER_FIST] Military Unit Supply Cap by 1, and consume this unit. If the new Culture border claims hexes already owned by another civilization, you will incur a diplomatic penalty as a result.[NEWLINE][NEWLINE]+100% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Any enemy unit which ends its turn next to this tile takes 30 damage (damage does not stack with other improvements). Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.'
 WHERE Tag = 'TXT_KEY_BUILD_CITADEL_HELP';
 
 -- Holy Site
@@ -82,7 +113,7 @@ WHERE Tag = 'TXT_KEY_CIV5_IMPROVEMENTS_HOLY_SITE_TEXT';
 
 -- Landmark
 UPDATE Language_en_US
-SET Text = 'Landmarks provide +3 Empire-Wide [ICON_HAPPINESS_1] Happiness to the builder and plot owner when constructed, as well as +1 [ICON_CULTURE] Culture and +1 [ICON_GOLD] Gold on the Tile for each additional Era that has passed in comparison to the original Era of the Artifact.[NEWLINE][NEWLINE]A Landmark is any magnificent artifact, structure, work of art, or wonder of nature that draws visitors to a location. Nelson''s Column in London is a landmark, as is Mount Rushmore in the United States. Not every significantly sized object, however, is a landmark: the World''s Largest Ball of Twine may never rise to that stature (though it might well be worth a visit).'
+SET Text = 'Landmarks provide +3 Empire-Wide [ICON_HAPPINESS_1] Happiness to the builder''s team and plot owner''s team upon construction (max +3 per landmark per team), as well as +1 [ICON_CULTURE] Culture and +1 [ICON_GOLD] Gold on the Tile for each additional Era that has passed in comparison to the original Era of the Artifact.[NEWLINE][NEWLINE]A Landmark is any magnificent artifact, structure, work of art, or wonder of nature that draws visitors to a location. Nelson''s Column in London is a landmark, as is Mount Rushmore in the United States. Not every significantly sized object, however, is a landmark: the World''s Largest Ball of Twine may never rise to that stature (though it might well be worth a visit).'
 WHERE Tag = 'TXT_KEY_CIV5_IMPROVEMENTS_LANDMARK_TEXT';
 
 -- Barbarian Encampment

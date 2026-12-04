@@ -470,7 +470,6 @@ local function GetSpecialistYields( city, specialist )
 		local cityOwner = Players[ city:GetOwner() ]
 		-- Culture
 		local specialistYield = 0
-		local cultureFromSpecialist = city:GetCultureFromSpecialist( specialistID )
 		local specialistYieldModifier = 0
 		local specialistCultureModifier = city:GetCultureRateModifier() + ( cityOwner and ( cityOwner:GetCultureCityModifier() + ( city:GetNumWorldWonders() > 0 and cityOwner:GetCultureWonderMultiplier() or 0 )) or 0 )
 		-- Yield
@@ -482,16 +481,13 @@ local function GetSpecialistYields( city, specialist )
 			-- COMMUNITY PATCH ENDS
 			specialistYieldModifier = city:GetBaseYieldRateModifier( yieldID )
 			if yieldID == YieldTypes.YIELD_CULTURE then
-				specialistYield = specialistYield + cultureFromSpecialist
 				specialistYieldModifier = specialistYieldModifier + specialistCultureModifier
-				cultureFromSpecialist = 0
 			end
 			-- Vox Populi Comparable Yields
 			specialistYieldModifier = 100
 			yieldTips:insertIf( specialistYield ~= 0 and specialistYield * specialistYieldModifier / 100 .. tostring(YieldIcons[yieldID]) )
 			--yieldTips:insertIf( specialistYield ~= 0 and specialistYield .. tostring(YieldIcons[yieldID]) )
 		end
-		yieldTips:insertIf( cultureFromSpecialist ~= 0 and cultureFromSpecialist .. "[ICON_CULTURE]" )
 		yieldTips:insertIf( civ5_mode and (specialist.GreatPeopleRateChange or 0) ~= 0 and specialist.GreatPeopleRateChange + city:GetEventGPPFromSpecialists() .. GreatPeopleIcon( specialist.Type ) )
 		-- Vox Populi food info
 		local foodPerSpec = city:FoodConsumptionSpecialistTimes100() / 100;
@@ -1736,10 +1732,21 @@ end
 -------------------------------------------------
 -- City Hex Clicking & Mousing
 -------------------------------------------------
+-- Allow shared-tile transfers into puppets without enabling other citizen controls.
+local function CanSwapPuppetPlot(city, plot)
+	return city and plot
+		and city:IsPuppet()
+		and city:GetOwner() == Game.GetActivePlayer()
+		and not city:IsIgnoreCityForHappiness()
+		and plot:GetOwner() == city:GetOwner()
+		and not plot:IsCity()
+		and plot:GetWorkingCity() ~= city
+end
+
 local function PlotButtonClicked( plotIndex )
-	local city = GetSelectedModifiableCity()
+	local city = GetSelectedCity()
 	local plot = city and city:GetCityIndexPlot( plotIndex )
-	if plot then
+	if plot and (not g_isViewingMode or CanSwapPuppetPlot(city, plot)) then
 		local outside = city ~= plot:GetWorkingCity()
 		-- calling this with the city center (0 in the third param) causes it to reset all forced tiles
 		Network.SendDoTask( city:GetID(), TaskTypes.TASK_CHANGE_WORKING_PLOT, plotIndex, -1, false )
@@ -1779,23 +1786,27 @@ end
 -------------------------------------------------
 -- City Hexes Update
 -------------------------------------------------
+local function ClearCityHexHighlights()
+	Events_ClearHexHighlightStyle( "Culture" )
+	Events_ClearHexHighlightStyle( "WorkedFill" )
+	Events_ClearHexHighlightStyle( "WorkedOutline" )
+	Events_ClearHexHighlightStyle( "OverlapFill" )
+	Events_ClearHexHighlightStyle( "OverlapOutline" )
+	Events_ClearHexHighlightStyle( "VacantFill" )
+	Events_ClearHexHighlightStyle( "VacantOutline" )
+	Events_ClearHexHighlightStyle( "EnemyFill" )
+	Events_ClearHexHighlightStyle( "EnemyOutline" )
+	Events_ClearHexHighlightStyle( "BuyFill" )
+	Events_ClearHexHighlightStyle( "BuyOutline" )
+end
+
 local function UpdateWorkingHexesNow()
 
 	g_isCityHexesDirty = false
 	local city = UI_GetHeadSelectedCity()
 	if city and UI.IsCityScreenUp() then
 
-		Events_ClearHexHighlightStyle( "Culture" )
-		Events_ClearHexHighlightStyle( "WorkedFill" )
-		Events_ClearHexHighlightStyle( "WorkedOutline" )
-		Events_ClearHexHighlightStyle( "OverlapFill" )
-		Events_ClearHexHighlightStyle( "OverlapOutline" )
-		Events_ClearHexHighlightStyle( "VacantFill" )
-		Events_ClearHexHighlightStyle( "VacantOutline" )
-		Events_ClearHexHighlightStyle( "EnemyFill" )
-		Events_ClearHexHighlightStyle( "EnemyOutline" )
-		Events_ClearHexHighlightStyle( "BuyFill" )
-		Events_ClearHexHighlightStyle( "BuyOutline" )
+		ClearCityHexHighlights()
 
 		g_PlotButtonIM.ResetInstances()
 		g_BuyPlotButtonIM.ResetInstances()
@@ -1816,7 +1827,9 @@ local function UpdateWorkingHexesNow()
 		local cityOwnerID = city:GetOwner()
 		local notInStrategicView = not InStrategicView()
 		local bAnnex = g_activePlayer:MayNotAnnex()
-		local showButtons = g_workerHeadingOpen and (not g_isViewingMode or bAnnex)
+		local showButtons = g_workerHeadingOpen
+			and cityOwnerID == g_activePlayerID
+			and not city:IsIgnoreCityForHappiness()
 
 		for cityPlotIndex = 0, cityArea do
 			local plot = city:GetCityIndexPlot( cityPlotIndex )
@@ -1890,9 +1903,7 @@ local function UpdateWorkingHexesNow()
 					instance.PlotButtonImage:LocalizeAndSetToolTip( tipKey )
 					IconHookup( iconID, 45, "CITIZEN_ATLAS", instance.PlotButtonImage )
 					local button = instance.PlotButtonImage
-					if not cityPlotIndex or (g_isViewingMode and not bAnnex) then 
-						button:ClearCallback( Mouse.eLClick )
-					elseif (bAnnex and city:IsPuppet() and iconID ~= 12) then --Another Venice exception huh...
+					if not cityPlotIndex or (g_isViewingMode and not CanSwapPuppetPlot(city, plot)) then
 						button:ClearCallback( Mouse.eLClick )
 					else
 						button:SetVoid1( cityPlotIndex )
@@ -2751,7 +2762,8 @@ end)
 -- Exit City Screen Event
 Events.SerialEventExitCityScreen.Add(
 function()
-	Events.ClearHexHighlights()
+	ClearCityHexHighlights()
+	Events_ClearHexHighlightStyle( "BoostedResourcePlot" )
 
 	-- We may get here after a player change, clear the UI if this is not the active player's city
 	local city = UI_GetHeadSelectedCity()
@@ -2852,20 +2864,28 @@ end)
 print("Finished loading EUI city view",os.clock())
 end)
 
----------------------------------
+---------------------------------------------------------------------------------------
 -- Support for Modded Add-in UI's
----------------------------------
-local g_uiAddins = {}
+---------------------------------------------------------------------------------------
+local g_uiAddins = {};
+
+-- Done this way so that modpacks can insert files to the table to have them be loaded
+setmetatable(g_uiAddins, {
+	__newindex = function(_, _, value)
+		ContextPtr:LoadNewContext(value);
+		-- Intentionally not calling rawset here
+	end
+});
+
 for addin in Modding.GetActivatedModEntryPoints("CityViewUIAddin") do
-	local addinFile = Modding.GetEvaluatedFilePath(addin.ModID, addin.Version, addin.File)
-	local addinPath = addinFile.EvaluatedPath
+	local addinFile = Modding.GetEvaluatedFilePath(addin.ModID, addin.Version, addin.File);
+	local addinPath = addinFile.EvaluatedPath;
 
 	-- Get the absolute path and filename without extension.
-	local extension = Path.GetExtension(addinPath)
-	local ok, result = pcall( ContextPtr.LoadNewContext, ContextPtr, addinPath:sub( 1, #addinPath - #extension ) )
-	if ok then
-		table.insert( g_uiAddins, result )
-	else
-		print( addinPath, result )
-	end
+	local extension = Path.GetExtension(addinPath);
+	local path = string.sub(addinPath, 1, #addinPath - #extension);
+
+	g_uiAddins[#g_uiAddins + 1] = path;
 end
+
+-- Modpacks will add "g_uiAddins[#g_uiAddins + 1] = fileName" lines below

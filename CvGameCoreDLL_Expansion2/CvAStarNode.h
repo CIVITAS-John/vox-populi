@@ -86,6 +86,7 @@ struct CvPathNodeCacheData
 	bool bIsEnemyCity:1;
 	bool bCanAirliftFromPlotCity:1;
 	bool bCanAirliftFromPlotImprovement:1;
+	bool bCanSealiftFromPlotCity:1;
 	bool bCanChangePortFromPlot:1;
 	bool bIsVisibleEnemyUnit:1;
 	bool bIsVisibleEnemyCombatUnit:1;
@@ -209,7 +210,7 @@ struct SPathNode
 		y = p ? p->m_iY : -1;
 		turns = p ? p->m_iTurns : 0;
 		moves = p ? p->m_iMoves : 0;
-		stopnode = p ? p->m_bIsStopNode : 0;
+		stopnode = p ? p->m_bIsStopNode : false;
 	}
 
 	bool operator==(const SPathNode& other) const

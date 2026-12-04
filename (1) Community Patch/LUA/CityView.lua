@@ -524,11 +524,31 @@ local function AddBuildingButton(pCity, kBuildingInfo)
 end
 
 ---------------------------------------------------------------
+-- Allow shared-tile transfers into puppets without enabling other citizen controls.
+
+--- @param pCity City The city to check for eligibility to work another plot
+--- @param pPlot Plot The plot to be worked by the city
+--- @return boolean
+local function CanSwapPuppetPlot(pCity, pPlot)
+	return pCity and pPlot
+		and pCity:IsPuppet()
+		and not pCity:IsIgnoreCityForHappiness()
+		and not pPlot:IsCity()
+		and pCity:GetOwner() == Game.GetActivePlayer()
+		and pCity:GetOwner() == pPlot:GetOwner()
+		and pPlot:GetWorkingCity() ~= pCity;
+end
+
 local function PlotButtonClicked(iPlotIndex)
 	if pActivePlayer:IsTurnActive() then
 		local pCity = UI.GetHeadSelectedCity();
 		assert(pCity, "PlotButtonClicked: No city selected? How could this happen?");
-		Network.SendDoTask(pCity:GetID(), TaskTypes.TASK_CHANGE_WORKING_PLOT, iPlotIndex, -1, false);
+		local pPlot = pCity:GetCityIndexPlot(iPlotIndex);
+		if pPlot and (not UI.IsCityScreenViewingMode() or CanSwapPuppetPlot(pCity, pPlot)) then
+			-- There's still backend validation so this could do nothing if DLL decides that the city cannot work the plot
+			-- Should be MP-safe for this reason
+			Network.SendDoTask(pCity:GetID(), TaskTypes.TASK_CHANGE_WORKING_PLOT, iPlotIndex, -1, false);
+		end
 	end
 end
 
@@ -739,8 +759,8 @@ local function BuildProductionBox(pCity, ePlayer)
 		Hide(Controls.b1remove);
 	end
 
-	if ePlayer == eActivePlayer  then
-		Show(Controls.ProductionButton, Controls.PurchaseButton);
+	if ePlayer == eActivePlayer then
+		Show(Controls.AutomateProduction, Controls.ProductionButton, Controls.PurchaseButton);
 		if pCity:IsIgnoreCityForHappiness() then
 			Disable(Controls.ProductionButton, Controls.PurchaseButton);
 		elseif pCity:IsPuppet() then
@@ -750,8 +770,7 @@ local function BuildProductionBox(pCity, ePlayer)
 			Enable(Controls.ProductionButton, Controls.PurchaseButton);
 		end
 	else
-		Hide(Controls.AutomateProduction);
-		Hide(Controls.ProductionButton, Controls.PurchaseButton);
+		Hide(Controls.AutomateProduction, Controls.ProductionButton, Controls.PurchaseButton);
 	end
 end
 
@@ -1082,7 +1101,7 @@ local function UpdateWorkingHexes()
 					instance.PlotButtonImage:LocalizeAndSetToolTip(strTooltipKey);
 					instance.PlotButtonImage:SetVoid1(iCityPlotIndex);
 					instance.PlotButtonImage:RegisterCallback(Mouse.eLClick, PlotButtonClicked);
-					instance.PlotButtonImage:SetDisabled(UI.IsCityScreenViewingMode());
+					instance.PlotButtonImage:SetDisabled(UI.IsCityScreenViewingMode() and not CanSwapPuppetPlot(pCity, pPlot));
 				end
 			end
 
@@ -1838,19 +1857,6 @@ Controls.AvoidGrowthButton:RegisterCallback(Mouse.eLClick, function ()
 end);
 
 ---------------------------------------------------------------
--- Support for add-in Lua
-for addin in Modding.GetActivatedModEntryPoints("CityViewUIAddin") do
-	local addinFile = Modding.GetEvaluatedFilePath(addin.ModID, addin.Version, addin.File);
-	local strPath = addinFile.EvaluatedPath;
-
-	-- Get the absolute path and filename without extension
-	local strExtension = Path.GetExtension(strPath);
-	local strPathWithoutExtension = string.sub(strPath, 1, #strPath - #strExtension);
-
-	ContextPtr:LoadNewContext(strPathWithoutExtension);
-end
-
----------------------------------------------------------------
 --- Custom event called by ProductionPopup.lua
 --- @param bIsHide boolean
 LuaEvents.ProductionPopup.Add(function (bIsHide)
@@ -1941,3 +1947,28 @@ Events.GameplaySetActivePlayer.Add(function ()
 		Events.SerialEventExitCityScreen();
 	end
 end);
+
+---------------------------------------------------------------
+-- Support for add-in Lua
+local g_uiAddins = {};
+
+-- Done this way so that modpacks can insert files to the table to have them be loaded
+setmetatable(g_uiAddins, {
+	__newindex = function(_, _, value)
+		ContextPtr:LoadNewContext(value);
+		-- Intentionally not calling rawset here
+	end
+});
+
+for addin in Modding.GetActivatedModEntryPoints("CityViewUIAddin") do
+	local addinFile = Modding.GetEvaluatedFilePath(addin.ModID, addin.Version, addin.File);
+	local strPath = addinFile.EvaluatedPath;
+
+	-- Get the absolute path and filename without extension.
+	local strExtension = Path.GetExtension(strPath);
+	local strPathWithoutExtension = string.sub(strPath, 1, #strPath - #strExtension);
+
+	g_uiAddins[#g_uiAddins + 1] = strPathWithoutExtension;
+end
+
+-- Modpacks will add "g_uiAddins[#g_uiAddins + 1] = fileName" lines below

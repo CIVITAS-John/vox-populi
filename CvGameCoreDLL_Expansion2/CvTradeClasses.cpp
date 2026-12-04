@@ -29,6 +29,7 @@
 #include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 
 #include "LintFree.h"
+#include "CvTradeClasses.h"
 
 //=====================================
 // CvGameTrade
@@ -139,41 +140,109 @@ void CvGameTrade::SetTradePathsCacheUpdateCounter(PlayerTypes ePlayer, int iValu
 }
 
 // helper function
-bool HaveTradePathInCache(const TradePathLookup& cache, int iCityPlotA, int iCityPlotB)
-{
-	TradePathLookup::const_iterator itA = cache.find(iCityPlotA);
-	if (itA!=cache.end())
-	{
-		TradePathLookup::value_type::second_type::const_iterator itB = itA->second.find(iCityPlotB);
-		return (itB!=itA->second.end());
-	}
-	
-	return false;
-}
-
-// helper function
-bool AddTradePathToCache(TradePathLookup& cache, int iCityPlotA, int iCityPlotB, const SPath& path)
+bool HaveTradePathInCache(const TradePathLookup& cache, int iCityPlotA, int iCityPlotB, STradePathInfo& sPathInfo)
 {
 	TradePathLookup::const_iterator itA = cache.find(iCityPlotA);
 	if (itA!=cache.end())
 	{
 		TradePathLookup::value_type::second_type::const_iterator itB = itA->second.find(iCityPlotB);
 		if (itB!=itA->second.end())
-			cache[iCityPlotA][iCityPlotB] = path;
-		else
-			cache[iCityPlotA].insert( std::make_pair(iCityPlotB,path) );
-	}
-	else
-	{
-		TradePathLookup::value_type::second_type newDestinations;
-		newDestinations.insert( std::make_pair(iCityPlotB,path) );
-		cache.insert( std::make_pair(iCityPlotA,newDestinations) );
+		{
+			sPathInfo = itB->second;
+			return true;
+		}
 	}
 	
 	return false;
 }
 
-const std::map<int, SPath>& CvGameTrade::GetAllPotentialTradeRoutesFromCity(CvCity* pOriginCity, bool bWater)
+// helper function
+void RemoveTradePathFromCache(TradePathLookup& cache, int iCityPlotA, int iCityPlotB)
+{
+	TradePathLookup::iterator itA = cache.find(iCityPlotA);
+	if (itA != cache.end())
+	{
+		itA->second.erase(iCityPlotB);
+		if (itA->second.empty())
+			cache.erase(itA);
+	}
+}
+
+// helper function - stores only metadata, not the full path (99.9% memory reduction)
+bool AddTradePathToCache(TradePathLookup& cache, int iCityPlotA, int iCityPlotB, const SPath& path, CvPlayer& kPlayer, TeamTypes eMyTeam, bool bInvulnerability, const vector<int>& aiTeamDanger)
+{
+	// calculate some path-dependent scoring values
+	int iDangerScore = 0;
+	int iUnseenPlots = 0;
+	int iScoreFromPassingTR = 0;
+	int iScoreFromTerrain = 0;
+
+	for (size_t i = 0; i < path.vPlots.size(); i++)
+	{
+		CvPlot* pPlot = GC.getMap().plot(path.vPlots[i].x, path.vPlots[i].y);
+		ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
+		if (!pPlot)
+			break;
+
+		if (!bInvulnerability)
+		{
+			// Danger is hard to quantify for routes which by definition pass by a lot of invisible plots
+			if (!pPlot->isVisible(eMyTeam))
+				iUnseenPlots++;
+
+			// Political danger from the owner of this territory
+			TeamTypes ePlotTeam = pPlot->getTeam();
+			if (ePlotTeam != NO_TEAM)
+				iDangerScore += aiTeamDanger[ePlotTeam];
+
+			// An enemy unit physically occupying the route is an immediate known threat
+			if (pPlot->getVisibleEnemyDefender(kPlayer.GetID()) != NULL)
+				iDangerScore += 200;
+			// Current military control is a strong warning
+			else if (kPlayer.GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pPlot))
+				iDangerScore += 100;
+		}
+
+		// Yields in owned lands the trade route passes through
+		if (pPlot->getOwner() == kPlayer.GetID())
+		{
+			for (int iYieldLoop = 0; iYieldLoop < GC.getNUM_YIELD_TYPES(); iYieldLoop++)
+			{
+				if (pPlot->isCity() && !pPlot->IsTradeUnitRoute())
+					iScoreFromPassingTR += pPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYieldLoop); // todo: weighting depending on yield type
+
+				if (pPlot->getTerrainType() != NO_TERRAIN)
+					iScoreFromTerrain += kPlayer.GetPlayerTraits()->GetTerrainYieldChange(pPlot->getTerrainType(), (YieldTypes)iYieldLoop) * 10;
+			}
+		}
+	}
+
+	// Add some danger from fog, but don't punish long-distance routes excessively
+	if (!bInvulnerability)
+		iDangerScore += min(iUnseenPlots, 10);
+
+	STradePathInfo info(path, iDangerScore, iScoreFromPassingTR, iScoreFromTerrain);
+
+	TradePathLookup::const_iterator itA = cache.find(iCityPlotA);
+	if (itA != cache.end())
+	{
+		TradePathLookup::value_type::second_type::const_iterator itB = itA->second.find(iCityPlotB);
+		if (itB != itA->second.end())
+			cache[iCityPlotA][iCityPlotB] = info;
+		else
+			cache[iCityPlotA].insert(std::make_pair(iCityPlotB, info));
+	}
+	else
+	{
+		TradePathLookup::value_type::second_type newDestinations;
+		newDestinations.insert(std::make_pair(iCityPlotB, info));
+		cache.insert(std::make_pair(iCityPlotA, newDestinations));
+	}
+
+	return false;
+}
+
+const std::map<int, STradePathInfo>& CvGameTrade::GetAllPotentialTradeRoutesFromCity(CvCity* pOriginCity, bool bWater)
 {
 	if (!pOriginCity)
 		return m_dummyTradePaths; //always empty
@@ -189,7 +258,7 @@ const std::map<int, SPath>& CvGameTrade::GetAllPotentialTradeRoutesFromCity(CvCi
 		return m_dummyTradePaths; //always empty
 }
 
-bool CvGameTrade::HavePotentialTradePath(bool bWater, CvCity* pOriginCity, CvCity* pDestCity, SPath* pPathOut)
+bool CvGameTrade::HavePotentialTradePath(bool bWater, CvCity* pOriginCity, CvCity* pDestCity, STradePathInfo& sPathInfo, SPath* pPathOut)
 {
 	if (!pOriginCity || !pDestCity)
 		return false;
@@ -203,12 +272,68 @@ bool CvGameTrade::HavePotentialTradePath(bool bWater, CvCity* pOriginCity, CvCit
 
 	int iCityPlotA = pOriginCity->plot()->GetPlotIndex();
 	int iCityPlotB = pDestCity->plot()->GetPlotIndex();
-	bool hasPath = HaveTradePathInCache(cache, iCityPlotA, iCityPlotB);
+	bool hasPath = HaveTradePathInCache(cache, iCityPlotA, iCityPlotB, sPathInfo);
+
+	// If caller needs the full path, compute it on demand (not cached)
 	if (hasPath && pPathOut)
-		*pPathOut = cache[iCityPlotA][iCityPlotB];
+	{
+		DomainTypes eDomain = bWater ? DOMAIN_SEA : DOMAIN_LAND;
+		*pPathOut = ComputeTradePath(pOriginCity, pDestCity, eDomain);
+		if (pPathOut->vPlots.empty())
+		{
+			// no path could be generated, remove the stale entry from cache
+			ASSERT(false, "No path could be generated for a trade route found in cache. This shouldn't happen");
+			RemoveTradePathFromCache(cache, iCityPlotA, iCityPlotB);
+			return false;
+		}
+	}
 
 	return hasPath;
 }
+
+const STradePathInfo* CvGameTrade::GetCachedTradePathInfo(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain)
+{
+	if (!pOriginCity || !pDestCity)
+		return NULL;
+
+	bool bWater = (eDomain == DOMAIN_SEA);
+	TradePathLookup& cache = GetTradePathsCache(bWater);
+
+	int iOriginPlot = pOriginCity->plot()->GetPlotIndex();
+	int iDestPlot = pDestCity->plot()->GetPlotIndex();
+
+	TradePathLookup::iterator itOrigin = cache.find(iOriginPlot);
+	if (itOrigin != cache.end())
+	{
+		std::map<int, STradePathInfo>::iterator itDest = itOrigin->second.find(iDestPlot);
+		if (itDest != itOrigin->second.end())
+			return &(itDest->second);
+	}
+	return NULL;
+}
+
+
+// Compute full path on demand - only call this when you actually need the path nodes
+// This is much more expensive than GetCachedTradePathInfo, but doesn't store path in memory
+SPath CvGameTrade::ComputeTradePath(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain)
+{
+	SPath result;
+	if (!pOriginCity || !pDestCity)
+		return result;
+
+	PlayerTypes ePlayer = pOriginCity->getOwner();
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	
+	PathType ePathType = (eDomain == DOMAIN_SEA) ? PT_TRADE_WATER : PT_TRADE_LAND;
+	int iMaxDist = kPlayer.GetTrade()->GetTradeRouteRange(eDomain, pOriginCity);
+	
+	SPathFinderUserData data(ePlayer, ePathType);
+	data.iMaxNormalizedDistance = iMaxDist;
+	
+	result = GC.GetStepFinder().GetPath(pOriginCity->plot(), pDestCity->plot(), data);
+	return result;
+}
+
 
 void CvGameTrade::InvalidateTradePathCache()
 {
@@ -246,20 +371,122 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 
 	//check if we have anything to do
 	int lastUpdate = GetTradePathsCacheUpdateCounter(ePlayer1);
-	if (lastUpdate==GC.getGame().getGameTurn())
+	if (lastUpdate == GC.getGame().getGameTurn())
 		return;
+
+	TeamTypes eMyTeam = kPlayer1.getTeam();
+	CvTeam& kMyTeam = GET_TEAM(eMyTeam);
+	CvDiplomacyAI* pDiplo = kPlayer1.GetDiplomacyAI();
+
+	CvCorporationEntry* pkCorporationInfo = kPlayer1.GetCorporations()->GetCorporationEntry();
+	bool bInvulnerability = pkCorporationInfo && pkCorporationInfo->IsTradeRoutesInvulnerable();
+
+	// Cache the political danger of passing through each team's territory.
+	// 0 = safe, 25 = guarded, 50 = high war risk, 100 = currently at war.
+	vector<int> aiTeamDanger(MAX_TEAMS, 0);
+
+	if (!bInvulnerability)
+	{
+		for (int iTeam = 0; iTeam < MAX_TEAMS; iTeam++)
+		{
+			TeamTypes eTerritoryTeam = (TeamTypes)iTeam;
+
+			if (eTerritoryTeam == eMyTeam)
+				continue;
+
+			CvTeam& kTerritoryTeam = GET_TEAM(eTerritoryTeam);
+			if (!kTerritoryTeam.isAlive())
+				continue;
+
+			// Current war is more important than any diplomatic prediction
+			if (kMyTeam.isAtWar(eTerritoryTeam))
+			{
+				aiTeamDanger[iTeam] = 100;
+				continue;
+			}
+
+			TeamTypes ePoliticalTeam = eTerritoryTeam;
+
+			// If it's a City-State, the ally's politics are the important thing
+			if (kTerritoryTeam.isMinorCiv())
+			{
+				PlayerTypes eMinor = kTerritoryTeam.getLeaderID();
+				if (eMinor == NO_PLAYER)
+					continue;
+
+				PlayerTypes eAlly = GET_PLAYER(eMinor).GetMinorCivAI()->GetAlly();
+				if (eAlly == NO_PLAYER)
+					continue;
+
+				ePoliticalTeam = GET_PLAYER(eAlly).getTeam();
+			}
+
+			if (ePoliticalTeam == eMyTeam)
+				continue;
+
+			// If the owner (or City-State ally) is a vassal, the master's politics are the important thing
+			if (GET_TEAM(ePoliticalTeam).IsVassalOfSomeone())
+				ePoliticalTeam = GET_TEAM(ePoliticalTeam).GetMaster();
+
+			if (ePoliticalTeam == eMyTeam)
+				continue;
+
+			vector<PlayerTypes> vTeam = GET_TEAM(ePoliticalTeam).getPlayers();
+			bool bGuarded = false;
+
+			for (size_t i = 0; i < vTeam.size(); i++)
+			{
+				PlayerTypes ePlayer = vTeam[i];
+				if (!GET_PLAYER(ePlayer).isAlive())
+					continue;
+
+				CivApproachTypes eApproach = pDiplo->GetVisibleApproachTowardsUs(ePlayer);
+
+				// HOSTILE has a large chance of war escalation
+				if (eApproach == CIV_APPROACH_HOSTILE)
+				{
+					aiTeamDanger[iTeam] = 50;
+					break;
+				}
+
+				// GUARDED has a moderate chance of war escalation - but a large chance if they've declared war on us before
+				if (eApproach == CIV_APPROACH_GUARDED)
+				{
+					if (pDiplo->GetNumWarsDeclaredOnUs(ePlayer) > 0)
+					{
+						aiTeamDanger[iTeam] = 50;
+						break;
+					}
+
+					bGuarded = true;
+				}
+
+				// If they've plotted against us recently or have denounced us, we should assume they want war
+				if (pDiplo->GetNumTimesTheyPlottedAgainstUs(ePlayer) > 0 || pDiplo->IsDenouncedByPlayer(ePlayer))
+				{
+					aiTeamDanger[iTeam] = 50;
+					break;
+				}
+			}
+
+			if (aiTeamDanger[iTeam] == 0 && bGuarded)
+				aiTeamDanger[iTeam] = 25;
+		}
+	}
 
 	//do not check whether we are at war here! the trade route cache is also used for military target selection
 	//OutputDebugString(CvString::format("updating trade path cache for player %d, turn %d\n", iPlayer1, GC.getGame().getGameTurn()).c_str());
 
 	vector<CvPlot*> vDestPlots;
-	for(int iPlayer = 0; iPlayer < MAX_PLAYERS; ++iPlayer)
+	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; ++iPlayer)
 	{
 		int iCity = 0;
 		CvPlayer& kLoopPlayer = GET_PLAYER((PlayerTypes)iPlayer);
 		for (CvCity* pDestCity = kLoopPlayer.firstCity(&iCity); pDestCity != NULL; pDestCity = kLoopPlayer.nextCity(&iCity))
+		{
 			if (pDestCity->plot()->isCity()) //idiot proofing
 				vDestPlots.push_back(pDestCity->plot());
+		}
 	}
 
 	int iOriginCityLoop = 0;
@@ -269,28 +496,30 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		int iCityPlotIndex = pCityPlot->GetPlotIndex();
 		TradePathLookup& m_aLandPaths = GetTradePathsCache(false);
 		TradePathLookup& m_aWaterPaths = GetTradePathsCache(true);
+
 		//throw away the old data before adding the new
 		m_aLandPaths[iCityPlotIndex].clear();
 		m_aWaterPaths[iCityPlotIndex].clear();
 
 		//first see how far we can go from this city on water
 		int iMaxNormDistSea = kPlayer1.GetTrade()->GetTradeRouteRange(DOMAIN_SEA, pOriginCity);
-		SPathFinderUserData data(ePlayer1,PT_TRADE_WATER);
+		SPathFinderUserData data(ePlayer1, PT_TRADE_WATER);
 		data.iMaxNormalizedDistance = iMaxNormDistSea;
 
 		//get all paths
 		//paths from origin city to dest city
 		//map<index of dest's city plot, path to this city>
-		map<int,SPath> waterpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
-		for (map<int,SPath>::iterator it=waterpaths.begin(); it!=waterpaths.end(); ++it)
+		map<int, SPath> waterpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+		for (map<int, SPath>::iterator it = waterpaths.begin(); it != waterpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
+
 			// if this is the origin city, nothing to do
 			if (pCityPlot == plot)
 				continue;
 
 			CvCity* pDestCity = plot->getPlotCity();
-			AddTradePathToCache(m_aWaterPaths,iCityPlotIndex,pDestCity->plot()->GetPlotIndex(),it->second);
+			AddTradePathToCache(m_aWaterPaths, iCityPlotIndex, pDestCity->plot()->GetPlotIndex(), it->second, kPlayer1, eMyTeam, bInvulnerability, aiTeamDanger);
 		}
 
 		//now for land routes
@@ -299,18 +528,18 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		data.ePath = PT_TRADE_LAND;
 
 		//get all paths
-		map<int,SPath> landpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
-		for (map<int,SPath>::iterator it=landpaths.begin(); it!=landpaths.end(); ++it)
+		map<int, SPath> landpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+		for (map<int, SPath>::iterator it = landpaths.begin(); it != landpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
+
 			// if this is the origin city, nothing to do
 			if (pCityPlot == plot)
 				continue;
 
 			CvCity* pDestCity = plot->getPlotCity();
-			AddTradePathToCache(m_aLandPaths,iCityPlotIndex,pDestCity->plot()->GetPlotIndex(),it->second);
+			AddTradePathToCache(m_aLandPaths, iCityPlotIndex, pDestCity->plot()->GetPlotIndex(), it->second, kPlayer1, eMyTeam, bInvulnerability, aiTeamDanger);
 		}
-
 	}
 
 	SetTradePathsCacheUpdateCounter(ePlayer1, GC.getGame().getGameTurn());
@@ -343,6 +572,11 @@ bool CvGameTrade::CanCreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Do
 	{
 		return false;
 	}
+
+	ASSERT(pOriginCity->getOwner() > -1);
+	ASSERT(pOriginCity->getOwner() <= MAX_CIV_PLAYERS);
+	ASSERT(pDestCity->getOwner() > -1);
+	ASSERT(pDestCity->getOwner() <= MAX_CIV_PLAYERS);
 
 	TeamTypes eOriginTeam = pOriginCity->getTeam();
 	TeamTypes eDestTeam = pDestCity->getTeam();
@@ -452,9 +686,9 @@ bool CvGameTrade::CanCreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Do
 		}
 
 		// VP targeting restriction: cannot send more than one Gold trade route to the same destination city, unless either player is Venice
-		if (MOD_BALANCE_TRADE_ROUTE_DESTINATION_RESTRICTION && !GET_PLAYER(pOriginCity->getOwner()).GetPlayerTraits()->IsNoAnnexing())
+		if (MOD_BALANCE_TRADE_ROUTE_DESTINATION_RESTRICTION && !GET_PLAYER(pOriginCity->getOwner()).GetPlayerTraits()->IsNoTradeRouteDestinationRestriction())
 		{
-			if ((eConnectionType == TRADE_CONNECTION_INTERNATIONAL && !GET_PLAYER(pDestCity->getOwner()).GetPlayerTraits()->IsNoAnnexing()) || eConnectionType == TRADE_CONNECTION_GOLD_INTERNAL)
+			if ((eConnectionType == TRADE_CONNECTION_INTERNATIONAL || eConnectionType == TRADE_CONNECTION_GOLD_INTERNAL) && !GET_PLAYER(pDestCity->getOwner()).GetPlayerTraits()->IsNoTradeRouteDestinationRestriction())
 			{
 				// Check for duplicate routes from the owner
 				for (uint i = 0; i < m_aTradeConnections.size(); i++)
@@ -473,7 +707,6 @@ bool CvGameTrade::CanCreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Do
 	{
 		return false;
 	}
-
 	if (MOD_EVENTS_TRADE_ROUTES)
 	{
 		if (GAMEEVENTINVOKE_TESTALL(GAMEEVENT_PlayerCanCreateTradeRoute, pOriginCity->getOwner(), pOriginCity->GetID(), pDestCity->getOwner(), pDestCity->GetID(), eDomain, eConnectionType) == GAMEEVENTRETURN_FALSE)
@@ -505,7 +738,7 @@ bool CvGameTrade::CanCreateTradeRoute(PlayerTypes eOriginPlayer, PlayerTypes eDe
 					continue;
 				}
 
-				if (eDomain != DOMAIN_LAND && eDomain != DOMAIN_SEA)
+				if (!IsValidTradeDomain(eDomain))
 				{
 					continue;
 				}
@@ -544,9 +777,10 @@ bool CvGameTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Domai
 	PlayerTypes eOriginPlayer = pOriginCity->getOwner();
 	PlayerTypes eDestPlayer = pDestCity->getOwner();
 
-	//get path from cache
+	//get path info from cache
+	STradePathInfo sPathInfo;
 	SPath path;
-	if (!HavePotentialTradePath( (eDomain == DOMAIN_SEA), pOriginCity, pDestCity, &path))
+	if (!HavePotentialTradePath( (eDomain == DOMAIN_SEA), pOriginCity, pDestCity, sPathInfo, &path))
 	{
 		return false;
 	}
@@ -602,13 +836,13 @@ bool CvGameTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Domai
 
 	//OutputDebugString(CvString::format("created TR from player %d to %d at index %d\n",eOriginPlayer,eDestPlayer,iNewTradeRouteIndex).c_str());
 
+	//reset both players' route counts before anything below reads them
 	GET_PLAYER(eOriginPlayer).GetTrade()->ResetTradeStats();
+	if (eDestPlayer != eOriginPlayer)
+		GET_PLAYER(eDestPlayer).GetTrade()->ResetTradeStats();
 	GET_PLAYER(eOriginPlayer).GetTrade()->UpdateTradeConnectionValues();
 	if (eDestPlayer != eOriginPlayer)
-	{
-		GET_PLAYER(eDestPlayer).GetTrade()->ResetTradeStats();
 		GET_PLAYER(eDestPlayer).GetTrade()->UpdateTradeConnectionValues();
-	}
 
 	pOriginCity->GetCityReligions()->UpdateNumTradeRouteConnections(pDestCity);
 	pDestCity->GetCityReligions()->UpdateNumTradeRouteConnections(pOriginCity);
@@ -724,7 +958,7 @@ bool CvGameTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Domai
 	 {
 		 pTrade->UpdateTradePlots();
 	 }
-	 if(m_aTradeConnections[iNewTradeRouteIndex].m_aPlotList.size() > 0)
+	 if(!m_aTradeConnections[iNewTradeRouteIndex].m_aPlotList.empty())
 	 {
 		for (uint ui = 0; ui < m_aTradeConnections[iNewTradeRouteIndex].m_aPlotList.size(); ui++)
 		{
@@ -745,24 +979,34 @@ bool CvGameTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Domai
 	return true;
 }
 
+bool CvGameTrade::IsValidTradeDomain(DomainTypes eDomain) const
+{
+	switch (eDomain)
+	{
+		case DOMAIN_LAND:
+		case DOMAIN_SEA:
+			return true;
+
+		default:
+			return false;
+	}
+}
+
 //	--------------------------------------------------------------------------------
 bool CvGameTrade::IsValidTradeRoutePath(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, SPath* pPath, bool bWarCheck)
 {
-	SPath path;
-	//if we did not get an external pointer, make up our own
-	if (!pPath)
-		pPath = &path;
-
 	if (bWarCheck && GET_PLAYER(pOriginCity->getOwner()).IsAtWarWith(pDestCity->getOwner()))
 		return false;
 
-	if (HavePotentialTradePath(eDomain==DOMAIN_SEA,pOriginCity,pDestCity,pPath))
+	//get path info from cache
+	STradePathInfo sPathInfo;
+	if (HavePotentialTradePath(eDomain == DOMAIN_SEA, pOriginCity, pDestCity, sPathInfo, pPath))
 	{
 		// check if beyond the origin player's trade range
 		int iMaxNormDist = GET_PLAYER(pOriginCity->getOwner()).GetTrade()->GetTradeRouteRange(eDomain, pOriginCity);
 
-		int iNormDist = pPath->iNormalizedDistanceRaw;
-		if (iNormDist>0 && iNormDist<=iMaxNormDist*SPath::getNormalizedDistanceBase())
+		int iNormDist = sPathInfo.iNormalizedDistanceRaw;
+		if (iNormDist>0 && iNormDist <= iMaxNormDist*SPath::getNormalizedDistanceBase())
 			return true;
 	}
 
@@ -772,20 +1016,17 @@ bool CvGameTrade::IsValidTradeRoutePath(CvCity* pOriginCity, CvCity* pDestCity, 
 //	--------------------------------------------------------------------------------
 int CvGameTrade::GetValidTradeRoutePathLength(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, SPath* pPath, bool bWarCheck)
 {
-	SPath path;
-	//if we did not get an external pointer, make up our own
-	if (!pPath)
-		pPath = &path;
-
 	if (bWarCheck && GET_PLAYER(pOriginCity->getOwner()).IsAtWarWith(pDestCity->getOwner()))
 		return false;
 
-	if (HavePotentialTradePath(eDomain == DOMAIN_SEA, pOriginCity, pDestCity, pPath))
+	//get path info from cache
+	STradePathInfo sPathInfo;
+	if (HavePotentialTradePath(eDomain == DOMAIN_SEA, pOriginCity, pDestCity, sPathInfo, pPath))
 	{
 		// check if beyond the origin player's trade range
 		int iMaxNormDist = GET_PLAYER(pOriginCity->getOwner()).GetTrade()->GetTradeRouteRange(eDomain, pOriginCity);
 
-		int iNormDist = pPath->iNormalizedDistanceRaw;
+		int iNormDist = sPathInfo.iNormalizedDistanceRaw;
 		if (iNormDist>0 && iNormDist <= iMaxNormDist*SPath::getNormalizedDistanceBase())
 			return iNormDist;
 	}
@@ -1124,6 +1365,9 @@ bool CvGameTrade::ClearTradeRoute(int iIndex)
 	//reset to default
 	kTradeConnection = TradeConnection();
 
+	//the cached route counts still include this route (same as in CreateTradeRoute)
+	GET_PLAYER(eOriginPlayer).GetTrade()->ResetTradeStats();
+	GET_PLAYER(eDestPlayer).GetTrade()->ResetTradeStats();
 	GET_PLAYER(eOriginPlayer).GetTrade()->UpdateTradeConnectionValues();
 	GET_PLAYER(eDestPlayer).GetTrade()->UpdateTradeConnectionValues();
 
@@ -1166,16 +1410,21 @@ void CvGameTrade::UpdateTradePlots()
 int CvGameTrade::GetTradeRouteTurns(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, int* piCircuitsToComplete)
 {
 	// calculate distance
-	SPath path;
-	bool bTradeAvailable = GC.getGame().GetGameTrade()->IsValidTradeRoutePath(pOriginCity, pDestCity, eDomain, &path);
+	bool bTradeAvailable = GC.getGame().GetGameTrade()->IsValidTradeRoutePath(pOriginCity, pDestCity, eDomain);
 	if (!bTradeAvailable)
 		return -1;
-	int iDistance = path.length();
+
+	const STradePathInfo* pPath = GetCachedTradePathInfo(pOriginCity, pDestCity, eDomain);
+	ASSERT(pPath, "Trade route path valid, but no path found in cache");
+	if (!pPath)
+		return -1;
+
+	int iDistance = pPath->iPathLength;
 	CvPlayer& kOriginPlayer = GET_PLAYER(pOriginCity->getOwner());
 
 	// calculate turns per circuit
 	int iRawSpeed = kOriginPlayer.GetTrade()->GetTradeRouteSpeed(eDomain);
-	int iSpeedFactor = (100 * SPath::getNormalizedDistanceBase() * path.length()) / max(1,path.iNormalizedDistanceRaw);
+	int iSpeedFactor = (100 * SPath::getNormalizedDistanceBase() * pPath->iPathLength) / max(1,pPath->iNormalizedDistanceRaw);
 	int iRouteSpeed = int(0.5f + iSpeedFactor*iRawSpeed / 100.f);
 
 	float fTurnsPerCircuit = 1;
@@ -1663,40 +1912,31 @@ void CvGameTrade::BuildTechDifference ()
 }
 
 //	--------------------------------------------------------------------------------
-int CvGameTrade::GetTechDifference (PlayerTypes ePlayer, PlayerTypes ePlayer2)
+int CvGameTrade::GetTechDifference(PlayerTypes ePlayer, PlayerTypes ePlayer2)
 {
-	if(GC.getGame().isOption(GAMEOPTION_NO_SCIENCE))
-	{
+	if (GC.getGame().isOption(GAMEOPTION_NO_SCIENCE))
 		return 0;
-	}
 
-	if (GET_PLAYER(ePlayer).isMinorCiv() || GET_PLAYER(ePlayer).isBarbarian())
-	{
+	if (GET_PLAYER(ePlayer).isMinorCiv() || GET_PLAYER(ePlayer).isBarbarian() || GET_PLAYER(ePlayer2).isBarbarian())
 		return 0;
-	}
 
-	if (GET_PLAYER(ePlayer2).isMinorCiv() || GET_PLAYER(ePlayer2).isBarbarian())
+	if (GET_PLAYER(ePlayer2).isMinorCiv())
 	{
-		if(GET_PLAYER(ePlayer2).isMinorCiv())
+		if (GET_PLAYER(ePlayer2).GetMinorCivAI()->GetAlly() == ePlayer)
 		{
-			if(GET_PLAYER(ePlayer2).GetMinorCivAI()->GetAlly() == ePlayer)
-			{
-				int iAllyScience = /*1*/ GD_INT_GET(TRADE_ROUTE_CS_ALLY_SCIENCE_DELTA);
-				if(iAllyScience <= 0)
-				{
-					return 0;
-				}
-				return iAllyScience;
-			}
-			else if(GET_PLAYER(ePlayer2).GetMinorCivAI()->IsFriends(ePlayer))
-			{
-				int iFriendScience = /*0*/ GD_INT_GET(TRADE_ROUTE_CS_FRIEND_SCIENCE_DELTA);
-				if(iFriendScience <= 0)
-				{
-					return 0;
-				}
-				return iFriendScience;
-			}
+			int iAllyScience = /*1*/ GD_INT_GET(TRADE_ROUTE_CS_ALLY_SCIENCE_DELTA);
+			if (iAllyScience <= 0)
+				return 0;
+
+			return iAllyScience;
+		}
+		else if (GET_PLAYER(ePlayer2).GetMinorCivAI()->IsFriends(ePlayer))
+		{
+			int iFriendScience = /*0*/ GD_INT_GET(TRADE_ROUTE_CS_FRIEND_SCIENCE_DELTA);
+			if (iFriendScience <= 0)
+				return 0;
+
+			return iFriendScience;
 		}
 
 		return 0;
@@ -1749,7 +1989,7 @@ void CvGameTrade::BuildPolicyDifference()
 				CvPlayerPolicies* pPlayerPolicies1 = GET_PLAYER(ePlayer1).GetPlayerPolicies();
 				CvPlayerPolicies* pPlayerPolicies2 = GET_PLAYER(ePlayer2).GetPlayerPolicies();
 				
-				int iPolicyDifference = pPlayerPolicies2->GetNumPoliciesOwned(true, true) - pPlayerPolicies1->GetNumPoliciesOwned(true, true);
+				int iPolicyDifference = pPlayerPolicies2->GetNumPoliciesOwned(true, false, true) - pPlayerPolicies1->GetNumPoliciesOwned(true, false, true);
 
 				m_aaiPolicyDifference[uiPlayer1][uiPlayer2] = iPolicyDifference;
 			}
@@ -1761,37 +2001,28 @@ void CvGameTrade::BuildPolicyDifference()
 int CvGameTrade::GetPolicyDifference(PlayerTypes ePlayer, PlayerTypes ePlayer2)
 {
 	if (GC.getGame().isOption(GAMEOPTION_NO_POLICIES))
-	{
 		return 0;
-	}
 
-	if (GET_PLAYER(ePlayer).isMinorCiv() || GET_PLAYER(ePlayer).isBarbarian())
-	{
+	if (GET_PLAYER(ePlayer).isMinorCiv() || GET_PLAYER(ePlayer).isBarbarian() || GET_PLAYER(ePlayer2).isBarbarian())
 		return 0;
-	}
 
-	if (GET_PLAYER(ePlayer2).isMinorCiv() || GET_PLAYER(ePlayer2).isBarbarian())
+	if (GET_PLAYER(ePlayer2).isMinorCiv())
 	{
-		if (GET_PLAYER(ePlayer2).isMinorCiv())
+		if (GET_PLAYER(ePlayer2).GetMinorCivAI()->GetAlly() == ePlayer)
 		{
-			if (GET_PLAYER(ePlayer2).GetMinorCivAI()->GetAlly() == ePlayer)
-			{
-				int iAllyCulture = /*1*/ GD_INT_GET(TRADE_ROUTE_CS_ALLY_CULTURE_DELTA);
-				if (iAllyCulture <= 0)
-				{
-					return 0;
-				}
-				return 	iAllyCulture;
-			}
-			else if (GET_PLAYER(ePlayer2).GetMinorCivAI()->IsFriends(ePlayer))
-			{
-				int iFriendCulture = /*0*/ GD_INT_GET(TRADE_ROUTE_CS_FRIEND_CULTURE_DELTA);
-				if (iFriendCulture <= 0)
-				{
-					return 0;
-				}
-				return 	iFriendCulture;
-			}
+			int iAllyCulture = /*1*/ GD_INT_GET(TRADE_ROUTE_CS_ALLY_CULTURE_DELTA);
+			if (iAllyCulture <= 0)
+				return 0;
+
+			return iAllyCulture;
+		}
+		else if (GET_PLAYER(ePlayer2).GetMinorCivAI()->IsFriends(ePlayer))
+		{
+			int iFriendCulture = /*0*/ GD_INT_GET(TRADE_ROUTE_CS_FRIEND_CULTURE_DELTA);
+			if (iFriendCulture <= 0)
+				return 0;
+
+			return iFriendCulture;
 		}
 
 		return 0;
@@ -1800,12 +2031,11 @@ int CvGameTrade::GetPolicyDifference(PlayerTypes ePlayer, PlayerTypes ePlayer2)
 	return m_aaiPolicyDifference[ePlayer][ePlayer2];
 }
 
-bool CvGameTrade::IsRecalledUnit (int iIndex) {
+bool CvGameTrade::IsRecalledUnit(int iIndex)
+{
 	PRECONDITION(iIndex >= 0 && iIndex < (int)m_aTradeConnections.size(), "iIndex out of bounds");
 	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
-	{
 		return false;
-	}
 
 	TradeConnection &kTradeConnection = m_aTradeConnections[iIndex];
 	return kTradeConnection.m_bTradeUnitRecalled;
@@ -1813,30 +2043,27 @@ bool CvGameTrade::IsRecalledUnit (int iIndex) {
 
 //	--------------------------------------------------------------------------------
 /// recall a trade unit
-void CvGameTrade::RecallUnit (int iIndex, bool bImmediate) {
+void CvGameTrade::RecallUnit(int iIndex, bool bImmediate)
+{
 	PRECONDITION(iIndex >= 0 && iIndex < (int)m_aTradeConnections.size(), "iIndex out of bounds");
 	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
-	{
 		return;
-	}
 
 	TradeConnection &kTradeConnection = m_aTradeConnections[iIndex];
 	kTradeConnection.m_iCircuitsCompleted = kTradeConnection.m_iCircuitsToComplete-1;
 	kTradeConnection.m_bTradeUnitRecalled = true;
 
-	if (bImmediate) {
+	if (bImmediate)
 		kTradeConnection.m_bTradeUnitMovingForward = false;
-	}
 }
 
 //	--------------------------------------------------------------------------------
 /// end a trade route
-void CvGameTrade::EndTradeRoute (int iIndex) {
+void CvGameTrade::EndTradeRoute(int iIndex)
+{
 	PRECONDITION(iIndex >= 0 && iIndex < (int)m_aTradeConnections.size(), "iIndex out of bounds");
 	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
-	{
 		return;
-	}
 
 	TradeConnection &kTradeConnection = m_aTradeConnections[iIndex];
 	kTradeConnection.m_iCircuitsCompleted = kTradeConnection.m_iCircuitsToComplete;
@@ -1845,7 +2072,7 @@ void CvGameTrade::EndTradeRoute (int iIndex) {
 
 //	--------------------------------------------------------------------------------
 /// move a trade unit along its path for all its movement points
-bool CvGameTrade::MoveUnit (int iIndex) 
+bool CvGameTrade::MoveUnit(int iIndex) 
 {
 	PRECONDITION(iIndex >= 0 && iIndex < (int)m_aTradeConnections.size(), "iIndex out of bounds");
 	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
@@ -1906,7 +2133,7 @@ bool CvGameTrade::MoveUnit (int iIndex)
 								CvCity* pDestCity = GC.getMap().plot(pTradeConnection->m_iDestX, pTradeConnection->m_iDestY)->getPlotCity();
 								PlayerTypes eDestPlayer = pDestCity->getOwner();
 
-								if (pDestCity != NULL && eDestPlayer != NO_PLAYER && GET_PLAYER(eDestPlayer).isBarbarian() == false && pkUnit->plot()->getOwner() == eDestPlayer)
+								if (pDestCity != NULL && eDestPlayer != NO_PLAYER && !GET_PLAYER(eDestPlayer).isBarbarian() && pkUnit->plot()->getOwner() == eDestPlayer)
 								{
 									GET_PLAYER(eDestPlayer).doInstantYield(
 										INSTANT_YIELD_TYPE_TR_MOVEMENT_IN_FOREIGN, false, NO_GREATPERSON, NO_BUILDING, 0, true,
@@ -1951,7 +2178,7 @@ bool CvGameTrade::StepTradeUnitLocation(int& iLocationIndex, bool& bMovingForwar
 
 //	--------------------------------------------------------------------------------
 /// move a trade unit a single step along its path (called by MoveUnit)
-bool CvGameTrade::StepUnit (int iIndex)
+bool CvGameTrade::StepUnit(int iIndex)
 {
 	PRECONDITION(iIndex >= 0 && iIndex < (int)m_aTradeConnections.size(), "iIndex out of bounds");
 	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
@@ -2022,9 +2249,7 @@ void CvGameTrade::CreateTradeUnitForRoute(int iIndex)
 {
 	PRECONDITION(iIndex >= 0 && iIndex < (int)m_aTradeConnections.size(), "iIndex out of bounds");
 	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
-	{
 		return;
-	}
 
 	TradeConnection& kTradeConnection = m_aTradeConnections[iIndex];
 
@@ -2092,7 +2317,9 @@ void CvGameTrade::DisplayTemporaryPopupTradeRoute(int iDestX, int iDestY, TradeC
 	CvPlot* pDestPlot = GC.getMap().plot(iDestX, iDestY);
 	if (pOriginPlot && pDestPlot && pOriginPlot->isCity() && pDestPlot->isCity())
 	{
-		if (HavePotentialTradePath(eDomain==DOMAIN_SEA,pOriginPlot->getPlotCity(),pDestPlot->getPlotCity(),&path))
+		//get path info from cache
+		STradePathInfo sPathInfo;
+		if (HavePotentialTradePath(eDomain == DOMAIN_SEA, pOriginPlot->getPlotCity(), pDestPlot->getPlotCity(), sPathInfo, &path))
 		{
 			size_t n = path.vPlots.size();
 			if (n>0 && n<=MAX_PLOTS_TO_DISPLAY)
@@ -2124,6 +2351,50 @@ void CvGameTrade::HideTemporaryPopupTradeRoute(int iPlotX, int iPlotY, TradeConn
 	{
 		gDLL->TradeVisuals_DeactivatePopupRoute();
 		gDLL->TradeVisuals_DestroyRoute(TEMPORARY_POPUPROUTE_ID,GC.getGame().getActivePlayer());
+	}
+}
+
+//	----------------------------------------------------------------------------
+/// Send a route to the EXE's trade route overlay, but only if the active player owns it.
+/// The EXE keeps at most 256 route visuals for the whole game and draws only the active player's,
+/// so the other players' routes would fill its table and the active player's new routes would not be drawn.
+void CvGameTrade::SendTradeRouteVisual(int iIndex) const
+{
+	if (iIndex < 0 || iIndex >= (int)m_aTradeConnections.size())
+		return;
+
+	const TradeConnection& kConnection = m_aTradeConnections[iIndex];
+	if (kConnection.m_eOriginOwner != GC.getGame().getActivePlayer())
+		return;
+
+	int nPlots = std::min(MAX_PLOTS_TO_DISPLAY, (int)kConnection.m_aPlotList.size());
+	if (nPlots <= 0)
+		return;
+
+	int plotsX[MAX_PLOTS_TO_DISPLAY];
+	int plotsY[MAX_PLOTS_TO_DISPLAY];
+	for (int i = 0; i < nPlots; i++)
+	{
+		plotsX[i] = kConnection.m_aPlotList[i].m_iX;
+		plotsY[i] = kConnection.m_aPlotList[i].m_iY;
+	}
+
+	gDLL->TradeVisuals_NewRoute(iIndex, kConnection.m_eOriginOwner, kConnection.m_eConnectionType, nPlots, plotsX, plotsY);
+	gDLL->TradeVisuals_UpdateRouteDirection(iIndex, kConnection.m_bTradeUnitMovingForward);
+}
+
+//	----------------------------------------------------------------------------
+/// After the active player changed (hotseat, observer): drop the old route visuals and send the new active player's
+void CvGameTrade::RefreshTradeRouteVisuals() const
+{
+	for (int i = 0; i < (int)m_aTradeConnections.size(); i++)
+	{
+		if (!m_aTradeConnections[i].m_aPlotList.empty())
+		{
+			// a route that was never sent is not in the EXE's table, and destroying it there does nothing
+			gDLL->TradeVisuals_DestroyRoute(i, m_aTradeConnections[i].m_eOriginOwner);
+			SendTradeRouteVisual(i);
+		}
 	}
 }
 
@@ -2206,22 +2477,9 @@ FDataStream& operator>>(FDataStream& loadFrom, CvGameTrade& writeTo)
 	CvStreamLoadVisitor serialVisitor(loadFrom);
 	CvGameTrade::Serialize(writeTo, serialVisitor);
 
-	int plotsX[MAX_PLOTS_TO_DISPLAY];
-	int plotsY[MAX_PLOTS_TO_DISPLAY];
 	for (int i = 0; i < int(writeTo.m_aTradeConnections.size()); ++i)
 	{
-		int nPlots = std::min(MAX_PLOTS_TO_DISPLAY, int(writeTo.m_aTradeConnections[i].m_aPlotList.size()));
-		if (nPlots > 0)
-		{
-			for (int i2=0; i2<nPlots; i2++)
-			{
-				plotsX[i2] = writeTo.m_aTradeConnections[i].m_aPlotList[i2].m_iX;
-				plotsY[i2] = writeTo.m_aTradeConnections[i].m_aPlotList[i2].m_iY;
-			}
-
-			gDLL->TradeVisuals_NewRoute(i,writeTo.m_aTradeConnections[i].m_eOriginOwner,writeTo.m_aTradeConnections[i].m_eConnectionType,nPlots,plotsX,plotsY);
-			gDLL->TradeVisuals_UpdateRouteDirection(i, writeTo.m_aTradeConnections[i].m_bTradeUnitMovingForward);
-		}
+		writeTo.SendTradeRouteVisual(i);
 	}
 
 	return loadFrom;
@@ -2329,6 +2587,8 @@ void CvPlayerTrade::Reset(void)
 	m_pPlayer = NULL;
 	m_aRecentlyExpiredConnections.clear();
 	m_aTradeConnectionWasPlundered.clear();
+	m_tradeStats.reset();
+	m_tradeStatsUi.reset();
 }
 
 //	--------------------------------------------------------------------------------
@@ -2818,7 +3078,7 @@ int CvPlayerTrade::GetTradeConnectionResourceValueTimes100(const TradeConnection
 	}
 	else
 	{
-		return 0;	
+		return 0;
 	}
 
 	return 0;
@@ -4037,6 +4297,8 @@ int CvPlayerTrade::GetTradeConnectionValueTimes100 (const TradeConnection& kTrad
 void CvPlayerTrade::ResetTradeStats()
 {
 	m_tradeStats.reset();
+	//only mark the UI copy stale: the UI thread may be reading its maps right now
+	m_tradeStatsUi.iTurnSliceBuilt = -1;
 }
 
 //	--------------------------------------------------------------------------------
@@ -4219,6 +4481,32 @@ bool CvPlayerTrade::CanCreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, 
 	return pTrade->CanCreateTradeRoute(pOriginCity, pDestCity, eDomain, eConnectionType, bIgnoreExisting, bCheckPath);
 }
 
+// Can any of our cities trade with pDestCity via eDomain using eConnectionType?
+bool CvPlayerTrade::CanCreateTradeRoute(CvCity* pDestCity, TradeConnectionType eConnectionType, DomainTypes eDomain, bool bIgnoreExisting)
+{
+	if (eDomain != NO_DOMAIN && !GC.getGame().GetGameTrade()->IsValidTradeDomain(eDomain))
+		return false;
+
+	for (int i = 0; i < NUM_DOMAIN_TYPES; i++)
+	{
+		DomainTypes eLoopDomain = static_cast<DomainTypes>(i);
+		if (!GC.getGame().GetGameTrade()->IsValidTradeDomain(eLoopDomain))
+			continue;
+
+		if (eDomain != NO_DOMAIN && eDomain != eLoopDomain)
+			continue;
+
+		int iCityLoop = 0;
+		for (CvCity* pLoopCity = m_pPlayer->firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iCityLoop))
+		{
+			if (CanCreateTradeRoute(pLoopCity, pDestCity, eLoopDomain, eConnectionType, bIgnoreExisting))
+				return true;
+		}
+	}
+
+	return false;
+}
+
 //	--------------------------------------------------------------------------------
 bool CvPlayerTrade::CanCreateTradeRoute(PlayerTypes eOtherPlayer, DomainTypes eDomain)
 {
@@ -4288,9 +4576,6 @@ bool CvPlayerTrade::CanCreateTradeRoute(DomainTypes eDomain) const
 //	--------------------------------------------------------------------------------
 bool CvPlayerTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, TradeConnectionType eConnectionType) const
 {
-	int plotsX[MAX_PLOTS_TO_DISPLAY];
-	int plotsY[MAX_PLOTS_TO_DISPLAY];
-
 	CvGameTrade* pTrade = GC.getGame().GetGameTrade();
 	int iRouteID = -1;
 	bool bResult = pTrade->CreateTradeRoute(pOriginCity, pDestCity, eDomain, eConnectionType, iRouteID);
@@ -4305,15 +4590,7 @@ bool CvPlayerTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Dom
 		int nPlots = pTrade->GetTradeConnection(iRouteIndex).m_aPlotList.size();
 		if (nPlots > 0)
 		{
-			if (nPlots > MAX_PLOTS_TO_DISPLAY)
-				nPlots = MAX_PLOTS_TO_DISPLAY;
-			for (uint ui = 0; ui < (uint)nPlots; ui++) 
-			{
-				plotsX[ui] = pTrade->GetTradeConnection(iRouteIndex).m_aPlotList[ui].m_iX;
-				plotsY[ui] = pTrade->GetTradeConnection(iRouteIndex).m_aPlotList[ui].m_iY;
-			}
-			gDLL->TradeVisuals_NewRoute(iRouteIndex, m_pPlayer->GetID(),pTrade->GetTradeConnection(iRouteIndex).m_eConnectionType, nPlots, plotsX, plotsY);
-			gDLL->TradeVisuals_UpdateRouteDirection(iRouteIndex, pTrade->GetTradeConnection(iRouteIndex).m_bTradeUnitMovingForward);
+			pTrade->SendTradeRouteVisual(iRouteIndex);
 			if(eConnectionType != TRADE_CONNECTION_INTERNATIONAL)
 			{
 				m_pPlayer->GetTreasury()->DoInternalTradeRouteGoldBonus();
@@ -4405,12 +4682,24 @@ const TradeConnection* CvPlayerTrade::GetTradeConnection(CvCity* pOriginCity, Cv
 	return NULL;
 }
 
-void CvPlayerTrade::UpdateTradeStats()
+CvPlayerTrade::SPlayerTradeStats& CvPlayerTrade::UpdateTradeStats()
 {
-	if (m_tradeStats.iTurnSliceBuilt == GC.getGame().getTurnSlice())
-		return;
+	bool bGameCoreThread = gDLL->IsGameCoreThread();
+	SPlayerTradeStats& stats = bGameCoreThread ? m_tradeStats : m_tradeStatsUi;
+	if (stats.iTurnSliceBuilt == GC.getGame().getTurnSlice())
+		return stats;
 
-	ResetTradeStats();
+	//the UI thread rebuilds under the game core lock, which route changes (ResetTradeStats) run under, so none can
+	//land in the middle. If the game core holds it right now, keep the old counts and rebuild on a later call
+	bool bTookLock = false;
+	if (!bGameCoreThread && !gDLL->HasGameCoreLock())
+	{
+		if (!gDLL->TryGameCoreLock())
+			return stats;
+		bTookLock = true;
+	}
+
+	stats.reset();
 
 	CvGameTrade* pTrade = GC.getGame().GetGameTrade();
 	for (uint ui = 0; ui < pTrade->GetNumTradeConnections(); ui++)
@@ -4422,32 +4711,35 @@ void CvPlayerTrade::UpdateTradeStats()
 		CvPlayer& kDestinationPlayer = GET_PLAYER(connection.m_eDestOwner);
 
 		if (connection.m_eOriginOwner == m_pPlayer->GetID() && kDestinationPlayer.GetID() != NO_PLAYER && kDestinationPlayer.isMinorCiv())
-			m_tradeStats.iMinorTRs++;
+			stats.iMinorTRs++;
 
 		if (connection.m_eOriginOwner == m_pPlayer->GetID() && connection.m_eDestOwner == m_pPlayer->GetID())
-			m_tradeStats.iInternalTRs++;
+			stats.iInternalTRs++;
 
 		if (connection.m_eOriginOwner == m_pPlayer->GetID() && connection.m_eDestOwner != m_pPlayer->GetID())
-			m_tradeStats.iInternationalTRsOut++;
+			stats.iInternationalTRsOut++;
 
 		if (connection.m_eOriginOwner != m_pPlayer->GetID() && connection.m_eDestOwner == m_pPlayer->GetID())
-			m_tradeStats.iInternationalTRsIn++;
+			stats.iInternationalTRsIn++;
 
 		if (connection.m_eOriginOwner == m_pPlayer->GetID())
-			m_tradeStats.nRoutesFromCity[connection.m_iOriginID]++;
+			stats.nRoutesFromCity[connection.m_iOriginID]++;
 
 		if (connection.m_eDestOwner == m_pPlayer->GetID())
-			m_tradeStats.nRoutesToCity[connection.m_iDestID]++;
+			stats.nRoutesToCity[connection.m_iDestID]++;
 	}
 
-	m_tradeStats.iTurnSliceBuilt = GC.getGame().getTurnSlice();
-	}
+	stats.iTurnSliceBuilt = GC.getGame().getTurnSlice();
+	if (bTookLock)
+		gDLL->ReleaseGameCoreLock();
+	return stats;
+}
 
 //Returns the number of city state trade routes connected to a city
 int CvPlayerTrade::GetNumberOfCityStateTradeRoutes()
 {
-	UpdateTradeStats();
-	return m_tradeStats.iMinorTRs;
+	SPlayerTradeStats& stats = UpdateTradeStats();
+	return stats.iMinorTRs;
 }
 
 int CvPlayerTrade::GetNumberOfCityStateTradeRoutesFromCity(CvCity* pCity) const
@@ -4478,8 +4770,8 @@ int CvPlayerTrade::GetNumberOfTradeRoutesFromCity(const CvCity* pCity)
 	if (!pCity)
 		return 0;
 
-	UpdateTradeStats();
-	return m_tradeStats.nRoutesFromCity[pCity->GetID()];
+	SPlayerTradeStats& stats = UpdateTradeStats();
+	return stats.nRoutesFromCity[pCity->GetID()];
 }
 
 int CvPlayerTrade::GetNumberOfTradeRoutesCity(const CvCity* pCity)
@@ -4487,8 +4779,8 @@ int CvPlayerTrade::GetNumberOfTradeRoutesCity(const CvCity* pCity)
 	if (!pCity)
 		return 0;
 
-	UpdateTradeStats();
-	return m_tradeStats.nRoutesToCity[pCity->GetID()] + m_tradeStats.nRoutesFromCity[pCity->GetID()];
+	SPlayerTradeStats& stats = UpdateTradeStats();
+	return stats.nRoutesToCity[pCity->GetID()] + stats.nRoutesFromCity[pCity->GetID()];
 }
 
 bool CvPlayerTrade::IsCityAlreadyConnectedByTrade(CvCity* pOtherCity) const
@@ -4514,22 +4806,22 @@ bool CvPlayerTrade::IsCityAlreadyConnectedByTrade(CvCity* pOtherCity) const
 //Returns the number of internal trade routes in your empire
 int CvPlayerTrade::GetNumberOfInternalTradeRoutes()
 {
-	UpdateTradeStats();
-	return m_tradeStats.iInternalTRs;
+	SPlayerTradeStats& stats = UpdateTradeStats();
+	return stats.iInternalTRs;
 }
 
 //Returns the number of international trade routes to other empires
 int CvPlayerTrade::GetNumberOfInternationalTradeRoutes(bool bOutgoing)
 {
-	UpdateTradeStats();
-	return bOutgoing ? m_tradeStats.iInternationalTRsOut : m_tradeStats.iInternationalTRsIn;
+	SPlayerTradeStats& stats = UpdateTradeStats();
+	return bOutgoing ? stats.iInternationalTRsOut : stats.iInternationalTRsIn;
 }
 
 //Returns the number of trade routes in your empire
 int CvPlayerTrade::GetNumberOfTradeRoutes()
 {
-	UpdateTradeStats();
-	return m_tradeStats.iInternalTRs + m_tradeStats.iInternationalTRsOut;
+	SPlayerTradeStats& stats = UpdateTradeStats();
+	return stats.iInternalTRs + stats.iInternationalTRsOut;
 }
 
 //	--------------------------------------------------------------------------------
@@ -4703,7 +4995,7 @@ bool CvPlayerTrade::ContainsOpposingPlayerTradeUnit(const CvPlot* pPlot)
 {
 	std::vector<int> aiTradeConnectionIDs;
 	aiTradeConnectionIDs = GetOpposingTradeUnitsAtPlot(pPlot, true);
-	return static_cast<bool>(aiTradeConnectionIDs.size() > 0);
+	return static_cast<bool>(!aiTradeConnectionIDs.empty());
 }
 
 //	--------------------------------------------------------------------------------
@@ -4717,7 +5009,7 @@ bool CvPlayerTrade::ContainsEnemyTradeUnit(const CvPlot* pPlot)
 {
 	std::vector<int> aiTradeConnectionIDs;
 	aiTradeConnectionIDs = GetEnemyTradeUnitsAtPlot(pPlot, true);
-	return static_cast<bool>(aiTradeConnectionIDs.size() > 0);
+	return static_cast<bool>(!aiTradeConnectionIDs.empty());
 }
 
 //	--------------------------------------------------------------------------------
@@ -4965,7 +5257,7 @@ bool CvPlayerTrade::PlunderTradeRoute(int iTradeConnectionID, CvUnit* pUnit)
 	if (MOD_EVENTS_TRADE_ROUTE_PLUNDERED)
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_PlayerPlunderedTradeRoute, pUnit->getOwner(), pUnit->GetID(), iPlunderGoldValue, pOriginCity->getOwner(), pOriginCity->GetID(), pDestCity->getOwner(), pDestCity->GetID(), eConnectionType, eDomain);
 
-	 if(pTradeConnection->m_aPlotList.size() > 0)
+	 if(!pTradeConnection->m_aPlotList.empty())
 	 {
 		for (uint ui = 0; ui < pTradeConnection->m_aPlotList.size(); ui++)
 		{
@@ -5010,8 +5302,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 		{
 			if (CanCreateTradeRoute(pOriginCity, pDestCity, eDomain, TRADE_CONNECTION_INTERNATIONAL, false, false))
 			{
-				SPath outPath;
-				int iLength = GC.getGame().GetGameTrade()->GetValidTradeRoutePathLength(pOriginCity, pDestCity, eDomain, &outPath);
+				int iLength = GC.getGame().GetGameTrade()->GetValidTradeRoutePathLength(pOriginCity, pDestCity, eDomain);
 
 				if (iLength <= 0)
 					continue;
@@ -5280,7 +5571,8 @@ int CvPlayerTrade::GetNumTradeUnits(bool bIncludeBeingBuilt) const
 //	--------------------------------------------------------------------------------
 int CvPlayerTrade::GetNumTradeUnitsRemaining (bool bIncludeBeingBuilt)
 {
-	return (GetNumTradeRoutesPossible() - GetNumTradeUnits(bIncludeBeingBuilt));
+	//result may be negative - make sure the subtraction happens in signed arithmetic
+	return ((int)GetNumTradeRoutesPossible() - GetNumTradeUnits(bIncludeBeingBuilt));
 }
 
 //	--------------------------------------------------------------------------------
@@ -5490,6 +5782,10 @@ std::vector<CvString> CvPlayerTrade::GetPlotToolTips (CvPlot* pPlot)
 		else
 		{
 			int iTradeUnitIndex = pConnection->m_iTradeUnitLocationIndex;
+			ASSERT(!pConnection->m_aPlotList.empty(), "A trade route has an empty plot list.");
+			if (pConnection->m_aPlotList.empty())
+				return aToolTips;
+
 			int iTradeUnitX = pConnection->m_aPlotList[iTradeUnitIndex].m_iX;
 			int iTradeUnitY = pConnection->m_aPlotList[iTradeUnitIndex].m_iY;
 			if (iTradeUnitX == iX && iTradeUnitY == iY)
@@ -5737,72 +6033,558 @@ void CvTradeAI::DoTurn()
 
 }
 
-/// Get all available TR
-void CvTradeAI::GetAvailableTR(TradeConnectionList& aTradeConnectionList, bool bSkipExisting)
+struct SortTR
 {
+	bool operator()(CvTradeAI::TRSortElement const& a, CvTradeAI::TRSortElement const& b) const
+	{
+		return a.m_iScore > b.m_iScore;
+	}
+};
+
+/// Prioritize TRs
+void CvTradeAI::GetPrioritizedTradeRoutes(TradeConnectionList& aTradeConnectionList, bool bSkipExisting, bool bHaveCaravans, bool bHaveCargoShips)
+{
+	if (m_pPlayer->getNumCities() == 0)
+		return;
+
+	// Reset values.
+	int iOriginCityLoop = 0;
+	for (CvCity* pOriginLoopCity = m_pPlayer->firstCity(&iOriginCityLoop); pOriginLoopCity != NULL; pOriginLoopCity = m_pPlayer->nextCity(&iOriginCityLoop))
+	{
+		pOriginLoopCity->SetTradePrioritySea(0);
+		pOriginLoopCity->SetTradePriorityLand(0);
+	}
+
+	GetAvailableTR(aTradeConnectionList, bSkipExisting, bHaveCaravans, bHaveCargoShips);
+
+	// if the list is empty, bail
+	if (aTradeConnectionList.empty())
+		return;
+
+	// score TR
+	std::vector<TRSortElement> aProductionSortedTR;
+	std::vector<TRSortElement> aFoodSortedTR;
+	std::vector<TRSortElement> aWonderSortedTR;
+	std::vector<TRSortElement> aGoldSortedTR;
+	std::vector<TRSortElement> aGoldInternalSortedTR;
+
+	// Reserve upper bounds up front - growth reallocation of the fat TRSortElement vectors can fail
+	// when the 32-bit address space is nearly exhausted in the late game.
+	uint uiProductionRoutes = 0;
+	uint uiFoodRoutes = 0;
+	uint uiWonderRoutes = 0;
+	uint uiInternationalRoutes = 0;
+	uint uiGoldInternalRoutes = 0;
+	for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+	{
+		switch (aTradeConnectionList[ui].m_eConnectionType)
+		{
+		case TRADE_CONNECTION_PRODUCTION:
+			uiProductionRoutes++;
+			break;
+		case TRADE_CONNECTION_FOOD:
+			uiFoodRoutes++;
+			break;
+		case TRADE_CONNECTION_WONDER_RESOURCE:
+			uiWonderRoutes++;
+			break;
+		case TRADE_CONNECTION_INTERNATIONAL:
+			uiInternationalRoutes++;
+			break;
+		case TRADE_CONNECTION_GOLD_INTERNAL:
+			uiGoldInternalRoutes++;
+			break;
+		default:
+			break;
+		}
+	}
+	aProductionSortedTR.reserve(uiProductionRoutes);
+	aFoodSortedTR.reserve(uiFoodRoutes);
+	aWonderSortedTR.reserve(uiWonderRoutes);
+	aGoldSortedTR.reserve(uiInternationalRoutes);
+	aGoldInternalSortedTR.reserve(uiGoldInternalRoutes);
+
+	// PRODUCTION PRODUCTION PRODUCTION PRODUCTION
+	// - Search for wonder city
+	// - Search for Utopia Project city
+	// - Search for spaceship city
+	bool bFoundPriorityTarget = false;
+	std::set<int> siProductionTargetCities;
+	CvCity* pWonderCity = m_pPlayer->GetCitySpecializationAI()->GetWonderBuildCity();
+	if (pWonderCity)
+		siProductionTargetCities.insert(pWonderCity->GetID());
+
+	ProjectTypes eUtopia = (ProjectTypes)GC.getInfoTypeForString("PROJECT_UTOPIA_PROJECT", true);
+	int iCityLoop = 0;
+	for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+	{
+		// Building a World Wonder?
+		BuildingTypes eBuilding = pCity->getProductionBuilding();
+		if (eBuilding != NO_BUILDING)
+		{
+			CvBuildingEntry* pBuildingInfo = GC.getBuildingInfo(eBuilding);
+			CvBuildingClassInfo* pBuildingClassInfo = GC.getBuildingClassInfo(pBuildingInfo->GetBuildingClassType());
+			if (pBuildingClassInfo->getMaxGlobalInstances() == 1)
+			{
+				siProductionTargetCities.insert(pCity->GetID());
+				bFoundPriorityTarget = true;
+				continue;
+			}
+		}
+		// Building the Utopia Project?
+		if (eUtopia != NO_PROJECT && pCity->getProductionProject() == eUtopia)
+		{
+			siProductionTargetCities.insert(pCity->GetID());
+			bFoundPriorityTarget = true;
+			continue;
+		}
+		// Building a Spaceship Part?
+		if (pCity->isProductionSpaceshipPart())
+		{
+			siProductionTargetCities.insert(pCity->GetID());
+			bFoundPriorityTarget = true;
+			continue;
+		}
+		// Is this a city in which we want to build spaceship parts in the near future?
+		if (m_pPlayer->GetDiplomacyAI()->IsGoingForSpaceshipVictory() && m_pPlayer->GetDiplomacyAI()->IsCloseToSpaceshipVictory())
+		{
+			const vector<int>& vCitiesForSpaceship = m_pPlayer->GetCoreCitiesForSpaceshipProduction();
+			if (!vCitiesForSpaceship.empty())
+			{
+				if (find(vCitiesForSpaceship.begin(), vCitiesForSpaceship.end(), pCity->GetID()) != vCitiesForSpaceship.end())
+				{
+					siProductionTargetCities.insert(pCity->GetID());
+					bFoundPriorityTarget = true;
+				}
+			}
+		}
+	}
+
+	// If no priority target, simply target below average cities
+	if (!bFoundPriorityTarget)
+	{
+		int iAvgProd = 0;
+		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+		{
+			iAvgProd += pCity->getBaseYieldRateTimes100(YIELD_PRODUCTION);
+		}
+		iAvgProd /= m_pPlayer->getNumCities();
+
+		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+		{
+			if (pCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) < iAvgProd)
+				siProductionTargetCities.insert(pCity->GetID());
+		}
+	}
+
+	if (!siProductionTargetCities.empty())
+	{
+		for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+		{
+			TRSortElement kElement;
+			kElement.m_kTradeConnection = aTradeConnectionList[ui];
+			kElement.m_iScore = ScoreProductionTR(aTradeConnectionList[ui], siProductionTargetCities);
+			if (kElement.m_iScore > 0)
+				aProductionSortedTR.push_back(kElement);
+		}
+	}
+
+	// FOOD FOOD FOOD FOOD
+	std::set<int> siFoodTargetCities;
+	if (!m_pPlayer->IsEmpireUnhappy() || m_pPlayer->GetUnhappinessFromFamine() > 0)
+	{
+		// - Find avg city food yield
+		int iAvgFood = 0;
+		int iCityLoop = 0;
+		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+		{
+			iAvgFood += pCity->getBaseYieldRateTimes100(YIELD_FOOD);
+		}
+		iAvgFood /= m_pPlayer->getNumCities();
+
+		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+		{
+			if (pCity->getBaseYieldRateTimes100(YIELD_FOOD) < iAvgFood || pCity->GetUnhappinessFromFamine() > 0)
+			{
+				siFoodTargetCities.insert(pCity->GetID());
+			}
+		}
+
+		if (!siFoodTargetCities.empty())
+		{
+			for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+			{
+				TRSortElement kElement;
+				kElement.m_kTradeConnection = aTradeConnectionList[ui];
+				kElement.m_iScore = ScoreFoodTR(aTradeConnectionList[ui], siFoodTargetCities);
+				if (kElement.m_iScore > 0)
+					aFoodSortedTR.push_back(kElement);
+			}
+		}
+	}
+
+	if (MOD_TRADE_WONDER_RESOURCE_ROUTES)
+	{
+		// WONDER WONDER WONDER WONDER
+		ResourceTypes eWonderResource = ::getWonderResource();
+		if (eWonderResource != NO_RESOURCE)
+		{
+			std::set<int> siWonderTargetCities;
+			int iCityLoop = 0;
+			for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+			{
+				// Only interested in cities that don't have the wonder resource locally and are actually building a wonder!
+				if (pCity->IsHasResourceLocal(eWonderResource, true))
+					continue;
+
+				BuildingTypes eBuilding = pCity->getProductionBuilding();
+				if (eBuilding == NO_BUILDING)
+					continue;
+
+				CvBuildingEntry* pkBuilding = GC.GetGameBuildings()->GetEntry(eBuilding);
+				if (!GET_PLAYER(pCity->getOwner()).GetWonderProductionAI()->IsWonder(*pkBuilding))
+					continue;
+
+				bool bAddCity = true;
+				int iDestX = pCity->getX();
+				int iDestY = pCity->getY();
+
+				// Only add if no existing wonder resource trade route to here
+				CvGameTrade* pTrade = GC.getGame().GetGameTrade();
+				for (uint ui = 0; ui < pTrade->GetNumTradeConnections(); ui++)
+				{
+					if (pTrade->IsTradeRouteIndexEmpty(ui))
+						continue;
+
+					const TradeConnection* pTradeConnection = &(pTrade->GetTradeConnection(ui));
+					if (pTradeConnection->m_eConnectionType == TRADE_CONNECTION_WONDER_RESOURCE && pTradeConnection->m_iDestX == iDestX && pTradeConnection->m_iDestY == iDestY)
+					{
+						bAddCity = false;
+						break;
+					}
+				}
+			
+				if (bAddCity)
+					siWonderTargetCities.insert(pCity->GetID());
+			}
+			if (!siWonderTargetCities.empty())
+			{
+				for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+				{
+					TRSortElement kElement;
+					kElement.m_kTradeConnection = aTradeConnectionList[ui];
+					kElement.m_iScore = ScoreWonderTR(aTradeConnectionList[ui], siWonderTargetCities);
+					if (kElement.m_iScore > 0)
+						aWonderSortedTR.push_back(kElement);
+				}
+			}
+		}
+	}
+
+	// precalculate this, it's expensive
+	bool bHaveTourism = (m_pPlayer->GetCulture()->GetTourism() / 100 > 0);
+
+	// GOLD GOLD GOLD GOLD
+	for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+	{
+		TRSortElement kElement = ScoreInternationalTR(aTradeConnectionList[ui], bHaveTourism);
+		if (kElement.m_iScore > 0)
+			aGoldSortedTR.push_back(kElement);
+	}
+
+	if (MOD_TRADE_INTERNAL_GOLD_ROUTES)
+	{
+		// GOLD GOLD GOLD GOLD (INTERNAL)
+		for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+		{
+			TRSortElement kElement = ScoreGoldInternalTR(aTradeConnectionList[ui]);
+			if (kElement.m_iScore > 0)
+				aGoldInternalSortedTR.push_back(kElement);
+		}
+	}
+
+	// Clear the raw available route list before replacing it with the sorted list
+	aTradeConnectionList.clear();
+
+	// Move all Trade Routes into a single vector in order to sort them by score
+	std::vector<TRSortElement> aTotalList;
+	// reserve the exact final size - repeated geometric growth needs old and new buffer simultaneously,
+	// which can fail when the address space is nearly exhausted in the late game
+	aTotalList.reserve(aProductionSortedTR.size() + aFoodSortedTR.size() + aWonderSortedTR.size() + aGoldSortedTR.size() + aGoldInternalSortedTR.size());
+
+	for (uint ui = 0; ui < aProductionSortedTR.size(); ui++)
+	{
+		aTotalList.push_back(aProductionSortedTR[ui]);
+	}
+
+	for (uint ui = 0; ui < aFoodSortedTR.size(); ui++)
+	{
+		aTotalList.push_back(aFoodSortedTR[ui]);
+	}
+
+	for (uint ui = 0; ui < aWonderSortedTR.size(); ui++)
+	{
+		aTotalList.push_back(aWonderSortedTR[ui]);
+	}
+
+	for (uint ui = 0; ui < aGoldSortedTR.size(); ui++)
+	{
+		aTotalList.push_back(aGoldSortedTR[ui]);
+	}
+
+	for (uint ui = 0; ui < aGoldInternalSortedTR.size(); ui++)
+	{
+		aTotalList.push_back(aGoldInternalSortedTR[ui]);
+	}
+
+	if (aTotalList.empty())
+		return;
+
+	// Sort the overall list from highest to lowest score
+	std::stable_sort(aTotalList.begin(), aTotalList.end(), SortTR());
+
+	// Now add the Trade Routes in the sorted order (without scores) to the return vector.
+	// A route can appear in several category lists (e.g. gold and production), so the merged
+	// list can be LARGER than the incoming route list's capacity. Release the old buffer and
+	// reserve the exact final size up front - growth needs old and new buffer simultaneously,
+	// which can fail when the address space is nearly exhausted in the late game.
+	std::vector<TradeConnection>().swap(aTradeConnectionList);
+	aTradeConnectionList.reserve(aTotalList.size());
+	for (uint ui = 0; ui < aTotalList.size(); ui++)
+	{
+		aTradeConnectionList.push_back(aTotalList[ui].m_kTradeConnection);
+	}
+
+	// Find which city/domain priority pairs actually exist in the route list.
+	std::set<int> siNeedLandPriority;
+	std::set<int> siNeedSeaPriority;
+
+	for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+	{
+		int iOriginCityID = aTradeConnectionList[ui].m_iOriginID;
+
+		if (aTradeConnectionList[ui].m_eDomain == DOMAIN_SEA)
+		{
+			siNeedSeaPriority.insert(iOriginCityID);
+		}
+		else if (aTradeConnectionList[ui].m_eDomain == DOMAIN_LAND)
+		{
+			siNeedLandPriority.insert(iOriginCityID);
+		}
+	}
+
+	// Let's store off values for 'good' trade unit cities to grab elsewhere.
+	// Since the list is sorted highest-to-lowest, the first route seen for each city/domain is the best.
+	for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+	{
+		if (siNeedLandPriority.empty() && siNeedSeaPriority.empty())
+			break;
+
+		// 100 is highest prio
+		int iPrioPercent = ((aTradeConnectionList.size() - ui) * 100) / aTradeConnectionList.size();
+
+		// Everything after this is also 0, so there is nothing useful left to store.
+		if (iPrioPercent <= 0)
+			break;
+
+		int iOriginCityID = aTradeConnectionList[ui].m_iOriginID;
+		DomainTypes eDomain = aTradeConnectionList[ui].m_eDomain;
+
+		if (eDomain == DOMAIN_SEA)
+		{
+			if (siNeedSeaPriority.find(iOriginCityID) == siNeedSeaPriority.end())
+				continue;
+
+			CvCity* pCity = m_pPlayer->getCity(iOriginCityID);
+			pCity->SetTradePrioritySea(iPrioPercent);
+			siNeedSeaPriority.erase(iOriginCityID);
+		}
+		else if (eDomain == DOMAIN_LAND)
+		{
+			if (siNeedLandPriority.find(iOriginCityID) == siNeedLandPriority.end())
+				continue;
+
+			CvCity* pCity = m_pPlayer->getCity(iOriginCityID);
+			pCity->SetTradePriorityLand(iPrioPercent);
+			siNeedLandPriority.erase(iOriginCityID);
+		}
+	}
+
+	if (GC.getLogging() && GC.getAILogging())
+	{
+		for (uint ui = 0; ui < aTotalList.size(); ui++)
+		{
+			DomainTypes eDomain = aTotalList[ui].m_kTradeConnection.m_eDomain;
+			TradeConnectionType eConnectionType = aTotalList[ui].m_kTradeConnection.m_eConnectionType;
+			CvCity* pOriginCity = GC.getMap().plot(aTotalList[ui].m_kTradeConnection.m_iOriginX, aTotalList[ui].m_kTradeConnection.m_iOriginY)->getPlotCity();
+			CvCity* pDestCity = GC.getMap().plot(aTotalList[ui].m_kTradeConnection.m_iDestX, aTotalList[ui].m_kTradeConnection.m_iDestY)->getPlotCity();
+
+			if (GC.getLogging())
+			{
+				CvString strMsg;
+				CvString strDomain;
+				switch (eDomain)
+				{
+				case DOMAIN_LAND:
+					strDomain = "land";
+					break;
+				case DOMAIN_SEA:
+					strDomain = "sea";
+					break;
+				default:
+					UNREACHABLE(); // Not a trade domain.
+				}
+
+				CvString strTRType;
+				switch (eConnectionType)
+				{
+				case TRADE_CONNECTION_FOOD:
+					strTRType = "food";
+					break;
+				case TRADE_CONNECTION_PRODUCTION:
+					strTRType = "production";
+					break;
+				case TRADE_CONNECTION_WONDER_RESOURCE:
+					strTRType = "wonder resource";
+					break;
+				case TRADE_CONNECTION_GOLD_INTERNAL:
+					strTRType = "gold internal";
+					break;
+				case TRADE_CONNECTION_INTERNATIONAL:
+					strTRType = "international";
+					break;
+				}
+
+				if (eConnectionType == TRADE_CONNECTION_INTERNATIONAL || eConnectionType == TRADE_CONNECTION_GOLD_INTERNAL)
+				{
+					strMsg.Format("Trade Route Options, %s, %s, %s, %i, %s, Total Value: %i, ScienceValue: %i, GoldValue: %i, CultureValue: %i, ReligionValue: %i",
+						strDomain.c_str(),
+						pOriginCity->getName().c_str(),
+						pDestCity->getName().c_str(),
+						aTotalList[ui].m_kTradeConnection.m_aPlotList.size(),
+						strTRType.c_str(),
+						aTotalList[ui].m_iScore,
+						aTotalList[ui].m_iScienceScore,
+						aTotalList[ui].m_iGoldScore,
+						aTotalList[ui].m_iCultureScore,
+						aTotalList[ui].m_iReligionScore);
+				}
+				else
+				{
+					strMsg.Format("Trade Route Options, %s, %s, %s, %i, %s, Total Value: %i",
+						strDomain.c_str(),
+						pOriginCity->getName().c_str(),
+						pDestCity->getName().c_str(),
+						aTotalList[ui].m_kTradeConnection.m_aPlotList.size(),
+						strTRType.c_str(),
+						aTotalList[ui].m_iScore);
+				}
+				
+				CvString playerName;
+				FILogFile* pLog = NULL;
+				CvString strBaseString;
+				CvString strOutBuf;
+				CvString strFileName = "TradeRouteChoices.csv";
+				playerName = GET_PLAYER(pOriginCity->getOwner()).getCivilizationShortDescription();
+				pLog = LOGFILEMGR.GetLog(strFileName, FILogFile::kDontTimeStamp);
+				strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
+				strBaseString += playerName + ", ";
+				strBaseString += strMsg;
+				pLog->Msg(strBaseString);
+			}
+		}
+	}
+}
+
+/// Get all available Trade Routes
+void CvTradeAI::GetAvailableTR(TradeConnectionList& aTradeConnectionList, bool bSkipExisting, bool bHaveCaravans, bool bHaveCargoShips)
+{
+	aTradeConnectionList.clear();
+	if (!bHaveCaravans && !bHaveCargoShips)
+		return;
+
 	//important. see which trade paths are still valid
 	GC.getGame().GetGameTrade()->UpdateTradePathCache(m_pPlayer->GetID());
 
-	aTradeConnectionList.clear();
-
-	// build trade route list
+	// Two passes over the same loops: the first only counts the routes, the second fills the list.
+	// This way we can reserve the exact final size, avoiding vector growth reallocation of the fat
+	// TradeConnection elements, which can fail when the 32-bit address space is nearly exhausted
+	// in the late game. Both passes only read cached data, so the count is exact.
 	CvPlayerTrade* pPlayerTrade = m_pPlayer->GetTrade();
 	CvGameTrade* pGameTrade = GC.getGame().GetGameTrade();
-	int iOriginCityLoop = 0;
-	CvCity* pOriginCity = NULL;
-	for (pOriginCity = m_pPlayer->firstCity(&iOriginCityLoop); pOriginCity != NULL; pOriginCity = m_pPlayer->nextCity(&iOriginCityLoop))
+	int iRoutesToAdd = 0;
+	for (int iPass = 0; iPass < 2; iPass++)
 	{
-		PlayerTypes eOtherPlayer = NO_PLAYER;
-		for (uint ui = 0; ui < MAX_CIV_PLAYERS; ui++)
+		if (iPass == 1)
+			aTradeConnectionList.reserve(iRoutesToAdd);
+
+		int iOriginCityLoop = 0;
+		for (CvCity* pOriginCity = m_pPlayer->firstCity(&iOriginCityLoop); pOriginCity != NULL; pOriginCity = m_pPlayer->nextCity(&iOriginCityLoop))
 		{
-			eOtherPlayer = (PlayerTypes)ui;
-
-			if (!GET_PLAYER(eOtherPlayer).isAlive())
-				continue;
-
-			if (GET_PLAYER(eOtherPlayer).isBarbarian())
-				continue;
-
-			if (m_pPlayer->IsAtWarWith(eOtherPlayer))
-				continue;
-
-			int iDestCityLoop = 0;
-			CvCity* pDestCity = NULL;
-			for (pDestCity = GET_PLAYER(eOtherPlayer).firstCity(&iDestCityLoop); pDestCity != NULL; pDestCity = GET_PLAYER(eOtherPlayer).nextCity(&iDestCityLoop))
+			for (uint ui = 0; ui < MAX_CIV_PLAYERS; ui++)
 			{
-				// if this is the same city
-				if (pOriginCity == pDestCity)
+				PlayerTypes eOtherPlayer = (PlayerTypes)ui;
+
+				if (!GET_PLAYER(eOtherPlayer).isAlive())
 					continue;
 
-				DomainTypes eDomain = NO_DOMAIN;
-				for (eDomain = (DomainTypes)0; eDomain < NUM_DOMAIN_TYPES; eDomain = (DomainTypes)(eDomain + 1))
+				if (GET_PLAYER(eOtherPlayer).isBarbarian())
+					continue;
+
+				if (m_pPlayer->IsAtWarWith(eOtherPlayer))
+					continue;
+
+				int iDestCityLoop = 0;
+				for (CvCity* pDestCity = GET_PLAYER(eOtherPlayer).firstCity(&iDestCityLoop); pDestCity != NULL; pDestCity = GET_PLAYER(eOtherPlayer).nextCity(&iDestCityLoop))
 				{
-					// if this isn't a valid trade domain, ignore
-					if (eDomain != DOMAIN_LAND && eDomain != DOMAIN_SEA)
+					// if this is the same city
+					if (pOriginCity == pDestCity)
 						continue;
 
-					// Now get the path
-					SPath path;
-					bool bTradeAvailable = pGameTrade->IsValidTradeRoutePath(pOriginCity, pDestCity, eDomain, &path);
-					if (!bTradeAvailable)
-						continue;		// If there is no path for this domain, just skip the rest of the connection tests.
+					// Are there valid land and sea paths? Just check validity, don't copy path data.
+					bool bLandTradeAvailable = bHaveCaravans && pGameTrade->IsValidTradeRoutePath(pOriginCity, pDestCity, DOMAIN_LAND, NULL);
+					bool bSeaTradeAvailable = bHaveCargoShips && pGameTrade->IsValidTradeRoutePath(pOriginCity, pDestCity, DOMAIN_SEA, NULL);
 
-					TradeConnectionType eConnection = NUM_TRADE_CONNECTION_TYPES;
+					// If there is no path, just skip the rest of the connection tests.
+					if (!bLandTradeAvailable && !bSeaTradeAvailable)
+						continue;
+
 					for (uint uiConnectionTypes = 0; uiConnectionTypes < NUM_TRADE_CONNECTION_TYPES; uiConnectionTypes++)
 					{
-						eConnection = (TradeConnectionType)uiConnectionTypes;
+						TradeConnectionType eConnection = (TradeConnectionType)uiConnectionTypes;
 
-						// Check the trade route ignoring the path
-						if (!pPlayerTrade->CanCreateTradeRoute(pOriginCity, pDestCity, eDomain, eConnection, !bSkipExisting, false))
-							continue;
-
-						TradeConnection kConnection;
-						kConnection.SetCities(pOriginCity,pDestCity);
-						kConnection.m_eConnectionType = eConnection;
-						kConnection.m_eDomain = eDomain;
-
-						GC.getGame().GetGameTrade()->CopyPathIntoTradeConnection(path, &kConnection);
-						aTradeConnectionList.push_back(kConnection);
+						// Check the land trade route for this connection type, ignoring the path
+						if (bLandTradeAvailable && pPlayerTrade->CanCreateTradeRoute(pOriginCity, pDestCity, DOMAIN_LAND, eConnection, !bSkipExisting, false))
+						{
+							if (iPass == 0)
+							{
+								iRoutesToAdd++;
+							}
+							else
+							{
+								TradeConnection kConnection;
+								kConnection.SetCities(pOriginCity, pDestCity);
+								kConnection.m_eConnectionType = eConnection;
+								kConnection.m_eDomain = DOMAIN_LAND;
+								aTradeConnectionList.push_back(kConnection);
+							}
+						}
+						// Check the sea trade route for this connection type, ignoring the path
+						if (bSeaTradeAvailable && pPlayerTrade->CanCreateTradeRoute(pOriginCity, pDestCity, DOMAIN_SEA, eConnection, !bSkipExisting, false))
+						{
+							if (iPass == 0)
+							{
+								iRoutesToAdd++;
+							}
+							else
+							{
+								TradeConnection kConnection;
+								kConnection.SetCities(pOriginCity, pDestCity);
+								kConnection.m_eConnectionType = eConnection;
+								kConnection.m_eDomain = DOMAIN_SEA;
+								aTradeConnectionList.push_back(kConnection);
+							}
+						}
 					}
 				}
 			}
@@ -5810,13 +6592,12 @@ void CvTradeAI::GetAvailableTR(TradeConnectionList& aTradeConnectionList, bool b
 	}
 }
 
-/// Score 
+/// Score International TR
 CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& kTradeConnection, bool bHaveTourism) const
 {
 	TRSortElement ret;
 	ret.m_kTradeConnection = kTradeConnection;
 
-	// don't evaluate other trade types
 	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_INTERNATIONAL)
 		return ret;
 
@@ -5833,9 +6614,6 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 
 	CvCity* pToCity = CvGameTrade::GetDestCity(kTradeConnection);
 	CvCity* pFromCity = CvGameTrade::GetOriginCity(kTradeConnection);
-
-	if (!pToCity || !pFromCity)
-		return ret;
 
 	// War near our origin city?
 	if (pFromCity->isUnderSiege())
@@ -5865,8 +6643,8 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 	// gold
 	int iGoldAmount = pPlayerTrade->GetTradeConnectionValueTimes100(kTradeConnection, YIELD_GOLD, true);
 	
-	int iPlayerEra = MAX((int)m_pPlayer->GetCurrentEra(), 1);
-	int iOtherPlayerEra = MAX((int)GET_PLAYER(kTradeConnection.m_eDestOwner).GetCurrentEra(), 1);
+	int iPlayerEra = max((int)m_pPlayer->GetCurrentEra(), 1);
+	int iOtherPlayerEra = max((int)GET_PLAYER(kTradeConnection.m_eDestOwner).GetCurrentEra(), 1);
 
 	if (MOD_TRAITS_YIELD_FROM_ROUTE_MOVEMENT_IN_FOREIGN_TERRITORY)
 	{
@@ -5915,9 +6693,9 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 				//If our influence is pretty good, double the bonus. Not if we're already influential, though.
 				if(GET_PLAYER(kTradeConnection.m_eDestOwner).isMajorCiv() && GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetInfluenceLevel(kTradeConnection.m_eDestOwner) >= INFLUENCE_LEVEL_FAMILIAR && GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetInfluenceLevel(kTradeConnection.m_eDestOwner) < INFLUENCE_LEVEL_INFLUENTIAL)
 				{
-					if (GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetCivLowestInfluence(false) == kTradeConnection.m_eDestOwner)
+					if (GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ false, /*bExcludeWar*/ true) == kTradeConnection.m_eDestOwner)
 					{
-						iGoldAmount += pFromCity->GetLandTourismBonus() * 100;
+						iGoldAmount += pFromCity->GetLandTourismBonus() * 1000;
 					}
 					else if (GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetInfluenceTrend(kTradeConnection.m_eDestOwner) >= INFLUENCE_TREND_RISING)
 					{
@@ -5939,7 +6717,7 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 				//If our influence is pretty good, double the bonus. Not if we're already influential, though.
 				if(GET_PLAYER(kTradeConnection.m_eDestOwner).isMajorCiv() && GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetInfluenceLevel(kTradeConnection.m_eDestOwner) >= INFLUENCE_LEVEL_FAMILIAR && GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetInfluenceLevel(kTradeConnection.m_eDestOwner) < INFLUENCE_LEVEL_INFLUENTIAL)
 				{
-					if (GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetCivLowestInfluence(false) == kTradeConnection.m_eDestOwner)
+					if (GET_PLAYER(kTradeConnection.m_eOriginOwner).GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ false, /*bExcludeWar*/ true) == kTradeConnection.m_eDestOwner)
 					{
 						iGoldAmount += pFromCity->GetSeaTourismBonus() * 1000;
 					}
@@ -6045,7 +6823,7 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 		iAdjustedTechDifferenceP1fromP2 += pFromCity->GetYieldFromInternationalTREnd(YIELD_SCIENCE) / iTurnsToComplete;
 	}
 
-	int iTechDifferenceP2fromP1 = GC.getGame().GetGameTrade()->GetTechDifference(kTradeConnection.m_eDestOwner,   kTradeConnection.m_eOriginOwner);
+	int iTechDifferenceP2fromP1 = GC.getGame().GetGameTrade()->GetTechDifference(kTradeConnection.m_eDestOwner, kTradeConnection.m_eOriginOwner);
 	int iAdjustedTechDifferenceP2fromP1 = 0;
 	if (iTechDifferenceP2fromP1 > 0)
 	{
@@ -6199,8 +6977,8 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 					iToPressure = 0;
 				if (eFromReligion == eOwnerStateReligion)
 					iFromPressure = 0;
-				double dExistingPressureModFrom = sqrt(log((double)MAX(1, iExistingToPressureAtFrom + iFromPressure) / (double)MAX(1, iExistingToPressureAtFrom)) / log(2.));
-				double dExistingPressureModTo = sqrt(log((double)MAX(1, iExistingGoodPressureAtTo + iToPressure) / (double)MAX(1, iExistingGoodPressureAtTo)) / log(2.));
+				double dExistingPressureModFrom = sqrt(log((double)max(1, iExistingToPressureAtFrom + iFromPressure) / (double)max(1, iExistingToPressureAtFrom)) / log(2.));
+				double dExistingPressureModTo = sqrt(log((double)max(1, iExistingGoodPressureAtTo + iToPressure) / (double)max(1, iExistingGoodPressureAtTo)) / log(2.));
 
 				iReligionDelta += int(iToPressure * dExistingPressureModTo / /*10*/ GD_INT_GET(RELIGION_MISSIONARY_PRESSURE_MULTIPLIER) + 0.5);
 				iReligionDelta -= int(iFromPressure * dExistingPressureModFrom / /*10*/ GD_INT_GET(RELIGION_MISSIONARY_PRESSURE_MULTIPLIER) + 0.5);
@@ -6215,54 +6993,25 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 	int iGoldScore = iGoldDelta / max(1, (10-iFlavorGold));
 	int iScienceScore = (iTechDelta *  iFlavorScience);
 	int iCultureScore = (iCultureDelta * iFlavorCulture);
-	int iReligionScore = (iReligionDelta *  (iFlavorReligion / 2));
+	int iReligionScore = (iReligionDelta * (iFlavorReligion / 2));
 
 	//add it all up
-	int iScore = iGoldScore + iScienceScore + iCultureScore + iReligionScore;
+	long long iScore = iGoldScore + iScienceScore + iCultureScore + iReligionScore;
 
-	// yields in owned cities the trade route passes
-	for (uint uiLoopPlot = 0; uiLoopPlot < kTradeConnection.m_aPlotList.size(); uiLoopPlot++)
-	{
-		CvPlot* pLoopPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiLoopPlot].m_iX, kTradeConnection.m_aPlotList[uiLoopPlot].m_iY);
-		if (pLoopPlot->isCity() && pLoopPlot->getOwner() == m_pPlayer->GetID() && !pLoopPlot->IsTradeUnitRoute())
-		{
-			for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
-			{
-				iScore += pLoopPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYieldLoop); // todo: weighting depending on yield type
-			}
-		}
-	}
+	const STradePathInfo* pPathInfo = GC.getGame().GetGameTrade()->GetCachedTradePathInfo(pFromCity, pToCity, kTradeConnection.m_eDomain);
+	ASSERT(pPathInfo, "Trade route path valid, but no path found in cache");
 
-	if (GET_PLAYER(kTradeConnection.m_eDestOwner).isMajorCiv() && GET_PLAYER(kTradeConnection.m_eDestOwner).GetPlayerTraits()->IsCanPlunderWithoutWar())
-	{
-		iScore *= 5;
-	}
+	iScore += pPathInfo ? pPathInfo->iScoreFromPassingTR : 0;
+	iScore += pPathInfo ? pPathInfo->iScoreFromTerrain : 0;
 
 	//abort if we're negative
 	if(iScore <= 0)
 		return ret;
 
+
 	for (int iJ = 0; iJ < NUM_YIELD_TYPES; iJ++)
 	{
 		YieldTypes eYieldLoop = (YieldTypes)iJ;
-		for (uint uiPlotList = 0; uiPlotList < kTradeConnection.m_aPlotList.size(); uiPlotList++)
-		{
-			CvPlot* pPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiPlotList].m_iX, kTradeConnection.m_aPlotList[uiPlotList].m_iY);
-			ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
-			if (pPlot == NULL)
-			{
-				continue;
-			}
-			if (pPlot->getOwner() != m_pPlayer->GetID())
-			{
-				continue;
-			}
-			if (pPlot->getTerrainType() == NO_TERRAIN)
-			{
-				continue;
-			}
-			iScore += (m_pPlayer->GetPlayerTraits()->GetTerrainYieldChange(pPlot->getTerrainType(), eYieldLoop) * 10);
-		}
 
 		if (eYieldLoop != YIELD_GOLD && eYieldLoop != YIELD_SCIENCE && eYieldLoop != YIELD_CULTURE) // We already checked these yield types above with a more sophisticated routine
 		{
@@ -6300,35 +7049,8 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 		iScore += pToCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) * 2 * iSiphonPercent / 10000;
 	}
 
-	// Account for danger along the path
-	int iDangerSum = 0;
-	if (!bInvulnerability)
-	{
-		for (uint uiPlotList = 0; uiPlotList < kTradeConnection.m_aPlotList.size(); uiPlotList++)
-		{
-			CvPlot* pPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiPlotList].m_iX, kTradeConnection.m_aPlotList[uiPlotList].m_iY);
-			ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
-			if (pPlot == NULL)
-			{
-				break;
-			}
-
-			//danger is hard to quantify for routes which be definition pass by a lot of invisible plots
-			if (!pPlot->isVisible(m_pPlayer->getTeam()))
-				iDangerSum += 1;
-
-			if (pPlot->getTeam() != NO_TEAM && GET_TEAM(m_pPlayer->getTeam()).isAtWar(pPlot->getTeam()))
-				iDangerSum += 100;
-			else if (pPlot->getTeam() != m_pPlayer->getTeam())
-				iDangerSum += 10;
-
-			if (m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pPlot))
-				iDangerSum += 100;
-		}
-	}
-
 	int iEra = max(1, (int)m_pPlayer->GetCurrentEra()); // More international trade late game, please.
-	iScore = (iScore * iEra) / max(iDangerSum, 1);
+	iScore *= iEra;
 
 	//Let's encourage TRs to feitorias.
 	if (GET_PLAYER(kTradeConnection.m_eDestOwner).isMinorCiv() && GET_PLAYER(kTradeConnection.m_eDestOwner).GetMinorCivAI()->IsSiphoned(m_pPlayer->GetID()))
@@ -6354,13 +7076,14 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 	}
 
 	//If we aren't connected to a player, and we benefit from this, ramp up the score!
-	for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
+	if (!GC.getGame().GetGameTrade()->IsPlayerConnectedToPlayer(m_pPlayer->GetID(), kTradeConnection.m_eDestOwner))
 	{
-		if(m_pPlayer->GetPlayerTraits()->GetYieldChangePerTradePartner((YieldTypes)iYieldLoop) > 0)
+		for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
 		{
-			if (!GC.getGame().GetGameTrade()->IsPlayerConnectedToPlayer(m_pPlayer->GetID(), kTradeConnection.m_eDestOwner))
+			if(m_pPlayer->GetPlayerTraits()->GetYieldChangePerTradePartner((YieldTypes)iYieldLoop) > 0)
 			{
 				iScore *= 10;
+				break;
 			}
 		}
 	}
@@ -6391,14 +7114,15 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 	}
 	if(GET_PLAYER(kTradeConnection.m_eDestOwner).isMinorCiv())
 	{
-		int iCityLoop = 0;
-		for (CvCity* pLoopCity = m_pPlayer->firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iCityLoop))
+		if (!GC.getGame().GetGameTrade()->IsPlayerConnectedToPlayer(m_pPlayer->GetID(), kTradeConnection.m_eDestOwner))
 		{
-			if (pLoopCity->GetCityBuildings()->GetCityStateTradeRouteProductionModifier() > 0)
+			int iCityLoop = 0;
+			for (CvCity* pLoopCity = m_pPlayer->firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iCityLoop))
 			{
-				if (!GC.getGame().GetGameTrade()->IsPlayerConnectedToPlayer(m_pPlayer->GetID(), kTradeConnection.m_eDestOwner))
+				if (pLoopCity->GetCityBuildings()->GetCityStateTradeRouteProductionModifier() > 0)
 				{
 					iScore *= 25;
+					break;
 				}
 			}
 		}
@@ -6494,259 +7218,21 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreInternationalTR(const TradeConnection& 
 		iScore /= max(2, m_pPlayer->GetMilitaryAI()->GetNumberCivsAtWarWith(false));
 	}
 
-	ret.m_iScore = iScore;
+	if (GET_PLAYER(kTradeConnection.m_eDestOwner).isMajorCiv() && GET_PLAYER(kTradeConnection.m_eDestOwner).GetPlayerTraits()->IsCanPlunderWithoutWar())
+	{
+		iScore *= 5;
+	}
+
+	// Account for danger along the path
+	int iDangerScore = pPathInfo ? pPathInfo->iDangerScore : 0;
+	iScore = ApplyTradeRouteModifier(iScore, iDangerScore, /*bDanger*/ true);
+
+	ret.m_iScore = (int)min(iScore, (long long)INT_MAX);
 	ret.m_iCultureScore = iCultureScore;
 	ret.m_iGoldScore = iGoldScore;
 	ret.m_iScienceScore = iScienceScore;
 	ret.m_iReligionScore = iReligionScore;
 	return ret;
-}
-
-/// Score Food TR
-int CvTradeAI::ScoreInternalTR(const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList)
-{
-	ASSERT(kTradeConnection.m_eConnectionType != TRADE_CONNECTION_INTERNATIONAL);
-
-	// if we're not going to a target from our list, ignore
-	bool bValidTarget = false;
-	for (uint ui = 0; ui < aTargetCityList.size(); ui++)
-	{
-		if (kTradeConnection.m_iDestID == aTargetCityList[ui]->GetID())
-		{
-			bValidTarget = true;
-			break;
-		}
-	}
-
-	if (!bValidTarget)
-		return 0;
-
-	CvCity* pOriginCity = GET_PLAYER(kTradeConnection.m_eOriginOwner).getCity(kTradeConnection.m_iOriginID);
-	CvCity* pDestCity = GET_PLAYER(kTradeConnection.m_eDestOwner).getCity(kTradeConnection.m_iDestID);
-	if (pDestCity == NULL || pOriginCity == NULL)
-		return 0;
-
-	CorporationTypes eCorporation = m_pPlayer->GetCorporations()->GetFoundedCorporation();
-	CvCorporationEntry* pkCorporationInfo = eCorporation != NO_CORPORATION ? GC.getCorporationInfo(eCorporation) : NULL;
-	bool bInvulnerability = pkCorporationInfo && pkCorporationInfo->IsTradeRoutesInvulnerable();
-
-	// War near our origin city? Might still consider it if our trade routes are invulnerable.
-	if (pOriginCity->isUnderSiege())
-	{
-		if (!bInvulnerability)
-			return 0;
-
-		// Don't send a trade route from a city about to fall - even if our routes are invulnerable, our cities are not
-		if (pOriginCity->isInDangerOfFalling(true))
-			return 0;
-
-		if (m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pOriginCity->plot()))
-			return 0;
-	}
-
-	// War near our destination city? The same rules apply.
-	if (pDestCity->isUnderSiege())
-	{
-		if (!bInvulnerability)
-			return 0;
-
-		if (pDestCity->isInDangerOfFalling(true))
-			return 0;
-
-		if (m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pDestCity->plot()))
-			return 0;
-	}
-
-	// if this was recently plundered, zero the score, don't try again 
-	if (!bInvulnerability && m_pPlayer->GetTrade()->CheckTradeConnectionWasPlundered(kTradeConnection))
-		return 0;
-
-	int iDistance = (kTradeConnection.m_aPlotList.size() / 5);
-
-	int iScore = 0;
-	switch (kTradeConnection.m_eConnectionType)
-	{
-		case TRADE_CONNECTION_FOOD:
-		{
-			iScore = ((pOriginCity->getBaseYieldRateTimes100(YIELD_FOOD) + pOriginCity->getPopulation()) - (pDestCity->getBaseYieldRateTimes100(YIELD_FOOD) + pDestCity->getPopulation())) / 100;
-			if(pDestCity->GetCityCitizens()->GetFocusType() == CITY_AI_FOCUS_TYPE_FOOD)
-				iScore *= 20;
-			break;
-		}
-		case TRADE_CONNECTION_PRODUCTION:
-		case TRADE_CONNECTION_WONDER_RESOURCE:
-		{
-			iScore = (pOriginCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) - pDestCity->getBaseYieldRateTimes100(YIELD_PRODUCTION)) / 100;
-			if(pDestCity->GetCityCitizens()->GetFocusType() == CITY_AI_FOCUS_TYPE_PRODUCTION)
-				iScore *= 20;
-			BuildingTypes eBuilding = pDestCity->getProductionBuilding();
-			if(eBuilding != NO_BUILDING)
-			{
-				CvBuildingEntry* pBuildingInfo = GC.getBuildingInfo(eBuilding);
-				if(pBuildingInfo)
-				{
-					CvBuildingClassInfo* pInfo = GC.getBuildingClassInfo(pBuildingInfo->GetBuildingClassType());
-					if (pInfo && pInfo->getMaxGlobalInstances() == 1)
-					{
-						iScore *= 20;
-					}
-				}
-			}
-			break;
-		}
-		case TRADE_CONNECTION_GOLD_INTERNAL:
-			break;
-		case TRADE_CONNECTION_INTERNATIONAL:
-			UNREACHABLE(); // Not supposed to be scoring an international route.
-	}
-
-	//direct connection to capital via TR
-	if (pDestCity->GetUnhappinessFromIsolation() > 0 && pOriginCity->isCapital())
-	{
-		iScore *= 2;
-	}
-	if (pOriginCity->GetUnhappinessFromIsolation() > 0 && pDestCity->isCapital())
-	{
-		iScore *= 2;
-	}
-
-	int iGPT = m_pPlayer->GetTreasury()->CalculateBaseNetGold();
-	if (iGPT <= 0)
-	{
-		iScore += iGPT * 10;
-	}
-
-	//Check if we can siphon production from the target city
-	if (m_pPlayer->GetPlayerTraits()->IsTradeRouteProductionSiphon())
-	{
-		int iSiphonPercent = m_pPlayer->GetTradeRouteProductionSiphonPercent(false, &GET_PLAYER(kTradeConnection.m_eDestOwner));
-
-		//Choose cities with high production
-		//Multiply with 2 for a bit more weight here
-		iScore += pDestCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) * 2 * iSiphonPercent / 10000;
-	}
-
-	for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
-	{
-		if(m_pPlayer->GetPlayerTraits()->GetYieldChangePerTradePartner((YieldTypes)iYieldLoop) > 0)
-		{
-			iScore -= (m_pPlayer->GetPlayerTraits()->GetYieldChangePerTradePartner((YieldTypes)iYieldLoop)) * 10;
-		}
-		if(m_pPlayer->GetGoldInternalTrade() > 0)
-		{
-			iScore += m_pPlayer->GetGoldInternalTrade() * 10;
-		}
-	}
-
-	int iDangerSum = 0;
-	if (!bInvulnerability)
-	{
-		for (uint uiPlotList = 0; uiPlotList < kTradeConnection.m_aPlotList.size(); uiPlotList++)
-		{
-			CvPlot* pPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiPlotList].m_iX, kTradeConnection.m_aPlotList[uiPlotList].m_iY);
-			ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
-			if (pPlot == NULL)
-			{
-				break;
-			}
-
-			//avoid fallout etc
-			if (m_pPlayer->GetPlotDanger(*pPlot,true)>0)
-				iDangerSum++;
-		}
-	}
-
-	for(int iJ = 0; iJ < NUM_YIELD_TYPES; iJ++)
-	{
-		YieldTypes eYieldLoop = (YieldTypes)iJ;
-		for (uint uiPlotList = 0; uiPlotList < kTradeConnection.m_aPlotList.size(); uiPlotList++)
-		{
-			CvPlot* pPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiPlotList].m_iX, kTradeConnection.m_aPlotList[uiPlotList].m_iY);
-			ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
-			if (pPlot == NULL)
-			{
-				continue;
-			}
-			if(pPlot->getOwner() != m_pPlayer->GetID())
-			{
-				continue;
-			}
-			if(pPlot->getTerrainType() == NO_TERRAIN)
-			{
-				continue;
-			}
-			iScore += (m_pPlayer->GetPlayerTraits()->GetTerrainYieldChange(pPlot->getTerrainType(), eYieldLoop) * 10);
-		}
-
-		// instant yields when the trade route ends?
-		if (pOriginCity->GetYieldFromInternalTREnd(eYieldLoop) + pDestCity->GetYieldFromInternalTREnd(eYieldLoop) > 0)
-		{
-			int iTurnsToComplete = GC.getGame().GetGameTrade()->GetTradeRouteTurns(pOriginCity, pDestCity, kTradeConnection.m_eDomain, NULL);
-			ASSERT(iTurnsToComplete > 0);
-			iScore += (pOriginCity->GetYieldFromInternalTREnd(eYieldLoop) + pDestCity->GetYieldFromInternalTREnd(eYieldLoop)) / iTurnsToComplete;
-		}
-	}
-
-	//internal traderoutes should be preferred when at war
-	if(m_pPlayer->IsAtWar())
-	{
-		iScore *= MAX(2, m_pPlayer->GetMilitaryAI()->GetNumberCivsAtWarWith(true));
-	}
-	// turn it up some for Conquest of the World player during golden ages
-	if(m_pPlayer->GetPlayerTraits()->IsConquestOfTheWorld() && m_pPlayer->isGoldenAge())
-	{
-		iScore *= 5;
-	}
-
-	// yields in owned cities the trade route passes
-	for (uint uiLoopPlot = 0; uiLoopPlot < kTradeConnection.m_aPlotList.size(); uiLoopPlot++)
-	{
-		CvPlot* pLoopPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiLoopPlot].m_iX, kTradeConnection.m_aPlotList[uiLoopPlot].m_iY);
-		if (pLoopPlot->isCity() && pLoopPlot->getOwner() == m_pPlayer->GetID() && !pLoopPlot->IsTradeUnitRoute())
-		{
-			for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
-			{
-				iScore += pLoopPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYieldLoop); // todo: weighting depending on yield type
-			}
-		}
-	}
-
-	return iScore / (iDistance + max(iDangerSum, 1));
-}
-
-int CvTradeAI::ScoreFoodTR (const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList)
-{
-	// only consider food trades
-	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_FOOD)
-	{
-		return 0;
-	}
-
-	return ScoreInternalTR(kTradeConnection,aTargetCityList);
-}
-
-/// Score Production TR
-int CvTradeAI::ScoreProductionTR (const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList)
-{
-	// only consider production trades
-	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_PRODUCTION)
-	{
-		return 0;
-	}
-
-	return ScoreInternalTR(kTradeConnection,aTargetCityList);
-}
-
-/// Score Wonder TR
-int CvTradeAI::ScoreWonderTR (const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList)
-{
-	// only consider wonder trades
-	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_WONDER_RESOURCE)
-	{
-		return 0;
-	}
-
-	return ScoreInternalTR(kTradeConnection,aTargetCityList);
 }
 
 /// Score gold internal trade route
@@ -6759,8 +7245,12 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreGoldInternalTR(const TradeConnection& k
 	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_GOLD_INTERNAL)
 		return ret;
 
+	// Check for trade route invulnerability (corporate franchise)
+	CvCorporationEntry* pkCorporationInfo = m_pPlayer->GetCorporations()->GetCorporationEntry();
+	bool bInvulnerability = pkCorporationInfo && pkCorporationInfo->IsTradeRoutesInvulnerable();
+		
 	// if this was recently plundered, 0 the score
-	if (m_pPlayer->GetTrade()->CheckTradeConnectionWasPlundered(kTradeConnection))
+	if (!bInvulnerability && m_pPlayer->GetTrade()->CheckTradeConnectionWasPlundered(kTradeConnection))
 		return ret;
 
 	CvCity* pToCity = CvGameTrade::GetDestCity(kTradeConnection);
@@ -6897,6 +7387,12 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreGoldInternalTR(const TradeConnection& k
 	//add it all up
 	int iScore = iGoldScore + iScienceScore + iCultureScore + iReligionScore;
 
+	const STradePathInfo* pPathInfo = GC.getGame().GetGameTrade()->GetCachedTradePathInfo(pFromCity, pToCity, kTradeConnection.m_eDomain);
+	ASSERT(pPathInfo, "Trade route path valid, but no path found in cache");
+
+	iScore += pPathInfo ? pPathInfo->iScoreFromPassingTR : 0;
+	iScore += pPathInfo ? pPathInfo->iScoreFromTerrain : 0;
+
 	//abort if we're negative
 	if (iScore <= 0)
 		return ret;
@@ -6904,25 +7400,7 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreGoldInternalTR(const TradeConnection& k
 	for (int iJ = 0; iJ < NUM_YIELD_TYPES; iJ++)
 	{
 		YieldTypes eYieldLoop = (YieldTypes)iJ;
-		for (uint uiPlotList = 0; uiPlotList < kTradeConnection.m_aPlotList.size(); uiPlotList++)
-		{
-			CvPlot* pPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiPlotList].m_iX, kTradeConnection.m_aPlotList[uiPlotList].m_iY);
-			ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
-			if (pPlot == NULL)
-			{
-				continue;
-			}
-			if (pPlot->getOwner() != m_pPlayer->GetID())
-			{
-				continue;
-			}
-			if (pPlot->getTerrainType() == NO_TERRAIN)
-			{
-				continue;
-			}
-			iScore += (m_pPlayer->GetPlayerTraits()->GetTerrainYieldChange(pPlot->getTerrainType(), eYieldLoop) * 10);
-		}
-
+		
 		// instant yields when the trade route ends?
 		if (pFromCity->GetYieldFromInternalTREnd(eYieldLoop) + pToCity->GetYieldFromInternalTREnd(eYieldLoop) > 0)
 		{
@@ -6932,32 +7410,12 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreGoldInternalTR(const TradeConnection& k
 		}
 	}
 
-	int iDangerSum = 1; // can't be zero because we divide by it!
-	for (uint uiPlotList = 0; uiPlotList < kTradeConnection.m_aPlotList.size(); uiPlotList++)
-	{
-		CvPlot* pPlot = GC.getMap().plot(kTradeConnection.m_aPlotList[uiPlotList].m_iX, kTradeConnection.m_aPlotList[uiPlotList].m_iY);
-		ASSERT(pPlot, "pPlot is null when trying to evaluate the list");
-		if (pPlot == NULL)
-		{
-			break;
-		}
+	int iEra = max(1, (int)m_pPlayer->GetCurrentEra()); // More internal gold trade late game
+	iScore *= iEra;
 
-		//danger is hard to quantify for routes which be definition pass by a lot of invisible plots
-		if (!pPlot->isVisible(m_pPlayer->getTeam()))
-			iDangerSum += 1;
-
-		if (pPlot->getTeam() && m_pPlayer->getTeam())
-			iDangerSum += 10;
-
-		if (pPlot->getTeam() != NO_TEAM && GET_TEAM(m_pPlayer->getTeam()).isAtWar(pPlot->getTeam()))
-			iDangerSum += 100;
-
-		if (m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pPlot))
-			iDangerSum += 100;
-	}
-
-	int iEra = max(1, (int)m_pPlayer->GetCurrentEra()); // More international trade late game, please.
-	iScore = (iScore * iEra) / iDangerSum;
+	// Account for danger along the path
+	int iDangerScore = pPathInfo ? pPathInfo->iDangerScore : 0;
+	iScore = ApplyTradeRouteModifier(iScore, iDangerScore, /*bDanger*/ true);
 
 	//finally
 	ret.m_iScore = iScore;
@@ -6968,423 +7426,276 @@ CvTradeAI::TRSortElement CvTradeAI::ScoreGoldInternalTR(const TradeConnection& k
 	return ret;
 }
 
-struct SortTR
+/// Score Internal Trade Routes
+int CvTradeAI::ScoreInternalTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs)
 {
-	bool operator()(CvTradeAI::TRSortElement const& a, CvTradeAI::TRSortElement const& b) const
+	ASSERT(kTradeConnection.m_eConnectionType != TRADE_CONNECTION_INTERNATIONAL);
+
+	// If we're not going to a target from our list, ignore
+	if (siTargetCityIDs.find(kTradeConnection.m_iDestID) == siTargetCityIDs.end())
+		return 0;
+
+	CvCity* pOriginCity = GET_PLAYER(kTradeConnection.m_eOriginOwner).getCity(kTradeConnection.m_iOriginID);
+	CvCity* pDestCity = GET_PLAYER(kTradeConnection.m_eDestOwner).getCity(kTradeConnection.m_iDestID);
+	if (pDestCity == NULL || pOriginCity == NULL)
+		return 0;
+
+	CorporationTypes eCorporation = m_pPlayer->GetCorporations()->GetFoundedCorporation();
+	CvCorporationEntry* pkCorporationInfo = eCorporation != NO_CORPORATION ? GC.getCorporationInfo(eCorporation) : NULL;
+	bool bInvulnerability = pkCorporationInfo && pkCorporationInfo->IsTradeRoutesInvulnerable();
+
+	// War near our origin city? Might still consider it if our trade routes are invulnerable.
+	if (pOriginCity->isUnderSiege())
 	{
-		return a.m_iScore < b.m_iScore;
+		if (!bInvulnerability)
+			return 0;
+
+		// Don't send a trade route from a city about to fall - even if our routes are invulnerable, our cities are not
+		if (pOriginCity->isInDangerOfFalling(true))
+			return 0;
+
+		if (m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pOriginCity->plot()))
+			return 0;
 	}
-};
-struct SortTRHigh
-{
-	bool operator()(CvTradeAI::TRSortElement const& a, CvTradeAI::TRSortElement const& b) const
-	{
-		return a.m_iScore > b.m_iScore;
-	}
-};
 
-/// Prioritize TRs
-void CvTradeAI::GetPrioritizedTradeRoutes(TradeConnectionList& aTradeConnectionList, bool bSkipExisting)
-{	
-	GetAvailableTR(aTradeConnectionList, bSkipExisting);
-
-	// if the list is empty, bail
-	if (aTradeConnectionList.size() == 0 || m_pPlayer->getNumCities()==0)
+	// War near our destination city? The same rules apply.
+	if (pDestCity->isUnderSiege())
 	{
-		return;
+		if (!bInvulnerability)
+			return 0;
+
+		if (pDestCity->isInDangerOfFalling(true))
+			return 0;
+
+		if (m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pDestCity->plot()))
+			return 0;
 	}
 
-	// score TR
-	std::vector<TRSortElement> aProductionSortedTR;
-	std::vector<TRSortElement> aFoodSortedTR;
-	std::vector<TRSortElement> aGoldSortedTR;
-	std::vector<TRSortElement> aWonderSortedTR;
-	std::vector<TRSortElement> aGoldInternalSortedTR;
+	// if this was recently plundered, zero the score, don't try again 
+	if (!bInvulnerability && m_pPlayer->GetTrade()->CheckTradeConnectionWasPlundered(kTradeConnection))
+		return 0;
 
-	// FOOD FOOD FOOD FOOD
-	std::vector<CvCity*> apFoodTargetCities;
-	if (m_pPlayer->GetHappiness() >= 0 || m_pPlayer->GetUnhappinessFromFamine() >= 0)
+	const STradePathInfo* pPathInfo = GC.getGame().GetGameTrade()->GetCachedTradePathInfo(pOriginCity, pDestCity, kTradeConnection.m_eDomain);
+	ASSERT(pPathInfo, "Trade route path valid, but no path found in cache");
+	int iDistance = pPathInfo ? (pPathInfo->iPathLength / 5) : 0;
+
+	int iScore = 0;
+	switch (kTradeConnection.m_eConnectionType)
 	{
-		// - Find avg city size
-		int iAvgFood = 0;
-		int iCityLoop = 0;
-		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+		case TRADE_CONNECTION_FOOD:
 		{
-			iAvgFood += pCity->getBaseYieldRateTimes100(YIELD_FOOD);
+			iScore = ((pOriginCity->getBaseYieldRateTimes100(YIELD_FOOD) + pOriginCity->getPopulation()) - (pDestCity->getBaseYieldRateTimes100(YIELD_FOOD) + pDestCity->getPopulation())) / 100;
+			bool bFamine = pDestCity->GetUnhappinessFromFamine() > 0;
+			if (bFamine || pDestCity->GetCityCitizens()->GetFocusType() == CITY_AI_FOCUS_TYPE_FOOD)
+				iScore *= bFamine ? 400 : 20;
+
+			break;
 		}
-		iAvgFood /= m_pPlayer->getNumCities();
-
-		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
+		case TRADE_CONNECTION_PRODUCTION:
+		case TRADE_CONNECTION_WONDER_RESOURCE:
 		{
-			if (pCity->getBaseYieldRateTimes100(YIELD_FOOD) < iAvgFood)
-			{
-				apFoodTargetCities.push_back(pCity);
-			}
-		}
+			iScore = (pOriginCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) - pDestCity->getBaseYieldRateTimes100(YIELD_PRODUCTION)) / 100;
 
-		if (apFoodTargetCities.size() > 0)
-		{
-			aFoodSortedTR.clear();
-			for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+			bool bProductionTarget = false;
+			if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_WONDER_RESOURCE)
 			{
-				TRSortElement kElement;
-				kElement.m_kTradeConnection = aTradeConnectionList[ui];
-				kElement.m_iScore = ScoreFoodTR(aTradeConnectionList[ui], apFoodTargetCities);
-				if (kElement.m_iScore > 0)
+				// Building the Utopia Project?
+				ProjectTypes eUtopia = (ProjectTypes)GC.getInfoTypeForString("PROJECT_UTOPIA_PROJECT", true);
+				if (eUtopia != NO_PROJECT && pDestCity->getProductionProject() == eUtopia)
 				{
-					aFoodSortedTR.push_back(kElement);
+					iScore *= 150;
+					bProductionTarget = true;
 				}
-			}
-			std::stable_sort(aFoodSortedTR.begin(), aFoodSortedTR.end(), SortTR());
-		}
-	}
-
-	// PRODUCTION PRODUCTION PRODUCTION PRODUCTION
-	// - Search for wonder city
-	// - Search for spaceship city
-	std::vector<CvCity*> apProductionTargetCities;
-	CvCity* pWonderCity = m_pPlayer->GetCitySpecializationAI()->GetWonderBuildCity();
-	if (pWonderCity)
-	{
-		apProductionTargetCities.push_back(pWonderCity);
-	}
-
-	int iCityLoop = 0;
-	for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
-	{
-		if(pCity->isProductionSpaceshipPart())
-		{
-			apProductionTargetCities.push_back(pCity);
-		}
-		else if (m_pPlayer->GetDiplomacyAI()->IsGoingForSpaceshipVictory() && m_pPlayer->GetDiplomacyAI()->IsCloseToSpaceshipVictory())
-		{
-			// is this a city in which we want to build spaceship parts in the near future?
-			const vector<int>& vCitiesForSpaceship = m_pPlayer->GetCoreCitiesForSpaceshipProduction();
-			if (vCitiesForSpaceship.size() > 0)
-			{
-				if (find(vCitiesForSpaceship.begin(), vCitiesForSpaceship.end(), pCity->GetID()) != vCitiesForSpaceship.end())
+				// Building a Spaceship Part?
+				if (!bProductionTarget)
 				{
-					apProductionTargetCities.push_back(pCity);
-				}
-			}
-		}
-	}
-
-	//if no wonders and no spaceship, simply target below average cities
-	if (apProductionTargetCities.empty())
-	{
-		int iAvgProd = 0;
-		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
-		{
-			iAvgProd += pCity->getBaseYieldRateTimes100(YIELD_PRODUCTION);
-		}
-		iAvgProd /= m_pPlayer->getNumCities();
-
-		for (CvCity* pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop))
-		{
-			if (pCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) < iAvgProd)
-				apProductionTargetCities.push_back(pCity);
-		}
-	}
-
-	if (apProductionTargetCities.size() > 0)
-	{
-		int iBestScore = -1;
-		aProductionSortedTR.clear();
-		for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
-		{
-			TRSortElement kElement;
-			kElement.m_kTradeConnection = aTradeConnectionList[ui];
-			kElement.m_iScore = ScoreProductionTR(aTradeConnectionList[ui], apProductionTargetCities);
-			if (kElement.m_iScore > iBestScore)
-			{
-				iBestScore = kElement.m_iScore;
-				aProductionSortedTR.push_back(kElement);
-			}
-		}
-		std::stable_sort(aProductionSortedTR.begin(), aProductionSortedTR.end(), SortTR());
-	}
-
-	if (MOD_TRADE_WONDER_RESOURCE_ROUTES)
-	{
-		// WONDER WONDER WONDER WONDER
-		ResourceTypes eWonderResource = ::getWonderResource();
-
-		if (eWonderResource != NO_RESOURCE) {
-			std::vector<CvCity*> apWonderTargetCities;
-			CvCity* pCity = NULL;
-			int iCityLoop = 0;
-			for (pCity = m_pPlayer->firstCity(&iCityLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iCityLoop)) {
-				// Only interested in cities that don't have the wonder resource locally and are actually building a wonder!
-				if (!pCity->IsHasResourceLocal(eWonderResource, true))
-				{
-					BuildingTypes eBuilding = pCity->getProductionBuilding();
-					if (eBuilding != -1)
+					if (pDestCity->isProductionSpaceshipPart())
 					{
-						CvBuildingEntry *pkBuilding = GC.GetGameBuildings()->GetEntry(eBuilding);
-						if (pkBuilding)
+						iScore *= 100;
+						bProductionTarget = true;
+					}
+				}
+				if (!bProductionTarget)
+				{
+					// Is this a city in which we want to build spaceship parts in the near future?
+					if (m_pPlayer->GetDiplomacyAI()->IsGoingForSpaceshipVictory() && m_pPlayer->GetDiplomacyAI()->IsCloseToSpaceshipVictory())
+					{
+						const vector<int>& vCitiesForSpaceship = m_pPlayer->GetCoreCitiesForSpaceshipProduction();
+						if (!vCitiesForSpaceship.empty())
 						{
-							if (GET_PLAYER(pCity->getOwner()).GetWonderProductionAI()->IsWonder(*pkBuilding))
+							if (find(vCitiesForSpaceship.begin(), vCitiesForSpaceship.end(), pDestCity->GetID()) != vCitiesForSpaceship.end())
 							{
-								bool bAddCity = true;
-								int iDestX = pCity->getX();
-								int iDestY = pCity->getY();
-
-								// Only add if no existing wonder resource trade route to here
-								CvGameTrade* pTrade = GC.getGame().GetGameTrade();
-								for (uint ui = 0; ui < pTrade->GetNumTradeConnections(); ui++)
-								{
-									if (pTrade->IsTradeRouteIndexEmpty(ui))
-									{
-										continue;
-									}
-
-									const TradeConnection* pTradeConnection = &(pTrade->GetTradeConnection(ui));
-									if (pTradeConnection->m_eConnectionType == TRADE_CONNECTION_WONDER_RESOURCE && pTradeConnection->m_iDestX == iDestX && pTradeConnection->m_iDestY == iDestY)
-									{
-										bAddCity = false;
-										break;
-									}
-								}
-							
-								if (bAddCity) {
-									apWonderTargetCities.push_back(pCity);
-									// CUSTOMLOG("%s is a potential destination for a Wonder Resource trade route", pCity->getName().c_str());
-								}
+								iScore *= 50;
+								bProductionTarget = true;
 							}
 						}
 					}
 				}
 			}
-			if (apWonderTargetCities.size() > 0)
+			// Building a World Wonder?
+			if (!bProductionTarget)
 			{
-				int iBestScore = -1;
-				aWonderSortedTR.clear();
-				for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+				BuildingTypes eBuilding = pDestCity->getProductionBuilding();
+				if (eBuilding != NO_BUILDING)
 				{
-					TRSortElement kElement;
-					kElement.m_kTradeConnection = aTradeConnectionList[ui];
-					kElement.m_iScore = ScoreWonderTR(aTradeConnectionList[ui], apWonderTargetCities);
-					if (kElement.m_iScore > iBestScore)
+					CvBuildingEntry* pBuildingInfo = GC.getBuildingInfo(eBuilding);
+					CvBuildingClassInfo* pBuildingClassInfo = GC.getBuildingClassInfo(pBuildingInfo->GetBuildingClassType());
+					if (pBuildingClassInfo->getMaxGlobalInstances() == 1)
 					{
-						iBestScore = kElement.m_iScore;
-						aWonderSortedTR.push_back(kElement);
+						iScore *= 20;
+						bProductionTarget = true;
 					}
 				}
-				std::stable_sort(aWonderSortedTR.begin(), aWonderSortedTR.end(), SortTR());
 			}
-		}
-	}
-
-	if (MOD_TRADE_INTERNAL_GOLD_ROUTES)
-	{
-		// GOLD GOLD GOLD GOLD (INTERNAL)
-		aGoldInternalSortedTR.clear();
-		int iBestScore = -1;
-		for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
-		{
-			TRSortElement kElement = ScoreGoldInternalTR(aTradeConnectionList[ui]);
-			if (kElement.m_iScore > iBestScore)
+			// Do we want to build a World Wonder here soon?
+			if (!bProductionTarget)
 			{
-				iBestScore = kElement.m_iScore;
-				aGoldInternalSortedTR.push_back(kElement);
-			}
-		}
-		std::stable_sort(aGoldInternalSortedTR.begin(), aGoldInternalSortedTR.end(), SortTR());
-
-		// clear list
-		aTradeConnectionList.clear();
-	}
-
-	//precalculate this, it's expensive
-	bool bHaveTourism = (m_pPlayer->GetCulture()->GetTourism() / 100 > 0);
-
-	// GOLD GOLD GOLD GOLD
-	aGoldSortedTR.clear();
-	int iBestScore = -1;
-	for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
-	{
-		TRSortElement kElement = ScoreInternationalTR(aTradeConnectionList[ui], bHaveTourism);
-		if (kElement.m_iScore > iBestScore)
-		{
-			iBestScore = kElement.m_iScore;
-			aGoldSortedTR.push_back(kElement);
-		}
-	}
-	std::stable_sort(aGoldSortedTR.begin(), aGoldSortedTR.end(), SortTR());
-
-	// clear list
-	aTradeConnectionList.clear();
-	std::vector<TRSortElement> aTotalList;
-	aTotalList.clear();
-
-	for (uint ui = 0; ui < aGoldSortedTR.size(); ui++)
-	{
-		if (aGoldSortedTR[ui].m_iScore > 0)
-		{
-			aTotalList.push_back(aGoldSortedTR[ui]);
-		}
-	}
-	for (uint ui = 0; ui < aFoodSortedTR.size(); ui++)
-	{
-		if (aFoodSortedTR[ui].m_iScore > 0)
-		{
-			aTotalList.push_back(aFoodSortedTR[ui]);
-		}
-	}
-
-	if (MOD_TRADE_WONDER_RESOURCE_ROUTES)
-	{
-		for (uint ui = 0; ui < aWonderSortedTR.size(); ui++)
-		{
-			if (aWonderSortedTR[ui].m_iScore > 0)
-			{
-				aTotalList.push_back(aWonderSortedTR[ui]);
-			}
-		}
-	}
-
-	for (uint ui = 0; ui < aProductionSortedTR.size(); ui++)
-	{
-		if (aProductionSortedTR[ui].m_iScore > 0)
-		{
-			aTotalList.push_back(aProductionSortedTR[ui]);
-		}
-	}
-
-	if (MOD_TRADE_INTERNAL_GOLD_ROUTES)
-	{
-		for (uint ui = 0; ui < aGoldInternalSortedTR.size(); ui++)
-		{
-			if (aGoldInternalSortedTR[ui].m_iScore > 0)
-			{
-				aTotalList.push_back(aGoldInternalSortedTR[ui]);
-			}
-		}
-	}
-
-	std::stable_sort(aTotalList.begin(), aTotalList.end(), SortTRHigh());
-
-	for (uint ui = 0; ui < aTotalList.size(); ui++)
-	{
-		aTradeConnectionList.push_back(aTotalList[ui].m_kTradeConnection);
-	}
-
-	if (GC.getLogging() && GC.getAILogging())
-	{
-		for (uint ui = 0; ui < aTotalList.size(); ui++)
-		{
-			DomainTypes eDomain = aTotalList[ui].m_kTradeConnection.m_eDomain;
-			TradeConnectionType eConnectionType = aTotalList[ui].m_kTradeConnection.m_eConnectionType;
-			CvCity* pOriginCity = GC.getMap().plot(aTotalList[ui].m_kTradeConnection.m_iOriginX, aTotalList[ui].m_kTradeConnection.m_iOriginY)->getPlotCity();
-			CvCity* pDestCity = GC.getMap().plot(aTotalList[ui].m_kTradeConnection.m_iDestX, aTotalList[ui].m_kTradeConnection.m_iDestY)->getPlotCity();
-
-			if (pOriginCity == NULL || pDestCity == NULL)
-				continue;
-
-			if (GC.getLogging())
-			{
-				CvString strMsg;
-				CvString strDomain;
-				switch (eDomain)
+				CvCity* pWonderCity = m_pPlayer->GetCitySpecializationAI()->GetWonderBuildCity();
+				if (pWonderCity == pDestCity)
 				{
-				case DOMAIN_LAND:
-					strDomain = "land";
-					break;
-				case DOMAIN_SEA:
-					strDomain = "sea";
-					break;
-				default:
-					UNREACHABLE(); // Not a trade domain.
+					iScore *= 2;
+					bProductionTarget = true;
 				}
-
-				CvString strTRType;
-				switch (eConnectionType)
-				{
-				case TRADE_CONNECTION_FOOD:
-					strTRType = "food";
-					break;
-				case TRADE_CONNECTION_PRODUCTION:
-					strTRType = "production";
-					break;
-				case TRADE_CONNECTION_WONDER_RESOURCE:
-					strTRType = "wonder resource";
-					break;
-				case TRADE_CONNECTION_GOLD_INTERNAL:
-					strTRType = "gold internal";
-					break;
-				case TRADE_CONNECTION_INTERNATIONAL:
-					strTRType = "international";
-					break;
-				}
-
-				if (eConnectionType == TRADE_CONNECTION_INTERNATIONAL || eConnectionType == TRADE_CONNECTION_GOLD_INTERNAL)
-				{
-					strMsg.Format("Trade Route Options, %s, %s, %s, %i, %s, Total Value: %i, ScienceValue: %i, GoldValue: %i, CultureValue: %i, ReligionValue: %i",
-						strDomain.c_str(),
-						pOriginCity->getName().c_str(),
-						pDestCity->getName().c_str(),
-						aTotalList[ui].m_kTradeConnection.m_aPlotList.size(),
-						strTRType.c_str(),
-						aTotalList[ui].m_iScore,
-						aTotalList[ui].m_iScienceScore,
-						aTotalList[ui].m_iGoldScore,
-						aTotalList[ui].m_iCultureScore,
-						aTotalList[ui].m_iReligionScore);
-				}
-				else
-				{
-					strMsg.Format("Trade Route Options, %s, %s, %s, %i, %s, Total Value: %i",
-						strDomain.c_str(),
-						pOriginCity->getName().c_str(),
-						pDestCity->getName().c_str(),
-						aTotalList[ui].m_kTradeConnection.m_aPlotList.size(),
-						strTRType.c_str(),
-						aTotalList[ui].m_iScore);
-				}
-				
-				CvString playerName;
-				FILogFile* pLog = NULL;
-				CvString strBaseString;
-				CvString strOutBuf;
-				CvString strFileName = "TradeRouteChoices.csv";
-				playerName = GET_PLAYER(pOriginCity->getOwner()).getCivilizationShortDescription();
-				pLog = LOGFILEMGR.GetLog(strFileName, FILogFile::kDontTimeStamp);
-				strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-				strBaseString += playerName + ", ";
-				strBaseString += strMsg;
-				pLog->Msg(strBaseString);
 			}
+
+			if (bProductionTarget || pDestCity->GetCityCitizens()->GetFocusType() == CITY_AI_FOCUS_TYPE_PRODUCTION)
+				iScore *= 20;
+
+			break;
 		}
+		case TRADE_CONNECTION_GOLD_INTERNAL:
+		case TRADE_CONNECTION_INTERNATIONAL:
+			UNREACHABLE(); // Not supposed to be scoring a gold route.
 	}
-	//Reset values.
-	int iOriginCityLoop = 0;
-	CvCity* pOriginLoopCity = NULL;
-	for(pOriginLoopCity = m_pPlayer->firstCity(&iOriginCityLoop); pOriginLoopCity != NULL; pOriginLoopCity = m_pPlayer->nextCity(&iOriginCityLoop))
+
+	//direct connection to capital via TR
+	if (pDestCity->GetUnhappinessFromIsolation() > 0 && pOriginCity->isCapital())
 	{
-		pOriginLoopCity->SetTradePrioritySea(0);
-		pOriginLoopCity->SetTradePriorityLand(0);
+		iScore *= 2;
 	}
-
-	//Let's store off values for 'good' trade unit cities to grab elsewhere.
-	for (uint ui = 0; ui < aTradeConnectionList.size(); ui++)
+	if (pOriginCity->GetUnhappinessFromIsolation() > 0 && pDestCity->isCapital())
 	{
-		CvCity* pCity = m_pPlayer->getCity(aTradeConnectionList[ui].m_iOriginID);
-		if (!pCity)
-			continue;
+		iScore *= 2;
+	}
 
-		// 100 is highest prio
-		int iPrioPercent = ((aTradeConnectionList.size() - ui)*100)/aTradeConnectionList.size();
+	int iGPT = m_pPlayer->GetTreasury()->CalculateBaseNetGold();
+	if (iGPT <= 0)
+	{
+		iScore += iGPT * 10;
+	}
 
-		if(aTradeConnectionList[ui].m_eDomain == DOMAIN_SEA && pCity->GetTradePrioritySea() < iPrioPercent)
+	//Check if we can siphon production from the target city
+	if (m_pPlayer->GetPlayerTraits()->IsTradeRouteProductionSiphon())
+	{
+		int iSiphonPercent = m_pPlayer->GetTradeRouteProductionSiphonPercent(false, &GET_PLAYER(kTradeConnection.m_eDestOwner));
+
+		//Choose cities with high production
+		//Multiply with 2 for a bit more weight here
+		iScore += pDestCity->getBaseYieldRateTimes100(YIELD_PRODUCTION) * 2 * iSiphonPercent / 10000;
+	}
+
+	for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
+	{
+		if (m_pPlayer->GetPlayerTraits()->GetYieldChangePerTradePartner((YieldTypes)iYieldLoop) > 0)
 		{
-			pCity->SetTradePrioritySea(iPrioPercent);
+			iScore -= (m_pPlayer->GetPlayerTraits()->GetYieldChangePerTradePartner((YieldTypes)iYieldLoop)) * 10;
 		}
-		else if(pCity->GetTradePriorityLand() < iPrioPercent)
+		if (m_pPlayer->GetGoldInternalTrade() > 0)
 		{
-			pCity->SetTradePriorityLand(iPrioPercent);
+			iScore += m_pPlayer->GetGoldInternalTrade() * 10;
 		}
 	}
+
+	iScore += pPathInfo ? pPathInfo->iScoreFromTerrain : 0;
+
+	for (int iJ = 0; iJ < NUM_YIELD_TYPES; iJ++)
+	{
+		YieldTypes eYieldLoop = (YieldTypes)iJ;
+
+		// instant yields when the trade route ends?
+		if (pOriginCity->GetYieldFromInternalTREnd(eYieldLoop) + pDestCity->GetYieldFromInternalTREnd(eYieldLoop) > 0)
+		{
+			int iTurnsToComplete = GC.getGame().GetGameTrade()->GetTradeRouteTurns(pOriginCity, pDestCity, kTradeConnection.m_eDomain, NULL);
+			ASSERT(iTurnsToComplete > 0);
+			iScore += (pOriginCity->GetYieldFromInternalTREnd(eYieldLoop) + pDestCity->GetYieldFromInternalTREnd(eYieldLoop)) / iTurnsToComplete;
+		}
+	}
+
+	// internal trade routes should be preferred when at war
+	if (m_pPlayer->IsAtWar())
+	{
+		iScore *= max(2, m_pPlayer->GetMilitaryAI()->GetNumberCivsAtWarWith(true));
+	}
+	// turn it up some for Conquest of the World player during golden ages
+	if (m_pPlayer->GetPlayerTraits()->IsConquestOfTheWorld() && m_pPlayer->isGoldenAge())
+	{
+		iScore *= 5;
+	}
+
+	iScore += pPathInfo ? pPathInfo->iScoreFromPassingTR : 0;
+	iScore /= max(iDistance, 1);
+
+	// Account for danger along the path
+	int iDangerScore = pPathInfo ? pPathInfo->iDangerScore : 0;
+	iScore = ApplyTradeRouteModifier(iScore, iDangerScore, /*bDanger*/ true);
+
+	return iScore;
+}
+
+/// Score Production TR
+int CvTradeAI::ScoreProductionTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs)
+{
+	// only consider production TRs
+	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_PRODUCTION)
+		return 0;
+
+	return ScoreInternalTR(kTradeConnection, siTargetCityIDs);
+}
+
+/// Score Food TR
+int CvTradeAI::ScoreFoodTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs)
+{
+	// only consider food TRs
+	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_FOOD)
+		return 0;
+
+	return ScoreInternalTR(kTradeConnection, siTargetCityIDs);
+}
+
+/// Score Wonder TR
+int CvTradeAI::ScoreWonderTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs)
+{
+	// only consider wonder TRs
+	if (kTradeConnection.m_eConnectionType != TRADE_CONNECTION_WONDER_RESOURCE)
+		return 0;
+
+	return ScoreInternalTR(kTradeConnection, siTargetCityIDs);
+}
+
+int CvTradeAI::ApplyTradeRouteModifier(int iValue, int iModifier, bool bDanger) const
+{
+	PRECONDITION(iModifier >= 0);
+
+	if (iValue == 0 || iModifier == 0)
+		return iValue;
+
+	long long lValue = static_cast<long long>(iValue);
+
+	return bDanger
+		? static_cast<int>((lValue * 100) / (100 + iModifier))
+		: static_cast<int>((lValue * (100 + iModifier)) / 100);
+}
+
+long long CvTradeAI::ApplyTradeRouteModifier(long long iValue, int iModifier, bool bDanger) const
+{
+	PRECONDITION(iModifier >= 0);
+
+	if (iValue == 0 || iModifier == 0)
+		return iValue;
+
+	return bDanger
+		? (iValue * 100) / (100 + iModifier)
+		: (iValue * (100 + iModifier)) / 100;
 }
 
 template<typename TradeAI, typename Visitor>

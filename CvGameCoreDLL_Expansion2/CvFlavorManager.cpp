@@ -50,7 +50,8 @@ void CvFlavorRecipient::SetFlavors(const CvEnumMap<FlavorTypes, int>& piUpdatedF
 {
 	ASSERT(piUpdatedFlavorValues.valid(), "Invalid map of flavor deltas passed to flavor recipient");
 
-	if(!piUpdatedFlavorValues.valid()) return;
+	if(!piUpdatedFlavorValues.valid())
+		return;
 
 	int iNumFlavors = GC.getNumFlavorTypes();
 	for (int iI = 0; iI < iNumFlavors; iI++)
@@ -67,7 +68,8 @@ void CvFlavorRecipient::ChangeFlavors(const CvEnumMap<FlavorTypes, int>& piDelta
 {
 	ASSERT(piDeltaFlavorValues.valid(), "Invalid map of flavor deltas passed to flavor recipient");
 
-	if(!piDeltaFlavorValues.valid()) return;
+	if(!piDeltaFlavorValues.valid())
+		return;
 
 	int iNumFlavors = GC.getNumFlavorTypes();
 	for(int iI = 0; iI < iNumFlavors; iI++)
@@ -279,7 +281,7 @@ void CvFlavorManager::ChangeLeader(LeaderHeadTypes eOldLeader, LeaderHeadTypes e
 		CvEnumMap<FlavorTypes, int> aiTempFlavors;
 		aiTempFlavors.init();
 		
-		for(std::size_t iI = 0; iI < aiTempFlavors.size(); iI++)
+		for(std::size_t iI = 0; iI < CvEnumMap<FlavorTypes, int, false>::size(); iI++)
 		{
 			aiTempFlavors[iI] = pkNewLeaderHeadInfo->getFlavorValue(iI) - pkOldLeaderHeadInfo->getFlavorValue(iI);
 		}
@@ -295,7 +297,8 @@ void CvFlavorManager::ChangeActivePersonalityFlavors(const CvEnumMap<FlavorTypes
 {
 	ASSERT(piDeltaFlavorValues.valid(), "Invalid map of flavor deltas passed to flavor manager");
 
-	if(!piDeltaFlavorValues.valid()) return;
+	if(!piDeltaFlavorValues.valid())
+		return;
 
 	int iNumFlavors = GC.getNumFlavorTypes();
 	for(int iI = 0; iI < iNumFlavors; iI++)
@@ -359,8 +362,8 @@ void CvFlavorManager::AdjustWeightsForMap()
 		float fAdjust = log10(fTilesPerPlayer) - /*2.1f*/ GD_FLOAT_GET(FLAVOR_STANDARD_LOG10_TILES_PER_PLAYER);
 		int iAdjust = (int)(fAdjust * /*8*/ GD_INT_GET(FLAVOR_EXPANDGROW_COEFFICIENT));
 
-		int iMax = range(/*10*/ GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
-		int iMin = range(/*0*/ GD_INT_GET(PERSONALITY_FLAVOR_MIN_VALUE), 1, iMax);
+		int iMax = /*10*/ range(GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
+		int iMin = /*1*/ range(GD_INT_GET(PERSONALITY_FLAVOR_MIN_VALUE), 1, iMax);
 
 		int iExpansionIndex = GC.getInfoTypeForString("FLAVOR_EXPANSION");
 		int iGrowthIndex = GC.getInfoTypeForString("FLAVOR_GROWTH");
@@ -451,9 +454,9 @@ int CvFlavorManager::GetPersonalityFlavorForDiplomacy(FlavorTypes eType)
 /// Make a random adjustment to each flavor value for this leader so they don't play exactly the same
 void CvFlavorManager::RandomizeWeights()
 {
-	int iMax = range(/*10*/ GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
-	int iMin = range(/*0*/ GD_INT_GET(PERSONALITY_FLAVOR_MIN_VALUE), 1, iMax);
-	int iPlusMinus = max(/*2*/ GD_INT_GET(FLAVOR_RANDOMIZATION_RANGE), 0);
+	int iMax = /*10*/ range(GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), 1, 100);
+	int iMin = /*1*/ range(GD_INT_GET(PERSONALITY_FLAVOR_MIN_VALUE), 1, iMax);
+	int iPlusMinus = /*2*/ max(GD_INT_GET(FLAVOR_RANDOMIZATION_RANGE), 0);
 
 	for (int iI = 0; iI < GC.getNumFlavorTypes(); iI++)
 	{

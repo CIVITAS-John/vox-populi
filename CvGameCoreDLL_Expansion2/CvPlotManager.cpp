@@ -65,6 +65,7 @@ CvSparseIDInfoGrid& CvSparseIDInfoGrid::operator=(const CvSparseIDInfoGrid& othe
 			{
 				if (m_paEntries[i])
 				{
+					m_paEntries[i]->clear();
 					m_pkAllocator->Release(m_paEntries[i]);
 				}
 			}
@@ -101,10 +102,13 @@ CvSparseIDInfoGrid::~CvSparseIDInfoGrid()
 	if (m_paEntries)
 	{
 		CvIDInfoFixedVector** pkEntry = m_paEntries;
-		for (uint uiIndex = m_uiMaxIndex; --uiIndex;)
+		for (uint i = 0; i < m_uiMaxIndex; ++i)
 		{
 			if (*pkEntry)
+			{
+				(*pkEntry)->clear();
 				m_pkAllocator->Release(*pkEntry);
+			}
 
 			pkEntry++;
 		}
@@ -114,6 +118,8 @@ CvSparseIDInfoGrid::~CvSparseIDInfoGrid()
 //	---------------------------------------------------------------------------
 const CvIDInfoFixedVector *CvSparseIDInfoGrid::Get(int iX, int iY) const
 {
+	if (iX < 0 || iY < 0)
+		return NULL;
 	uint uiIndex = ((uint) iY * m_uiWidth) + (uint) iX;
 	if (uiIndex < m_uiMaxIndex)
 	{
@@ -128,6 +134,8 @@ const CvIDInfoFixedVector *CvSparseIDInfoGrid::Get(int iX, int iY) const
 //	---------------------------------------------------------------------------
 bool CvSparseIDInfoGrid::Add(const IDInfo& kInfo, int iX, int iY)
 {
+	if (iX < 0 || iY < 0)
+		return false;
 	uint uiIndex = ((uint) iY * m_uiWidth) + (uint) iX;
 	if (uiIndex < m_uiMaxIndex)
 	{
@@ -151,6 +159,8 @@ bool CvSparseIDInfoGrid::Add(const IDInfo& kInfo, int iX, int iY)
 //	---------------------------------------------------------------------------
 void CvSparseIDInfoGrid::Remove(const IDInfo& kInfo, int iX, int iY)
 {
+	if (iX < 0 || iY < 0)
+		return;
 	uint uiIndex = ((uint) iY * m_uiWidth) + (uint) iX;
 	if (uiIndex < m_uiMaxIndex)
 	{
@@ -159,7 +169,7 @@ void CvSparseIDInfoGrid::Remove(const IDInfo& kInfo, int iX, int iY)
 		{
 			if (pkEntry->Remove(kInfo))
 			{
-				if (pkEntry->size() == 0)
+				if (pkEntry->empty())
 				{
 					// Nothing there, release the array
 					m_pkAllocator->Release(pkEntry);
@@ -184,7 +194,7 @@ CvPlotManager::CvPlotManager()
 //	---------------------------------------------------------------------------
 CvPlotManager::~CvPlotManager()
 {
-	
+	Uninit();
 }
 
 //	---------------------------------------------------------------------------
@@ -197,6 +207,10 @@ void CvPlotManager::Init(uint uiWidth, uint uiHeight)
 //	---------------------------------------------------------------------------
 void CvPlotManager::Uninit()
 {
+	for (CvSparseIDInfoGridVector::iterator itr = m_aLayers.begin(); itr != m_aLayers.end(); ++itr)
+	{
+		delete (*itr).m_pkGrid;
+	}
 	m_aLayers.clear();
 }
 

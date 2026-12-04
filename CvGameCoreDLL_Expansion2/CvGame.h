@@ -151,6 +151,13 @@ public:
 	int getTurnYear(int iGameTurn) const;
 	int getGameTurnYear();
 
+	// Persistent unique identifier for this game, generated once at game start and preserved across save/load.
+	const CvString& getGameId() const;
+
+	// Compact integer id for this game's UUID, resolved from the local stats.db uuid_dictionary.
+	// Not serialized; recomputed per machine from the string game id.
+	int getGameDatabaseId() const;
+
 	int getElapsedGameTurns() const;
 	void incrementElapsedGameTurns();
 
@@ -327,6 +334,8 @@ public:
 	void setActivePlayer(PlayerTypes eNewValue, bool bForceHotSeat = false, bool bAutoplaySwitch = false);
 	PlayerTypes getObserverUIOverridePlayer() const;
 	void setObserverUIOverridePlayer(PlayerTypes ePlayer);
+	bool IsObserverExitPending() const;
+	void ExitPendingObserverMode(PlayerTypes ePlayer);
 
 	const CvHandicapInfo& getHandicapInfo() const;
 	HandicapTypes getHandicapType() const;
@@ -691,6 +700,9 @@ public:
 	int GetTurnsUntilMinorCivElection();
 
 	void LogMapState() const;
+	void LogMapPlotsState() const;
+	void LogMapUnitsState() const;
+	void LogCivTurnEra() const;
 	void LogGameState(bool bLogHeaders = false) const;
 	void unitIsMoving() const;
 
@@ -789,19 +801,21 @@ public:
 	void NewCapitalFounded(int iFoundValue);
 	int GetCityQualityReference() const;
 	
-	// exe things
-	void SetExeBinType(CvBinType eBinType);
-	CvBinType GetExeBinType() const;
-
-	bool IsExeWantForceResyncAvailable();
-	void SetExeWantForceResyncValue(int value);
-	void SetExeWantForceResyncPointer(int* pointer);
+	// Modpack
+	bool DeleteMPMP();
+	bool CreateMPMP();
+	bool WriteMPMP(const char* szFileName, const char* szDataBase, bool bInitialize);
+	bool CopyModDataToMPMP(const char* szModName, const char* szId, const char* szVersion);
+	int DeleteDirectory(const string& refcstrRootDirectory, bool bDeleteSubdirectories);
+	int OverrideGamePlayFiles(const string& refcstrRootDirectory);
+	int CopyModFiles(const string& strModDirectory, const string& strDLCDirectory, const string& strRootModSource);
+	bool AddUIAddinToMPMP(const char* szUIFileName, const char* szAddinFileName);
+	CvString GetModFromIdAndVersion(const string& refcstrRootDirectory,const string& modName, const string& id, const string& version);
 
 protected:
 
-	// exe things
-	CvBinType m_eExeBinType;
-	int* s_iExeWantForceResync;
+	// Resolves m_intGameId from m_strGameId via the local stats.db uuid_dictionary. No-op when logging is off.
+	void resolveGameDatabaseId();
 
 	bool m_firstActivationOfPlayersAfterLoad;
 
@@ -858,6 +872,7 @@ protected:
 	bool m_bIsDesynced; // whether the game was desynced or not as a result of the very last sync
 	bool m_bHumanAIPath; // debug/experimental: allow stop nodes in pathfinding for human players
 	PlayerTypes m_eObserverUIOverridePlayer;
+	bool m_bObserverExitPending; // leave observer mode as the next major civ whose turn starts, not saved
 	PlayerTypes m_eWaitDiploPlayer;
 	TechTypes m_eTechAstronomy;
 	PlayerTypes m_eCurrentVisibilityPlayer;
@@ -907,6 +922,10 @@ protected:
 	CvEnumMap<ResourceTypes, PlayerTypes> m_aiGreatestMonopolyPlayer;
 
 	CvString m_strScriptData;
+
+	CvString m_strGameId;
+
+	int m_intGameId;
 
 	CvEnumMap<PlayerTypes, int> m_aiEndTurnMessagesReceived;
 	CvEnumMap<PlayerTypes, int> m_aiRankPlayer;		// Ordered by rank...

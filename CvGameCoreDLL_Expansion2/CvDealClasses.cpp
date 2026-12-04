@@ -128,16 +128,16 @@ CvDeal::CvDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer)
     : m_iID(-1),
 	  m_eFromPlayer(eFromPlayer),
       m_eToPlayer(eToPlayer),
+      m_iStartTurn(0),
+      m_iFinalTurn(0),
+      m_iDuration(0),
+      m_iFromPlayerValue(-1),
+      m_iToPlayerValue(-1),
       m_ePeaceTreatyType(NO_PEACE_TREATY_TYPE),
       m_eSurrenderingPlayer(NO_PLAYER),
       m_eDemandingPlayer(NO_PLAYER),
       m_eRequestingPlayer(NO_PLAYER),
-      m_iStartTurn(0),
-      m_iFinalTurn(0),
-      m_iDuration(0),
-      m_bIsGift(false),
-      m_iFromPlayerValue(-1),
-      m_iToPlayerValue(-1)
+      m_bIsGift(false)
 {
 }
 
@@ -146,16 +146,16 @@ CvDeal::CvDeal(const CvDeal& source)
     : m_iID(source.m_iID), 
 	  m_eFromPlayer(source.m_eFromPlayer),
       m_eToPlayer(source.m_eToPlayer),
-      m_iDuration(source.m_iDuration),
-      m_iFinalTurn(source.m_iFinalTurn),
       m_iStartTurn(source.m_iStartTurn),
+      m_iFinalTurn(source.m_iFinalTurn),
+      m_iDuration(source.m_iDuration),
+      m_iFromPlayerValue(source.m_iFromPlayerValue),
+      m_iToPlayerValue(source.m_iToPlayerValue),
       m_ePeaceTreatyType(source.m_ePeaceTreatyType),
       m_eSurrenderingPlayer(source.m_eSurrenderingPlayer),
       m_eDemandingPlayer(source.m_eDemandingPlayer),
       m_eRequestingPlayer(source.m_eRequestingPlayer),
       m_bIsGift(source.m_bIsGift),
-      m_iFromPlayerValue(source.m_iFromPlayerValue),
-      m_iToPlayerValue(source.m_iToPlayerValue),
       m_TradedItems(source.m_TradedItems)
 {
 }
@@ -485,7 +485,7 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 	// Declaration of Friendship (human only)
 	case TRADE_ITEM_DECLARATION_OF_FRIENDSHIP:
 		{
-			if (!bHumanToHuman || bPeaceDeal) // Recursive: Would be nice to allow this to be tradeable in a peace treaty, but unsure if this breaks functionality
+			if (!bHumanToHuman || bSameTeam)
 				return false;
 
 			// Vox Deorum: can't declare friendship with a team you haven't met. The stock trade screen never
@@ -718,7 +718,7 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 				return false;
 
 			// AI teammate of human
-			if (pFromPlayer->IsAITeammateOfHuman())
+			if (pFromPlayer->IsAITeammateOfHuman() || (MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && pToPlayer->IsAITeammateOfHuman()))
 				return false;
 
 			// Neither of us yet has the tech for Open Borders
@@ -927,7 +927,7 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 					else
 					{
 						// Only a decisive winner can agree to make peace
-						if (pFromPlayer->GetDiplomacyAI()->GetWarScore(vMembers[i]) < /*75*/ range(GD_INT_GET(THIRD_PARTY_PEACE_MIN_WAR_SCORE), 0, 100))
+						if (pFromPlayer->GetWarScore(vMembers[i]) < /*75*/ range(GD_INT_GET(THIRD_PARTY_PEACE_MIN_WAR_SCORE), 0, 100))
 							return false;
 
 						// Check for peace blocks
@@ -1005,7 +1005,8 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 				return false;
 
 			// Thoroughly check for invalid targets!
-			vector<PlayerTypes> vFromTeam = pFromTeam->getPlayers(), vToTeam = pToTeam->getPlayers();
+			vector<PlayerTypes> vFromTeam = pFromTeam->getPlayers();
+			vector<PlayerTypes> vToTeam = pToTeam->getPlayers();
 			for (int iPlayerLoop = 0; iPlayerLoop < MAX_CIV_PLAYERS; iPlayerLoop++)
 			{
 				PlayerTypes eLoopPlayer = (PlayerTypes) iPlayerLoop;
@@ -1109,7 +1110,7 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 			CvResolutionEffects* pResolutionEffects = bRepeal ? pLeague->GetRepealProposal(iID)->GetEffects() : pLeague->GetEnactProposal(iID)->GetEffects();
 
 			// Make sure vassals can't vote for World Leader
-			if (pResolutionEffects->bDiplomaticVictory)
+			if (MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && pResolutionEffects->bDiplomaticVictory)
 			{
 				if (pFromTeam->IsVassalOfSomeone() || pToTeam->IsVassalOfSomeone())
 					return false;
@@ -1225,6 +1226,13 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 			if (GC.getGame().isOption(GAMEOPTION_NO_SCIENCE) || !GC.getGame().isOption(GAMEOPTION_ENABLE_TECH_TRADING))
 				return false;
 
+			// Either side has not founded a city yet?
+			if (!pFromPlayer->GetPlayerTechs()->IsResearch())
+				return false;
+
+			if (!pToPlayer->GetPlayerTechs()->IsResearch())
+				return false;
+
 			// Mutual embassies are required (unless this is a peace deal)
 			if (!bPeaceDeal)
 			{
@@ -1242,7 +1250,7 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 				return false;
 
 			CvTechEntry* pkTechInfo = GC.getTechInfo(eTech);
-			if (!pkTechInfo || pkTechInfo->IsRepeat())
+			if (pkTechInfo->IsRepeat())
 				return false;
 
 			// We don't own this tech
@@ -1269,12 +1277,16 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 			if (bSameTeam || !MOD_BALANCE_VP)
 				return false;
 
-			// AI teammate of human
-			if (pFromPlayer->IsAITeammateOfHuman())
-				return false;
-
 			// Vassalage is disabled
 			if (!GC.getGame().isOption(GAMEOPTION_ENABLE_VASSALAGE))
+				return false;
+
+			// Voluntary Vassalage is disabled
+			if (!bPeaceDeal && GC.getGame().isOption(GAMEOPTION_NO_VOLUNTARY_VASSALAGE))
+				return false;
+
+			// AI teammate of human
+			if (pFromPlayer->IsAITeammateOfHuman() || pToPlayer->IsAITeammateOfHuman())
 				return false;
 
 			// Can we become the vassal of this team?
@@ -1313,7 +1325,7 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 			if (pFromPlayer->IsAITeammateOfHuman())
 				return false;
 
-			// Must be able to end all vassals
+			// Must be able to end all vassals (this also checks > 0 vassals)
 			if (!pFromTeam->canEndAllVassal())
 				return false;
 
@@ -1798,7 +1810,7 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 			}
 
 			// AI teammate of human
-			if (pFromPlayer->IsAITeammateOfHuman())
+			if (pFromPlayer->IsAITeammateOfHuman() || (MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && pToPlayer->IsAITeammateOfHuman()))
 			{
 				strTooltip = strDivider;
 				strTooltip += strStartColor;
@@ -2296,6 +2308,9 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 			if (!MOD_BALANCE_VP || !GC.getGame().isOption(GAMEOPTION_ENABLE_VASSALAGE))
 				return strError;
 
+			if (!bPeaceDeal && GC.getGame().isOption(GAMEOPTION_NO_VOLUNTARY_VASSALAGE))
+				return strError;
+
 			// We are already their vassal
 			if (pFromTeam->IsVassal(eToTeam))
 			{
@@ -2350,7 +2365,7 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 			}
 
 			// AI teammate of human
-			if (pFromPlayer->IsAITeammateOfHuman())
+			if (pFromPlayer->IsAITeammateOfHuman() || pToPlayer->IsAITeammateOfHuman())
 			{
 				strTooltip = strDivider;
 				strTooltip += strStartColor;
@@ -2634,7 +2649,7 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 					}
 
 					PlayerTypes eAlly = GET_PLAYER(vMembers[i]).GetMinorCivAI()->GetAlly();
-					if (GET_PLAYER(eAlly).getTeam() != eToTeam)
+					if (eAlly == NO_PLAYER || GET_PLAYER(eAlly).getTeam() != eToTeam)
 					{
 						return GetLocalizedText("TXT_KEY_DIPLO_WAR_NO_PEACE_THIRD_PARTY_TT");
 					}
@@ -2739,7 +2754,7 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 						if (!GET_PLAYER(vMembers[i]).isAlive() || !GET_PLAYER(vMembers[i]).isMajorCiv())
 							continue;
 
-						int iWarscore = pFromPlayer->GetDiplomacyAI()->GetWarScore(vMembers[i]);
+						int iWarscore = pFromPlayer->GetWarScore(vMembers[i]);
 						if (iWarscore < iLowestWarscore)
 							iLowestWarscore = iWarscore;
 					}
@@ -2776,7 +2791,7 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 						if (!GET_PLAYER(vMembers[i]).isAlive() || !GET_PLAYER(vMembers[i]).isMajorCiv())
 							continue;
 
-						int iWarscore = pFromPlayer->GetDiplomacyAI()->GetWarScore(vMembers[i]);
+						int iWarscore = pFromPlayer->GetWarScore(vMembers[i]);
 						if (iWarscore < iRequiredWarscore)
 						{
 							return GetLocalizedText("TXT_KEY_DIPLO_WAR_SCORE", iRequiredWarscore, iWarscore);							
@@ -2925,7 +2940,9 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 			}
 
 			// Check for Declarations of Friendship
-			vector<PlayerTypes> vFromTeam = pFromTeam->getPlayers(), vToTeam = pToTeam->getPlayers(), vTargetTeam = GET_TEAM(eTargetTeam).getPlayers();
+			vector<PlayerTypes> vFromTeam = pFromTeam->getPlayers();
+			vector<PlayerTypes> vToTeam = pToTeam->getPlayers();
+			vector<PlayerTypes> vTargetTeam = GET_TEAM(eTargetTeam).getPlayers();
 			for (size_t i=0; i < vFromTeam.size(); i++)
 			{
 				if (!GET_PLAYER(vFromTeam[i]).isAlive() || !GET_PLAYER(vFromTeam[i]).isMajorCiv())
@@ -4216,7 +4233,8 @@ void CvDeal::RemoveTechTrade(TechTypes eTech)
 
 /// Constructor
 CvGameDeals::CvGameDeals()
-	: m_uiDealCounter(0)
+	: m_iNextDealID(0)
+	, m_uiDealCounter(0)
 {
 	Init();
 }
@@ -4240,6 +4258,7 @@ void CvGameDeals::Init()
 	m_ProposedDeals.clear();
 	m_CurrentDeals.clear();
 	m_HistoricalDeals.clear();
+	m_iNextDealID = 0;
 
 	for (int i = 0; i < MAX_MAJOR_CIVS; i++)
 	{
@@ -4503,6 +4522,14 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 	bool bShouldSetHumanSurrender = (bHumanToHuman || bTreatAsHumanToHuman) && bIsPeaceDeal;
 	bool bFromPlayerItem = false;
 	bool bToPlayerItem = false;
+	bool bFromPlayerWon = GET_PLAYER(eFromPlayer).GetWarScore(eToPlayer) >= WARSCORE_THRESHOLD_POSITIVE;
+	bool bToPlayerWon = GET_PLAYER(eToPlayer).GetWarScore(eFromPlayer) >= WARSCORE_THRESHOLD_POSITIVE;
+	// Vox Deorum: war victory bonuses follow the war score alone. Upstream withholds them in human-to-human
+	// peace unless the loser is the only side giving items; agent-brokered deals would lose them the same way.
+	bool bFromPlayerSurrender = bToPlayerWon;
+	bool bToPlayerSurrender = bFromPlayerWon;
+	TeamTypes eFromTeam = GET_PLAYER(eFromPlayer).getTeam();
+	TeamTypes eToTeam = GET_PLAYER(eToPlayer).getTeam();
 
 	for (TradedItemList::iterator it = kDeal.m_TradedItems.begin(); it != kDeal.m_TradedItems.end(); ++it)
 	{
@@ -4515,7 +4542,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 				iLatestItemLastTurn = it->m_iFinalTurn;
 			}
 		}
-		if (bShouldSetHumanSurrender && it->m_eItemType != TRADE_ITEM_NONE && it->m_eItemType != TRADE_ITEM_PEACE_TREATY && it->m_eItemType != TRADE_ITEM_DECLARATION_OF_FRIENDSHIP && it->m_eItemType != TRADE_ITEM_DEFENSIVE_PACT && it->m_eItemType != TRADE_ITEM_RESEARCH_AGREEMENT)
+		if (bShouldSetHumanSurrender && it->m_eItemType != TRADE_ITEM_NONE && !it->IsTwoSided())
 		{
 			if (it->m_eItemType == TRADE_ITEM_THIRD_PARTY_PEACE)
 			{
@@ -4533,7 +4560,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 					PlayerTypes eAlly = GET_PLAYER(eTargetMinor).GetMinorCivAI()->GetAlly();
 					if (eAlly != NO_PLAYER)
 					{
-						if (GET_PLAYER(eAlly).getTeam() == GET_PLAYER(eFromPlayer).getTeam() || GET_PLAYER(eAlly).getTeam() == GET_PLAYER(eToPlayer).getTeam())
+						if (GET_PLAYER(eAlly).getTeam() == eFromTeam || GET_PLAYER(eAlly).getTeam() == eToTeam)
 							continue;
 					}
 				}
@@ -4548,10 +4575,12 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 	if (bFromPlayerItem && !bToPlayerItem)
 	{
 		kDeal.SetSurrenderingPlayer(eFromPlayer);
+		bFromPlayerSurrender = true;
 	}
 	else if (!bFromPlayerItem && bToPlayerItem)
 	{
 		kDeal.SetSurrenderingPlayer(eToPlayer);
+		bToPlayerSurrender = true;
 	}
 
 	// if this is a renewal deal, cancel all items from the original deal that are no longer included now
@@ -4566,8 +4595,12 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 				if (itemIterNewDeal->m_eItemType == itemIterOldDeal->m_eItemType &&
 					itemIterNewDeal->m_eFromPlayer == itemIterOldDeal->m_eFromPlayer)
 				{
-					bItemRenewed = true;
-					break;
+					// for resource items make sure the resources match
+					if (itemIterNewDeal->m_eItemType != TRADE_ITEM_RESOURCES || itemIterNewDeal->m_iData1 == itemIterOldDeal->m_iData1)
+					{
+						bItemRenewed = true;
+						break;
+					}
 				}
 			}
 			if (bItemRenewed)
@@ -4580,12 +4613,15 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 	// Set one-time values here
 	bool bDoDefensivePactNotification = true;
 	bool bDoResearchAgreementNotification = true;
-	bool bDoWarVictoryBonuses = true;
 
 	// Process each item in the deal!
 	for (TradedItemList::iterator it = kDeal.m_TradedItems.begin(); it != kDeal.m_TradedItems.end(); ++it)
 	{
 		if (it->m_eItemType == TRADE_ITEM_NONE)
+			continue;
+
+		// Make sure peace is processed last
+		if (it->m_eItemType == TRADE_ITEM_PEACE_TREATY)
 			continue;
 
 		PlayerTypes eGivingPlayer = it->m_eFromPlayer;
@@ -4774,7 +4810,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 		{
 			for (int iTeamLoop = 0; iTeamLoop < MAX_TEAMS; iTeamLoop++)
 			{
-				TeamTypes eLoopTeam = (TeamTypes) iTeamLoop;
+				TeamTypes eLoopTeam = (TeamTypes)iTeamLoop;
 
 				if (GET_TEAM(eLoopTeam).IsVassal(eGivingTeam))
 				{
@@ -4784,7 +4820,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 					if (!bWasVoluntary)
 					{
 						vector<PlayerTypes> vVassalTeam = GET_TEAM(eLoopTeam).getPlayers();
-						for (size_t i = 0; i<vVassalTeam.size(); i++)
+						for (size_t i = 0; i < vVassalTeam.size(); i++)
 						{
 							PlayerTypes eLoopPlayer = static_cast<PlayerTypes>(vVassalTeam[i]);
 							if (GET_PLAYER(eLoopPlayer).isAlive())
@@ -4799,7 +4835,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 		case TRADE_ITEM_CITIES:
 		{
 			CvCity* pCity = GC.getMap().plot(it->m_iData1, it->m_iData2)->getPlotCity();
-			GET_PLAYER(eReceivingPlayer).acquireCity(pCity, bIsPeaceDeal, !bIsPeaceDeal, false);
+			GET_PLAYER(eReceivingPlayer).acquireCity(pCity, /*bConquest*/ bIsPeaceDeal, /*bGift*/ true, /*bOriginally*/ false);
 			break;
 		}
 
@@ -4812,7 +4848,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 			if (eTargetPlayer == NO_PLAYER)
 				break;
 
-			if (GET_PLAYER(eGivingPlayer).GetDiplomacyAI()->GetWarScore(eTargetPlayer) >= WARSCORE_THRESHOLD_POSITIVE)
+			if (GET_PLAYER(eGivingPlayer).GetWarScore(eTargetPlayer) >= WARSCORE_THRESHOLD_POSITIVE)
 			{
 				if (!bIsPeaceDeal && !bCityState)
 					GET_PLAYER(eGivingPlayer).DoWarVictoryBonuses();
@@ -4845,7 +4881,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 			// Process global reactions
 			for (int iPlayerLoop = 0; iPlayerLoop < MAX_PLAYERS; iPlayerLoop++)
 			{
-				PlayerTypes ePlayer = (PlayerTypes) iPlayerLoop;
+				PlayerTypes ePlayer = (PlayerTypes)iPlayerLoop;
 				if (ePlayer == eGivingPlayer || ePlayer == eReceivingPlayer)
 					continue;
 
@@ -4932,7 +4968,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 							}
 							else
 							{
-								for (size_t i=0; i<vTargetTeam.size(); i++)
+								for (size_t i = 0; i < vTargetTeam.size(); i++)
 								{
 									if (!GET_PLAYER(vTargetTeam[i]).isAlive() || !GET_PLAYER(vTargetTeam[i]).isMajorCiv() || GET_PLAYER(vTargetTeam[i]).getNumCities() <= 0)
 										continue;
@@ -4966,7 +5002,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 								{
 									GET_PLAYER(ePlayer).GetDiplomacyAI()->ChangeRecentAssistValue(eReceivingPlayer, 150);
 								}
-							}								
+							}
 						}
 					}
 				}
@@ -4987,7 +5023,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 			vector<PlayerTypes> vDebugModePlayers;
 			for (int iPlayerLoop = 0; iPlayerLoop < MAX_PLAYERS; iPlayerLoop++)
 			{
-				PlayerTypes ePlayer = (PlayerTypes) iPlayerLoop;
+				PlayerTypes ePlayer = (PlayerTypes)iPlayerLoop;
 				if (ePlayer == eGivingPlayer || ePlayer == eReceivingPlayer)
 					continue;
 
@@ -5063,7 +5099,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 						}
 						else
 						{
-							for (size_t i=0; i<vTargetTeam.size(); i++)
+							for (size_t i = 0; i < vTargetTeam.size(); i++)
 							{
 								if (!GET_PLAYER(vTargetTeam[i]).isAlive() || !GET_PLAYER(vTargetTeam[i]).isMajorCiv())
 									continue;
@@ -5151,17 +5187,17 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 
 				// All AI players on the attacking team go to war now.
 				vector<PlayerTypes> vAttackingTeam = GET_TEAM(eGivingTeam).getPlayers();
-				for (size_t i=0; i<vAttackingTeam.size(); i++)
+				for (size_t i = 0; i < vAttackingTeam.size(); i++)
 				{
 					if (!GET_PLAYER(vAttackingTeam[i]).isAlive() || !GET_PLAYER(vAttackingTeam[i]).isMajorCiv() || GET_PLAYER(vAttackingTeam[i]).isHuman(ISHUMAN_AI_DIPLOMACY) || GET_PLAYER(vAttackingTeam[i]).getNumCities() <= 0)
 						continue;
 
-					for (size_t j=0; j<vTargetTeam.size(); j++)
+					for (size_t j = 0; j < vTargetTeam.size(); j++)
 					{
 						if (!GET_PLAYER(vTargetTeam[j]).isAlive() || GET_PLAYER(vTargetTeam[j]).getNumCities() <= 0)
 							continue;
 
-						bool bCareful = GET_PLAYER(vAttackingTeam[i]).CountNumDangerousMajorsAtWarWith(true, false) > 0 && GET_PLAYER(vAttackingTeam[i]).GetDiplomacyAI()->GetGlobalCoopWarAgainstState(vTargetTeam[j]) < COOP_WAR_STATE_PREPARING;
+						bool bCareful = GET_PLAYER(vAttackingTeam[i]).CountNumDangerousMajorsAtWarWith(true, false) > 0;
 						// Vox Deorum: the receiving player paid for this owner's attack.
 						VoxRlOperationCaptureScope captureRequest(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 							vAttackingTeam[i], eReceivingPlayer, VOX_RL_OPERATION_CHANGE_CHOICE);
@@ -5191,30 +5227,61 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 			break;
 		}
 
-		// **** Peace Treaty **** this should always be the last item processed!!!
 		case TRADE_ITEM_PEACE_TREATY:
+			UNREACHABLE();
+		}
+	}
+
+	// **** Peace Treaty **** this should always be the last item processed!!!
+	if (bIsPeaceDeal)
+	{
+		// Update war damage because cities might have been traded away, affecting war score.
+		// If it was already positive, or if it is now, then it counts. However, we don't let tech trading (which can reduce unit value) reduce a war score below eligibility.
+		GET_PLAYER(eFromPlayer).DoUpdateWarDamageAndWeariness(true);
+		GET_PLAYER(eToPlayer).DoUpdateWarDamageAndWeariness(true);
+		bFromPlayerWon = bFromPlayerWon || GET_PLAYER(eFromPlayer).GetWarScore(eToPlayer) >= WARSCORE_THRESHOLD_POSITIVE;
+		bToPlayerWon = bToPlayerWon || GET_PLAYER(eToPlayer).GetWarScore(eFromPlayer) >= WARSCORE_THRESHOLD_POSITIVE;
+
+		vector<PlayerTypes> vFromTeam = GET_TEAM(eFromTeam).getPlayers();
+		for (size_t i = 0; i < vFromTeam.size(); i++)
 		{
-			if (bDoWarVictoryBonuses)
+			PlayerTypes eLoopPlayer = vFromTeam[i];
+			CvPlayer& kLoopPlayer = GET_PLAYER(eLoopPlayer);
+			if (kLoopPlayer.isAlive())
 			{
-				if (GET_PLAYER(eReceivingPlayer).GetDiplomacyAI()->GetWarScore(eGivingPlayer) >= WARSCORE_THRESHOLD_POSITIVE)
-				{
-					GET_PLAYER(eReceivingPlayer).DoWarVictoryBonuses();
-					GET_TEAM(eReceivingTeam).SetWonLatestWar(eGivingTeam, true);
-				}
-				else if (GET_PLAYER(eGivingPlayer).GetDiplomacyAI()->GetWarScore(eReceivingPlayer) >= WARSCORE_THRESHOLD_POSITIVE)
-				{
-					GET_PLAYER(eGivingPlayer).DoWarVictoryBonuses();
-					GET_TEAM(eGivingTeam).SetWonLatestWar(eReceivingTeam, true);
-				}
+				// Need to set this here for Diplo AI
+				if (eLoopPlayer != eFromPlayer)
+					kLoopPlayer.DoUpdateWarDamageAndWeariness(true);
 
-				bDoWarVictoryBonuses = false;
+				if (bFromPlayerWon && bToPlayerSurrender)
+					kLoopPlayer.DoWarVictoryBonuses();
 			}
+		}
+		vector<PlayerTypes> vToTeam = GET_TEAM(eToTeam).getPlayers();
+		for (size_t i = 0; i < vToTeam.size(); i++)
+		{
+			PlayerTypes eLoopPlayer = vToTeam[i];
+			CvPlayer& kLoopPlayer = GET_PLAYER(eLoopPlayer);
+			if (kLoopPlayer.isAlive())
+			{
+				// Need to set this here for Diplo AI
+				if (eLoopPlayer != eToPlayer)
+					kLoopPlayer.DoUpdateWarDamageAndWeariness(true);
 
-			GET_TEAM(eGivingTeam).makePeace(eReceivingTeam, true, false, eGivingPlayer);
-			GET_TEAM(eGivingTeam).setForcePeace(eReceivingTeam, true);
-			break;
+				if (bToPlayerWon && bFromPlayerSurrender)
+					kLoopPlayer.DoWarVictoryBonuses();
+			}
 		}
-		}
+
+		if (bFromPlayerWon)
+			GET_TEAM(eFromTeam).SetWonLatestWar(eToTeam, true);
+		else if (bToPlayerWon)
+			GET_TEAM(eToTeam).SetWonLatestWar(eFromTeam, true);
+
+		GET_TEAM(eFromTeam).makePeace(eToTeam, true, false, eFromPlayer);
+		GET_TEAM(eFromTeam).setForcePeace(eToTeam, true);
+		GET_TEAM(eToTeam).makePeace(eFromTeam, true, false, eToPlayer);
+		GET_TEAM(eToTeam).setForcePeace(eFromTeam, true);
 	}
 
 	// set the expiry date of the deal that we renewed to the previous turn, so it won't be canceled a second time when this turn ends
@@ -5227,19 +5294,7 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 	kDeal.m_iFinalTurn = iLatestItemLastTurn;
 	kDeal.m_iStartTurn = GC.getGame().getGameTurn();
 
-	// get first available ID
-	int iHighestDealID = -1;
-	DealList::iterator it;
-	for (it = m_CurrentDeals.begin(); it != m_CurrentDeals.end(); ++it)
-	{
-		iHighestDealID = max(iHighestDealID, it->m_iID);
-	}
-	for (it = m_HistoricalDeals.begin(); it != m_HistoricalDeals.end(); ++it)
-	{
-		iHighestDealID = max(iHighestDealID, it->m_iID);
-	}
-
-	kDeal.m_iID = iHighestDealID + 1;
+	kDeal.m_iID = m_iNextDealID++;
 	m_CurrentDeals.push_back(kDeal);
 
 	LogDealComplete(&kDeal);
@@ -5283,7 +5338,6 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 
 	GET_PLAYER(eFromPlayer).GetDealAI()->ClearCachedDealItemValues();
 	GET_PLAYER(eToPlayer).GetDealAI()->ClearCachedDealItemValues();
-
 }
 
 CvDeal* CvGameDeals::GetTempDeal()
@@ -5439,8 +5493,8 @@ bool CvGameDeals::ProposedDealExists(PlayerTypes eFromPlayer, PlayerTypes eToPla
 
 CvDeal* CvGameDeals::GetProposedMPDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, bool latest)
 {
-	int start = latest ? m_ProposedDeals.size() - 1 : 0;
-	int end = latest ? -1 : m_ProposedDeals.size();
+	int start = latest ? static_cast<int>(m_ProposedDeals.size()) - 1 : 0;
+	int end = latest ? -1 : static_cast<int>(m_ProposedDeals.size());
 	int inc = latest ? -1 : 1;
 	for (int i = start; i != end; i += inc)
 	{
@@ -5805,29 +5859,39 @@ void CvGameDeals::DoEndTradedItem(CvTradedItem* pItem, PlayerTypes eToPlayer, bo
 
 		if(!GET_TEAM(eFromTeam).isAtWar(eToTeam) && !bCancelled)
 		{
-			// Beaker boost = ((sum of both players' beakers over term of RA) / 2) / 3) * (median tech percentage rate)
+			// Beaker boost = (RESEARCH_AGREEMENT_PLAYER_AVERAGE_YIELD_PERCENT * (average of both players' beakers over term of RA) + (1 - RESEARCH_AGREEMENT_PLAYER_AVERAGE_YIELD_PERCENT) * (minimum of both players' beakers over term of RA)) / 3) * (median tech percentage rate (50%))
 			CvTeam& kTeam = GET_TEAM(toPlayer.getTeam());
-			int iToPlayerBeakers = toPlayer.GetResearchAgreementCounter(eFromPlayer);
-			int iFromPlayerBeakers = fromPlayer.GetResearchAgreementCounter(eToPlayer);
-			int iBeakersBonus = min(iToPlayerBeakers, iFromPlayerBeakers) / /*3*/ GD_INT_GET(RESEARCH_AGREEMENT_BOOST_DIVISOR); //one (third) of minimum contribution
-			iBeakersBonus = (iBeakersBonus * toPlayer.GetMedianTechPercentage()) / 100;
+			int iToPlayerBeakers = toPlayer.GetResearchAgreementCounter(eFromPlayer) / 100;
+			int iFromPlayerBeakers = fromPlayer.GetResearchAgreementCounter(eToPlayer) / 100;
+			int iBeakersBonus = 0;
+
+			iBeakersBonus = ((100 - GD_INT_GET(RESEARCH_AGREEMENT_PLAYER_AVERAGE_YIELD_PERCENT)) * min(iToPlayerBeakers, iFromPlayerBeakers) + GD_INT_GET(RESEARCH_AGREEMENT_PLAYER_AVERAGE_YIELD_PERCENT) * (iToPlayerBeakers + iFromPlayerBeakers) / 2) / (100 * /*3*/ GD_INT_GET(RESEARCH_AGREEMENT_BOOST_DIVISOR));
+
+			iBeakersBonus *= toPlayer.GetMedianTechPercentage();
+			iBeakersBonus/= 100;
+
+			// some of the yields of the RA are given per turn, not as instant yield when the agreement ends
+			iBeakersBonus *= (100 - GD_INT_GET(RESEARCH_AGREEMENT_PER_TURN_YIELD_PERCENT));
+			iBeakersBonus /= 100;
 
 			TechTypes eCurrentTech = toPlayer.GetPlayerTechs()->GetCurrentResearch();
 			CvCity* pCapital = toPlayer.getCapitalCity();
 			if (pCapital)
 			{
-				toPlayer.doInstantYield(INSTANT_YIELD_TYPE_RESEARCH_AGREMEENT, false, NO_GREATPERSON, NO_BUILDING, iBeakersBonus, false, NO_PLAYER, NULL, false, pCapital, false, false, false, YIELD_SCIENCE);
-			}
-			else
-			if(eCurrentTech == NO_TECH)
-			{
-				toPlayer.changeOverflowResearch(iBeakersBonus);
-				toPlayer.changeInstantYieldValue(YIELD_SCIENCE, iBeakersBonus);
+				toPlayer.doInstantYield(INSTANT_YIELD_TYPE_RESEARCH_AGREEMENT, false, NO_GREATPERSON, NO_BUILDING, iBeakersBonus, false, NO_PLAYER, NULL, false, pCapital, false, false, false, YIELD_SCIENCE);
 			}
 			else
 			{
-				kTeam.GetTeamTechs()->ChangeResearchProgress(eCurrentTech, iBeakersBonus, eToPlayer);
-				toPlayer.changeInstantYieldValue(YIELD_SCIENCE, iBeakersBonus);
+				if (eCurrentTech == NO_TECH)
+				{
+					toPlayer.changeOverflowResearch(iBeakersBonus);
+					toPlayer.changeInstantYieldValue(YIELD_SCIENCE, iBeakersBonus);
+				}
+				else
+				{
+					kTeam.GetTeamTechs()->ChangeResearchProgress(eCurrentTech, iBeakersBonus, eToPlayer);
+					toPlayer.changeInstantYieldValue(YIELD_SCIENCE, iBeakersBonus);
+				}
 			}
 
 			pNotifications = toPlayer.GetNotifications();
@@ -6022,7 +6086,7 @@ void CvGameDeals::LogDealComplete(CvDeal* pDeal)
 			if(pDeal->GetSurrenderingPlayer() != NO_PLAYER)
 			{
 				playerName = GET_PLAYER(pDeal->GetSurrenderingPlayer()).getCivilizationShortDescription();
-				int iWarScore = GET_PLAYER(eFromPlayer).GetDiplomacyAI()->GetWarScore(eToPlayer);
+				int iWarScore = GET_PLAYER(eFromPlayer).GetWarScore(eToPlayer);
 				CvString strWarscore;
 				strWarscore.Format("%d", iWarScore);
 				strOutBuf += ", " + playerName + " is giving up" + " at a Warscore of: " + strWarscore;
@@ -6252,7 +6316,7 @@ void CvGameDeals::LogDealFailed(CvDeal* pDeal, bool bNoRenew, bool bNotAccepted,
 			if(pDeal->GetSurrenderingPlayer() != NO_PLAYER)
 			{
 				playerName = GET_PLAYER(pDeal->GetSurrenderingPlayer()).getCivilizationShortDescription();
-				int iWarScore = GET_PLAYER(eFromPlayer).GetDiplomacyAI()->GetWarScore(eToPlayer);
+				int iWarScore = GET_PLAYER(eFromPlayer).GetWarScore(eToPlayer);
 				CvString strWarscore;
 				strWarscore.Format("%d", iWarScore);
 				strOutBuf += ", " + playerName + " is giving up" + " at a Warscore of: " + strWarscore;
@@ -6381,7 +6445,7 @@ CvDeal* CvGameDeals::GetHistoricDeal(PlayerTypes ePlayer, uint index)
 	{
 		//iterate backwards, usually the latest deals are most interesting
 		uint iCount = 0;
-		for (int i = m_HistoricalDeals.size() - 1; i >= 0; --i)
+		for (int i = static_cast<int>(m_HistoricalDeals.size()) - 1; i >= 0; --i)
 		{
 			CvDeal& kDeal = m_HistoricalDeals[i];
 			if((kDeal.m_eToPlayer == ePlayer || kDeal.m_eFromPlayer == ePlayer) && (iCount++ == index))
@@ -6759,6 +6823,15 @@ FDataStream& operator>>(FDataStream& loadFrom, CvGameDeals& writeTo)
 {
 	CvStreamLoadVisitor serialVisitor(loadFrom);
 	CvGameDeals::Serialize(writeTo, serialVisitor);
+
+	// Recompute monotonic deal-ID counter from loaded data
+	int iMaxID = -1;
+	for (DealList::iterator it = writeTo.m_CurrentDeals.begin(); it != writeTo.m_CurrentDeals.end(); ++it)
+		iMaxID = max(iMaxID, it->m_iID);
+	for (DealList::iterator it = writeTo.m_HistoricalDeals.begin(); it != writeTo.m_HistoricalDeals.end(); ++it)
+		iMaxID = max(iMaxID, it->m_iID);
+	writeTo.m_iNextDealID = iMaxID + 1;
+
 	return loadFrom;
 }
 

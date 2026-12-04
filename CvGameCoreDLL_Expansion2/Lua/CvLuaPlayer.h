@@ -17,23 +17,30 @@
 #ifndef CVLUAPLAYER_H
 #define CVLUAPLAYER_H
 
-#include "CvLuaScopedInstance.h"
+#include "!CvLuaApiInstanceTemplates.h"
 
-class CvLuaPlayer : public CvLuaScopedInstance<CvLuaPlayer, CvPlayerAI>
+class CvLuaPlayer : public CvLuaDynamicInstance<CvLuaPlayer, CvPlayerAI>
 {
 public:
-	//! Push all player instances to Lua
-	static void Register(lua_State* L);
-
 	//! Push CvPlayerAI methods into table t
-	static void PushMethods(lua_State* L, int t);
+	static void CreateFunctable(lua_State* L);
+	//! Push all player instances to Lua
+	static void CustomRegister(lua_State* L) {
+		
+		lua_newtable(L);
+		lua_pushvalue(L, -1);
+		lua_setglobal(L, "Players");
 
-	//! Required by CvLuaScopedInstance.
-	static void HandleMissingInstance(lua_State* L);
-
-	//! Required by CvLuaScopedInstance.
-	static const char* GetTypeName();
-
+		for(int i = 0; i < MAX_PLAYERS; ++i)
+		{
+			CvPlayerAI* pkPlayer = &(GET_PLAYER((PlayerTypes)i));
+			CvLuaPlayer::Push(L, pkPlayer);
+			lua_rawseti(L, -2, i);
+		}
+		
+		lua_pop(L, 1);
+	}
+	static void Push(lua_State* L,CvPlayer* inst);
 protected:
 
 	//! Protected Lua call to register all player instances.
@@ -59,6 +66,7 @@ protected:
 	static int lHasStrategicMonopoly(lua_State* L);
 	static int lGetResourcesMisc(lua_State* L);
 	static int lGetResourcesFromGP(lua_State* L);
+	static int lGetFreeResourceFromPolicies(lua_State* L);
 	static int lGetResourcesFromCorporation(lua_State* L);
 	static int lGetResourceFromCSAlliances(lua_State* L);
 	static int lGetResourcesFromFranchises(lua_State* L);
@@ -151,6 +159,8 @@ protected:
 	static int lGetBuildingProductionNeeded(lua_State* L);
 	static int lGetProjectProductionNeeded(lua_State* L);
 
+	LUAAPIEXTN(GetUnitUpgradeCost, int, iCurrentUnit, iNewUnit);
+
 	LUAAPIEXTN(GetMaxStockpile, int);
 
 	static int lHasReadyUnit(lua_State* L);
@@ -196,6 +206,8 @@ protected:
 	static int lIsNoResearchAvailable(lua_State* L);
 	static int lGetResearchTurnsLeft(lua_State* L);
 	static int lGetResearchCost(lua_State* L);
+	static int lGetResearchCityCostBreakdown(lua_State* L);
+	static int lGetResearchTechDiscountBreakdown(lua_State* L);
 	static int lGetResearchProgress(lua_State* L);
 	static int lGetResearchProgressTimes100(lua_State* L);
 
@@ -241,9 +253,6 @@ protected:
 	static int lGetGAPFromCities(lua_State* L);
 	static int lGetGAPFromCitiesTimes100(lua_State* L);
 	static int lGetGAPFromTraits(lua_State* L);
-
-	static int lIsDoubleBorderGrowthGA(lua_State* L);
-	static int lIsDoubleBorderGrowthWLTKD(lua_State* L);
 
 	static int lGetTotalJONSCulturePerTurn(lua_State* L);
 	static int lGetTotalJONSCulturePerTurnTimes100(lua_State* L);
@@ -416,12 +425,9 @@ protected:
 	LUAAPIEXTN(GetWarWearinessPercent, int);
 	LUAAPIEXTN(GetHighestWarWearinessPercent, int);
 	LUAAPIEXTN(GetHighestWarWearinessPlayer, int);
-	LUAAPIEXTN(GetSupplyReductionPercentFromWarWeariness, int);
-	LUAAPIEXTN(GetSupplyReductionFromWarWeariness, int);
 	LUAAPIEXTN(GetUnitCostIncreaseFromWarWeariness, int);
 	LUAAPIEXTN(GetUnhappinessFromWarWeariness, int);
-	LUAAPIEXTN(GetTechSupplyReduction, int);
-	LUAAPIEXTN(GetCityCountSupplyReduction, int);
+	LUAAPIEXTN(GetUnitSupplyBreakdown, table);
 
 	LUAAPIEXTN(GetWarDuration, int);
 	LUAAPIEXTN(GetLongestWarDuration, int);
@@ -583,6 +589,8 @@ protected:
 	static int lHasPolicy(lua_State* L);
 	static int lSetHasPolicy(lua_State* L);
 	static int lGetNextPolicyCost(lua_State* L);
+	static int lGetNextPolicyCostBreakdown(lua_State* L);
+	static int lGetPolicyCostModifierBreakdown(lua_State* L);
 	static int lCanAdoptPolicy(lua_State* L);
 	static int lDoAdoptPolicy(lua_State* L);
 	static int lCanUnlockPolicyBranch(lua_State* L);
@@ -816,6 +824,7 @@ protected:
 	static int lGetTargetCityString(lua_State* L);
 	static int lGetExplorePercent(lua_State* L);
 	static int lGetXQuestBuildingRemaining(lua_State* L);
+	static int lGetQuestSpyMissionString(lua_State* L);
 	static int lQuestSpyActionsRemaining(lua_State* L);
 	static int lIsMinorCivContestLeader(lua_State* L);
 	static int lGetMinorCivContestValueForLeader(lua_State* L);
@@ -853,6 +862,7 @@ protected:
 	static int lIsAllyAtWar(lua_State* L);
 	static int lIsMinorPermanentWar(lua_State* L);
 	static int lGetNumMinorCivsMet(lua_State* L);
+	static int lGetNumCSAllies(lua_State* L);
 	static int lDoMinorLiberationByMajor(lua_State* L);
 	static int lIsProtectedByMajor(lua_State* L);
 	static int lCanMajorProtect(lua_State* L);
@@ -1143,6 +1153,16 @@ protected:
 	LUAAPIEXTN(GetMilitaryLog, table);
 
 	static int lGetRecommendedWorkerPlots(lua_State* L);
+	static int lGetWorkerPlan(lua_State* L);
+	static int lSendWorkerPlan(lua_State* L);
+	static int lSendClearWorkerPlans(lua_State* L);
+	static int lSendRefreshWorkerPlans(lua_State* L);
+	static int lSendAllPlannedRouteStates(lua_State* L);
+	static int lSendWorkerPlanSetting(lua_State* L);
+	static int lIsWorkerPlanSetting(lua_State* L);
+	static int lGetWorkerPlanRevision(lua_State* L);
+	static int lGetWorkerPlanOverview(lua_State* L);
+	static int lGetImprovementOptions(lua_State* L);
 	static int lGetRecommendedFoundCityPlots(lua_State* L);
 
 	static int lGetUnimprovedAvailableLuxuryResource(lua_State* L);
@@ -1261,6 +1281,8 @@ protected:
 	static int lIsTradeItemValuedImpossible(lua_State* L);
 	static int lGetTotalValueToMeNormal(lua_State* L);
 	static int lGetSpyPoints(lua_State* L);
+	static int lGetSpyIdentificationChance(lua_State* L);
+	static int lGetSpyKillChance(lua_State* L);
 	static int lGetSpyMissionTooltip(lua_State* L);
 	static int lGetCitySecurityTooltip(lua_State* L);
 	static int lGetCityWithSpy(lua_State* L);
@@ -1559,6 +1581,8 @@ protected:
 	static int lGetTacticalFlavorModifiers(lua_State* L);
 };
 
+/*
+
 namespace CvLuaArgs
 {
 	template<> inline const CvPlayerAI* toValue(lua_State* L, int idx)
@@ -1613,5 +1637,8 @@ namespace CvLuaArgs
 		CvLuaPlayer::Push(L, static_cast<CvPlayerAI*>(&r));
 	}
 }
+
+*/
+
 
 #endif //CVLUAPLAYER_H

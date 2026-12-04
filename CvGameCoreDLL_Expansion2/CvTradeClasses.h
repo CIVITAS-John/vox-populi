@@ -111,8 +111,32 @@ FDataStream& operator>>(FDataStream&, TradeConnection&);
 
 typedef std::vector<TradeConnection> TradeConnectionList;
 
-//org plot index -> dst plot index -> path
-typedef std::map<int,std::map<int,SPath>> TradePathLookup;
+// Lightweight path metadata - stores only what's needed for scoring, not the full path
+// This reduces memory from ~64KB per path (8000 nodes * 8 bytes) to just 16 bytes
+struct STradePathInfo
+{
+	int iTotalCost;
+	int iNormalizedDistanceRaw;
+	int iTotalTurns;
+	int iPathLength;  // Number of nodes in path - NOT the path itself
+	int iDangerScore;
+	int iScoreFromPassingTR;
+	int iScoreFromTerrain;
+
+	STradePathInfo() : iTotalCost(-1), iNormalizedDistanceRaw(-1), iTotalTurns(-1), iPathLength(0), iDangerScore(0), iScoreFromPassingTR(0), iScoreFromTerrain(0) {}
+	STradePathInfo(const SPath& path, int iDangerScore, int iScoreFromPassingTR, int iScoreFromTerrain) 
+		: iTotalCost(path.iTotalCost)
+		, iNormalizedDistanceRaw(path.iNormalizedDistanceRaw)
+		, iTotalTurns(path.iTotalTurns)
+		, iPathLength(path.length())
+		, iDangerScore(iDangerScore)
+		, iScoreFromPassingTR(iScoreFromPassingTR)
+		, iScoreFromTerrain(iScoreFromTerrain)
+	{}
+};
+
+//org plot index -> dst plot index -> path info
+typedef std::map<int,std::map<int,STradePathInfo>> TradePathLookup;
 
 class CvGameTrade
 {
@@ -130,8 +154,10 @@ public:
 	void DoTurn (void);
 
 	bool CanCreateTradeRoute (CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, TradeConnectionType eConnectionType, bool bIgnoreExisting, bool bCheckPath);
-	bool CanCreateTradeRoute(PlayerTypes eOriginPlayer, PlayerTypes eDestPlayer, DomainTypes eDomainRestriction);
+	bool CanCreateTradeRoute(PlayerTypes eOriginPlayer, PlayerTypes eDestPlayer, DomainTypes eDomainRestriction = NO_DOMAIN);
 	bool CreateTradeRoute (CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, TradeConnectionType eConnectionType, int& iRouteID);
+
+	bool IsValidTradeDomain(DomainTypes eDomain) const;
 
 	bool IsValidTradeRoutePath (CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, SPath* pPathOut=NULL, bool bWarCheck = true);
 	int GetValidTradeRoutePathLength(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, SPath* pPathOut = NULL, bool bWarCheck = true);
@@ -199,6 +225,8 @@ public:
 
 	void DisplayTemporaryPopupTradeRoute(int iDestX, int iDestY, TradeConnectionType type, DomainTypes eDomain);
 	void HideTemporaryPopupTradeRoute(int iPlotX, int iPlotY, TradeConnectionType type) const;
+	void SendTradeRouteVisual(int iIndex) const;
+	void RefreshTradeRouteVisuals() const;
 
 	CvString GetLogFileName() const;
 	void LogTradeMsg(CvString& strMsg) const;
@@ -209,8 +237,10 @@ public:
 	void SetOriginYields(int iConnection, int iYield, int iValue) { m_aTradeConnections[iConnection].m_aiOriginYields[iYield]=iValue; }
 	void SetDestYields(int iConnection, int iYield, int iValue) { m_aTradeConnections[iConnection].m_aiDestYields[iYield]=iValue; }
 
-	const std::map<int, SPath>& GetAllPotentialTradeRoutesFromCity(CvCity* pOrigin, bool bWater);
-	bool HavePotentialTradePath(bool bWater, CvCity* pOriginCity, CvCity* pDestCity, SPath* pPathOut=NULL);
+	const std::map<int, STradePathInfo>& GetAllPotentialTradeRoutesFromCity(CvCity* pOrigin, bool bWater);
+	bool HavePotentialTradePath(bool bWater, CvCity* pOriginCity, CvCity* pDestCity, STradePathInfo& sPathInfo, SPath* pPathOut=NULL);
+	const STradePathInfo* GetCachedTradePathInfo(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain);
+	SPath ComputeTradePath(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain);
 	void UpdateTradePathCache(PlayerTypes ePlayer1);
 	void InvalidateTradePathCache();
 	void InvalidateTradePathCache(PlayerTypes ePlayer);
@@ -236,7 +266,7 @@ protected:
 	vector<int> m_lastTradePathUpdate;
 	vector<int> m_lastTradePathUpdateUi;
 	std::vector<vector<int>> m_routesPerPlayer;
-	std::map<int, SPath> m_dummyTradePaths; //always empty, just for us to return a reference
+	std::map<int, STradePathInfo> m_dummyTradePaths; //always empty, just for us to return a reference
 
 	int m_iNextID; // used to assign IDs to trade routes to avoid confusion when some are disrupted in multiplayer
 	int m_aaiTechDifference[MAX_MAJOR_CIVS][MAX_MAJOR_CIVS];
@@ -316,6 +346,7 @@ public:
 	bool IsConnectedToPlayer(PlayerTypes eOtherPlayer) const;
 
 	bool CanCreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, DomainTypes eDomain, TradeConnectionType eConnectionType, bool bIgnoreExisting, bool bCheckPath = true) const;
+	bool CanCreateTradeRoute(CvCity* pDestCity, TradeConnectionType eConnectionType, DomainTypes eDomain = NO_DOMAIN, bool bIgnoreExisting = true);
 	bool CanCreateTradeRoute(PlayerTypes eOtherPlayer, DomainTypes eDomain);
 	bool CanCreateTradeRoute(DomainTypes eDomain) const;
 
@@ -390,7 +421,8 @@ public:
 
 	//some precomputed numbers for performance
 	SPlayerTradeStats m_tradeStats;
-	void UpdateTradeStats();
+	SPlayerTradeStats m_tradeStatsUi; //the UI thread's own copy, so it never rebuilds the one the game core reads
+	SPlayerTradeStats& UpdateTradeStats();
 };
 
 FDataStream& operator>>(FDataStream&, CvPlayerTrade&);
@@ -404,6 +436,7 @@ public:
 	void Init(CvPlayer* pPlayer);
 	void Uninit(void);
 	void Reset(void);
+	void DoTurn(void);
 
 	template<typename TradeAI, typename Visitor>
 	static void Serialize(TradeAI& tradeAI, Visitor& visitor);
@@ -420,25 +453,25 @@ public:
 		int m_iScienceScore;
 	};
 
-	void DoTurn(void);
+	void GetPrioritizedTradeRoutes(TradeConnectionList& aTradeConnectionList, bool bSkipExisting, bool bHaveCaravans, bool bHaveCargoShips);
+	void GetAvailableTR(TradeConnectionList& aTradeConnectionList, bool bSkipExisting, bool bHaveCaravans, bool bHaveCargoShips);
 
-	void GetAvailableTR(TradeConnectionList& aTradeConnectionList, bool bSkipExisting);
-	void GetPrioritizedTradeRoutes(TradeConnectionList& aTradeConnectionList, bool bSkipExisting);
-
+	// generic methods
 	TRSortElement ScoreInternationalTR(const TradeConnection& kTradeConnection, bool bHaveTourism) const;
-
-	//generic method
-	int ScoreInternalTR(const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList);
-
-	//wrapper for different types of trade route
-	int ScoreFoodTR(const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList);
-	int ScoreProductionTR(const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList);
-	int ScoreWonderTR(const TradeConnection& kTradeConnection, const std::vector<CvCity*>& aTargetCityList);
 	TRSortElement ScoreGoldInternalTR(const TradeConnection& kTradeConnection) const;
+	int ScoreInternalTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs);
 
-	int m_iRemovableValue;
+	// wrapper for different types of trade route
+	int ScoreProductionTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs);
+	int ScoreFoodTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs);
+	int ScoreWonderTR(const TradeConnection& kTradeConnection, const std::set<int>& siTargetCityIDs);
+
+	// helper functions
+	int ApplyTradeRouteModifier(int iValue, int iModifier, bool bDanger) const;
+	long long ApplyTradeRouteModifier(long long iValue, int iModifier, bool bDanger) const;
 
 	CvPlayer* m_pPlayer;
+	int m_iRemovableValue;
 };
 
 FDataStream& operator>>(FDataStream&, CvTradeAI&);

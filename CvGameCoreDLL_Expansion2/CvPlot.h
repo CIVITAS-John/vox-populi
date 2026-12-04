@@ -29,6 +29,7 @@
 #include "CvEnums.h"
 #include "CvSerialize.h"
 #include "CvHomelandAI.h"
+#include "CvBitfield.h"
 
 #pragma warning( disable: 4251 )		// needs to have dll-interface to be used by clients of class
 
@@ -118,6 +119,7 @@ public:
 	void updateCenterUnit();
 
 	void verifyUnitValidPlot(PlayerTypes eForSpecificPlayer = NO_PLAYER, bool bWakeUp = false);
+	void verifyUnitValidPlot(vector<TeamTypes>& vAffectedTeams, bool bWakeUp = false);
 
 	void nukeExplosion(int iDamageLevel, CvUnit* pNukeUnit = NULL);
 
@@ -202,8 +204,8 @@ public:
 	int GetEffectiveFlankingBonus(const CvUnit* pUnit, const CvUnit* pOtherUnit, const CvPlot* pOtherUnitPlot) const;
 	int GetEffectiveFlankingBonusAtRange(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit) const;
 	// Vox Deorum: the flanking rules applied to flank counts that are already known
-	static int GetFlankingBonusFromCounts(const CvUnit* pUnit, const CvUnit* pOtherUnit, int iOurFlankers, int iTheirFlankers);
-	static int GetFlankingBonusAtRangeFromCount(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit, int iFlankers);
+	static int GetFlankingBonusFromCounts(const CvUnit* pUnit, const CvUnit* pOtherUnit, int iOurFlankers, int iTheirFlankers, int iFlankModifier);
+	static int GetFlankingBonusAtRangeFromCount(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit, int iFlankers, int iFlankModifier);
 
 #if defined(MOD_GLOBAL_STACKING_RULES)
 	inline int getUnitLimit() const 
@@ -324,8 +326,6 @@ public:
 
 	bool isRoute() const;
 	bool isValidRoute(const CvUnit* pUnit) const;
-
-	void SetCityConnection(PlayerTypes ePlayer, bool bActive, bool bIndustrial);
 	bool IsCityConnection(PlayerTypes ePlayer = NO_PLAYER, bool bIndustrial = false) const;
 
 	void ChangeNumTradeUnitRoute(int iChange);
@@ -498,7 +498,7 @@ public:
 
 	ResourceTypes getResourceType(TeamTypes eTeam = NO_TEAM, bool bIgnoreTechPrereq = false) const;
 	ResourceTypes getNonObsoleteResourceType(TeamTypes eTeam = NO_TEAM) const;
-	void setResourceType(ResourceTypes eNewValue, int iResourceNum, bool bForMinorCivPlot = false);
+	void setResourceType(ResourceTypes eNewValue, int iResourceNum, bool bIgnoreMinorCivRestrictions = false);
 	int getNumResource() const;
 	void setNumResource(int iNum);
 	void changeNumResource(int iChange);
@@ -682,6 +682,9 @@ public:
 	bool IsTeamImpassable(TeamTypes eTeam) const;
 	void SetTeamImpassable(TeamTypes eTeam, bool bValue);
 
+	bool IsJammingActive(PlayerTypes ePlayer) const;
+	void SetJammingActive(PlayerTypes ePlayer, bool bValue);
+
 	ImprovementTypes getRevealedImprovementType(TeamTypes eTeam, bool bDebug) const;
 	ImprovementTypes getRevealedImprovementType(TeamTypes eTeam) const;
 	bool setRevealedImprovementType(TeamTypes eTeam, ImprovementTypes eNewValue);
@@ -699,6 +702,8 @@ public:
 
 	bool isLayoutDirty() const;							// The plot layout contains resources, routes, and improvements
 	void setLayoutDirty(bool bDirty);
+	void SetCityArtRepairNeeded();
+	bool RepairCityArt();
 	bool isLayoutStateDifferent() const;
 	void setLayoutStateToCurrent();
 	void updateLayout(bool bDebug);
@@ -735,7 +740,7 @@ public:
 	CvUnit* getUnitByIndex(int iIndex) const;
 	int getUnitIndex(CvUnit* pUnit) const;
 	void addUnit(CvUnit* pUnit, bool bUpdate = true);
-	void removeUnit(CvUnit* pUnit, bool bUpdate = true);
+	void removeUnit(CvUnit* pUnit, bool bUpdate = true, bool bExpectAtPlot = true);
 	const IDInfo* nextUnitNode(const IDInfo* pNode) const;
 	IDInfo* nextUnitNode(IDInfo* pNode);
 	const IDInfo* prevUnitNode(const IDInfo* pNode) const;
@@ -855,7 +860,8 @@ public:
 
 	bool IsEnemyCityAdjacent(TeamTypes eMyTeam, const CvCity* pSpecifyCity) const;
 	bool IsEnemyUnitAdjacent(TeamTypes eMyTeam) const;
-	int GetNumEnemyUnitsAdjacent(TeamTypes eMyTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude = NULL, bool bConsiderFlanking = false, TeamTypes eSpecificTeam = NO_TEAM, bool bIncludeEmbarked = false) const;
+	int GetNumThisTeamUnitsAdjacent(TeamTypes eMyTeam, TeamTypes eSpecificTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude = NULL, bool bConsiderFlanking = false, bool bIncludeEmbarked = false) const;
+	int GetNumEnemyUnitsAdjacent(TeamTypes eMyTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude = NULL, bool bConsiderFlanking = false, TeamTypes eSpecificTeam = NO_TEAM, bool bIncludeEmbarked = false, int* piExtraFlankModifier = NULL) const;
 	vector<CvUnit*> GetAdjacentFriendlyCombatUnits(TeamTypes eMyTeam, int iRange, DomainTypes eDomain) const;
 	pair<int, int> GetLocalUnitPower(PlayerTypes ePlayer, int iRange, bool bSameDomain) const;
 
@@ -876,60 +882,6 @@ public:
 	CvSeeder GetPseudoRandomSeed() const;
 
 protected:
-	class PlotBoolField
-	{
-	public:
-		enum
-		{
-			eSize = 32,
-			eCount = (MAX_PLAYERS / eSize) + (MAX_PLAYERS % eSize == 0 ? 0 : 1),
-			eTotalBits = eCount * eSize
-		};
-		uint32 m_bits[eTotalBits];
-
-		bool GetBit(const uint uiEntry) const
-		{
-			const uint uiOffset = uiEntry/eSize;
-			return (m_bits[uiOffset] & 1u<<(uiEntry-(eSize*uiOffset))) != 0;
-		}
-		void SetBit(const uint uiEntry)
-		{
-			const uint uiOffset = uiEntry/eSize;
-			m_bits[uiOffset] |= 1u<<(uiEntry-(eSize*uiOffset));
-		}
-		void ClearBit(const uint uiEntry)
-		{
-			const uint uiOffset = uiEntry/eSize;
-			m_bits[uiOffset] &= ~(1u<<(uiEntry-(eSize*uiOffset)));
-		}
-		void ToggleBit(const uint uiEntry)
-		{
-			const uint uiOffset = uiEntry/eSize;
-			m_bits[uiOffset] ^= 1u<<(uiEntry-(eSize*uiOffset));
-		}
-		void ClearAll()
-		{
-			for(uint i = 0; i <eCount; ++i)
-			{
-				m_bits[i] = 0;
-			}
-		}
-
-		bool ValidateFromBoolArray(const bool* pBools, uint uiCount) const
-		{
-			for(uint i = 0; i < uiCount; ++i)
-				if(GetBit(i) != pBools[i]) return false;
-
-			return true;
-		}
-
-		void InitFromBoolArray(bool* pBools, uint uiCount)
-		{
-			for(uint i = 0; i < uiCount; ++i)
-				if(GetBit(i) != pBools[i]) ToggleBit(i);
-		}
-	};
-
 	short m_iX;
 	short m_iY;
 	int m_iPlotIndex;
@@ -942,7 +894,8 @@ protected:
 	short m_sSpawnedResourceX;
 	short m_sSpawnedResourceY;
 
-	PlotBoolField m_bfRevealed;
+	CvPlayerBitfield m_bfRevealed;
+	CvPlayerBitfield m_bfJammingActive;
 
 	FFastSmallFixedList<IDInfo, 4, true, c_eCiv5GameplayDLL > m_units;
 
@@ -1023,6 +976,8 @@ protected:
 	char m_cContinentType;
 	char m_cRiverCrossing;	// bit field
 
+	bool m_bCityArtRepairNeeded; // not saved; not a bit field: set by the game core thread, cleared by the main thread
+
 	bool m_bImprovementEmbassy:1;
 	bool m_bImprovementPassable:1;
 	bool m_bImprovementPillaged:1;
@@ -1048,11 +1003,14 @@ protected:
 
 	CvArchaeologyData m_kArchaeologyData;
 
+	void verifyUnitValidPlotInternal(PlayerTypes eForSpecificPlayer, vector<TeamTypes>* pvAffectedTeams, bool bWakeUp);
 	void processArea(CvArea* pArea, int iChange);
 	void doImprovementUpgrade();
 
 	// added so under cheat mode we can access protected stuff
 	friend class CvGameTextMgr;
+public:
+	AutoInvalidatedPointerList m_PointerList;
 };
 FDataStream& operator<<(FDataStream&, const CvPlot* const&);
 FDataStream& operator<<(FDataStream&, CvPlot* const&);

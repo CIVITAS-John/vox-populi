@@ -24,11 +24,9 @@ SET
 	Conscription = 0;
 
 -----------------------------------------------------------------
--- Ancient Ruin upgrade class (Recon only)
+-- XP from % map explored (Recon only)
 -----------------------------------------------------------------
-UPDATE Units
-SET GoodyHutUpgradeUnitClass = (SELECT UnitClassType FROM Unit_ClassUpgrades WHERE UnitType = Type)
-WHERE CombatClass = 'UNITCOMBAT_RECON';
+UPDATE Units SET XPFromExploration = 150 WHERE CombatClass = 'UNITCOMBAT_RECON';
 
 -----------------------------------------------------------------
 -- Does this unit cost supply, and can benefit from military
@@ -71,7 +69,6 @@ UPDATE Units
 SET PurchaseCooldown = 5
 WHERE CombatClass IN (
 	'UNITCOMBAT_WORKER',
-	'UNITCOMBAT_WORKBOAT',
 	'UNITCOMBAT_CARAVAN',
 	'UNITCOMBAT_CARGO',
 	'UNITCOMBAT_DIPLOMACY'
@@ -99,11 +96,6 @@ WHERE Class IN (
 	'UNITCLASS_NUCLEAR_MISSILE'
 );
 
--- Spaceship parts
-UPDATE Units
-SET HurryCostModifier = 25
-WHERE SpaceshipProject IS NOT NULL;
-
 -----------------------------------------------------------------
 -- RequiresFaithPurchaseEnabled
 -- This blocks the unit from being always faith purchasable as long as it has a faith cost
@@ -130,7 +122,7 @@ SET MinAreaSize = (
 	WHERE Name = 'MIN_WATER_SIZE_FOR_OCEAN'
 ) WHERE CombatClass IN (
 	SELECT Type FROM UnitCombatInfos WHERE IsNaval = 1
-) OR CombatClass = 'UNITCOMBAT_WORKBOAT';
+);
 
 UPDATE Units SET MinAreaSize = 3 WHERE CombatClass = 'UNITCOMBAT_CARGO';
 

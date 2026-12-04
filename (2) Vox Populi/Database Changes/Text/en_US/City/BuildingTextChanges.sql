@@ -5,13 +5,17 @@ WHERE Tag = 'TXT_KEY_BUILDING_WATERMILL_STRATEGY';
 
 -- Aqueduct
 UPDATE Language_en_US
-SET Text = 'The Aqueduct decreases the amount of [ICON_FOOD] Food a City needs to increase in size by 15%. Build Aqueducts in cities that you want to grow large over time. The City needs to have a Granary in order to construct the Aqueduct.'
+SET Text = 'The Aqueduct decreases the amount of [ICON_FOOD] Food a City needs to for [ICON_CITIZEN] Citizen Birth by 15%, and provides [ICON_PRODUCTION] Production when that happens. Build Aqueducts in cities that can grow large over time. When built early while citizens are born the fastest, the production bonus will be most impactful. The City needs to have a Granary in order to construct the Aqueduct.'
 WHERE Tag = 'TXT_KEY_BUILDING_AQUEDUCT_STRATEGY';
 
 -- Medical Lab
 UPDATE Language_en_US
 SET Text = 'The Medical Lab is a late-game building which decreases the amount of [ICON_FOOD] Food a City needs to increase in size by 15%, immediately increases the City''s size, and generates instant [ICON_RESEARCH] Science for every [ICON_CITIZEN] Citizen born in the City (applying retroactively). The City needs to have a Hospital in order to construct the Medical Lab.'
 WHERE Tag = 'TXT_KEY_BUILDING_MEDICAL_LAB_STRATEGY';
+
+UPDATE Language_en_US
+SET Text = 'Blocks the {TXT_KEY_ESPIONAGE_EVENT_CHOICE_POISON_WATER} [ICON_SPY] Spy Mission in this City.'
+WHERE Tag = 'TXT_KEY_BUILDING_MEDICAL_LAB_HELP';
 
 -- Garden
 UPDATE Language_en_US
@@ -51,10 +55,20 @@ UPDATE Language_en_US
 SET Text = 'The Forge improves sources of [ICON_RES_IRON] Iron and [ICON_RES_COPPER] Copper nearby, and boosts the [ICON_PRODUCTION] Production of Mines.'
 WHERE Tag = 'TXT_KEY_BUILDING_FORGE_STRATEGY';
 
+-- Factory
+UPDATE Language_en_US
+SET Text = 'Provides a baseline boost to City [ICON_PRODUCTION] Production that scales directly with the population of the City. Grants an urbanization-free Specialist slot to alleviate local unhappiness.[NEWLINE][NEWLINE]Additionally requires [ICON_RES_COAL] Coal, presenting a strict resource tradeoff with Coaling Stations. Rather than relying on local percentage modifiers, the Factory relies on the size of your global Coaling Station network to inject massive flat [ICON_PRODUCTION] Production bonuses into its baseline yields. To maximize empire-wide industrial output, focus your Factory network primarily within high-population Cities and the Capital where the citizen scaling and urbanization reduction can be fully exploited.'
+WHERE Tag = 'TXT_KEY_BUILDING_FACTORY_STRATEGY';
+
 -- Stone Works
 UPDATE Language_en_US
-SET Text = 'Stone Works can only be constructed in a City near an improved [ICON_RES_STONE] Stone, [ICON_RES_MARBLE] Marble, [ICON_RES_SALT] Salt, [ICON_RES_JADE] Jade, [ICON_RES_AMBER] Amber, [ICON_RES_LAPIS] Lapis Lazuli, or [ICON_RES_URANIUM] Uranium resource. Stone Works increase [ICON_PRODUCTION] Production and allow [ICON_PRODUCTION] Production to be moved from this City along trade routes inside your Civilization.'
+SET Text = 'Stone Works can only be constructed in a City near an improved [ICON_RES_STONE] Stone, [ICON_RES_MARBLE] Marble, [ICON_RES_SALT] Salt, [ICON_RES_JADE] Jade, [ICON_RES_AMBER] Amber, [ICON_RES_LAPIS] Lapis Lazuli, or [ICON_RES_URANIUM] Uranium resource. Stone Works provides Production to your City whenever it claims new tiles, and allows [ICON_PRODUCTION] Production to be moved from this City along Trade Routes internal to your Civilization.'
 WHERE Tag = 'TXT_KEY_BUILDING_STONE_WORKS_STRATEGY';
+
+-- Stable
+UPDATE Language_en_US
+SET Text = 'Stable can only be constructed in a City near an improved [ICON_RES_HORSE] Horse, [ICON_RES_SHEEP] Sheep, or [ICON_RES_COW] Cattle resource. It boosts the yields of the above resources and provides [ICON_SILVER_FIST] Military Supply.'
+WHERE Tag = 'TXT_KEY_BUILDING_STABLE_STRATEGY';
 
 -- Lighthouse
 UPDATE Language_en_US
@@ -68,7 +82,7 @@ WHERE Tag = 'TXT_KEY_BUILDING_HARBOR_STRATEGY';
 
 -- Seaport
 UPDATE Language_en_US
-SET Text = 'The Seaport is an Industrial-era building, requiring a Harbor. It increases the [ICON_PRODUCTION] Production and [ICON_GOLD] Gold output of water tiles and increases Military Units supplied by this City''s population by 10%. Also allows for Industrial City Connections over Water (see Concepts for more details).'
+SET Text = 'The Seaport is an Industrial-era building, requiring a Harbor. It increases the [ICON_PRODUCTION] Production and [ICON_GOLD] Gold output of water tiles. Also provides [ICON_SILVER_FIST] Military Supply and allows for Industrial City Connections over Water (see Concepts for more details).'
 WHERE Tag = 'TXT_KEY_BUILDING_SEAPORT_STRATEGY';
 
 -- Market
@@ -140,22 +154,22 @@ WHERE Tag = 'TXT_KEY_BUILDING_SOLAR_PLANT_STRATEGY';
 
 -- Walls
 UPDATE Language_en_US
-SET Text = 'Walls increase City Strength and Hit Points, making the City more difficult to capture. Increases Military Units supplied by this City''s population by 10%, and increases the City''s Ranged Strike range by 1. Also helps with managing the Empire Size Modifier in this City. Walls are quite useful for cities located along a frontier.'
+SET Text = 'Walls increase City Strength and Hit Points, making the City more difficult to capture. Increases the City''s Ranged Strike range by 1 and also helps with managing the Empire Size Modifier in this City. Walls are quite useful for cities located along a frontier.'
 WHERE Tag = 'TXT_KEY_BUILDING_WALLS_STRATEGY';
 
 -- Castle
 UPDATE Language_en_US
-SET Text = 'The Castle is a Medieval-era building which increases Defensive Strength and reduces all incoming damage by 2. Increases Military Units supplied by this City''s population by 5%, and increases Production for all nearby Quarries by 1. Also helps with managing the Empire Size Modifier in this City. The City must already possess Walls before a Castle can be constructed.'
+SET Text = 'The Castle is a Medieval-era building which increases Defensive Strength and reduces all incoming damage by 2. Provides Tourism to Jail and Constabulary, and also helps with managing the Empire Size Modifier in this City. The City must already possess Walls before a Castle can be constructed.'
 WHERE Tag = 'TXT_KEY_BUILDING_CASTLE_STRATEGY';
 
 -- Arsenal
 UPDATE Language_en_US
-SET Text = 'The Arsenal is a Modern-era military building that increases Defense Strength and Hit Points, making the City more difficult to capture. Increases the City''s [ICON_RANGE_STRENGTH] Ranged Strike Range by 1. Garrisoned units receive an additional 5 Health when healing in this City. Increases Military Units supplied by this City''s population by 5%. Also helps with managing the Empire Size Modifier in this City. The City must already possess a Bastion Fort before an Arsenal can be constructed.'
+SET Text = 'The Arsenal is a Modern-era military building that increases Defense Strength and Hit Points, making the City more difficult to capture. Increases the City''s [ICON_RANGE_STRENGTH] Ranged Strike Range by 1. Garrisoned units receive an additional 5 Health when healing in this City. Also helps with managing the Empire Size Modifier in this City. The City must already possess a Bastion Fort before an Arsenal can be constructed.'
 WHERE Tag = 'TXT_KEY_BUILDING_ARSENAL_STRATEGY';
 
 -- Military Base
 UPDATE Language_en_US
-SET Text = 'The Military Base is a late-game building which increases Defensive Strength and Hit Points, and improves defense against air units. Garrisoned units receive an additional 20 Health when healing in this City. Increases Military Units supplied by this City''s population by 5%. Also helps with managing the Empire Size Modifier in this City. The City must already possess an Arsenal before a Military Base can be constructed.'
+SET Text = 'The Military Base is a late-game building which increases Defensive Strength and Hit Points, and improves defense against air units. Garrisoned units receive an additional 20 Health when healing in this City. Also helps with managing the Empire Size Modifier in this City. The City must already possess an Arsenal before a Military Base can be constructed.'
 WHERE Tag = 'TXT_KEY_BUILDING_MILITARY_BASE_STRATEGY';
 
 UPDATE Language_en_US
@@ -185,7 +199,7 @@ SET Text = 'Arena'
 WHERE Tag = 'TXT_KEY_BUILDING_COLOSSEUM';
 
 UPDATE Language_en_US
-SET Text = 'The Arena provides additional Culture, and generates Tourism from City''s population. Reduces Boredom in a City, and improves the output of nearby [ICON_RES_PERFUME] Perfume and [ICON_RES_OLIVE] Olives. Build these to combat Unhappiness from Boredom, to increase your Culture, and to improve the production of your military buildings.'
+SET Text = 'The Arena provides additional Culture, reduces Boredom in a City, and improves the output of nearby [ICON_RES_PERFUME] Perfume and [ICON_RES_OLIVE] Olives. Build these to combat Unhappiness from Boredom, to increase your Culture, and to improve the production of your military buildings.'
 WHERE Tag = 'TXT_KEY_BUILDING_COLOSSEUM_STRATEGY';
 
 UPDATE Language_en_US
@@ -201,6 +215,16 @@ WHERE Tag = 'TXT_KEY_BUILDING_THEATRE_STRATEGY';
 UPDATE Language_en_US
 SET Text = 'Build the Stadium if you are going for a [COLOR_POSITIVE_TEXT]Culture Victory[ENDCOLOR]. Increases your influence with all City-States by 20 when completed. Coordinate the construction of Stadiums across your empire for a global boost in diplomatic relations.'
 WHERE Tag = 'TXT_KEY_BUILDING_STADIUM_STRATEGY';
+
+-- Constabulary
+UPDATE Language_en_US
+SET Text = 'The Constabulary is a defensive Building that enhances City Security and mitigates the Security penalty from Population. It also improves local Happiness by reducing Unhappiness from Distress.'
+WHERE Tag = 'TXT_KEY_BUILDING_CONSTABLE_STRATEGY';
+
+-- Police Station
+UPDATE Language_en_US
+SET Text = 'The Police Station provides flat City Security to significantly slow down enemy Spy operations in your urban centers. Combined with the Population-scaling Security from the Constabulary, the Police Station mostly neutralizes the inherent espionage vulnerability that Cities naturally suffer as they grow. Meanwhile, it acts as an unmatched tool for Happiness management by universally reducing Unhappiness from Distress, Poverty, Illiteracy, and Boredom all at once.'
+WHERE Tag = 'TXT_KEY_BUILDING_POLICE_STATION_STRATEGY';
 
 -- Monastery
 UPDATE Language_en_US
@@ -245,7 +269,7 @@ WHERE Tag = 'TXT_KEY_BUILDING_HERMITAGE_PEDIA';
 
 -- Heroic Epic
 UPDATE Language_en_US
-SET Text = 'This National Wonder gives all land units built in this City (past and future) the "Morale" promotion, increasing their combat strength by +10%. +1 [ICON_PRODUCTION] Production in the City for every 5 [ICON_CITIZEN] Citizens. Increases Military Units supplied by this City''s population by 10%. Also creates a free Great Writer upon completion. The City must have a Barracks before it can construct the Heroic Epic.'
+SET Text = 'This National Wonder gives all land units built in this City (past and future) the "Morale" promotion, increasing their combat strength by +10%. +1 [ICON_PRODUCTION] Production in the City for every 5 [ICON_CITIZEN] Citizens. Provides +3 [ICON_SILVER_FIST] Military Supply and creates a free Great Writer upon completion. The City must have a Barracks before it can construct the Heroic Epic.'
 WHERE Tag = 'TXT_KEY_BUILDING_HEROIC_EPIC_STRATEGY';
 
 -- Circus Maximus
@@ -258,8 +282,12 @@ SET Text = 'Chartered Company'
 WHERE Tag = 'TXT_KEY_BUILDING_EAST_INDIA';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_BUILDING_EAST_INDIA} increases the amount of [ICON_GOLD] Gold a City generates and reduces [ICON_HAPPINESS_3] Poverty. Resource Diversity Modifiers for Trade Routes from this City increase by 25% if positive, and decrease by 25% if negative. You also receive a free copy of all Luxury Resources around the City.[NEWLINE][NEWLINE]Trade routes other players make to a City with a {TXT_KEY_BUILDING_EAST_INDIA} will generate an extra 4 [ICON_GOLD] Gold for the City owner and the trade route owner gains an additional 2 [ICON_GOLD] Gold for the trade route.'
-WHERE Tag = 'TXT_KEY_BUILDING_NATIONAL_TREASURY_STRATEGY';
+SET Text = 'Blocks the {TXT_KEY_ESPIONAGE_EVENT_CHOICE_HIJACK} [ICON_SPY] Spy Mission in this City.'
+WHERE Tag = 'TXT_KEY_BUILDING_NATIONAL_TREASURY_HELP';
+
+UPDATE Language_en_US
+SET Text = 'The {TXT_KEY_BUILDING_EAST_INDIA} increases the amount of [ICON_GOLD] Gold a City generates and makes it much more lucrative as a target for Trade Routes. It does this by increasing the amount of Gold added to the calculation directly, and also indirectly by affecting the Resource Diversity Modifier. Being a nexus for Trade Routes makes a City vulnerable to effects that spawn hostile Units near the City. Fortunately, the {TXT_KEY_BUILDING_EAST_INDIA} blocks hostile actors from {TXT_KEY_ESPIONAGE_EVENT_CHOICE_HIJACK}, insulating you somewhat.[NEWLINE][NEWLINE]You also receive a free copy of all Luxury Resources around the City. Cities with many Luxuries have high Resource Diversity, so the two effects go hand-in-hand. However, sometimes you may wish to place the {TXT_KEY_BUILDING_EAST_INDIA} in an otherwise suboptimal location in order to secure a particular [ICON_MONOPOLY] Monopoly.'
+WHERE Tag = 'TXT_KEY_BUILDING_EAST_INDIA_STRATEGY';
 
 UPDATE Language_en_US
 SET Text = 'A chartered company was an early modern form of business organization typically engaged in long-distance trade, operating in Europe, the Atlantic World, and Asia.[NEWLINE]Many chartered companies were joint-stock companies; capital was accumulated with the help of transferable shares and, if the company was profitable, shareholders received dividends. The liability of the owners was limited to what they had invested or guaranteed to the company.[NEWLINE]These companies were granted exclusive rights through royal charters, enabling them to trade, explore, and colonize specific regions. Acting as quasi-sovereign entities, chartered companies established settlements, raised armies, and conducted diplomacy with indigenous peoples, wielding considerable political power and generating immense wealth for their home countries.[NEWLINE]Notable examples include the Dutch East India Company (VOC, 1602-1799) and the English East India Company (EIC, 1600-1874), which played pivotal roles in European expansion and colonialism in South and East Asia.[NEWLINE][NEWLINE]Operating in various geographical regions, chartered companies faced differing levels of success. While those in Asia, like the VOC and the EIC, thrived due to large investments and state support, those in the Atlantic world struggled amidst private competition and limited profitability. A successful exception was the Hudson Bay Company (HBC): established in 1670, the company traded in furs and European goods within the area where the rivers fed the bay.[NEWLINE][NEWLINE]Chartered companies were integral to early modern political economy, reflecting responses to Spanish and Portuguese expansion in the 16th century. While perceived as tools for promoting state wealth and power, they faced criticism for draining national economies and generating private fortunes, notably in the case of the EIC.[NEWLINE]By the late 18th century, chartered companies fell out of favor in Europe, although the British revived the concept in colonial ventures in Africa during the late 19th century.'

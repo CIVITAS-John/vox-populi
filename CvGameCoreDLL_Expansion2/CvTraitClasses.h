@@ -174,7 +174,6 @@ public:
 	bool IsTradeRouteOnly() const;
 	bool IsKeepConqueredBuildings() const;
 	bool IsMountainPass() const;
-	bool IsWorkersMountainPass() const;
 	bool IsUniqueBeliefsOnly() const;
 	bool IsNoNaturalReligionSpread() const;
 	bool IsNoOpenTrade() const;
@@ -191,6 +190,7 @@ public:
 	int GetMultipleAttackBonus() const;
 	int GetCityConquestGWAM() const;
 	int GetEventTourismBoost() const;
+	int GetReligionSpreadTourism() const;
 	int GetEventGP() const;
 	int GetWLTKDCulture() const;
 	int GetWLTKDGATimer() const;
@@ -273,6 +273,7 @@ public:
 	bool IsRiverMovementBonus() const;
 	bool IsFasterInHills() const;
 	bool IsEmbarkedAllWater() const;
+	const CvString& GetEmbarkedUnitArtDefine() const;
 	bool IsEmbarkedToLandFlatCost() const;
 	bool IsNoHillsImprovementMaintenance() const;
 	bool IsTechBoostFromCapitalScienceBuildings() const;
@@ -282,6 +283,7 @@ public:
 	bool IsAnyBelief() const;
 	bool IsAlwaysReligion() const;
 	bool IsNoTradeRouteProximityPenalty() const;
+	bool IsNoTradeRouteDestinationRestriction() const;
 	bool IsCanPlunderWithoutWar() const;
 	bool IsBonusReligiousBelief() const;
 	bool IsAbleToAnnexCityStates() const;
@@ -305,7 +307,9 @@ public:
 	int GetReligiousUnrestModifier() const;
 	bool IsNoConnectionUnhappiness() const;
 	bool IsNoReligiousStrife() const;
+	bool IsEraScaling() const;
 	bool IsOddEraScaler() const;
+	int GetFractionalEraScaler() const;
 	int GetWonderProductionModGA() const;
 	int GetCultureBonusModifierConquest() const;
 	int GetProductionBonusModifierConquest() const;
@@ -429,7 +433,7 @@ public:
 	int GetDomainProductionModifiersPerSpecialist(DomainTypes eDomain) const;
 	bool UnitClassCanBuild(const int buildID, const int unitClassID) const;
 	bool TerrainClaimBoost(TerrainTypes eTerrain);
-	set<int> GetFreePromotions() const
+	const set<int>& GetFreePromotions() const
 	{
 		return m_siFreePromotions;
 	}
@@ -443,6 +447,11 @@ public:
 	bool IsEnabledByPolicy(PlayerTypes ePlayer);
 
 	bool NoTrain(UnitClassTypes eUnitClassType);
+
+	const map<int, vector<int>>& GetYieldChangesPerLandConnectedCityTimes100() const
+	{
+		return m_mviYieldChangePerLandConnectedCityTimes100;
+	}
 
 	virtual bool CacheResults(Database::Results& kResults, CvDatabaseUtility& kUtility);
 
@@ -523,7 +532,7 @@ protected:
 	bool m_bTradeRouteOnly;
 	bool m_bKeepConqueredBuildings;
 	bool m_bMountainPass;
-	bool m_bWorkersMountainPass;
+	bool m_bWorkersMountainPass; // unused. todo: remove
 	bool m_bUniqueBeliefsOnly;
 	int m_iGrowthBoon;
 	int m_iWLTKDGPImprovementModifier;
@@ -540,6 +549,7 @@ protected:
 	int m_iMultipleAttackBonus;
 	int m_iCityConquestGWAM;
 	int m_iEventTourismBoost;
+	int m_iReligionSpreadTourism;
 	int m_iEventGP;
 	int m_iWonderProductionModifierToBuilding;
 	int m_iPolicyGEorGM;
@@ -631,6 +641,7 @@ protected:
 	bool m_bAnyBelief;
 	bool m_bAlwaysReligion;
 	bool m_bNoTradeRouteProximityPenalty;
+	bool m_bNoTradeRouteDestinationRestriction;
 	bool m_bCanPlunderWithoutWar;
 	bool m_bBonusReligiousBelief;
 	bool m_bAbleToAnnexCityStates;
@@ -650,12 +661,15 @@ protected:
 	int m_iReligiousUnrestModifier;
 	bool m_bNoConnectionUnhappiness;
 	bool m_bIsNoReligiousStrife;
+	bool m_bIsEraScaling;
 	bool m_bIsOddEraScaler;
+	int m_iFractionalEraScaler;
 	int m_iWonderProductionModGA;
 	int m_iCultureBonusModifierConquest;
 	int m_iProductionBonusModifierConquest;
 
 	CvString m_strShortDescription;
+	CvString m_strEmbarkedUnitArtDefine;
 
 	// Arrays
 	int* m_paiExtraYieldThreshold;
@@ -767,6 +781,7 @@ protected:
 	std::map<int, AlternateResourceTechs> m_piiAlternateResourceTechs;
 	std::vector<FreeResourceXCities> m_aFreeResourceXCities;
 	std::vector<bool> m_abNoTrainUnitClass;
+	map<int, vector<int>> m_mviYieldChangePerLandConnectedCityTimes100;
 
 	set<int> m_siFreePromotions;
 
@@ -869,8 +884,12 @@ public:
 		return m_bIsReligious;
 	}
 
-	// Accessor functions
 	bool HasTrait(TraitTypes eTrait) const;
+
+	// Handles the different types of possible scaling defined below
+	int CurrentEraScalingModifier() const;
+
+	// Accessor functions
 	int GetGreatPeopleRateModifier() const
 	{
 		return m_iGreatPeopleRateModifier;
@@ -1133,10 +1152,7 @@ public:
 	{
 		return m_bMountainPass;
 	};
-	bool IsWorkersMountainPass() const
-	{
-		return m_bWorkersMountainPass;
-	}
+	bool IsWorkersMountainPass() const;
 	bool IsUniqueBeliefsOnly() const
 	{
 		return m_bUniqueBeliefsOnly;
@@ -1200,6 +1216,10 @@ public:
 	int GetEventTourismBoost() const
 	{
 		return m_iEventTourismBoost;
+	};
+	int GetReligionSpreadTourism() const
+	{
+		return m_iReligionSpreadTourism;
 	};
 	int GetEventGP() const
 	{
@@ -1535,6 +1555,10 @@ public:
 	{
 		return m_bNoTradeRouteProximityPenalty;
 	};
+	bool IsNoTradeRouteDestinationRestriction() const
+	{
+		return m_bNoTradeRouteDestinationRestriction;
+	};
 	bool IsCanPlunderWithoutWar() const
 	{
 		return m_bCanPlunderWithoutWar;
@@ -1613,9 +1637,17 @@ public:
 	{
 		return m_bIsNoReligiousStrife;
 	}
+	bool IsEraScaling() const
+	{
+		return m_bIsEraScaling;
+	}
 	bool IsOddEraScaler() const
 	{
 		return m_bIsOddEraScaler;
+	}
+	int GetFractionalEraScaler() const
+	{
+		return m_iFractionalEraScaler;
 	}
 	int GetWonderProductionModGA() const
 	{
@@ -2015,18 +2047,25 @@ public:
 	bool IsFreeMayaGreatPersonChoice() const;
 	bool IsProphetValid() const;
 
+	const map<int, vector<int>>& GetYieldChangesPerLandConnectedCityTimes100() const
+	{
+		return m_mviYieldChangePerLandConnectedCityTimes100;
+	}
+	bool HasPositiveYieldChangesPerLandConnectedCity() const;
+	int GetYieldChangePerLandConnectedCityTimes100(int iRadius, YieldTypes eYield) const;
+
+	const std::vector<TraitTypes> GetPotentiallyActiveTraits() { return m_vPotentiallyActiveLeaderTraits; }
+
+	const set<PromotionTypes>& GetFreePromotions() const
+	{
+		return m_seFreePromotions;
+	}
+
 	// Serialization
 	template<typename PlayerTraits, typename Visitor>
 	static void Serialize(PlayerTraits& playerTraits, Visitor& visitor);
 	void Read(FDataStream& kStream);
 	void Write(FDataStream& kStream) const;
-
-	const std::vector<TraitTypes> GetPotentiallyActiveTraits() { return m_vPotentiallyActiveLeaderTraits; }
-
-	set<PromotionTypes> GetFreePromotions() const
-	{
-		return m_seFreePromotions;
-	}
 
 private:
 	bool ConvertBarbarianCamp(CvUnit* pByUnit, CvPlot* pPlot);
@@ -2111,7 +2150,7 @@ private:
 	bool m_bTradeRouteOnly;
 	bool m_bKeepConqueredBuildings;
 	bool m_bMountainPass;
-	bool m_bWorkersMountainPass;
+	bool m_bWorkersMountainPass; // unused. todo: remove
 	bool m_bUniqueBeliefsOnly;
 	bool m_bNoNaturalReligionSpread;
 	bool m_bNoOpenTrade;
@@ -2123,6 +2162,7 @@ private:
 	int m_iMultipleAttackBonus;
 	int m_iCityConquestGWAM;
 	int m_iEventTourismBoost;
+	int m_iReligionSpreadTourism;
 	int m_iWLTKDGPImprovementModifier;
 	int m_iGrowthBoon;
 	int m_iAllianceCSDefense;
@@ -2211,6 +2251,7 @@ private:
 	bool m_bAnyBelief;
 	bool m_bAlwaysReligion;
 	bool m_bNoTradeRouteProximityPenalty;
+	bool m_bNoTradeRouteDestinationRestriction;
 	bool m_bCanPlunderWithoutWar;
 	bool m_bBonusReligiousBelief;
 	bool m_bAbleToAnnexCityStates;
@@ -2230,7 +2271,9 @@ private:
 	int m_iReligiousUnrestModifier;
 	bool m_bNoConnectionUnhappiness;
 	bool m_bIsNoReligiousStrife;
+	bool m_bIsEraScaling;
 	bool m_bIsOddEraScaler;
+	int m_iFractionalEraScaler;
 	int m_iWonderProductionModGA;
 
 	UnitTypes m_eCampGuardType;
@@ -2367,6 +2410,7 @@ private:
 
 	std::vector<FreeResourceXCities> m_aFreeResourceXCities;
 
+	map<int, vector<int>> m_mviYieldChangePerLandConnectedCityTimes100;
 	set<PromotionTypes> m_seFreePromotions;
 };
 

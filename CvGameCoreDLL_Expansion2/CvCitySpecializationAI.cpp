@@ -207,13 +207,13 @@ void CvCitySpecializationXMLEntries::DeleteArray()
 /// Constructor
 CvCitySpecializationAI::CvCitySpecializationAI():
 	m_bSpecializationsDirty(false),
+	m_iLastTurnEvaluated(0),
+	m_bChooseNewWonder(false),
 	m_bInterruptWonders(false),
 	m_bInterruptBuildings(false),
-	m_bChooseNewWonder(false),
 	m_eNextWonderDesired(NO_BUILDING),
 	m_iWonderCityID(-1),
-	m_iNextWonderWeight(0),
-	m_iLastTurnEvaluated(0)
+	m_iNextWonderWeight(0)
 {
 }
 
@@ -417,18 +417,17 @@ void CvCitySpecializationAI::SetSpecializationsDirty(CitySpecializationUpdateTyp
 CvCity* CvCitySpecializationAI::GetWonderBuildCity() const
 {
 	CvCity* pRtnValue = NULL;
-	if(m_iWonderCityID != -1)
+	if (m_iWonderCityID != -1)
 	{
 		pRtnValue = m_pPlayer->getCity(m_iWonderCityID);
 	}
 	else
 	{
 		int iLoop = 0;
-		CvCity* pLoopCity = NULL;
-		for (pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
+		for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
 		{
 			BuildingTypes eCurrentBuilding = pLoopCity->getProductionBuilding();
-			//alright, we found a city with the wonder we want.
+			// alright, we found a city with the wonder we want.
 			if (m_eNextWonderDesired != NO_BUILDING && eCurrentBuilding != NO_BUILDING && eCurrentBuilding == m_eNextWonderDesired)
 			{
 				return pLoopCity;
@@ -454,22 +453,28 @@ CvWeightedVector<YieldTypes> CvCitySpecializationAI::WeightSpecializations()
 	 if (m_pPlayer->getCapitalCity() != NULL)
 	 {
 		 int iFlavorGold = 10 * m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_GOLD"));
-		 if (iFlavorGold < 0) iFlavorGold = 0;
+		 if (iFlavorGold < 0)
+		 	iFlavorGold = 0;
 
 		 int iFlavorScience = 10 * m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_SCIENCE"));
-		 if (iFlavorScience < 0) iFlavorScience = 0;
+		 if (iFlavorScience < 0)
+		 	iFlavorScience = 0;
 
 		 int iFlavorGrowth = 10 * m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_GROWTH"));
-		 if (iFlavorGrowth < 0) iFlavorGrowth = 0;
+		 if (iFlavorGrowth < 0)
+		 	iFlavorGrowth = 0;
 
 		 int iFlavorCulture = 10 * m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_CULTURE"));
-		 if (iFlavorCulture < 0) iFlavorCulture = 0;
+		 if (iFlavorCulture < 0)
+		 	iFlavorCulture = 0;
 
 		 int iFlavorFaith = 10 * m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_RELIGION"));
-		 if (iFlavorFaith < 0) iFlavorFaith = 0;
+		 if (iFlavorFaith < 0)
+		 	iFlavorFaith = 0;
 
 		 int iFlavorProduction = 10 * m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_PRODUCTION"));
-		 if (iFlavorProduction < 0) iFlavorProduction = 0;
+		 if (iFlavorProduction < 0)
+		 	iFlavorProduction = 0;
 
 		 //   Add in any contribution from the current grand strategy
 		 CvAIGrandStrategyXMLEntry* grandStrategy = GC.getAIGrandStrategyInfo(m_pPlayer->GetGrandStrategyAI()->GetActiveGrandStrategy());
@@ -540,11 +545,14 @@ CvWeightedVector<ProductionSpecializationSubtypes> CvCitySpecializationAI::Weigh
 	int iSpaceshipWeight = 0;
 
 	int iFlavorWonder = m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_WONDER"));
-	if (iFlavorWonder < 0) iFlavorWonder = 0;
+	if (iFlavorWonder < 0)
+		iFlavorWonder = 0;
 	int iFlavorSpaceship = m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_SPACESHIP"));
-	if (iFlavorSpaceship < 0) iFlavorSpaceship = 0;
+	if (iFlavorSpaceship < 0)
+		iFlavorSpaceship = 0;
 	int iFlavorOffense = m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_OFFENSE"));
-	if (iFlavorOffense < 0) iFlavorOffense = 0;
+	if (iFlavorOffense < 0)
+		iFlavorOffense = 0;
 
 	int iUnitsRequested = m_pPlayer->GetNumUnitsNeededToBeBuilt();
 
@@ -728,7 +736,7 @@ void CvCitySpecializationAI::AssignSpecializations()
 		bool bCoastal = pkCitySpecializationEntry->IsMustBeCoastal();
 
 		// Pick best existing city based on a better computation of existing city's value for a yield type
-		int iBestValue = 1;
+		long long iBestValue = 1;
 		int iBestCityID = -1;
 		for (map<int, vector<int>>::iterator itCity = citiesWithoutSpecialization.begin(); itCity != citiesWithoutSpecialization.end(); ++itCity)
 		{
@@ -740,7 +748,7 @@ void CvCitySpecializationAI::AssignSpecializations()
 			if (pCity->getHappinessDelta()<0 && eYield == YIELD_FOOD)
 				continue;
 
-			int iCityValue = 0;
+			long long iCityValue = 0;
 			if (eYield == NO_YIELD)
 			{
 				for (int iI = 0; iI < YIELD_TOURISM; iI++)
@@ -878,10 +886,10 @@ CitySpecializationTypes CvCitySpecializationAI::SelectProductionSpecialization(
 	}
 
 	// If this is the wonder type, make sure we have a city to build it
-	if(eSubtype == GetWonderSubtype())
+	if (eSubtype == GetWonderSubtype())
 	{
 		CvCity* pCity = FindBestWonderCity();
-		if(pCity != NULL)
+		if (pCity != NULL)
 		{
 			m_iWonderCityID = pCity->GetID();
 		}
@@ -988,30 +996,31 @@ CvCity* CvCitySpecializationAI::FindBestWonderCity() const
 
 int CvCitySpecializationAI::AdjustValueBasedOnHappiness(CvCity* pCity, YieldTypes eYield, int iInitialValue)
 {
-	int iRtnValue = iInitialValue;
+	// 64 bit math - the input may already be saturated at INT_MAX by AdjustValueBasedOnBuildings
+	long long iRtnValue = iInitialValue;
 
 	if (eYield == YIELD_GOLD)
 	{
 		int iMod = pCity->GetPoverty(false) * 20;
 		int iGPT = (GET_PLAYER(pCity->getOwner()).GetTreasury()->CalculateBaseNetGoldTimes100());
 		if (iGPT < 0)
-			iMod -= iGPT;
+			iMod -= iGPT / 100; //iGPT is scaled x100, the modifier is a percentage
 
-		iRtnValue = iInitialValue * (100 + iMod) / 100;
+		iRtnValue = (long long)iInitialValue * (100 + iMod) / 100;
 	}
 	else if (eYield == YIELD_FOOD)
 	{
 		int iBonus = pCity->GetUnhappinessFromFamine() * 20;
 		int iMalus = pCity->getGrowthMods(); //if we're unhappy don't grow further
 
-		iRtnValue = iInitialValue * (100 + iBonus + iMalus) / 100;
+		iRtnValue = (long long)iInitialValue * (100 + iBonus + iMalus) / 100;
 	}
 	else if (eYield == YIELD_CULTURE)
 	{
 		int iValue = pCity->GetBoredom(false) * 20;
 		if (iValue > 0)
 		{
-			iRtnValue = iInitialValue * (100 + iValue) / 100;
+			iRtnValue = (long long)iInitialValue * (100 + iValue) / 100;
 		}
 	}
 	else if (eYield == YIELD_SCIENCE)
@@ -1019,7 +1028,7 @@ int CvCitySpecializationAI::AdjustValueBasedOnHappiness(CvCity* pCity, YieldType
 		int iValue = pCity->GetIlliteracy(false) * 20;
 		if (iValue > 0)
 		{
-			iRtnValue = iInitialValue * (100 + iValue) / 100;
+			iRtnValue = (long long)iInitialValue * (100 + iValue) / 100;
 		}
 	}
 	else if (eYield == YIELD_FAITH)
@@ -1029,17 +1038,18 @@ int CvCitySpecializationAI::AdjustValueBasedOnHappiness(CvCity* pCity, YieldType
 		int iValue = pCity->GetUnhappinessFromReligiousUnrest() * 10;
 		if (iValue > 0)
 		{
-			iRtnValue = iInitialValue * (100 + iValue) / 100;
+			iRtnValue = (long long)iInitialValue * (100 + iValue) / 100;
 		}
 	}
-	return iRtnValue;
+	//clamp both sides - the food multiplier can go negative via getGrowthMods, and the caller discards negative values anyway
+	return (int)max(min(iRtnValue, (long long)INT_MAX), (long long)INT_MIN);
 }
 
 /// Multiply city value for a yield based on buildings present
 int CvCitySpecializationAI::AdjustValueBasedOnBuildings(CvCity* pCity, YieldTypes eYield, int iInitialValue)
 {
 	// Everything looks at yield modifier
-	int iRtnValue = iInitialValue * (100 + pCity->getYieldRateModifier(eYield)) / 100;
+	long long iRtnValue = (long long)iInitialValue * (100 + pCity->getYieldRateModifier(eYield)) / 100;
 
 	// ... and yield per pop
 	int iYieldPerPop = pCity->GetYieldPerPopTimes100(eYield);
@@ -1121,7 +1131,8 @@ int CvCitySpecializationAI::AdjustValueBasedOnBuildings(CvCity* pCity, YieldType
 	switch(eYield)
 	{
 	case YIELD_FOOD:
-		iRtnValue *= 100 / (100 - min(99, pCity->getMaxFoodKeptPercent()));
+		iRtnValue *= 100;
+		iRtnValue /= (100 - min(99, pCity->getMaxFoodKeptPercent()));
 		break;
 
 	case YIELD_PRODUCTION:
@@ -1170,7 +1181,7 @@ int CvCitySpecializationAI::AdjustValueBasedOnBuildings(CvCity* pCity, YieldType
 		break; // Yield unmodified.
 	}
 
-	return iRtnValue;
+	return (int)min(iRtnValue, (long long)INT_MAX);
 }
 
 /// Should this player worry about assigning cities to build spaceship parts?

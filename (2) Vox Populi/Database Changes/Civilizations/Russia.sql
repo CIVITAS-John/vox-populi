@@ -79,7 +79,8 @@ UPDATE Buildings
 SET
 	Defense = (SELECT Defense FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT') + 200,
 	DamageReductionFlat = (SELECT DamageReductionFlat FROM Buildings WHERE Type = 'BUILDING_BASTION_FORT') + 2,
-	BorderObstacleCity = 1
+	BorderObstacleCity = 1,
+	CitySupplyFlat = 1
 WHERE Type = 'BUILDING_KREPOST';
 
 INSERT INTO Building_YieldChanges
@@ -87,23 +88,10 @@ INSERT INTO Building_YieldChanges
 VALUES
 	('BUILDING_KREPOST', 'YIELD_PRODUCTION', 3);
 
-CREATE TEMP TABLE Helper (
-	YieldType TEXT
-);
-
-INSERT INTO Helper
+INSERT INTO Building_YieldModifiersFromDistanceToCapital
+	(BuildingType, YieldType, YieldBase, YieldFalloff, YieldLimit)
 VALUES
-	('YIELD_PRODUCTION'),
-	('YIELD_GOLD');
-
-INSERT INTO Building_ResourceYieldChanges
-	(BuildingType, ResourceType, YieldType, Yield)
-SELECT
-	'BUILDING_KREPOST', a.Type, b.YieldType, 2
-FROM Resources a, Helper b
-WHERE a.ResourceUsage = 1 AND a.type <> 'RESOURCE_PAPER';
-
-DROP TABLE Helper;
+	('BUILDING_KREPOST', 'YIELD_PRODUCTION', 0, 1, 30);
 
 ----------------------------------------------------------
 -- Unique Building: Pogost (Customs House)

@@ -15,7 +15,7 @@ SET Text = 'Fishing is the activity of trying to catch fish. Fishing usually tak
 WHERE Tag = 'TXT_KEY_TECH_SAILING_DESC';
 
 UPDATE Language_en_US
-SET Text = 'Allows land units to [COLOR_POSITIVE_TEXT]Embark[ENDCOLOR] onto water tiles and travel along the coast. Also allows you to build Work Boats, useful for harvesting resources in the water like [ICON_RES_FISH] [COLOR_POSITIVE_TEXT]Fish[ENDCOLOR] and [ICON_RES_PEARLS] [COLOR_POSITIVE_TEXT]Pearls[ENDCOLOR].'
+SET Text = 'Allows land units to [COLOR_POSITIVE_TEXT]Embark[ENDCOLOR] onto water tiles and travel along the coast. Also allows you to build Fishing Boats with Workers to connect resources in the water like [ICON_RES_FISH] [COLOR_POSITIVE_TEXT]Fish[ENDCOLOR] and [ICON_RES_PEARLS] [COLOR_POSITIVE_TEXT]Pearls[ENDCOLOR].'
 WHERE Tag = 'TXT_KEY_TECH_SAILING_HELP';
 
 UPDATE Language_en_US
@@ -66,7 +66,7 @@ WHERE Tag = 'TXT_KEY_TECH_CHEMISTRY_HELP';
 
 -- Metallurgy
 UPDATE Language_en_US
-SET Text = 'Allows you to build the [COLOR_POSITIVE_TEXT]Lancer[ENDCOLOR], a powerful Renaissance-Era mounted unit.'
+SET Text = 'Allows you to build the [COLOR_POSITIVE_TEXT]Musketman[ENDCOLOR], a powerful Renaissance-Era ranged unit.'
 WHERE Tag = 'TXT_KEY_TECH_METALLURGY_HELP';
 
 -- Industrialization
@@ -146,7 +146,7 @@ WHERE Tag = 'TXT_KEY_TECH_COMBINED_ARMS_HELP';
 
 -- Refrigeration
 UPDATE Language_en_US
-SET Text = 'Allows Work Boats to construct an Offshore Platform, and increases [ICON_CARGO_SHIP] Trade Route maximum travel distance.'
+SET Text = 'Allows Workers to construct Offshore Platforms, and increases [ICON_CARGO_SHIP] Trade Route maximum travel distance.'
 WHERE Tag = 'TXT_KEY_TECH_REFRIGERATION_HELP';
 
 -- Flight
@@ -231,7 +231,7 @@ WHERE Tag = 'TXT_KEY_TECH_GUILDS_HELP';
 
 -- Printing Press
 UPDATE Language_en_US
-SET Text = 'Allows you to build the [COLOR_POSITIVE_TEXT]Printing Press[ENDCOLOR], a building which allows Diplomatic Units to ignore terrain costs. Also enables the founding of the World Congress.'
+SET Text = 'Allows you to build the [COLOR_POSITIVE_TEXT]Printing House[ENDCOLOR], a building which allows Diplomatic Units to ignore terrain costs. Also enables the founding of the World Congress.'
 WHERE Tag = 'TXT_KEY_TECH_PRINTING_PRESS_HELP';
 
 -- Astronomy

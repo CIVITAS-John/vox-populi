@@ -78,12 +78,9 @@ bool CvCitySiteEvaluator::CanFoundCity(const CvPlot* pPlot, const CvPlayer* pPla
 		return false;
 	}
 
-	if(!pPlot->isValidMovePlot(pPlayer ? pPlayer->GetID() : NO_PLAYER ))
-	{
-		if (!pPlot->isMountain() || !(pPlayer && pPlayer->WorkersMountainPass()))
-			return false;
-	}
-
+	// Used to check if plot was valid for moving. 
+	// Now should always be gated behind a unit call with this check at the unit level
+	
 	if (pPlot->IsNaturalWonder())
 	{
 		return false;
@@ -106,7 +103,50 @@ bool CvCitySiteEvaluator::CanFoundCity(const CvPlot* pPlot, const CvPlayer* pPla
 
 		if(pPlot->IsAdjacentOwnedByTeamOtherThan(pPlayer->getTeam()))
 		{
-			return false;
+			// not allowed unless player has special permission (will cause culture bomb)
+			if (!pPlayer->IsBorderSettle())
+				return false;
+			// do not allow AI to culture bomb people they want to be friends with
+			else if (!pPlayer->isHuman(ISHUMAN_AI_DIPLOMACY) && pPlayer->isMajorCiv())
+			{
+				// assume only a 1 tile culture bomb
+				for (int iK = 0; iK < RING_PLOTS[1]; iK++)
+				{
+					CvPlot* pAdjacentPlot = iterateRingPlots(pPlot, iK);
+					if (!pAdjacentPlot)
+						continue;
+	
+					// We can't steal city plots
+					if (pAdjacentPlot->isCity())
+						continue;
+		
+					if (pAdjacentPlot->IsStealBlockedByImprovement())
+						continue;
+					
+					PlayerTypes eOwner = pAdjacentPlot->getOwner();
+	
+					// We already own this plot
+					if (eOwner == pPlayer->GetID())
+						continue;
+	
+					if (eOwner != NO_PLAYER)
+					{
+						// Check if we shouldn't steal from them
+						if (pPlayer->isMajorCiv() && pPlayer->GetDiplomacyAI()->IsBadTheftTarget(eOwner, THEFT_TYPE_CULTURE_BOMB))
+						{
+							return false;
+						}
+						else if (pPlayer->isMinorCiv())
+						{
+							PlayerTypes eAlly = pPlayer->GetMinorCivAI()->GetAlly();
+							if (eAlly != NO_PLAYER && GET_PLAYER(eAlly).getTeam() == GET_PLAYER(eOwner).getTeam())
+							{
+								return false;
+							}
+						}
+					}
+				}
+			}
 		}
 
 		// Has the AI agreed to not settle here?
@@ -329,13 +369,14 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 	int iStratModifier = 0; //strategic modifiers
 
 	int iCelticForestCount = 0;
-	int iIroquoisForestCount = 0;
-	int iBrazilJungleCount = 0;
+	int iForestCount = 0;
+	int iJungleCount = 0;
 	int iNaturalWonderCount = 0;
 	int iDesertCount = 0;
 	int iWetlandsCount = 0;
 	int iFloodPlainsCount = 0;
-	int iIncaHillsCount = 0;
+	int iHillsCount = 0;
+	int iMountainsCount = 0;
 
 	int iLakeCount = 0;
 	int iResourceLuxuryCount = 0;
@@ -453,7 +494,8 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 
 		// for the central plot
 		if (iDistance==0)
-			if (pDebug) vQualifiersPositive.push_back( CvString::format("raw plot value %d", iPlotValue).c_str() );
+			if (pDebug)
+				vQualifiersPositive.push_back( CvString::format("raw plot value %d", iPlotValue).c_str() );
 
 		// avoid this
 		if (iDistance==1 && !pPlot->isCoastalLand() && pLoopPlot->isCoastalLand())
@@ -480,13 +522,13 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 
 		if (ePlotFeature == FEATURE_FOREST && iDistance>0)
 		{
-			++iIroquoisForestCount;
+			++iForestCount;
 			if (iDistance == 1 && ePlotImprovement == NO_IMPROVEMENT)
 				++iCelticForestCount;
 		}
 		else if (ePlotFeature == FEATURE_JUNGLE && iDistance>0)
 		{
-			++iBrazilJungleCount;
+			++iJungleCount;
 		}
 		else if (ePlotFeature == FEATURE_MARSH)
 		{
@@ -507,7 +549,7 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 		}
 		if (pLoopPlot->isHills())
 		{
-			++iIncaHillsCount;
+			++iHillsCount;
 		}
 
 		ResourceTypes eResource = pLoopPlot->getResourceType(eTeam);
@@ -532,12 +574,20 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 			++iDesertCount;
 		}
 
-		if (pLoopPlot->isMountain() && pPlayer && pPlayer->GetPlayerTraits()->IsMountainPass())
+		if (pLoopPlot->isMountain())
 		{
-			int iAdjacentMountains = pLoopPlot->GetNumAdjacentMountains();
-			//give the bonus if it's hills, with additional if bordered by mountains
-			iCivModifier += (iAdjacentMountains+1) * m_iIncaMultiplier;
-			if (pDebug) vQualifiersPositive.push_back("(C) incan mountains");
+			++iMountainsCount;
+
+			// this is inca UI hard coding
+			if (pPlayer && (pPlayer->GetPlayerTraits()->IsMountainPass() || pPlayer->GetPlayerTraits()->IsWorkersMountainPass()))
+			{
+				if (MOD_BALANCE_VP || pLoopPlot->isHills())
+				{
+					int iAdjacentMountains = pLoopPlot->GetNumAdjacentMountains();
+					iCivModifier += (iAdjacentMountains + 1) * m_iIncaMultiplier;
+					if (pDebug) vQualifiersPositive.push_back("(C) incan mountains");
+				}
+			}
 		}
 	}
 
@@ -563,103 +613,74 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 		if (pPlayer->GetPlayerTraits()->IsFaithFromUnimprovedForest())
 		{
 			iCivModifier += iCelticForestCount * m_iCelticMultiplier;
-			if (pDebug) vQualifiersPositive.push_back("(C) forest");
+			if (pDebug)
+				vQualifiersPositive.push_back("(C) forest");
 		}
 		else if (pPlayer->GetPlayerTraits()->GetNaturalWonderYieldModifier() > 0)
 		{
 			iCivModifier += iNaturalWonderCount * m_iSpainMultiplier;
-			if (pDebug) vQualifiersPositive.push_back("(C) natural wonders");
+			if (pDebug)
+				vQualifiersPositive.push_back("(C) natural wonders");
 		}
 
-		// Custom code for Brazil
-		static ImprovementTypes eBrazilImprovement = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_BRAZILWOOD_CAMP", true);  
-		if(eBrazilImprovement != NO_IMPROVEMENT)
+		// Custom code for UIs
+		for (int iImprovementLoop = 0; iImprovementLoop < GC.getNumImprovementInfos(); iImprovementLoop++)
 		{
-			CvImprovementEntry* pkEntry = GC.getImprovementInfo(eBrazilImprovement);
-			if(pkEntry != NULL && pkEntry->IsSpecificCivRequired())
+			ImprovementTypes eImprovement = (ImprovementTypes)iImprovementLoop;
+			CvImprovementEntry* pkEntry = GC.getImprovementInfo(eImprovement);
+			if (pkEntry->IsSpecificCivRequired())
 			{
 				CivilizationTypes eCiv = pkEntry->GetRequiredCivilization();
-				if(eCiv == pPlayer->getCivilizationType())
+				if (eCiv == pPlayer->getCivilizationType())
 				{
+					// dont double count forest/jungle improvements
 					if (pkEntry->GetFeatureMakesValid(FEATURE_JUNGLE))
-						iCivModifier += iBrazilJungleCount * m_iBrazilMultiplier;
+					{
+						iCivModifier += iJungleCount * m_iBrazilMultiplier;
+						if (pDebug) vQualifiersPositive.push_back("(C) jungle");
+					}
 					else if (pkEntry->GetFeatureMakesValid(FEATURE_FOREST))
-						iCivModifier += iIroquoisForestCount * m_iBrazilMultiplier;
-						
-					if (pDebug) vQualifiersPositive.push_back("(C) jungle");
-				}
-			}
-		}
+					{
+						iCivModifier += iForestCount * m_iBrazilMultiplier;
+						if (pDebug) vQualifiersPositive.push_back("(C) forest");
+					}
 
-		// Custom code for Morocco
-		static ImprovementTypes eMoroccoImprovement = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_KASBAH", true);
-		if(eMoroccoImprovement != NO_IMPROVEMENT)
-		{
-			CvImprovementEntry* pkEntry = GC.getImprovementInfo(eMoroccoImprovement);
-			if(pkEntry != NULL && pkEntry->IsSpecificCivRequired() && !pkEntry->IsAdjacentCity())
-			{
-				CivilizationTypes eCiv = pkEntry->GetRequiredCivilization();
-				if(eCiv == pPlayer->getCivilizationType())
-				{
-					iCivModifier += iDesertCount * m_iMorrocoMultiplier;
-					if (pDebug) vQualifiersPositive.push_back("(C) desert");
-				}
-			}
-		}
+					if (pkEntry->GetTerrainMakesValid(TERRAIN_DESERT))
+					{
+						iCivModifier += iDesertCount * m_iMorrocoMultiplier;
+						if (pDebug) vQualifiersPositive.push_back("(C) desert");
+					}
 
-		// Custom code for France
-		static ImprovementTypes eFranceImprovement = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_CHATEAU", true);
-		if(eFranceImprovement != NO_IMPROVEMENT)
-		{
-			CvImprovementEntry* pkEntry = GC.getImprovementInfo(eFranceImprovement);
-			if(pkEntry != NULL && pkEntry->IsSpecificCivRequired() && pkEntry->IsAdjacentLuxury())
-			{
-				CivilizationTypes eCiv = pkEntry->GetRequiredCivilization();
-				if(eCiv == pPlayer->getCivilizationType())
-				{
-					iCivModifier += iResourceLuxuryCount * m_iFranceMultiplier;
-					if (pDebug) vQualifiersPositive.push_back("(C) luxury");
-				}
-			}
-		}
-
-		//Custom code for Netherlands
-		static ImprovementTypes ePolderImprovement = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_POLDER", true);
-		if(ePolderImprovement != NO_IMPROVEMENT)
-		{
-			CvImprovementEntry* pkEntry = GC.getImprovementInfo(ePolderImprovement);
-			if(pkEntry != NULL && pkEntry->IsSpecificCivRequired())
-			{
-				CivilizationTypes eCiv = pkEntry->GetRequiredCivilization();
-				if(eCiv == pPlayer->getCivilizationType())
-				{
-					if(pkEntry->IsFreshWaterMakesValid())
+					if (pkEntry->IsAdjacentLuxury())
+					{
+							iCivModifier += iResourceLuxuryCount * m_iFranceMultiplier;
+							if (pDebug) vQualifiersPositive.push_back("(C) luxury");
+					}
+			
+					if (pkEntry->GetFeatureMakesValid(FEATURE_MARSH))
+					{
+						iCivModifier += iWetlandsCount * m_iNetherlandsMultiplier;
+						if (pDebug) vQualifiersPositive.push_back("(C) wetlands");
+					}
+					//Custom code for vanilla Netherlands
+					else if (!MOD_BALANCE_VP && pkEntry->IsFreshWaterMakesValid())
 					{
 						iCivModifier += iWetlandsCount * m_iNetherlandsMultiplier;
 						iCivModifier += iFloodPlainsCount * m_iNetherlandsMultiplier;
+						if (pDebug) vQualifiersPositive.push_back("(C) wetlands");
 					}
-					else if(pkEntry->GetFeatureMakesValid(FEATURE_MARSH))
-						iCivModifier += iWetlandsCount * m_iNetherlandsMultiplier;
-
-					if(pkEntry->IsAdjacentLake())
+					
+					if (pkEntry->IsAdjacentLake())
+					{
 						iCivModifier += (iLakeCount * m_iNetherlandsMultiplier);
-					if (pDebug) vQualifiersPositive.push_back("(C) wetlands");
-				}
-			}
-		}
-
-		// Custom code for Inca
-		static ImprovementTypes eIncaImprovement = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_TERRACE_FARM", true);
-		if(eIncaImprovement != NO_IMPROVEMENT)
-		{
-			CvImprovementEntry* pkEntry = GC.getImprovementInfo(eIncaImprovement);
-			if(pkEntry != NULL && pkEntry->IsSpecificCivRequired())
-			{
-				CivilizationTypes eCiv = pkEntry->GetRequiredCivilization();
-				if(eCiv == pPlayer->getCivilizationType())
-				{
-					iCivModifier += (iIncaHillsCount * m_iIncaMultiplier);
-					if (pDebug) vQualifiersPositive.push_back("(C) hills");
+						if (pDebug) vQualifiersPositive.push_back("(C) lake adjacent");
+					}
+				
+					if (pkEntry->IsMountainsMakesValid())
+					{
+						iCivModifier += (iMountainsCount * m_iMountainMultiplier);
+						if (pDebug) vQualifiersPositive.push_back("(C) mountains");
+					}
 				}
 			}
 		}
@@ -669,20 +690,23 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 	if (pPlot->IsNaturalWonder())
 	{
 		iValueModifier += (iTotalPlotValue * /*-10*/ GD_INT_GET(BUILD_ON_RESOURCE_PERCENT)) / 100;
-		if (pDebug) vQualifiersNegative.push_back("(V) city on natural wonder");
+		if (pDebug)
+			vQualifiersNegative.push_back("(V) city on natural wonder");
 	}
 
 	if ( iTotalProductionValue > 4 * iTotalFoodValue )
 	{
 		iValueModifier -= 20 * iTotalPlotValue / 100;
-		if (pDebug) vQualifiersNegative.push_back("(V) unbalanced yields (lacking food)");
+		if (pDebug)
+			vQualifiersNegative.push_back("(V) unbalanced yields (lacking food)");
 	}
 
 	//food has a higher weight than production anyway, so set a high threshold here
 	if (iTotalFoodValue > 12 * iTotalProductionValue)
 	{
 		iValueModifier -= 20 * iTotalPlotValue / 100;
-		if (pDebug) vQualifiersNegative.push_back("(V) unbalanced yields (lacking hammers)");
+		if (pDebug)
+			vQualifiersNegative.push_back("(V) unbalanced yields (lacking hammers)");
 	}
 
 	if (pPlot->isRiver())
@@ -690,13 +714,15 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 		iValueModifier += (iTotalPlotValue * /*35*/ GD_INT_GET(BUILD_ON_RIVER_PERCENT)) / 100;
 		if(pPlayer && pPlayer->GetPlayerTraits()->IsRiverTradeRoad())
 			iValueModifier += (iTotalPlotValue * /*35*/ GD_INT_GET(BUILD_ON_RIVER_PERCENT)) / 100;
-		if (pDebug) vQualifiersPositive.push_back("(V) river");
+		if (pDebug)
+			vQualifiersPositive.push_back("(V) river");
 	}
 
 	if (bIsAlmostCoast)
 	{
 		iValueModifier -= 20 * iTotalPlotValue / 100;
-		if (pDebug) vQualifiersNegative.push_back("(V) almost coast");
+		if (pDebug)
+			vQualifiersNegative.push_back("(V) almost coast");
 	}
 
 	if (pPlot->isCoastalLand(/*10*/ GD_INT_GET(MIN_WATER_SIZE_FOR_OCEAN)))
@@ -704,7 +730,8 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 		if (nWaterPlots <= 3)
 		{
 			iValueModifier += (iTotalPlotValue * /*40*/ GD_INT_GET(SETTLER_BUILD_ON_COAST_PERCENT)) / 100;
-			if (pDebug) vQualifiersPositive.push_back("(V) coast but not too exposed");
+			if (pDebug)
+				vQualifiersPositive.push_back("(V) coast but not too exposed");
 		}
 
 		if (pPlayer)
@@ -722,13 +749,15 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 	if(pPlot->IsChokePoint())
 	{
 		iStratModifier += (iTotalPlotValue * /*10*/ GD_INT_GET(CHOKEPOINT_STRATEGIC_VALUE)) / 100;
-		if (pDebug) vQualifiersPositive.push_back("(S) chokepoint");
+		if (pDebug)
+			vQualifiersPositive.push_back("(S) chokepoint");
 	}
 	//Can we create a canal here?
 	if(pPlot->IsWaterAreaSeparator())
 	{
 		iStratModifier += (iTotalPlotValue * /*10*/ GD_INT_GET(CHOKEPOINT_STRATEGIC_VALUE)) / 100;
-		if (pDebug) vQualifiersPositive.push_back("(S) landbridge");
+		if (pDebug)
+			vQualifiersPositive.push_back("(S) landbridge");
 	}
 
 	// for later cities consider placement relative to other players
@@ -820,7 +849,8 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 		{
 			//this case should be handled by the distance check in CanFound() also
 			iValueModifier -= (20*iTotalPlotValue) / 100;
-			if (pDebug) vQualifiersNegative.push_back("(V) too close to existing friendly city");
+			if (pDebug)
+				vQualifiersNegative.push_back("(V) too close to existing friendly city");
 		}
 
 		int iSweetMin = /*4*/ GD_INT_GET(SETTLER_DISTANCE_DROPOFF_MODIFIER);
@@ -859,7 +889,8 @@ int CvSiteEvaluatorForSettler::PlotFoundValue(CvPlot* pPlot, const CvPlayer* pPl
 		if (iCityDistance >= iSweetMin && iOwnCityDistance <= iSweetMax)
 		{
 			iValueModifier += (iTotalPlotValue*20)/100; //make this a small bonus, there is a separate distance check anyway
-			if (pDebug) vQualifiersPositive.push_back("(V) optimal distance to existing cities");
+			if (pDebug)
+				vQualifiersPositive.push_back("(V) optimal distance to existing cities");
 		}
 	}
 
@@ -895,7 +926,8 @@ int CvCitySiteEvaluator::PlotFertilityValue(CvPlot* pPlot, const CvPlayer* pPlay
 		rtnValue += ComputeTradeableResourceValue(pPlot, pPlayer);
 	}
 
-	if(rtnValue < 0) rtnValue = 0;
+	if(rtnValue < 0)
+		rtnValue = 0;
 
 	return rtnValue;
 }
@@ -1129,7 +1161,8 @@ int CvCitySiteEvaluator::ComputeTradeableResourceValue(CvPlot* pPlot, const CvPl
 int CvCitySiteEvaluator::ComputeStrategicValue(CvPlot* pPlot, int iPlotsFromCity)
 {
 	int rtnValue = 0;
-	if (!pPlot) return rtnValue;
+	if (!pPlot)
+		return rtnValue;
 
 	//Some features and terrain types are useful strategically. (Or really bad)
 	if (pPlot->getOwner() == NO_PLAYER)
@@ -1182,7 +1215,8 @@ CvSiteEvaluatorForSettler::CvSiteEvaluatorForSettler(void)
 	m_iMorrocoMultiplier = 1000; //fertility boost from desert
 	m_iFranceMultiplier = 1000; //fertility boost from resources
 	m_iNetherlandsMultiplier = 2000; //fertility boost from marshes and/or flood plains
-	m_iIncaMultiplier = 100; //fertility boost for hill tiles surrounded my mountains
+	m_iMountainMultiplier = 1000; //fertility boost for mountains
+	m_iIncaMultiplier = 100; //fertility boost for tiles surrounded my mountains
 }
 
 /// Destructor

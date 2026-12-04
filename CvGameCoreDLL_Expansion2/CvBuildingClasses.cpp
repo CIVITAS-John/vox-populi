@@ -42,18 +42,22 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_iPolicyBranchType(NO_POLICY_BRANCH_TYPE),
 	m_iPolicyType(NO_POLICY),
 	m_eCivType(NO_CIVILIZATION),
-	m_iResourceType(NO_RESOURCE),
 	m_iNumPoliciesNeeded(0),
+	m_iResourceType(NO_RESOURCE),
 	m_iGrantsRandomResourceTerritory(0),
 	m_bPuppetPurchaseOverride(false),
+	m_bRequiresPuppet(false),
+	m_iRequiredFranchises(0),
+	m_iRequiredPercentGlobalMonopolies(0),
 	m_bAllowsPuppetPurchase(false),
 	m_bNoStarvationNonSpecialist(false),
+	m_iMinimumFood(0),
 	m_iGetCooldown(0),
 	m_bTradeRouteInvulnerable(false),
 	m_iTRSpeedBoost(0),
-	m_iTRVisionBoost(0),
 	m_iTRTurnModGlobal(0),
 	m_iTRTurnModLocal(0),
+	m_iTRVisionBoost(0),
 	m_iVotesPerGPT(0),
 	m_bRequiresIndustrialCityConnection(false),
 	m_bDummy(false),
@@ -96,6 +100,7 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_iGlobalMilitaryProductionModPerMajorWar(0),
 	m_iFoodKept(0),
 	m_bAirlift(false),
+	m_bSealift(false),
 	m_iAirModifier(0),
 	m_iAirModifierGlobal(0),
 	m_iNukeModifier(0),
@@ -153,6 +158,13 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_iGlobalSpySecurityModifier(0),
 	m_iExtraSpies(0),
 	m_iSpyRankChange(0),
+	m_iInstantSpyRankChange(0),
+	m_iConversionModifier(0),
+	m_iGlobalConversionModifier(0),
+	m_iLandmarksTourismPercent(0),
+	m_iInstantMilitaryIncrease(0),
+	m_iGreatWorksTourismModifier(0),
+	m_iXBuiltTriggersIdeologyChoice(0),
 	m_iTradeRouteRecipientBonus(0),
 	m_iTradeRouteTargetBonus(0),
 	m_iNumTradeRouteBonus(0),
@@ -162,13 +174,6 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_iTradeRouteLandGoldBonus(0),
 	m_iCityConnectionTradeRouteGoldModifier(0),
 	m_iCityStateTradeRouteProductionModifier(0),
-	m_iConversionModifier(0),
-	m_iGlobalConversionModifier(0),
-	m_iInstantSpyRankChange(0),
-	m_iLandmarksTourismPercent(0),
-	m_iInstantMilitaryIncrease(0),
-	m_iGreatWorksTourismModifier(0),
-	m_iXBuiltTriggersIdeologyChoice(0),
 	m_iGreatScientistBeakerModifier(0),
 	m_iExtraLeagueVotes(0),
 	m_iSingleLeagueVotes(0),
@@ -203,18 +208,12 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_iReligiousUnrestFlatReductionGlobal(0),
 	m_iExperiencePerGoldenAge(0),
 	m_iExperiencePerGoldenAgeCap(0),
-	m_iInstantReligionPressure(0),
-	m_iBasePressureModGlobal(0),
-	m_iDefensePerXWonder(0),
 	m_iPreferredDisplayPosition(0),
 	m_iPortraitIndex(-1),
 	m_bTeamShare(false),
 	m_bWater(false),
 	m_bRiver(false),
 	m_bFreshWater(false),
-	m_bAnyWater(false),
-	m_iEventRequiredActive(NO_EVENT_CHOICE),
-	m_iCityEventRequiredActive(NO_EVENT_CHOICE_CITY),
 	m_bAddsFreshWater(false),
 	m_bPurchaseOnly(false),
 	m_bSecondaryPantheon(false),
@@ -226,15 +225,18 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_bIsNoCoast(false),
 	m_bIsCapitalOnly(false),
 	m_bIsReformation(false),
+	m_iReformationFollowerReduction(0),
 	m_bBuildAnywhere(false),
 	m_iTradeReligionModifier(-1),
-	m_iReformationFollowerReduction(0),
 	m_iFreeArtifacts(0),
 	m_iResourceDiversityModifier(0),
+	m_bAnyWater(false),
 	m_iNoUnhappfromXSpecialists(0),
 	m_iNoUnhappfromXSpecialistsGlobal(0),
 	m_iPurchaseCooldownReduction(0),
 	m_iPurchaseCooldownReductionCivilian(0),
+	m_iEventRequiredActive(NO_EVENT_CHOICE),
+	m_iCityEventRequiredActive(NO_EVENT_CHOICE_CITY),
 	m_iVassalLevyEra(0),
 	m_iNationalPopRequired(0),
 	m_iLocalPopRequired(0),
@@ -253,13 +255,13 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_iLandTourism(0),
 	m_iSeaTourism(0),
 	m_iAlwaysHeal(0),
-	m_iNukeInterceptionChance(0),
 	m_bIsCorp(false),
-	m_iFoodBonusPerCityMajorityFollower(0),
 #if defined(HH_MOD_BUILDINGS_FRUITLESS_PILLAGE)
+	m_iNukeInterceptionChance(0),
+	m_iFoodBonusPerCityMajorityFollower(0),
+#endif
 	m_bPlayerBorderGainlessPillage(false),
 	m_bCityGainlessPillage(false),
-#endif
 	m_bPlayerBorderObstacle(false),
 	m_bCapital(false),
 	m_bGoldenAge(false),
@@ -281,19 +283,26 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_bAllowsProductionTradeRoutes(false),
 	m_bAllowsProductionTradeRoutesGlobal(false),
 	m_bNullifyInfluenceModifier(false),
+	m_bArtInfoCulturalVariation(false),
+	m_bArtInfoEraVariation(false),
+	m_bArtInfoRandomVariation(false),
+	m_iInstantReligionPressure(0),
+	m_iBasePressureModGlobal(0),
+	m_iDefensePerXWonder(0),
+	m_iLocalFranchiseChance(0),
 	m_piLockedBuildingClasses(NULL),
 	m_piPrereqAndTechs(NULL),
 	m_piResourceQuantityRequirements(NULL),
 	m_piResourceQuantity(NULL),
 	m_piResourceCultureChanges(NULL),
 	m_piResourceFaithChanges(NULL),
-	m_piProductionTraits(NULL),
 	m_piSeaPlotYieldChange(NULL),
 	m_piRiverPlotYieldChange(NULL),
 	m_piLakePlotYieldChange(NULL),
 	m_piLakePlotYieldChangeGlobal(NULL),
 	m_piSeaResourceYieldChange(NULL),
 	m_piGrowthExtraYield(NULL),
+	m_iNeedBuildingThisCity(NO_BUILDING),
 	m_piYieldFromDeath(NULL),
 	m_piYieldFromVictory(NULL),
 	m_piYieldFromVictoryEraScaling(NULL),
@@ -305,10 +314,12 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_piYieldFromPillage(NULL),
 	m_piYieldFromPillageGlobal(NULL),
 	m_piYieldFromPillageGlobalPlayer(NULL),
-	m_iNeedBuildingThisCity(NO_BUILDING),
 	m_piYieldFromGoldenAgeStart(NULL),
 	m_piYieldChangePerGoldenAge(NULL),
 	m_piYieldChangePerGoldenAgeCap(NULL),
+	m_piYieldModifierFromDistanceToCapitalBase(NULL),
+	m_piYieldModifierFromDistanceToCapitalFalloff(NULL),
+	m_piYieldModifierFromDistanceToCapitalLimit(NULL),
 	m_piGoldenAgeYieldMod(NULL),
 	m_piYieldChangesPerLocalTheme(NULL),
 	m_piYieldFromUnitGiftGlobal(NULL),
@@ -324,14 +335,6 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_piYieldChangesPerCityStrengthTimes100(NULL),
 	m_piYieldFromTech(NULL),
 	m_piYieldFromConstruction(NULL),
-	m_piYieldFromInternalTREnd(NULL),
-	m_piYieldFromInternationalTREnd(NULL),
-	m_piYieldFromInternal(NULL),
-	m_piYieldFromProcessModifier(NULL),
-	m_piYieldFromLongCount(NULL),
-	m_piYieldFromGPBirthScaledWithWriterBulb(NULL),
-	m_piYieldFromGPBirthScaledWithArtistBulb(NULL),
-	m_miYieldFromGPBirthScaledWithPerTurnYield(),
 	m_piYieldFromBirth(NULL),
 	m_piYieldFromBirthEraScaling(NULL),
 	m_piYieldFromBirthRetroactive(NULL),
@@ -344,6 +347,14 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_piYieldFromPurchaseGlobal(NULL),
 	m_piYieldFromFaithPurchase(NULL),
 	m_piYieldFromUnitLevelUpGlobal(NULL),
+	m_piYieldFromInternalTREnd(NULL),
+	m_piYieldFromInternationalTREnd(NULL),
+	m_piYieldFromInternal(NULL),
+	m_piYieldFromProcessModifier(NULL),
+	m_piYieldFromLongCount(NULL),
+	m_piYieldFromGPBirthScaledWithWriterBulb(NULL),
+	m_piYieldFromGPBirthScaledWithArtistBulb(NULL),
+	m_miYieldFromGPBirthScaledWithPerTurnYield(),
 	m_piYieldChange(NULL),
 	m_piYieldModifierEraScaling(NULL),
 	m_piYieldChangeEraScalingTimes100(NULL),
@@ -377,11 +388,11 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_piLocalFeatureAnds(NULL),
 	m_viResourceMonopolyAnds(),
 	m_viResourceMonopolyOrs(),
-	m_iGPRateModifierPerXFranchises(0),
-	m_piResourceQuantityPerXFranchises(NULL),
 	m_piYieldChangePerMonopoly(NULL),
 	m_piYieldChangeFromPassingTR(NULL),
 	m_piYieldPerFranchise(NULL),
+	m_iGPRateModifierPerXFranchises(0),
+	m_piResourceQuantityPerXFranchises(NULL),
 	m_piResourceQuantityFromPOP(NULL),
 	m_paiHurryModifier(NULL),
 	m_pbBuildingClassNeededInCity(NULL),
@@ -397,21 +408,22 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_piYieldFromFaithPurchasableBuildings(NULL),
 	m_piYieldFromFaithPurchasableBuildingsGlobal(NULL),
 	m_piLuxuryYieldChanges(NULL),
+	m_piCityConnectionPlotYieldChanges(NULL),
+	m_piCityConnectionPlotYieldChangesGlobal(NULL),
 	m_piNumFreeUnits(NULL),
-	m_bArtInfoEraVariation(false),
-	m_bArtInfoCulturalVariation(false),
-	m_bArtInfoRandomVariation(false),
 	m_ppaiResourceYieldChange(NULL),
 	m_ppaiFeatureYieldChange(NULL),
 	m_ppiResourceYieldChangeGlobal(),
 	m_miTechEnhancedYields(),
 	m_miBonusFromAccomplishments(),
 	m_miYieldChangesFromAccomplishments(),
+	m_miYieldModifiersFromAccomplishments(),
 	m_miGreatPersonPointFromConstruction(),
+	m_paYieldFromYield(NULL),
+	m_paYieldFromYieldGlobal(NULL),
 	m_ppaiImprovementYieldChange(NULL),
 	m_ppaiImprovementYieldChangeGlobal(NULL),
 	m_ppaiSpecialistYieldChangeLocal(NULL),
-	m_paiResourceHappinessChange(NULL),
 	m_ppaiSpecialistYieldChange(NULL),
 	m_ppaiResourceYieldModifier(NULL),
 	m_ppaiTerrainYieldChange(NULL),
@@ -423,14 +435,13 @@ CvBuildingEntry::CvBuildingEntry(void):
 	m_ppiBuildingClassYieldChanges(NULL),
 	m_ppiBuildingClassYieldModifiers(NULL),
 	m_ppiBuildingClassLocalYieldChanges(NULL),
-	m_paiBuildingClassHappiness(NULL),
-	m_paYieldFromYield(NULL),
-	m_paYieldFromYieldGlobal(NULL),
-	m_paThemingBonusInfo(NULL),
-	m_piInstantYield(NULL),
 	m_paiBuildingClassLocalHappiness(NULL),
 	m_paiSpecificGreatPersonRateModifier(NULL),
+	m_paiResourceHappinessChange(NULL),
+	m_paiBuildingClassHappiness(NULL),
+	m_piInstantYield(NULL),
 	m_piiGreatPersonProgressFromConstruction(),
+	m_paThemingBonusInfo(NULL),
 	m_iNumThemingBonuses(0)
 {
 }
@@ -444,7 +455,6 @@ CvBuildingEntry::~CvBuildingEntry(void)
 	SAFE_DELETE_ARRAY(m_piResourceQuantity);
 	SAFE_DELETE_ARRAY(m_piResourceCultureChanges);
 	SAFE_DELETE_ARRAY(m_piResourceFaithChanges);
-	SAFE_DELETE_ARRAY(m_piProductionTraits);
 	SAFE_DELETE_ARRAY(m_piSeaPlotYieldChange);
 	SAFE_DELETE_ARRAY(m_piRiverPlotYieldChange);
 	SAFE_DELETE_ARRAY(m_piLakePlotYieldChange);
@@ -465,6 +475,9 @@ CvBuildingEntry::~CvBuildingEntry(void)
 	SAFE_DELETE_ARRAY(m_piYieldFromGoldenAgeStart);
 	SAFE_DELETE_ARRAY(m_piYieldChangePerGoldenAge);
 	SAFE_DELETE_ARRAY(m_piYieldChangePerGoldenAgeCap);
+	SAFE_DELETE_ARRAY(m_piYieldModifierFromDistanceToCapitalBase);
+	SAFE_DELETE_ARRAY(m_piYieldModifierFromDistanceToCapitalFalloff);
+	SAFE_DELETE_ARRAY(m_piYieldModifierFromDistanceToCapitalLimit);
 	SAFE_DELETE_ARRAY(m_piGoldenAgeYieldMod);
 	SAFE_DELETE_ARRAY(m_piYieldChangesPerLocalTheme);
 	SAFE_DELETE_ARRAY(m_piYieldFromUnitGiftGlobal);
@@ -555,6 +568,8 @@ CvBuildingEntry::~CvBuildingEntry(void)
 	SAFE_DELETE_ARRAY(m_piYieldFromFaithPurchasableBuildings);
 	SAFE_DELETE_ARRAY(m_piYieldFromFaithPurchasableBuildingsGlobal);
 	SAFE_DELETE_ARRAY(m_piLuxuryYieldChanges);
+	SAFE_DELETE_ARRAY(m_piCityConnectionPlotYieldChanges);
+	SAFE_DELETE_ARRAY(m_piCityConnectionPlotYieldChangesGlobal);
 	SAFE_DELETE_ARRAY(m_piNumFreeUnits);
 	SAFE_DELETE_ARRAY(m_paiBuildingClassHappiness);
 	SAFE_DELETE_ARRAY(m_paThemingBonusInfo);
@@ -568,6 +583,7 @@ CvBuildingEntry::~CvBuildingEntry(void)
 	m_miTechEnhancedYields.clear();
 	m_miBonusFromAccomplishments.clear();
 	m_miYieldChangesFromAccomplishments.clear();
+	m_miYieldModifiersFromAccomplishments.clear();
 	m_miGreatPersonPointFromConstruction.clear();
 	CvDatabaseUtility::SafeDelete2DArray(m_ppaiImprovementYieldChange);
 	CvDatabaseUtility::SafeDelete2DArray(m_ppaiImprovementYieldChangeGlobal);
@@ -692,6 +708,7 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	m_iGlobalMilitaryProductionModPerMajorWar = kResults.GetInt("GlobalMilitaryProductionModPerMajorWar");
 	m_iFoodKept = kResults.GetInt("FoodKept");
 	m_bAirlift = kResults.GetBool("Airlift");
+	m_bSealift = kResults.GetBool("Sealift");
 	m_iAirModifier = kResults.GetInt("AirModifier");
 	m_iAirModifierGlobal = kResults.GetInt("AirModifierGlobal");
 	m_iNukeModifier = kResults.GetInt("NukeModifier");
@@ -811,6 +828,7 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	const char* szTextVal = NULL;
 	szTextVal = kResults.GetText("BuildingClass");
 	m_iBuildingClassType = GC.getInfoTypeForString(szTextVal, true);
+	PRECONDITION(m_iBuildingClassType != NO_BUILDINGCLASS, "Mod error: Building %s has BuildingClass %s, which is not in the BuildingClasses table", GetType(), szTextVal);
 
 	//This may need to be deferred to a routine that is called AFTER pre-fetch has been called for all infos.
 	m_pkBuildingClassInfo = GC.getBuildingClassInfo(static_cast<BuildingClassTypes>(m_iBuildingClassType));
@@ -896,14 +914,22 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	m_iNeedBuildingThisCity = GC.getInfoTypeForString(szTextVal, true);
 	m_iGrantsRandomResourceTerritory = kResults.GetInt("GrantsRandomResourceTerritory");
 	m_bPuppetPurchaseOverride = kResults.GetBool("PuppetPurchaseOverride");
+	m_bRequiresPuppet = kResults.GetBool("RequiresPuppet");
 	m_bAllowsPuppetPurchase = kResults.GetBool("AllowsPuppetPurchase");
 	m_bNoStarvationNonSpecialist = kResults.GetBool("NoStarvationNonSpecialist");
+	m_iMinimumFood = kResults.GetInt("MinimumFood");
 	m_iGetCooldown = kResults.GetInt("PurchaseCooldown");
 	m_iNumPoliciesNeeded = kResults.GetInt("NumPoliciesNeeded");
+	m_iRequiredPercentGlobalMonopolies = kResults.GetInt("RequiresXPercentGlobalMonopolies");
+	m_iRequiredFranchises = kResults.GetInt("RequiresXFranchises");
 
 	szTextVal = kResults.GetText("SpecialistType");
 	m_iSpecialistType = GC.getInfoTypeForString(szTextVal, true);
 	m_iSpecialistCount = kResults.GetInt("SpecialistCount");
+	ASSERT(m_iSpecialistCount == 0 || m_iSpecialistType > -1, "Mod error: Building %s has SpecialistCount > 0, but no valid SpecialistType is specified", kResults.GetText("Type"));
+	if (m_iSpecialistType == -1)
+		m_iSpecialistCount = 0;
+
 	m_iSpecialistExtraCulture = kResults.GetInt("SpecialistExtraCulture");
 	m_iGreatPeopleRateChange= kResults.GetInt("GreatPeopleRateChange");
 
@@ -936,6 +962,8 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	m_iBasePressureModGlobal = kResults.GetInt("BasePressureModifierGlobal");
 	m_iDefensePerXWonder = kResults.GetInt("DefensePerXWonder");
 
+	m_iLocalFranchiseChance = kResults.GetInt("LocalFranchiseChance");
+
 	//Arrays
 	const char* szBuildingType = GetType();
 
@@ -961,6 +989,9 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	kUtility.SetYields(m_piYieldFromGoldenAgeStart, "Building_YieldFromGoldenAgeStart", "BuildingType", szBuildingType);
 	kUtility.SetYields(m_piYieldChangePerGoldenAge, "Building_YieldChangesPerGoldenAge", "BuildingType", szBuildingType);
 	kUtility.PopulateArrayByValue(m_piYieldChangePerGoldenAgeCap, "Yields", "Building_YieldChangesPerGoldenAge", "YieldType", "BuildingType", szBuildingType, "YieldCap");
+	kUtility.PopulateArrayByValue(m_piYieldModifierFromDistanceToCapitalBase, "Yields", "Building_YieldModifiersFromDistanceToCapital", "YieldType", "BuildingType", szBuildingType, "YieldBase");
+	kUtility.PopulateArrayByValue(m_piYieldModifierFromDistanceToCapitalFalloff, "Yields", "Building_YieldModifiersFromDistanceToCapital", "YieldType", "BuildingType", szBuildingType, "YieldFalloff");
+	kUtility.PopulateArrayByValue(m_piYieldModifierFromDistanceToCapitalLimit, "Yields", "Building_YieldModifiersFromDistanceToCapital", "YieldType", "BuildingType", szBuildingType, "YieldLimit");
 	kUtility.SetYields(m_piGoldenAgeYieldMod, "Building_GoldenAgeYieldMod", "BuildingType", szBuildingType);
 	kUtility.SetYields(m_piYieldChangesPerLocalTheme, "Building_YieldChangesPerLocalTheme", "BuildingType", szBuildingType);
 	kUtility.SetYields(m_piYieldFromUnitGiftGlobal, "Building_YieldFromUnitGiftGlobal", "BuildingType", szBuildingType);
@@ -1065,8 +1096,6 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	kUtility.PopulateArrayByValue(m_paiHurryModifierLocal, "HurryInfos", "Building_HurryModifiersLocal", "HurryType", "BuildingType", szBuildingType, "HurryCostModifier");
 	kUtility.PopulateArrayByValue(m_paiResourceHappinessChange, "Resources", "Building_ResourceHappinessChange", "ResourceType", "BuildingType", szBuildingType, "HappinessChange");
 
-	//kUtility.PopulateArrayByValue(m_piProductionTraits, "Traits", "Building_ProductionTraits", "TraitType", "BuildingType", szBuildingType, "Trait");
-
 	kUtility.PopulateArrayByValue(m_piUnitCombatFreeExperience, "UnitCombatInfos", "Building_UnitCombatFreeExperiences", "UnitCombatType", "BuildingType", szBuildingType, "Experience");
 	kUtility.PopulateArrayByValue(m_piUnitCombatProductionModifiers, "UnitCombatInfos", "Building_UnitCombatProductionModifiers", "UnitCombatType", "BuildingType", szBuildingType, "Modifier");
 	kUtility.PopulateArrayByValue(m_piUnitCombatProductionModifiersGlobal, "UnitCombatInfos", "Building_UnitCombatProductionModifiersGlobal", "UnitCombatType", "BuildingType", szBuildingType, "Modifier");
@@ -1111,6 +1140,8 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 	kUtility.SetYields(m_piYieldFromFaithPurchasableBuildings, "Building_ReligionYieldFromFaithPurchasableBuildings", "BuildingType", szBuildingType);
 	kUtility.SetYields(m_piYieldFromFaithPurchasableBuildingsGlobal, "Building_ReligionYieldFromFaithPurchasableBuildingsGlobal", "BuildingType", szBuildingType);
 	kUtility.SetYields(m_piLuxuryYieldChanges, "Building_LuxuryYieldChanges", "BuildingType", szBuildingType);
+	kUtility.SetYields(m_piCityConnectionPlotYieldChanges, "Building_CityConnectionPlotYieldChanges", "BuildingType", szBuildingType);
+	kUtility.SetYields(m_piCityConnectionPlotYieldChangesGlobal, "Building_CityConnectionPlotYieldChangesGlobal", "BuildingType", szBuildingType);
 	
 	m_iGPRateModifierPerXFranchises = kResults.GetInt("GPRateModifierPerXFranchises");
 
@@ -1301,15 +1332,43 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 		//Trim extra memory off container since this is mostly read-only.
 		std::map<int, std::map<int, int>>(m_miYieldChangesFromAccomplishments).swap(m_miYieldChangesFromAccomplishments);
 	}
+	
+	// Building_YieldModifiersFromAccomplishments
+	// Table structure (BuildingType, YieldType, Yield, AccomplishmentType)
+	// The building boosts yield output% once the corresponding accomplishment has been achieved
+	{
+		std::string strKey("Building_YieldModifiersFromAccomplishments");
+		Database::Results* pResults = kUtility.GetResults(strKey);
+		if (pResults == NULL)
+		{
+			pResults = kUtility.PrepareResults(strKey, "select Accomplishments.ID, Yields.ID as YieldID, Yield from Building_YieldModifiersFromAccomplishments left join Accomplishments on Accomplishments.Type = AccomplishmentType inner join Yields on Yields.Type = YieldType where BuildingType = ?");
+		}
+
+		pResults->Bind(1, szBuildingType);
+
+		while (pResults->Step())
+		{
+			const int iAccomplishment = pResults->GetInt(0);
+			const int iYieldType = pResults->GetInt(1);
+			const int iYield = pResults->GetInt(2);
+
+			m_miYieldModifiersFromAccomplishments[iAccomplishment][iYieldType] += iYield;
+		}
+
+		pResults->Reset();
+
+		//Trim extra memory off container since this is mostly read-only.
+		std::map<int, std::map<int, int>>(m_miYieldModifiersFromAccomplishments).swap(m_miYieldModifiersFromAccomplishments);
+	}
 	// Building_BonusFromAccomplishments
-	// Table structure (BuildingType, AccomplishmentType, Happiness, DomainType, DomainXP, UnitCombatType, UnitProductionModifier)
+	// Table structure (BuildingType, AccomplishmentType, Happiness, ExtraSpies, DomainType, DomainXP, UnitCombatType, UnitProductionModifier)
 	// The building gives additional bonuses once the corresponding accomplishment has been achieved
 	{
 		std::string strKey("Building_BonusFromAccomplishments");
 		Database::Results* pResults = kUtility.GetResults(strKey);
 		if (pResults == NULL)
 		{
-			pResults = kUtility.PrepareResults(strKey, "select Accomplishments.ID, Happiness, coalesce(Domains.ID, -1), DomainXP, coalesce(UnitCombatInfos.ID, -1), UnitProductionModifier from Building_BonusFromAccomplishments inner join Accomplishments on Accomplishments.Type = AccomplishmentType left join Domains on Domains.Type = DomainType left join UnitCombatInfos on UnitCombatInfos.Type = UnitCombatType where BuildingType = ?");
+			pResults = kUtility.PrepareResults(strKey, "select Accomplishments.ID, Happiness, ExtraSpies, coalesce(Domains.ID, -1), DomainXP, coalesce(UnitCombatInfos.ID, -1), UnitProductionModifier from Building_BonusFromAccomplishments inner join Accomplishments on Accomplishments.Type = AccomplishmentType left join Domains on Domains.Type = DomainType left join UnitCombatInfos on UnitCombatInfos.Type = UnitCombatType where BuildingType = ?");
 		}
 
 		pResults->Bind(1, szBuildingType);
@@ -1320,10 +1379,11 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 
 			const int iAccomplishment = pResults->GetInt(0);
 			bonusInfo.iHappiness = pResults->GetInt(1);
-			bonusInfo.eDomainType = (DomainTypes)pResults->GetInt(2);
-			bonusInfo.iDomainXP = pResults->GetInt(3);
-			bonusInfo.eUnitCombatType = (UnitCombatTypes)pResults->GetInt(4);
-			bonusInfo.iUnitProductionModifier = pResults->GetInt(5);
+			bonusInfo.ExtraSpies = pResults->GetInt(2);
+			bonusInfo.eDomainType = (DomainTypes)pResults->GetInt(3);
+			bonusInfo.iDomainXP = pResults->GetInt(4);
+			bonusInfo.eUnitCombatType = (UnitCombatTypes)pResults->GetInt(5);
+			bonusInfo.iUnitProductionModifier = pResults->GetInt(6);
 
 			m_miBonusFromAccomplishments[iAccomplishment].push_back(bonusInfo);
 		}
@@ -1918,7 +1978,9 @@ bool CvBuildingEntry::CacheResults(Database::Results& kResults, CvDatabaseUtilit
 
 	// Merge some yield entries into generic yield arrays
 	m_piYieldModifier[YIELD_CULTURE] += m_iCultureRateModifier;
+	m_piYieldModifier[YIELD_CULTURE_LOCAL] += m_iBorderGrowthRateIncrease;
 	m_piGlobalYieldModifier[YIELD_CULTURE] += m_iGlobalCultureRateModifier;
+	m_piGlobalYieldModifier[YIELD_CULTURE_LOCAL] += m_iBorderGrowthRateIncreaseGlobal;
 	m_piInstantYield[YIELD_GOLD] += m_iGold;
 
 	// Slow, but specialist entries (and GC.getNumSpecialistInfos()) aren't available yet
@@ -2059,6 +2121,11 @@ bool CvBuildingEntry::IsPuppetPurchaseOverride() const
 {
 	return m_bPuppetPurchaseOverride;
 }
+/// Is this building only buildable in puppets?
+bool CvBuildingEntry::IsRequiresPuppet() const
+{
+	return m_bRequiresPuppet;
+}
 /// Does this building unlock purchasing in any city?
 bool CvBuildingEntry::IsAllowsPuppetPurchase() const
 {
@@ -2068,6 +2135,11 @@ bool CvBuildingEntry::IsAllowsPuppetPurchase() const
 bool CvBuildingEntry::IsNoStarvationNonSpecialist() const
 {
 	return m_bNoStarvationNonSpecialist;
+}
+/// Does this building cause food to be clamped?
+int CvBuildingEntry::GetMinimumFood() const
+{
+	return m_iMinimumFood;
 }
 /// Does this building have a cooldown cost when purchased?
 int CvBuildingEntry::GetCooldown() const
@@ -2333,6 +2405,11 @@ bool CvBuildingEntry::IsAirlift() const
 {
 	return m_bAirlift;
 }
+/// Does this building allow sealifts?
+bool CvBuildingEntry::IsSealift() const
+{
+	return m_bSealift;
+}
 
 /// Modifier to city air defense
 int CvBuildingEntry::GetAirModifier() const
@@ -2415,18 +2492,6 @@ int CvBuildingEntry::GetPolicyCostModifier() const
 int CvBuildingEntry::GetDiplomatInfluenceBoost() const
 {
 	return m_iDiplomatInfluenceBoost;
-}
-
-/// Increase to rate of border growth in city
-int CvBuildingEntry::GetBorderGrowthRateIncrease() const
-{
-	return m_iBorderGrowthRateIncrease;
-}
-
-/// Increase to rate of border growth in all cities
-int CvBuildingEntry::GetBorderGrowthRateIncreaseGlobal() const
-{
-	return m_iBorderGrowthRateIncreaseGlobal;
 }
 
 /// Change in culture cost to earn a new tile
@@ -3378,6 +3443,11 @@ int CvBuildingEntry::GetDefensePerXWonder() const
 	return m_iDefensePerXWonder;
 }
 
+int CvBuildingEntry::GetLocalFranchiseChance() const
+{
+	return m_iLocalFranchiseChance;
+}
+
 int CvBuildingEntry::GetBasePressureModGlobal() const
 {
 	return m_iBasePressureModGlobal;
@@ -3589,7 +3659,31 @@ int* CvBuildingEntry::GetYieldChangePerGoldenAgeCapArray() const
 	return m_piYieldChangePerGoldenAgeCap;
 }
 
-/// Change to yield during golden ages
+/// Yield Modifier from distance to capital - base value
+int CvBuildingEntry::GetYieldModifierFromDistanceToCapitalBase(int i) const
+{
+	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piYieldModifierFromDistanceToCapitalBase ? m_piYieldModifierFromDistanceToCapitalBase[i] : -1;
+}
+
+/// Yield Modifier from distance to capital - falloff
+int CvBuildingEntry::GetYieldModifierFromDistanceToCapitalFalloff(int i) const
+{
+	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piYieldModifierFromDistanceToCapitalFalloff ? m_piYieldModifierFromDistanceToCapitalFalloff[i] : -1;
+}
+
+/// Yield Modifier from distance to capital - limit
+int CvBuildingEntry::GetYieldModifierFromDistanceToCapitalLimit(int i) const
+{
+	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piYieldModifierFromDistanceToCapitalLimit ? m_piYieldModifierFromDistanceToCapitalLimit[i] : -1;
+}
+
+/// Yield changes per themed great work in the building
 int CvBuildingEntry::GetYieldChangesPerLocalTheme(int i) const
 {
 	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
@@ -4364,14 +4458,6 @@ int CvBuildingEntry::GetResourceFaithChange(int i) const
 	return m_piResourceFaithChanges ? m_piResourceFaithChanges[i] : -1;
 }
 
-/// Boost in production for leader with this trait
-int CvBuildingEntry::GetProductionTraits(int i) const
-{
-	PRECONDITION(i < GC.getNumTraitInfos(), "Index out of bounds");
-	PRECONDITION(i > -1, "Index out of bounds");
-	return m_piProductionTraits ? m_piProductionTraits[i] : 0;
-}
-
 /// Number of prerequisite buildings of a particular class
 int CvBuildingEntry::GetPrereqNumOfBuildingClass(int i) const
 {
@@ -4445,7 +4531,19 @@ int CvBuildingEntry::GetResourceMonopolyOr(uint ui) const
 	PRECONDITION(ui < m_viResourceMonopolyOrs.size(), "Index out of bounds");
 	return m_viResourceMonopolyOrs[ui];
 }
-//Coroporation Stuff
+/// Requires certain percent of the world's global monopolies to build
+int CvBuildingEntry::GetRequiredPercentGlobalMonopolies() const
+{
+	return m_iRequiredPercentGlobalMonopolies;
+}
+
+/// Corporation Stuff
+/// Requires certain number of franchises to build
+int CvBuildingEntry::GetRequiredFranchises() const
+{
+	return m_iRequiredFranchises;
+}
+/// GP bonus per franchise
 int CvBuildingEntry::GetGPRateModifierPerXFranchises() const
 {
 	return m_iGPRateModifierPerXFranchises;
@@ -4591,6 +4689,26 @@ int CvBuildingEntry::GetLuxuryYieldChanges(int i) const
 	PRECONDITION(i > -1, "Index out of bounds");
 	return m_piLuxuryYieldChanges ? m_piLuxuryYieldChanges[i] : 0;
 }
+int* CvBuildingEntry::GetCityConnectionPlotYieldChangeArray() const
+{
+	return m_piCityConnectionPlotYieldChanges;
+}
+int CvBuildingEntry::GetCityConnectionPlotYieldChange(int i) const
+{
+	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piCityConnectionPlotYieldChanges ? m_piCityConnectionPlotYieldChanges[i] : 0;
+}
+int* CvBuildingEntry::GetCityConnectionPlotYieldChangeGlobalArray() const
+{
+	return m_piCityConnectionPlotYieldChangesGlobal;
+}
+int CvBuildingEntry::GetCityConnectionPlotYieldChangeGlobal(int i) const
+{
+	PRECONDITION(i < NUM_YIELD_TYPES, "Index out of bounds");
+	PRECONDITION(i > -1, "Index out of bounds");
+	return m_piCityConnectionPlotYieldChangesGlobal ? m_piCityConnectionPlotYieldChangesGlobal[i] : 0;
+}
 /// Free units which appear near the capital
 int CvBuildingEntry::GetNumFreeUnits(int i) const
 {
@@ -4709,9 +4827,14 @@ const std::map<int, std::vector<AccomplishmentBonusInfo>>& CvBuildingEntry::GetB
     return m_miBonusFromAccomplishments;
 }
 
-std::map<int, std::map<int, int>> CvBuildingEntry::GetYieldChangesFromAccomplishments() const
+const std::map<int, std::map<int, int>>& CvBuildingEntry::GetYieldChangesFromAccomplishments() const
 {
 	return m_miYieldChangesFromAccomplishments;
+}
+
+const std::map<int, std::map<int, int>>& CvBuildingEntry::GetYieldModifiersFromAccomplishments() const
+{
+	return m_miYieldModifiersFromAccomplishments;
 }
 
 std::map<pair<GreatPersonTypes, EraTypes>, int> CvBuildingEntry::GetGreatPersonPointFromConstruction() const
@@ -5190,14 +5313,6 @@ CvBuildingEntry* CvBuildingXMLEntries::GetEntry(int index) const
 //=====================================
 /// Constructor
 CvCityBuildings::CvCityBuildings():
-	m_paiBuildingProduction(NULL),
-	m_paiBuildingProductionTime(NULL),
-	m_paiBuildingOriginalOwner(NULL),
-	m_paiBuildingOriginalTime(NULL),
-	m_paiNumRealBuilding(NULL),
-	m_paiNumFreeBuilding(NULL),
-	m_paiFirstTimeBuilding(NULL),
-	m_paiThemingBonusIndex(NULL),
 	m_iNumBuildings(0),
 	m_iBuildingProductionModifier(0),
 	m_iBuildingProductionModifierPotentialFromMinorTrade(0),
@@ -5207,6 +5322,14 @@ CvCityBuildings::CvCityBuildings():
 	m_iLandmarksTourismPercent(0),
 	m_iGreatWorksTourismModifier(0),
 	m_bSoldBuildingThisTurn(false),
+	m_paiBuildingProduction(NULL),
+	m_paiBuildingProductionTime(NULL),
+	m_paiBuildingOriginalOwner(NULL),
+	m_paiBuildingOriginalTime(NULL),
+	m_paiNumRealBuilding(NULL),
+	m_paiNumFreeBuilding(NULL),
+	m_paiFirstTimeBuilding(NULL),
+	m_paiThemingBonusIndex(NULL),
 	m_pPossibleBuildings(NULL),
 	m_pCity(NULL)
 {

@@ -10,19 +10,12 @@
 #ifndef CVLUACITY_H
 #define CVLUACITY_H
 
-#include "CvLuaScopedInstance.h"
+#include "!CvLuaApiInstanceTemplates.h"
 
-class CvLuaCity : public CvLuaScopedInstance<CvLuaCity, CvCity>
+class CvLuaCity : public CvLuaDynamicInstance<CvLuaCity, CvCity>
 {
 public:
-	//! Push CvCity methods into table t
-	static void PushMethods(lua_State* L, int t);
-
-	//! Required by CvLuaScopedInstance.
-	static void HandleMissingInstance(lua_State* L);
-
-	//! Required by CvLuaScopedInstance.
-	static const char* GetTypeName();
+	static void CreateFunctable(lua_State* L);
 
 protected:
 
@@ -36,6 +29,8 @@ protected:
 	static int lChooseProduction(lua_State* L);
 	static int lGetCityPlotIndex(lua_State* L);
 	static int lGetCityIndexPlot(lua_State* L);
+	static int lPlotsAux(lua_State* L);
+	static int lPlots(lua_State* L);
 	static int lCanWork(lua_State* L);
 	static int lIsPlotBlockaded(lua_State* L);
 	static int lIsBlockadedTest(lua_State* L);
@@ -182,6 +177,8 @@ protected:
 
 	static int lGetNumBuilding(lua_State* L);
 	static int lIsHasBuilding(lua_State* L);
+	LUAAPIEXTN(CanSealift, bool);
+	LUAAPIEXTN(CanAirlift, bool);
 	LUAAPIEXTN(GetNumBuildingClass, int, iBuildingClassType);
 	LUAAPIEXTN(IsHasBuildingClass, bool, iBuildingClassType);
 	static int lGetLocalBuildingClassYield(lua_State* L);
@@ -606,7 +603,6 @@ protected:
 	static int lCanPlaceUnitHere(lua_State* L);
 
 	static int lGetSpecialistYield(lua_State* L);
-	static int lGetCultureFromSpecialist(lua_State* L);
 
 	static int lGetReligionCityRangeStrikeModifier(lua_State* L);
 
@@ -773,34 +769,5 @@ protected:
 
 	LUAAPIEXTN(GetCompetitiveSpawnUnitType, int, bIncludeRanged, bIncludeShips, bIncludeRecon, bIncludeUUs, bNoResource, bMinorCivGift, bRandom, tUnitCombatIDs);
 };
-
-namespace CvLuaArgs
-{
-	template<> inline const CvCity* toValue(lua_State* L, int idx)
-	{
-		return CvLuaCity::GetInstance(L, idx);
-	}
-	template<> inline CvCity* toValue(lua_State* L, int idx)
-	{
-		return CvLuaCity::GetInstance(L, idx);
-	}
-	template<> inline const CvCity& toValue(lua_State* L, int idx)
-	{
-		return *CvLuaCity::GetInstance(L, idx);
-	}
-	template<> inline CvCity& toValue(lua_State* L, int idx)
-	{
-		return *CvLuaCity::GetInstance(L, idx);
-	}
-
-	template<> inline void pushValue(lua_State* L, CvCity* p)
-	{
-		CvLuaCity::Push(L, p);
-	}
-	template<> inline void pushValue(lua_State* L, CvCity& r)
-	{
-		CvLuaCity::Push(L, &r);
-	}
-}
 
 #endif //CVLUACITY_H

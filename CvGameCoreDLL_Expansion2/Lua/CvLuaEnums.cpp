@@ -15,7 +15,7 @@
 #include "CvGameCoreDLLPCH.h"
 #include "../CvGameCoreDLLPCH.h"
 #include "../CustomMods.h"
-#include "CvLuaSupport.h"
+#include "!CvLuaApi.h"
 #include "CvLuaEnums.h"
 #include <CvEnums.h>
 #include "../CvDiplomacyAI.h"
@@ -24,12 +24,7 @@
 #define RegisterEnum(e) pRegisterEnum(L, #e, e)
 #define RegisterEnumUInt(e) pRegisterEnumUInt(L, #e, e)
 
-void CvLuaEnums::Register(lua_State* L)
-{
-	FLua::Details::CCallWithErrorHandling(L, pRegister);
-}
-//------------------------------------------------------------------------------
-int CvLuaEnums::pRegister(lua_State* L)
+void CvLuaEnums::RegisterGlobals(lua_State* L)
 {
 	// Things from CvDefines.h
 	// Interface Dirty Bits
@@ -363,6 +358,7 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(INTERFACEMODE_CITY_RANGE_ATTACK);
 	RegisterEnum(INTERFACEMODE_GIFT_TILE_IMPROVEMENT);
 	RegisterEnum(INTERFACEMODE_ESTABLISH_TRADE_ROUTE);
+	RegisterEnum(INTERFACEMODE_SEALIFT);
 	RegisterEnum(NUM_INTERFACEMODE_TYPES);
 	EnumEnd(L);
 
@@ -882,6 +878,8 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(ACCOMPLISHMENT_ELIMINATE_PLAYER);
 	RegisterEnum(ACCOMPLISHMENT_DIPLOMATIC_MISSION_BOOST);
 	RegisterEnum(ACCOMPLISHMENT_WARS_WON);
+	RegisterEnum(ACCOMPLISHMENT_CITY_CONVERTED);
+	RegisterEnum(ACCOMPLISHMENT_HISTORIC_EVENT);
 	EnumEnd(L);
 
 	EnumStart(L, "InstantYieldType");
@@ -929,14 +927,13 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(INSTANT_YIELD_TYPE_TR_MOVEMENT_IN_FOREIGN);
 	RegisterEnum(INSTANT_YIELD_TYPE_IMPROVEMENT_BUILD);
 	RegisterEnum(INSTANT_YIELD_TYPE_LUA);
-	RegisterEnum(INSTANT_YIELD_TYPE_RESEARCH_AGREMEENT);
+	RegisterEnum(INSTANT_YIELD_TYPE_RESEARCH_AGREEMENT);
 	RegisterEnum(INSTANT_YIELD_TYPE_REFUND);
 	RegisterEnum(INSTANT_YIELD_TYPE_FAITH_REFUND);
 	RegisterEnum(INSTANT_YIELD_TYPE_BIRTH_HOLY_CITY);
 	RegisterEnum(INSTANT_YIELD_TYPE_TECH_RETROACTIVE);
 	RegisterEnum(INSTANT_YIELD_TYPE_PILLAGE_UNIT);
 	RegisterEnum(INSTANT_YIELD_TYPE_COMBAT_EXPERIENCE);
-	RegisterEnum(INSTANT_YIELD_TYPE_HEALING);
 	RegisterEnum(INSTANT_YIELD_TYPE_SPY_IDENTIFY);
 	RegisterEnum(INSTANT_YIELD_TYPE_SPY_DEFENSE_OR_ID);
 	RegisterEnum(INSTANT_YIELD_TYPE_SPY_RIG_ELECTION);
@@ -948,6 +945,18 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(INSTANT_YIELD_TYPE_WLTKD_START);
 	RegisterEnum(INSTANT_YIELD_TYPE_ANCIENT_RUIN);
 	RegisterEnum(INSTANT_YIELD_TYPE_PLUNDER_TRADE_ROUTE);
+	RegisterEnum(INSTANT_YIELD_TYPE_HEALING);
+	RegisterEnum(INSTANT_YIELD_TYPE_SCRAP_OR_UPGRADE);
+	RegisterEnum(INSTANT_YIELD_TYPE_BUILDING_COMPLETED);
+	RegisterEnum(INSTANT_YIELD_TYPE_POLICY_ADOPTED);
+	RegisterEnum(INSTANT_YIELD_TYPE_PLAYER_EVENT);
+	RegisterEnum(INSTANT_YIELD_TYPE_PLAYER_EVENT_COST);
+	RegisterEnum(INSTANT_YIELD_TYPE_CITY_EVENT);
+	RegisterEnum(INSTANT_YIELD_TYPE_CITY_EVENT_COST);
+	RegisterEnum(INSTANT_YIELD_TYPE_LIBERATION);
+	RegisterEnum(INSTANT_YIELD_TYPE_GAP_TO_YIELD);
+	RegisterEnum(INSTANT_YIELD_TYPE_SCIENCE_BUILDING_BOOST);
+	RegisterEnum(INSTANT_YIELD_TYPE_GP_GOLDEN_AGE);
 	RegisterEnum(NUM_INSTANT_YIELD_TYPES);
 	EnumEnd(L);
 
@@ -1009,6 +1018,8 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(MINOR_CIV_QUEST_FIND_CITY_STATE);
 	RegisterEnum(MINOR_CIV_QUEST_INFLUENCE);
 	RegisterEnum(MINOR_CIV_QUEST_CONTEST_TOURISM);
+	RegisterEnum(MINOR_CIV_QUEST_CONTEST_ARTSY_UNITS);
+	RegisterEnum(MINOR_CIV_QUEST_CONTEST_SCIENCEY_UNITS);
 	RegisterEnum(MINOR_CIV_QUEST_ARCHAEOLOGY);
 	RegisterEnum(MINOR_CIV_QUEST_CIRCUMNAVIGATION);
 	RegisterEnum(MINOR_CIV_QUEST_LIBERATION);
@@ -1016,6 +1027,7 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(MINOR_CIV_QUEST_REBELLION);
 	RegisterEnum(MINOR_CIV_QUEST_EXPLORE_AREA);
 	RegisterEnum(MINOR_CIV_QUEST_BUILD_X_BUILDINGS);
+	RegisterEnum(MINOR_CIV_QUEST_SPY_MISSION);
 	RegisterEnum(MINOR_CIV_QUEST_SPY_ON_MAJOR);
 	RegisterEnum(MINOR_CIV_QUEST_COUP);
 	RegisterEnum(MINOR_CIV_QUEST_ACQUIRE_CITY);
@@ -1030,15 +1042,6 @@ int CvLuaEnums::pRegister(lua_State* L)
 	//Contracts
 	EnumStart(L, "ContractTypes");
 	RegisterEnum(NO_CONTRACT);
-	EnumEnd(L);
-
-
-	// Resource Usage
-	EnumStart(L, "ResourceUsageTypes");
-	RegisterEnum(RESOURCEUSAGE_BONUS);
-	RegisterEnum(RESOURCEUSAGE_STRATEGIC);
-	RegisterEnum(RESOURCEUSAGE_LUXURY);
-	RegisterEnum(NUM_RESOURCEUSAGE_TYPES);
 	EnumEnd(L);
 
 	// CityAIFocusTypes
@@ -1056,7 +1059,7 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(NUM_CITY_AI_FOCUS_TYPES);
 	EnumEnd(L);
 
-	// Resource Usage
+	// AdvisorTypes
 	EnumStart(L, "AdvisorTypes");
 	RegisterEnum(NO_ADVISOR_TYPE);
 	RegisterEnum(ADVISOR_ECONOMIC);
@@ -1285,7 +1288,28 @@ int CvLuaEnums::pRegister(lua_State* L)
 	RegisterEnum(ROAD_PLANNING_PRIORITY_CONSTRUCTION);
 	EnumEnd(L);
 
-	return 0;
+	EnumStart(L, "WorkerPlanStatusTypes");
+	RegisterEnum(WORKER_PLAN_STATUS_NONE);
+	RegisterEnum(WORKER_PLAN_STATUS_BUILT);
+	RegisterEnum(WORKER_PLAN_STATUS_IN_PROGRESS);
+	RegisterEnum(WORKER_PLAN_STATUS_ASSIGNED);
+	RegisterEnum(WORKER_PLAN_STATUS_QUEUED);
+	RegisterEnum(WORKER_PLAN_STATUS_NOT_YET);
+	RegisterEnum(WORKER_PLAN_STATUS_BLOCKED);
+	RegisterEnum(WORKER_PLAN_STATUS_LOCKED);
+	RegisterEnum(WORKER_PLAN_STATUS_SUGGESTED);
+	RegisterEnum(WORKER_PLAN_STATUS_OUTSIDE_BORDERS);
+	RegisterEnum(WORKER_PLAN_STATUS_DISABLED);
+	EnumEnd(L);
+
+	EnumStart(L, "WorkerPlanSettingTypes");
+	RegisterEnum(WORKER_PLAN_SETTING_SAFE_AUTOMATION);
+	RegisterEnum(WORKER_PLAN_SETTING_LEAVE_FORESTS);
+	RegisterEnum(WORKER_PLAN_SETTING_PLANS_ONLY);
+	RegisterEnum(WORKER_PLAN_SETTING_COMMIT_GREAT_PERSONS);
+	RegisterEnum(WORKER_PLAN_SETTING_LUXURIES_FIRST);
+	RegisterEnum(WORKER_PLAN_SETTING_STRATEGICS_FIRST);
+	EnumEnd(L);
 }
 //------------------------------------------------------------------------------
 void CvLuaEnums::pRegisterEnum(lua_State* L, const char* enumName, const int enumVal)

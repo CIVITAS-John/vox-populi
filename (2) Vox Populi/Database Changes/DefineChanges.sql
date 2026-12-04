@@ -44,6 +44,14 @@ UPDATE Defines SET Value = 2 WHERE Name = 'AI_DEFENSIVE_PACT_LIMIT_BASE';
 UPDATE Defines SET Value = 10 WHERE Name = 'AI_DEFENSIVE_PACT_LIMIT_SCALER';
 
 -------------------------------------------------------------------------------------------------------------------
+-- Research Agreements
+-------------------------------------------------------------------------------------------------------------------
+-- Percentage of RA yields that are given as per-turn yields, not as instant yield when the agreement ends.
+UPDATE Defines SET Value = 50 WHERE Name = 'RESEARCH_AGREEMENT_PER_TURN_YIELD_PERCENT';
+-- RA yields are calculated as X*avg(SciencePlayer1, SciencePlayer2) + (1-X)*min(SciencePlayer1, SciencePlayer2).
+UPDATE Defines SET Value = 50 WHERE Name = 'RESEARCH_AGREEMENT_PLAYER_AVERAGE_YIELD_PERCENT';
+
+-------------------------------------------------------------------------------------------------------------------
 -- War
 -------------------------------------------------------------------------------------------------------------------
 
@@ -94,6 +102,9 @@ UPDATE Defines SET Value = 2 WHERE Name = 'BASE_CITY_AIR_STACKING';
 -- Multiplier of aircraft range for rebase x100
 UPDATE Defines SET Value = 500 WHERE Name = 'AIR_UNIT_REBASE_RANGE_MULTIPLIER';
 
+-- Maximum chance of evasion (this also affects whether evasion promotions can be picked)
+UPDATE Defines SET Value = 100 WHERE Name = 'MAX_EVASION_PROBABILITY';
+
 -- % population retained if city is captured. Modified by cultural influence.
 UPDATE Defines SET Value = 75 WHERE Name = 'CITY_CAPTURE_POPULATION_PERCENT';
 
@@ -109,7 +120,7 @@ UPDATE Defines SET Value = 75 WHERE Name = 'COMBAT_CAPTURE_HEALTH';
 -- Naval unit blockade range (land blockade is set in CustomModOptions BALANCE_LAND_UNITS_ADJACENT_BLOCKADE)
 UPDATE Defines SET Value = 1 WHERE Name = 'NAVAL_PLOT_BLOCKADE_RANGE';
 
--- Coastal city gold per turn penalty if all WATER tiles are blockaded 
+-- Coastal city gold per turn penalty if all WATER tiles are blockaded
 UPDATE Defines SET Value = -25 WHERE Name = 'BLOCKADE_GOLD_PENALTY';
 
 -- Bonus combat strength against a blockaded city (on BOTH land and water)
@@ -122,7 +133,7 @@ UPDATE Defines SET Value = 40 WHERE Name = 'SAPPED_CITY_ATTACK_MODIFIER';
 UPDATE Defines SET Value = 2 WHERE Name = 'HEAVY_RESOURCE_THRESHOLD';
 
 -- Vassalage
-UPDATE Defines SET Value = 10 WHERE Name = 'VASSAL_HAPPINESS_PERCENT'; -- (NOTE: Halved in VP) comment in CoreDefines.sql of (1), updated because DLL hid that it was halving it.
+UPDATE Defines SET Value = 0 WHERE Name = 'VASSAL_HAPPINESS_PERCENT';
 
 -------------------------------------------------------------------------------------------------------------------
 -- City stuff
@@ -202,7 +213,9 @@ UPDATE Defines SET Value = 1.25 WHERE Name = 'UNIT_UPGRADE_COST_PER_PRODUCTION';
 
 -- Maximum discount you can get for stacking unit upgrade discounts, so the number doesn't go negative
 UPDATE Defines SET Value = -99 WHERE Name = 'UNIT_UPGRADE_COST_DISCOUNT_MAX';
-UPDATE Defines SET Value = 0.68 WHERE Name = 'HURRY_GOLD_PRODUCTION_EXPONENT';
+
+UPDATE Defines SET Value = 4 WHERE Name = 'GOLD_PURCHASE_GOLD_PER_PRODUCTION';
+UPDATE Defines SET Value = 0.88 WHERE Name = 'HURRY_GOLD_PRODUCTION_EXPONENT';
 
 -------------------------------------------------------------------------------------------------------------------
 -- Minors
@@ -258,106 +271,12 @@ UPDATE Defines SET Value = 50 WHERE Name = 'RETURN_CIVILIAN_FRIENDSHIP';
 -- Base influence gained per unit gifted, -1 for each unit the CS already has
 UPDATE Defines SET Value = 15 WHERE Name = 'FRIENDSHIP_PER_UNIT_GIFTED';
 
--- Weights for how much the CS wants to give out each quest
--- Personal Quests
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_ROUTE_COPIES_MERCANTILE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_ROUTE_COPIES_RELIGIOUS';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_ROUTE_COPIES_FRIENDLY';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_ROUTE_COPIES_HOSTILE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_CONNECT_RESOURCE_COPIES_MARITIME';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_CONNECT_RESOURCE_COPIES_FRIENDLY';
-UPDATE Defines SET Value = 80 WHERE Name = 'MINOR_CIV_QUEST_CONNECT_RESOURCE_COPIES_HYPERLINK'; -- Mercantile + Friendly
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_CONSTRUCT_WONDER_COPIES_CULTURED';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_CONSTRUCT_WONDER_COPIES_RELIGIOUS';
-UPDATE Defines SET Value = 80 WHERE Name = 'MINOR_CIV_QUEST_CONSTRUCT_WONDER_COPIES_HYPERLINK'; -- Religious + Hostile
-UPDATE Defines SET Value = 80 WHERE Name = 'MINOR_CIV_QUEST_GREAT_PERSON_COPIES_HYPERLINK'; -- Cultured + Friendly
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_FIND_PLAYER_COPIES_MERCANTILE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_FIND_NATURAL_WONDER_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_FIND_NATURAL_WONDER_COPIES_MARITIME';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_FIND_NATURAL_WONDER_COPIES_RELIGIOUS';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_FIND_NATURAL_WONDER_COPIES_HOSTILE';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_GIVE_GOLD_COPIES_BASE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_GIVE_GOLD_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_GIVE_GOLD_COPIES_MERCANTILE';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_GIVE_GOLD_COPIES_FRIENDLY';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_PLEDGE_TO_PROTECT_COPIES_BASE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_PLEDGE_TO_PROTECT_COPIES_CULTURED';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_PLEDGE_TO_PROTECT_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_PLEDGE_TO_PROTECT_COPIES_NEUTRAL';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_BULLY_CITY_STATE_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_BULLY_CITY_STATE_COPIES_FRIENDLY';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_BULLY_CITY_STATE_COPIES_NEUTRAL';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_BULLY_CITY_STATE_COPIES_HOSTILE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_BULLY_CITY_STATE_COPIES_IRRATIONAL';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_DENOUNCE_MAJOR_COPIES_BASE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_DENOUNCE_MAJOR_COPIES_MARITIME';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_DENOUNCE_MAJOR_COPIES_RELIGIOUS';
-UPDATE Defines SET Value = 80 WHERE Name = 'MINOR_CIV_QUEST_DENOUNCE_MAJOR_COPIES_HYPERLINK'; -- Mercantile + Hostile
-UPDATE Defines SET Value = 80 WHERE Name = 'MINOR_CIV_QUEST_SPREAD_RELIGION_COPIES_HYPERLINK'; -- Religious + Friendly
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_TRADE_ROUTE_COPIES_MARITIME';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_TRADE_ROUTE_COPIES_MERCANTILE';
-UPDATE Defines SET Value = 20 WHERE Name = 'MINOR_CIV_QUEST_TRADE_ROUTE_COPIES_FRIENDLY';
-UPDATE Defines SET Value = 80 WHERE Name = 'MINOR_CIV_QUEST_TRADE_ROUTE_COPIES_HYPERLINK'; -- Mercantile + Neutral
--- Global Quests
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_KILL_CAMP_COPIES_BASE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_KILL_CAMP_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_KILL_CAMP_COPIES_HOSTILE';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_KILL_CITY_STATE_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_KILL_CITY_STATE_COPIES_NEUTRAL';
-UPDATE Defines SET Value = 45 WHERE Name = 'MINOR_CIV_QUEST_CONTEST_CULTURE_COPIES_HYPERLINK'; -- Cultured + Neutral
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_CONTEST_FAITH_COPIES_BASE';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_CONTEST_FAITH_COPIES_RELIGIOUS';
-UPDATE Defines SET Value = 45 WHERE Name = 'MINOR_CIV_QUEST_CONTEST_FAITH_COPIES_HYPERLINK'; -- Religious + Neutral
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_CONTEST_TECHS_COPIES_MILITARISTIC';
-UPDATE Defines SET Value = 0 WHERE Name = 'MINOR_CIV_QUEST_CONTEST_TECHS_COPIES_RELIGIOUS';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_INVEST_COPIES_MERCANTILE';
-UPDATE Defines SET Value = 10 WHERE Name = 'MINOR_CIV_QUEST_INVEST_COPIES_FRIENDLY';
-
+-- Route Quest Max Distance
 UPDATE Defines SET Value = 11 WHERE Name = 'MINOR_CIV_QUEST_ROUTE_MAXIMUM_DISTANCE';
 
--- Disable CS gold gifting and related quests
-UPDATE Defines
-SET Value = 0
-WHERE Name IN (
-	'MINOR_GOLD_GIFT_LARGE',
-	'MINOR_GOLD_GIFT_MEDIUM',
-	'MINOR_GOLD_GIFT_SMALL'
-);
-
--- Disabled quests
-UPDATE Defines
-SET Value = 1
-WHERE Name IN (
-	'CSD_GOLD_GIFT_DISABLED',
-	'QUEST_DISABLED_INVEST',
-	'QUEST_DISABLED_GIVE_GOLD',
-	'QUEST_DISABLED_FIND_PLAYER',
-	'QUEST_DISABLED_COUP'
-);
-
--- Enabled quests
-UPDATE Defines
-SET Value = 0
-WHERE Name IN (
-	'QUEST_DISABLED_KILL_CITY_STATE',
-	'QUEST_DISABLED_KILL_CITY_STATE_FRIENDLY', -- Remove the prohibition on Friendly CS giving this quest
-	'QUEST_DISABLED_FIND_CITY',
-	'QUEST_DISABLED_WAR',
-	'QUEST_DISABLED_CONSTRUCT_NATIONAL_WONDER',
-	'QUEST_DISABLED_GIFT_SPECIFIC_UNIT',
-	'QUEST_DISABLED_FIND_CITY_STATE',
-	'QUEST_DISABLED_INFLUENCE',
-	'QUEST_DISABLED_CONTEST_TOURISM',
-	'QUEST_DISABLED_ARCHAEOLOGY',
-	'QUEST_DISABLED_CIRCUMNAVIGATION',
-	'QUEST_DISABLED_LIBERATION',
-	'QUEST_DISABLED_HORDE',
-	'QUEST_DISABLED_REBELLION',
-	'QUEST_DISABLED_EXPLORE_AREA',
-	'QUEST_DISABLED_BUILD_X_BUILDINGS',
-	'QUEST_DISABLED_SPY_ON_MAJOR',
-	'QUEST_DISABLED_ACQUIRE_CITY'
-);
+-- Disable City-State gold gifting
+UPDATE Defines SET Value = 1 WHERE Name = 'CSD_GOLD_GIFT_DISABLED';
+UPDATE Defines SET Value = 0 WHERE Name IN ('MINOR_GOLD_GIFT_SMALL', 'MINOR_GOLD_GIFT_MEDIUM', 'MINOR_GOLD_GIFT_LARGE');
 
 -- Global quest timer
 UPDATE Defines SET Value = 4 WHERE Name = 'MINOR_CIV_GLOBAL_QUEST_FIRST_POSSIBLE_TURN';
@@ -386,6 +305,7 @@ UPDATE Defines SET Value = 50 WHERE Name = 'BASE_POLICY_COST';
 UPDATE Defines SET Value = 2.22 WHERE Name = 'POLICY_COST_EXPONENT';
 UPDATE Defines SET Value = 4 WHERE Name = 'POLICY_COST_INCREASE_TO_BE_EXPONENTED';
 UPDATE Defines SET Value = .20 WHERE Name = 'POLICY_COST_EXTRA_VALUE';
+UPDATE Defines SET Value = 1 WHERE Name = 'POLICY_COST_VISIBLE_DIVISOR';
 
 UPDATE Defines SET Value = 3 WHERE Name = 'IDEOLOGY_UNLOCK_NUM_POLICY_BRANCHES_NEEDED';
 UPDATE Defines SET Value = 18 WHERE Name = 'IDEOLOGY_UNLOCK_NUM_POLICIES_NEEDED';
@@ -400,16 +320,17 @@ UPDATE Defines SET Value = 3 WHERE Name = 'SWITCH_POLICY_BRANCHES_ANARCHY_TURNS'
 UPDATE Defines SET Value = 5 WHERE Name = 'CULTURE_LEVEL_EXOTIC';
 UPDATE Defines SET Value = 25 WHERE Name = 'CULTURE_LEVEL_FAMILIAR';
 UPDATE Defines SET Value = 50 WHERE Name = 'CULTURE_LEVEL_POPULAR';
+UPDATE Defines SET Value = 120 WHERE Name = 'CULTURE_LEVEL_INFLUENTIAL';  -- CultureOverview.xml has a variable that needs to match this (/100)
 
 UPDATE Defines SET Value = 3 WHERE Name = 'BASE_CULTURE_PER_GREAT_WORK';
 UPDATE Defines SET Value = 2 WHERE Name = 'BASE_TOURISM_PER_GREAT_WORK';
 
-UPDATE Defines SET Value = 15 WHERE Name = 'TOURISM_MODIFIER_OPEN_BORDERS';
+UPDATE Defines SET Value = 10 WHERE Name = 'TOURISM_MODIFIER_OPEN_BORDERS';
 UPDATE Defines SET Value = 10 WHERE Name = 'TOURISM_MODIFIER_TRADE_ROUTE';
-UPDATE Defines SET Value = -10 WHERE Name = 'TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES';
+UPDATE Defines SET Value = -20 WHERE Name = 'TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES';
 UPDATE Defines SET Value = 20 WHERE Name = 'TOURISM_MODIFIER_DIPLOMAT';
 UPDATE Defines SET Value = 1 WHERE Name = 'TOURISM_MODIFIER_SHARED_RELIGION'; -- percentage
-UPDATE Defines SET Value = 50 WHERE Name = 'TOURISM_MODIFIER_SHARED_RELIGION_MAX';
+UPDATE Defines SET Value = 40 WHERE Name = 'TOURISM_MODIFIER_SHARED_RELIGION_MAX';
 UPDATE Defines SET Value = 2 WHERE Name = 'TOURISM_MODIFIER_SHARED_RELIGION_TYPE'; -- 0 = no scaling, 1 = scaling per city, 2 = scaling per population
 
 -------------------------------------------------------------------------------------------------------------------
@@ -429,6 +350,7 @@ UPDATE Defines SET Value = 50 WHERE Name = 'INQUISITION_EFFECTIVENESS';
 -------------------------------------------------------------------------------------------------------------------
 -- Science/Tech
 -------------------------------------------------------------------------------------------------------------------
+UPDATE Defines SET Value = 20 WHERE Name = 'NUM_CITIES_COST_MOD_SCALING';
 UPDATE Defines SET Value = 0 WHERE Name = 'SCIENCE_PER_POPULATION';
 UPDATE Defines SET Value = 10 WHERE Name = 'TECH_COST_TOTAL_KNOWN_TEAM_MODIFIER';
 UPDATE Defines SET Value = 80 WHERE Name = 'BARBARIAN_TECH_PERCENT';
@@ -557,6 +479,12 @@ UPDATE Defines SET Value = 0 WHERE Name = 'INDUSTRIAL_ROUTE_PRODUCTION_MOD';
 -------------------------------------------------------------------------------------------------------------------
 -- Espionage
 -------------------------------------------------------------------------------------------------------------------
+-- spy points
+UPDATE Defines SET VALUE = 100 WHERE NAME = 'BALANCE_SPY_POINT_THRESHOLD_MIN';
+UPDATE Defines SET VALUE = 100 WHERE NAME = 'BALANCE_SPY_POINT_THRESHOLD_MAX';
+UPDATE Defines SET VALUE = 1 WHERE NAME = 'ESPIONAGE_SPY_POINT_UNIT';
+
+-- other
 UPDATE Defines SET Value = 10 WHERE Name = 'BALANCE_SPY_RESPAWN_TIMER';
 UPDATE Defines SET Value = 30 WHERE Name = 'ESPIONAGE_INFLUENCE_GAINED_FOR_RIGGED_ELECTION';
 UPDATE Defines SET Value = 1000 WHERE Name = 'ESPIONAGE_GATHERING_INTEL_COST_PERCENT';
@@ -565,7 +493,7 @@ UPDATE Defines SET Value = 1000 WHERE Name = 'ESPIONAGE_GATHERING_INTEL_COST_PER
 -- World Congress
 -------------------------------------------------------------------------------------------------------------------
 UPDATE Defines SET Value = 33 WHERE Name = 'TEMPORARY_CULTURE_BOOST_MOD';
-UPDATE Defines SET Value = 50 WHERE Name = 'TEMPORARY_TOURISM_BOOST_MOD';
+UPDATE Defines SET Value = 25 WHERE Name = 'TEMPORARY_TOURISM_BOOST_MOD';
 UPDATE Defines SET Value = 3 WHERE Name = 'LEAGUE_PROPOSERS_PER_SESSION';
 UPDATE Defines SET Value = 1 WHERE Name = 'LEAGUE_NUM_LEADERS_FOR_EXTRA_VOTES';
 UPDATE Defines SET Value = 25 WHERE Name = 'LEAGUE_PROJECT_PROGRESS_PERCENT_WARNING';

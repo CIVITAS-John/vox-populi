@@ -30,10 +30,6 @@
 			<Description>TXT_KEY_UNITCOMBAT_WORKER</Description>
 		</Row>
 		<Row>
-			<Type>UNITCOMBAT_WORKBOAT</Type>
-			<Description>TXT_KEY_UNITCOMBAT_WORKBOAT</Description>
-		</Row>
-		<Row>
 			<Type>UNITCOMBAT_CARAVAN</Type>
 			<Description>TXT_KEY_UNITCOMBAT_CARAVAN</Description>
 		</Row>
@@ -730,7 +726,7 @@
 			<DefaultUnitAI>UNITAI_DIPLOMAT</DefaultUnitAI>
 			<CivilianAttackPriority>CIVILIAN_ATTACK_PRIORITY_LOW</CivilianAttackPriority>
 			<NumInfPerEra>15</NumInfPerEra>
-			<RestingPointChange>30</RestingPointChange>
+			<ExtraSpies>50</ExtraSpies>
 			<WorkRate>1</WorkRate>
 			<MoveRate>GREAT_PERSON</MoveRate>
 			<UnitArtInfo>ART_DEF_UNIT_GREAT_DIPLOMAT</UnitArtInfo>
@@ -752,7 +748,7 @@
 			<Class>UNITCLASS_IRON_CHARIOT</Class>
 			<DefaultUnitAI>UNITAI_FAST_ATTACK</DefaultUnitAI>
 			<PrereqTech>TECH_BRONZE_WORKING</PrereqTech>
-			<ObsoleteTech>TECH_METALLURGY</ObsoleteTech>
+			<ObsoleteTech>TECH_ECONOMICS</ObsoleteTech>
 			<MoveRate>WHEELED</MoveRate>
 			<UnitArtInfo>ART_DEF_UNIT_IRON_CHARIOT</UnitArtInfo>
 			<UnitFlagAtlas>UNIT_FLAG_ATLAS_VP_1</UnitFlagAtlas>
@@ -1130,7 +1126,7 @@
 			<Help>TXT_KEY_UNIT_WARAKAQ_HELP</Help>
 			<Domain>DOMAIN_LAND</Domain>
 			<CombatClass>UNITCOMBAT_ARCHER</CombatClass>
-			<Class>UNITCLASS_SLINGER</Class>
+			<Class>UNITCLASS_ARCHER</Class>
 			<DefaultUnitAI>UNITAI_RANGED</DefaultUnitAI>
 			<PrereqTech>TECH_ARCHERY</PrereqTech>
 			<ObsoleteTech>TECH_CONSTRUCTION</ObsoleteTech>
@@ -1225,7 +1221,7 @@
 			<DefaultUnitAI>UNITAI_DIPLOMAT</DefaultUnitAI>
 			<CivilianAttackPriority>CIVILIAN_ATTACK_PRIORITY_LOW</CivilianAttackPriority>
 			<NumInfPerEra>15</NumInfPerEra>
-			<RestingPointChange>30</RestingPointChange>
+			<ExtraSpies>50</ExtraSpies>
 			<WorkRate>1</WorkRate>
 			<MoveRate>GREAT_PERSON</MoveRate>
 			<UnitArtInfo>ART_DEF_UNIT_TADODAHO</UnitArtInfo>
@@ -1509,8 +1505,8 @@
 			<UnitArtInfo>ART_DEF_UNIT_INQUISITOR</UnitArtInfo>
 			<UnitFlagAtlas>EXPANSION_UNIT_FLAG_ATLAS</UnitFlagAtlas>
 			<UnitFlagIconOffset>17</UnitFlagIconOffset>
-			<IconAtlas>EXPANSION_UNIT_ATLAS_1</IconAtlas>
-			<PortraitIndex>17</PortraitIndex>
+			<IconAtlas>UNIT_ATLAS_VP_1</IconAtlas>
+			<PortraitIndex>42</PortraitIndex>
 			<ShowInPedia>false</ShowInPedia>
 		</Row>
 		<Row>

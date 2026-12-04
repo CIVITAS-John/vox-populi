@@ -151,21 +151,19 @@ UPDATE UnitPromotions SET MovesChange = 1 WHERE RankList = 'HELI_MOBILITY';
 --
 --                                       ┌──────► Volley
 --                                       │                        Infiltrators
--- Siege I ─────────► Siege II ──────────┴──────► Siege III ────► Range
+-- Siege I ─────────► Siege II ──────────┴──────► Siege III ────► March
 --
 -- Cover I ─────────► Cover II
 --                                                                Firing Doctrine
--- Field I ────┬────► Field II ──────────┬──────► Field III ────► Logistics
---             │                         │
---             └────► Coastal Artillery  └──────► Splash I ─────► Splash II
+-- Field I ────┬────► Field II ─────────────────► Field III ────► Logistics
+--             │
+--             └────► Coastal Artillery
 ----------------------------------------------------------------------------------------------------------------------------
 UPDATE UnitPromotions SET RangedAttackModifier = 10, CityAttack = 15 WHERE RankList = 'SIEGE';
 
-UPDATE UnitPromotions SET RangedAttackModifier = 10, OpenRangedAttackMod = 10 WHERE RankList = 'FIELD';
+UPDATE UnitPromotions SET RangedAttackModifier = 10, SplashDamage = 5 WHERE RankList = 'FIELD';
 
 UPDATE UnitPromotions SET CityAttack = 50, AttackFortifiedMod = 50 WHERE Type = 'PROMOTION_VOLLEY';
-
-UPDATE UnitPromotions SET SplashDamage = 5 WHERE RankList = 'SPLASH';
 
 INSERT INTO UnitPromotions_UnitCombatMods
 	(PromotionType, UnitCombatType, Modifier)
@@ -175,56 +173,62 @@ VALUES
 	('PROMOTION_COASTAL_ARTILLERY', 'UNITCOMBAT_CARRIER', 50);
 
 ----------------------------------------------------------------------------------------------------------------------------
--- Recon promotion tree drawn using ASCIIFlow
+-- Recon promotion tree (?) drawn using ASCIIFlow
 --
--- Survivalism I ────► Survivalism II ──┬───► Survivalism III ───────────────────────────────┐
---                                      │                                                    │
---                                      ├───► Medic I ──────► Medic II                       ├───► Frogman
---                                      │                                                    │
---                                      ├───► Scouting I ───► Scouting II                    ├───► Screening
---                                      │                                                    │
--- Trailblazer I ────► Trailblazer II ──┴───► Trailblazer III ───────────────────────────────┘
+-- Verdant Trekker
+--
+-- Field Runner
+--
+-- Desert Dweller
+--
+-- Frost Walker
+--
+-- Mountaineer
+--
+-- Waterborne
+--
+-- Forager
+--
+-- Survivalism
+--
+-- Screening I ─────────► Screening II ───────► Screening III
+--
+-- Medic I ──────► Medic II
+--
+-- HALO Jumper
 ----------------------------------------------------------------------------------------------------------------------------
-UPDATE UnitPromotions
-SET
-	NeutralHealChange = 5,
-	EnemyHealChange = 5,
-	DefenseMod = 25
-WHERE Type IN ('PROMOTION_SURVIVALISM_1', 'PROMOTION_SURVIVALISM_2');
-
-UPDATE UnitPromotions SET FlatHealRate = 10, FreePillageMoves = 1 WHERE Type = 'PROMOTION_SURVIVALISM_3';
-
-UPDATE UnitPromotions SET VisibilityChange = 1, EmbarkExtraVisibility = 1 WHERE Type = 'PROMOTION_TRAILBLAZER_1';
-UPDATE UnitPromotions SET MovesChange = 1, ExtraNavalMovement = 1, River = 1 WHERE Type = 'PROMOTION_TRAILBLAZER_2';
-UPDATE UnitPromotions
-SET
-	OutsideFriendlyLandsModifier = 20,
-	AllowsEmbarkation = 1,
-	CanCrossMountains = 1,
-	EnemyRoute = 1,
-	IgnoreZOC = 1
-WHERE Type = 'PROMOTION_TRAILBLAZER_3';
-
-INSERT INTO UnitPromotions_Features
-	(PromotionType, FeatureType, IgnoreTerrainCostIn)
-VALUES
-	('PROMOTION_TRAILBLAZER_1', 'FEATURE_JUNGLE', 1),
-	('PROMOTION_TRAILBLAZER_1', 'FEATURE_FOREST', 1),
-	('PROMOTION_TRAILBLAZER_2', 'FEATURE_MARSH', 1);
 
 INSERT INTO UnitPromotions_Terrains
-	(PromotionType, TerrainType, IgnoreTerrainCostIn)
+	(PromotionType, TerrainType, DoubleMove)
 VALUES
-	('PROMOTION_TRAILBLAZER_1', 'TERRAIN_HILL', 1),
-	('PROMOTION_TRAILBLAZER_2', 'TERRAIN_DESERT', 1),
-	('PROMOTION_TRAILBLAZER_2', 'TERRAIN_SNOW', 1);
+	('PROMOTION_VERDANT_TREKKER', 'TERRAIN_GRASS', 1),
+	('PROMOTION_FIELD_RUNNER', 'TERRAIN_PLAINS', 1),
+	('PROMOTION_DESERT_DWELLER', 'TERRAIN_DESERT', 1),
+	('PROMOTION_FROST_WALKER', 'TERRAIN_TUNDRA', 1),
+	('PROMOTION_FROST_WALKER', 'TERRAIN_SNOW', 1),
+	('PROMOTION_MOUNTAINEER', 'TERRAIN_HILL', 1);
 
-UPDATE UnitPromotions SET VisibilityChange = 1, EmbarkExtraVisibility = 1 WHERE Type = 'PROMOTION_SCOUTING_1';
-UPDATE UnitPromotions SET MovesChange = 1, ExtraNavalMovement = 1 WHERE Type = 'PROMOTION_SCOUTING_2';
+INSERT INTO UnitPromotions_TerrainHeal
+	(PromotionType, TerrainType, Amount)
+VALUES
+	('PROMOTION_VERDANT_TREKKER', 'TERRAIN_GRASS', 5),
+	('PROMOTION_FIELD_RUNNER', 'TERRAIN_PLAINS', 5),
+	('PROMOTION_DESERT_DWELLER', 'TERRAIN_DESERT', 5),
+	('PROMOTION_FROST_WALKER', 'TERRAIN_TUNDRA', 5),
+	('PROMOTION_FROST_WALKER', 'TERRAIN_SNOW', 5);
 
-UPDATE UnitPromotions SET EmbarkFlatCost = 1, DisembarkFlatCost = 1, Amphib = 1, EmbarkDefenseModifier = 50 WHERE Type = 'PROMOTION_FROGMAN';
+UPDATE UnitPromotions SET CanCrossMountains = 1 WHERE Type = 'PROMOTION_MOUNTAINEER';
+UPDATE UnitPromotions SET RiverDoubleMove = 1, EmbarkFlatCost = 1, DisembarkFlatCost = 1 WHERE Type = 'PROMOTION_WATERBORNE';
 
-UPDATE UnitPromotions SET ExtraFlankPower = 1, FlankAttackModifier = 10 WHERE Type = 'PROMOTION_SCREENING';
+UPDATE UnitPromotions SET HalfPillageMoves = 1, PartialHealOnPillage = 10 WHERE Type = 'PROMOTION_FORAGER';
+
+UPDATE UnitPromotions SET IgnoreZOC = 1, ExtraWithdrawal = 100 WHERE Type = 'PROMOTION_SURVIVALISM';
+
+UPDATE UnitPromotions SET FlankSupportModifier = 8 WHERE Type = 'PROMOTION_SCREENING_1';
+UPDATE UnitPromotions SET FlankSupportModifier = 10 WHERE Type = 'PROMOTION_SCREENING_2';
+UPDATE UnitPromotions SET FlankSupportModifier = 12 WHERE Type = 'PROMOTION_SCREENING_3';
+
+UPDATE UnitPromotions SET EvasionChange = 100 WHERE Type = 'PROMOTION_HALO_JUMPER';
 
 ----------------------------------------------------------------------------------------------------------------------------
 -- Naval Melee promotion tree drawn using ASCIIFlow
@@ -244,7 +248,6 @@ UPDATE UnitPromotions SET ExtraFlankPower = 1, FlankAttackModifier = 10 WHERE Ty
 --                    │                         └───► Medic I ────► Medic II    Blitz
 --                    │                               Piracy
 --                    │                               Encirclement
---                    │                               Minelayer
 --                    │
 --                    └───► Navigator I ─────► Navigator II
 ----------------------------------------------------------------------------------------------------------------------------
@@ -296,12 +299,6 @@ SELECT
 FROM UnitCombatInfos
 WHERE IsNaval = 1;
 
-UPDATE UnitPromotions
-SET
-	AdjacentEnemySapMovement = (SELECT Value FROM Defines WHERE Name = 'MOVE_DENOMINATOR') * 2,
-	RangedDefenseMod = -10
-WHERE Type = 'PROMOTION_MINELAYER';
-
 UPDATE UnitPromotions SET CityAttack = 125, DamageReductionCityAssault = 50 WHERE Type = 'PROMOTION_VANGUARD';
 
 UPDATE UnitPromotions SET ChangeDamageValue = -5, FriendlyHealChange = 10, NeutralHealChange = 10, EnemyHealChange = 10 WHERE Type = 'PROMOTION_DAUNTLESS';
@@ -314,7 +311,7 @@ UPDATE UnitPromotions SET HealOutsideFriendly = 1, FriendlyHealChange = 5, Neutr
 
 ----------------------------------------------------------------------------------------------------------------------------
 -- Naval Ranged promotion tree drawn using ASCIIFlow
---                                                                Splash I
+--                                                                Splash I ──► Splash II
 -- Targeting I ──┬───► Targeting II ───┬───► Targeting III ───┬─► Indomitable ─────────────────────────┐
 --               │                     │                      │                                        │
 --               │                     │                      └───────────────────────────┐            │
@@ -368,8 +365,10 @@ UPDATE UnitPromotions SET CityAttack = 40 WHERE Type = 'PROMOTION_BROADSIDE';
 INSERT INTO UnitPromotions_Domains
 	(PromotionType, DomainType, Attack)
 VALUES
-	('PROMOTION_SHRAPNEL_ROUNDS_1', 'DOMAIN_LAND', 35),
-	('PROMOTION_SHRAPNEL_ROUNDS_2', 'DOMAIN_LAND', 35);
+	('PROMOTION_SHRAPNEL_ROUNDS_1', 'DOMAIN_LAND', 50),
+	('PROMOTION_SHRAPNEL_ROUNDS_2', 'DOMAIN_LAND', 50);
+
+UPDATE UnitPromotions SET SplashDamage = 5 WHERE RankList = 'SPLASH';
 
 ----------------------------------------------------------------------------------------------------------------------------
 -- Submarine promotion tree drawn using ASCIIFlow
@@ -453,8 +452,8 @@ UPDATE UnitPromotions SET InterceptChanceChange = 15 WHERE RankList = 'INTERCEPT
 -- Ace Pilot
 UPDATE UnitPromotions SET InterceptChanceChange = 33 WHERE Type = 'PROMOTION_INTERCEPTION_1';
 UPDATE UnitPromotions SET InterceptChanceChange = 33, InterceptionCombatModifier = 33 WHERE Type = 'PROMOTION_INTERCEPTION_2';
-UPDATE UnitPromotions SET InterceptChanceChange = 34, InterceptionCombatModifier = 33, RangeChange = 1 WHERE Type = 'PROMOTION_INTERCEPTION_3';
-UPDATE UnitPromotions SET NumInterceptionChange = 1, InterceptionCombatModifier = 34, RangeChange = 1 WHERE Type = 'PROMOTION_SORTIE';
+UPDATE UnitPromotions SET InterceptChanceChange = 34, InterceptionCombatModifier = 33, RangeChange = 1, AirInterceptRangeChange = 1 WHERE Type = 'PROMOTION_INTERCEPTION_3';
+UPDATE UnitPromotions SET NumInterceptionChange = 1, InterceptionCombatModifier = 34, RangeChange = 1, AirInterceptRangeChange = 1 WHERE Type = 'PROMOTION_SORTIE';
 
 UPDATE UnitPromotions SET AirSweepCombatModifier = 33 WHERE Type = 'PROMOTION_DOGFIGHTING_1';
 UPDATE UnitPromotions SET AirSweepCombatModifier = 33, GetGroundAttackDamage = 5 WHERE Type = 'PROMOTION_DOGFIGHTING_2';
@@ -566,6 +565,23 @@ UPDATE UnitPromotions SET RiverDoubleMove = 1, River = 1 WHERE Type = 'PROMOTION
 
 UPDATE UnitPromotions SET AttackMod = 20 WHERE Type = 'PROMOTION_ATTACK_BONUS_SWEDEN';
 
+UPDATE UnitPromotions SET CanCrossMountains = 1 WHERE Type = 'PROMOTION_CHASQUI_TRAINING';
+
+-- Eight Virtues of Bushido
+UPDATE UnitPromotions SET HasPostCombatPromotions = 1 WHERE Type = 'PROMOTION_BUSHIDO';
+
+INSERT INTO UnitPromotions_PostCombatRandomPromotion
+	(PromotionType, NewPromotion)
+VALUES
+	('PROMOTION_BUSHIDO', 'PROMOTION_RIGHTEOUSNESS'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_COURAGE'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_BENEVOLENCE'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_RESPECT'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_SINCERITY'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_HONOR'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_LOYALTY'),
+	('PROMOTION_BUSHIDO', 'PROMOTION_SELF_CONTROL');
+
 --------------------------------------------
 -- Policy free promotions
 --------------------------------------------
@@ -615,6 +631,11 @@ UPDATE UnitPromotions SET FriendlyHealChange = 5, NeutralHealChange = 5, EnemyHe
 UPDATE UnitPromotions_Terrains SET DoubleMove = 0 WHERE PromotionType = 'PROMOTION_ALTITUDE_TRAINING';
 
 --------------------------------------------
+-- Religion free promotions
+--------------------------------------------
+UPDATE UnitPromotions SET IgnoreTerrainCost = 1 WHERE Type = 'PROMOTION_ANIMISM';
+
+--------------------------------------------
 -- Building free promotions
 --------------------------------------------
 UPDATE UnitPromotions SET FriendlyLandsModifier = 15 WHERE Type = 'PROMOTION_HIMEJI_CASTLE';
@@ -633,23 +654,15 @@ UPDATE UnitPromotions SET CombatPercent = 10, MovesChange = 1 WHERE Type = 'PROM
 
 UPDATE UnitPromotions SET CombatPercent = 10 WHERE Type = 'PROMOTION_MORALE';
 
+UPDATE UnitPromotions SET CombatPercent = 5 WHERE Type = 'PROMOTION_TRIUMPH';
+INSERT INTO UnitPromotions_YieldFromKills
+	(PromotionType, YieldType, Yield)
+VALUES
+	('PROMOTION_TRIUMPH', 'YIELD_GREAT_GENERAL_POINTS', 50);
+
 UPDATE UnitPromotions SET AttackMod = 10 WHERE Type = 'PROMOTION_IKLWA';
 
 UPDATE UnitPromotions SET DiplomaticMissionAccomplishment = 1 WHERE Type = 'PROMOTION_PROXENOS';
-
--- Eight Virtues of Bushido
-UPDATE UnitPromotions SET HasPostCombatPromotions = 1 WHERE Type = 'PROMOTION_BUSHIDO';
-INSERT INTO UnitPromotions_PostCombatRandomPromotion
-	(PromotionType, NewPromotion)
-VALUES
-	('PROMOTION_BUSHIDO', 'PROMOTION_RIGHTEOUSNESS'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_COURAGE'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_BENEVOLENCE'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_RESPECT'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_SINCERITY'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_HONOR'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_LOYALTY'),
-	('PROMOTION_BUSHIDO', 'PROMOTION_SELF_CONTROL');
 
 UPDATE UnitPromotions SET DiploMissionInfluence = 10 WHERE RankList = 'DIPLO_BOOST';
 UPDATE UnitPromotions SET DiploMissionInfluence = 15, RivalTerritory = 1 WHERE Type = 'PROMOTION_NOBILITY';
@@ -659,11 +672,13 @@ UPDATE UnitPromotions SET RivalTerritory = 1 WHERE Type = 'PROMOTION_DIPLOMATIC_
 
 UPDATE UnitPromotions SET MarriageMod = 2, MarriageModCap = 30 WHERE Type = 'PROMOTION_SCHUTZENKONIG';
 
-UPDATE UnitPromotions SET GainsXPFromScouting = 1 WHERE Type = 'PROMOTION_AGE_OF_DISCOVERY';
+UPDATE UnitPromotions SET GainsXPFromScouting = 1, CanClaimGoody = 1 WHERE Type = 'PROMOTION_AGE_OF_DISCOVERY';
 INSERT INTO UnitPromotions_YieldFromScoutingTimes100
 	(PromotionType, YieldType, Yield)
 VALUES
 	('PROMOTION_AGE_OF_DISCOVERY', 'YIELD_GOLD', 100);
+
+UPDATE UnitPromotions SET CombatModPerLevel = 3 WHERE Type = 'PROMOTION_STRATEGIC_STUDY';
 
 --------------------------------------------
 -- Unit free promotions
@@ -685,7 +700,7 @@ VALUES
 
 UPDATE UnitPromotions SET DefenseMod = 10, NearbyEnemyCombatMod = -15, NearbyEnemyCombatRange = 2 WHERE RankList = 'COVERING_FIRE';
 UPDATE UnitPromotions SET AttackFortifiedMod = -50, CityAttack = -50 WHERE Type = 'PROMOTION_COVERING_FIRE_1';
-UPDATE UnitPromotions SET AttackFortifiedMod = -25, CityAttack = -25 WHERE Type = 'PROMOTION_COVERING_FIRE_2';
+UPDATE UnitPromotions SET AttackFortifiedMod = -25, CityAttack = -25, RangedDefenseMod = 15 WHERE Type = 'PROMOTION_COVERING_FIRE_2';
 INSERT INTO UnitPromotions_UnitCombatMods
 	(PromotionType, UnitCombatType, Modifier)
 VALUES
@@ -726,27 +741,21 @@ UPDATE UnitPromotions SET CityAttack = 100 WHERE Type = 'PROMOTION_CITY_SIEGE';
 INSERT INTO UnitPromotions_Domains
 	(PromotionType, DomainType, Attack)
 VALUES
-	('PROMOTION_SIEGE_INACCURACY', 'DOMAIN_LAND', -33);
+	('PROMOTION_SIEGE_INACCURACY', 'DOMAIN_LAND', -50);
 
-UPDATE UnitPromotions SET RangeAttackIgnoreLOS = 1, RangedAttackModifier = -10 WHERE Type = 'PROMOTION_INDIRECT_FIRE';
+UPDATE UnitPromotions SET SeeThrough = 1 WHERE Type = 'PROMOTION_PARABOLIC_PAYLOAD';
 
-UPDATE UnitPromotions SET GainsXPFromScouting = 1 WHERE Type = 'PROMOTION_RECONNAISSANCE';
+UPDATE UnitPromotions SET RangeAttackIgnoreLOS = 1 WHERE Type = 'PROMOTION_INDIRECT_FIRE';
+
+UPDATE UnitPromotions SET IgnoreTerrainCost = 1, DefenseMod = 30, CanClaimGoody = 1 WHERE Type = 'PROMOTION_RECONNAISSANCE';
 
 UPDATE UnitPromotions SET CanCrossOceans = 1 WHERE Type = 'PROMOTION_OCEAN_EXPLORER';
 
--- Extra Sight While Embarked
-UPDATE UnitPromotions SET EmbarkExtraVisibility = 1 WHERE Type = 'PROMOTION_EMBARKED_SIGHT';
+UPDATE UnitPromotions SET XPFromPillaging = 3 WHERE Type = 'PROMOTION_SCAVENGER';
 
--- Embarkation with Defense
-UPDATE UnitPromotions SET EmbarkDefenseModifier = 100 WHERE Type = 'PROMOTION_DEFENSIVE_EMBARKATION';
+UPDATE UnitPromotions SET EmbarkDefenseModifier = 50, ExtraNavalMovement = 1 WHERE Type = 'PROMOTION_VOYAGER';
 
-UPDATE UnitPromotions SET XPFromPillaging = 5 WHERE Type = 'PROMOTION_SCAVENGER';
-
-UPDATE UnitPromotions SET ExtraWithdrawal = 100 WHERE Type = 'PROMOTION_COMMANDO';
-
-UPDATE UnitPromotions SET AttackMod = 25 WHERE Type = 'PROMOTION_ATTACK_BONUS';
-
-UPDATE UnitPromotions SET FreePillageMoves = 1 WHERE Type = 'PROMOTION_FREE_PILLAGE_MOVES';
+UPDATE UnitPromotions SET JammingRadius = 2 WHERE Type = 'PROMOTION_JAMMER';
 
 UPDATE UnitPromotions SET DropRange = 9 WHERE Type = 'PROMOTION_PARADROP';
 UPDATE UnitPromotions SET DropRange = 40 WHERE Type = 'PROMOTION_EXTENDED_PARADROP';
@@ -839,9 +848,6 @@ UPDATE UnitPromotions SET NukeImmune = 1 WHERE Type = 'PROMOTION_SHIELDED_SILO';
 -- Unique unit free promotions
 --------------------------------------------
 
--- Camel Archer, Comanche Rider, Nau: Withdraw Before Melee
-UPDATE UnitPromotions SET ExtraWithdrawal = 100 WHERE Type = 'PROMOTION_WITHDRAW_BEFORE_MELEE';
-
 -- Hoplite: Phalanx
 INSERT INTO UnitPromotions_CombatModPerAdjacentUnitCombat
 	(PromotionType, UnitCombatType, Modifier)
@@ -849,6 +855,12 @@ SELECT
 	'PROMOTION_ADJACENT_BONUS', Type, 15
 FROM UnitCombatInfos
 WHERE IsMilitary = 1 AND IsNaval = 0 AND IsAerial = 0;
+
+-- Mercenary: Embarkation with Defense
+UPDATE UnitPromotions SET EmbarkDefenseModifier = 100 WHERE Type = 'PROMOTION_DEFENSIVE_EMBARKATION';
+
+-- Mercenary: Enhanced Flank Attack
+UPDATE UnitPromotions SET FlankAttackModifier = 10 WHERE Type = 'PROMOTION_FLANK_ATTACK_BONUS';
 
 -- Battering Ram, Great Bombard: Skeleton Key
 UPDATE UnitPromotions SET CityAttack = 150 WHERE Type = 'PROMOTION_CITY_ASSAULT';
@@ -877,6 +889,9 @@ UPDATE UnitPromotions SET GreatGeneralModifier = 50 WHERE Type = 'PROMOTION_SPAW
 -- Samurai: Great Generals II
 UPDATE UnitPromotions SET GreatGeneralModifier = 100 WHERE Type = 'PROMOTION_SPAWN_GENERALS_II';
 
+-- Pictish Warrior, Comanche Rider, Free Company: No Movement Cost to Pillage
+UPDATE UnitPromotions SET FreePillageMoves = 1 WHERE Type = 'PROMOTION_FREE_PILLAGE_MOVES';
+
 -- Companion Cavalry: Transfer Movement to General
 UPDATE UnitPromotions SET GreatGeneralReceivesMovement = 1 WHERE Type = 'PROMOTION_MOVEMENT_TO_GENERAL';
 
@@ -886,8 +901,8 @@ UPDATE UnitPromotions SET GreatGeneralCombatModifier = 25 WHERE Type = 'PROMOTIO
 -- Jaguar: Tenacity
 UPDATE UnitPromotions SET HPHealedIfDestroyEnemy = 25 WHERE Type = 'PROMOTION_PARTIAL_HEAL_IF_DESTROY_ENEMY';
 
--- Hakkapeliitta: Hakkaa Päälle!
-UPDATE UnitPromotions SET AttackAbove50HealthMod = 50 WHERE Type = 'PROMOTION_HAKKAA_PAALLE';
+-- Janissary: Combat Bonus When Attacking (25)
+UPDATE UnitPromotions SET AttackMod = 25 WHERE Type = 'PROMOTION_ATTACK_BONUS';
 
 -- Foreign Legion: Foreign Lands Bonus
 UPDATE UnitPromotions SET OutsideFriendlyLandsModifier = 20 WHERE Type = 'PROMOTION_FOREIGN_LANDS';
@@ -921,9 +936,6 @@ SET
 	EmbarkFlatCost = 1,
 	DisembarkFlatCost = 1
 WHERE Type = 'PROMOTION_HAKA_WAR_DANCE';
-
--- Khan: Khaaaan!
-UPDATE UnitPromotions SET NearbyEnemyDamage = 10 WHERE Type = 'PROMOTION_MEDIC_GENERAL';
 
 -- Samurai, Sabum Kibitum, Treasure Ship: Quick Study
 UPDATE UnitPromotions SET ExperiencePercent = 50 WHERE Type = 'PROMOTION_GAIN_EXPERIENCE';
@@ -969,14 +981,14 @@ UPDATE UnitPromotions SET AttackMod = 15, MovesChange = 1, IgnoreZOC = 1 WHERE T
 -- Free Company: City Plunder
 UPDATE UnitPromotions SET CityAttackPlunderModifier = 100 WHERE Type = 'PROMOTION_DOUBLE_PLUNDER';
 
--- Mercenary: Enhanced Flank Attack
-UPDATE UnitPromotions SET FlankAttackModifier = 10 WHERE Type = 'PROMOTION_FLANK_ATTACK_BONUS';
-
 -- Sipahi: Heavy Flanking
 UPDATE UnitPromotions SET FlankAttackModifier = 25 WHERE Type = 'PROMOTION_HEAVY_FLANKING';
 
 -- Sea Beggar: Prize Ships
 UPDATE UnitPromotions SET CaptureDefeatedEnemy = 1 WHERE Type = 'PROMOTION_PRIZE_SHIPS';
+
+-- Comanche Rider, Hashemite Raider, Nau: Withdraw Before Melee
+UPDATE UnitPromotions SET ExtraWithdrawal = 100 WHERE Type = 'PROMOTION_WITHDRAW_BEFORE_MELEE';
 
 -- War Chariot: Gift of the Pharaoh
 INSERT INTO UnitPromotions_YieldFromKills
@@ -1004,6 +1016,9 @@ VALUES
 
 -- Longbowman: Agincourt
 UPDATE UnitPromotions SET RangeChange = 1, MinEffectiveHealth = 100 WHERE Type = 'PROMOTION_AGINCOURT';
+
+-- Hakkapeliitta: Hakkaa Päälle!
+UPDATE UnitPromotions SET AttackAbove50HealthMod = 50 WHERE Type = 'PROMOTION_HAKKAA_PAALLE';
 
 -- Horse Archer: Focus Fire
 UPDATE UnitPromotions SET MultiAttackBonus = 10 WHERE Type = 'PROMOTION_FOCUS_FIRE';
@@ -1045,8 +1060,12 @@ UPDATE UnitPromotions SET AdjacentCityDefenseMod = 5 WHERE Type = 'PROMOTION_HAR
 -- Hashemite Raider: Garland Mine
 UPDATE UnitPromotions SET FreePillageMoves = 1, AOEDamageOnPillage = 15 WHERE Type = 'PROMOTION_GARLAND_MINE';
 
--- Hashemite Raider: Desert Raider
-UPDATE UnitPromotions_TerrainModifiers SET Attack = 25, Defense = 25 WHERE PromotionType = 'PROMOTION_DESERT_RAIDER';
+-- Camel Archer: Desert Raider
+INSERT INTO UnitPromotions_TerrainModifiers
+	(PromotionType, TerrainType, Attack, Defense)
+VALUES
+	('PROMOTION_DESERT_RAIDER', 'TERRAIN_DESERT', 25, 25);
+
 INSERT INTO UnitPromotions_Terrains
 	(PromotionType, TerrainType, DoubleMove)
 VALUES
@@ -1056,13 +1075,13 @@ VALUES
 UPDATE UnitPromotions SET OpenAttack = 20, OpenDefense = 20 WHERE Type = 'PROMOTION_SHOCK_CAVALRY';
 
 -- Grenzer: Frontiersman
-UPDATE UnitPromotions SET BorderMod = 40 WHERE Type = 'PROMOTION_FRONTIERSMAN';
+UPDATE UnitPromotions SET BorderMod = 60 WHERE Type = 'PROMOTION_FRONTIERSMAN';
 
 -- Otomi: Brute Strength
 UPDATE UnitPromotions SET BarbarianCombatBonus = 40 WHERE Type = 'PROMOTION_BRUTE_STRENGTH';
 
--- Sabum Kibitum: Legacy
-UPDATE UnitPromotions SET CombatModPerLevel = 5 WHERE Type = 'PROMOTION_LEGACY';
+-- Sabum Kibitum: Spear Wall
+UPDATE UnitPromotions SET NearbyEnemyDamage = 5, AoEWhileFortified = 5 WHERE Type = 'PROMOTION_SPEAR_WALL';
 
 -- Amazonas: Riachuelo
 UPDATE UnitPromotions SET GoldenAgeValueFromKills = 100 WHERE Type = 'PROMOTION_RIACHUELO';
@@ -1157,8 +1176,8 @@ VALUES
 	('PROMOTION_DHANURVIDYA', 'YIELD_CULTURE', 50),
 	('PROMOTION_DHANURVIDYA', 'YIELD_FAITH', 50);
 
--- Djong: Cetbang
-UPDATE UnitPromotions SET NearbyEnemyDamage = 10 WHERE Type = 'PROMOTION_CETBANG';
+-- Djong, Khan, Naga-Malla: Retaliation
+UPDATE UnitPromotions SET NearbyEnemyDamage = 10 WHERE Type = 'PROMOTION_RETALIATION';
 
 -- Mikasa: Kantai Kessen
 UPDATE UnitPromotions SET AttackFullyHealedMod = 25 WHERE Type = 'PROMOTION_KANTAI_KESSEN';
@@ -1194,18 +1213,18 @@ UPDATE UnitPromotions SET XPFromPillaging = 3, PillageBonusStrength = 20 WHERE T
 INSERT INTO UnitPromotions_YieldFromKills
 	(PromotionType, YieldType, Yield)
 VALUES
-	('PROMOTION_RAZZIA', 'YIELD_FOOD', 200),
-	('PROMOTION_RAZZIA', 'YIELD_PRODUCTION', 200);
+	('PROMOTION_RAZZIA', 'YIELD_PRODUCTION', 200),
+	('PROMOTION_RAZZIA', 'YIELD_GOLD', 200);
 INSERT INTO UnitPromotions_YieldFromPillage
 	(PromotionType, YieldType, YieldNoScale)
 VALUES
-	('PROMOTION_RAZZIA', 'YIELD_FOOD', 100),
-	('PROMOTION_RAZZIA', 'YIELD_PRODUCTION', 100);
+	('PROMOTION_RAZZIA', 'YIELD_PRODUCTION', 100),
+	('PROMOTION_RAZZIA', 'YIELD_GOLD', 100);
 INSERT INTO UnitPromotions_YieldFromTRPlunder
 	(PromotionType, YieldType, Yield)
 VALUES
-	('PROMOTION_RAZZIA', 'YIELD_FOOD', 200),
-	('PROMOTION_RAZZIA', 'YIELD_PRODUCTION', 200);
+	('PROMOTION_RAZZIA', 'YIELD_PRODUCTION', 400),
+	('PROMOTION_RAZZIA', 'YIELD_GOLD', 400);
 
 -- Goedendag: Burgher
 UPDATE UnitPromotions SET NearbyFriendlyCityCombatMod = 33, NearbyRange = 2 WHERE Type = 'PROMOTION_BURGHER';
@@ -1235,7 +1254,7 @@ VALUES
 	('PROMOTION_SAFAVI_AGITATOR', 'YIELD_GOLDEN_AGE_POINTS', 30);
 
 -- Cacador: Fighting Cock
-UPDATE UnitPromotions SET StrongerDamaged = 1 WHERE Type = 'PROMOTION_FIGHTING_COCK';
+UPDATE UnitPromotions SET StrongerDamaged = 1, CanMoveAfterAttacking = 1 WHERE Type = 'PROMOTION_FIGHTING_COCK';
 
 -- Licorne: Grapeshot
 INSERT INTO UnitPromotions_UnitCombatMods
@@ -1267,6 +1286,11 @@ VALUES
 
 -- Armada: Invincible
 UPDATE UnitPromotions SET CombatChange = 6, MinEffectiveHealth = 100 WHERE Type = 'PROMOTION_INVINCIBLE';
+
+--------------------------------------------
+-- Ancient ruin free promotions
+--------------------------------------------
+UPDATE UnitPromotions SET DefenseMod = 20, UpgradeDiscount = 100 WHERE Type = 'PROMOTION_LOST_PROTOTYPE';
 
 --------------------------------------------
 -- Post-combat promotions

@@ -104,10 +104,19 @@ TeamTypes CvDealAI::GetTeam() const
 
 bool CvDealAI::WithinAcceptableRange(int iNetValue) const
 {
+	// GetDealValue returns INT_MAX when the deal contains an untradeable item, so the net value is
+	// not a number we can reason about - such a deal is never balanced. Callers that equalize deals
+	// must reject the sentinel themselves; they cannot rely on this returning true for it.
+	if (iNetValue == INT_MAX)
+		return false;
+
 	int iGPTValue = GetOneGPTValue(false);
 
 	// a deal value of less than or equal to half the value of 1 GPT should always be acceptable, to avoid deals that can't be equalized with GPT
-	return 2*abs(iNetValue) < iGPTValue || 2*iNetValue == iGPTValue;
+	// 64 bit math - doubling a deal value near INT_MAX overflows
+	long long iValue = iNetValue;
+	long long iAbsValue = iValue < 0 ? -iValue : iValue;
+	return 2*iAbsValue < iGPTValue || 2*iValue == iGPTValue;
 }
 
 bool CvDealAI::BothSidesIncluded(CvDeal* pDeal) const
@@ -425,6 +434,10 @@ DemandResponseTypes CvDealAI::DoHumanDemand(CvDeal* pDeal)
 /// What is the AI's response to a demand?
 DemandResponseTypes CvDealAI::GetDemandResponse(CvDeal* pDeal) const
 {
+	// AI teammates of humans will never give in to a demand.
+	if (GetPlayer()->IsAITeammateOfHuman())
+		return DEMAND_RESPONSE_REFUSE_PROTECTED_BY_MASTER;
+
 	PlayerTypes eFromPlayer = pDeal->GetOtherPlayer(GetPlayer()->GetID());
 	PlayerTypes eMyPlayer = GetPlayer()->GetID();
 	TeamTypes eFromTeam = GET_PLAYER(eFromPlayer).getTeam();
@@ -1509,7 +1522,7 @@ int CvDealAI::GetLuxuryResourceValue(ResourceTypes eResource, int iNumTurns, boo
 			}
 
 			// Netherlands might also want to buy resources that get them a monopoly
-			if (GetPlayer()->GetPlayerTraits()->IsImportsCountTowardsMonopolies() && !(pRenewDeal && pRenewDeal->GetNumResourcesInDeal(eOtherPlayer, eResource) > 0) && GetPlayer()->WouldGainMonopoly(eResource, 1))
+			if (GetPlayer()->GetPlayerTraits()->IsImportsCountTowardsMonopolies() && (!pRenewDeal || pRenewDeal->GetNumResourcesInDeal(eOtherPlayer, eResource) <= 0) && GetPlayer()->WouldGainMonopoly(eResource, 1))
 			{
 				// What does this monopoly give us?
 				bool bPercentageBonus = false;
@@ -1730,7 +1743,7 @@ vector<int> CvDealAI::GetStrategicResourceItemList(ResourceTypes eResource, int 
 
 		vBuildingsWithResourceRequirement.push_back(eBuilding);
 	}
-	if (vBuildingsWithResourceRequirement.size() > 0)
+	if (!vBuildingsWithResourceRequirement.empty())
 	{
 		// loop through our cities and calculate the valuation for each building we can potentially build
 		int iCityLoop = 0;
@@ -1753,14 +1766,16 @@ vector<int> CvDealAI::GetStrategicResourceItemList(ResourceTypes eResource, int 
 					continue;
 
 				// we can potentially construct this building in this city, calculate its weight
-				int iWeight = pLoopCity->GetCityStrategyAI()->GetBuildingProductionAI()->GetWeight(eBuilding) / 100;
-				iWeight *= pLoopCity->getEconomicValue(GetPlayer()->GetID());
-				iWeight *= iOneGPTValue;
-				iWeight /= 100000;
+				// in 64 bits: weight x economic value x GPT value exceeds INT_MAX in large late-game cities
+				long long iWeightLong = pLoopCity->GetCityStrategyAI()->GetBuildingProductionAI()->GetWeight(eBuilding) / 100;
+				iWeightLong *= pLoopCity->getEconomicValue(GetPlayer()->GetID());
+				iWeightLong *= iOneGPTValue;
+				iWeightLong /= 100000;
 
 				// scaling with deal length
-				iWeight *= iNumTurns;
-				iWeight /= 50;
+				iWeightLong *= iNumTurns;
+				iWeightLong /= 50;
+				int iWeight = static_cast<int>(std::min<long long>(std::max<long long>(iWeightLong, INT_MIN), INT_MAX));
 
 				if (iWeight > 0)
 				{
@@ -1917,7 +1932,7 @@ vector<int> CvDealAI::GetStrategicResourceItemList(ResourceTypes eResource, int 
 	}
 
 	// now check how many units we want to build
-	if (vAirUnitsList.size() > 0)
+	if (!vAirUnitsList.empty())
 	{
 		int iNumFreeAirSlots = 0; // how many air units can we station in cities?
 		int iCityLoop = 0;
@@ -1934,7 +1949,7 @@ vector<int> CvDealAI::GetStrategicResourceItemList(ResourceTypes eResource, int 
 			vTotalWeightList.insert(vTotalWeightList.end(), vAirUnitsList.begin(), vAirUnitsList.begin() + iNumFreeAirSlots);
 		}
 	}
-	if (vNonAirUnitsList.size() > 0 && iNumSupplyLeft > 0)
+	if (!vNonAirUnitsList.empty() && iNumSupplyLeft > 0)
 	{
 		int iNonAirUnitsToBuild = iNumSupplyLeft;
 		if (!bWar)
@@ -1964,7 +1979,7 @@ vector<int> CvDealAI::GetStrategicResourceItemList(ResourceTypes eResource, int 
 	}
 
 	//don't need anything?
-	if(vTotalWeightList.size() == 0)
+	if(vTotalWeightList.empty())
 	{
 		return vTotalWeightList;
 	}
@@ -2090,7 +2105,7 @@ int CvDealAI::GetStrategicResourceValue(ResourceTypes eResource, int iResourceQu
 	else
 	{
 		// we're buying
-		if (vTotalWeightList.size() == 0)
+		if (vTotalWeightList.empty())
 		{
 			// don't need anything
 			return 0;
@@ -2120,10 +2135,13 @@ int CvDealAI::GetStrategicResourceValue(ResourceTypes eResource, int iResourceQu
 }
 
 /// How much is a City worth - that is: how much would the buyer pay?
-int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) const
+int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner, bool bOnlyCitiesAboutToBeConquered, int iWarScore, bool bForCityComparison) const
 {
+	if (!pCity)
+		return INT_MAX;
+
 	//can't trade capitals ever
-	if (!pCity || pCity->isCapital())
+	if (!bForCityComparison && pCity->isCapital())
 		return INT_MAX;
 
 	//note that it can also happen that a player pretends to buy a city they already own, just to see the appropriate price
@@ -2162,12 +2180,14 @@ int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) cons
 	if (!bPeaceTreatyTrade && (GC.getGame().getGameTurn() - pCity->getGameTurnFounded()) < (42 + GC.getGame().randRangeExclusive(0, 5, CvSeeder(iEconomicValue))))
 		return INT_MAX;
 
-	//If not as good as any of our cities, we don't want it.
 	int iBetterThanCount = 0;
 	int iMinDistance = INT_MAX;
 	int iCityLoop = 0;
 	for(CvCity* pLoopCity = assumedOwner.firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = assumedOwner.nextCity(&iCityLoop))
 	{
+		if (pLoopCity == pCity)
+			continue;
+
 		int iScore = (pLoopCity->getEconomicValue(eAssumedOwner) / (max(1, pLoopCity->getPopulation())));
 		if (iEconomicValuePerPop > iScore)
 			iBetterThanCount++;
@@ -2188,10 +2208,28 @@ int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) cons
 
 		//if it belongs to the city
 		if (pCity->GetID() == pLoopPlot->getOwningCityID())
+		{
 			iCityTiles++;
-		else if (pLoopPlot->getOwner() == eAssumedOwner)
-			//belongs to another one of the buyer's cities
-			iNewInternalBorderCount++;
+
+			if (eAssumedOwner != pCity->getOwner())
+			{
+				bool bAdjacentToNewOwner = false;
+				CvPlot** pAdjacentPlots = GC.getMap().getNeighborsUnchecked(pLoopPlot->GetPlotIndex());
+				for (int iI = 0; iI < NUM_DIRECTION_TYPES; iI++)
+				{
+					CvPlot* pAdjacentPlot = pAdjacentPlots[iI];
+					if (pAdjacentPlot && pAdjacentPlot->getOwner() == eAssumedOwner)
+					{
+						bAdjacentToNewOwner = true;
+						break;
+					}
+				}
+
+				if (bAdjacentToNewOwner)
+					iNewInternalBorderCount++;
+			}
+
+		}
 	}
 
 	//this is how much ANY plot is worth to the buyer right now
@@ -2199,7 +2237,19 @@ int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) cons
 	iItemValue += goldPerPlot * 10 * iCityTiles;
 
 	//important. it's valuable to have as much internal border as possible
-	iItemValue += goldPerPlot * 100 * iNewInternalBorderCount;
+	if (iNewInternalBorderCount > 0)
+	{
+		iItemValue += goldPerPlot * 50 * iNewInternalBorderCount;
+	}
+	else if (pCity->getOwner() != eAssumedOwner)
+	{
+		// reduce value of a city we're buying if we won't have an internal border with it based on distance to our closest city, up to half of the value
+		if (iMinDistance == INT_MAX)
+			// the buyer has no other city - apply the maximum reduction
+			iItemValue -= iItemValue / 2;
+		else
+			iItemValue -= min(iItemValue / 2, goldPerPlot * 5 * iMinDistance);
+	}
 
 	//unhappy cities are worth less
 	iItemValue -= pCity->getUnhappyCitizenCount() * goldPerPlot * 30;
@@ -2212,14 +2262,49 @@ int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) cons
 	}
 
 	// premium if buyer currently owns it
-	if ( pCity->getOwner() == eAssumedOwner )
+	if (pCity->getOwner() == eAssumedOwner)
 	{
 		iItemValue *= 120;
 		iItemValue /= 100;
 	}
-	else if (iMinDistance > 15)
+	else
 	{
-		return INT_MAX;
+		if (!bForCityComparison)
+		{
+			// we only accept cities that a) we have a common border with, or b) are not significantly further away from our closest city than to the other player's closest city or c) we're about to conquer anyway. otherwise it will be difficult to defend the city in case of a war
+
+			int iMinDistanceOldOwner = INT_MAX;
+			int iCityLoop = 0;
+			for (CvCity* pLoopCity = GET_PLAYER(pCity->getOwner()).firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = GET_PLAYER(pCity->getOwner()).nextCity(&iCityLoop))
+			{
+				if (pLoopCity == pCity)
+					continue;
+
+				iMinDistanceOldOwner = min(iMinDistanceOldOwner, plotDistance(pCity->getX(), pCity->getY(), pLoopCity->getX(), pLoopCity->getY()));
+			}
+
+			bool bAboutToCaptureCity = false;
+			if (bPeaceTreatyTrade)
+			{
+				if (pCity->plot()->GetNumEnemyUnitsAdjacent(pCity->getTeam(), NO_DOMAIN, NULL, false, GET_PLAYER(eAssumedOwner).getTeam(), true) >= 2)
+				{
+					int iHPPercent = 100 * (pCity->GetMaxHitPoints() - pCity->getDamage()) / pCity->GetMaxHitPoints();
+					if (iHPPercent < 10 + iWarScore / 10)
+					{
+						bAboutToCaptureCity = true;
+					}
+				}
+			}
+			if (!bAboutToCaptureCity)
+			{
+				if (bOnlyCitiesAboutToBeConquered)
+					return INT_MAX;
+
+				// iMinDistanceOldOwner is INT_MAX if the seller has no other city - the reference distance is effectively infinite, so don't reject
+				if (iNewInternalBorderCount == 0 && iMinDistanceOldOwner != INT_MAX && iMinDistance > iMinDistanceOldOwner * 3 / 2)
+					return INT_MAX;
+			}
+		}
 	}
 
 	if (pCity->IsPuppet())
@@ -2247,7 +2332,7 @@ int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) cons
 	}
 
 	// add some friction
-	if (pCity->getOwner() != eAssumedOwner)
+	if (!bPeaceTreatyTrade && pCity->getOwner() != eAssumedOwner)
 	{
 		//don't sell to warmongers
 		switch (GET_PLAYER(pCity->getOwner()).GetDiplomacyAI()->GetWarmongerThreat(eAssumedOwner))
@@ -2260,28 +2345,17 @@ int CvDealAI::GetCityValueForDeal(CvCity* pCity, PlayerTypes eAssumedOwner) cons
 			break;
 		case THREAT_SEVERE:
 		case THREAT_CRITICAL:
-			if (bPeaceTreatyTrade)
-				iItemValue *= 3;
-			else
-				return INT_MAX;
+			return INT_MAX;
 			break;
 		}
+	}
 
-		// reduce city value if it's about to be captured by the assumed owner
-		if (bPeaceTreatyTrade && pCity->plot()->GetNumEnemyUnitsAdjacent(pCity->getTeam(), NO_DOMAIN, NULL, false, GET_PLAYER(eAssumedOwner).getTeam(),true) >= 2)
-		{
-			int iHPPercent = 100 * (pCity->GetMaxHitPoints() - pCity->getDamage()) / pCity->GetMaxHitPoints();
-			iItemValue *= max(10, min(2*iHPPercent, 100));
-			iItemValue /= 100;
-		}
-
-		if (!bPeaceTreatyTrade && !assumedOwner.isHuman(ISHUMAN_AI_DIPLOMACY))
-		{
-			// don't buy a city we're trying to liberate (exploitable)
-			// this is not an ideal solution - ideally AI would check whether the city is at risk of getting recaptured if liberated ... but will do for now
-			if (assumedOwner.GetDiplomacyAI()->IsTryingToLiberate(pCity))
-				return INT_MAX;
-		}
+	if (!bPeaceTreatyTrade && pCity->getOwner() != eAssumedOwner && !assumedOwner.isHuman(ISHUMAN_AI_DIPLOMACY))
+	{
+		// don't buy a city we're trying to liberate (exploitable)
+		// this is not an ideal solution - ideally AI would check whether the city is at risk of getting recaptured if liberated ... but will do for now
+		if (assumedOwner.GetDiplomacyAI()->IsTryingToLiberate(pCity))
+			return INT_MAX;
 	}
 
 	//OutputDebugString(CvString::format("City value for %s from %s to %s is %d\n", pCity->getName().c_str(), sellingPlayer.getName(), buyingPlayer.getName(), iItemValue).c_str());
@@ -2362,7 +2436,7 @@ int CvDealAI::GetOpenBordersValue(bool bFromMe, PlayerTypes eOtherPlayer) const
 		if (MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && (GetPlayer()->GetCulture()->GetTourism() / 100) > 0)
 		{
 			// The civ we need influence on the most should ALWAYS be included
-			if (GetPlayer()->GetCulture()->GetCivLowestInfluence(false /*bCheckOpenBorders*/) == eOtherPlayer)
+			if (GetPlayer()->GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ false, /*bExcludeWar*/ true) == eOtherPlayer)
 			{
 				iItemValue *= 50;
 				iItemValue /= 100;
@@ -2491,7 +2565,7 @@ int CvDealAI::GetOpenBordersValue(bool bFromMe, PlayerTypes eOtherPlayer) const
 		if (!MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && (GetPlayer()->GetCulture()->GetTourism() / 100) > 0)
 		{
 			// The civ we need influence on the most should ALWAYS be included
-			if (GetPlayer()->GetCulture()->GetCivLowestInfluence(false) == eOtherPlayer)
+			if (GetPlayer()->GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ false, /*bExcludeWar*/ true) == eOtherPlayer)
 			{
 				iItemValue *= 200;
 				iItemValue /= 100;
@@ -2655,7 +2729,7 @@ int CvDealAI::GetThirdPartyPeaceValue(bool bFromMe, PlayerTypes eOtherPlayer, Te
 	if(bFromMe)
 	{
 		//Our war score with the player
-		int iWarScore = pDiploAI->GetWarScore(eWithPlayer);
+		int iWarScore = GetPlayer()->GetWarScore(eWithPlayer);
 
 		iItemValue += (iWarScore * 15);
 
@@ -2754,7 +2828,7 @@ int CvDealAI::GetThirdPartyPeaceValue(bool bFromMe, PlayerTypes eOtherPlayer, Te
 	else
 	{
 		//Their war score with the player
-		int iTheirWarScore = GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->GetWarScore(eWithPlayer);
+		int iTheirWarScore = GET_PLAYER(eOtherPlayer).GetWarScore(eWithPlayer);
 
 		iItemValue += (iTheirWarScore * 5);
 
@@ -2858,13 +2932,12 @@ int CvDealAI::GetThirdPartyWarValue(bool bFromMe, PlayerTypes eOtherPlayer, Team
 	if (pOurDiploAI->IsUntrustworthy(eOtherPlayer))
 		return INT_MAX;
 
-	// Friendly towards Minor Civ?
 	CvDiplomacyAI* pDiploAI = kPlayerDeclaringWar.GetDiplomacyAI();
 	CivApproachTypes eMajorApproachTowardsWarPlayer = pDiploAI->GetCivApproach(eWithPlayer);
+	// There's no value in paying someone to declare on a minor
 	if (GET_PLAYER(eWithPlayer).isMinorCiv())
 	{
-		if (eMajorApproachTowardsWarPlayer == CIV_APPROACH_FRIENDLY)
-			return INT_MAX;
+		return INT_MAX;
 	}
 	// Afraid of Major Civ?
 	else if (GET_PLAYER(eWithPlayer).isMajorCiv())
@@ -2887,6 +2960,9 @@ int CvDealAI::GetThirdPartyWarValue(bool bFromMe, PlayerTypes eOtherPlayer, Team
 
 	//don't get into additional wars if we cannot afford it
 	if (kPlayerDeclaringWar.IsAtWarAnyMajor() && pDiploAI->GetStateAllWars() != STATE_ALL_WARS_WINNING)
+		return INT_MAX;
+
+	if (kPlayerDeclaringWar.CountNumDangerousMajorsAtWarWith(true, false) > 0)
 		return INT_MAX;
 
 	// Player must be a potential war target
@@ -3390,7 +3466,7 @@ void CvDealAI::DoAddVoteCommitmentToThem(CvDeal* pDeal, PlayerTypes eThem, int& 
 			}
 			// Sort the vector based on value to get the best possible item to trade.
 			viTradeValues.StableSortItems();
-			if(viTradeValues.size() > 0)
+			if(!viTradeValues.empty())
 			{
 				for(int iRanking = 0; iRanking < viTradeValues.size(); iRanking++)
 				{
@@ -3473,7 +3549,7 @@ void CvDealAI::DoAddVoteCommitmentToUs(CvDeal* pDeal, PlayerTypes eThem, int& iT
 			}
 			// Sort the vector based on value to get the best possible item to trade.
 			viTradeValues.StableSortItems();
-			if (viTradeValues.size() > 0)
+			if (!viTradeValues.empty())
 			{
 				//reverse!
 				for (int iRanking = viTradeValues.size() - 1; iRanking >= 0; iRanking--)
@@ -3563,7 +3639,7 @@ void CvDealAI::DoAddThirdPartyWarToThem(CvDeal* pDeal, PlayerTypes eThem, int& i
 		}
 		// Sort the vector based on value to get the best possible item to trade.
 		viTradeValues.StableSortItems();
-		if(viTradeValues.size() > 0)
+		if(!viTradeValues.empty())
 		{
 			for(int iRanking = 0; iRanking < viTradeValues.size(); iRanking++)
 			{
@@ -3681,7 +3757,7 @@ void CvDealAI::DoAddThirdPartyPeaceToThem(CvDeal* pDeal, PlayerTypes eThem, int&
 		}
 		// Sort the vector based on value to get the best possible item to trade.
 		viTradeValues.StableSortItems();
-		if(viTradeValues.size() > 0)
+		if(!viTradeValues.empty())
 		{
 			for(int iRanking = 0; iRanking < viTradeValues.size(); iRanking++)
 			{
@@ -3833,7 +3909,7 @@ void CvDealAI::DoAddLuxuryResourceToThem(CvDeal* pDeal, PlayerTypes eThem, int& 
 		}
 		// Sort the vector based on value to get the best possible item to trade.
 		viTradeValues.StableSortItems();
-		if (viTradeValues.size() > 0)
+		if (!viTradeValues.empty())
 		{
 			for (int iRanking = 0; iRanking < viTradeValues.size(); iRanking++)
 			{
@@ -3921,7 +3997,7 @@ void CvDealAI::DoAddLuxuryResourceToUs(CvDeal* pDeal, PlayerTypes eThem, int& iT
 		}
 
 		viTradeValues.StableSortItems();
-		if(viTradeValues.size() > 0)
+		if(!viTradeValues.empty())
 		{
 			//reverse!
 			for (int iRanking = viTradeValues.size()-1; iRanking >= 0; iRanking--)
@@ -4457,6 +4533,10 @@ void CvDealAI::DoAddGoldToThem(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValu
 	PRECONDITION(eThem < MAX_MAJOR_CIVS);
 	ASSERT(eThem != GetPlayer()->GetID(), "DEAL_AI: Trying to add Gold to Them, but them is us.");
 
+	// an untradeable item in the deal makes the value meaningless, and it cannot be equalized away
+	if (iTotalValue == INT_MAX)
+		return;
+
 	if (WithinAcceptableRange(iTotalValue))
 		return;
 
@@ -4468,7 +4548,7 @@ void CvDealAI::DoAddGoldToThem(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValu
 	//if raw gold in deal, remove so we can refresh.
 	if (iNumGoldAlreadyInTrade > 0)
 	{
-		DoRemoveGoldFromThem(pDeal, eThem, iTotalValue);
+		pDeal->RemoveByType(TRADE_ITEM_GOLD);
 		iNumGoldAlreadyInTrade = 0;
 		iTotalValue = GetDealValue(pDeal);
 	}
@@ -4507,6 +4587,10 @@ void CvDealAI::DoAddGoldToUs(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue)
 	PRECONDITION(eThem < MAX_MAJOR_CIVS);
 	ASSERT(eThem != GetPlayer()->GetID(), "DEAL_AI: Trying to add Gold to Us, but them is us.");
 
+	// an untradeable item in the deal makes the value meaningless, and it cannot be equalized away
+	if (iTotalValue == INT_MAX)
+		return;
+
 	if (WithinAcceptableRange(iTotalValue))
 		return;
 
@@ -4519,7 +4603,7 @@ void CvDealAI::DoAddGoldToUs(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue)
 	//if raw gold in deal, remove so we can refresh.
 	if (iNumGoldAlreadyInTrade > 0)
 	{
-		DoRemoveGoldFromUs(pDeal, iTotalValue);
+		pDeal->RemoveByType(TRADE_ITEM_GOLD);
 		iNumGoldAlreadyInTrade = 0;
 		iTotalValue = GetDealValue(pDeal);
 	}
@@ -4557,6 +4641,10 @@ void CvDealAI::DoAddGPTToThem(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue
 	PRECONDITION(eThem < MAX_MAJOR_CIVS);
 	ASSERT(eThem != GetPlayer()->GetID(), "DEAL_AI: Trying to add GPT to Them, but them is us.");
 
+	// an untradeable item in the deal makes the value meaningless, and it cannot be equalized away
+	if (iTotalValue == INT_MAX)
+		return;
+
 	if (WithinAcceptableRange(iTotalValue))
 		return;
 
@@ -4569,13 +4657,22 @@ void CvDealAI::DoAddGPTToThem(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue
 	//if they already have GPT in this trade, remove it so we can refresh the value.
 	if (iNumGPTAlreadyInTrade > 0)
 	{
-		DoRemoveGPTFromThem(pDeal, eThem, iNumGPTAlreadyInTrade);
+		pDeal->RemoveByType(TRADE_ITEM_GOLD_PER_TURN);
 		iNumGPTAlreadyInTrade = 0;
 		iTotalValue = GetDealValue(pDeal);
 	}
 	int iValueNeeded = -iTotalValue + iDemandValue;
 	{
 		int iGoldRate = GET_PLAYER(eThem).calculateGoldRate();
+		// apply the same renewal adjustment as IsPossibleToTradeItem, otherwise the
+		// clamp below can exceed the effective rate and AddGoldPerTurnTrade will
+		// reject the item (asserting "Trying to add an invalid GPT amount")
+		CvDeal* pRenewDeal = GC.getGame().GetGameDeals().GetRenewDeal(eThem, eMyPlayer);
+		if (pRenewDeal)
+		{
+			iGoldRate += pRenewDeal->GetGoldPerTurnTrade(eThem);
+			iGoldRate -= pRenewDeal->GetGoldPerTurnTrade(eMyPlayer);
+		}
 		if (!GET_PLAYER(eThem).isHuman(ISHUMAN_HANDICAP))
 		{
 			iGoldRate -= 2;
@@ -4612,6 +4709,10 @@ void CvDealAI::DoAddGPTToUs(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue)
 	PRECONDITION(eThem < MAX_MAJOR_CIVS);
 	ASSERT(eThem != GetPlayer()->GetID(), "DEAL_AI: Trying to add GPT to Us, but them is us.");
 
+	// an untradeable item in the deal makes the value meaningless, and it cannot be equalized away
+	if (iTotalValue == INT_MAX)
+		return;
+
 	if (WithinAcceptableRange(iTotalValue))
 		return;
 
@@ -4625,13 +4726,22 @@ void CvDealAI::DoAddGPTToUs(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue)
 	//if we already have GPT in this trade, remove it so we can refresh the value.
 	if (iNumGPTAlreadyInTrade > 0)
 	{
-		DoRemoveGPTFromUs(pDeal, iNumGPTAlreadyInTrade);
+		pDeal->RemoveByType(TRADE_ITEM_GOLD_PER_TURN);
 		iNumGPTAlreadyInTrade = 0;
 		iTotalValue = GetDealValue(pDeal);
 	}
 	if (iTotalValue > 0)
 	{	
 		int iGoldRate = GET_PLAYER(eMyPlayer).calculateGoldRate();
+		// apply the same renewal adjustment as IsPossibleToTradeItem, otherwise the
+		// clamp below can exceed the effective rate and AddGoldPerTurnTrade will
+		// reject the item (asserting "Trying to add an invalid GPT amount")
+		CvDeal* pRenewDeal = GC.getGame().GetGameDeals().GetRenewDeal(eMyPlayer, eThem);
+		if (pRenewDeal)
+		{
+			iGoldRate += pRenewDeal->GetGoldPerTurnTrade(eMyPlayer);
+			iGoldRate -= pRenewDeal->GetGoldPerTurnTrade(eThem);
+		}
 		if (!GET_PLAYER(eMyPlayer).isHuman(ISHUMAN_HANDICAP))
 		{
 			iGoldRate -= 2;
@@ -4835,126 +4945,6 @@ void CvDealAI::DoAddItemsToUs(CvDeal* pDeal, PlayerTypes eOtherPlayer, int& iTot
 		DoAddGoldToUs(pDeal, eOtherPlayer, iTotalValue);
 }
 
-/// See if removing Gold Per Turn from their side of the deal helps even out pDeal
-void CvDealAI::DoRemoveGPTFromThem(CvDeal* pDeal, PlayerTypes eThem, int iToRemove)
-{
-	PRECONDITION(eThem >= 0);
-	PRECONDITION(eThem < MAX_MAJOR_CIVS);
-	ASSERT(eThem != GetPlayer()->GetID(), "DEAL_AI: Trying to remove GPT from Them, but them is us.");
-
-	int iDealDuration = pDeal->GetDuration();
-	int iNumGoldPerTurnInThisDeal = pDeal->GetGoldPerTurnTrade(eThem);
-	if (iNumGoldPerTurnInThisDeal > 0)
-	{
-		// Found some GoldPerTurn to remove
-		int iNumGoldPerTurnToRemove = min(iToRemove, iNumGoldPerTurnInThisDeal);
-		iNumGoldPerTurnInThisDeal -= iNumGoldPerTurnToRemove;
-
-		// Removing ALL GoldPerTurn, so just erase the item from the deal
-		if (iNumGoldPerTurnInThisDeal == 0)
-		{
-			pDeal->RemoveByType(TRADE_ITEM_GOLD_PER_TURN);
-		}
-		// Remove some of the GoldPerTurn from the deal
-		else
-		{
-			if (!pDeal->ChangeGoldPerTurnTrade(eThem, iNumGoldPerTurnInThisDeal, iDealDuration))
-			{
-				ASSERT(false, "DEAL_AI: DealAI is trying to remove GoldPerTurn from a deal but couldn't find the item for some reason.");
-			}
-		}
-	}
-}
-
-/// See if removing Gold Per Turn from our side of the deal helps even out pDeal
-void CvDealAI::DoRemoveGPTFromUs(CvDeal* pDeal, int iToRemove)
-{
-	int iDealDuration = pDeal->GetDuration();
-	
-	PlayerTypes eMyPlayer = GetPlayer()->GetID();
-
-	int iNumGoldPerTurnInThisDeal = pDeal->GetGoldPerTurnTrade(eMyPlayer);
-	if(iNumGoldPerTurnInThisDeal > 0)
-	{
-		// Found some GoldPerTurn to remove
-		int iNumGoldPerTurnToRemove = min(iToRemove, iNumGoldPerTurnInThisDeal);
-		iNumGoldPerTurnInThisDeal -= iNumGoldPerTurnToRemove;
-
-		// Removing ALL GoldPerTurn, so just erase the item from the deal
-		if(iNumGoldPerTurnInThisDeal == 0)
-		{
-			pDeal->RemoveByType(TRADE_ITEM_GOLD_PER_TURN);
-		}
-		// Remove some of the GoldPerTurn from the deal
-		else
-		{
-			if(!pDeal->ChangeGoldPerTurnTrade(eMyPlayer, iNumGoldPerTurnInThisDeal, iDealDuration))
-			{
-				ASSERT(false, "DEAL_AI: DealAI is trying to remove GoldPerTurn from a deal but couldn't find the item for some reason.");
-			}
-		}
-	}
-}
-
-/// See if removing Gold from their side of the deal helps even out pDeal
-void CvDealAI::DoRemoveGoldFromThem(CvDeal* pDeal, PlayerTypes eThem, int& iGold)
-{
-	PRECONDITION(eThem >= 0);
-	PRECONDITION(eThem < MAX_MAJOR_CIVS);
-	ASSERT(eThem != GetPlayer()->GetID(), "DEAL_AI: Trying to remove Gold from Them, but them is us.");
-
-	int iNumGoldInThisDeal = pDeal->GetGoldTrade(eThem);
-	if(iNumGoldInThisDeal > 0)
-	{
-		// Found some Gold to remove
-		int iNumGoldToRemove = max(0, min(iNumGoldInThisDeal, iGold));
-		iNumGoldInThisDeal -= iNumGoldToRemove;
-
-		// Removing ALL Gold, so just erase the item from the deal
-		if(iNumGoldInThisDeal == 0)
-		{
-			pDeal->RemoveByType(TRADE_ITEM_GOLD);
-		}
-		// Remove some of the Gold from the deal
-		else
-		{
-			if(!pDeal->ChangeGoldTrade(eThem, iNumGoldInThisDeal))
-			{
-				ASSERT(false, "DEAL_AI: DealAI is trying to remove Gold from a deal but couldn't find the item for some reason.");
-			}
-		}
-	}
-}
-
-/// See if removing Gold from our side of the deal helps even out pDeal
-void CvDealAI::DoRemoveGoldFromUs(CvDeal* pDeal, int& iGold)
-{
-	PlayerTypes eMyPlayer = GetPlayer()->GetID();
-
-	int iNumGoldInThisDeal = pDeal->GetGoldTrade(eMyPlayer);
-	if (iNumGoldInThisDeal > 0)
-	{
-		
-		// Found some Gold to remove
-		int iNumGoldToRemove = min(iNumGoldInThisDeal, iGold);
-		iNumGoldInThisDeal -= iNumGoldToRemove;
-
-		// Removing ALL Gold, so just erase the item from the deal
-		if (iNumGoldInThisDeal == 0)
-		{
-			pDeal->RemoveByType(TRADE_ITEM_GOLD);
-		}
-		// Remove some of the Gold from the deal
-		else
-		{
-			if (!pDeal->ChangeGoldTrade(eMyPlayer, iNumGoldInThisDeal))
-			{
-				ASSERT(false, "DEAL_AI: DealAI is trying to remove Gold from a deal but couldn't find the item for some reason.");
-			}
-		}
-	}
-}
-
 /// Offer peace
 bool CvDealAI::IsOfferPeace(PlayerTypes eOtherPlayer, CvDeal* pDeal, bool bEqualizingDeals)
 {
@@ -5110,7 +5100,7 @@ void CvDealAI::DoAddItemsToDealForPeaceTreaty(PlayerTypes eOtherPlayer, CvDeal* 
 	CvPlayer* pWinningPlayer = &GET_PLAYER(eWinningPlayer);
 
 	pDeal->SetSurrenderingPlayer(eLosingPlayer);
-	int iWarScore = pLosingPlayer->GetDiplomacyAI()->GetWarScore(eWinningPlayer);
+	int iWarScore = pLosingPlayer->GetWarScore(eWinningPlayer);
 
 	bool bBecomeMyVassal = pLosingPlayer->GetDiplomacyAI()->IsVassalageAcceptable(eWinningPlayer, false);
 	bool bRevokeMyVassals = false;
@@ -5150,21 +5140,14 @@ void CvDealAI::DoAddItemsToDealForPeaceTreaty(PlayerTypes eOtherPlayer, CvDeal* 
 		for (pLoopCity = pLosingPlayer->firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = pLosingPlayer->nextCity(&iCityLoop))
 		{
 			//do this from the winner's perspective!
-			int iCurrentCityValue = GetCityValueForDeal(pLoopCity, eWinningPlayer);
+			int iCurrentCityValue = GetCityValueForDeal(pLoopCity, eWinningPlayer, true, iWarScore);
 			if (iCurrentCityValue == INT_MAX)
 				continue;
-
-			if (pLoopCity->plot()->GetNumEnemyUnitsAdjacent(pLoopCity->getTeam(), NO_DOMAIN, NULL, false, GET_PLAYER(eWinningPlayer).getTeam()) >= 2)
+	
+			if (iCurrentCityValue > iMaxCityValue)
 			{
-				int iHPPercent = 100 * (pLoopCity->GetMaxHitPoints() - pLoopCity->getDamage()) / pLoopCity->GetMaxHitPoints();
-				if (iHPPercent < 10 + iWarScore / 10)
-				{
-					if (iCurrentCityValue > iMaxCityValue)
-					{
-						iMaxCityValue = iCurrentCityValue;
-						pCityToOffer = pLoopCity;
-					}
-				}
+				iMaxCityValue = iCurrentCityValue;
+				pCityToOffer = pLoopCity;
 			}
 		}
 	}
@@ -5195,44 +5178,42 @@ void CvDealAI::DoAddItemsToDealForPeaceTreaty(PlayerTypes eOtherPlayer, CvDeal* 
 		for(pLoopCity = pLosingPlayer->firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = pLosingPlayer->nextCity(&iCityLoop))
 		{
 			//do this from the winner's perspective!
-			int iCurrentCityValue = GetCityValueForDeal(pLoopCity, eWinningPlayer);
+			int iCurrentCityValue = GetCityValueForDeal(pLoopCity, eWinningPlayer, false, iWarScore);
+			int iCurrentCityValueForCityComparison = GetCityValueForDeal(pLoopCity, eWinningPlayer, false, iWarScore, true);
+
+			//add up total city value of the loser (before danger and damage adjustment)
+			iTotalCityValue += iCurrentCityValueForCityComparison;
+
+			//Remember the for later if the winner is interested in it
 			if (iCurrentCityValue == INT_MAX)
 				continue;
 
-			//add up total city value of the loser (before danger and damage adjustment)
-			iTotalCityValue += iCurrentCityValue;
+			if (iCurrentCityValue <= 0)
+				continue;
 
-			//Remember for later
 			viCityValue.push_back(pLoopCity->GetID(), iCurrentCityValue);
 		}
 
-		// Sort the vector based on distance from winner's capital
+		// Sort the vector based on city value from the winner's perspective
 		viCityValue.StableSortItems();
 		int iSortedCityID = 0;
 
 		// Determine the value of Cities to be given up
 		int iCityValueToSurrender = iTotalCityValue * iPercentCitiesGiveUp / 100;
 		// Loop through sorted Cities and add them to the deal if they're under the amount to give up
-		// Start from the back of the list, because that's where the cheapest cities are
-		for(int iSortedCityIndex = viCityValue.size() - 1; iSortedCityIndex > -1 ; iSortedCityIndex--)
+		// start with the cities with the highest value
+		for(int iSortedCityIndex = 0; iSortedCityIndex < viCityValue.size(); iSortedCityIndex++)
 		{
 			iSortedCityID = viCityValue.GetElement(iSortedCityIndex);
 			pLoopCity = pLosingPlayer->getCity(iSortedCityID);
 
-			int iCurrentCityValue = GetCityValueForDeal(pLoopCity, eWinningPlayer);
-			if (iCurrentCityValue == INT_MAX)
-				continue;
+			int iCurrentCityValue =viCityValue.GetWeight(iSortedCityIndex);
 
 			// City is worth less than what is left to be added to the deal, so add it
-			if (iCurrentCityValue < iCityValueToSurrender && iCurrentCityValue > 0)
+			if (iCurrentCityValue < iCityValueToSurrender)
 			{
 				pDeal->AddCityTrade(eLosingPlayer, iSortedCityID);
 				iCityValueToSurrender -= iCurrentCityValue;
-
-				//Frontline cities count more than they're worth. Ideally they should satisfy the winner?
-				iCityValueToSurrender -= (pLoopCity->getDamage() * 10);
-				if (pLosingPlayer->GetPlotDanger(pLoopCity) > /*20 in CP, 8 in VP*/ GD_INT_GET(CITY_HIT_POINTS_HEALED_PER_TURN))
-					iCityValueToSurrender -= iCurrentCityValue / 10;
 			}
 		}
 	}
@@ -5311,7 +5292,7 @@ void CvDealAI::DoAddItemsToDealForPeaceTreaty(PlayerTypes eOtherPlayer, CvDeal* 
 
 		// Sort the vector based on value
 		viResourceValue.StableSortItems();
-		if(viResourceValue.size() > 0)
+		if(!viResourceValue.empty())
 		{
 			for(int iSortedResourceIndex =  0; iSortedResourceIndex < viResourceValue.size(); iSortedResourceIndex++)
 			{
@@ -5382,7 +5363,7 @@ void CvDealAI::DoAddItemsToDealForPeaceTreaty(PlayerTypes eOtherPlayer, CvDeal* 
 		int iResourceValueToSurrender = (iTotalResourceValue * iGiveUpStratResources) / 100;
 
 		viResourceValue.StableSortItems();
-		if(viResourceValue.size() > 0)
+		if(!viResourceValue.empty())
 		{
 			for(int iSortedResourceIndex =  0; iSortedResourceIndex < viResourceValue.size(); iSortedResourceIndex++)
 			{
@@ -5541,108 +5522,373 @@ bool CvDealAI::IsMakeDemand(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 	return (!pDeal->m_TradedItems.empty() && iTotalValue > 0);
 }
 
-/// A good time to make an offer for someone's extra Luxury?
-bool CvDealAI::IsMakeOfferForLuxuryResource(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+/// A good time to make an offer to become their Vassal?
+bool CvDealAI::IsMakeOfferToBecomeVassal(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	ResourceTypes eLuxuryFromThem = NO_RESOURCE;
-
-	// Don't ask for a Luxury if we're hostile or planning a war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE)
-	{
+	if (!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_VASSALAGE))
 		return false;
-	}
 
+	// Seed the deal with the item we want
+	pDeal->AddVassalageTrade(GetPlayer()->GetID());
 
-	int iBestValue = 20;
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
 
-	// See if the other player has a Resource to trade
-	int iDuration = GC.getGame().GetDealDuration();
-	for(int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to make an offer to make them our Vassal?
+bool CvDealAI::IsMakeOfferForVassalage(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_VASSALAGE))
+		return false;
+	
+	// Seed the deal with the item we want
+	pDeal->AddVassalageTrade(eOtherPlayer);
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to make an offer for a Defensive Pact?
+bool CvDealAI::IsMakeOfferForDefensivePact(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_DEFENSIVE_PACT))
+		return false;
+
+	// Seed the deal with the item we want
+	pDeal->AddDefensivePact(GetPlayer()->GetID(), GC.getGame().GetDealDuration());
+	pDeal->AddDefensivePact(eOtherPlayer, GC.getGame().GetDealDuration());
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+bool CvDealAI::IsMakeOfferForRevokeVassalage(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_VASSALAGE_REVOKE))
+		return false;
+
+	// Seed the deal with the item we want
+	pDeal->AddRevokeVassalageTrade(eOtherPlayer);
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to make an offer to trade cities?
+bool CvDealAI::IsMakeOfferForCityExchange(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	int iCityLoop = 0;
+	CvCity* pBestBuyCity = NULL;
+	int iBestBuyCity = 120; // initial value, deal must be good to justify building a courthouse 
+	CvCity* pBestSellCity = NULL;
+	int iBestSellCity = 150; // initial value, they must overpay a lot
+
+	//check their cities
+	for (CvCity* pTheirCity = GET_PLAYER(eOtherPlayer).firstCity(&iCityLoop); pTheirCity != NULL; pTheirCity = GET_PLAYER(eOtherPlayer).nextCity(&iCityLoop))
 	{
-		ResourceTypes eResource = (ResourceTypes) iResourceLoop;
-
-		// Only look at Luxuries
-		const CvResourceInfo* pkResourceInfo = GC.getResourceInfo(eResource);
-
-		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESOURCES, eResource))
-			continue;
-
-		if(pkResourceInfo == NULL || pkResourceInfo->getResourceUsage() != RESOURCEUSAGE_LUXURY)
+		if (pDeal->IsPossibleToTradeItem(eOtherPlayer, m_pPlayer->GetID(), TRADE_ITEM_CITIES, pTheirCity->getX(), pTheirCity->getY()))
 		{
-			continue;
-		}
+			int iMyPrice = GetCityValueForDeal(pTheirCity, GetPlayer()->GetID());
+			int iTheirPrice = GetCityValueForDeal(pTheirCity, eOtherPlayer);
 
-		//one copy is enough
-		if (m_pPlayer->getNumResourceAvailable(eResource, true) > 0)
-		{
-			continue;
-		}
-
-		// Don't ask if they have only one copy
-		if (GET_PLAYER(eOtherPlayer).getNumResourceAvailable(eResource, false) <= 1)
-			continue;
-
-		// Is it possible to trade that item?
-		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESOURCES, eResource, 1))
-			continue;
-
-		// Can we strike a deal with the other AI?
-		if (GetTradeItemValue(TRADE_ITEM_RESOURCES, false, eOtherPlayer, eResource, 1, -1, false, iDuration, /* bIsAIOffer*/ true, /*bEqualize*/ true) == INT_MAX)
-			continue;
-
-		// Let's try to get the resource that's most valuable to us (do not do bEqualize here)
-		int iItemValue = GetTradeItemValue(TRADE_ITEM_RESOURCES, false, eOtherPlayer, eResource, 1, -1, false, iDuration, /* bIsAIOffer*/ true, /*bEqualize*/ false);
-		if (iItemValue != INT_MAX && iItemValue > iBestValue)
-		{
-			eLuxuryFromThem = eResource;
-			iBestValue = iItemValue;
+			// Prevent integer overflow when multiplying by 100
+			int iBuyRatio = 0;
+			if (iMyPrice != INT_MAX && iTheirPrice != INT_MAX && iMyPrice <= INT_MAX/100)
+			{
+				iBuyRatio = (iMyPrice*100) / max(1,iTheirPrice);
+			}
+			if (iMyPrice != INT_MAX && iTheirPrice != INT_MAX && iBuyRatio > iBestBuyCity)
+			{
+				pBestBuyCity = pTheirCity;
+				iBestBuyCity = iBuyRatio;
+			}
 		}
 	}
 
-	// Extra Luxury found!
-	if (eLuxuryFromThem != NO_RESOURCE)
+	if (pBestBuyCity == NULL)
+		return false;
+
+	pDeal->AddCityTrade(eOtherPlayer, pBestBuyCity->GetID());
+
+	//check my cities
+	for (CvCity* pMyCity = GetPlayer()->firstCity(&iCityLoop); pMyCity != NULL; pMyCity = GetPlayer()->nextCity(&iCityLoop))
+	{
+		if (pDeal->IsPossibleToTradeItem(m_pPlayer->GetID(), eOtherPlayer, TRADE_ITEM_CITIES, pMyCity->getX(), pMyCity->getY()))
+		{
+			int iMyPrice = GetCityValueForDeal(pMyCity, m_pPlayer->GetID());
+			int iTheirPrice = GetCityValueForDeal(pMyCity, eOtherPlayer);
+
+			// Prevent integer overflow when multiplying by 100
+			int iSellRatio = 0;
+			if (iMyPrice != INT_MAX && iTheirPrice != INT_MAX && iTheirPrice <= INT_MAX/100)
+			{
+				iSellRatio = (iTheirPrice*100)/max(1,iMyPrice);
+			}
+			if (iMyPrice != INT_MAX && iTheirPrice != INT_MAX && iSellRatio > iBestSellCity)
+			{
+				pBestSellCity = pMyCity;
+				iBestSellCity = iSellRatio;
+			}
+		}
+	}
+
+	if (pBestSellCity == NULL)
+		return false;
+
+	pDeal->AddCityTrade(m_pPlayer->GetID(), pBestSellCity->GetID());
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to make an offer for technology?
+bool CvDealAI::IsMakeOfferForTech(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	// No current research? We may have just finished something.
+	if (GetPlayer()->GetPlayerTechs()->GetCurrentResearch() == NO_TECH)
+		return false;
+
+	// Don't iterate through all techs if we know tech trading isn't possible
+	if (GC.getGame().isOption(GAMEOPTION_NO_SCIENCE) || !GC.getGame().isOption(GAMEOPTION_ENABLE_TECH_TRADING))
+		return false;
+
+	TeamTypes eMyTeam = GetPlayer()->getTeam();
+	TeamTypes eOtherTeam = GET_PLAYER(eOtherPlayer).getTeam();
+	CvTeam* pMyTeam = &GET_TEAM(eMyTeam);
+	CvTeam* pOtherTeam = &GET_TEAM(eOtherTeam);
+	if (!pOtherTeam->isTechTrading())
+		return false;
+	if (!pMyTeam->HasEmbassyAtTeam(eOtherTeam) || !pOtherTeam->HasEmbassyAtTeam(eMyTeam))
+		return false;
+
+	if (GET_PLAYER(eOtherPlayer).IsAITeammateOfHuman())
+		return false;
+
+	TechTypes eTechWeWant = NO_TECH;
+	int iBestValue = 0;
+
+	// See if the other player has a technology to trade
+	for (int iTechLoop = 0; iTechLoop < GC.getNumTechInfos(); iTechLoop++)
+	{
+		TechTypes eTech = (TechTypes) iTechLoop;
+		int iValue = 0;
+
+		// Let's not ask for the tech we're currently researching
+		if (eTech == GetPlayer()->GetPlayerTechs()->GetCurrentResearch())
+			continue;
+
+		// don't do the expensive turn calculation for techs that can't be traded anyway
+		if (eTech == GET_PLAYER(eOtherPlayer).GetPlayerTechs()->GetCurrentResearch())
+			continue;
+		if (!GetPlayer()->GetPlayerTechs()->CanResearch(eTech))
+			continue;
+
+		// Can they sell that tech?
+		if (pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_TECHS, eTech))
+		{
+			iValue = GetTechValue(eTech, false, eOtherPlayer);
+			if (iValue > iBestValue)
+			{
+				eTechWeWant = eTech;
+				iBestValue = iValue;
+			}
+		}
+	}
+
+	// TECH FOUND!
+	if (eTechWeWant != NO_TECH)
 	{
 		// Seed the deal with the item we want
-		pDeal->AddResourceTrade(eOtherPlayer, eLuxuryFromThem, 1, iDuration);
+		pDeal->AddTechTrade(eOtherPlayer, eTechWeWant);
 
 		// AI evaluation
 		bool bUselessReferenceVariable = false;
 		bool bCantMatchOffer = false;
-		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, /*bDontChangeMyExistingItems*/ bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
 
 		return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 	}
+
 	return false;
 }
 
+/// A good time to make an offer for a Vote Commitment?
+bool CvDealAI::IsMakeOfferForVote(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
+	if (!pLeague)
+		return false;
+
+	if (!GET_PLAYER(eOtherPlayer).GetLeagueAI()->CanCommitVote(GetPlayer()->GetID()))
+		return false;
+
+	int iBestValue = 0;
+	int iBestProposal = -1;
+	int iProposalID = -1;
+	int iVoteChoice = -1;
+	int iNumVotes = -1;
+	bool bRepeal = false;
+	CvLeagueAI::VoteCommitmentList vDesiredCommitments = GetPlayer()->GetLeagueAI()->GetDesiredVoteCommitments(eOtherPlayer);
+	for (CvLeagueAI::VoteCommitmentList::iterator it = vDesiredCommitments.begin(); it != vDesiredCommitments.end(); ++it)
+	{
+		iProposalID = it->iResolutionID;
+		iVoteChoice = it->iVoteChoice;
+		iNumVotes = it->iNumVotes;
+		bRepeal = !it->bEnact;
+
+		if (iProposalID != -1 && pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_VOTE_COMMITMENT, iProposalID, iVoteChoice, iNumVotes, bRepeal))
+		{
+			int iItemValue = GetTradeItemValue(TRADE_ITEM_VOTE_COMMITMENT, /*bFromMe*/ false, eOtherPlayer, iProposalID, iVoteChoice, iNumVotes, bRepeal, -1, true);
+			if (iItemValue != INT_MAX && iItemValue > iBestValue)
+			{
+				iBestProposal = iProposalID;
+				iBestValue = iItemValue;
+			}
+		}
+	}
+
+	if (iBestProposal == -1)
+		return false;
+
+	pDeal->AddVoteCommitment(eOtherPlayer, iProposalID, iVoteChoice, iNumVotes, bRepeal);
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to offer for World Map?
+bool CvDealAI::IsMakeOfferForMaps(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_MAPS))
+		return false;
+
+	// If this is a human, needs to be worth enough to bother them.
+	if (GET_PLAYER(eOtherPlayer).isHuman(ISHUMAN_AI_DIPLOMACY) && GetMapValue(false, eOtherPlayer) < 750)
+		return false;
+
+	// Seed the deal with the item we want
+	pDeal->AddMapTrade(eOtherPlayer);
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to make an offer to start a war?
+bool CvDealAI::IsMakeOfferForThirdPartyWar(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	// Asking a vassal or AI teammate of human? Abort!
+	if (GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).IsVassalOfSomeone() || GET_PLAYER(eOtherPlayer).IsAITeammateOfHuman())
+		return false;
+
+	int iBestValue = 0;
+	TeamTypes eBestTeam = NO_TEAM;
+	for (int iI = 0; iI < MAX_CIV_PLAYERS; iI++)
+	{
+		PlayerTypes eAgainstPlayer = (PlayerTypes)iI;
+
+		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_THIRD_PARTY_WAR, GET_PLAYER(eAgainstPlayer).getTeam()))
+			continue;
+
+		int iWarValue = GetThirdPartyWarValue(false, eOtherPlayer, GET_PLAYER(eAgainstPlayer).getTeam());
+		if (iWarValue != INT_MAX && iWarValue > iBestValue)
+		{
+			eBestTeam = GET_PLAYER(eAgainstPlayer).getTeam();
+			iBestValue = iWarValue;
+		}
+	}
+
+	if (eBestTeam == NO_TEAM)
+		return false;
+
+	pDeal->AddThirdPartyWar(eOtherPlayer, eBestTeam);
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
+
+/// A good time to make an offer for a Peace Deal?
+bool CvDealAI::IsMakeOfferForThirdPartyPeace(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+{
+	// Asking a vassal or AI teammate of human? Abort!
+	if (GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).IsVassalOfSomeone() || GET_PLAYER(eOtherPlayer).IsAITeammateOfHuman())
+		return false;
+
+	int iBestValue = 0;
+	TeamTypes eBestTeam = NO_TEAM;
+	for (int iI = 0; iI < MAX_CIV_PLAYERS; iI++)
+	{
+		PlayerTypes eAgainstPlayer = (PlayerTypes)iI;
+
+		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_THIRD_PARTY_PEACE, GET_PLAYER(eAgainstPlayer).getTeam()))
+			continue;
+
+		int iPeaceValue = GetThirdPartyPeaceValue(false, eOtherPlayer, GET_PLAYER(eAgainstPlayer).getTeam());
+		if (iPeaceValue != INT_MAX && iPeaceValue > iBestValue)
+		{
+			eBestTeam = GET_PLAYER(eAgainstPlayer).getTeam();
+			iBestValue = iPeaceValue;
+		}
+	}
+
+	if (eBestTeam == NO_TEAM)
+		return false;
+
+	pDeal->AddThirdPartyPeace(eOtherPlayer, eBestTeam, GC.getGame().getGameSpeedInfo().getPeaceDealDuration());
+
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+}
 
 /// A good time to make an offer for someone's extra strats?
 bool CvDealAI::IsMakeOfferForStrategicResource(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
 	ResourceTypes eStratFromThem = NO_RESOURCE;
-
-	// Don't ask for a resource if we're hostile or planning a war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE)
-		return false;
-
 	int iBestValue = 15;
 
 	// See if the other player has a Resource to trade
-	for(int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
+	for (int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
 	{
 		ResourceTypes eResource = (ResourceTypes) iResourceLoop;
 
 		// Only look at strategic resources here
 		const CvResourceInfo* pkResourceInfo = GC.getResourceInfo(eResource);
-		if(pkResourceInfo == NULL || pkResourceInfo->getResourceUsage() != RESOURCEUSAGE_STRATEGIC)
+		if (pkResourceInfo->getResourceUsage() != RESOURCEUSAGE_STRATEGIC)
 			continue;
 
 		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESOURCES, eResource))
@@ -5662,7 +5908,7 @@ bool CvDealAI::IsMakeOfferForStrategicResource(PlayerTypes eOtherPlayer, CvDeal*
 
 		// Let's try to get the resource that's most valuable to us (do not do bEqualize here)
 		int iItemValue = GetTradeItemValue(TRADE_ITEM_RESOURCES, false, eOtherPlayer, eResource, 1, -1, false, GC.getGame().GetDealDuration(), /*bIsAIOffer*/ true, /*bEqualize*/ false);
-		if(iItemValue != INT_MAX && iItemValue > iBestValue)
+		if (iItemValue != INT_MAX && iItemValue > iBestValue)
 		{
 			eStratFromThem = eResource;
 			iBestValue = iItemValue;
@@ -5670,7 +5916,7 @@ bool CvDealAI::IsMakeOfferForStrategicResource(PlayerTypes eOtherPlayer, CvDeal*
 	}
 
 	// Extra Strat found!
-	if(eStratFromThem != NO_RESOURCE)
+	if (eStratFromThem != NO_RESOURCE)
 	{
 		int iAvailable = GET_PLAYER(eOtherPlayer).getNumResourceAvailable(eStratFromThem, false) - 1; // don't ask for all of their resources
 		int iDesired = 0;
@@ -5679,7 +5925,7 @@ bool CvDealAI::IsMakeOfferForStrategicResource(PlayerTypes eOtherPlayer, CvDeal*
 		int iNextDealValue = 0;
 
 		// we try to increase iDesired as long as it's possible and as long as we're willing to pay more for the additional item
-		while(iPrevDealValue != iNextDealValue)
+		while (iPrevDealValue != iNextDealValue)
 		{
 			iDesired++;
 			// max 5 items
@@ -5737,115 +5983,55 @@ bool CvDealAI::IsMakeOfferForStrategicResource(PlayerTypes eOtherPlayer, CvDeal*
 	return false;
 }
 
-
-/// A good time to make an offer to get an embassy?
-bool CvDealAI::IsMakeOfferForEmbassy(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+/// A good time to make an offer to exchange embassies in each others' capitals?
+bool CvDealAI::IsMakeOfferForEmbassyExchange(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Don't ask for an embassy if we're hostile or planning war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE || eApproach == CIV_APPROACH_GUARDED)
-	{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_ALLOW_EMBASSY))
 		return false;
-	}
 
-	// Can we actually complete this deal?
-	// Note the order of the player ids: This is because the trade item is "accept embassy" not "send embassy"
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_ALLOW_EMBASSY))
-	{
+	if (!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_ALLOW_EMBASSY))
 		return false;
-	}
 
-	// AI should not offer embassies for gold - wait until embassy for embassy is possible
-	// Note that humans can still offer and get an embassy for gold trade, it's not illegal
-	if(!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_ALLOW_EMBASSY) && !GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).HasEmbassyAtTeam(GetPlayer()->getTeam()))
-	{
-		return false;
-	}
+	// Seed the deal with the item we want
+	pDeal->AddAllowEmbassy(GetPlayer()->GetID());
+	pDeal->AddAllowEmbassy(eOtherPlayer);
 
-	// Do we actually want an embassy with eOtherPlayer?
-	if(GetPlayer()->GetDiplomacyAI()->WantsEmbassyAtPlayer(eOtherPlayer))
-	{
-		// Seed the deal with the item we want
-		pDeal->AddAllowEmbassy(eOtherPlayer);
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
 
-		// AI evaluation
-		bool bUselessReferenceVariable = false;
-		bool bCantMatchOffer = false;
-		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-		return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-	}
-
-	return false;
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 }
 
-/// A good time to make an offer to get Open Borders?
-bool CvDealAI::IsMakeOfferForOpenBorders(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+/// A good time to make an offer to establish an embassy in their capital?
+bool CvDealAI::IsMakeOfferForEmbassy(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Don't ask for Open Borders if we're hostile or planning war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE)
-	{
+	// Note the order of the player IDs: This is because the trade item is "accept embassy" not "send embassy"
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_ALLOW_EMBASSY))
 		return false;
-	}
 
-	// Can we actually complete this deal?
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_OPEN_BORDERS))
-	{
+	// AI should avoid offering embassies for gold - wait until embassy for embassy is possible
+	// Note that humans can still offer and get an embassy for gold trade, it's not illegal
+	if (!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_ALLOW_EMBASSY) && !GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).HasEmbassyAtTeam(GetPlayer()->getTeam()))
 		return false;
-	}
 
-	// Already allowing Open Borders?
-	if(GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).IsAllowsOpenBordersToTeam(GetPlayer()->getTeam()))
-	{
-		return false;
-	}
+	// Seed the deal with the item we want
+	pDeal->AddAllowEmbassy(eOtherPlayer);
 
-	// Do we actually want OB with eOtherPlayer?
-	if(GetPlayer()->GetDiplomacyAI()->IsWantsOpenBordersWithPlayer(eOtherPlayer))
-	{
-		// Seed the deal with the item we want
-		pDeal->AddOpenBorders(eOtherPlayer, GC.getGame().GetDealDuration());
+	// AI evaluation
+	bool bUselessReferenceVariable = false;
+	bool bCantMatchOffer = false;
+	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
 
-		// AI evaluation
-		bool bUselessReferenceVariable = false;
-		bool bCantMatchOffer = false;
-		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-		return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-	}
-
-	return false;
+	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 }
 
 /// A good time to make an offer for a Research Agreement?
 bool CvDealAI::IsMakeOfferForResearchAgreement(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	if (GetPlayer()->IsAITeammateOfHuman())
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESEARCH_AGREEMENT))
 		return false;
-
-	if (!GetPlayer()->GetDiplomacyAI()->IsWantsResearchAgreementWithPlayer(eOtherPlayer))
-		return false;
-
-	if (!GET_PLAYER(eOtherPlayer).isHuman(ISHUMAN_AI_DIPLOMACY) && !GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->IsWantsResearchAgreementWithPlayer(GetPlayer()->GetID()))
-		return false;
-
-	// Logic for when THIS AI wants to make a RA is in the Diplo AI
-
-	// Can we actually complete this deal?
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESEARCH_AGREEMENT))
-	{
-		return false;
-	}
 
 	// Seed the deal with the item we want
 	pDeal->AddResearchAgreement(GetPlayer()->GetID(), GC.getGame().GetDealDuration());
@@ -5859,32 +6045,18 @@ bool CvDealAI::IsMakeOfferForResearchAgreement(PlayerTypes eOtherPlayer, CvDeal*
 	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 }
 
-/// A good time to make an offer for a Defensive Pact?
-bool CvDealAI::IsMakeOfferForDefensivePact(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+/// A good time to make an offer to exchange Open Borders?
+bool CvDealAI::IsMakeOfferForOpenBordersExchange(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Logic for when THIS AI wants to make a RA is in the Diplo AI
-
-	// Can we actually complete this deal?
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_DEFENSIVE_PACT))
-	{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_OPEN_BORDERS))
 		return false;
-	}
 
-	if (!GetPlayer()->GetDiplomacyAI()->IsWantsDefensivePactWithPlayer(eOtherPlayer))
-	{
+	if (!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_OPEN_BORDERS))
 		return false;
-	}
-	if (!GET_PLAYER(eOtherPlayer).isHuman(ISHUMAN_AI_DIPLOMACY) && !GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->IsWantsDefensivePactWithPlayer(GetPlayer()->GetID()))
-	{
-		return false;
-	}
 
 	// Seed the deal with the item we want
-	pDeal->AddDefensivePact(GetPlayer()->GetID(), GC.getGame().GetDealDuration());
-	pDeal->AddDefensivePact(eOtherPlayer, GC.getGame().GetDealDuration());
+	pDeal->AddOpenBorders(GetPlayer()->GetID(), GC.getGame().GetDealDuration());
+	pDeal->AddOpenBorders(eOtherPlayer, GC.getGame().GetDealDuration());
 
 	// AI evaluation
 	bool bUselessReferenceVariable = false;
@@ -5894,91 +6066,14 @@ bool CvDealAI::IsMakeOfferForDefensivePact(PlayerTypes eOtherPlayer, CvDeal* pDe
 	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 }
 
-/// A good time to make an offer to buy or sell a city?
-bool CvDealAI::IsMakeOfferForCityExchange(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+/// A good time to make an offer to get Open Borders?
+bool CvDealAI::IsMakeOfferForOpenBorders(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Don't ask for a city if we're hostile or planning a war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE || eApproach == CIV_APPROACH_GUARDED)
-	{
+	if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_OPEN_BORDERS))
 		return false;
-	}
 
-	int iCityLoop = 0;
-	CvCity* pBestBuyCity = NULL;
-	int iBestBuyCity = 120; //initial value, deal must be good to justify building a courthouse 
-	CvCity* pBestSellCity = NULL;
-	int iBestSellCity = 150; //initial value, they must overpay a lot
-
-	//check their cities
-	for (CvCity* pTheirCity = GET_PLAYER(eOtherPlayer).firstCity(&iCityLoop); pTheirCity != NULL; pTheirCity = GET_PLAYER(eOtherPlayer).nextCity(&iCityLoop))
-	{
-
-		if(pDeal->IsPossibleToTradeItem(eOtherPlayer, m_pPlayer->GetID(), TRADE_ITEM_CITIES, pTheirCity->getX(), pTheirCity->getY()))
-		{
-			int iMyPrice = GetCityValueForDeal(pTheirCity, GetPlayer()->GetID());
-			int iTheirPrice = GetCityValueForDeal(pTheirCity, eOtherPlayer);
-
-			// Prevent integer overflow when multiplying by 100
-			int iBuyRatio = 0;
-			if(iMyPrice != INT_MAX && iTheirPrice != INT_MAX && iMyPrice <= INT_MAX/100)
-			{
-				iBuyRatio = (iMyPrice*100)/max(1,iTheirPrice);
-			}
-			if(iMyPrice!=INT_MAX && iTheirPrice!=INT_MAX && iBuyRatio>iBestBuyCity)
-			{
-				pBestBuyCity = pTheirCity;
-				iBestBuyCity = iBuyRatio;
-			}
-		}
-	}
-	
-	if (pBestBuyCity == NULL)
-	{
-		pDeal->ClearItems();
-		return false;
-	}
-	else
-	{
-		pDeal->AddCityTrade(eOtherPlayer, pBestBuyCity->GetID());
-	}
-
-	//check my cities
-	for(CvCity* pMyCity = GetPlayer()->firstCity(&iCityLoop); pMyCity != NULL; pMyCity = GetPlayer()->nextCity(&iCityLoop))
-	{
-
-		if(pDeal->IsPossibleToTradeItem(m_pPlayer->GetID(), eOtherPlayer, TRADE_ITEM_CITIES, pMyCity->getX(), pMyCity->getY()))
-		{
-			int iMyPrice = GetCityValueForDeal(pMyCity, m_pPlayer->GetID());
-			int iTheirPrice = GetCityValueForDeal(pMyCity, eOtherPlayer);
-
-			// Prevent integer overflow when multiplying by 100
-			int iSellRatio = 0;
-			if(iMyPrice != INT_MAX && iTheirPrice != INT_MAX && iTheirPrice <= INT_MAX/100)
-			{
-				iSellRatio = (iTheirPrice*100)/max(1,iMyPrice);
-			}
-			if(iMyPrice!=INT_MAX && iTheirPrice!=INT_MAX && iSellRatio>iBestSellCity)
-			{
-				pBestSellCity = pMyCity;
-				iBestSellCity = iSellRatio;
-			}
-		}
-	}
-
-	if(pBestSellCity == NULL)
-	{
-		pDeal->ClearItems();
-		return false;
-	}
-	else
-	{
-		//ok, everything is good
-		pDeal->AddCityTrade(m_pPlayer->GetID(), pBestSellCity->GetID());
-	}
+	// Seed the deal with the item we want
+	pDeal->AddOpenBorders(eOtherPlayer, GC.getGame().GetDealDuration());
 
 	// AI evaluation
 	bool bUselessReferenceVariable = false;
@@ -5988,279 +6083,65 @@ bool CvDealAI::IsMakeOfferForCityExchange(PlayerTypes eOtherPlayer, CvDeal* pDea
 	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 }
 
-/// A good time to make an offer to start a war?
-bool CvDealAI::IsMakeOfferForThirdPartyWar(PlayerTypes eOtherPlayer, CvDeal* pDeal)
+/// A good time to make an offer for someone's extra Luxury?
+bool CvDealAI::IsMakeOfferForLuxuryResource(PlayerTypes eOtherPlayer, CvDeal* pDeal)
 {
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
+	ResourceTypes eLuxuryFromThem = NO_RESOURCE;
+	int iBestValue = 20;
 
-	if(eOtherPlayer == NO_PLAYER)
+	// See if the other player has a Resource to trade
+	int iDuration = GC.getGame().GetDealDuration();
+	for (int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
 	{
-		return false;
-	}
-	
-	// Don't ask humans' AI teammates
-	if (GET_PLAYER(eOtherPlayer).IsAITeammateOfHuman())
-	{
-		return false;
-	}
-
-	// Don't ask for a war if we're hostile or planning a war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE || eApproach == CIV_APPROACH_GUARDED)
-	{
-		return false;
-	}
-
-	// If we aren't at war, also buck on deceptive. Otherwise we want allies ASAP.
-	if (!GetPlayer()->IsAtWarAnyMajor() && eApproach == CIV_APPROACH_DECEPTIVE)
-		return false;
-
-	// Don't ask for war if they are weaker than us
-	if (GetPlayer()->GetDiplomacyAI()->GetMilitaryStrengthComparedToUs(eOtherPlayer) < STRENGTH_AVERAGE && GetPlayer()->GetDiplomacyAI()->GetEconomicStrengthComparedToUs(eOtherPlayer) < STRENGTH_AVERAGE)
-	{
-		return false;
-	}
-
-	// Don't ask for war if we are in a DoF (we'll do the 'free' method instead)
-	if(GetPlayer()->GetDiplomacyAI()->IsDoFAccepted(eOtherPlayer))
-	{
-		return false;
-	}
-
-	//Don't offer if we have a DP.
-	if (GET_TEAM(GetPlayer()->getTeam()).IsHasDefensivePact(GET_PLAYER(eOtherPlayer).getTeam()))
-	{
-		return false;
-	}
-
-	//Asking a vassal? Abort!
-	if(GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).IsVassalOfSomeone())
-	{
-		return false;
-	}
-	//Vassals asking? Nope!
-	if(GET_TEAM(GetPlayer()->getTeam()).IsVassalOfSomeone())
-	{
-		return false;
-	}
-
-	int iWarValue = 0;
-	int iBestValue = 0;
-	TeamTypes eBestTeam = NO_TEAM;
-
-	// find the first player associated with the team
-	for (int iI = 0; iI < MAX_CIV_PLAYERS; iI++)
-	{
-		PlayerTypes eAgainstPlayer = (PlayerTypes)iI;
-		if (eAgainstPlayer == NO_PLAYER)
-		{
-			continue;
-		}
-		//Is minor? Don't do it! (Too easy to wiggle out of)
-		if(GET_PLAYER(eAgainstPlayer).isMinorCiv())
-		{
-			continue;
-		}
-		//Is our major approach friendly? Don't do it!
-		if(GET_PLAYER(eAgainstPlayer).isMajorCiv() && GetPlayer()->GetDiplomacyAI()->GetCivApproach(eAgainstPlayer) > CIV_APPROACH_GUARDED)
-		{
-			continue;
-		}
-		// Can we actually complete this deal?
-		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_THIRD_PARTY_WAR, GET_PLAYER(eAgainstPlayer).getTeam()))
+		ResourceTypes eResource = (ResourceTypes) iResourceLoop;
+		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESOURCES, eResource))
 			continue;
 
-		iWarValue = GetThirdPartyWarValue(false, eOtherPlayer, GET_PLAYER(eAgainstPlayer).getTeam());
-		if(iWarValue != INT_MAX && iWarValue > iBestValue)
-		{
-			eBestTeam = GET_PLAYER(eAgainstPlayer).getTeam();
-			iBestValue = iWarValue;
-		}
-	}
-
-	if(eBestTeam == NO_TEAM)
-	{
-		return false;
-	}
-	else
-	{
-		pDeal->AddThirdPartyWar(eOtherPlayer, eBestTeam);
-	}
-
-	// AI evaluation
-	bool bUselessReferenceVariable = false;
-	bool bCantMatchOffer = false;
-	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-}
-
-/// A good time to make an offer for a Peace Deal?
-bool CvDealAI::IsMakeOfferForThirdPartyPeace(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-	
-	if(eOtherPlayer == NO_PLAYER)
-	{
-		return false;
-	}
-	//Friends? We overlook friendly wars.
-	if(GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer) == CIV_APPROACH_FRIENDLY)
-	{
-		return false;
-	}
-	// Don't ask for peace if we are in a DoF
-	if(GetPlayer()->GetDiplomacyAI()->IsDoFAccepted(eOtherPlayer))
-	{
-		return false;
-	}
-
-	//Asking a vassal? Abort!
-	if(GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).IsVassalOfSomeone())
-	{
-		return false;
-	}
-	//Vassals asking? Nope!
-	if(GET_TEAM(GetPlayer()->getTeam()).IsVassalOfSomeone())
-	{
-		return false;
-	}
-
-	int iWarValue = 0;
-	int iBestValue = 0;
-	TeamTypes eBestTeam = NO_TEAM;
-
-	// find the first player associated with the team
-	for (int iI = 0; iI < MAX_CIV_PLAYERS; iI++)
-	{
-		PlayerTypes eAgainstPlayer = (PlayerTypes)iI;
-		if (eAgainstPlayer == NO_PLAYER)
-		{
+		// Only look at Luxuries
+		const CvResourceInfo* pkResourceInfo = GC.getResourceInfo(eResource);
+		if (pkResourceInfo->getResourceUsage() != RESOURCEUSAGE_LUXURY)
 			continue;
-		}
-		//Minor Civ? Only if allies or protective
-		if(GET_PLAYER(eAgainstPlayer).isMinorCiv() && (!GET_PLAYER(eAgainstPlayer).GetMinorCivAI()->IsAllies(GetPlayer()->GetID())))
-		{
+
+		// One copy is enough
+		if (m_pPlayer->getNumResourceAvailable(eResource, true) > 0)
 			continue;
-		}
-		//Minor civ? Only if we're not out for conquest.
-		if(GET_PLAYER(eAgainstPlayer).isMinorCiv() && (GetPlayer()->GetDiplomacyAI()->GetCivApproach(eAgainstPlayer) == CIV_APPROACH_WAR))
-		{
+
+		// Don't ask if they have only one copy
+		if (GET_PLAYER(eOtherPlayer).getNumResourceAvailable(eResource, false) <= 1)
 			continue;
-		}
-		//Is our approach of the player we're asking about bad? Don't do it!
-		if(!GET_PLAYER(eAgainstPlayer).isMinorCiv() && GetPlayer()->GetDiplomacyAI()->GetCivApproach(eAgainstPlayer) < CIV_APPROACH_DECEPTIVE)
-		{
+
+		// Is it possible to trade that item?
+		if (!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_RESOURCES, eResource, 1))
 			continue;
-		}
-		// Can we actually complete this deal?
-		if(pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_THIRD_PARTY_PEACE, GET_PLAYER(eAgainstPlayer).getTeam()))
+
+		// Can we strike a deal with the other AI?
+		if (GetTradeItemValue(TRADE_ITEM_RESOURCES, false, eOtherPlayer, eResource, 1, -1, false, iDuration, /* bIsAIOffer*/ true, /*bEqualize*/ true) == INT_MAX)
+			continue;
+
+		// Let's try to get the resource that's most valuable to us (do not do bEqualize here)
+		int iItemValue = GetTradeItemValue(TRADE_ITEM_RESOURCES, false, eOtherPlayer, eResource, 1, -1, false, iDuration, /* bIsAIOffer*/ true, /*bEqualize*/ false);
+		if (iItemValue != INT_MAX && iItemValue > iBestValue)
 		{
-			iWarValue = GetThirdPartyPeaceValue(false, eOtherPlayer, GET_PLAYER(eAgainstPlayer).getTeam());
-			if(iWarValue!=INT_MAX && iWarValue > iBestValue)
-			{
-				eBestTeam = GET_PLAYER(eAgainstPlayer).getTeam();
-				iBestValue = iWarValue;
-			}	
-		}
-	}
-	int iPeaceDuration = GC.getGame().getGameSpeedInfo().getPeaceDealDuration();
-	if(eBestTeam == NO_TEAM)
-	{
-		return false;
-	}
-	else
-	{
-		pDeal->AddThirdPartyPeace(eOtherPlayer, eBestTeam, iPeaceDuration);
-	}
-
-
-	// AI evaluation
-	bool bUselessReferenceVariable = false;
-	bool bCantMatchOffer = false;
-	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-}
-
-/// A good time to make an offer for a Peace Deal?
-bool CvDealAI::IsMakeOfferForVote(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
-	if(!pLeague)
-	{
-		return false;
-	}
-	
-	if(eOtherPlayer == NO_PLAYER)
-	{
-		return false;
-	}
-	//Friends?
-	if(GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer) < CIV_APPROACH_AFRAID)
-	{
-		return false;
-	}
-	if (!GET_PLAYER(eOtherPlayer).GetLeagueAI()->CanCommitVote(GetPlayer()->GetID()))
-	{
-		return false;
-	}
-	//Asking a vassal? Abort!
-	if(GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).IsVassalOfSomeone())
-	{
-		return false;
-	}
-	//Vassals asking? Nope!
-	if(GET_TEAM(GetPlayer()->getTeam()).IsVassalOfSomeone())
-	{
-		return false;
-	}
-
-	int iBestValue = 0;
-	int iBestProposal = -1;
-	int iProposalID = -1;
-	int iVoteChoice = -1;
-	int iNumVotes = -1;
-	bool bRepeal = false;
-	CvLeagueAI::VoteCommitmentList vDesiredCommitments = GetPlayer()->GetLeagueAI()->GetDesiredVoteCommitments(eOtherPlayer);
-	for (CvLeagueAI::VoteCommitmentList::iterator it = vDesiredCommitments.begin(); it != vDesiredCommitments.end(); ++it)
-	{
-		iProposalID = it->iResolutionID;
-		iVoteChoice = it->iVoteChoice;
-		iNumVotes = it->iNumVotes;
-		bRepeal = !it->bEnact;
-
-		if (iProposalID != -1 && pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_VOTE_COMMITMENT, iProposalID, iVoteChoice, iNumVotes, bRepeal))
-		{
-			int iItemValue = GetTradeItemValue(TRADE_ITEM_VOTE_COMMITMENT, /*bFromMe*/ false, eOtherPlayer, iProposalID, iVoteChoice, iNumVotes, bRepeal, -1, true);
-			if(iItemValue!=INT_MAX && iItemValue > iBestValue)
-			{
-				iBestProposal = iProposalID;
-				iBestValue = iItemValue;
-			}
+			eLuxuryFromThem = eResource;
+			iBestValue = iItemValue;
 		}
 	}
 
-	if(iBestProposal == -1)
+	// Extra Luxury found!
+	if (eLuxuryFromThem != NO_RESOURCE)
 	{
-		return false;
-	}
-	else
-	{
-		pDeal->AddVoteCommitment(eOtherPlayer, iProposalID, iVoteChoice, iNumVotes, bRepeal);
+		// Seed the deal with the item we want
+		pDeal->AddResourceTrade(eOtherPlayer, eLuxuryFromThem, 1, iDuration);
+
+		// AI evaluation
+		bool bUselessReferenceVariable = false;
+		bool bCantMatchOffer = false;
+		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, /*bDontChangeMyExistingItems*/ bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
+
+		return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
 	}
 
-	// AI evaluation
-	bool bUselessReferenceVariable = false;
-	bool bCantMatchOffer = false;
-	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
+	return false;
 }
 
 /// This function called when human player enters diplomacy
@@ -6385,22 +6266,19 @@ DemandResponseTypes CvDealAI::GetRequestForHelpResponse(CvDeal* pDeal) const
 	bool bGiveUpOneTech = false;
 
 	// Too soon for another help request?
-	if(pDiploAI->IsHelpRequestTooSoon(eFromPlayer))
+	if (pDiploAI->IsHelpRequestTooSoon(eFromPlayer))
 		return DEMAND_RESPONSE_GIFT_REFUSE_TOO_SOON;
 
 	// Not too soon for a help request
 	else
 	{
 		// Deal valued impossible?
-		if (GET_PLAYER(eMyPlayer).GetDealAI()->GetDealValue(pDeal) == INT_MAX)
-		{
+		if (GetDealValue(pDeal) == INT_MAX)
 			return DEMAND_RESPONSE_GIFT_REFUSE_TOO_MUCH;
-		}
+
 		// Deceptive AIs won't ever accept a help request
 		if (pDiploAI->GetCivApproach(eFromPlayer) <= CIV_APPROACH_DECEPTIVE)
-		{
 			return DEMAND_RESPONSE_GIFT_REFUSE_TOO_MUCH;
-		}
 
 		int iOddsOfGivingIn = pDiploAI->GetLoyalty() * 10;	// initial odds of giving in are loyalty * 10
 
@@ -7260,7 +7138,7 @@ int CvDealAI::GetRevokeVassalageValue(bool bFromMe, PlayerTypes eOtherPlayer, bo
 		//War? Refuse if we're not losing badly.
 		if (bWar)
 		{
-			if (m_pDiploAI->GetWarScore(eOtherPlayer) >= -75)
+			if (GetPlayer()->GetWarScore(eOtherPlayer) >= -75)
 			{
 				return INT_MAX;
 			}
@@ -7471,284 +7349,6 @@ int CvDealAI::GetRevokeVassalageValue(bool bFromMe, PlayerTypes eOtherPlayer, bo
 	return iItemValue;
 }
 
-/// A good time to offer for World Map?
-bool CvDealAI::IsMakeOfferForMaps(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Don't ask for a map if we're hostile
-	if (GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer) == CIV_APPROACH_HOSTILE)
-	{
-		return false;
-	}
-
-	// Can we actually complete this deal?
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_MAPS))
-	{
-		return false;
-	}
-
-	// Do we actually want Maps from this other Player?
-	if(GetPlayer()->GetDiplomacyAI()->WantsMapsFromPlayer(eOtherPlayer))
-	{
-		// Seed the deal with the item we want
-		pDeal->AddMapTrade(eOtherPlayer);
-
-		// AI evaluation
-		bool bUselessReferenceVariable = false;
-		bool bCantMatchOffer = false;
-		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-		return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-	}
-	return false;
-}
-
-/// A good time to make an offer for technology?
-bool CvDealAI::IsMakeOfferForTech(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Don't ask for Technology if we're hostile or planning war
-	CivApproachTypes eApproach = GetPlayer()->GetDiplomacyAI()->GetCivApproach(eOtherPlayer);
-	if (eApproach <= CIV_APPROACH_HOSTILE || eApproach == CIV_APPROACH_GUARDED)
-	{
-		return false;
-	}
-
-	//No current research? We may have just finished something.
-	if(GetPlayer()->GetPlayerTechs()->GetCurrentResearch() == NO_TECH)
-	{
-		return false;
-	}
-	//No current research? We may have just finished something.
-	if(GET_PLAYER(eOtherPlayer).GetPlayerTechs()->GetCurrentResearch() == NO_TECH)
-	{
-		return false;
-	}
-
-	int iTechLoop = 0;
-	TechTypes eTech;
-	TechTypes eTechWeWant = NO_TECH;
-
-	int iBestValue = 0;
-	// See if the other player has a technology to trade
-	for(iTechLoop = 0; iTechLoop < GC.getNumTechInfos(); iTechLoop++)
-	{
-		eTech = (TechTypes) iTechLoop;
-
-		int iValue = 0;
-		// Let's not ask for the tech we're currently researching
-		if(eTech == GetPlayer()->GetPlayerTechs()->GetCurrentResearch())
-		{
-			continue;
-		}
-
-		if(!GetPlayer()->GetPlayerTechs()->IsResearch())
-		{
-			continue;
-		}
-		if(!GET_PLAYER(eOtherPlayer).GetPlayerTechs()->IsResearch())
-		{
-			continue;
-		}
-		if(eTech == GET_PLAYER(eOtherPlayer).GetPlayerTechs()->GetCurrentResearch())
-		{
-			continue;
-		}
-		// don't do the expensive turn calculation for techs that can't be traded anyway
-		if(!GetPlayer()->GetPlayerTechs()->CanResearch(eTech))
-			continue;
-
-		// Can they sell that tech?
-		if(pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_TECHS, eTech))
-		{
-			iValue = GetTechValue(eTech, false, eOtherPlayer);
-			if(iValue > iBestValue)
-			{
-				eTechWeWant = eTech;
-				iBestValue = iValue;
-			}
-		}
-	}
-
-	// TECH FOUND!
-	if(eTechWeWant != NO_TECH)
-	{
-		// Seed the deal with the item we want
-		pDeal->AddTechTrade(eOtherPlayer, eTechWeWant);
-
-		// AI evaluation
-		bool bUselessReferenceVariable = false;
-		bool bCantMatchOffer = false;
-		bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-		return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-	}
-
-	return false;
-}
-
-/// A good time to make an offer for Vassalage?
-bool CvDealAI::IsMakeOfferForVassalage(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	// Human teams don't get asked for vassalage
-	if(GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).isHuman(ISHUMAN_AI_DIPLOMACY))
-	{
-		return false;
-	}
-
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_VASSALAGE))
-	{
-		return false;
-	}
-
-	if (m_pPlayer->IsAtWarWith(eOtherPlayer))
-	{
-		return false;
-	}
-
-	// we don't want to do it?
-	if (!GetPlayer()->GetDiplomacyAI()->IsVassalageAcceptable(eOtherPlayer, true))
-	{
-		return false;
-	}
-
-	// they don't want to do it?
-	if (!GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->IsVassalageAcceptable(GetPlayer()->GetID(), false))
-	{
-		return false;
-	}
-	
-	// Seed the deal with the item we want
-	pDeal->AddVassalageTrade(eOtherPlayer);
-
-	// AI evaluation
-	bool bUselessReferenceVariable = false;
-	bool bCantMatchOffer = false;
-	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-}
-
-/// A good time to make an offer for Vassalage?
-bool CvDealAI::IsMakeOfferToBecomeVassal(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	if (!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_VASSALAGE))
-	{
-		return false;
-	}
-
-	if (m_pPlayer->IsAtWarWith(eOtherPlayer))
-	{
-		return false;
-	}
-
-	// we don't want to do it?
-	if (!GetPlayer()->GetDiplomacyAI()->IsVassalageAcceptable(eOtherPlayer, false))
-	{
-		return false;
-	}
-
-	// they don't want to do it?
-	if (!GET_PLAYER(eOtherPlayer).isHuman(ISHUMAN_AI_DIPLOMACY) && !GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->IsVassalageAcceptable(GetPlayer()->GetID(), true))
-	{
-		return false;
-	}
-
-	// Seed the deal with the item we want
-	pDeal->AddVassalageTrade(GetPlayer()->GetID());
-
-	// AI evaluation
-	bool bUselessReferenceVariable = false;
-	bool bCantMatchOffer = false;
-	bool bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-
-	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-}
-
-bool CvDealAI::IsMakeOfferForRevokeVassalage(PlayerTypes eOtherPlayer, CvDeal* pDeal)
-{
-	PRECONDITION(eOtherPlayer >= 0);
-	PRECONDITION(eOtherPlayer < MAX_MAJOR_CIVS);
-
-	//If the other player has no vassals...
-	if(GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).GetNumVassals() <= 0)
-	{
-		return false;
-	}
-
-	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_VASSALAGE_REVOKE))
-	{
-		return false;
-	}
-
-	bool bWorthIt = false;
-	for(int iTeamLoop= 0; iTeamLoop < MAX_TEAMS; iTeamLoop++)
-	{
-		TeamTypes eLoopTeam = (TeamTypes) iTeamLoop;
-
-		// Ignore minors.
-		if(!GET_TEAM(eLoopTeam).isMinorCiv())
-		{
-			// Is eLoopTeam the vassal of them?
-			if(GET_TEAM(eLoopTeam).IsVassal(GET_PLAYER(eOtherPlayer).getTeam()))
-			{
-				if(GET_TEAM(eLoopTeam).isAlive())
-				{
-					const vector<PlayerTypes>& vVassalTeam = GET_TEAM(eLoopTeam).getPlayers();
-					for (size_t iPlayerLoop = 0; iPlayerLoop < vVassalTeam.size(); ++iPlayerLoop)
-					{
-						PlayerTypes eVassalPlayer = vVassalTeam[iPlayerLoop];
-
-						// Check if this player actually wants to be free of their vassalage.
-						// If not, we never consider freeing the team worth it and exit immediately.
-						// 
-						// Note: Any one player not wanting to be free is enough for us to disregard the rest of the team.
-						if (!GET_PLAYER(eVassalPlayer).GetDiplomacyAI()->IsEndVassalageWithPlayerAcceptable(eOtherPlayer))
-						{
-							bWorthIt = false;
-							break;
-						}
-						// Now check if we actually care about this player.
-						// 
-						// Note: We only need to care for one player on the team to consider freeing the team.
-						if (!bWorthIt)
-						{
-							bWorthIt = (GetPlayer()->GetDiplomacyAI()->GetCivOpinion(eVassalPlayer) >= CIV_OPINION_FRIEND)
-								|| (GetPlayer()->GetDiplomacyAI()->GetCivOpinion(eVassalPlayer) >= CIV_OPINION_FAVORABLE
-									&& GetPlayer()->GetDiplomacyAI()->IsDoFAccepted(eVassalPlayer)
-									&& GetPlayer()->GetDiplomacyAI()->GetCivApproach(eVassalPlayer) == CIV_APPROACH_FRIENDLY)
-								|| (GetPlayer()->GetDiplomacyAI()->WasResurrectedBy(eVassalPlayer)
-									|| GetPlayer()->GetDiplomacyAI()->IsMasterLiberatedMeFromVassalage(eVassalPlayer));
-						}
-					}
-				}
-			}
-		}
-	}
-	bool bDealAcceptable = false;
-	bool bCantMatchOffer = false;
-	if(bWorthIt)
-	{
-		// Seed the deal with the item we want
-		pDeal->AddRevokeVassalageTrade(eOtherPlayer);
-		// AI evaluation
-		bool bUselessReferenceVariable = false;
-		bDealAcceptable = DoEqualizeDeal(pDeal, eOtherPlayer, bUselessReferenceVariable, bCantMatchOffer);	// Change the deal as necessary to make it work
-	}
-
-	return bDealAcceptable && !bCantMatchOffer && pDeal->GetNumItems() > 0;
-}
-
 /// See if adding Maps to their side of the deal helps even out pDeal
 void CvDealAI::DoAddMapsToThem(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValue, int iThresholdValue)
 {
@@ -7875,7 +7475,7 @@ void CvDealAI::DoAddTechToThem(CvDeal* pDeal, PlayerTypes eThem, int& iTotalValu
 			}
 			// Sort the vector based on value to get the best possible item to trade.
 			viTradeValues.StableSortItems();
-			if(viTradeValues.size() > 0)
+			if(!viTradeValues.empty())
 			{
 				for(int iRanking = 0; iRanking < viTradeValues.size(); iRanking++)
 				{

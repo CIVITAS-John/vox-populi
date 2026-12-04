@@ -18,14 +18,10 @@ UPDATE Beliefs
 SET
 	SpreadStrengthModifier = 0,
 	InquisitorCostModifier = -33,
-	HappinessFromForeignSpies = 2,
-	SpyPressure = 8 -- number of full city pressure applied to target city
+	HappinessFromSpies = 2,
+	EspionageNetworkPoints = 8,
+	SpyPressureErosion = 4 -- 4x Gamespeeds.ReligiousPressureAdjacentCity = -26 per turn (Standard Speed) 
 WHERE Type = 'BELIEF_RELIGIOUS_TEXTS';
-
-INSERT INTO Belief_YieldFromRemoveHeresy
-	(BeliefType, YieldType, Yield)
-VALUES
-	('BELIEF_RELIGIOUS_TEXTS', 'YIELD_GOLD', 25);
 
 -- Reliquary (now Mendicancy)
 UPDATE Beliefs
@@ -95,24 +91,18 @@ WHERE Type NOT IN (
 );
 
 -- Religious Unity (now Universalism)
-UPDATE Beliefs SET FriendlyCityStateSpreadModifier = 0 WHERE Type = 'BELIEF_RELIGIOUS_UNITY';
+UPDATE Beliefs
+SET
+	FriendlyCityStateSpreadModifier = 0,
+	HappinessPerCity = 1
+WHERE Type = 'BELIEF_RELIGIOUS_UNITY';
 
 INSERT INTO Belief_YieldPerOtherReligionFollower
 	(BeliefType, YieldType, Yield)
 VALUES
-	('BELIEF_RELIGIOUS_UNITY', 'YIELD_PRODUCTION', 5),
-	('BELIEF_RELIGIOUS_UNITY', 'YIELD_SCIENCE', 5);
-
-INSERT INTO Belief_YieldChangePerXForeignFollowers
-	(BeliefType, YieldType, ForeignFollowers)
-VALUES
-	('BELIEF_RELIGIOUS_UNITY', 'YIELD_GOLD', 10),
-	('BELIEF_RELIGIOUS_UNITY', 'YIELD_FAITH', 10);
-
-INSERT INTO Belief_YieldPerScience
-	(BeliefType, YieldType, Yield)
-VALUES
-	('BELIEF_RELIGIOUS_UNITY', 'YIELD_FAITH', 15);
+	('BELIEF_RELIGIOUS_UNITY', 'YIELD_FAITH', 4),
+	('BELIEF_RELIGIOUS_UNITY', 'YIELD_PRODUCTION', 4),
+	('BELIEF_RELIGIOUS_UNITY', 'YIELD_SCIENCE', 4);
 
 -- Heathen Conversion (now Zealotry)
 UPDATE Beliefs
@@ -134,3 +124,32 @@ INSERT INTO Belief_EraFaithUnitPurchase
 SELECT
 	'BELIEF_HEATHEN_CONVERSION', Type
 FROM Eras;
+
+-- Animism
+INSERT INTO Belief_FreePromotions
+	(BeliefType, PromotionType)
+VALUES
+	('BELIEF_ANIMISM', 'PROMOTION_ANIMISM');
+
+INSERT INTO Belief_LakePlotYield
+	(BeliefType, YieldType, Yield)
+VALUES
+	('BELIEF_ANIMISM', 'YIELD_FOOD', 1),
+	('BELIEF_ANIMISM', 'YIELD_CULTURE', 1);
+
+INSERT INTO Belief_UnimprovedFeatureYieldChanges
+	(BeliefType, FeatureType, YieldType, Yield)
+SELECT
+	'BELIEF_ANIMISM', f.Type, y.Type, 1
+FROM Features f, Yields y
+WHERE y.Type IN ('YIELD_FOOD', 'YIELD_CULTURE')
+AND f.NaturalWonder = 0;
+
+-- some natural wonders can be improved in modmods
+INSERT INTO Belief_FeatureYieldChanges
+	(BeliefType, FeatureType, YieldType, Yield)
+SELECT
+	'BELIEF_ANIMISM', f.Type, y.Type, 1
+FROM Features f, Yields y
+WHERE y.Type IN ('YIELD_FOOD', 'YIELD_CULTURE')
+AND f.NaturalWonder = 1;

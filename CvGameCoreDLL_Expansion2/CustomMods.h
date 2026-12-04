@@ -22,8 +22,8 @@
  ****************************************************************************
  ****************************************************************************/
 #define MOD_DLL_GUID {0xbf9bf7f0, 0xe078, 0x4d4e, { 0x8a, 0x3e, 0x84, 0x71, 0x2f, 0x85, 0xaa, 0x2b }} //{BF9BF7F0-E078-4d4e-8A3E-84712F85AA2B}
-#define MOD_DLL_NAME "Community Patch v149 (PNM v51+)"
-#define MOD_DLL_VERSION_NUMBER ((uint) 149)
+#define MOD_DLL_NAME "Community Patch v152 (PNM v51+)"
+#define MOD_DLL_VERSION_NUMBER ((uint) 152)
 #define MOD_DLL_VERSION_STATUS ""			// a (alpha), b (beta) or blank (released)
 #define MOD_DLL_CUSTOM_BUILD_NAME ""
 
@@ -38,11 +38,14 @@
 // All changes added by VP that aren't covered by another CustomModOption
 #define MOD_BALANCE_VP												gCustomMods.isBALANCE_VP()
 
+// Enables runtime interoperability features to fix bugs and enhance multiplayer functionality
+#define MOD_BIN_HOOKS												gCustomMods.isBIN_HOOKS()
+
 // Adds the ability for AI players to contact human players in multiplayer with trade deals
 #define MOD_ACTIVE_DIPLOMACY										gCustomMods.isACTIVE_DIPLOMACY()
 
-// Enables runtime interoperability features for enhanced multiplayer functionality
-#define MOD_BIN_HOOKS												gCustomMods.isBIN_HOOKS()
+// Enables Squads for VP support
+#define MOD_SQUADS													gCustomMods.isSQUADS()
 
 // FUNCTIONALITY NOT GUARANTEED
 // Allows Steam achievements to be obtained in single player games despite the game being modded
@@ -54,12 +57,22 @@
 // Enables additional gamecore debugging functionality, but slows performance
 #define MOD_CORE_DEBUGGING											gCustomMods.isCORE_DEBUGGING()
 
-// Enables Squads for VP support
-#define MOD_SQUADS													gCustomMods.isSQUADS()
+// Enables writing gameplay statistics to a local SQLite database (stats.db) via SqliteLogger
+#define MOD_SQLITE_LOGGING											gCustomMods.isSQLITE_LOGGING()
 
-// Comment out this line to remove minidumps - see http://forums.civfanatics.com/showthread.php?t=498919
+// Makes the SQLite logger flush stats.db to disk on every commit (SQLite's default behavior). Slower, but the latest rows survive an OS crash or power loss
+#define MOD_SQLITE_LOGGING_DURABLE_WRITES							gCustomMods.isSQLITE_LOGGING_DURABLE_WRITES()
+
+// Minidumps are ON by default. Define DISABLE_MINIDUMP in the project settings to build
+// without them (mirrors DISABLE_CVASSERT); users can also opt out at runtime by creating
+// an empty file "crashlogs\nodumps.please" next to the game executable, or per user
+// with "CrashMiniDumps = 0" under [Vox Populi] in My Games\...\config.ini.
+// Minidumps only work on Windows for now.
+// See http://forums.civfanatics.com/showthread.php?t=498919
 // If minidumps are enabled, do NOT set GenerateDebugInfo=No (Props -> Config Props -> Linker -> Debugging)
+#if !defined(DISABLE_MINIDUMP) && defined(_WIN32)
 #define MOD_DEBUG_MINIDUMP
+#endif
 
 
 /////////////////////////////////////////
@@ -84,10 +97,16 @@
 // Defensive Pacts don't end if you declare war on civs, other than the player you made the agreement with of course
 #define MOD_CORE_PERSISTENT_DEFENSIVE_PACTS							gCustomMods.isCORE_PERSISTENT_DEFENSIVE_PACTS()
 
+// Vassals cannot vote for another player to achieve Diplomatic Victory
+#define MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES						gCustomMods.isCORE_NO_VASSAL_WORLD_LEADER_VOTES()
+
 // Great Engineers' Hurry Production produces completed buildings on the same turn as the Great Engineer is expended
 #define MOD_CORE_ENGINEER_HURRY										gCustomMods.isCORE_ENGINEER_HURRY()
 
-// Naval units cannot do ranged attacks from cities or passable improvements
+// Naval units cannot do ranged attacks from cities
+#define MOD_CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CITIES				gCustomMods.isCORE_NO_NAVAL_RANGED_ATTACKS_FROM_CITIES()
+
+// Naval units cannot do ranged attacks from passable improvements
 #define MOD_CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CANALS				gCustomMods.isCORE_NO_NAVAL_RANGED_ATTACKS_FROM_CANALS()
 
 // Prevents repairing improvements in foreign lands with Workers, blocking the pillage-repair loop exploit
@@ -164,6 +183,8 @@
 // When a Great Prophet spawns with a 100% spawn chance, any overflow Faith is kept, not discarded
 #define MOD_RELIGION_KEEP_PROPHET_OVERFLOW							gCustomMods.isRELIGION_KEEP_PROPHET_OVERFLOW()
 
+// Randomises religion choice if preferred religion is unavailable
+#define MOD_RELIGION_RANDOMISE										gCustomMods.isRELIGION_RANDOMISE()
 
 /////////////////////////////////////////
 // ENABLED PICK'N'MIX MODS
@@ -253,8 +274,6 @@
 // Removes religion preference
 // Kept the typo for backwards compatibility (sigh)
 #define MOD_RELIGION_NO_PREFERENCES									(gCustomMods.isRELIGION_NO_PREFERENCES() || gCustomMods.isRELIGION_NO_PREFERRENCES())
-// Randomises religion choice if preferred religion is unavailable
-#define MOD_RELIGION_RANDOMISE										gCustomMods.isRELIGION_RANDOMISE()
 
 // Send purchase notifications at every boundary and not just the first
 #define MOD_RELIGION_RECURRING_PURCHASE_NOTIFY						gCustomMods.isRELIGION_RECURRING_PURCHASE_NOTIFY()
@@ -304,6 +323,9 @@
 // Purchasing buildings with Gold instead invests in them, reducing their Production cost by 50% (25% for Wonders); also reduces the final Gold cost of buildings by 40%
 #define MOD_BALANCE_BUILDING_INVESTMENTS							gCustomMods.isBALANCE_BUILDING_INVESTMENTS()
 
+// Unit upgrade cost is the difference of base Production cost between the Unit and its upgraded version
+#define MOD_BALANCE_UNIT_UPGRADE_COST								gCustomMods.isBALANCE_UNIT_UPGRADE_COST()
+
 // Resources can give monopoly bonuses
 #define MOD_BALANCE_RESOURCE_MONOPOLIES								gCustomMods.isBALANCE_RESOURCE_MONOPOLIES()
 
@@ -328,6 +350,9 @@
 // Enables the Spy Point system and the number of spies scaling with map size
 #define MOD_BALANCE_SPY_POINTS										gCustomMods.isBALANCE_SPY_POINTS()
 
+// Removes coups against City-States
+#define MOD_BALANCE_NO_COUPS										gCustomMods.isBALANCE_NO_COUPS()
+
 // Enables VP-specific adjustments to air warfare, such as units and cities having air defense
 #define MOD_BALANCE_AIR_UNIT_CHANGES								gCustomMods.isBALANCE_AIR_UNIT_CHANGES()
 
@@ -337,7 +362,7 @@
 // Land COMBAT units blockade undefended adjacent tiles
 #define MOD_BALANCE_LAND_UNITS_ADJACENT_BLOCKADE					gCustomMods.isBALANCE_LAND_UNITS_ADJACENT_BLOCKADE()
 
-// Only units with UNITCOMBAT_RECON or UnitPromotions.GainsXPFromScouting (as well as city border growth) can claim Ancient Ruins
+// Only units with UnitPromotions.CanClaimGoody (as well as city border growth) can claim Ancient Ruins
 #define MOD_BALANCE_RECON_ONLY_ANCIENT_RUINS						gCustomMods.isBALANCE_RECON_ONLY_ANCIENT_RUINS()
 
 // Inquisitors don't block spread but instead reduce its effectiveness by 50%
@@ -381,8 +406,8 @@
 // Traits.NoTradeRouteProximityPenalty removes this malus if the player with the trait owns the origin or destination city
 #define MOD_BALANCE_TRADE_ROUTE_PROXIMITY_PENALTY					gCustomMods.isBALANCE_TRADE_ROUTE_PROXIMITY_PENALTY()
 
-// Players cannot send more than one Trade Route to the same destination city
-// Traits.NoAnnexing removes this restriction if the player with the trait owns the origin or destination city
+// Players cannot send more than one Gold Trade Route to the same destination city
+// Traits.NoTradeRouteDestinationRestriction removes this restriction if the player with the trait owns the origin or destination city
 #define MOD_BALANCE_TRADE_ROUTE_DESTINATION_RESTRICTION				gCustomMods.isBALANCE_TRADE_ROUTE_DESTINATION_RESTRICTION()
 
 // Allows for various consolation prizes when someone else beats a player to a World Wonder, instead of always converting to Gold
@@ -397,15 +422,21 @@
 // Workers receive a 50% work rate penalty for 50 turns when they are captured
 #define MOD_BALANCE_PRISONERS_OF_WAR								gCustomMods.isBALANCE_PRISONERS_OF_WAR()
 
-// Increases the Gold cost of buildings (1% per 3 Techs researched) and units (1% per 2 Techs researched); also decreases the final Gold cost of units by 20%
-#define MOD_BALANCE_PURCHASE_COST_ADJUSTMENTS						gCustomMods.isBALANCE_PURCHASE_COST_ADJUSTMENTS()
-
 // Vote Commitments cannot be cancelled by war; if the resolution becomes invalid, the votes are abstained instead of returned to the civ
 #define MOD_BALANCE_PERMANENT_VOTE_COMMITMENTS						gCustomMods.isBALANCE_PERMANENT_VOTE_COMMITMENTS()
 
-// Changes to City-State Quests (Faith Contest now based on followers converted, Kill City-State now mutual and solvable by allying both City-States)
+// Changes to City-State Quests:
+// * Faith Contest now based on followers converted instead of total Faith generated
+// * Kill City-State now mutual and solvable by allying both City-States
+// * Pledge to Protect prioritizes the most recent attacker if jerk status is active, then the most recent bully
+// * Denounce Major can target players with < 0 Influence other than the most recent bully
+// * Current friends are excluded when finding the most recent bully
+// * Spread Religion requires a city within Trade Route range and doesn't require founding
 // Also disables City-States' resistance to conversion if an active Spread Religion quest is being fulfilled (correct player and religion)
 #define MOD_BALANCE_QUEST_CHANGES									gCustomMods.isBALANCE_QUEST_CHANGES()
+
+// City-State units cannot enter Barbarian Encampments
+#define MOD_BALANCE_MINORS_CANNOT_ENTER_ENCAMPMENTS					gCustomMods.isBALANCE_MINORS_CANNOT_ENTER_ENCAMPMENTS()
 
 // Halves the pantheon follower reduction that occurs when a city receives pressure from an actual religion, making pantheons stick around a little longer
 #define MOD_BALANCE_RESILIENT_PANTHEONS								gCustomMods.isBALANCE_RESILIENT_PANTHEONS()
@@ -424,6 +455,9 @@
 
 // Pantheons can be picked even if they are already picked by someone else
 #define MOD_BALANCE_ANY_PANTHEON									gCustomMods.isBALANCE_ANY_PANTHEON()
+
+// Per city needs medians and modifiers are recalculated only on population change
+#define MOD_BALANCE_CACHE_CITY_MEDIAN								gCustomMods.isBALANCE_CACHE_CITY_MEDIAN()
 
 // City-State Influence scales with era and Yields scale with the City-State's number of cities
 #define MOD_BALANCE_CITY_STATE_SCALE								gCustomMods.isBALANCE_CITY_STATE_SCALE()
@@ -468,6 +502,9 @@
 
 // Players can pillage permanent improvements if at war
 #define MOD_BALANCE_PILLAGE_PERMANENT_IMPROVEMENTS					gCustomMods.isBALANCE_PILLAGE_PERMANENT_IMPROVEMENTS()
+
+// Increases the Gold cost of buildings (1% per 3 Techs researched) and units (1% per 2 Techs researched); also decreases the final Gold cost of units by 20%
+#define MOD_BALANCE_PURCHASE_COST_ADJUSTMENTS						gCustomMods.isBALANCE_PURCHASE_COST_ADJUSTMENTS()
 
 // Great Prophets spawn in a random city, partially based on Faith generation
 #define MOD_BALANCE_RANDOMIZED_GREAT_PROPHET_SPAWNS					gCustomMods.isBALANCE_RANDOMIZED_GREAT_PROPHET_SPAWNS()
@@ -690,10 +727,13 @@
 //   GameEvents.AiOverrideChooseNextTech.Add(function(iPlayer, bFreeTech) return iChoosenTech end)
 #define MOD_EVENTS_AI_OVERRIDE_TECH									gCustomMods.isEVENTS_AI_OVERRIDE_TECH()
 
-// Events sent to ascertain if a unit can airlift from/to a specific plot
+// Events sent to ascertain if a unit can airlift or sealift from/to a specific plot
 //   GameEvents.CanAirliftFrom.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end)
 //   GameEvents.CanAirliftTo.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end)
 #define MOD_EVENTS_AIRLIFT											gCustomMods.isEVENTS_AIRLIFT()
+//   GameEvents.CanSealiftFrom.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end)
+//   GameEvents.CanSealiftTo.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end)
+#define MOD_EVENTS_SEALIFT											gCustomMods.isEVENTS_SEALIFT()
 
 // Events sent to ascertain if an area can have civ specific resources and to place those resources
 //   GameEvents.AreaCanHaveAnyResource.Add(function(iPlayer, iArea) return true end)
@@ -734,9 +774,11 @@
 //   GameEvents.CitySoldBuilding.Add(function(iPlayer, iCity, iBuilding) end)
 #define MOD_EVENTS_CITY												gCustomMods.isEVENTS_CITY()
 	
-// Event sent to ascertain if a city can perform airlifts
+// Event sent to ascertain if a city can perform airlifts and sealifts
 //   GameEvents.CityCanAirlift.Add(function(iPlayer, iCity) return false end)
 #define MOD_EVENTS_CITY_AIRLIFT										gCustomMods.isEVENTS_CITY_AIRLIFT()
+//   GameEvents.CityCanSealift.Add(function(iPlayer, iCity) return false end)
+#define MOD_EVENTS_CITY_SEALIFT										gCustomMods.isEVENTS_CITY_SEALIFT()
 
 // Events sent to ascertain the bombard range for a city, and if indirect fire is allowed
 //   GameEvents.GetBombardRange.Add(function(iPlayer, iCity) return (-1 * GameDefines.CITY_ATTACK_RANGE) end)
@@ -1223,6 +1265,8 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_BattleStarted					"BattleStarted",				"iii"
 #define GAMEEVENT_CanAirliftFrom				"CanAirliftFrom",				"iiii"
 #define GAMEEVENT_CanAirliftTo					"CanAirliftTo",					"iiii"
+#define GAMEEVENT_CanSealiftFrom				"CanSealiftFrom",				"iiii"
+#define GAMEEVENT_CanSealiftTo					"CanSealiftTo",					"iiii"
 #define GAMEEVENT_CanDoCommand					"CanDoCommand",					"iiiiiiib"
 #define GAMEEVENT_CanHaveAnyUpgrade				"CanHaveAnyUpgrade",			"ii"
 #define GAMEEVENT_CanHavePromotion				"CanHavePromotion",				"iii"
@@ -1238,6 +1282,7 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_CityBoughtPlot				"CityBoughtPlot",				"iiiibb"
 #define GAMEEVENT_CityCanAcquirePlot			"CityCanAcquirePlot",			"iiii"
 #define GAMEEVENT_CityCanAirlift				"CityCanAirlift",				"ii"
+#define GAMEEVENT_CityCanSealift				"CityCanSealift",				"ii"
 #define GAMEEVENT_CityConnected					"CityConnected",				"iiiiib"
 #define GAMEEVENT_CityPuppeted					"CityPuppeted",					"ii"
 #define GAMEEVENT_CityConnections				"CityConnections",				"ib"
@@ -1261,7 +1306,7 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_EspionageResult				"EspionageResult",				"iiiii"
 #define GAMEEVENT_ElectionResultSuccess			"ElectionResultSuccess",		"iiiii"
 #define GAMEEVENT_ElectionResultFailure			"ElectionResultFailure",		"iiiii"
-#define GAMEEVENT_EspionageNotificationData		"EspionageNotificationData",	"iiiiiiiibiibi"
+#define GAMEEVENT_EspionageNotificationData		"EspionageNotificationData",	"iiiiiii"
 #define GAMEEVENT_EspionageState				"EspionageState",				"iiiii"
 #define GAMEEVENT_GetDiploModifier				"GetDiploModifier",				"iii"
 #define GAMEEVENT_GetBombardRange				"GetBombardRange",				"ii"
@@ -1417,7 +1462,7 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_EventUnitCreated			"EventUnitCreated", "iii"
 #define GAMEEVENT_CityFlipped				"CityFlipped", "iii"
 #define GAMEEVENT_CityFlipChance			"CityFlipChance", "ii"
-#define GAMEEVENT_CityFlipRecipientChance	"CityFlipChance", "iii"
+#define GAMEEVENT_CityFlipRecipientChance	"CityFlipRecipientChance", "iii"
 #define GAMEEVENT_PlayerAnarchy				"PlayerAnarchyBegins", "iii"
 
 // Serialization wrappers
@@ -1487,6 +1532,7 @@ void CheckSentinel(uint);
 
 
 // Class used to cache the database control settings and provide utility functions
+class CvLuaArgsHandle;
 class CustomMods {
 public:
 	CustomMods();
@@ -1517,12 +1563,14 @@ public:
 
 	// Keystone Options
 	MOD_OPT_DECL(BALANCE_VP);
-	MOD_OPT_DECL(ACTIVE_DIPLOMACY);
 	MOD_OPT_DECL(BIN_HOOKS);
+	MOD_OPT_DECL(ACTIVE_DIPLOMACY);
+	MOD_OPT_DECL(SQUADS);
 	MOD_OPT_DECL(ENABLE_ACHIEVEMENTS);
 	MOD_OPT_DECL(DIPLO_DEBUG_MODE);
 	MOD_OPT_DECL(CORE_DEBUGGING);
-	MOD_OPT_DECL(SQUADS);
+	MOD_OPT_DECL(SQLITE_LOGGING);
+	MOD_OPT_DECL(SQLITE_LOGGING_DURABLE_WRITES);
 
 	// Core Balance Changes
 	MOD_OPT_DECL(CORE_DELAYED_VISIBILITY);
@@ -1530,7 +1578,9 @@ public:
 	MOD_OPT_DECL(CORE_PUPPET_BUILDING_LIMITATIONS);
 	MOD_OPT_DECL(CORE_CIVILIANS_RETREAT_WITH_MILITARY);
 	MOD_OPT_DECL(CORE_PERSISTENT_DEFENSIVE_PACTS);
+	MOD_OPT_DECL(CORE_NO_VASSAL_WORLD_LEADER_VOTES);
 	MOD_OPT_DECL(CORE_ENGINEER_HURRY);
+	MOD_OPT_DECL(CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CITIES);
 	MOD_OPT_DECL(CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CANALS);
 	MOD_OPT_DECL(CORE_NO_REPAIRING_FOREIGN_LANDS);
 	MOD_OPT_DECL(CORE_NO_INTERMAJOR_UNIT_GIFTING);
@@ -1601,6 +1651,7 @@ public:
 	MOD_OPT_DECL(BALANCE_UNIQUE_BELIEFS_ONLY_FOR_CIV);
 	MOD_OPT_DECL(BALANCE_CULTURE_VICTORY_CHANGES);
 	MOD_OPT_DECL(BALANCE_BUILDING_INVESTMENTS);
+	MOD_OPT_DECL(BALANCE_UNIT_UPGRADE_COST);
 	MOD_OPT_DECL(BALANCE_RESOURCE_MONOPOLIES);
 	MOD_OPT_DECL(BALANCE_STRATEGIC_RESOURCE_MONOPOLIES);
 	MOD_OPT_DECL(BALANCE_HEAVY_TRIBUTE);
@@ -1609,6 +1660,7 @@ public:
 	MOD_OPT_DECL(BALANCE_CITY_STRENGTH_SWITCH);
 	MOD_OPT_DECL(BALANCE_RIVER_CITY_CONNECTIONS);
 	MOD_OPT_DECL(BALANCE_SPY_POINTS);
+	MOD_OPT_DECL(BALANCE_NO_COUPS);
 	MOD_OPT_DECL(BALANCE_AIR_UNIT_CHANGES);
 	MOD_OPT_DECL(BALANCE_RANGED_DEFENSE_UNIT_HEALTH);
 	MOD_OPT_DECL(BALANCE_LAND_UNITS_ADJACENT_BLOCKADE);
@@ -1631,15 +1683,16 @@ public:
 	MOD_OPT_DECL(BALANCE_FLIPPED_OPEN_BORDERS_TOURISM);
 	MOD_OPT_DECL(BALANCE_NO_WARTIME_CONCERT_TOURS);
 	MOD_OPT_DECL(BALANCE_PRISONERS_OF_WAR);
-	MOD_OPT_DECL(BALANCE_PURCHASE_COST_ADJUSTMENTS);
 	MOD_OPT_DECL(BALANCE_PERMANENT_VOTE_COMMITMENTS);
 	MOD_OPT_DECL(BALANCE_QUEST_CHANGES);
+	MOD_OPT_DECL(BALANCE_MINORS_CANNOT_ENTER_ENCAMPMENTS);
 	MOD_OPT_DECL(BALANCE_RESILIENT_PANTHEONS);
 
 	// Other Balance Options
 	MOD_OPT_DECL(BALANCE_ALTERNATE_ASSYRIA_TRAIT);
 	MOD_OPT_DECL(BALANCE_ALTERNATE_CELTS_TRAIT);
 	MOD_OPT_DECL(BALANCE_ANY_PANTHEON);
+	MOD_OPT_DECL(BALANCE_CACHE_CITY_MEDIAN);
 	MOD_OPT_DECL(BALANCE_CITY_STATE_SCALE);
 	MOD_OPT_DECL(BALANCE_CITY_STATE_TRAITS);
 	MOD_OPT_DECL(BALANCE_CITY_STATE_PERSONALITIES);
@@ -1655,6 +1708,7 @@ public:
 	MOD_OPT_DECL(BALANCE_PASSIVE_SPREAD_BY_CONNECTION);
 	MOD_OPT_DECL(BALANCE_PERMANENT_PANTHEONS);
 	MOD_OPT_DECL(BALANCE_PILLAGE_PERMANENT_IMPROVEMENTS);
+	MOD_OPT_DECL(BALANCE_PURCHASE_COST_ADJUSTMENTS);
 	MOD_OPT_DECL(BALANCE_RANDOMIZED_GREAT_PROPHET_SPAWNS);
 	MOD_OPT_DECL(BALANCE_RELAXED_BORDER_CHECK);
 	MOD_OPT_DECL(BALANCE_SANE_UNIT_MOVEMENT_COST);
@@ -1741,6 +1795,7 @@ public:
 	MOD_OPT_DECL(EVENTS_ACQUIRE_BELIEFS);
 	MOD_OPT_DECL(EVENTS_AI_OVERRIDE_TECH);
 	MOD_OPT_DECL(EVENTS_AIRLIFT);
+	MOD_OPT_DECL(EVENTS_SEALIFT);
 	MOD_OPT_DECL(EVENTS_AREA_RESOURCES);
 	MOD_OPT_DECL(EVENTS_BARBARIANS);
 	MOD_OPT_DECL(EVENTS_BATTLES);
@@ -1749,6 +1804,7 @@ public:
 	MOD_OPT_DECL(EVENTS_CIRCUMNAVIGATION);
 	MOD_OPT_DECL(EVENTS_CITY);
 	MOD_OPT_DECL(EVENTS_CITY_AIRLIFT);
+	MOD_OPT_DECL(EVENTS_CITY_SEALIFT);
 	MOD_OPT_DECL(EVENTS_CITY_BOMBARD);
 	MOD_OPT_DECL(EVENTS_CITY_BORDERS);
 	MOD_OPT_DECL(EVENTS_CITY_CAPITAL);

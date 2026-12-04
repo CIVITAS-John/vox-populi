@@ -202,22 +202,18 @@ bool LeagueHelpers::IsBuildingForTriggerBuiltAnywhere(BuildingTypes eBuilding)
 	}
 	return false;
 }
-bool LeagueHelpers::IsResolutionForTriggerActive(ResolutionTypes eType)
+bool CvLeague::IsResolutionForTriggerActive(ResolutionTypes eType) const
 {
-	if(eType != NO_RESOLUTION)
-	{
-		CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
-		const ActiveResolutionList& vActiveResolutions = pLeague->GetActiveResolutions();
-		for (ActiveResolutionList::const_iterator it = vActiveResolutions.begin(); it != vActiveResolutions.end(); ++it)
-		{
-			if (it->GetType() == eType)
-			{
-				return true;
-			}
-		}
+	if (eType == NO_RESOLUTION)
 		return false;
+
+	const ActiveResolutionList& vActiveResolutions = GetActiveResolutions();
+	for (ActiveResolutionList::const_iterator it = vActiveResolutions.begin(); it != vActiveResolutions.end(); ++it)
+	{
+		if (it->GetType() == eType)
+			return true;
 	}
-	return true;
+	return false;
 }
 
 
@@ -668,7 +664,7 @@ int CvVoterDecision::GetDecision()
 		}
 	}
 
-	if (vChoices.size() > 0)
+	if (!vChoices.empty())
 	{
 		vChoices.StableSortItems();
 		
@@ -754,7 +750,7 @@ std::vector<int> CvVoterDecision::GetTopVotedChoices(int iNumTopChoices)
 	}
 
 	std::vector<int> vTopChoices;
-	if (vChoices.size() > 0 && iNumTopChoices > 0)
+	if (!vChoices.empty() && iNumTopChoices > 0)
 	{
 		vChoices.StableSortItems();
 		int iCurrentWeight = 0;
@@ -812,7 +808,7 @@ int CvVoterDecision::GetVotesMarginOfTopChoice()
 	{
 		iDelta = GetVotesCastForChoice(vTopChoices[0]) - GetVotesCastForChoice(vTopChoices[1]);
 	}
-	else if (vTopChoices.size() >= 1)
+	else if (!vTopChoices.empty())
 	{
 		iDelta = GetVotesCastForChoice(vTopChoices[0]);
 	}
@@ -835,9 +831,12 @@ int CvVoterDecision::GetVotesCastByPlayer(PlayerTypes ePlayer)
 
 int CvVoterDecision::GetPercentContributionToOutcome(PlayerTypes eVoter, int iChoice, bool bChangeHost, int& iPercentOfPlayerVotes)
 {
-	if (eVoter < 0 || eVoter >= MAX_MAJOR_CIVS) return 0;
+	ASSERT(eVoter >= 0 && eVoter < MAX_MAJOR_CIVS, "Invalid eVoter index");
+	if (eVoter < 0 || eVoter >= MAX_MAJOR_CIVS)
+		return 0;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
-	if (!pLeague) return 0;
+	if (!pLeague)
+		return 0;
 
 	// If the vote was a tie, treat people who voted NAY as supporting the outcome
 	if (iChoice == LeagueHelpers::CHOICE_NONE)
@@ -866,6 +865,9 @@ int CvVoterDecision::GetPercentContributionToOutcome(PlayerTypes eVoter, int iCh
 	if (iVotes <= 0)
 		return 0;
 
+	if (iTotalVotes <= 0)
+		return 0;
+
 	// What percentage of their total votes did they dedicate to this outcome? Relevant for voting history score.
 	if (!bChangeHost)
 	{
@@ -878,9 +880,12 @@ int CvVoterDecision::GetPercentContributionToOutcome(PlayerTypes eVoter, int iCh
 
 int CvVoterDecision::GetPercentContributionAgainstOutcome(PlayerTypes eVoter, int iChoice, int& iPercentOfPlayerVotes)
 {
-	if (eVoter < 0 || eVoter >= MAX_MAJOR_CIVS) return 0;
+	ASSERT(eVoter >= 0 && eVoter < MAX_MAJOR_CIVS, "Invalid eVoter index");
+	if (eVoter < 0 || eVoter >= MAX_MAJOR_CIVS)
+		return 0;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
-	if (!pLeague) return 0;
+	if (!pLeague)
+		return 0;
 
 	// If the vote was a tie, treat people who voted NAY as supporting the outcome
 	if (iChoice == LeagueHelpers::CHOICE_NONE)
@@ -907,6 +912,9 @@ int CvVoterDecision::GetPercentContributionAgainstOutcome(PlayerTypes eVoter, in
 	}
 
 	if (iVotes <= 0)
+		return 0;
+
+	if (iTotalVotes <= 0)
 		return 0;
 
 	// What percentage of their total votes did they dedicate to this outcome? Relevant for voting history score.
@@ -1313,11 +1321,13 @@ void CvActiveResolution::DoEffects(PlayerTypes ePlayer)
 {
 	CvPlayer* pPlayer = &GET_PLAYER(ePlayer);
 	ASSERT(pPlayer != NULL, "Player is null when doing effects of an active resolution.");
-	if (pPlayer == NULL) return;
+	if (pPlayer == NULL)
+		return;
 
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetLeague(GetLeague());
 	ASSERT(pLeague != NULL, "League is null when doing effects of an active resolution.");
-	if (pLeague == NULL) return;
+	if (pLeague == NULL)
+		return;
 
 	// == Proposer Choices ==
 	ResolutionDecisionTypes eProposerDecision = GetProposerDecision()->GetType();
@@ -1731,11 +1741,13 @@ void CvActiveResolution::RemoveEffects(PlayerTypes ePlayer)
 {
 	CvPlayer* pPlayer = &GET_PLAYER(ePlayer);
 	ASSERT(pPlayer != NULL, "Player is null when doing effects of an active resolution.");
-	if (pPlayer == NULL) return;
+	if (pPlayer == NULL)
+		return;
 
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetLeague(GetLeague());
 	ASSERT(pLeague != NULL, "League is null when doing effects of an active resolution.");
-	if (pLeague == NULL) return;
+	if (pLeague == NULL)
+		return;
 
 	// == Proposer Choices ==
 	ResolutionDecisionTypes eProposerDecision = GetProposerDecision()->GetType();
@@ -2106,6 +2118,7 @@ CvLeague::CvLeague(void)
 	m_iConsecutiveHostedSessions = 0;
 	m_eAssignedName = NO_LEAGUE_NAME;
 	ZeroMemory(m_szCustomName, sizeof(m_szCustomName));
+	m_iLastSessionEndedTurn = -1;
 	m_eLastSpecialSession = NO_LEAGUE_SPECIAL_SESSION;
 	m_eCurrentSpecialSession = NO_LEAGUE_SPECIAL_SESSION;
 	m_vEnactProposalsOnHold.clear();
@@ -2129,6 +2142,7 @@ CvLeague::CvLeague(LeagueTypes eID)
 	m_iConsecutiveHostedSessions = 0;
 	m_eAssignedName = NO_LEAGUE_NAME;
 	ZeroMemory(m_szCustomName, sizeof(m_szCustomName));
+	m_iLastSessionEndedTurn = -1;
 	m_eLastSpecialSession = NO_LEAGUE_SPECIAL_SESSION;
 	m_eCurrentSpecialSession = NO_LEAGUE_SPECIAL_SESSION;
 	m_vEnactProposalsOnHold.clear();
@@ -2181,6 +2195,7 @@ void CvLeague::Init(LeagueSpecialSessionTypes eGoverningSpecialSession)
 	PRECONDITION(m_eID != NO_LEAGUE, "Initializing a CvLeague without a proper ID.");
 	PRECONDITION(eGoverningSpecialSession != NO_LEAGUE_SPECIAL_SESSION);
 	m_eLastSpecialSession = eGoverningSpecialSession; // Fake the last special session so we have data to inform the World Congress's status
+	m_iLastSessionEndedTurn = GC.getGame().getGameTurn();
 	AssignProposalPrivileges();
 	ResetTurnsUntilSession();
 }
@@ -2345,16 +2360,13 @@ bool CvLeague::IsInSpecialSession()
 void CvLeague::SetInSession(bool bInSession)
 {
 	m_bInSession = bInSession;
-	if (bInSession)
-	{
-	}
-	else
+	if (!bInSession)
 	{
 		if (m_eCurrentSpecialSession != NO_LEAGUE_SPECIAL_SESSION)
-		{
 			m_eLastSpecialSession = m_eCurrentSpecialSession;
-		}
+
 		m_eCurrentSpecialSession = NO_LEAGUE_SPECIAL_SESSION;
+		m_iLastSessionEndedTurn = GC.getGame().getGameTurn();
 	}
 }
 
@@ -2479,6 +2491,11 @@ int CvLeague::GetVotesSpentThisSession()
 		}
 	}
 	return iVotes;
+}
+
+int CvLeague::GetLastSessionEndedTurn() const
+{
+	return m_iLastSessionEndedTurn;
 }
 
 LeagueSpecialSessionTypes CvLeague::GetLastSpecialSession() const
@@ -2680,7 +2697,8 @@ bool CvLeague::CanProposeEnactAnyChoice(ResolutionTypes eResolution, PlayerTypes
 
 	CvResolutionEntry* pInfo = GC.getResolutionInfo(eResolution);
 	ASSERT(pInfo, "Resolution info is null.");
-	if (!pInfo) return false;
+	if (!pInfo)
+		return false;
 
 	std::vector<int> vValidChoices = GetChoicesForDecision(pInfo->GetProposerDecision(), eProposer);
 	if (vValidChoices.empty())
@@ -2714,7 +2732,8 @@ bool CvLeague::CanProposeEnact(ResolutionTypes eResolution, PlayerTypes ePropose
 
 	CvResolutionEntry* pInfo = GC.getResolutionInfo(eResolution);
 	ASSERT(pInfo, "Resolution info is null.");
-	if (!pInfo) return false;
+	if (!pInfo)
+		return false;
 
 	bool bValid = true;
 	
@@ -3247,7 +3266,7 @@ bool CvLeague::IsResolutionEffectsValid(ResolutionTypes eResolution, int iPropos
 			CvLeagueSpecialSessionEntry* pSessionInfo = GC.getLeagueSpecialSessionInfo(e);
 			if(pSessionInfo->IsUnitedNations() && pSessionInfo->GetResolutionTrigger() != NO_RESOLUTION)
 			{
-				if(!LeagueHelpers::IsResolutionForTriggerActive(pSessionInfo->GetResolutionTrigger()))
+				if (!IsResolutionForTriggerActive(pSessionInfo->GetResolutionTrigger()))
 				{
 					if (sTooltipSink != NULL)
 					{
@@ -4010,13 +4029,14 @@ int CvLeague::GetCoreVotesForMember(PlayerTypes ePlayer)
 		}
 
 		PRECONDITION(eGoverningSpecialSession != NO_LEAGUE_SPECIAL_SESSION);
-		if (eGoverningSpecialSession == NO_LEAGUE_SPECIAL_SESSION) return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
 		CvLeagueSpecialSessionEntry* pInfo = GC.getLeagueSpecialSessionInfo(eGoverningSpecialSession);
 		ASSERT(pInfo != NULL);
-		if (pInfo == NULL) return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
+		if (pInfo == NULL)
+			return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
 		Member* pMember = GetMember(ePlayer);
 		ASSERT(pMember != NULL);
-		if (pMember == NULL) return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
+		if (pMember == NULL)
+			return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
 
 		iVotes += pInfo->GetCivDelegates();
 	}
@@ -4056,9 +4076,11 @@ int CvLeague::CalculateStartingVotesForMember(PlayerTypes ePlayer, bool bFakeUN,
 	}
 
 	// This should never be invalid
-	if (eGoverningSpecialSession == NO_LEAGUE_SPECIAL_SESSION) return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
+	if (eGoverningSpecialSession == NO_LEAGUE_SPECIAL_SESSION)
+		return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
 	pInfo = GC.getLeagueSpecialSessionInfo(eGoverningSpecialSession);
-	if (pInfo == NULL) return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
+	if (pInfo == NULL)
+		return /*1*/ GD_INT_GET(LEAGUE_MEMBER_VOTES_BASE);
 
 	// Retrieve the delegate count if the UN was currently active
 	CvLeagueSpecialSessionEntry* pUNInfo = NULL;
@@ -4451,7 +4473,7 @@ void CvLeague::DoEnactProposalDiplomacy(ResolutionTypes eResolution, PlayerTypes
 			{
 				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetWeDislikedTheirProposalTurn(eProposer, GC.getGame().getGameTurn());
 				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetWeLikedTheirProposalTurn(eProposer, -1);
-				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*60*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_OVERWHELMING));
+				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*60*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_OVERWHELMING));
 				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetTheySanctionedUsTurn(eProposer, GC.getGame().getGameTurn());
 				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetTheyUnsanctionedUsTurn(eProposer, -1);
 				GET_PLAYER(it->ePlayer).GetDiplomacyAI()->ChangeRecentAssistValue(eProposer, -300);
@@ -4477,16 +4499,16 @@ void CvLeague::DoEnactProposalDiplomacy(ResolutionTypes eResolution, PlayerTypes
 				switch (eDesire)
 				{
 				case CvLeagueAI::DESIRE_ALWAYS:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-60*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_OVERWHELMING));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-60*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_OVERWHELMING));
 					break;
 				case CvLeagueAI::DESIRE_STRONG_LIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-45*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_STRONG));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-45*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_STRONG));
 					break;
 				case CvLeagueAI::DESIRE_LIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-30*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-30*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL));
 					break;
 				case CvLeagueAI::DESIRE_WEAK_LIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-15*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_WEAK));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-15*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_WEAK));
 					break;
 				case CvLeagueAI::DESIRE_NEUTRAL:
 				case CvLeagueAI::DESIRE_WEAK_DISLIKE:
@@ -4504,16 +4526,16 @@ void CvLeague::DoEnactProposalDiplomacy(ResolutionTypes eResolution, PlayerTypes
 				switch (eDesire)
 				{
 				case CvLeagueAI::DESIRE_NEVER:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*60*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_OVERWHELMING));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*60*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_OVERWHELMING));
 					break;
 				case CvLeagueAI::DESIRE_STRONG_DISLIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*45*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_STRONG));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*45*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_STRONG));
 					break;
 				case CvLeagueAI::DESIRE_DISLIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*30*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*30*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL));
 					break;
 				case CvLeagueAI::DESIRE_WEAK_DISLIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*15*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_WEAK));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*15*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_WEAK));
 					break;
 				case CvLeagueAI::DESIRE_NEUTRAL:
 				case CvLeagueAI::DESIRE_WEAK_LIKE:
@@ -4544,7 +4566,7 @@ void CvLeague::DoRepealProposalDiplomacy(int iTargetResolutionID, PlayerTypes eP
 					{
 						GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetWeLikedTheirProposalTurn(eProposer, GC.getGame().getGameTurn());
 						GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetWeDislikedTheirProposalTurn(eProposer, -1);
-						GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-60*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_OVERWHELMING));
+						GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-60*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_OVERWHELMING));
 
 						// If they ever succeeded in sanctioning us, we don't apply the extra bonus
 						if (!GET_PLAYER(it->ePlayer).GetDiplomacyAI()->HasEverSanctionedUs(eProposer))
@@ -4583,16 +4605,16 @@ void CvLeague::DoRepealProposalDiplomacy(int iTargetResolutionID, PlayerTypes eP
 				switch (eDesire)
 				{
 				case CvLeagueAI::DESIRE_ALWAYS:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-60*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_OVERWHELMING));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-60*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_OVERWHELMING));
 					break;
 				case CvLeagueAI::DESIRE_STRONG_LIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-45*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_STRONG));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-45*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_STRONG));
 					break;
 				case CvLeagueAI::DESIRE_LIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-30*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-30*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL));
 					break;
 				case CvLeagueAI::DESIRE_WEAK_LIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*-15*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_WEAK));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*-15*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL_WEAK));
 					break;
 				case CvLeagueAI::DESIRE_NEUTRAL:
 				case CvLeagueAI::DESIRE_WEAK_DISLIKE:
@@ -4610,16 +4632,16 @@ void CvLeague::DoRepealProposalDiplomacy(int iTargetResolutionID, PlayerTypes eP
 				switch (eDesire)
 				{
 				case CvLeagueAI::DESIRE_NEVER:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*60*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_OVERWHELMING));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*60*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_OVERWHELMING));
 					break;
 				case CvLeagueAI::DESIRE_STRONG_DISLIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*45*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_STRONG));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*45*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_STRONG));
 					break;
 				case CvLeagueAI::DESIRE_DISLIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*30*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*30*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL));
 					break;
 				case CvLeagueAI::DESIRE_WEAK_DISLIKE:
-					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetLikedTheirProposalValue(eProposer, /*15*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_WEAK));
+					GET_PLAYER(it->ePlayer).GetDiplomacyAI()->SetProposalAgreementValue(eProposer, /*15*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL_WEAK));
 					break;
 				case CvLeagueAI::DESIRE_NEUTRAL:
 				case CvLeagueAI::DESIRE_WEAK_LIKE:
@@ -5048,7 +5070,8 @@ float CvLeague::GetContributionTierThreshold(ContributionTier eTier, LeagueProje
 	float fThreshold = 0.0f;
 	Project* pProject = GetProject(eLeagueProject);
 	ASSERT(pProject, "Could not find league project.");
-	if (!pProject) return 0.0f;
+	if (!pProject)
+		return 0.0f;
 
 	switch (eTier)
 	{
@@ -5085,9 +5108,7 @@ float CvLeague::GetContributionTierThreshold(ContributionTier eTier, LeagueProje
 bool CvLeague::IsTradeEmbargoed(PlayerTypes eTrader, PlayerTypes eRecipient)
 {
 	PRECONDITION(eTrader >= 0 && eTrader < MAX_CIV_PLAYERS, "Invalid index for eTrader.");
-	if (eTrader < 0 || eTrader >= MAX_CIV_PLAYERS) return false;
 	PRECONDITION(eRecipient >= 0 && eRecipient < MAX_CIV_PLAYERS, "Invalid index for eRecipient.");
-	if (eRecipient < 0 || eRecipient >= MAX_CIV_PLAYERS) return false;
 	for (ActiveResolutionList::iterator it = m_vActiveResolutions.begin(); it != m_vActiveResolutions.end(); ++it)
 	{
 		// Trade route involving a minor civ
@@ -5125,7 +5146,8 @@ bool CvLeague::IsTradeEmbargoed(PlayerTypes eTrader, PlayerTypes eRecipient)
 
 bool CvLeague::IsPlayerEmbargoed(PlayerTypes ePlayer)
 {
-	if (ePlayer < 0 || ePlayer >= MAX_CIV_PLAYERS) return false;
+	if (ePlayer < 0 || ePlayer >= MAX_CIV_PLAYERS)
+		return false;
 	bool bMinor = GET_PLAYER(ePlayer).isMinorCiv();
 
 	for (ActiveResolutionList::iterator it = m_vActiveResolutions.begin(); it != m_vActiveResolutions.end(); ++it) {
@@ -5541,7 +5563,6 @@ bool CvLeague::IsIdeologyEmbargoed()
 bool CvLeague::IsIdeologyEmbargoed(PlayerTypes eTrader, PlayerTypes eRecipient)
 {
 	PRECONDITION(eTrader >= 0 && eTrader < MAX_CIV_PLAYERS, "Invalid index for eTrader.");
-	if (eTrader < 0 || eTrader >= MAX_CIV_PLAYERS) return false;
 
 	for (ActiveResolutionList::iterator it = m_vActiveResolutions.begin(); it != m_vActiveResolutions.end(); ++it)
 	{ 
@@ -5828,6 +5849,7 @@ CvString CvLeague::GetResolutionVoteOpinionDetails(ResolutionTypes eResolution, 
 		return s;
 
 	bool bEnact = IsProposed(iResolutionID, /*bRepeal*/ false);
+	bool bDiplomaticVictory = bEnact && GetEnactProposal(iResolutionID)->GetEffects()->bDiplomaticVictory;
 	ResolutionDecisionTypes eDecision = bEnact ? pInfo->GetVoterDecision() : RESOLUTION_DECISION_REPEAL;
 	vector<int> vChoices = GetChoicesForDecision(eDecision, NO_PLAYER);
 
@@ -5839,6 +5861,10 @@ CvString CvLeague::GetResolutionVoteOpinionDetails(ResolutionTypes eResolution, 
 	{
 		if (it->ePlayer != eObserver && CanEverVote(it->ePlayer))
 		{
+			// Vassals cannot vote for Diplomatic Victory, so exclude them
+			if (MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && bDiplomaticVictory && GET_PLAYER(it->ePlayer).IsVassalOfSomeone())
+				continue;
+
 			int iMemberChoice = LeagueHelpers::CHOICE_NONE;
 			if (bEnact)
 			{
@@ -5853,7 +5879,7 @@ CvString CvLeague::GetResolutionVoteOpinionDetails(ResolutionTypes eResolution, 
 		}
 	}
 
-	bool bYesNo = true;
+	bool bYesNo = eDecision == RESOLUTION_DECISION_YES_OR_NO || eDecision == RESOLUTION_DECISION_REPEAL;
 	vector<LeagueHelpers::VoteOpinionIntrigueElement> vChoiceCommitments;
 	vector<LeagueHelpers::VoteOpinionIntrigueElement> vChoiceLeanings;
 	for (uint iChoiceIndex = 0; iChoiceIndex < vChoices.size(); iChoiceIndex++)
@@ -5863,9 +5889,6 @@ CvString CvLeague::GetResolutionVoteOpinionDetails(ResolutionTypes eResolution, 
 		int iNumCivsLeaning = 0;
 		int iNumDelegatesCommitted = 0;
 		int iNumDelegatesLeaning = 0;
-
-		if (iChoice != LeagueHelpers::CHOICE_YES && iChoice != LeagueHelpers::CHOICE_NO && iChoice != LeagueHelpers::CHOICE_NONE)
-			bYesNo = false;
 
 		for (uint iMemberIndex = 0; iMemberIndex < vMemberOpinions.size(); iMemberIndex++)
 		{
@@ -5985,7 +6008,7 @@ CvString CvLeague::GetResolutionVoteOpinionDetails(ResolutionTypes eResolution, 
 	}
 
 	// Our delegation
-	int iOurDelegates = CalculateStartingVotesForMember(eObserver);
+	int iOurDelegates = MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && bDiplomaticVictory && GET_PLAYER(eObserver).IsVassalOfSomeone() ? 0 : CalculateStartingVotesForMember(eObserver);
 	if (iOurDelegates > 0)
 	{
 		Localization::String sTemp = Localization::Lookup("TXT_KEY_LEAGUE_OVERVIEW_VOTE_OPINIONS_OURS");
@@ -6416,6 +6439,9 @@ CvString CvLeague::GetMemberVoteOpinionDetails(PlayerTypes eMember, PlayerTypes 
 			s += Localization::Lookup("TXT_KEY_LEAGUE_OVERVIEW_MEMBER_OPINIONS_VOTES").toUTF8();
 			for (EnactProposalList::iterator it = m_vEnactProposals.begin(); it != m_vEnactProposals.end(); ++it)
 			{
+				if (MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && it->GetEffects()->bDiplomaticVictory && GET_PLAYER(eMember).IsVassalOfSomeone())
+					continue;
+
 				GET_PLAYER(eMember).GetLeagueAI()->EvaluateVoteForOtherPlayerKnowledge(this, eObserver, &(*it), &s);
 			}
 			for (RepealProposalList::iterator it = m_vRepealProposals.begin(); it != m_vRepealProposals.end(); ++it)
@@ -6429,6 +6455,9 @@ CvString CvLeague::GetMemberVoteOpinionDetails(PlayerTypes eMember, PlayerTypes 
 		{
 			for (EnactProposalList::iterator it = m_vEnactProposals.begin(); it != m_vEnactProposals.end(); ++it)
 			{
+				if (MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && it->GetEffects()->bDiplomaticVictory && GET_PLAYER(eMember).IsVassalOfSomeone())
+					continue;
+
 				std::vector<int> vChoices = GetChoicesForDecision(it->GetVoterDecision()->GetType(), NO_PLAYER);
 				for (uint i = 0; i < vChoices.size(); i++)
 				{
@@ -7510,7 +7539,7 @@ void CvLeague::FinishSession()
 						if (GET_PLAYER(*playerIt).getTeam() == GET_PLAYER(eProposer).getTeam())
 							continue;
 
-						GET_PLAYER(eProposer).GetDiplomacyAI()->SetSupportedOurProposalValue(*playerIt, -iVotePercent);
+						GET_PLAYER(eProposer).GetDiplomacyAI()->SetProposalSupportDelta(*playerIt, -iVotePercent);
 						GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheySupportedOurProposalTurn(*playerIt, (GC.getGame().getGameTurn()+1));
 						GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheyFoiledOurProposalTurn(*playerIt, -1);
 					}
@@ -7699,7 +7728,7 @@ void CvLeague::FinishSession()
 					if (GET_PLAYER(*playerIt).getTeam() == GET_PLAYER(eProposer).getTeam() || GET_PLAYER(eProposer).GetLeagueAI()->IsSanctionProposal(&(*it), eProposer))
 						continue;
 
-					GET_PLAYER(eProposer).GetDiplomacyAI()->SetSupportedOurProposalValue(*playerIt, iVotePercent);
+					GET_PLAYER(eProposer).GetDiplomacyAI()->SetProposalSupportDelta(*playerIt, iVotePercent);
 					GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheyFoiledOurProposalTurn(*playerIt, (GC.getGame().getGameTurn()+1));
 					GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheySupportedOurProposalTurn(*playerIt, -1);
 				}
@@ -7910,7 +7939,7 @@ void CvLeague::FinishSession()
 						if (GET_PLAYER(*playerIt).getTeam() == GET_PLAYER(eProposer).getTeam())
 							continue;
 
-						GET_PLAYER(eProposer).GetDiplomacyAI()->SetSupportedOurProposalValue(*playerIt, -iVotePercent);
+						GET_PLAYER(eProposer).GetDiplomacyAI()->SetProposalSupportDelta(*playerIt, -iVotePercent);
 						GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheySupportedOurProposalTurn(*playerIt, (GC.getGame().getGameTurn()+1));
 						GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheyFoiledOurProposalTurn(*playerIt, -1);
 					}
@@ -8129,7 +8158,7 @@ void CvLeague::FinishSession()
 						if (GET_PLAYER(*playerIt).getTeam() == GET_PLAYER(eProposer).getTeam() || GET_PLAYER(eProposer).GetLeagueAI()->IsSanctionProposal(&(*it), eProposer))
 							continue;
 
-						GET_PLAYER(eProposer).GetDiplomacyAI()->SetSupportedOurProposalValue(*playerIt, iVotePercent);
+						GET_PLAYER(eProposer).GetDiplomacyAI()->SetProposalSupportDelta(*playerIt, iVotePercent);
 						GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheyFoiledOurProposalTurn(*playerIt, (GC.getGame().getGameTurn()+1));
 						GET_PLAYER(eProposer).GetDiplomacyAI()->SetTheySupportedOurProposalTurn(*playerIt, -1);
 					}
@@ -8568,7 +8597,8 @@ void CvLeague::NotifySessionDone()
 void CvLeague::NotifyProposalResult(CvEnactProposal* pProposal)
 {
 	ASSERT(pProposal != NULL);
-	if (pProposal == NULL) return;
+	if (pProposal == NULL)
+		return;
 
 	int iDecision = -1;
 
@@ -8682,7 +8712,8 @@ void CvLeague::NotifyProposalResult(CvEnactProposal* pProposal)
 void CvLeague::NotifyProposalResult(CvRepealProposal* pProposal)
 {
 	ASSERT(pProposal != NULL);
-	if (pProposal == NULL) return;
+	if (pProposal == NULL)
+		return;
 
 	Localization::String sSummaryTemp = Localization::Lookup("TXT_KEY_NOTIFICATION_LEAGUE_VOTING_RESULT_FAIL_SUMMARY");
 	Localization::String sMessageTemp = Localization::Lookup("TXT_KEY_NOTIFICATION_LEAGUE_VOTING_RESULT_REPEAL_FAIL");
@@ -8841,9 +8872,8 @@ void CvLeague::CheckProjectsProgress()
 
 					CvPlayer &kPlayer = GET_PLAYER(eLoopPlayer);
 
-					CvCity* pLoopCity;
-					int iLoop;
-					for (pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
+					int iLoop = 0;
+					for (CvCity* pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
 					{
 						//not working on the project? ignore.
 						if (pLoopCity->getProductionProcess() != pProjectInfo->GetProcess())
@@ -8903,7 +8933,8 @@ void CvLeague::DoProjectRewards(LeagueProjectTypes eLeagueProject)
 {
 	CvLeagueProjectEntry* pProjectInfo = GC.getLeagueProjectInfo(eLeagueProject);
 	ASSERT(pProjectInfo);
-	if (!pProjectInfo) return;
+	if (!pProjectInfo)
+		return;
 
 	int iTopTierRecipients = 0;
 	for (MemberList::iterator it = m_vMembers.begin(); it != m_vMembers.end(); ++it)
@@ -9106,7 +9137,8 @@ void CvLeague::UpdateName()
 void CvLeague::LogProposalResolved(CvEnactProposal* pProposal)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return;
+	if (!(pProposal != NULL))
+		return;
 	CvString sMessage = "";
 
 	sMessage += ",Congress";
@@ -9149,7 +9181,8 @@ void CvLeague::LogProposalResolved(CvEnactProposal* pProposal)
 void CvLeague::LogProposalResolved(CvRepealProposal* pProposal)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return;
+	if (!(pProposal != NULL))
+		return;
 	CvString sMessage = "";
 
 	sMessage += ",Congress";
@@ -9279,6 +9312,7 @@ void CvLeague::Serialize(League& league, Visitor& visitor)
 	visitor(league.m_iConsecutiveHostedSessions);
 	visitor(league.m_eAssignedName);
 	visitor(league.m_szCustomName);
+	visitor(league.m_iLastSessionEndedTurn);
 	visitor(league.m_eLastSpecialSession);
 	visitor(league.m_eCurrentSpecialSession);
 	visitor(league.m_vEnactProposalsOnHold);
@@ -9498,7 +9532,7 @@ void CvGameLeagues::DoPlayerTurn(CvPlayer& kPlayer)
 					// Allocate free votes
 					if (it->CanVote(kPlayer.GetID()))
 					{
-						if (kPlayer.IsVassalOfSomeone())
+						if (MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && kPlayer.IsVassalOfSomeone())
 						{
 							for (EnactProposalList::iterator it2 = it->m_vEnactProposals.begin(); it2 != it->m_vEnactProposals.end(); ++it2)
 							{
@@ -10494,7 +10528,6 @@ bool CvLeagueAI::CanCommitVote(PlayerTypes eToPlayer, CvString* sTooltipSink)
 {
 	PRECONDITION(eToPlayer >= 0, "eToPlayer is expected to be non-negative (invalid Index).");
 	PRECONDITION(eToPlayer < MAX_MAJOR_CIVS, "eToPlayer is expected to be within maximum bounds (invalid Index).");
-	if (eToPlayer < 0 || eToPlayer >= MAX_MAJOR_CIVS) return false;
 
 	bool bCanCommit = true;
 	
@@ -10605,10 +10638,21 @@ void CvLeagueAI::DoVoteCommitments(CvLeague* pLeague)
 	{
 		ASSERT(pLeague->CanVote(GetPlayer()->GetID()), "Trying to honor vote commitments but not able to vote.");
 		ASSERT(pLeague->GetRemainingVotesForMember(GetPlayer()->GetID()) >= it->iNumVotes, "Trying to honor vote commitments but not enough votes.");
-		bool bProcessed = false;
+
+		// Cancel Diplomatic Victory commitments if we became a vassal
+		if (MOD_CORE_NO_VASSAL_WORLD_LEADER_VOTES && GetPlayer()->IsVassalOfSomeone() && it->bEnact)
+		{
+			CvEnactProposal* pProposal = pLeague->GetEnactProposal(it->iResolutionID);
+			if (pProposal != NULL && pProposal->GetEffects()->bDiplomaticVictory)
+			{
+				it = m_vVoteCommitmentList.erase(it);
+				continue;
+			}
+		}
 
 		int iSetVotes = pLeague->GetRemainingVotesForMember(GetPlayer()->GetID());
-		if(it->iNumVotes > iSetVotes)
+		bool bProcessed = false;
+		if (it->iNumVotes > iSetVotes)
 		{
 			if (pLeague->CanVote(GetPlayer()->GetID()))
 			{
@@ -10895,9 +10939,9 @@ CvLeagueAI::AlignmentLevels CvLeagueAI::EvaluateAlignment(PlayerTypes ePlayer, b
 	}
 
 	// Do we (dis)like their proposals or votes?
-	if (pDiplo->GetLikedTheirProposalValue(ePlayer) < 0)
+	if (pDiplo->GetProposalAgreementValue(ePlayer) < 0)
 	{
-		if (pDiplo->GetLikedTheirProposalValue(ePlayer) < /*-30*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL))
+		if (pDiplo->GetProposalAgreementValue(ePlayer) < /*-30*/ GD_INT_GET(OPINION_WEIGHT_WE_LIKED_THEIR_PROPOSAL))
 		{
 			iAlignment += 2;
 		}
@@ -10906,9 +10950,9 @@ CvLeagueAI::AlignmentLevels CvLeagueAI::EvaluateAlignment(PlayerTypes ePlayer, b
 			iAlignment += 1;
 		}
 	}
-	else if (pDiplo->GetLikedTheirProposalValue(ePlayer) > 0)
+	else if (pDiplo->GetProposalAgreementValue(ePlayer) > 0)
 	{
-		if (pDiplo->GetLikedTheirProposalValue(ePlayer) > /*30*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL))
+		if (pDiplo->GetProposalAgreementValue(ePlayer) > /*30*/ GD_INT_GET(OPINION_WEIGHT_WE_DISLIKED_THEIR_PROPOSAL))
 		{
 			iAlignment -= 2;
 		}
@@ -11454,6 +11498,26 @@ CvLeagueAI::DiplomatUsefulnessLevels CvLeagueAI::GetDiplomatUsefulnessAtCiv(Play
 		return eUsefulness;
 
 	int iScore = 0;
+
+	// do we have own the belief that gives yields for passing proposals?
+	ReligionTypes eStateReligion = m_pPlayer->GetReligions()->GetStateReligion();
+	const CvReligion* pReligion = GC.getGame().GetGameReligions()->GetReligion(eStateReligion, m_pPlayer->GetID());
+	if (pReligion)
+	{
+		bool bProposal = false;
+		for (int iI = 0; iI < NUM_YIELD_TYPES; iI++)
+		{
+			YieldTypes eYield = (YieldTypes) iI;
+			if (pReligion->m_Beliefs.GetYieldFromProposal(eYield, m_pPlayer->GetID(), NULL, true) > 0)
+			{
+				bProposal = true;
+				break;
+			}
+		}
+		if (bProposal)
+			iScore += 1;
+	}
+	
 	if (GetExtraVotesPerDiplomat() > 0)
 	{
 		iScore += 1;
@@ -11462,22 +11526,24 @@ CvLeagueAI::DiplomatUsefulnessLevels CvLeagueAI::GetDiplomatUsefulnessAtCiv(Play
 			iScore += 2;
 		}
 	}
+	
 	if (EvaluateAlignment(ePlayer) > ALIGNMENT_NEUTRAL)
 	{
 		iScore += 1;
 	}
+	
 	int iLeague = pLeague->GetPotentialVotesForMember(m_pPlayer->GetID(), ePlayer);
 	if(iLeague > pLeague->GetCoreVotesForMember(ePlayer))
 	{
 		iScore += 1;
 	}
+
+	// decide return enum
 	if (iScore >= 3)
 	{
 		eUsefulness = DIPLOMAT_USEFULNESS_HIGH;
 	}
-	else
-
-	if (iScore >= 2)
+	else if (iScore >= 2)
 	{
 		eUsefulness = DIPLOMAT_USEFULNESS_MEDIUM;
 	}
@@ -11717,7 +11783,7 @@ void CvLeagueAI::AllocateVotes(CvLeague* pLeague)
 		FindBestVoteChoices(&(*it), vConsiderations);
 	}
 
-	if (vConsiderations.size() > 0)
+	if (!vConsiderations.empty())
 	{
 		vConsiderations.StableSortItems();
 
@@ -11847,10 +11913,12 @@ void CvLeagueAI::FindBestVoteChoices(CvEnactProposal* pProposal, VoteConsiderati
 	int iMaxChoicesToConsider = 1;
 
 	ASSERT(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0);
-	if (GC.getGame().GetGameLeagues()->GetNumActiveLeagues() <= 0) return;
+	if (GC.getGame().GetGameLeagues()->GetNumActiveLeagues() <= 0)
+		return;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
 	ASSERT(pLeague != NULL);
-	if (pLeague == NULL) return;
+	if (pLeague == NULL)
+		return;
 
 	switch (pProposal->GetVoterDecision()->GetType())
 	{
@@ -11883,7 +11951,7 @@ void CvLeagueAI::FindBestVoteChoices(CvEnactProposal* pProposal, VoteConsiderati
 		vScoredChoices.push_back(consideration, iScore);
 	}
 
-	if (vScoredChoices.size() > 0)
+	if (!vScoredChoices.empty())
 	{
 		vScoredChoices.StableSortItems();
 		for (int i = 0; i < vScoredChoices.size() && i < iMaxChoicesToConsider; i++)
@@ -11901,10 +11969,12 @@ void CvLeagueAI::FindBestVoteChoices(CvRepealProposal* pProposal, VoteConsiderat
 	int iMaxChoicesToConsider = 1;
 
 	ASSERT(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0);
-	if (!(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0)) return;
+	if (!(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0))
+		return;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
 	ASSERT(pLeague != NULL);
-	if (!(pLeague != NULL)) return;
+	if (!(pLeague != NULL))
+		return;
 
 	switch (pProposal->GetRepealDecision()->GetType())
 	{
@@ -11930,7 +12000,7 @@ void CvLeagueAI::FindBestVoteChoices(CvRepealProposal* pProposal, VoteConsiderat
 		vScoredChoices.push_back(consideration, iScore);
 	}
 
-	if (vScoredChoices.size() > 0)
+	if (!vScoredChoices.empty())
 	{
 		vScoredChoices.StableSortItems();
 		for (int i = 0; i < vScoredChoices.size() && i < iMaxChoicesToConsider; i++)
@@ -11945,12 +12015,15 @@ void CvLeagueAI::FindBestVoteChoices(CvRepealProposal* pProposal, VoteConsiderat
 int CvLeagueAI::ScoreVoteChoice(CvEnactProposal* pProposal, int iChoice, bool bConsiderGlobal, bool bProposingToEnact)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return 0;
+	if (!(pProposal != NULL))
+		return 0;
 	ASSERT(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0);
-	if (!(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0)) return 0;
+	if (!(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0))
+		return 0;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
 	ASSERT(pLeague != NULL);
-	if (!(pLeague != NULL)) return 0;
+	if (!(pLeague != NULL))
+		return 0;
 
 	int iScore = 0;
 
@@ -11982,12 +12055,15 @@ int CvLeagueAI::ScoreVoteChoice(CvEnactProposal* pProposal, int iChoice, bool bC
 int CvLeagueAI::ScoreVoteChoice(CvRepealProposal* pProposal, int iChoice, bool bConsiderGlobal)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return 0;
+	if (!(pProposal != NULL))
+		return 0;
 	ASSERT(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0);
-	if (!(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0)) return 0;
+	if (!(GC.getGame().GetGameLeagues()->GetNumActiveLeagues() > 0))
+		return 0;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
 	ASSERT(pLeague != NULL);
-	if (!(pLeague != NULL)) return 0;
+	if (!(pLeague != NULL))
+		return 0;
 
 	int iScore = 0;
 
@@ -12011,7 +12087,8 @@ int CvLeagueAI::ScoreVoteChoice(CvRepealProposal* pProposal, int iChoice, bool b
 // Score a particular choice on a particular proposal which is a decision between Yes and No
 int CvLeagueAI::ScoreVoteChoiceYesNo(CvProposal* pProposal, int iChoice, bool bEnact, bool bConsiderGlobal, bool bForSelf, bool bProposingToEnact)
 {
-	if (pProposal == NULL) return 0;
+	if (pProposal == NULL)
+		return 0;
 
 	// How much do we like this choice for this proposal?  Positive is like, negative is dislike.
 	// Evaluate as if we are voting Yes to Enact the proposal.  Post-processing below to fit actual situation.
@@ -12133,7 +12210,9 @@ int CvLeagueAI::ScoreVoteChoiceYesNo(CvProposal* pProposal, int iChoice, bool bE
 		}
 		else if (eInternationalGames == eProject)
 		{
-			int iLowestPercent = GetPlayer()->GetDiplomacyAI()->GetLowestTourismInfluence();
+			int iLowestPercent = 0;
+			GetPlayer()->GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ false, /*bExcludeWar*/ false, iLowestPercent);
+
 			if (bCanGold)
 			{
 				if (bCultureVictoryEnabled)
@@ -13508,7 +13587,9 @@ int CvLeagueAI::ScoreVoteChoiceYesNo(CvProposal* pProposal, int iChoice, bool bE
 		if (bCultureVictoryEnabled)
 		{
 			int iTourismChange = pProposal->GetEffects()->iChangeTourism;
-			int iLowestPercent = GetPlayer()->GetDiplomacyAI()->GetLowestTourismInfluence();
+			int iLowestPercent = 0;
+			GetPlayer()->GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ false, /*bExcludeWar*/ false, iLowestPercent);
+
 			if (iLowestPercent > 25)
 			{
 				iExtra += 2 * iTourismChange * min(iLowestPercent - 25, 50);
@@ -13846,15 +13927,17 @@ int CvLeagueAI::ScoreVoteChoiceYesNo(CvProposal* pProposal, int iChoice, bool bE
 int CvLeagueAI::ScoreVoteChoicePlayer(CvProposal* pProposal, int iChoice, bool bEnact)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return 0;
+	if (!(pProposal != NULL))
+		return 0;
 	ASSERT(bEnact, "Unexpected case when evaluating vote choices for AI.");
-	if (!bEnact) return 0;
+	if (!bEnact)
+		return 0;
 	PlayerTypes eChoicePlayer = (PlayerTypes) iChoice;
 	PRECONDITION(eChoicePlayer != NO_PLAYER);
-	if (!(eChoicePlayer != NO_PLAYER)) return 0;
 	CvLeague* pLeague = GC.getGame().GetGameLeagues()->GetActiveLeague();
 	ASSERT(pLeague != NULL);
-	if (!(pLeague != NULL)) return 0;
+	if (!(pLeague != NULL))
+		return 0;
 
 	PlayerTypes ePlayer = GetPlayer()->GetID();
 
@@ -14102,7 +14185,7 @@ void CvLeagueAI::AllocateProposals(CvLeague* pLeague)
 		}
 	}
 
-	if (vConsiderations.size() > 0)
+	if (!vConsiderations.empty())
 	{
 		vConsiderations.StableSortItems();
 
@@ -14122,7 +14205,7 @@ void CvLeagueAI::AllocateProposals(CvLeague* pLeague)
 	}
 
 	// If we don't like anything, propose the least bad option
-	if (vBadChoices.size() > 0)
+	if (!vBadChoices.empty())
 	{
 		vBadChoices.StableSortItems();
 
@@ -14285,7 +14368,8 @@ void CvLeagueAI::LogProposalConsidered(ProposalConsideration* pProposal, int iCh
 void CvLeagueAI::LogVoteChoiceConsidered(CvEnactProposal* pProposal, int iChoice, int iScore)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return;
+	if (!(pProposal != NULL))
+		return;
 	CvString sMessage = "";
 
 	sMessage += ",";
@@ -14318,7 +14402,8 @@ void CvLeagueAI::LogVoteChoiceConsidered(CvEnactProposal* pProposal, int iChoice
 void CvLeagueAI::LogVoteChoiceConsidered(CvRepealProposal* pProposal, int iChoice, int iScore)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return;
+	if (!(pProposal != NULL))
+		return;
 	CvString sMessage = "";
 
 	sMessage += ",";
@@ -14351,7 +14436,8 @@ void CvLeagueAI::LogVoteChoiceConsidered(CvRepealProposal* pProposal, int iChoic
 void CvLeagueAI::LogVoteChoiceCommitted(CvEnactProposal* pProposal, int iChoice, int iVotes)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return;
+	if (!(pProposal != NULL))
+		return;
 	CvString sMessage = "";
 
 	sMessage += ",";
@@ -14384,7 +14470,8 @@ void CvLeagueAI::LogVoteChoiceCommitted(CvEnactProposal* pProposal, int iChoice,
 void CvLeagueAI::LogVoteChoiceCommitted(CvRepealProposal* pProposal, int iChoice, int iVotes)
 {
 	ASSERT(pProposal != NULL);
-	if (!(pProposal != NULL)) return;
+	if (!(pProposal != NULL))
+		return;
 	CvString sMessage = "";
 
 	sMessage += ",";

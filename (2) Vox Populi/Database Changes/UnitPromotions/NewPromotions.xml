@@ -49,29 +49,6 @@
 			<PediaEntry>TXT_KEY_PROMOTION_FIELD_3</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_TRAILBLAZER_1</Type>
-			<Description>TXT_KEY_PROMOTION_TRAILBLAZER_1</Description>
-			<Help>TXT_KEY_PROMOTION_TRAILBLAZER_1_HELP</Help>
-			<PediaType>PEDIA_SCOUTING</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_TRAILBLAZER_1</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_TRAILBLAZER_2</Type>
-			<Description>TXT_KEY_PROMOTION_TRAILBLAZER_2</Description>
-			<Help>TXT_KEY_PROMOTION_TRAILBLAZER_2_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_TRAILBLAZER_1</PromotionPrereqOr1>
-			<PediaType>PEDIA_SCOUTING</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_TRAILBLAZER_2</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_TRAILBLAZER_3</Type>
-			<Description>TXT_KEY_PROMOTION_TRAILBLAZER_3</Description>
-			<Help>TXT_KEY_PROMOTION_TRAILBLAZER_3_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_TRAILBLAZER_2</PromotionPrereqOr1>
-			<PediaType>PEDIA_SCOUTING</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_TRAILBLAZER_3</PediaEntry>
-		</Row>
-		<Row>
 			<Type>PROMOTION_COASTAL_ARTILLERY</Type>
 			<Description>TXT_KEY_PROMOTION_COASTAL_ARTILLERY</Description>
 			<Help>TXT_KEY_PROMOTION_COASTAL_ARTILLERY_HELP</Help>
@@ -84,7 +61,6 @@
 			<Type>PROMOTION_SPLASH_1</Type>
 			<Description>TXT_KEY_PROMOTION_SPLASH_1</Description>
 			<Help>TXT_KEY_PROMOTION_SPLASH_1_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_FIELD_2</PromotionPrereqOr1>
 			<PromotionPrereqOr2>PROMOTION_TARGETING_3</PromotionPrereqOr2>
 			<PediaType>PEDIA_RANGED</PediaType>
 			<PediaEntry>TXT_KEY_PROMOTION_SPLASH_1</PediaEntry>
@@ -202,6 +178,134 @@
 			<PediaEntry>TXT_KEY_PROMOTION_INFILTRATORS</PediaEntry>
 		</Row>
 		<Row>
+			<Type>PROMOTION_PARTHIAN_TACTICS</Type>
+			<Description>TXT_KEY_PROMOTION_PARTHIAN_TACTICS</Description>
+			<Help>TXT_KEY_PROMOTION_PARTHIAN_TACTICS_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_BARRAGE_3</PromotionPrereqOr1>
+			<PediaType>PEDIA_RANGED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_PARTHIAN_TACTICS</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_COUP_DE_GRACE</Type>
+			<Description>TXT_KEY_PROMOTION_COUP_DE_GRACE</Description>
+			<Help>TXT_KEY_PROMOTION_COUP_DE_GRACE_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_ACCURACY_3</PromotionPrereqOr1>
+			<PediaType>PEDIA_RANGED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_COUP_DE_GRACE</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_SKIRMISHER_MARCH</Type>
+			<Description>TXT_KEY_PROMOTION_MARCH</Description>
+			<Help>TXT_KEY_PROMOTION_MARCH_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_BARRAGE_3</PromotionPrereqOr1>
+			<PediaType>PEDIA_RANGED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_MARCH</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_SKIRMISHER_SENTRY</Type>
+			<Description>TXT_KEY_PROMOTION_SENTRY</Description>
+			<Help>TXT_KEY_PROMOTION_SENTRY_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_ACCURACY_3</PromotionPrereqOr1>
+			<PediaType>PEDIA_RANGED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SENTRY</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_ENVELOPMENT</Type>
+			<Description>TXT_KEY_PROMOTION_ENVELOPMENT</Description>
+			<Help>TXT_KEY_PROMOTION_ENVELOPMENT_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_BARRAGE_2</PromotionPrereqOr1>
+			<PromotionPrereqOr2>PROMOTION_ACCURACY_2</PromotionPrereqOr2>
+			<PediaType>PEDIA_RANGED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_ENVELOPMENT</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_VERDANT_TREKKER</Type>
+			<Description>TXT_KEY_PROMOTION_VERDANT_TREKKER</Description>
+			<Help>TXT_KEY_PROMOTION_VERDANT_TREKKER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_VERDANT_TREKKER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_FIELD_RUNNER</Type>
+			<Description>TXT_KEY_PROMOTION_FIELD_RUNNER</Description>
+			<Help>TXT_KEY_PROMOTION_FIELD_RUNNER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_FIELD_RUNNER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_DESERT_DWELLER</Type>
+			<Description>TXT_KEY_PROMOTION_DESERT_DWELLER</Description>
+			<Help>TXT_KEY_PROMOTION_DESERT_DWELLER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_DESERT_DWELLER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_FROST_WALKER</Type>
+			<Description>TXT_KEY_PROMOTION_FROST_WALKER</Description>
+			<Help>TXT_KEY_PROMOTION_FROST_WALKER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_FROST_WALKER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_MOUNTAINEER</Type>
+			<Description>TXT_KEY_PROMOTION_MOUNTAINEER</Description>
+			<Help>TXT_KEY_PROMOTION_MOUNTAINEER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_MOUNTAINEER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_WATERBORNE</Type>
+			<Description>TXT_KEY_PROMOTION_WATERBORNE</Description>
+			<Help>TXT_KEY_PROMOTION_WATERBORNE_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_WATERBORNE</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_FORAGER</Type>
+			<Description>TXT_KEY_PROMOTION_FORAGER</Description>
+			<Help>TXT_KEY_PROMOTION_FORAGER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_FORAGER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_SURVIVALISM</Type>
+			<Description>TXT_KEY_PROMOTION_SURVIVALISM</Description>
+			<Help>TXT_KEY_PROMOTION_SURVIVALISM_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SURVIVALISM</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_SCREENING_1</Type>
+			<Description>TXT_KEY_PROMOTION_SCREENING_1</Description>
+			<Help>TXT_KEY_PROMOTION_SCREENING_1_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SCREENING_1</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_SCREENING_2</Type>
+			<Description>TXT_KEY_PROMOTION_SCREENING_2</Description>
+			<Help>TXT_KEY_PROMOTION_SCREENING_2_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_SCREENING_1</PromotionPrereqOr1>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SCREENING_2</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_SCREENING_3</Type>
+			<Description>TXT_KEY_PROMOTION_SCREENING_3</Description>
+			<Help>TXT_KEY_PROMOTION_SCREENING_3_HELP</Help>
+			<PromotionPrereqOr1>PROMOTION_SCREENING_2</PromotionPrereqOr1>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SCREENING_3</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_HALO_JUMPER</Type>
+			<Description>TXT_KEY_PROMOTION_HALO_JUMPER</Description>
+			<Help>TXT_KEY_PROMOTION_HALO_JUMPER_HELP</Help>
+			<TechPrereq>TECH_FLIGHT</TechPrereq>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_HALO_JUMPER</PediaEntry>
+		</Row>
+		<Row>
 			<Type>PROMOTION_INDOMITABLE</Type>
 			<Description>TXT_KEY_PROMOTION_INDOMITABLE</Description>
 			<Help>TXT_KEY_PROMOTION_INDOMITABLE_HELP</Help>
@@ -260,38 +364,6 @@
 			<PediaEntry>TXT_KEY_PROMOTION_PIRACY</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_PARTHIAN_TACTICS</Type>
-			<Description>TXT_KEY_PROMOTION_PARTHIAN_TACTICS</Description>
-			<Help>TXT_KEY_PROMOTION_PARTHIAN_TACTICS_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_BARRAGE_3</PromotionPrereqOr1>
-			<PediaType>PEDIA_RANGED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_PARTHIAN_TACTICS</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_COUP_DE_GRACE</Type>
-			<Description>TXT_KEY_PROMOTION_COUP_DE_GRACE</Description>
-			<Help>TXT_KEY_PROMOTION_COUP_DE_GRACE_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_ACCURACY_3</PromotionPrereqOr1>
-			<PediaType>PEDIA_RANGED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_COUP_DE_GRACE</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_SKIRMISHER_MARCH</Type>
-			<Description>TXT_KEY_PROMOTION_MARCH</Description>
-			<Help>TXT_KEY_PROMOTION_MARCH_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_BARRAGE_3</PromotionPrereqOr1>
-			<PediaType>PEDIA_RANGED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_MARCH</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_SKIRMISHER_SENTRY</Type>
-			<Description>TXT_KEY_PROMOTION_SENTRY</Description>
-			<Help>TXT_KEY_PROMOTION_SENTRY_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_ACCURACY_3</PromotionPrereqOr1>
-			<PediaType>PEDIA_RANGED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_SENTRY</PediaEntry>
-		</Row>
-		<Row>
 			<Type>PROMOTION_SHRAPNEL_ROUNDS_1</Type>
 			<Description>TXT_KEY_PROMOTION_SHRAPNEL_ROUNDS_1</Description>
 			<Help>TXT_KEY_PROMOTION_SHRAPNEL_ROUNDS_1_HELP</Help>
@@ -340,15 +412,6 @@
 			<PediaEntry>TXT_KEY_PROMOTION_ENCIRCLEMENT</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_MINELAYER</Type>
-			<Description>TXT_KEY_PROMOTION_MINELAYER</Description>
-			<Help>TXT_KEY_PROMOTION_MINELAYER_HELP</Help>
-			<TechPrereq>TECH_COMBUSTION</TechPrereq>
-			<PromotionPrereqOr1>PROMOTION_BOARDING_PARTY_2</PromotionPrereqOr1>
-			<PediaType>PEDIA_NAVAL</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_MINELAYER</PediaEntry>
-		</Row>
-		<Row>
 			<Type>PROMOTION_AERIAL_TORPEDO</Type>
 			<Description>TXT_KEY_PROMOTION_AERIAL_TORPEDO</Description>
 			<Help>TXT_KEY_PROMOTION_AERIAL_TORPEDO_HELP</Help>
@@ -363,34 +426,6 @@
 			<PromotionPrereqOr1>PROMOTION_DOGFIGHTING_3</PromotionPrereqOr1>
 			<PediaType>PEDIA_AIR</PediaType>
 			<PediaEntry>TXT_KEY_PROMOTION_BOMB_RACK</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_FROGMAN</Type>
-			<Description>TXT_KEY_PROMOTION_FROGMAN</Description>
-			<Help>TXT_KEY_PROMOTION_FROGMAN_HELP</Help>
-			<TechPrereq>TECH_RAILROAD</TechPrereq>
-			<PromotionPrereqOr1>PROMOTION_SURVIVALISM_3</PromotionPrereqOr1>
-			<PromotionPrereqOr2>PROMOTION_TRAILBLAZER_3</PromotionPrereqOr2>
-			<PediaType>PEDIA_SCOUTING</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_FROGMAN</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_SCREENING</Type>
-			<Description>TXT_KEY_PROMOTION_SCREENING</Description>
-			<Help>TXT_KEY_PROMOTION_SCREENING_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_SURVIVALISM_3</PromotionPrereqOr1>
-			<PromotionPrereqOr2>PROMOTION_TRAILBLAZER_3</PromotionPrereqOr2>
-			<PediaType>PEDIA_SCOUTING</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_SCREENING</PediaEntry>
-		</Row>
-		<Row>
-			<Type>PROMOTION_ENVELOPMENT</Type>
-			<Description>TXT_KEY_PROMOTION_ENVELOPMENT</Description>
-			<Help>TXT_KEY_PROMOTION_ENVELOPMENT_HELP</Help>
-			<PromotionPrereqOr1>PROMOTION_BARRAGE_2</PromotionPrereqOr1>
-			<PromotionPrereqOr2>PROMOTION_ACCURACY_2</PromotionPrereqOr2>
-			<PediaType>PEDIA_RANGED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_ENVELOPMENT</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_HUNTER_KILLER</Type>
@@ -466,6 +501,21 @@
 			<Help>TXT_KEY_PROMOTION_SUN_NEVER_SETS_HELP</Help>
 			<PediaType>PEDIA_ATTRIBUTES</PediaType>
 			<PediaEntry>TXT_KEY_PROMOTION_SUN_NEVER_SETS</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_BUSHIDO</Type>
+			<Description>TXT_KEY_PROMOTION_BUSHIDO</Description>
+			<Help>TXT_KEY_PROMOTION_BUSHIDO_HELP</Help>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_BUSHIDO</PediaEntry>
+			<HasPostCombatPromotions>true</HasPostCombatPromotions>
+		</Row>
+		<Row>
+			<Type>PROMOTION_CHASQUI_TRAINING</Type>
+			<Description>TXT_KEY_PROMOTION_CHASQUI_TRAINING</Description>
+			<Help>TXT_KEY_PROMOTION_CHASQUI_TRAINING_HELP</Help>
+			<PediaType>PEDIA_ATTRIBUTES</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_CHASQUI_TRAINING</PediaEntry>
 		</Row>
 		<!-- Policy -->
 		<Row>
@@ -578,6 +628,14 @@
 			<PediaType>PEDIA_HEAL</PediaType>
 			<PediaEntry>TXT_KEY_PROMOTION_EVERLASTING_YOUTH</PediaEntry>
 		</Row>
+		<!-- Belief -->
+		<Row>
+			<Type>PROMOTION_ANIMISM</Type>
+			<Description>TXT_KEY_PROMOTION_ANIMISM</Description>
+			<Help>TXT_KEY_PROMOTION_ANIMISM_HELP</Help>
+			<PediaType>PEDIA_CIVILIAN</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_ANIMISM</PediaEntry>
+		</Row>
 		<!-- Building -->
 		<Row>
 			<Type>PROMOTION_ROYAL_SIGNET</Type>
@@ -643,14 +701,6 @@
 			<PediaEntry>TXT_KEY_PROMOTION_IKLWA</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_BUSHIDO</Type>
-			<Description>TXT_KEY_PROMOTION_BUSHIDO</Description>
-			<Help>TXT_KEY_PROMOTION_BUSHIDO_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_BUSHIDO</PediaEntry>
-			<HasPostCombatPromotions>true</HasPostCombatPromotions>
-		</Row>
-		<Row>
 			<Type>PROMOTION_SCHUTZENKONIG</Type>
 			<Description>TXT_KEY_PROMOTION_SCHUTZENKONIG</Description>
 			<Help>TXT_KEY_PROMOTION_SCHUTZENKONIG_HELP</Help>
@@ -677,6 +727,20 @@
 			<Help>TXT_KEY_PROMOTION_TREASURE_FLEET_HELP</Help>
 			<PediaType>PEDIA_ATTRIBUTES</PediaType>
 			<PediaEntry>TXT_KEY_PROMOTION_TREASURE_FLEET</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_TRIUMPH</Type>
+			<Description>TXT_KEY_PROMOTION_TRIUMPH</Description>
+			<Help>TXT_KEY_PROMOTION_TRIUMPH_HELP</Help>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_TRIUMPH</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_STRATEGIC_STUDY</Type>
+			<Description>TXT_KEY_PROMOTION_STRATEGIC_STUDY</Description>
+			<Help>TXT_KEY_PROMOTION_STRATEGIC_STUDY_HELP</Help>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_STRATEGIC_STUDY</PediaEntry>
 		</Row>
 		<!-- Unit -->
 		<Row>
@@ -764,6 +828,13 @@
 			<PediaEntry>TXT_KEY_PROMOTION_SIEGE_INACCURACY</PediaEntry>
 		</Row>
 		<Row>
+			<Type>PROMOTION_PARABOLIC_PAYLOAD</Type>
+			<Description>TXT_KEY_PROMOTION_PARABOLIC_PAYLOAD</Description>
+			<Help>TXT_KEY_PROMOTION_PARABOLIC_PAYLOAD_HELP</Help>
+			<PediaType>PEDIA_SIEGE</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_PARABOLIC_PAYLOAD</PediaEntry>
+		</Row>
+		<Row>
 			<Type>PROMOTION_RECONNAISSANCE</Type>
 			<Description>TXT_KEY_PROMOTION_RECONNAISSANCE</Description>
 			<Help>TXT_KEY_PROMOTION_RECONNAISSANCE_HELP</Help>
@@ -785,11 +856,18 @@
 			<PediaEntry>TXT_KEY_PROMOTION_SCAVENGER</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_COMMANDO</Type>
-			<Description>TXT_KEY_PROMOTION_COMMANDO</Description>
-			<Help>TXT_KEY_PROMOTION_COMMANDO_HELP</Help>
-			<PediaType>PEDIA_SHARED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_COMMANDO</PediaEntry>
+			<Type>PROMOTION_VOYAGER</Type>
+			<Description>TXT_KEY_PROMOTION_VOYAGER</Description>
+			<Help>TXT_KEY_PROMOTION_VOYAGER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_VOYAGER</PediaEntry>
+		</Row>
+		<Row>
+			<Type>PROMOTION_JAMMER</Type>
+			<Description>TXT_KEY_PROMOTION_JAMMER</Description>
+			<Help>TXT_KEY_PROMOTION_JAMMER_HELP</Help>
+			<PediaType>PEDIA_SCOUTING</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_JAMMER</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_NAVAL_INACCURACY</Type>
@@ -919,6 +997,13 @@
 			<PediaEntry>TXT_KEY_PROMOTION_ASSIZE_OF_ARMS</PediaEntry>
 		</Row>
 		<Row>
+			<Type>PROMOTION_AGINCOURT</Type>
+			<Description>TXT_KEY_PROMOTION_AGINCOURT</Description>
+			<Help>TXT_KEY_PROMOTION_AGINCOURT_HELP</Help>
+			<PediaType>PEDIA_RANGED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_AGINCOURT</PediaEntry>
+		</Row>
+		<Row>
 			<Type>PROMOTION_HAKKAA_PAALLE</Type>
 			<Description>TXT_KEY_PROMOTION_HAKKAA_PAALLE</Description>
 			<Help>TXT_KEY_PROMOTION_HAKKAA_PAALLE_HELP</Help>
@@ -1045,11 +1130,11 @@
 			<PediaEntry>TXT_KEY_PROMOTION_BRUTE_STRENGTH</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_LEGACY</Type>
-			<Description>TXT_KEY_PROMOTION_LEGACY</Description>
-			<Help>TXT_KEY_PROMOTION_LEGACY_HELP</Help>
+			<Type>PROMOTION_SPEAR_WALL</Type>
+			<Description>TXT_KEY_PROMOTION_SPEAR_WALL</Description>
+			<Help>TXT_KEY_PROMOTION_SPEAR_WALL_HELP</Help>
 			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_LEGACY</PediaEntry>
+			<PediaEntry>TXT_KEY_PROMOTION_SPEAR_WALL</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_RIACHUELO</Type>
@@ -1178,11 +1263,11 @@
 			<PediaEntry>TXT_KEY_PROMOTION_DHANURVIDYA</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_CETBANG</Type>
-			<Description>TXT_KEY_PROMOTION_CETBANG</Description>
-			<Help>TXT_KEY_PROMOTION_CETBANG_HELP</Help>
-			<PediaType>PEDIA_NAVAL</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_CETBANG</PediaEntry>
+			<Type>PROMOTION_RETALIATION</Type>
+			<Description>TXT_KEY_PROMOTION_RETALIATION</Description>
+			<Help>TXT_KEY_PROMOTION_RETALIATION_HELP</Help>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_RETALIATION</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_KANTAI_KESSEN</Type>
@@ -1318,75 +1403,76 @@
 			<PediaEntry>TXT_KEY_PROMOTION_INVINCIBLE</PediaEntry>
 		</Row>
 		<Row>
-			<Type>PROMOTION_AGINCOURT</Type>
-			<Description>TXT_KEY_PROMOTION_AGINCOURT</Description>
-			<Help>TXT_KEY_PROMOTION_AGINCOURT_HELP</Help>
-			<PediaType>PEDIA_RANGED</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_AGINCOURT</PediaEntry>
-		</Row>
-		<Row>
 			<Type>PROMOTION_TAIKAN_KYOHO</Type>
 			<Description>TXT_KEY_PROMOTION_TAIKAN_KYOHO</Description>
 			<Help>TXT_KEY_PROMOTION_TAIKAN_KYOHO_HELP</Help>
 			<PediaType>PEDIA_NAVAL</PediaType>
 			<PediaEntry>TXT_KEY_PROMOTION_TAIKAN_KYOHO</PediaEntry>
 		</Row>
+		<!-- Ancient ruin -->
+		<Row>
+			<Type>PROMOTION_LOST_PROTOTYPE</Type>
+			<Description>TXT_KEY_PROMOTION_LOST_PROTOTYPE</Description>
+			<Help>TXT_KEY_PROMOTION_LOST_PROTOTYPE_HELP</Help>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_LOST_PROTOTYPE</PediaEntry>
+		</Row>
 		<!-- Post-combat -->
 		<Row>
 			<Type>PROMOTION_RIGHTEOUSNESS</Type>
 			<Description>TXT_KEY_PROMOTION_RIGHTEOUSNESS</Description>
 			<Help>TXT_KEY_PROMOTION_RIGHTEOUSNESS_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_RIGHTEOUSNESS</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_RIGHTEOUSNESS_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_COURAGE</Type>
 			<Description>TXT_KEY_PROMOTION_COURAGE</Description>
 			<Help>TXT_KEY_PROMOTION_COURAGE_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_COURAGE</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_COURAGE_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_BENEVOLENCE</Type>
 			<Description>TXT_KEY_PROMOTION_BENEVOLENCE</Description>
 			<Help>TXT_KEY_PROMOTION_BENEVOLENCE_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_BENEVOLENCE</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_BENEVOLENCE_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_RESPECT</Type>
 			<Description>TXT_KEY_PROMOTION_RESPECT</Description>
 			<Help>TXT_KEY_PROMOTION_RESPECT_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_RESPECT</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_RESPECT_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_SINCERITY</Type>
 			<Description>TXT_KEY_PROMOTION_SINCERITY</Description>
 			<Help>TXT_KEY_PROMOTION_SINCERITY_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_SINCERITY</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SINCERITY_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_HONOR</Type>
 			<Description>TXT_KEY_PROMOTION_HONOR</Description>
 			<Help>TXT_KEY_PROMOTION_HONOR_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_HONOR</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_HONOR_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_LOYALTY</Type>
 			<Description>TXT_KEY_PROMOTION_LOYALTY</Description>
 			<Help>TXT_KEY_PROMOTION_LOYALTY_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_LOYALTY</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_LOYALTY_PEDIA</PediaEntry>
 		</Row>
 		<Row>
 			<Type>PROMOTION_SELF_CONTROL</Type>
 			<Description>TXT_KEY_PROMOTION_SELF_CONTROL</Description>
 			<Help>TXT_KEY_PROMOTION_SELF_CONTROL_HELP</Help>
-			<PediaType>PEDIA_MELEE</PediaType>
-			<PediaEntry>TXT_KEY_PROMOTION_SELF_CONTROL</PediaEntry>
+			<PediaType>PEDIA_SHARED</PediaType>
+			<PediaEntry>TXT_KEY_PROMOTION_SELF_CONTROL_PEDIA</PediaEntry>
 		</Row>
 		<!-- Plague -->
 		<Row>

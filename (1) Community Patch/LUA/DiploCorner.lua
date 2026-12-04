@@ -81,7 +81,18 @@ function RefreshAdditionalInformationEntries()
 	dropDown:GetGrid():SetSizeVal(width, height+100);
 
 end
-LuaEvents.RequestRefreshAdditionalInformationDropdownEntries.Add(RefreshAdditionalInformationEntries);
+-- Requested by other contexts. Refresh in our own update, so the callbacks belong to this context:
+-- callbacks registered while another context's Lua runs crash the game when released after that context is gone (e.g. loading a game)
+local g_bRefreshPending = false;
+LuaEvents.RequestRefreshAdditionalInformationDropdownEntries.Add(function()
+	g_bRefreshPending = true;
+end);
+ContextPtr:SetUpdate(function()
+	if (g_bRefreshPending) then
+		g_bRefreshPending = false;
+		RefreshAdditionalInformationEntries();
+	end
+end);
 
 function SortAdditionalInformationDropdownEntries(entries)
 	table.sort(entries, function(a,b)
@@ -145,11 +156,26 @@ function OnChatToggle()
 end
 Controls.ChatToggle:RegisterCallback( Mouse.eLClick, OnChatToggle );
 
+-- Single player and hotseat hide the chat, but engine warnings are sent there.
+local function ForceOpenChat()
+	if Controls.ChatToggle:IsHidden() then
+		PopulateChatPull()
+		Controls.ChatToggle:SetHide(false)
+	end
+
+	if not m_bChatOpen then
+		OnChatToggle()
+	end
+end
+LuaEvents.ForceOpenChat.Add(ForceOpenChat)
 
 -------------------------------------------------
 -------------------------------------------------
 local bFlipper = false;
 function OnChat( fromPlayer, toPlayer, text, eTargetType )
+	if not Game.IsNetworkMultiPlayer() then
+		ForceOpenChat()
+	end
 
     local controlTable = {};
     ContextPtr:BuildInstanceForControl( "ChatEntry", controlTable, Controls.ChatStack );
@@ -258,6 +284,14 @@ function InputHandler( uiMsg, wParam, lParam )
         and wParam == Keys.VK_TAB ) then
         Controls.ChatEntry:TakeFocus();
         return true;
+    end
+
+    -- Ctrl+Shift+T: enable FireTuner in a multiplayer game
+    if( uiMsg == KeyEvents.KeyDown
+        and wParam == Keys.T
+        and UIManager:GetControl()
+        and UIManager:GetShift() ) then
+        return OnEnableTunerKey();
     end
 end
 ContextPtr:SetInputHandler( InputHandler );
@@ -512,18 +546,41 @@ if( Game.IsGameMultiPlayer() ) then
 end
 
 function OnForceResyncButton()
-	Game.SetExeWantForceResyncValue(1);
+	local bOk, sReason = Exe.TryScheduleResync();
+	if not bOk then
+		print("Force resync refused: " .. tostring(sReason));
+	end
 	Controls.ForceResyncButton:SetDisabled(true);
 end
 Controls.ForceResyncButton:RegisterCallback(Mouse.eLClick, OnForceResyncButton);
 
 function UpdateForceResyncButton()
-	local bShowForceResync = Game.IsExeWantForceResyncAvailable();
+	local bShowForceResync = Exe.CanScheduleResync();
 	Controls.ForceResyncButton:SetHide( not bShowForceResync );
 	Controls.ForceResyncButton:SetDisabled(false);
 end
-GameEvents.PlayerDoTurn.Add(UpdateForceResyncButton);
 Events.MultiplayerGamePlayerUpdated.Add(UpdateForceResyncButton);
+
+-- Outside multiplayer the key is left to others. A refusal is shown only
+-- on this machine; success is announced in chat by the DLL.
+function OnEnableTunerKey()
+	if not Game.IsGameMultiPlayer() then
+		return false;
+	end
+
+	local bOk, sReason = Exe.TryEnableTunerInMultiplayer();
+
+	if not bOk then
+		local sKey = sReason == "already_enabled"
+			and "TXT_KEY_MP_FIRETUNER_ALREADY_ENABLED"
+			or "TXT_KEY_MP_FIRETUNER_REFUSED";
+		Events.GameplayAlertMessage(
+			Locale.ConvertTextKey( sKey, tostring(sReason) )
+		);
+	end
+
+	return true;
+end
 
 
 -------------------------------------------------------------------------------
@@ -577,7 +634,7 @@ Events.GameplaySetActivePlayer.Add(OnDiploCornerActivePlayerChanged);
 function CheckEspionageStarted()
 	function TestEspionageStarted()
 		local player = Players[Game.GetActivePlayer()];
-		return player:GetNumSpies() > 0;
+		return player:GetSpyPoints(true) > 0 or player:GetNumSpies() > 0;
 	end
 
 	local bEspionageStarted = TestEspionageStarted();
@@ -606,6 +663,7 @@ end
 function OnActivePlayerTurnStart()
 	CheckEspionageStarted();
 	CheckVassalageStarted();
+	UpdateForceResyncButton();
 end
 Events.ActivePlayerTurnStart.Add(OnActivePlayerTurnStart);
 

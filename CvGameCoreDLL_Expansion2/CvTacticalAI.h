@@ -1646,13 +1646,6 @@ protected:
 	void updateMoveAndAttackPlotsForUnit(SUnitStats unit);
 	CvTacticalPlot* findTactPlotMutable(int iPlotIndex);
 	const CvTacticalPlot* findTactPlot(int iPlotIndex) const;
-	//returns the root's storage slot for a plot, or UCHAR_MAX if the root has no slot for it
-	unsigned char findRootTactPlotSlot(int iPlotIndex) const
-	{
-		if (!pRootTactPlotSlots || (size_t)iPlotIndex >= pRootTactPlotSlots->size())
-			return UCHAR_MAX;
-		return (*pRootTactPlotSlots)[iPlotIndex];
-	}
 	// Vox Deorum: the unit lists that hold the aircraft the search tracks, in lifecycle order
 	void getTrackedUnitLists(const vector<SUnitStats>* lists[3]) const
 	{
@@ -1662,6 +1655,14 @@ protected:
 	}
 	// Vox Deorum: the planned board reads the unit lists
 	friend class CvPlannedPlacement;
+
+	//returns the root's storage slot for a plot, or UCHAR_MAX if the root has no slot for it
+	unsigned char findRootTactPlotSlot(int iPlotIndex) const
+	{
+		if (!pRootTactPlotSlots || (size_t)iPlotIndex >= pRootTactPlotSlots->size())
+			return UCHAR_MAX;
+		return (*pRootTactPlotSlots)[iPlotIndex];
+	}
 
 	virtual void wipeDerived()
 	{
@@ -1790,6 +1791,8 @@ public:
 	const vector<SInterceptorState>& getInterceptorStates() const { return interceptorStates.read(); }
 	int getInterceptionsUsed(int iUnitID) const;
 	bool isInterceptorBaseLost(int iUnitID) const;
+	// Vox Deorum: checks whether a teammate is jamming this interceptor on the planned board.
+	bool isInterceptorJammed(const CvUnit* pInterceptor, PlayerTypes eAttackingPlayer) const;
 	void changeInterceptionsUsed(int iUnitID, int iChange);
 	void markInterceptorBaseLost(int iUnitID);
 	const SUnitIDValueContainer& getUncertainDamage() const { return uncertainDamage.read(); }

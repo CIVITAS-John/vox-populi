@@ -17,19 +17,16 @@
 #ifndef CVLUAGAME_H
 #define CVLUAGAME_H
 
-#include "CvLuaStaticInstance.h"
+#include "!CvLuaApiInstanceTemplates.h"
 
 class CvLuaGame : public CvLuaStaticInstance<CvLuaGame, CvGame>
 {
 public:
-	//! Returns the name of the static instance.
-	static const char* GetInstanceName();
-
 	//! Returns the static instance
-	static CvGame* GetInstance(lua_State* L = NULL, int idx = 0);
+	static CvGame* GetStaticInstance();
 
 	//! Registers member methods with instance.
-	static void RegisterMembers(lua_State* L);
+	static void CreateFunctable(lua_State* L);
 
 protected:
 
@@ -174,6 +171,8 @@ protected:
 	static int lIsFinalInitialized(lua_State* L);
 
 	static int lGetActivePlayer(lua_State* L);
+	static int lContinueDeferredLayout(lua_State* L);
+	static int lGetDeferredLayoutProgress(lua_State* L);
 	static int lSetActivePlayer(lua_State* L);
 	static int lGetObserverUIOverridePlayer(lua_State* L);
 	static int lSetObserverUIOverridePlayer(lua_State* L);
@@ -513,10 +512,15 @@ protected:
 	static int lIsHost(lua_State* L);
 	static int lGetTimeStringForYear(lua_State* L);
 
-	static int lIsExeWantForceResyncAvailable(lua_State* L);
-	static int lSetExeWantForceResyncValue(lua_State* L);
-
 	LUAAPIEXTN(GetNumYieldTypes, int);
+
+	LUAAPIEXTN(GetBaseUnitUpgradeCost, int, iCurrentUnit, iNewUnit);
+
+	LUAAPIEXTN(DeleteMPMP, bool);
+	LUAAPIEXTN(CreateMPMP, bool);
+	LUAAPIEXTN(WriteMPMP, bool, strFileName, strDatabase, bInitialize);
+	LUAAPIEXTN(CopyModDataToMPMP, bool, strModFolder, strId, strVersion);
+	LUAAPIEXTN(AddUIAddinToMPMP, bool, strUIFileName, strAddinFileName);
 };
 
 #endif //CVLUAGAME_H

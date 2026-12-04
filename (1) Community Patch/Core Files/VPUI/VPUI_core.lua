@@ -9,15 +9,26 @@ if not VP and not (MapModData and MapModData.VP) then
 	local table_insert = table.insert;
 	local math_floor = math.floor;
 
-	local MOD_BALANCE_CORE_JFD = GameInfo.CustomModOptions("Name = 'BALANCE_CORE_JFD'")().Value == 1;
+	-- Step the query to the end so the statement closes; an open one blocks database rebuilds.
+	local MOD_BALANCE_CORE_JFD = false;
+	if GameInfo.CustomModOptions then
+		for row in GameInfo.CustomModOptions("Name = 'BALANCE_CORE_JFD'") do
+			MOD_BALANCE_CORE_JFD = row.Value == 1;
+		end
+	end
 
 	print("VPUI - Populating VP core library");
 
 	local iNumYields = Game and Game.GetNumYieldTypes();
 	if not iNumYields then
-		local iNumJFDYields = GameInfo.Yields.YIELD_JFD_SOVEREIGNTY.ID + 1;
-		local iNumCoreYields = GameInfo.Yields.YIELD_CULTURE_LOCAL.ID + 1;
-		iNumYields = MOD_BALANCE_CORE_JFD and iNumJFDYields or iNumCoreYields;
+		-- It's possible that this script is run while mods are being unloaded.
+		if GameInfo.CustomModOptions then
+			local iNumJFDYields = GameInfo.Yields.YIELD_JFD_SOVEREIGNTY.ID + 1;
+			local iNumCoreYields = GameInfo.Yields.YIELD_CULTURE_LOCAL.ID + 1;
+			iNumYields = MOD_BALANCE_CORE_JFD and iNumJFDYields or iNumCoreYields;
+		else
+			iNumYields = 6;
+		end
 	end
 
 	--- Get the number of yield types in this game

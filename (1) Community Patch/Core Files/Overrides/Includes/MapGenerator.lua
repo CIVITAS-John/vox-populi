@@ -9,45 +9,8 @@
 
 include("AssignStartingPlots");
 
-------------------------------------------------------------------------------
---	Various Map utility functions
-------------------------------------------------------------------------------
--- Iterate through plots
-function Shuffle(t)
-	local len = #t;
-	local random = Map.Rand;
-	for i = 1, len, 1 do
-		local k = random(len - 1, "Shuffling Values") + 1;
-		t[i], t[k] = t[k], t[i];
-	end
-end
-
-local _plots = {}; --memoize table of plots
-function Plots(sort)
-	local _indices = {};
-	for i = 1, Map.GetNumPlots(), 1 do
-		_indices[i] = i - 1;
-	end
-
-	if(sort) then
-		sort(_indices);
-	end
-
-	local cur = 0;
-	local it = function()
-		cur = cur + 1;
-		local index = _indices[cur];
-		local plot;
-
-		if(index) then
-			plot = _plots[index] or Map.GetPlotByIndex(index);
-			_plots[index] = plot;
-		end
-		return index, plot;
-	end
-
-	return it;
-end
+-- Modpacks can insert files to this table to have them be included
+local g_uiAddins = {};
 
 function GetCoreMapOptions()
 	--[[ All options have a default SortPriority of 0. Lower values will be shown above
@@ -788,6 +751,10 @@ function GenerateMap()
 	-- Usage: Put the override functions in a uniquely-named Lua file (VFS=true), then set an EntryPoint of type PreMapGenScript to the file.
 	for entryPoint in Modding.GetActivatedModEntryPoints("PreMapGenScript") do
 		local file = string.match(entryPoint.File, "[^/]+$");
+		table.insert(g_uiAddins, file);
+	end
+
+	for _, file in ipairs(g_uiAddins) do
 		include(file);
 	end
 
@@ -828,3 +795,5 @@ function GenerateMap()
 	-- Continental artwork selection must wait until Areas are finalized, so it gets handled last.
 	DetermineContinents();
 end
+
+-- Modpacks will add "g_uiAddins[#g_uiAddins + 1] = fileName" lines below

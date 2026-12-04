@@ -25,6 +25,7 @@
 #include "CvInfos.h"
 #include "CvInfosSerializationHelper.h"
 #include "CvEnumMapSerialization.h"
+#include "Exe/CvExe.h"
 // for GUIDs
 typedef struct tagMSG* LPMSG;
 #include <objbase.h>
@@ -32,6 +33,381 @@ typedef struct tagMSG* LPMSG;
 
 // must be included after all other headers
 #include "LintFree.h"
+
+namespace
+{
+
+const DWORD STREAM_WARNING_PERCENT = 75;
+
+// The chat warnings need the in-game UI, which is loaded before the game view
+// and the loading screen's SequenceGameInitComplete call us.
+bool g_bInGameUiLoaded = false;
+
+bool ReadSwapCounter(DWORD& dwSwapCounter)
+{
+	Exe::LocalMachineEventStreamStats kStats;
+
+	if (Exe::TryReadLocalMachineEventStreamStats(kStats) != Exe::REASON_OK)
+	{
+		return false;
+	}
+
+	dwSwapCounter = kStats.dwSwapCounter;
+
+	return true;
+}
+
+// The engine cuts a chat message at 255 characters, markup included, so each
+// line is sent as a message of its own.
+void SendChatLines(const CvString& strText)
+{
+	const std::string strNewline = "[NEWLINE]";
+	std::string::size_type uiStart = 0;
+
+	while (true)
+	{
+		const std::string::size_type uiEnd = strText.find(strNewline, uiStart);
+		GC.getDLLIFace()->sendChat(
+			CvString(strText.substr(uiStart, uiEnd - uiStart)),
+			CHATTARGET_ALL,
+			NO_PLAYER
+		);
+
+		if (uiEnd == std::string::npos)
+		{
+			return;
+		}
+
+		uiStart = uiEnd + strNewline.size();
+	}
+}
+
+// No engine code checks the stream's capacity: an overflow corrupts the
+// memory past it.
+void WarnIfEventStreamFull()
+{
+	static bool s_bNearFullReported = false;
+	static bool s_bOverflowReported = false;
+
+	Exe::LocalMachineEventStreamStats kStats;
+
+	if (
+		!g_bInGameUiLoaded
+		|| s_bOverflowReported
+		|| Exe::TryReadLocalMachineEventStreamStats(kStats) != Exe::REASON_OK
+		|| kStats.dwBufferCapacity < 100
+	)
+	{
+		return;
+	}
+
+	const DWORD dwPeak = std::max(
+		kStats.dwMaxPublishedSize,
+		std::max(kStats.adwPublishedSize[0], kStats.adwPublishedSize[1])
+	);
+
+	if (dwPeak > kStats.dwBufferCapacity)
+	{
+		s_bOverflowReported = true;
+		SendChatLines(
+			GetLocalizedText(
+				"TXT_KEY_VP_EVENT_STREAM_OVERFLOW",
+				static_cast<int>(dwPeak / 1024),
+				static_cast<int>(kStats.dwBufferCapacity / 1024)
+			)
+		);
+
+		return;
+	}
+
+	const DWORD dwPercent = dwPeak / (kStats.dwBufferCapacity / 100);
+
+	if (!s_bNearFullReported && dwPercent >= STREAM_WARNING_PERCENT)
+	{
+		s_bNearFullReported = true;
+		SendChatLines(
+			GetLocalizedText(
+				"TXT_KEY_VP_EVENT_STREAM_NEAR_FULL",
+				static_cast<int>(dwPercent)
+			)
+		);
+	}
+}
+
+// The engine lays out farm fields for any improvement drawn with the farm
+// art, whatever its type.
+bool HasFarm(const CvPlot& kPlot, TeamTypes eTeam, bool bDebug)
+{
+	const ImprovementTypes eImprovement =
+		kPlot.getRevealedImprovementType(eTeam, bDebug);
+
+	if (eImprovement == NO_IMPROVEMENT)
+	{
+		return false;
+	}
+
+	const CvImprovementEntry* pInfo = GC.getImprovementInfo(eImprovement);
+	const char* szTag = pInfo ? pInfo->GetArtDefineTag() : NULL;
+
+	return szTag && strcmp(szTag, "ART_DEF_IMPROVEMENT_FARM") == 0;
+}
+
+bool HasRoute(const CvPlot& kPlot, TeamTypes eTeam, bool bDebug)
+{
+	return kPlot.getRevealedRouteType(eTeam, bDebug) != NO_ROUTE;
+}
+
+// Event stream bytes one plot's layout publishes, measured on DX11: a farm
+// ~4.5 KB in its batch's frame plus ~4 KB of stencils in the next one, a
+// route ~2 KB. Other improvements and resources are rough estimates.
+const DWORD FARM_LAYOUT_BYTES = 4608 + 4096;
+const DWORD ROUTE_LAYOUT_BYTES = 2048;
+const DWORD IMPROVEMENT_LAYOUT_BYTES = 256;
+const DWORD RESOURCE_LAYOUT_BYTES = 128;
+// Plots past it wait for later batches, so a whole-map layout cannot
+// overflow the stream. Without the stream's addresses, nothing is deferred.
+const DWORD LAYOUT_BATCH_BYTES = 256 * 1024;
+// The next batch waits for this many buffer swaps, so a stream buffer holds
+// at most one batch and the previous batch's stencils.
+const DWORD BATCH_GAP_SWAPS = 1;
+// If the loading screen stops calling in, the EXE path takes over again.
+const DWORD LOAD_SCREEN_STALE_MS = 30000;
+const DWORD MAX_LOAD_SCREEN_WAIT_MS = 600000;
+
+DWORD EstimateLayoutBytes(const CvPlot& kPlot, bool bDebug)
+{
+	const TeamTypes eTeam = GC.getGame().getActiveTeam();
+
+	if (eTeam == NO_TEAM)
+	{
+		return 0;
+	}
+
+	DWORD dwBytes = 0;
+
+	if (HasFarm(kPlot, eTeam, bDebug))
+	{
+		dwBytes += FARM_LAYOUT_BYTES;
+	}
+	else if (kPlot.getRevealedImprovementType(eTeam, bDebug) != NO_IMPROVEMENT)
+	{
+		dwBytes += IMPROVEMENT_LAYOUT_BYTES;
+	}
+
+	if (HasRoute(kPlot, eTeam, bDebug))
+	{
+		dwBytes += ROUTE_LAYOUT_BYTES;
+	}
+
+	if (!kPlot.isCity() && kPlot.getResourceType(eTeam) != NO_RESOURCE)
+	{
+		dwBytes += RESOURCE_LAYOUT_BYTES;
+	}
+
+	return dwBytes;
+}
+
+bool OverBudget(DWORD dwSpent, DWORD dwCost)
+{
+	return dwSpent > 0 && dwCost > 0 && dwSpent + dwCost > LAYOUT_BATCH_BYTES;
+}
+
+bool g_bLayoutDeferred = false;
+// The flag the EXE lays out with (debug view reveals everything)
+bool g_bLayoutDebug = false;
+
+bool g_bLoadScreenLayout = false;
+DWORD g_dwLoadScreenLayoutStart = 0;
+DWORD g_dwLoadScreenLastCall = 0;
+DWORD g_dwLayoutTotal = 0;
+DWORD g_dwLayoutDone = 0;
+
+bool g_bBatchSwapCounterValid = false;
+DWORD g_dwBatchSwapCounter = 0;
+
+DWORD DeferredLayoutBytes()
+{
+	CvMap& kMap = GC.getMap();
+	DWORD dwBytes = 0;
+
+	for (int iI = 0; iI < kMap.numPlots(); iI++)
+	{
+		const CvPlot* pPlot = kMap.plotByIndexUnchecked(iI);
+
+		if (pPlot && pPlot->isLayoutDirty())
+		{
+			dwBytes += EstimateLayoutBytes(*pPlot, g_bLayoutDebug);
+		}
+	}
+
+	return dwBytes;
+}
+
+void StartLoadScreenLayout()
+{
+	if (g_bLoadScreenLayout)
+	{
+		return;
+	}
+
+	g_bLoadScreenLayout = true;
+	g_dwLoadScreenLayoutStart = GetTickCount();
+	g_dwLayoutTotal = DeferredLayoutBytes();
+	g_dwLayoutDone = 0;
+}
+
+void NoteBatchPublished()
+{
+	g_bBatchSwapCounterValid = ReadSwapCounter(g_dwBatchSwapCounter);
+}
+
+bool LastBatchDispatched()
+{
+	DWORD dwSwapCounter = 0;
+
+	if (!g_bBatchSwapCounterValid || !ReadSwapCounter(dwSwapCounter))
+	{
+		return true;
+	}
+
+	return dwSwapCounter - g_dwBatchSwapCounter >= BATCH_GAP_SWAPS;
+}
+
+}
+
+// The EXE clears PlotData_DIRTY_BIT after it calls UpdateLayout, so while
+// plots are deferred it is set again here.
+void UpdateDeferredLayout()
+{
+	WarnIfEventStreamFull();
+
+	if (g_bLayoutDeferred && !g_bLoadScreenLayout)
+	{
+		DLLUI->setDirty(PlotData_DIRTY_BIT, true);
+	}
+}
+
+// Whether the EXE's map layout call waits: while the loading screen lays out,
+// and until the last batch has been dispatched.
+bool IsMapLayoutHeld(bool bDebug)
+{
+	g_bInGameUiLoaded = true;
+	g_bLayoutDebug = bDebug;
+	WarnIfEventStreamFull();
+
+	if (
+		g_bLoadScreenLayout
+		&& GetTickCount() - g_dwLoadScreenLastCall > LOAD_SCREEN_STALE_MS
+	)
+	{
+		g_bLoadScreenLayout = false;
+	}
+
+	if (g_bLoadScreenLayout || (g_bLayoutDeferred && !LastBatchDispatched()))
+	{
+		// The EXE clears PlotData_DIRTY_BIT after this call, so the plots it
+		// asked for count as deferred.
+		g_bLayoutDeferred = true;
+
+		return true;
+	}
+
+	return false;
+}
+
+// Returns whether the loading screen should keep waiting.
+bool ContinueDeferredLayout()
+{
+	g_bInGameUiLoaded = true;
+	WarnIfEventStreamFull();
+	g_dwLoadScreenLastCall = GetTickCount();
+
+	if (!g_bLayoutDeferred)
+	{
+		// Hold the screen until the last batch has been dispatched too.
+		g_bLoadScreenLayout = g_bLoadScreenLayout && !LastBatchDispatched();
+
+		return g_bLoadScreenLayout;
+	}
+
+	if (gDLL->IsGameCoreThread())
+	{
+		return true;
+	}
+
+	StartLoadScreenLayout();
+
+	if (GetTickCount() - g_dwLoadScreenLayoutStart > MAX_LOAD_SCREEN_WAIT_MS)
+	{
+		g_bLoadScreenLayout = false;
+
+		return false;
+	}
+
+	if (gDLL->IsGameCoreExecuting() || !LastBatchDispatched())
+	{
+		return true;
+	}
+
+	GC.getMap().updateLayout(g_bLayoutDebug);
+	const DWORD dwRemaining = DeferredLayoutBytes();
+
+	if (g_dwLayoutDone + dwRemaining > g_dwLayoutTotal)
+	{
+		g_dwLayoutTotal = g_dwLayoutDone + dwRemaining;
+	}
+
+	g_dwLayoutDone = g_dwLayoutTotal - dwRemaining;
+
+	return true;
+}
+
+void GetDeferredLayoutProgress(int& iDone, int& iTotal)
+{
+	iDone = static_cast<int>(g_dwLayoutDone / 1024);
+	iTotal = static_cast<int>(g_dwLayoutTotal / 1024);
+}
+
+// The EXE's per-plot layout pass on load.
+void UpdatePlotLayoutBatched(CvPlot& kPlot, bool bDebug)
+{
+	static DWORD s_dwSpent = 0;
+	static DWORD s_dwBatchSwapCounter = 0;
+
+	g_bLayoutDebug = bDebug;
+	DWORD dwSwapCounter = 0;
+
+	if (!ReadSwapCounter(dwSwapCounter))
+	{
+		kPlot.updateLayout(bDebug);
+
+		return;
+	}
+
+	if (dwSwapCounter != s_dwBatchSwapCounter)
+	{
+		s_dwSpent = 0;
+		s_dwBatchSwapCounter = dwSwapCounter;
+	}
+
+	const DWORD dwCost = EstimateLayoutBytes(kPlot, bDebug);
+
+	if (OverBudget(s_dwSpent, dwCost))
+	{
+		kPlot.setLayoutDirty(true);
+		g_bLayoutDeferred = true;
+
+		return;
+	}
+
+	kPlot.updateLayout(bDebug);
+	s_dwSpent += dwCost;
+
+	if (dwCost > 0)
+	{
+		NoteBatchPublished();
+	}
+}
 
 //////////////////////////////////////////////////////////////////////////////
 // CvLandmass
@@ -543,6 +919,7 @@ CvMap::CvMap()
 	, m_iAIMapHints(0)
 	, m_bWrapX(false)
 	, m_bWrapY(false)
+	, m_bMapGenerated(false)
 	, m_paiNumResource()
 	, m_paiNumResourceOnLand()
 	, m_pMapPlots(NULL)
@@ -553,6 +930,7 @@ CvMap::CvMap()
 	, m_pPlayerCityRadiusCount(NULL)
 	, m_pVisibilityCount(NULL)
 	, m_pVisibilityCountThisTurnMax(NULL)
+	, m_pKnownVisibilityCount(NULL)
 	, m_pRevealedOwner(NULL)
 	, m_pIsImpassable(NULL)
 	, m_pIsStrategic(NULL)
@@ -560,6 +938,7 @@ CvMap::CvMap()
 	, m_pRevealedImprovementType(NULL)
 	, m_pRevealedRouteType(NULL)
 	, m_pResourceForceReveal(NULL)
+	, m_pHumanPlannedRouteState(NULL)
 	, m_areas()
 	, m_landmasses()
 	, m_continents()
@@ -575,7 +954,6 @@ CvMap::CvMap()
 	, m_vPlotsAtRange3()
 	, m_vPlotsShared()
 	, m_plotPopupCount()
-	, m_bMapGenerated(false)
 {
 	ASSERT(sgCvMapInstanceCount == 0);
 	++sgCvMapInstanceCount;
@@ -805,6 +1183,9 @@ void CvMap::uninit()
 	SAFE_DELETE_ARRAY(m_pYields);
 	SAFE_DELETE_ARRAY(m_pPlayerCityRadiusCount);
 	SAFE_DELETE_ARRAY(m_pVisibilityCount);
+	SAFE_DELETE_ARRAY(m_pVisibilityCountThisTurnMax);
+	SAFE_DELETE_ARRAY(m_pKnownVisibilityCount);
+	SAFE_DELETE_ARRAY(m_pHumanPlannedRouteState);
 	SAFE_DELETE_ARRAY(m_pRevealedOwner);
 	SAFE_DELETE_ARRAY(m_pRevealed);
 	SAFE_DELETE_ARRAY(m_pRevealedImprovementType);
@@ -891,6 +1272,8 @@ void CvMap::reset(CvMapInitData* pInitInfo)
 	m_landmasses.RemoveAll();
 	m_continents.RemoveAll();
 	m_rivers.RemoveAll();
+
+	m_viTerrainPlotCounts.assign(NUM_TERRAIN_TYPES, 0);
 
 	m_vDeferredFogPlots.clear();
 
@@ -1001,16 +1384,44 @@ void CvMap::updateVisibility()
 //	--------------------------------------------------------------------------------
 void CvMap::updateLayout(bool bDebug)
 {
+	DWORD dwSwapCounter = 0;
+	const bool bBatch = ReadSwapCounter(dwSwapCounter);
+	DWORD dwSpent = 0;
+	bool bLeft = false;
+	bool bRetry = false;
+
 	for(int iI = 0; iI < numPlots(); iI++)
 	{
 		CvPlot* pThisPlot = plotByIndexUnchecked(iI);
 		if(pThisPlot && pThisPlot->isLayoutDirty())
 		{
+			const DWORD dwCost = bBatch
+				? EstimateLayoutBytes(*pThisPlot, bDebug)
+				: 0;
+
+			if (OverBudget(dwSpent, dwCost))
+			{
+				bLeft = true;
+				continue;
+			}
+
 			pThisPlot->updateLayout(bDebug);
-			pThisPlot->setLayoutDirty(false);
+			dwSpent += dwCost;
+
+			// a city art repair the engine could not take yet: next update
+			const bool bRetryPlot = pThisPlot->RepairCityArt();
+			pThisPlot->setLayoutDirty(bRetryPlot);
+			bRetry = bRetry || bRetryPlot;
 		}
 	}
-	DLLUI->setDirty(PlotData_DIRTY_BIT,false);
+	DLLUI->setDirty(PlotData_DIRTY_BIT, bLeft || bRetry);
+	// Only plots over the budget hold the loading screen, not art retries
+	g_bLayoutDeferred = bLeft;
+
+	if (dwSpent > 0)
+	{
+		NoteBatchPublished();
+	}
 }
 
 //	--------------------------------------------------------------------------------
@@ -1092,6 +1503,18 @@ void CvMap::verifyUnitValidPlot(PlayerTypes eForSpecificPlayer)
 	}
 }
 
+//	--------------------------------------------------------------------------------
+void CvMap::verifyUnitValidPlot(vector<TeamTypes>& vAffectedTeams)
+{
+	if (vAffectedTeams.empty())
+		return;
+
+	for (int iI = 0; iI < numPlots(); iI++)
+	{
+		plotByIndexUnchecked(iI)->verifyUnitValidPlot(vAffectedTeams);
+	}
+}
+
 
 //	--------------------------------------------------------------------------------
 CvPlot* CvMap::syncRandPlot(int iFlags, int iArea, int iMinUnitDistance, int iTimeout)
@@ -1115,7 +1538,8 @@ CvPlot* CvMap::syncRandPlot(int iFlags, int iArea, int iMinUnitDistance, int iTi
 
 		ASSERT(pTestPlot != NULL, "TestPlot is not assigned a valid value");
 
-		if(!pTestPlot) continue;
+		if(!pTestPlot)
+			continue;
 
 		if((iArea == -1) || (pTestPlot->getArea() == iArea))
 		{
@@ -1696,8 +2120,13 @@ CvArea* CvMap::getAreaByIndex(int iIndex)
 CvArea* CvMap::addArea()
 {
 	//do not use TContainer::Add here, it uses the global ID counter which we don't need here
+	//we can't use m_areas.GetCount() for the new area ID here: After deleting an area area IDs might no longer be contiguous, so m_areas.GetCount() might return an existing ID
+	int iNewAreaID = 0;
+	for (int iI = 0; iI < m_areas.GetCount(); iI++)
+		iNewAreaID = max(iNewAreaID, m_areas.GetAt(iI)->GetID()+1);
+
 	CvArea* pNew = new CvArea();
-	pNew->SetID( m_areas.GetCount() );
+	pNew->SetID(iNewAreaID);
 	m_areas.Load(pNew);
 	return pNew;
 }
@@ -1794,6 +2223,7 @@ void CvMap::Serialize(Map& map, Visitor& visitor)
 	visitor(map.m_landmasses);
 	visitor(map.m_continents);
 	visitor(map.m_rivers);
+	visitor(map.m_viTerrainPlotCounts);
 	visitor(map.m_iAIMapHints);
 }
 
@@ -1974,12 +2404,17 @@ void CvMap::calculateAreas()
 	{
 		CvPlot* pLoopPlot = plotByIndexUnchecked(iI);
 
-		cp[pLoopPlot->getArea()][pLoopPlot->getX()] = true;
-		rp[pLoopPlot->getArea()][pLoopPlot->getY()] = true;
-	
+		//area ids are not necessarily identical to their index (see CvMap::addArea()), so look up the index
+		int iAreaIndex = m_areas.GetIndexForID(pLoopPlot->getArea());
+		if (iAreaIndex == -1)
+			continue;
+
+		cp[iAreaIndex][pLoopPlot->getX()] = true;
+		rp[iAreaIndex][pLoopPlot->getY()] = true;
+
 		pLoopPlot->area()->UpdateBadPlotsCount(pLoopPlot);
 	}
-	//important assumption: area ids are identical to their index!
+
 	for (int iI = 0; iI < m_areas.GetCount(); iI++)
 	{
 		m_areas.GetAt(iI)->FindBoundaries(cp[iI],rp[iI]);
@@ -2530,8 +2965,13 @@ CvLandmass* CvMap::getLandmassByIndex(int iIndex)
 CvLandmass* CvMap::addLandmass()
 {
 	//do not use TContainer::Add here, it uses the global ID counter which we don't need here
+	//we can't use m_landmasses.GetCount() for the new landmass ID here: After deleting a landmass landmass IDs might no longer be contiguous, so m_landmasses.GetCount() might return an existing ID
+	int iNewLandmassID = 0;
+	for (int iI = 0; iI < m_landmasses.GetCount(); iI++)
+		iNewLandmassID = max(iNewLandmassID, m_landmasses.GetAt(iI)->GetID()+1);
+
 	CvLandmass* pNew = new CvLandmass();
-	pNew->SetID( m_landmasses.GetCount()+1 );
+	pNew->SetID(iNewLandmassID);
 	m_landmasses.Load(pNew);
 	return pNew;
 }
@@ -2635,8 +3075,13 @@ CvContinent* CvMap::getContinentById(int iID)
 CvContinent* CvMap::addContinent()
 {
 	//do not use TContainer::Add here, it uses the global ID counter which we don't need here
+	//here it would also be fine to just use m_continents.GetCount() for the new id, but for consistency with areas and landmasses which can have non-contiguous IDs (see CvMap::addArea() and deleteArea()) we calculate the new id instead
+	int iNewContinentID = 0;
+	for (int iI = 0; iI < m_continents.GetCount(); iI++)
+		iNewContinentID = max(iNewContinentID, m_continents.GetAt(iI)->GetID() + 1);
+
 	CvContinent* pNew = new CvContinent();
-	pNew->SetID(m_continents.GetCount() + 1);
+	pNew->SetID(iNewContinentID);
 	m_continents.Load(pNew);
 	return pNew;
 }
@@ -2702,8 +3147,12 @@ CvRiver* CvMap::GetRiverByIndex(int iIndex)
 CvRiver* CvMap::AddRiver()
 {
 	//do not use TContainer::Add here, it uses the global ID counter which we don't need here
+	//we can't use m_rivers.GetCount() for the new river ID here: After deleting a river river IDs might no longer be contiguous, so m_rivers.GetCount() might return an existing ID
+	int iNewRiverID = 0;
+	for (int iI = 0; iI < m_rivers.GetCount(); iI++)
+		iNewRiverID = max(iNewRiverID, m_rivers.GetAt(iI)->GetID() + 1);
 	CvRiver* pNew = new CvRiver();
-	pNew->SetID(m_rivers.GetCount() + 1);
+	pNew->SetID(iNewRiverID);
 	m_rivers.Load(pNew);
 	return pNew;
 }
@@ -2846,6 +3295,21 @@ void CvMap::CreateRiverFrom(CvPlot* pPlot, DirectionTypes eDirection, CvRiver* p
 		DirectionTypes eOppositeDirection = static_cast<DirectionTypes>((eDirection + 3) % 6);
 		CreateRiverFrom(pOppositePlot, eOppositeDirection, pRiver);
 	}
+}
+
+int CvMap::GetTerrainPlotCount(TerrainTypes eTerrain) const
+{
+	PRECONDITION(eTerrain > NO_TERRAIN, "eTerrain is expected to be non-negative (invalid Index)");
+	PRECONDITION(eTerrain < NUM_TERRAIN_TYPES, "eTerrain is expected to be within maximum bounds (invalid Index)");
+	return m_viTerrainPlotCounts[eTerrain];
+}
+
+void CvMap::ChangeTerrainPlotCount(TerrainTypes eTerrain, int iChange)
+{
+	PRECONDITION(eTerrain > NO_TERRAIN, "eTerrain is expected to be non-negative (invalid Index)");
+	PRECONDITION(eTerrain < NUM_TERRAIN_TYPES, "eTerrain is expected to be within maximum bounds (invalid Index)");
+	m_viTerrainPlotCounts[eTerrain] += iChange;
+	ASSERT(m_viTerrainPlotCounts[eTerrain] >= 0);
 }
 
 //	---------------------------------------------------------------------------

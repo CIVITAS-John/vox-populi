@@ -220,6 +220,7 @@ public:
 	void updateAdjacency();
 
 	void verifyUnitValidPlot(PlayerTypes eForSpecificPlayer = NO_PLAYER);
+	void verifyUnitValidPlot(vector<TeamTypes>& vAffectedTeams);
 
 	CvPlot* syncRandPlot(int iFlags = 0, int iArea = -1, int iMinUnitDistance = -1, int iTimeout = 100);
 
@@ -399,6 +400,10 @@ public:
 	void CalculateRivers();
 	void CreateRiverFrom(CvPlot* pPlot, DirectionTypes eDirection, CvRiver* pRiver);
 
+	// Terrain counts
+	int GetTerrainPlotCount(TerrainTypes eTerrain) const;
+	void ChangeTerrainPlotCount(TerrainTypes eTerrain, int iChange);
+
 	/// this is the default "continent stamper" a given lua map script can use it or not
 	void DefaultContinentStamper();
 
@@ -483,6 +488,8 @@ protected:
 	TContainer<CvContinent> m_continents;
 	TContainer<CvRiver> m_rivers;
 
+	vector<int> m_viTerrainPlotCounts;
+
 	//store non-zero values outside of CvPlot because it will be zero almost all the time
 	typedef map<int, vector<unsigned char>> PlotInvisibleVisibilityLookup;
 	map<TeamTypes, PlotInvisibleVisibilityLookup> m_invisibleVisibilityCount;
@@ -508,5 +515,11 @@ protected:
 	// player -> plot index -> number of owned units killed
 	UnitKillCount killCount;
 };
+
+void UpdatePlotLayoutBatched(CvPlot& kPlot, bool bDebug);
+void UpdateDeferredLayout();
+bool IsMapLayoutHeld(bool bDebug);
+bool ContinueDeferredLayout();
+void GetDeferredLayoutProgress(int& iDone, int& iTotal);
 
 #endif

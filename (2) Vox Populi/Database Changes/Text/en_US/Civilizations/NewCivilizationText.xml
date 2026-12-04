@@ -112,7 +112,7 @@
 			<Text>Long considered the "Sick Man of Europe", Ottoman power was in decline well before nationalist sentiment took root in the Arab population. When WWI broke out among the European powers the Ottomans set about crushing Arab dissent. Arab citizens responded in a popular revolt, declaring a new Islamic empire.[NEWLINE][NEWLINE]Hussein bin Ali, Sharif of Mecca, began the rebellion in hopes of re-establishing a Hashemite dynasty in Arabia, and led his fellow Arabs in armed rebellion against their Turkish masters in Hejaz. Seeing an opportunity to tie down Ottoman forces in a new front, the British promised to recognize Arab hegemony and heavily subsidize the revolt, sending the now famous T.E. Lawrence as a liaison. With this new infusion of funds and equipment, the Arabs waged a guerilla war through the desert, crippling Ottoman supply lines. With the help of French and English navy, they were able to take several ports along the Mediterranean coast, emboldening even more to join their cause.[NEWLINE][NEWLINE]With the end of WWI in 1918 and the Ottomans' defeat, the Arabs expected the full cooperation of their European allies as they established their new kingdom. However, the English and French had other plans. Behind closed doors, the French and English secretly formed the Sykes-Picot Agreement which divided the Middle-East amongst their own respective spheres of influence. This gross betrayal of a trusted ally has soured relations between the Arab states and the West ever since.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_HASHEMITE_RAIDER_STRATEGY">
-			<Text></Text>
+			<Text>The {TXT_KEY_UNIT_HASHEMITE_RAIDER} continues the Arabian theme of having Skirmisher Units without Strategic Resource requirements, this time [ICON_RES_ALUMINUM] Aluminum. Also like the {TXT_KEY_UNIT_ARABIAN_CAMELARCHER}, this Unit is very hard to pin down, but this time in all Terrain, not just Desert! This is bad news for an unprepared foe, as the {TXT_KEY_UNIT_HASHEMITE_RAIDER}'s high Movement and special [COLOR_POSITIVE_TEXT]{TXT_KEY_PROMOTION_GARLAND_MINE}[ENDCOLOR] Promotion allow it to Pillage tiles deep in enemy territory and make it out alive, inflicting massive area of effect damage in the process. Lawrence of Arabia, eat your heart out!</Text>
 		</Row>
 
 		<!-- Assyria -->
@@ -264,7 +264,7 @@
 			<Text>The Bandeirantes ("those who carry the flag") were 17th-century Portuguese settlers in Brazil and fortune hunters. They led expeditions called bandeiras ("flags") which penetrated the interior of Brazil far south and west of the Tordesillas Line of 1494, which officially divided the Castilian or later Spanish (west) domain from the Portuguese (east) domain in South America. Though they originally aimed to capture and force Indigenous Americans into slavery, the bandeirantes later began to focus their expeditions on finding gold, silver, and diamond mines. As they ventured into unmapped regions in search of profit and adventure, they expanded the effective borders of the Brazilian colony.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_BANDEIRANTE_STRATEGY">
-			<Text>Avoid exploring early game (within reason) to leave lots of unexplored territory for the Bandeirantes, so that they can grant you enormous amounts of [ICON_GOLD] Gold, [ICON_RESEARCH] Science, and [ICON_CULTURE] Culture by revealing tiles. For reference, exploring 60% of a standard map will yield approximately 10,000 of each yield. These yields are added to the nearest owned city.[NEWLINE][NEWLINE]The Bandeirante is faster, heals every turn, and doesn't use Movement for pillaging, so use it for this, but carefully. During peace, after you have explored the World, use them to build Mines, Quarries, Brazilwood Camps, and Forts in your frontier Cities.</Text>
+			<Text>Avoid exploring early game (within reason) to leave lots of unexplored territory for the Bandeirantes, so that they can grant you enormous amounts of [ICON_GOLD] Gold, [ICON_RESEARCH] Science, and [ICON_CULTURE] Culture by revealing tiles. For reference, exploring 60% of a standard map will yield approximately 10,000 of each yield. These yields are added to the nearest owned city.[NEWLINE][NEWLINE]The Bandeirantes are faster and heal every turn regardless of action, so they are better at disrupting enemy lines than regular Explorers. During peace, after you have explored the World, use them to build Mines, Quarries, Brazilwood Camps, and Forts in your frontier Cities.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_BANDEIRANTE_HELP">
 			<Text></Text>
@@ -337,7 +337,7 @@
 			<Text>A cothon is an artificial, protected inner harbor such as that in Carthage during the Punic Wars around 200 BC. The cothon at Carthage was divided into a rectangular merchant harbor followed by an inner protected harbor reserved for military use only. This inner harbor was circular and surrounded by an outer ring of structures divided into a series of docking bays for ship maintenance, along with an island structure at its centre that also housed navy ships. Each individual docking bay featured a raised slipway. Above the raised docking bays was a second level consisting of warehouses where oars and rigging were kept along with supplies such as wood and canvas. On the island structure there existed a raised 'cabin' where the admiral in command could observe the whole harbor along with the surrounding sea. Altogether the inner docking complex could house up to 220 ships. The entire harbor was protected by an outer wall and the main entrance could be closed off with iron chains.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_GREAT_COTHON_STRATEGY">
-			<Text>Maximizing the amount of Trade Routes is a prority for Carthage because their bonus to Trade Route [ICON_GOLD] Gold generation from Resource Diversity makes them much more profitable. Since the Great Cothon grants 2 additional Trade Routes and many other strong bonuses, this Wonder is an absolute priority, especially since it's unlocked earlier at Currency.[NEWLINE][NEWLINE]Build it in the City with the highest amount of unique Luxury Resources as it is the main determinant of the profitability of your Trade Routes and like the Chartered Company, the Great Cothon further increases this bonus for the City in which it is built, and grants an additional copy of each of these Resources. This City should become your main sender of Trade Routes.[NEWLINE][NEWLINE]As this National Wonder grants [ICON_PRODUCTION] Production and [ICON_CULTURE] Culture to all Lighthouses and Harbors and grants free Harbors to all coastal Cities, it is strongly encouraged to settle coastal Cities over landlocked ones.</Text>
+			<Text>Maximizing the amount of Trade Routes is a prority for Carthage because their bonus to Trade Route [ICON_GOLD] Gold generation from Resource Diversity makes them much more profitable. Since the Great Cothon grants 2 additional Trade Routes and many other strong bonuses, this Wonder is an absolute priority to build in the Coastal City with the highest amount of unique Resources.[NEWLINE][NEWLINE]As this National Wonder grants [ICON_PRODUCTION] Production and [ICON_CULTURE] Culture to all Lighthouses and grants free Harbors to all coastal Cities, it is strongly encouraged to settle Coastal Cities over landlocked ones.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_GREAT_COTHON_HELP">
 			<Text></Text>
@@ -433,7 +433,7 @@
 			<Text>The Xiafan Guanjun (lit. "The Foreign Expeditionary Armada") was the great treasure fleet of the Ming Dynasty. At the behest of Emperor Zhu Di, the legendary admiral Zheng He headed seven voyages between 1405 and 1433 AD. The Xiafan Guanjun ranged as far as the Arabian Peninsula in their task of projecting Chinese influence abroad, bringing many smaller nations under the suzerainty of China.[NEWLINE][NEWLINE]The Xiafan Guanjun had some of the largest wooden ships ever constructed, called Baochuan (lit. "Treasure Ship"), measuring up to 416 feet in length. It would be another century before European ships could match the size and power of China's fleet, making China the undisputed naval superpower of the 15th century. Despite their superiority, Zheng He's voyages were primarily diplomatic, bringing envoys and even kings before the emperor to present tribute and perform the 'kowtow', a ritual act of reverence and subservience.[NEWLINE][NEWLINE]"As an engine for carrying man and his commerce upon the high and stormy seas as well as on the vast inland waterways, it is doubtful if any class of vessel… is more suited or better adapted to its purpose than the Chinese or Indian junk, and it is certain that for flatness of sail and handiness, the Chinese rig is unsurpassed."[NEWLINE][TAB]- H. Warington Smyth</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_TREASURE_SHIP_STRATEGY">
-			<Text></Text>
+			<Text>The Chinese Treasure Ship unlocks earlier than the Frigate it replaces. This gives a larger window to use its Kowtow promotion, which is [COLOR_NEGATIVE_TEXT]Lost on Upgrade[ENDCOLOR]; this promotion converts combat experience into [ICON_INFLUENCE] Influence with a nearby [ICON_CITY_STATE] City-State. Therefore a large fleet of active Treasure Ships can be used to gain control over what might be City-States on the other side of the world. They are aided in this by their Quick Study promotion, which not only accelerates them towards important combat promotions, but also increases the Influence they gain! Floating a large number of ranged vessels far from your borders sounds dangerous, but together with their early unlock the Treasure Ship is stronger than the Frigate, and also has access to the otherwise unavailable Hull III promotion, which makes them extremely sturdy. All you need is somewhere to heal - perhaps the City-State with whom you have gained all that Influence?!</Text>
 		</Row>
 
 		<!-- Denmark -->
@@ -520,7 +520,7 @@
 			<Text></Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_WHITE_TOWER_STRATEGY">
-			<Text>Unique English replacement for the {TXT_KEY_BUILDING_IRONWORKS}. In addition to the bonuses of the {TXT_KEY_BUILDING_IRONWORKS}, the {TXT_KEY_BUILDING_WHITE_TOWER} boosts Constabularies, Castles, and Armories; provides [ICON_GOLD] Gold and [ICON_RESEARCH] Science for both offensive and defensive Spy actions; and contains a free [ICON_GW_ART] Great Work of Art.</Text>
+			<Text>Unique English replacement for the {TXT_KEY_BUILDING_MINISTERIAL_DISTRICT}. It has improved yields, including granting enough [ICON_SPY_POINT] Spy Points for a whole additional [ICON_SPY] Spy. In addition to the bonuses of the {TXT_KEY_BUILDING_MINISTERIAL_DISTRICT}, the {TXT_KEY_BUILDING_WHITE_TOWER} provides additional [ICON_CULTURE] Culture by boosting Constabularies, Castles, and Armories, and arriving with a free [ICON_GW_ART] Great Work of Art. Finally, and most signficiantly, the Unique National Wonder provides [ICON_GOLD] Gold, [ICON_RESEARCH] Science, and [ICON_GREAT_ADMIRAL] Great Admiral Points for both offensive and defensive Spy events, including Rigging Elections, turning Espionage into an engine for Naval dominance!</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_BUILDING_STEAM_MILL">
@@ -753,16 +753,16 @@
 			<Text>The Inca warriors were renowned slingers. Their projectile of choice was a rounded stone. While a sling does not have the range or stopping power of a bow and arrow, slings are remarkably small and light weapons, and infantry warriors could easily carry them without becoming encumbered. And as is written in the Old Testament, a trained slinger can kill even the largest opponent with but a single stone...</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_WARAKAQ_STRATEGY">
-			<Text>The {TXT_KEY_UNIT_WARAKAQ} is the Incan unique unit, replacing the {TXT_KEY_UNIT_INCAN_SLINGER}. It has superior range and can daze enemy units which lowers their [ICON_STRENGTH] Combat Strength for a long time.[NEWLINE][NEWLINE]Use it to harass your foes and take down Barbarian camps quickly.</Text>
+			<Text>The pen might be mightier than the sword, but did you know the sling is mightier than the bow? The Archer at least, as this Incan Unique Unit is slightly stronger. However the {TXT_KEY_UNIT_WARAKAQ}'s true strength is in its retained Promotion, which not only debuffs enemies with reduced Strength, making up for your fragility as a Ranged Unit, but it also allows you to Ignore Zone of Control, making is nigh impossible to pin you down. Run rings around your enemies and, if they come back for revenge, run for the Hills (or Mountains)!</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_WARAKAQ_HELP">
 			<Text></Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_TERRACE_FARM_HELP">
-			<Text>+1 [ICON_FOOD] Food for every {TXT_KEY_IMPROVEMENT_TERRACE_FARM} or Mountain adjacent to this {TXT_KEY_IMPROVEMENT_TERRACE_FARM}. +1 [ICON_FOOD] Food to adjacent Farms.</Text>
+			<Text>+1 [ICON_FOOD] Food to all adjacent non-Mountain land tiles.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_TERRACE_FARM_REC">
-			<Text>It will increase [ICON_FOOD] Food and [ICON_PRODUCTION] Production. Removes any feature on the tile.[NEWLINE]Provides additional [ICON_FOOD] Food if adjacent to mountains or other Pata-pata. Provides additional [ICON_FOOD] Food to adjacent Farms.</Text>
+			<Text>It will increase [ICON_FOOD] Food, [ICON_PRODUCTION] Production, [ICON_GOLD] Gold, and [ICON_RESEARCH] Science.[NEWLINE]Provides additional [ICON_FOOD] Food to adjacent non-Mountain land tiles.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_BUILDING_QULLQA">
@@ -775,7 +775,7 @@
 			<Text>Qullqa were storage silos located along roadsides near cities and political centers across the Tawantinsuyu. The vast network of Qullqas stored food and supplies for the general populace and the military. This system acted as emergency reserves for the peasantry to protect against the frequent crop failures that took place in the precarious, high-altitude communities throughout the Inca's domains. The storehouses also relieved soldiers from the need to forage, but required constant maintenance from the local populace.[NEWLINE][NEWLINE]Maintaining and stocking the Qullqa system was the responsibility of local lords who resided in stations called Tambos, each located within a day's march of the next. Royal Qullqa stored the luxury and ceremonial goods of the Incan nobility, including feathers, precious stones, and Coca leaves. Coca production was jealously guarded as an imperial monopoly; cultivation and distribution of coca was strictly under the control of the nobles and a few favored classes. In fact, the entire economy of the Incan Empire functioned off a command economy, where access to and control of the goods stored in the Qullqa system ensured the wellbeing and continued expansion of the empire.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_QULLQA_STRATEGY">
-			<Text></Text>
+			<Text>The Qullqa generates more Food than the Granary when the City works Hill tiles. However, its truly unique aspect is the ability to never fall below +1 Food. This opens up food-poor starts, allows unusual strategies like working more Specialists than would normally be possible, and even growing while building Settlers. This effect also prevents starvation when enemies pillage, poison, or blockade the City, making it able to weather otherwise disastrous sieges. Finally, the Qullqa allows you to move Production along internal trade routes when other Civilizations would only be able to move Food. This is a nice option when you do decide to settle an unusually unfertile location, forgoing immediate growth and instead getting a headstart on infrastructure.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_UNIT_INTI_MACEMAN">
@@ -788,21 +788,21 @@
 			<Text>The standing army of the Inca was formed primarily by nobles, but the Sapa Inca could raise an army of able-bodied men from the general populace at will. Military discipline was strictly enforced when the troops were on the march and the army, although variously specialized, was extremely well trained. Drawing on the resources of a vast empire, the Inca recruited warriors from numerous subordinate tribes with their own military traditions. The Chimu, inheritors of the ancient Moche culture were once bitter enemies of the Inca but, once subdued, provided the Inca with some of their most formidable and loyal troops. The Chimu were known for their use of maces and clubs in warfare. Some warriors strode fearlessly into battle, carrying massive maces that required both hands to swing and decimated anything in their path. These elite shock troops posed a deadly threat to any opponent, whether in the field or in a fortification under siege.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_INTI_MACEMAN_STRATEGY">
-			<Text></Text>
+			<Text>Sturdier than a {TXT_KEY_UNIT_LONGSWORDSMAN}, especially in Hills and Mountains, the {TXT_KEY_UNIT_INTI_MACEMAN} looks like a hulk of a Unit. Indeed their attacks with their giant, Iron-using mace inflict the Dazed status. Don't let the weaponry lull you into a false sense of security about their mobility, as this is the same Incan unique Promotion you've seen before, meaning they will slip through Zone of Control just like the {TXT_KEY_UNIT_WARAKAQ} before them. Use the {TXT_KEY_UNIT_INTI_MACEMAN} as an implacable shock force to march unbothered to your enemies' most vulnerable points.</Text>
 		</Row>
 
 		<!-- India -->
-		<Row Tag="TXT_KEY_BUILDING_HARAPPAN_RESERVOIR">
-			<Text>Harappan Reservoir</Text>
+		<Row Tag="TXT_KEY_BUILDING_STEPWELL">
+			<Text>Stepwell</Text>
 		</Row>
-		<Row Tag="TXT_KEY_BUILDING_HARAPPAN_RESERVOIR_TEXT">
-			<Text>The ancient Harappan and Indus Valley Civilizations of Northwest South Asia, including Pakistan and parts of India, were prominent in hydraulic engineering, and had many water supply and sanitation devices that were the first of their kind. Among other things, they contained the world's earliest known system of flush toilets. These existed in many homes, and were connected to a common sewerage pipe. Most houses also had private wells. City walls functioned as a barrier against floods, and massive reservoirs were often constructed along these walls to collect this floodwater to save for droughts.</Text>
+		<Row Tag="TXT_KEY_BUILDING_STEPWELL_TEXT">
+			<Text>In India a stepwell (also called baori, baoli, vav, or vaav) is a traditional water structure designed to provide access to groundwater throughout the year. Unlike ordinary wells, stepwells are built with a long series of steps leading down to the water level, often surrounded by covered passages, pillars, galleries, and small chambers. Their architecture combines practical water management with artistic and social purposes. Many stepwells were built from sandstone or other durable local stone and decorated with carvings of flowers, animals, deities, and geometric patterns. In addition to collecting and storing water, they served as cool gathering places where people could rest, meet, and perform religious or community activities.[NEWLINE][NEWLINE]The earliest forms of stepwells can be traced to ancient Indian water-management traditions, with stepped water structures known from the 3rd millennium BCE. However, the distinctive structural stepwell, with a well accessed by a long flight of steps, developed more clearly in western India around the 6th century CE and later spreading across Rajasthan, Gujarat, Delhi, Madhya Pradesh, and other regions. They became especially important in areas with hot, dry climates and seasonal rainfall, where storing water was essential for agriculture and daily life. During the medieval period, rulers, wealthy merchants, and religious patrons commissioned increasingly elaborate stepwells, some of which became remarkable examples of Indian architecture. Famous examples include Rani ki Vav in Gujarat, Chand Baori in Rajasthan, and Agrasen ki Baoli in Delhi.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_BUILDING_HARAPPAN_RESERVOIR_HELP">
+		<Row Tag="TXT_KEY_BUILDING_STEPWELL_HELP">
 			<Text></Text>
 		</Row>
-		<Row Tag="TXT_KEY_BUILDING_HARAPPAN_RESERVOIR_STRATEGY">
-			<Text>Unique Indian replacement for the {TXT_KEY_BUILDING_AQUEDUCT}. In addition to the {TXT_KEY_BUILDING_AQUEDUCT}'s bonuses, {TXT_KEY_BUILDING_HARAPPAN_RESERVOIR} keeps more [ICON_FOOD] Food on [ICON_CITIZEN] population growth; boosts Farms; and increases the city's [ICON_FOOD] Food generation depending on the number of followers of this city's majority [ICON_RELIGION] religion.</Text>
+		<Row Tag="TXT_KEY_BUILDING_STEPWELL_STRATEGY">
+			<Text>Unique Indian replacement for the {TXT_KEY_BUILDING_AQUEDUCT}. In addition to the {TXT_KEY_BUILDING_AQUEDUCT}'s bonuses, {TXT_KEY_BUILDING_STEPWELL} keeps more [ICON_FOOD] Food on [ICON_CITIZEN] population growth; boosts Farms; and increases the city's [ICON_FOOD] Food generation depending on the number of followers of this city's majority [ICON_RELIGION] religion.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_UNIT_DHANURDHARA">
@@ -840,7 +840,7 @@
 			<Text>{TXT_KEY_IMPROVEMENT_KAMPONG_HELP}[NEWLINE][NEWLINE]The term 'Sama-Bajau' refers to a single ethnic group scattered between the modern day Philippines, Indonesia, and Malaysia. The Sama people live a semi-sedentary life in stilt villages or "kampongs" in coastal shallows, while Bajau refers to nomadic groups living in house boats. The Sama-Bajau defy national and ethnic borders, travelling and fishing between islands on the open ocean. The Sama-Bajau were frequently employed as privateers and raiders by the Srivijayan kingdoms. Bajau-Laut possess unique abilities which allow them to see better underwater, and dive longer and deeper than any other group of humans.[NEWLINE][NEWLINE]In recent years, the Bajau-Laut have been forced into sedentary lifestyles by various governments, and face discrimination as pagans, outsiders and squatters. A combination of overfishing and modernization threatens the Bajau's nomadic traditions, as they have been forcibly resettled on land. Still, a few communities of Bajau-Laut ride their lepa lepa across the blue water of Southeast Asia, only traveling to shore a few times each year.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_IMPROVEMENT_KAMPONG_HELP">
-			<Text>Unique Indonesian Improvement. The Kampong can be built by [ICON_WORKER] Embarked Workers on Coastal and Lake Tiles, and not next to another Kampong.[NEWLINE][NEWLINE]Each Kampong yields [ICON_FOOD] Food, [ICON_PRODUCTION] Production, and [ICON_CULTURE] Culture.</Text>
+			<Text>Unique Indonesian Improvement. The Kampong can be built by [ICON_WORKER] Embarked Workers on Coastal and Lake tiles, and not next to another Kampong.[NEWLINE][NEWLINE]Each Kampong yields [ICON_FOOD] Food, [ICON_PRODUCTION] Production, and [ICON_CULTURE] Culture.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_KAMPONG">
 			<Text>Build a [LINK=IMPROVEMENT_INDONESIA_KAMPONG]Kampong[\LINK]</Text>
@@ -880,30 +880,17 @@
 		</Row>
 
 		<!-- Japan -->
-		<Row Tag="TXT_KEY_BUILDING_DOJO">
-			<Text>Dojo</Text>
+		<Row Tag="TXT_KEY_BUILDING_TATARA">
+			<Text>Tatara</Text>
 		</Row>
-		<Row Tag="TXT_KEY_BUILDING_DOJO_TEXT">
-			<Text>A dojo is a Japanese term which literally means "place of the way". Initially, dojos were adjunct to temples. The term can refer to a formal training place for any of the Japanese do arts but typically it is considered the formal gathering place for students of any Japanese martial arts style such as karate, judo, or samurai, to conduct training, examinations and other related encounters. The concept of a dojo only referring to a training place specifically for Asian martial arts is a Western concept; in Japan, any physical training facility, including professional wrestling schools, may be called dojo because of its close martial arts roots.</Text>
+		<Row Tag="TXT_KEY_BUILDING_TATARA_TEXT">
+			<Text>Tatara was the technology for producing iron and steel used in Japan since ancient times. Sometimes called a bloomery, sometimes forge, tatara are most commonly known as furnaces.[NEWLINE][NEWLINE]The word tatara and the ancient technology of iron production used in East Asia seems to have originated in central Asia. The first iron used in Japan was imported, most probably from China, though later from what is now Korea, and took the form of ready-made iron items or as ingots. Metal-working spread across Japan, most probably from northern Kyushu, but the quantity of iron was not great.[NEWLINE][NEWLINE]Things changed in probably the 5th or 6th century when indigenous sources of iron were discovered. Archaeological and mythological sources suggest this was near the Sea of Japan Coast in western Japan centered on what is now Shimane Prefecture.[NEWLINE][NEWLINE]What was discovered was iron sand, though very small amounts of iron ore were also found. The tatara, probably introduced from Siberia via Korea, was used to smelt the iron sand to produce iron. Tatara appeared across Japan, but by the Medieval Period of Japanese history (13th to 16th centuries) the Chugoku region was the most important iron-producing region, and especially the Okuizumo area as it had the highest grade of iron sand.[NEWLINE][NEWLINE]Enough iron and steel was being produced that Japan was exporting swords to China by the thousand. The technology of iron production improved and became more efficient so that during the Edo Period the Okuizumo area can be said to have mass produced iron and it was exported all over Japan.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_BUILDING_DOJO_HELP">
+		<Row Tag="TXT_KEY_BUILDING_TATARA_HELP">
 			<Text></Text>
 		</Row>
-		<Row Tag="TXT_KEY_BUILDING_DOJO_STRATEGY">
-			<Text>Unique Japanese replacement for the {TXT_KEY_BUILDING_ARMORY}. In addition to the {TXT_KEY_BUILDING_ARMORY}'s bonuses, {TXT_KEY_BUILDING_DOJO} provides more training experience and more military supply; grants the {TXT_KEY_PROMOTION_BUSHIDO} promotion to all melee, gunpowder, mounted and armored units, which offers one of eight possible promotions to these unit types after their first combat and increases the unit's strength as it takes damage; and produces [ICON_RESEARCH] Science and [ICON_CULTURE] Culture when units gain experience in combat.</Text>
-		</Row>
-
-		<Row Tag="TXT_KEY_BUILDING_KABUKI_THEATER">
-			<Text>Kabuki Theater</Text>
-		</Row>
-		<Row Tag="TXT_KEY_BUILDING_KABUKI_THEATER_HELP">
-			<Text></Text>
-		</Row>
-		<Row Tag="TXT_KEY_BUILDING_KABUKI_THEATER_TEXT">
-			<Text>Kabuki is a classical Japanese dance-drama known for the stylization of its drama and for the elaborate make-up worn by some of its performers. The art form was created in 1603 when Izumo no Okuni, a miko of Izumo-taisha, began performing a new style of dance drama in the dry riverbeds of Kyoto. Despite many the upheaval of Japans modernization, Kabuki remains the most popular of the traditional styles of Japanese drama, and has helped renew interest in other forms of traditional Japanese art.</Text>
-		</Row>
-		<Row Tag="TXT_KEY_BUILDING_KABUKI_THEATER_STRATEGY">
-			<Text></Text>
+		<Row Tag="TXT_KEY_BUILDING_TATARA_STRATEGY">
+			<Text>The Tatara provides an extra [ICON_RES_IRON] Iron resource, claims Iron tiles within working range, and further enhances their yields. It can also generate [ICON_RESEARCH] Science and [ICON_CULTURE] Culture from Combat XP earned by Units trained in the City.[NEWLINE][NEWLINE]Combine an early expansion prioritizing the Tatara with an early military force to secure key resources for your armies.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_UNIT_MIKASA">
@@ -917,6 +904,22 @@
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_MIKASA_STRATEGY">
 			<Text></Text>
+		</Row>
+
+		<Row Tag="TXT_KEY_IMPROVEMENT_TORII">
+			<Text>Torii</Text>
+		</Row>
+		<Row Tag="TXT_KEY_IMPROVEMENT_TORII_TEXT">
+			<Text>{TXT_KEY_IMPROVEMENT_TORII_HELP}[NEWLINE][NEWLINE]A torii is a traditional Japanese gate most commonly found at the entrance of or within a Shinto shrine, where it symbolically marks the transition from the mundane to the sacred. The presence of a torii at the entrance is usually the simplest way to identify Shinto shrines, and a small torii icon represents them on Japanese road maps.[NEWLINE][NEWLINE]The first appearance of Torii gates in Japan can be reliably pinpointed to at least the mid-Heian period because they are mentioned in a text written in 922. The oldest existing stone torii was built in the 12th century and belongs to a Hachiman Shrine in Yamagata prefecture. The oldest existing wooden torii is a ryobu torii (see description below) at Kubo Hachiman Shrine in Yamanashi prefecture built in 1535.[NEWLINE][NEWLINE]Torii gates were traditionally made from wood or stone, but today they can be also made of reinforced concrete, copper, stainless steel or other materials. They are usually either unpainted or painted vermilion with a black upper lintel.[NEWLINE][NEWLINE]Inari shrines typically have many torii because those who have been successful in business often donate in gratitude a torii to Inari, kami of fertility and industry. Fushimi Inari-taisha in Kyoto has thousands of such torii, each bearing the donor's name.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_IMPROVEMENT_TORII_HELP">
+			<Text>Unique Japanese Great Person Tile Improvement. Can be constructed by a Great Writer, Great Artist, or Great Musician.[NEWLINE][NEWLINE]Boosts all these Great People's Missions by a reduced amount, and provides +1 Empire-wide [ICON_HAPPINESS_1] Happiness to the builder upon construction.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_BUILD_TORII">
+			<Text>Construct an [LINK=IMPROVEMENT_TORII]Torii[\LINK]</Text>
+		</Row>
+		<Row Tag="TXT_KEY_BUILD_TORII_HELP">
+			<Text>Removes any feature on the tile.[NEWLINE][NEWLINE]Constructing the Torii will increase your Empire-Wide [ICON_HAPPINESS_1] Happiness by 1, will increase the yields of [ICON_GREAT_WRITER], [ICON_GREAT_ARTIST], and [ICON_GREAT_MUSICIAN] Missions (by a reduced amount compared to the respective Great Work), and will consume this unit.</Text>
 		</Row>
 
 		<!-- Korea -->
@@ -1003,7 +1006,7 @@
 			<Text></Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_GER_STRATEGY">
-			<Text>Unique Mongolian replacement for the {TXT_KEY_BUILDING_SMOKEHOUSE}. In addition to the {TXT_KEY_BUILDING_SMOKEHOUSE}'s bonuses, {TXT_KEY_BUILDING_GER} generates [ICON_PEACE] Faith; boosts pastures; provides [ICON_PRODUCTION] Production when borders expand; and makes borders expand faster.</Text>
+			<Text>Unique Mongolian replacement for the {TXT_KEY_BUILDING_SMOKEHOUSE}. In addition to the {TXT_KEY_BUILDING_SMOKEHOUSE}'s bonuses, the {TXT_KEY_BUILDING_GER} provides [ICON_PRODUCTION] Production when borders expand, and makes borders expand faster. It also boosts Pastures in addition to Camps, broadening the set of Cities that will benefit from the building. Finally, it provides a small amount of [ICON_PEACE] Faith, giving you the option to forego or delay more standard sources like Shrines.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_IMPROVEMENT_ORDO">
 			<Text>Ordo</Text>
@@ -1019,7 +1022,7 @@
 			<Text>Construct an [LINK=IMPROVEMENT_ORDO]Ordo[\LINK]</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_ORDO_HELP">
-			<Text>Can only be built in owned territory or adjacent to your own borders in an unowned tile, and cannot be adjacent to other Ordos. Removes any feature on the tile.[NEWLINE][NEWLINE]Constructing the Ordo will expand your Cultural borders to surround the Ordo, increase your [ICON_WAR] Military Unit Supply Cap by 1, and will consume this unit. If the new Cultural border claims hexes already owned by another civilization, you will incur a diplomatic penalty as a result.[NEWLINE][NEWLINE]+50% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Owned Units spend no [ICON_MOVES] Movement moving onto this tile. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.</Text>
+			<Text>Can only be built in owned territory or adjacent to your own borders in an unowned tile, and cannot be adjacent to other Ordos. Removes any feature on the tile.[NEWLINE][NEWLINE]Constructing the Ordo will expand your Cultural borders to surround the Ordo, increase your [ICON_SILVER_FIST] Military Unit Supply Cap by 1, and will consume this unit. If the new Cultural border claims hexes already owned by another civilization, you will incur a diplomatic penalty as a result.[NEWLINE][NEWLINE]+50% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Owned Units spend no [ICON_MOVES] Movement moving onto this tile. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_UNIT_BLACK_TUG">
@@ -1039,7 +1042,7 @@
 			<Text>Adopt the Yassa</Text>
 		</Row>
 		<Row Tag="TXT_KEY_PROJECT_YASSA_HELP">
-			<Text>[ICON_BULLET]+20% [ICON_PRODUCTION] Production for [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_ARCHER} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]+20% [ICON_PRODUCTION] Production for [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_SIEGE} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]+20% [ICON_PRODUCTION] Production for [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_MOUNTED} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]+20% [ICON_PRODUCTION] Production for [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_ARMOR} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]-40% [ICON_HAPPINESS_3] Empire Size Modifier from number of Cities in all Cities[NEWLINE][ICON_BULLET]When conquering a City: +10 [ICON_GOLD] +10 [ICON_RESEARCH] +10 [ICON_CULTURE] in all Cities, scaling with Era[NEWLINE]----------------[NEWLINE]Prerequisite Technology: [COLOR_CYAN]{TXT_KEY_TECH_PHILOSOPHY_TITLE}[ENDCOLOR][NEWLINE]Max 1 per Player</Text>
+			<Text>[ICON_BULLET]+20% [ICON_PRODUCTION] Production towards [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_ARCHER} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]+20% [ICON_PRODUCTION] Production towards [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_SIEGE} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]+20% [ICON_PRODUCTION] Production towards [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_MOUNTED} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]+20% [ICON_PRODUCTION] Production towards [COLOR_YELLOW]{TXT_KEY_UNITCOMBAT_ARMOR} Units[ENDCOLOR] in all Cities[NEWLINE][ICON_BULLET]-40% [ICON_HAPPINESS_3] Empire Size Modifier from number of Cities in all Cities[NEWLINE][ICON_BULLET]When conquering a City: +10 [ICON_GOLD] +10 [ICON_RESEARCH] +10 [ICON_CULTURE] in all Cities, scaling with Era[NEWLINE]----------------[NEWLINE]Prerequisite Technology: [COLOR_CYAN]{TXT_KEY_TECH_PHILOSOPHY_TITLE}[ENDCOLOR][NEWLINE]Max 1 per Player</Text>
 		</Row>
 		<Row Tag="TXT_KEY_PROJECT_YASSA_TEXT">
 			<Text>Yassa was a secret written code of law created by Genghis Khan. The word Yassa translates into "order" or "decree". It was the de facto law of the Mongol Empire even though the "law" was never actually made public. The Yassa seems to have originated from decrees issued in wartime, and was later codified and expanded to include cultural and life-style conventions. By keeping the Yassa secret, the decrees could be modified and used selectively. It is believed that the Yassa was supervised by Genghis Khan himself with the help of the high judge of the Mongol Empire: His stepbrother, Shihihutag. Genghis Khan appointed his second son Chagatai (a.k.a. Chagatai Khan) to oversee the execution of the laws.</Text>
@@ -1077,16 +1080,16 @@
 
 		<!-- Netherlands -->
 		<Row Tag="TXT_KEY_BUILD_POLDER_HELP">
-			<Text>Can only be built on Marsh tiles or on featureless Lake/Coast tiles adjacent to at least 3 land tiles.</Text>
+			<Text>Can only be built on Marsh tiles or on featureless Lake/Coast tiles adjacent to at least 2 land tiles.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_POLDER_REC">
-			<Text>It will increase [ICON_FOOD] Food, [ICON_PRODUCTION] Production, and [ICON_GOLD] Gold.</Text>
+			<Text>It will increase [ICON_FOOD] Food and [ICON_PRODUCTION] Production, with additional [ICON_GOLD] Gold at [COLOR_CYAN]Economics[ENDCOLOR].</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_POLDER_WATER_HELP">
-			<Text>Allows land units to traverse this tile without embarkation. Can only be built on Marsh tiles or on featureless Lake/Coast tiles adjacent to at least 3 land tiles.</Text>
+			<Text>Allows land units to traverse this tile without embarkation. Can only be built on Marsh tiles or on featureless Lake/Coast tiles adjacent to at least 2 land tiles.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_POLDER_WATER_REC">
-			<Text>It will increase [ICON_FOOD] Food, [ICON_PRODUCTION] Production, and [ICON_GOLD] Gold.[NEWLINE]Allows land units to traverse this tile without embarkation.</Text>
+			<Text>It will increase [ICON_FOOD] Food and [ICON_PRODUCTION] Production, with additional [ICON_GOLD] Gold at [COLOR_CYAN]Economics[ENDCOLOR].[NEWLINE]Allows land units to traverse this tile without embarkation.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_BUILDING_DOELEN">
@@ -1161,17 +1164,17 @@
 			<Text>Tersane</Text>
 		</Row>
 		<Row Tag="TXT_KEY_IMPROVEMENT_TERSANE_HELP">
-			<Text>Unique Ottoman Great Person Tile Improvement. Can be built by Expending a [ICON_GREAT_ADMIRAL] Great Admiral or embarked [ICON_GREAT_GENERAL] Great General adjacent to a City and not adjacent to another Tersane.[NEWLINE][NEWLINE]Provides [ICON_GOLD] Gold, [ICON_PRODUCTION] Production, and [ICON_RESEARCH] Science. +25% [ICON_PRODUCTION] Production and +10 Experience for Naval Units built in the City owning this tile. [NEWLINE][NEWLINE]Building a Tersane claims adjacent tiles. Units standing on a Tersane receive +50% [ICON_STRENGTH] Tile Defense. Deals 30 damage to adjacent Enemy Units.</Text>
+			<Text>Unique Ottoman Great Person Tile Improvement. Can be built by Expending a [ICON_GREAT_ADMIRAL] Great Admiral or embarked [ICON_GREAT_GENERAL] Great General adjacent to a City and not adjacent to another Tersane.[NEWLINE][NEWLINE]Provides [ICON_GOLD] Gold, [ICON_PRODUCTION] Production, [ICON_RESEARCH] Science, and [ICON_GREAT_ADMIRAL] Great Admiral Points. +25% [ICON_PRODUCTION] Production and +10 Experience for Naval Units built in the City owning this tile. [NEWLINE][NEWLINE]Building a Tersane claims adjacent tiles. Units standing on a Tersane receive +50% [ICON_STRENGTH] Tile Defense. Deals 30 damage to adjacent Enemy Units.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_IMPROVEMENT_TERSANE_TEXT">
-			<Text>{TXT_KEY_IMPROVEMENT_TERSANE_HELP}The Turkish word 'Tersane' is derived from the Venetian 'darsane', from which the English word 'arsenal' is also derived. Though never at the forefront of shipbuilding technology, the Ottomans enjoyed over a century of naval dominance in the Mediterranean following their conquest of Constantinople in 1453. The largest Tersane, constructed at the Golden Horn across from Constantinople, housed over 160 docks, drydocks, storehouses and supply depots, making it one of the largest centers of commerce and industry in the Mediterranean.[NEWLINE][NEWLINE]Ottoman naval power was maintained through its tremendous shipbuilding capacity and its allegiances to the Barbary corsairs of North Africa. This pre-eminence was finally ended at the battle of Lepanto, where a combined Spanish and Venetian armada delivered a crushing defeat to the Ottomans, capturing or destroying more than two thirds of the Ottoman navy. In response, the Ottomans built 250 new vessels within six months.[NEWLINE][NEWLINE]"You come to see how we bear our misfortune. But I would have you know the difference between your loss and ours. In wresting Cyprus from you, we deprived you of an arm; in defeating our fleet, you have only shaved our beard."[NEWLINE][TAB] - Grand Vizier Mehmed Sokullu, on the defeat at Lepanto, and the capture of Cyprus, which the Ottomans had taken earlier the same year
+			<Text>{TXT_KEY_IMPROVEMENT_TERSANE_HELP}[NEWLINE][NEWLINE]The Turkish word 'Tersane' is derived from the Venetian 'darsane', from which the English word 'arsenal' is also derived. Though never at the forefront of shipbuilding technology, the Ottomans enjoyed over a century of naval dominance in the Mediterranean following their conquest of Constantinople in 1453. The largest Tersane, constructed at the Golden Horn across from Constantinople, housed over 160 docks, drydocks, storehouses and supply depots, making it one of the largest centers of commerce and industry in the Mediterranean.[NEWLINE][NEWLINE]Ottoman naval power was maintained through its tremendous shipbuilding capacity and its allegiances to the Barbary corsairs of North Africa. This pre-eminence was finally ended at the battle of Lepanto, where a combined Spanish and Venetian armada delivered a crushing defeat to the Ottomans, capturing or destroying more than two thirds of the Ottoman navy. In response, the Ottomans built 250 new vessels within six months.[NEWLINE][NEWLINE]"You come to see how we bear our misfortune. But I would have you know the difference between your loss and ours. In wresting Cyprus from you, we deprived you of an arm; in defeating our fleet, you have only shaved our beard."[NEWLINE][TAB] - Grand Vizier Mehmed Sokullu, on the defeat at Lepanto, and the capture of Cyprus, which the Ottomans had taken earlier the same year
 			</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_TERSANE">
 			<Text>Construct a [LINK=IMPROVEMENT_OTTOMAN_TERSANE]Tersane[\LINK]</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_TERSANE_HELP">
-			<Text>Can only be built in water next to an owned City, and cannot be adjacent to another Tersane.[NEWLINE][NEWLINE]Building the Tersane will expand your Cultural borders to surround the Tersane, increase your [ICON_WAR] Military Unit Supply Cap by 1, and will consume this Unit.[NEWLINE][NEWLINE]+25% [ICON_PRODUCTION] Production and +10 Experience for Naval Units built in the City owning this tile. Units standing on a Tersane receive +50% [ICON_STRENGTH] Tile Defense. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking. Deals 30 damage to adjacent Enemy Units.</Text>
+			<Text>Can only be built in water next to an owned City, and cannot be adjacent to another Tersane.[NEWLINE][NEWLINE]Building the Tersane will expand your Cultural borders to surround the Tersane, increase your [ICON_SILVER_FIST] Military Unit Supply Cap by 1, and will consume this Unit.[NEWLINE][NEWLINE]+25% [ICON_PRODUCTION] Production and +10 Experience for Naval Units built in the City owning this tile. Units standing on a Tersane receive +50% [ICON_STRENGTH] Tile Defense. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking. Deals 30 damage to adjacent Enemy Units.</Text>
 		</Row>
 
 		<!-- Persia -->
@@ -1273,7 +1276,7 @@
 			<Text>The Caçadores were the elite light infantry of the Portuguese army in the 18th and 19th centuries. The divisions were famed for their marksmanship and their brown coats, one of the first attempts at military camouflage. After Portugal's sound defeat and occupation by Napoleon, the English intervened on behalf of their ally to rally and reorganize a joint war to retake the country. The British general, William Beresford, formed the Caçadores to fill a skirmishing role analogous to the German jaegers or American ranger divisions. Under this combined military, the Caçadores helped in reclaiming Portuguese independence and distinguished themselves as the "fighting cocks" of the Portuguese army until the units were eventually dissolved in the military reforms of 1911.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_UNIT_CACADOR_STRATEGY">
-			<Text>Caçadores gain +1 [ICON_MOVES] Movement and become stronger as they lose HP. Their mobility makes them excellent for advancing through rough terrain, since they can move onto Hills and still fire in the same turn. Before Landships arrive, they can be effective on the front line as they are more durable and hit harder while wounded as well as being able to quickly reposition when heavily damaged.</Text>
+			<Text>Caçadores can move after attacking and become stronger as they lose HP. Before Landships arrive to counter their weakness to Armored Units, they can be effective on the front line as they are more durable, hit harder while wounded, and are able to quickly swap with the back line when heavily damaged after firing one last round.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_BUILDING_UNIVERSITY_OF_COIMBRA">
@@ -1537,7 +1540,7 @@
 			<Text>Piazza San Marco (often known in English as St Mark's Square), is the principal public square of Venice, Italy, where it is generally known just as "the Piazza" (la Piazza). All other urban spaces in the city (except the Piazzetta and the Piazzale Roma) are called "campi" (fields). The Piazzetta (the 'little Piazza') is an extension of the Piazza towards the lagoon in its south east corner (see plan). The two spaces together form the social, religious and political centre of Venice and are commonly considered together.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_PIAZZA_SAN_MARCO_STRATEGY">
-			<Text>Unique Venetian replacement for the {TXT_KEY_BUILDING_NATIONAL_EPIC}. In addition to the bonuses of the {TXT_KEY_BUILDING_NATIONAL_EPIC}, {TXT_KEY_BUILDING_PIAZZA_SAN_MARCO} provides additional [ICON_FOOD] Food, [ICON_PRODUCTION] Production, [ICON_GOLD] Gold, [ICON_RESEARCH] Science, [ICON_CITY_SECURITY] City Security, and [ICON_WAR] Military Supply, and an extra boost to the city's [ICON_GREAT_PEOPLE] Great People generation. This building also reduces the cooldown of purchasing civilian units and removes the cooldown of purchasing military units. Unlocks the ability for Venice to build 1 of 3 unique buildings once [COLOR_CYAN]Guilds[ENDCOLOR] is researched. Unlike the {TXT_KEY_BUILDING_NATIONAL_EPIC}, the {TXT_KEY_BUILDING_PIAZZA_SAN_MARCO} is made available with the discovery of [COLOR_CYAN]{TXT_KEY_TECH_WRITING_TITLE}[ENDCOLOR], does not require a {TXT_KEY_BUILDING_MONUMENT_DESC} in the city, but can only be built in the [ICON_CAPITAL] Capital.</Text>
+			<Text>Unique Venetian replacement for the {TXT_KEY_BUILDING_NATIONAL_EPIC}. In addition to the bonuses of the {TXT_KEY_BUILDING_NATIONAL_EPIC}, {TXT_KEY_BUILDING_PIAZZA_SAN_MARCO} provides additional [ICON_FOOD] Food, [ICON_PRODUCTION] Production, [ICON_GOLD] Gold, [ICON_RESEARCH] Science, [ICON_CITY_SECURITY] City Security, and [ICON_SILVER_FIST] Military Supply, and an extra boost to the city's [ICON_GREAT_PEOPLE] Great People generation. This building also reduces the cooldown of purchasing civilian units and removes the cooldown of purchasing military units. Unlocks the ability for Venice to build 1 of 3 unique buildings once [COLOR_CYAN]Guilds[ENDCOLOR] is researched. Unlike the {TXT_KEY_BUILDING_NATIONAL_EPIC}, the {TXT_KEY_BUILDING_PIAZZA_SAN_MARCO} is made available with the discovery of [COLOR_CYAN]{TXT_KEY_TECH_WRITING_TITLE}[ENDCOLOR], does not require a {TXT_KEY_BUILDING_MONUMENT_DESC} in the city, but can only be built in the [ICON_CAPITAL] Capital.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_PIAZZA_SAN_MARCO_HELP">
 			<Text>Unlocks access to [COLOR_POSITIVE_TEXT]Murano Glassworks[ENDCOLOR], [COLOR_POSITIVE_TEXT]Arsenale di Venezia[ENDCOLOR], and [COLOR_POSITIVE_TEXT]Rialto District[ENDCOLOR] once [COLOR_CYAN]Guilds[ENDCOLOR] is researched.</Text>
@@ -1561,7 +1564,7 @@
 			<Text>The Venetian Arsenal is a complex of former shipyards and armories clustered together in the city of Venice in northern Italy. Owned by the state, the Arsenal was responsible for the bulk of the Venetian republic's naval power during the middle part of the second millennium AD. It was one of the earliest large-scale industrial enterprises in history.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_ARSENALE_DI_VENEZIA_STRATEGY">
-			<Text>One of three mutually exclusive buildings that Venice can build in its capital after it has completed {TXT_KEY_BUILDING_PIAZZA_SAN_MARCO}. This building boosts [ICON_PRODUCTION] Production and Internal [ICON_INTERNATIONAL_TRADE] Trade Routes; increases [ICON_STRENGTH] City Strength and [ICON_SILVER_FIST] Military Supply from population; and buffs the [ICON_STRENGTH] Combat Strength and [ICON_MOVES] Movement of all naval units.</Text>
+			<Text>One of three mutually exclusive buildings that Venice can build in its capital after it has completed {TXT_KEY_BUILDING_PIAZZA_SAN_MARCO}. This building boosts [ICON_PRODUCTION] Production and Internal [ICON_INTERNATIONAL_TRADE] Trade Routes; increases [ICON_STRENGTH] City Strength and [ICON_SILVER_FIST] Military Supply; and buffs the [ICON_STRENGTH] Combat Strength and [ICON_MOVES] Movement of all naval units.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_ARSENALE_DI_VENEZIA_HELP">
 			<Text></Text>
@@ -1717,7 +1720,7 @@
 			<Text>An Iziko is a simple hearth used as a gathering place for Zulu communities. The fireplace was revered as a source for food, warmth, dreams, and ancestral ties. It is from these gatherings that a sense of community and identity was formed, and young Zulus could perform and bond.[NEWLINE][NEWLINE]The fireplace is used metaphorically for the "cooking of songs" in isicathamiya stage performances, a modern offshoot of traditional Zulu music. Dreams were an essential part of communicating with ancestors and formed part of a deeply rooted Zulu religion. Some isicathamiya musicians claim some of their songs were created in the spiritual realm or given to them by their ancestors.[NEWLINE][NEWLINE]"A person is a person because of other people"[NEWLINE][TAB]- Zulu proverb</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILDING_IZIKO_STRATEGY">
-			<Text>The Iziko's main unique bonus is that it provides culture when any of your units level up and scales with the number of cities you have it built in your empire. This synergizes well with the Zulu Unique Ability as less experience is needed for each unit level.[NEWLINE][NEWLINE]To maximize the bonus, you should try to build instead of purchase military units so they start with full experience and have as many buildings and other bonuses that provide starting unit experience. You'll also generally want to play aggressively with Zulu so you can be actively gaining experience through combat to level up your existing units and expanding to have more cities to build the Iziko.</Text>
+			<Text>The Iziko's main unique bonus is that it provides culture when any of your units level up and scales with the number of cities you have it built in your empire. This synergizes well with the Zulu Unique Ability as less experience is needed for each unit level.[NEWLINE][NEWLINE]To maximize the bonus, you should try to build instead of purchase military units so they start with full experience and have as many buildings and other bonuses that provide starting unit experience. Recon Units are the exception: Promotions earned with the XP they start with give no culture. You'll also generally want to play aggressively with Zulu so you can be actively gaining experience through combat to level up your existing units and expanding to have more cities to build the Iziko.</Text>
 		</Row>
 
 		<Row Tag="TXT_KEY_UNIT_INDUNA">
@@ -1797,7 +1800,7 @@
 			<Text>Construct an [LINK=IMPROVEMENT_ISIBAYA]Isibaya[\LINK]</Text>
 		</Row>
 		<Row Tag="TXT_KEY_BUILD_ISIBAYA_HELP">
-			<Text>Can only be built in owned territory or adjacent to your own borders in an unowned tile, and cannot be adjacent to other Isibaya. Removes any feature on the tile.[NEWLINE][NEWLINE]Constructing the Isibaya will expand your Cultural borders to surround the Isibaya, increase your [ICON_WAR] Military Unit Supply Cap by 1, place a [ICON_RES_COW] Cattle Resource on an adjacent tile, and will consume this unit. If the new Cultural border claims hexes already owned by another civilization, you will incur a diplomatic penalty as a result.[NEWLINE][NEWLINE]+100% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Deals 30 damage to adjacent Enemy Units. Provides [ICON_FOOD] Food, [ICON_PRODUCTION] Production, and [ICON_CULTURE] Culture to adjacent Pastures. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.</Text>
+			<Text>Can only be built in owned territory or adjacent to your own borders in an unowned tile, and cannot be adjacent to other Isibaya. Removes any feature on the tile.[NEWLINE][NEWLINE]Constructing the Isibaya will expand your Cultural borders to surround the Isibaya, increase your [ICON_SILVER_FIST] Military Unit Supply Cap by 1, place a [ICON_RES_COW] Cattle Resource on an adjacent tile, and will consume this unit. If the new Cultural border claims hexes already owned by another civilization, you will incur a diplomatic penalty as a result.[NEWLINE][NEWLINE]+100% [ICON_STRENGTH] Defensive Strength for any Unit stationed in this tile. Deals 30 damage to adjacent Enemy Units. Provides [ICON_FOOD] Food, [ICON_PRODUCTION] Production, and [ICON_CULTURE] Culture to adjacent Pastures. Contains [COLOR_POSITIVE_TEXT]Fortifications[ENDCOLOR], allowing owned Units to stay stationed in this tile after attacking and a [COLOR_POSITIVE_TEXT]Canal[ENDCOLOR], allowing friendly [COLOR_POSITIVE_TEXT]Sea[ENDCOLOR] Units to traverse through it.</Text>
 		</Row>
 	</Language_en_US>
 </GameData>

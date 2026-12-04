@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "LintFree.h"
+#include "CvCultureClasses.h"
 
 //=====================================
 // CvGreatWork
@@ -125,14 +126,14 @@ int CvGameCulture::CreateGreatWork(GreatWorkType eType, GreatWorkClass eClass, P
 
 GreatWorkType CvGameCulture::GetGreatWorkType(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	const CvGreatWork* pWork = &m_CurrentGreatWorks[iIndex];
 	return pWork->m_eType;
 }
 
 GreatWorkClass CvGameCulture::GetGreatWorkClass(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	const CvGreatWork* pWork = &m_CurrentGreatWorks[iIndex];
 	return pWork->m_eClassType;
 }
@@ -140,8 +141,7 @@ GreatWorkClass CvGameCulture::GetGreatWorkClass(int iIndex) const
 /// Returns UI tooltip for this Great Work
 CvString CvGameCulture::GetGreatWorkTooltip(int iIndex, PlayerTypes eOwner) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
-	CvString szTooltip;
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 
 	const CvGreatWork *pWork = &m_CurrentGreatWorks[iIndex];
 	PRECONDITION(pWork->m_eClassType != NO_GREAT_WORK_CLASS, "Invalid Great Work Class");
@@ -156,7 +156,7 @@ CvString CvGameCulture::GetGreatWorkTooltip(int iIndex, PlayerTypes eOwner) cons
 
 	Localization::String strGreatWorkName = Localization::Lookup(CultureHelpers::GetGreatWorkName(pWork->m_eType));
 
-	szTooltip = strGreatWorkName.toUTF8();
+	CvString szTooltip = strGreatWorkName.toUTF8();
 	szTooltip += "[NEWLINE]";
 
 	if (strlen(pWork->m_szGreatPersonName) > 0)
@@ -318,7 +318,7 @@ CvString CvGameCulture::GetGreatWorkTooltip(int iIndex, PlayerTypes eOwner) cons
 /// Returns name of this Great Work
 CvString CvGameCulture::GetGreatWorkName(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	const CvGreatWork* pWork = &m_CurrentGreatWorks[iIndex];
 
 	return CultureHelpers::GetGreatWorkName(pWork->m_eType);
@@ -327,11 +327,10 @@ CvString CvGameCulture::GetGreatWorkName(int iIndex) const
 /// Returns artist of this Great Work
 CvString CvGameCulture::GetGreatWorkArtist(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
-	CvString szArtist;
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 
 	const CvGreatWork *pWork = &m_CurrentGreatWorks[iIndex];
-	szArtist = pWork->m_szGreatPersonName;
+	CvString szArtist = pWork->m_szGreatPersonName;
 
 	return szArtist;
 }
@@ -339,7 +338,7 @@ CvString CvGameCulture::GetGreatWorkArtist(int iIndex) const
 /// Returns era of this Great Work
 CvString CvGameCulture::GetGreatWorkEra(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	CvString szEra = "";
 
 	const CvGreatWork *pWork = &m_CurrentGreatWorks[iIndex];
@@ -362,36 +361,34 @@ CvString CvGameCulture::GetGreatWorkEra(int iIndex) const
 
 CvString CvGameCulture::GetGreatWorkEraAbbreviation(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
-	CvString szEra;
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 
 	const CvGreatWork *pWork = &m_CurrentGreatWorks[iIndex];
-	szEra = GC.getEraInfo(pWork->m_eEra)->getAbbreviation();
+	CvString szEra = GC.getEraInfo(pWork->m_eEra)->getAbbreviation();
 
 	return szEra;	
 }
 
 CvString CvGameCulture::GetGreatWorkEraShort(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
-	CvString szEra;
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 
 	const CvGreatWork *pWork = &m_CurrentGreatWorks[iIndex];
-	szEra = GC.getEraInfo(pWork->m_eEra)->getShortDesc();
+	CvString szEra = GC.getEraInfo(pWork->m_eEra)->getShortDesc();
 
 	return szEra;	
 }
 
 PlayerTypes CvGameCulture::GetGreatWorkCreator (int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	const CvGreatWork *pWork = &m_CurrentGreatWorks[iIndex];
 	return pWork->m_ePlayer;
 }
 
 PlayerTypes CvGameCulture::GetGreatWorkController(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	
 	// for each player
 	//   for each building
@@ -451,7 +448,7 @@ bool CvGameCulture::IsGreatWorkCreated(GreatWorkType eType) const
 
 CvCity* CvGameCulture::GetGreatWorkCity(int iIndex, BuildingTypes& eBuilding) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 	
 	// for each player
 	//   for each building
@@ -495,7 +492,7 @@ CvCity* CvGameCulture::GetGreatWorkCity(int iIndex, BuildingTypes& eBuilding) co
 
 int CvGameCulture::GetGreatWorkCurrentThemingBonus(int iIndex) const
 {
-	PRECONDITION(iIndex < GetNumGreatWorks(), "Bad Great Work index");
+	PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks(), "Bad Great Work index");
 
 	// for each player
 	//   for each building
@@ -923,7 +920,12 @@ void CvPlayerCulture::Init(CvPlayer* pPlayer)
 
 	m_lLastTurnLifetimeCultureTimes100 = 0;
 	m_iLastTurnCPT = 0;
+	m_eOpinion = NO_PUBLIC_OPINION;
+	m_ePreferredIdeology = NO_POLICY_BRANCH_TYPE;
 	m_iOpinionUnhappiness = 0;
+	m_strOpinionTooltip = "";
+	m_strOpinionUnhappinessTooltip = "";
+	m_eOpinionBiggestInfluence = NO_PLAYER;
 	m_iLastUpdate = 0;
 	m_iLastThemUpdate = 0;
 	m_iBoredomCache = 0;
@@ -1005,7 +1007,7 @@ CvCity* CvPlayerCulture::GetClosestAvailableGreatWorkSlot(int iX, int iY, GreatW
 	return pBestCity;
 }
 
-/// How many Great Works are in the entire empure?
+/// How many Great Works are in the entire empire?
 int CvPlayerCulture::GetNumGreatWorks() const
 {
 	CvCity* pLoopCity = NULL;
@@ -1015,6 +1017,19 @@ int CvPlayerCulture::GetNumGreatWorks() const
 	for(pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
 	{
 		iRtnValue += pLoopCity->GetCityCulture()->GetNumGreatWorks();
+	}
+
+	return iRtnValue;
+}
+
+/// How many Great Works of eSlotType are in the entire empire?
+int CvPlayerCulture::GetNumGreatWorks(GreatWorkSlotType eSlotType) const
+{
+	int iLoop = 0;
+	int iRtnValue = 0;
+	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
+	{
+		iRtnValue += pLoopCity->GetCityBuildings()->GetNumGreatWorks(eSlotType);
 	}
 
 	return iRtnValue;
@@ -1593,7 +1608,7 @@ void CvPlayerCulture::MoveWorks(GreatWorkSlotType eType, vector<CvGreatWorkBuild
 			if (pCity != NULL)
 			{
 				bool bAlreadyChecked = false;
-				if (CityList.size() > 0)
+				if (!CityList.empty())
 				{
 					for (uint ui = 0; ui < CityList.size(); ui++)
 					{
@@ -2218,7 +2233,7 @@ bool CvPlayerCulture::FillBuilding(vector<CvGreatWorkBuildingInMyEmpire>::const_
 	}
 
 	// Remove these works from those to consider later
-	if (aWorksChosen.size() > 0)
+	if (!aWorksChosen.empty())
 	{
 		vector<CvGreatWorkAvailableForUse>::iterator it2;
 		vector<CvGreatWorkAvailableForUse> tempWorks;
@@ -2397,6 +2412,12 @@ bool CvPlayerCulture::MoveWorkIntoSlot(int iWorkID, int iToCityID, BuildingTypes
 				}
 			}
 		}
+
+		//no swappable work of our own found - the swap cannot happen, bail out
+		//before the bookkeeping below assumes it did (and before the -1 index
+		//reaches SendArtSwapNotification -> GetGreatWorkName)
+		if (iOurSwapWorkIndex == -1)
+			return false;
 
 		CvGreatWorkAvailableForUse kWorkToSwapAway;
 		for (vector<CvGreatWorkAvailableForUse>::iterator it = works1.begin(); it != works1.end(); ++it)
@@ -2635,7 +2656,7 @@ CvPlot* CvPlayerCulture::GetNextDigCompletePlot() const
 {
 	CvPlot* pRtnValue = NULL;
 
-	if (m_aDigCompletePlots.size() > 0)
+	if (!m_aDigCompletePlots.empty())
 	{
 		pRtnValue = m_aDigCompletePlots[0];
 	}
@@ -2665,7 +2686,8 @@ CvUnit *CvPlayerCulture::GetNextDigCompleteArchaeologist(CvPlot **ppPlot) const
 					pRtnValue = pLoopUnit;
 					iClosestDistance = iDistance;
 				}
-				if (iDistance == 0) break;
+				if (iDistance == 0)
+					break;
 			}
 		}
 	}
@@ -2785,7 +2807,7 @@ ArchaeologyChoiceType CvPlayerCulture::GetArchaeologyChoice(CvPlot *pPlot)
 		}
 
 		// Otherwise go for Landmark if from Medieval Era or earlier and we're not going for a cultural victory, or if we're very unhappy
-		else if (!pPlot->HasWrittenArtifact() && (!m_pPlayer->GetDiplomacyAI()->IsGoingForCultureVictory() && pPlot->GetArchaeologicalRecord().m_eEra <= 2) || m_pPlayer->IsEmpireVeryUnhappy())
+		else if (!pPlot->HasWrittenArtifact() && ((!m_pPlayer->GetDiplomacyAI()->IsGoingForCultureVictory() && pPlot->GetArchaeologicalRecord().m_eEra <= 2) || m_pPlayer->IsEmpireVeryUnhappy()))
 		{
 			eRtnValue = ARCHAEOLOGY_LANDMARK;
 		}
@@ -2845,7 +2867,10 @@ void CvPlayerCulture::DoArchaeologyChoice(ArchaeologyChoiceType eChoice)
 			pPlot->SetPlayerThatClearedDigHere(m_pPlayer->GetID());
 
 			if (pUnit)
+			{
+				m_pPlayer->ChangeNumExpendedArtsyUnits(1);
 				pUnit->kill(true);
+			}
 
 			if (pPlot->getOwner() != NO_PLAYER && pPlot->getOwner() != m_pPlayer->GetID())
 			{
@@ -2925,10 +2950,13 @@ void CvPlayerCulture::DoArchaeologyChoice(ArchaeologyChoiceType eChoice)
 			pPlot->setImprovementType(NO_IMPROVEMENT);
 
 		pPlot->SetPlayerThatClearedDigHere(m_pPlayer->GetID());
-
 		pHousingCity->UpdateAllNonPlotYields(true);
+
 		if (pUnit)
+		{
+			m_pPlayer->ChangeNumExpendedArtsyUnits(1);
 			pUnit->kill(true);
+		}
 
 		if (!m_pPlayer->isHuman(ISHUMAN_AI_TOURISM))
 		{
@@ -2978,7 +3006,10 @@ void CvPlayerCulture::DoArchaeologyChoice(ArchaeologyChoiceType eChoice)
 		pHousingCity->UpdateAllNonPlotYields(true);
 
 		if (pUnit)
+		{
+			m_pPlayer->ChangeNumExpendedArtsyUnits(1);
 			pUnit->kill(true);
+		}
 
 		if (!m_pPlayer->isHuman(ISHUMAN_AI_TOURISM))
 		{
@@ -3031,7 +3062,10 @@ void CvPlayerCulture::DoArchaeologyChoice(ArchaeologyChoiceType eChoice)
 		pHousingCity->UpdateAllNonPlotYields(true);
 
 		if (pUnit)
+		{
+			m_pPlayer->ChangeNumExpendedArtsyUnits(1);
 			pUnit->kill(true);
+		}
 
 		if (!m_pPlayer->isHuman(ISHUMAN_AI_TOURISM))
 		{
@@ -3062,7 +3096,10 @@ void CvPlayerCulture::DoArchaeologyChoice(ArchaeologyChoiceType eChoice)
 		pPlot->SetPlayerThatClearedDigHere(m_pPlayer->GetID());
 
 		if (pUnit)
+		{
+			m_pPlayer->ChangeNumExpendedArtsyUnits(1);
 			pUnit->kill(true);
+		}
 	}
 	break;
 	}
@@ -3319,7 +3356,7 @@ void CvPlayerCulture::DoTurn()
 		{
 			strOurInfluenceInfo +=  GetLocalizedText("TXT_KEY_INFLUENCE_US_5", kOtherPlayer.getCivilizationShortDescriptionKey());
 		}
-		else if (iPercent >= /*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn < GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
+		else if (iPercent >= /*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn < GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
 		{
 			strOurInfluenceInfo +=  GetLocalizedText("TXT_KEY_INFLUENCE_US_4", kOtherPlayer.getCivilizationShortDescriptionKey());
 		}
@@ -3346,7 +3383,7 @@ void CvPlayerCulture::DoTurn()
 		{
 			strOurInfluenceInfoBad +=  GetLocalizedText("TXT_KEY_INFLUENCE_US_5_BAD", kOtherPlayer.getCivilizationShortDescriptionKey());
 		}
-		else if (iPercent < /*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn >= GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
+		else if (iPercent < /*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn >= GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
 		{
 			strOurInfluenceInfoBad +=  GetLocalizedText("TXT_KEY_INFLUENCE_US_4_BAD", kOtherPlayer.getCivilizationShortDescriptionKey());
 		}
@@ -3422,7 +3459,7 @@ void CvPlayerCulture::DoTurn()
 		{
 			strTheirInfluenceInfo +=  GetLocalizedText("TXT_KEY_INFLUENCE_THEM_5", kOtherPlayer.getCivilizationAdjectiveKey());
 		}
-		else if (iPercent >= /*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn < GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
+		else if (iPercent >= /*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn < GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
 		{
 			strTheirInfluenceInfo +=  GetLocalizedText("TXT_KEY_INFLUENCE_THEM_4", kOtherPlayer.getCivilizationAdjectiveKey());
 		}
@@ -3448,7 +3485,7 @@ void CvPlayerCulture::DoTurn()
 		{
 			strTheirInfluenceInfoBad +=  GetLocalizedText("TXT_KEY_INFLUENCE_THEM_5_BAD", kOtherPlayer.getCivilizationAdjectiveKey());
 		}
-		else if (iPercent < /*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn >= GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
+		else if (iPercent < /*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) && iPercentLastTurn >= GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
 		{
 			strTheirInfluenceInfoBad +=  GetLocalizedText("TXT_KEY_INFLUENCE_THEM_4_BAD", kOtherPlayer.getCivilizationAdjectiveKey());
 		}
@@ -3709,7 +3746,6 @@ int CvPlayerCulture::GetLastTurnInfluenceOnTimes100(PlayerTypes ePlayer) const
 	PRECONDITION(ePlayer < MAX_MAJOR_CIVS, "Invalid player index");
 
 	int iIndex = (int)ePlayer;
-	if (iIndex < 0 || iIndex >= MAX_MAJOR_CIVS) return 0;
 	return m_aiLastTurnCulturalInfluenceTimes100[iIndex];
 }
 
@@ -3720,7 +3756,6 @@ void CvPlayerCulture::SetLastTurnInfluenceOnTimes100(PlayerTypes ePlayer, int iN
 	PRECONDITION(ePlayer < MAX_MAJOR_CIVS, "Invalid player index");
 
 	int iIndex = (int)ePlayer;
-	if (iIndex < 0 || iIndex >= MAX_MAJOR_CIVS) return;
 	m_aiLastTurnCulturalInfluenceTimes100[iIndex] = iNewValue;
 }
 
@@ -3731,7 +3766,6 @@ int CvPlayerCulture::GetLastTurnInfluenceIPTTimes100(PlayerTypes ePlayer) const
 	PRECONDITION(ePlayer < MAX_MAJOR_CIVS, "Invalid player index");
 
 	int iIndex = (int)ePlayer;
-	if (iIndex < 0 || iIndex >= MAX_MAJOR_CIVS) return 0;
 	return m_aiLastTurnCulturalIPTTimes100[iIndex];
 }
 
@@ -3742,7 +3776,6 @@ void CvPlayerCulture::SetLastTurnInfluenceIPTTimes100(PlayerTypes ePlayer, int i
 	PRECONDITION(ePlayer < MAX_MAJOR_CIVS, "Invalid player index");
 
 	int iIndex = (int)ePlayer;
-	if (iIndex < 0 || iIndex >= MAX_MAJOR_CIVS) return;
 	m_aiLastTurnCulturalIPTTimes100[iIndex] = iNewValue;
 }
 
@@ -3796,7 +3829,7 @@ InfluenceLevelTypes CvPlayerCulture::GetInfluenceLevel(PlayerTypes ePlayer) cons
 		{
 			eRtnValue = INFLUENCE_LEVEL_DOMINANT;
 		}
-		else if (iPercent >= /*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
+		else if (iPercent >= /*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL))
 		{
 			eRtnValue = INFLUENCE_LEVEL_INFLUENTIAL;
 		}
@@ -3864,7 +3897,7 @@ int CvPlayerCulture::GetOtherPlayerCulturePerTurnIncludingInstantTimes100(Player
 {
 	int iBase = GET_PLAYER(eOtherPlayer).GetTotalJONSCulturePerTurnTimes100();
 	int iEndTurn = GC.getGame().getGameTurn();
-	int iStartTurn = GC.getGame().getGameTurn() - INSTANT_YIELD_HISTORY_LENGTH;
+	int iStartTurn = GC.getGame().getGameTurn() - (int)INSTANT_YIELD_HISTORY_LENGTH;
 
 	return iBase + GET_PLAYER(eOtherPlayer).getInstantYieldAvg(YIELD_CULTURE, iStartTurn, iEndTurn) * 100;
 }
@@ -3877,7 +3910,7 @@ int CvPlayerCulture::GetTourismPerTurnIncludingInstantTimes100(PlayerTypes ePlay
 		iBase = GetInfluencePerTurnTimes100(ePlayer);
 
 	int iEndTurn = GC.getGame().getGameTurn();
-	int iStartTurn = GC.getGame().getGameTurn() - INSTANT_YIELD_HISTORY_LENGTH;
+	int iStartTurn = GC.getGame().getGameTurn() - (int)INSTANT_YIELD_HISTORY_LENGTH;
 
 	int iAvgGlobal = m_pPlayer->getInstantYieldAvg(YIELD_TOURISM, iStartTurn, iEndTurn) * 100;
 	int iAvgIndividual = m_pPlayer->getInstantTourismPerPlayerAvg(ePlayer, iStartTurn, iEndTurn) * 100;
@@ -3905,8 +3938,8 @@ int CvPlayerCulture::GetTurnsToInfluential(PlayerTypes ePlayer)
 		long long lCulture = kOtherPlayer.GetJONSCultureEverGeneratedTimes100();
 		int iCultPerTurn = GetOtherPlayerCulturePerTurnIncludingInstantTimes100(ePlayer);
 
-		long long lNumerator = (/*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) * lCulture / 100) - lInfluence;
-		int iDivisor = iInflPerTurn - (/*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) * iCultPerTurn / 100);
+		long long lNumerator = (/*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) * lCulture / 100) - lInfluence;
+		int iDivisor = iInflPerTurn - (/*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL) * iCultPerTurn / 100);
 
 		iRtnValue = (int)(lNumerator / max(1, iDivisor));
 
@@ -3959,39 +3992,52 @@ int CvPlayerCulture::GetNumCivsToBeInfluentialOn() const
 }
 
 /// Which civ is the one we need to do the most work on to get to Influential culture?
-PlayerTypes CvPlayerCulture::GetCivLowestInfluence(bool bCheckOpenBorders) const
+PlayerTypes CvPlayerCulture::GetCivLowestInfluence(bool bCheckOpenBorders, bool bExcludeWar, int& iLowestPercent) const
 {
 	PlayerTypes eRtnValue = NO_PLAYER;
-	int iLowestPercent = /*100*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL);   // Don't want to target civs if already influential
+	iLowestPercent = /*100 in CP, 120 in VP*/ GD_INT_GET(CULTURE_LEVEL_INFLUENTIAL); // Don't want to target civs if already influential
 
 	for (int iLoopPlayer = 0; iLoopPlayer < MAX_MAJOR_CIVS; iLoopPlayer++)
 	{
 		CvPlayer &kPlayer = GET_PLAYER((PlayerTypes)iLoopPlayer);
 		CvTeam &kTeam = GET_TEAM(kPlayer.getTeam());
-		if (iLoopPlayer != m_pPlayer->GetID() && kPlayer.isAlive() && !kPlayer.isMinorCiv() && !kTeam.isAtWar(m_pPlayer->getTeam()))
+		if (kTeam.GetID() == m_pPlayer->getTeam())
+			continue;
+
+		if (!kPlayer.isAlive())
+			continue;
+
+		if (bExcludeWar && kTeam.isAtWar(m_pPlayer->getTeam()))
+			continue;
+
+		if (bCheckOpenBorders &&
+			((MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && !GET_TEAM(m_pPlayer->getTeam()).IsAllowsOpenBordersToTeam(kTeam.GetID()))
+			|| (!MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && !kTeam.IsAllowsOpenBordersToTeam(m_pPlayer->getTeam()))))
+			continue;
+
+		long long lInfluenceOn = GetInfluenceOnTimes100((PlayerTypes)iLoopPlayer);
+		long long lLifetimeCulture = kPlayer.GetJONSCultureEverGeneratedTimes100();
+		int iPercent = 0;
+
+		if (lLifetimeCulture > 0)
 		{
-			if (!bCheckOpenBorders || (MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && GET_TEAM(m_pPlayer->getTeam()).IsAllowsOpenBordersToTeam(kTeam.GetID()))
-			|| (!MOD_BALANCE_FLIPPED_OPEN_BORDERS_TOURISM && kTeam.IsAllowsOpenBordersToTeam(m_pPlayer->getTeam())))
-			{
-				long long lInfluenceOn = GetInfluenceOnTimes100((PlayerTypes)iLoopPlayer);
-				long long lLifetimeCulture = kPlayer.GetJONSCultureEverGeneratedTimes100();
-				int iPercent = 0;
+			iPercent = (int)(lInfluenceOn * 100 / lLifetimeCulture);
+		}
 
-				if (lLifetimeCulture > 0)
-				{
-					iPercent = (int)(lInfluenceOn * 100 / lLifetimeCulture);
-				}
-
-				if (iPercent < iLowestPercent)
-				{
-					iLowestPercent = iPercent;
-					eRtnValue = (PlayerTypes)iLoopPlayer;
-				}
-			}
+		if (iPercent < iLowestPercent)
+		{
+			iLowestPercent = iPercent;
+			eRtnValue = (PlayerTypes)iLoopPlayer;
 		}
 	}
 
 	return eRtnValue;
+}
+
+PlayerTypes CvPlayerCulture::GetCivLowestInfluence(bool bCheckOpenBorders, bool bExcludeWar) const
+{
+	int iLowestPercent = 0;
+	return GetCivLowestInfluence(bCheckOpenBorders, bExcludeWar, iLowestPercent);
 }
 
 // NON-CULTURE TOURISM BONUSES
@@ -4328,7 +4374,7 @@ int CvPlayerCulture::GetTourismModifierWith(PlayerTypes eTargetPlayer, bool bIgn
 		{
 			if (!GC.getGame().GetGameTrade()->IsPlayerConnectedToPlayer(eTargetPlayer, m_pPlayer->GetID(), true))
 			{
-				iMultiplier += /*-34 in CP, -10 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES);
+				iMultiplier += /*-34 in CP, -20 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES);
 			}
 		}
 	}
@@ -4337,7 +4383,7 @@ int CvPlayerCulture::GetTourismModifierWith(PlayerTypes eTargetPlayer, bool bIgn
 	{
 		if (eMyIdeology != NO_POLICY_BRANCH_TYPE && eTheirIdeology != NO_POLICY_BRANCH_TYPE && eMyIdeology != eTheirIdeology)
 		{
-			iMultiplier += /*-34 in CP, -10 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES);
+			iMultiplier += /*-34 in CP, -20 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES);
 		}
 	}
 	if (!bIgnorePolicies)
@@ -4404,11 +4450,11 @@ int CvPlayerCulture::GetTourismModifierWith(PlayerTypes eTargetPlayer, bool bIgn
 
 	if (m_pPlayer->getTourismBonusTurnsPlayer(eTargetPlayer) > 0)
 	{
-		iMultiplier += /*200 in CP, 100 in VP*/ GD_INT_GET(TEMPORARY_TOURISM_BOOST_MOD) * 2;
+		iMultiplier += /*200 in CP, 50 in VP*/ GD_INT_GET(TEMPORARY_TOURISM_BOOST_MOD) * 2;
 	}
 	else if (m_pPlayer->GetTourismBonusTurns() > 0)
 	{
-		iMultiplier += /*100 in CP, 50 in VP*/ GD_INT_GET(TEMPORARY_TOURISM_BOOST_MOD);
+		iMultiplier += /*100 in CP, 25 in VP*/ GD_INT_GET(TEMPORARY_TOURISM_BOOST_MOD);
 	}
 
 
@@ -4629,7 +4675,7 @@ CvString CvPlayerCulture::GetTourismModifierWithTooltip(PlayerTypes eTargetPlaye
 		{
 			szRtnValue += "[COLOR_GREY]" + GetLocalizedText("TXT_KEY_CO_PLAYER_TOURISM_PROPAGANDA", 0) + "[ENDCOLOR]";
 		}
-		szRtnValue += "[COLOR_NEGATIVE_TEXT]" + GetLocalizedText("TXT_KEY_CO_PLAYER_TOURISM_DIFFERENT_IDEOLOGIES", /*-34 in CP, -10 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES)) + "[ENDCOLOR]";
+		szRtnValue += "[COLOR_NEGATIVE_TEXT]" + GetLocalizedText("TXT_KEY_CO_PLAYER_TOURISM_DIFFERENT_IDEOLOGIES", /*-34 in CP, -20 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES)) + "[ENDCOLOR]";
 	}
 	
 	// City difference - do we have more than them?
@@ -4657,7 +4703,7 @@ CvString CvPlayerCulture::GetTourismModifierWithTooltip(PlayerTypes eTargetPlaye
 	{
 		if (!GC.getGame().GetGameTrade()->IsPlayerConnectedToPlayer(eTargetPlayer, m_pPlayer->GetID(), true))
 		{
-			szRtnValue += "[COLOR_NEGATIVE_TEXT]" + GetLocalizedText("TXT_KEY_CO_PLAYER_TOURISM_JAPAN_UA", /*-34 in CP, -10 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES)) + "[ENDCOLOR]";
+			szRtnValue += "[COLOR_NEGATIVE_TEXT]" + GetLocalizedText("TXT_KEY_CO_PLAYER_TOURISM_JAPAN_UA", /*-34 in CP, -20 in VP*/ GD_INT_GET(TOURISM_MODIFIER_DIFFERENT_IDEOLOGIES)) + "[ENDCOLOR]";
 		}
 	}
 
@@ -4678,7 +4724,7 @@ int CvPlayerCulture::GetTourismModifierSharedReligion(PlayerTypes eTargetPlayer)
 		return 0;
 	
 	int iModifier = /*25 in CP, 1 in VP*/ GD_INT_GET(TOURISM_MODIFIER_SHARED_RELIGION);
-	int iModifierMax = /*0 in CP, 50 in VP*/ GD_INT_GET(TOURISM_MODIFIER_SHARED_RELIGION_MAX);
+	int iModifierMax = /*0 in CP, 40 in VP*/ GD_INT_GET(TOURISM_MODIFIER_SHARED_RELIGION_MAX);
 	int iMultiplier = m_pPlayer->GetPlayerPolicies()->GetNumericModifier(POLICYMOD_SHARED_RELIGION_TOURISM_MODIFIER) + m_pPlayer->GetPlayerTraits()->GetSharedReligionTourismModifier();
 	
 	switch (/*0 in CP, 2 in VP*/ GD_INT_GET(TOURISM_MODIFIER_SHARED_RELIGION_TYPE))
@@ -4965,7 +5011,7 @@ void CvPlayerCulture::DoPublicOpinion()
 				}
 
 					aIdeologyPressure[eOtherCivIdeology] += iCulturalDominanceOverUs;
-					if (vIdeologyPressureStrings[eOtherCivIdeology].size() > 0)
+					if (!vIdeologyPressureStrings[eOtherCivIdeology].empty())
 					{
 						vIdeologyPressureStrings[eOtherCivIdeology] += ", ";
 				}
@@ -5149,7 +5195,7 @@ void CvPlayerCulture::DoPublicOpinion()
 
 			if (kIdeology->IsPurchaseByLevel())
 			{
-				if (vIdeologyPressureStrings[eIdeologyBranch].size() > 0)
+				if (!vIdeologyPressureStrings[eIdeologyBranch].empty())
 				{
 					CvString sTemp = "[NEWLINE]For [COLOR_POSITIVE_TEXT]"; //used to be TXT_KEY_CO_OPINION_TT_FOR_ORDER, TXT_KEY_CO_OPINION_TT_FOR_FREEDOM, etc.
 					sTemp += kIdeology->GetDescription();
@@ -5909,23 +5955,17 @@ CvString CvCityCulture::GetTourismTooltip()
 /// What is the tooltip describing the tourism output?
 CvString CvCityCulture::GetFilledSlotsTooltip()
 {
-	CvString szRtnValue;
 	const int iGWWriting = m_pCity->GetCityBuildings()->GetNumGreatWorks(CvTypes::getGREAT_WORK_SLOT_LITERATURE());
 	const int iGWArt = m_pCity->GetCityBuildings()->GetNumGreatWorks(CvTypes::getGREAT_WORK_SLOT_ART_ARTIFACT());
 	const int iGWMusic = m_pCity->GetCityBuildings()->GetNumGreatWorks(CvTypes::getGREAT_WORK_SLOT_MUSIC());
-	szRtnValue = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_TT", iGWWriting, iGWArt, iGWMusic);
+	CvString szRtnValue = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_TT", iGWWriting, iGWArt, iGWMusic);
 
 	return szRtnValue;
 }
 
 /// What is the tooltip describing the tourism output?
 CvString CvCityCulture::GetTotalSlotsTooltip()
-{
-	CvString szRtnValue;
-	CvString szTemp1;
-	CvString szTemp2;
-	CvString szTemp3;
-	
+{	
 	GreatWorkSlotType eLiteratureSlot = CvTypes::getGREAT_WORK_SLOT_LITERATURE();
 	int iFilledWriting = m_pCity->GetCityBuildings()->GetNumGreatWorks(eLiteratureSlot);
 	int iGWWriting = iFilledWriting + m_pCity->GetCityBuildings()->GetNumAvailableGreatWorkSlots(eLiteratureSlot);
@@ -5938,10 +5978,10 @@ CvString CvCityCulture::GetTotalSlotsTooltip()
 	int iFilledMusic = m_pCity->GetCityBuildings()->GetNumGreatWorks(eMusicSlot);
 	int iGWMusic = iFilledMusic + m_pCity->GetCityBuildings()->GetNumAvailableGreatWorkSlots(eMusicSlot);
 
-	szTemp1 = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT_ENTRY", iFilledWriting, iGWWriting);
-	szTemp2 = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT_ENTRY", iFilledArt, iGWArt);
-	szTemp3 = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT_ENTRY", iFilledMusic, iGWMusic);
-	szRtnValue = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT", szTemp1, szTemp2, szTemp3);
+	CvString szTemp1 = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT_ENTRY", iFilledWriting, iGWWriting);
+	CvString szTemp2 = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT_ENTRY", iFilledArt, iGWArt);
+	CvString szTemp3 = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT_ENTRY", iFilledMusic, iGWMusic);
+	CvString szRtnValue = GetLocalizedText("TXT_KEY_CO_GREAT_WORK_SLOTS_TT", szTemp1, szTemp2, szTemp3);
 
 	return szRtnValue;
 }

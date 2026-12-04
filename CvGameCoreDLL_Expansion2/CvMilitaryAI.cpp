@@ -17,6 +17,7 @@
 #include "cvStopWatch.h"
 #include "CvConnectionService.h"
 #include "CvSpanSerialization.h"
+#include "SqliteLoggerRegistrations.h"
 
 // must be included after all other headers
 #include "VoxDeorumRL/VoxRlCapture.h"
@@ -2480,10 +2481,10 @@ void CvMilitaryAI::UpdateOperations()
 	}
 
 	vector<CvCity*> allCities = m_pPlayer->GetThreatenedCities(false);
-	CvCity* pThreatenedCityA = allCities.size()<1 ? NULL : allCities[0];
+	CvCity* pThreatenedCityA = allCities.empty() ? NULL : allCities[0];
 	CvCity* pThreatenedCityB = allCities.size()<2 ? NULL : allCities[1];
 	vector<CvCity*> coastCities = m_pPlayer->GetThreatenedCities(true);
-	CvCity* pThreatenedCoastalCityA = coastCities.size()<1 ? NULL : coastCities[0];
+	CvCity* pThreatenedCoastalCityA = coastCities.empty() ? NULL : coastCities[0];
 	CvCity* pThreatenedCoastalCityB = coastCities.size()<2 ? NULL : coastCities[1];
 
 	// Are any of our strategies inappropriate given the type of war we are fighting
@@ -2905,11 +2906,13 @@ int CvMilitaryAI::GetNumEnemyAirUnitsInRange(CvPlot* pCenterPlot, int iRange, bo
 					// Let's not factor in revealed or visible - As a human I can remember past attacks and intuit whether a bomber could be in range of the city, AIs don't have great intuition...
 					if (pLoopUnit->IsAirSweepCapable() || pLoopUnit->canAirDefend())
 					{
-						if (bCountFighters) iRtnValue++;
+						if (bCountFighters)
+							iRtnValue++;
 					}
 					else
 					{
-						if (bCountBombers) iRtnValue++;
+						if (bCountBombers)
+							iRtnValue++;
 					}
 				}
 			}
@@ -3106,7 +3109,7 @@ void CvMilitaryAI::LogMilitaryStatus()
 
 		// Unit supply
 		strTemp.Format("%d, %d, %d, %d, %d, %d, %d, ", 
-			GetRecommendedMilitarySize(), m_pPlayer->getNumMilitaryUnits(), m_pPlayer->GetNumUnitsSupplied(), m_pPlayer->GetNumUnitsOutOfSupply(), m_pPlayer->GetNumUnitsOutOfSupply(false) - m_pPlayer->GetNumUnitsOutOfSupply(),
+			GetRecommendedMilitarySize(), m_pPlayer->getNumMilitaryUnits(), m_pPlayer->GetNumUnitsSuppliedForLog(), m_pPlayer->GetNumUnitsOutOfSupplyForLog(), m_pPlayer->GetNumUnitsOutOfSupplyForLog(false) - m_pPlayer->GetNumUnitsOutOfSupplyForLog(),
 			m_pPlayer->getNumUnitsSupplyFree(), GetNumberCivsAtWarWith(false)); //adjusted for better readability
 		strOutBuf += strTemp;
 
@@ -3121,6 +3124,67 @@ void CvMilitaryAI::LogMilitaryStatus()
 		}
 
 		pLog->Msg(strOutBuf);
+	}
+
+	// Mirror MilitarySummary into the SQLite stats database
+	if (MOD_SQLITE_LOGGING)
+	{
+		RegisterMilitarySummaryTable();
+
+		// Duplicate the two lookups from the CSV block above so this path is self-contained.
+		CvString playerName = GetPlayer()->getCivilizationShortDescription();
+
+		CvCity* pCity = NULL;
+		vector<CvCity*> threatCities = m_pPlayer->GetThreatenedCities(false);
+		pCity = threatCities.empty() ? NULL : threatCities.front();
+
+		// Use an empty string for the city name and zero danger when no threatened city exists.
+		CvString strEndangeredCity = "";
+		int iDanger = 0;
+		if (pCity != NULL)
+		{
+			strEndangeredCity = pCity->getNameNoSpace();
+			iDanger = pCity->getThreatValue();
+		}
+
+		GET_SQLITE_LOGGER().BeginLogRow("MilitarySummary")
+			.bind(playerName.c_str())
+			.bind((int)m_pPlayer->GetCurrentEra())
+			.bind(m_pPlayer->getNumCities())
+			.bind(m_pPlayer->GetNumUnitsWithUnitAI(UNITAI_SETTLE, true))
+			.bind(m_iNumLandUnits)
+			.bind(m_iNumLandUnitsInArmies)
+			.bind(m_iRecLandUnits)
+			.bind(m_iNumNavalUnits)
+			.bind(m_iNumNavalUnitsInArmies)
+			.bind(m_iRecNavalUnits)
+			.bind(m_iNumMeleeLandUnits)
+			.bind(m_iNumMobileLandUnits)
+			.bind(m_iNumReconLandUnits)
+			.bind(m_iNumArcherLandUnits)
+			.bind(m_iNumSiegeLandUnits)
+			.bind(m_iNumSkirmisherLandUnits)
+			.bind(m_iNumRangedLandUnits)
+			.bind(m_iNumAntiAirUnits)
+			.bind(m_iNumMeleeNavalUnits)
+			.bind(m_iNumRangedNavalUnits)
+			.bind(m_iNumSubmarineNavalUnits)
+			.bind(m_iNumCarrierNavalUnits)
+			.bind(m_iNumAirUnits)
+			.bind(m_iNumBomberAirUnits)
+			.bind(m_iNumFighterAirUnits)
+			.bind(m_pPlayer->getNumNukeUnits())
+			.bind(m_iNumMissileUnits)
+			.bind(GetRecommendedMilitarySize())
+			.bind(m_pPlayer->getNumMilitaryUnits())
+			.bind(m_pPlayer->GetNumUnitsSupplied())
+			.bind(m_pPlayer->GetNumUnitsOutOfSupply())
+			.bind(m_pPlayer->GetNumUnitsOutOfSupply(false) - m_pPlayer->GetNumUnitsOutOfSupply())
+			.bind(m_pPlayer->getNumUnitsSupplyFree())
+			.bind(GetNumberCivsAtWarWith(false))
+			.bind(strEndangeredCity.c_str())
+			.bind(iDanger)
+			.execute();
 	}
 }
 
@@ -3947,7 +4011,7 @@ bool MilitaryAIHelpers::IsTestStrategy_WinningWars(CvPlayer* pPlayer)
 		eLoopPlayer = (PlayerTypes)iPlayerLoop;
 		if (eLoopPlayer != pPlayer->GetID() && pPlayer->IsAtWarWith(eLoopPlayer) && pPlayer->GetDiplomacyAI()->IsPlayerValid(eLoopPlayer))
 		{
-			iSum += pPlayer->GetDiplomacyAI()->GetWarScore(eLoopPlayer);
+			iSum += pPlayer->GetWarScore(eLoopPlayer);
 		}
 	}
 
@@ -3969,7 +4033,7 @@ bool MilitaryAIHelpers::IsTestStrategy_LosingWars(CvPlayer* pPlayer)
 		eLoopPlayer = (PlayerTypes)iPlayerLoop;
 		if (eLoopPlayer != pPlayer->GetID() && pPlayer->IsAtWarWith(eLoopPlayer) && pPlayer->GetDiplomacyAI()->IsPlayerValid(eLoopPlayer))
 		{
-			iSum += pPlayer->GetDiplomacyAI()->GetWarScore(eLoopPlayer);
+			iSum += pPlayer->GetWarScore(eLoopPlayer);
 		}
 	}
 	return iSum < -10;

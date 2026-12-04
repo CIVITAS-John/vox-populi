@@ -107,6 +107,12 @@
     <ClCompile Include="cvStopWatch.cpp" />
     <ClCompile Include="CvTacticalAI.cpp" />
     <ClCompile Include="CvTacticalAirSearch.cpp" />
+    <ClCompile Include="CvConnectionSchema.cpp" />
+    <ClCompile Include="CvConnectionService.cpp" />
+    <ClCompile Include="SqliteLogger.cpp" />
+    <ClCompile Include="VoxDeorumRL\VoxRlCaptureMilitaryEvents.cpp">
+      <Filter>VoxDeorumRL</Filter>
+    </ClCompile>
     <ClCompile Include="CvTacticalTradeSearch.cpp" />
     <ClCompile Include="CvTacticalOperationalLoop.cpp" />
     <ClCompile Include="CvTacticalOperationalValue.cpp" />
@@ -174,6 +180,18 @@
       <Filter>interface</Filter>
     </ClCompile>
     <ClCompile Include="CvDllGame.cpp">
+      <Filter>interface</Filter>
+    </ClCompile>
+    <ClCompile Include="Exe\CvExe.cpp">
+      <Filter>interface</Filter>
+    </ClCompile>
+    <ClCompile Include="Exe\CvExeApi.cpp">
+      <Filter>interface</Filter>
+    </ClCompile>
+    <ClCompile Include="Exe\CvExeBuild.cpp">
+      <Filter>interface</Filter>
+    </ClCompile>
+    <ClCompile Include="Exe\CvExeSymbols.cpp">
       <Filter>interface</Filter>
     </ClCompile>
     <ClCompile Include="CvDllGameAsynch.cpp">
@@ -300,6 +318,9 @@
       <Filter>interface</Filter>
     </ClCompile>
     <ClCompile Include="Lua\CvLuaEnums.cpp">
+      <Filter>interface</Filter>
+    </ClCompile>
+    <ClCompile Include="Lua\CvLuaExe.cpp">
       <Filter>interface</Filter>
     </ClCompile>
     <ClCompile Include="Lua\CvLuaFractal.cpp">
@@ -471,6 +492,28 @@
     <ClInclude Include="cvStopWatch.h" />
     <ClInclude Include="CvTacticalAI.h" />
     <ClInclude Include="CvTacticalAirSearch.h" />
+    <ClInclude Include="CvConnectionSchema.h" />
+    <ClInclude Include="CvConnectionService.h" />
+    <ClInclude Include="SqliteLogger.h" />
+    <ClInclude Include="SqliteLoggerRegistrations.h" />
+    <ClInclude Include="VoxDeorumRL\VoxRlCaptureMilitaryEvents.h">
+      <Filter>VoxDeorumRL</Filter>
+    </ClInclude>
+    <ClInclude Include="VoxDeorumRL\schema\MilitaryFlavors.h">
+      <Filter>VoxDeorumRL\schema</Filter>
+    </ClInclude>
+    <ClInclude Include="VoxDeorumRL\schema\MissionIdentities.h">
+      <Filter>VoxDeorumRL\schema</Filter>
+    </ClInclude>
+    <ClInclude Include="VoxDeorumRL\schema\SearchIntent.h">
+      <Filter>VoxDeorumRL\schema</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ThirdPartyLibs\ArduinoJson.hpp" />
+    <ClInclude Include="..\ThirdPartyLibs\msinttypes\inttypes.h" />
+    <ClInclude Include="..\ThirdPartyLibs\msinttypes\stdint.h" />
+    <ClInclude Include="Lua\!CvLuaApi.h" />
+    <ClInclude Include="Lua\!CvLuaApiExec.h" />
+    <ClInclude Include="Lua\!CvLuaApiInstanceTemplates.h" />
     <ClInclude Include="CvTacticalSearchShared.h" />
     <ClInclude Include="CvTacticalOperationalLoop.h" />
     <ClInclude Include="CvTacticalOperationalValue.h" />
@@ -543,6 +586,21 @@
       <Filter>interface</Filter>
     </ClInclude>
     <ClInclude Include="CvDllGame.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Exe\CvExe.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Exe\CvExeAddresses.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Exe\CvExeApi.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Exe\CvExeBuild.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Exe\CvExeSymbols.h">
       <Filter>interface</Filter>
     </ClInclude>
     <ClInclude Include="CvDllGameAsynch.h">
@@ -677,6 +735,9 @@
     <ClInclude Include="Lua\CvLuaEnums.h">
       <Filter>interface</Filter>
     </ClInclude>
+    <ClInclude Include="Lua\CvLuaExe.h">
+      <Filter>interface</Filter>
+    </ClInclude>
     <ClInclude Include="Lua\CvLuaFractal.h">
       <Filter>interface</Filter>
     </ClInclude>
@@ -696,12 +757,6 @@
       <Filter>interface</Filter>
     </ClInclude>
     <ClInclude Include="Lua\CvLuaPlot.h">
-      <Filter>interface</Filter>
-    </ClInclude>
-    <ClInclude Include="Lua\CvLuaScopedIndirectInstance.h">
-      <Filter>interface</Filter>
-    </ClInclude>
-    <ClInclude Include="Lua\CvLuaScopedInstance.h">
       <Filter>interface</Filter>
     </ClInclude>
     <ClInclude Include="Lua\CvLuaSupport.h">

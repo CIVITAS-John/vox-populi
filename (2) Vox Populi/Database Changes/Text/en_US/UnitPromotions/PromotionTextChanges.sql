@@ -164,6 +164,11 @@ UPDATE Language_en_US
 SET Text = '+1 [ICON_RANGE_STRENGTH] Range.[NEWLINE]-20% [ICON_RANGE_STRENGTH] Ranged Combat Strength when attacking.'
 WHERE Tag = 'TXT_KEY_PROMOTION_RANGE_HELP';
 
+-- Range (air)
+UPDATE Language_en_US
+SET Text = 'Air Range'
+WHERE Tag = 'TXT_KEY_PROMOTION_AIR_RANGE';
+
 -- Mobility, Mobility I, Mobility II
 UPDATE Language_en_US
 SET Text = '+1 [ICON_MOVES] Movement.'
@@ -190,7 +195,7 @@ SET Text = 'Ace Pilot III'
 WHERE Tag = 'TXT_KEY_PROMOTION_INTERCEPTION_3';
 
 UPDATE Language_en_US
-SET Text = '+34% Chance to [COLOR_POSITIVE_TEXT]Intercept[ENDCOLOR] Enemy Air Units.[NEWLINE]+33% [ICON_STRENGTH] Combat Strength when [COLOR_POSITIVE_TEXT]Intercepting[ENDCOLOR] Enemy Air Units.[NEWLINE]+1 operational range.'
+SET Text = '+34% Chance to [COLOR_POSITIVE_TEXT]Intercept[ENDCOLOR] Enemy Air Units.[NEWLINE]+33% [ICON_STRENGTH] Combat Strength when [COLOR_POSITIVE_TEXT]Intercepting[ENDCOLOR] Enemy Air Units.[NEWLINE]+1 Operational Range.[NEWLINE]+1 Interception Range.'
 WHERE Tag = 'TXT_KEY_PROMOTION_INTERCEPTION_3_HELP';
 
 UPDATE Language_en_US
@@ -198,7 +203,7 @@ SET Text = 'Ace Pilot IV'
 WHERE Tag = 'TXT_KEY_PROMOTION_SORTIE';
 
 UPDATE Language_en_US
-SET Text = '+34% [ICON_STRENGTH] Combat Strength when [COLOR_POSITIVE_TEXT]Intercepting[ENDCOLOR] Enemy Air Units.[NEWLINE]+1 operational range.[NEWLINE]+1 [COLOR_POSITIVE_TEXT]Interception[ENDCOLOR].'
+SET Text = '+34% [ICON_STRENGTH] Combat Strength when [COLOR_POSITIVE_TEXT]Intercepting[ENDCOLOR] Enemy Air Units.[NEWLINE]+1 Operational Range.[NEWLINE]+1 Interception Range.[NEWLINE]+1 [COLOR_POSITIVE_TEXT]Interception[ENDCOLOR].'
 WHERE Tag = 'TXT_KEY_PROMOTION_SORTIE_HELP';
 
 -- Dogfighting
@@ -213,6 +218,11 @@ WHERE Tag = 'TXT_KEY_PROMOTION_DOGFIGHTING_2_HELP';
 UPDATE Language_en_US
 SET Text = '+34% [ICON_STRENGTH] Combat Strength when performing an [COLOR_POSITIVE_TEXT]Air Sweep[ENDCOLOR]. Deal 10 Damage to all [COLOR_POSITIVE_TEXT]Air Units[ENDCOLOR] on or adjacent to the target tile if this Air Sweep is [COLOR_POSITIVE_TEXT]not Intercepted[ENDCOLOR].'
 WHERE Tag = 'TXT_KEY_PROMOTION_DOGFIGHTING_3_HELP';
+
+-- Range (Air)
+UPDATE Language_en_US
+SET Text = '+2 Operational Range.'
+WHERE Tag = 'TXT_KEY_PROMOTION_AIR_RANGE_HELP';
 
 -- Siege (Air)
 UPDATE Language_en_US
@@ -264,28 +274,6 @@ WHERE Tag = 'TXT_KEY_PROMOTION_EVASION';
 UPDATE Language_en_US
 SET Text = '-50% Damage received when performing an [COLOR_POSITIVE_TEXT]Air Strike[ENDCOLOR].'
 WHERE Tag = 'TXT_KEY_PROMOTION_EVASION_HELP';
-
--- Scouting
-UPDATE Language_en_US
-SET Text = '+1 [ICON_VISION] Sight and Embarked Sight.'
-WHERE Tag = 'TXT_KEY_PROMOTION_SCOUTING_1_HELP';
-
-UPDATE Language_en_US
-SET Text = '+1 [ICON_MOVES] Movement and Embarked Movement.'
-WHERE Tag = 'TXT_KEY_PROMOTION_SCOUTING_2_HELP';
-
--- Survivalism
-UPDATE Language_en_US
-SET Text = '+25% [ICON_STRENGTH] Combat Strength when defending.[NEWLINE]+5 HP when Healing [COLOR_POSITIVE_TEXT]Outside of Friendly Territory[ENDCOLOR].'
-WHERE Tag = 'TXT_KEY_PROMOTION_SURVIVALISM_1_HELP';
-
-UPDATE Language_en_US
-SET Text = '+25% [ICON_STRENGTH] Combat Strength when defending.[NEWLINE]+5 HP when Healing [COLOR_POSITIVE_TEXT]Outside of Friendly Territory[ENDCOLOR].'
-WHERE Tag = 'TXT_KEY_PROMOTION_SURVIVALISM_2_HELP';
-
-UPDATE Language_en_US
-SET Text = 'Unit will [COLOR_POSITIVE_TEXT]Heal an additional 10 HP[ENDCOLOR] each turn, regardless of action taken.[NEWLINE][ICON_RAZING] Pillaging costs no [ICON_MOVES] Movement.'
-WHERE Tag = 'TXT_KEY_PROMOTION_SURVIVALISM_3_HELP';
 
 UPDATE Language_en_US
 SET Text = 'Tank Hunter I'
@@ -448,32 +436,32 @@ WHERE Tag = 'TXT_KEY_PROMOTION_OCEAN_MOVEMENT_HELP';
 
 -- Exploration
 UPDATE Language_en_US
-SET Text = '+1 [ICON_MOVES] Movement.'
+SET Text = '+1 [ICON_MOVES] Movement.[NEWLINE][NEWLINE][COLOR_CYAN]Lost if gifted to another Player.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_PROMOTION_NAVAL_TRADITION_HELP';
 
 -- Patriotic War
 UPDATE Language_en_US
-SET Text = '+20% [ICON_STRENGTH] Combat Strength in or adjacent to [COLOR_POSITIVE_TEXT]Cities[ENDCOLOR].'
+SET Text = '+20% [ICON_STRENGTH] Combat Strength in or adjacent to [COLOR_POSITIVE_TEXT]Cities[ENDCOLOR].[NEWLINE][NEWLINE][COLOR_CYAN]Lost if gifted to another Player.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_PROMOTION_NATIONALISM_HELP';
 
 -- Altitude Training
 UPDATE Language_en_US
-SET Text = '+10% [ICON_STRENGTH] Combat Strength when fighting in [COLOR_POSITIVE_TEXT]Hill[ENDCOLOR].'
+SET Text = '+10% [ICON_STRENGTH] Combat Strength when fighting in [COLOR_POSITIVE_TEXT]Hill[ENDCOLOR].[NEWLINE][NEWLINE][COLOR_CYAN]Lost if gifted to another Player.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_PROMOTION_ALTITUDE_TRAINING_HELP';
 
--- Morale 
+-- Morale
 UPDATE Language_en_US
-SET Text = '+10% [ICON_STRENGTH] Combat Strength.'
+SET Text = '+10% [ICON_STRENGTH] Combat Strength.[NEWLINE][NEWLINE][COLOR_CYAN]Lost if gifted to another Player.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_PROMOTION_MORALE_HELP';
 
 -- Statue Of Zeus
 UPDATE Language_en_US
-SET Text = '[COLOR_POSITIVE_TEXT]Military Units:[ENDCOLOR] +25% [ICON_STRENGTH] Combat Strength when attacking [COLOR_POSITIVE_TEXT]Cities[ENDCOLOR].[NEWLINE][COLOR_POSITIVE_TEXT]Workers:[ENDCOLOR] Immune to the [COLOR_NEGATIVE_TEXT]{TXT_KEY_PROMOTION_PRISONERS_OF_WAR}[ENDCOLOR] status.'
+SET Text = '[COLOR_POSITIVE_TEXT]Military Units:[ENDCOLOR] +25% [ICON_STRENGTH] Combat Strength when attacking [COLOR_POSITIVE_TEXT]Cities[ENDCOLOR].[NEWLINE][COLOR_POSITIVE_TEXT]Workers:[ENDCOLOR] Immune to the [COLOR_NEGATIVE_TEXT]{TXT_KEY_PROMOTION_PRISONERS_OF_WAR}[ENDCOLOR] status.[NEWLINE][NEWLINE][COLOR_CYAN]Lost if gifted to another Player.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_PROMOTION_STATUE_ZEUS_HELP';
 
 -- Himeji Castle
 UPDATE Language_en_US
-SET Text = '+15% [ICON_STRENGTH] Combat Strength [COLOR_POSITIVE_TEXT]Inside Friendly Territory[ENDCOLOR].'
+SET Text = '+15% [ICON_STRENGTH] Combat Strength [COLOR_POSITIVE_TEXT]Inside Friendly Territory[ENDCOLOR].[NEWLINE][NEWLINE][COLOR_CYAN]Lost if gifted to another Player.[ENDCOLOR]'
 WHERE Tag = 'TXT_KEY_PROMOTION_HIMEJI_CASTLE_HELP';
 
 UPDATE Language_en_US
@@ -494,7 +482,7 @@ SET Text = 'Can enter [COLOR_POSITIVE_TEXT]Impassable[ENDCOLOR] tiles, and can e
 WHERE Tag = 'TXT_KEY_PROMOTION_HOVERING_UNIT_HELP';
 
 UPDATE Language_en_US
-SET Text = 'All tiles cost 1 [ICON_MOVES] Movement.[NEWLINE][COLOR_NEGATIVE_TEXT]Cannot use Roads and Railroads.[ENDCOLOR]'
+SET Text = 'Flat Movement Cost'
 WHERE Tag = 'TXT_KEY_PROMOTION_FLAT_MOVEMENT_COST';
 
 UPDATE Language_en_US
@@ -507,13 +495,8 @@ WHERE Tag = 'TXT_KEY_PROMOTION_CITY_SIEGE_HELP';
 
 -- Indirect Fire
 UPDATE Language_en_US
-SET Text = 'Can perform Ranged Attacks over obstacles.[NEWLINE]-10% [ICON_RANGE_STRENGTH] Ranged Combat Strength when attacking.'
+SET Text = 'Can perform Ranged Attacks over [COLOR_POSITIVE_TEXT]all[ENDCOLOR] obstacles.'
 WHERE Tag = 'TXT_KEY_PROMOTION_INDIRECT_FIRE_HELP';
-
--- Extra Sight While Embarked
-UPDATE Language_en_US
-SET Text = '+1 [ICON_VISION] Embarked Sight.'
-WHERE Tag = 'TXT_KEY_PROMOTION_EMBARKED_SIGHT_HELP';
 
 -- Embarkation with Defense
 UPDATE Language_en_US
@@ -658,14 +641,6 @@ UPDATE Language_en_US
 SET Text = '-20% [ICON_STRENGTH] Combat Strength for [COLOR_POSITIVE_TEXT]Adjacent Enemy Units[ENDCOLOR].[NEWLINE]Embarking and Disembarking cost only 1 [ICON_MOVES] Movement.'
 WHERE Tag = 'TXT_KEY_PROMOTION_HAKA_WAR_DANCE_HELP';
 
-UPDATE Language_en_US
-SET Text = 'Khaaaan!'
-WHERE Tag = 'TXT_KEY_PROMOTION_MEDIC_GENERAL';
-
-UPDATE Language_en_US
-SET Text = 'Deal 10 Damage to Enemy Units ending their turn adjacent to this Unit.[NEWLINE]This Damage ignores damage reduction.'
-WHERE Tag = 'TXT_KEY_PROMOTION_MEDIC_GENERAL_HELP';
-
 -- Quick Study
 UPDATE Language_en_US
 SET Text = '+50% Experience gained from combat.'
@@ -713,7 +688,7 @@ WHERE Tag = 'TXT_KEY_PROMOTION_LIGHTNING_WARFARE_HELP';
 
 -- Exotic Cargo
 UPDATE Language_en_US
-SET Text = 'Can {TXT_KEY_MISSION_SELL_EXOTIC_GOODS} when adjacent to foreign territory to gain [ICON_GOLD] Gold and XP based on the distance from your [ICON_CAPITAL] Capital up to two times.[NEWLINE]If sold to a City-State as the Portuguese, a Feitoria is [COLOR_POSITIVE_TEXT]automatically created[ENDCOLOR] in its territory.[NEWLINE][NEWLINE][COLOR_NEGATIVE_TEXT]Lost on Upgrade.[ENDCOLOR]'
+SET Text = 'Can {TXT_KEY_MISSION_SELL_EXOTIC_GOODS} when adjacent to foreign territory to gain [ICON_GOLD] Gold and XP based on the distance from your [ICON_CAPITAL] Capital up to two times.[NEWLINE]If sold to a City-State as the Portuguese, a Feitoria is [COLOR_POSITIVE_TEXT]automatically created[ENDCOLOR] in its territory.'
 WHERE Tag = 'TXT_KEY_PROMOTION_SELL_EXOTIC_GOODS_HELP';
 
 -- City Plunder

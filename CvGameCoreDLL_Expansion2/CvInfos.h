@@ -25,12 +25,21 @@
 #pragma warning( disable: 4251 )		// needs to have dll-interface to be used by clients of class
 #pragma warning( disable: 4127 )
 
+struct ResourceMonopolyCombatModifier
+{
+	int m_iDomain;
+	bool m_bStrategicMonopoly;
+	int m_iAttack;
+	int m_iDefense;
+};
+
 struct ResourceMonopolySettings
 {
 	ResourceMonopolySettings() :
 		m_bGlobalMonopoly(false),
 		m_bStrategicMonopoly(false)
-	{};
+	{
+	};
 
 	bool operator<(const ResourceMonopolySettings& t) const
 	{
@@ -261,7 +270,6 @@ public:
 
 	int getGreatPeopleUnitClass() const;
 	int getGreatPeopleRateChange() const;
-	int getCulturePerTurn() const;
 	int getMissionType() const;
 	void setMissionType(int iNewType);
 	int getExperience() const;
@@ -282,7 +290,6 @@ protected:
 
 	int m_iGreatPeopleUnitClass;
 	int m_iGreatPeopleRateChange;
-	int m_iCulturePerTurn;
 	int m_iMissionType;
 	int m_iExperience;
 
@@ -780,6 +787,7 @@ public:
 	int getNumCultureCities() const;
 	int getTotalCultureRatio() const;
 	int getVictoryDelayTurns() const;
+	int getPreferredGrandStrategy() const;
 
 	bool IsWinsGame() const;
 	bool isTargetScore() const;
@@ -806,6 +814,7 @@ protected:
 	int m_iNumCultureCities;
 	int m_iTotalCultureRatio;
 	int m_iVictoryDelayTurns;
+	int m_iPreferredGrandStrategy;
 
 	bool m_bWinsGame;
 	bool m_bTargetScore;
@@ -1677,6 +1686,7 @@ public:
 	int getMinBarbarians() const;
 	int getUnitClassType() const;
 	int getBarbarianUnitClass() const;
+	int getPromotionType() const;
 
 	bool isTech() const;
 	bool isRevealUnknownResource() const;
@@ -1718,6 +1728,7 @@ protected:
 	int m_iMinBarbarians;
 	int m_iUnitClassType;
 	int m_iBarbarianUnitClass;
+	int m_iPromotionType;
 
 	bool m_bTech;
 	bool m_bRevealUnknownResource;
@@ -1849,8 +1860,8 @@ public:
 	int getCityYieldModFromMonopoly(int i) const;
 	int* getCityYieldModFromMonopolyArray();
 
-	int getMonopolyAttackBonus(MonopolyTypes eMonopoly) const;
-	int getMonopolyDefenseBonus(MonopolyTypes eMonopoly) const;
+    int GetMonopolyAttackModifier(DomainTypes eDomain, bool bStrategic = false) const;
+    int GetMonopolyDefenseModifier(DomainTypes eDomain, bool bStrategic = false) const;
 
 	int getMonopolyGreatPersonRateModifier(SpecialistTypes eSpecialist, MonopolyTypes eMonopoly) const;
 	int getMonopolyGreatPersonRateChange(SpecialistTypes eSpecialist, MonopolyTypes eMonopoly) const;
@@ -1916,7 +1927,7 @@ protected:
 	int* m_piYieldChange;
 	int* m_piYieldChangeFromMonopoly;
 	int* m_piCityYieldModFromMonopoly;
-	std::map<ResourceMonopolySettings, CombatModifiers> m_piiMonopolyCombatModifiers;
+	std::vector<ResourceMonopolyCombatModifier> m_vMonopolyCombatModifiers;
 	std::map<MonopolyGreatPersonRateModifierKey, int> m_piMonopolyGreatPersonRateModifiers;
 	std::map<MonopolyGreatPersonRateModifierKey, int> m_piMonopolyGreatPersonRateChanges;
 	std::map<int, std::vector<ProductionCostModifiers>> m_piiiUnitCombatProductionCostModifiersLocal;
@@ -2349,8 +2360,8 @@ public:
 	int getFeatureGrainChange() const;
 	int getResearchPercent() const;
 	int getNumCitiesUnhappinessPercent() const;
-	int GetNumCitiesPolicyCostMod() const;
-	int GetNumCitiesTechCostMod() const;
+	int GetNumCitiesPolicyCostModTimes100() const;
+	int GetNumCitiesTechCostModTimes100() const;
 	int GetNumCitiesTourismCostMod() const;
 	int GetNumCitiesUnitSupplyMod() const;
 	int getTradeRouteDistanceMod() const;
@@ -2535,6 +2546,8 @@ public:
 	int getTechPrereq() const;
 	int getRequiredPolicy() const;
 	int getDefenseValue() const;
+	int getDefenseValuePerTurn() const;
+	int getDefenseValueCap() const;
 
 	CivilizationTypes GetRequiredCivilization() const;
 
@@ -2548,6 +2561,8 @@ protected:
 	int m_iTechPrereq;
 	int m_iRequiredPolicy;
 	int m_iDefenseValue;
+	int m_iDefenseValuePerTurn;
+	int m_iDefenseValueCap;
 
 	CivilizationTypes m_eRequiredCivilization;
 
@@ -3351,6 +3366,7 @@ public:
 	bool isCapital() const;
 	bool isCoastal() const;
 	bool isRiver() const;
+	bool isNoFreshWater() const;
 	bool isEraScaling() const;
 	bool isRequiresWarMinor() const;
 	const char* getSplashArt() const;
@@ -3420,6 +3436,7 @@ protected:
 	bool m_bCapital;
 	bool m_bCoastal;
 	bool m_bIsRiver;
+	bool m_bIsNoFreshWater;
 	bool m_bEraScaling;
 	bool m_bRequiresWarMinor;
 	CvString m_strSplashArt;
@@ -3548,6 +3565,7 @@ public:
 	CvModEventCityChoiceInfo();
 	virtual ~CvModEventCityChoiceInfo();
 
+	const char* getEventDescription() const;
 	bool isParentEvent(CityEventTypes eCityEvent) const;
 	int getEventBuilding() const;
 	int getEventBuildingDestruction() const;
@@ -3627,6 +3645,8 @@ public:
 	bool isCounterspyBlockSapCity() const;
 	int getCityDefenseModifierBase() const;
 	int getCityDefenseModifier() const;
+	int getSpyIdentificationChanceReductionGlobal() const;
+	int getSpySecurityModifier() const;
 	EventChoiceTypes GetTriggerPlayerEventChoice() const;
 
 	//Filters
@@ -3650,6 +3670,7 @@ public:
 	bool isCapital() const;
 	bool isCoastal() const;
 	bool isRiver() const;
+	bool isNoFreshWater() const;
 	int getRequiredStateReligion() const;
 	bool hasStateReligion() const;
 	bool isUnhappy() const;
@@ -3691,6 +3712,7 @@ public:
 	virtual bool CacheResults(Database::Results& kResults, CvDatabaseUtility& kUtility);
 
 protected:
+	CvString m_strDescription;
 	int m_iEventBuilding;
 	int m_iEventBuildingDestruction;
 	int m_iEventDuration;
@@ -3770,6 +3792,8 @@ protected:
 	bool m_bCounterspyBlockSapCity;
 	int m_iCityDefenseModifierBase;
 	int m_iCityDefenseModifier;
+	int m_iSpyIdentificationChanceReductionGlobal;
+	int m_iSpySecurityModifier;
 
 	//Filters
 	int m_iPrereqTech;
@@ -3791,6 +3815,7 @@ protected:
 	bool m_bCapital;
 	bool m_bCoastal;
 	bool m_bIsRiver;
+	bool m_bIsNoFreshWater;
 	bool m_bRequiresWarMinor;
 	int m_iRequiredStateReligion;
 	bool m_bRequiresGarrison;

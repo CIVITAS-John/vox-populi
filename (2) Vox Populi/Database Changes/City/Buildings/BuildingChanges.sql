@@ -323,10 +323,10 @@ SELECT
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_AQUEDUCT';
 
-INSERT INTO Building_GrowthExtraYield
-	(BuildingType, YieldType, Yield)
+INSERT INTO Building_YieldFromBirth
+	(BuildingType, YieldType, Yield, IsEraScaling)
 SELECT
-	Type, 'YIELD_PRODUCTION', 60
+	Type, 'YIELD_PRODUCTION', 20, 1
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_AQUEDUCT';
 
@@ -620,17 +620,15 @@ FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_CARAVANSARY';
 
 INSERT INTO Helper
-	(TerrainType, YieldType)
+	(TerrainType)
 VALUES
-	('TERRAIN_DESERT', 'YIELD_FOOD'),
-	('TERRAIN_DESERT', 'YIELD_GOLD'),
-	('TERRAIN_TUNDRA', 'YIELD_FOOD'),
-	('TERRAIN_TUNDRA', 'YIELD_GOLD');
+	('TERRAIN_DESERT'),
+	('TERRAIN_TUNDRA');
 
-INSERT INTO Building_YieldPerXTerrainTimes100
+INSERT INTO Building_TerrainYieldChanges
 	(BuildingType, TerrainType, YieldType, Yield)
 SELECT
-	a.Type, b.TerrainType, b.YieldType, 50
+	a.Type, b.TerrainType, 'YIELD_FOOD', 1
 FROM Buildings a, Helper b
 WHERE a.BuildingClass = 'BUILDINGCLASS_CARAVANSARY';
 
@@ -676,7 +674,8 @@ VALUES
 
 INSERT INTO Building_BuildingClassLocalYieldChanges
 	(BuildingType, BuildingClassType, YieldType, YieldChange)
-SELECT a.Type, b.BuildingClassType, 'YIELD_GOLD', 3
+SELECT
+	a.Type, b.BuildingClassType, 'YIELD_GOLD', 3
 FROM Buildings a, Helper b
 WHERE a.BuildingClass = 'BUILDINGCLASS_BANK';
 
@@ -701,9 +700,33 @@ VALUES
 
 INSERT INTO Building_BuildingClassYieldChanges
 	(BuildingType, BuildingClassType, YieldType, YieldChange)
-SELECT a.Type, b.BuildingClassType, b.YieldType, b.Yield
+SELECT
+	a.Type, b.BuildingClassType, b.YieldType, b.Yield
 FROM Buildings a, Helper b
 WHERE a.BuildingClass = 'BUILDINGCLASS_BANK';
+
+DELETE FROM Helper;
+
+-- Sorting Office
+INSERT INTO Building_YieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_TOURISM', 2
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_SORTING_OFFICE';
+
+INSERT INTO Helper
+	(YieldType)
+VALUES
+	('YIELD_CULTURE'),
+	('YIELD_TOURISM');
+
+INSERT INTO Building_CityConnectionPlotYieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	a.Type, b.YieldType, 1
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_SORTING_OFFICE';
 
 DELETE FROM Helper;
 
@@ -741,11 +764,19 @@ VALUES
 
 INSERT INTO Building_ImprovementYieldChanges
 	(BuildingType, ImprovementType, YieldType, Yield)
-SELECT a.Type, b.ImprovementType, 'YIELD_GOLD', 2
+SELECT
+	a.Type, b.ImprovementType, 'YIELD_GOLD', 2
 FROM Buildings a, Helper b
 WHERE a.BuildingClass = 'BUILDINGCLASS_STOCK_EXCHANGE';
 
 DELETE FROM Helper;
+
+INSERT INTO Building_BuildingClassLocalYieldChanges
+	(BuildingType, BuildingClassType, YieldType, YieldChange)
+SELECT
+	Type, 'BUILDINGCLASS_SORTING_OFFICE', 'YIELD_GOLD', 5
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_STOCK_EXCHANGE';
 
 ----------------------------------------------------------------------------
 -- Military line
@@ -827,23 +858,28 @@ WHERE Type = 'BUILDING_WALLS';
 UPDATE Buildings
 SET
 	CityRangedStrikeRange = 1,
-	CitySupplyModifier = 5,
 	EmpireSizeModifierReduction = -5
 WHERE BuildingClass = 'BUILDINGCLASS_WALLS';
 
 -- Castle
 UPDATE Buildings
-SET
-	CitySupplyModifier = 5,
-	EmpireSizeModifierReduction = -5
+SET EmpireSizeModifierReduction = -5
 WHERE BuildingClass = 'BUILDINGCLASS_CASTLE';
 
-INSERT INTO Building_ImprovementYieldChanges
-	(BuildingType, ImprovementType, YieldType, Yield)
+INSERT INTO Helper
+	(BuildingClassType)
+VALUES
+	('BUILDINGCLASS_JAIL'),
+	('BUILDINGCLASS_CONSTABLE');
+
+INSERT INTO Building_BuildingClassLocalYieldChanges
+	(BuildingType, BuildingClassType, YieldType, YieldChange)
 SELECT
-	Type, 'IMPROVEMENT_QUARRY', 'YIELD_PRODUCTION', 1
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_CASTLE';
+	a.Type, b.BuildingClassType, 'YIELD_TOURISM', 1
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_CASTLE';
+
+DELETE FROM Helper;
 
 -- Bastion Fort
 
@@ -852,7 +888,6 @@ UPDATE Buildings
 SET
 	PrereqTech = 'TECH_COMBUSTION',
 	CityRangedStrikeRange = 1,
-	CitySupplyModifier = 5,
 	HealRateChange = 5,
 	EmpireSizeModifierReduction = -5
 WHERE BuildingClass = 'BUILDINGCLASS_ARSENAL';
@@ -861,7 +896,6 @@ WHERE BuildingClass = 'BUILDINGCLASS_ARSENAL';
 UPDATE Buildings
 SET
 	PrereqTech = 'TECH_RADAR',
-	CitySupplyModifier = 5,
 	HealRateChange = 20,
 	DistressFlatReduction = 1,
 	EmpireSizeModifierReduction = -5,
@@ -944,7 +978,7 @@ WHERE BuildingClass = 'BUILDINGCLASS_FACTORY';
 INSERT INTO Building_YieldChanges
 	(BuildingType, YieldType, Yield)
 SELECT
-	Type, 'YIELD_PRODUCTION', 5
+	Type, 'YIELD_PRODUCTION', 10
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_FACTORY';
 
@@ -959,13 +993,6 @@ INSERT INTO Building_ImprovementYieldChanges
 	(BuildingType, ImprovementType, YieldType, Yield)
 SELECT
 	Type, 'IMPROVEMENT_MANUFACTORY', 'YIELD_PRODUCTION', 2
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_FACTORY';
-
-INSERT INTO Building_BuildingClassYieldChanges
-	(BuildingType, BuildingClassType, YieldType, YieldChange)
-SELECT
-	Type, 'BUILDINGCLASS_FACTORY', 'YIELD_PRODUCTION', 2
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_FACTORY';
 
@@ -990,7 +1017,9 @@ WHERE BuildingClass = 'BUILDINGCLASS_SPACESHIP_FACTORY';
 
 -- Lighthouse
 UPDATE Buildings
-SET AllowsWaterRoutes = 1
+SET
+	AllowsWaterRoutes = 1,
+	CitySupplyFlat = 1
 WHERE BuildingClass = 'BUILDINGCLASS_LIGHTHOUSE';
 
 -- Already has +1 food from vanilla
@@ -1042,7 +1071,7 @@ WHERE BuildingClass = 'BUILDINGCLASS_HARBOR';
 UPDATE Buildings
 SET
 	PrereqTech = 'TECH_STEAM_POWER',
-	CitySupplyModifier = 10,
+	CitySupplyFlat = 1,
 	AllowsIndustrialWaterRoutes = 1
 WHERE BuildingClass = 'BUILDINGCLASS_SEAPORT';
 
@@ -1075,7 +1104,7 @@ FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_MINEFIELD';
 
 ----------------------------------------------------------------------------
--- Instant yield line (which starts at Arena)
+-- Entertainment line
 ----------------------------------------------------------------------------
 
 -- Arena
@@ -1093,13 +1122,6 @@ INSERT INTO Building_YieldChanges
 	(BuildingType, YieldType, Yield)
 SELECT
 	Type, 'YIELD_CULTURE', 1
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_COLOSSEUM';
-
-INSERT INTO Building_YieldChangesPerPop
-	(BuildingType, YieldType, Yield)
-SELECT
-	Type, 'YIELD_TOURISM', 25
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_COLOSSEUM';
 
@@ -1175,10 +1197,56 @@ WHERE a.BuildingClass = 'BUILDINGCLASS_THEATRE';
 
 DELETE FROM Helper;
 
+-- Casino
+INSERT INTO Building_TerrainYieldChanges
+	(BuildingType, TerrainType, YieldType, Yield)
+SELECT
+	Type, 'TERRAIN_DESERT', 'YIELD_GOLD', 1
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_CASINO';
+
+INSERT INTO Helper
+	(YieldType)
+VALUES
+	('YIELD_GOLD'),
+	('YIELD_CULTURE');
+
+INSERT INTO Building_FeatureYieldChanges
+	(BuildingType, FeatureType, YieldType, Yield)
+SELECT
+	a.Type, 'FEATURE_OASIS', b.YieldType, 5
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_CASINO';
+
+DELETE FROM Helper;
+
+INSERT INTO Building_InstantYield
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_GOLD', 1000
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_CASINO';
+
+INSERT INTO Helper
+	(YieldType)
+VALUES
+	('YIELD_GOLD'),
+	('YIELD_TOURISM');
+
+INSERT INTO Building_YieldFromSpyAttack
+	(BuildingType, YieldType, Yield)
+SELECT
+	a.Type, b.YieldType, 75
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_CASINO';
+
+DELETE FROM Helper;
+
 -- Stadium
 UPDATE BuildingClasses SET Description = 'TXT_KEY_BUILDING_STADIUM_DESC' WHERE Type = 'BUILDINGCLASS_STADIUM';
 
-UPDATE Buildings SET
+UPDATE Buildings
+SET
 	PrereqTech = 'TECH_ATOMIC_THEORY',
 	Happiness = 0,
 	MinorFriendshipChange = 20,
@@ -1196,19 +1264,78 @@ WHERE BuildingClass = 'BUILDINGCLASS_STADIUM';
 -- Espionage line
 ----------------------------------------------------------------------------
 
+-- Jail
+INSERT INTO Building_YieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_PRODUCTION', 2
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_JAIL';
+
+INSERT INTO Building_ImprovementYieldChanges
+	(BuildingType, ImprovementType, YieldType, Yield)
+SELECT
+	Type, 'IMPROVEMENT_QUARRY', 'YIELD_PRODUCTION', 2
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_JAIL';
+
+INSERT INTO Building_YieldFromSpyAttack
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_CULTURE_LOCAL', 50
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_JAIL';
+
 -- Constabulary
 UPDATE Buildings
 SET
 	EspionageModifier = 0,
-	SpySecurityModifier = 20,
-	SpySecurityModifierPerXPop = 180, -- ESPIONAGE_SECURITY_PER_POPULATION_BUILDING_SCALER = 360, so 180/360 gives 1 per 2 population in city
+	SpySecurityModifier = 15,
+	SpySecurityModifierPerXPop = 90, -- ESPIONAGE_SECURITY_PER_POPULATION_BUILDING_SCALER = 360, so 90/360 gives 1 per 4 population in city
 	DistressFlatReduction = 1
 WHERE BuildingClass = 'BUILDINGCLASS_CONSTABLE';
+
+INSERT INTO Building_YieldFromSpyAttack
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_GOLD', 100
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_CONSTABLE';
+
+-- Penitentiary
+INSERT INTO Building_YieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_CULTURE_LOCAL', 5
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_PENITENTIARY';
+
+INSERT INTO Building_TerrainYieldChanges
+	(BuildingType, TerrainType, YieldType, Yield)
+SELECT
+	Type, 'TERRAIN_TUNDRA', 'YIELD_PRODUCTION', 1
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_PENITENTIARY';
+
+INSERT INTO Helper
+	(YieldType)
+VALUES
+	('YIELD_FOOD'),
+	('YIELD_CULTURE_LOCAL');
+
+INSERT INTO Building_YieldFromSpyAttack
+	(BuildingType, YieldType, Yield)
+SELECT
+	a.Type, b.YieldType, 100
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_PENITENTIARY';
+
+DELETE FROM Helper;
 
 -- Police Station
 UPDATE Buildings
 SET
-	PrereqTech = 'TECH_ELECTRONICS',
+	PrereqTech = 'TECH_COMBINED_ARMS',
 	EspionageModifier = 0,
 	SpySecurityModifier = 10,
 	SpySecurityModifierPerXPop = 180, -- ESPIONAGE_SECURITY_PER_POPULATION_BUILDING_SCALER = 360, so 180/360 gives 1 per 2 population in city
@@ -1271,6 +1398,28 @@ SELECT
 	Type, 'YIELD_PRODUCTION', 50
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_CHANCERY';
+
+-- Printing House
+INSERT INTO Building_YieldPerFriendTimes100
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_GOLD', 50
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_PRINTING_HOUSE';
+
+INSERT INTO Building_YieldPerAllyTimes100
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_SCIENCE', 50
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_PRINTING_HOUSE';
+
+INSERT INTO Building_UnitCombatProductionModifiers
+	(BuildingType, UnitCombatType, Modifier)
+SELECT
+	Type, 'UNITCOMBAT_DIPLOMACY', 10
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_PRINTING_HOUSE';
 
 -- Wire Service
 INSERT INTO Building_UnitCombatProductionModifiers
@@ -1537,7 +1686,7 @@ INSERT INTO Helper
 	(YieldType, Yield)
 VALUES
 	('YIELD_FOOD', 1),
-	('YIELD_PRODUCTION', 2);
+	('YIELD_PRODUCTION', 1);
 
 INSERT INTO Building_YieldChanges
 	(BuildingType, YieldType, Yield)
@@ -1591,10 +1740,10 @@ SET
 	Happiness = 0
 WHERE BuildingClass = 'BUILDINGCLASS_STONE_WORKS';
 
-INSERT INTO Building_YieldChanges
+INSERT INTO Building_YieldFromBorderGrowth
 	(BuildingType, YieldType, Yield)
 SELECT
-	Type, 'YIELD_PRODUCTION', 1
+	Type, 'YIELD_PRODUCTION', 10
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_STONE_WORKS';
 
@@ -1629,7 +1778,7 @@ WHERE BuildingClass = 'BUILDINGCLASS_SMOKEHOUSE';
 INSERT INTO Building_YieldFromBorderGrowth
 	(BuildingType, YieldType, Yield)
 SELECT
-	Type, 'YIELD_FOOD', 5
+	Type, 'YIELD_FOOD', 10
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_SMOKEHOUSE';
 
@@ -1691,8 +1840,7 @@ SELECT
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_STABLE';
 
-UPDATE Building_UnitCombatProductionModifiers
-SET Modifier = 20
+DELETE FROM Building_UnitCombatProductionModifiers
 WHERE BuildingType IN (
 	SELECT Type FROM Buildings
 	WHERE BuildingClass = 'BUILDINGCLASS_STABLE'
@@ -1841,13 +1989,19 @@ WHERE a.BuildingClass = 'BUILDINGCLASS_COALING_STATION';
 
 DELETE FROM Helper;
 
--- Shopping Mall
+INSERT INTO Building_BuildingClassYieldChanges
+	(BuildingType, BuildingClassType, YieldType, YieldChange)
+SELECT
+	Type, 'BUILDINGCLASS_FACTORY', 'YIELD_PRODUCTION', 2
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_COALING_STATION';
 
+-- Shopping Mall
 INSERT INTO Helper
 	(YieldType, Yield)
 VALUES
-	('YIELD_GOLD', 2),
-	('YIELD_TOURISM', 3);
+	('YIELD_GOLD', 8),
+	('YIELD_TOURISM', 2);
 
 INSERT INTO Building_YieldChanges
 	(BuildingType, YieldType, Yield)
@@ -1868,14 +2022,14 @@ WHERE BuildingClass = 'BUILDINGCLASS_SHOPPING_MALL';
 INSERT INTO Building_BuildingClassLocalYieldChanges
 	(BuildingType, BuildingClassType, YieldType, YieldChange)
 SELECT
-	b.Type, c.FranchiseBuildingClass, 'YIELD_GOLD', 4
+	b.Type, c.FranchiseBuildingClass, 'YIELD_GOLD', 8
 FROM Buildings b, Corporations c
 WHERE b.BuildingClass = 'BUILDINGCLASS_SHOPPING_MALL';
 
 INSERT INTO Building_BuildingClassLocalYieldChanges
 	(BuildingType, BuildingClassType, YieldType, YieldChange)
 SELECT
-	b.Type, c.FranchiseBuildingClass, 'YIELD_CULTURE', 2
+	b.Type, c.FranchiseBuildingClass, 'YIELD_TOURISM', 2
 FROM Buildings b, Corporations c
 WHERE b.BuildingClass = 'BUILDINGCLASS_SHOPPING_MALL';
 
@@ -1922,7 +2076,8 @@ SET
 	PrereqTech = 'TECH_ROCKETRY',
 	LandmarksTourismPercent = 0,
 	GreatWorksTourismModifier = 0,
-	CityAirStrikeDefense = 10
+	CityAirStrikeDefense = 10,
+	AllowsAirRoutes = 1
 WHERE BuildingClass = 'BUILDINGCLASS_AIRPORT';
 
 -- Courthouse
@@ -1933,32 +2088,6 @@ WHERE BuildingClass = 'BUILDINGCLASS_COURTHOUSE';
 ----------------------------------------------------------------------------
 -- National Wonders
 ----------------------------------------------------------------------------
-
--- National Monument
-UPDATE Buildings
-SET GreatWorkSlotType = 'GREAT_WORK_SLOT_ART_ARTIFACT'
-WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
-
-INSERT INTO Building_YieldChanges
-	(BuildingType, YieldType, Yield)
-SELECT
-	Type, 'YIELD_CULTURE', 1
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
-
-INSERT INTO Building_YieldFromBirth
-	(BuildingType, YieldType, Yield, IsEraScaling)
-SELECT
-	Type, 'YIELD_CULTURE', 15, 1
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
-
-INSERT INTO Building_YieldFromPolicyUnlock
-	(BuildingType, YieldType, Yield)
-SELECT
-	Type, 'YIELD_GOLDEN_AGE_POINTS', 50
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
 
 -- Scrivener's Office
 INSERT INTO Building_YieldChanges
@@ -2005,7 +2134,7 @@ WHERE BuildingClass = 'BUILDINGCLASS_SCRIVENERS_OFFICE';
 
 -- Heroic Epic
 UPDATE Buildings
-SET CitySupplyModifier = 10
+SET CitySupplyFlat = 3
 WHERE BuildingClass = 'BUILDINGCLASS_HEROIC_EPIC';
 
 INSERT INTO Building_YieldChanges
@@ -2022,12 +2151,87 @@ SELECT
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_HEROIC_EPIC';
 
+-- Master Shipwright
+INSERT INTO Helper
+	(YieldType, Yield)
+VALUES
+	('YIELD_PRODUCTION', 3),
+	('YIELD_CULTURE', 1);
+
+INSERT INTO Building_YieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	a.Type, b.YieldType, b.Yield
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_MASTER_SHIPWRIGHT';
+
+DELETE FROM Helper;
+
+INSERT INTO Building_ImprovementYieldChanges
+	(BuildingType, ImprovementType, YieldType, Yield)
+SELECT
+	Type, 'IMPROVEMENT_FISHING_BOATS', 'YIELD_PRODUCTION', 1
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_MASTER_SHIPWRIGHT';
+
+INSERT INTO Building_DomainProductionModifiers
+	(BuildingType, DomainType, Modifier)
+SELECT
+	Type, 'DOMAIN_SEA', 15
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_MASTER_SHIPWRIGHT';
+
+-- National Monument
+UPDATE Buildings
+SET
+	GreatWorkSlotType = 'GREAT_WORK_SLOT_ART_ARTIFACT',
+	GreatPeopleRateModifier = 0
+WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
+
+INSERT INTO Building_YieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_CULTURE', 1
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
+
+INSERT INTO Building_YieldFromBirth
+	(BuildingType, YieldType, Yield, IsEraScaling)
+SELECT
+	Type, 'YIELD_CULTURE', 15, 1
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
+
+INSERT INTO Building_YieldFromPolicyUnlock
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_GOLDEN_AGE_POINTS', 50
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
+
+INSERT INTO Helper
+	(SpecialistType)
+VALUES
+	('SPECIALIST_WRITER'),
+	('SPECIALIST_ARTIST'),
+	('SPECIALIST_MUSICIAN');
+
+INSERT INTO Building_SpecificGreatPersonRateModifier
+	(BuildingType, SpecialistType, Modifier)
+SELECT
+	a.Type, b.SpecialistType, 25
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_NATIONAL_EPIC';
+
+DELETE FROM Helper;
+
 -- School of Philosophy
 UPDATE Buildings
 SET
 	GreatWorkSlotType = 'GREAT_WORK_SLOT_LITERATURE',
 	GreatWorkCount = 1,
 	SpecialistType = 'SPECIALIST_SCIENTIST',
+	SpecialistCount = 1,
 	GreatPeopleRateChange = 2,
 	NoUnhappfromXSpecialists = 1,
 	IlliteracyFlatReductionGlobal = 1
@@ -2061,6 +2265,9 @@ SET
 	PrereqTech = 'TECH_METAL_CASTING',
 	UnmoddedHappiness = 0,
 	Happiness = 2,
+	SpecialistType = 'SPECIALIST_MERCHANT',
+	SpecialistCount = 1,
+	GreatPeopleRateChange = 2,
 	BoredomFlatReduction = 1
 WHERE BuildingClass = 'BUILDINGCLASS_CIRCUS_MAXIMUS';
 
@@ -2078,27 +2285,27 @@ SELECT
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_CIRCUS_MAXIMUS';
 
+INSERT INTO Building_WLTKDYieldMod
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_GOLD', 10
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_CIRCUS_MAXIMUS';
+
 INSERT INTO Helper
 	(YieldType)
 VALUES
 	('YIELD_GOLD'),
-	('YIELD_CULTURE');
-
-INSERT INTO Building_WLTKDYieldMod
-	(BuildingType, YieldType, Yield)
-SELECT
-	a.Type, b.YieldType, 10
-FROM Buildings a, Helper b
-WHERE a.BuildingClass = 'BUILDINGCLASS_CIRCUS_MAXIMUS';
-
-DELETE FROM Helper;
+	('YIELD_TOURISM');
 
 INSERT INTO Building_BuildingClassYieldChanges
 	(BuildingType, BuildingClassType, YieldType, YieldChange)
 SELECT
-	Type, 'BUILDINGCLASS_COLOSSEUM', 'YIELD_GOLD', 2
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_CIRCUS_MAXIMUS';
+	a.Type, 'BUILDINGCLASS_COLOSSEUM', b.YieldType, 2
+FROM Buildings a, Helper b
+WHERE a.BuildingClass = 'BUILDINGCLASS_CIRCUS_MAXIMUS';
+
+DELETE FROM Helper;
 
 -- Imperial College
 UPDATE Buildings
@@ -2136,6 +2343,13 @@ SELECT
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_OXFORD_UNIVERSITY';
 
+INSERT INTO Building_SpecificGreatPersonRateModifier
+	(BuildingType, SpecialistType, Modifier)
+SELECT
+	Type, 'SPECIALIST_SCIENTIST', 25
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_OXFORD_UNIVERSITY';
+
 -- Grand Temple
 UPDATE Buildings
 SET
@@ -2169,6 +2383,13 @@ WHERE a.BuildingClass = 'BUILDINGCLASS_GRAND_TEMPLE';
 
 DELETE FROM Helper;
 
+INSERT INTO Building_WLTKDYieldMod
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_CULTURE', 10
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_GRAND_TEMPLE';
+
 -- East India Company
 UPDATE Buildings
 SET
@@ -2181,6 +2402,13 @@ INSERT INTO Building_YieldChanges
 	(BuildingType, YieldType, Yield)
 SELECT
 	Type, 'YIELD_GOLD', 4
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_TREASURY';
+
+INSERT INTO Building_SpecificGreatPersonRateModifier
+	(BuildingType, SpecialistType, Modifier)
+SELECT
+	Type, 'SPECIALIST_MERCHANT', 25
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_NATIONAL_TREASURY';
 
@@ -2206,27 +2434,57 @@ SELECT
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_IRONWORKS';
 
--- Printing Press
+INSERT INTO Building_SpecificGreatPersonRateModifier
+	(BuildingType, SpecialistType, Modifier)
+SELECT
+	Type, 'SPECIALIST_ENGINEER', 25
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_IRONWORKS';
+
+-- Ministerial District
+INSERT INTO Helper
+	(YieldType, Yield)
+VALUES
+	('YIELD_GOLD', 3),
+	('YIELD_SCIENCE', 2),
+	('YIELD_CULTURE', 1);
+
 INSERT INTO Building_YieldChanges
 	(BuildingType, YieldType, Yield)
 SELECT
-	Type, 'YIELD_CULTURE', 1
-FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_PRINTING_PRESS';
+	b.Type, h.YieldType, h.Yield
+FROM Buildings b, Helper h
+WHERE b.BuildingClass = 'BUILDINGCLASS_MINISTERIAL_DISTRICT';
+
+DELETE FROM Helper;
 
 INSERT INTO Building_ResourceQuantity
 	(BuildingType, ResourceType, Quantity)
 SELECT
 	Type, 'RESOURCE_PAPER', 1
 FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_PRINTING_PRESS';
+WHERE BuildingClass = 'BUILDINGCLASS_MINISTERIAL_DISTRICT';
 
 INSERT INTO Building_UnitCombatProductionModifiers
 	(BuildingType, UnitCombatType, Modifier)
 SELECT
 	Type, 'UNITCOMBAT_DIPLOMACY', 20
 FROM Buildings
-WHERE BuildingClass = 'BUILDINGCLASS_PRINTING_PRESS';
+WHERE BuildingClass = 'BUILDINGCLASS_MINISTERIAL_DISTRICT';
+
+INSERT INTO Building_YieldFromSpyRigElection
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_GOLD', 40
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_MINISTERIAL_DISTRICT';
+
+INSERT INTO Building_SpecificGreatPersonRateModifier
+	(BuildingType, SpecialistType, Modifier)
+SELECT
+	Type, 'SPECIALIST_CIVIL_SERVANT', 25
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_MINISTERIAL_DISTRICT';
 
 -- Royal Collection
 UPDATE Buildings
@@ -2248,6 +2506,67 @@ SELECT
 	Type, 'YIELD_CULTURE', 25
 FROM Buildings
 WHERE BuildingClass = 'BUILDINGCLASS_HERMITAGE';
+
+-- General Post Office
+INSERT INTO Helper
+	(YieldType, Yield)
+VALUES
+	('YIELD_PRODUCTION', 3),
+	('YIELD_GOLD', 3),
+	('YIELD_CULTURE', 1);
+
+INSERT INTO Building_YieldChanges
+	(BuildingType, YieldType, Yield)
+SELECT
+	b.Type, h.YieldType, h.Yield
+FROM Buildings b, Helper h
+WHERE b.BuildingClass = 'BUILDINGCLASS_GENERAL_POST_OFFICE';
+
+DELETE FROM Helper;
+
+INSERT INTO Building_ResourceQuantity
+	(BuildingType, ResourceType, Quantity)
+SELECT
+	Type, 'RESOURCE_PAPER', 1
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_GENERAL_POST_OFFICE';
+
+INSERT INTO Building_UnitCombatProductionModifiers
+	(BuildingType, UnitCombatType, Modifier)
+SELECT
+	Type, 'UNITCOMBAT_DIPLOMACY', 20
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_GENERAL_POST_OFFICE';
+
+INSERT INTO Helper
+	(YieldType)
+VALUES
+	('YIELD_PRODUCTION'),
+	('YIELD_GOLD'),
+	('YIELD_TOURISM');
+
+INSERT INTO Building_SpecialistYieldChangesLocal
+	(BuildingType, SpecialistType, YieldType, Yield)
+SELECT
+	b.Type, 'SPECIALIST_CIVIL_SERVANT', y.YieldType, 1
+FROM Buildings b, Helper y
+WHERE b.BuildingClass = 'BUILDINGCLASS_GENERAL_POST_OFFICE';
+
+DELETE FROM Helper;
+
+INSERT INTO Building_YieldPerFriendTimes100
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_FOOD', 200
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_GENERAL_POST_OFFICE';
+
+INSERT INTO Building_YieldPerAllyTimes100
+	(BuildingType, YieldType, Yield)
+SELECT
+	Type, 'YIELD_TOURISM', 100
+FROM Buildings
+WHERE BuildingClass = 'BUILDINGCLASS_GENERAL_POST_OFFICE';
 
 -- Foreign Bureau
 INSERT INTO Building_YieldChanges
@@ -2278,7 +2597,8 @@ SET
 	GlobalEspionageModifier = 0,
 	SpyRankChange = 0,
 	InstantSpyRankChange = 0,
-	SpySecurityModifier = 10
+	SpySecurityModifier = 10,
+	ExtraSpies = 100
 WHERE BuildingClass = 'BUILDINGCLASS_INTELLIGENCE_AGENCY';
 
 INSERT INTO Helper
@@ -2290,7 +2610,7 @@ VALUES
 INSERT INTO Building_YieldFromSpyAttack
 	(BuildingType, YieldType, Yield)
 SELECT
-	a.Type, b.YieldType, 100
+	a.Type, b.YieldType, 200
 FROM Buildings a, Helper b
 WHERE a.BuildingClass = 'BUILDINGCLASS_INTELLIGENCE_AGENCY';
 
@@ -2368,6 +2688,7 @@ VALUES
 	('BUILDINGCLASS_LABORATORY', 'BUILDINGCLASS_PUBLIC_SCHOOL'),
 	('BUILDINGCLASS_CARAVANSARY', 'BUILDINGCLASS_MARKET'),
 	('BUILDINGCLASS_MINT', 'BUILDINGCLASS_MARKET'),
+	('BUILDINGCLASS_SORTING_OFFICE', 'BUILDINGCLASS_MINT'),
 	('BUILDINGCLASS_BANK', 'BUILDINGCLASS_MARKET'),
 	('BUILDINGCLASS_STOCK_EXCHANGE', 'BUILDINGCLASS_BANK'),
 	('BUILDINGCLASS_ARMORY', 'BUILDINGCLASS_BARRACKS'),
@@ -2379,23 +2700,28 @@ VALUES
 	('BUILDINGCLASS_WORKSHOP', 'BUILDINGCLASS_FORGE'),
 	('BUILDINGCLASS_FACTORY', 'BUILDINGCLASS_WORKSHOP'),
 	('BUILDINGCLASS_SPACESHIP_FACTORY', 'BUILDINGCLASS_FACTORY'),
-	('BUILDINGCLASS_POLICE_STATION', 'BUILDINGCLASS_CONSTABLE'),
+	('BUILDINGCLASS_CONSTABLE', 'BUILDINGCLASS_JAIL'),
+	('BUILDINGCLASS_PENITENTIARY', 'BUILDINGCLASS_CONSTABLE'),
+	('BUILDINGCLASS_POLICE_STATION', 'BUILDINGCLASS_PENITENTIARY'),
 	('BUILDINGCLASS_HARBOR', 'BUILDINGCLASS_LIGHTHOUSE'),
 	('BUILDINGCLASS_SEAPORT', 'BUILDINGCLASS_HARBOR'),
 	('BUILDINGCLASS_CIRCUS', 'BUILDINGCLASS_COLOSSEUM'),
 	('BUILDINGCLASS_THEATRE', 'BUILDINGCLASS_CIRCUS'),
+	('BUILDINGCLASS_CASINO', 'BUILDINGCLASS_THEATRE'),
 	('BUILDINGCLASS_STADIUM', 'BUILDINGCLASS_THEATRE'),
-	('BUILDINGCLASS_WIRE_SERVICE', 'BUILDINGCLASS_CHANCERY'),
+	('BUILDINGCLASS_PRINTING_HOUSE', 'BUILDINGCLASS_CHANCERY'),
+	('BUILDINGCLASS_WIRE_SERVICE', 'BUILDINGCLASS_PRINTING_HOUSE'),
 	-- National Wonders
 	('BUILDINGCLASS_NATIONAL_EPIC', 'BUILDINGCLASS_MONUMENT'),
 	('BUILDINGCLASS_HEROIC_EPIC', 'BUILDINGCLASS_BARRACKS'),
+	('BUILDINGCLASS_MASTER_SHIPWRIGHT', 'BUILDINGCLASS_LIGHTHOUSE'),
 	('BUILDINGCLASS_NATIONAL_COLLEGE', 'BUILDINGCLASS_LIBRARY'),
 	('BUILDINGCLASS_IRONWORKS', 'BUILDINGCLASS_FORGE'),
 	('BUILDINGCLASS_CIRCUS_MAXIMUS', 'BUILDINGCLASS_COLOSSEUM'),
 	('BUILDINGCLASS_NATIONAL_TREASURY', 'BUILDINGCLASS_MINT'),
 	('BUILDINGCLASS_GRAND_TEMPLE', 'BUILDINGCLASS_TEMPLE'),
 	('BUILDINGCLASS_OXFORD_UNIVERSITY', 'BUILDINGCLASS_UNIVERSITY'),
-	('BUILDINGCLASS_PRINTING_PRESS', 'BUILDINGCLASS_CHANCERY'),
+	('BUILDINGCLASS_MINISTERIAL_DISTRICT', 'BUILDINGCLASS_CHANCERY'),
 	('BUILDINGCLASS_HERMITAGE', 'BUILDINGCLASS_GALLERY'),
 	('BUILDINGCLASS_FOREIGN_BUREAU', 'BUILDINGCLASS_WIRE_SERVICE'),
 	('BUILDINGCLASS_INTELLIGENCE_AGENCY', 'BUILDINGCLASS_POLICE_STATION'),
@@ -2435,7 +2761,7 @@ VALUES
 	-- World Wonders
 	('BUILDINGCLASS_RED_FORT', 600, 100, 0),
 	-- Beliefs
-	('BUILDINGCLASS_ORDER', 300, 0, 0);
+	('BUILDINGCLASS_GURDWARA', 300, 0, 0);
 
 UPDATE Buildings
 SET

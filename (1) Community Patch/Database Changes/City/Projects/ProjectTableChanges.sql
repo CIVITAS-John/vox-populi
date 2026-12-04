@@ -4,6 +4,7 @@ ALTER TABLE Projects ADD FreePolicyIfFirst text REFERENCES Policies (Type);
 
 ALTER TABLE Projects ADD CostScalerEra integer DEFAULT 0;
 ALTER TABLE Projects ADD CostScalerNumRepeats integer DEFAULT 0;
+ALTER TABLE Projects ADD Maintenance integer DEFAULT 0;
 ALTER TABLE Projects ADD IsRepeatable boolean DEFAULT 0;
 ALTER TABLE Projects ADD Happiness integer DEFAULT 0;
 ALTER TABLE Projects ADD EmpireSizeModifierReduction integer DEFAULT 0;
@@ -45,3 +46,15 @@ ALTER TABLE Projects ADD CityEventToStart text REFERENCES CityEvents (Type);
 
 -- Requires this Policy to be unlocked in order to build
 ALTER TABLE Projects ADD PolicyType text REFERENCES Policies (Type);
+
+-- Requires this Resource locally
+ALTER TABLE Projects ADD LocalResourcePrereq text REFERENCES Resources (Type);
+
+-- Increases copies of luxuries from this city by this integer
+-- If LocalResourcePrereq is set, only affects that one
+ALTER TABLE Projects ADD ExtraLuxuries integer DEFAULT 0;
+
+-- Provides x free citizens that dont count towards pop
+ALTER TABLE Projects ADD CityAutomatonWorkersChange integer DEFAULT 0;
+
+ALTER TABLE Projects ADD ShowInTechTree boolean DEFAULT 1;

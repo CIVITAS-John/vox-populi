@@ -962,6 +962,24 @@ CivilopediaCategory[CategoryWonders].PopulateList = function()
 			if #civNames > 0 then
 				local civNameStr = table.concat(civNames, ", ");
 				name = "[COLOR_POSITIVE_TEXT](" .. civNameStr .. ")[ENDCOLOR] " .. name;
+			elseif building.CivilizationRequired ~= nil then
+				name = "[COLOR_POSITIVE_TEXT](" .. Locale.ConvertTextKey(GameInfo.Civilizations[building.CivilizationRequired].Adjective) .. ")[ENDCOLOR] " .. name;
+			end
+
+			-- If it comes from a policy, prepend that information
+			if building.PolicyType ~= nil then
+				local policy = GameInfo.Policies[building.PolicyType]
+				if not policy.IsDummy then
+					local ppbranch = policy.PolicyBranchType
+					if ppbranch then
+					    name = "[COLOR_MAGENTA](" .. Locale.Lookup(GameInfo.PolicyBranchTypes[ppbranch].Description ) .. ")[ENDCOLOR] " .. name;
+					-- if not, its an opener or finisher, so the policy name is the branch name
+					else
+						name = "[COLOR_MAGENTA](" .. Locale.Lookup( policy.Description ) .. ")[ENDCOLOR] " .. name;
+					end
+				end
+			elseif building.PolicyBranchType ~= nil then
+				name = "[COLOR_MAGENTA](" .. Locale.Lookup(GameInfo.PolicyBranchTypes[building.PolicyBranchType].Description ) .. ")[ENDCOLOR] " .. name;
 			end
 
 			article.entryName = name;
@@ -1009,6 +1027,29 @@ CivilopediaCategory[CategoryWonders].PopulateList = function()
 			if #civNames > 0 then
 				local civNameStr = table.concat(civNames, ", ");
 				name = "[COLOR_POSITIVE_TEXT](" .. civNameStr .. ")[ENDCOLOR] " .. name;
+			elseif building.CivilizationRequired ~= nil then
+				name = "[COLOR_POSITIVE_TEXT](" .. Locale.ConvertTextKey(GameInfo.Civilizations[building.CivilizationRequired].Adjective) .. ")[ENDCOLOR] " .. name;
+			end
+
+			-- If it's a reformation wonder, prepend that information
+			if building.IsReformation then
+				name = "[COLOR_WHITE](Reformation)[ENDCOLOR] " .. name;
+			end
+
+			-- If it comes from a policy, prepend that information
+			if building.PolicyType ~= nil then
+				local policy = GameInfo.Policies[building.PolicyType]
+				if not policy.IsDummy then
+					local ppbranch = policy.PolicyBranchType
+					if ppbranch then
+					    name = "[COLOR_MAGENTA](" .. Locale.Lookup(GameInfo.PolicyBranchTypes[ppbranch].Description ) .. ")[ENDCOLOR] " .. name;
+					-- if not, its an opener or finisher, so the policy name is the branch name
+					else
+						name = "[COLOR_MAGENTA](" .. Locale.Lookup( policy.Description ) .. ")[ENDCOLOR] " .. name;
+					end
+				end
+			elseif building.PolicyBranchType ~= nil then
+				name = "[COLOR_MAGENTA](" .. Locale.Lookup(GameInfo.PolicyBranchTypes[building.PolicyBranchType].Description ) .. ")[ENDCOLOR] " .. name;
 			end
 
 			article.entryName = name;
@@ -2774,7 +2815,7 @@ CivilopediaCategory[CategoryTech].SelectArticle = function( techID, shouldAddToL
 			thisPlayer = Players[Game.GetActivePlayer()];
 			if thisPlayer ~= nil then
 				leaderID = thisPlayer:GetLeaderType();
-				for leaderTraits in DB.Query( "SELECT TraitType FROM Leader_Traits INNER JOIN Leaders on Leaders.Type = LeaderType WHERE Leaders.ID = " .. leaderID ) do
+				for leaderTraits in DB.Query( "SELECT TraitType FROM Leader_Traits INNER JOIN Leaders on Leaders.Type = LeaderType WHERE Leaders.ID = ?", leaderID ) do
 					traitType = leaderTraits.TraitType;
 					break;
 				end
@@ -3348,6 +3389,7 @@ CivilopediaCategory[CategoryUnits].SelectArticle = function( unitID, shouldAddTo
 			AnalyzeUnit("NumberOfCultureBombs");
 			--AnalyzeUnit("MaxHitPoints"); -- internal
 			AnalyzeUnit("CargoCombat");
+			AnalyzeUnit("XPFromExploration");
 			--AnalyzeUnit("ObsoleteTech");
 			if thisUnit.ObsoleteTech ~= nil then sText = sText.."[NEWLINE][ICON_BULLET]Obsoletes with [COLOR_NEGATIVE_TEXT]"..Locale.Lookup(GameInfo.Technologies[thisUnit.ObsoleteTech].Description).."[ENDCOLOR]"; end
 			--------------------
@@ -3519,6 +3561,7 @@ CivilopediaCategory[CategoryPromotions].SelectArticle = function( promotionID, s
 		AnalyzePromotion("Recon");
 		AnalyzePromotion("CanMoveAllTerrain");
 		AnalyzePromotion("FreePillageMoves");
+		AnalyzePromotion("HalfPillageMoves");
 		AnalyzePromotion("AirSweepCapable");
 		AnalyzePromotion("AllowsEmbarkation");
 		AnalyzePromotion("EmbarkedAllWater");
@@ -3570,6 +3613,7 @@ CivilopediaCategory[CategoryPromotions].SelectArticle = function( promotionID, s
 		AnalyzePromotion("AttackFortifiedMod");
 		AnalyzePromotion("AttackWoundedMod");
 		AnalyzePromotion("FlankAttackModifier");
+		AnalyzePromotion("FlankSupportModifier");
 		AnalyzePromotion("NearbyEnemyCombatMod");
 		AnalyzePromotion("NearbyEnemyCombatRange", "");
 		AnalyzePromotion("UpgradeDiscount");
@@ -3644,9 +3688,11 @@ CivilopediaCategory[CategoryPromotions].SelectArticle = function( promotionID, s
 		AnalyzePromotion("StackedGreatGeneralXP");
 		AnalyzePromotion("GoodyHutYieldBonus");
 		--AnalyzePromotion("GainsXPFromScouting");
-		if thisPromotion.GainsXPFromScouting == 1 then sText = sText.."[NEWLINE][ICON_BULLET]Gains XP from Scouting"; end
+		if thisPromotion.GainsXPFromScouting then sText = sText.."[NEWLINE][ICON_BULLET]Gains XP from Scouting"; end
 		--AnalyzePromotion("GainsXPFromSpotting");
-		if thisPromotion.GainsXPFromSpotting == 1 then sText = sText.."[NEWLINE][ICON_BULLET]Gains XP from Spotting"; end
+		if thisPromotion.GainsXPFromSpotting then sText = sText.."[NEWLINE][ICON_BULLET]Gains XP from Spotting"; end
+		if thisPromotion.CanClaimGoody then sText = sText.."[NEWLINE][ICON_BULLET]Can claim Ancient Ruins"; end
+		AnalyzePromotion("JammingRadius");
 		AnalyzePromotion("XPFromPillaging");
 		AnalyzePromotion("MultiAttackBonus");
 		AnalyzePromotion("DamageReductionCityAssault");
@@ -4513,18 +4559,24 @@ function SelectBuildingOrWonderArticle( buildingID )
 		end
 		UpdateButtonFrame( buttonAdded, Controls.ReplacesInnerFrame, Controls.ReplacesFrame );
 
+		g_CivilizationsManager:ResetInstances();
 		buttonAdded = 0;
-		if thisCiv then
-			g_CivilizationsManager:ResetInstances();
-			local thisCivInstance = g_CivilizationsManager:GetInstance();
-			if thisCivInstance then
-				local textureOffset, textureSheet = IconLookup( thisCiv.PortraitIndex, buttonSize, thisCiv.IconAtlas );
-				if textureOffset == nil then
-					textureSheet = defaultErrorTextureSheet;
-					textureOffset = nullOffset;
+		for row in GameInfo.Civilization_BuildingClassOverrides( condition ) do
+			if row.CivilizationType ~= "CIVILIZATION_BARBARIAN" and row.CivilizationType ~= "CIVILIZATION_MINOR" then
+				local otherCondition = "Type = '" .. row.BuildingClassType .. "'";
+				if row.BuildingType then
+					thisCiv = GameInfo.Civilizations[row.CivilizationType];
+					local thisCivInstance = g_CivilizationsManager:GetInstance();
+					if thisCivInstance then
+						local textureOffset, textureSheet = IconLookup( thisCiv.PortraitIndex, buttonSize, thisCiv.IconAtlas );
+						if textureOffset == nil then
+							textureSheet = defaultErrorTextureSheet;
+							textureOffset = nullOffset;
+						end
+						UpdateSmallButton( buttonAdded, thisCivInstance.CivilizationImage, thisCivInstance.CivilizationButton, textureSheet, textureOffset, CategoryCivilizations, Locale.ConvertTextKey( thisCiv.ShortDescription ), thisCiv.ID );
+						buttonAdded = buttonAdded + 1;
+					end
 				end
-				UpdateSmallButton( buttonAdded, thisCivInstance.CivilizationImage, thisCivInstance.CivilizationButton, textureSheet, textureOffset, CategoryCivilizations, Locale.ConvertTextKey( thisCiv.ShortDescription ), thisCiv.ID );
-				buttonAdded = buttonAdded + 1;
 			end
 		end
 		UpdateButtonFrame( buttonAdded, Controls.CivilizationsInnerFrame, Controls.CivilizationsFrame );
@@ -4750,8 +4802,8 @@ function SelectBuildingOrWonderArticle( buildingID )
 			AnalyzeBuilding("AlwaysHeal", "HP");
 			AnalyzeBuilding("CitySupplyModifier", "[ICON_SILVER_FIST]");
 			AnalyzeBuilding("CitySupplyModifierGlobal", "[ICON_SILVER_FIST]");
-			AnalyzeBuilding("CitySupplyFlat", "[ICON_WAR]");
-			AnalyzeBuilding("CitySupplyFlatGlobal", "[ICON_WAR]");
+			AnalyzeBuilding("CitySupplyFlat", "[ICON_SILVER_FIST]");
+			AnalyzeBuilding("CitySupplyFlatGlobal", "[ICON_SILVER_FIST]");
 			AnalyzeBuilding("CityRangedStrikeRange", "");
 			AnalyzeBuilding("CityIndirectFire");
 			AnalyzeBuilding("RangedStrikeModifier");
@@ -6521,7 +6573,7 @@ CivilopediaCategory[CategoryResources].SelectArticle = function( resourceID, sho
 		thisPlayer = Players[Game.GetActivePlayer()];
 		if thisPlayer ~= nil then
 			leaderID = thisPlayer:GetLeaderType();
-			for leaderTraits in DB.Query( "SELECT TraitType FROM Leader_Traits INNER JOIN Leaders on Leaders.Type = LeaderType WHERE Leaders.ID = " .. leaderID ) do
+			for leaderTraits in DB.Query( "SELECT TraitType FROM Leader_Traits INNER JOIN Leaders on Leaders.Type = LeaderType WHERE Leaders.ID = ?", leaderID ) do
 				traitType = leaderTraits.TraitType;
 				break;
 			end
@@ -6835,6 +6887,7 @@ CivilopediaCategory[CategoryImprovements].SelectArticle = function( improvementI
 			else
 				Controls.YieldLabel:SetText( Locale.ConvertTextKey( yieldString ) );
 				Controls.YieldFrame:SetHide( false );
+				UpdateNarrowTextBlock( yieldString, Controls.YieldLabel, Controls.YieldInnerFrame, Controls.YieldFrame );
 			end
 
 			-- Feature yield bonus (from Improvement_FeatureYieldChanges)
@@ -6954,6 +7007,7 @@ CivilopediaCategory[CategoryImprovements].SelectArticle = function( improvementI
 			else
 				Controls.AdjacentTerrainYieldLabel:SetText( fullstring );
 				Controls.AdjacentTerrainYieldFrame:SetHide( false );
+				UpdateNarrowTextBlock( fullstring, Controls.AdjacentTerrainYieldLabel, Controls.AdjacentTerrainYieldInnerFrame, Controls.AdjacentTerrainYieldFrame );
 			end
 
 			numYields = 0;
@@ -7053,9 +7107,9 @@ CivilopediaCategory[CategoryImprovements].SelectArticle = function( improvementI
 						end
 						local entry = tTechYields[kTechInfo.ID];
 						if row.Yield > 0 then
-							entry.yieldStr = entry.yieldStr .. "+" .. tostring(row.Yield) .. kYieldInfo.IconString .. " ";
+							entry.yieldStr = entry.yieldStr .. " " .. "+" .. tostring(row.Yield) .. kYieldInfo.IconString;
 						else
-							entry.yieldStr = entry.yieldStr .. tostring(row.Yield) .. kYieldInfo.IconString .. " ";
+							entry.yieldStr = entry.yieldStr .. " " .. tostring(row.Yield) .. kYieldInfo.IconString;
 						end
 					end
 				end
@@ -7066,7 +7120,7 @@ CivilopediaCategory[CategoryImprovements].SelectArticle = function( improvementI
 				table.sort(sortedEntries, function(a, b) return a.tech.Cost < b.tech.Cost; end);
 				local lines = {};
 				for _, entry in ipairs(sortedEntries) do
-					table.insert(lines, Locale.ConvertTextKey(entry.tech.Description) .. ": " .. entry.yieldStr);
+					table.insert(lines, Locale.ConvertTextKey(entry.tech.Description) .. ":" .. entry.yieldStr);
 				end
 				return table.concat(lines, "[NEWLINE]");
 			end

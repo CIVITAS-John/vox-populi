@@ -26,7 +26,6 @@ namespace LeagueHelpers
 	EraTypes GetNextGameEraForTrigger();
 	EraTypes GetNextGameEraForTrigger(EraTypes eThisEra);
 	bool IsBuildingForTriggerBuiltAnywhere(BuildingTypes eBuilding);
-	bool IsResolutionForTriggerActive(ResolutionTypes eType);
 
 	typedef vector<PlayerTypes> PlayerList;
 
@@ -553,6 +552,7 @@ public:
 	void ResetTurnsUntilSession();
 	int GetTurnsUntilVictorySession();
 	int GetVotesSpentThisSession();
+	int GetLastSessionEndedTurn() const;
 	LeagueSpecialSessionTypes GetLastSpecialSession() const;
 	LeagueSpecialSessionTypes GetCurrentSpecialSession() const;
 	bool CanStartSpecialSession(LeagueSpecialSessionTypes eSpecialSession);
@@ -573,6 +573,7 @@ public:
 	bool IsResolutionEffectsValid(ResolutionTypes eResolution, int iProposerChoice, CvString* sTooltipSink = NULL);
 	bool IsAnythingProposed();
 	bool IsActiveResolution(ResolutionTypes eResolution, int iProposerChoice);
+	bool IsResolutionForTriggerActive(ResolutionTypes eType) const;
 	bool IsProposed(int iResolutionID, bool bRepeal, bool bCheckOnHold = false);
 	bool IsEnactProposed(ResolutionTypes eResolution, int iProposerChoice);
 	bool IsRepealProposed(int iResolutionID) const;
@@ -710,6 +711,7 @@ public:
 	int m_iConsecutiveHostedSessions;
 	LeagueNameTypes m_eAssignedName;
 	char m_szCustomName[128];
+	int m_iLastSessionEndedTurn;
 	LeagueSpecialSessionTypes m_eLastSpecialSession;
 	LeagueSpecialSessionTypes m_eCurrentSpecialSession;
 	EnactProposalList m_vEnactProposalsOnHold;
@@ -758,6 +760,8 @@ private:
 	// Accessors
 	Member* GetMember(PlayerTypes ePlayer);
 	Project* GetProject(LeagueProjectTypes eLeagueProject);
+public:
+	AutoInvalidatedPointerList m_PointerList;
 };
 
 FDataStream& operator>>(FDataStream&, CvLeague::Project&);

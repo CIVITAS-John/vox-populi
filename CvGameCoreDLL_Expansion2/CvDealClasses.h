@@ -12,6 +12,7 @@
 
 #include "CvDiplomacyAIEnums.h"
 #include "CvWeightedVector.h"
+#include "CvStructs.h"
 
 enum CLOSED_ENUM TradeableItems
 {
@@ -122,6 +123,8 @@ public:
 	bool m_bIsGift;
 
 	TradedItemList m_TradedItems;
+
+	AutoInvalidatedPointerList m_PointerList;
 
 	void ClearItems();
 	int GetNumItems();
@@ -378,6 +381,10 @@ public:
 	DealList m_ProposedDeals;
 	DealList m_CurrentDeals;
 	DealList m_HistoricalDeals;
+
+	// Monotonic counter for unique deal IDs in m_CurrentDeals/m_HistoricalDeals.
+	// Avoids O(n) scan of all deals on every activation. Recomputed on load.
+	int m_iNextDealID;
 
 protected:
 	int m_aaiRenewDeal[MAX_MAJOR_CIVS][MAX_MAJOR_CIVS];

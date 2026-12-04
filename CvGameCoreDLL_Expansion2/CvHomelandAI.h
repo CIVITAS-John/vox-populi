@@ -249,6 +249,7 @@ public:
 	void FindAutomatedUnits();
 	void Update(bool bUpdateImprovements);
 	void Invalidate();
+	void RefreshWorkerAssignments();
 	bool NeedsUpdate();
 
 	// Public exploration routines
@@ -330,7 +331,7 @@ private:
 	CvPlot* GetBestExploreTarget(const CvUnit* pUnit, int iMaxTurns, const CvExplorationPlotSet& vExplorePlots) const;
 	bool ExecuteOpportunisticSettlementMoves(CvUnit* pUnit);
 
-	void ExecuteWorkerMoves();
+	void ExecuteWorkerMoves(bool bAssignOnly = false);
 	void ExecuteMovesToSafestPlot(CvUnit* pUnit);
 	bool ExecuteMoveUnitAwayFromBorder(CvUnit* pUnit);
 	bool ExecuteMoveToTarget(CvUnit* pUnit, CvPlot* pTarget, int iFlags, bool bEndTurn = false);

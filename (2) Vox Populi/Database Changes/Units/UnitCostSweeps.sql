@@ -8,7 +8,6 @@ UPDATE Units SET Cost = 0 WHERE CombatClass = 'UNITCOMBAT_SETTLER';
 
 -- Civilians
 UPDATE Units SET Cost = 80 WHERE Class = 'UNITCLASS_WORKER';
-UPDATE Units SET Cost = 40 WHERE Class = 'UNITCLASS_WORKBOAT';
 UPDATE Units SET Cost = 100, FaithCost = 200 WHERE Class = 'UNITCLASS_SIEGE_TOWER';
 UPDATE Units SET Cost = 450, FaithCost = 450 WHERE Class = 'UNITCLASS_ARCHAEOLOGIST';
 
@@ -40,24 +39,24 @@ CREATE TEMP TABLE TechTier_UnitCosts (
 
 INSERT INTO TechTier_UnitCosts
 VALUES
-	(0, 40, 45, 100),
+	(0, 40, 45, 100), -- ancient
 	(1, 50, 55, 100),
 	(2, 70, 90, 150),
-	(3, 90, 100, 200),
+	(3, 90, 100, 200), -- classical
 	(4, 110, 130, 250),
-	(5, 135, 175, 300),
-	(6, 160, 200, 350),
-	(7, 300, 350, 400),
-	(8, 325, 350, 500),
-	(9, 625, 900, 600),
-	(10, 700, 800, 700),
-	(11, 900, 1000, 800),
-	(12, 950, 1300, 900),
-	(13, 1300, 1800, 1000),
-	(14, 1500, 2000, 1200),
-	(15, 1800, 2250, 1400),
-	(16, 2600, 3000, 1600),
-	(17, 2600, 3000, 1600);
+	(5, 135, 185, 300), -- medieval
+	(6, 180, 240, 350),
+	(7, 300, 360, 500), -- renaissance
+	(8, 400, 450, 600),
+	(9, 600, 700, 800), -- industrial
+	(10, 800, 850, 900),
+	(11, 900, 1100, 1100), -- modern
+	(12, 1100, 1400, 1200),
+	(13, 1300, 1800, 1400), -- atomic
+	(14, 1500, 2000, 1500),
+	(15, 1800, 2500, 1700), -- information
+	(16, 2600, 4000, 1800),
+	(17, 2600, 4000, 1800);
 
 -- Melee, Ranged, Recon
 UPDATE Units
@@ -168,10 +167,9 @@ UPDATE Units SET Cost = 40, FaithCost = 100 WHERE Class IN ('UNITCLASS_WARRIOR',
 
 -- Outliers
 UPDATE Units SET Cost = 100 WHERE Class = 'UNITCLASS_SWORDSMAN';
-UPDATE Units SET Cost = 160 WHERE Class = 'UNITCLASS_LONGSWORDSMAN';
-UPDATE Units SET Cost = 125 WHERE Class = 'UNITCLASS_FREE_COMPANY';
+UPDATE Units SET Cost = 170 WHERE Class = 'UNITCLASS_LONGSWORDSMAN';
 UPDATE Units SET Cost = 550 WHERE Class = 'UNITCLASS_FOREIGNLEGION';
-UPDATE Units SET Cost = 2500 WHERE Class = 'UNITCLASS_MODERN_ARMOR';
+UPDATE Units SET Cost = 3000 WHERE Class = 'UNITCLASS_MODERN_ARMOR';
 
 -- Unique Units
 UPDATE Units SET Cost = 70, FaithCost = 150 WHERE Type = 'UNIT_CELT_PICTISH_WARRIOR'; -- earlier but same cost
@@ -183,12 +181,12 @@ UPDATE Units SET Cost = 125, FaithCost = 250 WHERE Type = 'UNIT_FUSTA'; -- cheap
 UPDATE Units SET Cost = 185 WHERE Type = 'UNIT_KOREAN_TURTLE_SHIP'; -- more expensive
 UPDATE Units SET Cost = 200 WHERE Type = 'UNIT_DJONG'; -- more expensive
 UPDATE Units SET Cost = 250 WHERE Type = 'UNIT_VENETIAN_GALLEASS'; -- more expensive
-UPDATE Units SET Cost = 275, FaithCost = 350 WHERE Type = 'UNIT_GERMAN_LANDSKNECHT'; -- cheaper
-UPDATE Units SET Cost = 400, FaithCost = 450 WHERE Type = 'UNIT_GREAT_BOMBARD'; -- unique class
-UPDATE Units SET Cost = 325, FaithCost = 500 WHERE Type = 'UNIT_OTTOMAN_JANISSARY'; -- earlier but same cost
-UPDATE Units SET Cost = 350, FaithCost = 500 WHERE Type = 'UNIT_INDIAN_WARELEPHANT'; -- earlier but same cost
-UPDATE Units SET Cost = 500, FaithCost = 550 WHERE Type = 'UNIT_TREASURE_SHIP'; -- earlier but more expensive
-UPDATE Units SET FaithCost = 450 WHERE Type = 'UNIT_QIZILBASH'; -- cheaper faith cost
-UPDATE Units SET Cost = 1300, FaithCost = 900 WHERE Type = 'UNIT_HASHEMITE_RAIDER'; -- earlier but same cost
-UPDATE Units SET Cost = 1300, FaithCost = 900 WHERE Type = 'UNIT_KRUPP_GUN'; -- earlier but same cost
-UPDATE Units SET FaithCost = 900 WHERE Type = 'UNIT_MIKASA'; -- earlier but same cost
+UPDATE Units SET Cost = 275, FaithCost = 450 WHERE Type = 'UNIT_GERMAN_LANDSKNECHT'; -- cheaper
+UPDATE Units SET Cost = 400, FaithCost = 550 WHERE Type = 'UNIT_GREAT_BOMBARD'; -- unique class
+UPDATE Units SET Cost = 325, FaithCost = 600 WHERE Type = 'UNIT_OTTOMAN_JANISSARY'; -- earlier but same cost
+UPDATE Units SET Cost = 350, FaithCost = 600 WHERE Type = 'UNIT_INDIAN_WARELEPHANT'; -- earlier but same cost
+UPDATE Units SET Cost = 375, FaithCost = 600 WHERE Type = 'UNIT_TREASURE_SHIP'; -- earlier but same cost
+UPDATE Units SET FaithCost = 550 WHERE Type = 'UNIT_QIZILBASH'; -- cheaper faith cost
+UPDATE Units SET Cost = 1300, FaithCost = 1200 WHERE Type = 'UNIT_HASHEMITE_RAIDER'; -- earlier but same cost
+UPDATE Units SET Cost = 1300, FaithCost = 1200 WHERE Type = 'UNIT_KRUPP_GUN'; -- earlier but same cost
+UPDATE Units SET FaithCost = 1200 WHERE Type = 'UNIT_MIKASA'; -- earlier but same cost

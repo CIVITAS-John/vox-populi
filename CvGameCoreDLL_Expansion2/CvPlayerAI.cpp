@@ -22,6 +22,8 @@
 #include "ICvDLLUserInterface.h"
 #include "CvInfos.h"
 #include "CvAStar.h"
+#include "CvAIOperation.h"
+#include "CvArmyAI.h"
 #include "CvDiplomacyAI.h"
 #include "CvGrandStrategyAI.h"
 #include "CvTechAI.h"
@@ -34,6 +36,7 @@
 #include "cvStopWatch.h"
 #include "CvEconomicAI.h"
 #include "CvBarbarians.h"
+#include "CvTypes.h"
 #include "CvEnumMap.h"
 
 #include "CvDistanceMap.h"
@@ -60,7 +63,7 @@ CvPlayerAI& CvPlayerAI::getPlayer(PlayerTypes ePlayer)
 void CvPlayerAI::initStatics()
 {
 	s_players.init();
-	for(std::size_t i = 0; i < s_players.size(); ++i)
+	for(std::size_t i = 0; i < CvEnumMap<PlayerTypes, CvPlayerAI, true>::size(); ++i)
 	{
 		s_players[i].m_eID = PlayerTypes(i);
 	}
@@ -98,6 +101,8 @@ void CvPlayerAI::AI_uninit()
 void CvPlayerAI::AI_reset()
 {
 	m_iCurrentCitadelTargetsTurn = -1;
+	m_bInPolicyChoice = false;
+	m_bPolicyChoicePending = false;
 	AI_uninit();
 }
 
@@ -163,6 +168,8 @@ void CvPlayerAI::AI_doTurnPost()
 
 void CvPlayerAI::AI_doTurnUnitsPre()
 {
+	AI_repairGarrisonLinks();
+
 	int iLoop = 0;
 	// Vox Deorum: cleanup and validation changes are maintenance, including nested aborts.
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
@@ -258,8 +265,48 @@ void CvPlayerAI::AI_doTurnUnitsPost()
 }
 
 //	---------------------------------------------------------------------------
+// In multiplayer, a received unit or city sync check carries only the values that changed on the sender. A unit
+// that has drifted on this machine can be corrected in part (for example its Y and its garrison city, but not its X)
+// and end up as the garrison of a city it is not in. AI code reads a garrison's city through the unit's plot and
+// fails on that. Bring both links back in line with where the units are before the AI uses them. On machines that
+// are in sync, nothing changes.
+void CvPlayerAI::AI_repairGarrisonLinks()
+{
+	if (!GC.getGame().isNetworkMultiPlayer())
+		return;
+
+	int iLoop = 0;
+	for (CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
+	{
+		CvUnit* pGarrison = pLoopCity->GetGarrisonedUnit();
+		if (pGarrison && !pGarrison->at(pLoopCity->getX(), pLoopCity->getY()))
+		{
+			NET_MESSAGE_DEBUG_OSTR_ALWAYS("AI_repairGarrisonLinks: " << pLoopCity->getName() << " (" << pLoopCity->getX() << "," << pLoopCity->getY()
+				<< ") garrison unit " << pGarrison->GetID() << " is at (" << pGarrison->getX() << "," << pGarrison->getY() << ")");
+			CvUnit* pBest = pLoopCity->plot()->getBestGarrison(GetID());
+			pLoopCity->SetGarrison(pBest != pGarrison ? pBest : NULL);
+		}
+	}
+
+	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
+	{
+		if (!pLoopUnit->IsGarrisoned())
+			continue;
+
+		CvCity* pCity = pLoopUnit->GetGarrisonedCity();
+		if (!pCity || pCity->GetGarrisonedUnit() != pLoopUnit || !pLoopUnit->at(pCity->getX(), pCity->getY()))
+		{
+			NET_MESSAGE_DEBUG_OSTR_ALWAYS("AI_repairGarrisonLinks: unit " << pLoopUnit->GetID() << " at (" << pLoopUnit->getX() << "," << pLoopUnit->getY()
+				<< ") names city " << (pCity ? pCity->getName().c_str() : "(none)"));
+			pLoopUnit->SetGarrisonedCity(-1);
+		}
+	}
+}
+
 void CvPlayerAI::AI_unitUpdate(bool bUpdateHomelandAI)
 {
+	AI_repairGarrisonLinks();
+
 	ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
 	if(pkScriptSystem)
 	{
@@ -644,6 +691,51 @@ void CvPlayerAI::AI_chooseResearch()
 			pushResearch(eBestTech);
 		}
 	}
+}
+
+void CvPlayerAI::AI_ChoosePolicy()
+{
+	AI_PERF("AI-perf.csv", "AI_ChoosePolicy");
+
+	// Adopting a policy or opening a branch can grant instant yields that end up back here (culture
+	// directly, or science completing a tech which then grants culture) while the adoption that triggered
+	// them is only half applied. Rather than recursing into a half-updated state, note that another pass is
+	// wanted and let the outermost call make it once it is done.
+	if (m_bInPolicyChoice)
+	{
+		m_bPolicyChoicePending = true;
+		return;
+	}
+
+	m_bInPolicyChoice = true;
+
+	do
+	{
+		m_bPolicyChoicePending = false;
+
+		if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
+		{
+			if (GetPlayerTraits()->IsAdoptionFreeTech())
+			{
+				if (isHuman(ISHUMAN_AI_TECH_CHOICE))
+				{
+					CvString strBuffer = GetLocalizedText("TXT_KEY_MISC_CHOSE_IDEOLOGY_UA_CHOOSE_TECH");
+					chooseTech(1, strBuffer.GetCString());
+				}
+				else
+				{
+					AI_chooseFreeTech();
+				}
+			}
+
+			GetPlayerPolicies()->DoChooseIdeology();
+		}
+
+		GetPlayerPolicies()->DoPolicyAI();
+	}
+	while (m_bPolicyChoicePending);
+
+	m_bInPolicyChoice = false;
 }
 
 void CvPlayerAI::AI_considerAnnex()
@@ -1112,7 +1204,7 @@ void CvPlayerAI::AI_DoEventChoice(EventTypes eChosenEvent)
 					}
 				}
 			}
-			if(flavorChoices.size() > 0)
+			if(!flavorChoices.empty())
 			{
 				//sort em!
 				flavorChoices.StableSortItems();
@@ -1346,6 +1438,103 @@ int CvPlayerAI::GetNumUnitsNeededToBeBuilt()
 	return iRtnValue;
 }
 
+/// Find the best reachable destination from a list of eligible mission plots. Used for several Great Person mission targets.
+/// Mission eligibility is checked by the caller.
+/// If iMaxPathChecks == 0, skips exact pathfinding checks and skips directly to the fallback method (requires bAllowFullSearch == true).
+static CvPlot* FindBestReachableMissionPlot(CvUnit* pUnit, const std::vector<CvPlot*>& vCandidates, int& iPathTurns, int iMaxPathChecks, bool bAllowFullSearch, int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_TURN_END_IS_NEXT_TURN, int iMaxTurns = 23)
+{
+	iPathTurns = INT_MAX;
+	ASSERT(pUnit && pUnit->plot(), "Invalid unit passed to FindBestReachableMissionPlot()");
+	ASSERT(iMaxPathChecks > 0 || (iMaxPathChecks == 0 && bAllowFullSearch), "Invalid iMaxPathChecks value in FindBestReachableMissionPlot()");
+	if (!pUnit || !pUnit->plot() || vCandidates.empty() || iMaxPathChecks < 0 || (iMaxPathChecks == 0 && !bAllowFullSearch))
+		return NULL;
+
+	CvPlot* pCurrentPlot = pUnit->plot();
+
+	// Sort candidate plots by hex distance, then plot index.
+	std::vector<std::pair<int, int>> vOrderedPlots;
+	for (size_t iI = 0; iI < vCandidates.size(); iI++)
+	{
+		CvPlot* pPlot = vCandidates[iI];
+
+		// Already at an eligible destination.
+		if (pPlot == pCurrentPlot)
+		{
+			iPathTurns = pUnit->canMove() ? 0 : 1;
+			return pPlot;
+		}
+
+		vOrderedPlots.push_back(std::make_pair(plotDistance(*pCurrentPlot, *pPlot), pPlot->GetPlotIndex()));
+	}
+
+	if (vOrderedPlots.empty())
+		return NULL;
+
+	std::stable_sort(vOrderedPlots.begin(), vOrderedPlots.end());
+	size_t iNumChecks = min((size_t)iMaxPathChecks, vOrderedPlots.size());
+
+	CvPlot* pBestPlot = NULL;
+	int iBestTurns = INT_MAX;
+
+	// Try the closest candidates using exact pathfinding.
+	for (size_t iI = 0; iI < iNumChecks; iI++)
+	{
+		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(vOrderedPlots[iI].second);
+
+		int iTurns = INT_MAX;
+		if (!pUnit->GeneratePath(pPlot, iFlags, iMaxTurns, &iTurns))
+			continue;
+
+		ASSERT(pUnit->GetPathLastPlot() == pPlot, "FindBestReachableMissionPlot() called using approximate instead of exact pathfinding");
+
+		if (iTurns < iBestTurns)
+		{
+			iBestTurns = iTurns;
+			pBestPlot = pPlot;
+		}
+	}
+
+	if (pBestPlot)
+	{
+		iPathTurns = iBestTurns;
+		return pBestPlot;
+	}
+
+	// All candidates checked, or the caller doesn't allow a full search.
+	if (!bAllowFullSearch || vOrderedPlots.size() <= iNumChecks)
+		return NULL;
+
+	// Fallback: search all reachable plots within the turn limit.
+	SPathFinderUserData kPathData(pUnit, iFlags, iMaxTurns);
+	ReachablePlots kReachablePlots = GC.GetPathFinder().GetPlotsInReach(pCurrentPlot, kPathData);
+
+	for (size_t iI = 0; iI < vOrderedPlots.size(); iI++)
+	{
+		// Only consider the eligible candidates, using the reachability index.
+		int iPlotIndex = vOrderedPlots[iI].second;
+		ReachablePlots::const_iterator it = kReachablePlots.find(iPlotIndex);
+		if (it == kReachablePlots.end())
+			continue;
+
+		int iTurns = it->iPathLength;
+		int iMovesLeft = it->iMovesLeft;
+
+		// If arrival exhausts movement, the mission must wait a turn.
+		iTurns += (iMovesLeft == 0 ? 1 : 0);
+
+		if (iTurns < iBestTurns)
+		{
+			iBestTurns = iTurns;
+			pBestPlot = GC.getMap().plotByIndexUnchecked(iPlotIndex);
+		}
+	}
+
+	if (pBestPlot)
+		iPathTurns = iBestTurns;
+
+	return pBestPlot;
+}
+
 void CvPlayerAI::ProcessGreatPeople(void)
 {
 	SpecialUnitTypes eSpecialUnitGreatPerson = (SpecialUnitTypes) GC.getInfoTypeForString("SPECIALUNIT_PEOPLE");
@@ -1358,12 +1547,7 @@ void CvPlayerAI::ProcessGreatPeople(void)
 	int iLoop = 0;
 	for(CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit; pLoopUnit = nextUnit(&iLoop))
 	{
-		if(pLoopUnit->IsCityAttackSupport())
-		{
-			pLoopUnit->SetGreatPeopleDirective(GREAT_PEOPLE_DIRECTIVE_FIELD_COMMAND);
-			continue;
-		}
-		else if (pLoopUnit->IsCombatUnit() && pLoopUnit->getUnitInfo().GetUnitAIType(UNITAI_ENGINEER) && !IsAtWar())
+		if (pLoopUnit->IsCombatUnit() && pLoopUnit->getUnitInfo().GetUnitAIType(UNITAI_ENGINEER) && !IsAtWar())
 		{
 			pLoopUnit->SetGreatPeopleDirective(GREAT_PEOPLE_DIRECTIVE_USE_POWER);
 			continue;
@@ -1441,108 +1625,202 @@ bool PreparingForWar(CvPlayerAI* pPlayer)
 
 GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveWriter(CvUnit* pGreatWriter)
 {
-	GreatPeopleDirectiveTypes eDirective = NO_GREAT_PEOPLE_DIRECTIVE_TYPE;
+	// We're losing a war, don't make great works or improvements for the enemy to capture
+	if (IsAtWarAnyMajor() && GetDiplomacyAI()->GetStateAllWars() == STATE_ALL_WARS_LOSING)
+		return GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
 
-	// Create Great Work if there is a slot
+	// Check possible builds
+	bool bHasBuild = false;
+	for (int iI = 0; iI < GC.getNumBuildInfos(); iI++)
+	{
+		BuildTypes eBuild = static_cast<BuildTypes>(iI);
+		if (!canBuild(NULL, eBuild, true))
+			continue;
+
+		if (pGreatWriter->canBuild(NULL, eBuild))
+			bHasBuild = true;
+	}
+
+	// No space for great work?
 	GreatWorkType eGreatWork = pGreatWriter->GetGreatWork();
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && GetEconomicAI()->GetBestGreatWorkCity(pGreatWriter->plot(), eGreatWork))
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_USE_POWER;
-	}
-	// Defend against ideology pressure if not going for culture win
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && !GetDiplomacyAI()->IsGoingForCultureVictory() && GetCulture()->GetPublicOpinionUnhappiness() > 10)
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
-	}
+	if (!bHasBuild && !GetEconomicAI()->GetBestGreatWorkCity(pGreatWriter->plot(), eGreatWork))
+		return GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
 
-	// If not going for culture win and a Level 2 or 3 Tenet is available, try to snag it
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && !GetDiplomacyAI()->IsGoingForCultureVictory() && GetPlayerPolicies()->CanGetAdvancedTenet())
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
-	}
+	// Assume game ends at 80% of the standard time limit
+	int iEstimatedEndTurn = GC.getGame().getEstimateEndTurn() * 80 / 100;
+	int iCurrentTurn = GC.getGame().getGameTurn();
+	int iEstimatedTurnsLeft = iEstimatedEndTurn - iCurrentTurn;
 
-	else if ((GC.getGame().getGameTurn() - pGreatWriter->getGameTurnCreated()) >= (/*2*/ GD_INT_GET(AI_HOMELAND_GREAT_PERSON_TURNS_TO_WAIT) / 2))
+	// Always bulb if we're so close to end game
+	if (iCurrentTurn >= iEstimatedEndTurn)
+		return GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
+
+	bool bCulturalFocus = GetDiplomacyAI()->IsGoingForCultureVictory();
+	if (MOD_BALANCE_CULTURE_VICTORY_CHANGES && bCulturalFocus && GetCulture()->GetNumCivsInfluentialOn() >= GC.getGame().GetGameCulture()->GetNumCivsInfluentialForWin())
 	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
+		// Cultural victory: check required tenets for the required project (hardcoded in CvGame::testVictory())
+		ProjectTypes eUtopia = static_cast<ProjectTypes>(GC.getInfoTypeForString("PROJECT_UTOPIA_PROJECT", true));
+		if (eUtopia != NO_PROJECT)
+		{
+			CvProjectEntry* pkUtopiaInfo = GC.getProjectInfo(eUtopia);
+			PolicyBranchTypes eIdeology = GetPlayerPolicies()->GetLateGamePolicyTree();
+
+			// We have enough influential culture but not enough tier 3 tenets, so bulb to get those tenets faster
+			if (eIdeology != NO_POLICY_BRANCH_TYPE && GetPlayerPolicies()->GetNumTenetsOfLevel(eIdeology, 3) < pkUtopiaInfo->GetNumRequiredTier3Tenets())
+				return GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
+		}
 	}
-	return eDirective;
+	// End of special cases, now we compare the value of great work vs bulbing for culture
+
+	// Assume an even interval of writer generation throughout the game
+	int iNumGeneratedWriters = getGreatWritersCreated(false);
+	int iNumFutureWriters = iNumGeneratedWriters * iEstimatedTurnsLeft / iCurrentTurn;
+
+	// Assume a great work's yields linearly drop throughout the game in terms of turns of culture output
+	const int iBaseGreatWorkValueTimes10000 = 1600; // turns of culture at the start of the game, times 10000
+	int iCurrentGreatWorkValueTimes10000 = iBaseGreatWorkValueTimes10000 * iEstimatedTurnsLeft / iEstimatedEndTurn;
+
+	// Tourism is more valuable if we're going for cultural victory
+	if (bCulturalFocus)
+		iCurrentGreatWorkValueTimes10000 *= 3;
+
+	CvUnitEntry& kUnitInfo = pGreatWriter->getUnitInfo();
+	int iGreatWorkScaling = kUnitInfo.GetScaleFromNumGWs();
+	int iBulbCultureTurns = kUnitInfo.GetBaseCultureTurnsToCount();
+
+	// Total lifetime value of a great work created now, in terms of culture turns, times 10000
+	int iLifetimeGreatWorkValueTimes10000 = iCurrentGreatWorkValueTimes10000 * iEstimatedTurnsLeft / 2;
+
+	// How much stronger a future writer is if a great work is created now, in terms of culture turns, times 100
+	int iInvestmentTurnsPerFutureWriterTimes100 = iBulbCultureTurns * iGreatWorkScaling;
+
+	// How many extra culture turns will we get from all future writers if we make a great work now, times 10000
+	int iInvestmentValueTimes10000 = iInvestmentTurnsPerFutureWriterTimes100 * iNumFutureWriters * 100;
+
+	int iTotalGreatWorkValueTimes10000 = iLifetimeGreatWorkValueTimes10000 + iInvestmentValueTimes10000;
+
+	// The value of a bulb right now, in terms of culture turns, times 10000
+	int iTotalBulbValueTimes10000 = iBulbCultureTurns * (100 + GetCulture()->GetNumGreatWorks(CvTypes::getGREAT_WORK_SLOT_LITERATURE()) * iGreatWorkScaling) * 100;
+
+	if (iTotalBulbValueTimes10000 > iTotalGreatWorkValueTimes10000)
+		return GREAT_PEOPLE_DIRECTIVE_CULTURE_BLAST;
+
+	if (bHasBuild)
+		return GREAT_PEOPLE_DIRECTIVE_CONSTRUCT_IMPROVEMENT;
+
+	return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
 }
 
 GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveArtist(CvUnit* pGreatArtist)
 {
-	GreatPeopleDirectiveTypes eDirective = NO_GREAT_PEOPLE_DIRECTIVE_TYPE;
+	// We're losing a war, don't make great works or improvements for the enemy to capture
+	if (IsAtWarAnyMajor() && GetDiplomacyAI()->GetStateAllWars() == STATE_ALL_WARS_LOSING)
+		return GREAT_PEOPLE_DIRECTIVE_GOLDEN_AGE;
 
-	// Create Great Work if there is a slot
+	// Check possible builds
+	bool bHasBuild = false;
+	for (int iI = 0; iI < GC.getNumBuildInfos(); iI++)
+	{
+		BuildTypes eBuild = static_cast<BuildTypes>(iI);
+		if (!canBuild(NULL, eBuild, true))
+			continue;
+
+		if (pGreatArtist->canBuild(NULL, eBuild))
+			bHasBuild = true;
+	}
+
+	// No space for great work?
 	GreatWorkType eGreatWork = pGreatArtist->GetGreatWork();
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && GetEconomicAI()->GetBestGreatWorkCity(pGreatArtist->plot(), eGreatWork))
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_USE_POWER;
-	}
-	// If finishing up spaceship parts, Golden Age will help build those quickly
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && GetDiplomacyAI()->IsGoingForSpaceshipVictory() && EconomicAIHelpers::IsTestStrategy_GS_SpaceshipHomestretch(this))
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_GOLDEN_AGE;
-	}
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && GetPlayerTraits()->GetGoldenAgeTourismModifier() > 0 && GetCulture()->GetNumCivsInfluentialOn() > 0)
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_GOLDEN_AGE;
-	}
-	// If Persia and I'm at war, get a Golden Age going
-	if (eDirective == NO_GREAT_PEOPLE_DIRECTIVE_TYPE && GetPlayerTraits()->GetGoldenAgeMoveChange() > 0 && GetMilitaryAI()->GetNumberCivsAtWarWith() > 0 && !isGoldenAge())
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_GOLDEN_AGE;
-	}
-	if ((GC.getGame().getGameTurn() - pGreatArtist->getGameTurnCreated()) >= (/*2*/ GD_INT_GET(AI_HOMELAND_GREAT_PERSON_TURNS_TO_WAIT) / 2))
-	{
-		eDirective = GREAT_PEOPLE_DIRECTIVE_GOLDEN_AGE;
-	}
+	if (!bHasBuild && !GetEconomicAI()->GetBestGreatWorkCity(pGreatArtist->plot(), eGreatWork))
+		return GREAT_PEOPLE_DIRECTIVE_GOLDEN_AGE;
 
-	return eDirective;
+	if (bHasBuild)
+		return GREAT_PEOPLE_DIRECTIVE_CONSTRUCT_IMPROVEMENT;
+
+	return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
 }
 
 GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveMusician(CvUnit* pGreatMusician)
 {
 	// If headed on a concert tour, keep going
 	if (pGreatMusician->getArmyID() != -1)
-	{
 		return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
+
+	// We're losing a war, don't make great works or improvements for the enemy to capture
+	if (IsAtWarAnyMajor() && GetDiplomacyAI()->GetStateAllWars() == STATE_ALL_WARS_LOSING)
+		return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
+
+	// Check possible builds
+	bool bHasBuild = false;
+	for (int iI = 0; iI < GC.getNumBuildInfos(); iI++)
+	{
+		BuildTypes eBuild = static_cast<BuildTypes>(iI);
+		if (!canBuild(NULL, eBuild, true))
+			continue;
+
+		if (pGreatMusician->canBuild(NULL, eBuild))
+			bHasBuild = true;
 	}
 
-	CvPlot* pTarget = FindBestMusicianTargetPlot(pGreatMusician);
+	// No space for great work?
+	GreatWorkType eGreatWork = pGreatMusician->GetGreatWork();
+	if (!bHasBuild && !GetEconomicAI()->GetBestGreatWorkCity(pGreatMusician->plot(), eGreatWork))
+		return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
 
 	// If closing in on a Culture win, go for the Concert Tour
-	if (GetDiplomacyAI()->IsGoingForCultureVictory() || (GetCulture()->GetNumCivsInfluentialOn() > (GC.getGame().GetGameCulture()->GetNumCivsInfluentialForWin() / 2)))
+	if (GetDiplomacyAI()->IsGoingForCultureVictory() || GetCulture()->GetNumCivsInfluentialOn() > GC.getGame().GetGameCulture()->GetNumCivsInfluentialForWin() / 2)
 	{
-		if(pTarget)
+		PlayerTypes eTargetPlayer = GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ !pGreatMusician->isRivalTerritory(), /*bExcludeWar*/ true);
+		if (eTargetPlayer != NO_PLAYER)
 		{
-			if (pTarget->getOwner() != NO_PLAYER && GET_PLAYER(pTarget->getOwner()).isMajorCiv())
+			if (pGreatMusician->GetTourismBlastLength() > 0)
 			{
-				if (GetCulture()->GetInfluenceLevel(pTarget->getOwner()) <= INFLUENCE_LEVEL_POPULAR)
-				{
-					if (GetCulture()->GetTurnsToInfluential(pTarget->getOwner()) <= 100 || getGreatMusiciansCreated(true) > GC.getGame().getCurrentEra())
-						return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
+				int iPendingBonusTurns = 0;
 
+				// Account for other Musicians already traveling to this civilization
+				for (size_t iI = 0; iI < getNumAIOperations(); iI++)
+				{
+					CvAIOperation* pOperation = getAIOperationByIndex(iI);
+					if (!pOperation || pOperation->GetOperationType() != AI_OPERATION_MUSICIAN_CONCERT_TOUR)
+						continue;
+
+					if (pOperation->GetOperationState() == AI_OPERATION_STATE_ABORTED ||
+						pOperation->GetOperationState() == AI_OPERATION_STATE_SUCCESSFUL_FINISH)
+						continue;
+
+					CvPlot* pTargetPlot = pOperation->GetTargetPlot();
+					if (!pTargetPlot || pTargetPlot->getOwner() != eTargetPlayer)
+						continue;
+
+					CvArmyAI* pArmy = pOperation->GetArmy(0);
+					CvUnit* pOtherMusician = pArmy ? pArmy->GetFirstUnit() : NULL;
+
+					if (pOtherMusician && pOtherMusician != pGreatMusician)
+						iPendingBonusTurns += pOtherMusician->GetTourismBlastLength();
 				}
+
+				int iTurnsToInfluential = GetCulture()->GetTurnsToInfluential(eTargetPlayer);
+				int iBonusTurns = getTourismBonusTurnsPlayer(eTargetPlayer) + iPendingBonusTurns;
+
+				// Don't overdo it, assuming it costs half the time to reach influential with the tourism bonus
+				if (iBonusTurns <= pGreatMusician->GetTourismBlastLength() / 2 || iBonusTurns + pGreatMusician->GetTourismBlastLength() < iTurnsToInfluential / 2)
+					return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
+			}
+
+			if (pGreatMusician->GetTourismBlastStrength() > 0)
+			{
+				// Rough estimate: if it can shave off 10 turns of victory timer, it's worth going for it
+				const int iTargetTurns = 10 * GC.getGame().getGameSpeedInfo().getCulturePercent() / 100;
+				if (pGreatMusician->GetTourismBlastStrength() * 100 >= iTargetTurns * GetCulture()->GetOtherPlayerCulturePerTurnIncludingInstantTimes100(eTargetPlayer))
+					return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
 			}
 		}
 	}
 
-	// Create Great Work if there is a slot
-	GreatWorkType eGreatWork = pGreatMusician->GetGreatWork();
-	if (GetEconomicAI()->GetBestGreatWorkCity(pGreatMusician->plot(), eGreatWork))
-	{
-		return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
-	}
+	if (bHasBuild)
+		return GREAT_PEOPLE_DIRECTIVE_CONSTRUCT_IMPROVEMENT;
 
-	if ((GC.getGame().getGameTurn() - pGreatMusician->getGameTurnCreated()) >= (/*2*/ GD_INT_GET(AI_HOMELAND_GREAT_PERSON_TURNS_TO_WAIT) / 2))
-	{
-		if(pTarget)
-		{
-			return GREAT_PEOPLE_DIRECTIVE_TOURISM_BLAST;
-		}
-	}
-
-	return NO_GREAT_PEOPLE_DIRECTIVE_TYPE;
+	return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
 }
 
 GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveEngineer(CvUnit* pGreatEngineer)
@@ -1642,8 +1920,12 @@ GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveEngineer(CvUnit* pGreatEnginee
 GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveMerchant(CvUnit* pGreatMerchant)
 {
 	// if the merchant is in an army, he's already marching to a destination, so don't evaluate him
-	if(pGreatMerchant->getArmyID() != -1)
+	if (pGreatMerchant->getArmyID() != -1)
 		return NO_GREAT_PEOPLE_DIRECTIVE_TYPE;
+
+	// do we have a special bonus to merchant mission? if so, use it!
+	if (pGreatMerchant->getUnitInfo().GetExtraLuxuries() + GetGreatMerchantExtraLuxuries())
+		return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
 
 	ImprovementTypes eCustomHouse = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_CUSTOMS_HOUSE");
 	// buff up customs houses up to your flavor
@@ -1664,7 +1946,13 @@ GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveMerchant(CvUnit* pGreatMerchan
 	}
 
 	// Attempt to find a target for our special mission
-	CvPlot* pTarget = GreatMerchantWantsCash() ? FindBestMerchantTargetPlotForCash(pGreatMerchant) : FindBestMerchantTargetPlotForPuppet(pGreatMerchant);
+	CvPlot* pTarget = NULL;
+	if (!GreatMerchantWantsCash())
+		pTarget = FindBestMerchantTargetPlotForPuppet(pGreatMerchant);
+
+	if (!pTarget)
+		pTarget = FindBestMerchantTargetPlotForCash(pGreatMerchant);
+
 	if (pTarget)
 	{
 		if (!pGreatMerchant->CanFoundColony())
@@ -1972,36 +2260,121 @@ GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveAdmiral(CvUnit* pGreatAdmiral)
 
 GreatPeopleDirectiveTypes CvPlayerAI::GetDirectiveDiplomat(CvUnit* pGreatDiplomat)
 {
-	bool bTheVeniceException = GetPlayerTraits()->IsNoAnnexing();
-	bool bTheAustriaException = GetPlayerTraits()->IsAbleToAnnexCityStates();
+	// if no congress, embassies are worthless, always go for mission
+	if (!GC.getGame().isVictoryValid((VictoryTypes)GC.getInfoTypeForString("VICTORY_DIPLOMATIC", true)))
+		return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
 	
-	int iFlavorDiplo =  GetFlavorManager()->GetPersonalityIndividualFlavor((FlavorTypes)GC.getInfoTypeForString("FLAVOR_DIPLOMACY"));
-	int iNumMinors = GC.getGame().GetNumMinorCivsAlive();
-	int iEmbassies = GetImprovementLeagueVotes();
-	int iDesiredEmb = range(iFlavorDiplo*2 - 3, 1, iNumMinors);
-
-	//Embassy numbers should be based on Diplomacy Flavor. More flavor, more embassies!
+	bool bTheVeniceException = GetPlayerTraits()->IsNoAnnexing();  // don't need embassies if you will buyout
+	bool bAnnexException = GetPlayerTraits()->IsAbleToAnnexCityStates();  // don't need embassies if you will annex
+	
+	int iFlavorDiplo = GetFlavorManager()->GetPersonalityIndividualFlavor((FlavorTypes)GC.getInfoTypeForString("FLAVOR_DIPLOMACY"));
+	int iFlavorEspionage = GetFlavorManager()->GetPersonalityIndividualFlavor((FlavorTypes)GC.getInfoTypeForString("FLAVOR_ESPIONAGE"));
+	
 	CvPlot* pPlot = FindBestDiplomatTargetPlot(pGreatDiplomat);
-	if (pPlot && !bTheAustriaException && !bTheVeniceException)
+	if (pPlot && !bAnnexException && !bTheVeniceException)
 	{
-		if ((iEmbassies < iDesiredEmb) || GetDiplomacyAI()->IsGoingForDiploVictory())
-		{
+		// trying to win diplo, only care about total votes so choose embassy if possible
+		if (GetDiplomacyAI()->IsGoingForDiploVictory())
 			return GREAT_PEOPLE_DIRECTIVE_CONSTRUCT_IMPROVEMENT;
+			
+		// Embassy vs Mission will be based on Diplomacy Flavor vs Espionage Flavor due to spy points
+		// first roll a number between 0 and 2 * iFlavorDiplo - 1
+		int iRandom = GC.getGame().randRangeInclusive(0, max(2 * iFlavorDiplo - 1, 0), CvSeeder::fromRaw(0xdefb982b).mix(GetID()).mix(pGreatDiplomat->GetID()));
+		// decide whether to try for an embassy
+		if (iRandom >= iFlavorEspionage || GC.getGame().isOption(GAMEOPTION_NO_ESPIONAGE))
+		// equal flavors results in 50/50 chance
+		// Espionage >= 2 * Diplo results in always false, use for spy-focused civs
+		// Diplo > Espionage smoothly reduces chance of mission, but mission is always possible (still good for CS Influence)
+		{
+			// getting too many embassies is overcommitting (since you can lose them)
+			// unless you are set up for diplo victory, in which case take the risk
+			int iFairShare = GC.getGame().GetNumMinorCivsAlive() / GC.getGame().GetNumMajorCivsAlive();  // will not divide by zero
+			int iEmbassies = GetImprovementLeagueVotes();
+			if ((iEmbassies < iFairShare) || GetPlayerTraits()->IsDiplomat())
+			{
+				return GREAT_PEOPLE_DIRECTIVE_CONSTRUCT_IMPROVEMENT;
+			}
 		}
 	}
 
 	return GREAT_PEOPLE_DIRECTIVE_USE_POWER;
 }
 
-bool CvPlayerAI::GreatMerchantWantsCash()
+static int GetCityStatePurchaseScore(CvPlayerAI& kBuyer, CvPlayer& kMinor)
 {
-	//Venice wants to buy city states, unless it already has enough cities, then it doesn't want city states.
-	bool bIsVenice = GetPlayerTraits()->IsNoAnnexing();
-	if (bIsVenice)
+	if (!kMinor.isMinorCiv() || !kMinor.isAlive() || kMinor.IsAtWarWith(kBuyer.GetID()))
+		return 0;
+
+	CvCity* pCapital = kMinor.getCapitalCity();
+	if (!pCapital || !pCapital->isRevealed(kBuyer.getTeam(), false, true))
+		return 0;
+
+	// If we're planning war, go somewhere else
+	if (kBuyer.GetDiplomacyAI()->GetCivApproach(kMinor.GetID()) == CIV_APPROACH_WAR)
+		return 0;
+
+	// The city is under attack! If left unchecked, the Horde will capture it!
+	if (kMinor.GetMinorCivAI()->IsActiveQuestForPlayer(kBuyer.GetID(), MINOR_CIV_QUEST_HORDE) || kMinor.GetMinorCivAI()->IsActiveQuestForPlayer(kBuyer.GetID(), MINOR_CIV_QUEST_REBELLION))
+		return 0;
+
+	int iScore = 0;
+
+	// Larger, more developed City-States are more valuable
+	int iLoop = 0;
+	for (CvCity* pCity = kMinor.firstCity(&iLoop); pCity; pCity = kMinor.nextCity(&iLoop))
 	{
-		//what would be a sane limit?
-		//FIXME: look at the politics of potential targets ...
-		return static_cast<bool>(GetNumPuppetCities() > max(2,GC.getGame().GetNumMinorCivsEver()-3));
+		// War going on there? Let's not add that to our problems.
+		if (pCity->isInDangerOfFalling(true) || pCity->isUnderSiege())
+			return 0;
+
+		iScore += 60 + pCity->getPopulation() * 24 + pCity->getNumWorldWonders() * 60;
+	}
+
+	// Acquired military units have some value, but shouldn't dominate the purchase decision
+	iScore += min(48, kMinor.getNumMilitaryUnits() * 6);
+
+	CvMinorCivAI* pMinorAI = kMinor.GetMinorCivAI();
+
+	// Acquiring friends or allies sacrifices their ongoing bonuses
+	if (pMinorAI->IsAllies(kBuyer.GetID()))
+	{
+		iScore /= 3;
+
+		// Retaining allies is particularly important for Diplomatic Victory
+		if (kBuyer.GetDiplomacyAI()->IsGoingForDiploVictory())
+			iScore /= 2;
+	}
+	else if (pMinorAI->IsFriends(kBuyer.GetID()))
+	{
+		iScore = iScore * 2 / 3;
+	}
+
+	// Acquiring another civilization's ally also denies them its benefits
+	PlayerTypes eAlly = pMinorAI->GetAlly();
+	if (eAlly != NO_PLAYER && GET_PLAYER(eAlly).getTeam() != kBuyer.getTeam())
+		iScore += 60;
+
+	return iScore;
+}
+
+bool CvPlayerAI::GreatMerchantWantsCash(PlayerTypes eTargetPlayer)
+{
+	// Ordinary Great Merchants perform Trade Missions
+	if (!GetPlayerTraits()->IsNoAnnexing())
+		return true;
+
+	int iThreshold = getNumCities() < 2 ? 120 : 240;
+
+	// Evaluate a specific City-State when considering a Venetian buyout mission
+	if (eTargetPlayer != NO_PLAYER)
+		return GetCityStatePurchaseScore(*this, GET_PLAYER(eTargetPlayer)) < iThreshold;
+
+	// Otherwise, look for any worthwhile acquisition
+	for (int iI = MAX_MAJOR_CIVS; iI < MAX_CIV_PLAYERS; iI++)
+	{
+		CvPlayer& kMinor = GET_PLAYER((PlayerTypes)iI);
+		if (GetCityStatePurchaseScore(*this, kMinor) >= iThreshold)
+			return false;
 	}
 
 	return true;
@@ -2009,62 +2382,59 @@ bool CvPlayerAI::GreatMerchantWantsCash()
 
 CvPlot* CvPlayerAI::FindBestMerchantTargetPlotForPuppet(CvUnit* pMerchant)
 {
-	if (!pMerchant)
+	if (!pMerchant || !pMerchant->plot())
 		return NULL;
+
+	const int iMaxTurns = 23;
+	const int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_TURN_END_IS_NEXT_TURN;
+
+	// Find all reachable plots within the turn limit
+	SPathFinderUserData kPathData(pMerchant, iFlags, iMaxTurns);
+	ReachablePlots kReachablePlots = GC.GetPathFinder().GetPlotsInReach(pMerchant->plot(), kPathData);
 
 	int iBestScore = 0;
 	CvPlot* pBestTargetPlot = NULL;
+	int iThreshold = getNumCities() < 2 ? 120 : 240;
 
-	// Loop through each city state
-	for (int iI = MAX_MAJOR_CIVS; iI < MAX_PLAYERS; iI++)
+	for (int iI = MAX_MAJOR_CIVS; iI < MAX_CIV_PLAYERS; iI++)
 	{
-		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iI);
-		if (!kPlayer.isMinorCiv() || !kPlayer.isAlive())
+		PlayerTypes eTargetPlayer = (PlayerTypes)iI;
+		CvPlayer& kPlayer = GET_PLAYER(eTargetPlayer);
+
+		// Must be valuable enough to bother with
+		int iPurchaseValue = GetCityStatePurchaseScore(*this, kPlayer);
+		if (iPurchaseValue < iThreshold)
 			continue;
 
-		if (kPlayer.IsAtWarWith(GetID()))
-			continue;
-
-		//FIXME: if somebody is protecting them, look at our relations to that particular player
-		int iPoliticalReduction = 0;
-		if (kPlayer.GetMinorCivAI()->IsProtectedByAnyMajor())
-			iPoliticalReduction = 40;
-
-		int iLoop = 0;
-		for (CvCity* pCity=kPlayer.firstCity(&iLoop); pCity; pCity=kPlayer.nextCity(&iLoop))
+		// Evaluate every eligible purchase plot in this City-State
+		const PlotIndexContainer& vPlots = kPlayer.GetPlots();
+		for (PlotIndexContainer::const_iterator it = vPlots.begin(); it != vPlots.end(); ++it)
 		{
-			if (!pCity->plot()->isAdjacentRevealed(getTeam()))
+			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(*it);
+			// Is this tile revealed to us? No cheating!
+			if (!pPlot->isRevealed(getTeam()))
 				continue;
 
-			//should not be too far out
-			if (GetCityDistancePathLength(pCity->plot()) > 23)
+			// No piracy! Our Merchant of Venice must reach land to deploy bigger treasury diplomacy.
+			if (!pMerchant->isNativeDomain(pPlot))
 				continue;
 
-			//merchant may not be in the closest owned city, so cut him some slack
-			int iPathTurns = 0;
-			pMerchant->GeneratePath(pCity->plot(), CvUnit::MOVEFLAG_APPROX_TARGET_RING1, 23, &iPathTurns);
-			if (iPathTurns < INT_MAX)
+			// Unable to distribute bribes here for some other reason?
+			if (!pMerchant->canBuyCityState(pPlot))
+				continue;
+
+			ReachablePlots::const_iterator itReachable = kReachablePlots.find(pPlot->GetPlotIndex());
+			if (itReachable == kReachablePlots.end())
+				continue;
+
+			int iTurnsToMission = itReachable->iPathLength + (itReachable->iMovesLeft == 0 ? 1 : 0);
+
+			// Prefer valuable acquisitions that can be reached reasonably quickly
+			int iScore = iPurchaseValue * 100 / (4 + iTurnsToMission);
+			if (iScore > iBestScore)
 			{
-				// Prevent integer overflow when squaring iPathTurns
-				int iDenominator = 1;
-				if (iPathTurns <= 46340) // sqrt(INT_MAX) ≈ 46340
-				{
-					iDenominator = 1 + iPathTurns*iPathTurns;
-				}
-				else
-				{
-					iDenominator = INT_MAX; // Use max value to avoid overflow
-				}
-				int iScore = (pCity->getEconomicValue(GetID())*(100+10*kPlayer.getNumMilitaryUnits())) / iDenominator;
-
-				//political fudge factor
-				iScore -= (iScore*iPoliticalReduction)/100;
-
-				if (iScore > iBestScore)
-				{
-					iBestScore = iScore;
-					pBestTargetPlot = pCity->plot();
-				}
+				iBestScore = iScore;
+				pBestTargetPlot = pPlot;
 			}
 		}
 	}
@@ -2074,42 +2444,90 @@ CvPlot* CvPlayerAI::FindBestMerchantTargetPlotForPuppet(CvUnit* pMerchant)
 
 CvPlot* CvPlayerAI::FindBestMerchantTargetPlotForCash(CvUnit* pMerchant)
 {
-	if(!pMerchant)
+	if (!pMerchant || !pMerchant->plot())
 		return NULL;
 
-	// distance and plot id
-	vector< pair<int,int> > vCandidates;
+	std::vector<std::pair<int, int>> vCityStates;
+	std::vector<CvPlot*> vFallbackCandidates;
+	TeamTypes eMyTeam = getTeam();
 
-	// Loop through each city state
-	for (int iI = MAX_MAJOR_CIVS; iI < MAX_PLAYERS; iI++)
+	// First check to see what City-States would be acceptable to sell to
+	// The logic here is simple as the goal here is mainly Gold, not Influence, and getting the Great Merchant safely there is the priority
+	for (int iI = MAX_MAJOR_CIVS; iI < MAX_CIV_PLAYERS; iI++)
 	{
-		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iI);
+		PlayerTypes ePlayer = (PlayerTypes)iI;
+		CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 		if (!kPlayer.isMinorCiv() || !kPlayer.isAlive())
 			continue;
 
-		CvCity* pCity = kPlayer.getCapitalCity();
-		if (!pCity || !pCity->isRevealed(getTeam(),false,true))
+		CvCity* pMinorCapital = kPlayer.getCapitalCity();
+		if (!pMinorCapital || !pMinorCapital->isRevealed(eMyTeam, false, true))
 			continue;
 
-		// Is this a minor we are friendly with?
-		if (GetDiplomacyAI()->GetCivApproach(kPlayer.GetID()) > CIV_APPROACH_HOSTILE && !kPlayer.IsAtWarWith(GetID()))
-		{
-			int iDistance = plotDistance(*pCity->plot(), *pMerchant->plot());
-			vCandidates.push_back(make_pair(iDistance, pCity->plot()->GetPlotIndex()));
-		}
+		// If we're at war, planning to be at war, planning to bully, or have recently bullied them, don't send here
+		CivApproachTypes eApproach = GetDiplomacyAI()->GetCivApproach(ePlayer);
+		if (eApproach == CIV_APPROACH_WAR || IsAtWarWith(ePlayer))
+			continue;
+
+		if ((eApproach == CIV_APPROACH_HOSTILE || kPlayer.GetMinorCivAI()->IsRecentlyBulliedByMajor(GetID())) && !IsCanBullyFriendlyCS())
+			continue;
+
+		// War going on there?
+		if (pMinorCapital->isInDangerOfFalling(true) || pMinorCapital->isUnderSiege())
+			continue;
+
+		// The city is under attack! If left unchecked, the Horde will capture it!
+		if (kPlayer.GetMinorCivAI()->IsActiveQuestForPlayer(GetID(), MINOR_CIV_QUEST_HORDE) || kPlayer.GetMinorCivAI()->IsActiveQuestForPlayer(GetID(), MINOR_CIV_QUEST_REBELLION))
+			continue;
+
+		int iDistance = plotDistance(*pMinorCapital->plot(), *pMerchant->plot());
+		vCityStates.push_back(std::make_pair(iDistance, pMinorCapital->plot()->GetPlotIndex()));
 	}
 
-	std::stable_sort(vCandidates.begin(), vCandidates.end());
+	// No valid City-States? Abort!
+	if (vCityStates.empty())
+		return NULL;
 
-	int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_APPROX_TARGET_RING1 | CvUnit::MOVEFLAG_APPROX_TARGET_NATIVE_DOMAIN;
-	for (size_t i = 0; i < vCandidates.size(); i++)
+	// Go through each City-State, prioritizing the closest ones; the first one to provide a valid target is the winner
+	std::stable_sort(vCityStates.begin(), vCityStates.end());
+
+	for (size_t iI = 0; iI < vCityStates.size(); iI++)
 	{
-		CvPlot* pTarget = GC.getMap().plotByIndexUnchecked(vCandidates[i].second);
-		if (pMerchant->GeneratePath(pTarget, iFlags, 23))
-			return pMerchant->GetPathLastPlot();
+		CvPlot* pCityPlot = GC.getMap().plotByIndexUnchecked(vCityStates[iI].second);
+		PlayerTypes eTargetCityState = pCityPlot->getOwner();
+
+		// Collect eligible Trade Mission plots in this City-State
+		std::vector<CvPlot*> vCandidates;
+		const PlotIndexContainer& vPlots = GET_PLAYER(eTargetCityState).GetPlots();
+		for (PlotIndexContainer::const_iterator it = vPlots.begin(); it != vPlots.end(); ++it)
+		{
+			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(*it);
+			// Is this tile revealed to us? No cheating!
+			if (!pPlot->isRevealed(getTeam()))
+				continue;
+
+			// The merchant must step ashore to sell their wares
+			if (!pMerchant->isNativeDomain(pPlot))
+				continue;
+
+			// Any other reason we can't trade here?
+			if (!pMerchant->canTrade(pPlot))
+				continue;
+
+			vCandidates.push_back(pPlot);
+			vFallbackCandidates.push_back(pPlot);
+		}
+
+		int iTurnsToMission = INT_MAX;
+		CvPlot* pTargetPlot = FindBestReachableMissionPlot(pMerchant, vCandidates, iTurnsToMission, 4, /*bAllowFullSearch*/ false);
+
+		if (pTargetPlot)
+			return pTargetPlot;
 	}
 
-	return NULL;
+	// No reachable destinations found in the shortlists; try one full search
+	int iTurnsToMission = INT_MAX;
+	return FindBestReachableMissionPlot(pMerchant, vFallbackCandidates, iTurnsToMission, 0, /*bAllowFullSearch*/ true);
 }
 
 //	--------------------------------------------------------------------------------
@@ -2334,20 +2752,82 @@ const vector<CvCity*> CvPlayerAI::GetBestCitiesForSpaceshipParts()
 	return vpCitiesForSpaceshipParts;
 }
 
+
+//	--------------------------------------------------------------------------------
+/// planner for AI utopia project production: returns the city in which utopia project should be built
+CvCity* CvPlayerAI::GetBestCityForUtopiaProject()
+{
+	ProjectTypes eUtopia = (ProjectTypes)GC.getInfoTypeForString("PROJECT_UTOPIA_PROJECT", true);
+	if (eUtopia == NO_PROJECT)
+		return NULL;
+
+	if (!canCreate(eUtopia))
+		return NULL;
+
+	// find the city in which we can produce it the fastest
+	int iBestCityProductionTurns = INT_MAX;
+	CvCity* pBestCity = NULL;
+
+	int iLoop = 0;
+	for (CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
+	{
+		if (pLoopCity->IsPuppet())
+			continue;
+
+		if (pLoopCity->isUnderSiege())
+			continue;
+
+		if (pLoopCity->IsResistance() || pLoopCity->IsRazing() || pLoopCity->isInDangerOfFalling())
+			continue;
+
+		// building a spaceship part?
+		if (pLoopCity->isProductionSpaceshipPart())
+			continue;
+
+		if (!pLoopCity->canCreate(eUtopia))
+			continue;
+
+		// we can consider this city for utopia, check how many turns it would take to build it
+		
+		// temporarily change city focus to production before calculating production turns
+		CityAIFocusTypes eCurrentFocus = pLoopCity->GetCityCitizens()->GetFocusType();
+		pLoopCity->GetCityCitizens()->SetFocusType(CITY_AI_FOCUS_TYPE_PRODUCTION, true);
+		int iProductionTurns = pLoopCity->getProductionTurnsLeft(eUtopia, 0);
+		// change city focus back to what it was before
+		pLoopCity->GetCityCitizens()->SetFocusType(eCurrentFocus, true);
+
+		if (iProductionTurns < iBestCityProductionTurns)
+		{
+			iBestCityProductionTurns = iProductionTurns;
+			pBestCity = pLoopCity;
+		}
+	}
+
+	return pBestCity;
+}
+
 //	--------------------------------------------------------------------------------
 /// if going for spaceship victory, the results from GetBestCitiesForSpaceshipParts are used to overwrite normal AI city production selection
-void CvPlayerAI::AI_doSpaceshipProduction()
+void CvPlayerAI::AI_doSpaceshipAndUtopiaProduction()
 {
 	if (isHuman(ISHUMAN_AI_CITY_PRODUCTION) || isMinorCiv())
 		return;
 
-	if (GetNumSpaceshipPartsBuildableNow(true) == 0)
+	bool bCanBuildUtopia = false;
+	ProjectTypes eUtopia = (ProjectTypes)GC.getInfoTypeForString("PROJECT_UTOPIA_PROJECT", true);
+	if (MOD_BALANCE_CULTURE_VICTORY_CHANGES && eUtopia != NO_PROJECT)
+	{
+		bCanBuildUtopia = canCreate(eUtopia);
+	}
+
+	if (!bCanBuildUtopia && GetNumSpaceshipPartsBuildableNow(true) == 0)
 		return;
 
 	// calculate cities to build spaceship parts in
 	const vector<CvCity*> vBestCitiesForSpaceshipParts = GetBestCitiesForSpaceshipParts();
+	CvCity* pBestCityForUtopia = GetBestCityForUtopiaProject();
 
-	// cancel spaceship part production in cities that are not considered the best cities (have to do this first to make the parts available)
+	// cancel spaceship part and utopia production in cities that are not considered the best cities (have to do this first to make the parts available)
 	CvString strOutBuf;
 	int iLoop = 0;
 	for (CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
@@ -2365,13 +2845,22 @@ void CvPlayerAI::AI_doSpaceshipProduction()
 				}
 			}
 		}
+		if (eUtopia != NO_PROJECT && pLoopCity->getProductionProject() == eUtopia && pLoopCity != pBestCityForUtopia)
+			pLoopCity->clearOrderQueue();
 	}
 
-	// which of the best cities are not building spaceship parts?
+	// build utopia project in the best city
+	if (pBestCityForUtopia && pBestCityForUtopia->getProductionProject() != eUtopia)
+		pBestCityForUtopia->pushOrder(ORDER_CREATE, eUtopia, -1, false, true, false, false);
+
+	// which of the best cities for spaceship parts are not building spaceship parts?
 	vector<CvCity*> vCitiesForAvailableSpaceshipParts;
 	int iLoop2 = 0;
 	for (CvCity* pLoopCity = firstCity(&iLoop2); pLoopCity != NULL; pLoopCity = nextCity(&iLoop2))
 	{
+		if (pLoopCity == pBestCityForUtopia)
+			continue;
+
 		if (find(vBestCitiesForSpaceshipParts.begin(), vBestCitiesForSpaceshipParts.end(), pLoopCity) != vBestCitiesForSpaceshipParts.end())
 		{
 			// is the city producing a spaceship unit? continue doing so
@@ -2384,7 +2873,7 @@ void CvPlayerAI::AI_doSpaceshipProduction()
 		}
 	}
 
-	if (vCitiesForAvailableSpaceshipParts.size() == 0)
+	if (vCitiesForAvailableSpaceshipParts.empty())
 		return;
 
 	// if a city has existing progress towards a spaceship part, it should build that part
@@ -2495,56 +2984,96 @@ CvPlot* CvPlayerAI::FindBestDiplomatTargetPlot(CvUnit* pUnit)
 	return NULL;
 }
 
-CvCity* CvPlayerAI::FindBestMessengerTargetCity(CvUnit* pUnit, const vector<int>& vIgnoreCities)
+CvPlot* CvPlayerAI::FindBestMessengerTargetPlot(CvUnit* pUnit, const vector<int>& vIgnoreCityStates)
 {
-	CvWeightedVector<CvCity *> vTargets;
+	if (!pUnit || !pUnit->plot())
+		return NULL;
 
-	// Loop through each city state
-	for(int iI = MAX_MAJOR_CIVS; iI < MAX_CIV_PLAYERS; iI++)
+	CvWeightedVector<CvCity*> vTargets;
+	TeamTypes eMyTeam = getTeam();
+
+	// Rank City-States using the existing strategic scoring
+	for (int iI = MAX_MAJOR_CIVS; iI < MAX_CIV_PLAYERS; iI++)
 	{
 		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iI);
-		if(kPlayer.isAlive() && kPlayer.isMinorCiv() && !GET_TEAM(kPlayer.getTeam()).isAtWar(getTeam()))
-		{
-			//Loop through each city
-			int iLoop = 0;
-			CvCity* pLoopCity = NULL;
-			for(pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
-			{
-				//want to have at least on revealed plot as target for pathfinding
-				if(pLoopCity && pLoopCity->plot()->isAdjacentRevealed(pUnit->getTeam()))
-				{
-					//we often have multiple messengers active at the same time, don't all go to the same target
-					if (std::find(vIgnoreCities.begin(), vIgnoreCities.end(), pLoopCity->GetID()) != vIgnoreCities.end())
-						continue;
+		if (!kPlayer.isAlive() || GET_TEAM(kPlayer.getTeam()).isAtWar(eMyTeam))
+			continue;
 
-					int iScore = ScoreCityForMessenger(pLoopCity, pUnit);
-					if(iScore > 0)
-						vTargets.push_back( pLoopCity,iScore);
-				}
-			}
+		// We often have multiple diplomatic units active at the same time, don't all go to the same target
+		if (std::find(vIgnoreCityStates.begin(), vIgnoreCityStates.end(), iI) != vIgnoreCityStates.end())
+			continue;
+
+		// Loop through each of the City-State's cities
+		int iLoop = 0;
+		for (CvCity* pCity = kPlayer.firstCity(&iLoop); pCity; pCity = kPlayer.nextCity(&iLoop))
+		{
+			// Must be able to see at least one city
+			if (!pCity->isRevealed(pUnit->getTeam(), false, false))
+				continue;
+
+			int iScore = ScoreCityForMessenger(pCity, pUnit);
+			if (iScore > 0)
+				vTargets.push_back(pCity, iScore);
 		}
 	}
 
-	//highest score first ..
-	if(vTargets.size() > 0)
+	if (vTargets.empty())
+		return NULL;
+
+	vTargets.StableSortItems();
+
+	const int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY |
+		CvUnit::MOVEFLAG_TURN_END_IS_NEXT_TURN |
+		CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED;
+
+	std::set<PlayerTypes> sCheckedCityStates;
+	std::vector<CvPlot*> vFallbackCandidates;
+
+	// Consider the most strategically desirable City-States first
+	for (int iI = 0; iI < vTargets.size(); iI++)
 	{
-		vTargets.StableSortItems();
+		CvCity* pCity = vTargets.GetElement(iI);
+		if (!pCity)
+			continue;
 
-		//check if we can actually go there only if the city is promising
-		for (int i = 0; i < vTargets.size(); ++i )
+		PlayerTypes eTargetPlayer = pCity->getOwner();
+
+		// Multiple cities of the same City-State are not separate Influence targets
+		if (!sCheckedCityStates.insert(eTargetPlayer).second)
+			continue;
+
+		std::vector<CvPlot*> vCandidates;
+		const PlotIndexContainer& vPlots = GET_PLAYER(eTargetPlayer).GetPlots();
+		for (PlotIndexContainer::const_iterator it = vPlots.begin(); it != vPlots.end(); ++it)
 		{
-			CvCity* pCity = vTargets.GetElement(i);
-			if(pCity != NULL)
-			{
-				int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_APPROX_TARGET_RING1 | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED;
-				if (pUnit->GeneratePath(pCity->plot(), iFlags))
-					return pCity;
-			}
+			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(*it);
+			// Is this tile revealed to us? No cheating!
+			if (!pPlot->isRevealed(getTeam()))
+				continue;
+
+			// Our emissary must reach land to spread our imperial propaganda
+			if (!pUnit->isNativeDomain(pPlot))
+				continue;
+
+			// Can't do a diplomatic mission here for some reason?
+			if (!pUnit->canTrade(pPlot))
+				continue;
+
+			vCandidates.push_back(pPlot);
+			vFallbackCandidates.push_back(pPlot);
 		}
+
+		int iTurnsToMission = INT_MAX;
+		CvPlot* pTargetPlot = FindBestReachableMissionPlot(pUnit, vCandidates, iTurnsToMission, 4, /*bAllowFullSearch*/ false, iFlags);
+
+		if (pTargetPlot)
+			return pTargetPlot;
 	}
 
-	return NULL;
-}	
+	// If all shortlists fail, perform one full reachability search
+	int iTurnsToMission = INT_MAX;
+	return FindBestReachableMissionPlot(pUnit, vFallbackCandidates, iTurnsToMission, 0, /*bAllowFullSearch*/ true, iFlags);
+}
 
 int CvPlayerAI::ScoreCityForMessenger(CvCity* pCity, CvUnit* pUnit)
 {
@@ -2953,43 +3482,58 @@ int CvPlayerAI::ScoreCityForMessenger(CvCity* pCity, CvUnit* pUnit)
 
 CvPlot* CvPlayerAI::ChooseMessengerTargetPlot(CvUnit* pUnit, vector<int>* pvIgnoreCities)
 {
-	//this function is used for diplomat influence spread as well (embassies go through ChooseDiplomatTargetPlot)
-	if(pUnit->AI_getUnitAIType() != UNITAI_MESSENGER && pUnit->AI_getUnitAIType() != UNITAI_DIPLOMAT)
+	// Used for Messenger and Great Diplomat Influence missions; embassies are handled separately
+	if (!pUnit || (pUnit->AI_getUnitAIType() != UNITAI_MESSENGER && pUnit->AI_getUnitAIType() != UNITAI_DIPLOMAT))
 		return NULL;
 
-	CvCity* pCity = FindBestMessengerTargetCity(pUnit, pvIgnoreCities ? *pvIgnoreCities : vector<int>());
-	if(pCity == NULL)
-		return NULL;
+	CvPlot* pTargetPlot = FindBestMessengerTargetPlot(pUnit, pvIgnoreCities ? *pvIgnoreCities : vector<int>());
 
-	//remember this city
-	if (pvIgnoreCities)
-		pvIgnoreCities->push_back(pCity->GetID());
+	// Remember this city so we don't send all our diplomatic units to the same place
+	if (pTargetPlot && pvIgnoreCities)
+		pvIgnoreCities->push_back(pTargetPlot->getOwner());
 
-	return pCity->plot();
+	return pTargetPlot;
 }
 
-CvPlot* CvPlayerAI::FindBestMusicianTargetPlot(CvUnit* pMusician)
+CvPlot* CvPlayerAI::FindBestMusicianTargetPlot(CvUnit* pMusician, PlayerTypes& eTargetPlayer)
 {
-	if(!pMusician)
+	if (!pMusician || !pMusician->plot())
 		return NULL;
 
 	// Find target civ
-	PlayerTypes eTargetPlayer = GetCulture()->GetCivLowestInfluence(!pMusician->isRivalTerritory()/*bCheckOpenBorders*/);
-	if (eTargetPlayer == NO_PLAYER)
+	PlayerTypes eDesiredPlayer = GetCulture()->GetCivLowestInfluence(/*bCheckOpenBorders*/ !pMusician->isRivalTerritory(), /*bExcludeWar*/ true);
+	if (eDesiredPlayer == NO_PLAYER)
 		return NULL;
 
-	//try the closest city first
-	int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_APPROX_TARGET_RING1 | CvUnit::MOVEFLAG_APPROX_TARGET_NATIVE_DOMAIN;
-	CvCity* pTargetCity = GC.getGame().GetClosestCityByPlots(pMusician->plot(), eTargetPlayer);
-	if (pTargetCity && pMusician->GeneratePath(pTargetCity->plot(), iFlags, 23))
-		return pMusician->GetPathLastPlot();
+	// Collect eligible Concert Tour plots
+	std::vector<CvPlot*> vCandidates;
+	const PlotIndexContainer& vPlots = GET_PLAYER(eDesiredPlayer).GetPlots();
+	TeamTypes eMyTeam = getTeam();
+	for (PlotIndexContainer::const_iterator it = vPlots.begin(); it != vPlots.end(); ++it)
+	{
+		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(*it);
+		// Is this tile revealed to us? No cheating!
+		if (!pPlot->isRevealed(eMyTeam))
+			continue;
 
-	//fallback, try the capital
-	pTargetCity = GET_PLAYER(eTargetPlayer).getCapitalCity();
-	if (pTargetCity && pMusician->GeneratePath(pTargetCity->plot(), iFlags, 23))
-		return pMusician->GetPathLastPlot();
+		// Can't sing from the sea unless you're a siren
+		if (!pMusician->isNativeDomain(pPlot))
+			continue;
 
-	return NULL;
+		// Any other reason we can't do a concert tour here?
+		if (!pMusician->canBlastTourism(pPlot))
+			continue;
+
+		vCandidates.push_back(pPlot);
+	}
+
+	int iTurnsToMission = INT_MAX;
+	CvPlot* pBestPlot = FindBestReachableMissionPlot(pMusician, vCandidates, iTurnsToMission, 12, /*bAllowFullSearch*/ true);
+
+	if (pBestPlot)
+		eTargetPlayer = eDesiredPlayer;
+
+	return pBestPlot;
 }
 
 priority_queue<SPlotWithScore> CvPlayerAI::GetBestCultureBombPlots(const UnitTypes eUnit, const vector<CvPlot*>& vPlotsToAvoid, bool bCheckDanger)
@@ -3080,8 +3624,8 @@ priority_queue<SPlotWithScore> CvPlayerAI::GetBestCultureBombPlots(const UnitTyp
 
 				PlayerTypes eOwner = pAdjacentPlot->getOwner();
 
-				// We already own this plot
-				if (eOwner == GetID())
+				// Our team already owns this plot
+				if (pAdjacentPlot->getTeam() == getTeam())
 					continue;
 
 				if (pAdjacentPlot->IsStealBlockedByImprovement())
@@ -3112,7 +3656,7 @@ priority_queue<SPlotWithScore> CvPlayerAI::GetBestCultureBombPlots(const UnitTyp
 				}
 
 				// It's dangerous to go there - only check radius 1
-				if (bCheckDanger && iK < RING1_PLOTS && GetPossibleAttackers(*pAdjacentPlot, getTeam()).size() > 0)
+				if (bCheckDanger && iK < RING1_PLOTS && !GetPossibleAttackers(*pAdjacentPlot, getTeam()).empty())
 				{
 					iStealScore = 0;
 					break;

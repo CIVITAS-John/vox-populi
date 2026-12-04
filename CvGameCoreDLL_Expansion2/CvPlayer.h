@@ -68,6 +68,55 @@ typedef std::vector< std::pair<CivilizationTypes, LeaderHeadTypes> > CivLeaderAr
 const size_t INSTANT_YIELD_HISTORY_LENGTH = 30u;
 
 
+// Every step GetNumUnitsSupplied() took, for the UI. Percentages are out of 100.
+struct UnitSupplyBreakdown
+{
+	UnitSupplyBreakdown() :
+		bValid(true),
+		iCitiesGross(0),
+		iCitiesNet(0),
+		iCitiesTechDivisorPct(100),
+		iPopulationGross(0),
+		iPopulationNet(0),
+		iPopulationTechDivisorPct(100),
+		iDifficultyGross(0),
+		iDifficultyNet(0),
+		iGreatPeople(0),
+		iSubtotal(0),
+		iTechProgressPct(0),
+		iEffectiveCities(0),
+		iPerCityPenaltyPct(0),
+		iEmpireSizeDivisorPct(100),
+		iAfterEmpireSize(0),
+		iDifficultyModifierPct(100),
+		iBeforeWarWeariness(0),
+		iWarWearinessPct(0),
+		iTotal(0)
+	{
+	}
+
+	bool bValid;                  // false while a City-State lacks a trait/personality
+	int iCitiesGross;             // before the tech divisor
+	int iCitiesNet;               // after it
+	int iCitiesTechDivisorPct;
+	int iPopulationGross;
+	int iPopulationNet;
+	int iPopulationTechDivisorPct;
+	int iDifficultyGross;         // before the per-era subtraction
+	int iDifficultyNet;           // after it
+	int iGreatPeople;
+	int iSubtotal;                // net sources added up
+	int iTechProgressPct;
+	int iEffectiveCities;
+	int iPerCityPenaltyPct;       // Worlds.NumCitiesUnitSupplyMod
+	int iEmpireSizeDivisorPct;
+	int iAfterEmpireSize;         // subtotal once the City Count penalty is applied
+	int iDifficultyModifierPct;
+	int iBeforeWarWeariness;
+	int iWarWearinessPct;
+	int iTotal;
+};
+
 struct SPlayerActiveEspionageEvent
 {
 	PlayerTypes eOtherPlayer;
@@ -76,6 +125,46 @@ struct SPlayerActiveEspionageEvent
 	int iEndTurn;
 	YieldTypes eYield;
 	int iAmount;
+};
+
+struct SAreaEffectUnitInfo
+{
+	int iUnitID;
+	short iX;
+	short iY;
+	DomainTypes eDomain;
+
+	int iInterceptValue;
+	short iLeadershipModifier;
+	short iNegativeModifier;
+	short iSapperModifier;
+	short iHealValue;
+
+	uint8 iNegativeRange;
+	uint8 iLeadershipRange;
+	uint8 iSapperRange;
+	uint8 iHealRange;
+	uint8 iJammingRange;
+	uint8 iInterceptRange;
+
+	SAreaEffectUnitInfo()
+		: iUnitID(0)
+		, iX(-1)
+		, iY(-1)
+		, eDomain(NO_DOMAIN)
+		, iInterceptValue(0)
+		, iLeadershipModifier(0)
+		, iNegativeModifier(0)
+		, iSapperModifier(0)
+		, iHealValue(0)
+		, iNegativeRange(0)
+		, iLeadershipRange(0)
+		, iSapperRange(0)
+		, iHealRange(0)
+		, iJammingRange(0)
+		, iInterceptRange(0)
+	{
+	}
 };
 
 class CvPlayer
@@ -102,7 +191,7 @@ public:
 	void addFreeUnitAI(UnitAITypes eUnitAI, bool bGameStart, int iCount, bool bCompleteKills = false);
 	CvPlot* addFreeUnit(UnitTypes eUnit, bool bGameStart, UnitAITypes eUnitAI = NO_UNITAI, bool bCompleteKills = false);
 
-	CvCity* initCity(int iX, int iY, bool bBumpUnits = true, bool bInitialFounding = true, ReligionTypes eInitialReligion = NO_RELIGION, const char* szName = NULL, CvUnitEntry* pkSettlerUnitEntry = NULL);
+	CvCity* initCity(int iX, int iY, bool bBumpUnits = true, bool bInitialFounding = true, ReligionTypes eInitialReligion = NO_RELIGION, const char* szName = NULL, CvUnit* pkSettler = NULL);
 
 	CvCity* acquireCity(CvCity* pCity, bool bConquest, bool bGift, bool bOriginally);
 	bool IsValidBuildingForPlayer(CvCity* pCity, BuildingTypes eBuilding, bool bConquest);
@@ -130,7 +219,7 @@ public:
 	// Declared public because CvPlayerCorporations needs to access this. Maybe want to use a friend
 	void processCorporations(CorporationTypes eCorporation, int iChange);
 
-	void DoEvents(bool bEspionageOnly = false);
+	void DoEvents();
 	void DoCancelEventChoice(EventChoiceTypes eChosenEventChoice);
 	bool IsEventValid(EventTypes eEvent);
 	bool IsEventChoiceValid(EventChoiceTypes eChosenEventChoice, EventTypes eParentEvent);
@@ -258,7 +347,13 @@ public:
 	bool hasBusyCity() const;
 	bool hasBusyUnitOrCity() const;
 	const CvCity* getBusyCity() const;
+
+	int EstimateWLTKDAvailability() const;
+	int EstimateGreatPersonRate(GreatPersonTypes eGreatPerson) const;
 	void chooseTech(int iDiscover = 0, const char* strText=0, TechTypes iTechJustDiscovered=NO_TECH);
+	void ChoosePolicy(const char* strText = 0);
+	void ChooseIdeology();
+	void CheckPolicy();
 
 	// Civ 5 Score
 	int GetScore(bool bFinal = false, bool bWinner = false) const;
@@ -324,7 +419,7 @@ public:
 	bool canFoundCityExt(int iX, int iY, bool bIgnoreDistanceToExistingCities, bool bIgnoreHappiness, CvString* toolTipSink = NULL) const;
 	bool canFoundCity(int iX, int iY) const;
 
-	void foundCity(int iX, int iY, ReligionTypes eReligion = NO_RELIGION, bool bForce = false, CvUnitEntry* pkSettlerUnitEntry = NULL);
+	void foundCity(int iX, int iY, ReligionTypes eReligion = NO_RELIGION, bool bForce = false, CvUnit* pkSettler = NULL);
 
 	bool canTrainUnit(UnitTypes eUnit, bool bContinue = false, bool bTestVisible = false, bool bIgnoreCost = false, bool bIgnoreUniqueUnitStatus = false, bool bIgnoreTechRequirements = false, CvString* toolTipSink = NULL) const;
 	bool canConstruct(BuildingTypes eBuilding, bool bContinue = false, bool bTestVisible = false, bool bIgnoreCost = false, CvString* toolTipSink = NULL) const;
@@ -335,9 +430,11 @@ public:
 	bool isProductionMaxedUnitClass(UnitClassTypes eUnitClass) const;
 	bool isProductionMaxedBuilding(BuildingTypes eBuilding, bool bAcquireCity = false) const;
 	bool isProductionMaxedProject(ProjectTypes eProject) const;
-	int getProductionNeeded(UnitTypes eUnit, bool bIgnoreDifficulty) const;
-	int getProductionNeeded(BuildingTypes eBuilding) const;
+	int getProductionNeeded(UnitTypes eUnit, bool bIgnoreTraitsDifficulty = false, bool bIgnoreExistingCopies = false) const;
+	int getProductionNeeded(BuildingTypes eBuilding, bool bIgnoreDifficulty = false) const;
 	int getProductionNeeded(ProjectTypes eProject) const;
+
+	int GetUpgradeCost(const UnitTypes eCurrentUnit, const UnitTypes eNewUnit) const;
 
 	int getMaxStockpile() const;
 
@@ -380,9 +477,14 @@ public:
 	int calculateUnitGrowthMaintenanceMod() const;
 
 	int GetNumUnitsSupplied(bool bCheckWarWeariness = true) const;
+	int GetNumUnitsSuppliedForLog(bool bCheckWarWeariness = true) const;
+	int GetNumUnitsOutOfSupplyForLog(bool bCheckWarWeariness = true) const;
+	void GetUnitSupplyBreakdown(UnitSupplyBreakdown& kBreakdown) const;
 	int GetNumUnitsSuppliedByHandicap(bool bIgnoreReduction = false) const;
 	int GetNumUnitsSuppliedByCities(bool bIgnoreReduction = false) const;
 	int GetNumUnitsSuppliedByPopulation(bool bIgnoreReduction = false) const;
+	int GetUnitSupplyTechProgress() const;
+	int GetUnitSupplyTechDivisorPct(int iMultiplierPct) const;
 
 	int GetNumUnitsOutOfSupply(bool bCheckWarWeariness = true) const;
 
@@ -418,6 +520,9 @@ public:
 	int GetCoastalCityYieldChange(YieldTypes eYield) const;
 	void ChangeCoastalCityYieldChange(YieldTypes eYield, int iChange);
 
+	int GetMonopolyCityYieldChange(YieldTypes eYield) const;
+	void ChangeMonopolyCityYieldChange(YieldTypes eYield, int iChange);
+
 	int GetCapitalYieldChangeTimes100(YieldTypes eYield) const;
 	void ChangeCapitalYieldChangeTimes100(YieldTypes eYield, int iChange);
 
@@ -433,13 +538,16 @@ public:
 	int getLakePlotYield(YieldTypes eYield) const;
 	void changeLakePlotYield(YieldTypes eYield, int iChange);
 
+	int GetCityConnectionPlotYield(YieldTypes eYield) const;
+	void ChangeCityConnectionPlotYield(YieldTypes eYield, int iChange);
+
 	CvPlot* getStartingPlot() const;
 	void setStartingPlot(CvPlot* pNewValue);
 
 	int getTotalPopulation() const;
 	float getAveragePopulation() const;
 	void changeTotalPopulation(int iChange);
-	long getRealPopulation() const;
+	long long getRealPopulation() const;
 
 	int getHighestPopulation() const;
 	void setHighestPopulation(int iValue);
@@ -459,10 +567,10 @@ public:
 	//name is misleading, should be HappinessFromCityConnections
 	int GetHappinessFromTradeRoutes() const;
 	void DoUpdateCityConnectionHappiness();
-	bool UpdateCityConnection(const CvPlot* pPlot, bool bActive, bool bIndustrial);
-	bool IsCityConnectionPlot(const CvPlot* pPlot, bool bIndustrial) const;
+	int GetYieldFromLandCityConnectionsTimes100(YieldTypes eYield) const;
+	void DoUpdateYieldsFromLandCityConnections();
 	// Vox Deorum: expose the native connection set to military recording without rebuilding routes.
-	const std::vector<int>& VoxRlGetCityConnectionPlots() const { return m_vCityConnectionPlots; }
+	const std::vector<int>& VoxRlGetCityConnectionPlots() const;
 
 	// Culture
 	int GetTotalJONSCulturePerTurnTimes100(CvString* toolTipSink = NULL) const;
@@ -637,9 +745,14 @@ public:
 	int GetUnhappinessGrowthPenalty() const;
 	int GetUnhappinessSettlerCostPenalty() const;
 	int GetUnhappinessCombatStrengthPenalty() const;
+	bool IsEmpireVeryHappy() const;
 	bool IsEmpireUnhappy() const;
 	bool IsEmpireVeryUnhappy() const;
 	bool IsEmpireSuperUnhappy() const;
+
+	int GetHappinessValueTimes100() const;
+
+	int EstimateGoldenAgePercentage() const;
 
 	void DoUpdateUprisings();
 	int GetUprisingCounter() const;
@@ -777,6 +890,8 @@ public:
 	void ChangeStartingSpyRank(int iChange);
 	int GetSpyPoints(bool bTotal) const;
 	void CreateSpies(int iNumSpies, bool bScaling = true);
+	int GetSpyIdentificationChance(int iBaseChance);
+	int GetSpyKillChance(int iBaseChance);
 	// END Espionage
 
 	int GetConversionModifier() const;
@@ -910,10 +1025,12 @@ public:
 	// Golden Age Stuff
 
 	void DoProcessVotes();
+	int GetGreatGeneralRateTimes100() const;
 	void DoChangeGreatGeneralRate();
+	int GetGreatAdmiralRateTimes100() const;
 	void DoChangeGreatAdmiralRate();
-	int GetGoldenAgePointsFromEmpireTimes100();
-	int GetGoldenAgePointsFromCitiesTimes100();
+	int GetGoldenAgePointsFromEmpireTimes100() const;
+	int GetGoldenAgePointsFromCitiesTimes100() const;
 	void DoProcessGoldenAge();
 
 	int GetGoldenAgeProgressThreshold() const;
@@ -1321,6 +1438,12 @@ public:
 	int GetAbleToAnnexCityStatesCount() const;
 	void ChangeAbleToAnnexCityStatesCount(int iChange);
 
+	bool IsBorderSettle() const;
+	void SetBorderSettle(int iValue);
+
+	int GetGreatMerchantExtraLuxuries() const;
+	void ChangeGreatMerchantExtraLuxuries(int iChange);
+
 	bool IsOnlyTradeSameIdeology() const;
 	void ChangeOnlyTradeSameIdeology(int iChange);
 	
@@ -1438,6 +1561,10 @@ public:
 	void ChangeEventTourism(int iChange);
 	int GetEventTourism() const;
 	void SetEventTourism(int iChange);
+
+	void ChangeReligionSpreadTourism(int iChange);
+	int GetReligionSpreadTourism() const;
+	void SetReligionSpreadTourism(int iChange);
 
 	int GlobalTourismAlreadyReceived(MinorCivQuestTypes eQuest) const;
 	void SetGlobalTourismAlreadyReceived(MinorCivQuestTypes eQuest, int iValue);
@@ -1813,14 +1940,6 @@ public:
 	int GetNoUnhappyIsolation() const;
 	void ChangeNoUnhappyIsolation(int iChange);
 
-	bool IsDoubleBorderGrowthGA() const;
-	int GetDoubleBorderGrowthGA() const;
-	void ChangeDoubleBorderGrowthGA(int iChange);
-
-	bool IsDoubleBorderGrowthWLTKD() const;
-	int GetDoubleBorderGrowthWLTKD() const;
-	void ChangeDoubleBorderGrowthWLTKD(int iChange);
-
 	bool IsIncreasedQuestInfluence() const;
 	int GetIncreasedQuestInfluence() const;
 	void ChangeIncreasedQuestInfluence(int iChange);
@@ -1873,12 +1992,15 @@ public:
 	int GetPressureMod() const;
 	void changePressureMod(int iChange);
 
+	int GetFranchisePressure() const;
+	void changeFranchisePressure(int iChange);
+
 	int GetCityStateCombatModifier() const;
 	void changeCityStateCombatModifier(int iChange);
 
-	int GetHappinessPerXPopulationGlobal() const;
-	void SetHappinessPerXPopulationGlobal(int iValue);
-	void ChangeHappinessPerXPopulationGlobal(int iChange);
+	fraction GetHappinessPerXPopulationGlobal() const;
+	void SetHappinessPerXPopulationGlobal(fraction fValue);
+	void ChangeHappinessPerXPopulationGlobal(fraction fChange);
 
 	int GetIdeologyPoint() const;
 	void SetIdeologyPoint(int iValue);
@@ -1939,6 +2061,9 @@ public:
 	int GetConquestPerEraBuildingProductionMod() const;
 	void changeConquestPerEraBuildingProductionMod(int iChange);
 
+	int GetPerPastEraBuildingProductionMod() const;
+	void ChangePerPastEraBuildingProductionMod(int iChange);
+
 	int GetAdmiralLuxuryBonus() const;
 	void changeAdmiralLuxuryBonus(int iChange);
 	ResourceTypes GetFreeLuxury() const;
@@ -1964,7 +2089,7 @@ public:
 	// Science
 
 	int GetScience() const;
-	int GetScienceTimes100() const;
+	int GetScienceTimes100(bool bExcludeResearchAgreements = false) const;
 
 
 	int GetScienceFromCitiesTimes100(bool bIgnoreTrade) const;
@@ -2000,7 +2125,7 @@ public:
 	void ChangeWarWeariness(PlayerTypes ePlayer, int iChange);
 	int GetCachedCurrentWarValue() const;
 	void CacheCurrentWarValue(int iValue);
-	void DoUpdateWarDamageAndWeariness(bool bDamageOnly);
+	void DoUpdateWarDamageAndWeariness(bool bDamageOnly, PlayerTypes eOnlyPlayer = NO_PLAYER);
 	int GetWarWearinessPercent(PlayerTypes ePlayer) const;
 	int GetHighestWarWearinessPercent() const;
 	PlayerTypes GetHighestWarWearinessPlayer(bool bConsiderHappinessOnly = false) const;
@@ -2008,6 +2133,11 @@ public:
 	int GetUnitCostIncreaseFromWarWeariness() const;
 	int GetUnhappinessFromWarWeariness() const;
 	int GetUnhappinessFromWarWearinessWithTeam(TeamTypes eTeam, bool bConsiderHappinessOnly = false) const;
+
+	int GetWarScore(PlayerTypes ePlayer) const;
+	int GetMostRecentWarScore(PlayerTypes ePlayer, bool bFromDecay = false) const;
+	void SetMostRecentWarScore(PlayerTypes ePlayer, int iValue, bool bFromDecay);
+	void DoMostRecentWarScoreDecay(PlayerTypes ePlayer);
 
 	void changeUnitsBuiltCount(UnitTypes eUnitType, int iValue);
 	int getUnitsBuiltCount(UnitTypes eUnitType) const;
@@ -2017,6 +2147,9 @@ public:
 
 	pair<int,int> GetClosestCityPair(PlayerTypes ePlayer);
 	void DoUpdateProximityToPlayers();
+
+	void SetLastTurnYieldsTimes100(YieldTypes eYield, int iValueTimes100);
+	int GetLastTurnYieldsTimes100(YieldTypes eYield) const;
 
 	void UpdateResearchAgreements(int iValue);
 	int GetResearchAgreementCounter(PlayerTypes ePlayer) const;
@@ -2047,6 +2180,7 @@ public:
 	void changeNumResourceUsed(ResourceTypes eIndex, int iChange);
 	int getNumResourceFromBuildings(ResourceTypes eIndex) const;
 	int getNumResourceTotal(ResourceTypes eIndex, bool bIncludeImport = true) const;
+	int getNumResourceFromTiles(ResourceTypes iIndex) const;
 	int getNumResourcesFromOther(ResourceTypes eIndex) const;
 	void changeNumResourceTotal(ResourceTypes eIndex, int iChange, bool bFromBuilding = false, bool bCheckForMonopoly = true, bool bFromEvent = false);
 
@@ -2056,6 +2190,7 @@ public:
 
 	bool HasGlobalMonopoly(ResourceTypes eResource) const;
 	void SetHasGlobalMonopoly(ResourceTypes eResource, bool bNewValue);
+	int GetPercentGlobalMonopolies() const;
 	bool HasStrategicMonopoly(ResourceTypes eResource) const;
 	void SetHasStrategicMonopoly(ResourceTypes eResource, bool bNewValue);
 	void CheckForMonopoly(ResourceTypes eResource);
@@ -2066,8 +2201,8 @@ public:
 	bool WouldGainMonopoly(ResourceTypes eResource, int iExtraResource) const;
 
 	//cache these because we need them a lot
-	int GetCombatAttackBonusFromMonopolies() const;
-	int GetCombatDefenseBonusFromMonopolies() const;
+	int GetCombatAttackBonusFromMonopolies(DomainTypes eDomain) const;
+	int GetCombatDefenseBonusFromMonopolies(DomainTypes eDomain) const;
 	int GetNumGlobalMonopolies() const;
 	void UpdateMonopolyCache();
 	void UpdatePlotBlockades();
@@ -2081,7 +2216,9 @@ public:
 
 	int getResourceFromCSAlliances(ResourceTypes eIndex) const;
 	void changeResourceFromCSAlliances(ResourceTypes eIndex, int iChange);
-	void setResourceFromCSAlliances(ResourceTypes eIndex, int iChange);
+
+	int getFreeResourceFromPolicies(ResourceTypes eIndex) const;
+	void changeFreeResourceFromPolicies(ResourceTypes eIndex, int iChange);
 
 	const std::vector<ResourceTypes>& GetResourcesNotForSale() const { return m_vResourcesNotForSale; }
 	bool IsResourceNotForSale(ResourceTypes eResource);
@@ -2343,6 +2480,7 @@ public:
 	const CvArmyAI* getArmyAI(int iID) const;
 	CvArmyAI* getArmyAI(int iID);
 	CvArmyAI* addArmyAI();
+	int GetNextObjectID();
 	void deleteArmyAI(int iID);
 
 	// operations
@@ -2385,6 +2523,9 @@ public:
 	void changeInstantYieldValue(YieldTypes eYield, int iValue);
 
 	void LogInstantYield(YieldTypes eYield, int iValue, InstantYieldType eInstantYield, CvCity* pCity);
+	void LogBuildingInstantYields(InstantYieldType iType, CvCity* pLoopCity, YieldTypes eYield, int iEra, int iPassYield, bool bEraScale, PlayerTypes ePlayer, YieldTypes ePassYield, BuildingTypes ePassBuilding, CvCity* pCity, bool bInternational, CvUnit* pUnit, GreatPersonTypes eGreatPerson);
+	void LogReligionBeliefInstantYields(InstantYieldType iType, CvCity* pLoopCity, YieldTypes eYield, int iEra, int iPassYield, bool bEraScale, YieldTypes ePassYield, GreatPersonTypes eGreatPerson, CvUnit* pUnit, CvPlot* pPlot, PlayerTypes eSpreadPlayer, const CvReligion* pReligion, ReligionTypes eReligion, int iNumFollowerCities, int iNumFollowers);
+	void LogHandicapYields(CvHandicapInfo* pHandicapInfo, HistoricEventTypes eHistoricEvent, int iEra, int iDifficultyBonusPercent, bool bSeparateYieldTypes, int iCommonAmount, const std::vector<YieldTypes>& vYields);
 
 	CvString getInstantYieldHistoryTooltip(int iGameTurn, int iNumPreviousTurnsToCount);
 
@@ -2428,10 +2569,13 @@ public:
 	void SetCapitalGrowthMod(int iValue);
 	void ChangeCapitalGrowthMod(int iChange);
 
-	void UpdatePlots();  // Refreshes the list of plots and sets which ones the player owns
+	void UpdatePlots(); // Refreshes the list of plots and sets which ones the player owns
 	void AddAPlot(CvPlot* pPlot); // adds an owned plot
-	const PlotIndexContainer& GetPlots() const;  // gets the list of plots the player owns
+	void RemoveAPlot(CvPlot* pPlot); // removes an owned plot
+	const PlotIndexContainer& GetPlots() const; // gets the list of plots the player owns
 	int GetNumPlots() const;
+	int GetTerrainPlotCount(TerrainTypes eTerrain) const;
+	void ChangeTerrainPlotCount(TerrainTypes eTerrain, int iChange);
 
 	int GetNumPlotsBought() const;
 	void SetNumPlotsBought(int iValue);
@@ -2447,9 +2591,6 @@ public:
 
 	int GetCityAutomatonWorkersChange() const;
 	void ChangeCityAutomatonWorkersChange(int iChange);
-
-	int GetBorderGrowthRateIncreaseGlobal() const;
-	void ChangeBorderGrowthRateIncreaseGlobal(int iChange);
 
 	int GetPlotCultureCostModifier() const;
 	void ChangePlotCultureCostModifier(int iChange);
@@ -2497,14 +2638,16 @@ public:
 	void DoMilitaryRatingDecay();
 	void UpdateMilitaryStats();
 	void UpdateAreaEffectUnits();
-	void UpdateAreaEffectUnit(CvUnit* pUnit);
 	void UpdateAreaEffectPlots();
 	int GetAreaEffectModifier(AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot, const CvUnit* pIgnoreThisUnit=NULL) const;
 	const std::vector< std::pair<int,int> >& GetAreaEffectPromotionUnits() const;
-	const std::vector< std::pair<int,int> >& GetAreaEffectPositiveUnits() const;
-	const std::vector< std::pair<int,int> >& GetAreaEffectNegativeUnits() const;
-	const std::vector< std::pair<int,int> >& GetPossibleInterceptors() const;
+	vector<pair<int, int>>& GetAreaEffectPromotionUnits();
 	const std::vector<int>& GetAreaEffectPositiveFromTraitsPlots() const;
+	const vector<SAreaEffectUnitInfo>& GetAreaEffectUnits() const;
+	// Vox Deorum: convert cached interceptors to the unit and plot pairs used by RL capture.
+	std::vector<std::pair<int, int> > GetPossibleInterceptors() const;
+	int AddOrReplaceAreaEffectUnit(const SAreaEffectUnitInfo& info);
+	void RemoveAreaEffectUnit(int iIndex);
 	//this ignores the barbarians
 	const std::vector<PlayerTypes>& GetPlayersAtWarWith() const { return m_playersWeAreAtWarWith; }
 	const std::vector<PlayerTypes>& GetPlayersAtWarWithInFuture() const { return m_playersAtWarWithInFuture; }
@@ -2527,6 +2670,11 @@ public:
 	int GetUnitSupplyFromExpendedGreatPeople() const;
 	void ChangeUnitSupplyFromExpendedGreatPeople(int iChange);
 
+	int GetNumExpendedArtsyUnits() const;
+	void ChangeNumExpendedArtsyUnits(int iChange);
+	int GetNumExpendedScienceyUnits() const;
+	void ChangeNumExpendedScienceyUnits(int iChange);
+
 	int GetAvgUnitExp100() const;
 
 	int GetNumNaturalWondersDiscoveredInArea() const;
@@ -2545,6 +2693,8 @@ public:
 	CvPlot* GetBestSettlePlot(CvUnit* pUnit, CvAIOperation* pOpToIgnore=NULL, bool bForceLogging=false) const;
 	PlayerTypes GetPlayerWhoStoleMyFavoriteCitySite();
 	int GetSettlePlotQualityMeasure(CvPlot* pPlot);
+	int GetSettlePlotQualityMeasureNoUpdate(const CvPlot* pPlot) const;
+	int getPlotFoundValueNoUpdate(int iX, int iY) const;
 
 	// New Victory Stuff
 	int GetNumWonders() const;
@@ -2780,7 +2930,7 @@ public:
 	virtual void AI_doTurnPost() = 0;
 	virtual void AI_doTurnUnitsPre() = 0;
 	virtual void AI_doTurnUnitsPost() = 0;
-	virtual void AI_doSpaceshipProduction() = 0;
+	virtual void AI_doSpaceshipAndUtopiaProduction() = 0;
 	virtual void AI_unitUpdate(bool bHomelandAINeedsUpdate) = 0;
 	virtual void AI_conquerCity(CvCity* pCity, bool bGift, bool bAllowSphereRemoval) = 0;
 	bool HasSameIdeology(PlayerTypes ePlayer) const;
@@ -2799,6 +2949,7 @@ public:
 	virtual void AI_chooseFreeGreatPerson() = 0;
 	virtual void AI_chooseFreeTech() = 0;
 	virtual void AI_chooseResearch() = 0;
+	virtual void AI_ChoosePolicy() = 0;
 	virtual void AI_launch(VictoryTypes eVictory) = 0;
 	virtual OperationSlot PeekAtNextUnitToBuildForOperationSlot(CvCity* pCity, bool& bCitySameAsMuster) = 0;
 	virtual void CityCommitToBuildUnitForOperationSlot(OperationSlot slot) = 0;
@@ -2894,22 +3045,22 @@ protected:
 		bool GetBit(const uint uiEntry) const
 		{
 			const uint uiOffset = uiEntry/eSize;
-			return (m_bits[uiOffset] & 1<<(uiEntry-(eSize*uiOffset))) != 0;
+			return (m_bits[uiOffset] & 1u<<(uiEntry-(eSize*uiOffset))) != 0;
 		}
 		void SetBit(const uint uiEntry)
 		{
 			const uint uiOffset = uiEntry/eSize;
-			m_bits[uiOffset] |= 1<<(uiEntry-(eSize*uiOffset));
+			m_bits[uiOffset] |= 1u<<(uiEntry-(eSize*uiOffset));
 		}
 		void ClearBit(const uint uiEntry)
 		{
 			const uint uiOffset = uiEntry/eSize;
-			m_bits[uiOffset] &= ~(1<<(uiEntry-(eSize*uiOffset)));
+			m_bits[uiOffset] &= ~(1u<<(uiEntry-(eSize*uiOffset)));
 		}
 		void ToggleBit(const uint uiEntry)
 		{
 			const uint uiOffset = uiEntry/eSize;
-			m_bits[uiOffset] ^= 1<<(uiEntry-(eSize*uiOffset));
+			m_bits[uiOffset] ^= 1u<<(uiEntry-(eSize*uiOffset));
 		}
 		void ClearAll()
 		{
@@ -2922,7 +3073,8 @@ protected:
 		bool ValidateFromBoolArray(const bool* pBools, uint uiCount) const
 		{
 			for(uint i = 0; i < uiCount; ++i)
-				if(GetBit(i) != pBools[i]) return false;
+				if(GetBit(i) != pBools[i])
+					return false;
 
 			return true;
 		}
@@ -2930,7 +3082,8 @@ protected:
 		void InitFromBoolArray(bool* pBools, uint uiCount)
 		{
 			for(uint i = 0; i < uiCount; ++i)
-				if(GetBit(i) != pBools[i]) ToggleBit(i);
+				if(GetBit(i) != pBools[i])
+					ToggleBit(i);
 		}
 	};
 
@@ -3004,7 +3157,7 @@ protected:
 	int m_iHappinessPerGarrisonedUnitCount;
 	int m_iHappinessPerTradeRouteCount;
 	int m_iHappinessPerXPopulation;
-	int m_iHappinessPerXPopulationGlobal;
+	fraction m_fHappinessPerXPopulationGlobal;
 	int m_iIdeologyPoint;
 	int m_iNoXPLossUnitPurchase;
 	int m_iXCSAlliesLowersPolicyNeedWonders;
@@ -3151,8 +3304,6 @@ protected:
 	int m_iExtraMoves;
 	int m_iNoUnhappinessExpansion;
 	int m_iNoUnhappyIsolation;
-	int m_iDoubleBorderGrowthGA;
-	int m_iDoubleBorderGrowthWLTKD;
 	int m_iIncreasedQuestInfluence;
 	int m_iCultureBombBoost;
 	int m_iCultureBombForeignTerritory;
@@ -3168,6 +3319,7 @@ protected:
 	int m_iFreeTradeRoute;
 	int m_iReligionDistance;
 	int m_iPressureMod;
+	int m_iFranchisePressure;
 	int m_iTradeReligionModifier;
 	int m_iCityStateCombatModifier;
 	int m_iInfluenceForLiberation;
@@ -3181,6 +3333,7 @@ protected:
 	int m_iHappinessPerActiveTradeRoute;
 	int m_iCSResourcesCountMonopolies;
 	int m_iConquestPerEraBuildingProductionMod;
+	int m_iPerPastEraBuildingProductionMod;
 	int m_iAdmiralLuxuryBonus;
 	int m_iPuppetYieldAndSupplyModifierChange;
 	int m_iNeedsModifierFromAirUnits;
@@ -3252,6 +3405,8 @@ protected:
 	int m_iMinorScienceAlliesCount;
 	int m_iMinorResourceBonusCount;
 	int m_iAbleToAnnexCityStatesCount;
+	int m_iBorderSettle;
+	int m_iGreatMerchantExtraLuxuries;
 	int m_iOnlyTradeSameIdeology;
 	int m_iSupplyFreeUnits; //military units which don't count against the supply limit
 	std::vector<CvString> m_aistrInstantYield; // not serialized
@@ -3286,6 +3441,7 @@ protected:
 	int m_iVotesPerGPT;
 	int m_iTRVisionBoost;
 	int m_iEventTourism;
+	int m_iReligionSpreadTourism;
 	std::vector<int> m_aiGlobalTourismAlreadyReceived;
 	int m_iEventTourismCS;
 	int m_iNumHistoricEvent;
@@ -3316,6 +3472,8 @@ protected:
 	int m_iExtraSupplyFlat;
 	int m_iCitySupplyFlatGlobal;
 	int m_iUnitSupplyFromExpendedGP;
+	int m_iExpendedArtsyUnits;
+	int m_iExpendedScienceyUnits;
 	int m_iMissionaryExtraStrength;
 	int m_iFreeSpecialist;
 	int m_iCultureBombTimer;
@@ -3355,7 +3513,6 @@ protected:
 	int m_iCityWorkingChange;
 	int m_iCityAutomatonWorkersChange;
 	int m_iCachedGoldRate;
-	int m_iBorderGrowthRateIncreaseGlobal;
 	int m_iPlotCultureCostModifier;
 	int m_iPlotCultureExponentModifier;
 	int m_iNumCitiesPolicyCostDiscount;
@@ -3423,6 +3580,7 @@ protected:
 
 	std::vector<int> m_aiCityYieldChange;
 	std::vector<int> m_aiCoastalCityYieldChange;
+	std::vector<int> m_aiMonopolyCityYieldChange;
 	std::vector<int> m_aiCapitalYieldChange;
 	std::vector<int> m_aiCapitalYieldPerPopChange;
 	std::vector<int> m_aiCapitalYieldPerPopChangeEmpire;
@@ -3431,6 +3589,7 @@ protected:
 	std::vector<int> m_paiJFDPoliticPercent;
 	std::vector<int> m_aiYieldFromMinors;
 	std::vector<int> m_paiResourceFromCSAlliances;
+	std::vector<int> m_paiFreeResourceFromPolicies;
 	std::vector<int> m_paiResourceShortageValue;
 	std::vector<int> m_aiYieldFromBirth;
 	std::vector<int> m_aiYieldFromBirthCapital;
@@ -3477,10 +3636,12 @@ protected:
 	std::vector<int> m_aiCapitalYieldRateModifier;
 	std::vector<int> m_aiExtraYieldThreshold;
 	std::vector<int> m_aiSpecialistExtraYield;
+	std::vector<int> m_aiLastTurnYieldsTimes100;
 	std::vector<int> m_aiLastCityCaptureTurn;
 	std::vector<int> m_aiWarValueLost;
 	std::vector<int> m_aiWarDamageValue;
 	std::vector<int> m_aiWarWeariness;
+	std::vector<int> m_aiMostRecentWarScore;
 	std::vector<int> m_aiNumUnitsBuilt;
 	std::vector<int> m_aiProximityToPlayer;
 	std::vector<int> m_aiResearchAgreementCounter;
@@ -3488,6 +3649,7 @@ protected:
 	std::vector<int> m_aiGreatWorkYieldChange;
 	std::vector<int> m_aiLakePlotYield;
 	std::vector<int> m_aiTourismBonusTurnsPlayer;
+	std::vector<int> m_viCityConnectionPlotYield;
 
 	typedef std::pair<uint, int> PlayerOptionEntry;
 	typedef std::vector< PlayerOptionEntry > PlayerOptionsVector;
@@ -3544,8 +3706,8 @@ protected:
 	std::vector<bool> m_pabHasStrategicMonopoly;
 	std::vector<ResourceTypes> m_vResourcesWGlobalMonopoly;
 	std::vector<ResourceTypes> m_vResourcesWStrategicMonopoly;
-	int m_iCombatAttackBonusFromMonopolies;
-	int m_iCombatDefenseBonusFromMonopolies;
+	std::vector<int> m_vMonopolyAttackBonus;
+	std::vector<int> m_vMonopolyDefenseBonus;
 
 	std::vector<ResourceTypes> m_vResourcesNotForSale;
 	bool m_refuseOpenBordersTrade;
@@ -3556,7 +3718,6 @@ protected:
 	bool m_refuseResearchAgreementTrade;
 
 	std::vector<bool> m_abInstantYieldNotificationsDisabled;
-
 
 	std::vector<bool> m_pabGetsScienceFromPlayer;
 
@@ -3602,6 +3763,7 @@ protected:
 	TContainer<CvCityAI> m_cities;
 	TContainer<CvUnit> m_units;
 	TContainer<CvArmyAI> m_armyAIs;
+	int m_iNextObjectID;
 
 	std::vector< std::pair<int, CvAIOperation*> > m_AIOperations;
 	std::vector< std::pair<UnitClassTypes, int> > m_aUnitExtraCosts;
@@ -3668,6 +3830,7 @@ protected:
 
 	// City Connections
 	CvCityConnections* m_pCityConnections;
+	vector<int> m_viYieldFromLandCityConnectionsTimes100;
 
 	// Espionage
 	CvPlayerEspionage* m_pEspionage;
@@ -3688,6 +3851,7 @@ protected:
 	CvDiplomacyRequests* m_pDiplomacyRequests;
 
 	PlotIndexContainer m_aiPlots;
+	vector<int> m_viTerrainPlotCounts;
 
 	// Treasury
 	CvTreasury* m_pTreasury;
@@ -3721,10 +3885,8 @@ protected:
 	//percent
 	int m_iFractionOriginalCapitalsUnderControl;
 	int m_iAvgUnitExp100;
-	std::vector< std::pair<int,int> > m_unitsAreaEffectPositive; //unit / plot
-	std::vector< std::pair<int,int> > m_unitsAreaEffectNegative; //unit / plot
 	std::vector< std::pair<int,int> > m_unitsAreaEffectPromotion; //unit / plot
-	std::vector< std::pair<int,int> > m_unitsWhichCanIntercept; //unit / plot
+	std::vector<SAreaEffectUnitInfo> m_areaEffectUnitInfos;
 	std::vector<int> m_plotsAreaEffectPositiveFromTraits;
 	std::vector<PlayerTypes> m_playersWeAreAtWarWith;
 	std::vector<PlayerTypes> m_playersAtWarWithInFuture;
@@ -3740,11 +3902,10 @@ protected:
 	int m_iMilitaryAirMight;
 	int m_iMilitaryLandMight;
 
-	std::vector<int> m_vCityConnectionPlots; //serialized
-	std::vector<int> m_vIndustrialCityConnectionPlots; //serialized
-
 	friend FDataStream& operator>>(FDataStream&, CvPlayer::ConqueredByBoolField&);
 	friend FDataStream& operator<<(FDataStream&, const CvPlayer::ConqueredByBoolField&);
+public:
+	AutoInvalidatedPointerList m_PointerList;
 };
 
 inline FDataStream& operator>>(FDataStream& stream, CvPlayer::ConqueredByBoolField& bfEverConqueredBy)
@@ -3809,6 +3970,7 @@ SYNC_ARCHIVE_VAR(int, m_iCenterOfMassX)
 SYNC_ARCHIVE_VAR(int, m_iCenterOfMassY)
 SYNC_ARCHIVE_VAR(int, m_iReformationFollowerReduction)
 SYNC_ARCHIVE_VAR(bool, m_bIsReformation)
+SYNC_ARCHIVE_VAR(vector<int>, m_viTerrainPlotCounts)
 SYNC_ARCHIVE_VAR(vector<int>, m_viInstantYieldsTotal)
 SYNC_ARCHIVE_VAR(vector<int>, m_viLocalInstantYieldsTotal)
 SYNC_ARCHIVE_VAR(SYNC_ARCHIVE_VAR_TYPE(vector<vector<int>>), m_vviYieldHistory)
@@ -3825,7 +3987,7 @@ SYNC_ARCHIVE_VAR(int, m_iCityRevoltCounter)
 SYNC_ARCHIVE_VAR(int, m_iHappinessPerGarrisonedUnitCount)
 SYNC_ARCHIVE_VAR(int, m_iHappinessPerTradeRouteCount)
 SYNC_ARCHIVE_VAR(int, m_iHappinessPerXPopulation)
-SYNC_ARCHIVE_VAR(int, m_iHappinessPerXPopulationGlobal)
+SYNC_ARCHIVE_VAR(fraction, m_fHappinessPerXPopulationGlobal)
 SYNC_ARCHIVE_VAR(int, m_iIdeologyPoint)
 SYNC_ARCHIVE_VAR(int, m_iNoXPLossUnitPurchase)
 SYNC_ARCHIVE_VAR(int, m_iXCSAlliesLowersPolicyNeedWonders)
@@ -3962,8 +4124,6 @@ SYNC_ARCHIVE_VAR(int, m_iXPopulationConscription)
 SYNC_ARCHIVE_VAR(int, m_iExtraMoves)
 SYNC_ARCHIVE_VAR(int, m_iNoUnhappinessExpansion)
 SYNC_ARCHIVE_VAR(int, m_iNoUnhappyIsolation)
-SYNC_ARCHIVE_VAR(int, m_iDoubleBorderGrowthGA)
-SYNC_ARCHIVE_VAR(int, m_iDoubleBorderGrowthWLTKD)
 SYNC_ARCHIVE_VAR(int, m_iIncreasedQuestInfluence)
 SYNC_ARCHIVE_VAR(int, m_iCultureBombBoost)
 SYNC_ARCHIVE_VAR(int, m_iCultureBombForeignTerritory)
@@ -3979,6 +4139,7 @@ SYNC_ARCHIVE_VAR(int, m_iTradeRouteFromTechs)
 SYNC_ARCHIVE_VAR(int, m_iFreeTradeRoute)
 SYNC_ARCHIVE_VAR(int, m_iReligionDistance)
 SYNC_ARCHIVE_VAR(int, m_iPressureMod)
+SYNC_ARCHIVE_VAR(int, m_iFranchisePressure)
 SYNC_ARCHIVE_VAR(int, m_iTradeReligionModifier)
 SYNC_ARCHIVE_VAR(int, m_iCityStateCombatModifier)
 SYNC_ARCHIVE_VAR(int, m_iMaxAirUnits)
@@ -3987,6 +4148,7 @@ SYNC_ARCHIVE_VAR(int, m_iMissionInfluenceModifier)
 SYNC_ARCHIVE_VAR(int, m_iHappinessPerActiveTradeRoute)
 SYNC_ARCHIVE_VAR(int, m_iCSResourcesCountMonopolies)
 SYNC_ARCHIVE_VAR(int, m_iConquestPerEraBuildingProductionMod)
+SYNC_ARCHIVE_VAR(int, m_iPerPastEraBuildingProductionMod)
 SYNC_ARCHIVE_VAR(int, m_iAdmiralLuxuryBonus)
 SYNC_ARCHIVE_VAR(int, m_iPuppetYieldAndSupplyModifierChange)
 SYNC_ARCHIVE_VAR(int, m_iNeedsModifierFromAirUnits)
@@ -4056,6 +4218,8 @@ SYNC_ARCHIVE_VAR(int, m_iMinorFriendshipDecayMod)
 SYNC_ARCHIVE_VAR(int, m_iMinorScienceAlliesCount)
 SYNC_ARCHIVE_VAR(int, m_iMinorResourceBonusCount)
 SYNC_ARCHIVE_VAR(int, m_iAbleToAnnexCityStatesCount)
+SYNC_ARCHIVE_VAR(int, m_iBorderSettle)
+SYNC_ARCHIVE_VAR(int, m_iGreatMerchantExtraLuxuries)
 SYNC_ARCHIVE_VAR(int, m_iOnlyTradeSameIdeology)
 SYNC_ARCHIVE_VAR(int, m_iSupplyFreeUnits)
 SYNC_ARCHIVE_VAR(std::vector<bool>, m_abActiveContract)
@@ -4088,6 +4252,7 @@ SYNC_ARCHIVE_VAR(int, m_iTRSpeedBoost)
 SYNC_ARCHIVE_VAR(int, m_iVotesPerGPT)
 SYNC_ARCHIVE_VAR(int, m_iTRVisionBoost)
 SYNC_ARCHIVE_VAR(int, m_iEventTourism)
+SYNC_ARCHIVE_VAR(int, m_iReligionSpreadTourism)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiGlobalTourismAlreadyReceived)
 SYNC_ARCHIVE_VAR(int, m_iEventTourismCS)
 SYNC_ARCHIVE_VAR(int, m_iNumHistoricEvent)
@@ -4114,6 +4279,8 @@ SYNC_ARCHIVE_VAR(int, m_iExtraSupplyPerPopulation)
 SYNC_ARCHIVE_VAR(int, m_iExtraSupplyFlat)
 SYNC_ARCHIVE_VAR(int, m_iCitySupplyFlatGlobal)
 SYNC_ARCHIVE_VAR(int, m_iUnitSupplyFromExpendedGP)
+SYNC_ARCHIVE_VAR(int, m_iExpendedArtsyUnits)
+SYNC_ARCHIVE_VAR(int, m_iExpendedScienceyUnits)
 SYNC_ARCHIVE_VAR(int, m_iMissionaryExtraStrength)
 SYNC_ARCHIVE_VAR(int, m_iFreeSpecialist)
 SYNC_ARCHIVE_VAR(int, m_iCultureBombTimer)
@@ -4151,7 +4318,6 @@ SYNC_ARCHIVE_VAR(int, m_iPlotGoldCostMod)
 SYNC_ARCHIVE_VAR(int, m_iCityWorkingChange)
 SYNC_ARCHIVE_VAR(int, m_iCityAutomatonWorkersChange)
 SYNC_ARCHIVE_VAR(int, m_iCachedGoldRate)
-SYNC_ARCHIVE_VAR(int, m_iBorderGrowthRateIncreaseGlobal)
 SYNC_ARCHIVE_VAR(int, m_iPlotCultureCostModifier)
 SYNC_ARCHIVE_VAR(int, m_iPlotCultureExponentModifier)
 SYNC_ARCHIVE_VAR(int, m_iNumCitiesPolicyCostDiscount)
@@ -4208,6 +4374,7 @@ SYNC_ARCHIVE_VAR(bool, m_bHasAdoptedStateReligion)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiAccomplishments)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiCityYieldChange)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiCoastalCityYieldChange)
+SYNC_ARCHIVE_VAR(std::vector<int>, m_aiMonopolyCityYieldChange)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiCapitalYieldChange)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiCapitalYieldPerPopChange)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiCapitalYieldPerPopChangeEmpire)
@@ -4216,6 +4383,7 @@ SYNC_ARCHIVE_VAR(std::vector<int>, m_aiYieldRateModifier)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiJFDPoliticPercent)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiYieldFromMinors)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiResourceFromCSAlliances)
+SYNC_ARCHIVE_VAR(std::vector<int>, m_paiFreeResourceFromPolicies)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiResourceShortageValue)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiYieldFromBirth)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiYieldFromBirthCapital)
@@ -4256,10 +4424,12 @@ SYNC_ARCHIVE_VAR(bool, m_bAllowsFoodTradeRoutesGlobal)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiCapitalYieldRateModifier)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiExtraYieldThreshold)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiSpecialistExtraYield)
+SYNC_ARCHIVE_VAR(std::vector<int>, m_aiLastTurnYieldsTimes100)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiLastCityCaptureTurn)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiWarValueLost)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiWarDamageValue)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiWarWeariness)
+SYNC_ARCHIVE_VAR(std::vector<int>, m_aiMostRecentWarScore)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiNumUnitsBuilt)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiProximityToPlayer)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiResearchAgreementCounter)
@@ -4267,12 +4437,13 @@ SYNC_ARCHIVE_VAR(std::vector<int>, m_aiSiphonLuxuryCount)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiGreatWorkYieldChange)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiLakePlotYield)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_aiTourismBonusTurnsPlayer)
+SYNC_ARCHIVE_VAR(std::vector<int>, m_viCityConnectionPlotYield)
 SYNC_ARCHIVE_VAR(SYNC_ARCHIVE_VAR_TYPE(std::vector< std::pair<uint, int> >), m_aOptions)
 SYNC_ARCHIVE_VAR(CvString, m_strReligionKey)
 SYNC_ARCHIVE_VAR(CvString, m_strScriptData)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiNumResourceUnimproved)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiNumResourceUnimproved)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiNumResourceUsed)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiNumResourceFromTiles)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiNumResourceFromTiles)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiNumResourceFromBuildings)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiNumResourceFromEvents)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiResourceGiftedToMinors)
@@ -4292,11 +4463,11 @@ SYNC_ARCHIVE_VAR(std::vector<int>, m_paiFreePromotionCount)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiUnitCombatProductionModifiers)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiYieldFromConquestAllCities)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiUnitCombatFreeExperiences)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiUnitClassCount)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiUnitClassMaking)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiBuildingClassCount)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiBuildingClassMaking)
-SYNC_ARCHIVE_VAR(std::vector<int>, m_paiProjectMaking)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiUnitClassCount)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiUnitClassMaking)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiBuildingClassCount)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiBuildingClassMaking)
+SYNC_ARCHIVE_VAR_COMPARE_ONLY(std::vector<int>, m_paiProjectMaking)
 SYNC_ARCHIVE_VAR(std::vector<int>, m_paiHurryModifier)
 SYNC_ARCHIVE_VAR(bool, m_bVassalLevy)
 SYNC_ARCHIVE_VAR(int, m_iVassalGoldMaintenanceMod)
@@ -4328,6 +4499,7 @@ SYNC_ARCHIVE_VAR(int, m_iNumMilitaryLandUnits)
 SYNC_ARCHIVE_VAR(int, m_iMilitarySeaMight)
 SYNC_ARCHIVE_VAR(int, m_iMilitaryAirMight)
 SYNC_ARCHIVE_VAR(int, m_iMilitaryLandMight)
+SYNC_ARCHIVE_VAR(std::vector<int>, m_viYieldFromLandCityConnectionsTimes100)
 SYNC_ARCHIVE_VAR(std::vector<ResourceTypes>, m_vResourcesNotForSale)
 SYNC_ARCHIVE_VAR(std::vector<bool>, m_abInstantYieldNotificationsDisabled)
 SYNC_ARCHIVE_VAR(bool, m_refuseOpenBordersTrade)

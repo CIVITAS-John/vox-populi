@@ -17,6 +17,7 @@
 struct AccomplishmentBonusInfo
 {
 	int iHappiness;
+	int ExtraSpies;
 	DomainTypes eDomainType;
 	int iDomainXP;
 	UnitCombatTypes eUnitCombatType;
@@ -144,8 +145,12 @@ public:
 	int GetNumPoliciesNeeded() const;
 	int GrantsRandomResourceTerritory() const;
 	bool IsPuppetPurchaseOverride() const;
+	bool IsRequiresPuppet() const;
+	int GetRequiredFranchises() const;
+	int GetRequiredPercentGlobalMonopolies() const;
 	bool IsAllowsPuppetPurchase() const;
 	bool IsNoStarvationNonSpecialist() const;
+	int GetMinimumFood() const;
 	int GetCooldown() const;
 	bool IsTradeRouteInvulnerable() const;
 	int GetTRSpeedBoost() const;
@@ -194,6 +199,7 @@ public:
 	int GetGlobalMilitaryProductionModPerMajorWar() const;
 	int GetFoodKept() const;
 	bool IsAirlift() const;
+	bool IsSealift() const;
 	int GetAirModifier() const;
 	int GetAirModifierGlobal() const;
 	int GetNukeModifier() const;
@@ -208,8 +214,6 @@ public:
 	int GetCapturePlunderModifier() const;
 	int GetPolicyCostModifier() const;
 	int GetDiplomatInfluenceBoost() const;
-	int GetBorderGrowthRateIncrease() const;
-	int GetBorderGrowthRateIncreaseGlobal() const;
 	int GetGlobalPlotCultureCostModifier() const;
 	int GetPlotCultureCostModifier() const;
 	int GetGlobalPlotBuyCostModifier() const;
@@ -463,6 +467,10 @@ public:
 	int GetYieldChangePerGoldenAgeCap(int i) const;
 	int* GetYieldChangePerGoldenAgeCapArray() const;
 
+	int GetYieldModifierFromDistanceToCapitalBase(int i) const;
+	int GetYieldModifierFromDistanceToCapitalFalloff(int i) const;
+	int GetYieldModifierFromDistanceToCapitalLimit(int i) const;
+
 	int GetYieldChangesPerLocalTheme(int i) const;
 
 	int GetYieldFromUnitGiftGlobal(int i) const;
@@ -608,7 +616,6 @@ public:
 	int GetResourceQuantity(int i) const;
 	int GetResourceCultureChange(int i) const;
 	int GetResourceFaithChange(int i) const;
-	int GetProductionTraits(int i) const;
 	int GetPrereqNumOfBuildingClass(int i) const;
 	int GetFlavorValue(int i) const;
 	uint GetLocalResourceAndSize() const;
@@ -644,6 +651,10 @@ public:
 	int GetYieldFromFaithPurchasableBuildingsGlobal(int i) const;
 
 	int GetLuxuryYieldChanges(int i) const;
+	int* GetCityConnectionPlotYieldChangeArray() const;
+	int GetCityConnectionPlotYieldChange(int i) const;
+	int* GetCityConnectionPlotYieldChangeGlobalArray() const;
+	int GetCityConnectionPlotYieldChangeGlobal(int i) const;
 
 	int GetNumFreeUnits(int i) const;
 	int GetInstantYield(int i) const;
@@ -662,7 +673,8 @@ public:
 	int GetResourceYieldChangeGlobal(int iResource, int iYieldType) const;
 	std::map<int, std::map<int, int>> GetTechEnhancedYields() const;
 	const std::map<int, std::vector<AccomplishmentBonusInfo>>& GetBonusFromAccomplishments() const;
-	std::map<int, std::map<int, int>> GetYieldChangesFromAccomplishments() const;
+	const std::map<int, std::map<int, int>>& GetYieldChangesFromAccomplishments() const;
+	const std::map<int, std::map<int, int>>& GetYieldModifiersFromAccomplishments() const;
 	std::map<pair<GreatPersonTypes, EraTypes>, int> GetGreatPersonPointFromConstruction() const;
 	int GetImprovementYieldChange(int i, int j) const;
 	int* GetImprovementYieldChangeArray(int i) const;
@@ -707,6 +719,8 @@ public:
 	bool IsFaithPurchaseOnly() const;
 	int GetBasePressureModGlobal() const;
 
+	int GetLocalFranchiseChance() const;
+
 private:
 	int m_iBuildingClassType;
 	const CvBuildingClassInfo* m_pkBuildingClassInfo;
@@ -728,8 +742,12 @@ private:
 	int m_iResourceType;
 	int m_iGrantsRandomResourceTerritory;
 	bool m_bPuppetPurchaseOverride;
+	bool m_bRequiresPuppet;
+	int m_iRequiredFranchises;
+	int m_iRequiredPercentGlobalMonopolies;
 	bool m_bAllowsPuppetPurchase;
 	bool m_bNoStarvationNonSpecialist;
+	int m_iMinimumFood;
 	int m_iGetCooldown;
 	bool m_bTradeRouteInvulnerable;
 	int m_iTRSpeedBoost;
@@ -778,6 +796,7 @@ private:
 	int m_iGlobalMilitaryProductionModPerMajorWar;
 	int m_iFoodKept;
 	bool m_bAirlift;
+	bool m_bSealift;
 	int m_iAirModifier;
 	int m_iAirModifierGlobal;
 	int m_iNukeModifier;
@@ -986,6 +1005,8 @@ private:
 	int m_iBasePressureModGlobal;
 	int m_iDefensePerXWonder;
 
+	int m_iLocalFranchiseChance;
+
 	CvString m_strArtDefineTag;
 	CvString m_strWonderSplashAudio;
 	CvString m_strThemingBonusHelp;
@@ -998,7 +1019,6 @@ private:
 	int* m_piResourceQuantity;
 	int* m_piResourceCultureChanges;
 	int* m_piResourceFaithChanges;
-	int* m_piProductionTraits;
 	int* m_piSeaPlotYieldChange;
 	int* m_piRiverPlotYieldChange;
 	int* m_piLakePlotYieldChange;
@@ -1020,6 +1040,9 @@ private:
 	int* m_piYieldFromGoldenAgeStart;
 	int* m_piYieldChangePerGoldenAge;
 	int* m_piYieldChangePerGoldenAgeCap;
+	int* m_piYieldModifierFromDistanceToCapitalBase;
+	int* m_piYieldModifierFromDistanceToCapitalFalloff;
+	int* m_piYieldModifierFromDistanceToCapitalLimit;
 	int* m_piGoldenAgeYieldMod;
 	int* m_piYieldChangesPerLocalTheme;
 	int* m_piYieldFromUnitGiftGlobal;
@@ -1110,6 +1133,8 @@ private:
 	int* m_piYieldFromFaithPurchasableBuildings;
 	int* m_piYieldFromFaithPurchasableBuildingsGlobal;
 	int* m_piLuxuryYieldChanges;
+	int* m_piCityConnectionPlotYieldChanges;
+	int* m_piCityConnectionPlotYieldChangesGlobal;
 	
 	int* m_piNumFreeUnits;
 
@@ -1119,6 +1144,7 @@ private:
 	std::map<int, std::map<int, int>> m_miTechEnhancedYields;
 	std::map<int, std::vector<AccomplishmentBonusInfo>> m_miBonusFromAccomplishments;
 	std::map<int, std::map<int, int>> m_miYieldChangesFromAccomplishments;
+	std::map<int, std::map<int, int>> m_miYieldModifiersFromAccomplishments;
 	std::map<pair<GreatPersonTypes, EraTypes>, int> m_miGreatPersonPointFromConstruction;
 	CvDoubleYieldInfo* m_paYieldFromYield;
 	CvDoubleYieldInfo* m_paYieldFromYieldGlobal;

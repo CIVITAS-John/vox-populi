@@ -46,7 +46,7 @@ VALUES
 UPDATE Policies
 SET
 	MinorGoldFriendshipMod = 0,
-	FreeSpy = 1,
+	FreeSpy = 100,
 	GreatDiplomatRateModifier = 50,
 	IncreasedQuestRewards = 50,
 	PortraitIndex = 39
@@ -77,6 +77,7 @@ INSERT INTO Policy_BuildingClassYieldChanges
 	(PolicyType, BuildingClassType, YieldType, YieldChange)
 VALUES
 	('POLICY_SCHOLASTICISM', 'BUILDINGCLASS_CHANCERY', 'YIELD_SCIENCE', 2),
+	('POLICY_SCHOLASTICISM', 'BUILDINGCLASS_PRINTING_HOUSE', 'YIELD_SCIENCE', 2),
 	('POLICY_SCHOLASTICISM', 'BUILDINGCLASS_CONSTABLE', 'YIELD_SCIENCE', 2);
 
 INSERT INTO Policy_SpecialistExtraYields

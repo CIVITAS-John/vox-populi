@@ -40,11 +40,17 @@ ALTER TABLE Beliefs ADD PressureChangeTradeRoute integer DEFAULT 0;
 -- New Belief Element -- Assign Belief to Specific Civ only
 ALTER TABLE Beliefs ADD CivilizationType text REFERENCES Civilizations (Type);
 
+-- Combat bonus in our lands
+ALTER TABLE Beliefs ADD CombatBonusOwnLands integer DEFAULT 0;
+
 -- Combat bonus v. other religions in our lands
-ALTER TABLE Beliefs ADD CombatVersusOtherReligionOwnLands integer DEFAULT 0;
+ALTER TABLE Beliefs ADD CombatBonusVersusOtherReligionOwnLands integer DEFAULT 0;
+
+-- Combat bonus in their lands
+ALTER TABLE Beliefs ADD CombatBonusTheirLands integer DEFAULT 0;
 
 -- Combat bonus v. other religions in their lands
-ALTER TABLE Beliefs ADD CombatVersusOtherReligionTheirLands integer DEFAULT 0;
+ALTER TABLE Beliefs ADD CombatBonusVersusOtherReligionTheirLands integer DEFAULT 0;
 
 -- Production modifier for units
 ALTER TABLE Beliefs ADD UnitProductionModifier integer DEFAULT 0;
@@ -67,8 +73,21 @@ ALTER TABLE Beliefs ADD ReducePolicyRequirements integer DEFAULT 0;
 -- Increase yields from friendship/alliance for CS sharing your religion by x%
 ALTER TABLE Beliefs ADD CSYieldBonusFromSharedReligion integer DEFAULT 0;
 
--- Increase happiness from owned foreign spies active in other cities
-ALTER TABLE Beliefs ADD HappinessFromForeignSpies integer DEFAULT 0;
+-- Spies gain additional Network Points per Turn
+ALTER TABLE Beliefs ADD EspionageNetworkPoints integer DEFAULT 0;
+
+-- Spies provide Happiness to Holy City when stationed in a city
+ALTER TABLE Beliefs ADD HappinessFromSpies integer DEFAULT 0;
+ALTER TABLE Beliefs ADD HappinessFromForeignSpies integer DEFAULT 0; -- foreign cities only (including Diplomats and City-States)
+
+-- Spies erode pressure from other religions by -(X * Gamespeeds.ReligiousPressureAdjacentCity) per turn
+ALTER TABLE Beliefs ADD SpyPressureErosion integer DEFAULT 0;
 
 -- Decrease inquisitor cost. What it says on the tin ya git.
 ALTER TABLE Beliefs ADD InquisitorCostModifier integer DEFAULT 0;
+
+-- Increases civilian work rate by x%
+ALTER TABLE Beliefs ADD CivilianWorkRate integer DEFAULT 0;
+
+-- Happiness based on Foreign followers. Admits RequiresPeace column to replace deprecated HappinessPerXPeacefulForeignFollowers
+ALTER TABLE Beliefs ADD HappinessPerXForeignFollowers integer DEFAULT 0;

@@ -715,6 +715,10 @@ function RefreshAgents()
 						
 						local count = PopulateSelectionList(Controls.MissionSelectionStack, Game.GetActivePlayer(), city, v);
 							
+						Controls.MissionSelectionStack:CalculateSize();
+						Controls.MissionSelectionStack:ReprocessAnchoring();
+						Controls.MissionSelectionScrollPanel:CalculateInternalSize();
+
 						if(countpassive > 0 or count > 0) then					
 							Controls.ConfirmMissionSelectionButton:SetDisabled(true);
 							Controls.ConfirmMissionSelectionButton:RegisterCallback(Mouse.eLClick, function()
@@ -1191,7 +1195,10 @@ function RefreshTheirCities(selectedAgentIndex, selectedAgentCurrentCityPlayerID
 			if (pPlayer ~= nil) then
 				local pCity = pPlayer:GetCityByID(cityInfo.CityID);
 				if(pCity) then
-					if(not Players[Game.GetActivePlayer()]:CanMoveSpyTo(pCity, selectedAgentIndex)) then
+					if (agent ~= nil) then
+						strCityNameToolTip = Locale.Lookup("TXT_KEY_EO_SPY_ALREADY_IN_CITY", cityInfo.Name, agent.Name);
+						strCityCivToolTip = Locale.Lookup("TXT_KEY_EO_SPY_ALREADY_IN_CITY", cityInfo.Name, agent.Name);
+					elseif(not Players[Game.GetActivePlayer()]:CanMoveSpyTo(pCity, selectedAgentIndex)) then
 						strCityNameToolTip = Locale.Lookup("TXT_KEY_EO_NO_ACTIONS_POSSIBLE");
 						strCityCivToolTip = Locale.Lookup("TXT_KEY_EO_NO_ACTIONS_POSSIBLE");
 					end
@@ -1200,15 +1207,20 @@ function RefreshTheirCities(selectedAgentIndex, selectedAgentCurrentCityPlayerID
 		end
 
 		if (bIsCityState) then
-			local strTraitText = GetCityStateTraitText(cityInfo.PlayerID);
-			local strTraitTT = GetCityStateTraitToolTip(cityInfo.PlayerID);
+			if (selectedAgentIndex ~= nil and agent ~= nil) then
+				strCityNameToolTip = Locale.Lookup("TXT_KEY_EO_SPY_ALREADY_IN_CITY", cityInfo.Name, agent.Name);
+				strCityCivToolTip = Locale.Lookup("TXT_KEY_EO_SPY_ALREADY_IN_CITY", cityInfo.Name, agent.Name);
+			else
+				local strTraitText = GetCityStateTraitText(cityInfo.PlayerID);
+				local strTraitTT = GetCityStateTraitToolTip(cityInfo.PlayerID);
 
-			strCityNameToolTip = Locale.Lookup("TXT_KEY_EO_CITY_NAME_CITY_STATE_TT", cityInfo.Name, strTraitText);
-			strCityNameToolTip = strCityNameToolTip .. "[NEWLINE][NEWLINE]";
-			strCityNameToolTip = strCityNameToolTip .. strTraitTT;
-			strCityCivToolTip = Locale.Lookup("TXT_KEY_EO_CITY_CIV_CITY_STATE_TT", cityInfo.Name, strTraitText);
-			strCityCivToolTip = strCityCivToolTip .. "[NEWLINE][NEWLINE]";
-			strCityCivToolTip = strCityCivToolTip .. strTraitTT;
+				strCityNameToolTip = Locale.Lookup("TXT_KEY_EO_CITY_NAME_CITY_STATE_TT", cityInfo.Name, strTraitText);
+				strCityNameToolTip = strCityNameToolTip .. "[NEWLINE][NEWLINE]";
+				strCityNameToolTip = strCityNameToolTip .. strTraitTT;
+				strCityCivToolTip = Locale.Lookup("TXT_KEY_EO_CITY_CIV_CITY_STATE_TT", cityInfo.Name, strTraitText);
+				strCityCivToolTip = strCityCivToolTip .. "[NEWLINE][NEWLINE]";
+				strCityCivToolTip = strCityCivToolTip .. strTraitTT;
+			end
 
 			local strCityStateTT = Locale.Lookup("TXT_KEY_EO_CITY_STATE_POTENTIAL_TT");
 			strCityStateTT = strCityStateTT .. "[NEWLINE][NEWLINE]";
@@ -1605,12 +1617,12 @@ PopulateSelectionList = function(stackControl, playerID, city, spy)
 			local szHelpString;
 			szDescString = Locale.Lookup(info.Description);
 			szHelpString = Locale.ConvertTextKey(city:GetScaledEventChoiceValue(info.ID, false, spyID, playerID), localizedCityName);
-			
+
 			if (playerID ~= city:GetOwner()) then
 				szHelpString = szHelpString .. "[NEWLINE][NEWLINE]";
-				szHelpString = szHelpString .. Locale.Lookup("TXT_KEY_EO_ID_KILL_CHANCE", info.SpyIDChance, info.SpyKillChance);
+				szHelpString = szHelpString .. Locale.Lookup("TXT_KEY_EO_ID_KILL_CHANCE", player:GetSpyIdentificationChance(info.SpyIDChance), player:GetSpyKillChance(info.SpyKillChance));
 			end
-	
+
 			if(info.NetworkPointsNeeded > 0) then
 				local iNPScaled = GetNetworkPointsScaled(info);
 				instance.Name:LocalizeAndSetText("TXT_KEY_EO_MISSION_COST", iNPScaled, szDescString);
@@ -1632,7 +1644,7 @@ PopulateSelectionList = function(stackControl, playerID, city, spy)
 			-- Disable invalid choices
 			if(not city:IsCityEventChoiceValidEspionage(info.ID, iEventID, spy.AgentID, playerID)) then
 				local szDisabledString = "";
-				if (playerID == city:GetOwner()) then
+				if (playerID == city:GetOwner() and info.ID == spy.SpyFocus) then
 					szDisabledString = Locale.Lookup("TXT_KEY_EO_COUNTERSPY_CANNOT_CHANGE_ACTIVE_FOCUS_TT");
 				else
 					szDisabledString = city:GetDisabledTooltip(info.ID, spy.AgentID, playerID );

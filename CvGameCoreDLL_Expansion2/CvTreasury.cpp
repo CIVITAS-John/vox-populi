@@ -21,18 +21,18 @@
 
 /// Constructor
 CvTreasury::CvTreasury():
+	m_pPlayer(NULL),
 	m_iGold(0),
 	m_iGoldPerTurnFromDiplomacy(0),
 	m_iExpensePerTurnUnitMaintenance(0),
 	m_iCityConnectionGoldTimes100(0),
+	m_iInternalTradeGoldBonus(0),
+	m_iExpensePerTurnFromVassalTax(0),
 	m_iCityConnectionTradeRouteGoldModifier(0),
 	m_iCityConnectionTradeRouteGoldChange(0),
 	m_iBaseBuildingGoldMaintenance(0),
 	m_iBaseImprovementGoldMaintenance(0),
-	m_iLifetimeGrossGoldIncome(0),
-	m_iInternalTradeGoldBonus(0),
-	m_iExpensePerTurnFromVassalTax(0),
-	m_pPlayer(NULL)
+	m_iLifetimeGrossGoldIncome(0)
 {
 }
 
@@ -81,6 +81,7 @@ void CvTreasury::DoGold()
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		VoxRlNoteMaintenanceCharged(m_pPlayer->GetID(), CalculateUnitCost() * 100);
 	int iGoldAfterThisTurn = iGoldChange + GetGoldTimes100();
+	bool bGoldChangeForTurnUpdated = false;
 
 	if (iGoldAfterThisTurn < 0 || m_pPlayer->isMinorCiv())
 	{
@@ -93,17 +94,12 @@ void CvTreasury::DoGold()
 	else
 	{
 		ChangeGoldTimes100(iGoldChange);
+		bGoldChangeForTurnUpdated = iGoldChange > 0; // did ChangeGoldTimes100 update the gold change history?
 	}
 
-	//instant yields are tracked in ChangeGoldTimes100. we ignore expenses (negative values) there.
-	//but here we have to consider a negative gold rate, so fix it after the fact
-	if (iGoldChange < 0)
-	{
-		if (m_GoldChangeForTurnTimes100.size() < (size_t)GC.getGame().getGameTurn())
-			m_GoldChangeForTurnTimes100.push_back(iGoldChange);
-		else
-			m_GoldChangeForTurnTimes100.back() += iGoldChange;
-	}
+	// if ChangeGoldTimes100 above didn't update the gold change history we need to do it here to avoid a missing entry for this turn
+	if (!bGoldChangeForTurnUpdated)
+		RecordGoldChangeForTurn(iGoldChange);
 
 	// Update the amount of gold grossed across lifetime of game
 	int iGrossGoldChange = CalculateGrossGold();
@@ -112,7 +108,7 @@ void CvTreasury::DoGold()
 		m_iLifetimeGrossGoldIncome += iGrossGoldChange;
 	}
 
-	if(m_GoldBalanceForTurnTimes100.size() < (unsigned int) GC.getGame().getGameTurn())
+	if(m_GoldBalanceForTurnTimes100.size() < (size_t)GC.getGame().getElapsedGameTurns()+1)
 	{
 		m_GoldBalanceForTurnTimes100.push_back(GetGoldTimes100());
 	}
@@ -196,12 +192,16 @@ void CvTreasury::ChangeGoldTimes100(int iChange)
 
 	//track the income for each turn (instant yields and regular)
 	if (iChange > 0)
-	{
-		if (m_GoldChangeForTurnTimes100.size() < (size_t)GC.getGame().getGameTurn())
-			m_GoldChangeForTurnTimes100.push_back(iChange);
-		else
-			m_GoldChangeForTurnTimes100.back() += iChange;
-	}
+		RecordGoldChangeForTurn(iChange);
+}
+
+/// Modifies the gold change history entry of the current turn, or creates it if necessary
+void CvTreasury::RecordGoldChangeForTurn(int iChangeTimes100)
+{
+	if (m_GoldChangeForTurnTimes100.size() < (size_t)GC.getGame().getElapsedGameTurns()+1)
+		m_GoldChangeForTurnTimes100.push_back(iChangeTimes100);
+	else
+		m_GoldChangeForTurnTimes100.back() += iChangeTimes100;
 }
 
 // Gold from Cities
@@ -593,7 +593,7 @@ int CvTreasury::CalculateUnitCost(int iUnits)
 	// Vassal bonus to unit maintenance costs
 	if (m_pPlayer->IsVassalOfSomeone()) 
 	{
-		dFinalCost *= 100 - /*10*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT);
+		dFinalCost *= 100 - /*25*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT);
 		dFinalCost /= 100;
 	}
 
@@ -732,7 +732,7 @@ int CvTreasury::AverageIncome100(int iTurns)
 {
 	ASSERT(iTurns > 0, "Invalid number of turns parameter");
 
-	if(m_GoldChangeForTurnTimes100.size() > 0)
+	if(!m_GoldChangeForTurnTimes100.empty())
 	{
 		int iSamples = 0;
 		int iIndex = m_GoldChangeForTurnTimes100.size() - 1;
@@ -1005,7 +1005,7 @@ int CvTreasury::GetVassalGoldMaintenance(TeamTypes eTeam, bool bIncludePopulatio
 
 		if (bIncludeUnitMaintenance)
 		{
-			iExpense += std::max(0, GET_PLAYER(eLoopPlayer).GetTreasury()->GetExpensePerTurnUnitMaintenance() * /*10*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT) / 100);
+			iExpense += std::max(0, GET_PLAYER(eLoopPlayer).GetTreasury()->GetExpensePerTurnUnitMaintenance() * /*25*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT) / 100);
 		}
 
 		if (eTeam == NO_TEAM || eTeam == eLoopTeam)

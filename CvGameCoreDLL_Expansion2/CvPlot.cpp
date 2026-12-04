@@ -36,6 +36,7 @@
 #include "CvTargeting.h"
 #include "VoxDeorumRL/VoxRlCapture.h"
 #include "CvTypes.h"
+#include "Exe/CvExe.h"
 // Include this after all other headers.
 #include "LintFree.h"
 
@@ -111,8 +112,8 @@ FDataStream& operator<<(FDataStream& saveTo, const CvArchaeologyData& readFrom)
 // CvPlot
 //////////////////////////////////////////////////////////////////////////
 CvPlot::CvPlot()
-	: m_syncArchive()
-	, m_szScriptData(NULL)
+	: m_szScriptData(NULL)
+	, m_syncArchive()
 {
 	// Null check required: CvPlot can be constructed during DLL static initialization
 	// (e.g. CvSupportPosition::dummyPlot via gSupportPosStorage) before the game
@@ -151,7 +152,7 @@ void CvPlot::init(int iX, int iY)
 //	--------------------------------------------------------------------------------
 void CvPlot::uninit()
 {
-	SAFE_DELETE_ARRAY(m_szScriptData);
+	SAFE_FREE(&m_szScriptData); // allocated with _strdup in setScriptData
 
 	m_pCenterUnit = NULL;
 
@@ -187,6 +188,7 @@ void CvPlot::reset()
 	m_bNWOfRiver = false;
 	m_bPotentialCityWork = false;
 	m_bPlotLayoutDirty = false;
+	m_bCityArtRepairNeeded = false;
 	m_bLayoutStateWorked = false;
 	m_bImprovementPassable = false;
 	m_bImprovementPillaged = false;
@@ -218,6 +220,7 @@ void CvPlot::reset()
 	m_iUnitPlotGAExperience = 0;
 	m_iPlotChangeMoves = 0;
 	m_iRestoreMoves = 0;
+	m_iFreeMoveAcross = 0;
 	m_eLandmarkCreditMinor = NO_PLAYER;
 	m_ePlayerThatClearedDigHere = NO_PLAYER;
 	m_ePlayerThatDestroyedCityHere = NO_PLAYER;
@@ -658,132 +661,166 @@ void CvPlot::updateCenterUnit()
 	}
 }
 
-
 //	--------------------------------------------------------------------------------
 void CvPlot::verifyUnitValidPlot(PlayerTypes eForSpecificPlayer, bool bWakeUp)
+{
+	verifyUnitValidPlotInternal(eForSpecificPlayer, NULL, bWakeUp);
+}
+
+//	--------------------------------------------------------------------------------
+void CvPlot::verifyUnitValidPlot(vector<TeamTypes>& vAffectedTeams, bool bWakeUp)
+{
+	verifyUnitValidPlotInternal(NO_PLAYER, &vAffectedTeams, bWakeUp);
+}
+
+//	--------------------------------------------------------------------------------
+void CvPlot::verifyUnitValidPlotInternal(PlayerTypes eForSpecificPlayer, vector<TeamTypes>* pvAffectedTeams, bool bWakeUp)
 {
 	vector<IDInfo> oldUnitList;
 
 	IDInfo* pUnitNode = headUnitNode();
-	while(pUnitNode != NULL)
+	while (pUnitNode != NULL)
 	{
 		oldUnitList.push_back(*pUnitNode);
 		pUnitNode = nextUnitNode(pUnitNode);
 	}
 
-	for(size_t iVectorLoop = 0; iVectorLoop < oldUnitList.size(); ++iVectorLoop)
+	for (size_t iVectorLoop = 0; iVectorLoop < oldUnitList.size(); ++iVectorLoop)
 	{
 		CvUnit* pLoopUnit = GetPlayerUnit(oldUnitList[iVectorLoop]);
-		if(pLoopUnit != NULL)
-		{
-			if (eForSpecificPlayer == NO_PLAYER || pLoopUnit->getOwner() == eForSpecificPlayer)
-			{
-				if (!pLoopUnit->isDelayedDeath())
-				{
-					if (pLoopUnit->atPlot(*this))
-					{
-						//if plot ownership changes we want to make sure that human units
-						//which would suffer attrition or cause annoyance are woken up
-						if (bWakeUp)
-							pLoopUnit->SetActivityType(ACTIVITY_AWAKE);
+		if (pLoopUnit == NULL || pLoopUnit->isDelayedDeath())
+			continue;
 
-						if (!(pLoopUnit->isCargo()))
-						{
-							if (!(pLoopUnit->isInCombat()))
-							{
-								if (!pLoopUnit->canEndTurnAtPlot(this))
-								{
-									if (!pLoopUnit->jumpToNearestValidPlot())
-										pLoopUnit->kill(true);
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+		if (eForSpecificPlayer != NO_PLAYER && pLoopUnit->getOwner() != eForSpecificPlayer)
+			continue;
+
+		if (pvAffectedTeams != NULL && std::find(pvAffectedTeams->begin(), pvAffectedTeams->end(), pLoopUnit->getTeam()) == pvAffectedTeams->end())
+			continue;
+
+		if (!pLoopUnit->atPlot(*this))
+			continue;
+
+		// if plot ownership changes we want to make sure that human units which would suffer attrition or cause annoyance are woken up
+		if (bWakeUp)
+			pLoopUnit->SetActivityType(ACTIVITY_AWAKE);
+
+		if (pLoopUnit->isCargo() || pLoopUnit->isInCombat())
+			continue;
+
+		if (pLoopUnit->canEndTurnAtPlot(this))
+			continue;
+
+		if (!pLoopUnit->jumpToNearestValidPlot())
+			pLoopUnit->kill(true);
 	}
 
 	// Unit not allowed in a plot owned by someone?
-	if(isOwned())
+	if (isOwned())
 	{
-		for(size_t iVectorLoop = 0; iVectorLoop < oldUnitList.size(); ++iVectorLoop)
+		for (size_t iVectorLoop = 0; iVectorLoop < oldUnitList.size(); ++iVectorLoop)
 		{
 			CvUnit* pLoopUnit = GetPlayerUnit(oldUnitList[iVectorLoop]);
-			if(pLoopUnit != NULL)
-			{
-				if(!pLoopUnit->isDelayedDeath())
-				{
-					if(pLoopUnit->atPlot(*this))  // it may have jumped
-					{
-						if(!(pLoopUnit->isInCombat()))
-						{
-							if(pLoopUnit->getTeam() != getTeam()) // && getTeam() == NO_TEAM)// || !GET_TEAM(getTeam()).isVassal(pLoopUnit->getTeam())))
-							{
-								if(isVisibleEnemyUnit(pLoopUnit))
-								{
-									if(!(pLoopUnit->isInvisible(getTeam(), false)))
-									{
-										if (!pLoopUnit->jumpToNearestValidPlot())
-											pLoopUnit->kill(true);
-									}
-								}
-							}
-						}
-					}
-				}
-			}
+			if (pLoopUnit == NULL || pLoopUnit->isDelayedDeath())
+				continue;
+
+			if (eForSpecificPlayer != NO_PLAYER && pLoopUnit->getOwner() != eForSpecificPlayer)
+				continue;
+
+			if (pvAffectedTeams != NULL && std::find(pvAffectedTeams->begin(), pvAffectedTeams->end(), pLoopUnit->getTeam()) == pvAffectedTeams->end())
+				continue;
+
+			if (!pLoopUnit->atPlot(*this))  // it may have jumped
+				continue;
+
+			if (pLoopUnit->isInCombat())
+				continue;
+
+			if (pLoopUnit->getTeam() == getTeam()) // && getTeam() == NO_TEAM)// || !GET_TEAM(getTeam()).isVassal(pLoopUnit->getTeam())))
+				continue;
+
+			if (!isVisibleEnemyUnit(pLoopUnit))
+				continue;
+
+			if (pLoopUnit->isInvisible(getTeam(), false))
+				continue;
+
+			if (!pLoopUnit->jumpToNearestValidPlot())
+				pLoopUnit->kill(true);
 		}
 	}
 #if defined(MOD_GLOBAL_STACKING_RULES)
 	else
 	{
-		for(size_t iVectorLoop = 0; iVectorLoop < oldUnitList.size(); ++iVectorLoop)
+		for (size_t iVectorLoop = 0; iVectorLoop < oldUnitList.size(); ++iVectorLoop)
 		{
 			CvUnit* pLoopUnit = GetPlayerUnit(oldUnitList[iVectorLoop]);
-			if(pLoopUnit != NULL)
+			if (pLoopUnit == NULL)
+				continue;
+
+			if (pLoopUnit->isDelayedDeath())
+				continue;
+
+			if (!pLoopUnit->atPlot(*this))  // it may have jumped
+				continue;
+
+			if (pLoopUnit->isInCombat())
+				continue;
+
+			for (size_t iVectorLoop2 = iVectorLoop+1; iVectorLoop2 < oldUnitList.size(); ++iVectorLoop2)
 			{
-				if(!pLoopUnit->isDelayedDeath())
+				CvUnit* pLoopUnit2 = GetPlayerUnit(oldUnitList[iVectorLoop2]);
+				if (pLoopUnit2 == NULL || pLoopUnit2->isDelayedDeath())
+					continue;
+
+				if (!pLoopUnit2->atPlot(*this))  // it may have jumped
+					continue;
+
+				if (pLoopUnit2->isInCombat())
+					continue;
+
+				if (!atWar(pLoopUnit->getTeam(), pLoopUnit2->getTeam()))
+					continue;
+
+				bool bLoopUnitMatches = true;
+				bool bLoopUnit2Matches = true;
+
+				if (eForSpecificPlayer != NO_PLAYER)
 				{
-					if(pLoopUnit->atPlot(*this))  // it may have jumped
-					{
-						if(!(pLoopUnit->isInCombat()))
-						{
-							for(size_t iVectorLoop2 = iVectorLoop+1; iVectorLoop2 < oldUnitList.size(); ++iVectorLoop2)
-							{
-								CvUnit* pLoopUnit2 = GetPlayerUnit(oldUnitList[iVectorLoop2]);
-								if(pLoopUnit2 != NULL)
-								{
-									if(!pLoopUnit2->isDelayedDeath())
-									{
-										if(pLoopUnit2->atPlot(*this))  // it may have jumped
-										{
-											if(!(pLoopUnit2->isInCombat()))
-											{
-												if(atWar(pLoopUnit->getTeam(), pLoopUnit2->getTeam()))
-												{
-													// We have to evict the weaker of pLoopUnit and pLoopUnit2
-													if (pLoopUnit->GetPower() < pLoopUnit2->GetPower())
-													{
-														CUSTOMLOG("Evicting player %i's %s at (%i, %i)", pLoopUnit->getOwner(), pLoopUnit->getName().c_str(), getX(), getY());
-														if (!pLoopUnit->jumpToNearestValidPlot())
-															pLoopUnit->kill(true);
-													}
-													else
-													{
-														CUSTOMLOG("Evicting player %i's %s at (%i, %i)", pLoopUnit2->getOwner(), pLoopUnit2->getName().c_str(), getX(), getY());
-														if (!pLoopUnit2->jumpToNearestValidPlot())
-															pLoopUnit2->kill(true);
-													}
-												}
-											}
-										}
-									}
-								}
-							}
-						}
-					}
+					bLoopUnitMatches = (pLoopUnit->getOwner() == eForSpecificPlayer);
+					bLoopUnit2Matches = (pLoopUnit2->getOwner() == eForSpecificPlayer);
 				}
+
+				if (pvAffectedTeams != NULL)
+				{
+					bLoopUnitMatches = (std::find(pvAffectedTeams->begin(), pvAffectedTeams->end(), pLoopUnit->getTeam()) != pvAffectedTeams->end());
+					bLoopUnit2Matches = (std::find(pvAffectedTeams->begin(), pvAffectedTeams->end(), pLoopUnit2->getTeam()) != pvAffectedTeams->end());
+				}
+
+				if (!bLoopUnitMatches && !bLoopUnit2Matches)
+					continue;
+
+				CvUnit* pEvictedUnit = NULL;
+
+				if (bLoopUnitMatches && bLoopUnit2Matches)
+				{
+					// We have to evict the weaker of pLoopUnit and pLoopUnit2
+					if (pLoopUnit->GetPower() < pLoopUnit2->GetPower())
+						pEvictedUnit = pLoopUnit;
+					else
+						pEvictedUnit = pLoopUnit2;
+				}
+				else if (bLoopUnitMatches)
+				{
+					pEvictedUnit = pLoopUnit;
+				}
+				else
+				{
+					pEvictedUnit = pLoopUnit2;
+				}
+
+				CUSTOMLOG("Evicting player %i's %s at (%i, %i)", pEvictedUnit->getOwner(), pEvictedUnit->getName().c_str(), getX(), getY());
+				if (!pEvictedUnit->jumpToNearestValidPlot())
+					pEvictedUnit->kill(true);
 			}
 		}
 	}
@@ -1250,10 +1287,15 @@ void CvPlot::updateWaterFlags() const
 
 		if(pLoopPlot != NULL)
 		{
-			if(pLoopPlot->isLake())
+			// Don't use the neighbor's cached lake flag, it may not be updated yet when looping over all plots
+			if(pLoopPlot->isWater())
 			{
-				m_bIsFreshwater = true;
-				return;
+				CvLandmass* pLandmass = GC.getMap().getLandmassById(pLoopPlot->getLandmass());
+				if(pLandmass && pLandmass->isLake())
+				{
+					m_bIsFreshwater = true;
+					return;
+				}
 			}
 
 			FeatureTypes feature_type = pLoopPlot->getFeatureType();
@@ -2259,12 +2301,7 @@ bool CvPlot::CanMaybeSeePlot(const CvPlot* pPlot, TeamTypes eTeam) const
 	dy = dyWrap(dy);
 
 	//check if anything blocking the plot
-	if (CvTargeting::CanMaybeSeeDisplacementPlot(startX, startY, dx, dy, seeFromLevel(eTeam), eTeam))
-	{
-		return true;
-	}
-
-	return false;
+	return CvTargeting::CanMaybeSeeDisplacementPlot(startX, startY, dx, dy, seeFromLevel(eTeam), eTeam);
 }
 
 //	--------------------------------------------------------------------------------
@@ -2573,17 +2610,15 @@ bool CvPlot::canHaveImprovement(ImprovementTypes eImprovement, PlayerTypes ePlay
 
 	if (pkImprovementInfo->IsMountainsMakesValid() && isMountain())
 	{
-		return true;
+		bValid = true;
 	}
-	
-	bValid = false;
 
 	if(isCity())
 	{
 		return false;
 	}
 
-	if(!isValidMovePlot(ePlayer))
+	if(!isValidMovePlot(ePlayer) && !(isMountain() && ePlayer != NO_PLAYER && GET_PLAYER(ePlayer).WorkersMountainPass()))
 	{
 		return false;
 	}
@@ -2601,7 +2636,7 @@ bool CvPlot::canHaveImprovement(ImprovementTypes eImprovement, PlayerTypes ePlay
 		}
 	}
 
-	ResourceTypes thisResource = getResourceType( ePlayer!=NO_PLAYER ? GET_PLAYER(ePlayer).getTeam() : NO_TEAM );
+	ResourceTypes thisResource = getResourceType( ePlayer != NO_PLAYER ? GET_PLAYER(ePlayer).getTeam() : NO_TEAM );
 	// The functionality of this line is different in Civ 4: in that game a "Valid" Resource ALLOWS an Improvement on a Tile.  In Civ 5 this makes a Resource REQUIRE a certain Improvement
 	if(thisResource != NO_RESOURCE)
 	{
@@ -3153,48 +3188,55 @@ bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible,
 				// Gifts for minors can ignore borders requirements
 				if(bTestPlotOwner)
 				{
-					// Outside Borders - Can be built in or outside our lands, but not in other lands
+					// Outside Borders - Can be built in or outside our lands
+					// Can be built in other lands if IsInEnemyTerritory is true
 					if(GC.getImprovementInfo(eImprovement)->IsOutsideBorders())
 					{
-						if (getTeam() != eTeam && getTeam() != NO_TEAM)
+						if (!GC.getImprovementInfo(eImprovement)->IsInEnemyTerritory() && getTeam() != eTeam && getTeam() != NO_TEAM)
 						{
 							if (toolTipSink && !toolTipSink->empty())
 								(*toolTipSink) += "[NEWLINE]";
 							GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_OUTSIDE_TERRITORY", GC.getImprovementInfo(eImprovement)->GetDescription());
-							if (toolTipSink == NULL) return false;
+							if (toolTipSink == NULL)
+								return false;
 							bPlotCanBuild = false;
 						}
 					}
 					// In Adjacent Friendly - Can be built in or adjacent to our lands
 					else if (GC.getImprovementInfo(eImprovement)->IsInAdjacentFriendly())
 					{
-						//citadels only in adjacent _unowned_ territory
-						if (getTeam() == NO_TEAM)
+						if (getTeam() != eTeam)
 						{
 							if (!isAdjacentTeam(eTeam, false))
 							{
 								if (toolTipSink && !toolTipSink->empty())
 									(*toolTipSink) += "[NEWLINE]";
 								GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_NOT_IN_ADJACENT_TERRITORY", GC.getImprovementInfo(eImprovement)->GetDescription());
-								if (toolTipSink == NULL) return false;
+								if (toolTipSink == NULL)
+									return false;
 								bPlotCanBuild = false;
 							}
-						}
-						else if (getTeam() != eTeam)
-						{
-							bool bBlocked = true;
-							if (GC.getImprovementInfo(eImprovement)->GetCultureBombRadius() > 0 && GET_PLAYER(ePlayer).IsCultureBombForeignTerritory())
+
+							if (getTeam() != NO_TEAM)
 							{
-								if (!IsStealBlockedByImprovement() && isAdjacentTeam(eTeam, false))
-									bBlocked = false;
-							}
-							if (bBlocked)
-							{
-								if (toolTipSink && !toolTipSink->empty())
-									(*toolTipSink) += "[NEWLINE]";
-								GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_NOT_IN_ADJACENT_TERRITORY", GC.getImprovementInfo(eImprovement)->GetDescription());
-								if (toolTipSink == NULL) return false;
-								bPlotCanBuild = false;
+								if (!GC.getImprovementInfo(eImprovement)->IsInEnemyTerritory() && (GC.getImprovementInfo(eImprovement)->GetCultureBombRadius() == 0 || !GET_PLAYER(ePlayer).IsCultureBombForeignTerritory()))
+								{
+									if (toolTipSink && !toolTipSink->empty())
+										(*toolTipSink) += "[NEWLINE]";
+									GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_NOT_IN_ENEMY_TERRITORY", GC.getImprovementInfo(eImprovement)->GetDescription());
+									if (toolTipSink == NULL)
+                    return false;
+									bPlotCanBuild = false;
+								}
+								else if (IsStealBlockedByImprovement())
+								{
+									if (toolTipSink && !toolTipSink->empty())
+										(*toolTipSink) += "[NEWLINE]";
+									GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_TILE_IMPROVEMENT");
+									if (toolTipSink == NULL)
+                    return false;
+									bPlotCanBuild = false;
+								}
 							}
 						}
 					}
@@ -3222,16 +3264,19 @@ bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible,
 							if (toolTipSink && !toolTipSink->empty())
 								(*toolTipSink) += "[NEWLINE]";
 							GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_NOT_IN_CITY_STATE_TERRITORY", GC.getImprovementInfo(eImprovement)->GetDescription());
-							if (toolTipSink == NULL) return false;
+							if (toolTipSink == NULL)
+								return false;
 							bPlotCanBuild = false;
 						}
 					}
 					else if(getTeam() != eTeam)
-					{//only buildable in own culture
+					{
+						//only buildable in own culture
 						if (toolTipSink && !toolTipSink->empty())
 							(*toolTipSink) += "[NEWLINE]";
 						GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_BUILD_BLOCKED_OUTSIDE_TERRITORY", GC.getImprovementInfo(eImprovement)->GetDescription());
-						if (toolTipSink == NULL) return false;
+						if (toolTipSink == NULL)
+							return false;
 						bPlotCanBuild = false;
 					}
 				}
@@ -3644,23 +3689,40 @@ bool CvPlot::HasAirCover(PlayerTypes eDefendingPlayer) const
 	if (eDefendingPlayer == NO_PLAYER)
 		return false;
 
-	CvPlayerAI& kPlayer = GET_PLAYER(eDefendingPlayer);
-	const std::vector<std::pair<int, int>>& possibleUnits = kPlayer.GetPossibleInterceptors();
-	for (std::vector<std::pair<int, int>>::const_iterator it = possibleUnits.begin(); it != possibleUnits.end(); ++it)
+	int iX = getX();
+	int iY = getY();
+	CvPlayer& kPlayer = GET_PLAYER(eDefendingPlayer);
+	const vector<PlayerTypes>& vEnemies = kPlayer.GetPlayersAtWarWith();
+	const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kPlayer.GetAreaEffectUnits();
+	for (vector<SAreaEffectUnitInfo>::const_iterator it = vAreaEffectUnits.begin(); it != vAreaEffectUnits.end(); ++it)
 	{
-		CvPlot* pInterceptorPlot = GC.getMap().plotByIndexUnchecked(it->second);
-		CvUnit* pInterceptorUnit = kPlayer.getUnit(it->first);
-
-		if (!pInterceptorUnit || pInterceptorUnit->isDelayedDeath())
+		// Distance check
+		int iPlotDistance = plotDistance(iX, iY, it->iX, it->iY);
+		if (iPlotDistance > it->iInterceptRange)
 			continue;
 
-		// Must not have already intercepted this turn
-		if (!pInterceptorUnit->canInterceptNow())
-			continue;
+		// Is this unit jammed?
+		if (it->eDomain == DOMAIN_LAND)
+		{
+			CvPlot* pInterceptorPlot = GC.getMap().plotUnchecked(it->iX, it->iY);
 
-		// Test range
-		int iDistance = plotDistance(*pInterceptorPlot, *this);
-		if (iDistance <= pInterceptorUnit->GetAirInterceptRange())
+			bool bJammed = false;
+			for (CivsList::const_iterator it2 = vEnemies.begin(); it2 != vEnemies.end(); ++it2)
+			{
+				if (pInterceptorPlot->IsJammingActive(*it2))
+				{
+					bJammed = true;
+					break;
+				}
+			}
+
+			if (bJammed)
+				continue;
+		}
+
+		// Can this unit intercept right now?
+		CvUnit* pInterceptorUnit = kPlayer.getUnit(it->iUnitID);
+		if (pInterceptorUnit->canInterceptNow())
 			return true;
 	}
 
@@ -3682,61 +3744,100 @@ CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* p
 	bool bLandInterceptorsOnly /*false*/, bool bVisibleInterceptorsOnly /*false*/, int* piNumPossibleInterceptors,
 	const std::map<int, int>* pInterceptionsUsed) const
 {
-	if (eAttackingPlayer == NO_PLAYER)
-		return NULL;
-
+	PRECONDITION(eAttackingPlayer != NO_PLAYER, "eAttackingPlayer is not assigned a valid value");
 	VALIDATE_OBJECT();
-	CvUnit* pBestUnit = 0;
+
+	if (piNumPossibleInterceptors)
+		*piNumPossibleInterceptors = 0;
+
+	CvPlayer& kAttackingPlayer = GET_PLAYER(eAttackingPlayer);
+	CvTeam& kAttackingTeam = GET_TEAM(kAttackingPlayer.getTeam());
+	const CivsList& vTeammates = kAttackingTeam.getPlayers();
+
+	int iX = getX();
+	int iY = getY();
+	CvUnit* pBestUnit = NULL;
 	int iBestValue = 0;
 	int iBestDistance = INT_MAX;
 
 	// Loop through all players' Units (that we're at war with) to see if they can intercept
-	// Note that the barbarians are not included here, to they can never intercept
-	const std::vector<PlayerTypes>& vEnemies = GET_PLAYER(eAttackingPlayer).GetPlayersAtWarWith();
-
-	for(size_t iI = 0; iI < vEnemies.size(); iI++)
+	// Note that the barbarians are not included here, so they can never intercept
+	const std::vector<PlayerTypes>& vEnemies = kAttackingPlayer.GetPlayersAtWarWith();
+	for (CivsList::const_iterator it = vEnemies.begin(); it != vEnemies.end(); ++it)
 	{
-		CvPlayerAI& kLoopPlayer = GET_PLAYER(vEnemies[iI]);
-		TeamTypes eLoopTeam = kLoopPlayer.getTeam();
+		CvPlayer& kLoopPlayer = GET_PLAYER(*it);
 
-		//stealth unit? no intercept
-		if(pAttackingUnit && pAttackingUnit->isInvisible(eLoopTeam, false, false))
+		// Stealth unit? no intercept
+		if (pAttackingUnit && pAttackingUnit->isInvisible(kLoopPlayer.getTeam(), false, false))
+			continue;
+			
+		// Do not violate neutral players' airspace
+		if (isOwned() && !kLoopPlayer.IsAtWarWith(getOwner()) && !IsFriendlyTerritory(*it))
 			continue;
 
-		const std::vector<std::pair<int, int>>& possibleUnits = kLoopPlayer.GetPossibleInterceptors();
-		for (std::vector<std::pair<int, int>>::const_iterator it = possibleUnits.begin(); it != possibleUnits.end(); ++it)
+		const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kLoopPlayer.GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator it2 = vAreaEffectUnits.begin(); it2 != vAreaEffectUnits.end(); ++it2)
 		{
-			CvPlot* pInterceptorPlot = GC.getMap().plotByIndexUnchecked(it->second);
-			if (bVisibleInterceptorsOnly && !pInterceptorPlot->isVisible(GET_PLAYER(eAttackingPlayer).getTeam()))
+			// Doing the easy checks first
+			int iValue = it2->iInterceptValue;
+			if (!piNumPossibleInterceptors && iValue < iBestValue)
 				continue;
 
-			//first a very rough distance check to avoid expensive unit lookup
-			int iDistance = plotDistance(*pInterceptorPlot, *this);
-			if (iDistance > 11)
+			if (bLandInterceptorsOnly && it2->eDomain != DOMAIN_LAND)
 				continue;
 
-			CvUnit* pInterceptorUnit = kLoopPlayer.getUnit(it->first);
-			if (!pInterceptorUnit || pInterceptorUnit->isDelayedDeath())
+			int iPlotDistance = plotDistance(iX, iY, it2->iX, it2->iY);
+			if (it2->iInterceptRange == 0 || iPlotDistance > it2->iInterceptRange)
 				continue;
 
-			// Vox Deorum: apply forecast spends through the shared eligibility and ranking rules.
-			int iExtraInterceptionsUsed = 0;
+			if (!piNumPossibleInterceptors && iValue == iBestValue && iPlotDistance > iBestDistance)
+				continue;
+
+			/* The slower checks are below */
+
+			// Is the plot visible?
+			CvPlot* pInterceptorPlot = GC.getMap().plotUnchecked(it2->iX, it2->iY);
+			if (bVisibleInterceptorsOnly && !pInterceptorPlot->isVisible(kAttackingPlayer.getTeam()))
+				continue;
+
+			// Is the plot jammed by us?
+			if (it2->eDomain == DOMAIN_LAND)
+			{
+				bool bJammed = false;
+				for (CivsList::const_iterator it3 = vTeammates.begin(); it3 != vTeammates.end(); ++it3)
+				{
+					if (pInterceptorPlot->IsJammingActive(*it3))
+					{
+						bJammed = true;
+						break;
+					}
+				}
+
+				if (bJammed)
+					continue;
+			}
+
+			// Can this unit intercept right now?
+			CvUnit* pInterceptorUnit = kLoopPlayer.getUnit(it2->iUnitID);
+			if (!pInterceptorUnit || pInterceptorUnit->isDelayedDeath() || !pInterceptorUnit->canInterceptNow())
+				continue;
+
+			// Vox Deorum: an earlier forecast strike may already have spent this interception.
 			if (pInterceptionsUsed)
 			{
-				std::map<int, int>::const_iterator used = pInterceptionsUsed->find(pInterceptorUnit->GetID());
-				if (used != pInterceptionsUsed->end())
-					iExtraInterceptionsUsed = used->second;
+				std::map<int, int>::const_iterator used = pInterceptionsUsed->find(it2->iUnitID);
+				if (used != pInterceptionsUsed->end() &&
+					pInterceptorUnit->getMadeInterceptionCount() + used->second >= pInterceptorUnit->GetNumInterceptions())
+					continue;
 			}
-			int iValue = GetInterceptorValue(pInterceptorUnit, iDistance, bLandInterceptorsOnly, 0, iExtraInterceptionsUsed);
-			if (iValue < 0)
-				continue;
 
-			if (iValue>0 && piNumPossibleInterceptors)
+			// All checks passed, increment the interceptor count and save the best score
+			if (piNumPossibleInterceptors)
 				(*piNumPossibleInterceptors)++;
 
-			if( iValue>iBestValue || (iValue==iBestValue && iDistance<iBestDistance) )
+			if (iValue > iBestValue || (iValue == iBestValue && iPlotDistance < iBestDistance))
 			{
-				iBestDistance = iDistance;
+				iBestDistance = iPlotDistance;
 				iBestValue = iValue;
 				pBestUnit = pInterceptorUnit;
 			}
@@ -3751,7 +3852,7 @@ CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* p
 int CvPlot::GetInterceptorValue(const CvUnit* pInterceptorUnit, int iDistance, bool bLandInterceptorsOnly, int iExtraDamage, int iExtraInterceptionsUsed) const
 {
 	// Must not have already intercepted this turn
-	if (!pInterceptorUnit->canIntercept() || pInterceptorUnit->getMadeInterceptionCount() + iExtraInterceptionsUsed >= pInterceptorUnit->GetNumInterceptions())
+	if (!pInterceptorUnit->plot() || pInterceptorUnit->isDelayedDeath() || !pInterceptorUnit->canIntercept() || pInterceptorUnit->getMadeInterceptionCount() + iExtraInterceptionsUsed >= pInterceptorUnit->GetNumInterceptions())
 		return -1;
 
 	// Check conditions
@@ -3765,20 +3866,10 @@ int CvPlot::GetInterceptorValue(const CvUnit* pInterceptorUnit, int iDistance, b
 	if (isOwned() && !kInterceptorOwner.IsAtWarWith(getOwner()) && !IsFriendlyTerritory(kInterceptorOwner.GetID()))
 		return -1;
 
-	int iHitPoints = pInterceptorUnit->GetCurrHitPoints() - iExtraDamage;
-	if (iExtraDamage > 0 && iHitPoints <= 0)
+	if (iExtraDamage > 0 && iExtraDamage >= pInterceptorUnit->GetCurrHitPoints())
 		return -1;
 
-	// we're fine with truncation here; take promotions boosting intercept strength into account
-	// Vox Deorum: the simulation's planned damage also weakens the interceptor's strength, as it will in execution
-	int attackStrength = (pInterceptorUnit->GetBestAttackStrength(iExtraDamage) * (100 + pInterceptorUnit->GetInterceptionCombatModifier())) / 100;
-
-	// interceptionProbability contains product of actual intercept chance and health percentage; lets be careful with air units at low health in case of air sweeps
-	int healthFactor = (pInterceptorUnit->getInterceptChance() * iHitPoints) / pInterceptorUnit->GetMaxHitPoints();
-	if (pInterceptorUnit->getDomainType() == DOMAIN_AIR)
-		healthFactor = (healthFactor * (iHitPoints * 100) / pInterceptorUnit->GetMaxHitPoints()) / 100;
-
-	return attackStrength * healthFactor;
+	return pInterceptorUnit->GetAirInterceptionValue(iExtraDamage);
 }
 
 CvCity* CvPlot::GetNukeInterceptor(PlayerTypes eAttackingPlayer) const
@@ -3834,7 +3925,8 @@ int CvPlot::getUnitPower(PlayerTypes eOwner) const
 		pLoopUnit = GetPlayerUnit(*pUnitNode);
 		pUnitNode = nextUnitNode(pUnitNode);
 
-		if(!pLoopUnit) continue;
+		if(!pLoopUnit)
+			continue;
 
 		if((eOwner == NO_PLAYER) || (pLoopUnit->getOwner() == eOwner))
 		{
@@ -3860,31 +3952,32 @@ int CvPlot::GetEffectiveFlankingBonus(const CvUnit* pUnit, const CvUnit* pOtherU
 	const CvPlot* pOtherPlot = pOtherUnitPlot ? pOtherUnitPlot : pOtherUnit->plot();
 
 	//our units are the enemy's enemies ...
-	int iNumUnitsAdjacentToOther = pOtherPlot->GetNumEnemyUnitsAdjacent( pOtherUnit->getTeam(), pOtherUnit->getDomainType(), pUnit, true);
-	int iNumUnitsAdjacentToHere = GetNumEnemyUnitsAdjacent( pUnit->getTeam(), pUnit->getDomainType(), pOtherUnit, true);
+	int iFlankModifier = 0;
+	int iNumUnitsAdjacentToOther = pOtherPlot->GetNumEnemyUnitsAdjacent(pOtherUnit->getTeam(), pOtherUnit->getDomainType(), pUnit, true, pUnit->getTeam(), false, &iFlankModifier);
+	int iNumUnitsAdjacentToHere = GetNumEnemyUnitsAdjacent(pUnit->getTeam(), pUnit->getDomainType(), pOtherUnit, true);
 
-	return GetFlankingBonusFromCounts(pUnit, pOtherUnit, iNumUnitsAdjacentToOther, iNumUnitsAdjacentToHere);
+	return GetFlankingBonusFromCounts(pUnit, pOtherUnit, iNumUnitsAdjacentToOther, iNumUnitsAdjacentToHere, iFlankModifier);
 }
 
 // Vox Deorum: the flanking bonus of pUnit against pOtherUnit when iOurFlankers flank the other unit and iTheirFlankers flank pUnit
-int CvPlot::GetFlankingBonusFromCounts(const CvUnit* pUnit, const CvUnit* pOtherUnit, int iOurFlankers, int iTheirFlankers)
+int CvPlot::GetFlankingBonusFromCounts(const CvUnit* pUnit, const CvUnit* pOtherUnit, int iOurFlankers, int iTheirFlankers, int iFlankModifier)
 {
 	if (!pUnit || !pOtherUnit)
 		return 0;
 
 	if (iOurFlankers > iTheirFlankers)
-		return (pUnit->GetFlankAttackModifier() + /*10*/ GD_INT_GET(BONUS_PER_ADJACENT_FRIEND)) * (iOurFlankers - iTheirFlankers);
+		return (pUnit->GetFlankAttackModifier() + /*10*/ GD_INT_GET(BONUS_PER_ADJACENT_FRIEND)) * (iOurFlankers - iTheirFlankers) + iFlankModifier;
 
 	return 0;
 }
 
 // Vox Deorum: the ranged flanking bonus when iFlankers flank the defender; the attacker's own flankers are never subtracted
-int CvPlot::GetFlankingBonusAtRangeFromCount(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit, int iFlankers)
+int CvPlot::GetFlankingBonusAtRangeFromCount(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit, int iFlankers, int iFlankModifier)
 {
 	if (!pAttackingUnit || !pDefendingUnit)
 		return 0;
 
-	return (pAttackingUnit->GetFlankAttackModifier() + /*10*/ GD_INT_GET(BONUS_PER_ADJACENT_FRIEND)) * iFlankers;
+	return (pAttackingUnit->GetFlankAttackModifier() + /*10*/ GD_INT_GET(BONUS_PER_ADJACENT_FRIEND)) * iFlankers + iFlankModifier;
 }
 
 int CvPlot::GetEffectiveFlankingBonusAtRange(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit) const
@@ -3895,9 +3988,10 @@ int CvPlot::GetEffectiveFlankingBonusAtRange(const CvUnit* pAttackingUnit, const
 		return 0;
 
 	// ranged units can't get flanked when they attack, but their target can be
-	int iNumUnitsAdjacentToHere = GetNumEnemyUnitsAdjacent( pDefendingUnit->getTeam(), pDefendingUnit->getDomainType(), pAttackingUnit, true);
+	int iFlankModifier = 0;
+	int iNumUnitsAdjacentToHere = GetNumEnemyUnitsAdjacent(pDefendingUnit->getTeam(), pDefendingUnit->getDomainType(), pAttackingUnit, true, pAttackingUnit->getTeam(), false, &iFlankModifier);
 
-	return GetFlankingBonusAtRangeFromCount(pAttackingUnit, pDefendingUnit, iNumUnitsAdjacentToHere);
+	return GetFlankingBonusAtRangeFromCount(pAttackingUnit, pDefendingUnit, iNumUnitsAdjacentToHere, iFlankModifier);
 }
 
 //	--------------------------------------------------------------------------------
@@ -4096,7 +4190,7 @@ bool CvPlot::IsAdjacentOwnedByUnfriendly(PlayerTypes ePlayer, vector<PlayerTypes
 		}
 	}
 
-	if (adjacentPlayers.size() > 0)
+	if (!adjacentPlayers.empty())
 	{
 		if (GET_PLAYER(ePlayer).isBarbarian())
 			return true;
@@ -5600,29 +5694,6 @@ bool CvPlot::isValidRoute(const CvUnit* pUnit) const
 }
 
 //	--------------------------------------------------------------------------------
-void CvPlot::SetCityConnection(PlayerTypes ePlayer, bool bActive, bool bIndustrial)
-{
-	if (ePlayer == NO_PLAYER)
-		return;
-
-	if( GET_PLAYER(ePlayer).UpdateCityConnection(this,bActive,bIndustrial) )
-	{
-		for(int iI = 0; iI < MAX_TEAMS; ++iI)
-		{
-			if ( GET_TEAM((TeamTypes)iI).isObserver() || ((GET_TEAM((TeamTypes)iI).isAlive()) && GC.getGame().getActiveTeam() == (TeamTypes)iI) )
-			{
-				if(isVisible((TeamTypes)iI))
-				{
-					setLayoutDirty(true);
-				}
-			}
-		}
-		updateYield();
-	}
-}
-
-
-//	--------------------------------------------------------------------------------
 bool CvPlot::IsCityConnection(PlayerTypes ePlayer, bool bIndustrial) const
 {
 	if (ePlayer == NO_PLAYER)
@@ -5632,7 +5703,7 @@ bool CvPlot::IsCityConnection(PlayerTypes ePlayer, bool bIndustrial) const
 	if (ePlayer == NO_PLAYER)
 		return false;
 
-	return GET_PLAYER(ePlayer).IsCityConnectionPlot(this, bIndustrial);
+	return GET_PLAYER(ePlayer).GetCityConnections()->IsPlotCityConnection(this, bIndustrial);
 }
 
 //	--------------------------------------------------------------------------------
@@ -6828,7 +6899,9 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 			}
 
 			// Remove Resource Quantity from total
-			bool bIgnoreTechPrereq = IsImprovedByGiftFromMajor();
+			// A tile improvement gifted by a major gives its resource to the city-state even before the city-state can see it.
+			// Any other owner only ever got the resources it could see (see "Add Resource Quantity to total" below).
+			bool bIgnoreTechPrereq = IsImprovedByGiftFromMajor() && GET_PLAYER(eOldOwner).isMinorCiv();
 			if (getResourceType(eOldTeam, bIgnoreTechPrereq) != NO_RESOURCE)
 			{
 				// For city plots, we need to check if there was a city here, since the city may have been deleted before setOwner() is called (e.g., during conquest).
@@ -6844,6 +6917,8 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 					GET_PLAYER(eOldOwner).removeResourcesOnPlotFromUnimproved(this, false, bIgnoreTechPrereq);
 				}
 			}
+
+			GET_PLAYER(eOldOwner).RemoveAPlot(this);
 		}
 
 		// This plot is ABOUT TO BE owned. Pop Goody Huts/remove barb camps, etc. Otherwise it will try to increase/reduce the # of Improvements we have in our borders, and these guys shouldn't apply to that count
@@ -7050,16 +7125,17 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 				}
 			}
 
-			// Add Resource Quantity to total
-			if (getResourceType(getTeam()) != NO_RESOURCE)
+			// Add Resource Quantity to total (same rule as the removal above)
+			bool bNewOwnerIgnoreTechPrereq = IsImprovedByGiftFromMajor() && GET_PLAYER(getOwner()).isMinorCiv();
+			if (getResourceType(getTeam(), bNewOwnerIgnoreTechPrereq) != NO_RESOURCE)
 			{
-				if (IsResourceImprovedForOwner(false, bFoundingCity))
+				if (IsResourceImprovedForOwner(bNewOwnerIgnoreTechPrereq, bFoundingCity))
 				{
-					GET_PLAYER(getOwner()).addResourcesOnPlotToTotal(this);
+					GET_PLAYER(getOwner()).addResourcesOnPlotToTotal(this, false, bNewOwnerIgnoreTechPrereq);
 				}
 				else
 				{
-					GET_PLAYER(getOwner()).addResourcesOnPlotToUnimproved(this);
+					GET_PLAYER(getOwner()).addResourcesOnPlotToUnimproved(this, false, bNewOwnerIgnoreTechPrereq);
 				}
 			}
 
@@ -7270,19 +7346,13 @@ bool CvPlot::isFlatlands() const
 //	--------------------------------------------------------------------------------
 void CvPlot::setPlotType(PlotTypes eNewValue, bool bRecalculate, bool bRebuildGraphics, bool bEraseUnitsIfWater)
 {
-	CvArea* pNewArea = NULL;
-	CvArea* pCurrArea = NULL;
-	CvArea* pLastArea = NULL;
-	CvPlot* pLoopPlot = NULL;
-	bool bWasWater = false;
-	bool bWasDeepWater = false;
-	bool bRecalculateAreas = false;
-	int iAreaCount = 0;
-	int iI = 0;
+	if (getPlotType() == eNewValue)
+		return;
 
-	if (eNewValue <= NO_PLOT || eNewValue >= NUM_PLOT_TYPES) return;
+	if (eNewValue <= NO_PLOT || eNewValue >= NUM_PLOT_TYPES)
+		return;
 
-	if(getPlotType() != eNewValue)
+	if (getPlotType() == PLOT_OCEAN || eNewValue == PLOT_OCEAN)
 	{
 		// Vox Deorum: capture topology and passability change marking.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
@@ -7290,237 +7360,233 @@ void CvPlot::setPlotType(PlotTypes eNewValue, bool bRecalculate, bool bRebuildGr
 			VoxRlCapture::GetInstance().NoteTopologyInvalidated();
 		}
 
-		if((getPlotType() == PLOT_OCEAN) || (eNewValue == PLOT_OCEAN))
+		erase(bEraseUnitsIfWater);
+	}
+
+	bool bWasWater = isWater();
+	bool bWasDeepWater = isDeepWater();
+
+	updateSeeFromSight(false, bRecalculate);
+
+	if (MOD_EVENTS_TERRAFORMING)
+		GAMEEVENTINVOKE_HOOK(GAMEEVENT_TerraformingPlot, TERRAFORMINGEVENT_PLOT, m_iX, m_iY, 0, eNewValue, m_ePlotType, -1, -1);
+
+	TerrainTypes eTerrain = isHills() ? TERRAIN_HILL : (isMountain() ? TERRAIN_MOUNTAIN : NO_TERRAIN);
+	if (eTerrain != NO_TERRAIN)
+	{
+		GC.getMap().ChangeTerrainPlotCount(eTerrain, -1);
+		if (getOwner() != NO_PLAYER)
 		{
-			erase(bEraseUnitsIfWater);
+			GET_PLAYER(getOwner()).ChangeTerrainPlotCount(eTerrain, -1);
+		}
+	}
+
+	m_ePlotType = eNewValue;
+
+	eTerrain = isHills() ? TERRAIN_HILL : (isMountain() ? TERRAIN_MOUNTAIN : NO_TERRAIN);
+	if (eTerrain != NO_TERRAIN)
+	{
+		GC.getMap().ChangeTerrainPlotCount(eTerrain, 1);
+		if (getOwner() != NO_PLAYER)
+		{
+			GET_PLAYER(getOwner()).ChangeTerrainPlotCount(eTerrain, 1);
+		}
+	}
+
+	updateYield();
+	updateImpassable();
+
+	updateSeeFromSight(true, bRecalculate);
+
+	if (getTerrainType() == NO_TERRAIN || GC.getTerrainInfo(getTerrainType())->isWater() != isWater())
+	{
+		if (isWater())
+		{
+			if (isAdjacentToLand(false))
+			{
+				setTerrainType(static_cast<TerrainTypes>(GD_INT_GET(SHALLOW_WATER_TERRAIN)), bRecalculate, bRebuildGraphics);
+			}
+			else
+			{
+				setTerrainType(static_cast<TerrainTypes>(GD_INT_GET(DEEP_WATER_TERRAIN)), bRecalculate, bRebuildGraphics);
+			}
+		}
+		else
+		{
+			setTerrainType(static_cast<TerrainTypes>(GD_INT_GET(LAND_TERRAIN)), bRecalculate, bRebuildGraphics);
+		}
+	}
+
+	bool bRecalculateContinents = false;
+	if (bWasDeepWater != isDeepWater() && bRecalculate)
+	{
+		bRecalculateContinents = true;
+	}
+
+	if (bWasWater != isWater())
+	{
+		GC.getMap().changeLandPlots(isWater() ? -1 : 1);
+		if (isOwned())
+		{
+			GET_PLAYER(getOwner()).changeTotalLand(isWater() ? -1 : 1);
+			GET_TEAM(getTeam()).changeTotalLand(isWater() ? -1 : 1);
 		}
 
-		bWasWater = isWater();
-		bWasDeepWater = isDeepWater();
-
-		updateSeeFromSight(false,bRecalculate);
-
-		if (MOD_EVENTS_TERRAFORMING)
-			GAMEEVENTINVOKE_HOOK(GAMEEVENT_TerraformingPlot, TERRAFORMINGEVENT_PLOT, m_iX, m_iY, 0, eNewValue, m_ePlotType, -1, -1);
-
-		m_ePlotType = eNewValue;
-
-		updateYield();
-		updateImpassable();
-
-		updateSeeFromSight(true,bRecalculate);
-
-		if((getTerrainType() == NO_TERRAIN) || (GC.getTerrainInfo(getTerrainType())->isWater() != isWater()))
+		if (getResourceType() != NO_RESOURCE)
 		{
-			if(isWater())
+			GC.getMap().changeNumResourcesOnLand(getResourceType(), isWater() ? -1 : 1);
+		}
+
+		for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+		{
+			CvPlot* pLoopPlot = plotDirection(getX(), getY(), static_cast<DirectionTypes>(iI));
+			if (pLoopPlot)
 			{
-				if(isAdjacentToLand(false))
+				// Update adjacent water plots to coast if new plot is land
+				if (bRecalculate && !isWater() && pLoopPlot->isDeepWater() && pLoopPlot->isAdjacentToLand(false))
 				{
-					setTerrainType(((TerrainTypes)(GD_INT_GET(SHALLOW_WATER_TERRAIN))), bRecalculate, bRebuildGraphics);
-					m_bIsAdjacentToLand = true;
+					pLoopPlot->setTerrainType(static_cast<TerrainTypes>(GD_INT_GET(SHALLOW_WATER_TERRAIN)), true, bRebuildGraphics);
+					bRecalculateContinents = true;
+				}
+
+				pLoopPlot->updateYield();
+			}
+		}
+
+		for (int iI = 0; iI < MAX_CITY_PLOTS; ++iI)
+		{
+			CvPlot* pLoopPlot = iterateRingPlots(getX(), getY(), iI);
+			if (pLoopPlot)
+			{
+				pLoopPlot->updatePotentialCityWork();
+			}
+		}
+
+		if (bRecalculate)
+		{
+			bool bRecalculateAreas = false;
+
+			// Cycle through all adjacent plots and calculate number of times that their area ID is different from the previous one (also count invalid plots)
+			// 0 = All adjacent plots are from the same area, so check whether this plot is the same isWater() as them.
+			// 2 = Adjacent plots have both land and water, and this plot isn't connecting different areas or splitting an area.
+			// >2 = We can't be sure which area this plot should belong to. A full recalculation is needed.
+			CvPlot* pLastPlot = plotDirection(getX(), getY(), static_cast<DirectionTypes>(NUM_DIRECTION_TYPES - 1));
+			CvArea* pLastArea = pLastPlot ? pLastPlot->area() : NULL;
+			CvArea* pLandArea = NULL;
+			CvArea* pWaterArea = NULL;
+			CvArea* pLastValidArea = NULL;
+			CvLandmass* pLandLandmass = NULL;
+			CvLandmass* pWaterLandmass = NULL;
+			int iAreaCount = 0;
+			for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+			{
+				CvPlot* pLoopPlot = plotDirection(getX(), getY(), static_cast<DirectionTypes>(iI));
+				CvArea* pLoopArea = pLoopPlot ? pLoopPlot->area() : NULL;
+				if (pLoopArea != pLastArea)
+				{
+					iAreaCount++;
+				}
+				pLastArea = pLoopArea;
+				if (pLoopPlot)
+				{
+					pLastPlot = pLoopPlot;
+				}
+				if (pLastArea)
+				{
+					pLastValidArea = pLastArea;
+					if (pLastArea->isWater())
+					{
+						pWaterArea = pLastArea;
+						pWaterLandmass = pLoopPlot->landmass();
+					}
+					else
+					{
+						pLandArea = pLastArea;
+						pLandLandmass = pLoopPlot->landmass();
+					}
+				}
+			}
+
+			ASSERT(iAreaCount != 1, "This should be logically impossible");
+			ASSERT(pLastPlot && pLastValidArea, "All adjacent plots are invalid???")
+
+			CvArea* pNewArea = NULL;
+			CvLandmass* pNewLandmass = NULL;
+			if (iAreaCount == 0)
+			{
+				if (isWater() == pLastPlot->isWater())
+				{
+					pNewArea = pLastValidArea;
+					pNewLandmass = pLastPlot->landmass();
 				}
 				else
 				{
-					setTerrainType(((TerrainTypes)(GD_INT_GET(DEEP_WATER_TERRAIN))), bRecalculate, bRebuildGraphics);
-					m_bIsAdjacentToLand = false;
+					pNewArea = GC.getMap().addArea();
+					pNewArea->init(pNewArea->GetID(), isWater());
+					pNewLandmass = GC.getMap().addLandmass();
+					pNewLandmass->init(pNewLandmass->GetID(), isWater());
+				}
+			}
+			else if (iAreaCount == 2)
+			{
+				pNewArea = isWater() ? pWaterArea : pLandArea;
+				pNewLandmass = isWater() ? pWaterLandmass : pLandLandmass;
+
+				// In case the surrounding areas are both land or both water
+				if (!pNewArea)
+				{
+					if (isWater() == pLastPlot->isWater())
+					{
+						pNewArea = pLastValidArea;
+						pNewLandmass = pLastPlot->landmass();
+					}
+					else
+					{
+						pNewArea = GC.getMap().addArea();
+						pNewArea->init(pNewArea->GetID(), isWater());
+						pNewLandmass = GC.getMap().addLandmass();
+						pNewLandmass->init(pNewLandmass->GetID(), isWater());
+					}
 				}
 			}
 			else
 			{
-				setTerrainType(((TerrainTypes)(GD_INT_GET(LAND_TERRAIN))), bRecalculate, bRebuildGraphics);
+				bRecalculateAreas = true;
+			}
+
+			if (bRecalculateAreas)
+			{
+				GC.getMap().recalculateAreas();
+			}
+			else
+			{
+				CvArea* pCurrArea = area();
+				CvLandmass* pCurrLandmass = landmass();
+				setArea(-1);
+				setLandmass(-1);
+
+				if (pCurrArea && pCurrArea->getNumTiles() == 0)
+				{
+					GC.getMap().deleteArea(pCurrArea->GetID());
+				}
+
+				if (pCurrLandmass && pCurrLandmass->getNumTiles() == 0)
+				{
+					GC.getMap().deleteLandmass(pCurrLandmass->GetID());
+				}
+
+				setArea(pNewArea->GetID());
+				setLandmass(pNewLandmass->GetID());
+				if (bRecalculateContinents)
+					GC.getMap().recalculateContinents();
 			}
 		}
+	}
 
-		if (bWasDeepWater != isDeepWater() && bRecalculate)
-		{
-			GC.getMap().recalculateContinents();
-		}
-
-		if(bWasWater != isWater())
-		{
-			if(bRecalculate)
-			{
-
-				for(iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
-				{
-					pLoopPlot = plotDirection(getX(), getY(), ((DirectionTypes)iI));
-
-					if(pLoopPlot != NULL)
-					{
-						if(pLoopPlot->isWater())
-						{
-							if(pLoopPlot->isAdjacentToLand(false))
-							{
-								pLoopPlot->setTerrainType(((TerrainTypes)(GD_INT_GET(SHALLOW_WATER_TERRAIN))), bRecalculate, bRebuildGraphics);
-								m_bIsAdjacentToLand = true;
-							}
-							else
-							{
-								pLoopPlot->setTerrainType(((TerrainTypes)(GD_INT_GET(DEEP_WATER_TERRAIN))), bRecalculate, bRebuildGraphics);
-								m_bIsAdjacentToLand = false;
-							}
-						}
-					}
-				}
-			}
-
-			for(iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
-			{
-				pLoopPlot = plotDirection(getX(), getY(), ((DirectionTypes)iI));
-
-				if(pLoopPlot != NULL)
-				{
-					pLoopPlot->updateYield();
-				}
-			}
-
-
-			for(iI = 0; iI < MAX_CITY_PLOTS; ++iI)
-			{
-				pLoopPlot = iterateRingPlots(getX(), getY(), iI);
-
-				if(pLoopPlot != NULL)
-				{
-					pLoopPlot->updatePotentialCityWork();
-				}
-			}
-
-			GC.getMap().changeLandPlots((isWater()) ? -1 : 1);
-
-			if(getResourceType() != NO_RESOURCE)
-			{
-				GC.getMap().changeNumResourcesOnLand(getResourceType(), ((isWater()) ? -1 : 1));
-			}
-
-			if(isOwned())
-			{
-				GET_PLAYER(getOwner()).changeTotalLand((isWater()) ? -1 : 1);
-				GET_TEAM(getTeam()).changeTotalLand((isWater()) ? -1 : 1);
-			}
-
-			if(bRecalculate)
-			{
-				pNewArea = NULL;
-				bRecalculateAreas = false;
-
-				if(isWater())
-				{
-					for(iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
-					{
-						pLoopPlot = plotDirection(getX(), getY(), ((DirectionTypes)iI));
-
-						if(pLoopPlot != NULL && pLoopPlot->getArea()!=-1)
-						{
-							if(pLoopPlot->area()->isWater())
-							{
-								if(pNewArea == NULL)
-								{
-									pNewArea = pLoopPlot->area();
-								}
-								else if(pNewArea != pLoopPlot->area())
-								{
-									bRecalculateAreas = true;
-									break;
-								}
-							}
-						}
-					}
-				}
-				else
-				{
-					for(iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
-					{
-						pLoopPlot = plotDirection(getX(), getY(), ((DirectionTypes)iI));
-
-						if(pLoopPlot != NULL && pLoopPlot->getArea()!=-1)
-						{
-							if(!(pLoopPlot->area()->isWater()))
-							{
-								if(pNewArea == NULL)
-								{
-									pNewArea = pLoopPlot->area();
-								}
-								else if(pNewArea != pLoopPlot->area())
-								{
-									bRecalculateAreas = true;
-									break;
-								}
-							}
-						}
-					}
-				}
-
-				if(!bRecalculateAreas)
-				{
-					pLoopPlot = plotDirection(getX(), getY(), ((DirectionTypes)(NUM_DIRECTION_TYPES - 1)));
-
-					if(pLoopPlot != NULL)
-					{
-						pLastArea = pLoopPlot->area();
-					}
-					else
-					{
-						pLastArea = NULL;
-					}
-
-					iAreaCount = 0;
-
-					for(iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
-					{
-						pLoopPlot = plotDirection(getX(), getY(), ((DirectionTypes)iI));
-
-						if(pLoopPlot != NULL)
-						{
-							pCurrArea = pLoopPlot->area();
-						}
-						else
-						{
-							pCurrArea = NULL;
-						}
-
-						if(pCurrArea != pLastArea)
-						{
-							iAreaCount++;
-						}
-
-						pLastArea = pCurrArea;
-					}
-
-					if(iAreaCount > 2)
-					{
-						bRecalculateAreas = true;
-					}
-				}
-
-				if(bRecalculateAreas)
-				{
-					GC.getMap().recalculateAreas();
-				}
-				else
-				{
-					setArea(-1);
-
-					if((area() != NULL) && (area()->getNumTiles() == 1))
-					{
-						GC.getMap().deleteArea(getArea());
-					}
-
-					if(pNewArea == NULL)
-					{
-						pNewArea = GC.getMap().addArea();
-						pNewArea->init(pNewArea->GetID(), isWater());
-					}
-
-					setArea(pNewArea->GetID());
-				}
-			}
-		}
-
-		if(bRebuildGraphics && GC.IsGraphicsInitialized())
-		{
-			//Update terrain graphical
-			setLayoutDirty(true);
-		}
+	if (bRebuildGraphics && GC.IsGraphicsInitialized())
+	{
+		// Update terrain graphics
+		setLayoutDirty(true);
 	}
 }
 
@@ -7529,7 +7595,8 @@ void CvPlot::setTerrainType(TerrainTypes eNewValue, bool bRecalculate, bool bReb
 {
 	bool bUpdateSight = false;
 
-	if (eNewValue <= NO_TERRAIN || eNewValue >= NUM_TERRAIN_TYPES) return;
+	if (eNewValue <= NO_TERRAIN || eNewValue >= NUM_TERRAIN_TYPES)
+		return;
 
 	TerrainTypes eOldValue = getTerrainType();
 
@@ -7622,6 +7689,24 @@ void CvPlot::setTerrainType(TerrainTypes eNewValue, bool bRecalculate, bool bReb
 						}
 					}
 				}
+			}
+		}
+
+		// Update the map and the plot owner's terrain counts
+		if (eOldValue != NO_TERRAIN)
+		{
+			GC.getMap().ChangeTerrainPlotCount(eOldValue, -1);
+			if (getOwner() != NO_PLAYER)
+			{
+				GET_PLAYER(getOwner()).ChangeTerrainPlotCount(eOldValue, -1);
+			}
+		}
+		if (eNewValue != NO_TERRAIN)
+		{
+			GC.getMap().ChangeTerrainPlotCount(eNewValue, 1);
+			if (getOwner() != NO_PLAYER)
+			{
+				GET_PLAYER(getOwner()).ChangeTerrainPlotCount(eNewValue, 1);
 			}
 		}
 	}
@@ -7851,10 +7936,12 @@ ResourceTypes CvPlot::getNonObsoleteResourceType(TeamTypes eTeam) const
 
 
 //	--------------------------------------------------------------------------------
-void CvPlot::setResourceType(ResourceTypes eNewValue, int iResourceNum, bool bForMinorCivPlot)
+void CvPlot::setResourceType(ResourceTypes eNewValue, int iResourceNum, bool bIgnoreMinorCivRestrictions)
 {
-	if (eNewValue < NO_RESOURCE) return;
-	if (eNewValue > NO_RESOURCE && GC.getResourceInfo(eNewValue) == NULL) return;
+	if (eNewValue < NO_RESOURCE)
+		return;
+	if (eNewValue > NO_RESOURCE && GC.getResourceInfo(eNewValue) == NULL)
+		return;
 
 	ResourceTypes eOldValue = (ResourceTypes)m_eResourceType;
 	if(eOldValue != eNewValue)
@@ -7870,7 +7957,7 @@ void CvPlot::setResourceType(ResourceTypes eNewValue, int iResourceNum, bool bFo
 			{
 				if (pkResourceInfo->isOnlyMinorCivs())
 				{
-					if (!bForMinorCivPlot)
+					if (!bIgnoreMinorCivRestrictions)
 					{
 						ASSERT(false, "Tried to place a city-state unique luxury when not allowed.");
 						return;
@@ -8001,15 +8088,12 @@ int CvPlot::getNumResourceForPlayer(PlayerTypes ePlayer, bool bExtraResources, b
 			{
 				if (bExtraResources)
 				{
-					if (pkResource->getResourceUsage() == RESOURCEUSAGE_LUXURY)
+					CvCity* pCity = getOwningCity();
+					if (pCity)
 					{
-						CvCity* pCity = getOwningCity();
-						if (pCity)
+						if (pCity->GetExtraResources(eResource) > 0)
 						{
-							if (pCity->IsExtraLuxuryResources())
-							{
-								return 1;
-							}
+							return pCity->GetExtraResources(eResource);
 						}
 					}
 					return 0;
@@ -8256,8 +8340,10 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue, PlayerTypes eBuilder
 	int iI = 0;
 	ImprovementTypes eOldImprovement = getImprovementType();
 
-	if (eNewValue < NO_IMPROVEMENT) return;
-	if (eNewValue > NO_IMPROVEMENT && GC.getImprovementInfo(eNewValue) == NULL) return;
+	if (eNewValue < NO_IMPROVEMENT)
+		return;
+	if (eNewValue > NO_IMPROVEMENT && GC.getImprovementInfo(eNewValue) == NULL)
+		return;
 
 	// Clear the pillage state if the improvement was replaced by any means
 	bool bPillageStateChanged = IsImprovementPillaged();
@@ -8325,7 +8411,8 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue, PlayerTypes eBuilder
 		if (eOldImprovement != NO_IMPROVEMENT)
 		{
 			CvImprovementEntry& oldImprovementEntry = *GC.getImprovementInfo(eOldImprovement);
-
+			
+			// Removing this improvement may make the tile impassable
 			DomainTypes eTradeRouteDomain = NO_DOMAIN;
 			if (oldImprovementEntry.IsAllowsWalkWater())
 			{
@@ -8396,11 +8483,13 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue, PlayerTypes eBuilder
 			//must be false now
 			SetImprovementPassable(false);
 			//displace units which cannot stay here any longer (question: what if we replace one passable improvement with another? that let's ignore that case)
-			for (int i = 0; i < getNumUnits(); i++)
+			// iterate backwards: jumpToNearestValidPlotWithinRange removes the unit from this plot, shrinking the list;
+			// backwards iteration ensures we never skip a unit or read past the end.
+			for (int i = getNumUnits() - 1; i >= 0; i--)
 			{
 				CvUnit* pPotentiallyDisplaced = getUnitByIndex(i);
 				//do not push around zombie units
-				if (!pPotentiallyDisplaced->isDelayedDeath())
+				if (pPotentiallyDisplaced && !pPotentiallyDisplaced->isDelayedDeath())
 					pPotentiallyDisplaced->jumpToNearestValidPlotWithinRange(1);
 			}
 
@@ -9445,8 +9534,10 @@ void CvPlot::setRouteType(RouteTypes eNewValue, PlayerTypes eBuilder)
 	RouteTypes eOldRoute = getRouteType();
 	int iI = 0;
 
-	if (eNewValue < NO_ROUTE) return;
-	if (eNewValue > NO_ROUTE && GC.getRouteInfo(eNewValue) == NULL) return;
+	if (eNewValue < NO_ROUTE)
+		return;
+	if (eNewValue > NO_ROUTE && GC.getRouteInfo(eNewValue) == NULL)
+		return;
 
 	if(eOldRoute != eNewValue || IsRoutePillaged())
 	{
@@ -10288,6 +10379,30 @@ int CvPlot::calculateNatureYield(YieldTypes eYield, PlayerTypes ePlayer, Feature
 				iYield += isFreshWater() ? pkYieldInfo->getMinCityHillFreshWater() : pkYieldInfo->getMinCityHillNoFreshWater();
 			else
 				iYield += isFreshWater() ? pkYieldInfo->getMinCityFlatFreshWater() : pkYieldInfo->getMinCityFlatNoFreshWater();
+
+			if (MOD_PLOTS_EXTENSIONS)
+			{
+				PlotTypes ePlot = getPlotType();
+				CvPlotInfo* pkPlotInfo = GC.getPlotInfo(ePlot);
+				if (pkPlotInfo->IsAdjacentFeatureYieldChange())
+				{
+					// Yield from adjacent features
+					bool bNaturalWonderPlot = IsNaturalWonder();
+					for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+					{
+						DirectionTypes eDirection = static_cast<DirectionTypes>(iI);
+						CvPlot* pAdjacentPlot = plotDirection(getX(), getY(), eDirection);
+						if (!pAdjacentPlot)
+							continue;
+
+						FeatureTypes eAdjacentFeature = pAdjacentPlot->getFeatureType();
+						if (eAdjacentFeature != NO_FEATURE)
+						{
+							iYield += pkPlotInfo->GetAdjacentFeatureYieldChange(eAdjacentFeature, eYield, bNaturalWonderPlot);
+						}
+					}
+				}
+			}
 		}
 		// Community Patch Only: Min. 2 Food & 1 Production for city center tile yields
 		else
@@ -10325,6 +10440,9 @@ int CvPlot::calculateNatureYield(YieldTypes eYield, PlayerTypes ePlayer, Feature
 				iYield += kPlayer.GetCoastalCityYieldChange(eYield);
 				iYield += kPlayer.GetPlayerTraits()->GetCoastalCityYieldChanges(eYield);
 			}
+
+			// Yield per Monopoly owned
+			iYield += kPlayer.GetMonopolyCityYieldChange(eYield) * kPlayer.GetNumGlobalMonopolies();
 
 			// Yields from city strength
 			if (pOwningCity->GetYieldChangesPerCityStrengthTimes100(eYield) > 0)
@@ -10399,8 +10517,10 @@ int CvPlot::calculateReligionNatureYield(YieldTypes eYield, PlayerTypes ePlayer,
 	bool bRequiresNoFeature = pMajorityReligion->m_Beliefs.RequiresNoFeature(ePlayer);
 	bool bRequiresEmptyTile = (bRequiresResource && bRequiresNoFeature);
 	bool bRequiresBoth = (bRequiresImprovement && bRequiresResource);
+	if (eFeature == NO_FEATURE || !GC.getFeatureInfo(eFeature)->isYieldNotAdditive())
+	{
 	int iValue = pMajorityReligion->m_Beliefs.GetTerrainYieldChange(getTerrainType(), eYield, ePlayer, pOwningCity);
-	if (bRequiresImprovement || bRequiresResource || bRequiresNoImprovement)
+		if (iValue > 0 && (bRequiresImprovement || bRequiresResource || bRequiresNoImprovement))
 	{
 		if (bRequiresBoth)
 		{
@@ -10470,7 +10590,7 @@ int CvPlot::calculateReligionNatureYield(YieldTypes eYield, PlayerTypes ePlayer,
 		bool bRequiresEmptyTile = (bRequiresResource && bRequiresNoFeature);
 		bool bRequiresBoth = (bRequiresImprovement && bRequiresResource);
 		int iValue = pSecondaryPantheon->GetTerrainYieldChange(getTerrainType(), eYield);
-		if (bRequiresImprovement || bRequiresResource || bRequiresNoImprovement)
+			if (iValue > 0 && (bRequiresImprovement || bRequiresResource || bRequiresNoImprovement))
 		{
 			if (bRequiresBoth)
 			{
@@ -10531,6 +10651,7 @@ int CvPlot::calculateReligionNatureYield(YieldTypes eYield, PlayerTypes ePlayer,
 		}
 
 		iYield += iReligionChange;
+	}
 	}
 
 	iYield += pMajorityReligion->m_Beliefs.GetPlotYieldChange(getPlotType(), eYield, ePlayer, pOwningCity);
@@ -11013,11 +11134,6 @@ int CvPlot::calculatePlayerYield(YieldTypes eYield, int iCurrentYield, PlayerTyp
 		// Policy improvement yield changes
 		iYield += kPlayer.getImprovementYieldChange(eImprovement, eYield);
 
-		if (!pTraits->IsTradeRouteOnly())
-		{
-			// Trait player improvement yield changes that don't require a trade route connection
-			iYield += pTraits->GetImprovementYieldChange(eImprovement, eYield);
-		}
 		// Team Tech Yield Changes
 		iYield += kTeam.getImprovementYieldChange(eImprovement, eYield);
 
@@ -11049,50 +11165,46 @@ int CvPlot::calculatePlayerYield(YieldTypes eYield, int iCurrentYield, PlayerTyp
 	if (eForceCityConnection != NUM_ROUTE_TYPES)
 		bIsCityConnection = eForceCityConnection != NO_ROUTE;
 	
-	// Trait player terrain/improvement (for features handled below) yield changes that don't require a trade route connection
-	if (pTraits->IsTradeRouteOnly() && getOwner() == ePlayer)
+	// Trait player terrain/improvement (for features handled below) yield changes, subject to a trade route connection or not
+	int iTerrainBonus = pTraits->GetTerrainYieldChange(eTerrain, eYield);
+	
+	if (isHills())
+	    iTerrainBonus += pTraits->GetTerrainYieldChange(TERRAIN_HILL, eYield);
+		
+	int iImprovementBonus = 0;
+	if (eImprovement != NO_IMPROVEMENT)
 	{
-		int iBonus = pTraits->GetTerrainYieldChange(eTerrain, eYield);
-		if (iBonus > 0)
+	    iImprovementBonus = pTraits->GetImprovementYieldChange(eImprovement, eYield);
+	}
+	
+	// generalized Era scaler
+	int iModifier = pTraits->CurrentEraScalingModifier();
+		
+	// logic
+	if (pTraits->IsTradeRouteOnly())
+	{
+		if (getOwner() == ePlayer)
 		{
-			if (bIsCityConnection || IsTradeUnitRoute())
-			{
-				int iScale = 0;
-				int iEra = (kPlayer.GetCurrentEra() + 1);
-
-				iScale = ((iBonus * iEra) / 4);
-
-				if (iScale <= 0)
-				{
-					iScale = 1;
-				}
-				iYield += iScale;
-			}
+		    bool bTerrainApplies = (bIsCityConnection || IsTradeUnitRoute());
+		    bool bImprovementApplies = (bIsCityConnection || IsTradeUnitRoute() || IsAdjacentToTradeRoute());
+		
+		    if (iTerrainBonus > 0 && bTerrainApplies)
+		    {
+		        iYield += (iModifier * iTerrainBonus) / 100;
+		    }
+		
+		    if (iImprovementBonus > 0 && bImprovementApplies)
+		    {
+		        iYield += (iModifier * iImprovementBonus) / 100;
+		    }
 		}
-		if (eImprovement != NO_IMPROVEMENT)
-		{
-			int iBonus2 = pTraits->GetImprovementYieldChange(eImprovement, eYield);
-			if (iBonus2 > 0)
-			{
-				if (bIsCityConnection || IsTradeUnitRoute() || IsAdjacentToTradeRoute())
-				{
-					int iScale = 0;
-					int iEra = (kPlayer.GetCurrentEra() + 1);
-
-					iScale = ((iBonus2 * iEra) / 2);
-
-					if (iScale <= 0)
-					{
-						iScale = 1;
-					}
-					iYield += iScale;
-				}
-			}
-		}
+		// else, don't change the tile's yields 
+		// otherwise will show outside of borders everywhere and then be removed when claimed
 	}
 	else
 	{
-		iYield += pTraits->GetTerrainYieldChange(eTerrain, eYield);
+	    iYield += (iModifier * iTerrainBonus) / 100;
+		iYield += (iModifier * iImprovementBonus) / 100;
 	}
 
 	iYield += kPlayer.getTerrainYieldChange(eTerrain, eYield);
@@ -11171,6 +11283,12 @@ int CvPlot::calculatePlayerYield(YieldTypes eYield, int iCurrentYield, PlayerTyp
 			{
 				iYield += pOwningCity->GetTerrainExtraYield(eTerrain, eYield);
 			}
+		}
+
+		if (IsCityConnection())
+		{
+			iYield += kPlayer.GetCityConnectionPlotYield(eYield);
+			iYield += pOwningCity->GetCityConnectionPlotYield(eYield);
 		}
 
 		if (eImprovement != NO_IMPROVEMENT)
@@ -11640,6 +11758,36 @@ int CvPlot::getVisiblityCount(TeamTypes eTeam)
 {
 	return m_aiVisibilityCount[eTeam];
 }
+
+//	--------------------------------------------------------------------------------
+/// Is there a unit on this plot that the unit loop in changeVisibilityCount would react to?
+/// That loop only acts on a unit whose team eTeam is at war with, or (if eTeam is human) has not met yet.
+/// Read-only test over the same unit list, so it can run first and spare the loop on every other plot.
+static bool HasUnitToReactToOnSight(const CvPlot& kPlot, TeamTypes eTeam)
+{
+	const CvTeam& kTeam = GET_TEAM(eTeam);
+	int iIsHuman = -1; //evaluated lazily, only for a team we have not met
+	for (const IDInfo* pUnitNode = kPlot.headUnitNode(); pUnitNode != NULL; pUnitNode = kPlot.nextUnitNode(pUnitNode))
+	{
+		const CvUnit* pLoopUnit = GetPlayerUnit(*pUnitNode);
+		if (!pLoopUnit)
+			continue;
+
+		TeamTypes eUnitTeam = pLoopUnit->getTeam();
+		if (kTeam.isAtWar(eUnitTeam))
+			return true;
+
+		if (!kTeam.isHasMet(eUnitTeam))
+		{
+			if (iIsHuman < 0)
+				iIsHuman = kTeam.isHuman() ? 1 : 0;
+			if (iIsHuman == 1)
+				return true;
+		}
+	}
+	return false;
+}
+
 //	--------------------------------------------------------------------------------
 PlotVisibilityChangeResult CvPlot::changeVisibilityCount(TeamTypes eTeam, int iChange, InvisibleTypes eSeeInvisible, bool bInformExplorationTracking, bool bAlwaysSeeInvisible, CvUnit* pUnit)
 {
@@ -11759,7 +11907,8 @@ PlotVisibilityChangeResult CvPlot::changeVisibilityCount(TeamTypes eTeam, int iC
 	}
 
 	// Check units. Does not matter if we could see the plot before, invisible units might have turned visible!
-	if (iChange > 0)
+	// Skip the loop when no unit here can trigger a reaction (in network MP always run it, getUnitByIndex reports desyncs there)
+	if (iChange > 0 && (GC.getGame().isNetworkMultiPlayer() || HasUnitToReactToOnSight(*this, eTeam)))
 	{
 		for (int iUnitLoop = 0; iUnitLoop < getNumUnits(); iUnitLoop++)
 		{
@@ -12173,6 +12322,20 @@ void CvPlot::SetTeamImpassable(TeamTypes eTeam, bool bValue)
 
 	m_abIsImpassable[eTeam] = bValue;
 }
+
+bool CvPlot::IsJammingActive(PlayerTypes ePlayer) const
+{
+	return m_bfJammingActive.GetBit(ePlayer);
+}
+
+void CvPlot::SetJammingActive(PlayerTypes ePlayer, bool bValue)
+{
+	if (bValue)
+		m_bfJammingActive.SetBit(ePlayer);
+	else
+		m_bfJammingActive.ClearBit(ePlayer);
+}
+
 //	--------------------------------------------------------------------------------
 bool CvPlot::setRevealed(TeamTypes eTeam, bool bNewValue, CvUnit* pUnit, bool bTerrainOnly, TeamTypes eFromTeam)
 {
@@ -12189,6 +12352,7 @@ bool CvPlot::setRevealed(TeamTypes eTeam, bool bNewValue, CvUnit* pUnit, bool bT
 
 	bool bVisibilityUpdated = false;
 	bool bRevealed = isRevealed(eTeam) != bNewValue;
+	CvTeam& kTeam = GET_TEAM(eTeam);
 
 	// Vox Deorum: capture the revealed bit flip.
 	if (bRevealed)
@@ -12202,6 +12366,8 @@ bool CvPlot::setRevealed(TeamTypes eTeam, bool bNewValue, CvUnit* pUnit, bool bT
 		bVisibilityUpdated = true;
 		m_bfRevealed.ToggleBit(eTeam);
 		bool bEligibleForAchievement = MOD_ENABLE_ACHIEVEMENTS ? GET_PLAYER(GC.getGame().getActivePlayer()).isHuman(ISHUMAN_ACHIEVEMENTS) && !GC.getGame().isGameMultiPlayer() : false;
+
+		kTeam.ChangeNumRevealedPlots(bNewValue ? 1 : -1);
 
 		if (area())
 			area()->changeNumRevealedTiles(eTeam, (bNewValue ? 1 : -1));
@@ -12575,8 +12741,6 @@ bool CvPlot::setRevealed(TeamTypes eTeam, bool bNewValue, CvUnit* pUnit, bool bT
 			bVisibilityUpdated = true;
 		}
 	}
-
-	CvTeam& kTeam = GET_TEAM(eTeam);
 	
 	if (MOD_EVENTS_TILE_REVEALED && bNewValue && bRevealed)
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_TileRevealed, getX(), getY(), eTeam, eFromTeam, (kTeam.isMajorCiv() && iRevealedMajors == 0), (pUnit ? pUnit->getOwner() : NO_PLAYER), (pUnit ? pUnit->GetID() : -1));
@@ -12696,8 +12860,10 @@ bool CvPlot::setRevealedImprovementType(TeamTypes eTeam, ImprovementTypes eNewVa
 	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
 
-	if (eNewValue < NO_IMPROVEMENT) return false;
-	if (eNewValue > NO_IMPROVEMENT && GC.getImprovementInfo(eNewValue) == NULL) return false;
+	if (eNewValue < NO_IMPROVEMENT)
+		return false;
+	if (eNewValue > NO_IMPROVEMENT && GC.getImprovementInfo(eNewValue) == NULL)
+		return false;
 
 	// Vox Deorum: capture override change marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
@@ -12759,8 +12925,10 @@ bool CvPlot::setRevealedRouteType(TeamTypes eTeam, RouteTypes eNewValue)
 	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
 
-	if (eNewValue < NO_ROUTE) return false;
-	if (eNewValue > NO_ROUTE && GC.getRouteInfo(eNewValue) == NULL) return false;
+	if (eNewValue < NO_ROUTE)
+		return false;
+	if (eNewValue > NO_ROUTE && GC.getRouteInfo(eNewValue) == NULL)
+		return false;
 
 	// Vox Deorum: capture override change marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
@@ -12786,7 +12954,7 @@ bool CvPlot::setRevealedRouteType(TeamTypes eTeam, RouteTypes eNewValue)
 //	Reset all current builds related to route or improvement, based on eBuild.
 void CvPlot::SilentlyResetAllBuildProgress(BuildTypes eBuild)
 {
-	if (m_buildProgress.size() == 0)
+	if (m_buildProgress.empty())
 		return;
 
 	if (eBuild == NO_BUILD)
@@ -13190,7 +13358,6 @@ void CvPlot::changeInvisibleVisibilityCountUnit(TeamTypes eTeam, int iChange)
 
 	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
-	if (eTeam < 0 || eTeam >= MAX_TEAMS) return;
 
 	if (iChange != 0)
 	{
@@ -13256,8 +13423,6 @@ int CvPlot::getInvisibleVisibilityCount(TeamTypes eTeam, InvisibleTypes eInvisib
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
 	PRECONDITION(eInvisible >= 0, "eInvisible is expected to be non-negative (invalid Index)");
 	PRECONDITION(eInvisible < NUM_INVISIBLE_TYPES, "eInvisible is expected to be within maximum bounds (invalid Index)");
-	if (eTeam < 0 || eTeam >= MAX_TEAMS) return 0;
-	if (eInvisible < 0 || eInvisible >= NUM_INVISIBLE_TYPES) return 0;
 
 	for (size_t i = 0; i < m_vInvisibleVisibilityCount.size(); i++)
 		if (m_vInvisibleVisibilityCount[i].first == eTeam)
@@ -13284,8 +13449,6 @@ void CvPlot::changeInvisibleVisibilityCount(TeamTypes eTeam, InvisibleTypes eInv
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
 	PRECONDITION(eInvisible >= 0, "eInvisible is expected to be non-negative (invalid Index)");
 	PRECONDITION(eInvisible < NUM_INVISIBLE_TYPES, "eInvisible is expected to be within maximum bounds (invalid Index)");
-	if (eTeam < 0 || eTeam >= MAX_TEAMS) return;
-	if (eInvisible < 0 || eInvisible >= NUM_INVISIBLE_TYPES) return;
 
 	if (iChange != 0)
 	{
@@ -13602,7 +13765,8 @@ void CvPlot::addUnit(CvUnit* pUnit, bool bUpdate)
 
 
 //	--------------------------------------------------------------------------------
-void CvPlot::removeUnit(CvUnit* pUnit, bool bUpdate)
+// bExpectAtPlot false: the unit may already have other coordinates (see CvDllPlot::RemoveUnit)
+void CvPlot::removeUnit(CvUnit* pUnit, bool bUpdate, bool bExpectAtPlot)
 {
 	IDInfo* pUnitNode = headUnitNode();
 	bool bFound = false;
@@ -13624,7 +13788,7 @@ void CvPlot::removeUnit(CvUnit* pUnit, bool bUpdate)
 		}
 		if(pNodeUnit == pUnit)
 		{
-			PRECONDITION(pNodeUnit->at(getX(), getY()), "The current unit instance is expected to be at getX_INLINE and getY_INLINE");
+			PRECONDITION(!bExpectAtPlot || pNodeUnit->at(getX(), getY()), "The current unit instance is expected to be at getX_INLINE and getY_INLINE");
 			m_units.deleteNode(pUnitNode);
 			bFound = true;
 			break;
@@ -13728,7 +13892,7 @@ CvString CvPlot::getScriptData() const
 //	--------------------------------------------------------------------------------
 void CvPlot::setScriptData(const char* szNewValue)
 {
-	SAFE_DELETE_ARRAY(m_szScriptData);
+	SAFE_FREE(&m_szScriptData);
 	m_szScriptData = _strdup(szNewValue);
 }
 
@@ -13989,8 +14153,9 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 		visitor(plot.m_aeHumanPlannedRouteState[i]);
 	}
 
-	visitor(plot.m_bfRevealed.m_bits);
+	visitor(plot.m_bfRevealed);
 	visitor(plot.m_cRiverCrossing);
+	visitor(plot.m_bfJammingActive);
 
 	// Script data
 	{
@@ -14103,6 +14268,35 @@ enum eRoadTypes
 };
 
 //	--------------------------------------------------------------------------------
+/// The engine keeps a city's building art per plot and gives it to the next city there, and it does not take a
+/// removed Palace out of that art: a captured capital kept its Palace model until the game was reloaded. Ask for a
+/// repair in the next layout update of this plot (CvMap::updateLayout), on the thread that owns the art. Visual only,
+/// not saved.
+void CvPlot::SetCityArtRepairNeeded()
+{
+	if (!GC.IsGraphicsInitialized() || Exe::CanRepairCityArt() != Exe::REASON_OK)
+		return;
+
+	m_bCityArtRepairNeeded = true;
+	setLayoutDirty(true);
+}
+
+//	--------------------------------------------------------------------------------
+/// Run the repair asked for by SetCityArtRepairNeeded. Returns true if it has to be tried again later.
+bool CvPlot::RepairCityArt()
+{
+	if (!m_bCityArtRepairNeeded)
+		return false;
+
+	CvCity* pCity = getPlotCity();
+	if (pCity != NULL && Exe::TryRepairCityArt(*pCity) == Exe::REASON_BUSY)
+		return true;
+
+	m_bCityArtRepairNeeded = false;
+	return false;
+}
+
+//	--------------------------------------------------------------------------------
 void CvPlot::updateLayout(bool bDebug)
 {
 	TeamTypes eActiveTeam = GC.getGame().getActiveTeam();
@@ -14112,6 +14306,10 @@ void CvPlot::updateLayout(bool bDebug)
 	ResourceTypes eThisResource = (isCity() || eFOWMode == FOGOFWARMODE_UNEXPLORED) ? NO_RESOURCE : getResourceType(eActiveTeam);
 
 	ImprovementTypes eThisImprovement = getRevealedImprovementType(eActiveTeam, bDebug);
+	// A team that saw city ruins but not the city founded on them later still has the ruins as its revealed improvement.
+	// Given the ruins, the EXE turns the plot's live city model into a ruins model (seen after loading a save), so don't send them.
+	if (eThisImprovement == (ImprovementTypes)GD_INT_GET(RUINS_IMPROVEMENT) && isCity())
+		eThisImprovement = NO_IMPROVEMENT;
 	bool bShowHalfBuilt = false;
 	if(eThisImprovement == NO_IMPROVEMENT && getAnyBuildProgress() && eFOWMode == FOGOFWARMODE_OFF)
 	{
@@ -14429,13 +14627,15 @@ int CvPlot::getYieldWithBuild(BuildTypes eBuild, YieldTypes eYield, bool bWithUp
 		}
 
 		iYield += calculateImprovementYield(eYield, ePlayer, eNewImprovement, eNewRoute, eFeature, eResource, eForceCityConnection, pOwningCity, false) + calculateReligionImprovementYield(eYield, ePlayer, eNewImprovement, eResource, pOwningCity, pMajorityReligion, pSecondaryPantheon);
-		if (MOD_BALANCE_PERMANENT_PANTHEONS && pPlayerPantheon != NULL)
-		{
-			iYield += calculateReligionImprovementYield(eYield, ePlayer, eNewImprovement, eResource, pOwningCity, pPlayerPantheon, NULL);
-		}
 	}
 
 	iYield += calculatePlayerYield(eYield, iYield, ePlayer, eNewImprovement, eFeature, eResource, eForceCityConnection, pOwningCity, pMajorityReligion, pSecondaryPantheon, pPlayerPantheon, false);
+
+	if (MOD_BALANCE_PERMANENT_PANTHEONS && pPlayerPantheon != NULL)
+	{
+		iYield += calculateReligionImprovementYield(eYield, ePlayer, eNewImprovement, eResource, pOwningCity, pPlayerPantheon, NULL);
+		iYield += calculateReligionNatureYield(eYield, ePlayer, eNewImprovement, eFeature, eResource, pOwningCity, pPlayerPantheon, NULL);
+	}
 
 	//no overhead if empty
 	for (size_t i=0; i<m_vExtraYields.size(); i++)
@@ -14881,10 +15081,7 @@ bool CvPlot::IsEligibleForDigSite()
 	// Not on Ancient Ruins either, we can't have treasure hunters going spelunking before the surface has even been plundered yet!
 	CvImprovementEntry* pkImprovementInfo = GC.getImprovementInfo(eImprovement);
 	static const ImprovementTypes eLandmark = (ImprovementTypes)GC.getInfoTypeForString("IMPROVEMENT_LANDMARK");
-	if (eImprovement == eLandmark || pkImprovementInfo->IsGoody() || pkImprovementInfo->IsPermanent() || pkImprovementInfo->IsCreatedByGreatPerson())
-		return false;
-
-	return true;
+	return !(eImprovement == eLandmark || pkImprovementInfo->IsGoody() || pkImprovementInfo->IsPermanent() || pkImprovementInfo->IsCreatedByGreatPerson());
 }
 
 //	---------------------------------------------------------------------------
@@ -16007,41 +16204,88 @@ pair<int,int> CvPlot::GetLocalUnitPower(PlayerTypes ePlayer, int iRange, bool bS
 	return make_pair(iFriendlyPower,iEnemyPower);
 }
 
-int CvPlot::GetNumEnemyUnitsAdjacent(TeamTypes eMyTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude, bool bConsiderFlanking, TeamTypes eSpecificTeam, bool bIncludeEmbarked) const
+int CvPlot::GetNumThisTeamUnitsAdjacent(TeamTypes eMyTeam, TeamTypes eSpecificTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude, bool bConsiderFlanking, bool bIncludeEmbarked) const
 {
-	int iNumEnemiesAdjacent = 0;
-
+	int iNumThisTeamUnitsAdjacent = 0;
 	CvPlot** aPlotsToCheck = GC.getMap().getNeighborsUnchecked(this);
-	for(int iCount=0; iCount<NUM_DIRECTION_TYPES; iCount++)
+	for (int i = 0; i < NUM_DIRECTION_TYPES; i++)
 	{
-		CvPlot* pLoopPlot = aPlotsToCheck[iCount];
-		if(pLoopPlot != NULL && pLoopPlot->isVisible(eMyTeam))
+		CvPlot* pLoopPlot = aPlotsToCheck[i];
+		if (pLoopPlot && pLoopPlot->isVisible(eMyTeam))
 		{
-			IDInfo* pUnitNode = pLoopPlot->headUnitNode();
-
-			// Loop through all units on this plot
-			while(pUnitNode != NULL)
+			for (int j = 0; j < pLoopPlot->getNumUnits(); j++)
 			{
-				CvUnit* pLoopUnit = ::GetPlayerUnit(*pUnitNode);
-				pUnitNode = pLoopPlot->nextUnitNode(pUnitNode);
+				CvUnit* pLoopUnit = pLoopPlot->getUnitByIndex(j);
+				if (pLoopUnit == pUnitToExclude)
+					continue;
 
-				// No NULL, and no unit we want to exclude
-				if(pLoopUnit && pLoopUnit != pUnitToExclude)
+				// This team which this unit belongs to must be the passed team
+				if (pLoopUnit->getTeam() != eSpecificTeam)
+					continue;
+
+				if (pLoopUnit->isDelayedDeath())
+					continue;
+
+				// Must be combat units; planes/missiles/nukes don't count
+				if (!pLoopUnit->IsCombatUnit())
+					continue;
+
+				if (pLoopUnit->isEmbarked() && !bIncludeEmbarked)
+					continue;
+
+				// Must be the provided domain or DOMAIN_HOVER
+				DomainTypes eTheirDomain = pLoopUnit->getDomainType();
+				if (eDomain == NO_DOMAIN || eTheirDomain == eDomain || eTheirDomain == DOMAIN_HOVER)
 				{
-					// Must be a combat Unit
-					if(pLoopUnit->IsCombatUnit() && (!pLoopUnit->isEmbarked() || bIncludeEmbarked))
-					{
-						TeamTypes eTheirTeam = pLoopUnit->getTeam();
+					iNumThisTeamUnitsAdjacent += bConsiderFlanking ? pLoopUnit->GetFlankPower() : 1;
+				}
+			}
+		}
+	}
 
-						// This team which this unit belongs to must be at war with us
-						if(GET_TEAM(eTheirTeam).isAtWar(eMyTeam) || eTheirTeam == eSpecificTeam)
-						{
-							// Must be same domain
-							if (pLoopUnit->getDomainType() == eDomain || pLoopUnit->getDomainType() == DOMAIN_HOVER || eDomain == NO_DOMAIN)
-							{
-								iNumEnemiesAdjacent += bConsiderFlanking ? pLoopUnit->GetFlankPower() : 1;
-							}
-						}
+	return iNumThisTeamUnitsAdjacent;
+}
+
+int CvPlot::GetNumEnemyUnitsAdjacent(TeamTypes eMyTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude, bool bConsiderFlanking, TeamTypes eSpecificTeam, bool bIncludeEmbarked, int* piExtraFlankModifier) const
+{
+	if (piExtraFlankModifier)
+		*piExtraFlankModifier = 0;
+
+	CvTeam& kTeam = GET_TEAM(eMyTeam);
+	int iNumEnemiesAdjacent = 0;
+	CvPlot** aPlotsToCheck = GC.getMap().getNeighborsUnchecked(this);
+	for (int i = 0; i < NUM_DIRECTION_TYPES; i++)
+	{
+		CvPlot* pLoopPlot = aPlotsToCheck[i];
+		if (pLoopPlot && pLoopPlot->isVisible(eMyTeam))
+		{
+			for (int j = 0; j < pLoopPlot->getNumUnits(); j++)
+			{
+				CvUnit* pLoopUnit = pLoopPlot->getUnitByIndex(j);
+				if (pLoopUnit == pUnitToExclude)
+					continue;
+
+				if (pLoopUnit->isDelayedDeath())
+					continue;
+
+				// Must be combat units; planes/missiles/nukes don't count
+				if (!pLoopUnit->IsCombatUnit())
+					continue;
+
+				if (pLoopUnit->isEmbarked() && !bIncludeEmbarked)
+					continue;
+
+				// Must be the provided domain or DOMAIN_HOVER
+				DomainTypes eTheirDomain = pLoopUnit->getDomainType();
+				if (eDomain == NO_DOMAIN || eTheirDomain == eDomain || eTheirDomain == DOMAIN_HOVER)
+				{
+					// This team which this unit belongs to must be at war with us
+					TeamTypes eTheirTeam = pLoopUnit->getTeam();
+					if (kTeam.isAtWar(eTheirTeam) || eTheirTeam == eSpecificTeam)
+					{
+						iNumEnemiesAdjacent += bConsiderFlanking ? pLoopUnit->GetFlankPower() : 1;
+						if (piExtraFlankModifier && eTheirTeam == eSpecificTeam)
+							*piExtraFlankModifier += pLoopUnit->GetFlankSupportModifier();
 					}
 				}
 			}

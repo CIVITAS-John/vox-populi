@@ -11,8 +11,8 @@
 #include "CvDllContext.h"
 
 CvDllDlcPackageInfo::CvDllDlcPackageInfo(const GUID& kGuid)
-	: m_packageId(kGuid)
-	, m_uiRefCount(1)
+	: m_uiRefCount(1)
+	, m_packageId(kGuid)
 {
 }
 //------------------------------------------------------------------------------
@@ -144,7 +144,7 @@ bool CvDllDlcPackageInfoList::MoveNext()
 {
 	if(m_iIndex == -1)	// In the uninitialized state?
 	{
-		if(m_packageIDs.size() > 0)	// Any in the list?
+		if(!m_packageIDs.empty())	// Any in the list?
 		{
 			m_iIndex = 0;	// then we can start
 			return true;

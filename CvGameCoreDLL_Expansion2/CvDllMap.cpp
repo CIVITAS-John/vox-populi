@@ -13,8 +13,8 @@
 #include "CvDllPlot.h"
 
 CvDllMap::CvDllMap(CvMap* pMap)
-	: m_pMap(pMap)
-	, m_uiRefCount(1)
+	: m_uiRefCount(1)
+	, m_pMap(pMap)
 {
 }
 //------------------------------------------------------------------------------
@@ -96,6 +96,11 @@ void CvDllMap::UpdateSymbolVisibility()
 //------------------------------------------------------------------------------
 void CvDllMap::UpdateLayout(bool bDebug)
 {
+	if (IsMapLayoutHeld(bDebug))
+	{
+		return;
+	}
+
 	m_pMap->updateLayout(bDebug);
 }
 //------------------------------------------------------------------------------

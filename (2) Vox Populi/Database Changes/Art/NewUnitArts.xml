@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <GameData>
+	<!-- Yamato broadside sound uses a mod-registered script. -->
+	<Audio_3DSounds>
+		<Row>
+			<ScriptID>AS3D_UNIT_YAMATO_CANNON</ScriptID>
+			<SoundID>SND_UNIT_MDRN_ARMR_CANNON</SoundID>
+			<SoundType>GAME_SFX</SoundType>
+			<MinVolume>100</MinVolume>
+			<MaxVolume>110</MaxVolume>
+			<PitchChangeDown>-8</PitchChangeDown>
+			<PitchChangeUp>-4</PitchChangeUp>
+		</Row>
+	</Audio_3DSounds>
 	<ArtDefine_UnitInfos>
 		<Row>
 			<Type>ART_DEF_UNIT_OTOMI</Type>
@@ -629,6 +641,14 @@
 			<MaterialTypeSoundOverrideTag>WOODLRG</MaterialTypeSoundOverrideTag>
 		</Row>
 		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_VAKA_NUI</Type>
+			<Scale>0.09</Scale>
+			<Domain>Sea</Domain>
+			<Model>U_Polynesian_War_Canoe.fxsxml</Model>
+			<MaterialTypeTag>WOOD</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>WOODLRG</MaterialTypeSoundOverrideTag>
+		</Row>
+		<Row>
 			<Type>ART_DEF_UNIT_MEMBER_LONGSHIP</Type>
 			<Scale>0.08</Scale>
 			<Domain>Sea</Domain>
@@ -767,6 +787,7 @@
 		<Row>
 			<Type>ART_DEF_UNIT_MEMBER_SPAD</Type>
 			<Scale>0.09</Scale>
+			<ZOffset>76</ZOffset>
 			<Domain>Air</Domain>
 			<Model>Nieuport_17.fxsxml</Model>
 			<MaterialTypeTag>METAL</MaterialTypeTag>
@@ -775,6 +796,7 @@
 		<Row>
 			<Type>ART_DEF_UNIT_MEMBER_ROCKET_MISSILE</Type>
 			<Scale>0.11</Scale>
+			<ZOffset>76</ZOffset>
 			<Domain>Air</Domain>
 			<Model>GuidedMissile.fxsxml</Model>
 			<MaterialTypeTag>METAL</MaterialTypeTag>
@@ -801,6 +823,57 @@
 			<MaterialTypeTag>CLOTH</MaterialTypeTag>
 			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
 		</Row>
+		<!-- Diplo units -->
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_EMISSARY</Type>
+			<Scale>0.15</Scale>
+			<Model>IncaScout.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_ENVOY</Type>
+			<Scale>0.15</Scale>
+			<Model>EnvoyVP.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_DIPLOMAT</Type>
+			<Scale>0.14</Scale>
+			<Model>DiplomatVP.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_AMBASSADOR</Type>
+			<Scale>0.15</Scale>
+			<Model>ambassador.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
+		<!-- Great People -->
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_GREAT_DIPLOMAT_1</Type>
+			<Scale>0.14</Scale>
+			<Model>Assets/Units/Settler/Settler_Euro/EuroMale45.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_GREAT_DIPLOMAT_2</Type>
+			<Scale>0.15</Scale>
+			<Model>Elder_Statesman.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
+		<Row>
+			<Type>ART_DEF_UNIT_MEMBER_GREAT_DIPLOMAT_3</Type>
+			<Scale>0.14</Scale>
+			<Model>great_dignitary.fxsxml</Model>
+			<MaterialTypeTag>CLOTH</MaterialTypeTag>
+			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
+		</Row>
 		<Row>
 			<Type>ART_DEF_UNIT_MEMBER_TADODAHO</Type>
 			<Scale>0.14</Scale>
@@ -808,6 +881,7 @@
 			<MaterialTypeTag>CLOTH</MaterialTypeTag>
 			<MaterialTypeSoundOverrideTag>FLESH</MaterialTypeSoundOverrideTag>
 		</Row>
+		<!-- Policy-unlocked units -->
 		<Row>
 			<Type>ART_DEF_UNIT_MEMBER_FCOMPANY_1</Type>
 			<Scale>0.14</Scale>
@@ -1446,6 +1520,41 @@
 			<PitchRateMax>3.0</PitchRateMax>
 			<HasCollisionAttack>1</HasCollisionAttack>
 			<AttackAltitude>50.0</AttackAltitude>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_EMISSARY</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_ENVOY</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_DIPLOMAT</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_AMBASSADOR</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_GREAT_DIPLOMAT_1</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_GREAT_DIPLOMAT_2</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
+		</Row>
+		<Row>
+			<UnitMemberType>ART_DEF_UNIT_MEMBER_GREAT_DIPLOMAT_3</UnitMemberType>
+			<EnableActions>Idle Death BombardDefend Run</EnableActions>
+			<HasRefaceAfterCombat>1</HasRefaceAfterCombat>
 		</Row>
 		<Row>
 			<UnitMemberType>ART_DEF_UNIT_MEMBER_TADODAHO</UnitMemberType>
@@ -2644,7 +2753,7 @@
 		<Row>
 			<StrategicViewType>ART_DEF_UNIT_TADODAHO</StrategicViewType>
 			<TileType>Unit</TileType>
-			<Asset>OnondagaUnitSV.dds</Asset>
+			<Asset>TadodahoUnitSV.dds</Asset>
 		</Row>
 		<Row>
 			<StrategicViewType>ART_DEF_UNIT_FCOMPANY</StrategicViewType>

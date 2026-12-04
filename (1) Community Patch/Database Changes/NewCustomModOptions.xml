@@ -28,11 +28,14 @@
 		<!-- All changes added by VP that aren't covered by another CustomModOption -->
 		<Row Class="6" Name="BALANCE_VP" Value="0"/>
 
+		<!-- Enables runtime interoperability features to fix bugs and enhance multiplayer functionality -->
+		<Row Class="6" Name="BIN_HOOKS" Value="1"/>
+
 		<!-- Adds the ability for AI players to contact human players in multiplayer with trade deals -->
 		<Row Class="6" Name="ACTIVE_DIPLOMACY" Value="1"/>
 
-		<!-- Enables runtime interoperability features for enhanced multiplayer functionality -->
-		<Row Class="5" Name="BIN_HOOKS" Value="1"/>
+		<!-- Enables Squads for VP support -->
+		<Row Class="6" Name="SQUADS" Value="0"/>
 
 		<!-- FUNCTIONALITY NOT GUARANTEED -->
 		<!-- Allows Steam achievements to be obtained in single player games despite the game being modded -->
@@ -47,8 +50,13 @@
 		<!-- Enables additional gamecore debugging functionality, but slows performance -->
 		<Row Class="2" Name="CORE_DEBUGGING" Value="0"/>
 
-		<!-- Enables Squads for VP support -->
-		<Row Class="6" Name="SQUADS" Value="0"/>
+		<!-- Enables writing gameplay statistics to a local SQLite database (stats.db) via SqliteLogger -->
+		<Row Class="6" Name="SQLITE_LOGGING" Value="0"/>
+
+		<!-- By default the SQLite logger does not wait for the disk after each commit to stats.db, which makes logging much faster (most noticeable with many games running at once) -->
+		<!-- A crashed or killed game still leaves stats.db intact, but an OS crash or power loss can lose or corrupt the most recent rows -->
+		<!-- Enable this if you need stats.db to be fully consistent at the moment of such a crash; it restores SQLite's default flush-on-every-commit behavior -->
+		<Row Class="6" Name="SQLITE_LOGGING_DURABLE_WRITES" Value="0"/>
 
 
 		<!-- ********************************************************** -->
@@ -74,10 +82,16 @@
 		<!-- Defensive Pacts don't end if you declare war on civs, other than the player you made the agreement with of course -->
 		<Row Class="6" Name="CORE_PERSISTENT_DEFENSIVE_PACTS" Value="1"/>
 
+		<!-- Vassals cannot vote for another player to achieve Diplomatic Victory -->
+		<Row Class="6" Name="CORE_NO_VASSAL_WORLD_LEADER_VOTES" Value="1"/>
+
 		<!-- Great Engineers' Hurry Production produces completed buildings on the same turn as the Great Engineer is expended -->
 		<Row Class="5" Name="CORE_ENGINEER_HURRY" Value="1"/>
 
-		<!-- Naval units cannot do ranged attacks from cities or passable improvements -->
+		<!-- Naval units cannot do ranged attacks from cities -->
+		<Row Class="5" Name="CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CITIES" Value="1"/>
+
+		<!-- Naval units cannot do ranged attacks from passable improvements -->
 		<Row Class="5" Name="CORE_NO_NAVAL_RANGED_ATTACKS_FROM_CANALS" Value="1"/>
 
 		<!-- Prevents repairing improvements in foreign lands with Workers, blocking the pillage-repair loop exploit -->
@@ -129,8 +143,8 @@
 
 		<!-- Gandhis who have nukes or have nuked someone and aren't vassals will do what they're best known for in the Civilization series ;) -->
 		<!-- Random Personalities settings: -->
-		<!-- 1 (default) = disable Nuclear Gandhi if Random Personalities is enabled. -->
-		<!-- 2 = LeaderType LEADER_GANDHI enables Nuclear Gandhi if Random Personalities is enabled. Gandhi remains nuke happy even if his personality is otherwise random. -->
+		<!-- 1 (default) = disable Nuclear Gandhi if AI Random Personalities is enabled. -->
+		<!-- 2 = LeaderType LEADER_GANDHI enables Nuclear Gandhi if AI Random Personalities is enabled. Gandhi remains nuke happy even if his personality is otherwise random. -->
 		<Row Class="5" Name="DIPLOAI_ENABLE_NUCLEAR_GANDHI" Value="1"/>
 		<Row Class="0" Name="DIPLOAI_NUCLEAR_GANDHI_RANDOM_PERSONALITIES_SETTING" Value="1"/>
 
@@ -159,7 +173,9 @@
 
 		<!-- When a Great Prophet spawns with a 100% spawn chance, any overflow Faith is kept, not discarded -->
 		<Row Class="4" Name="RELIGION_KEEP_PROPHET_OVERFLOW" Value="1"/>
-
+		
+		<!-- Randomises religion choice if preferred religion is unavailable -->
+		<Row Class="4" Name="RELIGION_RANDOMISE" Value="1"/>
 
 		<!-- ********************************************************** -->
 		<!-- 				ENABLED PICK'N'MIX MODS						-->
@@ -300,8 +316,6 @@
 		<!-- Removes religion preference -->
 		<Row Class="4" Name="RELIGION_NO_PREFERENCES" Value="0"/> <!-- Out of sheer spite about needing to keep the typo for backwards compatibility, a corrected version! Either works! -->
 		<Row Class="4" Name="RELIGION_NO_PREFERRENCES" Value="0"/>
-		<!-- Randomises religion choice if preferred religion is unavailable -->
-		<Row Class="4" Name="RELIGION_RANDOMISE" Value="0"/>
 
 		<!-- Send purchase notifications at every boundary and not just the first -->
 		<!-- See also: "Religion - Recurring Purchase Notifications" -->
@@ -361,6 +375,13 @@
 		<!-- NOTE: Requires additional UI changes -->
 		<Row Class="6" Name="BALANCE_BUILDING_INVESTMENTS" Value="0"/>
 
+		<!-- Unit upgrade cost is the difference of Production cost between the Unit and its upgraded version -->
+		<!-- Both current and upgraded Unit costs factor in era scalers, settler extra costs, game speed modifiers, and start era modifiers -->
+		<!-- Only upgraded Unit cost factors in extra cost/modifier from existing instances of the Unit -->
+		<!-- Neither cost factors in trait modifiers and difficulty modifiers -->
+		<!-- Current Unit cost is assumed to be half of upgraded Unit cost if it cannot be produced -->
+		<Row Class="6" Name="BALANCE_UNIT_UPGRADE_COST" Value="0"/>
+
 		<!-- Resources can give monopoly bonuses -->
 		<!-- NOTE: Requires additional UI changes -->
 		<Row Class="6" Name="BALANCE_RESOURCE_MONOPOLIES" Value="0"/>
@@ -391,6 +412,10 @@
 		<!-- Defines: ESPIONAGE_SPY_POINT_UNIT, BALANCE_SPY_TO_PLAYER_RATIO, BALANCE_SPY_POINT_MAJOR_PLAYER_MULTIPLIER, BALANCE_SPY_POINT_THRESHOLD_MIN, BALANCE_SPY_POINT_THRESHOLD_MAX -->
 		<Row Class="6" Name="BALANCE_SPY_POINTS" Value="0"/>
 
+		<!-- Removes coups against City-States -->
+		<!-- NOTE: Requires additional UI changes -->
+		<Row Class="6" Name="BALANCE_NO_COUPS" Value="0"/>
+
 		<!-- Enables VP-specific adjustments to air warfare, such as units and cities having air defense -->
 		<!-- NOTE: Requires additional UI changes -->
 		<Row Class="6" Name="BALANCE_AIR_UNIT_CHANGES" Value="0"/>
@@ -401,7 +426,7 @@
 		<!-- Land COMBAT units blockade undefended adjacent tiles -->
 		<Row Class="6" Name="BALANCE_LAND_UNITS_ADJACENT_BLOCKADE" Value="0"/>
 
-		<!-- Only units with UNITCOMBAT_RECON or UnitPromotions.GainsXPFromScouting (as well as city border growth) can claim Ancient Ruins -->
+		<!-- Only units with UnitPromotions.CanClaimGoody (as well as city border growth) can claim Ancient Ruins -->
 		<Row Class="6" Name="BALANCE_RECON_ONLY_ANCIENT_RUINS" Value="0"/>
 
 		<!-- Inquisitors don't block spread but instead reduce its effectiveness by 50% -->
@@ -448,8 +473,8 @@
 		<!-- Traits.NoTradeRouteProximityPenalty removes this malus if the player with the trait owns the origin or destination city -->
 		<Row Class="5" Name="BALANCE_TRADE_ROUTE_PROXIMITY_PENALTY" Value="0"/>
 
-		<!-- Players cannot send more than one Trade Route to the same destination city -->
-		<!-- Traits.NoAnnexing removes this restriction if the player with the trait owns the origin or destination city -->
+		<!-- Players cannot send more than one Gold Trade Route to the same destination city -->
+		<!-- Traits.NoTradeRouteDestinationRestriction removes this restriction if the player with the trait owns the origin or destination city -->
 		<Row Class="5" Name="BALANCE_TRADE_ROUTE_DESTINATION_RESTRICTION" Value="0"/>
 
 		<!-- Allows for various consolation prizes when someone else beats a player to a World Wonder, instead of always converting to Gold -->
@@ -466,16 +491,22 @@
 		<!-- PostDefines: PRISONERS_OF_WAR_PROMOTION -->
 		<Row Class="5" Name="BALANCE_PRISONERS_OF_WAR" Value="0"/>
 
-		<!-- Increases the Gold cost of buildings (1% per 3 Techs researched) and units (1% per 2 Techs researched); also decreases the final Gold cost of Units by 20% -->
-		<Row Class="5" Name="BALANCE_PURCHASE_COST_ADJUSTMENTS" Value="0"/>
-
 		<!-- Vote Commitments cannot be cancelled by war; if the resolution becomes invalid, the votes are abstained instead of returned to the civ -->
 		<Row Class="5" Name="BALANCE_PERMANENT_VOTE_COMMITMENTS" Value="0"/>
 
-		<!-- Changes to City-State Quests (Faith Contest now based on followers converted, Kill City-State now mutual and solvable by allying both City-States) -->
+		<!-- Changes to City-State Quests: -->
+		<!-- * Faith Contest now based on followers converted instead of total Faith generated -->
+		<!-- * Kill City-State now mutual and solvable by allying both City-States -->
+		<!-- * Pledge to Protect prioritizes the most recent attacker if jerk status is active, then the most recent bully -->
+		<!-- * Denounce Major can target players with < 0 Influence other than the most recent bully -->
+		<!-- * Current friends are excluded when finding the most recent bully -->
+		<!-- * Spread Religion requires a city within Trade Route range and doesn't require founding -->
 		<!-- Also disables City-States' resistance to conversion if an active Spread Religion quest is being fulfilled (correct player and religion) -->
 		<!-- NOTE: Updates to text keys are also required -->
 		<Row Class="5" Name="BALANCE_QUEST_CHANGES" Value="0"/>
+
+		<!-- City-State units cannot enter Barbarian Encampments -->
+		<Row Class="4" Name="BALANCE_MINORS_CANNOT_ENTER_ENCAMPMENTS" Value="0"/>
 
 		<!-- Halves the pantheon follower reduction that occurs when a city receives pressure from an actual religion, making pantheons stick around a little longer -->
 		<Row Class="4" Name="BALANCE_RESILIENT_PANTHEONS" Value="0"/>
@@ -493,6 +524,9 @@
 
 		<!-- Pantheons can be picked even if they are already picked by someone else -->
 		<Row Class="6" Name="BALANCE_ANY_PANTHEON" Value="0"/>
+
+		<!-- Per city needs medians and modifiers are recalculated only on population change -->
+		<Row Class="6" Name="BALANCE_CACHE_CITY_MEDIAN" Value="0"/>
 
 		<!-- City-State Influence scales with era and Yields scale with the City-State's number of cities -->
 		<Row Class="6" Name="BALANCE_CITY_STATE_SCALE" Value="0"/>
@@ -537,6 +571,9 @@
 
 		<!-- Players can pillage permanent improvements if at war -->
 		<Row Class="4" Name="BALANCE_PILLAGE_PERMANENT_IMPROVEMENTS" Value="0"/>
+
+		<!-- Increases the Gold cost of buildings (1% per 3 Techs researched) and units (1% per 2 Techs researched); also decreases the final Gold cost of Units by 20% -->
+		<Row Class="5" Name="BALANCE_PURCHASE_COST_ADJUSTMENTS" Value="0"/>
 
 		<!-- Great Prophets spawn in a random city, partially based on Faith generation -->
 		<Row Class="6" Name="BALANCE_RANDOMIZED_GREAT_PROPHET_SPAWNS" Value="0"/>
@@ -790,6 +827,10 @@
 		<!--   GameEvents.CanAirliftFrom.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end) -->
 		<!--   GameEvents.CanAirliftTo.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end) -->
 		<Row Class="3" Name="EVENTS_AIRLIFT" Value="0"/>
+		<!-- Events sent to ascertain if a unit can sealift from/to a specific plot -->
+		<!--   GameEvents.CanSealiftFrom.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end) -->
+		<!--   GameEvents.CanSealiftTo.Add(function(iPlayer, iUnit, iPlotX, iPlotY) return false end) -->
+		<Row Class="3" Name="EVENTS_SEALIFT" Value="0"/>
 
 		<!-- Events sent to ascertain if an area can have civ specific resources and to place those resources -->
 		<!--   GameEvents.AreaCanHaveAnyResource.Add(function(iPlayer, iArea) return true end) -->
