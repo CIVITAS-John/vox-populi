@@ -599,7 +599,7 @@ function CheckEspionageStarted()
 		-- Vox Deorum: drives the corner art swap (CornerAnchor <-> CornerAnchor_Espionage), which
 		-- is a sibling of the hidden DiploCornerStack and so IS visible in strategist mode.
 		local player = GetUIActivePlayer();
-		return player:GetNumSpies() > 0;
+		return player:GetNumSpies() > 0 or player:GetSpyPoints(true) > 0;
 	end
 
 	local bEspionageStarted = TestEspionageStarted();

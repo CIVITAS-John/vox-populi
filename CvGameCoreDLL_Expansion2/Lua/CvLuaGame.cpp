@@ -208,8 +208,6 @@ CvGame* CvLuaGame::GetInstance(lua_State* L, int idx)
 //------------------------------------------------------------------------------
 void CvLuaGame::RegisterMembers(lua_State* L)
 {
-	// Vox Deorum: A read-only check avoids modal engine errors for missing newspaper images.
-	Method(IsNewspaperTextureAvailable);
 	Method(CanHandleAction);
 	Method(HandleAction);
 	Method(UpdateScore);
@@ -674,6 +672,9 @@ void CvLuaGame::RegisterMembers(lua_State* L)
 	Method(IsExternalRegistered);
 	Method(GetCurrentTimeEpochMs);
 	Method(BroadcastEvent);
+
+	// Vox Deorum: A read-only check avoids modal engine errors for missing newspaper images.
+	Method(IsNewspaperTextureAvailable);
 
 	Method(DeleteCSV);
 	Method(WriteCSV);
