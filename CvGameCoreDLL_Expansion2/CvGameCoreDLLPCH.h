@@ -77,19 +77,11 @@
 #endif // STRONG_ASSUMPTIONS
 
 
-/// Similar to `ASSERT`, calling PRECONDITION with an expression that is `false` will cause the game to crash.
-// Depending on the project settings (see `CVASSERT_ENABLE` in CvAssert.h) a message dialog may be shown in both debug and release configurations.
+// Vox Deorum: Preconditions use ordinary assertions, including the build's
+// assertion enablement and the per-call-site ignore flag.
+#define PRECONDITION(expr, ...) ASSERT(expr)
 
-#define PRECONDITION(expr, ...) ASSERT(expr) // if (!(expr)) {CvString str; CvString::format(str, __VA_ARGS__); CvPreconditionDlg(#expr, __FILE__, __LINE__, str.c_str()); BUILTIN_TRAP();}
-/// Indicates that some location is unreachable.
-///
-/// Reaching this location during execution will result in the program trapping.
-/// 
-/// This is similar to `ASSERT` its primary purpose is to trap when the program is entered but it does not require
-/// that a conditional expression be provided and can more clearly represent what was meant when a code author
-/// placed it at a location. This makes it primarily useful as a statement within a `switch` `case` or `else` branch
-/// when it can be assumed that the location is unreachable.
-/// 
+// Like PRECONDITION, this reports a failure when assertions are enabled.
 #define UNREACHABLE() PRECONDITION(false, "UNREACHABLE")
 
 /// Similar to `UNREACHABLE` but with the option to disable the runtime overhead by defining `STRONG_ASSUMPTIONS`.

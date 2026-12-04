@@ -32,7 +32,8 @@
 // Removes everything before "Community-Patch-DLL/"
 const char* ShortenFilePath(const char* szFile)
 {
-	if (!szFile) return szFile;
+	if (!szFile)
+		return szFile;
 	const char* anchor_uppercase = strstr(szFile, "Community-Patch-DLL");
 	if (anchor_uppercase)
 		return anchor_uppercase;
@@ -75,7 +76,54 @@ const char* ShortenFilePath(const char* szFile)
 // Windows functions
 extern "C" {
 	__declspec(dllimport) int __stdcall MessageBoxA(void* hWnd, const char* lpText, const char* lpCaption, unsigned int uType);
-	__declspec(dllimport) unsigned long __stdcall GetTickCount(void);
+}
+
+// The game core and UI threads can both assert, so the tracker's map and the
+// log file are guarded. A spin lock needs no construction or teardown; it is
+// never held while a dialog is shown, so contention is a few microseconds.
+static volatile LONG s_lAssertTrackerLock = 0;
+
+struct AssertTrackerLock {
+	AssertTrackerLock() {
+		while (InterlockedCompareExchange(&s_lAssertTrackerLock, 1, 0) != 0)
+			Sleep(0);
+	}
+	~AssertTrackerLock() {
+		InterlockedExchange(&s_lAssertTrackerLock, 0);
+	}
+};
+
+// Appends one entry to CvAssert.log in the crash log folder (GetCrashLogDir),
+// next to crashes.log and the minidumps, so that zipping that one folder gives
+// a complete report. The file is opened per entry rather than held open for
+// the session: failures are rare, the file only appears once one happens, and
+// it can be copied while the game runs. The caller holds AssertTrackerLock.
+static void AppendToAssertLog(const char* szKind, const char* expr, const char* file, unsigned int line, const char* msg)
+{
+	const char* szDir = GetCrashLogDir();
+	char szPath[MAX_PATH];
+	if (_snprintf_s(szPath, _countof(szPath), _TRUNCATE, "%s\\CvAssert.log", szDir) < 0)
+		return;
+
+	// The default folder is otherwise only created by the first crash.
+	CreateDirectoryA(szDir, NULL);
+
+	FILE* pLog = NULL;
+	if (fopen_s(&pLog, szPath, "a") != 0 || !pLog)
+		return;
+
+	time_t rawtime = 0;
+	time(&rawtime);
+	char timeBuffer[26];
+	ctime_s(timeBuffer, sizeof(timeBuffer), &rawtime);
+	timeBuffer[24] = '\0'; // Remove newline
+
+	fprintf(pLog, "\n[%s] %s in %s:%u\n", timeBuffer, szKind, file, line);
+	fprintf(pLog, "Expression: %s\n", expr);
+	if (msg && *msg) {
+		fprintf(pLog, "Message: %s\n", msg);
+	}
+	fclose(pLog);
 }
 
 // Assert tracking
@@ -83,47 +131,17 @@ struct AssertInfo {
 	unsigned int count;
 	unsigned int firstTime;
 	unsigned int lastTime;
-	unsigned int totalMemUsage;
-	bool isPermanentlyIgnored;
+	bool isIgnoredThisSession; // "ignore" in a dialog; resets on the next launch
 
-	AssertInfo() : count(0), firstTime(0), lastTime(0), totalMemUsage(0), isPermanentlyIgnored(false) {}
+	AssertInfo() : count(0), firstTime(0), lastTime(0), isIgnoredThisSession(false) {}
 };
 
 static struct AssertTracker {
 	std::map<std::string, AssertInfo> asserts;
 	unsigned int sessionStart;
 	unsigned int totalAsserts;
-	FILE* logFile;
 
-	AssertTracker() {
-		sessionStart = GetTickCount();
-		totalAsserts = 0;
-		logFile = NULL;
-		fopen_s(&logFile, "CvAssert.log", "a");
-	}
-
-	~AssertTracker() {
-		if (logFile) {
-			fclose(logFile);
-		}
-	}
-
-	void LogAssert(const char* expr, const char* file, unsigned int line, const char* msg) {
-		if (!logFile) return;
-
-		time_t rawtime;
-		time(&rawtime);
-		char timeBuffer[26];
-		ctime_s(timeBuffer, sizeof(timeBuffer), &rawtime);
-		timeBuffer[24] = '\0'; // Remove newline
-
-		fprintf(logFile, "\n[%s] Assert in %s:%u\n", timeBuffer, file, line);
-		fprintf(logFile, "Expression: %s\n", expr);
-		if (msg && *msg) {
-			fprintf(logFile, "Message: %s\n", msg);
-		}
-		fflush(logFile);
-	}
+	AssertTracker() : sessionStart(GetTickCount()), totalAsserts(0) {}
 
 	std::string GetAssertKey(const char* file, unsigned int line, const char* expr) {
 		char key[512];
@@ -131,111 +149,142 @@ static struct AssertTracker {
 		return std::string(key);
 	}
 
-	void UpdateStats(const std::string& key) {
+	// Returns false if this assert was ignored earlier in the session.
+	// Otherwise logs it, updates its statistics and copies them out for the
+	// dialog; rInfo.lastTime is the PREVIOUS occurrence (the current one is now).
+	bool Record(const std::string& key, const char* expr, const char* file, unsigned int line, const char* msg, AssertInfo& rInfo, unsigned int& rTotalAsserts) {
+		AssertTrackerLock guard;
 		AssertInfo& info = asserts[key];
-		unsigned int currentTime = GetTickCount();
+		if (info.isIgnoredThisSession)
+			return false;
 
+		AppendToAssertLog("Assert", expr, file, line, msg);
+
+		unsigned int currentTime = GetTickCount();
+		unsigned int previousTime = currentTime;
 		if (info.count == 0) {
 			info.firstTime = currentTime;
+		} else {
+			previousTime = info.lastTime;
 		}
 
 		info.count++;
 		info.lastTime = currentTime;
 		totalAsserts++;
+
+		rInfo = info;
+		rInfo.lastTime = previousTime;
+		rTotalAsserts = totalAsserts;
+		return true;
+	}
+
+	void IgnoreForSession(const std::string& key) {
+		AssertTrackerLock guard;
+		asserts[key].isIgnoredThisSession = true;
 	}
 
 } g_AssertTracker;
 
-bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool& bIgnoreAlways, const char* msg)
+// Formats the shared "Detailed information" block used by every error dialog:
+// Expression/File/Line, the optional message, and the minidump path when one
+// exists (GetLastMiniDumpPath() is a NULL-returning stub in builds without
+// minidump support, so no preprocessor fork is needed here).
+static void FormatErrorDetail(char* szOut, size_t cchOut, const char* expr, const char* szFile, unsigned int uiLine, const char* msg)
 {
-	if (!expr) return false;
+	bool bMsg = msg && msg[0] != '\0';
+	const char* dumpPath = GetLastMiniDumpPath();
+	_snprintf_s(szOut, cchOut, _TRUNCATE,
+		"Expression: %s\n"
+		"File: %s\n"
+		"Line: %u\n"
+		"%s%s%s"
+		"%s%s%s",
+		expr, ShortenFilePath(szFile), uiLine,
+		bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : "",
+		dumpPath ? "Minidump: " : "", dumpPath ? dumpPath : "", dumpPath ? "\n" : ""
+	);
+}
+
+// Sends the error report to all players via network chat instead of showing a
+// dialog: a modal MessageBox on one machine would stall the whole session.
+// Returns false if the network interface is not available (caller falls back).
+static bool TrySendErrorChat(const char* szKind, const char* expr, const char* szFile, unsigned int uiLine, const char* msg)
+{
+	if (!GC.getDLLIFace())
+		return false;
 
 	bool bMsg = msg && msg[0] != '\0';
+	char szBuffer[4096];
+	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
+		"%s, please report it on github. "
+		"%s%s%s"
+		"Expression: %s, "
+		"File: %s, "
+		"Line: %u",
+		szKind,
+		bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? ", " : "",
+		expr, ShortenFilePath(szFile), uiLine
+	);
+	GC.getDLLIFace()->sendChat(CvString(szBuffer), CHATTARGET_ALL, NO_PLAYER);
+	return true;
+}
 
-	// Get unique key for this assert
-	std::string assertKey = g_AssertTracker.GetAssertKey(szFile, uiLine, expr);
-
-	// Check if permanently ignored
-	if (g_AssertTracker.asserts[assertKey].isPermanentlyIgnored) {
+bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool& bIgnoreAlways, const char* msg)
+{
+	if (!expr)
 		return false;
-	}
 
-	// Check if ignored for this session
+	// Check if this call site was ignored for this session
 	if (bIgnoreAlways) {
 		return false;
 	}
 
-	// Log the assert
-	g_AssertTracker.LogAssert(expr, szFile, uiLine, msg);
+	// Get unique key for this assert
+	std::string assertKey = g_AssertTracker.GetAssertKey(szFile, uiLine, expr);
 
-	// Update statistics
-	g_AssertTracker.UpdateStats(assertKey);
-
-#if defined(VPRELEASE_ERRORMSG)
-	if (GC.getGame().isReallyNetworkMultiPlayer())
-	{
-		char szBuffer[4096];
-		_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-			"A code error has occurred, please report it on github. "
-			"%s%s%s"
-			"Expression: %s, "
-			"File: %s, "
-			"Line: %u",
-			bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? ", " : "",
-			expr, ShortenFilePath(szFile), uiLine
-		);
-		GC.getDLLIFace()->sendChat(CvString(szBuffer), CHATTARGET_ALL, NO_PLAYER);
+	// Log the assert and update its statistics, unless it was ignored for this session
+	AssertInfo info;
+	unsigned int totalAsserts = 0;
+	if (!g_AssertTracker.Record(assertKey, expr, szFile, uiLine, msg, info, totalAsserts)) {
 		return false;
 	}
-	else
+
+	// Vox Deorum: Preserve multiplayer's diagnostic chat even when dialogs are suppressed.
+#if defined(VPRELEASE_ERRORMSG)
+	if (GC.getGamePointer() && GC.getGame().isReallyNetworkMultiPlayer())
 	{
-		char szBuffer[4096];
-#if defined(MOD_DEBUG_MINIDUMP)
-		const TCHAR* dumpPath = GetLastMiniDumpPath();
-		_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-			"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
-			"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
-			"You may continue playing, but unexpected behavior might occur. It is recommended to wait until a hotfix has been released that resolves the issue.\n\n"
-			"==================\n"
-			"Detailed information:\n"
-			"%s%s%s"
-			"Expression: %s\n"
-			"File: %s\n"
-			"Line: %u\n"
-			"%s%s\n"
-			"==================\n"
-			"Cancel - Exit the game. \n"
-			"OK - Continue playing. This warning will not be shown again in the current session.",
-			bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : "",
-			expr, ShortenFilePath(szFile), uiLine,
-			dumpPath ? "\nMinidump: " : "", dumpPath ? dumpPath : ""
-		);
-#else
-		_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-			"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
-			"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
-			"You may continue playing, but unexpected behavior might occur. It is recommended to wait until a hotfix has been released that resolves the issue.\n\n"
-			"==================\n"
-			"Detailed information:\n"
-			"%s%s%s"
-			"Expression: %s\n"
-			"File: %s\n"
-			"Line: %u\n\n"
-			"==================\n"
-			"Cancel - Exit the game. \n"
-			"OK - Continue playing. This warning will not be shown again in the current session.",
-			bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : "",
-			expr, ShortenFilePath(szFile), uiLine
-		);
+		TrySendErrorChat("A code error has occurred", expr, szFile, uiLine, msg);
+		return false;
+	}
 #endif
 
-		// Vox Deorum: In VD mode, auto-ignore the assertion without showing a dialog
-		if (IsVoxDeorumMode())
-		{
-			g_AssertTracker.asserts[assertKey].isPermanentlyIgnored = true;
-			bIgnoreAlways = true;
-			return false;
-		}
+	// Runtime popup opt-out (see ReadCrashOptOuts): the assert is logged
+	// above; auto-ignore it so unattended sessions keep running.
+	if (AreErrorPopupsSuppressed())
+	{
+		g_AssertTracker.IgnoreForSession(assertKey);
+		bIgnoreAlways = true;
+		return false;
+	}
+
+	char szDetail[2048];
+	FormatErrorDetail(szDetail, _countof(szDetail), expr, szFile, uiLine, msg);
+
+#if defined(VPRELEASE_ERRORMSG)
+	{
+		char szBuffer[4096];
+		_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
+			"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
+			"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
+			"You may continue playing, but unexpected behavior might occur. It is recommended to wait until a hotfix has been released that resolves the issue.\n\n"
+			"==================\n"
+			"Detailed information:\n"
+			"%s"
+			"==================\n"
+			"Cancel - Exit the game. \n"
+			"OK - Continue playing. This warning will not be shown again in the current session.",
+			szDetail
+		);
 
 		// Show dialog
 		int nResult = MessageBoxA(NULL, szBuffer, "Assertion Failed",
@@ -245,7 +294,7 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 		switch (nResult)
 		{
 		case IDOK:      // Continue execution and ignore this error
-			g_AssertTracker.asserts[assertKey].isPermanentlyIgnored = true;
+			g_AssertTracker.IgnoreForSession(assertKey);
 			bIgnoreAlways = true;
 			return false;
 
@@ -257,9 +306,6 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 
 #else // VPRELEASE_ERRORMSG
 
-	// Get assert info
-	const AssertInfo& info = g_AssertTracker.asserts[assertKey];
-
 	// Calculate timing information
 	unsigned int timeSinceFirst = GetTickCount() - info.firstTime;
 	unsigned int timeSinceLast = GetTickCount() - info.lastTime;
@@ -267,16 +313,10 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 
 	// Format the message
 	char szBuffer[4096];
-#if defined(MOD_DEBUG_MINIDUMP)
-	const TCHAR* dumpPath = GetLastMiniDumpPath();
 	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
 		"Assert Failed!\n"
 		"==================\n"
-		"Expression: %s\n"
-		"File: %s\n"
-		"Line: %u\n"
-		"%s%s%s"
-		"%s%s\n"
+		"%s"
 		"\nStatistics:\n"
 		"==================\n"
 		"This assert has fired %u time(s)\n"
@@ -289,50 +329,12 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 		"Yes - Break into debugger\n"
 		"No - Continue execution\n"
 		"Cancel - Ignore this assert",
-		expr, ShortenFilePath(szFile), uiLine,
-		bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : "",
-		dumpPath ? "Minidump: " : "", dumpPath ? dumpPath : "",
+		szDetail,
 		info.count,
 		timeSinceFirst / 1000.0f,
 		timeSinceLast / 1000.0f,
-		g_AssertTracker.totalAsserts,
+		totalAsserts,
 		sessionTime / 1000.0f);
-#else
-	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-		"Assert Failed!\n"
-		"==================\n"
-		"Expression: %s\n"
-		"File: %s\n"
-		"Line: %u\n"
-		"%s%s%s\n"
-		"\nStatistics:\n"
-		"==================\n"
-		"This assert has fired %u time(s)\n"
-		"First occurrence: %.2f seconds ago\n"
-		"Last occurrence: %.2f seconds ago\n"
-		"Total asserts this session: %u\n"
-		"Session duration: %.2f seconds\n"
-		"\nOptions:\n"
-		"==================\n"
-		"Yes - Break into debugger\n"
-		"No - Continue execution\n"
-		"Cancel - Ignore this assert",
-		expr, ShortenFilePath(szFile), uiLine,
-		bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : "",
-		info.count,
-		timeSinceFirst / 1000.0f,
-		timeSinceLast / 1000.0f,
-		g_AssertTracker.totalAsserts,
-		sessionTime / 1000.0f);
-#endif
-
-	// Vox Deorum: In VD mode, auto-ignore the assertion without showing a dialog
-	if (IsVoxDeorumMode())
-	{
-		g_AssertTracker.asserts[assertKey].isPermanentlyIgnored = true;
-		bIgnoreAlways = true;
-		return false;
-	}
 
 	// Show dialog
 	int nResult = MessageBoxA(NULL, szBuffer, "Assertion Failed",
@@ -348,7 +350,7 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 		return false;
 
 	default:         // Ignore always
-		g_AssertTracker.asserts[assertKey].isPermanentlyIgnored = true;
+		g_AssertTracker.IgnoreForSession(assertKey);
 		bIgnoreAlways = true;
 		return false;
 	}
@@ -360,63 +362,127 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 
 void CvPreconditionDlg(const char* expr, const char* szFile, unsigned int uiLine, const char* msg)
 {
-	if (!expr) return;
+	if (!expr)
+		return;
 #ifdef CVASSERT_ENABLE
 #ifdef WIN32
-#if defined(VPRELEASE_ERRORMSG)
-	bool bMsg = msg && msg[0] != '\0';
-	char szBuffer[4096];
-#if defined(MOD_DEBUG_MINIDUMP)
-	const TCHAR* dumpPath = GetLastMiniDumpPath();
-	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-		"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
-		"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
-		"To prevent undefined or gamebreaking behavior, the game will now crash.\n\n"
-		"==================\n"
-		"Detailed information:\n"
-		"Expression: %s\n"
-		"File: %s\n"
-		"Line: %u\n"
-		"%s%s%s"
-		"%s%s\n",
-		expr, ShortenFilePath(szFile), uiLine,
-		bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : "",
-		dumpPath ? "Minidump: " : "", dumpPath ? dumpPath : ""
-	);
-#else
-	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-		"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
-		"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
-		"To prevent undefined or gamebreaking behavior, the game will now crash.\n\n"
-		"==================\n"
-		"Detailed information:\n"
-		"Expression: %s\n"
-		"File: %s\n"
-		"Line: %u\n"
-		"%s%s%s\n",
-		expr, ShortenFilePath(szFile), uiLine,
-		bMsg ? "Message: " : "", bMsg ? msg : "", bMsg ? "\n" : ""
-	);
-#endif
-
 	SetPreconditionFired();
 
-	// Vox Deorum: In VD mode, skip the dialog; BUILTIN_TRAP fires after this function returns
-	if (!IsVoxDeorumMode())
+	// Log first, whatever is shown below: crashes.log sends the reader to
+	// CvAssert.log for the failed check.
 	{
-		// Show dialog
-		MessageBoxA(NULL, szBuffer, "Error",
-			MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+		AssertTrackerLock guard;
+		AppendToAssertLog("Precondition failed", expr, szFile, uiLine, msg);
 	}
 
+	// A modal dialog on one machine would stall the whole network session while
+	// this client is about to trap anyway - report via chat like the assert
+	// path does (preconditions can fire before the game exists, hence the
+	// pointer check inside TrySendErrorChat/getGamePointer).
+	if (GC.getGamePointer() && GC.getGame().isReallyNetworkMultiPlayer())
+	{
+		TrySendErrorChat("A fatal code error has occurred (the game will close)", expr, szFile, uiLine, msg);
+		return;
+	}
+
+	// Runtime popup opt-out (see ReadCrashOptOuts): the failure is in
+	// CvAssert.log and the crash handler will still write crashes.log + dump.
+	if (AreErrorPopupsSuppressed())
+		return;
+
+	char szDetail[2048];
+	FormatErrorDetail(szDetail, _countof(szDetail), expr, szFile, uiLine, msg);
+
+	char szBuffer[4096];
+#if defined(VPRELEASE_ERRORMSG)
+	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
+		"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
+		"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
+		"To prevent undefined or gamebreaking behavior, the game will now crash.\n\n"
+		"==================\n"
+		"Detailed information:\n"
+		"%s",
+		szDetail
+	);
+
+	// Show dialog
+	MessageBoxA(NULL, szBuffer, "Error",
+		MB_OK | MB_ICONERROR | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+
 #else // VPRELEASE_ERRORMSG
-	bool bIgnoreAlways = false;
-	CvAssertDlg(expr, ShortenFilePath(szFile), uiLine, bIgnoreAlways, msg);
-#endif
+	// Do NOT reuse CvAssertDlg here: its "No - Continue" / "Cancel - Ignore"
+	// options are lies for a precondition - PRECONDITION executes
+	// BUILTIN_TRAP() unconditionally after this function returns.
+	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
+		"Precondition Failed!\n"
+		"==================\n"
+		"%s"
+		"\nPreconditions are fatal: the game will crash when you close this dialog.\n"
+		"CvAssert.log, crashes.log and a minidump will be in the folder '%s'.\n"
+		"\nAttach a debugger now if you want to inspect the live process.",
+		szDetail,
+		GetCrashLogDir()
+	);
+
+	MessageBoxA(NULL, szBuffer, "Precondition Failed",
+		MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND);
+#endif // VPRELEASE_ERRORMSG
 #endif // WIN32
 #endif // CVASSERT_ENABLE
 }
 
+
+
+// Cold failure paths retain the message through the original handler/break or
+// fatal trap. Keep /GS on these helpers; successful callers hold no CvString.
+#if defined(_MSC_VER)
+#define CV_FAILURE_NOINLINE __declspec(noinline)
+#elif defined(__clang__)
+#define CV_FAILURE_NOINLINE __attribute__((noinline))
+#else
+#define CV_FAILURE_NOINLINE
+#endif
+
+#ifdef CVASSERT_ENABLE
+CV_FAILURE_NOINLINE void CvAssertFailedFormat(const char* expr, const char* file, unsigned int line, bool& ignore)
+{
+    CvString message;
+    // A no-message ASSERT formerly called format(message) through CvString's
+    // implicit const char* conversion, producing a discarded empty result.
+    CvString::format(message);
+    if (CvAssertDlg(expr, file, line, ignore, message.c_str()))
+        { CVASSERT_BREAKPOINT; }
+}
+CV_FAILURE_NOINLINE void CvAssertFailedFormat(const char* expr, const char* file, unsigned int line, bool& ignore, const char* format, ...)
+{
+    CvString message;
+    va_list args;
+    va_start(args, format);
+    CvString::formatv(message, format, args);
+    va_end(args);
+    if (CvAssertDlg(expr, file, line, ignore, message.c_str()))
+        { CVASSERT_BREAKPOINT; }
+}
+#endif
+
+CV_FAILURE_NOINLINE void CvPreconditionFailedFormat(const char* expr, const char* file, unsigned int line)
+{
+    CvString message;
+    CvString::format(message);
+    CvPreconditionDlg(expr, file, line, message.c_str());
+    BUILTIN_TRAP();
+}
+CV_FAILURE_NOINLINE void CvPreconditionFailedFormat(const char* expr, const char* file, unsigned int line, const char* format, ...)
+{
+    CvString message;
+    va_list args;
+    va_start(args, format);
+    CvString::formatv(message, format, args);
+    va_end(args);
+    CvPreconditionDlg(expr, file, line, message.c_str());
+    BUILTIN_TRAP();
+}
+#undef CV_FAILURE_NOINLINE
 
 int RING_PLOTS[6] = {RING0_PLOTS,RING1_PLOTS,RING2_PLOTS,RING3_PLOTS,RING4_PLOTS,RING5_PLOTS};
 

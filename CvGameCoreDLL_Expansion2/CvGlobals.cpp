@@ -43,12 +43,14 @@
 #include "CvDllRandom.h"
 #include "CvDllUnit.h"
 
-#if defined(MOD_DEBUG_MINIDUMP)
 #ifdef WIN32
+// CURRENT_GAMECORE_VERSION is needed by CustomFilter's crashes.log report even
+// in builds without minidump support (DISABLE_MINIDUMP).
 #include "../commit_id.inc"
+#if defined(MOD_DEBUG_MINIDUMP)
 #include <dbghelp.h>
-#endif // WIN32
 #endif // defined(MOD_DEBUG_MINIDUMP)
+#endif // WIN32
 
 // must be included after all other headers
 #include "LintFree.h"
@@ -2438,20 +2440,6 @@ PlayerTypes GetCurrentPlayer()
 }
 
 #ifdef WIN32
-// Vox Deorum: When true, suppress all blocking MessageBoxA dialogs so the process
-// terminates quickly and can be auto-retried by the bridge service.
-static bool g_bVoxDeorumMode = false;
-
-void SetVoxDeorumMode()
-{
-	g_bVoxDeorumMode = true;
-}
-
-bool IsVoxDeorumMode()
-{
-	return g_bVoxDeorumMode;
-}
-
 #if defined(MOD_DEBUG_MINIDUMP)
 /************************************************************************************************/
 /* MINIDUMP_MOD                           04/10/11                                terkhen       */
@@ -2471,13 +2459,6 @@ typedef BOOL (WINAPI *PFN_MiniDumpWriteDump)(
 	PMINIDUMP_USER_STREAM_INFORMATION UserStreamParam,
 	PMINIDUMP_CALLBACK_INFORMATION CallbackParam);
 
-typedef BOOL (WINAPI *PFN_SymInitialize)(
-	HANDLE hProcess,
-	PCSTR UserSearchPath,
-	BOOL fInvadeProcess);
-
-typedef DWORD (WINAPI *PFN_ImagehlpApiVersion)(void);
-
 // Define newer minidump flags if not present in older SDK headers
 #ifndef MiniDumpIgnoreInaccessibleMemory
 #define MiniDumpIgnoreInaccessibleMemory ((MINIDUMP_TYPE)0x00020000)
@@ -2489,11 +2470,44 @@ typedef DWORD (WINAPI *PFN_ImagehlpApiVersion)(void);
 // Global handles and function pointers
 static HMODULE g_hDbgHelp = NULL;
 static PFN_MiniDumpWriteDump g_pfnMiniDumpWriteDump = NULL;
-static PFN_SymInitialize g_pfnSymInitialize = NULL;
-static DWORD g_dwDbgHelpVersion = 0;
+static char g_szDbgHelpPath[MAX_PATH] = {0};
 
 // Store the last minidump path for display in crash dialogs
 static char g_szLastMiniDumpPath[MAX_PATH] = {0};
+
+// Diagnostics for crashes.log when minidump creation fails
+static DWORD g_dwLastMiniDumpError = 0;
+static DWORD g_dwLastMiniDumpRetryError = 0;
+
+// Reserved address space released on crash so dbghelp can allocate its
+// working buffers even when the crash was caused by VA exhaustion
+// (observed: MiniDumpWriteDump left a 0-byte dump with 308 KB largest
+// free block). The dump data itself is streamed to the file handle, so
+// only dbghelp's internals need this. Debug builds get a larger reserve:
+// their image and heap footprint are much bigger, and a crashed Debug
+// process was observed to burn >100 MB between handler entry and the
+// dump write (field data 2026-07-30: 16 MB was not enough).
+#ifdef VPDEBUG
+#define MINIDUMP_EMERGENCY_RESERVE_BYTES (64 * 1024 * 1024)
+#else
+#define MINIDUMP_EMERGENCY_RESERVE_BYTES (16 * 1024 * 1024)
+#endif
+static void* g_pMiniDumpEmergencyReserve = NULL;
+
+static void ReserveMiniDumpMemory()
+{
+	if (!g_pMiniDumpEmergencyReserve)
+		g_pMiniDumpEmergencyReserve = VirtualAlloc(NULL, MINIDUMP_EMERGENCY_RESERVE_BYTES, MEM_RESERVE, PAGE_READWRITE);
+}
+
+static void ReleaseMiniDumpEmergencyReserve()
+{
+	if (g_pMiniDumpEmergencyReserve)
+	{
+		VirtualFree(g_pMiniDumpEmergencyReserve, 0, MEM_RELEASE);
+		g_pMiniDumpEmergencyReserve = NULL;
+	}
+}
 
 // Get the last minidump path (for use in assert/precondition dialogs)
 const char* GetLastMiniDumpPath()
@@ -2508,6 +2522,308 @@ static bool g_bPreconditionFired = false;
 void SetPreconditionFired()
 {
 	g_bPreconditionFired = true;
+}
+
+// Runtime opt-outs, read ONCE at CvGlobals::init (crash-time file probes are
+// wasted work and the crash handler must stay lean under address space
+// exhaustion). Both default to OFF: with none of the sources below set,
+// behavior is identical to before. Any one source disables the feature:
+//
+//   minidumps (and their memory reserve):
+//     crashlogs\nodumps.please next to the game executable (per install)
+//     [Vox Populi] CrashMiniDumps = 0 in the user's My Games config.ini (per user)
+//     environment variable VP_CRASH_MINIDUMPS=0 (per process, for CI)
+//   error dialogs (for autoplay/unattended sessions; logging and minidumps
+//   are unaffected):
+//     crashlogs\nopopups.please
+//     [Vox Populi] ErrorPopups = 0
+//     VP_ERROR_POPUPS=0
+//
+// The DLL only READS config.ini. The EXE keeps foreign sections when it saves
+// the file, but rewrites it from its own in-memory copy, so a value written
+// by the DLL at runtime would be lost.
+static bool g_bMiniDumpDisabledByUser = false;
+static bool g_bPopupsDisabledByUser = false;
+// Which source disabled each feature, for crashes.log and the debug output.
+static char g_szMiniDumpOptOutSource[96] = "";
+static char g_szPopupsOptOutSource[96] = "";
+
+static const wchar_t* const OPT_OUT_INI_SECTION = L"Vox Populi";
+
+static bool MarkerFileExists(const char* szPath)
+{
+	return GetFileAttributesA(szPath) != INVALID_FILE_ATTRIBUTES;
+}
+
+static bool IsAbsoluteWidePath(const wchar_t* wszPath)
+{
+	// "C:\..." or a UNC path "\\server\...". A relative path would make the
+	// profile API look in the Windows directory instead.
+	return (wszPath[0] != L'\0' && wszPath[1] == L':' && (wszPath[2] == L'\\' || wszPath[2] == L'/'))
+		|| (wszPath[0] == L'\\' && wszPath[1] == L'\\');
+}
+
+// Full path of the user's config.ini (My Games\Sid Meier's Civilization 5\config.ini).
+// The EXE resolves My Games through the shell's Documents folder, so this follows
+// per-user profiles and USERPROFILE overrides.
+static bool GetUserConfigIniPath(wchar_t* wszPath, size_t cchPath)
+{
+	// The cache folder is "<My Games>\Sid Meier's Civilization 5\cache\" in UTF-8
+	// (CvGame appends Civ5SavedGameDatabase.db to it directly); config.ini sits in
+	// its parent. The EXE sets the path before it hands gDLL to CvGlobals::init.
+	const char* szCacheFolder = gDLL ? gDLL->GetCacheFolderPath() : NULL;
+	if (szCacheFolder && szCacheFolder[0] != '\0' && MultiByteToWideChar(CP_UTF8, 0, szCacheFolder, -1, wszPath, (int)cchPath) > 0)
+	{
+		size_t iLen = wcslen(wszPath);
+		// Drop the trailing separator, then the "cache" component.
+		while (iLen > 0 && (wszPath[iLen - 1] == L'\\' || wszPath[iLen - 1] == L'/'))
+			iLen--;
+		while (iLen > 0 && wszPath[iLen - 1] != L'\\' && wszPath[iLen - 1] != L'/')
+			iLen--;
+		if (iLen > 0)
+		{
+			wszPath[iLen] = L'\0';
+			if (wcscat_s(wszPath, cchPath, L"config.ini") == 0 && IsAbsoluteWidePath(wszPath) && GetFileAttributesW(wszPath) != INVALID_FILE_ATTRIBUTES)
+				return true;
+		}
+	}
+
+	// Fallback: Documents\My Games\... (where the EXE looks), resolved at runtime so
+	// the DLL needs no shell headers (the EXE has shell32 loaded already).
+	typedef HRESULT (WINAPI *SHGetFolderPathWFn)(HWND, int, HANDLE, DWORD, LPWSTR);
+	const int iCSIDL_PERSONAL = 0x0005;
+	bool bFound = false;
+	HMODULE hShell32 = LoadLibraryA("shell32.dll");
+	if (hShell32)
+	{
+		SHGetFolderPathWFn pfnSHGetFolderPathW = (SHGetFolderPathWFn)GetProcAddress(hShell32, "SHGetFolderPathW");
+		wchar_t wszDocuments[MAX_PATH];
+		bFound = pfnSHGetFolderPathW && SUCCEEDED(pfnSHGetFolderPathW(NULL, iCSIDL_PERSONAL, NULL, 0, wszDocuments))
+			&& _snwprintf_s(wszPath, cchPath, _TRUNCATE, L"%s\\My Games\\Sid Meier's Civilization 5\\config.ini", wszDocuments) > 0
+			&& IsAbsoluteWidePath(wszPath);
+		FreeLibrary(hShell32);
+	}
+
+	if (!bFound)
+		wszPath[0] = L'\0';
+	return bFound;
+}
+
+// Checks one opt-out's three sources in order. On a hit, writes a description
+// of the source to szSource and returns true.
+static bool FindOptOutSource(const char* szMarker, const char* szEnvVar, const char* szIniKey, const wchar_t* wszIniPath, char* szSource, size_t cchSource)
+{
+	if (MarkerFileExists(szMarker))
+	{
+		_snprintf_s(szSource, cchSource, _TRUNCATE, "%s", szMarker);
+		return true;
+	}
+
+	char szEnvValue[16];
+	DWORD dwEnvLen = GetEnvironmentVariableA(szEnvVar, szEnvValue, _countof(szEnvValue));
+	if (dwEnvLen > 0 && dwEnvLen < _countof(szEnvValue) && strcmp(szEnvValue, "0") == 0)
+	{
+		_snprintf_s(szSource, cchSource, _TRUNCATE, "environment %s=0", szEnvVar);
+		return true;
+	}
+
+	if (wszIniPath[0] != L'\0')
+	{
+		wchar_t wszIniKey[64];
+		// Missing file, section or key returns the default (1 = enabled).
+		if (MultiByteToWideChar(CP_ACP, 0, szIniKey, -1, wszIniKey, _countof(wszIniKey)) > 0
+			&& GetPrivateProfileIntW(OPT_OUT_INI_SECTION, wszIniKey, 1, wszIniPath) == 0)
+		{
+			_snprintf_s(szSource, cchSource, _TRUNCATE, "config.ini [Vox Populi] %s = 0", szIniKey);
+			return true;
+		}
+	}
+
+	szSource[0] = '\0';
+	return false;
+}
+
+// Folder for all crash output - crashes.log, CvMiniDump_*.dmp and CvAssert.log -
+// so that zipping this one folder gives a complete report. The default is
+// relative, so it resolves against the game's working directory (the
+// installation directory) like before, whatever characters that path contains.
+// ReadCrashLogDir may replace it at init; crash-time code only reads it.
+static char g_szCrashLogDir[MAX_PATH] = "crashlogs";
+// Where an override came from, or why it was ignored; empty for the default.
+static char g_szCrashLogDirNote[192] = "";
+
+// Longest accepted override: the crash handler appends at most
+// "\CvMiniDump_<timestamp>_<63-char version>_Release.dmp" (104 chars with the
+// terminator) and must stay within MAX_PATH.
+static const size_t MAX_CRASHLOG_DIR_CHARS = 150;
+
+// Checks an override and creates the folder. Returns NULL and the ANSI path
+// in szDir on success, else a reason (and dwError if the system gave one).
+static const char* PrepareCrashLogDir(const wchar_t* wszValue, char* szDir, size_t cchDir, DWORD& dwError)
+{
+	dwError = 0;
+	if (!IsAbsoluteWidePath(wszValue))
+		return "not an absolute path";
+
+	// Normalizes "/" to "\" and resolves "." and "..".
+	wchar_t wszFull[MAX_PATH];
+	DWORD dwFull = GetFullPathNameW(wszValue, _countof(wszFull), wszFull, NULL);
+	if (dwFull == 0 || dwFull >= _countof(wszFull))
+		return "too long";
+	size_t iLen = wcslen(wszFull);
+	while (iLen > 0 && wszFull[iLen - 1] == L'\\')
+		wszFull[--iLen] = L'\0';
+
+	// The dump and crash-log code uses ANSI file names (char buffers that
+	// GetFullPathNameA and the dialogs also use), so the path must survive a
+	// round trip through the system code page unchanged.
+	wchar_t wszRoundTrip[MAX_PATH];
+	if (WideCharToMultiByte(CP_ACP, 0, wszFull, -1, szDir, (int)cchDir, NULL, NULL) == 0
+		|| MultiByteToWideChar(CP_ACP, 0, szDir, -1, wszRoundTrip, _countof(wszRoundTrip)) == 0
+		|| wcscmp(wszFull, wszRoundTrip) != 0)
+		return "contains characters outside the system code page";
+	if (strlen(szDir) > MAX_CRASHLOG_DIR_CHARS)
+		return "too long (more than 150 characters)";
+
+	// Create the folder and any missing parents. Walks the wide string: a
+	// '\' byte can be the trail byte of a double-byte character in ANSI.
+	for (size_t i = 1; i <= iLen; ++i)
+	{
+		if (wszFull[i] == L'\\' || wszFull[i] == L'\0')
+		{
+			wchar_t cSaved = wszFull[i];
+			wszFull[i] = L'\0';
+			CreateDirectoryW(wszFull, NULL); // existing levels fail harmlessly
+			wszFull[i] = cSaved;
+		}
+	}
+
+	DWORD dwAttributes = GetFileAttributesA(szDir);
+	if (dwAttributes == INVALID_FILE_ATTRIBUTES || !(dwAttributes & FILE_ATTRIBUTE_DIRECTORY))
+	{
+		dwError = GetLastError();
+		return "cannot create the folder";
+	}
+
+	// Prove the crash handler will be able to write there, through the same
+	// ANSI path it will use. The probe file gets a name of its own (process id,
+	// tick count, attempt) and CREATE_NEW, so it never truncates or deletes an
+	// existing file, and two games starting with the same folder don't collide.
+	// A name that is taken moves on to the next one; any other error means the
+	// folder is not writable.
+	const DWORD dwProcessId = GetCurrentProcessId();
+	const DWORD dwTick = GetTickCount();
+	for (int iAttempt = 0; iAttempt < 8; ++iAttempt)
+	{
+		char szProbe[MAX_PATH];
+		_snprintf_s(szProbe, _countof(szProbe), _TRUNCATE, "%s\\CvCrashLogDirTest_%lu_%lu_%d.tmp", szDir, dwProcessId, dwTick, iAttempt);
+		HANDLE hProbe = CreateFileA(szProbe, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+		if (hProbe != INVALID_HANDLE_VALUE)
+		{
+			CloseHandle(hProbe);
+			dwError = 0;
+			return NULL;
+		}
+		dwError = GetLastError();
+		if (dwError != ERROR_FILE_EXISTS && dwError != ERROR_ALREADY_EXISTS && dwError != ERROR_SHARING_VIOLATION)
+			break;
+	}
+	return "folder is not writable";
+}
+
+// Optional override of the crash log folder, read once at init:
+//   environment variable VP_CRASHLOG_PATH (per process, for test harnesses), else
+//   [Vox Populi] CrashLogPath in the user's My Games config.ini (per user).
+// It must be an absolute path. The folder is created now, so the crash handler
+// only formats file names. On ANY problem the default folder stays in use - a
+// bad setting must never cost a crash report - and crashes.log says why.
+// The opt-out marker files stay in the installation's crashlogs folder.
+static void ReadCrashLogDir(const wchar_t* wszIniPath)
+{
+	wchar_t wszValue[MAX_PATH];
+	const char* szSource = NULL;
+	const char* szProblem = NULL;
+
+	DWORD dwEnvLen = GetEnvironmentVariableW(L"VP_CRASHLOG_PATH", wszValue, _countof(wszValue));
+	if (dwEnvLen > 0)
+	{
+		szSource = "environment VP_CRASHLOG_PATH";
+		if (dwEnvLen >= _countof(wszValue))
+			szProblem = "too long";
+	}
+	else if (wszIniPath[0] != L'\0' && GetPrivateProfileStringW(OPT_OUT_INI_SECTION, L"CrashLogPath", L"", wszValue, _countof(wszValue), wszIniPath) > 0)
+	{
+		szSource = "config.ini [Vox Populi] CrashLogPath";
+	}
+	else
+		return; // not set: default folder
+
+	char szDir[MAX_PATH];
+	DWORD dwError = 0;
+	if (!szProblem)
+		szProblem = PrepareCrashLogDir(wszValue, szDir, _countof(szDir), dwError);
+
+	if (szProblem)
+	{
+		if (dwError != 0)
+			_snprintf_s(g_szCrashLogDirNote, _countof(g_szCrashLogDirNote), _TRUNCATE, "%s ignored: %s (error %u)", szSource, szProblem, dwError);
+		else
+			_snprintf_s(g_szCrashLogDirNote, _countof(g_szCrashLogDirNote), _TRUNCATE, "%s ignored: %s", szSource, szProblem);
+	}
+	else
+	{
+		strcpy_s(g_szCrashLogDir, _countof(g_szCrashLogDir), szDir);
+		_snprintf_s(g_szCrashLogDirNote, _countof(g_szCrashLogDirNote), _TRUNCATE, "from %s", szSource);
+	}
+
+	char szMsg[MAX_PATH + 256];
+	_snprintf_s(szMsg, _countof(szMsg), _TRUNCATE, "Crash log folder: %s (%s)\n", g_szCrashLogDir, g_szCrashLogDirNote);
+	OutputDebugStringA(szMsg);
+}
+
+static void ReadCrashOptOuts()
+{
+	wchar_t wszIniPath[MAX_PATH * 2];
+	GetUserConfigIniPath(wszIniPath, _countof(wszIniPath));
+
+	// The crash log folder is resolved here too, from the same config.ini.
+	ReadCrashLogDir(wszIniPath);
+
+	g_bMiniDumpDisabledByUser = FindOptOutSource("crashlogs\\nodumps.please", "VP_CRASH_MINIDUMPS", "CrashMiniDumps", wszIniPath,
+		g_szMiniDumpOptOutSource, _countof(g_szMiniDumpOptOutSource));
+	g_bPopupsDisabledByUser = FindOptOutSource("crashlogs\\nopopups.please", "VP_ERROR_POPUPS", "ErrorPopups", wszIniPath,
+		g_szPopupsOptOutSource, _countof(g_szPopupsOptOutSource));
+
+	if (g_bPopupsDisabledByUser)
+	{
+		char szMsg[160];
+		_snprintf_s(szMsg, _countof(szMsg), _TRUNCATE, "Error popups disabled by user (%s)\n", g_szPopupsOptOutSource);
+		OutputDebugStringA(szMsg);
+	}
+}
+
+bool IsMiniDumpDisabledByUser()
+{
+	return g_bMiniDumpDisabledByUser;
+}
+
+// Vox Deorum: The bridge may start after CvGlobals::init reads the user settings.
+static volatile LONG g_lVoxDeorumMode = 0;
+
+// Suppress modal diagnostics so the bridge can retry a crashed game.
+void SetVoxDeorumMode()
+{
+	InterlockedExchange(&g_lVoxDeorumMode, 1);
+}
+
+bool AreErrorPopupsSuppressed()
+{
+	return g_bPopupsDisabledByUser || InterlockedCompareExchange(&g_lVoxDeorumMode, 0, 0) != 0;
+}
+
+const char* GetCrashLogDir()
+{
+	return g_szCrashLogDir;
 }
 
 // MessageBox constants (not included in minimal Windows headers)
@@ -2563,7 +2879,6 @@ static bool LoadBestDbgHelp()
 
 	// Get function pointers
 	g_pfnMiniDumpWriteDump = (PFN_MiniDumpWriteDump)GetProcAddress(g_hDbgHelp, "MiniDumpWriteDump");
-	g_pfnSymInitialize = (PFN_SymInitialize)GetProcAddress(g_hDbgHelp, "SymInitialize");
 
 	if (!g_pfnMiniDumpWriteDump)
 	{
@@ -2573,36 +2888,50 @@ static bool LoadBestDbgHelp()
 		return false;
 	}
 
-	// Get version information
-	PFN_ImagehlpApiVersion pfnVersion = (PFN_ImagehlpApiVersion)GetProcAddress(g_hDbgHelp, "ImagehlpApiVersion");
-	if (pfnVersion)
+	GetModuleFileNameA(g_hDbgHelp, g_szDbgHelpPath, MAX_PATH);
 	{
-		g_dwDbgHelpVersion = pfnVersion();
-		TCHAR szVersion[128];
-		_stprintf_s(szVersion, sizeof(szVersion) / sizeof(TCHAR),
-			_T("dbghelp.dll version: %d.%d.%d.%d\n"),
-			HIWORD(g_dwDbgHelpVersion), LOWORD(g_dwDbgHelpVersion),
-			0, 0);
-		OutputDebugString(szVersion);
+		TCHAR szMsg[MAX_PATH + 32];
+		_stprintf_s(szMsg, sizeof(szMsg) / sizeof(TCHAR),
+			_T("dbghelp.dll: %hs\n"), g_szDbgHelpPath);
+		OutputDebugString(szMsg);
 	}
 
 	return true;
 }
 
+#ifdef VPDEBUG
+// Probe for address space exhaustion: can the process still satisfy a
+// modest contiguous allocation? Under exhaustion the full-detail dump
+// types are hopeless (dbghelp needs large working buffers), so the
+// probe decides whether to even attempt them. 24 MB approximates
+// dbghelp's peak transient need for a full-memory dump of a ~4 GB
+// process; MEM_RESERVE costs address space only.
+static bool IsAddressSpaceExhausted()
+{
+	void* pProbe = VirtualAlloc(NULL, 24 * 1024 * 1024, MEM_RESERVE, PAGE_READWRITE);
+	if (pProbe)
+	{
+		VirtualFree(pProbe, 0, MEM_RELEASE);
+		return false;
+	}
+	return true;
+}
+#endif // VPDEBUG
+
 void CreateMiniDump(EXCEPTION_POINTERS* pep)
 {
-	// Load the best available dbghelp.dll
+	// Runtime opt-out (marker file / config.ini / environment, cached at init). The reserve
+	// and dbghelp preload were already skipped at init in this case.
+	if (g_bMiniDumpDisabledByUser)
+		return;
+
+	// Load the best available dbghelp.dll. Normally pre-loaded at
+	// CvGlobals::init when memory is plentiful; this call is then a no-op.
 	if (!LoadBestDbgHelp())
 	{
+		g_dwLastMiniDumpError = GetLastError();
 		OutputDebugString(_T("Cannot create minidump: dbghelp.dll not available\n"));
 		return;
-	}
-
-	// Initialize debug symbols
-	HANDLE hProcess = GetCurrentProcess();
-	if (g_pfnSymInitialize)
-	{
-		g_pfnSymInitialize(hProcess, NULL, TRUE);
 	}
 
 	// Get timestamp
@@ -2668,7 +2997,8 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 
 	// Generate dump filename with version, commit hash and build type
 	TCHAR szDumpFilename[MAX_PATH];
-	_stprintf_s(szDumpFilename, MAX_PATH, _T("CvMiniDump_%s_%hs_%s.dmp"),
+	_stprintf_s(szDumpFilename, MAX_PATH, _T("%hs\\CvMiniDump_%s_%hs_%s.dmp"),
+		g_szCrashLogDir,
 		szTimestamp,
 		shortVersion,
 #ifdef VPDEBUG
@@ -2682,6 +3012,7 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 		0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
 	if ((hFile == NULL) || (hFile == INVALID_HANDLE_VALUE)) {
+		g_dwLastMiniDumpError = GetLastError();
 		g_szLastMiniDumpPath[0] = '\0';
 		return;
 	}
@@ -2697,27 +3028,52 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 	// Configure dump type based on build
 	MINIDUMP_TYPE mdt;
 #ifdef VPDEBUG
-	OutputDebugString(_T("Creating Debug minidump\n"));
-	// Debug build: Maximum detail for debugging
-	// All flags are SDK 7.0A compatible
-	mdt = (MINIDUMP_TYPE)(
-		MiniDumpWithFullMemory |               // 0x00000002 Complete memory snapshot
-		MiniDumpWithFullMemoryInfo |           // 0x00000800 Memory state information
-		MiniDumpWithHandleData |               // 0x00000004 Handle usage
-		MiniDumpWithUnloadedModules |          // 0x00000020 Track unloaded DLLs
-		MiniDumpWithThreadInfo |               // 0x00001000 Extended thread information
-		MiniDumpWithProcessThreadData |        // 0x00000100 Process thread data
-		MiniDumpWithPrivateReadWriteMemory |   // 0x00000200 Private memory
-		MiniDumpWithIndirectlyReferencedMemory | // 0x00000040 Memory referenced by locals
-		MiniDumpWithFullAuxiliaryState |       // 0x00008000 Auxiliary state (handles, GDI objects)
-		MiniDumpWithTokenInformation |         // 0x00040000 Security token info
-		MiniDumpIgnoreInaccessibleMemory       // 0x00020000 Skip inaccessible memory
-		// Note: MiniDumpWithCodeSegs and MiniDumpWithDataSegs are redundant with FullMemory
-		);
+	// Probe BEFORE releasing the emergency reserve: it answers "is there
+	// free address space beyond what we are holding ourselves?"
+	if (IsAddressSpaceExhausted())
+	{
+		// The rich dump types below need large dbghelp working buffers.
+		// When the crash itself is address space exhaustion (the most
+		// common crash cause on 32-bit) they are guaranteed to fail with
+		// ERROR_NOT_ENOUGH_MEMORY - and the failed attempt fragments the
+		// released reserve, dooming the retry too (field data 2026-07-30).
+		// Request only the modest stream set from the start so the
+		// reserve is spent on an attempt that can succeed.
+		OutputDebugString(_T("Creating Debug minidump (address space exhausted - reduced detail)\n"));
+		mdt = (MINIDUMP_TYPE)(
+			MiniDumpNormal |                       // 0x00000000 Basic info (stacks, modules, threads)
+			MiniDumpWithThreadInfo |               // 0x00001000 Extended thread information
+			MiniDumpWithUnloadedModules |          // 0x00000020 Track unloaded DLLs
+			MiniDumpWithProcessThreadData |        // 0x00000100 Process thread data
+			MiniDumpWithHandleData |               // 0x00000004 Handle usage
+			MiniDumpIgnoreInaccessibleMemory       // 0x00020000 Skip inaccessible memory
+			);
+	}
+	else
+	{
+		OutputDebugString(_T("Creating Debug minidump\n"));
+		// Debug build: Maximum detail for debugging
+		// All flags are SDK 7.0A compatible
+		mdt = (MINIDUMP_TYPE)(
+			MiniDumpWithFullMemory |               // 0x00000002 Complete memory snapshot
+			MiniDumpWithFullMemoryInfo |           // 0x00000800 Memory state information
+			MiniDumpWithHandleData |               // 0x00000004 Handle usage
+			MiniDumpWithUnloadedModules |          // 0x00000020 Track unloaded DLLs
+			MiniDumpWithThreadInfo |               // 0x00001000 Extended thread information
+			MiniDumpWithProcessThreadData |        // 0x00000100 Process thread data
+			MiniDumpWithPrivateReadWriteMemory |   // 0x00000200 Private memory
+			MiniDumpWithIndirectlyReferencedMemory | // 0x00000040 Memory referenced by locals
+			MiniDumpWithFullAuxiliaryState |       // 0x00008000 Auxiliary state (handles, GDI objects)
+			MiniDumpWithTokenInformation |         // 0x00040000 Security token info
+			MiniDumpIgnoreInaccessibleMemory       // 0x00020000 Skip inaccessible memory
+			// Note: MiniDumpWithCodeSegs and MiniDumpWithDataSegs are redundant with FullMemory
+			);
+	}
 #else
 	OutputDebugString(_T("Creating Release minidump\n"));
 	// Release build: Maximum diagnostic info without full memory dump
 	// Optimized for crash analysis while keeping dump size reasonable
+	// (this stream set is already the cheap one; no exhaustion demotion needed)
 	mdt = (MINIDUMP_TYPE)(
 		MiniDumpNormal |                       // 0x00000000 Basic info (stacks, modules, threads)
 		MiniDumpWithThreadInfo |               // 0x00001000 Extended thread information
@@ -2752,13 +3108,13 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 #endif
 		"Architecture: Win32 (x86)\n"
 		"OS: Windows %d.%d (Build %d) SP%d.%d\n"
-		"dbghelp.dll: %d.%d",
+		"dbghelp.dll: %s",
 		CURRENT_GAMECORE_VERSION,
 		MOD_DLL_NAME, MOD_DLL_VERSION_NUMBER, MOD_DLL_VERSION_STATUS,
 		__DATE__, __TIME__,
 		osvi.dwMajorVersion, osvi.dwMinorVersion, osvi.dwBuildNumber,
 		osvi.wServicePackMajor, osvi.wServicePackMinor,
-		HIWORD(g_dwDbgHelpVersion), LOWORD(g_dwDbgHelpVersion));
+		g_szDbgHelpPath[0] ? g_szDbgHelpPath : "(not loaded)");
 
 	user_streams[0].Type = 10;  // CommentStreamA
 	user_streams[0].Buffer = version_info;
@@ -2766,6 +3122,14 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 
 	additional_streams.UserStreamCount = 1;
 	additional_streams.UserStreamArray = user_streams;
+
+	// Release the emergency reserve as late as possible - everything above
+	// (dbghelp load, file creation, stream setup) is either pre-done at
+	// init or cheap; dbghelp's working buffers during the write are the
+	// one allocation that must succeed. Releasing earlier lets other
+	// still-running threads and our own preparation steps consume it
+	// before the write (field data 2026-07-30).
+	ReleaseMiniDumpEmergencyReserve();
 
 	// Write the dump using function pointer
 	BOOL bSuccess = g_pfnMiniDumpWriteDump(
@@ -2777,6 +3141,27 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 		&additional_streams,
 		NULL);
 
+	if (!bSuccess)
+	{
+		g_dwLastMiniDumpError = GetLastError();
+
+		// The rich dump types need large dbghelp working buffers; if the
+		// first attempt still failed, fall back to plain MiniDumpNormal
+		// (stacks/modules/threads only) - a minimal dump beats none.
+		SetFilePointer(hFile, 0, NULL, FILE_BEGIN);
+		SetEndOfFile(hFile);
+		bSuccess = g_pfnMiniDumpWriteDump(
+			GetCurrentProcess(),
+			GetCurrentProcessId(),
+			hFile,
+			MiniDumpNormal,
+			(pep != NULL) ? &mdei : NULL,
+			&additional_streams,
+			NULL);
+		if (!bSuccess)
+			g_dwLastMiniDumpRetryError = GetLastError();
+	}
+
 	CloseHandle(hFile);
 
 	if (bSuccess)
@@ -2785,9 +3170,15 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 	}
 	else
 	{
-		TCHAR szError[128];
+		// Don't leave a misleading 0-byte dump behind, and don't report a
+		// path to a dump that doesn't exist.
+		DeleteFile(szDumpFilename);
+		g_szLastMiniDumpPath[0] = '\0';
+
+		TCHAR szError[160];
 		_stprintf_s(szError, sizeof(szError) / sizeof(TCHAR),
-			_T("MiniDumpWriteDump failed with error: %d\n"), GetLastError());
+			_T("MiniDumpWriteDump failed with error: %u (retry: %u)\n"),
+			g_dwLastMiniDumpError, g_dwLastMiniDumpRetryError);
 		OutputDebugString(szError);
 	}
 }
@@ -2813,106 +3204,541 @@ static const char* GetExceptionDescription(DWORD exceptionCode)
 	}
 }
 
-LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
+typedef const char* (CDECL *WINE_GET_VERSION)(void) ;
+typedef void (CDECL *WINE_GET_HOST_VERSION)(const char** sysname, const char** release) ;
+
+static void GetOsDescription( char* out, size_t len )
 {
-#if defined(MOD_DEBUG_MINIDUMP)
-	CreateMiniDump(ExceptionInfo);
-#endif
-
-	// Show crash dialog to user
-	char szMessage[2048];
-	DWORD exceptionCode = ExceptionInfo ? ExceptionInfo->ExceptionRecord->ExceptionCode : 0;
-	void* exceptionAddress = ExceptionInfo ? ExceptionInfo->ExceptionRecord->ExceptionAddress : NULL;
-
-	// Determine which module the crash address belongs to
-	char szCrashModule[MAX_PATH] = "unknown module";
-	if (exceptionAddress != NULL)
+	HMODULE hNt = GetModuleHandleA("ntdll.dll");
+	if( hNt )
 	{
-		HMODULE hCrashModule = NULL;
-		if (GetModuleHandleExA(
-				GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-				(LPCSTR)exceptionAddress, &hCrashModule))
+		WINE_GET_VERSION fWineGetVersion = (WINE_GET_VERSION)GetProcAddress(hNt,"wine_get_version") ;
+		if( fWineGetVersion )
 		{
-			char szFullPath[MAX_PATH] = {};
-			if (GetModuleFileNameA(hCrashModule, szFullPath, sizeof(szFullPath)))
+			WINE_GET_HOST_VERSION fWineGetHostInfo = (WINE_GET_HOST_VERSION)GetProcAddress(hNt,"wine_get_host_version");
+			const char* host_sysname = NULL;
+			const char* host_release = NULL;
+			if( fWineGetHostInfo )
 			{
-				const char* pFile = strrchr(szFullPath, '\\');
-				_snprintf_s(szCrashModule, sizeof(szCrashModule), _TRUNCATE, "%s", pFile ? pFile + 1 : szFullPath);
+				fWineGetHostInfo( &host_sysname, &host_release ) ;
+			}
+			if( host_sysname && host_release )
+			{
+				_snprintf_s( out, len, _TRUNCATE, "%s(Wine) - Host: %s %s", fWineGetVersion(), host_sysname, host_release );
+			}
+			else
+			{
+				_snprintf_s( out, len, _TRUNCATE, "%s(Wine) - Host: ?", fWineGetVersion() ) ;
 			}
 		}
-	}
-
-	char szDumpLine[MAX_PATH + 16] = "";
-#if defined(MOD_DEBUG_MINIDUMP)
-	if (g_szLastMiniDumpPath[0] != '\0')
-		_snprintf_s(szDumpLine, sizeof(szDumpLine), _TRUNCATE, "Minidump: %s\n", g_szLastMiniDumpPath);
-#endif
-
-	bool bFromDLL = (_stricmp(szCrashModule, "CvGameCore_Expansion2.dll") == 0);
-	if (bFromDLL)
-	{
-		_snprintf_s(szMessage, _countof(szMessage), _TRUNCATE,
-			"The game has crashed due to a code error. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
-			"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the crash.\n\n"
-			"==================\n"
-			"Crash details:\n"
-			"Exception: %s (0x%08X)\n"
-			"Address: 0x%p (%s)\n"
-			"%s",
-			GetExceptionDescription(exceptionCode),
-			exceptionCode,
-			exceptionAddress,
-			szCrashModule,
-			szDumpLine);
+		else
+		{
+			// Get OS version information
+			/* This is useless because windows will spoof the version number..
+			OSVERSIONINFOEX osvi = {0};
+			osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEX);
+			GetVersionEx((LPOSVERSIONINFO)&osvi);
+			_snprintf_s( out, len, _TRUNCATE, "Native Windows %d.%d (Build %d)",
+				osvi.dwMajorVersion, osvi.dwMinorVersion, osvi.dwBuildNumber
+			) ;
+			*/
+			_snprintf_s(out,len,_TRUNCATE,"Windows");
+		}
 	}
 	else
 	{
-		_snprintf_s(szMessage, _countof(szMessage), _TRUNCATE,
-			"The game has crashed, likely due to insufficient memory. Common strategies to reduce the game's memory consumption include:\n\n"
-			"- Disable yield icons\n"
-			"- Reduce Leader Screen Quality to Minimum\n"
-			"- Avoid zooming out too far\n"
-			"- Switch to Strategic View\n"
-			"- Disable memory-heavy mods such as InfoAddict\n"
-			"- Enable Single-Unit Graphics using the mod 'Unit Scaling and Formation for VP'\n"
-			"- If playing with EUI: Use the Non-EUI Version of Vox Populi (Reinstallation necessary, save games are compatible)\n\n"
-			"==================\n"
-			"Crash details:\n"
-			"Exception: %s (0x%08X)\n"
-			"Address: 0x%p (%s)\n",
-			GetExceptionDescription(exceptionCode),
-			exceptionCode,
-			exceptionAddress,
-			szCrashModule);
+		_snprintf_s( out, len, _TRUNCATE, "?? (No ntdll handle!?)" ) ;
+	}
+}
+
+static const char* GetOnlyFilename( const char* in )
+{
+	const char* ret = strrchr( in, '\\' ) ;
+	return ret == NULL ? in : ( ret + 1 ) ;
+}
+
+// --- Call-site-verified raw stack scan -------------------------------------
+// Why not dbghelp StackWalk64/SymInitialize: the dominant field crash class
+// is 32-bit address-space exhaustion (largest free Sub2G block under 1 MB;
+// issues 13262/13270/13344). Under that condition LoadLibrary(dbghelp) and
+// its working-buffer allocations fail (verified under exhaustion in a test
+// harness), and for the frequent eip=0 execute-AV signature StackWalk64 has
+// no valid starting frame at all. The raw scan allocates NOTHING (stack
+// buffers only), needs no PDBs at runtime, and recovers caller candidates
+// even from eip=0. False-positive risk (stale values that pass the
+// preceded-by-call test) is acceptable for a first-pass triage line and is
+// filtered offline against the official PDB, exactly like the dumps are.
+
+// Does the byte sequence immediately before 'addr' decode as an x86 CALL?
+// Covers E8 rel32 (5 bytes), FF /2 r/m32 (2..7 bytes), 9A ptr16:32 (7 bytes).
+static bool IsPrecededByCall(const unsigned char* addr)
+{
+	if (addr[-5] == 0xE8) return true;                       // call rel32
+	if (addr[-7] == 0x9A) return true;                       // call far
+	for (int len = 2; len <= 7; ++len)
+	{
+		const unsigned char* p = addr - len;
+		if (p[0] == 0xFF && ((p[1] >> 3) & 7) == 2) return true; // call r/m32
+		if (len >= 3 && p[0] == 0x66 && p[1] == 0xFF && ((p[2] >> 3) & 7) == 2) return true;
+	}
+	return false;
+}
+
+// Committed, non-guard readable range check via VirtualQuery (no allocation).
+static bool IsRangeReadable(const void* p, SIZE_T n)
+{
+	MEMORY_BASIC_INFORMATION mi = {};
+	if (!VirtualQuery(p, &mi, sizeof(mi))) return false;
+	if (mi.State != MEM_COMMIT) return false;
+	if (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+	return ((const unsigned char*)p + n) <= ((const unsigned char*)mi.BaseAddress + mi.RegionSize);
+}
+
+// Appends up to nMax call-site-verified return-address candidates from the
+// crash-time stack as "module+0xRVA" lines. Zero heap allocation; safe under
+// address-space exhaustion. Returns the number of frames appended.
+static int AppendStackScan(char* szOut, size_t cchOut, const CONTEXT* pCtx, int nMax)
+{
+	size_t used = strlen(szOut);
+	int nFound = 0;
+
+	// Crash-time stack bounds: ESP from the exception context, stack top from
+	// the TEB (NT_TIB::StackBase) - the filter runs on the faulting thread.
+	NT_TIB* pTib = (NT_TIB*)NtCurrentTeb();
+	DWORD* pStack = (DWORD*)(pCtx->Esp & ~(DWORD)3);
+	DWORD* pStackTop = (DWORD*)pTib->StackBase;
+
+	// Hard caps so a corrupt ESP cannot spin the filter: 16k DWORDs = 64 KB.
+	int iScanBudget = 16384;
+
+	for (DWORD* p = pStack; p < pStackTop && iScanBudget-- > 0 && nFound < nMax; ++p)
+	{
+		if (!IsRangeReadable(p, sizeof(DWORD)))
+			break; // walked off the committed stack
+
+		DWORD dwVal = *p;
+		if (dwVal < 0x10000)
+			continue; // below any module
+
+		HMODULE hMod = NULL;
+		if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                        (LPCSTR)(UINT_PTR)dwVal, &hMod))
+			continue; // not inside any loaded module
+
+		DWORD dwRva = dwVal - (DWORD)(UINT_PTR)hMod;
+		if (dwRva < 0x1000)
+			continue; // inside the PE headers, not code
+
+		if (!IsRangeReadable((const unsigned char*)(UINT_PTR)dwVal - 8, 8))
+			continue;
+		if (!IsPrecededByCall((const unsigned char*)(UINT_PTR)dwVal))
+			continue; // not a plausible return address
+
+		char szMod[MAX_PATH] = "???";
+		GetModuleFileNameA(hMod, szMod, MAX_PATH);
+
+		int n = _snprintf_s(szOut + used, cchOut - used, _TRUNCATE, "  %s+0x%08x\n",
+		                    GetOnlyFilename(szMod), dwRva);
+		if (n < 0)
+			break; // output buffer full
+		used += n;
+		++nFound;
+	}
+	szOut[used] = '\0';
+	return nFound;
+}
+
+LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
+{
+	CreateDirectoryA(g_szCrashLogDir, NULL);
+
+	DWORD exceptionCode = ExceptionInfo ? ExceptionInfo->ExceptionRecord->ExceptionCode : 0;
+	void* exceptionAddress = ExceptionInfo ? ExceptionInfo->ExceptionRecord->ExceptionAddress : NULL;
+	DWORD exceptionAddressAdjusted = (DWORD)exceptionAddress ;
+
+	char szCrashModule[MAX_PATH] = "???" ;
+	if( exceptionAddress != NULL )
+	{
+		HMODULE hModule= NULL;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)exceptionAddress, &hModule))
+		{
+			if (!GetModuleFileNameA(hModule, szCrashModule, MAX_PATH))
+				_snprintf_s(szCrashModule, MAX_PATH, _TRUNCATE, "???") ;
+
+			exceptionAddressAdjusted = (DWORD)exceptionAddress - (DWORD)hModule ;
+		}
 	}
 
-	// Vox Deorum: In VD mode, log crash details instead of showing a blocking dialog
-	if (g_bVoxDeorumMode)
+	//store time and date
+	char szTimestamp[64];
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	_snprintf_s(szTimestamp, sizeof(szTimestamp), _TRUNCATE, "%02d:%02d:%02d %02d/%02d/%04d", st.wHour, st.wMinute, st.wSecond, st.wDay, st.wMonth, st.wYear);
+
+	//retrieve OS information...
+	char szOsInfo[512] ;
+	GetOsDescription( szOsInfo, _countof(szOsInfo) ) ;
+
+	//acquire memory statistics...
+	byte* minAddress = 0;
+	byte* maxAddress = 0;
+	size_t maxMemory = 0;
+
+	size_t committedMemoryLow = 0;
+	size_t reservedMemoryLow = 0;
+	size_t freeMemoryLow = 0;
+
+	size_t committedMemory = 0;
+	size_t freeMemory = 0;
+	size_t reservedMemory = 0;
+
+	byte* largestFreeBlockLowBase = 0;
+	size_t largestFreeBlockLowSize = 0;
+	byte* largestFreeBlockBase = 0;
+	size_t largestFreeBlockSize = 0;
+
 	{
-		OutputDebugStringA("[Vox Deorum] Game Crash:\n");
+		SYSTEM_INFO si;
+		GetSystemInfo(&si);
+
+		minAddress = (byte*)si.lpMinimumApplicationAddress;
+		maxAddress = (byte*)si.lpMaximumApplicationAddress;
+
+		//the full address range exceeds ptrdiff_t on 32 bit - compute in unsigned arithmetic
+		maxMemory = (size_t)maxAddress - (size_t)minAddress + 1;
+
+		byte* currentAddress = minAddress;
+
+		while (currentAddress < maxAddress)
+		{
+			MEMORY_BASIC_INFORMATION mInfo = { 0 };
+			if (!VirtualQuery(currentAddress, &mInfo, sizeof(mInfo)) || mInfo.RegionSize == 0)
+				break;
+
+			bool below2GB = currentAddress < (byte*)0x80000000;
+			if (below2GB && currentAddress + mInfo.RegionSize >= (byte*)0x80000000)
+				mInfo.RegionSize = (byte*)0x80000000 - currentAddress;
+			size_t adjSize = below2GB ? mInfo.RegionSize : 0;
+
+			if (mInfo.State == MEM_COMMIT)
+			{
+				committedMemory += mInfo.RegionSize;
+				committedMemoryLow += adjSize;
+			}
+			else if (mInfo.State == MEM_RESERVE)
+			{
+				reservedMemory += mInfo.RegionSize;
+				reservedMemoryLow += adjSize;
+			}
+			else
+			{
+				freeMemory += mInfo.RegionSize;
+				freeMemoryLow += adjSize;
+				if (largestFreeBlockSize < mInfo.RegionSize)
+				{
+					largestFreeBlockBase = (byte*)mInfo.BaseAddress;
+					largestFreeBlockSize = mInfo.RegionSize;
+				}
+				if (largestFreeBlockLowSize < adjSize)
+				{
+					largestFreeBlockLowBase = (byte*)mInfo.BaseAddress;
+					largestFreeBlockLowSize = adjSize;
+				}
+			}
+			currentAddress += mInfo.RegionSize;
+		}
+	}
+
+	//full path of the exe file...
+	char szExeName[MAX_PATH] = "???" ;
+	GetModuleFileNameA( NULL, szExeName, MAX_PATH) ;
+
+#if defined(MOD_DEBUG_MINIDUMP)
+	// Write the dump only AFTER the memory statistics above are gathered
+	// (the scan uses stack memory only): the numbers in crashes.log must
+	// describe the crash-time state, not the state after dump creation
+	// released the emergency reserve and dbghelp consumed it.
+	CreateMiniDump(ExceptionInfo);
+
+	char szMiniDumpStatus[MAX_PATH + 64];
+	if (g_bMiniDumpDisabledByUser)
+		_snprintf_s(szMiniDumpStatus, _countof(szMiniDumpStatus), _TRUNCATE, "Disabled by user (%s)", g_szMiniDumpOptOutSource);
+	else if (g_szLastMiniDumpPath[0] != '\0')
+	{
+		if (g_dwLastMiniDumpError != 0)
+			// Succeeded via the MiniDumpNormal retry - record why the
+			// requested dump type failed, so degraded dumps are explained.
+			_snprintf_s(szMiniDumpStatus, _countof(szMiniDumpStatus), _TRUNCATE, "%s (full dump failed, error %u)", GetOnlyFilename(g_szLastMiniDumpPath), g_dwLastMiniDumpError);
+		else
+			_snprintf_s(szMiniDumpStatus, _countof(szMiniDumpStatus), _TRUNCATE, "%s", GetOnlyFilename(g_szLastMiniDumpPath));
+	}
+	else if (g_dwLastMiniDumpRetryError != 0)
+		_snprintf_s(szMiniDumpStatus, _countof(szMiniDumpStatus), _TRUNCATE, "Creation failed (error %u, retry %u)", g_dwLastMiniDumpError, g_dwLastMiniDumpRetryError);
+	else
+		_snprintf_s(szMiniDumpStatus, _countof(szMiniDumpStatus), _TRUNCATE, "Creation failed (error %u)", g_dwLastMiniDumpError);
+#endif
+
+	//file offset = module RVA - 0xC00 (.text raw/virtual delta); only valid
+	//when the address resolved to a module RVA at least that large. A NULL or
+	//pre-.text crash (e.g. a null-pointer access violation) leaves the value
+	//below 0xC00, where the unsigned subtraction would wrap to a bogus offset.
+	char szLocationFile[MAX_PATH + 32];
+	if (exceptionAddressAdjusted >= 0xC00)
+		_snprintf_s(szLocationFile, _countof(szLocationFile), _TRUNCATE, "%s+0x%08x", GetOnlyFilename(szCrashModule), exceptionAddressAdjusted - 0xC00);
+	else
+		_snprintf_s(szLocationFile, _countof(szLocationFile), _TRUNCATE, "n/a (address 0x%08x is not a module code offset)", exceptionAddressAdjusted);
+
+	// Automated first-pass classification so the log itself answers the most
+	// common triage questions. Access violations carry the access kind and
+	// target in ExceptionInformation[0..1]: 0=read, 1=write, 8=execute (DEP).
+	// An execute of address 0 is a call through a NULL function pointer -
+	// on 32-bit almost always downstream of memory exhaustion (an allocation
+	// returned NULL and a vtable/callback was never written).
+	// whole range, not Sub2G: the exe is large address aware and uses memory above 2 GB on 64-bit Windows
+	bool bAddressSpaceLow = (largestFreeBlockSize < (16u * 1024 * 1024));
+	char szCrashClass[512];
+	if (g_bPreconditionFired)
+	{
+		_snprintf_s(szCrashClass, _countof(szCrashClass), _TRUNCATE,
+			"Deliberate stop: a failed ASSERT/PRECONDITION ended the game (see CvAssert.log for the failed check)");
+	}
+	else if (exceptionCode == EXCEPTION_ACCESS_VIOLATION && ExceptionInfo && ExceptionInfo->ExceptionRecord->NumberParameters >= 2)
+	{
+		ULONG_PTR uAccessKind = ExceptionInfo->ExceptionRecord->ExceptionInformation[0];
+		ULONG_PTR uTargetAddr = ExceptionInfo->ExceptionRecord->ExceptionInformation[1];
+		const char* szKind = (uAccessKind == 0) ? "read of" : (uAccessKind == 1) ? "write to" : "execute at";
+		if (uAccessKind == 8 && uTargetAddr == 0)
+			_snprintf_s(szCrashClass, _countof(szCrashClass), _TRUNCATE,
+				"Call through a NULL function pointer%s",
+				bAddressSpaceLow ? " - likely 32-bit address space exhaustion (see largest free block below)" : "");
+		else if (uTargetAddr < 0x10000)
+			_snprintf_s(szCrashClass, _countof(szCrashClass), _TRUNCATE,
+				"Access violation: %s 0x%08x (NULL or near-NULL object%s)",
+				szKind, (DWORD)uTargetAddr,
+				bAddressSpaceLow ? "; low address space may have failed an allocation" : "");
+		else
+			_snprintf_s(szCrashClass, _countof(szCrashClass), _TRUNCATE,
+				"Access violation: %s 0x%08x", szKind, (DWORD)uTargetAddr);
+	}
+	else if (exceptionCode == 0xE06D7363)
+	{
+		// MSVC C++ exception (RaiseException magic) - thrown by the engine or
+		// CRT; under exhaustion this is commonly std::bad_alloc.
+		_snprintf_s(szCrashClass, _countof(szCrashClass), _TRUNCATE,
+			"Unhandled C++ exception%s",
+			bAddressSpaceLow ? " - likely allocation failure (32-bit address space exhausted, see largest free block below)" : "");
+	}
+	else
+	{
+		_snprintf_s(szCrashClass, _countof(szCrashClass), _TRUNCATE, "%s%s",
+			GetExceptionDescription(exceptionCode),
+			bAddressSpaceLow ? " (note: address space nearly exhausted, see largest free block below)" : "");
+	}
+
+	// Call-site-verified stack scan: full list into crashes.log; the popup
+	// later shows only the first frames so its height stays bounded. Uses
+	// only stack memory - works under address-space exhaustion and for the
+	// eip=0 signature where a real unwinder has no starting frame.
+	char szStackTrace[2048];
+	_snprintf_s(szStackTrace, _countof(szStackTrace), _TRUNCATE,
+		"Stack (return-address candidates, module+RVA, innermost first):\n");
+	int iStackFrames = 0;
+	if (ExceptionInfo && ExceptionInfo->ContextRecord)
+		iStackFrames = AppendStackScan(szStackTrace, _countof(szStackTrace), ExceptionInfo->ContextRecord, 24);
+	if (iStackFrames == 0)
+		_snprintf_s(szStackTrace, _countof(szStackTrace), _TRUNCATE,
+			"Stack (return-address candidates): none found\n");
+
+	// Only when CrashLogPath / VP_CRASHLOG_PATH is set: where the output went,
+	// or why the setting was ignored. The default output is unchanged.
+	char szCrashLogDirLine[MAX_PATH + 256];
+	szCrashLogDirLine[0] = '\0';
+	if (g_szCrashLogDirNote[0] != '\0')
+		_snprintf_s(szCrashLogDirLine, _countof(szCrashLogDirLine), _TRUNCATE, "Crash log folder: %s (%s)\n", g_szCrashLogDir, g_szCrashLogDirNote);
+
+	char szCrashInfo[3072];
+	_snprintf_s(szCrashInfo, _countof(szCrashInfo), _TRUNCATE,
+		"--Crash details--\n"
+		"Exception: 0x%08x (%s)\n"
+		"Crash class: %s\n"
+		"Location (in file): %s\n"
+		"Location (live memory): 0x%08x+0x%08x\n"
+		"Time: %s\n"
+		"Minidump: %s\n"
+		"%s"
+		"OS Info: %s\n"
+		"Memory markers\n"
+		"minAddress / maxAddress / maxMemory(k)\n"
+		"0x%p / 0x%p / %u\n"
+		"committed(k) / reserved(k) / free(k)\n"
+		"Sub2G: %u / %u / %u\n"
+		"Total: %u / %u / %u\n"
+		"Largest free block: base / size(k)\n"
+		"Sub2G: 0x%p / %u\n"
+		"Total: 0x%p / %u\n"
+		"DLL-Version: %s\n"
+#ifdef VPDEBUG
+		"Configuration: DEBUG\n"
+#else
+		"Configuration: RELEASE\n"
+#endif
+		"Installation directory and .exe: %s\n\n",
+
+		exceptionCode, GetExceptionDescription(exceptionCode),
+		szCrashClass,
+		szLocationFile,
+		exceptionAddress,exceptionAddressAdjusted,
+		szTimestamp,
+#if defined(MOD_DEBUG_MINIDUMP)
+		szMiniDumpStatus,
+#else
+		"DLL was built without minidump support!",
+#endif
+		szCrashLogDirLine,
+		szOsInfo,
+		minAddress, maxAddress, maxMemory>>10,
+		committedMemoryLow >> 10, reservedMemoryLow >> 10, freeMemoryLow >> 10,
+		committedMemory >> 10, reservedMemory >> 10, freeMemory >> 10,
+		largestFreeBlockLowBase, largestFreeBlockLowSize >> 10,
+		largestFreeBlockBase, largestFreeBlockSize >> 10,
+		CURRENT_GAMECORE_VERSION,
+		szExeName
+	);
+
+	char szCrashesLogPath[MAX_PATH];
+	_snprintf_s(szCrashesLogPath, _countof(szCrashesLogPath), _TRUNCATE, "%s\\crashes.log", g_szCrashLogDir);
+	HANDLE hCrashlogs = CreateFileA(szCrashesLogPath, FILE_APPEND_DATA, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if( hCrashlogs != INVALID_HANDLE_VALUE )
+	{
+		DWORD dwWritten;
+		WriteFile(hCrashlogs, szCrashInfo, strlen(szCrashInfo), &dwWritten, NULL);
+		// full stack scan goes to the log only - the popup gets a capped
+		// excerpt below so its height stays bounded on small screens
+		WriteFile(hCrashlogs, szStackTrace, strlen(szStackTrace), &dwWritten, NULL);
+		WriteFile(hCrashlogs, "\n", 1, &dwWritten, NULL);
+		CloseHandle(hCrashlogs);
+	}
+
+	// Popup excerpt: first frames only. MessageBox auto-sizes to its text and
+	// clips without scrollbars once it exceeds the screen, so the popup body
+	// must stay bounded; the full candidate list is in crashes.log.
+	char szStackExcerpt[640];
+	szStackExcerpt[0] = '\0';
+	{
+		const int MAX_POPUP_FRAMES = 6;
+		int iLines = 0;
+		size_t i = 0;
+		size_t len = strlen(szStackTrace);
+		while (i < len && iLines <= MAX_POPUP_FRAMES) // header + frames
+		{
+			if (szStackTrace[i] == '\n')
+				++iLines;
+			++i;
+		}
+		size_t nCopy = (i < sizeof(szStackExcerpt) - 64) ? i : sizeof(szStackExcerpt) - 64;
+		memcpy(szStackExcerpt, szStackTrace, nCopy);
+		szStackExcerpt[nCopy] = '\0';
+		if (iStackFrames > MAX_POPUP_FRAMES)
+			strcat_s(szStackExcerpt, _countof(szStackExcerpt), "  ... (full list in crashes.log)\n");
+	}
+
+	// Show crash dialog to user
+	char szMessage[4096];
+	const char* szBaseMsg  = NULL;
+
+	bool bFromDLL = (_stricmp(GetOnlyFilename(szCrashModule), "CvGameCore_Expansion2.dll") == 0);
+	if (bFromDLL)
+	{
+		szBaseMsg = ""
+			"The game has crashed due to a code error in the gamecore dll. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n"
+			"\n"
+			"Please provide the VP version number, the list of other mods in use, the minidump if one was created, crashes.log, CvAssert.log if present, and a screenshot of this message. If possible, attach a savegame from immediately before the crash.\n"
+			"Minidumps, crashes.log and CvAssert.log are located in %s\n"
+			"\n"
+			"%s" ;
+	}
+	else
+	{
+		szBaseMsg = ""
+			"The game has crashed for an unknown reason. If you see this popup repeatedly please create a report at https://github.com/LoneGazebo/Community-Patch-DLL/issues.\n"
+			"\n"
+			"When creating a report, please provide the VP version number, the list of other mods in use, any minidumps created, crashes.log, CvAssert.log if present, and a screenshot of this message. If possible, attach a savegame from immediately before the crash.\n"
+			"Minidumps, crashes.log and CvAssert.log are located in %s\n"
+			"\n"
+			"%s";
+	}
+
+	// Memory-reduction tips only when the classifier actually detected
+	// address-space pressure: showing them unconditionally trained users to
+	// report every crash as out-of-memory (PR #13348 review). Keying them to
+	// bAddressSpaceLow keeps them exactly where they help and frees popup
+	// space for the stack excerpt everywhere else.
+	const char* szMemoryTips = bAddressSpaceLow ?
+		"This crash happened with the 32-bit address space nearly exhausted (see Crash class above). Common strategies to reduce memory consumption are:\n"
+		"- Disable yield icons\n"
+		"- Reduce Leader Screen Quality to Minimum\n"
+		"- Avoid zooming out too far\n"
+		"- Switch to Strategic View\n"
+		"- Disable memory-heavy mods such as InfoAddict\n"
+		"- Enable Single-Unit Graphics using the mod 'Unit Scaling and Formation for VP'\n"
+		"- If playing with EUI: Use the Non-EUI Version of Vox Populi (Reinstallation necessary, save games are compatible)\n"
+		"\n" : "";
+
+	char szCrashLogDirHint[MAX_PATH + 32];
+	if (strcmp(g_szCrashLogDir, "crashlogs") == 0)
+		_snprintf_s(szCrashLogDirHint, _countof(szCrashLogDirHint), _TRUNCATE, "the folder 'crashlogs' in the civ5 installation directory");
+	else
+		_snprintf_s(szCrashLogDirHint, _countof(szCrashLogDirHint), _TRUNCATE, "the folder '%s'", g_szCrashLogDir);
+
+	char szBody[4096];
+	_snprintf_s( szBody, _countof(szBody), _TRUNCATE, szBaseMsg, szCrashLogDirHint, szCrashInfo);
+	_snprintf_s( szMessage, _countof(szMessage), _TRUNCATE, "%s%s%s", szBody, szMemoryTips, szStackExcerpt);
+
+	// Vox Deorum: Keep diagnostics for unattended sessions without blocking the bridge.
+	if (AreErrorPopupsSuppressed())
 		OutputDebugStringA(szMessage);
-		OutputDebugStringA("\n");
-	}
 	else if (!g_bPreconditionFired)
-	{
 		MessageBoxA(NULL, szMessage, "Game Crash", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
-	}
 
 	return EXCEPTION_EXECUTE_HANDLER;
 }
+#endif // WIN32
 
 //
 // allocate
 //
 void CvGlobals::init()
 {
+#ifdef WIN32
 	SetUnhandledExceptionFilter(CustomFilter);
+
+	// Read the runtime opt-outs (marker files, environment, config.ini) once;
+	// crash-time code only checks the cached flags. Nothing set = default
+	// behavior (dumps and popups on).
+	ReadCrashOptOuts();
+
 #if defined(MOD_DEBUG_MINIDUMP)
+	if (g_bMiniDumpDisabledByUser)
+	{
+		// No dump will be attempted, so don't hold the emergency reserve or
+		// pre-load dbghelp - give the address space back to the game.
+		char szMsg[160];
+		_snprintf_s(szMsg, _countof(szMsg), _TRUNCATE, "MiniDump creation disabled by user (%s)\n", g_szMiniDumpOptOutSource);
+		OutputDebugStringA(szMsg);
+	}
+	else
+	{
+		ReserveMiniDumpMemory();
+		// Pre-load dbghelp.dll and resolve MiniDumpWriteDump now, while memory
+		// is plentiful - LoadLibrary at crash time would compete with dbghelp's
+		// working buffers for whatever address space is left.
+		LoadBestDbgHelp();
 #ifdef VPDEBUG
-	OutputDebugString(_T("Debug MiniDump handler installed\n"));
+		OutputDebugString(_T("Debug MiniDump handler installed\n"));
 #else
-	OutputDebugString(_T("Release MiniDump handler installed\n"));
+		OutputDebugString(_T("Release MiniDump handler installed\n"));
 #endif
+	}
 #endif // defined(MOD_DEBUG_MINIDUMP)
 #endif // WIN32
 
