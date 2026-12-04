@@ -774,7 +774,7 @@ struct SOperationalAdmissionDecision
 	SOperationalAdmissionDecision() : eResult(OPERATIONAL_ADMISSION_ABSENT) {}
 };
 
-// Final geometry and native search vector after spotting and greedy air, with separate aggression.
+// Final geometry and native search vector after spotting and any separate air passes, with separate aggression.
 struct SOperationalFlavorRequest
 {
 	SOperationalDecisionIdentity identity;

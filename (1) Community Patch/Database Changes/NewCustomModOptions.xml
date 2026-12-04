@@ -1224,9 +1224,9 @@
 		<!-- Vox Deorum: zone postures and operation-triggered searches add default tactical flavor modifiers -->
 		<Row Class="3" Name="VOX_TACTICAL_INTENT_FLAVORS" Value="0"/>
 		<!-- Vox Deorum: tactical search plans air strikes, air sweeps and carrier launches together with ground and naval moves -->
-		<Row Class="3" Name="VOX_TACTICAL_AIR_SEARCH" Value="0"/>
+		<Row Class="3" Name="VOX_TACTICAL_AIR_SEARCH" Value="1"/>
 		<!-- Vox Deorum: tactical search scores ending on the next steps of enemy trade units to plunder them, and on the endangered next steps of our own -->
-		<Row Class="3" Name="VOX_TACTICAL_TRADE_SEARCH" Value="0"/>
+		<Row Class="3" Name="VOX_TACTICAL_TRADE_SEARCH" Value="1"/>
 		<!-- Vox Deorum: a global command loop of battlefields replaces the zone posture routines and the reinforcement sweep -->
 		<Row Class="3" Name="VOX_TACTICAL_OPERATIONAL_LOOP" Value="1"/>
 		<!-- Events for JFD Piety -->

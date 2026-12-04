@@ -14670,7 +14670,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 
 	//clean up from the last run, more if the player changed to limit memory usage
 	gTactPosStorage.reset(eLastTactSimPlayer!=ePlayer);
-	// Vox Deorum: the air search may use a larger share of the pool than the default search
+	// Vox Deorum: the search can use a larger share of the pool when air search is on
 	gTactPosStorage.setUsableSize(MOD_VOX_TACTICAL_AIR_SEARCH ? TACTSIM_POSITIONS_AIR_SEARCH : TACTSIM_POSITIONS);
 	gSupportPosStorage.reset(eLastTactSimPlayer!=ePlayer);
 	gAssignmentStorage.reset(eLastTactSimPlayer != ePlayer);
