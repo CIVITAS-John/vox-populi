@@ -542,7 +542,7 @@
     <File md5="48C20B3BC16D3C6749CA45B17EE66CF3" import="0">Database Changes/Misc/MissionsChanges.sql</File>
     <File md5="6E6FF873C999780077863FAC3765E435" import="0">Database Changes/Misc/NewInterfaceModes.xml</File>
     <File md5="9B1F2ECA1B17BA49A68B95EBE8494744" import="0">Database Changes/Misc/CoreNewMissions.xml</File>
-    <File md5="D6E45B044AB8534107E900A22C749553" import="0">Database Changes/NewCustomModOptions.xml</File>
+    <File md5="3DD678E2403A0EB394FF743FBC96833F" import="0">Database Changes/NewCustomModOptions.xml</File>
     <File md5="FAA2ADBA9E1F39D09806DC631A6DAB22" import="0">Database Changes/NewEnums.xml</File>
     <File md5="476D91532E8B5E9B97198D943F101FFD" import="0">Database Changes/NewEnumTables.xml</File>
     <File md5="BCC74E7904D5D9C19BF78E0933481F0E" import="0">Database Changes/Remapper.sql</File>
