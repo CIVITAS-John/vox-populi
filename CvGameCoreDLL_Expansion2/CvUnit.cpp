@@ -14230,7 +14230,7 @@ int CvUnit::upgradePrice(UnitTypes eUnit) const
 	iPrice *= iDivisor;
 
 	// regular unit upgrade prices must be non-zero
-	return max(1, iPrice);
+	return max(iDivisor, iPrice);
 }
 
 //	--------------------------------------------------------------------------------
