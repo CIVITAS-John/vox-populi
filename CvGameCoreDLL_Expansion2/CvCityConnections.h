@@ -62,6 +62,10 @@ public:
 	int GetNumCityConnectionPlot(bool bIndustrial = false) const;
 	// Vox Deorum: return the cached land connection plots for RL recording.
 	const PlotIndexStore& VoxRlGetCityConnectionPlots() const { return m_plotsWithConnectionToCapital; }
+	// Vox Deorum: expose the last route update's origin plots without refreshing the cache.
+	const PlotIndexStore& VoxRlGetCachedOriginPlots() const { return m_plotIdsToConnect; }
+	// Vox Deorum: expose the cached route flags used to record sealift water groups.
+	const AllCityConnectionStore& VoxRlGetCachedConnections() const { return m_connectionState; }
 	bool AreCitiesDirectlyConnected( const CvCity* pCityA, const CvCity* pCityB, CityConnectionTypes eConnectionType );
 	const SingleCityConnectionStore& GetDirectConnectionsFromCity(const CvCity* pOrigin);
 

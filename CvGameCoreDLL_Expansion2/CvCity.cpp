@@ -35490,9 +35490,10 @@ int CvCity::GetDefenseProcessTurns() const
 }
 void CvCity::ChangeDefenseProcessTurns(int iValue) //Set in city::doturn
 {
+	// Vox Deorum: route increments through the setter so RL capture sees every counter change.
 	if (iValue != 0)
 	{
-		m_iDefenseProcessTurns += iValue;
+		SetDefenseProcessTurns(m_iDefenseProcessTurns + iValue);
 	}
 }
 void CvCity::SetDefenseProcessTurns(int iValue)
@@ -35500,6 +35501,9 @@ void CvCity::SetDefenseProcessTurns(int iValue)
 	if (iValue != m_iDefenseProcessTurns)
 	{
 		m_iDefenseProcessTurns = iValue;
+		// Vox Deorum: record a city change even when the defense counter is its only change.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 	}
 }
 

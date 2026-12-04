@@ -9,13 +9,16 @@
 
 #include "VoxDeorumRL/VoxRlCapture.h"
 #include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
+#include "CvCityConnections.h"
 #include "CvDangerPlots.h"
 #include "CvDiplomacyAI.h"
 #include "CvEconomicAI.h"
 #include "CvFlavorManager.h"
+#include "CvGameCoreUtils.h"
 #include "CvGrandStrategyAI.h"
 #include "CvInternalGameCoreUtils.h"
 #include "CvMilitaryAI.h"
+#include "CvMinorCivAI.h"
 #include "CvTacticalAnalysisMap.h"
 #include "CvTechClasses.h"
 #include "CvTradeClasses.h"
@@ -201,6 +204,62 @@ namespace
 	void ZeroRecord(Record& record)
 	{
 		std::memset(&record, 0, sizeof(Record));
+	}
+
+	typedef std::pair<int, int> WaterCityKey;
+	typedef std::map<WaterCityKey, WaterCityKey> WaterCityParents;
+
+	// Finds a water component root and shortens the path to it.
+	WaterCityKey FindWaterRoot(WaterCityParents& parents, const WaterCityKey& city)
+	{
+		WaterCityParents::iterator node = parents.insert(std::make_pair(city, city)).first;
+		while (node->first != node->second)
+		{
+			const WaterCityParents::iterator parent = parents.find(node->second);
+			node->second = parent->second;
+			node = parent;
+		}
+		return node->first;
+	}
+
+	// Groups the cached direct water edges without refreshing native route state.
+	bool CollectSealiftWaterGroups(CvPlayer& player, std::vector<SealiftWaterGroupRecord>& rows)
+	{
+		const CvCityConnections& connections = *player.GetCityConnections();
+		const CvCityConnections::PlotIndexStore& plots = connections.VoxRlGetCachedOriginPlots();
+		const CvCityConnections::AllCityConnectionStore& cache = connections.VoxRlGetCachedConnections();
+		WaterCityParents parents;
+		for (CvCityConnections::PlotIndexStore::const_iterator plot = plots.begin(); plot != plots.end(); ++plot)
+		{
+			const CvCity* city = GC.getMap().plotByIndex(*plot)->getPlotCity();
+			if (city == NULL) continue;
+			const CvCityConnections::AllCityConnectionStore::const_iterator origin = cache.find(city->GetID());
+			if (origin == cache.end()) continue;
+			const WaterCityKey source(city->getOwner(), city->GetID());
+			for (CvCityConnections::SingleCityConnectionStore::const_iterator edge = origin->second.begin();
+				edge != origin->second.end(); ++edge)
+			{
+				if (!(edge->second & CvCityConnections::CONNECTION_ANY_WATER) || edge->first == source ||
+					GET_PLAYER(static_cast<PlayerTypes>(edge->first.first)).getCity(edge->first.second) == NULL) continue;
+				const WaterCityKey sourceRoot = FindWaterRoot(parents, source);
+				const WaterCityKey targetRoot = FindWaterRoot(parents, edge->first);
+				parents[targetRoot] = sourceRoot;
+			}
+		}
+		std::map<WaterCityKey, int> groups;
+		for (WaterCityParents::const_iterator city = parents.begin(); city != parents.end(); ++city)
+		{
+			const int nextGroup = static_cast<int>(groups.size()) + 1;
+			const int group = groups.insert(std::make_pair(FindWaterRoot(parents, city->first), nextGroup)).first->second;
+			SealiftWaterGroupRecord row;
+			ZeroRecord(row);
+			row.player = static_cast<i8>(player.GetID());
+			row.cityOwner = static_cast<i8>(city->first.first);
+			row.cityId = city->first.second;
+			if (!VoxRlAssignChecked(row.group, group, "SealiftWaterGroupRecord", "group", 1)) return false;
+			rows.push_back(row);
+		}
+		return true;
 	}
 
 	// Collects the alive team ids in ascending order.
@@ -1923,7 +1982,13 @@ bool VoxRlBuildStaticBlock(const VoxRlBlockIdentity& identity,
 	for (int playerIndex = MAX_MAJOR_CIVS; playerIndex < MAX_CIV_PLAYERS; ++playerIndex)
 	{
 		CvPlayerAI& player = GET_PLAYER(static_cast<PlayerTypes>(playerIndex));
-		if (!player.isAlive() || !player.isMinorCiv()) continue;
+		if (!player.isEverAlive() || !player.isMinorCiv()) continue;
+		StaticMinorTraitRecord trait;
+		ZeroRecord(trait);
+		trait.player = static_cast<i8>(playerIndex);
+		trait.trait = static_cast<i8>(player.GetMinorCivAI()->GetTrait());
+		data.staticMinorTraits.push_back(trait);
+		if (!player.isAlive()) continue;
 		for (int flavor = 0; flavor < GC.getNumFlavorTypes(); ++flavor)
 		{
 			StaticMinorFlavorRecord row;
@@ -2204,6 +2269,18 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	VoxRlAssignClamped(data.worldGameState.maxTurns, GC.getGame().getMaxTurns());
 	VoxRlAssignClamped(data.worldGameState.currentEra, GC.getGame().getCurrentEra());
 	data.worldGameState.activePlayer = static_cast<i8>(GC.getGame().getActivePlayer());
+	for (int index = 0; index < GC.getNumUnitClassInfos(); ++index)
+	{
+		const UnitClassTypes unitClass = static_cast<UnitClassTypes>(index);
+		if (!isWorldUnitClass(unitClass)) continue;
+		const int count = GC.getGame().getUnitClassCreatedCount(unitClass);
+		if (!count) continue;
+		UnitClassCreatedCountRecord row;
+		ZeroRecord(row);
+		row.unitClass = static_cast<u16>(index);
+		VoxRlAssignClamped(row.count, count);
+		data.worldUnitClassCreatedCounts.push_back(row);
+	}
 	std::vector<TeamTypes> aliveTeams;
 	CollectAliveTeams(aliveTeams);
 	std::set<int> recordedTeams;
@@ -2527,6 +2604,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		if (!VoxRlCollectPlayerRecord(owner, capturingPlayer, row)) valid = false;
 		row.id = static_cast<i8>(player);
 		data.worldPlayers.push_back(row);
+		if (!CollectSealiftWaterGroups(owner, data.worldSealiftWaterGroups)) valid = false;
 		// WORLD keeps only nonzero external contributions; an omitted row means zero.
 		// REQUEST replacements stay complete so a replaced player's map is always whole.
 		std::vector<PlayerResourceRecord> resourceRows;
@@ -2547,6 +2625,17 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		ZeroRecord(row);
 		if (!CollectTeamRecord(teamRecord, row)) valid = false;
 		data.worldTeams.push_back(row);
+		for (int index = 0; index < GC.getNumProjectInfos(); ++index)
+		{
+			const int count = teamRecord.getProjectCount(static_cast<ProjectTypes>(index));
+			if (!count) continue;
+			TeamProjectCountRecord project;
+			ZeroRecord(project);
+			project.team = row.id;
+			project.project = static_cast<u16>(index);
+			VoxRlAssignClamped(project.count, count);
+			data.worldTeamProjectCounts.push_back(project);
+		}
 	}
 	if (!VoxRlCollectTeamResourceRows(recordedTeams, data.worldTeamResources)) valid = false;
 	teamResourceSnapshot = data.worldTeamResources;
