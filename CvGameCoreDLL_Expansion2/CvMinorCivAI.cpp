@@ -11714,6 +11714,24 @@ void CvMinorCivAI::DoUpdateNumThreateningBarbarians()
 		m_bAllowMajorsToIntrude = true;
 }
 
+// Vox Deorum: return the stored threat count used for intrusion, which can include major units.
+int CvMinorCivAI::GetStoredThreatCount() const
+{
+	return m_iNumThreateningBarbarians;
+}
+
+// Vox Deorum: return whether major civilizations are allowed to intrude.
+bool CvMinorCivAI::IsAllowMajorsToIntrude() const
+{
+	return m_bAllowMajorsToIntrude;
+}
+
+// Vox Deorum: return the turn when the minor was marked ready for takeover.
+int CvMinorCivAI::GetTakeoverTurn() const
+{
+	return m_iTakeoverTurn;
+}
+
 /// Major Civs intruding in our lands?
 void CvMinorCivAI::DoIntrusion()
 {

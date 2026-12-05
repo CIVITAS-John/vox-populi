@@ -29,6 +29,8 @@ typedef char VoxRlAssertF32[(sizeof(f32) == 4 && std::numeric_limits<f32>::is_ie
     std::numeric_limits<f32>::digits == 24 && std::numeric_limits<f32>::max_exponent == 128) ? 1 : -1];
 
 enum { kVoxRlAlignment = 4 };
+// Distinguishes a converted unit without directive data from native NONE (-1).
+enum { kVoxRlUnknownGreatPeopleDirective = -2 };
 
 // Returns whether adding two serialized lengths fits in a u32 result.
 inline bool VoxRlAddU32(u32 left, u32 right, u32& result)

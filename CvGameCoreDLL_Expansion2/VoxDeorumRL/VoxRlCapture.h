@@ -323,6 +323,8 @@ public:
 	void NoteUnitAttackCountChanged(PlayerTypes eOwner, int iUnitId);
 	void NoteCityAttackCountChanged(PlayerTypes eOwner, int iCityId);
 	void NotePlayerResistanceChanged(PlayerTypes ePlayer, PlayerTypes eOpponent);
+	// Refreshes this player's resource rows after its native used counter changes.
+	void NotePlayerResourceChanged(PlayerTypes ePlayer);
 	void NoteTopologyInvalidated();
 
 	// True when a segment is armed for the given observer.
@@ -375,10 +377,15 @@ private:
 
 	// Segment lifecycle helpers.
 	void CloseSegment(const char* closureReason);
+	// Counts unresolved replacements when a player turn closes and logs the running totals.
+	void ClosePlayerTurn(const char* closureReason);
+	// Reports the counters at game end.
+	void LogWorldReplacementTotals() const;
 	void FailSegment(const char* closureReason);
 	void StartSegment(PlayerTypes ePlayer, int iTurn, bool worldReplacement = false);
-	// Replaces a pending WORLD at a safe boundary and can name the record skipped on failure.
-	bool ReplacePendingWorld(const char* omissionStage = NULL);
+	// Opens a pending WORLD at a safe native danger refresh. Outside a refresh, only dirty
+	// danger is refreshed, then marked dirty again for native's first query. Clean danger waits.
+	bool ReplacePendingWorld(const char* omissionStage, bool atDangerRefresh = false);
 	bool BuildAndWriteStatic();
 	// Captures the checkpoint WORLD in segment-owned memory so it can be
 	// published only after the compatible CAMPAIGN exists.
@@ -480,6 +487,8 @@ private:
 	// A war change marks the next pre-refresh moment as a WORLD
 	// replacement checkpoint.
 	bool m_worldReplacementPending;
+	unsigned int m_turnsWithPendingWorldReplacement;
+	unsigned int m_searchesSkippedForPendingWorldReplacement;
 	unsigned int m_decisionIdCounter;
 	bool m_identityPendingLogged;
 	// Pending STATIC construction time and bytes accrued since the previous

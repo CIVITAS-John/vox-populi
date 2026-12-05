@@ -38967,6 +38967,9 @@ void CvPlayer::changeNumResourceUsed(ResourceTypes eIndex, int iChange)
 	if(iChange != 0)
 	{
 		m_paiNumResourceUsed[eIndex] = m_paiNumResourceUsed[eIndex] + iChange;
+		// Vox Deorum: a changed use counter changes availability, so the capture writes the resource rows again.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlayerResourceChanged(GetID());
 	}
 
 	GC.GetEngineUserInterface()->setDirty(GameData_DIRTY_BIT, true);

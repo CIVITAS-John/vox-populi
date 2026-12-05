@@ -13351,6 +13351,23 @@ bool CvPlot::isInvisibleVisibleUnit(TeamTypes eTeam) const
 	return (getInvisibleVisibilityCountUnit(eTeam) > 0);
 }
 
+// Vox Deorum: refresh matching units on all map layers after detection changes.
+// NO_INVISIBLE selects units hidden by a nearby unit.
+static void NoteUnitsWithChangedInvisibility(const CvPlot& kPlot, InvisibleTypes eInvisible)
+{
+	VoxRlCapture& kCapture = VoxRlCapture::GetInstance();
+	const int iNumUnits = kPlot.getNumLayerUnits();
+	for (int i = 0; i < iNumUnits; ++i)
+	{
+		const CvUnit* pUnit = kPlot.getLayerUnit(i);
+		if (pUnit != NULL && (eInvisible == NO_INVISIBLE ?
+			pUnit->IsHiddenByNearbyUnit(&kPlot) : pUnit->getInvisibleType() == eInvisible))
+		{
+			kCapture.NoteUnitChanged(pUnit->getOwner(), pUnit->GetID());
+		}
+	}
+}
+
 void CvPlot::changeInvisibleVisibilityCountUnit(TeamTypes eTeam, int iChange)
 {
 	bool bOldInvisibleVisible = false;
@@ -13384,9 +13401,12 @@ void CvPlot::changeInvisibleVisibilityCountUnit(TeamTypes eTeam, int iChange)
 
 		bNewInvisibleVisible = isInvisibleVisibleUnit(eTeam);
 
-		// Vox Deorum: capture the invisible-visible bit flip.
+		// Vox Deorum: capture the detection bit and refresh units hidden by nearby units.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bOldInvisibleVisible != bNewInvisibleVisible)
+		{
 			VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam, GetPlotIndex(), 3, bNewInvisibleVisible);
+			NoteUnitsWithChangedInvisibility(*this, NO_INVISIBLE);
+		}
 
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
 		{
@@ -13486,6 +13506,10 @@ void CvPlot::changeInvisibleVisibilityCount(TeamTypes eTeam, InvisibleTypes eInv
 
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
 		{
+			// Vox Deorum: refresh units whose invisibility type just gained or lost detection.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				NoteUnitsWithChangedInvisibility(*this, eInvisible);
+
 			TeamTypes activeTeam = GC.getGame().getActiveTeam();
 			if (eTeam == activeTeam)
 			{

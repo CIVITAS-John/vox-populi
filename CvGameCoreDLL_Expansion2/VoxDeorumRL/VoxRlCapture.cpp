@@ -440,6 +440,7 @@ struct VoxRlCapture::Segment
 	std::set<VoxRlEntityKey> dirtyUnitBlockedPromotions;
 	std::set<VoxRlEntityKey> dirtyUnitAttackCounts;
 	std::set<int> dirtyPlayerResistances;
+	std::set<int> dirtyPlayerResources;
 	std::set<VoxRlEntityKey> dirtyCityAttackCounts;
 
 	// Last emitted plot, city, and city-resource records for omit-unchanged comparison.
@@ -458,6 +459,7 @@ struct VoxRlCapture::Segment
 	std::vector<TradePathPlotRecord> lastTradePathPlots;
 	// Latest player rows, seeded by WORLD and advanced with emitted replacements.
 	std::map<int, PlayerRecord> lastPlayerRows;
+	std::map<int, std::vector<RequestPlayerResourceRecord> > lastPlayerResourceRows;
 	// The actor's espionage sight rows as the spying player, seeded by WORLD and advanced
 	// with emitted replacements.
 	std::vector<CityEspionageSightRecord> lastEspionageRows;
@@ -807,6 +809,8 @@ VoxRlCapture::VoxRlCapture()
 	m_staticGenerationWritten(false),
 	m_topologyInvalidated(false),
 	m_worldReplacementPending(false),
+	m_turnsWithPendingWorldReplacement(0),
+	m_searchesSkippedForPendingWorldReplacement(0),
 	m_decisionIdCounter(0),
 	m_identityPendingLogged(false),
 	m_staticConstructNs(0),
@@ -1053,6 +1057,8 @@ void VoxRlCapture::OnGameStartOrLoad()
 	m_campaignStorage.Clear();
 	m_topologyInvalidated = false;
 	m_worldReplacementPending = false;
+	m_turnsWithPendingWorldReplacement = 0;
+	m_searchesSkippedForPendingWorldReplacement = 0;
 	m_decisionIdCounter = 0;
 	m_identityPendingLogged = false;
 	m_staticConstructNs = 0;
@@ -1216,7 +1222,6 @@ void VoxRlCapture::NoteOperationRemoved(PlayerTypes eOwner, int operationId, int
 	row.initiatingPlayer = static_cast<i8>(initiatingPlayer);
 	row.operationId = operationId;
 	row.changeCause = static_cast<u8>(cause);
-	row.invocationResult = static_cast<u8>(VOX_RL_OPERATION_RESULT_NONE);
 	row.abortReason = static_cast<i8>(abortReason);
 	m_operationState->pendingRowsByOwner[static_cast<int>(eOwner)].requestOperations.push_back(row);
 	m_operationState->operationFingerprints.erase(key);
@@ -1259,7 +1264,6 @@ bool VoxRlCapture::ReconcileOperations(PlayerTypes eOwner, int recordKind,
 				row.initiatingPlayer = static_cast<i8>(eOwner);
 				row.operationId = operation->GetID();
 				row.changeCause = static_cast<u8>(VOX_RL_OPERATION_CHANGE_EXECUTION);
-				row.invocationResult = static_cast<u8>(invocationResult);
 				row.abortReason = static_cast<i8>(operation->GetAbortReason());
 				m_operationState->pendingRowsByOwner[static_cast<int>(eOwner)].requestOperations.push_back(row);
 			}
@@ -1586,9 +1590,11 @@ int VoxRlCurrentOperationId(PlayerTypes eOwner)
 
 void VoxRlCapture::Shutdown()
 {
+	const bool logTotals = !m_shuttingDown && !m_concluded;
 	m_shuttingDown = true;
 	EndEngagement();
-	CloseSegment("gameTeardown");
+	ClosePlayerTurn("gameTeardown");
+	if (logTotals) LogWorldReplacementTotals();
 	// The retained CAMPAIGN bytes belong to the finished attachment.
 	m_campaignStorage.Clear();
 	m_operationCauseStack->clear();
@@ -1606,7 +1612,31 @@ void VoxRlCapture::OnGameConcluded()
 	// victory archive can then move the recording directory.
 	m_concluded = true;
 	EndEngagement();
-	CloseSegment("gameConcluded");
+	ClosePlayerTurn("gameConcluded");
+	if (!m_shuttingDown) LogWorldReplacementTotals();
+}
+
+// Reports the unresolved replacement on the final segment of the player turn.
+void VoxRlCapture::ClosePlayerTurn(const char* closureReason)
+{
+	if (m_segment == NULL) return;
+	if (m_worldReplacementPending) ++m_turnsWithPendingWorldReplacement;
+	FILogFile* log = VoxRlCaptureLog();
+	if (log != NULL)
+		log->Msg("Capture WORLD replacements at turn close: player=%d turn=%d pending=%d turnsEndedPending=%u searchesSkippedPending=%u.\n",
+			static_cast<int>(m_segment->player), m_segment->turn, m_worldReplacementPending ? 1 : 0,
+			m_turnsWithPendingWorldReplacement, m_searchesSkippedForPendingWorldReplacement);
+	CloseSegment(closureReason);
+}
+
+// Reports the game's totals once on conclusion or teardown of an observed game.
+void VoxRlCapture::LogWorldReplacementTotals() const
+{
+	if (!m_gameUuidKnown) return;
+	FILogFile* log = VoxRlCaptureLog();
+	if (log != NULL)
+		log->Msg("Capture WORLD replacements at game end: turnsEndedPending=%u searchesSkippedPending=%u.\n",
+			m_turnsWithPendingWorldReplacement, m_searchesSkippedForPendingWorldReplacement);
 }
 
 void VoxRlCapture::CloseSegment(const char* closureReason)
@@ -1907,6 +1937,29 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 			std::memcpy(&row, playerBytes + index * sizeof(PlayerRecord), sizeof(row));
 			if (!segment.lastPlayerRows.insert(std::make_pair(static_cast<int>(row.id), row)).second)
 				return WorldBaselineFailure(ePlayer, iTurn, "duplicate worldPlayers id");
+			std::vector<RequestPlayerResourceRecord>& resources = segment.lastPlayerResourceRows[row.id];
+			resources.resize(GC.getNumResourceInfos());
+			for (size_t resource = 0; resource < resources.size(); ++resource)
+			{
+				std::memset(&resources[resource], 0, sizeof(resources[resource]));
+				resources[resource].player = row.id;
+				resources[resource].resourceType = static_cast<i16>(resource);
+			}
+		}
+		const VoxRlSectionDirectoryEntry* resources = worldView.FindSection(VOX_RL_SECTION_WORLD_PLAYER_RESOURCES);
+		const u32 resourceCount = resources == NULL ? 0U : resources->count;
+		const u8* resourceBytes = resourceCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLAYER_RESOURCES);
+		if (resourceCount != 0U && resourceBytes == NULL)
+			return WorldBaselineFailure(ePlayer, iTurn, "worldPlayerResources bytes");
+		for (u32 index = 0; index < resourceCount; ++index)
+		{
+			RequestPlayerResourceRecord row;
+			std::memcpy(&row, resourceBytes + index * sizeof(PlayerResourceRecord), sizeof(row));
+			std::map<int, std::vector<RequestPlayerResourceRecord> >::iterator owner = segment.lastPlayerResourceRows.find(row.player);
+			if (owner == segment.lastPlayerResourceRows.end() || row.resourceType < 0 ||
+				static_cast<size_t>(row.resourceType) >= owner->second.size())
+				return WorldBaselineFailure(ePlayer, iTurn, "invalid worldPlayerResources key");
+			owner->second[row.resourceType] = row;
 		}
 		const VoxRlSectionDirectoryEntry* espionage = worldView.FindSection(VOX_RL_SECTION_WORLD_CITY_ESPIONAGE_SIGHTS);
 		const u32 espionageCount = espionage == NULL ? 0U : espionage->count;
@@ -2173,7 +2226,7 @@ void VoxRlCapture::OnPreDangerCheckpoint(PlayerTypes ePlayer)
 	{
 		// The previous segment's turn ended: another player's checkpoint or
 		// a repeated checkpoint for the same turn starts a fresh segment.
-		CloseSegment("turnComplete");
+		ClosePlayerTurn("turnComplete");
 	}
 	if (m_segment != NULL && !m_segment->closed)
 	{
@@ -2241,7 +2294,7 @@ void VoxRlCapture::OnTurnComplete(PlayerTypes ePlayer)
 	{
 		return;
 	}
-	CloseSegment("turnComplete");
+	ClosePlayerTurn("turnComplete");
 	m_worldReplacementPending = false;
 }
 
@@ -2700,6 +2753,7 @@ void VoxRlCapture::ClearDirtyState()
 	segment.dirtyUnitBlockedPromotions.clear();
 	segment.dirtyUnitAttackCounts.clear();
 	segment.dirtyPlayerResistances.clear();
+	segment.dirtyPlayerResources.clear();
 	segment.dirtyCityAttackCounts.clear();
 }
 
@@ -2838,7 +2892,7 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 	// Compare the complete checkpoint roster on every request because those mutations do
 	// not share one reliable dirty hook. Changed rows also refresh affected external
 	// resource residuals against the same native state.
-	std::set<int> resourceRefreshPlayers;
+	std::set<int> resourceRefreshPlayers = segment.dirtyPlayerResources;
 	std::set<int> resourceTeams;
 	for (std::map<int, TeamResourceRecord>::const_iterator team = segment.lastTeamResourceRows.begin();
 		team != segment.lastTeamResourceRows.end(); ++team)
@@ -2875,8 +2929,20 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 		if (!VoxRlCollectPlayerEconomicsRecord(entryPlayer, economics)) valid = false;
 		else data.requestPlayerEconomics.push_back(economics);
 	}
-	if (!resourceRefreshPlayers.empty() &&
-		!VoxRlCollectPlayerResourceRows(resourceRefreshPlayers, data.requestPlayerResources)) valid = false;
+	for (std::set<int>::const_iterator player = resourceRefreshPlayers.begin(); player != resourceRefreshPlayers.end(); ++player)
+	{
+		std::vector<RequestPlayerResourceRecord>& previous = segment.lastPlayerResourceRows[*player];
+		std::vector<RequestPlayerResourceRecord> current;
+		if (!VoxRlCollectPlayerResourceRows(GET_PLAYER(static_cast<PlayerTypes>(*player)), current))
+		{
+			valid = false;
+			continue;
+		}
+		if (current.size() == previous.size() &&
+			(current.empty() || std::memcmp(&current[0], &previous[0], current.size() * sizeof(current[0])) == 0)) continue;
+		data.requestPlayerResources.insert(data.requestPlayerResources.end(), current.begin(), current.end());
+		previous.swap(current);
+	}
 	const int plotCount = map.numPlots();
 	// Compare the captured roster with its last emitted state, including policy
 	// bonuses and empire totals, without requiring setter hooks.
@@ -3638,8 +3704,8 @@ bool VoxRlCapture::EmitSynchronizationRequest()
 	return m_segment != NULL && !m_segment->failed;
 }
 
-// Takes the queued checkpoint when capture is safe and logs a skipped record if requested.
-bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
+// Opens a queued WORLD at native refresh begin, or asks dirty danger to refresh first.
+bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage, bool atDangerRefresh)
 {
 	if (!m_worldReplacementPending) return true;
 
@@ -3651,6 +3717,20 @@ bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
 	else if (m_segment->stagingRequest) check = "requestStaged";
 	else if (gDLL == NULL || !gDLL->IsGameCoreThread()) check = "notGameCoreThread";
 	else if (VoxRlUnitMoveScope::IsMoving()) check = "unitMoving";
+	else if (!atDangerRefresh)
+	{
+		CvDangerPlots* danger = GET_PLAYER(player).GetDangerPlots();
+		if (danger != NULL && danger->IsDirty())
+		{
+			// The refresh hook opens the WORLD and stages its first request before native updates danger.
+			danger->UpdateDanger();
+			// Let native refresh at its own first query, as it would without capture.
+			danger->SetDirty();
+			if (!m_worldReplacementPending && m_segment != NULL && !m_segment->failed && m_segment->hasRequests) return true;
+			check = "dangerRefresh";
+		}
+		else check = "waitingForDangerRefresh";
+	}
 	else
 	{
 		CloseSegment("worldReplacement");
@@ -3706,7 +3786,7 @@ void VoxRlCapture::OnDangerRefreshBegin(const CvDangerPlots& danger)
 		return;
 	}
 	// Vox Deorum: native danger can refresh between removing and adding the moving unit.
-	if (!ReplacePendingWorld()) return;
+	if (!ReplacePendingWorld(NULL, true)) return;
 	// Stage the event-time board with the pending dirty event, then add
 	// this refresh event. The delta collects directly into the segment's
 	// staged request, so the staged vectors are transferred, not copied.
@@ -3767,7 +3847,9 @@ bool VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvU
 	{
 		return false;
 	}
-	if (!ReplacePendingWorld("dangerDiscovery") || m_segment->stagingRequest) return false;
+	// Let the next checkpoint include this discovery in its native memory.
+	// Forcing a refresh here can register the attacker after the native duplicate check.
+	if (m_worldReplacementPending || m_segment->stagingRequest) return false;
 	// Stage the event-time board the discovery consumes. The delta collects
 	// directly into the segment's staged request, so the staged vectors are
 	// transferred, not copied.
@@ -3909,9 +3991,13 @@ std::vector<STacticalAssignment> VoxRlCapture::SearchAssignments(int callerType,
 		// The opportunity caller runs single-attempt engagements of its own.
 		BeginEngagement(callerType, ePlayer);
 	}
-	// Vox Deorum: a native refresh may already have run in setXY, so retry the checkpoint here.
-	const bool capture = !m_shuttingDown && !m_concluded && IsObserving(ePlayer) && pTarget != NULL &&
-		m_engagement != NULL && m_engagement->active && m_engagement->player == ePlayer && ReplacePendingWorld("searchAssignments");
+	// A refresh during movement can leave a held replacement pending with clean danger.
+	// Retry at the search boundary and count the omission if capture still has to wait.
+	const bool captureEligible = !m_shuttingDown && !m_concluded && IsObserving(ePlayer) && pTarget != NULL &&
+		m_engagement != NULL && m_engagement->active && m_engagement->player == ePlayer;
+	const bool capture = captureEligible && ReplacePendingWorld("searchAssignments");
+	if (captureEligible && !capture && m_worldReplacementPending)
+		++m_searchesSkippedForPendingWorldReplacement;
 	if (capture)
 	{
 		RunCapturedSearch(callerType, eSearchIntent, ePlayer, vUnits, pTarget, eAggression, unuseableUnits,
@@ -4222,6 +4308,8 @@ void VoxRlCapture::NoteUnitRemoved(PlayerTypes eOwner, int iUnitId)
 	if (m_segment->unitIteration.erase(key) != 0)
 	{
 		m_segment->removedUnits.insert(key);
+		// A delayed death can remove modeled use before native frees the resource.
+		NotePlayerResourceChanged(eOwner);
 	}
 	// Deletion removes the unit's associated sparse rows, so no family
 	// tombstone or collection work remains for it.
@@ -4374,6 +4462,7 @@ void VoxRlCapture::NoteTeamRelationChanged(TeamTypes eTeam, TeamTypes eOtherTeam
 	row.hasMet = team.isHasMet(eOtherTeam) ? 1 : 0;
 	row.forcePeace = team.isForcePeace(eOtherTeam) ? 1 : 0;
 	row.canDeclareWar = 0;
+	row.remainingDisengagementTurns = team.GetRemainingDisengagementTurns(eOtherTeam);
 	m_operationState->bufferedRelations.push_back(row);
 }
 
@@ -4411,6 +4500,13 @@ void VoxRlCapture::NoteCityAttackCountChanged(PlayerTypes eOwner, int iCityId)
 {
 	if (m_segment == NULL || m_segment->failed) return;
 	m_segment->dirtyCityAttackCounts.insert(VoxRlEntityKey(static_cast<int>(eOwner), iCityId));
+}
+
+void VoxRlCapture::NotePlayerResourceChanged(PlayerTypes ePlayer)
+{
+	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment->lastPlayerRows.count(static_cast<int>(ePlayer)) != 0)
+		m_segment->dirtyPlayerResources.insert(static_cast<int>(ePlayer));
 }
 
 void VoxRlCapture::NotePlayerResistanceChanged(PlayerTypes ePlayer, PlayerTypes eOpponent)

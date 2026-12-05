@@ -56,7 +56,6 @@ bool VoxRlAssignTradeConnection(Row& row, const TradeConnection& native)
 	VoxRlAssignClamped(row.ownerRouteSpeed, GET_PLAYER(native.m_eOriginOwner).GetTrade()->GetTradeRouteSpeed(native.m_eDomain));
 	VoxRlAssignClamped(row.circuitsCompleted, native.m_iCircuitsCompleted);
 	VoxRlAssignClamped(row.circuitsToComplete, native.m_iCircuitsToComplete);
-	row.setRecalled(native.m_bTradeUnitRecalled);
 	const CorporationTypes corporation = GET_PLAYER(native.m_eOriginOwner).GetCorporations()->GetFoundedCorporation();
 	const CvCorporationEntry* info = corporation != NO_CORPORATION ? GC.getCorporationInfo(corporation) : NULL;
 	row.setCorporationInvulnerable(info != NULL && info->IsTradeRoutesInvulnerable());
@@ -324,16 +323,17 @@ namespace
 	}
 
 	// Collects one city's ordinary-building net rows and optionally accumulates
-	// ordinary supply and wonder consumption for the player's external total.
+	// building totals used to separate external supply and modeled consumption.
 	template <typename ResourceRow>
 	bool CollectCityResources(CvCity& city, std::vector<ResourceRow>& rows,
-		std::vector<int>* ordinarySupply, std::vector<int>* wonderConsumption)
+		std::vector<int>* ordinarySupply, std::vector<int>* wonderConsumption, std::vector<int>* buildingUse)
 	{
 		bool valid = true;
 		const int resourceCount = GC.getNumResourceInfos();
 		std::vector<int> contribution(resourceCount, 0);
 		if (ordinarySupply != NULL && ordinarySupply->size() != static_cast<size_t>(resourceCount)) return false;
 		if (wonderConsumption != NULL && wonderConsumption->size() != static_cast<size_t>(resourceCount)) return false;
+		if (buildingUse != NULL && buildingUse->size() != static_cast<size_t>(resourceCount)) return false;
 		for (int buildingType = 0; buildingType < GC.getNumBuildingInfos(); ++buildingType)
 		{
 			CvBuildingEntry* building = GC.getBuildingInfo(static_cast<BuildingTypes>(buildingType));
@@ -345,6 +345,7 @@ namespace
 			{
 				const int supply = active * building->GetResourceQuantity(resourceType);
 				const int consumption = active * building->GetResourceQuantityRequirement(resourceType);
+				if (buildingUse != NULL) (*buildingUse)[resourceType] += consumption;
 				if (wonder)
 				{
 					if (wonderConsumption != NULL) (*wonderConsumption)[resourceType] += consumption;
@@ -397,30 +398,89 @@ namespace
 		}
 	}
 
-	// Collects one player's external resource rows from already separated tile,
-	// ordinary-building, and wonder-consumption totals.
+	// Counts the resource requirements of units that replay still treats as live.
+	void CollectLiveUnitResourceUse(CvPlayer& player, std::vector<int>& unitUse)
+	{
+		int loop = 0;
+		for (CvUnit* unit = player.firstUnit(&loop); unit != NULL; unit = player.nextUnit(&loop))
+		{
+			if (unit->plot() == NULL || unit->isDelayedDeath() || unit->IsDead()) continue;
+#if defined(MOD_BALANCE_CORE_JFD)
+			if (MOD_BALANCE_CORE_JFD && unit->isContractUnit()) continue;
+#endif
+			for (size_t resource = 0; resource < unitUse.size(); ++resource)
+			{
+				const int quantity = unit->getUnitInfo().GetResourceQuantityRequirement(static_cast<int>(resource));
+				if (quantity > 0) unitUse[resource] += quantity;
+			}
+		}
+	}
+
+	// Counts reservations using the civilization unit for each class, as changeUnitClassMaking does.
+	void CollectProductionReservations(CvPlayer& player, std::vector<int>& reservations)
+	{
+		const CvCivilizationInfo& civilization = player.getCivilizationInfo();
+		for (int index = 0; index < GC.getNumUnitClassInfos(); ++index)
+		{
+			const UnitClassTypes unitClass = static_cast<UnitClassTypes>(index);
+			const int making = player.getUnitClassMaking(unitClass);
+			if (making == 0) continue;
+			const UnitTypes unitType = static_cast<UnitTypes>(civilization.getCivilizationUnits(unitClass));
+			if (unitType == NO_UNIT) continue;
+			const CvUnitEntry* unit = GC.getUnitInfo(unitType);
+			if (unit == NULL) continue;
+			for (size_t resource = 0; resource < reservations.size(); ++resource)
+			{
+				if (GC.getResourceInfo(static_cast<ResourceTypes>(resource)) == NULL) continue;
+				const int quantity = unit->GetResourceQuantityRequirement(static_cast<int>(resource));
+				if (quantity > 0) reservations[resource] += making * quantity;
+			}
+		}
+	}
+
+	// Records external supply, production reservations, and the remaining availability adjustment.
 	template <typename ResourceRow>
 	bool CollectPlayerResources(CvPlayer& player, const std::vector<int>& tileSupply,
 		const std::vector<int>& ordinarySupply, const std::vector<int>& wonderConsumption,
-		std::vector<ResourceRow>& rows)
+		const std::vector<int>& buildingUse, const std::vector<int>& unitUse,
+		const std::vector<int>& reservations, std::vector<ResourceRow>& rows)
 	{
 		bool valid = true;
 		const int resourceCount = GC.getNumResourceInfos();
 		if (tileSupply.size() != static_cast<size_t>(resourceCount) ||
 			ordinarySupply.size() != static_cast<size_t>(resourceCount) ||
-			wonderConsumption.size() != static_cast<size_t>(resourceCount)) return false;
+			wonderConsumption.size() != static_cast<size_t>(resourceCount) ||
+			buildingUse.size() != static_cast<size_t>(resourceCount) ||
+			unitUse.size() != static_cast<size_t>(resourceCount) ||
+			reservations.size() != static_cast<size_t>(resourceCount)) return false;
 		for (int resourceType = 0; resourceType < resourceCount; ++resourceType)
 		{
-			const int external = player.getNumResourceTotal(static_cast<ResourceTypes>(resourceType), true) -
+			const ResourceTypes type = static_cast<ResourceTypes>(resourceType);
+			const int total = player.getNumResourceTotal(type, true);
+			const int external = total -
 				tileSupply[resourceType] - ordinarySupply[resourceType] - wonderConsumption[resourceType];
+			// Total is shared by both availability calculations, so only the use differs.
+			const int modeledUse = buildingUse[resourceType] + unitUse[resourceType] + reservations[resourceType];
+			const int correction = modeledUse - player.getNumResourceUsed(type);
 			ResourceRow row;
 			ZeroRecord(row);
 			row.player = static_cast<i8>(player.GetID());
 			if (!AssignCheckedI16(row.resourceType, resourceType, "PlayerResourceRecord", "resourceType", 0)) valid = false;
 			if (!AssignCheckedI16(row.externalContribution, external, "PlayerResourceRecord", "externalContribution")) valid = false;
+			if (!AssignCheckedI16(row.availabilityCorrection, correction, "PlayerResourceRecord", "availabilityCorrection")) valid = false;
+			if (!AssignCheckedI16(row.productionReservation, reservations[resourceType], "PlayerResourceRecord", "productionReservation", 0)) valid = false;
 			rows.push_back(row);
 		}
 		return valid;
+	}
+
+	// Keeps any resource amount needed to reconstruct the checkpoint. REQUEST rows stay complete.
+	void AppendNonzeroPlayerResources(const std::vector<PlayerResourceRecord>& rows, std::vector<PlayerResourceRecord>& worldRows)
+	{
+		for (size_t index = 0; index < rows.size(); ++index)
+			if (rows[index].externalContribution != 0 || rows[index].availabilityCorrection != 0 ||
+				rows[index].productionReservation != 0)
+				worldRows.push_back(rows[index]);
 	}
 
 	// Collects the shared balance and maintenance fields into a WORLD or REQUEST row.
@@ -485,33 +545,37 @@ void VoxRlNoteSplitFailure(const VoxRlFieldRangeFailure& failure)
 bool VoxRlCollectCityResourceRows(CvCity& city,
 	std::vector<RequestCityResourceRecord>& rows)
 {
-	return CollectCityResources(city, rows, NULL, NULL);
+	return CollectCityResources(city, rows, NULL, NULL, NULL);
 }
 
-// Collects complete external resource replacement rows for selected players with
-// one shared scan of the map's ordinary connected tile supplies.
-bool VoxRlCollectPlayerResourceRows(const std::set<int>& players,
-	std::vector<RequestPlayerResourceRecord>& rows)
+// Collects one player's complete resource rows using native's maintained owned-plot list.
+bool VoxRlCollectPlayerResourceRows(CvPlayer& player, std::vector<RequestPlayerResourceRecord>& rows)
 {
 	bool valid = true;
 	const int resourceCount = GC.getNumResourceInfos();
-	std::vector<std::vector<int> > allTileSupply(MAX_PLAYERS, std::vector<int>(resourceCount, 0));
-	CollectTileResourceTotals(allTileSupply);
-	for (std::set<int>::const_iterator playerId = players.begin(); playerId != players.end(); ++playerId)
+	std::vector<int> tileSupply(resourceCount, 0);
+	const PlotIndexContainer& plots = player.GetPlots();
+	for (PlotIndexContainer::const_iterator index = plots.begin(); index != plots.end(); ++index)
 	{
-		if (*playerId < 0 || *playerId >= MAX_PLAYERS) return false;
-		CvPlayer& player = GET_PLAYER(static_cast<PlayerTypes>(*playerId));
-		std::vector<int> ordinarySupply(resourceCount, 0);
-		std::vector<int> wonderConsumption(resourceCount, 0);
-		std::vector<RequestCityResourceRecord> ignoredRows;
-		int loop = 0;
-		for (CvCity* city = player.firstCity(&loop); city != NULL; city = player.nextCity(&loop))
-		{
-			if (!CollectCityResources(*city, ignoredRows, &ordinarySupply, &wonderConsumption)) valid = false;
-		}
-		if (!CollectPlayerResources(player, allTileSupply[*playerId], ordinarySupply,
-			wonderConsumption, rows)) valid = false;
+		CvPlot* plot = GC.getMap().plotByIndex(*index);
+		if (plot == NULL || plot->getOwner() != player.GetID()) continue;
+		const ResourceTypes resource = plot->getResourceType();
+		if (plot->getNumResource() > 0 && IsOrdinaryTileResourceConnected(*plot, resource))
+			tileSupply[resource] += plot->getNumResource();
 	}
+	std::vector<int> ordinarySupply(resourceCount, 0);
+	std::vector<int> wonderConsumption(resourceCount, 0);
+	std::vector<int> buildingUse(resourceCount, 0);
+	std::vector<int> unitUse(resourceCount, 0);
+	std::vector<int> reservations(resourceCount, 0);
+	std::vector<RequestCityResourceRecord> ignoredRows;
+	int loop = 0;
+	for (CvCity* city = player.firstCity(&loop); city != NULL; city = player.nextCity(&loop))
+		if (!CollectCityResources(*city, ignoredRows, &ordinarySupply, &wonderConsumption, &buildingUse)) valid = false;
+	CollectLiveUnitResourceUse(player, unitUse);
+	CollectProductionReservations(player, reservations);
+	if (!CollectPlayerResources(player, tileSupply, ordinarySupply, wonderConsumption,
+		buildingUse, unitUse, reservations, rows)) valid = false;
 	return valid;
 }
 
@@ -792,11 +856,21 @@ bool VoxRlCollectPlotRecord(CvPlot& plot, PlotCaptureRecord& row)
 	return CollectPlotCaptureRecord(plot, row);
 }
 
+// Retains the native directive only for great generals and admirals.
+static i8 CaptureCommanderDirective(CvUnit& unit)
+{
+	static const int specialUnitPeople = GC.getInfoTypeForString("SPECIALUNIT_PEOPLE");
+	const UnitAITypes role = static_cast<UnitAITypes>(unit.getUnitInfo().GetDefaultUnitAIType());
+	return static_cast<i8>((role == UNITAI_GENERAL || role == UNITAI_ADMIRAL) &&
+		unit.getSpecialUnitType() == specialUnitPeople ? unit.GetGreatPeopleDirective() : NO_GREAT_PEOPLE_DIRECTIVE_TYPE);
+}
+
 // Collects one unit's mutable fields and movement-count capabilities.
 bool VoxRlCollectUnitRecord(CvUnit& unit, TeamTypes capturingTeam, UnitRecord& row)
 {
 	bool valid = true;
 	if (!CollectUnitRecord(unit, capturingTeam, row)) valid = false;
+	row.greatPeopleDirective = CaptureCommanderDirective(unit);
 	// Preserve only XP percent history that the current active promotions cannot determine.
 	row.experiencePercentOffset = unit.VoxRlGetExperiencePercentBase();
 	for (int promotion = 0; promotion < GC.getNumPromotionInfos(); ++promotion)
@@ -1168,10 +1242,38 @@ static bool VoxRlCollectCityPurchaseCostRows(CvPlayer& player, std::vector<CityP
 	return true;
 }
 
+// Collects every living major's flavor layers in player and flavor order.
+static bool CollectLivingMajorFlavors(std::vector<PlayerFlavorRecord>& rows)
+{
+	for (int playerIndex = 0; playerIndex < MAX_MAJOR_CIVS; ++playerIndex)
+	{
+		CvPlayerAI& player = GET_PLAYER(static_cast<PlayerTypes>(playerIndex));
+		if (!player.isAlive()) continue;
+		for (int flavor = 0; flavor < GC.getNumFlavorTypes(); ++flavor)
+		{
+			PlayerFlavorRecord row;
+			ZeroRecord(row);
+			row.player = static_cast<i8>(playerIndex);
+			if (!AssignCheckedI16(row.flavorId, flavor,
+				"PlayerFlavorRecord", "flavorId", 0)) return false;
+			VoxRlAssignClamped(row.value, player.GetFlavorManager()->GetPersonalityIndividualFlavor(static_cast<FlavorTypes>(flavor)));
+			VoxRlAssignClamped(row.personalityAndGrandStrategyValue,
+				player.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy(static_cast<FlavorTypes>(flavor)));
+			VoxRlAssignClamped(row.activeValue, player.GetFlavorManager()->GetActiveFlavor(static_cast<FlavorTypes>(flavor)));
+			VoxRlAssignClamped(row.basePersonalityValue, player.GetFlavorManager()->GetBasePersonalityFlavor(static_cast<FlavorTypes>(flavor)));
+			VoxRlAssignClamped(row.customValue, player.GetFlavorManager()->HasCustomFlavors()
+				? player.GetFlavorManager()->GetCustomFlavor(static_cast<FlavorTypes>(flavor)) : -1);
+			rows.push_back(row);
+		}
+	}
+	return true;
+}
+
 // Collects the player and city tables from native state in stable owner and type order.
 bool VoxRlCollectPlayerCitySnapshot(VoxRlPlayerCitySnapshot& snapshot, PlayerTypes perspectivePlayer)
 {
 	snapshot = VoxRlPlayerCitySnapshot();
+	if (!CollectLivingMajorFlavors(snapshot.playerFlavors)) return false;
 	for (int teamIndex = 0; teamIndex < MAX_TEAMS; ++teamIndex)
 	{
 		CvTeam& team = GET_TEAM(static_cast<TeamTypes>(teamIndex));
@@ -1270,8 +1372,7 @@ bool VoxRlCollectPlayerCitySnapshot(VoxRlPlayerCitySnapshot& snapshot, PlayerTyp
 			VoxRlAssignClamped(row.priority, savings[index].m_iPriority);
 			snapshot.playerSavings.push_back(row);
 		}
-		// Relations and personality flavors are the capturing player's own view. A later actor
-		// binds them from its own WORLD, so other players' rows are not captured.
+		// Diplomacy relations still record only the capturing player's view.
 		const std::vector<PlayerTypes> noSettlePlayers = playerIndex == perspectivePlayer ?
 			player.GetDiplomacyAI()->GetPlayersWithNoSettlePolicy() : std::vector<PlayerTypes>();
 		for (int other = 0; other < MAX_CIV_PLAYERS && playerIndex == perspectivePlayer; ++other)
@@ -1302,22 +1403,6 @@ bool VoxRlCollectPlayerCitySnapshot(VoxRlPlayerCitySnapshot& snapshot, PlayerTyp
 				row.numTimesNukedThem = static_cast<i16>(GET_PLAYER(static_cast<PlayerTypes>(other)).GetDiplomacyAI()->GetNumTimesNuked(static_cast<PlayerTypes>(playerIndex)));
 			}
 			snapshot.playerRelations.push_back(row);
-		}
-		for (int flavor = 0; flavor < GC.getNumFlavorTypes() && playerIndex == perspectivePlayer; ++flavor)
-		{
-			PlayerFlavorRecord row;
-			ZeroRecord(row);
-			row.player = static_cast<i8>(playerIndex);
-			if (!AssignCheckedI16(row.flavorId, flavor,
-				"PlayerFlavorRecord", "flavorId", 0)) return false;
-			VoxRlAssignClamped(row.value, player.GetFlavorManager()->GetPersonalityIndividualFlavor(static_cast<FlavorTypes>(flavor)));
-			VoxRlAssignClamped(row.personalityAndGrandStrategyValue,
-				player.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy(static_cast<FlavorTypes>(flavor)));
-			VoxRlAssignClamped(row.activeValue, player.GetFlavorManager()->GetActiveFlavor(static_cast<FlavorTypes>(flavor)));
-			VoxRlAssignClamped(row.basePersonalityValue, player.GetFlavorManager()->GetBasePersonalityFlavor(static_cast<FlavorTypes>(flavor)));
-			VoxRlAssignClamped(row.customValue, player.GetFlavorManager()->HasCustomFlavors()
-				? player.GetFlavorManager()->GetCustomFlavor(static_cast<FlavorTypes>(flavor)) : -1);
-			snapshot.playerFlavors.push_back(row);
 		}
 		for (int promotion = 0; promotion < GC.getNumPromotionInfos(); ++promotion)
 		{
@@ -1682,6 +1767,24 @@ int VoxRlPermanentPantheonHealBelief(CvPlayer& player)
 bool VoxRlCollectPlayerRecord(CvPlayer& player, PlayerTypes capturingPlayer, PlayerRecord& row)
 {
 	if (!CollectPlayerRecord(player, capturingPlayer, row)) return false;
+	row.takeoverTurn = -1;
+	row.allowsMajorsToIntrude = -1;
+	row.threateningUnitCount = -1;
+	if (player.isMinorCiv())
+	{
+		CvMinorCivAI& minor = *player.GetMinorCivAI();
+		row.takeoverTurn = minor.GetTakeoverTurn();
+		row.allowsMajorsToIntrude = minor.IsAllowMajorsToIntrude() ? 1 : 0;
+		row.threateningUnitCount = minor.GetStoredThreatCount();
+		for (int major = 0; major < MAX_MAJOR_CIVS; ++major)
+		{
+			const PlayerTypes other = static_cast<PlayerTypes>(major);
+			if (!minor.IsActiveQuestForPlayer(other, MINOR_CIV_QUEST_HORDE) &&
+				!minor.IsActiveQuestForPlayer(other, MINOR_CIV_QUEST_REBELLION)) continue;
+			row.hasActiveHordeOrRebellion = 1;
+			break;
+		}
+	}
 	const int needAirStrategy = GC.getInfoTypeForString("MILITARYAISTRATEGY_NEED_AIR", true);
 	row.militaryNeedAirStrategy = needAirStrategy >= 0 && player.GetMilitaryAI()->IsUsingStrategy(static_cast<MilitaryAIStrategyTypes>(needAirStrategy));
 	const int atWarStrategy = GC.getInfoTypeForString("MILITARYAISTRATEGY_AT_WAR", true);
@@ -2415,7 +2518,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			if (major.isMinorCiv() || major.isBarbarian()) continue;
 			MinorRelationRecord row;
 			ZeroRecord(row);
-			if (!CollectMinorRelationRecord(minor, *minor.GetMinorCivAI(), minor.GetID(), major.GetID(), row)) valid = worldBlockFailure("CollectMinorRelationRecord");
+			if (!CollectMinorRelationRecord(*minor.GetMinorCivAI(), minor.GetID(), major.GetID(), row)) valid = worldBlockFailure("CollectMinorRelationRecord");
 			data.worldMinorRelations.push_back(row);
 		}
 	}
@@ -2633,8 +2736,6 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	ScopedWorldTiming entityRelationTiming(timings != NULL ? &timings->entityRelationNs : NULL);
 	const int resourceCount = GC.getNumResourceInfos();
 	std::vector<std::vector<int> > tileResourceTotals(MAX_PLAYERS, std::vector<int>(resourceCount, 0));
-	std::vector<std::vector<int> > ordinaryBuildingSupply(MAX_PLAYERS, std::vector<int>(resourceCount, 0));
-	std::vector<std::vector<int> > wonderResourceConsumption(MAX_PLAYERS, std::vector<int>(resourceCount, 0));
 	CollectTileResourceTotals(tileResourceTotals);
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
@@ -2643,6 +2744,11 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		// A dead player's cities and units are gone or dying, and historical references
 		// keep their IDs without needing captured player state.
 		if (!owner.isAlive() && player != BARBARIAN_PLAYER) continue;
+		std::vector<int> ordinarySupply(resourceCount, 0);
+		std::vector<int> wonderConsumption(resourceCount, 0);
+		std::vector<int> buildingUse(resourceCount, 0);
+		std::vector<int> unitUse(resourceCount, 0);
+		std::vector<int> reservations(resourceCount, 0);
 		unsigned int iteration = 0;
 		int loop = 0;
 		for (CvCity* city = owner.firstCity(&loop); city != NULL; city = owner.nextCity(&loop))
@@ -2653,7 +2759,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			row.iterationIndex = iteration++;
 			data.worldCities.push_back(row);
 			if (!CollectCityResources(*city, data.worldCityResources,
-				&ordinaryBuildingSupply[player], &wonderResourceConsumption[player])) valid = worldBlockFailure("CollectCityResources");
+				&ordinarySupply, &wonderConsumption, &buildingUse)) valid = worldBlockFailure("CollectCityResources");
 		}
 		PlayerRecord row;
 		ZeroRecord(row);
@@ -2661,13 +2767,12 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		row.id = static_cast<i8>(player);
 		data.worldPlayers.push_back(row);
 		if (!CollectSealiftWaterGroups(owner, data.worldSealiftWaterGroups)) valid = worldBlockFailure("CollectSealiftWaterGroups");
-		// WORLD keeps only nonzero external contributions; an omitted row means zero.
-		// REQUEST replacements stay complete so a replaced player's map is always whole.
 		std::vector<PlayerResourceRecord> resourceRows;
-		if (!CollectPlayerResources(owner, tileResourceTotals[player], ordinaryBuildingSupply[player],
-			wonderResourceConsumption[player], resourceRows)) valid = worldBlockFailure("CollectPlayerResources");
-		for (size_t index = 0; index < resourceRows.size(); ++index)
-			if (resourceRows[index].externalContribution != 0) data.worldPlayerResources.push_back(resourceRows[index]);
+		CollectLiveUnitResourceUse(owner, unitUse);
+		CollectProductionReservations(owner, reservations);
+		if (!CollectPlayerResources(owner, tileResourceTotals[player], ordinarySupply, wonderConsumption,
+			buildingUse, unitUse, reservations, resourceRows)) valid = worldBlockFailure("CollectPlayerResources");
+		AppendNonzeroPlayerResources(resourceRows, data.worldPlayerResources);
 		PlayerEconomicsRecord economics;
 		if (!CollectPlayerEconomics(owner, economics)) valid = worldBlockFailure("CollectPlayerEconomics");
 		data.worldPlayerEconomics.push_back(economics);
@@ -2836,7 +2941,7 @@ bool VoxRlBuildCampaignBlock(const VoxRlBlockIdentity& identity, PlayerTypes cap
 	VoxRlCampaignData data;
 	CampaignHeaderRecord& header = data.campaignHeader;
 	ZeroRecord(header);
-	if (!CollectCampaignHeaderRecord(*military, capturing, header)) valid = false;
+	if (!CollectCampaignHeaderRecord(capturing, header)) valid = false;
 	header.nextGlobalId = GC.getGame().VoxRlPeekNextGlobalID();
 	header.alignedWorldGeneration = alignedWorldGeneration;
 	header.alignedNextDeltaSequence = alignedNextDeltaSequence;
@@ -2847,8 +2952,6 @@ bool VoxRlBuildCampaignBlock(const VoxRlBlockIdentity& identity, PlayerTypes cap
 		header.militaryFlavors[slot] = static_cast<u8>(generalFlavors.iFlavor[slot]);
 	header.militaryRiskSet = generalFlavors.bRiskSet ? 1 : 0;
 	VoxRlAssignClamped(header.recommendedLandUnits, military->GetRecommendedLandUnits());
-	VoxRlAssignClamped(header.recommendedNavalUnits, military->GetRecommendedNavalUnits());
-	VoxRlAssignClamped(header.recommendedExplorerUnits, military->GetRecommendedExplorerUnits());
 	// One row per other player with a nonzero tactical flavor modifier.
 	data.campaignMilitaryFlavorModifiers.clear();
 	for (int player = 0; player < MAX_PLAYERS; ++player)
@@ -3047,7 +3150,6 @@ bool VoxRlAppendOperationRecord(CvAIOperation& operation, PlayerTypes initiating
 	record.initiatingPlayer = static_cast<i8>(initiatingPlayer);
 	record.operationId = operation.GetID();
 	record.changeCause = changeCause;
-	record.invocationResult = invocationResult;
 	record.abortReason = abortReason;
 	if (kind == VOX_RL_OPERATION_RECORD_INVOCATION_RESULT &&
 		invocationResult == VOX_RL_OPERATION_RESULT_ALREADY_MOVED)

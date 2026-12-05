@@ -34331,7 +34331,13 @@ GreatPeopleDirectiveTypes CvUnit::GetGreatPeopleDirective() const
 //	--------------------------------------------------------------------------------
 void CvUnit::SetGreatPeopleDirective(GreatPeopleDirectiveTypes eDirective)
 {
-	m_eGreatPeopleDirectiveType = eDirective;
+	// Vox Deorum: refresh the recorded unit when its directive changes.
+	if (m_eGreatPeopleDirectiveType != eDirective)
+	{
+		m_eGreatPeopleDirectiveType = eDirective;
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+	}
 }
 
 

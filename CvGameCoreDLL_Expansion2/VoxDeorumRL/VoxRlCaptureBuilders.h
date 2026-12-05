@@ -178,6 +178,10 @@ bool VoxRlEncodePlotCore(const PlotCaptureRecord& source,
 	out.owner = source.owner;
 	out.featureType = source.featureType;
 	out.routeType = source.routeType;
+	out.routeOwnerTeam = source.routeOwnerTeam;
+	out.improvementBuilderTeam = source.improvementBuilderTeam;
+	out.setRouteOwnerAlive(source.routeOwnerAlive != 0);
+	out.setImprovementBuilderAlive(source.improvementBuilderAlive != 0);
 	out.setBeingWorked(source.beingWorked != 0);
 	out.setImprovementPillaged(source.improvementPillaged != 0);
 	out.setImprovementPassable(source.improvementPassable != 0);
@@ -368,10 +372,8 @@ bool VoxRlAppendEventUnitSnapshot(class CvUnit& unit, TeamTypes observingTeam,
 bool VoxRlCollectCityResourceRows(class CvCity& city,
 	std::vector<RequestCityResourceRecord>& rows);
 
-// Collects complete external resource replacement rows for selected players while
-// sharing one map scan for their ordinary connected tile supplies.
-bool VoxRlCollectPlayerResourceRows(const std::set<int>& players,
-	std::vector<RequestPlayerResourceRecord>& rows);
+// Collects one player's complete resource replacement rows using its owned plots.
+bool VoxRlCollectPlayerResourceRows(CvPlayer& player, std::vector<RequestPlayerResourceRecord>& rows);
 
 // Collects one player's current balances and retained maintenance baseline for
 // a turn-entry synchronization request.
