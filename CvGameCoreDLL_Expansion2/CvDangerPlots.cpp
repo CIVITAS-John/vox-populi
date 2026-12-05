@@ -113,6 +113,9 @@ bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnore
 /// Updates the danger plots values to reflect threats across the map
 void CvDangerPlots::UpdateDanger()
 {
+	// Vox Deorum: the two-pass rebuild can query an intermediate forecast, before the search gets its danger.
+	VoxRlStartingDangerTrace* pSuspendedTrace = gVoxRlDangerTraceEnabled && gDLL != NULL && gDLL->IsGameCoreThread()
+		? VoxRlStartingDangerTrace::Suspend() : NULL;
 	//we call this function in three situations
 	// * save game loaded (need to reconstruct m_DangerPlots). do not change m_knownUnits / m_vanishedUnits --> called from ui thread!
 	// * new turn (enemy units moved). update both both m_knownUnits / m_vanishedUnits
@@ -174,6 +177,8 @@ void CvDangerPlots::UpdateDanger()
 	#if defined(MOD_IPC_CHANNEL)
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled) VoxRlCapture::GetInstance().OnDangerRefreshComplete(*this);
 	#endif
+	// Vox Deorum: resume tracing once the native cache and capture hooks are done.
+	if (pSuspendedTrace != NULL) VoxRlStartingDangerTrace::Restore(pSuspendedTrace);
 }
 
 //fog of war is dangerous, but we don't know whether we will take the damage or not ...
@@ -396,9 +401,23 @@ int CvDangerPlots::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison
 /// Return the maximum amount of damage a unit could take at this plot
 int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
 {
-	if(m_DangerPlots.empty() || !pUnit)
+	if (!pUnit)
 		return 0;
 
+	// Vox Deorum: only the opted-in first starting query collects attacker shares.
+	if (gVoxRlDangerTraceEnabled)
+	{
+		VoxRlStartingDangerTrace* pTrace = VoxRlStartingDangerTrace::Claim(m_ePlayer, *pUnit, Plot);
+		if (pTrace != NULL)
+		{
+			const int iDanger = m_DangerPlots.empty() ? 0 :
+				m_DangerPlots[Plot.GetPlotIndex()].GetUnitDanger<true>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pTrace);
+			pTrace->SetTotal(iDanger);
+			return iDanger;
+		}
+	}
+	if (m_DangerPlots.empty())
+		return 0;
 	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction);
 }
 
@@ -448,12 +467,13 @@ bool CvDangerPlots::AddKnownAttacker(const CvUnit* pUnit)
 	// AddKnownAttacker consumes them, and records the incremental
 	// operation in knownAttackerRange after the call.
 	#if defined(MOD_IPC_CHANNEL)
-	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled) VoxRlCapture::GetInstance().OnDangerDiscoveryBegin(*this, pUnit);
+	const bool bStagedDiscovery = MOD_IPC_CHANNEL && gVoxRlCaptureEnabled &&
+		VoxRlCapture::GetInstance().OnDangerDiscoveryBegin(*this, pUnit);
 	#endif
 	UpdateDangerSingleUnit(pUnit, false, PlotIndexContainer()); //for simplicity, assume no ZOC by owned units
 	m_knownUnits.insert(std::make_pair(pUnit->getOwner(), pUnit->GetID()));
 	#if defined(MOD_IPC_CHANNEL)
-	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled) VoxRlCapture::GetInstance().OnDangerDiscoveryEnd(*this);
+	if (bStagedDiscovery) VoxRlCapture::GetInstance().OnDangerDiscoveryEnd(*this);
 	#endif
 	return true;
 }
@@ -715,7 +735,15 @@ int CvDangerPlotContents::GetDanger(bool bFixedDamageOnly)
 	return iPlotDamage;
 }
 
+// Vox Deorum: estimates air danger without collecting diagnostics.
 int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iAirAction)
+{
+	return GetAirDanger<false>(pUnit, iAirAction, NULL);
+}
+
+// Vox Deorum: uses the same preferred sweep or interception when tracing its damage.
+template<bool Trace>
+int CvDangerPlotContents::GetAirDanger(const CvUnit* pUnit, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace)
 {
 	if (pUnit->getDomainType() != DOMAIN_AIR || pUnit->isSuicide())
 		return 0;
@@ -724,6 +752,7 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 	{
 		int iBestAirSweepDamage = 0;
 		int iCurrentAirSweepDamage = 0;
+		const CvUnit* pBestSweeper = NULL; // Vox Deorum: keeps the identity of the winning sweep for the trace.
 		for (DangerUnitVector::iterator it = m_apUnits.begin(); it < m_apUnits.end(); ++it)
 		{
 			CvUnit* pAttacker = GET_PLAYER(it->first).getUnit(it->second);
@@ -751,8 +780,10 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 			if (iCurrentAirSweepDamage > iBestAirSweepDamage)
 			{
 				iBestAirSweepDamage = iCurrentAirSweepDamage;
+				if (Trace) pBestSweeper = pAttacker;
 			}
 		}
+		if (Trace && pBestSweeper != NULL) pTrace->AddUnit(*pBestSweeper, iBestAirSweepDamage);
 		return iBestAirSweepDamage;
 	}
 	else
@@ -765,7 +796,9 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 			{
 				if (pInterceptor->getDomainType() != DOMAIN_AIR)
 				{
-					return (pInterceptor->GetInterceptionDamage(pUnit, false, m_pPlot) * (100 + /*-50*/ GD_INT_GET(AIR_SWEEP_INTERCEPTION_DAMAGE_MOD)))/100;
+					const int iDamage = (pInterceptor->GetInterceptionDamage(pUnit, false, m_pPlot) * (100 + /*-50*/ GD_INT_GET(AIR_SWEEP_INTERCEPTION_DAMAGE_MOD)))/100;
+					if (Trace) pTrace->AddUnit(*pInterceptor, iDamage);
+					return iDamage;
 				}
 				else
 				{
@@ -783,13 +816,16 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 							iReceiveDamage = pUnit->GetCurrHitPoints() - 1;
 						}
 					}
+					if (Trace) pTrace->AddUnit(*pInterceptor, iReceiveDamage);
 					return iReceiveDamage;
 				}
 			}
 			else
 			{
 				// Always assume interception is successful
-				return pInterceptor->GetInterceptionDamage(pUnit, false);
+				const int iDamage = pInterceptor->GetInterceptionDamage(pUnit, false);
+				if (Trace) pTrace->AddUnit(*pInterceptor, iDamage);
+				return iDamage;
 			}
 		}
 	}
@@ -800,12 +836,20 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 // Get the maximum damage unit could receive at this plot in the next turn (update this with CvUnitCombat changes!)
 int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
 {
+	return GetUnitDanger<false>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, NULL);
+}
+
+// Vox Deorum: records shares at the point where the native unit forecast charges them.
+template<bool Trace>
+int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage,
+	int iExtraDamage, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace)
+{
 	if (!m_pPlot || !pUnit)
 		return 0;
 
 	// Air units only take damage from interceptions
 	if (pUnit->getDomainType() == DOMAIN_AIR)
-		return GetAirUnitDamage(pUnit, iAirAction);
+		return GetAirDanger<Trace>(pUnit, iAirAction, pTrace);
 
 	//otherwise calculate from scratch
 	int iPlotDamage = 0;
@@ -817,7 +861,22 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 	{
 		// If plot contains an enemy unit, mark it as max danger
 		if (m_pPlot->isEnemyUnit(pUnit->getOwner(),true,true))
+		{
+			// Vox Deorum: identify the occupant behind the capture sentinel when tracing.
+			if (Trace)
+			{
+				for (int i = 0; i < m_pPlot->getNumUnits(); ++i)
+				{
+					const CvUnit* pAttacker = m_pPlot->getUnitByIndex(i);
+					if (CvPlot::IsEnemyUnitFor(pAttacker, pUnit->getTeam(), true))
+					{
+						pTrace->AddUnit(*pAttacker, MAX_INT);
+						break;
+					}
+				}
+			}
 			return MAX_INT;
+		}
 
 		if (pFriendlyCity)
 		{
@@ -833,7 +892,10 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 		{
 			CvUnit* pAttacker = GET_PLAYER(it->first).getUnit(it->second);
 			if (pAttacker && !pAttacker->isDelayedDeath() && !pAttacker->IsDead())
+			{
+				if (Trace) pTrace->AddUnit(*pAttacker, MAX_INT);
 				return MAX_INT;
+			}
 		}
 
 		//attacks are less important for civilians ...
@@ -847,6 +909,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 				if (!m_pPlot->IsKnownVisibleToTeam(pAttacker->getTeam()))
 					iDamage = (iDamage * 80) / 100; //there's a chance they won't spot us
 				iPlotDamage += iDamage;
+				if (Trace) pTrace->AddUnit(*pAttacker, iDamage);
 			}
 		}
 
@@ -865,7 +928,9 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 			if (!pCity || pCity->getTeam() == pUnit->getTeam())
 				continue;
 
-			iPlotDamage += pCity->rangeCombatDamage(pUnit, false, m_pPlot);
+			const int iDamage = pCity->rangeCombatDamage(pUnit, false, m_pPlot);
+			iPlotDamage += iDamage;
+			if (Trace) pTrace->AddCity(*pCity, iDamage);
 		}
 
 		return iPlotDamage;
@@ -874,19 +939,23 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 	// Capturing a city with a garrisoned unit destroys the garrisoned unit
 	if (pFriendlyCity)
 	{
-		int iCityDanger = GetDanger(pFriendlyCity, pUnit, extraUnitDamage);
+		int iCityDanger = GetCityDanger<Trace>(pFriendlyCity, pUnit, extraUnitDamage, 0, pTrace);
 		if (iCityDanger + pFriendlyCity->getDamage() < pFriendlyCity->GetMaxHitPoints() + 50) //add a margin for error
 		{
 			if (pUnit->CanGarrison())
 			{
 				// Reconstruct the amount of damage the garrison would absorb for the city
 				int iUnitShare = (iCityDanger*2*pUnit->GetMaxHitPoints()) / pFriendlyCity->GetMaxHitPoints();
+				if (Trace) pTrace->ScaleGarrisonShares(pUnit->GetMaxHitPoints(), pFriendlyCity->GetMaxHitPoints());
 
 				// Damage from features
 				return iUnitShare + m_iImprovementDamage;
 			}
 			else
+			{
+				if (Trace) pTrace->ScaleGarrisonShares(0, pFriendlyCity->GetMaxHitPoints());
 				return 0;
+			}
 		}
 		else
 		{
@@ -935,6 +1004,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 				iDamage /= 2; //suicide attack with non suicide unit is unlikely
 
 			iPlotDamage += iDamage;
+			if (Trace) pTrace->AddUnit(*pAttacker, iDamage);
 		}
 	}
 
@@ -957,6 +1027,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 			iCityDamage *= 2;
 
 		iPlotDamage += iCityDamage;
+		if (Trace) pTrace->AddCity(*pCity, iCityDamage);
 	}
 
 	// Potential damage from enemy units in fog 
@@ -973,6 +1044,14 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 
 // Get the maximum damage city could receive this turn if it were in this plot
 int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage)
+{
+	return GetCityDanger<false>(pCity, pPretendGarrison, extraUnitDamage, iExtraSelfDamage, NULL);
+}
+
+// Vox Deorum: records the attacks that contribute to the native city forecast.
+template<bool Trace>
+int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison,
+	const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace)
 {
 	if (!m_pPlot || !pCity)
 		return 0;
@@ -1014,6 +1093,7 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 				}
 				int iDamage = pUnit->GetAirCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iInterceptDamage + iExtraAttackerDamage, iExtraSelfDamage, m_pPlot);
 				iPlotDamage += iDamage;
+				if (Trace) pTrace->AddUnit(*pUnit, iDamage);
 				iExtraSelfDamage += iDamage;
 				iGarrisonHPLeft -= iGarrisonDamage;
 			}
@@ -1021,6 +1101,7 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 			{
 				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, m_pPlot);
 				iPlotDamage += iDamage;
+				if (Trace) pTrace->AddUnit(*pUnit, iDamage);
 				iExtraSelfDamage += iDamage;
 				iGarrisonHPLeft -= iGarrisonDamage;
 			}
@@ -1036,6 +1117,7 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 			int iDamage = pUnit->getMeleeCombatDamageCity(pUnit->GetMaxAttackStrength(pAttackerPlot, pCityPlot, NULL, !pUnit->isNoCapture(), !pUnit->isNoCapture()),
 				pCity, iSelfDamageAttacker, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage);
 			iPlotDamage += iDamage;
+			if (Trace) pTrace->AddUnit(*pUnit, iDamage);
 			iExtraSelfDamage += iDamage;
 			iGarrisonHPLeft -= iGarrisonDamage;
 		}

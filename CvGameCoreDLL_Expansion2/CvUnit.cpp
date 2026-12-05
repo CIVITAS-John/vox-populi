@@ -20557,6 +20557,7 @@ void CvUnit::setHotKeyNumber(int iNewValue)
 }
 
 //	-----------------------------------------------------------------------------------------------------------
+// Moves the unit between plot lists and updates the surrounding game state.
 void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool bCheckPlotVisible, bool bNoMove)
 {
 	VALIDATE_OBJECT();
@@ -20580,6 +20581,9 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 	//avoid recursion with jump to valid plot
 	if (at(iX, iY))
 		return;
+
+	// Vox Deorum: defer a pending WORLD replacement until the plot unit lists are stable.
+	VoxRlUnitMoveScope captureMove(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled);
 
 	// Vox Deorum: capture marks the moving unit and its old and new plot
 	// membership after the same-position guard.

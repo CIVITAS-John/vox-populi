@@ -5,6 +5,14 @@
 
 #include "VoxRlTypes.h"
 
+// Identifies the stop scope active for one recorded search.
+enum VoxRlSearchCommandKind
+{
+    VOX_RL_SEARCH_COMMAND_NONE = 0,
+    VOX_RL_SEARCH_COMMAND_GATHER = 1,
+    VOX_RL_SEARCH_COMMAND_WITHDRAW = 2
+};
+
 // Identifies why the native tactical caller requested one search. Unknown is reserved
 // for synchronization requests and synthetic fixtures, and is not a live search intent.
 // BattleFriendly, BattleNeutral, and BattleEnemy split a unit fight by the territory of the

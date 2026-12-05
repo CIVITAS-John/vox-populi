@@ -741,6 +741,10 @@ private:
 	const STacticalMovementGate* pGate;
 };
 
+struct RequestCommandUnitRecord; // Vox Deorum: records a unit's checked order.
+struct RequestWithdrawArmyRecord; // Vox Deorum: records the army's formation limits.
+struct RequestWithdrawMemberRecord; // Vox Deorum: records a member of that formation.
+
 // Vox Deorum: keeps command rules outside the tactical replay and applies them at action boundaries.
 struct STacticalMovementGate
 {
@@ -757,6 +761,9 @@ struct STacticalMovementGate
 	virtual int MoveFlags(const CvUnit& unit) const = 0;
 	// Vox Deorum: restricts a search to checked destinations where the order specifies them.
 	virtual void BuildStops(const vector<CvUnit*>& /*units*/, TacticalUnitStops& /*stops*/) const {}
+	// Vox Deorum: reports the command inputs behind this attempt's stops.
+	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits,
+		vector<RequestWithdrawArmyRecord>& armies, vector<RequestWithdrawMemberRecord>& members) const = 0;
 	// Vox Deorum: applies live destination rules when search chooses the stops.
 	virtual bool AllowsSearchStop(int /*iUnit*/, int /*iPlot*/) const { return true; }
 	// Vox Deorum: applies route flags when search chooses the stops.

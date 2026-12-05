@@ -19,6 +19,9 @@ typedef std::vector<std::pair<PlayerTypes,int>> DangerUnitVector;
 typedef std::vector<std::pair<PlayerTypes,int>> DangerCityVector;
 typedef std::set<std::pair<PlayerTypes,int>> UnitSet;
 
+// Vox Deorum: an optional sink for the native starting danger forecast.
+class VoxRlStartingDangerTrace;
+
 //todo: return more information on top of the total danger
 //might help to make better decisions in tactical AI
 //alternatively: try to check whether attacks are mutually exclusive b/c of units blocking each other
@@ -69,6 +72,21 @@ struct CvDangerPlotContents
 	DangerCityVector m_apCities;
 	DangerUnitVector m_apCaptureUnits; //for civilians
 	int m_iFogCount;
+
+private: // Vox Deorum: keeps the shared danger calculations internal.
+	friend class CvDangerPlots; // Vox Deorum: lets the danger map invoke traced calculations.
+
+	// Vox Deorum: shares combat math with the traced calculation and compiles out the trace when unused.
+	template<bool Trace>
+	int GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage,
+		AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace);
+	// Vox Deorum: keeps attacker contributions from the city calculation used for a garrison.
+	template<bool Trace>
+	int GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage,
+		int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace);
+	// Vox Deorum: identifies the one attacker that contributes interception or air sweep damage.
+	template<bool Trace>
+	int GetAirDanger(const CvUnit* pUnit, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace);
 };
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

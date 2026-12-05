@@ -2798,6 +2798,20 @@ static bool AllowsArmyOcean(const CvPlot& plot, CvArmyAI& army)
 	return !plot.isDeepWater() || !(ArmyMarchRouteFlags(army) & CvUnit::MOVEFLAG_NO_OCEAN);
 }
 
+// Vox Deorum: records the live army limits and any checked Withdraw order for a participant.
+static RequestCommandUnitRecord MakeCommandUnitRecord(const CvUnit& unit, CvArmyAI* pArmy, const SOperationalMarch* pOrder)
+{
+	RequestCommandUnitRecord row = { 0 };
+	row.owner = static_cast<i8>(unit.getOwner());
+	row.unitId = unit.GetID();
+	row.armyId = pArmy ? pArmy->GetID() : -1;
+	row.armyCannotCrossOcean = pArmy && (ArmyMarchRouteFlags(*pArmy) & CvUnit::MOVEFLAG_NO_OCEAN) ? 1 : 0;
+	row.armyIsCombined = pArmy && pArmy->GetType() == ARMY_TYPE_COMBINED ? 1 : 0;
+	row.orderedPlotIndex = pOrder ? static_cast<i16>(pOrder->iStop) : -1;
+	row.orderedPathFlags = pOrder ? static_cast<u32>(pOrder->iMoveFlags) : 0;
+	return row;
+}
+
 // Replays a checked Withdraw while the live formation still permits its path.
 struct SOperationalWithdrawGate : STacticalMovementGate
 {
@@ -2846,6 +2860,52 @@ public:
 			if (pStop && Allows(unit, *pStop, true))
 				permitted.insert(pStop->GetPlotIndex());
 		}
+	}
+
+	// Vox Deorum: records checked orders and the full live formation used to test them.
+	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits,
+		vector<RequestWithdrawArmyRecord>& armies, vector<RequestWithdrawMemberRecord>& members) const
+	{
+		set<int> seenArmies;
+		for (size_t i = 0; i < units.size(); i++)
+		{
+			const CvUnit& unit = *units[i];
+			if (unit.getOwner() != turn.ePlayer)
+				continue;
+			const SOperationalMarch* pOrder = FindWithdrawOrder(withdrawStops, unit.GetID());
+			CvArmyAI* pArmy = PreparedArmyForUnit(turn, unit);
+			if (pOrder || pArmy)
+				commandUnits.push_back(MakeCommandUnitRecord(unit, pArmy, pOrder));
+			if (!pArmy || !seenArmies.insert(pArmy->GetID()).second)
+				continue;
+			const SOperationalFormation* pFormation = FindFormation(*pArmy);
+			if (!pFormation)
+				continue;
+			// Vox Deorum: use the same operation and army inputs as the formation refresh.
+			const CvAIOperation* pOperation = GET_PLAYER(turn.ePlayer).getAIOperation(pArmy->GetOperationID());
+			if (!pOperation)
+				continue;
+
+			RequestWithdrawArmyRecord army = { 0 };
+			army.armyId = pArmy->GetID();
+			army.goalPlotIndex = pFormation->pGoal ? static_cast<i16>(pFormation->pGoal->GetPlotIndex()) : -1;
+			army.formationTolerance = static_cast<u8>(pFormation->iTolerance);
+			army.filledSlotCount = static_cast<u16>(pArmy->GetNumSlotsFilled());
+			army.operationIsNaval = pOperation->IsNavalOperation();
+			army.armyIsAllOceanGoing = pArmy->IsAllOceanGoing();
+			army.memberRangeFirst = static_cast<u32>(members.size());
+			army.memberRangeCount = static_cast<u32>(pFormation->members.size());
+			for (size_t memberIndex = 0; memberIndex < pFormation->members.size(); memberIndex++)
+			{
+				const CvUnit& member = *pFormation->members[memberIndex];
+				RequestWithdrawMemberRecord row = { 0 };
+				row.owner = static_cast<i8>(member.getOwner());
+				row.unitId = member.GetID();
+				members.push_back(row);
+			}
+			armies.push_back(army);
+		}
+		return VOX_RL_SEARCH_COMMAND_WITHDRAW;
 	}
 
 	// Validates an order after previous actions have committed. The formation applies only at the stop, as in the search;
@@ -2916,6 +2976,20 @@ struct SOperationalMarchGate : STacticalMovementGate
 	virtual int SearchMoveFlags(const CvUnit& unit) const
 	{
 		return MoveFlags(unit);
+	}
+
+	// Vox Deorum: records the prepared army limits that Gather uses for routes and stops.
+	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits,
+		vector<RequestWithdrawArmyRecord>& /*armies*/, vector<RequestWithdrawMemberRecord>& /*members*/) const
+	{
+		for (size_t i = 0; i < units.size(); i++)
+		{
+			const CvUnit& unit = *units[i];
+			CvArmyAI* pArmy = unit.getOwner() == turn.ePlayer ? PreparedArmyForUnit(turn, unit) : NULL;
+			if (pArmy)
+				commandUnits.push_back(MakeCommandUnitRecord(unit, pArmy, NULL));
+		}
+		return VOX_RL_SEARCH_COMMAND_GATHER;
 	}
 
 	// Checks an endpoint chosen by Gather against the live movement rules.
@@ -6435,6 +6509,21 @@ static vector<STacticalAssignment> SearchEngagementAttempt(PlayerTypes ePlayer, 
 		false, 0, flavors, eSearchIntent == kSearchIntentWithdraw);
 }
 
+// Vox Deorum: stages fresh causes for one attempt, including an empty set when it has no gate.
+static void CaptureSearchCommandRules(PlayerTypes ePlayer, const vector<CvUnit*>& units, const STacticalMovementGate* pMovement)
+{
+	VoxRlCapture& capture = VoxRlCapture::GetInstance();
+	if (!capture.IsObserving(ePlayer))
+		return;
+
+	vector<RequestCommandUnitRecord> commandUnits;
+	vector<RequestWithdrawArmyRecord> armies;
+	vector<RequestWithdrawMemberRecord> members;
+	const VoxRlSearchCommandKind kind = pMovement ? pMovement->GetCommandRules(units, commandUnits, armies, members)
+		: VOX_RL_SEARCH_COMMAND_NONE;
+	capture.SetSearchCommandRules(kind, commandUnits, armies, members);
+}
+
 // Copy of the retry loop of TacticalAIHelpers::FindAndExecuteBestUnitAssignments. Changes: the flavors, aggression and
 // target distance flag are given, and each attempt is recorded with the rows that ran.
 bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl,
@@ -6447,7 +6536,9 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 	vector<int> vCurrentIDs = GetUnitIDs(vUnits);
 	vector<CvUnit*> currentUnits = vUnits;
 	TacticalAIHelpers::UpdatePlotDistanceToTarget(ePlayer, pTarget);
-	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	// Vox Deorum: use the same capture switch for the engagement and all of its attempts.
+	const bool bCapture = MOD_IPC_CHANNEL && gVoxRlCaptureEnabled;
+	if (bCapture)
 		VoxRlCapture::GetInstance().BeginEngagement(VOX_RL_CALLER_FULL, ePlayer);
 	do
 	{
@@ -6460,13 +6551,21 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 			// Rebuild stops before a retry so the search uses live plot permissions.
 			TacticalUnitStops stops;
 			pMovement->BuildStops(currentUnits, stops);
+			// Vox Deorum: record the causes for these stops before the attempt consumes them.
+			if (bCapture)
+				CaptureSearchCommandRules(ePlayer, currentUnits, pMovement);
 			STacticalStopScope stopScope(stops, pMovement);
 			vAssignments = SearchEngagementAttempt(ePlayer, currentUnits, pTarget, eAggLvl, eSearchIntent, flavors,
 				bTargetDistanceRelevant, unuseableUnits, report);
 		}
 		else
+		{
+			// Vox Deorum: clear command causes before unrestricted searches.
+			if (bCapture)
+				CaptureSearchCommandRules(ePlayer, currentUnits, NULL);
 			vAssignments = SearchEngagementAttempt(ePlayer, currentUnits, pTarget, eAggLvl, eSearchIntent, flavors,
 				bTargetDistanceRelevant, unuseableUnits, report);
+		}
 		if (vAssignments.empty())
 		{
 			if (!unuseableUnits.empty() && currentUnits.size()>unuseableUnits.size())
@@ -6498,14 +6597,14 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 			if (pMovement && pMovement->HasYielded())
 				attempt.vRows.resize(attempt.nRowsRun);
 			report.attempts.push_back(attempt);
-			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			if (bCapture)
 				VoxRlCapture::GetInstance().NoteExecutionResult(bSuccess);
 		}
 	}
 	while (!bSuccess && iCount < 4 && (!pMovement || !pMovement->HasYielded()));
 
 	gDistanceToTargetPlots.clear();
-	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	if (bCapture)
 		VoxRlCapture::GetInstance().EndEngagement();
 
 	report.bSuccess = bSuccess;

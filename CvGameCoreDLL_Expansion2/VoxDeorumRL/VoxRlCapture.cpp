@@ -1,5 +1,9 @@
 // Installed from simulator/capture/VoxRlCapture.cpp. Edit that source, then reinstall.
 
+// Installed from simulator/capture/VoxRlCapture.cpp. Edit that source, then reinstall.
+
+// Installed from simulator/capture/VoxRlCapture.cpp. Edit that source, then reinstall.
+
 // Vox Deorum: recording capture manager. See VoxRlCapture.h.
 #include "CvGameCoreDLLPCH.h"
 #include "VoxDeorumRL/VoxRlCapture.h"
@@ -129,10 +133,10 @@ namespace
 		ScopedCaptureCollection& operator=(const ScopedCaptureCollection&);
 	};
 
-	// Reads the opt-in once at DLL load, before any game lifecycle hooks run.
-	bool ReadCaptureEnabled()
+	// Reads an opt-in once at DLL load, before any game lifecycle hooks run.
+	bool ReadCaptureSwitch(const char* name)
 	{
-		const char* enabled = getenv("VOX_RL_CAPTURE");
+		const char* enabled = getenv(name);
 		return enabled != NULL && enabled[0] == '1';
 	}
 
@@ -224,7 +228,125 @@ namespace
 	};
 }
 
-const bool gVoxRlCaptureEnabled = ReadCaptureEnabled();
+const bool gVoxRlCaptureEnabled = ReadCaptureSwitch("VOX_RL_CAPTURE");
+const bool gVoxRlDangerTraceEnabled = gVoxRlCaptureEnabled && ReadCaptureSwitch("VOX_RL_DANGER_TRACE");
+
+// Vox Deorum: active only during an opted-in recorded native search on the game core thread.
+static VoxRlStartingDangerTrace* gVoxRlStartingDangerTrace = NULL;
+
+// Holds the first participant and its plot as they were before the native search.
+VoxRlStartingDangerTrace::VoxRlStartingDangerTrace(const VoxRlBlockIdentity& identity, int attemptIndex, const CvUnit* unit)
+	: m_identity(identity), m_attemptIndex(attemptIndex), m_unit(unit != NULL ? unit->GetID() : -1),
+	m_plot(unit != NULL && unit->plot() != NULL ? unit->plot()->GetPlotIndex() : -1),
+	m_total(-1), m_claimed(false), m_previous(gVoxRlStartingDangerTrace)
+{
+	gVoxRlStartingDangerTrace = this;
+}
+
+// Logs a single summary and its contributors. A skipped lookup has no search total.
+VoxRlStartingDangerTrace::~VoxRlStartingDangerTrace()
+{
+	gVoxRlStartingDangerTrace = m_previous;
+	FILogFile* log = VoxRlCaptureLog();
+	if (log == NULL) return;
+	log->Msg("Capture danger trace: player=%d turn=%d worldGeneration=%u decisionId=%u attemptIndex=%d unit=%d plot=%d total=%d.\n",
+		m_identity.player, m_identity.turn, m_identity.worldGeneration, m_identity.decisionId,
+		m_attemptIndex, m_unit, m_plot, m_total);
+	for (size_t i = 0; i < m_hits.size(); ++i)
+	{
+		const Hit& hit = m_hits[i];
+		log->Msg("Capture danger trace attacker: player=%d turn=%d worldGeneration=%u decisionId=%u attemptIndex=%d attackerOwner=%d unit=%d city=%d plot=%d damage=%d.\n",
+			m_identity.player, m_identity.turn, m_identity.worldGeneration, m_identity.decisionId,
+			m_attemptIndex, hit.owner, hit.unit, hit.city, hit.plot, hit.damage);
+	}
+}
+
+// Claims an actual native query on the first participant's starting tile.
+VoxRlStartingDangerTrace* VoxRlStartingDangerTrace::Claim(PlayerTypes player, const CvUnit& unit, const CvPlot& plot)
+{
+	if (gDLL == NULL || !gDLL->IsGameCoreThread()) return NULL;
+	VoxRlStartingDangerTrace* trace = gVoxRlStartingDangerTrace;
+	if (trace == NULL || trace->m_claimed || player != trace->m_identity.player ||
+		unit.getOwner() != player || unit.GetID() != trace->m_unit || plot.GetPlotIndex() != trace->m_plot)
+		return NULL;
+	trace->m_claimed = true;
+	return trace;
+}
+
+// Hides temporary lookups, including the first pass of a two-pass danger refresh.
+VoxRlStartingDangerTrace* VoxRlStartingDangerTrace::Suspend()
+{
+	VoxRlStartingDangerTrace* trace = gVoxRlStartingDangerTrace;
+	gVoxRlStartingDangerTrace = NULL;
+	return trace;
+}
+
+// Restores normal tracing once the refreshed map is ready.
+void VoxRlStartingDangerTrace::Restore(VoxRlStartingDangerTrace* trace)
+{
+	gVoxRlStartingDangerTrace = trace;
+}
+
+// Keeps the exact result returned by the native calculation.
+void VoxRlStartingDangerTrace::SetTotal(int damage)
+{
+	m_total = damage;
+}
+
+// Saves a unit contribution with the attacker's current plot.
+void VoxRlStartingDangerTrace::AddUnit(const CvUnit& unit, int damage)
+{
+	const Hit hit = { unit.getOwner(), unit.GetID(), -1, unit.plot() != NULL ? unit.plot()->GetPlotIndex() : -1, damage };
+	m_hits.push_back(hit);
+}
+
+// Saves a city contribution with the attacker's current plot.
+void VoxRlStartingDangerTrace::AddCity(const CvCity& city, int damage)
+{
+	const Hit hit = { city.getOwner(), -1, city.GetID(), city.plot()->GetPlotIndex(), damage };
+	m_hits.push_back(hit);
+}
+
+// Applies the native garrison formula to cumulative damage so rounding preserves the total.
+void VoxRlStartingDangerTrace::ScaleGarrisonShares(int unitMaxHitPoints, int cityMaxHitPoints)
+{
+	if (cityMaxHitPoints == 0)
+	{
+		m_hits.clear();
+		return;
+	}
+	int cityTotal = 0;
+	int unitTotal = 0;
+	for (size_t i = 0; i < m_hits.size(); ++i)
+	{
+		cityTotal += m_hits[i].damage;
+		const int share = cityTotal * 2 * unitMaxHitPoints / cityMaxHitPoints;
+		m_hits[i].damage = share - unitTotal;
+		unitTotal = share;
+	}
+}
+
+// Vox Deorum: only the game core thread reads or changes this depth.
+static unsigned int gVoxRlUnitMoveDepth = 0;
+
+// Tracks setXY before it changes either plot's unit list.
+VoxRlUnitMoveScope::VoxRlUnitMoveScope(bool enabled)
+	: m_tracking(enabled && gDLL != NULL && gDLL->IsGameCoreThread())
+{
+	if (m_tracking) ++gVoxRlUnitMoveDepth;
+}
+
+// Keeps the replacement deferred until the outermost move has finished.
+VoxRlUnitMoveScope::~VoxRlUnitMoveScope()
+{
+	if (m_tracking) --gVoxRlUnitMoveDepth;
+}
+
+// Returns whether capture would see an unfinished move.
+bool VoxRlUnitMoveScope::IsMoving()
+{
+	return gVoxRlUnitMoveDepth != 0;
+}
 
 // Per-segment recording state. One segment is active at a time and spans
 // one player turn between the pre-danger checkpoint and the next checkpoint.
@@ -437,10 +559,26 @@ struct VoxRlCapture::Engagement
 	int lastOutcome;
 	unsigned int lastAttemptWorldGeneration;
 	bool lastSearchEmpty;
+	VoxRlSearchCommandKind commandKind;
+	std::vector<RequestCommandUnitRecord> commandUnits;
+	std::vector<RequestWithdrawArmyRecord> withdrawArmies;
+	std::vector<RequestWithdrawMemberRecord> withdrawMembers;
+
+	// Starts a caller with no staged command.
 	Engagement()
 		: active(false), callerType(0), player(NO_PLAYER), decisionId(0), attemptIndex(0),
-		lastOutcome(0), lastAttemptWorldGeneration(0), lastSearchEmpty(false)
+		lastOutcome(0), lastAttemptWorldGeneration(0), lastSearchEmpty(false),
+		commandKind(VOX_RL_SEARCH_COMMAND_NONE)
 	{
+	}
+
+	// Discards a command that did not reach a captured search.
+	void ClearCommandRules()
+	{
+		commandKind = VOX_RL_SEARCH_COMMAND_NONE;
+		commandUnits.clear();
+		withdrawArmies.clear();
+		withdrawMembers.clear();
 	}
 };
 
@@ -1696,6 +1834,17 @@ bool VoxRlCapture::BuildAndWriteStatic()
 	return true;
 }
 
+// Vox Deorum: names the failed step when building or reading the new checkpoint.
+static bool WorldBaselineFailure(PlayerTypes player, int turn, const char* check)
+{
+	FILogFile* log = VoxRlCaptureLog();
+	if (log != NULL)
+		log->Msg("Capture worldBuild: stage=BuildWorldBaseline player=%d turn=%d check=%s.\n",
+			static_cast<int>(player), turn, check);
+	return false;
+}
+
+// Builds the WORLD checkpoint and seeds the request builder from its serialized rows.
 bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 {
 	ScopedCaptureCollection collecting(m_collectingState);
@@ -1706,7 +1855,7 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 	segment.worldGeneration = ReserveGeneration(directory, "world");
 	if (segment.worldGeneration == 0)
 	{
-		return false;
+		return WorldBaselineFailure(ePlayer, iTurn, "ReserveGeneration");
 	}
 	VoxRlBlockIdentity identity;
 	identity.session = m_gameUuid;
@@ -1729,7 +1878,7 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		if (!VoxRlBuildWorldBlock(identity, ePlayer, storage, length, segment.zoneSnapshot,
 			teamPassability, teamResources, overrides, phases, &segment.playerCitySnapshot))
 		{
-			return false;
+			return WorldBaselineFailure(ePlayer, iTurn, "VoxRlBuildWorldBlock");
 		}
 	}
 	segment.timings.worldBuildBytes += length;
@@ -1737,13 +1886,14 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 	// the bytes that the reader will actually load.
 	{
 		VoxRlBlockView worldView;
-		if (!worldView.Open(storage.Bytes(), length)) return false;
+		if (!worldView.Open(storage.Bytes(), length)) return WorldBaselineFailure(ePlayer, iTurn, "worldView.Open");
 		const u8* gameBytes = worldView.SectionBytes(VOX_RL_SECTION_WORLD_GAME_STATE);
-		if (gameBytes == NULL) return false;
+		if (gameBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldGameState bytes");
 		std::memcpy(&segment.lastGameState, gameBytes, sizeof(segment.lastGameState));
 		const VoxRlSectionDirectoryEntry* tradeRoutes = worldView.FindSection(VOX_RL_SECTION_WORLD_TRADE_CONNECTIONS);
 		const VoxRlSectionDirectoryEntry* tradePaths = worldView.FindSection(VOX_RL_SECTION_WORLD_TRADE_PATH_PLOTS);
-		if (tradeRoutes == NULL || tradePaths == NULL) return false;
+		if (tradeRoutes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldTradeConnections section");
+		if (tradePaths == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldTradePathPlots section");
 		segment.lastTradeConnections.resize(tradeRoutes->count);
 		segment.lastTradePathPlots.resize(tradePaths->count);
 		if (tradeRoutes->count != 0U)
@@ -1753,18 +1903,19 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		const VoxRlSectionDirectoryEntry* players = worldView.FindSection(VOX_RL_SECTION_WORLD_PLAYERS);
 		const u32 playerCount = players == NULL ? 0U : players->count;
 		const u8* playerBytes = playerCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLAYERS);
-		if (playerCount != 0U && playerBytes == NULL) return false;
+		if (playerCount != 0U && playerBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldPlayers bytes");
 		segment.lastPlayerRows.clear();
 		for (u32 index = 0; index < playerCount; ++index)
 		{
 			PlayerRecord row;
 			std::memcpy(&row, playerBytes + index * sizeof(PlayerRecord), sizeof(row));
-			if (!segment.lastPlayerRows.insert(std::make_pair(static_cast<int>(row.id), row)).second) return false;
+			if (!segment.lastPlayerRows.insert(std::make_pair(static_cast<int>(row.id), row)).second)
+				return WorldBaselineFailure(ePlayer, iTurn, "duplicate worldPlayers id");
 		}
 		const VoxRlSectionDirectoryEntry* espionage = worldView.FindSection(VOX_RL_SECTION_WORLD_CITY_ESPIONAGE_SIGHTS);
 		const u32 espionageCount = espionage == NULL ? 0U : espionage->count;
 		const u8* espionageBytes = espionageCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_CITY_ESPIONAGE_SIGHTS);
-		if (espionageCount != 0U && espionageBytes == NULL) return false;
+		if (espionageCount != 0U && espionageBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldCityEspionageSights bytes");
 		segment.lastEspionageRows.clear();
 		for (u32 index = 0; index < espionageCount; ++index)
 		{
@@ -1775,7 +1926,7 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		const VoxRlSectionDirectoryEntry* foundValues = worldView.FindSection(VOX_RL_SECTION_WORLD_PLAYER_FOUND_VALUES);
 		const u32 foundValueCount = foundValues == NULL ? 0U : foundValues->count;
 		const u8* foundValueBytes = foundValueCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLAYER_FOUND_VALUES);
-		if (foundValueCount != 0U && foundValueBytes == NULL) return false;
+		if (foundValueCount != 0U && foundValueBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldPlayerFoundValues bytes");
 		segment.lastFoundValueRows.clear();
 		for (u32 index = 0; index < foundValueCount; ++index)
 		{
@@ -1786,7 +1937,7 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		const VoxRlSectionDirectoryEntry* cities = worldView.FindSection(VOX_RL_SECTION_WORLD_CITIES);
 		const u32 cityCount = cities == NULL ? 0U : cities->count;
 		const u8* cityBytes = cityCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_CITIES);
-		if (cityCount != 0U && cityBytes == NULL) return false;
+		if (cityCount != 0U && cityBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldCities bytes");
 		segment.lastCityNeedsGarrison.clear();
 		segment.lastCityCheckpointScalars.clear();
 		for (u32 index = 0; index < cityCount; ++index)
@@ -1795,8 +1946,9 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 			std::memcpy(&row, cityBytes + index * sizeof(CityRecord), sizeof(row));
 			const VoxRlEntityKey key(static_cast<int>(row.owner), row.id);
 			if (!segment.lastCityNeedsGarrison.insert(
-				std::make_pair(key, static_cast<unsigned char>(row.needsGarrison))).second) return false;
-		segment.lastCityCheckpointScalars.insert(std::make_pair(key, CityCheckpointScalars(row)));
+				std::make_pair(key, static_cast<unsigned char>(row.needsGarrison))).second)
+				return WorldBaselineFailure(ePlayer, iTurn, "duplicate worldCities owner and id");
+			segment.lastCityCheckpointScalars.insert(std::make_pair(key, CityCheckpointScalars(row)));
 		}
 		// Keep the baseline's visibility domain even if a team dies later in the segment.
 		segment.capturedTeams.clear();
@@ -1804,7 +1956,7 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		const VoxRlSectionDirectoryEntry* relations = worldView.FindSection(VOX_RL_SECTION_WORLD_TEAM_RELATIONS);
 		const u32 relationCount = relations == NULL ? 0U : relations->count;
 		const u8* relationBytes = relationCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_TEAM_RELATIONS);
-		if (relationCount != 0U && relationBytes == NULL) return false;
+		if (relationCount != 0U && relationBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldTeamRelations bytes");
 		for (u32 index = 0; index < relationCount; ++index)
 		{
 			TeamRelationRecord row;
@@ -1815,12 +1967,13 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		const VoxRlSectionDirectoryEntry* teams = worldView.FindSection(VOX_RL_SECTION_WORLD_PLOT_TEAMS);
 		const u32 teamCount = teams == NULL ? 0U : teams->count;
 		const u8* teamBytes = teamCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLOT_TEAMS);
-		if (teamCount != 0U && teamBytes == NULL) return false;
+		if (teamCount != 0U && teamBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldPlotTeams bytes");
 		for (u32 index = 0; index < teamCount; ++index)
 		{
 			PlotTeamRecord row;
 			std::memcpy(&row, teamBytes + index * sizeof(PlotTeamRecord), sizeof(row));
-			if (!segment.capturedTeams.insert(static_cast<int>(row.team)).second) return false;
+			if (!segment.capturedTeams.insert(static_cast<int>(row.team)).second)
+				return WorldBaselineFailure(ePlayer, iTurn, "duplicate worldPlotTeams team");
 		}
 	}
 	segment.lastTeamPassabilityRows.clear();
@@ -2096,6 +2249,7 @@ void VoxRlCapture::OnTurnComplete(PlayerTypes ePlayer)
 	m_worldReplacementPending = false;
 }
 
+// Records the campaign baseline and entry request against the current WORLD.
 void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 {
 	if (!IsObserving(ePlayer))
@@ -2106,6 +2260,7 @@ void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 	{
 		return;
 	}
+	if (!ReplacePendingWorld("campaignSeam")) return;
 	Segment& segment = *m_segment;
 	if (segment.campaignGeneration == 0)
 	{
@@ -3487,6 +3642,40 @@ bool VoxRlCapture::EmitSynchronizationRequest()
 	return m_segment != NULL && !m_segment->failed;
 }
 
+// Takes the queued checkpoint when capture is safe and logs a skipped record if requested.
+bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
+{
+	if (!m_worldReplacementPending) return true;
+
+	const PlayerTypes player = m_segment->player;
+	const int turn = m_segment->turn;
+	const char* check = NULL;
+	if (m_collectingState) check = "collectingState";
+	else if (m_searchActive) check = "searchActive";
+	else if (m_segment->stagingRequest) check = "requestStaged";
+	else if (gDLL == NULL || !gDLL->IsGameCoreThread()) check = "notGameCoreThread";
+	else if (VoxRlUnitMoveScope::IsMoving()) check = "unitMoving";
+	else
+	{
+		CloseSegment("worldReplacement");
+		StartSegment(player, turn, true);
+		if (m_segment != NULL && !m_segment->failed)
+		{
+			AddCoverageOmission("warReplacement");
+			return true;
+		}
+		check = "worldBuild";
+	}
+	if (omissionStage != NULL)
+	{
+		FILogFile* log = VoxRlCaptureLog();
+		if (log != NULL)
+			log->Msg("Capture coverage omission: stage=%s player=%d turn=%d reason=pendingWorldReplacement check=%s.\n",
+				omissionStage, static_cast<int>(player), turn, check);
+	}
+	return false;
+}
+
 // Stages the board before the complete native danger refresh.
 void VoxRlCapture::OnDangerRefreshBegin(const CvDangerPlots& danger)
 {
@@ -3520,21 +3709,8 @@ void VoxRlCapture::OnDangerRefreshBegin(const CvDangerPlots& danger)
 	{
 		return;
 	}
-	// A pending war replacement builds the new WORLD at this actual
-	// pre-refresh checkpoint, before the refresh consumes the board.
-	if (m_worldReplacementPending)
-	{
-		m_worldReplacementPending = false;
-		const PlayerTypes player = m_segment->player;
-		const int turn = m_segment->turn;
-		CloseSegment("worldReplacement");
-		StartSegment(player, turn, true);
-		if (m_segment == NULL || m_segment->failed)
-		{
-			return;
-		}
-		AddCoverageOmission("warReplacement");
-	}
+	// Vox Deorum: native danger can refresh between removing and adding the moving unit.
+	if (!ReplacePendingWorld()) return;
 	// Stage the event-time board with the pending dirty event, then add
 	// this refresh event. The delta collects directly into the segment's
 	// staged request, so the staged vectors are transferred, not copied.
@@ -3580,28 +3756,29 @@ void VoxRlCapture::OnDangerRefreshComplete(const CvDangerPlots& danger)
 }
 
 // Stages a discovery after native eligibility and duplicate checks pass.
-void VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvUnit* pUnit)
+bool VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvUnit* pUnit)
 {
-	if (m_collectingState) return;
-	if (m_segment == NULL || m_segment->failed || m_segment->stagingRequest)
+	if (m_collectingState) return false;
+	if (m_segment == NULL || m_segment->failed)
 	{
-		return;
+		return false;
 	}
 	if (gDLL == NULL || !gDLL->IsGameCoreThread())
 	{
-		return;
+		return false;
 	}
 	if (danger.GetObserver() != m_segment->player)
 	{
-		return;
+		return false;
 	}
+	if (!ReplacePendingWorld("dangerDiscovery") || m_segment->stagingRequest) return false;
 	// Stage the event-time board the discovery consumes. The delta collects
 	// directly into the segment's staged request, so the staged vectors are
 	// transferred, not copied.
 	if (!CollectDelta(m_segment->staged))
 	{
 		FailSegment("knownAttackerDeltaCollect");
-		return;
+		return false;
 	}
 	RequestKnownAttackerRecord row;
 	std::memset(&row, 0, sizeof(row));
@@ -3610,6 +3787,7 @@ void VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvU
 	row.unitId = static_cast<i32>(pUnit->GetID());
 	m_segment->staged.requestKnownAttackers.push_back(row);
 	m_segment->stagingRequest = true;
+	return true;
 }
 
 // Publishes inputs for the successful native discovery.
@@ -3683,8 +3861,23 @@ void VoxRlCapture::EndEngagement()
 {
 	if (m_engagement != NULL)
 	{
+		m_engagement->ClearCommandRules();
 		m_engagement->active = false;
 	}
+}
+
+// Retains a copy of the live gate inputs until the next attempt consumes them.
+void VoxRlCapture::SetSearchCommandRules(VoxRlSearchCommandKind kind,
+	const std::vector<RequestCommandUnitRecord>& units,
+	const std::vector<RequestWithdrawArmyRecord>& armies,
+	const std::vector<RequestWithdrawMemberRecord>& members)
+{
+	if (m_engagement == NULL || !m_engagement->active)
+		return;
+	m_engagement->commandKind = kind;
+	m_engagement->commandUnits = units;
+	m_engagement->withdrawArmies = armies;
+	m_engagement->withdrawMembers = members;
 }
 
 void VoxRlCapture::NoteExecutionResult(bool bSuccess)
@@ -3709,6 +3902,7 @@ std::vector<STacticalAssignment> VoxRlCapture::RunNativeSearch(const std::vector
 		bReturnToStartPositions, iSaveMovement, flavors, bWithdraw);
 }
 
+// Records one eligible search attempt or runs the native search when capture is unavailable.
 std::vector<STacticalAssignment> VoxRlCapture::SearchAssignments(int callerType, SearchIntent eSearchIntent, PlayerTypes ePlayer,
 	const std::vector<CvUnit*>& vUnits, CvPlot* pTarget, int eAggression,
 	std::set<int>& unuseableUnits, bool bTargetDistanceRelevant,
@@ -3723,8 +3917,9 @@ std::vector<STacticalAssignment> VoxRlCapture::SearchAssignments(int callerType,
 		// The opportunity caller runs single-attempt engagements of its own.
 		BeginEngagement(callerType, ePlayer);
 	}
+	// Vox Deorum: a native refresh may already have run in setXY, so retry the checkpoint here.
 	const bool capture = !m_shuttingDown && !m_concluded && IsObserving(ePlayer) && pTarget != NULL &&
-		m_engagement != NULL && m_engagement->active && m_engagement->player == ePlayer;
+		m_engagement != NULL && m_engagement->active && m_engagement->player == ePlayer && ReplacePendingWorld("searchAssignments");
 	if (capture)
 	{
 		RunCapturedSearch(callerType, eSearchIntent, ePlayer, vUnits, pTarget, eAggression, unuseableUnits,
@@ -3732,6 +3927,8 @@ std::vector<STacticalAssignment> VoxRlCapture::SearchAssignments(int callerType,
 	}
 	else
 	{
+		if (m_engagement != NULL && m_engagement->player == ePlayer)
+			m_engagement->ClearCommandRules();
 		results = RunNativeSearch(vUnits, pTarget, eAggression, unuseableUnits,
 			bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, flavors, bWithdraw);
 	}
@@ -3756,6 +3953,11 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	// request alongside its caller context. Refreshes and discoveries publish
 	// their event-time inputs at their own native boundaries.
 	VoxRlRequestData data;
+	const VoxRlSearchCommandKind commandKind = engagement.commandKind;
+	engagement.commandKind = VOX_RL_SEARCH_COMMAND_NONE;
+	data.requestCommandUnits.swap(engagement.commandUnits);
+	data.requestWithdrawArmies.swap(engagement.withdrawArmies);
+	data.requestWithdrawMembers.swap(engagement.withdrawMembers);
 	if (!CollectDelta(data))
 	{
 		FailSegment("decisionDeltaCollect");
@@ -3766,6 +3968,7 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	InitializeRequestHeader(data);
 	data.requestHeader.callerType = static_cast<u8>(callerType);
 	data.requestHeader.searchIntent = static_cast<u8>(eSearchIntent);
+	data.requestHeader.commandKind = static_cast<u8>(commandKind);
 	VoxRlAssignClamped(data.requestHeader.attemptIndex, static_cast<i32>(engagement.attemptIndex));
 	data.requestHeader.retryOutcome = static_cast<u8>(engagement.lastOutcome);
 	// The resolved flavors this search runs with, and the zone modifiers it could read.
@@ -3890,8 +4093,17 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 
 	// 2. Invoke native search exactly once, keeping nested refreshes in this decision.
 	m_searchActive = true;
-	results = RunNativeSearch(vUnits, pTarget, eAggression, unuseableUnits,
-		bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, flavors, bWithdraw);
+	if (gVoxRlDangerTraceEnabled && gDLL != NULL && gDLL->IsGameCoreThread())
+	{
+		VoxRlStartingDangerTrace trace(identity, engagement.attemptIndex, vUnits.empty() ? NULL : vUnits.front());
+		results = RunNativeSearch(vUnits, pTarget, eAggression, unuseableUnits,
+			bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, flavors, bWithdraw);
+	}
+	else
+	{
+		results = RunNativeSearch(vUnits, pTarget, eAggression, unuseableUnits,
+			bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, flavors, bWithdraw);
+	}
 	m_searchActive = false;
 
 	// 3. Snapshot assignments into the result block.

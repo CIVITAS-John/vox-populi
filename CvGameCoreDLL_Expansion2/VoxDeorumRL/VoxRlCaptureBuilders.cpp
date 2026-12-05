@@ -1,5 +1,9 @@
 // Installed from simulator/capture/VoxRlCaptureBuilders.cpp. Edit that source, then reinstall.
 
+// Installed from simulator/capture/VoxRlCaptureBuilders.cpp. Edit that source, then reinstall.
+
+// Installed from simulator/capture/VoxRlCaptureBuilders.cpp. Edit that source, then reinstall.
+
 // Vox Deorum: recording capture block builders. See VoxRlCaptureBuilders.h.
 #include "CvGameCoreDLLPCH.h"
 #include "VoxDeorumRL/VoxRlCaptureBuilders.h"
@@ -2247,6 +2251,44 @@ bool VoxRlAppendFoundValueReplacement(PlayerTypes player,
 		data.requestPlayerFoundValueReplacements, data, &AppendRequestPlayerFoundValueReplacementRecordRowRange);
 }
 
+// Vox Deorum: compares unit identities only on a count mismatch.
+static bool WorldUnitCountFailure(const VoxRlBlockIdentity& identity, const std::vector<UnitWireRecord>& units,
+	const std::map<VoxRlEntityKey, unsigned int>& iterationByUnit)
+{
+	FILogFile* log = VoxRlCaptureLog();
+	if (log == NULL) return false;
+
+	VoxRlEntityKey unmatched;
+	int plot = -1;
+	std::set<VoxRlEntityKey> matched;
+	for (size_t index = 0; index < units.size(); ++index)
+	{
+		const UnitWireRecord& unit = units[index];
+		const VoxRlEntityKey key(unit.owner, unit.id);
+		if (iterationByUnit.find(key) == iterationByUnit.end() || !matched.insert(key).second)
+		{
+			unmatched = key;
+			plot = unit.plotIndex;
+			break;
+		}
+	}
+	if (unmatched.owner == -1)
+	{
+		for (std::map<VoxRlEntityKey, unsigned int>::const_iterator it = iterationByUnit.begin(); it != iterationByUnit.end(); ++it)
+		{
+			if (matched.count(it->first) != 0) continue;
+			unmatched = it->first;
+			const CvUnit* unit = GET_PLAYER(static_cast<PlayerTypes>(unmatched.owner)).getUnit(unmatched.id);
+			if (unit != NULL && unit->plot() != NULL) plot = unit->plot()->GetPlotIndex();
+			break;
+		}
+	}
+	log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=unitCount plotUnits=%u playerUnits=%u unmatchedOwner=%d unmatchedId=%d unmatchedPlot=%d.\n",
+		identity.player, identity.turn, static_cast<unsigned int>(units.size()),
+		static_cast<unsigned int>(iterationByUnit.size()), unmatched.owner, unmatched.id, plot);
+	return false;
+}
+
 // Collects native WORLD state in stable owner and plot order for the generated writer.
 bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes capturingPlayer,
 	VoxRlOwnedBlockStorage& storage, unsigned int& length, VoxRlZoneSnapshot& zones,
@@ -2255,12 +2297,26 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	const std::vector<VoxRlPlayerMapRows>& playerMapOverrides, VoxRlWorldBuildTimings* timings,
 	VoxRlPlayerCitySnapshot* playerCitySnapshot)
 {
+	// Log each failing check once per build, even when multiple rows fail it.
+	std::set<std::string> failedChecks;
+	const auto worldBlockFailure = [&](const char* check) -> bool
+	{
+		if (failedChecks.insert(check).second)
+		{
+			FILogFile* log = VoxRlCaptureLog();
+			if (log != NULL)
+				log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=%s.\n",
+					identity.player, identity.turn, check);
+		}
+		return false;
+	};
+
 	bool valid = true;
 	CvMap& map = GC.getMap();
 	const int plotCount = map.numPlots();
 	// The world build rechecks the map bound from the static generation, because capture
 	// fails before any plot-indexed row is collected when the map exceeds the wire width.
-	if (plotCount <= 0 || plotCount > 32768) return false;
+	if (plotCount <= 0 || plotCount > 32768) return worldBlockFailure("plotCount");
 	CvPlayerAI& capturing = GET_PLAYER(capturingPlayer);
 	const TeamTypes capturingTeam = capturing.getTeam();
 	VoxRlWorldData data;
@@ -2315,12 +2371,12 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	ownerIterationTiming.Stop();
 	ScopedWorldTiming dangerSparseTiming(timings != NULL ? &timings->dangerSparseRelationsNs : NULL);
 	const CvDangerPlots* danger = capturing.GetDangerPlots();
-	if (danger == NULL) return false;
+	if (danger == NULL) return worldBlockFailure("GetDangerPlots");
 	DangerPlayerRecord dangerRow;
 	ZeroRecord(dangerRow);
-	if (!CollectDangerPlayerRecord(capturingPlayer, dangerRow)) valid = false;
+	if (!CollectDangerPlayerRecord(capturingPlayer, dangerRow)) valid = worldBlockFailure("CollectDangerPlayerRecord");
 	if (!AssignCheckedI16(dangerRow.turnBuilt, danger->GetTurnBuilt(),
-		"DangerPlayerRecord", "turnBuilt", -1)) valid = false;
+		"DangerPlayerRecord", "turnBuilt", -1)) valid = worldBlockFailure("DangerPlayerRecord.turnBuilt");
 	dangerRow.dirty = danger->IsDirty() ? 1 : 0;
 	std::vector<KnownAttackerRecord> known;
 	for (UnitSet::const_iterator entry = danger->GetKnownUnits().begin(); entry != danger->GetKnownUnits().end(); ++entry)
@@ -2340,12 +2396,12 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		row.unitId = static_cast<i32>(entry->second);
 		vanished.push_back(row);
 	}
-	if (!AppendDangerPlayerRecordKnownUnitRange(&dangerRow, &data, known)) valid = false;
-	if (!AppendDangerPlayerRecordVanishedUnitRange(&dangerRow, &data, vanished)) valid = false;
+	if (!AppendDangerPlayerRecordKnownUnitRange(&dangerRow, &data, known)) valid = worldBlockFailure("AppendDangerPlayerRecordKnownUnitRange");
+	if (!AppendDangerPlayerRecordVanishedUnitRange(&dangerRow, &data, vanished)) valid = worldBlockFailure("AppendDangerPlayerRecordVanishedUnitRange");
 	data.worldDangerPlayers.push_back(dangerRow);
 
 	VoxRlCollectAllUnitPlagueRows(data.worldUnitPlagues, data.worldUnitBlockedPromotions);
-	if (!VoxRlCollectAllUnitTurnRows(data.worldUnitMissions, data.worldUnitPromotionTurns)) valid = false;
+	if (!VoxRlCollectAllUnitTurnRows(data.worldUnitMissions, data.worldUnitPromotionTurns)) valid = worldBlockFailure("VoxRlCollectAllUnitTurnRows");
 	VoxRlCollectAllUnitAttackCountRows(data.worldUnitAttackCounts);
 	VoxRlCollectAllCityAttackCountRows(data.worldCityAttackCounts);
 	VoxRlCollectAllPlayerResistanceRows(data.worldPlayerResistances);
@@ -2359,7 +2415,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			if (major.isMinorCiv() || major.isBarbarian()) continue;
 			MinorRelationRecord row;
 			ZeroRecord(row);
-			if (!CollectMinorRelationRecord(minor, *minor.GetMinorCivAI(), minor.GetID(), major.GetID(), row)) valid = false;
+			if (!CollectMinorRelationRecord(minor, *minor.GetMinorCivAI(), minor.GetID(), major.GetID(), row)) valid = worldBlockFailure("CollectMinorRelationRecord");
 			data.worldMinorRelations.push_back(row);
 		}
 	}
@@ -2371,7 +2427,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	// Zones are the checkpoint table. The no-refresh accessors never trigger
 	// the native rebuild, so capture cannot fire the tactical-time zone
 	// recompute ahead of its normal schedule.
-	if (!VoxRlCollectZones(zoneMap, zones)) valid = false;
+	if (!VoxRlCollectZones(zoneMap, zones)) valid = worldBlockFailure("VoxRlCollectZones");
 	data.worldZones = zones.zones;
 	data.worldZoneNeighbors = zones.neighbors;
 	// Each plot's zone membership is encoded as a one-based index into the ordered table.
@@ -2389,7 +2445,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	for (int plotIndex = 0; plotIndex < plotCount; ++plotIndex)
 	{
 		CvPlot* plot = map.plotByIndex(plotIndex);
-		if (plot == NULL) return false;
+		if (plot == NULL) return worldBlockFailure("plotByIndex");
 		// The full-width record is collected first; the compact core row, the counter
 		// rows, and the city tokens are encoded from it after every plot is collected.
 		PlotCaptureRecord row;
@@ -2397,7 +2453,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		const bool plotValid = VoxRlCollectPlotRecord(*plot, row);
 		if (!plotValid)
 		{
-			valid = false;
+			valid = worldBlockFailure("VoxRlCollectPlotRecord");
 			allPlotsValid = false;
 		}
 		plotCaptures.push_back(row);
@@ -2407,7 +2463,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		if (plotZone != -1)
 		{
 			std::map<int, unsigned int>::const_iterator zoneRow = zoneRowByZoneId.find(plotZone);
-			if (zoneRow == zoneRowByZoneId.end()) valid = false;
+			if (zoneRow == zoneRowByZoneId.end()) valid = worldBlockFailure("zoneRowByZoneId lookup");
 			else zoneTableIndex = zoneRow->second;
 		}
 		if (wideZoneIndices)
@@ -2437,12 +2493,12 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			ZeroRecord(unitRow);
 			if (!VoxRlCollectUnitRecord(*unit, capturingTeam, unitRow))
 			{
-				valid = false;
+				valid = worldBlockFailure("VoxRlCollectUnitRecord");
 				continue;
 			}
 			std::map<VoxRlEntityKey, unsigned int>::const_iterator iteration =
 				iterationByUnit.find(VoxRlEntityKey(static_cast<int>(unit->getOwner()), unit->GetID()));
-			if (iteration == iterationByUnit.end()) return false;
+			if (iteration == iterationByUnit.end()) return worldBlockFailure("iterationByUnit lookup");
 			unitRow.iterationIndex = iteration->second;
 			// The full record splits into the wire row and its sparse rows; both child
 			// ranges append through their generated helpers in captured unit order.
@@ -2452,10 +2508,10 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			if (!VoxRlSplitUnitRecord(unitRow, wireRow, sparseRows, &splitFailure))
 			{
 				VoxRlNoteSplitFailure(splitFailure);
-				valid = false;
+				valid = worldBlockFailure("VoxRlSplitUnitRecord");
 				continue;
 			}
-			if (!AppendUnitWireRecordSparseFieldRange(&wireRow, &data, sparseRows)) valid = false;
+			if (!AppendUnitWireRecordSparseFieldRange(&wireRow, &data, sparseRows)) valid = worldBlockFailure("AppendUnitWireRecordSparseFieldRange");
 			units.push_back(wireRow);
 		}
 		// Unit rows append in captured plot order; the loader reconstructs each
@@ -2475,7 +2531,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	}
 	const bool cityReferencesValid = VoxRlBuildCityReferenceTable(
 		allPlotsValid ? plotCaptures : validPlotCaptures, &cityReferences, &tokenByCity);
-	if (!cityReferencesValid) valid = false;
+	if (!cityReferencesValid) valid = worldBlockFailure("VoxRlBuildCityReferenceTable");
 	data.worldCityReferences = cityReferences;
 	for (int plotIndex = 0; plotIndex < plotCount; ++plotIndex)
 	{
@@ -2488,7 +2544,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		if (!VoxRlEncodePlotCore(plotCaptures[plotIndex], tokenByCity, core, &encodeFailure))
 		{
 			VoxRlNoteSplitFailure(encodeFailure);
-			valid = false;
+			valid = worldBlockFailure("VoxRlEncodePlotCore");
 		}
 		VoxRlFieldRangeFailure counterFailure;
 		if (VoxRlEncodePlotCounters(plotCaptures[plotIndex], plotIndex, counters, &counterFailure))
@@ -2498,13 +2554,13 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		else if (counterFailure.record != 0)
 		{
 			VoxRlNoteSplitFailure(counterFailure);
-			valid = false;
+			valid = worldBlockFailure("VoxRlEncodePlotCounters");
 		}
 		data.worldPlotCore.push_back(core);
 	}
-	if (!VoxRlCollectTeamPassabilityRows(data.worldTeamPassability)) valid = false;
+	if (!VoxRlCollectTeamPassabilityRows(data.worldTeamPassability)) valid = worldBlockFailure("VoxRlCollectTeamPassabilityRows");
 	teamPassabilitySnapshot = data.worldTeamPassability;
-	if (data.worldUnits.size() != iterationByUnit.size()) valid = false;
+	if (data.worldUnits.size() != iterationByUnit.size()) valid = WorldUnitCountFailure(identity, data.worldUnits, iterationByUnit);
 	if (timings != NULL) timings->unitCount = static_cast<unsigned int>(data.worldUnits.size());
 	plotUnitTiming.Stop();
 
@@ -2567,7 +2623,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		row.knownVisibleOmitted = hasKnownVisibility ? 0 : 1;
 		if (hasKnownVisibility)
 			data.worldKnownVisibleBits.insert(data.worldKnownVisibleBits.end(), knownVisibleSlice.begin(), knownVisibleSlice.end());
-		if (!AppendPlotTeamRecordRevealedOverrideRange(&row, &data, overrides)) valid = false;
+		if (!AppendPlotTeamRecordRevealedOverrideRange(&row, &data, overrides)) valid = worldBlockFailure("AppendPlotTeamRecordRevealedOverrideRange");
 		data.worldPlotTeams.push_back(row);
 	}
 	if (!hasInvisibleVisibility) data.worldInvisibleVisibleBits.clear();
@@ -2593,27 +2649,27 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		{
 			CityRecord row;
 			ZeroRecord(row);
-			if (!VoxRlCollectCityRecord(*city, capturingPlayer, row)) valid = false;
+			if (!VoxRlCollectCityRecord(*city, capturingPlayer, row)) valid = worldBlockFailure("VoxRlCollectCityRecord");
 			row.iterationIndex = iteration++;
 			data.worldCities.push_back(row);
 			if (!CollectCityResources(*city, data.worldCityResources,
-				&ordinaryBuildingSupply[player], &wonderResourceConsumption[player])) valid = false;
+				&ordinaryBuildingSupply[player], &wonderResourceConsumption[player])) valid = worldBlockFailure("CollectCityResources");
 		}
 		PlayerRecord row;
 		ZeroRecord(row);
-		if (!VoxRlCollectPlayerRecord(owner, capturingPlayer, row)) valid = false;
+		if (!VoxRlCollectPlayerRecord(owner, capturingPlayer, row)) valid = worldBlockFailure("VoxRlCollectPlayerRecord");
 		row.id = static_cast<i8>(player);
 		data.worldPlayers.push_back(row);
-		if (!CollectSealiftWaterGroups(owner, data.worldSealiftWaterGroups)) valid = false;
+		if (!CollectSealiftWaterGroups(owner, data.worldSealiftWaterGroups)) valid = worldBlockFailure("CollectSealiftWaterGroups");
 		// WORLD keeps only nonzero external contributions; an omitted row means zero.
 		// REQUEST replacements stay complete so a replaced player's map is always whole.
 		std::vector<PlayerResourceRecord> resourceRows;
 		if (!CollectPlayerResources(owner, tileResourceTotals[player], ordinaryBuildingSupply[player],
-			wonderResourceConsumption[player], resourceRows)) valid = false;
+			wonderResourceConsumption[player], resourceRows)) valid = worldBlockFailure("CollectPlayerResources");
 		for (size_t index = 0; index < resourceRows.size(); ++index)
 			if (resourceRows[index].externalContribution != 0) data.worldPlayerResources.push_back(resourceRows[index]);
 		PlayerEconomicsRecord economics;
-		if (!CollectPlayerEconomics(owner, economics)) valid = false;
+		if (!CollectPlayerEconomics(owner, economics)) valid = worldBlockFailure("CollectPlayerEconomics");
 		data.worldPlayerEconomics.push_back(economics);
 	}
 	for (std::set<int>::const_iterator team = recordedTeams.begin(); team != recordedTeams.end(); ++team)
@@ -2623,7 +2679,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		CvTeam& teamRecord = GET_TEAM(static_cast<TeamTypes>(*team));
 		TeamRecord row;
 		ZeroRecord(row);
-		if (!CollectTeamRecord(teamRecord, row)) valid = false;
+		if (!CollectTeamRecord(teamRecord, row)) valid = worldBlockFailure("CollectTeamRecord");
 		data.worldTeams.push_back(row);
 		for (int index = 0; index < GC.getNumProjectInfos(); ++index)
 		{
@@ -2637,7 +2693,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			data.worldTeamProjectCounts.push_back(project);
 		}
 	}
-	if (!VoxRlCollectTeamResourceRows(recordedTeams, data.worldTeamResources)) valid = false;
+	if (!VoxRlCollectTeamResourceRows(recordedTeams, data.worldTeamResources)) valid = worldBlockFailure("VoxRlCollectTeamResourceRows");
 	teamResourceSnapshot = data.worldTeamResources;
 	for (size_t team = 0; team < aliveTeams.size(); ++team)
 		for (size_t other = 0; other < aliveTeams.size(); ++other)
@@ -2645,7 +2701,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			if (team == other) continue;
 			TeamRelationRecord row;
 			ZeroRecord(row);
-			if (!CollectTeamRelationRecord(GET_TEAM(aliveTeams[team]), aliveTeams[other], capturingPlayer, row)) valid = false;
+			if (!CollectTeamRelationRecord(GET_TEAM(aliveTeams[team]), aliveTeams[other], capturingPlayer, row)) valid = worldBlockFailure("CollectTeamRelationRecord");
 			data.worldTeamRelations.push_back(row);
 		}
 	for (size_t player = 0; player < alivePlayers.size(); ++player)
@@ -2665,11 +2721,11 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			entry.plotIndex = static_cast<i16>(nativeEntries[index].second);
 			entries.push_back(entry);
 		}
-		if (!AppendInterceptorCacheRecordEntryRange(&row, &data, entries)) valid = false;
+		if (!AppendInterceptorCacheRecordEntryRange(&row, &data, entries)) valid = worldBlockFailure("AppendInterceptorCacheRecordEntryRange");
 		data.worldInterceptorCaches.push_back(row);
 	}
 	VoxRlPlayerCitySnapshot playerCityState;
-	if (!VoxRlCollectPlayerCitySnapshot(playerCityState, capturingPlayer)) valid = false;
+	if (!VoxRlCollectPlayerCitySnapshot(playerCityState, capturingPlayer)) valid = worldBlockFailure("VoxRlCollectPlayerCitySnapshot");
 	data.worldPlayerGreatPersons = playerCityState.playerGreatPersons;
 	data.worldPlayerStrategicMonopolies = playerCityState.playerStrategicMonopolies;
 	data.worldCityConnectionPlots = playerCityState.cityConnectionPlots;
@@ -2685,9 +2741,9 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	data.worldPlayerFlavors = playerCityState.playerFlavors;
 	data.worldPlayerFreePromotions = playerCityState.playerFreePromotions;
 	if (playerCitySnapshot != NULL) *playerCitySnapshot = playerCityState;
-	if (!VoxRlCollectCityEspionageSightRows(data.worldCityEspionageSights, 0, MAX_MAJOR_CIVS)) valid = false;
+	if (!VoxRlCollectCityEspionageSightRows(data.worldCityEspionageSights, 0, MAX_MAJOR_CIVS)) valid = worldBlockFailure("VoxRlCollectCityEspionageSightRows");
 	// Found values are the capturing player's own settle cache, so other players' rows are not captured.
-	if (!VoxRlCollectPlayerFoundValueRows(capturingPlayer, data.worldPlayerFoundValues)) valid = false;
+	if (!VoxRlCollectPlayerFoundValueRows(capturingPlayer, data.worldPlayerFoundValues)) valid = worldBlockFailure("VoxRlCollectPlayerFoundValueRows");
 	// The WORLD player map mirrors share the STATIC row layouts.
 	for (size_t mapIndex = 0; mapIndex < playerMapOverrides.size(); ++mapIndex)
 	{
@@ -2708,14 +2764,29 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			data.worldPlayerMapUnitCombatCosts.push_back(row);
 		}
 	}
-	if (!VoxRlCollectWorldTrade(data)) valid = false;
+	if (!VoxRlCollectWorldTrade(data)) valid = worldBlockFailure("VoxRlCollectWorldTrade");
 	if (timings != NULL) timings->cityCount = static_cast<unsigned int>(data.worldCities.size());
 	entityRelationTiming.Stop();
 	if (!valid) return false;
 	ScopedWorldTiming serializeTiming(timings != NULL ? &timings->serializeNs : NULL);
-	const bool written = data.Write(identity, storage, length);
-	serializeTiming.Stop();
-	return written;
+	u32 requiredBytes = 0;
+	if (!data.ByteLength(&requiredBytes))
+	{
+		VoxRlBuilderValidationFailure failure;
+		if (!VoxRlValidateWorldData(data, &failure))
+		{
+			FILogFile* log = VoxRlCaptureLog();
+			if (log != NULL)
+				log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=dataValidation section=%s rule=%s row=%u.\n",
+					identity.player, identity.turn, failure.section, failure.check, static_cast<unsigned int>(failure.rowIndex));
+			return false;
+		}
+		return worldBlockFailure("ByteLength");
+	}
+	if (!storage.Allocate(requiredBytes)) return worldBlockFailure("Allocate");
+	if (!data.Write(identity, storage.MutableBytes(), storage.ByteLength(), &length))
+		return worldBlockFailure("Write");
+	return true;
 }
 
 // Appends one native attack-target list, keeping its checkpoint order, scores, and preference.

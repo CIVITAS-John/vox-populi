@@ -1,5 +1,9 @@
 // Installed from simulator/capture/VoxRlCapture.h. Edit that source, then reinstall.
 
+// Installed from simulator/capture/VoxRlCapture.h. Edit that source, then reinstall.
+
+// Installed from simulator/capture/VoxRlCapture.h. Edit that source, then reinstall.
+
 // Vox Deorum: recording capture manager. Owns capture lifecycle, segment
 // state, dirty sets, and publication for the recording tree described in
 // plans/stage-1/8-capture.md. Every entry point is called only after the
@@ -27,10 +31,76 @@ class CvTeam;
 class CvUnit;
 class CvAIOperation;
 struct VoxRlRequestData;
+struct VoxRlBlockIdentity;
 struct STacticalAssignment;
 
 // Cached at DLL load so disabled capture skips hooks before accessing the manager.
 extern const bool gVoxRlCaptureEnabled;
+// Vox Deorum: enables attack breakdowns for the first participant of recorded searches.
+extern const bool gVoxRlDangerTraceEnabled;
+
+// Vox Deorum: collects the first participant's native starting-plot query without repeating it.
+class VoxRlStartingDangerTrace
+{
+public:
+	// Matches one search participant and remembers the key used in the recording index.
+	VoxRlStartingDangerTrace(const VoxRlBlockIdentity& identity, int attemptIndex, const CvUnit* unit);
+	// Logs the total and individual contributions after the search.
+	~VoxRlStartingDangerTrace();
+	// Claims the first matching lookup, so recursive or later queries cannot replace it.
+	static VoxRlStartingDangerTrace* Claim(PlayerTypes player, const CvUnit& unit, const CvPlot& plot);
+	// Temporarily hides the search trace during a native danger refresh.
+	static VoxRlStartingDangerTrace* Suspend();
+	// Restores the trace after the native danger refresh.
+	static void Restore(VoxRlStartingDangerTrace* trace);
+	// Records the total returned to the search before its scoring adjustments.
+	void SetTotal(int damage);
+	// Records one unit attack, or a capture that makes the plot unsafe.
+	void AddUnit(const CvUnit& unit, int damage);
+	// Records one city attack.
+	void AddCity(const CvCity& city, int damage);
+	// Converts incoming city damage to the shares charged to a surviving garrison.
+	void ScaleGarrisonShares(int unitMaxHitPoints, int cityMaxHitPoints);
+
+private:
+	struct Hit
+	{
+		int owner;
+		int unit;
+		int city;
+		int plot;
+		int damage;
+	};
+	const VoxRlBlockIdentity& m_identity;
+	int m_attemptIndex;
+	int m_unit;
+	int m_plot;
+	int m_total;
+	bool m_claimed;
+	std::vector<Hit> m_hits;
+	VoxRlStartingDangerTrace* m_previous;
+	// Each trace owns its place in the active search scope and cannot be copied.
+	VoxRlStartingDangerTrace(const VoxRlStartingDangerTrace&);
+	VoxRlStartingDangerTrace& operator=(const VoxRlStartingDangerTrace&);
+};
+
+// Vox Deorum: tracks nested setXY calls while capture is enabled.
+class VoxRlUnitMoveScope
+{
+public:
+	// Enters a move on the game core thread.
+	explicit VoxRlUnitMoveScope(bool enabled);
+	// Leaves the move on every exit path.
+	~VoxRlUnitMoveScope();
+	// Says whether a game core move is still in progress.
+	static bool IsMoving();
+
+private:
+	bool m_tracking;
+	// Each move depth entry must leave exactly once.
+	VoxRlUnitMoveScope(const VoxRlUnitMoveScope&);
+	VoxRlUnitMoveScope& operator=(const VoxRlUnitMoveScope&);
+};
 
 // Request caller types recorded in request headers and result metadata.
 enum
@@ -206,6 +276,13 @@ public:
 	void BeginEngagement(int callerType, PlayerTypes ePlayer);
 	void EndEngagement();
 	void NoteExecutionResult(bool bSuccess);
+	// Stages causes for the next SearchAssignments call in the active engagement.
+	// Call after the gate builds its stops. Supply prepared or ordered participants
+	// and, for Withdraw, the live formations with ranges into the ordered members.
+	void SetSearchCommandRules(VoxRlSearchCommandKind kind,
+		const std::vector<RequestCommandUnitRecord>& units,
+		const std::vector<RequestWithdrawArmyRecord>& armies,
+		const std::vector<RequestWithdrawMemberRecord>& members);
 	// Wraps one native FindBestUnitAssignments call: builds the decision
 	// request with pending changes and explicit purpose, invokes the native search once,
 	// and snapshots the result. The native search itself is unchanged.
@@ -217,7 +294,7 @@ public:
 	// Danger lifecycle hooks.
 	void OnDangerRefreshBegin(const CvDangerPlots& danger);
 	void OnDangerRefreshComplete(const CvDangerPlots& danger);
-	void OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvUnit* pUnit);
+	bool OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvUnit* pUnit);
 	void OnDangerDiscoveryEnd(const CvDangerPlots& danger);
 	void NoteDangerDirty(PlayerTypes eObserver);
 
@@ -303,6 +380,8 @@ private:
 	void CloseSegment(const char* closureReason);
 	void FailSegment(const char* closureReason);
 	void StartSegment(PlayerTypes ePlayer, int iTurn, bool worldReplacement = false);
+	// Replaces a pending WORLD at a safe boundary and can name the record skipped on failure.
+	bool ReplacePendingWorld(const char* omissionStage = NULL);
 	bool BuildAndWriteStatic();
 	// Captures the checkpoint WORLD in segment-owned memory so it can be
 	// published only after the compatible CAMPAIGN exists.
