@@ -276,13 +276,10 @@ public:
 	void BeginEngagement(int callerType, PlayerTypes ePlayer);
 	void EndEngagement();
 	void NoteExecutionResult(bool bSuccess);
-	// Stages causes for the next SearchAssignments call in the active engagement.
-	// Call after the gate builds its stops. Supply prepared or ordered participants
-	// and, for Withdraw, the live formations with ranges into the ordered members.
+	// Stages the command kind and Gather's prepared army limits for the next search attempt.
+	// Pass an empty unit list for None or Withdraw.
 	void SetSearchCommandRules(VoxRlSearchCommandKind kind,
-		const std::vector<RequestCommandUnitRecord>& units,
-		const std::vector<RequestWithdrawArmyRecord>& armies,
-		const std::vector<RequestWithdrawMemberRecord>& members);
+		const std::vector<RequestCommandUnitRecord>& units);
 	// Wraps one native FindBestUnitAssignments call: builds the decision
 	// request with pending changes and explicit purpose, invokes the native search once,
 	// and snapshots the result. The native search itself is unchanged.

@@ -445,13 +445,12 @@ struct SOperationalReinforce
 		fPotentialWeight(0.0), bChecked(false) {}
 };
 
-// One checked Withdraw mover, with its destination, first-turn stop and move flags.
+// Vox Deorum: one checked Withdraw recruit, with its destination and projected first stop.
 struct SOperationalMarch
 {
 	int iUnitID;
 	int iDestination;
 	int iStop;
-	int iMoveFlags; // Path flags for a checked formation Withdraw stop.
 
 	// Orders Withdraw movers by recruit ID so admission uses the same tie break.
 	bool operator<(const SOperationalMarch& other) const { return iUnitID < other.iUnitID; }
@@ -633,15 +632,13 @@ struct SOperationalTurn
 	double fCityScale;   // Z_C, fixed for the turn
 	// Each attacker's share of our units' exposure in the Fight layout.
 	OperationalThreatMap unitThreats, cityThreats;
-	// Independent Withdraw uses its own layout when Fight includes formations.
+	// Vox Deorum: Withdraw uses normal stack rules and excludes units sheltered in friendly cities.
 	OperationalThreatMap withdrawUnitThreats, withdrawCityThreats;
 	// Army IDs enrolled in the current board.
 	set<int> preparedArmies;
+	set<int> enrolledUnits; // Vox Deorum: units enrolled by those armies.
 	// Contact already observed this turn cannot yield another segment.
 	mutable set<OperationalExposureKey> marchContacts;
-	// The live board used for March and formation Withdraw projections.
-	mutable SOperationalExposure sharedExposure;
-	mutable bool bSharedExposureBuilt;
 	// Standard city danger serves both Fight enrollment and estimates until the board is rebuilt.
 	mutable map<int, SOperationalCityDanger> cityDanger;
 	int iStrikeScan;     // the largest baseMoves(false) x 4 among our land and sea units: native's striking distance
@@ -663,7 +660,7 @@ struct SOperationalTurn
 	// Creates an empty turn.
 	SOperationalTurn() : bTiming(true), bMarchEnabled(false), bEstimating(false), ePlayer(NO_PLAYER), fTypicalUnitWorth(0.0),
 		fCampBounty(0.0), fTypicalUnitStrength(0.0), fCityUnit(0.0), fCityScale(0.0),
-		bSharedExposureBuilt(false), iStrikeScan(0), iMarchGold(50), iNextDecision(0), iStateRevision(0) {}
+		iStrikeScan(0), iMarchGold(50), iNextDecision(0), iStateRevision(0) {}
 };
 
 // Identifies a synchronous callback and the state it reads. Hosts may supply branch identities.
@@ -1050,10 +1047,12 @@ public:
 	// Rebuilds each enemy unit's and city's share of our units' exposure, our endangered units, each city's approach
 	// list and each battlefield's bCanAttackOurUnits.
 	static void BuildThreats(CvTacticalAI& kTactical, SOperationalTurn& turn);
-	// Allocates threats against a plot's occupants. A shared city can also return Fight's unadjusted shares.
+	// Allocates threats against a plot's occupants. enrolled holds the prepared army member IDs eligible for exposure.
+	// bFight selects the Fight layout, which counts those members in friendly cities and skips stack adjustment on city plots.
+	// A shared city can also return Fight's unadjusted shares.
 	static void AllocatePlotExposure(PlayerTypes ePlayer, const CvPlot& kPlot, vector<SPlacedUnit>& occupants, int iRisk,
-		OperationalThreatMap& units, OperationalThreatMap& cities, map<int, int>* pEndangered, bool bAllVictims = false,
-		const set<int>* pEnrolled = NULL, SOperationalExposure* pCityFight = NULL);
+		OperationalThreatMap& units, OperationalThreatMap& cities, const set<int>& enrolled,
+		map<int, int>* pEndangered = NULL, bool bFight = false, SOperationalExposure* pCityFight = NULL);
 	// A threat's largest allocations up to its attacks per turn, leaving out the victims in pExclude when set.
 	static double CappedExposure(const SOperationalThreatExposure& threat, const set<int>* pExclude);
 	// Builds the opening enemy, camp and own-city rows.
@@ -1112,14 +1111,12 @@ public:
 	// Enemy centers require full strength covering need and a posture other than Withdraw. Camps waive the border gate.
 	static void EstimateReinforce(CvTacticalAI& kTactical, const SOperationalTurn& turn, const SOperationalLocalSet& local,
 		SOperationalBattlefield& field);
-	// Local combat units and enrolled formations threatened here that still have movement.
+	// Vox Deorum: local combat units and individual enrolled members threatened here that still have movement.
 	// Sorted by ascending ID. Our own cities have no recruits.
 	static void GatherWithdrawRecruits(CvTacticalAI& kTactical, const SOperationalTurn& turn, const SOperationalBattlefield& field,
 		const SOperationalLocalSet& local, vector<CvUnit*>& vRecruits);
 	// The change in capped exposure; the opening estimate omits the recruits without projecting stops.
-	// A formation Withdraw compares the shared layout when it projects its legal stops.
-	static double ExposureSaved(const SOperationalTurn& turn, const vector<SOperationalMarch>& marches, bool bProjectStops,
-		bool bFormationWithdraw = false);
+	static double ExposureSaved(const SOperationalTurn& turn, const vector<SOperationalMarch>& marches, bool bProjectStops);
 	// The Withdraw priority from the removable exposure, the risk weight and the share help does not cover.
 	static void EstimateWithdraw(CvTacticalAI& kTactical, const SOperationalTurn& turn, const SOperationalLocalSet& local,
 		SOperationalBattlefield& field);
@@ -1235,20 +1232,18 @@ public:
 	static eOperationalCheckResult CheckReinforce(CvTacticalAI& kTactical, const SOperationalTurn& turn, SOperationalBattlefield& field);
 	// Finds destinations by domain, then scores the available first-turn stops together.
 	static eOperationalCheckResult CheckWithdraw(CvTacticalAI& kTactical, const SOperationalTurn& turn, SOperationalBattlefield& field,
-		vector<SOperationalMarch>& marches, bool& bFormationWithdraw);
-	// Returns the first march stop. A formation Withdraw on an army route leaves danger to the formation check, and
-	// camp claims follow the exact route and defer the danger check to the move.
-	static CvPlot* CanMarch(CvTacticalAI& kTactical, CvUnit* pUnit, CvPlot* pTarget, bool bWithdraw = false,
-		bool bArmyRoute = false, int iClaimTurns = 0);
+		vector<SOperationalMarch>& marches);
+	// Vox Deorum: returns the first safe march stop. Camp claims defer the danger check to the move.
+	static CvPlot* CanMarch(CvTacticalAI& kTactical, CvUnit* pUnit, CvPlot* pTarget, bool bWithdraw = false, int iClaimTurns = 0);
 	// The positioning copy's path flags for a unit marching toward the target.
-	static int MarchFlags(const CvUnit& kUnit, const CvPlot& kTarget, bool bWithdraw = false, bool bArmyRoute = false);
+	static int MarchFlags(const CvUnit& kUnit, const CvPlot& kTarget, bool bWithdraw = false);
 	// Plots within the search's near distance of the target for one domain, measured as the search measures it.
 	static ReachablePlots SearchReachPlots(PlayerTypes ePlayer, CvPlot* pTarget, DomainTypes eDomain);
 	// Picks a reachable friendly city for one domain, preferring shelter on routes of similar length.
 	static int WithdrawDestination(CvTacticalAI& kTactical, PlayerTypes ePlayer, const CvPlot& kStart, DomainTypes eDomain);
 	// Validates the selected army's order, then admits and positions units by destination.
 	static void ExecuteMarch(CvTacticalAI& kTactical, const SOperationalTurn& turn, const SOperationalBattlefield& field,
-		const vector<SOperationalMarch>& withdraw, SOperationalCommandRecord& record, bool bFormationWithdraw, bool& bArmyMarchOrderChanged);
+		const vector<SOperationalMarch>& withdraw, SOperationalCommandRecord& record, bool& bArmyMarchOrderChanged);
 	// Admits the checked claimant and attempts one move toward the camp.
 	static void ExecuteCampClaim(CvTacticalAI& kTactical, const SOperationalTurn& turn, const SOperationalBattlefield& field,
 		SOperationalCommandRecord& record);
@@ -1362,17 +1357,17 @@ public:
 		PlayerTypes eCounterpart, int iOperationID, const int (&aiMapped)[STacticalFlavors::NUM_SLOTS],
 		const OperationalSettings& settings, int& iRepresentativeZone, int& iAggressionRisk);
 
-	// Creates the gate used by Army March or formation Withdraw before positioning the group.
+	// Vox Deorum: creates the Army March gate before positioning its units.
 	static eOperationalPositionResult PositionUnitsAroundTarget(CvTacticalAI& kTactical, const vector<CvUnit*>& vUnits, CvPlot* pTarget,
 		PlayerTypes eCounterpart, SOperationalEngagementReport& report, const SOperationalTurn& turn, SOperationalCommandRecord& command,
-		const vector<SOperationalMarch>* pWithdrawStops, const vector<CvPlot*>* pMarchCorridor);
+		const vector<CvPlot*>* pMarchCorridor);
 	// Copy of CvTacticalAI::PositionUnitsAroundTarget with the loop's engagement in place of AL_LOW and the search intent:
 	// the geometry, blend and aggression follow the spotter move. The spotter and path moves skip held garrisons, and
 	// Army March's gate checks the selected route or the prepared corridor for contact. Other far movers go through
 	// CanMarch. A Withdraw skips the spotter move, sends every recruit that can still move and orders damaged units first.
 	static eOperationalPositionResult PositionUnitsAroundTargetWithGate(CvTacticalAI& kTactical, const vector<CvUnit*>& vUnits,
 		const vector<int>& vUnitIDs, CvPlot* pTarget, PlayerTypes eCounterpart, SOperationalEngagementReport& report, const SOperationalTurn& turn,
-		SOperationalCommandRecord& command, STacticalMovementGate* pGate, const vector<SOperationalMarch>* pWithdrawStops);
+		SOperationalCommandRecord& command, STacticalMovementGate* pGate);
 	// Copy of the unit overload of CvDangerPlotContents::GetDanger, with enemy-roll damage and per-threat contributions.
 	// A falling city destroys its garrison at f_def's threshold. Capturable civilians and units in cities list no threats.
 	static int GetDangerByThreat(CvDangerPlotContents& kContents, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage,

@@ -492,8 +492,9 @@ private:
 	void ExecuteMovesToSafestPlot(CvUnit* pUnit);
 	void ExecuteHeals(bool bFirstPass);
 	void ExecuteBarbarianRoaming();
+	// Vox Deorum: bWithdraw lets army units use the FindSafestPlotInReach fallback.
 	int ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetProcessed = true, int iFlags = 0,
-		STacticalMovementGate* pGate = NULL);
+		STacticalMovementGate* pGate = NULL, bool bWithdraw = false);
 	bool ExecuteMoveOfBlockingUnit(CvUnit* pBlockingUnit, CvPlot* pPreferredDirection=NULL);
 	void ExecuteNavalBlockadeMove(CvPlot* pTarget);
 	void ExecuteAirPatrolMoves();
@@ -716,14 +717,11 @@ protected:
 	short iRankBonus; // Vox Deorum: see RankScore()
 };
 
-// Vox Deorum: optional legal destinations for the units a command needs to keep together.
-typedef map<int, set<int> > TacticalUnitStops;
-
-// Vox Deorum: exposes the command's stops to native search, including search through capture.
+// Vox Deorum: exposes Gather movement rules to native search, including search through capture.
 struct STacticalStopScope
 {
-	// Vox Deorum: installs and restores the stops for one synchronous search.
-	explicit STacticalStopScope(const TacticalUnitStops& stops, const STacticalMovementGate* pGate = NULL);
+	// Vox Deorum: installs and restores the gate for one synchronous search.
+	explicit STacticalStopScope(const STacticalMovementGate* pGate);
 	~STacticalStopScope();
 
 	// Vox Deorum: returns whether the search may place this unit here.
@@ -737,21 +735,14 @@ struct STacticalStopScope
 
 private:
 	const STacticalStopScope* pPrevious;
-	const TacticalUnitStops& stops;
 	const STacticalMovementGate* pGate;
 };
 
-struct RequestCommandUnitRecord; // Vox Deorum: records a unit's checked order.
-struct RequestWithdrawArmyRecord; // Vox Deorum: records the army's formation limits.
-struct RequestWithdrawMemberRecord; // Vox Deorum: records a member of that formation.
+struct RequestCommandUnitRecord; // Vox Deorum: records the army limits for a Gather participant.
 
 // Vox Deorum: keeps command rules outside the tactical replay and applies them at action boundaries.
 struct STacticalMovementGate
 {
-	bool bUseCheckedMoveFlags; // Vox Deorum: use the checked path flags in place of tactical path defaults.
-
-	// Vox Deorum: selects whether a command replays its checked flags.
-	explicit STacticalMovementGate(bool bUseChecked) : bUseCheckedMoveFlags(bUseChecked) {}
 	// Vox Deorum: allows destruction through the movement interface.
 	virtual ~STacticalMovementGate() {}
 
@@ -759,11 +750,8 @@ struct STacticalMovementGate
 	virtual bool Allows(const CvUnit& unit, const CvPlot& plot, bool bEndpoint = true) const = 0;
 	// Vox Deorum: returns the corridor limits for this participant.
 	virtual int MoveFlags(const CvUnit& unit) const = 0;
-	// Vox Deorum: restricts a search to checked destinations where the order specifies them.
-	virtual void BuildStops(const vector<CvUnit*>& /*units*/, TacticalUnitStops& /*stops*/) const {}
-	// Vox Deorum: reports the command inputs behind this attempt's stops.
-	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits,
-		vector<RequestWithdrawArmyRecord>& armies, vector<RequestWithdrawMemberRecord>& members) const = 0;
+	// Vox Deorum: reports the army limits behind Gather stops.
+	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits) const = 0;
 	// Vox Deorum: applies live destination rules when search chooses the stops.
 	virtual bool AllowsSearchStop(int /*iUnit*/, int /*iPlot*/) const { return true; }
 	// Vox Deorum: applies route flags when search chooses the stops.

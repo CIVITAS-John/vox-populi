@@ -561,8 +561,6 @@ struct VoxRlCapture::Engagement
 	bool lastSearchEmpty;
 	VoxRlSearchCommandKind commandKind;
 	std::vector<RequestCommandUnitRecord> commandUnits;
-	std::vector<RequestWithdrawArmyRecord> withdrawArmies;
-	std::vector<RequestWithdrawMemberRecord> withdrawMembers;
 
 	// Starts a caller with no staged command.
 	Engagement()
@@ -577,8 +575,6 @@ struct VoxRlCapture::Engagement
 	{
 		commandKind = VOX_RL_SEARCH_COMMAND_NONE;
 		commandUnits.clear();
-		withdrawArmies.clear();
-		withdrawMembers.clear();
 	}
 };
 
@@ -3866,18 +3862,14 @@ void VoxRlCapture::EndEngagement()
 	}
 }
 
-// Retains a copy of the live gate inputs until the next attempt consumes them.
+// Retains the command kind and Gather rows until the next attempt consumes them.
 void VoxRlCapture::SetSearchCommandRules(VoxRlSearchCommandKind kind,
-	const std::vector<RequestCommandUnitRecord>& units,
-	const std::vector<RequestWithdrawArmyRecord>& armies,
-	const std::vector<RequestWithdrawMemberRecord>& members)
+	const std::vector<RequestCommandUnitRecord>& units)
 {
 	if (m_engagement == NULL || !m_engagement->active)
 		return;
 	m_engagement->commandKind = kind;
 	m_engagement->commandUnits = units;
-	m_engagement->withdrawArmies = armies;
-	m_engagement->withdrawMembers = members;
 }
 
 void VoxRlCapture::NoteExecutionResult(bool bSuccess)
@@ -3956,8 +3948,6 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	const VoxRlSearchCommandKind commandKind = engagement.commandKind;
 	engagement.commandKind = VOX_RL_SEARCH_COMMAND_NONE;
 	data.requestCommandUnits.swap(engagement.commandUnits);
-	data.requestWithdrawArmies.swap(engagement.withdrawArmies);
-	data.requestWithdrawMembers.swap(engagement.withdrawMembers);
 	if (!CollectDelta(data))
 	{
 		FailSegment("decisionDeltaCollect");

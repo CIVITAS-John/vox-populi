@@ -4344,8 +4344,9 @@ bool STacticalMovementGate::CommitTacticalPath(const CvUnit& unit)
 }
 
 /// Move unit to a specific tile, return turns remaining
+// Vox Deorum: bWithdraw lets army units use the FindSafestPlotInReach fallback.
 int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetProcessed, int iFlags,
-	STacticalMovementGate* pGate)
+	STacticalMovementGate* pGate, bool bWithdraw)
 {
 	int iResult = INT_MAX; //impossible
 
@@ -4410,7 +4411,8 @@ int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetPro
 				bAlreadyThere = pUnit->at(pTarget->getX(), pTarget->getY());
 
 			//typically because of MOVEFLAG_ABORT_IN_DANGER and newly revealed enemies ...
-			if (!pGate && bSetProcessed && !bAlreadyThere && pUnit->canMove() && pUnit->getArmyID()==-1)
+			// Vox Deorum: Withdraw uses the same safety fallback for army and independent units.
+			if (!pGate && bSetProcessed && !bAlreadyThere && pUnit->canMove() && (bWithdraw || pUnit->getArmyID()==-1))
 			{
 				//try to go to a better place if we're sure the unit will not be moved again this turn
 				pTarget = TacticalAIHelpers::FindSafestPlotInReach(pUnit, true).first;
@@ -10251,11 +10253,11 @@ static STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTac
 // Vox Deorum: the search shares one scope across all its branches and capture fallback.
 static const STacticalStopScope* gOperationalStops = NULL;
 
-// Vox Deorum: installs the order's destinations for this search.
-STacticalStopScope::STacticalStopScope(const TacticalUnitStops& stops, const STacticalMovementGate* pGate)
-	: pPrevious(gOperationalStops), stops(stops), pGate(pGate)
+// Vox Deorum: installs Gather's rules or clears the scope for an unrestricted search.
+STacticalStopScope::STacticalStopScope(const STacticalMovementGate* pGate)
+	: pPrevious(gOperationalStops), pGate(pGate)
 {
-	gOperationalStops = this;
+	gOperationalStops = pGate ? this : NULL;
 }
 
 // Vox Deorum: restores the surrounding search context.
@@ -10264,7 +10266,7 @@ STacticalStopScope::~STacticalStopScope()
 	gOperationalStops = pPrevious;
 }
 
-// Vox Deorum: shared formation searches can start with embarked units beside their escorts.
+// Vox Deorum: Gather can start with embarked units beside their escorts.
 bool STacticalStopScope::UsesEmbarked()
 {
 	return gOperationalStops != NULL;
@@ -10273,19 +10275,13 @@ bool STacticalStopScope::UsesEmbarked()
 // Vox Deorum: filters the search's reachable plots without running a second reach search.
 bool STacticalStopScope::Allows(int iUnit, int iPlot)
 {
-	if (!gOperationalStops)
-		return true;
-	const STacticalStopScope& scope = *gOperationalStops;
-	const TacticalUnitStops::const_iterator it = scope.stops.find(iUnit);
-	if (it != scope.stops.end() && it->second.count(iPlot) == 0)
-		return false;
-	return !scope.pGate || scope.pGate->AllowsSearchStop(iUnit, iPlot);
+	return !gOperationalStops || gOperationalStops->pGate->AllowsSearchStop(iUnit, iPlot);
 }
 
 // Vox Deorum: applies an army's water restrictions even when the destination itself is coastal.
 int STacticalStopScope::MoveFlags(const CvUnit& unit)
 {
-	return gOperationalStops && gOperationalStops->pGate ? gOperationalStops->pGate->SearchMoveFlags(unit) : 0;
+	return gOperationalStops ? gOperationalStops->pGate->SearchMoveFlags(unit) : 0;
 }
 
 void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount) const
@@ -15125,7 +15121,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		CvPlot* pFromPlot = GC.getMap().plotByIndexUnchecked(vAssignments[i].iFromPlotIndex);
 		CvPlot* pToPlot = GC.getMap().plotByIndexUnchecked(vAssignments[i].iToPlotIndex);
 
-		// Vox Deorum: a prior assignment may have changed the formation's legal stops.
+		// Vox Deorum: check Gather stops against the current board.
 		if (pGate && !AllowsTacticalAssignment(ePlayer, vAssignments, i, *pUnit, *pToPlot, *pGate))
 		{
 			FinishTacticalAssignments(ePlayer, finishedUnits);
@@ -15134,13 +15130,9 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 
 		//abort movement and retry if we find eg an enemy submarine
 		int iMoveflags = CvUnit::MOVEFLAG_IGNORE_DANGER | CvUnit::MOVEFLAG_NO_STOPNODES | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED;
-		// Vox Deorum: Withdraw reuses checked path flags; other orders add their corridor limits.
+		// Vox Deorum: Gather adds the army's corridor limits.
 		if (pGate)
-		{
-			if (pGate->bUseCheckedMoveFlags)
-				iMoveflags = CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED;
 			iMoveflags |= pGate->MoveFlags(*pUnit);
-		}
 		bool bPrecondition = false;
 		bool bPostcondition = false;
 		bool bUnexpectedRangedKill = false;

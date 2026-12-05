@@ -1110,7 +1110,6 @@ void CvTacticalOperationalLoop::RunCommandLoop(CvTacticalAI& kTactical, SOperati
 			const double fShareWithHelpBefore = field.reinforce.fShareWithHelp;
 			const unsigned long long readinessBefore = turn.performance.readinessNs;
 			vector<SOperationalMarch> withdraw;
-			bool bFormationWithdraw = false;
 			eOperationalCheckResult eResult;
 			{
 				SOperationalTimer timer(turn.bTiming ? &turn.performance.readinessNs : NULL);
@@ -1143,7 +1142,7 @@ void CvTacticalOperationalLoop::RunCommandLoop(CvTacticalAI& kTactical, SOperati
 						eResult = bArmyMarch ? CheckArmyMarch(kTactical, turn, field) : CheckReinforce(kTactical, turn, field);
 						break;
 					case OPERATIONAL_SLOT_WITHDRAW:
-						eResult = CheckWithdraw(kTactical, turn, field, withdraw, bFormationWithdraw);
+						eResult = CheckWithdraw(kTactical, turn, field, withdraw);
 						break;
 					default:
 						eResult = CheckFight(kTactical, turn, field);
@@ -1346,10 +1345,10 @@ void CvTacticalOperationalLoop::RunCommandLoop(CvTacticalAI& kTactical, SOperati
 						// Gather and path orders retain their operation alongside the command.
 						VoxRlOperationCaptureScope operationScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 							turn.ePlayer, turn.ePlayer, VOX_RL_OPERATION_CHANGE_EXECUTION, command.iOperation);
-						ExecuteMarch(kTactical, turn, field, withdraw, command, bFormationWithdraw, bArmyMarchOrderChanged);
+						ExecuteMarch(kTactical, turn, field, withdraw, command, bArmyMarchOrderChanged);
 					}
 					else
-						ExecuteMarch(kTactical, turn, field, withdraw, command, bFormationWithdraw, bArmyMarchOrderChanged);
+						ExecuteMarch(kTactical, turn, field, withdraw, command, bArmyMarchOrderChanged);
 					break;
 				default:
 					ExecuteFight(kTactical, turn, field, command);
@@ -1393,18 +1392,8 @@ void CvTacticalOperationalLoop::RunCommandLoop(CvTacticalAI& kTactical, SOperati
 				field.eWithdraw = bRefused ? OPERATIONAL_OFFER_REFUSED : OPERATIONAL_OFFER_EXECUTED;
 				if (!bRefused)
 				{
-					// Recruits that stayed put can still join a later Withdraw. A surviving formation
-					// recruit that retreated keeps its stop for the rest of the turn.
-					for (size_t i = 0; i < command.vMoved.size(); i++)
-					{
-						turn.withdrawnUnits.insert(command.vMoved[i]);
-						if (bFormationWithdraw)
-						{
-							CvUnit* pUnit = kTactical.m_pPlayer->getUnit(command.vMoved[i]);
-							if (pUnit)
-								pUnit->SetTurnProcessed(true);
-						}
-					}
+					// Vox Deorum: only recruits that moved or died are barred from another Withdraw.
+					turn.withdrawnUnits.insert(command.vMoved.begin(), command.vMoved.end());
 					// A Withdraw that moved anyone closes this battlefield's own fight and Reinforce only.
 					if (command.bMoved)
 					{
@@ -1663,20 +1652,19 @@ static void AdjustStackExposure(const CvPlot& kPlot, const CvDangerPlotContents&
 // Splits each victim's exposure among its threats and records its danger for recruitment.
 static void AttributePlotExposure(PlayerTypes ePlayer, const vector<SPlacedUnit>& occupants,
 	const vector<vector<SOperationalThreatDamage> >& damage, const vector<int>& danger, OperationalThreatMap& units,
-	OperationalThreatMap& cities, map<int, int>* pEndangered, bool bAllVictims, const set<int>* pEnrolled)
+	OperationalThreatMap& cities, map<int, int>* pEndangered, const set<int>& enrolled)
 {
 	for (size_t i = 0; i < occupants.size(); i++)
 	{
 		const CvUnit& kUnit = *occupants[i].pUnit;
-		if (kUnit.getOwner() != ePlayer || (!bAllVictims && (kUnit.IsCivilianUnit() || kUnit.getArmyID() != -1) &&
-			(!pEnrolled || pEnrolled->count(kUnit.GetID()) == 0)))
+		if (kUnit.getOwner() != ePlayer || ((kUnit.IsCivilianUnit() || kUnit.getArmyID() != -1) &&
+			enrolled.count(kUnit.GetID()) == 0))
 			continue;
 		const vector<SOperationalThreatDamage>& threats = damage[i];
 		int iThreatTotal = 0;
 		for (size_t j = 0; j < threats.size(); j++)
 			iThreatTotal += std::max(0, threats[j].TotalDamage());
-		// The formation's fallback ranking also needs the damage when a defender absorbs every hit.
-		if (pEndangered && (bAllVictims || iThreatTotal > 0))
+		if (pEndangered && iThreatTotal > 0)
 			(*pEndangered)[kUnit.GetID()] = danger[i];
 		if (iThreatTotal <= 0)
 			continue;
@@ -1705,8 +1693,8 @@ static void AttributePlotExposure(PlayerTypes ePlayer, const vector<SPlacedUnit>
 
 // Projects each occupant's damage, then attributes exposure with the stack rules for the requested layout.
 void CvTacticalOperationalLoop::AllocatePlotExposure(PlayerTypes ePlayer, const CvPlot& kPlot, vector<SPlacedUnit>& occupants, int iRisk,
-	OperationalThreatMap& units, OperationalThreatMap& cities, map<int, int>* pEndangered, bool bAllVictims,
-	const set<int>* pEnrolled, SOperationalExposure* pCityFight)
+	OperationalThreatMap& units, OperationalThreatMap& cities, const set<int>& enrolled,
+	map<int, int>* pEndangered, bool bFight, SOperationalExposure* pCityFight)
 {
 	CvDangerPlotContents& contents = DangerContents(ePlayer, kPlot);
 	if (contents.m_apUnits.empty() && contents.m_apCities.empty())
@@ -1726,7 +1714,7 @@ void CvTacticalOperationalLoop::AllocatePlotExposure(PlayerTypes ePlayer, const 
 		if (kPlot.isFriendlyCity(*pUnit))
 		{
 			// Attribute the risk to an enrolled member sheltering in a city to the city's attackers.
-			if (pUnit->getOwner() != ePlayer || !pEnrolled || pEnrolled->count(pUnit->GetID()) == 0)
+			if (!bFight || pUnit->getOwner() != ePlayer || enrolled.count(pUnit->GetID()) == 0)
 				continue;
 			const CvCity* pCity = kPlot.getPlotCity();
 			danger[i] = GetDangerByThreat(contents, pUnit, SUnitIDValueContainer(), 0, AIR_ACTION_ATTACK, damage[i], iRisk);
@@ -1742,10 +1730,10 @@ void CvTacticalOperationalLoop::AllocatePlotExposure(PlayerTypes ePlayer, const 
 		// Fight skips stack adjustment on cities, even if no member is enrolled on this plot.
 		map<int, int> fightEndangered;
 		AttributePlotExposure(ePlayer, occupants, damage, danger, pCityFight->units, pCityFight->cities,
-			pEndangered ? &fightEndangered : NULL, bAllVictims, NULL);
+			pEndangered ? &fightEndangered : NULL, enrolled);
 		if (occupants.size() > 1)
 			AdjustStackExposure(kPlot, contents, occupants, damage, danger);
-		AttributePlotExposure(ePlayer, occupants, damage, danger, units, cities, pEndangered, bAllVictims, NULL);
+		AttributePlotExposure(ePlayer, occupants, damage, danger, units, cities, pEndangered, enrolled);
 		if (pEndangered)
 			for (map<int, int>::const_iterator it = fightEndangered.begin(); it != fightEndangered.end(); ++it)
 				(*pEndangered)[it->first] = it->second;
@@ -1753,9 +1741,9 @@ void CvTacticalOperationalLoop::AllocatePlotExposure(PlayerTypes ePlayer, const 
 	}
 
 	// City shares already account for the projected garrison.
-	if (occupants.size() > 1 && !(pEnrolled && kPlot.isCity()))
+	if (occupants.size() > 1 && !(bFight && kPlot.isCity()))
 		AdjustStackExposure(kPlot, contents, occupants, damage, danger);
-	AttributePlotExposure(ePlayer, occupants, damage, danger, units, cities, pEndangered, bAllVictims, pEnrolled);
+	AttributePlotExposure(ePlayer, occupants, damage, danger, units, cities, pEndangered, enrolled);
 }
 
 // Appends one plot's allocations before applying the attacker's budget across the whole board.
@@ -1792,8 +1780,8 @@ struct SOperationalSharedExposurePlots
 };
 
 // Allocates occupied plots in the original order for this layout, then caps each attacker across the board.
-static void BuildOccupiedExposure(const SOperationalTurn& turn, OperationalThreatMap& units, OperationalThreatMap& cities,
-	map<int, int>* pEndangered, bool bAllVictims, const set<int>* pEnrolled = NULL, SOperationalSharedExposurePlots* pShared = NULL)
+static void BuildOccupiedExposure(SOperationalTurn& turn, OperationalThreatMap& units, OperationalThreatMap& cities,
+	bool bFight = false, SOperationalSharedExposurePlots* pShared = NULL)
 {
 	CvPlayer& kPlayer = GET_PLAYER(turn.ePlayer);
 	CvBoardPlacement board;
@@ -1803,13 +1791,14 @@ static void BuildOccupiedExposure(const SOperationalTurn& turn, OperationalThrea
 	for (CvUnit* pUnit = kPlayer.firstUnit(&iLoop); pUnit != NULL; pUnit = kPlayer.nextUnit(&iLoop))
 	{
 		CvPlot* pPlot = pUnit->plot();
-		const bool bEnrolled = pEnrolled && pEnrolled->count(pUnit->GetID()) > 0;
+		const bool bEnrolled = turn.enrolledUnits.count(pUnit->GetID()) > 0;
 		if (pUnit->isDelayedDeath() || pUnit->getDomainType() == DOMAIN_AIR || !pPlot ||
-			(!bEnrolled && (pPlot->isFriendlyCity(*pUnit) || (!bAllVictims && (pUnit->IsCivilianUnit() || pUnit->getArmyID() != -1)))) ||
+			(pPlot->isFriendlyCity(*pUnit) && !(bFight && bEnrolled)) ||
+			(!bEnrolled && (pUnit->IsCivilianUnit() || pUnit->getArmyID() != -1)) ||
 			!plots.insert(pPlot->GetPlotIndex()).second)
 			continue;
 		const int iPlot = pPlot->GetPlotIndex();
-		if (pShared && pEnrolled)
+		if (pShared && bFight)
 		{
 			map<int, SOperationalExposure>::const_iterator common = pShared->plots.find(iPlot);
 			if (common != pShared->plots.end())
@@ -1821,23 +1810,23 @@ static void BuildOccupiedExposure(const SOperationalTurn& turn, OperationalThrea
 		}
 		board.getUnitsAt(pPlot, occupants);
 		const int iRisk = turn.aiMapped[STacticalFlavors::RISK];
-		if (pShared && !pEnrolled && !pShared->HasEnrolled(turn.ePlayer, occupants))
+		if (pShared && !bFight && !pShared->HasEnrolled(turn.ePlayer, occupants))
 		{
 			SOperationalExposure& common = pShared->plots[iPlot];
 			if (pPlot->isCity())
 				CvTacticalOperationalLoop::AllocatePlotExposure(turn.ePlayer, *pPlot, occupants, iRisk,
-					units, cities, pEndangered, bAllVictims, NULL, &common);
+					units, cities, turn.enrolledUnits, &turn.endangeredUnits, false, &common);
 			else
 			{
 				CvTacticalOperationalLoop::AllocatePlotExposure(turn.ePlayer, *pPlot, occupants, iRisk,
-					common.units, common.cities, pEndangered, bAllVictims);
+					common.units, common.cities, turn.enrolledUnits, &turn.endangeredUnits);
 				AppendPlotExposure(common.units, units);
 				AppendPlotExposure(common.cities, cities);
 			}
 		}
 		else
 			CvTacticalOperationalLoop::AllocatePlotExposure(turn.ePlayer, *pPlot, occupants, iRisk,
-				units, cities, pEndangered, bAllVictims, pEnrolled);
+				units, cities, turn.enrolledUnits, &turn.endangeredUnits, bFight);
 	}
 
 	// Keep all victim IDs for recruitment and overlap; each attacker can act only so many times.
@@ -1853,9 +1842,6 @@ static void BuildOccupiedExposure(const SOperationalTurn& turn, OperationalThrea
 void CvTacticalOperationalLoop::BuildThreats(CvTacticalAI& kTactical, SOperationalTurn& turn)
 {
 	// Setup and every completed command rebuild threats before any more exposure or city danger reads.
-	turn.bSharedExposureBuilt = false;
-	turn.sharedExposure.units.clear();
-	turn.sharedExposure.cities.clear();
 	turn.cityDanger.clear();
 	turn.unitThreats.clear();
 	turn.cityThreats.clear();
@@ -1864,9 +1850,9 @@ void CvTacticalOperationalLoop::BuildThreats(CvTacticalAI& kTactical, SOperation
 	turn.cityApproach.clear();
 	turn.endangeredUnits.clear();
 	CvPlayer& kPlayer = *kTactical.m_pPlayer;
-	// Fight includes spent members, while Withdraw still uses the independent allocation.
+	// Vox Deorum: enroll members for both layouts. Only Fight counts members sheltered in a friendly city.
 	turn.preparedArmies.clear();
-	set<int> enrolled;
+	turn.enrolledUnits.clear();
 	for (size_t i = 0; i < kTactical.m_PreparedArmies.size(); i++)
 	{
 		const SOperationalPreparedArmy& order = kTactical.m_PreparedArmies[i];
@@ -1877,15 +1863,15 @@ void CvTacticalOperationalLoop::BuildThreats(CvTacticalAI& kTactical, SOperation
 		turn.preparedArmies.insert(order.iArmy);
 		for (CvUnit* pUnit = pArmy->GetFirstUnit(); pUnit; pUnit = pArmy->GetNextUnit(pUnit))
 			if (pUnit->getDomainType() != DOMAIN_AIR && !pUnit->isDelayedDeath() && !pUnit->IsDead())
-				enrolled.insert(pUnit->GetID());
+				turn.enrolledUnits.insert(pUnit->GetID());
 	}
 	if (turn.preparedArmies.empty())
-		BuildOccupiedExposure(turn, turn.unitThreats, turn.cityThreats, &turn.endangeredUnits, false);
+		BuildOccupiedExposure(turn, turn.unitThreats, turn.cityThreats);
 	else
 	{
-		SOperationalSharedExposurePlots shared(enrolled);
-		BuildOccupiedExposure(turn, turn.withdrawUnitThreats, turn.withdrawCityThreats, &turn.endangeredUnits, false, NULL, &shared);
-		BuildOccupiedExposure(turn, turn.unitThreats, turn.cityThreats, &turn.endangeredUnits, false, &enrolled, &shared);
+		SOperationalSharedExposurePlots shared(turn.enrolledUnits);
+		BuildOccupiedExposure(turn, turn.withdrawUnitThreats, turn.withdrawCityThreats, false, &shared);
+		BuildOccupiedExposure(turn, turn.unitThreats, turn.cityThreats, true, &shared);
 	}
 	int iLoop = 0;
 	const TeamTypes eTeam = kPlayer.getTeam();
@@ -2596,128 +2582,10 @@ static int ExactMarchFlags(const CvUnit& kUnit, const CvPlot& kTarget)
 	return iFlags;
 }
 
-// Returns the index of the member nearest the native rounded center.
-static size_t ArmyMarchCenter(const vector<const CvPlot*>& positions, const CvPlot* pArmyGoal)
-{
-	CvMap& kMap = GC.getMap();
-	const int iX = positions.front()->getX(), iY = positions.front()->getY();
-	int iSumX = 0, iSumY = 0;
-	for (size_t i = 1; i < positions.size(); i++)
-	{
-		int iDX = positions[i]->getX() - iX, iDY = positions[i]->getY() - iY;
-		if (kMap.isWrapX() && abs(iDX) > kMap.getGridWidth() / 2)
-			iDX += iDX > 0 ? -kMap.getGridWidth() : kMap.getGridWidth();
-		if (kMap.isWrapY() && abs(iDY) > kMap.getGridHeight() / 2)
-			iDY += iDY > 0 ? -kMap.getGridHeight() : kMap.getGridHeight();
-		iSumX += iDX;
-		iSumY += iDY;
-	}
-	const float fX = iX + iSumX / float(positions.size()), fY = iY + iSumY / float(positions.size());
-	const CvPlot* pMean = kMap.plot(static_cast<int>(fX + (fX > 0 ? 0.5f : -0.5f)), static_cast<int>(fY + (fY > 0 ? 0.5f : -0.5f)));
-	size_t iCenter = 0;
-	int iBest = INT_MAX;
-	for (size_t i = 0; pMean && i < positions.size(); i++)
-	{
-		const int iScore = plotDistance(*positions[i], *pMean) * 100 + (pArmyGoal ? plotDistance(*positions[i], *pArmyGoal) : 0);
-		if (iScore < iBest)
-		{
-			iBest = iScore;
-			iCenter = i;
-		}
-	}
-	return iCenter;
-}
-
-// A projected stop cannot split the formation or make an existing outlier worse.
-struct SOperationalFormation
-{
-	vector<CvUnit*> members;
-	vector<const CvPlot*> plots;
-	const CvPlot* pGoal;
-	size_t iCenterMember;
-	int iTolerance;
-	bool bNeedsRefresh;
-
-	// Includes members who cannot move or were omitted from admission.
-	SOperationalFormation(CvArmyAI& army, const CvAIOperation& operation, const map<int, const CvPlot*>* pStops = NULL)
-		: pGoal(NULL), iCenterMember(0), iTolerance(0), bNeedsRefresh(false)
-	{
-		Refresh(army, operation, pStops);
-	}
-
-	// Reuses the center for unchanged positions. A committed action can still change nearby occupancy.
-	void Refresh(CvArmyAI& army, const CvAIOperation& operation, const map<int, const CvPlot*>* pStops = NULL)
-	{
-		vector<CvUnit*> liveMembers;
-		ArmyMarchMembers(army, liveMembers);
-		const CvPlot* pLiveGoal = army.GetGoalPlot();
-		bool bPositionsChanged = liveMembers != members || pLiveGoal != pGoal;
-		members.swap(liveMembers);
-		pGoal = pLiveGoal;
-		plots.resize(members.size(), NULL);
-		for (size_t i = 0; i < members.size(); i++)
-		{
-			const CvPlot* pPlot = members[i]->plot();
-			if (pStops)
-			{
-				const map<int, const CvPlot*>::const_iterator it = pStops->find(members[i]->GetID());
-				if (it != pStops->end())
-					pPlot = it->second;
-			}
-			if (plots[i] != pPlot)
-			{
-				plots[i] = pPlot;
-				bPositionsChanged = true;
-			}
-		}
-		if (bPositionsChanged && !plots.empty())
-			iCenterMember = ArmyMarchCenter(plots, pGoal);
-		iTolerance = plots.empty() ? 0 : operation.GetGatherTolerance(&army, GC.getMap().plotByIndex(plots[iCenterMember]->GetPlotIndex()));
-		bNeedsRefresh = false;
-	}
-
-	// Uses the same center member before and after the stop so a center change cannot create an outlier.
-	bool Allows(const CvUnit& unit, const CvPlot& stop) const
-	{
-		const vector<CvUnit*>::const_iterator it = std::find(members.begin(), members.end(), &unit);
-		if (it == members.end())
-			return false;
-		const size_t iUnit = it - members.begin();
-		if (plots[iUnit] == &stop)
-			return true;
-		const CvPlot& center = *plots[iCenterMember];
-		const CvPlot& nextCenter = iUnit == iCenterMember ? stop : center;
-		for (size_t i = 0; i < plots.size(); i++)
-			if (plotDistance(i == iUnit ? stop : *plots[i], nextCenter) > std::max(iTolerance, plotDistance(*plots[i], center)))
-				return false;
-		return true;
-	}
-};
-
 // Keeps an embarked member of a combined army on water at a March stop, or lets it hold.
 static bool AllowsArmyMarchStop(const CvUnit& unit, const CvPlot& stop, const CvArmyAI& army)
 {
 	return unit.plot() == &stop || army.GetType() != ARMY_TYPE_COMBINED || !unit.isEmbarked() || stop.isWater();
-}
-
-// Finds the last stop before the formation would split.
-static CvPlot* FormationPathStop(const CvUnit& unit, const CvPathNodeArray& path, CvPlot* pStop,
-	const SOperationalFormation& formation)
-{
-	if (!pStop || pStop == unit.plot())
-		return pStop;
-	CvPlot* pBest = NULL;
-	for (size_t i = 0; i < path.size(); i++)
-	{
-		CvPlot* pPlot = path.GetPlotByIndex(static_cast<int>(i));
-		if (!formation.Allows(unit, *pPlot))
-			break;
-		if (pPlot != unit.plot() && (pPlot == pStop || unit.canEndTurnAtPlot(pPlot)))
-			pBest = pPlot;
-		if (pPlot == pStop)
-			break;
-	}
-	return pBest;
 }
 
 // Returns the prepared corridor tile nearest to the unit's plot.
@@ -2774,16 +2642,9 @@ static void ObserveMarchContacts(const SOperationalTurn& turn, map<OperationalEx
 // Finds a unit's order in the checked Withdraw roster.
 static const SOperationalMarch* FindWithdrawOrder(const vector<SOperationalMarch>& marches, int iUnit)
 {
-	const SOperationalMarch key = {iUnit, -1, -1, 0};
+	const SOperationalMarch key = {iUnit, -1, -1};
 	const vector<SOperationalMarch>::const_iterator it = std::lower_bound(marches.begin(), marches.end(), key);
 	return it != marches.end() && it->iUnitID == iUnit ? &*it : NULL;
-}
-
-// Gets the exact stop for a unit in a checked Withdraw.
-static CvPlot* FindWithdrawStop(const vector<SOperationalMarch>& marches, int iUnit)
-{
-	const SOperationalMarch* pOrder = FindWithdrawOrder(marches, iUnit);
-	return pOrder ? GC.getMap().plotByIndex(pOrder->iStop) : NULL;
 }
 
 // Locates a participant's enrolled army.
@@ -2798,145 +2659,17 @@ static bool AllowsArmyOcean(const CvPlot& plot, CvArmyAI& army)
 	return !plot.isDeepWater() || !(ArmyMarchRouteFlags(army) & CvUnit::MOVEFLAG_NO_OCEAN);
 }
 
-// Vox Deorum: records the live army limits and any checked Withdraw order for a participant.
-static RequestCommandUnitRecord MakeCommandUnitRecord(const CvUnit& unit, CvArmyAI* pArmy, const SOperationalMarch* pOrder)
+// Vox Deorum: records the live army limits for a Gather participant.
+static RequestCommandUnitRecord MakeCommandUnitRecord(const CvUnit& unit, CvArmyAI& army)
 {
 	RequestCommandUnitRecord row = { 0 };
 	row.owner = static_cast<i8>(unit.getOwner());
 	row.unitId = unit.GetID();
-	row.armyId = pArmy ? pArmy->GetID() : -1;
-	row.armyCannotCrossOcean = pArmy && (ArmyMarchRouteFlags(*pArmy) & CvUnit::MOVEFLAG_NO_OCEAN) ? 1 : 0;
-	row.armyIsCombined = pArmy && pArmy->GetType() == ARMY_TYPE_COMBINED ? 1 : 0;
-	row.orderedPlotIndex = pOrder ? static_cast<i16>(pOrder->iStop) : -1;
-	row.orderedPathFlags = pOrder ? static_cast<u32>(pOrder->iMoveFlags) : 0;
+	row.armyId = army.GetID();
+	row.armyCannotCrossOcean = (ArmyMarchRouteFlags(army) & CvUnit::MOVEFLAG_NO_OCEAN) ? 1 : 0;
+	row.armyIsCombined = army.GetType() == ARMY_TYPE_COMBINED ? 1 : 0;
 	return row;
 }
-
-// Replays a checked Withdraw while the live formation still permits its path.
-struct SOperationalWithdrawGate : STacticalMovementGate
-{
-	const SOperationalTurn& turn;
-	const vector<SOperationalMarch>& withdrawStops;
-	const set<int>& admitted;
-	typedef map<int, SOperationalFormation> ArmyFormations;
-	mutable ArmyFormations formations;
-
-	// Borrows the checked orders and the admitted roster.
-	SOperationalWithdrawGate(const SOperationalTurn& kTurn, const vector<SOperationalMarch>& stops, const set<int>& units)
-		: STacticalMovementGate(true), turn(kTurn), withdrawStops(stops), admitted(units) {}
-
-	// Replays the checked path flags.
-	virtual int MoveFlags(const CvUnit& unit) const
-	{
-		const SOperationalMarch* pOrder = FindWithdrawOrder(withdrawStops, unit.GetID());
-		return pOrder ? pOrder->iMoveFlags : 0;
-	}
-
-private:
-	// Shares the live formation across route checks until another action commits.
-	const SOperationalFormation* FindFormation(CvArmyAI& army) const
-	{
-		const CvAIOperation* pOperation = GET_PLAYER(turn.ePlayer).getAIOperation(army.GetOperationID());
-		if (!pOperation)
-			return NULL;
-		ArmyFormations::iterator it = formations.find(army.GetID());
-		if (it == formations.end())
-			it = formations.insert(make_pair(army.GetID(), SOperationalFormation(army, *pOperation))).first;
-		else if (it->second.bNeedsRefresh)
-			it->second.Refresh(army, *pOperation);
-		return &it->second;
-	}
-
-public:
-	// Gives each search attempt the checked stops that are still allowed.
-	virtual void BuildStops(const vector<CvUnit*>& units, TacticalUnitStops& stops) const
-	{
-		for (size_t i = 0; i < units.size(); i++)
-		{
-			const CvUnit& unit = *units[i];
-			set<int>& permitted = stops[unit.GetID()];
-			permitted.insert(unit.plot()->GetPlotIndex());
-			const CvPlot* pStop = FindWithdrawStop(withdrawStops, unit.GetID());
-			if (pStop && Allows(unit, *pStop, true))
-				permitted.insert(pStop->GetPlotIndex());
-		}
-	}
-
-	// Vox Deorum: records checked orders and the full live formation used to test them.
-	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits,
-		vector<RequestWithdrawArmyRecord>& armies, vector<RequestWithdrawMemberRecord>& members) const
-	{
-		set<int> seenArmies;
-		for (size_t i = 0; i < units.size(); i++)
-		{
-			const CvUnit& unit = *units[i];
-			if (unit.getOwner() != turn.ePlayer)
-				continue;
-			const SOperationalMarch* pOrder = FindWithdrawOrder(withdrawStops, unit.GetID());
-			CvArmyAI* pArmy = PreparedArmyForUnit(turn, unit);
-			if (pOrder || pArmy)
-				commandUnits.push_back(MakeCommandUnitRecord(unit, pArmy, pOrder));
-			if (!pArmy || !seenArmies.insert(pArmy->GetID()).second)
-				continue;
-			const SOperationalFormation* pFormation = FindFormation(*pArmy);
-			if (!pFormation)
-				continue;
-			// Vox Deorum: use the same operation and army inputs as the formation refresh.
-			const CvAIOperation* pOperation = GET_PLAYER(turn.ePlayer).getAIOperation(pArmy->GetOperationID());
-			if (!pOperation)
-				continue;
-
-			RequestWithdrawArmyRecord army = { 0 };
-			army.armyId = pArmy->GetID();
-			army.goalPlotIndex = pFormation->pGoal ? static_cast<i16>(pFormation->pGoal->GetPlotIndex()) : -1;
-			army.formationTolerance = static_cast<u8>(pFormation->iTolerance);
-			army.filledSlotCount = static_cast<u16>(pArmy->GetNumSlotsFilled());
-			army.operationIsNaval = pOperation->IsNavalOperation();
-			army.armyIsAllOceanGoing = pArmy->IsAllOceanGoing();
-			army.memberRangeFirst = static_cast<u32>(members.size());
-			army.memberRangeCount = static_cast<u32>(pFormation->members.size());
-			for (size_t memberIndex = 0; memberIndex < pFormation->members.size(); memberIndex++)
-			{
-				const CvUnit& member = *pFormation->members[memberIndex];
-				RequestWithdrawMemberRecord row = { 0 };
-				row.owner = static_cast<i8>(member.getOwner());
-				row.unitId = member.GetID();
-				members.push_back(row);
-			}
-			armies.push_back(army);
-		}
-		return VOX_RL_SEARCH_COMMAND_WITHDRAW;
-	}
-
-	// Validates an order after previous actions have committed. The formation applies only at the stop, as in the search;
-	// the plots passed on the way are checked for ocean only.
-	virtual bool Allows(const CvUnit& unit, const CvPlot& stop, bool bEndpoint) const
-	{
-		if (admitted.count(unit.GetID()) == 0)
-			return false;
-		if (unit.plot() == &stop)
-			return true;
-		if (bEndpoint && FindWithdrawStop(withdrawStops, unit.GetID()) != &stop)
-			return false;
-		CvArmyAI* pArmy = PreparedArmyForUnit(turn, unit);
-		if (!pArmy)
-			return true;
-		if (!AllowsArmyOcean(stop, *pArmy))
-			return false;
-		if (!bEndpoint)
-			return true;
-		const SOperationalFormation* pFormation = FindFormation(*pArmy);
-		return pFormation && pFormation->Allows(unit, stop);
-	}
-
-	// Rechecks the formation after an action changes the board.
-	virtual bool AfterAction()
-	{
-		for (ArmyFormations::iterator it = formations.begin(); it != formations.end(); ++it)
-			it->second.bNeedsRefresh = true;
-		return false;
-	}
-};
 
 // Applies the army's route limits and yields Gather on a newly revealed threat.
 struct SOperationalMarchGate : STacticalMovementGate
@@ -2953,7 +2686,7 @@ struct SOperationalMarchGate : STacticalMovementGate
 	// Borrows the order and remembers contacts already known when March starts.
 	SOperationalMarchGate(const SOperationalTurn& kTurn, SOperationalCommandRecord& record, const CvPlot& target,
 		const vector<CvPlot*>* pCorridor, const set<int>& units)
-		: STacticalMovementGate(false), turn(kTurn), command(record), waypoint(target), pMarchCorridor(pCorridor), admitted(units)
+		: turn(kTurn), command(record), waypoint(target), pMarchCorridor(pCorridor), admitted(units)
 	{
 		for (size_t i = 0; i < turn.battlefields.size(); i++)
 		{
@@ -2979,15 +2712,14 @@ struct SOperationalMarchGate : STacticalMovementGate
 	}
 
 	// Vox Deorum: records the prepared army limits that Gather uses for routes and stops.
-	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits,
-		vector<RequestWithdrawArmyRecord>& /*armies*/, vector<RequestWithdrawMemberRecord>& /*members*/) const
+	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits) const
 	{
 		for (size_t i = 0; i < units.size(); i++)
 		{
 			const CvUnit& unit = *units[i];
 			CvArmyAI* pArmy = unit.getOwner() == turn.ePlayer ? PreparedArmyForUnit(turn, unit) : NULL;
 			if (pArmy)
-				commandUnits.push_back(MakeCommandUnitRecord(unit, pArmy, NULL));
+				commandUnits.push_back(MakeCommandUnitRecord(unit, *pArmy));
 		}
 		return VOX_RL_SEARCH_COMMAND_GATHER;
 	}
@@ -3801,18 +3533,15 @@ void CvTacticalOperationalLoop::EstimateReinforce(CvTacticalAI& kTactical, const
 	field.fReinforceEstimate = ScoreReinforce(turn, field);
 }
 
-// Selects the exposure layout before omitted recruits or projected stops change it.
-static const OperationalThreatMap& ExposureLayout(const SOperationalTurn& turn, bool bCity,
-	bool bIndependentWithdraw, bool bSharedLayout = false)
+// Vox Deorum: selects the Withdraw layout, which excludes units sheltered in friendly cities.
+static const OperationalThreatMap& WithdrawExposureLayout(const SOperationalTurn& turn, bool bCity)
 {
-	if (bSharedLayout)
-		return bCity ? turn.sharedExposure.cities : turn.sharedExposure.units;
-	if (bIndependentWithdraw && !turn.preparedArmies.empty())
-		return bCity ? turn.withdrawCityThreats : turn.withdrawUnitThreats;
-	return bCity ? turn.cityThreats : turn.unitThreats;
+	if (turn.preparedArmies.empty())
+		return bCity ? turn.cityThreats : turn.unitThreats;
+	return bCity ? turn.withdrawCityThreats : turn.withdrawUnitThreats;
 }
 
-// Collects the local combat units and enrolled formations threatened at this battlefield.
+// Collects local combat units and individual army members threatened at this battlefield.
 // Recruits are sorted by ID; spent units, friendly city holders and civilian operations cannot leave.
 void CvTacticalOperationalLoop::GatherWithdrawRecruits(CvTacticalAI& kTactical, const SOperationalTurn& turn,
 	const SOperationalBattlefield& field, const SOperationalLocalSet& local, vector<CvUnit*>& vRecruits)
@@ -3821,10 +3550,7 @@ void CvTacticalOperationalLoop::GatherWithdrawRecruits(CvTacticalAI& kTactical, 
 	if (field.eCenter == OPERATIONAL_CENTER_OUR_CITY)
 		return;
 
-	// Shared Fight eligibility does not change independent Withdraw recruitment.
-	const bool bArmyThreats = !turn.preparedArmies.empty();
 	set<int> candidates;
-	set<int> threatenedArmies;
 	const bool bCity = field.eCenter == OPERATIONAL_CENTER_ENEMY_CITY;
 	const CvCity* pCity = bCity && field.eOwner != NO_PLAYER ? GET_PLAYER(field.eOwner).getCity(field.iTargetID) : NULL;
 	const CvUnit* pGarrison = pCity ? pCity->GetGarrisonedUnit() : NULL;
@@ -3833,31 +3559,13 @@ void CvTacticalOperationalLoop::GatherWithdrawRecruits(CvTacticalAI& kTactical, 
 		const bool bCityThreat = i == 0 && bCity;
 		const pair<int, int> key = i == 0 ? make_pair(static_cast<int>(field.eOwner), field.iTargetID) :
 			make_pair(static_cast<int>(pGarrison->getOwner()), pGarrison->GetID());
-		const OperationalThreatMap& independent = ExposureLayout(turn, bCityThreat, true);
-		const OperationalThreatMap::const_iterator it = independent.find(key);
-		if (it != independent.end())
+		const OperationalThreatMap& threats = WithdrawExposureLayout(turn, bCityThreat);
+		const OperationalThreatMap::const_iterator it = threats.find(key);
+		if (it != threats.end())
 			candidates.insert(it->second.vUnitIDs.begin(), it->second.vUnitIDs.end());
-		if (!bArmyThreats)
-			continue;
-		const OperationalThreatMap& shared = bCityThreat ? turn.cityThreats : turn.unitThreats;
-		const OperationalThreatMap::const_iterator threat = shared.find(key);
-		if (threat != shared.end())
-			for (size_t j = 0; j < threat->second.vUnitIDs.size(); j++)
-			{
-				const CvUnit* pUnit = kTactical.m_pPlayer->getUnit(threat->second.vUnitIDs[j]);
-				if (pUnit && turn.preparedArmies.count(pUnit->getArmyID()) > 0)
-					threatenedArmies.insert(pUnit->getArmyID());
-			}
 	}
-	for (set<int>::const_iterator it = threatenedArmies.begin(); it != threatenedArmies.end(); ++it)
-	{
-		CvArmyAI* pArmy = kTactical.m_pPlayer->getArmyAI(*it);
-		vector<CvUnit*> members;
-		if (pArmy)
-			ArmyMarchMembers(*pArmy, members);
-		for (size_t i = 0; i < members.size(); i++)
-			candidates.insert(members[i]->GetID());
-	}
+	// Vox Deorum: a prepared member joins only if this battlefield threatens that unit.
+	const set<int> threatened(candidates);
 	for (size_t i = 0; i < local.vStrength.size(); i++)
 		candidates.insert(local.vStrength[i]->GetID());
 
@@ -3880,9 +3588,10 @@ void CvTacticalOperationalLoop::GatherWithdrawRecruits(CvTacticalAI& kTactical, 
 	for (set<int>::const_iterator it = candidates.begin(); it != candidates.end(); ++it)
 	{
 		CvUnit* pUnit = kTactical.m_pPlayer->getUnit(*it);
-		if (!pUnit || pUnit->isDelayedDeath() || !pUnit->IsCombatUnit() ||
+		if (!pUnit || pUnit->isDelayedDeath() || pUnit->IsDead() || !pUnit->IsCombatUnit() ||
 			(pUnit->getDomainType() != DOMAIN_LAND && pUnit->getDomainType() != DOMAIN_SEA) ||
-			(pUnit->getArmyID() == -1 ? turn.startRoster.count(*it) == 0 : threatenedArmies.count(pUnit->getArmyID()) == 0) ||
+			(pUnit->getArmyID() == -1 ? turn.startRoster.count(*it) == 0 :
+				turn.enrolledUnits.count(*it) == 0 || threatened.count(*it) == 0) ||
 			!pUnit->canMove() ||
 			!pUnit->plot() || pUnit->plot()->isFriendlyCity(*pUnit) || IsHeldGarrison(pUnit) ||
 			turn.withdrawnUnits.count(*it) > 0)
@@ -3893,19 +3602,12 @@ void CvTacticalOperationalLoop::GatherWithdrawRecruits(CvTacticalAI& kTactical, 
 
 // Compares signed capped exposure after omitting recruits or projecting stops.
 double CvTacticalOperationalLoop::ExposureSaved(const SOperationalTurn& turn, const vector<SOperationalMarch>& marches,
-	bool bProjectStops, bool bFormationWithdraw)
+	bool bProjectStops)
 {
 	if (marches.empty())
 		return 0.0;
 	set<int> replaced;
 	OperationalThreatMap unitChanges, cityChanges;
-	// Compare the whole occupied board when the formation can pass attacks to other units.
-	const bool bSharedLayout = bFormationWithdraw && bProjectStops;
-	if (bSharedLayout && !turn.bSharedExposureBuilt)
-	{
-		BuildOccupiedExposure(turn, turn.sharedExposure.units, turn.sharedExposure.cities, NULL, true);
-		turn.bSharedExposureBuilt = true;
-	}
 	if (bProjectStops)
 	{
 		CvPlayer& kPlayer = GET_PLAYER(turn.ePlayer);
@@ -3919,7 +3621,7 @@ double CvTacticalOperationalLoop::ExposureSaved(const SOperationalTurn& turn, co
 			if (!pUnit || !pUnit->plot() || !pStop)
 				continue;
 			vector<SPlacedUnit>& incoming = arrivals[marches[i].iStop];
-			// Withdraw commits to exact stops that must fit together.
+			// Vox Deorum: count only arrivals that fit when projecting exposure.
 			if (!FitsMarchStop(*pUnit, pStop, incoming))
 				continue;
 			moving.insert(marches[i].iUnitID);
@@ -3951,7 +3653,7 @@ double CvTacticalOperationalLoop::ExposureSaved(const SOperationalTurn& turn, co
 			projected.insert(projected.end(), incoming.begin(), incoming.end());
 			if (!projected.empty())
 				AllocatePlotExposure(turn.ePlayer, *pPlot, projected, turn.aiMapped[STacticalFlavors::RISK], unitChanges, cityChanges,
-					NULL, bSharedLayout);
+					turn.enrolledUnits);
 		}
 	}
 	else
@@ -3961,7 +3663,7 @@ double CvTacticalOperationalLoop::ExposureSaved(const SOperationalTurn& turn, co
 	double fSaved = 0.0;
 	for (int iKind = 0; iKind < 2; iKind++)
 	{
-		const OperationalThreatMap& before = ExposureLayout(turn, iKind == 1, !bFormationWithdraw, bSharedLayout);
+		const OperationalThreatMap& before = WithdrawExposureLayout(turn, iKind == 1);
 		OperationalThreatMap& after = iKind == 0 ? unitChanges : cityChanges;
 		for (OperationalThreatMap::const_iterator it = before.begin(); it != before.end(); ++it)
 		{
@@ -4034,14 +3736,12 @@ void CvTacticalOperationalLoop::EstimateWithdraw(CvTacticalAI& kTactical, const 
 		return;
 
 	vector<SOperationalMarch> recruits;
-	bool bFormationWithdraw = false;
 	for (size_t i = 0; i < vRecruits.size(); i++)
 	{
-		SOperationalMarch recruit = {vRecruits[i]->GetID(), -1, -1, 0};
+		SOperationalMarch recruit = {vRecruits[i]->GetID(), -1, -1};
 		recruits.push_back(recruit);
-		bFormationWithdraw |= vRecruits[i]->getArmyID() != -1;
 	}
-	field.fWithdrawExposure = std::max(0.0, ExposureSaved(turn, recruits, false, bFormationWithdraw));
+	field.fWithdrawExposure = std::max(0.0, ExposureSaved(turn, recruits, false));
 	// A Reinforce that scores on realized stake supplies s+ from the larger of the fight's share and the projected
 	// share, so a lower projection cannot raise the Withdraw priority.
 	field.fWithdrawShare = ExposureShareWithHelp(field);
@@ -5262,30 +4962,6 @@ eOperationalCheckResult CvTacticalOperationalLoop::CheckArmyMarch(CvTacticalAI& 
 	return eResult;
 }
 
-// Reads a plot's danger with the defenders that would actually be there. Both plots use the same
-// allocation, so the held plot and the route stop compare on one measure whether or not they are shared.
-static int WithdrawStopDanger(const SOperationalTurn& turn, const CvUnit& unit, const CvPlot& stop,
-	const map<int, const CvPlot*>& planned, const vector<SPlacedUnit>& incoming)
-{
-	CvBoardPlacement board;
-	vector<SPlacedUnit> occupants;
-	board.getUnitsAt(&stop, occupants);
-	for (vector<SPlacedUnit>::iterator it = occupants.begin(); it != occupants.end(); )
-		if (it->pUnit == &unit || (it->pUnit->getOwner() == turn.ePlayer && planned.count(it->pUnit->GetID()) > 0))
-			it = occupants.erase(it);
-		else
-			++it;
-	occupants.insert(occupants.end(), incoming.begin(), incoming.end());
-	occupants.push_back(SPlacedUnit(&unit, &stop, 0, stop.needsEmbarkation(&unit) && unit.CanEverEmbark()));
-	OperationalThreatMap units, cities;
-	map<int, int> danger;
-	CvTacticalOperationalLoop::AllocatePlotExposure(turn.ePlayer, stop, occupants, turn.aiMapped[STacticalFlavors::RISK],
-		units, cities, &danger, true);
-	// No entry means the plot has no danger sources.
-	const map<int, int>::const_iterator it = danger.find(unit.GetID());
-	return it != danger.end() ? it->second : 0;
-}
-
 // A Withdraw moves its most damaged units first, leaving civilians last so they keep their cover longest.
 struct PrOperationalSortWithdraw
 {
@@ -5301,65 +4977,11 @@ struct PrOperationalSortWithdraw
 	}
 };
 
-// Picks legal first-turn stops in movement order, counting the other members even when they must hold.
-static void GetWithdrawStops(CvTacticalAI& tactical, const SOperationalTurn& turn, const SOperationalBattlefield& field,
-	const vector<CvUnit*>& recruits, bool bFormationWithdraw, vector<SOperationalMarch>& marches)
-{
-	marches.clear();
-	vector<CvUnit*> ordered(recruits);
-	if (bFormationWithdraw)
-		std::stable_sort(ordered.begin(), ordered.end(), PrOperationalSortWithdraw());
-	map<int, const CvPlot*> planned;
-	map<int, vector<SPlacedUnit> > arrivals;
-	CvPlayer& player = GET_PLAYER(turn.ePlayer);
-	for (size_t i = 0; i < ordered.size(); i++)
-	{
-		CvUnit& unit = *ordered[i];
-		const int iDestination = field.aiWithdrawDestination[unit.getDomainType() == DOMAIN_SEA ? 1 : 0];
-		CvPlot* pDestination = iDestination < 0 ? NULL : GC.getMap().plotByIndex(iDestination);
-		CvArmyAI* pArmy = bFormationWithdraw ? player.getArmyAI(unit.getArmyID()) : NULL;
-		const CvAIOperation* pOperation = pArmy ? player.getAIOperation(pArmy->GetOperationID()) : NULL;
-		const bool bArmyRoute = pArmy && pOperation;
-		CvPlot* pStop = CvTacticalOperationalLoop::CanMarch(tactical, &unit, pDestination, true, bArmyRoute);
-		// Replay the checked stop exactly, with ocean limits only for a live army route.
-		const int iMoveFlags = bFormationWithdraw && pStop ?
-			(ExactMarchFlags(unit, *pStop) & ~CvUnit::MOVEFLAG_APPROX_TARGET_NATIVE_DOMAIN) |
-				(bArmyRoute ? ArmyMarchRouteFlags(*pArmy) : 0) : 0;
-		if (bArmyRoute)
-		{
-			const SOperationalFormation formation(*pArmy, *pOperation, &planned);
-			pStop = FormationPathStop(unit, unit.GetLastPath(), pStop, formation);
-			const int iHoldDanger = WithdrawStopDanger(turn, unit, *unit.plot(), planned, arrivals[unit.plot()->GetPlotIndex()]);
-			const int iDangerLimit = unit.IsCanAttack() && unit.AI_getUnitAIType() != UNITAI_CITY_BOMBARD ? unit.GetCurrHitPoints() / 2 : 0;
-			if (pStop)
-			{
-				const vector<SPlacedUnit>& incoming = arrivals[pStop->GetPlotIndex()];
-				const int iDanger = WithdrawStopDanger(turn, unit, *pStop, planned, incoming);
-				if (iDanger > iDangerLimit && (iDanger >= iHoldDanger || iDanger >= unit.GetCurrHitPoints()))
-					pStop = NULL;
-			}
-		}
-
-		if (!pStop || pStop == unit.plot() || (bFormationWithdraw && !FitsMarchStop(unit, pStop, arrivals[pStop->GetPlotIndex()])))
-			continue;
-		if (bFormationWithdraw)
-		{
-			arrivals[pStop->GetPlotIndex()].push_back(SPlacedUnit(&unit, pStop, 0, pStop->needsEmbarkation(&unit) && unit.CanEverEmbark()));
-			planned[unit.GetID()] = pStop;
-		}
-		const SOperationalMarch march = {unit.GetID(), pDestination ? iDestination : pStop->GetPlotIndex(), pStop->GetPlotIndex(), iMoveFlags};
-		marches.push_back(march);
-	}
-	if (bFormationWithdraw)
-		std::sort(marches.begin(), marches.end());
-}
-
 // Finds each domain's destination and scores the legal first-turn stops, keeping recruits in ID order.
 eOperationalCheckResult CvTacticalOperationalLoop::CheckWithdraw(CvTacticalAI& kTactical, const SOperationalTurn& turn,
-	SOperationalBattlefield& field, vector<SOperationalMarch>& marches, bool& bFormationWithdraw)
+	SOperationalBattlefield& field, vector<SOperationalMarch>& marches)
 {
 	marches.clear();
-	bFormationWithdraw = false;
 	// A permitted-menu host can request any offer, so reject a disabled switch or our own city before gathering.
 	if (turn.weights.afConstant[OPERATIONAL_CONSTANT_WITHDRAW_ENABLED] == 0.0 ||
 		field.eCenter == OPERATIONAL_CENTER_OUR_CITY)
@@ -5382,10 +5004,7 @@ eOperationalCheckResult CvTacticalOperationalLoop::CheckWithdraw(CvTacticalAI& k
 		return OPERATIONAL_CHECK_NO_RECRUITS;
 	bool abDomain[2] = {false, false};
 	for (size_t i = 0; i < vRecruits.size(); i++)
-	{
 		abDomain[vRecruits[i]->getDomainType() == DOMAIN_SEA ? 1 : 0] = true;
-		bFormationWithdraw |= vRecruits[i]->getArmyID() != -1;
-	}
 	// A flood leaves only a plot its domain can stand on, so a land flood starts at a water battlefield only
 	// from a recruit's plot, and a sea flood at an inland battlefield likewise.
 	const bool abSuitable[2] = {!pTarget->isWater(),
@@ -5422,9 +5041,21 @@ eOperationalCheckResult CvTacticalOperationalLoop::CheckWithdraw(CvTacticalAI& k
 				iDomain == 0 ? DOMAIN_LAND : DOMAIN_SEA);
 	}
 
-	GetWithdrawStops(kTactical, turn, field, vRecruits, bFormationWithdraw, marches);
+	// Vox Deorum: check each recruit's first stop independently, in recruit ID order.
+	for (size_t i = 0; i < vRecruits.size(); i++)
+	{
+		CvUnit* pUnit = vRecruits[i];
+		const int iDestination = field.aiWithdrawDestination[pUnit->getDomainType() == DOMAIN_SEA ? 1 : 0];
+		CvPlot* pDestination = iDestination < 0 ? NULL : GC.getMap().plotByIndex(iDestination);
+		const CvPlot* pStop = CanMarch(kTactical, pUnit, pDestination, true);
+		if (pStop)
+		{
+			const SOperationalMarch march = {pUnit->GetID(), iDestination, pStop->GetPlotIndex()};
+			marches.push_back(march);
+		}
+	}
 	const double fBefore = field.fWithdrawEstimate;
-	field.fWithdrawExposure = std::max(0.0, ExposureSaved(turn, marches, true, bFormationWithdraw));
+	field.fWithdrawExposure = std::max(0.0, ExposureSaved(turn, marches, true));
 	field.fWithdrawEstimate = WithdrawPriority(turn, field, field.fWithdrawExposure, field.fWithdrawShare);
 	if (field.fWithdrawEstimate <= 0.0)
 		return OPERATIONAL_CHECK_NO_REACHABLE;
@@ -5560,7 +5191,7 @@ struct SOperationalMarchReportMerge
 // Validates the selected army's order, then admits and positions units by destination.
 void CvTacticalOperationalLoop::ExecuteMarch(CvTacticalAI& kTactical, const SOperationalTurn& turn,
 	const SOperationalBattlefield& field, const vector<SOperationalMarch>& withdraw, SOperationalCommandRecord& record,
-	bool bFormationWithdraw, bool& bArmyMarchOrderChanged)
+	bool& bArmyMarchOrderChanged)
 {
 	const bool bWithdraw = record.eKind == OPERATIONAL_KIND_WITHDRAW;
 	const bool bArmyMarch = record.eKind == OPERATIONAL_KIND_ARMY_MARCH;
@@ -5627,23 +5258,14 @@ void CvTacticalOperationalLoop::ExecuteMarch(CvTacticalAI& kTactical, const SOpe
 		if (!bWithdraw)
 			groups[field.iPlotIndex].push_back(iUnitID);
 	}
-	vector<SOperationalMarch> checkedSubset;
-	const vector<SOperationalMarch>* pStops = bFormationWithdraw ? &withdraw : NULL;
-	if (bFormationWithdraw && vUnits.size() != withdraw.size())
-	{
-		// Omitted members hold when the remaining detachment checks its formation again.
-		GetWithdrawStops(kTactical, turn, field, vUnits, true, checkedSubset);
-		pStops = &checkedSubset;
-	}
 	if (bWithdraw)
 	{
-		const vector<SOperationalMarch>& legal = pStops ? *pStops : withdraw;
 		vector<SOperationalMarch> admitted;
 		record.vSelected.clear();
 		for (size_t i = 0; i < vUnits.size(); i++)
 		{
 			const int iUnitID = vUnits[i]->GetID();
-			const SOperationalMarch* march = FindWithdrawOrder(legal, iUnitID);
+			const SOperationalMarch* march = FindWithdrawOrder(withdraw, iUnitID);
 			if (!march)
 				continue;
 			admitted.push_back(*march);
@@ -5659,7 +5281,7 @@ void CvTacticalOperationalLoop::ExecuteMarch(CvTacticalAI& kTactical, const SOpe
 		{
 			// Admission can reorder the search roster. Keep the same ID tie break when projecting its stops.
 			std::sort(admitted.begin(), admitted.end());
-			record.fWithdrawExposure = std::max(0.0, ExposureSaved(turn, admitted, true, bFormationWithdraw));
+			record.fWithdrawExposure = std::max(0.0, ExposureSaved(turn, admitted, true));
 		}
 		record.fEstimate = WithdrawPriority(turn, field, record.fWithdrawExposure, record.fWithdrawShare);
 	}
@@ -5697,7 +5319,7 @@ void CvTacticalOperationalLoop::ExecuteMarch(CvTacticalAI& kTactical, const SOpe
 		{
 			record.bSearchRan = true;
 			const eOperationalPositionResult result = PositionUnitsAroundTarget(kTactical, vUnits, pDestination, eCounterpart,
-				record.engagement, turn, record, pStops, bArmyMarch ? &order->vMarchCorridor : NULL);
+				record.engagement, turn, record, bArmyMarch ? &order->vMarchCorridor : NULL);
 			if (bArmyMarch)
 				record.bSearchRan = record.engagement.iAttempts > 0;
 			if (result == OPERATIONAL_POSITION_YIELDED)
@@ -5708,7 +5330,7 @@ void CvTacticalOperationalLoop::ExecuteMarch(CvTacticalAI& kTactical, const SOpe
 			SOperationalEngagementReport search;
 			SOperationalMarchReportMerge merge(record.engagement, search);
 			PositionUnitsAroundTarget(kTactical, vUnits, pDestination, eCounterpart, search, turn, record,
-				pStops, bArmyMarch ? &order->vMarchCorridor : NULL);
+				bArmyMarch ? &order->vMarchCorridor : NULL);
 		}
 	}
 	if (bWithdraw)
@@ -5731,7 +5353,7 @@ void CvTacticalOperationalLoop::ExecuteCampClaim(CvTacticalAI& kTactical, const 
 	record.vSelected.push_back(iUnit);
 	CvPlot* pCamp = GC.getMap().plotByIndex(field.iPlotIndex);
 	CvPlot* pStop = record.eKind == OPERATIONAL_KIND_REINFORCE
-		? CanMarch(kTactical, pUnit, pCamp, false, false, field.iCampTurns) : pCamp;
+		? CanMarch(kTactical, pUnit, pCamp, false, field.iCampTurns) : pCamp;
 	if (!pStop || pStop == pUnit->plot())
 		return;
 	map<int, int> startPlots;
@@ -6427,7 +6049,7 @@ bool CvTacticalOperationalLoop::ExecuteEngagement(PlayerTypes ePlayer, vector<Cv
 	if (vUnits.empty() || !pTarget)
 		return false;
 	report.bTiming = pTurn ? pTurn->bTiming : (GC.getLogging() && GC.getAILogging());
-	// Map the same embarked participants that the search will consider.
+	// Vox Deorum: match Gather's extra admission for embarked units in the search.
 	GatherSearchPlotZones(vUnits, pTarget, bTargetDistanceRelevant, report.zonePlots, pMovement != NULL);
 	const int iOperation = eKind == OPERATIONAL_KIND_ARMY_MARCH && pCommand ? pCommand->iOperation : VoxRlCurrentOperationId(ePlayer);
 	// The command offset is the kind's base row plus, for a fight or Reinforce, the offsets from its situation.
@@ -6509,19 +6131,18 @@ static vector<STacticalAssignment> SearchEngagementAttempt(PlayerTypes ePlayer, 
 		false, 0, flavors, eSearchIntent == kSearchIntentWithdraw);
 }
 
-// Vox Deorum: stages fresh causes for one attempt, including an empty set when it has no gate.
-static void CaptureSearchCommandRules(PlayerTypes ePlayer, const vector<CvUnit*>& units, const STacticalMovementGate* pMovement)
+// Vox Deorum: records Gather limits or labels an unrestricted Withdraw with empty rules.
+static void CaptureSearchCommandRules(PlayerTypes ePlayer, const vector<CvUnit*>& units, SearchIntent eSearchIntent,
+	const STacticalMovementGate* pMovement)
 {
 	VoxRlCapture& capture = VoxRlCapture::GetInstance();
 	if (!capture.IsObserving(ePlayer))
 		return;
 
 	vector<RequestCommandUnitRecord> commandUnits;
-	vector<RequestWithdrawArmyRecord> armies;
-	vector<RequestWithdrawMemberRecord> members;
-	const VoxRlSearchCommandKind kind = pMovement ? pMovement->GetCommandRules(units, commandUnits, armies, members)
-		: VOX_RL_SEARCH_COMMAND_NONE;
-	capture.SetSearchCommandRules(kind, commandUnits, armies, members);
+	const VoxRlSearchCommandKind kind = pMovement ? pMovement->GetCommandRules(units, commandUnits)
+		: eSearchIntent == kSearchIntentWithdraw ? VOX_RL_SEARCH_COMMAND_WITHDRAW : VOX_RL_SEARCH_COMMAND_NONE;
+	capture.SetSearchCommandRules(kind, commandUnits);
 }
 
 // Copy of the retry loop of TacticalAIHelpers::FindAndExecuteBestUnitAssignments. Changes: the flavors, aggression and
@@ -6546,23 +6167,11 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 
 		report.iAttempts++;
 		vector<STacticalAssignment> vAssignments;
-		if (pMovement)
+		// Vox Deorum: record command causes before the attempt consumes them.
+		if (bCapture)
+			CaptureSearchCommandRules(ePlayer, currentUnits, eSearchIntent, pMovement);
 		{
-			// Rebuild stops before a retry so the search uses live plot permissions.
-			TacticalUnitStops stops;
-			pMovement->BuildStops(currentUnits, stops);
-			// Vox Deorum: record the causes for these stops before the attempt consumes them.
-			if (bCapture)
-				CaptureSearchCommandRules(ePlayer, currentUnits, pMovement);
-			STacticalStopScope stopScope(stops, pMovement);
-			vAssignments = SearchEngagementAttempt(ePlayer, currentUnits, pTarget, eAggLvl, eSearchIntent, flavors,
-				bTargetDistanceRelevant, unuseableUnits, report);
-		}
-		else
-		{
-			// Vox Deorum: clear command causes before unrestricted searches.
-			if (bCapture)
-				CaptureSearchCommandRules(ePlayer, currentUnits, NULL);
+			STacticalStopScope stopScope(pMovement);
 			vAssignments = SearchEngagementAttempt(ePlayer, currentUnits, pTarget, eAggLvl, eSearchIntent, flavors,
 				bTargetDistanceRelevant, unuseableUnits, report);
 		}
@@ -6730,15 +6339,9 @@ bool CvTacticalOperationalLoop::IsHeldGarrison(const CvUnit* pUnit)
 }
 
 // Shares native's march flags and asks a nearby Withdraw recruit to advance inside its current ring.
-int CvTacticalOperationalLoop::MarchFlags(const CvUnit& kUnit, const CvPlot& kTarget, bool bWithdraw, bool bArmyRoute)
+int CvTacticalOperationalLoop::MarchFlags(const CvUnit& kUnit, const CvPlot& kTarget, bool bWithdraw)
 {
 	int iFlags = ExactMarchFlags(kUnit, kTarget);
-	// A formation Withdraw keeps its army's water limits and still needs a legal stop.
-	if (bArmyRoute)
-	{
-		CvArmyAI* pArmy = GET_PLAYER(kUnit.getOwner()).getArmyAI(kUnit.getArmyID());
-		return iFlags | (pArmy ? ArmyMarchRouteFlags(*pArmy) : 0);
-	}
 	const int iDistance = bWithdraw ? plotDistance(*kUnit.plot(), kTarget) : 3;
 	if (iDistance > 2)
 		iFlags |= CvUnit::MOVEFLAG_APPROX_TARGET_RING2;
@@ -6801,19 +6404,15 @@ int CvTacticalOperationalLoop::WithdrawDestination(CvTacticalAI& kTactical, Play
 // Returns the first stop under native's danger limit, or a safer, nonlethal Withdraw stop.
 // An empty camp claim follows the exact route and uses the move mission's danger check.
 CvPlot* CvTacticalOperationalLoop::CanMarch(CvTacticalAI& kTactical, CvUnit* pUnit, CvPlot* pTarget, bool bWithdraw,
-	bool bArmyRoute, int iClaimTurns)
+	int iClaimTurns)
 {
 	if (!pTarget)
 		return NULL;
 	const int iFlags = iClaimTurns > 0 ? CvUnit::MOVEFLAG_NO_EMBARK | CvUnit::MOVEFLAG_AI_ABORT_IN_DANGER
-		: MarchFlags(*pUnit, *pTarget, bWithdraw, bArmyRoute);
+		: MarchFlags(*pUnit, *pTarget, bWithdraw);
 	const int iRange = iClaimTurns > 0 ? iClaimTurns : kTactical.GetRecruitRange();
 	if (!pUnit->GeneratePath(pTarget, iFlags, iRange))
-	{
-		// A blocked destination still permits a legal approach to its ring.
-		if (!bArmyRoute || !pUnit->GeneratePath(pTarget, iFlags | CvUnit::MOVEFLAG_APPROX_TARGET_RING1, iRange))
-			return NULL;
-	}
+		return NULL;
 	CvPlot* pStop = pUnit->GetPathEndFirstTurnPlot();
 	// A recruit already in the approximate target ring can still take part in a Reinforce search.
 	if (!pStop)
@@ -6821,8 +6420,8 @@ CvPlot* CvTacticalOperationalLoop::CanMarch(CvTacticalAI& kTactical, CvUnit* pUn
 	if (!pStop || (bWithdraw && pStop == pUnit->plot()))
 		return NULL;
 
-	// A formation Withdraw prices danger for the group; camp claims leave it to the move mission.
-	if (bArmyRoute || iClaimTurns > 0)
+	// Vox Deorum: camp claims leave the danger check to the move mission.
+	if (iClaimTurns > 0)
 		return pStop;
 
 	//we are not here to fight or flee, let other moves take over
@@ -6881,37 +6480,31 @@ static CvPlot* ArmyGatherApproach(CvTacticalAI& kTactical, CvUnit& unit, CvPlot&
 	return pStop;
 }
 
-// Installs the movement gate only for a command that needs it.
+// Vox Deorum: installs the movement gate for Army March.
 eOperationalPositionResult CvTacticalOperationalLoop::PositionUnitsAroundTarget(CvTacticalAI& kTactical, const vector<CvUnit*>& vUnitsIn, CvPlot* pTarget,
 	PlayerTypes eCounterpart, SOperationalEngagementReport& report, const SOperationalTurn& turn, SOperationalCommandRecord& command,
-	const vector<SOperationalMarch>* pWithdrawStops, const vector<CvPlot*>* pMarchCorridor)
+	const vector<CvPlot*>* pMarchCorridor)
 {
 	const vector<int> vUnitIDs = GetUnitIDs(vUnitsIn);
-	const bool bArmyMarch = command.eKind == OPERATIONAL_KIND_ARMY_MARCH;
-	if (!bArmyMarch && !pWithdrawStops)
-		return PositionUnitsAroundTargetWithGate(kTactical, vUnitsIn, vUnitIDs, pTarget, eCounterpart, report, turn, command, NULL, NULL);
+	if (command.eKind != OPERATIONAL_KIND_ARMY_MARCH)
+		return PositionUnitsAroundTargetWithGate(kTactical, vUnitsIn, vUnitIDs, pTarget, eCounterpart, report, turn, command, NULL);
 
 	const set<int> admitted(vUnitIDs.begin(), vUnitIDs.end());
-	if (bArmyMarch)
-	{
-		SOperationalMarchGate gate(turn, command, *pTarget, pMarchCorridor, admitted);
-		return PositionUnitsAroundTargetWithGate(kTactical, vUnitsIn, vUnitIDs, pTarget, eCounterpart, report, turn, command, &gate, NULL);
-	}
-	SOperationalWithdrawGate gate(turn, *pWithdrawStops, admitted);
-	return PositionUnitsAroundTargetWithGate(kTactical, vUnitsIn, vUnitIDs, pTarget, eCounterpart, report, turn, command, &gate, pWithdrawStops);
+	SOperationalMarchGate gate(turn, command, *pTarget, pMarchCorridor, admitted);
+	return PositionUnitsAroundTargetWithGate(kTactical, vUnitsIn, vUnitIDs, pTarget, eCounterpart, report, turn, command, &gate);
 }
 
 // Copy of CvTacticalAI::PositionUnitsAroundTarget. Changes: the search runs through ExecuteEngagement over the units
-// still usable after the spotter move, with the kind row, the geographic blend and aggression from RISK; the spotter
-// and path moves skip held garrisons. A shared Withdraw reuses its checked stops. Army March keeps native's two
-// MOVEFLAG_NO_EMBARK rules for land units (no naval escort in the list, or a first turn ending outside a zone we
-// dominate), checks danger at its approach stop and records the route it takes. Other path moves go through CanMarch
-// and MarchFlags, whose land units use MOVEFLAG_SAFE_EMBARK_ONLY in place of those two rules. A Withdraw skips the
-// spotter, records each unit's starting plot, sends every recruit that can still move and orders damaged units first.
+// still usable after the spotter move, with the kind row, the geographic blend and aggression from RISK. The
+// spotter and path moves skip held garrisons. Army March keeps native's two MOVEFLAG_NO_EMBARK rules for land
+// units (no naval escort in the list, or a first turn ending outside a zone we dominate), checks danger at its
+// approach stop and records the route it takes. Other path moves go through CanMarch and MarchFlags, which use
+// MOVEFLAG_SAFE_EMBARK_ONLY for land units in place of those two rules. A Withdraw skips the spotter, records
+// each unit's starting plot, sends every recruit that can still move and orders damaged units first.
 // After a successful Withdraw search a recruit it used on a plot with no danger stays.
 eOperationalPositionResult CvTacticalOperationalLoop::PositionUnitsAroundTargetWithGate(CvTacticalAI& kTactical, const vector<CvUnit*>& vUnitsIn,
 	const vector<int>& vUnitIDs, CvPlot* pTarget, PlayerTypes eCounterpart, SOperationalEngagementReport& report, const SOperationalTurn& turn,
-	SOperationalCommandRecord& command, STacticalMovementGate* pGate, const vector<SOperationalMarch>* pWithdrawStops)
+	SOperationalCommandRecord& command, STacticalMovementGate* pGate)
 {
 	const eOperationalKind eKind = command.eKind;
 	const PlayerTypes ePlayer = kTactical.m_pPlayer->GetID();
@@ -7014,14 +6607,6 @@ eOperationalPositionResult CvTacticalOperationalLoop::PositionUnitsAroundTargetW
 		CvUnit* pUnit = kTactical.m_pPlayer->getUnit(*it);
 		if (!pUnit || (bArmyMarch && !pUnit->canUseNow()))
 			continue;
-		// Shared Withdraw uses the exact first stop that was scored for this layout.
-		if (pWithdrawStops)
-		{
-			CvPlot* pStop = FindWithdrawStop(*pWithdrawStops, *it);
-			if (pStop && pStop != pUnit->plot() && pUnit->canMove())
-				kTactical.ExecuteMoveToPlot(pUnit, pStop, pUnit->getArmyID() == -1, 0, pGate);
-			continue;
-		}
 		if (bArmyMarch)
 		{
 			int iFlags = 0;
@@ -7031,13 +6616,13 @@ eOperationalPositionResult CvTacticalOperationalLoop::PositionUnitsAroundTargetW
 				kTactical.ExecuteMoveToPlot(pUnit, pStop, true, iFlags, pGate);
 		}
 		else if (CanMarch(kTactical, pUnit, pTarget, bWithdraw))
-			kTactical.ExecuteMoveToPlot(pUnit, pTarget, true, MarchFlags(*pUnit, *pTarget, bWithdraw), pGate);
+			kTactical.ExecuteMoveToPlot(pUnit, pTarget, true, MarchFlags(*pUnit, *pTarget, bWithdraw), NULL, bWithdraw);
 		if (command.iYieldPlot >= 0)
 			return OPERATIONAL_POSITION_YIELDED;
 	}
 
-	// Run the original safety pass for any army members in this positioning group.
-	if (!bArmyMarch && !pWithdrawStops)
+	// Vox Deorum: Withdraw uses the same positioning steps for independent and army recruits.
+	if (!bArmyMarch && !bWithdraw)
 	{
 		GetUnitsByID(ePlayer, vUnitIDs, vUnits);
 		MoveArmyUnitsToSafety(vUnits);

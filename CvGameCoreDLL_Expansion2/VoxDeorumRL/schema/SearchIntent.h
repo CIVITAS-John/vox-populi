@@ -5,7 +5,7 @@
 
 #include "VoxRlTypes.h"
 
-// Identifies the stop scope active for one recorded search.
+// Identifies the command behind a recorded search. Only Gather installs a stop scope.
 enum VoxRlSearchCommandKind
 {
     VOX_RL_SEARCH_COMMAND_NONE = 0,

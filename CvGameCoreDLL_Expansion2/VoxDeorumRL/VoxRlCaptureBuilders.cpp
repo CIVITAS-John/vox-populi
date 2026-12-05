@@ -3155,8 +3155,9 @@ bool VoxRlBuildRequestBlock(const VoxRlBlockIdentity& identity, VoxRlRequestData
 	VoxRlOwnedBlockStorage& storage, unsigned int& length)
 {
 	length = 0;
-	// Preserve every section, including parent rows and their request-local children.
-	// Section row counts now replace the header helpers that used to copy these rows.
+	// Only Gather writes command unit rows. Withdraw uses the command kind alone.
+	if (data.requestHeader.commandKind != VOX_RL_SEARCH_COMMAND_GATHER && !data.requestCommandUnits.empty())
+		return false;
 	VoxRlRequestData output = data;
 	output.requestHeader.decisionId = static_cast<u32>(identity.decisionId);
 	// Removal and unchanged-invocation rows have no children and arrive with
