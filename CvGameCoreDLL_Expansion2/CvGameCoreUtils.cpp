@@ -27,20 +27,91 @@
 
 // must be included after all other headers
 #include "LintFree.h"
+// 64 KB: the compressor gets most of its speed-up by then, and one buffer of this size per save section is
+// small next to the game's memory use.
+static const unsigned int BUFFERED_WRITE_STREAM_SIZE = 64 * 1024;
+
+CvBufferedWriteStream::CvBufferedWriteStream(FDataStream& kTarget) :
+	m_kTarget(kTarget),
+	m_pBuffer(FNEW(char[BUFFERED_WRITE_STREAM_SIZE], c_eCiv5GameplayDLL, 0)),
+	m_uiUsed(0)
+{
+	SetDesiredEndianNess(kTarget.GetDesiredEndianNess());
+}
+
+CvBufferedWriteStream::~CvBufferedWriteStream()
+{
+	// Callers flush at the end of the section; bytes left here belong to a save that failed part way.
+	SAFE_DELETE_ARRAY(m_pBuffer);
+}
+
+unsigned int CvBufferedWriteStream::WriteIt(unsigned int byteCount, const void* buffer)
+{
+	if (m_uiUsed + byteCount > BUFFERED_WRITE_STREAM_SIZE)
+	{
+		Flush();
+		if (byteCount >= BUFFERED_WRITE_STREAM_SIZE)
+			return m_kTarget.WriteIt(byteCount, buffer);
+	}
+	memcpy(m_pBuffer + m_uiUsed, buffer, byteCount);
+	m_uiUsed += byteCount;
+	return byteCount;
+}
+
+void CvBufferedWriteStream::Flush()
+{
+	if (m_uiUsed > 0)
+	{
+		m_kTarget.WriteIt(m_uiUsed, m_pBuffer);
+		m_uiUsed = 0;
+	}
+}
+
+unsigned int CvBufferedWriteStream::ReadIt(unsigned int, void*)
+{
+	ASSERT(false, "CvBufferedWriteStream is write-only");
+	return 0;
+}
+
+void CvBufferedWriteStream::Skip(unsigned int)
+{
+	ASSERT(false, "CvBufferedWriteStream is write-only");
+}
+
+void CvBufferedWriteStream::Rewind()
+{
+	ASSERT(false, "CvBufferedWriteStream is write-only");
+}
+
+bool CvBufferedWriteStream::AtEnd() const
+{
+	return true;
+}
+
+void CvBufferedWriteStream::FastFwd()
+{
+	ASSERT(false, "CvBufferedWriteStream is write-only");
+}
+
+void CvBufferedWriteStream::RaiseException(std::exception& kException) const
+{
+	throw kException;
+}
+
 
 // Returns a shortened version of a source file path for display in assertion dialogs.
-// Removes everything before "Community-Patch-DLL/"
+// Removes everything before the repository folder: "Vox-Populi", or "Community-Patch-DLL" in clones made before the rename
 const char* ShortenFilePath(const char* szFile)
 {
 	if (!szFile)
 		return szFile;
-	const char* anchor_uppercase = strstr(szFile, "Community-Patch-DLL");
-	if (anchor_uppercase)
-		return anchor_uppercase;
-
-	const char* anchor_lowercase = strstr(szFile, "community-patch-dll");
-	if (anchor_lowercase)
-		return anchor_lowercase;
+	static const char* const aszAnchors[] = { "Vox-Populi", "vox-populi", "Community-Patch-DLL", "community-patch-dll" };
+	for (size_t i = 0; i < _countof(aszAnchors); i++)
+	{
+		const char* szAnchor = strstr(szFile, aszAnchors[i]);
+		if (szAnchor)
+			return szAnchor;
+	}
 
 	return szFile;
 }
@@ -118,7 +189,7 @@ static void AppendToAssertLog(const char* szKind, const char* expr, const char* 
 	ctime_s(timeBuffer, sizeof(timeBuffer), &rawtime);
 	timeBuffer[24] = '\0'; // Remove newline
 
-	fprintf(pLog, "\n[%s] %s in %s:%u\n", timeBuffer, szKind, file, line);
+	fprintf(pLog, "\n[%s] %s in %s:%u\n", timeBuffer, szKind, ShortenFilePath(file), line);
 	fprintf(pLog, "Expression: %s\n", expr);
 	if (msg && *msg) {
 		fprintf(pLog, "Message: %s\n", msg);
@@ -274,7 +345,7 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 	{
 		char szBuffer[4096];
 		_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-			"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
+			"An error in the code has occurred. Please report the issue at https://github.com/VoxPopuliTeam/Vox-Populi/issues so it can be fixed.\n\n"
 			"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
 			"You may continue playing, but unexpected behavior might occur. It is recommended to wait until a hotfix has been released that resolves the issue.\n\n"
 			"==================\n"
@@ -396,7 +467,7 @@ void CvPreconditionDlg(const char* expr, const char* szFile, unsigned int uiLine
 	char szBuffer[4096];
 #if defined(VPRELEASE_ERRORMSG)
 	_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,
-		"An error in the code has occurred. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n\n"
+		"An error in the code has occurred. Please report the issue at https://github.com/VoxPopuliTeam/Vox-Populi/issues so it can be fixed.\n\n"
 		"Please provide the VP version number, the list of other mods in use, and a screenshot of this message. If possible, attach a savegame from immediately before the bug occurs.\n\n"
 		"To prevent undefined or gamebreaking behavior, the game will now crash.\n\n"
 		"==================\n"

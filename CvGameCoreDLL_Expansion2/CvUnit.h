@@ -3036,8 +3036,8 @@ protected:
 	int  GetNumFallBackPlotsAvailable(const CvUnit& pAttacker) const;
 	// Vox Deorum: the neighborhood record reads retreat tiles from the real board
 	friend struct SCombatNeighborhood;
-	int  GetWithdrawChance(const CvUnit& pAttacker) const;
-	bool CheckWithdrawal(const CvUnit& pAttacker) const;
+	int  GetWithdrawChance(const CvUnit& pAttacker, int iAttackerMoves = -1) const;
+	bool CheckWithdrawal(const CvUnit& pAttacker, int iAttackerMoves = -1) const;
 	bool DoFallBack(const CvUnit& pAttacker, bool bWithdraw = false, bool bCaptured = false);
 
 private:
