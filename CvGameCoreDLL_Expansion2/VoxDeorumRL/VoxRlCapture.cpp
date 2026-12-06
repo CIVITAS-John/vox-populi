@@ -4456,7 +4456,8 @@ void VoxRlCapture::NoteWarStateChanged(TeamTypes eTeam, TeamTypes eOtherTeam)
 	NoteTeamRelationChanged(eTeam, eOtherTeam);
 	NoteTeamRelationChanged(eOtherTeam, eTeam);
 	if (m_segment == NULL || m_segment->failed) return;
-	// War state changes dirty the participating teams' danger caches and queue a new WORLD.
+	// Native dirties every player's cache. Record dirty markers for observed participants and
+	// queue a WORLD even when the war change does not involve the observer.
 	const int teamA = static_cast<int>(eTeam);
 	const int teamB = static_cast<int>(eOtherTeam);
 	for (int player = 0; player < MAX_PLAYERS; ++player)
