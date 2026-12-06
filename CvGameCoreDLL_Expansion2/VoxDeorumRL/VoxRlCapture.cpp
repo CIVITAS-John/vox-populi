@@ -3833,9 +3833,7 @@ bool VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvU
 	{
 		return false;
 	}
-	// Let the next checkpoint include this discovery in its native memory.
-	// Forcing a refresh here can register the attacker after the native duplicate check.
-	if (m_worldReplacementPending || m_segment->stagingRequest) return false;
+	if (m_segment->stagingRequest || !ReplacePendingWorld(NULL)) return false;
 	// Stage the event-time board the discovery consumes. The delta collects
 	// directly into the segment's staged request, so the staged vectors are
 	// transferred, not copied.
