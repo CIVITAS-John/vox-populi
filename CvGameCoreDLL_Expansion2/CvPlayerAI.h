@@ -54,6 +54,20 @@ public:
 	void SetVoxStrategist(bool bActive); // Vox Deorum: Set or clear the strategist mark.
 	bool IsVoxStrategist() const; // Vox Deorum: Check the mark against the live connection.
 
+	// Vox Deorum: Independent waits for choices that would otherwise go to the game AI.
+	enum StrategistChoice
+	{
+		STRATEGIST_RESEARCH,
+		STRATEGIST_POLICY,
+		STRATEGIST_IDEOLOGY,
+		NUM_STRATEGIST_CHOICES
+	};
+	bool ShouldWaitForStrategist(StrategistChoice eChoice); // Vox Deorum: Apply the one-turn rule to an empty or unusable queue. Records the wait, so evaluate it last.
+	bool IsStrategistWaiting(StrategistChoice eChoice) const; // Vox Deorum: Report an unresolved wait from this turn or the last.
+	void OnStrategistPolicyPicked(bool bSpentFreeTenet); // Vox Deorum: Finish the policy wait and consume the first-tenet exception when spent.
+	void OnStrategistIdeologyPicked(bool bGrantsFreeTenet); // Vox Deorum: Finish the ideology wait and allow one fallback tenet.
+	bool HasIdeologyFallbackTenet() const { return m_bIdeologyFallbackTenet; } // Vox Deorum: Check whether the first fallback tenet is still unspent.
+
 	void AI_considerAnnex();
 	void AI_considerRaze();
 	int AI_computeHappinessFromRazing(CvCity* pCity, int iCurrentHappy, int iCurrentUnhappy);
@@ -124,6 +138,10 @@ protected:
 
 	// Vox Deorum: Connection counter for the strategist mark, or zero when cleared. Not saved.
 	long m_lVoxStrategistConnection;
+
+	// Vox Deorum: Neither the wait turns nor the first-tenet exception is saved.
+	int m_aiStrategistWaitTurns[NUM_STRATEGIST_CHOICES];
+	bool m_bIdeologyFallbackTenet;
 };
 
 // helper for accessing static functions

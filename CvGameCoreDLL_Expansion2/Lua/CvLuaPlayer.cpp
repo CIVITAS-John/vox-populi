@@ -93,6 +93,7 @@ void CvLuaPlayer::CreateFunctable(lua_State* L)
 	Method(GetNextPolicy); // Vox Deorum: Get forced next policy
 	Method(SetVoxStrategist); // Vox Deorum: Set or clear the strategist mark.
 	Method(IsVoxStrategist); // Vox Deorum: Report whether the strategist mark is active.
+	Method(GetStrategistWaits); // Vox Deorum: Report which choices are waiting for the strategist.
 	Method(AddReplayMessage); // Vox Deorum: Add replay message
 	Method(GetPossibleEconomicStrategies); // Vox Deorum: Get possible economic strategies
 	Method(GetPossibleMilitaryStrategies); // Vox Deorum: Get possible military strategies
@@ -20153,6 +20154,20 @@ int CvLuaPlayer::lIsVoxStrategist(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
 	lua_pushboolean(L, pkPlayer && pkPlayer->IsVoxStrategist());
+	return 1;
+}
+
+// Vox Deorum: Return the unresolved wait status for research, policy and ideology.
+int CvLuaPlayer::lGetStrategistWaits(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_createtable(L, 0, 3);
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsStrategistWaiting(CvPlayerAI::STRATEGIST_RESEARCH));
+	lua_setfield(L, -2, "Research");
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsStrategistWaiting(CvPlayerAI::STRATEGIST_POLICY));
+	lua_setfield(L, -2, "Policy");
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsStrategistWaiting(CvPlayerAI::STRATEGIST_IDEOLOGY));
+	lua_setfield(L, -2, "Ideology");
 	return 1;
 }
 

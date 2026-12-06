@@ -5106,6 +5106,8 @@ void CvPlayerPolicies::DoUnlockPolicyBranch(PolicyBranchTypes eBranchType)
 	}
 
 	// Pay Culture cost - if applicable
+	// Vox Deorum: Opening a branch spends a policy choice.
+	GET_PLAYER(m_pPlayer->GetID()).OnStrategistPolicyPicked(false);
 	if (GetPlayer()->GetNumFreePolicies() == 0)
 	{
 		GetPlayer()->changeJONSCulture(-GetPlayer()->getNextPolicyCost());
@@ -5288,6 +5290,9 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 			{
 				if (pkPolicyBranchInfo->IsPurchaseByLevel())
 				{
+					// Vox Deorum: Finish the ideology wait before the adoption triggers any policy choices.
+					if (!bRevolution)
+						GET_PLAYER(m_pPlayer->GetID()).OnStrategistIdeologyPicked(iFreePolicies > 0);
 					m_pPlayer->ChangeNumFreeTenets(iFreePolicies, !bRevolution);
 
 					for (int iNotifyLoop = 0; iNotifyLoop < MAX_MAJOR_CIVS; ++iNotifyLoop) {
@@ -6226,6 +6231,13 @@ void CvPlayerPolicies::DoPolicyAI()
 		// Adopt new policies until we run out of freebies and culture (usually only one per turn)
 		while(m_pPlayer->getJONSCultureTimes100() >= m_pPlayer->getNextPolicyCost() * 100 || m_pPlayer->GetNumFreePolicies() > 0 || m_pPlayer->GetNumFreeTenets() > 0)
 		{
+			// Vox Deorum: Wait only when something can be adopted. An ideology fallback can spend its first free tenet without another wait.
+			CvPlayerAI& kPlayer = GET_PLAYER(m_pPlayer->GetID());
+			if (kPlayer.IsVoxStrategist() && !(m_pPlayer->GetNumFreeTenets() > 0 && kPlayer.HasIdeologyFallbackTenet())
+				&& !m_pPolicyAI->HasUsableNextPolicy(m_pPlayer) && GetNumPoliciesCanBeAdopted() > 0
+				&& kPlayer.ShouldWaitForStrategist(CvPlayerAI::STRATEGIST_POLICY))
+				break;
+
 			// Choose the policy we want next (or a branch)
 			int iNextPolicy = m_pPolicyAI->ChooseNextPolicy(m_pPlayer);
 			if (iNextPolicy == NO_POLICY)

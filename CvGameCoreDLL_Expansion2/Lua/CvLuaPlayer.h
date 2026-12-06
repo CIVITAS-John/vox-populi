@@ -1555,6 +1555,7 @@ protected:
 	static int lGetNextPolicy(lua_State* L);    // Vox Deorum: Get forced next policy
 	static int lSetVoxStrategist(lua_State* L); // Vox Deorum: Set or clear the strategist mark.
 	static int lIsVoxStrategist(lua_State* L);  // Vox Deorum: Report whether the strategist mark is active.
+	static int lGetStrategistWaits(lua_State* L); // Vox Deorum: Report which choices are waiting for the strategist.
 	static int lAddReplayMessage(lua_State* L); // Vox Deorum: Add replay message
 
 	static int lGetPossibleEconomicStrategies(lua_State* L);

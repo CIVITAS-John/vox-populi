@@ -128,37 +128,58 @@ void CvPolicyAI::AddFlavorWeights(FlavorTypes eFlavor, int iWeight, int iPropaga
 	}
 }
 
+// Vox Deorum: Check the queued ID using the same validation as the forced pick.
+bool CvPolicyAI::HasUsableNextPolicy(CvPlayer* pPlayer)
+{
+	return pPlayer->isMajorCiv() && m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer) && CanChooseQueuedPolicy(m_iNextPolicy);
+}
+
+// Vox Deorum: Validate the policy or branch encoded in the queue.
+bool CvPolicyAI::CanChooseQueuedPolicy(int iPolicy)
+{
+	const int iNumBranches = GC.getNumPolicyBranchInfos();
+	if (iPolicy < 0 || iPolicy >= iNumBranches + GC.getNumPolicyInfos())
+		return false;
+
+	if (iPolicy >= iNumBranches)
+		return m_pCurrentPolicies->CanAdoptPolicy((PolicyTypes)(iPolicy - iNumBranches));
+
+	const PolicyBranchTypes eBranch = (PolicyBranchTypes)iPolicy;
+	return m_pCurrentPolicies->CanUnlockPolicyBranch(eBranch) && !m_pCurrentPolicies->IsPolicyBranchUnlocked(eBranch);
+}
+
+// Vox Deorum: Keep a strategist's branch or unaffordable normal policy until after the free tenet.
+bool CvPolicyAI::ShouldKeepPolicyForLater(CvPlayer* pPlayer) const
+{
+	if (pPlayer->GetNumFreeTenets() <= 0 || !GET_PLAYER(pPlayer->GetID()).IsVoxStrategist())
+		return false;
+
+	const int iNumBranches = GC.getNumPolicyBranchInfos();
+	if (m_iNextPolicy < iNumBranches)
+		return m_iNextPolicy >= 0;
+
+	const int iCost = pPlayer->getNextPolicyCost();
+	if (iCost <= 0 || pPlayer->GetNumFreePolicies() > 0 || pPlayer->getJONSCultureTimes100() >= iCost * 100)
+		return false;
+
+	const int iPolicy = m_iNextPolicy - iNumBranches;
+	const CvPolicyEntry* pkPolicy = iPolicy < GC.getNumPolicyInfos() ? GC.getPolicyInfo((PolicyTypes)iPolicy) : NULL;
+	return pkPolicy && pkPolicy->GetLevel() == 0;
+}
+
 /// Choose a player's next policy purchase (could be opening a branch)
 int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 {
 	if (!pPlayer->isMajorCiv())
 		return 0;
 
-	// Vox Deorum: Check if we have a forced next policy selection
-	if (!bIgnoreCost && m_iNextPolicy != NO_POLICY)
+	// Vox Deorum: Leave a queued branch or unaffordable normal policy in place while choosing a free tenet.
+	if (!bIgnoreCost && m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer))
 	{
-		int iForcedPolicy = m_iNextPolicy;
-		m_iNextPolicy = (int)NO_POLICY;  // Clear the forced selection after using it
-
-		// Verify that the forced policy is still valid
-		if (iForcedPolicy >= GC.getNumPolicyBranchInfos())
-		{
-			// It's a policy (not a branch)
-			PolicyTypes ePolicy = (PolicyTypes)(iForcedPolicy - GC.getNumPolicyBranchInfos());
-			if (m_pCurrentPolicies->CanAdoptPolicy(ePolicy, bIgnoreCost))
-			{
-				return iForcedPolicy;
-			}
-		}
-		else
-		{
-			// It's a policy branch
-			PolicyBranchTypes eBranch = (PolicyBranchTypes)iForcedPolicy;
-			if (m_pCurrentPolicies->CanUnlockPolicyBranch(eBranch, bIgnoreCost) && !m_pCurrentPolicies->IsPolicyBranchUnlocked(eBranch))
-			{
-				return iForcedPolicy;
-			}
-		}
+		const int iForcedPolicy = m_iNextPolicy;
+		m_iNextPolicy = NO_POLICY;
+		if (CanChooseQueuedPolicy(iForcedPolicy))
+			return iForcedPolicy;
 	}
 
 	int iRtnValue = (int)NO_POLICY;

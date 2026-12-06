@@ -24850,7 +24850,9 @@ void CvPlayer::doAdoptPolicy(PolicyTypes ePolicy)
 	bool bTenet = pkPolicyInfo->GetLevel() > 0;
 
 	// Pay Culture cost - if applicable
-	if (bTenet && GetNumFreeTenets() > 0)
+	const bool bSpendsFreeTenet = bTenet && GetNumFreeTenets() > 0; // Vox Deorum: Clear the wait when the pick is spent.
+	GET_PLAYER(GetID()).OnStrategistPolicyPicked(bSpendsFreeTenet);
+	if (bSpendsFreeTenet)
 	{
 		ChangeNumFreeTenets(-1, false);
 	}
@@ -45234,7 +45236,7 @@ void CvPlayer::processPolicies(PolicyTypes ePolicy, int iChange)
 		{
 			if (isHuman(ISHUMAN_AI_POLICY_CHOICE))
 				ChooseIdeology();
-			else
+			else if (!GET_PLAYER(GetID()).ShouldWaitForStrategist(CvPlayerAI::STRATEGIST_IDEOLOGY)) // Vox Deorum: The mid-turn adoption uses the same wait.
 				GetPlayerPolicies()->DoChooseIdeology();
 		}
 

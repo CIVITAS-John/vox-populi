@@ -55,8 +55,12 @@ public:
 	// Vox Deorum: Force next policy selection
 	void SetNextPolicy(int iPolicy) { m_iNextPolicy = iPolicy; }
 	int GetNextPolicy() const { return m_iNextPolicy; }
+	bool HasUsableNextPolicy(CvPlayer* pPlayer); // Vox Deorum: Check whether the queued pick can be used now.
 
 private:
+	bool CanChooseQueuedPolicy(int iPolicy); // Vox Deorum: Validate the encoded policy or branch ID.
+	bool ShouldKeepPolicyForLater(CvPlayer* pPlayer) const; // Vox Deorum: Preserve a pick that does not fit a free tenet.
+
 	// Internal methods
 	void WeightPrereqs(const vector<int>& vTempWeights, int iPropagationPercent);
 	void PropagateWeights(int iPolicy, int iWeight, int iPropagationPercent, int iPropagationLevel);

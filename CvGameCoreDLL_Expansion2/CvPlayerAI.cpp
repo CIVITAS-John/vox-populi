@@ -104,6 +104,10 @@ void CvPlayerAI::AI_reset()
 	m_bInPolicyChoice = false;
 	m_bPolicyChoicePending = false;
 	m_lVoxStrategistConnection = 0; // Vox Deorum: Clear the strategist mark on reset.
+	// Vox Deorum: Clear pending waits on reset.
+	for (int i = 0; i < NUM_STRATEGIST_CHOICES; ++i)
+		m_aiStrategistWaitTurns[i] = -1;
+	m_bIdeologyFallbackTenet = false;
 	AI_uninit();
 }
 
@@ -129,6 +133,45 @@ bool CvPlayerAI::IsVoxStrategist() const
 
 	const CvConnectionService& kConnection = CvConnectionService::GetInstance();
 	return kConnection.IsClientConnected() && m_lVoxStrategistConnection == kConnection.GetConnectionCounter();
+}
+
+// Vox Deorum: Give a marked player one turn to answer when no usable choice is queued.
+// This records the wait, so evaluate it last in any condition.
+bool CvPlayerAI::ShouldWaitForStrategist(StrategistChoice eChoice)
+{
+	if (!IsVoxStrategist())
+		return false;
+
+	int& iWaitTurn = m_aiStrategistWaitTurns[eChoice];
+	const int iCurrentTurn = GC.getGame().getGameTurn();
+	// A wait older than last turn belongs to a choice that stopped being due, so start a new one.
+	if (iWaitTurn == -1 || iWaitTurn < iCurrentTurn - 1)
+		iWaitTurn = iCurrentTurn;
+	return iWaitTurn == iCurrentTurn;
+}
+
+// Vox Deorum: Report an unresolved wait from this turn or the last one.
+// The strategist may read it after the round ends, before its next turn starts.
+bool CvPlayerAI::IsStrategistWaiting(StrategistChoice eChoice) const
+{
+	const int iWaitTurn = m_aiStrategistWaitTurns[eChoice];
+	return iWaitTurn != -1 && iWaitTurn >= GC.getGame().getGameTurn() - 1 && IsVoxStrategist();
+}
+
+// Vox Deorum: Clear the policy wait when a policy is bought and use up the exception on a free tenet.
+void CvPlayerAI::OnStrategistPolicyPicked(bool bSpentFreeTenet)
+{
+	m_aiStrategistWaitTurns[STRATEGIST_POLICY] = -1;
+	if (bSpentFreeTenet)
+		m_bIdeologyFallbackTenet = false;
+}
+
+// Vox Deorum: Clear the ideology wait and let its fallback spend the first free tenet without another wait.
+void CvPlayerAI::OnStrategistIdeologyPicked(bool bGrantsFreeTenet)
+{
+	const int iWaitTurn = m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY];
+	m_bIdeologyFallbackTenet = bGrantsFreeTenet && iWaitTurn != -1 && iWaitTurn < GC.getGame().getGameTurn() && IsVoxStrategist();
+	m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY] = -1;
 }
 
 void CvPlayerAI::AI_doTurnPre()
@@ -708,7 +751,14 @@ void CvPlayerAI::AI_chooseResearch()
 
 		if(eBestTech == NO_TECH)
 		{
-			eBestTech = GetPlayerTechs()->GetTechAI()->ChooseNextTech(this);
+			CvTechAI* pTechAI = GetPlayerTechs()->GetTechAI(); // Vox Deorum: Check the queued tech before the game AI picks.
+			if (IsVoxStrategist() && isMajorCiv() && GetPlayerTechs()->IsResearch() && !GC.getGame().isOption(GAMEOPTION_NO_SCIENCE))
+			{
+				const TechTypes eQueuedTech = pTechAI->GetNextResearch();
+				if ((eQueuedTech == NO_TECH || !GetPlayerTechs()->CanResearch(eQueuedTech)) && ShouldWaitForStrategist(STRATEGIST_RESEARCH))
+					return;
+			}
+			eBestTech = pTechAI->ChooseNextTech(this);
 		}
 
 		if(eBestTech != NO_TECH)
@@ -716,6 +766,10 @@ void CvPlayerAI::AI_chooseResearch()
 			pushResearch(eBestTech);
 		}
 	}
+
+	// Vox Deorum: Queued, AI, teammate and Lua choices all finish the research wait.
+	if (GetPlayerTechs()->GetCurrentResearch() != NO_TECH)
+		m_aiStrategistWaitTurns[STRATEGIST_RESEARCH] = -1;
 }
 
 void CvPlayerAI::AI_ChoosePolicy()
@@ -738,7 +792,8 @@ void CvPlayerAI::AI_ChoosePolicy()
 	{
 		m_bPolicyChoicePending = false;
 
-		if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
+		if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE
+			&& !ShouldWaitForStrategist(STRATEGIST_IDEOLOGY)) // Vox Deorum: Wait before both the free tech and the ideology pick.
 		{
 			if (GetPlayerTraits()->IsAdoptionFreeTech())
 			{
