@@ -383,7 +383,7 @@ private:
 	void LogWorldReplacementTotals() const;
 	void FailSegment(const char* closureReason);
 	void StartSegment(PlayerTypes ePlayer, int iTurn, bool worldReplacement = false);
-	// Opens a pending WORLD at a safe refresh, Campaign start, or search without refreshing danger.
+	// Opens a pending WORLD at a safe native danger refresh, Campaign start, or eligible search.
 	bool ReplacePendingWorld(const char* omissionStage);
 	bool BuildAndWriteStatic();
 	// Captures the checkpoint WORLD in segment-owned memory so it can be

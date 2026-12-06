@@ -3833,7 +3833,11 @@ bool VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvU
 	{
 		return false;
 	}
-	if (m_segment->stagingRequest || !ReplacePendingWorld(NULL)) return false;
+	// Discoveries can run during combat or sight updates on a partially updated board.
+	// A clean discovery leaves the replacement pending, and its WORLD picks up the
+	// attacker's identity. A dirty discovery refreshes first, and that refresh already
+	// opened the replacement through OnDangerRefreshBegin, as before this hold existed.
+	if (m_worldReplacementPending || m_segment->stagingRequest) return false;
 	// Stage the event-time board the discovery consumes. The delta collects
 	// directly into the segment's staged request, so the staged vectors are
 	// transferred, not copied.
