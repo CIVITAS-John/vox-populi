@@ -63,6 +63,7 @@ public:
 		NUM_STRATEGIST_CHOICES
 	};
 	bool ShouldWaitForStrategist(StrategistChoice eChoice); // Vox Deorum: Apply the one-turn rule to an empty or unusable queue. Records the wait, so evaluate it last.
+	bool ShouldWaitForStrategistIdeology(); // Vox Deorum: Wait only if no eligible first tenet is queued.
 	bool IsStrategistWaiting(StrategistChoice eChoice) const; // Vox Deorum: Report an unresolved wait from this turn or the last.
 	void OnStrategistPolicyPicked(bool bSpentFreeTenet); // Vox Deorum: Finish the policy wait and consume the first-tenet exception when spent.
 	void OnStrategistIdeologyPicked(bool bGrantsFreeTenet); // Vox Deorum: Finish the ideology wait and allow one fallback tenet.

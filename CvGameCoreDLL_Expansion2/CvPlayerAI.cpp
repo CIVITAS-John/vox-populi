@@ -27,6 +27,7 @@
 #include "CvDiplomacyAI.h"
 #include "CvGrandStrategyAI.h"
 #include "CvTechAI.h"
+#include "CvPolicyAI.h" // Vox Deorum: Check the first-tenet queue before starting an ideology wait.
 #include "CvDangerPlots.h"
 #include "CvImprovementClasses.h"
 #include "CvTacticalAnalysisMap.h"
@@ -150,6 +151,13 @@ bool CvPlayerAI::ShouldWaitForStrategist(StrategistChoice eChoice)
 	return iWaitTurn == iCurrentTurn;
 }
 
+// Vox Deorum: Both ideology entry points wait only if a marked player has no eligible first tenet.
+bool CvPlayerAI::ShouldWaitForStrategistIdeology()
+{
+	return IsVoxStrategist() && !GetPlayerPolicies()->GetPolicyAI()->ValidateFirstTenet(this)
+		&& ShouldWaitForStrategist(STRATEGIST_IDEOLOGY);
+}
+
 // Vox Deorum: Report an unresolved wait from this turn or the last one.
 // The strategist may read it after the round ends, before its next turn starts.
 bool CvPlayerAI::IsStrategistWaiting(StrategistChoice eChoice) const
@@ -170,7 +178,9 @@ void CvPlayerAI::OnStrategistPolicyPicked(bool bSpentFreeTenet)
 void CvPlayerAI::OnStrategistIdeologyPicked(bool bGrantsFreeTenet)
 {
 	const int iWaitTurn = m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY];
-	m_bIdeologyFallbackTenet = bGrantsFreeTenet && iWaitTurn != -1 && iWaitTurn < GC.getGame().getGameTurn() && IsVoxStrategist();
+	// Vox Deorum: A queued first tenet can spend the free tenet without the fallback exception.
+	m_bIdeologyFallbackTenet = bGrantsFreeTenet && iWaitTurn != -1 && iWaitTurn < GC.getGame().getGameTurn() && IsVoxStrategist()
+		&& GetPlayerPolicies()->GetPolicyAI()->GetFirstTenet() == NO_POLICY;
 	m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY] = -1;
 }
 
@@ -793,7 +803,7 @@ void CvPlayerAI::AI_ChoosePolicy()
 		m_bPolicyChoicePending = false;
 
 		if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE
-			&& !ShouldWaitForStrategist(STRATEGIST_IDEOLOGY)) // Vox Deorum: Wait before both the free tech and the ideology pick.
+			&& !ShouldWaitForStrategistIdeology()) // Vox Deorum: Wait before both the free tech and the ideology pick.
 		{
 			if (GetPlayerTraits()->IsAdoptionFreeTech())
 			{

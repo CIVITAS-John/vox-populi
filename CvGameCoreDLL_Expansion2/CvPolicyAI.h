@@ -56,10 +56,17 @@ public:
 	void SetNextPolicy(int iPolicy) { m_iNextPolicy = iPolicy; }
 	int GetNextPolicy() const { return m_iNextPolicy; }
 	bool HasUsableNextPolicy(CvPlayer* pPlayer); // Vox Deorum: Check whether the queued pick can be used now.
+	void SetFirstTenet(int iPolicy) { m_iFirstTenet = iPolicy; } // Vox Deorum: Store the first tenet's policy ID, or NO_POLICY to clear it.
+	int GetFirstTenet() const { return m_iFirstTenet; } // Vox Deorum: Read the saved first-tenet pick.
+	void GetPossibleFirstTenets(CvPlayer* pPlayer, std::vector<PolicyTypes>& vTenets) const; // Vox Deorum: List level 1 tenets for the player's ideology choice.
+	bool ValidateFirstTenet(CvPlayer* pPlayer); // Vox Deorum: Check the saved pick before ideology adoption and clear it if stale.
 
 private:
 	bool CanChooseQueuedPolicy(int iPolicy); // Vox Deorum: Validate the encoded policy or branch ID.
 	bool ShouldKeepPolicyForLater(CvPlayer* pPlayer) const; // Vox Deorum: Preserve a pick that does not fit a free tenet.
+	bool IsFirstTenetInIdeology(PolicyBranchTypes eIdeology) const; // Vox Deorum: Check whether the stored pick belongs to the adopted ideology.
+	bool CanSpendFirstTenet() const; // Vox Deorum: Check whether the stored pick can be bought now.
+	void AdoptIdeology(CvPlayer* pPlayer, PolicyBranchTypes eBranch); // Vox Deorum: Adopt an ideology and run the normal adoption effects.
 
 	// Internal methods
 	void WeightPrereqs(const vector<int>& vTempWeights, int iPropagationPercent);

@@ -91,6 +91,10 @@ void CvLuaPlayer::CreateFunctable(lua_State* L)
 	Method(GetNextResearch); // Vox Deorum: Get forced next tech
 	Method(SetNextPolicy); // Vox Deorum: Force next policy selection
 	Method(GetNextPolicy); // Vox Deorum: Get forced next policy
+	Method(GetPossibleFirstTenets); // Vox Deorum: List first-tenet policy IDs.
+	Method(SetFirstTenet); // Vox Deorum: Store or clear the first-tenet pick.
+	Method(GetFirstTenet); // Vox Deorum: Read the first-tenet pick.
+	Method(IsTimeToChooseIdeology); // Vox Deorum: Report whether the ideology unlock condition is met.
 	Method(SetVoxStrategist); // Vox Deorum: Set or clear the strategist mark.
 	Method(IsVoxStrategist); // Vox Deorum: Report whether the strategist mark is active.
 	Method(GetStrategistWaits); // Vox Deorum: Report which choices are waiting for the strategist.
@@ -20136,6 +20140,50 @@ int CvLuaPlayer::lGetNextPolicy(lua_State* L)
 	lua_pushinteger(L, -1);
 	lua_pushinteger(L, -1);
 	return 2;
+}
+
+// Vox Deorum: Return a 1-based array of first-tenet policy IDs, which may be empty.
+int CvLuaPlayer::lGetPossibleFirstTenets(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	std::vector<PolicyTypes> vTenets;
+	if (pkPlayer)
+		pkPlayer->GetPlayerPolicies()->GetPolicyAI()->GetPossibleFirstTenets(pkPlayer, vTenets);
+
+	const int iNumTenets = (int)vTenets.size();
+	lua_createtable(L, iNumTenets, 0);
+	for (int i = 0; i < iNumTenets; ++i)
+	{
+		lua_pushinteger(L, vTenets[i]);
+		lua_rawseti(L, -2, i + 1);
+	}
+	return 1;
+}
+
+// Vox Deorum: Store the first-tenet policy ID, with -1 clearing the pick.
+int CvLuaPlayer::lSetFirstTenet(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iPolicy = (int)luaL_checkinteger(L, 2);
+	if (pkPlayer)
+		pkPlayer->GetPlayerPolicies()->GetPolicyAI()->SetFirstTenet(iPolicy);
+	return 0;
+}
+
+// Vox Deorum: Return the saved first-tenet policy ID, or -1 when empty.
+int CvLuaPlayer::lGetFirstTenet(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_pushinteger(L, pkPlayer ? pkPlayer->GetPlayerPolicies()->GetPolicyAI()->GetFirstTenet() : NO_POLICY);
+	return 1;
+}
+
+// Vox Deorum: Return whether the player meets the ideology unlock condition.
+int CvLuaPlayer::lIsTimeToChooseIdeology(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_pushboolean(L, pkPlayer && pkPlayer->GetPlayerPolicies()->IsTimeToChooseIdeology());
+	return 1;
 }
 
 // Vox Deorum: Set or clear this player's strategist mark from a Lua boolean.

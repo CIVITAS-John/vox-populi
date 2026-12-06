@@ -128,10 +128,32 @@ void CvPolicyAI::AddFlavorWeights(FlavorTypes eFlavor, int iWeight, int iPropaga
 	}
 }
 
-// Vox Deorum: Check the queued ID using the same validation as the forced pick.
+// Vox Deorum: Check both slots using the same validation as the forced picks.
 bool CvPolicyAI::HasUsableNextPolicy(CvPlayer* pPlayer)
 {
-	return pPlayer->isMajorCiv() && m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer) && CanChooseQueuedPolicy(m_iNextPolicy);
+	if (!pPlayer->isMajorCiv())
+		return false;
+
+	if (CanSpendFirstTenet())
+		return true;
+
+	return m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer) && CanChooseQueuedPolicy(m_iNextPolicy);
+}
+
+// Vox Deorum: Check whether the stored ID is a level 1 tenet of the adopted ideology.
+bool CvPolicyAI::IsFirstTenetInIdeology(PolicyBranchTypes eIdeology) const
+{
+	if (eIdeology == NO_POLICY_BRANCH_TYPE || m_iFirstTenet < 0 || m_iFirstTenet >= GC.getNumPolicyInfos())
+		return false;
+
+	const CvPolicyEntry* pkTenet = GC.getPolicyInfo((PolicyTypes)m_iFirstTenet);
+	return pkTenet && pkTenet->GetLevel() == 1 && pkTenet->GetPolicyBranchType() == eIdeology;
+}
+
+// Vox Deorum: Check whether the stored first tenet belongs to the adopted ideology and can be bought now.
+bool CvPolicyAI::CanSpendFirstTenet() const
+{
+	return IsFirstTenetInIdeology(m_pCurrentPolicies->GetLateGamePolicyTree()) && m_pCurrentPolicies->CanAdoptPolicy((PolicyTypes)m_iFirstTenet);
 }
 
 // Vox Deorum: Validate the policy or branch encoded in the queue.
@@ -172,6 +194,23 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 {
 	if (!pPlayer->isMajorCiv())
 		return 0;
+
+	// Vox Deorum: Spend the first tenet before the normal queue once its ideology is unlocked.
+	if (!bIgnoreCost && m_iFirstTenet != NO_POLICY)
+	{
+		const PolicyBranchTypes eIdeology = m_pCurrentPolicies->GetLateGamePolicyTree();
+		if (eIdeology != NO_POLICY_BRANCH_TYPE)
+		{
+			if (!IsFirstTenetInIdeology(eIdeology))
+				m_iFirstTenet = NO_POLICY;
+			else if (CanSpendFirstTenet())
+			{
+				const int iFirstTenet = m_iFirstTenet;
+				m_iFirstTenet = NO_POLICY;
+				return iFirstTenet + GC.getNumPolicyBranchInfos();
+			}
+		}
+	}
 
 	// Vox Deorum: Leave a queued branch or unaffordable normal policy in place while choosing a free tenet.
 	if (!bIgnoreCost && m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer))
@@ -332,8 +371,126 @@ bool CvPolicyAI::CanContinuePolicyBranch(PolicyBranchTypes ePolicyBranch)
 	return false;
 }
 
+// Vox Deorum: Find the first established team member with an ideology, skipping the given player.
+static PolicyBranchTypes FindTeamIdeology(TeamTypes eTeam, PlayerTypes eSkipPlayer)
+{
+	const vector<PlayerTypes>& vPlayers = GET_TEAM(eTeam).getPlayers();
+	for (size_t i = 0; i < vPlayers.size(); ++i)
+	{
+		if (vPlayers[i] == eSkipPlayer)
+			continue;
+
+		CvPlayer& kMember = GET_PLAYER(vPlayers[i]);
+		if (!kMember.isAlive() || kMember.getNumCities() == 0)
+			continue;
+
+		const PolicyBranchTypes eIdeology = kMember.GetPlayerPolicies()->GetLateGamePolicyTree();
+		if (eIdeology != NO_POLICY_BRANCH_TYPE)
+			return eIdeology;
+	}
+	return NO_POLICY_BRANCH_TYPE;
+}
+
+// Vox Deorum: Find the leader used by the existing ideology rule.
+static PlayerTypes FindIdeologyTeamLeader(CvPlayer* pPlayer)
+{
+	PlayerTypes eTeamLeader = pPlayer->GetID();
+	const vector<PlayerTypes>& vMyTeam = GET_TEAM(pPlayer->getTeam()).getPlayers();
+	int iBestScore = 0;
+	int iMyScore = pPlayer->GetScore();
+	if (pPlayer->GetDiplomacyAI()->IsCloseToCultureVictory())
+		iMyScore += 100000;
+
+	for (size_t i = 0; i < vMyTeam.size(); ++i)
+	{
+		CvPlayer& kMember = GET_PLAYER(vMyTeam[i]);
+		if (!kMember.isAlive() || kMember.getNumCities() == 0)
+			continue;
+
+		if (kMember.isHuman(ISHUMAN_AI_DIPLOMACY)) // AI shall bow before the human even if they're a weakling!
+			return kMember.GetID();
+
+		int iScore = kMember.GetScore();
+		if (kMember.GetDiplomacyAI()->IsCloseToCultureVictory())
+			iScore += 100000;
+
+		if (iScore > iBestScore && iScore * 2 >= iMyScore * 3) // Must be at least 50% higher to justify this
+		{
+			eTeamLeader = kMember.GetID();
+			iBestScore = iScore;
+		}
+	}
+	return eTeamLeader;
+}
+
+// Vox Deorum: List level 1 tenets before adoption, using the master or teammate's ideology if set.
+void CvPolicyAI::GetPossibleFirstTenets(CvPlayer* pPlayer, std::vector<PolicyTypes>& vTenets) const
+{
+	vTenets.clear();
+	if (pPlayer->getTeam() == NO_TEAM || !pPlayer->isMajorCiv() || m_pCurrentPolicies->GetLateGamePolicyTree() != NO_POLICY_BRANCH_TYPE)
+		return;
+
+	const TeamTypes eTeam = pPlayer->getTeam();
+	const TeamTypes eMasterTeam = GET_TEAM(eTeam).GetMaster();
+	PolicyBranchTypes eSharedIdeology = eMasterTeam != NO_TEAM ? FindTeamIdeology(eMasterTeam, NO_PLAYER) : NO_POLICY_BRANCH_TYPE;
+	if (eSharedIdeology == NO_POLICY_BRANCH_TYPE)
+	{
+		eSharedIdeology = FindTeamIdeology(eTeam, pPlayer->GetID());
+		if (eSharedIdeology != NO_POLICY_BRANCH_TYPE)
+		{
+			const PlayerTypes eLeader = FindIdeologyTeamLeader(pPlayer);
+			const PolicyBranchTypes eLeaderIdeology = GET_PLAYER(eLeader).GetPlayerPolicies()->GetLateGamePolicyTree();
+			if (eLeaderIdeology != NO_POLICY_BRANCH_TYPE)
+				eSharedIdeology = eLeaderIdeology;
+		}
+	}
+
+	for (int iBranch = 0; iBranch < GC.getNumPolicyBranchInfos(); ++iBranch)
+	{
+		const PolicyBranchTypes eBranch = (PolicyBranchTypes)iBranch;
+		const CvPolicyBranchEntry* pkBranch = GC.getPolicyBranchInfo(eBranch);
+		if (!pkBranch || !pkBranch->IsPurchaseByLevel())
+			continue;
+
+		const bool bAllowed = eSharedIdeology != NO_POLICY_BRANCH_TYPE ? eBranch == eSharedIdeology : m_pCurrentPolicies->CanAdoptIdeology(eBranch);
+		if (!bAllowed)
+			continue;
+
+		for (int iPolicy = 0; iPolicy < GC.getNumPolicyInfos(); ++iPolicy)
+		{
+			const PolicyTypes ePolicy = (PolicyTypes)iPolicy;
+			const CvPolicyEntry* pkPolicy = GC.getPolicyInfo(ePolicy);
+			if (pkPolicy && pkPolicy->GetPolicyBranchType() == eBranch && pkPolicy->GetLevel() == 1)
+				vTenets.push_back(ePolicy);
+		}
+	}
+}
+
+// Vox Deorum: Keep an eligible pick for adoption and discard a stale pick before waiting.
+bool CvPolicyAI::ValidateFirstTenet(CvPlayer* pPlayer)
+{
+	if (m_iFirstTenet == NO_POLICY)
+		return false;
+
+	std::vector<PolicyTypes> vTenets;
+	GetPossibleFirstTenets(pPlayer, vTenets);
+	if (std::find(vTenets.begin(), vTenets.end(), (PolicyTypes)m_iFirstTenet) != vTenets.end())
+		return true;
+
+	m_iFirstTenet = NO_POLICY;
+	return false;
+}
+
 void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 {
+	// Vox Deorum: Honor the queued tenet even if the strategist is no longer marked.
+	if (ValidateFirstTenet(pPlayer))
+	{
+		const CvPolicyEntry* pkTenet = GC.getPolicyInfo((PolicyTypes)m_iFirstTenet);
+		AdoptIdeology(pPlayer, (PolicyBranchTypes)pkTenet->GetPolicyBranchType());
+		return;
+	}
+
 	// Find all the PolicyBranchTypes that are Ideologies
 	std::vector<PolicyBranchTypes> vIdeologyBranches;
 
@@ -393,36 +550,7 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	}
 
 	// Team Leader used FOLLOW ME!
-	TeamTypes eTeam = pPlayer->getTeam();
-	PlayerTypes eTeamLeader = pPlayer->GetID();
-	vector<PlayerTypes> vMyTeam = GET_TEAM(eTeam).getPlayers();
-	int iBestScore = 0;
-	int iMyScore = pPlayer->GetScore();
-	if (pPlayer->GetDiplomacyAI()->IsCloseToCultureVictory())
-		iMyScore += 100000;
-
-	for (size_t i=0; i<vMyTeam.size(); i++)
-	{
-		PlayerTypes eTeamMember = GET_PLAYER(vMyTeam[i]).GetID();
-		if (!GET_PLAYER(eTeamMember).isAlive() || GET_PLAYER(eTeamMember).getNumCities() == 0)
-			continue;
-
-		if (GET_PLAYER(eTeamMember).isHuman(ISHUMAN_AI_DIPLOMACY)) // AI shall bow before the human even if they're a weakling!
-		{
-			eTeamLeader = eTeamMember;
-			break;
-		}
-
-		int iScore = GET_PLAYER(eTeamMember).GetScore();
-		if (GET_PLAYER(eTeamMember).GetDiplomacyAI()->IsCloseToCultureVictory())
-			iScore += 100000;
-
-		if (iScore > iBestScore && iScore * 2 >= iMyScore * 3) // Must be at least 50% higher to justify this
-		{
-			eTeamLeader = eTeamMember;
-			iBestScore = iScore;
-		}
-	}
+	const PlayerTypes eTeamLeader = FindIdeologyTeamLeader(pPlayer); // Vox Deorum: Share the leader selection with the first-tenet list.
 	PolicyBranchTypes eLeaderIdeology = GET_PLAYER(eTeamLeader).GetPlayerPolicies()->GetLateGamePolicyTree();
 	if (eTeamLeader != pPlayer->GetID() && eLeaderIdeology != NO_POLICY_BRANCH_TYPE)
 	{
@@ -657,8 +785,12 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	    if (vIdeologyPriorities[i] > vIdeologyPriorities[iBestBranchIdx])
 	        iBestBranchIdx = i;
 	}
-	PolicyBranchTypes eChosenBranch = vIdeologyBranches[iBestBranchIdx];
-	
+	AdoptIdeology(pPlayer, vIdeologyBranches[iBestBranchIdx]); // Vox Deorum: Share the full adoption path with a queued pick.
+}
+
+// Vox Deorum: Unlock and log the ideology, grant the trait reward, and notify Lua.
+void CvPolicyAI::AdoptIdeology(CvPlayer* pPlayer, PolicyBranchTypes eChosenBranch)
+{
 	pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eChosenBranch, true, false);
 	LogBranchChoice(eChosenBranch);
 

@@ -1553,6 +1553,10 @@ protected:
 	static int lGetNextResearch(lua_State* L);  // Vox Deorum: Get forced next tech
 	static int lSetNextPolicy(lua_State* L);    // Vox Deorum: Force next policy selection
 	static int lGetNextPolicy(lua_State* L);    // Vox Deorum: Get forced next policy
+	static int lGetPossibleFirstTenets(lua_State* L); // Vox Deorum: List first-tenet policy IDs.
+	static int lSetFirstTenet(lua_State* L); // Vox Deorum: Store or clear the first-tenet pick.
+	static int lGetFirstTenet(lua_State* L); // Vox Deorum: Read the first-tenet pick.
+	static int lIsTimeToChooseIdeology(lua_State* L); // Vox Deorum: Report whether the ideology unlock condition is met.
 	static int lSetVoxStrategist(lua_State* L); // Vox Deorum: Set or clear the strategist mark.
 	static int lIsVoxStrategist(lua_State* L);  // Vox Deorum: Report whether the strategist mark is active.
 	static int lGetStrategistWaits(lua_State* L); // Vox Deorum: Report which choices are waiting for the strategist.

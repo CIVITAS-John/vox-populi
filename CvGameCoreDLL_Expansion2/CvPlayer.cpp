@@ -45236,7 +45236,7 @@ void CvPlayer::processPolicies(PolicyTypes ePolicy, int iChange)
 		{
 			if (isHuman(ISHUMAN_AI_POLICY_CHOICE))
 				ChooseIdeology();
-			else if (!GET_PLAYER(GetID()).ShouldWaitForStrategist(CvPlayerAI::STRATEGIST_IDEOLOGY)) // Vox Deorum: The mid-turn adoption uses the same wait.
+			else if (!GET_PLAYER(GetID()).ShouldWaitForStrategistIdeology()) // Vox Deorum: The mid-turn adoption also checks the first-tenet queue before waiting.
 				GetPlayerPolicies()->DoChooseIdeology();
 		}
 
