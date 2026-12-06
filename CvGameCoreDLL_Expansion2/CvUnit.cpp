@@ -9093,6 +9093,10 @@ bool CvUnit::paradrop(int iX, int iY, bool& bAnimationShown)
 		}
 	}
 
+	// Vox Deorum: read the movement points left after the drop's direct relocation and cost.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPlot);
+#endif
 	//more first, update movement points later
 	setXY(pPlot->getX(), pPlot->getY(), true, true, !bAnimationShown);
 	setMoves(GD_INT_GET(MOVE_DENOMINATOR)); //keep one move
@@ -10326,6 +10330,10 @@ bool CvUnit::rebase(int iX, int iY, bool bForced)
 		}
 	}
 
+	// Vox Deorum: read the movement points after the direct rebase finishes them.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pTargetPlot);
+#endif
 	setXY(pTargetPlot->getX(), pTargetPlot->getY(), false, bShow, false);
 	finishMoves();
 
@@ -20837,6 +20845,11 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 
 	if(pNewPlot != NULL)
 	{
+		// Vox Deorum: trace actual relocations here, including moves that bypass UnitMove.
+#if defined(MOD_IPC_CHANNEL)
+		if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL && pOldPlot != NULL && pOldPlot != pNewPlot)
+			VoxRlBorderTraceStep::NoteRelocation(*this, *pOldPlot, *pNewPlot);
+#endif
 		m_iX = pNewPlot->getX();
 		m_iY = pNewPlot->getY();
 	}
@@ -31064,6 +31077,11 @@ bool CvUnit::UnitMove(CvPlot* pPlot, bool bCombat, CvUnit* pCombatUnit, bool bEn
 	{
 		// execute move
 		LOG_UNIT_MOVES_MESSAGE_OSTR(std::string("UnitMove() : player ") << GET_PLAYER(getOwner()).getName(); << std::string(" ") << getName() << std::string(" id=") << GetID() << std::string(" moving to ") << pPlot->getX() << std::string(", ") << pPlot->getY());
+		// Vox Deorum: keep the actual move gate and identify an advance that can bypass it.
+#if defined(MOD_IPC_CHANNEL)
+		VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPlot,
+			-1, -1, bIsCombatUnit, bCanMoveIntoPlot);
+#endif
 		move(*pPlot, iDistance == 1, bIsCombatUnit && IsFreeAttackMoves());
 	}
 	else
@@ -31206,6 +31224,10 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		SetRevealedPlot(false);
 	}
 
+	// Vox Deorum: keep the mission flags and follow this step through the native path termination checks.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPathPlot, iFlags, bDone);
+#endif
 	//todo: consider movement flags here. especially turn destination, not only path destination
 	bool bMoved = UnitMove(pPathPlot, IsCombatUnit(), NULL, bDone);
 
@@ -31215,6 +31237,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		{
 			if (iFlags & CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED)
 			{
+				// Vox Deorum: report the actual cancellation, even when the step left movement points.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NoteAbortOnReveal();
+#endif
 				ClearPathCache();
 				if (MOD_SQUADS)
 				{
@@ -31346,6 +31373,10 @@ bool CvUnit::UnitRoadTo(int iX, int iY, int iFlags)
 		return false;
 	}
 
+	// Vox Deorum: retain the route mission's flags for this relocation.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pNextPlot, iFlags);
+#endif
 	return UnitMove(pNextPlot, IsCombatUnit(), NULL, true);
 }
 

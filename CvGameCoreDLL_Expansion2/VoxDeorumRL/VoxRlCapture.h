@@ -38,6 +38,49 @@ struct STacticalAssignment;
 extern const bool gVoxRlCaptureEnabled;
 // Vox Deorum: enables attack breakdowns for the first participant of recorded searches.
 extern const bool gVoxRlDangerTraceEnabled;
+// Vox Deorum: enables live border diagnostics for recorded players' moves.
+extern const bool gVoxRlBorderTraceEnabled;
+
+// Vox Deorum: labels moves inside an operational march, including those outside a search.
+class VoxRlBorderTraceCommandScope
+{
+public:
+	// Sets the current command for this player on the game core thread.
+	VoxRlBorderTraceCommandScope(bool enabled, PlayerTypes player, VoxRlSearchCommandKind command);
+	// Restores the surrounding command.
+	~VoxRlBorderTraceCommandScope();
+
+private:
+	bool m_active;
+	PlayerTypes m_previousPlayer;
+	VoxRlSearchCommandKind m_previousCommand;
+};
+
+// Vox Deorum: keeps one relocation's live inputs until the caller finishes the movement step.
+class VoxRlBorderTraceStep
+{
+public:
+	// Associates caller metadata with the exact unit and plot; UnitMove can join a path step.
+	VoxRlBorderTraceStep(bool enabled, const CvUnit& unit, const CvPlot* to,
+		int pathFlags = -1, int pathDone = -1, bool combatAdvance = false, int unitMoveAllowed = -1);
+	// Writes an observed relocation with the movement points left when the step returns.
+	~VoxRlBorderTraceStep();
+	// Marks the native path cancellation caused by spotting an enemy.
+	void NoteAbortOnReveal();
+	// Captures border inputs at the coordinate write, or logs immediately for a direct relocation.
+	static void NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to);
+
+private:
+	const CvUnit* m_unit;
+	const CvPlot* m_to;
+	VoxRlBorderTraceStep* m_previous;
+	int m_pathFlags;
+	int m_pathDone;
+	int m_unitMoveAllowed;
+	int m_abortOnReveal;
+	bool m_combatAdvance;
+	std::string m_row;
+};
 
 // Vox Deorum: collects the first participant's native starting-plot query without repeating it.
 class VoxRlStartingDangerTrace
@@ -272,8 +315,9 @@ public:
 	void NoteFocusAreaChanged(PlayerTypes eOwner, int kind, int centerPlotIndex,
 		int radius, int expiryTurn);
 
-	// Engagement and attempt hooks around the native search entry.
+	// Opens a decision for this caller unless one is already active.
 	void BeginEngagement(int callerType, PlayerTypes ePlayer);
+	// Ends the decision and clears its staged command and trace identity.
 	void EndEngagement();
 	void NoteExecutionResult(bool bSuccess);
 	// Stages the command kind and Gather's prepared army limits for the next search attempt.
@@ -333,6 +377,7 @@ public:
 	bool AdmitsMilitaryEvents(PlayerTypes ePlayer) const;
 
 private:
+	friend class VoxRlBorderTraceStep;
 	VoxRlCapture();
 	~VoxRlCapture();
 	VoxRlCapture(const VoxRlCapture&);

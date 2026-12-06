@@ -563,8 +563,15 @@ void CvUnitCombat::ResolveMeleeCombat(const CvCombatInfo& kCombatInfo, uint uiPa
 				if(bCanAdvance)
 				{
 					if(kCombatInfo.getAttackerAdvancedVisualization())
+					{
+						// Vox Deorum: this advance goes straight to move after the visualization.
+#if defined(MOD_IPC_CHANNEL)
+						VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL,
+							*pkAttacker, pkTargetPlot, -1, -1, true);
+#endif
 						// The combat vis has already 'moved' the unit.  Have the game side just do its movement calculations and pop the unit to the new location.
 						pkAttacker->move(*pkTargetPlot, false, pkAttacker->IsFreeAttackMoves());
+					}
 					else
 						pkAttacker->UnitMove(pkTargetPlot, true, pkAttacker);
 
@@ -3672,6 +3679,11 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::Attack(CvUnit& kAttacker, CvPlot& targ
 		// Move forward
 		if(targetPlot.getNumVisibleEnemyDefenders(&kAttacker) == 0)
 		{
+			// Vox Deorum: a normal move into the combat plot can still succeed without the advance override.
+#if defined(MOD_IPC_CHANNEL)
+			VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL,
+				kAttacker, &targetPlot, -1, -1, true);
+#endif
 			kAttacker.UnitMove(&targetPlot, true, ((bAdvance) ? &kAttacker : NULL));
 		}
 

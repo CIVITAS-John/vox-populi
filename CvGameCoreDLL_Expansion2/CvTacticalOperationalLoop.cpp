@@ -5195,6 +5195,11 @@ void CvTacticalOperationalLoop::ExecuteMarch(CvTacticalAI& kTactical, const SOpe
 {
 	const bool bWithdraw = record.eKind == OPERATIONAL_KIND_WITHDRAW;
 	const bool bArmyMarch = record.eKind == OPERATIONAL_KIND_ARMY_MARCH;
+	// Vox Deorum: retain the command through spotter, search, approach, and camp moves.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceCommandScope borderCommand(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, turn.ePlayer,
+		bArmyMarch ? VOX_RL_SEARCH_COMMAND_GATHER : bWithdraw ? VOX_RL_SEARCH_COMMAND_WITHDRAW : VOX_RL_SEARCH_COMMAND_NONE);
+#endif
 	PlayerTypes eCounterpart = field.eCenter == OPERATIONAL_CENTER_OUR_CITY ? NO_PLAYER : field.eOwner;
 	CvPlayer& kPlayer = *kTactical.m_pPlayer;
 	vector<SOperationalPreparedArmy>::iterator order;

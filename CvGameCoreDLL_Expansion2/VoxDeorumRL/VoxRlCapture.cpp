@@ -23,6 +23,7 @@
 #include "CvArmyAI.h"
 #include "CvDangerPlots.h"
 #include "CvGrandStrategyAI.h"
+#include "CvMinorCivAI.h"
 #include "CvTacticalAI.h"
 #include "CvTacticalAnalysisMap.h"
 
@@ -230,6 +231,7 @@ namespace
 
 const bool gVoxRlCaptureEnabled = ReadCaptureSwitch("VOX_RL_CAPTURE");
 const bool gVoxRlDangerTraceEnabled = gVoxRlCaptureEnabled && ReadCaptureSwitch("VOX_RL_DANGER_TRACE");
+const bool gVoxRlBorderTraceEnabled = gVoxRlCaptureEnabled && ReadCaptureSwitch("VOX_RL_BORDER_TRACE");
 
 // Vox Deorum: active only during an opted-in recorded native search on the game core thread.
 static VoxRlStartingDangerTrace* gVoxRlStartingDangerTrace = NULL;
@@ -563,12 +565,15 @@ struct VoxRlCapture::Engagement
 	bool lastSearchEmpty;
 	VoxRlSearchCommandKind commandKind;
 	std::vector<RequestCommandUnitRecord> commandUnits;
+	// The trace keeps the request identity even after the retry index advances.
+	unsigned int borderWorldGeneration;
+	int borderAttemptIndex;
 
 	// Starts a caller with no staged command.
 	Engagement()
 		: active(false), callerType(0), player(NO_PLAYER), decisionId(0), attemptIndex(0),
 		lastOutcome(0), lastAttemptWorldGeneration(0), lastSearchEmpty(false),
-		commandKind(VOX_RL_SEARCH_COMMAND_NONE)
+		commandKind(VOX_RL_SEARCH_COMMAND_NONE), borderWorldGeneration(0), borderAttemptIndex(-1)
 	{
 	}
 
@@ -579,6 +584,154 @@ struct VoxRlCapture::Engagement
 		commandUnits.clear();
 	}
 };
+
+// These contexts belong to the game core thread and last only for the native call.
+static PlayerTypes gVoxRlBorderCommandPlayer = NO_PLAYER;
+static VoxRlSearchCommandKind gVoxRlBorderCommand = VOX_RL_SEARCH_COMMAND_NONE;
+static VoxRlBorderTraceStep* gVoxRlBorderStep = NULL;
+
+// Sets the command for the whole march, including movement before and after search.
+VoxRlBorderTraceCommandScope::VoxRlBorderTraceCommandScope(bool enabled, PlayerTypes player,
+	VoxRlSearchCommandKind command) : m_active(enabled && gDLL != NULL && gDLL->IsGameCoreThread())
+{
+	if (!m_active)
+		return;
+	m_previousPlayer = gVoxRlBorderCommandPlayer;
+	m_previousCommand = gVoxRlBorderCommand;
+	gVoxRlBorderCommandPlayer = player;
+	gVoxRlBorderCommand = command;
+}
+
+// Restores the preceding command on every return from the march.
+VoxRlBorderTraceCommandScope::~VoxRlBorderTraceCommandScope()
+{
+	if (!m_active)
+		return;
+	gVoxRlBorderCommandPlayer = m_previousPlayer;
+	gVoxRlBorderCommand = m_previousCommand;
+}
+
+// Opens a step or adds UnitMove's result to the surrounding step for the same relocation.
+VoxRlBorderTraceStep::VoxRlBorderTraceStep(bool enabled, const CvUnit& unit, const CvPlot* to,
+	int pathFlags, int pathDone, bool combatAdvance, int unitMoveAllowed)
+	: m_unit(NULL), m_to(to), m_previous(NULL), m_pathFlags(pathFlags), m_pathDone(pathDone),
+	m_unitMoveAllowed(unitMoveAllowed), m_abortOnReveal(pathDone == -1 ? -1 : 0), m_combatAdvance(combatAdvance)
+{
+	if (!enabled || to == NULL || gDLL == NULL || !gDLL->IsGameCoreThread())
+		return;
+	VoxRlBorderTraceStep* step = gVoxRlBorderStep;
+	if (unitMoveAllowed != -1 && step != NULL && step->m_unit == &unit && step->m_to == to)
+	{
+		step->m_combatAdvance = step->m_combatAdvance || combatAdvance;
+		step->m_unitMoveAllowed = unitMoveAllowed;
+		return;
+	}
+	m_previous = step;
+	m_unit = &unit;
+	gVoxRlBorderStep = this;
+}
+
+// Writes one completed row with the final movement points and reveal result.
+static void WriteBorderTrace(const std::string& row, int movesLeft, int abortOnReveal)
+{
+	FILogFile* log = VoxRlCaptureLog();
+	if (log != NULL)
+		log->Msg("%s movesLeft=%d abortOnReveal=%d\n", row.c_str(), movesLeft, abortOnReveal);
+}
+
+// Closes this step even if UnitPathTo returned early, and logs only a confirmed relocation.
+VoxRlBorderTraceStep::~VoxRlBorderTraceStep()
+{
+	if (m_unit == NULL)
+		return;
+	gVoxRlBorderStep = m_previous;
+	if (!m_row.empty())
+		WriteBorderTrace(m_row, m_unit->getMoves(), m_abortOnReveal);
+}
+
+// Records the reason at the native reveal branch without repeating its conditions.
+void VoxRlBorderTraceStep::NoteAbortOnReveal()
+{
+	m_abortOnReveal = 1;
+}
+
+// Takes one live snapshot as setXY commits a relocation, before arrival can change access.
+void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to)
+{
+	const PlayerTypes owner = to.getOwner();
+	if (owner == NO_PLAYER || !GET_PLAYER(owner).isMinorCiv() || gDLL == NULL || !gDLL->IsGameCoreThread())
+		return;
+
+	const PlayerTypes player = unit.getOwner();
+	const TeamTypes ourTeam = unit.getTeam();
+	const TeamTypes minorTeam = to.getTeam();
+	const CvTeam& ours = GET_TEAM(ourTeam);
+	const CvTeam& theirs = GET_TEAM(minorTeam);
+	const bool atWar = ours.isAtWar(minorTeam);
+	if (atWar || !ours.isMajorCiv())
+		return;
+
+	VoxRlCapture& capture = VoxRlCapture::GetInstance();
+	const int turn = GC.getGame().getGameTurn();
+	if (!capture.IsObserving(player) || capture.m_segment->turn != turn)
+		return;
+	const VoxRlCapture::Engagement* engagement = capture.m_engagement;
+	const bool hasAttempt = engagement != NULL && engagement->active &&
+		engagement->player == player && engagement->borderAttemptIndex >= 0;
+	const VoxRlSearchCommandKind command = gVoxRlBorderCommandPlayer == player ?
+		gVoxRlBorderCommand : VOX_RL_SEARCH_COMMAND_NONE;
+	const char* commandName = command == VOX_RL_SEARCH_COMMAND_GATHER ? "gather" :
+		command == VOX_RL_SEARCH_COMMAND_WITHDRAW ? "withdraw" : "none";
+
+	VoxRlBorderTraceStep* step = gVoxRlBorderStep;
+	if (step != NULL && (step->m_unit != &unit || step->m_to != &to || !step->m_row.empty()))
+		step = NULL;
+
+	CvMinorCivAI& minor = *GET_PLAYER(theirs.getLeaderID()).GetMinorCivAI();
+	const PlayerTypes ally = minor.GetAlly();
+	const TeamTypes allyTeam = ally == NO_PLAYER ? NO_TEAM : GET_PLAYER(ally).getTeam();
+
+	// Use the native territory answers at departure, including the overseas ally check.
+	// Fixed labels and scalar values keep a whole row well under 1 KB.
+	std::ostringstream out;
+	out << "Capture border trace: player=" << player << " turn=" << turn
+		<< " worldGeneration=" << (hasAttempt ? engagement->borderWorldGeneration : capture.m_segment->worldGeneration)
+		<< " decisionId=";
+	if (hasAttempt)
+		out << engagement->decisionId;
+	else
+		out << -1;
+	out << " attemptIndex=" << (hasAttempt ? engagement->borderAttemptIndex : -1)
+		<< " command=" << commandName << " unit=" << unit.GetID()
+		<< " from=" << from.GetPlotIndex() << " to=" << to.GetPlotIndex() << " owner=" << owner
+		<< " combatAdvance=" << (step != NULL && step->m_combatAdvance)
+		<< " unitMoveAllowed=" << (step != NULL ? step->m_unitMoveAllowed : -1)
+		<< " pathFlags=" << (step != NULL ? step->m_pathFlags : -1)
+		<< " pathDone=" << (step != NULL ? step->m_pathDone : -1)
+		<< " pass=" << unit.canEnterTerritory(minorTeam, false)
+		<< " stop=" << unit.canEnterTerritory(minorTeam, true)
+		<< " atWar=" << atWar << " enemy=" << unit.isEnemy(minorTeam)
+		<< " minorToPlayer=" << theirs.IsAllowsOpenBordersToTeam(ourTeam)
+		<< " playerToMinor=" << ours.IsAllowsOpenBordersToTeam(minorTeam)
+		<< " withdrawTurns=" << theirs.GetRemainingDisengagementTurns(ourTeam)
+		<< " friends=" << minor.IsFriends(player) << " intrusion=" << minor.IsAllowMajorsToIntrude()
+		<< " automaticAccess=" << minor.IsPlayerHasOpenBordersAutomatically(player)
+		<< " minorAccess=" << minor.IsPlayerHasOpenBorders(player)
+		<< " met=" << ours.isHasMet(minorTeam) << " angerFree=" << unit.IsAngerFreeUnit()
+		<< " rivalTerritory=" << unit.isRivalTerritory() << " trade=" << unit.isTrade()
+		<< " unitAI=" << unit.AI_getUnitAIType()
+		<< " defaultUnitAI=" << unit.getUnitInfo().GetDefaultUnitAIType()
+		<< " exoticGoods=" << unit.getNumExoticGoods() << " human=" << unit.isHuman(ISHUMAN_AI_UNITS)
+		<< " overseasRule=" << (MOD_GLOBAL_CS_OVERSEAS_TERRITORY != 0) << " minorAlly=" << ally
+		<< " allyToPlayer=" << (allyTeam != NO_TEAM ? int(GET_TEAM(allyTeam).IsAllowsOpenBordersToTeam(ourTeam)) : -1)
+		<< " allyAtWar=" << (allyTeam != NO_TEAM ? int(GET_TEAM(allyTeam).isAtWar(ourTeam)) : -1)
+		<< " relaxedCheck=" << (MOD_BALANCE_RELAXED_BORDER_CHECK != 0)
+		<< " visible=" << to.isVisible(ourTeam) << " revealed=" << to.isRevealed(ourTeam);
+	if (step != NULL)
+		step->m_row = out.str();
+	else
+		WriteBorderTrace(out.str(), unit.getMoves(), -1);
+}
 
 // One nested operation label and optional request parent.
 struct VoxRlCapture::OperationCauseContext
@@ -3892,6 +4045,7 @@ void VoxRlCapture::NoteDangerDirty(PlayerTypes eObserver)
 	segment.pendingDangerEvents.push_back(event);
 }
 
+// Opens a decision for this caller unless one is already active.
 void VoxRlCapture::BeginEngagement(int callerType, PlayerTypes ePlayer)
 {
 	if (m_concluded)
@@ -3923,10 +4077,13 @@ void VoxRlCapture::BeginEngagement(int callerType, PlayerTypes ePlayer)
 	m_engagement->lastSearchEmpty = false;
 }
 
+// Closes the caller and drops the staged command and any recorded attempt identity.
 void VoxRlCapture::EndEngagement()
 {
 	if (m_engagement != NULL)
 	{
+		if (gVoxRlBorderTraceEnabled)
+			m_engagement->borderAttemptIndex = -1;
 		m_engagement->ClearCommandRules();
 		m_engagement->active = false;
 	}
@@ -3979,6 +4136,8 @@ std::vector<STacticalAssignment> VoxRlCapture::SearchAssignments(int callerType,
 		// The opportunity caller runs single-attempt engagements of its own.
 		BeginEngagement(callerType, ePlayer);
 	}
+	if (gVoxRlBorderTraceEnabled && m_engagement != NULL && m_engagement->player == ePlayer)
+		m_engagement->borderAttemptIndex = -1;
 	// Open any pending checkpoint before staging the search inputs.
 	const bool captureEligible = !m_shuttingDown && !m_concluded && IsObserving(ePlayer) && pTarget != NULL &&
 		m_engagement != NULL && m_engagement->active && m_engagement->player == ePlayer;
@@ -4153,6 +4312,13 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	CommitBufferedRelations();
 	CommitOperationalRows();
 	ClearDirtyState();
+
+	// Retain the request identity for any move during this attempt, including assignment execution.
+	if (gVoxRlBorderTraceEnabled)
+	{
+		engagement.borderWorldGeneration = identity.worldGeneration;
+		engagement.borderAttemptIndex = engagement.attemptIndex;
+	}
 
 	// 2. Invoke native search exactly once, keeping nested refreshes in this decision.
 	m_searchActive = true;
