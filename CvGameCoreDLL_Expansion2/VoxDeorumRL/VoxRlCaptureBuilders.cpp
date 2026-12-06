@@ -857,11 +857,24 @@ void VoxRlCollectPlayerResistanceRows(CvPlayer* pPlayer, std::vector<PlayerResis
 	}
 }
 
+// Removes the attached unit's share even while native is waiting to delete the unit.
+static int VoxRlCityGarrisonStrength(const CvCity& city)
+{
+	const CvUnit* garrison = city.GetGarrisonedUnit();
+	if (garrison == NULL) return 0;
+	const int base = (std::max)(garrison->GetBaseCombatStrength(), garrison->GetBaseRangedCombatStrength());
+	const int divisor = garrison->getDomainType() == DOMAIN_LAND
+		? GD_INT_GET(CITY_STRENGTH_LAND_UNIT_DIVISOR) : GD_INT_GET(CITY_STRENGTH_NAVAL_UNIT_DIVISOR);
+	return (base * 100 / divisor) * 100;
+}
+
 // Collects city combat state, basing capacity, and its operation production promise.
 bool VoxRlCollectCityRecord(CvCity& city, PlayerTypes capturingPlayer, CityRecord& row)
 {
 	if (!CollectCityRecord(city, capturingPlayer, row)) return false;
-	VoxRlAssignClamped(row.strengthValueRanged, city.getStrengthValueRanged());
+	const int garrisonStrength = VoxRlCityGarrisonStrength(city);
+	row.strengthValue = city.getStrengthValue(false) - garrisonStrength;
+	row.strengthValueRanged = city.getStrengthValueRanged() - garrisonStrength;
 	VoxRlAssignClamped(row.cityBeliefRangeStrikeModifier, city.GetCityBeliefRangeStrikeModifier());
 	// CvCity reports its local capacity plus the current owner's global bonus.
 	VoxRlAssignClamped(row.airCapacity, city.GetMaxAirUnits() - GET_PLAYER(city.getOwner()).getMaxAirUnits());
