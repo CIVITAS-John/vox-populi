@@ -163,7 +163,9 @@ class CvGlobals
 public:
 	enum SaveVersionTags
 	{
-		SAVE_VERSION_LATEST = 0,
+		// Vox Deorum: Save the forced first tenet selection
+		SAVE_VERSION_FIRST_TENET = 1,
+		SAVE_VERSION_LATEST = SAVE_VERSION_FIRST_TENET,
 	};
 
 	typedef stdext::hash_map<std::string /* type string */, int /* info index */> InfosMap;

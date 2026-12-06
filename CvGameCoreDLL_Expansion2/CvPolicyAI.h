@@ -84,6 +84,8 @@ private:
 
 	// Vox Deorum: Forced next policy selection
 	int m_iNextPolicy;
+	// Vox Deorum: Policy ID of the queued first tenet, or NO_POLICY
+	int m_iFirstTenet;
 };
 FDataStream& operator<<(FDataStream&, const CvPolicyAI&);
 FDataStream& operator>>(FDataStream&, CvPolicyAI&);
