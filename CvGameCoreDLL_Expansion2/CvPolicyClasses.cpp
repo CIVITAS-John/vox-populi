@@ -5257,11 +5257,14 @@ bool CvPlayerPolicies::IsPolicyBranchUnlocked(PolicyBranchTypes eBranchType) con
 }
 
 /// Accessor: sets that a player has (or hasn't) unlocked eBranchType to pick Policies from
-void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution)
+// Vox Deorum: Preset branches can be unlocked without applying adoption effects.
+void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution, bool bApplyAdoptionEffects)
 {
 	PRECONDITION(eBranchType >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eBranchType < m_pPolicies->GetNumPolicyBranches(), "eIndex is expected to be within maximum bounds (invalid Index)");
 
+	// Vox Deorum: Track first adoption only when the branch changes from locked to unlocked.
+	bool bFirstIdeologyAdoption = false;
 	if (IsPolicyBranchUnlocked(eBranchType) != bNewValue)
 	{
 		CvPolicyBranchEntry* pkPolicyBranchInfo = GC.getPolicyBranchInfo(eBranchType);
@@ -5290,6 +5293,8 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 			{
 				if (pkPolicyBranchInfo->IsPurchaseByLevel())
 				{
+					// Vox Deorum: Apply adoption effects after bookkeeping, and only for the player's first ideology.
+					bFirstIdeologyAdoption = !bRevolution && m_pPlayer->GetCulture()->GetTurnIdeologyAdopted() == -1;
 					// Vox Deorum: Finish the ideology wait before the adoption triggers any policy choices.
 					if (!bRevolution)
 						GET_PLAYER(m_pPlayer->GetID()).OnStrategistIdeologyPicked(iFreePolicies > 0);
@@ -5368,6 +5373,27 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 		{
 			m_pPlayer->GetCulture()->SetTurnIdeologyAdopted(GC.getGame().getGameTurn());
 			m_pPlayer->CompleteAccomplishment(ACCOMPLISHMENT_CHOOSE_IDEOLOGY);
+		}
+	}
+
+	// Vox Deorum: Grant the reward and notify Lua once adoption bookkeeping is complete.
+	if (bFirstIdeologyAdoption && bApplyAdoptionEffects)
+	{
+		int iPolicyGEorGM = m_pPlayer->GetPlayerTraits()->GetPolicyGEorGM();
+		if (iPolicyGEorGM > 0 && m_pPlayer->getCapitalCity() != NULL)
+		{
+			m_pPlayer->doPolicyGEorGM(iPolicyGEorGM);
+		}
+
+		ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+		if (pkScriptSystem)
+		{
+			CvLuaArgsHandle args;
+			args->Push(m_pPlayer->GetID());
+			args->Push(eBranchType);
+
+			bool bResult = false;
+			LuaSupport::CallHook(pkScriptSystem, "PlayerAdoptPolicyBranch", args.get(), bResult);
 		}
 	}
 }

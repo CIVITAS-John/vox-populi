@@ -541,8 +541,8 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 			{
 				if (GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree() != NO_POLICY_BRANCH_TYPE)
 				{
+					LogBranchChoice(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree()); // Vox Deorum: Log before adoption effects run.
 					pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree(), true, false);
-					LogBranchChoice(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree());
 					return;
 				}
 			}
@@ -570,8 +570,8 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 
 		if (bFollowTheLeader)
 		{
+			LogBranchChoice(eLeaderIdeology); // Vox Deorum: Log before adoption effects run.
 			pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eLeaderIdeology, true, false);
-			LogBranchChoice(eLeaderIdeology);
 			return;
 		}
 	}
@@ -788,30 +788,11 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	AdoptIdeology(pPlayer, vIdeologyBranches[iBestBranchIdx]); // Vox Deorum: Share the full adoption path with a queued pick.
 }
 
-// Vox Deorum: Unlock and log the ideology, grant the trait reward, and notify Lua.
+// Vox Deorum: Unlock and log the chosen ideology.
 void CvPolicyAI::AdoptIdeology(CvPlayer* pPlayer, PolicyBranchTypes eChosenBranch)
 {
+	LogBranchChoice(eChosenBranch); // Vox Deorum: Log first so adoption effects cannot move the recorded era.
 	pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eChosenBranch, true, false);
-	LogBranchChoice(eChosenBranch);
-
-	CvPlayerTraits* pPlayerTraits = pPlayer->GetPlayerTraits();
-	CvCity* pCapital = pPlayer->getCapitalCity(); //Define capital
-	int iPolicyGEorGM = pPlayerTraits->GetPolicyGEorGM();
-	if (iPolicyGEorGM > 0 && pCapital != NULL)
-	{
-		pPlayer->doPolicyGEorGM(iPolicyGEorGM);
-	}
-
-	ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-	if(pkScriptSystem)
-	{
-		CvLuaArgsHandle args;
-		args->Push(pPlayer->GetID());
-		args->Push(eChosenBranch);
-
-		bool bResult = false;
-		LuaSupport::CallHook(pkScriptSystem, "PlayerAdoptPolicyBranch", args.get(), bResult);
-	}
 }
 
 /// Should the AI look at switching ideology branches?

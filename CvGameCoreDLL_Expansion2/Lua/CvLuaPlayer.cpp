@@ -7436,7 +7436,8 @@ int CvLuaPlayer::lSetPolicyBranchUnlocked(lua_State* L)
 	const bool bNewValue = lua_toboolean(L, 3);
 	const bool bRevolution = lua_toboolean(L, 4);
 
-	pkPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eBranchType, bNewValue, bRevolution);
+	// Vox Deorum: Scripted unlocks keep their old behavior and skip the adoption reward and hook.
+	pkPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eBranchType, bNewValue, bRevolution, false /*bApplyAdoptionEffects*/);
 	return 1;
 }
 

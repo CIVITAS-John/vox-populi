@@ -2088,7 +2088,7 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		"CombatEnded",
 		"BarbariansSpawnedUnit",
 		"EspionageResult",
-		"PlayerAdoptPolicyBranch",  // Skips some adoption paths; IdeologyAdopted is stored under this name instead
+		"PlayerAdoptPolicyBranch",  // Vox Deorum: The store records branch unlocks from IdeologyAdopted under this name.
 		NULL  // Null terminator
 	};
 	
