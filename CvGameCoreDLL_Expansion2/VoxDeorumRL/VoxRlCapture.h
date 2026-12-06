@@ -385,7 +385,7 @@ private:
 	void StartSegment(PlayerTypes ePlayer, int iTurn, bool worldReplacement = false);
 	// Opens a pending WORLD at a safe native danger refresh. Outside a refresh, only dirty
 	// danger is refreshed, then marked dirty again for native's first query. Clean danger waits.
-	bool ReplacePendingWorld(const char* omissionStage, bool atDangerRefresh = false);
+	bool ReplacePendingWorld(const char* omissionStage);
 	bool BuildAndWriteStatic();
 	// Captures the checkpoint WORLD in segment-owned memory so it can be
 	// published only after the compatible CAMPAIGN exists.

@@ -3704,8 +3704,8 @@ bool VoxRlCapture::EmitSynchronizationRequest()
 	return m_segment != NULL && !m_segment->failed;
 }
 
-// Opens a queued WORLD at native refresh begin, or asks dirty danger to refresh first.
-bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage, bool atDangerRefresh)
+// Opens a queued WORLD at the first safe capture boundary.
+bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
 {
 	if (!m_worldReplacementPending) return true;
 
@@ -3717,20 +3717,6 @@ bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage, bool atDangerR
 	else if (m_segment->stagingRequest) check = "requestStaged";
 	else if (gDLL == NULL || !gDLL->IsGameCoreThread()) check = "notGameCoreThread";
 	else if (VoxRlUnitMoveScope::IsMoving()) check = "unitMoving";
-	else if (!atDangerRefresh)
-	{
-		CvDangerPlots* danger = GET_PLAYER(player).GetDangerPlots();
-		if (danger != NULL && danger->IsDirty())
-		{
-			// The refresh hook opens the WORLD and stages its first request before native updates danger.
-			danger->UpdateDanger();
-			// Let native refresh at its own first query, as it would without capture.
-			danger->SetDirty();
-			if (!m_worldReplacementPending && m_segment != NULL && !m_segment->failed && m_segment->hasRequests) return true;
-			check = "dangerRefresh";
-		}
-		else check = "waitingForDangerRefresh";
-	}
 	else
 	{
 		CloseSegment("worldReplacement");
@@ -3786,7 +3772,7 @@ void VoxRlCapture::OnDangerRefreshBegin(const CvDangerPlots& danger)
 		return;
 	}
 	// Vox Deorum: native danger can refresh between removing and adding the moving unit.
-	if (!ReplacePendingWorld(NULL, true)) return;
+	if (!ReplacePendingWorld(NULL)) return;
 	// Stage the event-time board with the pending dirty event, then add
 	// this refresh event. The delta collects directly into the segment's
 	// staged request, so the staged vectors are transferred, not copied.
@@ -3991,8 +3977,7 @@ std::vector<STacticalAssignment> VoxRlCapture::SearchAssignments(int callerType,
 		// The opportunity caller runs single-attempt engagements of its own.
 		BeginEngagement(callerType, ePlayer);
 	}
-	// A refresh during movement can leave a held replacement pending with clean danger.
-	// Retry at the search boundary and count the omission if capture still has to wait.
+	// Open any pending checkpoint before staging the search inputs.
 	const bool captureEligible = !m_shuttingDown && !m_concluded && IsObserving(ePlayer) && pTarget != NULL &&
 		m_engagement != NULL && m_engagement->active && m_engagement->player == ePlayer;
 	const bool capture = captureEligible && ReplacePendingWorld("searchAssignments");
@@ -4471,8 +4456,7 @@ void VoxRlCapture::NoteWarStateChanged(TeamTypes eTeam, TeamTypes eOtherTeam)
 	NoteTeamRelationChanged(eTeam, eOtherTeam);
 	NoteTeamRelationChanged(eOtherTeam, eTeam);
 	if (m_segment == NULL || m_segment->failed) return;
-	// War state changes dirty every member's danger cache and mark the next
-	// pre-refresh moment as a WORLD replacement checkpoint.
+	// War state changes dirty the participating teams' danger caches and queue a new WORLD.
 	const int teamA = static_cast<int>(eTeam);
 	const int teamB = static_cast<int>(eOtherTeam);
 	for (int player = 0; player < MAX_PLAYERS; ++player)
