@@ -173,6 +173,34 @@ unsigned __int64 VoxRlTimingNanoseconds()
 
 namespace
 {
+	// Logs each failing check once per WORLD block build.
+	class WorldBlockFailure
+	{
+	public:
+		// Keeps the player and turn for failure messages.
+		explicit WorldBlockFailure(const VoxRlBlockIdentity& identity)
+			: m_identity(identity)
+		{
+		}
+
+		// Logs the first occurrence of a check and returns false for the caller.
+		bool operator()(const char* check)
+		{
+			if (m_failedChecks.insert(check).second)
+			{
+				FILogFile* log = VoxRlCaptureLog();
+				if (log != NULL)
+					log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=%s.\n",
+						m_identity.player, m_identity.turn, check);
+			}
+			return false;
+		}
+
+	private:
+		const VoxRlBlockIdentity& m_identity;
+		std::set<std::string> m_failedChecks;
+	};
+
 	// Adds one WORLD builder phase only when the caller requested timings.
 	class ScopedWorldTiming
 	{
@@ -2400,19 +2428,7 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	const std::vector<VoxRlPlayerMapRows>& playerMapOverrides, VoxRlWorldBuildTimings* timings,
 	VoxRlPlayerCitySnapshot* playerCitySnapshot)
 {
-	// Log each failing check once per build, even when multiple rows fail it.
-	std::set<std::string> failedChecks;
-	const auto worldBlockFailure = [&](const char* check) -> bool
-	{
-		if (failedChecks.insert(check).second)
-		{
-			FILogFile* log = VoxRlCaptureLog();
-			if (log != NULL)
-				log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=%s.\n",
-					identity.player, identity.turn, check);
-		}
-		return false;
-	};
+	WorldBlockFailure worldBlockFailure(identity);
 
 	bool valid = true;
 	CvMap& map = GC.getMap();
