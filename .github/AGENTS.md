@@ -1,0 +1,1 @@
+* Use a venv for all python activities

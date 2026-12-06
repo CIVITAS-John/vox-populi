@@ -219,9 +219,9 @@ bool CvDllPreGame::GetGameOption(uint uiIndex, char* szOptionNameBuffer, uint nO
 	{
 		size_t nSourceBufferSize = 0;
 		const char* pszSourceBuffer = kOptions[uiIndex].GetName(nSourceBufferSize);
-		if(nOptionNameBufferSize+1 > nSourceBufferSize)
+		if(nOptionNameBufferSize > nSourceBufferSize)
 		{
-			strcpy(szOptionNameBuffer, pszSourceBuffer);
+			strcpy_s(szOptionNameBuffer, nOptionNameBufferSize, pszSourceBuffer);
 			iValue = kOptions[uiIndex].GetValue();
 			return true;
 		}
@@ -241,9 +241,9 @@ bool CvDllPreGame::GetMapOption(uint uiIndex, char* szOptionNameBuffer, uint nOp
 	{
 		size_t nSourceBufferSize = 0;
 		const char* pszSourceBuffer = kOptions[uiIndex].GetName(nSourceBufferSize);
-		if(nOptionNameBufferSize+1 > nSourceBufferSize)
+		if(nOptionNameBufferSize > nSourceBufferSize)
 		{
-			strcpy(szOptionNameBuffer, pszSourceBuffer);
+			strcpy_s(szOptionNameBuffer, nOptionNameBufferSize, pszSourceBuffer);
 			iValue = kOptions[uiIndex].GetValue();
 			return true;
 		}

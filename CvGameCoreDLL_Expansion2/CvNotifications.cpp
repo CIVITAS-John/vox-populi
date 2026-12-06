@@ -966,7 +966,7 @@ void CvNotifications::Activate(Notification& notification)
 	case NOTIFICATION_SPY_STOLE_TECH:
 	{
 		CvPopupInfo kPopup(BUTTONPOPUP_CHOOSE_TECH_TO_STEAL, m_ePlayer, notification.m_iGameDataIndex, notification.m_iExtraGameData);
-		strcpy(kPopup.szText, notification.m_strMessage);
+		_snprintf_s(kPopup.szText, _countof(kPopup.szText), _TRUNCATE, "%s", notification.m_strMessage.c_str());
 		GC.GetEngineUserInterface()->AddPopup(kPopup);
 	}
 	break;

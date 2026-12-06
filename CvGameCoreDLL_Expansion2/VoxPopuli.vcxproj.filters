@@ -55,6 +55,7 @@
     <ClCompile Include="CvInfosSerializationHelper.cpp" />
     <ClCompile Include="CvInternalGameCoreUtils.cpp" />
     <ClCompile Include="CvLoggerCSV.cpp" />
+    <ClCompile Include="CvLandmarks.cpp" />
     <ClCompile Include="CvMap.cpp" />
     <ClCompile Include="CvMapGenerator.cpp" />
     <ClCompile Include="CvMilitaryAI.cpp" />
@@ -389,6 +390,7 @@
     <ClInclude Include="CvInfosSerializationHelper.h" />
     <ClInclude Include="CvInternalGameCoreUtils.h" />
     <ClInclude Include="CvLoggerCSV.h" />
+    <ClInclude Include="CvLandmarks.h" />
     <ClInclude Include="CvMap.h" />
     <ClInclude Include="CvMapGenerator.h" />
     <ClInclude Include="CvMeta.h" />

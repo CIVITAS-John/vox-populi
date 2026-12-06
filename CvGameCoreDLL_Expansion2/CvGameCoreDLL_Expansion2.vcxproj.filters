@@ -170,6 +170,9 @@
     <ClCompile Include="Lua\CvLuaPlayer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="CvLandmarks.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="CvMap.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -683,6 +686,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvInternalGameCoreUtils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CvLandmarks.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvMap.h">
