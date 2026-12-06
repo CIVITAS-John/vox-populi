@@ -51,6 +51,9 @@ public:
 
 	void AI_ChoosePolicy();
 
+	void SetVoxStrategist(bool bActive); // Vox Deorum: Set or clear the strategist mark.
+	bool IsVoxStrategist() const; // Vox Deorum: Check the mark against the live connection.
+
 	void AI_considerAnnex();
 	void AI_considerRaze();
 	int AI_computeHappinessFromRazing(CvCity* pCity, int iCurrentHappy, int iCurrentUnhappy);
@@ -118,6 +121,9 @@ protected:
 	// only half applied. Not serialized.
 	bool m_bInPolicyChoice;
 	bool m_bPolicyChoicePending;
+
+	// Vox Deorum: Connection counter for the strategist mark, or zero when cleared. Not saved.
+	long m_lVoxStrategistConnection;
 };
 
 // helper for accessing static functions

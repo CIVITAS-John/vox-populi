@@ -108,6 +108,7 @@ CvConnectionService::CvConnectionService()
 	, m_hPipe(INVALID_HANDLE_VALUE)
 	, m_hThread(NULL)
 	, m_dwThreadId(0)
+	, m_lConnectionCounter(0)
 	, m_bClientConnected(false)
 	, m_bShutdownRequested(false)
 	, m_uiNextCallId(1)
@@ -608,7 +609,8 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 			continue;
 		}
 		
-		// Client connected
+		// Advance the counter before publishing the new connection.
+		InterlockedIncrement(&pService->m_lConnectionCounter);
 		pService->m_bClientConnected = true;
 		pService->Log(LOG_INFO, "NamedPipeServerThread - Bridge Service connected");
 		

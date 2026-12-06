@@ -103,7 +103,32 @@ void CvPlayerAI::AI_reset()
 	m_iCurrentCitadelTargetsTurn = -1;
 	m_bInPolicyChoice = false;
 	m_bPolicyChoicePending = false;
+	m_lVoxStrategistConnection = 0; // Vox Deorum: Clear the strategist mark on reset.
 	AI_uninit();
+}
+
+// Vox Deorum: Mark this player for the current bridge connection, or clear the mark.
+void CvPlayerAI::SetVoxStrategist(bool bActive)
+{
+	long lConnection = 0;
+	if (bActive && MOD_IPC_CHANNEL)
+	{
+		const CvConnectionService& kConnection = CvConnectionService::GetInstance();
+		const long lCurrentConnection = kConnection.GetConnectionCounter();
+		if (kConnection.IsClientConnected())
+			lConnection = lCurrentConnection;
+	}
+	m_lVoxStrategistConnection = lConnection;
+}
+
+// Vox Deorum: Report whether the strategist mark belongs to the live bridge connection.
+bool CvPlayerAI::IsVoxStrategist() const
+{
+	if (!MOD_IPC_CHANNEL || m_lVoxStrategistConnection == 0)
+		return false;
+
+	const CvConnectionService& kConnection = CvConnectionService::GetInstance();
+	return kConnection.IsClientConnected() && m_lVoxStrategistConnection == kConnection.GetConnectionCounter();
 }
 
 void CvPlayerAI::AI_doTurnPre()

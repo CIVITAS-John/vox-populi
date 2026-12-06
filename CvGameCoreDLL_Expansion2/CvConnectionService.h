@@ -28,6 +28,12 @@ public:
 	// Singleton pattern
 	static CvConnectionService& GetInstance();
 
+	// Return the number of client connections since the service was created.
+	LONG GetConnectionCounter() const { return m_lConnectionCounter; }
+
+	// Report whether a client is currently connected.
+	bool IsClientConnected() const { return m_bClientConnected; }
+
 	// Initialize the connection service
 	bool Setup();
 
@@ -245,6 +251,7 @@ private:
 	HANDLE m_hPipe;
 	HANDLE m_hThread;
 	DWORD m_dwThreadId;
+	volatile LONG m_lConnectionCounter;
 	volatile bool m_bClientConnected;
 	volatile bool m_bShutdownRequested;
 

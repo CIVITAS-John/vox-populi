@@ -91,6 +91,8 @@ void CvLuaPlayer::CreateFunctable(lua_State* L)
 	Method(GetNextResearch); // Vox Deorum: Get forced next tech
 	Method(SetNextPolicy); // Vox Deorum: Force next policy selection
 	Method(GetNextPolicy); // Vox Deorum: Get forced next policy
+	Method(SetVoxStrategist); // Vox Deorum: Set or clear the strategist mark.
+	Method(IsVoxStrategist); // Vox Deorum: Report whether the strategist mark is active.
 	Method(AddReplayMessage); // Vox Deorum: Add replay message
 	Method(GetPossibleEconomicStrategies); // Vox Deorum: Get possible economic strategies
 	Method(GetPossibleMilitaryStrategies); // Vox Deorum: Get possible military strategies
@@ -20133,6 +20135,25 @@ int CvLuaPlayer::lGetNextPolicy(lua_State* L)
 	lua_pushinteger(L, -1);
 	lua_pushinteger(L, -1);
 	return 2;
+}
+
+// Vox Deorum: Set or clear this player's strategist mark from a Lua boolean.
+int CvLuaPlayer::lSetVoxStrategist(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const bool bActive = lua_toboolean(L, 2) != 0;
+	if (pkPlayer)
+		pkPlayer->SetVoxStrategist(bActive);
+
+	return 0;
+}
+
+// Vox Deorum: Return whether this player's strategist mark is active.
+int CvLuaPlayer::lIsVoxStrategist(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsVoxStrategist());
+	return 1;
 }
 
 //------------------------------------------------------------------------------

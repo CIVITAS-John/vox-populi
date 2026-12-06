@@ -1553,6 +1553,8 @@ protected:
 	static int lGetNextResearch(lua_State* L);  // Vox Deorum: Get forced next tech
 	static int lSetNextPolicy(lua_State* L);    // Vox Deorum: Force next policy selection
 	static int lGetNextPolicy(lua_State* L);    // Vox Deorum: Get forced next policy
+	static int lSetVoxStrategist(lua_State* L); // Vox Deorum: Set or clear the strategist mark.
+	static int lIsVoxStrategist(lua_State* L);  // Vox Deorum: Report whether the strategist mark is active.
 	static int lAddReplayMessage(lua_State* L); // Vox Deorum: Add replay message
 
 	static int lGetPossibleEconomicStrategies(lua_State* L);
