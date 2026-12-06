@@ -20590,6 +20590,17 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 	if (at(iX, iY))
 		return;
 
+	// Vox Deorum: save the destination visibility before removing the old plot's sight.
+#if defined(MOD_IPC_CHANNEL)
+	int iBorderDestinationVisible = -1;
+	if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+	{
+		const CvPlot* pBorderDestination = GC.getMap().plot(iX, iY);
+		if (pBorderDestination != NULL)
+			iBorderDestinationVisible = pBorderDestination->isVisible(eOurTeam);
+	}
+#endif
+
 	// Vox Deorum: defer a pending WORLD replacement until the plot unit lists are stable.
 	VoxRlUnitMoveScope captureMove(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled);
 
@@ -20845,10 +20856,10 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 
 	if(pNewPlot != NULL)
 	{
-		// Vox Deorum: trace actual relocations here, including moves that bypass UnitMove.
+		// Vox Deorum: trace actual relocations with the visibility saved before departure.
 #if defined(MOD_IPC_CHANNEL)
-		if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL && pOldPlot != NULL && pOldPlot != pNewPlot)
-			VoxRlBorderTraceStep::NoteRelocation(*this, *pOldPlot, *pNewPlot);
+		if (iBorderDestinationVisible >= 0 && pOldPlot != NULL && pOldPlot != pNewPlot)
+			VoxRlBorderTraceStep::NoteRelocation(*this, *pOldPlot, *pNewPlot, iBorderDestinationVisible != 0);
 #endif
 		m_iX = pNewPlot->getX();
 		m_iY = pNewPlot->getY();
@@ -31224,7 +31235,7 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		SetRevealedPlot(false);
 	}
 
-	// Vox Deorum: keep the mission flags and follow this step through the native path termination checks.
+	// Vox Deorum: earlier exits never relocate the unit. Follow this step through the path exit checks.
 #if defined(MOD_IPC_CHANNEL)
 	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPathPlot, iFlags, bDone);
 #endif
@@ -31237,10 +31248,10 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		{
 			if (iFlags & CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED)
 			{
-				// Vox Deorum: report the actual cancellation, even when the step left movement points.
+				// Vox Deorum: the newly revealed enemy cancelled the path.
 #if defined(MOD_IPC_CHANNEL)
 				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
-					borderStep.NoteAbortOnReveal();
+					borderStep.NotePathExit("reveal");
 #endif
 				ClearPathCache();
 				if (MOD_SQUADS)
@@ -31255,6 +31266,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		{
 			if (CanClaimGoody())
 			{
+				// Vox Deorum: a claimable ruin cancelled the path.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("ruin");
+#endif
 				ClearPathCache();
 				if (MOD_SQUADS)
 				{
@@ -31266,6 +31282,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 
 		if (HasRevealedPlot() && (iFlags & CvUnit::MOVEFLAG_MAXIMIZE_EXPLORE))
 		{
+			// Vox Deorum: a newly revealed plot cancelled the exploration path.
+#if defined(MOD_IPC_CHANNEL)
+			if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+				borderStep.NotePathExit("explore");
+#endif
 			ClearPathCache();
 			if (MOD_SQUADS)
 			{
@@ -31291,6 +31312,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 			//have we used up all plots or at least for this turn?
 			if (m_kLastPath.empty())
 			{
+				// Vox Deorum: the step consumed the last path node.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("done");
+#endif
 				return MOVE_RESULT_NO_TARGET;
 			}
 			else if (m_kLastPath.front().m_iTurns > 0)
@@ -31299,6 +31325,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 				for (size_t i=0; i<m_kLastPath.size(); i++)
 					m_kLastPath[i].m_iTurns--;
 
+				// Vox Deorum: save the points left after moving before finishMoves clears them.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("nextTurn", getMoves());
+#endif
 				//means we're done for this turn
 				finishMoves();
 				return MOVE_RESULT_NEXT_TURN;
@@ -31307,10 +31338,20 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		else
 		{
 			ClearPathCache(); //failed to move, recalculate.
+			// Vox Deorum: the move failed and the path was cancelled.
+#if defined(MOD_IPC_CHANNEL)
+			if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+				borderStep.NotePathExit("cancel");
+#endif
 			return MOVE_RESULT_CANCEL;
 		}
 	}
 
+	// Vox Deorum: direct paths can finish without consuming cached nodes.
+#if defined(MOD_IPC_CHANNEL)
+	if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+		borderStep.NotePathExit(bDone ? "done" : "continue");
+#endif
 	//return value must be greater than zero
 	return max(0,iETA);
 }

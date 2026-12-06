@@ -2999,10 +2999,10 @@ void CvTacticalAI::ExecuteGatherMoves(CvArmyAI * pArmy, CvPlot * pTurnTarget)
 	//we used to pass the army's target plot as a fallback target
 	//but for sneak attacks the target plot may be unreachable
 	//so we just go step by step
-	// Vox Deorum: label native Gather moves before, during, and after the search.
+	// Vox Deorum: distinguish native Gather moves from operational Army March moves.
 #if defined(MOD_IPC_CHANNEL)
 	VoxRlBorderTraceCommandScope borderCommand(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL,
-		m_pPlayer->GetID(), VOX_RL_SEARCH_COMMAND_GATHER);
+		m_pPlayer->GetID(), "nativeGather");
 #endif
 	PositionUnitsAroundTarget(vUnits, pTurnTarget, kSearchIntentGather);
 }

@@ -587,12 +587,12 @@ struct VoxRlCapture::Engagement
 
 // These contexts belong to the game core thread and last only for the native call.
 static PlayerTypes gVoxRlBorderCommandPlayer = NO_PLAYER;
-static VoxRlSearchCommandKind gVoxRlBorderCommand = VOX_RL_SEARCH_COMMAND_NONE;
+static const char* gVoxRlBorderCommand = "none";
 static VoxRlBorderTraceStep* gVoxRlBorderStep = NULL;
 
-// Sets the command for the whole march, including movement before and after search.
+// Sets the trace label for the caller, including movement before and after search.
 VoxRlBorderTraceCommandScope::VoxRlBorderTraceCommandScope(bool enabled, PlayerTypes player,
-	VoxRlSearchCommandKind command) : m_active(enabled && gDLL != NULL && gDLL->IsGameCoreThread())
+	const char* command) : m_active(enabled && gDLL != NULL && gDLL->IsGameCoreThread())
 {
 	if (!m_active)
 		return;
@@ -602,7 +602,7 @@ VoxRlBorderTraceCommandScope::VoxRlBorderTraceCommandScope(bool enabled, PlayerT
 	gVoxRlBorderCommand = command;
 }
 
-// Restores the preceding command on every return from the march.
+// Restores the preceding command when the caller returns.
 VoxRlBorderTraceCommandScope::~VoxRlBorderTraceCommandScope()
 {
 	if (!m_active)
@@ -615,7 +615,7 @@ VoxRlBorderTraceCommandScope::~VoxRlBorderTraceCommandScope()
 VoxRlBorderTraceStep::VoxRlBorderTraceStep(bool enabled, const CvUnit& unit, const CvPlot* to,
 	int pathFlags, int pathDone, bool combatAdvance, int unitMoveAllowed)
 	: m_unit(NULL), m_to(to), m_previous(NULL), m_pathFlags(pathFlags), m_pathDone(pathDone),
-	m_unitMoveAllowed(unitMoveAllowed), m_abortOnReveal(pathDone == -1 ? -1 : 0), m_combatAdvance(combatAdvance)
+	m_unitMoveAllowed(unitMoveAllowed), m_pathExit("-1"), m_movesLeft(-1), m_combatAdvance(combatAdvance)
 {
 	if (!enabled || to == NULL || gDLL == NULL || !gDLL->IsGameCoreThread())
 		return;
@@ -631,12 +631,12 @@ VoxRlBorderTraceStep::VoxRlBorderTraceStep(bool enabled, const CvUnit& unit, con
 	gVoxRlBorderStep = this;
 }
 
-// Writes one completed row with the final movement points and reveal result.
-static void WriteBorderTrace(const std::string& row, int movesLeft, int abortOnReveal)
+// Writes one completed row with the movement points and path exit reason.
+static void WriteBorderTrace(const std::string& row, int movesLeft, const char* pathExit)
 {
 	FILogFile* log = VoxRlCaptureLog();
 	if (log != NULL)
-		log->Msg("%s movesLeft=%d abortOnReveal=%d\n", row.c_str(), movesLeft, abortOnReveal);
+		log->Msg("%s movesLeft=%d pathExit=%s\n", row.c_str(), movesLeft, pathExit);
 }
 
 // Closes this step even if UnitPathTo returned early, and logs only a confirmed relocation.
@@ -646,18 +646,21 @@ VoxRlBorderTraceStep::~VoxRlBorderTraceStep()
 		return;
 	gVoxRlBorderStep = m_previous;
 	if (!m_row.empty())
-		WriteBorderTrace(m_row, m_unit->getMoves(), m_abortOnReveal);
+		WriteBorderTrace(m_row, m_movesLeft >= 0 ? m_movesLeft : m_unit->getMoves(), m_pathExit);
 }
 
-// Records the reason at the native reveal branch without repeating its conditions.
-void VoxRlBorderTraceStep::NoteAbortOnReveal()
+// Keeps the native reason and movement points from before a turn ends, if supplied.
+void VoxRlBorderTraceStep::NotePathExit(const char* reason, int movesLeft)
 {
-	m_abortOnReveal = 1;
+	m_pathExit = reason;
+	m_movesLeft = movesLeft;
 }
 
 // Takes one live snapshot as setXY commits a relocation, before arrival can change access.
-void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to)
+void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to, bool visibleBeforeMove)
 {
+	if (unit.isTrade())
+		return;
 	const PlayerTypes owner = to.getOwner();
 	if (owner == NO_PLAYER || !GET_PLAYER(owner).isMinorCiv() || gDLL == NULL || !gDLL->IsGameCoreThread())
 		return;
@@ -667,8 +670,7 @@ void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from
 	const TeamTypes minorTeam = to.getTeam();
 	const CvTeam& ours = GET_TEAM(ourTeam);
 	const CvTeam& theirs = GET_TEAM(minorTeam);
-	const bool atWar = ours.isAtWar(minorTeam);
-	if (atWar || !ours.isMajorCiv())
+	if (ours.isAtWar(minorTeam) || !ours.isMajorCiv())
 		return;
 
 	VoxRlCapture& capture = VoxRlCapture::GetInstance();
@@ -678,10 +680,7 @@ void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from
 	const VoxRlCapture::Engagement* engagement = capture.m_engagement;
 	const bool hasAttempt = engagement != NULL && engagement->active &&
 		engagement->player == player && engagement->borderAttemptIndex >= 0;
-	const VoxRlSearchCommandKind command = gVoxRlBorderCommandPlayer == player ?
-		gVoxRlBorderCommand : VOX_RL_SEARCH_COMMAND_NONE;
-	const char* commandName = command == VOX_RL_SEARCH_COMMAND_GATHER ? "gather" :
-		command == VOX_RL_SEARCH_COMMAND_WITHDRAW ? "withdraw" : "none";
+	const char* commandName = gVoxRlBorderCommandPlayer == player ? gVoxRlBorderCommand : "none";
 
 	VoxRlBorderTraceStep* step = gVoxRlBorderStep;
 	if (step != NULL && (step->m_unit != &unit || step->m_to != &to || !step->m_row.empty()))
@@ -710,7 +709,7 @@ void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from
 		<< " pathDone=" << (step != NULL ? step->m_pathDone : -1)
 		<< " pass=" << unit.canEnterTerritory(minorTeam, false)
 		<< " stop=" << unit.canEnterTerritory(minorTeam, true)
-		<< " atWar=" << atWar << " enemy=" << unit.isEnemy(minorTeam)
+		<< " enemy=" << unit.isEnemy(minorTeam)
 		<< " minorToPlayer=" << theirs.IsAllowsOpenBordersToTeam(ourTeam)
 		<< " playerToMinor=" << ours.IsAllowsOpenBordersToTeam(minorTeam)
 		<< " withdrawTurns=" << theirs.GetRemainingDisengagementTurns(ourTeam)
@@ -726,11 +725,11 @@ void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from
 		<< " allyToPlayer=" << (allyTeam != NO_TEAM ? int(GET_TEAM(allyTeam).IsAllowsOpenBordersToTeam(ourTeam)) : -1)
 		<< " allyAtWar=" << (allyTeam != NO_TEAM ? int(GET_TEAM(allyTeam).isAtWar(ourTeam)) : -1)
 		<< " relaxedCheck=" << (MOD_BALANCE_RELAXED_BORDER_CHECK != 0)
-		<< " visible=" << to.isVisible(ourTeam) << " revealed=" << to.isRevealed(ourTeam);
+		<< " visible=" << visibleBeforeMove << " revealed=" << to.isRevealed(ourTeam);
 	if (step != NULL)
 		step->m_row = out.str();
 	else
-		WriteBorderTrace(out.str(), unit.getMoves(), -1);
+		WriteBorderTrace(out.str(), unit.getMoves(), "-1");
 }
 
 // One nested operation label and optional request parent.
@@ -4313,7 +4312,8 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	CommitOperationalRows();
 	ClearDirtyState();
 
-	// Retain the request identity for any move during this attempt, including assignment execution.
+	// Retain the request identity while the attempt is open. SearchAssignments ends the
+	// opportunity engagement before the caller executes assignments, so those rows have attemptIndex=-1.
 	if (gVoxRlBorderTraceEnabled)
 	{
 		engagement.borderWorldGeneration = identity.worldGeneration;

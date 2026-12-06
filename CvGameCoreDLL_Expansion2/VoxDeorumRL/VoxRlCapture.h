@@ -41,19 +41,19 @@ extern const bool gVoxRlDangerTraceEnabled;
 // Vox Deorum: enables live border diagnostics for recorded players' moves.
 extern const bool gVoxRlBorderTraceEnabled;
 
-// Vox Deorum: labels moves inside an operational march, including those outside a search.
+// Vox Deorum: labels moves during a march or native Gather, including those outside a search.
 class VoxRlBorderTraceCommandScope
 {
 public:
 	// Sets the current command for this player on the game core thread.
-	VoxRlBorderTraceCommandScope(bool enabled, PlayerTypes player, VoxRlSearchCommandKind command);
+	VoxRlBorderTraceCommandScope(bool enabled, PlayerTypes player, const char* command);
 	// Restores the surrounding command.
 	~VoxRlBorderTraceCommandScope();
 
 private:
 	bool m_active;
 	PlayerTypes m_previousPlayer;
-	VoxRlSearchCommandKind m_previousCommand;
+	const char* m_previousCommand;
 };
 
 // Vox Deorum: keeps one relocation's live inputs until the caller finishes the movement step.
@@ -63,12 +63,12 @@ public:
 	// Associates caller metadata with the exact unit and plot; UnitMove can join a path step.
 	VoxRlBorderTraceStep(bool enabled, const CvUnit& unit, const CvPlot* to,
 		int pathFlags = -1, int pathDone = -1, bool combatAdvance = false, int unitMoveAllowed = -1);
-	// Writes an observed relocation with the movement points left when the step returns.
+	// Writes an observed relocation with the movement points left after the move.
 	~VoxRlBorderTraceStep();
-	// Marks the native path cancellation caused by spotting an enemy.
-	void NoteAbortOnReveal();
+	// Records why UnitPathTo returned and any movement points saved before finishMoves.
+	void NotePathExit(const char* reason, int movesLeft = -1);
 	// Captures border inputs at the coordinate write, or logs immediately for a direct relocation.
-	static void NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to);
+	static void NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to, bool visibleBeforeMove);
 
 private:
 	const CvUnit* m_unit;
@@ -77,7 +77,8 @@ private:
 	int m_pathFlags;
 	int m_pathDone;
 	int m_unitMoveAllowed;
-	int m_abortOnReveal;
+	const char* m_pathExit;
+	int m_movesLeft;
 	bool m_combatAdvance;
 	std::string m_row;
 };
