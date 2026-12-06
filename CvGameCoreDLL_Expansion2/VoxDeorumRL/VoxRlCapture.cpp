@@ -1,9 +1,5 @@
 // Installed from simulator/capture/VoxRlCapture.cpp. Edit that source, then reinstall.
 
-// Installed from simulator/capture/VoxRlCapture.cpp. Edit that source, then reinstall.
-
-// Installed from simulator/capture/VoxRlCapture.cpp. Edit that source, then reinstall.
-
 // Vox Deorum: recording capture manager. See VoxRlCapture.h.
 #include "CvGameCoreDLLPCH.h"
 #include "VoxDeorumRL/VoxRlCapture.h"
@@ -717,7 +713,7 @@ void VoxRlBorderTraceStep::NoteRelocation(const CvUnit& unit, const CvPlot& from
 		<< " automaticAccess=" << minor.IsPlayerHasOpenBordersAutomatically(player)
 		<< " minorAccess=" << minor.IsPlayerHasOpenBorders(player)
 		<< " met=" << ours.isHasMet(minorTeam) << " angerFree=" << unit.IsAngerFreeUnit()
-		<< " rivalTerritory=" << unit.isRivalTerritory() << " trade=" << unit.isTrade()
+		<< " rivalTerritory=" << unit.isRivalTerritory()
 		<< " unitAI=" << unit.AI_getUnitAIType()
 		<< " defaultUnitAI=" << unit.getUnitInfo().GetDefaultUnitAIType()
 		<< " exoticGoods=" << unit.getNumExoticGoods() << " human=" << unit.isHuman(ISHUMAN_AI_UNITS)

@@ -3679,11 +3679,6 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::Attack(CvUnit& kAttacker, CvPlot& targ
 		// Move forward
 		if(targetPlot.getNumVisibleEnemyDefenders(&kAttacker) == 0)
 		{
-			// Vox Deorum: report whether UnitMove can use the combat advance override.
-#if defined(MOD_IPC_CHANNEL)
-			VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL,
-				kAttacker, &targetPlot, -1, -1, bAdvance);
-#endif
 			kAttacker.UnitMove(&targetPlot, true, ((bAdvance) ? &kAttacker : NULL));
 		}
 

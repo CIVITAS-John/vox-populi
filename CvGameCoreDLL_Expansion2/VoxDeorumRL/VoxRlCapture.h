@@ -1,9 +1,5 @@
 // Installed from simulator/capture/VoxRlCapture.h. Edit that source, then reinstall.
 
-// Installed from simulator/capture/VoxRlCapture.h. Edit that source, then reinstall.
-
-// Installed from simulator/capture/VoxRlCapture.h. Edit that source, then reinstall.
-
 // Vox Deorum: recording capture manager. Owns capture lifecycle, segment
 // state, dirty sets, and publication for the recording tree described in
 // plans/stage-1/8-capture.md. Every entry point is called only after the
@@ -63,11 +59,11 @@ public:
 	// Associates caller metadata with the exact unit and plot; UnitMove can join a path step.
 	VoxRlBorderTraceStep(bool enabled, const CvUnit& unit, const CvPlot* to,
 		int pathFlags = -1, int pathDone = -1, bool combatAdvance = false, int unitMoveAllowed = -1);
-	// Writes an observed relocation with the movement points left after the move.
+	// Writes the saved relocation when the step closes, using the remaining movement points.
 	~VoxRlBorderTraceStep();
 	// Records why UnitPathTo returned and any movement points saved before finishMoves.
 	void NotePathExit(const char* reason, int movesLeft = -1);
-	// Captures border inputs at the coordinate write, or logs immediately for a direct relocation.
+	// Captures border inputs at the coordinate change and logs immediately if no step tracks the relocation.
 	static void NoteRelocation(const CvUnit& unit, const CvPlot& from, const CvPlot& to, bool visibleBeforeMove);
 
 private:

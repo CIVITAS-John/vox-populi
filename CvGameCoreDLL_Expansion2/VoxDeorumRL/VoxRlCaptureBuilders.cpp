@@ -1,9 +1,5 @@
 // Installed from simulator/capture/VoxRlCaptureBuilders.cpp. Edit that source, then reinstall.
 
-// Installed from simulator/capture/VoxRlCaptureBuilders.cpp. Edit that source, then reinstall.
-
-// Installed from simulator/capture/VoxRlCaptureBuilders.cpp. Edit that source, then reinstall.
-
 // Vox Deorum: recording capture block builders. See VoxRlCaptureBuilders.h.
 #include "CvGameCoreDLLPCH.h"
 #include "VoxDeorumRL/VoxRlCaptureBuilders.h"

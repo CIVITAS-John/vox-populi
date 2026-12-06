@@ -9093,14 +9093,16 @@ bool CvUnit::paradrop(int iX, int iY, bool& bAnimationShown)
 		}
 	}
 
-	// Vox Deorum: read the movement points left after the drop's direct relocation and cost.
+	// Vox Deorum: log the drop's remaining moves before a script hook can remove the unit.
+	{
 #if defined(MOD_IPC_CHANNEL)
-	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPlot);
+		VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPlot);
 #endif
-	//more first, update movement points later
-	setXY(pPlot->getX(), pPlot->getY(), true, true, !bAnimationShown);
-	setMoves(GD_INT_GET(MOVE_DENOMINATOR)); //keep one move
-	setMadeAttack(true);
+		//more first, update movement points later
+		setXY(pPlot->getX(), pPlot->getY(), true, true, !bAnimationShown);
+		setMoves(GD_INT_GET(MOVE_DENOMINATOR)); //keep one move
+		setMadeAttack(true);
+	}
 
 	if (MOD_EVENTS_PARADROPS)
 	{
@@ -31338,16 +31340,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		else
 		{
 			ClearPathCache(); //failed to move, recalculate.
-			// Vox Deorum: the move failed and the path was cancelled.
-#if defined(MOD_IPC_CHANNEL)
-			if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
-				borderStep.NotePathExit("cancel");
-#endif
 			return MOVE_RESULT_CANCEL;
 		}
 	}
 
-	// Vox Deorum: direct paths can finish without consuming cached nodes.
+	// Vox Deorum: the step leaves the path running, or completes a path with no cached nodes.
 #if defined(MOD_IPC_CHANNEL)
 	if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
 		borderStep.NotePathExit(bDone ? "done" : "continue");
