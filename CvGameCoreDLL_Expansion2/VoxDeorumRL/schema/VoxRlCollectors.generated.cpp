@@ -1039,7 +1039,7 @@ bool CollectStaticRulesRecord(StaticRulesRecord& out)
     out.modBalanceXpOnFirstAttack = (MOD_BALANCE_XP_ON_FIRST_ATTACK) ? 1 : 0;
     // Compile-time mod flag; stacked units retreat with a unit that falls back.
     out.modCoreCiviliansRetreatWithMilitary = (MOD_CORE_CIVILIANS_RETREAT_WITH_MILITARY) ? 1 : 0;
-    // Vox Deorum: effective switch for tactical flavors and their default modifiers.
+    // Vox Deorum: effective switch for the tactical flavor vector, score weights, RISK thresholds, and search-purpose defaults. Older recordings without the segment switch use this field for search-purpose defaults only.
     out.modVoxTacticalIntentFlavors = (MOD_VOX_TACTICAL_FLAVORS) ? 1 : 0;
     return valid;
 }
