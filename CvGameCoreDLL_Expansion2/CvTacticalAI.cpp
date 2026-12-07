@@ -14715,9 +14715,9 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	STacticalFlavors searchFlavors = flavors;
 	if (searchFlavors.iFlavor[STacticalFlavors::RISK] < 0)
 		TacticalAIHelpers::GetGeneralTacticalFlavors(ePlayer, searchFlavors);
-	// Vox Deorum: stock thresholds count all participants. With both flavors and air search, count ground and naval units.
+	// Vox Deorum: with the air search the thresholds are sized by the ground and naval participants only
 	size_t nRiskUnits = vUnits.size();
-	if (MOD_VOX_TACTICAL_FLAVORS && MOD_VOX_TACTICAL_AIR_SEARCH)
+	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 	{
 		nRiskUnits = 0;
 		for (size_t i = 0; i < vUnits.size(); i++)

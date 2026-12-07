@@ -405,15 +405,9 @@ STacticalFlavors CvTacticalOperationalLoop::BlendEngagementFlavors(PlayerTypes e
 	PlayerTypes eCounterpart, int iOperationID, const int (&aiMapped)[STacticalFlavors::NUM_SLOTS],
 	const OperationalSettings& settings, int& iRepresentativeZone, int& iAggressionRisk)
 {
+	// Vox Deorum: the blend also runs with tactical flavors off, because posture and command still set the
+	// aggression level. The search ignores the blended flavor values in that case.
 	STacticalFlavors flavors;
-	// Vox Deorum: skip posture, command, and other flavor modifiers when tactical flavors are off.
-	if (!MOD_VOX_TACTICAL_FLAVORS)
-	{
-		flavors.iFlavor[STacticalFlavors::RISK] = 50;
-		iAggressionRisk = 50;
-		iRepresentativeZone = -1;
-		return flavors;
-	}
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvTacticalAnalysisMap* pZoneMap = kPlayer.GetTacticalAI()->GetTacticalAnalysisMap();
