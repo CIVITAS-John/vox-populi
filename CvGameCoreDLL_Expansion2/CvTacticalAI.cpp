@@ -77,7 +77,7 @@ const int TACTICAL_WITHDRAW_HEAL_DIVISOR = 2;
 
 // Vox Deorum: default flavor adjustment for each search intent, in 0..100 points.
 // Applied last, after the game-scale civ, operation, and zone modifiers, and only when
-// VOX_TACTICAL_INTENT_FLAVORS is on. One row per SearchIntent, in enum order; one
+// VOX_TACTICAL_FLAVORS is on. One row per SearchIntent, in enum order; one
 // column per flavor slot. Edit the numbers here.
 const signed char TACTICAL_INTENT_FLAVOR_DEFAULTS[][STacticalFlavors::NUM_SLOTS] =
 {
@@ -11901,11 +11901,11 @@ CvTacticalPosition::CvTacticalPosition()
 void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eAggLvl, CvPlot* pTarget, bool bTargetDistanceRelevant_, bool bReturnToStartPositions_, int iSaveMovement_,
 	const STacticalFlavors& flavors, bool bWithdraw_)
 {
-	// Vox Deorum: turn each flavor into a score weight; a neutral flavor skips the math, and RISK only weighs
-	// the danger penalty when it is set
+	// Vox Deorum: use stock score weights when flavors are off. RISK weighs danger only when it is set.
+	const bool bUseFlavors = MOD_VOX_TACTICAL_FLAVORS;
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
 	{
-		if (flavors.iFlavor[i] == 50 || (i == STacticalFlavors::RISK && !flavors.bRiskSet))
+		if (!bUseFlavors || flavors.iFlavor[i] == 50 || (i == STacticalFlavors::RISK && !flavors.bRiskSet))
 			aFlavorWeight[i] = 1000;
 		else
 		{
@@ -11915,13 +11915,13 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 	}
 
 	// Vox Deorum: below 50 the in-city bonus fades linearly to nothing at HOLD_CITY 0, rather than halving
-	int iHoldCity = flavors.iFlavor[STacticalFlavors::HOLD_CITY];
+	int iHoldCity = bUseFlavors ? flavors.iFlavor[STacticalFlavors::HOLD_CITY] : 50;
 	nCityHoldWeight = iHoldCity < 50 ? (unsigned short)(20 * max(iHoldCity, 0)) : aFlavorWeight[STacticalFlavors::HOLD_CITY];
 
 	// Vox Deorum: hits on enemy land units on our land read ATTRITION as max(ATTRITION, 50 + (HOLD_GROUND - 50) / 2),
 	// with ATTRITION's strength, so the two never stack
 	double dGroundAttrition = 50.0 + (flavors.iFlavor[STacticalFlavors::HOLD_GROUND] - 50) / 2.0;
-	if (dGroundAttrition <= flavors.iFlavor[STacticalFlavors::ATTRITION])
+	if (!bUseFlavors || dGroundAttrition <= flavors.iFlavor[STacticalFlavors::ATTRITION])
 		nGroundAttritionWeight = aFlavorWeight[STacticalFlavors::ATTRITION];
 	else
 	{
@@ -14436,43 +14436,55 @@ void GetGeneralFlavorTerms(const CvFlavorManager* pFlavorManager, FlavorTypes eF
 	}
 }
 
-// Vox Deorum: fills the player's general tactical flavors. Each slot starts from its default, then moves by
-// the strategy delta (active flavor minus base personality) in game scale. Defaults: RISK is 10 x the leader's
-// FLAVOR_RISK; the others are 50. A leader without FLAVOR_RISK (or a database without it) takes RISK from its
-// offense as the game rolled it, with the grand strategy, exactly like the stock rule, and only strategy rows
-// on FLAVOR_RISK move it from there. While Vox Deorum custom flavors are active, a slot starts from its custom
-// value and the custom delta is left out of the strategy delta. RISK counts as set when a strategy or custom
-// flavor moved it.
+// Vox Deorum: read all five raw custom combat flavors. The manager stores omitted values as 50.
+bool ReadCustomTacticalFlavors(const CvFlavorManager& flavorManager, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS])
+{
+	if (!flavorManager.HasCustomFlavors())
+		return false;
+
+	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
+	{
+		FlavorTypes eFlavor = (FlavorTypes)GC.getInfoTypeForString(TACTICAL_FLAVOR_TYPES[i], true);
+		aiFlavors[i] = eFlavor == NO_FLAVOR ? 50 : flavorManager.GetCustomFlavor(eFlavor);
+	}
+	return true;
+}
+
+// Vox Deorum: fills the player's general tactical flavors from custom values or native estimates.
+// Native RISK starts at 10 times the leader's FLAVOR_RISK with grand strategy, falling back to FLAVOR_OFFENSE.
+// The other slots start at 50. Native strategy rows shift each slot by its active value minus base personality.
 void TacticalAIHelpers::GetGeneralTacticalFlavors(PlayerTypes ePlayer, STacticalFlavors& flavors)
 {
+	// Vox Deorum: skip all player flavor estimates when the switch is off.
+	if (!MOD_VOX_TACTICAL_FLAVORS)
+	{
+		flavors = STacticalFlavors();
+		flavors.iFlavor[STacticalFlavors::RISK] = 50;
+		return;
+	}
+
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvFlavorManager* pFlavorManager = kPlayer.GetFlavorManager();
-	bool bCustom = pFlavorManager->HasCustomFlavors();
+	if (ReadCustomTacticalFlavors(*pFlavorManager, flavors.iFlavor))
+	{
+		flavors.bRiskSet = true;
+		return;
+	}
 
 	flavors.bRiskSet = false;
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
 	{
 		FlavorTypes eFlavor = (FlavorTypes)GC.getInfoTypeForString(TACTICAL_FLAVOR_TYPES[i], true);
 		int iBase = 50;
-		int iDelta = 0;
-		if (i == STacticalFlavors::RISK && (eFlavor == NO_FLAVOR || pFlavorManager->GetBasePersonalityFlavor(eFlavor) == 0))
+		if (i == STacticalFlavors::RISK)
 		{
-			// the game never randomizes a zero flavor, so a zero base personality means the leader has no FLAVOR_RISK; it starts
-			// from its offense even under custom flavors, and only the strategy change moves it
-			if (eFlavor != NO_FLAVOR)
-				GetGeneralFlavorTerms(pFlavorManager, eFlavor, 50, iBase, iDelta);
-			iBase = 10 * range(kPlayer.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_OFFENSE")), 0, 10);
+			// The game never randomizes a zero base flavor, so it marks a leader without FLAVOR_RISK.
+			FlavorTypes eBaseFlavor = eFlavor;
+			if (eBaseFlavor == NO_FLAVOR || pFlavorManager->GetBasePersonalityFlavor(eBaseFlavor) == 0)
+				eBaseFlavor = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_OFFENSE");
+			iBase = 10 * range(kPlayer.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy(eBaseFlavor), 0, 10);
 		}
-		else if (eFlavor != NO_FLAVOR)
-		{
-			// a leader's own RISK starts from its personality with the grand strategy; a custom value replaces it and sets RISK
-			int iDefault = (i == STacticalFlavors::RISK && !bCustom) ? 10 * range(kPlayer.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy(eFlavor), 0, 10) : 50;
-			GetGeneralFlavorTerms(pFlavorManager, eFlavor, iDefault, iBase, iDelta);
-			if (i == STacticalFlavors::RISK && bCustom)
-				flavors.bRiskSet = true;
-		}
-		//a missing tactical flavor stays neutral
-
+		int iDelta = eFlavor == NO_FLAVOR ? 0 : pFlavorManager->GetActiveFlavor(eFlavor) - pFlavorManager->GetBasePersonalityFlavor(eFlavor);
 		flavors.iFlavor[i] = CvFlavorManager::ShiftFlavor(iBase, iDelta);
 		if (i == STacticalFlavors::RISK && iDelta != 0)
 			flavors.bRiskSet = true;
@@ -14480,12 +14492,13 @@ void TacticalAIHelpers::GetGeneralTacticalFlavors(PlayerTypes ePlayer, STactical
 }
 
 // Vox Deorum: resolves one search's flavors: the player's general vector, moved by the modifiers against the
-// counterpart civ, for the running operation, and for the target's zone, plus the intent default when the
-// VOX_TACTICAL_INTENT_FLAVORS option is on. With no modifiers and the option off it costs a few checks.
+// counterpart civ, the running operation, and the target's zone, plus the default for the search purpose.
 STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, const CvPlot* pTarget, SearchIntent eSearchIntent)
 {
 	STacticalFlavors flavors;
 	GetGeneralTacticalFlavors(ePlayer, flavors);
+	if (!MOD_VOX_TACTICAL_FLAVORS)
+		return flavors;
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvTacticalAnalysisMap* pZoneMap = kPlayer.GetTacticalAI()->GetTacticalAnalysisMap();
@@ -14518,18 +14531,22 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 	// zone: modifiers last until the zones are rebuilt
 	const short* pZoneModifier = pZoneMap->HasZoneTacticalFlavorModifiers() ? pZoneMap->GetZoneTacticalFlavorModifiers(iZoneID) : NULL;
 
-	if (pCivModifier || pOperationModifier || pZoneModifier || MOD_VOX_TACTICAL_INTENT_FLAVORS)
-	{
-		if (ApplyFlavorModifiers(flavors.iFlavor, pCivModifier, pOperationModifier, pZoneModifier, eSearchIntent, MOD_VOX_TACTICAL_INTENT_FLAVORS))
-			flavors.bRiskSet = true;
-	}
+	if (ApplyFlavorModifiers(flavors.iFlavor, pCivModifier, pOperationModifier, pZoneModifier, eSearchIntent, true))
+		flavors.bRiskSet = true;
 	return flavors;
 }
 
-// Vox Deorum: sets the search's accepted unit losses and minimum HP from its RISK. Higher RISK takes more risk:
-// a search with more than six units accepts one loss at 70 or more, and the minimum HP falls from 50 to 30.
-void TacticalAIHelpers::SetSearchRiskThresholds(int iRisk, size_t nUnits)
+// Vox Deorum: set accepted losses and minimum HP from RISK, or use the stock offense rules when flavors are off.
+void TacticalAIHelpers::SetSearchRiskThresholds(PlayerTypes ePlayer, int iRisk, size_t nUnits)
 {
+	if (!MOD_VOX_TACTICAL_FLAVORS)
+	{
+		FlavorTypes eOffense = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_OFFENSE");
+		int iOffense = range(GET_PLAYER(ePlayer).GetGrandStrategyAI()->GetPersonalityAndGrandStrategy(eOffense), 0, 10);
+		gDefaultUnitLossThreshold = (iOffense > 6 && nUnits > 6) ? 1 : 0;
+		gMinHpForTactsim = 50 - 2 * iOffense;
+		return;
+	}
 	gDefaultUnitLossThreshold = (iRisk >= 70 && nUnits > 6) ? 1 : 0;
 	gMinHpForTactsim = 50 - iRisk / 5;
 }
@@ -14698,16 +14715,16 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	STacticalFlavors searchFlavors = flavors;
 	if (searchFlavors.iFlavor[STacticalFlavors::RISK] < 0)
 		TacticalAIHelpers::GetGeneralTacticalFlavors(ePlayer, searchFlavors);
-	// Vox Deorum: with the air search the thresholds are sized by the ground and naval participants only
+	// Vox Deorum: stock thresholds count all participants. With both flavors and air search, count ground and naval units.
 	size_t nRiskUnits = vUnits.size();
-	if (MOD_VOX_TACTICAL_AIR_SEARCH)
+	if (MOD_VOX_TACTICAL_FLAVORS && MOD_VOX_TACTICAL_AIR_SEARCH)
 	{
 		nRiskUnits = 0;
 		for (size_t i = 0; i < vUnits.size(); i++)
 			if (vUnits[i] && vUnits[i]->getDomainType() != DOMAIN_AIR)
 				nRiskUnits++;
 	}
-	TacticalAIHelpers::SetSearchRiskThresholds(searchFlavors.iFlavor[STacticalFlavors::RISK], nRiskUnits);
+	TacticalAIHelpers::SetSearchRiskThresholds(ePlayer, searchFlavors.iFlavor[STacticalFlavors::RISK], nRiskUnits);
 	
 	//set up the initial position
 	CvTacticalPosition* initialPosition = gTactPosStorage.peekNext(); gTactPosStorage.consumeOne();

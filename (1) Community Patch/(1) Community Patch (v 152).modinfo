@@ -533,7 +533,7 @@
     <File md5="DA42F60E1D604165DD130DE5375A9B31" import="0">Database Changes/CoreNewAutomates.xml</File>
     <File md5="CFD3659CD00D8A06FF9F6219BC54AF3D" import="0">Database Changes/CoreNewColors.xml</File>
     <File md5="4A735554FA2EE1D70E8CC39F74E9112C" import="0">Database Changes/CoreNewControls.xml</File>
-    <File md5="0F5D9330DDA6DA7CE752C6380B15E69E" import="0">Database Changes/CoreNewGameOptions.xml</File>
+    <File md5="90724CED603E3A10B7510EF154577A97" import="0">Database Changes/CoreNewGameOptions.xml</File>
     <File md5="1361AC0F0C844D9A3B90004AC0B8541F" import="0">Database Changes/CoreNewReplayDataSets.xml</File>
     <File md5="824B56B85CF6F7B2907EEC1D5E7EDF56" import="0">Database Changes/CoreTriggers.sql</File>
     <File md5="27432A0952039A7F7E86638ECB6C25DB" import="0">Database Changes/CoreWorldChanges.sql</File>
@@ -542,7 +542,7 @@
     <File md5="48C20B3BC16D3C6749CA45B17EE66CF3" import="0">Database Changes/Misc/MissionsChanges.sql</File>
     <File md5="6E6FF873C999780077863FAC3765E435" import="0">Database Changes/Misc/NewInterfaceModes.xml</File>
     <File md5="9B1F2ECA1B17BA49A68B95EBE8494744" import="0">Database Changes/Misc/CoreNewMissions.xml</File>
-    <File md5="2E06A72949CB10C10B016B4DB43E4511" import="0">Database Changes/NewCustomModOptions.xml</File>
+    <File md5="53A35DB09E1D6829C68CE2D0B823CA7D" import="0">Database Changes/NewCustomModOptions.xml</File>
     <File md5="FAA2ADBA9E1F39D09806DC631A6DAB22" import="0">Database Changes/NewEnums.xml</File>
     <File md5="476D91532E8B5E9B97198D943F101FFD" import="0">Database Changes/NewEnumTables.xml</File>
     <File md5="BCC74E7904D5D9C19BF78E0933481F0E" import="0">Database Changes/Remapper.sql</File>
@@ -627,7 +627,7 @@
     <File md5="5823F7AEDDFB8C95A12260C464C973AC" import="0">Database Changes/Text/en_US/CoreNewAutomateText.xml</File>
     <File md5="DF371E2F1D519B4F33C4D72A68E97FCC" import="0">Database Changes/Text/en_US/CoreNewChatMessageText.xml</File>
     <File md5="3BF1ED9C7A95CE0BC0EA98D1795AD05E" import="0">Database Changes/Text/en_US/CoreNewEnumText.xml</File>
-    <File md5="1DF8C30E1317455CEEB7FDAE1A26A9D7" import="0">Database Changes/Text/en_US/CoreNewGameOptionText.xml</File>
+    <File md5="4B3B1B66AB6AC52B1A207C8344BD56C8" import="0">Database Changes/Text/en_US/CoreNewGameOptionText.xml</File>
     <File md5="9B07290761EF50F6B18D3B3C163D3F07" import="0">Database Changes/Text/en_US/CoreNewReplayDataSetText.xml</File>
     <File md5="0FE6B115634BF464D3764753F238BEC9" import="0">Database Changes/Text/en_US/AI/CoreDiplomacyResponseTextChanges.sql</File>
     <File md5="44072333AFC0E543652EBE9BC2C4548E" import="0">Database Changes/Text/en_US/AI/CoreNewDiplomacyResponseText.xml</File>

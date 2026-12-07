@@ -202,6 +202,9 @@ void CvGame::init(HandicapTypes eHandicap)
 	// Init saved data
 	reset(eHandicap);
 
+	// Vox Deorum: save the selected option, including the default, and cache it for search.
+	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
+
 	m_mapRand.init(CvPreGame::mapRandomSeed() % 73637381);
 	m_jonRand.init(CvPreGame::syncRandomSeed() % 52319761);
 
@@ -1169,6 +1172,9 @@ void CvGame::uninit()
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled) {
 		VoxRlCapture::GetInstance().Shutdown();
 	}
+
+	// Vox Deorum: clear the cached option before the next game starts or loads.
+	gCustomMods.setVoxTacticalSearch(false);
 
 	CvGoodyHuts::Uninit();
 	CvBarbarians::Uninit();
@@ -8289,6 +8295,12 @@ void CvGame::setOption(GameOptionTypes eIndex, bool bEnabled)
 //	--------------------------------------------------------------------------------
 void CvGame::setOption(const char* pszOption, bool bEnabled)
 {
+	// Vox Deorum: keep the tactical cache in sync and turn the option off if its row is missing.
+	if (pszOption && strcmp(pszOption, GAMEOPTION_VOX_TACTICAL_SEARCH) == 0)
+	{
+		bEnabled = bEnabled && GC.getInfoTypeForString(pszOption, true) != -1;
+		gCustomMods.setVoxTacticalSearch(bEnabled);
+	}
 	CvPreGame::SetGameOption(pszOption, (int)bEnabled);
 }
 
@@ -11154,6 +11166,9 @@ void CvGame::Read(FDataStream& kStream)
 	int iI = 0;
 
 	reset(NO_HANDICAP);
+
+	// Vox Deorum: the save's game options have already been loaded by CvPreGame.
+	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
 
 	// Save header information
 	{

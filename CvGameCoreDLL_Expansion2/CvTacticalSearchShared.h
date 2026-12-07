@@ -48,8 +48,11 @@ int GetPrevPlotScore(int iUnitID, const CvBasePosition& position);
 // an aircraft staying on its base: the stand-down, initial or final row, scored into the next free row of the pool
 STacticalAssignment* ScorePlotForAirUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode);
 
-// the start value and game-scale strategy change of one general flavor (see GetGeneralTacticalFlavors)
+// Vox Deorum: get the start value and strategy change of the trade search's gold flavor.
 void GetGeneralFlavorTerms(const CvFlavorManager* pFlavorManager, FlavorTypes eFlavor, int iDefault, int& iBase, int& iDelta);
+
+// Vox Deorum: read the player's custom combat flavors if they are active.
+bool ReadCustomTacticalFlavors(const CvFlavorManager& flavorManager, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS]);
 
 // the trade search state CvTacticalAI.cpp reads and resets: the next steps of every route, and this search's routes, the other
 // players' units whose death can change its trade score, and the threats to our steps (CvTacticalTradeSearch.cpp)

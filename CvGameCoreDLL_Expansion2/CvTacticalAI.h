@@ -2238,8 +2238,8 @@ namespace TacticalAIHelpers
 	void GetGeneralTacticalFlavors(PlayerTypes ePlayer, STacticalFlavors& flavors);
 	// Vox Deorum: one search's flavors: the general vector plus civ, operation, and zone modifiers and the intent default
 	STacticalFlavors ResolveSearchFlavors(PlayerTypes ePlayer, const CvPlot* pTarget, SearchIntent eSearchIntent);
-	// Vox Deorum: sets the search's accepted unit losses and minimum HP from its RISK
-	void SetSearchRiskThresholds(int iRisk, size_t nUnits);
+	// Vox Deorum: sets the search's accepted losses and minimum HP from RISK or stock offense.
+	void SetSearchRiskThresholds(PlayerTypes ePlayer, int iRisk, size_t nUnits);
 	// Vox Deorum: resets and prepares HOLD_CITY city-threat credit after the root's tactical plots are populated
 	void SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot, PlayerTypes ePlayer);
 	// Vox Deorum: sets the trade routes and gold flavor weight of the search's trade score, and the root's trade score

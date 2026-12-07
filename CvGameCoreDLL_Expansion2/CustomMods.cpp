@@ -8,7 +8,8 @@
 CustomMods gCustomMods;
 
 CustomMods::CustomMods() :
-	m_bInit(false)
+	m_bInit(false),
+	m_bVoxTacticalSearch(false) // Vox Deorum: no game option before a game starts.
 {
 	// Note: MOD_OPT_DECL bit fields are initialized by preloadCache() before being accessed
 	// The cppcheck warnings about uninitialized variables are false positives
@@ -603,7 +604,8 @@ int CustomMods::getOption(const string& sOption, int defValue)
 		MOD_OPT_CACHE(BALANCE_CORE_JFD);
 
 		MOD_OPT_CACHE(IPC_CHANNEL);
-		MOD_OPT_CACHE(VOX_TACTICAL_INTENT_FLAVORS);
+		// Vox Deorum: keep the raw row values available to Lua.
+		MOD_OPT_CACHE(VOX_TACTICAL_FLAVORS);
 		MOD_OPT_CACHE(VOX_TACTICAL_AIR_SEARCH);
 		MOD_OPT_CACHE(VOX_TACTICAL_TRADE_SEARCH);
 		MOD_OPT_CACHE(VOX_TACTICAL_OPERATIONAL_LOOP);

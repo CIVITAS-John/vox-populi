@@ -2626,7 +2626,10 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	line += ",\"VOX_TACTICAL_AIR_SEARCH\":";
 	line += MOD_VOX_TACTICAL_AIR_SEARCH ? "true" : "false";
 	line += ",\"VOX_TACTICAL_TRADE_SEARCH\":";
-	line += MOD_VOX_TACTICAL_TRADE_SEARCH ? "true}" : "false}";
+	line += MOD_VOX_TACTICAL_TRADE_SEARCH ? "true" : "false";
+	// Vox Deorum: record the effective tactical flavor switch alongside the other search switches.
+	line += ",\"VOX_TACTICAL_FLAVORS\":";
+	line += MOD_VOX_TACTICAL_FLAVORS ? "true}" : "false}";
 	line += ",\"gameId\":\"" + std::string(m_gameUuidText) + "\"";
 	{
 		char number[32];

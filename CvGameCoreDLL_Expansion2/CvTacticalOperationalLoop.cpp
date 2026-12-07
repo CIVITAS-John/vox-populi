@@ -317,7 +317,19 @@ SVpFlavorLayers ReadVpFlavorLayers(CvPlayer& kPlayer, FlavorTypes eFlavor)
 // Reads each term's flavor from the player and maps them; slots that cannot be read stay neutral.
 void GetMappedMilitaryFlavors(PlayerTypes ePlayer, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS])
 {
+	// Vox Deorum: skip the military flavor mapping when tactical flavors are off.
+	if (!MOD_VOX_TACTICAL_FLAVORS)
+	{
+		for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
+			aiFlavors[i] = 50;
+		return;
+	}
+
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	// Vox Deorum: use custom combat values before applying engagement adjustments.
+	if (ReadCustomTacticalFlavors(*kPlayer.GetFlavorManager(), aiFlavors))
+		return;
+
 	vector<SVpFlavorLayers> termFlavors(NUM_OPERATIONAL_VP_TERMS);
 	for (int i = 0; i < NUM_OPERATIONAL_VP_TERMS; i++)
 		if (OPERATIONAL_VP_TERMS[i].szFlavor)
@@ -393,6 +405,16 @@ STacticalFlavors CvTacticalOperationalLoop::BlendEngagementFlavors(PlayerTypes e
 	PlayerTypes eCounterpart, int iOperationID, const int (&aiMapped)[STacticalFlavors::NUM_SLOTS],
 	const OperationalSettings& settings, int& iRepresentativeZone, int& iAggressionRisk)
 {
+	STacticalFlavors flavors;
+	// Vox Deorum: skip posture, command, and other flavor modifiers when tactical flavors are off.
+	if (!MOD_VOX_TACTICAL_FLAVORS)
+	{
+		flavors.iFlavor[STacticalFlavors::RISK] = 50;
+		iAggressionRisk = 50;
+		iRepresentativeZone = -1;
+		return flavors;
+	}
+
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvTacticalAnalysisMap* pZoneMap = kPlayer.GetTacticalAI()->GetTacticalAnalysisMap();
 
@@ -448,7 +470,6 @@ STacticalFlavors CvTacticalOperationalLoop::BlendEngagementFlavors(PlayerTypes e
 	int iNeutralRepresentative = -1;
 	BlendZoneFlavors(neutralZones, aiNeutral, afCommandOffset, aiAggression, iNeutralRepresentative);
 	iAggressionRisk = aiAggression[STacticalFlavors::RISK];
-	STacticalFlavors flavors;
 	BlendZoneFlavors(zones, aiMapped, afCommandOffset, flavors.iFlavor, iRepresentativeZone);
 	flavors.bRiskSet = true;
 	flavors.iCounterpart = eCounterpart;

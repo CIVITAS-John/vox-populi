@@ -1909,7 +1909,11 @@ void read(FDataStream& loadFrom, bool bReadVersion)
 	loadSlotHints(loadFrom, bReadVersion);
 	readArchive(loadFrom, bReadVersion);
 
-	SyncGameOptionsWithEnumList();
+	// Vox Deorum: saves without the tactical search option start with it off.
+	if (s_GameOptionsHash.find(FStringHash(GAMEOPTION_VOX_TACTICAL_SEARCH)) == s_GameOptionsHash.end())
+		SetGameOption(GAMEOPTION_VOX_TACTICAL_SEARCH, 0);
+	else
+		SyncGameOptionsWithEnumList();
 	for(int i = 0; i < MAX_PLAYERS; ++i)
 	{
 		bindLeaderKeys((PlayerTypes)i);
