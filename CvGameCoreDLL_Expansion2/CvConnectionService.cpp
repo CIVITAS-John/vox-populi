@@ -2089,6 +2089,8 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		"BarbariansSpawnedUnit",
 		"EspionageResult",
 		"PlayerAdoptPolicyBranch",  // Vox Deorum: The store records branch unlocks from IdeologyAdopted under this name.
+		"PietyChange",
+		"PietyRateChange",
 		NULL  // Null terminator
 	};
 	
