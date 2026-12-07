@@ -1379,6 +1379,9 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_ResolutionResult				"ResolutionResult",				"iiibb"
 #define GAMEEVENT_ResolutionVoting				"ResolutionVoting",				"ii"
 #define GAMEEVENT_StealPlot						"StealPlot",					"iiii"
+// Vox Deorum: Completed city-state diplomacy.
+#define GAMEEVENT_DiplomaticMissionCompleted		"DiplomaticMissionCompleted",	"iiiibi"
+#define GAMEEVENT_CityStateEmbassyEstablished	"CityStateEmbassyEstablished",	"iiii"
 #define GAMEEVENT_TeamSetEra					"TeamSetEra",					"iib"
 #define GAMEEVENT_TerraformingMap				"TerraformingMap",				"ii"
 #define GAMEEVENT_TerraformingPlot				"TerraformingPlot",				"iiiiiiii"

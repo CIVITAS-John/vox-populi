@@ -12266,6 +12266,10 @@ bool CvUnit::trade()
 		kOwner.CreateSpies(m_pUnitInfo->GetExtraSpies());
 	}
 
+	// Vox Deorum: Record successful diplomatic missions before consuming the unit.
+	if (MOD_IPC_CHANNEL && (bGreatDiplomat || GetDiploMissionInfluence() != 0))
+		GAMEEVENTINVOKE_HOOK(GAMEEVENT_DiplomaticMissionCompleted, getOwner(), eMinor, GetID(), getUnitType(), bGreatDiplomat, iInfluence);
+
 	if (IsGreatPerson())
 	{
 		kOwner.DoGreatPersonExpended(getUnitType(), this);
@@ -13545,6 +13549,13 @@ bool CvUnit::build(BuildTypes eBuild)
 				CvImprovementEntry* pkImprovementInfo = GC.getImprovementInfo(eImprovement);
 				if (pkImprovementInfo)
 				{
+					// Vox Deorum: Record the host of a completed embassy before consuming its builder.
+					if (MOD_IPC_CHANNEL && pkImprovementInfo->IsEmbassy() && pPlot->getImprovementType() == eImprovement
+						&& pPlot->getOwner() != NO_PLAYER && GET_PLAYER(pPlot->getOwner()).isMinorCiv())
+					{
+						GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityStateEmbassyEstablished, getOwner(), pPlot->getOwner(), GetID(), getUnitType());
+					}
+
 					if (pkImprovementInfo->GetCultureBombRadius() > 0)
 					{
 						int iCultureBomb = pkImprovementInfo->GetCultureBombRadius();
