@@ -187,9 +187,14 @@ function HideBackgrounds ()
 end
 
 function OnSequenceGameInitComplete ()
-	if (not PreGame.IsMultiplayerGame() and not PreGame.IsHotSeatGame()) then
-		Game.SetPausePlayer(Game.GetActivePlayer());
+	if (PreGame.IsMultiplayerGame() or PreGame.IsHotSeatGame()) then
+		-- Don't wait for the layout: the HUD only shows once this completes
+		CompleteGameInit();
+
+		return;
 	end
+
+	Game.SetPausePlayer(Game.GetActivePlayer());
 
 	WhenDeferredLayoutDone(CompleteGameInit);
 end
