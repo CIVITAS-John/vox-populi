@@ -5091,7 +5091,7 @@ CvString CvCity::GetScaledSpyEffectText(CityEventChoiceTypes eEventChoice, bool 
 	localizedCoreText << (iGWID != -1 ? GC.getGame().GetGameCulture()->GetGreatWorkName(iGWID) : "");
 	localizedCoreText << iAmountStolen;
 	localizedCoreText << "";
-	if (pkEventChoiceInfo->Expires() && !bSpyMissionEnd)
+	if (pkEventChoiceInfo->getEventDuration() > 0 && !bSpyMissionEnd)
 	{
 		int iDuration = pkEventChoiceInfo->getEventDuration();
 		if (pkEventChoiceInfo->isEventDurationScaling())
