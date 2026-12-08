@@ -14,6 +14,7 @@
 #include "CvDllImprovementInfo.h"
 #include "CvDllMap.h"
 #include "CvDllTeam.h"
+#include "Exe/CvExe.h"
 #include "CvDllBuildInfo.h"
 #include "CvDllCivilizationInfo.h"
 #include "CvDllColorInfo.h"
@@ -977,6 +978,13 @@ bool CvDllGameContext::IsGraphicsInitialized() const
 void CvDllGameContext::SetGraphicsInitialized(bool bVal)
 {
 	GC.SetGraphicsInitialized(bVal);
+
+	// The engine sets this on the main thread while a game loads, after it
+	// has built the map's terrain and before play starts
+	if (bVal)
+	{
+		Exe::TryCompactTerrain();
+	}
 }
 //------------------------------------------------------------------------------
 void CvDllGameContext::SetOutOfSyncDebuggingEnabled(bool isEnabled)

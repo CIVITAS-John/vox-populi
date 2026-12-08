@@ -195,6 +195,82 @@ void ExeApi::cvCityVisSystem_RemoveWonder(void* pThis, const void* pHandle,
 }
 
 //------------------------------------------------------------------------------
+BYTE* ExeApi::g_cvTerrainSampler()
+{
+	return reinterpret_cast<BYTE*>(ExeSymbols::Get(EXE_g_cvTerrainSampler));
+}
+
+DWORD ExeApi::cvTerrainSampler_WordBlocks()
+{
+	return ExeSymbols::Get(EXE_cvTerrainSampler_WordBlocks);
+}
+
+DWORD ExeApi::cvTerrainSampler_ByteBlocks()
+{
+	return ExeSymbols::Get(EXE_cvTerrainSampler_ByteBlocks);
+}
+
+DWORD ExeApi::TerrainBlockPool_Size()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockPool_Size);
+}
+
+DWORD ExeApi::TerrainBlockPool_Capacity()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockPool_Capacity);
+}
+
+void ExeApi::TerrainBlockPool_ResizeWords(void* pPool, unsigned int uiBlocks)
+{
+	if (!ExeSymbols::IsResolved(EXE_TerrainBlockPool_ResizeWords))
+	{
+		return;
+	}
+
+	ThisCall<void>(EXE_TerrainBlockPool_ResizeWords, pPool, uiBlocks);
+}
+
+void ExeApi::TerrainBlockPool_ResizeBytes(void* pPool, unsigned int uiBlocks)
+{
+	if (!ExeSymbols::IsResolved(EXE_TerrainBlockPool_ResizeBytes))
+	{
+		return;
+	}
+
+	ThisCall<void>(EXE_TerrainBlockPool_ResizeBytes, pPool, uiBlocks);
+}
+
+DWORD ExeApi::TerrainBlockGrid_BlocksW()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockGrid_BlocksW);
+}
+
+DWORD ExeApi::TerrainBlockGrid_BlocksH()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockGrid_BlocksH);
+}
+
+DWORD ExeApi::TerrainBlockGrid_Entries()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockGrid_Entries);
+}
+
+DWORD ExeApi::TerrainBlockGrid_FreeHead()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockGrid_FreeHead);
+}
+
+DWORD ExeApi::TerrainBlockGrid_Live()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockGrid_Live);
+}
+
+DWORD ExeApi::TerrainBlockGrid_Blocks()
+{
+	return ExeSymbols::Get(EXE_TerrainBlockGrid_Blocks);
+}
+
+//------------------------------------------------------------------------------
 void** ExeApi::cvLuaScriptSystem_ms_apSingletonInstance()
 {
 	return reinterpret_cast<void**>(
