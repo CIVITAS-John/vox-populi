@@ -528,6 +528,26 @@ void CvDllDatabaseUtility::DatabaseRemapper()
 }
 
 //------------------------------------------------------------------------------
+// REFERENCES Parent without a column list names the parent's primary key.
+static std::string GetForeignKeyParentColumn(Database::Connection& kDB, Database::Results& kForeignKey, const std::string& strParent)
+{
+	const char* szColumn = kForeignKey.GetText(4);
+	if (szColumn && *szColumn)
+		return szColumn;
+
+	const std::string strSQL = "pragma table_info(" + strParent + ");";
+	Database::Results kColumns;
+	if (kDB.Execute(kColumns, strSQL.c_str()))
+	{
+		const int iKeyPosition = kForeignKey.GetInt(1) + 1;
+		while (kColumns.Step())
+			if (kColumns.GetInt(5) == iKeyPosition)
+				return kColumns.GetText(1);
+	}
+	return std::string();
+}
+
+//------------------------------------------------------------------------------
 // The checks and Database.log lines of Database::Connection::ValidateFKConstraints, with one change: a parent
 // that is not a table of the main database (the localization views such as Language_en_US) is copied once
 // into an indexed temp table. Checked against the view itself, SQLite rebuilds the view's index for every
@@ -560,8 +580,10 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 			while (kForeignKeys.Step())
 			{
 				const std::string strParent = kForeignKeys.GetText(2);
-				if (!std::binary_search(vSortedTables.begin(), vSortedTables.end(), strParent))
-					mapParentCopies[strParent + "." + kForeignKeys.GetText(4)] = std::string();
+				// only an explicitly named column can refer to a view.
+				const char* szColumn = kForeignKeys.GetText(4);
+				if (szColumn && *szColumn && !std::binary_search(vSortedTables.begin(), vSortedTables.end(), strParent))
+					mapParentCopies[strParent + "." + szColumn] = std::string();
 			}
 		}
 	}
@@ -603,7 +625,14 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 			const std::string strParent = kForeignKeys.GetText(2);
 			const std::string strFrom = kForeignKeys.GetText(3);
 			std::string strCheckTable = strParent;
-			std::string strCheckColumn = kForeignKeys.GetText(4);
+			std::string strCheckColumn = GetForeignKeyParentColumn(kDB, kForeignKeys, strParent);
+			if (strCheckColumn.empty())
+			{
+				sprintf_s(szMessage, "Cannot resolve the parent column for foreign key %s(%s).", szTable, strFrom.c_str());
+				kDB.LogError(szMessage);
+				bValid = false;
+				continue;
+			}
 			std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.find(strParent + "." + strCheckColumn);
 			if (itCopy != mapParentCopies.end() && !itCopy->second.empty())
 			{
