@@ -445,7 +445,7 @@ int CvTreasury::CalculateBaseNetGoldTimes100()
 }
 
 /// Compute unit maintenance cost for the turn
-int CvTreasury::CalculateUnitCost(int iUnits)
+int CvTreasury::CalculateUnitCost(int iUnits, bool bIncludeVassalBonus)
 {
 	// If player has 0 Cities then no Unit cost
 	if (m_pPlayer->getNumCities() == 0)
@@ -577,8 +577,8 @@ int CvTreasury::CalculateUnitCost(int iUnits)
 		}
 	}
 
-	// Vassal bonus to unit maintenance costs
-	if (m_pPlayer->IsVassalOfSomeone()) 
+	// Vassal bonus to unit maintenance costs (Masters pay for this)
+	if (bIncludeVassalBonus && m_pPlayer->IsVassalOfSomeone()) 
 	{
 		dFinalCost *= 100 - /*25*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT);
 		dFinalCost /= 100;
@@ -979,20 +979,14 @@ int CvTreasury::GetVassalGoldMaintenance(TeamTypes eTeam, bool bIncludePopulatio
 
 		int iExpense = 0;
 
-		// Loop through our vassal's cities
 		if (bIncludePopulationMaintenance)
 		{
-			int iLoop = 0;
-			for (CvCity* pLoopCity = GET_PLAYER(eLoopPlayer).firstCity(&iLoop); pLoopCity != NULL; pLoopCity = GET_PLAYER(eLoopPlayer).nextCity(&iLoop))
-			{
-				int iCityPop = pLoopCity->getPopulation();
-				iExpense += std::max(0, (int)(pow((double)iCityPop, (double) /*0.8f*/ GD_FLOAT_GET(VASSALAGE_VASSAL_CITY_POP_EXPONENT))));
-			}
+			iExpense += std::max(0, (int)(pow((double)GET_PLAYER(eLoopPlayer).getTotalPopulation(), (double) /*0.8f*/ GD_FLOAT_GET(VASSALAGE_VASSAL_CITY_POP_EXPONENT))));
 		}
 
 		if (bIncludeUnitMaintenance)
 		{
-			iExpense += std::max(0, GET_PLAYER(eLoopPlayer).GetTreasury()->GetExpensePerTurnUnitMaintenance() * /*25*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT) / 100);
+			iExpense += std::max(0, GET_PLAYER(eLoopPlayer).GetTreasury()->CalculateUnitCost(-1, false) * /*25*/ GD_INT_GET(VASSALAGE_VASSAL_UNIT_MAINT_COST_PERCENT) / 100);
 		}
 
 		if (eTeam == NO_TEAM || eTeam == eLoopTeam)
