@@ -241,7 +241,7 @@ SET Text = 'When you complete a Policy Branch, adopt new Beliefs, or choose your
 WHERE Tag = 'TXT_KEY_TRAIT_BONUS_AGAINST_TECH';
 
 UPDATE Language_en_US
-SET Text = 'Unique Ethiopian replacement for the {TXT_KEY_BUILDING_MONUMENT_DESC}. In addition to the {TXT_KEY_BUILDING_MONUMENT_DESC}''s bonuses, the {TXT_KEY_BUILDING_STELE} generates [ICON_PEACE] Faith as well as a {TXT_KEY_BUILDING_SHRINE}. It also accelerates the pace of [ICON_GOLDEN_AGE] Golden Ages as you discover new Techs, fueling a virtuous cycle with your Unique Ability.'
+SET Text = 'In addition to [ICON_CULTURE] Culture, the Stele generates [ICON_PEACE] Faith. This means that you can (almost) always build it first, and then either delay the Shrine, or double up to accelerate your progress to a Religion. The building also accelerates the pace of [ICON_GOLDEN_AGE] Golden Ages as you discover new Techs, fueling a virtuous cycle with your Unique Ability. These bonuses all scale with the number of Cities you have, so look to expand quickly in order to take advantage of this very early Unique Component.'
 WHERE Tag = 'TXT_KEY_BUILDING_STELE_STRATEGY';
 
 --------------------

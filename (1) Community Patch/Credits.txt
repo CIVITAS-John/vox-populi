@@ -94,7 +94,9 @@ Gazebo - patience during answering on many questions, author of VP,
 Adan_eslavo - All other coding, assembly putting things together, main post development, ideas, bug fixes, art, advice, testing, texts, promotion overhauls and many more
 Jarcast - Final hotfix updates and compatibility
   
-Things borrowed from other mods:
+---------------------------
+Unique component art (WIP)
+---------------------------
 	America:
 		- mikeburnfire - idea and picture of Homestead UB (American Ranch).
 
@@ -121,9 +123,9 @@ Things borrowed from other mods:
 		- Salamandre - icon of Legacy promotion.
 
 	Brazil:
-		- hokath - Embrapa icon
+		- Alpakinator - Embrapa icon
 
-	Byzanthine Empire:
+	Byzantium:
 		- LastSword - idea, picture and flag of Penteconter UU,
 		- Barathor - 3D model of Penteconter,
 		- JFD - idea of Hippodrome UB,
@@ -134,6 +136,7 @@ Things borrowed from other mods:
 		- janboruta - picture and flag of Shophet and Bireme
 		- danrell - 3D model of Shophet.
 		- Leugi - Bireme unit model
+        - Pineappledan (edits by Hokath) - Tophet icon
 	
 	Celts:
 		- mikeburnfire - idea, picture of Scythed Chariot UU (Carpentom),
@@ -160,6 +163,7 @@ Things borrowed from other mods:
 	Ethiopia:
 		- Danmacsch - idea of Shotelai UU, idea of Monolitic Church UI, picture of Shotelai,
 		- DJSHEnninger - icons and 3D model of Monolithic Church.
+        - Hokath - Oromo cavalry
 
 	France:
 		- JFD - idea of SPAD S.VIII UU,
@@ -181,7 +185,8 @@ Things borrowed from other mods:
         - Leugi - Inti Maceman icon and model (Chaska Chuqui)
 		
 	India:
-		- Danmacsch - picture and 3D model of Dhanuraashi UU (Agaw Archer),
+		- Danmacsch - picture and 3D model of Dhanuraashi UU (Agaw Archer)
+        - Jarcast - Stepwell icon
 
 	Indonesia:
 		- mikeburnfire - idea and icon of Djong,
@@ -196,16 +201,16 @@ Things borrowed from other mods:
 		- Patum333 - 3D model of Prowler.
 
 	Japan:
-		- JFD - idea of Yamato UU,
-		- janboruta - picture and flag of Yamato,
-		- danrell - 3D model of Yamato,
+		- janboruta - picture and flag of Mikasa
 		- Teddyk - picture of Kabuki Theater UB.
+        - Wolfshanze - Mikasa model converted from Civ 4
+        - JFD - Torii improvement icons
 		  
 	Korea:
 		- Chrisy15 - idea of Chaebol UB,
 		- DarthStarKiller/DarthKyofu - picture of Chaebol.
 		  
-	Marocco:
+	Morocco:
 	   - TarcisioCM - idea of Corsair UU (Ammiratus),
 		- janboruta - picture and flag of Corsair,
 		- danrell - 3D model of Corsair,
@@ -304,8 +309,6 @@ Things borrowed from other mods:
 Art Assets (General) 
 --------------------------------------------------------------------------
 SocialPoliciesIndustry.dds : from JFD's Rise to Power, image by Leugi
-Mikasa model converted from Civ 4 by Wolfshanze, icon by Janboruta
-Torii improvement icons by JFD
 Ambassador icon by RawSasquatch, recolored by Hokath
 Diplomat icon by Jarcast and Hokath
 Ancient Great Diplomat icon by Hinin and Jarcast
@@ -317,7 +320,6 @@ Envoy, Emissary, Diplomat, Ambassador, and Great Diplomat model reskins by Hokat
 Chartarium icon from Israel (Solomon) custom civ by Lastsword
 Jail icon by Janboruta
 Casino icon by AsterixRage
-Stepwell icon by Jarcast
 Penitentiary, Sorting Office, Alamut Fortress, Chateau d'If, Murano Glassworks, and Alcatraz icons by Hokath
 Port Royal and Order icons by Hokath and Jarcast
 Heavenly Grotto icon by Pineappledan
@@ -326,6 +328,6 @@ Daoguan icon by Sukritact
 Saltworks model by Gwennog
 Lake Fish icon by Gwennog
 Remastered Great Admiral, Great General, and Faith icons by Gwennog
-Tophet icon by Pineappledan, edits by Hokath
+3D model of Yamato by Danrell
 
 
