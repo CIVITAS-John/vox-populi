@@ -256,6 +256,7 @@ protected:
 	
 	// std::map<city index, std::map<DomainTypes, longest length>>
 	std::map<int, std::map<DomainTypes, int>> m_aiLongestPotentialTradeRoute;
+	std::map<int, std::map<DomainTypes, int>> m_aiLongestPotentialTradeRouteUi;
 	TradeConnectionList m_aTradeConnections;
 	TradePathLookup m_aPotentialTradePathsLand;
 	TradePathLookup m_aPotentialTradePathsWater;

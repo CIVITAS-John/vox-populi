@@ -590,9 +590,13 @@ int CvTreasury::CalculateUnitCost(int iUnits, bool bIncludeVassalBonus)
 /// Calculate total maintenance costs
 int CvTreasury::CalculateTotalCosts()
 {
-	m_iExpensePerTurnUnitMaintenance = CalculateUnitCost();
+	const int iUnitCost = CalculateUnitCost();
 
-	int iTotalCosts = m_iExpensePerTurnUnitMaintenance;
+	// A master pays a share of the stored cost, so the UI must not change it
+	if (gDLL->IsGameCoreThread())
+		m_iExpensePerTurnUnitMaintenance = iUnitCost;
+
+	int iTotalCosts = iUnitCost;
 	iTotalCosts += GetBuildingGoldMaintenance();
 	iTotalCosts += GetImprovementGoldMaintenance();
 	iTotalCosts += GetVassalGoldMaintenance();
