@@ -6196,7 +6196,7 @@ int CvCityCulture::GetThemingBonusMultiplierTimes10000() const
 // HELPER FUNCTIONS
 
 /// Build a name for this artifact
-GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot)
+GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot, int iExtraSeed)
 {
 	CvArchaeologyData archData = pPlot->GetArchaeologicalRecord();
 
@@ -6226,7 +6226,7 @@ GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot)
 						"left outer join Eras on gw.EraType == Eras.Type "
 						"inner join GreatWorkArtifactClasses on gw.ArtifactClassType == GreatWorkArtifactClasses.Type "
 						"where gw.GreatWorkClassType = 'GREAT_WORK_ARTIFACT' and Eras.ID is ? and GreatWorkArtifactClasses.ID == ? "
-						"order by Random() limit 1;";
+						"order by gw.ID;";
 
 	const char* szExistsSQL =	"select 1 from GreatWorks as gw "
 								"inner join Eras on gw.EraType == Eras.Type "
@@ -6262,9 +6262,17 @@ GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot)
 
 		kQuery.Bind(2, archData.m_eArtifactType);
 
-		if(kQuery.Step())
+		vector<GreatWorkType> vCandidates;
+		while (kQuery.Step())
 		{
-			eGreatWork = static_cast<GreatWorkType>(kQuery.GetInt(0));
+			vCandidates.push_back(static_cast<GreatWorkType>(kQuery.GetInt(0)));
+		}
+
+		// Must be the same on every machine and not depend on the turn: the dig window can stay open while the turn changes
+		if (!vCandidates.empty())
+		{
+			const CvSeeder seed = CvSeeder::fromRaw(CvPreGame::mapRandomSeed()).mix(pPlot->GetPseudoRandomSeed()).mix(iExtraSeed);
+			eGreatWork = vCandidates[seed % vCandidates.size()];
 		}
 	}
 

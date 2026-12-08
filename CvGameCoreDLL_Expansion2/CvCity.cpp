@@ -13899,7 +13899,7 @@ void CvCity::processBuilding(BuildingTypes eBuilding, int iChange, bool bFirst, 
 					{
 						plot()->AddArchaeologicalRecord(CvTypes::getARTIFACT_ANCIENT_RUIN(), GET_PLAYER(getOwner()).GetCurrentEra(), getOwner(), NO_PLAYER, /*bIgnoreNormalRestrictions*/ true);
 					}
-					GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(plot());
+					GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(plot(), iI);
 					if (eGreatArtifact != NO_GREAT_WORK)
 					{
 						GreatWorkClass eClass = CultureHelpers::GetGreatWorkClass(eGreatArtifact);
