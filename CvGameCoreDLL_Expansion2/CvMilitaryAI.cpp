@@ -1844,14 +1844,16 @@ void CvMilitaryAI::SetRecommendedArmyNavySize()
 /// Update how we're doing on defensive units
 void CvMilitaryAI::UpdateDefenseState()
 {
-	if(m_iNumLandUnits < m_iRecLandUnits * 3 / 4)
+	if(m_iNumLandUnits < m_iRecLandUnits)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_CRITICAL;
 	}
-	else if(m_iNumLandUnits < m_iRecLandUnits)
+	/* FIXME: DEFENSE_STATE_NEEDED is currently unreachable, but this needs to be reconsidered as part of a more holistic Unit Production AI rework (see #13710)
+	else if(m_iNumLandUnits < m_iRecLandUnits * 3 / 4)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_NEEDED;
 	}
+	*/
 	else if(m_iNumLandUnits < m_iRecLandUnits * 5 / 4)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_NEUTRAL;

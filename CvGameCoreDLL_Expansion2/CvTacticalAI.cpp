@@ -7382,7 +7382,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 	//AL_NONE, AL_LOW, AL_MEDIUM, AL_HIGH, AL_BRAVEHEART
 	//braveheart allows attacks for which you need luck to survive
-	int hpLimit[5] = {100, 70, 40, 20, -5};
+	int hpLimit[5] = {100, 40, 20, 0, -5};
 
 	if (tactPlot->isEnemyCity()) //a plot can be both a city and a unit - in that case we would attack the city
 	{

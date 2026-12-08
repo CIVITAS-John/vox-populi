@@ -904,40 +904,42 @@ void CvCityStrategyAI::ChooseProduction(BuildingTypes eIgnoreBldg, UnitTypes eIg
 		case NOT_A_CITY_BUILDABLE:
 			UNREACHABLE(); // m_BuildablesPrecheck is never supposed to have these items.
 		case CITY_BUILDABLE_UNIT_FOR_OPERATION: //promised unit
+		case CITY_BUILDABLE_UNIT_FOR_ARMY: //useful unit - FIXME: this should be a distinct category in a Unit Production AI rework, but keeping this un-distinction for now to avoid an untested significant reduction in unit building (see #13712)
+		{
+			UnitTypes eUnitType = (UnitTypes) selection.m_iIndex;
+			bool bCitySameAsMuster = false;
+			OperationSlot thisOperationSlot = kPlayer.PeekAtNextUnitToBuildForOperationSlot(m_pCity, bCitySameAsMuster);
+			if (thisOperationSlot.IsValid() && bCitySameAsMuster)
 			{
-				UnitTypes eUnitType = (UnitTypes) selection.m_iIndex;
-				bool bCitySameAsMuster = false;
-				OperationSlot thisOperationSlot = kPlayer.PeekAtNextUnitToBuildForOperationSlot(m_pCity, bCitySameAsMuster);
-				if (thisOperationSlot.IsValid() && bCitySameAsMuster)
-				{
-					int iNewWeight = GetUnitProductionAI()->CheckUnitBuildSanity(eUnitType, true, m_BuildablesPrecheck.GetWeight(iI), false, false);
-					if (iNewWeight > 0)
-					{
-						//hack, bump up the weight for our very first escort!
-						if (GET_PLAYER(m_pCity->getOwner()).IsEarlyExpansionPhase())
-							iNewWeight *= 3;
-
-						selection.m_iValue = iNewWeight;
-						m_Buildables.push_back(selection, iNewWeight);
-					}
-					else
-						LogInvalidItem(selection, iNewWeight);
-				}
-				break;
-			}
-		case CITY_BUILDABLE_UNIT_FOR_ARMY: //useful unit
-			{
-				UnitTypes eUnitType = (UnitTypes) selection.m_iIndex;
-				int iNewWeight = GetUnitProductionAI()->CheckUnitBuildSanity(eUnitType, false, m_BuildablesPrecheck.GetWeight(iI), false, false);
+				int iNewWeight = GetUnitProductionAI()->CheckUnitBuildSanity(eUnitType, true, m_BuildablesPrecheck.GetWeight(iI), false, false);
 				if (iNewWeight > 0)
 				{
+					//hack, bump up the weight for our very first escort!
+					if (GET_PLAYER(m_pCity->getOwner()).IsEarlyExpansionPhase())
+						iNewWeight *= 3;
 					selection.m_iValue = iNewWeight;
 					m_Buildables.push_back(selection, iNewWeight);
 				}
 				else
 					LogInvalidItem(selection, iNewWeight);
-				break;
 			}
+			break;
+		}
+		/* FIXME (see just above) - this doesn't apply the same bonuses later, but this is how you'd write a FOR_ARMY unit, and it doesn't require the same muster city
+		case CITY_BUILDABLE_UNIT_FOR_ARMY: //useful unit
+		{
+			UnitTypes eUnitType = (UnitTypes) selection.m_iIndex;
+			int iNewWeight = GetUnitProductionAI()->CheckUnitBuildSanity(eUnitType, false, m_BuildablesPrecheck.GetWeight(iI), false, false);
+			if (iNewWeight > 0)
+			{
+				selection.m_iValue = iNewWeight;
+				m_Buildables.push_back(selection, iNewWeight);
+			}
+			else
+				LogInvalidItem(selection, iNewWeight);
+			break;
+		}
+		*/
 		case CITY_BUILDABLE_UNIT: //any unit
 			{
 				UnitTypes eUnitType = (UnitTypes) selection.m_iIndex;
@@ -1209,6 +1211,9 @@ CvCityBuildable CvCityStrategyAI::ChooseHurry(bool bUnitOnly, bool bFaithPurchas
 					{
 						buildable.m_iValue = iTempWeight;
 						m_BuildablesPrecheck.push_back(buildable, iTempWeight);
+						// FIXME: This increments the counter every time the unit is considered for PURCHASE, not just PRODUCTION (see #13712)
+						// This should be addressed during a comprehensive Unit Production AI rework, but for now leaving it as-is to avoid an untested significant reduction in unit building
+						kPlayer.GetMilitaryAI()->BumpNumberOfTimesOpsBuildSkippedOver();
 					}
 				}
 			}

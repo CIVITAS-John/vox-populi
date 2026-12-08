@@ -3082,7 +3082,7 @@ void CvEconomicAI::DoHurry()
 	iTreasuryBuffer *= GC.getGame().getGameSpeedInfo().getGoldPercent();
 	iTreasuryBuffer /= 100;
 	// ... and era
-	iTreasuryBuffer *= max(1, static_cast<int>(m_pPlayer->GetCurrentEra()));
+	iTreasuryBuffer *= static_cast<int>(m_pPlayer->GetCurrentEra());  // Intentionally set to 0 in Ancient Era (no reason to conserve gold)
 
 	CvTreasury* pTreasury = m_pPlayer->GetTreasury();
 	int iOurGold = pTreasury->GetGold();
@@ -3410,7 +3410,7 @@ void CvEconomicAI::DoPlotPurchases()
 	iTreasuryBuffer *= GC.getGame().getGameSpeedInfo().getGoldPercent();
 	iTreasuryBuffer /= 100;
 	// ... and era
-	iTreasuryBuffer *= max(1, static_cast<int>(m_pPlayer->GetCurrentEra()));
+	iTreasuryBuffer *= static_cast<int>(m_pPlayer->GetCurrentEra()); // Intentionally set to 0 in Ancient Era (no reason to conserve gold)
 
 	CvTreasury* pTreasury = m_pPlayer->GetTreasury();
 	//Let's check our average income over five-turn periods
