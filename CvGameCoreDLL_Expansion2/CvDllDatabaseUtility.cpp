@@ -548,7 +548,8 @@ static std::string GetForeignKeyParentColumn(Database::Connection& kDB, Database
 }
 
 //------------------------------------------------------------------------------
-// The checks and Database.log lines of Database::Connection::ValidateFKConstraints, with one change: a parent
+// The checks and Database.log lines of Database::Connection::ValidateFKConstraints, with two changes: the lines
+// name the parent's column, as a reference without one checks the primary key and not the Type, and a parent
 // that is not a table of the main database (the localization views such as Language_en_US) is copied once
 // into an indexed temp table. Checked against the view itself, SQLite rebuilds the view's index for every
 // foreign key that points at it, which was most of the time the check took.
@@ -624,16 +625,17 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 		{
 			const std::string strParent = kForeignKeys.GetText(2);
 			const std::string strFrom = kForeignKeys.GetText(3);
-			std::string strCheckTable = strParent;
-			std::string strCheckColumn = GetForeignKeyParentColumn(kDB, kForeignKeys, strParent);
-			if (strCheckColumn.empty())
+			const std::string strParentColumn = GetForeignKeyParentColumn(kDB, kForeignKeys, strParent);
+			if (strParentColumn.empty())
 			{
 				sprintf_s(szMessage, "Cannot resolve the parent column for foreign key %s(%s).", szTable, strFrom.c_str());
 				kDB.LogError(szMessage);
 				bValid = false;
 				continue;
 			}
-			std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.find(strParent + "." + strCheckColumn);
+			std::string strCheckTable = strParent;
+			std::string strCheckColumn = strParentColumn;
+			std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.find(strParent + "." + strParentColumn);
 			if (itCopy != mapParentCopies.end() && !itCopy->second.empty())
 			{
 				strCheckTable = "temp." + itCopy->second;
@@ -656,8 +658,10 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 			while (kInvalid.Step())
 			{
 				bValid = false;
-				sprintf_s(szMessage, "Invalid Reference on %s.%s - \"%s\" does not exist in %s", szTable, szFrom, kInvalid.GetText(0), strParent.c_str());
-				kDB.LogError(szMessage);
+				// the value can have any length (a text written where a text key belongs), so don't use szMessage
+				const std::string strMessage = std::string("Invalid Reference on ") + szTable + "." + strFrom + " - \"" + kInvalid.GetText(0)
+					+ "\" does not exist in " + strParent + "(" + strParentColumn + ")";
+				kDB.LogError(strMessage.c_str());
 			}
 		}
 	}
