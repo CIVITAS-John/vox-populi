@@ -7,9 +7,9 @@
     <Guid>d1b6328c-ff44-4b0d-aad7-c657f83610cd</Guid>
     <ModVersion>152</ModVersion>
     <Stability>Stable</Stability>
-    <Teaser>(5.5.0) Bugfixes, AI Improvements, Game Optimizations and API Extensions for Civ V</Teaser>
+    <Teaser>(5.5.1) Bugfixes, AI Improvements, Game Optimizations and API Extensions for Civ V</Teaser>
     <Description>Contains core AI improvements and bugfixes for the Civ 5 BNW DLL. Also contains support for the Vox Populi unofficial expansion and its associated mods.</Description>
-    <Authors>CivFanatics Community Patch Project Team</Authors>
+    <Authors>Vox Populi Team</Authors>
     <SpecialThanks>
     </SpecialThanks>
     <Categories>$Categories$</Categories>
@@ -23,7 +23,7 @@
     <ReloadLandmarkSystem>true</ReloadLandmarkSystem>
     <ReloadStrategicViewSystem>true</ReloadStrategicViewSystem>
     <HideSetupGame>false</HideSetupGame>
-    <Homepage>https://forums.civfanatics.com/forums/community-patch-project.497/</Homepage>
+    <Homepage>https://forums.civfanatics.com/forums/vox-populi.497</Homepage>
     <AssemblyName>Mod Template</AssemblyName>
     <RootNamespace>Mod Template</RootNamespace>
     <ModDependencies>

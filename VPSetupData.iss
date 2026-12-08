@@ -2,8 +2,8 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 
 #define MyAppName "Vox Populi"
-#define MyAppVersion "5.5.0"
-#define MyAppPublisher "Community Patch Project Team"
+#define MyAppVersion "5.5.1"
+#define MyAppPublisher "Vox Populi Team"
 #define MyAppURL "http://forums.civfanatics.com/showthread.php?t=528034"
 
 [Setup]

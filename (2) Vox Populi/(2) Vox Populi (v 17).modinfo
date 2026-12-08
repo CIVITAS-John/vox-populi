@@ -2,11 +2,11 @@
 <Mod id="8411a7a8-dad3-4622-a18e-fcc18324c799" version="17">
   <Properties>
     <Name>(2) Vox Populi</Name>
-    <Teaser>(5.5.0) Unofficial Expansion and Rebalancing Project for Civilization V: Brave New World</Teaser>
+    <Teaser>(5.5.1) Unofficial Expansion and Rebalancing Project for Civilization V: Brave New World</Teaser>
     <Description>Contains balance changes, gameplay improvements, and entirely new game systems to make Civ V a more enjoyable and exciting game.</Description>
-    <Authors>CivFanatics Community Patch Project Team</Authors>
+    <Authors>Vox Populi Team</Authors>
     <HideSetupGame>0</HideSetupGame>
-    <Homepage>https://forums.civfanatics.com/forums/community-patch-project.497/</Homepage>
+    <Homepage>https://forums.civfanatics.com/forums/vox-populi.497</Homepage>
     <AffectsSavedGames>1</AffectsSavedGames>
     <MinCompatibleSaveVersion>17</MinCompatibleSaveVersion>
     <SupportsSinglePlayer>1</SupportsSinglePlayer>
@@ -38,11 +38,11 @@
   </Blocks>
   <Files>
     <File md5="4D19A2F465CED315693D8621108F1C1E" import="0">CommunityOptions.sql</File>
-    <File md5="ACFB84C3E33F54018C9DF756A6FB2DF4" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_045.dds</File>
-    <File md5="3ECA384AAF5B49A2A34D9B5A01F4FAD6" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_064.dds</File>
-    <File md5="4080A1FEF980583D0A1BE0B973937B36" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_080.dds</File>
-    <File md5="9BF07DE7E29EC250921ADF992DF47201" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_128.dds</File>
-    <File md5="8BACCBF6FBC90B7147B183E1506A1802" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_256.dds</File>
+    <File md5="B643FE15BF17DC58702C2E44D6902C57" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_045.dds</File>
+    <File md5="1A83035DCDF22F9441A59261FFC1D46B" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_064.dds</File>
+    <File md5="E1D19BE39D08C0FB7D795E42545AD5C5" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_080.dds</File>
+    <File md5="612FAB227038794CCF1C7C9453BC1D5E" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_128.dds</File>
+    <File md5="27640FA7ACC16FCADC61A75817E7F8CF" import="1">Assets/Atlases/Buildings/VPBuildingAtlas1_256.dds</File>
     <File md5="2D8B4FC4294F6F11D09A66678E03B0A7" import="1">Assets/Atlases/Buildings/VPBuildingAtlas2_045.dds</File>
     <File md5="65009A31BA0591A284ECD1AFAB022AED" import="1">Assets/Atlases/Buildings/VPBuildingAtlas2_064.dds</File>
     <File md5="E1DB6DF2C46639A72AA2FD09443775CD" import="1">Assets/Atlases/Buildings/VPBuildingAtlas2_080.dds</File>
@@ -126,11 +126,11 @@
     <File md5="5652F8EB40DC66BA101356969C2F71B7" import="1">Assets/Atlases/Technologies/VPTechAtlas_128.dds</File>
     <File md5="932F18AE7BD3768AE0FB10782E840D49" import="1">Assets/Atlases/Technologies/VPTechAtlas_214.dds</File>
     <File md5="C7A85C9B7B7337C6C6A3F550D5CF89B2" import="1">Assets/Atlases/Technologies/VPTechAtlas_256.dds</File>
-    <File md5="80A4AA1BB6592C7E470CED3F0BE51283" import="1">Assets/Atlases/Units/VPUnitAtlas1_045.dds</File>
-    <File md5="36CB869529308A2216C025172CCF9E48" import="1">Assets/Atlases/Units/VPUnitAtlas1_064.dds</File>
-    <File md5="D7172E3871BC91CE84A5BC0262639DB4" import="1">Assets/Atlases/Units/VPUnitAtlas1_080.dds</File>
-    <File md5="349872F1E8FFAB33F286F56C18A2B71D" import="1">Assets/Atlases/Units/VPUnitAtlas1_128.dds</File>
-    <File md5="1A2FE73363FBC882EE41A3316ACBAEAA" import="1">Assets/Atlases/Units/VPUnitAtlas1_256.dds</File>
+    <File md5="4AF7CD550092D6D2EAFE5577BDD72745" import="1">Assets/Atlases/Units/VPUnitAtlas1_045.dds</File>
+    <File md5="ACF4F33490B23D2C98DBED07654CA687" import="1">Assets/Atlases/Units/VPUnitAtlas1_064.dds</File>
+    <File md5="68C0A4055B183E9A20DF4881D13E189B" import="1">Assets/Atlases/Units/VPUnitAtlas1_080.dds</File>
+    <File md5="9A51CF110CF49C06B0D0C0F3C2C1F616" import="1">Assets/Atlases/Units/VPUnitAtlas1_128.dds</File>
+    <File md5="31BF9061BB4215488D143C95C045664A" import="1">Assets/Atlases/Units/VPUnitAtlas1_256.dds</File>
     <File md5="ECA3D55D370F84F0FFA85B4EA188C83B" import="1">Assets/Atlases/Units/VPUnitAtlas2_045.dds</File>
     <File md5="C9A7E08B59CD060DD87F38B0942A0818" import="1">Assets/Atlases/Units/VPUnitAtlas2_064.dds</File>
     <File md5="4A8E98309CE520E7B77816020D22E700" import="1">Assets/Atlases/Units/VPUnitAtlas2_080.dds</File>
@@ -1069,13 +1069,13 @@
     <File md5="DFCE5C53AF9183F80447B755EE496B37" import="1">Core Files/New UI/OverlayAntiquities_MiniMapOverlayHook.lua</File>
     <File md5="96C27AF77D72860B6BCB0D22257A3F82" import="0">Core Files/New UI/RandomVCPopup.lua</File>
     <File md5="4AD80411668EC1D39FD4A69DF1118CE7" import="0">Core Files/New UI/RandomVCPopup.xml</File>
-    <File md5="5931374F09F2627F11BECB1EB69351DE" import="0">Core Files/New UI/VassalageOverview.lua</File>
-    <File md5="6AEDA70A3D08A83C280329B2BCB289BE" import="0">Core Files/New UI/VassalageOverview.xml</File>
-    <File md5="E20362C69B4E759A0324BAA15F4B797E" import="1">Core Files/Overrides/AssignStartingPlots.lua</File>
+    <File md5="31D43F3109A922E7B32DB251356DFC61" import="0">Core Files/New UI/VassalageOverview.lua</File>
+    <File md5="B765B16DAABEB774A488ECE19D444A57" import="0">Core Files/New UI/VassalageOverview.xml</File>
+    <File md5="D765DA1F8589C58AB5126972DFCE4F15" import="1">Core Files/Overrides/AssignStartingPlots.lua</File>
     <File md5="FFE3EACD6A5F007D90AF95EC7E7E7DF0" import="1">Core Files/Overrides/ChooseInternationalTradeRoutePopup.lua</File>
     <File md5="2DB0554E1E472DCB81904C7B0050BD7A" import="1">Core Files/Overrides/ChooseInternationalTradeRoutePopup.xml</File>
     <File md5="8F9687C985560D7DB4A8972058E706DD" import="1">Core Files/Overrides/ChooseMayaBonus.lua</File>
-    <File md5="2DB53C324F540C139A641E42EE04945D" import="1">Core Files/Overrides/ChooseTradeUnitNewHome.lua</File>
+    <File md5="F88D2440994A77818B97DBD3CD97759C" import="1">Core Files/Overrides/ChooseTradeUnitNewHome.lua</File>
     <File md5="BD9B995CADF4C24C8DB41AD7FE7CB22F" import="1">Core Files/Overrides/ChooseTradeUnitNewHome.xml</File>
     <File md5="615A39DB4592928D3D0F33EBA4C4A985" import="1">Core Files/Overrides/CityList.lua</File>
     <File md5="46FF699BA0B84969AF9316F8781E6F69" import="1">Core Files/Overrides/CityList.xml</File>
@@ -1086,7 +1086,7 @@
     <File md5="63036BCCAF2955F36009341BBC01DEAD" import="1">Core Files/Overrides/DeclareWarPopup.lua</File>
     <File md5="86D353FD71335DE6C35F3F049187FC36" import="1">Core Files/Overrides/DeclareWarPopup.xml</File>
     <File md5="39254AD35391E09158C0CA312BCABA11" import="1">Core Files/Overrides/Demographics.lua</File>
-    <File md5="9BB3DE9762718BC2911493B265DEF24B" import="1">Core Files/Overrides/DiploGlobalRelationships.lua</File>
+    <File md5="01116074FC12D211890F39BFD2AAD7CC" import="1">Core Files/Overrides/DiploGlobalRelationships.lua</File>
     <File md5="96E1610DF1E21361B521C0F9C3DB0EA0" import="1">Core Files/Overrides/DiploGlobalRelationships.xml</File>
     <File md5="E39E93CD1F55DCB32C7829AE87F45EA4" import="1">Core Files/Overrides/DiploRelationships.lua</File>
     <File md5="D773117CAB28D8ECCFED0DA6567132D7" import="1">Core Files/Overrides/DiscussionDialog.lua</File>
@@ -1146,13 +1146,13 @@
     <File md5="3B44A9ADAA9D2E4C1B667FF4F0A4205B" import="0">Database Changes/AI/StrategyFlavorSweeps.sql</File>
     <File md5="24923C5E3490AE9397BB9F4F48E7EB0F" import="0">Database Changes/AI/TechFlavorSweeps.sql</File>
     <File md5="D97CF28D5D7EC702263C325C15432E67" import="0">Database Changes/AI/UnitFlavorSweeps.sql</File>
-    <File md5="73DFE8C111A44A6697EE5D79805EDD99" import="0">Database Changes/Art/ImprovementArtChanges.sql</File>
+    <File md5="10C7ACEB5F433B6A630BC487F4C28C7C" import="0">Database Changes/Art/ImprovementArtChanges.sql</File>
     <File md5="4D64F6FB7DB689A36908292FCDBDC8CC" import="0">Database Changes/Art/NewIcons.xml</File>
     <File md5="BD53919A67BE2E1CFE8CF95233F613E9" import="0">Database Changes/Art/NewImprovementArts.xml</File>
     <File md5="24F8CDC7D88D6A3A299A6CE8ECBD0741" import="0">Database Changes/Art/NewFeatureArts.xml</File>
     <File md5="158C96082A894DB5FADA7F8E9C85F5A3" import="0">Database Changes/Art/NewResourceArts.xml</File>
     <File md5="E1388BF895D3895BA05F1CBD1D487164" import="0">Database Changes/Art/NewUnitArts.xml</File>
-    <File md5="B3845C7481F51EB6365441268184946B" import="0">Database Changes/Art/ResourceArtChanges.sql</File>
+    <File md5="B5378312E8837AC3B5642E1703785B8E" import="0">Database Changes/Art/ResourceArtChanges.sql</File>
     <File md5="F1CCBC4C2247A9CCFFE5022169A2B98E" import="0">Database Changes/Art/UnitArtChanges.sql</File>
     <File md5="7F63C24DC47CCA85BAACA65CA1391DC6" import="0">Database Changes/Barbarians/BarbarianSweeps.sql</File>
     <File md5="C3DCA247320AB2D19134C20C4FB0BD2B" import="0">Database Changes/Beliefs/EnhancerChanges.sql</File>
@@ -1231,7 +1231,7 @@
     <File md5="5F0D3DE99F4F9284FEC5E2D269EEC8C8" import="0">Database Changes/Espionage/SpyPassiveBonusesDiplomat.xml</File>
     <File md5="31164DAFF0965EA6A07550623D0CD538" import="0">Database Changes/Events/CityEventChanges.sql</File>
     <File md5="472AA41E8CAB53F17E654EFB30921281" import="0">Database Changes/Events/EventChanges.sql</File>
-    <File md5="277F26C4B356A1B6C4B91DA900948639" import="0">Database Changes/Events/NewCityEvents.xml</File>
+    <File md5="DE40DD8F00A8B1E83F96624F17A15390" import="0">Database Changes/Events/NewCityEvents.xml</File>
     <File md5="61BE887C8E1DF4717AB3E352A3E5203D" import="0">Database Changes/Events/NewEvents.xml</File>
     <File md5="34E3C1987E0DF17F769A4C27D8FFE048" import="0">Database Changes/Minors/MinorCivilizationChanges.sql</File>
     <File md5="CEB0D4C88257899484D831A201A9CA9F" import="0">Database Changes/Minors/MinorClassOverrideSweeps.sql</File>
@@ -1261,7 +1261,7 @@
     <File md5="53E2D82FED33B77AC09D228814425A15" import="0">Database Changes/Text/en_US/GameOptionTextChanges.sql</File>
     <File md5="5F845A2FAAE68B85AAD18CBBA85D1568" import="0">Database Changes/Text/en_US/NewAutomateText.xml</File>
     <File md5="54E6B747A0071A256C3444BD334506CE" import="0">Database Changes/Text/en_US/NewGameOptionText.xml</File>
-    <File md5="5501AC6C2717BED81F9B485359E2A06C" import="0">Database Changes/Text/en_US/NewMapscriptText.xml</File>
+    <File md5="1688C8E516FB6828974F6AD45B0401FC" import="0">Database Changes/Text/en_US/NewMapscriptText.xml</File>
     <File md5="726494AE19D2C3A3132A4B710AFCD498" import="0">Database Changes/Text/en_US/AI/DiplomacyResponseTextChanges.sql</File>
     <File md5="701584AAECE6149996D3FABF93F9DCFA" import="0">Database Changes/Text/en_US/AI/NewDiplomacyResponseText.xml</File>
     <File md5="A0D2B7386E4ACD9B42280487C1BE1C87" import="0">Database Changes/Text/en_US/Beliefs/BeliefTextChanges.sql</File>
@@ -1276,17 +1276,17 @@
     <File md5="1C7DE8D3EFB10BFAFDCF7E3804E3CECB" import="0">Database Changes/Text/en_US/City/ProcessTextChanges.sql</File>
     <File md5="0238F4CE191069DD34CA219B95347542" import="0">Database Changes/Text/en_US/City/ProjectTextChanges.sql</File>
     <File md5="B98B12751887ADF4F191AAB5D9248321" import="0">Database Changes/Text/en_US/City/SpecialistTextChanges.sql</File>
-    <File md5="BF426EAC5109E54167C015BD0E3AF0E9" import="0">Database Changes/Text/en_US/Civilizations/CivilizationTextChanges.sql</File>
-    <File md5="E1CE8AA710E1BE2EA60696856E897533" import="0">Database Changes/Text/en_US/Civilizations/NewCivilizationText.xml</File>
-    <File md5="3CF70C8B4AC8C0ADC1C2C21576BD4997" import="0">Database Changes/Text/en_US/Concepts/ConceptTextChanges.sql</File>
+    <File md5="BE1B3A82CA0140792B342B7B452DA649" import="0">Database Changes/Text/en_US/Civilizations/CivilizationTextChanges.sql</File>
+    <File md5="990E8153AFF6F665ED769D5E39CE6CF7" import="0">Database Changes/Text/en_US/Civilizations/NewCivilizationText.xml</File>
+    <File md5="E7D3CD55223170379D4FF9C417EDD6C8" import="0">Database Changes/Text/en_US/Concepts/ConceptTextChanges.sql</File>
     <File md5="46488621B2391893BBB1C9822BD52E8E" import="0">Database Changes/Text/en_US/Concepts/NewConceptText.xml</File>
     <File md5="E49407D79E4BA9F1F3255A30296ABAB2" import="0">Database Changes/Text/en_US/Corporations/NewCorporationText.xml</File>
     <File md5="D0A442F7DEB463CDCCA45E6503687C87" import="0">Database Changes/Text/en_US/Difficulty/DifficultyTextChanges.sql</File>
     <File md5="38CF020F44DB78BF0C56FCF2ED65C7EC" import="0">Database Changes/Text/en_US/Espionage/NewEspionageText.xml</File>
-    <File md5="EBE63ADABA40E93956A5EF53E624C84C" import="0">Database Changes/Text/en_US/Events/NewEventText.xml</File>
+    <File md5="7676881AD335818E43A0B8FED331A327" import="0">Database Changes/Text/en_US/Events/NewEventText.xml</File>
     <File md5="A2ECC08E2C9460B58323C879F9EDACA8" import="0">Database Changes/Text/en_US/Minors/MinorTextChanges.sql</File>
     <File md5="3412D578CE730C4169B824E73D31DDBA" import="0">Database Changes/Text/en_US/Minors/NewMinorText.xml</File>
-    <File md5="9A932B8D4348CF19C659F8F2A857BAF7" import="0">Database Changes/Text/en_US/Notifications/NewNotificationText.xml</File>
+    <File md5="3A3E80CD3B17F15D98E7D8B1671BB0E2" import="0">Database Changes/Text/en_US/Notifications/NewNotificationText.xml</File>
     <File md5="5B492A870562FB66D8D1C9705B06CBB4" import="0">Database Changes/Text/en_US/Notifications/NotificationTextChanges.sql</File>
     <File md5="7E9384BFEF5F37688311E4B2E8CFD5AB" import="0">Database Changes/Text/en_US/Policies/NewPolicyText.xml</File>
     <File md5="B26B46741BE58E263E2868A0C9081D34" import="0">Database Changes/Text/en_US/Policies/PolicyTextChanges.sql</File>
@@ -1294,15 +1294,15 @@
     <File md5="12E3DC00E4376FA0AFFDEA2CC4F17E16" import="0">Database Changes/Text/en_US/Tech/TechTextChanges.sql</File>
     <File md5="E5CB0AB92FAA1B2128EE557C30451B66" import="0">Database Changes/Text/en_US/UI/InterfaceModeTextChanges.sql</File>
     <File md5="B5C60FD5DF02295B68C1FEE0052EFD88" import="0">Database Changes/Text/en_US/UI/NewUIText.sql</File>
-    <File md5="FE75542D1C2C0EFAADEBDAC62C4FEEA8" import="0">Database Changes/Text/en_US/UI/NewUIText.xml</File>
+    <File md5="CEC26B6AF079D6FB35A5FB943D7AA554" import="0">Database Changes/Text/en_US/UI/NewUIText.xml</File>
     <File md5="622DA327050E29B05B5B9A700EECC0CD" import="0">Database Changes/Text/en_US/UI/UITextChanges.sql</File>
-    <File md5="CEB4EEB623F9DFC103413D229D5AFAC8" import="0">Database Changes/Text/en_US/UnitPromotions/NewPromotionText.xml</File>
+    <File md5="ACDA72322F2AD54D48E69639E45D8E38" import="0">Database Changes/Text/en_US/UnitPromotions/NewPromotionText.xml</File>
     <File md5="C0A7566154BA2F5EC2099956A112284C" import="0">Database Changes/Text/en_US/UnitPromotions/PromotionTextChanges.sql</File>
     <File md5="DDA7CA65AFBAC78647BE27D28C01203E" import="0">Database Changes/Text/en_US/Units/PreUnitTextChanges.sql</File>
     <File md5="FA01EE100C7D21D424949D83E7A73A5A" import="0">Database Changes/Text/en_US/Units/MissionTextChanges.sql</File>
     <File md5="1833808BD4854A65C0D083DF8475BC54" import="0">Database Changes/Text/en_US/Units/NewMissionText.xml</File>
     <File md5="8F90196710669C8E5A57B97B3B3B2032" import="0">Database Changes/Text/en_US/Units/NewUnitText.xml</File>
-    <File md5="75ABC984219124120C70F0432953C073" import="0">Database Changes/Text/en_US/Units/UnitTextChanges.sql</File>
+    <File md5="3EC379338D9894F50B3256A987892D06" import="0">Database Changes/Text/en_US/Units/UnitTextChanges.sql</File>
     <File md5="A257CBAE5C12FB43054F8FAAE36B384B" import="0">Database Changes/Text/en_US/WorldCongress/NewProjectText.xml</File>
     <File md5="D94CF49040D777C987C655EC7EA34AFC" import="0">Database Changes/Text/en_US/WorldCongress/NewResolutionText.xml</File>
     <File md5="1DB9390906CDF9F5B075CB6BE4BD6167" import="0">Database Changes/Text/en_US/WorldCongress/ProjectTextChanges.sql</File>
@@ -1311,12 +1311,12 @@
     <File md5="F6852FE4D958F61B4692463A3A9E3F8E" import="0">Database Changes/Text/en_US/WorldMap/FeatureTextChanges.sql</File>
     <File md5="28BB0DE9D0EC5BB71C5A06DA37F38E2F" import="0">Database Changes/Text/en_US/WorldMap/ImprovementTextChanges.sql</File>
     <File md5="A6E3D9E659BFAFBD0FCA7B4F03B0E1CE" import="0">Database Changes/Text/en_US/WorldMap/NewFeatureText.xml</File>
-    <File md5="145D1CCED71C5D41584039FC662D9DFD" import="0">Database Changes/Text/en_US/WorldMap/NewImprovementText.xml</File>
+    <File md5="A5F7C2D87221DB596FCA47E7497E639F" import="0">Database Changes/Text/en_US/WorldMap/NewImprovementText.xml</File>
     <File md5="CDD50C9C90AE390C627F54D739B98DF8" import="0">Database Changes/Text/en_US/WorldMap/NewResourceText.xml</File>
     <File md5="F2A02F26E380838EE2F8D26CF476859F" import="0">Database Changes/Text/en_US/WorldMap/ResourceTextChanges.sql</File>
     <File md5="20633780B6199345E1F83B322B2D2766" import="0">Database Changes/Text/en_US/WorldMap/RouteTextChanges.sql</File>
     <File md5="A257EEBF3005DD7C61E0BBC9FBC6B756" import="0">Database Changes/Text/en_US/WorldMap/TerrainTextChanges.sql</File>
-    <File md5="2B861B12F187D38B69658254A069BC47" import="0">Database Changes/UnitPromotions/NewPromotions.xml</File>
+    <File md5="771C99593DD3D14F63587CD74BFE7211" import="0">Database Changes/UnitPromotions/NewPromotions.xml</File>
     <File md5="49E2590782D9AAB666953C1D8D5F87BC" import="0">Database Changes/UnitPromotions/OldPromotions.xml</File>
     <File md5="FD377EE9121D69F5B98AE6F6B3BB02E7" import="0">Database Changes/UnitPromotions/PrePromotionChanges.sql</File>
     <File md5="1500782DEB9E2F14E8A7119A09F7C837" import="0">Database Changes/UnitPromotions/PromotionChanges.sql</File>
@@ -1361,8 +1361,8 @@
     <File md5="615EC0330308834A4C170F2DB9881A95" import="0">Database Changes/WorldMap/Resources/ResourceChanges.sql</File>
     <File md5="036E280C234B1D479DDB6DA05E77F0ED" import="0">Database Changes/WorldMap/Resources/PreResourceChanges.sql</File>
     <File md5="C2A8B5746BC691DAFEE85BF5CAD2A629" import="0">Database Changes/WorldMap/Resources/ResourceSweeps.sql</File>
-    <File md5="6F8A146AFFCFF2B2A0564B203DFA3300" import="1">LUA/CityBannerManager.lua</File>
-    <File md5="016098BD591E8B52E5E5C2612735CFB3" import="1">LUA/CityBannerManager.xml</File>
+    <File md5="329D192C37613DF7E59EB8D4C546DE3D" import="1">LUA/CityBannerManager.lua</File>
+    <File md5="81AC5C0DA908F2B6BFB3A9AE6A1C05B1" import="1">LUA/CityBannerManager.xml</File>
     <File md5="160DE51C0B022B47F73D7F090946046A" import="1">LUA/CityStateDiploPopup.lua</File>
     <File md5="1E7CE276A4B2B9A80A6DD9535468A09F" import="1">LUA/CityStateDiploPopup.xml</File>
     <File md5="A23646BECF67B6CEC1F027F426EEAC32" import="1">LUA/CityStateGreetingPopup.lua</File>
@@ -1373,9 +1373,9 @@
     <File md5="EB1DABE644906CD1AA3312C36CE166AE" import="1">LUA/HappinessInfo.xml</File>
     <File md5="187A9F0C5DB88126F9D672849F1FE7D7" import="1">LUA/LeaderHeadRoot.lua</File>
     <File md5="F78BC96D218E6401821E6A8E5422E199" import="1">LUA/LeaderHeadRoot.xml</File>
-    <File md5="F9AC7419E0A0B039C072CC95098DD73A" import="1">LUA/LoadScreen.lua</File>
+    <File md5="690E3BDA1C64C7B210B7296E46E1A2F0" import="1">LUA/LoadScreen.lua</File>
     <File md5="682F9C799CF8109B56AA3C345C296FBF" import="1">LUA/LoadScreen.xml</File>
-    <File md5="34AC93D11F3AEE31F5FE062307A7FC2B" import="1">LUA/NotificationPanel.lua</File>
+    <File md5="B0A3565E6A1D71A5D4056FB98C0489D5" import="1">LUA/NotificationPanel.lua</File>
     <File md5="F19F8CBF1D8F8A6825ECDE6773DF63E3" import="1">LUA/NotificationPanel.xml</File>
     <File md5="71A3DA4BC2B84441F5942EA53BE5605D" import="1">LUA/SocialPolicyPopup.lua</File>
     <File md5="832EDED992BD95DCFA1A062AD4FBD8A5" import="1">LUA/SocialPolicyPopup.xml</File>
@@ -1385,15 +1385,15 @@
     <File md5="B2C144C336B89AC862C6FFF7429E6717" import="1">Mapscripts/Amazon_XP.lua</File>
     <File md5="F38869FAB20A53207EA7DF69390BAE1E" import="1">Mapscripts/Arborea.lua</File>
     <File md5="D528028FBBA4F55BFF2401C61FA40AFD" import="1">Mapscripts/Boreal.lua</File>
-    <File md5="D6B136A610D4856420832C36E33F7D37" import="1">Mapscripts/Communitu_79a.lua</File>
-    <File md5="CB525B04CD8CD589F22BD94E958DA337" import="1">Mapscripts/Continental_Drift.lua</File>
+    <File md5="F4F2C1417A19F2A002519339A4992541" import="1">Mapscripts/Communitu_79a.lua</File>
+    <File md5="509AB1ACEFA735059B6043CB24DA43DA" import="1">Mapscripts/Continental_Drift.lua</File>
     <File md5="BAC3223369EB4F0F52A85368031DCBA8" import="1">Mapscripts/Europe.lua</File>
     <File md5="E29B7AB4BE8C003D836F0ABBDFB662BF" import="1">Mapscripts/Four_Corners.lua</File>
     <File md5="972BA5CBE265CCC1E3ED764E3B96DB3E" import="1">Mapscripts/Frontier.lua</File>
     <File md5="00539BB333FDC4F50395B92E178F1539" import="1">Mapscripts/Great_Plains_XP.lua</File>
     <File md5="E32BA16BA6F6232A19481408711DD40B" import="1">Mapscripts/Highlands.lua</File>
     <File md5="F81963F4092C8B67ECD5CCB6A311F397" import="1">Mapscripts/InlandSea.lua</File>
-    <File md5="528707C3302E53BFDD42B8B9BC36632D" import="1">Mapscripts/Lakes.lua</File>
+    <File md5="0461FDDC43B28A5D1BD09EDAF40201D2" import="1">Mapscripts/Lakes.lua</File>
     <File md5="567540032A1457C3DA4077AF2C5E27D6" import="1">Mapscripts/Large_Islands.lua</File>
     <File md5="2F78F6D3599AA3D5558F41524C3A976C" import="1">Mapscripts/North_vs_South.lua</File>
     <File md5="5D02EA90039EA21470890000C8DB2D34" import="1">Mapscripts/Rainforest.lua</File>

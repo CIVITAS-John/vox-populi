@@ -2,11 +2,11 @@
 <Mod id="d1b6328c-ff44-4b0d-aad7-c657f83610cd" version="152">
   <Properties>
     <Name>(1) Community Patch</Name>
-    <Teaser>(5.5.0) Bugfixes, AI Improvements, Game Optimizations and API Extensions for Civ V</Teaser>
+    <Teaser>(5.5.1) Bugfixes, AI Improvements, Game Optimizations and API Extensions for Civ V</Teaser>
     <Description>Contains core AI improvements and bugfixes for the Civ 5 BNW DLL. Also contains support for the Vox Populi unofficial expansion and its associated mods.</Description>
-    <Authors>CivFanatics Community Patch Project Team</Authors>
+    <Authors>Vox Populi Team</Authors>
     <HideSetupGame>0</HideSetupGame>
-    <Homepage>https://forums.civfanatics.com/forums/community-patch-project.497/</Homepage>
+    <Homepage>https://forums.civfanatics.com/forums/vox-populi.497</Homepage>
     <AffectsSavedGames>1</AffectsSavedGames>
     <MinCompatibleSaveVersion>152</MinCompatibleSaveVersion>
     <SupportsSinglePlayer>1</SupportsSinglePlayer>
@@ -466,12 +466,12 @@
     <File md5="5D74B47C8B98B0F3D4FBC7242DA26ACD" import="1">Core Files/Overrides/DeclareWarPopup.xml</File>
     <File md5="4679C1FEE9E5A6BBD7297CB35E69A63B" import="1">Core Files/Overrides/Demographics.lua</File>
     <File md5="046884A5BD06F3345F3D0CAA314D676F" import="1">Core Files/Overrides/DiploCurrentDeals.xml</File>
-    <File md5="7CFCE3F0603744E8C1CB52619E8BA3AC" import="1">Core Files/Overrides/DiploGlobalRelationships.lua</File>
+    <File md5="9F76305247C2E5B6DC652EC7100413E6" import="1">Core Files/Overrides/DiploGlobalRelationships.lua</File>
     <File md5="30184A5EA67A61EEA1E0ED661B0DFCDF" import="1">Core Files/Overrides/DiploTrade.xml</File>
     <File md5="B6548BC0A0910B210BC181F1A960E392" import="1">Core Files/Overrides/DiscussionDialog.lua</File>
     <File md5="D708ADD4055DD571EDBDC2588DF0DC0E" import="1">Core Files/Overrides/DiscussionDialog.xml</File>
     <File md5="84BFB770105BC337EDA75283091F39C5" import="1">Core Files/Overrides/EconomicGeneralInfo.lua</File>
-    <File md5="86612EAC9503C69C0F154CC59396B645" import="1">Core Files/Overrides/EnemyUnitPanel.lua</File>
+    <File md5="968F10FA2BEED480225B82051C288710" import="1">Core Files/Overrides/EnemyUnitPanel.lua</File>
     <File md5="77C539014E863414A8F59B62E2CFB7BB" import="1">Core Files/Overrides/EnemyUnitPanel.xml</File>
     <File md5="F24584C3F7D166B5E799DDCEFEBBD6B5" import="1">Core Files/Overrides/EnemyUnitPanel_small.xml</File>
     <File md5="20D0863DB17ED978E5ED9E42664A3F8C" import="1">Core Files/Overrides/EspionageOverview.lua</File>
@@ -483,15 +483,15 @@
     <File md5="F895A7F41B80EB2C70B5C94E4FF3BFCE" import="1">Core Files/Overrides/InGame.lua</File>
     <File md5="7DF4AF6E9D5F16CD06D0CD576615869F" import="1">Core Files/Overrides/LeagueOverview.lua</File>
     <File md5="D1B2B6362725A779E49BAD0C8366DE6A" import="1">Core Files/Overrides/LeagueOverview.xml</File>
-    <File md5="99176B0EF37831FBA5FAB418337C2CA2" import="1">Core Files/Overrides/MiniMapPanel.lua</File>
-    <File md5="A4B7AAE9AEB100FEBEDC9C952300F3C6" import="1">Core Files/Overrides/MiniMapPanel.xml</File>
+    <File md5="857891851ECADC95512B2086353FBB3E" import="1">Core Files/Overrides/MiniMapPanel.lua</File>
+    <File md5="04F17A95512835885A52CB598B24E32B" import="1">Core Files/Overrides/MiniMapPanel.xml</File>
     <File md5="125DBB3FDF354092B6DA2FADB20C5849" import="1">Core Files/Overrides/MPList.lua</File>
     <File md5="2BFE0E6D6EAE4917F5068B6084CF75A2" import="1">Core Files/Overrides/MPTurnPanel.lua</File>
     <File md5="A9FEDE41B8D28348DDD9FD51E905C096" import="1">Core Files/Overrides/NaturalWonderPopup.lua</File>
     <File md5="4B2B36C7909BF259362FF99F0C6FE1D2" import="1">Core Files/Overrides/NotificationLogPopup.lua</File>
     <File md5="BA1523FEFB7311F26F130D63CE0DC79C" import="1">Core Files/Overrides/NotificationLogPopup.xml</File>
     <File md5="91DEEC22E933A63497BBDA0E5066D8D3" import="1">Core Files/Overrides/NewEraPopup.lua</File>
-    <File md5="E972C1D0A6607247B8B7F6C9CEDCFAD1" import="1">Core Files/Overrides/PathHelpManager.lua</File>
+    <File md5="7FBAAE37C5FA5ABF89A3B951C41D0F4B" import="1">Core Files/Overrides/PathHelpManager.lua</File>
     <File md5="E752DD1920A620500531519E48FBC2B7" import="1">Core Files/Overrides/PathHelpManager.xml</File>
     <File md5="E0EB123F5D919F8359CE9F1041343BE9" import="1">Core Files/Overrides/PuppetCityPopup.lua</File>
     <File md5="65B4BE280ED45CE0925FC81F321731A7" import="1">Core Files/Overrides/ReligionOverview.lua</File>
@@ -512,13 +512,13 @@
     <File md5="F5AB9BBAD63869CA12E11710D48CD064" import="1">Core Files/Overrides/WonderPopup.xml</File>
     <File md5="5AC6F1A7715D09D7BBF222A340432983" import="1">Core Files/Overrides/WorldView.lua</File>
     <File md5="B95F2F22A828EE429EB7D4EDCE9A28D2" import="1">Core Files/Overrides/WorldView.xml</File>
-    <File md5="955ADAE7A4528D969FCD2314786AEFEA" import="1">Core Files/Overrides/YieldIconManager.lua</File>
+    <File md5="13692457A9B3EF1C7C0AD76911704456" import="1">Core Files/Overrides/YieldIconManager.lua</File>
     <File md5="8024171C92685B855E0AD88CEE1C8296" import="1">Core Files/Overrides/YieldIconManager.xml</File>
     <File md5="AA9CB9B8678EFAD4FEBB780B24385C24" import="1">Core Files/Overrides/Includes/AssignStartingPlots.lua</File>
     <File md5="78F3451AFA990C8CDC71994444A4247A" import="1">Core Files/Overrides/Includes/Bombardment.lua</File>
-    <File md5="C62F3540E946CCF80CE088FB0DB09DC4" import="1">Core Files/Overrides/Includes/InfoTooltipInclude.lua</File>
+    <File md5="BC6BCC490F87ABBF96332F8E32F791FB" import="1">Core Files/Overrides/Includes/InfoTooltipInclude.lua</File>
     <File md5="58E27DDA88005F499B37149DA81C59D6" import="1">Core Files/Overrides/Includes/MapGenerator.lua</File>
-    <File md5="9A55C83178BE5720BA16E8852FDC30AB" import="1">Core Files/Overrides/Includes/MapmakerUtilities.lua</File>
+    <File md5="C12845AF2AAE78F32118F2CC1F716067" import="1">Core Files/Overrides/Includes/MapmakerUtilities.lua</File>
     <File md5="A0A14D2E6B8FD237DE1147997DEA193D" import="1">Core Files/Overrides/Includes/TechButtonInclude.lua</File>
     <File md5="E2FEF1DD5320F9908F3BB222DBFC7297" import="1">Core Files/Overrides/Includes/TechHelpInclude.lua</File>
     <File md5="5ADF9FC8A47C84B9A2D3A80A3B7002B1" import="1">Core Files/Overrides/Includes/TradeLogic.lua</File>
@@ -527,7 +527,7 @@
     <File md5="6D2C03A7BDCE9042DE2845DCBCF5BBC6" import="1">Core Files/VPUI/VPUI_common.lua</File>
     <File md5="5679D1B7085D138381A8F646BC8366F2" import="1">Core Files/VPUI/VPUI_common.xml</File>
     <File md5="3501091CF29329CF839C6B6B205BDEE6" import="1">Core Files/VPUI/VPUI_core.lua</File>
-    <File md5="0DE856BB1C67A1781DFAA545ECCD8A22" import="1">CvGameCore_Expansion2.dll</File>
+    <File md5="76CC5B9872A7506E810938DC55104CC4" import="1">CvGameCore_Expansion2.dll</File>
     <File md5="D0BFB3F71AFB183457D538EE3B0D771F" import="0">Database Changes/AddTableIndexes.sql</File>
     <File md5="CF1628DC6A82C749A951A27DF13D0BF0" import="0">Database Changes/CommunityTables.xml</File>
     <File md5="F724C999F084DBC0A88B654D521314EB" import="0">Database Changes/CoreGameOptionChanges.sql</File>
@@ -550,7 +550,7 @@
     <File md5="BCC74E7904D5D9C19BF78E0933481F0E" import="0">Database Changes/Remapper.sql</File>
     <File md5="0658A832A2527DE5F698F2DD24586551" import="0">Database Changes/RemapperTables.xml</File>
     <File md5="1FE70C6604EE65EF13BA0C28E2009828" import="0">Database Changes/VictoryTableChanges.sql</File>
-    <File md5="009E0D0A0DC5FC4793F19CD9A9FAD540" import="0">Database Changes/WorkerPlanner.sql</File>
+    <File md5="2D62853F81D981A2F6EF48CBCDEEAE78" import="0">Database Changes/WorkerPlanner.sql</File>
     <File md5="1BE27C020C7D596C776573887630B71E" import="0">Database Changes/WorldTableChanges.sql</File>
     <File md5="9F3B7F95C6766857AE2362B6C6E5A202" import="0">Database Changes/Achievements/CoreNewAchievements.xml</File>
     <File md5="2AFD3DBF43DEB9AC1D801786266A9D84" import="0">Database Changes/Achievements/NewAchievementTables.xml</File>
@@ -563,11 +563,11 @@
     <File md5="9C92503FEA5317718CFE36553E478098" import="0">Database Changes/AI/CoreNewStrategies.xml</File>
     <File md5="69A3E40FD9E04AD55F2283F6BAB34EA1" import="0">Database Changes/AI/CoreStrategyChanges.sql</File>
     <File md5="620B84C6CA1B160FEC6F80BE2BDAA32C" import="0">Database Changes/AI/FlavorChanges.sql</File>
-    <File md5="541C475E05CF1544D682EC6E9638AAB1" import="0">Database Changes/AI/LeaderTableChanges.sql</File>
+    <File md5="4E865239737BEC3B6581E01990E8BDFD" import="0">Database Changes/AI/LeaderTableChanges.sql</File>
     <File md5="388FAF9F85476E0D16044669E0CEE0FC" import="0">Database Changes/AI/PreCoreDiplomacyResponseChanges.sql</File>
     <File md5="1F617358ED3BFB0EA2DB172B4D2EBA8D" import="0">Database Changes/Art/CoreFeatureArtChanges.sql</File>
     <File md5="29A3082F095732BDC92BAFC212D4DECD" import="0">Database Changes/Art/CoreIconChanges.sql</File>
-    <File md5="C41AA4FC74E9CC753A2DB29D53D8912B" import="0">Database Changes/Art/CoreImprovementArtChanges.sql</File>
+    <File md5="402AD257C9D012A36ABEDE92252BC2D9" import="0">Database Changes/Art/CoreImprovementArtChanges.sql</File>
     <File md5="CFB0FAE7B5EB0C7F0804FC5A3E0F7366" import="0">Database Changes/Art/CoreNewIcons.xml</File>
     <File md5="6D8BD590E89B8EFBDEF7CAFE13E72F34" import="0">Database Changes/Art/CoreNewImprovementArts.xml</File>
     <File md5="12E45AC23BFC0F74EFD1F434BD2BC92D" import="0">Database Changes/Art/CoreNewTerrainArts.xml</File>
@@ -603,7 +603,7 @@
     <File md5="567CE3935D9B561FA74496986B08DABD" import="0">Database Changes/Difficulty/PreCoreDifficultyChanges.sql</File>
     <File md5="376FF84B710068713C93114E15F923FE" import="0">Database Changes/Espionage/NewEspionageTables.xml</File>
     <File md5="E8DB394A191BD15765AA9CF41BC8C178" import="0">Database Changes/Events/CoreNewEvents.xml</File>
-    <File md5="641EE123E2B19380B27E03A11DBEB1A0" import="0">Database Changes/Events/NewEventTables.xml</File>
+    <File md5="97572F851F3D34B0F642E828D08BAA2A" import="0">Database Changes/Events/NewEventTables.xml</File>
     <File md5="07132CAF6C235472428AE731D03FEE53" import="0">Database Changes/Minors/CoreMinorQuestChanges.sql</File>
     <File md5="403CF5DE2272BA61FC73BF9042621547" import="0">Database Changes/Minors/CoreMinorYieldChanges.sql</File>
     <File md5="FCEFC208B98BA571EE461CE59D238465" import="0">Database Changes/Minors/CoreNewMinorQuests.xml</File>
@@ -629,7 +629,7 @@
     <File md5="E66BA04DF3D565CD636B0E852E0F3BB9" import="0">Database Changes/Tech/TechTableChanges.sql</File>
     <File md5="5672C41E4F620CC3150FD5A97B97C6FD" import="0">Database Changes/Text/en_US/CoreGameOptionTextChanges.sql</File>
     <File md5="5823F7AEDDFB8C95A12260C464C973AC" import="0">Database Changes/Text/en_US/CoreNewAutomateText.xml</File>
-    <File md5="DF371E2F1D519B4F33C4D72A68E97FCC" import="0">Database Changes/Text/en_US/CoreNewChatMessageText.xml</File>
+    <File md5="262A62BC2343FAF81A7E1DFD0081C605" import="0">Database Changes/Text/en_US/CoreNewChatMessageText.xml</File>
     <File md5="3BF1ED9C7A95CE0BC0EA98D1795AD05E" import="0">Database Changes/Text/en_US/CoreNewEnumText.xml</File>
     <File md5="1DF8C30E1317455CEEB7FDAE1A26A9D7" import="0">Database Changes/Text/en_US/CoreNewGameOptionText.xml</File>
     <File md5="9B07290761EF50F6B18D3B3C163D3F07" import="0">Database Changes/Text/en_US/CoreNewReplayDataSetText.xml</File>
@@ -645,12 +645,12 @@
     <File md5="9D313B8578E3F39D1F1B2380BB09A8A9" import="0">Database Changes/Text/en_US/Concepts/CoreNewConceptText.xml</File>
     <File md5="F05356D5D0E61F6D8D34D00F4BA9AA35" import="0">Database Changes/Text/en_US/Espionage/CoreNewEspionageText.xml</File>
     <File md5="169E182DC2A836A78595244D969F0B7E" import="0">Database Changes/Text/en_US/Minors/CoreMinorTextChanges.sql</File>
-    <File md5="8A4C4210F9B33314296AF2BFD29F7396" import="0">Database Changes/Text/en_US/Notifications/CoreNewNotificationText.xml</File>
+    <File md5="B24C022ED2F76D8E6EB4C499E175D6D7" import="0">Database Changes/Text/en_US/Notifications/CoreNewNotificationText.xml</File>
     <File md5="95A843819F9479F39F64815DA0DB32CB" import="0">Database Changes/Text/en_US/Notifications/CoreNotificationTextChanges.sql</File>
     <File md5="CBDA3E182DB9F43339500E8357BE1E41" import="0">Database Changes/Text/en_US/Policies/CorePolicyTextChanges.sql</File>
     <File md5="07FA4F3EE791BC55D0F0818B8645A785" import="0">Database Changes/Text/en_US/Religions/CoreReligionTextChanges.sql</File>
     <File md5="C59382A66201DBBA16DAA331DED9BF29" import="0">Database Changes/Text/en_US/UI/CoreNewMissionText.xml</File>
-    <File md5="F40655560B51404827E1C4EF45616C39" import="0">Database Changes/Text/en_US/UI/CoreNewUIText.xml</File>
+    <File md5="7AC1F7AC359C1EB018128FBEC8F05CE0" import="0">Database Changes/Text/en_US/UI/CoreNewUIText.xml</File>
     <File md5="D084EE9E97DFA593E13CC77EA39746FD" import="0">Database Changes/Text/en_US/UI/CoreUITextChanges.sql</File>
     <File md5="49B45936BE5C915CC1F42453CB03AF7B" import="0">Database Changes/Text/en_US/UI/NewInterfaceModeText.xml</File>
     <File md5="F9C0A53E9A6986F04ADADDBA2E138A10" import="0">Database Changes/Text/en_US/UnitPromotions/CoreNewPromotionText.xml</File>
@@ -795,21 +795,21 @@
     <File md5="D67E43720908846D85A56B9642AB7FFD" import="1">Kit/Util/Format/CPK.Util.Format.ByteSize.lua</File>
     <File md5="90EC4CA58227B867A5380F3E69CF8AA8" import="1">Kit/Util/Format/CPK.Util.Format.Duration.lua</File>
     <File md5="58BD578D385D41C00D5355ACB14E109D" import="1">Kit/Util/Format/CPK.Util.Format.lua</File>
-    <File md5="58BEB98F80F9E2802FD277CD9D59BF5B" import="1">LUA/CityBannerManager.lua</File>
-    <File md5="3377B347687C3915177BFE3C72B72F99" import="1">LUA/CityBannerManager.xml</File>
+    <File md5="557DD13EAB89F05953F42E29CEFC8E1F" import="1">LUA/CityBannerManager.lua</File>
+    <File md5="69F1F61013A08BC9628DB4317EF610DE" import="1">LUA/CityBannerManager.xml</File>
     <File md5="ED8CCC7A358D1EDDCFE7444E11D45CAF" import="1">LUA/CityStateDiploPopup.lua</File>
     <File md5="C17B724D01DF1DCFF71B5ACD743A81DF" import="1">LUA/CityView_small.xml</File>
     <File md5="D049B20C7901E74A89B02798EA1CBF83" import="1">LUA/CityView.lua</File>
     <File md5="163BED38D266239B5FF3BF79697F3828" import="1">LUA/CityView.xml</File>
-    <File md5="1E770418B097C3F64CED3A451288298D" import="1">LUA/DiploCorner.lua</File>
+    <File md5="AA1930C8C2A753C8CC7471579DA7ACC0" import="1">LUA/DiploCorner.lua</File>
     <File md5="7B7789E13EC6018565BBEC5092F4C10E" import="1">LUA/DiploCorner.xml</File>
     <File md5="6AA9DB940EBEEDE516278F42EACF4F5E" import="1">LUA/DiploList.lua</File>
     <File md5="116434E9D679618C75F98E0926619FD9" import="1">LUA/LeaderHeadRoot.lua</File>
     <File md5="F54B1EA651FC8C87A6BBB648F9D4CB0F" import="1">LUA/LeaderHeadRoot.xml</File>
-    <File md5="372493C23E5E290ED50D148809915718" import="1">LUA/NotificationPanel.lua</File>
+    <File md5="A74AB65007C09D0315C0E03883333794" import="1">LUA/NotificationPanel.lua</File>
     <File md5="F19F8CBF1D8F8A6825ECDE6773DF63E3" import="1">LUA/NotificationPanel.xml</File>
     <File md5="B80241C769A1022CEA95BB7C06C92CC8" import="1">LUA/PlotHelpManager.lua</File>
-    <File md5="670DAA9F56BAB609C2676080F76E5332" import="1">LUA/ProductionPopup.lua</File>
+    <File md5="16E0EC6A37612ED8B9A66DA4F4FA896F" import="1">LUA/ProductionPopup.lua</File>
     <File md5="224694AFECE179EE829B76924522CA36" import="1">LUA/ProductionPopup.xml</File>
     <File md5="B525703839C50B1E9ECDA8E2FF1E833C" import="1">LUA/TechPopup.lua</File>
     <File md5="3AAA908EF0F872EE6C75586CF74E1AEB" import="1">LUA/TechPopup.xml</File>
