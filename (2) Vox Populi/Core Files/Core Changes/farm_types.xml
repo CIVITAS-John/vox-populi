@@ -82,7 +82,7 @@
 		<Crop_01
 		  albedo="crops_rice_d.dds"
 		  heightmap="assets/Decals/Crops/Crops_Generic_02_H.dds"
-		  priority="0.8"/>
+		  priority="0.5"/>
 		
 	</Crops_Asia>
 	<Crops_Europe>
