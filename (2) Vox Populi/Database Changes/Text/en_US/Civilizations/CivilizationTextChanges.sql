@@ -177,7 +177,7 @@ SET Text = 'Creating [ICON_GREAT_WORK] Great Works or gaining Cities grants 5 Tu
 WHERE Tag = 'TXT_KEY_TRAIT_ART_OF_WAR';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_CHINESE_CHUKONU} is the Chinese unique unit, replacing the {TXT_KEY_UNIT_CROSSBOWMAN}.'
+SET Text = 'The Chu-Ko-Nu has the ability to attack twice per turn, thanks to the [COLOR_POSITIVE_TEXT]Logistics[ENDCOLOR] Promotion. This can be used to deal a lot of damage when you don''t need to move or be used to attack then move as your first attack doesn''t use all your movement like it normally would. This provides excellent flexibility and can allow you to rotate units significantly more than with other Ranged Units.
 WHERE Tag = 'TXT_KEY_UNIT_CHINESE_CHUKONU_STRATEGY';
 
 --------------------
