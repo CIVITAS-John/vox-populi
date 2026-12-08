@@ -247,6 +247,7 @@ public:
 	int GetLongestPotentialTradeRoute(int iCityIndex, DomainTypes eDomain);
 
 private:
+	void ClearTradePathsCacheIfRequested();
 	TradePathLookup& GetTradePathsCache(bool bWater);
 	int GetTradePathsCacheUpdateCounter(PlayerTypes ePlayer);
 	void SetTradePathsCacheUpdateCounter(PlayerTypes ePlayer, int iValue);
@@ -262,6 +263,10 @@ protected:
 	TradePathLookup m_aPotentialTradePathsWaterUi;
 	vector<int> m_lastTradePathUpdate;
 	vector<int> m_lastTradePathUpdateUi;
+	// InvalidateTradePathCache() counts a request here; each thread clears its own copies before it next updates or reads them
+	int m_iTradePathsClearRequests;
+	int m_iTradePathsClearedCore;
+	int m_iTradePathsClearedUi;
 	std::vector<vector<int>> m_routesPerPlayer;
 	std::map<int, STradePathInfo> m_dummyTradePaths; //always empty, just for us to return a reference
 
