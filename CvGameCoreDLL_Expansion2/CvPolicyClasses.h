@@ -1098,7 +1098,8 @@ public:
 	bool CanUnlockPolicyBranch(PolicyBranchTypes eBranchType);
 
 	bool IsPolicyBranchUnlocked(PolicyBranchTypes eBranchType) const;
-	void SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution);
+	// bApplyAdoptionEffects controls the trait reward and Lua hook for a player's first ideology adoption
+	void SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution, bool bApplyAdoptionEffects = true);
 	int GetNumPolicyBranchesUnlocked() const;
 
 	// Blocked branches (because of other branch choices)

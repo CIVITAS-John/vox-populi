@@ -323,8 +323,8 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 			{
 				if (GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree() != NO_POLICY_BRANCH_TYPE)
 				{
-					pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree(), true, false);
 					LogBranchChoice(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree());
+					pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree(), true, false);
 					return;
 				}
 			}
@@ -381,8 +381,8 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 
 		if (bFollowTheLeader)
 		{
-			pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eLeaderIdeology, true, false);
 			LogBranchChoice(eLeaderIdeology);
+			pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eLeaderIdeology, true, false);
 			return;
 		}
 	}
@@ -598,27 +598,9 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	}
 	PolicyBranchTypes eChosenBranch = vIdeologyBranches[iBestBranchIdx];
 	
-	pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eChosenBranch, true, false);
+	// Log first so the adoption effects cannot change the recorded era
 	LogBranchChoice(eChosenBranch);
-
-	CvPlayerTraits* pPlayerTraits = pPlayer->GetPlayerTraits();
-	CvCity* pCapital = pPlayer->getCapitalCity(); //Define capital
-	int iPolicyGEorGM = pPlayerTraits->GetPolicyGEorGM();
-	if (iPolicyGEorGM > 0 && pCapital != NULL)
-	{
-		pPlayer->doPolicyGEorGM(iPolicyGEorGM);
-	}
-
-	ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-	if(pkScriptSystem)
-	{
-		CvLuaArgsHandle args;
-		args->Push(pPlayer->GetID());
-		args->Push(eChosenBranch);
-
-		bool bResult = false;
-		LuaSupport::CallHook(pkScriptSystem, "PlayerAdoptPolicyBranch", args.get(), bResult);
-	}
+	pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eChosenBranch, true, false);
 }
 
 /// Should the AI look at switching ideology branches?

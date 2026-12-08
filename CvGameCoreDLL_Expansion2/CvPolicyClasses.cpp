@@ -5255,11 +5255,13 @@ bool CvPlayerPolicies::IsPolicyBranchUnlocked(PolicyBranchTypes eBranchType) con
 }
 
 /// Accessor: sets that a player has (or hasn't) unlocked eBranchType to pick Policies from
-void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution)
+void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution, bool bApplyAdoptionEffects)
 {
 	PRECONDITION(eBranchType >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eBranchType < m_pPolicies->GetNumPolicyBranches(), "eIndex is expected to be within maximum bounds (invalid Index)");
 
+	// Adoption effects apply once, when the player first adopts an ideology
+	bool bFirstIdeologyAdoption = false;
 	if (IsPolicyBranchUnlocked(eBranchType) != bNewValue)
 	{
 		CvPolicyBranchEntry* pkPolicyBranchInfo = GC.getPolicyBranchInfo(eBranchType);
@@ -5288,6 +5290,7 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 			{
 				if (pkPolicyBranchInfo->IsPurchaseByLevel())
 				{
+					bFirstIdeologyAdoption = !bRevolution && m_pPlayer->GetCulture()->GetTurnIdeologyAdopted() == -1;
 					m_pPlayer->ChangeNumFreeTenets(iFreePolicies, !bRevolution);
 
 					for (int iNotifyLoop = 0; iNotifyLoop < MAX_MAJOR_CIVS; ++iNotifyLoop) {
@@ -5363,6 +5366,27 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 		{
 			m_pPlayer->GetCulture()->SetTurnIdeologyAdopted(GC.getGame().getGameTurn());
 			m_pPlayer->CompleteAccomplishment(ACCOMPLISHMENT_CHOOSE_IDEOLOGY);
+		}
+	}
+
+	// Every first ideology adoption grants the trait reward and notifies Lua, whichever path chose it
+	if (bFirstIdeologyAdoption && bApplyAdoptionEffects)
+	{
+		int iPolicyGEorGM = m_pPlayer->GetPlayerTraits()->GetPolicyGEorGM();
+		if (iPolicyGEorGM > 0 && m_pPlayer->getCapitalCity() != NULL)
+		{
+			m_pPlayer->doPolicyGEorGM(iPolicyGEorGM);
+		}
+
+		ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+		if (pkScriptSystem)
+		{
+			CvLuaArgsHandle args;
+			args->Push(m_pPlayer->GetID());
+			args->Push(eBranchType);
+
+			bool bResult = false;
+			LuaSupport::CallHook(pkScriptSystem, "PlayerAdoptPolicyBranch", args.get(), bResult);
 		}
 	}
 }
