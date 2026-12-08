@@ -418,6 +418,7 @@
     <File md5="35F6F1468ACCE5AE572247F5E2FEFD69" import="1">Assets/UI/locked_writer.dds</File>
     <File md5="24DF8EBBC8F99F53C8F0C4D8E9B4C5D6" import="1">Assets/UI/UnitFlagGarrisonRing.dds</File>
     <File md5="5D593014E48366EF29046C350D63FEA4" import="1">Assets/UI/UnitFlagGarrisonRingOther.dds</File>
+    <File md5="8986E5C45DFC853E854F04EF1D95DC4F" import="1">Assets/UI/UnitFlagSleep.dds</File>
     <File md5="E9029C9E9851D1E0138D792ED5F5A471" import="1">Assets/UI/vassal80.dds</File>
     <File md5="8050930951C51832D14A659C7DD22C3F" import="1">Assets/UI/vassal80hl.dds</File>
     <File md5="ACA338F2B02A8184C76AADB60D0D4319" import="1">Assets/WonderSplashImages/wonderconceptbroadway.dds</File>
