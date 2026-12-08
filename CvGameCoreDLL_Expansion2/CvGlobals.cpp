@@ -2878,8 +2878,8 @@ static const char* GetOnlyFilename( const char* in )
 //    Repeats of a recent value are counted, not listed, so a stale flood
 //    (deep recursion leftovers) cannot crowd the real outer frames out.
 
-// Bytes taken by an x86 ModRM byte plus its SIB byte and displacement.
-static int ModRmOperandLength(const unsigned char* pModRm)
+// return the operand length, or zero if the SIB byte would be outside the candidate.
+static int ModRmOperandLength(const unsigned char* pModRm, int iBytesAvailable)
 {
 	const int iMod = pModRm[0] >> 6;
 	const int iRm = pModRm[0] & 7;
@@ -2888,6 +2888,8 @@ static int ModRmOperandLength(const unsigned char* pModRm)
 		return n;
 	if (iRm == 4)
 	{
+		if (iBytesAvailable < 2)
+			return 0;
 		++n; // SIB
 		if (iMod == 0 && (pModRm[1] & 7) == 5)
 			n += 4;
@@ -2918,7 +2920,7 @@ static bool IsPrecededByCall(const unsigned char* addr, HMODULE hMod)
 	for (int len = 2; len <= 7; ++len)
 	{
 		const unsigned char* p = addr - len;
-		if (p[0] == 0xFF && ((p[1] >> 3) & 7) == 2 && 1 + ModRmOperandLength(p + 1) == len)
+		if (p[0] == 0xFF && ((p[1] >> 3) & 7) == 2 && 1 + ModRmOperandLength(p + 1, len - 1) == len)
 			return true; // call r/m32
 	}
 	return false;
