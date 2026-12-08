@@ -236,7 +236,7 @@ int CvAIOperation::GetGatherTolerance(CvArmyAI* pArmy, CvPlot* pPlot) const
 
 	// Find out how many units are trying to gather
 	int iNumUnits = pArmy->GetNumSlotsFilled();
-	int iRange = (iNumUnits < 5) ? 4 : 3;
+	int iRange = (iNumUnits < 5) ? 4 : 3; // FIXME: should be ? 3 : 4, but needs AI testing (see #13711)
 
 	//naval needs more space without ocean travel.
 	if (IsNavalOperation() && !GET_PLAYER(pArmy->GetOwner()).CanCrossOcean())

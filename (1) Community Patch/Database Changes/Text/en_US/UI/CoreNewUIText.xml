@@ -3805,6 +3805,467 @@
 			<Text>{1_Civ} wants you to explore around this tile.</Text>
 		</Row>
 
+		<!-- Worker Planner -->
+		<Row Tag="TXT_KEY_WP_TITLE">
+			<Text>Worker Planner</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_TAB_IMPROVEMENTS">
+			<Text>Improvements</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_TAB_ROUTES">
+			<Text>Routes</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_STATUS">
+			<Text>Show status colors</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_STATUS_TT">
+			<Text>Color tiles by what workers will do there.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_BUILT">
+			<Text>Show finished tiles</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_BUILT_TT">
+			<Text>Also color tiles where the planned improvement is already built.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_ICONS">
+			<Text>Show improvement icons</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_ICONS_TT">
+			<Text>Show what will be built on each tile. Your plans have a frame and are shown with their priority, AI choices are faded. Only tiles in view are shown.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SELECT_TILE">
+			<Text>Click a tile to plan what to build there.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_HILLS">
+			<Text>Hills</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_MOUNTAIN">
+			<Text>Mountain</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTHING">
+			<Text>Nothing</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_AI_INTERIM">
+			<Text>({1_Improvement} until then)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NO_PLAN">
+			<Text>Nothing planned</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PLAN">
+			<Text>{1_Improvement} (your plan)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PLAN_PRIORITY">
+			<Text>{1_Improvement} (your plan, priority {2_Num})</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PLAN_AI">
+			<Text>{1_Improvement} (AI)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PLAN_LEAVE_AS_IS">
+			<Text>Leave as is (your plan)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS">
+			<Text>Status: {1_Status}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PRIORITY">
+			<Text>Priority:</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PRIORITY_NONE">
+			<Text>None</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PRIORITY_TT">
+			<Text>Planned improvements with a priority are built before anything the AI wants, highest priority first. Without a priority they are built alongside the AI's choices.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LOCK">
+			<Text>Build nothing else meanwhile</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LOCK_TT">
+			<Text>If the planned improvement can't be built yet, workers won't build anything else on this tile while waiting.[NEWLINE]Otherwise they may build something temporary until it becomes available.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SECTION_NORMAL">
+			<Text>Improvements</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SECTION_GP">
+			<Text>Great Person improvements</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_OPTION_CURRENT">
+			<Text>Current improvement</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_OPTION_REQUIRES">
+			<Text>Requires {1_Tech}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_OPTION_NOT_NOW">
+			<Text>Can't be built right now</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_REASON_NO_TWO_ADJACENT">
+			<Text>Can't be next to another planned or built {1_Improvement}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_REASON_X_ADJACENT">
+			<Text>Needs {1_Num} adjacent {2_Improvement} built first</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_OPTION_AI">
+			<Text>AI choice</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_OPTION_SCORE_TT">
+			<Text>How valuable the AI thinks this improvement is here. What may only pay off later counts a third.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_YIELDS">
+			<Text>Projected tile yields: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_YIELDS_UNUSED">
+			<Text>Not counted, no city will likely work this tile</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_FORT">
+			<Text>Fort away from the border, yields count half: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_WOODLAND">
+			<Text>Woods for faster movement: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_SPAWN_YIELDS">
+			<Text>Yields of a resource it may create nearby: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_NEIGHBORS">
+			<Text>Yields for worked neighbors: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_NEIGHBORS_UNWORKED">
+			<Text>Yields for neighbors not worked yet: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_ADJACENCY">
+			<Text>Adjacency with planned neighbors: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_FUTURE">
+			<Text>Yields from future techs and policies: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_KEEP">
+			<Text>Keeping what's already built: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_CLAIM">
+			<Text>Claims the tile: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_THEFT_BLOCK">
+			<Text>Protects the tile from being stolen: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_THEFT_RISK">
+			<Text>Could be lost to a neighbor claiming the tile: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_GREAT_PERSON_RATE">
+			<Text>Great person rate: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_CHOP">
+			<Text>Production from removing the feature: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_DOMAIN">
+			<Text>Unit production and experience: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_RESOURCE">
+			<Text>Connects a resource: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_MONOPOLY">
+			<Text>Resource monopoly: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_ROUTE">
+			<Text>Doesn't fit the planned roads: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_RANDOM_RESOURCE">
+			<Text>Chance to find a resource: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_SPAWN_CLAIM">
+			<Text>A resource it creates may claim a tile: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_DEFENSE">
+			<Text>Defense: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_COMBAT_BONUS">
+			<Text>Combat bonus for nearby units: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_CANAL">
+			<Text>Canal: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_CULTURE_BOMB">
+			<Text>Claims nearby tiles: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_MAINTENANCE">
+			<Text>Maintenance: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_OTHER">
+			<Text>Other: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_TOTAL">
+			<Text>Total: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_RANK">
+			<Text>Build order against other tiles: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_RANK_LOCAL">
+			<Text>Without what only matters on this tile: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_RANK_GAIN">
+			<Text>Big yield increase: {1_Num}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SCORE_GREAT_PERSON">
+			<Text>Ranked: {2_Num} (area loses {1_Num})</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_PLAN">
+			<Text>Clear plan</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_PLAN_TT">
+			<Text>Let the AI decide what to build here.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LEAVE_AS_IS">
+			<Text>Leave as is</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LEAVE_AS_IS_TT">
+			<Text>Workers won't build or replace anything on this tile.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_HINT">
+			<Text>Right-drag to copy this plan to other tiles.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_ALL_PLANS">
+			<Text>Clear all</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_ALL_PLANS_TT">
+			<Text>Remove all your improvement plans.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_NONE">
+			<Text>Nothing planned</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_BUILT">
+			<Text>Built</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_IN_PROGRESS">
+			<Text>Being built</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_ASSIGNED">
+			<Text>Worker on the way</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_QUEUED">
+			<Text>Waiting for a worker</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_SUGGESTED">
+			<Text>Suggested to one of your workers</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_PRIORITY">
+			<Text>Your priority</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_HIGH">
+			<Text>Built soon</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_LOW">
+			<Text>Built later</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_NOT_YET">
+			<Text>Can't build yet</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_BLOCKED">
+			<Text>Won't be built</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_OUTSIDE_BORDERS">
+			<Text>Needs to be within your borders</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_LOCKED">
+			<Text>Left as is</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_CITY_CONNECTIONS">
+			<Text>Show city connections</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_ROAD_PLANS">
+			<Text>Show your road plans</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_EXPLAIN_AUTOMATED_ROUTES">
+			<Text>Show AI route plans</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_ROAD_PLANS_TT">
+			<Text>Your road plans are shown instead of the AI's on the same tile.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_MAIN">
+			<Text>AI main route</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_SHORTCUT">
+			<Text>AI shortcut route</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_STRATEGIC">
+			<Text>AI strategic route</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_AI_NONE">
+			<Text>No AI route planned</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_CONNECTION">
+			<Text>City connection</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_IS_CONNECTION">
+			<Text>Part of a city connection</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_NONE">
+			<Text>No route</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_YOUR_PLAN">
+			<Text>Your plan: {1_Plan}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_PILLAGED">
+			<Text>{1_Route} (pillaged)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SELECT_TILE_ROUTE">
+			<Text>Click a tile to plan routes there.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_PLAN_NONE">
+			<Text>No plan</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ROUTE_PLAN_NONE_TT">
+			<Text>The AI decides whether to build a route here.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_DRAW_ROAD_PLAN">
+			<Text>Road plan</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_DRAW_ROAD_PLAN_TT">
+			<Text>Tiles where the AI may plan routes and won't remove existing ones.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_DRAW_PRIORITY_ROUTE">
+			<Text>Priority route</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_DRAW_PRIORITY_ROUTE_TT">
+			<Text>Workers build routes on these tiles before anything the AI wants.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_DRAW_NO_BUILD_ZONE">
+			<Text>No-build zone</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_DRAW_NO_BUILD_ZONE_TT">
+			<Text>The AI won't plan routes on these tiles and removes routes there.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_WHOLE_MAP_ACTIONS">
+			<Text>Whole map</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ALL_NO_BUILD">
+			<Text>Make all tiles no-build zones</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ALL_RESET">
+			<Text>Erase all road plans</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_TAB_SETTINGS">
+			<Text>Settings</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_DISABLED">
+			<Text>Not built, your settings only allow plans</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STATUS_CHANGED">
+			<Text>AI choice changed</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SETTINGS_MAP">
+			<Text>Map</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_AI_CHOICES">
+			<Text>Show AI choices</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_AI_CHOICES_TT">
+			<Text>Show what the AI wants to build where you have no plan.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_PLANS">
+			<Text>Show your plans</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_PLANS_TT">
+			<Text>Show the improvements you planned.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_GREAT_PERSON">
+			<Text>Show great person suggestions</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_GREAT_PERSON_TT">
+			<Text>Show where the AI suggests building great person improvements.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_INTERIM">
+			<Text>Show what is built meanwhile</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_INTERIM_TT">
+			<Text>Show a small icon for what workers build until the planned or chosen improvement can be built.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_SCORES">
+			<Text>Show AI scores</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_SCORES_TT">
+			<Text>Show how valuable the AI thinks each choice is.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_CHANGES">
+			<Text>Mark changes since last turn</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SHOW_CHANGES_TT">
+			<Text>Outline tiles where the AI's choice changed since the start of last turn.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ONLY_CITY">
+			<Text>Only the selected tile's city</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_ONLY_CITY_TT">
+			<Text>Only show tiles of the city the selected tile belongs to.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SETTINGS_BUILDERS">
+			<Text>Automated workers</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SETTINGS_BUILDERS_TT">
+			<Text>Saved with the game.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PLANS_ONLY">
+			<Text>Only build my plans</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_PLANS_ONLY_TT">
+			<Text>Workers only build your planned improvements, routes and repairs. The AI's choices are still shown as suggestions.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_COMMIT_GREAT_PERSONS">
+			<Text>Reserve great person suggestions</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_COMMIT_GREAT_PERSONS_TT">
+			<Text>Off: suggestions for your great people are only shown. Workers treat the suggested tile like any other and may improve it.[NEWLINE]On: workers treat each suggestion like your own plan. They leave the tile free for the great person and choose its neighbors to suit the great person improvement.[NEWLINE]Great person improvements you planned yourself are always reserved.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LUXURIES_FIRST">
+			<Text>Connect luxuries first</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LUXURIES_FIRST_TT">
+			<Text>Workers connect luxury resources before anything else except your priority plans.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STRATEGICS_FIRST">
+			<Text>Connect strategic resources first</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_STRATEGICS_FIRST_TT">
+			<Text>Workers connect strategic resources before anything else except your priority plans.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SAFE_AUTOMATION">
+			<Text>Don't replace improvements</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SAFE_AUTOMATION_TT">
+			<Text>Workers don't replace existing improvements or remove roads, unless you planned it. Same as the game option.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LEAVE_FORESTS">
+			<Text>Leave forests and jungles</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_LEAVE_FORESTS_TT">
+			<Text>Workers don't remove forests and jungles, unless you planned it. Same as the game option.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_SETTINGS_NOTIFY">
+			<Text>Notifications</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTIFY_UNLOCKED_OPTION">
+			<Text>When a plan can be built</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTIFY_UNLOCKED_OPTION_TT">
+			<Text>At the start of your turn, tell me when a planned improvement that had to wait can now be built.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTIFY_BLOCKED_OPTION">
+			<Text>When a plan can't be built anymore</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTIFY_BLOCKED_OPTION_TT">
+			<Text>At the start of your turn, tell me when workers won't build a planned improvement anymore.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTIFY_UNLOCKED">
+			<Text>Worker planner: can now build {1_Improvements}</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_NOTIFY_BLOCKED">
+			<Text>Worker planner: can't build {1_Improvements} anymore</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_CITY_PLANS">
+			<Text>Clear city</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_CITY_PLANS_TT">
+			<Text>Remove all your improvement plans in {1_City}.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_WP_CLEAR_CITY_PLANS_NONE_TT">
+			<Text>Select a tile of one of your cities to remove all your improvement plans there.</Text>
+		</Row>
+
 		<!-- Path node -->
 		<Row Tag="TXT_KEY_PATHFINDING_ENDING_MOVE_EARLY">
 			<Text>[COLOR_NEGATIVE_TEXT]Ending Move Early[ENDCOLOR]</Text>
