@@ -158,11 +158,11 @@ SET Text = '[COLOR_POSITIVE_TEXT]Has a unique set of Pantheon Beliefs[ENDCOLOR] 
 WHERE Tag = 'TXT_KEY_TRAIT_FAITH_FROM_NATURE';
 
 UPDATE Language_en_US
-SET Text = 'Unique Celtic replacement for the {TXT_KEY_BUILDING_CIRCUS}. In addition to the {TXT_KEY_BUILDING_CIRCUS}'' bonuses, {TXT_KEY_BUILDING_CEILIDH_HALL} provides more [ICON_CULTURE] Culture and a longer "We Love the King Day", and generates [ICON_CULTURE] Culture and [ICON_PEACE] Faith. It also contains a Musician slot.[NEWLINE][NEWLINE]Each unique Celtic pantheon belief further boosts this building.'
+SET Text = 'In addition to the Circus'' bonuses, Ceilidh Hall provides more [ICON_CULTURE] Culture and a longer "We Love the King Day", and generates [ICON_CULTURE] Culture and [ICON_PEACE] Faith. It also contains a Musician slot.[NEWLINE][NEWLINE]Each unique Celtic Pantheon Belief further boosts this building.'
 WHERE Tag = 'TXT_KEY_BUILDING_CEILIDH_HALL_STRATEGY';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_CELT_PICTISH_WARRIOR} is the Celtic unique unit, replacing the {TXT_KEY_UNIT_SPEARMAN}. It moves and fights better on hill, tundra, and snow; can pillage tiles without spending [ICON_MOVES] movement; and gains [ICON_PEACE] Faith when defeating enemy units. It is available with the discovery of [COLOR_CYAN]{TXT_KEY_TECH_MINING_TITLE}[ENDCOLOR], earlier than the {TXT_KEY_UNIT_SPEARMAN}, but does not start with the {TXT_KEY_PROMOTION_FORMATION_1} promotion, which makes it weaker against mounted units.'
+SET Text = 'The Pictish Warrior moves and fights better on Hill, Tundra, and Snow; can Pillage tiles without spending [ICON_MOVES] Movement; and gains [ICON_PEACE] Faith when defeating Enemy Units. It is available with the discovery of [COLOR_CYAN]Mining[ENDCOLOR], earlier than the Spearman, but does not start with the [COLOR_POSITIVE_TEXT]Formation I[ENDCOLOR] Promotion, which makes it weaker against Mounted Units.'
 WHERE Tag = 'TXT_KEY_UNIT_CELT_PICTISH_WARRIOR_STRATEGY';
 
 --------------------
