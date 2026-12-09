@@ -1377,8 +1377,8 @@ static bool SortThemingBonus(const CvGreatWorkBuildingInMyEmpire& kEntry1, const
 
 	if (pEntry1 && pEntry2)
 	{
-		CvThemingBonusInfo *pBonus1 = pEntry1->GetThemingBonusInfo(0);
-		CvThemingBonusInfo *pBonus2 = pEntry2->GetThemingBonusInfo(0);
+		const CvThemingBonusInfo *pBonus1 = pEntry1->GetThemingBonusInfo(0);
+		const CvThemingBonusInfo *pBonus2 = pEntry2->GetThemingBonusInfo(0);
 
 		if (pBonus1 && pBonus2)
 		{
@@ -1665,7 +1665,7 @@ bool CvPlayerCulture::ThemeBuilding(vector<CvGreatWorkBuildingInMyEmpire>::const
 	for (int iI = 0; iI < bestThemes.size(); iI++)
 	{
 		bool bThemedProperly = false;
-		CvThemingBonusInfo *pkBonusInfo = pkEntry->GetThemingBonusInfo(bestThemes.GetElement(iI));
+		const CvThemingBonusInfo *pkBonusInfo = pkEntry->GetThemingBonusInfo(bestThemes.GetElement(iI));
 		if (pkBonusInfo->IsMustBeArt())
 		{
 			worksToConsider = works1;
@@ -1907,7 +1907,7 @@ bool CvPlayerCulture::ThemeEqualArtArtifact(CvGreatWorkBuildingInMyEmpire kBldg,
 		return false;
 	}
 
-	CvThemingBonusInfo *pkBonusInfo = pkEntry->GetThemingBonusInfo(iThemingBonusIndex);
+	const CvThemingBonusInfo *pkBonusInfo = pkEntry->GetThemingBonusInfo(iThemingBonusIndex);
 
 	int iOwnedWorks = 0;
 
@@ -6033,7 +6033,7 @@ CvString CvCityCulture::GetThemingTooltip(BuildingClassTypes eBuildingClass) con
 	int iIndex = GetThemingBonusIndex(eBuildingClass);
 	if (iIndex != -1)
 	{
-		CvThemingBonusInfo* pkThemingInfo = pkBuildingInfo->GetThemingBonusInfo(iIndex);
+		const CvThemingBonusInfo* pkThemingInfo = pkBuildingInfo->GetThemingBonusInfo(iIndex);
 		ASSERT(pkThemingInfo, "Couldn't find theming bonus info");
 
 		CvString szBonusString = "";
@@ -6196,7 +6196,7 @@ int CvCityCulture::GetThemingBonusMultiplierTimes10000() const
 // HELPER FUNCTIONS
 
 /// Build a name for this artifact
-GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot)
+GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot, int iExtraSeed)
 {
 	CvArchaeologyData archData = pPlot->GetArchaeologicalRecord();
 
@@ -6226,7 +6226,7 @@ GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot)
 						"left outer join Eras on gw.EraType == Eras.Type "
 						"inner join GreatWorkArtifactClasses on gw.ArtifactClassType == GreatWorkArtifactClasses.Type "
 						"where gw.GreatWorkClassType = 'GREAT_WORK_ARTIFACT' and Eras.ID is ? and GreatWorkArtifactClasses.ID == ? "
-						"order by Random() limit 1;";
+						"order by gw.ID;";
 
 	const char* szExistsSQL =	"select 1 from GreatWorks as gw "
 								"inner join Eras on gw.EraType == Eras.Type "
@@ -6262,9 +6262,17 @@ GreatWorkType CultureHelpers::GetArtifact(CvPlot *pPlot)
 
 		kQuery.Bind(2, archData.m_eArtifactType);
 
-		if(kQuery.Step())
+		vector<GreatWorkType> vCandidates;
+		while (kQuery.Step())
 		{
-			eGreatWork = static_cast<GreatWorkType>(kQuery.GetInt(0));
+			vCandidates.push_back(static_cast<GreatWorkType>(kQuery.GetInt(0)));
+		}
+
+		// Must be the same on every machine and not depend on the turn: the dig window can stay open while the turn changes
+		if (!vCandidates.empty())
+		{
+			const CvSeeder seed = CvSeeder::fromRaw(CvPreGame::mapRandomSeed()).mix(pPlot->GetPseudoRandomSeed()).mix(iExtraSeed);
+			eGreatWork = vCandidates[seed % vCandidates.size()];
 		}
 	}
 
@@ -6422,7 +6430,7 @@ int CultureHelpers::GetThemingBonusIndex(PlayerTypes eOwner, CvBuildingEntry *pk
 			bool bValid = true;
 
 			// Can we rule this out based on type?
-			CvThemingBonusInfo *bonusInfo = pkEntry->GetThemingBonusInfo(jJ);
+			const CvThemingBonusInfo *bonusInfo = pkEntry->GetThemingBonusInfo(jJ);
 			if (bValid && bonusInfo->IsMustBeArt() && iCountArtifact > 0)
 			{
 				bValid = false;
@@ -6485,7 +6493,7 @@ int CultureHelpers::GetThemingBonusIndex(PlayerTypes eOwner, CvBuildingEntry *pk
 	return -1;
 }
 
-bool CultureHelpers::IsValidForForeignThemingBonus(CvThemingBonusInfo *pBonusInfo, EraTypes eEra, vector<EraTypes> &aForeignErasSeen, vector<EraTypes> &aErasSeen, PlayerTypes ePlayer, vector<PlayerTypes> &aForeignPlayersSeen, vector<PlayerTypes> &aPlayersSeen, PlayerTypes eOwner)
+bool CultureHelpers::IsValidForForeignThemingBonus(const CvThemingBonusInfo *pBonusInfo, EraTypes eEra, vector<EraTypes> &aForeignErasSeen, vector<EraTypes> &aErasSeen, PlayerTypes ePlayer, vector<PlayerTypes> &aForeignPlayersSeen, vector<PlayerTypes> &aPlayersSeen, PlayerTypes eOwner)
 {
 	bool bValid = true;
 
@@ -6543,7 +6551,7 @@ bool CultureHelpers::IsValidForForeignThemingBonus(CvThemingBonusInfo *pBonusInf
 	return bValid;
 }
 
-bool CultureHelpers::IsValidForThemingBonus(CvThemingBonusInfo *pBonusInfo, EraTypes eEra, vector<EraTypes> &aErasSeen, PlayerTypes ePlayer, vector<PlayerTypes> &aPlayersSeen, PlayerTypes eOwner)
+bool CultureHelpers::IsValidForThemingBonus(const CvThemingBonusInfo *pBonusInfo, EraTypes eEra, vector<EraTypes> &aErasSeen, PlayerTypes ePlayer, vector<PlayerTypes> &aPlayersSeen, PlayerTypes eOwner)
 {
 	bool bValid = true;
 

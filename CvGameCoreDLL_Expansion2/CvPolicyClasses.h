@@ -1100,7 +1100,7 @@ public:
 	bool CanUnlockPolicyBranch(PolicyBranchTypes eBranchType, bool bIgnoreCost = false);
 
 	bool IsPolicyBranchUnlocked(PolicyBranchTypes eBranchType) const;
-	// Vox Deorum: bApplyAdoptionEffects controls the trait reward and Lua hook for a first ideology adoption.
+	// bApplyAdoptionEffects controls the trait reward and Lua hook for a player's first ideology adoption
 	void SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution, bool bApplyAdoptionEffects = true);
 	int GetNumPolicyBranchesUnlocked() const;
 

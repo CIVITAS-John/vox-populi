@@ -7,17 +7,17 @@
 	------------------------------------------------------------------------------------------------------- */
 #pragma once
 
-#include "FBatchAllocate.h"
-#include "CvEnumMap.h"
-// team.h
-
 #ifndef CIV5_TEAM_H
 #define CIV5_TEAM_H
+
+#include "FBatchAllocate.h"
+#include "CvEnumMap.h"
+#include "Lua/!CvScriptingUID.h"
 
 class CvArea;
 class CvTeamTechs;
 
-class CvTeam
+class CvTeam : public UIDSystem::UIDObject<CvTeam>
 {
 private:
 	CvTeam(const CvTeam&); //hide copy constructor
@@ -26,6 +26,7 @@ private:
 public:
 	CvTeam();
 	virtual ~CvTeam();
+	static const char* getTypeName() { return "Team"; }
 
 	static CvTeam& getTeam(TeamTypes eTeam);
 	static void initStatics();
@@ -107,6 +108,10 @@ public:
 	bool isMember(PlayerTypes eID) const;
 	void updateTeamStatus();
 	void ClearWarDeclarationCache();
+
+	uint GetVisibilityHash() const;
+	void SetVisibilityHash(uint uiHash);
+	void ChangeVisibilityHash(uint uiChange);
 
 	int getCorporationsEnabledCount() const;
 	bool IsCorporationsEnabled() const;
@@ -493,6 +498,7 @@ protected:
 	//we care about iteration speed, so use a vector over a set
 	std::vector<PlayerTypes> m_members;
 	std::map<std::pair<TeamTypes,PlayerTypes>,bool> m_cacheCanDeclareWar;
+	uint m_uiVisibilityHash; // not serialized, see CvMap::RecomputeVisibilityHashes
 	bool m_bIsMinorTeam;
 	bool m_bIsObserverTeam;
 	int m_iCorporationsEnabledCount;
@@ -650,8 +656,6 @@ protected:
 
 	void DoDeclareWar(PlayerTypes eOriginatingPlayer, bool bAggressor, TeamTypes eTeam, bool bDefensivePact, TeamTypes eDefensivePactTeam = NO_TEAM, bool bMinorAllyPact = false);
 	void DoMakePeace(PlayerTypes eOriginatingPlayer, bool bPacifier, TeamTypes eTeam, bool bBumpUnits, bool bSuppressNotification = false, bool bIgnoreVassalsAndAllies = false, vector<pair<PlayerTypes, TeamTypes>>* pvMinorCivsDeferredPeaceUpdate = NULL);
-public:
-	AutoInvalidatedPointerList m_PointerList;
 };
 
 // helper for accessing static functions

@@ -59,7 +59,6 @@
     <ClCompile Include="CvEspionageClasses.cpp" />
     <ClCompile Include="CvEventLog.cpp" />
     <ClCompile Include="CvFlavorManager.cpp" />
-    <ClCompile Include="CvFractal.cpp" />
     <ClCompile Include="CvGame.cpp" />
     <ClCompile Include="CvGameCoreDLL.cpp" />
     <ClCompile Include="CvGameCoreEnumSerialization.cpp" />
@@ -437,7 +436,6 @@
     <ClInclude Include="CvEspionageClasses.h" />
     <ClInclude Include="CvEventLog.h" />
     <ClInclude Include="CvFlavorManager.h" />
-    <ClInclude Include="CvFractal.h" />
     <ClInclude Include="CvGame.h" />
     <ClInclude Include="CvGameCoreDLL.h" />
     <ClInclude Include="CvGameCoreDLLPCH.h" />
@@ -511,9 +509,6 @@
     <ClInclude Include="..\ThirdPartyLibs\ArduinoJson.hpp" />
     <ClInclude Include="..\ThirdPartyLibs\msinttypes\inttypes.h" />
     <ClInclude Include="..\ThirdPartyLibs\msinttypes\stdint.h" />
-    <ClInclude Include="Lua\!CvLuaApi.h" />
-    <ClInclude Include="Lua\!CvLuaApiExec.h" />
-    <ClInclude Include="Lua\!CvLuaApiInstanceTemplates.h" />
     <ClInclude Include="CvTacticalSearchShared.h" />
     <ClInclude Include="CvTacticalOperationalLoop.h" />
     <ClInclude Include="CvTacticalOperationalValue.h" />
@@ -720,6 +715,24 @@
     <ClInclude Include="Lua\CvLuaUnit.h">
       <Filter>interface</Filter>
     </ClInclude>
+    <ClInclude Include="Lua\!CvLuaApi.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Lua\!CvLuaApiExec.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Lua\!CvLuaApiInstanceTemplates.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Lua\!CvScriptingUID.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Lua\!VpScriptingClasses.h">
+      <Filter>interface</Filter>
+    </ClInclude>
+    <ClInclude Include="Lua\!VpScriptingSupport.h">
+      <Filter>interface</Filter>
+    </ClInclude>
     <ClInclude Include="Lua\CvLuaArea.h">
       <Filter>interface</Filter>
     </ClInclude>
@@ -732,19 +745,7 @@
     <ClInclude Include="Lua\CvLuaDeal.h">
       <Filter>interface</Filter>
     </ClInclude>
-    <ClInclude Include="Lua\CvLuaEnums.h">
-      <Filter>interface</Filter>
-    </ClInclude>
-    <ClInclude Include="Lua\CvLuaExe.h">
-      <Filter>interface</Filter>
-    </ClInclude>
-    <ClInclude Include="Lua\CvLuaFractal.h">
-      <Filter>interface</Filter>
-    </ClInclude>
     <ClInclude Include="Lua\CvLuaGame.h">
-      <Filter>interface</Filter>
-    </ClInclude>
-    <ClInclude Include="Lua\CvLuaGameInfo.h">
       <Filter>interface</Filter>
     </ClInclude>
     <ClInclude Include="Lua\CvLuaLeague.h">

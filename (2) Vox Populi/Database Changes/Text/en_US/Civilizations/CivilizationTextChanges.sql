@@ -6,7 +6,7 @@ SET Text = 'Military Land Units start with the [COLOR_POSITIVE_TEXT]{TXT_KEY_PRO
 WHERE Tag = 'TXT_KEY_TRAIT_RIVER_EXPANSION';
 
 UPDATE Language_en_US
-SET Text = 'The Minuteman is very powerful as it requires 50% less expereince to unlock the Range Promotion, thanks to Barrage I. Combined with Ignoring Rough Terrain you can position many Minutemen quickly and strike Cities or Units many times while being safe from ranged retaliation. Make sure to finish off units with them to gain Golden Age Points. Minuteman are also excellent in defense as they can retreat in Rough terrain and fire in the same turn.[NEWLINE][NEWLINE]Barrage Promotion Line is heavily recommeded thanks to the easy access to Range Promotion. Make Minutemen the core of your army at the cost of Melee and Siege Units.'
+SET Text = 'The Minuteman requires significantly less experience to unlock the [COLOR_POSITIVE_TEXT]Range[ENDCOLOR] Promotion, thanks to starting with [COLOR_POSITIVE_TEXT]Barrage I[ENDCOLOR], so this promotion line is strongly recommended. Try to build them rather than upgrading existing units to take advantage of getting the free [COLOR_POSITIVE_TEXT]Barrage I[ENDCOLOR] Promotion.[NEWLINE][NEWLINE]The [COLOR_POSITIVE_TEXT]Ignores Terrain Cost[ENDCOLOR] Promotion allows them to move onto Hills and fire on the same turn which can be used to push through rough terrain while getting the first strike on enemy units. When possible, try to finish off units with them to gain [ICON_GOLDEN_AGE] Golden Age Points and avoid facing mounted units in open terrain as this is their main weakness.'
 WHERE Tag = 'TXT_KEY_UNIT_AMERICAN_MINUTEMAN_STRATEGY';
 
 --------------------
@@ -21,11 +21,11 @@ SET Text = 'When you complete a [COLOR_POSITIVE_TEXT]Historic Event[ENDCOLOR], y
 WHERE Tag = 'TXT_KEY_TRAIT_LAND_TRADE_GOLD2';
 
 UPDATE Language_en_US
-SET Text = 'Unique Arabian replacement for the {TXT_KEY_BUILDING_MARKET}. In addition to the {TXT_KEY_BUILDING_MARKET}''s bonuses, {TXT_KEY_BUILDING_BAZAAR_DESC} generates [ICON_RESEARCH] Science and [ICON_PEACE] Faith, boosts [ICON_CARAVAN] land trade route range, and enables or strengthens Historic Events on [ICON_INTERNATIONAL_TRADE] Trade Route completion.'
+SET Text = 'The Bazaar provides significant early [ICON_RESEARCH] Science and [ICON_PEACE] Faith yields. Once built, try to send [ICON_INTERNATIONAL_TRADE] International Trade Routes from the City to trigger Historic Events from their completions. This synergizes with your Unique Ability to provide extra yields to your Capital. Given this strong synergy, try to prioritize anything that provides additional trade routes like some of the early wonders.'
 WHERE Tag = 'TXT_KEY_BUILDING_BAZAAR_STRATEGY';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_ARABIAN_CAMELARCHER} is the Arabian unique unit, replacing the {TXT_KEY_UNIT_HEAVY_SKIRMISHER}. Does not require [ICON_RES_HORSE] {TXT_KEY_RESOURCE_HORSES} to be trained. It can do chip damage to a group of enemies adjacent to itself. Unlike Horse-based Skirmishers, the {TXT_KEY_UNIT_ARABIAN_CAMELARCHER} moves easily through Desert. What is more, it fights with increased Strength on Arabia''s preferred Terrain. A mass of these Units will therefore be able to defend, or attack, a Desert location even against powerful opposing forces.'
+SET Text = 'The Camel Archer does not require [ICON_RES_HORSE] Horses, which allows you to mass them more easily than Heavy Skirmishers and reserve the [ICON_RES_HORSE] Horses for Knights. Unlike horse-based Skirmishers, the Camel Archer moves easily through Desert and fights with increased Strength, thanks to the [COLOR_POSITIVE_TEXT]Desert Raider[ENDCOLOR] Promotion.[NEWLINE][NEWLINE]Try to fight in Desert and open terrain as much as possible to take advantage of their speed to flank enemy units and utilize hit-and-run tactics. The [COLOR_POSITIVE_TEXT]Splash I[ENDCOLOR] Promotion allows them to chip away at large groups of units as well.'
 WHERE Tag = 'TXT_KEY_UNIT_ARABIAN_CAMELARCHER_STRATEGY';
 
 --------------------
@@ -36,7 +36,7 @@ SET Text = 'When you conquer a City, gain a Technology already known by the owne
 WHERE Tag = 'TXT_KEY_TRAIT_SLAYER_OF_TIAMAT';
 
 UPDATE Language_en_US
-SET Text = 'Unique Assyrian replacement for the {TXT_KEY_BUILDING_NATIONAL_COLLEGE}. In addition to the bonuses of the {TXT_KEY_BUILDING_NATIONAL_COLLEGE}, the {TXT_KEY_BUILDING_ROYAL_LIBRARY_DESC} generates more [ICON_RESEARCH] Science and [ICON_CULTURE] Culture and boosts all Libraries. It contains more slots for [ICON_GW_WRITING] Great Works of Writing, and comes with a free [ICON_GW_WRITING] Great Work of Writing. Units trained in all cities gain extra XP based on the number of [ICON_GW_WRITING] Great Works of Writing in your empire. Unlike the {TXT_KEY_BUILDING_NATIONAL_COLLEGE}, the {TXT_KEY_BUILDING_ROYAL_LIBRARY_DESC} is made available with the discovery of [COLOR_CYAN]{TXT_KEY_TECH_WRITING_TITLE}[ENDCOLOR], and comes with a free {TXT_KEY_BUILDING_LIBRARY} in the city instead of requiring one.'
+SET Text = 'Look to build the Royal Library in a high population City, usually your Capital, as its bonus [ICON_RESEARCH] Science scales with population. Once built, look to prioritize building Libraries in all Cities since it significantly buffs their [ICON_RESEARCH] Science output.[NEWLINE][NEWLINE]Collect [ICON_GW_WRITING] Great Works of Writing by any means necessary including conquering enemy Cities to provide a significant experience boost to units produced in any City. This synergizes well with your Unique Ability that provides additional [ICON_RESEARCH] Science per Great Work as well. This bonus experience allows your military to scale well into mid and late game as your units will often start with 1-2 extra promotions if you can reach the max of 9 [ICON_GW_WRITING] Great Works of Writing.[NEWLINE][NEWLINE]You have 2 technology path options early: you can choose to rush the Royal Library or go for an early rush with Siege Tower and Iron Chariots. The largest consideration is how close you start to neighboring civilizations.'
 WHERE Tag = 'TXT_KEY_BUILDING_ROYAL_LIBRARY_STRATEGY';
 
 UPDATE Language_en_US
@@ -45,7 +45,7 @@ SET Text = 'Possible Theming Bonuses:
 WHERE Tag = 'TXT_KEY_BUILDING_ROYAL_LIBRARY_HELP';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_ASSYRIAN_SIEGE_TOWER} is the Assyrian unique unit.[NEWLINE][NEWLINE]If adjacent to a City, the {TXT_KEY_UNIT_ASSYRIAN_SIEGE_TOWER} confers a huge combat bonus to all owned units also attacking the City. If it is two tiles away from the City, all owned units attacking the City receive half of this bonus. It can see further, and nearby units heal at a faster rate. It cannot attack or defend itself, so protect it at all costs! Complement a {TXT_KEY_UNIT_ASSYRIAN_SIEGE_TOWER} with melee or ranged units, and make sure it reaches its target before getting killed, and cities will fall much more quickly.[NEWLINE][NEWLINE]Does not obsolete. You cannot have more than 2 active Siege Towers at one time.'
+SET Text = 'When adjacent to a City, the Siege Tower confers a large combat bonus to all owned units attacking the City. If it is two tiles away from the City, all owned units attacking the City receive half of this bonus. It has extra vision and nearby units heal at a faster rate. It cannot attack or defend itself, so protect it at all costs. It does not obsolete and you cannot have more than 2 Siege Towers at one time.[NEWLINE][NEWLINE]Siege Towers built early and combined with Iron Chariots can quickly siege and conquer Cities which synergizes with your Unique Ability. Try to position the Siege Tower at the end of each turn on and adjacent to units that can take advantage of its bonus healing.[NEWLINE][NEWLINE]Consider purchasing Siege Towers with [ICON_GOLD] Gold because the 50% XP penalty does not matter, as they do not accumulate XP.'
 WHERE Tag = 'TXT_KEY_UNIT_ASSYRIAN_SIEGE_TOWER_STRATEGY';
 
 --------------------
@@ -60,7 +60,7 @@ SET Text = '+50% rewards from [COLOR_POSITIVE_TEXT]Quests[ENDCOLOR]. May arrange
 WHERE Tag = 'TXT_KEY_TRAIT_ANNEX_CITY_STATE';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_AUSTRIAN_HUSSAR} is the Austrian unique unit, replacing the {TXT_KEY_UNIT_CUIRASSIER}. It is faster, can see further, and can ignore Zone of Control. It also has a slight attack bonus.'
+SET Text = 'The Hussar has bonus movement and ignores Zone of Control, thanks to the [COLOR_POSITIVE_TEXT]Lightning Warfare[ENDCOLOR] Promotion. This makes it an incredible flanking unit as it can reach just about any empty tile adjacent to an Enemy Unit and still retreat. Look to pair them with Mounted Units that have bonus flanking damage from Promotions.'
 WHERE Tag = 'TXT_KEY_UNIT_AUSTRIAN_HUSSAR_STRATEGY';
 
 --------------------
@@ -71,7 +71,7 @@ SET Text = 'Killing enemy Units grants 150% of their [ICON_STRENGTH] Strength as
 WHERE Tag = 'TXT_KEY_TRAIT_CULTURE_FROM_KILLS';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_AZTEC_JAGUAR} is the Aztec unique unit, replacing the {TXT_KEY_UNIT_WARRIOR}. It is much stronger, especially in forests and jungles, and can heal when defeating an enemy unit.'
+SET Text = 'The Jaguar has a large bonus when attacking units at or below 50% health. Combined with the large healing after defeating an enemy unit, it makes them perfect for finishing off wounded enemies on the frontline. Therefore, they benefit a lot from ranged units softening up their targets first. The lack of [ICON_RES_IRON] Iron requirement allows you to mass produce Jaguars to overwhelm your enemies and trigger your Unique Ability to generate yields from killing Units and trigger [ICON_GOLDEN_AGE] Golden Ages by winning wars.'
 WHERE Tag = 'TXT_KEY_UNIT_AZTEC_JAGUAR_STRATEGY';
 
 --------------------
@@ -82,11 +82,11 @@ SET Text = 'Receive a [COLOR_POSITIVE_TEXT]Free[ENDCOLOR] [ICON_GREAT_SCIENTIST]
 WHERE Tag = 'TXT_KEY_TRAIT_INGENIOUS';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_BABYLON_BOWMAN} is the Babylonian unique unit, replacing the {TXT_KEY_UNIT_ARCHER}. It is defensively stronger, allowing placement on the front line. It can quickly shred through wounded melee units after being attacked by them.'
+SET Text = 'The Bowman has bonus Combat Strength when attacking Wounded Units. Look to focus fire and finish off Enemy Units to take advantage of this bonus.'
 WHERE Tag = 'TXT_KEY_CIV5_BABYLON_BOWMAN_STRATEGY';
 
 UPDATE Language_en_US
-SET Text = 'The main bonus of the Walls of Babylon early game is the +3 Science, which is more than Library, so it is worth building Walls of Babylon quickly. You can aim to settle or conquer many Cities throughout the game to stack the bonus. In the late game the main benefit shifts to the 5% increase in Science generated by Great Scientists when used to research new Technologies. Expending Great Scienctists naturally becomes much more valuable than creating Academies in later stages of the game; and for Babylon, this happens sooner.[NEWLINE][NEWLINE]The significant boost to city defense is invaluable in frontier cities, which synergizes with the aggressive settling strategy as these vulnerable cities are easier to defend, especially with your Unique Units.'
+SET Text = 'The main bonus of the Walls of Babylon early game is the bonus [ICON_RESEARCH] Science. You can aim to settle or conquer many Cities throughout the game to stack the bonus. In the late game, the main benefit shifts to the increase in Science generated by Great Scientists when used to research new Technologies. Expending Great Scientists naturally becomes much more valuable than creating Academies in later stages of the game, and for Babylon, this happens sooner.[NEWLINE][NEWLINE]The significant boost to city defense is invaluable in frontier cities, which synergizes with the aggressive settling strategy as these vulnerable cities are easier to defend, especially with your early game Unique Units.'
 WHERE Tag = 'TXT_KEY_CIV5_BABYLON_WALLS_STRATEGY';
 
 --------------------
@@ -120,11 +120,11 @@ SET Text = 'Can always found a [ICON_RELIGION] Religion, receives 1 [COLOR_POSIT
 WHERE Tag = 'TXT_KEY_TRAIT_EXTRA_BELIEF';
 
 UPDATE Language_en_US
-SET Text = 'The Cataphract is a strong improvement over the already very strong Knight. It is very strong both in offense and defense. It will win most 1-on-1 fights until Lancers appear on the battlefield, so make sure to own as many horse resources as possible and build as many Cataphracts as you can, no matter if you plan to attack or only deter and defend. A smaller, cheaper to maintain army of Cataphracts can be as strong as a larger army of Melee and Ranged units. The +30% Combat Strength bonus in Open terrain is stronger than defensive bonuses in Rough terrain that Cataphracts can uniquely gain, so try to use them in Open terrain more, especially since they will be able to maneuver after attacking better. High Combat Strength encourages adding as many Combat Strength % bonuses as possible, so the already-strong Shock Promotion line is encouraged. In offense, make sure to flank Enemy Units before attacking to take full advantage of the flanking Combat Strength bonus. Consider choosing Mobility Promotion over others as its worth more for Cataphracts than Knights, due to their lower base Movement. In defense, the ability to fortify synergizes well with the Aplekton Unique Improvement, making Cataphracts excellent at protecting ranged units behind them.'
+SET Text = 'The Cataphract has a large Combat Strength bonus over the already strong Knight which makes it effective on both offense and defense. It will win most 1-on-1 fights until Lancers appear on the battlefield, so make sure to prioritize [ICON_RES_HORSE] Horse resources and build as many Cataphracts as you can, no matter if you plan to attack or only deter and defend. A smaller, cheaper-to-maintain army of Cataphracts can be as strong as a larger army of Melee and Ranged units.[NEWLINE][NEWLINE]Their [COLOR_POSITIVE_TEXT]Open Terrain Bonus[ENDCOLOR] is stronger than most defensive bonuses in Rough terrain that Cataphracts can uniquely gain, so try to use them in Open terrain as much as possible, especially since they will be able to maneuver after attacking more effectively. Their only drawback is their lower base Movement in comparison to Knights. On defense, the ability to Fortify synergizes well with the Aplekton Unique Improvement, making Cataphracts excellent at protecting ranged units behind them.'
 WHERE Tag = 'TXT_KEY_UNIT_BYZANTINE_CATAPHRACT_STRATEGY';
 
 UPDATE Language_en_US
-SET Text = 'The Dromon''s Greek Fire Promotion multiplies subsequent damage dealt to the target Unit in the same turn, which is better than giving +20% Combat Strength to the next attackers. Carefully consider this bonus to determine how many targets you can destroy in a turn and attack these targets with Dromons first before other units make subsequent attacks. In addition, the Dromon has significantly stronger base stats, so it is generally a much better choice to build than melee ships. Consider conducting an early war with these ships due to their strength. Like Liburna, because it can move after attacking, you can attack Cities with many Dromons in the same turn.'
+SET Text = 'The Dromon''s Greek Fire Promotion multiplies subsequent damage dealt to the target Unit in the same turn. Carefully consider this bonus to determine how many targets you can destroy in a turn and attack these targets with Dromons first before other units make subsequent attacks. In addition, the Dromon has significantly stronger base stats, so it is generally a much better choice to build than melee ships. Consider conducting an early war with these ships due to their strength. Like the Liburna, because it can move after attacking, you can attack Cities with many Dromons in the same turn.'
 WHERE Tag = 'TXT_KEY_UNIT_BYZANTINE_DROMON_STRATEGY';
 
 --------------------
@@ -135,7 +135,7 @@ SET Text = '+100 [ICON_GOLD] Gold and +25 [ICON_RESEARCH] Science when your all-
 WHERE Tag = 'TXT_KEY_TRAIT_PHOENICIAN_HERITAGE';
 
 UPDATE Language_en_US
-SET Text = 'The Quinquereme has arguably the strongest Promotions that ships of Classical or Medieval era can get, with Pincer. Make sure to surround enemy ships as much as possible to exploit your enhanced flanking bonus. It should be easy thanks to ingnoring Zone of Control. Combined with higher combat strength and +25% bonus when attacking, enemy ships should not be a challenge. Likewise, attacking Cities, especially before they build a Castle, is incentivized thanks to +50% bonus when attacking them. It is recommended to aim for the Boarding Party Promotion line, to reach Blitz Promotion as it allows moving after attack and hence attacking a City with many ships in a single turn. Alternatively, picking Hull promotions leading to Vanguard is also a good choice.'
+SET Text = 'The Quinquereme has arguably the strongest Promotion that ships of the Classical or Medieval era can get, with Pincer. Make sure to surround enemy ships as much as possible to exploit your enhanced flanking bonus which should be easier thanks to ignoring Zone of Control. Attacking Cities, especially before they have built a Castle, is incentivized thanks to bonus Combat Strength when attacking them.'
 WHERE Tag = 'TXT_KEY_UNIT_CARTHAGINIAN_QUINQUEREME_STRATEGY';
 
 UPDATE Language_en_US
@@ -143,7 +143,7 @@ SET Text = 'Atlas Elephant'
 WHERE Tag = 'TXT_KEY_UNIT_CARTHAGINIAN_FOREST_ELEPHANT';
 
 UPDATE Language_en_US
-SET Text = 'Atlas Elephant should be the main force of your early army, because it''s as strong as Swordsman, but is available earlier, requires no strategic resources and is faster. It is one of the strongest Ancient/Classical Era units, and since it''s available at Trade, you can delay researching military technologies in favor of Trade, Writing, and Sailing to focus on economic development of your Cities. The ability to cross Mountains allows for creative surprise attacks, so try to fight near Mountain chains if they exist on your map. As this ability and the +20 HP bonus stays on upgrade, you can maintain a strong mounted army into the later stages of the game. However, you should claim many Horse Resources in advance, to be able to upgrade them into Knights and Lancers.'
+SET Text = 'Atlas Elephant should be the main force of your early army as it has high Combat Strength, requires no strategic resources, and is faster than Melee Units. It is one of the strongest Ancient/Classical Era units, and since it''s available at Trade, you can delay researching military technologies in favor of Trade, Writing, and Sailing to focus on economic development of your Cities.[NEWLINE][NEWLINE]The ability to cross Mountains allows for creative surprise attacks, so try to fight near Mountain chains if possible. As this ability and the bonus HP stay on upgrade, you can maintain a strong mounted army into the later stages of the game. However, you should look to acquire many [ICON_RES_HORSE] Horse Resources in advance, to be able to upgrade them into Knights and Lancers.'
 WHERE Tag = 'TXT_KEY_UNIT_CARTHAGINIAN_FOREST_ELEPHANT_STRATEGY';
 
 UPDATE Language_en_US
@@ -158,11 +158,11 @@ SET Text = '[COLOR_POSITIVE_TEXT]Has a unique set of Pantheon Beliefs[ENDCOLOR] 
 WHERE Tag = 'TXT_KEY_TRAIT_FAITH_FROM_NATURE';
 
 UPDATE Language_en_US
-SET Text = 'Unique Celtic replacement for the {TXT_KEY_BUILDING_CIRCUS}. In addition to the {TXT_KEY_BUILDING_CIRCUS}'' bonuses, {TXT_KEY_BUILDING_CEILIDH_HALL} provides more [ICON_CULTURE] Culture and a longer "We Love the King Day", and generates [ICON_CULTURE] Culture and [ICON_PEACE] Faith. It also contains a Musician slot.[NEWLINE][NEWLINE]Each unique Celtic pantheon belief further boosts this building.'
+SET Text = 'In addition to the Circus'' bonuses, Ceilidh Hall provides more [ICON_CULTURE] Culture and a longer "We Love the King Day", and generates [ICON_CULTURE] Culture and [ICON_PEACE] Faith. It also contains a Musician slot.[NEWLINE][NEWLINE]Each unique Celtic Pantheon Belief further boosts this building.'
 WHERE Tag = 'TXT_KEY_BUILDING_CEILIDH_HALL_STRATEGY';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_CELT_PICTISH_WARRIOR} is the Celtic unique unit, replacing the {TXT_KEY_UNIT_SPEARMAN}. It moves and fights better on hill, tundra, and snow; can pillage tiles without spending [ICON_MOVES] movement; and gains [ICON_PEACE] Faith when defeating enemy units. It is available with the discovery of [COLOR_CYAN]{TXT_KEY_TECH_MINING_TITLE}[ENDCOLOR], earlier than the {TXT_KEY_UNIT_SPEARMAN}, but does not start with the {TXT_KEY_PROMOTION_FORMATION_1} promotion, which makes it weaker against mounted units.'
+SET Text = 'The Pictish Warrior moves and fights better on Hill, Tundra, and Snow; can Pillage tiles without spending [ICON_MOVES] Movement; and gains [ICON_PEACE] Faith when defeating Enemy Units. It is available with the discovery of [COLOR_CYAN]Mining[ENDCOLOR], earlier than the Spearman, but does not start with the [COLOR_POSITIVE_TEXT]Formation I[ENDCOLOR] Promotion, which makes it weaker against Mounted Units.'
 WHERE Tag = 'TXT_KEY_UNIT_CELT_PICTISH_WARRIOR_STRATEGY';
 
 --------------------
@@ -177,7 +177,7 @@ SET Text = 'Creating [ICON_GREAT_WORK] Great Works or gaining Cities grants 5 Tu
 WHERE Tag = 'TXT_KEY_TRAIT_ART_OF_WAR';
 
 UPDATE Language_en_US
-SET Text = 'The {TXT_KEY_UNIT_CHINESE_CHUKONU} is the Chinese unique unit, replacing the {TXT_KEY_UNIT_CROSSBOWMAN}.'
+SET Text = 'The Chu-Ko-Nu has the ability to attack twice per turn, thanks to the [COLOR_POSITIVE_TEXT]Logistics[ENDCOLOR] Promotion. This allows you to deal significant damage by attacking twice in a turn, or to attack and reposition, since the first attack no longer consumes all of your Movement. This provides excellent flexibility and can allow you to rotate units significantly more than with other Ranged Units.'
 WHERE Tag = 'TXT_KEY_UNIT_CHINESE_CHUKONU_STRATEGY';
 
 --------------------
@@ -241,7 +241,7 @@ SET Text = 'When you complete a Policy Branch, adopt new Beliefs, or choose your
 WHERE Tag = 'TXT_KEY_TRAIT_BONUS_AGAINST_TECH';
 
 UPDATE Language_en_US
-SET Text = 'Unique Ethiopian replacement for the {TXT_KEY_BUILDING_MONUMENT_DESC}. In addition to the {TXT_KEY_BUILDING_MONUMENT_DESC}''s bonuses, the {TXT_KEY_BUILDING_STELE} generates [ICON_PEACE] Faith as well as a {TXT_KEY_BUILDING_SHRINE}. It also accelerates the pace of [ICON_GOLDEN_AGE] Golden Ages as you discover new Techs, fueling a virtuous cycle with your Unique Ability.'
+SET Text = 'In addition to [ICON_CULTURE] Culture, the Stele generates [ICON_PEACE] Faith. This means that you can (almost) always build it first, and then either delay the Shrine, or double up to accelerate your progress to a Religion. The building also accelerates the pace of [ICON_GOLDEN_AGE] Golden Ages as you discover new Techs, fueling a virtuous cycle with your Unique Ability. These bonuses all scale with the number of Cities you have, so look to expand quickly in order to take advantage of this very early Unique Component.'
 WHERE Tag = 'TXT_KEY_BUILDING_STELE_STRATEGY';
 
 --------------------

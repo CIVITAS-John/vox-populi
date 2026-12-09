@@ -2056,6 +2056,8 @@ PlayerTypes GetCurrentPlayer()
 }
 
 #ifdef WIN32
+// The thread that crashed, when another thread writes its report (stack overflow, see StackOverflowHandler)
+static volatile DWORD g_dwCrashThreadId = 0;
 #if defined(MOD_DEBUG_MINIDUMP)
 /************************************************************************************************/
 /* MINIDUMP_MOD                           04/10/11                                terkhen       */
@@ -2458,6 +2460,35 @@ extern "C" {
 	__declspec(dllimport) int __stdcall MessageBoxA(void* hWnd, const char* lpText, const char* lpCaption, unsigned int uType);
 }
 
+// The installer's names for the builds: "43 Civ" for 43, no prefix for the standard 22
+static CvString MajorCivBuildName(int iMaxMajorCivs)
+{
+	if (iMaxMajorCivs == 22)
+		return "the standard version (22 major civilizations)";
+	if (iMaxMajorCivs == 43)
+		return "the 43 Civ version (43 major civilizations)";
+	return CvString::format("a version for %d major civilizations", iMaxMajorCivs);
+}
+
+void ReportMajorCivCountMismatch(bool bSave, int iOtherMaxMajorCivs)
+{
+	const CvString strThis = MajorCivBuildName(MAX_MAJOR_CIVS);
+	CvString strText;
+	if (!bSave)
+		strText = CvString::format("The host plays %s, but this game runs %s, so it cannot join this game.\n\n"
+			"Join with the same version as the host.", MajorCivBuildName(iOtherMaxMajorCivs).c_str(), strThis.c_str());
+	else if (iOtherMaxMajorCivs < 0)
+		strText = CvString::format("This save was made with an older version of the mod, which this game, running %s, cannot load.\n\n"
+			"Load the save with the version that made it. The game will now close.", strThis.c_str());
+	else
+		strText = CvString::format("This save was made with %s, but this game runs %s, which cannot load it.\n\n"
+			"Load the save with the version that made it. The game will now close.", MajorCivBuildName(iOtherMaxMajorCivs).c_str(), strThis.c_str());
+
+	CUSTOMLOG("%s", strText.c_str());
+	if (!AreErrorPopupsSuppressed())
+		MessageBoxA(NULL, strText.c_str(), "Vox Populi", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+}
+
 #if defined(MOD_DEBUG_MINIDUMP)
 // Load the best available dbghelp.dll
 static bool LoadBestDbgHelp()
@@ -2637,7 +2668,7 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 	GetFullPathNameA(szDumpFilename, MAX_PATH, g_szLastMiniDumpPath, NULL);
 
 	MINIDUMP_EXCEPTION_INFORMATION mdei;
-	mdei.ThreadId = GetCurrentThreadId();
+	mdei.ThreadId = g_dwCrashThreadId ? g_dwCrashThreadId : GetCurrentThreadId();
 	mdei.ExceptionPointers = pep;
 	mdei.ClientPointers = FALSE;
 
@@ -2892,7 +2923,7 @@ static const char* GetOnlyFilename( const char* in )
 //    Repeats of a recent value are counted, not listed, so a stale flood
 //    (deep recursion leftovers) cannot crowd the real outer frames out.
 
-// Vox Deorum: return the operand length, or zero if the SIB byte would be outside the candidate.
+// return the operand length, or zero if the SIB byte would be outside the candidate.
 static int ModRmOperandLength(const unsigned char* pModRm, int iBytesAvailable)
 {
 	const int iMod = pModRm[0] >> 6;
@@ -3470,6 +3501,84 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 
 	return EXCEPTION_EXECUTE_HANDLER;
 }
+
+// Stack overflow: the overflowed thread has only the last stack page left, far less than CustomFilter
+// needs, so when the stack pointer itself reached the end the report never got written and the game
+// just vanished. A vectored handler (it runs before any frame-based handler, with very little stack)
+// hands the report to a helper thread with its own stack, waits for it, and ends the game the way
+// CustomFilter's EXCEPTION_EXECUTE_HANDLER would.
+static HANDLE g_hStackOverflowRequest = NULL;
+static HANDLE g_hStackOverflowDone = NULL;
+static HANDLE g_hStackOverflowThread = NULL;
+static PVOID g_pStackOverflowHandler = NULL;
+static EXCEPTION_POINTERS* volatile g_pStackOverflowPointers = NULL;
+static volatile LONG g_lStackOverflowReported = 0;
+static volatile LONG g_lStackOverflowQuit = 0;
+
+static DWORD WINAPI StackOverflowReportThread(LPVOID)
+{
+	WaitForSingleObject(g_hStackOverflowRequest, INFINITE);
+	if (!g_lStackOverflowQuit && g_pStackOverflowPointers)
+		CustomFilter(g_pStackOverflowPointers);
+	SetEvent(g_hStackOverflowDone);
+	return 0;
+}
+
+static LONG CALLBACK StackOverflowHandler(EXCEPTION_POINTERS* pep)
+{
+	if (pep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW || g_lStackOverflowQuit)
+		return EXCEPTION_CONTINUE_SEARCH;
+	if (InterlockedExchange(&g_lStackOverflowReported, 1) != 0)
+		return EXCEPTION_CONTINUE_SEARCH;
+
+	g_dwCrashThreadId = GetCurrentThreadId();
+	g_pStackOverflowPointers = pep;
+	SetEvent(g_hStackOverflowRequest);
+	WaitForSingleObject(g_hStackOverflowDone, INFINITE);
+	TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void InstallStackOverflowHandler()
+{
+	if (g_pStackOverflowHandler)
+		return;
+	g_lStackOverflowQuit = 0;
+	g_hStackOverflowRequest = CreateEvent(NULL, TRUE, FALSE, NULL);
+	g_hStackOverflowDone = CreateEvent(NULL, TRUE, FALSE, NULL);
+	if (g_hStackOverflowRequest && g_hStackOverflowDone)
+		g_hStackOverflowThread = CreateThread(NULL, 256 * 1024, StackOverflowReportThread, NULL, 0, NULL);
+	if (g_hStackOverflowThread)
+		g_pStackOverflowHandler = AddVectoredExceptionHandler(1, StackOverflowHandler);
+}
+
+// Before the DLL unloads: the handler and the thread's code live in this DLL
+static void RemoveStackOverflowHandler()
+{
+	if (g_pStackOverflowHandler)
+	{
+		RemoveVectoredExceptionHandler(g_pStackOverflowHandler);
+		g_pStackOverflowHandler = NULL;
+	}
+	if (g_hStackOverflowThread)
+	{
+		InterlockedExchange(&g_lStackOverflowQuit, 1);
+		SetEvent(g_hStackOverflowRequest);
+		WaitForSingleObject(g_hStackOverflowThread, 5000);
+		CloseHandle(g_hStackOverflowThread);
+		g_hStackOverflowThread = NULL;
+	}
+	if (g_hStackOverflowRequest)
+	{
+		CloseHandle(g_hStackOverflowRequest);
+		g_hStackOverflowRequest = NULL;
+	}
+	if (g_hStackOverflowDone)
+	{
+		CloseHandle(g_hStackOverflowDone);
+		g_hStackOverflowDone = NULL;
+	}
+}
 #endif // WIN32
 
 //
@@ -3479,6 +3588,7 @@ void CvGlobals::init()
 {
 #ifdef WIN32
 	SetUnhandledExceptionFilter(CustomFilter);
+	InstallStackOverflowHandler();
 
 	// Read the runtime opt-outs (marker files, environment, config.ini) once;
 	// crash-time code only checks the cached flags. Nothing set = default
@@ -3626,7 +3736,8 @@ void CvGlobals::init()
 	};
 
 	ASSERT(gDLL != NULL, "Civ app needs to set gDLL");
-	m_asyncRand = FNEW(CvRandom("UiRng"), c_eCiv5GameplayDLL, 0);
+	// Local to each machine (UI and other non-gameplay rolls), so it is not synchronous: the UI thread may use it while the game core runs
+	m_asyncRand = FNEW(CvRandom("UiRng", false), c_eCiv5GameplayDLL, 0);
 
 	gDLL->InitGlobals();	// some globals need to be allocated outside the dll
 
@@ -3683,6 +3794,10 @@ void CvGlobals::init()
 //
 void CvGlobals::uninit()
 {
+#ifdef WIN32
+	RemoveStackOverflowHandler();
+#endif
+
 	CvPlayerAI::freeStatics();
 	CvTeam::freeStatics();
 

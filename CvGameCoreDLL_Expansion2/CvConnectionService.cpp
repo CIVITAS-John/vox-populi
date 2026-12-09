@@ -2063,6 +2063,11 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		return;
 	}
 
+	// The scripting UID system fires this hook whenever a game object is destroyed, temporary copies included.
+	// It is internal bookkeeping, so drop it before the blacklist, which would also process Bridge messages.
+	if (strcmp(eventName, "INVALIDATE_OBJECT_SYNC") == 0)
+		return;
+
 	// Define blacklisted high-frequency/useless events
 	// Since the goal here is to forward event - not to interfere with the game execution - for many kinds of events we only need one
 	static const char* eventBlacklist[] = {

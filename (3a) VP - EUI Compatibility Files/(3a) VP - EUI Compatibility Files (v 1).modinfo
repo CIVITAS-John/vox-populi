@@ -2,10 +2,11 @@
 <Mod id="24923240-e4fb-4bf6-8f0e-6e5b6cf4d3c2" version="1">
   <Properties>
     <Name>(3a) VP - EUI Compatibility Files</Name>
-    <Teaser>(5.5.0) Vox Populi Compatibility and LUA (EUI Version)</Teaser>
+    <Teaser>(5.5.1) Vox Populi Compatibility and LUA (EUI Version)</Teaser>
     <Description>Contains LUA and mod compatibility files for Vox Populi if using EUI.</Description>
-    <Authors>Gazebo</Authors>
+    <Authors>Vox Populi Team</Authors>
     <HideSetupGame>0</HideSetupGame>
+    <Homepage>https://forums.civfanatics.com/forums/vox-populi.497</Homepage>
     <AffectsSavedGames>0</AffectsSavedGames>
     <SupportsSinglePlayer>1</SupportsSinglePlayer>
     <SupportsMultiplayer>1</SupportsMultiplayer>
@@ -32,36 +33,36 @@
     <File md5="D7D02463A7F1AE6575A2537D7C2BAD86" import="1">EUI/DC45_WorkerPlanner.dds</File>
     <File md5="8338C80D226B371AC67ADF6072052753" import="0">EUI/EUI_text_en_us.xml</File>
     <File md5="380CF56EF401BF6AD030C2CD698C822F" import="0">EUI/NeededText.xml</File>
-    <File md5="2CD19BE9F527CC9FAE446E3264AF1AB1" import="1">LUA/CityBannerManager.lua</File>
-    <File md5="BE222471702C77558501A74F37B5E2D4" import="1">LUA/CityBannerManager.xml</File>
+    <File md5="5A9BFB83D1489A6157E5A5A7563A8E61" import="1">LUA/CityBannerManager.lua</File>
+    <File md5="26D10E29DBA00A2E9BDB66C8C9400E18" import="1">LUA/CityBannerManager.xml</File>
     <File md5="CCE2D0B1EF5E2DB537DEC7B8C1B896DA" import="1">LUA/CityStateDiploPopup.lua</File>
     <File md5="908C089812571BAB530B4E639E9DDC20" import="1">LUA/CityStateDiploPopup.xml</File>
     <File md5="F24C9DB1509BE6B183805AC9734B23D8" import="1">LUA/CityStateStatusHelper.lua</File>
     <File md5="96F518B00CC09E500962F424720F2DC7" import="1">LUA/CityView.lua</File>
     <File md5="234E562604AFA6DE35D3E3D281794D9F" import="1">LUA/CityView.xml</File>
     <File md5="D25BC7DE8ED5F24CD827D75E5B498069" import="1">LUA/CityView_small.xml</File>
-    <File md5="B5ECBCD809A6D4931B347913CD25C4D7" import="1">LUA/DiploCorner.lua</File>
+    <File md5="F42D9CA850D3081EC69F41FC5D9F49F1" import="1">LUA/DiploCorner.lua</File>
     <File md5="A2BE6F77C58D6709F4BD747AFBBF20FE" import="1">LUA/DiploCorner.xml</File>
-    <File md5="41360358433ADD48620A8A1154FA4896" import="1">LUA/EUI_core_library.lua</File>
-    <File md5="004F49F6619851F9DDAEA8FAD09713B1" import="1">LUA/EUI_tooltip_library.lua</File>
+    <File md5="FDF2C528DDFC6AE5F9B578EAB48A8C18" import="1">LUA/EUI_core_library.lua</File>
+    <File md5="7DFC566561BC9C426EC745A9BADF9478" import="1">LUA/EUI_tooltip_library.lua</File>
     <File md5="FC4666BDE2F58684AF9157221B0B6607" import="1">LUA/HappinessInfo.lua</File>
     <File md5="B3FA1EB3C9C21C348FD178C7CE3D8393" import="1">LUA/HappinessInfo.xml</File>
     <File md5="259A1E0254E50892AEC8DD5E6E2CC602" import="1">LUA/IconSupport.lua</File>
     <File md5="4D7BD585100D6503FABEE4FAA8F7B1A2" import="1">LUA/LeaderHeadRoot.lua</File>
     <File md5="B9AEF2178F780FF72B0E4B6B9D859742" import="1">LUA/LeaderHeadRoot.xml</File>
     <File md5="D1678CE712C33ED1F1CB4AD669071316" import="1">LUA/LoadScreen.xml</File>
-    <File md5="1C05689C2FC9C757D4C6A0C043189BE5" import="1">LUA/LoadScreen.lua</File>
+    <File md5="9FF68C9233F9968D24CA5E4BE4B644B0" import="1">LUA/LoadScreen.lua</File>
     <File md5="98B1FEF84BBAD42685E34EB5B558911A" import="1">LUA/MonopoliesInfo.lua</File>
     <File md5="52E682B47359A59132BFD2A853CADD5B" import="1">LUA/MonopoliesInfo.xml</File>
-    <File md5="C7359F5C21105DDD25BE30C837314631" import="1">LUA/NotificationPanel.lua</File>
+    <File md5="3B604A64616A782CB381013450B268C7" import="1">LUA/NotificationPanel.lua</File>
     <File md5="55E88523B0E22CF8E425321957273D6D" import="1">LUA/NotificationPanel.xml</File>
-    <File md5="F27312FB359D408BC0D1DD53196D7B3C" import="1">LUA/PlotHelpManager.lua</File>
+    <File md5="8E5A391E7F7DBEDB16CEFC67238349F1" import="1">LUA/PlotHelpManager.lua</File>
     <File md5="B25863F78ECF038A38852C290ED3501B" import="1">LUA/PopulateUniques.lua</File>
     <File md5="58B15BE7BDE12D658FD48153616665A6" import="1">LUA/SocialPolicyPopup.lua</File>
     <File md5="832EDED992BD95DCFA1A062AD4FBD8A5" import="1">LUA/SocialPolicyPopup.xml</File>
     <File md5="0FB1B222735AD9E10ECF49A22882AF45" import="1">LUA/TradeLogic.lua</File>
-    <File md5="23FFEF0619E89F87FED6F82ACBBDEB70" import="1">LUA/UnitFlagManager.lua</File>
-    <File md5="C9640C05F6EDAA4ADF5E67E5D17FC01A" import="1">LUA/UnitFlagManager.xml</File>
+    <File md5="95A307C4E8711356008AC65FE1C09480" import="1">LUA/UnitFlagManager.lua</File>
+    <File md5="8B216C9AD21A34BFC27E8CAB95B08C4B" import="1">LUA/UnitFlagManager.xml</File>
     <File md5="6FA1F79B6867CD0603AC411DC240F3C9" import="1">LUA/UnitPanel.lua</File>
     <File md5="72BE225BBB8B757302AC7653198DA646" import="1">LUA/UnitPanel.xml</File>
     <File md5="BAEAE4CE4E8B8BEAA2267E1E89EB6D2E" import="1">LUA/UnitPanel_small.xml</File>

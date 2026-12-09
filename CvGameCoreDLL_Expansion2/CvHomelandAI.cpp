@@ -809,7 +809,6 @@ void CvHomelandAI::PlotGarrisonMoves()
 	// Grab units that make sense for this move type
 	FindUnitsForThisMove(AI_HOMELAND_MOVE_GARRISON);
 
-	bool bBonusFromGarrisons = m_pPlayer->GetHappinessPerGarrisonedUnit() > 0 || m_pPlayer->IsGarrisonFreeMaintenance();
 	bool bBonusFromCityStrength = m_pPlayer->GetHappinessPerCityOverStrengthThreshold() > 0;
 
 	for (unsigned int iI = 0; iI < m_TargetedCities.size(); iI++)
@@ -841,7 +840,7 @@ void CvHomelandAI::PlotGarrisonMoves()
 
 		// If the city doesn't need a garrison, we just want a unit here for maintenance/happiness bonuses
 		// If we only want a unit here for city strength bonuses, check that we are getting that bonus
-		if (pCity->HasGarrison() && (pCity->NeedsGarrison() || (bBonusFromCityStrength ? bEnoughStrength : bBonusFromGarrisons)))
+		if (pCity->HasGarrison() && (pCity->NeedsGarrison() || !bBonusFromCityStrength || bEnoughStrength))
 		{
 			//nothing to do really
 			CvUnit* pGarrison = pCity->GetGarrisonedUnit();
@@ -1321,6 +1320,9 @@ void CvHomelandAI::PlanWorkerDistribution()
 		if (!bFoundRegion)
 			aNoRegionWorkers.push_back(pLoopUnit->GetID());
 	}
+
+	if (iAvailableWorkers == 0)
+		return;
 
 	int iImprovementsPerWorker = max(iGlobalImprovementNeed / iAvailableWorkers, 1);
 
@@ -2624,22 +2626,33 @@ void CvHomelandAI::ReviewUnassignedUnits()
 					//Stuck and not at home? Scrap it.
 					if (GC.getGame().getGameTurn() - pUnit->getLastMoveTurn() > 7)
 					{
-						CvString strTemp;
-						CvUnitEntry* pkUnitInfo = GC.getUnitInfo(pUnit->getUnitType());
-						if(pkUnitInfo)
+						if (!pUnit->isHuman(ISHUMAN_AI_UNITS))
 						{
-							strTemp = pkUnitInfo->GetDescription();
-							CvString strLogString;
-							strLogString.Format("Unassigned %s %d SCRAPPED, at X: %d, Y: %d", strTemp.GetCString(), pUnit->GetID(), pUnit->getX(), pUnit->getY());
-							LogHomelandMessage(strLogString);
-						}
+							CvString strTemp;
+							CvUnitEntry* pkUnitInfo = GC.getUnitInfo(pUnit->getUnitType());
+							if(pkUnitInfo)
+							{
+								strTemp = pkUnitInfo->GetDescription();
+								CvString strLogString;
+								strLogString.Format("Unassigned %s %d SCRAPPED, at X: %d, Y: %d", strTemp.GetCString(), pUnit->GetID(), pUnit->getX(), pUnit->getY());
+								LogHomelandMessage(strLogString);
+							}
 
-						if (pUnit->canScrap())
-							pUnit->scrap();
+							if (pUnit->canScrap())
+								pUnit->scrap();
+							else
+								pUnit->kill(true);
+						}
 						else
-							pUnit->kill(true);
+						{
+							pUnit->SetAutomateType(NO_AUTOMATE);
+						}
 					}
 				}
+			}
+			else
+			{
+				pUnit->SetTurnProcessed(true);
 			}
 		}
 	}
@@ -3786,7 +3799,7 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 				bool bOldAmplifiedResource = bOldConnectedResource && (pkOldImprovementInfo->GetResourceExtractionIncrease(eNaturalResource) != 0 || pkOldImprovementInfo->GetResourceExtractionMod(eNaturalResource));
 				bool bNewCreatesResource = eResourceFromImprovement != NO_RESOURCE;
 				bool bNewConnectsResource = eNaturalResource != NO_RESOURCE && pkImprovementInfo && pkImprovementInfo->IsConnectsResource(eNaturalResource);
-				bool bNewAmplifiesResource = bOldConnectedResource && (pkOldImprovementInfo->GetResourceExtractionIncrease(eNaturalResource) != 0 || pkOldImprovementInfo->GetResourceExtractionMod(eNaturalResource));
+				bool bNewAmplifiesResource = bNewConnectsResource && (pkImprovementInfo->GetResourceExtractionIncrease(eNaturalResource) != 0 || pkImprovementInfo->GetResourceExtractionMod(eNaturalResource));
 
 				ResourceTypes eRemovedResource = NO_RESOURCE;
 				ResourceTypes eCreatedResource = NO_RESOURCE;
@@ -5807,7 +5820,7 @@ void CvHomelandAI::ExecuteAircraftMoves()
 
 				//apparently we're already in the best possible base?
 				if (pUnit->plot() == it->pPlot)
-					continue;
+					break;
 
 				//see if we can rebase there directly
 				if (pUnit->canRebaseAt(it->pPlot->getX(),it->pPlot->getY()))
@@ -6423,6 +6436,7 @@ void CvHomelandAI::ExecuteTradeUnitMoves()
 void CvHomelandAI::ExecuteArchaeologistMoves()
 {
 	int iUnassignedArchaeologists = 0;
+	int iLastUnassignedID = -1;
 
 	for (CHomelandUnitArray::iterator it = m_CurrentMoveUnits.begin(); it != m_CurrentMoveUnits.end(); ++it)
 	{
@@ -6460,6 +6474,7 @@ void CvHomelandAI::ExecuteArchaeologistMoves()
 		else
 		{
 			iUnassignedArchaeologists++;
+			iLastUnassignedID = pUnit->GetID();
 			UnitProcessed(pUnit->GetID());
 		}
 	}
@@ -6471,25 +6486,19 @@ void CvHomelandAI::ExecuteArchaeologistMoves()
 
 		if (iUnassignedArchaeologists > iPossibleSites)
 		{
-			// We should only scrap a unit if we have at least one valid unit in m_CurrentMoveUnits
-			if (!m_CurrentMoveUnits.empty())
+			// Scrap the last unassigned archaeologist
+			CvUnit* pUnit = (iLastUnassignedID != -1) ? m_pPlayer->getUnit(iLastUnassignedID) : NULL;
+
+			if (pUnit && pUnit->canScrap())
 			{
-				// Scrap the last archaeologist in the list
-				CHomelandUnitArray::iterator lastUnit = m_CurrentMoveUnits.end();
-				--lastUnit; // Move back one position to point to the last element
-				CvUnit* pUnit = m_pPlayer->getUnit(lastUnit->GetID());
-
-				if (pUnit && pUnit->canScrap())
+				if (GC.getLogging() && GC.getAILogging())
 				{
-					if (GC.getLogging() && GC.getAILogging())
-					{
-						CvString strLogString;
-						strLogString.Format("Idle Archaeologist scrapped at, X: %d, Y: %d", pUnit->getX(), pUnit->getY());
-						LogHomelandMessage(strLogString);
-					}
-
-					pUnit->scrap();
+					CvString strLogString;
+					strLogString.Format("Idle Archaeologist scrapped at, X: %d, Y: %d", pUnit->getX(), pUnit->getY());
+					LogHomelandMessage(strLogString);
 				}
+
+				pUnit->scrap();
 			}
 		}
 	}

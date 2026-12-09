@@ -239,7 +239,7 @@ void CvTacticalDominanceZone::Extend(CvPlot* pPlot)
 		if (m_iAvgY < 0)
 			m_iAvgY += iHalfHeight * 2;
 		if (m_iAvgY > iHalfHeight * 2)
-			m_iAvgY += iHalfHeight * 2;
+			m_iAvgY -= iHalfHeight * 2;
 	}
 }
 
@@ -636,10 +636,12 @@ void CvTacticalAnalysisMap::Invalidate()
 	m_iLastUpdate = -1;
 }
 
-/// Fill the map with data for this AI player's turn
+/// Fill the map with data for this AI player's turn, but only on the game core thread.
+/// The zones are shared with the UI and the AI acts on them. The UI thread (city banners, trade routes, advisors) asks at its own time,
+/// so a rebuild there would give the AI zones which depend on what the UI showed and when. The UI reads the last zones instead.
 void CvTacticalAnalysisMap::RefreshIfOutdated()
 {
-	if (IsUpToDate())
+	if (IsUpToDate() || !gDLL->IsGameCoreThread())
 		return;
 
 	//this is where the sausage is made

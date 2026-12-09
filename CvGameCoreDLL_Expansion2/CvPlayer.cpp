@@ -82,6 +82,9 @@ void SyncPlayer()
 {
 	if(GC.getGame().isNetworkMultiPlayer())
 	{
+		if (GC.getMap().IsVisibilityHashesDirty())
+			GC.getMap().RecomputeVisibilityHashes();
+
 		PlayerTypes eAuthoritativePlayerID = GC.getGame().getActivePlayer();
 		CvPlayer& authoritativePlayer = GET_PLAYER(eAuthoritativePlayerID);
 		CvSyncArchive<CvPlayer>& archive = authoritativePlayer.getSyncArchive();
@@ -660,6 +663,7 @@ CvPlayer::CvPlayer() :
 	, m_aiWarValueLost()
 	, m_aiWarDamageValue()
 	, m_aiWarWeariness()
+	, m_iTeamVisibilityHash(0)
 	, m_aiMostRecentWarScore()
 	, m_aiNumUnitsBuilt()
 	, m_aiProximityToPlayer()
@@ -817,6 +821,8 @@ CvPlayer::CvPlayer() :
 }
 CvPlayer::~CvPlayer()
 {
+	SCRIPTING_UID_INVALIDATE_NOW();
+	
 	if (MOD_UNIT_KILL_STATS && isMajorCiv() && GC.getAILogging())
 		GC.getMap().ExportUnitKillCount(GetID());
 
@@ -1911,6 +1917,9 @@ void CvPlayer::reset(PlayerTypes eID, bool bConstructorCall)
 	m_aiWarWeariness.clear();
 	m_aiWarWeariness.resize(MAX_MAJOR_CIVS, 0);
 
+	m_iTeamVisibilityHash = 0;
+	GC.getMap().SetVisibilityHashesDirty();
+
 	m_aiMostRecentWarScore.clear();
 	m_aiMostRecentWarScore.resize(MAX_PLAYERS, 0);
 
@@ -2306,6 +2315,10 @@ void CvPlayer::reset(PlayerTypes eID, bool bConstructorCall)
 /// This is called after the map and other game constructs have been setup and just before the game starts (also after reload!)
 void CvPlayer::gameStartInit()
 {
+	// Players are reused across games in the same process (e.g. regenerating the map), so drop the previous set first.
+	// Do it before the alive check: a player that was alive in an earlier game but is not now must not keep its old set.
+	m_syncArchive.destroySyncVars();
+
 	verifyAlive();
 	if (!isAlive())
 		return;
@@ -2319,10 +2332,6 @@ void CvPlayer::gameStartInit()
 	if (GC.getGame().isNetworkMultiPlayer())
 	{
 		m_syncArchive.initSyncVars(*FNEW(CvSyncArchive<CvPlayer>::SyncVars(*this), c_eCiv5GameplayDLL, 0));
-	}
-	else
-	{
-		m_syncArchive.destroySyncVars();
 	}
 }
 
@@ -9805,6 +9814,16 @@ void CvPlayer::UpdateDangerPlots()
 	m_pDangerPlots->UpdateDanger();
 }
 
+/// Rebuild the danger plots if a war state change made them stale, but only on the game core thread.
+/// A rebuild remembers which enemy units are known and which have vanished at that moment. In a network game the UI thread
+/// (path preview, plot and combat tooltips) runs on each machine at its own time, so a rebuild there would give this player
+/// different danger plots on each machine, and the units it moves would take different paths. The UI reads the last danger plots instead.
+void CvPlayer::UpdateDangerPlotsIfDirty()
+{
+	if (m_pDangerPlots->IsDirty() && gDLL->IsGameCoreThread())
+		m_pDangerPlots->UpdateDanger();
+}
+
 //	-----------------------------------------------------------------------------------------------
 void CvPlayer::SetDangerPlotsDirty()
 {
@@ -10983,6 +11002,16 @@ void CvPlayer::updateTimers()
 	}
 
 	GetDiplomacyAI()->update();
+}
+
+int CvPlayer::GetTeamVisibilityHash() const
+{
+	return m_iTeamVisibilityHash;
+}
+
+void CvPlayer::SetTeamVisibilityHash(int iValue)
+{
+	m_iTeamVisibilityHash = iValue;
 }
 
 bool CvPlayer::hasPromotableUnit() const
@@ -34618,7 +34647,6 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn) // R: bDoTurn default
 
 			if(GetID() == kGame.getActivePlayer())
 			{
-				GetUnitCycler().Rebuild();
 				if(DLLUI->GetLengthSelectionList() == 0)
 				{
 					DLLUI->setCycleSelectionCounter(1);
@@ -42651,11 +42679,11 @@ const CvUnit* CvPlayer::nextUnit(const CvUnit* pCurrent, bool bRev) const
 		if (iIdx > 0)
 			iIdx--;
 		else
-			iIdx = m_cities.GetCount() - 1;
+			iIdx = m_units.GetCount() - 1;
 	}
 	else
 	{
-		if (iIdx == m_cities.GetCount() - 1)
+		if (iIdx == m_units.GetCount() - 1)
 			iIdx = 0;
 		else
 			iIdx++;
@@ -47694,24 +47722,21 @@ void CvPlayer::ChangeUnitPurchaseCostModifier(int iChange)
 
 int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, AirActionType iAirAction)
 {
-	if (m_pDangerPlots->IsDirty())
-		m_pDangerPlots->UpdateDanger();
+	UpdateDangerPlotsIfDirty();
 
 	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction);
 }
 
 int CvPlayer::GetPlotDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& unitDamageDealt)
 {
-	if (m_pDangerPlots->IsDirty())
-		m_pDangerPlots->UpdateDanger();
+	UpdateDangerPlotsIfDirty();
 
 	return m_pDangerPlots->GetDanger(pCity, pPretendGarrison, unitDamageDealt);
 }
 
 int CvPlayer::GetPlotDanger(const CvPlot& pPlot, bool bFixedDamageOnly)
 {
-	if (m_pDangerPlots->IsDirty())
-		m_pDangerPlots->UpdateDanger();
+	UpdateDangerPlotsIfDirty();
 
 	return m_pDangerPlots->GetDanger(pPlot, bFixedDamageOnly);
 }
@@ -47725,24 +47750,21 @@ bool CvPlayer::IsVanishedUnit(const IDInfo& id) const
 
 std::vector<CvUnit*> CvPlayer::GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck)
 {
-	if (m_pDangerPlots->IsDirty())
-		m_pDangerPlots->UpdateDanger();
+	UpdateDangerPlotsIfDirty();
 
 	return m_pDangerPlots->GetPossibleAttackers(Plot, eTeamForVisibilityCheck);
 }
 
 bool CvPlayer::IsKnownAttacker(const CvUnit* pAttacker)
 {
-	if (m_pDangerPlots->IsDirty())
-		m_pDangerPlots->UpdateDanger();
+	UpdateDangerPlotsIfDirty();
 
 	return m_pDangerPlots->IsKnownAttacker(pAttacker);
 }
 
 bool CvPlayer::AddKnownAttacker(const CvUnit* pAttacker)
 {
-	if (m_pDangerPlots->IsDirty())
-		m_pDangerPlots->UpdateDanger();
+	UpdateDangerPlotsIfDirty();
 
 	return m_pDangerPlots->AddKnownAttacker(pAttacker);
 }

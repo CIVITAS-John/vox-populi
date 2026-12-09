@@ -19,6 +19,7 @@
 #include "CvPromotionClasses.h"
 #include "CvAStarNode.h"
 #include "CvSerialize.h"
+#include "Lua/!CvScriptingUID.h"
 
 #define DEFAULT_UNIT_MAP_LAYER 0
 #define TRADE_UNIT_MAP_LAYER 1
@@ -635,7 +636,7 @@ enum SquadsEndMovementType
 	WAKE_ON_ALL_ARRIVED = 2
 };
 
-class CvUnit
+class CvUnit : public UIDSystem::UIDObject<CvUnit>
 {
 	friend class CvUnitMission;
 	friend class CvUnitCombat;
@@ -644,6 +645,7 @@ public:
 
 	CvUnit();
 	~CvUnit();
+	static const char* getTypeName() { return "Unit"; }
 
 	enum
 	{
@@ -1503,7 +1505,7 @@ public:
 	void ChangeAirSweepCombatModifier(int iValue);
 	int getAttackModifier() const;
 	void changeAttackModifier(int iValue);
-	// Vox Deorum: a neighborhood side supplies the defense aura in place of the board
+	// a neighborhood side supplies the defense aura in place of the board
 	int getDefenseModifier(bool bQuick = false, const SCombatNeighborhood::Side* pSide = NULL) const;
 	void changeDefenseModifier(int iValue);
 
@@ -2026,7 +2028,7 @@ public:
 	int getFriendlyLandsAttackModifier() const;
 	void changeFriendlyLandsAttackModifier(int iChange);
 
-	// Vox Deorum: a neighborhood side supplies the outside-friendly-lands aura in place of the board
+	// a neighborhood side supplies the outside-friendly-lands aura in place of the board
 	int getOutsideFriendlyLandsModifier(const SCombatNeighborhood::Side* pSide = NULL) const;
 	void changeOutsideFriendlyLandsModifier(int iChange);
 
@@ -2401,7 +2403,7 @@ public:
 
 	bool CanStackUnitAtPlot(const CvPlot* pPlot) const;
 	int CountStackingUnitsAtPlot(const CvPlot* pPlot) const;
-	// Vox Deorum: the per-unit stacking rule, shared by CountStackingUnitsAtPlot and neighborhood records
+	// the per-unit stacking rule, shared by CountStackingUnitsAtPlot and neighborhood records
 	bool IsStackingConflict(const CvUnit* pLoopUnit, const CvPlot* pPlot) const;
 
 	template<typename Unit, typename Visitor>
@@ -3052,8 +3054,6 @@ private:
 	int m_iHomelandMoveSetTurn;
 
 	friend class CvLuaUnit;
-public:
-	AutoInvalidatedPointerList m_PointerList;
 };
 
 FDataStream& operator<<(FDataStream&, const CvUnit&);

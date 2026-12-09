@@ -5257,13 +5257,12 @@ bool CvPlayerPolicies::IsPolicyBranchUnlocked(PolicyBranchTypes eBranchType) con
 }
 
 /// Accessor: sets that a player has (or hasn't) unlocked eBranchType to pick Policies from
-// Vox Deorum: Preset branches can be unlocked without applying adoption effects.
 void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bool bNewValue, bool bRevolution, bool bApplyAdoptionEffects)
 {
 	PRECONDITION(eBranchType >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eBranchType < m_pPolicies->GetNumPolicyBranches(), "eIndex is expected to be within maximum bounds (invalid Index)");
 
-	// Vox Deorum: Track first adoption only when the branch changes from locked to unlocked.
+	// Adoption effects apply once, when the player first adopts an ideology
 	bool bFirstIdeologyAdoption = false;
 	if (IsPolicyBranchUnlocked(eBranchType) != bNewValue)
 	{
@@ -5293,7 +5292,6 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 			{
 				if (pkPolicyBranchInfo->IsPurchaseByLevel())
 				{
-					// Vox Deorum: Apply adoption effects after bookkeeping, and only for the player's first ideology.
 					bFirstIdeologyAdoption = !bRevolution && m_pPlayer->GetCulture()->GetTurnIdeologyAdopted() == -1;
 					// Vox Deorum: Finish the ideology wait before the adoption triggers any policy choices.
 					if (!bRevolution)
@@ -5376,7 +5374,7 @@ void CvPlayerPolicies::SetPolicyBranchUnlocked(PolicyBranchTypes eBranchType, bo
 		}
 	}
 
-	// Vox Deorum: Grant the reward and notify Lua once adoption bookkeeping is complete.
+	// Every first ideology adoption grants the trait reward and notifies Lua, whichever path chose it
 	if (bFirstIdeologyAdoption && bApplyAdoptionEffects)
 	{
 		int iPolicyGEorGM = m_pPlayer->GetPlayerTraits()->GetPolicyGEorGM();

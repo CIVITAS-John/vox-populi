@@ -98,6 +98,22 @@ namespace ExeApi
 	BYTE* g_cvCityVisSystem();
 	void cvCityVisSystem_RemoveWonder(void* pThis, const void* pHandle,
 		const int* piArtEntry);
+
+	// ---- cvTerrainSampler: the terrain's texel block pools; see
+	// CvExeAddresses.h. Main thread only.
+	BYTE* g_cvTerrainSampler();
+	DWORD cvTerrainSampler_WordBlocks();
+	DWORD cvTerrainSampler_ByteBlocks();
+	DWORD TerrainBlockPool_Size();
+	DWORD TerrainBlockPool_Capacity();
+	void TerrainBlockPool_ResizeWords(void* pPool, unsigned int uiBlocks);
+	void TerrainBlockPool_ResizeBytes(void* pPool, unsigned int uiBlocks);
+	DWORD TerrainBlockGrid_BlocksW();
+	DWORD TerrainBlockGrid_BlocksH();
+	DWORD TerrainBlockGrid_Entries();
+	DWORD TerrainBlockGrid_FreeHead();
+	DWORD TerrainBlockGrid_Live();
+	DWORD TerrainBlockGrid_Blocks();
 }
 
 #endif // CV_EXE_API_H

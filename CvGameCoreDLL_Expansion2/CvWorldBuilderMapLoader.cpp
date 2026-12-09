@@ -483,7 +483,7 @@ void SetPlayerInitialItems(CvPlayer& kGameplayPlayer, const CvWorldBuilderMap::P
 				if(ePolicyBranch != NO_POLICY_BRANCH_TYPE &&
 				        !pkPlayerPolicies->IsPolicyBranchUnlocked(ePolicyBranch))
 				{
-					// Vox Deorum: Restore preset branches without granting the adoption reward or calling the Lua hook.
+					// Restoring a preset branch is not an adoption, so skip the trait reward and Lua hook
 					pkPlayerPolicies->SetPolicyBranchUnlocked(ePolicyBranch, true, false, false /*bApplyAdoptionEffects*/);
 
 					// Also, unlock the free policy for the branch

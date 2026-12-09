@@ -637,7 +637,6 @@ void CvTacticalAI::FindTacticalTargets()
 						//barbarians do not attack civilians before the first city was founded.
 						if (!m_pPlayer->isBarbarian() || GET_PLAYER(pUnit->getOwner()).GetNumCitiesFounded() > 0)
 						{
-							// Vox Deorum: classify the current civilian rather than the previous target unit.
 							newTarget.SetUnitPtr(pUnit);
 							newTarget.SetTargetType(IsHighPriorityCivilianTarget(&newTarget) ? AI_TACTICAL_TARGET_HIGH_PRIORITY_CIVILIAN : AI_TACTICAL_TARGET_LOW_PRIORITY_CIVILIAN);
 							newTarget.SetAuxIntData(25);
@@ -2099,7 +2098,7 @@ void CvTacticalAI::PlotNavalEscortMoves()
 			if(pUnit->getDomainType() == DOMAIN_SEA && pUnit->IsCanAttack())
 			{
 				//any embarked unit close by?
-				int iMaxDist = pUnit->getMoves();
+				int iMaxDist = (pUnit->getMoves() + GD_INT_GET(MOVE_DENOMINATOR) - 1) / GD_INT_GET(MOVE_DENOMINATOR) + 1;
 				for (size_t i=0; i<vTargetUnits.size(); i++)
 				{
 					if (plotDistance(*pUnit->plot(),*vTargetUnits[i]->plot())<=iMaxDist)
@@ -2415,6 +2414,7 @@ void CvTacticalAI::ReviewUnassignedUnits()
 						if (pNewUnit)
 						{
 							pNewUnit->SetTurnProcessed(true);
+							continue;
 						}
 					}
 				}
@@ -3606,9 +3606,9 @@ bool CvTacticalAI::ExecuteSpotterMove(const vector<CvUnit*>& vUnits, CvPlot* pTa
 	for (unsigned int iI = 0; iI < m_CurrentAirSweepUnits.size(); iI++)
 	{
 		CvUnit* pUnit = m_pPlayer->getUnit(m_CurrentAirSweepUnits[iI].GetID());
-		for (int iI = 0; iI < NUM_DIRECTION_TYPES; iI++)
+		for (int iDir = 0; iDir < NUM_DIRECTION_TYPES; iDir++)
 		{
-			CvPlot* pAdjacentPlot = aPlotsToCheck[iI];
+			CvPlot* pAdjacentPlot = aPlotsToCheck[iDir];
 			if (pAdjacentPlot != NULL && pAdjacentPlot->isVisible(m_pPlayer->getTeam()))
 			{
 				if (pUnit && pUnit->canAirSweepAt(pAdjacentPlot->getX(), pAdjacentPlot->getY()))
@@ -8132,9 +8132,9 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 	bool bScoreReduction = false;
 
-	//AL_LOW, AL_MEDIUM, AL_HIGH, AL_BRAVEHEART
+	//AL_NONE, AL_LOW, AL_MEDIUM, AL_HIGH, AL_BRAVEHEART
 	//braveheart allows attacks for which you need luck to survive
-	int hpLimit[5] = {70,40,20,-5};
+	int hpLimit[5] = {100, 40, 20, 0, -5};
 
 	if (tactPlot->isEnemyCity()) //a plot can be both a city and a unit - in that case we would attack the city
 	{
@@ -8205,7 +8205,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 				float fRemainingTurnsOnCity = iPrevCityHitPoints / (max(iCityDamageDealt * fAggBias, pEnemyCity->getDamageTakenLastTurn() * 1.0f) + 1);
 				if (iPrevUnitHitPoints > 0)
 					// killing the garrisoned unit is also valuable
-					fRemainingTurnsOnCity = min(fRemainingTurnsOnCity, iPrevUnitHitPoints / (max(iGarrisonDamage + fAggBias, pEnemyUnit->GetDamageTakenLastTurn() * 1.0f) + 1));
+					fRemainingTurnsOnCity = min(fRemainingTurnsOnCity, iPrevUnitHitPoints / (max(iGarrisonDamage * fAggBias, pEnemyUnit->GetDamageTakenLastTurn() * 1.0f) + 1));
 
 				//if the city cannot heal, be even more aggressive
 				if (bBlockaded)
@@ -15306,6 +15306,8 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			bPostcondition = true;
 			break;
 		case A_USE_POWER:
+			bPrecondition = true;
+			bPostcondition = true;
 			if (eOrdo != NO_BUILD && pUnit->canBuild(pUnit->plot(), eOrdo))
 				pUnit->PushMission(CvTypes::getMISSION_BUILD(), eOrdo);
 			else if (eIsibaya != NO_BUILD && pUnit->canBuild(pUnit->plot(), eIsibaya))
@@ -15588,6 +15590,7 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	return true;
 }
 
+// Clears the search state and optionally releases stored position data.
 void CvTactPosStorage::reset(bool bHard)
 { 
 	//this is normally enough
@@ -15596,6 +15599,7 @@ void CvTactPosStorage::reset(bool bHard)
 	dangerCache.clear();
 	// Vox Deorum: the neighborhood cache holds unit facts and auras for one search
 	neighborhoodCache.clear();
+	releasePlacement();
 
 	//in a hard reset we recreate all stl containers from scratch
 	//because their capacity tends to increase over time otherwise

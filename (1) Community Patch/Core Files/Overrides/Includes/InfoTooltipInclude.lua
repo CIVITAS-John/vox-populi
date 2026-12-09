@@ -3503,8 +3503,16 @@ function GetHelpTextForBuilding(eBuilding, bExcludeName, _, bNoMaintenance, pCit
 		local kResourceInfo = GameInfo.Resources[row.ResourceType];
 		table.insert(tReqResources, string.format("%s %s", kResourceInfo.IconString, L(kResourceInfo.Description)));
 	end
-	if next(tReqResources) then
+	local tReqImprovements = {};
+	for row in GameInfo.Building_LocalImprovementOrs{BuildingType = kBuildingInfo.Type} do
+		table.insert(tReqImprovements, L(GameInfo.Improvements[row.ImprovementType].Description));
+	end
+	if next(tReqResources) and next(tReqImprovements) then
+		AddTooltip(tReqLines, "TXT_KEY_PRODUCTION_BUILDING_LOCAL_RESOURCE_OR_IMPROVEMENT_OR", table.concat(tReqResources, ", "), table.concat(tReqImprovements, ", "));
+	elseif next(tReqResources) then
 		AddTooltip(tReqLines, "TXT_KEY_PRODUCTION_BUILDING_LOCAL_RESOURCE_OR", table.concat(tReqResources, ", "));
+	elseif next(tReqImprovements) then
+		AddTooltip(tReqLines, "TXT_KEY_PRODUCTION_BUILDING_LOCAL_IMPROVEMENT_OR", table.concat(tReqImprovements, ", "));
 	end
 	tReqResources = {};
 	for row in GameInfo.Building_LocalResourceAnds{BuildingType = kBuildingInfo.Type} do
@@ -4143,12 +4151,12 @@ function GetHelpTextForBuilding(eBuilding, bExcludeName, _, bNoMaintenance, pCit
 	end
 
 	if bBoostedYields or bBoostedModifiers or bBoostedHappiness then
-		local tProjectedLines = {}
+		local tProjectedLines = {};
 		if bBoostedYields then
 			AddTooltipSimpleYieldBoostTable(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_CHANGE", tProjectedYields);
 		end
 		if bBoostedModifiers then
-			AddTooltipSimpleYieldBoostTable(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_MODIFIER", tProjectedModifiers);
+			AddTooltipSimpleYieldModifierTable(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_MODIFIER", tProjectedModifiers);
 		end
 		if bBoostedHappiness then
 			AddTooltipNonZeroSigned(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_HAPPINESS", iHappinessTotal);

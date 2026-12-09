@@ -276,7 +276,7 @@ int CvAIOperation::GetGatherTolerance(CvArmyAI* pArmy, CvPlot* pPlot) const
 
 	// Find out how many units are trying to gather
 	int iNumUnits = pArmy->GetNumSlotsFilled();
-	int iRange = (iNumUnits < 5) ? 4 : 3;
+	int iRange = (iNumUnits < 5) ? 4 : 3; // FIXME: should be ? 3 : 4, but needs AI testing (see #13711)
 
 	//naval needs more space without ocean travel.
 	if (IsNavalOperation() && !GET_PLAYER(pArmy->GetOwner()).CanCrossOcean())
@@ -537,7 +537,7 @@ int CvAIOperation::GrabUnitsFromTheReserves(CvPlot* pMusterPlot, CvPlot* pTarget
 			if (!vUnfriendlyMajors.empty())
 			{
 				if (pLoopUnit->getDomainType() == DOMAIN_LAND && TacticalAIHelpers::IsPlayerCitadel(pLoopUnit->plot(), pLoopUnit->getOwner()) && pLoopUnit->plot()->IsBorderLand(pLoopUnit->getOwner(), vUnfriendlyMajors))
-					iExtraScore += 42;
+					iExtraScore -= 42;
 			}
 
 			choices.push_back(OptionWithScore<int>(pLoopUnit->GetID(), 10000 + pLoopUnit->GetPower() + iExtraScore - iTurnsToReachCheckpoint * 30));
@@ -793,7 +793,7 @@ CvArmyAI* CvAIOperation::PrepareMove(SAIOperationMoveStart& start)
 		return NULL;
 	}
 
-	float fOldVarX, fOldVarY;
+	float fOldVarX = 0.f, fOldVarY = 0.f;
 	CvPlot* pOldCOM = pThisArmy->GetCenterOfMass(false,&fOldVarX,&fOldVarY);
 	start.pCenter = pOldCOM;
 	start.fVarX = pOldCOM ? fOldVarX : 0.0f;
@@ -823,6 +823,8 @@ bool CvAIOperation::Move()
 	case ARMY_TYPE_COMBINED:
 		GET_PLAYER(m_eOwner).GetTacticalAI()->PlotArmyMovesCombat(pThisArmy);
 		break;
+	case ARMY_TYPE_AIR:
+		break;
 	default:
 		return false;
 	}
@@ -843,10 +845,10 @@ bool CvAIOperation::FinishMove(CvArmyAI* pThisArmy, const SAIOperationMoveStart&
 	//exclude rapid response ops etc
 	if (pThisArmy->GetNumSlotsFilled()>3)
 	{
-		float fNewVarX, fNewVarY;
+		float fNewVarX = 0.f, fNewVarY = 0.f;
 		//center of mass should be moving
 		CvPlot* pNewCOM = pThisArmy->GetCenterOfMass(false, &fNewVarX, &fNewVarY);
-		if (pNewCOM == start.pCenter && fNewVarX >= max(5.f, start.fVarX) && fNewVarY >= max(5.f, start.fVarY))
+		if (pNewCOM && pNewCOM == start.pCenter && fNewVarX >= max(5.f, start.fVarX) && fNewVarY >= max(5.f, start.fVarY))
 		{
 			OutputDebugString(CvString::format("Warning: Operation %d with army at (%d,%d) not making movement progress!\n", m_iID, pNewCOM->getX(), pNewCOM->getY()).c_str());
 		}
@@ -2635,7 +2637,7 @@ void CvAIOperationCityAttackNaval::Init(CvCity* pTarget, CvCity* pMuster)
 		}
 	}
 
-	if(pMuster == NULL || !pMuster->isCoastal())
+	if(pTarget != NULL && (pMuster == NULL || !pMuster->isCoastal()))
 	{
 		pMuster = OperationalAIHelpers::GetClosestFriendlyCoastalCity(m_eOwner,pTarget->plot(), 1);
 	}
@@ -2805,9 +2807,10 @@ bool CvAIOperationNukeAttack::CheckTransitionToNextStage()
 								CvPlot* pFleePlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 								if (plotDistance(*pFleePlot, *pTargetPlot) > iBlastRadius)
 								{
-									if (!pBestPlot || iBestDanger < pLoopUnit->GetDanger(pFleePlot))
+									int iFleeDanger = pLoopUnit->GetDanger(pFleePlot);
+									if (!pBestPlot || iFleeDanger < iBestDanger)
 									{
-										iBestDanger = pLoopUnit->GetDanger(pLoopPlot);
+										iBestDanger = iFleeDanger;
 										pBestPlot = pFleePlot;
 									}
 								}
@@ -3302,7 +3305,7 @@ CvPlot* OperationalAIHelpers::FindClosestBarbarianCamp(PlayerTypes ePlayer, CvPl
 				{
 					//check if we can go there, some camps are remote in mountains or behind foreign territory
 					SPathFinderUserData data(ePlayer, PT_ARMY_LAND, BARBARIAN_PLAYER, 23);
-					SPath path = GC.GetStepFinder().GetPath(pLoopCity->plot(), pBestPlot, data);
+					SPath path = GC.GetStepFinder().GetPath(pLoopCity->plot(), pPlot, data);
 					if (!!path)
 					{
 						pBestPlot = pPlot;

@@ -3084,7 +3084,7 @@ void CvEconomicAI::DoHurry()
 	iTreasuryBuffer *= GC.getGame().getGameSpeedInfo().getGoldPercent();
 	iTreasuryBuffer /= 100;
 	// ... and era
-	iTreasuryBuffer *= m_pPlayer->GetCurrentEra();
+	iTreasuryBuffer *= static_cast<int>(m_pPlayer->GetCurrentEra());  // Intentionally set to 0 in Ancient Era (no reason to conserve gold)
 
 	CvTreasury* pTreasury = m_pPlayer->GetTreasury();
 	int iOurGold = pTreasury->GetGold();
@@ -3093,7 +3093,7 @@ void CvEconomicAI::DoHurry()
 	// In debt? Be more careful
 	if (iGPT < 0)
 	{
-		iTreasuryBuffer += 10 * iGPT;
+		iTreasuryBuffer -= 10 * iGPT;
 	}
 	else
 	{
@@ -3412,7 +3412,7 @@ void CvEconomicAI::DoPlotPurchases()
 	iTreasuryBuffer *= GC.getGame().getGameSpeedInfo().getGoldPercent();
 	iTreasuryBuffer /= 100;
 	// ... and era
-	iTreasuryBuffer *= m_pPlayer->GetCurrentEra();
+	iTreasuryBuffer *= static_cast<int>(m_pPlayer->GetCurrentEra()); // Intentionally set to 0 in Ancient Era (no reason to conserve gold)
 
 	CvTreasury* pTreasury = m_pPlayer->GetTreasury();
 	//Let's check our average income over five-turn periods
@@ -3420,7 +3420,7 @@ void CvEconomicAI::DoPlotPurchases()
 	// In debt? Be more careful
 	if (iGPT < 0)
 	{
-		iTreasuryBuffer += 10 * iGPT;
+		iTreasuryBuffer -= 10 * iGPT;
 	}
 	else
 	{
@@ -4131,7 +4131,7 @@ CvUnit* CvEconomicAI::FindSettlerToScrap(bool bMayBeInOperation)
 
 		if (pLoopUnit->getDomainType() == DOMAIN_LAND && pLoopUnit->isFound() && !pLoopUnit->IsFoundAbroad() && !pLoopUnit->IsCombatUnit() && !pLoopUnit->IsGreatPerson())
 		{
-			if (bMayBeInOperation || pLoopUnit->getArmyID()!=-1)
+			if (bMayBeInOperation || pLoopUnit->getArmyID() == -1)
 				return pLoopUnit;
 		}
 	}
@@ -5741,10 +5741,10 @@ bool EconomicAIHelpers::IsTestStrategy_IslandStart(EconomicAIStrategyTypes eStra
 					if(pLoopPlot->isCoastalLand())
 					{
 						iCoastalTiles++;
-					}
-					if(pLoopPlot->isRevealed(pPlayer->getTeam()))
-					{
-						iRevealedCoastalTiles++;
+						if(pLoopPlot->isRevealed(pPlayer->getTeam()))
+						{
+							iRevealedCoastalTiles++;
+						}
 					}
 				}
 			}

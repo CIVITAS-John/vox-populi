@@ -50,7 +50,7 @@
 					<Label Offset="0,8" Font="TwCenMT20" Anchor="C,B" String="{TXT_KEY_VO_VASSAL_BENEFITS}"/>
 				</Box>
 				<Box Anchor ="L,B" Offset="0,0" Size="260,232" Color="255,255,255,0" ID="VassalBenefitsBox">
-					<Label Anchor="L,C" Offset="4,0" ID="VassalBenefits" ColorSet="Beige_Black_Alpha" Font="TwCenMT16" FontStyle="Shadow"/>
+					<Label Anchor="L,C" Offset="4,-8" ID="VassalBenefits" ColorSet="Beige_Black_Alpha" Font="TwCenMT16" FontStyle="Shadow"/>
 				</Box>
 				
 				<!-- Vassal Description -->

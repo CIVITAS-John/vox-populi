@@ -541,6 +541,8 @@ CvUnit::~CvUnit()
 		CvInterfacePtr<ICvUnit1> pDllUnit(new CvDllUnit(this));
 		gDLL->GameplayUnitDestroyed(pDllUnit.get());
 	}
+	
+	SCRIPTING_UID_INVALIDATE_NOW();
 
 	if (m_iMapLayer != DEFAULT_UNIT_MAP_LAYER)
 		GC.getMap().plotManager().RemoveUnit(GetIDInfo(), m_iX, m_iY, m_iMapLayer);
@@ -1132,7 +1134,6 @@ void CvUnit::initWithNameOffset(int iID, UnitTypes eUnit, int iNameOffset, UnitA
 	if(getOwner() == GC.getGame().getActivePlayer())
 	{
 		DLLUI->setDirty(GameData_DIRTY_BIT, true);
-		kPlayer.GetUnitCycler().AddUnit(GetID());
 	}
 
 	// Message for World Unit being born
@@ -2577,7 +2578,6 @@ void CvUnit::kill(bool bDelay, PlayerTypes ePlayer /*= NO_PLAYER*/)
 	}
 
 	DLLUI->RemoveFromSelectionList(pDllThisUnit.get());
-	kPlayer.GetUnitCycler().RemoveUnit(GetID());
 
 	// Killing a unit while in combat is not something we really expect to happen.
 	// It is *mostly* safe for it to happen, but combat systems must be able to gracefully handle the disapperance of a unit.
@@ -16350,7 +16350,7 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 	if (pFromPlot == NULL)
 		pFromPlot = plot();
 
-	// Vox Deorum: this unit's side of the neighborhood record, if one is given
+	// this unit's side of the neighborhood record, if one is given
 	const SCombatNeighborhood::Side* pSide = pNeighborhood ? &pNeighborhood->sides[bAttacking ? SCombatNeighborhood::ATTACKER : SCombatNeighborhood::DEFENDER] : NULL;
 
 	// Generic combat bonus
@@ -16409,7 +16409,7 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 		iModifier += GetCombatModPerLevel() * (getLevel() - 1);
 	}
 
-	// Vox Deorum: a neighborhood record supplies every term that depends on other units, whatever the flags say, and
+	// a neighborhood record supplies every term that depends on other units, whatever the flags say, and
 	// the fixed board terms run as in full rules. The Great General is left to the caller.
 	if (pSide)
 	{
@@ -16515,7 +16515,7 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 			iModifier += getFriendlyLandsModifier();
 
 			// Founder Belief bonus
-			// Vox Deorum: a neighborhood record turns fixed board terms on
+			// a neighborhood record turns fixed board terms on
 			CvCity* pPlotCity = (bQuickAndDirty && !pNeighborhood) ? NULL : pBattlePlot->getOwningCity();
 			if(pPlotCity)
 			{
@@ -16551,7 +16551,7 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 				}
 			}
 			// Founder Belief bonus
-			// Vox Deorum: a neighborhood record turns fixed board terms on
+			// a neighborhood record turns fixed board terms on
 			CvCity* pPlotCity = (bQuickAndDirty && !pNeighborhood) ? NULL : pBattlePlot->getOwningCity();
 			if(pPlotCity)
 			{
@@ -16694,10 +16694,7 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 
 //	--------------------------------------------------------------------------------
 /// What is the max strength of this Unit when attacking?
-
-
-
-int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot, const CvUnit* pDefender,
+int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot, const CvUnit* pDefender, 
 								bool bIgnoreUnitAdjacencyBoni, bool bQuickAndDirty, int iAssumeExtraDamage, int iAssumeExtraOtherDamage,
 								const SCombatNeighborhood* pNeighborhood) const
 {
@@ -16724,7 +16721,7 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 	iModifier += GetStrengthThisTurnFromPreviousSamePromotionAttacks();
 
 	// Adjacent Friendly military Unit? (attack mod only)
-	// Vox Deorum: from the neighborhood record if one is given
+	// from the neighborhood record if one is given
 	if (pNeighborhood)
 	{
 		if (pFromPlot != NULL)
@@ -16758,7 +16755,7 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 			iModifier += cityAttackModifier();
 
 			// City is blockaded
-			// Vox Deorum: a caller with a neighborhood record applies blockade and sappers itself
+			// a caller with a neighborhood record applies blockade and sappers itself
 			if (!bQuickAndDirty && !pNeighborhood && pToPlot->getPlotCity()->IsBlockadedWaterAndLand())
 				iModifier += max(0, /*0 in CP, 20 in VP*/ GD_INT_GET(BLOCKADED_CITY_ATTACK_MODIFIER));
 
@@ -16832,7 +16829,7 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 			}
 
 			// Flanking
-			// Vox Deorum: from the neighborhood record if one is given
+			// from the neighborhood record if one is given
 			if (pNeighborhood)
 			{
 				iModifier += CvPlot::GetFlankingBonusFromCounts(this, pDefender, pNeighborhood->sides[SCombatNeighborhood::ATTACKER].iFlankCount,
@@ -16894,7 +16891,7 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 			iModifier += attackBelow50HealthModifier();
 
 		//Heavy charge without escape
-		// Vox Deorum: the neighborhood record knows the retreat tiles of the planned board
+		// the neighborhood record knows the retreat tiles of the planned board
 		if (IsCanHeavyCharge() && (pNeighborhood ? pNeighborhood->bDefenderTrapped : pDefender->GetNumFallBackPlotsAvailable(*this) == 0))
 		{
 			if (MOD_ATTRITION)
@@ -16941,7 +16938,7 @@ int CvUnit::GetMaxDefenseStrength(const CvPlot* pInPlot, const CvUnit* pAttacker
 	int iModifier = GetGenericMeleeStrengthModifier(pAttacker, pInPlot, false, false, pFromPlot, bQuickAndDirty, pNeighborhood);
 
 	// Generic Defense Bonus
-	// Vox Deorum: the defense aura comes from the neighborhood record if one is given
+	// the defense aura comes from the neighborhood record if one is given
 	iModifier += getDefenseModifier(bQuickAndDirty, pNeighborhood ? &pNeighborhood->sides[SCombatNeighborhood::DEFENDER] : NULL);
 
 	// Fortification
@@ -16958,7 +16955,7 @@ int CvUnit::GetMaxDefenseStrength(const CvPlot* pInPlot, const CvUnit* pAttacker
 	iModifier += GET_PLAYER(getOwner()).GetCombatDefenseBonusFromMonopolies(getDomainType());
 
 	// Adjacent Friendly military Unit? (defense mod only)
-	// Vox Deorum: from the neighborhood record if one is given
+	// from the neighborhood record if one is given
 	if (pNeighborhood)
 	{
 		if (pInPlot != NULL)
@@ -17032,7 +17029,7 @@ int CvUnit::GetMaxDefenseStrength(const CvPlot* pInPlot, const CvUnit* pAttacker
 			iModifier += GetTerrainModifierDefense(TERRAIN_HILL);
 
 		// Flanking
-		// Vox Deorum: from the neighborhood record if one is given
+		// from the neighborhood record if one is given
 		if (pFromPlot && !bFromRangedAttack && pNeighborhood)
 			iModifier += CvPlot::GetFlankingBonusFromCounts(this, pAttacker, pNeighborhood->sides[SCombatNeighborhood::DEFENDER].iFlankCount,
 				pNeighborhood->sides[SCombatNeighborhood::ATTACKER].iFlankCount, pNeighborhood->sides[SCombatNeighborhood::DEFENDER].iFlankSupport);
@@ -17179,7 +17176,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 	if (pMyPlot == NULL)
 		pMyPlot = plot();
 
-	// Vox Deorum: this unit's side of the neighborhood record, if one is given
+	// this unit's side of the neighborhood record, if one is given
 	const SCombatNeighborhood::Side* pSide = pNeighborhood ? &pNeighborhood->sides[bAttacking ? SCombatNeighborhood::ATTACKER : SCombatNeighborhood::DEFENDER] : NULL;
 
 	if (pOtherPlot == NULL)
@@ -17221,7 +17218,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 		iModifier += GetUnhappinessCombatPenalty();
 	}
 
-	// Vox Deorum: a neighborhood record supplies every term that depends on other units, whatever the flags say, and
+	// a neighborhood record supplies every term that depends on other units, whatever the flags say, and
 	// the fixed board terms run as in full rules. The Great General is left to the caller.
 	if (pSide)
 	{
@@ -17360,7 +17357,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 		{
 
 			// Flanking
-			// Vox Deorum: from the neighborhood record if one is given
+			// from the neighborhood record if one is given
 			if (IsRangedFlankAttack() && pNeighborhood)
 			{
 				iModifier += CvPlot::GetFlankingBonusAtRangeFromCount(this, pOtherUnit, pNeighborhood->sides[SCombatNeighborhood::ATTACKER].iFlankCount, pNeighborhood->sides[SCombatNeighborhood::ATTACKER].iFlankSupport);
@@ -17452,7 +17449,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 				iModifier += getFriendlyLandsAttackModifier();
 
 			// Founder Belief bonus
-			// Vox Deorum: a neighborhood record turns fixed board terms on
+			// a neighborhood record turns fixed board terms on
 			CvCity* pPlotCity = (bQuickAndDirty && !pNeighborhood) ? NULL : pTargetPlot->getOwningCity();
 			if (pPlotCity)
 			{
@@ -17475,7 +17472,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			iModifier += getOutsideFriendlyLandsModifier(pSide);
 
 			// Founder Belief bonus (this must be a city controlled by an enemy)
-			// Vox Deorum: a neighborhood record turns fixed board terms on
+			// a neighborhood record turns fixed board terms on
 			CvCity* pPlotCity = (bQuickAndDirty && !pNeighborhood) ? NULL : pTargetPlot->getOwningCity();
 			if (pPlotCity)
 			{
@@ -17495,7 +17492,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			}
 		}
 
-		if (pOtherUnit != NULL && getDomainType() == DOMAIN_LAND && !bQuickAndDirty)
+		if (pOtherUnit != NULL && getDomainType() == DOMAIN_LAND && !bQuickAndDirty && !pNeighborhood)
 		{
 			if (!pOtherUnit->isBarbarian() && !GET_PLAYER(pOtherUnit->getOwner()).isMinorCiv() && pOtherUnit->getOwner() != NO_PLAYER)
 			{
@@ -17714,7 +17711,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			iModifier += cityAttackModifier();
 
 			// City is blockaded?
-			// Vox Deorum: a caller with a neighborhood record applies blockade and sappers itself
+			// a caller with a neighborhood record applies blockade and sappers itself
 			if (!pNeighborhood && pCity->IsBlockadedWaterAndLand())
 				iModifier += max(0, /*0 in CP, 20 in VP*/ GD_INT_GET(BLOCKADED_CITY_ATTACK_MODIFIER));
 
@@ -17954,7 +17951,7 @@ int CvUnit::GetRangeCombatDamage(const CvUnit* pDefender, const CvCity* pCity, i
 	else if (pDefender)
 	{
 		//extra damage with special promotion
-		// Vox Deorum: the neighborhood record knows the retreat tiles of the planned board
+		// the neighborhood record knows the retreat tiles of the planned board
 		if (GetMoraleBreakChance() != 0 && (pNeighborhood ? pNeighborhood->bDefenderTrapped : pDefender->GetNumFallBackPlotsAvailable(*this) == 0))
 			iDamage = (iDamage * 150) / 100;
 
@@ -20061,7 +20058,7 @@ void CvUnit::changeAttackModifier(int iValue)
 int CvUnit::getDefenseModifier(bool bQuick, const SCombatNeighborhood::Side* pSide) const
 {
 	VALIDATE_OBJECT();
-	// Vox Deorum: the side's defense aura in place of the board
+	// the side's defense aura in place of the board
 	if (pSide)
 		return MOD_API_AREA_EFFECT_PROMOTIONS ? m_iDefenseModifier + pSide->iGiveDefense : m_iDefenseModifier;
 	if (!bQuick && MOD_API_AREA_EFFECT_PROMOTIONS)
@@ -20736,7 +20733,7 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 									{
 										bool bDoCapture = false;
 										bool bDoEvade = false;
-										// Vox Deorum: Community Patch compares withdrawal speed with the attacker's movement on arrival.
+										// Community Patch compares withdrawal speed with the attacker's movement on arrival.
 										if (pLoopUnit->IsCivilianUnit() && pLoopUnit->CheckWithdrawal(*this, bFlipEmbarked ? baseMoves(bDestinationEmbarked) : -1) && pLoopUnit->DoFallBack(*this, true))
 										{
 											bDoEvade = true;
@@ -20865,7 +20862,7 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 		}
 	}
 
-	// Vox Deorum: capture callbacks can change sight. Flip only after removing sight from the old plot.
+	// capture callbacks can change sight. Flip only after removing sight from the old plot.
 	if (bFlipEmbarked)
 		setEmbarked(bDestinationEmbarked);
 
@@ -22304,8 +22301,7 @@ void CvUnit::changeExperienceTimes100(int iChangeTimes100, int iMax, bool bFromC
 					{
 						setHasPromotion(eNewPromotion, true);
 
-						if (MOD_EVENTS_UNIT_UPGRADES)
-							GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitPromoted, getOwner(), GetID(), eNewPromotion);
+						GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitPromoted, getOwner(), GetID(), eNewPromotion);
 
 						if (kPlayer.GetID() == GC.getGame().getActivePlayer())
 						{
@@ -24316,7 +24312,7 @@ int CvUnit::GetGiveDefenseModToUnit() const
 		return 0;
 	}
 
-	// Vox Deorum: the eligibility rules live in ResolveGiveAuras, shared with neighborhood records
+	// the eligibility rules live in ResolveGiveAuras, shared with neighborhood records
 	SGiveAuras auras;
 	ResolveGiveAuras(plot(), auras);
 	return auras.iDefense;
@@ -24471,7 +24467,7 @@ int CvUnit::GetGiveOutsideFriendlyLandsModifierToUnit() const
 		return 0;
 	}
 
-	// Vox Deorum: the eligibility rules live in ResolveGiveAuras, shared with neighborhood records
+	// the eligibility rules live in ResolveGiveAuras, shared with neighborhood records
 	SGiveAuras auras;
 	ResolveGiveAuras(plot(), auras);
 	return auras.iOutsideLands;
@@ -24827,7 +24823,6 @@ bool CvUnit::IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassR
 			if (pLoopPlot == NULL)
 				continue;
 
-			// Vox Deorum: query the placement without copying units; the live path walks the plot in place.
 			if (pPlacement)
 			{
 				if (pPlacement->hasUnitClassAt(pLoopPlot, eUnitClass, this))
@@ -25660,7 +25655,7 @@ void CvUnit::changeFriendlyLandsAttackModifier(int iChange)
 int CvUnit::getOutsideFriendlyLandsModifier(const SCombatNeighborhood::Side* pSide) const
 {
 	VALIDATE_OBJECT();
-	// Vox Deorum: the side's outside-friendly-lands aura in place of the board
+	// the side's outside-friendly-lands aura in place of the board
 	if (pSide)
 		return MOD_API_AREA_EFFECT_PROMOTIONS ? m_iOutsideFriendlyLandsModifier + pSide->iGiveOutsideLands : m_iOutsideFriendlyLandsModifier;
 	if (MOD_API_AREA_EFFECT_PROMOTIONS)
@@ -28067,107 +28062,40 @@ bool CvUnit::canAcquirePromotion(PromotionTypes ePromotion) const
 		}
 	}
 
-	// OR prereqs
-	bool bLacksOrPrereq = false;
-
-	PromotionTypes ePromotion1 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion1();
-	if(ePromotion1 != NO_PROMOTION)
+	// OR prerequisites
+	bool bHasOrPrereq = false;
+	bool bMeetsOrPrereq = false;
+	
+	PromotionTypes eOrPromotions[] =
 	{
-		if(!isHasPromotion(ePromotion1))
-			bLacksOrPrereq = true;
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion1(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion2(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion3(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion4(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion5(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion6(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion7(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion8(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion9()
+	};
+	
+	for(int i = 0; i < 9; i++)
+	{
+	    if(eOrPromotions[i] != NO_PROMOTION)
+	    {
+	        bHasOrPrereq = true;
+	
+	        if(isHasPromotion(eOrPromotions[i]))
+	        {
+	            bMeetsOrPrereq = true;
+	            break;
+	        }
+	    }
 	}
-
-	// OR Promotion 2
-	if(bLacksOrPrereq)
+	
+	if(bHasOrPrereq && !bMeetsOrPrereq)
 	{
-		PromotionTypes ePromotion2 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion2();
-		if(ePromotion2 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion2))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 3
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion3 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion3();
-		if(ePromotion3 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion3))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 4
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion4 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion4();
-		if(ePromotion4 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion4))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 5
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion5 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion5();
-		if(ePromotion5 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion5))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 6
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion6 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion6();
-		if(ePromotion6 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion6))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 7
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion7 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion7();
-		if(ePromotion7 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion7))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 8
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion8 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion8();
-		if(ePromotion8 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion8))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 9
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion9 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion9();
-		if(ePromotion9 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion9))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	if(bLacksOrPrereq)
-	{
-		return false;
+	    return false;
 	}
 
 	if(pkPromotionInfo->GetTechPrereq() != NO_TECH)
@@ -29742,7 +29670,7 @@ int CvUnit::CountStackingUnitsAtPlot(const CvPlot* pPlot) const
 		const CvUnit*  pLoopUnit = GetPlayerUnit(*pUnitNode);
 		pUnitNode = pPlot->nextUnitNode(pUnitNode);
 
-		// Vox Deorum: the per-unit rule lives in IsStackingConflict, shared with neighborhood records
+		// the per-unit rule lives in IsStackingConflict, shared with neighborhood records
 		if (IsStackingConflict(pLoopUnit, pPlot))
 			iNumUnitsOfSameType++;
 	}
@@ -29750,7 +29678,7 @@ int CvUnit::CountStackingUnitsAtPlot(const CvPlot* pPlot) const
 	return iNumUnitsOfSameType;
 }
 
-// Vox Deorum: whether pLoopUnit on pPlot takes up a stacking slot this unit would need there
+// whether pLoopUnit on pPlot takes up a stacking slot this unit would need there
 bool CvUnit::IsStackingConflict(const CvUnit* pLoopUnit, const CvPlot* pPlot) const
 {
 	if (pLoopUnit == NULL || pLoopUnit->isDelayedDeath())

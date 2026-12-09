@@ -132,6 +132,8 @@ bool CvDllDatabaseUtility::CacheGameDatabaseData()
 	// Packages that can replace this mod's tables, for the database error report
 	CvDatabaseUtility::LogContentPackages();
 
+	LogStrategicViewIconLimits();
+
 	//HACK Legacy 'FindInfoByType' support.
 	//In order to support the legacy code still using the old infos system,
 	//all of the id/type pairs must be added to gc.m_infosMap
@@ -528,7 +530,7 @@ void CvDllDatabaseUtility::DatabaseRemapper()
 }
 
 //------------------------------------------------------------------------------
-// Vox Deorum: REFERENCES Parent without a column list names the parent's primary key.
+// REFERENCES Parent without a column list names the parent's primary key.
 static std::string GetForeignKeyParentColumn(Database::Connection& kDB, Database::Results& kForeignKey, const std::string& strParent)
 {
 	const char* szColumn = kForeignKey.GetText(4);
@@ -548,7 +550,8 @@ static std::string GetForeignKeyParentColumn(Database::Connection& kDB, Database
 }
 
 //------------------------------------------------------------------------------
-// The checks and Database.log lines of Database::Connection::ValidateFKConstraints, with one change: a parent
+// The checks and Database.log lines of Database::Connection::ValidateFKConstraints, with two changes: the lines
+// name the parent's column, as a reference without one checks the primary key and not the Type, and a parent
 // that is not a table of the main database (the localization views such as Language_en_US) is copied once
 // into an indexed temp table. Checked against the view itself, SQLite rebuilds the view's index for every
 // foreign key that points at it, which was most of the time the check took.
@@ -580,7 +583,7 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 			while (kForeignKeys.Step())
 			{
 				const std::string strParent = kForeignKeys.GetText(2);
-				// Vox Deorum: only an explicitly named column can refer to a view.
+				// only an explicitly named column can refer to a view.
 				const char* szColumn = kForeignKeys.GetText(4);
 				if (szColumn && *szColumn && !std::binary_search(vSortedTables.begin(), vSortedTables.end(), strParent))
 					mapParentCopies[strParent + "." + szColumn] = std::string();
@@ -624,16 +627,17 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 		{
 			const std::string strParent = kForeignKeys.GetText(2);
 			const std::string strFrom = kForeignKeys.GetText(3);
-			std::string strCheckTable = strParent;
-			std::string strCheckColumn = GetForeignKeyParentColumn(kDB, kForeignKeys, strParent);
-			if (strCheckColumn.empty())
+			const std::string strParentColumn = GetForeignKeyParentColumn(kDB, kForeignKeys, strParent);
+			if (strParentColumn.empty())
 			{
 				sprintf_s(szMessage, "Cannot resolve the parent column for foreign key %s(%s).", szTable, strFrom.c_str());
 				kDB.LogError(szMessage);
 				bValid = false;
 				continue;
 			}
-			std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.find(strParent + "." + strCheckColumn);
+			std::string strCheckTable = strParent;
+			std::string strCheckColumn = strParentColumn;
+			std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.find(strParent + "." + strParentColumn);
 			if (itCopy != mapParentCopies.end() && !itCopy->second.empty())
 			{
 				strCheckTable = "temp." + itCopy->second;
@@ -656,8 +660,10 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 			while (kInvalid.Step())
 			{
 				bValid = false;
-				sprintf_s(szMessage, "Invalid Reference on %s.%s - \"%s\" does not exist in %s", szTable, szFrom, kInvalid.GetText(0), strParent.c_str());
-				kDB.LogError(szMessage);
+				// the value can have any length (a text written where a text key belongs), so don't use szMessage
+				const std::string strMessage = std::string("Invalid Reference on ") + szTable + "." + strFrom + " - \"" + kInvalid.GetText(0)
+					+ "\" does not exist in " + strParent + "(" + strParentColumn + ")";
+				kDB.LogError(strMessage.c_str());
 			}
 		}
 	}
@@ -673,6 +679,55 @@ static bool ValidateFKConstraints(Database::Connection& kDB)
 
 	kDB.LogMessage(bValid ? "Passed Validation." : "Failed Validation.");
 	return bValid;
+}
+
+//------------------------------------------------------------------------------
+// The strategic view has room for 64 resource, 64 improvement and 32 feature icons. It gives each ArtDefine_StrategicView row
+// of these types one, in the order of the query below (a resource row only if its type is also a landmark type), and a row
+// past the room draws no icon. Log the counts and name those rows, so a mod that adds art can see why an icon is missing.
+void CvDllDatabaseUtility::LogStrategicViewIconLimits()
+{
+	struct StrategicViewTileType
+	{
+		const char* szTileType;
+		int iMaxIcons;
+	};
+	static const StrategicViewTileType aTileTypes[] = { { "Resource", 64 }, { "Improvement", 64 }, { "Feature", 32 } };
+
+	std::set<std::string> landmarkTypes;
+	Database::Results kLandmarks;
+	if (DB.Execute(kLandmarks, "SELECT Type FROM ArtDefine_LandmarkTypes"))
+	{
+		while (kLandmarks.Step())
+			landmarkTypes.insert(kLandmarks.GetText(0));
+	}
+
+	for (size_t i = 0; i < sizeof(aTileTypes) / sizeof(aTileTypes[0]); i++)
+	{
+		const bool bLandmarkTypesOnly = strcmp(aTileTypes[i].szTileType, "Resource") == 0;
+		int iIcons = 0;
+		std::vector<std::string> vPastRoom;
+		Database::Results kRows;
+		// The same query as the game's, so the rows come in the same order
+		if (DB.Execute(kRows, "Select StrategicViewType, Asset from ArtDefine_StrategicView where TileType = ?"))
+		{
+			kRows.Bind(1, aTileTypes[i].szTileType);
+			while (kRows.Step())
+			{
+				const char* szType = kRows.GetText(0);
+				if (bLandmarkTypesOnly && landmarkTypes.find(szType) == landmarkTypes.end())
+					continue;
+				if (iIcons >= aTileTypes[i].iMaxIcons)
+					vPastRoom.push_back(szType);
+				iIcons++;
+			}
+		}
+		CUSTOMLOG("Strategic view %s icons: %d of %d", aTileTypes[i].szTileType, iIcons, aTileTypes[i].iMaxIcons);
+		for (std::vector<std::string>::const_iterator it = vPastRoom.begin(); it != vPastRoom.end(); ++it)
+		{
+			CUSTOMLOG("  no room, draws no icon: %s", it->c_str());
+		}
+	}
 }
 
 //------------------------------------------------------------------------------

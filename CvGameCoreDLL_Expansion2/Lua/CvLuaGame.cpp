@@ -32,7 +32,7 @@
 
 #include "../CvLoggerCSV.h"
 
-#define Method(func) lua_pushcclosure(L, l##func, 0); lua_setfield(L, 1, #func)
+#define Method(func) kType.registerFunction(#func, &l##func);
 
 // Vox Deorum: Open a UTF-8 newspaper path for a read-only availability check.
 static HANDLE OpenNewspaperPath(const char* path, bool directory)
@@ -191,9 +191,8 @@ int CvLuaGame::lIsExternalRegistered(lua_State* L)
 //------------------------------------------------------------------------------
 CvGame* CvLuaGame::GetStaticInstance(){ return &GC.getGame(); }
 //------------------------------------------------------------------------------
-void CvLuaGame::CreateFunctable(lua_State* L)
+void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 {
-	lua_createtable(L,0,500);
 	
 	Method(CanHandleAction);
 	Method(HandleAction);
@@ -4440,3 +4439,4 @@ LUAAPIIMPL(Game, CopyModDataToMPMP)
 LUAAPIIMPL(Game, AddUIAddinToMPMP)
 
 LuaTypes_DefineStatic( CvGame, CvLuaGame );
+REGISTER_SCRIPTING_LIBRARY(Game, CvLuaGame::RegisterType);

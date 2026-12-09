@@ -17,7 +17,6 @@
 #include "CvEconomicAI.h"
 #include "CvRandom.h"
 #include "CvGameCoreUtils.h"
-#include "CvFractal.h"
 #include "CvPlot.h"
 #include "CvGameCoreUtils.h"
 #include "CvMap.h"
@@ -913,6 +912,7 @@ CvMap::CvMap()
 	, m_iGridSize(0)
 	, m_iLandPlots(0)
 	, m_iOwnedPlots(0)
+	, m_bVisibilityHashesDirty(true)
 	, m_iTopLatitude(0)
 	, m_iBottomLatitude(0)
 	, m_iNumNaturalWonders(0)
@@ -980,8 +980,8 @@ void CvMap::InitPlots()
 	const int iNumPlayers = MAX_PLAYERS;
 
 	//allocate all the memory we need up front
-	m_pYields = FNEW(uint8[NUM_YIELD_TYPES*iNumPlots], c_eCiv5GameplayDLL, 0);
-	memset(m_pYields, 0, NUM_YIELD_TYPES*iNumPlots*sizeof(uint8));
+	m_pYields = FNEW(uint16[NUM_YIELD_TYPES*iNumPlots], c_eCiv5GameplayDLL, 0);
+	memset(m_pYields, 0, NUM_YIELD_TYPES*iNumPlots*sizeof(uint16));
 	m_pPlayerCityRadiusCount = FNEW(uint8[iNumTeams*iNumPlots], c_eCiv5GameplayDLL, 0);
 	memset(m_pPlayerCityRadiusCount, 0, iNumTeams*iNumPlots*sizeof(uint8));
 	m_pVisibilityCount = FNEW(uint8[iNumTeams*iNumPlots], c_eCiv5GameplayDLL, 0);
@@ -1009,7 +1009,7 @@ void CvMap::InitPlots()
 	m_pIsStrategic = FNEW(bool[iNumTeams*iNumPlots], c_eCiv5GameplayDLL, 0);
 	memset(m_pIsStrategic, 0, iNumTeams*iNumPlots *sizeof(bool));
 
-	uint8* pYields = m_pYields;
+	uint16* pYields = m_pYields;
 	uint8* pPlayerCityRadiusCount = m_pPlayerCityRadiusCount;
 	uint8* pVisibilityCount = m_pVisibilityCount;
 	uint8* pVisibilityCountThisTurnMax = m_pVisibilityCountThisTurnMax;
@@ -1237,6 +1237,7 @@ void CvMap::reset(CvMapInitData* pInitInfo)
 
 	m_iLandPlots = 0;
 	m_iOwnedPlots = 0;
+	m_bVisibilityHashesDirty = true;
 	m_iNumNaturalWonders = 0;
 
 	if(pInitInfo)
@@ -1324,6 +1325,35 @@ void CvMap::setRevealedPlots(TeamTypes eTeam, bool bNewValue, bool bTerrainOnly)
 	{
 		plotByIndexUnchecked(iI)->setRevealed(eTeam, bNewValue, NULL, bTerrainOnly);
 	}
+}
+
+//	--------------------------------------------------------------------------------
+/// Rebuild every team's visibility hash from the plots (after map init, load or player reset)
+/// The plot writers keep it current incrementally; the hash is not serialized
+void CvMap::RecomputeVisibilityHashes()
+{
+	std::vector<uint> vuiHashes(MAX_TEAMS, 0);
+	for (int iI = 0; iI < numPlots(); iI++)
+	{
+		const CvPlot* pPlot = plotByIndexUnchecked(iI);
+		for (int iTeam = 0; iTeam < MAX_TEAMS; iTeam++)
+			vuiHashes[iTeam] += pPlot->GetVisibilityHash((TeamTypes)iTeam);
+	}
+
+	for (int iTeam = 0; iTeam < MAX_TEAMS; iTeam++)
+		GET_TEAM((TeamTypes)iTeam).SetVisibilityHash(vuiHashes[iTeam]);
+
+	m_bVisibilityHashesDirty = false;
+}
+
+void CvMap::SetVisibilityHashesDirty()
+{
+	m_bVisibilityHashesDirty = true;
+}
+
+bool CvMap::IsVisibilityHashesDirty() const
+{
+	return m_bVisibilityHashesDirty;
 }
 
 
@@ -1825,25 +1855,6 @@ CvLandmass* CvMap::findBiggestLandmass(bool bWater)
 	}
 
 	return pBestLandmass;
-}
-
-
-//	--------------------------------------------------------------------------------
-int CvMap::getMapFractalFlags()
-{
-	int wrapX = 0;
-	if(isWrapX())
-	{
-		wrapX = (int)CvFractal::FRAC_WRAP_X;
-	}
-
-	int wrapY = 0;
-	if(isWrapY())
-	{
-		wrapY = (int)CvFractal::FRAC_WRAP_Y;
-	}
-
-	return (wrapX | wrapY);
 }
 
 

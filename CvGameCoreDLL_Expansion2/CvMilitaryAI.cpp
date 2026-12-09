@@ -710,6 +710,7 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 /// Spend money to quickly add a defensive building to a city
 bool CvMilitaryAI::BuyEmergencyBuilding(CvCity* pCity)
 {
+	bool bPurchased = false;
 	std::vector<int> allBuildingCount = m_pPlayer->GetTotalBuildingCount();
 	// Loop through adding the available buildings
 	for(int iBldgLoop = 0; iBldgLoop < GC.GetGameBuildings()->GetNumBuildings(); iBldgLoop++)
@@ -738,12 +739,13 @@ bool CvMilitaryAI::BuyEmergencyBuilding(CvCity* pCity)
 						szMsg.Format("Emergency Building Purchased: %s, ", pkBuildingInfo->GetDescription());
 						szMsg += pCity->getName();
 						m_pPlayer->GetTacticalAI()->LogTacticalMessage(szMsg);
+						bPurchased = true;
 					}
 				}
 			}
 		}
 	}
-	return false;
+	return bPurchased;
 }
 
 // check if the army path makes sense
@@ -934,7 +936,7 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 			MilitaryAIHelpers::SetBestTargetApproach(reverseTarget, eOtherPlayer);
 
 			//use a more liberal check here, never know what the enemy might do ... better safe than sorry!
-			if (target.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6))
+			if (reverseTarget.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6))
 			{
 				//do not try any advanced scoring, just use a basic approach/distance score
 				int iScore = (reverseTarget.m_iApproachScore * 10) / sqrti(it->second.length());
@@ -965,7 +967,7 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 			MilitaryAIHelpers::SetBestTargetApproach(reverseTarget, eOtherPlayer);
 
 			//use a more liberal check here, never know what the enemy might do ... better safe than sorry!
-			if (target.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6))
+			if (reverseTarget.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6))
 			{
 				//do not try any advanced scoring, just use a basic approach/distance score
 				int iScore = (reverseTarget.m_iApproachScore * 10) / sqrti(it->second.length());
@@ -1938,10 +1940,12 @@ void CvMilitaryAI::UpdateDefenseState()
 	{
 		m_eLandDefenseState = DEFENSE_STATE_CRITICAL;
 	}
+	/* FIXME: DEFENSE_STATE_NEEDED is currently unreachable, but this needs to be reconsidered as part of a more holistic Unit Production AI rework (see #13710)
 	else if(m_iNumLandUnits < m_iRecLandUnits * 3 / 4)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_NEEDED;
 	}
+	*/
 	else if(m_iNumLandUnits < m_iRecLandUnits * 5 / 4)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_NEUTRAL;
@@ -2443,7 +2447,7 @@ void CvMilitaryAI::CheckSeaDefenses(PlayerTypes ePlayer, CvCity* pThreatenedCity
 	CvPlot* pCoastalPlot = MilitaryAIHelpers::GetCoastalWaterNearPlot(pThreatenedCity->plot());
 	if(pCoastalPlot != NULL)
 	{
-		bool bIsEnemyZone = m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pThreatenedCity->plot());
+		bool bIsEnemyZone = m_pPlayer->GetTacticalAI()->GetTacticalAnalysisMap()->IsInEnemyDominatedZone(pCoastalPlot);
 		bool bHasOperationUnderway = m_pPlayer->getFirstAIOperationOfType(AI_OPERATION_NAVAL_SUPERIORITY, NO_PLAYER, pThreatenedCity->plot()) != NULL;
 		if (!bHasOperationUnderway || bIsEnemyZone)
 			m_pPlayer->addAIOperation(AI_OPERATION_NAVAL_SUPERIORITY, 1, ePlayer, pThreatenedCity);
@@ -2597,7 +2601,8 @@ void CvMilitaryAI::DisbandObsoleteUnits()
 	{
 		if (pLoopUnit->IsCannotHeal(/*bConsiderResourceShortage*/ false) && !pLoopUnit->isDelayedDeath() && pLoopUnit->canScrap() && !pLoopUnit->HasPlague())
 		{
-			if (pLoopUnit->GetCurrHitPoints() < 75 || (GetNumberCivsAtWarWith(m_pPlayer->isMinorCiv()) > 0 && pLoopUnit->GetCurrHitPoints() < 25))
+			int iHpThreshold = GetNumberCivsAtWarWith(m_pPlayer->isMinorCiv()) > 0 ? 25 : 75;
+			if (pLoopUnit->GetCurrHitPoints() < iHpThreshold)
 				pLoopUnit->scrap();
 		}
 	}

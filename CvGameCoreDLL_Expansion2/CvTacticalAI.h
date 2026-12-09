@@ -1079,7 +1079,7 @@ public:
 	void SetSimUnitBlocking(eTactPlotDomain tactDomain) { bSimUnitBlocking[tactDomain] = true; }
 
 	int getNumVisiblePlotsRange2() const { return (int)nVisiblePlotsNearEnemyRange2; }
-	int getNumVisiblePlotsRange3() const { return (int)nVisiblePlotsNearEnemyRange2; }
+	int getNumVisiblePlotsRange3() const { return (int)nVisiblePlotsNearEnemyRange3; }
 	void setNumVisiblePlotsRange2(int count) { nVisiblePlotsNearEnemyRange2 = (unsigned char)count; }
 	void setNumVisiblePlotsRange3(int count) { nVisiblePlotsNearEnemyRange3 = (unsigned char)count; }
 
@@ -1205,7 +1205,7 @@ struct AttackKey
 	int iPrevSelfDamage;
 	int iPrevUnitDamage;
 	int iPrevCityDamage;
-	// Vox Deorum: the attack's neighborhood record, as the estimate depends on where other units stand
+	// the attack's neighborhood record, as the estimate depends on where other units stand
 	SCombatNeighborhood neighborhood;
 
 	bool operator==(const AttackKey& rhs) const
@@ -1284,7 +1284,6 @@ private:
 class CAttackCache {
 public:
 	void clear();
-	// Vox Deorum: the neighborhood record is part of the key
 	void storeAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, const SCombatNeighborhood& neighborhood, int iUnitDamageDealt, int iCityDamageDealt, int iDamageTaken);
 	bool findAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, const SCombatNeighborhood& neighborhood, int& iUnitDamageDealt, int& iCityDamageDealt, int& iDamageTaken) const;
 protected:

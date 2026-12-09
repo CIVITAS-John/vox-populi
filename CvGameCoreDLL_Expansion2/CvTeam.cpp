@@ -111,6 +111,8 @@ CvTeam::CvTeam()
 //	--------------------------------------------------------------------------------
 CvTeam::~CvTeam()
 {
+	SCRIPTING_UID_INVALIDATE_NOW();
+	
 	uninit();
 
 	delete m_pTeamTechs;
@@ -245,6 +247,7 @@ void CvTeam::uninit()
 	m_eID = NO_TEAM;
 
 	m_members.clear();
+	m_uiVisibilityHash = 0;
 	m_bIsMinorTeam = false;
 	m_bIsObserverTeam = false;
 	m_iCorporationsEnabledCount = 0;
@@ -3292,6 +3295,8 @@ bool CvTeam::addPlayer(PlayerTypes eID)
 		bPlayerAdded = true;
 	}
 
+	GET_PLAYER(eID).SetTeamVisibilityHash(static_cast<int>(m_uiVisibilityHash));
+
 	updateTeamStatus();
 	return bPlayerAdded;
 }
@@ -3308,6 +3313,26 @@ void CvTeam::removePlayer(PlayerTypes eID)
 const std::vector<PlayerTypes>& CvTeam::getPlayers()
 {
 	return m_members;
+}
+
+/// Hash of this team's visibility counts and revealed plots (sum of CvPlot::GetVisibilityHash)
+/// Mirrored in each member's m_iTeamVisibilityHash, so the MP sync check catches a visibility split between machines
+uint CvTeam::GetVisibilityHash() const
+{
+	return m_uiVisibilityHash;
+}
+
+void CvTeam::SetVisibilityHash(uint uiHash)
+{
+	m_uiVisibilityHash = uiHash;
+	for (std::vector<PlayerTypes>::const_iterator it = m_members.begin(); it != m_members.end(); ++it)
+		GET_PLAYER(*it).SetTeamVisibilityHash(static_cast<int>(uiHash));
+}
+
+void CvTeam::ChangeVisibilityHash(uint uiChange)
+{
+	if (uiChange != 0)
+		SetVisibilityHash(m_uiVisibilityHash + uiChange);
 }
 
 bool CvTeam::isMember(PlayerTypes eID) const

@@ -31,6 +31,8 @@
 #include "CvHomelandAI.h"
 #include "CvBitfield.h"
 
+#include "Lua/!CvScriptingUID.h"
+
 #pragma warning( disable: 4251 )		// needs to have dll-interface to be used by clients of class
 
 class CvArea;
@@ -91,12 +93,13 @@ struct CvArchaeologyData
 FDataStream& operator>>(FDataStream&, CvArchaeologyData&);
 FDataStream& operator<<(FDataStream&, const CvArchaeologyData&);
 
-class CvPlot
+class CvPlot : public UIDSystem::UIDObject<CvPlot>
 {
 
 public:
 	CvPlot();
 	~CvPlot();
+	static const char* getTypeName() { return "Plot"; }
 
 	void init(int iX, int iY);
 	void uninit();
@@ -203,9 +206,9 @@ public:
 	int MovementCostNoZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, int iMovesRemaining) const;
 	int GetEffectiveFlankingBonus(const CvUnit* pUnit, const CvUnit* pOtherUnit, const CvPlot* pOtherUnitPlot) const;
 	int GetEffectiveFlankingBonusAtRange(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit) const;
-	// Vox Deorum: the flanking rules applied to flank counts that are already known
-	static int GetFlankingBonusFromCounts(const CvUnit* pUnit, const CvUnit* pOtherUnit, int iOurFlankers, int iTheirFlankers, int iFlankModifier);
-	static int GetFlankingBonusAtRangeFromCount(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit, int iFlankers, int iFlankModifier);
+	// the flanking rules applied to flank counts that are already known
+	static int GetFlankingBonusFromCounts(const CvUnit* pUnit, const CvUnit* pOtherUnit, int iOurFlankers, int iTheirFlankers, int iSupportModifier = 0);
+	static int GetFlankingBonusAtRangeFromCount(const CvUnit* pAttackingUnit, const CvUnit* pDefendingUnit, int iFlankers, int iSupportModifier = 0);
 
 #if defined(MOD_GLOBAL_STACKING_RULES)
 	inline int getUnitLimit() const 
@@ -312,7 +315,7 @@ public:
 
 	//if there is a combat unit we can't stack. should really call CvUnit::CanStackUnitAtPlot() but sometimes we don't know the unit yet
 	bool isEnemyUnit(PlayerTypes ePlayer, bool bCombatOnly, bool bCheckVisibility, bool bIgnoreBarbs = false, bool bIgnoreEmbarked = false) const;
-	// Vox Deorum: the per-unit rule of isEnemyUnit, shared with neighborhood records
+	// the per-unit rule of isEnemyUnit, shared with neighborhood records
 	static bool IsEnemyUnitFor(const CvUnit* pLoopUnit, TeamTypes eTeam, bool bCombatOnly, bool bIgnoreBarbs = false, bool bIgnoreEmbarked = false);
 	bool isNeutralUnit(PlayerTypes ePlayer, bool bCombatOnly, bool bCheckVisibility, bool bIgnoreMinors = false) const;
 	bool isNeutralUnitAdjacent(PlayerTypes ePlayer, bool bCombatOnly, bool bCheckVisibility, bool bIgnoreMinors = false) const;
@@ -629,6 +632,7 @@ public:
 	}
 
 	void flipVisibility(TeamTypes eTeam);
+	uint GetVisibilityHash(TeamTypes eTeam) const;
 	int getVisiblityCount(TeamTypes eTeam);
 	PlotVisibilityChangeResult changeVisibilityCount(TeamTypes eTeam, int iChange, InvisibleTypes eSeeInvisible, bool bInformExplorationTracking, bool bAlwaysSeeInvisible, CvUnit* pUnit = NULL);
 
@@ -904,7 +908,7 @@ protected:
 
 	//external memory allocated by CvMap
 	friend class CvMap;
-	uint8* m_aiYield;
+	uint16* m_aiYield;
 	uint8* m_aiPlayerCityRadiusCount;
 	uint8* m_aiVisibilityCount;
 	uint8* m_aiVisibilityCountThisTurnMax;
@@ -1009,8 +1013,6 @@ protected:
 
 	// added so under cheat mode we can access protected stuff
 	friend class CvGameTextMgr;
-public:
-	AutoInvalidatedPointerList m_PointerList;
 };
 FDataStream& operator<<(FDataStream&, const CvPlot* const&);
 FDataStream& operator<<(FDataStream&, CvPlot* const&);

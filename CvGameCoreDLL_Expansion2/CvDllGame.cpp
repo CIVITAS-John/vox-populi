@@ -298,6 +298,8 @@ void CvDllGame::GetTurnTimerData(float& fCurTurnTime, float& fTurnStartTime)
 //------------------------------------------------------------------------------
 void CvDllGame::Init(HandicapTypes eHandicap)
 {
+	// Before the engine builds this game's map
+	Exe::TryReleaseTerrainReserve();
 	m_pGame->init(eHandicap);
 }
 //------------------------------------------------------------------------------
@@ -509,6 +511,8 @@ void CvDllGame::UpdateTestEndTurn()
 //------------------------------------------------------------------------------
 void CvDllGame::Read(FDataStream& kStream)
 {
+	// Before the load allocates the game's data and the engine builds its map
+	Exe::TryReleaseTerrainReserve();
 	m_pGame->Read(kStream);
 	Exe::OnGameLoaded();
 }

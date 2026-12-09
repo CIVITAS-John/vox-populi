@@ -1466,7 +1466,7 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_CityFlipped				"CityFlipped", "iii"
 #define GAMEEVENT_CityFlipChance			"CityFlipChance", "ii"
 #define GAMEEVENT_CityFlipRecipientChance	"CityFlipRecipientChance", "iii"
-#define GAMEEVENT_PlayerAnarchy				"PlayerAnarchyBegins", "iii"
+#define GAMEEVENT_PlayerAnarchy				"PlayerAnarchyBegins", "ibi"
 
 // Serialization wrappers
 #define MOD_SERIALIZE

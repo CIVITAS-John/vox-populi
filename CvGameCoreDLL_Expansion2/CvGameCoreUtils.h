@@ -31,6 +31,15 @@ inline const char* GetLastMiniDumpPath() { return NULL; }
 
 void SetPreconditionFired();
 
+// MAX_MAJOR_CIVS is fixed when the DLL is built (the standard and the 43 Civ versions) and sets the size of many
+// saved arrays, so a build can neither read the saves of a build with another count nor play with it.
+// Saves store it as SAVE_MAJOR_CIVS_TAG | MAX_MAJOR_CIVS (MAX_MAJOR_CIVS < 256).
+const int SAVE_MAJOR_CIVS_TAG = 0x4D434300;
+// Writes the reason to CustomMods.log and shows it to the player, unless error popups are turned off. bSave: a save
+// being loaded, else the host's settings when joining a network game. iOtherMaxMajorCivs: the save's or host's
+// MAX_MAJOR_CIVS, -1 for a save from before saves stored it.
+void ReportMajorCivCountMismatch(bool bSave, int iOtherMaxMajorCivs);
+
 // The game saves through a stream that compresses every write it is given on its own, and the game core
 // writes one field (a few bytes) at a time, so a save spends most of its time on the compressor's per-call
 // work. CvBufferedWriteStream collects the writes of one save section and passes them on in larger blocks.
@@ -565,6 +574,32 @@ public:
 	friend FDataStream& operator<<(FDataStream& saveTo, const fraction& readFrom);
 	friend FDataStream& operator>>(FDataStream& loadFrom, fraction& writeTo);
 };
+
+//------------------------------------------------------------------------------
+
+struct GamecoreLockScope {
+	GamecoreLockScope() : actually_do_stuff(gDLL && !gDLL->HasGameCoreLock()) { if(actually_do_stuff) gDLL->GetGameCoreLock(); }
+	~GamecoreLockScope() { if(actually_do_stuff) gDLL->ReleaseGameCoreLock(); }
+private:
+	bool actually_do_stuff;
+	GamecoreLockScope(const GamecoreLockScope&);
+	GamecoreLockScope& operator=(const GamecoreLockScope&);
+};
+
+struct GamecoreUnlockScope {
+	GamecoreUnlockScope() : actually_do_stuff(gDLL && gDLL->HasGameCoreLock()) { if(actually_do_stuff) gDLL->ReleaseGameCoreLock(); }
+	~GamecoreUnlockScope() { if(actually_do_stuff) gDLL->GetGameCoreLock(); }
+private:
+	bool actually_do_stuff;
+	GamecoreUnlockScope(const GamecoreUnlockScope&);
+	GamecoreUnlockScope& operator=(const GamecoreUnlockScope&);
+};
+
+#define DLLLOCK_BEGIN() {GamecoreLockScope lock_obj;{((void)0)
+#define DLLLOCK_END() }}((void)0)
+
+#define DLLUNLOCK_BEGIN() {GamecoreUnlockScope unlock_obj;((void)0)
+#define DLLUNLOCK_END() }}((void)0)
 
 //------------------------------------------------------------------------------
 CvString FormatYieldTimes100(int iYieldTimes100);

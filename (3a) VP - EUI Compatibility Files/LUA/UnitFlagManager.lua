@@ -9,6 +9,7 @@
 local math_max = math.max
 local math_min = math.min
 local math_ceil = math.ceil
+local math_floor = math.floor
 local math_pi = math.pi
 local math_cos = math.cos
 local math_sin = math.sin
@@ -254,6 +255,18 @@ local function SetFlagParent( flag )
 end
 
 --==========================================================
+-- VP sends UnitGarrison only when a unit is loaded, not when it moves into a city,
+-- so the flag layout keeps the garrison state of its flags.
+local UpdateFlagType
+local function SetFlagGarrisoned( flag, isGarrisoned )
+	if flag.m_IsGarrisoned ~= isGarrisoned then
+		flag.m_IsGarrisoned = isGarrisoned
+		UpdateFlagType( flag )
+	end
+	SetFlagParent( flag )
+end
+
+--==========================================================
 local function UpdatePlotFlags( plot )
 	-- DebugPrint( "UpdatePlotFlags at plot XY=", plot:GetX(), plot:GetY() ) end
 	local flags = {}
@@ -279,29 +292,19 @@ local function UpdatePlotFlags( plot )
 		end
 		n = #flags
 		-- DebugPrint( n,"flags found in city") end
-		if n == 1 then
-			flags[1].Container:SetOffsetVal( r, y )
-		elseif n > 1 then
-			local a = -math_min(35/(n-1),20)
-			local b = y-a
-			for i=n, 1, -1 do
-				-- DebugFlag( flags[i],"update offset at position", i ) end
-				flags[i].Container:SetOffsetVal( r, a*i+b )
-				SetFlagParent( flags[i] )
-			end
+		local a = n > 1 and -math_min(35/(n-1),20) or 0
+		for i=n, 1, -1 do
+			-- DebugFlag( flags[i],"update offset at position", i ) end
+			flags[i].Container:SetOffsetVal( r, a*(i-1)+y )
+			SetFlagGarrisoned( flags[i], false )
 		end
 		n = #gflags
 		-- DebugPrint( n,"gflags found in city") end
-		if n == 1 then
-			gflags[1].Container:SetOffsetVal( l, y )
-		elseif n > 1 then
-			local a = -math_min(35/(n-1),20)
-			local b = y-a
-			for i=n, 1, -1 do
-				-- DebugFlag( flags[i],"update offset at position", i ) end
-				gflags[i].Container:SetOffsetVal( l, a*i+b )
-				SetFlagParent( gflags[i] )
-			end
+		a = n > 1 and -math_min(35/(n-1),20) or 0
+		for i=n, 1, -1 do
+			-- DebugFlag( gflags[i],"update offset at position", i ) end
+			gflags[i].Container:SetOffsetVal( l, a*(i-1)+y )
+			SetFlagGarrisoned( gflags[i], true )
 		end
 	else
 		--print("updating cargo unit plot flags")
@@ -324,15 +327,11 @@ local function UpdatePlotFlags( plot )
 		end
 		n = #flags
 		-- DebugPrint( n,"flags found outside city") end
-		if n == 1 then
-			flags[1].Container:SetOffsetVal( 0, 0 )
-		elseif n > 1 then
-			local a = -math_min(35/(n-1),20)
-			for i=n, 1, -1 do
-				-- DebugFlag( flags[i],"update offset at position", i ) end
-				flags[i].Container:SetOffsetVal( 0, (i-1)*a )
-				SetFlagParent( flags[i] )
-			end
+		local a = n > 1 and -math_min(35/(n-1),20) or 0
+		for i=n, 1, -1 do
+			-- DebugFlag( flags[i],"update offset at position", i ) end
+			flags[i].Container:SetOffsetVal( 0, (i-1)*a )
+			SetFlagGarrisoned( flags[i], false )
 		end
 	end
 	n = #aflags
@@ -421,9 +420,10 @@ local function SetFlagSelected( flag, isSelected )
 				else
 					x, y = 0, 0
 				end
+				-- Columns of up to 4 left of the transport flag, so no plane covers the cargo count above it or its own icons
 				local cargo = transportUnit:GetCargo()
-				local a = math_min( math_pi / 3, 5.7 / cargo )
-				local a0 = -a*(cargo-1)/2 - math_pi
+				local columns = math_ceil( cargo / 4 )
+				local rows = math_ceil( cargo / columns )
 				local j = 0
 				-- DebugFlag( transportFlag, "transport identified, cargo#=", cargo ) end
 				for i = 0, GetPlotNumUnits( plot ) - 1 do
@@ -433,7 +433,9 @@ local function SetFlagSelected( flag, isSelected )
 						if cargoFlag then
 							-- DebugFlag( cargoFlag, "added to cargo at position", j ) end
 							table_insert( g_SelectedCargo, cargoFlag )
-							cargoFlag.Container:SetOffsetVal( math_cos( a*j + a0 )*38 + x, math_sin( a*j + a0 )*38 + y )
+							local column = math_floor( j / rows )
+							local columnRows = math_min( rows, cargo - column*rows )
+							cargoFlag.Container:SetOffsetVal( x - 46 - 44*column, y + 38*( j - column*rows - (columnRows-1)/2 ) )
 							cargoFlag.Anchor:ChangeParent( g_SelectedFlags )
 						end
 						j = j + 1
@@ -512,18 +514,20 @@ local function FinishMove( flag )
 end
 
 --==========================================================
-local function UpdateFlagType( flag )
+function UpdateFlagType( flag )
 	-- DebugFlag( flag, "UpdateFlagType" ) end
 
 	local unit = flag.m_Unit
 	local textureName, maskName
+
+	flag.GarrisonFrame:SetHide( not flag.m_IsGarrisoned )
 
 	if unit:IsEmbarked() then
 		textureName = "UnitFlagEmbark.dds"
 		maskName = "UnitFlagEmbarkMask.dds"
 		flag.UnitIconShadow:SetOffsetVal( -1, -2 )
 
-	elseif unit:IsGarrisoned() then
+	elseif flag.m_IsGarrisoned then
 		textureName = "UnitFlagBase.dds"
 		maskName = "UnitFlagMask.dds"
 		flag.UnitIconShadow:SetOffsetVal( -1, 1 )
@@ -551,6 +555,12 @@ local function UpdateFlagType( flag )
 	flag.UnitIconShadow:ReprocessAnchoring()
 
 	flag.FlagShadow:SetTexture( textureName )
+	-- the ZZZ just touches the lower left edge of the round flag or of the fortify shield
+	if textureName == "UnitFlagFortify.dds" then
+		flag.SleepIcon:SetOffsetVal( -15, 19 )
+	else
+		flag.SleepIcon:SetOffsetVal( -13, 17 )
+	end
 	flag.FlagBase:SetTexture( textureName )
 	flag.FlagBaseOutline:SetTexture( textureName )
 	flag.LightEffect:SetTexture( textureName )
@@ -591,6 +601,17 @@ local function UpdateFlagHealth( flag, damage, unit )
 		flag.CargoBG:SetOffsetX( 35 )
 	end
 end--UpdateFlagHealth
+
+--==========================================================
+-- The active player's units on Sleep or Fortify won't ask for orders until woken
+local function UpdateFlagSleep( flag )
+	local unit = flag.m_Player:GetUnitByID( flag.m_UnitID )
+	local isAsleep = flag.m_PlayerID == g_activePlayerID and unit ~= nil and unit:GetActivityType() == ActivityTypes.ACTIVITY_SLEEP
+	if flag.m_IsAsleep ~= isAsleep then
+		flag.m_IsAsleep = isAsleep
+		flag.SleepIcon:SetHide( not isAsleep )
+	end
+end--UpdateFlagSleep
 
 --==========================================================
 -- constructor
@@ -665,6 +686,7 @@ local function CreateNewFlag( playerID, unitID, isSelected, isHiddenByFog, isInv
 		flag.UnitIconShadow:SetTexture( textureSheet )
 		flag.UnitIcon:SetTextureOffset( textureOffset )
 		flag.UnitIconShadow:SetTextureOffset( textureOffset )
+		flag.GarrisonFrame:SetTexture( teamID == g_activeTeamID and "UnitFlagGarrisonRing.dds" or "UnitFlagGarrisonRingOther.dds" )
 
 		---------------------------------------------------------
 		-- Can carry units
@@ -687,6 +709,8 @@ local function CreateNewFlag( playerID, unitID, isSelected, isHiddenByFog, isInv
 		flag.Button:SetConsumeMouseOver( g_activeTeamID == teamID )
 		UpdateFlagType( flag )
 		UpdateFlagHealth( flag, unit:GetDamage(), unit )
+		flag.m_IsAsleep = nil
+		UpdateFlagSleep( flag )
 		SetFlagSelected( flag, isSelected )
 		if not isSelected and g_activeTeam:IsAtWar( teamID ) then
 			flag.FlagHighlight:SetHide( false )
@@ -907,6 +931,7 @@ function( playerID, unitID, unitPosition )
 			local targetPlot = flag.m_Unit:GetPlot()
 			if targetPlot ~= plot then
 				UpdatePlotFlags( plot )
+				SetFlagGarrisoned( flag, false )
 				-- DebugFlag( flag, "starting to move: setting flag offset to", 0, 0 ) end
 				return flag.Container:SetOffsetVal( 0, 0 )
 			end
@@ -928,6 +953,18 @@ local function OnFlagTypeChange( playerID, unitID )
 end
 Events.UnitActionChanged.Add( OnFlagTypeChange )
 Events.UnitEmbark.Add( OnFlagTypeChange ) -- GameplayUnitEmbark
+
+--==========================================================
+-- Sleep icons follow orders, selection changes and turn starts
+--==========================================================
+local function UpdateSleepFlags()
+	for _, flag in pairs( g_UnitFlags[ g_activePlayerID ] ) do
+		UpdateFlagSleep( flag )
+	end
+end
+Events.SerialEventUnitInfoDirty.Add( UpdateSleepFlags )
+Events.UnitSelectionChanged.Add( UpdateSleepFlags )
+Events.ActivePlayerTurnStart.Add( UpdateSleepFlags )
 
 --==========================================================
 -- On Unit Move Queue Changed
@@ -1093,9 +1130,7 @@ function( playerID, unitID, isGarrisoned )
 	-- DebugUnit( playerID, unitID, "UnitGarrison, isGarrisoned=", isGarrisoned ) end
 	local flag = g_UnitFlags[ playerID ][ unitID ]
 	if flag then
-		flag.m_IsGarrisoned = isGarrisoned
-		SetFlagParent( flag )
-		UpdateFlagType( flag )
+		SetFlagGarrisoned( flag, isGarrisoned )
 	end
 end)
 
@@ -1223,6 +1258,8 @@ Events.GameplaySetActivePlayer.Add( function( activePlayerID )--, iPrevActivePla
 				flag.Button:SetConsumeMouseOver( isActiveTeam )
 				flag.FlagHighlight:SetHide( isAtPeace )
 				flag.FlagHighlight:SetColor( isAtPeace and g_colorWhite or g_colorRed )
+				flag.GarrisonFrame:SetTexture( isActiveTeam and "UnitFlagGarrisonRing.dds" or "UnitFlagGarrisonRingOther.dds" )
+				UpdateFlagSleep( flag )
 			end
 		end
 	end
@@ -1244,6 +1281,13 @@ local function RefreshUnitPromotionsGlobally()
 	print(string.format("RefreshUnitPromotionsGlobally processed %i units in %.3f seconds", unitCount, os.clock()-swStart))
 end
 
+-- Other players' timed promotions (plagues) expire when their turn starts, after ActivePlayerTurnStart
+local function RefreshPlayerUnitPromotions( playerID )
+	for unitID in pairs( g_UnitFlags[ playerID ] ) do
+		UpdatePromotions( playerID, unitID )
+	end
+end
+
 local function OnPromotionEvent(playerID, unitID, promoType)
 	--DebugPrint( "OnPromotionEvent, playerID:" .. tostring(playerID) .. " unitID:" .. tostring(unitID) .. ", promoType:" .. tostring(promoType))
 	UpdatePromotions(playerID, unitID)
@@ -1251,6 +1295,7 @@ end
 
 if isPromotionFlagsEUI then
 	Events.ActivePlayerTurnStart.Add( RefreshUnitPromotionsGlobally); 
+	Events.AIProcessingEndedForPlayer.Add( RefreshPlayerUnitPromotions )
 
 	GameEvents.UnitPromoted.Add(OnPromotionEvent);
 	Events.SerialEventUnitCreated.Add(UpdatePromotions);
