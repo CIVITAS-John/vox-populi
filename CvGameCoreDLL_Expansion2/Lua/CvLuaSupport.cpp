@@ -147,6 +147,8 @@ namespace UIDSystem {
 		
 		DLLLOCK_END();
 		
+		// Static objects are destroyed after DllMain has cleared gDLL (the support positions of the tactical AI hold plots).
+		if (!gDLL) return;
 		
 		ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
 		if(pkScriptSystem)
