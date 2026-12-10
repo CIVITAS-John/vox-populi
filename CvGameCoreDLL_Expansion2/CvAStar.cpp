@@ -701,7 +701,7 @@ CvAStarNode* CvAStar::GetBest()
 	}
 #  endif
 #endif
-#line 494
+#line 571
 	if (m_openNodes.empty())
 		return NULL;
 
@@ -734,7 +734,7 @@ void CvAStar::UpdateOpenNode(CvAStarNode* node)
 	return;
 #  endif
 #endif
-#line 519
+#line 596
 	int iIndex = node->m_iOpenListIndex;
 	SiftUpOpenNode(iIndex);
 	if (node->m_iOpenListIndex == iIndex)
@@ -1271,7 +1271,7 @@ void CvAStar::AddToOpen(CvAStarNode* addnode)
 	return;
 #  endif
 #endif
-#line 793
+#line 870
 	m_openNodes.push_back(addnode);
 	SiftUpOpenNode((int)m_openNodes.size() - 1);
 }
@@ -6157,7 +6157,7 @@ namespace VP64OpenList
 	}
 }
 #endif
-#line 4518
+#line 4692
 #if defined(VP64_SPEED_OPENLIST) && defined(VP64_SPEED_OPENLIST_SPOIL_EVERY)
 // the identity job's negative control (CvAStar.h): every n-th pop of the product heap returns the runner-up
 bool VP64OpenList::SpoilEveryCheck::SpoilPop()
@@ -6165,4 +6165,4 @@ bool VP64OpenList::SpoilEveryCheck::SpoilPop()
 	return VP64_OL_SPOIL("OL.pop");
 }
 #endif
-#line 4518
+#line 4692
