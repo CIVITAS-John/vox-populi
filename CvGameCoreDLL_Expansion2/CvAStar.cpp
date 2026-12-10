@@ -94,6 +94,26 @@ static void VP64P14StockFill(CvAStarNode* node, const CvUnit* pUnit, const CvASt
 #endif
 #endif
 #line 29
+#if defined(VP64_SPEED_OPENLIST)
+#if defined(VP64_SPEED_OPENLIST_VERIFY) || defined(VP64_SPEED_OPENLIST_SPOIL) || defined(VP64_SPEED_OPENLIST_SPOIL_EVERY)
+#include "VP64SpeedVerify.h"
+#endif
+// the open-list package (ticket 5329, CvAStar.h): a spoiled check or decision (negative controls only)
+#if defined(VP64_SPEED_OPENLIST_SPOIL_EVERY)
+#define VP64_OL_SPOIL(item) VP64_SPEED_SPOIL_EVERY(item, VP64_SPEED_OPENLIST_SPOIL_EVERY)
+#elif defined(VP64_SPEED_OPENLIST_SPOIL)
+#define VP64_OL_SPOIL(item) VP64_SPEED_SPOIL_NOW(item, VP64_SPEED_OPENLIST_SPOIL)
+#else
+#define VP64_OL_SPOIL(item) false
+#endif
+#if defined(VP64_SPEED_OPENLIST_SPOIL_EVERY) && defined(VP64_SPEED_OPENLIST_VERIFY)
+#error "VP64_SPEED_OPENLIST_SPOIL_EVERY is the identity job's control and is built without VP64_SPEED_OPENLIST_VERIFY"
+#endif
+#if defined(VP64_SPEED_OPENLIST_MEASURE) && !defined(VP64_SPEED_OPENLIST_VERIFY)
+#error "VP64_SPEED_OPENLIST_MEASURE records in the verify build only"
+#endif
+#endif
+#line 29
 
 #define PATH_BASE_COST											(120)	//base cost per movement point expended
 #define PATH_ATTACK_WEIGHT										(200)	//per percent penalty on attack
@@ -207,6 +227,11 @@ CvAStar::~CvAStar()
 void CvAStar::DeInit()
 {
 	m_openNodes.clear();
+#if defined(VP64_SPEED_OPENLIST)
+	// the open-list package (CvAStar.h): the heap goes with the nodes
+	m_vp64Open.clear();
+#endif
+#line 142
 	m_closedNodes.clear();
 	m_childNodes.clear();
 
@@ -312,6 +337,21 @@ void CvAStar::Reset()
 {
 	m_pBest = NULL;
 	m_iDestHitCount = 0;
+#if defined(VP64_SPEED_OPENLIST)
+	// the open-list package (CvAStar.h): the last search's open nodes are in the heap
+#  if !defined(VP64_SPEED_OPENLIST_VERIFY)
+	for (size_t i = 0; i < m_vp64Open.size(); ++i)
+		m_vp64Open.node(i)->clear();
+	m_vp64Open.clear();
+#  else
+	// the stock list below clears the nodes; the last search's counts, then a new search
+	m_vp64Open.check().EndSearch(m_openNodes.size(), m_vp64Open.size());
+	m_vp64Open.clear();
+	m_vp64Open.pos().Init(m_iColumns, m_iRows);
+	m_vp64Open.check().StartSearch(udCost == PathCost, m_iColumns, m_iRows);
+#  endif
+#endif
+#line 247
 
 	//reset previously used nodes
 	for (std::vector<CvAStarNode*>::iterator it=m_openNodes.begin(); it!=m_openNodes.end(); ++it)
@@ -636,6 +676,32 @@ bool CvAStar::FindPathWithCurrentConfiguration(int iXstart, int iYstart, int iXd
 /// Returns best node
 CvAStarNode* CvAStar::GetBest()
 {
+#if defined(VP64_SPEED_OPENLIST)
+	// the open-list package (CvAStar.h)
+#  if !defined(VP64_SPEED_OPENLIST_VERIFY)
+	{
+		CvAStarNode* pVP64Best = m_vp64Open.pop();
+		if (pVP64Best == NULL)
+			return NULL;
+		pVP64Best->m_bIsOpen = false;
+		pVP64Best->m_iOpenListIndex = -1;
+		m_closedNodes.push_back(pVP64Best);
+		return pVP64Best;
+	}
+#  else
+	// the stock pop below takes the stock heap's top: the new heap's pop must give the same node
+	{
+		const CvAStarNode* pVP64New = m_vp64Open.pop();
+		const CvAStarNode* pVP64Stock = m_openNodes.empty() ? NULL : m_openNodes.front();
+		const long long iNew = pVP64New ? ((long long)pVP64New->m_iX << 17 | (long long)pVP64New->m_iY << 1 | (pVP64New->m_bIsStopNode ? 1 : 0)) : -1;
+		const long long iStock = pVP64Stock ? ((long long)pVP64Stock->m_iX << 17 | (long long)pVP64Stock->m_iY << 1 | (pVP64Stock->m_bIsStopNode ? 1 : 0)) : -1;
+		VP64_SPEED_CHECK_K("OL.pop", "GetBest", iNew + (VP64_OL_SPOIL("OL.pop") ? (1LL << 40) : 0), iStock,
+			pVP64Stock ? pVP64Stock->m_iTotalCost : 0, pVP64Stock ? pVP64Stock->m_iHeuristicCost : 0, (long long)m_openNodes.size(),
+			(long long)m_vp64Open.size());
+	}
+#  endif
+#endif
+#line 494
 	if (m_openNodes.empty())
 		return NULL;
 
@@ -661,6 +727,14 @@ CvAStarNode* CvAStar::GetBest()
 /// Restore heap order after the cost of an open node has changed
 void CvAStar::UpdateOpenNode(CvAStarNode* node)
 {
+#if defined(VP64_SPEED_OPENLIST)
+	// the open-list package (CvAStar.h); in the verify build the stock heap below is updated too
+	m_vp64Open.update(node);
+#  if !defined(VP64_SPEED_OPENLIST_VERIFY)
+	return;
+#  endif
+#endif
+#line 519
 	int iIndex = node->m_iOpenListIndex;
 	SiftUpOpenNode(iIndex);
 	if (node->m_iOpenListIndex == iIndex)
@@ -1190,6 +1264,14 @@ int CvAStar::GetExtraChildren(const CvAStarNode* node, vector<pair<int,int>>& ou
 void CvAStar::AddToOpen(CvAStarNode* addnode)
 {
 	addnode->m_bIsOpen = true;
+#if defined(VP64_SPEED_OPENLIST)
+	// the open-list package (CvAStar.h); in the verify build the stock heap below gets the node too
+	m_vp64Open.push(addnode);
+#  if !defined(VP64_SPEED_OPENLIST_VERIFY)
+	return;
+#  endif
+#endif
+#line 793
 	m_openNodes.push_back(addnode);
 	SiftUpOpenNode((int)m_openNodes.size() - 1);
 }
@@ -5921,3 +6003,166 @@ static bool VP64P5PF4Skip(const CvAStar* finder, const CvAStarNode* node, const 
 }
 #endif
 #line 4692
+#if defined(VP64_SPEED_OPENLIST) && defined(VP64_SPEED_OPENLIST_VERIFY)
+// the open-list package's verify build (CvAStar.h): the checks and counts of the new heap, one VerifyCheck per finder
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+#if !defined(VP64_SPEED_OPENLIST_MEASURE_EVERY)
+#define VP64_SPEED_OPENLIST_MEASURE_EVERY 16
+#endif
+// the recorded operations of the sampled searches: one file a process, shared by every finder and thread, written only
+// under its lock (statics of the measure build only)
+static SRWLOCK s_kVP64OLLock = SRWLOCK_INIT;
+static FILE* s_pVP64OLFile = NULL;
+static long long s_iVP64OLBytes = 0;
+static bool s_bVP64OLOpened = false;
+#endif
+
+namespace VP64OpenList
+{
+	static long long NodeId(const CvAStarNode* p)
+	{
+		return (long long)p->m_iX << 17 | (long long)p->m_iY << 1 | (p->m_bIsStopNode ? 1 : 0);
+	}
+
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+	// one record, 4 ints: the operation ('S' a search starts: x = columns, y = rows, total = 1 for a unit search;
+	// 'P' push, 'U' update, 'O' pop: the node, its total cost and heuristic) with the stop flag in bits 8-15, x | y << 16,
+	// total, heuristic
+	static void Record(std::vector<int>& v, int iOp, int iX, int iY, int iStop, int iTotal, int iHeuristic)
+	{
+		v.push_back(iOp | (iStop << 8));
+		v.push_back((iX & 0xFFFF) | (iY << 16));
+		v.push_back(iTotal);
+		v.push_back(iHeuristic);
+	}
+#endif
+
+	VerifyCheck::VerifyCheck() : nMax(0), bSearch(false), bUnit(false)
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+		, bRecord(false), uSearch(0)
+#endif
+	{
+	}
+
+	// every compare: the packed answer is PrNodeIsBetter's and both entries' packed keys and tails are the nodes' own
+	// (OL.cmp); no two distinct open nodes compare equal and no node is in the heap twice (OL.distinct); compares the
+	// packed keys leave to the packed tails (OL.tail)
+	void VerifyCheck::OnCompare(const Entry& a, const Entry& b, bool bWorse)
+	{
+		PrNodeIsBetter isWorse;
+		const bool bAB = isWorse(a.pNode, b.pNode);
+		const bool bBA = isWorse(b.pNode, a.pNode);
+		const int iFast = (bWorse ? 1 : 0) + (a.uKey != Key(a.pNode) ? 2 : 0) + (b.uKey != Key(b.pNode) ? 4 : 0) +
+			(VP64_OL_SPOIL("OL.cmp") ? 8 : 0) + (a.uTail != Tail(a.pNode) ? 16 : 0) + (b.uTail != Tail(b.pNode) ? 32 : 0);
+		VP64_SPEED_CHECK_K("OL.cmp", "Heap2", iFast, bAB ? 1 : 0, NodeId(a.pNode), NodeId(b.pNode), a.pNode->m_iTotalCost,
+			b.pNode->m_iTotalCost);
+		const bool bSame = a.pNode == b.pNode || (!bAB && !bBA);
+		VP64_SPEED_CHECK_K("OL.distinct", "Heap2", (bSame ? 1 : 0) + (VP64_OL_SPOIL("OL.distinct") ? 2 : 0), 0,
+			NodeId(a.pNode), NodeId(b.pNode), a.pNode->m_iHeuristicCost, b.pNode->m_iHeuristicCost);
+		if (a.uKey == b.uKey)
+			VP64_SPEED_CHECK("OL.tail", "Heap2", 0, 0);
+	}
+
+	void VerifyCheck::OnPush(const CvAStarNode* p, size_t n)
+	{
+		VP64_SPEED_CHECK("OL.push", "Heap2", 0, 0);
+		if (n > nMax)
+			nMax = n;
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+		if (bRecord)
+			Record(vOps, 'P', p->m_iX, p->m_iY, p->m_bIsStopNode ? 1 : 0, (int)p->m_iTotalCost, (int)p->m_iHeuristicCost);
+#else
+		(void)p;
+#endif
+	}
+
+	// the measure of key ties: the popped node's (total, heuristic) equals the runner-up's (the new top)
+	void VerifyCheck::OnPop(const CvAStarNode* p, const Entry* pNext)
+	{
+		if (pNext && pNext->uKey == Key(p))
+			VP64_SPEED_CHECK("OL.keytie", "Heap2", 0, 0);
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+		if (bRecord)
+			Record(vOps, 'O', p->m_iX, p->m_iY, p->m_bIsStopNode ? 1 : 0, (int)p->m_iTotalCost, (int)p->m_iHeuristicCost);
+#endif
+	}
+
+	void VerifyCheck::OnUpdate(const CvAStarNode* p)
+	{
+		VP64_SPEED_CHECK("OL.dec", "Heap2", 0, 0);
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+		if (bRecord)
+			Record(vOps, 'U', p->m_iX, p->m_iY, p->m_bIsStopNode ? 1 : 0, (int)p->m_iTotalCost, (int)p->m_iHeuristicCost);
+#else
+		(void)p;
+#endif
+	}
+
+	void VerifyCheck::StartSearch(bool bUnitIn, int iColumns, int iRows)
+	{
+		bSearch = true;
+		bUnit = bUnitIn;
+		nMax = 0;
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+		vOps.clear();
+		bRecord = (++uSearch % (unsigned int)(VP64_SPEED_OPENLIST_MEASURE_EVERY)) == 0;
+		if (bRecord)
+			Record(vOps, 'S', iColumns, iRows, 0, bUnit ? 1 : 0, 0);
+#else
+		(void)iColumns;
+		(void)iRows;
+#endif
+	}
+
+	// a search's end (the next search's Reset): both heaps hold as many nodes (OL.size); the counts
+	void VerifyCheck::EndSearch(size_t nStockOpen, size_t nNewOpen)
+	{
+		if (!bSearch)
+			return;
+		bSearch = false;
+		VP64_SPEED_CHECK_K("OL.size", "Reset", (long long)nNewOpen + (VP64_OL_SPOIL("OL.size") ? 1 : 0), (long long)nStockOpen,
+			(long long)nMax, 0, 0, 0);
+		static const char* const aszMax[] = { "OL.max.le16", "OL.max.le64", "OL.max.le256", "OL.max.le1024",
+			"OL.max.le4096", "OL.max.gt4096" };
+		const int iBucket = nMax <= 16 ? 0 : nMax <= 64 ? 1 : nMax <= 256 ? 2 : nMax <= 1024 ? 3 : nMax <= 4096 ? 4 : 5;
+		VP64_SPEED_CHECK(aszMax[iBucket], "Reset", 0, 0);
+		VP64_SPEED_CHECK(bUnit ? "OL.search.unit" : "OL.search.other", "Reset", 0, 0);
+#if defined(VP64_SPEED_OPENLIST_MEASURE)
+		if (bRecord && !vOps.empty())
+		{
+			AcquireSRWLockExclusive(&s_kVP64OLLock);
+			if (!s_bVP64OLOpened)
+			{
+				s_bVP64OLOpened = true;
+				char szPath[1024];
+				const char* szDir = getenv("VP64_SPEED_DIR");
+				const bool bDir = szDir && *szDir;
+				_snprintf_s(szPath, sizeof(szPath), _TRUNCATE, "%s%sVP64OpenListOps-%lu.bin", bDir ? szDir : "",
+					bDir ? "\\" : "", (unsigned long)GetCurrentProcessId());
+				if (fopen_s(&s_pVP64OLFile, szPath, "wb") != 0)
+					s_pVP64OLFile = NULL;
+			}
+			const long long iBytes = (long long)(vOps.size() * sizeof(int));
+			if (s_pVP64OLFile && s_iVP64OLBytes + iBytes <= (long long)(VP64_SPEED_OPENLIST_MEASURE) * 1024 * 1024)
+			{
+				fwrite(&vOps[0], sizeof(int), vOps.size(), s_pVP64OLFile);
+				fflush(s_pVP64OLFile);
+				s_iVP64OLBytes += iBytes;
+			}
+			ReleaseSRWLockExclusive(&s_kVP64OLLock);
+		}
+		vOps.clear();
+		bRecord = false;
+#endif
+	}
+}
+#endif
+#line 4518
+#if defined(VP64_SPEED_OPENLIST) && defined(VP64_SPEED_OPENLIST_SPOIL_EVERY)
+// the identity job's negative control (CvAStar.h): every n-th pop of the product heap returns the runner-up
+bool VP64OpenList::SpoilEveryCheck::SpoilPop()
+{
+	return VP64_OL_SPOIL("OL.pop");
+}
+#endif
+#line 4518
