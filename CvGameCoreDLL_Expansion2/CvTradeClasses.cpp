@@ -525,7 +525,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 	// the trade package (ticket 4808): the searches of this loop may reuse their last result (core thread only)
 	VP64Trade::Begin(ePlayer1);
 #endif
-#line 494
+#line 524
 	int iOriginCityLoop = 0;
 	for (CvCity* pOriginCity = kPlayer1.firstCity(&iOriginCityLoop); pOriginCity != NULL; pOriginCity = kPlayer1.nextCity(&iOriginCityLoop))
 	{
@@ -581,7 +581,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 #if defined(VP64_SPEED_TRADE)
 	VP64Trade::End();
 #endif
-#line 546
+#line 576
 
 	SetTradePathsCacheUpdateCounter(ePlayer1, GC.getGame().getGameTurn());
 
@@ -5348,7 +5348,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 	}
 #  endif
 #endif
-#line 5273
+#line 5303
 
 	int iLongestRoute = 0;
 	CvString strMsg;
@@ -5413,7 +5413,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 		VP64_SPEED_CHECK_K("TRADE_TR7", "UpdateFurthestPossibleTradeRoute", iVP64Tr7Longest, iLongestRoute, m_pPlayer->GetID(),
 			pOriginCity->GetID(), eDomain, iMaxRange);
 #endif
-#line 5332
+#line 5362
 	pOriginCity->SetLongestPotentialTradeRoute(iLongestRoute == 0 ? iMaxRange : iLongestRoute, eDomain);
 }
 //	--------------------------------------------------------------------------------
@@ -5561,7 +5561,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	return iVP64Tr8;
 #  endif
 #endif
-#line 5443
+#line 5473
 	int iTurnChange = 0;
 	int iLoop = 0;
 	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
@@ -5593,7 +5593,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	VP64_SPEED_CHECK_K("TRADE_TR8", "GetTradeRouteTurnMod", iVP64Tr8, iTurnChange, m_pPlayer->GetID(),
 		pOriginCity ? pOriginCity->GetID() : -1, 0, 0);
 #endif
-#line 5470
+#line 5500
 	return iTurnChange;
 }
 
