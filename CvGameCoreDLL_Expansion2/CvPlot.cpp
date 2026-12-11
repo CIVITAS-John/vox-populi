@@ -4961,8 +4961,9 @@ bool CvPlot::isCoastalCityOrPassableImprovement(PlayerTypes ePlayer, bool bCityM
 		if (!isCoastalLand())
 			return false;
 
+		//a player's own city counts as friendly, which IsFriendlyTerritory denies to barbarians
 		if (bCityMustBeFriendly)
-			return IsFriendlyTerritory(ePlayer);
+			return getOwner() == ePlayer || IsFriendlyTerritory(ePlayer);
 
 		return true;
 	}
