@@ -114,6 +114,20 @@ namespace ExeApi
 	DWORD TerrainBlockGrid_FreeHead();
 	DWORD TerrainBlockGrid_Live();
 	DWORD TerrainBlockGrid_Blocks();
+
+	// ---- CvZLibStream / FMemoryStream: the save stream; see
+	// CvExeAddresses.h
+	DWORD CvZLibStream_vftable();
+	DWORD CvZLibStream_Source();
+	DWORD CvZLibStream_HashInput();
+	DWORD CvZLibStream_HashContext();
+	bool CvZLibStream_HashUpdate(void* pContext, const void* pData,
+		unsigned int uiSize);
+	DWORD CvZLibStream_ZStream();
+	DWORD CvZLibStream_InBuffer();
+	DWORD CvZLibStream_Inflating();
+	DWORD CvZLibStream_Readable();
+	DWORD FMemoryStream_vftable();
 }
 
 #endif // CV_EXE_API_H

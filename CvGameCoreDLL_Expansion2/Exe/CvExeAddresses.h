@@ -713,6 +713,94 @@ EXE_SYMBOL(
 	" 50 ?? ?? E8 ?? ?? ?? ?? 50 8D 4C 24 14 51 8D 4B 4C E8"
 )
 
+// ---- CvZLibStream: the save stream. Reads [u32 length <= 0x10000][deflate
+// data, sync-flushed] records from the FMemoryStream at +Source into the
+// buffer at +InBuffer and inflates them with the z_stream at +ZStream
+// (zlib 1.2.3). Nothing marks the end: reading past the last record makes
+// the FMemoryStream raise. +Inflating: inflateInit done; +Readable: a read
+// stream; +HashInput: also hashes each record (loads set it).
+EXE_SYMBOL(
+	CvZLibStream_dtor,
+	EXE_FUNCTION, 0x007995d0, 0x007c8360, 0x0079b300,
+	"56 8B F1 80 BE C0 00 01 00 00 C7 06"
+)
+
+EXE_SYMBOL(
+	CvZLibStream_vftable,
+	EXE_VTABLE, 0x009a75b8, 0x00999e08, 0x009a96d0,
+	NULL
+)
+
+EXE_SYMBOL(
+	CvZLibStream_ReadIt,
+	EXE_FUNCTION, 0x00799630, 0x007c83c0, 0x0079b360,
+	"83 EC 40 53 56 8B F1 33 DB 38 9E C1 00 01 00 75"
+)
+
+EXE_SYMBOL(
+	CvZLibStream_Source,
+	EXE_OFFSET, 0x00000014, 0x00000014, 0x00000014,
+	NULL
+)
+
+EXE_SYMBOL(
+	CvZLibStream_HashInput,
+	EXE_OFFSET, 0x00000018, 0x00000018, 0x00000018,
+	NULL
+)
+
+EXE_SYMBOL(
+	CvZLibStream_ZStream,
+	EXE_OFFSET, 0x00000088, 0x00000088, 0x00000088,
+	NULL
+)
+
+EXE_SYMBOL(
+	CvZLibStream_InBuffer,
+	EXE_OFFSET, 0x000000c0, 0x000000c0, 0x000000c0,
+	NULL
+)
+
+EXE_SYMBOL(
+	CvZLibStream_Inflating,
+	EXE_OFFSET, 0x000100c0, 0x000100c0, 0x000100c0,
+	NULL
+)
+
+EXE_SYMBOL(
+	CvZLibStream_Readable,
+	EXE_OFFSET, 0x000100c1, 0x000100c1, 0x000100c1,
+	NULL
+)
+
+// The hash update CvZLibStream::ReadIt runs on each record when +HashInput
+// is set (loads set it): thiscall on the context at +HashContext,
+// (const void* data, unsigned int size).
+EXE_SYMBOL(
+	CvZLibStream_HashUpdate,
+	EXE_FUNCTION, 0x00485850, 0x00498830, 0x00485620,
+	"53 55 56 8B 74 24 14 57 8B F9 8B 4F 10 8B C1 C1 E8 03"
+)
+
+EXE_SYMBOL(
+	CvZLibStream_HashContext,
+	EXE_OFFSET, 0x0000001c, 0x0000001c, 0x0000001c,
+	NULL
+)
+
+// ---- FMemoryStream: the raw save bytes under CvZLibStream
+EXE_SYMBOL(
+	FMemoryStream_ctor,
+	EXE_FUNCTION, 0x0047e410, 0x00491df0, 0x0047e230,
+	"8B C1 33 C9 BA 01 00 00 00 88 50 04"
+)
+
+EXE_SYMBOL(
+	FMemoryStream_vftable,
+	EXE_VTABLE, 0x00a1b438, 0x00a07f50, 0x00a1d5b0,
+	NULL
+)
+
 #endif
 
 #ifdef EXE_CHECK
@@ -1334,6 +1422,83 @@ EXE_CHECK(
 	cvMarshSimSystem_StampTexel,
 	0x3F,
 	TerrainByteGrid_SetTexel
+)
+
+EXE_CHECK(
+	EXE_ABS32,
+	CvZLibStream_dtor,
+	0x0C,
+	CvZLibStream_vftable
+)
+
+EXE_CHECK(
+	EXE_ABS32,
+	CvZLibStream_vftable,
+	0x04,
+	CvZLibStream_ReadIt
+)
+
+EXE_CHECK(
+	EXE_VAL32,
+	CvZLibStream_ReadIt,
+	0x0B,
+	CvZLibStream_Readable
+)
+
+EXE_CHECK(
+	EXE_VAL32,
+	CvZLibStream_ReadIt,
+	0x50,
+	CvZLibStream_Inflating
+)
+
+EXE_CHECK(
+	EXE_VAL32,
+	CvZLibStream_ReadIt,
+	0x5A,
+	CvZLibStream_ZStream
+)
+
+EXE_CHECK(
+	EXE_VAL8,
+	CvZLibStream_ReadIt,
+	0xC1,
+	CvZLibStream_Source
+)
+
+EXE_CHECK(
+	EXE_VAL32,
+	CvZLibStream_ReadIt,
+	0xF7,
+	CvZLibStream_InBuffer
+)
+
+EXE_CHECK(
+	EXE_VAL8,
+	CvZLibStream_ReadIt,
+	0x110,
+	CvZLibStream_HashInput
+)
+
+EXE_CHECK(
+	EXE_VAL8,
+	CvZLibStream_ReadIt,
+	0x117,
+	CvZLibStream_HashContext
+)
+
+EXE_CHECK(
+	EXE_REL32,
+	CvZLibStream_ReadIt,
+	0x118,
+	CvZLibStream_HashUpdate
+)
+
+EXE_CHECK(
+	EXE_ABS32,
+	FMemoryStream_ctor,
+	0x17,
+	FMemoryStream_vftable
 )
 
 #endif

@@ -149,7 +149,7 @@ void CvDllTeam::Uninit()
 //------------------------------------------------------------------------------
 void CvDllTeam::Read(FDataStream& kStream)
 {
-	m_pTeam->Read(kStream);
+	m_pTeam->Read(CvBufferedReadStream::Get(kStream));
 }
 //------------------------------------------------------------------------------
 void CvDllTeam::Write(FDataStream& kStream) const

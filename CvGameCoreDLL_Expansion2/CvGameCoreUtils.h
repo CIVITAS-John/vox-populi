@@ -67,6 +67,62 @@ private:
 	unsigned int m_uiUsed;
 };
 
+// The game loads through a stream that decompresses every read it is given on its own, and the game core
+// reads one field at a time. CvBufferedReadStream reads the stream in larger blocks. One reader serves the
+// whole load: the game's load passes the stream only to the game core (game, map, teams, players, then the
+// game's supporting data), so bytes read ahead are always read next by the game core and nothing else.
+// Begin() in CvDllGame::Read, Get() in the other section reads, End() after the supporting data.
+class CvBufferedReadStream : public FDataStream
+{
+public:
+	static FDataStream& Begin(FDataStream& kSource);
+	static FDataStream& Get(FDataStream& kSource);
+	static void End();
+
+	virtual ~CvBufferedReadStream();
+
+	virtual unsigned int ReadIt(unsigned int byteCount, void* buffer);
+	virtual unsigned int WriteIt(unsigned int byteCount, const void* buffer);
+	virtual void Skip(unsigned int deltaByteCount);
+	virtual void Rewind();
+	virtual bool AtEnd() const;
+	virtual void FastFwd();
+	// The library's string reads check a string's length against GetSizeLeft() and skip the string when it is
+	// larger, so these report the source's values (the save stream's do not depend on what was read), not the
+	// base class's own count.
+	virtual unsigned int GetEOF() const;
+	virtual unsigned int GetSizeLeft() const;
+	// The FireWorks library's own version cannot be linked into the DLL.
+	virtual void RaiseException(std::exception& kException) const;
+
+private:
+	explicit CvBufferedReadStream(FDataStream& kSource);
+	CvBufferedReadStream(const CvBufferedReadStream&);
+	CvBufferedReadStream& operator=(const CvBufferedReadStream&);
+
+	bool AttachToSaveStream();
+	unsigned int Inflate(char* pOut, unsigned int uiSize);
+
+	FDataStream& m_kSource;
+	// Set when the source is the game's save stream (CvZLibStream over an FMemoryStream): the reader then runs
+	// that stream's own read loop on its own state, but stops where the raw data ends. Without it, a block
+	// read ahead past the last byte makes the raw stream raise. Otherwise every read goes straight to the source.
+	bool m_bDirect;
+	void* m_pZStream;
+	FDataStream* m_pRaw;
+	unsigned char* m_pInBuffer;
+	unsigned char* m_pInflating;
+	unsigned char* m_pHashContext;
+	char* m_pBuffer;
+	unsigned int m_uiPos;
+	unsigned int m_uiEnd;
+	// Nothing more to read ahead: the save's data has ended, or the next record is one the stream itself
+	// refuses. Reads past the buffer then go to the source.
+	bool m_bSourceEnded;
+
+	static CvBufferedReadStream* s_pActive;
+};
+
 #ifdef WIN32
 // Runtime opt-outs via marker files (crashlogs\nodumps.please and
 // crashlogs\nopopups.please), the user's config.ini ([Vox Populi]
