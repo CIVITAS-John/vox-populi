@@ -757,7 +757,6 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 			if (pRenewDeal && pRenewDeal->IsDefensivePactTrade(ePlayer))
 			{
 				bIgnoreExistingDP = true;
-				break;
 			}
 
 			// We already have a Defensive Pact!
@@ -1761,7 +1760,6 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 			if (pRenewDeal && pRenewDeal->IsOpenBordersTrade(ePlayer))
 			{
 				bIgnoreExistingOB = true;
-				break;
 			}
 
 			// We are already allowing Open Borders!
@@ -1843,7 +1841,6 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 			if (pRenewDeal && pRenewDeal->IsDefensivePactTrade(ePlayer))
 			{
 				bIgnoreExistingDP = true;
-				break;
 			}
 
 			// We already have a Defensive Pact!
