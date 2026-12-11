@@ -45727,12 +45727,17 @@ static void checkAndUpdateStackingOpinionModifier(
     {
         int iTurnDifference = iTurn - (pThis->*getTurn)(ePlayer);
         int iDuration = pThis->AdjustModifierDuration(baseTurns, modifier, bInvert, true);
-		while (iTurnDifference >= iDuration && iStacks > 0)
+		if (iTurnDifference >= iDuration)
 		{
-			iStacks /= 2;
-			iTurnDifference -= iDuration;
+			do
+			{
+				iStacks /= 2;
+				iTurnDifference -= iDuration;
+			}
+			while (iTurnDifference >= iDuration && iStacks > 0);
+
+			(pThis->*setStacks)(ePlayer, iStacks);
 		}
-		(pThis->*setStacks)(ePlayer, iStacks);
     }
 }
 
