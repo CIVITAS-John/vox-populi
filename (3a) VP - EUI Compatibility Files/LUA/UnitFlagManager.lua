@@ -475,11 +475,16 @@ end--SetFlagSelected
 --==========================================================
 local function FinishMove( flag )
 	-- DebugFlag( flag, "FinishMove" ) end
-	-- Have we changed carrier ?
 	local unit = flag.m_Unit
+	-- The unit can be gone already: events for it can still arrive before SerialEventUnitDestroyed removes its flag
+	if unit:IsNone() or unit:IsDead() then
+		return
+	end
+	-- Have we changed carrier ?
 	local transportUnit = unit:GetTransportUnit()
 	if flag.m_TransportUnit ~= transportUnit then
-		if flag.m_TransportUnit then
+		-- An upgrade moves the cargo to the new unit and deletes the old carrier before SerialEventUnitDestroyed removes its flag
+		if flag.m_TransportUnit and not flag.m_TransportUnit:IsNone() then
 			local oldCarrier = g_UnitFlags[ flag.m_TransportUnit:GetOwner() ][ flag.m_TransportUnit:GetID() ]
 			if oldCarrier then
 				local cargo = oldCarrier.m_Unit:GetCargo()
@@ -518,6 +523,9 @@ function UpdateFlagType( flag )
 	-- DebugFlag( flag, "UpdateFlagType" ) end
 
 	local unit = flag.m_Unit
+	if unit:IsNone() or unit:IsDead() then
+		return
+	end
 	local textureName, maskName
 
 	flag.GarrisonFrame:SetHide( not flag.m_IsGarrisoned )
@@ -928,8 +936,8 @@ function( playerID, unitID, unitPosition )
 			if UnitMoving( playerID, unitID ) then
 				flag.m_Plot = nil
 			end
-			local targetPlot = flag.m_Unit:GetPlot()
-			if targetPlot ~= plot then
+			local unit = flag.m_Unit
+			if not unit:IsNone() and not unit:IsDead() and unit:GetPlot() ~= plot then
 				UpdatePlotFlags( plot )
 				SetFlagGarrisoned( flag, false )
 				-- DebugFlag( flag, "starting to move: setting flag offset to", 0, 0 ) end
