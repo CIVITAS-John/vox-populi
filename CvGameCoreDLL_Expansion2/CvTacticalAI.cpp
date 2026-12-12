@@ -10329,7 +10329,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
 	{
 		//the plot we're checking right now
-		const CvTacticalPlot* testPlot = getTactPlot(it->iPlotIndex);
+		const CvTacticalPlot* testPlot = getTactPlotForMove(it->iPlotIndex, pUnit);
 		// Vox Deorum: a move or an advancing melee attack must use a permitted stop.
 		if (!testPlot || !STacticalStopScope::Allows(unit.iUnitID, it->iPlotIndex))
 			continue;
@@ -12242,7 +12242,6 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 			}
 
 			//note that if the unit is far away, it won't have any good plots and will be considered blocked
-			//this is just a rough check, we check the existance of a corresponding tact plot below
 			//+2 is due to the "maneuver space" around each enemy
 			if (TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pUnit->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE+2)
 				continue;
@@ -12278,13 +12277,9 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 				}
 			}
 
-			//last (expensive) check, need to have a tact plot for each reachable plot
-			const CvTacticalPlot* plot = getTactPlot(it->iPlotIndex);
-			//units of different domains share a plot only on water and in a friendly coastal city, as in CvUnit::IsStackingConflict
-			//eg a ship in a fort outside friendly territory keeps a land unit out
-			const bool bDomainsMayMix = pPlot->isWater() || pPlot->isCoastalCityOrPassableImprovement(ePlayer, true, true);
-			if (plot && !plot->isBlockedByNonSimUnit(bDomainsMayMix ? DomainForUnit(pUnit) : CvTacticalPlot::TD_BOTH))
-				reachablePlotsPruned.insertNoIndex(*it);
+			// Another unit may reveal this plot after we cache the path. Check the
+			// tactical plot and its occupants when considering the move instead.
+			reachablePlotsPruned.insertNoIndex(*it);
 		}
 
 		reachablePlotsPruned.createIndex();
@@ -14275,6 +14270,19 @@ CvTacticalPlot* CvTacticalPosition::getTactPlotMutable(int plotindex)
 const CvTacticalPlot* CvTacticalPosition::getTactPlot(int plotindex) const
 {
 	return findTactPlot(plotindex);
+}
+
+// Check a cached destination against the plots known in this position.
+const CvTacticalPlot* CvTacticalPosition::getTactPlotForMove(int plotindex, const CvUnit* pUnit) const
+{
+	const CvTacticalPlot* plot = getTactPlot(plotindex);
+	if (!plot || !plot->isBlockedByNonSimUnit())
+		return plot;
+
+	// Different domains can share water or a friendly coastal city, but not a fort outside friendly territory.
+	const CvPlot* pPlot = plot->getPlot();
+	const bool bDomainsMayMix = pPlot->isWater() || pPlot->isCoastalCityOrPassableImprovement(ePlayer, true, true);
+	return bDomainsMayMix && !plot->isBlockedByNonSimUnit(DomainForUnit(pUnit)) ? plot : NULL;
 }
 
 int CvTacticalPosition::GetUnitDamage(int iUnitID) const

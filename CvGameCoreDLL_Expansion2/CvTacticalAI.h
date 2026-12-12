@@ -1752,6 +1752,7 @@ public:
 	const STacticalAssignment* getSupportCheckpointAttack() const;
 
 	const CvTacticalPlot* getTactPlot(int plotindex) const; //get a reference to a local tact plot or higher up in the tree if we didn't modify it
+	const CvTacticalPlot* getTactPlotForMove(int plotindex, const CvUnit* pUnit) const;
 	CvTacticalPlot* getTactPlotMutable(int plotindex); //this is dangerous! the reference returned by one call may become invalid when calling this a second time
 	// Vox Deorum: returns the storage slot for a map plot, or UCHAR_MAX if it is outside this position.
 	unsigned char findTactPlotSlot(int iPlotIndex) const;
