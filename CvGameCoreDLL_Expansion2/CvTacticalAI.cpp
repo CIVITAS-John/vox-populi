@@ -15117,7 +15117,7 @@ static bool ShouldProcessHeldUnit(const CvUnit& unit)
 	return !unit.shouldHeal(false) || unit.getMoves() == 0 || unit.isBarbarian();
 }
 
-// Vox Deorum: marks the units with committed finish orders, including when a command yields.
+// Vox Deorum: marks units done after plan completion or a formation refusal.
 static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits)
 {
 	for (vector<int>::const_iterator it = finishedUnits.begin(); it != finishedUnits.end(); ++it)
@@ -15151,7 +15151,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 
 	vector<int> heldUnits; // A later attack can delete a unit, so keep IDs.
 	vector<int> finishedUnits;
-	vector<int> partialFinishes; // Vox Deorum: a movement gate can commit just the executed prefix.
+	vector<int> partialFinishes; // Vox Deorum: only a formation refusal commits earlier finishes.
 
 	for (size_t i = 0; i < vAssignments.size(); i++)
 	{
@@ -15362,7 +15362,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			// A unit can have both a heal and a finish order.
 			if (std::find(heldUnits.begin(), heldUnits.end(), pUnit->GetID()) == heldUnits.end())
 				heldUnits.push_back(pUnit->GetID());
-			// Vox Deorum: keep the original decision in case the gate ends this plan early.
+			// Vox Deorum: keep this decision in case the formation refuses a later row.
 			if (pGate && ShouldProcessHeldUnit(*pUnit))
 				partialFinishes.push_back(pUnit->GetID());
 			bPrecondition = true;
@@ -15393,7 +15393,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			if (!bPostcondition && (vAssignments[i].eAssignmentType == A_MOVE || vAssignments[i].eAssignmentType == A_MOVE_FORCED ||
 				vAssignments[i].eAssignmentType == A_CAPTURE))
 				pUnit->ClearMissionQueue();
-			FinishTacticalAssignments(ePlayer, partialFinishes);
+			// Vox Deorum: keep the moves, but let the next fight recruit units held before contact.
 			return false;
 		}
 
