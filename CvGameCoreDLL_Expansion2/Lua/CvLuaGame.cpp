@@ -3416,8 +3416,9 @@ int CvLuaGame::lIsProcessingMessages(lua_State* L)
 // with PRECONDITION(iIndex >= 0 && iIndex < GetNumGreatWorks()), which stops the game in release builds too. The
 // bindings always returned nothing for an index past the end but let a negative one through: City:GetBuildingGreatWork
 // returns -1 for an empty slot, and a script that passed that on stopped the game. Outside the range a binding now makes
-// no call and returns nothing (nil to Lua), as it did past the end. The first refusals are logged to CustomMods.log with
-// the Lua caller's position (stack level 2, as in CvLuaIsMajorCivIndex), to find the script that made the call.
+// no call and returns nothing (nil to Lua), as it did past the end. The first negative indices (the calls that used to
+// stop the game; an index past the end stays silent, as before) are logged to CustomMods.log with the Lua caller's
+// position (stack level 2, as in CvLuaIsMajorCivIndex), to find the script that made the call.
 static bool IsLuaGreatWorkIndex(lua_State* L, int iIndex, const char* szFunction)
 {
 	const int iNumGreatWorks = GC.getGame().GetGameCulture()->GetNumGreatWorks();
@@ -3426,12 +3427,12 @@ static bool IsLuaGreatWorkIndex(lua_State* L, int iIndex, const char* szFunction
 
 	static int s_iNumLogged = 0;
 	const int iMaxLogged = 20;
-	if (s_iNumLogged < iMaxLogged)
+	if (iIndex < 0 && s_iNumLogged < iMaxLogged)
 	{
 		s_iNumLogged++;
 		luaL_where(L, 2);
 		const char* szWhere = lua_tostring(L, -1);
-		CUSTOMLOG("Game.%s: %d is not a great work index (0 to %d); call refused, called from %s%s", szFunction, iIndex, iNumGreatWorks - 1,
+		CUSTOMLOG("Game.%s: %d is not a great work index (the game has %d); call refused, called from %s%s", szFunction, iIndex, iNumGreatWorks,
 			(szWhere && *szWhere) ? szWhere : "(unknown)", (s_iNumLogged == iMaxLogged) ? " (later refusals are not logged)" : "");
 		lua_pop(L, 1);
 	}
