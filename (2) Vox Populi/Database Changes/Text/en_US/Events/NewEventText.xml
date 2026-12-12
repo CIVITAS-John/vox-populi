@@ -1465,7 +1465,7 @@
 			<Text>[ICON_GREAT_WORK] Steal a Great Work</Text>
 		</Row>
 		<Row Tag="TXT_KEY_ESPIONAGE_EVENT_CHOICE_STEAL_GW_PEDIA">
-			<Text>Steal a randomly selected [ICON_GREAT_WORK] Great Work from the Target City.[NEWLINE]The City must be a [ICON_CAPITAL] Capital.[NEWLINE]95% ID Chance / 75% Kill Chance</Text>
+			<Text>Steal a randomly selected [ICON_GREAT_WORK] Great Work from the Target City.[NEWLINE]95% ID Chance / 75% Kill Chance</Text>
 		</Row>
 		<Row Tag="TXT_KEY_ESPIONAGE_EVENT_CHOICE_STEAL_GW_HELP">
 			<Text>Steal a randomly selected [ICON_GREAT_WORK] Great Work from the Target City.</Text>
@@ -1478,7 +1478,7 @@
 			<Text>[ICON_RESEARCH] Steal a Technology</Text>
 		</Row>
 		<Row Tag="TXT_KEY_ESPIONAGE_EVENT_CHOICE_STEAL_TECH_PEDIA">
-			<Text>Unlock a randomly selected Technology known by the Target Empire.[NEWLINE]5% ID Chance / 95% Kill Chance</Text>
+			<Text>Unlock a randomly selected Technology known by the Target Empire.[NEWLINE]The City must be a [ICON_CAPITAL] Capital.[NEWLINE]5% ID Chance / 95% Kill Chance</Text>
 		</Row>
 		<Row Tag="TXT_KEY_ESPIONAGE_EVENT_CHOICE_STEAL_TECH_HELP">
 			<Text>Unlock a randomly selected Technology known by the Target Empire.</Text>

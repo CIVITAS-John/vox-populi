@@ -484,3 +484,61 @@ DWORD ExeApi::LocalMachineContainer_BufferHeaderSize()
 {
 	return ExeSymbols::Get(EXE_LocalMachineContainer_BufferHeaderSize);
 }
+
+DWORD ExeApi::CvZLibStream_vftable()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_vftable);
+}
+
+DWORD ExeApi::CvZLibStream_Source()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_Source);
+}
+
+DWORD ExeApi::CvZLibStream_HashInput()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_HashInput);
+}
+
+DWORD ExeApi::CvZLibStream_ZStream()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_ZStream);
+}
+
+DWORD ExeApi::CvZLibStream_InBuffer()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_InBuffer);
+}
+
+DWORD ExeApi::CvZLibStream_Inflating()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_Inflating);
+}
+
+DWORD ExeApi::CvZLibStream_Readable()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_Readable);
+}
+
+DWORD ExeApi::FMemoryStream_vftable()
+{
+	return ExeSymbols::Get(EXE_FMemoryStream_vftable);
+}
+
+DWORD ExeApi::CvZLibStream_HashContext()
+{
+	return ExeSymbols::Get(EXE_CvZLibStream_HashContext);
+}
+
+bool ExeApi::CvZLibStream_HashUpdate(void* pContext, const void* pData,
+	unsigned int uiSize)
+{
+	if (!ExeSymbols::IsResolved(EXE_CvZLibStream_HashUpdate))
+	{
+		return false;
+	}
+
+	ThisCall<void>(EXE_CvZLibStream_HashUpdate, pContext, pData, uiSize);
+
+	return true;
+}

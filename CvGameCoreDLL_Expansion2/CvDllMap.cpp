@@ -187,7 +187,7 @@ void CvDllMap::RecalculateLandmasses()
 //------------------------------------------------------------------------------
 void CvDllMap::Read(FDataStream& kStream)
 {
-	m_pMap->Read(kStream);
+	m_pMap->Read(CvBufferedReadStream::Get(kStream));
 }
 //------------------------------------------------------------------------------
 void CvDllMap::Write(FDataStream& kStream) const
