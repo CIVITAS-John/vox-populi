@@ -10041,8 +10041,8 @@ void CvTacticalPlot::friendlyUnitMovingIn(CvTacticalPosition& currentPosition, c
 		return;
 
 	//no more enemies here
-	removeEnemyUnitIfPresent();
-	removeEnemyUnitIfPresent(); // there may be several units in the plot
+	removeEnemyUnitIfPresent(true);
+	removeEnemyUnitIfPresent(true); // there may be several units in the plot
 	bEnemyCivilianPresent = false;
 
 	CvUnit* pUnit = GET_PLAYER(currentPosition.getPlayer()).getUnit(assignment.iUnitID);
@@ -10095,13 +10095,17 @@ int CvTacticalPlot::getNumAdjacentFriendliesEndTurn(eTactPlotDomain eDomain, con
 	return pNeighbors ? pNeighbors->aiCommitted[eDomain] : aiFriendlyCombatUnitsAdjacentEndTurn[eDomain];
 }
 
-bool CvTacticalPlot::removeEnemyUnitIfPresent()
+bool CvTacticalPlot::removeEnemyUnitIfPresent(bool bMovingIn)
 {
 	bool bReturn = false;
 	if (pFirstEnemyCombatUnit)
 		pFirstEnemyCombatUnit = NULL;
 	else
 		pSecondEnemyCombatUnit = NULL;
+
+	// Vox Deorum: Killing the garrison leaves the city hostile until an attacker moves in.
+	if (!bMovingIn && isEnemyCity())
+		return true;
 
 	if (aiEnemyDistance[TD_BOTH] == 0)
 	{
@@ -12478,14 +12482,9 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		// Vox Deorum: sinking a ship destroys the aircraft it carries, so they no longer intercept
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			markBasesLostForKill(newAssignment.iToPlotIndex, false);
-		// Vox Deorum: an aircraft that kills a garrison leaves the city hostile, so the rest of the search can still attack it
 		CvTacticalPlot* pKillPlot = getTactPlotMutable(newAssignment.iToPlotIndex);
-		bool bKeepCity = itUnit->eMoveStrategy == MS_AIR && pKillPlot->isEnemyCity();
-		unsigned char aiCityDistance[3] = { pKillPlot->getEnemyDistance(CvTacticalPlot::TD_LAND), pKillPlot->getEnemyDistance(CvTacticalPlot::TD_SEA), pKillPlot->getEnemyDistance(CvTacticalPlot::TD_BOTH) };
 		pKillPlot->removeEnemyUnitIfPresent();
-		if (bKeepCity)
-			for (int iDomain = CvTacticalPlot::TD_LAND; iDomain <= CvTacticalPlot::TD_BOTH; iDomain++)
-				pKillPlot->setEnemyDistance((CvTacticalPlot::eTactPlotDomain)iDomain, aiCityDistance[iDomain]);
+		const bool bKeepCity = pKillPlot->isEnemyCity();
 		refreshVolatilePlotProperties();
 		bRecomputeAllMoves = true; //ZOC changed
 		for (SUnitIDValueContainer::const_iterator it = newAssignment.unitDamage.begin(); it != newAssignment.unitDamage.end(); ++it)
@@ -12531,40 +12530,39 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		else //NO_ADVANCE
 			getTactPlotMutable(newAssignment.iToPlotIndex)->removeEnemyUnitIfPresent();
 
+		const CvTacticalPlot* pTarget = getTactPlot(newAssignment.iToPlotIndex);
+		if (pTarget->isEnemyCity())
+		{
+			// Vox Deorum: A melee kill without advancing took only the garrison.
+			nKilledEnemies++;
+		}
+		else
+		{
+			const CvPlot* pFutureExEnemyPlot = pTarget->getPlot();
+			if (pFutureExEnemyPlot->isCity() || pFutureExEnemyPlot->getRevealedImprovementType(GET_PLAYER(ePlayer).getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
+				nKilledEnemies++;
+
+			// Vox Deorum: Count defenders before applying this attack's damage. A previous attack may have killed the garrison.
+			for (int iI = 0; iI < pFutureExEnemyPlot->getNumUnits(); iI++)
+			{
+				CvUnit* pEnemyUnit = pFutureExEnemyPlot->getUnitByIndex(iI);
+				if (pEnemyUnit->IsCombatUnit() && (!pFutureExEnemyPlot->isCity() || GetUnitDamage(pEnemyUnit->GetID()) < pEnemyUnit->GetCurrHitPoints()))
+					nKilledEnemies++;
+			}
+
+			if (!pTarget->getEnemyUnit())
+			{
+				freedPlots.write().push_back(newAssignment.iToPlotIndex);
+				PlotIndexContainer& enemyPlots_w = enemyPlots.write();
+				enemyPlots_w.erase(std::remove(enemyPlots_w.begin(), enemyPlots_w.end(), newAssignment.iToPlotIndex), enemyPlots_w.end());
+			}
+		}
+
 		//includes splash damage
 		for (SUnitIDValueContainer::const_iterator it = newAssignment.unitDamage.begin(); it != newAssignment.unitDamage.end(); ++it)
 			ChangeUnitDamage((*it).first, (*it).second);
 		if (newAssignment.iDamagedCityId != -1)
 			ChangeCityDamage(newAssignment.iDamagedCityId, newAssignment.iCityDamage);
-
-		CvPlot* pFutureExEnemyPlot = GC.getMap().plotByIndexUnchecked(newAssignment.iToPlotIndex);
-		if (pFutureExEnemyPlot->isCity())
-		{
-			nKilledEnemies++;
-		}
-		else if (pFutureExEnemyPlot->getRevealedImprovementType(GET_PLAYER(ePlayer).getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
-		{
-			nKilledEnemies++;
-		}
-		for (int iI = 0; iI < pFutureExEnemyPlot->getNumUnits(); iI++)
-		{
-			CvUnit* pEnemyUnit = pFutureExEnemyPlot->getUnitByIndex(iI);
-			// Vox Deorum: a garrison an aircraft killed earlier in the plan was counted then; this row's own damage is already applied
-			if (MOD_VOX_TACTICAL_AIR_SEARCH && GetUnitDamage(pEnemyUnit->GetID()) - newAssignment.unitDamage.GetValue(pEnemyUnit->GetID()) >= pEnemyUnit->GetCurrHitPoints())
-				continue;
-			if (pEnemyUnit->IsCombatUnit())
-				nKilledEnemies++;
-		}
-
-		if (getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit() == NULL)
-		{
-			freedPlots.write().push_back(newAssignment.iToPlotIndex);
-			if (!getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit())
-			{
-				PlotIndexContainer& enemyPlots_w = enemyPlots.write();
-				enemyPlots_w.erase(std::remove(enemyPlots_w.begin(), enemyPlots_w.end(), newAssignment.iToPlotIndex), enemyPlots_w.end());
-			}
-		}
 
 		//important that we do the visibility update first!
 		refreshVolatilePlotProperties();
