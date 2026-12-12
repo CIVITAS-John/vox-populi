@@ -1906,7 +1906,7 @@ protected:
 public:
 	CvSupportPosition();
 
-	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits);
+	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits, bool bFinalOnly = false);
 	void initFromParent(const CvSupportPosition& parent);
 
 	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment, const CvTacticalPosition* nextTacticalPosition);
@@ -1920,14 +1920,14 @@ public:
 	const CvSupportPosition* getParent() const { return parentPosition; }
 	const CvTacticalPosition* GetTacticalPosition() const { return tacticalPosition; }
 	const CvTacticalPosition* GetFinalTacticalPosition() const { return finalTacticalPosition; }
-	void UpdateTacticalPosition(const CvTacticalPosition& tactPos);
+	void UpdateTacticalPosition(const CvTacticalPosition& tactPos, bool bAfterAttack);
 	const vector<SUnitStats>& GetFinalCombatPositions() const { return finalCombatPositionUnits.read(); }
 	const vector<CvSupportPosition*>& getChildren() const { return childPositions; }
 
 	bool makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvSupportPosStorage& storage,
 		vector<CvSupportPosition*>& openPositionsHeap, vector<CvSupportPosition*>& completedPositions,
 		const PrPositionSortHeapGeneration& heapSort,
-		const map<const CvTacticalPosition*, const CvTacticalPosition*>& nextAttackPosition);
+		const vector<const CvTacticalPosition*>& checkpoints);
 	void getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount, bool bLastPosition) const;
 	bool hasAcceptableMoveForUnit(const SUnitStats& unit, bool bLastPosition) const;
 	const vector<size_t>& GetSupportGroupEnds() const { return supportGroupEnds; }
