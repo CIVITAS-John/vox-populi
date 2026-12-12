@@ -12942,7 +12942,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	//take the assigned moves one by one and try to execute them faithfully. 
 	//may fail if a melee kill unexpectedly happens or does not happen
 
-	vector<int> finishedUnits; //IDs: a later assignment's attack can delete one of these units
+	vector<int> heldUnits; // A later attack can delete a unit, so keep IDs.
 
 	for (size_t i = 0; i < vAssignments.size(); i++)
 	{
@@ -13106,10 +13106,9 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		case A_HEAL:
 		case A_FINISH:
 			pUnit->PushMission(CvTypes::getMISSION_SKIP());
-			//this is the difference to a blocked unit, we prevent anyone else from moving it unless we want it to heal
-			if (!pUnit->shouldHeal(false) || pUnit->getMoves() == 0 || pUnit->isBarbarian()) //barbarians don't heal
-				//important ... this allows civilian units to use this one as cover!
-				finishedUnits.push_back(pUnit->GetID());
+			// A unit can have both a heal and a finish order.
+			if (std::find(heldUnits.begin(), heldUnits.end(), pUnit->GetID()) == heldUnits.end())
+				heldUnits.push_back(pUnit->GetID());
 			bPrecondition = true;
 			bPostcondition = true;
 			break;
@@ -13153,7 +13152,20 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 #endif
 	}
 
-	// Only do this once we know were successful
+	// A later attack can remove the last enemy next to a wounded unit. Check every hold
+	// on the final board before UnitProcessed can upgrade any of the units.
+	vector<int> finishedUnits;
+	for (vector<int>::const_iterator it = heldUnits.begin(); it != heldUnits.end(); ++it)
+	{
+		CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(*it);
+		if (!pUnit || pUnit->isDelayedDeath() || !pUnit->plot())
+			continue;
+
+		// Leave units that need healing and can still move available for another assignment.
+		if (!pUnit->shouldHeal(false) || pUnit->getMoves() == 0 || pUnit->isBarbarian())
+			finishedUnits.push_back(*it);
+	}
+
 	for (vector<int>::const_iterator it = finishedUnits.begin(); it != finishedUnits.end(); ++it)
 	{
 		GET_PLAYER(ePlayer).GetTacticalAI()->UnitProcessed(*it);
