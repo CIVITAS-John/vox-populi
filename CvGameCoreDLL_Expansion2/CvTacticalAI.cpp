@@ -12360,7 +12360,7 @@ bool CvSupportPosition::addInitialAssignments()
 
 bool CvSupportPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvSupportPosStorage& storage,
 	vector<CvSupportPosition*>& openPositionsHeap, vector<CvSupportPosition*>& completedPositions, const PrPositionSortHeapGeneration& heapSort,
-	const map<const CvTacticalPosition*, const CvTacticalPosition*> nextAttackPosition)
+	const vector<const CvTacticalPosition*>& checkpoints)
 {
 	/*
 	abstract:
@@ -12375,9 +12375,10 @@ bool CvSupportPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPer
 	//very important, lazy update
 	updateMovePlotsIfRequired();
 
-	// Is this the final tactical position, if so, just try to find the best plot to go to to prepare for the next turn
-	map<const CvTacticalPosition*, const CvTacticalPosition*>::const_iterator nextPosIt = nextAttackPosition.find(tacticalPosition);
-	bool bLastPosition = nextPosIt->second == NULL;
+	// Each completed support group advances one checkpoint, even on the same board.
+	const size_t iNext = supportGroupEnds.size() + 1;
+	const bool bLastPosition = iNext == checkpoints.size();
+	const CvTacticalPosition* nextPosition = bLastPosition ? NULL : checkpoints[iNext];
 
 	gOverAllChoices.clear();
 	gAssignmentStorage.reset(false);
@@ -12404,7 +12405,7 @@ bool CvSupportPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPer
 
 		pNewChild->initFromParent(*this);
 
-		AddAssignmentResult assignmentResult = pNewChild->addAssignment(*gOverAllChoices[i].option, nextPosIt->second);
+		AddAssignmentResult assignmentResult = pNewChild->addAssignment(*gOverAllChoices[i].option, nextPosition);
 
 		//cannot add a RESTART in the middle of a combo move for consistency, so add afterwards
 		if (assignmentResult == RESULT_ADDED_W_VIS_CHANGE)
@@ -12619,7 +12620,7 @@ static const CvPlot* CalculateCenterOfMass(const vector<SUnitStats>& positions)
 	return pCOM;
 }
 
-void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits)
+void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits, bool bFinalOnly)
 {
 	ePlayer = tactPos.getPlayer();
 	nFirstInterestingAssignment = 0;
@@ -12628,7 +12629,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	iTotalScore = 0;
 	iScoreOverParent = 0;
 	parentPosition = NULL;
-	UpdateTacticalPosition(tactPos);
+	UpdateTacticalPosition(tactPos, bFinalOnly);
 	finalTacticalPosition = &finalTactPos;
 	iGeneration = 0;
 	iID = 1; //zero doesn't work here
@@ -12664,10 +12665,11 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 }
 
 // Keep attack metadata separate from the last row of the combat position.
-void CvSupportPosition::UpdateTacticalPosition(const CvTacticalPosition& tactPos)
+void CvSupportPosition::UpdateTacticalPosition(const CvTacticalPosition& tactPos, bool bAfterAttack)
 {
 	tacticalPosition = &tactPos;
-	const STacticalAssignment* attack = tactPos.getSupportCheckpointAttack();
+	// The final checkpoint can reuse the attack node, but the attack has already happened.
+	const STacticalAssignment* attack = bAfterAttack ? NULL : tactPos.getSupportCheckpointAttack();
 	iLastFromAttackPlotIndex = attack ? attack->iFromPlotIndex : -1;
 	iLastToAttackPlotIndex = attack ? attack->iToPlotIndex : -1;
 	eLastAttackerDomain = attack ? GET_PLAYER(ePlayer).getUnit(attack->iUnitID)->getDomainType() : NO_DOMAIN;
@@ -12893,7 +12895,7 @@ CvSupportPosition::AddAssignmentResult CvSupportPosition::addAssignment(const ST
 			{
 				//AddSupportMoves puts the assignments up to here before the attack of this group
 				supportGroupEnds.push_back(assignedMoves.read().size());
-				UpdateTacticalPosition(*nextTacticalPosition);
+				UpdateTacticalPosition(*nextTacticalPosition, nextTacticalPosition == tacticalPosition);
 			}
 		}
 		break;
@@ -13816,42 +13818,6 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	int iMaxChoicesPerUnit = range(GC.getGame().getHandicapInfo().getTacticalSimMaxChoicesPerUnit(), 2, 9);
 	int iMaxCompletedPositions = range(GC.getGame().getHandicapInfo().getTacticalSimMaxCompletedPositions(), 1, 4000);
 
-	vector<const CvTacticalPosition*> allCombatPositions;
-	map<const CvTacticalPosition*, const CvTacticalPosition*> nextAttackPosition;
-	const CvTacticalPosition* tactPos = &positionAfterCombatMoves;
-	while (tactPos != NULL)
-	{
-		allCombatPositions.push_back(tactPos);
-		tactPos = tactPos->getParent();
-	}
-
-	std::reverse(allCombatPositions.begin(), allCombatPositions.end());
-
-	// Insert all assignments from the initial position
-	const CvTacticalPosition* previousPosition = NULL;
-
-	for (vector<const CvTacticalPosition*>::const_iterator it = allCombatPositions.begin(); it != allCombatPositions.end(); ++it)
-	{
-		tactPos = *it;
-
-		bool bAttackMove = tactPos->getSupportCheckpointAttack() != NULL;
-
-		if (bAttackMove)
-		{
-			if (previousPosition)
-				nextAttackPosition[previousPosition] = tactPos;
-
-			previousPosition = tactPos;
-		}
-		if (it == allCombatPositions.end() - 1)
-		{
-			if (previousPosition && !bAttackMove)
-				nextAttackPosition[previousPosition] = tactPos;
-
-			nextAttackPosition[tactPos] = NULL;
-		}
-	}
-
 	CvSupportPosition* initialPosition = gSupportPosStorage.peekNext(); gSupportPosStorage.consumeOne();
 	if (!initialPosition)
 	{
@@ -13863,7 +13829,8 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 
 	if (bEarlyExit)
 	{
-		initialPosition->initFromTacticalPosition(positionAfterCombatMoves, positionAfterCombatMoves, ourUnits);
+		// Check final reach with any plots freed by the last attack.
+		initialPosition->initFromTacticalPosition(positionAfterCombatMoves, positionAfterCombatMoves, ourUnits, true);
 		initialPosition->addInitialAssignments();
 		initialPosition->setFirstInterestingAssignment(initialPosition->getAssignments().size());
 
@@ -13879,7 +13846,16 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 		return true;
 	}
 
-	initialPosition->initFromTacticalPosition(*nextAttackPosition.begin()->first, positionAfterCombatMoves, ourUnits);
+	// Give support a chance to reposition after the last attack even if no
+	// combat unit acts after it. In that case the same node supplies both checkpoints.
+	vector<const CvTacticalPosition*> checkpoints;
+	for (const CvTacticalPosition* pos = &positionAfterCombatMoves; pos; pos = pos->getParent())
+		if (pos->getSupportCheckpointAttack())
+			checkpoints.push_back(pos);
+
+	std::reverse(checkpoints.begin(), checkpoints.end());
+	checkpoints.push_back(&positionAfterCombatMoves);
+	initialPosition->initFromTacticalPosition(*checkpoints.front(), positionAfterCombatMoves, ourUnits);
 	initialPosition->addInitialAssignments();
 	initialPosition->setFirstInterestingAssignment(initialPosition->getAssignments().size());
 
@@ -13911,7 +13887,7 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 		int iMaxChoicesPerUnitNow = heapSort.bDepthFirst ? 2 : iMaxChoicesPerUnit;
 
 		//here the magic happens!
-		current->makeNextAssignments(iMaxBranchesNow, iMaxChoicesPerUnitNow, gSupportPosStorage, openPositionsHeap, completedPositions, heapSort, nextAttackPosition);
+		current->makeNextAssignments(iMaxBranchesNow, iMaxChoicesPerUnitNow, gSupportPosStorage, openPositionsHeap, completedPositions, heapSort, checkpoints);
 
 		int iOldPauseCount = iUsedPositions / 500;
 		iUsedPositions += current->getChildren().size();
@@ -13953,15 +13929,19 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 		//need the predicate, else we sort the pointers by address!
 		std::stable_sort(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
 
-		vector<STacticalAssignment>::const_iterator combatIt = positionAfterCombatMoves.getAssignments().begin();
+		const vector<STacticalAssignment>& combatMoves = positionAfterCombatMoves.getAssignments();
 		const vector<STacticalAssignment>& supportMoves = completedPositions.front()->getAssignments();
 		const vector<size_t>& supportGroupEnds = completedPositions.front()->GetSupportGroupEnds();
 		size_t iSupportMove = 0;
 		size_t iSupportGroup = 0;
 
-		while (combatIt != positionAfterCombatMoves.getAssignments().end())
+		// Keep the final group before the closing row as usual. If the
+		// attack itself is the last row, the final group belongs after it.
+		const size_t iFinal = combatMoves.empty() || IsAttackMove(combatMoves.back().eAssignmentType)
+			? combatMoves.size() : combatMoves.size() - 1;
+		for (size_t i = 0; i <= combatMoves.size(); ++i)
 		{
-			if (IsAttackMove(combatIt->eAssignmentType) || combatIt == positionAfterCombatMoves.getAssignments().end() - 1)
+			if (i == iFinal || (i < combatMoves.size() && IsAttackMove(combatMoves[i].eAssignmentType)))
 			{
 				//each group goes right before the attack it was planned for, the group the search ended in takes the rest.
 				//cutting where the search moved on keeps the groups aligned, eg when a unit used up its moves without a wait
@@ -13977,8 +13957,8 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 				}
 			}
 
-			result.push_back(*combatIt);
-			++combatIt;
+			if (i < combatMoves.size())
+				result.push_back(combatMoves[i]);
 		}
 	}
 	else
