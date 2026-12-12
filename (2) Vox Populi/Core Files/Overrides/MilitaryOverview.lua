@@ -237,8 +237,11 @@ function BuildUnitList(iSelectedUnit)
 		if GameInfo.Units[unit:GetUnitType()].ReligiousStrength > 0 then
 			if unit:GetSpreadsLeft() > 0 then -- Great Prophet and Missionary
 				instance.UnitName:SetText( unitname.." "..GameInfo.Religions[unit:GetReligion()].IconString..tostring(unit:GetSpreadsLeft()));
-			else -- Inquisitor
-				instance.UnitName:SetText( unitname.." "..GameInfo.Religions[unit:GetReligion()].IconString);
+			else -- Inquisitor, or a Great Prophet whose owner has not founded a religion yet (no religion, no icon)
+				local kReligion = GameInfo.Religions[unit:GetReligion()];
+				if kReligion then
+					instance.UnitName:SetText( unitname.." "..kReligion.IconString);
+				end
 			end
 		-- great persons
 		elseif unit:IsGreatPerson() then
