@@ -1632,9 +1632,32 @@ bool ExternalPause()
 }
 #endif
 
+// The thread which is running CvGame::update(), 0 outside of it.
+static DWORD s_dwUpdateThread = 0;
+
+namespace {
+struct UpdateThreadScope
+{
+	UpdateThreadScope() : m_dwPrevious(s_dwUpdateThread) { s_dwUpdateThread = GetCurrentThreadId(); }
+	~UpdateThreadScope() { s_dwUpdateThread = m_dwPrevious; }
+
+	DWORD m_dwPrevious;
+};
+}
+
+//	---------------------------------------------------------------------------
+/// Is the caller the game core's own update, and not the UI?
+/// gDLL->IsGameCoreThread() alone can't tell: it is always false when the game core has no thread of its own
+/// (EnableGameCoreThreading = 0 in config.ini) and its updates run on the main thread, like the UI.
+bool CvGame::IsGameCoreUpdate()
+{
+	return s_dwUpdateThread == GetCurrentThreadId() || gDLL->IsGameCoreThread();
+}
+
 //	---------------------------------------------------------------------------
 void CvGame::update()
 {
+	const UpdateThreadScope kUpdateThread;
 	g_ulTContainerCacheThread = GetCurrentThreadId(); // see TContainer::Get
 	UpdateDeferredLayout();
 

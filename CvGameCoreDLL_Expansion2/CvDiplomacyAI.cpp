@@ -3514,7 +3514,7 @@ CivApproachTypes CvDiplomacyAI::GetSurfaceApproach(PlayerTypes ePlayer) const
 		int iCachedSurfaceApproach = GetCachedSurfaceApproach(ePlayer);
 		if (iCachedSurfaceApproach == -1)
 		{
-			ASSERT(!gDLL->IsGameCoreThread(), "GetSurfaceApproach() has invalid return value (-1) from gamecore thread");
+			ASSERT(!CvGame::IsGameCoreUpdate(), "GetSurfaceApproach() has invalid return value (-1) from gamecore thread");
 			return CIV_APPROACH_NEUTRAL;
 		}
 		return (CivApproachTypes) iCachedSurfaceApproach;

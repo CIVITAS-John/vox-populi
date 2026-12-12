@@ -609,12 +609,12 @@ void CvTacticalAnalysisMap::Invalidate()
 	m_iLastUpdate = -1;
 }
 
-/// Fill the map with data for this AI player's turn, but only on the game core thread.
+/// Fill the map with data for this AI player's turn, but only in the game core's update.
 /// The zones are shared with the UI and the AI acts on them. The UI thread (city banners, trade routes, advisors) asks at its own time,
 /// so a rebuild there would give the AI zones which depend on what the UI showed and when. The UI reads the last zones instead.
 void CvTacticalAnalysisMap::RefreshIfOutdated()
 {
-	if (IsUpToDate() || !gDLL->IsGameCoreThread())
+	if (IsUpToDate() || !CvGame::IsGameCoreUpdate())
 		return;
 
 	//this is where the sausage is made
