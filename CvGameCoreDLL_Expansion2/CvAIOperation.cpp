@@ -75,6 +75,8 @@ void CvAIOperation::Reset()
 	m_iLastTurnMoved = -1;
 	m_iTurnStarted = -1;
 	m_iDistanceMusterToTarget = -1;
+	for (int iSlot = 0; iSlot < NUM_TACTICAL_FLAVOR_SLOTS; iSlot++)
+		m_aiTacticalFlavorModifier[iSlot] = 0;
 	m_progressToTarget.clear();
 }
 
@@ -987,6 +989,9 @@ void CvAIOperation::Serialize(AIOperation& aiOperation, Visitor& visitor)
 	visitor(aiOperation.m_viListOfUnitsWeStillNeedToBuild);
 	visitor(aiOperation.m_viListOfUnitsCitiesHaveCommittedToBuild);
 	visitor(aiOperation.m_iDistanceMusterToTarget);
+
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		visitor(aiOperation.m_aiTacticalFlavorModifier);
 }
 
 /// Read serialized data

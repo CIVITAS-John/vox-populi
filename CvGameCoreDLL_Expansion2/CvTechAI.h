@@ -67,6 +67,7 @@ private:
 	CvPlayerTechs* m_pCurrentTechs;
 	CvWeightedVector<int> m_TechAIWeights;
 	CvWeightedVector<int> m_ResearchableTechs;
+	TechTypes m_iNextResearch;
 };
 
 FDataStream& operator<<(FDataStream&, const CvTechAI&);

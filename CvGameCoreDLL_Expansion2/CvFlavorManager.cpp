@@ -120,6 +120,7 @@ void CvFlavorManager::Init(CvPlayer* pPlayer)
 	// Allocate memory
 	m_piPersonalityFlavor.init();
 	m_piActiveFlavor.init();
+	m_CustomFlavors.init();
 	m_FlavorTargetList.reserve((3*64)+100);
 
 	// Clear variables
@@ -187,6 +188,7 @@ void CvFlavorManager::Uninit()
 {
 	m_piPersonalityFlavor.uninit();
 	m_piActiveFlavor.uninit();
+	m_CustomFlavors.uninit();
 	m_FlavorTargetList.clear();
 }
 
@@ -195,6 +197,9 @@ void CvFlavorManager::Reset()
 {
 	m_piPersonalityFlavor.assign(0);
 	m_piActiveFlavor.assign(0);
+	m_CustomFlavors.assign(50); // Neutral on the 0-100 scale
+	m_iCustomFlavorSetTurn = -1;
+	m_bHasCustomFlavors = false;
 }
 
 template<typename FlavorManager, typename Visitor>
@@ -202,6 +207,13 @@ void CvFlavorManager::Serialize(FlavorManager& flavorManager, Visitor& visitor)
 {
 	visitor(flavorManager.m_piPersonalityFlavor);
 	visitor(flavorManager.m_piActiveFlavor);
+
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+	{
+		visitor(flavorManager.m_bHasCustomFlavors);
+		visitor(flavorManager.m_iCustomFlavorSetTurn);
+		visitor(flavorManager.m_CustomFlavors);
+	}
 }
 
 /// Serialization read

@@ -323,6 +323,9 @@ void CvMilitaryAI::Reset()
 	for (int iI = 0; iI < MAX_MAJOR_CIVS; iI++)
 		m_aiWarFocus[iI] = WARTYPE_UNDEFINED;
 
+	for (int iI = 0; iI < MAX_PLAYERS * NUM_TACTICAL_FLAVOR_SLOTS; iI++)
+		m_aiTacticalFlavorModifier[iI] = 0;
+
 	m_iNumFreeCarriers = 0;
 	//new unit counters
 	m_iNumArcherLandUnits = 0;
@@ -390,6 +393,9 @@ void CvMilitaryAI::Serialize(MilitaryAI& militaryAI, Visitor& visitor)
 	visitor(MakeConstSpan(militaryAI.m_pabUsingStrategy, iNumMilitaryAIStrategies));
 	visitor(MakeConstSpan(militaryAI.m_paiTurnStrategyAdopted, iNumMilitaryAIStrategies));
 	visitor(militaryAI.m_aiWarFocus);
+
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		visitor(militaryAI.m_aiTacticalFlavorModifier);
 }
 
 /// Serialization read

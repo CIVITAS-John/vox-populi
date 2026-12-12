@@ -100,6 +100,9 @@ private:
 
 	CvEnumMap<FlavorTypes, int> m_piPersonalityFlavor;
 	CvEnumMap<FlavorTypes, int> m_piActiveFlavor;
+	CvEnumMap<FlavorTypes, int> m_CustomFlavors;
+	int m_iCustomFlavorSetTurn;
+	bool m_bHasCustomFlavors;
 	CvPlayer* m_pPlayer;
 	typedef vector<CvFlavorRecipient*> Flavor_List;
 	Flavor_List m_FlavorTargetList;

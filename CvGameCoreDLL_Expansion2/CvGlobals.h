@@ -163,7 +163,9 @@ class CvGlobals
 public:
 	enum SaveVersionTags
 	{
-		SAVE_VERSION_LATEST = 0,
+		// Version 0 has no AI overrides. Preserve them on load and save even when unused.
+		SAVE_VERSION_AI_OVERRIDES = 1,
+		SAVE_VERSION_LATEST = SAVE_VERSION_AI_OVERRIDES,
 	};
 
 	typedef stdext::hash_map<std::string /* type string */, int /* info index */> InfosMap;
