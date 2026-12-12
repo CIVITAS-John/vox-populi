@@ -15111,6 +15111,12 @@ static bool AllowsTacticalAssignment(PlayerTypes ePlayer, const vector<STactical
 	}
 }
 
+// Vox Deorum: a wounded unit may still need to move to a healing tile.
+static bool ShouldProcessHeldUnit(const CvUnit& unit)
+{
+	return !unit.shouldHeal(false) || unit.getMoves() == 0 || unit.isBarbarian();
+}
+
 // Vox Deorum: marks the units with committed finish orders, including when a command yields.
 static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits)
 {
@@ -15143,7 +15149,9 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	//take the assigned moves one by one and try to execute them faithfully. 
 	//may fail if a melee kill unexpectedly happens or does not happen
 
-	vector<int> finishedUnits; //IDs: a later assignment's attack can delete one of these units
+	vector<int> heldUnits; // A later attack can delete a unit, so keep IDs.
+	vector<int> finishedUnits;
+	vector<int> partialFinishes; // Vox Deorum: a movement gate can commit just the executed prefix.
 
 	for (size_t i = 0; i < vAssignments.size(); i++)
 	{
@@ -15162,7 +15170,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		// Vox Deorum: check Gather stops against the current board.
 		if (pGate && !AllowsTacticalAssignment(ePlayer, vAssignments, i, *pUnit, *pToPlot, *pGate))
 		{
-			FinishTacticalAssignments(ePlayer, finishedUnits);
+			FinishTacticalAssignments(ePlayer, partialFinishes);
 			return false;
 		}
 
@@ -15342,16 +15350,21 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 				// Vox Deorum: an aircraft that did not act pushes no mission and stays available, for example for patrols.
 				// One that has used up its attacks is done for the turn.
 				if (pUnit->getNumAttacksMadeThisTurn() > 0 && pUnit->isOutOfAttacks())
+				{
 					finishedUnits.push_back(pUnit->GetID());
+					if (pGate) partialFinishes.push_back(pUnit->GetID());
+				}
 				bPrecondition = true;
 				bPostcondition = true;
 				break;
 			}
 			pUnit->PushMission(CvTypes::getMISSION_SKIP());
-			//this is the difference to a blocked unit, we prevent anyone else from moving it unless we want it to heal
-			if (!pUnit->shouldHeal(false) || pUnit->getMoves() == 0 || pUnit->isBarbarian()) //barbarians don't heal
-				//important ... this allows civilian units to use this one as cover!
-				finishedUnits.push_back(pUnit->GetID());
+			// A unit can have both a heal and a finish order.
+			if (std::find(heldUnits.begin(), heldUnits.end(), pUnit->GetID()) == heldUnits.end())
+				heldUnits.push_back(pUnit->GetID());
+			// Vox Deorum: keep the original decision in case the gate ends this plan early.
+			if (pGate && ShouldProcessHeldUnit(*pUnit))
+				partialFinishes.push_back(pUnit->GetID());
 			bPrecondition = true;
 			bPostcondition = true;
 			break;
@@ -15380,7 +15393,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			if (!bPostcondition && (vAssignments[i].eAssignmentType == A_MOVE || vAssignments[i].eAssignmentType == A_MOVE_FORCED ||
 				vAssignments[i].eAssignmentType == A_CAPTURE))
 				pUnit->ClearMissionQueue();
-			FinishTacticalAssignments(ePlayer, finishedUnits);
+			FinishTacticalAssignments(ePlayer, partialFinishes);
 			return false;
 		}
 
@@ -15420,7 +15433,19 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	if (pnRowsRun)
 		*pnRowsRun = vAssignments.size();
 
-	// Only do this once we know were successful
+	// A later attack can remove the last enemy next to a wounded unit. Check every hold
+	// on the final board before UnitProcessed can upgrade any of the units.
+	for (vector<int>::const_iterator it = heldUnits.begin(); it != heldUnits.end(); ++it)
+	{
+		CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(*it);
+		if (!pUnit || pUnit->isDelayedDeath() || (MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->IsDead()) || !pUnit->plot())
+			continue;
+
+		// Leave units that need healing and can still move available for another assignment.
+		if (ShouldProcessHeldUnit(*pUnit))
+			finishedUnits.push_back(*it);
+	}
+
 	FinishTacticalAssignments(ePlayer, finishedUnits);
 
 	return true;
