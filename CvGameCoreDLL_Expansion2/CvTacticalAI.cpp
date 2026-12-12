@@ -12716,14 +12716,28 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		availableUnits_w.erase(itUnit);
 	}
 
-	//todo: should we stop the simulation? how to include this in position scoring?
-	//don't do restarts if we have a lot of units, the simulation can take very long then
-	//also don't do a restart if this was the last unit
 	//any new enemies in sight or borders changed?
 	bool bCityCapture = (newAssignment.eAssignmentType == A_MELEEKILL && GC.getMap().plotByIndexUnchecked(newAssignment.iToPlotIndex)->isCity());
 	bool bRestartRequired = (visibilityResult.second > 0) || bCityCapture;
-	if (bRestartRequired && !availableUnits_w.empty())
-		return RESULT_ADDED_W_VIS_CHANGE;
+	if (bRestartRequired)
+	{
+		if (!availableUnits_w.empty())
+			return RESULT_ADDED_W_VIS_CHANGE;
+
+		// A temporary finish issues no mission, so a retry can still use the unit.
+		const vector<SUnitStats>& pending = notQuiteFinishedUnits.read();
+		for (size_t i = 0; i < pending.size(); i++)
+		{
+			const SUnitStats& unit = pending[i];
+			if (unit.eLastAssignment != A_FINISH_TEMP || unit.iMovesLeft <= 0 ||
+				unit.pUnit->isDelayedDeath() || unit.iSelfDamage >= unit.pUnit->GetCurrHitPoints())
+				continue;
+
+			const DomainTypes eDomain = unit.pUnit->getDomainType();
+			if (eDomain == DOMAIN_LAND || eDomain == DOMAIN_SEA)
+				return RESULT_ADDED_W_VIS_CHANGE;
+		}
+	}
 
 	return RESULT_ADDED;
 }
