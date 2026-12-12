@@ -9717,8 +9717,8 @@ void CvTacticalPlot::changeNeighboringUnitCount(CvTacticalPosition& currentPosit
 void CvTacticalPlot::friendlyUnitMovingIn(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment)
 {
 	//no more enemies here
-	removeEnemyUnitIfPresent();
-	removeEnemyUnitIfPresent(); // there may be several units in the plot
+	removeEnemyUnitIfPresent(true);
+	removeEnemyUnitIfPresent(true); // there may be several units in the plot
 	bEnemyCivilianPresent = false;
 
 	CvUnit* pUnit = GET_PLAYER(currentPosition.getPlayer()).getUnit(assignment.iUnitID);
@@ -9763,13 +9763,17 @@ int CvTacticalPlot::getNumAdjacentFriendliesEndTurn(eTactPlotDomain eDomain) con
 	return aiFriendlyCombatUnitsAdjacentEndTurn[eDomain]; 
 }
 
-bool CvTacticalPlot::removeEnemyUnitIfPresent()
+bool CvTacticalPlot::removeEnemyUnitIfPresent(bool bMovingIn)
 {
 	bool bReturn = false;
 	if (pFirstEnemyCombatUnit)
 		pFirstEnemyCombatUnit = NULL;
 	else
 		pSecondEnemyCombatUnit = NULL;
+
+	// Killing the garrison leaves the city hostile until an attacker moves in.
+	if (!bMovingIn && isEnemyCity())
+		return true;
 
 	if (aiEnemyDistance[TD_BOTH] == 0)
 	{
@@ -11427,16 +11431,19 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	{
 		itUnit->iMovesLeft = newAssignment.iRemainingMoves;
 		itUnit->iAttacksLeft--;
-		getTactPlotMutable(newAssignment.iToPlotIndex)->removeEnemyUnitIfPresent();
+		CvTacticalPlot* pKillPlot = getTactPlotMutable(newAssignment.iToPlotIndex);
+		pKillPlot->removeEnemyUnitIfPresent();
+		const bool bKeepCity = pKillPlot->isEnemyCity();
 		refreshVolatilePlotProperties();
 		bRecomputeAllMoves = true; //ZOC changed
 		for (SUnitIDValueContainer::const_iterator it = newAssignment.unitDamage.begin(); it != newAssignment.unitDamage.end(); ++it)
 			ChangeUnitDamage((*it).first, (*it).second);
 		if (newAssignment.iDamagedCityId != -1)
 			ChangeCityDamage(newAssignment.iDamagedCityId, newAssignment.iCityDamage);
-		freedPlots.write().push_back(newAssignment.iToPlotIndex);
+		if (!bKeepCity)
+			freedPlots.write().push_back(newAssignment.iToPlotIndex);
 		nKilledEnemies++;
-		if (!getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit())
+		if (!bKeepCity && !getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit())
 		{
 			PlotIndexContainer& enemyPlots_w = enemyPlots.write();
 			enemyPlots_w.erase(std::remove(enemyPlots_w.begin(), enemyPlots_w.end(), newAssignment.iToPlotIndex), enemyPlots_w.end());
@@ -11465,37 +11472,39 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		else //NO_ADVANCE
 			getTactPlotMutable(newAssignment.iToPlotIndex)->removeEnemyUnitIfPresent();
 
+		const CvTacticalPlot* pTarget = getTactPlot(newAssignment.iToPlotIndex);
+		if (pTarget->isEnemyCity())
+		{
+			// A melee kill without advancing took only the garrison.
+			nKilledEnemies++;
+		}
+		else
+		{
+			const CvPlot* pFutureExEnemyPlot = pTarget->getPlot();
+			if (pFutureExEnemyPlot->isCity() || pFutureExEnemyPlot->getRevealedImprovementType(GET_PLAYER(ePlayer).getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
+				nKilledEnemies++;
+
+			// Count defenders before applying this attack's damage. A previous attack may have killed the garrison.
+			for (int iI = 0; iI < pFutureExEnemyPlot->getNumUnits(); iI++)
+			{
+				CvUnit* pEnemyUnit = pFutureExEnemyPlot->getUnitByIndex(iI);
+				if (pEnemyUnit->IsCombatUnit() && (!pFutureExEnemyPlot->isCity() || GetUnitDamage(pEnemyUnit->GetID()) < pEnemyUnit->GetCurrHitPoints()))
+					nKilledEnemies++;
+			}
+
+			if (!pTarget->getEnemyUnit())
+			{
+				freedPlots.write().push_back(newAssignment.iToPlotIndex);
+				PlotIndexContainer& enemyPlots_w = enemyPlots.write();
+				enemyPlots_w.erase(std::remove(enemyPlots_w.begin(), enemyPlots_w.end(), newAssignment.iToPlotIndex), enemyPlots_w.end());
+			}
+		}
+
 		//includes splash damage
 		for (SUnitIDValueContainer::const_iterator it = newAssignment.unitDamage.begin(); it != newAssignment.unitDamage.end(); ++it)
 			ChangeUnitDamage((*it).first, (*it).second);
 		if (newAssignment.iDamagedCityId != -1)
 			ChangeCityDamage(newAssignment.iDamagedCityId, newAssignment.iCityDamage);
-
-		CvPlot* pFutureExEnemyPlot = GC.getMap().plotByIndexUnchecked(newAssignment.iToPlotIndex);
-		if (pFutureExEnemyPlot->isCity())
-		{
-			nKilledEnemies++;
-		}
-		else if (pFutureExEnemyPlot->getRevealedImprovementType(GET_PLAYER(ePlayer).getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
-		{
-			nKilledEnemies++;
-		}
-		for (int iI = 0; iI < pFutureExEnemyPlot->getNumUnits(); iI++)
-		{
-			CvUnit* pEnemyUnit = pFutureExEnemyPlot->getUnitByIndex(iI);
-			if (pEnemyUnit->IsCombatUnit())
-				nKilledEnemies++;
-		}
-
-		if (getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit() == NULL)
-		{
-			freedPlots.write().push_back(newAssignment.iToPlotIndex);
-			if (!getTactPlot(newAssignment.iToPlotIndex)->getEnemyUnit())
-			{
-				PlotIndexContainer& enemyPlots_w = enemyPlots.write();
-				enemyPlots_w.erase(std::remove(enemyPlots_w.begin(), enemyPlots_w.end(), newAssignment.iToPlotIndex), enemyPlots_w.end());
-			}
-		}
 
 		//important that we do the visibility update first!
 		refreshVolatilePlotProperties();
