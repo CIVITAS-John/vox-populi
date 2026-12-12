@@ -10266,6 +10266,9 @@ static const STacticalStopScope* gOperationalStops = NULL;
 STacticalStopScope::STacticalStopScope(const STacticalMovementGate* pGate)
 	: pPrevious(gOperationalStops), pGate(pGate)
 {
+	// Vox Deorum: start each search with the army as it stands now.
+	if (pGate)
+		pGate->BeginSearch();
 	gOperationalStops = pGate ? this : NULL;
 }
 

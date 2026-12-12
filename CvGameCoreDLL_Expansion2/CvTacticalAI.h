@@ -752,6 +752,8 @@ struct STacticalMovementGate
 	virtual int MoveFlags(const CvUnit& unit) const = 0;
 	// Vox Deorum: reports the army limits behind Gather stops.
 	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits) const = 0;
+	// Vox Deorum: a retry can use the same gate after the army has changed.
+	virtual void BeginSearch() const {}
 	// Vox Deorum: applies live destination rules when search chooses the stops.
 	virtual bool AllowsSearchStop(int /*iUnit*/, int /*iPlot*/) const { return true; }
 	// Vox Deorum: applies route flags when search chooses the stops.

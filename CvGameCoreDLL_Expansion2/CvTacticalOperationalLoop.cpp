@@ -2577,10 +2577,21 @@ eOperationalCheckResult CvTacticalOperationalLoop::ResolveArmyMarch(CvTacticalAI
 }
 
 // Keeps naval and combined formations out of ocean if any member cannot cross it.
-static int ArmyMarchRouteFlags(CvArmyAI& kArmy)
+static int ArmyMarchRouteFlags(CvArmyAI& kArmy, map<int, int>* pSearchFlags = NULL)
 {
-	return (kArmy.GetType() == ARMY_TYPE_NAVAL || kArmy.GetType() == ARMY_TYPE_COMBINED) && !kArmy.IsAllOceanGoing()
+	// Vox Deorum: the roster is fixed while Gather scores hypothetical moves.
+	if (pSearchFlags)
+	{
+		map<int, int>::const_iterator it = pSearchFlags->find(kArmy.GetID());
+		if (it != pSearchFlags->end())
+			return it->second;
+	}
+
+	const int iFlags = (kArmy.GetType() == ARMY_TYPE_NAVAL || kArmy.GetType() == ARMY_TYPE_COMBINED) && !kArmy.IsAllOceanGoing()
 		? CvUnit::MOVEFLAG_NO_OCEAN : 0;
+	if (pSearchFlags)
+		(*pSearchFlags)[kArmy.GetID()] = iFlags;
+	return iFlags;
 }
 
 // Sets native safety and domain flags for an exact March stop.
@@ -2669,9 +2680,9 @@ static CvArmyAI* PreparedArmyForUnit(const SOperationalTurn& turn, const CvUnit&
 }
 
 // Keeps units on a usable sea route when the formation cannot cross ocean.
-static bool AllowsArmyOcean(const CvPlot& plot, CvArmyAI& army)
+static bool AllowsArmyOcean(const CvPlot& plot, CvArmyAI& army, map<int, int>* pSearchFlags)
 {
-	return !plot.isDeepWater() || !(ArmyMarchRouteFlags(army) & CvUnit::MOVEFLAG_NO_OCEAN);
+	return !plot.isDeepWater() || !(ArmyMarchRouteFlags(army, pSearchFlags) & CvUnit::MOVEFLAG_NO_OCEAN);
 }
 
 // Vox Deorum: records the live army limits for a Gather participant.
@@ -2694,6 +2705,7 @@ struct SOperationalMarchGate : STacticalMovementGate
 	const CvPlot& waypoint;
 	const vector<CvPlot*>* pMarchCorridor;
 	const set<int>& admitted;
+	mutable map<int, int> searchFlagsByArmy;
 	vector<int> selectedRoute;
 	// A reveal may become relevant when a later member takes a route this command.
 	map<OperationalExposureKey, int> newContacts;
@@ -2720,10 +2732,17 @@ struct SOperationalMarchGate : STacticalMovementGate
 		return pArmy ? ArmyMarchRouteFlags(*pArmy) : 0;
 	}
 
+	// Vox Deorum: a march can span several searches separated by live movement or combat.
+	virtual void BeginSearch() const
+	{
+		searchFlagsByArmy.clear();
+	}
+
 	// Uses the same ocean limit when Gather computes reachable plots.
 	virtual int SearchMoveFlags(const CvUnit& unit) const
 	{
-		return MoveFlags(unit);
+		CvArmyAI* pArmy = PreparedArmyForUnit(turn, unit);
+		return pArmy ? ArmyMarchRouteFlags(*pArmy, &searchFlagsByArmy) : 0;
 	}
 
 	// Vox Deorum: records the prepared army limits that Gather uses for routes and stops.
@@ -2744,18 +2763,24 @@ struct SOperationalMarchGate : STacticalMovementGate
 	{
 		const CvUnit* pUnit = GET_PLAYER(turn.ePlayer).getUnit(iUnit);
 		const CvPlot* pPlot = GC.getMap().plotByIndex(iPlot);
-		return pUnit && pPlot && Allows(*pUnit, *pPlot);
+		return pUnit && pPlot && AllowsStop(*pUnit, *pPlot, true, &searchFlagsByArmy);
+	}
+
+	// Vox Deorum: execution always uses the live roster, even between two actions.
+	virtual bool Allows(const CvUnit& unit, const CvPlot& stop, bool bEndpoint = true) const
+	{
+		return AllowsStop(unit, stop, bEndpoint, NULL);
 	}
 
 	// Keeps recently embarked members of a combined army on water at the stop.
-	virtual bool Allows(const CvUnit& unit, const CvPlot& stop, bool bEndpoint = true) const
+	bool AllowsStop(const CvUnit& unit, const CvPlot& stop, bool bEndpoint, map<int, int>* pSearchFlags) const
 	{
 		if (admitted.count(unit.GetID()) == 0)
 			return false;
 		if (unit.plot() == &stop)
 			return true;
 		CvArmyAI* pArmy = PreparedArmyForUnit(turn, unit);
-		return !pArmy || (AllowsArmyOcean(stop, *pArmy) && (!bEndpoint || AllowsArmyMarchStop(unit, stop, *pArmy)));
+		return !pArmy || (AllowsArmyOcean(stop, *pArmy, pSearchFlags) && (!bEndpoint || AllowsArmyMarchStop(unit, stop, *pArmy)));
 	}
 
 	// Reports the contact that already returned control to the queue.
