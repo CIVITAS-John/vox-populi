@@ -4,7 +4,7 @@
 # What it does: a comment or issue from an account without a project badge, with no earlier issue or comment here,
 # that asks readers to run a command or fetch something is removed (comment deleted, or the issue's text replaced,
 # closed and locked) and a fixed warning is posted; a first-time stranger's link or code block within 10 minutes of an
-# issue opening is hidden as spam. Both are labelled "moderation" for review.
+# issue opening is hidden as spam. No label is added (the owner, 2026-12-12); the Actions run log names every match.
 name: Lure moderation
 
 on:
@@ -51,8 +51,6 @@ jobs:
           import urllib.request
           from datetime import datetime
 
-          LABEL = "moderation"
-          LABEL_COLOR = "b60205"
           WEAK_WINDOW_S = 600  # the weak rule: a first-time stranger's link or code block within 10 min of the issue opening
           # What a first-time stranger's comment earns when its ONLY strong signal is a link outside ALLOWED_HOSTS:
           # "strong" (delete and warn) or "weak" (hide as spam, reversible by a maintainer). "weak": a second player's
@@ -327,13 +325,6 @@ jobs:
               }, sort_keys=True)
 
 
-          def ensure_label(api, repo):
-              status, _ = api.call("GET", "/repos/%s/labels/%s" % (repo, LABEL))
-              if status == 404:
-                  api.call("POST", "/repos/%s/labels" % repo, {"name": LABEL, "color": LABEL_COLOR,
-                                                              "description": "Removed or hidden by the lure moderation workflow"})
-
-
           def act(api, repo, kind, item, issue, decision):
               """Carry out a decision. Returns a list of (step, http status) for the run log."""
               steps = []
@@ -351,10 +342,6 @@ jobs:
                   steps.append(("replace-body-close", api.call("PATCH", "/repos/%s/issues/%d" % (repo, num), {
                       "body": ISSUE_REMOVED_NOTICE, "state": "closed", "state_reason": "not_planned"})[0]))
                   steps.append(("lock", api.call("PUT", "/repos/%s/issues/%d/lock" % (repo, num), {"lock_reason": "spam"})[0]))
-              else:
-                  return steps
-              ensure_label(api, repo)
-              steps.append(("label", api.call("POST", "/repos/%s/issues/%d/labels" % (repo, num), {"labels": [LABEL]})[0]))
               return steps
 
 
