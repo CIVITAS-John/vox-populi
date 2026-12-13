@@ -11012,7 +11012,7 @@ void CvGame::Serialize(Game& game, Visitor& visitor)
 	const bool bLoading = visitor.isLoading();
 	//const bool bSaving = visitor.isSaving();
 
-	// Vox Deorum: Read and Write handle m_iEndTurnMessagesSent alongside the optional header tag.
+	visitor(game.m_iEndTurnMessagesSent);
 	visitor(game.m_iElapsedGameTurns);
 	visitor(game.m_iStartTurn);
 	visitor(game.m_iWinningTurn);
@@ -11195,18 +11195,11 @@ void CvGame::Read(FDataStream& kStream)
 		if (strcmp(save_gamecore_version.c_str(), CURRENT_GAMECORE_VERSION)!=0)
 			CUSTOMLOG("----> Potential savefile format mismatch, gamecore is version %s!", CURRENT_GAMECORE_VERSION);
 
-		// Vox Deorum: VP added the tag without bumping version 0. Only the untagged 5.5 releases
-		// have a known legacy layout. Earlier VD builds used version 0 for different AI records.
-		int iField = 0;
-		kStream >> iField;
-		const bool bTagged = (iField & ~0xFF) == SAVE_MAJOR_CIVS_TAG;
-		int iSaveMaxMajorCivs = -1;
-		if (bTagged)
-			iSaveMaxMajorCivs = iField & 0xFF;
-		else if (saveVersion == 0 &&
-			(save_gamecore_version.find("Release-5.5-0-g") == 0 || save_gamecore_version.find("Release-5.5.1-0-g") == 0))
-			iSaveMaxMajorCivs = CvPreGame::GetLegacySaveMajorCivLimit();
-
+		// MAX_MAJOR_CIVS of the build that made the save, in the low byte under a fixed tag. A save from before this
+		// field has game data here instead, which never carries the tag: its count is unknown (-1).
+		int iSaveMajorCivsField = 0;
+		kStream >> iSaveMajorCivsField;
+		const int iSaveMaxMajorCivs = (iSaveMajorCivsField & ~0xFF) == SAVE_MAJOR_CIVS_TAG ? (iSaveMajorCivsField & 0xFF) : -1;
 		if (iSaveMaxMajorCivs != MAX_MAJOR_CIVS)
 		{
 			// Every array sized by MAX_MAJOR_CIVS may have another size in this save, so reading on would misread all
@@ -11214,12 +11207,6 @@ void CvGame::Read(FDataStream& kStream)
 			ReportMajorCivCountMismatch(true, iSaveMaxMajorCivs);
 			TerminateProcess(GetCurrentProcess(), 1);
 		}
-
-		// Vox Deorum: without the tag we already read the first game field.
-		if (bTagged)
-			kStream >> m_iEndTurnMessagesSent;
-		else
-			m_iEndTurnMessagesSent = iField;
 	}
 
 	CvStreamLoadVisitor serialVisitor(kStream);
@@ -11300,7 +11287,6 @@ void CvGame::Write(FDataStream& kStream) const
 		kStream << GC.getGameDataHash();
 		kStream << CvString(CURRENT_GAMECORE_VERSION); //cannot store naked char*
 		kStream << (SAVE_MAJOR_CIVS_TAG | MAX_MAJOR_CIVS);
-		kStream << m_iEndTurnMessagesSent; // Vox Deorum: keep the first game field immediately after the tag.
 	}
 
 	CvStreamSaveVisitor serialVisitor(kStream);
