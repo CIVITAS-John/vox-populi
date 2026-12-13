@@ -108,6 +108,12 @@ struct CvPathNodeCacheData
 	mutable int iEndTurnDanger;
 	mutable bool bEndTurnDangerKnown;
 
+	// Can this tile offer a non-adjacent move?
+	bool hasTransport() const
+	{
+		return bCanAirliftFromPlotCity || bCanAirliftFromPlotImprovement || bCanSealiftFromPlotCity || bCanChangePortFromPlot;
+	}
+
 	//housekeeping
 	CvPathNodeCacheData() { clear(); }
 	void clear() { memset(this,0,sizeof(CvPathNodeCacheData)); }
@@ -144,7 +150,7 @@ public:
 	CvAStarNode** m_apNeighbors; 				// For faster neighbor lookup (potential children) - always 6 - not affected by clear()
 	std::vector<CvAStarNode*> m_apChildren;		// Nodes we could reach from this node - maybe be more than 6 because of "extrachildren"
 
-	CvPathNodeCacheData m_kCostCacheData;		// some things we want to calculate only once
+	mutable CvPathNodeCacheData m_kCostCacheData;		// some things we want to calculate only once
 };
 
 //-------------------------------------------------------------------------------------------------

@@ -8305,7 +8305,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	if (testPlot->hasAirCover())
 		iResult+=3;
 	//when in doubt, hide from the enemy
-	if (!pTestPlot->IsKnownVisibleToEnemy(pUnit->getOwner()))
+	if (!testPlot->isVisibleToEnemy())
 		iResult++;
 
 	//try to occupy enemy citadels!
