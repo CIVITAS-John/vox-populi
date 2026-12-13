@@ -163,9 +163,9 @@ class CvGlobals
 public:
 	enum SaveVersionTags
 	{
-		// Vox Deorum: Save the forced first tenet selection
-		SAVE_VERSION_FIRST_TENET = 1,
-		SAVE_VERSION_LATEST = SAVE_VERSION_FIRST_TENET,
+		// Vox Deorum: Stock VP version 0 has no AI overrides. New saves always include them.
+		SAVE_VERSION_AI_OVERRIDES = 1,
+		SAVE_VERSION_LATEST = SAVE_VERSION_AI_OVERRIDES,
 	};
 
 	typedef stdext::hash_map<std::string /* type string */, int /* info index */> InfosMap;

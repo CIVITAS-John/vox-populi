@@ -20,7 +20,7 @@
 /// Constructor
 CvPolicyAI::CvPolicyAI(CvPlayerPolicies* currentPolicies):
 	m_pCurrentPolicies(currentPolicies),
-	m_iNextPolicy(-1),  // Vox Deorum: Initialize forced next policy selection
+	m_iNextPolicy(NO_POLICY),  // Vox Deorum: Initialize forced next policy selection
 	m_iFirstTenet(NO_POLICY)  // Vox Deorum: Initialize forced first tenet selection
 {
 }
@@ -59,13 +59,13 @@ template<typename PolicyAI, typename Visitor>
 void CvPolicyAI::Serialize(PolicyAI& policyAI, Visitor& visitor)
 {
 	visitor(policyAI.m_PolicyAIWeights);
-	visitor(policyAI.m_iNextPolicy);  // Vox Deorum: Serialize forced next policy selection
 
-	// Vox Deorum: Version 0 saves do not store a first tenet
-	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_FIRST_TENET)
+	// Vox Deorum: queued policy and first tenet
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+	{
+		visitor(policyAI.m_iNextPolicy);
 		visitor(policyAI.m_iFirstTenet);
-	else
-		visitor.loadAssign(policyAI.m_iFirstTenet, NO_POLICY);
+	}
 }
 
 /// Serialization read

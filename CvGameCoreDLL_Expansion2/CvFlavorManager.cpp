@@ -210,10 +210,13 @@ void CvFlavorManager::Serialize(FlavorManager& flavorManager, Visitor& visitor)
 	visitor(flavorManager.m_piPersonalityFlavor);
 	visitor(flavorManager.m_piActiveFlavor);
 
-	// Vox Deorum: Serialize custom flavor fields - will activate later
-	visitor(flavorManager.m_bHasCustomFlavors);
-	visitor(flavorManager.m_iCustomFlavorSetTurn);
-	visitor(flavorManager.m_CustomFlavors);
+	// Vox Deorum: custom flavors and the turn they were set
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+	{
+		visitor(flavorManager.m_bHasCustomFlavors);
+		visitor(flavorManager.m_iCustomFlavorSetTurn);
+		visitor(flavorManager.m_CustomFlavors);
+	}
 }
 
 /// Serialization read

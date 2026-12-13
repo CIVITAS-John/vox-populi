@@ -701,10 +701,14 @@ void CvDiplomacyAI::Serialize(DiplomacyAI& diplomacyAI, Visitor& visitor)
 	visitor(diplomacyAI.m_abVassalTaxLowered);
 	visitor(diplomacyAI.m_aiVassalGoldPerTurnTaxedSinceVassalStarted);
 	visitor(diplomacyAI.m_aiVassalGoldPerTurnCollectedSinceVassalStarted);
-	// Vox Deorum: Persistent scenario modifiers
-	visitor(diplomacyAI.m_aiScenarioModifier1);
-	visitor(diplomacyAI.m_aiScenarioModifier2);
-	visitor(diplomacyAI.m_aiScenarioModifier3);
+
+	// Vox Deorum: persistent scenario modifiers
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+	{
+		visitor(diplomacyAI.m_aiScenarioModifier1);
+		visitor(diplomacyAI.m_aiScenarioModifier2);
+		visitor(diplomacyAI.m_aiScenarioModifier3);
+	}
 }
 
 /// Serialization read

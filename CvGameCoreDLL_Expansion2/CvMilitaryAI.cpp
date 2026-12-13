@@ -397,8 +397,10 @@ void CvMilitaryAI::Serialize(MilitaryAI& militaryAI, Visitor& visitor)
 	visitor(MakeConstSpan(militaryAI.m_pabUsingStrategy, iNumMilitaryAIStrategies));
 	visitor(MakeConstSpan(militaryAI.m_paiTurnStrategyAdopted, iNumMilitaryAIStrategies));
 	visitor(militaryAI.m_aiWarFocus);
-	// Vox Deorum: tactical flavor modifiers last until changed, so they are saved
-	visitor(militaryAI.m_aiTacticalFlavorModifier);
+
+	// Vox Deorum: tactical flavor modifiers by opponent
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		visitor(militaryAI.m_aiTacticalFlavorModifier);
 }
 
 /// Serialization read

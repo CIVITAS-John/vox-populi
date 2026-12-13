@@ -1089,7 +1089,10 @@ void CvAIOperation::Serialize(AIOperation& aiOperation, Visitor& visitor)
 	visitor(aiOperation.m_viListOfUnitsWeStillNeedToBuild);
 	visitor(aiOperation.m_viListOfUnitsCitiesHaveCommittedToBuild);
 	visitor(aiOperation.m_iDistanceMusterToTarget);
-	visitor(aiOperation.m_aiTacticalFlavorModifier); // Vox Deorum
+
+	// Vox Deorum: tactical flavor modifiers for this operation
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		visitor(aiOperation.m_aiTacticalFlavorModifier);
 }
 
 /// Read serialized data
