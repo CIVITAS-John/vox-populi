@@ -282,7 +282,7 @@ static int GetTradeRouteScore(const STradeStepRoute& route, const CvTacticalPosi
 // other endangered steps are held.
 int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition)
 {
-	if (!testPlot || gSearchTradeRoutes.empty())
+	if (!testPlot || gSearchTradeRoutes.empty() || !testPlot->hasTradeStep())
 		return 0;
 	tr1::unordered_map<int, vector<pair<int, int> > >::const_iterator itSteps = gTradeSteps.stepsByPlot.find(testPlot->getPlotIndex());
 	if (itSteps == gTradeSteps.stepsByPlot.end())

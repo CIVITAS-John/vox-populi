@@ -1018,7 +1018,8 @@ struct SIntPairHash
 typedef tr1::unordered_map<SPathFinderStartPos, ReachablePlots, SPathFinderStartPosHash> TCachedMovePlots;
 typedef tr1::unordered_map<pair<int, int>, vector<int>, SIntPairHash> TCachedRangeAttackPlots; // (unit:plot) -> plots
 typedef tr1::unordered_map<int, unsigned short> TUnitFlagLookup;
-typedef tr1::unordered_map<DomainTypes, ReachablePlots> TCachedDistanceToTargetPlots;
+// Vox Deorum: Distances by plot index (land, sea). An empty table means use straight-line distance.
+typedef vector<pair<int, int> > TCachedDistanceToTargetPlots;
 
 //forward
 class CvTacticalPosition;
@@ -1050,6 +1051,12 @@ public:
 	void SetAdjacentImprovementDamage(int iValue) { nAdjacentEnemyImprovementDamage = iValue; }
 	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
+	// Vox Deorum: These values describe the real plot for the searching player, independent of simulated moves.
+	bool isFriendlyCitadel() const { return bFriendlyCitadel; }
+	bool isRevealedCamp() const { return bRevealedCamp; }
+	int getHostileImprovementDamage() const { return iHostileImprovementDamage; }
+	int getCityProximityBonus() const { return nCityProximityBonus; }
+	bool hasTradeStep() const { return bHasTradeStep; }
 	bool isBlockedByNonSimUnit(eTactPlotDomain eDomain = TD_BOTH, bool bMustBeFriendly = false) const;
 	void addNonSimFriendlyUnit(const CvUnit* pUnit);
 	bool isNicePlotForCitadel() const { return bMightWantCitadel; }
@@ -1117,11 +1124,17 @@ protected:
 	bool bEdgeOfTheKnownWorldUnknown : 1;
 	//neighboring plot is not part of sim and invisible, updated after adding a newly visible plot
 	bool bEdgeOfTheKnownWorld : 1;
+	// Vox Deorum: Fixed when the plot joins the search.
+	bool bFriendlyCitadel : 1;
+	bool bRevealedCamp : 1;
+	bool bHasTradeStep : 1;
+	unsigned char nCityProximityBonus;
 	//updated after pillage
 	unsigned char nAdjacentEnemyImprovementDamage;
 	//updated on turn end
 	unsigned char aiFriendlyCombatUnitsEndTurn[3];
 	bool bSimUnitBlocking[3];
+	int iHostileImprovementDamage;
 };
 
 //forward
@@ -1741,7 +1754,7 @@ public:
 	void initAircraftStats(SUnitStats& unit) const;
 	int countChildren() const;
 	float getAggressionBias() const;
-	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType) const;
+	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType, int iMoveDanger = -1) const;
 	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain, int* piFirstBlockingUnitID = NULL) const;
 	pair<int,int> doVisibilityUpdate(const STacticalAssignment& newAssignment);
 	bool isAttackablePlot(int iPlotIndex) const;
