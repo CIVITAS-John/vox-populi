@@ -34,9 +34,6 @@ public:
     // Self-validates the constructed block and returns its exact framed byte length.
     bool Finish(u32* byteLength);
 
-    // Abandons the current construction without changing caller-owned memory.
-    void Reset();
-
     // Returns the failure status from the most recent writer operation.
     VoxRlBlockStatus Status() const;
 
@@ -52,7 +49,6 @@ private:
     u16 writtenSectionCount_;
     u16 lastSectionOrder_;
     bool started_;
-    bool finished_;
     VoxRlBlockStatus status_;
 };
 

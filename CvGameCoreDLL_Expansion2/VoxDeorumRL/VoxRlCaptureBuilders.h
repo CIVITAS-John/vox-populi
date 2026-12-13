@@ -112,21 +112,6 @@ bool VoxRlBuildCityReferenceTable(const std::vector<PlotCaptureRecord>& rows,
 	return true;
 }
 
-// Encodes one collected plot's shared core fields into a WORLD or request delta row:
-// city tokens from the block's table and bounded one-byte types, all checked against
-// the wire contract before narrowing.
-template <typename CoreRow>
-bool VoxRlEncodePlotCore(const PlotCaptureRecord& source,
-	const std::map<VoxRlCityKey, unsigned int>& tokenByCity, CoreRow& out,
-	VoxRlFieldRangeFailure* failure);
-
-// Encodes one collected plot's three counters into a sparse counter row. Movement
-// cost saturates to its storage range; the other counters are checked against their
-// wire domains. Returns false when every counter is zero, meaning the row is omitted.
-template <typename CounterRow>
-bool VoxRlEncodePlotCounters(const PlotCaptureRecord& source, int plotIndex,
-	CounterRow& out, VoxRlFieldRangeFailure* failure);
-
 // Resolves one city reference pair to its token: zero for the null pair, the table
 // position otherwise. Mixed half-null pairs fail capture as invalid references.
 inline bool VoxRlEncodeCityToken(int owner, int id, const std::map<VoxRlCityKey, unsigned int>& tokenByCity,
@@ -158,7 +143,9 @@ inline bool VoxRlEncodeOptionalPlotIndex(int source, short* out, const char* rec
 	return true;
 }
 
-// Encodes one collected plot's shared core fields; see the declaration above.
+// Encodes one collected plot's shared core fields into a WORLD or request delta row:
+// city tokens from the block's table and bounded one-byte types, all checked against
+// the wire contract before narrowing.
 template <typename CoreRow>
 bool VoxRlEncodePlotCore(const PlotCaptureRecord& source,
 	const std::map<VoxRlCityKey, unsigned int>& tokenByCity, CoreRow& out,
@@ -191,7 +178,9 @@ bool VoxRlEncodePlotCore(const PlotCaptureRecord& source,
 	return true;
 }
 
-// Encodes one collected plot's counters; see the declaration above.
+// Encodes one collected plot's three counters into a sparse counter row. Movement
+// cost saturates to its storage range; the other counters are checked against their
+// wire domains. Returns false when every counter is zero, meaning the row is omitted.
 template <typename CounterRow>
 bool VoxRlEncodePlotCounters(const PlotCaptureRecord& source, int plotIndex,
 	CounterRow& out, VoxRlFieldRangeFailure* failure)

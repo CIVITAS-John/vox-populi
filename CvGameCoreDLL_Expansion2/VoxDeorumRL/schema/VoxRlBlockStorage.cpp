@@ -73,8 +73,8 @@ const u8* VoxRlOwnedBlockStorage::Bytes() const
     return bytes_.empty() ? 0 : &bytes_[0];
 }
 
-// Returns the exact owned byte length after guarding the vector conversion.
+// Returns the exact owned byte length, which fits u32 because Allocate takes a u32 count.
 u32 VoxRlOwnedBlockStorage::ByteLength() const
 {
-    return bytes_.size() > 0xffffffffU ? 0 : static_cast<u32>(bytes_.size());
+    return static_cast<u32>(bytes_.size());
 }

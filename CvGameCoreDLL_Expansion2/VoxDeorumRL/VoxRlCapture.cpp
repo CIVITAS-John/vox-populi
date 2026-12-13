@@ -6,10 +6,7 @@
 #include "VoxDeorumRL/VoxRlCaptureBuilders.h"
 #include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 #include "schema/VoxRlCollectors.generated.h"
-#include "VoxDeorumRL/VoxRlCaptureFiles.h"
-#include "VoxDeorumRL/schema/VoxRlBlockMetadata.h"
 #include "VoxDeorumRL/schema/VoxRlBlockView.h"
-#include "VoxDeorumRL/schema/VoxRlBlockStorage.h"
 #include "VoxDeorumRL/schema/VoxRlBlockWriter.h"
 #include "VoxDeorumRL/schema/MilitaryFlavors.h"
 
@@ -388,7 +385,6 @@ struct VoxRlCapture::Segment
 	// the same rule: they are created only when a file is about to be written.
 	VoxRlOwnedBlockStorage worldStorage;
 	VoxRlZoneSnapshot zoneSnapshot;
-	unsigned int pendingCount;
 	unsigned int committedFrameCount;
 	unsigned int committedDecisionCount;
 	unsigned int committedCoverageCount;
@@ -529,7 +525,7 @@ struct VoxRlCapture::Segment
 		staticFramedLength(0), campaignFramedLength(0), worldFramedLength(0),
 		nextDeltaSequence(0), published(false), failed(false), closed(false), campaignSeamReached(false),
 		worldReplacement(false), hasDecision(false), collectLateTurnState(false),
-		pendingCount(0), committedFrameCount(0), committedDecisionCount(0), committedCoverageCount(0),
+		committedFrameCount(0), committedDecisionCount(0), committedCoverageCount(0),
 		commitId(0), firstRequestSequence(0), lastRequestSequence(0), hasRequests(false),
 		stagingRequest(false)
 	{
@@ -982,8 +978,7 @@ VoxRlCapture::VoxRlCapture()
 	m_searchActive(false),
 	m_collectingState(false),
 	m_shuttingDown(false),
-	m_concluded(false),
-	m_worldReplacementLogged(false)
+	m_concluded(false)
 {
 	std::memset(&m_gameUuid, 0, sizeof(m_gameUuid));
 	std::memset(m_gameUuidText, 0, sizeof(m_gameUuidText));
@@ -1065,11 +1060,6 @@ bool VoxRlCapture::DiscoverGameUuid()
 	m_gameUuidKnown = true;
 	VoxRlFormatGameUuidText(m_gameUuid, m_gameUuidText);
 	return true;
-}
-
-bool VoxRlCapture::ReadGameUuidThroughLua(std::string& uuidText)
-{
-	return CvConnectionService::GetInstance().TryReadGameUuid(uuidText);
 }
 
 bool VoxRlCapture::ResolveConfiguration()
@@ -2683,7 +2673,6 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	if (m_config.timings) segment.timings.pendingPublishWriteBytes += pendingBytes;
 	m_segmentStreamBytes = pendingBytes;
 	segment.pendingBytes.clear();
-	segment.pendingCount = 0;
 	CommitBatch(false, NULL);
 }
 
@@ -2881,7 +2870,6 @@ bool VoxRlCapture::EnqueueFrame(const void* bytes, unsigned int length, int bloc
 		segment.pendingBytes.insert(segment.pendingBytes.end(), cursor, cursor + length);
 	}
 	if (m_config.timings) segment.timings.pendingBufferBytes += length;
-	segment.pendingCount += 1;
 	segment.frameTable.push_back(entry);
 	return true;
 }

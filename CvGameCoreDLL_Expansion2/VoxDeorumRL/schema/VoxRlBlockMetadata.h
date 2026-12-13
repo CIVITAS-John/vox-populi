@@ -60,6 +60,20 @@ static inline u16 VoxRlRequiredBlockSectionCount(u16 blockKind)
     return count;
 }
 
+// Checks generated count rules that the schema metadata fixes without caller input.
+static inline bool VoxRlHasFixedSectionCount(const VoxRlSectionDefinition& definition, u32 count, u32 byteLength)
+{
+    if (definition.countRule == VOX_RL_SECTION_COUNT_SINGLE && count != 1)
+    {
+        return false;
+    }
+    if (definition.countRule == VOX_RL_SECTION_COUNT_BYTES && count != byteLength)
+    {
+        return false;
+    }
+    return true;
+}
+
 // Returns whether the block is transported through a pipe payload.
 static inline bool VoxRlBlockUsesPipeTransport(const VoxRlBlockDefinition& definition)
 {

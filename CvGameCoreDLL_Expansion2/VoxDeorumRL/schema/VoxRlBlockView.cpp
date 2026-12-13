@@ -13,11 +13,7 @@ static bool VoxRlHasValidSectionCount(
     const VoxRlSectionDirectoryEntry& entry,
     const VoxRlBlockValidationOptions* options)
 {
-    if (definition.countRule == VOX_RL_SECTION_COUNT_SINGLE && entry.count != 1)
-    {
-        return false;
-    }
-    if (definition.countRule == VOX_RL_SECTION_COUNT_BYTES && entry.count != entry.byteLength)
+    if (!VoxRlHasFixedSectionCount(definition, entry.count, entry.byteLength))
     {
         return false;
     }
@@ -307,11 +303,7 @@ void VoxRlBlockView::Reset()
 // Clears all view state while retaining the precise validation failure.
 bool VoxRlBlockView::Fail(VoxRlBlockStatus status)
 {
-    bytes_ = 0;
-    byteLength_ = 0;
-    frameHeader_ = 0;
-    imageHeader_ = 0;
-    directory_ = 0;
+    Reset();
     status_ = status;
     return false;
 }

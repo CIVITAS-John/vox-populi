@@ -3,24 +3,10 @@
 #include "VoxRlBlockWriter.h"
 #include "VoxRlBlockMetadata.h"
 
-// Checks writer-provided counts that are fully defined by the schema metadata.
-static bool VoxRlWriterHasValidSectionCount(const VoxRlSectionDefinition& definition, u32 count, u32 byteLength)
-{
-    if (definition.countRule == VOX_RL_SECTION_COUNT_SINGLE && count != 1)
-    {
-        return false;
-    }
-    if (definition.countRule == VOX_RL_SECTION_COUNT_BYTES && count != byteLength)
-    {
-        return false;
-    }
-    return true;
-}
-
 // Wraps caller-owned memory and records invalid input before Begin is called.
 VoxRlBlockWriter::VoxRlBlockWriter(void* bytes, u32 capacity)
     : bytes_(static_cast<u8*>(bytes)), capacity_(capacity), nextOffset_(0), blockKind_(0), expectedSectionCount_(0),
-      writtenSectionCount_(0), lastSectionOrder_(0), started_(false), finished_(false), status_(VOX_RL_BLOCK_OK)
+      writtenSectionCount_(0), lastSectionOrder_(0), started_(false), status_(VOX_RL_BLOCK_OK)
 {
     if (bytes_ == 0)
     {
@@ -37,7 +23,6 @@ bool VoxRlBlockWriter::Fail(VoxRlBlockStatus status)
 {
     status_ = status;
     started_ = false;
-    finished_ = false;
     return false;
 }
 
@@ -127,7 +112,6 @@ bool VoxRlBlockWriter::Begin(
     writtenSectionCount_ = 0;
     lastSectionOrder_ = 0;
     started_ = true;
-    finished_ = false;
     status_ = VOX_RL_BLOCK_OK;
     return true;
 }
@@ -135,7 +119,7 @@ bool VoxRlBlockWriter::Begin(
 // Reserves one complete canonical section and clears its bytes before caller writes records.
 bool VoxRlBlockWriter::BeginSection(u16 sectionKind, u32 count, u32 byteLength, void** sectionBytes)
 {
-    if (sectionBytes == 0 || !started_ || finished_ || writtenSectionCount_ >= expectedSectionCount_)
+    if (sectionBytes == 0 || !started_ || writtenSectionCount_ >= expectedSectionCount_)
     {
         return Fail(VOX_RL_BLOCK_BAD_DIRECTORY);
     }
@@ -152,7 +136,7 @@ bool VoxRlBlockWriter::BeginSection(u16 sectionKind, u32 count, u32 byteLength, 
     {
         return Fail(VOX_RL_BLOCK_SECTION_ORDER);
     }
-    if (!VoxRlWriterHasValidSectionCount(*definition, count, byteLength))
+    if (!VoxRlHasFixedSectionCount(*definition, count, byteLength))
     {
         return Fail(VOX_RL_BLOCK_SECTION_COUNT);
     }
@@ -201,7 +185,7 @@ bool VoxRlBlockWriter::BeginSection(u16 sectionKind, u32 count, u32 byteLength, 
 // Validates and publishes the exact constructed byte length to the caller.
 bool VoxRlBlockWriter::Finish(u32* byteLength)
 {
-    if (byteLength == 0 || !started_ || finished_ || writtenSectionCount_ != expectedSectionCount_)
+    if (byteLength == 0 || !started_ || writtenSectionCount_ != expectedSectionCount_)
     {
         return Fail(VOX_RL_BLOCK_BAD_DIRECTORY);
     }
@@ -229,22 +213,9 @@ bool VoxRlBlockWriter::Finish(u32* byteLength)
         return Fail(view.Status());
     }
     *byteLength = completeLength;
-    finished_ = true;
+    started_ = false;
     status_ = VOX_RL_BLOCK_OK;
     return true;
-}
-
-// Clears construction state while leaving caller-owned memory untouched.
-void VoxRlBlockWriter::Reset()
-{
-    nextOffset_ = 0;
-    blockKind_ = 0;
-    expectedSectionCount_ = 0;
-    writtenSectionCount_ = 0;
-    lastSectionOrder_ = 0;
-    started_ = false;
-    finished_ = false;
-    status_ = VOX_RL_BLOCK_OK;
 }
 
 // Returns the status from the latest writer operation.

@@ -504,9 +504,6 @@ private:
 	// by the WORLD block.
 	void SeedWorldIterationIndices();
 
-	// Attempts to read the game UUID from the Deorum save-data table.
-	bool ReadGameUuidThroughLua(std::string& uuidText);
-
 	// Formats an unsigned 64-bit value as exact decimal text for the index.
 	static std::string NumberText(unsigned __int64 value);
 
@@ -555,7 +552,6 @@ private:
 	bool m_collectingState;
 	bool m_shuttingDown;
 	bool m_concluded;
-	bool m_worldReplacementLogged;
 };
 
 // Restores an enclosing operation cause automatically on every return path. The scope also

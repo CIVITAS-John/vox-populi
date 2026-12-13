@@ -9,13 +9,6 @@
 
 #include <string>
 
-// Converts a UTF-8 path to a wide path for Win32 file APIs.
-bool VoxRlUtf8ToWide(const char* utf8Path, std::wstring& widePath);
-
-// Creates every missing directory along a UTF-8 path. Returns true when the
-// full path exists on return.
-bool VoxRlCreateDirectories(const char* utf8Path);
-
 // Returns true when a regular file exists at the UTF-8 path.
 bool VoxRlFileExists(const char* utf8Path);
 
@@ -42,8 +35,8 @@ public:
 	// Creates or truncates the file and positions at offset zero. Missing
 	// parent directories are created first.
 	bool OpenNew(const char* utf8Path);
-	// Opens or creates the file for appending and records its current size.
-	// Missing parent directories are created first.
+	// Opens or creates the file for appending and seeks to its end. Missing
+	// parent directories are created first.
 	bool OpenAppend(const char* utf8Path);
 	// Appends bytes at the current end.
 	bool Write(const void* bytes, unsigned int length);
@@ -55,16 +48,16 @@ public:
 	void Close();
 
 	bool IsOpen() const;
-	// Total bytes this file has accepted since Open, plus any preexisting
-	// appended prefix. Valid while open.
-	unsigned __int64 ByteLength() const;
 
 private:
 	VoxRlOutputFile(const VoxRlOutputFile&);
 	VoxRlOutputFile& operator=(const VoxRlOutputFile&);
 
+	// Opens the file, creating missing parent directories first. A new open
+	// truncates; an append open continues at the existing end.
+	bool Open(const char* utf8Path, bool append);
+
 	void* m_hFile;
-	unsigned __int64 m_byteLength;
 };
 
 #endif
