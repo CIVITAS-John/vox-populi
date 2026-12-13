@@ -163,10 +163,11 @@ bool TContainer<T>::Remove(int iID)
 
 	if (it!=m_items.end())
 	{
-		ForgetCached(it->first);
 		m_order.erase( std::remove(m_order.begin(), m_order.end(), it->second), m_order.end() );
-		delete m_items[it->first];
-		m_items.erase(it->first);
+		delete m_items[iID];
+		m_items.erase(iID);
+		// Only now: the destructor can look the item up by its ID, which caches it again
+		ForgetCached(iID);
 		return true;
 	}
 
@@ -178,10 +179,11 @@ bool TContainer<T>::RemoveAt(int iIndex)
 {
 	if (iIndex>=0 && iIndex < (int)m_order.size())
 	{
-		std::tr1::unordered_map<int,T*>::const_iterator it=m_items.find( m_order[iIndex]->GetID() );
-		ForgetCached(it->first);
-		delete m_items[ it->first ];
-		m_items.erase( it->first );
+		const int iID = m_order[iIndex]->GetID();
+		delete m_items[iID];
+		m_items.erase(iID);
+		// Only now: the destructor can look the item up by its ID, which caches it again
+		ForgetCached(iID);
 
 		m_order.erase( m_order.begin() + iIndex );
 		return true;
