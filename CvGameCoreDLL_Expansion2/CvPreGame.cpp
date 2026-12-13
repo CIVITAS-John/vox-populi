@@ -1150,6 +1150,25 @@ bool isMinorCiv(PlayerTypes p)
 	return false;
 }
 
+// Vox Deorum: VP marks every slot after the majors as a minor, even closed slots, up to the barbarian.
+int GetLegacySaveMajorCivLimit()
+{
+	if (s_minorNationCivs.size() != MAX_PLAYERS)
+		return -1;
+
+	int iFirstMinor = 0;
+	while (iFirstMinor < MAX_CIV_PLAYERS && !s_minorNationCivs[iFirstMinor])
+		++iFirstMinor;
+	if (iFirstMinor == 0 || iFirstMinor == MAX_CIV_PLAYERS)
+		return -1;
+
+	for (int i = iFirstMinor; i < MAX_CIV_PLAYERS; ++i)
+		if (!s_minorNationCivs[i])
+			return -1;
+
+	return iFirstMinor;
+}
+
 bool isReallyNetworkMultiPlayer()
 {
 	GameTypes eType = gameType();
