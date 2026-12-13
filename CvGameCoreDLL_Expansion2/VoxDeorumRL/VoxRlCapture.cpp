@@ -460,7 +460,7 @@ struct VoxRlCapture::Segment
 	// Holds the actor's found-value rows that WORLD and earlier REQUESTs gave the reader.
 	std::vector<PlayerFoundValueRecord> lastFoundValueRows;
 	// Set while the pre-tactical REQUEST collects the actor's outside-turn state: its
-	// player map and its espionage sight rows.
+	// player map, its espionage sight rows, and its found-value rows.
 	bool collectLateTurnState;
 	// The zone-id-to-row decode table of the currently accepted zone snapshot;
 	// rebuilt only when a replacement accepts a new table.
