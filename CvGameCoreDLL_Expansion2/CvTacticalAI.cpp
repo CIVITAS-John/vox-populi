@@ -9154,14 +9154,14 @@ static int CivilianCaptureValue(const CvUnit* pCivilian)
 	return pCivilian->AI_getUnitAIType() == UNITAI_WORKER ? 20 : 150;
 }
 
-// Vox Deorum: scores a combat unit's move, passing the optional cargo snapshot to the turn-end check
+// Vox Deorum: both starting scores must come from this unit in assumedPosition. Only intermediate moves use the trade score.
 static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
-	SCargoCountSnapshot* pCargoSnapshot = NULL, int* piPlacementScore = NULL, int* piDangerPenalty = NULL,
-	const SPlacementNeighbors* pNeighbors = NULL)
+	int iPrevPlotScore, int iFromTradeScore, SCargoCountSnapshot* pCargoSnapshot = NULL,
+	int* piPlacementScore = NULL, int* piDangerPenalty = NULL, const SPlacementNeighbors* pNeighbors = NULL)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
-	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, GetPrevPlotScore(unit.iUnitID, assumedPosition));
+	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, iPrevPlotScore);
 
 	//the plot we're checking right now
 	const CvPlot* pTestPlot = testPlot->getPlot();
@@ -9479,7 +9479,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 
 		// Vox Deorum: plans keep the position's trade score (CvTacticalPosition::computeTradeScore), which addAssignment updates.
 		// The trade score this unit gains by the move only picks and orders the search's moves, through the rank bonus.
-		result->SetRankBonus(GetTradeRankBonus(pUnit, testPlot, assumedPosition, assumedPosition.getTactPlot(unit.iPlotIndex), assumedPosition));
+		result->SetRankBonus(GetTradeRankBonus(pUnit, testPlot, assumedPosition, iFromTradeScore));
 	}
 
 	// Check if we are moving into an improvement that restores our moves
@@ -9517,11 +9517,11 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 
 //stacking with combat units is allowed here!
 static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
-	int* piPlacementScore = NULL, int* piDangerPenalty = NULL)
+	int iPrevPlotScore, int* piPlacementScore = NULL, int* piDangerPenalty = NULL)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
-	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, GetPrevPlotScore(unit.iUnitID, assumedPosition));
+	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, iPrevPlotScore);
 	int iScore = 0;
 	int iDangerPenalty = 0;
 
@@ -10253,10 +10253,14 @@ static STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTac
 	if (unit.eMoveStrategy == MS_AIR)
 		return ScorePlotForAirUnitMove(unit, testPlot, assumedPosition, evalMode);
 
+	const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, assumedPosition);
 	if (IsCombatUnit(unit))
-		return ScorePlotForCombatUnitMove(unit, testPlot, assumedPosition, evalMode, pCargoSnapshot);
-	else
-		return ScorePlotForNonFightingUnitMove(unit, testPlot, assumedPosition, evalMode);
+	{
+		const int iFromTradeScore = evalMode == EM_INTERMEDIATE
+			? GetTradeStepScore(unit.pUnit, assumedPosition.getTactPlot(unit.iPlotIndex), assumedPosition) : 0;
+		return ScorePlotForCombatUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore, iFromTradeScore, pCargoSnapshot);
+	}
+	return ScorePlotForNonFightingUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore);
 }
 
 // Vox Deorum: the search shares one scope across all its branches and capture fallback.
@@ -10322,6 +10326,11 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	if (!pUnit || !assumedUnitPlot)
 		return;
 
+	// Vox Deorum: reuse starting scores across alternative destinations. Attacks and pillages score their own temporary positions.
+	const bool bCombatUnit = IsCombatUnit(unit);
+	const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, *this);
+	const int iFromTradeScore = bCombatUnit ? GetTradeStepScore(unit.pUnit, assumedUnitPlot, *this) : 0;
+
 	CvTacticalPosition tempPosition;
 	int iOldPlotDistanceToTarget = bTargetDistanceRelevant ? TacticalAIHelpers::GetPlotDistanceToTarget(unit.iPlotIndex, pUnit->getDomainType()) : 0;
 	if (iOldPlotDistanceToTarget < TACTICAL_COMBAT_MAX_TARGET_DISTANCE)
@@ -10341,7 +10350,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 		if (testPlot->isEnemy())
 		{
 			//ranged attacks are handled separately below
-			if (pUnit->IsCanAttackRanged() || !IsCombatUnit(unit))
+			if (pUnit->IsCanAttackRanged() || !bCombatUnit)
 				continue;
 
 			//for a melee attack we need to move to a defined adjacent plot first
@@ -10368,7 +10377,8 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			attack->AddScore(moveToPlot);
 			// Vox Deorum: the trade gain of the plot the attack leaves the unit on, for the candidate cuts (moveToPlot starts there).
 			// Both plots are judged after the attack, so a kill that removes a threat is not counted as a lost guard.
-			attack->SetRankBonus(GetTradeRankBonus(unit.pUnit, newPlot, tempPosition, getTactPlot(unit.iPlotIndex), tempPosition));
+			const int iTradeAfterAttack = GetTradeStepScore(unit.pUnit, assumedUnitPlot, tempPosition);
+			attack->SetRankBonus(GetTradeRankBonus(unit.pUnit, newPlot, tempPosition, iTradeAfterAttack));
 
 			gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(attack, attack->RankScore()));
 			//done with this plot
@@ -10475,13 +10485,13 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 				continue;
 
 			//make sure we have a chance to execute this move ... so skip it if there is an unmoveable block
-			if (IsCombatUnit(unit) && testPlot->IsSimUnitBlocking(DomainForUnit(pUnit)))
+			if (bCombatUnit && testPlot->IsSimUnitBlocking(DomainForUnit(pUnit)))
 				continue;
 
 			bool bPreviousWasMove = unit.eLastAssignment == A_MOVE_SWAP || unit.eLastAssignment == A_MOVE_SWAP_REVERSE;
 
 			// Only combat units may ever do two moves in a row
-			if (bPreviousWasMove && !IsCombatUnit(unit))
+			if (bPreviousWasMove && !bCombatUnit)
 				continue;
 
 			int iMoveTowardsTargetScore = 0;
@@ -10500,7 +10510,9 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			SUnitStats tempUnit = unit;
 			tempUnit.iMovesLeft = it->iMovesLeft;
 
-			STacticalAssignment* moveToPlot = ScorePlotForMove(tempUnit, testPlot, *this, EM_INTERMEDIATE);
+			STacticalAssignment* moveToPlot = bCombatUnit
+				? ScorePlotForCombatUnitMove(tempUnit, testPlot, *this, EM_INTERMEDIATE, iPrevPlotScore, iFromTradeScore)
+				: ScorePlotForNonFightingUnitMove(tempUnit, testPlot, *this, EM_INTERMEDIATE, iPrevPlotScore);
 			tempUnit = GetNextUnit(tempUnit, moveToPlot);
 
 			//if the last assignment was a move, we should only do another move if another unit wants to swap us out
@@ -10559,7 +10571,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	//also cannot check for the existamce of good moves here because we don't know yet if we can actually execute the good-looking moves
 	//could also sort the moves by a secondary criterion, but best solution seems to be the "bad unit' mechanism to restart the sim
 	STacticalAssignment* blocked = gAssignmentStorage.peekNext();
-	blocked->init(unit.iPlotIndex, unit.iPlotIndex, unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_BLOCKED, GetPrevPlotScore(unit.iUnitID, *this));
+	blocked->init(unit.iPlotIndex, unit.iPlotIndex, unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_BLOCKED, iPrevPlotScore);
 	// Vox Deorum: a Withdraw plot score is often negative, so its block stays 10 points below the current plot
 	// score. A plain -10 would rank the block above every retreat from a plot worth less than that.
 	blocked->SetScore(isWithdraw() ? blocked->GetOldPlotScore() - 10 : -10, 0, 0);
@@ -11328,13 +11340,14 @@ static bool ScoreFinalPlacement(const SUnitStats& unit, unsigned char iSlot,
 				placement.eMoveStrategy = MS_THIRDLINE; // An embark route can start or finish on land.
 		}
 
+		const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, position);
 		if (IsCombatUnit(placement))
 		{
 			// Unsafe combat tiles still have a numeric value.
 			const SPlacementNeighbors neighbors = layout.getNeighbors(iSlot, eLayout);
-			ScorePlotForCombatUnitMove(placement, pTactPlot, position, EM_FINAL, &cargoSnapshot, &iPlotScore, &iDangerPenalty, &neighbors);
+			ScorePlotForCombatUnitMove(placement, pTactPlot, position, EM_FINAL, iPrevPlotScore, 0, &cargoSnapshot, &iPlotScore, &iDangerPenalty, &neighbors);
 		}
-		else if (!ScorePlotForNonFightingUnitMove(placement, pTactPlot, position, EM_FINAL, &iPlotScore, &iDangerPenalty)->IsAcceptable())
+		else if (!ScorePlotForNonFightingUnitMove(placement, pTactPlot, position, EM_FINAL, iPrevPlotScore, &iPlotScore, &iDangerPenalty)->IsAcceptable())
 			return false;
 	}
 

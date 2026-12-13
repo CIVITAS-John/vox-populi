@@ -280,9 +280,9 @@ static int GetTradeRouteScore(const STradeStepRoute& route, const CvTacticalPosi
 // and that this unit takes, unless a unit takes it on an earlier step, and the guard bonus once when the plot is an endangered
 // step of our own route that this unit would hold (IsTradeStepGuard), all scaled by the unit's health. It leaves out what the unit takes from others and whether a route's
 // other endangered steps are held.
-static int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition)
+int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition)
 {
-	if (gSearchTradeRoutes.empty())
+	if (!testPlot || gSearchTradeRoutes.empty())
 		return 0;
 	tr1::unordered_map<int, vector<pair<int, int> > >::const_iterator itSteps = gTradeSteps.stepsByPlot.find(testPlot->getPlotIndex());
 	if (itSteps == gTradeSteps.stepsByPlot.end())
@@ -326,15 +326,12 @@ static int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot
 }
 
 // Vox Deorum: the rank bonus for a unit's trade gain from one plot to another, in damage points (a tenth of plot score units):
-// its trade score (GetTradeStepScore) where it ends, in the position after the move, less its score where it starts
-int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const CvTacticalPosition& toPosition,
-	const CvTacticalPlot* pFromPlot, const CvTacticalPosition& fromPosition)
+// the destination score less the starting score supplied by the caller. Both use the same position, after combat if any.
+int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const CvTacticalPosition& position, int iFromTradeScore)
 {
 	if (gSearchTradeRoutes.empty())
 		return 0;
-	int iGain = GetTradeStepScore(pUnit, pToPlot, toPosition);
-	if (pFromPlot)
-		iGain -= GetTradeStepScore(pUnit, pFromPlot, fromPosition);
+	int iGain = GetTradeStepScore(pUnit, pToPlot, position) - iFromTradeScore;
 	iGain = CvTacticalPosition::scaleByWeight(gTradeScoreWeight, iGain);
 	return (iGain >= 0 ? iGain + 5 : iGain - 5) / 10;
 }

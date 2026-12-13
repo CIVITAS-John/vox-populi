@@ -60,9 +60,10 @@ extern STradeSteps gTradeSteps;
 extern vector<int> gSearchTradeRoutes;
 extern vector<int> gTradeScoreUnits;
 extern tr1::unordered_map<int, vector<const CvUnit*> > gTradeStepThreats;
+// Vox Deorum: the trade score at one end of a candidate move, or zero for a missing plot.
+int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition);
 // the rank bonus for a unit's trade gain from one plot to another, in damage points
-int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const CvTacticalPosition& toPosition,
-	const CvTacticalPlot* pFromPlot, const CvTacticalPosition& fromPosition);
+int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const CvTacticalPosition& position, int iFromTradeScore);
 // whether an assignment damages a unit whose death can change the search's trade score
 bool DamagesTradeScoreUnit(const SUnitIDValueContainer& unitDamage);
 
