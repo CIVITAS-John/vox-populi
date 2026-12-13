@@ -109,6 +109,8 @@ bool                                       isHotSeatGame();
 bool                                       isHuman(PlayerTypes p);
 bool                                       isInternetGame();
 bool                                       isMinorCiv(PlayerTypes p);
+// Recover the major slot limit from an untagged VP save.
+int                                        GetLegacySaveMajorCivLimit();
 bool                                       isReallyNetworkMultiPlayer();
 bool                                       isNetworkMultiplayerGame();
 bool                                       isPitBoss();
