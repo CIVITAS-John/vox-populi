@@ -10812,9 +10812,18 @@ void CvPlayer::DoUnitReset()
 /// Damage units from attrition (start of turn so we can get notifications)
 void CvPlayer::DoUnitAttrition()
 {
+	// A missionary that wears out here leaves the list at once, so collect the units first or the next one is skipped
+	std::vector<int> vUnitIDs;
 	int iLoop = 0;
 	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
-		pLoopUnit->DoAttrition();
+		vUnitIDs.push_back(pLoopUnit->GetID());
+
+	for (size_t i = 0; i < vUnitIDs.size(); i++)
+	{
+		CvUnit* pLoopUnit = getUnit(vUnitIDs[i]);
+		if (pLoopUnit)
+			pLoopUnit->DoAttrition();
+	}
 }
 
 void CvPlayer::RepositionInvalidUnits()
