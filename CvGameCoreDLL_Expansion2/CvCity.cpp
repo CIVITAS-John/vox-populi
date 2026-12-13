@@ -36104,7 +36104,7 @@ void CvCity::AddFreeCapitalBuildings(const bool bRemoveFromCurrent)
 			// Delete from current capital
 			if (bRemoveFromCurrent && pCurrentCapital)
 			{
-				pCurrentCapital->GetCityBuildings()->RemoveAllRealBuildingsOfClass(eBuildingClass);
+				pCurrentCapital->SetNumFreeBuilding(eBuilding, 0);
 			}
 
 			// Add to new capital (this city)
