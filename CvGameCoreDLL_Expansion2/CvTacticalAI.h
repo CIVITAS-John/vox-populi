@@ -950,7 +950,7 @@ public:
 #if defined(VP64_SPEED_P3_TA11_REC)
 	friend struct VP64P3Ta11; // TA11: a plot's complete image for the exact reuse key (CvTacticalAI.cpp)
 #endif
-#line 945
+#line 946
 protected:
 	const CvPlot* pPlot; //null if invalid
 	CvUnit* pFirstEnemyCombatUnit; //there may also be enemy cities without garrison!
@@ -1137,7 +1137,7 @@ inline void WipeCoWData(T& data) { T().swap(data); }
 template<typename K, typename V, typename C, typename A>
 inline void WipeCoWData(std::map<K, V, C, A>& data) { data.clear(); }
 #endif
-#line 1122
+#line 1123
 
 //copy-on-write for often reused seldom updated fields in tactical positions
 template<typename T>
@@ -1172,12 +1172,12 @@ struct SCoWField {
 
 	void wipe() {
 #if !defined(VP64_SPEED_SMALLHEAP)
-#line 1155
+#line 1156
 		T().swap(localData);
 #else
 		WipeCoWData(localData);
 #endif
-#line 1156
+#line 1157
 		parentData = NULL;
 		dirty = false;
 	}
@@ -1196,16 +1196,16 @@ class CvBasePosition
 #if defined(VP64_SPEED_P3_TA11_REC)
 	friend struct VP64P3Ta11; // TA11: reads the fields its exact reuse key holds (CvTacticalAI.cpp)
 #endif
-#line 1171
+#line 1172
 protected:
 	//for final sorting (does not include intermediate moves)
 #if defined(VP64_SPEED_P3)
 	SCoWField<VP64P3PlotScores> plotScores; // VX4 (ticket 5321): the same lookups in a sorted flat vector
 #else
-#line 1173
+#line 1174
 	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
 #endif
-#line 1174
+#line 1175
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // sum of all above
@@ -1364,7 +1364,7 @@ class CvTacticalPosition : public CvBasePosition
 #if defined(VP64_SPEED_P3_TA11_REC)
 	friend struct VP64P3Ta11; // TA11: reads the fields its exact reuse key holds (CvTacticalAI.cpp)
 #endif
-#line 1329
+#line 1330
 protected:
 	//the positions we can reach by adding more moves
 	vector<CvTacticalPosition*> childPositions;
@@ -1595,7 +1595,7 @@ public:
 	size_t vp64KeptBytes() const; // MB2 (ticket 4809): the pool's kept buffer bytes, for the cap
 	int vp64Touched = 0; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 #endif
-#line 1552
+#line 1556
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	CvTacticalPosition* first() { return aPositions; }
@@ -1719,7 +1719,7 @@ public:
 #if defined(VP64_SPEED_P3)
 	int vp64Touched = 0; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 #endif
-#line 1672
+#line 1676
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	CvSupportPosition* first() { return aPositions; }
@@ -1746,7 +1746,7 @@ public:
 #if defined(VP64_SPEED_P3)
 	int vp64Touched = 0; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 #endif
-#line 1695
+#line 1699
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	STacticalAssignment* first() { return aAssignments; }
