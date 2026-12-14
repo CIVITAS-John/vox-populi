@@ -4526,7 +4526,7 @@ bool CollectCityRecord(CvCity& city, PlayerTypes capturingPlayer, CityRecord& ou
     out.canSealift = (city.CanSealift()) ? 1 : 0;
     // Whether the city still has resistance turns; native CvUnit::healRate drops it to the enemy base rate.
     out.resistance = (city.IsResistance()) ? 1 : 0;
-    // Hit points native CvCity::doTurn restores to each owned land combat unit in the city every turn.
+    // Hit points the city adds each turn to the healing of every owned land combat unit inside it; native CvUnit::ActualHealRate applies them, and so does the simulator's city upkeep.
     {
         i32 clampedAlwaysHeal = static_cast<i32>(city.GetAlwaysHeal());
         if (clampedAlwaysHeal < -128) clampedAlwaysHeal = -128;
@@ -6195,7 +6195,7 @@ bool CollectRequestDeltaCityRecord(RequestDeltaCityRecord& out)
     // canSealift has no generated assignment because its capture mode is builder.
     // Whether the city still has resistance turns; native CvUnit::healRate drops it to the enemy base rate.
     // resistance has no generated assignment because its capture mode is builder.
-    // Hit points native CvCity::doTurn restores to each owned land combat unit in the city every turn.
+    // Hit points the city adds each turn to the healing of every owned land combat unit inside it; native CvUnit::ActualHealRate applies them, and so does the simulator's city upkeep.
     // alwaysHeal has no generated assignment because its capture mode is builder.
     // Current razing state used by native air-base scoring.
     // razing has no generated assignment because its capture mode is builder.
