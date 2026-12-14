@@ -10,6 +10,7 @@
 #include "CvTacticalAI.h"
 #include "CvTacticalSearchShared.h"
 #include "CvGameCoreUtils.h"
+#include "CvUnitCombat.h"
 #include "LintFree.h"
 
 // Vox Deorum: a visible enemy interceptor near a target plot, with its plot distance to that target
@@ -151,6 +152,70 @@ struct SIdleAirGroup
 // (see getUnitsToDropWithAircraft and IsAirGroupIdle)
 map<int, SIdleAirGroup> gIdleAirGroups;
 
+// Vox Deorum: several ground moves can leave every aircraft with the same choices.
+// One slot holds the unsorted positive options for all leaders scored in that air state.
+// Bound retained storage in the 32-bit DLL. Oversize states and lists just score normally.
+struct SAirOptionCache
+{
+	struct Slot
+	{
+		vector<int> key;
+		map<int, vector<STacticalAssignment> > leaders;
+		size_t rows;
+	};
+
+	vector<Slot> slots;
+	vector<int> key;
+	int current;
+
+	SAirOptionCache() : current(-1) {}
+
+	// The map and unit attributes are fixed only for this search tree.
+	void reset()
+	{
+		current = -1;
+		for (size_t i = 0; i < slots.size(); i++)
+			slots[i].key.clear();
+	}
+
+	// Preserve record boundaries even when a position has no damage of one kind.
+	void append(const SUnitIDValueContainer& record)
+	{
+		size_t start = key.size();
+		key.push_back(0);
+		for (SUnitIDValueContainer::const_iterator it = record.begin(); it != record.end(); ++it)
+		{
+			key.push_back((*it).first);
+			key.push_back((*it).second);
+		}
+		key[start] = (int)(key.size() - start);
+	}
+
+	// Hash only to select the slot. A collision discards rows, never aliases two states.
+	void selectSlot()
+	{
+		if (key.size() > 1024)
+			return;
+		unsigned int hash = 0;
+		for (size_t i = 0; i < key.size(); i++)
+			hash = hash * 1000003u + key[i];
+		hash ^= hash >> 16;
+		hash *= 0x7feb352du;
+		hash ^= hash >> 15;
+		if (slots.empty())
+			slots.resize(512);
+		current = hash % slots.size();
+		Slot& slot = slots[current];
+		if (slot.key != key)
+		{
+			slot.key = key;
+			slot.leaders.clear();
+			slot.rows = 0;
+		}
+	}
+};
+SAirOptionCache gAirOptionCache;
+
 // Vox Deorum: forgets the aircraft groups, the idle groups, and the cached interceptors, air targets, untracked cargo,
 // carrier reach, interception damage and interceptor values. Every entry is built again on first use, so a recruitment or
 // a search starts from the current units and routes.
@@ -164,6 +229,7 @@ void TacticalAIHelpers::ResetAirSearchCaches()
 	gInterceptionDamage.clear();
 	gInterceptorValues.clear();
 	gIdleAirGroups.clear();
+	gAirOptionCache.reset();
 }
 
 // Vox Deorum: marks the position a search is about to expand, so the air scorers can remember what stays fixed until
@@ -173,12 +239,14 @@ void TacticalAIHelpers::BeginAirExpansion(const CvTacticalPosition& position)
 {
 	if (!position.getParent())
 	{
+		gAirOptionCache.reset();
 		gInterceptionDamage.clear();
 		gInterceptorValues.clear();
 	}
 	gExpansionStrikeValues.clear();
 	gExpansionInterceptors.parent.clear();
 	gExpansionGuardedStrikes.clear();
+	gAirOptionCache.current = -1;
 	gAirExpansion = &position;
 }
 
@@ -1479,6 +1547,81 @@ static bool IsAirGroupIdle(const SUnitStats& unit, const CvTacticalPosition& pos
 	return true;
 }
 
+// Build once per expansion. Sweep bonuses depend on the rest of the fleet, including
+// aircraft launched from moving carriers. Damage and interceptor use can change either score.
+static void SelectAirOptionSlot(const CvTacticalPosition& position, const SUnitIDValueContainer& kills, const vector<SUnitStats>* lists[3])
+{
+	SAirOptionCache& cache = gAirOptionCache;
+	cache.current = -2; // bypass for the rest of this expansion unless selectSlot succeeds
+	vector<int>& key = cache.key;
+	key.clear();
+	cache.append(position.GetUnitDamageDealt());
+	cache.append(position.getUncertainDamage());
+	cache.append(kills);
+	const vector<SInterceptorState>& states = position.getInterceptorStates();
+	key.push_back((int)states.size());
+	for (size_t i = 0; i < states.size(); i++)
+	{
+		key.push_back(states[i].iUnitID);
+		key.push_back(states[i].iInterceptionsUsed);
+		key.push_back(states[i].bBaseLost);
+	}
+
+	const vector<SUnitStats>& units = position.getAvailableUnits();
+	size_t start = key.size();
+	key.push_back(0);
+	for (size_t i = 0; i < units.size(); i++)
+	{
+		const SUnitStats& u = units[i];
+		if (u.eMoveStrategy != MS_AIR)
+			continue;
+		// VP aircraft have no splash. A modded one could hit a newly revealed neighbour
+		// outside the enemy list below, even when scoring another aircraft's sweep.
+		if (u.pUnit->getSplashDamage() > 0)
+			return;
+		key.push_back(u.iUnitID);
+		key.push_back(u.iPlotIndex);
+		key.push_back(u.iMovesLeft);
+		key.push_back(u.iAttacksLeft);
+		key.push_back(u.iSelfDamage);
+		key.push_back(u.iAirGroup);
+		key.push_back(u.bBaseEndangered);
+		key.push_back(GetPrevPlotScore(u.iUnitID, position));
+	}
+	key[start] = (int)(key.size() - start);
+
+	// A different defender or a blockade can change the score at the same target.
+	const PlotIndexContainer& enemies = position.getEnemyPlots();
+	key.push_back((int)enemies.size());
+	for (PlotIndexContainer::const_iterator it = enemies.begin(); it != enemies.end(); ++it)
+	{
+		const CvTacticalPlot* p = position.getTactPlot(*it);
+		key.push_back(*it);
+		key.push_back(p && p->getEnemyUnit() ? p->getEnemyUnit()->GetID() : -1);
+		key.push_back(p && p->isEnemyCity() ? p->getNumAdjacentFriendlies(CvTacticalPlot::TD_BOTH, -1) : -1);
+	}
+
+	// Only tracked jammers can move or die during this search (see isInterceptorJammed).
+	const vector<SAreaEffectUnitInfo>& effects = GET_PLAYER(position.getPlayer()).GetAreaEffectUnits();
+	for (size_t i = 0; i < effects.size(); i++)
+	{
+		if (!effects[i].iJammingRange)
+			continue;
+		for (int j = 0; j < 3; j++)
+			for (size_t k = 0; k < lists[j]->size(); k++)
+			{
+				const SUnitStats& u = (*lists[j])[k];
+				if (u.iUnitID == effects[i].iUnitID)
+				{
+					key.push_back(u.iUnitID);
+					key.push_back(u.iPlotIndex);
+					key.push_back(u.iSelfDamage);
+				}
+			}
+	}
+	cache.selectSlot();
+}
+
 // Strikes, sweeps and standing down for an aircraft, into gPossibleMoves. Aircraft act from their base at full air range; a
 // group of interchangeable aircraft acts through its leader only. Every ranking here uses RankScore, so a sweep that
 // protects strikes survives the cuts. piBestStrikeRank is passed to ScoreAirOptions, and stays as the caller set it when
@@ -1502,7 +1645,42 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 		return;
 
 	//an idle group has nothing but standing down until a change can make an attack worthwhile
-	size_t nOptions = IsAirGroupIdle(unit, *this, uncertainKillChance.read()) ? 0 : ScoreAirOptions(unit, pUnit, assumedUnitPlot, *this, piBestStrikeRank);
+	size_t nOptions = 0;
+	if (!IsAirGroupIdle(unit, *this, uncertainKillChance.read()))
+	{
+		// Importance also needs rejected ranks. Only reuse ordinary expansion scores.
+		SAirOptionCache::Slot* slot = NULL;
+		if (!piBestStrikeRank && gAirExpansion == this && operationalExpectedRollPer200 == 100)
+		{
+			if (gAirOptionCache.current == -1)
+			{
+				const vector<SUnitStats>* lists[3];
+				getTrackedUnitLists(lists);
+				SelectAirOptionSlot(*this, uncertainKillChance.read(), lists);
+			}
+			if (gAirOptionCache.current >= 0)
+				slot = &gAirOptionCache.slots[gAirOptionCache.current];
+		}
+
+		if (slot && slot->leaders.count(unit.iUnitID))
+		{
+			const vector<STacticalAssignment>& rows = slot->leaders[unit.iUnitID];
+			nOptions = rows.size();
+			if (gAirOptions.size() < nOptions)
+				gAirOptions.resize(nOptions);
+			std::copy(rows.begin(), rows.end(), gAirOptions.begin());
+		}
+		else
+		{
+			nOptions = ScoreAirOptions(unit, pUnit, assumedUnitPlot, *this, piBestStrikeRank);
+			// An empty list is a hit too. Keep the original order for the stable cut below.
+			if (slot && slot->leaders.size() < 32 && slot->rows + nOptions <= 64)
+			{
+				slot->leaders[unit.iUnitID].assign(gAirOptions.begin(), gAirOptions.begin() + nOptions);
+				slot->rows += nOptions;
+			}
+		}
+	}
 
 	//keep the best attacks, ties cut in option order like ranged attacks, so a group takes a bounded share of the
 	//pool the later units are scored in; a row always stays free for standing down
