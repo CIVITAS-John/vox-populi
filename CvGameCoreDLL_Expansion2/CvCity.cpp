@@ -13285,6 +13285,9 @@ void CvCity::processBuilding(BuildingTypes eBuilding, int iChange, bool bFirst, 
 	if (pBuildingInfo == NULL)
 		return;
 
+	// Only Great Works in existing buildings have yields
+	ResetGreatWorkYieldCache();
+
 	BuildingClassTypes eBuildingClass = pBuildingInfo->GetBuildingClassType();
 	CvBuildingClassInfo* pkBuildingClassInfo = GC.getBuildingClassInfo(eBuildingClass);
 
@@ -14977,6 +14980,9 @@ void CvCity::UpdateReligiousYieldFromSpecialist(bool bFirstOneAdded)
 /// Process the majority religion changing for a city
 void CvCity::UpdateReligion(ReligionTypes eNewMajority, bool bRecalcPlotYields)
 {
+	// Great Work yields depend on beliefs and population
+	ResetGreatWorkYieldCache();
+
 	updateYield(bRecalcPlotYields);
 
 	// Reset city level yields

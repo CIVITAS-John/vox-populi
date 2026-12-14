@@ -3891,6 +3891,14 @@ bool CvPlayerReligions::SetStateReligion(ReligionTypes eNewStateReligion, bool b
 	}
 
 	m_eStateReligion = eNewStateReligion;
+
+	// Some beliefs only count for the state religion
+	int iLoop = 0;
+	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
+	{
+		pLoopCity->ResetGreatWorkYieldCache();
+	}
+
 	return true;
 }
 
