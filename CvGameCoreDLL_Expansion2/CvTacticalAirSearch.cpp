@@ -138,11 +138,18 @@ tr1::unordered_map<pair<int, int>, SGuardedAirStrikes, SIntPairHash> gExpansionG
 const int TACTSIM_ENDANGERED_MISSILE_BONUS = 15;
 // Vox Deorum: an aircraft group with no positive option, whose best strike ranks below this when a search starts, only
 // stands down until the interceptors over its targets change. RankScore counts 10 per damage point, so the margin is 10
-// damage points, which covers targets that other attacks soften first.
+// damage points. Closer calls wake on planned damage too.
 const int TACTSIM_AIR_HOPELESS_RANK = -100;
-// Vox Deorum: group ID of each idle aircraft group of the search to the visible interceptors near its targets
+// Vox Deorum: root facts used to decide when a group needs scoring again.
+struct SIdleAirGroup
+{
+	int iBestStrikeRank;
+	vector<int> interceptors;
+};
+
+// Vox Deorum: group ID of each idle aircraft group of the search to its best root strike rank and nearby interceptors
 // (see getUnitsToDropWithAircraft and IsAirGroupIdle)
-map<int, vector<int> > gIdleAirGroups;
+map<int, SIdleAirGroup> gIdleAirGroups;
 
 // Vox Deorum: forgets the aircraft groups, the idle groups, and the cached interceptors, air targets, untracked cargo,
 // carrier reach, interception damage and interceptor values. Every entry is built again on first use, so a recruitment or
@@ -1003,13 +1010,21 @@ static void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* 
 		result.AddScore(0, TACTSIM_ENDANGERED_MISSILE_BONUS, 0);
 }
 
+// Vox Deorum: apply the melee survival margin to planned air attacks, including damage from earlier
+// sorties. This guides the search and sweep bonus without changing which commands the game allows.
+static bool CanRiskAirAttack(const SUnitStats& unit, const STacticalAssignment& attack, const CvTacticalPosition& position)
+{
+	return attack.iSelfDamage <= 0 || unit.pUnit->GetCurrHitPoints() - unit.iSelfDamage - attack.iSelfDamage >= 3 ||
+		position.getAggressionLevel() == AL_BRAVEHEART || unit.pUnit->isSuicide();
+}
+
 // Vox Deorum: the score of an air strike from the assumed plot in the given position, or 0 if it is impossible or a loss.
 // It is the strike scorer's own result, missile rule included, in a row of its own.
 static int GetAirStrikeValue(const SUnitStats& unit, const CvTacticalPlot* unitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& position)
 {
 	STacticalAssignment strike;
 	ScorePlotForAirStrike(unit, unitPlot, targetPlot, position, strike);
-	return strike.IsAcceptable() ? max(0, strike.Score()) : 0;
+	return strike.IsAcceptable() && CanRiskAirAttack(unit, strike, position) ? max(0, strike.Score()) : 0;
 }
 
 // Vox Deorum: GetAirStrikeValue, remembered for the position a search is expanding. ScoreAirOptions also fills the memo with
@@ -1343,7 +1358,7 @@ void CvTacticalPosition::addAssignmentsWithAirGroups(const STacticalAssignment& 
 
 // Vox Deorum: scores an aircraft's strikes and sweeps from the assumed base into gAirOptions. The acceptable options that
 // rank above zero fill the first rows, and the return value counts them. When asked, also gives the rank of the best
-// acceptable strike at any rank, INT_MIN for none.
+// acceptable strike before the survival check, INT_MIN for none. Only attacks passing that check enter the list.
 static size_t ScoreAirOptions(const SUnitStats& unit, const CvUnit* pUnit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPosition& position, int* piBestStrikeRank)
 {
 	if (piBestStrikeRank)
@@ -1369,12 +1384,13 @@ static size_t ScoreAirOptions(const SUnitStats& unit, const CvUnit* pUnit, const
 				gAirOptions.resize(nOptions + 1);
 			STacticalAssignment& strike = gAirOptions[nOptions];
 			ScorePlotForAirStrike(unit, assumedUnitPlot, enemyPlot, position, strike);
+			bool bKeep = strike.IsAcceptable() && CanRiskAirAttack(unit, strike, position);
 			//the sweeps ranked in this expansion compare against this same value (GetAirStrikeValueInExpansion)
 			if (&position == gAirExpansion)
-				gExpansionStrikeValues[make_pair(unit.iUnitID, targets[i])] = strike.IsAcceptable() ? max(0, strike.Score()) : 0;
+				gExpansionStrikeValues[make_pair(unit.iUnitID, targets[i])] = bKeep ? max(0, strike.Score()) : 0;
 			if (piBestStrikeRank && strike.IsAcceptable())
 				*piBestStrikeRank = max(*piBestStrikeRank, strike.RankScore());
-			if (strike.RankScore() > 0 && strike.IsAcceptable())
+			if (bKeep && strike.RankScore() > 0)
 				nOptions++;
 		}
 	}
@@ -1393,7 +1409,7 @@ static size_t ScoreAirOptions(const SUnitStats& unit, const CvUnit* pUnit, const
 				gAirOptions.resize(nOptions + 1);
 			STacticalAssignment& sweep = gAirOptions[nOptions];
 			ScorePlotForAirSweep(unit, assumedUnitPlot, sweepPlot, position, sweep);
-			if (sweep.RankScore() > 0 && sweep.IsAcceptable())
+			if (sweep.RankScore() > 0 && sweep.IsAcceptable() && CanRiskAirAttack(unit, sweep, position))
 				nOptions++;
 		}
 	}
@@ -1428,17 +1444,34 @@ static vector<int> GetAirGroupInterceptors(const SUnitStats& unit, const CvTacti
 }
 
 // Vox Deorum: true while an idle group's interceptors are as the search found them: none has spent an interception, lost
-// its base or taken damage. Its strikes and sweeps then score as they did when the search started, so it only stands down.
-static bool IsAirGroupIdle(const SUnitStats& unit, const CvTacticalPosition& position)
+// its base or taken damage. Groups close to breaking even also wake on target damage or a possible blockade.
+static bool IsAirGroupIdle(const SUnitStats& unit, const CvTacticalPosition& position, const SUnitIDValueContainer& killChance)
 {
 	if (unit.iAirGroup < 0)
 		return false;
 
-	map<int, vector<int> >::const_iterator itIdle = gIdleAirGroups.find(unit.iAirGroup);
+	map<int, SIdleAirGroup>::const_iterator itIdle = gIdleAirGroups.find(unit.iAirGroup);
 	if (itIdle == gIdleAirGroups.end())
 		return false;
 
-	const vector<int>& interceptors = itIdle->second;
+	if (itIdle->second.iBestStrikeRank >= TACTSIM_AIR_HOPELESS_RANK)
+	{
+		// A softened target or a surrounded city can tip a marginal strike into profit.
+		const SUnitIDValueContainer& damage = position.GetUnitDamageDealt();
+		const SUnitIDValueContainer& uncertain = position.getUncertainDamage();
+		if (damage.begin() != damage.end() || uncertain.begin() != uncertain.end() || killChance.begin() != killChance.end())
+			return false;
+
+		const PlotIndexContainer& enemies = position.getEnemyPlots();
+		for (PlotIndexContainer::const_iterator it = enemies.begin(); it != enemies.end(); ++it)
+		{
+			const CvTacticalPlot* plot = position.getTactPlot(*it);
+			if (plot && plot->isEnemyCity() && plot->getNumAdjacentFriendlies(CvTacticalPlot::TD_BOTH, -1) == plot->getPlot()->countPassableNeighbors(NO_DOMAIN))
+				return false;
+		}
+	}
+
+	const vector<int>& interceptors = itIdle->second.interceptors;
 	for (size_t i = 0; i < interceptors.size(); i++)
 		if (position.getInterceptionsUsed(interceptors[i]) > 0 || position.isInterceptorBaseLost(interceptors[i]) || position.GetUnitDamage(interceptors[i]) > 0)
 			return false;
@@ -1468,8 +1501,8 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 	if (!gAssignmentStorage.peekNext())
 		return;
 
-	//an idle group has nothing but standing down until the interceptors over its targets change
-	size_t nOptions = IsAirGroupIdle(unit, *this) ? 0 : ScoreAirOptions(unit, pUnit, assumedUnitPlot, *this, piBestStrikeRank);
+	//an idle group has nothing but standing down until a change can make an attack worthwhile
+	size_t nOptions = IsAirGroupIdle(unit, *this, uncertainKillChance.read()) ? 0 : ScoreAirOptions(unit, pUnit, assumedUnitPlot, *this, piBestStrikeRank);
 
 	//keep the best attacks, ties cut in option order like ranged attacks, so a group takes a bounded share of the
 	//pool the later units are scored in; a row always stays free for standing down
@@ -1493,14 +1526,21 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 // With the air search the cap counts land and sea units and aircraft groups together, each group once, as the group
 // acts through its leader. A group that can only act after its ship moves keeps that ship, and the ship's cargo
 // goes if the ship cannot be kept. Reads the units in order of importance and returns the ones over the cap.
-// Also records the idle groups of the search. A group is idle when its leader has no positive strike or sweep (its
-// importance from dropSuperfluousUnits is not positive) and bestStrikeRanks, filled by that same pass, holds a rank below
-// TACTSIM_AIR_HOPELESS_RANK for it. Sweeps need no check of their own, since a leader without a positive option has no
-// positive sweep. A leader missing from bestStrikeRanks is never idle, and neither are aircraft aboard a ship, since the
-// ship's moves can bring new targets in range.
+// Record groups without a positive option during the importance pass. A moving carrier can change
+// strike targets and sweep bonuses; a moving jammer can change which interceptors defend them.
+// In those searches keep only the original deep-loss shortcut. Never park ship-based groups.
 vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks) const
 {
 	const vector<SUnitStats>& availableUnits_r = availableUnits.read();
+
+	bool bFixedCoverage = true;
+	const vector<SAreaEffectUnitInfo>& effects = GET_PLAYER(getPlayer()).GetAreaEffectUnits();
+	for (size_t i = 0; i < effects.size(); i++)
+		if (effects[i].iJammingRange != 0)
+			bFixedCoverage = false;
+	for (size_t i = 0; i < availableUnits_r.size(); i++)
+		if (availableUnits_r[i].eMoveStrategy == MS_AIR && availableUnits_r[i].iCarrierID >= 0)
+			bFixedCoverage = false;
 
 	set<int> presentIds;
 	gIdleAirGroups.clear();
@@ -1512,8 +1552,12 @@ vector<SUnitStats> CvTacticalPosition::getUnitsToDropWithAircraft(int iMaxUnitsT
 			continue;
 
 		map<int, int>::const_iterator itRank = bestStrikeRanks.find(unit.iUnitID);
-		if (itRank != bestStrikeRanks.end() && itRank->second < TACTSIM_AIR_HOPELESS_RANK)
-			gIdleAirGroups[unit.iAirGroup] = GetAirGroupInterceptors(unit, *this);
+		if (itRank != bestStrikeRanks.end() && (itRank->second < TACTSIM_AIR_HOPELESS_RANK || (bFixedCoverage && itRank->second <= 0)))
+		{
+			SIdleAirGroup& idle = gIdleAirGroups[unit.iAirGroup];
+			idle.iBestStrikeRank = itRank->second;
+			idle.interceptors = GetAirGroupInterceptors(unit, *this);
+		}
 	}
 
 	//keep units in order of importance until the cap is reached
