@@ -1264,6 +1264,7 @@ struct AttackResult
 
 class CDangerCache {
 public:
+	int getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage);
 	CDangerCache() : iGeneration(1), iSize(0) {}
 
 	void clear();
@@ -1292,6 +1293,17 @@ private:
 
 	//key is defender id, plot, previous damage and a hash of unit damage dealt
 	std::vector<Slot> slots;
+
+	// Vox Deorum: use the same search generation for pairwise forecasts as for whole-plot danger.
+	struct DamageEntry
+	{
+		const CvUnit* pAttacker;
+		const CvUnit* pDefender;
+		const CvPlot* pPlot;
+		int iAttackerDamage, iDefenderDamage, iDealt, iReceived;
+		unsigned iGeneration;
+	};
+	std::vector<DamageEntry> attackDamage;
 	unsigned iGeneration; //slots carrying this stamp are live
 	size_t iSize; //number of live slots
 };

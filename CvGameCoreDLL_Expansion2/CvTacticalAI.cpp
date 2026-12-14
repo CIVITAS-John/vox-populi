@@ -7424,9 +7424,34 @@ void CDangerCache::clear()
 	{
 		for (size_t i = 0; i < slots.size(); ++i)
 			slots[i].iGeneration = 0;
+		attackDamage.clear();
 		iGeneration = 1;
 	}
 	iSize = 0;
+}
+
+// During a tactical search the board is fixed, so the attacker and target plot determine
+// range and origin. Compare the full key: a hash collision only evicts the old forecast.
+int CDangerCache::getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage)
+{
+	const unsigned int bits = 13;
+	if (attackDamage.empty())
+		attackDamage.resize(1u << bits, DamageEntry());
+
+	const unsigned int hash = pAttacker->GetID() * 2654435761u + pDefender->GetID() * 2246822519u
+		+ pPlot->GetPlotIndex() * 3266489917u + iAttackerDamage * 668265263u + iDefenderDamage * 374761393u;
+	DamageEntry& entry = attackDamage[hash >> (32 - bits)];
+	if (entry.iGeneration == iGeneration && entry.pAttacker == pAttacker && entry.pDefender == pDefender && entry.pPlot == pPlot
+		&& entry.iAttackerDamage == iAttackerDamage && entry.iDefenderDamage == iDefenderDamage)
+	{
+		iReceived = entry.iReceived;
+		return entry.iDealt;
+	}
+
+	const int iDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pDefender, pAttacker, pPlot, pFrom, iReceived, false, iAttackerDamage, iDefenderDamage, true);
+	DamageEntry fresh = { pAttacker, pDefender, pPlot, iAttackerDamage, iDefenderDamage, iDealt, iReceived, iGeneration };
+	entry = fresh;
+	return iDealt;
 }
 
 void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int iDanger)
@@ -7864,7 +7889,7 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	//first try the cache
 	if (!gTactPosStorage.getDangerCache().findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), iDanger))
 	{
-		iDanger = pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage);
+		iDanger = pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, operationalExpectedRollPer200 == 100 ? &gTactPosStorage.getDangerCache() : NULL);
 		//can happen with garrisons, catch this case as it messes up the math
 		if (iDanger == INT_MAX)
 			iDanger = 10 * pUnit->GetMaxHitPoints();

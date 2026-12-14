@@ -8371,12 +8371,12 @@ int CvUnit::GetDanger(const CvPlot* pAtPlot) const
 	return GET_PLAYER( getOwner() ).GetPlotDanger(*pAtPlot,this);
 }
 
-int CvUnit::GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage) const
+int CvUnit::GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, CDangerCache* pCache) const
 {
 	if (!pAtPlot)
 		pAtPlot = plot();
 
-	return GET_PLAYER( getOwner() ).GetPlotDanger(*pAtPlot,this,unitDamageDealt,iExtraDamage);
+	return GET_PLAYER( getOwner() ).GetPlotDanger(*pAtPlot,this,unitDamageDealt,iExtraDamage,AIR_ACTION_ATTACK,pCache);
 }
 
 //	--------------------------------------------------------------------------------

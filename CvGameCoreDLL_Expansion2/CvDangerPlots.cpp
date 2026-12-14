@@ -399,7 +399,7 @@ int CvDangerPlots::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison
 }
 
 /// Return the maximum amount of damage a unit could take at this plot
-int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
+int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
 	if (!pUnit)
 		return 0;
@@ -411,14 +411,14 @@ int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUni
 		if (pTrace != NULL)
 		{
 			const int iDanger = m_DangerPlots.empty() ? 0 :
-				m_DangerPlots[Plot.GetPlotIndex()].GetUnitDanger<true>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pTrace);
+				m_DangerPlots[Plot.GetPlotIndex()].GetUnitDanger<true>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pTrace, NULL);
 			pTrace->SetTotal(iDanger);
 			return iDanger;
 		}
 	}
 	if (m_DangerPlots.empty())
 		return 0;
-	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction);
+	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pCache);
 }
 
 std::vector<CvUnit*> CvDangerPlots::GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const
@@ -826,15 +826,15 @@ int CvDangerPlotContents::GetAirDanger(const CvUnit* pUnit, AirActionType iAirAc
 }
 
 // Get the maximum damage unit could receive at this plot in the next turn (update this with CvUnitCombat changes!)
-int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
+int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
-	return GetUnitDanger<false>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, NULL);
+	return GetUnitDanger<false>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, NULL, pCache);
 }
 
 // Vox Deorum: records shares at the point where the native unit forecast charges them.
 template<bool Trace>
 int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage,
-	int iExtraDamage, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace)
+	int iExtraDamage, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache)
 {
 	if (!m_pPlot || !pUnit)
 		return 0;
@@ -980,7 +980,10 @@ int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueC
 
 			//if the attacker is not out of range, assume they need to move for the attack, so we don't know their plot
 			//todo: consider whether the enemy units would block each other from attacking?
-			int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
+			const CvPlot* pFrom = bOutOfRange ? NULL : pAttacker->plot();
+			int iDamage = pCache
+				? pCache->getAttackDamage(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, iExtraAttackerDamage, iExtraDamage)
+				: TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
 
 			//assume units will do AoE damage on move once per turn
 			int iAoEDamage = pAttacker->getAoEDamageOnMove();
