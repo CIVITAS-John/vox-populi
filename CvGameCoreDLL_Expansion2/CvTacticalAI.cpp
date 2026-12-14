@@ -11703,7 +11703,7 @@ CvTacticalPlot* CvTacticalPosition::findTactPlotMutable(int iPlotIndex)
 	if (s_pVP64P3Ta11Rec)
 		s_pVP64P3Ta11Rec->bPoison = true; // TA11: a plot written inside the call (never seen): not kept
 #endif
-#line 10908
+#line 10909
 	const unsigned char slot = findRootTactPlotSlot(iPlotIndex);
 	if (slot != UCHAR_MAX)
 		return &tactPlots.write()[slot];
@@ -11726,7 +11726,7 @@ const CvTacticalPlot* CvTacticalPosition::findTactPlot(int iPlotIndex) const
 	if (s_pVP64P3Ta11Rec)
 		VP64P3Ta11RecordPlot(iPlotIndex); // TA11: the call reads this plot (or its absence)
 #endif
-#line 10926
+#line 10927
 	const unsigned char slot = findRootTactPlotSlot(iPlotIndex);
 	if (slot != UCHAR_MAX)
 		return &tactPlots.read()[slot];
@@ -13458,17 +13458,17 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 			iOldPauseCount = iNewPauseCount;
 		}
 #endif
-#line 12648
+#line 12649
 		if (iOldPauseCount!=iNewPauseCount && gDLL->HasGameCoreLock())
 		{
 #if defined(VP64_SPEED_TRADE)
 			VP64Trade::LockYield(); // the trade package (ticket 4808): the ui thread may change game state here
 #endif
-#line 12650
+#line 12651
 #if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA11_REC)
 			VP64P3Ta11::Reset(); // TA11: no kept answer across a hand-over (the ui thread may change the real game)
 #endif
-#line 12650
+#line 12651
 			gDLL->ReleaseGameCoreLock();
 			Sleep(1);
 			gDLL->GetGameCoreLock();
@@ -13907,17 +13907,17 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 			iOldPauseCount = iNewPauseCount;
 		}
 #endif
-#line 13080
+#line 13081
 		if (iOldPauseCount != iNewPauseCount && gDLL->HasGameCoreLock())
 		{
 #if defined(VP64_SPEED_TRADE)
 			VP64Trade::LockYield(); // the trade package (ticket 4808): the ui thread may change game state here
 #endif
-#line 13082
+#line 13083
 #if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA11_REC)
 			VP64P3Ta11::Reset(); // TA11: no kept answer across a hand-over (the ui thread may change the real game)
 #endif
-#line 13082
+#line 13083
 			gDLL->ReleaseGameCoreLock();
 			Sleep(1);
 			gDLL->GetGameCoreLock();
@@ -14036,7 +14036,7 @@ size_t CvTactPosStorage::vp64KeptBytes() const
 	return n;
 }
 #endif
-#line 13134
+#line 13135
 void CvTactPosStorage::reset(bool bHard)
 { 
 #if defined(VP64_SPEED_P3)
@@ -14048,7 +14048,7 @@ void CvTactPosStorage::reset(bool bHard)
 	VP64P3Ta11::Reset(); // TA11: its store lives for one simulation, with the caches cleared here
 #  endif
 #endif
-#line 13136
+#line 13137
 	//this is normally enough
 	iCount = 0; 
 	attackCache.clear(); 
@@ -14080,7 +14080,7 @@ void CvTactPosStorage::reset(bool bHard)
 		}
 	}
 #endif
-#line 13140
+#line 13141
 
 	//in a hard reset we recreate all stl containers from scratch
 	//because their capacity tends to increase over time otherwise
@@ -14105,7 +14105,7 @@ void CvSupportPosStorage::reset(bool bHard)
 #if defined(VP64_SPEED_P3)
 	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
 #endif
-#line 13161
+#line 13162
 	//this is normally enough
 	iCount = 0;
 #if defined(VP64_SPEED_P3)
@@ -14120,7 +14120,7 @@ void CvSupportPosStorage::reset(bool bHard)
 		bHard = false;
 	}
 #endif
-#line 13163
+#line 13164
 
 	//in a hard reset we recreate all stl containers from scratch
 	//because their capacity tends to increase over time otherwise
@@ -14141,7 +14141,7 @@ void CvTactAssignmentStorage::reset(bool bHard)
 #if defined(VP64_SPEED_P3)
 	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
 #endif
-#line 13180
+#line 13181
 	//this is normally enough
 	iCount = 0;
 #if defined(VP64_SPEED_P3)
@@ -14157,7 +14157,7 @@ void CvTactAssignmentStorage::reset(bool bHard)
 		bHard = false;
 	}
 #endif
-#line 13182
+#line 13183
 
 	//in a hard reset we recreate all stl containers from scratch
 	//because their capacity tends to increase over time otherwise
