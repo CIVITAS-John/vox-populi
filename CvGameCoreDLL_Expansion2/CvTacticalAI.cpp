@@ -9732,7 +9732,8 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 	const size_t iMaxCandidates = max(iMaxBranches * 5u, gOverAllChoices.size() / 2);
 	const size_t nChoices = gOverAllChoices.size();
 
-	for (size_t iI = 0; iI < min(nChoices, iMaxCandidates); iI++)
+	// If every shortlisted move is blocked, keep looking until we have a candidate.
+	for (size_t iI = 0; iI < nChoices && (iI < iMaxCandidates || gMovesToAdd.empty()); iI++)
 	{
 		const STacticalAssignment& assignment = *gOverAllChoices[iI].option;
 
