@@ -1,12 +1,12 @@
 {
  "generated_by": "proxy/gen/classify.py (+ extract_model.py, verify_slots.py, extract_lua.py)",
- "generated_at": "2026-12-11T02:19:49",
+ "generated_at": "2026-12-13T08:42:26",
  "source": {
-  "fork_path": "C:/c5-64bit-work/5480/src-x64-0364c5b38",
-  "commit": "0364c5b38b393797b3b1fdd755d4faf5e5b0fa1d"
+  "fork_path": "C:/c5-64bit-work/5567/src-x64-b13925c16",
+  "commit": "b13925c160f1cb192779e8df2f21ddb75f11d545"
  },
  "usage_scan_source": {
-  "commit": "0364c5b38b393797b3b1fdd755d4faf5e5b0fa1d"
+  "commit": "b13925c160f1cb192779e8df2f21ddb75f11d545"
  },
  "toolchains": {
   "x86": "clang-cl 19.1.7 -m32, VS 2008 (VC9) headers via vsvars32.bat, DLL release defines",
@@ -137784,10 +137784,10 @@
  },
  "lua": {
   "generated_by": "proxy/gen/extract_lua.py",
-  "generated_at": "2026-12-11T02:19:45-05:00",
+  "generated_at": "2026-12-13T08:42:24-05:00",
   "source": {
-   "fork_path": "C:/c5-64bit-work/5480/src-x64-0364c5b38",
-   "commit": "0364c5b38b393797b3b1fdd755d4faf5e5b0fa1d"
+   "fork_path": "C:/c5-64bit-work/5567/src-x64-b13925c16",
+   "commit": "b13925c160f1cb192779e8df2f21ddb75f11d545"
   },
   "counts": {
    "raw_grep_Method_tokens": 3493,

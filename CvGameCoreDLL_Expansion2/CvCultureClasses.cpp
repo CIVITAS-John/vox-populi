@@ -2866,6 +2866,11 @@ void CvPlayerCulture::DoArchaeologyChoice(ArchaeologyChoiceType eChoice)
 	GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(pPlot);
 	GreatWorkClass eClass = (GreatWorkClass)GC.getInfoTypeForString("GREAT_WORK_ARTIFACT");
 
+	// The slot can be gone since the choice was offered (e.g. its city was captured). Keep the dig, so the player can choose again.
+	const bool bNeedsArtSlot = eChoice == ARCHAEOLOGY_ARTIFACT_PLAYER1 || eChoice == ARCHAEOLOGY_ARTIFACT_PLAYER2;
+	if ((bNeedsArtSlot && !HasAvailableGreatWorkSlot(eArtArtifactSlot)) || (eChoice == ARCHAEOLOGY_ARTIFACT_WRITING && !HasAvailableGreatWorkSlot(eWritingSlot)))
+		return;
+
 	switch (eChoice)
 	{
 	case NO_ARCHAEOLOGY_CHOICE:

@@ -3,6 +3,7 @@
 // the 0.5 ms legacy pacing) at commit b4f7748; that file is unchanged.
 #include "srv_render_common.h"
 #include "srv_render_host.h"
+#include "srv_adapter_pick.h"     // ticket 5566: ChooseAdapter (PickAdapter's choice)
 #include "srv_render_scene.h"
 #include "srv_v3_sink.h"
 #include "srv_frame_jobs.h"   // ticket 0922: the busy watch
@@ -804,46 +805,54 @@ bool PickAdapter(Host& h, uint64_t wantLuid)
 		RNote("LOUD: CreateDXGIFactory1 failed");
 		return false;
 	}
-	IDXGIAdapter1* best = nullptr;
-	SIZE_T bestVram = 0;
-	uint64_t bestLuid = 0;
+	// ticket 5566 (fork #89): the list is read whole, then srv_adapter_pick.h's ChooseAdapter (a pure function, unit-tested
+	// in server/tests/render/adapterpick) names the adapter: an asked LUID as before; else the hardware adapter with the
+	// most dedicated memory, the first one when all report 0 MB (Parallels on a Mac: shared memory only). The test was
+	// `DedicatedVideoMemory > bestVram` from 0, which refused such an adapter: "LOUD: no adapter", VPFSF_ADAPTER at load.
+	static_assert(kAdapterFlagSoftware == (uint32_t)DXGI_ADAPTER_FLAG_SOFTWARE, "srv_adapter_pick.h's software flag");
+	std::vector<IDXGIAdapter1*> adapters;
+	std::vector<DXGI_ADAPTER_DESC1> descs;
+	std::vector<AdapterRecord> recs;
 	for(UINT i = 0;; ++i)
 	{
 		IDXGIAdapter1* a = nullptr;
-		if(f->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND)
+		const HRESULT hr = f->EnumAdapters1(i, &a);
+		if(hr == DXGI_ERROR_NOT_FOUND)
 			break;
+		if(FAILED(hr) || !a)
+		{
+			RNote("LOUD: EnumAdapters1(%u) failed 0x%08lX: the list ends there", i, hr);
+			break;
+		}
 		DXGI_ADAPTER_DESC1 d;
+		ZeroMemory(&d, sizeof(d));
 		a->GetDesc1(&d);
 		const uint64_t l = ((uint64_t)(uint32_t)d.AdapterLuid.HighPart << 32) | d.AdapterLuid.LowPart;
 		RLog("adapter %u: '%ls' LUID %016llX VRAM %llu MB%s", i, d.Description, (unsigned long long)l,
 		     (unsigned long long)(d.DedicatedVideoMemory >> 20), (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? " (software)" : "");
-		bool pick = false;
-		if(wantLuid)
-			pick = l == wantLuid;
-		else
-			pick = !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && d.DedicatedVideoMemory > bestVram;
-		if(pick)
-		{
-			SafeRelease(best);
-			best = a;
-			bestVram = d.DedicatedVideoMemory;
-			bestLuid = l;
-		}
-		else
-			a->Release();
+		adapters.push_back(a);
+		descs.push_back(d);
+		AdapterRecord r = {nullptr, (uint32_t)d.Flags, (uint64_t)d.DedicatedVideoMemory, l};
+		recs.push_back(r);
 	}
 	f->Release();
-	if(!best)
+	for(size_t i = 0; i < recs.size(); ++i)
+		recs[i].description = descs[i].Description;   // after the last push_back: descs no longer moves
+	const int pick = ChooseAdapter(recs.data(), recs.size(), wantLuid);
+	for(size_t i = 0; i < adapters.size(); ++i)
+		if((int)i != pick)
+			adapters[i]->Release();
+	if(pick < 0)
 	{
 		RNote("LOUD: no adapter%s", wantLuid ? " with the wanted LUID" : "");
 		return false;
 	}
-	DXGI_ADAPTER_DESC1 d;
-	best->GetDesc1(&d);
-	h.adapter = best;
-	h.luid = bestLuid;
-	RNote("using adapter '%ls' LUID %016llX%s", d.Description, (unsigned long long)bestLuid,
-	      wantLuid ? " (asked for)" : " (largest dedicated video memory)");
+	const DXGI_ADAPTER_DESC1& d = descs[(size_t)pick];
+	h.adapter = adapters[(size_t)pick];
+	h.luid = recs[(size_t)pick].luid;
+	RNote("using adapter '%ls' LUID %016llX%s%s", d.Description, (unsigned long long)h.luid,
+	      wantLuid ? " (asked for)" : " (largest dedicated video memory)",
+	      d.DedicatedVideoMemory ? "" : "; it reports 0 MB dedicated video memory (shared memory only)");
 	return true;
 }
 

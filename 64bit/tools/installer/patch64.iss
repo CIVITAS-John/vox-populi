@@ -1035,6 +1035,19 @@ begin
   Result := LoadStringFromFile(AddBackslash(MyGames) + 'config.ini', S) and (Pos('[DisableSystems]', String(S)) > 0);
 end;
 
+{ Ticket 5564 (fork #88): a read-only config.ini (a common Civilization V tweak) made `vp64helper on` refuse with exit
+  code 1 after the whole copy, and the install was undone with no reason the player could see. }
+function PageGetFileAttributes(lpFileName: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';  // export-check: allow=e-mail (an Inno Setup import)
+
+function ConfigIniReadOnly: Boolean;
+var
+  A: Integer;
+begin
+  A := PageGetFileAttributes(AddBackslash(MyGames) + 'config.ini');
+  Result := (A <> -1) and ((A and 1) <> 0);   { FILE_ATTRIBUTE_READONLY }
+end;
+
 { ticket 0955: after this install, the Vox Populi not chosen has Vox Populi's own DLL: it has no copy of the patch, or
   its copy is the recorded install that this install removes first }
 function OtherWithoutPatch: Boolean;
@@ -1304,6 +1317,12 @@ begin
       Exit;
     end;
     Report.Add('config.ini has its [DisableSystems] section.');
+    if ConfigIniReadOnly then   { ticket 5564 (fork #88) }
+    begin
+      Result := AddBackslash(MyGames) + 'config.ini is read-only, so the patch cannot write its settings into it. Clear its Read-only box (right-click the file, Properties), then run this installer again.';
+      Exit;
+    end;
+    Report.Add('config.ini can be written.');
   end;
   { 4.4: the runtime, last: Continue or Stop }
   if RuntimeState(Have) then

@@ -88,6 +88,7 @@ var
   P64Head: TP64Head;
   P64Steps: TP64Entries;   // the journal of the install in progress
   P64Notes: String;        // files left alone during a removal, for Err
+  P64HelperSaid: String;   // ticket 5564: what the last P64RunHelper's helper printed ('' = nothing), for Err
   // ticket 0638 (D225): set by the main script before P64Install. P64VpFixDir = the extracted folder of Vox Populi's
   // own Lua fixes ('' = none are placed); P64VpFixOffNote = why not, for vpproxy.ini (which every error report copies).
   // P64VpFixSummary is what the install did with them (for the finished page and the log).
@@ -991,17 +992,125 @@ end;
 // ---------------------------------------------------------------------------------------------------------------
 // The helper
 
+// Ticket 5564 (fork #88): the text a helper run printed, its non-empty lines joined by ' / ' ('' = none).
+function P64HelperOutput(const OutFile: String): String;
+var
+  L: TArrayOfString;
+  i: Integer;
+  S: String;
+begin
+  Result := '';
+  if not LoadStringsFromFile(OutFile, L) then Exit;
+  for i := 0 to GetArrayLength(L) - 1 do begin
+    S := Trim(L[i]);
+    if S <> '' then begin
+      if Result <> '' then Result := Result + ' / ';
+      Result := Result + S;
+    end;
+  end;
+end;
+
+// Ticket 5564 (fork #88): ': <the helper's own line>' for an error message, or a note that it printed none.
+function P64HelperReason: String;
+begin
+  if P64HelperSaid <> '' then Result := ': ' + P64HelperSaid
+  else Result := ' (the helper printed no reason)';
+end;
+
+// The helper prints its result, and the reason of a refusal, only as one line on stdout (vp64helper.cpp Out); it
+// writes no log file. Until ticket 5564 (fork #88) the installer ran it hidden with that output going nowhere, so a
+// refusal reached the player as a bare exit code and a pointer to Logs\VP64, where nothing had been written. Now it
+// runs through cmd.exe (/D: no AutoRun commands; /S: the outer quotes stripped as they are) with its stdout and
+// stderr in a file in {tmp}; P64HelperSaid holds that text for the error message, and the setup log gets it. The exit
+// code is the helper's (cmd /C returns its command's). A helper file that is missing counts as not started (code 2),
+// as Exec gave it before.
 function P64RunHelper(const Helper, Verb, MyGames, CpDir: String; var Code: Integer): Boolean;
 var
-  Params: String;
+  Params, OutFile: String;
 begin
   Params := Verb + ' --config "' + AddBackslash(MyGames) + 'config.ini" --options "' + AddBackslash(CpDir) +
     P64IniName + '" --vp64-options "' + AddBackslash(MyGames) + 'VP64Options.ini"';
   P64Log('run ' + Helper + ' ' + Params);
+  P64HelperSaid := '';
   Code := -1;
-  Result := Exec(Helper, Params, CpDir, SW_HIDE, ewWaitUntilTerminated, Code);
-  if Result then P64Log('helper ' + Verb + ' exit code ' + IntToStr(Code))
-  else P64Log('helper ' + Verb + ' could not be started: ' + SysErrorMessage(Code));
+  if not FileExists(Helper) then begin
+    Code := 2;
+    Result := False;
+    P64Log('helper ' + Verb + ' could not be started: ' + SysErrorMessage(Code));
+    Exit;
+  end;
+  OutFile := ExpandConstant('{tmp}\p64-helper-' + Verb + '.txt');
+  DeleteFile(OutFile);
+  Result := Exec(ExpandConstant('{cmd}'), '/D /S /C ""' + Helper + '" ' + Params + ' > "' + OutFile + '" 2>&1"',
+    CpDir, SW_HIDE, ewWaitUntilTerminated, Code);
+  if Result then begin
+    P64HelperSaid := P64HelperOutput(OutFile);
+    P64Log('helper ' + Verb + ' exit code ' + IntToStr(Code) + '; it said: ' + P64HelperSaid);
+  end else
+    P64Log('helper ' + Verb + ' could not be started: ' + SysErrorMessage(Code));
+end;
+
+// Ticket 5564 (fork #88): config.ini as `vp64helper on` needs it (proxy_cfgini.cpp Parse and On): writable, a text
+// file (not UTF-16, no NUL byte), with a [DisableSystems] section (a line that is "[DisableSystems]" once trimmed, in
+// any letter case). '' when it is so, else the refusal with its remedy. P64InstallCore checks it before any change, so
+// that such a file is no longer found by the helper after the whole copy ("refused with exit code 1", then undone).
+function P64ConfigIniProblem(const MyGames: String): String;
+var
+  F: String;
+  Raw: AnsiString;
+  A, B, E, N: Integer;
+  Found: Boolean;
+begin
+  Result := '';
+  F := AddBackslash(MyGames) + 'config.ini';
+  A := P64GetFileAttributes(F);
+  if (A <> -1) and ((A and 1) <> 0) then begin   // FILE_ATTRIBUTE_READONLY
+    Result := F + ' is read-only, so the patch cannot write its settings into it. Clear its Read-only box (right-click ' +
+      'the file, Properties), then run this installer again; nothing was changed';
+    Exit;
+  end;
+  if not LoadStringFromFile(F, Raw) then begin
+    Result := 'cannot read ' + F + '; nothing was changed';
+    Exit;
+  end;
+  if (Length(Raw) >= 2) and (((Ord(Raw[1]) = $FF) and (Ord(Raw[2]) = $FE)) or
+                             ((Ord(Raw[1]) = $FE) and (Ord(Raw[2]) = $FF))) then begin
+    Result := F + ' is saved as UTF-16 ("Unicode"), which the patch cannot edit. Save it again as ANSI or UTF-8 (or ' +
+      'delete it and start the game once, so that the game writes it again), then run this installer again; nothing ' +
+      'was changed';
+    Exit;
+  end;
+  if Pos(#0, Raw) > 0 then begin
+    Result := F + ' is not a text file (it holds NUL bytes). Delete it and start the game once with Vox Populi, so ' +
+      'that the game writes it again, then run this installer again; nothing was changed';
+    Exit;
+  end;
+  // the helper's line rule exactly (proxy_cfgini.cpp SplitLines, SectionName): lines end at LF, one CR before it is
+  // not part of the line, a UTF-8 BOM before the first line is skipped, only spaces and tabs are trimmed. So a file
+  // with CR CR LF line ends (written in text mode by another program; installer-notes 17.4's fixture trap) has no
+  // section for the helper although the text holds "[DisableSystems]".
+  Found := False;
+  B := 1;
+  if (Length(Raw) >= 3) and (Ord(Raw[1]) = $EF) and (Ord(Raw[2]) = $BB) and (Ord(Raw[3]) = $BF) then B := 4;
+  while (B <= Length(Raw)) and not Found do begin
+    E := B;
+    while (E <= Length(Raw)) and (Raw[E] <> #10) do E := E + 1;
+    N := E;                                        // the line is Raw[B .. N-1]
+    if (E <= Length(Raw)) and (N > B) and (Raw[N - 1] = #13) then N := N - 1;
+    while (B < N) and ((Raw[B] = ' ') or (Raw[B] = #9)) do B := B + 1;
+    while (N > B) and ((Raw[N - 1] = ' ') or (Raw[N - 1] = #9)) do N := N - 1;
+    if CompareText(String(Copy(Raw, B, N - B)), '[DisableSystems]') = 0 then Found := True;
+    B := E + 1;
+  end;
+  if not Found then begin
+    if Pos('[disablesystems]', Lowercase(String(Raw))) > 0 then
+      Result := F + ' has a [DisableSystems] line the patch cannot read: its line ends are not the game''s own (CR LF), ' +
+        'for example after another program edited it. Delete the file and start the game once with Vox Populi, so ' +
+        'that the game writes it again, then run this installer again; nothing was changed'
+    else
+      Result := F + ' has no [DisableSystems] section (an empty or damaged file). Start the game once with Vox ' +
+        'Populi, so that the game writes it again, then run this installer again; nothing was changed';
+  end;
 end;
 
 function P64SideFilesExist(const MyGames: String): Boolean;
@@ -1052,8 +1161,7 @@ begin
     Exit;
   end;
   if Code <> 0 then begin
-    Err := '`vp64helper off` failed with exit code ' + IntToStr(Code) + ' (its line is in ' + AddBackslash(MyGames) +
-      'Logs\VP64); nothing was removed';
+    Err := '`vp64helper off` failed with exit code ' + IntToStr(Code) + P64HelperReason + '; nothing was removed';
     Exit;
   end;
   Result := True;
@@ -1485,7 +1593,8 @@ begin
   end;
   if not P64RunHelper(AddBackslash(Pay) + P64HelperName, 'off', MG, Scratch, Code) or (Code <> 0) then begin
     Err := 'the patch''s settings of an earlier install are still in ' + AddBackslash(MG) + 'config.ini, and ' +
-      '`vp64helper off` could not put your own values back (exit ' + IntToStr(Code) + '); nothing was installed';
+      '`vp64helper off` could not put your own values back (exit ' + IntToStr(Code) + P64HelperReason +
+      '); nothing was installed';
     Result := False;
     Exit;
   end;
@@ -2452,6 +2561,12 @@ begin
     Err := 'no config.ini in ' + MG + ': start the game once with Vox Populi, then run this installer again';
     Exit;
   end;
+  // ticket 5564 (fork #88): config.ini as `vp64helper on` needs it, checked before any change (not when `on` is not
+  // run: a thin install, or the player's mode=off kept on an update)
+  if P64UsesHelper(Config) and not KeepModeOff then begin
+    Err := P64ConfigIniProblem(MG);
+    if Err <> '' then Exit;
+  end;
   if not P64ManifestX86(AddBackslash(Pay) + 'VP64\manifest.json', Shas, ManRelease, Err) then Exit;
   VpSha := P64Sha(VpDll);
   if VpSha = '' then begin Err := 'cannot read ' + VpDll; Exit; end;
@@ -2563,8 +2678,7 @@ begin
       if not P64RunHelper(AddBackslash(Cp) + P64HelperName, 'on', MG, Cp, Code) then
         RaiseException('`vp64helper on` could not be started: ' + SysErrorMessage(Code));
       if Code <> 0 then
-        RaiseException('`vp64helper on` refused with exit code ' + IntToStr(Code) + ' (its line is in ' +
-          AddBackslash(MG) + 'Logs\VP64)');
+        RaiseException('`vp64helper on` refused with exit code ' + IntToStr(Code) + P64HelperReason);   // ticket 5564
       P64Checkpoint('helper on');
     end else if P64UsesHelper(Config) then
       P64Log('`vp64helper on` not run: the player''s mode=off is kept (P64KeepModeOffOnUpdate)');

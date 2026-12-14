@@ -118,7 +118,7 @@ FORMAT_HEADER = '# vp64-purity 1'
 # Moved again the same day to x64-0.1b8-pins-h1 077dc9808 (434786df9 + the five H1 upstream DLL changes for VP 5.5.1,
 # D396; lead-5381 #36739): the derivation keeps all 170 rows, 0 dropped; re-baselined under MC #36618.
 # Was 434786df9c16d0ec81e29814a75c7f20d1cdbf3a.
-AUDITED_AT ='0364c5b38b393797b3b1fdd755d4faf5e5b0fa1d'
+AUDITED_AT ='b13925c160f1cb192779e8df2f21ddb75f11d545'
 # One-off 9087 (D286): the lists of the VP 5.4.8 builds (proxy/model-vp-5.4.8, C5_VP_RELEASE=5.4.8) are audited at the
 # 5.4.8 pin (deps/vp-5.4.8/dll.lock); --make-baseline there uses this commit. Re-baselined 2026-11-27 at x64-548-backport
 # e11d5b9ef (1b87dd185 + 7 upstream crash fixes): the derivation keeps all 169 rows there, so beta 4's audit (1b87dd185,

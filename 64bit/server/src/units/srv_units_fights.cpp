@@ -105,7 +105,25 @@ bool FightClock::add(const SrvFeed::CombatRecord& r, const SrvFeed::CombatMember
 			f.interceptor.owner = m.player;
 			f.interceptor.unit = m.id;
 		}
-	fights_.push_back(f);
+	if(below)
+	{
+		// ticket 5557 (fork #85, root cause 5556: route-s-outer-bound.md): a resumed record takes its place in the DLL's
+		// order among the fights not yet started (before the first later-seq one after the last started fight), not behind
+		// every fight added while it waited:
+		// the EXE holds its own queue at this fight's RunCombatSim, and the shell's hold bounds it by its queue position
+		// at the take. A fight that already started is never passed (it may name one of its units).
+		size_t at = 0;
+		for(size_t i = 0; i < fights_.size(); ++i)
+			if(fights_[i].started)
+				at = i + 1;
+		while(at < fights_.size() && fights_[at].seq < f.seq)
+			++at;
+		if(at < fights_.size())
+			++c_.resumedAhead;
+		fights_.insert(fights_.begin() + static_cast<std::ptrdiff_t>(at), f);
+	}
+	else
+		fights_.push_back(f);
 	++c_.fights;
 	c_.maxQueued = std::max<uint32_t>(c_.maxQueued, static_cast<uint32_t>(queued()));
 	return true;

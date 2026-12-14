@@ -268,14 +268,23 @@
 # stay those of 077dc9808 (beta 8's override carried: the take's descriptor key pgo_commit_override names 0364c5b38).
 # Evidence: server/evidence/5480/, research/06-tooling-and-workflows/release-builds.md (the 0.1b8h1 section).
 # (Replaced: 22a12e2bc, Release-5.5-138-g22a12e2bca, fingerprint 3482d52e...7ae3 506 files, branch x64-0.1b8-pins-h2.)
+# Re-pinned by ticket 5567, 2026-12-13 (hotfix 0.1b8h2 for VP 5.5.1, D410, D223): x64 b13925c16 = 0364c5b38 (above)
+# + upstream #13845 (JohnsterID: a dig whose artifact slot is gone is kept instead of crashing, K78; ticket 5544's take
+# commit 3dfb2a595, picked with plain `git cherry-pick`, author kept, no cherry-pick line, committer the public handle,
+# D329; patch id equal). Not beta 10's batch (5562). Fork branch x64-0.1b8h2-pins (a new branch). The 43-civ build is this
+# pin with the define (D146). Fingerprint (src_fingerprint.py --git <fork clone> --commit b13925c16). deps/i0.lock moves
+# with it (i0-0.1b8h2 a90b0a54d = 5f113f9cb + the same pick). PGO: the profile lines below stay those of 077dc9808 (beta
+# 8's override carried again: the take's descriptor key pgo_commit_override names b13925c16).
+# Evidence: server/evidence/5567/, research/06-tooling-and-workflows/release-builds.md (the 0.1b8h2 section).
+# (Replaced: 0364c5b38, Release-5.5-143-g0364c5b38b, fingerprint a29bc75b...fa86 507 files, branch x64-0.1b8h1-pins.)
 repository  = https://github.com/artemigkh/Community-Patch-DLL.git
-branch      = x64-0.1b8h1-pins
-commit      = 0364c5b38b393797b3b1fdd755d4faf5e5b0fa1d
-describe    = Release-5.5-143-g0364c5b38b
+branch      = x64-0.1b8h2-pins
+commit      = b13925c160f1cb192779e8df2f21ddb75f11d545
+describe    = Release-5.5-144-gb13925c160
 base        = Release-5.5 (b0bce8c2f)
-fingerprint = v1 a29bc75ba31849b11b3ecef9ed35c40f147a4732d235c756d408443fc6e3fa86 507 files
-source      = either: git -C <fork clone> worktree add --detach <dir> 0364c5b38
-              or:     git -C <fork clone> archive -o <tmp>\src.tar 0364c5b38  then  tar -x -f <tmp>\src.tar -C <dir>
+fingerprint = v1 75b788fcde2cc3bb78af345fc96c17de8999b632cc5ffb02b4e857d0b947c4c0 507 files
+source      = either: git -C <fork clone> worktree add --detach <dir> b13925c16
+              or:     git -C <fork clone> archive -o <tmp>\src.tar b13925c16  then  tar -x -f <tmp>\src.tar -C <dir>
 build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--config debug|release]
               (its steps are listed by name in <out>/build_all.json and in tools/x64-dll/README.md; not repeated here)
 # The PGO profile of the configuration release-pgo (ticket 0513, decision D184): a build input like the source.

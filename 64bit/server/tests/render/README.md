@@ -19,3 +19,6 @@ on its include list and links `c5r_models.lib` (from the c5render build, `src/un
 0300, `srv_render_scene.h` includes `c5r/pathmodels/pathmodels.h`, which includes `c5models/anim.h` (2026-11-18, ticket
 0536: the overlay-scene, shadow-scene and forest builders fixed, as fow's and build_render_tests.py before them; the
 results are in `research/06-tooling-and-workflows/offline-scene-harness.md` section 29).
+
+Not in `run_all.py`: `adapterpick/build_adapterpick_test.py --out DIR [--asan] --run` (ticket 5566, fork #89), the
+renderer's adapter choice (`server/src/render/srv_adapter_pick.h`) without D3D, 12 cases, a few seconds.
