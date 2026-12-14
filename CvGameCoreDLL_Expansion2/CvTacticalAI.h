@@ -1103,12 +1103,23 @@ struct AttackKeyHash
 
 class CDangerCache {
 public:
+	int getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage);
 	void clear();
 	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int iDanger);
 	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int& iDanger) const;
 protected:
 	//key is defender id, plot, previous damage and a hash of unit damage dealt
 	std::tr1::unordered_map<DefendKey, int, DefendKeyHash> dangerStats;
+
+	// One quick combat forecast, independent of damage dealt to other enemies.
+	struct DamageEntry
+	{
+		const CvUnit* pAttacker;
+		const CvUnit* pDefender;
+		const CvPlot* pPlot;
+		int iAttackerDamage, iDefenderDamage, iDealt, iReceived;
+	};
+	std::vector<DamageEntry> attackDamage;
 };
 
 class CAttackCache {
