@@ -102,7 +102,7 @@ struct SGuardedAirStrikes
 	bool bTargetsKnown;
 	// the target plots the interceptor guards against the aircraft, each with the aircraft's strike value there
 	vector<pair<const CvTacticalPlot*, int> > targets;
-	// (damage a sweep deals the interceptor, the aircraft's best strike gain after it)
+	// (sweep damage, best strike gain); -1 groups sweeps that spend a non-target's last interception
 	vector<pair<int, int> > gainsByDamage;
 
 	SGuardedAirStrikes() : bTargetsKnown(false) {}
@@ -118,8 +118,18 @@ tr1::unordered_map<SInterceptorValueKey, int, SInterceptorValueKeyHash> gInterce
 // Vox Deorum: per (aircraft, target plot) in the position being expanded, the strike value (see GetAirStrikeValueInExpansion).
 // Every sweep the position ranks compares against these same strikes.
 tr1::unordered_map<pair<int, int>, int, SIntPairHash> gExpansionStrikeValues;
-// Vox Deorum: per (aircraft, target plot) in the position being expanded, the interceptor the strike meets
-tr1::unordered_map<pair<int, int>, const CvUnit*, SIntPairHash> gExpansionInterceptors;
+// Vox Deorum: strikes and sweeps share interceptor choices within one fixed position. Each hypothetical
+// sweep gets separate answers because it spends an interception and can damage the defender.
+struct SAirInterceptorChoices
+{
+	typedef tr1::unordered_map<pair<int, int>, CvUnit*, SIntPairHash> Choices;
+	Choices parent;
+	Choices afterSweep;
+	const CvTacticalPosition* pChild;
+
+	SAirInterceptorChoices() : pChild(NULL) {}
+};
+SAirInterceptorChoices gExpansionInterceptors;
 // Vox Deorum: per (aircraft, swept interceptor) in the position being expanded, the aircraft's guarded strikes and the gains
 // found so far (see GetAirSweepRankBonus)
 tr1::unordered_map<pair<int, int>, SGuardedAirStrikes, SIntPairHash> gExpansionGuardedStrikes;
@@ -160,7 +170,7 @@ void TacticalAIHelpers::BeginAirExpansion(const CvTacticalPosition& position)
 		gInterceptorValues.clear();
 	}
 	gExpansionStrikeValues.clear();
-	gExpansionInterceptors.clear();
+	gExpansionInterceptors.parent.clear();
 	gExpansionGuardedStrikes.clear();
 	gAirExpansion = &position;
 }
@@ -489,6 +499,20 @@ CvUnit* TacticalAIHelpers::GetBestInterceptorInPosition(const CvPlot* pTargetPlo
 	if (!pTargetPlot || !pAttacker)
 		return NULL;
 
+	// Vox Deorum: only the owner and visibility of the attacker enter selection. A stealth or
+	// concealed aircraft needs the individual visibility checks below, even at the same base.
+	SAirInterceptorChoices::Choices* choices = NULL;
+	pair<int, int> key;
+	if ((&position == gAirExpansion || &position == gExpansionInterceptors.pChild) &&
+		pAttacker->getInvisibleType() == NO_INVISIBLE && !pAttacker->IsHiddenByNearbyUnit())
+	{
+		choices = &position == gAirExpansion ? &gExpansionInterceptors.parent : &gExpansionInterceptors.afterSweep;
+		key = make_pair((int)pAttacker->getOwner(), pTargetPlot->GetPlotIndex());
+		SAirInterceptorChoices::Choices::const_iterator it = choices->find(key);
+		if (it != choices->end())
+			return it->second;
+	}
+
 	CvUnit* pBestUnit = NULL;
 	int iBestValue = 0;
 	int iBestDistance = INT_MAX;
@@ -500,7 +524,7 @@ CvUnit* TacticalAIHelpers::GetBestInterceptorInPosition(const CvPlot* pTargetPlo
 		int iUnitID = pInterceptorUnit->GetID();
 
 		//stealth unit? no intercept
-		if (pAttacker->isInvisible(GET_PLAYER(pInterceptorUnit->getOwner()).getTeam(), false, false))
+		if (!choices && pAttacker->isInvisible(GET_PLAYER(pInterceptorUnit->getOwner()).getTeam(), false, false))
 			continue;
 
 		//what the plan has done to this one
@@ -519,6 +543,8 @@ CvUnit* TacticalAIHelpers::GetBestInterceptorInPosition(const CvPlot* pTargetPlo
 		}
 	}
 
+	if (choices)
+		(*choices)[key] = pBestUnit;
 	return pBestUnit;
 }
 
@@ -1003,22 +1029,6 @@ static int GetAirStrikeValueInExpansion(const SUnitStats& unit, const CvTactical
 	return iValue;
 }
 
-// Vox Deorum: GetBestInterceptorInPosition for an aircraft, remembered for the position a search is expanding
-static const CvUnit* GetBestInterceptorInExpansion(const SUnitStats& unit, const CvTacticalPlot* targetPlot, const CvTacticalPosition& position)
-{
-	if (&position != gAirExpansion)
-		return TacticalAIHelpers::GetBestInterceptorInPosition(targetPlot->getPlot(), unit.pUnit, position);
-
-	pair<int, int> key(unit.iUnitID, targetPlot->getPlotIndex());
-	tr1::unordered_map<pair<int, int>, const CvUnit*, SIntPairHash>::const_iterator it = gExpansionInterceptors.find(key);
-	if (it != gExpansionInterceptors.end())
-		return it->second;
-
-	const CvUnit* pInterceptor = TacticalAIHelpers::GetBestInterceptorInPosition(targetPlot->getPlot(), unit.pUnit, position);
-	gExpansionInterceptors[key] = pInterceptor;
-	return pInterceptor;
-}
-
 // Vox Deorum: the target plots where the swept interceptor is the one an aircraft's strike meets in the parent position,
 // each with the aircraft's strike value there. Only these strikes can change when the interceptor is swept.
 static void GetGuardedAirStrikes(const SUnitStats& before, const CvTacticalPlot* plotBefore, const CvUnit* pInterceptor,
@@ -1031,7 +1041,7 @@ static void GetGuardedAirStrikes(const SUnitStats& before, const CvTacticalPlot*
 		if (!targetPlot || !targetPlot->isEnemy())
 			continue;
 
-		const CvUnit* pParentBest = GetBestInterceptorInExpansion(before, targetPlot, parent);
+		const CvUnit* pParentBest = TacticalAIHelpers::GetBestInterceptorInPosition(targetPlot->getPlot(), before.pUnit, parent);
 		if (!pParentBest || pParentBest != pInterceptor)
 			continue;
 
@@ -1059,8 +1069,8 @@ static int GetBestAirStrikeGain(const vector<pair<const CvTacticalPlot*, int> >&
 //   so the sweeper's own group mates count too.
 // - The sweeper counts through its remaining attack, from its state after the sweep.
 // - In the position a search is expanding, the guarded strikes are remembered per aircraft and interceptor. For a certain
-//   sweep that damages only the interceptor, the gain of each aircraft other than the sweeper is remembered per damage
-//   too, since nothing else in the child changes for that aircraft.
+//   sweep that damages only the interceptor, other aircraft reuse their gain for the same damage. Once the interceptor
+//   is spent, damage only matters if a strike can also hit that unit.
 static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterceptor, const STacticalAssignment* sweep, const CvTacticalPosition& parent)
 {
 	//the child is built only when a gain is not remembered
@@ -1076,6 +1086,16 @@ static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterc
 			iSweepDamage += (*it).second;
 		else
 			bRemember = false;
+	}
+
+	// Vox Deorum: once the sweep spends the last interception, the defender's remaining HP can
+	// only affect air strike scoring as a direct or splash target. Both read getEnemyUnit().
+	// Keep the actual damage in the child; only the lookup for other aircraft uses this key.
+	if (bRemember && pInterceptor->getMadeInterceptionCount() + parent.getInterceptionsUsed(pInterceptor->GetID()) + 1 >= pInterceptor->GetNumInterceptions())
+	{
+		const CvTacticalPlot* base = parent.getTactPlot(pInterceptor->plot()->GetPlotIndex());
+		if (!base || base->getEnemyUnit() != pInterceptor)
+			iSweepDamage = -1;
 	}
 
 	int iBonus = 0;
@@ -1139,6 +1159,12 @@ static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterc
 				{
 					GetNextPosition(parent, sweep, child);
 					bChildBuilt = true;
+					// Vox Deorum: share only after the sweep has been applied, never during GetNextPosition.
+					if (&parent == gAirExpansion)
+					{
+						gExpansionInterceptors.afterSweep.clear();
+						gExpansionInterceptors.pChild = &child;
+					}
 				}
 				iBestGain = GetBestAirStrikeGain(guarded, other, otherPlot, child);
 			}
@@ -1171,6 +1197,7 @@ static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterc
 		}
 	}
 
+	gExpansionInterceptors.pChild = NULL;
 	return iBonus;
 }
 
