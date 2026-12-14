@@ -355,6 +355,7 @@ static void testRefusals()
 	CHECK(!c.add(R(6, 0, 9, 63, 10, false, 1), nullptr, 0, why) && why.find("DLL's call order") != std::string::npos);
 	CHECK(c.add(R(12, 0, 9, 63, 10, false, 1), nullptr, 0, why));   // the last seq stays 11 after the resumed 7
 	CHECK(c.counters().refusedRecords == 7 && c.counters().resumedBelow == 1);
+	CHECK(c.counters().resumedAhead == 1);   // ticket 5557: the resumed 7 is queued between 5 and 11, nothing started
 	std::vector<OwnerEnd> out;
 	CHECK(!c.frame(1, -0.1, nullptr, out, why) && why.find("dt") != std::string::npos);
 	CHECK(!c.frame(1, NAN, nullptr, out, why));
@@ -557,8 +558,286 @@ static void testAirCap()
 	}
 }
 
+// Ticket 5557 (fork #85, root cause in 5556: research/05-graphics-composition/route-s-outer-bound.md): a resumed record
+// (0742: it waited behind its attacker's walk and comes back below the last seq) is queued in the DLL's order among the
+// fights not yet started, after the last fight that started; appended behind the burst it waited for every later fight.
+// Moved in from server/evidence/5556/fork85_clock_case.cpp (impl-5556, 2026-12-12): the recorded burst of the report
+// (seqs, units, the server's own seconds of each fight, the add times; frames of 1/60 s as the report's server ran) and
+// five small cases. Its own frame step and test double, so the names live in their own namespace.
+namespace resumed5557 {
+static const double kDt60 = 1.0 / 60.0;
+
+class LenPlayer : public FightPlayer
+{
+public:
+	std::map<uint32_t, double> len;   // seconds per seq (absent: 3 s)
+	std::vector<uint32_t> startedSeq;
+	FightPlan start(const Fight& f) override
+	{
+		startedSeq.push_back(f.seq);
+		FightPlan p;
+		p.ok = true;
+		return p;
+	}
+	bool advance(const Fight& f, double) override
+	{
+		const double l = len.count(f.seq) ? len[f.seq] : 3.0;
+		return f.elapsed + 1e-9 >= l;
+	}
+};
+
+struct Side   // a unit (unit >= 0), or a city (unit -1, city >= 0)
+{
+	int owner, unit, city;
+};
+
+static CombatRecord Rec(uint32_t seq, Side a, Side d, bool aiTurn, uint32_t eventId)
+{
+	CombatRecord r;
+	memset(&r, 0, sizeof(r));
+	r.seq = seq;
+	r.kind = (uint16_t)(a.unit < 0 ? SrvFeed::kCityCombat : SrvFeed::kUnitCombat);
+	r.flags = (uint16_t)(SrvFeed::kCombatVisualize | SrvFeed::kCombatGameRead | SrvFeed::kCombatReturnedKnown |
+	                     (aiTurn ? 0 : SrvFeed::kCombatActiveTurn));
+	r.returned = eventId;
+	r.plot = 100;
+	r.attackerOwner = a.owner;
+	r.attackerUnit = a.unit;
+	r.attackerCity = a.unit < 0 ? a.city : -1;
+	r.defenderOwner = d.owner;
+	r.defenderUnit = d.unit;
+	r.defenderCity = d.unit < 0 ? d.city : -1;
+	return r;
+}
+
+struct Run
+{
+	LenPlayer player;
+	FightClock clock{player};
+	std::vector<OwnerEnd> out;
+	uint64_t frame = 0;
+	bool add(const CombatRecord& r, bool resumed)
+	{
+		std::string why;
+		const bool ok = clock.add(r, nullptr, 0, why, -1, resumed);
+		if(!ok)
+			printf("  add refused: %s\n", why.c_str());
+		return ok;
+	}
+	void frames(int n)
+	{
+		for(int k = 0; k < n; ++k)
+		{
+			std::string why;
+			const bool ok = clock.frame(++frame, kDt60, nullptr, out, why);
+			CHECK(ok);
+		}
+	}
+	const OwnerEnd* endOf(uint32_t seq) const
+	{
+		for(auto& e : out)
+			if(e.seq == seq && e.instance == 0)
+				return &e;
+		return nullptr;
+	}
+	uint64_t startOf(uint32_t seq) const
+	{
+		const OwnerEnd* e = endOf(seq);
+		return e ? e->frame - (uint64_t)llround(e->elapsed / kDt60) : 0;
+	}
+	size_t orderOf(uint32_t seq) const
+	{
+		for(size_t i = 0; i < player.startedSeq.size(); ++i)
+			if(player.startedSeq[i] == seq)
+				return i;
+		return (size_t)-1;
+	}
+};
+
+// The recorded burst (fork #85's vpproxy.log and server.log, read by server/evidence/5556/timeline_5556.py): an AI war
+// turn, 21 visualised fights taken by the shell's hold within 2.4 s while the human watched (every fight a barrier, 0321
+// 3.3). Event 109038 (seq 262755, queue position 1 at its take, outer bound 44 s) waited behind its attacker's walk and
+// came back resumed 10.535 s after its take, below the clock's last seq.
+struct Burst
+{
+	uint32_t event, seq;
+	double secs;      // the server's own seconds of the fight (its end line)
+	Side a, d;
+	double addAt;     // seconds after 109038's take when the record reached the clock (the first 13 at 0.10 s)
+	bool resumed;     // came back from its wait behind a walk
+	double recStart;  // the recorded start, seconds after 109038's take (the proxy's clock)
+};
+static const Burst kBurst[] = {
+	{109012, 262735, 1.13, {9, -1, 27109}, {3, 34477, -1}, 0.100, false, 0.11},
+	{109059, 262770, 2.94, {9, -1, 14026}, {3, 35579, -1}, 0.100, false, 1.26},
+	{109066, 262773, 1.11, {9, -1, 27108}, {0, 37164, -1}, 0.100, false, 4.22},
+	{109092, 262791, 1.11, {9, -1, 29743}, {0, 37204, -1}, 0.100, false, 5.35},
+	{109101, 262794, 1.10, {9, -1, 1713}, {0, 37083, -1}, 0.100, false, 6.48},
+	{109110, 262797, 2.67, {9, -1, 4728}, {27, 35652, -1}, 0.100, false, 7.60},
+	{109119, 262801, 4.44, {9, 31156, -1}, {27, 35799, -1}, 0.100, false, 10.28},
+	{109128, 262806, 2.95, {9, -1, 7146}, {27, 37081, -1}, 0.100, false, 14.75},
+	{109139, 262812, 4.41, {9, 31158, -1}, {0, 36955, -1}, 0.100, false, 17.72},
+	{109150, 262817, 3.05, {9, -1, 17959}, {28, 35657, -1}, 0.100, false, 22.14},
+	{109159, 262821, 4.62, {9, 31215, -1}, {28, 35657, -1}, 0.100, false, 25.20},
+	{109168, 262826, 1.11, {9, -1, 12095}, {0, 36564, -1}, 0.100, false, 29.84},
+	{109177, 262829, 1.11, {9, -1, 1427}, {0, 35911, -1}, 0.100, false, 30.97},
+	{109404, 263042, 4.49, {9, 31154, -1}, {0, 36996, -1}, 1.411, false, 32.10},
+	{109905, 263469, 3.02, {9, 33971, -1}, {0, 37043, -1}, 2.253, false, 36.61},
+	{109925, 263476, 3.01, {9, 36838, -1}, {0, 37106, -1}, 2.253, false, 39.65},
+	{109948, 263483, 3.01, {9, 34931, -1}, {3, 33616, -1}, 2.253, false, 42.69},
+	{110016, 263527, 3.03, {9, 33970, -1}, {0, 36657, -1}, 2.399, false, 45.74},
+	{110036, 263534, 3.02, {9, 33720, -1}, {3, 34477, -1}, 2.399, false, 48.80},
+	{110054, 263541, 3.02, {9, 33881, -1}, {3, 34477, -1}, 2.399, false, 51.84},
+	{109038, 262755, 3.87, {9, 35589, -1}, {35, 34747, -1}, 10.535, true, 54.89},
+};
+static const size_t kN = sizeof(kBurst) / sizeof(kBurst[0]);
+static const double kOuterBound109038 = 44.0;   // (1 + queue position 1) x 22 s from its take (unit-combat-server.md 16.8)
+
+static void testResumedInOrderFork85Burst()
+{
+	Run r;
+	for(const Burst& b : kBurst)
+		r.player.len[b.seq] = b.secs;
+	// each server frame: the clock's frame first, then the records of the frame (AnimFeed::fightsFrame's order)
+	bool added[kN] = {};
+	const uint32_t s38 = 262755, s119 = 262801, s128 = 262806;
+	uint32_t playingAtAdd = 0;   // the fight playing when 109038 came back
+	for(int f = 0; f < 90 * 60; ++f)
+	{
+		r.frames(1);
+		const double now = (double)r.frame * kDt60;
+		for(size_t i = 0; i < kN; ++i)
+			if(!added[i] && kBurst[i].addAt <= now)
+			{
+				if(kBurst[i].seq == s38)
+					for(uint32_t s : r.player.startedSeq)
+						if(!r.endOf(s))
+							playingAtAdd = s;
+				CHECK(r.add(Rec(kBurst[i].seq, kBurst[i].a, kBurst[i].d, true, kBurst[i].event), kBurst[i].resumed));
+				added[i] = true;
+			}
+	}
+	CHECK(r.out.size() == kN);
+	CHECK(r.clock.counters().resumedBelow == 1);
+	CHECK(r.clock.counters().resumedAhead == 1);   // ahead of the 13 later fights still queued
+	// the replay follows the recording up to 109038's return: the first seven starts within 0.25 s of the recorded ones,
+	// and 109119 (recorded start 10.28 s) is the fight playing when 109038 comes back (10.535 s)
+	for(size_t i = 0; i < 7; ++i)
+	{
+		const double st = (double)r.startOf(kBurst[i].seq) * kDt60;
+		CHECK(fabs(st - kBurst[i].recStart) < 0.25);
+		if(fabs(st - kBurst[i].recStart) >= 0.25)
+			printf("  replay drift: %u starts %.2f s, recorded %.2f s\n", kBurst[i].event, st, kBurst[i].recStart);
+	}
+	CHECK(playingAtAdd == s119);
+	const OwnerEnd* e38 = r.endOf(s38);
+	const OwnerEnd* e119 = r.endOf(s119);
+	CHECK(e38 && e119);
+	if(!(e38 && e119))
+		return;
+	const double start38 = (double)r.startOf(s38) * kDt60, end38 = (double)e38->frame * kDt60;
+	printf("  5557 fork #85 burst: 109038 added %.2f s after its take, started %.2f s, OwnerEnd %.2f s (outer bound %.0f s;"
+	       " recorded start 54.89 s)\n", 10.535, start38, end38, kOuterBound109038);
+	// the player's bar: the server's OwnerEnd of 109038 comes before the hold's outer bound
+	CHECK(end38 < kOuterBound109038);
+	// the DLL's (and the EXE's queue) order: it starts in the frame after the end of the fight playing at its add, before
+	// every later-seq fight not yet started
+	CHECK(r.startOf(s38) == e119->frame + 1);
+	CHECK(r.orderOf(s38) + 1 == r.orderOf(s128));
+	// every other fight keeps its place (the start order is the seq order except 109038's late return)
+	for(size_t i = 1; i + 1 < r.player.startedSeq.size(); ++i)
+		if(r.player.startedSeq[i] != s38 && r.player.startedSeq[i + 1] != s38)
+			CHECK(r.player.startedSeq[i] < r.player.startedSeq[i + 1]);
+	CHECK(r.clock.counters().maxPlaying == 1);   // a barrier queue: one at a time
+}
+
+static void testResumedInOrderBarrierQueue()
+{
+	// A playing, B and C queued (barriers); X (seq between A and B) comes back: it goes right after A
+	Run r;
+	for(uint32_t s : {10u, 20u, 30u, 15u})
+		r.player.len[s] = 1.0;
+	CHECK(r.add(Rec(10, {1, 101, -1}, {2, 201, -1}, true, 1010), false));
+	CHECK(r.add(Rec(20, {1, 102, -1}, {2, 202, -1}, true, 1020), false));
+	CHECK(r.add(Rec(30, {1, 103, -1}, {2, 203, -1}, true, 1030), false));
+	r.frames(10);
+	CHECK(r.add(Rec(15, {1, 104, -1}, {2, 204, -1}, true, 1015), true));
+	r.frames(400);
+	CHECK(r.player.startedSeq == std::vector<uint32_t>({10, 15, 20, 30}));
+	const OwnerEnd* a = r.endOf(10);
+	CHECK(a && r.startOf(15) == a->frame + 1);
+	CHECK(r.clock.counters().resumedAhead == 1);
+}
+
+static void testResumedInOrderSharesQueued()
+{
+	// a barrier queue: B (queued) names X's unit; X (lower seq) comes back: X first, as the DLL ordered them per unit
+	Run r;
+	CHECK(r.add(Rec(10, {1, 101, -1}, {2, 201, -1}, true, 1010), false));
+	CHECK(r.add(Rec(20, {1, 105, -1}, {2, 205, -1}, true, 1020), false));
+	r.frames(10);
+	CHECK(r.add(Rec(15, {1, 106, -1}, {2, 205, -1}, true, 1015), true));
+	r.frames(800);
+	CHECK(r.player.startedSeq == std::vector<uint32_t>({10, 15, 20}));
+	CHECK(r.clock.counters().resumedAhead == 1);
+}
+
+static void testResumedInOrderSharesPlaying()
+{
+	// the human's turn (no barrier): Y (seq 20, unit 105) plays; X (seq 15) names 105 too: X waits for Y's end, never
+	// plays beside it (it is not put ahead of a fight that already started)
+	Run r;
+	r.player.len[20] = 2.0;
+	CHECK(r.add(Rec(10, {1, 101, -1}, {2, 201, -1}, false, 1010), false));
+	CHECK(r.add(Rec(20, {1, 105, -1}, {2, 205, -1}, false, 1020), false));
+	r.frames(10);
+	CHECK(r.add(Rec(15, {1, 105, -1}, {2, 206, -1}, false, 1015), true));
+	r.frames(600);
+	const OwnerEnd* y = r.endOf(20);
+	CHECK(y && r.startOf(15) == y->frame + 1);
+	CHECK(r.endOf(10) && r.endOf(15));
+	CHECK(r.clock.counters().resumedBelow == 1 && r.clock.counters().resumedAhead == 0);   // behind the playing 20
+}
+
+static void testResumedInOrderTwoReverse()
+{
+	// two fights come back in reverse seq order: they still start in seq order, before the queued later one
+	Run r;
+	for(uint32_t s : {10u, 20u, 30u, 40u})
+		r.player.len[s] = 1.0;
+	CHECK(r.add(Rec(10, {1, 101, -1}, {2, 201, -1}, true, 1010), false));
+	CHECK(r.add(Rec(40, {1, 104, -1}, {2, 204, -1}, true, 1040), false));
+	r.frames(10);
+	CHECK(r.add(Rec(30, {1, 103, -1}, {2, 203, -1}, true, 1030), true));
+	CHECK(r.add(Rec(20, {1, 102, -1}, {2, 202, -1}, true, 1020), true));
+	r.frames(600);
+	CHECK(r.player.startedSeq == std::vector<uint32_t>({10, 20, 30, 40}));
+	CHECK(r.clock.counters().resumedBelow == 2);
+	CHECK(r.clock.counters().resumedAhead == 2);   // 30 ahead of 40, then 20 ahead of 30
+}
+
+static void testResumedInOrderEmptyQueue()
+{
+	// nothing queued or playing: a resumed fight starts in the next frame, as before (0742)
+	Run r;
+	CHECK(r.add(Rec(40, {1, 104, -1}, {2, 204, -1}, true, 1040), false));
+	r.frames(400);
+	CHECK(r.add(Rec(20, {1, 102, -1}, {2, 202, -1}, true, 1020), true));
+	const uint64_t at = r.frame;
+	r.frames(400);
+	CHECK(r.startOf(20) == at + 1);
+	CHECK(r.clock.counters().resumedBelow == 1 && r.clock.counters().resumedAhead == 0);   // nothing passed
+}
+}  // namespace resumed5557
+
 int main()
 {
+	resumed5557::testResumedInOrderFork85Burst();   // ticket 5557
+	resumed5557::testResumedInOrderBarrierQueue();
+	resumed5557::testResumedInOrderSharesQueued();
+	resumed5557::testResumedInOrderSharesPlaying();
+	resumed5557::testResumedInOrderTwoReverse();
+	resumed5557::testResumedInOrderEmptyQueue();
 	testAirCap();         // ticket 4988
 	testPlaybackRate();   // ticket 0796
 	testLateOwner();   // issue 4783

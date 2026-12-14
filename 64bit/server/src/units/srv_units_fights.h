@@ -147,6 +147,7 @@ struct FightCounters
 	uint64_t ownerZeroEnds = 0;  // a fight's own OwnerEnd sent with its event id still not known (the shell cannot pass it)
 	uint64_t refusedRecords = 0; // add() refusals (seq order, kind)
 	uint64_t resumedBelow = 0;   // ticket 0742: resumed records taken below the last seq (they waited behind a walk)
+	uint64_t resumedAhead = 0;   // ticket 5557: of those, queued ahead of a later-seq fight not yet started
 	uint64_t badFrames = 0;      // frame() refusals (dt, frame order)
 	uint64_t airCapped = 0;      // ticket 4988: of the limit ends, those of the air cap (AirAnimationMaxSeconds)
 	uint32_t maxQueued = 0, maxPlaying = 0;
@@ -166,6 +167,10 @@ public:
 	// taken then (counted in resumedBelow) unless a fight of its seq is still held or it equals the last seq (a repeat).
 	// Before 0742 it was refused with no fight and no OwnerEnd, and the shell's hold waited for its outer bound (22 s),
 	// which disarms route S for the rest of the game (unit-combat-server.md 18.43, the owner's beta 4 report).
+	// Ticket 5557 (fork #85, root cause 5556): it is queued in the DLL's order among the fights not yet started (after the
+	// last fight that started, before the first later-seq one; counted in resumedAhead when one is passed), not behind
+	// every fight added while it waited: appended, it waited 55 s behind the 13 later fights still queued while the EXE's
+	// queue waited on it, and the shell's hold dropped it at its 44 s outer bound (route-s-outer-bound.md).
 	bool add(const SrvFeed::CombatRecord& r, const SrvFeed::CombatMember* members, uint32_t nMembers, std::string& why,
 	         int32_t attackerCityPlot = -1, bool resumed = false);
 

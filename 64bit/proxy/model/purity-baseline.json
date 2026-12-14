@@ -1,7 +1,7 @@
 {
  "format": 1,
  "generated_by": "proxy/tools/derive_purity.py --make-baseline",
- "audited_at": "0364c5b38b393797b3b1fdd755d4faf5e5b0fa1d",
+ "audited_at": "b13925c160f1cb192779e8df2f21ddb75f11d545",
  "lists": [
   {
    "file": "pure-methods.tsv",
