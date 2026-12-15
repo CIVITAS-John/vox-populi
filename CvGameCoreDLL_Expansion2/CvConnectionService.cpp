@@ -113,7 +113,6 @@ CvConnectionService::CvConnectionService()
 	, m_lConnectionCounter(0)
 	, m_bClientConnected(false)
 	, m_bShutdownRequested(false)
-	, m_bTcpTransport(false)
 	, m_uiNextCallId(1)
 	, m_iProcessingDepth(0)  // Vox Deorum: reentrancy guard for ProcessMessages
 	, m_bUiDrainPolicy(false)  // Vox Deorum: set by whichever drain is outermost
@@ -814,29 +813,27 @@ void CvConnectionService::EndClientConnection()
 	m_bClientConnected = false;
 	Log(LOG_INFO, "NamedPipeServerThread - Bridge Service disconnected");
 
-	// Vox Deorum: On TCP nothing the departed bridge sent may act after this point. Its
-	// frames still in the queue go now; one a drain already took is stopped in
-	// RouteMessage by IsCurrentConnection. The pipe keeps its existing behavior.
-	if (m_bTcpTransport)
+	// Vox Deorum: Nothing the departed bridge sent may act after this point, on either
+	// transport. Its frames still in the queue go now; one a drain already took is stopped
+	// in RouteMessage by IsCurrentConnection. The queue is dropped before the next client is
+	// counted, so no frame from this bridge can be read as one from its successor.
+	EnterCriticalSection(&m_csIncoming);
+	size_t uiDropped = m_incomingQueue.size();
+	while (!m_incomingQueue.empty())
 	{
-		EnterCriticalSection(&m_csIncoming);
-		size_t uiDropped = m_incomingQueue.size();
-		while (!m_incomingQueue.empty())
-		{
-			m_incomingQueue.pop();
-		}
-		LeaveCriticalSection(&m_csIncoming);
-		if (uiDropped > 0)
-		{
-			std::stringstream ss;
-			ss << "EndClientConnection - Dropped " << uiDropped << " queued message(s) from the closed TCP connection";
-			Log(LOG_INFO, ss.str().c_str());
-		}
+		m_incomingQueue.pop();
+	}
+	LeaveCriticalSection(&m_csIncoming);
+	if (uiDropped > 0)
+	{
+		std::stringstream ss;
+		ss << "EndClientConnection - Dropped " << uiDropped << " queued message(s) from the closed connection";
+		Log(LOG_INFO, ss.str().c_str());
 	}
 
 	// Vox Deorum: Clear paused players list and reset production mode when the client disconnects.
 	// Done under m_csPausedPlayers so a pause or production change routed from the old
-	// TCP connection either lands before this clear or sees the client gone and is dropped.
+	// connection either lands before this clear or sees the client gone and is dropped.
 	EnterCriticalSection(&m_csPausedPlayers);
 	m_pausedPlayers.clear();
 	m_bAICooldownActive = false;
@@ -844,13 +841,14 @@ void CvConnectionService::EndClientConnection()
 	LeaveCriticalSection(&m_csPausedPlayers);
 }
 
-// Vox Deorum: On TCP, a message may act only while the connection it arrived on is still
-// the current, live one. Teardown marks the client gone before taking m_csPausedPlayers,
-// and pairing advances the counter before marking a new client connected, so a caller
-// holding m_csPausedPlayers gets an answer that holds until it releases the section.
+// Vox Deorum: A message may act only while the connection it arrived on is still the
+// current, live one, on either transport. Teardown marks the client gone before taking
+// m_csPausedPlayers, and a new connection advances the counter before marking itself
+// connected, so a caller holding m_csPausedPlayers gets an answer that holds until it
+// releases the section.
 bool CvConnectionService::IsCurrentConnection(LONG lConnection) const
 {
-	return !m_bTcpTransport || (m_bClientConnected && m_lConnectionCounter == lConnection);
+	return m_bClientConnected && m_lConnectionCounter == lConnection;
 }
 
 // Vox Deorum: Loopback TCP listener. Binds 127.0.0.1 only, retries a failed bind every
@@ -859,8 +857,6 @@ bool CvConnectionService::IsCurrentConnection(LONG lConnection) const
 // notices m_bShutdownRequested well inside Shutdown's 5-second wait.
 void CvConnectionService::RunTcpServer(int iPort, const std::string& strInstance)
 {
-	m_bTcpTransport = true;
-
 	WSADATA kWsaData;
 	int iStartup = WSAStartup(MAKEWORD(2, 2), &kWsaData);
 	if (iStartup != 0)
@@ -1537,8 +1533,8 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 				std::string msgJson = m_incomingQueue.front();
 				m_incomingQueue.pop();
 
-				// Vox Deorum: Read under m_csIncoming. TCP teardown empties the queue under
-				// the same section before a new client is counted, so this names the
+				// Vox Deorum: Read under m_csIncoming. Teardown empties the queue under
+				// the same section before the next client is counted, so this names the
 				// connection the message arrived on.
 				LONG lConnection = m_lConnectionCounter;
 
@@ -1566,8 +1562,8 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 
 			// Hand back everything this drain declined, in arrival order, for the next
 			// game-core pump. The queue is empty at this point, so they return to the
-			// front unless the pipe thread has since added more. On TCP, one from a
-			// connection that has since closed is dropped, as teardown did with the rest.
+			// front unless the pipe thread has since added more. One from a connection
+			// that has since closed is dropped, as teardown did with the rest.
 			for (size_t i = 0; i < deferredMessages.size(); i++)
 			{
 				if (IsCurrentConnection(deferredConnections[i]))
@@ -1853,8 +1849,8 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 		|| messageType == "clear_paused_players" || messageType == "set_production_mode")
 	{
 		// Vox Deorum: Turn-control changes. Held under m_csPausedPlayers (re-entrant) so a
-		// change from a TCP bridge that has just closed cannot land after teardown cleared
-		// the state, or carry over to the next bridge. Always current on the pipe.
+		// change from a bridge that has just closed cannot land after teardown cleared
+		// the state, or carry over to the next bridge.
 		int iPlayerID = (*m_pMainThreadReadBuffer)["playerID"];
 		bool bEnabled = (*m_pMainThreadReadBuffer)["enabled"];
 		EnterCriticalSection(&m_csPausedPlayers);
@@ -1862,7 +1858,7 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 		{
 			LeaveCriticalSection(&m_csPausedPlayers);
 			std::stringstream ss;
-			ss << "RouteMessage - Dropped " << messageType << " from a closed TCP connection";
+			ss << "RouteMessage - Dropped " << messageType << " from a closed connection";
 			Log(LOG_INFO, ss.str().c_str());
 			return true;
 		}

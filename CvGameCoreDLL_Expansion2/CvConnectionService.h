@@ -168,12 +168,12 @@ private:
 	// Vox Deorum: Shared client loop for both transports: output, framing, queues.
 	void RunClientLoop(ClientChannel& kChannel);
 
-	// Vox Deorum: Shared teardown after a client leaves (paused players, production mode, cooldown).
-	// On TCP it also drops every message still queued from that client.
+	// Vox Deorum: Shared teardown after a client leaves (paused players, production mode,
+	// cooldown). It also drops every message still queued from that client.
 	void EndClientConnection();
 
-	// Vox Deorum: On TCP, whether a message read while connection lConnection was current may
-	// still act. True on the pipe. Call with m_csPausedPlayers held to make the answer stick.
+	// Vox Deorum: Whether a message read while connection lConnection was current may still
+	// act, on either transport. Call with m_csPausedPlayers held to make the answer stick.
 	bool IsCurrentConnection(LONG lConnection) const;
 
 	// Vox Deorum: Move up to iMaxFrames complete frames from the buffer to the incoming queue.
@@ -298,7 +298,6 @@ private:
 	volatile LONG m_lConnectionCounter;
 	volatile bool m_bClientConnected;
 	volatile bool m_bShutdownRequested;
-	volatile bool m_bTcpTransport;  // Vox Deorum: set once when the TCP listener starts
 
 	// Vox Deorum: List of paused players
 	std::set<int> m_pausedPlayers;
