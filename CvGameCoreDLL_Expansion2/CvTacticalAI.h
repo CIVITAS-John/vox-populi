@@ -1417,6 +1417,8 @@ public:
 			scores.insert(it, Score(id, value));
 	}
 
+	// Vox Deorum: VP64 MB1/MB2. Count the allocation even when the scores are empty.
+	size_t retainedBytes() const { return scores.capacity() * sizeof(Score); }
 	// Keep storage for the next position.
 	void clear() { scores.clear(); }
 	// Allow a hard pool reset to release storage.
@@ -2029,7 +2031,7 @@ public:
 	// reserves the spare lists up front so they never reallocate. Every buffer sits in
 	// a slot or a spare list, and new ones are made only when the list is empty, so a list never
 	// holds more buffers than the slots have fields of its type: one plot table and three unit lists.
-	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
+	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
 		iCapacity(iPreallocationSize), pHeldPosition(NULL)
 	{
 		spareTactPlots.reserve(iPreallocationSize);
@@ -2037,6 +2039,8 @@ public:
 	}
 	~CvTactPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
+	// Vox Deorum: VP64 MB1/MB2. Estimate the buffers kept across a player change.
+	size_t retainedBytes() const;
 	int getSizeLimit() const { return iCapacity; }
 	// Vox Deorum: a search takes at most this many positions of the pool, so the pool can be larger than the default search needs
 	void setUsableSize(int iLimit) { iSize = iLimit < iCapacity ? iLimit : iCapacity; }
@@ -2118,6 +2122,7 @@ public:
 protected:
 	int iSize; //how many the current search may use
 	int iCount; //how many are currently in use
+	int iTouched; // Vox Deorum: VP64 MB1/MB2. Slots used or peeked since the last wipe.
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
 	CDangerCache dangerCache; //performance optimization, unit strength calculation takes too long
@@ -2173,7 +2178,7 @@ private:
 	//hide copy constructor and assignment operator
 	CvTactPosStorage(const CvTactPosStorage& other);
 	const CvTactPosStorage& operator=(const CvTactPosStorage& rhs);
-	// Vox Deorum: hard resets clear every allocated slot, including those outside the current search limit.
+	// Vox Deorum: the allocation spans all search limits. Reset before changing the usable size.
 	const int iCapacity;
 	// Vox Deorum: reused by every neighborhood record of a search; reset clears the cache
 	SNeighborhoodCache neighborhoodCache;
@@ -2185,7 +2190,7 @@ private:
 class CvSupportPosStorage
 {
 public:
-	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
+	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
 	~CvSupportPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -2197,6 +2202,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
+	int iTouched; // Vox Deorum: VP64 MB1/MB2. Slots used or peeked since the last wipe.
 	CvSupportPosition* aPositions; //preallocated block of N positions
 
 private:
@@ -2208,7 +2214,7 @@ private:
 class CvTactAssignmentStorage
 {
 public:
-	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
+	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
 	~CvTactAssignmentStorage() { delete[] aAssignments; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -2220,6 +2226,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
+	int iTouched; // Vox Deorum: VP64 MB1/MB2. Slots used or peeked since the last wipe.
 	STacticalAssignment* aAssignments; //preallocated block of N assignments
 
 private:

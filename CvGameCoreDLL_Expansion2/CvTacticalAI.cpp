@@ -15778,10 +15778,53 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	return true;
 }
 
-// Clears the search state and optionally releases stored position data.
+// Vox Deorum: VP64 MB1/MB2. The tactical pool decides for all three pools on a player change.
+// Support reads the decision next and assignments clear it last.
+static bool s_bKeepTacticalBuffers = false;
+
+// A rejected child can already own buffers in the next unconsumed slot.
+// Remember the largest search across soft resets until we actually wipe.
+static void RecordTouchedSlots(int& iTouched, int iCount, int iSize)
+{
+	iTouched = std::max(iTouched, std::min(iSize, iCount + 1));
+}
+
+// Count owned capacity, including empty buffers waiting for reuse.
+template<typename T> static size_t TacticalBufferBytes(const vector<T>& v)
+{
+	return v.capacity() * sizeof(T);
+}
+
+// Use the tactical pool as the estimate for all three pools, as in VP64.
+// Borrowed fields belong to another slot, so count only local storage.
+size_t CvTactPosStorage::retainedBytes() const
+{
+	size_t n = 0;
+	for (int i = 0; i < iTouched; i++)
+	{
+		const CvTacticalPosition& p = aPositions[i];
+		n += p.plotScores.localData.retainedBytes() + TacticalBufferBytes(p.assignedMoves.localData);
+		n += TacticalBufferBytes(p.freedPlots.localData) + TacticalBufferBytes(p.availableUnits.localData);
+		n += TacticalBufferBytes(p.notQuiteFinishedUnits.localData) + TacticalBufferBytes(p.finishedUnits.localData);
+		n += TacticalBufferBytes(p.tactPlotLookup.localData) + TacticalBufferBytes(p.tactPlots.localData);
+		n += TacticalBufferBytes(p.enemyPlots.localData) + TacticalBufferBytes(p.unitDamageDealt.localData.m_aExtraStorage);
+		// Vox Deorum: include the air search's damage and interception records.
+		n += TacticalBufferBytes(p.uncertainDamage.localData.m_aExtraStorage);
+		n += TacticalBufferBytes(p.uncertainKillChance.localData.m_aExtraStorage);
+		n += TacticalBufferBytes(p.interceptorStates.localData);
+		n += TacticalBufferBytes(p.childPositions);
+	}
+	for (size_t i = 0; i < spareTactPlots.size(); i++)
+		n += TacticalBufferBytes(spareTactPlots[i]);
+	for (size_t i = 0; i < spareUnitLists.size(); i++)
+		n += TacticalBufferBytes(spareUnitLists[i]);
+	return n + TacticalBufferBytes(rootTactPlotSlots);
+}
+
+// Clear search state every time, even when the next player can reuse the buffers.
 void CvTactPosStorage::reset(bool bHard)
-{ 
-	//this is normally enough
+{
+	RecordTouchedSlots(iTouched, iCount, iSize);
 	iCount = 0;
 	attackCache.clear();
 	dangerCache.clear();
@@ -15789,60 +15832,45 @@ void CvTactPosStorage::reset(bool bHard)
 	neighborhoodCache.clear();
 	releasePlacement();
 
-	//in a hard reset we recreate all stl containers from scratch
-	//because their capacity tends to increase over time otherwise
-	if (bHard)
-	{
-		//PrintMemoryInfo("before hard reset");
+	if (!bHard)
+		return;
 
-		for (int i = 0; i < iCapacity; i++)
-			aPositions[i].wipe();
+	s_bKeepTacticalBuffers = retainedBytes() <= 16u * 1024u * 1024u;
+	if (s_bKeepTacticalBuffers)
+		return;
 
-		// free the recycled buffers too, keeping the lists' reserved capacity
-		spareTactPlots.clear();
-		spareUnitLists.clear();
-
-		//for some reason the memory usage is not affected immediately ... but the wiping works
-		//PrintMemoryInfo("after hard reset");
-	}
+	for (int i = 0; i < iTouched; i++)
+		aPositions[i].wipe();
+	iTouched = 0;
+	spareTactPlots.clear();
+	spareUnitLists.clear();
 }
 
+// Follow the tactical pool's decision on a player change.
 void CvSupportPosStorage::reset(bool bHard)
 {
-	//this is normally enough
+	RecordTouchedSlots(iTouched, iCount, iSize);
 	iCount = 0;
-
-	//in a hard reset we recreate all stl containers from scratch
-	//because their capacity tends to increase over time otherwise
-	if (bHard)
+	if (bHard && !s_bKeepTacticalBuffers)
 	{
-		//PrintMemoryInfo("before hard reset");
-
-		for (int i = 0; i < iSize; i++)
+		for (int i = 0; i < iTouched; i++)
 			aPositions[i].wipe();
-
-		//for some reason the memory usage is not affected immediately ... but the wiping works
-		//PrintMemoryInfo("after hard reset");
+		iTouched = 0;
 	}
 }
 
+// Finish the three-pool reset. Within a search only rewind the assignments.
 void CvTactAssignmentStorage::reset(bool bHard)
 {
-	//this is normally enough
+	RecordTouchedSlots(iTouched, iCount, iSize);
 	iCount = 0;
-
-	//in a hard reset we recreate all stl containers from scratch
-	//because their capacity tends to increase over time otherwise
-	if (bHard)
+	if (bHard && !s_bKeepTacticalBuffers)
 	{
-		//PrintMemoryInfo("before hard reset");
-
-		for (int i = 0; i < iSize; i++)
+		for (int i = 0; i < iTouched; i++)
 			aAssignments[i].wipe();
-
-		//for some reason the memory usage is not affected immediately ... but the wiping works
-		//PrintMemoryInfo("after hard reset");
+		iTouched = 0;
 	}
+	s_bKeepTacticalBuffers = false;
 }
 
 const char* tacticalMoveNames[] =
