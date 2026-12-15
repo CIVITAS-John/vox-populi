@@ -1377,11 +1377,48 @@ struct SCoWField {
 	}
 };
 
+// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
+// Vox Deorum: Adapted from VP64 VX4. A child copies all its scores in one allocation on its first write.
+class TacticalPlotScores
+{
+	typedef std::pair<int, short> Score;
+	std::vector<Score> scores;
+
+	struct ByUnit
+	{
+		// Compare only the unit ID, including when its score is negative.
+		bool operator()(const Score& score, int id) const { return score.first < id; }
+	};
+
+public:
+	// Missing units contribute zero without inserting into a shared parent.
+	short get(int id) const
+	{
+		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), id, ByUnit());
+		return it != scores.end() && it->first == id ? it->second : 0;
+	}
+
+	// Replace an existing value or insert in unit order.
+	void set(int id, short value)
+	{
+		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), id, ByUnit());
+		if (it != scores.end() && it->first == id)
+			it->second = value;
+		else
+			scores.insert(it, Score(id, value));
+	}
+
+	// Keep storage for the next position.
+	void clear() { scores.clear(); }
+	// Allow a hard pool reset to release storage.
+	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
+};
+
 class CvBasePosition
 {
 protected:
 	// Vox Deorum: one provisional plot value per unit, replaced in the total when the plan is complete.
-	SCoWField<map<int, short>> plotScores;
+	SCoWField<TacticalPlotScores> plotScores;
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // weighted damage and bonus plus the stored plot scores
@@ -1390,9 +1427,7 @@ protected:
 	// Vox Deorum: replace a unit's provisional value without copying the plot scores.
 	int getFinalPlotAdjustment(int iUnitID, int iNewPlotScore) const
 	{
-		const map<int, short>& scores = plotScores.read();
-		map<int, short>::const_iterator previous = scores.find(iUnitID);
-		return iNewPlotScore - (previous != scores.end() ? previous->second : 0);
+		return iNewPlotScore - plotScores.read().get(iUnitID);
 	}
 	//for heap sorting (included all moves made in the last generation)
 	int iScoreOverParent;

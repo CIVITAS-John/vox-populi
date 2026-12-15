@@ -313,6 +313,31 @@ public:
 //-------------------------------------------------------------------------------------------------
 class CvStepFinder : public CvPathFinder
 {
+public:
+	// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
+	// Vox Deorum: Reuse the last land or sea search for this city while its inputs still match.
+	map<int, SPath> GetTradePaths(const CvPlot* origin, const vector<CvPlot*>& destinations, const SPathFinderUserData& data);
+	// Start with an empty search cache.
+	CvStepFinder() : m_tradeSearchBytes(0) {}
+	// Drop the search results when the map changes.
+	virtual void DeInit();
+
+private:
+	struct TradeSearch
+	{
+		int range;
+		unsigned int abilities;
+		vector<int> destinations;
+		vector<int> plots;
+		vector<unsigned long long> inputs;
+		map<int, SPath> paths;
+		// Estimate retained storage for the 32-bit cache budget.
+		size_t bytes() const;
+	};
+	typedef map<pair<int, PathType>, TradeSearch> TradeSearches;
+	TradeSearches m_tradeSearches;
+	size_t m_tradeSearchBytes;
+
 	virtual bool CanEndTurnAtNode(const CvAStarNode* temp) const;
 	virtual bool CommonNeighborIsPassable(const CvAStarNode* a, const CvAStarNode* b) const;
 	virtual bool AddStopNodeIfRequired(const CvAStarNode* current, const CvAStarNode* next);

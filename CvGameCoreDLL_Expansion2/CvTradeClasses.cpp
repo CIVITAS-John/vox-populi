@@ -536,6 +536,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		m_aLandPaths[iCityPlotIndex].clear();
 		m_aWaterPaths[iCityPlotIndex].clear();
 
+		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
 		//first see how far we can go from this city on water
 		int iMaxNormDistSea = kPlayer1.GetTrade()->GetTradeRouteRange(DOMAIN_SEA, pOriginCity);
 		SPathFinderUserData data(ePlayer1, PT_TRADE_WATER);
@@ -544,7 +545,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		//get all paths
 		//paths from origin city to dest city
 		//map<index of dest's city plot, path to this city>
-		map<int, SPath> waterpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+		map<int, SPath> waterpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
 		for (map<int, SPath>::iterator it = waterpaths.begin(); it != waterpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -563,7 +564,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		data.ePath = PT_TRADE_LAND;
 
 		//get all paths
-		map<int, SPath> landpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+		map<int, SPath> landpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
 		for (map<int, SPath>::iterator it = landpaths.begin(); it != landpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);

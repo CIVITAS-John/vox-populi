@@ -3836,6 +3836,39 @@ void TradePathUninitialize(const SPathFinderUserData&, CvAStar*)
 }
 
 // --------------------------------------------------------------------------------
+// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
+// Vox Deorum: Use the same yield discount for land costs and cached search validation.
+static int TradeYieldDiscount(const CvPlot* pToPlot, PlayerTypes ePlayer)
+{
+	// extra yields on a plot when a trade route passes over it
+	int iExtraYieldDiscount = 0;
+	if (ePlayer == pToPlot->getOwner())
+	{
+		if (pToPlot->isCity())
+		{
+			for (int iYield = 0; iYield < NUM_YIELD_TYPES; iYield++)
+			{
+				if (pToPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYield) > 0)
+				{
+					iExtraYieldDiscount += pToPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYield);
+					break;
+				}
+			}
+		}
+
+		// see CvPlot::calculateImprovementYield
+		if (pToPlot->getImprovementType() != NO_IMPROVEMENT)
+		{
+			RouteTypes eRouteTypeForImprovement = (GET_PLAYER(ePlayer).GetCurrentEra() >= 4) ? ROUTE_RAILROAD : ROUTE_ROAD;
+			for (int iYield = 0; iYield < NUM_YIELD_TYPES; iYield++)
+			{
+				iExtraYieldDiscount += GC.getImprovementInfo(pToPlot->getImprovementType())->GetRouteYieldChanges(eRouteTypeForImprovement, iYield);
+			}
+		}
+	}
+	return min(20, iExtraYieldDiscount);
+}
+
 // need to be very careful here - trade distance is used in lots of places
 // what's more, there is a maximum trade distance and cities might appear unreachable
 // when adding discounts, make sure StepHeuristicTradeLand returns the lowest possible cost per step, otherwise the heuristic is inadmissible and paths can be missed
@@ -3875,33 +3908,7 @@ int TradePathLandCost(const CvAStarNode* parent, const CvAStarNode* node, const 
 	else if (pToPlot->isCity())
 		bIgnoreTerrain = true;
 
-	// extra yields on a plot when a trade route passes over it
-	int iExtraYieldDiscount = 0;
-	if (finder->GetData().ePlayer == pToPlot->getOwner())
-	{
-		if (pToPlot->isCity())
-		{
-			for (int iYield = 0; iYield < NUM_YIELD_TYPES; iYield++)
-			{
-				if (pToPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYield) > 0)
-				{
-					iExtraYieldDiscount += pToPlot->getPlotCity()->GetYieldFromPassingTR((YieldTypes)iYield);
-					break;
-				}
-			}
-		}
-
-		// see CvPlot::calculateImprovementYield
-		if (pToPlot->getImprovementType() != NO_IMPROVEMENT)
-		{
-			RouteTypes eRouteTypeForImprovement = (GET_PLAYER(finder->GetData().ePlayer).GetCurrentEra() >= 4) ? ROUTE_RAILROAD : ROUTE_ROAD;
-			for (int iYield = 0; iYield < NUM_YIELD_TYPES; iYield++)
-			{
-				iExtraYieldDiscount += GC.getImprovementInfo(pToPlot->getImprovementType())->GetRouteYieldChanges(eRouteTypeForImprovement, iYield);
-			}
-		}
-	}
-	iRouteDiscountTimes120 += min(20, iExtraYieldDiscount);
+	iRouteDiscountTimes120 += TradeYieldDiscount(pToPlot, finder->GetData().ePlayer);
 
 	if (iRouteDiscountTimes120 > 0)
 		bIgnoreTerrain = true;
@@ -4049,6 +4056,226 @@ int TradePathWaterValid(const CvAStarNode* parent, const CvAStarNode* node, cons
 	}
 
 	return FALSE;
+}
+
+// Vox Deorum: Adapted from VP64 TR3/TR4. Store the exact inputs to the trade callbacks.
+// A water step depends on revelation, ice, depth, canals and enemy coastal cities.
+static unsigned long long PlotSigWater(const CvPlot* p, PlayerTypes ePlayer, TeamTypes eTeam)
+{
+	if (!p->isRevealed(eTeam))
+		return 0;
+	const bool bWater = p->isWater();
+	const bool bCity = p->isCity();
+	const bool bOwned = p->isOwned();
+	const bool bCoastalPred = p->isCoastalCityOrPassableImprovement(ePlayer, false, false);
+	const TeamTypes ePlotTeam = p->getTeam();
+	const bool bEnemyCoastal = bOwned && bCoastalPred && ePlotTeam != NO_TEAM && GET_TEAM(eTeam).isAtWar(ePlotTeam);
+	unsigned long long bits = 1;
+	bits |= (unsigned long long)((p->isIce() && !bOwned) ? 1 : 0) << 1;
+	bits |= (unsigned long long)(p->isDeepWater() ? 1 : 0) << 2;
+	bits |= (unsigned long long)(p->isShallowWater() ? 1 : 0) << 3;
+	bits |= (unsigned long long)(bWater ? 1 : 0) << 4;
+	bits |= (unsigned long long)(bCoastalPred ? 1 : 0) << 5;
+	bits |= (unsigned long long)(bEnemyCoastal ? 1 : 0) << 6;
+	bits |= (unsigned long long)(bCity ? 1 : 0) << 7;
+	if (!bWater && !bCity)
+		bits |= (unsigned long long)(p->IsImprovementPassable() ? 1 : 0) << 8;
+	return bits;
+}
+
+// Include both ends of a land step: terrain, roads, ownership, rivers and passing yields.
+static unsigned long long PlotSigLand(const CvPlot* p, PlayerTypes ePlayer, TeamTypes eTeam)
+{
+	if (!p->isRevealed(eTeam))
+		return 0;
+	const bool bCity = p->isCity();
+	unsigned long long bits = 1;
+	bits |= (unsigned long long)(bCity ? 1 : 0) << 1;
+	if (!bCity)
+	{
+		const bool bWater = p->isWater();
+		bits |= (unsigned long long)(bWater ? 1 : 0) << 2;
+		if (!bWater)
+		{
+			const bool bCamp = p->getRevealedImprovementType(eTeam) == (ImprovementTypes)GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
+			bits |= (unsigned long long)(bCamp ? 1 : 0) << 3;
+			if (!bCamp)
+				bits |= (unsigned long long)(p->isValidMovePlot(ePlayer, false) ? 1 : 0) << 4;
+		}
+	}
+	else
+	{
+		const TeamTypes ePlotTeam = p->getTeam();
+		const bool bEnemyCity = p->isOwned() && ePlotTeam != NO_TEAM && GET_TEAM(eTeam).isAtWar(ePlotTeam);
+		bits |= (unsigned long long)(bEnemyCity ? 1 : 0) << 5;
+	}
+	const RouteTypes eRoute = p->getRouteType();
+	const int iRouteCat = (eRoute == ROUTE_RAILROAD) ? 3 : (eRoute == ROUTE_ROAD) ? 2 : p->isRoute() ? 1 : 0;
+	bits |= (unsigned long long)iRouteCat << 6;
+	const FeatureTypes eFeature = p->getFeatureType();
+	const TerrainTypes eTerrain = p->getTerrainType();
+	const bool bWoodland = (eFeature == FEATURE_FOREST || eFeature == FEATURE_JUNGLE);
+	const bool bPenalty = (eTerrain == TERRAIN_DESERT || eTerrain == TERRAIN_SNOW || eFeature == FEATURE_FOREST || eFeature == FEATURE_JUNGLE || eFeature == FEATURE_MARSH) &&
+		eFeature != FEATURE_FLOOD_PLAINS && eFeature != FEATURE_OASIS;
+	bits |= (unsigned long long)(bWoodland ? 1 : 0) << 8;
+	bits |= (unsigned long long)(bPenalty ? 1 : 0) << 9;
+	bits |= (unsigned long long)(p->isFlatlands() ? 1 : 0) << 10;
+	// the woodland bonus reads the plot's team only with the trait, without the alternate trait, on forest and jungle
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	CvPlayerTraits* pTraits = kPlayer.GetPlayerTraits();
+	if (bWoodland && pTraits && pTraits->IsWoodlandMovementBonus() && !MOD_BALANCE_ALTERNATE_IROQUOIS_TRAIT)
+		bits |= (unsigned long long)((p->getTeam() == kPlayer.getTeam()) ? 2 : 1) << 11;
+	for (int i = 0; i < NUM_DIRECTION_TYPES; ++i)
+	{
+		if (p->IsRiverSide((DirectionTypes)i))
+			bits |= 1ULL << (13 + i);
+		if (p->isRiverCrossing((DirectionTypes)i))
+			bits |= 1ULL << (19 + i);
+	}
+	return bits | ((unsigned long long)(unsigned int)TradeYieldDiscount(p, ePlayer) << 32);
+}
+
+// Only the abilities read by TradePathInitialize and its cost and validity callbacks matter.
+static unsigned int TradeAbilities(CvPlayer& player)
+{
+	CvPlayerTraits* traits = player.GetPlayerTraits();
+	unsigned int abilities = (unsigned int)player.getTeam() << 8 | (unsigned int)player.GetID() << 16;
+	if (player.CanCrossOcean()) abilities |= 1;
+	if (player.CanCrossMountain()) abilities |= 2;
+	if (traits && traits->IsRiverTradeRoad()) abilities |= 4;
+	if (traits && traits->IsWoodlandMovementBonus()) abilities |= 8;
+	return abilities;
+}
+
+// Include the result nodes and an allowance for the map links.
+size_t CvStepFinder::TradeSearch::bytes() const
+{
+	size_t total = sizeof(TradeSearch) + 64 + (plots.capacity() + destinations.capacity()) * sizeof(int)
+		+ inputs.capacity() * sizeof(unsigned long long);
+	for (map<int, SPath>::const_iterator it = paths.begin(); it != paths.end(); ++it)
+		total += sizeof(SPath) + 64 + it->second.vPlots.capacity() * sizeof(SPathNode);
+	return total;
+}
+
+// No entry can survive a change of map, even for another map of the same size.
+void CvStepFinder::DeInit()
+{
+	m_tradeSearches.clear();
+	m_tradeSearchBytes = 0;
+	CvAStar::DeInit();
+}
+
+// Only UpdateTradePathCache uses this entry point. Other callers may have different flags or destinations.
+map<int, SPath> CvStepFinder::GetTradePaths(const CvPlot* origin, const vector<CvPlot*>& destinations, const SPathFinderUserData& data)
+{
+	if (!CvGame::IsGameCoreUpdate() || !origin || data.iFlags || data.ePlayer == NO_PLAYER ||
+		data.iMaxTurns != INT_MAX || data.iMinMovesLeft != 0 ||
+		(data.ePath != PT_TRADE_LAND && data.ePath != PT_TRADE_WATER) ||
+		!origin->isRevealed(GET_PLAYER(data.ePlayer).getTeam()))
+		return GetMultiplePaths(origin, destinations, data);
+
+	const bool hadLock = gDLL->HasGameCoreLock();
+	if (!hadLock)
+		gDLL->GetGameCoreLock();
+
+	CvMap& world = GC.getMap();
+	CvPlayer& player = GET_PLAYER(data.ePlayer);
+	const TeamTypes team = player.getTeam();
+	const unsigned int abilities = TradeAbilities(player);
+	const pair<int, PathType> key(origin->GetPlotIndex(), data.ePath);
+	unsigned long long (*signature)(const CvPlot*, PlayerTypes, TeamTypes) =
+		data.ePath == PT_TRADE_LAND ? PlotSigLand : PlotSigWater;
+	vector<int> cities;
+	cities.reserve(destinations.size());
+	for (size_t i = 0; i < destinations.size(); ++i)
+		cities.push_back(destinations[i]->GetPlotIndex());
+
+	TradeSearches::iterator old = m_tradeSearches.find(key);
+	if (old != m_tradeSearches.end())
+	{
+		const TradeSearch& search = old->second;
+		bool same = search.range == data.iMaxNormalizedDistance && search.abilities == abilities && search.destinations == cities;
+		for (size_t i = 0; same && i < search.plots.size(); ++i)
+			same = search.inputs[i] == signature(world.plotByIndexUnchecked(search.plots[i]), data.ePlayer, team);
+		if (same)
+		{
+			map<int, SPath> result = search.paths;
+			for (map<int, SPath>::iterator it = result.begin(); it != result.end(); ++it)
+			{
+				it->second.iTurnSliceGenerated = GC.getGame().getTurnSlice();
+				it->second.sConfig = data;
+			}
+#if defined(VPDEBUG)
+			// Compare the full route too. SPath equality only checks totals and length.
+			const map<int, SPath> fresh = GetMultiplePaths(origin, destinations, data);
+			ASSERT(result.size() == fresh.size(), "Trade search changed its reachable cities");
+			for (map<int, SPath>::const_iterator it = fresh.begin(); it != fresh.end(); ++it)
+			{
+				map<int, SPath>::const_iterator cached = result.find(it->first);
+				ASSERT(cached != result.end() && cached->second == it->second && cached->second.vPlots == it->second.vPlots,
+					"Trade search changed its route or cost");
+			}
+#endif
+			if (!hadLock)
+				gDLL->ReleaseGameCoreLock();
+			return result;
+		}
+		m_tradeSearchBytes -= search.bytes();
+		m_tradeSearches.erase(old);
+	}
+
+	map<int, SPath> result = GetMultiplePaths(origin, destinations, data);
+	// Trade searches have no non-adjacent steps. Include rejected neighbors too: a new
+	// road, canal or newly revealed plot on the frontier can open a shorter route.
+	if (!m_closedNodes.empty())
+	{
+		TradeSearch& search = m_tradeSearches[key];
+		search.range = data.iMaxNormalizedDistance;
+		search.abilities = abilities;
+		search.destinations.swap(cities);
+		search.paths = result;
+		vector<char> seen(world.numPlots(), 0);
+		for (size_t i = 0; i < m_closedNodes.size(); ++i)
+		{
+			const CvAStarNode* node = m_closedNodes[i];
+			for (int j = -1; j < NUM_DIRECTION_TYPES; ++j)
+			{
+				const CvAStarNode* adjacent = j < 0 ? node : node->m_apNeighbors[j];
+				if (!adjacent)
+					continue;
+				const CvPlot* plot = world.plotUnchecked(adjacent->m_iX, adjacent->m_iY);
+				if (seen[plot->GetPlotIndex()])
+					continue;
+				seen[plot->GetPlotIndex()] = 1;
+				search.plots.push_back(plot->GetPlotIndex());
+				search.inputs.push_back(signature(plot, data.ePlayer, team));
+			}
+		}
+
+		// Leave room for the rest of the game in a 32-bit process. At capacity,
+		// reclaim lost origins before declining to retain this particular search.
+		const size_t budget = 8 * 1024 * 1024;
+		const size_t bytes = search.bytes();
+		if (m_tradeSearchBytes + bytes > budget)
+		{
+			for (TradeSearches::iterator it = m_tradeSearches.begin(); it != m_tradeSearches.end(); )
+			{
+				TradeSearches::iterator candidate = it++;
+				if (candidate->first != key && !world.plotByIndexUnchecked(candidate->first.first)->isCity())
+				{
+					m_tradeSearchBytes -= candidate->second.bytes();
+					m_tradeSearches.erase(candidate);
+				}
+			}
+		}
+		if (m_tradeSearchBytes + bytes <= budget)
+			m_tradeSearchBytes += bytes;
+		else
+			m_tradeSearches.erase(key);
+	}
+	if (!hadLock)
+		gDLL->ReleaseGameCoreLock();
+	return result;
 }
 
 int ArmyStepCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData&, CvAStar* finder)
