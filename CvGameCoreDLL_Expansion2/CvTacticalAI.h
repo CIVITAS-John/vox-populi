@@ -1387,21 +1387,30 @@ class TacticalPlotScores
 	struct ByUnit
 	{
 		// Compare only the unit ID, including when its score is negative.
-		bool operator()(const Score& score, int id) const { return score.first < id; }
+		bool operator()(const Score& a, const Score& b) const { return a.first < b.first; }
 	};
 
 public:
+	// Keep the root's allocation size when a child first changes its scores.
+	friend void CopyFromCoWParent(TacticalPlotScores& dst, const TacticalPlotScores& src)
+	{
+		CopyFromCoWParent(dst.scores, src.scores);
+	}
+
+	// Each unit can contribute at most one score.
+	void reserve(size_t units) { scores.reserve(units); }
+
 	// Missing units contribute zero without inserting into a shared parent.
 	short get(int id) const
 	{
-		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), id, ByUnit());
+		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
 		return it != scores.end() && it->first == id ? it->second : 0;
 	}
 
 	// Replace an existing value or insert in unit order.
 	void set(int id, short value)
 	{
-		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), id, ByUnit());
+		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
 		if (it != scores.end() && it->first == id)
 			it->second = value;
 		else
@@ -1760,8 +1769,10 @@ public:
 	//fails under 32-bit address-space exhaustion (issue #13254). child
 	//positions inherit this capacity on first write (CopyFromCoWParent), so
 	//every plot copy has the same size and freed copies are reused.
-	void reservePlotStorage()
+	void reservePlotStorage(size_t units)
 	{
+		// Vox Deorum: Reserve scores once for this search.
+		plotScores.write().reserve(units);
 		tactPlots.write().reserve(MAX_TACT_PLOTS);
 		tactPlotLookup.write().reserve(MAX_TACT_PLOTS);
 	}

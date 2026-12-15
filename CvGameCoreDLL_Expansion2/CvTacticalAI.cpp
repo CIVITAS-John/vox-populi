@@ -13955,6 +13955,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	finishedUnits.clear();
 	finalCombatPositionUnits.clear();
 	plotScores.clear();
+	plotScores.write().reserve(ourUnits.size()); // Vox Deorum: reserve support scores
 	supportGroupEnds.clear();
 
 	vector<SUnitStats>& finalCombatPositionUnits_w = finalCombatPositionUnits.write();
@@ -14922,7 +14923,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	//in the passes below; reserve up front so the setup never reallocates.
 	//under address-space exhaustion the reallocation copy is exactly what
 	//fails (see issue #13254). child positions inherit the same capacity.
-	initialPosition->reservePlotStorage();
+	initialPosition->reservePlotStorage(vUnits.size()); // Vox Deorum: include scores
 
 	//first pass: make sure there are no duplicates and other invalid inputs
 	vector<const CvUnit*> ourUnits;

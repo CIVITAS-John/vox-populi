@@ -4189,6 +4189,7 @@ map<int, SPath> CvStepFinder::GetTradePaths(const CvPlot* origin, const vector<C
 	cities.reserve(destinations.size());
 	for (size_t i = 0; i < destinations.size(); ++i)
 		cities.push_back(destinations[i]->GetPlotIndex());
+	std::sort(cities.begin(), cities.end());
 
 	TradeSearches::iterator old = m_tradeSearches.find(key);
 	if (old != m_tradeSearches.end())
@@ -4229,11 +4230,33 @@ map<int, SPath> CvStepFinder::GetTradePaths(const CvPlot* origin, const vector<C
 	// road, canal or newly revealed plot on the frontier can open a shorter route.
 	if (!m_closedNodes.empty())
 	{
-		TradeSearch& search = m_tradeSearches[key];
-		search.range = data.iMaxNormalizedDistance;
-		search.abilities = abilities;
-		search.destinations.swap(cities);
-		search.paths = result;
+		// Every closed node needs at least a plot index and a signature. Avoid building
+		// a cache entry when even this lower bound exceeds the remaining space.
+		const size_t budget = 8 * 1024 * 1024;
+		const size_t perPlot = sizeof(int) + sizeof(unsigned long long);
+		const size_t minimum = sizeof(TradeSearch) + 64 + cities.capacity() * sizeof(int) + m_closedNodes.size() * perPlot;
+		if (minimum > budget - m_tradeSearchBytes)
+		{
+			// Reclaim origins whose cities have disappeared.
+			for (TradeSearches::iterator it = m_tradeSearches.begin(); it != m_tradeSearches.end(); )
+			{
+				TradeSearches::iterator candidate = it++;
+				if (!world.plotByIndexUnchecked(candidate->first.first)->isCity())
+				{
+					m_tradeSearchBytes -= candidate->second.bytes();
+					m_tradeSearches.erase(candidate);
+				}
+			}
+			if (minimum > budget - m_tradeSearchBytes)
+			{
+				if (!hadLock)
+					gDLL->ReleaseGameCoreLock();
+				return result;
+			}
+		}
+
+		vector<int> plots;
+		plots.reserve(m_closedNodes.size());
 		vector<char> seen(world.numPlots(), 0);
 		for (size_t i = 0; i < m_closedNodes.size(); ++i)
 		{
@@ -4247,29 +4270,25 @@ map<int, SPath> CvStepFinder::GetTradePaths(const CvPlot* origin, const vector<C
 				if (seen[plot->GetPlotIndex()])
 					continue;
 				seen[plot->GetPlotIndex()] = 1;
-				search.plots.push_back(plot->GetPlotIndex());
-				search.inputs.push_back(signature(plot, data.ePlayer, team));
+				plots.push_back(plot->GetPlotIndex());
 			}
 		}
 
-		// Leave room for the rest of the game in a 32-bit process. At capacity,
-		// reclaim lost origins before declining to retain this particular search.
-		const size_t budget = 8 * 1024 * 1024;
+		// Size the retained arrays to the actual frontier before computing signatures.
+		TradeSearch& search = m_tradeSearches[key];
+		search.range = data.iMaxNormalizedDistance;
+		search.abilities = abilities;
+		search.destinations.swap(cities);
+		search.paths = result;
+		search.plots.assign(plots.begin(), plots.end());
+		search.inputs.reserve(plots.size());
 		const size_t bytes = search.bytes();
-		if (m_tradeSearchBytes + bytes > budget)
+		if (bytes <= budget - m_tradeSearchBytes)
 		{
-			for (TradeSearches::iterator it = m_tradeSearches.begin(); it != m_tradeSearches.end(); )
-			{
-				TradeSearches::iterator candidate = it++;
-				if (candidate->first != key && !world.plotByIndexUnchecked(candidate->first.first)->isCity())
-				{
-					m_tradeSearchBytes -= candidate->second.bytes();
-					m_tradeSearches.erase(candidate);
-				}
-			}
-		}
-		if (m_tradeSearchBytes + bytes <= budget)
+			for (size_t i = 0; i < plots.size(); ++i)
+				search.inputs.push_back(signature(world.plotByIndexUnchecked(plots[i]), data.ePlayer, team));
 			m_tradeSearchBytes += bytes;
+		}
 		else
 			m_tradeSearches.erase(key);
 	}

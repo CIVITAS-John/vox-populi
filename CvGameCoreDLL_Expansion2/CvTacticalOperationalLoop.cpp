@@ -6300,7 +6300,7 @@ void CvTacticalOperationalLoop::GatherSearchPlotZones(const vector<CvUnit*>& vUn
 	STacticalFlavors neutralFlavors;
 	neutralFlavors.iFlavor[STacticalFlavors::RISK] = 50;
 	initialPosition->initFromScratch(ePlayer, AL_LOW, pTarget, bTargetDistanceRelevant, false, 0, neutralFlavors);
-	initialPosition->reservePlotStorage();
+	initialPosition->reservePlotStorage(vUnits.size()); // Vox Deorum: include scores
 
 	//first pass: make sure there are no duplicates and other invalid inputs
 	vector<const CvUnit*> ourUnits;
