@@ -6173,7 +6173,7 @@ static vector<STacticalAssignment> SearchEngagementAttempt(PlayerTypes ePlayer, 
 		return VoxRlCapture::GetInstance().SearchAssignments(VOX_RL_CALLER_FULL, eSearchIntent, ePlayer,
 			units, pTarget, static_cast<int>(eAggLvl), unusableUnits, bTargetDistanceRelevant, false, 0, flavors);
 	return TacticalAIHelpers::FindBestUnitAssignments(units, pTarget, eAggLvl, unusableUnits, bTargetDistanceRelevant,
-		false, 0, flavors, eSearchIntent == kSearchIntentWithdraw);
+		false, 0, flavors, eSearchIntent);
 }
 
 // Vox Deorum: records Gather limits or labels an unrestricted Withdraw with empty rules.

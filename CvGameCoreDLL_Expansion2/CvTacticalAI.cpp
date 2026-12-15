@@ -11408,7 +11408,7 @@ static bool ScoreFinalPlacement(const SUnitStats& unit, unsigned char iSlot,
 
 // Compares placement with both layouts using the same enemies and post-action health.
 static int RelativeUnitPlacement(const SUnitStats& unit, const CvTacticalPosition& position,
-	SCargoCountSnapshot& cargoSnapshot, SPlacementLayout& layout)
+	SCargoCountSnapshot& cargoSnapshot, SPlacementLayout& layout, int& iDangerReduction)
 {
 	if (unit.eMoveStrategy == MS_AIR || unit.eLastAssignment == A_USE_POWER || !SPlacementLayout::IsAlive(unit))
 		return 0;
@@ -11426,6 +11426,7 @@ static int RelativeUnitPlacement(const SUnitStats& unit, const CvTacticalPositio
 	if (!ScoreFinalPlacement(unit, iStart, position, cargoSnapshot, layout, SPlacementLayout::STARTING, iStartScore, iStartDanger) ||
 		!ScoreFinalPlacement(unit, iEnd, position, cargoSnapshot, layout, SPlacementLayout::ENDING, iEndScore, iEndDanger))
 		return 0;
+	iDangerReduction += iStartDanger - iEndDanger;
 	return RelativePlacementScore(iEndScore, iStartScore, iEndDanger, iStartDanger, unit.bCommitsToTurnEnd ? 0 : unit.iMovesLeft);
 }
 
@@ -11501,13 +11502,14 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	layout.build(*this, aLists);
 	int iPlotAdjustment = 0;
 	int iPlacementGain = 0;
+	int iDangerReduction = 0;
 	for (int iList = 0; iList < 3; ++iList)
 	{
 		const vector<SUnitStats>& units = *aLists[iList];
 		for (size_t i = 0; i < units.size(); ++i)
 		{
 			const SUnitStats& unit = units[i];
-			const int iGain = RelativeUnitPlacement(unit, *this, cargoSnapshot, layout);
+			const int iGain = RelativeUnitPlacement(unit, *this, cargoSnapshot, layout, iDangerReduction);
 			iPlotAdjustment += getFinalPlotAdjustment(unit.iUnitID, iGain);
 			iPlacementGain += iGain;
 		}
@@ -11527,7 +11529,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 			// An outsider stays put, so the choice of combat line cancels out.
 			SUnitStats unit(pUnit, 0, pUnit->IsCanDefend() ? MS_THIRDLINE : MS_NONE);
 			unit.bCommitsToTurnEnd = pUnit->TurnProcessed();
-			const int iGain = RelativeUnitPlacement(unit, *this, cargoSnapshot, layout);
+			const int iGain = RelativeUnitPlacement(unit, *this, cargoSnapshot, layout, iDangerReduction);
 			iPlotAdjustment += getFinalPlotAdjustment(unit.iUnitID, iGain);
 			iPlacementGain += iGain;
 		}
@@ -11540,7 +11542,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	//scores look good and target was killed, we're done
 	//second chance: did we kill anything (offensive), heal a unit, or at least improve the arrangement of our units (defensive)?
 	//order is important here, need to add finish moves first!
-	if (bEarlyFinish || isKillOrImprovedPosition())
+	if (bEarlyFinish || isKillOrImprovedPosition(iDangerReduction))
 	{
 		vector<SUnitStats>& finishedUnits_w = finishedUnits.write();
 		finishedUnits_w.insert(finishedUnits_w.end(), notQuiteFinishedUnits_r.begin(), notQuiteFinishedUnits_r.end());
@@ -11556,8 +11558,13 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 }
 
 //although we try to pick "positive" moves only sometimes there are only bad choices
-bool CvTacticalPosition::isKillOrImprovedPosition() const
+bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 {
+	// Vox Deorum: a city defense can shelter units from threats outside the search area.
+	// Count the net drop in danger penalties, including nearby friendlies that lose cover.
+	if (eSearchIntent == kSearchIntentCityDefense && iDangerReduction > 0)
+		return true;
+
 	// Vox Deorum: a Withdraw search makes progress with a kill, a ranged or melee attack, a heal, or a positive
 	// sum of the units' placement gains. The gains hold danger, enemy distance and the pull home, so a real retreat
 	// counts even when its ranking value stays negative.
@@ -11958,7 +11965,7 @@ CvTacticalPosition::CvTacticalPosition()
 }
 
 void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eAggLvl, CvPlot* pTarget, bool bTargetDistanceRelevant_, bool bReturnToStartPositions_, int iSaveMovement_,
-	const STacticalFlavors& flavors, bool bWithdraw_)
+	const STacticalFlavors& flavors, SearchIntent eSearchIntent_)
 {
 	// Vox Deorum: use stock score weights when flavors are off. RISK weighs danger only when it is set.
 	const bool bUseFlavors = MOD_VOX_TACTICAL_FLAVORS;
@@ -11992,7 +11999,7 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 	pTargetPlot = pTarget;
 	bTargetDistanceRelevant = bTargetDistanceRelevant_;
 	// Vox Deorum: the retreat objective follows the root into every child
-	bWithdraw = bWithdraw_;
+	eSearchIntent = eSearchIntent_;
 	iWithdrawPlacementGain = 0;
 	bReturnToStartPositions = bReturnToStartPositions_;
 	bHasGeneral = false;
@@ -12041,7 +12048,7 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	pTargetPlot = parent.pTargetPlot;
 	bTargetDistanceRelevant = parent.bTargetDistanceRelevant;
 	// Vox Deorum: children keep the root's Withdraw scoring
-	bWithdraw = parent.bWithdraw;
+	eSearchIntent = parent.eSearchIntent;
 	iWithdrawPlacementGain = parent.iWithdrawPlacementGain;
 	bReturnToStartPositions = parent.bReturnToStartPositions;
 	bHasGeneral = parent.bHasGeneral;
@@ -14411,7 +14418,7 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 		{
 			// Vox Deorum: a Withdraw purpose turns on the retreat scoring
 			vAssignments = TacticalAIHelpers::FindBestUnitAssignments(currentUnits, pTarget, eAggLvl, unuseableUnits, true, false, 0, flavors,
-				eSearchIntent == kSearchIntentWithdraw);
+				eSearchIntent);
 		}
 		if (vAssignments.empty())
 		{
@@ -14709,7 +14716,7 @@ void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot
 //try to find a combination of unit actions (move, attack etc) which does maximal damage to the enemy while exposing us to minimal risk
 vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	const vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions, int iSaveMovement,
-	const STacticalFlavors& flavors, bool bWithdraw, vector<STacticalSearchCandidate>* pCandidates, int iMaxCandidates)
+	const STacticalFlavors& flavors, SearchIntent eSearchIntent, vector<STacticalSearchCandidate>* pCandidates, int iMaxCandidates)
 {
 	// Vox Deorum: every search replaces the caller's ranked result, including when nothing is accepted.
 	if (pCandidates != NULL)
@@ -14820,7 +14827,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 		return result;
 
 	// Vox Deorum: the root carries the flavor weights its children score with, and the withdraw flag
-	initialPosition->initFromScratch(ePlayer, eAggLvl, pTarget, bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, searchFlavors, bWithdraw);
+	initialPosition->initFromScratch(ePlayer, eAggLvl, pTarget, bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, searchFlavors, eSearchIntent);
 
 	//the initial position absorbs all the tactical plots (up to the hard cap)
 	//in the passes below; reserve up front so the setup never reallocates.

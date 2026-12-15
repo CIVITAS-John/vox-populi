@@ -1639,8 +1639,8 @@ protected:
 	unsigned char nKilledEnemies;
 	CvPlot* pTargetPlot;
 	bool bTargetDistanceRelevant;
-	// Vox Deorum: the search runs as a Withdraw, which scores its own retreat objective
-	bool bWithdraw;
+	// Vox Deorum: the intent selects the placement and progress rules for this search
+	SearchIntent eSearchIntent;
 	// Vox Deorum: the sum of the units' final placement gains, which a Withdraw reads as its progress test
 	int iWithdrawPlacementGain;
 	// Vox Deorum: per-slot score weights in thousandths, 1000 at a neutral flavor
@@ -1711,7 +1711,7 @@ public:
 	// Vox Deorum: the trailing flavors default to neutral, which keeps native scoring unchanged, and the
 	// trailing withdraw flag defaults to false
 	void initFromScratch(PlayerTypes player, eAggressionLevel eAggLvl, CvPlot* pTarget, bool bTargetDistanceRelevant, bool bReturnToStartPositions, int iSaveMovement,
-		const STacticalFlavors& flavors = STacticalFlavors(), bool bWithdraw = false);
+		const STacticalFlavors& flavors = STacticalFlavors(), SearchIntent eSearchIntent = kSearchIntentUnknown);
 	void initFromParent(const CvTacticalPosition& parent);
 
 	//pre-allocate the plot storage up to the hard cap. only the initial
@@ -1729,7 +1729,7 @@ public:
 	bool isEarlyFinish(bool bExtraKill = false) const;
 	bool haveEnemies() const;
 	bool addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBadUnitID, int* piBestNoProgressScore = NULL);
-	bool isKillOrImprovedPosition() const;
+	bool isKillOrImprovedPosition(int iDangerReduction = 0) const;
 	void countEnemiesAndCheckVisibility();
 	void refreshVolatilePlotProperties(bool bInitial = false);
 	void dropSuperfluousUnits(int iMaxUnitsToKeep);
@@ -1803,7 +1803,7 @@ public:
 	void HealFriendlyUnit(int iUnitID, int iChange);
 	bool IsTargetToDistanceRelevant() const { return bTargetDistanceRelevant; }
 	// Vox Deorum: true when the search runs as a Withdraw
-	bool isWithdraw() const { return bWithdraw; }
+	bool isWithdraw() const { return eSearchIntent == kSearchIntentWithdraw; }
 
 	// Vox Deorum: with the air search, aircraft never get the general bonus
 	bool HasSupport(DomainTypes eDomain) const { return (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR) ? false : (eDomain == DOMAIN_SEA ? bHasAdmiral : bHasGeneral); }
@@ -2250,7 +2250,7 @@ namespace TacticalAIHelpers
 	bool FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, SearchIntent eSearchIntent);
 	vector<STacticalAssignment> FindBestUnitAssignments(const vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl,
 		set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions = false, int iSaveMovement = 0,
-		const STacticalFlavors& flavors = STacticalFlavors(), bool bWithdraw = false,
+		const STacticalFlavors& flavors = STacticalFlavors(), SearchIntent eSearchIntent = kSearchIntentUnknown,
 		vector<STacticalSearchCandidate>* pCandidates = NULL, int iMaxCandidates = 1); // Vox Deorum: neutral flavors keep native scoring, the withdraw flag defaults off, and the candidate list is an optional output seam
 	// Vox Deorum: adds an intent's default points to a resolved vector, skipping slots the operation or zone
 	// modifier sets; true when it changes RISK
