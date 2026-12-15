@@ -11,11 +11,10 @@
 #define CIV5_TACTICAL_AI_H
 
 #include "CvAStar.h"
-// Vox Deorum: the native operation state and move preparation used by enrolled armies.
+
+// Vox Deorum: operational movement, search intent and air combat.
 #include "CvAIOperation.h"
-// Vox Deorum: share the stable purpose identifiers used by tactical capture.
 #include "VoxDeorumRL/schema/SearchIntent.h"
-// Vox Deorum: the air search's interceptor state and helpers (VOX_TACTICAL_AIR_SEARCH)
 #include "CvTacticalAirSearch.h"
 
 class FDataStream;
@@ -1417,7 +1416,7 @@ public:
 			scores.insert(it, Score(id, value));
 	}
 
-	// Vox Deorum: VP64 MB1/MB2. Count the allocation even when the scores are empty.
+	// Count the allocation even when the scores are empty.
 	size_t retainedBytes() const { return scores.capacity() * sizeof(Score); }
 	// Keep storage for the next position.
 	void clear() { scores.clear(); }
@@ -1428,8 +1427,8 @@ public:
 class CvBasePosition
 {
 protected:
-	// Vox Deorum: one provisional plot value per unit, replaced in the total when the plan is complete.
-	SCoWField<TacticalPlotScores> plotScores;
+	//for final sorting (does not include intermediate moves)
+	SCoWField<TacticalPlotScores> plotScores; // not additive (only the final plot value is included in the total evaluation)
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // weighted damage and bonus plus the stored plot scores
@@ -1804,6 +1803,8 @@ public:
 	// Vox Deorum: the ATTRITION weight for hits on enemy land units on our land, in thousandths
 	int getGroundAttritionWeight() const { return nGroundAttritionWeight; }
 
+	// Vox Deorum: rank ground units and aircraft groups before applying the search cap.
+	void rankUnitGroups(vector<SUnitStats>& availableUnits_w, int iMaxUnitsToKeep, map<int, int>& bestStrikeRanks) const;
 	// Vox Deorum: the units over the cap under the air search, where aircraft groups count once and carriers stay with the cargo
 	// that depends on them. Also records the idle groups from the best strike rank of each group leader (unit ID to rank).
 	vector<SUnitStats> getUnitsToDropWithAircraft(int iMaxUnitsToKeep, const map<int, int>& bestStrikeRanks) const;
@@ -2031,7 +2032,7 @@ public:
 	// reserves the spare lists up front so they never reallocate. Every buffer sits in
 	// a slot or a spare list, and new ones are made only when the list is empty, so a list never
 	// holds more buffers than the slots have fields of its type: one plot table and three unit lists.
-	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
+	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), vp64Touched(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
 		iCapacity(iPreallocationSize), pHeldPosition(NULL)
 	{
 		spareTactPlots.reserve(iPreallocationSize);
@@ -2039,8 +2040,7 @@ public:
 	}
 	~CvTactPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
-	// Vox Deorum: VP64 MB1/MB2. Estimate the buffers kept across a player change.
-	size_t retainedBytes() const;
+	size_t vp64KeptBytes() const; // MB2 (ticket 4809): the pool's kept buffer bytes, for the cap
 	int getSizeLimit() const { return iCapacity; }
 	// Vox Deorum: a search takes at most this many positions of the pool, so the pool can be larger than the default search needs
 	void setUsableSize(int iLimit) { iSize = iLimit < iCapacity ? iLimit : iCapacity; }
@@ -2122,7 +2122,7 @@ public:
 protected:
 	int iSize; //how many the current search may use
 	int iCount; //how many are currently in use
-	int iTouched; // Vox Deorum: VP64 MB1/MB2. Slots used or peeked since the last wipe.
+	int vp64Touched; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
 	CDangerCache dangerCache; //performance optimization, unit strength calculation takes too long
@@ -2190,7 +2190,7 @@ private:
 class CvSupportPosStorage
 {
 public:
-	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
+	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), vp64Touched(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
 	~CvSupportPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -2202,7 +2202,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
-	int iTouched; // Vox Deorum: VP64 MB1/MB2. Slots used or peeked since the last wipe.
+	int vp64Touched; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 	CvSupportPosition* aPositions; //preallocated block of N positions
 
 private:
@@ -2214,7 +2214,7 @@ private:
 class CvTactAssignmentStorage
 {
 public:
-	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
+	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), vp64Touched(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
 	~CvTactAssignmentStorage() { delete[] aAssignments; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -2226,7 +2226,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
-	int iTouched; // Vox Deorum: VP64 MB1/MB2. Slots used or peeked since the last wipe.
+	int vp64Touched; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 	STacticalAssignment* aAssignments; //preallocated block of N assignments
 
 private:

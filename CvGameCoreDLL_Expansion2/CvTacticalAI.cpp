@@ -10108,16 +10108,18 @@ void CvTacticalPlot::changeAdjacentEndTurnCount(CvTacticalPosition& currentPosit
 	}
 }
 
-// Checks that friendly defenders hold every adjacent approach toward the enemy.
 bool CvTacticalPlot::hasCoverFromOtherUnits(const CvTacticalPosition& currentPosition, const SPlacementNeighbors* pNeighbors) const
 {
+	//performance optimization
 	if (getEnemyDistance() < 2)
 		return false;
 	if (getEnemyDistance() > 3)
 		return true;
 
-	const eTactPlotDomain eDomain = getPlot()->isWater() ? TD_SEA : TD_LAND;
-	const int iMyEnemyDist = getEnemyDistance(eDomain);
+	eTactPlotDomain eDomain = getPlot()->isWater() ? TD_SEA : TD_LAND;
+	int iMyEnemyDist = getEnemyDistance(eDomain);
+
+	// Vox Deorum: check only adjacent approaches, using planned coverage when available.
 	CvPlot** aNeighbors = GC.getMap().getNeighborsUnchecked(getPlot());
 	for (int i = 0; i < NUM_DIRECTION_TYPES; ++i)
 	{
@@ -10128,6 +10130,7 @@ bool CvTacticalPlot::hasCoverFromOtherUnits(const CvTacticalPosition& currentPos
 			!(pNeighbors ? (pNeighbors->iCoveredDirections & (1u << i)) != 0 : pNeighbor->isCombatEndTurn()))
 			return false;
 	}
+
 	return true;
 }
 
@@ -10389,45 +10392,15 @@ static STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTac
 	return ScorePlotForNonFightingUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore);
 }
 
-// Vox Deorum: the search shares one scope across all its branches and capture fallback.
-static const STacticalStopScope* gOperationalStops = NULL;
-
-// Vox Deorum: installs Gather's rules or clears the scope for an unrestricted search.
-STacticalStopScope::STacticalStopScope(const STacticalMovementGate* pGate)
-	: pPrevious(gOperationalStops), pGate(pGate)
-{
-	// Vox Deorum: start each search with the army as it stands now.
-	if (pGate)
-		pGate->BeginSearch();
-	gOperationalStops = pGate ? this : NULL;
-}
-
-// Vox Deorum: restores the surrounding search context.
-STacticalStopScope::~STacticalStopScope()
-{
-	gOperationalStops = pPrevious;
-}
-
-// Vox Deorum: Gather can start with embarked units beside their escorts.
-bool STacticalStopScope::UsesEmbarked()
-{
-	return gOperationalStops != NULL;
-}
-
-// Vox Deorum: filters the search's reachable plots without running a second reach search.
-bool STacticalStopScope::Allows(int iUnit, int iPlot)
-{
-	return !gOperationalStops || gOperationalStops->pGate->AllowsSearchStop(iUnit, iPlot);
-}
-
-// Vox Deorum: applies an army's water restrictions even when the destination itself is coastal.
-int STacticalStopScope::MoveFlags(const CvUnit& unit)
-{
-	return gOperationalStops ? gOperationalStops->pGate->SearchMoveFlags(unit) : 0;
-}
-
 void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount) const
 {
+	// Vox Deorum: aircraft strike, sweep or stand down from their base
+	if (unit.eMoveStrategy == MS_AIR)
+	{
+		getPreferredAssignmentsForAirUnit(unit, nMaxCount);
+		return;
+	}
+
 	//the challenge is that often a move can be good or bad depending on what our *other* units end up doing. so there are two strategies:
 	//a) return as many moves as possible and check validity at the end.
 	//b) return only "safe" moves in the sense that we dare to actually do them.
@@ -10437,13 +10410,6 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	//so we go with option B, even if it means we need to skip some daring moves.
 	//on the other hand, the daring moves may still be possible later in the sim when they are not so daring anymore.
 	//todo: try "fixup moves", meaning if a possible move is invalid, see if it can be made valid by moving another unit.
-	// Vox Deorum: aircraft strike, sweep or stand down from their base
-	if (unit.eMoveStrategy == MS_AIR)
-	{
-		getPreferredAssignmentsForAirUnit(unit, nMaxCount);
-		return;
-	}
-
 	gPossibleMoves.clear();
 	gPossibleRangedAttacks.clear();
 
@@ -10724,39 +10690,11 @@ void CvTacticalPosition::dropSuperfluousUnits(int iMaxUnitsToKeep)
 	vector<SUnitStats>& availableUnits_w = availableUnits.write();
 
 	//get the best move for each unit
-	// Vox Deorum: with the air search an aircraft group is ranked once, by its leader, and its members share the rank. The
-	// leader's best strike rank, from the same scoring, decides whether the group is idle. The search start forgets the
-	// idle groups, so every leader is scored in full here.
-	map<int, int> groupImportance;
+	// Vox Deorum: ranking changes only importance scores, so all units share one placement index.
 	map<int, int> bestStrikeRanks;
-	// Vox Deorum: the loop writes only importance scores, which the planned board doesn't read, so its records share one index
 	gTactPosStorage.holdPlacement(*this);
-	for (size_t i = 0; i < availableUnits_w.size() && iMaxUnitsToKeep>0; i++)
-	{
-		bool bAirGroup = MOD_VOX_TACTICAL_AIR_SEARCH && availableUnits_w[i].eMoveStrategy == MS_AIR;
-		if (bAirGroup && !isAirGroupLeader(availableUnits_w[i].iUnitID))
-			continue;
-
-		//this always returns at least one move
-		if (bAirGroup)
-		{
-			int iBestStrikeRank = INT_MAX;
-			getPreferredAssignmentsForAirUnit(availableUnits_w[i], 1, &iBestStrikeRank);
-			bestStrikeRanks[availableUnits_w[i].iUnitID] = iBestStrikeRank;
-		}
-		else
-			getPreferredAssignmentsForUnit(availableUnits_w[i], 1);
-		availableUnits_w[i].iImportanceScore = gPossibleMoves.empty() ? SHRT_MIN : gPossibleMoves.front().score;
-		gAssignmentStorage.reset(false);
-
-		if (bAirGroup)
-			groupImportance[availableUnits_w[i].iAirGroup] = availableUnits_w[i].iImportanceScore;
-	}
+	rankUnitGroups(availableUnits_w, iMaxUnitsToKeep, bestStrikeRanks);
 	gTactPosStorage.releasePlacement();
-	if (MOD_VOX_TACTICAL_AIR_SEARCH)
-		for (size_t i = 0; i < availableUnits_w.size(); i++)
-			if (availableUnits_w[i].eMoveStrategy == MS_AIR && !isAirGroupLeader(availableUnits_w[i].iUnitID))
-				availableUnits_w[i].iImportanceScore = groupImportance[availableUnits_w[i].iAirGroup];
 
 	//reset aggression to the original value
 	eAggression = actualLevel;
@@ -12962,8 +12900,20 @@ struct TacticalPosition_EqualRangeComparison
 
 CvTacticalPlot* CvTacticalPosition::findTactPlotMutable(int iPlotIndex)
 {
-	const unsigned char slot = findTactPlotSlot(iPlotIndex);
-	return slot != UCHAR_MAX ? &tactPlots.write()[slot] : NULL;
+	const unsigned char slot = findRootTactPlotSlot(iPlotIndex);
+	if (slot != UCHAR_MAX)
+		return &tactPlots.write()[slot];
+
+	if (iPlotIndex >= 0 && iPlotIndex < USHRT_MAX)
+	{
+		const TactPlotIndexByPlotIndex& tactPlotLookup_r = tactPlotLookup.read();
+		TactPlotIndexByPlotIndex::const_iterator it =
+			lower_bound(tactPlotLookup_r.begin(), tactPlotLookup_r.end(),
+				(unsigned short)iPlotIndex, TacticalPosition_EqualRangeComparison());
+		if (it != tactPlotLookup_r.end() && it->first == (unsigned short)iPlotIndex)
+			return &tactPlots.write()[it->second];
+	}
+	return NULL;
 }
 
 const CvTacticalPlot* CvTacticalPosition::findTactPlot(int iPlotIndex) const
@@ -15152,6 +15102,9 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	timer.EndPerfTest();
 	int durationMs = int(timer.GetDeltaInSeconds() * 1000);
 
+	// Vox Deorum: rank only when alternatives are requested. Both paths keep the first equal score.
+	size_t iNumPlans = 0;
+	vector<CvTacticalPosition*>::iterator first = completedPositions.begin();
 	if (completedPositions.empty())
 	{
 		//bad but maybe we can recover ... we should have picked BLOCKED moves for impossible units but that doesn't always happen
@@ -15160,48 +15113,43 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 		for (map<int,int>::const_iterator i = gBadUnitsCount.begin(); i != gBadUnitsCount.end(); ++i)
 			unuseableUnits.insert(i->first);
 	}
-	else
+	else if (pCandidates && iMaxCandidates > 1)
 	{
 		//good case, pick the best one
-		//need the predicate, else we compare the pointers by address!
-		//min_element returns the first of several equally good positions, same as the front after a stable sort
-		CvTacticalPosition* pBestPosition = *std::min_element(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
+		//need the predicate, else we sort the pointers by address!
+		std::stable_sort(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
+		iNumPlans = min(completedPositions.size(), (size_t)iMaxCandidates);
+	}
+	else
+	{
+		first = std::min_element(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
+		iNumPlans = 1;
+	}
+
+	for (size_t i = 0; i < iNumPlans; i++)
+	{
+		CvTacticalPosition* pBestPosition = first[i];
+		const int iScore = pBestPosition->getScoreTotal();
 
 		// Compare before support placement; a declined search leaves its participants available.
-		// Vox Deorum: Match or beat a negative rejected score, or reach 80% of a nonnegative one.
-		const double fAcceptedScore = iBestNoProgressScore < 0 ? iBestNoProgressScore : 0.8 * iBestNoProgressScore;
-		if (iBestNoProgressScore == INT_MIN || pBestPosition->getScoreTotal() >= fAcceptedScore)
+		// No progress rejection leaves no floor, and otherwise the plan must reach 80% of the highest rejected score.
+		if (iBestNoProgressScore == INT_MIN || pBestPosition->getScoreTotal() >= (iBestNoProgressScore < 0 ? iBestNoProgressScore : 0.8 * iBestNoProgressScore))
 		{
-			// Vox Deorum: rank only when asked for alternatives. Stable ordering keeps the
-			// same first-of-equals winner as the ordinary min_element path.
-			vector<CvTacticalPosition*> ranked;
-			if (pCandidates != NULL && iMaxCandidates > 1 && completedPositions.size() > 1)
+			if (pBestPosition->HasSupport(DOMAIN_LAND) || pBestPosition->HasSupport(DOMAIN_SEA) || pBestPosition->HasCitySupport())
+				TacticalAIHelpers::AddSupportMoves(*pBestPosition, ourUnits);
+			if (i == 0)
+				result = pBestPosition->getAssignments();
+			if (pCandidates != NULL)
 			{
-				ranked = completedPositions;
-				std::stable_sort(ranked.begin(), ranked.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
-			}
-			const size_t iNumPlans = ranked.empty() ? 1 : min(ranked.size(), (size_t)iMaxCandidates);
-			for (size_t i = 0; i < iNumPlans; i++)
-			{
-				CvTacticalPosition* pCandidate = ranked.empty() ? pBestPosition : ranked[i];
-				const int iScore = pCandidate->getScoreTotal();
-				if (iBestNoProgressScore != INT_MIN && iScore < fAcceptedScore)
-					break;
-
-				if (pCandidate->HasSupport(DOMAIN_LAND) || pCandidate->HasSupport(DOMAIN_SEA) || pCandidate->HasCitySupport())
-					TacticalAIHelpers::AddSupportMoves(*pCandidate, ourUnits);
-				if (i == 0)
-					result = pCandidate->getAssignments();
-				if (pCandidates != NULL)
-				{
-					pCandidates->push_back(STacticalSearchCandidate());
-					STacticalSearchCandidate& candidate = pCandidates->back();
-					candidate.iRank = (int)i + 1;
-					candidate.iScore = iScore;
-					candidate.vAssignments = pCandidate->getAssignments();
-				}
+				pCandidates->push_back(STacticalSearchCandidate());
+				STacticalSearchCandidate& candidate = pCandidates->back();
+				candidate.iRank = (int)i + 1;
+				candidate.iScore = iScore;
+				candidate.vAssignments = pBestPosition->getAssignments();
 			}
 		}
+		else
+			break;
 	}
 
 	if(GC.getLogging() && GC.getAILogging())
@@ -15778,53 +15726,43 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	return true;
 }
 
-// Vox Deorum: VP64 MB1/MB2. The tactical pool decides for all three pools on a player change.
-// Support reads the decision next and assignments clear it last.
-static bool s_bKeepTacticalBuffers = false;
+// MB1 includes the next slot because peekNext can give it spare buffers before use.
+static bool s_bVP64P3Mb2Kept = false; // set by the tactical pool's hard reset, read by the two that follow it
+template<typename T> static size_t VP64P3Bytes(const vector<T>& v) { return v.capacity() * sizeof(T); }
+static size_t VP64P3Bytes(const TacticalPlotScores& m) { return m.retainedBytes(); }
+static size_t VP64P3Bytes(const SUnitIDValueContainer& c) { return VP64P3Bytes(c.m_aExtraStorage); }
+static void VP64P3Touch(int& iTouched, int iCount, int iSize) { iTouched = std::max(iTouched, std::min(iSize, iCount + 1)); }
 
-// A rejected child can already own buffers in the next unconsumed slot.
-// Remember the largest search across soft resets until we actually wipe.
-static void RecordTouchedSlots(int& iTouched, int iCount, int iSize)
-{
-	iTouched = std::max(iTouched, std::min(iSize, iCount + 1));
-}
-
-// Count owned capacity, including empty buffers waiting for reuse.
-template<typename T> static size_t TacticalBufferBytes(const vector<T>& v)
-{
-	return v.capacity() * sizeof(T);
-}
-
-// Use the tactical pool as the estimate for all three pools, as in VP64.
-// Borrowed fields belong to another slot, so count only local storage.
-size_t CvTactPosStorage::retainedBytes() const
+// MB2 estimates retained capacity from the tactical pool for all three pools.
+size_t CvTactPosStorage::vp64KeptBytes() const
 {
 	size_t n = 0;
-	for (int i = 0; i < iTouched; i++)
+	// Vox Deorum: the search limit can shrink and wiped slots still own child lists.
+	for (int i = 0; i < iCapacity; i++)
 	{
 		const CvTacticalPosition& p = aPositions[i];
-		n += p.plotScores.localData.retainedBytes() + TacticalBufferBytes(p.assignedMoves.localData);
-		n += TacticalBufferBytes(p.freedPlots.localData) + TacticalBufferBytes(p.availableUnits.localData);
-		n += TacticalBufferBytes(p.notQuiteFinishedUnits.localData) + TacticalBufferBytes(p.finishedUnits.localData);
-		n += TacticalBufferBytes(p.tactPlotLookup.localData) + TacticalBufferBytes(p.tactPlots.localData);
-		n += TacticalBufferBytes(p.enemyPlots.localData) + TacticalBufferBytes(p.unitDamageDealt.localData.m_aExtraStorage);
+		n += VP64P3Bytes(p.plotScores.localData) + VP64P3Bytes(p.assignedMoves.localData);
+		n += VP64P3Bytes(p.freedPlots.localData) + VP64P3Bytes(p.availableUnits.localData);
+		n += VP64P3Bytes(p.notQuiteFinishedUnits.localData) + VP64P3Bytes(p.finishedUnits.localData);
+		n += VP64P3Bytes(p.tactPlotLookup.localData) + VP64P3Bytes(p.tactPlots.localData);
+		n += VP64P3Bytes(p.enemyPlots.localData) + VP64P3Bytes(p.unitDamageDealt.localData);
+		n += VP64P3Bytes(p.childPositions);
 		// Vox Deorum: include the air search's damage and interception records.
-		n += TacticalBufferBytes(p.uncertainDamage.localData.m_aExtraStorage);
-		n += TacticalBufferBytes(p.uncertainKillChance.localData.m_aExtraStorage);
-		n += TacticalBufferBytes(p.interceptorStates.localData);
-		n += TacticalBufferBytes(p.childPositions);
+		n += VP64P3Bytes(p.uncertainDamage.localData) + VP64P3Bytes(p.uncertainKillChance.localData);
+		n += VP64P3Bytes(p.interceptorStates.localData);
 	}
 	for (size_t i = 0; i < spareTactPlots.size(); i++)
-		n += TacticalBufferBytes(spareTactPlots[i]);
+		n += VP64P3Bytes(spareTactPlots[i]);
 	for (size_t i = 0; i < spareUnitLists.size(); i++)
-		n += TacticalBufferBytes(spareUnitLists[i]);
-	return n + TacticalBufferBytes(rootTactPlotSlots);
+		n += VP64P3Bytes(spareUnitLists[i]);
+	n += VP64P3Bytes(rootTactPlotSlots); // 5.5's root slot table (rebuilt by every simulation, kept between them)
+	return n;
 }
 
 // Clear search state every time, even when the next player can reuse the buffers.
 void CvTactPosStorage::reset(bool bHard)
 {
-	RecordTouchedSlots(iTouched, iCount, iSize);
+	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
 	iCount = 0;
 	attackCache.clear();
 	dangerCache.clear();
@@ -15835,42 +15773,43 @@ void CvTactPosStorage::reset(bool bHard)
 	if (!bHard)
 		return;
 
-	s_bKeepTacticalBuffers = retainedBytes() <= 16u * 1024u * 1024u;
-	if (s_bKeepTacticalBuffers)
+	const size_t nKept = vp64KeptBytes();
+	s_bVP64P3Mb2Kept = nKept <= 16u * 1024u * 1024u;
+	if (s_bVP64P3Mb2Kept)
 		return;
 
-	for (int i = 0; i < iTouched; i++)
+	for (int i = 0; i < vp64Touched; i++)
 		aPositions[i].wipe();
-	iTouched = 0;
 	spareTactPlots.clear();
 	spareUnitLists.clear();
+	vp64Touched = 0;
 }
 
 // Follow the tactical pool's decision on a player change.
 void CvSupportPosStorage::reset(bool bHard)
 {
-	RecordTouchedSlots(iTouched, iCount, iSize);
+	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
 	iCount = 0;
-	if (bHard && !s_bKeepTacticalBuffers)
+	if (bHard && !s_bVP64P3Mb2Kept)
 	{
-		for (int i = 0; i < iTouched; i++)
+		for (int i = 0; i < vp64Touched; i++)
 			aPositions[i].wipe();
-		iTouched = 0;
+		vp64Touched = 0;
 	}
 }
 
 // Finish the three-pool reset. Within a search only rewind the assignments.
 void CvTactAssignmentStorage::reset(bool bHard)
 {
-	RecordTouchedSlots(iTouched, iCount, iSize);
+	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
 	iCount = 0;
-	if (bHard && !s_bKeepTacticalBuffers)
+	if (bHard && !s_bVP64P3Mb2Kept)
 	{
-		for (int i = 0; i < iTouched; i++)
+		for (int i = 0; i < vp64Touched; i++)
 			aAssignments[i].wipe();
-		iTouched = 0;
+		vp64Touched = 0;
 	}
-	s_bKeepTacticalBuffers = false;
+	s_bVP64P3Mb2Kept = false;
 }
 
 const char* tacticalMoveNames[] =

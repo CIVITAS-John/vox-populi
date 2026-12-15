@@ -1715,6 +1715,37 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 	gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(standDown, standDown->RankScore()));
 }
 
+// Vox Deorum: score units in search order. Each aircraft group shares its leader's importance.
+// Keep the leader's strike rank separately to identify idle groups before applying the cap.
+void CvTacticalPosition::rankUnitGroups(vector<SUnitStats>& availableUnits_w, int iMaxUnitsToKeep, map<int, int>& bestStrikeRanks) const
+{
+	map<int, int> groupImportance;
+	for (size_t i = 0; i < availableUnits_w.size() && iMaxUnitsToKeep>0; i++)
+	{
+		bool bAirGroup = MOD_VOX_TACTICAL_AIR_SEARCH && availableUnits_w[i].eMoveStrategy == MS_AIR;
+		if (bAirGroup && !isAirGroupLeader(availableUnits_w[i].iUnitID))
+			continue;
+
+		if (bAirGroup)
+		{
+			int iBestStrikeRank = INT_MAX;
+			getPreferredAssignmentsForAirUnit(availableUnits_w[i], 1, &iBestStrikeRank);
+			bestStrikeRanks[availableUnits_w[i].iUnitID] = iBestStrikeRank;
+		}
+		else
+			getPreferredAssignmentsForUnit(availableUnits_w[i], 1);
+		availableUnits_w[i].iImportanceScore = gPossibleMoves.empty() ? SHRT_MIN : gPossibleMoves.front().score;
+		gAssignmentStorage.reset(false);
+
+		if (bAirGroup)
+			groupImportance[availableUnits_w[i].iAirGroup] = availableUnits_w[i].iImportanceScore;
+	}
+	if (MOD_VOX_TACTICAL_AIR_SEARCH)
+		for (size_t i = 0; i < availableUnits_w.size(); i++)
+			if (availableUnits_w[i].eMoveStrategy == MS_AIR && !isAirGroupLeader(availableUnits_w[i].iUnitID))
+				availableUnits_w[i].iImportanceScore = groupImportance[availableUnits_w[i].iAirGroup];
+}
+
 // With the air search the cap counts land and sea units and aircraft groups together, each group once, as the group
 // acts through its leader. A group that can only act after its ship moves keeps that ship, and the ship's cargo
 // goes if the ship cannot be kept. Reads the units in order of importance and returns the ones over the cap.

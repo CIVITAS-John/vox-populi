@@ -24,6 +24,43 @@
 #include "cvStopWatch.h"
 #include "LintFree.h"
 
+// Vox Deorum: the search shares one scope across all its branches and capture fallback.
+static const STacticalStopScope* gOperationalStops = NULL;
+
+// Vox Deorum: installs Gather's rules or clears the scope for an unrestricted search.
+STacticalStopScope::STacticalStopScope(const STacticalMovementGate* pGate)
+	: pPrevious(gOperationalStops), pGate(pGate)
+{
+	// Vox Deorum: start each search with the army as it stands now.
+	if (pGate)
+		pGate->BeginSearch();
+	gOperationalStops = pGate ? this : NULL;
+}
+
+// Vox Deorum: restores the surrounding search context.
+STacticalStopScope::~STacticalStopScope()
+{
+	gOperationalStops = pPrevious;
+}
+
+// Vox Deorum: Gather can start with embarked units beside their escorts.
+bool STacticalStopScope::UsesEmbarked()
+{
+	return gOperationalStops != NULL;
+}
+
+// Vox Deorum: filters the search's reachable plots without running a second reach search.
+bool STacticalStopScope::Allows(int iUnit, int iPlot)
+{
+	return !gOperationalStops || gOperationalStops->pGate->AllowsSearchStop(iUnit, iPlot);
+}
+
+// Vox Deorum: applies an army's water restrictions even when the destination itself is coastal.
+int STacticalStopScope::MoveFlags(const CvUnit& unit)
+{
+	return gOperationalStops ? gOperationalStops->pGate->SearchMoveFlags(unit) : 0;
+}
+
 namespace
 {
 	// Temporarily changes projected damage without changing random combat or native cached estimates.
