@@ -627,8 +627,9 @@ namespace
 		s_pContext->SetPlayerAndCityAILogSplit((iLog & 8) != 0);
 		ICvGame1* pGame = s_pContext->GetGame();
 		ICvGameDeals1* pDeals = pGame->GetGameDeals();
-		pDeals->CreateDeal();	// the EXE's scratch deal
-		pDeals->Destroy();
+		// Keep the two interface wrappers until shutdown. The DLL owns the scratch deal.
+		const unsigned int scratch = pDeals->CreateDeal();
+		LuaSetDeals(pDeals, pDeals->GetDeal(scratch));
 		pGame->Destroy();
 		pPre = PreGame();
 		pPre->setGameMode(static_cast<GameMode>(-1));
@@ -1126,6 +1127,7 @@ f:close()
 		p->setGameStarted(false);
 		p->Destroy();
 		ICvGame1* pGame = s_pContext->GetGame();
+		LuaSetDeals(NULL, NULL);
 		pGame->Uninit();
 		pGame->Destroy();
 		SrvSetDone(true);

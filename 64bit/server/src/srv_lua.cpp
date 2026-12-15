@@ -157,6 +157,53 @@ namespace
 		return 1;
 	}
 
+	// Standalone trade inspection. Never hand Lua a pointer into the list of active agreements.
+	ICvGameDeals1* s_pDeals = NULL;
+	ICvDeal1* s_pScratch = NULL;
+
+	// Check the player before converting the Lua number to a player enum.
+	PlayerTypes DealPlayer(lua_State* L)
+	{
+		const lua_Number player = luaL_checknumber(L, 1);
+		luaL_argcheck(L, player >= 0 && player < MAX_PLAYERS && player == (int)player, 1, "invalid player");
+		return static_cast<PlayerTypes>((int)player);
+	}
+
+	// Count current deals involving this player.
+	int LuaGetNumCurrentDeals(lua_State* L)
+	{
+		if(!s_pDeals)
+			return luaL_error(L, "game deals unavailable");
+		lua_pushinteger(L, s_pDeals->GetNumCurrentDeals(DealPlayer(L)));
+		return 1;
+	}
+
+	// Copy the player's zero-based deal into the shared scratch object.
+	int LuaLoadCurrentDeal(lua_State* L)
+	{
+		if(!s_pDeals || !s_pScratch)
+			return luaL_error(L, "game deals unavailable");
+		const PlayerTypes player = DealPlayer(L);
+		const lua_Number index = luaL_checknumber(L, 2);
+		luaL_argcheck(L, index >= 0 && index < s_pDeals->GetNumCurrentDeals(player) && index == (unsigned int)index,
+		              2, "invalid current deal index");
+		ICvDeal1* pDeal = s_pDeals->GetCurrentDeal(player, (unsigned int)index);
+		if(!pDeal)
+			return luaL_error(L, "current deal unavailable");
+		s_pScratch->CopyFrom(pDeal);
+		pDeal->Destroy();
+		return 0;
+	}
+
+	// Push the DLL's Lua deal type, with its item iterator and editing methods.
+	int LuaGetScratchDeal(lua_State* L)
+	{
+		if(!s_pUtility || !s_pScratch)
+			return luaL_error(L, "scratch deal unavailable");
+		s_pUtility->PushCvDealInstance(L, s_pScratch);
+		return 1;
+	}
+
 	// ---- database access for GameInfo, GameDefines, DB ---------------------------------------------------
 
 	void PushColumn(lua_State* L, Database::Results& r, int i)
@@ -460,6 +507,17 @@ bool LuaStartup(const wchar_t* wszLuaDll, char* szWhy, size_t cchWhy)
 
 HMODULE LuaModule() { return s_hLua; }
 lua_State* LuaMain() { return s_L; }
+// Take ownership at boot and release the wrappers before the game is uninitialized.
+void LuaSetDeals(ICvGameDeals1* pDeals, ICvDeal1* pScratch)
+{
+	if(s_pScratch)
+		s_pScratch->Destroy();
+	if(s_pDeals)
+		s_pDeals->Destroy();
+	s_pScratch = pScratch;
+	s_pDeals = pDeals;
+}
+
 void LuaSetUtility(ICvScriptSystemUtility1* pUtility) { s_pUtility = pUtility; }
 long LuaErrorCount() { return s_lErrors; }
 void LuaCountError(const char* szWhere, const char* szText)
@@ -561,6 +619,14 @@ void LuaInstallEngineTables(Database::Connection* pDb)
 	lua_setglobal(s_L, "__SrvQuery");
 	LocInstallLua(s_L);
 	LuaRunString(kEngineTablesLua, "=engine tables");
+	lua_newtable(s_L);
+	lua_pushcfunction(s_L, LuaGetNumCurrentDeals);
+	lua_setfield(s_L, -2, "GetNumCurrentDeals");
+	lua_pushcfunction(s_L, LuaLoadCurrentDeal);
+	lua_setfield(s_L, -2, "LoadCurrentDeal");
+	lua_pushcfunction(s_L, LuaGetScratchDeal);
+	lua_setfield(s_L, -2, "GetScratchDeal");
+	lua_setglobal(s_L, "UI");
 	// The DLL's libraries in the main state, as the engine registers them in its InGame state.
 	if(s_pUtility)
 	{

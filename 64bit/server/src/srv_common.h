@@ -228,6 +228,7 @@ size_t VfsIndexSize();
 bool LuaStartup(const wchar_t* wszLuaDll, char* szWhy, size_t cchWhy);
 HMODULE LuaModule();
 lua_State* LuaMain();
+void LuaSetDeals(ICvGameDeals1* pDeals, ICvDeal1* pScratch);
 void LuaSetUtility(ICvScriptSystemUtility1* pUtility);
 lua_State* LuaCreateThread(const char* szName);
 void LuaFreeThread(lua_State* L);
