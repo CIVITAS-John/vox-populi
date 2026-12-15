@@ -171,61 +171,117 @@ namespace
 		}
 	}
 
-	// __SrvQuery(sql, ...): array of row tables (column name -> value; NULL columns absent).
-	int LuaQuery(lua_State* L)
+	// Keep the statement outside the protected Lua call so even an allocation error releases it.
+	struct Query
 	{
-		const char* szSql = luaL_checkstring(L, 1);
+		Database::Results rows;
+		bool save;
+	};
+
+	// Bind the arguments and materialize the result before returning an iterator to Lua.
+	int QueryRows(lua_State* L)
+	{
+		Query& query = *static_cast<Query*>(lua_touserdata(L, -1));
+		lua_pop(L, 1);
+		Database::Results& rows = query.rows;
 		const int nArgs = lua_gettop(L);
-		Database::Results* pr = new Database::Results();
-		if(!s_pDb || !s_pDb->Execute(*pr, szSql))
+		for(int a = 1; a <= nArgs; ++a)
 		{
-			delete pr;
-			return luaL_error(L, "DB query failed: %s", szSql);
-		}
-		for(int a = 2; a <= nArgs; ++a)
-		{
+			bool bound;
 			switch(lua_type(L, a))
 			{
 			case LUA_TNUMBER:
 			{
 				const lua_Number d = lua_tonumber(L, a);
-				if(d == (lua_Number)(int)d)
-					pr->Bind(a - 1, (int)d);
+				if(d >= INT_MIN && d <= INT_MAX && d == (lua_Number)(int)d)
+					bound = rows.Bind(a, (int)d);
 				else
-					pr->Bind(a - 1, (double)d);
+					bound = rows.Bind(a, (double)d);
 				break;
 			}
-			case LUA_TBOOLEAN: pr->Bind(a - 1, lua_toboolean(L, a) ? 1 : 0); break;
-			case LUA_TSTRING: pr->Bind(a - 1, lua_tostring(L, a)); break;
-			default: pr->BindNULL(a - 1); break;
+			case LUA_TBOOLEAN: bound = rows.Bind(a, lua_toboolean(L, a) ? 1 : 0); break;
+			case LUA_TSTRING: bound = rows.Bind(a, lua_tostring(L, a)); break;
+			default: bound = rows.BindNULL(a); break;
 			}
+			if(!bound && query.save)
+				return luaL_error(L, "Save DB bind failed at parameter %d", a);
 		}
 		lua_newtable(L);
 		int iRow = 0;
-		while(pr->Step())
+		while(rows.Step())
 		{
 			lua_newtable(L);
-			const int nCols = pr->ColumnCount();
+			const int nCols = rows.ColumnCount();
 			for(int c = 0; c < nCols; ++c)
 			{
-				PushColumn(L, *pr, c);
+				PushColumn(L, rows, c);
 				if(lua_isnil(L, -1))
 				{
 					lua_pop(L, 1);
 					continue;
 				}
-				lua_setfield(L, -2, pr->ColumnName(c));
+				lua_setfield(L, -2, rows.ColumnName(c));
 			}
 			lua_rawseti(L, -2, ++iRow);
 		}
-		delete pr;
+		return 1;
+	}
+
+	// Step returns false on both completion and failure. Preserve DB.Query's existing behaviour.
+	int RunQuery(lua_State* L, Database::Connection* db, const char* sql, bool save)
+	{
+		Query query;
+		query.save = save;
+		if(!db || !db->Execute(query.rows, sql))
+			return -1;
+		lua_pushlightuserdata(L, &query);
+		if(lua_pcall(L, lua_gettop(L) - 2, 1, 0) != 0)
+			return 0;
+		const int sqliteDone = 101;
+		return !save || db->ErrorCode() == sqliteDone || db->ErrorCode() == 0 ? 1 : -1;
+	}
+
+	// A save query opens only the existing file. The DLL replaces it on reset and load.
+	int LuaQuery(lua_State* L)
+	{
+		const char* sql = luaL_checkstring(L, 1);
+		const bool save = lua_toboolean(L, lua_upvalueindex(1)) != 0;
+		lua_pushcfunction(L, QueryRows);
+		lua_insert(L, 2);
+		int result;
+		if(save)
+		{
+			Database::Connection db;
+			const std::string path = std::string(SrvCacheFolder()) + "Civ5SavedGameDatabase.db";
+			result = db.Open(path.c_str(), Database::OPEN_READWRITE) ? RunQuery(L, &db, sql, true) : -1;
+		}
+		else
+			result = RunQuery(L, s_pDb, sql, false);
+		if(result == 0)
+		{
+			lua_pushnil(L);
+			lua_insert(L, -2);
+			return 2;
+		}
+		if(result < 0)
+		{
+			lua_pushnil(L);
+			lua_pushfstring(L, "%s query failed: %s", save ? "Save DB" : "DB", sql);
+			return 2;
+		}
 		return 1;
 	}
 
 	// Engine tables, built in Lua over __SrvQuery. Iteration order: rowid (SELECT * without ORDER BY).
 	const char* kEngineTablesLua = R"LUA(
-local Query = __SrvQuery
+local assert = assert
+local function checked(query)
+	return function(...) return assert(query(...)) end
+end
+local Query = checked(__SrvQuery)
 __SrvQuery = nil
+local SaveQuery = checked(__SrvSaveQuery)
+__SrvSaveQuery = nil
 local rawget, rawset, setmetatable, type, pairs, ipairs, tostring, error = rawget, rawset, setmetatable, type, pairs, ipairs, tostring, error
 
 local function rowsIterator(rows)
@@ -291,6 +347,18 @@ function DB.CreateQuery(sql) return function(...) return rowsIterator(Query(sql,
 
 MapModData = {}
 Modding = {
+	OpenSaveData = function()
+		return {
+			Query = function(sql, ...) return rowsIterator(SaveQuery(sql, ...)) end,
+			GetValue = function(name)
+				local row = SaveQuery("SELECT Value FROM SimpleValues WHERE Name = ?", name)[1]
+				if row then return row.Value end
+			end,
+			SetValue = function(name, value)
+				SaveQuery("INSERT OR REPLACE INTO SimpleValues(Name, Value) VALUES (?, ?)", name, value)
+			end,
+		}
+	end,
 	GetActivatedMods = function() return {} end,
 	GetActivatedModEntryPoints = function() return function() return nil end end,
 	IsModActive = function() return false end,
@@ -557,8 +625,12 @@ void LuaHideDebug()
 void LuaInstallEngineTables(Database::Connection* pDb)
 {
 	s_pDb = pDb;
-	lua_pushcfunction(s_L, LuaQuery);
+	lua_pushboolean(s_L, 0);
+	lua_pushcclosure(s_L, LuaQuery, 1);
 	lua_setglobal(s_L, "__SrvQuery");
+	lua_pushboolean(s_L, 1);
+	lua_pushcclosure(s_L, LuaQuery, 1);
+	lua_setglobal(s_L, "__SrvSaveQuery");
 	LocInstallLua(s_L);
 	LuaRunString(kEngineTablesLua, "=engine tables");
 	// The DLL's libraries in the main state, as the engine registers them in its InGame state.
