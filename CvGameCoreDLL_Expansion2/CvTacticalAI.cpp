@@ -4879,6 +4879,77 @@ bool CvTacticalAI::FindParatroopersWithinStrikingDistance(CvPlot* pTarget, bool 
 	return m_CurrentMoveUnits.size()>0;
 }
 
+// Adapted from VP64 A5. Only reject units that must follow revealed land to the target.
+static bool NeedsLandPath(const CvUnit* pUnit, int iFlags)
+{
+	if (pUnit->getDomainType() != DOMAIN_LAND)
+		return false;
+	if (pUnit->canMoveAllTerrain() || pUnit->IsEmbarkDeepWater() || pUnit->isConvertUnit() || pUnit->isCargo() || pUnit->getUnitInfo().IsCanChangePort())
+		return false;
+	if (pUnit->isHuman(ISHUMAN_AI_UNITS) || pUnit->AI_getUnitAIType() == UNITAI_EXPLORE)
+		return false;
+	if (iFlags & CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED)
+		return false;
+	if (!(iFlags & CvUnit::MOVEFLAG_NO_EMBARK) && pUnit->CanEverEmbark())
+		return false;
+	if (!pUnit->plot()->isRevealed(pUnit->getTeam()) || pUnit->plot()->needsEmbarkation(NULL))
+		return false;
+	return true;
+}
+
+// Transfers can cross disconnected areas, including transfers allowed by Lua.
+static bool CanTransferBetweenAreas(TeamTypes eTeam)
+{
+	if (MOD_EVENTS_AIRLIFT || MOD_EVENTS_SEALIFT || MOD_EVENTS_CITY_AIRLIFT || MOD_EVENTS_CITY_SEALIFT)
+		return true;
+	for (int iI = 0; iI < GC.getNumImprovementInfos(); iI++)
+	{
+		CvImprovementEntry* pkEntry = GC.getImprovementInfo((ImprovementTypes)iI);
+		if (pkEntry && pkEntry->IsAllowsAirliftFrom())
+			return true;
+	}
+	for (int iP = 0; iP < MAX_PLAYERS; iP++)
+	{
+		CvPlayer& kLoopPlayer = GET_PLAYER((PlayerTypes)iP);
+		if (!kLoopPlayer.isAlive() || kLoopPlayer.getTeam() != eTeam)
+			continue;
+		int iLoop = 0;
+		for (CvCity* pCity = kLoopPlayer.firstCity(&iLoop); pCity != NULL; pCity = kLoopPlayer.nextCity(&iLoop))
+			if (pCity->CanAirlift() || pCity->CanSealift())
+				return true;
+	}
+	return false;
+}
+
+// Grow one reverse search as far as each candidate needs. Only a disconnected
+// candidate requires visiting the entire reachable area. Seed the ring for approximate paths.
+static bool HasHarassApproach(const CvPlot* target, TeamTypes team, int start, vector<char>& seen, vector<int>& queue, size_t& next)
+{
+	CvMap& world = GC.getMap();
+	if (seen.empty())
+	{
+		seen.assign(world.numPlots(), 0);
+		seen[target->GetPlotIndex()] = 1;
+		queue.push_back(target->GetPlotIndex());
+	}
+	while (!seen[start] && next < queue.size())
+	{
+		const bool seedRing = next == 0;
+		CvPlot** neighbors = world.getNeighborsUnchecked(queue[next++]);
+		for (int dir = 0; dir < NUM_DIRECTION_TYPES; ++dir)
+		{
+			CvPlot* plot = neighbors[dir];
+			if (!plot || seen[plot->GetPlotIndex()])
+				continue;
+			if (!seedRing && (!plot->isRevealed(team) || plot->needsEmbarkation(NULL)))
+				continue;
+			seen[plot->GetPlotIndex()] = 1;
+			queue.push_back(plot->GetPlotIndex());
+		}
+	}
+	return seen[start] != 0;
+}
+
 // Candidate for a harassment move. Its cost is measured in turns; lower is better.
 struct SHarassCandidate
 {
@@ -4988,6 +5059,11 @@ bool CvTacticalAI::FindUnitsForHarassing(CvPlot* pTarget, int iNumTurnsAway, int
 	// The estimate decides which units are worth a real path search.
 	std::sort(candidates.begin(), candidates.end(), SHarassCostOrder());
 
+	// Build at most one reachability mask for this target.
+	vector<char> reachable;
+	vector<int> frontier;
+	size_t next = 0;
+	bool checkLand = true;
 	vector<SHarassCandidate> accepted;
 	bool bEnemyAtTarget = pTarget->isEnemyUnit(m_pPlayer->GetID(), true, true);
 	for (size_t i = 0; i < candidates.size() && (int)accepted.size() < 2 * iMaxNumUnits; i++)
@@ -5004,6 +5080,21 @@ bool CvTacticalAI::FindUnitsForHarassing(CvPlot* pTarget, int iNumTurnsAway, int
 			iFlags |= CvUnit::MOVEFLAG_APPROX_TARGET_RING1 | CvUnit::MOVEFLAG_APPROX_TARGET_NATIVE_DOMAIN;
 		if (bMustHaveMovesLeft)
 			iFlags |= CvUnit::MOVEFLAG_TURN_END_IS_NEXT_TURN;
+
+		if (checkLand && NeedsLandPath(pLoopUnit, iFlags) &&
+			pLoopUnit->GetTurnsToReachTargetEstimate(pTarget, iFlags, iNumTurnsAway) < 0)
+		{
+			if (reachable.empty())
+				checkLand = !CanTransferBetweenAreas(m_pPlayer->getTeam());
+			if (checkLand && !HasHarassApproach(pTarget, m_pPlayer->getTeam(), pLoopUnit->plot()->GetPlotIndex(), reachable, frontier, next))
+			{
+#if defined(VPDEBUG)
+				ASSERT(pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway) > iNumTurnsAway,
+					"Skipped a reachable harassment target");
+#endif
+				continue;
+			}
+		}
 
 		int iTurnsCalculated = pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway);
 		if (iTurnsCalculated <= iNumTurnsAway)
@@ -7301,15 +7392,12 @@ void CvBasePosition::UpdateScore(int iUnitId, int iPlotScore, int iOldPlotScore,
 	iBonusScore += iBonusScore_;
 	iTotalScore += (iDamageDelta_ + iBonusScore_) * 10;
 
-	const map<int, short>& plotScores_r = plotScores.read();
-
-	map<int, short>::const_iterator it = plotScores_r.find(iUnitId);
-	short sPreviousPlotScore = it != plotScores_r.end() ? it->second : 0;
+	const short sPreviousPlotScore = plotScores.read().get(iUnitId);
 	iScoreOverParent -= sPreviousPlotScore;
 	if (iPlotScore != sPreviousPlotScore)
 	{
 		short sNewPlotScore = static_cast<short>(iPlotScore);
-		plotScores.write()[iUnitId] = sNewPlotScore;
+		plotScores.write().set(iUnitId, sNewPlotScore);
 		iTotalScore += sNewPlotScore - sPreviousPlotScore;
 	}
 }
@@ -12048,6 +12136,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	finishedUnits.clear();
 	finalCombatPositionUnits.clear();
 	plotScores.clear();
+	plotScores.write().reserve(ourUnits.size());
 	supportGroupEnds.clear();
 
 	vector<SUnitStats>& finalCombatPositionUnits_w = finalCombatPositionUnits.write();
@@ -12688,7 +12777,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	//in the passes below; reserve up front so the setup never reallocates.
 	//under address-space exhaustion the reallocation copy is exactly what
 	//fails (see issue #13254). child positions inherit the same capacity.
-	initialPosition->reservePlotStorage();
+	initialPosition->reservePlotStorage(vUnits.size());
 
 	//first pass: make sure there are no duplicates and other invalid inputs
 	vector<const CvUnit*> ourUnits;
