@@ -329,11 +329,12 @@ jobs:
 
       # Civ 5 only ships the VC9 runtime. A DLL linked against a newer MSVC runtime builds
       # fine and then fails to load in the game. The list is what the gamecore imports today.
+      # WS2_32 (Winsock, for the optional loopback TCP link) ships with Windows and with Wine.
       - name: Check DLL imports
         run: |
           $allowed = 'ADVAPI32.dll', 'CvGameDatabaseWin32Final Release.dll', 'CvLocalizationWin32Final Release.dll',
                      'dbghelp.dll', 'KERNEL32.dll', 'lua51_Win32.dll', 'MSVCP90.dll', 'MSVCR90.dll',
-                     'ole32.dll', 'PSAPI.DLL', 'USER32.dll', 'WINMM.dll'
+                     'ole32.dll', 'PSAPI.DLL', 'USER32.dll', 'WINMM.dll', 'WS2_32.dll'
           $dll = 'clang-output\${{ matrix.config }}\CvGameCore_Expansion2.dll'
           $imports = llvm-readobj --coff-imports $dll | Select-String '^\s*Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
           if ($LASTEXITCODE -ne 0 -or !$imports) { echo "::error::Could not read imports for $dll"; exit 1 }

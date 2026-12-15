@@ -144,11 +144,54 @@ private:
 	// Vox Deorum: Safe logging with SEH to avoid C2712 error
 	static void SafeLogMessage(FILogFile* pLog, const char* message);
 
-	// Named Pipe server thread function
+	// Named Pipe server thread function. Vox Deorum: runs the loopback TCP listener
+	// instead when VOX_DEORUM_TCP_PORT is set.
 	static DWORD WINAPI NamedPipeServerThread(LPVOID lpParam);
-	
-	// Handle a single client connection
-	void HandleClientConnection(HANDLE hPipe);
+
+	// Vox Deorum: One bridge connection on either transport. The pipe uses hPipe; TCP uses
+	// the sockets (held as UINT_PTR so this header needs no Winsock include). The framing
+	// buffer and the partly sent TCP frame belong to the connection, so nothing leaks
+	// into the next one.
+	struct ClientChannel
+	{
+		HANDLE hPipe;                 // Named pipe, or INVALID_HANDLE_VALUE on TCP
+		UINT_PTR uiSocket;            // TCP client socket, or ~0 on the pipe
+		UINT_PTR uiListener;          // TCP listener, polled to refuse extra clients
+		std::string strReceive;       // Received bytes not yet split into frames
+		std::string strPendingWrite;  // TCP: framed message being sent
+		size_t uiPendingOffset;       // TCP: bytes of strPendingWrite already sent
+		bool bMoreOutput;             // TCP: write budget ran out with output left to send
+
+		ClientChannel();
+	};
+
+	// Vox Deorum: Shared client loop for both transports: output, framing, queues.
+	void RunClientLoop(ClientChannel& kChannel);
+
+	// Vox Deorum: Shared teardown after a client leaves (paused players, production mode, cooldown).
+	// On TCP it also drops every message still queued from that client.
+	void EndClientConnection();
+
+	// Vox Deorum: On TCP, whether a message read while connection lConnection was current may
+	// still act. True on the pipe. Call with m_csPausedPlayers held to make the answer stick.
+	bool IsCurrentConnection(LONG lConnection) const;
+
+	// Vox Deorum: Move up to iMaxFrames complete frames from the buffer to the incoming queue.
+	int QueueBufferedFrames(std::string& strBuffer, int iMaxFrames);
+
+	// Vox Deorum: Transport-specific steps of the client loop.
+	// ReadClient returns bytes read, 0 when nothing is waiting, or -1 once the client is gone.
+	int ReadClient(ClientChannel& kChannel, char* pBuffer, int iCapacity);
+	// WriteClientOutput returns false once the client is gone.
+	bool WriteClientOutput(ClientChannel& kChannel);
+	// WaitForClient idles up to dwMs, waking early on TCP when the socket is ready.
+	void WaitForClient(ClientChannel& kChannel, DWORD dwMs);
+
+	// Vox Deorum: Loopback TCP listener on 127.0.0.1:iPort, paired by instance name.
+	void RunTcpServer(int iPort, const std::string& strInstance);
+	// Check the bridge's connection_hello and answer it. Returns true once paired, with
+	// any bytes that followed the hello in strLeftover.
+	bool PairTcpClient(UINT_PTR uiSocket, int iPort, const std::string& strInstance, std::string& strLeftover);
 
 	// Queue management methods
 	// Returns the length of the outgoing queue after adding the message
@@ -157,7 +200,8 @@ private:
 	
 	// Message routing and handling. Returns false when bUiPolicy declined the message
 	// rather than handling it, meaning the caller must hand it back to the queue.
-	bool RouteMessage(const std::string& messageJson, bool bUiPolicy);
+	// lConnection is the connection counter when the message left the queue.
+	bool RouteMessage(const std::string& messageJson, bool bUiPolicy, LONG lConnection);
 
 	// Vox Deorum: Which pump asked for a drain. The caller settles two separate questions:
 	// whether this drain may nest inside another, and which message types it may route.
@@ -254,6 +298,7 @@ private:
 	volatile LONG m_lConnectionCounter;
 	volatile bool m_bClientConnected;
 	volatile bool m_bShutdownRequested;
+	volatile bool m_bTcpTransport;  // Vox Deorum: set once when the TCP listener starts
 
 	// Vox Deorum: List of paused players
 	std::set<int> m_pausedPlayers;

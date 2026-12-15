@@ -20,6 +20,8 @@ Opens an IPC channel that exposes the game's internal state to external services
 #include <climits>
 #include <algorithm>
 #include <psapi.h>
+// Vox Deorum: Winsock for the optional loopback TCP transport (ws2_32 ships with Windows and Wine)
+#include <winsock2.h>
 
 // Note: Buffer allocation moved to Setup() to avoid unnecessary memory usage when IPC is disabled
 
@@ -111,6 +113,7 @@ CvConnectionService::CvConnectionService()
 	, m_lConnectionCounter(0)
 	, m_bClientConnected(false)
 	, m_bShutdownRequested(false)
+	, m_bTcpTransport(false)
 	, m_uiNextCallId(1)
 	, m_iProcessingDepth(0)  // Vox Deorum: reentrancy guard for ProcessMessages
 	, m_bUiDrainPolicy(false)  // Vox Deorum: set by whichever drain is outermost
@@ -523,6 +526,148 @@ FILogFile* CvConnectionService::GetPipeLogFile()
 	return LOGFILEMGR.GetLog("connection-pipe.log", FILogFile::kDontTimeStamp);
 }
 
+// Vox Deorum: Frame delimiter shared by both transports
+static const char* const s_szFrameDelimiter = "!@#$%^!";
+static const size_t s_uiFrameDelimiterLength = 7;
+
+// Vox Deorum: Loopback TCP settings
+static const DWORD s_dwPairingTimeoutMs = 5000;     // A bridge must send its hello within this
+static const DWORD s_dwBindRetryMs = 5000;          // Retry a failed bind this often
+static const DWORD s_dwBindLogRepeatMs = 60000;     // Repeat the bind error this often while it lasts
+static const size_t s_uiTcpChunkSize = 32768;       // Largest single send
+static const size_t s_uiTcpWriteBudget = 262144;    // Bytes sent per pass before servicing reads
+static const size_t s_uiMaxHelloBytes = 65536;      // A hello longer than this is malformed
+static const UINT_PTR s_uiNoSocket = (UINT_PTR)INVALID_SOCKET;
+
+// Vox Deorum: Parse VOX_DEORUM_TCP_PORT. Only 1 to 65535 in plain digits, with no sign,
+// spaces or leading zero, is valid. The bridge's gamepipe_TCP_PORT follows the same rule.
+static bool ParseTcpPort(const char* szValue, int& iPort)
+{
+	if (szValue == NULL || *szValue == '0' || *szValue == '\0' || strlen(szValue) > 5)
+	{
+		return false;
+	}
+	int iValue = 0;
+	for (const char* p = szValue; *p != '\0'; ++p)
+	{
+		if (*p < '0' || *p > '9')
+		{
+			return false;
+		}
+		iValue = iValue * 10 + (*p - '0');
+	}
+	if (iValue < 1 || iValue > 65535)
+	{
+		return false;
+	}
+	iPort = iValue;
+	return true;
+}
+
+// Vox Deorum: Serialize one pairing reply as a framed message.
+static std::string BuildPairingReply(const char* szType, const std::string& strInstance, const char* szReason)
+{
+	DynamicJsonDocument kDoc(1024 + strInstance.size() * 2);
+	kDoc["type"] = szType;
+	if (szReason != NULL)
+	{
+		kDoc["reason"] = szReason;
+	}
+	kDoc["instance"] = strInstance.c_str();
+	std::string strReply;
+	serializeJson(kDoc, strReply);
+	strReply += s_szFrameDelimiter;
+	return strReply;
+}
+
+// Vox Deorum: Send a short reply in full on a nonblocking socket, waiting for writability
+// up to the deadline. Used only during pairing, before the client loop owns the socket.
+static bool SendAllBefore(SOCKET kSocket, const std::string& strData, DWORD dwStart, DWORD dwTimeoutMs)
+{
+	size_t uiSent = 0;
+	while (uiSent < strData.size())
+	{
+		int iSent = send(kSocket, strData.c_str() + uiSent, (int)(strData.size() - uiSent), 0);
+		if (iSent != SOCKET_ERROR)
+		{
+			uiSent += (size_t)iSent;
+			continue;
+		}
+		if (WSAGetLastError() != WSAEWOULDBLOCK || GetTickCount() - dwStart >= dwTimeoutMs)
+		{
+			return false;
+		}
+		fd_set kWrite;
+		FD_ZERO(&kWrite);
+		FD_SET(kSocket, &kWrite);
+		timeval kWait = { 0, 50000 };
+		select(0, NULL, &kWrite, NULL, &kWait);
+	}
+	return true;
+}
+
+// Vox Deorum: Accept and close every connection waiting on the listener, so a second
+// bridge cannot take over the game's one client slot.
+static int RefuseWaitingClients(SOCKET kListener)
+{
+	int iRefused = 0;
+	for (;;)
+	{
+		SOCKET kExtra = accept(kListener, NULL, NULL);
+		if (kExtra == INVALID_SOCKET)
+		{
+			return iRefused;
+		}
+		closesocket(kExtra);
+		++iRefused;
+	}
+}
+
+// Vox Deorum: Open a nonblocking listener on 127.0.0.1:iPort. Returns INVALID_SOCKET and
+// the Winsock error code on failure.
+static SOCKET OpenTcpListener(int iPort, int& iError)
+{
+	iError = 0;
+	SOCKET kListener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (kListener == INVALID_SOCKET)
+	{
+		iError = WSAGetLastError();
+		return INVALID_SOCKET;
+	}
+
+	// Exclusive where the platform supports it, so another program cannot bind the same
+	// port on top of ours. Wine may not implement the option, which is not an error.
+	BOOL bExclusive = TRUE;
+	setsockopt(kListener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&bExclusive, sizeof(bExclusive));
+
+	sockaddr_in kAddress;
+	memset(&kAddress, 0, sizeof(kAddress));
+	kAddress.sin_family = AF_INET;
+	kAddress.sin_port = htons((u_short)iPort);
+	kAddress.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+	u_long ulNonBlocking = 1;
+	if (bind(kListener, (const sockaddr*)&kAddress, sizeof(kAddress)) == SOCKET_ERROR
+		|| listen(kListener, 4) == SOCKET_ERROR
+		|| ioctlsocket(kListener, FIONBIO, &ulNonBlocking) == SOCKET_ERROR)
+	{
+		iError = WSAGetLastError();
+		closesocket(kListener);
+		return INVALID_SOCKET;
+	}
+	return kListener;
+}
+
+CvConnectionService::ClientChannel::ClientChannel()
+	: hPipe(INVALID_HANDLE_VALUE)
+	, uiSocket(s_uiNoSocket)
+	, uiListener(s_uiNoSocket)
+	, uiPendingOffset(0)
+	, bMoreOutput(false)
+{
+	strReceive.reserve(262144);
+}
+
 // Named Pipe server thread function
 DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 {
@@ -534,7 +679,29 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 	const char* basePipeName = envPipeName ? envPipeName : "vox-deorum-bridge";
 	sprintf_s(pipeNameBuffer, sizeof(pipeNameBuffer), "\\\\.\\pipe\\tmp-app.%s", basePipeName);
 	const char* pipeName = pipeNameBuffer;
-	
+
+	// Vox Deorum: VOX_DEORUM_TCP_PORT switches to loopback TCP, with the pipe name as the
+	// instance name the bridge must present. A bad value opens no channel rather than
+	// silently falling back to the pipe.
+	const char* envTcpPort = getenv("VOX_DEORUM_TCP_PORT");
+	if (envTcpPort != NULL && *envTcpPort != '\0')
+	{
+		int iPort = 0;
+		if (ParseTcpPort(envTcpPort, iPort))
+		{
+			pService->RunTcpServer(iPort, basePipeName);
+		}
+		else
+		{
+			std::stringstream ss;
+			ss << "NamedPipeServerThread - Invalid VOX_DEORUM_TCP_PORT \"" << envTcpPort
+			   << "\": expected a whole number from 1 to 65535. No connection channel is open.";
+			pService->Log(LOG_ERROR, ss.str().c_str());
+		}
+		pService->Log(LOG_INFO, "NamedPipeServerThread - Thread exiting");
+		return 0;
+	}
+
 	while (!pService->m_bShutdownRequested)
 	{
 		// Create the Named Pipe
@@ -549,7 +716,7 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 			262144,                      // input buffer size
 			0,                         // client time-out
 			NULL);                     // default security attributes
-		
+
 		if (hPipe == INVALID_HANDLE_VALUE)
 		{
 			std::stringstream ss;
@@ -558,17 +725,17 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 			Sleep(50); // Wait before retrying
 			continue;
 		}
-		
+
 		pService->m_hPipe = hPipe;
 		pService->Log(LOG_INFO, "NamedPipeServerThread - Named Pipe created, waiting for client connection");
-		
+
 		// Wait for client to connect (non-blocking mode)
 		BOOL waitingForClient = true;
 		while (waitingForClient && !pService->m_bShutdownRequested)
 		{
 			BOOL connected = ConnectNamedPipe(hPipe, NULL);
 			DWORD error = GetLastError();
-			
+
 			if (connected || error == ERROR_PIPE_CONNECTED)
 			{
 				// Client successfully connected
@@ -593,11 +760,11 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 				CloseHandle(hPipe);
 				pService->m_hPipe = INVALID_HANDLE_VALUE;
 				waitingForClient = false;
-				
+
 				break; // Exit the inner loop to create a new pipe
 			}
 		}
-		
+
 		// Check if we should continue (client connected) or retry (error or shutdown)
 		if (pService->m_bShutdownRequested || pService->m_hPipe == INVALID_HANDLE_VALUE)
 		{
@@ -608,254 +775,621 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 			}
 			continue;
 		}
-		
+
 		// Advance the counter before publishing the new connection.
 		InterlockedIncrement(&pService->m_lConnectionCounter);
 		pService->m_bClientConnected = true;
 		pService->Log(LOG_INFO, "NamedPipeServerThread - Bridge Service connected");
-		
-		// Handle the client connection
-		pService->HandleClientConnection(hPipe);
-		
-		// Client disconnected
-		pService->m_bClientConnected = false;
-		pService->Log(LOG_INFO, "NamedPipeServerThread - Bridge Service disconnected");
 
-		// Vox Deorum: Clear paused players list and reset production mode when pipe disconnects
-		EnterCriticalSection(&pService->m_csPausedPlayers);
-		pService->m_pausedPlayers.clear();
-		LeaveCriticalSection(&pService->m_csPausedPlayers);
-		pService->m_bAICooldownActive = false;
-		pService->m_bProductionMode = false;
-		
+		// Handle the client connection
+		ClientChannel kChannel;
+		kChannel.hPipe = hPipe;
+		pService->RunClientLoop(kChannel);
+
+		// Client disconnected
+		pService->EndClientConnection();
+
 		// Cleanup
 		if (pService->m_hPipe != INVALID_HANDLE_VALUE) {
 			DisconnectNamedPipe(hPipe);
 			CloseHandle(hPipe);
 			pService->m_hPipe = INVALID_HANDLE_VALUE;
 		}
-		
+
 		// Small delay before accepting new connection
 		if (!pService->m_bShutdownRequested)
 		{
 			Sleep(50);
 		}
 	}
-	
+
 	pService->Log(LOG_INFO, "NamedPipeServerThread - Thread exiting");
 	return 0;
 }
 
-// Handle a single client connection
-void CvConnectionService::HandleClientConnection(HANDLE hPipe)
+// Vox Deorum: Shared teardown after a client leaves, on either transport. A bridge that
+// crashed mid-turn must not leave players paused or production mode on.
+void CvConnectionService::EndClientConnection()
 {
-	// Define chunk size for message splitting (32KB chunks)
-	const size_t OUTGOING_CHUNK_SIZE = 32768;
+	m_bClientConnected = false;
+	Log(LOG_INFO, "NamedPipeServerThread - Bridge Service disconnected");
 
-	// Dynamic message buffer to avoid repeated allocations
-	std::string messageBuffer;
-	messageBuffer.reserve(262144); // Reserve initial capacity
-
-	// Temporary read buffer for pipe operations
-	char readBuffer[262144];
-	DWORD bytesRead, bytesWritten;
-	
-	while (m_bClientConnected && !m_bShutdownRequested)
+	// Vox Deorum: On TCP nothing the departed bridge sent may act after this point. Its
+	// frames still in the queue go now; one a drain already took is stopped in
+	// RouteMessage by IsCurrentConnection. The pipe keeps its existing behavior.
+	if (m_bTcpTransport)
 	{
-		// Send ALL queued outgoing messages
-		bool hasOutgoingMessages = true;
-		while (hasOutgoingMessages && m_bClientConnected && !m_bShutdownRequested)
+		EnterCriticalSection(&m_csIncoming);
+		size_t uiDropped = m_incomingQueue.size();
+		while (!m_incomingQueue.empty())
 		{
-			std::string outgoingMessage;
-			if (DequeueOutgoingMessage(outgoingMessage))
-			{
-				// Add delimiter to the message
-				outgoingMessage += "!@#$%^!";
-
-				// Send the message in chunks if it's too large
-				size_t messageLength = outgoingMessage.length();
-				size_t bytesSent = 0;
-				BOOL success = TRUE;
-
-				while (bytesSent < messageLength && success)
-				{
-					// Calculate chunk size (don't exceed CHUNK_SIZE)
-					size_t chunkSize = std::min(OUTGOING_CHUNK_SIZE, messageLength - bytesSent);
-
-					// Send the chunk
-					success = WriteFile(
-						hPipe,
-						outgoingMessage.c_str() + bytesSent,
-						(DWORD)chunkSize,
-						&bytesWritten,
-						NULL);
-
-					if (success)
-					{
-						bytesSent += bytesWritten;
-					}
-				}
-
-				if (!success)
-				{
-					DWORD error = GetLastError();
-
-					// If pipe is busy, put the message back and break inner loop
-					if (error == ERROR_PIPE_BUSY || error == ERROR_NO_DATA)
-					{
-						// Re-queue the message at the front (this is a limitation of std::queue)
-						// For now, we'll just log and skip
-						std::stringstream ss;
-						ss << "HandleClientConnection - Pipe busy, will retry later. Error: " << error;
-						Log(LOG_WARNING, ss.str().c_str());
-						hasOutgoingMessages = false;
-					}
-					else
-					{
-						std::stringstream ss;
-						ss << "HandleClientConnection - Failed to send outgoing message, error: " << error;
-						Log(LOG_ERROR, ss.str().c_str());
-						break; // Break from inner loop on serious error
-					}
-				}
-				else
-				{
-					std::stringstream ss;
-					ss << "HandleClientConnection - Sent outgoing message: " << outgoingMessage;
-					Log(LOG_DEBUG, ss.str().c_str());
-				}
-			}
-			else
-			{
-				// No more messages to send
-				hasOutgoingMessages = false;
-			}
+			m_incomingQueue.pop();
 		}
-		
-		// Flush the pipe after sending all messages to ensure the client receives the data
-		if (m_bClientConnected && !m_bShutdownRequested)
-		{
-			FlushFileBuffers(hPipe);
-		}
-		
-		// Read and process messages from client (non-blocking)
-		bool hasIncomingData = true;
-		int messagesProcessed = 0;
-		const int maxMessagesPerIteration = 100; // Prevent processing too many messages at once
-		const std::string delimiter = "!@#$%^!";
-		
-		while (hasIncomingData && messagesProcessed < maxMessagesPerIteration && m_bClientConnected && !m_bShutdownRequested)
-		{
-			// Try to read data from pipe
-			BOOL success = ReadFile(
-				hPipe,
-				readBuffer,
-				sizeof(readBuffer) - 1,
-				&bytesRead,
-				NULL);
-			
-			if (!success)
-			{
-				DWORD error = GetLastError();
-				
-				// If no data available, we've read everything
-				if (error == ERROR_NO_DATA)
-				{
-					hasIncomingData = false;
-				}
-				// Handle actual errors
-				else if (error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED)
-				{
-					Log(LOG_INFO, "HandleClientConnection - Client disconnected");
-					return; // Break from main loop
-				}
-				else
-				{
-					std::stringstream ss;
-					ss << "HandleClientConnection - ReadFile failed, error: " << error;
-					Log(LOG_ERROR, ss.str().c_str());
-					return; // Break from main loop
-				}
-			}
-			else if (bytesRead == 0)
-			{
-				// No data read, we've read everything
-				hasIncomingData = false;
-			}
-			else
-			{
-				// Successfully read data
-				// Null-terminate the received data
-				readBuffer[bytesRead] = '\0';
-				
-				// Append to message buffer
-				messageBuffer.append(readBuffer, bytesRead);
-				
-				// Process complete messages from the buffer immediately
-				size_t pos = 0;
-				while ((pos = messageBuffer.find(delimiter)) != std::string::npos)
-				{
-					// Extract the message
-					std::string singleMessage = messageBuffer.substr(0, pos);
-					
-					// Only queue non-empty messages
-					if (!singleMessage.empty())
-					{
-						// Lock the incoming queue critical section
-						EnterCriticalSection(&m_csIncoming);
-						m_incomingQueue.push(singleMessage);
-						LeaveCriticalSection(&m_csIncoming);
-						
-						// Log the queuing action
-						std::stringstream ss;
-						ss << "HandleClientConnection - Queued message: " << singleMessage;
-						Log(LOG_DEBUG, ss.str().c_str());
-						
-						messagesProcessed++;
-					}
-					
-					// Remove the processed message and delimiter from buffer
-					messageBuffer.erase(0, pos + delimiter.length());
-					
-					// Break if we've processed enough messages
-					if (messagesProcessed >= maxMessagesPerIteration)
-					{
-						hasIncomingData = false; // Stop reading for this iteration
-						Log(LOG_WARNING, "HandleClientConnection - Reached max messages per iteration limit");
-						break;
-					}
-				}
-				
-				// Continue reading more data if we haven't hit the limit
-			}
-		}
-		
-		// Check if buffer is getting too large (prevent memory issues)
-		if (messageBuffer.size() > 10485760) // 10MB limit for incomplete messages
+		LeaveCriticalSection(&m_csIncoming);
+		if (uiDropped > 0)
 		{
 			std::stringstream ss;
-			ss << "HandleClientConnection - Message buffer too large (" << messageBuffer.size() 
-			   << " bytes), clearing to prevent memory issues";
-			Log(LOG_WARNING, ss.str().c_str());
-			messageBuffer.clear();
-			messageBuffer.reserve(262144); // Re-reserve standard capacity
-		}
-		
-		// Small delay only if we didn't process many messages / we need to handle incoming messages.
-		if (messagesProcessed < 3 && !hasIncomingData)
-		{
-			Sleep(20); // Small delay to avoid busy waiting when idle
+			ss << "EndClientConnection - Dropped " << uiDropped << " queued message(s) from the closed TCP connection";
+			Log(LOG_INFO, ss.str().c_str());
 		}
 	}
-	
-	// Log any remaining data in buffer when disconnecting
-	if (!messageBuffer.empty())
+
+	// Vox Deorum: Clear paused players list and reset production mode when the client disconnects.
+	// Done under m_csPausedPlayers so a pause or production change routed from the old
+	// TCP connection either lands before this clear or sees the client gone and is dropped.
+	EnterCriticalSection(&m_csPausedPlayers);
+	m_pausedPlayers.clear();
+	m_bAICooldownActive = false;
+	m_bProductionMode = false;
+	LeaveCriticalSection(&m_csPausedPlayers);
+}
+
+// Vox Deorum: On TCP, a message may act only while the connection it arrived on is still
+// the current, live one. Teardown marks the client gone before taking m_csPausedPlayers,
+// and pairing advances the counter before marking a new client connected, so a caller
+// holding m_csPausedPlayers gets an answer that holds until it releases the section.
+bool CvConnectionService::IsCurrentConnection(LONG lConnection) const
+{
+	return !m_bTcpTransport || (m_bClientConnected && m_lConnectionCounter == lConnection);
+}
+
+// Vox Deorum: Loopback TCP listener. Binds 127.0.0.1 only, retries a failed bind every
+// 5 seconds without falling back to the pipe, pairs each bridge by instance name and then
+// runs the same client loop as the pipe. Every wait polls at most 50 ms, so the thread
+// notices m_bShutdownRequested well inside Shutdown's 5-second wait.
+void CvConnectionService::RunTcpServer(int iPort, const std::string& strInstance)
+{
+	m_bTcpTransport = true;
+
+	WSADATA kWsaData;
+	int iStartup = WSAStartup(MAKEWORD(2, 2), &kWsaData);
+	if (iStartup != 0)
 	{
 		std::stringstream ss;
-		ss << "HandleClientConnection - Connection closed with " << messageBuffer.size() 
+		ss << "RunTcpServer - WSAStartup failed, error: " << iStartup << ". No connection channel is open.";
+		Log(LOG_ERROR, ss.str().c_str());
+		return;
+	}
+
+	SOCKET kListener = INVALID_SOCKET;
+	DWORD dwLastBindLog = 0;
+	bool bBindFailing = false;
+
+	while (!m_bShutdownRequested)
+	{
+		if (kListener == INVALID_SOCKET)
+		{
+			int iError = 0;
+			kListener = OpenTcpListener(iPort, iError);
+			if (kListener == INVALID_SOCKET)
+			{
+				DWORD dwNow = GetTickCount();
+				if (!bBindFailing || dwNow - dwLastBindLog >= s_dwBindLogRepeatMs)
+				{
+					std::stringstream ss;
+					ss << "RunTcpServer - Cannot listen on 127.0.0.1:" << iPort << ", Winsock error: " << iError
+					   << ". Is another game or program using this port? Retrying every 5 s; the named pipe is not used.";
+					Log(LOG_ERROR, ss.str().c_str());
+					dwLastBindLog = dwNow;
+				}
+				bBindFailing = true;
+				for (DWORD dwWaited = 0; dwWaited < s_dwBindRetryMs && !m_bShutdownRequested; dwWaited += 50)
+				{
+					Sleep(50);
+				}
+				continue;
+			}
+
+			bBindFailing = false;
+			std::stringstream ss;
+			ss << "RunTcpServer - Listening on 127.0.0.1:" << iPort << " for instance \"" << strInstance << "\"";
+			Log(LOG_INFO, ss.str().c_str());
+		}
+
+		SOCKET kClient = accept(kListener, NULL, NULL);
+		if (kClient == INVALID_SOCKET)
+		{
+			int iError = WSAGetLastError();
+			if (iError != WSAEWOULDBLOCK)
+			{
+				std::stringstream ss;
+				ss << "RunTcpServer - accept failed on 127.0.0.1:" << iPort << ", Winsock error: " << iError << "; reopening the listener";
+				Log(LOG_ERROR, ss.str().c_str());
+				closesocket(kListener);
+				kListener = INVALID_SOCKET;
+			}
+			Sleep(50);
+			continue;
+		}
+
+		u_long ulNonBlocking = 1;
+		ioctlsocket(kClient, FIONBIO, &ulNonBlocking);
+		BOOL bNoDelay = TRUE;
+		setsockopt(kClient, IPPROTO_TCP, TCP_NODELAY, (const char*)&bNoDelay, sizeof(bNoDelay));
+
+		std::string strLeftover;
+		if (!PairTcpClient((UINT_PTR)kClient, iPort, strInstance, strLeftover))
+		{
+			closesocket(kClient);
+			continue;
+		}
+
+		// Paired: connection_ready is already on its way, so game threads may now send
+		InterlockedIncrement(&m_lConnectionCounter);
+		m_bClientConnected = true;
+		Log(LOG_INFO, "RunTcpServer - Bridge Service connected over TCP");
+
+		ClientChannel kChannel;
+		kChannel.uiSocket = (UINT_PTR)kClient;
+		kChannel.uiListener = (UINT_PTR)kListener;
+		kChannel.strReceive = strLeftover;
+		RunClientLoop(kChannel);
+
+		EndClientConnection();
+		closesocket(kClient);
+	}
+
+	if (kListener != INVALID_SOCKET)
+	{
+		closesocket(kListener);
+	}
+	WSACleanup();
+}
+
+// Vox Deorum: Pairing check. The first frame must be a connection_hello within 5 seconds.
+// A matching instance gets connection_ready; a different one gets connection_refused and
+// is closed; anything else is closed without a reply. Bytes after the hello are kept.
+bool CvConnectionService::PairTcpClient(UINT_PTR uiSocket, int iPort, const std::string& strInstance, std::string& strLeftover)
+{
+	SOCKET kSocket = (SOCKET)uiSocket;
+	DWORD dwStart = GetTickCount();
+	std::string strBuffer;
+	char szRead[4096];
+	size_t uiDelimiter = std::string::npos;
+
+	while ((uiDelimiter = strBuffer.find(s_szFrameDelimiter)) == std::string::npos)
+	{
+		if (m_bShutdownRequested)
+		{
+			return false;
+		}
+		if (strBuffer.size() > s_uiMaxHelloBytes)
+		{
+			std::stringstream ss;
+			ss << "PairTcpClient - First message on 127.0.0.1:" << iPort << " is too long for a hello; closing";
+			Log(LOG_WARNING, ss.str().c_str());
+			return false;
+		}
+		if (GetTickCount() - dwStart >= s_dwPairingTimeoutMs)
+		{
+			std::stringstream ss;
+			ss << "PairTcpClient - No connection_hello within 5 s on 127.0.0.1:" << iPort << "; closing";
+			Log(LOG_WARNING, ss.str().c_str());
+			return false;
+		}
+
+		fd_set kRead;
+		FD_ZERO(&kRead);
+		FD_SET(kSocket, &kRead);
+		timeval kWait = { 0, 50000 };
+		if (select(0, &kRead, NULL, NULL, &kWait) <= 0)
+		{
+			continue;
+		}
+
+		int iRead = recv(kSocket, szRead, sizeof(szRead), 0);
+		if (iRead > 0)
+		{
+			strBuffer.append(szRead, iRead);
+		}
+		else if (iRead == 0 || WSAGetLastError() != WSAEWOULDBLOCK)
+		{
+			std::stringstream ss;
+			ss << "PairTcpClient - Connection on 127.0.0.1:" << iPort << " closed before its hello";
+			Log(LOG_WARNING, ss.str().c_str());
+			return false;
+		}
+	}
+
+	std::string strHello = strBuffer.substr(0, uiDelimiter);
+	strLeftover = strBuffer.substr(uiDelimiter + s_uiFrameDelimiterLength);
+
+	DynamicJsonDocument kHello(1024 + strHello.size() * 2);
+	DeserializationError kError = deserializeJson(kHello, strHello);
+	const char* szType = kError ? NULL : kHello["type"].as<const char*>();
+	const char* szInstance = kError ? NULL : kHello["instance"].as<const char*>();
+	if (szType == NULL || strcmp(szType, "connection_hello") != 0 || szInstance == NULL)
+	{
+		std::stringstream ss;
+		ss << "PairTcpClient - First message on 127.0.0.1:" << iPort << " is not a connection_hello; closing: "
+		   << strHello.substr(0, 200);
+		Log(LOG_WARNING, ss.str().c_str());
+		return false;
+	}
+
+	if (strInstance != szInstance)
+	{
+		std::stringstream ss;
+		ss << "PairTcpClient - Refused a bridge on 127.0.0.1:" << iPort << " expecting instance \"" << szInstance
+		   << "\"; this game is \"" << strInstance << "\"";
+		Log(LOG_WARNING, ss.str().c_str());
+		SendAllBefore(kSocket, BuildPairingReply("connection_refused", strInstance, "instance mismatch"), GetTickCount(), 1000);
+		shutdown(kSocket, SD_SEND);
+		return false;
+	}
+
+	if (!SendAllBefore(kSocket, BuildPairingReply("connection_ready", strInstance, NULL), GetTickCount(), 1000))
+	{
+		std::stringstream ss;
+		ss << "PairTcpClient - Could not send connection_ready on 127.0.0.1:" << iPort << ", Winsock error: " << WSAGetLastError();
+		Log(LOG_WARNING, ss.str().c_str());
+		return false;
+	}
+
+	std::stringstream ss;
+	ss << "PairTcpClient - Paired with a bridge for instance \"" << strInstance << "\" on 127.0.0.1:" << iPort;
+	Log(LOG_INFO, ss.str().c_str());
+	return true;
+}
+
+// Vox Deorum: Move up to iMaxFrames complete frames from the buffer to the incoming queue.
+int CvConnectionService::QueueBufferedFrames(std::string& strBuffer, int iMaxFrames)
+{
+	int iQueued = 0;
+	size_t pos = 0;
+	while (iQueued < iMaxFrames && (pos = strBuffer.find(s_szFrameDelimiter)) != std::string::npos)
+	{
+		// Extract the message
+		std::string singleMessage = strBuffer.substr(0, pos);
+
+		// Remove the processed message and delimiter from buffer
+		strBuffer.erase(0, pos + s_uiFrameDelimiterLength);
+
+		// Only queue non-empty messages
+		if (!singleMessage.empty())
+		{
+			// Lock the incoming queue critical section
+			EnterCriticalSection(&m_csIncoming);
+			m_incomingQueue.push(singleMessage);
+			LeaveCriticalSection(&m_csIncoming);
+
+			// Log the queuing action
+			std::stringstream ss;
+			ss << "HandleClientConnection - Queued message: " << singleMessage;
+			Log(LOG_DEBUG, ss.str().c_str());
+
+			iQueued++;
+		}
+	}
+	return iQueued;
+}
+
+// Vox Deorum: Shared client loop. Each pass sends output, queues up to 100 frames that are
+// already buffered (even when no new bytes arrived), then reads until that limit or until
+// nothing is waiting. When complete frames remain it runs another pass without idling, so
+// a burst of more than 100 requests in one read is never stranded waiting for more input.
+void CvConnectionService::RunClientLoop(ClientChannel& kChannel)
+{
+	const int maxMessagesPerIteration = 100; // Prevent processing too many messages at once
+	std::vector<char> readBuffer(262144);
+
+	while (m_bClientConnected && !m_bShutdownRequested)
+	{
+		if (!WriteClientOutput(kChannel))
+		{
+			break;
+		}
+
+		// A TCP game has one client slot: close any other connection as soon as it arrives
+		if (kChannel.uiListener != s_uiNoSocket && RefuseWaitingClients((SOCKET)kChannel.uiListener) > 0)
+		{
+			Log(LOG_WARNING, "HandleClientConnection - Closed an extra connection; this game already has a bridge");
+		}
+
+		int messagesProcessed = QueueBufferedFrames(kChannel.strReceive, maxMessagesPerIteration);
+		bool bNothingWaiting = false;
+		bool bGone = false;
+
+		while (messagesProcessed < maxMessagesPerIteration && m_bClientConnected && !m_bShutdownRequested)
+		{
+			int iRead = ReadClient(kChannel, &readBuffer[0], (int)readBuffer.size() - 1);
+			if (iRead < 0)
+			{
+				bGone = true;
+				break;
+			}
+			if (iRead == 0)
+			{
+				bNothingWaiting = true;
+				break;
+			}
+			kChannel.strReceive.append(&readBuffer[0], iRead);
+			messagesProcessed += QueueBufferedFrames(kChannel.strReceive, maxMessagesPerIteration - messagesProcessed);
+		}
+		if (bGone)
+		{
+			break;
+		}
+
+		// Says whether a complete frame is still buffered, so a burst test can confirm the
+		// next pass picks it up without new input
+		bool bFramesBuffered = kChannel.strReceive.find(s_szFrameDelimiter) != std::string::npos;
+		if (messagesProcessed >= maxMessagesPerIteration)
+		{
+			Log(LOG_WARNING, bFramesBuffered
+				? "HandleClientConnection - Reached max messages per iteration limit, complete frames still buffered"
+				: "HandleClientConnection - Reached max messages per iteration limit");
+		}
+
+		// Check if buffer is getting too large (prevent memory issues)
+		if (kChannel.strReceive.size() > 10485760) // 10MB limit for incomplete messages
+		{
+			std::stringstream ss;
+			ss << "HandleClientConnection - Message buffer too large (" << kChannel.strReceive.size()
+			   << " bytes), clearing to prevent memory issues";
+			Log(LOG_WARNING, ss.str().c_str());
+			kChannel.strReceive.clear();
+			kChannel.strReceive.reserve(262144); // Re-reserve standard capacity
+		}
+
+		// Small delay only when idle: few messages, nothing left to read, no complete frame
+		// still buffered and no TCP output left over from the write budget.
+		bFramesBuffered = kChannel.strReceive.find(s_szFrameDelimiter) != std::string::npos;
+		if (messagesProcessed < 3 && bNothingWaiting && !bFramesBuffered && !kChannel.bMoreOutput)
+		{
+			WaitForClient(kChannel, 20); // Small delay to avoid busy waiting when idle
+		}
+	}
+
+	// Log any remaining data in buffer when disconnecting
+	if (!kChannel.strReceive.empty())
+	{
+		std::stringstream ss;
+		ss << "HandleClientConnection - Connection closed with " << kChannel.strReceive.size()
 		   << " bytes of incomplete data in buffer";
 		Log(LOG_WARNING, ss.str().c_str());
 	}
+}
+
+// Vox Deorum: Read whatever is waiting from the client without blocking.
+int CvConnectionService::ReadClient(ClientChannel& kChannel, char* pBuffer, int iCapacity)
+{
+	if (kChannel.uiSocket != s_uiNoSocket)
+	{
+		int iRead = recv((SOCKET)kChannel.uiSocket, pBuffer, iCapacity, 0);
+		if (iRead > 0)
+		{
+			return iRead;
+		}
+		if (iRead == 0)
+		{
+			Log(LOG_INFO, "HandleClientConnection - Client disconnected");
+			return -1;
+		}
+		int iError = WSAGetLastError();
+		if (iError == WSAEWOULDBLOCK)
+		{
+			return 0;
+		}
+		std::stringstream ss;
+		ss << "HandleClientConnection - recv failed, Winsock error: " << iError;
+		Log(LOG_ERROR, ss.str().c_str());
+		return -1;
+	}
+
+	DWORD bytesRead = 0;
+	BOOL success = ReadFile(kChannel.hPipe, pBuffer, (DWORD)iCapacity, &bytesRead, NULL);
+	if (!success)
+	{
+		DWORD error = GetLastError();
+
+		// If no data available, we've read everything
+		if (error == ERROR_NO_DATA)
+		{
+			return 0;
+		}
+		// Handle actual errors
+		if (error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED)
+		{
+			Log(LOG_INFO, "HandleClientConnection - Client disconnected");
+			return -1;
+		}
+		std::stringstream ss;
+		ss << "HandleClientConnection - ReadFile failed, error: " << error;
+		Log(LOG_ERROR, ss.str().c_str());
+		return -1;
+	}
+	return (int)bytesRead;
+}
+
+// Vox Deorum: Send queued output. The pipe sends everything queued, as it always has.
+// TCP keeps the current frame and its offset across would-block, never dequeues another
+// frame until that one is fully sent, and stops after a bounded number of bytes per pass.
+bool CvConnectionService::WriteClientOutput(ClientChannel& kChannel)
+{
+	if (kChannel.uiSocket != s_uiNoSocket)
+	{
+		SOCKET kSocket = (SOCKET)kChannel.uiSocket;
+		size_t uiSentThisPass = 0;
+		kChannel.bMoreOutput = false;
+
+		while (m_bClientConnected && !m_bShutdownRequested)
+		{
+			if (kChannel.strPendingWrite.empty())
+			{
+				if (uiSentThisPass >= s_uiTcpWriteBudget || !DequeueOutgoingMessage(kChannel.strPendingWrite))
+				{
+					break;
+				}
+				kChannel.strPendingWrite += s_szFrameDelimiter;
+				kChannel.uiPendingOffset = 0;
+			}
+
+			size_t uiChunk = std::min(s_uiTcpChunkSize, kChannel.strPendingWrite.size() - kChannel.uiPendingOffset);
+			int iSent = send(kSocket, kChannel.strPendingWrite.c_str() + kChannel.uiPendingOffset, (int)uiChunk, 0);
+			if (iSent == SOCKET_ERROR)
+			{
+				int iError = WSAGetLastError();
+				if (iError == WSAEWOULDBLOCK)
+				{
+					return true; // Resume this frame once the socket is writable
+				}
+				std::stringstream ss;
+				ss << "HandleClientConnection - send failed, Winsock error: " << iError;
+				Log(LOG_ERROR, ss.str().c_str());
+				return false;
+			}
+
+			kChannel.uiPendingOffset += (size_t)iSent;
+			uiSentThisPass += (size_t)iSent;
+			if (kChannel.uiPendingOffset >= kChannel.strPendingWrite.size())
+			{
+				std::stringstream ss;
+				ss << "HandleClientConnection - Sent outgoing message: " << kChannel.strPendingWrite;
+				Log(LOG_DEBUG, ss.str().c_str());
+				kChannel.strPendingWrite.clear();
+				kChannel.uiPendingOffset = 0;
+			}
+			if (uiSentThisPass >= s_uiTcpWriteBudget)
+			{
+				kChannel.bMoreOutput = true;
+				break;
+			}
+		}
+		return true;
+	}
+
+	// Define chunk size for message splitting (32KB chunks)
+	const size_t OUTGOING_CHUNK_SIZE = 32768;
+	HANDLE hPipe = kChannel.hPipe;
+	DWORD bytesWritten;
+
+	// Send ALL queued outgoing messages
+	bool hasOutgoingMessages = true;
+	while (hasOutgoingMessages && m_bClientConnected && !m_bShutdownRequested)
+	{
+		std::string outgoingMessage;
+		if (DequeueOutgoingMessage(outgoingMessage))
+		{
+			// Add delimiter to the message
+			outgoingMessage += s_szFrameDelimiter;
+
+			// Send the message in chunks if it's too large
+			size_t messageLength = outgoingMessage.length();
+			size_t bytesSent = 0;
+			BOOL success = TRUE;
+
+			while (bytesSent < messageLength && success)
+			{
+				// Calculate chunk size (don't exceed CHUNK_SIZE)
+				size_t chunkSize = std::min(OUTGOING_CHUNK_SIZE, messageLength - bytesSent);
+
+				// Send the chunk
+				success = WriteFile(
+					hPipe,
+					outgoingMessage.c_str() + bytesSent,
+					(DWORD)chunkSize,
+					&bytesWritten,
+					NULL);
+
+				if (success)
+				{
+					bytesSent += bytesWritten;
+				}
+			}
+
+			if (!success)
+			{
+				DWORD error = GetLastError();
+
+				// If pipe is busy, put the message back and break inner loop
+				if (error == ERROR_PIPE_BUSY || error == ERROR_NO_DATA)
+				{
+					// Re-queue the message at the front (this is a limitation of std::queue)
+					// For now, we'll just log and skip
+					std::stringstream ss;
+					ss << "HandleClientConnection - Pipe busy, will retry later. Error: " << error;
+					Log(LOG_WARNING, ss.str().c_str());
+					hasOutgoingMessages = false;
+				}
+				else
+				{
+					std::stringstream ss;
+					ss << "HandleClientConnection - Failed to send outgoing message, error: " << error;
+					Log(LOG_ERROR, ss.str().c_str());
+					break; // Break from inner loop on serious error
+				}
+			}
+			else
+			{
+				std::stringstream ss;
+				ss << "HandleClientConnection - Sent outgoing message: " << outgoingMessage;
+				Log(LOG_DEBUG, ss.str().c_str());
+			}
+		}
+		else
+		{
+			// No more messages to send
+			hasOutgoingMessages = false;
+		}
+	}
+
+	// Flush the pipe after sending all messages to ensure the client receives the data
+	if (m_bClientConnected && !m_bShutdownRequested)
+	{
+		FlushFileBuffers(hPipe);
+	}
+	return true;
+}
+
+// Vox Deorum: Idle briefly. The pipe sleeps as before. TCP waits on the socket instead,
+// waking for input, for writability while a frame is half sent, or for an extra client
+// on the listener, which the next pass closes.
+void CvConnectionService::WaitForClient(ClientChannel& kChannel, DWORD dwMs)
+{
+	if (kChannel.uiSocket == s_uiNoSocket)
+	{
+		Sleep(dwMs);
+		return;
+	}
+
+	SOCKET kSocket = (SOCKET)kChannel.uiSocket;
+	SOCKET kListener = (SOCKET)kChannel.uiListener;
+	fd_set kRead;
+	fd_set kWrite;
+	FD_ZERO(&kRead);
+	FD_ZERO(&kWrite);
+	FD_SET(kSocket, &kRead);
+	if (kListener != INVALID_SOCKET)
+	{
+		FD_SET(kListener, &kRead);
+	}
+	if (!kChannel.strPendingWrite.empty())
+	{
+		FD_SET(kSocket, &kWrite);
+	}
+	timeval kWait = { 0, (long)dwMs * 1000 };
+	select(0, &kRead, &kWrite, NULL, &kWait);
 }
 
 
@@ -979,8 +1513,10 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 
 	int processedCount = 0;
 
-	// Messages this drain was not allowed to route, handed back below in arrival order.
+	// Messages this drain was not allowed to route, handed back below in arrival order,
+	// with the connection each was taken under.
 	std::vector<std::string> deferredMessages;
+	std::vector<LONG> deferredConnections;
 
 	// Vox Deorum: Drain all queued messages in a single pass. Pause logic
 	// is now handled by the caller (CvGame::update) so the engine's UI/render
@@ -1001,12 +1537,17 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 				std::string msgJson = m_incomingQueue.front();
 				m_incomingQueue.pop();
 
+				// Vox Deorum: Read under m_csIncoming. TCP teardown empties the queue under
+				// the same section before a new client is counted, so this names the
+				// connection the message arrived on.
+				LONG lConnection = m_lConnectionCounter;
+
 				// Temporarily release the lock to process the message
 				LeaveCriticalSection(&m_csIncoming);
 				bCsHeld = false;
 
 				// Route the message to the appropriate handler
-				if (RouteMessage(msgJson, bUiPolicy))
+				if (RouteMessage(msgJson, bUiPolicy, lConnection))
 				{
 					processedCount++;
 				}
@@ -1015,6 +1556,7 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 					// Not this drain's to run. Hold it aside rather than pushing it back
 					// now, which would hand it straight back to this same loop.
 					deferredMessages.push_back(msgJson);
+					deferredConnections.push_back(lConnection);
 				}
 
 				// Re-acquire the lock for the next iteration
@@ -1024,10 +1566,14 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 
 			// Hand back everything this drain declined, in arrival order, for the next
 			// game-core pump. The queue is empty at this point, so they return to the
-			// front unless the pipe thread has since added more.
+			// front unless the pipe thread has since added more. On TCP, one from a
+			// connection that has since closed is dropped, as teardown did with the rest.
 			for (size_t i = 0; i < deferredMessages.size(); i++)
 			{
-				m_incomingQueue.push(deferredMessages[i]);
+				if (IsCurrentConnection(deferredConnections[i]))
+				{
+					m_incomingQueue.push(deferredMessages[i]);
+				}
 			}
 			if (!deferredMessages.empty())
 			{
@@ -1055,7 +1601,10 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 				}
 				for (size_t i = 0; i < deferredMessages.size(); i++)
 				{
-					m_incomingQueue.push(deferredMessages[i]);
+					if (IsCurrentConnection(deferredConnections[i]))
+					{
+						m_incomingQueue.push(deferredMessages[i]);
+					}
 				}
 			}
 
@@ -1134,7 +1683,7 @@ int CvConnectionService::SendMessage(const DynamicJsonDocument& message)
 }
 
 // Route incoming message to appropriate handler based on type
-bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiPolicy)
+bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiPolicy, LONG lConnection)
 {
 	// Clear and reuse the read buffer for main thread message processing
 	m_pMainThreadReadBuffer->clear();
@@ -1300,28 +1849,40 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 			bHasError ? errorStr.c_str() : (const char*)0,
 			bHasData ? dataStr.c_str() : (const char*)0);
 	}
-	else if (messageType == "pause_player")
+	else if (messageType == "pause_player" || messageType == "unpause_player"
+		|| messageType == "clear_paused_players" || messageType == "set_production_mode")
 	{
-		// Vox Deorum: Handle player pause request
+		// Vox Deorum: Turn-control changes. Held under m_csPausedPlayers (re-entrant) so a
+		// change from a TCP bridge that has just closed cannot land after teardown cleared
+		// the state, or carry over to the next bridge. Always current on the pipe.
 		int iPlayerID = (*m_pMainThreadReadBuffer)["playerID"];
-		AddPausedPlayer(iPlayerID);
-	}
-	else if (messageType == "unpause_player")
-	{
-		// Vox Deorum: Handle player unpause request
-		int iPlayerID = (*m_pMainThreadReadBuffer)["playerID"];
-		RemovePausedPlayer(iPlayerID);
-	}
-	else if (messageType == "clear_paused_players")
-	{
-		// Vox Deorum: Handle clear all paused players request
-		ClearPausedPlayers();
-	}
-	else if (messageType == "set_production_mode")
-	{
-		// Vox Deorum: Handle production mode toggle from bridge service
 		bool bEnabled = (*m_pMainThreadReadBuffer)["enabled"];
-		SetProductionMode(bEnabled);
+		EnterCriticalSection(&m_csPausedPlayers);
+		if (!IsCurrentConnection(lConnection))
+		{
+			LeaveCriticalSection(&m_csPausedPlayers);
+			std::stringstream ss;
+			ss << "RouteMessage - Dropped " << messageType << " from a closed TCP connection";
+			Log(LOG_INFO, ss.str().c_str());
+			return true;
+		}
+		if (messageType == "pause_player")
+		{
+			AddPausedPlayer(iPlayerID);
+		}
+		else if (messageType == "unpause_player")
+		{
+			RemovePausedPlayer(iPlayerID);
+		}
+		else if (messageType == "clear_paused_players")
+		{
+			ClearPausedPlayers();
+		}
+		else
+		{
+			SetProductionMode(bEnabled);
+		}
+		LeaveCriticalSection(&m_csPausedPlayers);
 	}
 	else
 	{

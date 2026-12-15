@@ -56,6 +56,7 @@ LIBS = [
 ]
 DEFAULT_LIBS = [
     'winmm.lib',
+    'ws2_32.lib',
     'kernel32.lib',
     'user32.lib',
     'gdi32.lib',
