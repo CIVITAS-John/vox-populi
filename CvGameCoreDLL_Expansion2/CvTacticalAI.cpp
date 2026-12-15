@@ -134,6 +134,7 @@ vector<pair<int, int>> gCitadels;
 vector<OptionWithScore<STacticalAssignment*>> gPossibleMoves, gPossibleRangedAttacks, gOverAllChoices;
 vector<SComboMove> gMovesToAdd;
 map<int, int> gBadUnitsCount;
+int gTacticalSearchWidth;
 SUnitIDValueContainer gEnemyDamageDealt;
 TUnitFlagLookup gSafePlotCount;
 tr1::unordered_map<int, int> gSafePlotTestBound; //per unit: plots offered to the safe plot count this sim (caps the count)
@@ -10934,9 +10935,9 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 					giInvalidEndPos++;
 					removeChild(pNewChild);
 
-					//remember the id of the bad unit so if necessary we can try again without that unit
-					//there might be double-counting or omissions of bad units but we just need to produce a plausible candidate
-					if (iProblemUnit != -1)
+					// Count failures for the danger estimate and for retrying without problem units.
+					// Once a plan works, keep the same estimate while looking for alternatives.
+					if (iProblemUnit != -1 && completedPositions.empty())
 						gBadUnitsCount[iProblemUnit]++;
 				}
 			}
@@ -14232,7 +14233,17 @@ bool CvTacticalPosition::canProbablyEndTurnAfterAssignment(const SUnitStats& uni
 		// Vox Deorum: Only a move scored in this position supplies danger. Recompute after attacks and pillaging.
 		int iDanger = iMoveDanger >= 0 ? iMoveDanger : GetUnitDangerForPlot(pUnit, assumedUnitPlot->getPlot(), unit.iSelfDamage, *this);
 
-		iDanger /= max(1, (int)getAggressionLevel());
+		int iDiscount = iDanger - iDanger / max(1, (int)getAggressionLevel());
+		// A later move may remove the threat, but repeated failures for this unit suggest otherwise.
+		// Halve the discount after one search width of failures. Less experienced units
+		// can still qualify for the loss allowance in addFinishMovesIfAcceptable.
+		if (iDiscount > 0 && !gBadUnitsCount.empty() && pUnit->getExperienceTimes100() >= gMedianUnitXP)
+		{
+			map<int, int>::const_iterator it = gBadUnitsCount.find(unit.iUnitID);
+			if (it != gBadUnitsCount.end())
+				iDiscount = int((long long)iDiscount * gTacticalSearchWidth / (gTacticalSearchWidth + it->second));
+		}
+		iDanger -= iDiscount;
 
 		// Vox Deorum: this filter counts carrier cargo directly, without a scoring-pass snapshot
 		return ScoreCombatUnitTurnEnd(pUnit, eAssignmentType, assumedUnitPlot, iDanger, CvTacticalPlot::TD_BOTH,
@@ -14776,6 +14787,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	gSafePlotCount.clear();
 	gSafePlotTestBound.clear();
 	gBadUnitsCount.clear();
+	gTacticalSearchWidth = iMaxBranches;
 	unuseableUnits.clear();
 
 	gOpenPlotDanger.clear();
