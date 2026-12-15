@@ -444,7 +444,7 @@ STacticalFlavors CvTacticalOperationalLoop::BlendEngagementFlavors(PlayerTypes e
 			aiZone[iSlot] = aiMapped[iSlot];
 			aiNeutralZone[iSlot] = aiNeutral[iSlot];
 		}
-		const short* pZoneModifier = pZoneMap->HasZoneTacticalFlavorModifiers() ? pZoneMap->GetZoneTacticalFlavorModifiers(it->first) : NULL;
+		const short* pZoneModifier = kPlayer.GetMilitaryAI()->GetZoneTacticalFlavorModifiers(pZone); // Vox Deorum: city and domain
 		if (pCivModifier || pOperationModifier || pZoneModifier)
 		{
 			TacticalAIHelpers::ApplyFlavorModifiers(aiZone, pCivModifier, pOperationModifier, pZoneModifier, kSearchIntentUnknown, false);

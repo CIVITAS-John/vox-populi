@@ -14686,20 +14686,23 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvTacticalAnalysisMap* pZoneMap = kPlayer.GetTacticalAI()->GetTacticalAnalysisMap();
-	int iZoneID = pTarget ? pZoneMap->GetDominanceZoneIDWithoutRefresh(pTarget->GetPlotIndex()) : -1;
+	// Vox Deorum: use one snapshot for both the counterpart and city order.
+	const CvMilitaryAI* military = kPlayer.GetMilitaryAI();
+	const CvTacticalDominanceZone* pZone = NULL;
+	if (pTarget && (military->HasTacticalFlavorModifiers() || military->HasCityTacticalFlavorModifiers()))
+		pZone = pZoneMap->GetZoneByIDWithoutRefresh(pZoneMap->GetDominanceZoneIDWithoutRefresh(pTarget->GetPlotIndex()));
 
 	// civ: the zone's owner if we are at war with it, otherwise the target plot's owner if we are at war with it
 	const short* pCivModifier = NULL;
-	if (kPlayer.GetMilitaryAI()->HasTacticalFlavorModifiers() && pTarget)
+	if (military->HasTacticalFlavorModifiers() && pTarget)
 	{
-		const CvTacticalDominanceZone* pZone = pZoneMap->GetZoneByIDWithoutRefresh(iZoneID);
 		PlayerTypes eZoneOwner = pZone ? pZone->GetOwner() : NO_PLAYER;
 		if (eZoneOwner != NO_PLAYER && kPlayer.IsAtWarWith(eZoneOwner))
 			flavors.iCounterpart = eZoneOwner;
 		else if (pTarget->getOwner() != NO_PLAYER && kPlayer.IsAtWarWith(pTarget->getOwner()))
 			flavors.iCounterpart = pTarget->getOwner();
 		if (flavors.iCounterpart != NO_PLAYER)
-			pCivModifier = kPlayer.GetMilitaryAI()->GetTacticalFlavorModifiers((PlayerTypes)flavors.iCounterpart);
+			pCivModifier = military->GetTacticalFlavorModifiers((PlayerTypes)flavors.iCounterpart);
 	}
 
 	// operation: the innermost operation this player is running
@@ -14712,8 +14715,8 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 			pOperationModifier = pOperation->GetTacticalFlavorModifiers();
 	}
 
-	// zone: modifiers last until the zones are rebuilt
-	const short* pZoneModifier = pZoneMap->HasZoneTacticalFlavorModifiers() ? pZoneMap->GetZoneTacticalFlavorModifiers(iZoneID) : NULL;
+	// Vox Deorum: land and sea orders follow the city across zone rebuilds.
+	const short* pZoneModifier = military->GetZoneTacticalFlavorModifiers(pZone);
 
 	if (ApplyFlavorModifiers(flavors.iFlavor, pCivModifier, pOperationModifier, pZoneModifier, eSearchIntent, true))
 		flavors.bRiskSet = true;

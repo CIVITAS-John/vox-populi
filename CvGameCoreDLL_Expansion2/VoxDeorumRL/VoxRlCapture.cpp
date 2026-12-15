@@ -19,6 +19,7 @@
 #include "CvMinorCivAI.h"
 #include "CvTacticalAI.h"
 #include "CvTacticalAnalysisMap.h"
+#include "CvMilitaryAI.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -4180,16 +4181,24 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 		data.requestHeader.militaryFlavors[slot] = static_cast<u8>(flavors.iFlavor[slot]);
 	data.requestHeader.militaryRiskSet = flavors.bRiskSet ? 1 : 0;
 	data.requestHeader.flavorCounterpart = static_cast<i8>(flavors.iCounterpart);
-	const std::map<int, std::vector<short> >& zoneModifiers =
-		GET_PLAYER(ePlayer).GetTacticalAI()->GetTacticalAnalysisMap()->GetAllZoneTacticalFlavorModifiers();
-	for (std::map<int, std::vector<short> >::const_iterator zone = zoneModifiers.begin(); zone != zoneModifiers.end(); ++zone)
+	// Vox Deorum: project active city orders onto the same stored zones that search reads.
+	const CvMilitaryAI* military = GET_PLAYER(ePlayer).GetMilitaryAI();
+	if (military->HasCityTacticalFlavorModifiers())
 	{
-		RequestZoneFlavorModifierRecord row;
-		std::memset(&row, 0, sizeof(row));
-		row.zoneId = zone->first;
-		for (int slot = 0; slot < kMilitaryFlavorCount; ++slot)
-			row.militaryFlavorModifiers[slot] = static_cast<i16>(zone->second[slot]);
-		data.requestZoneFlavorModifiers.push_back(row);
+		const CvTacticalAnalysisMap* zones = GET_PLAYER(ePlayer).GetTacticalAI()->GetTacticalAnalysisMap();
+		for (int i = 0; i < zones->GetNumZonesWithoutRefresh(); ++i)
+		{
+			const CvTacticalDominanceZone* zone = zones->GetZoneByIndexWithoutRefresh(i);
+			const short* modifiers = military->GetZoneTacticalFlavorModifiers(zone);
+			if (!modifiers)
+				continue;
+			RequestZoneFlavorModifierRecord row;
+			std::memset(&row, 0, sizeof(row));
+			row.zoneId = zone->GetZoneID();
+			for (int slot = 0; slot < kMilitaryFlavorCount; ++slot)
+				row.militaryFlavorModifiers[slot] = static_cast<i16>(modifiers[slot]);
+			data.requestZoneFlavorModifiers.push_back(row);
+		}
 	}
 	data.requestHeader.previousAttemptWorldGeneration = engagement.attemptIndex == 0
 		? kVoxRlAbsentGeneration : engagement.lastAttemptWorldGeneration;

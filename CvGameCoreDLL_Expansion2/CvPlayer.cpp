@@ -42326,6 +42326,14 @@ CvCity* CvPlayer::addCity()
 
 void CvPlayer::deleteCity(int iID)
 {
+	// Vox Deorum: every player can have orders for this city, including its opponents.
+	for (int i = 0; i < MAX_PLAYERS; ++i)
+	{
+		CvMilitaryAI* military = GET_PLAYER((PlayerTypes)i).GetMilitaryAI();
+		if (military)
+			military->ClearCityTacticalFlavorModifiers(GetID(), iID);
+	}
+
 	// Vox Deorum: capture city removal marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		VoxRlCapture::GetInstance().NoteCityRemoved(GetID(), iID);

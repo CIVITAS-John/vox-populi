@@ -12,6 +12,7 @@
 #include "CvDiplomacyAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
+#include "CvTacticalAnalysisMap.h" // Vox Deorum: city zone identity
 #include "CvGrandStrategyAI.h"
 #include "CvCitySpecializationAI.h"
 #include "cvStopWatch.h"
@@ -325,6 +326,7 @@ void CvMilitaryAI::Reset()
 	for (int iI = 0; iI < MAX_MAJOR_CIVS; iI++)
 		m_aiWarFocus[iI] = WARTYPE_UNDEFINED;
 
+	m_cityTacticalFlavors.clear(); // Vox Deorum: reset city orders
 	// Vox Deorum: no tactical flavor modifiers until a tool or producer sets one
 	for (int iI = 0; iI < MAX_PLAYERS * NUM_TACTICAL_FLAVOR_SLOTS; iI++)
 		m_aiTacticalFlavorModifier[iI] = 0;
@@ -403,9 +405,46 @@ void CvMilitaryAI::Serialize(MilitaryAI& militaryAI, Visitor& visitor)
 		visitor(militaryAI.m_aiTacticalFlavorModifier);
 }
 
+// Vox Deorum: replace one signed modifier and discard a row when its last slot is cleared.
+void CvMilitaryAI::SetCityTacticalFlavorModifier(const CvCity& city, DomainTypes domain, int slot, int value)
+{
+	if ((domain != DOMAIN_LAND && domain != DOMAIN_SEA) || slot < 0 || slot >= NUM_TACTICAL_FLAVOR_SLOTS)
+		return;
+	const CityFlavorKey key(std::make_pair(city.getOwner(), city.GetID()), domain);
+	std::vector<short>& row = m_cityTacticalFlavors[key];
+	if (row.empty())
+		row.resize(NUM_TACTICAL_FLAVOR_SLOTS, 0);
+	row[slot] = (short)range(value, -1000, 1000);
+	if (std::count(row.begin(), row.end(), 0) == NUM_TACTICAL_FLAVOR_SLOTS)
+		m_cityTacticalFlavors.erase(key);
+}
+
+// Vox Deorum: capture and destruction retire both domains of the old city.
+void CvMilitaryAI::ClearCityTacticalFlavorModifiers(PlayerTypes owner, int cityID)
+{
+	if (m_cityTacticalFlavors.empty())
+		return;
+	m_cityTacticalFlavors.erase(CityFlavorKey(std::make_pair(owner, cityID), DOMAIN_LAND));
+	m_cityTacticalFlavors.erase(CityFlavorKey(std::make_pair(owner, cityID), DOMAIN_SEA));
+}
+
+// Vox Deorum: remote areas and zones whose city has disappeared have no local order.
+const short* CvMilitaryAI::GetZoneTacticalFlavorModifiers(const CvTacticalDominanceZone* zone) const
+{
+	if (!zone || m_cityTacticalFlavors.empty())
+		return NULL;
+	const CvCity* city = zone->GetZoneCity();
+	if (!city)
+		return NULL;
+	const CityFlavorKey key(std::make_pair(city->getOwner(), city->GetID()), zone->GetDomain());
+	CityFlavorRows::const_iterator it = m_cityTacticalFlavors.find(key);
+	return it == m_cityTacticalFlavors.end() ? NULL : &it->second[0];
+}
+
 /// Serialization read
 void CvMilitaryAI::Read(FDataStream& kStream)
 {
+	m_cityTacticalFlavors.clear(); // Vox Deorum: city orders are not serialized
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
 	UpdateTacticalFlavorModifierCount(); // Vox Deorum
