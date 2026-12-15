@@ -14001,10 +14001,9 @@ void CvSupportPosition::updateMovePlotsForUnit(SUnitStats unit)
 		{
 			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 
-			//note that if the unit is far away, it won't have any good plots and will be considered blocked
-			//this is just a rough check, we check the existance of a corresponding tact plot below
-			//+2 is due to the "maneuver space" around each enemy
-			if (TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pUnit->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2)
+			// Keep staying put as an option even outside the two-plot maneuver margin.
+			if (it->iPlotIndex != unit.iPlotIndex &&
+				TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pUnit->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2)
 				continue;
 
 			//this is a performance fix / logic simplification
