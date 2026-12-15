@@ -8209,7 +8209,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		// Vox Deorum: an air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
 		// against the interceptors the position has left is worked out on every call, after the damage.
 		if (bAir)
-			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage);
+			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
 
 		iBonusScore += pUnit->GetRangeCombatSplashDamage(pTestPlot) + (pUnit->GetCityAttackPlunderModifier() / 50);
 		iPrevCityHitPoints = pEnemyCity->GetMaxHitPoints() - pEnemyCity->getDamage() - iPrevCityDamage;
@@ -8307,7 +8307,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		// against the interceptors the position has left is worked out on every call, after the damage, and applied once in
 		// the scoring below.
 		if (bAir)
-			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage);
+			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
 
 		iBonusScore += pUnit->EstimatePlagueDamage(pEnemyUnit);
 

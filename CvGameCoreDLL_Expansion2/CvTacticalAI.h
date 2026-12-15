@@ -594,12 +594,15 @@ public:
 	// Vox Deorum: an air strike an interceptor may stop. Its damage goes into the position's uncertain record,
 	// so no kill, air or ground, relies on it.
 	bool bUncertain;
+	// Vox Deorum: only the air planner uses the extra margin for lethal interceptions.
+	enum { MIN_AIR_SURVIVAL_HP = 3 };
+	bool bUnsafeInterception;
 	// Vox Deorum: for an uncertain strike that kills if it lands, the chance (in 1/10000) it adds that the target is dead
 	short iUncertainKillChance;
 
 	STacticalAssignment() : eAssignmentType(A_BLOCKED), iUnitID(-1), iTotalScore(0), iFromPlotIndex(0), iToPlotIndex(0),
 		iRemainingMoves(0), eMoveType(MS_NONE), unitDamage(SUnitIDValueContainer()), unitHealing(SUnitIDValueContainer()),
-		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
+		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeInterception(false), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
 
 	STacticalAssignment(int iFromPlot, int iToPlot, int iUnitID_, int iRemainingMoves_, eUnitMovementStrategy eMoveType_, eUnitAssignmentType eType_, int iOldPlotScore_)
 	{
@@ -615,6 +618,7 @@ public:
 		iSelfDamage = 0;
 		iDamagedCityId = -1;
 		bUncertain = false;
+		bUnsafeInterception = false;
 		iUncertainKillChance = 0;
 		iRankBonus = 0;
 
@@ -639,6 +643,7 @@ public:
 		iSelfDamage = 0;
 		iDamagedCityId = -1;
 		bUncertain = false;
+		bUnsafeInterception = false;
 		iUncertainKillChance = 0;
 		iRankBonus = 0;
 

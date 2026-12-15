@@ -316,8 +316,11 @@ static int GetAirInterceptionChance(const CvUnit* pInterceptor, const CvUnit* pA
 // The damage the strike deals is left alone, so each caller weights it after its own caps. Shared by the live estimate and
 // the tactical simulation, which differ only in how they pick the interceptor and how much damage it has already taken.
 int TacticalAIHelpers::GetAirStrikeChance(const CvUnit* pAttacker, const CvUnit* pInterceptor, const CvPlot* pTargetPlot, int iInterceptorExtraDamage,
-	int iExtraSelfDamage, int& iAttackerDamage)
+	int iExtraSelfDamage, int& iAttackerDamage, bool* pbUnsafeInterception)
 {
+	if (pbUnsafeInterception)
+		*pbUnsafeInterception = false;
+
 	// Cap each possible loss before averaging, including damage assumed by the tactical simulation.
 	int iRemainingHitPoints = max(0, pAttacker->GetCurrHitPoints() - iExtraSelfDamage);
 	iAttackerDamage = min(iAttackerDamage, iRemainingHitPoints);
@@ -336,6 +339,14 @@ int TacticalAIHelpers::GetAirStrikeChance(const CvUnit* pAttacker, const CvUnit*
 		return 10000;
 
 	int iStrikeChance = 10000 - iInterceptionChance;
+	// If interception kills, only a landed strike leaves HP. Square its chance for the
+	// survival check alone. Keep the linear mean below for scoring and later sorties.
+	if (pbUnsafeInterception && iInterceptionDamage == iRemainingHitPoints)
+	{
+		const long long iLandWeight = 1LL * iStrikeChance * iStrikeChance;
+		const int iRiskDamage = int((iInterceptionDamage * (100000000LL - iLandWeight) + iAttackerDamage * iLandWeight) / 100000000LL);
+		*pbUnsafeInterception = iRemainingHitPoints - iRiskDamage < STacticalAssignment::MIN_AIR_SURVIVAL_HP;
+	}
 	iAttackerDamage = (iInterceptionDamage * iInterceptionChance + iAttackerDamage * iStrikeChance) / 10000;
 	return iStrikeChance;
 }
@@ -662,11 +673,11 @@ vector<pair<int, const CvUnit*> > TacticalAIHelpers::GetAirSweepPlots(const CvUn
 // rule as AdjustAirAttackDamageForInterception (GetAirStrikeChance). The strike is uncertain when the chance is below 10000.
 // ScoreAttackDamage weights the strike's damage by it after capping that damage at the HP the target has left.
 int TacticalAIHelpers::GetAirStrikeChanceInPosition(const CvUnit* pAttacker, const CvPlot* pTargetPlot, const CvTacticalPosition& position,
-	int& iAttackerDamage, int iExtraSelfDamage)
+	int& iAttackerDamage, int iExtraSelfDamage, bool* pbUnsafeInterception)
 {
 	CvUnit* pInterceptor = GetBestInterceptorInPosition(pTargetPlot, pAttacker, position);
 	int iInterceptorDamage = pInterceptor ? position.GetUnitDamage(pInterceptor->GetID()) : 0;
-	return GetAirStrikeChance(pAttacker, pInterceptor, pTargetPlot, iInterceptorDamage, iExtraSelfDamage, iAttackerDamage);
+	return GetAirStrikeChance(pAttacker, pInterceptor, pTargetPlot, iInterceptorDamage, iExtraSelfDamage, iAttackerDamage, pbUnsafeInterception);
 }
 
 // Vox Deorum: the damage an air sweep trades with the interceptor it engages, without randomness. Ground AA takes no damage
@@ -1082,8 +1093,11 @@ static void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* 
 // sorties. This guides the search and sweep bonus without changing which commands the game allows.
 static bool CanRiskAirAttack(const SUnitStats& unit, const STacticalAssignment& attack, const CvTacticalPosition& position)
 {
-	return attack.iSelfDamage <= 0 || unit.pUnit->GetCurrHitPoints() - unit.iSelfDamage - attack.iSelfDamage >= 3 ||
-		position.getAggressionLevel() == AL_BRAVEHEART || unit.pUnit->isSuicide();
+	if (position.getAggressionLevel() == AL_BRAVEHEART || unit.pUnit->isSuicide())
+		return true;
+
+	const int iRemainingHP = unit.pUnit->GetCurrHitPoints() - unit.iSelfDamage - attack.iSelfDamage;
+	return !attack.bUnsafeInterception && (attack.iSelfDamage <= 0 || iRemainingHP >= STacticalAssignment::MIN_AIR_SURVIVAL_HP);
 }
 
 // Vox Deorum: the score of an air strike from the assumed plot in the given position, or 0 if it is impossible or a loss.
