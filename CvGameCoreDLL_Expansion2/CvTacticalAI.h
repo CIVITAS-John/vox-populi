@@ -1176,6 +1176,11 @@ class CvBasePosition
 protected:
 	//for final sorting (does not include intermediate moves)
 	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
+	// Estimate the value, three links and padded color flags of each tree node.
+	size_t plotScoreBytes() const
+	{
+		return plotScores.localData.size() * (sizeof(map<int, short>::value_type) + 4 * sizeof(void*));
+	}
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // sum of all above
@@ -1549,13 +1554,15 @@ public:
 	// reserves the spare lists up front so they never reallocate. Every buffer sits in
 	// a slot or a spare list, and new ones are made only when the list is empty, so a list never
 	// holds more buffers than the slots have fields of its type: one plot table and three unit lists.
-	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(), pHeldPosition(NULL)
+	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(), pHeldPosition(NULL)
 	{
 		spareTactPlots.reserve(iPreallocationSize);
 		spareUnitLists.reserve(3 * iPreallocationSize);
 	}
 	~CvTactPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
+	// Estimate the buffers kept across a player change.
+	size_t retainedBytes() const;
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	CvTacticalPosition* first() { return aPositions; }
@@ -1634,6 +1641,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
+	int iTouched; // Slots used or peeked since the last wipe.
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
 	CDangerCache dangerCache; //performance optimization, unit strength calculation takes too long
@@ -1699,7 +1707,7 @@ private:
 class CvSupportPosStorage
 {
 public:
-	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
+	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
 	~CvSupportPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -1711,6 +1719,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
+	int iTouched; // Slots used or peeked since the last wipe.
 	CvSupportPosition* aPositions; //preallocated block of N positions
 
 private:
@@ -1722,7 +1731,7 @@ private:
 class CvTactAssignmentStorage
 {
 public:
-	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
+	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
 	~CvTactAssignmentStorage() { delete[] aAssignments; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -1734,6 +1743,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
+	int iTouched; // Slots used or peeked since the last wipe.
 	STacticalAssignment* aAssignments; //preallocated block of N assignments
 
 private:
