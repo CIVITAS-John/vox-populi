@@ -7040,9 +7040,9 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefende
 	{
 		if (pAttacker->getDomainType() == DOMAIN_AIR)
 		{
-			iDamage = pAttacker->GetAirCombatDamage(pDefender, NULL, 0, iUnusedReferenceVariable, false, iExtraSelfDamage, iExtraDefenderDamage, pDefenderPlot, pAttackerPlot, bQuickAndDirty);
+			iDamage = pAttacker->GetAirCombatDamage(pDefender, NULL, 0, iUnusedReferenceVariable, false, iExtraSelfDamage, iExtraDefenderDamage, pDefenderPlot, pAttackerPlot);
 			iAttackerDamage = pDefender->GetAirStrikeDefenseDamage(pAttacker, false, pDefenderPlot);
-			// Keep the quick estimate free of interceptor searches.
+			// Quick mode skips interception only. Air search accounts for it separately.
 			if (!bQuickAndDirty)
 				AdjustAirAttackDamageForInterception(pAttacker, pDefenderPlot, iDamage, iAttackerDamage, iUnusedReferenceVariable, iExtraSelfDamage);
 		}
@@ -8144,7 +8144,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	int iStrikeChance = 10000;
 
 	// Vox Deorum: the damage calculation reads flanking, formations and auras from a neighborhood record of the planned
-	// board (see SCombatNeighborhood). Air strikes keep the plain quick estimate.
+	// board (see SCombatNeighborhood). Air strikes use full modifiers on the current board, as for city strikes.
 	SCombatNeighborhood neighborhood;
 	const SCombatNeighborhood* pNeighborhood = bAir ? NULL : &neighborhood;
 
