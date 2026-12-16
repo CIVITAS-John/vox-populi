@@ -611,3 +611,503 @@ a long time or a Steam Guard event).
 ### 11.7 After
 
 (To be written after the sign-in: the same read-only record, the smoke launch, and what changed.)
+Written 2026-12-13 by impl-5545: the sign-in happened at about 14:1x; the read-only record, the smoke launch (PASS, CEG
+fine under the second account) and the new memory limit it brought (the Steam client takes about 1 GB of commit and
+oldpc falls under the harness's 6 GB game floor) are in 13.6 and 13.7.
+
+## 12. `tools/mp/run_pair.py`: a network game between test instances in one command (ticket 5429, epic 5393 T3a)
+
+Written 2026-12-10 by impl-5429 (account B). Code: `tools/mp/run_pair.py`, `tools/mp/pair/`, tests
+`tools/mp/tests/test_run_pair.py`; usage in `tools/mp/README.md`. It folds the recipes of runbook 3.20a
+(`server/evidence/0860/drv_0860.sh`, `server/evidence/0864/gbe_lan.sh`, `server/evidence/0915/join_arm.sh`,
+`waitfog.sh`, `tools/ifcat/live/s8_mp.sh`) into one command for N = 2 to 4 test instances on one machine, by the
+INTERNET menus (LOCAL NETWORK still fails between two copies on one machine, runbook 3.20; ticket T10 of the epic).
+
+### 12.1 What it does [C, unit tests with fakes]
+
+Steps and their witnesses (`pair/flow.py`); every step's start and length go to `<out>/pair.json`:
+
+| Step | What | Witness / failure exit |
+|---|---|---|
+| preflight | the build and installer hashed; no instance running and no process left over; every control's ID found in each instance's XML | 2 |
+| claim | the holder read with `pool.py holder` (0.2 s; `pool.py list` took 73 s on 2026-12-10), then `pool.py claim --name I --ticket --address`; a claim the same owner holds is used and kept | 3 |
+| backup | user `config.ini`, `UserSettings.ini`, `GraphicsSettingsDX11.ini`, `VP64Options.ini` by SHA-256; `Saves/multi` and `VP64/reports` by folder snapshot; the hash of the DLL in place | - |
+| install | `provision.py set-dll` (VP's release DLL), the installer by `run_installer.py` with explicit folders; a layout build's `server.exe` / `shell_composite.dll` over it, originals by hash, manifest rewritten. A `VP64Options.ini` found on the instance is taken out first (by hash; c5h-55-mpk held another ticket's on 2026-12-10, and the installer keeps such values); every instance must then hold the same product hashes | 4 |
+| network | the three settings files `gbe_lan.sh` edits, each by hash, in the run folder (`pair/netcfg.py`) | - |
+| mapsize | `--map`: the size in the host's own multiplayer defaults file, by hash (`pair/mapsize.py`, 12.3) | 2 (unknown file), 6 |
+| launch, menus | `cli.py launch --reuse-load-token` (gates, claim check, dialog watcher), `C5_FRAME_CAP_AFTER=shell_composite.dll` on the modpack form; the launch's start-up watch must say ok (COMMON 14c); `Restoring MainMenu UI` in each `Lua.log` | 4, 5 |
+| host | MULTIPLAYER, STANDARD, INTERNET, 14 s, Host Game, Host Game; `I am also the host` in the host's `net_connection_debug.log` | 6 |
+| join | per joiner: MULTIPLAYER, STANDARD, INTERNET, Refresh, the first row, Join Game; the host's log `Connection request received from` (k times) and the joiner's `Checking Steam lobby migration`; then the joiner's Ready | 7 |
+| start | the host's Fill with AI and Ready; every instance answers the Lua channel with `Game.IsNetworkMultiPlayer()` true, its turn active and the load screen closed; each game has its `server.exe`; the map size is `--map`'s | 10 |
+| turns | `CONTROL_FORCEENDTURN` on every instance until each shows turn T with its turn active; sent again after 60 s to an instance still in its old active turn | 11 |
+| exit | joiners first: the newest `Saves/multi/auto` file unchanged 10 s, `UI.ExitGame()`; the launcher's stop only if the game stays; a crash code at the end is exit 8 | 4, 8 |
+| teardown | the launcher's stop for what still runs (after the autosave settled), swapped files, installer remove, previous DLL, map size file, network files, user files, folder snapshots (new files moved to `<out>/moved/`, never deleted), `provision.py verify --quick`, the claims it took released | 12 |
+
+A box (dialogwatch marker) during any wait ends the run with exit 8, a game that ended with 9; the teardown runs in
+every case. `--fail-join J` is the negative test: J's network settings are laid so that its join must fail (exit 7),
+with every file still changed and restored.
+
+**An unknown state counts as running** (lead-5393, 2026-12-10). While a game's status cannot be read, or its newest
+autosave still changes after 90 s, no exit or stop is sent and no file is put back. The run ends non-zero, keeps the
+claims, and `to_restore` in `pair.json` names every file still to be put back with its backup copy and SHA-256. The
+same happens under an open box, which the launcher's stop refuses. Once the game has ended,
+`run_pair.py --restore <out> --owner <owner>` runs the teardown again from `<out>/state.json`, only under the owner's
+own claims.
+
+Four defects of the first version were found by reading it against the real tools, before any game (2026-12-10) `[C]`;
+its 19 tests with fakes had passed. Tool output was cut to its last 4,000 characters and then parsed as JSON (a real
+`cli.py status --json` is 5.4 KB, `pool.py list --json` 9 KB); a status that could not be read counted as "not
+running", so the teardown could have written under a running game; the exit was sent even when the autosave still
+changed at the limit; an error in the teardown lost the report. Each has a test that fails when the defect is put back.
+
+### 12.2 Controls without screen fractions [C for the IDs, I for other client sizes]
+
+The front end has no Lua channel (section 2 of human-input-testing.md), so `uimap.rect`'s hover search cannot run
+there. `pair/controls.py` finds each control as the HI replayer finds a front-end hit: the control's ID must be in its
+screen's XML, resolved at run time in the instance's own install and mods by `uimap.xml_sources` + `uimap.index_xml`
+(checked 2026-12-10 on c5h-55-mpk and c5h-55-mpk2: MainMenu.xml and MultiplayerSelect.xml from Expansion, Lobby.xml
+and MPGameSetupScreen.xml from the base UI, StagingRoom.xml from the modpack's override); the point is an offset in UI
+px from the anchor of the control's panel: the client centre (main menu, multiplayer select: centre stacks) or the
+top or bottom edge (lobby, set-up screen, staging room: 960 px wide full-height panels anchored at the bottom), x from
+the client centre. The offsets are the earlier live clicks converted at their 2554x1411 client (unit test: within 2 px
+of 0915's and 0910's fractions):
+
+| Control | XML ID | Anchor | Offset (UI px) |
+|---|---|---|---|
+| MULTIPLAYER | MultiplayerButton | centre | 0, -86 |
+| STANDARD, INTERNET | StandardButton, InternetButton | centre | 0, -131 |
+| lobby Host Game | HostButton | bottom | +312, -38 |
+| lobby Refresh | RefreshButton | bottom | -209, -31 |
+| the list's first row / its Join Game | ListingStack / JoinButton | top | -255, 372 / +365, 372 |
+| set-up Host Game | LaunchButton | bottom | +312, -38 |
+| staging Ready | LocalReadyCheck | top | +125, 380 |
+| staging Fill with AI | FillAIButton | bottom | +107, -32 |
+
+At 1914x1051 (D158) the same anchors give, for example, Ready at (1082, 380) and Fill with AI at (1064, 1019): not
+yet checked live [I].
+
+### 12.3 The map size [C for the cause, L for the staging room: job 2 of 12.4 showed Tiny]
+
+A network game starts on the Small world unless the player changes it on the set-up screen: the INTERNET (and LOCAL
+NETWORK) button's handler calls `ResetMultiplayerOptions()` of the install's
+`Assets/UI/FrontEnd/Multiplayer/GameSetup/MPGameDefaults.lua`, which sets the world size, the city states, Continents and
+the game speed (read in the install's `MultiplayerSelect.lua` and `MPGameDefaults.lua` by impl-5429, 2026-12-10). It
+agrees with 0910's games (runbook 3.20c: Continents, Small, Quick), which were taken there for the copy's saved
+settings. So a size set before the multiplayer menus never reaches the game. `pair/mapsize.py` puts the wanted size into
+the host's own copy of that file, after a backup by hash, with a line for `Lua.log` (`vp64 run_pair: world size ...`),
+which is also the witness that INTERNET was pressed. `start` then reads the size in the running game on every instance.
+
+Corrected 2026-12-10 (was: the multiplayer select screen resets only the slots, so a size set in MainMenu.lua after
+`PreGame.LoadPreGameSettings()` reaches the game). That version also replaced the host's MainMenu.lua by the
+vp-dll-dev skill's, which does not print `Restoring MainMenu UI`: job 1 of 12.4 waited for that line until its limit.
+
+### 12.4 Live runs
+
+All on the workstation, 2026-12-10, c5h-55-mpk (host, C:) and c5h-55-mpk2 (joiner, F:), EXE 26577625, the installer
+`VP64-Patch-0.1b7h1-for-VP5.5.exe` (SHA-256 b28b9ef0...) `[L]`. These runs are **0.1b7h1 on VP 5.5, not the current
+release** (0.1b8 on VP 5.5.1): the pool had one VP 5.5.1 modpack copy. Milestone runs need the current release.
+
+| Job | Command | Exit | Wall time | What happened |
+|---|---|---|---|---|
+| 1 | `--map tiny --to-turn 1` | 5 | 1,247 s | both games at the main menu by 13:09; the tool waited 900 s for a line the host's front end did not print (12.3). Stopped by the launcher, everything back by hash |
+| 2 | the same with `--fail-join c5h-55-mpk2` (negative) | 7 | 1,024 s | the host's staging room showed Continents, Tiny, Quick, 4 places; the joiner never left the INTERNET / LOCAL NETWORK menu; `join` gave up after its 120 s; both games stopped by the launcher, every file back by hash, claims released |
+| 3 | as job 1 | 0 | 494 s | both in one network game, `WORLDSIZE_TINY` 56x36, turn 0 at 399 s and turn 1 on both at 414 s, both ended by `UI.ExitGame`, every file back by hash, claims released |
+| 4 (repeat of 1) | as job 1 | 0 | 710 s | as job 3: turn 0 at 422 s, turn 1 on both; slower because writes to C: stood still three times (below) |
+
+After every job the instances' network files, modpack, front end and user folder were compared with hash listings made
+before job 1: equal, but for the game's own Logs and cache.
+
+**C: stood still [L, the logs' own lines; cause unknown].** In jobs 2 and 4 single log writes on the host (C:) took 37 to
+52 s: ending 13:58:23, 13:59:33, 14:00:30, 14:03:04 and 14:04:13 in job 2, and 14:42:56, 14:44:08 and 14:45:09 in job 4.
+The compositor's and the server's log writers (two processes) report the same stalls and come free within 0.1 s of each
+other. In the one ending 14:44:08 the host's main thread also read no clock for 24.2 s. The joiner (F:) logged no write
+over 0.4 s in any job; jobs 1 and 3 had none on either drive. Job 4's turn took 62 s against job 3's 4 s; the end turn was
+sent once in both. The Windows event log and the drive's health were not read (reported on 0136 #38979). To see it in a
+run: `grep "a write of" shell_composite.log render.log`.
+
+Job 3's times: preflight to network 47 s, the two launches 52 s, both main menus 138 s, host 50 s, join 69 s (connected
+2 s after the click), start 43 s, one turn 14 s, exits 39 s, teardown 41 s. Other work ran on the machine (an ASan test,
+a headless save test), so these are not performance figures.
+
+Job 3's one picture of the joiner at turn 1 shows the world without interface and units; the host's shows both. Units:
+the picture is of 14:26:55.7 and the joiner's server opened its unit renderer at 14:26:58.2 [L, render.log]; the host's
+opened at 14:26:51.0, before its picture. Interface: taken for the known capture artefact (05
+terrain-surface-verification.md 13.1: 10.5 % of the captures, 0 of 3,144 presented frames) [I]; one picture cannot show
+it, so `turns` now takes three on each instance, at least 5 s apart. In job 4 the joiner showed its interface and units
+in all three (another map and start, so it supports the reading and does not prove it for job 3's picture).
+
+What job 2 does and does not show: the failing joiner has no connection, so the game's own `MultiplayerSelect.lua`
+disables its INTERNET button (`Network.IsConnectedToSteam()` false) [C for the Lua, I for this run: the picture shows the
+menu, and the joiner's `net_connection_debug.log` was not written]. The join fails before the lobby. A joiner that reaches
+the lobby and is then refused or finds no game has not been tried.
+
+After a failure the running server holds `custommods.log`, `stopwatch.log`, `xml-perf.log` and `xml.log` of its run
+folder open, so jobs 1 and 2 did not save these four; since then `collect` runs again once the games have ended.
+
+### 12.5 Part 2 (ticket 5430, T3b): scripted turns, oracles 1 and 2, the verdict [C, unit tests with fakes; nothing live yet]
+
+Written 2026-12-10 by impl-5430 (account B), offline under the MC's hold #39025 (no game launched). Code:
+`tools/mp/oracles/` (`__init__.py`, `gamesigns.py`, `statsdb.py`), `tools/mp/pair/sanity.py` + `sanity.lua`,
+`tools/mp/pair/profile.py`, changes in `pair/flow.py` and `run_pair.py`; 88 tests with fakes in
+`tools/mp/tests/test_run_pair.py` (none skipped). Usage in `tools/mp/README.md`.
+
+```
+python -I tools/mp/run_pair.py --host c5h-551-mpk --join c5h-551-mpk2 --build <0.1b8 installer> --map tiny \
+    --turns 10 --script sanity --out <new folder> --owner <you> --ticket <t> --address <you>   # [--profile none] [--oracles all]
+```
+
+**New steps.** `statslog` (when an oracle needs the DLL's statistics, oracle 2): `SQLITE_LOGGING` set to 1 in the
+installed Community Patch's `Database Changes/NewCustomModOptions.xml` (it is 0 on c5h-551-mpk, read-only check
+2026-12-10), the file by hash, and an older `<user>/cache/stats.db` (+ `-journal`) backed up by hash and taken away
+(rows would be appended to it; 4989's driver moved it aside for the same reason), all put back before the installer's
+remove. `turns` with `--script sanity`: per turn and human an `act` chunk, 2 s, a `prep` chunk, then the end of turn.
+`save`: the host's `UI.SaveGame` from a one-shot `Events.LocalMachineAppUpdate` handler (the main thread; the channel's
+chunk runs elsewhere, 5125's `not_ui_thread`), the file must appear under `Saves`/`ModdedSaves` and hold still 2 s;
+`ModdedSaves/multi` joined the folder snapshots, a save elsewhere is moved into `<out>/moved/<host>/save/` at once.
+`verdict` after the teardown.
+
+**The sanity turn** (`pair/sanity.lua`; every order the UI's own way, so it crosses the network: 5303 S8's `mp.lua`
+orders are [L] in a two-human game, humanplay's chunk table names the UI file of each call):
+
+| Chunk | What | Why |
+|---|---|---|
+| act | settler selected + `MISSION_FOUND` until a city stands; one unit (combat first) to a free neighbour plot (land, passable, no unit, no goody hut, no improvement, own or no owner, revealed, within 3 of the first city) by `MISSION_MOVE_TO`; `Network.SendResearch` when no research is set or a free tech waits; `Game.CityPushOrder` (Warrior, Scout, Worker, else the first trainable) for a city with an empty queue | the note's 5.5 content; a home-bound move keeps the unit away from huts and barbarians, whose popups would stop the script |
+| prep | production for a city founded since; a blocking policy (branch first, then policy) by `Network.SendUpdatePolicies`; the city screen closed (`Events.SerialEventExitCityScreen`); every ready unit `MISSION_SKIP`; the blocker that remains | the forced end passes one awake unit only (`CvGame::updateMoves`, humanplay `SKIP_EXTRA` [L]); VP-EUI opens a new city's screen and holds the production blocker stale (0345, `proxy-design.md` 29) |
+| state | at the last turn, read only | the checks over the whole game |
+
+When an end of turn is sent again (still the old active turn after 60 s), `prep` runs first; a turn that is never
+reached names each human's last blocker in the reason. A step answering `error ...`, a Lua error or no answer is exit
+15 at once; at the end each human must have acted in every turn, sent one move per turn, have a city, have one moved
+unit seen at its target, research and production seen set at least once (exit 15 otherwise).
+
+**Oracle 1, `gamesigns` (exit 14)**, over the collected logs of every machine:
+
+| Sign | Where, text | Confidence |
+|---|---|---|
+| out_of_sync | EXE `net_message_debug.log`: `City/Unit/Player/Plot out of sync.` | [C] section 3 of `sync-archives-multiplayer.md` |
+| missing_object | same: `... which does not exist locally!` (sets the force-resync flag) | [C] same |
+| vp_desync | EXE log and the server run's `Logs/net_message_debug.log`: `DESYNC_DETECTED` | [C] design note 5368 2.2 |
+| chat | EXE log `NetChat : Player N said "<text>"`: any chat line in a game whose script sent none; labelled `desync warning` / `resync scheduled` when the text is VP's (`TXT_KEY_VP_MP_WARNING_DESYNC` / `..._RESYNC_SCHEDULED`, read from the instance's own `CoreNewChatMessageText.xml` at run time, never stored, D83) | [L] the form: S8's chat lines carry their text; [C] the keys |
+| force_resync | EXE log `NetForceResync`; `vpproxy.log` `s_wantForceResync set`; a file `AutoSave_Resync*` among the moved saves | [L] 5125 |
+| rng_check | EXE log `Net RECV (P) :NetRandomNumberGeneratorSyncCheck(Player=P, RandomNumberGenerator(seed=S)`: within a machine the k-th checks of all players carry one seed, and every machine saw the same per player | [L] the form |
+| other | any other line with `out of sync`, `desync` (any case) or `OOS` in the EXE log, `Lua.log` or the server's net log, minus BENIGN | [I] a net for wordings not seen yet |
+
+It fails when it cannot look: no EXE `net_message_debug.log` on a machine, a log without any `Net RECV` line, or ended
+turns without any random-number check line. Checked offline on recorded logs (2026-12-10) `[C]`: clean on 5429 jobs 3
+and 4 (`C:/c5-64bit-work/5429/job3`, `job4`, 1 check per player) and on 5303 S8 (`C:/c5-64bit-work/5300/w2b`, 3 checks
+per player) with its 2 chat lines counted as sent; with none counted, S8 gives 4 chat signs. Facts from those logs:
+every clean EXE network log holds `DBG: Basic MP desync detection enabled` (the one BENIGN line); the seed of S8's
+three checks was 24319991 on both machines at every turn, job 3's 13354495 and job 4's 14250019: it differs between
+games but did not change between turns of one game, so whether it is the generator's live state is open [I], and with
+it how much the check proves. The server's run folder has its own `Logs/net_message_debug.log` (0 bytes in job 3) and
+`Logs/randcalls.csv` (job 3: 90 lines on the host, 92 on the joiner; a candidate for T4's digest, not read here).
+
+**Oracle 2, `statsdb` (exit 16)**: `tools/d10/statscmp.py` `compare()` of the host's stats.db with each joiner's
+(statscmp's skips only: `Mem*`, `run_dictionary`, `sqlite_*`, `RunId`, `uuid_dictionary.uuid_hex`), with
+`--expect-turns 0 T-1` for a game that reached turn T >= 2 (rows for every turn 1..T-1 in every per-turn table;
+which turn number the last row carries is [I], and T-1 holds either way). The database is looked for in the collected
+server run folder (`VP64-run/<run>/cache/stats.db`) and as the user cache's copy (`<user>/cache/stats.db`, collected
+only when written after the launch); exactly one per machine, else it fails. `MASKED` (table -> reason) is empty:
+tables that differ legitimately between host and joiner are added only with the lead's approval and a line here.
+**Whether both machines of a network game write equal rows is not known yet [I]**: the first live run answers it.
+
+**Plug-in points.** An oracle is a module in `tools/mp/oracles/` with `NAME`, `ORDER`, `EXIT` (14 and 16 to 29;
+15 is the script's), `NEEDS_STATS` and `check(run: RunView) -> verdict`; `discover()` finds it, `--oracles` selects
+(`all`, `none`, names); one that raises or returns nothing fails. `--profile NAME` loads
+`tools/netshape/pairglue.py` (contract in `pair/profile.py`: `API = 1`, `check(profile)` in preflight, `start(ctx)`
+after the network step with `ctx.backup(inst).save(rel)` before every file it changes, `handle.stop()` in the
+teardown); until 5428 adds the file, any profile but `none` is refused with exit 2.
+
+**The verdict** (`pair.json` `verdict`): `result` PASS exactly when the exit code is 0; `conditions` (game part,
+turn reached, no box, clean exits = every exit by `UI.ExitGame`, servers passed = each collected `server.log`'s last
+`result:` is `passed` [L: job 3's server.log, 5125's runs], restored, script, one per oracle), each oracle's verdict,
+the reasons. Exit order: the game part's code, 12, 17 (not a clean end), the first failing oracle in ORDER.
+
+**Not verified [I] until the live runs (they wait for the hold to lift):** the sanity chunks in a real game (API names
+such as `IsGoody`, `CanMoveOrAttackInto`, `GetNumFreeTechs`, the policy and production picks, whether 2 s is enough
+for the founding to come back, popups this script does not close); where the host's `UI.SaveGame` writes in a network
+game; where the product writes stats.db and whether `SQLITE_LOGGING` in the modpack's XML reaches the server's DLL;
+equal rows on both machines (the ticket's [L] finding); the wall time of `--turns 10 --script sanity`; N = 4.
+
+## 13. Ticket 5545: moving the test instances to this method (2026-12-13)
+
+Written 2026-12-13 06:1x-06:4x EST by impl-5545 (account A, branch `task-5545-instances-0934`). **Offline only**: no
+game, no test machine, no Steam client touched. The plan went to the MC first (#42669) and the MC answered (#42670).
+
+### 13.1 Where things stand
+
+- **Every test instance still runs on its own test `steam_api.dll`** as of 2026-12-13: all testbed copies (11.2) and
+  every workstation `c5h-*` instance. Nothing was converted by this ticket so far. *(Corrected 2026-12-13 15:1x,
+  live part: tb2-551 on oldpc was converted for J1 14:45-15:03 and set back; still true of every copy at the hand-back,
+  13.7.)*
+- **oldpc's Steam client** *(corrected 2026-12-13 15:1x)*: the owner signed oldpc in to the second account at about
+  14:1x the same day (D404 done; J0 14:31: `steam.exe` in session 1, signed in yes `[L]`, 13.6). *Replaced: "oldpc has
+  no Steam client running ... the D404 sign-in has not happened yet" (the MC's check at 06:2x, #42670).*
+- **The laptop's Steam client runs, signed in to the owner's account** (MC-B #42061, 2026-12-12: `steam.exe` and
+  `steamwebhelper.exe` among the foreign processes of the laptop's timing jobs) `[L]`.
+- **The workstation has no route** under D334 (Valve's file never on the workstation; `instance.py` refuses it). Its
+  7 game places (D354) carry the `hi_journey` release stage (D162), RULE A, game SLOTs and `run_pair`. The choice is
+  the owner's and outside this ticket (MC #42670 D): (a) game clients only on oldpc and the laptop (about 2 game places
+  instead of 7; the laptop allows one game job, ticket 5411); (b) copies on the owner's workstation Steam client (4.3;
+  the owner's client would show Civ V as running while tests run [I]); (c) a second Windows user with another Steam
+  account on the workstation (4.4; admin rights and a licence). **Until the owner decides, 0937 may say only "not used
+  for the D162 journeys and the multiplayer tests"** (MC #42670), never "no longer used".
+
+### 13.2 Rulings for this ticket (MC #42670, 2026-12-13)
+
+- Instances that move: **oldpc `tb2-551`** (the D162 journey), each converted by `provision.py set-steam NAME --api
+  valve` for the length of a granted job and set back at the end of every grant (the reverse is byte-identical by hash,
+  9.3 and 9.4). Every other copy is untouched.
+- **Corrected 2026-12-13 06:3x (impl-5545, after the MC's answer):** the multiplayer smoke cannot use `tb1-551` and
+  `tb2-551`: they are profile `mods551`, the mods form (`commission.py` 5384), and the game turns mods off in network
+  games, which is why every multiplayer instance is a modpack copy (`c5h-551-mpk`; `run_pair.py` refuses any other).
+  No testbed host holds a modpack copy today. The smoke needs **two new copies, `tb1-551mpk` (laptop, host) and
+  `tb2-551mpk` (oldpc, joiner)**, of the new testbed profile `modpack551` (13.4), each about 8.5 GB (laptop C: 241.8 GB
+  free, oldpc E: 104 GB free on 2026-12-08, 11.2). *Replaced: "laptop `tb1-551` (the multiplayer host)", plan #42669.*
+- The D162 journey runs on the **product route**, with 0.1b8h1 for VP 5.5.1 laid by its own installer
+  (`VP64-Patch-0.1b8h1-for-VP5.5.1.exe`, SHA-256 `79552f28...1150`), not by the stock route of 9.4.
+- **Copies of build 26577625 on a test machine need the owner's word** (D200/D218): if J1 fails on CEG with the
+  second account's client, stop and post; no agent provisions that build there.
+- Every laptop or oldpc job needs MC-B's per-job grant on desk 0136; the laptop's multiplayer side only in a window
+  without OWNER PLAYS.
+
+### 13.3 Facts and risks the live part must settle `[I]` unless marked
+
+| # | What | Why it matters | How it is checked |
+|---|---|---|---|
+| 1 | One account on two computers (D333 item 5, never tested, L5) | the laptop's copies on Valve's file sign in as the owner; when the owner plays on the workstation at the same moment, Steam may end one of the two sessions | laptop multiplayer jobs only outside OWNER PLAYS; any Steam dialog seen is reported |
+| 2 | oldpc's own 4390913 EXE got its CEG data for the owner's account (11.3) | a client signed in to the **second** account may refuse the CEG handshake | J1: one launch to the main menu; on a failure, stop and post (13.2) |
+| 3 | Steam's INTERNET lobby search is worldwide: the host's `net_connection_debug.log` shows `RequestLobbies` with filters `assets_hash`, `game_version` and `Distance filter = 3` `[L, 5429 job 3, 2026-12-10]` | other players' games of the same version and assets would be listed beside ours | the joiner keeps only the row with the run's own game name (13.4) |
+| 4 | The host's game is public while it waits for the joiner | a stranger with the same version and assets could join | the run then fails on its checks (its own joiner never reaches the staging room or the turn differs); the name is new per game |
+| 5 | Real Steam persona names land in the collected network logs (`net_connection_debug.log` names every peer, as `Connection request received from (<persona> [id])`) `[C, the log form, 5429 job 3]` | privacy | the jobs' output folders and `pair` folders are never committed; research cites only the line forms |
+| 6 | The host sees the joiner leave as `Connection closed with (<peer>)` `[L, 5429 job 3 host log, 2026-12-10]` | the host's run waits for it before its own exit | `peer_exit` step |
+| 7 | numpy in oldpc's runner Python 3.8 | the HI tools' front-end judge needs it (9.4: the laptop's runner had none) | J0's `python` record; if absent, a numpy wheel for 3.8 needs the owner's yes to download (as 9033's wheels had), then a `bases.json` item for oldpc |
+| 8 | oldpc's display scale and the client size of a 1920 x 1080 window on its 1920 x 1080 screen | the front-end references exist for 1914 x 1051 and 2554 x 1411 only (`F:/c5-64bit-work/0392/hi/frontend-refs/`) | J0's `display` record; the journey's own client record |
+
+### 13.4 Tooling (offline, 2026-12-13) `[C, unit tests]`
+
+- **`tools/mp/run_pair.py` on Valve's file**: each instance's `steam_api` is read from `instance.json`
+  (`Instance.steam_api`, through `Harness.steam_api`); mixed instances are refused (exit 2); on Valve's file the
+  `network` step lays nothing (those copies have none of the copies' own network files), and `--fail-join` and
+  `--profile` are refused, because both work on those files.
+- **`--role host|join`**: one machine's side of a game between two machines, one testbed job per machine.
+  - host: `--host H --game-name N [--peers 1]`; steps: gamename, launch, menus, host (witness: `I am also the host` and
+    `vp64 run_pair: game name N` in Lua.log), peers (the joiner's `Connection request received from` in the host's own
+    log, up to `peer` = 1800 s), start (Fill with AI, Ready), turns, peer_exit (`Connection closed with`, up to
+    `peer_exit` = 600 s; not seen = verdict condition `peers_left` false, exit 17), exit;
+  - join: `--join J --game-name N`; steps: gamename, launch, menus, join (MULTIPLAYER, STANDARD, INTERNET, then Refresh
+    every `listing` = 20 s until Lua.log says `vp64 run_pair: listing N 1 of <all>`, up to `peer`; the first row, Join
+    Game; witness: the joiner's own `Checking Steam lobby migration` without `I am also the host`; Ready), start (the
+    host starts the game), turns, exit.
+  - Only the `gamesigns` oracle (the others compare the two machines' files); `--script sanity` plays on both sides,
+    the host saves.
+- **`tools/mp/pair/lobbyname.py`**: the host's copy of `MPGameSetupScreen.lua` hosts the game under N (one statement
+  after the line that reads the name box); the joiner's copy of `Lobby.lua` keeps only the rows named N before the list
+  is sorted and drawn, and prints the count. The file is the highest-priority one of its name in the HI tools' search
+  order (`uimap.xml_sources`) and must lie inside the instance; on the VP 5.5.1 modpack copies both are the base UI's
+  (`install/Assets/UI/FrontEnd/Multiplayer/...`; checked on `c5h-551-mpk` 2026-12-13); changed by hash, put back by hash.
+  Rows are never picked by a Steam persona name (no agent reads Steam names, D404).
+- **`server/evidence/5545/job5545.py`** (testbed job; Python 3.8+): `records` (job0934's records plus "signed in" as
+  yes/no only, never the account id; display DPI and size; the runner Python and numpy; each copy's `steam_api`),
+  `journey` (job0934's journey on the product route: VP's release DLL by `set-dll`, `VP64Options.ini` aside by hash, the
+  installer by `run_installer.py` with explicit folders and `--procroot`, then the replay, then the installer's remove and
+  `set-dll --previous` before job0934's verify; exit 8 when the product could not be laid), `mp` (`run_pair.py --role`
+  with the job's own pool and instance roots; exit 3 without `steam.exe` in the session or off Valve's file).
+- **`tools/testbed/commission.py` profile `modpack551`** and `bases.json` item `vpmodpack551` (the 5.5.1 modpack, its
+  manifest pinned as in `provision.py`, about 283 MB): `create-instances --profile modpack551 --names tbN-551mpk` runs
+  `provision.py create --profile modpack551 --vp-tree <vp551 tree> --dll <vp551-ia> --modpack-src <the item>` on the
+  host; test `test_modpack551_copies_and_item_vpmodpack551`.
+- **`server/evidence/5545/submit5545.sh`**: the exact `tb.py` submits of J0-J4 (runbook 3.20g); it checks the
+  installer's and Valve's file's hashes before shipping them.
+- Tests: `tools/mp/tests` 165 passed (16 new in `test_run_pair_roles.py`, 4 of them shown to fail with the new checks
+  removed); `server/evidence/5545/test_job5545.py` 11, `tools/testbed/tests/test_commission.py` 26 and `server/evidence/0934/test_job0934.py` 7 passed (2026-12-13).
+
+### 13.5 The live part (J0-J4; waits for the owner's sign-in on oldpc, then MC-B's grants)
+
+| Step | Machine | Command (`submit5545.sh`) | Pass |
+|---|---|---|---|
+| J0 | oldpc, laptop | `j0`, `hashlist` | records written; nothing changed |
+| J1 | oldpc | `convert`, `smoke` | one PID to the main menu, `Local\Civ5App_tb2-551` only, `steamclient.dll` loaded; Steam build fields and EXE hashes unchanged |
+| J2 | oldpc | `journey` | `release-basic` 5.5.1 passes whole on the product route; restored by hash |
+| J3a | laptop, oldpc | `commission.py --host H ship-bases --only vpmodpack551`, `create-instances --profile modpack551 --names tbN-551mpk`, then `convert` on each | the copies verify; on Valve's file |
+| J3 | laptop + oldpc | `mp-host` (laptop `tb1-551mpk`, first), `mp-join` (oldpc `tb2-551mpk`), one `GAME` | both `pair.json` verdict PASS: one game, turn 1 on both, both ended by `UI.ExitGame`, the host saw the joiner leave |
+| J4 | both | `back`, `hashlist` | `set-steam` back byte-identical; the hash lists equal J0's but run outputs (9.4's trap: the journey's autosave, removed by job0934 `autosaves-back`) |
+
+Then the MC confirms the method in use for the D162 journeys and the multiplayer tests, which unblocks 0937 within
+13.1's limit. Live results in 13.6 (2026-12-13): J0, J3a and J1 done (13.3 items 2, 7 and 8 settled); J2 and J3 not
+run, blocked on oldpc's free commit (13.7). Not verified: 13.3 items 1, 3-6, J2, J3.
+
+### 13.6 The live part as run (impl-5545, branch `task-5545-live`, 2026-12-13 from 14:30 EST)
+
+Grants: MC-B #42763 (TB_GRANT 5545-O1 oldpc 14:30-16:30, 5545-L1 laptop 14:30-16:00; functional only). Job outputs in
+`C:/c5-64bit-work/5545/live/<job>/` (not committed: they hold network logs and host paths).
+
+**J0 records** (`submit5545.sh j0`, read only) `[L, 2026-12-13 14:31-14:33 EST]`:
+
+| | oldpc (job 20261213-143016-7f3f) | laptop (job 20261213-143138-2638) |
+|---|---|---|
+| `steam.exe` in the job's session | yes (session 1) | yes (session 4) |
+| a Steam account signed in (ActiveUser non-zero; no id read) | **yes**: the owner's D404 sign-in holds | yes |
+| app manifest | buildid 4390913, StateFlags 6, TargetBuildID 26577625 (the update is pending, nobody pressed it) | the same |
+| userdata `*/8930` | under one account folder, named by position only (`acct2`): 5 cloud saves + `remotecache.vdf` | under `acct0`, the same 5 saves |
+| Steam install `steam_api.dll` | `a29eee16...` 18,752,936 B, not Valve's (11.2, unchanged) | `b0fd893e...` Valve's |
+| display | 96 DPI (100 %), 1920 x 1080 | 240 DPI (250 %), 3840 x 2160 |
+| runner Python | 3.8.5 (anaconda), **numpy 1.24.3 present**: no wheel download needed (13.3 item 7 settled) | 3.12.10, no numpy (as 9.4) |
+| `tb2-551` / `tb1-551` | on the copies' own test file (`gbe` in `instance.json`) | the same |
+
+13.3 item 8: oldpc runs at 100 % on a 1920 x 1080 screen, so the 1914 x 1051 front-end references fit a 1920 x 1080
+window there if the client area comes out 1914 x 1051 (the journey's own client record says).
+
+**J3a, the two modpack copies** `[L, 2026-12-13]`: `commission.py --host H ship-bases --only vpmodpack551` (2748 files,
+283.5 MB, 38 s to oldpc; rc 0 on both) and `create-instances --profile modpack551 --names tb2-551mpk` (oldpc
+14:38-14:41) / `tb1-551mpk` (laptop 14:40-14:43): created, sealed, and each host's own DX11 EXE set by `set-exe`
+(oldpc `d2ccb491...`, laptop `ba0c491b...`) as on every copy there; about 3 min each. Both copies are on their own test
+file; their hash lists (jobs `20261213-144116-8705`, `-144339-bafa`) are J4's baseline.
+
+**J1 on oldpc**: `convert tb2-551` (job `20261213-144505-be10`) rc 0, Valve's `b0fd893e...` in place and verified. The
+`smoke` (job `20261213-144639-ba99`) **never launched**: the harness's launch gate refused, "free commit 5.4 GB (floor
+6 GB)" (rc 2; no process; appmanifest and DX11 hash unchanged before and after). A read-only probe
+(`server/evidence/5545/memprobe.py`, job `20261213-144935-9772`, 14:50) `[L]`: commit limit 20.44 GB, **free commit
+5.24 GB**, physical 15.9 GB with 6.9 GB available; summed private bytes per image: mysqld.exe 2428 MB (a service),
+explorer.exe 1650 MB (one process), svchost 911 MB, **the Steam client about 1.03 GB** (steamwebhelper.exe 805 MB in
+three or more processes, steam.exe 226 MB), MsMpEng 398 MB, the rest under 360 MB each. Reading `[I]`: the second
+account's Steam client, new since the last game jobs there (11-12 to 12-12 ran headed games), alone takes oldpc under
+the 6 GB game floor; without it free commit would be about 6.3 GB. So **a Steam client on oldpc costs about 1 GB of
+commit, and oldpc (16 GB, commit limit 20.4 GB) then needs either a smaller footprint elsewhere or a decision on the
+floor before any game runs there** (taken to the MC through MC-B, #42825). Compare quiet-testbed.md 32 (2026-11-24: the
+runner's own 3.2 GB leak, the same refusal).
+
+**J1 smoke with the MC's one-off floor override** (MC #42834, J1 only; whole games keep the floor) `[L, job
+20261213-145323-918c, 14:54-14:55 EST]`: **PASS**. One launch (8.9 s), PID 17136 at launch and after the 30 s dwell,
+`Local\Civ5App_tb2-551` present and the shared `Local\Civ5App` absent, `steamclient.dll`, `GameOverlayRenderer.dll` and
+the copy's Valve `steam_api.dll` loaded, the main menu reached (`Restoring MainMenu UI` in Lua.log), no box, the
+harness's stop at the front end; app manifest and DX11 hash unchanged. **13.3 item 2 settled: oldpc's 4390913 EXE runs
+to the front end with a client signed in to the second account** (CEG answered by that client) `[L]`; an in-game load
+was not tried (J2). The game held 677 MB private after 30 s at the menu.
+tb2-551's hash list after the smoke (job `20261213-145649-aa87`) against J0: only set-steam's own moves and the
+launch's run outputs (`Logs\`, cache databases, `run\`, the three `install\*.lnk`, two `ModUserData\*.db`) and
+`GraphicsSettingsDX11.ini`, which the game rewrote; compare script `server/evidence/5545/cmp_hashlists.py`.
+
+**J4 for tb2-551** (MC #42873: back now, hand back with J2/J3 open) `[L, oldpc, 15:02-15:09 EST]`: `submit5545.sh back
+tb2-551` (job `20261213-150223-3a79`) rc 0: set-steam back and `verify --full` both 0; `instance.json`,
+`install.manifest.tsv` and `install\steam_api.dll` equal J0's hashes. **Trap:** the game rewrites the copy's
+`GraphicsSettingsDX11.ini` at a front-end launch (same 3845 B, another hash), and neither set-steam back nor `verify
+--full` restores it (the file is not sealed), and job0934's `clients` phase does not back it up. Restored to J0's hash
+from the sibling copy that holds the identical file (`tb2-551mpk`, made today) with
+`server/evidence/5545/restore_file.py` (job `-150644-0997`; it refuses unless both hashes match). Final hash list
+(job `-150803-99d7`) against J0: 0 removed, 1 changed (`run\verify-cache.json`), 44 added, all run outputs (`Logs\`,
+cache databases, `run\` logs, the three `install\*.lnk`, two `ModUserData\*.db` of EUI). A later smoke should back the
+three settings files up by hash first (as the journey does).
+
+### 13.7 State at the hand-back of the live part (2026-12-13 15:1x EST)
+
+- **On the new method, verified live:** a test copy on Valve's `steam_api.dll` on oldpc runs to the front end next to
+  the second account's Steam client (J1). Not verified: a whole game there.
+- **Blocked, the owner's step:** J2 (the D162 journey on tb2-551, product route) and J3 (the MP smoke, oldpc joins) both
+  need a whole game on oldpc, and the harness's 6 GB game floor refuses it at 5.24 GB free commit (13.6). The MC asked
+  the owner (15:1x) for a restart of explorer.exe or of oldpc; then J2 and J3 run under new MC-B grants with
+  `submit5545.sh` as in 13.5 (tb2-551 converted again first; tb1-551mpk and tb2-551mpk converted before J3).
+- **In place:** `tb2-551mpk` (oldpc) and `tb1-551mpk` (laptop), profile modpack551, sealed, on their own test file,
+  hash lists taken. tb2-551 back to its J0 state but for run outputs. Nothing of the Steam installs or clients touched.
+- 0937 still says only "not used for the D162 journeys and the multiplayer tests" (13.1), and not even that is shown
+  live yet: the method has passed a front-end launch only.
+
+### 13.8 Round 2: J2 and J3 (impl-5545, branch `task-5545-live2`, 2026-12-13 from 18:00 EST)
+
+After the owner's reboot of oldpc (boot 17:42 EST, second account signed in again; quiet-testbed.md 44 resolved).
+Grant MC-B #43020 (TB_GRANT 5545-O3, oldpc 18:00-20:15: memprobe, convert tb2-551, J2, J4 of tb2-551, convert
+tb2-551mpk). Job outputs in `C:/c5-64bit-work/5545/live2/<job>/` (not committed).
+
+- **memprobe** (job `20261213-175951-06fd`, 18:00 EST) `[L]`: free commit **9.0 GB**, commit limit 18.29 GB (20.44 GB
+  before the reboot: the page file is smaller now), physical available 10.0 of 15.9 GB; the Steam client about 1.0 GB
+  (steamwebhelper 842 MB summed, steam.exe 182 MB), explorer.exe 208 MB, mysqld.exe 2428 MB. The 6 GB floor holds.
+- **convert tb2-551** (job `20261213-180140-f729`, 18:01-18:02) rc 0: set-steam valve and verify both 0.
+- **J2, first run** (job `20261213-180255-d6fc`, 18:03-18:07) `[L]`: **exit 4, everything restored** (installer remove
+  0, `set-dll --previous` 0, VP64Options.ini by hash, the settings files by hash, frontend restore, `verify` 0; no box,
+  no crash). The product laid (proxy `0ca92294...`, compositor `914474cc...`, server `6dd6db1d...`; VP's release DLL
+  `68737006...`), launch 7.4 s (free commit 8.4 GB at the gate), mod activation 18:04:42, job0934's signal "activation
+  done" 18:05:13, the replay from 18:05:30: **step 1 (`front_end single_player`) ran out after 30 s**, every poll
+  "unknown"; the replay's first and last pictures both show **"Configuring Game Data... Please Wait."** over the main
+  menu; the Lua channel silent (it serves InGame only). The run folder's logs (read-only copy, job
+  `20261213-181004-2419`, `server/evidence/5545/collect_vp64logs.py`): the server's database checks IDENTICAL after each
+  step, its Lua registered, then idle with no error until the harness's stop ended the EXE (exit 15, not a crash
+  code; server result "the engine is gone", as at every stop). The one sign of trouble is the proxy's title keeper
+  (`proxy_pack.cpp`: `SendMessageTimeoutW(WM_SETTEXT, SMTO_ABORTIFHUNG, 250 ms)` once a second): **no answer from the
+  game window in 120 s** (error 1460), where on the workstation it gets one 24-60 s after the proxy's start (c5h-551-b,
+  four runs 2026-12-11 and 12-13: "set the prefix on the game window ... (24.0 to 59.2 s after the keeper's start)").
+  Reading `[I]`: the EXE's UI thread was still busy behind "Configuring Game Data" (1-2 min on the product route,
+  installer-notes.md 11) when job0934's activation signal (Lua.log's "activation" line and 10 s of cache quiet) let the
+  replay start; oldpc is slower than the workstation. **Fix** (`job5545.py`, commit `1c6d962dc`): before the first
+  replay step the job waits until the game window (class `WinClass_FXS` of the game's PID) answers `WM_NULL`
+  (`SendMessageTimeoutW`, `SMTO_ABORTIFHUNG`, 1 s) three times in a row, at most `--ui-ready-s` (300) s, then 10 s; the
+  record is `ui_ready` in `job5545.json`. Not answering in 300 s would mean a hang.
+- **J2, the retry with the UI-ready wait: PASS** (job `20261213-181421-2706`, 18:14-18:26 EST, MC-B #43039 allowed
+  one retry) `[L]`: the D162 journey `release-basic` 5.5.1 on the **product route** (0.1b8h1 laid by its own installer
+  `79552f28...`, VP's release DLL `68737006...`) on `tb2-551` on **Valve's `steam_api.dll` next to the second account's
+  Steam client**: **64 of 64 steps, checkpoints founded, research, turn5, turn10, loaded and menu all ok**, replay
+  556 s (wall 571 s), client 1914 x 1051 = the recording's, the journey's own exit ended the game (0.3 s), one PID
+  (13296) from launch to exit, `Local\Civ5App_tb2-551` only, Steam's `steamclient.dll` and `GameOverlayRenderer.dll` and
+  the copy's own `steam_api.dll` loaded. Launch 7.1 s, mod activation to "done" 81.8 s; the game window answered the
+  UI-ready wait 4.1 s after it began (3 polls). Then the installer's remove 0, `set-dll --previous` 0 (the CP DLL back
+  to `5b131612...`), VP64Options.ini absent as before, the settings files restored by hash (UserSettings.ini and
+  GraphicsSettingsDX11.ini had changed), the two saves the journey made removed, `verify` 0; the app manifest (buildid
+  4390913, StateFlags 6, TargetBuildID 26577625) and the DX11 EXE hash `d2ccb491...` unchanged before and after.
+  **13.5's J2 is passed: the D162 journey runs whole on the new method on oldpc.** Whether the first run's stall was
+  the early start alone is not proven (`[I]`): this time the activation took longer and the window answered at once.
+- **J4 for tb2-551 after J2** `[L, 18:40-18:49 EST]`: `submit5545.sh back` (job `20261213-184009-fe6c`) rc 0, but
+  **set-steam reported `instance.json` not byte-identical** (`install.manifest.tsv` was): the journey's `set-dll --dll`
+  and `set-dll --previous` put the CP DLL back by hash but write their history into `instance.json` (`dll` block,
+  `provision.py` set_dll), so set-steam kept its `gbe-off\*.pre` copies. **Trap and remedy:** `instance.json` restored
+  from `gbe-off\instance.json.pre` (= J0's `6404029d...`, 8179 B) by `restore_file.py --src tb2-551 --src-rel
+  gbe-off/instance.json.pre --drop-pre` (job `-184657-2ac6`; the .pre pair is dropped only when both equal the live
+  files, set-steam's own rule); the journey's game left **20 autosaves** (`ModdedSaves\single\auto\AutoSave_000N` and
+  `AutoSave_Post_000N`, turns 0-9) removed by `job0934.py --phase autosaves-back --from-job 20261213-143411-ae60`
+  (job `-184804-9531`, verify 0). Final list against J0 (job `-143411-ae60`): 0 removed, 1 changed
+  (`run\verify-cache.json`), 104 added, all run outputs (`Logs\` incl. `Logs\VP64\run\`, the cache databases,
+  `ModUserData\*.db`, the three `install\*.lnk`, `install\crashlogs\instruments.log`, `run\` files incl. set-dll's
+  kept `run\dll-original\`); `instance.json`, `install.manifest.tsv`, `install\steam_api.dll` and the three settings
+  files equal J0.
+- **convert tb2-551mpk** for J3 (job `20261213-185017-de79`) rc 0; it stays on Valve's file until J3's J4.
+- **Before J3, two tooling changes** `[C, unit tests 2026-12-13]`: (1) **run_pair on a scaled monitor** (commit
+  `dd155a197`): the laptop runs at 250 % and the EXE is DPI-unaware, so its UI is 1530 x 835 in a 3825 x 2087 physical
+  client (9.4), but `pair/controls.point` placed the controls' UI-px offsets straight into the physical client (the
+  harness is per-monitor aware: `cli.py status` gives physical px and `cli.py click` takes them): every press on the
+  laptop would have missed (a centre offset of -86 UI px is -215 physical px). Now `Harness.ui_scale` reads the game
+  window's DPI awareness (`GetWindowDpiAwarenessContext`; unaware = 0) and the monitor's effective DPI
+  (`GetDpiForMonitor`, asked per-monitor aware on the thread), `flow.press` passes the UI size (client / scale) to
+  `controls.resolve`, which maps by `uimap.ui_to_client` and records `ui` in pair.json's `controls`; 1.0 (no change)
+  on oldpc and the workstation (100 %) or when unreadable. Tests: `tools/mp/tests` 169 (3 new). Not verified live
+  before J3. (2) **`server/evidence/5545/autosaves_back.py`**: job0934's `autosaves-back` looks only in
+  `ModdedSaves\single\auto`, but a network game of a modpack copy autosaves to `Saves\multi\auto` (`pair/flow.py`);
+  the new job removes `AutoSave_*`/`0ldAutoSave_*` absent from J0's list under `{Saves,ModdedSaves}\{single,multi}\auto`,
+  then verify and a job0934-form hash list. The lobby name is a neutral generated one (MC-B #43108: no project, owner
+  or ticket name; `v5545-...` of the runbook is not used).
+- **J3 not run** (MC-B #43108/#43172/#43225: 5545-L2 laptop + 5545-O4 oldpc, 20:48-21:50 EST) `[L]`: first an OWNER
+  PLAYS hold 19:20-19:41 (MC #43127/#43170: no laptop game while the owner plays, the laptop's Steam is his account),
+  then w10's 5555-L1 ran to 20:25 (its GRANT END was posted on the 5555 thread, not on 0136: 23 min lost waiting). The
+  oldpc memprobe before the join (job `20261213-205017-05e6`, 20:50) read **free commit 5.87 GB, under the 6 GB game
+  floor** (commit limit 18.29 GB, physical available 6.83 GB), against 9.0 GB at 18:00, with the processes' private
+  bytes about the same (6.5 GB summed vs 6.3: mysqld 2428 MB, steamwebhelper 1027 MB, explorer 196 MB). So about 3 GB
+  of commit was held outside any process's private bytes after J2's game (ended 18:26) and the jobs since `[I]`: kernel
+  pool or pagefile-backed sections, which memprobe.py does not read. MC-B's terms: no override, so no J3. Both modpack
+  copies back: `tb2-551mpk` set back (job `-205240-2a08`, set-steam byte-identical, verify 0; hash list `-205527-f039`
+  = J0 `-144116-8705` but `run\steam-api-history.jsonl` and `run\verify-cache.json`); `tb1-551mpk` was never converted
+  (hash list `-205837-a0d7` = J0 `-144339-bafa` exactly).
+- **Trap (testbed submit):** a `tb.py submit` cut by a local `timeout` during its upload (the laptop's link through
+  ProxyJump oldpc is slow: Valve's 0.3 MB file plus the checkout took over 100 s) leaves `incoming/<id>/` on the host:
+  `tb.py status` lists it as `submitting`, `tb.py cancel` answers "no such job", and it **counts against the laptop's
+  `max_game_jobs` = 1 until its 15-min stall** (`hostsubmit.py` STALL_S), so every game submit there is refused
+  (exit 5). Remedy: never wrap a submit in `timeout`; if it happened, `hostsubmit.py release ROOT ID` through
+  `tbclient.host_submit(cfg, tr, "release", cfg["root"], ID)` removes the folder (done 2026-12-13 21:0x: ok, removed).
+
+### 13.9 State at the round-2 hand-back (2026-12-13 21:1x EST)
+
+- **Verified live on the new method (oldpc, second Steam account):** a front-end launch (J1) and **a whole D162 journey
+  on the product route (J2: release-basic 5.5.1, 64/64 steps)**, with the copy put back by hash.
+- **Open: J3** (the two-machine multiplayer smoke, laptop hosts `tb1-551mpk`, oldpc joins `tb2-551mpk`). Needs: oldpc
+  at 6 GB free commit or more (a reboot of oldpc restored 9.56 GB at 17:42; the commit drifted down 3 GB in three hours
+  of jobs), no OWNER PLAYS, and MC-B's grants. Its tooling is ready and unit-tested (run_pair's scaled-UI placement for
+  the laptop at 250 % is NOT verified live; it is the first thing J3 will show in pair.json's `controls`).
+- Both modpack copies on their own test file, by hash; tb2-551 back by hash; nothing of any Steam install or client
+  touched. 0937 may now say the test copies are "not used for the D162 journeys" on oldpc as shown; the multiplayer
+  half waits for J3.

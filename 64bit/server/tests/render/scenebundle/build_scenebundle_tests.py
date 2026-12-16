@@ -37,6 +37,12 @@ against tools/visualcheck/visualcheck.py asset_set() on the same folder (the C++
 Under --asan any `ERROR: AddressSanitizer` in the output fails the run too.
 --run-only (ticket 0482): builds nothing and runs the programs already in DIR/bin[-asan] the same way (a missing one
 fails); server/tests/render/run_all.py builds once and runs with it.
+What the programs read from the environment under --run and --run-only, passed through unchanged (all read-only; a missing
+input FAILS its cases):
+  C5R_EXE           a CivilizationV_DX11.exe of build 4390913 (recorder_test, sources_test)
+  C5R_GAME_DIR      a game install whose EXE is that build, never the Steam install (minimap_inputs_test, sceneshot_test,
+                    sources_test; C5_GAME_DIR goes before it; the last two fall back to the setting render_game_dir)
+  C5_SCENE_LIBRARY  the scene library's bundles/ folder (minimap_inputs_test; default C:/c5-64bit-work/scene-library/bundles)
 
 Exit 0 built (and passed with --run; last line `build_scenebundle_tests: OK: ...`), 1 a step or a test failed (last line
 `build_scenebundle_tests: FAILED: <why>`), 3 the launch gate refused, 4 no test failed but one or more timed out (last

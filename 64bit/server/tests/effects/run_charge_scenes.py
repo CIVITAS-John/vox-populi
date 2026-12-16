@@ -5,7 +5,7 @@ by build_trigger_scene.py; unit-combat-server.md 18.13).
     python -I server/tests/effects/run_charge_scenes.py --exe TRIGGER_SCENE.EXE --game INSTALL --db DB --work DIR
         [--charge-any | --no-charge-any] [--all-held] [--no-rush-ride-through] [--no-defender-waits]
         [--no-ride-cases] [--no-defender-step] [--no-victory-word [--expect-fail]] [--no-ride-strikes] [--only-rides]
-        [--no-attacker-step] [--csv OUT.csv]
+        [--no-attacker-step] [--csv OUT.csv] [--formation-seed-0]   (5520: the ride cases at seed 0, before 5520)
 
 The case: S15's fight, UNIT_SHOSHONE_PATHFINDER (6 figures, RunCharge and AttackCharge, no rush formation) at 28 -> 57
 damage attacking a UNIT_BARBARIAN_WARRIOR (10 figures) at 75 -> 100 (killed), seed 1, with one long frame of 0.7 s
@@ -91,6 +91,9 @@ RIDES = [('kn-kill', '0:1001:UNIT_KNIGHT:10:10:20:46:100', '63:1002:UNIT_SPEARMA
          ('ln-kill', '0:1001:UNIT_LANCER:10:10:20:46:100', '63:1002:UNIT_PIKEMAN:11:10:60:93:100'),
          ('hmsp-kill', '0:1001:UNIT_HORSEMAN:10:10:20:46:100', '63:1002:UNIT_SPEARMAN:11:10:60:93:100')]
 RIDE_SEEDS = ['1', '2', '3']
+# 5520 (unit-combat-server.md 18.118): the ride cases with a w208u stock record (attacker, defender formation seeds;
+# render/evidence/0042/5520/fitdef-stock.txt), laid unless --formation-seed-0 (the lines before 5520: seed 0)
+FORM_SEEDS = {'kn-kill': (42, 43), 'knb-kill': (44, 45)}
 RIDE_END = 8.0
 HELD_STRIKES_MIN = 1   # 5071: 1140 hits by the attacker per ride case of HELD_1140_CASES (5057 alone: 0)
 HELD_1140_CASES = ('kn-kill-s', 'knb-kill-s', 'ln-kill-s', 'hmsp-kill-s')   # 5071: riders with a 1140 clip (all four)
@@ -162,6 +165,9 @@ def main():
     ap.add_argument('--expect-fail', action='store_true',
                     help='5059: with --no-victory-word, pass only when the victory cases show victory (the bar catches it)')
     ap.add_argument('--csv', default=None)
+    ap.add_argument('--formation-seed-0', action='store_true',
+                    help="5520: lay the ride cases with formation seed 0 (the lines before 5520), not their stock "
+                         "record's seeds (FORM_SEEDS)")
     a = ap.parse_args()
     work = pathlib.Path(a.work)
     rows, ok = [], 0
@@ -174,6 +180,9 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         cmd = [a.exe, '--game', a.game, '--db', a.db, '--out', str(out), '--attacker', att, '--defender', dfn,
                '--seed', seed]
+        fs = FORM_SEEDS.get(name.rsplit('-s', 1)[0])
+        if fs and not a.formation_seed_0:   # 5520
+            cmd += ['--attacker-formation-seed', str(fs[0]), '--defender-formation-seed', str(fs[1])]
         if hitch:
             cmd += ['--hitch', hitch]
         if a.charge_any:

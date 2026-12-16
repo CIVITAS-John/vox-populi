@@ -93,3 +93,9 @@ tpr_startup_site	code	0x476018	proxy/src/proxy_terrainpool.h	app start-up: mov e
 tpr_reserve	code	0x64C620	proxy/src/proxy_terrainpool.h	GridHeightmap reserve: thiscall (object, count), ret 4: count -> +0x9C; each pool (+0x28, +0x68) below the count is resized to it
 tpr_resize16	code	0x5D73A0	proxy/src/proxy_terrainpool.h	the height pool's resize (512-byte blocks): thiscall (pool {array, size, capacity}, n), ret 4; n = 0: capacity 0, array freed and 0
 tpr_resize8	code	0x6CFE10	proxy/src/proxy_terrainpool.h	the byte pool's resize (256-byte blocks): as tpr_resize16; a look-alike of it (only the block shift differs)
+# The UI label text setter's guard (proxy_label_guard.h, ticket 5467, K72; research/06-tooling-and-workflows/known-crash-causes.md K72.1). The one owner-OKed in-memory code write (D200/D228): a jump at lbg_settext on builds without CEG.
+lbg_settext	code	0x521400	proxy/src/proxy_label_guard.h	the label's text setter: thiscall (control, text), ret 4; n = strnlen(text, 0x4000), block = lbg_stralloc(n + 1) with no NULL check (K72)
+lbg_stralloc	code	0x4D3E60	proxy/src/proxy_label_guard.h	the UI manager's size-bucket string allocator: one argument (bytes), ret 4; ten pools of 32 B to 16 KB, 0 above 0x4000
+lbg_iat_strnlen	iat	0x9D67D8	proxy/src/proxy_label_guard.h	MSVCR90.dll!strnlen
+# The EXE's in-game music state, read only (proxy_music_state.cpp, ticket 5525, fork #83; research/02-exe-internals/exe-audio.md 15). No write: a vpproxy.log line per change and once a minute.
+pxa_audio_system	data	0xC957A0	proxy/src/proxy_music_state.cpp	the audio system's static object: +0x18 the in-game music object (+0x10 list in use, +0x14 playlist block, +0x28 poll gate, +0x38 leader-screen player); its update is called by the frame function

@@ -8,6 +8,7 @@
 #include "srv_unit_moored.h"
 #include "srv_unit_placement_fix.h"   // issue 4982
 #include "srv_unit_rebase.h"          // issue 4987
+#include "srv_unit_damage_smoke.h"    // ticket 4989
 #include "../../../../render/src/extras/units/garrison_perimeter.h"   // issue 4983 (d): the placement decorator
 
 #include <cmath>
@@ -38,8 +39,10 @@ const std::vector<UnitExtraMaker>& UnitExtraMakers()
 	    []() { return MakeFixAirBases(Vp64Opt::kFixAirBases); },
 	    []() { return MakeAirInterceptPatrol(Vp64Opt::kAirInterceptPatrol); },   // the look is the value 1-4 (4986)
 	    []() { return MakePerimeterGarrisons(Vp64Opt::kPerimeterGarrisons); },   // issue 4983 (D243)
-	    []() { return MakeAirRebaseFlight(Vp64Opt::kAirRebaseFlight); },         // issue 4987 (X6c): last, so that its
-	                                                                             // root wins over a patrol's mid-flight
+	    []() { return MakeAirRebaseFlight(Vp64Opt::kAirRebaseFlight); },         // issue 4987 (X6c): after the patrol, so
+	                                                                             // that its root wins over a patrol's mid-flight
+	    []() { return MakeAircraftDamageSmoke(Vp64Opt::kAircraftDamageSmoke); }, // ticket 4989: last, it reads the flying
+	                                                                             // level the two flights above set
 	};
 	return makers;
 }
@@ -271,6 +274,16 @@ public:
 			if(s.running && s.x->wantsPlacement())
 				return true;
 		return false;
+	}
+
+	// ticket 4989: the first extra in effect that gives UnitOverride::smoke names the effect (one per module: AircraftDamageSmoke)
+	bool wantsParticles() const override { return particleEffect() != nullptr; }
+	const char* particleEffect() const override
+	{
+		for(const Slot& s : m_slots)
+			if(s.running && s.x->wantsParticles() && s.x->particleEffect() && s.x->particleEffect()[0])
+				return s.x->particleEffect();
+		return nullptr;
 	}
 
 	c5r::units::PlacementSource* placementOver(c5r::units::PlacementSource* inner) override

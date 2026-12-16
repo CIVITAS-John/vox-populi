@@ -15,12 +15,19 @@
 // for a helper inside an item; stop() during a range; outside its job; outputs byte-equal to the serial loop with help 0,
 // join, all and all + jitter (FTZ/DAZ set after the pool started, so the helpers' MXCSR is checked).
 //
+// Ticket 5570 (2026-12-13, epic 0686, the Architect's design 3 rules W4 and W8): the helping join (named queued jobs run on
+// the joining thread in queue order, once; a help after a worker's claim runs nothing; no help when the join would not
+// wait; design 3's frame shape under jitter: every job once per frame, outputs serial) and the thread-local log collector
+// for RNote (srv_render_common.h: two jobs' lines reach the log after their joins in flush order; a throwing job loses
+// nothing; a helped job collects; nesting; the cap). This program also compiles srv_render_common.cpp from then on.
+//
 // Ticket 0922 (2026-11-29): the busy watch (BusyWatch, FrameJobsProgressWord) and the TEST ONLY stall
 // (FrameJobsArmTestStall, server.cfg test_frame_job_stall): a 2-s stall inside a job, worker and inline, progress 1|0;
 // the render thread spinning or asleep; a ticking loop never busy (about 12 s of the run).
 //
 // What each test proves is named at its head with the rule (R1-R9 of the Architect's frame-jobs advice, section 4).
 #include "srv_frame_jobs.h"
+#include "srv_render_common.h"   // ticket 5570: the log collector (W8)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1218,6 +1225,436 @@ static void TestRangeOutsideJob()
 	FrameJobsTakeLoudLines();
 }
 
+// ---- ticket 5570 (W4): the helping join (the Architect's design 3, architect-2026-12-12-record-on-worker.md section 4) ----
+
+// Spins (with short sleeps) until f reaches want, at most ms; false on timeout (a failing-first build must not hang).
+static bool WaitFlag(const std::atomic<int>& f, int want, int ms = 3000)
+{
+	for(int waited = 0; f.load() < want; ++waited)
+	{
+		if(waited >= ms)
+			return false;
+		Sleep(1);
+	}
+	return true;
+}
+
+// W4: a join that would wait (its job runs on a worker) runs the named queued jobs on the joining thread first, in the
+// pool's queue order (not the list's), each exactly once, under the owners' rule (the helped job may call its own module);
+// only then it waits. The helped jobs' own joins do not wait and say helpedRun; their lines come at their joins.
+static void TestHelpingJoin()
+{
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 1;
+	std::string why;
+	CHECK(pool.start(o, why));
+	const DWORD self = GetCurrentThreadId();
+	FrameJobOwner owU("test-U"), owT("test-T"), owE("test-E");
+	FrameJob u("U"), t("T"), e("E");
+	std::atomic<int> uStarted{0}, release{0}, runsT{0}, runsE{0}, runsU{0};
+	std::atomic<DWORD> thU{0}, thT{0}, thE{0};
+	std::string order;
+	bool tMay = false, eMay = false;
+	pool.fork(u, [&](FrameJob&) {
+		runsU++;
+		thU = GetCurrentThreadId();
+		uStarted = 1;
+		WaitFlag(release, 1);   // ends once the help has run both (else after 3 s: the failing-first stub)
+	}, {&owU});
+	CHECK(WaitFlag(uStarted, 1));   // the one worker runs U: E and T stay queued
+	pool.fork(e, [&](FrameJob& j) {
+		runsE++;
+		thE = GetCurrentThreadId();
+		order += 'E';
+		eMay = owE.mayCall("E's own module (test)");
+		j.log("e line");
+	}, {&owE});
+	pool.fork(t, [&](FrameJob& j) {
+		runsT++;
+		thT = GetCurrentThreadId();
+		order += 'T';
+		tMay = owT.mayCall("T's own module (test)");
+		j.log("t line");
+		if(runsE.load() == 1)
+			release = 1;
+	}, {&owT});
+	const uint64_t v0 = FrameJobsOwnerViolations();
+	const FrameJobResult& ru = pool.join(u, {&t, &e});   // the list's order is T, E; the queue's is E, T
+	CHECK(ru.ran && !ru.inlineRun && !ru.helpedRun);
+	CHECK(ru.helpedJobs == 2);
+	CHECK(ru.helpJobsMs >= 0.0);
+	CHECK(runsU == 1 && thU.load() != self);
+	CHECK(runsE == 1 && runsT == 1);
+	CHECK(thE.load() == self && thT.load() == self);
+	CHECK(order == "ET");
+	CHECK(tMay && eMay);
+	CHECK(FrameJobsOwnerViolations() == v0);
+	CHECK(owT.owned() && owE.owned());   // owned until their own joins
+	CHECK(!owU.owned());
+	const FrameJobResult& rt = pool.join(t);
+	CHECK(rt.ran && rt.helpedRun && !rt.inlineRun && rt.joinWaitMs == 0.0 && rt.helpedJobs == 0);
+	CHECK(rt.lines.size() == 1 && rt.lines[0] == "t line");
+	CHECK(!owT.owned());
+	const FrameJobResult& re = pool.join(e);
+	CHECK(re.ran && re.helpedRun && !re.inlineRun && re.joinWaitMs == 0.0);
+	CHECK(re.lines.size() == 1 && re.lines[0] == "e line");
+	CHECK(!owE.owned());
+	CHECK(runsE == 1 && runsT == 1 && runsU == 1);   // a helped job is not run again by its join
+	const FrameJobs::Counts c = pool.counts();
+	CHECK(c.forks == 3 && c.workerRuns == 1 && c.inlineRuns == 0);
+	CHECK(c.helpedRuns == 2 && c.helpingJoins == 1);
+	// the next fork of a helped job is a fresh job: no helpedRun from the frame before
+	pool.fork(t, [](FrameJob&) {});
+	const FrameJobResult& rt2 = pool.join(t);
+	CHECK(rt2.ran && !rt2.helpedRun);
+}
+
+// W4 with R4's claim: a help that comes after a worker's claim runs nothing (the job runs once, on its worker, and its join
+// waits for it as always); a join that would not wait helps nobody (its job queued: R4 runs it here; its job already done).
+static void TestHelpAfterClaim()
+{
+	const DWORD self = GetCurrentThreadId();
+	{
+		FrameJobs pool;
+		FrameJobs::Options o;
+		o.workers = 2;
+		std::string why;
+		CHECK(pool.start(o, why));
+		FrameJob u("U"), x("X"), t("T");
+		std::atomic<int> uStarted{0}, xStarted{0}, release{0}, runsX{0}, runsT{0};
+		std::atomic<DWORD> thX{0}, thT{0};
+		pool.fork(u, [&](FrameJob&) {
+			uStarted = 1;
+			WaitFlag(release, 1);
+		});
+		CHECK(WaitFlag(uStarted, 1));
+		pool.fork(x, [&](FrameJob&) {
+			runsX++;
+			thX = GetCurrentThreadId();
+			xStarted = 1;
+			WaitFlag(release, 1);
+		});
+		CHECK(WaitFlag(xStarted, 1));   // the second worker has claimed X
+		pool.fork(t, [&](FrameJob&) {   // both workers busy: T stays queued
+			runsT++;
+			thT = GetCurrentThreadId();
+			release = 1;
+		});
+		const FrameJobResult& ru = pool.join(u, {&x, &t});
+		CHECK(ru.ran && !ru.inlineRun && ru.helpedJobs == 1);
+		CHECK(runsT == 1 && thT.load() == self);
+		const FrameJobResult& rx = pool.join(x);
+		CHECK(rx.ran && !rx.helpedRun && !rx.inlineRun);
+		CHECK(runsX == 1 && thX.load() != self);
+		CHECK(pool.join(t).helpedRun);
+		const FrameJobs::Counts c = pool.counts();
+		CHECK(c.workerRuns == 2 && c.helpedRuns == 1 && c.helpingJoins == 1);
+	}
+	{
+		// no workers: the join claims its own job (R4) and helps nobody; the named job runs at its own join
+		FrameJobs pool;
+		FrameJobs::Options o;
+		o.workers = 0;
+		std::string why;
+		CHECK(pool.start(o, why));
+		FrameJob u("U"), t("T");
+		int runsT = 0;
+		pool.fork(u, [](FrameJob&) {});
+		pool.fork(t, [&runsT](FrameJob&) { runsT++; });
+		const FrameJobResult& ru = pool.join(u, {&t});
+		CHECK(ru.inlineRun && ru.helpedJobs == 0 && runsT == 0);
+		const FrameJobResult& rt = pool.join(t);
+		CHECK(rt.inlineRun && !rt.helpedRun && runsT == 1);
+		CHECK(pool.counts().helpedRuns == 0);
+	}
+	{
+		// U already done on the worker: the join does not wait, so it helps nobody
+		FrameJobs pool;
+		FrameJobs::Options o;
+		o.workers = 1;
+		std::string why;
+		CHECK(pool.start(o, why));
+		FrameJob u("U"), b("B"), t("T");
+		std::atomic<int> uDone{0}, bStarted{0}, release{0};
+		int runsT = 0;
+		pool.fork(u, [&](FrameJob&) { uDone = 1; });
+		CHECK(WaitFlag(uDone, 1));
+		Sleep(20);   // the worker marks U done under the lock right after the function
+		pool.fork(b, [&](FrameJob&) {
+			bStarted = 1;
+			WaitFlag(release, 1);
+		});
+		CHECK(WaitFlag(bStarted, 1));
+		pool.fork(t, [&runsT](FrameJob&) { runsT++; });   // queued behind the busy worker
+		const FrameJobResult& ru = pool.join(u, {&t});
+		CHECK(ru.ran && !ru.inlineRun && ru.helpedJobs == 0 && runsT == 0);
+		release = 1;
+		pool.join(b);
+		const FrameJobResult& rt = pool.join(t);
+		CHECK(rt.ran && !rt.helpedRun && runsT == 1);
+	}
+}
+
+// W4 under the jitter of R8 (sleeps at each fork, before each claim and before each help): design 3's frame shape (U the
+// units' job; T and E forked at the record point; M after T's join), every join that may wait helping the named jobs. Over
+// many frames every job runs exactly once per frame (none lost, none twice) and its output is the serial one, whichever
+// path ran it; the worker and the helped paths both occur (U's length varies by frame, 0.5-8 ms, so that the units' join
+// finds U still running on some frames; with 1 worker T and E then wait in the queue behind it). Returns the helped runs.
+static uint64_t TestHelpJitter(int workers, uint32_t seed)
+{
+	const int frames = 200;
+	enum
+	{
+		kU,
+		kT,
+		kE,
+		kM,
+		kJobs
+	};
+	std::vector<std::atomic<int>> runs((size_t)frames * kJobs);
+	for(std::atomic<int>& r : runs)
+		r = 0;
+	std::vector<uint64_t> out((size_t)frames * kJobs, 0), serial((size_t)frames * kJobs, 0);
+	auto work = [](int frame, int job) {
+		uint64_t h = 1469598103934665603ull ^ (uint64_t)(frame * 31 + job);
+		for(int i = 0; i < 200; ++i)
+			h = (h ^ (uint64_t)i) * 1099511628211ull;
+		return h;
+	};
+	for(int f = 0; f < frames; ++f)
+		for(int j = 0; j < kJobs; ++j)
+			serial[(size_t)f * kJobs + j] = work(f, j);
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = workers;
+	o.jitter = true;
+	o.seed = seed;
+	std::string why;
+	CHECK(pool.start(o, why));
+	FrameJob jU("U"), jT("T"), jE("E"), jM("M");
+	FrameJob* const jobs[kJobs] = {&jU, &jT, &jE, &jM};
+	uint64_t paths[3] = {0, 0, 0};   // worker, inline at its own join, helped
+	auto forkJob = [&](int f, int j, int spinUs) {
+		pool.fork(*jobs[j], [&, f, j, spinUs](FrameJob&) {
+			runs[(size_t)f * kJobs + j]++;
+			SpinUs(spinUs);
+			out[(size_t)f * kJobs + j] = work(f, j);
+		});
+	};
+	auto note = [&](const FrameJobResult& r) { paths[r.helpedRun ? 2 : r.inlineRun ? 1 : 0]++; };
+	for(int f = 0; f < frames; ++f)
+	{
+		forkJob(f, kU, 500 + 2500 * (f % 4));
+		forkJob(f, kT, 300);
+		forkJob(f, kE, 600);
+		note(pool.join(jU, {&jT, &jE}));
+		note(pool.join(jT, {&jE}));
+		forkJob(f, kM, 400);
+		note(pool.join(jM, {&jE}));
+		note(pool.join(jE));
+	}
+	int bad = 0;
+	for(size_t i = 0; i < runs.size(); ++i)
+		if(runs[i].load() != 1)
+			++bad;
+	CHECK(bad == 0);
+	CHECK(out == serial);
+	const FrameJobs::Counts c = pool.counts();
+	CHECK(c.forks == (uint64_t)frames * kJobs);
+	CHECK(c.workerRuns + c.inlineRuns + c.helpedRuns == (uint64_t)frames * kJobs);
+	CHECK(paths[0] == c.workerRuns && paths[1] == c.inlineRuns && paths[2] == c.helpedRuns);
+	CHECK(c.workerRuns > 0);
+	printf("help jitter: %d workers, %d frames, worker %llu, inline %llu, helped %llu, helping joins %llu\n", workers, frames,
+	       (unsigned long long)c.workerRuns, (unsigned long long)c.inlineRuns, (unsigned long long)c.helpedRuns,
+	       (unsigned long long)c.helpingJoins);
+	return c.helpedRuns;
+}
+
+// ---- ticket 5570 (W8): the thread-local log collector for RNote (srv_render_common.h) ---------------------------------
+
+static std::mutex g_capMu;
+static std::vector<std::string> g_cap;   // the host's callback: RNote lines as server.log would get them ("render: ...")
+
+static void Capture(const char* line)
+{
+	std::lock_guard<std::mutex> lk(g_capMu);
+	g_cap.push_back(line);
+}
+
+static std::vector<std::string> Captured()
+{
+	std::lock_guard<std::mutex> lk(g_capMu);
+	return g_cap;
+}
+
+// W8: lines of two jobs on two workers are held on their threads while the jobs run (nothing reaches the log), and reach
+// it after the joins, each job's in its own order, where the render thread flushes them; a line the render thread writes
+// meanwhile goes out at once. A job that throws loses nothing it logged before the throw. A job helped onto the render
+// thread (W4) collects too. Nested scopes restore the outer one; a flush inside a scope goes into that scope. The cap.
+static void TestLogCollector()
+{
+	{
+		std::lock_guard<std::mutex> lk(g_capMu);
+		g_cap.clear();
+	}
+	LogOpen(nullptr, &Capture);   // no render.log: the host's callback only, written on the calling thread (no writer)
+	const DWORD self = GetCurrentThreadId();
+	{
+		FrameJobs pool;
+		FrameJobs::Options o;
+		o.workers = 2;
+		std::string why;
+		CHECK(pool.start(o, why));
+		FrameJob a("A"), b("B");
+		LogCollector ca, cb;
+		std::atomic<int> logged{0}, release{0};
+		std::atomic<DWORD> tha{0}, thb{0};
+		pool.fork(a, [&](FrameJob&) {
+			LogCollectScope s(ca);
+			tha = GetCurrentThreadId();
+			for(int i = 0; i < 3; ++i)
+				RNote("job A line %d", i);
+			RLog("job A rlog");   // render.log only (none here): collected, flushed, not in the callback
+			logged++;
+			WaitFlag(release, 1);
+		});
+		pool.fork(b, [&](FrameJob&) {
+			LogCollectScope s(cb);
+			thb = GetCurrentThreadId();
+			for(int i = 0; i < 3; ++i)
+				RNote("job B line %d", i);
+			logged++;
+			WaitFlag(release, 1);
+		});
+		CHECK(WaitFlag(logged, 2));
+		CHECK(tha.load() != self && thb.load() != self && tha.load() != thb.load());   // two workers, at once
+		CHECK(Captured().empty());   // held on the jobs' threads
+		CHECK(LogCollecting() == nullptr);   // the render thread has no scope
+		RNote("render thread between");
+		CHECK(Captured().size() == 1);
+		release = 1;
+		pool.join(b);   // B's join first: the order of the log is the flushes' order
+		CHECK(Captured().size() == 1);   // joined, not flushed: still held
+		CHECK(LogCollectFlush(cb) == 3);
+		pool.join(a);
+		CHECK(ca.lines.size() == 4 && !ca.lines.empty() && ca.lines[0].at.wYear != 0 && !ca.lines[3].note);
+		CHECK(LogCollectFlush(ca) == 4);
+		CHECK(ca.lines.empty() && cb.lines.empty());
+		const std::vector<std::string> want = {"render: render thread between", "render: job B line 0", "render: job B line 1",
+		                                       "render: job B line 2", "render: job A line 0", "render: job A line 1",
+		                                       "render: job A line 2"};
+		CHECK(Captured() == want);
+	}
+	{
+		// a job that throws: what it logged before the throw is kept and flushed after the join
+		{
+			std::lock_guard<std::mutex> lk(g_capMu);
+			g_cap.clear();
+		}
+		FrameJobs pool;
+		FrameJobs::Options o;
+		o.workers = 1;
+		std::string why;
+		CHECK(pool.start(o, why));
+		FrameJob c("C");
+		LogCollector cc;
+		pool.fork(c, [&cc](FrameJob&) {
+			LogCollectScope s(cc);
+			RNote("job C before the throw");
+			throw std::runtime_error("boom 5570");
+		});
+		const FrameJobResult& r = pool.join(c);
+		CHECK(r.failed);
+		CHECK(Captured().empty());
+		CHECK(LogCollectFlush(cc) == 1);
+		const std::vector<std::string> want = {"render: job C before the throw"};
+		CHECK(Captured() == want);
+		CHECK(LogCollecting() == nullptr);
+	}
+	{
+		// W4 + W8: a job helped onto the render thread collects into its own collector, not into the log
+		{
+			std::lock_guard<std::mutex> lk(g_capMu);
+			g_cap.clear();
+		}
+		FrameJobs pool;
+		FrameJobs::Options o;
+		o.workers = 1;
+		std::string why;
+		CHECK(pool.start(o, why));
+		FrameJob u("U"), e("E");
+		LogCollector ce;
+		std::atomic<int> uStarted{0}, release{0};
+		std::atomic<DWORD> the{0};
+		pool.fork(u, [&](FrameJob&) {
+			uStarted = 1;
+			WaitFlag(release, 1);
+		});
+		CHECK(WaitFlag(uStarted, 1));
+		pool.fork(e, [&](FrameJob&) {
+			LogCollectScope s(ce);
+			the = GetCurrentThreadId();
+			RNote("job E helped");
+			release = 1;
+		});
+		pool.join(u, {&e});
+		CHECK(the.load() == self);
+		CHECK(Captured().empty());
+		CHECK(pool.join(e).helpedRun);
+		CHECK(LogCollectFlush(ce) == 1);
+		CHECK(Captured().size() == 1);
+	}
+	{
+		// nesting on one thread: the inner scope restores the outer; a flush inside a scope goes into it
+		{
+			std::lock_guard<std::mutex> lk(g_capMu);
+			g_cap.clear();
+		}
+		LogCollector outer;
+		{
+			LogCollectScope so(outer);
+			CHECK(LogCollecting() == &outer);
+			RNote("o1");
+			LogCollector inner;
+			{
+				LogCollectScope si(inner);
+				CHECK(LogCollecting() == &inner);
+				RNote("i1");
+			}
+			CHECK(LogCollecting() == &outer);
+			CHECK(LogCollectFlush(inner) == 1);   // into outer, after o1
+			RNote("o2");
+		}
+		CHECK(LogCollecting() == nullptr);
+		CHECK(Captured().empty());
+		CHECK(LogCollectFlush(outer) == 3);
+		const std::vector<std::string> want = {"render: o1", "render: i1", "render: o2"};
+		CHECK(Captured() == want);
+	}
+	{
+		// the cap: kLogCollectMaxLines kept, the rest counted and said in one LOUD line after them
+		{
+			std::lock_guard<std::mutex> lk(g_capMu);
+			g_cap.clear();
+		}
+		LogCollector big;
+		{
+			LogCollectScope s(big);
+			for(size_t i = 0; i < kLogCollectMaxLines + 4; ++i)
+				RNote("cap %zu", i);
+		}
+		CHECK(big.lines.size() == kLogCollectMaxLines && big.dropped == 4);
+		CHECK(LogCollectFlush(big) == kLogCollectMaxLines + 1);
+		const std::vector<std::string> got = Captured();
+		CHECK(got.size() == kLogCollectMaxLines + 1);
+		CHECK(!got.empty() && got.back().find("LOUD") != std::string::npos && got.back().find(" 4 ") != std::string::npos);
+		CHECK(got.size() > 1 && got[kLogCollectMaxLines - 1] == "render: cap " + std::to_string(kLogCollectMaxLines - 1));
+		CHECK(big.dropped == 0 && big.lines.empty());
+	}
+	LogOpen(nullptr, nullptr);
+}
+
 static int Child(const char* which)
 {
 	if(!strcmp(which, "frozen-fatal"))
@@ -1310,6 +1747,13 @@ int main(int argc, char** argv)
 	TestRangeCloseWaits();
 	TestRangeStop();
 	TestRangeDeterminism();
+	TestHelpingJoin();          // ticket 5570 (W4, W8)
+	TestHelpAfterClaim();
+	{
+		const uint64_t helped = TestHelpJitter(1, 0x5570) + TestHelpJitter(2, 0x5571);
+		CHECK(helped > 0);   // the helped path occurred under jitter
+	}
+	TestLogCollector();
 	TestStallArming();          // ticket 0922
 	TestBusyWatchQuiet();
 	TestBusyWatchRenderThread();

@@ -754,6 +754,34 @@ Status ModelRenderer::uploadFrame(ID3D11DeviceContext* ctx, const ModelScene& sc
     return Status::Ok();
 }
 
+// Ticket 5529: a rigid part's buffers, range and t0 for the caller's own pass (draw.h)
+Status ModelRenderer::partGpu(uint32_t file, uint32_t part, PartGpu* out) {
+    if (!out) return Status::fail(Err::BadLayout, "no output");
+    *out = PartGpu();
+    if (!dev_ || !lib_) return Status::fail(Err::Device, "renderer not initialised");
+    if (file >= lib_->files().size() || part >= lib_->files()[file].layout.parts.size())
+        return Status::fail(Err::BadLayout, "file or part out of range");
+    const ModelFile& mf = lib_->files()[file];
+    const Part& p = mf.layout.parts[part];
+    if (p.skinned) return Status::fail(Err::Unsupported, mf.gr2 + ": a skinned part has no rigid mask draw");
+    if (fileGpu_.size() < lib_->files().size()) fileGpu_.resize(lib_->files().size(), nullptr);
+    FileGpu* g = fileGpu_[file];
+    if (!g) {
+        C5R_TRY(fileBuffers(file, &g));
+        fileGpu_[file] = g;
+    }
+    if (!g->vb || !g->ib) return Status::fail(Err::NotFound, mf.gr2 + ": no rigid vertex buffer");
+    out->vb = g->vb;
+    out->ib = g->ib;
+    out->indexFormat = mf.layout.indexBytes == 4 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+    out->stride = vertexStride(mf.layout.form);
+    out->indexCount = p.key.indexCount;
+    out->firstIndex = p.key.firstIndex;
+    out->baseVertex = p.key.baseVertex;
+    out->t0 = partTextures(file, mf, part)[0];
+    return Status::Ok();
+}
+
 const std::array<ID3D11ShaderResourceView*, 2>& ModelRenderer::partTextures(uint32_t file, const ModelFile& mf,
                                                                             uint32_t part) {
     if (partSrv_.size() <= file) partSrv_.resize(lib_->files().size() > file ? lib_->files().size() : file + 1);

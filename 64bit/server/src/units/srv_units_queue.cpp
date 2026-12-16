@@ -15,7 +15,7 @@ static const uint16_t kMoved = 12, kTeleported = 13, kDestroyed = 14, kDiedInCom
 bool UnitHold::waits(uint16_t kind)
 {
 	return kind == kMoved || kind == kTeleported || kind == kDestroyed || kind == kDiedInCombat || kind == kDamage ||
-	       kind == kRebased || kind == kHoldArrive;
+	       kind == kRebased || kind == kHoldArrive || kind == kHoldSwap;   // ticket 5470: kHoldSwap
 }
 
 void UnitHold::begin(int32_t owner, int32_t id, uint32_t fightSeq)

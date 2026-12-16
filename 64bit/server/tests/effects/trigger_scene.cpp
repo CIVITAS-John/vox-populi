@@ -19,6 +19,10 @@
 //       off; a unit faces K x 60 degrees (K 0-5, clockwise in facing order) away from the facing nearest its opponent, as
 //       a unit that arrived from elsewhere stands; a second line "turn: ..." counts the turns
 //       and the run loops, SoundStarts with the loop flag of a movement clip 1400-1499 / 2400-2499)
+//       [--attacker-formation-seed N] [--defender-formation-seed N] (5520: the formation seed the unit's figures are laid
+//       with, PlacementInput::seed; not given: 0, as before. The product server gives each unit the EXE's allocation
+//       (srvunits::SeedAllocator); stock's sampler records lay their attacker with seeds 35-55 and the defender with the
+//       next one, unit-combat-server.md 18.118)
 //       [--all-held] (4744: every held figure of a unit created damaged stands in the fight, the rule before 4744; the
 //       default, CombatParams::fight_drawn_figures, takes only the figures the placement draws)
 //       [--no-reform-first] (4745 + 4747: no unit reforms before its fight, the rule before 4745; the default,
@@ -767,6 +771,7 @@ int main(int argc, char** argv)
 	                              // MC #11356; off: --terrain TAG, the rule before 5052)
 	std::vector<std::string> plotArgs;   // 5052 (T): --plot X:Y:TERRAIN_TYPE:FEATURE_TYPE (FEATURE_TYPE "-": none)
 	int turnA = 0, turnD = 0;                // 4735: --attacker-turn, --defender-turn (0: facing the opponent)
+	uint32_t formSeedA = 0, formSeedD = 0;   // 5520: --attacker-formation-seed, --defender-formation-seed (0: as before)
 	bool effects = false;   // 4793: the effect routes in front of the emitter
 	bool geometry = false;  // 4728: the server's FightGeometry (positions, bones, planner) instead of the stand-ins
 	bool projectilePose = true;   // 5064: --no-projectile-pose (the product's RouteParams::projectilePose: on)
@@ -1140,6 +1145,15 @@ int main(int argc, char** argv)
 			if(v.size() != 1 || v[0] < '0' || v[0] > '5')
 				return fail(2, "bad " + a + " " + v + " (0-5)");
 			(a == "--attacker-turn" ? turnA : turnD) = v[0] - '0';
+			continue;
+		}
+		if((a == "--attacker-formation-seed" || a == "--defender-formation-seed") && next(v))   // 5520
+		{
+			char* end = nullptr;
+			const unsigned long n = std::strtoul(v.c_str(), &end, 10);
+			if(v.empty() || !end || *end || n > 0xFFFFFFFFul)
+				return fail(2, "bad " + a + " " + v);
+			(a == "--attacker-formation-seed" ? formSeedA : formSeedD) = static_cast<uint32_t>(n);
 			continue;
 		}
 		if(a == "--charge-any")   // 4743: 4737's rule (on by default again since 4743 W81; off from W46 to W81)
@@ -1637,7 +1651,7 @@ int main(int argc, char** argv)
 		for(auto& u : scene.units)
 			if(u.player == sa.player)
 				pin.facing = u.facing;
-		pin.seed = 0;
+		pin.seed = f == &fa ? formSeedA : formSeedD;   // 5520 (0 when not given, as before)
 		pin.damage = static_cast<int16_t>(sa.before);
 		pin.maxHp = static_cast<int16_t>(sa.max_hp);
 		s = combatPositions(ft, grid, pin, *f);

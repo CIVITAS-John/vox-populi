@@ -89,7 +89,7 @@ State "in" = in main or in the pins today; "NOT in" names what would bring it; "
 | K42 | Fork #22 (tickets 0994, 0997, 2026-11-30/12-01): not a crash: after a whole-machine freeze (a laptop's sleep behind a screen lock; every process of the game frozen 622 s while QPC ran on) the composite's exact lockstep wait (`LkExactWait`, `shell/composite/shell_composite.cpp`) compared the server heartbeat's age, counted from the last heartbeat, with `lockstep_hung_ms` (30 s) on its first check after the thaw, before the server's render thread (the heartbeat's only writer) had run: `LKX_HUNG_HB` "server drew no frame for 0.0 s (heartbeat age 621.5 s)", the proxy's failure route, the game ended (exit 3, D118 popup). The held-run clock (0880) and the unit filter's and model fog's stale clocks had the same flaw (a wrong verdict or log, not an end, for the last two) | 64-bit path, both builds; any player who leaves a game open across a sleep longer than 30 s (laptops; desktops with sleep on); one player report (0.1b5h3, VP 5.5); patch off: not affected (no composite) | `fork22-crash-screen-lock.md` 1-7; tickets 0994, 0997 | **Yes, fix built and run live** (ticket 0997, branch `task-0997-lockstep-freeze` a9583a89b on main 48962ea76; composite only, `shell/composite/lk_hung.h`): the heartbeat's age counts from max(heartbeat, the wait's start), a gap over 1 s inside the wait is not counted, one held-run step counts at most 1 s, the stale rules count from max(heartbeat, the main thread's last thaw); a real hang still ends after `lockstep_hung_ms` of waiting. rt_test `TestHungFreeze` (shell_unit 607/607, ASan too); laptop arm 3 of 0994 (both processes suspended 60 s, the render thread 3 s longer): beta 6 build + the fix survived, the frame 2.76 s after the thaw; 0.1b5h3 ended as before `[L]` | **NOT in** 0.1b5h3 or beta 6 (`ce806d321`); planned for 0.1b6h1 with K41 (D350): the composite is the only file that changes (its manifest `shell_composite.sha256` is written again by the take) | C (cause, source and report), L (reproduced and fixed on the laptop by a process suspend), I (a real Modern Standby sleep not run: the laptop is S3 only) |
 | K43 | Fork #26 / #27 (ticket 5092, 2026-12-01): VP 5.5's Worker Planner highlights plots with 17 styles (`WorkerPlan*`) that only VP 5.5's `Assets/DLC/VPUI/Core/Highlights.xml` defines; on a game whose VPUI folder is an older VP's (5.4.8: 43 styles) the EXE's `SerialEventHexHighlight` handler (0x574A00) misses its style map, inserts a record copied from uninitialised stack and `strcmp`s its first word (0x574B03; bug 0127's mechanism): read of NULL on #26's Linux/Proton system every time the planner opens; a readable junk word on Windows leaves a garbage style that the EXE's renderer may later draw (#27's render-thread fault at 0x8BF643, [I]) | 64-bit path AND patch off, both builds, both EXE builds; VP 5.5 dropped over an older VP's DLC folders (our `vp5.5-modpack-test` zip carries only `VP_MODPACK`; MODS copied by hand); the patch is not in the faulting path (#26 ran ServerRenderer = 0) | `fork26-worker-planner-crash.md` 1-5; `server/evidence/5092/` | **Mitigation known:** the corrected test modpack zip with VP 5.5's own `VPUI` (built and checked live, patch on and off, `fork26-worker-planner-crash.md` 4a; the MC replaces the prerelease asset); an installer warning when VPUI's `Highlights.xml` is older than the VP found, or missing (ticket 5096, built 2026-12-01 for beta 7, `installer-notes.md` 20; was "not built"); player workaround: run VP 5.5's installer once | not in beta 6 or 0.1b6h1 (MC #25938: stock crashes the same way); no patch code change needed for the cause | C (code path, the report's fault site, the zip), L (style map 60 vs 43 and the uninitialised inserts, patch on and off, c5h-55-mpk), I (#26's VPUI version, #27's trigger) |
 | K44 | Fork PR #28 / issue #29 (ticket 5093, 2026-12-01): a map that does not wrap is ended about 10 s into the map: the EXE's terrain grid is the DLL's map + 4 rows and, without wrap, + 4 columns (85 x 68 -> 89 x 72); the server's fog compared the grid's width with the plot table's directly, held every frame and took the install-failure route (`FAILED: fog of war: the plot table is 85x68, the field's map 89x68 (grid 89x72)`, stage server-death, D118 popup) | 64-bit path with `ServerRenderer = 1`, both builds; a map that does not wrap. On beta 6 not reached through map scripts (ticket 5094: every script map comes out wrapping at the world size's grid), so it waits for 5094's fix or a save made without the patch on such a map [I]; World Builder maps stop earlier at K45 | `../05-graphics-composition/fog-of-war.md` 15; tickets 5093, 5094 | **Yes, fix built and run live** (ticket 5093, branch `task-5093-fog-field-size`; server only: `c5r::heightfield::gridFitsMap`, `FowScene::admit` takes the field's wrap): failing-first case `field_not_wrapping_5093`; live on c5h-55-mpk2: beta 6 ended the test map after 10003 ms, beta 6 + the fix installed the fog after 1191 ms and played (fog-of-war.md 15.5) `[L]` | **NOT in** beta 6 (`ce806d321`); planned for 0.1b6h1 with 5100's fix (MC 2026-12-01 12:5x: once World Builder maps load, every one that does not wrap meets K44), and needed before 5094's fix ships | C (the EXE's grid rule in 4390913, the server's code), L (reproduced and fixed on 26577625) |
-| K45 | Found by ticket 5093 (2026-12-01): a new game on a World Builder map file (`.Civ5Map`; seen: the DLC map Bering Strait, Standard) ends at the start: the x64 DLL asserts `Empty World Builder Map!` (CvGame.cpp:564) and `All adjacent plots are invalid???` (CvPlot.cpp:7461), then faults (0xC0000005, read of 0x9) inside `ICvGame1::Init2`; proxy stage server-death `PeerDied`, D118 popup | 64-bit path, beta 6 (one run, EXE 26577625, VP 5.5 modpack); other `.Civ5Map` files and 4390913 not tried | `../05-graphics-composition/fog-of-war.md` 15.1; report 20261201-114920 and the minidump in the 5093 work folder | unknown at 5093's hand-back: cause not read (the map's plots do not reach the server's DLL); ticket 5100 (p10) | in beta 6 | L (one run) |
+| K45 | Found by ticket 5093 (2026-12-01): a new game on a World Builder map file (`.Civ5Map`; seen: the DLC map Bering Strait, Standard) ends at the start: the x64 DLL asserts `Empty World Builder Map!` (CvGame.cpp:564) and `All adjacent plots are invalid???` (CvPlot.cpp:7461), then faults (0xC0000005, read of 0x9) inside `ICvGame1::Init2`; proxy stage server-death `PeerDied`, D118 popup | 64-bit path, beta 6 (one run, EXE 26577625, VP 5.5 modpack); other `.Civ5Map` files and 4390913 not tried | `../05-graphics-composition/fog-of-war.md` 15.1; report 20261201-114920 and the minidump in the 5093 work folder | unknown at 5093's hand-back: cause not read (the map's plots do not reach the server's DLL); ticket 5100 (p10); **fixed by 5100** (7b0788b7b, 2026-12-01, in 0.1b6h1 and later; corrected by ticket 5381, 2026-12-09) | in beta 6; the fix in 0.1b6h1 and later | L (one run) |
 | K46 | Ticket 5091 (2026-12-01): not a crash, a patch-caused game end. A modal box of the EXE that opens during a load inside one of the server's install waits stops the EXE's main thread (no Present, no read) while the wait counts on: held past the bound, the server ends (seen: the fog's slow-load bound, 120 s of its own time after the EXE's first drawn map frame, code render-fog, server exit 5), and when the player presses OK the EXE ends with the D118 popup (exit 3). Stock goes on after OK. The known trigger: VP 5.5's WorkerPlanner.lua gives EUI the picture `DC45_WorkerPlanner.dds`, which only the (3a) EUI compatibility mod carries; EUI's `UI_bc1` with (3a) not ticked raises `Texture Load Error` at every start. A box opening after the fog's install ends nothing (arm P1: 201 s held) | 64-bit path; installs FullEUI / Civ43EUI with (3a) not ticked, EUI laid by hand without (3a), a modpack made with (3a) off (not FullNoEUI, Core, the 43 twins without EUI, nor the normal FullEUI with every mod ticked); a player who leaves a load for more than about 2 min | `../05-graphics-composition/terrain-bake-slow-first-use.md` 7.8; ticket 5091 (fix ticket drafted for the MC); 0844's run of 2026-11-27 (the fog failure with the box up) | **Yes, known**: the install waits count no time while the EXE's main thread sits in a modal box (the proxy detects the box by its import slots or a read-only window check and publishes it; the server's and composite's install clocks pause); upstream: the picture moved into `(1) Community Patch` | **2026-12-04 (MC, 5083's read-through): merged on main (5109, f051319d8), so in beta 7's cut.** **NOT in main yet**: the fix is built by ticket 5109, row K48 (branch `task-5109-exe-box-pause`, 2026-12-01). (Was 2026-12-01: "NOT in beta 7's main today: the fix ticket is drafted, not built".) | C (the waits, the Lua and VP's installer), L (stock S1, patch P1, 0844's p1; 5109's offline tests) |
 | K47 | Found by ticket 5107, root-caused by ticket 5108 (2026-12-01): on the VP 5.5 MODPACK form with any extra mod from MODS ticked, the mod activation makes the EXE call `SetDLLIFace` a second time with the same engine utility (same DLL path, no reload); the DLL Destroys its old QueryInterface result, which on the proxy route is the same wrapper and handle as its new pointer, and the proxy forgot that handle: every later engine utility call from the server fails `bad handle` (no map script, an empty map); the game ends on the fog (server exit 5, D118 popup) or the server dies dividing by zero in `CvGame::getMinutesPlayed` (`getTurnsPerMinute()` answered 0) | 64-bit path, every beta up to 0.1b6 on the modpack form with an extra mod (the MODS form only if a second activation keeps VP's DLL loaded) | `../03-dll-engine-boundary/proxy-design.md` 41; impl-5107's logs (three runs) | YES: the proxy keeps the engine utility's handle across a Destroy (ticket 5108, `proxy/src/proxy_rt.cpp` `EngineForget`), hutest `reiface_engine_calls_live` | **2026-12-04 (MC, 5083's read-through): merged on main (5108, 2b7ea7d64), so in beta 7's cut.** in beta 6; the fix is on branch task-5108-modpack-dead-handles (not merged at the hand-back); the DLL guard for the divide is not made (proxy-design.md 41.3) | C (source, hutest failing first on beta 6's binaries), L (5107's runs; 5108 arm R reproduced, arm F with the fix 20 turns clean) |
 | K48 | Ticket 5109 (2026-12-01): the fix of K46. The install waits leave out the time the EXE's main thread stands in a modal box: the proxy watches the main thread's visible `#32770` windows every 250 ms, read only (`EnumThreadWindows`; nothing of the EXE written), and publishes `VPShellExeBox` (main section, offset 384); the fog's own time (`FowScene::tickClock`), the decal/shadow/ice and forest `LoadWaitClock`s and the composite's model-fog `WaitTick` subtract it, with one note when a box starts being left out and one when it is gone | as K46 | `../05-graphics-composition/terrain-bake-slow-first-use.md` 7.8.8-7.8.9; ticket 5109 | **Yes, fix** (built; a stopped watch can pause a wait at most 5 s past its last check) | **2026-12-04 (MC, 5083's read-through): merged on main (5109, f051319d8), so in beta 7's cut.** **NOT in main** until ticket 5109 merges | C (code), L (offline tests per clock and the stand-in detection, 7.8.8; live 2026-12-01 on c5h-55-a: a 307 s load box inside the fog's install wait and a 304 s box in play, the game went on both times, 7.8.9) |
@@ -114,7 +114,487 @@ State "in" = in main or in the pins today; "NOT in" names what would bring it; "
 | K67 | Fork #66 (ticket 5352, 2026-12-07; 0.1b7h1, EXE 26577625, VP 5.5 + EUI, 43-civ variant, Gedemon's YnAEMP v25 GEM 180 x 94 (the K62 player and map), seven extra mods, Wine/Proton): right after Next Turn at turn 615 (94 min, 13 turns into the session) the EXE ended 0xC0000005 in Miles' Ogg Vorbis plug-in `miles/win32/mssogg.asi` (+0x6575, a read of 0x000000DC, the EXE's main thread; the server and the DLL were fine: PeerDied). The plug-in's `ASI_stream_open` takes a 0x34-byte decoder context from mss32's `AIL_mem_alloc_lock` and does not clear it; when the next step fails (its 64 KiB read buffer cannot be allocated, or the first read of the file returns nothing) it closes the half-made stream, and `ASI_stream_close` follows the context's uninitialised first word as the decoder's pointer (the player's word was 8: 8 + 0xD4 = 0xDC). A stock bug of the shipped plug-in (SHA-256 a648539f..., the same file in builds 4390913 and 26577625): any failed open of a music or leader-music stream crashes the game. Why the player's open failed is not in the package (it has no EXE memory figure): most likely the 32-bit EXE's address space ran out late in this giant 43-civ game under Wine, as K62 showed on the same map (a 21 MB block could not be allocated) `[I]` | both paths (stock bug); seen on the 64-bit path, huge late games under Wine | `../02-exe-internals/exe-audio.md` 14; `server/evidence/5352/`; the player's package (not in git: `C:/c5-64bit-work/reports/fork-66/`) | **Yes**: the proxy points the plug-in's own import slot of `mss32.dll!_AIL_mem_alloc_lock@4` at a wrapper that clears every block (`proxy/src/proxy_miles_guard.cpp`; a data write in the plug-in's import table, D228; always on in a 64-bit start); a failed open then fails cleanly (that track is not played) and the failure is logged LOUD with the address space; the wrapper also logs the address space at most once per 5 minutes at a Miles allocation (about one line per music track). The crash record `exe-crash.txt` gains an `address space:` line (committed, private, free, largest free block), so the next report says whether memory ran out. Failing-first: `proxy/tests/miles_guard/test_miles_guard.py` runs the install's plug-in with stand-in allocators: without the guard both failure routes fault with fork #66's exact record (read of 0xDC at +0x6575), with it both return 0 and free every block, a music file still decodes; ASan on the synthetic-image part | branch task-5352-fork66-crash; NOT in 0.1b7h1 | C (the player's record and logs; the plug-in's code read locally, no byte of it in git; the test reproduces the record exactly), I (why the open failed) |
 | K68 | Fork #68 (ticket 5366, 2026-12-08; 0.1b7h1, dll_pin 35ed84e90, EXE 26577625, VP 5.5v2 BigPack modpack, RTX 3080; the RX 7900 XT machine of the same lobby never crashes): multiplayer Next Turn from turn 1 ends the EXE with an access violation, read of 0x0 or 0x44, 5 ms after `UNIMPLEMENTED ICvCity1::GetSyncArchive()`. The EXE's city sync-check message handler (4390913 0x52B8F0) asks the DLL for the city's sync archive and runs its own FireWorks compare (0x83B9D0), which takes `list[index]` for each variable index in the peer's message with no bound check; the proxy's generated loud default answers `GetSyncArchive` with a zeroed static block (no vtable, list pointer 0), so the read is at 4 x index (0x0 = index 0, 0x44 = index 17). A machine on the 64-bit path never sends sync checks (the server's `send*SyncCheck` are UNSERVED), so all-VP64 games never reach it [L, two MP runs]; the sender is a peer whose EXE gets its DLL's sync checks: most likely the AMD machine runs Vox Populi's own 32-bit DLL (no patch, or patch off) `[I]`. The player's earlier stock 32-bit crashes are the same compare reading past the local player's list (an out-of-range index; why not established: two DLL builds in one lobby ranked first `[I]`): a stock EXE bug | 64-bit path, network multiplayer with a peer not on the 64-bit path (mixed lobby); patch off / stock: the stock out-of-range variant | `../03-dll-engine-boundary/sync-archives-multiplayer.md`; `server/evidence/5366/`; fork #68's text (attachments not yet received) | **Fixed by ticket 5367 (route R2, 2026-12-08)**: a hand-written proxy hook for the four `GetSyncArchive` ends the game on the first call through the D118 route (one `vpproxy.log` line naming the interface and the object, the error report with stage `multiplayer`, code `mixed-lobby` and the player's reason: a player in this multiplayer game is not running the 64-bit patch, mixed games are not supported yet, play with the patch on every machine or on none; `vp64helper failed`; exit code 3) and never returns the dummy to the compare; stand-in test `proxy/tests/sync_archive/test_sync_archive.py` (main 14/50, the fix 50/50). The mixed game is not playable (that is R1, ticket 5368: a real per-object archive mirror with a pulled remote compare; an empty well-formed archive does not help, and serving `send*SyncCheck` alone would crash all-VP64 games too). Workaround: all players on the 64-bit path, or none | NOT in 0.1b7h1; fixed on branch `task-5367-mp-sync-archive-clean-stop` (2026-12-08), for the next build (D223) | C (the crash given a city sync check: the player's two read addresses equal 4 x index on the dummy; the EXE compare read in 4390913; frames carried by addr_match, bytes), I (who sent the sync check; why the stock index is out of range) |
 | K69 | Fork #69 (ticket 5369, 2026-12-08; 0.1b7h1, tools 7345445b8, pin 35ed84e90, EXE 26577625, VP 5.5 mods + EUI + Squads for VP): a new Communitu_79a game on Huge ended 10 s after the map appeared with the D118 popup, stage `server-death`, code `render-fog`, exit 5: `fog of war: no revealed plot in the table (no fog bits: the active team below 0?)`. The map script had stopped with a Lua error inside `StartPlotSystem` or `AddGoodies` (forests placed, no continent art), so no player got a start; the human was defeated at the first update (the defeat screen the player saw, as in stock) and its team had revealed nothing: the DLL's own table (read with an active team). The fog's install treated that as missing fog bits and ended the game; stock draws every plot unexplored and goes on [L, stock arm]. The server's log carried only `CallFunction failed` (the engine writes the error to Lua.log and pops it) | 64-bit path, every release up to 0.1b7h1: any new game whose map script stops before the starting units are placed (a broken or mismatched map script, VP #13365's include of CP's `AssignStartingPlots.lua`), or any game whose active team has revealed no plot at the start | `../05-graphics-composition/fog-of-war.md` 16; `../03-dll-engine-boundary/server-host.md` 21; `server/evidence/5369/`; the player's report (D308, outside git: `C:/c5-64bit-work/reports/fork-69/`) | **Yes (ticket 5369)**: at the end of the install's wait a table with no revealed plot is drawn unexplored, one LOUD line naming the active team from the feed's player rows, never fatal (`server/src/render/srv_fow_scene.cpp`); the proxy returns the engine handler's own error text with its stack for a failed engine call (`proxy/src/proxy_luamultret.h` `HookErrorText`), so the report names the map script's file and line. Failing-first: `server/tests/render/fow/test_fow_scene.cpp` `no_revealed_stands_down_5369` (fails on main), `proxy/tests/luamultret/luamultret_test.cpp` (the base does not build). Live: 0.1b7h1 reproduces fork #69 exactly; with the fix the game goes on with stock's defeat screen and the log names `Communitu5369.lua:1695` and its stack | branch task-5369-fork69-map-script-error; NOT in 0.1b7h1; goes into the next build with 5367 (D223) | C (report, code, tests), L (stock, release and fix arms on c5h-55-c), I (fork #69's own map script error: needs the player's Lua.log or the next report) |
-| K70 | Upstream VoxPopuliTeam/Vox-Populi #13822 (ticket 5386, 2026-12-08; VP64 built for VP 5.5 (pin 35ed84e90, m43 DLL 1379442f) on VP 5.5.1, 43-civ non-EUI, Enlightenment Era, Huge custom World Builder map, Marathon): ending turn 8 stops the DLL at `CvMinorCivAI.cpp:1400` `UNREACHABLE` (0xC000001D) in the city-state turn. Line 1400 is `CvMinorCivQuest::IsComplete`'s opening check (the quest's player must be a major). The player's save puts major 21 on team 41 beside observer slot 41 (the 43-civ build turns unused major slots 22..42 into observer slots) and city-state 43 on team 42 beside observer slot 42; `CvTeam::updateTeamStatus` made a team observer when ANY member was an observer, so player 21 was neither major nor minor (0-reward quests, every team counted as met) and city-state 43's first quest check on player 21 stopped the game [C: minidump frames and registers, save's slot table, team table and team member lists]. The team table comes from the World Builder map's own team numbers [I: the map was not read]. Not caused by the 64-bit patch nor by the 5.5/5.5.1 mismatch: stock 43-civ runs the same check | every path, the 32-bit game included: a 43-civ game (or any game with unused major slots) set up from a World Builder map whose team numbers put a civ on an unused major slot's team; beta 8 stops on the player's save too (identical code) | `../03-dll-engine-boundary/player-limits.md` 11; `tools/release/evidence/5386/`; the player's files (D308 and the owner's yes for crashlogs.zip, MC #37062, outside git: `C:/c5-64bit-work/5386/`) | **Yes (ticket 5386)**: `CvTeam::updateTeamStatus` marks a team observer only when ALL members are observer slots (one CustomMods.log line per mixed team); it runs on load, so the player's save plays on. Every user of the team observer state checked: observer-only teams (autoplay, unused slots, `OBSERVER_TEAM`) unchanged. Failing-first: `tools/release/evidence/5386/ff_5386.sh` (headless 22-major game on the 43-civ build, slot 21 on team 41, slots 22..42 made observers in the save header) | fork branch task-5386-observer-team 22a12e2bc (= acf9ac8cb's tree, message reworded) on x64-0.1b8-pins-h1 (local, not pushed); NOT in 0.1b7h1; for beta 8 on lead-5381's take (D223) | C (dump, save, code), I (the map's team bytes) |
+| K70 | Upstream VoxPopuliTeam/Vox-Populi #13822 (ticket 5386, 2026-12-08; VP64 built for VP 5.5 (pin 35ed84e90, m43 DLL 1379442f) on VP 5.5.1, 43-civ non-EUI, Enlightenment Era, Huge custom World Builder map, Marathon): ending turn 8 stops the DLL at `CvMinorCivAI.cpp:1400` `UNREACHABLE` (0xC000001D) in the city-state turn. Line 1400 is `CvMinorCivQuest::IsComplete`'s opening check (the quest's player must be a major). The player's save puts major 21 on team 41 beside observer slot 41 (the 43-civ build turns unused major slots 22..42 into observer slots) and city-state 43 on team 42 beside observer slot 42; `CvTeam::updateTeamStatus` made a team observer when ANY member was an observer, so player 21 was neither major nor minor (0-reward quests, every team counted as met) and city-state 43's first quest check on player 21 stopped the game [C: minidump frames and registers, save's slot table, team table and team member lists]. The team table comes from the World Builder map's own team numbers [I: the map was not read]. Not caused by the 64-bit patch nor by the 5.5/5.5.1 mismatch: stock 43-civ runs the same check | every path, the 32-bit game included: a 43-civ game (or any game with unused major slots) set up from a World Builder map whose team numbers put a civ on an unused major slot's team; beta 8 stops on the player's save too (identical code) | `../03-dll-engine-boundary/player-limits.md` 11; `tools/release/evidence/5386/`; the player's files (D308 and the owner's yes for crashlogs.zip, MC #37062, outside git: `C:/c5-64bit-work/5386/`) | **Yes (ticket 5386)**: `CvTeam::updateTeamStatus` marks a team observer only when ALL members are observer slots (one CustomMods.log line per mixed team); it runs on load, so the player's save plays on. Every user of the team observer state checked: observer-only teams (autoplay, unused slots, `OBSERVER_TEAM`) unchanged. Failing-first: `tools/release/evidence/5386/ff_5386.sh` (headless 22-major game on the 43-civ build, slot 21 on team 41, slots 22..42 made observers in the save header) | fork branch task-5386-observer-team 22a12e2bc (= acf9ac8cb's tree, message reworded) on x64-0.1b8-pins-h1 (local, not pushed); NOT in 0.1b7h1; for beta 8 on lead-5381's take (D223). Upstream's own fix of the same stop, #13876 (2026-12-15), has the same CvTeam rule and also puts observers on a team no major in play is on; its CvGame.cpp part taken by ticket 5599 (`../03-dll-engine-boundary/upstream-dll-takes.md` 36) | C (dump, save, code), I (the map's team bytes) |
+| K71 | Fork #73 (ticket 5455, 2026-12-10; 0.1b8 for VP 5.5.1: proxy 38ddfd9a, tools fa640f42e, dll_pin 22a12e2bc; EXE 26577625, VP 5.5.1 modpack + EUI, no other mods, windowed, a new game at turn 42 -> 43, 1854 s in): the EXE's main thread executed address 0 (0xC0000005) inside the record dispatcher of queue C (the manager at 0x2A0F480, the `LocalMachine*` events; dispatcher 0x757150 called from its pump 0x7052B0 at the app frame's call 0x4B405D), 0.27 s after the turn's autosave. The dispatcher calls the record type's handler slot with no NULL check. Cause: a race in the STOCK EXE: its `ICvUserInterface1::PublishPlayerTurnStatus` (UI vftable 0xA3FE70 slot 50, 0x542260) appends a zero-filled record to queue C with no lock and writes the header after; VP's DLL calls it from `CvPlayer::setTurnActive` (TURN_START / TURN_END of every player at each turn change) inside `ICvGame1::Update` on the game-core thread, while the main thread flips and walks queue C every frame; a flip inside that window walks a zero record (type 0, no handler: execute at 0) or a half the append reallocated (see "K71 in detail") | every path, stock included (the same calls run on the game-core thread there); seen once, 64-bit path | "K71 in detail" below; the player's files outside git `C:/c5-64bit-work/5455/` (D308) | **Yes (ticket 5455)**: the proxy makes PublishPlayerTurnStatus calls that reach it off the EXE's main thread on the main thread at the UI bridge's next frame, in order (`proxy/src/proxy_turnstatus.*`; no code byte, D228); always on (MC #39157) | on branch task-5455-fork73-b; NOT in beta 8; for beta 9 (D223) | C (EXE method, queue, DLL source), L (the crash; type 0's slot NULL and the call's thread, K71.6) |
+| K72 | Fork #77 (ticket 5464, 2026-12-10; 0.1b8 for VP 5.4.8: proxy 41f63bcb, server fe8fe2ea, EXE 26577625, VP 5.4.8 modpack + EUI + Squads for VP; a Huge Marathon game, 22 civs, ContinentsPlus): the EXE ends while the save loads, 0xC0000005 read of 0x4 (the player's offset EXE+0x2BE62A). Cause: the STOCK EXE's UI text setter (build 4390913: 0x521400, thiscall, the text at `this+0xC4`; reached from the Lua methods `SetText`/`SetString` 0x511030 and `LocalizeAndSetText` 0x7098C0 of the label class, about 90 callers in all) takes `n = strnlen(text, 0x4000)` and asks the UI manager's size-bucket string allocator 0x4D3E60 for n + 1 bytes; its largest bucket holds 0x4000, so a text of 16,384 bytes or more gets NULL, and the setter reads through it with no check. The text here: one VP `NOTIFICATION_INSTANT_YIELD` message of 50,600 bytes ("Gifting a Unit to a City-State:" with 560 lines: 10 gifts in one turn x 56 cities, accumulated by `CvPlayer::addInstantYieldText` and flushed as one notification), which VP's NotificationLogPopup.lua (CP override, `FillLogsView`) puts into a label at its init during every load (see "K72 in detail") | every path, stock included: VP's own 32-bit DLL with the patch off shows VP's own "Game Crash" box at the same site [L]; any UI label text of 16 KB or more, not only this notification; tooltips are safe (`SetToolTipString` 0x5A8AA0 -> 0x4167C0 checks the NULL and shows no tooltip) | "K72 in detail" below; `server/evidence/5464/`; the player's save and the arm S dump outside git under `C:/c5-64bit-work/fork77/` and `C:/c5-64bit-work/5464/` (D308, D83) | **Yes, both known; (a) written as ticket 5466 (2026-12-10, K72.6: fork branches `fix-5466-notification-bound-x64` on the 5.5.1 pin and `fix-5466-notification-bound-x64-548` on beta 8's 5.4.8 pin, not yet in a release), (b) written as ticket 5467 (2026-12-11, K72.7: `proxy/src/proxy_label_guard.cpp`, branch `task-5467-label-guard`, not yet in a release)**: (a) no code write: the x64 DLL bounds notification texts (cut at the last `[NEWLINE]` under 16,000 bytes) in `CvNotifications::Add` and in the Lua getters for texts already in saves; covers this save on the 64-bit path on every EXE build; (b) the owner's OK on this ticket (2026-12-10) for an in-memory code write: the proxy guards the setter itself (texts cut under 16,384 bytes) on builds without CEG, which covers every producer and the patch-off mode; PLAN on 5464's thread | NOT in beta 8 (any 0.1b8 or earlier, both VP versions); player workaround: K72.5, verified live on the player's save (5468, 2026-12-10) | C (EXE: both builds byte-equal at the setter and the allocator; DLL source), L (arms P and S on c5h-new-mpk 2026-12-10; the text from the arm S full dump) |
+| K73 | The City Screen hover crash with Highlight Building Bonuses on (tickets 5473, 5475, D411, 2026-12-11; upstream reports #10534, #10848, #10900, #10938): the DLL's `CvLuaCity::lGetPlotsBoostedByBuilding` returns one Lua value per boosted plot (up to 91, `RING_PLOTS[5]`) and `CvLuaUnit::lGetSquadMovementPreview` one per squad destination plot, with no `lua_checkstack`; Lua 5.1 guarantees a C function 20 free slots and, without `LUA_USE_APICHECK`, a push past the stack's array writes into the heap (heap corruption, "Memory Allocation Error") | the City View production list's building hover (EUI option HighlightBuildingBonuses, VP's CityView.lua) in a large city; the squad move preview of Squads for VP. Stock 32-bit: the EXE's own state; **reproduced live 2026-12-11** (5475 live check, c5h-551-a, VP 5.5.1 stock, a VP55-HUGE_0350-B copy with Asyut at work distance 5): the first Wind Power Plant hover (90 results) logs `Memory Allocation Error: not enough memory`, every later hover the same (40 in 43), Seaport (72) alone did not; after leaving the City Screen the game hangs (window thread not pumping, no box). VP64: the EXE side is safe (the proxy's stub checks n + 8); the server's `lua_checkstack(L, 64)` grows a 45-slot stack to a 115-slot array (Lua 5.1.4 `luaD_growstack`: stacksize + n), so 90 results fit and **0.1b8 showed no crash and no sign in 43 hovers of 72-90 results and a turn** [L]; it can overflow only after a stack history that leaves the array smaller than the call's top + 3 + n [I, not seen]. *Corrected 2026-12-11 (5475 live check): replaces "the server's state has about 61 + 6 slots, so 63+ plots can still corrupt the server's heap [I]".* | installer-notes.md 28.2 (5473's branch); `server/evidence/5475/` (README, `scan_multireturn.py`, `test_checkstack_5475.py`); the live check `server/evidence/5475/live/README.md` | **Yes, written**: `luaL_checkstack(L, n + LUA_MINSTACK, ...)` before the pushes, fork branches `task-5475-checkstack-551` f9c744b7d (off the 5.5.1 x64 pin 623567bc1) and `task-5475-checkstack-548` cc421fec9 (off beta 8's 5.4.8 x64 pin 40f92d7b6), pushed to VP64 2026-12-11; the only other multi-result function, `lGetBuyablePlotList`, returns at most 3 | NOT in beta 8 or the pins; comes with the next 5.5.1 pin change and a 5.4.8 hotfix take (D410) | C (source at both pins), L (ASan host with the two functions verbatim: heap-buffer-overflow at both pins with 91 results, none at the fix commits, 91 results in order, 2026-12-11); L live 2026-12-11: stock VP 5.5.1 reproduced (Memory Allocation Error, then a hang), 0.1b8 not affected at 90 results; L live 2026-12-11 (H1, impl-5475h1): the 0.1b8h1 VP 5.5.1 candidate (fork 0364c5b38 with the fix), installed over 0.1b8, 45 hovers incl. 90 results with the option on by the patch, no crash; the fixed function's plots equal the predicted ones (Wind 90, Tidal 72, Seaport 72), the ring-5 outline drawn |
+| K74 | Upstream #13833 (JohnsterID, ticket 5478, 2026-12-11): four DLL callers use a unit after `kill(false)` deleted it for lack of a valid plot (`CvCity::produce`'s Conquest of the World free unit, `CvPlayerContracts::InitContractUnits`, which writes a promotion into the freed unit, `CvPlayer::DoSpawnGreatPerson`, `CvPlayer::DoCivilianReturnLogic`): reads or a write of freed heap, a crash or silent corruption, and in multiplayer a possible desync (the outcome depends on freed memory) | every path, stock 32-bit included; only when no valid plot is in range: the contract and trait sites need mods, the city-state great person a CP policy VP turns off, the civilian return a returned civilian whose owner has no city (rare in VP games) | `../03-dll-engine-boundary/upstream-dll-takes.md` 22; `server/evidence/5478/` (README, `scan_kill_after_jump.py`, `test_unit_after_kill_5478.py`) | **Yes, upstream's**: clear the pointer or return after the kill (the civilian's settler flag read first); fork branches `task-5478-unit-after-kill-551` 9a245a68c (off 623567bc1) and `task-5478-unit-after-kill-548` 3da68bec0 (off 40f92d7b6), author's commit; a sweep of all 27 kill-after-jump sites finds no other use | NOT in beta 8 or the pins; comes with the next 5.5.1 pin change and a 5.4.8 hotfix take (D410) | C (source at both pins), L (ASan stand-in with the four sites verbatim: heap-use-after-free at both pins, none at the fix commits, 2026-12-11); not reproduced in a game |
+| K75 | Fork #81 (ticket 5490, 2026-12-11; 0.1b8 m43 for VP 5.5.1, Proton): a 43-civ turn-615 save written on VP 5.5.0 with 0.1b7h1 does not load: the DLL's `Save data hash mismatch` (save `0xcaabd9ac-...`, running `0x7df7a75a-...`), no Deserialization Error, the read runs past the body's end (`rtE:StreamRead` threw); the server ends on purpose (exit 6, save-mods popup). Cause: the player's Vox Populi data were NEWER than 5.5.1: upstream master's #13736 (Better Lakes: FEATURE_LAKE_SALT, RESOURCE_LAKE_FISH, IMPROVEMENT_SALTWORKS, BUILD_SALTWORKS, BUILD_FISHING_BOATS_LAKE, BUILD_FISHING_BOATS deleted), merged 30 min after the 5.5.1 release; master carries 5.5.1's committed 32-bit DLL, so beta 8's VP check (by DLL hash) took it for 5.5.1. K29's class with a new trigger | a player whose VP files come from upstream's development branch (not a release) loading a save made on release data; stock 32-bit the same [I, strong: the DLL's hash and read; K29's stock arm] | `../03-dll-engine-boundary/save-mod-mismatch.md` 9; `server/evidence/5490/` (gamehash.py, combos.py, nolakes.py, offline_arm.sh, hashes.txt, acceptance.txt) | **Player's**: install VP 5.5.1 from its release installer; the save loads (offline: the player's own database without the five rows loads it, body used up exactly, a turn played). **Patch (plan, not built)**: recognise development data that carries a release's DLL (the installed `.modinfo` hashes against the release's) in the installer, the report and the save-mods popup; a ticket for the MC to number | not a patch fault: the 64-bit path ended as K29/0681 designed; VP 5.5 -> 5.5.1 release data hash alike, so beta 8's claim that 0.1b7/0.1b7h1 saves load on 5.5.1 stands | C (the hash re-implemented and exact on the player's database; the save's hash = that database without the Better Lakes rows, the only hit), L offline (beta 8's m43 server: the player's database fails as live, the database without the rows loads and plays); no live game run |
+| K76 | Upstream #13835 (ticket 5504, 2026-12-11; a 43-civ Community-Patch-only game with about 48 added mods, end of turn): the DLL stops on `iIndex >= 0 && iIndex < GetNumGreatWorks()` at `CvCultureClasses.cpp:136`, the PRECONDITION of `CvGameCulture::GetGreatWorkClass(int)`, live in release builds. Of its three callers only the Lua binding `Game.GetGreatWorkClass` can bring a bad index there first: it checks `iIndex < GetNumGreatWorks()` but not `iIndex >= 0`, so `Game.GetGreatWorkClass(-1)` (-1 = an empty slot from `City:GetBuildingGreatWork`) stops the game; the ten sibling `Game.GetGreatWork*` bindings have the same gap | any game whose Lua passes a negative great-work index; the player's VP64 report names the call: `Game.GetGreatWorkClass(-1)` on the **ui** channel [L]; CP's own UI Lua tests -1 first [C], so an added mod's UI script [I]; 64-bit path and stock 32-bit alike (upstream master has the same binding) | the detail section below; `server/evidence/5504/` | **Yes, written and probed**: the 11 `Game.GetGreatWork*` bindings refuse an index outside [0, N), return nothing and log a negative index with the Lua caller (0902's pattern); VP64 branches `x64-5504-greatwork-index-guard` a39048dbb (off the 5.5.1 pin 623567bc1) and `x64-548-5504-greatwork-index-guard` 861e110ee (off 5.4.8's 40f92d7b6), pushed 2026-12-11; headless 43-civ probe: beta 8's m43 DLL stops on line 136, the fix's DLL answers nil and plays on | NOT in 0.1b7, 0.1b8, 0.1b8h1 or the pins | C (source at 35ed84e90, 0.1b7h1, 0.1b8, 0.1b8h1, 623567bc1, 40f92d7b6: line 136 the same), L (the player's report; headless control and fix arms 2026-12-11), I (which mod) |
+| K77 | Fork #85 (ticket 5556, 2026-12-12; 0.1b8h1 for VP 5.4.8, repo c1cf3e6f5, EXE 26577625, VP 5.4.8 modpack + EUI, Quick Combat off): route S disarmed with the D118 report `route-s-watchdog` (non-fatal) in an AI war burst of 21 fights: the hold's outer bound (44 s, queue position 1) dropped event 109038, which the server played 54.9 s after its take, last. Its combat waited behind its attacker's walk (5066 (a)), came back resumed below the clock's last seq (0742) and `FightClock::add` appended it behind the 13 later fights queued meanwhile; under the AI-turn barrier it waited for all of them, while the EXE waited at its RunCombatSim (about 33 s) | 64-bit path, `ServerUnits` = 1 and `ServerCombat` = 1 (the defaults), Quick Combat off, both VP lines; an AI burst in which a walking attacker's combat returns while fights of more than its bound's slack are queued | `../05-graphics-composition/route-s-outer-bound.md`; `server/evidence/5556/`; ticket 5556 | **Fix, yes (proposed, a fix ticket)**: a resumed record is queued in the DLL's order among the fights not yet started (`server/evidence/5556/fix-proposal.patch`, no key, D255); failing-first case from the recorded burst fails on main (54.95 s) and passes with the fix (start 14.8 s, end 18.7 s, bound 44 s); the clock's suite 8105/8105 with it. Player mitigation until a build carries it: Quick Combat on, or `ServerCombat = 0` [I: not run]; after the popup the game goes on with stock fights | NOT in 0.1b8h1 nor main b2069ce15 (the clock and the hold unchanged since c1cf3e6f5) | L (the player's logs), C (offline case); not reproduced live; which wait held the combat (its attacker's walk or a fighter's queue) [I]; fork #56 (18.97) may be the same class [I] Fix: ticket 5557 (FightClock::add puts a resumed record in seq order). Fixed on main by 5557 (2026-12-13, FightClock::add); ships in the next hotfix of both VP lines. |
+| K78 | Upstream #13845 (JohnsterID, ticket 5544, 2026-12-12; no player report known): `CvPlayerCulture::DoArchaeologyChoice` stores an artifact or a written work in the city `GetClosestAvailableGreatWorkSlot` returns and does not test it for NULL; with no free slot of the type left it reads through a NULL city (access violation near 0), after it already created the great work. The dig window greys the slot choices only when it opens, so a choice sent after the last free slot was lost reaches the DLL on every machine of the game | multiplayer: another player captures the city with your last free artifact (or literature) slot while your dig window is open, you then choose the artifact: every machine stops (the PR's LAN runs: 3 of 3 crashed, the others dropped); any game: a modded UI or a console sending a slot choice with no slot. Not the AI (it chooses a slot choice only with a slot) and not stock single player (the open window holds the turn) [I, strong]. 64-bit path and stock 32-bit alike | `../03-dll-engine-boundary/upstream-dll-takes.md` 25; `server/evidence/5544/` | **Yes, upstream's**: return before any change when PLAYER1/PLAYER2 has no free art-artifact slot or WRITING no free literature slot; the dig and the archaeologist stay, the landmark can still be taken; no save change. VP64 branches `take/upstream-13845-x64-551` 3dfb2a595 (off 623567bc1), `-i0-551` a267feae5 (off f8326e6d8), `-x64-548` d8c97f749 (off the 5.4.8 hotfix line's fd3c5c9c0), `-i0-548` 26c251e5d (off 1664b31c5), author's commit, patch id = upstream's | NOT in 0.1b8, 0.1b8h1 or the pins; comes with the next 5.5.1 pin change and a 5.4.8 hotfix take (D410) | C (source at the four pins and the PR's base; the window's Lua), I (no failing-first run: no headless host can send the choice, no multiplayer game under HOLD #39025; the author's LAN and single-player runs) |
+| K79 | Fork #89 (ticket 5566, 2026-12-13; 0.1b8h1 for VP 5.5.1, proxy repo 12730802c, dll_pin 0364c5b38, EXE 26577625, Windows 10.0.26300 ARM64 under Parallels on a Mac; three reports 07:31-07:37 local, all alike): the server's renderer ends the game at load with the D118 popup, stage `server-death`, code `render`, exit 5, `the server's renderer FAILED at init (VPFSF_ADAPTER): no adapter`. DXGI listed two adapters, `'Parallels Display Adapter (WDDM)' ... VRAM 0 MB` and `'Microsoft Basic Render Driver' ... VRAM 0 MB (software)`; `srv_render_host.cpp` `PickAdapter` took, with no LUID asked, only a non-software adapter whose `DedicatedVideoMemory > bestVram` with `bestVram` starting at 0, so a hardware adapter with 0 MB dedicated memory (shared memory only) was never taken: `LOUD: no adapter` | 64-bit path, both VP lines, every release since the server's renderer (issue 3301; the rule came from `shell/server/shell_server.cpp`); machines whose only hardware adapter reports 0 MB dedicated video memory (Parallels on Apple silicon; possibly other virtual machines and some integrated GPUs [I]); the composite had not named its adapter (no "with the wanted LUID" in the line) | `server/evidence/5566/`; `server/tests/render/adapterpick/`; `../05-graphics-composition/renderer-in-server-design.md` (Adapter) | **Yes, fix**: the choice is the pure function `ChooseAdapter` (`server/src/render/srv_adapter_pick.h`): with no LUID asked, the hardware adapter with the most dedicated memory, the first one listed when all report 0 (ties keep the first); the software adapter stays refused; an asked LUID unchanged. `using adapter ...` gets `; it reports 0 MB dedicated video memory (shared memory only)` for such an adapter. Failing-first: `adapterpick_test.exe` 12 cases, 9 of 12 on the old rule (parallels, all_zero_first, software_largest fail), 12 of 12 with the fix, plain and ASan (2026-12-13). No key (a fix, D255 not touched). Not verified: that D3D11 feature level 11.0 then opens on the Parallels adapter and the game draws [I: the EXE's own DX11 device ran there up to the server's start] | NOT in 0.1b8h1; on branch `task-5566-adapter-zero-vram`, for the next hotfix of both VP lines (D223-D225). `shell/server/shell_server.cpp` (the stand-in server, not shipped) keeps the old rule | C (the player's render.log and report; the code), L (unit test); not run on an ARM or Parallels machine |
+
+## K76 in detail: a negative great-work index from Lua (ticket 5504, upstream #13835, 2026-12-11)
+
+Written by impl-5504 (account A), 2026-12-11 from 21:56 EST.
+
+**The report.** Upstream #13835 (2026-12-12 01:03 UTC): "CTD at the end of turn", the VP64 popup `dll-fatal: iIndex >= 0
+&& iIndex < GetNumGreatWorks() at CvCultureClasses.cpp:136`. Form: 5.5.0, Community Patch only (43 civ). The save
+`AutoSave_Post_0182 AD-1785` (downloaded under D308; SHA-256 `25d1a5a6dc994dc93938e0836363baf20e928a4636bbaea620f5f1658f120b60`,
+3,472,720 B; never committed) is turn 182, Huge ContinentsPlus, Deity, Quick, Babylon; its header lists the BNW DLCs,
+`(1) Community Patch` and about 48 more mods (custom civilizations by JFD, Senshi, C15, LS Civilization Set VIII,
+NopeCopter, Tomatekh and others; Really Advanced Setup, Sukritact's Suzerainty, Historical Religions Complete and
+Remastered, Grant's African City States). It does not load without those mods, so it was not played [C header read].
+
+**Where the check is [C].** `CvCultureClasses.cpp` line 136 is the PRECONDITION of `CvGameCulture::GetGreatWorkClass(int
+iIndex)` at the fork tags 0.1b7h1 (`dfacd7723`), 0.1b8 (`f91c1d7c0`), 0.1b8h1 (`4d44eb753`), the 5.5.1 pin `623567bc1`
+and the 5.4.8 pin `40f92d7b6`. `PRECONDITION` is live in release builds (`CvGameCoreDLLPCH.h:83`; K37).
+
+**Who can reach it with a bad index first [C, 0.1b8].** `GetGreatWorkClass(int)` has three callers:
+- `CvGameCulture::SwapGreatWorks` (line 569/570) skips -1 and gets its indices from `MoveWorkIntoSlot`, whose works
+  lists were built through `GetGreatWorkCreator(i)` (line 1340 and 1444, the same PRECONDITION at line 384), or from
+  `ResponseSwapGreatWorks` (a net message carrying those same indices). A bad index there would have stopped at 384.
+- `CvPlayerCulture::MoveWorkIntoSlot` (line 2379): the same lists, the same earlier check.
+- `CvLuaGame::lGetGreatWorkClass` (`Lua/CvLuaGame.cpp` 3466): `if (iIndex < GetNumGreatWorks())` then the call. A
+  negative index passes. `City:GetBuildingGreatWork(buildingClass, slot)` returns -1 for an empty slot, so a script
+  that feeds a slot's value on without testing it stops the game at line 136 exactly.
+- The ten sibling bindings (`GetGreatWorkTooltip`, `Name`, `Type`, `Artist`, `Era`, `EraAbbreviation`, `EraShort`,
+  `Creator`, `Controller`, `CurrentThemingBonus`) have the same test and stop on their own lines (in that order 144,
+  321, 129, 330, 341, 364, 374, 384, 391, 495 at 0.1b8). Upstream master (read 2026-12-11) has the same binding code.
+- In the stock BNW DLL the same Lua read `m_CurrentGreatWorks[-1]` and went on with a wrong value; Vox Populi's live
+  PRECONDITION turns it into a stop. Mods written for BNW can therefore stop a VP or CP game [I].
+
+**The player's report [L, the player's machine; logs.zip downloaded on the owner's yes, MC #41102, 2026-12-11 23:15,
+read only, kept in `C:/c5-64bit-work/5504/logs-dl/`, never committed].** logs.zip is the VP64 report folder of the stop
+(report.txt, server.log, vpproxy.log, render.log tails, manifest, options). It names the call exactly:
+`check: iIndex >= 0 && iIndex < GetNumGreatWorks()`, `line: 136`, `the Lua call that led there: Game.GetGreatWorkClass(-1)
+on the ui channel`, at `CvGameCore_Expansion2_x64.dll+0xA5534A`, 16,565 s after the DLL loaded, no save load in the
+session (a game played on). Build: `dll_pin 35ed84e90` (the 0.1b7 line, VP 5.5; manifest "release": "Release-5.5", the
+43-civ CP DLL as fallback), installer options written by 0.1b6h2, EXE build 26577625. Its Lua.log tail is the one line
+`Initializing Lua 5.1.4` (stamp 52837.234, not this session's clock; why the file held nothing else is not read), so no
+script name.
+
+**The caller [C for CP, I for the mod].** The ui channel is the EXE's UI Lua (the in-game screens), not the game-core
+thread's GameEvents. CP's own Lua at 35ed84e90 calls `Game.GetGreatWorkClass` only in `CultureOverview.lua` (lines
+1336, 1389, 1464), each after an `~= -1` / `== -1` test, and `CityView.lua` uses only the Tooltip and Type getters on a
+slot's work; the 43-civ part ships only a front-end file (K37). So the -1 comes from an added mod's in-game UI script
+(an InGameUIAddin or a replaced screen) that feeds an empty slot's -1 on [I]. Naming the mod needs the player's Lua.log
+with logging on, or the fixed DLL's CustomMods.log line (DLL logging on) after the next stop-free run.
+
+**Headless proof (2026-12-11 23:16-23:18 EST, SLOT #41118-#41122) [L].** `sh server/evidence/5504/run_probe.sh <bin>
+<run> 2` (run_server.py, Continents Tiny fixed seed, VP 5.5.1 test data, a 43-major DLL, `probe_5504.lua`):
+- Control, beta 8's m43 layout bin (`x64-22a12e2b-m43-pfa640f4-pgo`, DLL SHA-256 `4973efca...4dce`): the probe's first
+  call `Game.GetGreatWorkClass(-1)` ends the server: CvAssert.log `Precondition failed in
+  CvGameCoreDLL_Expansion2\CvCultureClasses.cpp:136`, `Expression: iIndex >= 0 && iIndex < GetNumGreatWorks()`,
+  EXCEPTION 0xC000001D (the ud2), stack through `lua51_x64.dll`; run_server exit 2, 4.5 s.
+- Fix, the same bin with the fast m43 DLL of 95864b4b7 (`127cb3d7...9ba0`): all 11 bindings return nil for -1, -2, N
+  and N+1000; after `Game.CreateGreatWork` each answers for index 0 (class 2, type 0, tooltip text ...); SUMMARY PASS,
+  run_server exit 0, 5.9 s; CustomMods.log names the probe's file and line for each call made from Lua code (a call
+  through `pcall(Game.X, ...)` reads "(unknown)": level 2 is then `pcall` itself). Copies:
+  `server/evidence/5504/runs/`. The second commit (a39048dbb) only stops logging indices past the end, which were
+  silent before and could fill the 20 logged lines before the negative one; its fast m43 DLL (`e30bdbaf...ebdd`) passed
+  the same probe at 23:31 (4.7 s), CustomMods.log 20 lines, all negative. The 5.4.8 tip 861e110ee compiles and links
+  (x64 fast, 22 majors, `507cd184...b29b`); not played.
+- Not verified: a live game on the EXE (the ui channel's call path is the same binding; the headless probe runs on the
+  game-core Lua state), the 32-bit i0 pins (the patch-off path runs the player's own VP DLL, fact 1 above).
+
+**The fix (written 2026-12-11) [C].** A file-static `IsLuaGreatWorkIndex(L, iIndex, name)` in `Lua/CvLuaGame.cpp`
+returns true inside [0, `GetNumGreatWorks()`); otherwise the binding makes no call and returns nothing (nil), as it
+already did past the end; the first 20 negative indices go to `CustomMods.log` (`CUSTOMLOG`, only when the DLL's logging
+is on) with the binding, the index and the Lua caller's position (`luaL_where(L, 2)`, K37/player-limits.md 9.1 for why
+level 2). All 11 bindings use it. Branches on VP64 (two commits each): `x64-5504-greatwork-index-guard` 95864b4b7 +
+a39048dbb (off 623567bc1) and `x64-548-5504-greatwork-index-guard` 1b9a2cf03 + 861e110ee (off 40f92d7b6, clean
+cherry-picks). Build: x64 fast m43 of 95864b4b7
+(`build.py --unlocked --config fast --major-civs 43`, 71 s), DLL SHA-256
+`127cb3d71ffc9afebec11b1de2589ebc003f5c55b9cc10095b1d1f42a6a69ba0`.
+ a UI text of 16 KB or more ends the EXE (ticket 5464, fork #77, 2026-12-10)
+
+Written by impl-5464 (account A, dispatcher-A's claim), 2026-12-10. Addresses are VAs of build 4390913 at ImageBase
+0x400000, carried from the 26577625 offsets with `tools/exebuild/addr_match.py` (high confidence; the 26577625 values
+stay local, D202; the player's offset is quoted as the player's text). The EXE was read with a read-only headless
+Ghidra copy of the 4390913 project (`C:/c5-64bit-work/keep/5457-ghidra-scripts/gh.sh`, `Dec.java`); no decompiler
+output is committed (D83).
+
+### K72.1 The report and the site [C]
+
+The player's VP64 report (fork #77, `C:/c5-64bit-work/fork77/report.txt`, D308): stage exe-crash, 0xC0000005 at
+EXE+0x2BE62A on the proxy's boot thread (the EXE's main thread), 18.7 s after the save load began, 82 s after the boot;
+0.1b8 for VP 5.4.8 hashes equal the release's payload (proxy 41f63bcb, server fe8fe2ea, x64 DLL 23091639); EXE
+a7b4f520 = the golden copy of build 26577625. Carried back, the offset is 0x52145A in build 4390913: the instruction
+after `call 0x4D3E60` inside the setter 0x521400, which reads `[eax+4]` of the returned block. The setter, as built:
+
+- the text pointer (NULL or "" become the EXE's empty string), `n = strnlen(text, 0x4000)` through the import slot
+  0x9D67D8;
+- when the text differs from the one at `this+0xC4`, the old block is released through its vtable slot 1, then
+  `block = 0x4D3E60(n + 1)` (ECX = the UI manager `[0x2DD1D1C]`), `[this+0xC4] = block`, and `n + 1` bytes are copied
+  to `block+4`'s buffer; then 0x43CCF0 (the control's update);
+- no NULL check on `block`.
+
+0x4D3E60 chooses one of ten fixed-size pools by the size (32, 64, 128, 256, 512, 1 KB, 2 KB, 4 KB, 8 KB, 16 KB; each
+pool a free list plus `0x430A90` for a new block of the bucket size + 12) and returns 0 above 0x4000. So
+`n >= 0x4000` (16,384 bytes or more) gives `n + 1 = 0x4001` and NULL: the read of address 4. With 16,383 bytes the
+16 KB bucket holds it. A failing heap allocation would also give NULL, but arm P's crash record shows 2.2 GB free in
+the EXE's address space (largest free block 2,050,840 KB), so the size is the cause here [L].
+
+Byte-equal in build 26577625 (masked compare: the setter 114 bytes, 0x4D3E60 160 bytes, the 16 KB pool 81 bytes, 0
+differ; the setter's call reaches that build's 0x4D3E60) [C].
+
+Who reaches the setter (the string import's nine users and the allocator's eight callers, 4390913): the label class's
+Lua `SetText` and `SetString` (both 0x511030, registered at 0x9CDBD7 / 0x9CDC37 with the names at 0xA532C0 /
+0xA532EC), `LocalizeAndSetText` 0x7098C0 (after the localizer), and about 90 direct callers. Not affected:
+`SetToolTipString` (0x5A8AA0 -> 0x4167C0, `LocalizeAndSetToolTip` 0x5BB2C0 -> 0x4167C0) checks the NULL and leaves no
+tooltip; the EXE's own notification record 0x6EB780 cuts the message at 0x3FF and the summary at 0xFF; 0x6B6DE0 and
+0x6CA8D0 cap at 0x200.
+
+### K72.2 The text [L]
+
+Arm S's full dump (taken by the harness while VP's "Game Crash" box held the EXE, `dismiss --fatal`; local only) at
+the fault's context (the CONTEXT record on the main thread's stack: EIP = the site, EDI = ECX = 0x4001): ESI points to
+a 50,600-byte text that begins "Gifting a Unit to a City-State:" and lists 560 lines `[ICON_BULLET] <city>: +30
+[ICON_CULTURE] Culture`, 56 cities 10 times. The faulting thread's stack holds the context's path
+`...\(1) Community Patch\Core Files\Overrides\NotificationLogPopup` and Lua frames (lua_pcall -> the binding
+0x511030). Lua.log's last line before the crash is `SocialPolicyPopup: This is the modded SocialPolicyPopup from CBP`;
+NotificationLogPopup is the next context of InGame.xml.
+
+The producer is VP's DLL [C, source of the fork at `a46a07f8c` and VP 5.4.8's text]: instant yields of one type are
+appended over a turn (`CvPlayer::addInstantYieldText`, `m_aistrInstantYield`, not serialized), and at the turn's end
+each non-empty type becomes ONE `NOTIFICATION_INSTANT_YIELD` whose message is the whole text
+(`TXT_KEY_INSTANT_YIELD_TYPE_UNIT_GIFT` "Gifting a Unit to a City-State:[NEWLINE]{1_YieldString}"); nothing bounds
+it. The notification is serialized with its message (the save body holds it), and VP's CP override of
+NotificationLogPopup.lua runs `FillLogsView` at its init (every load and every game start): for each notification
+`log_inst.LogTextLabel:SetText(player:GetNotificationStr(i))`. So this save crashes at every load, on every path.
+
+### K72.3 The live runs (2026-12-10, 20:31-20:53 EST, MC GO #39538) [L]
+
+c5h-new-mpk (C:, modpack548, EXE 26577625), its own VP_MODPACK moved aside by SHA-256 listing and a copy of the
+player's modpack (the owner's download, staging folder, read only; 2,733 files, hashes equal) put in its place; the
+0.1b8 installer for VP 5.4.8 (5e0cfb56, as released) laid; a copy of the save as `C5464-FORK77-2B` (408020135a43...).
+Driver `server/evidence/5464/drv5464.sh`.
+
+- Arm P (mode=on, the player's form): launched 20:32:13, EXE ended 20:34:09 during the load, the patch's error report
+  popup; the proxy's exe-crash.txt: EXE+0x2BE62A, read of 0x00000004, the boot thread; first return into the Lua
+  binding (4390913 0x51106E), then lua51 frames and the EXE's Lua call wrapper 0x9045D5. No dump: the process ended
+  before a WER hold (`wer_dump.state no_wer`).
+- Arm S (vpproxy.ini mode=off: VP 5.4.8's own 32-bit DLL behind the proxy): the first launch ended at the patch's
+  off-mode config.ini check (popup "The patch is switched off, but ... config.ini ...", by design: `vp64helper off` is
+  the supported switch); the second launch (20:42:22) crashed at the same site at 20:44:25 with VP's own "Game Crash"
+  box ("read of 0x00000004", its file-offset form of the same site; VP's text blames an exhausted
+  address space, which the dump does not support: 1.5 GB free); `cli.py dismiss --button OK --fatal` took the full
+  dump first (`run/crash/20261210_204439_pid26652/full.dmp`, local).
+- Restored: the copy's modpack back (hashes equal), the installer removed (the My Games tree equal outside run outputs
+  after the left `VP64\reports` folder was moved to the work folder), user files and DLL equal the rest record, the
+  saves snapshot equal, the front end restored, the DLL record set again with `set-dll` (the install's `set-dll` had
+  recorded the player's DLL), `verify --full` ok; VP's crashlogs minidump and crashes.log moved to the work folder.
+
+### K72.4 Fix routes (PLAN to the MC on 5464's thread, 2026-12-10; nothing written yet) [I until built]
+
+- **DLL, no code write**: bound a notification's message and summary in `CvNotifications::Add` (cut at the last
+  `[NEWLINE]` under 16,000 bytes, at a UTF-8 boundary, with a marker line), and the same bound in the Lua getters
+  (`lGetNotificationStr`, `lGetNotificationSummaryStr`) for messages already in saves. Covers fork #77's save on the
+  64-bit path on every EXE build; not other long label texts, and not the patch-off mode (VP's own DLL).
+- **EXE setter guard, a code write** (the owner's OK on this ticket, 2026-12-10, D200/D228 conditions): the proxy
+  writes at launch, in memory, a 5-byte jump at the setter's start (site from the build table, the first 6 bytes
+  checked, a trampoline with those bytes), to its own function that copies a text of 16,384 bytes or more cut under
+  16,384 (last `[NEWLINE]`, else a UTF-8 boundary) and calls the original; one log line per cut; on a byte mismatch,
+  an unknown build or a build with CEG (4390913) it stays off with one log line. Covers every producer and the
+  off mode (the proxy installs its guards there too, `GuardsWhenOff`). Written as ticket 5467 (2026-12-11): K72.7.
+
+### K72.5 Player workaround until a fix ships [L, ticket 5468, 2026-12-10, modpack form, VP 5.4.8]
+
+(Was "[I, not run]" until 5468's run; the line below is the one tested, unchanged.)
+
+The edit, exactly as tested: in the game's
+`Assets/DLC/VP_MODPACK/Mods/(1) Community Patch/Core Files/Overrides/NotificationLogPopup.lua` (VP 5.4.8's file,
+12,541 bytes, SHA-256 5f79b9a2...), directly above line 299 `log_inst.LogTextLabel:SetText(log_text)`, the line
+`if #log_text > 16000 then log_text = log_text:sub(1, 16000) end` with the same indentation (three tabs; line 299
+becomes 300). That file's line 299 is the only `SetText` of a notification text in VP 5.4.8's modpack (CP's
+ActionInfoPanel.lua puts `GetNotificationStr` into a tooltip, which is safe, K72.1). The notification panel's tooltips
+need nothing.
+
+Result [L] (5468, 2026-12-10 21:13-21:36 EST, MC GO #39617; `server/evidence/5468/acceptance.txt`): on 5464's arm P
+set-up (c5h-new-mpk, EXE 26577625, the player's VP 5.4.8 modpack copy with EUI and Squads, the released 0.1b8 for VP
+5.4.8, mode=on) the player's save copy loads past NotificationLogPopup's init, where arm P ended the EXE, and one turn
+plays (1199 -> 1200), with no crash, box or exe-crash.txt. The 50,600-byte notification stays in the game (only the
+label's copy is cut; Lua `GetNotificationStr` still returns 50,600 bytes). Not run: the cut label's look, the mods form
+(the same file under `MODS/(1) Community Patch/...` [I]), VP 5.5.1 (fixes A and B, K72.4, are its route). The cut is
+by bytes and may split a `[ICON_...]` tag or a multi-byte character at the 16,000th byte; it only changes what that one
+log entry shows [I].
+
+Player-ready wording (for the MC to post; the worker posts nothing):
+
+> Your save trips a bug in the game's own text labels: one notification in it ("Gifting a Unit to a City-State",
+> about 50,000 characters) is longer than a label can hold, and the game crashes when the notification log loads it.
+> This happens without the 64-bit patch too. Until a fixed build is out, this one-line edit lets the save load:
+> 1. Open `Assets\DLC\VP_MODPACK\Mods\(1) Community Patch\Core Files\Overrides\NotificationLogPopup.lua` in your
+>    Civilization V folder with a text editor (Notepad is fine).
+> 2. Find the line `log_inst.LogTextLabel:SetText(log_text)` (line 299 in VP 5.4.8).
+> 3. Directly above it, add this line:
+>    `if #log_text > 16000 then log_text = log_text:sub(1, 16000) end`
+> 4. Save the file and load your save again.
+> It only shortens very long entries in the notification log; nothing else changes. Reinstalling or updating Vox
+> Populi puts the original file back. We tested it with your save on VP 5.4.8 and beta 8.
+
+### K72.6 Fix A as written (ticket 5466, impl-5466, 2026-12-10) [C unit test; live: see below]
+
+- **The code** (fork, local branches, nothing upstream, D344/D346): a header `CvGameCoreDLL_Expansion2/CvTextBound.h` with
+  `BoundNotificationText(std::string&, unsigned iMaxBytes = 16000)` (C++03, header only, no DLL dependency). A text over
+  the bound is cut at its last `[NEWLINE]` that starts at or before `iMaxBytes - 64` (room for the marker) if that keeps
+  at least half of it; otherwise at `iMaxBytes - 64`, moved back over at most 3 UTF-8 continuation bytes, and before a `[`
+  among the last 64 kept bytes that has no `]` after it (no `[TAG]` cut in two). Then one marker line
+  `[NEWLINE]... (N more lines not shown)` (N = the `[NEWLINE]`s left out, +1 when the cut is inside a line). The result
+  is never over `iMaxBytes`; a cut text is not cut again. Calls: `CvNotifications::Add` (message and summary, after the
+  assignment) and `CvLuaPlayer::lGetNotificationStr` / `lGetNotificationSummaryStr` (the text pushed to Lua, so a save
+  that already holds a longer message loads: VP's NotificationLogPopup reads it only through these). Not bounded: the
+  DLL's other uses of a message already stored in a save: `AddNotification` / `ActivateNotification` to the EXE, whose
+  record cuts at 0x3FF itself (K72.1) [C]; `Activate`'s `SetTempString` (NOTIFICATION_MINOR_QUEST) and `strcpy_s` into a
+  popup's `szText` (NOTIFICATION_TECH, _FREE_TECH, _TECH_AWARD), types whose texts are one short sentence [I: no
+  producer of a long text of those types was found; a new message of any type is bounded by `Add`].
+- **Branches** (fork clone `C:/c5-64bit-work/5466/fork`, handle identity): `fix-5466-notification-bound-x64` = 5.5.1 pin
+  623567bc1 + 08efed50b (the interface only, the failing-first step) + 88fe1497a (the bound);
+  `fix-5466-notification-bound-x64-548` = beta 8's 5.4.8 pin 40f92d7b6 + 1045ccf2a + 762c13b25 (the owner's D410: 5.4.8
+  still gets crash fixes); test branch `fix-5466-on-0.1b8` = 22a12e2bc + 8cfcb28ef + f6ef9affe (for a swap into the
+  installed 0.1b8 for VP 5.5.1). Patch ids equal on all three (34cf44c6..., d4a539d0...); every pick applied without a
+  conflict.
+- **Host test** `server/evidence/5466/test/run_text_bound_test.py --src <tree> [--asan]` (seconds): 16,000 bytes left as
+  is; 16,001 / 16,383 / 16,384 / 16,385 / 20,000 / 50,600 / 200,000 bytes of fork #77's shape cut at a `[NEWLINE]` to at
+  most 16,000 with the marker counting the lines left out; 2-, 3- and 4-byte UTF-8 characters at offsets 0-3 with no
+  `[NEWLINE]`; `[ICON_GOLD]` runs at offsets 0-10; a leading or early `[NEWLINE]`; bytes that are not UTF-8; a sweep of a
+  300-byte bound over 1,224 lengths. On 08efed50b: 2,885 checks FAIL; on 88fe1497a: 10,268 passed, 0 failed, clang-cl x64
+  and MSVC ASan x64, each `--expect-fail` negative exit 1 with one FAIL line (`server/evidence/5466/unit-ff-and-green.txt`).
+- **Not covered by the 5.5.1 live check as the brief wrote it**: fork #77's save is a VP 5.4.8 save, and no 5.4.8 save
+  loads in a Release-5.5 DLL (upstream #13643, `research/03-dll-engine-boundary/vp55-dll-branches.md` 4) [C]. So the
+  5.5.1 arm loads a 5.5.1 save that carries a notification of the same shape and size made on 0.1b8; the player's own
+  save copy is loaded on 5.4.8 (D410). Live results: `server/evidence/5466/acceptance.txt`.
+- **Live, VP 5.5.1** (2026-12-10 21:36-21:50, c5h-551-mpk, 0.1b8 for VP 5.5.1 by its installer) [L]: a notification of
+  50,600 bytes added by Lua (`Player:AddNotificationName`) on the released 0.1b8 reads back whole and saves; loading that
+  save ends the EXE at EXE+0x2BE62A, read of 0x4, the boot thread: **K72 also on VP 5.5.1**, the same site as fork #77.
+  With the fix's x64 DLL swapped into the pack (fast build of 22a12e2bc + the two commits) the same save loads, the
+  message reads 15,942 bytes ending `Culture[NEWLINE]... (542 more lines not shown)`, the notification log opens, a new
+  50,600-byte notification is stored cut, and turns 20 -> 22 play with no box.
+- **Live, VP 5.4.8 with fork #77's own save: not run yet** (2026-12-11 00:30): prepared on c5h-new-mpk and put back
+  unrun while the owner played (desk holds #39664, #39893); the steps are in `server/evidence/5466/acceptance.txt` 5.
+  Until it runs, the 5.4.8 branch is checked by the host test (the same header) and a compile with the narrowing gate.
+
+### K72.7 Fix B as written: the proxy's label guard (ticket 5467, impl-5467, 2026-12-11) [C offline; live: below]
+
+The one in-memory code write the owner OKed for this crash (2026-12-10 on 5464; D200 per fix, D228's conditions).
+`proxy/src/proxy_label_guard.{h,cpp}`, installed by `proxy_rt.cpp` next to the Miles guard on a 64-bit start
+(`Install("64-bit start")`) and in `BootOff` with the other guards when `[Proxy] GuardsWhenOff = 1` (`Install("off
+mode")`); `DetachOnUnload` takes it out. Always on, no option (D235's rule: it changes nothing a player sees but the
+crash).
+
+- **Site and bytes from the build table** (D202: no 26577625 value in git or in a log line): catalogue rows
+  `lbg_settext` (0x521400), `lbg_stralloc` (0x4D3E60), `lbg_iat_strnlen` (0x9D67D8, `MSVCR90.dll!strnlen`) in
+  `exebuild/symbols/proxy.tsv`; two pattern rows in the header (listed in `exebuild/patterns.txt`): the whole setter
+  (116 bytes, the strnlen slot as `R(lbg_iat_strnlen)`, the UI manager as `R(uid_uimanager)`, the call into the
+  allocator as `C(lbg_stralloc)`, the copy and update calls and the empty-string operand free) and the whole allocator
+  (160 bytes, its ten bucket compares 0x20 ... 0x4000 literal). gen_table on both golden copies (2026-12-11 17:19 EST):
+  318 of 318 patterns OK, both new rows OK on 26577625 (setter and allocator carried `bytes16` high, the slot by import
+  name; both functions 16-byte aligned there too) [C].
+- **Checks, in order, each refusal one log line `label guard: off (<when>): <why>; nothing is written ...`**: a known
+  build (PE stamp + SizeOfImage); no CEG (`BuildHasCeg`: build 4390913: "carries Steam's CEG, which ends the game later
+  for a changed code byte, so the guard writes none there"); the four symbols carried; both patterns match (the
+  `VpExeCheckSigsOn` line names the row, the symbol, the build and the byte). A second call in one image does nothing.
+- **The write**: a trampoline page (VirtualAlloc, then execute-read) holds the setter's first 6 bytes (`53 56 8B 74 24
+  0C`: push ebx; push esi; mov esi,[esp+0Ch]: whole instructions, no relative or absolute operand) and `E9` back to
+  the setter's seventh byte; then the setter's first 5 bytes become `E9 rel32` to `GuardedSetText` (VirtualProtect,
+  one locked 8-byte compare-exchange when the 5 bytes lie in one aligned qword, as they do at a 16-aligned entry;
+  FlushInstructionCache); the sixth byte is left as it was. Never written to the EXE file; the Steam check is not
+  touched (D65). Unload: the 5 bytes written back only while the site still holds this image's jump (else a LOUD
+  status, left as found), a bounded wait (1 s) for calls inside the guard, the trampoline freed only when none is.
+- **The guard** (`__fastcall`, which matches the setter's thiscall frame: ECX = the control, EDX passed through, the
+  text on the stack, callee pops; EAX of the original returned): `strnlen(text, 0x4000) < 0x4000` goes on unchanged;
+  else the whole length is taken, `CutLength` keeps the start of the last `[NEWLINE]` at 8,192 ... 16,383 (whole lines,
+  at least 8 KB), else 16,383 moved back to a UTF-8 lead byte (at most 3 steps), the kept bytes are copied into a heap
+  block of the guard's own, the original setter gets that copy (it copies the text into its own block and keeps no
+  pointer), the block is freed. The caller's text is never written. One line per cut: `label guard: cut N: a label
+  text of L bytes ("<its first 48 characters>...") is set as its first K bytes (at a [NEWLINE] | at a character
+  boundary)` for the first 32 cuts, then counted only; the unload line has the counts and the longest text. No memory
+  for the copy: the label is set empty, LOUD. Unlike fix A (K72.6) no marker line is added: the label shows the kept
+  lines only [design].
+- **Offline test** `proxy/tests/label_guard/test_label_guard.py --scratch <dir>` (the runbook's line; about 1 min): a
+  fake image of each build laid from the table with the two pattern rows; the free bytes are filled with stand-ins, so
+  the setter's and the allocator's own instruction sequences RUN in the test (copy, update, pools, strnlen slot).
+  Results 2026-12-11 17:2x EST [C]: proxy toolchain 48/48 checks, MSVC ASan (`--no-fault`) 45/45, `--expect-fail`
+  negative exit 1, canary caught; the runner 11/11. Among them: without the guard 16,383 bytes are set and 16,384 bytes
+  fault in the laid setter with fork #77's signature (access violation reading 0x4); with it 16,383 bytes pass untouched
+  (no line), 16,384 bytes are set as 16,383, fork #77's shape of 50,600 bytes as whole lines up to a `[NEWLINE]` under
+  16,384, UTF-8 at a lead byte, the setter's return value passed back; unloaded, the bytes are the original ones and
+  16,384 bytes fault again; refusals with one line and the site unchanged for the CEG build's layout, an unknown build,
+  a symbol not carried, a changed byte in either pattern, and the call into the allocator 4 bytes off.
+- **Live** (2026-12-11 17:36-18:05 EST, a proxy of the 0.1b8 cut fa640f42e + the guard, swapped into installed 0.1b8
+  copies; `server/evidence/5467/acceptance.txt`) [L]:
+  - 64-bit start, VP 5.5.1, build 26577625, the released x64 DLL (no fix A), 5466's save with a 50,600-byte
+    notification that ended 0.1b8 at EXE+0x2BE62A: `label guard: on (64-bit start)` at 0.7 s, `cut 1: ... 50600 bytes
+    ... set as its first 16351 bytes (at a [NEWLINE])` during the load (44.6 s), in game, the notification log opened
+    and closed, one turn, no box, no crash. The notification itself still reads 50,600 bytes (only the label's copy is
+    cut).
+  - Patch off (VP 5.4.8's own 32-bit DLL behind the proxy), build 26577625, the player's modpack copy and fork #77's
+    own save (5464's arm S set-up, which crashed): `on (off mode)`, then three cuts during the load: 50,600, 35,420 and
+    40,480 bytes, each to 16,370 at a `[NEWLINE]`: **the save holds three over-long instant-yield notifications**
+    (5464 saw only the first, which ended the EXE). The load finished, the world at turn 1199 with the AI turn running,
+    no box for 60 s more. No Lua channel in off mode (VP's release DLL has none), so no turn was ended.
+  - Build 4390913 (CEG), patch off, front end: the one line `label guard: off (off mode): Steam build 4390913 ... carries
+    Steam's CEG ...; nothing is written ...`.
+  - Not run: a 64-bit start on VP 5.4.8 (main's proxy speaks wire 2, the 0.1b8 server wire 1; the off arm covers the
+    player's save) or on build 4390913 (the same refusal, before any start-dependent code); the cut label's look.
+
+## K71 in detail: execute at 0 in queue C's dispatcher (ticket 5455, fork #73, 2026-12-10)
+
+Written by impl-5455 (account B, dispatcher-B's claim), 2026-12-10, from the player's crash folder `20261210-201735`
+and AutoSave_0043 (D308; outside git under `C:/c5-64bit-work/5455/`, untrusted, nothing from them run; the player's
+Logs.zip not downloaded: it needs the MC's yes). Addresses are VAs of build 4390913, carried from the report's
+26577625 lines with `tools/exebuild/addr_match.py` (all high confidence; the 26577625 values stay local, D202). The
+EXE was read with a read-only headless Ghidra project of build 4390913 (no decompiler output committed, D83).
+
+### K71.1 The report [C]
+
+- Patch version (the player had not named it): **0.1b8 for VP 5.5.1**: server build line `repo fa640f42e dirty=0
+  dll_pin 22a12e2bc` (the beta 8 cut), proxy SHA-256 38ddfd9a... = the 0.1b8 deliverable's; EXE 26577625 (no CEG);
+  VP 5.5.1 modpack form with EUI; `VP64Options.ini` at the release set (ServerRenderer, the server layers, D375's four
+  keys, the extras as the installer writes them).
+- `exe-crash.txt`: 0xC0000005, execute at 0x00000000, thread 28972 = the EXE's main thread (the proxy calls it its boot
+  thread; its `plot block 1s` lines and the stream sessions run on it). Stack scan, carried to 4390913: esp+0 0x757193
+  (the return of the dispatcher's `call edx`), esp+0x18 0x70530F (in the pump 0x7052B0), esp+0x2C 0x4B4062 (the app
+  frame, after its queue-C pump call 0x4B405D), esp+0x40 0x81DCB5 (WinMain's loop). esp+0x34 = the proxy's
+  `ProxyWheel::PeekThunk` (proxy+0x110A40): a stale value of the main loop's `PeekMessageW` slot, not a frame.
+- Timing: the crash came 0.27 s after the turn's pair of 16-byte stream sessions on the main thread (one pair at each
+  turn start, 50 before it without harm) and the turn-43 autosave (the save's time is the crash minute), so
+  AutoSave_0043 is the game state at the crash. No LOUD or FAILED line before the crash in `vpproxy.log`, `server.log`,
+  `render.log` or `shell_composite.log`; pacing options 2 and 4 active (D375) and healthy (`scan failed 0`, `queue
+  changing 0`); option 4 touches queue B only.
+
+### K71.2 Queue C as the EXE builds it [C, read-only Ghidra of 4390913]
+
+- **Manager** at 0x2A0F480: dword 0 is the **current channel index** (global); per channel c a type table at
+  `0x2A0F488 + c*0x180` (48 types, 8 bytes each: handler, listener list) and a buffer pair at `0x2A0FA88 + c*0x28`
+  (two `std::vector<uchar>`-style halves {.., begin, end, capacity} of 0x10 bytes, a flip counter at +0x20, a high-water
+  word at +0x24); a re-entry latch at 0x2A0FB80 (mgr+0x700) shared by all channels.
+- **Pump** 0x7052B0 (third pump of the app frame, every frame): takes the latch (`InterlockedCompareExchange`), calls
+  the swap 0x59F1A0 (flip counter + 1, the new write half's end set to its begin), then the dispatcher on the other half
+  with the current channel's table, then drops the latch. The two other pumps of queue C (0x503E90 record, 0x636A90
+  replay, chosen by flags of the object at [0x2A0FC00]) take the same latch.
+- **Dispatcher** 0x757150: walks records `{size, type, 0, 0, payload}` from the half's begin to an end it read once,
+  `p += size`, and calls `table[type].handler(record + 0x10, table[type].list)`; **no check of the handler for NULL**
+  (and none of the size). In the 4 MB queue every registered type's handler is one trampoline that walks the listener
+  list (`../02-exe-internals/message-queue-and-fixed-buffers.md` 1); so a NULL handler is a type the channel never set up.
+- **Posters**: about 50 sites in about 40 functions (`LEA ecx,[ch*8 + 0x2A0FA88]` / `[ch*8 + 0x2A0FAA8]`, the channel
+  read from 0x2A0F480 at the post) append with the vector insert 0x797840 (which may **reallocate** the half) and then
+  write the header; **no lock** on the post side (e.g. 0x735360 posts type 21).
+- **The channel index is switched**: two sub-application updates (0x7800D0 and 0x78F7C0, each the fourth entry of a
+  small table next to the strings `UpdateBackgroundColor`/`AddEffect` and `WindowResized`/`MouseMove`) set the indexes
+  of 0x1A0E400, 0x2A0F480 and 0x2A10200 to their own channel, pump all four queues and restore them; about 20 more
+  functions (e.g. 0x420300, 0x490760, 0x4CDC90, 0x6033B0, 0x6D1EB0) set the three indexes to an object's channel
+  (`[obj+0x24E54]` or `[obj+0x424]`) around one call and restore them. Save/set/restore of a global is safe only on
+  one thread.
+- **So execute-at-0 in this dispatcher means one of** (a) a torn or misaligned record (the walk reads a header inside
+  a payload or in memory a reallocation freed), which needs a post to the dispatched half while it is walked: a post
+  from another thread, since a post from a handler on the main thread goes to the other half; (b) a record dispatched
+  under a channel whose table lacks its type, which needs the global channel index switched by another thread around
+  the post or the pump; (c) a stray write into the half or the table. A nested pump on the main thread is ruled out (all
+  three pumps share the latch).
+
+### K71.3 Who can post to queue C or switch its channel off the main thread (first reading) [C for direct calls, I beyond]
+
+- Callers of the 50 post sites, up to 7 levels: the app frame (0x7253E0, vtable 0xA20914), the unit, city and options
+  code, and functions referenced only as registered listeners of other queues (main-thread dispatch). No path from a
+  thread procedure was found.
+- The engine utility the DLL calls (vftable 0x9EA718, 230 slots, jmp thunks followed, direct calls 4 levels down):
+  **only slots 213 and 215** (`SetAdvisorBadAttackInterrupt`, `SetAdvisorCityAttackInterrupt`) reach a queue-C post,
+  through the options save 0x539490; VP's DLL calls them only from Lua `Game.SetAdvisor*Interrupt` (the options screen,
+  main thread; `CvLuaGame.cpp`). **No slot writes the channel index** within 3 levels. Indirect (virtual) calls are not
+  followed by this reading. *(Completed 2026-12-10 by K71.4: the EXE's `ICvUserInterface2` object (vftable 0xA3FE70)
+  was read too, and its slot 50 `PublishPlayerTurnStatus` is the cause; this line read "was not read: its vftable
+  address is not in the knowledge base".)*
+- The patch's own code in the EXE posts nothing to queue C: the proxy's threads are report threads; the farm guard
+  posts to the 4 MB queue (`shell/composite/farm_guard.cpp`); pacing option 4 writes queue B's ordering byte; the UI
+  bridge only adds Lua listeners and makes its own records.
+
+### K71.4 The cause: PublishPlayerTurnStatus from the game-core thread [C, DLL source; L for the crash's timing]
+
+- **The EXE method that posts to queue C for the DLL.** The EXE's `ICvUserInterface2` object has the vftable
+  **0xA3FE70** (`.rdata`, 152 slots; slot numbers as `proxy/model/policy-table.tsv` `slot_x86`; checked on slot 135
+  `ToggleStrategicView` = 0x467BA0, which cycles the strategic view, and on slot 50's three stack arguments). Slot 50
+  `PublishPlayerTurnStatus(TURN_STATUS_TYPE, PlayerTypes, const char*)` = **0x542260**: by the status (0, 1, 2) one of
+  three allocators (0x796DE0, 0x48B190, 0x4774E0) appends a **0x60-byte record of type 0x23, 0x24 or 0x25** to the write
+  half of the CURRENT channel (read from 0x2A0F480 and the flip counter at the call), then the method stores the player
+  and copies at most 63 characters of the tag. Each allocator: the vector insert 0x797840 with the byte value 0 (the
+  record is **zero-filled**, and the half may be reallocated), THEN the header `{0x60, type, 0, 0}`. No lock anywhere.
+- **Who calls it, on which thread.** VP's DLL (fork at the pins, `CvPlayer.cpp` `setTurnActive`): `TURN_START` when a
+  player's turn becomes active, `TURN_END` when it ends, for every player at every turn change; `setTurnActive` is
+  called from `CvGame::doTurn` and `CvGame::updateMoves` (and `CvTeam::setTurnActive`), i.e. inside `ICvGame1::Update`,
+  which runs on the EXE's game-core thread (`../02-exe-internals/game-core-thread.md`). On the product path the proxy
+  serves the server's DLL-to-EXE calls on the thread waiting in the outgoing call (one EXE thread per server thread,
+  `../03-dll-engine-boundary/proxy-design.md` 14), so the same thread as in stock [L, K71.6: the proxy logged the calls
+  on the thread it names the game-core thread].
+- **The race.** The main thread pumps queue C every frame (0x7052B0 from the app frame), flipping the halves and walking
+  the one the posts went to. A flip between the core thread's counter read and its header write makes the walk meet
+  the new record still zero (size 0, type 0: `table[0].handler` is NULL [L, K71.6] -> `call` to address 0, the
+  report exactly) or a half the insert has just reallocated (freed memory). The crash came 0.27 s after the turn-43
+  autosave, i.e. at the turn change where these posts happen.
+- **Stock has it.** The EXE method and the DLL's calls are the same with the patch off and in the unpatched game; the
+  race is the stock EXE's. The patch does not add posts (two per player per turn change, as stock). No measurement of
+  its rate exists on either path.
+- **The sweep of the other DLL-called EXE methods** (the engine utility 0x9EA718, 230 slots, and the UI object 0xA3FE70,
+  151 slots; jmp thunks followed; direct calls 4 levels down; instructions naming queue C's buffer pairs 0x2A0FA88):
+  besides slot 50 only `selectCity` (29), `ToggleStrategicView` (135), `toggleYieldVisibleMode` (74),
+  `toggleResourceVisibleMode` (75), `toggleGridVisibleMode` (76) and the engine utility's
+  `SetAdvisorBadAttackInterrupt` / `SetAdvisorCityAttackInterrupt` (213, 215: the options save 0x539490) post to queue C;
+  the DLL calls these only from `CvGame::doControl` and Lua (the player's input, the main thread). No slot of either
+  object writes the channel index within 3 levels. Indirect (virtual) calls are not followed.
+  *(Completed 2026-12-10 by ticket 5457, K71.7: the engine utility has 260 slots (0-259; slots 230-259 were not in this
+  reading), the UI pointer the DLL holds is the secondary vtable 0xA04240 (152 slots, `this - 4` thunks into 0xA3FE70's
+  implementations), and the sweep to any depth with virtual calls adds `QuickLoad` (138, 6 levels, main thread) and
+  no new race.)*
+
+### K71.5 The fix and its state (2026-12-10)
+
+The proxy serves `PublishPlayerTurnStatus` (its hand-written `EngHook_ICvUserInterface2_PublishPlayerTurnStatus`,
+`proxy/src/proxy_hooks.cpp`) through `proxy/src/proxy_turnstatus.*`: a call on the EXE's main thread (the ui channel's)
+is made at once, after any queued ones; a call on any other thread is queued (status, player, the tag copied) and made on
+the main thread at the UI bridge's next frame hook (`proxy_ui_bridge_rt.cpp`, the always-on drain of
+`Events.LocalMachineAppUpdate`), in order, each once. Bounds, each made at once as stock does, counted and one LOUD line:
+1024 queued; the frame hook silent for 10 s (a load, the front end). The record reaches the UI at most one frame later
+than in stock; its content is the DLL's. Always on, no ini key (MC #39157, D223-D225). Tests:
+`python -I proxy/tests/turnstatus/test_turnstatus.py --scratch <dir>` (failing-first: commit a9eff32f5 fails to build
+without the fix). The live check: K71.6.
+
+### K71.6 Live check (2026-12-10, 21:24-21:37 UTC, MC GO #39192) [L]
+
+Setup: Goldberg copy c5h-551-mpk (VP 5.5.1 modpack form, EXE 26577625, `FullScreen = 0`, windowed), the 0.1b8 release
+installer laid (proxy 38ddfd9a), this branch's proxy swapped in by hash (a8809954, built at the lock 623567bc1, the same
+`kAppSchemaHash` as beta 8's take), a copy of the player's AutoSave_0043 under its own name (`K71-5455-T43`), turns ended
+by `turns.py`; driver `server/evidence/5455/drv5455.sh`; everything put back by hash after.
+
+- **The call's thread.** The proxy's first line: `PublishPlayerTurnStatus came on thread 34076, not the EXE's main
+  thread`; the same log names 34076 `channel core (the game-core role)`, first `ICvGame1::Update` there, and the main
+  thread 9964. So on the product path the DLL's turn-status calls do arrive on the game-core thread, as the static
+  reading said.
+- **Queue C's type table** (cdb `-pv`, read only, no breakpoint, nothing written; module-relative, the EXE was relocated
+  to 0x520000 by ASLR): channel index 0; **type 0: handler NULL, list NULL**; types 0x23, 0x24, 0x25: handler and list
+  set. A zero record therefore makes the dispatcher call address 0: the report's fault exactly.
+- **The fix's counters** (proxy log, thread 9964, 192 s after the start, the last line before the stop): `served 75 (main
+  thread 0, queued from another thread 75, made from the queue 75 in 55 frames, most queued 9, longest wait 78 ms); made
+  at once off the main thread: queue full 0, frame hook silent 0; dropped 0`. Every call came on the core thread; none
+  was made off the main thread; none lost (queued = made).
+- **The player's save is a network multiplayer game** [L]: `Game.IsNetworkMultiPlayer()` true, 2 living humans,
+  simultaneous turns (`GAMEOPTION_DYNAMIC_TURNS`); its autosaves went to `Saves/multi/auto`. Loaded alone, turn 43 -> 44
+  ran (the turn-change posts above), and turn 44 waits for the absent second human, so the planned 3 turns were one.
+  In such a game `setTurnActive` (and so the turn-status posts) also runs when each human ends a turn, not only at
+  the turn change [I, DLL source].
+- Not measured: the race's rate on stock or on beta 8 (no repeat of the crash was tried; the window is a few
+  instructions wide and the crash was seen once).
+
+### K71.7 Other DLL-called methods that reach queue C: the full sweep (ticket 5457, 2026-12-10) [C, I as marked]
+
+Static (read-only Ghidra of 4390913, the catalogue, the DLL source at 623567bc1); details, method and table:
+`../02-exe-internals/message-queue-and-fixed-buffers.md` 1c.
+
+- **No new crash cause found.** Through direct calls at any depth, nine DLL-called EXE methods reach a queue C post:
+  `PublishPlayerTurnStatus` (the K71 cause, game-core thread, fixed by 5455), `selectCity`, the three visibility
+  toggles, `ToggleStrategicView`, `QuickLoad` (new: 6 levels down, the load path) and `SetAdvisorBadAttackInterrupt` /
+  `SetAdvisorCityAttackInterrupt`. The DLL calls all but the first only from the player's input (`handleAction`,
+  `doControl`, `canDoControl`) and UI Lua, i.e. the main thread [I, DLL source]. No DLL-called slot reaches a write of the
+  channel index [C]. Virtual call sites in the DLL-called trees at the posting slots' offsets do not fit them [C].
+- **Lua run on the game-core thread (route L): not real in the shipped Lua.** GameEvents hooks run on the game-core
+  thread through the EXE's script system; a handler in a UI Lua context that called a Lua binding that posts to queue C
+  would race as K71 does. The bindings were named (eight `Events.<name>(...)`: `CityHandleCreated`,
+  `GameViewTypeChanged`, `WonderStateChanged`, `WonderTogglePlacement`, `BuildingLibrarySwap`, the three
+  `AIProcessing*`; the globals `ToggleStrategicView()`, `SetGameViewRenderType()`; front-end `Matchmaking` and `Modding`
+  methods) [C], and the fork's Lua at 623567bc1 (CP, VP, EUI files) only listens to those events and calls the others
+  from key handlers, buttons, `Events` listeners and the front end [C, grep and read]. A third-party mod could still
+  do it [I]. **No fix ticket is needed** for any method found.
 
 ## K60 in detail: a GPU submission over 5 s under Proton Experimental's DXVK (ticket 5235, fork #53, 2026-12-05)
 

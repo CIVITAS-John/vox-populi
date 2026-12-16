@@ -3060,6 +3060,11 @@ show-map mode) or of the '~' debug panel's Reveal All; closing the panel brings 
 | FireTuner Map panel "Reveal/Refresh Map" (`install/Debug/Map.ltp`: `SetRevealed` false then true and `ChangeVisibilityCount` on every plot, no flush) | 2016 revealed, 2016 visible | not run | the server's fog clears |
 | `Game.ToggleDebugMode()` | unchanged (debug reads revealed) | not run | the server's fog clears |
 
+*(2026-12-10, ticket 5472: IGE+'s "Glance at map" button is this Reveal map path (HideFog). "Only the EXE's minimap
+shows it" holds with `[Renderer] ServerMinimap = 0`; with `ServerMinimap = 1` the panel is the server's minimap, which
+reads the DLL's table only and not 13.5's override, so after the fix of 13.5 the world is revealed and the minimap is not
+(the owner's run of 2026-12-10, [L]). Details and the fix route: `minimap-server.md` section 7.)*
+
 - `FOW_SetAll` is one of the EXE's own Lua globals (`live-terrain.md`, the EXE's Lua globals); `type(FOW_SetAll)` is
   `function` in the InGame state with and without the patch. What it does inside the EXE is not traced; from the
   listener below it raises the whole-map event; its argument is the DLL's FogOfWarModeTypes, so IGE's 1 is "every plot

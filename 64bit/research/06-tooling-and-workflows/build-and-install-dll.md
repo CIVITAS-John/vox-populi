@@ -126,3 +126,49 @@ section 7.3, `ipc/PROTOCOL.md` section 11.
   engine's Lua universe) are not undone at `DLL_PROCESS_DETACH`, so a mod change that unloads the game DLL ends the EXE at
   the next allocation through either (`VP_MEMIMPORTS=0` turns off only the first). Runs that change the mod set after an
   activation use the plain `i0ship-<pin>` build. Details: `../03-dll-engine-boundary/proxy-design.md` section 21.
+
+## 6. Do the instance-aware (`-ia`) builds play the plain pin's game? (ticket 5416, 2026-12-10)
+
+**Answer: yes, for `i0ship-26234371-ia`, the build named in tickets 0171 and 0132.** It answers the open question of
+MC-STATE (2026-11-11, "do the instance-aware instruments change game results versus the plain pin build") and the "not
+checked" of `headless-and-parallel-testing.md` 6.1b for this pair. Builds (`%USERPROFILE%/c5-i0/dlls/`, hash checked
+against `SHA256.txt` and the file): plain `i0ship-26234371` `F92881A3...` (26234371e, "Release-5.4.8-39-g26234371e
+Clean"), instrumented `i0ship-26234371-ia` `3C2F47DA...` (26234371e + `ia-ee893bc18-440878983.patch`).
+
+**Game identity** [C 2026-12-10 on the recorded databases; the games are L, 2026-11-16]. No new game was played: since
+ticket 0452's fix c5h headless plays the same game as the stock EXE client (`../03-dll-engine-boundary/server-host.md`,
+the table after "Comparison"), so the recorded c5h runs on the plain build and the recorded client runs on the `-ia` build
+are a same-save pair. `python -I -X utf8 tools/perf/instrument_equal.py recorded` (seconds; under `quietlock.py run
+--light`) checks each run's recorded DLL hash against the build, hashes the databases before and after the read, and runs
+`tools/d10/statscmp.py` (D24: every table and column but `Mem*`, `run_dictionary`, `RunId`, `uuid_dictionary.uuid_hex`):
+
+| Pair (save) | plain run (c5h) | `-ia` run (stock EXE, Lua channel driving) | window | result |
+|---|---|---|---|---|
+| M, `TS0438-M-T150` | `F:/c5-64bit-work/0452/runs/s1new-M25` | `F:/c5-64bit-work/4650/runs/S2i-M-1` | turns 151-175 | **IDENTICAL**, 15 tables, 87,956 rows |
+| H, `TS0438-H-T300` | `F:/c5-64bit-work/0452/runs/s1new-H10` | `F:/c5-64bit-work/4650/runs/S2i-H-1` | turns 301-310 | **IDENTICAL**, 14 tables, 210,707 rows |
+| negative control, M | plain, `0438/runs/s1-i0ship-TS0438-M-T150` | the release tag DLL `262AEE88...`, `0438/runs/s1-tag-TS0438-M-T150` | turn 151 | DIFFERENT (MapUnitsState and others), as expected |
+| negative input | the M runs swapped between the builds | | | exit 2, "recorded DLL ... build is ..." |
+
+Each client database equals the hash its run record (`clientrun.json`) wrote at the time. Evidence and reports:
+`perf/evidence/5416/` (`acceptance.txt`, one report per pair). The S2i (`-ia`) runs also equal the x64 product's S4 runs
+(`../08-performance/turn-time-study.md`), so the plain pin, its `-ia` build and the x64 DLL of the same batch play one game.
+
+**What the patch changes outside the instruments** [C, static, `instrument_equal.py patch`,
+`perf/evidence/5416/patch-review.txt`]: 13 new files (memory instruments, alloc trace, queue guard, instance names, shell
+helper loader); 12 game files get only an `#include` and a `MEMHOOK_SCOPE` line. The rest, by hand:
+- `CvGame::update()`: the pollers (snapshot request, external Lua request, queue-guard report, alloc-trace turn marker) run
+  first and 0116's `m_iCacheStamp++` moves after them. Equal to the plain order when no Lua chunk runs in that update; the
+  S2i runs above were driven through the Lua channel and are still identical.
+- The turn-by-turn mutex name is `TurnByTurn` unless `VP_INSTANCE` is set (then `TurnByTurn_<id>`).
+- `EngineQueueGuard` (installed at the DLL's first call) is a crash guard on the EXE's UI message queue: after a load that
+  overfills it the `-ia` build drops the excess items where the plain build can crash (`../02-exe-internals/
+  message-queue-and-fixed-buffers.md`). EXE side only; it changes no game state, but it is a behaviour difference in that
+  case. With 0164's "must not be unloaded" (section 5 above), the two known differences outside the statistics.
+- The statistics logger adds the trailing `RunId` column (left out by statscmp) and the define
+  `MEMORY_DIAGNOSTICS_HEAP_WALK_INTERVAL` (read optionally, default 1).
+
+**Not checked:** save bytes (statscmp compares the logged game state, not the save); the other `-ia` builds
+(`i0ship-ccfd6dd4-ia`, `-bbfacca1-ia`, `-39f17f75-ia`, `-e96457fd-ia`, the VP 5.5 `vp55-ia`): they carry the same
+instruments (440878983) re-applied with conflict resolutions, so the result is expected to hold [I]; `instrument_equal.py
+check` runs the same test on any recorded pair (`--plain RUN --plain-build DIR --ia RUN --ia-build DIR --from-turn T
+--expect-turns LO HI`).

@@ -40,6 +40,11 @@ are unique, and that no text holds a local path, a tab or a line break.
   Lua; the game-core thread makes one top-level call, `ICvGame1::Update`, and everything the AI, autosaves, hooks and
   net sends do happens nested in it; on large maps render workers read terrain, feature and plot values `[L]`.
   `IsGameCoreThread` is a role (true only inside `Update`), and the DLL picks its pathfinder and caches by it.
+  2026-12-12 (ticket 5552) `[C]`: on the stock EXE this holds with the default `EnableGameCoreThreading = 1`; with 0 the
+  EXE runs `Update` on its main thread and answers false always (upstream #13847, which adds `CvGame::IsGameCoreUpdate`
+  for that). The x64 server answers true only inside the `Update` dispatch whatever the EXE setting, so both checks agree
+  there (`upstream-dll-takes.md` 25). The same day #13847 was picked onto both VP 5.5.1 pin lines on VP64 take branches
+  (`take/upstream-13847-x64-551`, `-i0-551`; `upstream-dll-takes.md` 25.4); the pins have not moved.
 - **The lock.** `CvDllGame` and `CvDllPlayer` take the EXE's recursive game-core lock in their constructors; the DLL's
   `HasGameCoreLock` switches caches on and releases one level around Lua hooks. Nearly all of the ~317 lock calls per
   frame are re-entries; measured waits are negligible `[L]`.

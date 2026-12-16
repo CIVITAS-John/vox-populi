@@ -6,13 +6,30 @@
 //   vp64helper off    [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>]
 //   vp64helper status [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>]
 //   vp64helper failed --pid <EXE pid> --report <dir> [--options <vpproxy.ini>] [--config <config.ini>]
-//                     [--vp64-options <VP64Options.ini>] [--deadline-s N] [--no-ui] [--no-ui-choice open|remove|close]
-//   vp64helper popup  --report <dir> [--options <vpproxy.ini>] [--no-ui] [--no-ui-choice open|close]
+//                     [--vp64-options <VP64Options.ini>] [--deadline-s N] [--no-ui]
+//                     [--no-ui-choice open|bundle|remove|close]
+//   vp64helper popup  --report <dir> [--options <vpproxy.ini>] [--no-ui] [--no-ui-choice open|bundle|close]
 //   vp64helper visual-additions on|off|status [--vp64-options <VP64Options.ini>] [--config <config.ini>]
 //   vp64helper terrain-cap on|off|status [--graphics <GraphicsSettingsDX11.ini>] [--config <config.ini>]
 //   vp64helper report [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] [--no-ui]
-//   vp64helper                 (no argument, no console: a double-click in Explorer) asks, then makes the report
+//   vp64helper bundle [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>]
+//                     [--report <error report folder>] [--ask] [--with-dumps] [--max-mb N] [--no-ui]
+//   vp64helper                 (no argument, no console: a double-click in Explorer) asks, then makes the bug report zip
+//                              (ticket 5456; it made the diagnostic report until then)
 //                              (ticket 0930: under Wine with no argument always, console or not; see UnderWine)
+//
+// bundle  (ticket 5456, fork issue #74) one zip for a bug report: everything the diagnostic report holds, the last
+//         game's error report (--report names one; the popup's "Make bug report zip" button passes its own), the two
+//         newest autosaves and a newer quicksave (Saves or ModdedSaves; stored, not cleaned: the box says so), the
+//         game's crashlogs (*.log, *.txt) and its Logs folder's *.log, *.csv, *.txt. Text up to 8 MB whole, larger cut
+//         to its first 1 MB and last 7 MB, every text through ScrubText, deflated (zlib, static). A crash dump only with
+//         --with-dumps or the player's yes (--ask: a second box, default No). Under the size cap (--max-mb, default 24
+//         MB: GitHub takes a .zip of up to 25 MB) the files are tried in that order, the later ones cut harder or left
+//         out, each named in report.txt. Written to <folder of config.ini>\VP64\reports\<stamp>-bugreport.zip (through
+//         a .partial file). --ask shows the question first (the double-click, the installer's Start-menu entry);
+//         TEST ONLY: VP64HELPER_TEST_ANSWERS=yes,no,... answers the boxes in order and prints them. Exit 0 done (also
+//         when the player said no), 1 the zip could not be written (nothing left), 2 usage, 6 a copy's default path.
+//         research/06-tooling-and-workflows/bug-report-bundle.md.
 //
 // report  (ticket 0861) the diagnostic report on demand, for a problem that is not a failure (a wrong picture, a
 //         stutter): the error report's kind of folder, made by the player after the game. Written to
@@ -117,11 +134,13 @@
 // --no-ui-choice says which button the printed popup "presses" (open prints the folder; remove runs off and prints
 // "remove: ..." lines; close keeps the patch as it is).
 // Knowledge base: research/06-tooling-and-workflows/release-driver.md W3c.
+#include "helper_bundle.h"   // ticket 5456: the bug report zip's writer and the head-and-tail read
 #include "proxy_cfgini.h"
 #include "proxy_session_keys.h"  // proxy/src: the build and the tests pass /I proxy/src
 
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>   // ticket 5456: the game's EXE running (a process snapshot, kernel32)
 
 #include "proxy_hags.h"  // proxy/src, header only (ticket 0869: the HAGS line)
 #include "../../shell/common/vp_overlays.h"  // header only, by path (ticket 0877: RTSS and the known overlays)
@@ -1023,6 +1042,24 @@ int CmdTerrainCap(const std::wstring& sub, const std::wstring& gfx)
 	return 0;
 }
 
+// ---- the bug report zip's arguments (ticket 5456; CmdBundle below) --------------------------------------------------
+struct BundleArgs
+{
+	std::wstring cfg, ini, opt;   // config.ini, vpproxy.ini, VP64Options.ini
+	std::wstring errorReport;     // an error report folder to pack (the popup's), else empty: the last game's newest
+	int dumps;                    // crash dumps: 0 left out, 1 packed, -1 ask (a box, default No)
+	bool ask;                     // the boxes: the question first (the double-click, the Start-menu entry, the popup)
+	bool noUi;                    // print the lines, open nothing (the tests; COMMON rule 14)
+	unsigned long long cap;       // the zip's size limit in bytes
+	HWND owner;                   // MC-B #39314: the popup's window, the owner of the bundle's boxes (else none)
+	BundleArgs() : dumps(0), ask(false), noUi(false), cap(0), owner(NULL) {}
+};
+int CmdBundle(const BundleArgs& a, std::wstring* zipOut);
+// The popup's bundle (ticket 5456): the player's config.ini when the report folder sits where the patch writes it,
+// <folder of config.ini>\VP64\reports\<name>; else empty (no "Make bug report zip" button).
+std::wstring ConfigOfReport(const std::wstring& report);
+const wchar_t* const kBundleLabel = L"Make bug report zip";   // ticket 5456: the popup's button
+
 // ---- the popup -----------------------------------------------------------------------------------------------------
 struct Popup
 {
@@ -1033,6 +1070,7 @@ struct Popup
 	std::wstring cfg, ini, opt;  // for remove (opt: VP64Options.ini, issue 0030)
 	Log log;                  // failed: <report>\helper.log (the remove's line goes there too)
 	std::vector<std::wstring> lines;
+	std::wstring bundleCfg;   // ticket 5456: "Make bug report zip" offered with this config.ini (ConfigOfReport)
 	Popup() : reportExists(false), remove(false), removed(false) {}
 };
 
@@ -1071,6 +1109,10 @@ void ReportLines(Popup& p, const std::wstring& reportArg, const std::wstring& op
 	std::string h;
 	p.lines.push_back(IniGet(options, "handin", &h) && !h.empty() ? Widen(h) : std::wstring(kDefaultHandin));
 	p.lines.push_back(kPublic);
+	// ticket 5456 (fork issue #74): one zip of the patch's logs, the newest saves and the game's own logs, when the
+	// report folder names the player's folder
+	if (p.ini.empty()) p.ini = options;
+	p.bundleCfg = ConfigOfReport(p.report);
 }
 
 void OpenFolder(const std::wstring& dir, bool noUi)
@@ -1083,10 +1125,61 @@ void OpenFolder(const std::wstring& dir, bool noUi)
 	ShellExecuteW(NULL, L"explore", dir.c_str(), NULL, NULL, SW_SHOWNORMAL);
 }
 
-const int kIdOpen = 101, kIdClose = 102, kIdRemove = 103;
+const int kIdOpen = 101, kIdClose = 102, kIdRemove = 103, kIdBundle = 104;
 Popup* g_popup = NULL;
 HFONT g_font = NULL;
 HWND g_edit = NULL;
+
+// "Make bug report zip" (ticket 5456): the bundle with this error report in it (the boxes ask first, and about a crash
+// dump); returns the line the popup adds.
+std::wstring DoBundle(Popup& p, bool noUi, HWND owner)
+{
+	BundleArgs a;
+	a.owner = owner;
+	a.cfg = p.bundleCfg;
+	a.ini = p.ini;
+	a.opt = FullPath(cfgini::OptionsIniPath(a.cfg));
+	a.errorReport = p.report;
+	a.dumps = -1;
+	a.ask = true;
+	a.noUi = noUi;
+	std::wstring zip;
+	const int rc = CmdBundle(a, &zip);
+	const std::wstring what = std::wstring(kBundleLabel) + L" pressed: " +
+	                          (rc == 0 ? (zip.empty() ? std::wstring(L"not made (the player said no)") : L"written " + zip)
+	                                   : L"FAILED (exit " + Num((unsigned long)rc) + L")");
+	if (!p.log.path.empty()) p.log(what);   // failed: helper.log and its console line
+	else Out(L"popup: " + what);
+	if (rc != 0) return std::wstring(kBundleLabel) + L": the zip could not be written (see the message before).";
+	if (zip.empty()) return std::wstring();
+	return std::wstring(kBundleLabel) + L": done, " + zip + L". Attach this zip to the issue.";
+}
+
+// MC-B #39314: the popup's buttons, each with whether it was enabled (the bundle turns them all off while it runs)
+BOOL CALLBACK CollectButton(HWND h, LPARAM lp)
+{
+	wchar_t c[16];
+	if (GetClassNameW(h, c, 16) && lstrcmpiW(c, L"Button") == 0)
+		((std::vector<std::pair<HWND, BOOL> >*)lp)->push_back(std::make_pair(h, IsWindowEnabled(h)));
+	return TRUE;
+}
+
+void Bundle(HWND hwnd)
+{
+	// the bundle runs on this window's thread and its boxes are modal to the popup: every button is off until it ends,
+	// so neither a second bundle nor "Remove 64bit patch" can start in the middle of one (MC-B #39314)
+	std::vector<std::pair<HWND, BOOL> > buttons;
+	EnumChildWindows(hwnd, CollectButton, (LPARAM)&buttons);
+	for (size_t i = 0; i < buttons.size(); ++i) EnableWindow(buttons[i].first, FALSE);
+	const std::wstring add = DoBundle(*g_popup, false, hwnd);
+	for (size_t i = 0; i < buttons.size(); ++i) EnableWindow(buttons[i].first, buttons[i].second);
+	if (add.empty()) return;
+	int n = GetWindowTextLengthW(g_edit);
+	std::vector<wchar_t> buf(n + 1);
+	GetWindowTextW(g_edit, &buf[0], n + 1);
+	std::wstring text = std::wstring(&buf[0]) + L"\r\n\r\n" + add;
+	SetWindowTextW(g_edit, text.c_str());
+}
 
 // "Remove 64bit patch" (D240, ticket 0682): the off switch (DoOff), logged to helper.log; returns the line the popup adds.
 std::wstring DoRemove(Popup& p, bool* ok)
@@ -1135,6 +1228,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_COMMAND:
 		if (LOWORD(wp) == kIdOpen && g_popup && g_popup->reportExists) OpenFolder(g_popup->report, false);
 		else if (LOWORD(wp) == kIdRemove && g_popup && g_popup->remove && !g_popup->removed) Remove((HWND)lp);
+		else if (LOWORD(wp) == kIdBundle && g_popup && !g_popup->bundleCfg.empty()) Bundle(hwnd);   // ticket 5456
 		else if (LOWORD(wp) == kIdClose || LOWORD(wp) == IDCANCEL) DestroyWindow(hwnd);
 		return 0;
 	case WM_CLOSE:
@@ -1187,10 +1281,17 @@ int ShowWindowed(Popup& p)
 	                                                       ES_AUTOVSCROLL,
 	                         m, m, W - 2 * m, H - 3 * m - bh, hwnd, NULL, inst, NULL);
 	std::vector<HWND> kids(1, g_edit);
-	int nb = p.remove ? 3 : 2, xb = W - nb * (bw + m);
+	const bool bundle = !p.bundleCfg.empty();   // ticket 5456
+	int nb = 2 + (p.remove ? 1 : 0) + (bundle ? 1 : 0), xb = W - nb * (bw + m);
 	kids.push_back(CreateWindowExW(0, L"BUTTON", L"Open folder", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON |
 	                                                                 (p.reportExists ? 0 : WS_DISABLED),
 	                               xb, H - m - bh, bw, bh, hwnd, (HMENU)(INT_PTR)kIdOpen, inst, NULL));
+	if (bundle)
+	{
+		xb += bw + m;
+		kids.push_back(CreateWindowExW(0, L"BUTTON", kBundleLabel, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, xb,
+		                               H - m - bh, bw, bh, hwnd, (HMENU)(INT_PTR)kIdBundle, inst, NULL));
+	}
 	if (p.remove)
 	{
 		xb += bw + m;
@@ -1224,8 +1325,14 @@ void Show(Popup& p, bool noUi, const std::wstring& choice)
 	Out(std::wstring(L"popup: title: ") + kTitle);
 	for (size_t i = 0; i < p.lines.size(); ++i) Out(L"popup: line: " + p.lines[i]);
 	Out(std::wstring(L"popup: buttons: ") + (p.reportExists ? L"Open folder" : L"Open folder (disabled)") +
+	    (p.bundleCfg.empty() ? std::wstring() : std::wstring(L" | ") + kBundleLabel) +   // ticket 5456
 	    (p.remove ? std::wstring(L" | ") + kRemoveLabel : std::wstring()) + L" | Close");
 	if (choice == L"open" && p.reportExists) OpenFolder(p.report, true);
+	if (choice == L"bundle" && !p.bundleCfg.empty())   // ticket 5456
+	{
+		const std::wstring add = DoBundle(p, true, NULL);
+		if (!add.empty()) Out(L"popup: added: " + add);
+	}
 	if (choice == L"remove" && p.remove)
 	{
 		bool ok = false;
@@ -1478,9 +1585,22 @@ std::string ScrubText(const std::string& text)
 	while (!prof.empty() && (prof[prof.size() - 1] == L'\\' || prof[prof.size() - 1] == L'/')) prof.erase(prof.size() - 1);
 	if (prof.size() > 3)
 	{
-		const std::string forms[2] = {ToUtf8(prof), AcpOf(prof)};
-		for (int f = 0; f < 2; ++f)
+		// MC-B #39314: also the folder's 8.3 short form (a long user name as NAME~1), which logs and paths may carry
+		// asked once per profile path (the scrub runs for every line of helper.log and every text entry)
+		static std::wstring s_prof, s_short;
+		if (s_prof != prof)
 		{
+			s_prof = prof;
+			s_short.clear();
+			wchar_t sp[MAX_PATH * 2];
+			const DWORD sn = GetShortPathNameW(prof.c_str(), sp, MAX_PATH * 2);
+			if (sn > 0 && sn < MAX_PATH * 2 && lstrcmpiW(sp, prof.c_str()) != 0) s_short = sp;
+		}
+		const std::wstring shortProf = s_short;
+		std::string forms[4] = {ToUtf8(prof), AcpOf(prof), ToUtf8(shortProf), AcpOf(shortProf)};
+		for (int f = 0; f < 4; ++f)
+		{
+			if (forms[f].size() <= 3) continue;
 			std::string p = forms[f], fwd = p, dbl;
 			for (size_t i = 0; i < fwd.size(); ++i)
 				if (fwd[i] == '\\') fwd[i] = '/';
@@ -1519,6 +1639,16 @@ std::string ScrubText(const std::string& text)
 	return out;
 }
 
+// MC-B #39314: a zip entry name, scrubbed as the texts are (a folder named after the user, an error report given by
+// --report), and with no character a Windows folder cannot hold (< > : " | ? *, from the scrub's <user> marks) left in it.
+std::string EntryName(const std::string& name)
+{
+	std::string s = ScrubText(name);
+	for (size_t i = 0; i < s.size(); ++i)
+		if (strchr("<>:\"|?*", s[i]) && s[i] != 0) s[i] = '_';
+	return s;
+}
+
 std::string FmtA(const char* fmt, ...)
 {
 	char buf[1024];
@@ -1534,62 +1664,8 @@ std::string FmtA(const char* fmt, ...)
 // the set-up lines, its end the last frames and the totals). False with *err when it cannot be read.
 bool ReadForReport(const std::wstring& path, std::string* out, bool* cut, DWORD* err)
 {
-	*cut = false;
-	out->clear();
-	HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-	                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (h == INVALID_HANDLE_VALUE)
-	{
-		*err = GetLastError();
-		return false;
-	}
-	LARGE_INTEGER sz;
-	if (!GetFileSizeEx(h, &sz))
-	{
-		*err = GetLastError();
-		CloseHandle(h);
-		return false;
-	}
-	struct Part
-	{
-		static bool Read(HANDLE f, LONGLONG at, size_t n, std::string* s, DWORD* e)
-		{
-			LARGE_INTEGER li;
-			li.QuadPart = at;
-			s->resize(n);
-			DWORD got = 0;
-			if (!SetFilePointerEx(f, li, NULL, FILE_BEGIN) || (n && !ReadFile(f, &(*s)[0], (DWORD)n, &got, NULL)))
-			{
-				*e = GetLastError();
-				return false;
-			}
-			s->resize(got);
-			return true;
-		}
-	};
-	bool ok;
-	if (sz.QuadPart <= (LONGLONG)kRepWholeMax)
-		ok = Part::Read(h, 0, (size_t)sz.QuadPart, out, err);
-	else
-	{
-		std::string head, tail;
-		ok = Part::Read(h, 0, kRepHead, &head, err) && Part::Read(h, sz.QuadPart - (LONGLONG)kRepTail, kRepTail, &tail, err);
-		if (ok)
-		{
-			const size_t hn = head.rfind('\n');
-			if (hn != std::string::npos) head.erase(hn + 1);
-			const size_t tn = tail.find('\n');
-			if (tn != std::string::npos) tail.erase(0, tn + 1);
-			*out = head + FmtA("[... vp64helper report: %I64u bytes of this file left out here; the first %u KB and the "
-			                   "last %u KB are kept ...]\r\n",
-			                   (unsigned __int64)(sz.QuadPart - (LONGLONG)head.size() - (LONGLONG)tail.size()),
-			                   (unsigned)(kRepHead / 1024), (unsigned)(kRepTail / 1024)) +
-			       tail;
-			*cut = true;
-		}
-	}
-	CloseHandle(h);
-	return ok;
+	unsigned long long size = 0;   // ticket 5456: the cut is HelperBundle::ReadCut's (the bundle uses larger parts)
+	return HelperBundle::ReadCut(path, kRepWholeMax, kRepHead, kRepTail, "vp64helper report", out, cut, &size, err);
 }
 
 bool WriteNewFile(const std::wstring& path, const std::string& bytes, DWORD* err)
@@ -1942,6 +2018,198 @@ std::string CrlfA(const std::string& s)
 	return o;
 }
 
+// Where the patch's files are, by the proxy's rules (vpproxy.ini beside the helper and the proxy); shared by the
+// diagnostic report (ticket 0861) and the bug report zip (ticket 5456).
+struct Where
+{
+	std::wstring self;          // the helper's folder
+	std::wstring x64Dir;        // x64_dir= of vpproxy.ini, else VP64 beside the helper
+	std::wstring user;          // the player's folder of the proxy's log (UserFolderFor), or empty
+	std::wstring runRoot, runRule;
+	std::wstring compositeLog;  // <player>\Logs\shell_composite.log (OutDirFor), else beside the helper
+	std::vector<std::wstring> runs;   // the run folders' names, sorted (the newest last)
+	std::wstring runDir;        // the newest run folder (full path), or empty
+	std::wstring proxyBuild;    // the newest run's vpproxy.log, first line
+};
+
+Where FindWhere(const std::wstring& cfg, const std::wstring& ini)
+{
+	Where w;
+	w.self = ExeDir();
+	std::string v;
+	w.x64Dir = ResolveW(w.self, IniGet(ini, "x64_dir", &v) && !v.empty() ? Widen(v) : std::wstring(L"VP64"));
+	w.user = UserFolderFor(w.self + L"\\vpproxy.log", cfg);
+	if (IniGet(ini, "run_root", &v) && !v.empty())
+	{
+		w.runRoot = ResolveW(w.self, Widen(v));
+		w.runRule = L"run_root= of vpproxy.ini";
+	}
+	else
+	{
+		const std::wstring logsUser = UserFolderFor(w.x64Dir + L"\\run", cfg);
+		w.runRoot = logsUser.empty() ? w.x64Dir + L"\\run" : logsUser + L"\\Logs\\VP64\\run";
+		w.runRule = logsUser.empty() ? L"beside the patch, which is not under MODS" : L"the player's Logs folder";  // issue 0148
+	}
+	const std::wstring compositeUser = UserFolderFor(w.self + L"\\shell_composite.dll", cfg);
+	w.compositeLog = (compositeUser.empty() ? w.self : compositeUser + L"\\Logs") + L"\\shell_composite.log";
+	// the run folders: the newest is the last by name (the proxy's names start with the time)
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((w.runRoot + L"\\*").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+			    IsRunFolderNameW(fd.cFileName))
+				w.runs.push_back(fd.cFileName);
+		while (FindNextFileW(h, &fd));
+		FindClose(h);
+	}
+	std::sort(w.runs.begin(), w.runs.end());
+	if (!w.runs.empty())
+	{
+		w.runDir = w.runRoot + L"\\" + w.runs.back();
+		w.proxyBuild = FirstLine(w.runDir + L"\\vpproxy.log");
+	}
+	return w;
+}
+
+// Ticket 0385: a process whose rename of the older log was refused wrote shell_composite.<pid>.log instead; the earlier
+// processes' logs are kept as shell_composite.<stamp>.log. The name of the newest of them by write time when it is newer
+// than shell_composite.log (that game is then the last one), else empty.
+std::wstring NewerCompositeLog(const std::wstring& compositeLog)
+{
+	const std::wstring cdir = DirOfW(compositeLog);
+	WIN32_FILE_ATTRIBUTE_DATA main;
+	FILETIME mainT = {0, 0};
+	if (GetFileAttributesExW(compositeLog.c_str(), GetFileExInfoStandard, &main)) mainT = main.ftLastWriteTime;
+	WIN32_FIND_DATAW fd;
+	std::wstring newest;
+	FILETIME newestT = mainT;
+	HANDLE h = FindFirstFileW((cdir + L"\\shell_composite.*.log").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && CompareFileTime(&fd.ftLastWriteTime, &newestT) > 0)
+			{
+				newest = fd.cFileName;
+				newestT = fd.ftLastWriteTime;
+			}
+		while (FindNextFileW(h, &fd));
+		FindClose(h);
+	}
+	return newest;
+}
+
+// The newest run folder's *.log and *.txt names (sorted) and its *.dmp files (name, size), top level only.
+void RunFolderFiles(const std::wstring& runDir, std::vector<std::wstring>* names,
+                    std::vector<std::pair<std::wstring, unsigned long long> >* dumps)
+{
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((runDir + L"\\*").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+			const std::wstring nm = fd.cFileName;
+			const size_t dot = nm.find_last_of(L'.');
+			const std::wstring ext = dot == std::wstring::npos ? std::wstring() : nm.substr(dot);
+			if (_wcsicmp(ext.c_str(), L".log") == 0 || _wcsicmp(ext.c_str(), L".txt") == 0) names->push_back(nm);
+			else if (_wcsicmp(ext.c_str(), L".dmp") == 0)
+				dumps->push_back(std::make_pair(nm, ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow));
+		} while (FindNextFileW(h, &fd));
+		FindClose(h);
+	}
+	std::sort(names->begin(), names->end());
+}
+
+// The diagnostic report's sections from [patch] to the end of [system] (ticket 0861 and the tickets that added to it),
+// shared by report.txt of the diagnostic report and of the bug report zip (ticket 5456). runFiles / runSkipped: the run
+// folder's files attached and left out for the [runs] line. *grey and *overlayWarning: the warnings said to the player
+// first (tickets 0872 and 0877), empty when none.
+std::string DiagSections(const std::wstring& cfg, const std::wstring& ini, const std::wstring& opt, const Where& w,
+                         size_t runFiles, size_t runSkipped, std::wstring* grey, std::wstring* overlayWarning)
+{
+	std::string r;
+	r += "\n[patch]\n";
+	r += "helper: " + ToUtf8(w.self) + "\\vp64helper.exe\n";
+	r += "proxy (the newest run's vpproxy.log, first line): " +
+	     (w.proxyBuild.empty() ? std::string("(no run folder or no vpproxy.log in it)") : ToUtf8(w.proxyBuild)) + "\n";
+	r += "x64 folder: " + ToUtf8(w.x64Dir) + "\n";
+	r += "\n[switch] (as vp64helper status reads it)\n";
+	{
+		const char* names[] = {"off", "on", "partial", "nofile"};
+		cfgini::Result d;
+		const cfgini::State cst = cfgini::Status(cfg, &d);
+		r += std::string("config.ini: ") + names[(int)cst] + " (" + ToUtf8(cfg) + ")\n";
+		if (!d.keys.empty()) r += "config.ini keys that differ: " + ToUtf8(Join(d.keys)) + "\n";
+		std::string otext;
+		bool odec = false;
+		const int ov = ReadSmallFile(opt, &otext, false) ? cfgini::RendererValue(otext, &odec) : 0;
+		cfgini::Result od;
+		const cfgini::State ost = cfgini::RendererStatus(opt, &od);
+		r += std::string("VP64Options.ini: ") + names[(int)ost] + ", ServerRenderer = " + FmtA("%d", ov) +
+		     (odec ? "" : " (default)") + "\n";
+		std::string mode, failed;
+		r += "vpproxy.ini mode: " + (IniGet(ini, "mode", &mode) ? mode : std::string("(not set)")) + "\n";
+		r += "vpproxy.ini failed: " + (IniGet(ini, "failed", &failed) ? failed : std::string("(not set)")) + "\n";
+		// ticket 0872: the DLL the game would load (K15's grey world)
+		const GameDll g = CheckGameDll(w.self, cfg, ini, cst == cfgini::State::On || cst == cfgini::State::Partial);
+		r += "\n[game DLL] (is the game's DLL the patch's?)\n";   // ticket 0872
+		for (size_t i = 0; i < g.lines.size(); ++i) r += ToUtf8(g.lines[i]) + "\n";
+		// The EXE writes config.ini early in its front end at every start, and nowhere else (release-driver.md W3c.2), and
+		// the proxy's run folders are named by their local start time: the two times side by side tell a reader whether the
+		// last start of the game made a run folder. No verdict: in the modpack form the proxy may boot before the EXE's
+		// write (not measured), so the order alone proves nothing.
+		WIN32_FILE_ATTRIBUTE_DATA ca;
+		FILETIME lt;
+		SYSTEMTIME cs;
+		if (GetFileAttributesExW(cfg.c_str(), GetFileExInfoStandard, &ca) && FileTimeToLocalFileTime(&ca.ftLastWriteTime, &lt) &&
+		    FileTimeToSystemTime(&lt, &cs))
+			r += FmtA("config.ini last written: %04u-%02u-%02u %02u:%02u:%02u (local time; the game writes it early at each "
+			          "start)\n", cs.wYear, cs.wMonth, cs.wDay, cs.wHour, cs.wMinute, cs.wSecond);
+		r += "newest run folder of the patch: " +
+		     (w.runs.empty() ? std::string("none (the 64-bit part never booted from this run root)") : ToUtf8(w.runs.back())) + "\n";
+		if (!g.warning.empty())
+		{
+			r += "WARNING: " + ToUtf8(g.warning) + "\n";
+			*grey = g.warning;
+		}
+	}
+	r += "\n[runs]\n";
+	r += "run root: " + ToUtf8(w.runRoot) + " (" + ToUtf8(w.runRule) + ")\n";
+	if (w.runs.empty()) r += "(no run folder found: the game has not run with the patch's 64-bit part yet, or run_root= points elsewhere)\n";
+	else
+	{
+		r += "attached: " + ToUtf8(w.runs.back()) + FmtA(" (%u file(s)", (unsigned)runFiles) +
+		     (runSkipped ? FmtA(", %u more left out", (unsigned)runSkipped) : std::string()) + ")\n";
+		r += "run folders (newest first; the name is the start time and the game's process id):\n";
+		for (size_t i = 0; i < w.runs.size() && i < kRepRunsListed; ++i) r += "  " + ToUtf8(w.runs[w.runs.size() - 1 - i]) + "\n";
+		if (w.runs.size() > kRepRunsListed) r += FmtA("  (%u older)\n", (unsigned)(w.runs.size() - kRepRunsListed));
+	}
+	r += "shell_composite.log: " + ToUtf8(w.compositeLog) + "\n";
+	r += "\n[system]\n" + ScrubText(VpBuildOrigin::FileLine(w.x64Dir + L"\\manifest.json")) + SystemLines();  // 0953
+	// ticket 0877: the compositor's overlay lines of the last game, and the warning (RTSS: fork issue #14's grey world)
+	const OverlayCheck oc = CheckOverlays(w.compositeLog);
+	r += "overlay lines of the last game (shell_composite.log): " +
+	     std::string(oc.shellLines.empty() ? "none\n" : FmtA("%u\n", (unsigned)oc.shellLines.size()));
+	for (size_t i = 0; i < oc.shellLines.size(); ++i) r += "  " + ScrubText(oc.shellLines[i]) + "\n";
+	if (!oc.warning.empty()) r += "WARNING: " + ToUtf8(oc.warning) + "\n";
+	*overlayWarning = oc.warning;
+	// ticket 0875 (epic 0686 F1): the frame hand-over's sync of the last game, and its CPU-sync fallback lines
+	const RingSyncCheck rc = CheckRingSync(w.compositeLog);
+	r += "frame hand-over of the last game (shell_composite.log): " +
+	     (rc.generation.empty() ? std::string("no ring generation in the log") : ScrubText(rc.generation)) + "\n";
+	if (!rc.totals.empty()) r += "  its last pacing totals: " + rc.totals + "\n";
+	r += "  CPU-sync fallback lines (LOUD: ring sync): " +
+	     std::string(rc.loud.empty() ? "none\n" : FmtA("%u\n", (unsigned)rc.loud.size()));
+	for (size_t i = 0; i < rc.loud.size(); ++i) r += "  " + ScrubText(rc.loud[i]) + "\n";
+	// ticket 0942 (fork issue #14's hybrid-graphics case): the DXGI adapters now, and the adapter the EXE's composite
+	// device and the server's device were on in the last game (shell_composite.log, the newest run's server.log)
+	r += ScrubText(VpAdapters::Lines(w.compositeLog, w.runDir.empty() ? std::wstring() : w.runDir + L"\\server.log"));
+	return r;
+}
+
 // The report verb. cfg: config.ini (its folder holds GraphicsSettingsDX11.ini, VP64\reports, and in the modpack form
 // the Logs folder); ini: vpproxy.ini (x64_dir=, run_root=, log=, handin=); opt: VP64Options.ini. noUi: print the lines
 // only (the tests; COMMON rule 14); box: a message box at the end (started without a console: a double-click).
@@ -1974,25 +2242,12 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	}
 
 	// where the patch's files are, by the proxy's rules (vpproxy.ini beside the helper and the proxy)
-	const std::wstring self = ExeDir();
+	const Where w = FindWhere(cfg, ini);
+	const std::wstring& self = w.self;
+	const std::wstring& x64Dir = w.x64Dir;
+	const std::wstring& user = w.user;
+	const std::wstring& compositeLog = w.compositeLog;
 	std::string v;
-	const std::wstring x64Dir = ResolveW(self, IniGet(ini, "x64_dir", &v) && !v.empty() ? Widen(v) : std::wstring(L"VP64"));
-	const std::wstring user = UserFolderFor(self + L"\\vpproxy.log", cfg);
-	std::wstring runRoot;
-	std::wstring runRule;
-	if (IniGet(ini, "run_root", &v) && !v.empty())
-	{
-		runRoot = ResolveW(self, Widen(v));
-		runRule = L"run_root= of vpproxy.ini";
-	}
-	else
-	{
-		const std::wstring logsUser = UserFolderFor(x64Dir + L"\\run", cfg);
-		runRoot = logsUser.empty() ? x64Dir + L"\\run" : logsUser + L"\\Logs\\VP64\\run";
-		runRule = logsUser.empty() ? L"beside the patch, which is not under MODS" : L"the player's Logs folder";  // issue 0148
-	}
-	const std::wstring compositeUser = UserFolderFor(self + L"\\shell_composite.dll", cfg);
-	const std::wstring compositeLog = (compositeUser.empty() ? self : compositeUser + L"\\Logs") + L"\\shell_composite.log";
 
 	std::vector<ZipEntry> files;
 	std::vector<std::string> attached, notAttached;
@@ -2038,75 +2293,25 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	add.Add(cfgDir + L"\\GraphicsSettingsDX11.ini", L"GraphicsSettingsDX11.ini", "the game's graphics settings");
 	add.Add(x64Dir + L"\\manifest.json", L"manifest.json", "the pack's manifest");
 	add.Add(compositeLog, L"shell_composite.log", "the compositor's log of the last game");
-	// ticket 0385: a process whose rename of the older log was refused wrote shell_composite.<pid>.log instead; the
-	// earlier processes' logs are kept as shell_composite.<stamp>.log. The newest of them by write time is attached too
-	// when it is newer than shell_composite.log (that game is then the last one).
+	// ticket 0385: the newest shell_composite.<pid or stamp>.log too, when it is newer than shell_composite.log
 	{
-		const std::wstring cdir = DirOfW(compositeLog);
-		WIN32_FILE_ATTRIBUTE_DATA main;
-		FILETIME mainT = {0, 0};
-		if (GetFileAttributesExW(compositeLog.c_str(), GetFileExInfoStandard, &main)) mainT = main.ftLastWriteTime;
-		WIN32_FIND_DATAW fd;
-		std::wstring newest;
-		FILETIME newestT = mainT;
-		HANDLE h = FindFirstFileW((cdir + L"\\shell_composite.*.log").c_str(), &fd);
-		if (h != INVALID_HANDLE_VALUE)
-		{
-			do
-				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && CompareFileTime(&fd.ftLastWriteTime, &newestT) > 0)
-				{
-					newest = fd.cFileName;
-					newestT = fd.ftLastWriteTime;
-				}
-			while (FindNextFileW(h, &fd));
-			FindClose(h);
-		}
+		const std::wstring newest = NewerCompositeLog(compositeLog);
 		if (!newest.empty())
-			add.Add(cdir + L"\\" + newest, newest, "the compositor's newest log (newer than shell_composite.log)");
+			add.Add(DirOfW(compositeLog) + L"\\" + newest, newest, "the compositor's newest log (newer than shell_composite.log)");
 	}
 
 	// the run folders: the newest (the proxy's names start with the time, so the last by name) is attached
-	std::vector<std::wstring> runs;
-	{
-		WIN32_FIND_DATAW fd;
-		HANDLE h = FindFirstFileW((runRoot + L"\\*").c_str(), &fd);
-		if (h != INVALID_HANDLE_VALUE)
-		{
-			do
-				if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-				    IsRunFolderNameW(fd.cFileName))
-					runs.push_back(fd.cFileName);
-			while (FindNextFileW(h, &fd));
-			FindClose(h);
-		}
-	}
-	std::sort(runs.begin(), runs.end());
-	std::wstring runDir;
-	std::wstring proxyBuild;
+	const std::wstring& runDir = w.runDir;
 	std::vector<std::string> dumps;
 	size_t runFiles = 0, runSkipped = 0;
-	if (!runs.empty())
+	if (!runDir.empty())
 	{
-		runDir = runRoot + L"\\" + runs.back();
 		std::vector<std::wstring> names;
-		WIN32_FIND_DATAW fd;
-		HANDLE h = FindFirstFileW((runDir + L"\\*").c_str(), &fd);
-		if (h != INVALID_HANDLE_VALUE)
-		{
-			do
-			{
-				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-				const std::wstring nm = fd.cFileName;
-				const size_t dot = nm.find_last_of(L'.');
-				const std::wstring ext = dot == std::wstring::npos ? std::wstring() : nm.substr(dot);
-				if (_wcsicmp(ext.c_str(), L".log") == 0 || _wcsicmp(ext.c_str(), L".txt") == 0) names.push_back(nm);
-				else if (_wcsicmp(ext.c_str(), L".dmp") == 0)
-					dumps.push_back(ScrubText(FmtA("%s\\%s: %I64u bytes", ToUtf8(runDir).c_str(), ToUtf8(nm).c_str(),
-					                               ((unsigned __int64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow)));
-			} while (FindNextFileW(h, &fd));
-			FindClose(h);
-		}
-		std::sort(names.begin(), names.end());
+		std::vector<std::pair<std::wstring, unsigned long long> > dm;
+		RunFolderFiles(runDir, &names, &dm);
+		for (size_t i = 0; i < dm.size(); ++i)
+			dumps.push_back(ScrubText(FmtA("%s\\%s: %I64u bytes", ToUtf8(runDir).c_str(), ToUtf8(dm[i].first).c_str(),
+			                               (unsigned __int64)dm[i].second)));
 		for (size_t i = 0; i < names.size(); ++i)
 		{
 			if (runFiles >= kRepRunFilesMax)
@@ -2117,7 +2322,6 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 			add.Add(runDir + L"\\" + names[i], names[i], "the newest run folder's file");
 			++runFiles;
 		}
-		proxyBuild = FirstLine(runDir + L"\\vpproxy.log");
 	}
 	// the proxy's log of a boot without a run folder (mode=off): <user>\Logs\VP64\vpproxy.log (issue 0148), and log=
 	if (!user.empty() && IsFileW(user + L"\\Logs\\VP64\\vpproxy.log"))
@@ -2135,82 +2339,9 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	r += "\nThis report was made on request, not after a failure: for a world that draws wrong, a stutter, or anything\n"
 	     "else to look at. It holds the same kinds of files as the patch's error report. Say in the issue what you saw\n"
 	     "and when (the turn, what was on screen), and attach the .zip file of the same name beside this folder.\n";
-	r += "\n[patch]\n";
-	r += "helper: " + ToUtf8(self) + "\\vp64helper.exe\n";
-	r += "proxy (the newest run's vpproxy.log, first line): " +
-	     (proxyBuild.empty() ? std::string("(no run folder or no vpproxy.log in it)") : ToUtf8(proxyBuild)) + "\n";
-	r += "x64 folder: " + ToUtf8(x64Dir) + "\n";
-	r += "\n[switch] (as vp64helper status reads it)\n";
 	std::wstring grey;  // ticket 0872: the grey-world warning, also said to the player first
-	{
-		const char* names[] = {"off", "on", "partial", "nofile"};
-		cfgini::Result d;
-		const cfgini::State cst = cfgini::Status(cfg, &d);
-		r += std::string("config.ini: ") + names[(int)cst] + " (" + ToUtf8(cfg) + ")\n";
-		if (!d.keys.empty()) r += "config.ini keys that differ: " + ToUtf8(Join(d.keys)) + "\n";
-		std::string otext;
-		bool odec = false;
-		const int ov = ReadSmallFile(opt, &otext, false) ? cfgini::RendererValue(otext, &odec) : 0;
-		cfgini::Result od;
-		const cfgini::State ost = cfgini::RendererStatus(opt, &od);
-		r += std::string("VP64Options.ini: ") + names[(int)ost] + ", ServerRenderer = " + FmtA("%d", ov) +
-		     (odec ? "" : " (default)") + "\n";
-		std::string mode, failed;
-		r += "vpproxy.ini mode: " + (IniGet(ini, "mode", &mode) ? mode : std::string("(not set)")) + "\n";
-		r += "vpproxy.ini failed: " + (IniGet(ini, "failed", &failed) ? failed : std::string("(not set)")) + "\n";
-		// ticket 0872: the DLL the game would load (K15's grey world)
-		const GameDll g = CheckGameDll(self, cfg, ini, cst == cfgini::State::On || cst == cfgini::State::Partial);
-		r += "\n[game DLL] (is the game's DLL the patch's?)\n";   // ticket 0872
-		for (size_t i = 0; i < g.lines.size(); ++i) r += ToUtf8(g.lines[i]) + "\n";
-		// The EXE writes config.ini early in its front end at every start, and nowhere else (release-driver.md W3c.2), and
-		// the proxy's run folders are named by their local start time: the two times side by side tell a reader whether the
-		// last start of the game made a run folder. No verdict: in the modpack form the proxy may boot before the EXE's
-		// write (not measured), so the order alone proves nothing.
-		WIN32_FILE_ATTRIBUTE_DATA ca;
-		FILETIME lt;
-		SYSTEMTIME cs;
-		if (GetFileAttributesExW(cfg.c_str(), GetFileExInfoStandard, &ca) && FileTimeToLocalFileTime(&ca.ftLastWriteTime, &lt) &&
-		    FileTimeToSystemTime(&lt, &cs))
-			r += FmtA("config.ini last written: %04u-%02u-%02u %02u:%02u:%02u (local time; the game writes it early at each "
-			          "start)\n", cs.wYear, cs.wMonth, cs.wDay, cs.wHour, cs.wMinute, cs.wSecond);
-		r += "newest run folder of the patch: " +
-		     (runs.empty() ? std::string("none (the 64-bit part never booted from this run root)") : ToUtf8(runs.back())) + "\n";
-		if (!g.warning.empty())
-		{
-			r += "WARNING: " + ToUtf8(g.warning) + "\n";
-			grey = g.warning;
-		}
-	}
-	r += "\n[runs]\n";
-	r += "run root: " + ToUtf8(runRoot) + " (" + ToUtf8(runRule) + ")\n";
-	if (runs.empty()) r += "(no run folder found: the game has not run with the patch's 64-bit part yet, or run_root= points elsewhere)\n";
-	else
-	{
-		r += "attached: " + ToUtf8(runs.back()) + FmtA(" (%u file(s)", (unsigned)runFiles) +
-		     (runSkipped ? FmtA(", %u more left out", (unsigned)runSkipped) : std::string()) + ")\n";
-		r += "run folders (newest first; the name is the start time and the game's process id):\n";
-		for (size_t i = 0; i < runs.size() && i < kRepRunsListed; ++i) r += "  " + ToUtf8(runs[runs.size() - 1 - i]) + "\n";
-		if (runs.size() > kRepRunsListed) r += FmtA("  (%u older)\n", (unsigned)(runs.size() - kRepRunsListed));
-	}
-	r += "shell_composite.log: " + ToUtf8(compositeLog) + "\n";
-	r += "\n[system]\n" + ScrubText(VpBuildOrigin::FileLine(x64Dir + L"\\manifest.json")) + SystemLines();  // 0953
-	// ticket 0877: the compositor's overlay lines of the last game, and the warning (RTSS: fork issue #14's grey world)
-	const OverlayCheck oc = CheckOverlays(compositeLog);
-	r += "overlay lines of the last game (shell_composite.log): " +
-	     std::string(oc.shellLines.empty() ? "none\n" : FmtA("%u\n", (unsigned)oc.shellLines.size()));
-	for (size_t i = 0; i < oc.shellLines.size(); ++i) r += "  " + ScrubText(oc.shellLines[i]) + "\n";
-	if (!oc.warning.empty()) r += "WARNING: " + ToUtf8(oc.warning) + "\n";
-	// ticket 0875 (epic 0686 F1): the frame hand-over's sync of the last game, and its CPU-sync fallback lines
-	const RingSyncCheck rc = CheckRingSync(compositeLog);
-	r += "frame hand-over of the last game (shell_composite.log): " +
-	     (rc.generation.empty() ? std::string("no ring generation in the log") : ScrubText(rc.generation)) + "\n";
-	if (!rc.totals.empty()) r += "  its last pacing totals: " + rc.totals + "\n";
-	r += "  CPU-sync fallback lines (LOUD: ring sync): " +
-	     std::string(rc.loud.empty() ? "none\n" : FmtA("%u\n", (unsigned)rc.loud.size()));
-	for (size_t i = 0; i < rc.loud.size(); ++i) r += "  " + ScrubText(rc.loud[i]) + "\n";
-	// ticket 0942 (fork issue #14's hybrid-graphics case): the DXGI adapters now, and the adapter the EXE's composite
-	// device and the server's device were on in the last game (shell_composite.log, the newest run's server.log)
-	r += ScrubText(VpAdapters::Lines(compositeLog, runDir.empty() ? std::wstring() : runDir + L"\\server.log"));
+	std::wstring overlayWarning;   // ticket 0877: likewise (RTSS)
+	r += DiagSections(cfg, ini, opt, w, runFiles, runSkipped, &grey, &overlayWarning);
 	r += "\n[attachments] (in this folder and in the zip)\n";
 	for (size_t i = 0; i < attached.size(); ++i) r += attached[i] + "\n";
 	if (attached.empty()) r += "(none)\n";
@@ -2246,7 +2377,7 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 
 	std::vector<std::wstring> say;
 	if (!grey.empty()) say.push_back(L"WARNING: " + grey);   // ticket 0872: first, it may be the whole answer
-	if (!oc.warning.empty()) say.push_back(L"WARNING: " + oc.warning);   // ticket 0877: likewise (RTSS)
+	if (!overlayWarning.empty()) say.push_back(L"WARNING: " + overlayWarning);   // ticket 0877: likewise (RTSS)
 	say.push_back(L"A diagnostic report was written to " + dir + L" (report.txt and " + Num((unsigned long)attached.size()) +
 	              L" file(s)).");
 	if (zipped)
@@ -2275,16 +2406,658 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	return zipped ? 0 : 1;
 }
 
+// ---- bundle (ticket 5456, fork issue #74): one zip for a bug report ------------------------------------------------
+// research/06-tooling-and-workflows/bug-report-bundle.md. What the diagnostic report holds, plus the last game's error
+// report, the newest saves, the game's crashlogs and the game's own logs, in one deflated zip under a size cap, written
+// to <folder of config.ini>\VP64\reports\<stamp>-bugreport.zip. Every text through ScrubText; saves and the opt-in
+// dumps are bytes that cannot be cleaned, and report.txt and the boxes say so. Nothing is sent anywhere.
+const size_t kBunWholeMax = 8u << 20;    // a text file up to 8 MB whole
+const size_t kBunHead = 1u << 20;        // a larger one: its first 1 MB and its last 7 MB
+const size_t kBunTail = 7u << 20;
+const size_t kBunHardWhole = 1u << 20;   // under the size cap, a second try keeps about 1 MB: 64 KB head, 960 KB tail
+const size_t kBunHardHead = 64u << 10;
+const size_t kBunHardTail = 960u << 10;
+const unsigned long long kBunCapDefault = 24000000ull;   // GitHub takes a .zip of up to 25 MB on an issue
+const unsigned long long kBunReserve = 1u << 20;          // kept free for report.txt and the zip's directory
+const unsigned long long kBunSaveMax = 256ull << 20;      // a save larger than this is not read (none comes near)
+const unsigned long long kBunDumpMax = 64ull << 20;       // a dump larger than this is named, not packed
+const unsigned long long kBunWritingMs = 10000;           // a save written in the last 10 s may still be being written
+const char* const kBunLabel = "vp64helper bundle";
+
+std::wstring GameDirFor(const std::wstring& self, const std::wstring& ini);   // below (ticket 5198)
+
+std::wstring ConfigOfReport(const std::wstring& report)
+{
+	std::wstring r = BackslashesW(report);
+	while (!r.empty() && r[r.size() - 1] == L'\\') r.erase(r.size() - 1);
+	const std::wstring reports = DirOfW(r), vp64 = DirOfW(reports), player = DirOfW(vp64);
+	if (player.empty()) return std::wstring();
+	const std::wstring rn = reports.substr(vp64.size() + 1), vn = vp64.substr(player.size() + 1);
+	if (_wcsicmp(rn.c_str(), L"reports") != 0 || _wcsicmp(vn.c_str(), L"VP64") != 0) return std::wstring();
+	const std::wstring cfg = player + L"\\config.ini";
+	return IsFileW(cfg) ? cfg : std::wstring();
+}
+
+unsigned long long FileTimeMs(const FILETIME& f)
+{
+	return ((((unsigned long long)f.dwHighDateTime) << 32) | f.dwLowDateTime) / 10000ull;
+}
+
+unsigned long long NowMs()
+{
+	FILETIME f;
+	GetSystemTimeAsFileTime(&f);
+	return FileTimeMs(f);
+}
+
+// The game's EXE running now (any of its three names), by a process snapshot (kernel32). Its names, or empty.
+std::wstring GameRunning()
+{
+	std::wstring found;
+	HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (s == INVALID_HANDLE_VALUE) return found;
+	PROCESSENTRY32W pe;
+	pe.dwSize = sizeof(pe);
+	for (BOOL ok = Process32FirstW(s, &pe); ok; ok = Process32NextW(s, &pe))
+		if (_wcsicmp(pe.szExeFile, L"CivilizationV_DX11.exe") == 0 || _wcsicmp(pe.szExeFile, L"CivilizationV.exe") == 0 ||
+		    _wcsicmp(pe.szExeFile, L"CivilizationV_Tablet.exe") == 0)
+			found += (found.empty() ? L"" : L", ") + std::wstring(pe.szExeFile) + L" (pid " + Num(pe.th32ProcessID) + L")";
+	CloseHandle(s);
+	return found;
+}
+
+// The boxes of the bundle. TEST ONLY: VP64HELPER_TEST_ANSWERS=yes,no,... answers them in order (then "no"), printing
+// each as one "box: <text>" line; the Wine seam's answer (ticket 0930) answers every box the same way. Under --no-ui
+// without either, a box is printed and its default taken (the question: yes; the dump: no). No window then.
+struct Asker
+{
+	std::vector<std::wstring> answers;
+	size_t next;
+	std::wstring all;   // the Wine seam's answer for every box
+	bool noUi;
+	HWND owner;   // MC-B #39314: the popup's window when the popup runs the bundle (its boxes are then modal to it)
+	Asker() : next(0), noUi(false), owner(NULL) {}
+	void Init(bool noUiArg, HWND ownerArg)
+	{
+		noUi = noUiArg;
+		owner = ownerArg;
+		wchar_t v[256];
+		const DWORD n = GetEnvironmentVariableW(L"VP64HELPER_TEST_ANSWERS", v, 256);
+		if (n > 0 && n < 256)
+		{
+			std::wstring s(v, n), cur;
+			for (size_t i = 0; i <= s.size(); ++i)
+				if (i == s.size() || s[i] == L',')
+				{
+					answers.push_back(cur);
+					cur.clear();
+				}
+				else cur += s[i];
+		}
+		wchar_t w[8];
+		const DWORD m = GetEnvironmentVariableW(L"VP64HELPER_TEST_WINE", w, 8);
+		if (m > 0 && m < 8 && (std::wstring(w, m) == L"yes" || std::wstring(w, m) == L"no")) all = std::wstring(w, m);
+	}
+	// true = Yes. defYes: the default button (and the answer under --no-ui without a seam).
+	bool Ask(const std::wstring& text, bool defYes)
+	{
+		const bool seam = !answers.empty() || !all.empty();
+		if (seam || noUi)
+		{
+			std::wstring one(text);
+			for (size_t i = 0; i < one.size(); ++i)
+				if (one[i] == L'\r' || one[i] == L'\n') one[i] = L' ';
+			Out(L"box: " + one);
+			if (!answers.empty()) return next < answers.size() && answers[next++] == L"yes";
+			if (!all.empty()) return all == L"yes";
+			return defYes;
+		}
+		return MessageBoxW(owner, text.c_str(), L"Vox Populi 64-bit patch: bug report",
+		                   MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | (defYes ? MB_DEFBUTTON1 : MB_DEFBUTTON2)) ==
+		       IDYES;
+	}
+	void Tell(const std::wstring& text, bool warn)
+	{
+		if (!answers.empty() || !all.empty() || noUi)
+		{
+			std::wstring one(text);
+			for (size_t i = 0; i < one.size(); ++i)
+				if (one[i] == L'\r' || one[i] == L'\n') one[i] = L' ';
+			Out(L"box: " + one);
+			return;
+		}
+		MessageBoxW(owner, text.c_str(), L"Vox Populi 64-bit patch: bug report",
+		            MB_OK | (warn ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_TOPMOST | MB_SETFOREGROUND);
+	}
+};
+
+// <8 digits>-<6 digits> or that with -<digits>: an error report folder's name (the proxy's and the server's), not a
+// diagnostic report's or anything else.
+bool IsErrorReportNameW(const std::wstring& s)
+{
+	if (s.size() < 15 || s[8] != L'-') return false;
+	for (size_t i = 0; i < 15; ++i)
+		if (i != 8 && (s[i] < L'0' || s[i] > L'9')) return false;
+	if (s.size() == 15) return true;
+	if (s[15] != L'-' || s.size() == 16) return false;
+	for (size_t i = 16; i < s.size(); ++i)
+		if (s[i] < L'0' || s[i] > L'9') return false;
+	return true;
+}
+
+// Files of dir (top level) whose extension is one of exts (";.log;.txt;" form, lower case), with size and write time.
+struct FoundFile
+{
+	std::wstring path, name;
+	unsigned long long size, writeMs;
+};
+
+std::vector<FoundFile> ListFiles(const std::wstring& dir, const wchar_t* exts)
+{
+	std::vector<FoundFile> v;
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE) return v;
+	do
+	{
+		if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+		const std::wstring nm = fd.cFileName;
+		const size_t dot = nm.find_last_of(L'.');
+		std::wstring ext = dot == std::wstring::npos ? std::wstring(L".") : nm.substr(dot);
+		for (size_t i = 0; i < ext.size(); ++i) ext[i] = (wchar_t)towlower(ext[i]);
+		if (!wcsstr(exts, (L";" + ext + L";").c_str())) continue;
+		FoundFile f;
+		f.path = dir + L"\\" + nm;
+		f.name = nm;
+		f.size = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+		f.writeMs = FileTimeMs(fd.ftLastWriteTime);
+		v.push_back(f);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+	return v;
+}
+
+// The game folder for crashlogs: vpproxy.ini's game_dir= or the game's EXE above the helper (GameDirFor, the modpack
+// form), else the EXE the server watched in the newest run (server.log: "watching the EXE (pid N, <path>)"; the
+// server writes the path scrubbed, so %USERPROFILE% is put back). *how says which.
+std::wstring BundleGameDir(const Where& w, const std::wstring& ini, std::string* how)
+{
+	std::wstring g = GameDirFor(w.self, ini);
+	if (!g.empty() && IsDir(g))
+	{
+		*how = "vpproxy.ini's game_dir= or the game's EXE above the helper";
+		return g;
+	}
+	if (!w.runDir.empty())
+	{
+		std::string text;
+		bool cut = false;
+		unsigned long long size = 0;
+		DWORD err = 0;
+		if (HelperBundle::ReadCut(w.runDir + L"\\server.log", 1u << 20, 1u << 20, 0, kBunLabel, &text, &cut, &size, &err))
+		{
+			const char* key = "watching the EXE (pid ";
+			const size_t at = text.find(key);
+			const size_t comma = at == std::string::npos ? std::string::npos : text.find(", ", at);
+			const size_t end = comma == std::string::npos ? std::string::npos : text.find(") for ", comma);
+			if (end != std::string::npos)
+			{
+				std::wstring exe = Widen(text.substr(comma + 2, end - comma - 2));
+				const std::wstring prof = EnvW(L"USERPROFILE");
+				if (exe.compare(0, 13, L"%USERPROFILE%") == 0 && !prof.empty()) exe = prof + exe.substr(13);
+				const std::wstring d = DirOfW(BackslashesW(exe));
+				if (!d.empty() && IsDir(d))
+				{
+					*how = "the EXE the server watched in the newest run (server.log)";
+					return d;
+				}
+			}
+		}
+	}
+	*how = "not found (no game_dir= in vpproxy.ini, no game EXE above the helper, no EXE path in the newest run's server.log)";
+	return std::wstring();
+}
+
+// One file the bundle may pack, in the order it is tried (the order is the priority under the size cap).
+struct BundleItem
+{
+	std::wstring src;
+	std::string name;     // the zip entry's name (fixed prefix, '/' separators, no path from the machine)
+	std::string what;     // for report.txt
+	int kind;             // 0 text (scrubbed, deflated), 1 save (bytes, stored), 2 dump (bytes, deflated)
+	unsigned long long size;
+};
+
+int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
+{
+	zipOut->clear();
+	Asker ask;
+	ask.Init(a.noUi, a.owner);
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	const std::wstring cfgDir = DirOfW(a.cfg);
+	const std::wstring root = cfgDir + L"\\VP64\\reports";
+	const std::wstring running = GameRunning();
+	const Where w = FindWhere(a.cfg, a.ini);
+	const unsigned long long cap = a.cap ? a.cap : kBunCapDefault;
+
+	// the newest run's start: a crash dump, an error report folder is "of the last game" when it is not older
+	unsigned long long runStartMs = 0;
+	{
+		WIN32_FILE_ATTRIBUTE_DATA ra;
+		if (!w.runDir.empty() && GetFileAttributesExW(w.runDir.c_str(), GetFileExInfoStandard, &ra))
+			runStartMs = FileTimeMs(ra.ftCreationTime);
+	}
+	std::string gameHow;
+	const std::wstring gameDir = BundleGameDir(w, a.ini, &gameHow);
+	const std::wstring crashDir = gameDir.empty() ? std::wstring() : gameDir + L"\\crashlogs";
+
+	// the error report: the popup's, else the newest of the last game (not older than the newest run)
+	std::wstring errDir = a.errorReport.empty() ? std::wstring() : FullPath(a.errorReport);
+	if (errDir.empty())
+	{
+		WIN32_FIND_DATAW fd;
+		HANDLE h = FindFirstFileW((root + L"\\*").c_str(), &fd);
+		std::wstring best;
+		if (h != INVALID_HANDLE_VALUE)
+		{
+			do
+				if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+				    IsErrorReportNameW(fd.cFileName) && FileTimeMs(fd.ftCreationTime) + 2000 >= runStartMs &&
+				    std::wstring(fd.cFileName) > best)
+					best = fd.cFileName;
+			while (FindNextFileW(h, &fd));
+			FindClose(h);
+		}
+		if (!best.empty() && runStartMs) errDir = root + L"\\" + best;
+	}
+
+	// crash dumps of the last game (opt-in)
+	std::vector<FoundFile> dumpFiles;
+	{
+		std::vector<FoundFile> c;
+		if (!crashDir.empty()) c = ListFiles(crashDir, L";.dmp;");
+		std::vector<FoundFile> r = w.runDir.empty() ? std::vector<FoundFile>() : ListFiles(w.runDir, L";.dmp;");
+		std::vector<FoundFile> e = errDir.empty() ? std::vector<FoundFile>() : ListFiles(errDir, L";.dmp;");
+		for (size_t i = 0; i < c.size(); ++i)
+			if (c[i].writeMs + 2000 >= runStartMs && runStartMs) dumpFiles.push_back(c[i]);
+		dumpFiles.insert(dumpFiles.end(), r.begin(), r.end());
+		dumpFiles.insert(dumpFiles.end(), e.begin(), e.end());
+	}
+
+	// 1. the question (the double-click, the Start-menu entry, the popup)
+	if (a.ask)
+	{
+		std::wstring q =
+			L"Make a bug report zip of the Vox Populi 64-bit patch?\r\n\r\nIt packs into one zip file, ready to attach to an "
+			L"issue: the patch's logs of the last game and its settings, the last game's error report, the two newest "
+			L"autosaves and the quicksave, the game's own logs (the Logs folder) and the game's crash logs. Text files are "
+			L"cleaned of your Windows user name, computer name and Steam id. Saves cannot be cleaned: they hold your game "
+			L"and may hold your Steam name. Nothing is sent anywhere: the zip is written to My Games\\Sid Meier's "
+			L"Civilization 5\\VP64\\reports, and you decide what you attach.";
+		if (!running.empty())
+			q += L"\r\n\r\nThe game is still running. Close it first for the complete logs; Yes makes the zip now anyway.";
+		if (!ask.Ask(q, true))
+		{
+			Out(L"bundle: not made (the player said no)");
+			return 0;
+		}
+	}
+	bool withDumps = a.dumps == 1;
+	if (a.dumps == -1 && !dumpFiles.empty())
+		withDumps = ask.Ask(L"The last game left a crash dump (" + Num((unsigned long)dumpFiles.size()) +
+		                    L" file(s)). Pack it too?\r\n\r\nA crash dump holds the game's memory: your game, and possibly "
+		                    L"your Windows user name, your Steam id and chat text. It cannot be cleaned. Issues are public: "
+		                    L"say No unless you will send the zip privately. The developers may ask for it later.",
+		                    false);
+
+	if (cfgDir.empty() || !MakeDirsW(root) || !IsDir(root))   // a file of that name: MakeDirsW says "exists"
+	{
+		const std::wstring m = L"the reports folder " + root + L" cannot be created (Windows error " + Num(GetLastError()) + L")";
+		Out(L"bundle: FAILED: " + m + L"; no zip");
+		if (a.ask && !a.noUi) ask.Tell(L"No bug report zip was made: " + m + L".", true);
+		return 1;
+	}
+	wchar_t stamp[64];
+	_snwprintf_s(stamp, 64, _TRUNCATE, L"%04u%02u%02u-%02u%02u%02u-bugreport", t.wYear, t.wMonth, t.wDay, t.wHour,
+	             t.wMinute, t.wSecond);
+	std::wstring zip;
+	for (int n = 1; n < 100 && zip.empty(); ++n)
+	{
+		const std::wstring z = root + L"\\" + stamp + (n > 1 ? L"-" + Num((unsigned long)n) : std::wstring()) + L".zip";
+		if (GetFileAttributesW(z.c_str()) == INVALID_FILE_ATTRIBUTES &&
+		    GetFileAttributesW((z + L".partial").c_str()) == INVALID_FILE_ATTRIBUTES)
+			zip = z;
+	}
+	const std::wstring partial = zip + L".partial";
+	HelperBundle::ZipWriter zw;
+	DWORD err = 0;
+	if (zip.empty() || !zw.Open(partial, t, &err))
+	{
+		const std::wstring m = L"the zip " + (zip.empty() ? root + L"\\" + stamp + L".zip" : partial) +
+		                       L" cannot be written (Windows error " + Num(err) + L")";
+		Out(L"bundle: FAILED: " + m);
+		if (a.ask && !a.noUi) ask.Tell(L"No bug report zip was made: " + m + L".", true);
+		return 1;
+	}
+
+	// 2. what to pack, in priority order
+	std::vector<BundleItem> items;
+	struct Push
+	{
+		std::vector<BundleItem>* v;
+		void operator()(const std::wstring& src, const std::string& name, const std::string& what, int kind,
+		                unsigned long long size = 0) const
+		{
+			BundleItem i;
+			i.src = src;
+			i.name = EntryName(name);
+			i.what = what;
+			i.kind = kind;
+			i.size = size;
+			v->push_back(i);
+		}
+	} push = {&items};
+	push(a.ini, "patch/vpproxy.ini", "the proxy's settings", 0);
+	push(a.opt, "patch/VP64Options.ini", "the patch's options", 0);
+	push(cfgDir + L"\\GraphicsSettingsDX11.ini", "patch/GraphicsSettingsDX11.ini", "the game's graphics settings", 0);
+	push(w.x64Dir + L"\\manifest.json", "patch/manifest.json", "the pack's manifest", 0);
+	if (!errDir.empty())
+	{
+		const std::string en = "error-report/" + ToUtf8(errDir.substr(errDir.find_last_of(L'\\') + 1)) + "/";
+		std::vector<FoundFile> ef = ListFiles(errDir, L";.txt;.log;.ini;.json;.cfg;");
+		for (size_t i = 0; i < ef.size(); ++i)
+			push(ef[i].path, en + ToUtf8(ef[i].name), "the last game's error report", 0);
+	}
+	size_t runFiles = 0, runSkipped = 0;
+	if (!w.runDir.empty())
+	{
+		std::vector<std::wstring> names;
+		std::vector<std::pair<std::wstring, unsigned long long> > dm;
+		RunFolderFiles(w.runDir, &names, &dm);
+		for (size_t i = 0; i < names.size(); ++i)
+		{
+			if (runFiles >= kRepRunFilesMax)
+			{
+				++runSkipped;
+				continue;
+			}
+			push(w.runDir + L"\\" + names[i], "vp64-run/" + ToUtf8(w.runs.back()) + "/" + ToUtf8(names[i]),
+			     "the newest run folder's file", 0);
+			++runFiles;
+		}
+	}
+	push(w.compositeLog, "vp64-run/shell_composite.log", "the compositor's log of the last game", 0);
+	{
+		const std::wstring newest = NewerCompositeLog(w.compositeLog);
+		if (!newest.empty())
+			push(DirOfW(w.compositeLog) + L"\\" + newest, "vp64-run/" + ToUtf8(newest),
+			     "the compositor's newest log (newer than shell_composite.log)", 0);
+	}
+	if (!w.user.empty() && IsFileW(w.user + L"\\Logs\\VP64\\vpproxy.log"))
+		push(w.user + L"\\Logs\\VP64\\vpproxy.log", "vp64-run/vpproxy-outside-run.log",
+		     "the proxy's log of a boot without a run folder", 0);
+	{
+		std::string v;
+		if (IniGet(a.ini, "log", &v) && !v.empty())
+			push(ResolveW(w.self, Widen(v)), "vp64-run/vpproxy-log-key.log", "the proxy's log named by log= of vpproxy.ini", 0);
+	}
+	// the saves: the two newest autosaves (single, multi or hot seat; Saves or ModdedSaves) and the newest quicksave when
+	// it is newer than the older of them
+	std::vector<std::string> leftOut, notAttached;
+	{
+		std::vector<std::pair<FoundFile, std::string> > autos, quicks;
+		const wchar_t* bases[2] = {L"Saves", L"ModdedSaves"};
+		const wchar_t* kinds[3] = {L"single", L"multi", L"hotseat"};
+		for (int b = 0; b < 2; ++b)
+			for (int k = 0; k < 3; ++k)
+			{
+				const std::wstring rel = std::wstring(bases[b]) + L"/" + kinds[k];
+				std::vector<FoundFile> au = ListFiles(cfgDir + L"\\" + bases[b] + L"\\" + kinds[k] + L"\\auto", L";.civ5save;");
+				for (size_t i = 0; i < au.size(); ++i) autos.push_back(std::make_pair(au[i], ToUtf8(rel) + "/auto/"));
+				std::vector<FoundFile> qu = ListFiles(cfgDir + L"\\" + bases[b] + L"\\" + kinds[k] + L"\\quick", L";.civ5save;");
+				for (size_t i = 0; i < qu.size(); ++i) quicks.push_back(std::make_pair(qu[i], ToUtf8(rel) + "/quick/"));
+			}
+		struct Newer
+		{
+			bool operator()(const std::pair<FoundFile, std::string>& x, const std::pair<FoundFile, std::string>& y) const
+			{
+				return x.first.writeMs > y.first.writeMs;
+			}
+		};
+		std::sort(autos.begin(), autos.end(), Newer());
+		std::sort(quicks.begin(), quicks.end(), Newer());
+		const unsigned long long now = NowMs();
+		std::vector<std::pair<FoundFile, std::string> > picked;
+		for (size_t i = 0; i < autos.size() && picked.size() < 2; ++i) picked.push_back(autos[i]);
+		const unsigned long long olderMs = picked.size() == 2 ? picked[1].first.writeMs : 0;
+		if (!quicks.empty() && quicks[0].first.writeMs > olderMs) picked.push_back(quicks[0]);
+		for (size_t i = 0; i < picked.size(); ++i)
+		{
+			const FoundFile& f = picked[i].first;
+			const std::string name = "saves/" + picked[i].second + ToUtf8(f.name);
+			if (f.writeMs + kBunWritingMs > now)
+				leftOut.push_back(name + ": written less than 10 seconds ago (the game may still be writing it)");
+			else
+				push(f.path, name, picked[i].second.find("/auto/") != std::string::npos ? "an autosave" : "the quicksave", 1, f.size);
+		}
+		if (picked.empty()) leftOut.push_back("saves: no autosave or quicksave found under Saves or ModdedSaves");
+	}
+	if (!crashDir.empty())
+	{
+		std::vector<FoundFile> cf = ListFiles(crashDir, L";.log;.txt;");
+		for (size_t i = 0; i < cf.size(); ++i)
+			push(cf[i].path, "crashlogs/" + ToUtf8(cf[i].name), "the game's crash log", 0);
+	}
+	{
+		std::vector<FoundFile> gl = ListFiles(cfgDir + L"\\Logs", L";.log;.csv;.txt;");
+		struct Smaller
+		{
+			bool operator()(const FoundFile& x, const FoundFile& y) const { return x.size < y.size || (x.size == y.size && x.name < y.name); }
+		};
+		std::sort(gl.begin(), gl.end(), Smaller());
+		for (size_t i = 0; i < gl.size(); ++i)
+		{
+			if (_wcsnicmp(gl[i].name.c_str(), L"shell_composite", 15) == 0) continue;   // packed above (the patch's)
+			push(gl[i].path, "game-logs/" + ToUtf8(gl[i].name), "the game's log", 0, gl[i].size);
+		}
+	}
+	if (withDumps)
+		for (size_t i = 0; i < dumpFiles.size(); ++i)
+			push(dumpFiles[i].path, "dumps/" + ToUtf8(dumpFiles[i].name), "a crash dump (packed on the player's yes)", 2,
+			     dumpFiles[i].size);
+	else
+		for (size_t i = 0; i < dumpFiles.size(); ++i)
+			leftOut.push_back("dumps/" + ToUtf8(dumpFiles[i].name) + FmtA(" (%I64u bytes): a crash dump, packed only on the "
+			                                                             "player's yes", (unsigned __int64)dumpFiles[i].size));
+
+	// 3. pack them in order under the cap
+	std::vector<std::string> packedLines;
+	std::vector<std::string> names;
+	size_t nameBytes = 0;
+	size_t capped = 0;
+	bool writeFailed = false;
+	for (size_t i = 0; i < items.size() && !writeFailed; ++i)
+	{
+		const BundleItem& it = items[i];
+		std::string name = it.name;
+		for (int n = 2; std::find(names.begin(), names.end(), name) != names.end() && n < 100; ++n)
+		{
+			const size_t slash = it.name.find_last_of('/');
+			name = it.name.substr(0, slash + 1) + FmtA("%d-", n) + it.name.substr(slash + 1);
+		}
+		HelperBundle::Packed p;
+		std::string how;
+		bool fits = false;
+		unsigned long long seen = it.size;   // the file's size as read
+		for (int pass = 0; pass < 2 && !fits; ++pass)
+		{
+			std::string bytes;
+			bool cut = false;
+			unsigned long long size = 0;
+			DWORD rerr = 0;
+			bool ok;
+			if (it.kind == 0)
+				ok = pass == 0 ? HelperBundle::ReadCut(it.src, kBunWholeMax, kBunHead, kBunTail, kBunLabel, &bytes, &cut, &size, &rerr)
+				               : HelperBundle::ReadCut(it.src, kBunHardWhole, kBunHardHead, kBunHardTail, kBunLabel, &bytes, &cut,
+				                                       &size, &rerr);
+			else
+			{
+				if (pass == 1) break;   // a save or a dump is whole or not at all
+				ok = HelperBundle::ReadWhole(it.src, it.kind == 1 ? kBunSaveMax : kBunDumpMax, &bytes, &rerr);
+				size = bytes.size();
+			}
+			if (!ok)
+			{
+				if (rerr == ERROR_FILE_NOT_FOUND || rerr == ERROR_PATH_NOT_FOUND)
+					notAttached.push_back(ScrubText(FmtA("%s: %s does not exist", it.what.c_str(), ToUtf8(it.src).c_str())));
+				else if (rerr == ERROR_FILE_TOO_LARGE)
+					leftOut.push_back(name + FmtA(": %I64u bytes, too large to pack", (unsigned __int64)it.size));
+				else
+					notAttached.push_back(ScrubText(FmtA("%s: %s cannot be read (Windows error %lu)", it.what.c_str(),
+					                                     ToUtf8(it.src).c_str(), rerr)));
+				p.name.clear();
+				break;
+			}
+			seen = size;
+			if (pass == 1 && !cut) break;   // already whole at 1 MB or less: no smaller form
+			if (it.kind == 0) bytes = ScrubText(bytes);
+			if (!HelperBundle::Pack(name, bytes, it.kind != 1, &p))
+			{
+				notAttached.push_back(ScrubText(FmtA("%s: %s could not be compressed", it.what.c_str(), ToUtf8(it.src).c_str())));
+				p.name.clear();   // not "left out for the size cap"
+				break;
+			}
+			const unsigned long long after = zw.Size() + 30 + name.size() + p.data.size() +
+			                                 HelperBundle::ZipWriter::DirectoryBytes(names.size() + 2, nameBytes + name.size() + 16) +
+			                                 kBunReserve;
+			if (after <= cap)
+			{
+				fits = true;
+				how = (cut ? (pass == 0 ? "the start and the end of" : "the start and the end (cut harder for the size cap) of")
+				           : "a copy of");
+			}
+		}
+		if (!fits)
+		{
+			if (!p.name.empty() && !writeFailed)
+			{
+				// read and packed, but it did not fit
+				++capped;
+				leftOut.push_back(name + FmtA(": left out for the size cap (%I64u bytes)", (unsigned __int64)seen));
+			}
+			continue;
+		}
+		if (!zw.Add(p, &err))
+		{
+			writeFailed = true;
+			break;
+		}
+		names.push_back(name);
+		nameBytes += name.size();
+		packedLines.push_back(ScrubText(FmtA("%s: %s, %s %s (%lu bytes, %s)", name.c_str(), it.what.c_str(), how.c_str(),
+		                                     ToUtf8(it.src).c_str(), p.rawSize, p.method == 8 ? "deflated" : "stored")));
+	}
+
+	// 4. report.txt, last in the file and first in the zip's directory
+	std::wstring grey, overlayWarning;
+	std::string r;
+	// no ids in the text (ticket 0859)
+	r += "VP64 bug report (Vox Populi 64-bit patch; made on request by vp64helper bundle)\n";
+	r += FmtA("written %04u-%02u-%02u %02u:%02u:%02u (local time)\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+	          t.wSecond);
+	r += "zip: " + ToUtf8(zip) + "\n";
+	r += "\nThis zip was made on request for a bug report. Say in the issue what you saw and when (the turn, what was on\n"
+	     "screen, what you did just before). Issues are public: open the zip and delete anything you do not want to share\n"
+	     "before you attach it.\n";
+	if (!running.empty()) r += "\nWARNING: the game was still running when this zip was made: " + ToUtf8(running) + "\n";
+	r += DiagSections(a.cfg, a.ini, a.opt, w, runFiles, runSkipped, &grey, &overlayWarning);
+	r += "\n[bundle] (what is in this zip)\n";
+	for (size_t i = 0; i < packedLines.size(); ++i) r += packedLines[i] + "\n";
+	if (packedLines.empty()) r += "(nothing but this file)\n";
+	r += "game folder (for crashlogs): " + (gameDir.empty() ? std::string("-") : ToUtf8(gameDir)) + " (" + gameHow + ")\n";
+	r += "error report: " + (errDir.empty() ? std::string("none of the last game") : ToUtf8(errDir)) + "\n";
+	r += FmtA("size cap: %I64u bytes\n", (unsigned __int64)cap);
+	r += "\n[not attached]\n";
+	for (size_t i = 0; i < notAttached.size(); ++i) r += notAttached[i] + "\n";
+	if (notAttached.empty()) r += "(none)\n";
+	r += "\n[left out]\n";
+	for (size_t i = 0; i < leftOut.size(); ++i) r += leftOut[i] + "\n";
+	r += "Never packed: config.ini (its patch keys are summed up under [switch]), any other save, the MODS folder, mod\n"
+	     "data, the cache, screenshots and other pictures, older run folders, the run folder's databases and other\n"
+	     "subfolders, older compositor logs and older error reports.\n";
+	r += "\n[privacy]\n"
+	     "Every text file in this zip, this one too, was cleaned: your Windows user name and computer name became <user>\n"
+	     "and <computer>, your profile folder %USERPROFILE%, a Steam id <steamid>. The saves cannot be cleaned: they hold\n"
+	     "your game and may hold your Steam name. A crash dump, when you chose to pack one, holds the game's memory and\n"
+	     "cannot be cleaned either. In the logs of a network game, other players' and your own Steam names may appear.\n";
+	const std::string rep = CrlfA(ScrubText(r));
+	HelperBundle::Packed rp;
+	bool ok = !writeFailed && HelperBundle::Pack("report.txt", rep, true, &rp) && zw.Add(rp, &err);
+	std::vector<std::string> first(1, "report.txt");
+	ok = ok && zw.Finish(first, &err);
+	if (ok && !MoveFileExW(partial.c_str(), zip.c_str(), MOVEFILE_WRITE_THROUGH))
+	{
+		err = GetLastError();
+		DeleteFileW(partial.c_str());
+		ok = false;
+	}
+	if (!ok)
+	{
+		zw.Abort();
+		const std::wstring m = L"the zip " + zip + L" could not be written (Windows error " + Num(err) + L")";
+		Out(L"bundle: FAILED: " + m + L"; no zip was left");
+		if (a.ask && !a.noUi) ask.Tell(L"No bug report zip was made: " + m + L".", true);
+		return 1;
+	}
+	*zipOut = zip;
+	WIN32_FILE_ATTRIBUTE_DATA za;
+	unsigned long long zsize = 0;
+	if (GetFileAttributesExW(zip.c_str(), GetFileExInfoStandard, &za))
+		zsize = ((unsigned long long)za.nFileSizeHigh << 32) | za.nFileSizeLow;
+
+	std::vector<std::wstring> say;
+	if (!grey.empty()) say.push_back(L"WARNING: " + grey);   // ticket 0872
+	if (!overlayWarning.empty()) say.push_back(L"WARNING: " + overlayWarning);   // ticket 0877
+	if (!running.empty())
+		say.push_back(L"WARNING: the game is still running (" + running + L"): the logs may not be complete.");
+	say.push_back(L"A bug report zip was written: " + zip + L" (" + Num((unsigned long)(names.size() + 1)) + L" files, " +
+	              Widen(FmtA("%I64u", (unsigned __int64)zsize)) + L" bytes).");
+	if (capped)
+		say.push_back(Num((unsigned long)capped) + L" file(s) were left out to keep the zip under the size limit; report.txt "
+		              L"names them.");
+	say.push_back(L"Text files in it are cleaned of your user name, computer name and Steam id; the saves cannot be "
+	              L"cleaned. Open the zip and delete anything you do not want to share.");
+	std::string h;
+	say.push_back(IniGet(a.ini, "handin", &h) && !h.empty() ? Widen(h) : std::wstring(kDefaultHandin));
+	say.push_back(kPublic);
+	for (size_t i = 0; i < say.size(); ++i) Out(L"bundle: " + say[i]);
+	if (a.noUi) Out(L"open: explorer /select," + zip);
+	else
+	{
+		ShellExecuteW(NULL, L"open", L"explorer.exe", (L"/select,\"" + zip + L"\"").c_str(), NULL, SW_SHOWNORMAL);
+		if (a.ask)
+		{
+			std::wstring text;
+			for (size_t i = 0; i < say.size(); ++i) text += (i ? L"\r\n\r\n" : L"") + say[i];
+			ask.Tell(text, false);
+		}
+	}
+	return 0;
+}
+
 int Usage()
 {
 	Out(L"usage: vp64helper on|off|status [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>]");
 	Out(L"usage: vp64helper failed --pid <EXE pid> --report <dir> [--options <vpproxy.ini>] [--config <config.ini>] "
 	    L"[--vp64-options <VP64Options.ini>] "
-	    L"[--deadline-s N] [--no-ui] [--no-ui-choice open|remove|close]");
-	Out(L"usage: vp64helper popup --report <dir> [--options <vpproxy.ini>] [--no-ui] [--no-ui-choice open|close]");
+	    L"[--deadline-s N] [--no-ui] [--no-ui-choice open|bundle|remove|close]");
+	Out(L"usage: vp64helper popup --report <dir> [--options <vpproxy.ini>] [--no-ui] [--no-ui-choice open|bundle|close]");
 	Out(L"usage: vp64helper visual-additions on|off|status [--vp64-options <VP64Options.ini>] [--config <config.ini>]");
 	Out(L"usage: vp64helper terrain-cap on|off|status [--graphics <GraphicsSettingsDX11.ini>] [--config <config.ini>]");
 	Out(L"usage: vp64helper report [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] [--no-ui]");
+	Out(L"usage: vp64helper bundle [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] "
+	    L"[--report <error report folder>] [--ask] [--with-dumps] [--max-mb N] [--no-ui]");   // ticket 5456
 	return 2;
 }
 
@@ -2409,13 +3182,8 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 			Box(CopyRefusal(FullPath(ExeDir()), FullPath(cfg)), MB_OK | MB_ICONWARNING, testWine);
 			return kExitCopyRefused;
 		}
-		if (Box(L"Make a diagnostic report of the Vox Populi 64-bit patch?\r\n\r\nIt collects the patch's logs of the "
-		        L"last game, its settings, your game's graphics settings and system details (Windows version, graphics "
-		        L"card and driver, memory) into one folder and one zip file under My Games\\Sid Meier's Civilization "
-		        L"5\\VP64\\reports, for an issue about a wrong picture, a stutter or another problem. It holds no "
-		        L"saves, no user or computer names and no Steam id. Close the game first.",
-		        MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND, testWine) != IDYES)
-			return 0;
+		// Ticket 5456 (fork issue #74): the double-click makes the bug report zip (its own question box comes first in
+		// CmdBundle); the diagnostic report alone stays the "report" verb.
 		if (!cfgini::ConfigIniPath(&cfg))
 		{
 			Box(L"The Documents folder cannot be found, so no report was made.", MB_OK | MB_ICONWARNING, testWine);
@@ -2432,14 +3200,25 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 			    L"included.", MB_OK | MB_ICONWARNING, testWine);
 			return 5;
 		}
-		return CmdReport(cfg, FullPath(ExeDir() + L"\\vpproxy.ini"), FullPath(cfgini::OptionsIniPath(cfg)),
-		                 !testWine.empty(), testWine.empty());
+		BundleArgs b;
+		b.cfg = FullPath(cfg);
+		b.ini = FullPath(ExeDir() + L"\\vpproxy.ini");
+		b.opt = FullPath(cfgini::OptionsIniPath(cfg));
+		b.dumps = -1;
+		b.ask = true;
+		b.noUi = !testWine.empty();   // the seam prints the boxes and the open line (no window, no Explorer)
+		std::wstring zip;
+		return CmdBundle(b, &zip);
 	}
 	if (!argv || argc < 2) return Usage();
 	std::wstring verb = argv[1];
 	std::wstring report, options, cfg, opt, choice = L"close";
 	unsigned long pid = 0, deadline = kDefaultDeadlineS;
 	bool noUi = false, havePid = false;
+	// ticket 5456: bundle's own options
+	const bool bundleVerb = verb == L"bundle";
+	bool askBoxes = false, withDumps = false, haveMax = false;
+	unsigned long maxMb = 0;
 	// ticket 4931: "visual-additions on|off|status" takes only --vp64-options and --config
 	const bool visual = verb == L"visual-additions";
 	// ticket 0984: "terrain-cap on|off|status" takes only --graphics and --config
@@ -2473,11 +3252,16 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 		else if (a == L"--no-ui-choice" && val) choice = argv[++i];
 		else if (a == L"--pid" && val && ParseUlong(argv[i + 1], &pid)) havePid = true, ++i;
 		else if (a == L"--deadline-s" && val && ParseUlong(argv[i + 1], &deadline)) ++i;
+		else if (bundleVerb && a == L"--ask") askBoxes = true;          // ticket 5456
+		else if (bundleVerb && a == L"--with-dumps") withDumps = true;
+		else if (bundleVerb && a == L"--max-mb" && val && ParseUlong(argv[i + 1], &maxMb) && maxMb >= 2 && maxMb <= 1000)
+			haveMax = true, ++i;
 		else return Usage();
 	}
 	if (options.empty()) options = ExeDir() + L"\\vpproxy.ini";
 	options = FullPath(options);
-	bool cfgVerb = verb == L"on" || verb == L"off" || verb == L"status" || verb == L"failed" || verb == L"report";
+	bool cfgVerb = verb == L"on" || verb == L"off" || verb == L"status" || verb == L"failed" || verb == L"report" ||
+	               bundleVerb;   // ticket 5456
 	int cfgSource = 0;   // 0: --config (or none needed); ticket 5198
 	const bool optGiven = !opt.empty(), gfxGiven = !gfx.empty();
 	if (cfgVerb && cfg.empty() && !cfgini::ConfigIniPath(&cfg, &cfgSource))
@@ -2527,10 +3311,24 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 	else if (verb == L"status" && report.empty() && !havePid) rc = CmdStatus(cfg, options, opt);
 	else if (verb == L"report" && report.empty() && !havePid && choice == L"close")   // ticket 0861
 		rc = CmdReport(cfg, options, opt, noUi, false);
+	else if (bundleVerb && !havePid && choice == L"close")   // ticket 5456 (--report: an error report folder to pack)
+	{
+		BundleArgs b;
+		b.cfg = FullPath(cfg);
+		b.ini = options;
+		b.opt = opt;
+		b.errorReport = report;
+		b.dumps = withDumps ? 1 : (askBoxes ? -1 : 0);
+		b.ask = askBoxes;
+		b.noUi = noUi;
+		b.cap = haveMax ? (unsigned long long)maxMb * 1000000ull : 0;
+		std::wstring zip;
+		rc = CmdBundle(b, &zip);
+	}
 	else if (verb == L"failed" && havePid && pid != 0 && !report.empty() &&
-	         (choice == L"open" || choice == L"close" || choice == L"remove"))
+	         (choice == L"open" || choice == L"close" || choice == L"remove" || choice == L"bundle"))
 		rc = CmdFailed(pid, report, cfg, options, opt, deadline, noUi, choice);
-	else if (verb == L"popup" && !report.empty() && !havePid && (choice == L"open" || choice == L"close"))
+	else if (verb == L"popup" && !report.empty() && !havePid && (choice == L"open" || choice == L"close" || choice == L"bundle"))
 	{
 		Popup p;
 		// Issue 0361: a server death in a game ends the EXE (the proxy's on_server_death=exit), so the boot fallback's

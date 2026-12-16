@@ -675,7 +675,9 @@ the workstation's stand-in].**
   section, is written again at the next Present.
 - The server side is unchanged (`srv_render_host.cpp`, out of 0941's touches). Its existing rules now apply on the
   ring:
-  - At `CreateDevice` the adapter is `render_luid`, else `clientLuid`, else the most dedicated video memory.
+  - At `CreateDevice` the adapter is `render_luid`, else `clientLuid`, else the most dedicated video memory (since
+    2026-12-13, ticket 5566: a hardware adapter with 0 MB dedicated memory is taken too, the first listed when all
+    report 0; `renderer-in-server-design.md` Adapter, known-crash-causes K79).
   - A wanted LUID that no adapter has falls back to the largest adapter, with the LOUD line `no adapter with the
     wanted LUID`.
   - In the loop, a `clientLuid` that differs from the device's adapter re-creates the device once for each LUID

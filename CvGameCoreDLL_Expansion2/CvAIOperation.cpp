@@ -238,23 +238,29 @@ int CvAIOperation::GetGatherTolerance(CvArmyAI* pArmy, CvPlot* pPlot) const
 	int iNumUnits = pArmy->GetNumSlotsFilled();
 	int iRange = (iNumUnits < 5) ? 4 : 3; // FIXME: should be ? 3 : 4, but needs AI testing (see #13711)
 
-	//naval needs more space without ocean travel.
-	if (IsNavalOperation() && !GET_PLAYER(pArmy->GetOwner()).CanCrossOcean())
+	// Naval operations need more space without ocean travel.
+	const bool bNaval = IsNavalOperation();
+	if (bNaval && !GET_PLAYER(pArmy->GetOwner()).CanCrossOcean())
 		iRange++;
 
+	bool bCheckOcean = bNaval;
+	bool bCoastalOnly = false;
 	for (int i=0; i<RING2_PLOTS; i++)
 	{
 		CvPlot* pLoopPlot = iterateRingPlots(pPlot,i);
 		if (!pLoopPlot)
 			continue;
 
-		if (!IsNavalOperation() && pLoopPlot->isWater())
+		if (pLoopPlot->isWater() != bNaval)
 			continue;
 
-		if (IsNavalOperation() && !pLoopPlot->isWater())
-			continue;
-
-		if (IsNavalOperation() && !pArmy->IsAllOceanGoing() && pLoopPlot->isDeepWater())
+		// Check the fleet once, on the first water plot. Walking the army can also clear duplicate slots.
+		if (bCheckOcean)
+		{
+			bCoastalOnly = !pArmy->IsAllOceanGoing();
+			bCheckOcean = false;
+		}
+		if (bCoastalOnly && pLoopPlot->isDeepWater())
 			continue;
 
 		if (pLoopPlot->canPlaceCombatUnit(GetOwner()))

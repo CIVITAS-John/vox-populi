@@ -348,7 +348,14 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 	if(cfg.particles && !cfg.provider)
 		particlesWhy_ = "no install files given to the trigger stream";
 	if(particles)
-		pscene_.reset(new SrvParticleScene(*cfg.provider, fxlib_));
+	{
+		pscene_.reset(new SrvParticleScene(*cfg.provider, fxlib_, true));   // 5424: 4794's TEST ONLY switches, this scene only
+		// 5422 (effects-server.md 5.30): stock's curve age and first-frame burst update, for render_particles=1 only
+		c5r::effects::SimOptions so;
+		so.curveBeforeStep = true;
+		so.burstBirthUpdate = true;
+		pscene_->setSimOptions(so);
+	}
 	// 4790: the particle divert in front of whatever the section's side starts with (4791's divert or the section)
 	auto front = [this, particles](TriggerSink& s, const SectionSink* sec, bool observe) -> TriggerSink& {
 		if(!particles)
@@ -497,6 +504,26 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 				particlesWhy_ = "no particle-only VisEffect in the install's effect definitions";
 			pdivert_->setEffects(std::move(d));
 			pdivert_->setMixed(mixed);
+		}
+	}
+	// 4989: the unit extras' particle scene (no divert: no record of a fight is taken from the section or the log)
+	xscene_.reset();
+	xparticlesWhy_.clear();
+	xparticleLastMs_ = -1;
+	if(!cfg.extraParticleEffect.empty())
+	{
+		if(!cfg.provider)
+			xparticlesWhy_ = "no install files given to the trigger stream";
+		else if(!routes_)
+			xparticlesWhy_ = "the effect routes did not open: " + effectsWhy_;
+		else
+		{
+			c5r::effects::ParticleEffectArt art;
+			std::string aw;
+			if(!c5r::effects::resolveParticleEffect(fxlib_, *cfg.provider, cfg.extraParticleEffect, art, &aw))
+				xparticlesWhy_ = cfg.extraParticleEffect + ": " + aw;
+			else
+				xscene_.reset(new SrvParticleScene(*cfg.provider, fxlib_));
 		}
 	}
 	// 0795: the prop route (its bones need the install's files; its trigger files are the controller's)
@@ -864,6 +891,16 @@ void TriggerStream::particlesFrame(double nowMs, std::vector<std::string>* lines
 	         (unsigned long long)e.notMade, (unsigned long long)e.noArt, (unsigned long long)e.emitterRefused,
 	         (unsigned long long)e.stopsDeferred, liveN);
 	lines->push_back(b);
+}
+
+// Ticket 4989
+void TriggerStream::extraParticlesFrame(double nowMs)
+{
+	if(!xscene_)
+		return;
+	const double dt = xparticleLastMs_ >= 0 && nowMs > xparticleLastMs_ ? (nowMs - xparticleLastMs_) / 1000.0 : 0.0;
+	xparticleLastMs_ = nowMs;
+	xscene_->tick((float)dt);
 }
 
 }  // namespace srveffects

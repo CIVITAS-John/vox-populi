@@ -70,6 +70,9 @@ void CvGameTrade::Reset (void)
 	m_aTradeConnections.clear();
 	m_lastTradePathUpdate = vector<int>(MAX_PLAYERS, -1);
 	m_lastTradePathUpdateUi = vector<int>(MAX_PLAYERS, -1);
+	m_iTradePathsClearRequests = 0;
+	m_iTradePathsClearedCore = 0;
+	m_iTradePathsClearedUi = 0;
 	m_routesPerPlayer = vector<vector<int>>(MAX_PLAYERS);
 	m_iNextID = 0;
 	m_CurrentTemporaryPopupRoute.iPlotX = 0;
@@ -90,7 +93,7 @@ void CvGameTrade::DoTurn (void)
 int CvGameTrade::GetLongestPotentialTradeRoute(int iCityIndex, DomainTypes eDomain)
 {
 	//we have two sets of caches ...
-	const std::map<int, std::map<DomainTypes, int>>& longestRoutes = gDLL->IsGameCoreThread() ? m_aiLongestPotentialTradeRoute : m_aiLongestPotentialTradeRouteUi;
+	const std::map<int, std::map<DomainTypes, int>>& longestRoutes = CvGame::IsGameCoreUpdate() ? m_aiLongestPotentialTradeRoute : m_aiLongestPotentialTradeRouteUi;
 
 	std::map<int, std::map<DomainTypes, int>>::const_iterator cityIt = longestRoutes.find(iCityIndex);
 	if (cityIt == longestRoutes.end())
@@ -106,13 +109,37 @@ int CvGameTrade::GetLongestPotentialTradeRoute(int iCityIndex, DomainTypes eDoma
 void CvGameTrade::SetLongestPotentialTradeRoute(int iValue, int iCityIndex, DomainTypes eDomain)
 {
 	//we have two sets of caches ...
-	std::map<int, std::map<DomainTypes, int>>& longestRoutes = gDLL->IsGameCoreThread() ? m_aiLongestPotentialTradeRoute : m_aiLongestPotentialTradeRouteUi;
-	longestRoutes[iCityIndex].insert(std::make_pair(eDomain, iValue));
+	std::map<int, std::map<DomainTypes, int>>& longestRoutes = CvGame::IsGameCoreUpdate() ? m_aiLongestPotentialTradeRoute : m_aiLongestPotentialTradeRouteUi;
+	longestRoutes[iCityIndex][eDomain] = iValue;
+}
+
+//clear this thread's copies if InvalidateTradePathCache() asked for it since the last time
+//don't call this while a copy is being rebuilt: a request made in the meantime has to wait, so that the next update starts over
+void CvGameTrade::ClearTradePathsCacheIfRequested()
+{
+	const int iClearRequests = m_iTradePathsClearRequests;
+	if (CvGame::IsGameCoreUpdate())
+	{
+		if (m_iTradePathsClearedCore != iClearRequests)
+		{
+			m_aPotentialTradePathsWater.clear();
+			m_aPotentialTradePathsLand.clear();
+			std::fill(m_lastTradePathUpdate.begin(), m_lastTradePathUpdate.end(), -1);
+			m_iTradePathsClearedCore = iClearRequests;
+		}
+	}
+	else if (m_iTradePathsClearedUi != iClearRequests)
+	{
+		m_aPotentialTradePathsWaterUi.clear();
+		m_aPotentialTradePathsLandUi.clear();
+		std::fill(m_lastTradePathUpdateUi.begin(), m_lastTradePathUpdateUi.end(), -1);
+		m_iTradePathsClearedUi = iClearRequests;
+	}
 }
 
 TradePathLookup& CvGameTrade::GetTradePathsCache(bool bWater)
 {
-	if (gDLL->IsGameCoreThread())
+	if (CvGame::IsGameCoreUpdate())
 	{
 		if (bWater)
 			return m_aPotentialTradePathsWater;
@@ -129,13 +156,13 @@ TradePathLookup& CvGameTrade::GetTradePathsCache(bool bWater)
 int CvGameTrade::GetTradePathsCacheUpdateCounter(PlayerTypes ePlayer)
 {
 	//we have two sets of caches ...
-	return gDLL->IsGameCoreThread() ? m_lastTradePathUpdate[ePlayer] : m_lastTradePathUpdateUi[ePlayer];
+	return CvGame::IsGameCoreUpdate() ? m_lastTradePathUpdate[ePlayer] : m_lastTradePathUpdateUi[ePlayer];
 }
 
 void CvGameTrade::SetTradePathsCacheUpdateCounter(PlayerTypes ePlayer, int iValue)
 {
 	//we have two sets of caches ...
-	if (gDLL->IsGameCoreThread())
+	if (CvGame::IsGameCoreUpdate())
 		m_lastTradePathUpdate[ePlayer] = iValue;
 	else
 		m_lastTradePathUpdateUi[ePlayer] = iValue;
@@ -298,6 +325,8 @@ const STradePathInfo* CvGameTrade::GetCachedTradePathInfo(CvCity* pOriginCity, C
 	if (!pOriginCity || !pDestCity)
 		return NULL;
 
+	ClearTradePathsCacheIfRequested();
+
 	bool bWater = (eDomain == DOMAIN_SEA);
 	TradePathLookup& cache = GetTradePathsCache(bWater);
 
@@ -344,10 +373,9 @@ void CvGameTrade::InvalidateTradePathCache()
 		PlayerTypes ePlayer1 = (PlayerTypes)uiPlayer1;
 		InvalidateTradePathCache(ePlayer1);
 	}
-	m_aPotentialTradePathsWater.clear();
-	m_aPotentialTradePathsWaterUi.clear();
-	m_aPotentialTradePathsLand.clear();
-	m_aPotentialTradePathsLandUi.clear();
+	//don't clear the paths here: the game core and the UI keep separate copies (GetTradePathsCache), and the other
+	//thread may be using its copies right now; each thread clears its own (ClearTradePathsCacheIfRequested)
+	m_iTradePathsClearRequests++;
 }
 
 void CvGameTrade::InvalidateTradePathTeamCache(TeamTypes eTeam)
@@ -367,6 +395,8 @@ void CvGameTrade::InvalidateTradePathCache(PlayerTypes ePlayer)
 
 void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 {
+	ClearTradePathsCacheIfRequested();
+
 	CvPlayer& kPlayer1 = GET_PLAYER(ePlayer1);
 	if (!kPlayer1.isAlive() || kPlayer1.isBarbarian() || kPlayer1.isMinorCiv())
 		return;
@@ -495,7 +525,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 	// the trade package (ticket 4808): the searches of this loop may reuse their last result (core thread only)
 	VP64Trade::Begin(ePlayer1);
 #endif
-#line 494
+#line 524
 	int iOriginCityLoop = 0;
 	for (CvCity* pOriginCity = kPlayer1.firstCity(&iOriginCityLoop); pOriginCity != NULL; pOriginCity = kPlayer1.nextCity(&iOriginCityLoop))
 	{
@@ -551,7 +581,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 #if defined(VP64_SPEED_TRADE)
 	VP64Trade::End();
 #endif
-#line 546
+#line 576
 
 	SetTradePathsCacheUpdateCounter(ePlayer1, GC.getGame().getGameTurn());
 
@@ -4686,7 +4716,7 @@ const TradeConnection* CvPlayerTrade::GetTradeConnection(CvCity* pOriginCity, Cv
 
 CvPlayerTrade::SPlayerTradeStats& CvPlayerTrade::UpdateTradeStats()
 {
-	bool bGameCoreThread = gDLL->IsGameCoreThread();
+	bool bGameCoreThread = CvGame::IsGameCoreUpdate();
 	SPlayerTradeStats& stats = bGameCoreThread ? m_tradeStats : m_tradeStatsUi;
 	if (stats.iTurnSliceBuilt == GC.getGame().getTurnSlice())
 		return stats;
@@ -5318,7 +5348,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 	}
 #  endif
 #endif
-#line 5273
+#line 5303
 
 	int iLongestRoute = 0;
 	CvString strMsg;
@@ -5383,7 +5413,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 		VP64_SPEED_CHECK_K("TRADE_TR7", "UpdateFurthestPossibleTradeRoute", iVP64Tr7Longest, iLongestRoute, m_pPlayer->GetID(),
 			pOriginCity->GetID(), eDomain, iMaxRange);
 #endif
-#line 5332
+#line 5362
 	pOriginCity->SetLongestPotentialTradeRoute(iLongestRoute == 0 ? iMaxRange : iLongestRoute, eDomain);
 }
 //	--------------------------------------------------------------------------------
@@ -5531,7 +5561,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	return iVP64Tr8;
 #  endif
 #endif
-#line 5443
+#line 5473
 	int iTurnChange = 0;
 	int iLoop = 0;
 	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
@@ -5563,7 +5593,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	VP64_SPEED_CHECK_K("TRADE_TR8", "GetTradeRouteTurnMod", iVP64Tr8, iTurnChange, m_pPlayer->GetID(),
 		pOriginCity ? pOriginCity->GetID() : -1, 0, 0);
 #endif
-#line 5470
+#line 5500
 	return iTurnChange;
 }
 

@@ -379,8 +379,9 @@ once per session; (3) `[Renderer] UiDrawListGrowth`, default 1. Built as ticket 
   the session lines) and starts `vp64helper popup` once, on the game-core thread at the next `ICvGame1::Update`, never
   on the main thread inside the Lua listener. Interim form (MC 2026-11-17): built from `ProxyIniSettings()` (proxy,
   x64 DLL and server hashes without expected values, the run folder found by `<date>-<time>-<pid>-<n>` under the run
-  root, vpproxy.ini and the options file copied); a shared `ProxyRtInt::ReportNonFatal` in `proxy_rt.cpp` replaces it
-  after epic 0437 merges (follow-up filed by the MC).
+  root, vpproxy.ini and the options file copied). **Corrected 2026-12-12 (ticket 5414):** the writing, the popup and the
+  log lines are now the shared `ProxyReport::ReportNonFatal` in `proxy_report.cpp` (not `ProxyRtInt::...` in
+  `proxy_rt.cpp`, as planned here; same lines, proxy-design.md 22.11); the Input is still built from `ProxyIniSettings()`.
 - Log lines (all start `uidraw:`): the option, `EXE checks passed (...)`, `stream 0x... growth started: ...`,
   `grown: stream 0x..., 4194304 B, 16384 commands, after N frames`, `usage: the UI draw data reached P % ...` at each 10 % step
   (LOUD from 90 %), `FAILED: <code>: <why>; ...`, and every 3,600 Updates the status line `uidraw: <state>; grown N
@@ -480,5 +481,6 @@ re-run live, the suites of 9.5 were re-run on the final build).
 - The windowed stock-versus-product identity runs of D164 with the growth on; the unload of the proxy while an InGame
   context holds the drain closure (the same premise as 24's bridge: the InGame context is gone before the front end can
   unload the DLL [I]).
-- The interim report (no pack manifest values, the run folder found by name) is replaced by a shared
-  `ProxyRtInt::ReportNonFatal` in proxy_rt.cpp after epic 0437 merges (MC follow-up).
+- The interim report (no pack manifest values, the run folder found by name): its tail is the shared
+  `ProxyReport::ReportNonFatal` since ticket 5414 (2026-12-12, proxy-design.md 22.11); the Input itself (no pack
+  manifest values, the run folder found by name) is unchanged.

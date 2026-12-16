@@ -2266,6 +2266,79 @@ re-run's delete. The two files' re-run (12:52-13:04): **11 passed** (placement 5
 - **Not verified live:** the fight-hold rule (no fight was staged), the release step of 4982.10 (3), a hill case close up
   (the kit's hills hold no unit at rest in the shots), a unit walking off a moved formation.
 
+### 4982.12 The per-frame cost, attributed, and the per-unit cache (ticket 5531, w2-0686 of account B, 2026-12-12)
+
+Why: 5522 measured the extra while the camera moves (units part A 7.55 -> 0.70 ms with the key off on the huge save,
+research/08-performance/auto-cycle-pan-cost.md 14.4; 8.7 ms against 0.9 before beta 8 on the Large save, 14.3).
+
+**Attribution** `[L, laptop, one launch, grade B]` (job `20261212-145306-47b6`, arm a = 0.1b8h1 with main + the extra's
+`place 1s:` note laid by hash, server 65978c7e6, Large T200 save 699e9bde..., 5522's method, 311 s; medians across seconds,
+`perf/evidence/0686/5531/place5531.py`). The note (`units extra FixUnitPlacement: place 1s: ...` in render.log, one a second
+of frame clock, written by the extra through `takeNote`) counts land unit-frames walked, candidates (at rest, drawn),
+ground signatures, picks, and times the extra itself on one frame in 8 (`kPlacementTimedEvery`):
+
+| per frame | value |
+|---|---|
+| units part A (build + fog, `units 1s` begin_ms) | 8.54 ms (5522's main 8.71: the note's clock costs nothing visible) |
+| land unit-frames walked / candidates / plots | 798 / 627 / 534 |
+| ground signatures / picks | 534 / 0 (no pick recomputed in 311 s) |
+| inside the extra: unit() / of it GroundSignature / beginFrame's sweep | 7.11 / **6.52** / 0.07 ms |
+| the rest of unit() (std::map rest state, plotCentre, the choice) | 0.58 ms |
+
+So 92 % of the extra's cost was 4982.5's per-frame cache check: one 225-sample `GroundSignature` per plot per frame
+(12.2 us each: two integer modulos in `heightAtSample` on a wrapping map and two float divides per sample). The picks
+themselves were already cached. Outside the extra: 8.54 - 7.18 = 1.36 ms of part A (the build, the seam, the module's
+per-slot wrapping, FixAirBases; not split).
+
+**Heights written in place** `[C]`: `liveterrain::ApplyWindow` (`server/src/render/srv_liveterrain.cpp`) writes the
+scene's `HeightGrid` in place, called live from `srv_liveterrain_scene.cpp` (the terrain change's window into `m_grid`)
+and offline from `Replay::advanceTo`; no other server code writes a field's heights in place (checked: every non-const
+`HeightGrid&` in server/ and render/: `ApplyWindow`, `advanceTo` (calls it), `gridFromMemory` and `readTap` (fill a new
+grid)). A load replaces the scene's field by move (`srv_render_scene.cpp` tapPoll's two `m_grid = std::move(g)`; the
+bundle player's `ParseHeightfield` the same): same object, a new sample buffer.
+
+**The cache (5531)** `[C: code and unit tests]` (`srv_unit_placement_fix.cpp`, d58c3f7fe):
+- `server/src/render/srv_height_generation.h`: a process-wide atomic count; `ApplyWindow` bumps it when it changed at
+  least one height. The extra keeps the count it saw; when it moved, each plot's pick is confirmed against its stored
+  signature once, at its next use (4982.5's rule, minus every frame without a write: no frame computes a signature
+  unless heights were written since; a terrain change re-picks only the plots whose ground changed, as before, so no
+  re-pick spike). A new grid object, size, sample buffer or plot grid drops every centre and pick.
+- Each unit's entry keeps its plot centre (by plot and field geometry) and its pick (by plot and height generation).
+  The unit's art and formation are not keys, on purpose (the ticket's text named them; lead-0686 agreed, #41964)
+  `[C, srv_unit_placement_fix.cpp at main 2890a1967, checked by w2-0686 and lead-0686]`: `unit()` takes the answer from
+  `pick(r.plot, cx, cy)` (line 332), `FindFlatGround` (61-133) reads only the grid around (cx, cy), `FootRadiusFor`
+  (183-186) reads only the `FlatGround`; 0042's placement places the figures from root and foot radius. So the answer
+  depends on the plot, its centre and the heights, nothing else; output equal, rule A decides.
+- Rest state in `std::unordered_map` (one lookup a unit-frame); "a unit not offered for a frame is forgotten" is
+  checked at the lookup (an entry not seen last frame is reset), the table swept every 64 frames for memory only; the
+  per-plot picks in a vector by plot index (was `std::map`).
+- The `place 1s:` note stays (with `centres=` and `unit_hits=`).
+- Not changed: render/src/units/placement.cpp (0042's).
+
+**Tests** (`test_fix_unit_placement`, `build_units_extras_tests.py --test test_fix_unit_placement`, workstation, clang-cl
+x64, through quietlock): 14 of 14 on d58c3f7fe; new `place_steady` (after the first frame no signature and no pick),
+`place_write` (a write through `ApplyWindow` re-picks the changed plot and confirms the unchanged one by one signature; the
+bump alone picks nothing), `place_change` (plot, grid object, sample buffer, size), `place_uncached` (40 frames x 24 units,
+plot changes and three `ApplyWindow` writes: every override equals `FindFlatGround` computed from the field as it is);
+`place_absent` (lead-0686 #41964: absent ONE frame, back the next = first seen, the move at once; an ease of 400 ms
+across two 64-frame sweeps unchanged); `place_cache` now announces its in-place flatten with the bump. Failing-first on the unfixed 65978c7e6: `place_steady`
+and `place_write` FAIL, the rest pass (`perf/evidence/0686/5531/failing-first-65978c7e6.txt`). `test_units_extras` 18 of 18.
+With `place_absent`: 15 of 15 (15:37 EST). **ASan** (MSVC x64 `/fsanitize=address`, `perf/evidence/0686/5531/asan5531.py`,
+2026-12-12 15:44 EST, memcap 8 GB, peak 4.5 GB): the heap-overflow canary caught, `test_fix_unit_placement` 15/15 and
+`test_units_extras` 18/18 with no ASan report (`perf/evidence/0686/5531/asan-5530bea49.txt`).
+
+**Live check of the cached build** `[L, laptop, series job 1 of 6, 2026-12-12 15:19-15:43]`: arm n (d58c3f7fe laid over
+0.1b8h1) logs `place 1s:` with sigs=0 and picks=0 every second at 798 units walked and 627 candidates a frame; the
+extra's own time 0.29 ms a frame (was 7.11) and its sweep 0.015 ms. The series' statistics: units-stage-cost.md 11.6
+(6 jobs, `[L]`): part A 9.00 -> 1.41 ms, +0.37 [+0.33, +0.40] over the key-off arm (the ticket's bound, 1 ms, met); the
+frame -2.95 ms against 0.1b8h1 and equal to the key-off arm (-0.02 [-0.46, +0.42]).
+
+**Rule A** `[L, 2026-12-12 16:42-17:52 EST, RULE A START #42071]`: run_all's four suites at the table default on
+06cf164d0 pass (render-host 353/0, scenebundle-programs 5/0, scenebundle-py 42/0, offline-equals-live 18/0); the key-on arm
+(`perf/evidence/0686/5531/rulea5531.sh`, all 17 library bundles with `--option FixUnitPlacement=1`, main 2890a1967 against
+the fix d58c3f7fe, each launch logging the extra in effect) is byte-equal in 274 of 274 `.png` and `.depth.f32` files
+(`perf/evidence/0686/5531/rulea-06cf164d0.txt`).
+
 ## 0455 landing: option rows 23-27, registrations 24-26, the player lines (W10 of team-0455, 2026-11-20) [C: code and its tests; offline replays; live smoke (a) by W13 at the section's end, L; corrected 2026-11-20 14:58 from "nothing live"]
 
 Branch `w10-0455` from the team head 3a8a0f953 with main 0d07f94ed and the team head 3c500dea9 merged (two epic-log
@@ -3810,11 +3883,53 @@ coincides with the last). The DLL's totals are the hook's own log lines (on arm)
 - **Air and sea units live**: the air branch (domain 1 left alone) and a ship's walk were not exercised in a game; the
   rule is unit-tested, the domain test is one comparison in the hook.
 - **The look**: whether the figures' run clip slides on a capped long walk (4991.1 (c)) and how the kept stagger looks at
-  0.5 s; the shots came too late (5213.2 "Pictures"). For the owner's look batch, with a frame capture.
+  0.5 s; the shots came too late (5213.2 "Pictures"). For the owner's look batch, with a frame capture. *(2026-12-13:
+  pairs and videos made, 5546 below; the owner's choice is open.)*
 - **The residual**: capped walks end 0.56-0.84 s, not 0.5 s (5213.2); a cap of about 0.3 s would bound the whole walk,
   the owner's look decides (lead-0455 #30395).
 - **Rule A's other three suites** (render-host, scenebundle-programs, scenebundle-py) not run (5213.3).
 - The many-walks case (an AI turn with dozens of walks; one GetDomainType crossing more per walk while on) not timed.
+
+### 5546 The owner's look: picture and video pairs, key 0 and 1 (impl-5546, account A, 2026-12-13 06:47-08:10 EST)
+
+**Set-up [L].** c5h-551-a (Goldberg VP 5.5.1, mods cp,vp,eui, EXE 26577625), the published 0.1b8h1 installer for VP 5.5.1
+(`79552f28...1150`) over VP 5.5.1's release DLL, its release options (D375) plus `EnableVisualAdditions = 1` in both arms
+(A0 `ExperimentBriefMovement = 0`, A1 `= 1`; the installed file's only other visual addition, `AirInterceptPatrol = 4`,
+has no aircraft to act on at turn 8); save copy `C5546-TINY` of REL55-TINY_0008; Quick Movement and Quick Combat off;
+one launch per arm and case set, the same plots and camera in both arms (the placement search is deterministic). Out walk
+recorded by PrintWindow back to back (one capture every 0.067-0.071 s, median), kept when not flat and the top bar is
+there (5224: such a capture equals a presented frame); walk back by the composite's dumps (one every 0.4-0.7 s). Drivers
+and the record: `server/evidence/5546/` (`live5546.sh`, `walk5546.py`, `vid5546.py`, `acceptance.md`); pictures and
+videos only in the feed (issue 5546: 3 video pairs as animated WebP, 3 frame sheets, 45 dump stills; ids, files and
+SHA-256 in `acceptance.md`) and `F:/c5-64bit-work/5546/out/` (with MP4 copies).
+
+| Case (game clock: first to last position event) | `GetMoveRate(n)`, the game's total | A0 out / back (ms) | A1 out / back (ms) | A1 / A0 |
+|---|---|---|---|---|
+| short: one Warrior, 2 plots | (1), 1.2 s -> 0.5 | 1703 / 1687 | 687 / 719 | 0.40 |
+| long: one Warrior (4 moves), 5 plots on a road | (4), 2.0 s -> 0.5 | 2375 / 2297 | 609 / 563 | 0.26 |
+| group: three Warriors in one Lua call, 2 plots | (1) x3, 1.2 s -> 0.5 | 1687 / 1703 | 703 / 781 | 0.42 |
+
+Launches used: short A0s / A1s, long A0M / A1M, group A0G / A1G (the last four with the city-states met first; earlier
+launches A0, A0r, A0L, A1L are trap runs, not in the feed). Every A1 call capped in `vpproxy.log`; A0's boot line `off`,
+no call line. LOUD lines: only the known R3 model-tap class (0789), at most one per launch; no box.
+
+- **What it shows [L for the times, I for the reading of the stills].** A1: the formation crosses two plots in about
+  0.7 s and five in about 0.6 s (a plot in about 0.12 s on the long walk), the figures in their run pose; whether the
+  feet visibly slide (4991.1 (c)) is for the owner's eye on the video pair, not judged here from stills. The members
+  still leave and arrive one after another (the stagger, scaled with the walk) and the formation loosens and closes as in
+  A0, inside the shorter time; on the 5-plot walk A1's formation looks bunched at 0.3 s. A0 is the game's own walk
+  (the hook passes the answer unchanged). In both arms the fog over the far end of the long path clears 0.3-0.45 s
+  after the order (the walking unit's sight), so the first frames show clouds there.
+- **The residual stands [L]:** A1's walks end 0.59-0.78 s after their first position event, not 0.5 s (5213.2's 0.56-0.84 s).
+- **Traps met [L] (each fixed in walk5546.py).** A selected unit's move order (by the selection's net message or by
+  PushMission) panned the camera after the walking unit in 3 of 6 walks (up to 4 plots, 0.24-1.35 s after the order):
+  the walking units are left unselected. `MISSION_MOVE_TO` plans its turns by the unit's maximum moves, so a 2-move
+  Warrior stopped after 3 of 6 road plots although `SetMoves` gave it 12: four +1 move promotions (two took: 4 moves) and
+  it walked 5. A walk that reveals a city-state's land opens its first-contact popup at the walk's end (D114): every
+  city-state is met first with messages suppressed (`Teams[t]:Meet(t2, true)`). The harness cursor parked under the top
+  bar hovers a coast plot by Honolulu, so a plot tooltip shows at the top of every picture (both arms alike; not retaken).
+- **Not shown:** an AI turn's walks (the many-walks case), ships, other move rates (quadruped, wheeled), a player's frame
+  rate (the test launcher caps at 30 fps: the same walk length, fewer frames).
 
 ## 0455 acceptance set (ticket 5194, impl-5194c, account A, 2026-12-07 05:05-07:01 EST, workstation, c5h-55-d) [L; method C]
 
@@ -4014,3 +4129,184 @@ laid by lay.py, the controller's input by `render_test_units_anim` through `serv
 - Whether C3BGARRISON2's aircraft is on intercept. This is inferred from the A/B in 5196.3.
 - A fight during a live flight (#7520 point 3). This is covered by the unit tests only (5196.2). `docs/OPTIONS.md` rows 27 and
 47 still say the aircraft fly in their standing pose (not in this ticket's files): to be changed with the merge.
+
+## 4989 AircraftDamageSmoke (impl-4989, account B, 2026-12-08; option id 60, visual addition, default 0)
+
+Branch `task-4989-aircraft-damage-smoke` from main d8565ebd8 (main d867f375c merged). PLAN #36409 on 4989, the MC's answer
+#36432 (id 60 yes; no smoke on a parked aircraft; the effect read at run time, D83; the hunks outside the ticket's touches
+only after lead-0042 agrees them: `server/evidence/0455/4989/hunks-outside-touches.diff`, posted #36440).
+
+### 4989.1 The effect: the game's own aircraft trail [C, the install's `EffectData.fpk` (`civ5artdefines_viseffects.xml`, `civ5artdefines_viseffectparticles.xml`), names read 2026-12-08 from W290's scratch extraction `C:/c5-64bit-work/0042/w290/fx`, outside git]
+
+- `ART_DEF_VEFFECT_TRAIL_PLANE_DEATH_01` and `_02` ("Plane Death - Fire and Smoke Trail"): particle-only (one particle
+  effect `ART_DEF_PEFFECT_TRAIL_PLANE_DEATH_01` = `Assets\Effects\Trails\FX_Plane_Death_Trail.psb`; no model, child or
+  sound), Transform Translation (0, 2, 0), Rotation (90, 0, 0), Scale 4.5 (_01) and 2.5 (_02), fBaseDuration 0.1. The
+  extra uses **_02**, the smaller (`srvextras::kDamageSmokeEffect`).
+- `ART_DEF_VEFFECT_DAMAGE_STATE_01` to `_03` ("Damaged State n smoke", particle effect `ART_DEF_PEFFECT_FX_D1_UNITSMOKE_01`
+  for state 1) exist in the file **inside an XML comment**: Firaxis wrote a damaged-unit smoke and left it out. Not usable
+  (not in the library the game loads) `[C]`.
+- Which stock trigger starts the plane-death trail (a member's death clip) was not read `[I: the aircraft's death]`.
+- How the trail looks at an aircraft's member scale (the record scale, 0.1-0.2 for unit members) was not seen offline;
+  the live look decides (4989.5).
+
+### 4989.2 Which aircraft smoke [C: code and unit tests]
+
+`srvextras::ChooseDamageSmoke` (`server/src/extras/units/srv_unit_damage_smoke.{h,cpp}`): a unit of domain air, alive (no
+dead or delayed-death flag), drawn (stock lists it, or an extra before this one shows it), at or below half its hit
+points (`DamagedForSmoke`: damage > 0, maxHP > 0, 2 x damage >= maxHP; a VP aircraft has 100 HP, so from 50 damage), and
+flying: an earlier extra set `UnitOverride::flying` (AirInterceptPatrol, AirRebaseFlight, 5196) or a fight holds it (an
+air strike). A parked aircraft never smokes (MC #36432). Any team's drawn aircraft (stock shows every visible unit's
+health). The extra is the last maker in `UnitExtraMakers()` so that it reads the flights' level; it sets only
+`UnitOverride::smoke` (no root, turn, scale or lift).
+
+### 4989.3 The drawing: an extras particle scene beside 4790's [C: code]
+
+- `UnitOverride::smoke` (a level per unit-frame); `UnitsExtras::wantsParticles()` / `particleEffect()` (the module: the
+  first running extra that asks); `SceneUnits::extraParticles()`.
+- `UnitsCore::buildList` puts every listed, not culled unit with `ov.smoke` into `BuiltFrame::smoke`. For a unit held in a
+  fight the seam drops every override (epic 0042's contract) except `smoke` (it moves none of the fight's figures).
+- `TriggerStreamConfig::extraParticleEffect` (from the attached module at the database's open): after 4790's divert block
+  `TriggerStream::open` makes a second `SrvParticleScene` (`extraParticles()`, same install files and effect library, no
+  divert: no fight record changes path, with or without `render_particles`) only when the effect routes opened and
+  `resolveParticleEffect` accepts the name; else `extraParticlesWhy()`. One line per load:
+  `units: extras particles (4989): on, <effect> drawn by the server` or a LOUD line with why; with the extra on and no
+  trigger stream (ServerCombat = 0) `LOUD: units: extras particles (4989): no trigger stream (ServerCombat = 0)`.
+- `UnitsHost::smokeFrame` (in `beginBody`, after the plans are prepared and `ApplyUnitXforms` ran): one lasting instance
+  per smoking unit, at its first living figure (the placement, turned, scaled and lifted as `ApplyUnitXforms` moves its
+  bones; for a unit held in a fight `FightGeometry::figure`: the ground, the member's ZOffset and 4726's flight height),
+  the world matrix a turn about z by the figure's yaw, the record scale the member's Scale (as a trigger effect's,
+  `TriggerEmitter::effect`), sight Visible (the unit is drawn). Started, moved each built frame, stopped when the unit no
+  longer smokes or is not drawn in any wrap copy (its particles live out their life). A refused start: one LOUD line, the
+  extras' particles off for the load (D118). A counters line at most every 10 s, and only when the set of smoking units
+  changed (smoking, starts, stops, refused, no figure; moves, draws and quads grow every frame and are printed, never a
+  cause: lead-0042 #36449 (1), pinned by `extras_smoke`'s 12 s of steady smoking with no new line):
+  `units: extras particles (4989): smoking N, starts, moves, stops, refused, no figure, draws, quads, live`.
+- `UnitsHost::drawParticles` draws the extras' scene first (its own Fork programs, opened at its first draw; a failure is
+  LOUD once and off for the load), then 4790's as before. `srv_render_scene.cpp` calls `drawParticles` under
+  `m_units && (m_opt.unitsOpt.particles || m_units->extraParticles())`. The per-instance TEST ONLY lines of
+  `SrvParticleScene` are said only under `render_particles = 1`.
+- Off (`AircraftDamageSmoke = 0`, the default, or `EnableVisualAdditions = 0`): no module request, no scene, no tick, no
+  call; `BuiltFrame::smoke` empty.
+- **Known limit: two particle scenes, not sorted together** (lead-0042 #36449 (2), accepted for a default-off extra): the
+  extras' smoke is drawn before 4790's route particles (with `render_particles = 1`), each scene sorted within itself only;
+  where a trail and a fight's particles overlap on screen, the blend order can be wrong (the smoke behind a fight effect
+  that is in fact behind it). With `render_particles = 0` (the product) only the extras' scene draws on the server.
+- The smoke's height: the figure's origin (no bone). A flying aircraft's model is drawn at its origin plus the lift; where
+  the trail sits on the model is `[I]` until the live look.
+- **4794's TEST ONLY particle switches do not reach the extras' scene** (corrected 2026-12-10, ticket 5424 `[C: code and
+  test]`): `VP64_TEST_PARTICLE_STATS` and `VP64_TEST_PARTICLE_NODRAW` are read only by a `SrvParticleScene` made with
+  `testSwitches`, which is 4790's scene; the extras' scene opens no stats file and draws its smoke under NODRAW. The case,
+  the numbers and what is left (5385's strip switches in the renderer): effects-server.md 7.3. A 4794-style run that
+  measures the frames still keeps `AircraftDamageSmoke = 0`, because the smoke is in the picture `[I]`. *(Replaces the known
+  limit found 2026-12-08: every scene read both variables, so the extras' scene wrote into the same file and its smoke
+  was not drawn under NODRAW.)*
+- Merge of main 8c4f5c5d6 (5378 and 5376 in, 2026-12-08 19:5x, second implementer): no textual conflict in the code (the
+  tracker log only); 5376 moved `ModelDivert` out of `TriggerStream` into `srv_model_divert.h`, which the extras' scene does
+  not use; the extras' block in `open()` still follows 4790's divert block, and `smokeFrame` still runs after
+  `modelEffectsFrame` in `beginBody` `[C: the merged source read]`. Not compiled yet (the GAP waits for the MC's GO).
+
+### 4989.4 Tests [C, written; results below]
+
+- `server/tests/extras/units/test_aircraft_damage_smoke.cpp` (`build_units_extras_tests.py --test
+  test_aircraft_damage_smoke`): `threshold` (the edges 49/50 of 100, odd maxHP, 0 and negative values, 32767), `choice`
+  (every kind), `scene` (through `UnitsCore` with a stand-in flight extra: exactly the flown, damaged, drawn aircraft in
+  `BuiltFrame::smoke`, the drawn units field for field as without the module, a heal and a new hit, a unit hidden by
+  stock), `held` (a held unit keeps its smoke while the seam drops its root; a parked damaged aircraft smokes while held),
+  `off` (the flag off, the real extra under the default options and on by its options, E5, the row check, the maker last,
+  no other maker asks for particles, a failed extra (E6) no longer asks).
+- `test_units_extras.cpp`: eight registered makers (seven before), the new row's four configure lines.
+- `server/tests/units/test_scene_units_smoke.inc` (`test_scene_units.exe extras_smoke extras_smoke_off`, the install):
+  through `UnitsHost` with `render_particles = 0` and a stand-in module: the extras' scene opens for
+  TRAIL_PLANE_DEATH_02, 4790's does not; the smoking unit's instance draws (draws > 0, quads > 0) and dies out after it
+  stops smoking; no request: no scene and no 4989 line; an effect not in the install: one LOUD line, no scene.
+- `options/tests/test_options.cpp` `TestAircraftDamageSmoke` and every `kCount` pin (61); `tools/installer/tests/
+  test_options_schema.py` (id 60 on the page); `server/tests/effects/test_particles_key.py` (the widened gate).
+- Failing-first: `server/evidence/0455/4989/stub_4989.py` on a git-archive copy (the API without the behaviour).
+- **Results, GAP of 2026-12-08 20:38-21:05 EST** (branch at 378a64ad3 = main 8c4f5c5d6 merged; `gap_4989.sh` phases
+  render, ff, 2a, opt; trees `F:/c5-64bit-work/4989/allb`) `[C]`: everything compiled at the first build. ff (stub):
+  `test_aircraft_damage_smoke` 1 of 5 (threshold, choice, scene, held FAIL; off passes, as it must on a stub that removes
+  behaviour), `test_scene_units extras_smoke` FAIL ('scene 0, draws 0'), `extras_smoke_off` passes. 2a: 5/5
+  test_aircraft_damage_smoke, 18/18 test_units_extras, 14/14 test_air_intercept_patrol, 9/9 test_air_rebase_flight, 7/7
+  test_fix_air_bases, 11/11 test_ships_moored, 10/10 test_fix_unit_placement. opt: test_options x86 and x64 1670 passed,
+  0 failed; test_options_schema OK. Times: c5render 14 min on F: (F: near 99 % busy that evening), each extras test build
+  about 1-1.5 min. Second GAP 21:27-22:35 EST (same commit and trees) `[C]`: 2b: `test_scene_units` extras_smoke,
+  extras_smoke_off and the four particles_* cases 6 of 6, `test_units_runner.py` 7 passed (257 s), test_particles_key
+  PASS, the effect routes, trigger emitter and particle divert runners OK, the units fights/queue/records/seed runners OK,
+  and every builder of 5196's list (unitfeed, sceneshot, trigger_scene, render tests, forest, fow, overlay, scene and unit
+  shadow, scenebundle, farmfields) OK; 4: `test_scene_units` under MSVC ASan 190 of 190, no report, peak commit 1744 MB
+  (31 min). Server: `build_server.py --config release` on the shared pin folder at the h2 lock
+  (`F:/c5-64bit-work/keep/pin-22a12e2bc-release-pgo`, laid out for this ticket, runbook 1.1) OK in 369 s, proxy purity
+  98/98 (2026-12-08 23:05) `[C]`. Rule A with the key off (2026-12-08 23:18 - 2026-12-09 00:04, `allb_4989.sh rulea`)
+  `[C]`: offline-equals-live 17 passed, scenebundle-programs 5, scenebundle-py 42, render-host 352 passed and 1 failed
+  (`test_recording_draws_with_the_flag_unless_told[1-8]`, "no draw reached published frame 1", the load flake main's own
+  build showed in quick-combat-extra.md's 0796 run); that test alone on the same build at 00:05: 3 of 3 passed.
+
+### 4989.5 The live look (2026-12-09 01:00-01:15 EST) [L]
+
+Instance `c5h-551-a` (mods551, VP 5.5.1, made for this, runbook "VP 5.5.1"; the h2 server is VP 5.5.1's DLL, so the
+mods55 instances were not used, MC #37490), EXE build 26577625; this branch's server and proxy at e2ef1efc9 on the shared
+pin folder at 22a12e2bc, main's composite, laid by `lay.py` (a test layout: every picture DIAGNOSTIC, D112);
+`ServerUnits = ServerCombat = EnableVisualAdditions = AirInterceptPatrol = 1`, `render_particles` absent (0). The kit save
+was staged again (`kit_4989.sh`; the first random map had no mountain 2-7 plots from the capital, the second fit; Zulu,
+Ulundi at 22,10). A Fighter made in the capital, damaged to 60 of 100 by Lua, ordered on intercept (MISSION_AIRPATROL),
+woken 32 s later (lands). Out: `C:/c5-64bit-work/4989/live/on-s1`, `off-s1` (pictures in the Visual Checks feed, issue 4989).
+- **On** (`AircraftDamageSmoke = 1`): `units extra AircraftDamageSmoke: in effect`; `units: extras particles (4989): on,
+  ART_DEF_VEFFECT_TRAIL_PLANE_DEATH_02 drawn by the server` at the load; at the take-off order `smoking 1, starts 1`. The
+  ring picture 14 s after the order shows the damaged Fighter with a fire-and-smoke trail behind it; the pictures after
+  the landing show the parked Fighter with no smoke. No LOUD line but the known four (two database import lines, two TEST
+  ONLY lines of the test layout's anim key). `units 1s`: 30 drawn frames a second throughout.
+- **Off** (`AircraftDamageSmoke = 0`): `units AircraftDamageSmoke: off: AircraftDamageSmoke = 0 (from the file)`, no 4989
+  line, no trail on the same flight. The same four LOUD lines.
+- **Found: the stop's counters line never came** `[L]`, then `[C]`: the line's change signature summed the set's size with
+  the event counters, and a stop changes size by -1 and stops by +1, so the sum stayed and no line was printed after the
+  landing (the trail did stop: no smoke in the after pictures). Fixed at ce29fb3d2 (the signature is starts + stops +
+  refused + no figure), test first at 69bc7d3e1 (`extras_smoke` now expects a 'smoking 0, starts 1, ..., stops 1' line
+  within 10 s of the stop); `allb_4989.sh stopline` runs the pair (2026-12-09 02:12-02:15 `[C]`: from 69bc7d3e1
+  extras_smoke FAILS, '... after the stop ... 0 (1 expected)'; HEAD 6 of 6). The live build predates the fix (a log line
+  only).
+- Not seen: the AirInterceptPatrol line "no unit activity message (feed kind 1000) since the load: the DLL sends no render
+  messages (built without VP64_RENDER_EVENTS)" printed before the order; the flight was drawn anyway (its override ran
+  about 1000 frames), so the line's text reads wrong for this build `[I]`; not 4989's code.
+- **E1** (01:15-01:25, `live_4989.sh sqlon`, `e1 e1on`, `e1 e1off`, `statscmp`; 4938's form): keep/vp55-saves'
+  REL55-TINY_0008 (a VP 5.5 save, loaded on the 5.5.1 instance) copied by hash, `acceptance.py run --config inc2
+  --no-ledger` 8 -> 18 autoplayed per arm (164 s on, 167 s off), on = AircraftDamageSmoke 1 (its scene opened), off = 0;
+  `tools/d10/statscmp.py`: 15 tables, 1574 rows, turns 8-18, **IDENTICAL** `[L]`. TRAP `[L]`: the first e1on had no
+  stats.db: CP's `SQLITE_LOGGING` is 0 on a fresh instance; `sqlon` sets it after a SHA-256 backup (`sqlflag_4989.py`),
+  `sqlback`/`end` put it back by hash. Both arms' LOUD lines alike: the two database import lines, the two TEST ONLY anim
+  lines and two models-tap R3 lines (0789's class, 3171 above).
+- The instance after: the XML back by hash, `lay.py restore` + `provision.py verify --quick` clean, the saves restored by
+  `saves_snap.py`, config.ini at its rest hash, no VP64Options.ini (as at rest), released 01:25.
+- Where the trail sits on the model, and its size at the member's Scale: it trails from behind the Fighter at about the
+  model's height in the ring picture `[L]`, close enough for a visual addition; no stock reference exists (stock draws no
+  such smoke).
+
+## 0455 state at close (eighth lead-0455, account B, 2026-12-12 08:1x EST; read from main e322de071, nothing run)
+
+Every package of epic 0455 is on main except CityDamageSmoke (4990). The option, its id, its default as the patch writes
+it (`docs/OPTIONS.md`, read 2026-12-12) and where the work is `[C: the merge commits on main and the queue's accepted
+entries]`:
+
+| Feature (ticket) | [Extras] key, id | Default | On main | Status of the default |
+|---|---|---|---|---|
+| Units seam (4981), scene kit (4980), landing | rows 23-27 | - | 5b966f0d4, 9e401a7b1 | infrastructure |
+| FixUnitPlacement (4982) | `FixUnitPlacement`, 23 | 0 (bugfix) | 55808b00c | owner's pick open (5194 triplets, hill fight) |
+| GarrisonVisible (4983) | `GarrisonVisible`, 24 | 0, test value | e122e038e (D243 re-merge) | settled: test value only (owner, 2026-11-23); `PerimeterGarrisons` (id 32) is the player option |
+| ShipsMoored (4984, 5247) | `ShipsMoored`, 25 | 0 (0-2) | 49919ea97, 910ff4433 | settled: off by D207, looks by D250, scale by D381 |
+| FixAirBases (4985, 5195) | `FixAirBases`, 26 | 1 (bugfix) | 0b23173cc, 584368086, 09b0ddf96 | settled: on; the shown aircraft cast the server's shadow live in beta 7 `[L]` |
+| AirInterceptPatrol (4986, 5196) | `AirInterceptPatrol`, 27 | 0 (0-4) | 79e430cb8, 99b15be1b, d8565ebd8 | owner's pick open: one look 1-4 (4986 sheets) |
+| AirRebaseFlight (4987, 5196) | `AirRebaseFlight`, 47 | 0 | aabe6540d, d8565ebd8 | owner's pick open (5194 cruise) |
+| AirAnimationMaxSeconds (4988, 5197) | `AirAnimationMaxSeconds`, 50 | 0 (0-20 s) | 9b817aeee, f1afab9c9 | owner's pick open: no measurable turn-time change on WWI-era air (4988.5); 5194 0/3/6 |
+| ExperimentBriefMovement (4991, 5213, 5546) | `ExperimentBriefMovement`, 55 | 0 | 5f663dbe0, f25766cac | pairs and videos for the owner made (5546, 2026-12-13); the owner's choice open |
+| AircraftDamageSmoke (4989) | `AircraftDamageSmoke`, 60 | 0 | ff1e77057 | owner's pick open |
+| CityDamageSmoke (4990) | none | - | not built | blocked on the owner's keep-or-drop |
+
+4990's premise has changed since 2026-11-20 `[C]`: the server draws particles now (4788-4790 done; 4989 draws its trail with
+an extras particle scene), so a KEEP no longer waits for route S stage B. It still does not make the fix small: stock
+already draws four city smoke levels on raw damage (cities-and-landmarks.md 1.14), and cities are drawn by the EXE at the
+default `ServerCities = 0`, so a server-side scale fix would draw smoke over an EXE-drawn city or need the server's city
+drawing on `[I]`. The lead's recommendation stays DROP; the decision is the owner's, through the MC.
+
+The epic's acceptance pictures reached the MC through 5194 (FixUnitPlacement, AirRebaseFlight, AirAnimationMaxSeconds,
+FixAirBases) and 4986 (one sheet per AirInterceptPatrol value); AircraftDamageSmoke has 4989's live on/off pictures
+(section 4989) but no owner sheet of its own; none is in git (D112). Whether the owner has seen the open picks above is
+not recorded in the knowledge base (2026-12-12): the MC decides how they reach the owner.

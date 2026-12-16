@@ -7,6 +7,8 @@
 #include "srv_budget.h"       // ticket 4652: the turn budget (VP64_TURN_BUDGET=1; off: one bool test per hook)
 #include "srv_save_readahead.h"    // ticket 5252: a save load's read-ahead
 #include "srv_remote_savemods.h"   // ticket 5252: FindSaveBody (the bound)
+#include "srv_mp_digest.h"         // ticket 5431: the turn digest at the turn change
+#include "srv_lua_callee.h"        // ticket 5491: ArgsCopy, a served call's arguments without a heap block
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters
@@ -103,10 +105,13 @@ namespace
 		const char* sz = vpk_method_key(method);
 		return sz ? sz : "?";
 	}
+	Counter* s_pLuaCallTotals = NULL;	// ticket 5491: s_totals[kRt_LuaCall] (a map node: never erased, so it stays put)
 	void Count(uint32_t method, uint32_t bytesIn, uint32_t bytesOut, double sec)
 	{
 		EnterCriticalSection(&s_csCount);
-		Counter& c = s_totals[method];
+		// Ticket 5491: kRt_LuaCall (about 10 M calls a new map) skips the map's lookup after its first call.
+		Counter& c = method != vpw::kRt_LuaCall ? s_totals[method] :
+		                                          *(s_pLuaCallTotals ? s_pLuaCallTotals : (s_pLuaCallTotals = &s_totals[method]));
 		++c.calls;
 		c.bytesIn += bytesIn;
 		c.bytesOut += bytesOut;
@@ -607,8 +612,10 @@ void OnCall(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args, vpi
 	// a handler that calls back (a DLL call inside an engine call, Lua) must still read its arguments, and
 	// const char* arguments decoded by pointer must stay valid during the call: work on a private copy
 	// (2026-11-10, integration: CreateLuaThread's name was overwritten by the nested RegisterScriptLibraries).
-	std::vector<uint8_t> argsCopy(args.cursor(), args.cursor() + args.remaining());
-	args.reset(argsCopy.empty() ? NULL : &argsCopy[0], (uint32_t)argsCopy.size());
+	// Ticket 5491 (srv_lua_callee.h ArgsCopy): up to 256 bytes (every kRt_LuaCall of a plot read: a few dozen) the copy
+	// is on this frame's stack, larger ones on the heap as before: no allocation for most calls.
+	const SrvLuaCallee::ArgsCopy argsCopy(args.cursor(), uIn);
+	args.reset(argsCopy.data(), argsCopy.size());
 	// Issue 2700: the explicit game-core lock depth of this thread follows the proxy's want word (local lock wrappers
 	// of the calling EXE thread) before anything of the call runs; kRt_LockSync carries nothing else.
 	SrvRemote::LockSync(ch.index());
@@ -1222,6 +1229,7 @@ void LeaveUpdate()
 	if(SrvBudget::On())
 		SrvBudget::AtTurn(iTurn);  // ticket 4652: a changed turn is a boundary of the budget and of turn-times.tsv
 	SrvRemoteFeed::AtLeaveUpdate(pContext, pGame, iTurn);  // issue 3303 (returns at once unless render=1 or feed=1)
+	SrvMpDigest::AtTurn(pContext, pGame, iTurn);  // ticket 5431: the turn digest (server.cfg mp_turn_digest; off: one check)
 	pGame->Destroy();
 	EnterCriticalSection(&s_csCount);
 	if(iTurn != s_iLastTurn)

@@ -114,6 +114,30 @@ bool Root(std::wstring* out);
 // False when report.txt could not be written (the caller still ends the game and starts the helper).
 bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines);
 
+// Ticket 5414 (0487's leftover): the one tail every non-fatal report of the proxy shares (D118, D119: the stages
+// "uidraw", "combat-hold", "sound-exec", "effect-player", "route-s"; the game goes on with the patch). In order:
+//   1. Write(in) under Root(); each of its lines is logged as "<prefix>: <line>"; when Root() fails, the one line
+//      "<prefix>: report: FAILED: the Documents folder could not be found; no report";
+//   2. the helper's popup on the folder written (Root() when no folder could be made, "" when Root() failed), with
+//      proxyDir and optionsIni ("" = none) widened from UTF-8 (the proxy's paths);
+//   3. "<prefix>: <popupFailed when it did not start><the helper's line, scrubbed>; the game goes on (non-fatal)";
+//   4. sink.flush(), when set.
+// in.nonFatal is set and in.d33 cleared here (the caller's copy is not changed). Returns whether the popup started.
+// The proxy's runtime is reached only through the sink (this file has no engine and no vpipc), so the unit test
+// proxy/tests/report_nonfatal/ hands its own log and helper start. Call it where a report may be written: never on the
+// main thread inside a Lua listener (0487's rule: a thread of its own, or the game-core thread).
+struct NonFatalSink
+{
+	const char* prefix;        // "uidraw", "combat hold", "sound exec", "effect player", "route S"
+	const char* popupFailed;   // "FAILED: " (uidraw), "the popup FAILED to start: " (the route S parts)
+	void (*log)(const char* line);   // one vpproxy.log line (the proxy: ProxyRtInt::Log("%s", line))
+	void (*flush)();                 // after the last line (the proxy: ProxyRtInt::LogFlush); NULL = none
+	// The popup's start; NULL = ProxySession::StartHelper (the product). Same arguments.
+	bool (*startHelper)(const std::wstring& proxyDir, const std::wstring& verb, const std::wstring& reportDir,
+	                    const std::wstring& optionsIni, std::string* line);
+};
+bool ReportNonFatal(Input in, const std::string& proxyDir, const std::string& optionsIni, const NonFatalSink& sink);
+
 // The privacy scrub every text of the report goes through (see the top of this file).
 std::string Scrub(const std::string& text);
 // The [exe], [system] sections' text (no names: Windows version, memory, GPU and driver, display mode).

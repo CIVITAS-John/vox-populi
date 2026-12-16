@@ -52,7 +52,8 @@ struct Inputs {
     Inputs() {
         const std::string game = ::c5r::test::gameDir();
         exe = gamefs::fromUtf8(::c5r::test::exePath());
-        const std::string dbPath = env("C5R_UNITS_DB", "F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db");
+        // 5401: the kept copy of F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db (COMMON 16)
+        const std::string dbPath = env("C5R_UNITS_DB", "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-db/Civ5DebugDatabase.db");
         const std::string catPath =
             env("C5R_UNITS_CATALOGUE", sourceDir() + "/../../../models/evidence/0041/4354/catalogue_figures.tsv");
         std::ifstream cat(gamefs::fromUtf8(catPath).c_str(), std::ios::binary);

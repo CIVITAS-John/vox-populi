@@ -1245,6 +1245,31 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		Emit("sceneshot: render_config: record ahead %s%s%s", o.recordAhead < 0 ? "auto" : o.recordAhead ? "1" : "0",
 		     o.recordAheadEndOnly ? ", the end only (TEST: C5_SCENESHOT_RECORD_AHEAD_END_ONLY)" : "",
 		     raTest ? " (TEST: C5_SCENESHOT_RECORD_AHEAD)" : "");
+		// ticket 5554 (design 3 step 1, W10): the lists as frame jobs as recorded (render_record_ahead_jobs; a bundle without it:
+		// 0); the TEST variables C5_SCENESHOT_RECORD_AHEAD_JOBS (auto / 0 / 1) and C5_SCENESHOT_RECORD_AHEAD_JOBS_LISTS (1..7:
+		// bit 1 T, 2 M, 4 E; the server's render_test_record_ahead_jobs_lists) replace it. The picture is byte-equal with any
+		// value (A1: the same calls in the same lists; rule A in four arms), so the run stays P1
+		o.recordAheadJobs = rc.count("render_record_ahead_jobs") ? c.recordAheadJobs : 0;
+		char ek[16] = {};
+		const bool rjTest = GetEnvironmentVariableA("C5_SCENESHOT_RECORD_AHEAD_JOBS", ek, sizeof(ek)) && ek[0];
+		if(rjTest)
+		{
+			const std::string s(ek);
+			if(s != "auto" && s != "0" && s != "1")
+				return Fail(kUsage, "C5_SCENESHOT_RECORD_AHEAD_JOBS='" + s + "': auto, 0 or 1");
+			o.recordAheadJobs = s == "auto" ? -1 : s == "1" ? 1 : 0;
+		}
+		char el[16] = {};
+		if(GetEnvironmentVariableA("C5_SCENESHOT_RECORD_AHEAD_JOBS_LISTS", el, sizeof(el)) && el[0])
+		{
+			if(el[1] || el[0] < '1' || el[0] > '7')
+				return Fail(kUsage, std::string("C5_SCENESHOT_RECORD_AHEAD_JOBS_LISTS='") + el + "': 1..7 (bit 1 T, 2 M, 4 E)");
+			o.recordAheadJobsLists = el[0] - '0';
+		}
+		Emit("sceneshot: render_config: record ahead jobs %s%s%s", o.recordAheadJobs < 0 ? "auto" : o.recordAheadJobs ? "1" : "0",
+		     o.recordAheadJobsLists ? (std::string(", lists ") + std::to_string(o.recordAheadJobsLists) +
+		                               " (TEST: C5_SCENESHOT_RECORD_AHEAD_JOBS_LISTS)").c_str() : "",
+		     rjTest ? " (TEST: C5_SCENESHOT_RECORD_AHEAD_JOBS)" : "");
 	}
 	// issue 4308: the shadow and the ice as recorded (a render_config without the keys: none); no install bound in the
 	// player (its sources are the bundle's)
@@ -2906,6 +2931,22 @@ int Run(const std::vector<std::string>& args, LineFn line, void* ctx)
 		     scene.recordAheadOn() ? "on" : "off", scene.recordAheadDriverLists() ? 1 : 0, (long long)rc2.lists, (long long)rc2.notForked,
 		     (long long)rc2.finishFailed, (long long)rc2.dropped, (long long)rc2.timedLists, (long long)rc2.terrainLists,
 		     (long long)rc2.midLists, (long long)rc2.noPrediction, (long long)rc2.mispredicted);
+		// ticket 5553 (design 3 step 0, W6 / W8): per list (T, M, E) recorded, record ms, drawn inline; frame-id mismatches
+		Emit("sceneshot: record ahead lists: recorded t %lld m %lld e %lld; record ms t %.1f m %.1f e %.1f; inline t %lld m %lld e %lld; "
+		     "frame mismatches %lld",
+		     (long long)rc2.listRecorded[kSceneListT], (long long)rc2.listRecorded[kSceneListM], (long long)rc2.listRecorded[kSceneListE],
+		     rc2.listRecordMs[kSceneListT], rc2.listRecordMs[kSceneListM], rc2.listRecordMs[kSceneListE],
+		     (long long)rc2.listInline[kSceneListT], (long long)rc2.listInline[kSceneListM], (long long)rc2.listInline[kSceneListE],
+		     (long long)rc2.frameMismatch);
+		// ticket 5554 (design 3 step 1, W8 / W10): the lists as frame jobs: which lists, how each recorded list was made, the
+		// joins' waits, job failures (the rule A arm's proof that the jobs path, and which of its paths, was taken)
+		Emit("sceneshot: record ahead jobs: %s, lists %u: worker t %lld m %lld e %lld; at a join t %lld m %lld e %lld; helped t %lld m %lld "
+		     "e %lld; join wait ms t %.1f m %.1f e %.1f; job failures %lld",
+		     scene.recordAheadJobsOn() ? "on" : "off", scene.recordAheadJobLists(), (long long)rc2.listWorker[kSceneListT],
+		     (long long)rc2.listWorker[kSceneListM], (long long)rc2.listWorker[kSceneListE], (long long)rc2.listAtJoin[kSceneListT],
+		     (long long)rc2.listAtJoin[kSceneListM], (long long)rc2.listAtJoin[kSceneListE], (long long)rc2.listHelped[kSceneListT],
+		     (long long)rc2.listHelped[kSceneListM], (long long)rc2.listHelped[kSceneListE], rc2.listJoinWaitMs[kSceneListT],
+		     rc2.listJoinWaitMs[kSceneListM], rc2.listJoinWaitMs[kSceneListE], (long long)rc2.jobFailures);
 	}
 	if(mismatches)
 		return Fail(kReplayFailed, std::to_string(mismatches) + " recorded frame flag(s) the replay did not reproduce (MISMATCH lines above)" +

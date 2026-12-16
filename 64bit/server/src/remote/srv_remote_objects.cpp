@@ -10,6 +10,7 @@
 #include "srv_remote_feed.h"   // issue 3303: the renderer's event feed
 #include "feed/srv_feed.h"
 #include "render/srv_minimap.h"   // ticket 5207: the minimap's dot calls
+#include "srv_remote_sync.h"      // ticket 5438: the sync check sends
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include <map>
@@ -175,6 +176,36 @@ namespace
 			vpipc::Reader r;
 			if(SrvRt::End(ch, kM_ICvEngineUtility4_GameplayUnitMoved, r))
 				SrvRt::DecodeCheck(kM_ICvEngineUtility4_GameplayUnitMoved, r);
+		}
+
+		// Ticket 5438 (epic 5393 T7a): the DLL's four sync check sends (srv_remote_sync.h). With server.cfg mp_sync_send=1
+		// they cross to the EXE's own send; off (the default) the generated loud default, as before.
+		void sendUnitSyncCheck(PlayerTypes p, int id, FMemoryStream& s, const SrvRemoteSync::CallStacks& cs) const override
+		{
+			if(!SrvRemoteSync::Send(SrvRemoteSync::kUnit, m_h, p, id, 0, s, cs))
+				RemoteGen_ICvEngineUtility4::sendUnitSyncCheck(p, id, s, cs);
+		}
+		void sendPlotSyncCheck(PlayerTypes p, short x, short y, FMemoryStream& s, const SrvRemoteSync::CallStacks& cs) const override
+		{
+			if(!SrvRemoteSync::Send(SrvRemoteSync::kPlot, m_h, p, x, y, s, cs))
+				RemoteGen_ICvEngineUtility4::sendPlotSyncCheck(p, x, y, s, cs);
+		}
+		void sendCitySyncCheck(PlayerTypes p, int id, FMemoryStream& s, const SrvRemoteSync::CallStacks& cs) const override
+		{
+			if(!SrvRemoteSync::Send(SrvRemoteSync::kCity, m_h, p, id, 0, s, cs))
+				RemoteGen_ICvEngineUtility4::sendCitySyncCheck(p, id, s, cs);
+		}
+		void sendPlayerSyncCheck(PlayerTypes p, FMemoryStream& s, const SrvRemoteSync::CallStacks& cs) const override
+		{
+			if(!SrvRemoteSync::Send(SrvRemoteSync::kPlayer, m_h, p, 0, 0, s, cs))
+				RemoteGen_ICvEngineUtility4::sendPlayerSyncCheck(p, s, cs);
+		}
+		// Ticket 5438, test only: VP_SERVER_TEST_SYNC_SEND's sends, in the DLL's Destroy of the old engine utility
+		// (SetDLLIFace(NULL)); nothing without the variable (srv_remote_sync.h MaybeTest).
+		void DLLCALL Destroy() override
+		{
+			SrvRemoteSync::MaybeTest(this, m_h);
+			RemoteGen_ICvEngineUtility4::Destroy();
 		}
 
 		// Issue 3303 (epic 3300): the renderer's event feed. Each override hands the notification to the feed

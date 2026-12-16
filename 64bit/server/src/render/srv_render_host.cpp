@@ -85,6 +85,9 @@ bool g_preventDriverThreading = false;
 bool g_testD3dDebug = false;
 bool g_testRecordAheadAlways = false;
 bool g_testRecordAheadEndOnly = false;   // ticket 0753 (TEST): render_test_record_ahead_end_only = 1: step 1 alone
+// ticket 5554 (TEST ONLY): render_test_record_ahead_jobs_lists = 1..7: with render_record_ahead_jobs on, which lists are frame
+// jobs (bit 1 T, 2 M, 4 E); 0 = absent = all three (SceneOptions::recordAheadJobsLists). Parsed beside the two above
+int g_testRecordAheadJobsLists = 0;
 // ticket 5167 (K55), TEST ONLY, ring sink with CPU sync: render_test_cpu_wait_fail_at = N: the sink's N-th CPU-sync wait
 // reports its timeout at once (the frame is abandoned, as a GPU past the wait's limit); render_test_cpu_wait_slow_at = N
 // with render_test_cpu_wait_slow_ms = MS (default 2500): that wait's GPU counts as busy for MS ms (a slow GPU; the wait's
@@ -938,6 +941,8 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.recordAhead = c.recordAhead;          // ticket 0753 (J3)
 	o.recordAheadAlways = g_testRecordAheadAlways;   // ticket 0753 (TEST ONLY)
 	o.recordAheadEndOnly = g_testRecordAheadEndOnly;
+	o.recordAheadJobs = c.recordAheadJobs;            // ticket 5554 (design 3 step 1)
+	o.recordAheadJobsLists = g_testRecordAheadJobsLists;   // ticket 5554 (TEST ONLY)
 	o.models.exe = c.exe;
 	o.forestIdsWaitMs = g_forestIdsWaitMs;
 	o.forestSeed = g_forestSeed;
@@ -1164,6 +1169,10 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	// only: a replay draws the held buffers of the bundle's model_geom member (the kept ones are held, so they are in it)
 	if(g_models.cities)
 		m["render_models_geom_keep_mb"] = std::to_string(g_models.geomKeepMb);
+	// ticket 5512 (rule A): only when on, so a bundle without it keeps the keys it had. A record only so far: the player
+	// (sceneshot) does not read it yet, so such a bundle replays with the wonders where the game put them
+	if(g_models.cities && g_models.wonderPlacement)
+		m["render_wonder_placement"] = "1";
 	m["render_forest"] = std::to_string(g_forest);   // ticket 0495 (format version 8); the recorder sets it again at the span
 	// ticket 5243: the decals made ahead, so that the player makes a record's decal when it changes as the live side did
 	// (absent = 0 in the player: the bundles recorded before 5243)
@@ -1208,6 +1217,9 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	// ticket 0753 (J3): record ahead as keyed (auto | 0 | 1; the player resolves auto on its own device). Not a renderer
 	// input either: the same calls in the same order (rule A with off, on and on + jitter)
 	m["render_record_ahead"] = c.recordAhead < 0 ? "auto" : c.recordAhead ? "1" : "0";
+	// ticket 5554: the lists as frame jobs as keyed (auto | 0 | 1). Not a renderer input either (A1: the same calls in the
+	// same lists; rule A in four arms)
+	m["render_record_ahead_jobs"] = c.recordAheadJobs < 0 ? "auto" : c.recordAheadJobs ? "1" : "0";
 	return m;
 }
 
@@ -1746,6 +1758,17 @@ void PassRoll(Host& h, int64_t now)
 				RLog("pass long: busy_ms=%.1f top=%s top_ms=%.1f frame=%lld wake_ms=%.2f qpc0=%lld qpc1=%lld |%s", QpcToMs(busy),
 				     vppacing::kStageNames[top], QpcToMs(h.pass.t[top]), (long long)h.passFrameId, h.passWakeMs, (long long)h.pass.start,
 				     (long long)(h.pass.start + busy), parts);
+				// ticket 5538: where the models stage went (its two marks: beginFrame, drawScene; the reflection's models are
+				// in the water stage), whenever the long pass drew a frame with the model module
+				if(h.pass.t[vppacing::kStModels])
+				{
+					const double modelsMs = QpcToMs(h.pass.t[vppacing::kStModels]);
+					char ms[512];
+					h.scene.modelsFrameSplitText(modelsMs, ms, sizeof(ms));
+					if(ms[0])
+						RLog("models split: frame=%lld models_ms=%.2f qpc0=%lld |%s", (long long)h.passFrameId, modelsMs,
+						     (long long)h.pass.start, ms);
+				}
 				// ticket 5226: where a long polls or prepare stage went (the scene's steps, the fatal steps, the minimap)
 				const double pollsMs = QpcToMs(h.pass.t[vppacing::kStPolls] + h.pass.t[vppacing::kStPrepare]);
 				if(pollsMs >= 4.0)
@@ -1761,9 +1784,11 @@ void PassRoll(Host& h, int64_t now)
 						if(ps[i] >= 0.05)
 							n += _snprintf_s(split + n, sizeof(split) - n, _TRUNCATE, " %s=%.2f", Scene::pollPartName(i), ps[i]);
 					}
-					RLog("polls split: frame=%lld polls_ms=%.2f qpc0=%lld | scene=%.2f fatal_steps=%.2f minimap=%.2f |%s",
+					char models[320];   // the model module's parts (5226 step 1): " models: polls= ms= reader= accepts= ..."
+					h.scene.modelsPollSplitText(models, sizeof(models));
+					RLog("polls split: frame=%lld polls_ms=%.2f qpc0=%lld | scene=%.2f fatal_steps=%.2f minimap=%.2f |%s%s%s",
 					     (long long)h.passFrameId, pollsMs, (long long)h.pass.start, scene, (std::max)(0.0, h.pollSceneMs - scene),
-					     h.pollMinimapMs, split);
+					     h.pollMinimapMs, split, models[0] ? " |" : "", models);
 				}
 			}
 			else
@@ -3100,6 +3125,13 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	if(!flag("render_test_d3d_debug", g_testD3dDebug) || !flag("render_test_record_ahead_always", g_testRecordAheadAlways) ||
 	   !flag("render_test_record_ahead_end_only", g_testRecordAheadEndOnly))
 		return false;
+	g_testRecordAheadJobsLists = 0;   // ticket 5554 (TEST ONLY): 1..7, absent = all three
+	if(!(v = get("render_test_record_ahead_jobs_lists")).empty())
+	{
+		if(v.size() != 1 || v[0] < '1' || v[0] > '7')
+			return bad("render_test_record_ahead_jobs_lists", v, "1..7 (bit 1 T, 2 M, 4 E)");
+		g_testRecordAheadJobsLists = v[0] - '0';
+	}
 	// issue 3607: render_water = 1 (default: the water module, the flat placeholder as the fallback when the tap or the
 	// module is missing) | placeholder (the flat plane only) | 0 (no water); render_water_freeze = 0 | 1 (diagnostics: the
 	// water clock held at the tapped values)
@@ -3303,6 +3335,16 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		if(v != "1" && v != "0")
 			return bad("render_test_models_draw_all", v, "0 or 1");
 		g_models.drawAll = v == "1";
+	}
+	// ticket 5512: [Extras] WonderPlacement (a visual addition, default 0; EnableVisualAdditions = 1 and its own line), acting
+	// only with render_cities=1 (Scene::configureModels says so once otherwise); render_wonder_placement (0 | 1) overrides it
+	// (a test key, and the bundle's record)
+	g_models.wonderPlacement = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kWonderPlacement).on;
+	if(!(v = get("render_wonder_placement")).empty())
+	{
+		if(v != "1" && v != "0")
+			return bad("render_wonder_placement", v, "0 or 1");
+		g_models.wonderPlacement = v == "1";
 	}
 	// ticket 0789 (D269, D255): the model store, VP64Options.ini [Renderer] ModelStore (default 1); render_models_store
 	// (0 | 1) overrides it (a test switch); render_models_store_refute (1..16, R3's complete taps) and
@@ -4139,6 +4181,16 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 			c.recordAhead = v == "1" ? 1 : 0;
 		else
 			return bad("render_record_ahead", v, "auto, 0 or 1");
+	}
+	// ticket 5554 (design 3 step 1): the lists as frame jobs (absent = auto, which is off in this ticket)
+	if(!(v = get("render_record_ahead_jobs")).empty())
+	{
+		if(v == "auto")
+			c.recordAheadJobs = -1;
+		else if(v == "0" || v == "1")
+			c.recordAheadJobs = v == "1" ? 1 : 0;
+		else
+			return bad("render_record_ahead_jobs", v, "auto, 0 or 1");
 	}
 	if(!(v = get("render_test_bake_fail")).empty())
 	{

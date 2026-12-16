@@ -590,6 +590,16 @@ public:
 			say("LOUD: units: TEST ENV C5_RENDER_UNITS_FIGHT_FOG=0: the fog filter hides a unit a running fight or an open walk "
 			    "names on a plot the active team does not see (ticket 5138's off arm, the filter as before 5138)");
 		}
+		// ticket 5137, TEST ONLY: the OFF arm of the fight's end of a teleport hold (C5_RENDER_UNITS_FIGHT_HOLD_END=0: main's
+		// rule, the fight laid out from the held root)
+		v[0] = 0;
+		if(GetEnvironmentVariableA("C5_RENDER_UNITS_FIGHT_HOLD_END", v, sizeof(v)) && v[0] == '0')
+		{
+			m_opt.fightEndsTeleportHold = false;
+			say("LOUD: units: TEST ENV C5_RENDER_UNITS_FIGHT_HOLD_END=0: a combat naming a unit a teleport holds leaves the hold "
+			    "at the held root (ticket 5137's off arm, the rule before 5137)");
+		}
+		m_core.setFightEndsTeleportHold(m_opt.fightEndsTeleportHold);   // ticket 5137
 	}
 	~UnitsHost() override
 	{
@@ -617,6 +627,9 @@ public:
 		if(m_trig && m_trig->particles())   // ticket 4790: the particles' GPU objects go with the device (made at the next draw)
 			m_trig->particles()->setDevice(dev);
 		m_particlesFailed = false;
+		if(m_trig && m_trig->extraParticles())   // ticket 4989: the extras' particles the same way
+			m_trig->extraParticles()->setDevice(dev);
+		m_xParticlesFailed = false;
 		if(m_openRun)
 			m_openRun->cancel = true;   // ticket 0704: a worker's open on the old device ends early; openDraw drops it and starts again
 		m_dev = dev;
@@ -1217,6 +1230,7 @@ private:
 	}
 	void drawParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
 	                   uint32_t h, const UnitsCamera& cam) override;
+	bool extraParticles() const override { return m_extras && m_extras->wantsParticles(); }   // ticket 4989
 	bool m_particlesOpened = false, m_particlesFailed = false;
 	// 4790 stage 4 (W286, the first live look's draws 0): drawScene clears m_frameBegun (its plans are used once), so the
 	// particles' gate is this flag instead: set by drawScene on a frame it began, taken (cleared) by drawParticles
@@ -1224,6 +1238,23 @@ private:
 	// 4790 stage 4 (W284): drawParticles calls that reached the scene's draw, and those that returned early with live
 	// instances (no device or no units frame drawn since the last call); read by the counters line on the body's thread
 	std::atomic<uint64_t> m_particleDrawCalls{0}, m_particleDrawSkipped{0};
+	// ticket 4989 (AircraftDamageSmoke): the unit extras' particle instances in the trigger stream's extras scene: one per
+	// smoking unit (BuiltFrame::smoke), started, moved to its drawn figure each built frame, stopped when the unit no longer
+	// smokes or is not drawn (its particles die out); the scene's Fork programs opened at its first draw, a failure said
+	// once (LOUD) and the extras' particles off for the load
+	struct SmokeInstance
+	{
+		uint32_t handle = 0;
+	};
+	std::map<int64_t, SmokeInstance> m_smoke;
+	uint32_t m_smokeNextHandle = 1;
+	bool m_xParticlesOpened = false, m_xParticlesFailed = false;
+	uint64_t m_smokeStarts = 0, m_smokeMoves = 0, m_smokeStops = 0, m_smokeRefused = 0, m_smokeNoFigure = 0;
+	double m_smokeLineMs = -1;
+	uint64_t m_smokeLineSum = 0;
+	void smokeFrame(double t);
+	void drawExtraParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
+	                        uint32_t h, const UnitsCamera& cam, bool unitsFrame);
 
 	uint64_t m_maskDraws = 0;   // ticket 4785: mask-pass draw() calls that returned Ok
 	bool m_testOffsetSaid = false;   // ticket 4785: render_test_units_offset said once
@@ -1648,6 +1679,11 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 		if(airCap)
 			say("units: air fight cap (4988): " + std::to_string(airCap) + " s");
 		m_trig.reset();   // ticket 4722: the trigger stream on this database (a new generation: the shell ends the old owners)
+		m_smoke.clear();   // ticket 4989: the extras' particle instances went with the old stream
+		m_xParticlesOpened = m_xParticlesFailed = false;
+		if(m_extras && m_extras->wantsParticles() && m_opt.triggerSection.empty() && m_opt.triggerLog.empty())
+			say("LOUD: units: extras particles (4989): no trigger stream (ServerCombat = 0): " +
+			    std::string(m_extras->particleEffect() ? m_extras->particleEffect() : "the effect") + " is not drawn");
 		if(!m_opt.triggerSection.empty() || !m_opt.triggerLog.empty())
 		{
 			srveffects::TriggerStreamConfig tc;
@@ -1669,6 +1705,8 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 			tc.props = m_opt.props;                                   // ticket 0795 (fallback B)
 			tc.modelEffects = m_opt.modelEffects;                     // ticket 4791 (render_model_effects, default 0)
 			tc.particles = m_opt.particles;                           // ticket 4790 (render_particles, default 0)
+			if(m_extras && m_extras->wantsParticles() && m_extras->particleEffect())   // ticket 4989: an extra's own particles
+				tc.extraParticleEffect = m_extras->particleEffect();
 			m_trig.reset(new srveffects::TriggerStream());
 			if(m_trig->open(tc, *m_env->db, why))
 			{
@@ -1699,6 +1737,11 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 					                        : "LOUD: units: render_particles=1 but no particle is drawn: " + m_trig->particlesWhy());
 					handParticleFog();
 				}
+				if(!tc.extraParticleEffect.empty())   // ticket 4989: once per load
+					say(m_trig->extraParticles()
+					        ? "units: extras particles (4989): on, " + tc.extraParticleEffect + " drawn by the server"
+					        : "LOUD: units: extras particles (4989): " + tc.extraParticleEffect +
+					              " is not drawn: " + m_trig->extraParticlesWhy());
 			}
 			else
 			{
@@ -2161,7 +2204,7 @@ bool UnitsHost::beginHead(const UnitsCamera& cam, const c5r::heightfield::Height
 	m_frameBegun = false;
 	m_frameOk = true;
 	m_bodyT = cam.nowMs >= 0 ? cam.nowMs : now();   // R1: the one clock value of the begin, read here
-	m_core.noteFrame(cam.frameId);   // issue 4755: every frame stamps (F9's clock), also one not built (unitfeed builds each)
+	m_core.noteFrame(cam.frameId, m_bodyT);   // issue 4755: every frame stamps (F9's clock, ticket 5150: in time), also one not built (unitfeed builds each)
 	if(m_failed || !m_passed || !m_core.haveDatabase())
 	{
 		m_notReadyFrames++;
@@ -2263,6 +2306,11 @@ void UnitsHost::beginBody(std::vector<std::string>* lines)
 	}
 	if(m_trig)   // ticket 4791: the model effects' ages by this frame's clock (nothing while render_model_effects is 0)
 		m_trig->modelEffectsFrame(t);
+	if(m_trig && m_trig->extraParticles())   // ticket 4989: the extras' smoke at this frame's figures, then its tick
+	{
+		smokeFrame(t);
+		m_trig->extraParticlesFrame(t);
+	}
 	std::vector<std::string> particleLines;   // ticket 4790 stage 4: the counters line (empty: no heap)
 	if(m_trig && m_opt.particles)   // ticket 4790: the particles by this frame's clock (nothing while render_particles is 0)
 		m_trig->particlesFrame(t, &particleLines);
@@ -2526,6 +2574,7 @@ void UnitsHost::drawParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* 
 	// W286: the units' frame of this draw (drawScene set it; m_frameBegun is already false here), taken once
 	const bool unitsFrame = m_particleFrame;
 	m_particleFrame = false;
+	drawExtraParticles(ctx, rtv, dsv, w, h, cam, unitsFrame);   // ticket 4989 (nothing without the extras' scene)
 	srveffects::SrvParticleScene* p = m_trig ? m_trig->particles() : nullptr;
 	if(p)   // W287: the ended instances' TEST ONLY lines (render_particles is a TEST ONLY key), said before any return
 		for(const std::string& l : p->takeTraceLines())
@@ -2562,6 +2611,212 @@ void UnitsHost::drawParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* 
 	{
 		say("LOUD: units: particles (4790) draw failed, the route is off for this load: " + s.str());
 		m_particlesFailed = true;
+	}
+}
+
+// Ticket 4989 (AircraftDamageSmoke; research/05 extras-units.md 4989): the smoking units' instances in the trigger stream's
+// extras particle scene, at their drawn figure: the first living figure's placement, turned, scaled and lifted as
+// ApplyUnitXforms moves the unit's bones (an extra's flight); a unit a fight holds at its fight pose (FightGeometry::figure:
+// the ground, the member's ZOffset and the flight's height). The record's scale is the member's Scale, as a trigger effect's
+// (TriggerEmitter::effect). A unit not drawn in any wrap copy this frame (culled, fogged, not prepared) stops smoking; its
+// particles die out. A refused start is said once (LOUD) and the extras' particles are off for the load (D118).
+void UnitsHost::smokeFrame(double t)
+{
+	srveffects::SrvParticleScene* x = m_trig ? m_trig->extraParticles() : nullptr;
+	const char* fx = m_extras ? m_extras->particleEffect() : nullptr;
+	if(!x)
+		return;
+	struct Want
+	{
+		c5r::effects::M4 world;
+		float scale = 1;
+	};
+	std::map<int64_t, Want> want;
+	if(fx && !m_xParticlesFailed && !m_built.smoke.empty())
+	{
+		const std::set<int64_t> keys(m_built.smoke.begin(), m_built.smoke.end());
+		srveffects::FightGeometry* geo = m_trig->geometry();
+		static const int kCopyOrder[3] = {1, 0, 2};   // the middle copy first; every copy's plan is in base coordinates
+		for(int c : kCopyOrder)
+			for(const cu::UnitPlan& up : m_plans[c].units)
+			{
+				const int64_t key = UnitKeyOf(up.player, up.id);
+				if(!keys.count(key) || want.count(key))
+					continue;
+				if(!up.status.ok() || up.placement.placed.empty())
+				{
+					++m_smokeNoFigure;
+					continue;
+				}
+				const cu::FigurePlacement& f0 = up.placement.placed.front();
+				float pos[3] = {f0.x, f0.y, f0.z};
+				float yaw = f0.yaw, scale = 1;
+				if(up.art)
+				{
+					uint32_t fig = 0;   // the member of figure f0.figure (members in order, each `count` figures)
+					for(const cu::MemberArt& m : up.art->members)
+					{
+						const uint32_t n = m.count > 0 ? (uint32_t)m.count : 0u;
+						if((uint32_t)f0.figure < fig + n)
+						{
+							if(std::isfinite(m.scale) && m.scale > 0)
+								scale = m.scale;
+							break;
+						}
+						fig += n;
+					}
+				}
+				if(m_core.heldInFight(up.player, up.id))
+				{
+					float fp[3];
+					if(!geo || !geo->figure(up.player, up.id, f0.figure, fp))
+					{
+						++m_smokeNoFigure;
+						continue;
+					}
+					pos[0] = fp[0];
+					pos[1] = fp[1];
+					pos[2] = fp[2];
+				}
+				else
+				{
+					auto xi = m_built.xforms.find(key);
+					if(xi != m_built.xforms.end())   // ApplyUnitXforms' map of the figure's origin
+					{
+						const UnitXform& xf = xi->second;
+						double zs = 0;
+						for(const cu::FigurePlacement& f : up.placement.placed)
+							zs += f.z;
+						const float P[3] = {up.placement.rootX, up.placement.rootY, (float)(zs / (double)up.placement.placed.size())};
+						const float d = xf.heading ? xf.yaw - up.placement.yaw : 0.0f, s = xf.scale;
+						const float cd = std::cos(d), sd = std::sin(d);
+						const float vx = pos[0] - P[0], vy = pos[1] - P[1], vz = pos[2] - P[2];
+						pos[0] = P[0] + s * (cd * vx - sd * vy);
+						pos[1] = P[1] + s * (sd * vx + cd * vy);
+						pos[2] = P[2] + s * vz + xf.lift;
+						yaw += d;
+					}
+				}
+				if(!std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2]) || !std::isfinite(yaw))
+				{
+					++m_smokeNoFigure;
+					continue;
+				}
+				Want& wv = want[key];
+				const float cy = std::cos(yaw), sy = std::sin(yaw);
+				float* m = wv.world.m;   // row vectors: x, y, z axes, then the translation
+				m[0] = cy, m[1] = sy, m[2] = 0, m[3] = 0;
+				m[4] = -sy, m[5] = cy, m[6] = 0, m[7] = 0;
+				m[8] = 0, m[9] = 0, m[10] = 1, m[11] = 0;
+				m[12] = pos[0], m[13] = pos[1], m[14] = pos[2], m[15] = 1;
+				wv.scale = scale;
+			}
+	}
+	for(auto it = m_smoke.begin(); it != m_smoke.end();)   // no longer smoking or not drawn: the emission stops
+	{
+		if(want.count(it->first))
+		{
+			++it;
+			continue;
+		}
+		x->stop(it->second.handle);
+		++m_smokeStops;
+		it = m_smoke.erase(it);
+	}
+	using R = c5r::effects::ParticleEffectSet::Result;
+	for(const auto& wv : want)
+	{
+		auto it = m_smoke.find(wv.first);
+		if(it != m_smoke.end())
+		{
+			x->move(it->second.handle, wv.second.world, c5r::effects::PlotSight::Visible);   // drawn, so seen
+			++m_smokeMoves;
+			continue;
+		}
+		c5r::effects::ParticleEffectStart s;
+		s.handle = m_smokeNextHandle++;
+		if(!s.handle)
+			s.handle = m_smokeNextHandle++;
+		s.effect = fx;
+		s.world = wv.second.world;
+		s.scale = wv.second.scale;
+		s.lasting = true;   // emits until the unit stops smoking
+		s.sight = c5r::effects::PlotSight::Visible;
+		s.seed = (uint64_t)wv.first * 2654435761ull + s.handle;
+		const R r = x->start(s);
+		if(r == R::Started || r == R::Extended)
+		{
+			m_smoke[wv.first].handle = s.handle;
+			++m_smokeStarts;
+			continue;
+		}
+		++m_smokeRefused;
+		say(std::string("LOUD: units: extras particles (4989): ") + fx + " not started (" +
+		    (r == R::NoArt ? "no art" : r == R::Hidden ? "hidden" : "refused") + "): the extras' particles are off for this load");
+		m_xParticlesFailed = true;
+		for(auto& kv : m_smoke)
+			x->stop(kv.second.handle);
+		m_smoke.clear();
+		break;
+	}
+	// the counters line: at most every 10 s, and only when the set of smoking units changed (a start, a stop, a refusal, a
+	// unit with no figure): moves, draws and quads grow every frame while anything smokes and are printed, never a cause
+	// (lead-0042 #36449 (1): a player option, no line every 10 s in play)
+	const srveffects::ParticleSceneCounters& k = x->counters();
+	// the signature: the event counters only (each only grows); with the set's size in it a stop (size -1, stops +1) summed to
+	// the same value and its line never came (live look 2026-12-09)
+	const uint64_t sum = m_smokeStarts + m_smokeStops + m_smokeRefused + m_smokeNoFigure;
+	if(sum == m_smokeLineSum || (m_smokeLineMs >= 0 && t - m_smokeLineMs < 10000.0))
+		return;
+	m_smokeLineSum = sum;
+	m_smokeLineMs = t;
+	char b[400];
+	snprintf(b, sizeof(b),
+	         "units: extras particles (4989): smoking %zu, starts %llu, moves %llu, stops %llu, refused %llu, no figure %llu, "
+	         "draws %llu, quads %llu, live %zu",
+	         m_smoke.size(), (unsigned long long)m_smokeStarts, (unsigned long long)m_smokeMoves,
+	         (unsigned long long)m_smokeStops, (unsigned long long)m_smokeRefused, (unsigned long long)m_smokeNoFigure,
+	         (unsigned long long)k.draws, (unsigned long long)k.quads, x->set().instances().size());
+	say(b);
+}
+
+void UnitsHost::drawExtraParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv,
+                                   uint32_t w, uint32_t h, const UnitsCamera& cam, bool unitsFrame)
+{
+	srveffects::SrvParticleScene* x = m_trig ? m_trig->extraParticles() : nullptr;
+	if(!x)
+		return;
+	if(m_opt.particles)   // the per-instance TEST ONLY lines only under the TEST ONLY key render_particles
+		for(const std::string& l : x->takeTraceLines())
+			say("units: extras particles (4989) TEST ONLY: " + l);
+	else
+		x->takeTraceLines();
+	if(m_xParticlesFailed || x->set().instances().empty() || !m_dev || !unitsFrame)
+		return;
+	if(!m_xParticlesOpened)
+	{
+		std::string why;
+		if(!x->open(m_env->exe, &why))
+		{
+			say("LOUD: units: extras particles (4989) not drawn, off for this load: " + why);
+			m_xParticlesFailed = true;
+			return;
+		}
+		m_xParticlesOpened = true;
+	}
+	x->setDevice(m_dev);
+	srveffects::ParticleCamera pc;
+	memcpy(pc.view, cam.view, sizeof(pc.view));
+	memcpy(pc.proj, cam.proj, sizeof(pc.proj));
+	pc.wrapPeriod = cam.wrapPeriod;
+	ctx->HSSetShader(nullptr, nullptr, 0);
+	ctx->DSSetShader(nullptr, nullptr, 0);
+	ctx->GSSetShader(nullptr, nullptr, 0);
+	const c5r::Status s = x->draw(ctx, rtv, dsv, w, h, pc);
+	if(!s.ok())
+	{
+		say("LOUD: units: extras particles (4989) draw failed, off for this load: " + s.str());
+		m_xParticlesFailed = true;
 	}
 }
 

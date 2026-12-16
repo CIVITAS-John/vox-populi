@@ -36,17 +36,15 @@ TOLERANCE_NOTE = "tolerance %s (%s; the MC's standing tolerance is %s, MC #1403,
 # Dated gap notes of single recordings whose expectation a merged change moved (the MC's choice, 5176, 2026-12-04): keyed on
 # the bundle's exact folder name, so a re-recorded bundle (another name) is never hidden. Every dumped frame before
 # from_frame is still checked (tolerance, depth); the bundle is then reported xfailed with the note, never a pass or a
-# skip. The re-record follow-up removes its entry.
+# skip. The re-record follow-up removes its entry. An entry with "all_frames": True (5461's HUGE_0350 case) has from_frame
+# = the first dumped frame and no frame before it; every other check stays.
 KNOWN_GAPS = {
-    "C5H-0742-OVERTAKE_0009_20261204-055050_workstation": {
-        "from_frame": 1547, "ticket": "5262", "date": "2026-12-06",
-        "why": "recorded with main 648154465's server before 5237 (53f7de42e): a walk's figures now stop when the EXE's root "
-               "stops (UnitsCore::setWalkStops, default on), not at the later arrival record, so the replayed figures stand "
-               "earlier from frame 1547",
-        "proof": "b598aaf2a's sceneshot passes 9/9; 53f7de42e's and main e40665035's differ from frame 1547 with identical "
-                 "COMPARE lines; main with m_walkStops = false passes 9/9 (server/evidence/5262/results.txt)",
-        "remove": "the re-record ticket (filed by the MC when workstation launches resume, 5229) records the bundle again "
-                  "with a server carrying 5237 and removes this entry"},
+    # 5186's C5H-0742-OVERTAKE_0009_20261209-174350_workstation entry (from frame 1508) was removed by 5486 (2026-12-11):
+    # the bundle was recorded again on main c7c177b65 (C5H-0742-OVERTAKE_0009_20261211-123354_workstation, 9/9 byte-equal).
+    # 5461's C5H-0301-HUGE_0350_20261122-124422_workstation entry ("all_frames") was removed by 5492 (2026-12-11): the
+    # bundle was recorded again on main c7c177b65 (C5H-0301-HUGE_0350_20261211-122643_workstation, 8/8 byte-equal).
+    # 5391's C5H-0742-OVERTAKE_0009_20261211-123354_workstation entry (from frame 1466) was removed by 5505 (2026-12-12):
+    # the bundle was recorded again on main 9a06e41b6 (C5H-0742-OVERTAKE_0009_20261212-045153_workstation).
 }
 
 
@@ -93,7 +91,12 @@ def test_offline_equals_live(bundle, tmp_path):
         shots = {s["frame_id"]: s for s in res["shots"]}
         assert sorted(shots) == sorted(dumped), res
         before = [f for f in dumped if f < start]
-        assert before, "the gap note's from_frame %d leaves no frame checked" % start
+        # 'all_frames': True (5461's HUGE_0350 case, 5186, 2026-12-11): the change moves the recording from its first
+        # dumped frame, so from_frame must be that frame and no frame before it is left to check; for that entry only.
+        if gap.get("all_frames"):
+            assert start == min(dumped), "an all_frames entry's from_frame %d must be the first dumped frame %d" % (start, min(dumped))
+        else:
+            assert before, "the gap note's from_frame %d leaves no frame checked" % start
         assert all("depth EQUAL" in compares[f] for f in before), out
         assert all(shots[f]["compared"] and shots[f]["within_tolerance"] and shots[f]["depth_equal"] for f in before), res
         moved = [f for f in dumped if f >= start and not (shots[f]["within_tolerance"] and shots[f]["depth_equal"])]

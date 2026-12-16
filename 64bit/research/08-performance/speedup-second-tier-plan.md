@@ -2159,3 +2159,836 @@ fill of the new route skipped and every n-th live node treated as dead (the iden
   (`NewCustomModOptions.xml`:863), so in this mod set the guard is off only for air units. A mod that turns any of the
   named options on runs the stock code (not tested).
 
+
+## 14. The open list (ticket 5329: an exact faster open list for the path finder; idea, p1)
+
+Written by impl-5329 (epic 0562, account B), 2026-12-08 from 17:4x EST. Evidence and every command:
+`perf/evidence/0562/5329/` (`STATE-5329.md` lists them). Marks as in section 0. Line numbers are the fork's physical
+lines at P14's `d9756e73e` unless named. (Replaces the 3.9 note's premise that the pop order "depends on the heap's
+internal positions": it does not, 14.2.)
+
+### 14.1 Base, branch and files `[C]`
+
+Fork branch `perf/speed-openlist` on **`d9756e73e`** (`perf/speed-p14`: P14 on P6 `8c7dbbf06` on P5 `d627ef1f6` on TRADE
+`1ae1b885f` on `bc9f5dde3`); fork clone `C:/c5-64bit-work/5329/fork` (handle identity). Files: `CvAStar.cpp`,
+`CvAStar.h` only. Base arm = the seven markers, the TRADE set, `VP64_SPEED_P5`, `VP64_SPEED_P6`, `VP64_SPEED_P14`.
+Beta 8's pin batch (impl-5381a's local `x64-0.1b8-pins-h1` `077dc9808`) carries fresh P5/P6/P14 commits and upstream
+#13702 and `ff6b1086f` in `CvAStar.cpp` (+257/-81 against `d9756e73e`), but its open-list code (`GetBest`,
+`UpdateOpenNode`, `SiftUpOpenNode`, `SiftDownOpenNode`, `AddToOpen`, `PrNodeIsBetter`) is identical and no hunk
+writes a key field (`b8diff_5329.sh`, 2026-12-08).
+
+### 14.2 Why any correct queue is exact here `[C]` (accepted by lead-0562 #37008, 2026-12-08)
+
+- **The order is total.** `PrNodeIsBetter` (`CvAStarNode.h`:361-377) compares total cost, then heuristic, then Y, then
+  X, then the stop flag (upstream `2fa32cd4f`, "Make equal-cost pathfinding deterministic", 2026-09-27). Two distinct
+  nodes of one finder always differ in (X, Y, stop): one main node per plot (`m_ppaaNodes`), one stop node per plot
+  (`m_ppaaPartialMoveNodes`, X/Y set at `CvAStar.cpp`:3976-3977); `m_bIsStopNode` is false after `clear()`
+  (`CvAStarNode.cpp`:22) and its only writer is 4156 (true, just before `AddToOpen` at 4158).
+- **A node is open at most once.** `AddToOpen` runs for the start node (`ASNC_INITIALADD`), for an untouched node
+  (`ASNC_NEWADD`, `m_iTotalCost == -1`, 1093) and for a stop node in `AddStopNodeIfRequired`, at most once per
+  expansion (`bHaveStopNodeHere`) of a main node, which is popped once and never reopened (a closed node only gets
+  `UpdateDownstreamNodes`, 1082-1088); a stop node's own expansion returns at 4072 (`m_iMoves == 0`).
+- **Every key change of an open node is followed by `UpdateOpenNode` before any other heap step.** The only writers of
+  `m_iTotalCost` / `m_iKnownCost` / `m_iHeuristicCost` are `NodeAddedToPath` (2627-2636 two-layer, 2952-2961 step
+  finder) and the stop node's fill (4141-4152, not yet open). `NodeAddedToPath` reaches an open node only from 1077
+  (then `UpdateOpenNode` at 1078) and 1149 (then 1151-1152), and adds to the heap only for `INITIALADD` / `NEWADD`.
+  Costs only decrease. No package block (P5, P6, P14, TRADE, the markers) writes a key field.
+- **Nothing outside the heap reads positions:** `m_iOpenListIndex` and the order of `m_openNodes` are read only by
+  `GetBest`, `UpdateOpenNode`, `SiftUpOpenNode`, `SiftDownOpenNode`, `AddToOpen`, and `Reset` (317, clears every
+  entry, order-free).
+- Hence every `GetBest` returns the unique minimum of the open set, and the open set at each pop depends only on the
+  earlier pops: any correct priority queue with the same comparison pops exactly the same sequence (same
+  `m_closedNodes`, same `m_pBest`). There are no ties for the heap's positions to break.
+- **The binary-heap variant (fork `ae9ac61d4`, 2026-12-09, lead-0562 #37986) compares by PrNodeIsBetter's order
+  itself, as packed copies** `[C]`: `worse()` (`CvAStar.h`:164 at `ae9ac61d4`) compares `(uKey, uTail)`; `uKey` =
+  total cost then heuristic, `uTail` (`Tail()`, 76) = Y then X then the stop flag, each signed field with its sign bit
+  flipped, so the unsigned order of the pair is PrNodeIsBetter's order for every value of the five fields (T1 over
+  extreme costs, T1b over the whole 16-bit coordinate range, 0 failures; in the game the verify build checks every
+  compare against `PrNodeIsBetter` itself, `OL.cmp`). Both words are copies of the node's fields, written at the push
+  (`Heap2::push`, 115-116) and refreshed at every update (`Heap2::update`, 152-153), which `UpdateOpenNode`
+  (`CvAStar.cpp`:655) runs after every key write to an open node (third bullet); the tail's fields do not change while
+  a node is open (X, Y fixed per node; the stop flag set before `AddToOpen`, first bullet), and the verify build also
+  checks that both words of every compared entry equal the node's own (`OL.cmp`, flags 2, 4, 16, 32). So its pop
+  sequence is the stock one by the same argument.
+
+### 14.3 Share (step 1) `[L]` / `[I]`
+
+Census profile on `bc9f5dde3` (inline-expanded; `C:/c5-64bit-work/0562/inline/{G,L}-pgo/folded.txt`,
+`census_share.py`), 2026-12-08: **G** `SiftDownOpenNode` 7.07 % inclusive (self 4.08, `PrNodeIsBetter` 2.89 beneath;
+under `GetMultiplePaths` 4.63, `GetPlotsInReach` 1.94, `GetPath` 0.50), `SiftUpOpenNode` 0.56 (step finder's
+`AddToOpen` 0.48), `GetBest` self 0.16: the open list is **~7.8 % of G**. **L** `SiftDownOpenNode` 1.86 (self 1.22,
+compare 0.61), `SiftUpOpenNode` 0.50, `UpdateOpenNode` 0.06: **~2.4 % of L** `[L]`. P14's grade profiles (5326,
+`C:/c5-64bit-work/5326/tb-grade/out/profile/*-on-1`) are not inline-expanded: `FindPathWithCurrentConfiguration`'s self
+15.97 % G / 10.05 % L holds the heap. Scaled by the callers' inclusive shares to the P14 arm `[I]`: ~6.5 % G, ~2.3 % L.
+Removable by the candidate `[I]` (lead's condition 5: `[I]` until a PGO arm's sampled profile confirms it): 40-60 %
+of that, G ~2.5-4 %, L ~1-1.4 %, above the 0.3 % floor. **Correction 2026-12-09 (impl-5329, 4th run):** the replay of
+the game's recorded searches (14.7, T3) gives the built 4-ary heap no gain (heap-only 1.12 x the stock heap's time) and
+the binary heap with the tail in its entry 0.78 x `[I]`: about 22 % of the open list's time, so G ~1.4 %, L ~0.5 % if
+the replay's ratio held in the game (was "40-60 %, G ~2.5-4 %, L ~1-1.4 %").
+
+### 14.4 What was built `[C]` (fork `perf/speed-openlist` `1063dec25`, pushed 2026-12-08 21:4x EST after its five clean fast builds; was "local until its first clean build")
+
+`CvAStar.h` +238, `CvAStar.cpp` +244, every line an addition behind `VP64_SPEED_OPENLIST`; `linecheck55.py --base
+d9756e73e --define VP64_SPEED_OPENLIST` OK (8 + 2 blocks) and `--base 1ae1b885f --define
+VP64_SPEED_P5,VP64_SPEED_P6,VP64_SPEED_P14,VP64_SPEED_OPENLIST` OK (5 files). In the header, between the markers
+`VP64 OPENLIST HEAP BEGIN` / `END` (the offline harness compiles that text as it stands): `VP64OpenList::Entry`
+(16 bytes: `uKey`, the node), `Key()` (total cost and heuristic, each 32-bit value with its sign bit flipped, total in
+the high half: unsigned order = `PrNodeIsBetter`'s order on those two fields, for every 32-bit value; a
+`static_assert` holds the fields at 32 bits), `NodePos` (positions in `m_iOpenListIndex`), `NoCheck`, and
+`Heap4<TPos, TCheck>`: a 4-ary min-heap (children of i at 4i+1..4i+4) whose compare is the packed keys, and
+`PrNodeIsBetter` on the nodes only when the keys are equal; `push`, `pop` (last entry sifted down from the root),
+`update` (key refreshed from the node, sift up, else sift down, as the stock `UpdateOpenNode`). Member `m_vp64Open` of
+`CvAStar`. In `CvAStar.cpp`: `GetBest`, `UpdateOpenNode`, `AddToOpen` use the heap (the stock code is skipped);
+`Reset` clears the heap's nodes and the heap; `DeInit` clears it. `m_openNodes` stays declared and empty.
+
+**Replaced 2026-12-09 by the binary-heap variant, fork `ae9ac61d4` (on `1063dec25`, local until its fast builds pass;
+lead-0562 #37986, after 14.7's replay put the 4-ary heap at 1.12 x the stock heap):** `Heap2<TPos, TCheck>` replaces
+`Heap4` (not kept beside it): a binary min-heap (children of i at 2i+1, 2i+2: the stock heap's shape, and in the
+replay exactly the stock heap's number of compares) of 24-byte entries `uKey`, `uTail`, the node (14.2's last bullet);
+`bestChild` is one compare. The verify build's `OL.cmp` also checks both entries' tails; the `OL.tail` row now counts
+the compares the packed tails decide (no node read). Everything else (defines, rows, members, the `.cpp` call sites) is
+unchanged. `linecheck55.py --base d9756e73e --define VP64_SPEED_OPENLIST` OK (8 + 2 blocks) and `--base 1ae1b885f
+--define VP64_SPEED_P5,VP64_SPEED_P6,VP64_SPEED_P14,VP64_SPEED_OPENLIST` OK (5 files). Builds: `gap4_5329.sh` into
+`C:/c5-64bit-work/5329/v2` (14.7). The 4-ary prototype's numbers above and in 14.7 stay as its record.
+
+### 14.5 Statics and globals added, with the two-thread answer `[C]` (lead's condition 4)
+
+- **Product build: none.** The heap storage is a member of each finder object (`m_vp64Open`, a `std::vector` of
+  16-byte entries); the rest are functions. The finder objects are the three of `CvGlobals` (`CvGlobals.cpp`:3549-3551):
+  `m_pathFinder` (the game-core thread's unit path finder), `m_interfacePathFinder` (the ui thread's: `GetPathFinder()`
+  picks by `IsGameCoreThread()`, 3691-3695) and `m_stepFinder` (one object for both threads, `GetStepFinder()`,
+  3697-3700). The heap lives exactly where the stock `m_openNodes` lives, in the same object, read and written by the
+  same calls, so the package adds no sharing: the ui thread's unit searches use their own object; the step finder's
+  sharing is the stock one, unchanged. Live across a Lua hook raise: the heap is live only inside one search, as
+  `m_openNodes` is. Memory: the product build fills `m_vp64Open` (16 bytes an entry, capacity kept between searches)
+  instead of `m_openNodes` (8 bytes an entry, now empty): +8 bytes per entry of each finder's largest open list
+  (some KB to tens of KB per finder `[I]`; the verify build's counts give the largest list, 14.7).
+- **Verify build** adds `VP64SpeedVerify.h`'s logger statics (as every package), a per-finder `VerifyCheck` and
+  `SidePos` (one int per node of the finder, 2 x columns x rows) inside `m_vp64Open`, and the read-only table of the
+  `OL.max.*` row names. **With `_MEASURE`**: `s_kVP64OLLock` (an SRW lock), `s_pVP64OLFile`, `s_iVP64OLBytes`,
+  `s_bVP64OLOpened`, shared by every finder and both threads and touched only under the lock, at a search's end
+  (`Reset` of the next search, no hook raise inside); each finder buffers its own search's records in its
+  `VerifyCheck`.
+
+### 14.6 Defines, counters, negative controls
+
+`VP64_SPEED_OPENLIST`; `_VERIFY` runs and plays the stock heap, the new heap runs beside it with its positions in the
+side table (the stock heap keeps `m_iOpenListIndex`) and is checked: `OL.pop` (every pop: the node the stock pop
+takes, compared before it), `OL.cmp` (every compare inside the new heap: the packed answer equals `PrNodeIsBetter`'s,
+and both entries' cached keys equal their nodes' current keys), `OL.distinct` (every compare: the two nodes are
+different objects and not equal under the order: the claim 14.2 rests on, lead's condition 2), `OL.size` (each
+search's end: both heaps hold as many nodes). Counts: `OL.push`, `OL.dec` (updates), `OL.keytie` (pops whose
+(total, heuristic) equals the runner-up's, lead's condition 1), `OL.tail` (compares the packed keys leave to the
+tail), `OL.max.le16` .. `OL.max.gt4096` (searches by their largest open list), `OL.search.unit` / `OL.search.other`
+(searches by cost function: coverage; there is no guard, every search uses the heap). `_MEASURE=<MB>` (verify only):
+every 16th search's operations (`'S'` search, `'P'` push, `'U'` update, `'O'` pop; node, total, heuristic; 16 bytes
+each) to `VP64OpenListOps-<pid>.bin` in `VP64_SPEED_DIR`, at most `<MB>` MB a process. `_SPOIL=n` (with verify): the
+n-th check of each checked row reported wrong. `_SPOIL_EVERY=n` (without verify): every n-th pop returns the runner-up
+(the root's best child is swapped to the root first; the best node rises back, the heap stays valid). Arms
+(`fastbuilds_5329.sh`): `p14` (base: markers, TRADE set, P5, P6, P14), `on`, `verify` (`_MEASURE=32`), `spoil`
+(`=1000`), `spoilevery` (`=1`).
+
+### 14.7 Checks (filled as they run)
+
+- **Offline harness `[C]`, 2026-12-08 17:5x-18:0x EST, workstation, under a minute each run**
+  (`perf/evidence/0562/5329/olharness/`, `build_run.py --fork C:/c5-64bit-work/5329/fork --out
+  C:/c5-64bit-work/5329/olh [--synth N] [recorded files]`; lead's condition 3): it compiles the header's heap block and
+  the fork's `PrNodeIsBetter` as they stand. T1: 921,600 ordered pairs of 960 nodes (totals and heuristics INT_MIN,
+  INT_MIN+1, -1e9, -65536, -1, 0, 1, 2, 119, 120, 65535, 65536, 1e9, INT_MAX-1, INT_MAX; ties on every field; both
+  stop flags): the packed compare equals `PrNodeIsBetter` on every pair, and no distinct pair compares equal. T2: 3,000
+  seeded random searches (INITIALADD first, pushes, stop nodes of popped plots with their plot's heuristic, cost
+  changes up and down at the root (60,495), at a leaf (61,150) and anywhere, pops, a final drain): 202,583 pops, each
+  the same node from the package heap, the stock algorithm and a brute-force minimum. **PASS, 0 failures in 2.1 M
+  checks.** T3 replays recorded files (none yet; see the verify job).
+- **Synthetic timing guide `[I]`, not game data** (2,000 A* searches on a 128 x 80 hex grid, half with a destination,
+  half reach-like with heuristic 0; open lists up to 405; workstation under load, 5-7 rounds): heap-only time of the
+  package heap 0.75-0.94 of the stock heap's (two runs), the tail decides 11.3 % of compares, 47.7 % of pops tie the
+  runner-up's key. Small, cache-resident lists favour the stock heap's pointer reads; the game's lists and the oldpc
+  pair decide. An experiment with the tail in a 24-byte entry (no node read in any compare): 0.84 (binary) and 0.90
+  (4-ary) in the same run; kept in the harness only.
+- **Fast builds `[C]`, workstation, 2026-12-08** (`fastbuilds_5329.sh`, fork `1063dec25`, pushed 21:4x as
+  `perf/speed-openlist`; every arm the 14 base defines, config fast, `perf/speedkit/kitbuild.py`, each repeatable: no
+  time stamp in any link input): syncheck PASS (12 one-file compiles); `p14` ce43d239..., `on` fec2272b..., `verify`
+  9f9f95db..., `spoil` 79f8a7b4..., `spoilevery` eb517d7e... (all rc 0, 110-135 s of kitbuild each on C:). Warning
+  compare (`warncmp.py`): every arm has the same 86 warning sites as `p14`. Trap seen: `p14` was built after main's
+  `deps/dll.lock` moved to beta 8's h2 pin, so its record says lock 22a12e2bc and the other four 077dc9808; the source
+  fingerprint (52aeab10..., 502 files of 1063dec25), describe string, flags and toolchain are equal, so the difference
+  is in the record only `[I]`. Next: the laptop identity + verify job (G, L, S, V300), after beta 8's cut.
+- **Laptop identity + verify job `[L]`, 2026-12-09** (`submit5329.py --host laptop --grant 37708 --name "5329 GLSV"
+  --expect-min 60 -- --games G,L,S,V300`; MC GO #37705, MC-B TB_GRANT #37708; inputs `inputs.json`, check-staged PASS;
+  functional, one run an arm, never timed). Games: G `VP55-HUGE_0350-B` 350-355, L `HI-0771-LC21B55-T200` 200-212
+  (memAfter10MB, report only), S the Standard fixed-seed spec 0-50, each with arms p14, on, verify, spoil, spoilevery;
+  V300 the same spec 0-300, p14 and verify. Pass rules (`job5329.py`): on/verify/spoil IDENTICAL to p14 (statscmp of
+  every stats.db table), verify 0 differences with checks > 0 in OL.pop/cmp/distinct/size, spoil caught in each of the
+  four rows on its own, spoilevery DIFFERENT. Job **`20261209-213840-accc`**, 21:40-22:07 EST (G 226 s, L 272 s, S
+  91 s, V300 1024 s), inner exit 0, no "refused"; **job5329: PASS** (`judge.txt`, fetched to
+  `C:/c5-64bit-work/5329/tb-glsv`). Verdicts: G (15 tables, 56,752 rows), L (16, 78,158), S (16, 20,249): on, verify,
+  spoil IDENTICAL to p14, spoilevery DIFFERENT (G 56,485, L 78,290, S 19,384 rows); V300 verify IDENTICAL (16 tables,
+  1,012,228 rows). Verify 0 differences in every checked row; spoil 1 spoil and 1 difference in each of OL.pop, OL.cmp,
+  OL.distinct, OL.size in every game. Job-wide checks: OL.pop 157,406,181, OL.cmp and OL.distinct 1,686,186,169,
+  OL.size 1,345,568. L memAfter10MB (one run an arm, report only): p14 242.3, on 240.0 MB (-2.3 MB, -0.95 %, noise
+  level for n = 1).
+
+  | game | searches | pushes | pops | updates | keytie (of pops) | compares | tail (of compares) | max <=16 / <=64 / <=256 / <=1024 / more | unit / other |
+  |---|---|---|---|---|---|---|---|---|---|
+  | G 350-355 | 55,557 | 16,381,053 | 15,924,298 | 478,536 | 11,546,598 (72.5 %) | 193,740,366 | 65,966,483 (34.0 %) | 29,519 / 18,624 / 7,375 / 39 / 0 | 21,650 / 33,907 |
+  | L 200-212 | 118,024 | 13,050,844 | 12,740,699 | 742,558 | 7,293,221 (57.2 %) | 128,975,625 | 31,465,878 (24.4 %) | 81,684 / 32,629 / 3,687 / 24 / 0 | 71,769 / 46,255 |
+  | S 0-50 | 74,425 | 2,121,084 | 2,096,193 | 114,286 | 1,161,827 (55.4 %) | 19,985,715 | 4,496,408 (22.5 %) | 68,239 / 5,897 / 276 / 13 / 0 | 19,514 / 54,911 |
+  | V300 0-300 | 1,097,562 | 132,206,333 | 126,644,991 | 5,373,353 | 79,972,023 (63.1 %) | 1,343,484,463 | 394,164,597 (29.3 %) | 695,684 / 352,981 / 48,870 / 27 / 0 | 579,913 / 517,649 |
+
+  No search's open list passed 1,024 entries in any game, so 14.5's memory line is at most +8 bytes x 1,024 = 8 KB
+  per finder `[L]`. About 12 (G) and 10 (L) heap compares a pop; updates are 3-6 % of pushes.
+- **T3 replay of the recorded searches `[C]` / timing guide `[I]`, 2026-12-09 22:1x EST, workstation, under a minute**
+  (`build_run.py --fork C:/c5-64bit-work/5329/fork --out C:/c5-64bit-work/5329/olh` on the four
+  `VP64OpenListOps-*.bin` of the job, every 16th search of each verify run): 30,613 searches (14,608 unit), 2,999,876
+  pushes, 2,891,239 pops, 140,933 updates, largest list 328 (searches by largest list: <=16 23,056, <=64 6,680, <=256
+  872, <=1024 5). **13,686,378 checks, 0 failures: PASS** (every recorded pop is the same node from the package heap,
+  the stock algorithm and the brute-force minimum). Compares: package heap 31,160,374 (26.44 % decided by the tail,
+  which reads the nodes), stock 27,762,831; 61.81 % of pops tie the runner-up's key. **Timing guide (best of 5):
+  heap-only package 4-ary 0.1928 s vs stock 0.1723 s, ratio 1.120: the prototype is SLOWER than the stock heap on the
+  game's real lists**; the harness's experiments: binary heap with the tail in the entry (24 bytes, no node read in any
+  compare) ratio 0.776, 4-ary with the tail in the entry 0.847. Why: the game's lists are small (75 % of searches stay
+  at 16 entries or fewer), so the 4-ary heap's shallower tree does not pay for its 12 % more compares, and a quarter of
+  compares tie on the packed key and then read both nodes. The synthetic guide above (0.75-0.94) had larger lists and
+  fewer ties; it is superseded by this replay for the variant choice `[I]`. The stand-in nodes are not the game's
+  memory layout: the oldpc pair decides.
+- **Harness on the binary-heap variant (fork working tree = `ae9ac61d4`) `[C]` / timing `[I]`, 2026-12-09 22:1x EST,
+  workstation, each run under a minute** (`build_run.py --fork C:/c5-64bit-work/5329/fork --out
+  C:/c5-64bit-work/5329/olh2 --reps 7 <one recorded file>`, then `olh2/olharness.exe --reps 7 <file>` for the
+  others; timing now the median of 7 rounds, lead's condition 3, with the rounds' range). T1 921,600 pairs and T1b
+  114,244 pairs (338 nodes with equal keys: X and Y over -32768 .. 32767, both stop flags) and T2 (3,000 searches,
+  203,990 pops; the package heap makes exactly the stock heap's 1,186,507 compares) PASS in every run. T3 per recorded
+  set, 0 failures each:
+
+  | set | searches | pops | checks | compares package = stock | decided by the tail | keytie | heap-only ratio, median (range) | same entries 4-ary |
+  |---|---|---|---|---|---|---|---|---|
+  | G | 3,491 | 969,832 | 5,265,904 | 10,567,725 | 29.34 % | 72.52 % | **0.774** (0.714-0.809) | 0.895 |
+  | L | 7,382 | 807,156 | 4,777,876 | 7,380,863 | 21.36 % | 56.74 % | **0.802** (0.784-0.805) | 0.868 |
+  | S | 4,652 | 125,736 | 2,733,616 | 1,093,018 | 18.87 % | 55.47 % | 0.790 (0.779-0.796) | 0.870 |
+  | V300 | 15,088 | 988,515 | 5,321,953 | 8,721,225 | 18.77 % | 56.26 % | 0.772 (0.761-0.853) | 1.116 |
+
+  Below the lead's 0.9 bar on G and L, so the variant goes on (condition 3). Removable in the game `[I]` if the ratio
+  held: about 22 % of the open list's ~6.5 % (G) / ~2.3 % (L) on the P14 arm, G ~1.4 %, L ~0.5 %; the oldpc pair and
+  grade A decide. Next: GAP (`gap4_5329.sh`: syncheck, five fast builds into `v2`, warncmp) and one laptop identity +
+  verify job of the variant (the 4-ary job's rules), both by REQUEST; then the PGO phase (`lto_turn_5329.sh A|B`,
+  `pgo5329.py`, `tjob5329.py`, the base arm adopted).
+- **Variant GAP `[C]`, workstation, 2026-12-09 from 23:29 EST** (MC GO #37997/#38004, GAP START #38018;
+  `gap4_5329.sh 37997`: syncheck, five fast builds of `ae9ac61d4` into `C:/c5-64bit-work/5329/v2`, warncmp), END
+  #38028 at 23:38, exit 0: syncheck 12 one-file compiles, 0 failed; fast builds (14 base defines as before, config fast,
+  each repeatable: no time stamp in 187 link inputs, 75-86 s of kitbuild each) `p14` d1c4dc27..., `on` 302dac21...,
+  `verify` 54aeed81..., `spoil` 8e532a4f..., `spoilevery` d2650446...; warncmp: every arm p14's 86 warning sites. Fork
+  `perf/speed-openlist` pushed to **`ae9ac61d4`** after the privacy grep (identity status 0; the 2 private-term hits
+  are the two commits' noreply author lines; the 7 id-like hits are the code's `ticket 5329` comments, none in a
+  commit message: `idhits_5329.sh`). C: then stood at 42 GB: the 4-ary trees and old scratch on C: were removed (MC
+  #38029, `clean_c_5329.sh`, 42 -> 45 GB); further build output goes to F:.
+- **Variant laptop identity + verify job `[L]`** (MC-B TB_GRANT #37991; `C5329_OUT=C:/c5-64bit-work/5329/v2
+  inputs5329.py write`, then `submit5329.py --host laptop --grant 37991 --name "5329 GLSV v2" --expect-min 35 --
+  --games G,L,S,V300`; the 4-ary job's pass rules): job **`20261209-234118-01ba`**, 23:43-00:09 EST (G 219 s, L 268
+  s, S 86 s, V300 1010 s), inner exit 0, no "refused"; **job5329: PASS** (fetched to
+  `C:/c5-64bit-work/5329/tb-glsv2`). G, L, S: on, verify, spoil IDENTICAL to p14 (the same table and row counts as the
+  4-ary job), spoilevery DIFFERENT; V300 verify IDENTICAL (1,012,228 rows); verify 0 differences in every row; spoil
+  caught in each of OL.pop, OL.cmp, OL.distinct, OL.size. Pushes, pops, updates, key ties and list sizes equal the 4-ary
+  job's to the unit (the game is the same); compares fall to the binary layout's: G 173,633,289 (4-ary 193,740,366,
+  -10.4 %), L 114,330,924 (128,975,625), S 17,788,827, V300 1,190,551,696 (1,343,484,463); decided by the packed tail
+  (no node read): G 51,279,191 (29.5 %), L 25,287,406 (22.1 %), V300 314,107,073 (26.4 %). L memAfter10MB (n = 1,
+  report only): p14 241.2, on 242.2 MB (+1.0 MB, +0.41 %; the 4-ary job had -2.3 MB: noise at n = 1). T3 replay of
+  this job's four recordings by the variant's harness (`olh2/olharness.exe --reps 7`, 2026-12-10 00:1x EST): 30,613
+  searches (the same as the 4-ary job's), 11,030,125 checks, 0 failures; package compares = stock compares
+  (27,762,831); heap-only median 0.818 x stock `[I]` (rounds 0.732-1.225: the workstation was busy). Next: the PGO
+  phase by REQUEST after beta 8's installers are handed over (MC #37997).
+- **PGO phase, LTO turn A `[C]`, workstation, 2026-12-10 02:09-02:27 EST** (MC GO #38146, order #38171, OWNER DONE
+  #38174; LTO START #38179, END #38200; `bash perf/evidence/0562/5329/lto_turn_5329.sh A`; trees on F:, C: 59 GB and F:
+  98 GB free at the start). (1) Define-off by the control route (`perf/evidence/0562/5326/defineoff_control.py
+  --markers`, repo `C:/c5-64bit-work/5329/r0960` at 0a1cffe5f, lock bc9f5dde3, epoch 1795654662; CL = the 7 markers +
+  TRADE, TR4, TR7, TR8 + P5 + P6 + P14 for both links, VP64_SPEED_OPENLIST undefined): `perf/speed-openlist`
+  `ae9ac61d4` DLL 17287144... vs the control `perf/speed-p14` `d9756e73e` DLL a6db9ed5... (both 16,712,192 B, links
+  291 s and 266 s): **IDENTICAL-EXCEPT-BUILD-ID** (only the PE and debug time stamps and the PDB GUID differ; the
+  check sum is equal). DLLs and PDBs kept in `F:/c5-64bit-work/5329/defineoff-m/keep/{dll,dll-pin}`, trees deleted.
+  (2) PGO instr link of `on` (`pgo5329.py build on instr`, `ae9ac61d4` + VP64_SPEED_OPENLIST, describe
+  0.1b5h3-47-gae9ac61d4c+speed, config pgo-instr) rc 0 in 356 s: DLL **77DB81E1...**, PDB 211B1B2D...; `check instr`
+  OK: toolchain equal to the adopted base arm's (clang-cl / LLD 19.1.7, MSVC 14.43.34808, SDK 10.0.26100.0, lock
+  bc9f5dde3). Turn exit 0.
+- **PGO training `[L]`, laptop, 2026-12-10 from 02:28 EST** (MC-B TB_GRANT #38141; TESTBED START #38206/#38207;
+  `pgo5329.py inputs train` then `pgo5329.py submit train --host laptop --grant 38141 --name "5329 train" --expect-min
+  10 -- --mode train`, functional, one run each of G 350-355, L 200-210, S 0-50 on the instr DLL): job
+  **`20261210-022818-2569`**, 02:30-02:31 EST on the laptop, exit 0, no "refused", tjob5329 train PASS (G 6.31 s/turn,
+  L 3.60, S 0.20 instrumented; raws G 11,602,928, L 11,599,408, S 11,570,048 B); END #38214/#38215; fetched with
+  `tb.py --host laptop fetch <job> --out C:/c5-64bit-work/5329/tb-train --include "*.profraw"`. Merge (`pgo5329.py
+  merge on --job-dir C:/c5-64bit-work/5329/tb-train`): `F:/c5-64bit-work/5329/pgo/profile-ol/vp64-5329-on.profdata`
+  11,260,112 B, sha256 **22c4e867...**, 47,492 functions, maximum function count 1,331,042,769 (record `merge.json`
+  beside it).
+- **PGO release link, LTO turn B `[C]`, workstation, 2026-12-10 02:48-02:55 EST** (after impl-5330's W1 END #38233, MC
+  order #38171; LTO START #38235, END #38255; `lto_turn_5329.sh B`): `pgo5329.py build on rel` (release-pgo,
+  `--profile F:/c5-64bit-work/5329/pgo/profile-ol/vp64-5329-on.profdata --profile-unlocked`) rc 0 in 395 s: DLL
+  **2EF364EC...**, PDB 6773A833... (`F:/c5-64bit-work/5329/pgo/rel-ol/dll`); `check rel` OK beside the adopted pin
+  arm (9E06EB56..., its own profile b41429e8...): the same 14 base defines plus VP64_SPEED_OPENLIST on `on`, toolchain
+  and lock equal.
+- **D178 dev pair `[L]`, oldpc quiet** (MC-B TB_GRANT #38217; tb.py status: oldpc empty; RTSS not running by
+  `ssh oldpc "powershell -NoProfile -Command -" < C:/c5-64bit-work/5329/scr/rtss.ps1`; START #38260/#38261;
+  `pgo5329.py submit time --host oldpc --quiet --grant 38217 --name "5329 pair" --expect-min 6 -- --mode pair`, 3 runs
+  an arm interleaved, G 351-355, L 201-210): job **`20261210-025553-3704`**, 02:57-03:02 EST, exit 0, no "refused",
+  tjob5329 pair PASS (`bash perf/evidence/0562/5329/post5329.sh C:/c5-64bit-work/5329/tb-pair pair`,
+  `perf/evidence/0562/5329/pair-results/`): G 351-355 on 2.997 vs pin 3.053 s/turn, **-1.86 %** (95 % CI [-0.140,
+  +0.027] s, not significant at n=3; pin cv 1.23 %, on 0.85 %); L 201-210 on 1.871 vs pin 1.866 s/turn, **+0.28 %**
+  (CI [-0.030, +0.041] s, not significant; detectable ~0.023 s). on vs pin IDENTICAL (G 15 tables, L 16 tables 71,437
+  rows). Peak working set equal (G 214, L 187 MB). Quiet record: alone, no other jobs, 0 windows over bound,
+  disturbed_by empty; `undisturbed` false only from the logged-on session (D74; foreign cores mean 0.106, max 0.346).
+  Stop rule (#36300): G's point estimate is above 0.3 % faster, so ONE grade A series runs (END #38267/#38268).
+- **D24 and memory `[L]`, laptop** (MC-B TB_GRANT #38218; START #38264/#38265; `pgo5329.py submit d24 --host laptop
+  --grant 38218 --name "5329 d24mem" --expect-min 35 -- --mode d24mem --jobs 1`, beside impl-5330's L1 job on the
+  laptop): job **`20261210-025759-4233`**, 03:00-03:04 EST, exit 1. **D24 NOT measured**: every run_d10 run was
+  refused at 03:00:35 by the laptop's commit floor ("free commit 8.0 GB is below the floor of 8 GB for a heavy start
+  (bug 0089 ...)"), with impl-5330's L1 job running beside it; reported verbatim (#38283), not re-run (grant rule).
+  Lesson: a D24 job on the laptop needs the laptop to itself (P14's d24mem ran alone there). Memory after 10 turns
+  (L 201-212, 3 runs an arm): pin 244.8 / 245.0 / 240.9 (mean 243.6) MB, on 242.9 / 244.7 / 241.0 (mean 242.9) MB,
+  **on - pin -0.7 MB (-0.29 %)** PASS, **taken beside impl-5330's L1 job** (MC-B #38269/#38287: it stands, so
+  marked); on vs pin IDENTICAL (16 tables, 78,158 rows). END #38281/#38282. The d24mem submit broke MC-B's
+  one-laptop-job rule (#38248, passed on as #38249, which this worker had not read: no ticketq wait was running).
+- **D24 `[L]`, laptop alone** (MC-B TB_GRANT #38287; START #38288-#38290; tb.py status: no running job; `pgo5329.py
+  submit d24 --host laptop --grant 38287 --name "5329 d24" --expect-min 20 -- --mode d24 --jobs 1`): job
+  `20261210-030959-aa33`, 03:11:44-03:11:52 EST, exit 1: the launch gate REFUSED run_d10 ("free commit 7.8 GB is below
+  the floor of 8 GB for a heavy start"): impl-5330's L2 job (submitted 03:07:36) ran on the laptop, which the 03:09
+  `tb.py status` look did not show. Not re-run (END #38298/#38299; reported #38301). **D24 still not measured**; it
+  needs the laptop alone (after L2's END, a new MC-B grant). Lesson `[L]`: on the laptop (16 GB) one headless VP game
+  job leaves under 8 GB free commit, so ANY second heavy job there is refused by the commit floor.
+- **D24 `[L]`, laptop alone, third try** (MC-B TB_GRANT #38302, after impl-5330's L2 END #38328/#38329; START
+  #38331-#38334): job **`20261210-033657-624f`**, 03:38-03:55 EST, exit 1, report FAIL, but only from refusals: tiny
+  and standard **part 1 writer identity PASS, part 2 behaviour identity PASS, part 3 cross-load gates identical**
+  (x64 continues x86-T25 vs owner 16 tables 28,177 rows, x86 continues x64-T25 28,179; standard T50 344,548 / 343,781
+  rows). The 8 round-trip resave hops (x86/x64 resave of a resave, T25/T100 tiny, T50/T200 standard) were all REFUSED
+  at 03:55:09 by the commit floor ("free commit 8.0 GB is below the floor of 8 GB for a heavy start") with nothing
+  else on the laptop. Reported verbatim (#38366), not re-run; END #38363-#38365; MC-B decides the rest. Reading `[I]`:
+  the laptop's free commit sits at the 8 GB floor late in a run_d10 series even alone (P14's d24mem passed there on
+  2026-12-08), so the round-trip hops are a machine-capacity question, not the package's.
+- **D24 `[L]`, oldpc, fourth try** (MC-B TB_GRANT #38368: "D24 is a gate, so it runs whole"; START #38371/#38373; the
+  d24 mode uses the host's `TESTBED_C5H` kit, present on oldpc): job `20261210-035805-bac9`, 03:59:26-03:59:32 EST,
+  exit 1: run_d10's launch gate refused at once ("free commit 6.7 GB is below the floor of 8 GB"), oldpc otherwise
+  idle. END #38376/#38377, reported #38378. (MC-B's round-trip-only grant #38379 was not used: run_d10 has no part
+  selection and the hops need the earlier run's resaves.)
+- **D24 `[L]`, workstation, the gate run** (MC #38390, option (c): one whole headless D24 on the workstation, no memory
+  override; `bash perf/evidence/0562/5329/d24ws_5329.sh 38390`: desk_slots GAP CLEAR, GAP START #38395, run_d10 inside
+  `quietlock.py run`, `--games tiny,standard --allow-subset --jobs 1`, C5_RELEASE=Release-5.5, the on DLL 2EF364EC in
+  the pin's server layout ee255619, x86 = i0-vp55 536ab00f1 24BD72DF): 04:08:35-04:26:39 EST, rc 0, no "refused",
+  **D24 PASS: tiny and standard part 1 writer / part 2 behaviour / part 3 cross-load pass/pass/pass** (1064 s / 1083
+  s); GAP END #38420. Report `perf/evidence/0562/5329/d24-results/report.txt` (`report.json`). The report's "locks"
+  line names the worktree's main lock (22a12e2bc) and D18 x64 "None" (the workstation's fork checkout lacks
+  ae9ac61d4): both are records of the tool's surroundings, not inputs of the DLLs tested `[I]`.
+- **Verdict, updated 2026-12-10 04:2x EST `[L]`:** exact, D24 PASS, memory -0.29 %, grade A G -1.81 % and L -0.64 %
+  (both significant). The package is complete; the define stays OFF in product builds until the MC's word.
+- **Grade A `[L]`, oldpc quiet** (MC-B TB_GRANT #38217 (b); START #38270/#38271; tb.py status oldpc empty, RTSS not
+  running; `pgo5329.py submit time --host oldpc --quiet --grant 38217 --name "5329 grade" --expect-min 25 -- --mode
+  grade`, 12 runs an arm, one sampled run an arm per game): job **`20261210-030424-4050`**, 03:06-03:25 EST, exit 0,
+  no "refused", tjob5329 grade PASS (`post5329.sh <fetched> grade`, `window5326.py`;
+  `perf/evidence/0562/5329/grade-results/`): **G 351-355 on 2.989 vs pin 3.044 s/turn, -1.81 %, 95 % CI [-0.0747,
+  -0.0355] s, significant** (detectable ~0.026 s; cv pin 0.89 %, on 0.56 %); **L 201-210 on 1.857 vs pin 1.869
+  s/turn, -0.64 %, CI [-0.0187, -0.0053] s, significant** (detectable ~0.009 s; cv 0.49 / 0.31 %). Quiet record: alone,
+  no other jobs, ONE window over bound, which overlaps only G's first pin and on runs: without them (n = 11 an arm) G
+  -1.73 %, CI [-0.0738, -0.0316] s, significant; L has no overlapping run. on vs pin IDENTICAL (G 15 tables, L 16
+  tables 71,437 rows). Memory per turn equal within the runs' spread (peak private G 278.0 vs 277.9 MB, L 246.7 vs
+  248.8 MB). END #38318/#38319.
+- **Sampled profile delta `[L]`** (one sampled run an arm, 3,027-4,201 walks; `grade-results/delta-G.txt`,
+  `delta-L.txt`): L `CvAStar::FindPathWithCurrentConfiguration` self 7.09 -> 6.25 G cycles (-0.84 G, -1.31 % of the
+  base's 63.98 G), inclusive 14.33 -> 13.49; `GetPlotsInReach` inclusive 7.63 -> 6.69. G
+  `FindPathWithCurrentConfiguration` inclusive 15.85 -> 15.62 (-0.23 G), `GetPlotsInReach` 6.77 -> 6.15, `PathCost`
+  self 2.50 -> 1.64. Reading `[I]`: the heap is inlined into `FindPathWithCurrentConfiguration` in both PGO arms, so
+  its self time is where the open list shows; L's -0.84 G there is in line with the replay's ~20 % cut of the open
+  list's ~6 % share at L. One sampled run an arm cannot pin G's -1.8 % to single functions (sampling error ~0.7-0.9 %
+  of the total at these walk counts; the two arms' PGO layouts differ: rows such as `ContinueMission` move between
+  inlined and not). The timing is the measured result.
+- **Verdict `[L]` (2026-12-10 03:3x EST):** exact (identity G/L/S, V300 verify 0 differences, define-off
+  IDENTICAL-EXCEPT-BUILD-ID, grade A identical), memory -0.29 % (beside another job), grade A G -1.81 % and L -0.64 %,
+  both significant, above the 0.3 % value floor in both. D24: PASS on the workstation (below; was "not measured yet"
+  at 03:3x).
+
+## 15. 5330: the close on the shipped pin
+
+Written 2026-12-10 01:5x-02:2x EST by impl-5330 (account B, branch `w-5330`): the re-scope (step 1 of
+`perf/evidence/0562/briefs/w-5330.md`), for lead-0562's review; accepted as the route by lead-0562 #38164 (02:01,
+decisions in 15.5, 15.6 and 15.7). Nothing was built or run for it. The fork reads were
+read-only `git log` calls in the beta 8 take's clone (`perf/evidence/0562/5330/forklog_5330.sh`). Section 14 is kept
+for 5329's open list (on its own branch).
+
+### 15.1 What changed since the ticket (2026-12-06)
+
+The ticket was written for an umbrella define `VP64_SPEED_0562` over a pin without the packages. Since then the two pin
+batches took every accepted package **default on** `[C, deps/dll.lock comments "Re-pinned by ticket 5277", "... 5381
+step 0", "... 5381's second run"]`. The shipped x64 pin is **22a12e2bc** (`x64-0.1b8-pins-h2`, beta 8, VP 5.5.1).
+`tools/x64-dll/build.py` MARKER_DEFINES (`build.py`:687-706) gives every package's define when its marker header is
+in the source. The PGO profile shipped with the pin is 077dc9808's (273a25dc, not retrained; 1 of 30,168 functions
+unmatched in the take's link). So the close no longer asks whether the set may go on. It asks whether the set, as
+shipped, plays the same games as the same source without it, and what it buys together. Every check below compares
+the shipped source with all 0562 speed defines on against the same source with them off.
+
+### 15.2 The packages in the shipped pin
+
+| Ticket | Package | Fork package commit (source) | Pin commit carrying it | Define (marker header) | Default | Grade A (own arms, PGO; section) | Left to the close |
+|---|---|---|---|---|---|---|---|
+| 5320 | TRADE (TR3, TR4, TR7, TR8) | 1ae1b885f | acf43168a (5277, on bc9f5dde3; under 22a12e2bc) | `VP64_SPEED_TRADE` + `_TR4`, `_TR7`, `_TR8` (`VP64SpeedTrade.h`) | on | G -11.10 %, L -3.05 % (speedup-trade.md 5.7) | nothing of its own; its checks ran on bc9f5dde3, not on the 5.5.1 base |
+| 5323 | P4 tactical analysis map | ab766767e | b2690b0e1 (5277) | `VP64_SPEED_P4` (`VP64SpeedP4.h`) | on | G -3.17 %, L -8.18 % (8.6) | V300, 43-civ, client |
+| 5321/5362 | P3 tactical AI (TA14, MB2, A5, MB1, TA2) | 1ae1b885f..4df231818 | 70392d111 (5381; A5 adapted to upstream #13674) | `VP64_SPEED_P3` (`VP64SpeedP3.h`); TA11, TA17 behind their own defines, OFF | on | G -1.91 %, L -3.72 % without TA11/TA17 (speedup-p3-tactical.md) | client |
+| 5322 | P5 path finder quick items | 1ae1b885f..d627ef1f6 | b5e4cfc09 (5381) | `VP64_SPEED_P5` (`VP64SpeedP5.h`) | on | G -6.02 %, L -5.01 % (10.10) | 43-civ, client |
+| 5325 | P6 path finder kept values (needs P5) | d627ef1f6..8c7dbbf06 | ac643a330 (5381) | `VP64_SPEED_P6` (`VP64SpeedP6.h`) | on | G -5.22 %, L -3.52 % (11.6) | 43-civ, client (11.7) |
+| 5324 | P7 homeland, builder, military | 0851c492b | 2b2af40f4 (5381; MI1's two `#if` lines adapted to upstream #13710, 9.7) | `VP64_SPEED_P7` (`VP64SpeedP7.h`) | on | G -2.13 %, L -0.98 % (9.5) | V300, 43-civ, client (9.6) |
+| 5327 | P11 city-state bonus passes (DI1) | dd834e00e | bf8a96627 (5381) | `VP64_SPEED_P11` (`VP64SpeedP11.h`) | on | G -1.44 %, L -1.07 % (12.4) | 43-civ, client |
+| 5328 | PO1 policy choice counts | 06d0ed3aa | 811a81a60 (5381) | `VP64_SPEED_PO1` (0964's `VP64SpeedPolicy.h` row; needs `VP64_SPEED_POLICY`) | on | G -1.21 %, L -0.14 % n.s. (3.8; turn-time-0964.md 8) | 43-civ, client |
+| 5326 | P14 PF5 + PF7 | 8c7dbbf06..d9756e73e | dd6e432f0 (5381) | `VP64_SPEED_P14` (`VP64SpeedP14.h`) | on | G -0.25 % n.s., L -1.50 % (13.6) | 43-civ, client |
+| 5331 | VS7 | - | - | - | - | measured only, not built | - |
+| 5329 | open list (idea, p1) | `perf/speed-openlist` | - (beta 9 pin batch) | `VP64_SPEED_OPENLIST` | - | its own (5329's section) | not in the close; beta 9 pin batch (MC #38428, relayed by lead-0562 #38431, 2026-12-10) |
+
+`[C]` The pin commits come from `git log --reverse ef800f36b..22a12e2bc` and `bc9f5dde3..b2690b0e1` in the take's
+clone. The #line commits 249aac2a2, 434786df9, 9181cb884 and 077dc9808 sit between them. 22a12e2bc itself is 5386's
+CvTeam fix. "V300" is the Standard fixed-seed game 0-300 in verify mode. TRADE, P3, P5, P6, P11, PO1 and P14 ran it;
+P4 and P7 did not `[C, grep of the sections]`. The 43-civ variant ran only for TRADE and P3, and the windowed client
+only for TRADE. Each grade A figure is against its own base, and the path finder ones are stacked, so they do not add
+up `[I]`.
+
+### 15.3 The two arms, and why no umbrella define
+
+- **on** = 22a12e2bc with every MARKER_DEFINES define (19 defines; the product). **off** = the same source with the
+  nine 0562 packages' defines off (TRADE's four, P4, P3, P5, P6, P7, P11, PO1, P14). The seven defines of the earlier,
+  non-0562 rows stay on: `VP64_HIDDEN_EMBARK`, `VP64_SPEED_DANGER`, `VP64_SPEED_DANGER_DG7`,
+  `VP64_DEFER_AI_DIPLOMACY`, `VP64_SPEED_SMALLHEAP`, `VP64_SPEED_POLICY` and `VP64_SPEED_MISSIONARY`.
+- **build.py has no per-package switch** `[C, tools/x64-dll/build.py:685-723]`. `VP64_MARKER_DEFINES=0` turns ALL
+  marker defines off, and a row is chosen only by whether its header is present. PO1 shares a row (and a header) with
+  0964's POLICY, so even a header-based switch could not separate it.
+- **The route that does it without any code change** is `perf/speedkit/build_as_pin.py`, with each arm's define list
+  in `CL`. It sets `VP64_MARKER_DEFINES=0` (`build_as_pin.py`:74-77) and takes the defines from the `CL` environment
+  variable (:18-20); `--describe pin` gives both arms the pin's version string. Every package's define-off control and
+  PGO arms were built this way (5326's `defineoff_control.py --define`). No package header `#define`s a package define.
+  The only cross-package guards are two `#error`s: PO1 without POLICY, and PO1_SPOIL without PO1_VERIFY `[C, grep of
+  the 077dc9808 copy F:/c5-64bit-work/5381/src-h1]`.
+- **Umbrella define: not needed, in the fork or as a build switch.** The close needs only the two define lists, which a
+  script in `perf/evidence/0562/5330/` writes into `CL`. There is no fork branch `perf/speed-0562-set`, no new fork
+  code and no build.py change (build.py is outside the ticket's touches). A route check makes the CL route
+  trustworthy for the on arm (item W1): a fast build of the on list through `build_as_pin.py` must be
+  IDENTICAL-EXCEPT-BUILD-ID to a fast build of the same copy through plain `build.py` (the marker route).
+- Data: 22a12e2bc is for VP 5.5.1. Every job runs on the Release-5.5.1 test data (`F:/c5-64bit-work/5381/testdata551`,
+  game551; tjob5381.py's form), with G and L as 5.5 saves (SAVES_OF_VP 5.5.1 -> 5.5, as in step 0's (f)). The package
+  sections' own runs used Release-5.5 data on bc9f5dde3.
+
+### 15.4 The remaining checks, as desk items (order = the order they run)
+
+Each item is a REQUEST on 0136 to the MC (copy MC-B and lead-0562) and runs only on a GO naming impl-5330. Workstation
+items marked "heavy" also wait for the MC's OWNER DONE plus 10 minutes (MC #38131). Lengths come from the package runs
+named; `[I]` marks a combined run with no precedent. Trees go on `F:/c5-64bit-work/5330/` (disk rule #34450).
+
+| # | Item | Machine | Command (scripts to write in `perf/evidence/0562/5330/`, dry-run first) | Length | Pass |
+|---|---|---|---|---|---|
+| W1 | Fast builds of a plain copy of 22a12e2bc: `ref` (plain build.py, marker route), `on` (CL), `off` (CL), `verify` (on + all nine `_VERIFY`), `spoil` (verify + `VP64_SPEED_TRADE_SPOIL=1000`), `spoilevery` (verify + `VP64_SPEED_TRADE_SPOIL_EVERY=1`), `off43`, `on43`, `verify43` (`--major-civs 43`); then `dllcmp ref on` | workstation, plain GAP, heavy | `bash fastbuilds_5330.sh <GO id>` (5326's `fastbuilds_5326.sh` adapted; quietlock run inside) | ~20 min (9 builds x 75-110 s, 5326 and 5381 (a)) | all rc 0; `ref` = `on` IDENTICAL-EXCEPT-BUILD-ID |
+| W2 | Define-off check (15.5) | workstation, LTO lane, heavy | `defineoff_control.py --repo <w-5330> --fork F:/c5-64bit-work/5330/fork --branch 22a12e2bc --control-commit c105cee2b $(defs_5330.py kitargs off)`: both sides with the off list (all nine packages undefined) | ~12 min (two release links; 5326: 10 min) | IDENTICAL-EXCEPT-BUILD-ID |
+| L1 | Identity G (VP55-HUGE_0350-B 350-355), L (HI-0771-LC21B55-T200 200-210), S (fixed-seed Standard 0-50): arms off, on (fast), ship (the take's release-pgo 9DC38795), verify, spoil, spoilevery | laptop | `submit5330.py --mode ident` (tjob5381 and tjob5326 adapted) | ~25 min (5326 J1: 11 min for 5 arms) | on, ship, verify, spoil IDENTICAL to off; verify: every package's row has checks > 0 and 0 differences; spoil caught (spoils >= 1, differences >= 1 on G and L); spoilevery DIFFERENT |
+| L2 | The long verify game: fixed-seed Standard 0-300, arms off and verify | laptop | `--mode v300` | ~45-60 min `[I]` (one package's V300 took 15-20 min; nine verify sets at once are slower) | verify IDENTICAL to off, 0 differences, checks > 0 in each of the nine packages' rows |
+| L3 | 43-civ once: Large 30 majors fixed seed 0-100 (5320's C43), arms off43, on43, verify43; and 50 turns on the D157 stress map (15.6) | laptop | `--mode m43` | ~15 min for C43 (5320: 385 s for three arms), plus the stress map `[I]` | on43 and verify43 IDENTICAL to off43, 0 differences; no crash |
+| L4 | The windowed client on a 5.5.1 copy: cfgpeek, then the S4 pair L 200-210 windowed (off vs ship), then one soak of 25 AI turns with the HI sweeper's screen cycles on the verify DLL | laptop (copy named by MC-B) | `subcl5330.py submit -- --mode pair` and `--mode soak` (5320's `client5320.py` adapted) | ~70 min (5320: 5 + 25 + 26 min) | pair IDENTICAL with the same LOUD kinds; soak 25 turns, no box, checks > 0 and 0 differences in all nine rows |
+| W3 | PGO instrumented links, off and on | workstation, LTO lane, heavy | `pgo5330.py build off|on instr` (5326's `pgo5326.py` adapted) | ~12 min | rc 0, toolchain equal |
+| L5 | Training of both arms in ONE job (G 350-355, L 200-210, S 0-50) | laptop | `--mode train --arms off,on` | ~15 min | each series exit 0; then `pgo5330.py merge` |
+| W4 | release-pgo links, off and on, each with its own profile | workstation, LTO lane, heavy | `pgo5330.py build off|on rel`, then `check rel` | ~17 min | rc 0; unmatched functions < 1 % |
+| O1 | D178 dev pair, 3 runs an arm, G 351-355 and L 201-210 (L6 runs beside it) | oldpc, quiet, RTSS closed | `--mode pair` by START-REQUEST to MC-B | ~10 min | IDENTICAL; figures reported. **Stop rule** (5326's #36300 form, written 2026-12-10 04:4x before O1's result): O2 runs only if O1 is IDENTICAL on G and L and the on arm is at least 0.3 % faster than off in G or in L (point estimate); otherwise O2 is void |
+| L6 | Memory after 10 turns (L 201-212, 3 runs an arm, the PGO arms); D24 only if the lead wants it on 22a12e2bc (15.7) | laptop | `--mode d24mem --jobs 1` (or `--mode mem`) | ~15 min (~33 min with D24) | within +3 % (the bound of #33134) |
+| O2 | ONE combined grade A series: 12 interleaved runs an arm on G and L, one sampled run an arm and `profile_delta.py` | oldpc, quiet | `--mode grade` | ~35 min (5326: 14:11-14:3x) | PERFORMANCE.md section 6 form; the delta names the functions that moved |
+| O3 | DROPPED by the MC (#38167): the client arm of the grade A series | - | no driver exists (15.7) | - | - |
+
+Hours per machine `[I]`:
+- **workstation**: about 1 h in four slots (W1 as a plain GAP; W2, W3 and W4 in the LTO lane), all after OWNER DONE
+  plus 10 minutes;
+- **laptop**: about 3.5-4 h in six jobs, plus the stress map's length (15.6);
+- **oldpc**: about 0.75 h.
+
+Order: W1 first, because every later item uses its DLLs. The MC's workstation order (#38171): after OWNER DONE plus
+10 minutes, impl-5329's LTO turn A, then W1 (plain GAP), then impl-5329's LTO turn B, then W2 (LTO). L1-L4 and W2 can then run in any order. The PGO chain runs
+W3 -> L5 -> W4 -> O1 (with L6 beside it) -> O2. No timing runs on the workstation or the laptop.
+
+### 15.5 Define-off: what is needed
+
+The 0504 rule ("define off byte-identical to the base's release DLL except the build identity") needs a package-free
+source to compare against.
+
+- **The seven packages of the 5381 batch have one.** Arm U-h2 `c105cee2b` (`x64-0.1b8-u2-h2`) is the same upstream base
+  with the same CvTeam fix, without P3, P5, P6, P7, P11, PO1 and P14. Every `#line` of the pin names the package-free
+  text's line (check_5381.sh, 27 files; linecheck55 over U-h2..22a12e2bc OK, dll.lock). W2 compares 22a12e2bc
+  against c105cee2b, both built with the off list in `CL` (TRADE and P4 off the same way on both sides; lead-0562
+  #38164), so the 22a12e2bc side is the series' own off arm, linked as `release`.
+- **TRADE and P4 have no package-free commit on the 5.5.1 line**, because U is built on b2690b0e1, which carries both.
+  Their define-off was shown on bc9f5dde3 (5320, 5323). Proposal: cite those, and do not cut a package-free scratch
+  tree (it would be a hand-made source, not a fork commit). **Decided (lead-0562 #38164, 2026-12-10 02:0x):** W2 as
+  above; TRADE and P4 cited from 5277 and their own define-off checks on bc9f5dde3. The record names both DLL hashes.
+
+### 15.6 The D157 stress map on VP 5.5.1
+
+The D157 save (`TSstd-deity-T200`, 9073, metrics-ledger.md 8.4) is a VP 5.4.8 game, made with a 5.4.8 m43 server on
+the stock client's database. Whether it loads on the 5.5.1 data is not known `[I]`. No 5.5 or 5.5.1 stress save exists
+`[C, grep of research and the 0562 and 5381 evidence]`. Options for lead-0562 and the MC:
+
+- (a) A new game from 9073's spec (`research/08-performance/evidence/9073/spec-std-deity.json`: Tectonic 1.20, 42
+  majors, 20 city states) on the 5.5.1 data with the 43-civ arms, turns 0 -> 50. Cheap (early turns), and it covers
+  the tables sized by player count.
+- (b) That game played to turn 200 first, then 200 -> 250 on the three arms. 9073's segments took hours on the
+  workstation (0.2-10 s a turn up to turn 100, minutes a turn past 250).
+- (c) First a one-minute try at loading the 5.4.8 T200 save on the 5.5.1 data; if it loads, (b)'s window on it.
+
+Recommendation: (c), and (a) if the save does not load. **Decided (lead-0562 #38164):** (c) first, one short load,
+counted as a desk item; if it fails, (a) on the stress map spec; never (b). **Replaced the same minute by the MC
+(#38167, relayed #38168, 2026-12-10 02:01):** the stress map runs on 5.5.1 saves (the shipped pin's VP), and every
+map row without a 5.5.1 save is named. A 5.4.8 save is not one, so (c) is dropped and the stress map runs as (a): a
+new game from 9073's spec on the 5.5.1 data, 0 -> 50, arms off43, on43, verify43.
+
+The saves of the close's rows `[C, deps and evidence read 2026-12-10; grep of research]`:
+
+| Row | Save | VP of the save | A 5.5.1 save? |
+|---|---|---|---|
+| G | VP55-HUGE_0350-B 350-355 | 5.5 (loaded on the 5.5.1 data through SAVES_OF_VP 5.5.1 -> 5.5, as step 0 and the take did) | **no** |
+| L, and the client's S4 pair and soak | HI-0771-LC21B55-T200 200-210 | 5.5 (the same route) | **no** |
+| S, V300 | the fixed-seed Standard game from turn 0 | made at the run on the 5.5.1 data | no save needed |
+| C43 | Large 30 majors, fixed seed, from turn 0 | made at the run on the 5.5.1 data | no save needed |
+| D157 stress map | `TSstd-deity-T200` (9073) | 5.4.8 only; no 5.5 or 5.5.1 copy exists | **no**: replaced by a new 5.5.1 game from the spec, 0 -> 50 |
+
+### 15.7 What beta 8's own checks already cover (cite, do not rerun)
+
+| Check | What ran, on which build | Record |
+|---|---|---|
+| Identity of the seven batch packages together | step 0 (f): new 077dc9808 (all on) vs arm U b29f41ad5, release-pgo, oldpc: **IDENTICAL** on G 350-355 (15 tables, 68,014 rows) and L 200-210 (16 tables, 71,538 rows) `[L]`; 22a12e2bc differs from 077dc9808 only by the CvTeam fix | `tools/release/evidence/5381/verdict-step0.md` (f), job 20261208-171017-8118 |
+| TRADE + P4 together | 5277: b2690b0e1 vs bc9f5dde3 pin, trade and p4 IDENTICAL on G and L; D24 PASS | `perf/evidence/0562/5277/verdict-5277.md` (5) |
+| Verify of P3 and P7 on the 5.5.1 base | step 0 (h): vp3 and vp7 fast builds IDENTICAL to fast on G and L; P3 and P7 0 differences | `tools/release/evidence/5381/verify-judge.txt` |
+| D24 of the set | step 0 (g): 077dc9808 release-pgo 4851315A, tiny + standard pass/pass/pass | verdict-step0.md (g), job 20261208-170313-dfec |
+| The shipped set plays whole games | the take: std wholegames local1..4 exit 0; m43 wholegames (Large 30 majors, game over at turn 357, clean end); std savetest exit 0; liveterrain std and m43 | `tools/release/evidence/5381/take/acceptance.txt` |
+| The shipped set in the windowed product, by hand-and-eye journeys | hi_journey std and m43 exit 0, D162 "for the owner: yes", on x64 9DC38795 (std) and 4973EFCA (m43) | the same file, 21:47 and 22:27 |
+
+These do not cover anything that needs an all-off arm, so the following stay in 15.4:
+- TRADE and P4 with the rest on the 5.5.1 base, and the S game;
+- the verify of all nine at once (V300, the soak) and a spoil;
+- the 43-civ identity and the stress map;
+- the windowed pair against off, and the memory against off;
+- the combined timing.
+
+D24 of the exact pin is cited from 077dc9808 (lead-0562 #38164): 22a12e2bc differs from it only by 5386's CvTeam fix
+(`CvTeam::updateTeamStatus`), which lies outside every package's files, so L6 measures memory only. No package ran a
+client arm of the grade A series (O3), and no driver for one exists (client5320 has no timing mode). **The MC dropped
+it (#38167, 2026-12-10 02:01)**, and the ticket's acceptance says so with the reason: the packages cut AI-turn DLL
+work, which the headless G and L arms time. L4 (the windowed S4 identity pair and the verify-all soak) stays.
+
+### 15.8 Not verified (this section)
+
+- Every length in 15.4 for a combined run is inferred from single-package runs.
+- Whether all nine `_VERIFY` sets compile and run together: no build has had them all. W1 shows the first, L1 the
+  second.
+- Which 5.5.1 game copy on the laptop the client items use (MC-B names it). **Named** (MC-B #38183, 2026-12-10):
+  tb1-551 (profile mods551), the laptop's only 5.5.1 copy; a pair needing two copies goes on oldpc tb1-551 + tb2-551.
+- (2026-12-10 05:2x, after every item ran; the two points above are answered in 15.9) Still not verified: D24 on
+  22a12e2bc itself (cited from 077dc9808, 15.7); the D157 stress map past turn 50 (no 5.5.1 save; only the new spec game
+  0-50 ran); a timed client arm (dropped by the MC); how L's -18.58 % splits per package (one sampled run an arm, the
+  overlap reading in 15.9 is `[I]`); G and L use 5.5 saves loaded on the 5.5.1 data (15.6).
+
+### 15.9 Results (filled as the items run)
+
+- **W1 prep** (2026-12-10 02:28, workstation, GAP #38204): mirror clone of the take's fork clone into
+  F:/c5-64bit-work/5330/fork, fork_identity set; plain copies src-pin (22a12e2bc) and src-u (c105cee2b); src-pin's
+  fingerprint `v1 3482d52e... 506 files` = deps/dll.lock `[C]`. `ref` (plain build.py, marker route, fast) rc 0 in
+  77 s, DLL 98601541... 13,932,544 B.
+- **Trap `[L]`** (W1's first try, 02:30): every `CL` build failed at the PCH in under 1 s with clang-cl's "cannot
+  specify '/Fo...' when compiling multiple source files". Cause: Git Bash (MSYS) rewrites a `/D...` word inside an
+  environment variable passed to a native program into a path, so `CL='/DVP64_X'` reached clang-cl as
+  `C:/Program Files/Git/DVP64_X` (an input file). Fix: `-DNAME` in `CL` (defs_5330.py `cl`, pgo5330.py; 5326's
+  scripts already used `-D`). Candidate for the runbook's Git Bash line (outside this ticket's touches).
+- **Trap `[L]`** (02:43): build.py's default SOURCE_DATE_EPOCH is the commit time of the worktree's HEAD, so a commit
+  made between two builds gives them different `__TIME__` strings; lld's string merging then shifts .rdata (on vs
+  ref: 1,716 bytes, .text offsets all -9). Fix: one fixed epoch, defineoff.py's default (the commit time of
+  deps/dll.lock's tools commit 957531e59: 1795654662), in fastbuilds_5330.sh and pgo5330.py.
+- **W1 result** (2026-12-10 02:31-02:47, GAP #38204-#38232) `[C]`: nine fast builds of 22a12e2bc, all rc 0, so the
+  nine `_VERIFY` sets compile together (15.8's first point). **Route check: `on` (build_as_pin.py + CL) and `ref`
+  (plain build.py, marker route) byte-IDENTICAL**, 2999CBE7..., 13,932,544 B, both with epoch 1795654662: the CL
+  route builds exactly the product's define set. DLLs (SHA-256 prefix, major civs): off D286B2BF (22), on 2999CBE7,
+  verify 93D2D2BC, spoil ECB49990, spoilevery CA0066E6, off43 25F55356 (43), on43 A23FBCA9, verify43 C847649D. The
+  arms other than ref and on were built before the epoch fix (HEAD-time `__TIME__`); that string does not reach the
+  game, so it does not matter to the statscmp checks they serve. inputs.json written (50 files, game551 7095 files).
+- **L1 PASS** `[L, 2026-12-10 02:50-03:03:47 EST, laptop, job 20261210-025024-26f8, TB_GRANT MC-B #38248]`: exit 0,
+  no "refused" in job.log, `job5330: PASS`; functional headless, Release-5.5.1 data, one run an arm. Arms off D286B2BF,
+  on 2999CBE7, ship 9DC38795 (the beta 8 DLL), verify 93D2D2BC, spoil ECB49990, spoilevery CA0066E6.
+
+  | Game | on, ship, verify, spoil vs off | spoilevery vs off | Series |
+  |---|---|---|---|
+  | G VP55-HUGE_0350-B 350-355 | IDENTICAL (15 tables, 56,720 rows) | DIFFERENT (56,792 rows) | 279 s |
+  | L HI-0771-LC21B55-T200 200-210 | IDENTICAL (16 tables, 64,786 rows) | DIFFERENT (64,844 rows) | 295 s |
+  | S fixed-seed Standard 0-50 | IDENTICAL (16 tables, 20,371 rows) | DIFFERENT (same row count, other values) | 113 s |
+
+  Verify (checks / differences), all nine packages 0 differences on every game: G TRADE 12,483, P4 13,977,799, P3
+  6,066,345, P5 163,289,496, P6 52,506,013, P7 12,969,025, P11 23,016, PO1 27,599, P14 112,681,605; L TRADE 17,582,
+  P4 56,955,974, P3 11,558,803, P5 122,309,958, P6 46,214,615, P7 8,178,002, P11 13,824, PO1 858, P14 101,490,185; S
+  TRADE 562, P4 1,386,226, P3 213,834, P5 29,276,829, P6 9,717,215, P7 7,705,424, P11 2,832, PO1 25,740, P14
+  20,220,610. TA11/TA17 rows 0 checks. Spoil (TRADE_SPOIL=1000): caught on G and L (1 spoil, 1 difference, game still
+  IDENTICAL because a verify build plays the original answer); on S no spoil fell in 562 checks (reported, not
+  required). So: the shipped DLL plays the same G, L and S games as the same source with every 0562 package off, and
+  all nine `_VERIFY` sets run together with 0 differences (15.8's second point answered). Fetch:
+  `F:/c5-64bit-work/5330/tb-20261210-025024-26f8`.
+- **L2 PASS, the long verify game** `[L, 2026-12-10 03:09:47-03:35:54 EST, laptop, job 20261210-030736-b253, TB_GRANT
+  MC-B #38279]`: exit 0, no "refused", `job5330: PASS`. Fixed-seed Standard 0-300 on the 5.5.1 data, arms off (fast
+  D286B2BF, 03:09:54-03:17:38) and verify (fast 93D2D2BC, 03:17:38-03:35:53; series 1,560 s). verify IDENTICAL to off:
+  16 tables, 1,012,394 rows, turns 1-300. Every package 0 differences; checks: P5 1,784,239,683, P14 1,735,129,499,
+  P6 804,577,093, P4 146,090,527, P3 145,107,872, P7 130,079,390, P11 340,984, PO1 295,581, TRADE 178,133. This is
+  the first 0-300 verify game for P4 and P7 (15.2) and the first with all nine at once. Fetch:
+  `F:/c5-64bit-work/5330/tb-20261210-030736-b253`.
+- **L3 PASS, the 43-civ variant and the stress map** `[L, 2026-12-10 03:58-04:12:53 EST, laptop, job
+  20261210-035659-347f, TB_GRANT MC-B #38335]`: exit 0, no "refused", `job5330: PASS`; arms off43 25F55356, on43
+  A23FBCA9, verify43 C847649D (fast, `--major-civs 43`). **C43** (Large, 30 majors, fixed seed, 0-100; 475 s): on43
+  and verify43 IDENTICAL to off43 (16 tables, 170,178 rows, turns 1-100). **X43** (a NEW game from 9073's D157 stress
+  map spec on the 5.5.1 data: Tectonic Stress 1.20, Huge, 42 majors, 20 city states, deity, seeds 9071/9072, 0-50;
+  362 s): on43 and verify43 IDENTICAL to off43 (16 tables, 81,006 rows, turns 1-50); no crash. Verify, 0 differences in
+  every package: C43 TRADE 27,954, P4 95,585,125, P3 8,493,497, P5 355,419,486, P6 75,380,589, P7 49,154,020, P11
+  28,348, PO1 102,674, P14 163,747,374; X43 TRADE 2,326, P4 13,374,337, P3 1,487,967, P5 270,795,225, P6 23,724,862,
+  P7 23,839,554, P11 1,368, PO1 137,852, P14 51,433,607. Fetch: `F:/c5-64bit-work/5330/tb-20261210-035659-347f`. The
+  stress map row has no 5.5.1 save (15.6); this run is the spec game, early turns only.
+- **W2 PASS: define-off IDENTICAL-EXCEPT-BUILD-ID** `[C, 2026-12-10 03:12-03:21 EST, workstation LTO lane, LTO START
+  #38297 / END #38315]`: `defineoff_5330.py` (5326's control route with `--sibling-control`) built 22a12e2bc and arm
+  U-h2 c105cee2b as `release` through `build_as_pin.py --describe pin`, both with the off list in `CL` (the seven
+  earlier marker defines, every 0562 package define absent), epoch 1795654662, tools 957531e59. DLLs 5E3A884B...
+  (22a12e2bc) and 713B8FB1... (c105cee2b), 14,384,640 B each; only the PE and debug time stamps and the PDB GUID
+  differ. So the seven packages of the 5381 batch (P3, P5, P6, P7, P11, PO1, P14) add no byte to the release DLL when
+  their defines are off, on the shipped pin. TRADE and P4 are cited from their define-off checks on bc9f5dde3 (15.5).
+  Records: `perf/evidence/0562/5330/defineoff.txt` and `.json`.
+- **W3** `[C, 2026-12-10 03:40-03:52 EST, workstation LTO lane, GO MC #38341, LTO START #38342 / END #38361]`: PGO
+  instrumented links of 22a12e2bc from F:/c5-64bit-work/5330/src-pin through `build_as_pin.py --describe pin`, rc 0:
+  off 30F82FA2... (368 s), on 1BCD3F77... (347 s); `pgo5330.py check instr` OK, toolchain equal (clang-cl and LLD
+  19.1.7, MSVC 14.43.34808, SDK 10.0.26100.0). Disk rule #34450's 46 GB is decimal GB (MC #38341); pgo5330's guard
+  was changed from GiB to GB.
+- **W4** `[C, 2026-12-10 04:21-04:32 EST, workstation LTO lane, GO MC #38397, LTO START #38416 / END #38434]`
+  (`w4_5330.sh`): profiles merged from L5's raws (off `vp64-5330-off.profdata` 008a3d5d..., 7,409,248 B, 30,099
+  functions; on `vp64-5330-on.profdata` 1df4e849..., 7,433,472 B, 30,168 functions); release-pgo links rc 0, each
+  with its own profile: **off 8640F12F...** (305 s), **on 5C3B22F3...** (330 s); 0 unmatched functions and 0 hash
+  mismatches in both links (build-summary.json); `check rel` OK, toolchain equal. These are the PGO arms of O1, L6 and
+  O2 (`inputs-time.json`, 16 files).
+- **L5 PASS** `[L, 2026-12-10 04:14-04:18:15 EST, laptop, job 20261210-041331-7b2c, TB_GRANT MC-B #38399]`: PGO
+  training of both instrumented arms in one job, six series exit 0 (off and on x G 350-355, L 200-210, S 0-50, one run
+  each), raw profiles 7.57-7.63 MB each; fetched with `--all` into `F:/c5-64bit-work/5330/tb-20261210-041331-7b2c`.
+- **Trap `[L]`, L4's first job** (20261210-041910-8354, 04:20, exit 2 in 7 s, no game started, the copy unchanged):
+  client5330's peek wanted every `[DisableSystems]` key = 0, but tb1-551's config.ini has `OverlayDebug = 1` and
+  `ColorKeyEdit = 1`, the normal values (research/02-exe-internals/disable-systems-and-masks.md: "all systems on except
+  OverlayDebug = 1 and ColorKeyEdit = 1"); the other 22 keys were 0, provision verify rc 0. 5320's tb1-55 had all 24
+  at 0, so the rule copied from its J3-0 was too strict. Fixed (e88b9f95b): those two keys may be 1, every other must
+  be 0. Re-submitted on MC-B's new grant #38415 (job 20261210-042155-6834).
+- **L4 driver** (2026-12-10 02:5x, offline, dry run exit 0): `perf/evidence/0562/5330/client5330.py` (modes peek,
+  pair, soak, and `l4` = all three in ONE laptop job) with `subcl5330.py` (stage, submit). The client layout is the
+  beta 8 take's product layout of 22a12e2bc `[C, its SHA256.txt]`: `VP64Server.exe` E85A3F1C and the x64 libraries,
+  proxy A5CA328C (built with ticket 5135's server name, so product_path and `provision.py set-proxy` lay
+  `VP64Server.exe`), composite 6513C36A; only the DLL changes per arm (off D286B2BF, ship 9DC38795, verify 93D2D2BC).
+  The save is the 5.5 save HI-0771-LC21B55-T200 (3a660ea8), which the take already loaded on tb1-551
+  (`tools/release/evidence/5381/take/acceptance.txt` line 19). The pair compares off with ship (the product DLL); the
+  soak's pass needs checks > 0 and 0 differences for each of the nine packages.
+- **L4 PASS, the windowed client** `[L, 2026-12-10 04:22:59-05:11:10 EST, laptop headed, copy tb1-551 (VP 5.5.1),
+  job 20261210-042155-6834, TB_GRANT MC-B #38415; END #38464 and verdict #38465 posted by the 3rd 5330 run]`: exit 0,
+  no "refused", `client5330: l4: PASS`. Product layout of the beta 8 take (VP64Server.exe E85A3F1C, proxy A5CA328C,
+  composite 6513C36A); only the DLL per arm.
+  - Peek PASS: cfgpeek and provision verify rc 0, `[DisableSystems]` 24 keys, only OverlayDebug and ColorKeyEdit = 1,
+    one SQLITE_LOGGING file, clean start, 4 autosaves.
+  - **S4 windowed pair**, HI-0771-LC21B55-T200 200-210 (10 AI turns): arm off (D286B2BF) 680 s, arm ship (9DC38795,
+    the beta 8 product DLL) 660 s; **ship vs off IDENTICAL, 16 tables, 66,944 rows**; LOUD 26 = 26 with the same kinds
+    in each log (server-report 2: the two `Database::Connection` log imports the write recording does not cover;
+    server.log 22: a no-longer-live Unit userdata line and the same two; composite 2: lockstep `held_skip` for
+    fog-no-pair / fog-install). Both arms product_path raw exit 7 -> code 5 by MC-B #32542's rule (the only verify
+    error is the CP `NewCustomModOptions.xml` hash while SQLITE_LOGGING is on; the driver's own provision verify after
+    the put-back rc 0).
+  - **Soak**: 25 AI turns (T200-225) on the verify DLL 93D2D2BC with the HI sweeper, 103 screen cycles (city 7,
+    military 25, trade 22, economic 25), no box, product_path exit 5 (LOUD only), 1,536 s. **0 differences in all nine
+    packages**, checks: P5 333,333,168, P14 264,143,277, P4 170,981,178, P6 120,322,430, P3 24,366,986, P7 20,393,776,
+    P11 49,516, TRADE 45,165, PO1 14,443; no package without checks, 0 Diffs rows; TRADE spoils 0 (a verify build).
+  - Copy put back `[C, out/product_path.json, out/client5330.json]`: after each pair arm the SQLITE_LOGGING file
+    back to its before-hash ("sha256 ok"; the value is not logged) and autosaves equal; after the soak the backup
+    verify by SHA-256 is "equal" for the install DLL c5483b58, the CP MODS DLL 5b131612, config.ini e856ff93,
+    GraphicsSettingsDX11.ini a71765b6, MainMenu.lua 5c525c54, LoadScreen.lua b55f4563, FrontEnd.lua 35dd0987 and
+    luaexec.enabled bd7dafd8; crashlogs markers and VP64Options.ini absent as before; provision verify rc 0; 2
+    autosaves restored, 48 new removed, equal. (Supplement with these hashes: #38472.)
+  - The product_path ledger marks each game's picture check "fail" with an "info" twin: PrintWindow gives a black
+    picture of the game window on the laptop (quiet-testbed.md 19.2); not a defect of the run.
+  Fetch: `F:/c5-64bit-work/5330/tb-20261210-042155-6834` (fetched by both the 3rd and the 4th run, the same job).
+- **O1 PASS, the oldpc D178 dev pair** `[L, 2026-12-10 04:41:49-04:46:15 EST, oldpc QUIET, job 20261210-044004-5028,
+  TB_GRANT MC-B #38441 (a), START #38449 / END #38450]`: exit 0, no "refused", `tjob5330 pair: PASS`. Release-pgo arms,
+  each with its own profile: off 8640F12F (every 0562 package off), on 5C3B22F3 (the shipped set), server ee255619,
+  3 runs an arm interleaved, VP 5.5.1 data. on vs off IDENTICAL (G 15 tables, 68,014 rows; L 16 tables, 71,538 rows).
+
+  | Game | off s/turn (sd) | on s/turn (sd) | on - off | 95 % CI | Peak WS MB off / on |
+  |---|---|---|---|---|---|
+  | G VP55-HUGE_0350-B 351-355 | 3.713 (0.025) | 2.674 (0.008) | **-1.038 s, -27.97 %**, significant | [-1.104, -0.973] s | 213 / 214-215 |
+  | L HI-0771-LC21B55-T200 201-210 | 1.955 (0.016) | 1.591 (0.002) | **-0.363 s, -18.59 %**, significant | [-0.403, -0.324] s | 190 / 192-193 |
+
+  Stop rule (15.4): passes in both games, so O2 ran. Quiet: alone, no other jobs, 0 of 9 windows over the bound,
+  disturbed_by empty; `undisturbed=False` only because the foreign-core mean was 0.104 against the 0.1 limit (Defender
+  14.7 CPU-s), the same verdict as 5329's pair (#38268). Records: `perf/evidence/0562/5330/pair-results/`. Fetch:
+  `F:/c5-64bit-work/5330/tb-20261210-044004-5028`. For scale `[I]`: the nine single grade A results of 15.2, each
+  against its own base, compounded as independent factors (1 - product of (1 - x)) give G -28.51 % and L -24.31 %; O1's
+  G matches that, its L is smaller. The single grades ran on other bases (5.5 data, bc9f5dde3 or a package stack), so
+  this is a plausibility check only; O2 is the measured result.
+- **O2 PASS, the combined grade A series** `[L, 2026-12-10 04:48:36-05:07:32 EST, oldpc QUIET, job
+  20261210-044728-cc57, TB_GRANT MC-B #38441 (b), START #38451]`: exit 0, no "refused", `tjob5330 grade: PASS`.
+  PERFORMANCE.md section 6:
+
+  ```
+  Metric / tool:        seconds per AI turn, perf/turnbench via perf/tbjobs (tjob5330 --mode grade, w-5330 e6afd6a73)
+  Builds:               A = off: 22a12e2bc release-pgo, every 0562 package define off (defs_5330.py off list),
+                            own profile 008a3d5d; DLL 8640F12F... (F:/c5-64bit-work/5330/pgo/rel-off)
+                        B = on: 22a12e2bc release-pgo, the shipped define set, own profile 1df4e849;
+                            DLL 5C3B22F3... (F:/c5-64bit-work/5330/pgo/rel-on); server ee255619 both
+  Game / config:        G VP55-HUGE_0350-B 351-355, L HI-0771-LC21B55-T200 201-210; VP 5.5.1 data
+                        (testdata551); AI logging off; headless
+  Series:               12 interleaved runs per arm, 2026-12-10 04:48:36-05:06:09 EST, oldpc tb quiet slot (alone)
+  Result G:             A 3.711 s/turn (sd 0.013, 3.685-3.737, CI [3.703, 3.719]); B 2.689 (sd 0.012, 2.672-2.716,
+                        CI [2.681, 2.696]); B - A = -1.0224 s (-27.55 %), 95 % CI [-1.0329, -1.0119], significant;
+                        detectable ~0.0141 s
+  Result L:             A 1.953 s/turn (sd 0.005, 1.942-1.962, CI [1.950, 1.957]); B 1.590 (sd 0.004, 1.584-1.596,
+                        CI [1.588, 1.593]); B - A = -0.3628 s (-18.58 %), 95 % CI [-0.3669, -0.3587], significant;
+                        detectable ~0.0055 s
+  Machine load:         CPU mean 16.9 %, max 27.1 %; alone, 0 of the windows over the bound, disturbed_by empty;
+                        foreign cores mean 0.103 (limit 0.1; Defender 58.9 CPU-s, svchost 20.6) -> undisturbed=False
+                        on that mean only, as O1 and 5329's series
+  Profile before/after: one sampled run an arm (out/profile/{G,L}-{off,on}-1/report.txt): sampled total G 58.04 ->
+                        42.15 G cycles (-27.4 %), L 67.60 -> 54.93 (-18.7 %), within 0.2 points of the timed result
+  Correctness:          on vs off IDENTICAL in every series (G 15 tables 68,014 rows; L 16 tables 71,538 rows);
+                        verify 0 differences in all nine packages: L1 (G/L/S), L2 (V300), L3 (C43, X43)
+  ```
+
+  Why it moved (the figures `[C, delta-G.txt, delta-L.txt]`; the package names beside them `[I]`, by the functions each
+  package's section names):
+  - **G** (share of the off arm's sampled total, inclusive): the path finder `CvAStar::FindPathWithCurrentConfiguration`
+    -18.70 % (27.09 -> 16.24 G; `PathCost` self -5.83 %, `PathValid` -1.25 %, the army step functions gone into
+    `VP64P5Army*`: P5, P6, P14); trade paths `CvGameTrade::HavePotentialTradePath` -14.11 % with
+    `UpdateTradeConnectionValues` -4.67 %, `AddTradePathToCache` -3.96 %, `TradePath{Land,Water}{Valid,Cost}` gone or
+    cut, against the new `CvGameTrade::UpdateTradePathCache` +13.46 % (TRADE: the cached paths cost 7.81 G and save
+    more); `IsCityConnectedToCity` -4.21 % and the religion pressure chain -3.15 % (TRADE's connection answers);
+    `ProcessDominanceZones` -4.31 % with `CalculateMilitaryStrengths` and `EstablishZoneNeighborhood` replaced by
+    `VP64P4::Strengths` (P4); `ScorePlotBuildBase` self -1.70 % (P7). `CvHomelandAI::Update` -9.55 % is mostly path
+    finder calls under it.
+  - **L**: the path finder -12.36 % (21.77 -> 13.41 G; `PathCost` -4.85 %, `PathValid` -3.78 %); trade
+    `HavePotentialTradePath` -5.32 %, `UpdateTradeConnectionValues` -3.64 %, `ScoreInternationalTR` -3.29 % against
+    `UpdateTradePathCache` +5.86 %; `ProcessDominanceZones` -6.15 % (P4's map: `CalculateMilitaryStrengths`, `CreateDominanceZones`,
+    `EstablishZoneNeighborhood` self gone, `VP64P4::Strengths` and `::Neighborhood` in their place);
+    `TacticalAIHelpers::FindBestUnitAssignments` -4.21 % (tactical, P3).
+  - **Why L is about 6 points under the compounded single grades (lead-0562 #38454)** `[I]`: the single grades were
+    each measured against their own base (5.5 data; bc9f5dde3 or the package stack under it; 15.2), so their product
+    assumes the savings do not overlap. They do on L: P3, P4 and P7 save tactical and homeland work whose largest
+    cost is path finder calls, and P5, P6 and P14 make those same calls cheaper, so a call that P7 or P3 removes saves
+    less in the combined build than it saved against a slow path finder. L's sampled profile fits this: the path
+    finder is 32 % of L's off total (21.77 of 67.60 G) against 47 % of G's (27.09 of 58.04), and L's gain comes more
+    from the tactical and homeland packages (P4 L -8.18 %, P3 L -3.72 %) whose singles were measured with the slow path
+    finder underneath; on G the largest singles (TRADE -11.10 %, P5 -6.02 %) cut separate work (trade paths, path
+    cost), so G's product holds. Data version and the CvTeam fix (5386) are two more base differences. One sampled
+    run an arm cannot split L's 12.7 G saving per package; per-package off arms on the combined base would (not run,
+    not asked by the acceptance).
+  - Memory in the series (not the L6 figure): peak working set G 212 -> 214 MB, L 189 -> 193 MB; private bytes after
+    the last kept turn G 268.4 -> 274.0 MB (+2.1 %), L 240.8 -> 246.9 MB (+2.5 %) (`mem.txt`, mem5323.py).
+  Records: `perf/evidence/0562/5330/grade-results/` (analyze-G/L, delta-G/L, mem, judge, quiet-summary). Fetch:
+  `F:/c5-64bit-work/5330/tb-20261210-044728-cc57`.
+- **L6 PASS, memory after 10 turns** `[L, 2026-12-10 05:15-05:18:09 EST, laptop headless, job 20261210-051254-d632,
+  TB_GRANT MC-B #38455, START #38472 / END #38479]`: exit 0, no "refused", `tjob5330 mem: PASS`. Release-pgo arms off
+  8640F12F, on 5C3B22F3, L HI-0771-LC21B55-T200 201-212, 3 runs an arm; on vs off IDENTICAL (16 tables, 78,238 rows).
+  **memAfter10MB** (private bytes after turn 210): off 241.0 MB (239.6-242.7), on 245.9 MB (245.6-246.3): **+4.9 MB,
+  +2.02 %**, within the +3 % bound (#33134). Post-load (turn 200) off 225.1, on 238.0 MB (+12.9 MB; `[I]` the packages'
+  kept tables and caches are filled at load, and the off arm grows into the gap over the turns); growth per turn off 1.7, on 0.9 MB; peak private 247.3 vs 253.0 MB;
+  peak working set 190 vs 193 MB. The grade series agrees (private after the last kept turn G +2.1 %, L +2.5 %).
+  Records: `perf/evidence/0562/5330/mem-results/`. Fetch: `F:/c5-64bit-work/5330/tb-20261210-051254-d632`.
+- **The close in one paragraph (2026-12-10 05:2x EST)** `[L]`: on the shipped pin 22a12e2bc, the nine 0562 packages
+  together (TRADE, P4, P3, P5, P6, P7, P11, PO1, P14) are exact (identity G/L/S, the 0-300 verify game, the 43-civ game
+  and the 5.5.1 stress-spec game, the windowed S4 pair and the verify-on client soak: IDENTICAL and 0 differences in
+  every package), add no byte when off (W2), cost +2.0 % memory after 10 turns, and make an AI turn **27.55 % faster
+  on G and 18.58 % faster on L** (grade A, PGO arms with their own profiles, oldpc quiet). The walk of the ticket's
+  acceptance: `perf/evidence/0562/5330/acceptance.txt`.
+
+## 16. 5423: the open list in beta 9's x64 pin (VP64_SPEED_OPENLIST on)
+
+Ticket 5423 (p5, account A, impl-5423, 2026-12-10), after 5329's merge (MC #38428: the define goes on in beta 9's pin
+batch, not in 5330's close). Evidence and scripts `perf/evidence/0562/5423/`; own `--shared` fork clone
+`C:/c5-64bit-work/5423/fork` (handle identity, origin `VoxPopuliTeam/VP64`); trees on `F:/c5-64bit-work/5423/`.
+
+### 16.1 The fork branch `[C]` (2026-12-10 07:5x-08:3x EST, `branch_5423.sh`, `pick13679_5423.sh`, `check_5423.sh`)
+
+`x64-0.1b9-pins` (local in the 5423 clone until the hand-back) = beta 8's shipped pin `22a12e2bc` (x64-0.1b8-pins-h2) +
+- `bb7f8c276`: upstream #13679 (JohnsterID, trusted, merged upstream 2026-12-09 as `adb203948`: "Let each thread clear
+  only its own copy of the trade path cache", a crash of the UI thread when the core cleared the maps under it), taken
+  on the MC's word (#38618, D358) with `git commit -C` (author, date, message kept; committer the handle; no
+  cherry-pick line). Its changed lines equal `adb203948`'s (40 lines, `pidcmp_5423.sh`); the patch ids differ only
+  because a TRADE block lies in a hunk's context.
+- `398c38115`: the TRADE package's `#line` numbers in `CvTradeClasses.cpp` after it (6 lines, +30 each), by 5381's
+  method (`renum_wt_5423.py` imports `renum_pin_5381.py`; on the untouched pin it sets 0 numbers in CvTradeClasses.cpp
+  and CvAStar.cpp, so it agrees with the pin's own numbering). Drift scan of every `VP64_` block of the two files,
+  `22a12e2bc` -> `398c38115` (`scan_drift_5423.py`, 5381's tool): **0 #else drift**; 6 of 6 TRADE blocks share a
+  function with the pick (two in `UpdateTradePathCache`, where #13679 adds `ClearTradePathsCacheIfRequested()` at the
+  top, outside the blocks; TR7 and TR8 only through the `#line` commit). TRADE's identity on this base is a verify arm
+  of job E (`tvfy`, MC #38618).
+- `46c6e7ffd`: 5329's package commit `9ed9e2b21` (perf/speed-openlist-55, on P14's `d9756e73e`). One conflict, at the
+  end of `CvAStar.cpp`: since `d9756e73e` the pin's line after P5's last block is `#line 4692` (upstream #13519's route
+  memo moved the file by +77, later picks by more), where the package's side starts with `#line 4518` and then adds
+  its two verify/spoil-every blocks. Resolution (`resolve_5423.py`): the pin's line kept, the package's blocks after it.
+  Added lines (with `#line` numbers masked) and the message equal to `9ed9e2b21`'s; author and committer the handle.
+- `fe5caed54`: the marker header `VP64SpeedOpenList.h` (the package has no header of its own; runbook: such a package
+  gets a marker header in the fork, 0960's `VP64SpeedMissionary.h` form; no file includes it).
+  `tools/x64-dll/build.py` MARKER_DEFINES gains `('VP64SpeedOpenList.h', ('VP64_SPEED_OPENLIST',))` after P14
+  (`test_marker_defines.py` `test_openlist_row`; 18 passed).
+- `623567bc1`: `#line` numbers only (5 lines: 494 -> 571, 519 -> 596, 793 -> 870, the two at the end 4518 -> 4692).
+The three open-list commits were first cut directly on `22a12e2bc` (`08518e852`, `d443673e4`, `cce8ddf7e`, kept on the
+local branch `x64-0.1b9-pins-ol1`, never built or pushed) and re-picked unchanged after #13679: the open-list part's
+diff over `398c38115` equals the first cut's over `22a12e2bc`. `check_5423.sh` rc 0 (`check.log`): linecheck55 over
+`398c38115..623567bc1` OK (CvAStar.cpp 8 blocks, CvAStar.h 2 blocks), each commit as above, only the five files, no
+internal ids in our messages. Describe `Release-5.5-143-g623567bc16`; fingerprint v1 `10fadc66...e52f`, 507 files
+(`--git` and `--dir` of a git archive copy equal). The i0 line does not move (x64-only batch; #13679 is not in the
+32-bit line either). Pushed 2026-12-10 14:4x EST as the handle to VoxPopuliTeam/VP64 as the new branch
+`x64-0.1b9-pins` = `623567bc1` (`push_fork_5423.sh`, `push_fork.log`: privacy grep and fork_identity check clean; plain
+push, master untouched; `x64-0.1b9-pins-ol1` stays local).
+
+### 16.2 Upstream changes `[C]` (`upstream_5423.sh`, `upstream.log`, fetched 2026-12-10 07:59 EST)
+
+No tracker ticket named a DLL fix the MC had accepted since `22a12e2bc`; the PLAN (#38615) listed the candidates and
+the MC chose (#38618): **#13679 taken** (16.1); #13828's Wine click-offset stays with ticket 5397; #13824 (crash on
+quit, JohnsterID) does not apply (it guards #13776's UID release, which the pin lacks; its merge onto the pin
+conflicts); #13690 stays held (H2, upstream-dll-takes.md 19); the VP 5.5.2 changes (#13781, #13771, #13736, #13559,
+#13651, #13810, #13675, #13693) wait for a pin that moves to a VP release. Upstream master `b9853a10c` has 22 commits
+after `aca3e581e` (Release-5.5.1's parent), 14 touching the DLL; #13808 is already in by patch id.
+
+### 16.3 Lock and purity `[C]`
+
+`deps/dll.lock` x64: repository `https://github.com/VoxPopuliTeam/VP64.git` (the fork's home since D394), branch
+`x64-0.1b9-pins`, commit `623567bc1`, the fingerprint above; the profile lines stay `077dc9808`'s until the retrain
+(16.4). Purity: at the first cut 16 rows dropped only for callee-name counts (the package's own `size`, `empty`, `Get`,
+`Key` in `CvAStar.h`), re-audited and re-baselined (research/03-dll-engine-boundary/proxy-design.md 17.5, the
+2026-12-10 bullet); at `623567bc1` 170 kept, 0 dropped, re-baselined there; test_pin_defaults, test_release_pgo,
+test_marker_defines 44 passed.
+
+### 16.4 Builds and runs (filled as the desk items run; each on the MC's GO on 0136)
+
+- **A PASS** `[C, 2026-12-10 09:01-09:08 EST, workstation plain GAP, GO MC #38619, GAP START #38628 / END #38637]`
+  (`gap_a_5423.sh`, `gap_a.log`): fast builds of `623567bc1` (no LTO, the 20 marker defines with OPENLIST): fast
+  `3E3D2C19...` (97 s), vfy (+`VP64_SPEED_OPENLIST_VERIFY`) `69B7A702...` (84 s), tvfy (+`VP64_SPEED_TRADE_VERIFY`)
+  `57C4FBB8...` (85 s), trees under `F:/c5-64bit-work/5423/pgo/`; DB import coverage on the fast DLL 3 passed;
+  regen_model at `623567bc1`: interfaces, slot-proof, lua, model and policy table equal to the committed model except the
+  source commit (and the source-path counts, information only), written to `proxy/model`; test_pin_defaults and
+  test_hi_coverage 39 passed, 13 skipped.
+- **B PASS** `[C, 2026-12-10 09:09-09:15 EST, workstation LTO lane, GO MC #38632, LTO START #38638 / END #38639]`:
+  pgo-instr link of `623567bc1` rc 0 in 350 s, DLL `E19C537A...` (`build-instr.json`, `build_instr.log`).
+- **C PASS** `[L, 2026-12-10 10:47-10:50:30 EST, laptop, job 20261210-104722-73e0, TB_GRANT MC #38663 (the MC granted
+  for MC-B, silent since 06:24); TB START #38665 / END #38669]`: tjob5423 train, G 350-355, L 200-210, S 0-50 one run
+  each, series exit 0, raw profiles 7.63 / 7.63 / 7.60 MB (`trainC-job.log`). Merged on the workstation
+  (llvm-profdata 19.1.7): `vp64-623567bc1.profdata`, 7,434,984 B, sha256 `71f784ac...`, 30,175 functions; written to
+  `deps/dll.lock` profile lines and `tools/x64-dll/pgo/pgo.lock` by `pgo5423.py lock`; keep copy
+  `C:/c5-64bit-work/keep/pgo/vp64-623567bc1.profdata`. A first submit at 10:46 failed before any upload (ssh banner
+  timeout to the laptop through oldpc; nothing created); the retry a minute later went through.
+- **D PASS** `[C, 2026-12-10 13:30-13:52 EST, workstation LTO lane, GO MC #38667]` (`d_5423.sh`, `d.log`): (1)
+  release-pgo link of `623567bc1` with that profile, rc 0 in 558 s, **DLL `F7816EDE...`**, 0 unmatched of 30,175
+  profiled functions, no retrain needed (`build-rel.json`). (2) Define-off control route (`defoff_5423.sh`): release
+  links (build_as_pin, OPENLIST off, the 19 other product defines in CL, one version string, one epoch) of `623567bc1`
+  (`33ECCB9B...`) and its base `398c38115` (`D3D6A19B...`), 14,436,864 B each: dllcmp **IDENTICAL-EXCEPT-BUILD-ID**
+  (only the PE and debug time stamps and the PDB GUID differ; `defoff-dllcmp.txt`). So the open-list package adds no
+  byte to the release DLL with its define off. Item D waited 10:52-13:28 for a long plain GAP of another ticket (the
+  desk rule: LTO runs alone).
+- **E1 PASS, verify** `[L, 2026-12-10 10:51-11:09:32 EST, oldpc (not QUIET), job 20261210-105000-d7ec, TB_GRANT MC
+  #38664; END #38670]` (`verifyE1-job.log`): arms fast `3E3D2C19`, vfy `69B7A702` (OPENLIST verify), tvfy `57C4FBB8`
+  (TRADE verify). **V300** (Standard fixed seed 0-300): vfy,fast and tvfy,fast IDENTICAL (16 tables, 1,012,394 rows);
+  OL 0 differences in every row (OL.pop 121,857,426 checks, OL.cmp and OL.distinct 1,159,944,773, OL.size
+  1,009,353); TRADE 81,648 + TR7 96,144 + TR8 341 = 178,133 checks, 0 differences (the same total as 5330's L2 on
+  22a12e2bc in section 15: #13679 does not change what the TRADE package checks). **L** (HI-0771-LC21B55-T200 200-210):
+  IDENTICAL (64,786 rows); OL 0 differences (OL.pop 10,040,522); TRADE 17,582 checks, 0 differences.
+- **E2 PASS, identity** `[L, 2026-12-10 13:56:42-13:58:48 EST, laptop, job 20261210-135432-9678, TB_GRANT MC-B
+  #38859; START #38872 / END #38877]` (`identE2-job.log`): new = release-pgo `F7816EDE` of `623567bc1` (both changes:
+  upstream #13679 and the open list) vs pin = beta 8's release-pgo `5BAA1650` (`22a12e2bc`, the shared pin folder),
+  one headless run each: **G** 351-356 IDENTICAL (15 tables, 68,014 rows), **L** 201-211 IDENTICAL (16 tables, 71,538
+  rows), **S** 0-50 IDENTICAL (16 tables, 20,371 rows). The TRADE package's game on the #13679 base is thereby the pin's.
+- **E3 PASS, D24** `[L, 2026-12-10 14:14:53-14:40:47 EST, workstation plain GAP, GO MC #38891, GAP START #38902 / END
+  #38963]` (`d24ws_5423.sh`, `d24ws.log`, `d24-results/report.txt`): the testbeds sit at or under run_d10's 8 GB
+  free-commit floor (MC-B #38859), so the D24 ran on the workstation, 5329's form: run_d10 tiny + standard,
+  `--allow-subset`, `--jobs 1`, x64 release-pgo `F7816EDE` (version string `Release-5.5-143-g623567bc16`) in 0562's
+  server bin (server.exe `ee255619`) vs the 32-bit pin i0ship-f8326e6d (`06420951`), VP 5.5.1 data: **D24 PASS**,
+  tiny and standard pass in all three parts (writer, behaviour, cross-load), 1,554 s wall; huge not run (subset).

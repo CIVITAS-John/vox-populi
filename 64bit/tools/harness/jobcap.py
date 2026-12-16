@@ -286,8 +286,11 @@ def run(cmd, cap_bytes=None, timeout=None, grace_s=DEFAULT_GRACE_S, log=None, **
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     if "--" not in argv:
-        print(__doc__.split("\n\n")[0], file=sys.stderr)
+        print("\n\n".join(__doc__.split("\n\n")[:2]), file=sys.stderr)   # what it is and its command line
         return 2
     i = argv.index("--")
     opts, cmd = argv[:i], argv[i + 1:]

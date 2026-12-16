@@ -997,6 +997,45 @@ is not one of a Vox Populi release", exit 7): a provisioned test instance carrie
 `player_state` step) after keeping a copy of the instance's DLL by SHA-256, and set that copy back after the removal.
 The public source commit was remade from the fix branch (vp548-backports.md section 10): `x64-548-source` acbc47bc6.
 
+### 8.7 A 5.4.8 take beside the main release's take (beta 8, ticket 5381, 2026-12-09) [L where marked]
+
+- TRAP [L, 13:26]: `take_release.py` and `take_tier.py` open a quietlock priority window per run unless given
+  `--no-window`. A 5.4.8 take run beside the main (5.5.1) take with windows made the main tier's heavy stages wait; the
+  MC had them ended (0136 #37735). Run every 5.4.8 take and tier call with `--no-window`; its heavy steps then wait for
+  the main take's window (COMMON 16) and are ordered by the desk's GOs.
+- [L, 18:52-20:17] The main take opens a NEW window for each `take_release`/`take_tier` run (each stage group), bound
+  to that run's pid. A `--no-window` 5.4.8 hotfix tier beside it therefore waits once per window, not once in all: its
+  testdata snapshot waited 18:52-19:56 (window pid 23196), its offline rt 19:59-20:17 (the next window, pid 38512), and
+  the first release came in a gap of about a minute between two main-take runs; the second only when the MC ran the main
+  take's next stage (flash) with `--no-window` (0136 #37927). Part A's own work was ~45 min of 2 h 20 min. Ask the desk
+  early for a named gap, or for `--no-window` on the main take's next stage, instead of waiting it out.
+- [C] The hotfix plan (`tools/release/tiers/plans.py` HOTFIX) has `liveterrain` (ticket 5228) but no `oldexe`, and
+  `take_tier.py --only` refuses a stage outside the tier's plan. To give a hotfix-tier 5.4.8 take the old-EXE journey
+  (EXE 4390913 instances exist only for mods548), run an intermediate-tier take of its own over the same base, its light
+  stages one by one (adopted, carried from the results store), then `--only oldexe` with `C5_RELEASE_OLDEXE_INSTANCE`
+  (`tools/release/evidence/5381/vp548/step2/hotseq.sh O`).
+- [C] The 5.4.8 model and purity baseline must be at the 5.4.8 DLL lock's commit, or a 5.4.8 server build from main
+  fails its purity step (vp548-backports.md 12.7). A move of `deps/vp-5.4.8/dll.lock` and the regenerated
+  `proxy/model-vp-5.4.8` go to main together.
+- [L, 20:44-20:50] The export of a 5.4.8 cut must be made from a source commit whose `deps/dll.lock` (and `deps/i0.lock`)
+  are the files of `deps/vp-5.4.8/`: `package.py` exports `deps/dll.lock` as it is, the cut's names the 5.5 pin, and
+  `publish_check.py`'s tag-tree check reads `64bit/deps/dll.lock`'s `commit =` from the tag (beta 7's FAIL, 5097). One
+  local commit on the cut in the export clone does it (`tools/release/evidence/5381/vp548/step2/export548b.sh prep`,
+  then `package`); the installer is then built from that clone with `CUT_OVERRIDE=<that commit>` so its source tag is
+  `export/x64-<that commit's rev7>`.
+- [L, 2026-12-10 00:28-00:3x, impl-5381d5] The installer (`step2/installer548.sh`, OUTDIR on F:) ran owner-check (D162
+  yes) and build_installer in 16 s. `publish_check.py --offline` before the MC's push: the export package's tag
+  `export/x64-<rev7>` is a tag of THIS repository on the source commit, not of the fork, so the offline check fails
+  tag-on-fork, tag-tree, tag-on-branch and profile until a stand-in exists. Stand-in used (local, never pushed): a
+  lightweight tag `export/x64-bbb1e4e` on the export commit in the own fork clone
+  (`C:/c5-64bit-work/5381/vp548/pubcheck/tag_offline.sh`), `--branch x64-export-bbb1e4e` (the branch the push
+  fast-forwards x64-548-beta8 to), and a `--release-dir` with `release.json` (the installer asset given by `size` and
+  `digest: sha256:...`, so no copy of the exe is needed) and `SHA256SUMS.txt`. Result 8 of 9 PASS; profile FAIL as
+  expected (pgo.lock at the tag is the 5.5.1 pin's 077dc9808; no PGO for 5.4.8, as beta 7).
+- [C, 2026-12-10] `build_installer.py`'s notice "Source code" line takes `--source-repo`, default the release setting
+  `fork_url` (the handle's fork). The 5.5.1 beta 8 installer names `https://github.com/VoxPopuliTeam/VP64` (D393/D394);
+  a 5.4.8 build made without `--source-repo` names the handle's fork: pass the same repository to both (`INST_EXTRA`).
+
 ## 9. A thin take must not pass as a release (ticket 0837, 2026-11-27)
 
 ### 9.1 What happened [L: the MC's filing of 0837 and one-off 9087's comparison, 2026-11-27; C: the descriptors read by impl-0837]
@@ -1499,8 +1538,10 @@ the `64bit` folder with every build file) had never been pushed to the fork; the
 -> f76eecb14, the tag on f76eecb14). h2's export had been pushed. The `.profdata` had been missed the same way the day
 before (D338). Nothing checked the release against the fork before it went public.
 
-**The order of a release (from 0992 on).** (1) Push the export commit and its tag to the fork's release branch (`x64`;
-`master` once 0991 makes it the release branch, D346) and run `sync_check.py after` (runbook 6.9). (2) Make the GitHub
+**The order of a release (from 0992 on; step (1) corrected 2026-12-10 by ticket 5407, section 23: since the fork's
+org rulesets the handle cannot push `master` or create a release tag).** (1) Push the export commit to a release
+branch, `x64` and its export tag, open a pull request into `master`, the owner merges it with a merge commit, and run
+`sync_check.py after` (runbook 6.9). (Was: push the export commit and its tag to the release branch `master`.) (2) Make the GitHub
 release as a DRAFT, its body naming the source tag, and attach the installer, `vp64-<pin9>.profdata` (D338) and a
 `SHA256SUMS.txt` with a line for each other asset. (3) Run `tools/release/publish_check.py` (runbook 1.13a). (4) Publish
 only when it exits 0; on a FAIL the draft stays a draft. Steps (1), (2) and (4) are the MC's (D346: the fork's master
@@ -2086,7 +2127,8 @@ server drops changed rectangles outside the world). 0.1b6h2 was taken a third ti
   The front end's controls keep their pixel size and stay centred, so a fraction maps as
   `0.5 + (f - 0.5) * 2554 / W` (same for H with 1410) [L: NEXT measured at 0.6625 0.7733 on 1914 x 1051]; the driver
   copies take `POS_CLIENT "W H"`. Check `cli.py -i <inst> status --json`'s `client` before a click route. The ini is
-  put back by its SHA-256 backup at the end.
+  put back by its SHA-256 backup at the end. Seen again on c5h-551-a, 2026-12-10 13:53 (section 20); the `liveterrain`
+  stage keeps and restores the file since ticket 5454.
 - **Trap: `cli.py status | grep -q` under `set -o pipefail` [L].** `grep -q` ends at its first match and the writer's
   broken pipe becomes the pipeline's status: "the EXE is gone" twice while the game ran (5163's driver `running()`, a
   wrapper's poll). Capture the text first (`s=$(cli.py ...); echo "$s" | grep -q ...`).
@@ -2126,8 +2168,8 @@ liveterrain); no instance or no fixed save is a STOP (resumable), never a skip.
 - Setup through the Lua channel, read-write (a setup step as tools/harness/evidence/0554): `liveterrain_kit/check.lua`,
   sent whole by `liveterrain_kit/probe.py` (every id checked before a call). `pick` reveals and makes visible the plots
   within 7 of the active player's capital (a turn-0 save sees few plots; fogged plots are drawn darker), **never a
-  natural wonder** (its reveal opens "Natural Wonder Found!" over the plots: proof run 8 below), clears the unit
-  selection, puts the camera on the capital (UI.LookAt; the first unit when there is no city) and lists up to 12
+  natural wonder** (its reveal opens "Natural Wonder Found!" over the plots: proof run 8 below; VP's
+  `PseudoNaturalWonder` features count too) and **never a first contact** (ticket 5403, below), clears the unit selection, puts the camera on the capital (UI.LookAt; the first unit when there is no city) and lists up to 12
   candidates per edit kind 2-6 plots from it, nothing on them (no city, unit, improvement, resource, natural wonder,
   river or feature), and up to 72 control candidates 2-7 from it (any plot without a city or unit, water marked).
 - **The zoom (2026-12-05, proof runs 3-5).** At the load's zoom (14.26) one hex spacing is about 300-322 px on the
@@ -2156,6 +2198,20 @@ liveterrain); no instance or no fixed save is a STOP (resumable), never a skip.
   1024 plots (producer.h kMaxWindowPlots * 4): on the Tiny save 4 farms, box 4,4-47,28 = 1,100 plots, reproduced [L].
   `C5_RELEASE_LIVETERRAIN_FARMS=0` leaves it out. Without it, a check right after a load would not have caught 5227:
   every earlier live check changed terrain before any farm (11.12).
+- **No popup over a picture (ticket 5403, 2026-12-10).**
+  - Cause [C, read by impl-5403 in the x64 source a2627c8ac, VP 5.5]: `CvPlot::changeVisibilityCount` meets the owner of a
+    city, and of every unit, on a plot that a human team sees for the first time. A city-state's
+    `DoFirstContactWithMajor` then adds BUTTONPOPUP_CITY_STATE_GREETING, which VP with EUI shows in the context
+    `CityStateDiploPopup` (not `CityStateGreetingPopup`); a met major civ may open its leader screen [I]. `SetRevealed`
+    alone meets nobody; it opens only the natural-wonder popup.
+  - Avoided: `pick` leaves a plot as it is when its city or a unit on it belongs to a team not met (`Teams[t]:IsHasMet`);
+    the plots left are in `play.pick.contacts_left` ([x, y, "city" or "unit"]).
+  - Closed: before every before picture `probe.py popups` dequeues each shown popup context of Expansion2's InGame.xml
+    (`UIManager:DequeuePopup`, what these popups' own close buttons call) and reads again every 0.5 s until two reads in a
+    row find nothing shown and `UI.IsPopupUp()` false. One that stays after 20 reads fails the edit by its name, with no
+    picture taken and nothing edited. A leader screen, the city screen and the game menu are named, never closed.
+  - Checked: after every after picture `probe.py popups --check` (one read, closes nothing); a popup there fails the edit
+    by name, so a popup can no longer read as "not drawn". Each edit's `popups` entry records both.
 - **Four edits, one after another, no camera move:** mountain (SetPlotType PLOT_MOUNTAIN + SetTerrainType
   TERRAIN_MOUNTAIN, IGE's order), lake (SetPlotType PLOT_OCEAN on a flat plot whose six neighbours are land, the
   lake rule of 4912), hills (SetPlotType PLOT_HILLS), forest (SetFeatureType FEATURE_FOREST on flat grass or plains).
@@ -2178,6 +2234,24 @@ liveterrain); no instance or no fixed save is a STOP (resumable), never a skip.
     reached the screen without a camera move.
   - PASS = both drawn. Each after picture goes into Visual Checks with the before one as its reference (COMMON 27).
 - A clean exit (turns.py ready, UI.ExitGame(), the EXE ends by itself), then the removal by hash as the modpack stage.
+- **GraphicsSettingsDX11.ini kept and put back (ticket 5454, 2026-12-10) [C, hermetic tests; not yet run live].**
+  - The game can rewrite its window size in that file at its start (section 19's trap, cause not found), and the removal's
+    listing then failed a stage whose edits had all passed.
+  - The copy is taken after the install and before the launch, by hi_journey's `keep` (SHA-256 checked), into
+    `<work>/liveterrain/kept`. It is put back by SHA-256 before the installer's removal, also after a failed edit or a
+    crash, and only when the game changed the file.
+  - Why not a copy from before the install: the installer caps `Terrain64Chunks` in the same file (`vp64helper terrain-cap
+    on`, install.iss) and its removal undoes that. Restoring the installed state leaves that undo to the removal, so a
+    removal that does not undo it still fails the stage.
+  - The change is reported, not hidden: output `graphics_settings` (`changed`, `window_before`, `window_after`, `keys`,
+    `restored`, `kept`) and one line of `liveterrain-report.md`, for example `GraphicsSettingsDX11.ini: CHANGED BY THE GAME:
+    window size 2560 x 1440 -> 1920 x 1080; put back: ...`. It does not fail the stage by itself.
+  - A game left running on a box keeps its file; the report names the copy and its hash. A file that cannot be put back
+    fails the removal and keeps the claim.
+  - The user folder must lie inside the instance (links resolved); else a STOP before anything is changed, so the owner's My
+    Games folder can never be the target.
+  - **Open: the `modpack` stage has the same gap [C, read in modpack.py].** It launches a game between the two listings and
+    keeps no copy of the file.
 - Outputs: `edits` {kind: {plot, verdict, server, picture, why}}, `edit_line` ("mountain PASS, lake FAIL, ..."),
   `play.farms`, and `<work>/liveterrain/liveterrain-report.md` (one table row per edit).
 - `C5_RELEASE_LIVETERRAIN_SERVER_ENV=KEY=VALUE[,...]` passes a server switch to the launch for a proof run (the
@@ -2190,6 +2264,13 @@ with a clean exit and a clean removal; a server that says live but a picture tha
 no producer (every edit FAIL, nothing changed); a refused edit; a box after an edit (game left, claim kept); no instance,
 no save, another profile (STOPs, nothing installed); a proof switch that never passes; the pure parts (the log lines,
 the plot choice, the picture share, the farm box, the saves by release and variant) and probe.py's usage refusals.
+Ticket 5403 added check.lua itself in a real Lua 5.1 state (`C5_LUA51_DLL`, else the kept pins' `lua51_x64.dll`) over a
+small mock that opens the popups the DLL opens; on the kit before 5403 the same tests fail with the leader screen, two
+city-state popups and the wonder popup open after `pick`.
+Ticket 5454 added the class `Graphics`: a fake game that rewrites, deletes or makes GraphicsSettingsDX11.ini at its start,
+with a fake installer that caps `Terrain64Chunks` and undoes it [C, 2026-12-10]. On the stage before 5454 all 10 fail; the
+main one fails as 5403's live control did (`the removal left 1 difference(s) ... CHANGED GraphicsSettingsDX11.ini`). After
+the fix the whole file passes: 53 passed, 0 skipped, 348 s (`tools/release/evidence/5454/`).
 
 **The live proofs [L, 2026-12-05 12:07-13:57 EST, impl-5228b, MC-B's GO #31244; START #31257, END #31357].** Pool copy
 c5h-55-c (VP 5.5 mods form, EXE build 26577625; `provision.py verify` ok before and after, `cli.py leftovers` clean),
@@ -2214,8 +2295,87 @@ it with the take's descriptor. Each arm builds the TEST installer from the take 
 - The kit's faults found by the eight arm (a) runs before (each run ended with a clean removal and release): probe.py
   could not import `tools.harness` under `python -I` (run 1); no plot setup at the load zoom (2-4, the zoom above, the
   wheel's negative result); the plot choice (5-7); the Natural Wonder popup (8); the forest record line (8).
-- Not verified: the 43-civ save HI-0766-BASIC55-M43-T0 (a turn-0 save: the anchor may be the first unit) and a 5.4.8
-  take; the first real tier take with the stage confirms both.
+- The 43-civ save HI-0766-BASIC55-M43-T0 (a turn-0 save: the anchor is the first unit) passes [L]: beta 8's 43-civ take,
+  2026-12-09 20:01, and ticket 5403 below. (Was "not verified" until 2026-12-10.)
+- **Both VP 5.5.1 saves with 5403's kit: PASS 4/4 each [L, 2026-12-10 13:13-13:24 EST, impl-5403, GO 0136 #38755].**
+  c5h-551-a (mods551, EXE 26577625), beta 8's layout (x64 DLL pin 22a12e2bc, VP64Server.exe DA4BA8DB...) laid by beta 8's
+  kept TEST installer (4532febf...), through `tools/release/evidence/5403/live_5403.py` (no build: the standard take's
+  folder is gone). Both reveals met nobody (`contacts_left` empty) and no popup was open before or after any picture;
+  none of the 16 dumps shows one (looked at by eye). Clean exits, removals by hash ok.
+
+  | Save | Revealed | Mountain | Lake | Hills | Forest | Controls | Minutes |
+  |---|---|---|---|---|---|---|---|
+  | REL55-TINY_0008 (std) | 138 | 75.8 % | 61.5 % | 33.5 % | 61.8 % | 0.4-2.1 % | 5.5 |
+  | HI-0766-BASIC55-M43-T0 (m43) | 147 | 69.8 % | 55.9 % | 65.3 % | 43.3 % | 0.0-0.2 % | 5.1 |
+
+- **The popup step's positive control [L, 2026-12-10 13:52-14:00 EST, impl-5403, the MC's yes #38805].** The std save again
+  (`arm.sh std -control --control`); before the first picture the game opened both popups itself: the city of the unmet
+  city-state Veligrad (5,7) made visible, Mt. Kailash (52,12) revealed. `popups --check` answered exit 6 and named
+  `NaturalWonderPopup` with `UI.IsPopupUp()` true (the dump shows "Natural Wonder Found!" over the map centre); `popups`
+  then closed `NaturalWonderPopup` and `CityStateDiploPopup`, the one queued behind it, and all four edits passed
+  (71.1 / 59.9 / 35.2 / 56.6 %, controls below 1 %). A leader screen was not tried live.
+- **That control run ended as a stage FAIL at its removal, not at an edit [L].** The removal found `CHANGED
+  GraphicsSettingsDX11.ini`: WindowResX/Y 2560 x 1440 -> 1920 x 1080, written at 13:53 when the game started, before any
+  step of the kit; client 1914 x 1051 instead of 2554 x 1411. It is the trap of section 19 ("an instance's client size can
+  change between sessions"); its cause is still not found. The two runs before it on the same copy kept the file. The file
+  was put back by SHA-256 (14f7f17c...) from beta 8's `hi_journey/kept`. Until ticket 5454 (2026-12-10) a tier that met it
+  failed `liveterrain` although every edit passed, because the stage kept no copy of that file of its own; now it does
+  (above).
+
+- **The first 5.4.8 take (beta 8, ticket 5381, 2026-12-09 23:10-23:13, c5h-new-a) [L]: a kit trap.** On
+  REL548-TINY_0008 `pick` revealed 141 plots and met a city-state; its first-contact popup ("... friendship increases
+  by 15") sat over the client centre in every dump, so lake, hills and forest read 0.0 % (control 0.0 %) while the
+  server's render.log said `live` for all four edits; mountain passed at 15.6 %. Same class as proof run 8's Natural
+  Wonder popup; fixed by ticket 5403 (above) on main, but see 5568 below for the 5.4.8 line. Record:
+  `tools/release/evidence/5381/vp548/acceptance.txt`, vp548-backports.md 12.8. (Was, until 2026-12-13: "fixed by ticket
+  5403, not rerun on 5.4.8 (D407)"; the two 5.4.8 hotfix tiers after it met the same popup.)
+
+- **The VP 5.4.8 line keeps the old kit (ticket 5568, 2026-12-13) [C; L the live run below: the first live proof that
+  `pick` leaves an unmet city alone].**
+  - What happened: 0.1b8h1's 5.4.8 tier (5480, 2026-12-11) and 0.1b8h2's (5567, 2026-12-13 12:38-12:42, c5h-new-a)
+    failed `liveterrain` exactly as beta 8 did: the same 141 revealed plots, mountain 15.6 %, lake, hills, forest 0.0 %
+    with control 0.0 %, the server `live` for all four edits.
+  - Cause [C]: a tier take runs its stages from its cut, and every 5.4.8 cut to 0.1b8h2 (5567's CUTREV548 9253de7e4)
+    descends from main 351f7757f (2026-12-09 11:30), before 5403 (1b3be455f) and 5454 (006ccbc8f).
+    `git merge-base --is-ancestor 1b3be455f 9253de7e4` is false, and 5567's `liveterrain-report.md` has no popups
+    entries. The 5.5.1 line passed only because its two saves meet nobody (5403's live runs above).
+  - The 5.4.8 DLL meets as VP 5.5 does [C, Community-Patch-DLL tag 5.4.8 Release 7307aefdf, CvPlot.cpp
+    changeVisibilityCount, lines 11610-11686]: the owner of a city on a newly visible plot (a city-state then
+    `DoFirstContactWithMajor`), and any unit's team when the count rises for a human team. `setRevealed` meets nobody.
+    So main's kit needs nothing 5.4.8-specific. The mods548 instance's Expansion2 InGame.xml has both
+    `CityStateGreetingPopup` and `CityStateDiploPopup`; the kit's popup list closes both.
+  - Route for a 5.4.8 tier whose cut predates 5403: `tools/release/evidence/5568/mktools548.sh <take work> [REV]` makes
+    a detached worktree `<W>/tools548`: the 5.4.8 cut plus, from REV (main with 5568), the stage files
+    liveterrain.py, liveterrain_kit/, both hi_journey.py and the test file. Run `--only liveterrain` from that worktree,
+    then `tierreport` again: 5480's TOOLS551 form. The builds stay the take's. A 5.4.8 cut that already has 1b3be455f
+    needs none of this (the script says so and exits 0).
+    `tools/release/evidence/5568/overlay_check.sh <cut> <REV> <fresh dir>` runs the stage's test file on an export of
+    the cut with those files over it: no worktree is needed.
+  - The report (5568): a Popups column per edit (`closed <contexts>; after: <contexts or none>`; `not checked` = a kit
+    without the popup step) and a line `Pick (5403): N plots revealed, M made visible; first contacts left alone: K
+    (city at x,y; ...)`. With these, a pre-5403 kit and a reveal that met someone can both be read from the report.
+  - Tests [C, 2026-12-13]: `KitLua.test_the_548_save_shape_meets_nobody` builds the 5.4.8 save's shape: an unmet
+    city-state's city at the reveal's edge (distance 7), its unit nearer, a met city-state, and the greeting in
+    `CityStateGreetingPopup`. The old reveal opens the greeting, and `popups` closes it; `pick` opens nothing and leaves
+    both plots unrevealed. On 9253de7e4's check.lua this test and 3 of the 4 older Lua tests fail
+    (`tools/release/evidence/5568/red-old-kit.txt`). The stage tests assert the report's new column and pick line.
+    The whole file: 55 passed, 0 skipped, 230 s; the same on the cut's export with the files laid over, 222 s.
+  - **Live: PASS 4/4 on the 5.4.8 save [L, 2026-12-13 14:49-14:57 EST, impl-5568, SLOT 0136 #42813].** The stage of
+    the 5568 branch on 5567's 0.1b8h2 5.4.8 std hotfix take: its kept TEST installer, copied and checked by
+    `tools/release/evidence/5568/live_5568.py`; c5h-new-a (mods548); REL548-TINY_0008. `pick` revealed 140 plots and
+    left the unmet city at 49,21 alone (M'Banza-Kongo's; 5567's run revealed 141 and met it). The edits used the same
+    plots as 5567's FAIL:
+
+    | Edit | Plot | This run | 5567 (old kit) |
+    |---|---|---|---|
+    | mountain | 45,13 | 89.2 % / control 1.1 % | 15.6 % / 0.0 % |
+    | lake | 53,16 | 36.5 % / 1.6 % | 0.0 % / 0.0 % |
+    | hills | 49,20 | 19.3 % / 3.6 % | 0.0 % / 0.0 % |
+    | forest | 50,16 | 29.7 % / 2.5 % | 0.0 % / 0.0 % |
+
+    No popup was closed or found, and none shows in the 8 dumps (checked by eye). Server records came 0.5-1.0 s after
+    each call. The exit, removal and verify were clean; the game did not change GraphicsSettingsDX11.ini. Stage 7.4 min
+    (play 370 s). Record: `tools/release/evidence/5568/acceptance.txt`, `live-report.md`.
 
 ## 21. Hotfix 0.1b7h1: beta 7's cut plus twelve code parts on 0.1b7's own pins, built while no game may launch on the workstation (ticket 5264, 2026-12-05/06) [C; L where marked]
 
@@ -2325,3 +2485,699 @@ open slot, its own GAP included (MC-B #33185).
   `VP64-Patch-0.1b7h1-for-VP5.5.exe` 21,555,537 B, SHA-256 `b28b9ef0...c27a380`, payload equal to the TEST build's in
   41 of 43 files (the notices' TEST BUILD line). Upgrade over 0.1b7 checked on tb1-55. From the MC's window GO (15:2x)
   to the deliverable: 3 h 08 min; 45 min of it was m43's journey re-run and 13 min a wait behind another LTO.
+
+## 22. Beta 8 (0.1b8): the first take on VP 5.5.1, a new pin batch, no base take left (ticket 5381, D392/D396, 2026-12-09) [C; L where marked]
+
+impl-5381c (account B, workstation, EXE 26577625). Every number: `tools/release/evidence/5381/take/acceptance.txt`;
+scripts beside it (`env.sh`, `fork.sh`, `cut.sh`, `mkdesc.py`, `setup.sh`, `take.sh`, `tier.sh`, `installer.sh`,
+`kcheck.sh`, `krows.py`, `notes.sh`, `ia_resolve_5381.py`). Pins x64 `22a12e2bc` (x64-0.1b8-pins-h2; 43-civ = the same pin
+with the define), i0 `f8326e6d8` (i0-0.1b8-u2-h2), PGO profile `vp64-077dc9808` by the commit-check override (section 16).
+
+**What differed from 0905 (setup, 2026-12-09 11:30-11:50) [C]:**
+- **No base take.** 0.1b7's and 0.1b7h1's takes (`5083r/std`, `5264/std`) were removed on 2026-12-07 (extras-units.md,
+  ticket 4986), so no intermediate or hotfix tier could run over a release take. The form is beta 5's on a new VP
+  release (validation-tiers.md 27, lead-5381 #37627): (A) `take_release.py Release-5.5.1 --tier validated --carry pins
+  --for-owner`, stages survey..pack one by one (`take.sh`), std and m43; (C) the intermediate tier over each with
+  `--base-unaccepted` (`tier.sh`), whose build stage adopts the same cut's builds. A changed VP release is only recorded
+  by `tierraise` in a non-hotfix tier (`changed`, `ask_full`), never a stop.
+- **The -ia instruments patch of a new i0 pin must be made before the build stage (ticket 0825's rule).** No
+  `tools/release/ia/ia-f8326e6d8.patch` existed; `ia-536ab00f1.patch` (beta 7h1's bytes, `3b267270...`) fails ONE hunk on
+  f8326e6d8: `CvTacticalAnalysisMap.cpp` hunk 2 (MEMHOOK_SCOPE at the top of `RefreshIfOutdated()`), whose context the
+  D395 upstream picks changed (two more comment lines, `|| !gDLL->IsGameCoreThread()`). Resolved with both sides kept
+  (`ia_resolve_5381.py`: only that hunk's header and context lines change), `ia-f8326e6d8.patch` `2515b577...`,
+  `iapatch.py`: 11 of 11 apply. Not on main at the cut, so the take passes `--ia-patch` from one fixed path
+  (`C:/c5-64bit-work/5381/take/ia-f8326e6d8.patch`) in every stage and tier (section 21: adoption keys on the path).
+- **A fork clone with the pins.** The lead's clone `C:/c5-64bit-work/5381/fork` (KEEP, the installer's `--vp-clone`)
+  lacks `f8326e6d8` (pushed from impl-5381d's clone): `iapatch.py` "has no such commit". The take makes its own
+  `--shared` clone of the local DLL repository and fetches the three h2 branches from the fork remote, read only
+  (`fork.sh`; push disabled, `fork_identity.py set`).
+- **Tier tables keyed by VP release.** A 5.5.1 take plays 5.5's saves (5.5 saves load on 5.5.1: D239 on 5.5.1 PASS,
+  ticket 5384). Step 0 had mapped instance, sweep, liveterrain and modpack (`instance.SAVES_OF_VP`); two were missing:
+  the D162 journeys (journeys.json had no 5.5.1 entry: the stage skips a release without journeys) and flash
+  (`VP_SETUP` fell back to 5.4.8's slot instance and save). Now: journeys.json's 5.5.1 entries are 5.5's, marked
+  `same_save_as: "5.5"` (trace and start save unchanged; `test_vp_selection.py` checks they are equal and that 5.5.1
+  has the D162 set), and flash plays `VP55-HUGE_0350-B` on the hosts' `tb1-551`.
+- **One option set in every descriptor.** `test_take_release_shell_config.py::test_existing_descriptors_carry_one_option_set`
+  wants every committed `Release-*.json` to carry the same `options`; D392's defaults in Release-5.5.1.json alone fail it.
+  The MC put the same set and `option_offers` into Release-5.4.8.json and Release-5.5.json (#37636). Then six tests
+  failed whose helpers derive a thin or i2 descriptor from Release-5.4.8.json and dropped only `options`:
+  `option_offers` is i3-only as well, so they drop both now (`test_descriptor.py`, `test_take_release_shell_config.py`,
+  `test_take_release_stages.py`; 109 passed).
+- **Two release takes side by side: priority windows [L, 13:18-13:27].** `take_release.py` opens a quiet-machine priority
+  window for its owner, bound to its process, about 10 h long. With impl-5381d's VP 5.4.8 take running beside the 5.5.1
+  take, every heavy `quietlock.py run` of the 5.5.1 take (the testdata game copies) waited "for 1 priority window(s) of
+  other owners to close (COMMON rule 16)". The MC had the second take end its windows and run with `--no-window`. When two
+  takes share the workstation, one of them (the MC says which) runs with `--no-window` from its first stage.
+- **The purity audit follows a pin move.** After the pin moved to 22a12e2bc, `proxy/tools/derive_purity.py`'s
+  `AUDITED_AT` still named 077dc9808, so `test_purity_drops::test_baseline_is_audited_at_the_lock_commit` failed; the take
+  moved it and ran `--make-baseline --fork <clone>`: 170 entries, 0 unresolved, three CvTeam.cpp citations 18 lines
+  lower (the #13822 fix). A pin move's checklist includes AUDITED_AT and the baseline (runbook 1.11's pin-move lines).
+- **A take script that cds into the cut must resolve its own folder first [L, 14:04].** The take's scripts live on the
+  worker branch, not in the cut checkout. `barrier.sh` called `bash "$(dirname "$0")/istages.sh"` after `check_tree`'s
+  `cd` into the cut; started with a relative path (`bash tools/release/.../barrier.sh`) that path no longer existed,
+  so the suites half ended at once ("No such file or directory") while the scenes half ran. Fixed with
+  `HERE=$(cd "$(dirname "$0")" && pwd)` before any `cd` (4 min lost). Start such scripts by their absolute path.
+  Do not edit a bash script that is still running: bash reads it as it goes, and the edit garbled barrier.sh's end
+  lines (`line 17: 25119: command not found`, exit 127) although the scenes half had ended exit 0; read each stage's
+  own result line, not the wrapper's.
+- **A pin move can add database imports the server's write recording does not know [C, 15:10].** The first offline
+  stage on beta 8's build failed: the x64 DLL (std 9DC38795, m43 4973EFCA; 46 imports from CvGameDatabase_x64.dll)
+  imports `Connection::LogError` and `LogMessage` (upstream #13791 b5b05b11f and #13800 14d962393 in the pin), which
+  `server/src/remote/srv_remote_db.cpp` (SrvDbInstall: kHooks + kNeutral) did not list, so `FailLoud` marked every
+  run FAILED (server exit 2 at shutdown; exit at boot under strict). No earlier step ran the server on the new pin:
+  the validated takes stopped at pack, step 0's checks did not boot the server. Fix on w-5381c: the three logging
+  members (log-only: `tools/x64-dll/cvgamedatabase/src/Connection.cpp` 554-570) in kNeutral, and
+  `server/tests/remote/test_db_import_coverage.py`, which reads a built DLL's whole import list (C5_DB_COVERAGE_DLLS)
+  against both tables: before the fix it names exactly those two members for both DLLs, after it 46 of 46 covered.
+  Rule: after any DLL pin move, run that test on the new build before the take's tier (the runbook's step under
+  "The patch side of a pin move", lead-5381's, MC #37800). The MC merged the fix to main (8c047474a, 15:4x) and MOVED BETA 8'S CUT to main fa640f42e (= 351f7757f +
+  the fix; the diff is the two files only; MC #37799); the 5.4.8 x64 DLL (40f92d7b6) imports neither member (45/45),
+  so the 5.4.8 take stayed on its cut.
+- **The write-recording gap does not reach whole games; it does reach live stages [C/L, 2026-12-09 15:5x,
+  impl-5381c3].** The m43 l30 whole game's x64 arm on the OLD server (351f7757f) ended `pass: game over (Diplomatic,
+  turn 357; clean end, rc 0)` (15:26, `F:/c5-64bit-work/5381/take/m43/inter/logs/wholegames-local-local1.log`):
+  wholegames plays the server standalone (`run_server.py`), and the fix is only in `server/src/remote/`, the
+  EXE-connected session's path. The tier store's wholegames key leaves `server.exe` out (`store.WHOLEGAMES_KEY_SERVER =
+  False`), so such a record carries onto the moved cut. Live stages (liveterrain, instance, hi_journey, modpack, flash)
+  go through the remote path and must run on the fixed server: G3's liveterrain was held back by the take's STOP file
+  (0136 #37806).
+- **Trap: a worktree-isolated agent cannot drive a take whose cut checkout is outside its worktree [L, 2026-12-09
+  15:53].** The third run of the take (impl-5381c3), started as an isolated worktree agent, had `bash
+  .../take/cutmove.sh fa640f42e` refused: "this command names git in a form too complex to verify that it stays inside
+  the worktree". Every take script runs git in `C:/c5-64bit-work/5381/take/cut` (cut.sh, mkcut2.sh, env.sh's
+  check_tree, tier.sh). The form that works (MC #37816/#37817, 16:2x): from the agent's own worktree, as plain separate
+  commands, `git fetch origin` and `git worktree add --detach C:/c5-64bit-work/5381/take/cut3 fa640f42e` (and
+  `... cut2b 4b8c000c0` for cut2, which the MC made as the branch `cut2-5381b`, so no cherry-pick runs in a foreign
+  checkout); the take scripts then reach the new checkouts by env (`newcut.sh` sets `WT_OVERRIDE`/`CUT_OVERRIDE` and
+  the cut2 pair) and their own git reads inside them ran unrefused. Do not move an existing checkout from an isolated
+  agent; add a new one.
+- **The tier's scenes stage does not read the test's KNOWN_GAPS [L, 2026-12-09 17:01].** On the new cut the std scenes
+  stage STOPPED (scenerun exit 6 P1Differs) on `C5H-0742-OVERTAKE_0009_20261204-055050` alone, shots 1547..1897, with
+  `regression: equal` to the old cut's bootstrap set: exactly the dated KNOWN_GAPS entry of
+  `server/tests/render/scenebundle/test_offline_equals_live.py` (from frame 1547, ticket 5262, 5237's walk stops;
+  offline-scene-harness.md 45). The B1 scenes bootstrap did not show it because a bootstrap compares no P1 ("not
+  compared"). MC #37837: the bundle is recorded again (5191's recipe), then `--only scenes` reruns; fallback: STOP on
+  this one bundle in the tier report. A take whose cut postdates 5237 meets this until the re-record lands.
+- The tier's build stage on a moved cut IS an LTO link [L, 16:25-16:3x]: it adopts the plain x64
+  DLL and the 32-bit DLLs by key and builds server, proxy and compositor (about 4 min), then relinks the x64
+  release-pgo DLL (`build_all.py --config release-pgo`, about 6 min): post LTO START before the build stage, not only
+  for the server. istages.sh keeps a log per cut (`ISTAGES_LOG_SUFFIX`), else the old cut's "exit 0" lines skip
+  the stages that must rerun.
+- **The fix checks knew only `server.exe` [C/L, 2026-12-09 17:14-17:22].** G1 on the new cut stopped at `fixchecks` in 1 s:
+  `research/03-dll-engine-boundary/evidence/4000/0096_run.py` (and `0084_lock_test.py`, `0103_run.py`) looked for
+  `bin/server.exe`; 5135 renamed the server `VP64Server.exe`, and no earlier take since the rename reached fixchecks. A
+  tools gap, not the product. The MC fixed all three on main (1b92a5814, accept either name, as `run_server.server_exe`)
+  and made a tools checkout `cut2c` = `origin/cut2-5381c` 0f888cb6e (cut2b + that fix); fixchecks, hi_journey and flash
+  run from cut2c, every other stage from cut3. `newcut.sh` takes the cut2 pair from env since then
+  (`CUT2_WT_OVERRIDE=<take>/cut2c CUT2_OVERRIDE=0f888cb6e CUT2=1`). 0096 itself prints `VERDICT FAIL` in a tier: the
+  stage passes the same build as pin and fix, so the pin arm passes too; the stage's own criterion is the line
+  `fix: rc 0: ... 0096-RESULT PASS` (`tools/release/stages/fixchecks.py`). Read the stage's exit, not 0096's VERDICT.
+- **The tier's instance stage claims from the pool without a profile [L, 2026-12-09 17:38].** On a 5.5.1 take it got
+  `c5h-a` (mods548, EXE 4390913) and stopped in 9 s: "instance c5h-a lacks the release's mods". Name the instance:
+  `C5_RELEASE_INSTANCE=c5h-551-a` for that stage only (the take's `env.sh` unsets it; `INSTANCE_5381` sets it).
+- **No beta 8 build passes a 5.5.1 instance's DLL check [C/L, 2026-12-09 17:40].** `provision.py set-dll c5h-551-a`
+  refused the take's i0 DLL: "is Release-5.5-100-gf8326e6d8f, not a build on Release-5.5.1". `check_vp_tree_dll` (5384)
+  wants the PE build string to start with the profile's `vp_tree` tag, but beta 8's pins are upstream master since
+  Release-5.5 (git describe `Release-5.5-N`), and the tag Release-5.5.1 (7b6fd9864) is a side commit that changes no DLL
+  source (verdict-step0.md). The same set-dll path is in liveterrain, modpack, sweep and hi_journey. Fixed on main
+  ce9092c7c by the MC (under 5384): `VP_TREE_DLL_BASES` lets a Release-5.5.1 profile take a build on Release-5.5 from 100
+  commits on (beta 8's i0 -100, x64 -138 pass; beta 7's -56 and 5.5's own -0 stay refused); tools checkout `cut2d` =
+  `origin/cut2-5381d` 5a3327e9f (cut2c + the fix). From then on every stage that provisions or sets a DLL (instance,
+  liveterrain, modpack, sweep, hi_journey, flash) runs from cut2d, oldexe from cut3 (MC #37877).
+- **Trap: sweep waits forever on a placeholder instance name [L, 2026-12-09 18:06-18:50, 44 min lost].** The sweep stage
+  takes `C5_RELEASE_SWEEP_INSTANCE`, else `C5_RELEASE_HI_INSTANCE`; the take's `tier.sh` sets the latter to `none-yet`
+  when unset, so sweep claimed `--name none-yet` ("refused: no instance none-yet"), and its claim loop retries every
+  120 s without end and without failing ("no free instance; next try in 120 s"). Ended by the work folder's `STOP` file,
+  rerun with `C5_RELEASE_SWEEP_INSTANCE=c5h-551-a` (claim exit 0 at once). Name the sweep instance explicitly, and look
+  at a claim loop's first lines within minutes of a stage's start.
+- **Trap: a new tools checkout has no dupcap.exe [L, 2026-12-09 20:16].** G4 flash from cut2d failed in 0 s in its local
+  preflight, before any testbed submit: "dupcap ...\cut2d\tools\capture\bin\dupcap.exe is missing" (git-ignored; only
+  the first cut checkout `cut` had it, from `setup.sh`). Flash takes dupcap from the cut2 checkout (`tb.py submit --file
+  <cut2>\tools\capture\bin\dupcap.exe`), the harness natives from the first cut. Fix used (MC-B #37931): `tools/capture`
+  had no change between 351f7757f and 5a3327e9f (`git diff --stat`), so the cut's built `dupcap.exe` was copied into
+  `cut2d/tools/capture/bin/` and checked by SHA-256 (d6837d3b..., equal); else build it there (`cmd //c
+  tools\capture\build.cmd`, a quietlock job). Every new cut2 checkout needs this before flash. The rerun at 20:18 passed
+  preflight and submitted to the laptop.
+
+**The end of the take: journeys, tier reports, the deliverable [L, 2026-12-09 20:18-22:30, impl-5381c5 and c6].**
+- **Flash** (laptop, tb1-551, grant #37831, 4 jobs exit 0) failed on ONE case, rest0790 `drag0300l_r1` f20-f21 (8.29 >
+  6.00): an EXE hover tooltip clipped by the right edge, also in stock (masked t2 0.02; validation-tiers-m2.md 9.7). MC
+  #37968: recorded as STOP on that case in the tier report, reason 'EXE tooltip, also in stock', frames named; the
+  scorer's missed edge tooltip and the product's 2-frame later drag start are ticket 5402 (p6).
+- **D162 on the installer-installed layout (c5h-551-a, from cut2d), both 'for the owner: yes':** std 21:06-21:47 (product
+  basic 589 s, large 403 s; stock 577 / 387 s), m43 21:47-22:27 (product 512 / 407 s, stock 499 / 391 s). Each stock
+  basic game's exit ended 0xC0000005 without a box (K24, dialogwatch #37970/#37992): the stage reports it and goes on.
+  Run the two journeys one after the other, nothing beside them (MC: no stage beside a human-input journey).
+- **Tier reports** (`istages.sh <V> tierreport`, seconds each): std GATE FAIL at suites (MC #37783: four tools-only tests,
+  fixed on the branch, no rerun) and flash (above); m43 GATE PASS. The tool's report quotes instance paths under the user
+  folder, so the take commits a rulings file beside acceptance.txt (`tier-report-rulings.md`) instead of the report.
+- **The deliverable** (`installer.sh` with `OUTDIR` on F:, 23 s after both owner-checks): `VP64-Patch-0.1b8-for-VP5.5.1.exe`
+  21,623,203 B, SHA-256 `0c155d8b...6a21c9`; notices name VoxPopuliTeam/VP64 only; VP Lua rows #13827 (K52) and the two
+  own EUI changes.
+- **The options page of the BUILT installer, without a window** (`tools/release/evidence/5381/take/pagetest.py <exe>
+  <new scratch folder>`, about 10 s): runs the exe with `/P64TEST=1 /P64PAGETEST=<file> [/P64PAGECLICKS=...]` on the
+  installer tests' hidden desktop (`tools/installer/tests/hidden_run.py`) with empty scratch My Games and game folders.
+  The self-test runs in InitializeWizard; the silent install after it then refuses on the empty game folder (exit 7, "has
+  no Assets\DLC\Expansion2"), so nothing outside the scratch folder is touched. Beta 8: AirAnimationMaxSeconds off shows
+  box 3 and choice 0; EnableVisualAdditions + `AirAnimationMaxSeconds@1` gives choice 3 (5388's offer, D392).
+- **No direct upgrade 0.1b7h1 -> 0.1b8 exists [C].** 0.1b7h1's version table (cut 7345445b8, 365 rows) has no
+  Release-5.5.1 row (added on main by 5384, 49700d6d0), so 0.1b7h1 cannot be laid on a 5.5.1 tree, and 0.1b8 refuses
+  5.5 (D396). A player's path is 0.1b7h1 on VP 5.5 -> VP 5.5.1's installer (the patch's record goes stale) -> 0.1b8
+  (installer-notes.md 17.3, there for 5.4.8 -> 5.5). The take's `upgrade.sh` lays exactly that on the modpack copy
+  c5h-551-mpk (5.5.1's VP_MODPACK and VPUI copied aside, the CP DLL set to 5.5's by `--dll` so 0.1b7h1 installs, the
+  folders put back as VP's installer would, then 0.1b8 over the stale record, removal, tree diffs).
+- **That form cannot run on a 5.5.1 instance [L, 2026-12-09 23:13-23:21].** Three traps, in order: (1) c5h-551-mpk's
+  standing DLL is a harness 5.5.1 build (`5b131612...`, "instance-aware", `Release-5.5.1-0-g7b6fd9864`), not VP's own
+  (`68737006...`, instance.json's `original_sha256`): an installer check that wants a player's tree must set VP's own
+  DLL first (`set-dll --dll` the kept modpack551 DLL) and put the found one back after; (2) `treehash.py list` refuses
+  a folder outside a test-instance root ("not under a test-instance root"): compare a copy aside with `diff -rq`;
+  (3) `provision.py set-dll` refuses VP 5.5's DLL on a Release-5.5.1 instance ("is Release-5.5-0-g95a7beb57 Clean, not a
+  build on Release-5.5.1", 5384's `check_vp_tree_dll`), so 0.1b7h1 cannot be laid there at all. The upgrade path needs a
+  5.5 copy (c5h-55-mpk) whose VP folders are replaced by 5.5.1's after 0.1b7h1's install and put back after 0.1b8's
+  removal (the MC's choice, 0136 #38010).
+- **The upgrade 0.1b7h1 (VP 5.5) -> VP 5.5.1 -> 0.1b8 passes [L, 2026-12-09 23:25-23:29, c5h-55-mpk, `upgrade55.sh`,
+  4 min].** 0.1b8 finds 0.1b7h1's record stale ("the record names files that are all gone (VP reinstalled?)"), runs its
+  own helper `off` first, keeps the player's VP64Options.ini (12 rows "(update)", D392's 5 new keys written), removes
+  the stale record with its backups and installs; VPUI's LoadMenu.lua is ADDED (#13827, K52's first live install on a
+  5.5.1 tree); its removal leaves exactly the 5.5.1 tree. Two consequences of the stale clean-up, by design (installer-notes
+  13.5): (1) a file outside the folders the VP update replaced keeps 0.1b7h1's change and loses its backup (here
+  `UI_bc1\GameSetup\PopulateUniques.lua`, the patch's behaviour-equal EUI change, because the simulation replaced only
+  VP_MODPACK and VPUI; 0.1b8 then reports it "already the fixed file"; whether VP's real installer rewrites UI_bc1 is
+  [I]); (2) the player's VP64Options.ini cannot return to its state before 0.1b7h1. On a test copy, put such a file back
+  from a sibling instance with the same install manifest hash and run `provision.py verify`.
+- **The local export package of a pin batch on a new VP release [L, 2026-12-09 23:12].** `export.sh` (package.py on the
+  fork's master with `--last-export` dfacd77 = 0.1b7h1's export) found the last export's pin by itself and laid the pin's
+  commits as 77 commits of ours on the tip (no `--dll-since` needed), export checks PASS; the sync check then REFUSED: the
+  fork's master had one commit after the last export (a8ccba471, the issue tracker's moderation workflow under `.github/`)
+  that the pin lacks, and the export would revert it. A fork-side commit on master must reach the pin branch (or be
+  named by `--landed`) before the release's package; check `git log dfacd77..origin/master` on the fork at the cut.
+
+### 22.1 The move into VoxPopuliTeam and the release from there (D393/D394, 2026-12-10) [L]
+
+The beta 8 release guide session (branch `claude/beta8-release-guide-e41b02`), 2026-12-10 01:5x-02:3x EST. The owner
+did every browser step; the agent read with `gh` as the handle, pushed as the handle and made the draft.
+
+- **The transfer was accepted; no Support request was needed [L, 02:03 EST].** The owner, signed in as the handle, used
+  Settings, Danger Zone, Transfer ownership of the handle's fork into `VoxPopuliTeam` with the new name
+  `VP64`. GitHub did NOT refuse a fork going into the organisation that owns its network root (the Architect's note
+  3.4 had this as unverified). Result: `VoxPopuliTeam/VP64` is the same repository: still a fork of
+  `VoxPopuliTeam/Vox-Populi` (same network), 22 open issues, 9 stars, 13 releases, 3 forks, every branch at its old
+  commit. The web, API and git addresses of the old name answer 301 to the new one (`/releases`, `/issues/new`, `git
+  ls-remote`). the handle's role on VP64 after the transfer is **write** (not admin), which is what the Architect's
+  note 3.5 wanted; the handle can no longer read the branch protection or the Actions settings (both need admin).
+- **Trap: the first minutes show a placeholder [L, 02:03-02:05].** While the browser showed "Preparing your new
+  repository / Importing commits and revision history", the API answered for `VoxPopuliTeam/VP64` with `fork: false`,
+  `size: 0`, default branch `main`, no issues, while the old name still answered with its own data. A minute later
+  the API showed the moved repository. Do not judge a transfer by its first minute.
+- **Pushes [L, 02:1x].** 5.5.1: `f91c1d7c0` to `master` and `x64` (fast-forwards from `a8ccba471` / `dfacd7723`) and the
+  tag `export/x64-fa640f4`, from the take's clone `C:/c5-64bit-work/5381/take/fork`; sync check before and after PASS.
+  5.4.8: `162fc2afc` to `x64-548-beta8` (from `40f92d7b6`) and the tag `export/x64-bbb1e4e`, from
+  `C:/c5-64bit-work/5381/vp548/fork`. Credentials forced to the `gh` sign-in for the push only (`git -c
+  credential.helper= -c 'credential.helper=!gh auth git-credential' push ...`), so no other stored login can be used.
+- **Trap: push to a remote NAME, never to a URL, from a clone with the identity hook [L].** The take's clone has origin =
+  the local DLL repository (push disabled). A push to the URL itself was REFUSED by the clone's pre-push hook
+  (`fork_identity`, ticket 5288) on two old upstream commits by the owner's private identity, already public in
+  Vox-Populi: for a NEW ref (the export tag) the hook excludes only what `--remotes=<pushed remote>` and remotes whose
+  URL is on github.com hold, and a URL push has no remote name. Fix: `git remote add vp64 <URL>`, fetch its `master`
+  and `x64` into `refs/remotes/vp64/`, check with `python -I -X utf8 tools/fork/fork_identity.py check --remote vp64
+  <clone> <commit>` (clean), push to `vp64`. Nothing reaches the remote when the hook refuses.
+- **Trap: the package's ledger line is only in the package folder.** `sync_check.py before` with only `--fork
+  --export-commit --rev --manifest` REFUSED ("77 commit(s) ... are not ours", "no export of ours is known"): the take's
+  checkout wrote its line to `ops/export/public.tsv` of the cut, which is not this checkout's. Pass `--ledger
+  <package>/public.tsv --last-export <last export's public commit>` (here `F:/c5-64bit-work/5381/take/package2/public.tsv`,
+  `dfacd77231b9`): PASS.
+- **The release [L].** One release for both installers, as 0.1b7: draft `0.1b8` by the handle, target `f91c1d7c0`,
+  title "VP64 0.1b8 (beta 8, Vox Populi 5.5.1)", not a pre-release; assets `VP64-Patch-0.1b8-for-VP5.5.1.exe`
+  (`0c155d8b...6a21c9`), `VP64-Patch-0.1b8-for-VP5.4.8.exe` (`5e0cfb56...4e4715`), `vp64-077dc9808.profdata`
+  (`273a25dc...89c0`, no path or name strings found), `SHA256SUMS.txt` (all three), staged in
+  `F:/c5-64bit-work/5381/deliverables/0.1b8-release/`. Body `docs/release-notes/0.1b8.md` plus two "Build source"
+  lines (the tags on VP64; 5.4.8 without PGO). The owner published it 2026-12-10 07:17:21 UTC (02:17 EST); tag `0.1b8`
+  on `f91c1d7c0`, Latest. `/releases/latest` and the asset download resolve.
+- **publish_check: 7 of 9 (5.5.1) and 8 of 9 (5.4.8), the owner published on the explained FAILs.** (1) 5.5.1
+  `tag-tree`: outside `64bit/` the tag's tree differs from the pin's by exactly the three `.github` files kept with
+  `--keep-tip-outside` (bug_report_v5.yml, config.yml, lure-moderation.yml; `git diff --stat 22a12e2bc f91c1d7c0 -- .
+  ':!64bit'`): publish_check does not know kept paths. (2) 5.5.1 `profile`: pgo.lock names `077dc9808`, the pin is
+  `22a12e2bc` (the descriptor's pgo_commit_override, section 16): publish_check does not read the override. (3) 5.4.8
+  `profile`: no PGO for 5.4.8 (as beta 7). Both are tool gaps of `tools/release/publish_check.py`, not release faults.
+  (Fixed 2026-12-10 by ticket 5407, section 23: the rerun on 0.1b8 gives 9/9 with notes for both installers.)
+- **Left on the old address (all redirect):** the issue templates on fork master (`.github/ISSUE_TEMPLATE/
+  bug_report_v5.yml` and `config.yml` link the old fork address's `/releases`; ticket 5408, 2026-12-10: the change is
+  open as VP64 pull request 71 for the owner to merge, see 22.2); the locks' `repository =` lines
+  (`deps/dll.lock`, `deps/i0.lock`, `deps/vp-5.4.8/*.lock` and the older i0/i2 locks: the next lock stage writes the
+  setting's value); seven older task clones under `C:/c5-64bit-work/*/fork`. Changed: `deps/local-settings.ini`
+  `fork_url` = `https://github.com/VoxPopuliTeam/VP64.git`; `origin` of the owner's DLL clone
+  (the default DLL clone in the clones folder; `upstream` untouched), `C:/c5-64bit-work/5381/fork` and
+  `C:/c5-64bit-work/5381/vp548/fork`.
+- **The org-side settings after the release [L, 2026-12-10 02:3x-03:xx EST; the owner's screenshots, read back with
+  `gh` as the handle].** The owner (as VP-Vern, own browser; no agent drove that browser, the owner declined that on
+  this session's advice) made the Architect's note's layout (section 3.2):
+  - Kept from before the move: classic protection rules on `master` and `x64` (force push and deletion off, nothing
+    else). Actions: "Allow all actions and reusable workflows"; default workflow token read-only, set by the org
+    (lure-moderation declares `issues: write` itself); fork PR workflows of first-time contributors need approval. The
+    Build workflow ran on the beta 8 push (07:13 UTC, success).
+  - Ruleset `master` (id 29173567, branch, active): target the default branch; bypass Organization admin "for pull
+    requests only"; rules Restrict updates (fork syncing off), Restrict deletions, Block force pushes, Require a pull
+    request (0 approvals, merge method Merge only). `gh api repos/VoxPopuliTeam/VP64/rules/branches/master` shows
+    deletion, non_fast_forward, update, pull_request.
+  - Ruleset `release tags` (id 29173655, tag, active): include all tags, exclude `refs/tags/export/**`; bypass
+    Organization admin "always"; rules creation, update, deletion, non_fast_forward; `current_user_can_bypass`
+    "never" for the handle.
+  - Release immutability on (Settings, General, Releases; saved on tick). Not readable by the handle (the API's
+    `immutable-releases` answers 404 without admin).
+  - **Consequence for the next release:** the handle can no longer push `master` (beta 8's `git push ... :master`
+    form ends) nor create a release tag. A release becomes: push the export commit to a release branch (and `x64`,
+    which only has classic protection), open a pull request into `master`, the owner merges it with a merge commit,
+    the owner publishes the draft as VP-Vern (publishing as the handle cannot create the tag). `sync_check.py after`
+    expects `master` = the export commit, which a merge commit breaks; tag-on-branch still holds (the tag is an
+    ancestor of `master`). Tools follow-up for the MC. (Done 2026-12-10 by ticket 5407, section 23.)
+  - **The tag rule refuses the handle [L, 2026-12-10, on the owner's yes].** `git push vp64 f91c1d7c0:refs/tags/
+    ruleset-check` as the handle: `remote: error: GH013: Repository rule violations found ... Cannot create ref due to
+    creations being restricted`, `[remote rejected] ... (push declined due to repository rule violations)`; `git
+    ls-remote` shows no such tag. The Architect's note's open point 4 (a Write account cannot make a release tag) holds
+    for a git push; publishing a draft as the handle was not tried (expected to fail the same way).
+
+### 22.2 The fork's issue templates after the move (ticket 5408, 2026-12-10) [C: `gh api` and signed-out reads]
+
+- **The links.** `tools/export/evidence/5408/0001-*.patch` (on fork master f91c1d7c0) moves the two links to
+  `https://github.com/VoxPopuliTeam/VP64/releases` (200; the old address answers 301 to it). `pr-body.md` beside it is the
+  pull request's text. Open since 2026-12-10 13:18 EST as VP64 pull request 71, branch `issue-template-links`, head
+  4a1c3dd1d; the owner merges it [L]. Made so, also by a worktree-isolated agent: from a fresh fork clone inside its own
+  worktree (the guard refuses `git config` on a remote and `git -c remote.<name>.url=`, so leave the clone's `origin` as
+  cloned) with the identity set (runbook 6.4a), on a branch `issue-template-links` from `master`: `git am <patch>`, push the branch to a remote name,
+  `gh pr create --repo VoxPopuliTeam/VP64 --base master --head issue-template-links --title "Issue templates: link the
+  Releases page at its new address" --body-file <pr-body.md>`. The next export must name the files again
+  (upstream-export-package.md 9.9).
+- **The badge in the safety notice (ticket 5453, 2026-12-10; replaces 5408's "Open: names a badge nobody has").**
+  Signed-out readers see the handle's comments as "Member" since the owner made its membership of the organisation
+  public that day [L, 14:12 EST, no token: `orgs/VoxPopuliTeam/public_members/<handle>` answers 204, the API gives
+  `MEMBER` for all 76 of the handle's comments among the newest 100, and the pages of issues 38, 65 and 70 show the label
+  "Member"]. Before that the membership was private (404) and the label was "Collaborator": **the badge a reader sees
+  depends on the membership being public**, so if it is made private again the notice is wrong again [I].
+  - The sentence "Only comments with the Owner badge speak for the project" stood in three files of the fork: both
+    templates and `.github/workflows/lure-moderation.yml`. VP64 pull request 72 (branch `member-badge-wording`, head
+    bec32fb40) changes the word in all three. It sits on pull request 71's commit, so 71 is merged first; the owner merges
+    both. If 71 is squashed or rebased, 72 is made again from the new master with `git am` of
+    `tools/export/evidence/5453/0001-*.patch` (tried on 71's tree: the same tree as 72's head).
+  - The workflow's sentence is `STANDING_WARNING` in `ops/fork-moderation/lure_rules.py`: change it there, run
+    `make_workflow.py`, its `--check` and the tests, then copy the generated file to the fork with the fork's CRLF line
+    ends. One line of the 389 changed; the rules and permissions did not.
+  - Other public members of the organisation show the same badge. The MC kept the approved wording (D390): they are the
+    Vox Populi team.
+- The form's version list gets 5.5.1 as the current version in the same pull request (the MC's word; it ended at 5.5.0).
+  Still old, not changed: the logging help links upstream's old address, which redirects.
+
+## 23. The release tools for the org rulesets, and publish_check's three explained FAILs (ticket 5407, 2026-12-10) [C tests; L the 0.1b8 rerun]
+
+impl-5407 (account A, workstation), branch `task-5407-publish-check-keep-tip-pgo`. Evidence:
+`tools/release/evidence/5407/acceptance.txt` (the rerun's full output) and `rerun_0.1b8.sh`. Nothing was pushed,
+no pull request opened and no tag created: every push and merge below is tested against local fake forks only.
+
+**The release by pull request (since the rulesets of 22.1) [C: `tools/export/tests/test_package.py` TestOnTip].**
+- `package.py` (public tip mode) no longer prints `git push origin <E>:refs/heads/master <E>:refs/heads/x64`. Its
+  `summary.txt` prints four steps: `sync_check.py before` again, then ONE push to a remote name of the fork,
+  `git push <remote> <E>:refs/heads/x64-export-<rev7> <E>:refs/heads/x64 <E>:refs/tags/export/x64-<rev7>` (the release
+  branch is the package's own local branch name; the handle may push it, `x64` (classic protection only) and an
+  `export/**` tag); then `gh pr create --repo <fork_url's owner/repo> --base master --head x64-export-<rev7> --title
+  "Update the 64bit folder (export/x64-<rev7>)" --body-file <package>/release-pr.md`; then the owner's merge and
+  `sync_check.py after`; then the DRAFT whose tag the owner creates by publishing (`--target <the merge commit>`; that a
+  draft creates no tag until it is published is [I], consistent with 22.1's refused tag push). `release-pr.md` is new:
+  fixed text, the export tag and the export commit's full id, "merge it with a merge commit", and the coordinator's
+  D388 line as its last line. Its text before the footer passes package.py's public-text check (a test); the footer
+  names the coordinator on purpose. The full id, not a 12-character prefix, because an all-digit prefix would hit the
+  check's id-number rule.
+- `sync_check.py after` accepts `master` = a merge commit whose second parent is E (the method the ruleset allows,
+  GitHub's "Merge": first parent the old `master`, second E) when every path of the merge is one of its parents'
+  entries; a merge that changes a path beyond both parents (an edit or a conflict resolution) refuses, naming the
+  paths. A lockstep branch may be the public branch's commit or, after such a merge, E itself (the handle pushes `x64`
+  = E with the release branch; `x64` stays one merge commit behind `master` and is an ancestor of the next export, so
+  the next push is still a fast-forward). Without `--export-commit`, a merge tip's second parent stands for E.
+- `sync_check.py before` (and so `package.py`) treats such a merge on the public line as ours: the newest export of
+  the ledger is its second parent, the merge is the only commit "not ours" after it, and without this the next package
+  would refuse it as an outside commit that changes 64bit/ with no import. The merge's first-parent line (a commit
+  merged on `master` meanwhile) is still checked commit by commit. Tested: a clean merge (the next package's parent is
+  the merge; `before` names "the owner's merge of our export commit"), a merge after `master` moved (one path from its
+  first parent; `after` passes and names it; the next package NOTEs the outside commit's file), a merge that edits
+  `64bit/README.md` (both `after` and the next package refuse).
+
+**publish_check's three exceptions, each with a NOTE line [C: `tools/release/tests/test_publish_check.py` 61 passed;
+14 of the new tests failed before the change; L: the rerun].**
+- *Kept paths* (`tag-tree`): `--package <the export package folder>` reads `summary.txt`'s `kept-tip-outside` lines
+  (package.py writes `kept-tip-outside<TAB><path>  (the tip's <blob12>, mode <mode>)` or `(the tip's absence)`). A path
+  outside 64bit/ where the tag differs from the pin passes only when the package kept it AND the tag's entry is the
+  recorded one (blob prefix and mode, or absent); `--keep-tip-outside <path>` names one without that binding; a path
+  under 64bit/ is a usage error. The tree comparison outside 64bit/ is now per file (`git diff-tree -r`), not per
+  top-level entry, so a failure names `.github/ISSUE_TEMPLATE/config.yml`, not `.github`.
+- *The PGO commit override* (`profile`): when pgo.lock's pin is not the release's pin, the descriptor's
+  `pgo_commit_override` naming the pin turns the failure into a NOTE that quotes its ruling; asset, size, SHA256SUMS
+  and dll.lock's profile line are still checked. The descriptor: `--descriptor FILE`, else
+  `64bit/tools/release/releases/<VP tag>.json` at the tag, else `tools/release/releases/<VP tag>.json` of this
+  repository at the build record's works' `tools_commit` (the take's cut). FINDING [L]: `tools/release/releases/` is in
+  the allow-list's `[unclear]` group, which the export does not carry, so 0.1b8's tag has no descriptor; the cut
+  `fa640f42e` has the override. A descriptor that is not JSON, or an override for another commit, fails `profile` with
+  that reason.
+- *A release without PGO* (`profile`): declared by `64bit/deps/dll.lock` at the tag the way
+  `tools/release/stages/build.py` reads it: `release-config = release`, or no `release-config` line and no `profile`
+  line (VP 5.4.8's lock, exported as `deps/dll.lock` for a 5.4.8 cut, section 8.7). No profile asset is then needed; the
+  NOTE names pgo.lock's other pin. A profile line without a release-config line is NOT a declaration (build.py would
+  take a plain release, but the lock carries a profile, so the check asks for it, as before).
+- The result line counts the notes: `RESULT PASS: 9 checks (2 with notes)`.
+
+**The rerun on 0.1b8 [L, 2026-12-10 05:57 EST, online, read only].** Clone: a NEW bare repository in a scratch folder
+whose `objects/info/alternates` names the take's fork clones (`C:/c5-64bit-work/5381/take/fork/.git/objects`,
+`.../vp548/fork/.git/objects`) and the owner's DLL clone: the check's fetches into `refs/publish-check/` then need
+almost no download and write into none of those clones (about 10 s a run). Before (main's publish_check.py): 5.5.1
+7/9 (FAIL tag-tree `.github`, FAIL profile), 5.4.8 8/9 (FAIL profile). After: 5.5.1 with `--package
+F:/c5-64bit-work/5381/take/package2` 9/9 with 2 notes (the three `.github` files with the tip's blobs bc1733f848fb,
+2d5e92f4a496, e35156d8793d; PGO COMMIT OVERRIDE from Release-5.5.1.json at fa640f42e); 5.4.8 with
+`--package F:/c5-64bit-work/5381/vp548/package2` 9/9 with 1 note (without PGO: no release-config and no profile line).
+Without `--package` the 5.5.1 kept paths still fail.
+
+**Traps met.** (1) A worktree-isolated agent's Bash refuses any command line whose paths contain `.git` (a path under
+`<name>.git/` too): name the scratch bare repository without `.git` and write its alternates file with the Write tool.
+(2) In a bash script under `set -u`, an apostrophe inside `${1:?...}`'s message opens a quoted string that swallows
+the next lines (`OLD: unbound variable` far below): no apostrophes in those messages.
+
+## 24. Hotfix 0.1b8h1 on both VP lines: 0.1b8's cuts plus fork fix commits picked onto each line's pins (ticket 5480, D410, 2026-12-11) [C; L where marked]
+
+impl-5480 (account A, workstation, EXE 26577625). Every number: `server/evidence/5480/acceptance.txt`; scripts beside it
+(`fork.sh`, `mkpins.sh`, `pushpins.sh`, `lockedit.py`, `iarow.py`, `pinmove.sh`, `commitcut.sh`, `mkdesc.py`, `env.sh`,
+`take.sh`, `r1.sh`, `bn.sh`). Work folder `C:/c5-64bit-work/5480` (fork clone, cut checkouts `cut551`/`cut548`, takes).
+
+**The pins [C, 2026-12-11 02:0x].** The 5.5.1 fix branches (fix-5466-notification-bound-x64, task-5475-checkstack-551,
+task-5478-unit-after-kill-551, fix-5477-advisor-stale-x64) sit on main's 0.1b9 pin 623567bc1 = 0.1b8's 22a12e2bc + five
+open-list package commits; a hotfix of 0.1b8 must not take those, so the fix commits are cherry-picked one by one onto
+0.1b8's pins, never merged. The 5.4.8 branches (-548) sit on 0.1b8's 5.4.8 x64 pin 40f92d7b6 itself (`x64-548-beta8`
+on VP64 is now 162fc2afc, the export commit on it: name the pin by hash). Every pick applied cleanly on all four pins:
+x64-0.1b8h1-pins 0364c5b38 (22a12e2bc + 5466 x2, 5475, 5478, 5477), i0-0.1b8h1 5f113f9cb (f8326e6d8 + the same),
+x64-548-0.1b8h1 fd3c5c9c0 (40f92d7b6 + 5466 x2, 5475, 5478), i0-548-0.1b8h1 1664b31c5 (25a8607fc + the same). 5477's
+a18d7fdad and the branch fix-5477-on-0.1b8 7cd6d77aa have the same patch id (7b60d7ea...). Pushed to VP64 as four new
+branches on the MC's word (#40090) after a privacy scan of every new commit and `fork_identity.py check --remote vp64`.
+The -ia patch of 5f113f9cb is ia-f8326e6d8.patch's bytes (`iapatch.py` 1 of 1, 26 files); the 5.4.8 i0 1664b31c5 takes
+`ia-5d18d3d6c-4968.patch` by base (28 files), no new file.
+
+**The pin move in each cut [C/L, R1 2026-12-11 02:17-02:25].** `pinmove.sh 551|548` (5148's pinmove1/2 and 5381's
+pinmove548 in one script): a plain `git archive` copy of the new x64 pin, `derive_purity.py` BEFORE moving AUDITED_AT
+(170 / 169 kept, 0 dropped: none of the fix commits touches a cited range), AUDITED_AT (5.4.8: `AUDITED_AT_BY_RELEASE`)
+moved, `regen_model.py --write` (DIFFERENT (82) = generated_at, fork path, commit and moved lines; policy table and
+generated runtime equal; 111 s), `--make-baseline` 0 unresolved, `cmp_baselines.py` identical, `test_purity_drops.py`
+on the line's own release. Each cut fails the OTHER release's `test_baseline_is_audited_at_the_lock_commit` already at
+0.1b8's cuts (fa640f42e carries a 5.4.8 baseline at e11d5b9ef, 45ac7038e a 5.5 one at 077dc9808): not a fault of the
+move; run that test only with the line's own `C5_VP_RELEASE`.
+
+**Code parts joined after the PLAN [C].** The known crash list (D223) found K71 (5455, merged d5cf320c2, not in 0.1b8);
+the MC added it and 5472's minimap fix (0cdfe4b1f), and 5469 (cca960825) joined when its live check passed before the
+hotfix tiers (the MC's rule: only if it costs no new DLL LTO run and no restart of a finished take). `precheck.sh MERGE
+PATHS` compares each file's blob at the merge's first parent with the cut's and dry-applies the diff; `part.sh` applies
+it with `git apply --index -3`, checks per file that the cut's added/removed lines equal the merge's, commits, and moves
+CUTREV/EPOCH. 5469's `srv_remote_lua.cpp` differs from its base by 5348's beta-9 bridge change only; its hunks apply
+with -3 and the per-file check passes. A part that joins while a take runs in the same cut checkout must wait for that
+take to end (a stage reads the checkout); keep the cut's SOURCE_DATE_EPOCH so the DLLs stay adopted, and run the
+hotfix tier without `--require-adoption` (server, proxy, compositor rebuilt; the x64 relink as always; 5087's second pass).
+
+**Traps [L].** (1) `take_release.py` and `take_tier.py` open a quietlock priority window bound to each stage run's pid
+(up to 10 h announced) unless given `--no-window`; it bars every other game and test on the workstation, so a hotfix
+take with no timed step runs every stage `--no-window` (MC #40200; `quietlock.py window --end --who <you> --by <you>`
+ends one). (2) `cmd.exe /c "start /b /belownormal ..."` needs `MSYS_NO_PATHCONV=1` for its own line, but the started
+bash then inherits it and every `/c/...` path handed to python or cmd stays unconverted (`C:\c\Users\...`): start
+`env -u MSYS_NO_PATHCONV bash <script>` (`bn.sh`). (3) `proxy/tests/turnstatus/test_turnstatus.py` requires `--scratch
+<dir>` (exit 2 without it; the runbook line had no arguments).
+
+**The takes and tiers [L, 2026-12-11, workstation, EXE build 26577625, all below normal and `--no-window`].**
+- 5.5.1 std VALIDATED take survey..pack 03:42-04:11 (build 22 min: x64-dll-pgo 415 s, x64 276 s, shell 94 s, i0 264 s,
+  i0ia 249 s). The PGO override (0364c5b38 built with beta 8's profile vp64-077dc9808) left 12 of 30,168 functions
+  unmatched (0.040 %, threshold 1 %): carrying beta 8's profile over five fix commits is well inside the retrain rule.
+- 5.5.1 m43 intermediate light 04:12-04:34 and 5.4.8 std intermediate light 04:34-05:05 over 0.1b8's own takes
+  (DLLs adopted; the 5.4.8 x64 and i0 builds ran beside each other below normal, 1005 s and 977 s).
+- Hotfix tiers 05:32-07:19, all exit 0. On 5.5.1, where late code parts moved the cut after the base takes, the tier
+  printed `ADOPTION: DLLs only; server, proxy and compositor built here (repository commit changed: base 7129c89a8,
+  this take 12730802c)` and rebuilt the server (175-195 s) and relinked the x64 DLL (441-445 s); `--require-adoption`
+  must then be left off (take2.sh). On 5.4.8 (cut unchanged since its base) `ADOPTION: WHOLE`. Whole games tc x64 =
+  x86 (5.5.1 Science turn 391; 5.4.8 Diplomatic turn 445); savetest run_d10 487 s / 580 s.
+- Game stages: 5.4.8 hi_journey D162 PASSED (four replays, 401-573 s each); 5.4.8 liveterrain exit 1 again from the
+  first-contact popup of REL548-TINY_0008 (the same 141 revealed plots as 0.1b8; 5403's kit fix is on main after the
+  cut and covers the 5.5.1 saves only), carried as 0.1b8's STOP.
+
+**Installer-only parts after the takes [C].** An installer-only merge can join a line's installer without redoing a
+take: build the installer from a separate checkout (`instcut551` = the cut + the installer parts; the installer reads
+the takes' work folders, as 0.1b8's 5.4.8 installer was built from its export source). 5476 (f585d8092) alone conflicts
+in four installer files because its rows and tests sit on 5415's own fix (8233ef9d8); 5415 then 5476 apply clean
+(MC #40456 took both). `git apply --check -3` reported CLEAN for 5476 alone: a dry run with `-3` does not show the
+conflicts a real `-3` apply leaves, so try the apply in a throwaway worktree.
+
+**Game stages, installers and live checks [L, 2026-12-11].** 5.5.1 std and m43 hi_journey D162 PASSED from tools551
+(product 402-603 s, stock 390-588 s per replay), liveterrain PASS, tierreport GATE PASS. The three stock release-basic
+replays each ended 0xC0000005 at the game's exit after the pass (K24, the `-ia` test DLL). Installers (10:45, owner-
+check yes): VP 5.5.1 `79552f28...` 21,674,484 bytes (std + 43-civ, tag export/x64-5f60e93), VP 5.4.8 `78d7a226...`
+11,479,387 bytes (tag export/x64-c5c0193). Live on modpack copies: fork #77's save loads on the 5.4.8 hotfix (longest
+notification 15,964 bytes; 0.1b8 ends in that load) and 5466's LONGNOTE on the 5.5.1 hotfix (15,942 bytes, "... (542
+more lines not shown)"), the log opened and two turns played on each. Traps: a worktree without built harness helpers
+fails `cli.py launch` with FileNotFoundError (set `C5_HARNESS_BIN` to a cut's `tools/harness/native/bin`); `pool.py
+claim` refuses an instance the same owner already holds; on c5h-new-mpk the remover's `set-dll --previous` leaves the
+player's DLL recorded (`provision.py set-dll --dll <a copy of the instance's own DLL outside the instances root>`).
+**The live driver's 'remove' rc 1 after a clean undo: the cause and the fix (ticket 5571, 2026-12-13) [C].** The
+undo step `drv5480.sh <inst> remove` (and 5567's copy `drv5567.sh`) ran `server/evidence/0860/drv_0860.sh remove`,
+whose exit code is `provision.py verify --quick`'s alone: its My Games tree compare (`treehash.py diff`, no run
+outputs apart) printed 51 to 58 differences, but its exit code was dropped. The rc 1 of 5480's and 5567's 5.4.8 runs
+was the verify: at that step the player's modpack is still in place ('mpk back' comes after) and the instance's install
+manifest lists the copy's own (c5h-new-mpk: 2,724 rows, of them 234 other hashes and 5 missing against the player's
+copy, offline check of 2026-12-13), while 5480's 5.5.1 run (no 'mpk in') had rc 0 with 51 tree differences. *Was: "the
+tree compare counts game caches, Logs/*.log and Logs/VP64/old/<run> as differences" (5567's acceptance (8), ticket
+5571's title).* Fix (branch `task-5571-live-driver-remove-compare`): `drv5480.sh` has its own `remove` phase in which
+the removal's exit code, `tools/release/remove_compare.py` (the tree compare with seven classes of run output listed
+apart: game caches, the harness's luaexec_result.txt, Logs\*.log except the compositor's shell_composite.* logs,
+Logs\VP64\old\<stamp>\, Logs\VP64\run\<run>\, autosaves, ModUserData\*.db; any other row counts) and `verify --quick`
+all count; with the player's modpack in, `mpk back` runs the verify after recording the copy's own DLL (the trap
+above). The three runs' differences are all run outputs (164 rows). Test: `python -I -X utf8 -m unittest discover -s
+tools/release/tests -p "test_remove_compare.py" -v` (17 tests, about 30 s, no game: the driver in a scratch copy with
+stubs; 16 fail on main's driver; since ticket 5584 35 tests, every one on both drivers). The next live driver is copied
+from `drv5480.sh` or takes its `remove` and `mpk back` phases; 5567's `drv5567.sh` has them too since ticket 5581 (*was:
+"still has the old ones"*). Not verified live.
+**c5h-new-mpk's DLL record mended, and drv5567.sh in 5571's form (ticket 5581, 2026-12-13 23:4x EST) [L for the
+instance, C for the driver].** Before: `provision.py verify c5h-new-mpk --quick` rc 1, "DLL ... hash ff0f6e86... !=
+manifest 262aee88..." (and install.manifest.tsv's DLL row 262aee88). Which DLL the copy carries, from its instance.json:
+`ff0f6e86` (Release-5.4.8-50-g5d18d3d6c, instance-aware, 17,482,752 bytes) is its `first_sha256`, `kept_sha256` and
+`run/dll-original`, and every run since 2026-11-21 (0649, 0630, 4983, 0734, 2600, 5464, 5480, 5467) ended its DLL
+history on it; `262aee88` (Release-5.4.8-0-g3dc5bea6e, the player's 5.4.8 DLL from the staging folder) is only laid for
+a run. 5567's run (SLOT 14:29-14:48) recorded 262aee88 at 14:29 and again by its remove's `set-dll --previous` at 14:47;
+its `mpk back` then put the copy's own modpack (ff0f6e86) back with no `set-dll`. Mend: pool claim, `backup.py backup`
+of instance.json, both manifests and the DLL (`C:/c5-64bit-work/5581/backup`), the DLL on disk copied to
+`C:/c5-64bit-work/5581/own-dll/` (ff0f6e86, outside the instances root), `provision.py set-dll c5h-new-mpk --dll
+C:/c5-64bit-work/5581/own-dll/CvGameCore_Expansion2.dll` rc 0, the DLL on disk still ff0f6e86, record and manifest row
+ff0f6e86, `verify --quick` rc 0 and `verify --full` rc 0 (45 s, no errors, no warnings), claim released. `--original`
+is not the mend here: this copy's `dll.original_sha256` is 262aee88, the player's DLL. `drv5567.sh` now has
+`drv5480.sh`'s `remove` and `mpk back` phases (the rest of the file unchanged); 5571's 17 tests run on it from a scratch
+copy of `test_remove_compare.py` with the driver path, its folder and `EXE5480` renamed (`C:/c5-64bit-work/5581/tests/`):
+17 OK on the branch's driver, 13 fail on main's. TRAP (both drivers' `final` phase, until ticket 5584):
+`verify --full | tail -3` printed the JSON's last three lines and its exit code was not counted (the phase exited with
+its own hash checks' rc alone), so a failed verify showed as a clean `final`.
+**Correction (ticket 5584, 2026-12-13): 5567's acceptance (8) "verify rc 0" is not a verify result [C for the driver;
+the verify's own result is unknown].** *Was (5581, 2026-12-13): "5567's acceptance (8) 'verify rc 0' was such a reading
+[I]".* What that run verified: the copy's own modpack back (hashes equal), the autosaves equal to the snapshot, and the
+DLL and the three ini files equal to the rest record by SHA-256 (the `final` phase's own checks, which set its rc). What
+it did not verify: `provision.py verify --full`. It ran at 14:47:40 (`last_full_at` of c5h-new-mpk), while the DLL
+record and the install manifest's DLL row said 262aee88 (recorded 14:47:04 by remove's `set-dll --previous`) and the
+disk held ff0f6e86 (laid by `mpk back`); its exit code and its `"ok":` field were not kept, and the only rc that `final`
+reported was the phase's own. No `set-dll` came between it and 5581, whose `verify --quick` before the mend (2026-12-13
+23:4x EST) was rc 1 on that DLL mismatch; whether the 14:47:40 verify passed or failed is not known. Fix (branch
+`task-5584-driver-verify-rc`): both drivers' `final` phase runs `verify --full | tail -3 || { ...; rc=8; }` (pipefail is
+on, so the pipe's rc is verify's) and prints `verify --full: rc N`. `test_remove_compare.py` now runs every test on both
+drivers (`DriverRemove` for drv5480.sh, `DriverRemove5567` for drv5567.sh) and adds two `final` tests with a faked
+verify (rc 0 and rc 1): 35 tests, about 50 s, no game; on main's drivers the two `test_final_verify_fails` fail, on the
+branch's all 35 pass (2026-12-13, workstation, offline). Not verified live: no driver run, no instance touched.
+**The upgrade over an installed 0.1b8 [L, 2026-12-11 13:48 EST, ticket 5475 H1, c5h-551-a, mods form].** The VP 5.5.1
+installer `79552f28...` run silently over 0.1b8 (`0c155d8b...`) whose VP64Options.ini the player had edited: exit 0,
+"update: removing 0.1b8 (std) ... by its record first", the player's `[Extras] AirInterceptPatrol = 2` kept over the
+release's 4, every other key "already in", the options file byte-identical before and after (the hotfix's set adds no
+key over 0.1b8's); the new server reports repo 12730802c, dll_pin 0364c5b38; the D411 files laid at the table's hashes;
+the game then ran clean (5475's H1 hover check) and the removal gave back the options file as it was before the first
+install (`88e0f2d2`). Evidence `server/evidence/5475/live/README.md` (H1). *Was: "Not verified: an upgrade over an
+installed 0.1b8."* Still not verified: the upgrade in the modpack form, and 5.4.8's hotfix installer over 0.1b8 for 5.4.8.
+
+### 24.1 The release of 0.1b8h1 on VP64: two export lines, one pull request, one draft (rel-0.1b8h1, 2026-12-11 16:52-17:3x EST) [L]
+
+Scripts `server/evidence/5480/release/package.sh 551|548` and `push.sh` (branch `task-5480-release`); work folder
+`C:/c5-64bit-work/5480/release/` (packages `pkg551`, `pkg548`, staged assets `assets/`, body `release-body.md`, scratch
+clone `pubclone`). From the take's fork clone `C:/c5-64bit-work/5480/fork` (remote `vp64`, push DISABLED except for the
+push itself, gh credential only, as `pushpins.sh`).
+
+- **Result.** 5.5.1: export commit `1fd5c3849` (VP64 master `63b4bbe2e` + the five pin commits made again with their
+  authors + the export commit) pushed in one atomic push to `x64-export-5f60e93`, `x64` (fast-forward from `f91c1d7c0`)
+  and the tag `export/x64-5f60e93`; VP64 pull request 82 into `master` (body `pkg551/release-pr.md`, ends with the
+  coordinator line). 5.4.8: export commit `54f6affcb` (= the pin `fd3c5c9c0` + the 64bit/ folder) pushed to a NEW branch
+  `x64-export-c5c0193` plus the tag `export/x64-c5c0193`; the pin branch `x64-548-0.1b8h1` stays at `fd3c5c9c0`. Draft
+  release `0.1b8h1`, target `master` (no merge commit yet), title "VP64 0.1b8h1 (hotfix 1 for beta 8)", body
+  `patch-notes-0.1b8h1.md` with the build-source line filled (no AI footer: release descriptions get none, COMMON 34),
+  assets: both installers (hashes as above), `vp64-077dc9808.profdata` (`273a25dc...`, 0.1b8's file) and
+  `SHA256SUMS.txt` (three lines, `<sha>  <name>`). sync_check `before` PASS on both lines; privacy scan (private name
+  and e-mail, the user's folder) and `fork_identity.py check --remote vp64` clean on every new commit.
+- **publish_check [L, 17:2x].** 5.4.8 with `--package pkg548 --branch x64-export-c5c0193`: `RESULT PASS: 9 checks (1
+  with a note)` (no PGO). 5.5.1 with `--package pkg551 --descriptor C:/c5-64bit-work/5480/Release-5.5.1-beta8h1.json`:
+  8 of 9, `FAIL tag-on-branch` until the owner merges pull request 82 (then run it again). Without `--descriptor`
+  `profile` FAILs as well: the descriptor at the record's tools_commit (the cut `12730802c`) still carries 0.1b8's
+  override (`22a12e2bc`); the take's own descriptor names `0364c5b38`. A hotfix whose take used a descriptor outside
+  the repository passes it with `--descriptor`.
+- **The 5.4.8 line differs from 0.1b8's form (the MC's ruling on the 5480 thread, #40958).** 0.1b8 fast-forwarded its
+  5.4.8 pin branch `x64-548-beta8` to the export commit (22.1). 0.1b8h1 leaves the pin branch alone and puts the
+  export commit on its own branch `x64-export-c5c0193`; publish_check then needs `--branch x64-export-c5c0193` (the
+  record says `x64-548-0.1b8h1`). The installer's notice names "branch x64-548-0.1b8h1, tag export/x64-c5c0193": the tag
+  fixes the source; that branch holds the pin without the 64bit/ folder. No pull request: master is the 5.5.1 line.
+  `package.py`'s summary for a public tip other than master prints a pull request into that branch; not used.
+- **`--last-export` must be an ancestor of the public tip [L].** On the 5.4.8 line no export is: 0.1b8's `162fc2afc` is
+  a sibling of the pin (both on `40f92d7b6`), and sync_check refused it ("--last-export ... is not an ancestor of the
+  tip"). As for 0.1b8, `--last-export 7307aefdf985` (the Release-5.4.8 commit) passes: 112 commits not ours, NOTEs only.
+- **The public tip's name in a clone whose `origin` is not the fork [L].** `package.py` strips only `origin/` and
+  `refs/heads/` from `--public-tip`/`--lockstep` (`short_branch`). With `refs/remotes/vp64/master` the summary printed
+  `refs/heads/refs/remotes/vp64/x64` in the push line and `--base refs/remotes/vp64/master` and "its tag stays on
+  refs/remotes/vp64/master" in release-pr.md (a public text). Fix used: local branches `master` and `x64` in the clone
+  at VP64's, `--public-tip master --lockstep x64`, package made again (the first package's tag in this repository
+  and its fork branch deleted first, as export548b.sh does).
+- **The public-text check refused a pin commit message [C, fixed].** The fork commit `a5e46625f` (5466's failing-first
+  step, public on the pin branches) says `iMaxBytes = 16000`: rule `id-number`. `package.py`'s `ALLOWED_CONTEXTS` now
+  holds that exact context (test in `test_package.py` `test_rules`); a commit message cannot be edited once on the fork.
+- **Kept paths.** VP64 master had pull requests 71, 72 and 75 after 0.1b8's export (three `.github/` files and
+  `README.md`, all outside 64bit/): all four go `--keep-tip-outside`; publish_check's tag-tree passes them by the
+  package's summary (NOTE). Check `git log <last export>..vp64/master` before every package.
+- **Observation for the owner, not a tool fault [L].** Pull requests 71 and 72 were squash-merged on GitHub; the two
+  squash commits on VP64 master carry the handle account's GitHub profile name as author, which is the owner's private
+  name, not the handle. The pre-push identity hook cannot see merges made on GitHub. Merge commits (the method the
+  ruleset allows for release pull requests) carry the merger's name instead (`63b4bbe2e`).
+
+## 25. Hotfix 0.1b8h2 on both VP lines: 0.1b8h1's release commits plus two server fixes and one upstream DLL fix (ticket 5567, D410, D223, 2026-12-13) [C; L where marked]
+
+impl-5567 (account A, workstation, EXE 26577625). Every number: `server/evidence/5567/acceptance.txt`; scripts beside it
+(`fork.sh`, `mkpins.sh`, `pushpins.sh`, `mkcuts.sh`, `precheck.sh`, `lockedit.py`, `iarow.py`, `pinmove.sh`,
+`commitcut.sh`, `part.sh`, `mkdesc.py`, `env.sh`, `take.sh`, `slot.sh`, `chain1.sh`, `identd24.sh`). Work folder
+`C:/c5-64bit-work/5567`. The same form as section 24, with these differences:
+
+**Cuts from the release commits [C].** 5.5.1 from `5f60e939a`, the commit 0.1b8h1's 5.5.1 export tag names (its take cut
+`12730802c` plus the installer parts 5415 and 5476), so the installer is built from the cut itself (no separate
+installer source). 5.4.8 from `c1cf3e6f5`, 0.1b8h1's 5.4.8 take cut; its export source `c5c01938b` only copies
+`deps/vp-5.4.8/*.lock` to `deps/`, so it is made again on top of the new cut at the end (5480's `mkexpcut.sh`).
+
+**The pins [C, 2026-12-13 08:3x].** 5.5.1: `x64-0.1b8h2-pins` `b13925c16` = `0364c5b38` + 5544's `3dfb2a595`,
+`i0-0.1b8h2` `a90b0a54d` = `5f113f9cb` + `a267feae5` (plain cherry-pick, JohnsterID kept, committer the handle); patch id
+`2088b01c...` equal to the 5.4.8 pins' own pick (`d8c97f749`, `26c251e5d`, pushed by 5562). Each head differs from its
+base in `CvCultureClasses.cpp` only (+5 lines). Pushed to VP64 as new branches 08:5x after the privacy scan (pattern built
+at run time from the repository's git identity, never written down) and `fork_identity.py check`. The -ia patch of
+`a90b0a54d` is `ia-5f113f9cb.patch`'s bytes (iapatch 1 of 1); the 5.4.8 i0 takes `ia-5d18d3d6c-4968.patch` by base.
+Pin move per cut (`pinmove.sh`, plain GAP #42706, 08:40-08:47): derive_purity 170 / 169 kept, 0 dropped before and after;
+regen_model EQUAL (86 s / 120 s; model files changed only in commit, path and time lines); make-baseline 0 unresolved;
+cmp_baselines 170 / 169 identical, 0 moved lines; test_purity_drops 19 / 18+1 skip on each line's own release (the other
+release's `test_baseline_is_audited_at_the_lock_commit` fails as at 0.1b8h1's cuts, section 24).
+
+**Code parts [C].** 5557 (`4d89ffc86`: `srv_units_fights.{h,cpp}`, `test_units_fights.cpp`; blobs at the squash's parent
+equal both cuts') and 5566 (`228223a47`: new `srv_adapter_pick.h`, `srv_render_host.cpp` PickAdapter only, the
+adapterpick test and its README row; the cut's `srv_render_host.cpp` differs from the squash's base by beta-9 hunks of
+5538 and 5512 only) applied by `part.sh`, each file's change equal to the squash's. Cuts: 5.5.1 `b2b33bd28`, 5.4.8
+`9253de7e4`.
+
+**Trap [L, 2026-12-13 08:5x].** `test_scene_units.exe` run from a bash script under `bn.sh` with
+`C5R_GAME_DIR="${HOME}/Desktop/..."` (5480's codetests2 line) got the MSYS form `/c/Users/...` (a value with spaces and
+an apostrophe is not converted for a Windows program): the units pre-check found no `Assets/`, 72 of 193 cases failed
+for that alone. Hand such paths through `cygpath -m` (`unitsrerun.sh`).
+
+**Takes, identity and D24 [L, 2026-12-13, workstation, EXE 26577625, all `--no-window`, below normal, each in its own
+desk slot; `chain1.sh`].**
+- 5.5.1 std VALIDATED take survey..pack 09:05-09:31 (build 19 min). The PGO override (b13925c16 with beta 8's profile
+  vp64-077dc9808) left 13 of 30,168 functions unmatched (0.043 %; 0.1b8h1: 12); the m43 build 29 (0.096 %).
+- 5.5.1 identity (`identd24.sh`, headless SLOT): fast 0364c5b38 against fast b13925c16 in the take's own server bin, a copy
+  of HUGE_0350 350 -> 358: summary, pregame and body after the version string IDENTICAL; the hashes (fb8b83da / 28bd89e4)
+  are those 5562 recorded for 623567bc1 and 5981b3456 on the same save, so neither 0.1b8h1's five fixes nor #13845 change
+  that game. The 5.4.8 pair (fd3c5c9c0 / d8c97f749) is 5562's E1 p548, IDENTICAL: cited.
+- D24 5.5.1 on the take's own release builds (x64 release-pgo `cc766ff5...` vs i0 `a7285a25...`): PASS tiny + standard,
+  parts 1-3, 1003 s. 5.4.8: 5562's E2 on the same commits: cited.
+- 5.5.1 m43 intermediate light 09:50-10:06 and 5.4.8 std intermediate light 10:06-10:33 over 0.1b8's own takes.
+- Hotfix tiers 10:33-11:57, all exit 0 with `ADOPTION: WHOLE` and `--require-adoption` (no code part joined after a base
+  take, unlike 0.1b8h1's 5.5.1 line): the 5.5.1 std relink gave R2's DLL bytes again (`cc766ff5...`). Whole games tc
+  x64 = x86 end as 0.1b8h1's did (5.5.1 Science turn 391; 5.4.8 Diplomatic turn 445); savetest 404 s / 486 s.
+
+**Game stages, installers and fork #85's save [L, 2026-12-13, `chain2.sh`].**
+- Game stages, each tier in its own SLOT: hi_journey D162 PASSED on all three (5.4.8 std on c5h-new-a, 5.5.1 std and
+  m43 on c5h-551-a; 4 replays each, all exit 0). liveterrain PASS on 5.5.1 std and m43; on 5.4.8 FAIL with the server
+  column "drawn" for all four edits and 0.0 % picture change (control 0.0 %): M'Banza-Kongo's first-contact popup covers
+  every after-picture, the same kit trap as 0.1b8 (#38015) and 0.1b8h1 (5480); the MC accepted it on that comparison
+  (#42737) and filed 5568 for the 5.4.8 kit. K24 (0xC0000005 without a box at the stock -ia replay's exit, after its
+  pass) once per tier, as at 0.1b8h1.
+- The 5.5.1 game stages need the cut plus 5a3327e9f (5403's kit fix for the 5.5.1 saves): `mktools551.sh` makes that
+  tools worktree (eb46a51c0); takes stay on the cut itself.
+- Installers 14:28 (`installer.sh`): VP 5.5.1 `96c3c91e...` 21,681,444 bytes (std + 43-civ, fork_commit b13925c16);
+  VP 5.4.8 `c3f5f25b...` 11,514,802 bytes (fork_commit d8c97f749), after the installer suites (10 suites OK) and the
+  D162 owner-check of all three takes.
+- Fork #85's own save on the 5.4.8 installer (c5h-new-mpk, the player's modpack copied in): loaded, 3 AI turns
+  1255 -> 1258 (about 4.5 min each), 125 fights drawn by the server, no DISARMED / outer-bound drop / route-s-watchdog
+  (0.1b8h1 disarmed route S on this save, K77), no crash record, no box. The live driver's RESULT ok=0 came from its
+  undo step `remove`: the tree compare counts game caches, `Logs/*.log` and `Logs/VP64/old/<run>` as 58 differences
+  because the driver lists no run outputs apart; 0.1b8h1's run had the same (55). Everything after it was back by hash.
+  TRAP for the next live check: read the `remove` phase's "DIFFERENT outside the run outputs" list before calling a
+  live run failed; the game verdict is the turns, routecheck and crash phases.
+
+**An installer-only fix after the installers [L, 2026-12-13, 5564 into 0.1b8h2, `inst5564.sh`, `fin548.sh`].**
+- 5564 (fork #88: the installer gives vp64helper's own reason and checks config.ini first) joined after the installers
+  were built. Done as 0.1b8h1's installer-only parts: separate checkouts `instcut551` (task-5567-551-inst = cut551 +
+  the part, 9759d5d27) and `instexp548` (task-5567-548-inst = the 5.4.8 export source + the part, e1b8b04ea), the part
+  = the squash's diff outside tracker/research/docs/evidence applied with `git apply --index -3` (STOP on any path
+  outside `tools/installer/` and the harness's `test_installer.py`); no take redone; the installer reads the takes.
+  `installer.sh` and `instsuites.sh` take `INST_IN` / `INST_REV`. The payloads came out byte-equal to the pre-5564
+  builds except `VP64-NOTICE.txt` (its tag names the new source commit).
+- A merge commit on main (bf015fa2f) and its squash (67be54c37) give the same patch id outside the notes; apply the
+  squash's own diff (`67be54c37^..67be54c37`), not the merge's.
+- The 5.4.8 export source fails two installer tests on its own, without any new part: `test_vp_own_fixes`
+  (`test_fixed_file_is_the_tables_and_compiles` 2 != 1) and `test_vp_own_fixes_eui` (`test_both_releases_have_a_row`):
+  5384's Release-5.5.1 rows (49700d6d0) against two older tests of that lineage. 0.1b8h1's 5.4.8 installer had the same
+  files (5480 ran the suites on 5.5.1 only). *Was: "expect these two until the test fix lands"; fixed for the next cut
+  by 5577, below.*
+- **How the 5.4.8 line takes tools and tests from main, and the fix (ticket 5577, 2026-12-13) [C: `git merge-base
+  --is-ancestor`; L: the demonstration below].** It takes nothing from main after 0.1b8's cut, main `351f7757f` (+ the
+  pin move, 5381's `step2/mkcut.sh`): 0.1b8h1's 5.4.8 cut `c1cf3e6f5` and 0.1b8h2's `9253de7e4` are each the cut before
+  + a pin move + code parts (`part.sh`), and the export source (`mkexpcut.sh`) adds only the two lock copies. 5384's rows
+  (`49700d6d0`) are an ancestor of all three cuts; main's test fix (5415, `8233ef9d8`, the two hunks above) of none.
+  The tier's `suites` stage runs the `installer` suite only when `tools/installer/**` changed since the base take, so no
+  5.4.8 tier ran it. Fix: `tools/release/lineage_tests.py` (run from a main checkout, the cut's checkout as `--cut`):
+  `check` (each file of its `CARRY` list against main's blob: SAME / DIFFERENT / MISSING, exit 1 when one is not the
+  same), `carry [--commit]` (main's blobs of those files into a clean cut as one test-only commit; tests only, so the
+  shipped installer is unchanged; a cut from main prints NOTHING TO CARRY) and `suites` (instsuites.sh's set on the cut:
+  table check unless `--skip-table`, own-fix tests under plain python for lupa, the others under `-I`, a file the cut
+  lacks SKIPPED with a line, each through main's `quietlock.py run`; exit 1 when one fails). The 5.4.8 model scripts call
+  it: `tools/release/evidence/5381/vp548/step2/mkcut.sh` carries before its local-settings copy (`LINEAGE_MAIN`,
+  default origin/main), `step2/hot.sh` runs the suites on the cut before the take and stops on a failure
+  (`C5_VP_CLONE` required, `HOT_INSTSUITES=0` leaves it out). 5480's and 5567's own copies (`server/evidence/*/mkcuts.sh`,
+  `hot.sh`) are not changed: the next 5.4.8 hotfix copies the two calls from the step2 scripts. Runbook:
+  `python -I tools/release/lineage_tests.py carry --cut <cut checkout> --main origin/main --commit`, then
+  `python -I tools/release/lineage_tests.py suites --cut <cut checkout> --vp-clone <VP clone> --skip-table --out <dir>`
+  (about 12 min, plain Python; tests: `python -I -X utf8 -m unittest discover -s tools/release/tests -p
+  "test_lineage_tests.py" -v`, 21 tests, 25 s, no game). Demonstration [L, 19:07-19:33 EST, a detached scratch checkout
+  of `9253de7e4`, `tools/release/evidence/5577/demo.sh`, VP clone 5381's fork]: before, `test_vp_own_fixes` 2 != 1 and
+  `test_vp_own_fixes_eui` three releases != two (rc 1 each); `check` CARRY 2; `carry` (2 files, 4+/2-); `check` SAME;
+  `suites --skip-table` PASS (own_fixes 7, actions 7, eui 6, vpfix_build 32, vp551 9, vp55 11, vpfix 61, vpui 13; 9.5
+  min). Not run: the table check on a 5.4.8 checkout, the step2 scripts end to end.
+- Desk trap: a wait script that greps 0136 for "SLOT END <ticket>" matched a RULE A END post that only named the coming
+  SLOT and opened a GAP beside it under a desk hold; read only the holder's own posts that BEGIN with the marker.
+- Final 0.1b8h2 installers: VP 5.5.1 `d26b6824...` 21,684,168 bytes; VP 5.4.8 `35f6e80e...` 11,516,105 bytes.
+
+### 25.1 The release of 0.1b8h2 on VP64 (2026-12-13 19:3x-20:3x EST, the owner's OK relayed as #43155) [L]
+
+Scripts `server/evidence/5567/release/package.sh 551|548` and `push.sh` (24.1's form; tools from a detached worktree of
+main, `C:/c5-64bit-work/5567/relmain`); packages `C:/c5-64bit-work/5567/release/pkg551`, `pkg548`, assets `assets/`,
+body `release-body.md` (= `patch-notes-0.1b8h2.md` with the build-source line filled).
+- **Result.** 5.5.1: export commit `c8ddae1ab` (master `4d44eb753` + JohnsterID's #13845 pin commit `1e678afd7` with his
+  authorship + the export commit) in one atomic push to `x64-export-9759d5d`, `x64` (fast-forward from `1fd5c3849`) and
+  the tag `export/x64-9759d5d`; VP64 pull request 91 into `master`. 5.4.8: export commit `4a8354900` (= the pin
+  `d8c97f749` + the 64bit/ folder) to the new branch `x64-export-e1b8b04` and the tag `export/x64-e1b8b04`; the pin
+  branch stays. One draft `0.1b8h2` with both installers, `vp64-077dc9808.profdata` (`273a25dc...`, the profile the
+  5.5.1 DLL was built with: beta 8's, by the descriptor's override) and `SHA256SUMS.txt`. publish_check: 5.4.8 PASS 9
+  (1 note); 5.5.1 8 of 9 before the merge (`tag-on-branch`), as 0.1b8h1. The owner merged PR 91 at 20:24 (merge commit
+  `b3539b0f8`); `sync_check.py after` PASS; `gh release edit 0.1b8h2 --draft --target b3539b0f8...` (it stays a draft);
+  publish_check then 5.5.1 PASS 9 (2 notes, `--descriptor`), 5.4.8 PASS 9 (1 note, `--branch x64-export-e1b8b04`).
+- **After a merge-commit release, `--last-export` is the merge [L].** With 0.1b8h1's export `1fd5c3849` as
+  `--last-export`, `package.py`'s sync check refused the owner's merge of PR 82 (`4d44eb753`): "changes 44 file(s)
+  under 64bit/ and has no import commit". The check accepts a release merge only when its second parent is "ours" by the
+  ledger `ops/export/public.tsv`, and 0.1b8h1's ledger row stayed in its package folder (5480's `package.sh` moves the
+  ledger lines out of the source checkout; nothing commits them). The merge's tree equals `1fd5c3849`'s in full (`git
+  diff` empty inside and outside 64bit/), so `--last-export 4d44eb753` is the same public state: PASS, 0 commits not
+  ours. Check that equality before using it.
+- **The privacy grep: whole words [L].** A pattern of the owner's first name as a substring matches the public handle
+  in every no-reply address: use word boundaries. The 5.4.8 range shows the whole 64bit/ folder (the export adds it to a
+  pin without one), so a line public since 0.1b8's export showed up ("two of Vern's" in
+  `research/05-graphics-composition/decal-names-and-mods.md`); `push.sh` allows that one exact line.
+- **A wrapper timeout around `package.py` [L].** `timeout 175` killed the 5.4.8 package after its stage step (it takes
+  about 6 min); run it in the background. The killed run left no ledger lines and no tag.

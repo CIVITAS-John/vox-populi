@@ -593,6 +593,74 @@ C5R_TEST(p8_a_melee_ship_strikes_in_place_and_runs_into_the_dead_ships_plot) {
                      choreograph(record(10, 100, kCombatDefenderRetaliates), L, M, clips, q)));
 }
 
+// 5099 (CombatParams::ship_turn_by_angle; unit-combat-server.md 18.120): stock's melee ships turn broadside at their
+// member's TurnRateMin, so the turn and phase 2 last by the angle (stock nv_nk, 30 degrees: 0xF 0.20 s, first cannon
+// 1.88 s; nv_nk_se, 90 degrees: 0xF 0.50 s, first cannon 2.18-2.23 s [L 18.62]); route S before 5099 clamped the turn to
+// turn_min and held the stance to attack_turn_stance_s, one phase 2 at any angle. Lines marked 5099-knob name the switch
+// (a failing-first build on main leaves them out). Off: the rule before 5099.
+C5R_TEST(p8_a_ships_broadside_turn_lasts_by_its_angle) {
+    Clips clips;
+    clips.t[1440] = Clips::timing(0.6f, {});   // the run stop
+    const float kTwoPi = 6.2831853f, kSixth = kTwoPi / 6.0f;
+    struct Arm {
+        double t0 = -1, turn = -1, dturn = -1, stop = -1, strike = -1;
+        CombatResult r;
+    };
+    // both ships' headings off_steps x 60 degrees off their target: 0 = the target on the heading, a 90 degree turn to
+    // broadside (nv_nk_se); 1 = a 30 degree turn (nv_nk, the ships' creation facing SE and the target W / E)
+    auto fight = [&](int off_steps, const CombatParams& p) {
+        auto A = placed(unit(0, 1, {ship("DESTROYER", -1)}), 0, 0);
+        auto D = placed(unit(63, 2, {ship("DESTROYER", -1)}), 64, 0);
+        A.has_facing = D.has_facing = true;
+        A.facing_yaw = std::remainder(yawFacing(64, 0) + off_steps * kSixth, kTwoPi);
+        D.facing_yaw = std::remainder(yawFacing(-64, 0) + off_steps * kSixth, kTwoPi);
+        Arm a;
+        a.r = choreograph(record(22, 41, kCombatDefenderRetaliates), A, D, clips, p);
+        for (const FigureMove& mv : a.r.moves) {
+            if (mv.player == 0 && mv.turn && a.turn < 0) {
+                a.t0 = mv.t0;
+                a.turn = mv.t1 - mv.t0;
+            }
+            if (mv.player == 63 && mv.turn && a.dturn < 0) a.dturn = mv.t1 - mv.t0;
+        }
+        for (const FigureStep& s : a.r.steps) {
+            if (s.player == 0 && s.state == FigState::Look && s.code == 1000 && a.stop < 0) a.stop = s.time;
+            if (s.player == 0 && s.state == FigState::Strike && a.strike < 0) a.strike = s.time;
+        }
+        return a;
+    };
+    const CombatParams p;                      // the default
+    CHECK(p.ship_turn_by_angle);               // 5099-knob
+    CombatParams q;
+    q.ship_turn_by_angle = false;              // 5099-knob
+    const double rmin = CombatMemberArt().motion.turn_rate_min;   // the EXE's default, 0.5 turns per second
+    const Arm n90 = fight(0, p), n30 = fight(1, p), o90 = fight(0, q), o30 = fight(1, q);
+    for (const Arm* a : {&n90, &n30, &o90, &o30}) {
+        CHECK(a->r.status.ok() && !a->r.at_limit);
+        CHECK(a->turn > 0 && a->dturn > 0 && a->stop > 0 && a->strike > 0);
+        CHECK(a->stop + 1e-9 >= a->t0 + a->turn);   // the stop after the turn
+    }
+    // on: the turn lasts its angle at TurnRateMin, for both ships (a quarter turn 0.5 s, a twelfth 0.167 s)
+    CHECK(std::fabs(n90.turn - 0.25 / rmin) < 1e-3 && std::fabs(n90.dturn - 0.25 / rmin) < 1e-3);
+    CHECK(std::fabs(n30.turn - (1.0 / 12.0) / rmin) < 1e-3 && std::fabs(n30.dturn - (1.0 / 12.0) / rmin) < 1e-3);
+    // so the 90 degree fight strikes later by the difference of the turns, as stock's (phase 2 +0.30 s, cannon +0.30-0.35)
+    CHECK(n90.strike - n30.strike > 0.30 && n90.strike - n30.strike < 0.37);
+    // the 30 degree fight keeps its strike (route S's nv_nk already met stock's 1.88 s: 1.87)
+    CHECK(std::fabs(n30.strike - o30.strike) < 1.0 / 30.0 + 1e-6);
+    // off: the rule before 5099, one phase 2 at any angle
+    CHECK(std::fabs(o90.strike - o30.strike) < 1e-6);
+    // a land figure's turn is not touched by the switch: a ranged fight whose crew stands 120 degrees off its target
+    CombatMemberArt gun = soldier("G", 3);
+    gun.weapons[0].projectile = true;
+    auto L = placed(unit(0, 1, {gun}), 0, 0);
+    auto M = placed(unit(63, 2, {soldier("W", 5)}), 128, 0);
+    L.has_facing = M.has_facing = true;
+    L.facing_yaw = std::remainder(yawFacing(128, 0) + 2 * kSixth, kTwoPi);
+    M.facing_yaw = yawFacing(-128, 0);
+    const CombatInput ranged = record(0, 30, kCombatRanged);
+    CHECK(sameResult(choreograph(ranged, L, M, clips, p), choreograph(ranged, L, M, clips, q)));
+}
+
 C5R_TEST(a_nuke_is_an_area_strike_that_waits_for_its_effect) {
     CombatParams p;
     // a Nuclear Missile (a collision attacker: it dies at its own hit) on a plot with no defender; two damage members: a
@@ -1455,6 +1523,271 @@ C5R_TEST(n1_survivors_walk_home_to_the_nearest_places_of_their_formation) {
     CHECK(differs >= 1u);
     CHECK(shorter >= 1u);   // W177 2026-11-26: 4 of 8 (seeds 1-4: 32.39 against 33.61 units)
     std::printf("n1: the longest walk shorter than the rank order's in %zu of 8 seeds\n", shorter);
+}
+
+// 5508 + 5507 (CombatParams::walk_home_turned, unit-combat-server.md 18.121): stock's survivors walk home to their start
+// slots turned with the unit to face its opponent, about the unit's centre, for the defender and the attacker [L 5183,
+// W91, W348], and keep that heading after the fight [L W348]. Two 12-figure units (three ranks of four in each one's own
+// frame, roots 40 units apart); in arm "def" the defender stands turned 120 degrees from its attacker, in arm "att" the
+// attacker from its defender (seeds 1-4). On: the turned side's entry in CombatResult::turns (its heading, a turn of 120
+// degrees), every walker of it ends on one of its start slots turned by that turn (within 0.01), no two on one, each on
+// the turned slot of its place; the side that faces its opponent has no entry; hits and deaths as off; a refaced
+// survivor faces the turned heading in FightMotion, and nothing is left to walk after the end in a placement laid at the
+// turned heading. Off: no turns, 5069's places (the start slots as they are). The longest walk of the turned side is
+// shorter than off's in some seeds. Fails on the code before 5508 (no CombatParams::walk_home_turned, no turns).
+namespace {
+// 12 figures in three ranks of four about the root (rx, ry), laid in the unit's own frame facing (fx, fy)
+CombatUnitFigures ranks12(int32_t player, int32_t id, float rx, float ry, float fx, float fy) {
+    CombatUnitFigures u = unit(player, id, {soldier(player ? "W" : "S", 12)});
+    const float n = std::sqrt(fx * fx + fy * fy), ax = fx / n, ay = fy / n;   // forward; lateral (-ay, ax)
+    u.x.clear();
+    u.y.clear();
+    for (uint32_t i = 0; i < 12; ++i) {
+        const float fwd = 8.0f - 8.0f * static_cast<float>(i / 4), lat = -12.0f + 8.0f * static_cast<float>(i % 4);
+        u.x.push_back(rx + fwd * ax - lat * ay);
+        u.y.push_back(ry + fwd * ay + lat * ax);
+    }
+    u.has_centre = true;
+    u.centre_x = rx;
+    u.centre_y = ry;
+    return facingWay(u, fx, fy);
+}
+// figure i's start slot turned by `turn` about the unit's root
+void turnedSlot(const CombatUnitFigures& u, size_t i, double turn, double& x, double& y) {
+    const double c = std::cos(turn), s = std::sin(turn), ex = u.x[i] - u.centre_x, ey = u.y[i] - u.centre_y;
+    x = u.centre_x + c * ex - s * ey;
+    y = u.centre_y + s * ex + c * ey;
+}
+// the walks home of `player` in `r`: (figure, the walk's move)
+std::vector<std::pair<uint16_t, const FigureMove*>> walkMoves(const CombatResult& r, int32_t player) {
+    std::vector<std::pair<uint16_t, const FigureMove*>> v;
+    for (auto& s : r.steps) {
+        if (s.player != player || s.state != FigState::Done || s.code != 1400) continue;
+        for (auto& m : r.moves)
+            if (!m.turn && m.player == s.player && m.id == s.id && m.figure == s.figure && m.t0 == s.time)
+                v.push_back(std::make_pair(s.figure, &m));
+    }
+    return v;
+}
+}  // namespace
+
+C5R_TEST(w1_survivors_walk_home_to_their_slots_turned_with_the_unit) {
+    Clips clips;
+    CHECK(CombatParams().walk_home_turned);   // on by default (a parity fix) 5508-knob
+    const double kTurn = 2.0 * kPi / 3.0;
+    size_t shorter = 0, walked = 0, refaced = 0;
+    for (int arm = 0; arm < 2; ++arm) {   // 0: the defender turned 120 degrees from its attacker; 1: the attacker
+        const float c60 = 0.5f, s60 = 0.8660254f;
+        const CombatUnitFigures A = arm ? ranks12(0, 1, 0, 0, -c60, s60) : ranks12(0, 1, 0, 0, 1, 0);
+        const CombatUnitFigures D = arm ? ranks12(63, 2, 40, 0, -1, 0) : ranks12(63, 2, 40, 0, c60, s60);
+        const CombatUnitFigures& T = arm ? A : D;   // the turned side
+        const int32_t tp = T.player;
+        const CombatUnitFigures& O = arm ? D : A;
+        // the turn the rule gives: heading -> bearing of the opponent's root, a whole facing (here 120 degrees)
+        const double want = yawFacing(O.centre_x - T.centre_x, O.centre_y - T.centre_y);
+        const double turn = std::round(std::remainder(want - T.facing_yaw, 2.0 * kPi) / (kPi / 3.0)) * (kPi / 3.0);
+        CHECK_NEAR(std::fabs(turn), kTurn, 1e-6);
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            const CombatInput in = record(30 + 5 * static_cast<int32_t>(seed), 40 + 5 * static_cast<int32_t>(seed),
+                                          kCombatDefenderRetaliates);
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            off.walk_home_turned = false;   // 5508-knob
+            const CombatResult r = choreograph(in, A, D, clips, on), r0 = choreograph(in, A, D, clips, off);
+            CHECK(r.status.ok() && r0.status.ok());
+            CHECK(r0.turns.empty());   // 5508-knob
+            CHECK(sameHits(r, r0));
+            CHECK_EQ(r.attacker.died, r0.attacker.died);
+            CHECK_EQ(r.defender.died, r0.defender.died);
+            // the turns: the turned side once, its heading and its turn; none for the other
+            size_t mine = 0;   // 5508-knob
+            // 5508-knob-begin
+            for (const HomeTurn& h : r.turns) {
+                CHECK_EQ(h.player, tp);
+                if (h.player != tp) continue;
+                ++mine;
+                CHECK_NEAR(h.yaw0, T.facing_yaw, 1e-6);
+                CHECK_NEAR(static_cast<double>(h.turn), turn, 1e-5);
+            }
+            // 5508-knob-end
+            const auto ws = walkMoves(r, tp), ws0 = walkMoves(r0, tp);
+            if (ws.empty()) continue;
+            CHECK_EQ(mine, 1u);   // 5508-knob
+            ++walked;
+            // every walker ends on a turned slot, each on its place's, no two on one
+            std::set<size_t> on_slot;
+            double longest = 0, longest0 = 0;
+            for (auto& w : ws) {
+                const FigureMove& mv = *w.second;
+                longest = std::max(longest, std::hypot(static_cast<double>(mv.x1 - mv.x0), static_cast<double>(mv.y1 - mv.y0)));
+                int32_t place = -1;
+                for (const HomePlace& h : r.homes)
+                    if (h.player == tp && h.figure == w.first) place = h.place;
+                size_t hit = T.x.size();
+                for (size_t i = 0; i < T.x.size(); ++i) {
+                    double x = 0, y = 0;
+                    turnedSlot(T, i, turn, x, y);
+                    if (std::fabs(mv.x1 - x) <= 0.01 && std::fabs(mv.y1 - y) <= 0.01) hit = i;
+                }
+                CHECK(hit < T.x.size());
+                CHECK(on_slot.insert(hit).second);   // dupPlaces 0
+                bool own = true;                      // the place's figure stands (else the walker's own slot, 4742's gap)
+                for (auto& s : r.steps)
+                    if (s.player == tp && s.figure == static_cast<uint16_t>(place) &&
+                        (s.state == FigState::Dying || s.state == FigState::Removed))
+                        own = false;
+                if (own && place >= 0) CHECK_EQ(hit, static_cast<size_t>(place));
+            }
+            for (auto& w : ws0) {
+                const FigureMove& mv = *w.second;
+                longest0 = std::max(longest0, std::hypot(static_cast<double>(mv.x1 - mv.x0), static_cast<double>(mv.y1 - mv.y0)));
+            }
+            // off: 5069's places, the start slots as they are
+            const Walk w0 = walksOf(r0, tp, T, off.step);
+            CHECK(w0.homes_ok);
+            std::printf("w1 arm %s seed %llu: walkers %zu longest %.2f (off %.2f) turn %.1f deg\n", arm ? "att" : "def",
+                        static_cast<unsigned long long>(seed), ws.size(), longest, longest0, turn * 180.0 / kPi);
+            if (longest < longest0 - 0.5) ++shorter;
+            // FightMotion: a refaced survivor faces the turned heading; after the end, in a placement laid at the turned
+            // heading (survivors 0..m-1 in turned slots 0..m-1), nothing is left to walk
+            FightMotion fm;
+            CHECK(fm.build(r, A, D).ok());
+            const double hy = T.facing_yaw + turn;   // the turned heading
+            // 5508-knob-begin
+            float fy = 0, ft = 0;
+            CHECK(fm.homeTurn(tp, T.id, fy, ft));
+            CHECK_NEAR(std::remainder(static_cast<double>(fy) - hy, 2.0 * kPi), 0.0, 1e-5);
+            // 5508-knob-end
+            for (auto& w : ws) {
+                bool rf = false;
+                for (auto& s : r.steps)
+                    if (s.player == tp && s.figure == w.first && s.state == FigState::Reface) rf = true;
+                if (!rf) continue;
+                FigurePose ps;
+                CHECK(fm.pose(r.end, tp, T.id, w.first, ps));
+                if (!ps.moving) {
+                    CHECK(ps.yaw_known);
+                    CHECK_NEAR(std::remainder(static_cast<double>(ps.yaw) - hy, 2.0 * kPi), 0.0, 1e-5);
+                    ++refaced;
+                }
+            }
+            const uint32_t m = T.figures() - (arm ? r.attacker.died : r.defender.died);
+            c5r::units::UnitPlacement p;
+            p.rootX = T.centre_x;
+            p.rootY = T.centre_y;
+            p.yaw = 0;
+            p.figures = T.figures();
+            p.living = m;
+            for (uint32_t i = 0; i < m; ++i) {
+                c5r::units::FigurePlacement f;
+                f.figure = static_cast<uint16_t>(i);
+                f.slot = static_cast<uint16_t>(i);
+                double x = 0, y = 0;
+                turnedSlot(T, i, turn, x, y);
+                f.x = static_cast<float>(x);
+                f.y = static_cast<float>(y);
+                p.placed.push_back(f);
+            }
+            std::vector<c5r::units::FigureOffset> offs;
+            if (!r.at_limit) CHECK(!fm.offsets(r.end + 0.2, tp, T.id, p, offs));
+        }
+    }
+    CHECK(walked >= 4u);
+    CHECK(refaced >= 1u);
+    CHECK(shorter >= 1u);
+    std::printf("w1: the turned side's longest walk shorter than off's in %zu of %zu fights with walkers\n", shorter, walked);
+}
+
+// 5508 (walk_home_turned): no turn where stock's turned layout is not recorded or the slots already face: a defender
+// without a heading, a ranged fight, and a defender that re-laid its formation in phase 1 (ReformBeforeCombat) give the
+// result of the knob off byte for byte (no turns, the same moves).
+C5R_TEST(w2_no_turned_homes_without_a_heading_in_a_ranged_fight_or_after_a_relay) {
+    Clips clips;
+    const CombatUnitFigures A = ranks12(0, 1, 0, 0, 1, 0);
+    CombatUnitFigures noHeading = ranks12(63, 2, 40, 0, 0.5f, 0.8660254f);
+    noHeading.has_facing = false;
+    CombatUnitFigures relay = ranks12(63, 2, 40, 0, 0.5f, 0.8660254f);
+    relay.members[0].motion.reform = 2;   // the defender's side re-lays (ReformBeforeCombat)
+    const CombatUnitFigures Dt = ranks12(63, 2, 40, 0, 0.5f, 0.8660254f);
+    struct Case {
+        const char* name;
+        const CombatUnitFigures* d;
+        uint16_t flags;
+    } cases[] = {{"no heading", &noHeading, kCombatDefenderRetaliates},
+                 {"ranged", &Dt, static_cast<uint16_t>(kCombatRanged)},
+                 {"re-laid", &relay, kCombatDefenderRetaliates}};
+    for (const Case& k : cases)
+        for (uint64_t seed = 1; seed <= 2; ++seed) {
+            const CombatInput in = record(35, 45, k.flags);
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            off.walk_home_turned = false;   // 5508-knob
+            const CombatResult r = choreograph(in, A, *k.d, clips, on), r0 = choreograph(in, A, *k.d, clips, off);
+            CHECK(r.status.ok() && r0.status.ok());
+            CHECK(r.turns.empty());   // 5508-knob
+            CHECK(sameResult(r, r0));
+            std::printf("w2 %s seed %llu: moves %zu\n", k.name, static_cast<unsigned long long>(seed), r.moves.size());
+        }
+}
+// 5508 (walk_home_turned; lead-0042 #43557 (2)): a turned participant pairs without 5069's member rule, as stock's
+// survivors take turned places of other members' figures [L frame-5183-att.txt]; an unturned one keeps it. A 12-figure
+// unit of three members (3 + 6 + 3, as the Swordsman's V2, base and V3) in three ranks: turned 120 degrees from its
+// opponent (seeds 1-4), some walker ends on the turned slot of another member's figure, no two on one; facing its
+// opponent (no turn), the result is the knob off's byte for byte (the member rule as on main).
+C5R_TEST(w3_a_turned_unit_pairs_across_its_members_an_unturned_one_keeps_the_member_rule) {
+    Clips clips;
+    auto three = [](CombatUnitFigures u) {   // the same positions, three members in figure order
+        CombatUnitFigures v = unit(u.player, u.id, {soldier("V2", 3), soldier("B", 6), soldier("V3", 3)});
+        v.x = u.x;
+        v.y = u.y;
+        v.has_centre = u.has_centre;
+        v.centre_x = u.centre_x;
+        v.centre_y = u.centre_y;
+        v.has_facing = u.has_facing;
+        v.facing_yaw = u.facing_yaw;
+        return v;
+    };
+    auto memberOf = [](size_t i) { return i < 3 ? 0 : (i < 9 ? 1 : 2); };
+    const CombatUnitFigures A = three(ranks12(0, 1, 0, 0, 1, 0));
+    const CombatUnitFigures Dt = three(ranks12(63, 2, 40, 0, 0.5f, 0.8660254f));   // turned 120 degrees from A
+    const CombatUnitFigures Df = three(ranks12(63, 2, 40, 0, -1, 0));              // facing A
+    const double want = yawFacing(A.centre_x - Dt.centre_x, A.centre_y - Dt.centre_y);
+    const double turn = std::round(std::remainder(want - Dt.facing_yaw, 2.0 * kPi) / (kPi / 3.0)) * (kPi / 3.0);
+    size_t mixed = 0, walkers = 0;
+    for (uint64_t seed = 1; seed <= 4; ++seed) {
+        const CombatInput in = record(30 + 5 * static_cast<int32_t>(seed), 40 + 5 * static_cast<int32_t>(seed),
+                                      kCombatDefenderRetaliates);
+        CombatParams on, off;
+        on.seed = off.seed = seed;
+        off.walk_home_turned = false;   // 5508-knob
+        // facing its opponent: no turn, the member rule as off's
+        const CombatResult f = choreograph(in, A, Df, clips, on), f0 = choreograph(in, A, Df, clips, off);
+        CHECK(f.status.ok() && f0.status.ok());
+        CHECK(sameResult(f, f0));
+        CHECK(f.turns.empty());   // 5508-knob
+        // turned: walkers on the turned slots, none shared, some on another member's slot
+        const CombatResult r = choreograph(in, A, Dt, clips, on);
+        CHECK(r.status.ok());
+        std::set<size_t> taken;
+        for (auto& w : walkMoves(r, 63)) {
+            const FigureMove& mv = *w.second;
+            size_t hit = Dt.x.size();
+            for (size_t i = 0; i < Dt.x.size(); ++i) {
+                double x = 0, y = 0;
+                turnedSlot(Dt, i, turn, x, y);
+                if (std::fabs(mv.x1 - x) <= 0.01 && std::fabs(mv.y1 - y) <= 0.01) hit = i;
+            }
+            CHECK(hit < Dt.x.size());
+            if (hit >= Dt.x.size()) continue;
+            CHECK(taken.insert(hit).second);   // dupPlaces 0
+            ++walkers;
+            if (memberOf(hit) != memberOf(w.first)) ++mixed;
+        }
+        std::printf("w3 seed %llu: turned walkers %zu, on another member's slot so far %zu\n",
+                    static_cast<unsigned long long>(seed), taken.size(), mixed);
+    }
+    CHECK(walkers >= 4u);
+    CHECK(mixed >= 1u);
 }
 
 // 4748 (W58, unit-combat-server.md 18.21): a melee attack on a city. Stock (type 0, phases 1, 2, 4) lets the attacking

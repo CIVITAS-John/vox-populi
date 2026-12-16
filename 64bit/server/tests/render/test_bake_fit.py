@@ -12,13 +12,18 @@ Ticket 0882 (terrain-bake-residency.md 10): from a load's first drawn frame to i
 fitted (as mode 2) by default (C5_RENDER_POST_LOAD_FIT, 0 off, 1 the default, 2 the fit only). These rigs bake only the
 bake-ahead, so 0703's cases run with it at 0 (an autouse fixture) and the test_post_load_* cases test the period.
 """
+import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
+import camblock
 import renderfx as fx
 
 BAKE_MS = 8.0       # one stand-in bake
@@ -104,6 +109,142 @@ class Cameras:
         self.th.join(5)
 
 
+# ticket 5579: the camera writer of SteadyCameras, a process of its own (python -I -c WRITER <paths> <section> <seq> <hz>
+# <moving> <stop event> <out>). It writes camera k at t0 + k / hz on the QPC clock (time.perf_counter), sleeping to 2 ms
+# before the deadline and spinning the rest, at HIGH_PRIORITY_CLASS and THREAD_PRIORITY_TIME_CRITICAL (no rights needed).
+# A camera written more than SLIP_MS after its slot (the OS held the writer: 4.4 and 9.2 ms once each in 56 solo runs of
+# 5579's rate sweep, 2026-12-15) re-anchors the clock, the next camera a full period after it: a slip lengthens one gap
+# (a frame hitch, which the fit absorbs: the bakes end before the late camera) and never shortens the next. It prints
+# "ready" after its first camera and, at the stop event, writes its record as JSON: every camera's lateness against its
+# slot, the gaps, the re-anchors (slips) and its last seq. Ticket 5608: also each camera's QPC count read just after its
+# block was written (its arrival, on the host's clock: the host's "pass long:" lines carry qpc0 / qpc1 in the same
+# counts) and the counter's frequency, so server/evidence/5608/replay_5608.py can set the fit's decisions against them.
+WRITER = r'''
+import ctypes, json, sys, time
+from ctypes import wintypes
+sys.path[:0] = sys.argv[1].split(";")
+import renderfx as fx
+import camblock
+section, seq, hz, moving, stop_name, out = sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "1", sys.argv[6], sys.argv[7]
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+k.GetCurrentProcess.restype = wintypes.HANDLE
+k.GetCurrentThread.restype = wintypes.HANDLE
+k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+k.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+k.OpenEventW.restype = wintypes.HANDLE
+k.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+k.QueryPerformanceCounter.argtypes = [ctypes.POINTER(ctypes.c_int64)]
+k.QueryPerformanceFrequency.argtypes = [ctypes.POINTER(ctypes.c_int64)]
+q, qf = ctypes.c_int64(), ctypes.c_int64()
+k.QueryPerformanceFrequency(ctypes.byref(qf))
+prio = [bool(k.SetPriorityClass(k.GetCurrentProcess(), 0x80)), bool(k.SetThreadPriority(k.GetCurrentThread(), 15))]
+stop = k.OpenEventW(0x00100000, False, stop_name)   # SYNCHRONIZE
+assert stop, ctypes.get_last_error()
+sec = camblock.Section(section)
+sec.seq = seq
+cams = [fx.synth_camera(frame=1, pan=fx_pan) for fx_pan in sys.argv[8:]]
+period = 1.0 / hz
+SLIP_S = 0.002   # SLIP_MS
+late, writes, arrivals, anchors, f = [], [], [], 0, 2
+deadline = time.perf_counter()
+while k.WaitForSingleObject(stop, 0) != 0:
+    rem = deadline - time.perf_counter()
+    if rem > 0.0025:
+        time.sleep(rem - 0.002)   # a sleep woke 4.4 ms late once with 1 ms (5579's rate sweep, 2026-12-15)
+    while time.perf_counter() < deadline:
+        pass
+    c = dict(cams[f % len(cams)] if moving else cams[0], frameStamp=f, presentCount=f)
+    now = time.perf_counter()
+    sec.write_camera(c)
+    k.QueryPerformanceCounter(ctypes.byref(q))
+    arrivals.append(q.value)
+    late.append((now - deadline) * 1000.0)
+    writes.append(now)
+    if f == 2:
+        print("ready", flush=True)
+    f += 1
+    if now - deadline > SLIP_S:
+        deadline = now + period   # the next camera a full period after this late one
+        anchors += 1
+    else:
+        deadline += period
+gaps = [(b - a) * 1000.0 for a, b in zip(writes, writes[1:])]
+json.dump({"n": len(writes), "late_ms": late, "gaps_ms": gaps, "reanchors": anchors, "seq": sec.seq, "prio": prio,
+           "arrival_qpc": arrivals, "qpc_freq": qf.value}, open(out, "w"))
+'''
+
+
+# ticket 5579: the most a SteadyCameras gap may be shorter than the period: WRITER's re-anchor bound (SLIP_S, 2 ms), so a
+# camera late by L <= 2 ms shortens the next gap by L and a later one shortens none. At FIT_HZ the fitted slice's two bakes
+# end about 16 + 1.5 ms after the host's ready, 22.7 ms apart, so a gap 2 ms short moves no yield
+CLOCK_SLACK_MS = 2.0
+# ticket 5579: the camera rate of the post-load case. 40 Hz (25.0 ms) was the fit's knife edge with the stand-in's 8-ms
+# bakes: the fit's window runs from the host's ready (after it saw the camera and drew), so it admits three bakes (starts
+# at 0, 8 and 16 ms, before 25 - 0.3 - 8) that end at 24 ms plus the ready's lag (about 1 ms: the poll, the draw, the
+# bakes' own overhead) after the camera came, the next camera's time; with an exact clock a slice that met a camera starts
+# its successor late by that lag again, a phase lock (13 of 13 slices yielded once). Python's time.sleep cameras (25.4-27
+# ms) sat beside the edge by luck and fell on it under load. 44 Hz (22.7 ms): two bakes (a third would start at 16 ms,
+# past 22.7 - 0.3 - 8 = 14.4), ending 6.7 ms before the next camera; the rate sweep of 2026-12-15 (5579, 8 runs a rate)
+# had 2-4 yields, the legacy slices', at 36, 38, 39, 41, 42 and 44 Hz and from 2 of 17 to 11 of 13 at 40 Hz
+FIT_HZ = 44.0
+
+
+class SteadyCameras:
+    """Ticket 5579: Cameras' cameras from a process of its own on a fixed QPC schedule (WRITER), so that neither the
+    pytest process (its GIL: the main thread's log polls, a garbage collection, a thread the OS took off the CPU while
+    holding it) nor a loaded machine (the writer runs at TIME_CRITICAL in HIGH_PRIORITY_CLASS) moves the cameras the host
+    sees. The record (late_ms, gaps_ms, reanchors) is the rig's clock as it was: check() fails a run with a gap shorter
+    than the period by more than its slack, naming the rig, so a short gap is never read as the fit's result."""
+
+    def __init__(self, rig, hz, moving):
+        self.rig, self.hz, self.moving = rig, hz, moving
+        n = getattr(SteadyCameras, "_n", 0)
+        SteadyCameras._n = n + 1
+        self.ev_name = "Local\\VPRenderTestCams_%d_%s_%d" % (os.getpid(), rig.tag, n)
+        self.ev = fx.Event(self.ev_name)
+        self.out = rig.tmp / ("cameras_%s_%d.json" % (rig.tag, n))
+        self.rec = None
+
+    def __enter__(self):
+        paths = ";".join(str(Path(m.__file__).resolve().parent) for m in (fx, camblock))
+        pans = [str(AWAY + (j if self.moving else 0)) for j in range(7)]
+        self.p = subprocess.Popen([sys.executable, "-I", "-c", WRITER, paths, self.rig.section, str(self.rig.sec.seq),
+                                   str(self.hz), "1" if self.moving else "0", self.ev_name, str(self.out)] + pans,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        line = self.p.stdout.readline()
+        assert line.strip() == "ready", line + self.p.stdout.read()
+        return self
+
+    def __exit__(self, *a):
+        self.ev.set()
+        try:
+            rest = self.p.communicate(timeout=10)[0]
+        finally:
+            if self.p.poll() is None:   # only this test's own writer, by its own handle
+                self.p.kill()
+                self.p.wait(5)
+            self.ev.close()
+        assert self.p.returncode == 0, rest
+        self.rec = json.loads(self.out.read_text(encoding="utf-8"))
+        self.rig.sec.seq = self.rec["seq"]   # the rig's later cameras go on from the writer's seq
+
+    def check(self, slack_ms):
+        """The rig's clock held: no gap shorter than the period by slack_ms or more (a slip, a late camera re-anchored,
+        only lengthens a gap). Returns a one-line summary."""
+        r = self.rec
+        late, gaps = sorted(r["late_ms"]), sorted(r["gaps_ms"])
+        line = ("cameras: %d at %.0f Hz, lateness p50 %.3f max %.3f ms, gaps %.3f-%.3f ms, slips %d, priority %s"
+                % (r["n"], self.hz, late[len(late) // 2], late[-1], gaps[0], gaps[-1], r["reanchors"], r["prio"]))
+        assert gaps[0] > 1000.0 / self.hz - slack_ms, "the rig's camera clock gave a short gap (not the fit): " + line
+        return line
+
+    @property
+    def gap_max_ms(self):
+        """Ticket 5608: the longest time between two cameras (Cameras.gap_max_ms's meaning; a slip lengthens one gap)."""
+        return max(self.rec["gaps_ms"] or [0.0])
+
+
 def start(rig, **keys):
     rig.sec.write_camera(fx.synth_camera(frame=1, pan=AWAY))
     rig.tap(load_seq=1)
@@ -114,16 +255,19 @@ def start(rig, **keys):
                            render_bake_budget_ms=BUDGET_MS, render_bake_rate=100000, **keys)
 
 
-def run_to_ahead_done(rig, hz, moving, fit_line=True, **keys):
+def run_to_ahead_done(rig, hz, moving, fit_line=True, steady=False, **keys):
     """A slow bake-ahead (36 tiles x BAKE_MS) while cameras arrive at hz; returns (the last residency line, the fit lines).
     fit_line: also wait for a 'residency fit 1s:' line (the fit writes its line a second after its first call with work,
-    and the bake-ahead may end sooner)."""
+    and the bake-ahead may end sooner). steady (ticket 5608): the cameras from SteadyCameras (a process of its own on an
+    exact clock), its clock checked after the run (a short gap fails the run naming the rig), else Cameras' thread."""
     p = start(rig, **keys)
-    with Cameras(rig, hz, moving) as cams:
+    with (SteadyCameras if steady else Cameras)(rig, hz, moving) as cams:
         rig.wait_residency(fx.ahead_done, p=p)
         if fit_line:
             rig.wait_log(r"residency fit 1s:", p=p)
         assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    if steady:
+        print(cams.check(CLOCK_SLACK_MS))
     lines = fx.residency_lines(rig.text())
     assert lines, rig.text()[-2000:]
     last = lines[-1]
@@ -133,10 +277,15 @@ def run_to_ahead_done(rig, hz, moving, fit_line=True, **keys):
 
 
 def test_fit_cuts_the_slice_to_the_camera_gap(rig, fit_env):
-    """Mode 1, a moving camera every 25 ms, 8-ms bakes: the slices are admitted with their budget cut to the window
-    before the next camera, so most end before a camera comes (few yields), and the bake-ahead completes."""
+    """Mode 1, a moving camera every 22.7 ms (FIT_HZ from SteadyCameras, ticket 5608), 8-ms bakes: the slices are
+    admitted with their budget cut to the window before the next camera, so most end before a camera comes (few
+    yields), and the bake-ahead completes."""
     fit_env("1")
-    last, fl = run_to_ahead_done(rig, hz=40.0, moving=True)
+    # ticket 5608: the cameras were Cameras' thread at 40 Hz (time.sleep: 25.4-27 ms solo, gaps of sd 10 ms and up to 60
+    # ms under GIL holds in the pytest process, 5579), and 40 Hz is the fit's knife edge with 8-ms bakes (10.2): now an
+    # exact clock in a process of its own, off the edge (two bakes a gap, a third would start past the window)
+    period = 1000.0 / FIT_HZ
+    last, fl = run_to_ahead_done(rig, hz=FIT_HZ, moving=True, steady=True)
     text = rig.text()
     assert "residency: idle bakes fitted between cameras: mode 1 (while the camera moves" in text, text[:3000]
     assert fl, text[-3000:]
@@ -144,11 +293,11 @@ def test_fit_cuts_the_slice_to_the_camera_gap(rig, fit_env):
     assert tot["mode"] == 1, tot
     fitted = tot["tot_cut"] + tot["tot_admitted"]
     assert fitted >= 3 and tot["tot_fit_bakes"] >= 3, tot
-    # the estimates: a bake of the stand-in takes BAKE_MS or a little more (ASan, load); the gap is under the 25 ms period
+    # the estimates: a bake of the stand-in takes BAKE_MS or a little more (ASan, load); the gap is under the period
     est = [d for d in fl if d["bake_ms"] > 0 and d["gap_ms"] >= 0]
     assert est, fl
     assert BAKE_MS * 0.9 <= est[-1]["bake_ms"] < BUDGET_MS / 2, est[-1]
-    assert 0 <= est[-1]["gap_ms"] < 1000.0 / 40.0 * 2, est[-1]
+    assert 0 <= est[-1]["gap_ms"] < period * 2, est[-1]
     # a slice that ends inside the budget before a camera comes is no yield: far fewer yields than slices
     print("fit:", tot, "residency:", {k: last.get(k) for k in ("idle_slices", "yields", "yield_wait_max_ms", "idle_slice_max_ms",
                                                                "camera_gap_max_ms")})
@@ -156,10 +305,11 @@ def test_fit_cuts_the_slice_to_the_camera_gap(rig, fit_env):
     assert last["yields"] < 0.5 * last["idle_slices"], (last, tot)
     # ticket 0839, 0496's allowance of test_bake_yield.py: a slice ends at the first camera that waits, so when the load
     # starves the camera writer for longer than its period (61.5 ms against 50 beside 5-6 heavy jobs, 2026-11-27), a slice
-    # may run that much longer, because no camera waited. The allowance is the writer's longest gap minus its period:
-    # 1000 / 40 = 25 ms here (test_bake_yield.py's 1000 / 100 = 10 ms is its own rig's period, not a constant), so an
-    # unstarved writer adds nothing and only the time a camera was late is allowed (MC #23179)
-    assert last["idle_slice_max_ms"] < BUDGET_MS / 2 + max(0.0, last["camera_gap_max_ms"] - 1000.0 / 40.0), last
+    # may run that much longer, because no camera waited. The allowance is the writer's longest gap minus its period
+    # (test_bake_yield.py's 1000 / 100 = 10 ms is its own rig's period, not a constant), so an unstarved writer adds
+    # nothing and only the time a camera was late is allowed (MC #23179); with SteadyCameras only a slip (a camera the OS
+    # held more than 2 ms, which re-anchors the writer's clock) lengthens a gap
+    assert last["idle_slice_max_ms"] < BUDGET_MS / 2 + max(0.0, last["camera_gap_max_ms"] - period), last
 
 
 def test_fit_off_keeps_the_slice_until_a_camera(rig, fit_env):
@@ -234,14 +384,15 @@ END = (r"residency: post-load bake-ahead of load seq 1: ended \(([^)]*)\) (\d+) 
 
 def test_post_load_fit_default_fits_the_bake_ahead_at_rest(rig, fit_env):
     """The default (mode 1; the stand-in has no pipeline, so the fit only) with 0703's fit off and a camera at rest every
-    25 ms: from the first drawn frame to the bake-ahead's end every slice is fitted (mode 2), so few slices end with a
+    22.7 ms (FIT_HZ, off the fit's knife edge; ticket 5579): from the first drawn frame to the bake-ahead's end every slice is fitted (mode 2), so few slices end with a
     camera waiting; the period ends with the bake-ahead, its line names the counts, and the bake-ahead completes."""
     fit_env(None)
     p = start(rig)
-    with Cameras(rig, 40.0, False):
+    with SteadyCameras(rig, FIT_HZ, False) as cams:
         rig.wait_residency(fx.ahead_done, p=p)
         rig.wait_log(END, p=p)
         assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    print(cams.check(CLOCK_SLACK_MS))
     text = rig.text()
     last = fx.residency_lines(text)[-1]
     assert last["land"] == 36 and last["ahead_done"] == 1 and last["failed"] == 0, last
@@ -262,7 +413,8 @@ def test_post_load_fit_default_fits_the_bake_ahead_at_rest(rig, fit_env):
     # fitted slices mostly end before the next camera: fewer yields than the slices before 0882, which nearly all yield
     # (below). The period's estimates are medians (10.2), so under this rig's jittery Python cameras about half the
     # admitted bakes may still meet a camera (7 of 13 slices on the run_all of 2026-11-28 21:0x; 0703's p25 / p75 had
-    # 2 of 17): the bound is three quarters
+    # 2 of 17): the bound is three quarters. Ticket 5579: with SteadyCameras at FIT_HZ only the legacy slices (before four
+    # bake samples) yield, 2 of 17-18
     assert last["idle_slices"] >= 4 and last["yields"] < 0.75 * last["idle_slices"], last
     # the fit's 1-s lines (a bake-ahead of about a second may end before the first): every one inside the period
     assert all(d["mode"] == 2 and d["plf"] == 1 for d in fl), fl

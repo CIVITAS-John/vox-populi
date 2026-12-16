@@ -5,8 +5,10 @@
 // folder of COMMON 16; its originals are F:/c5-64bit-work/0166/4104/ref, ticket 5392): the four reference tiles
 // A_roadfarm, B_river, C_run4_f335, D_run4_f337, each a folder made by mkref_decal.py from 4109's reference set (game
 // data, never committed). C5R_DECAL_VT_CAPTURE (default the kept folder's vt/5478_272734ef.bin). C5R_DECAL_GAME_DIR
-// (default F:/c5-instances/c5h-g/install, the install the captures came from) and C5R_DECAL_MODS (default its MODS/(2)
-// Vox Populi) for the arm that loads the decal textures by name through c5r::gamefs. A missing input FAILS the test with
+// (default F:/c5-64bit-work/keep/5401-test-inputs/decal-install/install: Assets/ and Resource/ of F:/c5-instances/c5h-g/install,
+// the install the captures came from, without its audio and video; ticket 5401) and C5R_DECAL_MODS (default the kept
+// copy of that instance's MODS/(2) Vox Populi) for the arm that loads the decal textures by name through c5r::gamefs; the
+// kept folder's README.txt names the originals and its SHA256SUMS.txt every file. A missing input FAILS the test with
 // its path (a skip counts as a failure, COMMON 9; here it is a named failure). Figures: stdout and
 // C5R_WORK/decal/decal_ref.csv; terrain-decals.md section 11.
 //
@@ -54,9 +56,10 @@ std::string env(const char* name, const char* dflt) {
 }
 std::string refRoot() { return env("C5R_DECAL_REF", "C:/c5-64bit-work/keep/4104-decal-ref/ref"); }
 std::string vtCapture() { return env("C5R_DECAL_VT_CAPTURE", "C:/c5-64bit-work/keep/4104-decal-ref/vt/5478_272734ef.bin"); }
-std::string decalGameDir() { return env("C5R_DECAL_GAME_DIR", "F:/c5-instances/c5h-g/install"); }
+// 5401: kept copies (was F:/c5-instances/c5h-g/install and its Documents/My Games/Sid Meier's Civilization 5/MODS/(2) Vox Populi)
+std::string decalGameDir() { return env("C5R_DECAL_GAME_DIR", "F:/c5-64bit-work/keep/5401-test-inputs/decal-install/install"); }
 std::string decalMods() {
-    return env("C5R_DECAL_MODS", "F:/c5-instances/c5h-g/Documents/My Games/Sid Meier's Civilization 5/MODS/(2) Vox Populi");
+    return env("C5R_DECAL_MODS", "F:/c5-64bit-work/keep/5401-test-inputs/decal-install/MODS/(2) Vox Populi");
 }
 const char* kTiles[4] = {"A_roadfarm", "B_river", "C_run4_f335", "D_run4_f337"};
 

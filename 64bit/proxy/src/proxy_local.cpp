@@ -609,7 +609,16 @@ Token MirrorBegin(vpipc::Handle h)
 	t.epoch = g_epoch;
 	MemoryBarrier();
 	t.engine = EngineCalls();
-	t.ok = On() && g_inflight == 0 && t.engine >= 0 && IsCanonHandle(h);
+#ifdef LUACROSSING_TODAY
+	t.ok = On() && g_inflight == 0 && t.engine >= 0 && IsCanonHandle(h);  // as before 5501 (proxy/tests/luacrossing)
+#else
+	// Ticket 5501: the null handle is never looked up. proxy_lua.cpp PhaseWord asks with it before every kRt_LuaCall
+	// (only for its epoch, in-flight and engine reads; it sets ok itself) and, while nothing impure was in flight, paid
+	// IsCanonHandle's critical section and set lookup for a token it throws away. Nothing is mirrored under the null
+	// handle: no canonical handle is (0, 0) (Canon and AddPermanent store real handles; a plot batch's null reply would
+	// be the only way in, and then only this function's miss count differed).
+	t.ok = On() && g_inflight == 0 && t.engine >= 0 && (h.type != 0 || h.id != 0) && IsCanonHandle(h);
+#endif
 	if (t.ok) InterlockedIncrement(&g_nMisses);
 	return t;
 }

@@ -10,7 +10,11 @@ In short: the store bridges what 0788's one-frame hold in the compositor cannot 
 that was never recorded, a missing or refused tap, a re-entry at any pan speed, the reflection pass); with the hold, its R5
 hand-over adds only a one-frame double and no visible gain (defence in depth). Live on the owner's T305 copy without the
 hold it left no instance it could have filled undrawn (section 4); memory about 1.5 MB live, a ceiling of about 150 MB;
-CPU an indication only (about +0.7 ms at p90 of the models stage on a loaded machine), to be measured.
+CPU (corrected 2026-12-13, ticket 5555): measured on the laptop by 5538 (`[L]`, grade C, auto-cycle-pan-cost.md 19.3),
+the store's commit and kept selection walked every entry and were 2.47 of the 3.04 ms models stage per moving frame on the
+huge save (9,272 entries) and 1.57 of 2.91 ms on the Large save (4,284 entries); since 5555 both walks visit only the
+ground cells of their boxes (auto-cycle-pan-cost.md 18). (Was: "CPU an indication only (about +0.7 ms at p90 of the models
+stage on a loaded machine), to be measured.")
 
 ## 1. What was built [C]
 

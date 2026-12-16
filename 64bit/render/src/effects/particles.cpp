@@ -482,6 +482,7 @@ void ParticleEmitter::birth(const V3& origin, float age0) {
     q.pos = add(transformNormal(point, pl_.world), origin);
     q.vel = transformNormal(scale(dir, speed), pl_.world);
     q.age = age0;
+    q.curveAge = age0;   // 5422: drawn at its birth age until its first update
     parts_.push_back(q);
     ++c_.births;
 }
@@ -525,6 +526,9 @@ uint32_t ParticleEmitter::frameAt(const Particle& q) const {
 
 void ParticleEmitter::update(Particle& q, float dte) {
     ++q.updates;
+    // 5422 (effects-server.md 5.30) [C, 4788's records]: stock's size and colour are those of the age before this
+    // update's age step; kept for the draw record, which reads it only under SimOptions::curveBeforeStep
+    q.curveAge = q.age;
     const uint32_t fl = p_.flags;
     const bool freeze = (fl & kAgeFreeze) != 0, hold = (fl & kAgeHold) != 0, loop = (fl & kAgeLoop) != 0;
     // a particle whose step would pass its life only ages; the emitter update frees it [C]
@@ -567,6 +571,7 @@ Status ParticleEmitter::tick(float dt) {
         const size_t older = parts_.size();
         // 1. births [C]
         uint64_t n = 0;
+        bool burstFired = false;   // 5422: a burst fired this tick (its births take this tick's update, burstBirthUpdate)
         if (emitting_) {
             acc_ += static_cast<double>(p_.rate) * dte * pl_.rateMult;
             if (moved && o_.distanceFactor > 0) {
@@ -600,6 +605,7 @@ Status ParticleEmitter::tick(float dt) {
                 if (fire) {
                     burstTimer_ = 0;
                     burstDone_ = true;
+                    burstFired = true;
                     ++c_.bursts;
                     if (target > live + n) n = target - live;
                 }
@@ -638,7 +644,11 @@ Status ParticleEmitter::tick(float dt) {
         // alpha 255, 180, 104 ... against 178, 104, 86 ... when the newborns were updated too), so this tick's births
         // keep their birth age (0, or the sub-tick age along a moved path), place, velocity and start angle for their
         // first draw record; births are appended, so they are the tail of the list.
-        for (size_t i = 0; i < older; ++i) update(parts_[i], dte);
+        // 5422 (effects-server.md 5.30) [C, 4788's records]: stock's first-frame bursts are drawn one update out (moved
+        // one step, curve at age 0 under curveBeforeStep); with SimOptions::burstBirthUpdate the births of a tick in
+        // which the burst fired take this tick's update too [I: the steady births of such a tick with them].
+        const size_t upd = (o_.burstBirthUpdate && burstFired) ? parts_.size() : older;
+        for (size_t i = 0; i < upd; ++i) update(parts_[i], dte);
     }
     // 3. the emitter update: free the dead, one draw record per live particle [C]
     const size_t before = parts_.size();
@@ -654,7 +664,9 @@ Status ParticleEmitter::tick(float dt) {
         ParticleDraw d;
         d.pos = q.pos;
         d.vel = q.vel;
-        const float u = q.life > 0 ? q.age / q.life : 1.0f;
+        // 5422: size and colour at the age before the latest update under SimOptions::curveBeforeStep (stock [C, 4788's
+        // records]); the frame, the position and the record's age stay on the current age [I for the frame]
+        const float u = q.life > 0 ? (o_.curveBeforeStep ? q.curveAge : q.age) / q.life : 1.0f;
         sizeAt(q, u, d.size);
         colourAt(u, d.rgba);
         for (int a = 0; a < 3; ++a) d.angleRow[a] = p_.angleRow[a] * kDegToRad;

@@ -1815,3 +1815,61 @@ worktree without `tools/harness/native/bin` ends at launch with exit 3 (both in 
 driver leaves the front end patched (`provision.py verify` fails until `python -I tools/harness/frontend.py -i <inst>
 restore`) `[L]`.
 
+## 9. The pacing ids of the camera-move route (ticket 5533, epic 0686 C3, D241 P9, 2026-12-12)
+
+Written 2026-12-12 by w3-0686 (account B, branch `task-5533-pacing-gate`). Six new registry entries (family F, all
+`scalar`, one value per launch = one run), the measures the intermediate tier's stage `pacing` writes into its c5-run/1
+record (validation-tiers.md 32). Reviewed by a performance standards reviewer (account A): ACCEPT WITH CHANGES, the
+four changes made in place before the merge (MC #42014; PERFORMANCE.md 2.7) `[C]`.
+
+**The route** (the method of all six): one launch of `perf/evidence/0686/c1/job5522.py --cycles 16 --csv
+--pass-long-ms 8 --jump` at 1920 x 1080 (the compositor's `lockstep_csv=1` and the server's `render_pass_long_ms=8`
+write every frame and are part of the method; other flags are another version): 90 s still, 16 auto unit cycle pans
+each followed by a drag of the same vector, one far jump. A pan = the camera's move after a `skip` or `drag` mark of
+`meas0904.json` within `cycle_s`, from `cam.tsv`'s rows, counted when it travelled at least 1.0 world unit in at least 6
+camera steps (an5522's rule, auto-cycle-pan-cost.md 14.2). The far jump is never in the ids.
+
+| Id | Unit, better, timing | Source and method |
+|---|---|---|
+| `pacing.exe_frame_mean_moving_ms@1` | ms, lower, yes | mean EXE frame interval inside the pans: `frames.tsv` (Lua per-frame hook, os.clock, 1 ms steps) on the QPC clock by one shift a launch (median of the per-pan best shifts matching >= 80 % of the rows within 1.6 ms) = an5522's F1 mean |
+| `pacing.world_update_p50_moving_ms@1` | ms, lower, yes | nearest-rank median of the world-update intervals among each pan's presents (plus the row before), `shell_composite.lockstep.csv` column `wu` (older records: a shown row whose `taken_f` grew); stock: the EXE frame intervals (another clock: 1 ms hook steps against QPC presents, so a product-to-stock ratio crosses instruments) = F2 p50 |
+| `pacing.world_update_low1_moving_ms@1` | ms, lower, yes | mean of the slowest 1 % (k = max(1, int(0.01 n))) of the same intervals; 1000 / value = the 1 % low in fps (f2_low1_fps), the epic's limit measure |
+| `pacing.freezes_over_50ms_moving@1` | count, lower, yes | world-update intervals over 50 ms that hold more than one present, over the pans the reader counted (at most 16 + 16; 28 on 5522's Large save); `pan.json` gives `n_pans`, `move_s` and `freezes_per_min`; stock 0 by definition |
+| `pacing.lockstep_exact_moving_pct@1` | percent, higher, yes | 100 x presents of kind 0 / presents of kind 0-3 in the pans (F5); stock 100 by definition |
+| `pacing.units_part_a_ms@1` | ms, lower, yes | median over `render.log`'s `units 1s: ready=1` lines with `begun > 0` of `begin_ms` A (UnitsCore::build + filterByFog), the whole launch; product only (beginparts5522.py's rule) |
+
+**Why these names, not #41869's** (lead-0686's draft): the registry knows only the units MB, s, ms, MB/turn, count,
+turn and percent (`record.py UNITS`; validate refuses others), so the 1 % low is written in ms (was `..._1pct_low_fps`),
+the freezes as a count over the fixed route (was `..._per_min`) and F5 in percent (was `pacing.f5_exact_share`). The
+reviewer's other changes: the flags in the method (1), the clocks of stock and product (2), the pan count (3), F5
+timing true as `frame.missed_ins@1` (4).
+
+**The reader** `perf/pacing/pan_read.py` is standard library only (Python 3.8, no numpy, no OpenCV) so a release stage
+runs it under `-I`: an5522.py imports OpenCV through an5226 -> an0904 -> server/evidence/0738/drag0738.py ->
+server/evidence/0673/capcmp.py (`import cv2` at its top), and `python -I` on the workstation has numpy 1.24.3 but no
+cv2 (checked 2026-12-12) `[C]`. **Parity** `[C]` (2026-12-12 15:2x EST): `python -X utf8 perf/pacing/pan_parity.py
+D:/c5-64bit-evidence/0686/c1/L/<the six jobs>` (plain python: it imports an5522) compared 102 values (six jobs x stock,
+h1, main; stock without part A): 0 differ, largest relative difference 1.4e-16 (three of the slowest-1 % values).
+
+**The reference** `perf/pacing/reference-5522.json` (`pan_gate.py reference`): the per-launch values of 5522's six
+Large jobs (laptop tb1-551, VP 5.5.1, EXE 4390913, save C5522-LARGE-T200 = HI-KIT-MEDIEVAL-LARGE-55-T200 `699e9bde...`,
+2026-12-12 08:59-11:28 EST), n = 6 an arm `[L, 5522]`:
+
+| id | stock mean [min, max] | 0.1b8h1 | main (8a1b62356) |
+|---|---|---|---|
+| exe_frame_mean_moving_ms | 16.15 [16.04, 16.31] | 22.54 [22.10, 23.05] | 22.92 [22.30, 23.58] |
+| world_update_p50_moving_ms | 16.00 [16.00, 16.00] | 21.03 [20.41, 21.39] | 21.59 [20.95, 22.95] |
+| world_update_low1_moving_ms | 41.22 [37.31, 50.77] (24.3 fps) | 48.23 [42.63, 52.44] (20.7 fps) | 51.45 [44.85, 62.68] |
+| freezes_over_50ms_moving | 0 | 0 | 0 |
+| lockstep_exact_moving_pct | 100 | 100 | 100 |
+| units_part_a_ms | - | 8.68 [8.51, 8.92] | 8.71 [8.48, 8.91] |
+
+(The fps in brackets are 1000 / the mean of the ms values; auto-cycle-pan-cost.md 14.3's 24.5 / 20.8 fps are the means of
+each launch's fps: the same launches, another average.)
+
+**Tests** `[C]`: `perf/pacing/tests/test_pan_gate.py` (31: the reader on synthetic launches from `pan_fixture.py`, a
+freeze, a long single frame that is not one, F5 below 100, a record without `wu`, stock; exit 2 and 3 for a missing or
+unreadable file, no pans, an unaligned hook, an empty lockstep record; the gate's PASS with a record that `ledger.py
+validate` accepts, its FAIL and NOT JUDGED cases with exit 1, limits report-only until the file gates; no numpy or cv2
+imported), `perf/ledger/tests/test_registry_pins.py` (the six pins).
+

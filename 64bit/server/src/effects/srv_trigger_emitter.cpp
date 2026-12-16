@@ -1133,7 +1133,11 @@ void TriggerEmitter::ageEffects()
 		if(e.left >= 0)
 		{
 			e.left -= dt_;
-			if(e.left <= 1e-9)
+			// 5406 (effects-server.md 5.28): an effect its clip instance did not release stops at its trigger interval's end
+			// (stock posts nothing after it and its sword trail gives no birth after it); the hold follows only a ClipEnded
+			// release, 5378's renewal window across a re-entered clip
+			const bool intervalOver = e.byTrigger && !e.released && e.left <= e.hold + 1e-9;
+			if(e.left <= 1e-9 || intervalOver)
 			{
 				VPTrigRecord r = base(VPTRIG_EFFECT_STOP, f, e.player, e.unit, e.figure, e.recInstance());
 				r.handle = e.handle;

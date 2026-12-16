@@ -914,6 +914,7 @@ public:
 	void SetAdjacentImprovementDamage(int iValue) { nAdjacentEnemyImprovementDamage = iValue; }
 	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
+	void addNonSimFriendlyUnit(const CvUnit* pUnit);
 	bool isBlockedByNonSimUnit(eTactPlotDomain eDomain = TD_BOTH, bool bMustBeFriendly = false) const;
 	bool isNicePlotForCitadel() const { return bMightWantCitadel; }
 
@@ -924,7 +925,7 @@ public:
 	//update fictional state
 	void friendlyUnitMovingIn(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment);
 	void friendlyUnitMovingOut(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment);
-	bool removeEnemyUnitIfPresent();
+	bool removeEnemyUnitIfPresent(bool bMovingIn = false);
 
 	unsigned char getEnemyDistance(eTactPlotDomain eDomain = TD_BOTH) const;
 	void setEnemyDistance(eTactPlotDomain eDomain, int iDistance);
@@ -949,7 +950,7 @@ public:
 #if defined(VP64_SPEED_P3_TA11_REC)
 	friend struct VP64P3Ta11; // TA11: a plot's complete image for the exact reuse key (CvTacticalAI.cpp)
 #endif
-#line 945
+#line 946
 protected:
 	const CvPlot* pPlot; //null if invalid
 	CvUnit* pFirstEnemyCombatUnit; //there may also be enemy cities without garrison!
@@ -1102,12 +1103,23 @@ struct AttackKeyHash
 
 class CDangerCache {
 public:
+	int getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage);
 	void clear();
 	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int iDanger);
 	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int& iDanger) const;
 protected:
 	//key is defender id, plot, previous damage and a hash of unit damage dealt
 	std::tr1::unordered_map<DefendKey, int, DefendKeyHash> dangerStats;
+
+	// One quick combat forecast, independent of damage dealt to other enemies.
+	struct DamageEntry
+	{
+		const CvUnit* pAttacker;
+		const CvUnit* pDefender;
+		const CvPlot* pPlot;
+		int iAttackerDamage, iDefenderDamage, iDealt, iReceived;
+	};
+	std::vector<DamageEntry> attackDamage;
 };
 
 class CAttackCache {
@@ -1136,7 +1148,7 @@ inline void WipeCoWData(T& data) { T().swap(data); }
 template<typename K, typename V, typename C, typename A>
 inline void WipeCoWData(std::map<K, V, C, A>& data) { data.clear(); }
 #endif
-#line 1122
+#line 1134
 
 //copy-on-write for often reused seldom updated fields in tactical positions
 template<typename T>
@@ -1171,12 +1183,12 @@ struct SCoWField {
 
 	void wipe() {
 #if !defined(VP64_SPEED_SMALLHEAP)
-#line 1155
+#line 1167
 		T().swap(localData);
 #else
 		WipeCoWData(localData);
 #endif
-#line 1156
+#line 1168
 		parentData = NULL;
 		dirty = false;
 	}
@@ -1195,16 +1207,16 @@ class CvBasePosition
 #if defined(VP64_SPEED_P3_TA11_REC)
 	friend struct VP64P3Ta11; // TA11: reads the fields its exact reuse key holds (CvTacticalAI.cpp)
 #endif
-#line 1171
+#line 1183
 protected:
 	//for final sorting (does not include intermediate moves)
 #if defined(VP64_SPEED_P3)
 	SCoWField<VP64P3PlotScores> plotScores; // VX4 (ticket 5321): the same lookups in a sorted flat vector
 #else
-#line 1173
+#line 1185
 	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
 #endif
-#line 1174
+#line 1186
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // sum of all above
@@ -1363,7 +1375,7 @@ class CvTacticalPosition : public CvBasePosition
 #if defined(VP64_SPEED_P3_TA11_REC)
 	friend struct VP64P3Ta11; // TA11: reads the fields its exact reuse key holds (CvTacticalAI.cpp)
 #endif
-#line 1329
+#line 1341
 protected:
 	//the positions we can reach by adding more moves
 	vector<CvTacticalPosition*> childPositions;
@@ -1463,8 +1475,7 @@ public:
 	int countChildren() const;
 	float getAggressionBias() const;
 	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType) const;
-	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain) const;
-	int getFirstBlockingUnitIDAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain) const;
+	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain, int* piFirstBlockingUnitID = NULL) const;
 	pair<int,int> doVisibilityUpdate(const STacticalAssignment& newAssignment);
 	bool isAttackablePlot(int iPlotIndex) const;
 	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment);
@@ -1473,6 +1484,7 @@ public:
 	const STacticalAssignment* getSupportCheckpointAttack() const;
 
 	const CvTacticalPlot* getTactPlot(int plotindex) const; //get a reference to a local tact plot or higher up in the tree if we didn't modify it
+	const CvTacticalPlot* getTactPlotForMove(int plotindex, const CvUnit* pUnit) const;
 	CvTacticalPlot* getTactPlotMutable(int plotindex); //this is dangerous! the reference returned by one call may become invalid when calling this a second time
 	const vector<CvTacticalPlot>& getTactPlots() const { return tactPlots.read(); };
 
@@ -1523,6 +1535,8 @@ protected:
 	int iLastToAttackPlotIndex;
 	DomainTypes eLastAttackerDomain;
 	int iWaitingUnits;
+	//the number of assignments when each support group ended, ie when the search moved on to the next attack
+	vector<size_t> supportGroupEnds;
 
 	//dummy to avoid returning temporaries
 	CvPlot dummyPlot;
@@ -1539,7 +1553,7 @@ protected:
 public:
 	CvSupportPosition();
 
-	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits);
+	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits, bool bFinalOnly = false);
 	void initFromParent(const CvSupportPosition& parent);
 
 	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment, const CvTacticalPosition* nextTacticalPosition);
@@ -1553,14 +1567,14 @@ public:
 	const CvSupportPosition* getParent() const { return parentPosition; }
 	const CvTacticalPosition* GetTacticalPosition() const { return tacticalPosition; }
 	const CvTacticalPosition* GetFinalTacticalPosition() const { return finalTacticalPosition; }
-	void UpdateTacticalPosition(const CvTacticalPosition& tactPos);
+	void UpdateTacticalPosition(const CvTacticalPosition& tactPos, bool bAfterAttack);
 	const vector<SUnitStats>& GetFinalCombatPositions() const { return finalCombatPositionUnits.read(); }
 	const vector<CvSupportPosition*>& getChildren() const { return childPositions; }
 
 	bool makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvSupportPosStorage& storage,
 		vector<CvSupportPosition*>& openPositionsHeap, vector<CvSupportPosition*>& completedPositions,
 		const PrPositionSortHeapGeneration& heapSort,
-		const map<const CvTacticalPosition*, const CvTacticalPosition*> nextAttackPosition);
+		const vector<const CvTacticalPosition*>& checkpoints);
 	void getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount, bool bLastPosition) const;
 
 	bool HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const;
@@ -1571,6 +1585,7 @@ public:
 	int GetLastToAttackPlotIndex() const { return iLastToAttackPlotIndex; }
 	// NO_DOMAIN marks a checkpoint used only for final positioning.
 	DomainTypes GetLastAttackerDomain() const { return eLastAttackerDomain; }
+	const vector<size_t>& GetSupportGroupEnds() const { return supportGroupEnds; }
 	int GetNumWaitingUnits() const { return iWaitingUnits; }
 };
 
@@ -1591,7 +1606,7 @@ public:
 	size_t vp64KeptBytes() const; // MB2 (ticket 4809): the pool's kept buffer bytes, for the cap
 	int vp64Touched = 0; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 #endif
-#line 1552
+#line 1567
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	CvTacticalPosition* first() { return aPositions; }
@@ -1715,7 +1730,7 @@ public:
 #if defined(VP64_SPEED_P3)
 	int vp64Touched = 0; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 #endif
-#line 1672
+#line 1687
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	CvSupportPosition* first() { return aPositions; }
@@ -1742,7 +1757,7 @@ public:
 #if defined(VP64_SPEED_P3)
 	int vp64Touched = 0; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
 #endif
-#line 1695
+#line 1710
 	int getSizeLimit() const { return iSize; }
 	int getSize() const { return iCount; }
 	STacticalAssignment* first() { return aAssignments; }

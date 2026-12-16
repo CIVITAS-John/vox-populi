@@ -35,6 +35,7 @@ The third-party sources, checked by SHA-256 before use (the list and the hashes 
 | `lua-5.1.4.tar.gz` | `https://www.lua.org/ftp/lua-5.1.4.tar.gz` | `b038e225eaf2a5b57c9bcc35cd13aa8c6c8288ef493d52970c9545074098af3a` |
 | `sqlite-amalgamation-3071700.zip` | `https://www.sqlite.org/2013/sqlite-amalgamation-3071700.zip` | `022ef41bd83a1333faf40dc8f1f8469205f4a18c30dc5e137889ba7ea924ef30` |
 | `zlib-1.2.3.tar.gz` | `https://zlib.net/fossils/zlib-1.2.3.tar.gz` | `1795c7d067a43174113fdf03447532f373e1c6c57c08d61d9e4e9be5e244b05e` |
+| `zlib-1.3.1.tar.gz` (vp64helper.exe's bug report zip) | `https://zlib.net/fossils/zlib-1.3.1.tar.gz` | `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23` |
 
 Put them into one folder and name it with `--third-party`, or let the build download them (no `--offline`).
 

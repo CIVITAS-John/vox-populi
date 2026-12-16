@@ -8,7 +8,11 @@
 //   - Order: visible land tiles first (nearest first, before the draw, up to `burst` per frame; all of them when more
 //     than `burst` have no bake at all, issue 0409's catchUpVisible), then breadth-first rings
 //     from the visible tiles (from the map's centre before the first camera) in idle(), budgeted by `rate` tiles per
-//     second, optionally by `gpuMsPerS` of the baker's gpuMs, and by the call's budgetMs of CPU.
+//     second, optionally by `gpuMsPerS` of the baker's gpuMs, and by the call's budgetMs of CPU. Ticket 5586: at radius
+//     -1 a visible-set change computes rings 0 and 1 at once (the draw copies need them) and the full rings and the
+//     order when a reader needs the order (idle() about to bake, nextBakes with a tile outside the view to hint, the
+//     digest, the trace, out of memory): the same walk from the visible list of that change, so the order every reader
+//     sees is unchanged.
 //   - Radius (BakedTileCameraRadius): -1 keeps every land tile; N keeps and bakes only tiles within N rings of the
 //     visible tiles and evicts the rest at once.
 //   - Storage: t0 and t8 live in BC1 texture arrays (chunks of `arrayChunk` slices) handed to the baker as BakeTarget;
@@ -325,6 +329,25 @@ struct ResidencyView {
     bool moving = false;          // issue 0332: the camera moves (the EXE's TS+0x75FE4 = 1): one up-res per frame
 };
 
+// Ticket 5537 (epic 0686 C2b): where the last beforeDraw went, in ms (QPC laps on the calling thread). Counters only:
+// nothing reads them back into a decision. cull = setView's frustum walk over the tile blocks, its sort and the set
+// compare; rings = computeRings and evictOutside (only when the visible set changed; at radius -1 since 5586 the walk of
+// rings 0 and 1 only, the rest deferred); upres = the near pairs' pass
+// (nearFrame, its bakes included); scan = the count of visible tiles without a bake and the first-draw probes (this
+// thread's CPU time, the page faults); bake = the burst and the catch-up; copies = updateDrawCopies (arrays on: the
+// walk over every tile and the copies); caches = the hand-over walk over every tile (setTileCache of the changed ones);
+// count = the gray and stale count over the visible set, the counters and the log lines; total = the whole call after
+// its early return. calls = beforeDraw calls that ran past the early return (the laps are of the last one).
+struct DrawLaps {
+    int64_t calls = 0;
+    double total = 0, cull = 0, rings = 0, upres = 0, scan = 0, bake = 0, copies = 0, caches = 0, count = 0;
+    uint32_t visible = 0;        // the visible set's size after setView
+    uint32_t handed = 0;         // tiles handed to the renderer (setTileCache)
+    uint32_t drawCopies = 0;     // draw copies made (ResidencyStats::drawCopies' growth)
+    uint32_t bakes = 0;          // bakes made in the call (the up-res pass's near pairs not included)
+    bool changed = false;        // the visible set changed (rings and eviction ran)
+};
+
 typedef void (*ResidencyLog)(void* ctx, const char* line);
 
 class Residency {
@@ -374,6 +397,7 @@ public:
     // goes on; near pairs on and not held). ahead: the visible tiles that still need a bake after the last beforeDraw (the
     // next frames' burst), then idle()'s order from its cursor (the stale pass first with staleFirst), at most maxAhead in
     // all. Each with the tile's content generation now (the one its bake request will carry if nothing changes first).
+    // Ticket 5586: a deferred order is rebuilt here only when a tile outside the visible set needs a bake.
     struct Hint {
         TileId tile;
         uint64_t contentGeneration = 0;
@@ -386,6 +410,16 @@ public:
     // One line: tiles resident, pending, gray frames, memory.
     void statsLine(char* out, size_t n);
     const ResidencyStats& stats();
+    // Ticket 5537: the last beforeDraw's laps (DrawLaps above); calls counts the calls that ran past the early return.
+    const DrawLaps& lastDrawLaps() const;
+    // Ticket 5586 (epic 0686), for tests: ringsDeferred: the full rings and the bake order of the last visible-set change
+    // are not rebuilt yet; tileRing: the tile's ring from the visible set (0 visible, 1 its neighbours, ...; -1 outside the
+    // map, not reached, or beyond ring 1 while the rings are deferred); visibleTiles: the visible set in setView's order
+    // (nearest first); bakeOrder: the order idle() follows (y * tilesX + x), rebuilt first when deferred, as a reader does.
+    bool ringsDeferred() const;
+    int tileRing(uint32_t x, uint32_t y) const;
+    void visibleTiles(std::vector<uint32_t>& out) const;
+    void bakeOrder(std::vector<uint32_t>& out) const;
     bool hasField() const;
     uint32_t tilesX() const;
     uint32_t tilesY() const;

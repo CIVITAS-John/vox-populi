@@ -3,7 +3,8 @@
 // (and build.py counts a skip as a failure). Nothing of the game is in the repository (D83).
 //
 //   C5R_LANDMARK_DB       the database copy (Civ5DebugDatabase.db of a CP + VP game); else C5R_UNITS_DB; else the
-//                         units tests' default copy F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db (read once)
+//                         units tests' default copy F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-db/Civ5DebugDatabase.db
+//                         (read once; the kept copy of F:/c5-64bit-work/0327/db, ticket 5401)
 //   C5R_LANDMARK_SAMPLES  the folder the capture samples were copied to (landmark-renderer.md 4: <export>/draws/... and
 //                         <export>/buffers/... of 3910's W01, Fanc01, Lanc07, Lanc18, Lanc20); default the kept folder
 //                         C:/c5-64bit-work/keep/landmark-oracle-samples (ticket 0621: never under a ticket's tree, which a
@@ -29,7 +30,7 @@ inline std::string env(const char* name, const std::string& def) {
 }
 
 inline std::string dbPath() {
-    return env("C5R_LANDMARK_DB", env("C5R_UNITS_DB", "F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db"));
+    return env("C5R_LANDMARK_DB", env("C5R_UNITS_DB", "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-db/Civ5DebugDatabase.db"));
 }
 
 inline std::string samplesDir() { return env("C5R_LANDMARK_SAMPLES", "C:/c5-64bit-work/keep/landmark-oracle-samples"); }

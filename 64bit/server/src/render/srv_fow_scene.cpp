@@ -1738,6 +1738,20 @@ uint32_t RenderFowParticleSeed()
 	return end && end != v && !*end ? (uint32_t)s : 1u;
 }
 
+// ticket 5553 (design 3 step 0, W2): the values the extras, the path and the trees read, as they read them before
+FowView FowScene::view() const
+{
+	FowView v;
+	v.state = m_state;
+	v.states = m_states.empty() ? nullptr : m_states.data();
+	v.stateCount = m_states.size();
+	v.width = m_w;
+	v.height = m_h;
+	v.generation = m_fogGen;
+	memcpy(v.fowAnim, m_terrain.fowAnim, sizeof(v.fowAnim));
+	return v;
+}
+
 void FowScene::listTiming(ID3D11DeviceContext* immediate, bool begin)
 {
 	particleTiming(immediate, begin);   // m_recording is off at the execute

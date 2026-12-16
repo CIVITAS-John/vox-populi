@@ -126,6 +126,14 @@ struct Residency::Impl {
     float sx = 1, sy = 1, sz = 1, ox = 0, oy = 0;
     std::vector<Tile> t;
     std::vector<uint32_t> visible, order;
+    DrawLaps laps;                 // ticket 5537: the last beforeDraw's laps (counters only)
+    // ticket 5586: at radius -1 a visible-set change sets rings 0 and 1 only (nearRings; near1 lists every tile whose dist
+    // is 0 or 1) and leaves the full rings and the bake order stale until a reader needs them (ensureRings). noBakeDue:
+    // a scan found no tile that needs a bake; cleared by anything that can make one need it.
+    bool ringsStale = false;
+    std::vector<uint32_t> near1;
+    std::vector<uint32_t> ringSeed;   // the visible list at the deferred change (its order is ring 0's order in the walk)
+    bool noBakeDue = false;
     size_t cursor = 0;
     size_t staleCursor = 0;        // issue 0365: idle()'s stale pass (ResidencyOptions::staleFirst); reset with cursor
     bool haveView = false;
@@ -486,6 +494,7 @@ struct Residency::Impl {
     // replaces the BC1 pair, the near pair stays; otherwise the tile is evicted and its near pair goes back to its pool.
     void dropTile(size_t i, bool markDirty, bool keepNear = false) {
         Tile& x = t[i];
+        noBakeDue = false;   // ticket 5586
         if (nearOn && !keepNear && i < nearM.tileCount()) nearM.onEvict(static_cast<uint32_t>(i));
         if (!x.has()) return;
         releaseDrawCopies(x);
@@ -535,6 +544,7 @@ struct Residency::Impl {
     // change raises the generation). True when the tile changed.
     bool scanTile(const heightfield::HeightGrid& g, uint32_t x, uint32_t y, bool same) {
         Tile& q = t[static_cast<size_t>(y) * tx + x];
+        noBakeDue = false;   // ticket 5586
         const int X = static_cast<int>(g.samplesX), Y = static_cast<int>(g.samplesY);
         const bool hasMat = !g.mat.empty();
         const int x0 = static_cast<int>(x) * 64, y0 = static_cast<int>(y) * 64;
@@ -584,13 +594,14 @@ struct Residency::Impl {
         return changed;
     }
 
-    void computeRings() {
+    // seeds: ring 0 in its order (null: the visible list now; ensureRings passes the list of the deferred change)
+    void computeRings(const std::vector<uint32_t>* seeds = nullptr) {
         const size_t n = t.size();
         std::vector<uint32_t> q;
         q.reserve(n);
         for (auto& x : t) x.dist = -1;
         if (haveView) {
-            for (uint32_t i : visible)
+            for (uint32_t i : seeds ? *seeds : visible)
                 if (t[i].dist < 0) {
                     t[i].dist = 0;
                     q.push_back(i);
@@ -626,6 +637,72 @@ struct Residency::Impl {
             if (t[i].land && t[i].dist < 0) order.push_back(i);
         cursor = 0;
         staleCursor = 0;
+        // ticket 5586: the walk's rings 0 and 1 (its first entries: q is in ring order)
+        near1.clear();
+        for (uint32_t i : q) {
+            if (t[i].dist > 1) break;
+            near1.push_back(i);
+        }
+        ringsStale = false;
+        noBakeDue = false;
+    }
+
+    // Ticket 5586 (epic 0686): what a visible-set change needs in its own frame at radius -1: rings 0 (the visible set) and 1
+    // (their 8 neighbours, columns wrapping as in computeRings), the same values computeRings gives them, for
+    // updateDrawCopies. The last such tiles are reset first, so no other tile has ring 0 or 1; the rings beyond (dist >= 2
+    // of an older walk) and the bake order are stale until ensureRings. 5537 measured the whole walk at 2.2 ms a change
+    // on the huge save (auto-cycle-pan-cost.md 20.4).
+    void nearRings() {
+        for (uint32_t i : near1)
+            if (i < t.size()) t[i].dist = -1;
+        near1.clear();
+        for (uint32_t i : visible)
+            if (t[i].dist != 0) {
+                t[i].dist = 0;
+                near1.push_back(i);
+            }
+        const size_t n0 = near1.size();
+        for (size_t h = 0; h < n0; ++h) {
+            const int x = static_cast<int>(near1[h] % tx), y = static_cast<int>(near1[h] / tx);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (!dx && !dy) continue;
+                    int nx = x + dx;
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= static_cast<int>(ty)) continue;
+                    if (nx < 0 || nx >= static_cast<int>(tx)) {
+                        if (!wrap) continue;
+                        nx = (nx + static_cast<int>(tx)) % static_cast<int>(tx);
+                    }
+                    const uint32_t j = static_cast<uint32_t>(ny) * tx + static_cast<uint32_t>(nx);
+                    if (t[j].dist == 0 || t[j].dist == 1) continue;
+                    t[j].dist = 1;
+                    near1.push_back(j);
+                }
+        }
+        ringsStale = true;
+    }
+    // Ticket 5586: the full rings and the bake order for a reader that needs them: computeRings from the visible list as
+    // it stood at the deferred change (ringSeed: a later setView with the same set may reorder the list by depth without
+    // a change, and the walk takes ring 0 in the list's order), so the order and the rings are what the eager walk gave at
+    // that change. The cursors match too (0): every event that can make a tile need a bake resets them (raiseTile,
+    // onOutOfMemory, a field), so no tile before an eager cursor needs a bake.
+    void ensureRings() {
+        if (ringsStale) computeRings(&ringSeed);
+    }
+    // Ticket 5586: a tile needs a bake (outsideView: one outside the visible set). "None at all" is kept in noBakeDue
+    // until a raise, a field, a dropped tile, a bake or a walk, so a fully baked map is scanned once, not every frame.
+    // Read only while the rings are deferred (radius -1: needsBake does not read the rings).
+    bool bakeDue(bool outsideView) {
+        if (noBakeDue) return false;
+        bool any = false;
+        for (size_t i = 0; i < t.size(); ++i)
+            if (needsBake(i)) {
+                if (!outsideView || !t[i].visible) return true;
+                any = true;
+            }
+        if (!any) noBakeDue = true;
+        return false;
     }
 
     void evictOutside() {
@@ -638,6 +715,8 @@ struct Residency::Impl {
     }
 
     void onOutOfMemory(const std::string& why) {
+        ensureRings();   // ticket 5586: the eviction below and the radius from now on read every ring
+        noBakeDue = false;
         s.oomEvents++;
         const int was = radius;
         const int now = (radius < 0 || radius > 5) ? 5 : radius - 1;
@@ -679,6 +758,7 @@ struct Residency::Impl {
     }
     bool bakeOneTimed(size_t i) {
         Tile& x = t[i];
+        noBakeDue = false;   // ticket 5586
         BakeRequest rq;
         rq.tile.x = static_cast<uint32_t>(i % tx);
         rq.tile.y = static_cast<uint32_t>(i / tx);
@@ -839,6 +919,7 @@ struct Residency::Impl {
             x.pendingSince = -1;
         }
         if (traced < o.trace) {
+            ensureRings();   // ticket 5586: the line names the tile's ring
             traced++;
             logf("residency: bake %d tile (%u, %u) gen %llu ring %d visible %d class %d%s", traced, rq.tile.x, rq.tile.y,
                  static_cast<unsigned long long>(x.bakedGen), x.dist, static_cast<int>(x.visible), static_cast<int>(x.cls),
@@ -926,9 +1007,18 @@ struct Residency::Impl {
         for (uint32_t i : visible) vl += t[i].land;
         s.visible = static_cast<uint32_t>(visible.size());
         s.visibleLand = vl;
+        laps.changed = changed;   // ticket 5537
+        laps.visible = s.visible;
         if (changed) {
-            computeRings();
-            evictOutside();
+            const double r0 = qpcMs();
+            if (radius < 0) {
+                ringSeed = visible;   // ticket 5586: the rest when a reader needs it (ensureRings); nothing to evict
+                nearRings();
+            } else {
+                computeRings();
+                evictOutside();
+            }
+            laps.rings = qpcMs() - r0;
         }
     }
 
@@ -994,9 +1084,15 @@ struct Residency::Impl {
 
     void checkAhead(double nowMs) {
         if (s.aheadDone) return;
-        size_t c = cursor;
-        while (c < order.size() && !needsBake(order[c])) c++;
-        if (c < order.size() || !(radius < 0 || haveView)) return;
+        if (ringsStale) {
+            // ticket 5586: the deferred order holds every land tile and its rebuild puts the cursor at its first, so the
+            // walk below would find a tile exactly when one needs a bake (radius -1: the only radius that defers)
+            if (bakeDue(false)) return;
+        } else {
+            size_t c = cursor;
+            while (c < order.size() && !needsBake(order[c])) c++;
+            if (c < order.size() || !(radius < 0 || haveView)) return;
+        }
         s.aheadDone = true;
         s.aheadMs = nowMs - aheadStartMs;
         s.aheadTiles = s.resident;
@@ -1228,6 +1324,7 @@ Status Residency::fieldDigest(std::vector<uint64_t>& out) const {
     out.clear();
     const Impl& p = *p_;
     if (!p.haveField) return Status::fail(Err::NotFound, "residency: fieldDigest before a field");
+    p_->ensureRings();   // ticket 5586: [2] is the order a reader sees
     uint64_t h = 0xcbf29ce484222325ull;
     auto fold = [&](const void* d, size_t n) {
         const uint8_t* b = static_cast<const uint8_t*>(d);
@@ -1273,6 +1370,7 @@ bool Residency::raiseTile(uint32_t x, uint32_t y, double signalMs) {
     p.s.raises++;
     p.cursor = 0;
     p.staleCursor = 0;
+    p.noBakeDue = false;   // ticket 5586
     return true;
 }
 
@@ -1302,10 +1400,21 @@ void Residency::onPlotsChanged(const uint32_t* plotIndices, size_t count, double
 void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const ResidencyView& v, double budgetMs) {
     Impl& p = *p_;
     if (!p.haveField || !ctx) return;
+    // ticket 5537: the call's laps (DrawLaps, residency.h); counters only, every lap one QPC read
+    DrawLaps& L = p.laps;
+    const int64_t lapCalls = L.calls + 1;
+    L = DrawLaps();
+    L.calls = lapCalls;
+    const double l0 = qpcMs();
+    const int64_t lapCopies0 = p.s.drawCopies;
     p.ctx = ctx;
     p.setView(v);
+    const double l1 = qpcMs();
+    L.cull = (l1 - l0) - L.rings;
     // issue 0332: the up-res pass runs first in the EXE's cull and its attempts count against the frame's bake budget
     const int nearUsed = (p.nearOn && !p.nearHold && !p.stopped && p.nearM.tileCount()) ? static_cast<int>(p.nearFrame(v)) : 0;
+    const double l2 = qpcMs();
+    L.upres = l2 - l1;
     const bool firstDraw = p.drawsSinceField++ == 0;
     uint32_t unbakedBefore = 0;   // visible land tiles without any bake that this frame could bake (issue 0409)
     for (uint32_t i : p.visible)
@@ -1317,6 +1426,8 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
     const uint64_t faults0 = p.sumBakerFaults, drawFaults0 = pageFaults();
     bool caughtUp = false;
     uint32_t edge = 0;            // issue 0409: tiles at the view's edge baked by the catch-up (Impl::edgeUnbaked)
+    const double l3 = qpcMs();    // ticket 5537
+    L.scan = l3 - l2;
     if (!p.stopped) {
         const double c0 = qpcMs();
         int n = 0;
@@ -1359,7 +1470,12 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
         }
         if (n) p.s.predrawMaxMs = std::max(p.s.predrawMaxMs, qpcMs() - c0);
     }
+    const double l4 = qpcMs();    // ticket 5537
+    L.bake = l4 - l3;
     if (p.o.arrays) p.updateDrawCopies();
+    const double l5 = qpcMs();
+    L.copies = l5 - l4;
+    uint32_t handed = 0;
     uint32_t nearDrawn[2] = {0, 0};
     for (size_t i = 0; i < p.t.size(); ++i) {
         Impl::Tile& q = p.t[i];
@@ -1377,6 +1493,7 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
         c.color = nearNow ? nv[0] : p.o.arrays ? p.drawSrv(q, 0) : q.srv[0];
         c.second = nearNow ? nv[1] : p.o.arrays ? p.drawSrv(q, 1) : q.srv[1];
         c.generation = static_cast<uint32_t>(q.bakedGen);
+        handed++;   // ticket 5537
         Status st = r.setTileCache(static_cast<uint32_t>(i % p.tx), static_cast<uint32_t>(i / p.tx), c);
         if (!st.ok()) {
             p.s.sinkErrors++;
@@ -1387,6 +1504,10 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
     p.s.nearDrawn256 = nearDrawn[0];
     p.s.nearDrawn512 = nearDrawn[1];
     p.visibleChanged = false;
+    const double l6 = qpcMs();    // ticket 5537
+    L.caches = l6 - l5;
+    L.handed = handed;
+    L.drawCopies = static_cast<uint32_t>(p.s.drawCopies - lapCopies0);
     uint32_t gray = 0, stale = 0;
     for (uint32_t i : p.visible) {
         const Impl::Tile& q = p.t[i];
@@ -1433,6 +1554,11 @@ void Residency::beforeDraw(ID3D11DeviceContext* ctx, terrain::Renderer& r, const
                static_cast<long long>(v.frameId), unbakedBefore, p.o.burst - nearUsed, static_cast<long long>(made), edge, ms,
                gray);
     }
+    // ticket 5537: the rest of the call (the gray and stale count, the counters, the log lines) and the whole call
+    const double l7 = qpcMs();
+    L.count = l7 - l6;
+    L.total = l7 - l0;
+    L.bakes = static_cast<uint32_t>(made);
 }
 
 void Residency::idle(ID3D11DeviceContext* ctx, double budgetMs) {
@@ -1445,6 +1571,10 @@ void Residency::idle(ID3D11DeviceContext* ctx, double budgetMs) {
     p.lastIdleMs = now;
     p.tokens = std::min(p.tokens + dt * p.o.rate / 1000.0, std::max(1.0, static_cast<double>(p.o.burst)));
     if (p.o.gpuMsPerS > 0) p.gpuTokens = std::min(p.gpuTokens + dt * p.o.gpuMsPerS / 1000.0, p.o.gpuMsPerS / 4.0);
+    // ticket 5586: a deferred order is rebuilt when this slice will take a tile from it (with no bake due the loop below
+    // takes nothing from any order, and the cursor walks to its end as it would on the eager one)
+    if (p.ringsStale && budgetMs > 0 && p.tokens >= 1.0 && (p.o.gpuMsPerS <= 0 || p.gpuTokens > 0) && p.bakeDue(false))
+        p.ensureRings();
     if (budgetMs > 0) {
         // issue 0140: the yield check before each bake; lastCheck = the newest check that found no camera waiting
         double lastCheck = now;
@@ -1510,7 +1640,8 @@ bool Residency::takeVisibleChanged() {
     return v;
 }
 
-// Ticket 0712 (residency.h): a read of the orders beforeDraw and idle() follow; nothing changes.
+// Ticket 0712 (residency.h): a read of the orders beforeDraw and idle() follow; nothing changes (ticket 5586: but a deferred
+// order's rebuild, which idle() would make before its next bake).
 void Residency::nextBakes(std::vector<Hint>& nearHints, std::vector<Hint>& ahead, size_t maxAhead) const {
     const Impl& p = *p_;
     nearHints.clear();
@@ -1535,6 +1666,12 @@ void Residency::nextBakes(std::vector<Hint>& nearHints, std::vector<Hint>& ahead
         if (ahead.size() >= maxAhead) return;
         if (i < p.t.size() && p.needsBake(i)) add(i);
     }
+    // ticket 5586: the order adds only tiles outside the visible set (the visible ones that need a bake are in already), so
+    // a deferred order is rebuilt only when such a tile needs one; the read stays cheap in the predraw of a baked map
+    if (p.ringsStale) {
+        if (ahead.size() >= maxAhead || !p_->bakeDue(true)) return;
+        p_->ensureRings();
+    }
     if (p.o.staleFirst)
         for (size_t c = p.staleCursor; c < p.order.size() && ahead.size() < maxAhead; ++c) {
             const uint32_t i = p.order[c];
@@ -1548,6 +1685,23 @@ void Residency::release() {
     p_->releaseAll();
     p_->haveField = false;
     p_->haveView = false;
+    p_->noBakeDue = false;   // ticket 5586
+}
+
+const DrawLaps& Residency::lastDrawLaps() const { return p_->laps; }   // ticket 5537
+
+// ticket 5586 (residency.h)
+bool Residency::ringsDeferred() const { return p_->ringsStale; }
+int Residency::tileRing(uint32_t x, uint32_t y) const {
+    const Impl& p = *p_;
+    if (!p.haveField || x >= p.tx || y >= p.ty) return -1;
+    const int d = p.t[static_cast<size_t>(y) * p.tx + x].dist;
+    return p.ringsStale && d > 1 ? -1 : d;
+}
+void Residency::visibleTiles(std::vector<uint32_t>& out) const { out = p_->visible; }
+void Residency::bakeOrder(std::vector<uint32_t>& out) const {
+    p_->ensureRings();
+    out = p_->order;
 }
 
 const ResidencyStats& Residency::stats() {

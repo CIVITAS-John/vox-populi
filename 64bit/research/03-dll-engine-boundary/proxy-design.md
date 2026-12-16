@@ -2066,6 +2066,20 @@ text changed; re-baselined.** By impl-5381a, record `tools/release/evidence/5381
   counts; a second derive 170 kept, 0 dropped; gen_pure_list holds; test_purity_drops passes. `AUDITED_AT` = 249aac2a2.
 - Lesson: a speed package that defines common member names (`begin`, `find`, `Get`, `Key`) drops every row whose callee
   shares the name at the next pin move, though nothing audited changed; expect it and re-audit by hand.
+- **2026-12-10, beta 9's x64 pin `cce8ddf7e` (22a12e2bc + ticket 5329's open-list package; ticket 5423, impl-5423)** [C,
+  `perf/evidence/0562/5423/purity_5423.sh`, logs `purity-derive.log`, `purity-base.log`]: `derive_purity.py --src <git
+  archive of cce8ddf7e>`: 154 kept, 16 dropped, each only for a callee-name definition count: `size` 13 -> 14, `empty`
+  10 -> 11, `Get` 9 -> 11, `Key` 3 -> 4. The new definitions are the package's own, in `CvAStar.h` (read in the package
+  diff): `VP64OpenList::Key` (a namespace function of the packed heap key), `VP64OpenList::NodePos::Get`, the verify
+  build's side-table `Get`, `VP64OpenList::Heap2::empty` and `::size`. No cited row calls into the `VP64OpenList`
+  namespace (its calls are on the infos, containers and objects the citations name), and no audited definition changed
+  or went away. Rows: the 7 ICvGameContext1 info getters, ICvGameDeals1::HasMadeProposal, ICvPlayer1::GetUnit,
+  ICvUnit1::GetFacingDirection and IsInvisible, ICvGame1::IsOption; Lua Player.IsMinorCivDisplayedQuestForPlayer,
+  Plot.GetPlotCity, Plot.CalculateYield, Player.GetCapitalCity. Re-baselined: make-baseline 170 entries, 0 unresolved;
+  cmp_baselines: only those counts differ; a second derive 170 kept, 0 dropped; gen_pure_list holds; test_purity_drops
+  19 passed (5.5) and 18 + 1 skipped (5.4.8). The same day the pin became `623567bc1` (upstream #13679 under the package,
+  MC #38618; `CvTradeClasses.*` only): derive against the cce8ddf7e baseline 170 kept, 0 dropped; re-baselined there
+  with the same results (`purity-derive2.log`, `purity-base2.log`). `AUDITED_AT` = 623567bc1.
 
 ### 17.6 UI-Lua traffic per function, and the UI-Lua epoch mirror (issue 2805)
 
@@ -3460,6 +3474,42 @@ Tests [L, 2026-11-14 19:57-20:08 EST, build `C:/c5-64bit-work/0196/b` (branch ta
 Why so many hits against 22.9's 2-3 of 131 is not established [I: the old check counted any child it could still open,
 the new log line shows only that the child was in the snapshot; the helper's exit time under three running games was not
 measured].
+
+### 22.11 One shared tail for the non-fatal reports (queue ticket 5414, account B, 2026-12-12) [C, L offline]
+
+The non-fatal reports (D118 with `Input::nonFatal`, the game goes on with the patch: stages `uidraw`, `combat-hold`,
+`sound-exec`, `effect-player`, `route-s`) each carried the same inline tail: `Root`, `Write`, every line logged as
+`<prefix>: <line>`, the helper's `popup` on the folder written (Root when none was made, "" when Root failed), then
+`<prefix>: [<failed text>]<helper line, scrubbed>; the game goes on (non-fatal)`. Two forms existed: `uidraw` writes
+`FAILED: ` and no flush; the four route S parts write `the popup FAILED to start: ` and call `ProxyRtInt::LogFlush` [C,
+the five functions at main 7793b15c2].
+- **As built:** `ProxyReport::ReportNonFatal(Input, proxyDir, optionsIni, NonFatalSink)` in `proxy/src/proxy_report.h/.cpp`
+  does that tail once. It is in namespace ProxyReport, not ProxyRtInt as 0487's note had planned: proxy_report.cpp has no
+  engine and no vpipc dependency (its unit tests link it without proxy_rt.cpp), so the proxy's log, flush and helper start
+  come in through `NonFatalSink` {prefix, popupFailed, log, flush, startHelper}; a NULL `startHelper` is
+  `ProxySession::StartHelper`. It sets `nonFatal` and clears `d33` on its own copy of the Input. The proxy's sink logs with
+  `ProxyRtInt::Log("%s", line)` on the line `<prefix>: <line>`, the same text as the inline `Log("<prefix>: %s", line)`.
+- **Callers:** `proxy_ui_bridge_rt.cpp` `WriteUiDrawReport` (uidraw) calls it since 5414. The four route S parts
+  (`proxy_combat_hold.cpp`, `proxy_sound_exec.cpp`, `proxy_effect_player.cpp`, `proxy_route_s.cpp`, each `ReportThread`)
+  still carry the inline tail: epic 0042 held those files, so they move in a follow-up (the sink for them:
+  `{"combat hold" | "sound exec" | "effect player" | "route S", "the popup FAILED to start: ", <Log("%s")>,
+  ProxyRtInt::LogFlush, NULL}`). `proxy_pacing.cpp`'s D118 report and `proxy_rt.cpp`'s `ReportFailure` are not non-fatal
+  tails of this form (other lines, other helper verbs) and stay as they are.
+- **Test:** `proxy/tests/report_nonfatal/test_report_nonfatal.py` (its command and the other builders' in the runbook,
+  beside the error reports' tests). Failing first (1/7: the
+  unit does not build without `NonFatalSink`; `proxy/tests/report_nonfatal/failing-first-5414.txt`), then 14/14 with the
+  unit at 55/55 in clang-cl -m32 and 55/55 under MSVC x86 `/fsanitize=address` (canary caught). The unit's `legacy-*`
+  cases run a verbatim copy of the old inline tail and the shared function on the same Input and stub helper for each
+  of the five callers' prefix and failure text, started, not started and with no Root: the same log lines (the report
+  folder's path masked), flushes, result and helper arguments, 30/30. The product's own `StartHelper` is exercised only
+  on a folder without `vp64helper.exe` (negative case); nothing is started.
+- **Other builders at the branch** [L, 2026-12-12 01:17-01:28]: `build_proxy.py` OK (no warning in the changed files);
+  `test_proxy_rt.py --asan` 359/359 on a `build_server` out at the lock's source with the kept 0.1b8 deps; session_unit
+  239/239 (and under ASan); `test_report_processor.py` 55/55; combat_hold 15/15, sound_exec 12/12, effect_player 12/12,
+  route_s 9/9 (they include proxy_report.h). `tools/export/tests/test_player_texts.py` 11 passed, 1 failed: its one
+  finding is `server/src/remote/srv_remote_lua.cpp:1813` (ticket 5469's LOUD line names a ticket), on main before 5414.
+- **Not verified:** no live run (the uidraw failure is reached live only with 0487's TEST ONLY `VP64_UIDRAW_TEST_FAIL`;
+  the change is a move of the same calls, checked line by line by the legacy cases).
 
 ## 23. 0153's flow on the proxy route under cdb, plain 32-bit pin (queue ticket 0174, 2026-11-14, account B)
 
@@ -5366,6 +5416,11 @@ database.
   no unit harness of its own; hutest runs it in the real server.exe and proxy.
 - GamecoreInit.lua in the engine VM (checklist 10b) is untouched (its own proposal). *(Done 2026-11-25, ticket 0315:
   section 36.)*
+- *2026-12-10 (ticket 5348):* upstream #13776 (merged 2026-12-08 as 0295e0cfc) replaced this form by 8-byte UID
+  instances whose type table is the global `<name>`, `LuaTypes[name]` and the `__meta.__index` at once, and added aux
+  methods (`Player:Cities()`, `Map.Areas()`). The bridge learns that form beside this one (per type: `MasterType.uid`,
+  `kLInstance(type, UID)`, `__vpproxy_form = "uid"`, the proxy's one type table per state):
+  [upstream-13776-scripting-uids.md](upstream-13776-scripting-uids.md) section 10.
 
 ## 36. Upstream master's GamecoreInit.lua on the proxy route: GameCore, vpdllinternals, vputils, gc_post (ticket 0315, 2026-11-25, account A)
 
@@ -6183,3 +6238,25 @@ installer, the test mod and this ticket's autosaves, replay and patch report rem
 **Plain words for a fork note**: "Fixed: with Vox Populi installed as a modpack, ticking any other mod in the Mods
 menu made the 64-bit patch lose its link to the game engine when the mods were loaded; the new game then had no map and
 ended with the patch's error window, or the 64-bit server crashed."
+
+## 42. A served call that must run on the EXE's main thread: PublishPlayerTurnStatus (ticket 5455, 2026-12-10, account B)
+
+The proxy serves the server's DLL-to-EXE calls on the EXE thread that waits in the outgoing call (14: one EXE thread
+per server thread), so a call the DLL makes inside `ICvGame1::Update` runs on the EXE's game-core thread, as in stock.
+For one method that is a crash: the EXE's `ICvUserInterface1::PublishPlayerTurnStatus` posts into the EXE's queue C,
+which takes no lock and which the main thread pumps every frame (the stock race of
+`../06-tooling-and-workflows/known-crash-causes.md` K71; `../02-exe-internals/message-queue-and-fixed-buffers.md` 1b).
+
+- **Rule** [C]: `EngHook_ICvUserInterface2_PublishPlayerTurnStatus` (`proxy/src/proxy_hooks.cpp`) asks
+  `ProxyRtInt::ThreadChannel`; on the ui channel's thread (the EXE's main thread) the call is made at once, after any
+  queued ones; on any other thread `ProxyTurnStatus::Serve` (`proxy/src/proxy_turnstatus.*`) queues it (status,
+  player, the tag copied, the engine UI object) and answers the server at once (void method); the UI bridge's frame
+  hook (`proxy_ui_bridge_rt.cpp` `TurnStatusFrame`, first in `MinimapFrameHook`, the always-on drain of the InGame
+  context's `Events.LocalMachineAppUpdate`, 24) makes the queued calls in order. `Shutdown()` drops what is left.
+- **Bounds**: 1024 queued, or the frame hook silent for 10 s (no in-game frame yet, a load, the front end): the call is
+  made at once as stock does, counted (`overflow`, `silent`), one LOUD line the first time. Counters: one `turn status
+  (ticket 5455): served N (...)` line at most once a minute when they changed, and at shutdown.
+- **What changes for the game**: the record reaches the EXE's queue at most one frame later than in stock, in the DLL's
+  order; nothing else. Always on, no ini key (MC #39157).
+- **Not covered**: other EXE methods reached only through virtual calls were not swept (K71.4); a sweep of the direct
+  calls found no other DLL-called method that posts to queue C from game logic.

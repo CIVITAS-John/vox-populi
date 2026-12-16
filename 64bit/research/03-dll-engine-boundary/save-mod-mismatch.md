@@ -3,7 +3,8 @@
 Scripts and inputs: `server/evidence/0681/`. Nothing of the owner's save or logs is committed; the save is named by its
 hash only. Section 1 is the diagnosis, 2 what a header can tell, 3 the stock game, 4 the server's check (the code),
 5 the commands, 6 the end at the DLL's first deserialization error (ticket 0744, K31), 7 the same failure from a
-header DLC list that is not the body's (ticket 5112, c5h test saves; K49), 8 a VP save loaded from the plain main menu (ticket 5134; K52).
+header DLC list that is not the body's (ticket 5112, c5h test saves; K49), 8 a VP save loaded from the plain main menu (ticket 5134; K52),
+9 the game data hash computed offline, and fork #81: a 5.5.0 save on Vox Populi data newer than 5.5.1 (ticket 5490; K75).
 
 ## 1. The crash of 2026-11-22 20:53 and its cause
 
@@ -355,3 +356,85 @@ player's normal route (MODS, NEXT, LOAD) loads the same save any number of times
 manifest's) auto-loads the newest single-player save on the first ReloadUI of each MainMenu context, and its "newest" is
 not reliably the newest file (arm S1 picked another run's autosave). A run that needs a given save uses
 `frontend.py prepare` (`--load NAME`, or `--mods ""` and clicks), never the copy's own front end.
+
+## 9. The game data hash computed offline; fork #81: a 5.5.0 save on Vox Populi data newer than 5.5.1 (ticket 5490, 2026-12-11)
+
+Evidence and tools: `server/evidence/5490/` (`hashes.txt`, `offline/`, `acceptance.txt`; the scripts below). The
+player's save, report zips and engine database stay local (`C:/c5-64bit-work/5490/`, D83); named here by hash.
+
+**The report** `[C, the player's run-folder zip and report zip of fork #81, read 2026-12-11]`: a GEM (YnAEMP Yagem map),
+huge, marathon, 43-civ game at turn 615 (`AutoSave_Post_0615 AD-1440`, 5,364,104 B, SHA-256 `f70528ef...`; body
+68,632,613 B written by `Release-5.5-62-g35ed84e905+m43`, 0.1b7h1's m43 x64 pin) loaded on beta 8 (`x64 4973efca...`,
+server `da4ba8db...`, proxy `38ddfd9a...`; manifest release Release-5.5.1) under Wine/Proton. Ten mods active: CP v152,
+VP v17, (3a) EUI files, (3b) 43 Civs, (4a) Squads, Fast Marathon Train and Construct v4, Gedemon's YnAEMP v25, Ingame
+Editor v39, RemoveBanLuxury v1, Units - No Futuristic Units v1 (City Limits v7, named in the report text, was not
+active). The DLL logged `Save data hash mismatch` (save `0xcaabd9ac-0x450898da-0x8477f0d9-0xa0adf4fe`, game
+`0x7df7a75a-0x08a1e47c-0xa4dc8f46-0xca2b93e5`) and `Potential savefile format mismatch`, read on with **no**
+Deserialization Error, used the whole body and asked the EXE's stream for more: `rtE:StreamRead threw a C++ exception`
+26.2 s after the start. The server ended on purpose (exit 6, `code: save-mod-mismatch`, section 4); the proxy's stage
+`save-mods`, the helper's popup with the mods line; the patch stayed on (D240). The patch did what section 4 and K29
+describe; the EXE did not crash.
+
+**The hash, re-implemented** `[C]` (`server/evidence/5490/gamehash.py`, stdlib only): from the DLL's own source (VP,
+GPL; `CvGlobals::calcGameDataHash`, `CvDllDatabaseUtility::PrefetchCollection` and `SetGlobalActionInfo`, equal at
+35ed84e90 and 22a12e2bc): four 32-bit words start at `0x811C9DC5`; for each of the 74 info vectors in the source's
+order, the vector's size and then each entry's hash go into the next word in turn as `word ^= (x ^ 0x811C9DC5) *
+0x01000193`. A vector holds its table's rows ordered by ID with an empty slot for every missing ID (hashed as
+`0x811C9DC5`); an entry's hash is `FStringHash(Type)` = the CRC-32 of the Type string (checked: `AUTOMATE_TRADE` gives
+the source's constant `0x4bdc68d8`). Special cases: Notifications hash `NotificationType`; the turn-timer vector,
+`m_pContracts` and (with `ENABLE_ACHIEVEMENTS = 0`) the achievements are empty; the action vector is built from
+Commands (first 10), InterfaceModes (first 25), Builds, UnitPromotions, Specialists, Controls (first 48), Automates,
+Missions, stable-sorted by `OrderPriority` descending (0 where the column is missing). Check: the player's engine
+database (`db/Civ5DebugDatabase.1.db` of the run zip, `0c824877...`) gives exactly the running hash the DLL logged.
+The release databases of VP 5.5 (`keep/release-5.5-db`, c5h-55-c's cache) and VP 5.5.1 (c5h-551-a's cache), CP + VP +
+EUI each, all give `0x7a94aee6-0xb02f569c-0x3a3a98d4-0xc6c4409a` (the hash section 7 read from VP 5.5 saves): **VP
+5.5 -> 5.5.1 changes no hashed table** `[C]` (also by a file diff of the two release trees: the data changes are
+art, text, the leader-table SQL form, one promotion prerequisite and one event's `Expires`; no Type added or removed).
+
+**Which data the save was written with** `[C]`: `tablediff.py` (the player's database against VP 5.5's) lists the mods'
+effects on hashed tables: 31 JFD culture game options (one of the third-party mods'; which one not checked), no UNIT/UNITCLASS_MECH and _XCOM_SQUAD (Units - No
+Futuristic Units), no RESOLUTION_BAN_LUXURY_HAPPINESS (RemoveBanLuxury), and five rows of **upstream #13736 (Better
+Lakes)**: FEATURE_LAKE_SALT, RESOURCE_LAKE_FISH, IMPROVEMENT_SALTWORKS, BUILD_SALTWORKS, BUILD_FISHING_BOATS_LAKE, with
+BUILD_FISHING_BOATS deleted (the PR's `BuildChanges.sql`: `DELETE FROM Builds WHERE Type = 'BUILD_FISHING_BOATS'`; the
+rows match the PR's `NewBuilds.xml` field by field). `combos.py` hashes every combination of these effects undone
+(rows removed, removed rows put back at their release position): exactly one gives the save's hash, **the player's
+database without the Better Lakes rows and with BUILD_FISHING_BOATS back**. `dropsearch.py` (each single row removed,
+each table's tail of 2-80 rows) has no hit, so no other one-row difference explains it. #13736 was merged into
+upstream master on 2026-12-08 20:27 UTC (62d05b2d6), 30 minutes after the 5.5.1 release (published 19:57 UTC, tag
+7b6fd9864); it is in no Vox Populi release (`NewFeatures.xml` has FEATURE_LAKE_SALT at master only, checked at Release-5.5,
+Release-5.5.1 and master through the GitHub API). So the player's (1)/(2) data at the load were **newer than VP 5.5.1**
+(master at or after 62d05b2d6), while the save was written on VP 5.5.0's data with the same other mods.
+
+**Why beta 8 took it for 5.5.1** `[C]`: the installer and the helper identify Vox Populi by the SHA-256 of the 32-bit
+DLL (`tools/installer/vp_releases.py`), and upstream commits that DLL only at a release: master's `(3b) 43 Civs
+Community Patch/CvGameCore_Expansion2.dll` is the same blob as Release-5.5.1's (`4d8b2ed5...`, 10,270,208 B; the
+player's `_x86` copy is `892d0763...` = the table's Release-5.5.1 43-civ row). How the player came to master's data (a
+copy of the repository, a development build) is not known `[I]`; asked in the reply. Beta 8's x64 DLL (22a12e2bc) does
+not carry #13736's DLL part (the `LakeOnly` build flag and the lake yields; held as VP 5.5.2 work), so a game on
+master's data with beta 8 also plays without those rules.
+
+**Offline reproduction** `[L offline, 2026-12-11 08:47-08:49 EST, workstation, plain GAP #40535/#40541]`:
+`offline_arm.sh` runs beta 8's own m43 bin (x64 DLL `4973efca...`, `VP64Server.exe` `da4ba8db...`, the player's hashes,
+copied from 5381's take) in direct mode (`run_server.py --load`, `C5_RELEASE=Release-5.5.1`) on a copy of the save:
+- arm `reporter` (the player's database as is): the same two hashes, `Potential savefile format mismatch`, then
+  `EXCEPTION 0xE06D7363 in load` in the server's memory stream past the body's end (`srv_save.cpp` ReadBody), 2.8 s;
+- arm `nolakes` (`nolakes.py`: the player's database with the 24 rows naming the five Better Lakes types removed,
+  BUILD_FISHING_BOATS put back after its release predecessor, IDs compacted as the engine's remap does; hash = the
+  save's): no hash mismatch, `body 68632613 bytes ... used up exactly`, and turn 615 -> 616 played (16.9 s), exit 0.
+So the save is whole and beta 8 reads it; the five Better Lakes rows alone (one more Feature, Resource and Improvement,
+one more Build) put the read out of step.
+
+**The stock game** `[I, strong]`: the hash and the read are the DLL's, and x86 and x64 saves have the same bytes, so
+VP's own 32-bit 5.5.1 DLL with the same data reads the same body out of step; section 3's stock arm `[L]` showed VP's
+"Game Crash" box for such a load. Not run live: the player's third-party mods come from the Steam Workshop, which agents
+do not fetch.
+
+**Plan (not built)**: (1) the reply: install Vox Populi 5.5.1 from its release installer (or keep a copy of the
+development data only for games started on it); (2) the installer and the helper could recognise development data
+that carries a release's DLL: compare the installed `(1)`/`(2)` `.modinfo` files' SHA-256 with the release's (they
+list every data file's MD5; #13736 changed `(2) Vox Populi (v 17).modinfo`), warn at install, and name it in the
+report's `[mods]` section and the save-mods popup ("Vox Populi's files are not the 5.5.1 release"). A new ticket for
+the MC to number.
+*Built 2026-12-11 (ticket 5493): the installer part, by the version table's new `modinfo` column and a warning
+page (research/06-tooling-and-workflows/installer-notes.md 4.3 step 5, with its limit); the report and the popup are
+ticket 5494.*

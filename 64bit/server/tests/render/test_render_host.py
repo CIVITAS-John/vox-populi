@@ -339,6 +339,17 @@ def test_record_ahead_always_records_and_executes_every_draw(rig):
     terrain, mid, nopred, miss = (int(x) for x in m2.groups())
     # (a frame whose terrain draw fails ends at the terrain: its terrain list has no middle or end list)
     assert terrain >= lists and mid == lists and nopred == 0 and miss == 0, (m.group(0), m2.group(0))
+    # ticket 5553 (design 3 step 0, W1 / W6 / W8): three lists on three contexts, per list counters; every list recorded is
+    # executed (no unit scene: nothing is predicted wrongly, no finish failure), nothing drawn inline, no frame-id mismatch
+    m3 = re.search(r"per list \(ticket 5553\) recorded t (\d+) m (\d+) e (\d+), record ms t ([\d.]+) m ([\d.]+) e ([\d.]+), "
+                   r"inline t (\d+) m (\d+) e (\d+), frame mismatches (\d+)", t)
+    assert m3, t[-2000:]
+    rt, rm, re_, _, _, _, it, im, ie, mis = (float(x) for x in m3.groups())
+    assert (rt, rm, re_) == (terrain, mid, lists) and (it, im, ie, mis) == (0, 0, 0, 0), m3.group(0)
+    for k in ("t_rec", "t_rec_ms_mean", "t_inline", "m_rec", "m_rec_ms_mean", "m_inline", "e_rec", "e_rec_ms_mean", "e_inline"):
+        assert all(k in r for r in rows), (k, rows[:1])
+    assert sum(r["t_rec"] for r in rows) > 0 and sum(r["m_rec"] for r in rows) > 0 and sum(r["e_rec"] for r in rows) > 0, rows
+    assert sum(r["t_inline"] + r["m_inline"] + r["e_inline"] for r in rows) == 0, rows
 
 
 def test_record_ahead_end_only_records_no_terrain_list(rig):
@@ -353,6 +364,95 @@ def test_record_ahead_end_only_records_no_terrain_list(rig):
     assert "on, the end only (TEST KEY render_test_record_ahead_end_only=1)" in t, t[-2000:]
     m = re.search(r"record ahead totals: lists (\d+) .* terrain lists (\d+) mid lists (\d+)", t)
     assert m and int(m.group(1)) > 0 and int(m.group(2)) == 0 and int(m.group(3)) == 0, t[-2000:]
+    # ticket 5553: T and M are drawn inline at their places in every draw that recorded E
+    m3 = re.search(r"recorded t (\d+) m (\d+) e (\d+), .* inline t (\d+) m (\d+) e (\d+), frame mismatches (\d+)", t)
+    assert m3, t[-2000:]
+    rt, rm, re_, it, im, ie, mis = (int(x) for x in m3.groups())
+    assert rt == 0 and rm == 0 and re_ == int(m.group(1)) and it > 0 and im > 0 and ie == 0 and mis == 0, m3.group(0)
+
+
+def _skew(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW", raising=False)
+    else:
+        monkeypatch.setenv("C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW", value)
+
+
+def test_record_ahead_frame_id_mismatch_is_drawn_inline(rig, monkeypatch):
+    """Ticket 5553 (design 3 step 0, W6; failing-first): each list carries the frame id it was recorded for and its execute
+    checks it against the frame drawn. With the TEST variable C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=1 (taken only with
+    render_test_record_ahead_always=1) every list is stamped one frame ahead: no list may be executed; each mismatch is LOUD
+    and counted, the list released (not dropped), and every stage is drawn inline at its place, so the frames are drawn and
+    published as without record ahead and the run ends normally (the owner checks are not fatal here)."""
+    _skew(monkeypatch, "1")
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    # ticket 5554: the lists on the render thread and no jitter here whatever the suite's arm adds (C5_RENDER_TEST_KEYS):
+    # with the lists as frame jobs a TEST key makes the owner checks fatal (W5), and so does the jitter key itself; a
+    # mismatch then ends the process (0xF1) by design
+    p = rig.start(seconds=5, render_record_ahead=1, render_test_record_ahead_always=1, render_record_ahead_jobs=0,
+                  render_test_frame_jobs_jitter=0)   # (the jitter key makes the owner checks fatal on its own, 0711)
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, 40, hz=40.0)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert "LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=1: " in t, t[-2000:]
+    for what in ("the terrain", "the arc to the trees", "the cloud planes and the path"):
+        assert re.search(r"LOUD: record ahead: frame id mismatch: %s list was recorded for frame (\d+) but frame (\d+) is "
+                         r"drawn" % what, t), (what, t[-3000:])
+    m = re.search(r"record ahead totals: lists (\d+) not forked (\d+) finish failed (\d+) dropped (\d+)", t)
+    m2 = re.search(r"terrain lists (\d+) mid lists (\d+)", t)
+    m3 = re.search(r"recorded t (\d+) m (\d+) e (\d+), .* inline t (\d+) m (\d+) e (\d+), frame mismatches (\d+)", t)
+    assert m and m2 and m3, t[-2000:]
+    lists, _, failed, dropped = (int(x) for x in m.groups())
+    rt, rm, re_, it, im, ie, mis = (int(x) for x in m3.groups())
+    assert lists == 0 and int(m2.group(1)) == 0 and int(m2.group(2)) == 0 and failed == 0 and dropped == 0, (m.group(0), m2.group(0))
+    assert rt > 0 and (it, im, ie) == (rt, rm, re_) and mis == rt + rm + re_, m3.group(0)
+    assert fx.totals(t)["drawn"] >= rt, (fx.totals(t), m3.group(0))
+
+
+def test_record_ahead_frame_id_mismatch_is_fatal_with_the_owner_checks(rig, monkeypatch):
+    """Ticket 5553 (W6; failing-first): in a test run whose frame jobs' owner checks are fatal (the TEST key
+    render_test_frame_jobs_jitter=1) a frame-id mismatch ends the process at once with the owner checks' exit code 0xF1
+    and its LOUD line on stderr (no crash box)."""
+    _skew(monkeypatch, "1")
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=60, render_record_ahead=1, render_test_record_ahead_always=1, render_frame_jobs=1,
+                  render_test_frame_jobs_jitter=1)
+    # cameras until the process ends (no wait for a log line: a line still queued when the process is terminated is lost)
+    t_end = time.time() + 60
+    f = 2
+    while p.alive() and time.time() < t_end:
+        rig.sec.write_camera(fx.synth_camera(frame=f, pan=float(f % 7)))
+        f += 1
+        time.sleep(1.0 / 40)
+    code = rig.finish(p, timeout=120)
+    assert code == 0xF1, (code, rig.stdout()[-2000:])
+    out = rig.stdout()
+    assert "LOUD: record ahead: frame id mismatch: the terrain list was recorded for frame" in out, out[-2000:]
+    assert "LOUD: record ahead: FATAL (the owner checks are fatal in this run); exit code 241" in out, out[-2000:]
+
+
+# (always=0 is set: C5_RENDER_TEST_KEYS's debug-layer arm adds render_test_record_ahead_always=1 to every test that does not
+# set it, and a test's own keys win; ticket 5553's GAP, 2026-12-13)
+@pytest.mark.parametrize("keys,value,why", [({"render_record_ahead": "1", "render_test_record_ahead_always": "0"}, "1",
+                                             "only with record ahead on and"),
+                                            ({"render_record_ahead": "1", "render_test_record_ahead_always": "1"}, "x",
+                                             "not a whole number")])
+def test_record_ahead_frame_skew_refused(rig, monkeypatch, keys, value, why):
+    """Negative (ticket 5553): the TEST variable is ignored, LOUD, without render_test_record_ahead_always=1 or with a value
+    that is not a whole number; nothing is mismatched then."""
+    _skew(monkeypatch, value)
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=4, **keys)
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, 20, hz=40.0)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert "LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=%s ignored: %s" % (value, why) in t, t[-2000:]
+    assert "frame id mismatch" not in t, t[-2000:]
 
 
 @pytest.mark.parametrize("keys", [{"render_record_ahead": "0"}, {"render_record_ahead": "auto", "render_frame_jobs": "0"}])
@@ -377,6 +477,252 @@ def test_record_ahead_keys_refused(rig, key, value):
     p = rig.start(seconds=1, **{key: value})
     assert rig.finish(p) == 2
     assert "result: config refused: %s=%s: " % (key, value) in rig.stdout(), rig.stdout()
+
+
+# ---- ticket 5554 (design 3 step 1): the three lists as frame jobs (render_record_ahead_jobs; SceneOptions::recordAheadJobs) ----
+# render_record_ahead_jobs=1 with two pool workers; render_test_record_ahead_always=1 (this host has no units) is a TEST key,
+# so the owner checks are fatal in every run below: an owner violation ends the process with 0xF1 (W5's "0 violations")
+
+JOBS = {"render_record_ahead": "1", "render_test_record_ahead_always": "1", "render_record_ahead_jobs": "1",
+        "render_frame_jobs": "2"}
+
+
+def _ra_totals(t):
+    m = re.search(r"record ahead totals: lists (\d+) not forked (\d+) finish failed (\d+) dropped (\d+) timed (\d+) record ms ([\d.]+) "
+                  r"exec ms ([\d.]+) driver lists (\d) terrain lists (\d+) mid lists (\d+) no prediction (\d+) mispredicted (\d+); "
+                  r"per list \(ticket 5553\) recorded t (\d+) m (\d+) e (\d+), record ms t ([\d.]+) m ([\d.]+) e ([\d.]+), "
+                  r"inline t (\d+) m (\d+) e (\d+), frame mismatches (\d+)", t)
+    assert m, t[-3000:]
+    g = [float(x) for x in m.groups()]
+    return {"lists": g[0], "failed": g[2], "dropped": g[3], "record_ms": g[5], "terrain": g[8], "mid": g[9],
+            "rec": dict(zip("tme", g[12:15])), "rec_ms": dict(zip("tme", g[15:18])), "inline": dict(zip("tme", g[18:21])),
+            "mismatch": g[21]}
+
+
+def _jobs_totals(t):
+    m = re.search(r"record ahead jobs totals: lists (\d+) \(bits T 1, M 2, E 4\); recorded by a worker t (\d+) m (\d+) e (\d+), by the "
+                  r"render thread at a join t (\d+) m (\d+) e (\d+), of those helped t (\d+) m (\d+) e (\d+); joins t (\d+) m (\d+) e (\d+), "
+                  r"join wait ms t ([\d.]+) m ([\d.]+) e ([\d.]+), max t ([\d.]+) m ([\d.]+) e ([\d.]+); job failures (\d+)", t)
+    assert m, t[-3000:]
+    g = [float(x) for x in m.groups()]
+    return {"lists": int(g[0]), "worker": dict(zip("tme", g[1:4])), "at_join": dict(zip("tme", g[4:7])),
+            "helped": dict(zip("tme", g[7:10])), "joins": dict(zip("tme", g[10:13])), "failures": g[19]}
+
+
+def _jobs_run(rig, seconds=6, last=80, **keys):
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=seconds, **dict(JOBS, **keys))
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, last, hz=40.0)
+    return p
+
+
+def test_record_ahead_jobs_hand_back_sums(rig):
+    """Ticket 5554 (W8, rows S2 / S4 of pan-coherence.md 5.20.11; failing-first): with the three lists as frame jobs on two
+    workers, each recorded list is counted once, by the render thread after its join, from what its job handed back: every
+    list recorded is counted by exactly one path (a worker, or the render thread at a join), the shared sums are the per-list
+    sums, and the relations of the render-thread arm (test_record_ahead_always_records_and_executes_every_draw) hold: every
+    list executed at its place, nothing refused, dropped, drawn inline or mismatched. A worker recorded some (W1); no owner
+    violation (fatal here) and no job failure."""
+    p = _jobs_run(rig)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert re.search(r"record ahead jobs: on: .*\(render_record_ahead_jobs=1, ticket 5554\): lists TME", t), t[-3000:]
+    ra, jb = _ra_totals(t), _jobs_totals(t)
+    assert jb["lists"] == 7 and jb["failures"] == 0, jb
+    assert ra["lists"] > 0 and ra["failed"] == 0 and ra["mismatch"] == 0, ra
+    # a frame whose terrain draw fails ends at the terrain's place (terrain lists >= lists, as in the render-thread arm's
+    # test); with the jobs its E was already forked at the record point, so the guard joins and drops it: one each
+    assert ra["dropped"] == ra["terrain"] - ra["lists"] and ra["mid"] == ra["lists"], ra
+    assert (ra["rec"]["t"], ra["rec"]["m"], ra["rec"]["e"]) == (ra["terrain"], ra["mid"], ra["lists"] + ra["dropped"]), ra
+    assert ra["inline"] == {"t": 0, "m": 0, "e": 0}, ra
+    for k in "tme":
+        assert jb["worker"][k] + jb["at_join"][k] == ra["rec"][k], (k, jb, ra)   # each counted once, by one path
+        assert jb["helped"][k] <= jb["at_join"][k] and jb["joins"][k] >= ra["rec"][k], (k, jb, ra)
+    assert sum(jb["worker"].values()) > 0, jb   # W1: a worker recorded
+    # the shared sums are the hand-backs' sums (each printed to 0.1 ms)
+    assert abs(ra["record_ms"] - sum(ra["rec_ms"].values())) <= 0.25, ra
+    rows = [dict((k, float(v)) for k, v in re.findall(r"(\w+)=(-?[\d.]+)", ln.split("record ahead jobs 1s: ", 1)[1].split(" | ")[0]))
+            for ln in t.splitlines() if "record ahead jobs 1s: " in ln]
+    assert rows, t[-3000:]
+    for k in ("t_wk", "t_join", "t_help", "t_wait_ms_mean", "t_wait_ms_max", "m_wk", "e_wait_ms_max"):
+        assert all(k in r for r in rows), (k, rows[:1])
+    # (the last part second is in no 1 s line)
+    per_s = sum(r["t_wk"] + r["m_wk"] + r["e_wk"] + r["t_join"] + r["m_join"] + r["e_join"] for r in rows)
+    assert 0 < per_s <= ra["rec"]["t"] + ra["rec"]["m"] + ra["rec"]["e"], (per_s, ra)
+    s, line = fx.summary(rig.stdout())
+    assert s["exceptions"] == 0, line
+
+
+def test_record_ahead_jobs_log_lines_after_the_join_in_order(rig, monkeypatch):
+    """Ticket 5554 (W8; failing-first): a job's log lines reach the log after its join, in their order. The TEST variable
+    C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG=1 makes each recording write three numbered lines (and say its thread) and the render
+    thread one line at each list's join before the job's lines are written: every job's three lines follow its own join
+    line at once, in order, and the lists' blocks of a frame come in their places' order (T, M, E). Without the collector a
+    worker's lines would come before its join line."""
+    monkeypatch.setenv("C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG", "1")
+    p = _jobs_run(rig, seconds=5, last=40)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert "LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG=1: " in t, t[-2000:]
+    seq = [ln.split("record ahead TEST: ", 1)[1] for ln in t.splitlines() if "record ahead TEST: list " in ln]
+    assert len(seq) >= 4 * 3 * 5, seq[:20]
+    i, blocks, workers = 0, [], 0
+    while i < len(seq):
+        m = re.match(r"list ([tme]) frame (\d+) joined \((.*)\)$", seq[i])
+        assert m, ("a job's line before its join line", seq[max(0, i - 4):i + 4])
+        lst, fr = m.group(1), m.group(2)
+        for k in range(3):
+            assert i + 1 + k < len(seq), seq[i:]
+            m2 = re.match(r"list ([tme]) frame (\d+) line (\d) on (a worker|the render thread)$", seq[i + 1 + k])
+            assert m2 and (m2.group(1), m2.group(2), int(m2.group(3))) == (lst, fr, k), (seq[i:i + 4])
+            workers += m2.group(4) == "a worker"
+        blocks.append((int(fr), lst))
+        i += 4
+    # every draw records all three (no units here, nothing refused): the joins come T, M, E in each draw, frames in order
+    # (a draw whose terrain draw failed ends at T's place: its E is joined by the end guard, "te")
+    assert all(f1 <= f2 for (f1, _), (f2, _) in zip(blocks, blocks[1:])), blocks[:12]
+    per = {}
+    for fr, lst in blocks:
+        per[fr] = per.get(fr, "") + lst
+    assert all(v in ("tme", "te") for v in per.values()), sorted(per.items())[:12]
+    assert sum(v == "tme" for v in per.values()) > 0, sorted(per.items())[:12]
+    assert workers > 0, blocks[:12]   # some lines were made on a worker and still came after the join
+
+
+@pytest.mark.parametrize("lists,reported", [("t", "the terrain"), ("me", "the arc to the trees"), ("tme", "the terrain"),
+                                            ("e", "the cloud planes and the path")])
+def test_record_ahead_jobs_throw_surfaces_at_the_join(rig, monkeypatch, lists, reported):
+    """Ticket 5554 (W7; failing-first): a recording that throws in its job ends the draw with the exception at that list's
+    join, as it would have inline: the renderer FAILED (EXCEPTION) with the list's text, once. With several, the lowest-placed
+    list's is reported (T before M before E; their joins come in that order), the others written by the end guard."""
+    monkeypatch.setenv("C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW", lists)
+    p = _jobs_run(rig, seconds=5, last=12)
+    rig.wait_log(r"LOUD: renderer FAILED \(EXCEPTION\)")
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert "LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW=%s: " % lists in t, t[-2000:]
+    assert re.search(r"C\+\+ exception: ticket 5554: the recording of %s \(frame job\) threw: LOUD: frame jobs: job record ahead [TME] "
+                     r"threw: record ahead TEST throw in the recording of %s " % (reported, reported), t), t[-3000:]
+    s, line = fx.summary(rig.stdout())
+    assert s["state"] == "FAILED" and s["exceptions"] == 1, line
+    if lists == "tme":   # E was forked at the record point too: its failure is written by the end guard, not reported
+        assert re.search(r"LOUD: frame jobs: job record ahead E threw: record ahead TEST throw in the recording of the cloud", t), t[-3000:]
+
+
+@pytest.mark.parametrize("jobs,dropped", [("1", 1), ("0", 0)])
+def test_record_ahead_jobs_end_guard_counts_dropped(rig, monkeypatch, jobs, dropped):
+    """Ticket 5554 (W6; failing-first): the end guard joins every job before anything is released and counts each list it
+    releases unexecuted as dropped. T's recording throws: with the jobs, E was already forked at the record point and made
+    its list, so the guard joins it and drops it (1); on the render thread T throws at the record point before E is recorded
+    (0)."""
+    monkeypatch.setenv("C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW", "t")
+    p = _jobs_run(rig, seconds=5, last=12, render_record_ahead_jobs=jobs)
+    rig.wait_log(r"LOUD: renderer FAILED \(EXCEPTION\)")
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    if dropped == 0 and "record ahead totals:" not in t:
+        return   # nothing recorded (T threw at the record point) and record ahead off after the failure: no totals line
+    ra = _ra_totals(t)
+    assert ra["dropped"] == dropped and ra["rec"]["e"] == dropped and ra["lists"] == 0, ra
+
+
+def test_record_ahead_jobs_test_lists_key(rig):
+    """Ticket 5554 (TEST key render_test_record_ahead_jobs_lists = 4: E alone is a job): T and M are recorded on the render
+    thread (no path counted for them), E by its job; every list still executed at its place."""
+    p = _jobs_run(rig, seconds=5, last=40, render_test_record_ahead_jobs_lists="4")
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert re.search(r"record ahead jobs: on: .*: lists E; .*TEST KEY render_test_record_ahead_jobs_lists", t), t[-3000:]
+    ra, jb = _ra_totals(t), _jobs_totals(t)
+    assert jb["lists"] == 4 and ra["rec"]["t"] > 0 and ra["rec"]["m"] > 0 and ra["failed"] == 0 and ra["dropped"] == 0, (ra, jb)
+    assert jb["worker"]["t"] + jb["at_join"]["t"] + jb["worker"]["m"] + jb["at_join"]["m"] == 0, jb
+    assert jb["worker"]["e"] + jb["at_join"]["e"] == ra["rec"]["e"] > 0, (ra, jb)
+
+
+@pytest.mark.parametrize("keys,why", [({"render_record_ahead_jobs": "auto"}, "auto is off until the default's A/B"),
+                                      ({}, "auto is off until the default's A/B"),   # absent = auto
+                                      ({"render_record_ahead_jobs": "0"}, "render_record_ahead_jobs=0"),
+                                      ({"render_record_ahead": "0", "render_record_ahead_jobs": "1"}, "record ahead is off"),
+                                      ({"render_record_ahead": "1", "render_record_ahead_jobs": "1", "render_frame_jobs": "0"},
+                                       "no frame-jobs worker")])
+def test_record_ahead_jobs_off(rig, keys, why):
+    """Ticket 5554 (W9; no default change): auto (and absent) is off in this ticket; off with 0, without record ahead, and
+    without a pool worker; each says why, and no list's job is forked."""
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    # absent: None leaves the key out of the config even when the suite's arm adds it (renderfx.Rig.config); a skip would
+    # count as a failed run (COMMON 9)
+    p = rig.start(seconds=3, **(keys or {"render_record_ahead_jobs": None}))
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, 20, hz=40.0)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    t = rig.text()
+    assert re.search(r"record ahead jobs: off \(render_record_ahead_jobs=%s, ticket 5554\): lists -; .*: %s" %
+                     (keys.get("render_record_ahead_jobs", "auto"), re.escape(why)), t), t[-3000:]
+    assert "record ahead jobs 1s:" not in t and "record ahead jobs totals:" not in t, t[-2000:]
+
+
+@pytest.mark.parametrize("key,value", [("render_record_ahead_jobs", "2"), ("render_record_ahead_jobs", "on"),
+                                       ("render_record_ahead_jobs", "Auto"), ("render_test_record_ahead_jobs_lists", "0"),
+                                       ("render_test_record_ahead_jobs_lists", "8"), ("render_test_record_ahead_jobs_lists", "tm")])
+def test_record_ahead_jobs_keys_refused(rig, key, value):
+    """Negative (ticket 5554): render_record_ahead_jobs takes auto, 0 or 1; the TEST key 1..7; anything else refuses the
+    configuration (exit 2, the host's result line names the key)."""
+    p = rig.start(seconds=1, **{key: value})
+    assert rig.finish(p) == 2
+    assert "result: config refused: %s=%s: " % (key, value) in rig.stdout(), rig.stdout()
+
+
+def _scene_function(src, head):
+    """The body of one Scene member in srv_render_scene.cpp, its // comments removed."""
+    i = src.index(head)
+    j = src.index("\n}\n", i)
+    return "\n".join(ln.split("//", 1)[0] for ln in src[i:j].splitlines())
+
+
+def test_record_ahead_keeps_the_recorded_redraw_request():
+    """Ticket 5560: with record ahead on, the arc (growing) and the path (destination ring turning) are recorded inside
+    recordAhead and set m_dirty there for the next frame; Scene::draw must clear its own request before that record point,
+    never after it, or a still camera stops drawing them (pan-coherence.md 5.20.10). A source-order check: render_host_test
+    has no arc or path to grow (no ArrowSettings.xml, no spawn record), so the drawn-frame rate is checked live."""
+    src = (REPO / "server" / "src" / "render" / "srv_render_scene.cpp").read_text(encoding="utf-8")
+    draw = _scene_function(src, "c5r::Status Scene::draw(")
+    rec = draw.index("recordAhead(rtv, dsv, w, h, f, cam, op);")
+    clears = [m.start() for m in re.finditer(r"\bm_dirty\s*=\s*false\s*;", draw)]
+    assert clears, "Scene::draw no longer clears m_dirty"
+    assert all(c < rec for c in clears), "m_dirty cleared after the record point: the recorded stages' request is lost"
+    # ticket 5553: M's record point (after the terrain's place) is after the clear as well
+    mid = draw.index("recordMiddle(op);")
+    assert all(c < mid for c in clears), "m_dirty cleared after M's record point"
+    # ticket 5553 (row S1 of pan-coherence.md 5.20.10, by value): the arc and the path hand their request back and write no
+    # m_dirty themselves; the render thread sets it inline at once, and for a recorded list at its place (executed,
+    # mismatched), when it is dropped, or when FinishCommandList refused it
+    for head in ("bool Scene::arcDraw(", "bool Scene::pathDraw("):
+        assert not re.search(r"\bm_dirty\b", _scene_function(src, head)), head
+    assert re.search(r"if\(arcDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", draw), "the inline arc's request is not set"
+    assert re.search(r"if\(pathDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", _scene_function(src, "void Scene::drawEnd(")), "path"
+    assert re.search(r"l\.redraw\s*=\s*arcDraw\(", _scene_function(src, "void Scene::recordMiddle("))
+    assert re.search(r"l\.redraw\s*=\s*pathDraw\(", _scene_function(src, "void Scene::recordDrawEnd("))
+    for head in ("bool Scene::raTake(", "void Scene::raDrop(", "void Scene::raCommit("):   # ticket 5554: raCommit, not raFinish
+        assert re.search(r"if\(l\.redraw\)\s*(//[^\n]*)?\s*m_dirty\s*=\s*true\s*;", src[src.index(head):src.index("\n}\n", src.index(head))]), head
+    # and the recordings never clear it
+    for head in ("void Scene::recordAhead(", "bool Scene::recordTerrain(", "void Scene::recordMiddle(", "void Scene::recordDrawEnd("):
+        assert not re.search(r"\bm_dirty\s*=\s*false\s*;", _scene_function(src, head)), head
+    # ticket 5554 (W8, rows S1 / S2 / S4): a recording (a frame job from its fork to its join) never writes the shared sums,
+    # the last error, the redraw request or the record ticks; raCommit and raJoin (the render thread) do
+    for head in ("bool Scene::raFinish(", "void Scene::raTestBody(", "void Scene::recordMiddle(", "void Scene::recordDrawEnd("):
+        body = _scene_function(src, head)
+        for name in ("m_rac", "m_raLastErr", "m_dirty", "m_raRecordTicks"):
+            assert not re.search(r"\b%s\b" % name, body), (head, name)
+    t_job = _scene_function(src, "bool Scene::recordTerrain(")
+    t_job = t_job[t_job.index("raRun("):]
+    for name in ("m_rac", "m_raLastErr", "m_dirty", "m_raRecordTicks"):
+        assert not re.search(r"\b%s\b" % name, t_job), ("recordTerrain's job", name)
+    commit = _scene_function(src, "void Scene::raCommit(")
+    for name in ("m_rac.listRecorded", "m_rac.finishFailed", "m_raLastErr", "raRecorded("):
+        assert name in commit, name
 
 
 @pytest.mark.parametrize("value", ["0", "join", "all"])

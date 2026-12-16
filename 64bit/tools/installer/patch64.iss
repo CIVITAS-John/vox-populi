@@ -132,6 +132,10 @@ var
   ChecksPage: TOutputMsgMemoWizardPage;
   TestMode: Boolean;
   ActionParam: String;
+  { ticket 5456 (fork #74): the folder of the Start-menu entry "make a bug report" (StartMenuPut): the player's
+    per-user Programs folder (Inno's userprograms constant); in test mode /P64STARTMENU=<folder>, '' (none given) = no
+    entry is made or removed, so that a test never touches the real Start menu }
+  StartMenuDir: String;
   { what the checks found }
   Found: Boolean;
   FoundCpDir, FoundRelease, FoundVariant: String;
@@ -143,6 +147,10 @@ var
     ('' = none) and the page that shows it (install only; Next goes on, Cancel stops) }
   VpuiWarn, VpuiFix: String;
   VpuiPage: TOutputMsgMemoWizardPage;
+  { ticket 5493 (fork #81): Vox Populi's data files are not those of the release its DLL belongs to (development data
+    that carries a release's DLL): the warning ('' = none) and its page (install only; Next goes on, Cancel stops) }
+  VpDataWarn, VpDataFix: String;
+  VpDataPage: TOutputMsgMemoWizardPage;
   { ticket 5084 (fork #24): Windows on ARM (ArmOn: native ARM64, or /P64ARCH=arm64 in test mode), and its page (right
     after the welcome; Next goes on, Cancel stops) }
   ArmOn: Boolean;
@@ -243,7 +251,8 @@ end;
 { ticket 0861: the diagnostic report on demand (vp64helper report), for a problem that is not a failure }
 function DiagReportText: String;
 begin
-  Result := 'For a problem without an error report (the map draws wrong, the game stutters): close the game, then double-click vp64helper.exe in ' + CpDir + ' and answer Yes (or run "vp64helper.exe report" there). It writes a diagnostic report, a folder and the same files in one zip, under ' + AddBackslash(MyGames) + 'VP64\reports; attach the zip to your report.';
+  { ticket 5456: the bug report zip (it was the diagnostic report of ticket 0861) }
+  Result := 'To report a problem (the map draws wrong, the game stutters, it crashed): close the game, then start "Vox Populi 64-bit patch - make a bug report" from the Start menu (or double-click vp64helper.exe in ' + CpDir + ') and answer Yes. It packs the patch''s logs, the newest saves and the game''s logs into one zip under ' + AddBackslash(MyGames) + 'VP64\reports; look it over, then attach it to your report.';
 end;
 
 { The row of the version table for a hash: 'release|major|link', or ''. }
@@ -942,6 +951,93 @@ begin
     Report.Add('WARNING: ' + VpuiWarn + ' ' + VpuiFix + ' (The next page asks whether to go on.)');
 end;
 
+{ ticket 5493: the .modinfo files directly in Dir, as "path|sha256" lines }
+procedure VpDataModinfo(const Dir: String; Found: TStringList);
+var
+  F: TFindRec;
+begin
+  if FindFirst(AddBackslash(Dir) + '*.modinfo', F) then
+  try
+    repeat
+      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        Found.Add(AddBackslash(Dir) + F.Name + '|' + Sha(AddBackslash(Dir) + F.Name));
+    until not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+end;
+
+{ ticket 5493 (fork #81): Vox Populi commits its 32-bit DLL only at a release, so its development data between two
+  releases carry the last release's DLL: the DLL's hash alone takes them for that release, and a game saved on the
+  release's data does not load on them. The version table's sixth column (the row's fourth field here) names the release's .modinfo files of (1) and
+  (2) by SHA-256 (tools/installer/vp_releases.py); every .modinfo file directly in CpDir and in its sibling "(2) ..."
+  folders must be one of them. Read only: one report line, and VpDataWarn when one is not (a warning, never a
+  refusal). Row: the version table's row of the DLL ('' = none). }
+procedure VpDataCheck(Report: TStringList; const Row: String);
+var
+  Want, Rel, Bad: String;
+  Found: TStringList;
+  F: TFindRec;
+  Parent: String;
+  I, NBad: Integer;
+begin
+  VpDataWarn := '';
+  VpDataFix := '';
+  Want := RowField(Row, 3);   { the row without its hash: release|major|link|modinfo }
+  if (Row = '') or (Want = '') or (Want = '-') then
+  begin
+    Report.Add('Vox Populi''s data files: not checked (this installer has no reference for the files of your Vox Populi).');
+    Exit;
+  end;
+  Rel := ReleaseVersion(RowField(Row, 0));
+  Found := TStringList.Create;
+  try
+    VpDataModinfo(CpDir, Found);
+    Parent := ExtractFileDir(RemoveBackslashUnlessRoot(CpDir));
+    if FindFirst(AddBackslash(Parent) + '(2) *', F) then
+    try
+      repeat
+        if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          VpDataModinfo(AddBackslash(Parent) + F.Name, Found);
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
+    if Found.Count = 0 then
+    begin
+      Report.Add('Vox Populi''s data files: not checked (no .modinfo file in ' + CpDir + ').');
+      Exit;
+    end;
+    Bad := '';
+    NBad := 0;
+    for I := 0 to Found.Count - 1 do
+      if Pos(RowField(Found[I], 1), Want) = 0 then
+      begin
+        if Bad <> '' then
+          Bad := Bad + ' and ';
+        Bad := Bad + RowField(Found[I], 0);
+        NBad := NBad + 1;
+      end;
+    if NBad = 0 then
+    begin
+      Report.Add('Vox Populi''s data files: those of the Vox Populi ' + Rel + ' release (' + IntToStr(Found.Count) + ' .modinfo files checked).');
+      Exit;
+    end;
+    if NBad = 1 then
+      Bad := Bad + ' is'
+    else
+      Bad := Bad + ' are';
+    VpDataWarn := 'Vox Populi''s data files are not those of the Vox Populi ' + Rel + ' release: ' + Bad + ' not the release''s, although Vox Populi''s DLL is. This is development data, not a release (for example Vox Populi''s files taken from its source repository between two releases), or files changed by hand. A game saved with the release''s files may not load with these files, and a game saved with these files may not load with the release''s, with or without this patch.';
+    VpDataFix := 'To play the Vox Populi ' + Rel + ' release, install it from ' + RowField(Row, 2) + ' (its own installer puts the release''s files in place), then run this installer again. To keep these files, go on: the patch runs them with the game DLL of Vox Populi ' + Rel + ', as Vox Populi''s own DLL here does. This installer does not change them.';
+  finally
+    Found.Free;
+  end;
+  if WizardSilent then
+    Report.Add('WARNING: ' + VpDataWarn + ' ' + VpDataFix + ' (Silent install: installed anyway.)')
+  else
+    Report.Add('WARNING: ' + VpDataWarn + ' ' + VpDataFix + ' (The next page asks whether to go on.)');
+end;
+
 { ticket 0872: the configurations that write the patch's settings into config.ini (vp64helper on: i2 and i3) }
 function ConfigWritesConfigIni: Boolean;
 begin
@@ -1089,7 +1185,7 @@ var
 begin
   Result := '';
   LinkOut := '';
-  VpForm := ''; CpDir := ''; VpHash := ''; Variant := ''; VpSeen := ''; GreyWarn := ''; VpuiWarn := ''; VpuiFix := '';
+  VpForm := ''; CpDir := ''; VpHash := ''; Variant := ''; VpSeen := ''; GreyWarn := ''; VpuiWarn := ''; VpuiFix := ''; VpDataWarn := ''; VpDataFix := '';
   OtherForm := ''; OtherCp := ''; MovedFrom := '';
   VpFixApplies := False;
   { 4.2: the game must not run (install and remove) }
@@ -1295,6 +1391,8 @@ begin
     Exit;
   end;
   Report.Add('Vox Populi {#P64VPVersion}: ' + VariantName(Variant) + ' of the patch fits it.');
+  { ticket 5493: Vox Populi's data files are the release's (by its .modinfo files): a warning, never a refusal }
+  VpDataCheck(Report, VersionRow(VpHash));
   { ticket 5096: Vox Populi's interface files for this Vox Populi: a warning, never a refusal }
   VpuiCheck(Report);
   { ticket 0638 (D225): Vox Populi's own Lua fixes apply when its DLL is one the fix table names }
@@ -2092,6 +2190,11 @@ begin
     Log('refused: test mode (/P64TEST=1) needs /DIR, /GAMEDIR and /P64PROCROOT: it never uses the real Documents or game');
     Exit;
   end;
+  { ticket 5456: the Start-menu entry's folder (test mode: only the one the test names) }
+  if TestMode then
+    StartMenuDir := ExpandConstant('{param:P64STARTMENU|}')
+  else
+    StartMenuDir := ExpandConstant('{userprograms}');
   { one-off 9081: a silent run takes its choices from /P64OPT only (none = the release's option set alone) }
   if WizardSilent then
   begin
@@ -2187,6 +2290,12 @@ begin
     'They are older than your Vox Populi, or missing.',
     'Click Next to install the patch anyway, or Cancel to stop here: nothing has been changed yet.', '');
 
+  { ticket 5493: right after the checks, shown only when Vox Populi's data files are not those of the release its DLL
+    belongs to (VpDataFill; ShouldSkipPage) }
+  VpDataPage := CreateOutputMsgMemoPage(ChecksPage.ID, 'Vox Populi''s data files',
+    'They are not those of a Vox Populi release.',
+    'Click Next to install the patch anyway, or Cancel to stop here: nothing has been changed yet.', '');
+
   { one-off 9081: the options page, between the game folder and the checks (made after the checks page, both after the
     game folder page, so that it comes first) }
   OptionsPageCreate(GameDirPage.ID);
@@ -2250,6 +2359,8 @@ begin
       Details := Details + GreyWorldText + #13#10#13#10;   { ticket 0872 (K15) }
     if VpuiWarn <> '' then
       Details := Details + 'WARNING: ' + VpuiWarn + #13#10#13#10 + VpuiFix + #13#10#13#10;   { ticket 5096 }
+    if VpDataWarn <> '' then
+      Details := Details + 'WARNING: ' + VpDataWarn + #13#10#13#10 + VpDataFix + #13#10#13#10;   { ticket 5493 }
     Details := Details +
       'The install record and the backups are in ' + AddBackslash(MyGames) + 'VP64\install.';
   end;
@@ -2364,6 +2475,43 @@ begin
   SaveStringToFile(OutFile, Out_, False);
 end;
 
+{ ticket 5493: the page on Vox Populi's data files, as VpuiFill; logged when the wizard is shown }
+function VpDataPageText: String;
+begin
+  Result := VpDataWarn + #13#10#13#10 + VpDataFix;
+end;
+
+procedure VpDataFill;
+begin
+  VpDataPage.RichEditViewer.Lines.Text := VpDataPageText;
+  if not WizardSilent then
+    Log('vpdata: page shown: ' + VpDataWarn + ' ' + VpDataFix);
+end;
+
+{ ticket 5493, test mode only (/P64TEST=1 /P64VPDATAPAGETEST=<file>, at PrepareToInstall of a silent run): as
+  VpuiPageSelfTest, for the page on Vox Populi's data files }
+procedure VpDataPageSelfTest(const OutFile: String);
+var
+  Out_: String;
+  Lines: TStringList;
+  I: Integer;
+begin
+  Out_ := 'skip|' + IntToStr(Ord(IsRemove or (VpDataWarn = ''))) + #13#10;
+  if VpDataWarn <> '' then
+  begin
+    VpDataFill;
+    Lines := TStringList.Create;
+    try
+      Lines.Text := VpDataPageText + #13#10#13#10 + VpDataPage.SubCaptionLabel.Caption;
+      for I := 0 to Lines.Count - 1 do
+        Out_ := Out_ + 'text|' + Lines[I] + #13#10;
+    finally
+      Lines.Free;
+    end;
+  end;
+  SaveStringToFile(OutFile, Out_, False);
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   Report: TStringList;
@@ -2395,6 +2543,8 @@ begin
     VpFormFill   { ticket 0955 }
   else if CurPageID = VpuiPage.ID then
     VpuiFill     { ticket 5096 }
+  else if CurPageID = VpDataPage.ID then
+    VpDataFill   { ticket 5493 }
   else if CurPageID = OptPage.ID then
   begin
     { one-off 9081: the values for the My Games folder chosen (again when it changed) }
@@ -2437,6 +2587,8 @@ begin
     page) found them older than the Vox Populi found, or missing }
   if PageID = VpuiPage.ID then
     Result := IsRemove or (VpuiWarn = '');
+  if PageID = VpDataPage.ID then
+    Result := IsRemove or (VpDataWarn = '');
   { ticket 5084: Windows on ARM, only there (on install and on remove: it is the first page after the welcome) }
   if PageID = ArmPage.ID then
     Result := not ArmOn;
@@ -2552,6 +2704,8 @@ begin
     Log('action: install, variant ' + Variant + ', configuration {#P64Config}, into ' + CpDir);
   if TestMode and (ExpandConstant('{param:P64VPUIPAGETEST|}') <> '') then
     VpuiPageSelfTest(ExpandConstant('{param:P64VPUIPAGETEST|}'));   { ticket 5096 }
+  if TestMode and (ExpandConstant('{param:P64VPDATAPAGETEST|}') <> '') then
+    VpDataPageSelfTest(ExpandConstant('{param:P64VPDATAPAGETEST|}'));   { ticket 5493 }
 end;
 
 function P64ShouldExtract(const V: String): Boolean;
@@ -2593,6 +2747,52 @@ begin
     Msg := 'the payload of ' + V + ' is empty';
 end;
 
+{ ticket 5456 (fork #74): the Start-menu entry "Vox Populi 64-bit patch - make a bug report", per user (no
+  administrator rights), runs the installed helper's `bundle --ask` with the My Games folder of this install named
+  explicitly. Made after every successful install (an update makes it again, over the old one); removed by every
+  successful removal, and after a failed install whose patch folder no longer holds the helper. A failure here is one
+  log line: the install or removal stands. Only this one file name is ever made or deleted. }
+function StartMenuLink: String;
+begin
+  Result := '';
+  if StartMenuDir <> '' then
+    Result := AddBackslash(StartMenuDir) + 'Vox Populi 64-bit patch - make a bug report.lnk';
+end;
+
+procedure StartMenuPut(const MG, Cp: String);
+var
+  Link, Made: String;
+begin
+  Link := StartMenuLink;
+  if Link = '' then
+  begin
+    Log('start menu: no entry (test mode without /P64STARTMENU)');
+    Exit;
+  end;
+  try
+    ForceDirectories(StartMenuDir);
+    Made := CreateShellLink(Link, 'Packs the patch''s logs, the newest saves and the game''s logs into one zip for a bug report',
+      AddBackslash(Cp) + 'vp64helper.exe', 'bundle --ask --config "' + AddBackslash(MG) + 'config.ini"', Cp, '', 0,
+      SW_SHOWNORMAL);
+    Log('start menu: entry made: ' + Made);
+  except
+    Log('WARNING: start menu: the entry ' + Link + ' could not be made: ' + GetExceptionMessage);
+  end;
+end;
+
+procedure StartMenuDrop;
+var
+  Link: String;
+begin
+  Link := StartMenuLink;
+  if (Link = '') or not FileExists(Link) then
+    Exit;
+  if DeleteFile(Link) then
+    Log('start menu: entry removed: ' + Link)
+  else
+    Log('WARNING: start menu: the entry ' + Link + ' could not be deleted');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Err, Payload: String;
@@ -2615,6 +2815,7 @@ begin
     else
     begin
       Log('removed: ' + FoundRelease + ' from ' + FoundCpDir);
+      StartMenuDrop;   { ticket 5456 }
       if RemoveLogsBox.Checked then
         RememberForget;   { ticket 5161 }
     end;
@@ -2646,10 +2847,13 @@ begin
     begin
       P64Exit := ExitInstallFailed;
       FailText := 'The install failed and was undone: ' + Err;
+      if not FileExists(AddBackslash(CpDir) + 'vp64helper.exe') then
+        StartMenuDrop;   { ticket 5456: an update that removed the old patch first, then failed }
     end
     else
     begin
       Log('installed: {#P64Release}, ' + Variant + ', {#P64Config}, into ' + CpDir);
+      StartMenuPut(MyGames, CpDir);   { ticket 5456 }
       if P64VpFixSummary <> '' then
         Log('vpfix: ' + P64VpFixSummary);
       RememberSave;   { ticket 5161 }

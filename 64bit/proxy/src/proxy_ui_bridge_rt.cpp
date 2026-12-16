@@ -28,8 +28,8 @@
 //     2026-11-22; it was VP64Options.ini [Renderer] UiDrawListGrowth, default 1): its frame hook is the bridge's drain (installed alone when ui_bridge=0), and its
 //     failure is reported here as the D119 report with the non-fatal stage "uidraw" and the helper's popup, once per
 //     session, on the game-core thread (never on the main thread inside a Lua listener); the game goes on.
-//     Interim form (MC 2026-11-17, #0487 thread): the report is built from ProxyIniSettings(); a shared
-//     ProxyRtInt::ReportNonFatal in proxy_rt.cpp (the same Input as ReportFailure) replaces it after epic 0437 merges.
+//     The report's Input is built here from ProxyIniSettings(); its writing, the popup and the log lines are the shared
+//     ProxyReport::ReportNonFatal (proxy_report.h, ticket 5414; it was an inline tail here and in the four route S parts).
 //   - ticket 5200 (epic 0377, R2): with the composite's test switch minimap_probe (shell_composite.ini beside this DLL, or
 //     VPSHELL_MINIMAP_PROBE) not 0, the bridge's minimap listener and the hook that writes each
 //     MinimapTextureBroadcastEvent into the main section's VPShellMinimap block (shell_shared.h) for the composite's
@@ -544,20 +544,9 @@ void WriteUiDrawReport()
 	}
 	else
 		in.modsWhy = "the Documents folder could not be found";
-	std::wstring root, dir;
-	std::vector<std::string> lines;
-	if (!ProxyReport::Root(&root))
-		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
-	else
-		ProxyReport::Write(in, root, &dir, &lines);
-	for (size_t i = 0; i < lines.size(); ++i) ProxyRtInt::Log("uidraw: %s", lines[i].c_str());
-	if (dir.empty()) dir = root;
-	std::string helperLine;
-	const bool started = ProxySession::StartHelper(ProxySession::Widen(s.proxyDir), L"popup", dir,
-	                                               s.iniFound ? ProxySession::Widen(s.iniPath) : std::wstring(),
-	                                               &helperLine);
-	ProxyRtInt::Log("uidraw: %s%s; the game goes on (non-fatal)", started ? "" : "FAILED: ",
-	                ProxyReport::Scrub(helperLine).c_str());
+	// Ticket 5414: the shared tail (proxy_report.h ReportNonFatal); the lines are the inline form's, no flush (as before).
+	const ProxyReport::NonFatalSink sink = {"uidraw", "FAILED: ", LogLine, NULL, NULL};
+	ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);
 }
 
 void Init()

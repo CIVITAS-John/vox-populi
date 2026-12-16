@@ -1580,3 +1580,97 @@ tests that read `stages.instance`. Patch a stage through the driver's module (`d
 of `test_tier_linkwrap.py`, `test_tier_parallel.py`, `test_tier_build.py` and `test_tier_sweep.py` sleep fixed real
 times to make jobs overlap or take long, and `test_tier_suites.py` relies on real timeouts; none is known to have
 failed. If one turns flaky under load, the same rule applies: an injected clock or an event, not a longer sleep.
+
+## 32. The pacing stage: camera-move pacing in the intermediate tier (ticket 5533, epic 0686 C3, D241 P9, 2026-12-12)
+
+Written 2026-12-12 by w3-0686 (account B, branch `task-5533-pacing-gate`). The standing pacing gate of the frame-pacing
+epic (architect-2026-11-22-frame-pacing-epic.md, P9): before it, no take of a release measured camera moves; 5522
+measured the product-to-stock gap by hand (research/08-performance/auto-cycle-pan-cost.md 14) `[C]`.
+
+**Where.** `tools/release/tiers/plans.py`: `('pacing', '-', '5533')` in `INTERMEDIATE`, after `sweep` and before
+`flash` (so flash stays second-last, as its test wants); `HOLDS['pacing'] = {}` (its game runs on the laptop, like
+flash); `INTERMEDIATE_MINUTES['pacing'] = 12` (`[L]` the check run's 10.3 min, 32.1, plus the installer build). Not in the hotfix plan; not in the 43-civ plan (dropped with
+`M43_COLUMN_I_WHY`, said and reported). Module `tools/release/tiers/stages/pacing.py`, DEPENDS build and pack, so the
+parallel driver starts it after the suites barrier. (Ticket 5533 first named `take_release.py`'s stage list; that file
+has only the candidate and validated plans, so the MC moved the touch to `plans.py`, lead-0686 #41985, MC #41993.)
+
+**What it runs** `[C]`: (1) the take's TEST installer, the tier hi_journey's `build_installer` into
+`<work>/pacing/installer`; (2) ONE headed quiet `tb.py` job on the laptop (`TB_GRANT` from the environment, MC-B's grant):
+`perf/evidence/0686/c1/job5522.py --instance tb1-551 --save C5522-LARGE-T200 --order h --cycles 16 --csv
+--pass-long-ms 8 --jump`, 5522's h arm exactly (the installer laid silently with its defaults, the player's state the
+take's own `<work>/inputs/player-x86` DLL, the Large save = kit save `HI-KIT-MEDIEVAL-LARGE-55-T200` of
+`tools/hi/kit/kit-55.json`, shipped by its exact path and checked by SHA-256 `699e9bde...` before the submit, 90 s still,
+16 auto pans each with a drag of the same vector, the far jump, stop, removal, every file back by hash); TEST ONLY on the
+take: `lockstep_csv=1` and `render_pass_long_ms=8`, part of the ids' method; (3) wait with the stop file checked between
+(a job still queued after 90 min is cancelled: BLOCKED; a running headed job is never cancelled, runbook 4.15's trap);
+(4) fetch into `<work>/pacing/<job>`; (5) `perf/pacing/pan_gate.judge_job`: the six `pacing.*` ids
+(`perf/pacing/pan_read.py`, standard library, under `-I`; metrics-ledger.md 9), the verdict, `<work>/pacing/judge/
+report.md` and `pan.json`, and ONE c5-run/1 record under `<work>/pacing/ledger` (machine `laptop`, configuration `inc2`,
+grade B, the six scalars, binaries installer, x64 DLL, server, proxy, compositor; `pan.json`, the arm's `render.log`,
+`shell_composite.log`, `meas0904.json`, `jump5522.json` and `result5522.json` in the folder).
+
+**Pass rule** `[C]` (lead-0686 #41869; MC on 5533 v4): report-only until the owner sets the limits (the epic's section 8
+item 2). FAILS only on (a) a freeze over 50 ms (`pacing.freezes_over_50ms_moving@1` > 0) or (b) F5 below 1.000
+(`pacing.lockstep_exact_moving_pct@1` < 100), and (c) when it cannot judge (D118, as flash): submit refused, not started
+within the bound, job not `done` or exit not 0, the installer, player DLL, save, native bin or assets missing or the save
+not the expected one (before any job), the arm folder or a file the ids need missing or unreadable, no lockstep record,
+fewer than 20 pans (5522: 28 on this save), the hook's clock not aligned, the record not written. Every report shows the
+values beside 5522's stock and 0.1b8h1 launches (`perf/pacing/reference-5522.json`, n = 6 an arm, laptop, 2026-12-12):
+another set, an indication, not grade A. **Limits:** `C5_RELEASE_PACING_LIMITS` names a JSON `{"gate": bool, "limits":
+{"<id>@<v>": {"max"|"min"|"max_ratio_to_stock"|"min_ratio_to_stock": x}}}`; each limit is reported met or not (ratios
+against the reference's stock mean); it fails the stage only with `"gate": true` (the owner's word). None exists today.
+**Skipped, not failed:** the hotfix tier, a take of more than 22 majors, a VP release other than 5.5.1 (the reference and
+the laptop copy are 5.5.1).
+
+**Minutes**: 10.3 measured outside a take (32.1: the launch 8.0, submit 43 s, fetch and read under a minute) `[L]`, plus
+the take's test installer build `[I]`; the plan says 12. Beside the workstation stages, so about 0 on the wall clock while
+the laptop is free; if flash holds the laptop first (55 min), the 90 min queue bound covers it.
+
+**Outside a take** (the check run): `python -I tools/release/tiers/stages/pacing.py run --test-only --tag Release-5.5.1
+--who <who> --installer <VP 5.5.1 installer> --player-dll <VP 5.5.1's own 32-bit DLL> --out <dir>` with `TB_GRANT` set
+(the stage's execute(); logs in `<dir>/logs`, `result.json`). A fetched job alone: `python -I -X utf8
+perf/pacing/pan_gate.py judge <fetched job> --out <dir> [--ledger-root <root>] [--limits <file>]` (exit 0 PASS, 1 FAIL or
+NOT JUDGED, 2 bad arguments).
+
+**Tests** `[C]` (2026-12-12): `tools/release/tests/test_tier_pacing.py` 17 (the plan entry, minutes, holds, the 43-civ
+drop, the parallel order; run(ctx) with a fake tb.py and build_installer.py on synthetic launches: PASS with one job of
+the h arm, its files and a six-metric record; FAIL on a freeze and on F5; NOT JUDGED on a fetched job without its
+lockstep record; failed on a job ended `failed`, a refusing testbed, a job never started (cancelled), a save that is not
+the expected one and a missing player DLL, the last two before any job; skipped for 5.4.8, 43 civs and the hotfix tier),
+`perf/pacing/tests/test_pan_gate.py` 31 (metrics-ledger.md 9); `test_tier_intermediate.py` unchanged and passing (the
+flash plan test still holds: flash second-last).
+
+**Check run on the laptop:** 32.1.
+
+### 32.1 The check run, 2026-12-12 17:55-18:05 EST (TB_GRANT 5533-L1, MC-B #42155) `[L]`
+
+`TB_GRANT=42155 python -I tools/release/tiers/stages/pacing.py run --test-only --tag Release-5.5.1 --who w3-0686
+--installer <0.1b8h1 VP 5.5.1 installer 79552f28..., the public release, as 5522's h arm> --player-dll <VP 5.5.1's own
+DLL> --out C:/c5-64bit-work/0686/w3/c3/check1` from branch head `7296a3b55`. Job `20261212-175555-f975` (laptop,
+tb1-551, quiet, headed): rc 0; the launch 17:57:01-18:04:58 (8.0 min), the whole stage 17:55:10-18:05:28 (10.3 min:
+submit with 6.9 MB of uploads 43 s, the job, fetch, read, record); foreign cores 0.336 (5522's Large jobs: 0.296-0.316),
+`disturbed_by` empty, the one game outside the job its own EXE (jobcheck5522), the DLL, `vpproxy.ini` and
+`shell_composite.ini` back by hash, restore ok (`provision_verify_rc` 0). Verdict **PASS**; record
+`20261212T230528Z-laptop-58e606` (`ledger.py validate` OK); copy with the fetched job in
+`D:/c5-64bit-evidence/0686/c3/check1`. Against 5522's six 0.1b8h1 launches on the same save and copy (one launch: an
+indication, grade B):
+
+| id | check run | 5522 h1 mean (sd) [min, max] | difference |
+|---|---|---|---|
+| exe_frame_mean_moving_ms | 23.28 | 22.54 (0.37) [22.10, 23.05] | +0.74 ms, +3.3 %, 2.0 sd, above the range |
+| world_update_p50_moving_ms | 22.08 | 21.03 (0.40) [20.41, 21.39] | +1.05 ms, +5.0 %, 2.6 sd, above the range |
+| world_update_low1_moving_ms | 52.05 (19.2 fps) | 48.23 (3.89) [42.63, 52.44] | +3.8 ms, 1.0 sd, inside |
+| freezes_over_50ms_moving | 0 | 0 | equal |
+| lockstep_exact_moving_pct | 100 | 100 | equal |
+| units_part_a_ms | 9.01 | 8.68 (0.14) [8.51, 8.92] | +0.33 ms, +3.8 %, 2.4 sd, above the range |
+
+**Not within 5522's spread on three ids**: the frame, the world-update median and the server's part A are each 3-5 %
+slower, all in the same direction. The same build and save, so the likely cause is the machine's state `[I]`: more
+foreign load than any 5522 job (0.336 against at most 0.316), the job right after W2's six-job series on the same laptop
+(5531-L2, until 17:55; a warm machine), another time of day. Part A is the server's own CPU work and moved like the EXE's
+frame, which points to the machine rather than the route. One launch cannot separate these; the hard rules (no freeze,
+F5 exact) held. 28 pans as in 5522; the hook's shift aligned on 28 of 28 windows (p90 spread 0.69 ms). The far jump went
+61 plots (job5522's later target rule, MC-B #41658, the revealed land plot farthest from the capital; 5522's Large jobs
+went 5 plots to the farthest city): not in the ids, only in the report. For the gate: a limit on these ids needs a
+tolerance of at least the day-to-day spread seen here (about 5 % on the median), or the limits are checked against a
+stock arm of the same day.

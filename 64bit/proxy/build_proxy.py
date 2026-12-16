@@ -42,7 +42,9 @@ Steps (each logged to <out>/build-proxy.log; summary in <out>/build-proxy.json):
             the msvcr90 side-by-side manifest is written by the linker to a file and embedded as resource id 2 with
             the SDK v6.0A mt.exe (llvm-mt cannot: research/03-dll-engine-boundary/ipc-design-and-measurements.md 7.3).
 5b. helper  proxy/helper/vp64helper.cpp + proxy_cfgini.cpp (issue 3520: config.ini on/off/status, the failure popup;
-            D119, D125) -> <out>/bin/vp64helper.exe: x86,
+            D119, D125) + helper_bundle.cpp and zlib's deflate files (ticket 5456: the bug report zip; zlib 1.3.1 from
+            deps/third-party.lock [zlib-helper], fetched into the deps cache when missing and unpacked under
+            <out>/obj/zlib-helper) -> <out>/bin/vp64helper.exe: x86,
             static CRT, GUI subsystem, imports only kernel32, user32, gdi32 and shell32 (checked; no network, D120).
             Shipped beside the DLL. Tests: proxy/tools/test_vp64helper.py.
 6. check    imports (MSVCR90, MSVCP90, KERNEL32, lua51_Win32, CvGameDatabaseWin32Final Release (issue 2504) and
@@ -654,25 +656,61 @@ def check_dll(dll):
     return ok_imp and ok_exp and ok_man, facts
 
 
-HELPER_SRCS = [HERE / 'helper' / 'vp64helper.cpp', HERE / 'helper' / 'proxy_cfgini.cpp']   # D125: the config.ini routine
+HELPER_SRCS = [HERE / 'helper' / 'vp64helper.cpp', HERE / 'helper' / 'proxy_cfgini.cpp',   # D125: the config.ini routine
+               HERE / 'helper' / 'helper_bundle.cpp']   # ticket 5456: the bug report zip's writer
 HELPER_NAME = 'vp64helper.exe'
 HELPER_IMPORTS = {'kernel32.dll', 'user32.dll', 'gdi32.dll', 'shell32.dll'}   # no network library (D120)
+# Ticket 5456: zlib for the helper's bug report zip, deflate only (deps/third-party.lock [zlib-helper], linked statically;
+# the server's zlib stays [zlib], 1.2.3). Its notice: tools/installer/notices.py.
+HELPER_ZLIB = 'zlib-helper'
+HELPER_ZLIB_C = ['adler32', 'crc32', 'deflate', 'trees', 'zutil']
 
 
-def build_helper(env, obj, bin_, opt, repro, config):
-    """Step 5b (issue 3520): proxy/helper/vp64helper.cpp + proxy_cfgini.cpp -> <out>/bin/vp64helper.exe. x86, static CRT (VC9 libcmt: no
+def helper_zlib_src(root, offline=None):
+    """Ticket 5456: the verified [zlib-helper] tarball (tools/x64-dll/thirdparty.py: the cache, else a download checked
+    against the lock's SHA-256) unpacked under root/zlib-helper; returns the source folder (zlib.h and the C files)."""
+    import tarfile
+    import thirdparty  # noqa: E402  tools/x64-dll/thirdparty.py (on sys.path with linkcheck)
+    e = thirdparty.read_lock()[HELPER_ZLIB]
+    tgz = thirdparty.ensure(HELPER_ZLIB, offline=offline)
+    base = Path(root) / 'zlib-helper'
+    src = base / ('zlib-' + e['version'])
+    stamp = base / ('.verified-' + e['sha256'].lower()[:16])
+    if not stamp.exists() or not (src / 'deflate.c').exists():
+        base.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tgz, 'r:gz') as tf:
+            tf.extractall(base, filter='data')  # no absolute paths, no links out of the tree, no special files
+        stamp.write_text(e['sha256'].lower() + '\n')
+    if not (src / 'deflate.c').exists():
+        raise BuildError('zlib-helper: the unpacked tree at %s has no deflate.c' % src)
+    return src
+
+
+def helper_sources(zsrc):
+    """Ticket 5456: every source file of the helper, zlib's C files after the helper's own."""
+    return list(HELPER_SRCS) + [Path(zsrc) / (n + '.c') for n in HELPER_ZLIB_C]
+
+
+def build_helper(env, obj, bin_, opt, repro, config, zsrc=None):
+    """Step 5b (issue 3520): proxy/helper/vp64helper.cpp + proxy_cfgini.cpp + helper_bundle.cpp and zlib's deflate (ticket
+    5456; zsrc: an unpacked zlib-helper tree, else helper_zlib_src(obj)) -> <out>/bin/vp64helper.exe. x86, static CRT (VC9 libcmt: no
     runtime the player must have), a GUI EXE without a console whose entry is main (the wide entries pull two CRT start-up
     objects with VC9 libcmt and lld). Checked: imports only HELPER_IMPORTS. Returns facts for build-proxy.json."""
     t = time.perf_counter()
     hobj = obj / 'helper'
     hobj.mkdir(parents=True, exist_ok=True)
-    objs = [hobj / (src.stem + '.obj') for src in HELPER_SRCS]
+    try:
+        zsrc = Path(zsrc) if zsrc else helper_zlib_src(obj)
+    except Exception as e:  # noqa: BLE001 - thirdparty.ThirdPartyError and unpack errors: one line
+        raise BuildError('helper: zlib-helper: %s' % e)
+    srcs = helper_sources(zsrc)
+    objs = [hobj / (src.stem + '.obj') for src in srcs]
     exe = bin_ / HELPER_NAME
     for p in objs + [exe, bin_ / 'vp64helper.pdb']:
         if p.exists():
             p.unlink()
-    flags = tc.ARCH_ARGS['x86'] + ['/MT', '/EHsc', '/Zc:wchar_t', '-Wno-everything'] + opt + ['/Z7'] + repro +         ['/I' + str(HERE / 'helper'), '/I' + str(HERE / 'src')] +         stl_setting_args(obj)   # ticket 0609
-    for src, o in zip(HELPER_SRCS, objs):
+    flags = tc.ARCH_ARGS['x86'] + ['/MT', '/EHsc', '/Zc:wchar_t', '-Wno-everything'] + opt + ['/Z7'] + repro +         ['/I' + str(HERE / 'helper'), '/I' + str(HERE / 'src'), '/I' + str(zsrc)] +         stl_setting_args(obj)   # ticket 0609
+    for src, o in zip(srcs, objs):
         rc, out = run([tc.CLANG, '/c'] + flags + [str(src), '/Fo' + str(o)], env, cwd=str(hobj))
         if rc or not o.exists():
             LOG.append(out)

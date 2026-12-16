@@ -40,7 +40,7 @@ BUILDING.md (the repository root) lists the prerequisites. Steps, each logged to
                   SHA256.txt over every .dll and .exe: the file set of the release layout
                   (tools/release/stages/build.py layout_x64).
 
-The third-party archives of deps/third-party.lock (Lua 5.1.4, SQLite 3.7.17, zlib 1.2.3) are read from
+The third-party archives of deps/third-party.lock (Lua 5.1.4, SQLite 3.7.17, zlib 1.2.3, and zlib 1.3.1 for vp64helper.exe) are read from
 --third-party (default <out>/third-party), checked by SHA-256, and downloaded from the lock's URL into it only
 without --offline. Every child gets C5_EXE_TABLES, CV64_DEPS_CACHE, C5_PURITY_TEST_CACHE, C5_MODEL_REGEN_CACHE and
 VP_PROXY_GEN_WORK under <out>, and C5_SETTINGS_FILE naming an absent file, so no machine setting and no shared cache

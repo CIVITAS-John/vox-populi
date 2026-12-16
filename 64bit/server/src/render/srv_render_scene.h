@@ -27,6 +27,7 @@
 #include "srv_farmfields.h"   // epic 0528, ticket 4852: the server's own farm fields
 #include "srv_liveterrain.h"   // epic 0465, ticket 4907: live terrain (Scene::liveTerrainStep)
 #include "landmarks/srv_models_scene.h"   // epic 0561, ticket 4875 (abstract ModelsScene; the units in landmarks/, cities/)
+#include "landmarks/srv_wonder_place.h"   // ticket 5512 (the World and the inline geometry only)
 #include "extras/srv_extras.h"   // epic 0454, ticket 4938 (abstract SceneExtras; the units in server/src/extras/)
 #include "c5r/arc/arc.h"   // ticket 0199 part 2
 #include "c5r/pathmodels/pathmodels.h"   // ticket 0300 part 2
@@ -329,6 +330,19 @@ struct SceneOptions
 	// ticket 0753 (TEST, render_test_record_ahead_end_only): step 1 alone (the draw stage's end), not step 2's terrain and
 	// middle lists (the A/B of the two steps)
 	bool recordAheadEndOnly = false;
+	// ticket 5554 (design 3 step 1; research/07 architect-2026-12-12-record-on-worker.md 4, W1-W10): render_record_ahead_jobs =
+	// auto (-1) | 0 | 1. On, each recorded list (T, M, E) is a frame job of the scene's pool, on its own deferred context,
+	// forked at its record point and joined at its place; a join that would wait records the queued lists itself (W4). The
+	// same calls in the same lists, executed at the same places (A1). 0: every list recorded on the render thread (design 1
+	// as 5553 left it). auto: OFF in this ticket (the A/B of the default is a later ticket). 1: on with record ahead on, at
+	// least one pool worker and a device that is not single-threaded (W9; without driver command lists too, as A4's 1, LOUD).
+	// 0 here (tools, scene tests); server.exe: auto (= off); the offline player: the bundle's key, absent = 0,
+	// C5_SCENESHOT_RECORD_AHEAD_JOBS replaces it. No installer option (the Architect's recommendation, D255 is the MC's).
+	int recordAheadJobs = 0;
+	// ticket 5554 (TEST ONLY, render_test_record_ahead_jobs_lists = 1..7): with the jobs on, which lists are jobs (bit 1 T, 2 M,
+	// 4 E; the others recorded on the render thread at their record points), so that each list's share is measured. 0 =
+	// absent = all three. Any value makes the owner checks fatal (W5)
+	int recordAheadJobsLists = 0;
 };
 
 // ---- ticket 0753 (J3): record ahead's counters (Scene::recordAheadCounters) ----
@@ -345,9 +359,39 @@ struct SceneRecordAheadCounters
 	// drawn inline, LOUD)
 	int64_t terrainLists = 0, midLists = 0, noPrediction = 0, mispredicted = 0;
 	double recordMsTotal = 0, execMsTotal = 0;
+	// ticket 5553 (design 3 step 0, W6 / W8): per list (kSceneListT, kSceneListM, kSceneListE): the lists recorded, their
+	// recording time, and the places drawn inline in a draw that recorded (no list there: not recorded, FinishCommandList
+	// refused, dropped by a missed prediction or by a frame-id mismatch); the frame-id mismatches found at an execute (LOUD,
+	// the stage drawn inline, fatal while the frame jobs' owner checks are fatal)
+	int64_t listRecorded[3] = {}, listInline[3] = {};
+	double listRecordMs[3] = {};
+	int64_t frameMismatch = 0;
 	// per second (secondLine resets them)
 	int64_t listsSec = 0, notForkedSec = 0;
 	double recordMsSec = 0, recordMsMaxSec = 0, execMsSec = 0, execMsMaxSec = 0;
+	int64_t listRecordedSec[3] = {}, listInlineSec[3] = {};
+	double listRecordMsSec[3] = {};
+	// ticket 5554 (design 3 step 1, W4 / W8): per list, how each recorded list was made: by a pool worker, by the render
+	// thread at a join (its own join claimed it, R4, or another list's or the units' join ran it first, W4), of those
+	// helped; the joins of the list's job and their waits (asleep; the help is not a wait); jobs that threw (rethrown at the
+	// list's join, or written by the end guard). In the render-thread arm (jobs off) these stay 0 and listRecorded counts
+	// the render thread's recordings at the record points
+	int64_t listWorker[3] = {}, listAtJoin[3] = {}, listHelped[3] = {}, listJoins[3] = {};
+	double listJoinWaitMs[3] = {}, listJoinWaitMaxMs[3] = {};
+	int64_t jobFailures = 0;
+	int64_t listWorkerSec[3] = {}, listAtJoinSec[3] = {}, listHelpedSec[3] = {}, listJoinsSec[3] = {};
+	double listJoinWaitMsSec[3] = {}, listJoinWaitMaxMsSec[3] = {};
+};
+// ticket 5553 (W1): the three recorded lists: T the terrain (the clear and the terrain draw), M the middle (the arc, the
+// extras, the path's depth copy, the trees), E the end (the cloud planes, the particles, the path)
+enum SceneList { kSceneListT = 0, kSceneListM = 1, kSceneListE = 2, kSceneLists = 3 };
+// ticket 5553 (W2, pan-coherence.md 5.20.10 rows M7 / E7): the path's depth decision of one draw as a value: saved = the
+// depth before the trees and the units is copied into tex and bound by the path's draw through view
+struct ScenePathDepth
+{
+	bool saved = false;
+	ID3D11Texture2D* tex = nullptr;
+	ID3D11DepthStencilView* view = nullptr;
 };
 
 // ---- ticket 0300 part 2: the path's counters (Scene::pathCounters) ----
@@ -549,11 +593,12 @@ public:
 	                kPpFarm, kPpModels, kPpResidency, kPpLiveTerrain, kPpTiles, kPpCount };
 	static const char* pollPartName(int i);
 	const double* pollSplit() const { return m_pollMs; }
-	void resetPollSplit()
-	{
-		for(double& v : m_pollMs)
-			v = 0;
-	}
+	void resetPollSplit();   // the steps' times and the model module's (srv_render_scene.cpp)
+	// The model module's polls since resetPollSplit() by part (ModelsScene::pollSplitText), "" without it
+	void modelsPollSplitText(char* out, size_t n) const;
+	// Ticket 5538: the drawn frame's two models marks since resetPollSplit() by part (ModelsScene::frameSplitText; stageMs the
+	// pass's models stage), "" without the module or without a frame
+	void modelsFrameSplitText(double stageMs, char* out, size_t n) const;
 	// The camera block: true when a frame should be drawn now (new frameStamp, or the field / caches / target changed).
 	bool decide(SceneFrame& out);
 	void markDirty() { m_dirty = true; }
@@ -696,13 +741,17 @@ public:
 	bool recordAheadOn() const { return m_raOn; }
 	bool recordAheadDriverLists() const { return m_raDriverLists; }
 	const SceneRecordAheadCounters& recordAheadCounters() const { return m_rac; }
+	// ticket 5554 (design 3 step 1): the lists recorded as frame jobs (resolved at init, W9) and which (bits 1 << kSceneList*)
+	bool recordAheadJobsOn() const { return m_raJobs; }
+	unsigned recordAheadJobLists() const { return m_raJobs ? m_raJobLists : 0u; }
 	// ---- epic 0561, ticket 4875: cities and landmarks from the compositor's model tap (city-renderer.md 11) ----
 	// on (o.any()) = the module is made (once; it lives as long as the Scene, across device rebuilds) and configured; off =
 	// none. False (why) when on and this program does not link server/src/render/landmarks/ (MakeModelsScene null).
 	bool configureModels(const srvmodels::ModelsOptions& o, std::string& why);
 	srvmodels::ModelsScene* models() { return m_models.get(); }
 	bool modelsFailed(std::string& why) const { return m_models && m_models->failed(why); }
-	// The host's drained feed batch: a kLoadBegin clears the model bits (the module's mode writer)
+	// The host's drained feed batch: a kLoadBegin clears the model bits (the module's mode writer); ticket 5512: with
+	// WonderPlacement on, the cities (kinds 4-6) and the plot table's changes for the wonder world
 	void modelsFeed(const SrvFeed::Batch& b);
 	// ---- epic 0431, ticket 4554: the trees (research/05-graphics-composition/trees.md 13) ----
 	// The host's drained feed batch (every one, after fowFeed): the forest and jungle records.
@@ -929,47 +978,139 @@ private:
 	std::unique_ptr<srvunits::ModeWriter> m_unitsMode;   // epic 0040, issue 4753 (on only while m_units)
 	// ticket 0711 (J1): the frame-jobs pool and the units' job (declared after m_units, so destroyed before it: the job's
 	// destructor joins it, R3); the fork of this frame (m_unitsForked until joinFrameJobs) and its frame, for draw()'s check
+	// ticket 5554 (design 3 step 1, W5; declared before the pool and the jobs, so they outlive both): the modules a recorded
+	// list's job enters, owned by the job from its fork to its join (R2): T the terrain renderer; E the fog scene and the
+	// path's models; M the arc, the extras, the forest and the terrain renderer. The render thread's entry points into them
+	// call mayCall (raMay); a call while another thread's job owns the module is a violation (counted, LOUD, fatal in test
+	// runs)
+	FrameJobOwner m_ownTerrain{"terrain renderer"}, m_ownFog{"fog scene"}, m_ownPath{"path models"}, m_ownArc{"arc"},
+	    m_ownExtras{"extras"}, m_ownForest{"forest"};
 	std::unique_ptr<FrameJobs> m_jobs;
 	FrameJob m_unitsJob{"units begin"};
+	// ticket 5554: the three lists' jobs (T, M, E), forked at their record points and joined at their places (W1, W6)
+	// (raJob(l) names them by list)
+	FrameJob m_raJobT{"record ahead T"}, m_raJobM{"record ahead M"}, m_raJobE{"record ahead E"};
+	FrameJob& raJob(SceneList l) { return l == kSceneListT ? m_raJobT : l == kSceneListM ? m_raJobM : m_raJobE; }
 	bool m_unitsForked = false;
 	int64_t m_unitsForkFrame = 0;
 	double m_unitsForkNowMs = -1;
 	bool m_unitsForkMismatchSaid = false;
-	bool joinUnitsJob(bool rethrow);   // true: a fork was joined here
+	bool joinUnitsJob(bool rethrow, std::initializer_list<FrameJob*> help = {});   // true: a fork was joined here (ticket 5554: help, W4)
 	int64_t m_drawHeadTicks = 0, m_drawMidTicks = 0;
-	// ticket 0753 (J3): record ahead. m_raCtx: a deferred context of this device (made by init when on, released with the
-	// device); m_raEndList: this draw's recorded end (null: none, drawn inline at its place); m_raEndInline: the recording
-	// failed at FinishCommandList, so the place draws the stage inline (A5); m_raEndTimed: the recorded particle draw wants its
-	// GPU timing around the list's execute (FowScene::listTiming, A5: no query read on a deferred context)
-	ID3D11DeviceContext* m_raCtx = nullptr;
+	// ticket 0753 (J3): record ahead. m_raEndInline: the end's recording failed at FinishCommandList, so the place draws the
+	// stage inline (A5); m_raEndTimed: the recorded particle draw wants its GPU timing around the list's execute
+	// (FowScene::listTiming, A5: no query read on a deferred context)
 	bool m_raOn = false, m_raDriverLists = false;
-	ID3D11CommandList* m_raEndList = nullptr;
 	bool m_raEndInline = false, m_raEndTimed = false;
 	std::string m_raLastErr;
-	int64_t m_raRecordTicks = 0;   // this draw's recording (QPC ticks; kept out of drawMidTicks)
+	// this draw's recording in the draw stage on the render thread's pass timer (QPC ticks; kept out of drawMidTicks). Ticket
+	// 5554 (row S4): a recording adds its draw-stage time to a thread-local (RaPassDrawTicks) only on a thread with a pass timer;
+	// the render thread reads its own as a window (the draw's head to the mid mark), so a list recorded by a worker counts
+	// nothing here (its marks counted nothing either) and one run by the render thread at a join counts where it ran
+	int64_t m_raRecordTicks = 0;
+	int64_t m_raPassDraw0 = 0;     // ticket 5554: RaPassDrawTicks() at this draw's head
 	double m_raExecFrameMs = 0;    // this draw's executes (every list), for exec_ms_max
+	double m_raRecordFrameMs = 0;  // ticket 5553: this draw's recordings (every list), for record_ms_max
 	SceneRecordAheadCounters m_rac;
+	// ticket 5553 (design 3 step 0, W1; research/07 architect-2026-12-12-record-on-worker.md 4): one list each for T, M and
+	// E, each on its own deferred context (made by init when on, released with the device), so that two lists may be
+	// recorded at the same time on two threads. Ticket 5554 (step 1): recorded by the list's frame job (FinishCommandList
+	// on the job's thread, W1) or on the render thread; the executes and the releases stay on the render thread at today's
+	// places (A1). frameId: the frame recorded into the list (W6), checked at its execute against the frame drawn. Between
+	// the fork and the join only the list's job touches its element
+	struct RaList
+	{
+		ID3D11DeviceContext* ctx = nullptr;
+		ID3D11CommandList* list = nullptr;
+		int64_t frameId = 0;
+		bool redraw = false;   // row S1: the recorded arc's or path's redraw request, set into m_dirty at the list's place
+	};
+	RaList m_ra[kSceneLists];
+	// ticket 5554 (design 3 step 1, W8; pan-coherence.md 5.20.11 rows S2, S4): what one list's recording hands back to the
+	// render thread, which sums it into m_rac and m_raLastErr (raCommit): at once in the render-thread arm, after the list's
+	// join in the jobs arm. Written only by the recording (its job from the fork to the join); the shared sums are never
+	// written from a job
+	struct RaJobOut
+	{
+		bool recorded = false;   // the recording ran this draw (cleared by raCommit)
+		bool made = false;       // FinishCommandList made the list
+		HRESULT hr = S_OK;       // FinishCommandList's result when it did not
+		int64_t ticks = 0;       // the recording's own time (QPC ticks, on whichever thread ran it)
+	};
+	RaJobOut m_raOut[kSceneLists];
+	LogCollector m_raLog[kSceneLists];   // W8: a job's RNote / RLog lines, written after its join in their order
+	bool m_raJobs = false;               // resolved at init (W9): the lists are frame jobs
+	unsigned m_raJobLists = 0;           // which (bits 1 << kSceneList*; render_test_record_ahead_jobs_lists)
+	bool raIsJob(SceneList l) const { return m_raJobs && (m_raJobLists & (1u << l)) != 0; }
+	// TEST ONLY (ticket 5554, environment, taken at init with record ahead on and render_test_record_ahead_always=1, LOUD):
+	// C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG=1: each recording writes three numbered lines and the render thread one line at each
+	// list's join before its lines are written (the log-order test); C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW=<t, m, e letters>:
+	// the named lists' recordings throw (the W7 test)
+	bool m_raTestJobLog = false;
+	unsigned m_raTestThrow = 0;   // bits 1 << kSceneList*
+	DWORD m_renderThread = 0;     // the thread that runs draw() (the TEST lines say which thread recorded)
+	// ticket 5554: the list's recording: forked as its job (the jobs arm), or run here and committed at once
+	void raRun(SceneList l, const std::function<void()>& body, std::initializer_list<FrameJobOwner*> owners);
+	// At the list's place (before raTake): joins its job, the named jobs helped while it would wait (W4); then the job's lines
+	// (W8), the pool's lines and the hand-back (raCommit); a job that threw is rethrown here (W7) when rethrow
+	void raJoin(SceneList l, std::initializer_list<FrameJob*> help, bool rethrow);
+	void raJoinAll();   // the end guard and the clean-up paths: every list's job joined (no rethrow) before any release (W6)
+	void raCommit(SceneList l);   // the render thread: the hand-back into the counters (S2, S4)
+	void raTestBody(SceneList l);   // the TEST seams inside a recording (log lines, throw)
+	// the render thread's entry points into a module a list's job may own (W5): FrameJobOwner::mayCall
+	bool raMay(const FrameJobOwner& o, const char* what) const { return o.mayCall(what); }
+	// ticket 5554: the fog inputs the models' pass reads (modelsFrameTextures), taken right after the fog's beforeWorld, so
+	// that the render thread does not enter the fog scene while E's job owns it (pan-coherence.md 5.20.11 row E1: no writer
+	// after beforeWorld, the same values)
+	FowTerrainInputs m_drawFog;
+	// ticket 5554 (W5): the fog view for a stage drawn inline after the record point: the record point's (m_raIn.fog) in a
+	// draw that recorded (E's job may own the fog scene), else the fog scene's own (mayCall first)
+	FowView fogViewHere(const char* what) const;
+	// W2: what the lists read, taken as values on the render thread at the record point (pan-coherence.md 5.20.10): the
+	// frame (camera, clock, id), the terrain camera, the targets, the fog view (state, plot states, table size, generation,
+	// FOWAnim) and the path's depth decision. T's Options with the predicted shadow map are recordTerrain's copy; M takes
+	// the Options as they are after the shadow step, at its own record point after the terrain's place
+	struct RaInputs
+	{
+		SceneFrame f;
+		c5r::terrain::Camera cam;
+		FowView fog;
+		ScenePathDepth depth;
+		ID3D11RenderTargetView* rtv = nullptr;
+		ID3D11DepthStencilView* dsv = nullptr;
+		uint32_t w = 0, h = 0;
+	};
+	RaInputs m_raIn;
+	bool m_raRecording = false;   // this draw passed the record point's test: its lists are recorded (W8: inline counts)
+	int64_t m_raTestFrameSkew = 0;   // TEST ONLY (C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW, with render_test_record_ahead_always)
+	// The record point (before unitShadowStep): takes the values, then records (or, ticket 5554, forks) T and E
 	void recordAhead(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h, const SceneFrame& f,
 	                 const c5r::terrain::Camera& cam, const c5r::terrain::Options& op);
-	void recordDrawEnd(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h, const SceneFrame& f);
-	// step 2: the terrain list and the middle list, recorded before the end (their CPU order kept: the trees' Screen Overlay
-	// reads the terrain draw's LOD of the frame, pan-coherence.md 5.20.3), with the Options the shadow step will produce
-	// (m_raShadowPredicted); checked after the step (raCheckPrediction), else both dropped and drawn inline
-	ID3D11CommandList* m_raTerrainList = nullptr;
-	ID3D11CommandList* m_raMidList = nullptr;
+	// T, with the Options the shadow step will produce (m_raShadowPredicted, held by a reference until T's place: row T4);
+	// checked after the step (raCheckPrediction), else T is dropped and drawn inline. false: the terrain draw failed (when
+	// recorded on the render thread; T's job is read at its place)
+	bool recordTerrain(const c5r::terrain::Options& op);
+	// M, after the terrain's place (W1: the trees' Screen Overlay reads the terrain draw's LOD of the frame and its scratch,
+	// pan-coherence.md 5.20.3), with the Options after the shadow step (no prediction)
+	void recordMiddle(const c5r::terrain::Options& op);
+	void recordDrawEnd();   // E
 	c5r::Status m_raTerrainDs = c5r::Status::Ok();
 	c5r::terrain::FrameStats m_raTerrainFs;
-	ID3D11ShaderResourceView* m_raShadowPredicted = nullptr;
-	bool m_raMidPathDepth = false;   // the middle list holds this frame's path depth decision and copy
+	ID3D11ShaderResourceView* m_raShadowPredicted = nullptr;   // AddRef'ed while T's list may hold it (row T4)
 	bool raPredictShadow(const c5r::terrain::Options& op, ID3D11ShaderResourceView*& srv) const;
-	bool recordStep2(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h, const SceneFrame& f,
-	                 const c5r::terrain::Camera& cam, const c5r::terrain::Options& op);   // false: the terrain draw failed
 	void raCheckPrediction(const c5r::terrain::Options& op, int64_t frameId);
-	void raDropStep2();
-	bool raFinish(ID3D11CommandList** out, const char* what, int64_t frameId);
+	void raReleasePrediction();
+	bool raFinish(SceneList l);   // on the recording's thread: FinishCommandList on the list's context, the frame id stamped, RaJobOut
+	void raAbort(SceneList l);                      // a stage threw while recording: the partial recording discarded
+	// At a list's place: true = the list is this frame's, the caller executes and releases it; false = no list or a frame-id
+	// mismatch (W6: LOUD, counted, fatal while the owner checks are, the list released): the caller draws the stage inline
+	bool raTake(SceneList l, int64_t frameId, const char* what);
+	void raRecorded(SceneList l, int64_t ticks);   // W8: a list's recording time
+	void raExecuted(int64_t q0);                   // an execute's time
+	void raDrop(SceneList l);                      // a recorded list whose place the draw did not reach (counted)
 	void drawEnd(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
 	             const SceneFrame& f);
-	void dropRecorded();   // a recorded list whose place the draw did not reach (counted)
+	void dropRecorded();   // every recorded list whose place the draw did not reach (counted), and the prediction's reference
 	void unitsModeFeed(const SrvFeed::Batch& b);
 	void unitsModeOn();
 	void unitsModeOff();
@@ -986,6 +1127,14 @@ private:
 	} m_usc;
 	// epic 0561, ticket 4875: the model module (null: render_cities=0 and render_landmarks=0, or not linked)
 	std::unique_ptr<srvmodels::ModelsScene> m_models;
+	// ticket 5512: [Extras] WonderPlacement's world (landmarks/srv_wonder_place.h), built by wonderWorldPoll (each poll,
+	// only when on and something changed) and handed to the model module; nothing of it runs with the extra off
+	void wonderWorldPoll();
+	bool m_wonderOn = false, m_wonderDirty = false, m_wonderGridSaid = false;
+	std::vector<srvwonders::City> m_wonderCities;
+	uint32_t m_wonderLoadSeq = 0, m_wonderPlotGen = 0, m_wonderSaidLoad = 0xFFFFFFFFu;
+	uint64_t m_wonderGen = 0, m_wonderCityNoXY = 0;
+	std::shared_ptr<FowPlotTable> m_wonderTable;
 	srvmodels::FrameTextures modelsFrameTextures() const;
 	// ticket 4882: this frame's camera and fog placement for the model records (set in draw(), read by the passes)
 	srvmodels::FrameTextures m_modelsCam;
@@ -1025,11 +1174,13 @@ private:
 	// configureExtras, kept across device rebuilds
 	std::unique_ptr<srvextras::SceneExtras> m_extras;
 	bool m_extrasConfigured = false;
+	// ticket 5553 (W2): the fog view as a value (the record point's for a recorded list, FowScene::view at the place inline)
 	void extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-	                const SceneFrame& f);
+	                const SceneFrame& f, const FowView& fog);
 	// ticket 0199 part 2: the arc (m_arcR null: render_arc=0 or its start failed)
 	void arcInit(ID3D11Device* dev, const SceneOptions& o);
-	void arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
+	// true: the next frame is wanted (the arc grows); ticket 5553 (row S1): handed back as a value, the caller sets m_dirty
+	bool arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
 	             const SceneFrame& f);
 	std::unique_ptr<c5r::arc::Renderer> m_arcR;
 	c5r::arc::Arrow m_arc;
@@ -1041,20 +1192,24 @@ private:
 	std::string m_arcLastErr;
 	// ticket 0300 part 2: the move-order path (m_pathR null: render_path=0 or its start failed)
 	void pathInit(ID3D11Device* dev, const SceneOptions& o, const c5r::gamefs::GameFiles* files);
-	void pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-	              const SceneFrame& f);
+	// ticket 5553 (W2): the fog view and the depth decision as values (pathSaveDepth's and the record point's)
+	// true: the next frame is wanted (the destination ring turns; row S1, as arcDraw)
+	bool pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
+	              const SceneFrame& f, const FowView& fog, const ScenePathDepth& depth);
 	void pathFail(int64_t& counter, const char* what, const c5r::Status& st, int64_t frameId);
 	// The scene's depth before the trees and the units (path-models.md 7.4: stock's path is not hidden by trees): copied
 	// into m_pathDepth when a path is shown, and bound by pathDraw instead of the scene's depth. Released with the device.
-	void pathSaveDepth(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv);
-	// ticket 0753 (J3): the copy's decision and its texture without the copy (pathSaveDepth = this + the copy); a recorded
-	// pathDraw needs the decision before the copy's place, so record ahead takes it early (m_pathDepthAhead) and the copy
-	// stays at its place on the immediate context
-	bool pathDepthPrepare(ID3D11DepthStencilView* dsv);
+	// Ticket 5553 (W2): only the copy, with the decision given (pathDepthAtPlace inline, the record point's for M's list)
+	void pathSaveDepth(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv, const ScenePathDepth& depth);
+	// ticket 0753 (J3): the copy's decision and its texture without the copy; a recorded pathDraw needs the decision before
+	// the copy's place, so record ahead takes it at the record point (m_pathDepthAhead) and the copy stays at its place
+	ScenePathDepth pathDepthPrepare(ID3D11DepthStencilView* dsv);
+	// inline at the middle's place: the decision (unless the record point took it this draw), then the copy
+	void pathDepthAtPlace(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv);
 	ID3D11Texture2D* m_pathDepthTex = nullptr;
 	ID3D11DepthStencilView* m_pathDepth = nullptr;
-	bool m_pathDepthSaved = false;
-	bool m_pathDepthAhead = false;   // ticket 0753: m_pathDepthSaved was decided by record ahead this frame
+	ScenePathDepth m_pathDepthPick;   // this draw's decision (render thread; the lists hold m_raIn.depth, its copy)
+	bool m_pathDepthAhead = false;    // ticket 0753: m_pathDepthPick was decided by record ahead this frame
 	int m_pathPlacedLogs = 0;
 	std::unique_ptr<c5r::pathmodels::PathModels> m_pathM;     // kept across a device rebuild (CPU data)
 	std::unique_ptr<c5r::pathmodels::PathRenderer> m_pathR;

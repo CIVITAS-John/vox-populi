@@ -58,17 +58,20 @@ C5R_TEST(catalogue_placement)
 {
     const std::string game = ::c5r::test::gameDir();
     const std::string hfTail = "/C5H-0301-TINY_0009_20261115-225124_workstation/heightfield/load0003.c5hf";
+    // 5401: the kept copies (COMMON 16) first; the scene library's two places stay as fallbacks
+    const std::string hfKept = "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/heightfield/C5H-0301-TINY_0009_20261115-225124_workstation/load0003.c5hf";
     const std::string hfLibrary = "F:/c5-64bit-work/scene-library/bundles" + hfTail;
     const std::string hfRetired = "F:/c5-64bit-work/scene-library/retired" + hfTail;   // after 0375's swap (4470)
     std::string hfPath = env("C5R_UNITS_HEIGHTFIELD", "");
-    const std::string dbPath = env("C5R_UNITS_DB", "F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db");
+    const std::string dbPath = env("C5R_UNITS_DB", "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-db/Civ5DebugDatabase.db");
     const std::string catPath =
         env("C5R_UNITS_CATALOGUE", sourceDir() + "/../../../models/evidence/0041/4354/catalogue_figures.tsv");
     std::string hfBytes, catText;
     if (hfPath.empty())
-        hfPath = readAll(hfLibrary, hfBytes) ? hfLibrary : hfRetired;
+        hfPath = readAll(hfKept, hfBytes) ? hfKept : readAll(hfLibrary, hfBytes) ? hfLibrary : hfRetired;
     if (hfBytes.empty() && !readAll(hfPath, hfBytes))
-        ::c5r::test::skip("height field not found: " + hfPath + (hfPath == hfRetired ? " (nor " + hfLibrary + ")" : ""));
+        ::c5r::test::skip("height field not found: " + hfPath +
+                          (hfPath == hfRetired ? " (nor " + hfKept + " nor " + hfLibrary + ")" : ""));
     if (!readAll(catPath, catText)) ::c5r::test::skip("catalogue text not found: " + catPath);
     if (!c5m::SqliteTables::available()) ::c5r::test::skip("winsqlite3.dll not available");
     c5m::SqliteTables db;

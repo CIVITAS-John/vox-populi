@@ -3,9 +3,11 @@
 binary or a missing input fails (skipped counts as failed, COMMON 9).
 
     python -I render/tools/bakecompare/test_bakecompare_4106.py BAKECOMPARE_EXE [--dtap FILE.dtap]
+    python -I render/tools/bakecompare/test_bakecompare_4106.py --list-inputs     (the recordings it reads; runs nothing)
 
---dtap (default: the Tiny recording F:/c5-64bit-work/0166/4106/ref/C5H-0166-TINY_0008/armS/decals/load0003.dtap, game
-data, never committed) is used by the positive case: the server's reader accepts it, and the run then stops at the
+--dtap (default: the Tiny recording F:/c5-64bit-work/keep/5401-test-inputs/bakecompare-dtap/4106/load0003.dtap, a kept copy of
+4106's F:/c5-64bit-work/0166/4106/ref/C5H-0166-TINY_0008/armS/decals/load0003.dtap, game data, never committed; 5401)
+is used by the positive case: the server's reader accepts it, and the run then stops at the
 missing reference (exit 3), which shows the decal checks come first and pass. Exit 0 all passed, 1 a case failed, 2 usage.
 """
 import json
@@ -14,12 +16,23 @@ import subprocess
 import sys
 import tempfile
 
-DTAP = "F:/c5-64bit-work/0166/4106/ref/C5H-0166-TINY_0008/armS/decals/load0003.dtap"
-DTAP_AREA = "F:/c5-64bit-work/0166/4111/ref/C5H-0166-4111-TINY_0008/armS/decals/load*.dtap"   # 4111
-DTAP_WALK = "F:/c5-64bit-work/0366/ref/C5H-0366-TINY_0008/armS/decals/load*.dtap"   # 0366: with the walk block
+# 5401 (2026-12-09): the recordings are copies in the kept folder (COMMON 16); originals and SHA-256 list in
+# KEPT/README.txt and KEPT/SHA256SUMS.txt. C5_BC4106_DTAP_ROOT moves all three to another copy with the same layout.
+KEPT = os.environ.get("C5_BC4106_DTAP_ROOT") or "F:/c5-64bit-work/keep/5401-test-inputs/bakecompare-dtap"
+DTAP = KEPT + "/4106/load0003.dtap"    # was F:/c5-64bit-work/0166/4106/ref/C5H-0166-TINY_0008/armS/decals/load0003.dtap
+DTAP_AREA = KEPT + "/4111/load*.dtap"  # 4111; was F:/c5-64bit-work/0166/4111/ref/C5H-0166-4111-TINY_0008/armS/decals/
+DTAP_WALK = KEPT + "/0366/load*.dtap"  # 0366: with the walk block; was F:/c5-64bit-work/0366/ref/C5H-0366-TINY_0008/armS/decals/
 
 
 def main(argv):
+    if "--list-inputs" in argv:   # 5401: the three defaults and what they resolve to; runs nothing
+        import glob
+        miss = 0
+        for name, pat in (("dtap", DTAP), ("area (4111)", DTAP_AREA), ("walk (0366)", DTAP_WALK)):
+            hit = sorted(glob.glob(pat))
+            miss += not hit
+            print("%s\t%s\t%s" % ("ok" if hit else "MISSING", name, hit[-1] if hit else pat))
+        return 3 if miss else 0
     if len(argv) < 2:
         print(__doc__)
         return 2

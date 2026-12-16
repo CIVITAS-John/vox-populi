@@ -752,11 +752,19 @@ refresh reads the right player.
   `Theology (10)`; s17 `Education (9)` over `Education (11)` after the hidden end turn). The interface's Lua and its
   drawing are on the EXE's main thread (2.1), so the refresh is done before the shown panel is first drawn.
 
+**Limit found later (ticket 5415, 2026-12-10):** "proven equal" holds for the states these 20 steps reached. In two
+states the steps did not reach, the panel can differ: the round icon for a player with neither a current research nor
+a last acquired tech, and the icon's right click for an observer during a city-state's turn
+([upstream-lua-fixes.md](upstream-lua-fixes.md) 21.2).
+
 #### 7.6.4 What it does not show
 
 - **Timing: not measured.** The saving is 5034's measurement (7.3: 216 ms per M turn, 144 ms per H turn, all of it while
   hidden); a shipping change re-measures it under `docs/briefs/PERFORMANCE.md`. The deferred form still runs one
-  `IsHidden()` check per dirty event.
+  `IsHidden()` check per dirty event. **Measured since (ticket 5415, 2026-12-10, oldpc, VP 5.5.1, beta 8's files):** 317 ms
+  and 4.5 hidden refreshes a turn gone; the turn shorter by 125 ms [56, 194], all of it after the AI phase (122 ms
+  [107, 136]), the AI phase unchanged; the series was marked not undisturbed by Defender's load
+  ([upstream-lua-fixes.md](upstream-lua-fixes.md) 21.3).
 - Build 26577625: not run (oldpc has 4390913 only, as for 5034). The Lua is the same file.
 - Not exercised: `GameplaySetActivePlayer` (hot seat) and the observer path of `AIProcessingStartedForPlayer` with the
   panel hidden then shown; the research choice popup that shows the panel itself (`BUTTONPOPUP_CHOOSETECH`). All reach
@@ -777,6 +785,10 @@ refresh reads the right player.
 - `Events.OpenInfoCorner(...)` called from Lua is dispatched in a later frame, not inside the call.
 
 #### 7.6.6 The shipping route: recommendation for the MC `[I]`
+
+**Superseded 2026-12-10 (ticket 5415, MC #38867):** the cut goes in as a fix of the patch's own for VP 5.5.1, by the
+route ticket 0917 opened on 2026-11-29 ([upstream-lua-fixes.md](upstream-lua-fixes.md) 9 and 21), without an upstream
+step (D346); the owner's yes comes before the merge. The recommendation of 2026-11-25 was:
 
 - **0638's override route** (the installer's `vpfix` step: VP's file replaced by hash, backed up, put back on removal)
   ships only "upstream's bytes or nothing" (MC ruling for 0638, `upstream-lua-fixes.md` 8): a file must equal the file

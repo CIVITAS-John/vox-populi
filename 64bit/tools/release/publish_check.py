@@ -4,13 +4,15 @@ fork before anyone can download the installer.
 
     python -I tools/release/publish_check.py <release> --installer <exe> [--record <build-record.json>]
         [--fork URL] [--clone DIR] [--branch NAME] [--release-dir DIR] [--offline] [--gh gh]
+        [--package DIR] [--keep-tip-outside PATH ...] [--descriptor FILE]
 
 <release> is the GitHub release's tag on the fork (for example 0.1b5h3). The installer's build record (default:
 build-record.json beside the installer, as tools/installer/build_installer.py writes it) gives the source tag the
 installer's notice names (`source.tag`, export/x64-<rev7>), the branch the notice names (`source.branch`) and the x64 DLL
 pin (`source.dll_commit`, else the works' `x64_commit`). The record counts only when its `exe.sha256` is the installer's.
 
-Checks (one PASS or FAIL line each; exit 0 only when every check passes, 1 when one fails, 2 on a usage error):
+Checks (one PASS or FAIL line each, and a NOTE line under a PASS that holds by an exception named below; exit 0 only
+when every check passes, 1 when one fails, 2 on a usage error):
 
   record          the record belongs to this installer and this release, names an export tag and one pin
   installer-asset the release has the installer as an asset, byte-equal (by SHA-256) to the file given
@@ -20,12 +22,26 @@ Checks (one PASS or FAIL line each; exit 0 only when every check passes, 1 when 
                   notice_paths, the folders the installer's notice names), and the DLL source; outside 64bit/ it is
                   exactly the pin's tree; 64bit/deps/dll.lock's `commit` is the pin. A record built before ticket 0993
                   (no notice_paths: 0.1b5h2 to 0.1b6h1) does not need 64bit/tools/installer/; a WARN line, not a
-                  failure, names it when the tag lacks it and the record's notice.txt names it or cannot be read
+                  failure, names it when the tag lacks it and the record's notice.txt names it or cannot be read.
+                  Kept paths (ticket 5407): a file outside 64bit/ that tools/export/package.py --keep-tip-outside laid
+                  over the pin (the fork's own .github files, beta 8) may differ from the pin when the package says so:
+                  --package DIR reads DIR/summary.txt's `kept-tip-outside` lines, and the tag's entry must be the one
+                  the package recorded (blob and mode, or absence); --keep-tip-outside PATH names one without that
+                  binding. A NOTE line names them; any other difference still fails
   tag-on-branch   the branch (--branch, else the record's source.branch, else master: the fork's release branch and
-                  default branch since ticket 5114; x64 before) contains the tag's commit
+                  default branch since ticket 5114; x64 before) contains the tag's commit. Since the fork's org
+                  rulesets (2026-12-10) master is the owner's merge commit of the release pull request, which contains it
   profile         64bit/tools/x64-dll/pgo/pgo.lock at the tag is for the pin; its profile (vp64-<pin9>.profdata) is a
                   release asset with the lock's SHA-256 and size and is in SHA256SUMS.txt with that SHA-256; the
-                  `profile` line of 64bit/deps/dll.lock, when present, names the same SHA-256
+                  `profile` line of 64bit/deps/dll.lock, when present, names the same SHA-256. Two exceptions, each
+                  with a NOTE line (ticket 5407): (1) the descriptor's pgo_commit_override (release-builds.md 16) names
+                  the pin: the profile of another commit built it (--descriptor FILE, else the descriptor at the tag,
+                  64bit/tools/release/releases/<the record's VP tag>.json, else, since that folder is not exported,
+                  tools/release/releases/<VP tag>.json of this repository at the record's works' tools_commit, the
+                  take's cut); every other part of the check stays; (2) the release is declared without PGO by 64bit/deps/dll.lock at the tag, as
+                  tools/release/stages/build.py reads it: `release-config = release`, or no release-config line and
+                  no profile line (the VP 5.4.8 lock): no profile asset is needed. A profile line without a
+                  release-config line is no declaration: the profile is checked
   sums            SHA256SUMS.txt is an asset, has a matching line for every other asset and names no file that is not one
   body            the release body names the source tag
 
@@ -40,8 +56,9 @@ Where the facts come from:
           files in DIR (a file's own SHA-256 is used where it is there, else the asset's `digest`).
 
 Nothing is ever pushed, published, uploaded or deleted. The order of a release (research/06-tooling-and-workflows/
-release-builds.md section 15): push the export commit and its tag, attach the assets to the DRAFT release, run this
-check, and publish only when it exits 0.
+release-builds.md sections 15 and 23; runbook 1.13a): push the export commit to a release branch (and x64) with its
+export tag, open the pull request into master, the owner merges it with a merge commit, attach the assets to the DRAFT
+release (its tag is created by the owner when the draft is published), run this check, and publish only when it exits 0.
 """
 from __future__ import annotations
 
@@ -58,6 +75,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent           # this repository: the descriptor at the take's cut (load_override)
 
 EXPORT_TAG_RE = re.compile(r'^export/x64-[0-9a-f]{7}$')
 # The release branch when neither --branch nor the record's source.branch names one: the fork's master since ticket
@@ -84,6 +102,13 @@ REQUIRED_IN_PART = ('server', 'proxy', 'ipc', 'shell', 'tools/x64-dll', 'tools/i
 LEGACY_NOTICE_ONLY = ('tools/installer',)
 NOTICE_FILE = 'notice.txt'      # beside build-record.json (tools/installer/build_installer.py)
 REF_NS = 'refs/publish-check'
+# Ticket 5407: tools/export/package.py's summary.txt names each --keep-tip-outside path with the tip's entry:
+# "kept-tip-outside\t<path>  (the tip's <blob12>, mode <mode>)" or "... (the tip's absence)".
+PACKAGE_SUMMARY = 'summary.txt'
+KEPT_LINE_RE = re.compile(r"^kept-tip-outside\t(.+?)  \(the tip's (?:([0-9a-f]{7,40}), mode ([0-7]{6})|absence)\)\s*$")
+KEPT_ANY = 'any'                # a path named by --keep-tip-outside alone: no recorded entry to compare
+DESCRIPTORS = 'tools/release/releases'  # under 64bit/: the release descriptors (<VP tag>.json), exported
+HEX40_RE = re.compile(r'^[0-9a-f]{40}$')
 
 
 class Usage(Exception):
@@ -137,6 +162,45 @@ def parse_sums(text: str):
     return sums, bad
 
 
+def parse_kept(text: str) -> dict:
+    """{path: (mode, blob prefix) or None (the tip's absence)} of the kept-tip-outside lines of package.py's
+    summary.txt (ticket 5407)."""
+    out = {}
+    for line in text.splitlines():
+        m = KEPT_LINE_RE.match(line.rstrip('\r'))
+        if m:
+            out[m.group(1)] = (m.group(3), m.group(2)) if m.group(2) else None
+    return out
+
+
+def kept_path(value: str) -> str:
+    """A kept path, normalised as package.py does (forward slashes, no leading './' or '/'); one under 64bit/ or
+    naming nothing is a usage error."""
+    p = value.replace('\\', '/').strip()
+    while p.startswith('./') or p.startswith('/'):
+        p = p[2:] if p.startswith('./') else p[1:]
+    p = p.rstrip('/')
+    if not p or '..' in p.split('/'):
+        raise Usage(f'--keep-tip-outside {value!r}: not a file path')
+    if p == PART or p.startswith(PART + '/'):
+        raise Usage(f'--keep-tip-outside {value}: under {PART}/, which the export itself writes')
+    return p
+
+
+def read_kept(package, names) -> dict:
+    """The kept paths: --package DIR's summary.txt lines (bound to the entry the package recorded), then each
+    --keep-tip-outside PATH not already there (KEPT_ANY)."""
+    kept = {}
+    if package is not None:
+        s = Path(package) / PACKAGE_SUMMARY
+        if not s.is_file():
+            raise Usage(f'--package: no {PACKAGE_SUMMARY} in the folder (the export package tools/export/package.py made)')
+        kept = {kept_path(p): v for p, v in parse_kept(s.read_text(encoding='utf-8', errors='replace')).items()}
+    for n in names or []:
+        kept.setdefault(kept_path(n), KEPT_ANY)
+    return kept
+
+
 def _rmtree(p: Path):
     """Remove a folder git wrote (its pack files are read-only on Windows)."""
     def unlock(func, path, _exc):
@@ -158,6 +222,7 @@ def digest_sha256(asset: dict):
 class Report:
     def __init__(self, out=None):
         self.rows = []
+        self.noted = []
         self.out = out or sys.stdout
 
     def add(self, ok: bool, check: str, text: str):
@@ -166,6 +231,11 @@ class Report:
 
     def warn(self, check: str, text: str):
         print(f'WARN {check}: {text}', file=self.out)
+
+    def note(self, check: str, text: str):
+        """Ticket 5407: why a check passed by a named exception (kept paths, a PGO override, a release without PGO)."""
+        self.noted.append(check)
+        print(f'NOTE {check}: {text}', file=self.out)
 
     def passed(self) -> bool:
         return bool(self.rows) and all(ok for ok, _, _ in self.rows)
@@ -271,6 +341,21 @@ class Fork:
                 meta, _, name = entry.partition('\t')
                 out[name] = meta
         return out
+
+    def diff_paths(self, a: str, b: str) -> list:
+        """Every path (recursive, renames off) whose entry differs between the commits a and b."""
+        r = self.git('-c', 'core.quotepath=false', 'diff-tree', '-r', '--no-renames', '--name-only', '-z', a, b)
+        return [p for p in r.stdout.split('\0') if p]
+
+    def entry(self, commit: str, path: str):
+        """(mode, object id) of the path at the commit, or None when it has no such entry."""
+        r = self.git('ls-tree', '-z', '--full-tree', commit, '--', path, check=False)
+        for rec in r.stdout.split('\0'):
+            meta, _, name = rec.partition('\t')
+            if name == path:
+                mode, _, sha = meta.split()
+                return mode, sha
+        return None
 
     def exists(self, commit: str, path: str) -> bool:
         return self.git('cat-file', '-e', f'{commit}:{path}', check=False).returncode == 0
@@ -419,10 +504,42 @@ def check_installer_asset(rep: Report, rel: Release, installer: Path, inst_sha: 
         rep.add(True, 'installer-asset', f'{installer.name} attached, SHA-256 {inst_sha[:12]}')
 
 
-def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str, need=REQUIRED_IN_PART, warn=None):
+def kept_differences(fork: Fork, tc: str, pin: str, kept: dict) -> tuple:
+    """(paths outside 64bit/ where the tag differs from the pin and that no kept path covers, the kept paths among the
+    differences, problems of those kept paths: the tag's entry is not the one the package recorded)."""
+    differ = [p for p in fork.diff_paths(pin, tc) if p != PART and not p.startswith(PART + '/')]
+    unkept = [p for p in differ if p not in kept]
+    used = [p for p in differ if p in kept]
+    bad = []
+    for p in used:
+        want, got = kept[p], fork.entry(tc, p)
+        if want == KEPT_ANY:
+            continue
+        if want is None:
+            if got is not None:
+                bad.append(f'{p} is {got[1][:12]} at the tag, the package kept the tip\'s absence')
+        elif got is None:
+            bad.append(f'{p} is absent at the tag, the package kept {want[1][:12]}')
+        elif not got[1].startswith(want[1]):
+            bad.append(f'{p} is {got[1][:12]} at the tag, the package kept {want[1][:12]}')
+        elif got[0] != want[0]:
+            bad.append(f'{p} has mode {got[0]} at the tag, the package kept mode {want[0]}')
+    return unkept, used, bad
+
+
+def kept_text(p: str, want) -> str:
+    if want == KEPT_ANY:
+        return f'{p} (named by --keep-tip-outside)'
+    return f'{p} (the tip\'s ' + (f'{want[1][:12]}, mode {want[0]}' if want else 'absence') + ')'
+
+
+def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str, need=REQUIRED_IN_PART, warn=None,
+               kept=None):
     """The checks of the build source on the fork; returns the tag's commit (None when the tag is missing). need and
-    warn: part_paths()."""
+    warn: part_paths(); kept: read_kept() (ticket 5407)."""
     warn = warn or {}
+    kept = kept or {}
+    used = []
     tc = fork.tag(tag)
     if not tc:
         rep.add(False, 'tag-on-fork', f'the tag {tag} is not on the fork (push the export commit and its tag first)')
@@ -444,12 +561,12 @@ def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str, need=RE
         if DLL_SOURCE not in tree:
             problems.append(f'no DLL source folder {DLL_SOURCE}/')
         if fork.commit_of(pin):
-            ptree = fork.top_tree(pin)
-            rest = {k: v for k, v in tree.items() if k != PART}
-            differ = sorted(n for n in set(rest) | set(ptree) if rest.get(n) != ptree.get(n))
-            if differ:
-                shown = ', '.join(differ[:5]) + (f' (+{len(differ) - 5})' if len(differ) > 5 else '')
-                problems.append(f'outside {PART}/ the tree is not the pin\'s: {shown}')
+            unkept, used, bad = kept_differences(fork, tc, pin, kept)
+            if unkept:
+                shown = ', '.join(unkept[:5]) + (f' (+{len(unkept) - 5})' if len(unkept) > 5 else '')
+                problems.append(f'outside {PART}/ the tree is not the pin\'s: {shown}'
+                                + (' (no kept path of the package covers it)' if kept else ''))
+            problems += [f'a kept path: {b}' for b in bad]
         else:
             problems.append(f'the pin {pin[:12]} is not in the clone, so the DLL source cannot be compared')
         dll_lock = fork.show(tc, f'{PART}/{DLL_LOCK}')
@@ -463,6 +580,13 @@ def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str, need=RE
                                          '(ticket 0993)')
         if problems:
             rep.add(False, 'tag-tree', '; '.join(problems))
+        elif used:
+            rep.add(True, 'tag-tree', f'{PART}/ with {len(need)} build paths; outside it the pin {pin[:12]}\'s tree '
+                                      f'but for {len(used)} kept path(s) (NOTE); {DLL_LOCK} pins it')
+            rep.note('tag-tree', f'outside {PART}/ the tag differs from the pin {pin[:12]} only in what the export '
+                                 'package kept from the public tip (tools/export/package.py --keep-tip-outside: the '
+                                 'fork\'s own files the pin lacks): '
+                                 + ', '.join(kept_text(p, kept[p]) for p in used))
         else:
             rep.add(True, 'tag-tree', f'{PART}/ with {len(need)} build paths; outside it the pin '
                                       f'{pin[:12]}\'s tree exactly ({len(tree) - 1} entries); {DLL_LOCK} pins it')
@@ -482,19 +606,106 @@ def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str, need=RE
     return tc
 
 
-def check_profile(rep: Report, fork: Fork, tc, pin, rel: Release, sums: dict):
+def without_pgo(dll_lock_text):
+    """Ticket 5407: why 64bit/deps/dll.lock at the tag declares a build without PGO (tools/release/stages/build.py
+    x64_config: the lock's release-config, else release; release-pgo needs the lock's profile line), or None."""
+    if dll_lock_text is None:
+        return None
+    lock = parse_lock(dll_lock_text)
+    cfg = (lock.get('release-config') or '').strip()
+    if cfg == 'release':
+        return 'release-config = release'
+    if not cfg and not lock.get('profile'):
+        return 'no release-config and no profile line, so the build stage takes a plain release'
+    return None
+
+
+def vp_tag_of(record: dict):
+    tags = {w.get('tag') for w in (record.get('works') or {}).values() if isinstance(w, dict)} - {None}
+    return next(iter(tags)) if len(tags) == 1 else None
+
+
+def tools_commit_of(record: dict):
+    tcs = {w.get('tools_commit') for w in (record.get('works') or {}).values() if isinstance(w, dict)} - {None}
+    return next(iter(tcs)) if len(tcs) == 1 else None
+
+
+def repo_show(rev: str, path: str):
+    """The file at a revision of this repository (ROOT), or None."""
+    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{rev}:{path}'], capture_output=True, text=True,
+                       encoding='utf-8', errors='replace')
+    return r.stdout if r.returncode == 0 else None
+
+
+def load_override(fork: Fork, tc: str, record: dict, descriptor) -> tuple:
+    """(the descriptor's pgo_commit_override {commit, ruling} or None, where it was read, a problem or None). The
+    descriptor: --descriptor FILE; else the one at the tag (64bit/tools/release/releases/<the works' VP tag>.json,
+    when the export carries it); else the one in this repository at the works' tools_commit (the take's cut, which
+    built the release: tools/release/releases/ is not exported, found on 0.1b8, 2026-12-10)."""
+    if descriptor is not None:
+        where = f'--descriptor {Path(descriptor).name}'
+        try:
+            text = Path(descriptor).read_text(encoding='utf-8')
+        except OSError as e:
+            return None, where, f'the descriptor {where} cannot be read ({e})'
+    else:
+        vp = vp_tag_of(record)
+        if not vp:
+            return None, None, None
+        where = f'{PART}/{DESCRIPTORS}/{vp}.json at the tag'
+        text = fork.show(tc, f'{PART}/{DESCRIPTORS}/{vp}.json')
+        cut = tools_commit_of(record)
+        if text is None and cut:
+            where = f'{DESCRIPTORS}/{vp}.json at the take\'s cut {cut[:12]} (the record\'s tools_commit) here'
+            text = repo_show(cut, f'{DESCRIPTORS}/{vp}.json')
+        if text is None:
+            return None, None, None
+    try:
+        ov = json.loads(text).get('pgo_commit_override')
+    except (ValueError, AttributeError) as e:
+        return None, where, f'the descriptor {where} is not JSON ({e})'
+    if ov is None:
+        return None, where, None
+    if (not isinstance(ov, dict) or not HEX40_RE.match(str(ov.get('commit'))) or not isinstance(ov.get('ruling'), str)
+            or not ov['ruling'].strip()):
+        return None, where, f'the descriptor {where} has a pgo_commit_override that is not {{commit, ruling}}'
+    return ov, where, None
+
+
+def check_profile(rep: Report, fork: Fork, tc, pin, rel: Release, sums: dict, record=None, descriptor=None):
     if not tc:
         rep.add(False, 'profile', f'no tag, so no {PART}/{PGO_LOCK} to read')
         return
     text = fork.show(tc, f'{PART}/{PGO_LOCK}')
+    dll_lock = fork.show(tc, f'{PART}/{DLL_LOCK}')
+    off = without_pgo(dll_lock)
+    if off:
+        other = parse_lock(text).get('pin') if text is not None else None
+        rep.add(True, 'profile', f'no profile needed: the x64 DLL is built without PGO (NOTE)')
+        rep.note('profile', f'a release without PGO, as {PART}/{DLL_LOCK} at the tag declares ({off}; '
+                            'tools/release/stages/build.py): no vp64-<pin9>.profdata asset is needed for the pin '
+                            f'{pin[:12]}' + (f'; {PART}/{PGO_LOCK} at the tag belongs to another build (pgo.lock is '
+                                             f'for {other[:12]})' if other and other != pin else ''))
+        return
     if text is None:
         rep.add(False, 'profile', f'the tag has no {PART}/{PGO_LOCK}')
         return
     lock = parse_lock(text)
     lpin, lname, lsha, lbytes = lock.get('pin'), lock.get('profile'), (lock.get('sha256') or '').lower(), lock.get('bytes')
-    problems = []
+    problems, note = [], None
     if lpin != pin:
-        problems.append(f'pgo.lock is for {str(lpin)[:12]}, the release\'s pin is {pin[:12]}')
+        ov, where, err = load_override(fork, tc, record or {}, descriptor)
+        mismatch = f'pgo.lock is for {str(lpin)[:12]}, the release\'s pin is {pin[:12]}'
+        if err:
+            problems.append(f'{mismatch}; {err}')
+        elif ov and ov['commit'] == pin:
+            note = (f'PGO COMMIT OVERRIDE ({ov["ruling"]}): the profile trained on {str(lpin)[:9]} built the pin '
+                    f'{pin[:9]}, as the descriptor\'s pgo_commit_override allows ({where}; release-builds.md 16)')
+        elif ov:
+            problems.append(f'{mismatch} (the descriptor\'s pgo_commit_override names {ov["commit"][:12]}, not the '
+                            f'pin; {where})')
+        else:
+            problems.append(mismatch)
     if not lname or not SHA256_RE.match(lsha):
         rep.add(False, 'profile', '; '.join(problems + ['pgo.lock has no profile name and SHA-256']))
         return
@@ -508,7 +719,6 @@ def check_profile(rep: Report, fork: Fork, tc, pin, rel: Release, sums: dict):
             problems.append(f'the asset {lname} has {a["size"]} bytes, pgo.lock says {lbytes}')
     if sums.get(lname) != lsha:
         problems.append(f'{SUMS} ' + (f'gives {lname} {sums[lname][:12]}' if lname in sums else f'has no line for {lname}'))
-    dll_lock = fork.show(tc, f'{PART}/{DLL_LOCK}')
     prof = parse_lock(dll_lock).get('profile') if dll_lock else None
     if prof:
         p = parse_profile_line(prof)
@@ -517,8 +727,12 @@ def check_profile(rep: Report, fork: Fork, tc, pin, rel: Release, sums: dict):
     if problems:
         rep.add(False, 'profile', '; '.join(problems))
     else:
-        rep.add(True, 'profile', f'{lname} {lsha[:12]} ({lbytes} B) for pin {pin[:12]}: attached, in {SUMS}'
-                                 + (f', {DLL_LOCK} agrees' if prof else ''))
+        rep.add(True, 'profile', f'{lname} {lsha[:12]} ({lbytes} B) for '
+                                 + (f'pin {pin[:12]}' if not note else f'{str(lpin)[:12]}, which built the pin '
+                                    f'{pin[:12]} (NOTE)')
+                                 + f': attached, in {SUMS}' + (f', {DLL_LOCK} agrees' if prof else ''))
+        if note:
+            rep.note('profile', note)
 
 
 def check_sums(rep: Report, rel: Release) -> dict:
@@ -583,6 +797,15 @@ def run(argv=None, out=None) -> int:
     ap.add_argument('--release-dir', type=Path, help='release.json and the asset files instead of gh')
     ap.add_argument('--offline', action='store_true', help='no network: needs --clone and --release-dir')
     ap.add_argument('--gh', default='gh', help='the GitHub CLI (default gh)')
+    ap.add_argument('--package', type=Path, help='the export package folder (tools/export/package.py --out): its '
+                                                 'summary.txt names the kept paths (--keep-tip-outside) and their entries')
+    ap.add_argument('--keep-tip-outside', action='append', default=[], metavar='PATH',
+                    help='a file outside 64bit/ the export kept from the public tip (repeatable; without the '
+                         'package\'s recorded entry)')
+    ap.add_argument('--descriptor', type=Path, help='the release descriptor whose pgo_commit_override counts '
+                                                    f'(default: {PART}/{DESCRIPTORS}/<the record\'s VP tag>.json at '
+                                                    f'the tag, else {DESCRIPTORS}/<VP tag>.json here at the record\'s '
+                                                    'tools_commit)')
     a = ap.parse_args(argv)
     out = out or sys.stdout
     try:
@@ -602,6 +825,7 @@ def _run(a, out) -> int:
     url = a.fork or default_fork_url()
     if not a.offline and not url:
         raise Usage('no --fork and the setting fork_url is not set (C5_FORK_URL)')
+    kept = read_kept(a.package, a.keep_tip_outside)
     rep = Report(out)
     inst_sha = sha256_file(a.installer)
     record_path = a.record or a.installer.parent / 'build-record.json'
@@ -624,20 +848,22 @@ def _run(a, out) -> int:
               file=out)
         check_installer_asset(rep, rel, a.installer, inst_sha)
         fork = Fork(a.clone, url, a.offline)
-        tc = check_fork(rep, fork, tag, pin, branch, need, warn) if tag and pin else None
+        tc = check_fork(rep, fork, tag, pin, branch, need, warn, kept) if tag and pin else None
         if not (tag and pin):
             for c in ('tag-on-fork', 'pin-on-fork', 'tag-tree', 'tag-on-branch'):
                 rep.add(False, c, 'not checked: the record gives no tag and pin')
         sums = check_sums(rep, rel)
         if pin:
-            check_profile(rep, fork, tc, pin, rel, sums)
+            check_profile(rep, fork, tc, pin, rel, sums, record, a.descriptor)
         else:
             rep.add(False, 'profile', 'not checked: no pin')
         check_body(rep, rel, tag)
 
     failed = sum(1 for ok, _, _ in rep.rows if not ok)
     if rep.passed():
-        print(f'RESULT PASS: {len(rep.rows)} checks; '
+        n = len(set(rep.noted))
+        print(f'RESULT PASS: {len(rep.rows)} checks'
+              + ((' (1 with a note)' if n == 1 else f' ({n} with notes)') if n else '') + '; '
               + (f'{a.release} may be published' if rel.is_draft else f'{a.release} is complete on the fork'), file=out)
         return 0
     print(f'RESULT FAIL: {failed} of {len(rep.rows)} checks failed; '

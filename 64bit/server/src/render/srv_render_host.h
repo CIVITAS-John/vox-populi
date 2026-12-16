@@ -99,6 +99,9 @@ struct HostConfig
 	// ticket 0753 (J3; SceneOptions::recordAhead): render_record_ahead = auto (-1, absent) | 0 | 1; resolved by Scene::init
 	// on the device (auto: frame-jobs workers and driver command lists)
 	int recordAhead = -1;
+	// ticket 5554 (design 3 step 1; SceneOptions::recordAheadJobs): render_record_ahead_jobs = auto (-1, absent) | 0 | 1; auto
+	// is off (the default's A/B is a later ticket); resolved by Scene::init (W9). Server configuration, no installer option
+	int recordAheadJobs = -1;
 	// ticket 0713 (the prepare phase; research/07-architecture-decisions/architect-2026-11-23-frame-overlap.md 6):
 	// render_prepare = 1 (default) | 0: the feed's drain and the taps' polls run on the composite's <base>.Tap (after the
 	// last tap of its Present hook), and a camera whose tap number was prepared goes straight to decide; 0 = every pass

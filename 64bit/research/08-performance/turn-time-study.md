@@ -3142,7 +3142,7 @@ Fetched to `C:/c5-64bit-work/0563/fetch-b273` (15 MB), records rewritten, `analy
 | server CPU s/turn | 5.39 | 2.92 | |
 | effective clock (R18) | 104.2 % (2.93 GHz) | 118.2 % (3.32 GHz) | fewer busy cores let the laptop boost: part of the effect |
 | peak private (S4 sum) | 1853 MB | 1866 MB | +12 MB [-51, +76]: none resolved |
-| growth per turn | 2.90 MB | 6.24 MB | +3.28 MB/turn [1.16, 5.41] (n=3; not explained, see below) |
+| growth per turn | 2.90 MB | 6.24 MB | +3.28 MB/turn [1.16, 5.41] (n=3; explained by 5417: option 4's one-off EXE level, see below) |
 | identity (stats.db, 15 tables, 39,257 rows over 150-162) | IDENTICAL within | IDENTICAL within | **IDENTICAL across** (`statscmp-across-b273.txt`) |
 
 - **Against 0437's batch-2 numbers** (laptop, same drivers; other jobs, other builds, window 151-165, so a
@@ -3158,8 +3158,11 @@ Fetched to `C:/c5-64bit-work/0563/fetch-b273` (15 MB), records rewritten, `analy
 - **Memory growth** +3.3 MB/turn with the options (6.24 against 2.90 MB/turn over 10 turns, n=3) repeats 0437's sign
   (2+3+4 against 2+3: 3.59 against 1.37 MB/turn, n=3, unexplained). Peak private does not differ. It is not a
   per-time growth either: per second of play the options arm grows faster still (6.24 / 4.635 = 1.35 MB/s against
-  2.90 / 14.33 = 0.20 MB/s). Whether it is a level that settles within the window or growth that goes on needs a
-  longer series [I, open]; worth one look before a default-on proposal.
+  2.90 / 14.33 = 0.20 MB/s). *Corrected 2026-12-10 by ticket 5417 ([pacing-memory-growth.md](pacing-memory-growth.md)):
+  the difference is option 4 alone and the EXE's private bytes alone, a level of about +33-37 MB reached in the first
+  eight turns after the load, after which the EXE grows at nearly the rate without option 4; this window sat on the
+  climb. Replaced: "Whether it is a level that settles within the window or growth that goes on needs a longer series
+  [I, open]".*
 - No crash, dialog box or refused launch in the job (job.log; COMMON 30: nothing to root-cause). No screenshot was
   taken (the runner takes none; the Visual Checks feed has no entry for 0563).
 
@@ -3168,7 +3171,8 @@ Fetched to `C:/c5-64bit-work/0563/fetch-b273` (15 MB), records rewritten, `analy
 - Grade B only (D178, n=3): the default-on question itself wants a grade A series (PERFORMANCE.md 2.6; 4665's note).
 - The window is 151-160 (the ticket's), not 0437's 151-165: the cross-batch comparison mixes windows as well as builds.
 - Quick Movement off, a human player watching (autoplay observer only), the H scenario, the workstation's GPU.
-- The memory growth difference over more than 10 turns.
+- The memory growth difference over more than 10 turns (answered 2026-12-10 by ticket 5417 from 0437's 15-turn runs
+  and a live 0.1b8 series: [pacing-memory-growth.md](pacing-memory-growth.md)).
 - The layout is not the increment 1 RC: main's server and proxy, thin (no compositor), the pin's DLL; it is a test
   pack, not a player's build.
 

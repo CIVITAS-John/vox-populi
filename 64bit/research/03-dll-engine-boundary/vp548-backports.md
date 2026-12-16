@@ -508,6 +508,95 @@ The same fix on the 5.5 pins (beta 8): x64 `22a12e2bc` (`x64-0.1b8-pins-h2`), i0
 
 ### 12.6 Not done yet
 
-The 5.4.8 purity baseline at the new x64 head (`derive_purity.py` `AUDITED_AT_BY_RELEASE['5.4.8']`, still e11d5b9ef), the
-5.4.8 model check, the release builds, the installer and the 1 h suite: STEP 2, from the cut. No game run: the picks change
-nothing in a game on the shipped data except where a crash was.
+(Updated 2026-12-09 by impl-5381d2: the purity baseline and the model check are done, 12.7; the release builds, the
+installer and the 1 h suite follow in 12.8.) Replaced: "The 5.4.8 purity baseline at the new x64 head (still e11d5b9ef),
+the 5.4.8 model check, the release builds, the installer and the 1 h suite: STEP 2, from the cut." No game run in STEP 1:
+the picks change nothing in a game on the shipped data except where a crash was.
+
+### 12.7 STEP 2: the cut, the model and the base take [C; L, 2026-12-09, workstation, EXE 26577625]
+
+- The 5.4.8 cut is **45ac7038e** = beta 8's cut main `351f7757f` (MC #37639) + one commit: `proxy/model-vp-5.4.8`
+  regenerated at `x64-548-beta8` 40f92d7b6 (82 lines differ, line numbers only) and the purity baseline re-derived there
+  (one row, `Player.IsMinorCivDisplayedQuestForPlayer`, re-audited as 5097 did; `AUDITED_AT_BY_RELEASE['5.4.8']` =
+  40f92d7b6). Without that commit a 5.4.8 server build from main fails the purity step ("the pin drops 1 audited purity
+  row(s) not in the allow-list", impl-5381r, 2026-12-09 17:14): main's model was the older 5.4.8 pin's while
+  `deps/vp-5.4.8/dll.lock` already named 40f92d7b6. The commit reaches main with ticket 5381's merge (w-5381d 3658361c0).
+- The 5.5.1 take moved to a newer cut (fa640f42e: the server's `kNeutral` rows for `Connection::LogError`, `LogMessage`,
+  `LogWarning`). The 5.4.8 take stays on 45ac7038e on purpose (MC 0136 #37897 [C]): the table is read only for imports
+  the DLL has, and the 5.4.8 x64 DLL 40f92d7b6 imports neither LogError nor LogMessage (45 of 45 covered without the
+  fix), so the 5.4.8 server behaves the same with or without it.
+- Base take `F:/c5-64bit-work/5381/vp548/std/run` (validated tier, `--carry pins`, survey..pack): x64 release
+  230916393E858E28..., i0 CCF46B35..., `-ia` C87C9111..., VP64Server.exe FE8FE2EA...; BASE std OK 13:45:31. Full record:
+  `tools/release/evidence/5381/vp548/acceptance.txt`, STEP 2.
+
+### 12.8 STEP 2: the hotfix tier, oldexe and the installer
+
+The 1 h hotfix tier over that base (`--base-unaccepted --require-adoption`, `--no-window`): headless stages, then
+hi_journey, liveterrain (in the hotfix plan since ticket 5228; beta 7's 5097 predates it), savetest and tierreport on
+c5h-new-a. The oldexe stage (release-basic, product route, EXE 4390913 on c5h-a) is not in the hotfix plan and
+`take_tier.py --only` refuses a stage outside the tier's plan, so it runs in an intermediate-tier take of its own over the
+same base (`F:/c5-64bit-work/5381/vp548/std/oldexe`: the light stages adopted or carried, then `--only oldexe`); it covers
+the old-EXE path for both beta 8 builds (MC #37776: no VP 5.5.1 instance runs EXE 4390913). Results: below when run.
+
+Part A (headless) [L, 2026-12-09, workstation, impl-5381d2 then impl-5381d3; work folder
+`F:/c5-64bit-work/5381/vp548/std/hot`, log `C:/c5-64bit-work/5381/vp548/logs/hot.log`]:
+- testdata: game copy 18:19-18:51 (1976 s), snapshot 19:56 (exit 1 = mapscript warnings only, `no GetMapScriptInfo` in
+  ten DLC WB_Script files; dbbuild, compare ok), stage ok. survey, branches (carried), lock, tierraise, build (adopted
+  whole, no relink, 15 s), narrowing, census, model, purity, pack: ok 19:57-19:59.
+- offline ok 20:20 (rt 1164 s, hutest, scenarios, verify); suites ok 20:22 (run_suites 119 s); wholegames ok 20:41
+  (the hotfix tier's one whole game, D221: tc on local1, x64 = x86, game over turn 445 Diplomatic, 463 s and 624 s).
+- Waits: the take ran `--no-window`, so every heavy stage yielded to the 5.5.1 take's priority windows (COMMON 16): the
+  snapshot waited 18:52-19:56 and offline's rt 19:59-20:17 (MC #37900: no override). A take beside another take that
+  opens a window per stage run loses that time once per window; ask for one window gap per stage group.
+
+Part B (game, c5h-new-a, EXE 26577625, mods548) [L, 2026-12-09, impl-5381d4; same work folder and log]:
+- hi_journey 22:30-23:10 (the take's TEST installer laid by the installer, D162 journeys): stage exit 10, verdict
+  failed on ONE stock-route picture; the product passed both journeys. release-basic product 515 s / stock 509 s, 6 of
+  6 checkpoints the same; release-large product 21 steps, 5 of 5 checkpoints, 416 s; stock exit 3 after 14 steps,
+  "checkpoint city: no usable picture: flat frame (std 0.0) (printwindow, 2 retakes)". The cause is the capture, not a
+  slow city screen [C, the run's trace and pictures]: step 12's 10093 ms is the journey's own recorded wait (ok), step
+  13 opened CityView in 250 ms, step 14 closed it in one poll, step 14's picture is good (std about 55), and the three
+  checkpoint shots after it are PrintWindow's flat grey 84/84/84, std 0 (the failure form of human-input-testing.md
+  4.7, there seen on the product route only). The stock basic game crashed 0xC0000005 without a box at its exit after
+  its pass (K24, the stock route's exit crash). MC #38004: one rerun, alone, after the other items; result below.
+- Option lines on this build [L, the basic product run's server.log and vpproxy.log]: `options: [Memory]
+  FreeTerrainReserve = 1 (from the file)`; `terrainpool: freed before ICvGame1::Read: height 243200 + byte 243200
+  blocks, 178.1 MiB` (the start-up reserve), `terrainpool: usage: the map build made height 42240/42240 + byte
+  42240/42240 blocks (size/capacity), 30.9 MiB`; `extras: FixUnitPlacement: in effect (FixUnitPlacement = 1 from the
+  file` and the server's `units extra FixUnitPlacement: in effect`. Both options are proxy/renderer options with no DLL
+  part, so they act on the 5.4.8 build as on 5.5.1.
+- liveterrain 23:10-23:13 (save REL548-TINY_0008, the stage's first 5.4.8 run): exit 1, mountain PASS (15.6 %),
+  lake, hills and forest FAIL with picture 0.0 % and control 0.0 %. The server drew all four at once [C, render.log]:
+  `load seq 3 change 2: live, field generation 1`, `change 3: live, field generation 2` (coast redrawn), `change 4:
+  live, field generation 3`, forest 180 records. Every dump shows the city-state first-contact popup over the client
+  centre: the stage's `pick` revealed 141 plots and met a city-state, the trap class of 5228's Natural Wonder popup
+  (release-builds.md 20). Not a product result; carried as STOP in the tier report (MC #38017); the kit fix is ticket
+  5403.
+- savetest ok 23:13-23:34 (run_d10, 1260 s, headless); tierreport 23:34: GATE FAIL at hi_journey (the stock picture).
+- hi_journey RERUN 2026-12-09 23:41 to 2026-12-10 00:27 [L, alone on the desk, impl-5381d4 then impl-5381d5]: D162
+  verdict PASSED, both journeys on both routes (product basic 516 s, large 409 s; stock basic 516 s, large 388 s). The
+  basic product journey first ended exit 5 in 140 s on the known city-screen flake (human-input-testing.md 8.5) and the
+  stage's own replay passed; the basic stock game again crashed at its exit after the pass (K24). The first run's flat
+  PrintWindow picture did not come back: one flat capture in two stock runs on this layout. tierreport 00:27: hi_journey
+  PASS; the gate fails only at liveterrain, the kit STOP of ticket 5403 (MC #38017).
+
+The installer [L, 2026-12-10 00:28, impl-5381d5; record acceptance.txt, release-builds.md 8.7]: owner-check D162 yes,
+then `VP64-Patch-0.1b8-for-VP5.4.8.exe`, 11473847 bytes, SHA-256
+fc56616617177e2bbdca71370fd8faf2f2e59993d89b201aed77863d09948db1, standard form only, source tag export/x64-bbb1e4e on
+x64-548-beta8 (export commit 162fc2afc over the pin 40f92d7b6), in `F:/c5-64bit-work/5381/deliverables/0.1b8-vp548`.
+publish_check offline with a local stand-in tag: 8 of 9 PASS, profile FAIL as expected (no PGO for 5.4.8).
+Its notice named the handle's fork (build_installer's default `fork_url`). Rebuilt 00:35 with `--source-repo
+https://github.com/VoxPopuliTeam/VP64` as the 5.5.1 installer (MC #38060; installer548.sh's SRC_REPO default):
+11492792 bytes, SHA-256 5e0cfb56db13ce4e33aedc6caef04cd4a6fe01605c9153d3940ff6df984e4715, in
+`F:/c5-64bit-work/5381/deliverables/0.1b8-vp548-org`; publish_check offline the same 8 of 9. This is the candidate; the
+first exe (fc566166...) stays in `0.1b8-vp548` until the MC decides.
+
+Part O (oldexe, c5h-a, EXE 4390913, mods548) [L, 2026-12-09 23:14-23:41, impl-5381d4; work folder
+`F:/c5-64bit-work/5381/vp548/std/oldexe`, log `C:/c5-64bit-work/5381/vp548/logs/oldexe.log`]:
+- The intermediate take's build stage adopts the x64 and 32-bit DLLs from the base but BUILDS the server, proxy,
+  compositor and shell (about 9 min, through the build gates; `--require-adoption` did not stop it). The results are
+  byte-equal to the base's (server fe8fe2ea90e0..., proxy 41f63bcb43cd..., x64 DLL 230916393e85...): the build is
+  reproducible under the take's SOURCE_DATE_EPOCH.
+- oldexe ok: release-basic, product route, installer-laid layout, exit 0, 63 steps, 6 of 6 checkpoints, 787 s
+  (the same journey took 515 s on EXE 26577625). The old-EXE path of both beta 8 builds is covered by this run (MC
+  #37776).

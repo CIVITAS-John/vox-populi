@@ -295,11 +295,13 @@ bool CaseNullFactory()
 	EXPECT(LogCount("units: extras: module not linked (the scene as before)") == 1 && g_log.size() == 1);
 	probe->attachExtras(srvextras::MakeUnitsExtrasImpl(), OptsFromText("[Extras]\nFixAirBases = 0\n"), true);
 	EXPECT(!probe->extras() && !probe->core().extras());
-	EXPECT(LogCount("units: extras: module linked, 0 in effect: dropped (the scene as before)") == 1 && g_log.size() == 9);
+	EXPECT(LogCount("units: extras: module linked, 0 in effect: dropped (the scene as before)") == 1 && g_log.size() == 10);   // 9 until 4989
 	EXPECT(LogCount("units PerimeterGarrisons: off: EnableVisualAdditions = 0 (default) switches off every visual addition") ==
 	       1);   // issue 4983 (D243)
 	EXPECT(LogCount("units AirRebaseFlight: off: EnableVisualAdditions = 0 (default) switches off every visual addition") ==
 	       1);   // issue 4987
+	EXPECT(LogCount("units AircraftDamageSmoke: off: EnableVisualAdditions = 0 (default) switches off every visual addition") ==
+	       1);   // ticket 4989
 	EXPECT(LogCount("units FixUnitPlacement: off: FixUnitPlacement = 0 (default)") == 1);   // issue 4982
 	EXPECT(LogCount("units AirInterceptPatrol: off: EnableVisualAdditions = 0 (default) switches off every visual addition") == 1);
 	EXPECT(LogCount("units GarrisonVisible: off: EnableVisualAdditions = 0 (default) switches off every visual addition") == 1);
@@ -1332,19 +1334,22 @@ bool CaseGarrisonRegistered()
 	       strcmp(Vp64Opt::Definition(Vp64Opt::kPerimeterGarrisons).key, "PerimeterGarrisons") == 0);   // issue 4983 (D243)
 	EXPECT(Vp64Opt::kAirRebaseFlight == 47 &&
 	       strcmp(Vp64Opt::Definition(Vp64Opt::kAirRebaseFlight).key, "AirRebaseFlight") == 0);   // issue 4987
-	// the list: seven makers, in id order, each made with its row
+	EXPECT(Vp64Opt::kAircraftDamageSmoke == 60 &&
+	       strcmp(Vp64Opt::Definition(Vp64Opt::kAircraftDamageSmoke).key, "AircraftDamageSmoke") == 0);   // ticket 4989
+	// the list: eight makers (seven until 4989), in id order, each made with its row
 	{
 		const std::vector<srvextras::UnitExtraMaker>& mk = srvextras::UnitExtraMakers();
 		const Vp64Opt::Id ids[] = {Vp64Opt::kFixUnitPlacement, Vp64Opt::kGarrisonVisible, Vp64Opt::kShipsMoored, Vp64Opt::kFixAirBases,
-		                           Vp64Opt::kAirInterceptPatrol, Vp64Opt::kPerimeterGarrisons, Vp64Opt::kAirRebaseFlight};
-		EXPECT(mk.size() == 7);
+		                           Vp64Opt::kAirInterceptPatrol, Vp64Opt::kPerimeterGarrisons, Vp64Opt::kAirRebaseFlight,
+		                           Vp64Opt::kAircraftDamageSmoke};
+		EXPECT(mk.size() == 8);
 		for(size_t i = 0; i < mk.size(); ++i)
 		{
 			std::unique_ptr<srvextras::UnitExtra> x = mk[i]();
 			EXPECT(x && x->id() == ids[i] && strcmp(x->name(), Vp64Opt::Definition(ids[i]).key) == 0);
 		}
 	}
-	const size_t kRegistered = 7;
+	const size_t kRegistered = 8;   // 7 until 4989
 	struct C
 	{
 		const char* text;
@@ -1393,6 +1398,11 @@ bool CaseGarrisonRegistered()
 	    {"[Extras]\nEnableVisualAdditions = 1\nFixAirBases = 0\n", true, false, "units AirRebaseFlight: off: AirRebaseFlight = 0 (default)"},
 	    {"[Extras]\nEnableVisualAdditions = 1\nAirRebaseFlight = 1\nFixAirBases = 0\n", true, true, "units extra AirRebaseFlight: in effect"},
 	    {"[Extras]\nEnableVisualAdditions = 1\nAirRebaseFlight = 1\n", false, false, "units extra AirRebaseFlight: off: ServerUnits = 0"},
+	    // ticket 4989: AircraftDamageSmoke (60), a visual addition, default 0
+	    {"[Extras]\nFixAirBases = 0\n", true, false, "units AircraftDamageSmoke: off: EnableVisualAdditions = 0 (default) switches off every visual addition"},
+	    {"[Extras]\nEnableVisualAdditions = 1\nFixAirBases = 0\n", true, false, "units AircraftDamageSmoke: off: AircraftDamageSmoke = 0 (default)"},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAircraftDamageSmoke = 1\nFixAirBases = 0\n", true, true, "units extra AircraftDamageSmoke: in effect"},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAircraftDamageSmoke = 1\n", false, false, "units extra AircraftDamageSmoke: off: ServerUnits = 0"},
 	};
 	for(const C& c : cs)
 	{

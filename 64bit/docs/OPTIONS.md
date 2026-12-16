@@ -1069,6 +1069,53 @@ says so in one line (`units extra AirRebaseFlight: off: ServerUnits = 0`).
 
 Default line, as the patch writes it: `AirRebaseFlight = 0`.
 
+### [Extras] AircraftDamageSmoke
+
+A visual addition: an aircraft at or below half its hit points trails a fire-and-smoke trail while it flies. The trail is
+the game's own effect for a falling aircraft (`ART_DEF_VEFFECT_TRAIL_PLANE_DEATH_02`, read from your installed game when
+the server starts), drawn by the patch's server at the aircraft. An aircraft smokes while it flies to and from an air strike, and
+on the flights that `AirInterceptPatrol` and `AirRebaseFlight` draw. A parked aircraft (in a city or on a carrier) does
+not smoke, and an aircraft above half its hit points never does. Display only: the game's rules and saves are not touched.
+
+Needs `ServerUnits = 1` (the server draws the units) and `ServerCombat = 1` (the server's fights; the trail is drawn
+through their effects). While `ServerUnits` is `0` this line does nothing, and the server's log says so in one line
+(`units extra AircraftDamageSmoke: off: ServerUnits = 0`). The trail is drawn by the server's particle drawing even when
+the test key `render_particles` is off; only this line's own trails are drawn that way, every fight effect stays the
+game's.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default). |
+| `1` | On, when `EnableVisualAdditions = 1` as well. |
+
+Default line, as the patch writes it: `AircraftDamageSmoke = 0`.
+
+### [Extras] WonderPlacement
+
+A visual addition: a wonder that the game puts beside a city partly in the water is moved to a spot on land. The game
+places most wonders at fixed points round the city, on a corner of the city's tile or on a corner two tiles' widths out,
+and never checks what lies under them, so beside a coastal city the Pyramids, Stonehenge and others can stand half in
+the sea. With this line on, the patch's server keeps every wonder that stands
+on land exactly where the game puts it, and moves one whose spot touches water, a mountain or a natural wonder to another
+corner of the same kind round the same city, on land: preferably on tiles the city's owner holds and without forest or
+jungle, and as close to the game's spot as it can. The choice is made once per city when you load or start the game and
+does not change while you play, so a wonder never jumps. Wonders inside the city's tile and the harbour wonders (Colossus,
+Great Lighthouse, Sydney Opera House) never move; neither do Machu Picchu, Neuschwanstein and the Great Wall. Where no land spot is free,
+the wonder stays where the game puts it.
+
+Display only: the game's rules and saves are not touched. The game itself still clears its trees and city buildings at
+its own spot, so a moved wonder can leave a small clearing where the game would have put it.
+
+Needs `ServerCities = 1` (the server draws the cities and wonders); while that is `0` this line does nothing, and the
+server's log says so in one line.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): every wonder where the game puts it. |
+| `1` | On, when `EnableVisualAdditions = 1` as well. |
+
+Default line, as the patch writes it: `WonderPlacement = 0`.
+
 ### [Extras] PerimeterGarrisons
 
 A visual addition, "Perimeter Garrisons": a city's garrison is drawn round the city. The game shows no figure of the
@@ -1416,3 +1463,8 @@ with its value and whether it came from the file or is the default.
 
 Settings that exist only for testing the patch (the proxy's `vpproxy.ini`, the server's `server.cfg`, marker files)
 are not in this file and are not described here; see `proxy/README.md` and `server/README.md`.
+
+One of them is named here because multiplayer reports may ask for it: the turn digest, server.cfg `mp_turn_digest`
+(0 = off, the default; 1 = one line per kind and turn in `mp-digest.tsv` in the run folder; 2 = those lines plus every
+object's values in `mp-digest-dump.tsv`). It is a testing setting, not a line of this file; see
+`research/03-dll-engine-boundary/mp-oracles.md` section 1.

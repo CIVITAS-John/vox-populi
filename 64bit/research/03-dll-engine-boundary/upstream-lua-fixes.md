@@ -961,7 +961,11 @@ done 2026-12-02 05:2x on the project's clone: `cb315690e..8cbddf877`). Nothing w
   `C:/c5-64bit-work/5124/inst/out/VP64-Patch-5124-on-0.1b6h1-UNTESTED-for-VP5.5-TEST.exe`, SHA-256 `e116ad5c...`,
   `vp_fixes.prs` [13706, 13723, 13748, 13750, 13755, 13756], 8 files.
 
-### 14.3 With the patch ON, #13706 does not show the button: the proxy's `Exe` answers `not_implemented` [C]
+### 14.3 With the patch ON, #13706 does not show the button: the proxy's `Exe` answers `not_implemented` [C] (until ticket 5125)
+
+*Replaced 2026-12-02 by ticket 5125 (noted here 2026-12-10, ticket 5425): the proxy now answers `Can/TryScheduleResync`,
+and the host sees and can use the button with the patch on [L, multiplayer-missing-dlc.md 4.4]; it is in beta 7 (its
+merge is an ancestor of the cut f36bffcc2 [C, git]). The text below is the state before 5125.*
 
 On the product route the proxy replaces VP 5.5's `Exe` Lua table (`proxy/src/proxy_lua.cpp`, `ExeCanScheduleResync` ->
 `ExeNotImplemented()`: `not_ui_thread` off the EXE's main thread, else `not_implemented`;
@@ -1001,8 +1005,8 @@ swapped in; the full record, the setup and the clean-up are in [upstream-dll-tak
 
 - #13723's advisor icons in the no-EUI production list, live (14.5): needs a VP 5.5 instance without `UI_bc1`, or the
   WorkerPlanner box pressed under an override at the start.
-- #13706's button in a multiplayer game: on the 32-bit path (patch off) not run; with the patch on it stays hidden until
-  ticket **5125** (the proxy answers `Can/TryScheduleResync` by the EXE data write, D228).
+- #13706's button in a multiplayer game: on the 32-bit path (patch off) not run. With the patch on it
+  is shown and works since ticket **5125** (2026-12-02, [L], multiplayer-missing-dlc.md 4.4; was: "stays hidden until").
 - The DLL side ([upstream-dll-takes.md](upstream-dll-takes.md) 7): #13722/#13733's counsel screen as a picture (the
   diagnostic capture of 7.6 showed no interface) and a game in which a city-state dispute exists (both saves had rival
   0); #13725 live on the pin for comparison (the headless server has no `PreGame.SetNumMinorCivs`); #13747 in any run
@@ -1651,7 +1655,10 @@ rows for XML**; the DLL line waits for the VP release that carries the XML. Reco
 changes VP's database files.
 
 - **The generator lays `.lua` only today** [C: `tools/installer/vp_lua_fixes.py` 375-376, 437-438, 478-479: "only .lua
-  files are handled (their installed form is CRLF)", exit 4].
+  files are handled (their installed form is CRLF)", exit 4]. *Updated 2026-12-12 (ticket 5535):* an upstream row may
+  now also be one of the UI layout files named in `UPSTREAM_UI_XML` (only `(2) Vox Populi/LUA/LoadScreen.xml`, for
+  #13841; loaded through the VFS, `import="1"`, not a database file); database XML is still refused, so this section's
+  route (a) stands ([installer-notes.md](../06-tooling-and-workflows/installer-notes.md) section 31).
 - **The installed form of a database XML file is the same rule as Lua's** [C, `md5check.log`]: Release-5.5's
   `.gitattributes` has `*.xml eol=crlf` (and `*.sql`); the three blobs are LF only (0 CR bytes), and the MD5 of each blob
   with every LF turned into CRLF equals the md5 its `.modinfo` lists (`NewEventTables.xml` `641EE123...` in CP v152,
@@ -1673,3 +1680,326 @@ changes VP's database files.
   with the Lua CRLF rule; text-only files first; name the modpack form as not served on the finished page; one live check
   in the mods form that the changed text shows after the install (a fresh mod activation), and one that removal restores
   it.
+
+## 21. An own fix of Community Patch's research panel: no refresh while it is hidden (ticket 5415, 2026-12-10)
+
+The cut that ticket 5034 measured and ticket 0750 proved equal live on VP 5.4.8
+([ui-lua-lock-holds.md](ui-lua-lock-holds.md) 7.3, 7.4, 7.6), shipped by section 9's route for **Release-5.5.1 only**
+(D407). MC #38867 (2026-12-10): the route and the existing box as the option are approved; the owner's own yes comes
+before the merge, as for `UnitPanel.lua` (D330, D341).
+
+### 21.1 The change [C: the generator's table; hashes]
+
+- Own fix `techpanel-hidden` in `tools/installer/vp_own_fixes.py`, two exact edits of `(1) Community Patch/Core
+  Files/Overrides/TechPanel.lua`: the refresh body is renamed `RefreshTechPanel`, and a new `OnTechPanelUpdated` marks a
+  refresh pending while `ContextPtr:IsHidden()`; a show-hide handler refreshes once when the panel is shown.
+- Release-5.5.1's installed file is the file 0750 worked on: SHA-256 `5efa5495...2769`, 6,604 B, read on the copies
+  c5h-551-a (mods) and c5h-551-mpk (modpack, under `VP_MODPACK/Mods/`). The fixed file is **0750's candidate, byte for
+  byte**: `03e22fdd9e817df86f2b183742b678d710096b3660e0ae54bddd8e1704276dc4`, 7,034 B.
+- `vp_lua_fixes.tsv` gains one `file` row (40 in all). `TechPanel.lua` is not one of the Modpack Maker's `UI\` copies, so
+  the modpack form has one copy of it.
+- The option is the installer's box for the Vox Populi files (`/VPFIXES=0` in a silent run), ticked by default. It covers
+  all of them together: this file cannot be unticked alone.
+
+### 21.2 Where the panel is not the same [C: the release's file; L: the offline test, Lua 5.1 with stand-ins]
+
+0750's 20 live steps did not reach these two states. The release's refresh does not set everything it draws, so what is
+left over from an earlier refresh can show, and the fixed file has skipped the hidden ones:
+
+- **The round icon, for a player with neither a current research nor a last acquired tech.** The refresh then leaves
+  `TechIcon` as it was. Hidden refresh for player 0 (with a research), active player changed to player 1 (no tech at
+  all), panel shown: the release shows player 0's icon on player 1's panel, the fixed file shows no icon. The next
+  research makes them equal. One player starting a new game is equal.
+- **The icon's right click for an observer during a city-state's turn** (no active player): the refresh returns before
+  it sets the two techs the click looks up, so the Civilopedia entry can differ.
+
+Not modelled: a change of the game's data that has not raised its `SerialEventGameDataDirty` yet when the panel is
+shown. The fixed file then reads the newer state a moment before the release's file would [I].
+
+### 21.3 Tests
+
+- Offline `[L, 2026-12-10, workstation]`: `tools/installer/tests/test_vp_own_fixes_techpanel.py`, 8 of 8. Both whole files
+  run on the same 200 random orders of 60 events (research, progress, dirty events, show, hide, choice popup, active
+  player, an observer's AI turns), with the show-hide handler called on a change only and on every `SetHide`: the same
+  panel at every shown step. 26 dirty events while hidden: 26 refreshes in the release's file, 0 in the fixed one, then 1
+  on show. 4 of 4 mutations caught. The two states of 21.2 are pinned by tests of their own.
+- The installer suites `[L, 2026-12-10 15:39-15:52, workstation, one plain GAP, 0136 #39051/#39109]`:
+  `perf/evidence/5415/suites_5415.sh` (C5_VP_CLONE `C:/c5-64bit-work/5381/fork`), 10 runs in 12 min 32 s: table check
+  up to date (40 files); techpanel 8/8, actions 7/7, eui 6/6, vpfix_build 32/32, vp551 9/9, vp55 11/11, vpfix 61/61 (366
+  s), vpui 13/13; `test_vp_own_fixes.py` 6/7 at first: its row count for `unitpanel-sort` had been stale on main since
+  5384 added Release-5.5.1's copy (2 rows, 1 expected), as had one line of `test_vp_own_fixes_eui.py`; both corrected here
+  (MC #38941, #39099) and both pass (7/7, 6/6). Neither failure came from this fix.
+- **Live on VP 5.5.1 `[L, 2026-12-10 15:40-15:50, oldpc]`**: job `20261210-154001-d31c` (`submit5415.sh ident`, grant
+  0136 #38929, END #39116), copy tb1-551, EXE build 4390913, beta 8's shipped files
+  (`F:/c5-64bit-work/5381/deliverables/0.1b8/payload/std`, the release's options, `vp64helper on`), save
+  `HI-0771-LC21B55-T200` (SHA-256 3a660ea8...9825), one launch per file, 0750's 20 steps in each
+  (`perf/evidence/0750/drive0750.py`, `compare0750.py`). Installed `TechPanel.lua`: eager 5efa5495...2769, deferred
+  03e22fdd...6dc4. **The 10 steps with the panel shown: 10 equal, 0 different** (s03-s08, s12, s14, s17-s19, compared by
+  dump or by next frame); the hidden steps differ as designed (s00-s02, s10, s11, s16: the fixed file has not refreshed
+  yet) and every show after them is equal; the probe step s19 shows the show-hide handler with `IsHidden()` already false
+  at the show, as on 5.4.8 (ui-lua-lock-holds.md 7.6). After each launch the copy's file back by SHA-256, the backup's
+  entries all equal or absent, provision verify rc 0. Job 10 min 4 s, exit 0. Both launches end with product_path code 5
+  (98 and 100 LOUD lines, recorded): the same server render kinds in both arms (embarked-unit art `PlayerArtUnknown` and
+  `AnimFailed`, deleted `Unit` instances read, the scene pass's tap line; unit-server-scene.md), none from interface Lua.
+  Fetched to `C:/c5-64bit-work/5415/tb` (not kept).
+- **Timing `[L, 2026-12-10 15:57-17:15 EST, oldpc]`**: job `20261210-155631-7486` (`submit5415.sh time`, grant 5415
+  #39118, START/END on 0136), the same copy, files, options and save as the identity job; 12 launches, 6 a file, order
+  turned each round (r01 eager first, then deferred-eager, eager-deferred, ...), 11 human turns each from turn 200 with a
+  far research queued so no choice popup opens the panel, the first turn not counted (10 counted turns a launch, the
+  panel hidden at the start and end of every one). `helper5415.lua`'s clock: t0 the end of the human turn, t1 the start of
+  the next human turn, t2 its 60th frame; `refresh` = time inside the panel's tooltip and small-button functions in
+  t0..t2. A launch's value is its mean over the 10 turns; Welch's 95 % interval (`analyze5415.py`, exit 0: same turns
+  and same end state in all 12):
+
+  | metric (per turn) | VP's file (eager), n 6 | fixed file (deferred), n 6 | deferred - eager, 95 % |
+  |---|---|---|---|
+  | turn t0..t2 | mean 10,957.7 ms, sd 43.1, median 10,965.0, 10,880.0-10,999.2 | 10,832.5, sd 60.9, median 10,814.7, 10,765.7-10,921.5 | **-125.2 ms [-194.1, -56.3]** (-1.14 %), detectable 68.9 |
+  | AI phase t0..t1 | 8,263.5, sd 36.6 | 8,259.9, sd 55.5 | -3.5 [-66.1, +59.0], not significant |
+  | after the AI t1..t2 | 2,694.2, sd 9.1, 2,678.5-2,705.5 | 2,572.6, sd 12.7, 2,556.1-2,589.6 | **-121.7 [-136.1, -107.3]**; every fixed-file launch below every VP-file launch |
+  | panel refresh time | 316.9, sd 3.4 | 0.0 | -316.9 [-320.5, -313.3] |
+  | panel refreshes | 4.5 | 0 | -4.5 |
+
+  **Why the numbers moved** (the cost that moved is the `refresh` row): VP's file refreshes the hidden panel 4.5 times a
+  turn for 317 ms of the EXE's main thread; the fixed file not at all. The AI plays in the server while the main thread
+  is otherwise idle, so the refreshes made during the AI phase do not lengthen it (AI phase unchanged). About 122 ms of
+  them run after the AI phase, when the human turn starts and before its 60th frame, on the path the player waits on:
+  that stretch is shorter by the same amount `[L: t1..t2]`; which refreshes fall there is inferred from the split, not
+  recorded one by one `[I]`. **Load:** `alone` true, no other job; the quiet tool marks the series NOT undisturbed: other
+  processes 0.252 cores on average (limit 0.1; Defender `MsMpEng.exe` 570 CPU s, `svchost.exe` 358 s), with one Defender
+  burst of about one core 16:31-16:34 inside launch r03-deferred, the slowest fixed-file launch (it works against the
+  fix); available memory at least 4,812 MB. The interleaving spreads the background load over both arms. Per MC-B's
+  grant condition (f), a disturbed series claims nothing on its own; the MC decides whether the player texts may name
+  the saving. Until then no text claims a speed-up. Statistics logging as shipped in beta 8's options (not read
+  separately) `[I]`. Fetched to `C:/c5-64bit-work/5415/tbtime` (not kept).
+
+## 22. Trade Route Overview: the "Trade Routes Available" tab shows the "Your Trade Routes" list (ticket 5462, 2026-12-10)
+
+A player's report through the owner (VP 5.5.1, turn 1,199, 40+ own cities, dozens of foreign and city-state cities):
+on first switching to "Trade Routes Available" the tab lists what "Your Trade Routes" lists; with the filters only a
+handful of rows show (the screenshot: 12 rows, origins Addis Ababa, Athens, Berlin, Lalibela, Marrakech, every filter
+ticked except "Only for selected Unit"). Trade units still offer every route. This section is the cause, not a fix: a
+fix waits for the MC's word.
+
+### 22.1 Offline reading: the Lua, the DLL binding, the patch's codec [C, 2026-12-10, reading only]
+
+- **The Lua is VP's, unchanged by the patch.** `(2) Vox Populi/Core Files/Overrides/TradeRouteOverview.lua` of
+  Release-5.5.1 (the "Filters in Trade Route Overview" file, 964 lines) equals the copies' file with CR ignored; SHA-256
+  `833c2743...413c` on both c5h-551-a (mods) and c5h-551-mpk (modpack). The patch ships no change to it.
+- **How the tab fills** (`TradeRouteOverview.lua`): `TabSelect("AvailableTR")` (:408) first sets the highlight and
+  `g_CurrentTab`, then calls `RefreshAvailableTR` (:442), which runs `SetData(pPlayer:GetTradeRoutesAvailable())`,
+  `SortData()`, `DisplayData()`. `SetData` (:480) loops `for i,v in ipairs(data)` and only at its end sets
+  `g_Data = data` (:507). **If `GetTradeRoutesAvailable()` returns nil, `ipairs(nil)` raises a Lua error inside
+  `SetData`: `g_Data` keeps the list of the tab shown before ("Your Trade Routes", the tab the popup opens on, :952),
+  `SortData`/`DisplayData` do not run, and the stack keeps that tab's rows under the Available highlight.** A filter
+  click then calls `DisplayData()` (:387, :400) over that same old `g_Data` with the Available tab's filters: the
+  player's own routes, a handful. Both symptoms of the report follow from one nil.
+- **The DLL binding** `CvLuaPlayer::lGetTradeRoutesAvailable` (Release-5.5.1 `Lua/CvLuaPlayer.cpp:6705`) returns one
+  table: a row for every own origin city x every non-barbarian living player's city x {land, sea} x each connection
+  type that `CanCreateTradeRoute` allows, 25 fields per row (12 named keys plus 13 yields), two of them city objects
+  (`luaEx_pushCity`). It never returns nil and has no row limit. At 5.5.1 it differs from the fork's master only in
+  two initialised loop variables and `luaEx_pushCity` for `CvLuaCity::Push`.
+- **The patch's codec has a size limit.** With the patch the DLL runs in the server; a UI Lua call crosses as
+  `kRt_LuaCall` and each result goes through `EncodeTop` (`server/src/remote/srv_remote_lua.cpp:1702-1720`, the call's
+  loop at :3528): a table is encoded into a scratch writer first and, when it is over `vpw::kLuaMaxBytes` =
+  **4 MiB** (`proxy/include/vp_wire.h:316`), it is sent as `kLUnsupported` ("table over kLuaMaxBytes"), which the
+  proxy decodes as **nil** (`proxy/src/proxy_lua.cpp:672-677`). The server logs the kind once per run
+  (`remote: Lua codec: a table over kLuaMaxBytes cannot cross (sent as kLUnsupported, nil on arrival)`, :177; not
+  LOUD) and counts it in `server-report.txt` ("values that could not cross"); the proxy only counts it on decoding
+  (its log line, `proxy_lua.cpp:143`, is for values it encodes; corrected 2026-12-10 after 22.2, which found no proxy
+  line). Stock has no such limit: the table is built in the EXE's own Lua state.
+- **Bytes per row** (the encoder's rules: tag u32; number f64; string u32 length + `round4(len + 1)`; instance =
+  tag + type name string + u64): the 25 keys 516 B, 21 numbers 252 B, two city names of about 8 characters 40 B, two
+  city instances 48 B, the row's table header 8 B and its index key 12 B: **about 876 B a row**, so the limit is
+  reached at **about 4,790 rows** (fewer with longer city names) `[C: arithmetic from the encoder]`.
+- **Is 4,790 rows reachable?** The row count is not "routes worth showing": every own city pair in range counts twice
+  for internal routes (food, production) and again for sea when both are coastal. 40 own cities give 1,560 ordered
+  own pairs, so up to 3,120 land rows and as many sea rows from internal routes alone, plus 40 x every reachable
+  foreign city for international ones. At turn 1,199 trade ranges are long, so a count above 4,790 is plausible
+  `[I]`; the live repro (22.2) measures it.
+
+Working cause `[C for the mechanism, I for the player's game until 22.2]`: **the patch's server refuses to carry the
+result table of `Player:GetTradeRoutesAvailable()` because it is over 4 MiB; the EXE receives nil; VP's Lua errors in
+`SetData` and the tab keeps the previous tab's rows.** Not VP's own bug: stock carries any size. Lua.log of such a
+game should hold `bad argument #1 to 'ipairs' (table expected, got nil)` at `TradeRouteOverview.lua:498`.
+
+### 22.2 Live: stock against 0.1b8 on one state [L, 2026-12-10 20:32-20:55 EST, workstation, c5h-551-mpk2]
+
+Set-up: the Goldberg copy c5h-551-mpk2 (F:, VP 5.5.1 in the **modpack** form, EXE build 26577625), hidden through the
+harness launcher, a watcher per launch; MC GO 0136 #39524, MC-B #39527, SLOT #39542-#39570. The save copy
+`C5462-MPK-T0019` of `keep/vp55-saves/MPK55-STD-T0019` (SHA-256 `fefe04b7...`; Standard Continents, Aztecs, turn 20,
+no city yet). No large late VP 5.5.1 save exists on the workstation in the modpack form, so the row count was built
+by Lua instead: `evidence/5462/grow.lua` founds cities for the active player on a fixed grid around the settler
+(`InitCity`, nearest rings first, unowned land only), gives every own city the first database building with
+`AllowsFoodTradeRoutes` (Granary) and the first with `AllowsProductionTradeRoutes` (Mud Pyramid Mosque, chosen by
+table order) so that internal rows exist, then calls `Player:GetTradeRoutesAvailable()` once and reports rows or nil.
+Batches of 10 cities to 90, each followed by a measure-only call (`series.sh`); first-contact leader screens closed by
+Goodbye between batches (`goodbye.sh`). Arm **stock**: the copy at rest (Release-5.5.1's `-ia` DLL `5b131612...`, no
+patch). Arm **patch**: the 0.1b8 installer for VP 5.5.1 laid as a player does (proxy `38ddfd9a...`, composite
+`07ba3837...`), the same calls in the same order. Driver `evidence/5462/drv5462.sh`; records
+`evidence/5462/grow-stock.txt`, `grow-patch.txt`, `tro-reads.txt`, `patch-log-excerpts.txt`.
+
+| own cities | rows, stock | rows, 0.1b8 | of which land / sea / international |
+|---|---|---|---|
+| 10 | 176 | 176 | 160 / 16 / 0 |
+| 20 | 652 | 652 | 600 / 52 / 12 |
+| 30 | 1,072 | 1,072 | 1,019 / 53 / 38 |
+| 40 | 1,708 | 1,708 | 1,607 / 101 / 50 |
+| 50 | 2,488 | 2,488 | 2,381 / 107 / 100 |
+| 60 | 3,343 | 3,343 | 3,232 / 111 / 127 |
+| 70 | 4,252 | 4,252 | 4,127 / 125 / 152 |
+| 80 | 4,927 | **nil** | 4,789 / 138 / 163 (stock) |
+| 90 | 5,794 | **nil** | 5,624 / 170 / 178 (stock) |
+
+- **Equal counts below the limit, nil above it** `[L]`. The DLL builds the same list in both arms; the patch loses it
+  whole between 4,252 and 4,927 rows. `server.log` (run `20261210-204539-40564-1`) at 169.993 s:
+  `remote: Lua codec: a table over kLuaMaxBytes cannot cross (sent as kLUnsupported, nil on arrival)`;
+  `server-report.txt`: `7 values that could not cross` = the 4 nil calls of the series and the 3 of the overview.
+- **875 bytes a row, measured** `[L]`: `proxy-lua-calls.tsv` gives the function 23,966,632 bytes out over 19 calls on
+  the core channel, 15 of them tables with 27,382 rows in all; less the 8-byte call header of each, the 32-byte
+  refusal of each nil and the 8-byte table header of each table, **875.25 B a row** (city names 8.3 characters on
+  average), against 876 estimated in 22.1. 4,252 rows = 3.72 MB passes; 4,927 rows = 4.31 MB is over 4 MiB
+  (4,194,304 B). The limit in rows is about **4,790** at this name length.
+- **The overview** (`tro_open.lua`, `tro_select.lua`, `tro_read.lua`, `tro_close.lua`; the tab chosen by `TabSelect`
+  under `pcall` on the main thread, then once more by a posted mouse click on the tab, 0.4996 0.312), 90 own cities, no
+  own trade route (so "Your Trade Routes" is empty):
+  - stock: the Available tab holds **5,794 rows**, `pcall` ok; drawing them kept the main thread about 40 s
+    (select 20:41:59, the next answer 20:42:44); the picture shows the list with all filters ticked. Stock's Lua.log has
+    no line at `TradeRouteOverview.lua:498`.
+  - 0.1b8: the tab highlight moves to Available, `g_CurrentTab = AvailableTR`, but `g_Data` is **the same table** the
+    "Your Trade Routes" tab set (`table: 44A97250` before and after the mouse click); `DisplayData` does not run.
+    `pcall` returned `TradeRouteOverview.lua:498: bad argument #1 to 'ipairs' (table expected, got nil)`; the mouse
+    click wrote the same as a `Runtime Error` with `in function 'SetData'` to Lua.log. Both symptoms of the report.
+- Pictures (Visual Checks feed, issue 5462, never committed): `stock-available` (pass), `patch-available` and
+  `patch-available-click` (fail), `stock-yourtr`, two leader screens.
+- **Cause [L]: the patch's server refuses to carry a Lua result table over 4 MiB and the EXE gets nil; VP's
+  Trade Route Overview then keeps the previous tab's rows.** The player's game (40+ cities at turn 1,199, long ranges)
+  is above the limit `[I]`: its row count was not measured (no copy of that save).
+- Restored: installer removed (tree diff only `Logs\` and `cache\`), save copy removed by hash, autosaves equal to the
+  snapshot (none written: no turn ended), the DLL and `config.ini`, `UserSettings.ini`, `GraphicsSettingsDX11.ini`
+  equal to the rest record by SHA-256 (`VP64Options.ini` absent before and after), `provision.py verify --full` ok
+  (16,067 files hashed), claim released, no monitor left.
+
+### 22.3 Fix proposal (made as ticket 5469 with three changes, see 22.5; kept as written)
+
+Corrected 2026-12-10 (5469): the constant went into the server (`srv_lua_result.h`), not `vp_wire.h`; the bound is
+32 MiB, not 64; above it the reply is a named Lua error, not a nil. The memory bullet below was wrong: the proxy keeps
+the payload's assembly buffer (22.5).
+
+**Ticket proposal: "Lua results over 4 MiB reach the EXE as nil: raise the result limit" (server codec; p6 like 5462).**
+
+- Cause to fix: `EncodeTop` applies `vpw::kLuaMaxBytes` (4 MiB, set in the design commit 145470ba0 of 2026-11-10, no
+  measured reason recorded) to every top-level table, results included. The transport already carries large payloads
+  (CHUNK messages, `ipc/PROTOCOL.md` 3.4; the writer's sanity bound is 1 GiB, `ipc/src/marshal.cpp:30`), and the proxy's
+  decoder has no size check (`proxy/src/proxy_lua.cpp`, `Dec`), so the limit is the server's alone.
+- Change: a separate, larger bound for results of `kRt_LuaCall` (and the sweep's replies, `SweepReplySink`), for
+  example `kLuaMaxResultBytes = 64 MiB` in `proxy/include/vp_wire.h`, used by `EncodeTop` when it encodes results;
+  arguments keep 4 MiB. No wire format change (the proxy reads what it gets), so no protocol version step `[C: reading]`.
+  A result still refused above the new bound gets one LOUD line naming the function (today the line names no function
+  and is not LOUD, so a player's report shows nothing).
+- Touches: `server/src/remote/srv_remote_lua.cpp` (`EncodeTop` and its callers at the result sites), `proxy/include/
+  vp_wire.h` (the constant), a codec test in the server's tests (a result table of about 6 MB crosses whole; one over
+  the new bound is refused with the LOUD line), the runbook line, this section.
+- Live check: this section's driver as is (`drv5462.sh` with a server build of the fix laid over 0.1b8, or the next
+  beta): 90 cities, rows equal to stock's 5,794, the Available tab filled, no Lua.log error; time the tab against
+  stock's about 40 s (with the patch each row's `SetData` and `DisplayData` calls cross the process boundary).
+- Memory: a 6 MB payload and the decoded table in the 32-bit EXE are transient and small against the address space
+  `[I]`; a 64 MiB bound would be the EXE's worst case and needs a look at the free block size before a release.
+- Other callers that can hit the same limit (not checked here): every DLL Lua function that returns a list built from
+  all cities or all plots, for example `Player:GetTradeRoutesToYou()`, `Player:GetTradeRoutes()` in very large games.
+- No draft for VP: VP's file is correct for any list the DLL returns. An optional VP hardening (`SetData(data or {})`)
+  would only hide the error.
+
+### 22.4 Not verified
+
+- The player's own save (not available): its row count, and that its tab is fixed by 22.3.
+- The mods form (the arms ran on the modpack form; the Lua file and the codec are the same in both) `[I]`.
+- Other DLL functions with large results (22.3) and how often players reach them.
+- The fix itself: made as 5469 (22.5); live on the 90-city state PASS 2026-12-11 (22.5). Still not verified: the player's
+  save, a result over the 32 MiB bound live (the named error and the LOUD line are unit-tested only), the mods form.
+
+### 22.5 The fix (ticket 5469, 2026-12-10, impl-5469, branch task-5469-lua-result-bound)
+
+**What changed [C: the code and its unit test].**
+- `server/src/remote/srv_lua_result.{h,cpp}` (new): the reply body of a DLL Lua call (u32 status 0, u32 count, the
+  values), used by `kRt_LuaCall` and by the sweep's per-value reply (`SweepReplySink`, `kRt_LuaSweep`). The server's codec
+  (`EncodeValue`) is passed in as an `Encoder`, so the file depends on Lua, vpipc's marshal and `vp_wire.h` only and its
+  test links it alone.
+- **Bound for results: `SrvLuaResult::kMaxResultBytes` = 32 MiB** (33,554,432 B, inclusive). Arguments and every other
+  value the server encodes (`EncodeTop`: `kRt_LuaIndex`, registration, engine-call arguments, the utility pushes) keep
+  `vpw::kLuaMaxBytes` = 4 MiB. The constant is the server's: `vp_wire.h` is not touched, `test_wire_pin` passes unchanged
+  (kWireProtocol 1, hash `6af80366bab26b25`), and the wire files are equal to beta 8's cut 56543afab, so a fixed server.exe
+  runs beside 0.1b8's proxy.
+- **Every table result is encoded into its own scratch writer and checked before anything of the reply is written.**
+  Over the bound, the reply is a **Lua error** (status 1) instead of the results: `vp64: result <k> of <function> is <N>
+  bytes, over the 64-bit patch's bound of 33554432 bytes for one Lua result, so it cannot reach the interface (server.log
+  has a LOUD line; please report it)`. The proxy raises it in the calling script (`PushReplyBytes`, the path of any DLL
+  Lua error), so the script stops at the call with that text in Lua.log, never with a nil that fails later (22.1's
+  `ipairs` error at `TradeRouteOverview.lua:498`). D118: no silent degraded path.
+- server.log: `remote: LOUD: Lua result over the bound: <function> (kRt_LuaCall|kRt_LuaSweep) returned a
+  table of N bytes as result k, ...` once per function and run (the error reports quote server.log's last LOUD line);
+  `server-report.txt`: `Lua: <n> results over the result bound of 33554432 bytes ... from <m> functions: <name> x<count>`.
+  The function's name is looked up (`StaleCalleeName`, the names NameFuncs recorded) only on a refusal, so the hot path
+  pays nothing; a call whose results hold no table writes them straight into the reply as before.
+  (Corrected 2026-12-12 by the MC: the line no longer names its ticket, since player-facing texts carry no ids (D95; test_player_texts). It replaced "over the bound (ticket 5469):".)
+- **Why 32 MiB and not 64 [C: reading `ipc/src/channel.cpp` and `proxy/src/proxy_lua.cpp`]:** the 32-bit proxy assembles
+  a chunked RETURN in one `malloc` of its full size (`asm_`) that it **keeps** for that channel until a larger payload
+  comes (it is never freed between messages), and `SendLuaCall` copies the reply once more into a `std::string` before
+  decoding. A result therefore costs the EXE about twice its encoded size beside the decoded table, and an allocation
+  failure there breaks the channel. 32 MiB holds about 38,000 trade-route rows at 875 B (6.6 times the 5,794 of 22.2).
+  After one 5 MB result the proxy keeps a 5 MB buffer for the UI channel for the rest of the run `[C]`.
+
+**Tests [L, 2026-12-10, workstation].** `server/tests/remote/lua_result/test_lua_result.py` (runbook 2.10): on the code
+before the fix (commit a69be2d85, the file split with the old rule) **6/11**: the 5,794-row table arrived as kLUnsupported
+(40 bytes, nil), no named error over the bound; with the fix (6f1f0cfab) **26/26** including the MSVC ASan pass: 5,794
+rows (4,982,856 B in the test's row model, 860 B a row) and 4,252 rows decoded back field by field; 42,007 rows
+(36,126,028 B) refused as a Lua error naming `Player.GetTradeRoutesAvailable`, its size and the bound; a table of exactly
+the bound crosses and one byte over is refused; mixed results (nil, booleans, number, string, table, instance) in order.
+
+**Live: PASS [L, 2026-12-11 03:41-03:58 EST, workstation, c5h-551-mpk2, impl-5469b; MC GO 0136 #40157, START BESIDE
+LTO #40165, SLOT #40169].** (Was "OPEN, 2026-12-10 23:09: the owner's game held the SLOT, MC-B #39740"; corrected
+2026-12-11.) 22.2's set-up and Lua, one save copy `C5469-MPK-T0019` (`fefe04b7...`), driver
+`server/evidence/5469/drv5469.sh` (5462's plus `swapsrv` of `VP64Server.exe`), one arm `arm5469.sh`, the whole check
+`run5469live.sh` (and `resume5469fix.sh`, see the trap below). Arm **stock**: the copy at rest (Release-5.5.1's `-ia` DLL
+`5b131612...`, no patch). Arm **fix**: the 0.1b8 installer for VP 5.5.1 laid (exit 0), then `VP64Server.exe` swapped by
+SHA-256 (installed `da4ba8db...` kept and put back) for `6cc9896c...` (`build_5469.sh b8`: this fix on the 56543afab cut,
+22a12e2bc pin; see the cut note below). Records in `C:/c5-64bit-work/5469/live/inst-c5h-551-mpk2/` (grow-stock.txt,
+grow-fix.txt, tro.txt, logs-*), not committed.
+
+| | stock | fix (0.1b8 + 5469's server) | 0.1b8 alone (22.2) |
+|---|---|---|---|
+| rows after each 10-city batch, 10..90 cities | 176 .. 5,794 | **176 .. 5,794, every batch equal to stock** | nil from 80 cities |
+| Available tab after `TabSelect`, 90 cities | `tab=AvailableTR g_Data rows=5794`, `last select: ok=true` | **`tab=AvailableTR g_Data rows=5794`, `last select: ok=true err=nil`** | rows of Your Trade Routes, `:498` ipairs error |
+| select to result (read every 10 s) | 48 s | 62 s | (fails) |
+| `TradeRouteOverview.lua:498` in Lua.log | 0 | **0** | 1 |
+
+- **The 5,794-row table crosses whole** `[L]`: `proxy-lua-calls.tsv` of the fix run gives `Player.GetTradeRoutesAvailable`
+  on the UI channel 1 call, **5,064,044 bytes out** (over the old 4 MiB, under the 32 MiB bound; 874 B a row), and 18
+  calls on the core channel with 42,707,824 bytes. `server-report.txt`: `Lua: 842949 kRt_LuaCall, ... 0 values that could
+  not cross` and **`Lua: 0 results over the result bound of 33554432 bytes (ticket 5469; ...), from 0 functions`**;
+  server.log has no "Lua result over the bound" line. Lua.log has no `vp64: result` error.
+- The select-to-result times are read at a 10 s poll, so each is the true time rounded up by up to 10 s: stock 38-48 s
+  (22.2: about 40 s), fix 52-62 s. Not a timing measurement: a hidden game beside impl-5480's LTO build (the MC's
+  allowance, nothing measured) `[L]`; whether the patch is slower to draw 5,794 rows is not established.
+- Pictures (Visual Checks feed, issue 5469, diagnostics): `available-stock` and `available-fix` (pass), the same first
+  12 rows (Almeria to Lap Buri, Suwon, Til Barsip, ...) with all filters ticked.
+- **The swap server is not beta 8's server + the fix exactly** `[L]`: beta 8's cut moved to **fa640f42e** (the database
+  logging imports, runbook 1.2 and release-builds.md 22), and 0.1b8's installed `VP64Server.exe` says `build: repo
+  fa640f42e` in server.log; 56543afab (the cut `build_5469.sh` takes) is a take-branch commit beside it without that fix.
+  So the fix run's server.log has `database: LOUD: the DLL imports ?LogError@Connection@Database@@...` and
+  `?LogMessage@...`, `2 not covered`, and server-report.txt's result line is `FAILED: database: the DLL imports database
+  members the write recording does not cover`; the game played on (no box, the watcher saw none). Unrelated to the result
+  bound; a swap build into 0.1b8 should take `CUT=fa640f42e` (not re-run: the Lua result path does not touch the database
+  recording) `[C]` for the commits, `[I]` for "unrelated".
+- **TRAP: a priority window holds the harness launch gate too** `[L]`: `quietlock.py run --light` passes another owner's
+  priority window, but the launch inside it (`cli.py launch`, gate.py `_require_windows`, 5254) waits again; with the
+  MC's allowance the launch passes with `C5_QUIETLOCK_OVERRIDE="<you>: <why>"` (logged), as `resume5469fix.sh` sets it.
+  And `pool.py claim --ticket` refuses a ticket that is done on the queue: a live check after a merge needs the ticket
+  reopened first (the MC reopened 5469 as v2, #40183).
+- Restored: `VP64Server.exe` back by hash, the remover exit 0, save copy removed by hash, autosaves = snapshot (0 files),
+  the DLL and config.ini, UserSettings.ini, GraphicsSettingsDX11.ini = rest by SHA-256 (VP64Options.ini absent before
+  and after), `provision.py verify --full` ok (exit 0, 16,067 files hashed, no errors; run again 04:0x after the
+  release), front end restored by hash, claim released 03:58, no monitor left.
+- **A server.exe for a swap into a released beta** is built from the beta's repository cut with the change applied, not
+  from main (main's server code moved since: the MP sync work), against the beta's x64 pin; the wire files are checked
+  equal to the cut's first (`git diff --stat <cut> HEAD -- <test_wire_pin's WIRE_FILES>` empty) `[C]`. Take the cut from
+  the installed server's own `build: repo` line in server.log, not from a take's notes (the 56543afab slip above).

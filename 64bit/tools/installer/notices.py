@@ -70,6 +70,19 @@ def licence_texts(deps_dir=None):
     return lua_txt.replace('\r\n', '\n'), zlib_txt
 
 
+def helper_zlib_text(deps_dir=None):
+    """Ticket 5456: zlib 1.3.1's licence block (deps/third-party.lock [zlib-helper], linked into vp64helper.exe for the
+    bug report zip), read from the locked archive's zlib.h as licence_texts reads 1.2.3's."""
+    tp = _thirdparty()
+    e = tp.read_lock().get('zlib-helper')
+    if not e:
+        raise NoticeError('deps/third-party.lock has no [zlib-helper]')
+    with tarfile.open(archive('zlib-helper', deps_dir)) as t:
+        z = t.extractfile('zlib-%s/zlib.h' % e['version']).read().decode('latin-1')
+    start = z.index('  Copyright (C) 1995-')
+    return e['version'], z[start:z.index('  The data format used')].rstrip() + '\n'
+
+
 def crlf(text):
     return text.replace('\r\n', '\n').replace('\n', '\r\n')
 
@@ -127,7 +140,9 @@ def vp_fixes_text(vp_version, vp_fixes):
                   " merged in, in the order named, and nothing else.")
         open_txt = (open_txt[:-len(' The files:')] if open_txt else '') + merged + ' The files:'
     src = f'{UPSTREAM_REPO}.{open_txt}' if open_txt else f'{UPSTREAM_REPO}:'
-    files = f"{len(rows)} Lua file{'s' if len(rows) != 1 else ''}"
+    # ticket 5535: an upstream fix may be a .xml file (#13841's LoadScreen.xml): then 'files', not 'Lua files'
+    up_kind = 'Lua ' if all(f['path'].endswith('.lua') for f in vp_fixes['files'] if not f.get('own')) else ''
+    files = f"{len(rows)} {up_kind}file{'s' if len(rows) != 1 else ''}"
     up_txt = '' if not rows else f"""
 Vox Populi {vp_version} lacks {lacks} after that release. Unless you
 untick the box for it, the installer replaces your copies of the following {files} of Vox
@@ -186,6 +201,7 @@ def notice(*, release_name, vp_version, tools_commit, fork_commit, fork_commit_4
     vp_fixes (ticket 0638): None, or {'release', 'files'} of Vox Populi's own Lua fixes the installer may place.
     source (D261): see source_text."""
     lua_txt, zlib_txt = licence_texts(deps_dir)
+    hz_version, hz_txt = helper_zlib_text(deps_dir)   # ticket 5456
     fixes_txt = vp_fixes_text(vp_version, vp_fixes)
     # ticket 5476: 'fixed files' once a text file (VPUI_tips_en_us.xml) is among them
     lua_only = not vp_fixes or all(f['path'].endswith('.lua') for f in vp_fixes['files'])
@@ -228,6 +244,9 @@ Lua 5.1.4 (lua51_x64.dll, built from the unmodified lua.org source archive):
 zlib 1.2.3 (linked into VP64Server.exe):
 
 {zlib_txt}
+zlib {hz_version} (linked into vp64helper.exe, which writes the bug report zip):
+
+{hz_txt}
 SQLite 3.7.17 (linked into CvGameDatabase_x64.dll) is in the public domain (https://www.sqlite.org/copyright.html).
 SQLite 3.54.1 (linked into VP64Server.exe; the amalgamation in the patch's source, deps/sqlite/) is in the public domain
 (https://www.sqlite.org/copyright.html).

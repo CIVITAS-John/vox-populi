@@ -40,7 +40,7 @@ MODS_LIST = ";".join(MODS + "/" + m for m in ("(1) Community Patch", "(2) Vox Po
 UNITS_3901 = [("1", "UNIT_WARRIOR", "ART_DEF_UNIT__WARRIOR", "CIVILIZATION_POLYNESIA", "ERA_ANCIENT", "50", "13"),
               ("2", "UNIT_SHOSHONE_PATHFINDER", "ART_DEF_UNIT_U_SHOSHONE_PATHFINDER", "CIVILIZATION_POLYNESIA",
                "ERA_ANCIENT", "51", "15")]
-EXPORT_3901 = "F:/c5-64bit-work/0327/exports/3901"
+EXPORT_3901 = "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-export-3901"   # 5401: kept copy of F:/c5-64bit-work/0327/exports/3901; oracle.py sets it from --export-3901
 WARRIOR_3901_SCENE = {369, 370, 371}
 
 

@@ -28,6 +28,7 @@ const Def kDefs[kCount] = {
 	{"Renderer", "BakedTileCameraRadius", kTypeInt, -1, -1, 128,
 	 "How much of the map's terrain the patch keeps baked and ready to draw, so that no tile\n"
 	 "shows gray after you pan or jump the camera.\n"
+	 "Recommended: -1 (the default): no gray tiles. Lower it only if video memory runs short.\n"
 	 "  -1 = prevent gray tiles by caching the whole map at the cost of resource usage (default).\n"
 	 "      Uses the most video memory: about 400 MB on a huge map.\n"
 	 "  0 to 128 = only the tiles within that many rings (hexes) of the screen. Uses less video\n"
@@ -36,6 +37,8 @@ const Def kDefs[kCount] = {
 	 kCatNone, NULL, "How much of the map's terrain stays baked"},
 	{"Renderer", "ServerRenderer", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the map's terrain (experimental).\n"
+	 "Not a choice on this page: the installer switches it on with the patch, and the patch's\n"
+	 "other drawing options work only while it is on.\n"
 	 "  0 = off (default): the game draws the map itself.\n"
 	 "  1 = on: the server draws the terrain and the patch's compositor puts it into the\n"
 	 "      game's picture. Needs shell_composite.dll and shell_composite.sha256 beside the\n"
@@ -44,6 +47,7 @@ const Def kDefs[kCount] = {
 	{"Renderer", "WhiteFogMask", kTypeInt, 1, 0, 1,
 	 "Whether the patch gives the game's buildings, wonders, improvements, resources and trees\n"
 	 "their textures when the game's own fog-of-war drawing is switched off.\n"
+	 "Recommended: on (the default); off only to compare pictures.\n"
 	 "  1 = on (default): the patch loads one small white texture with the game's own loader and\n"
 	 "      uses it as the fog mask of those models. Works only with this exact game build;\n"
 	 "      otherwise the patch does nothing and says why in vpproxy.log.\n"
@@ -57,6 +61,8 @@ const Def kDefs[kCount] = {
 	// ticket 4781 (D352): default 1 (was 0, epic 0040's O1 (a), until 2026-12-02); the installer has written 1 since beta 5
 	{"Renderer", "ServerUnits", kTypeInt, 1, 0, 1,
 	 "Whether the patch's 64-bit server draws the units too (needs ServerRenderer = 1).\n"
+	 "Off also turns off the extras for units (garrisons, moored ships, aircraft).\n"
+	 "Recommended: on (the default); off only if units look, move or fight wrong (please report).\n"
 	 "  0 = off: the game draws the units itself.\n"
 	 "  1 = on (default): the server draws the units, and with ServerCombat = 1 (its\n"
 	 "      default) it also plays the fights. Does nothing while ServerRenderer is 0.",
@@ -64,6 +70,10 @@ const Def kDefs[kCount] = {
 	{"Renderer", "ServerArc", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the red arc of an aimed ranged attack\n"
 	 "(experimental; needs ServerRenderer = 1).\n"
+	 "You see the same kind of arc either way, with no known gain in speed or memory. The\n"
+	 "server's arc is a test of the patch's renderer: it has not been checked against the game's\n"
+	 "picture for a release, and nothing takes over if it fails.\n"
+	 "Recommended: off (the default and the installer's setting).\n"
 	 "  0 = off (default): the game draws the arc itself.\n"
 	 "  1 = on: the server draws the arc and the game's own is switched off.\n"
 	 "      Does nothing while ServerRenderer is 0.",
@@ -72,6 +82,10 @@ const Def kDefs[kCount] = {
 	 "Whether the patch's 64-bit server draws the markers of a unit's planned move (the turn\n"
 	 "discs, the chevrons between them and the ring on the destination; experimental; needs\n"
 	 "ServerRenderer = 1).\n"
+	 "You see the same markers either way, with no known gain in speed or memory. The server's\n"
+	 "markers are a test of the patch's renderer: they have not been checked against the game's\n"
+	 "picture for a release, and nothing takes over if they fail.\n"
+	 "Recommended: off (the default and the installer's setting).\n"
 	 "  0 = off (default): the game draws the markers itself.\n"
 	 "  1 = on: the server draws them and the game's own are switched off.\n"
 	 "      Does nothing while ServerRenderer is 0.",
@@ -79,6 +93,10 @@ const Def kDefs[kCount] = {
 	{"Renderer", "ServerFarmFields", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server lays out and draws the farm fields and the tracks\n"
 	 "between them (experimental; needs ServerRenderer = 1).\n"
+	 "It removes a crash: the game's own farm-field layout can crash huge loads and large late\n"
+	 "games. The cost: the fields' pattern is the patch's, not the game's, and each farm's\n"
+	 "building stands at the centre of its tile.\n"
+	 "Recommended: on (the installer's setting), for the crash fix.\n"
 	 "  0 = off (default): the game lays out the farm fields itself.\n"
 	 "  1 = on: the server draws them, the same fields on every load of a save, and the game's\n"
 	 "      own farm-field layout is no longer run. Does nothing while ServerRenderer is 0.",
@@ -86,6 +104,8 @@ const Def kDefs[kCount] = {
 	// ticket 0566 (D191): default 0 (was -1, stock pacing, until 2026-11-19)
 	{"Performance", "AiUpdateTickMs", kTypeInt, 0, -1, 100,
 	 "How often the game asks for the next AI player's moves during the AI turns.\n"
+	 "Your own turn and the game's results do not change; only the AI turns get shorter.\n"
+	 "Recommended: 0 (the default and the installer's setting), for the shortest AI turns.\n"
 	 "  0 = on the next frame, only while the AI players move (default, highest performance):\n"
 	 "      the AI turns go faster, the game's results do not change.\n"
 	 "  1 to 100 = at most this many milliseconds, only while the AI players move.\n"
@@ -96,6 +116,9 @@ const Def kDefs[kCount] = {
 	{"Performance", "AiSkipVisualDrain", kTypeInt, 0, 0, 2,
 	 "Whether the next AI player may start before the previous one's moves have been shown\n"
 	 "(experimental).\n"
+	 "Acts only while the game's Quick Combat and Quick Movement are both on; otherwise the game\n"
+	 "waits after each AI player as usual. The game's results do not change.\n"
+	 "Recommended: 1 (the installer's setting), with AiDrainUnordered = 1: shorter AI turns.\n"
 	 "  0 = off (default): as the game does it. The patch changes nothing.\n"
 	 "  1 = on: the AI turns go faster; the AI's moves are shown further behind the game.\n"
 	 "  2 = on, but after an AI player with many moves to show the next one waits until\n"
@@ -106,6 +129,8 @@ const Def kDefs[kCount] = {
 	{"Performance", "AiDrainUnordered", kTypeInt, 0, 0, 1,
 	 "Whether the AI's moves that are still to be shown at the end of the AI turns are shown\n"
 	 "all at once instead of one step per frame (experimental; needs AiSkipVisualDrain = 1 or 2).\n"
+	 "The game's results do not change.\n"
+	 "Recommended: on (the installer's setting), with AiSkipVisualDrain = 1.\n"
 	 "  0 = off (default): as the game does it. The patch changes nothing.\n"
 	 "  1 = on: the end of the AI turns is shorter; the AI's last moves appear together.\n"
 	 "      Only with Quick Combat and Quick Movement on. Works only with this exact game\n"
@@ -114,12 +139,15 @@ const Def kDefs[kCount] = {
 	{"Performance", "GameEventsOneCrossing", kTypeInt, 0, 0, 1,
 	 "Whether a Lua game event the game raises crosses from the 64-bit server to the game once\n"
 	 "instead of once per argument (experimental speed-up; the game plays the same).\n"
+	 "The installer leaves it off.\n"
 	 "  0 = off (default): every event crosses as before.\n"
 	 "  1 = on: the server keeps the event's arguments and sends them with the event.",
 	 kCatNone, NULL, "Lua events cross to the game once (speedup)"},
 	{"Renderer", "ServerCities", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the cities: their buildings, walls, wonders and\n"
 	 "ruins (experimental; needs ServerRenderer = 1).\n"
+	 "You see the same cities either way; a mod's model the server lacks is drawn by the game.\n"
+	 "Recommended: on (the installer's setting): the patch is tested and released with it on.\n"
 	 "  0 = off (default): the game draws the cities itself.\n"
 	 "  1 = on: the server draws every city model it has; a model it lacks (a mod's) is still\n"
 	 "      drawn by the game. Does nothing while ServerRenderer is 0.",
@@ -127,6 +155,8 @@ const Def kDefs[kCount] = {
 	{"Renderer", "ServerLandmarks", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the improvements, resources, natural wonders\n"
 	 "and pontoon bridges (experimental; needs ServerRenderer = 1).\n"
+	 "You see the same models either way; a mod's model the server lacks is drawn by the game.\n"
+	 "Recommended: on (the installer's setting): the patch is tested and released with it on.\n"
 	 "  0 = off (default): the game draws them itself.\n"
 	 "  1 = on: the server draws every such model it has; a model it lacks (a mod's) is still\n"
 	 "      drawn by the game. Does nothing while ServerRenderer is 0.",
@@ -136,6 +166,9 @@ const Def kDefs[kCount] = {
 	{"Extras", "FixUnknownWonderBase", kTypeInt, 1, 0, 1,
 	 "Draws a natural wonder that the game does not know (one added by a mod) on its tile's own\n"
 	 "ground: flat land, hills or a mountain, as the tile is. Needs ServerRenderer = 1.\n"
+	 "Vox Populi adds no such wonder: without a mod that does, this changes nothing.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the default).\n"
 	 "  1 = on (the default; also needs EnableBugfixes = 1).\n"
 	 "  0 = off: as the game draws it, on the ground of Mount Fuji.",
 	 kCatBugfix, NULL,
@@ -143,6 +176,8 @@ const Def kDefs[kCount] = {
 	{"Performance", "HiddenEmbarks", kTypeInt, 0, 0, 1,
 	 "Whether the game skips showing the AI's units boarding and leaving boats where no human\n"
 	 "player can see them, and shows each such unit as it is when it comes into view.\n"
+	 "The game's results do not change. Multiplayer has not been tested with it.\n"
+	 "Recommended: on (the installer's setting): about 2 to 3 s shorter AI turns mid-game.\n"
 	 "  0 = off (default): as the game does it. The patch changes nothing.\n"
 	 "  1 = on: the AI turns are shorter; out of sight nothing changes, and a unit that comes\n"
 	 "      into view shows its right model. Needs the patch's own game DLL; otherwise the\n"
@@ -154,12 +189,16 @@ const Def kDefs[kCount] = {
 	// the maintainer accepts it (E4; test_options.cpp kApprovedDefaults).
 	{"Extras", "EnableBugfixes", kTypeInt, 1, 0, 1,
 	 "Fixes for things the game draws wrongly (roads, bridges, buildings on roads, ...).\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the default).\n"
 	 "  1 = on (default): every fix below that is switched on is used.\n"
 	 "  0 = off: every fix below is off, whatever its own line says; the game draws as it always did.",
 	 kCatSwitch, NULL,
 	 "Bugfixes"},
 	{"Extras", "EnableVisualAdditions", kTypeInt, 0, 0, 1,
 	 "New visual polish that the game does not have.\n"
+	 "Only the picture changes; the game's rules and saves do not. Some shorten\n"
+	 "animations (fights, walks), so turns that show them wait less.\n"
 	 "  0 = off (default): no addition is used, whatever its own line says.\n"
 	 "  1 = on: every addition below that is switched on is used. The installer asks you about this.",
 	 kCatSwitch, NULL,
@@ -171,6 +210,7 @@ const Def kDefs[kCount] = {
 	{"Extras", "RoadLayout", kTypeInt, 0, 0, 2,
 	 "How roads and railroads are laid out (also needs EnableVisualAdditions = 1); without that\n"
 	 "switch, as with 0. Needs ServerRenderer = 1: the patch's server draws the roads.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = as the game lays them out (default for now).\n"
 	 "  1 = tidy: straight from plot centre to plot centre with short curves, branches merging\n"
 	 "      into the through road, and no rings of road around nothing.\n"
@@ -189,6 +229,7 @@ const Def kDefs[kCount] = {
 	 "(farm buildings, mines, plantations, animals): each tile's road bends around them.\n"
 	 "Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1), and only with\n"
 	 "ServerLandmarks = 1: the patch learns where the models stand from what the game draws.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on.",
 	 kCatVisual, NULL,
 	 "Roads keep clear of improvements"},
@@ -196,6 +237,7 @@ const Def kDefs[kCount] = {
 	// id 22 (ticket 4938, MC #7345): the contribution guide's worked example, a visual addition; default 0 (E4)
 	{"Extras", "VisibleAreaOutline", kTypeInt, 0, 0, 1,
 	 "A thin line on the ground around the area your units and cities can see now.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
 	 "Outline of the area you see"},
@@ -205,6 +247,8 @@ const Def kDefs[kCount] = {
 	{"Extras", "FixUnitPlacement", kTypeInt, 0, 0, 1,
 	 "Keeps unit figures out of mountain and hill rock: a land unit at rest stands on the flattest\n"
 	 "ground near its tile's centre, each figure on the ground under its feet. Needs ServerUnits = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the installer's setting).\n"
 	 "  0 = off (default for now). 1 = on (also needs EnableBugfixes = 1).",
 	 kCatBugfix, NULL,
 	 "Units kept out of mountain and hill rock"},
@@ -221,6 +265,7 @@ const Def kDefs[kCount] = {
 	{"Extras", "ShipsMoored", kTypeInt, 0, 0, 2,
 	 "Shows ships in a city, moored on the city's water side (also needs EnableVisualAdditions = 1).\n"
 	 "Needs ServerUnits = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default).\n"
 	 "  1 = bow to the city, at the ship's own size; several ships side by side.\n"
 	 "  2 = alongside the shore; several ships end to end.",
@@ -229,6 +274,8 @@ const Def kDefs[kCount] = {
 	{"Extras", "FixAirBases", kTypeInt, 1, 0, 1,
 	 "Draws your aircraft at their city or carrier also after a rebase, a carrier's move or a fight,\n"
 	 "as the game draws them after a load. Needs ServerUnits = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the default).\n"
 	 "  0 = off. 1 = on (the default; also needs EnableBugfixes = 1).",
 	 kCatBugfix, NULL,
 	 "Aircraft shown at their base after a move"},
@@ -237,6 +284,8 @@ const Def kDefs[kCount] = {
 	{"Extras", "AirInterceptPatrol", kTypeInt, 0, 0, 4,
 	 "Shows your and your team's aircraft on intercept duty flying a holding ring round their base\n"
 	 "(also needs EnableVisualAdditions = 1). Needs ServerUnits = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not. The installer\n"
+	 "sets 4, shown only while visual additions are on.\n"
 	 "  0 = off (default).\n"
 	 "  1 = a ring at half the intercept range, at the height of an air strike.\n"
 	 "  2 = a ring at the full intercept range, at the height of an air strike.\n"
@@ -249,6 +298,7 @@ const Def kDefs[kCount] = {
 	{"Renderer", "ServerCombat", kTypeInt, 1, 0, 1,
 	 "Whether the patch's 64-bit server also plays the fights: their timing, sounds and effects\n"
 	 "(needs ServerUnits = 1).\n"
+	 "Recommended: on (the default): the patch is tested and released with it on.\n"
 	 "  1 = on (default): the server plays the fights; if a part of it cannot work on this game,\n"
 	 "      the game plays every fight itself and the patch shows one error report.\n"
 	 "  0 = off: the game times the fights and plays their sounds and effects itself; the units\n"
@@ -259,6 +309,9 @@ const Def kDefs[kCount] = {
 	{"Proxy", "GuardsWhenOff", kTypeInt, 1, 0, 1,
 	 "Whether the patch keeps its guards against the game's own crashes while the patch is\n"
 	 "switched off (the game then runs on Vox Populi's own 32-bit DLL). OPTIONS.md lists them.\n"
+	 "The guards stop two of the game's own crashes: on long loads (the interface's message\n"
+	 "queue) and in the farm-field layout of large late games.\n"
+	 "Recommended: on (the default); off only to find out whether a guard causes a problem.\n"
 	 "  1 = on (default): the UI message queue guard and the farm builder guard run then too\n"
 	 "      (a farm field or road curve may be missing until the plot is redrawn).\n"
 	 "  0 = off: the patch adds nothing while it is switched off (for diagnosis only).",
@@ -270,6 +323,7 @@ const Def kDefs[kCount] = {
 	{"Extras", "RoadJunction", kTypeInt, 0, 0, 3,
 	 "The centre of a plot where four to six roads meet, when every connection is drawn.\n"
 	 "Used only with RoadLayout = 2 (also needs EnableVisualAdditions = 1).\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = through (default): one road passes through, the others merge into it, as with\n"
 	 "      RoadLayout = 1.\n"
 	 "  1 = cross: the roads cross in the centre, each two opposite roads in one straight line.\n"
@@ -281,6 +335,7 @@ const Def kDefs[kCount] = {
 	 "How much the roads wobble from plot to plot when every connection is drawn, so that they\n"
 	 "run tile to tile but not ruler-straight.\n"
 	 "Used only with RoadLayout = 2 (also needs EnableVisualAdditions = 1).\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = none (default): straight from plot centre to plot centre.\n"
 	 "  1 to 7 = each plot's crossing point moved a fixed small amount: 1 a little, 7 the most.",
 	 kCatVisual, NULL,
@@ -290,6 +345,7 @@ const Def kDefs[kCount] = {
 	{"Extras", "PerimeterGarrisons", kTypeInt, 0, 0, 1,
 	 "Shows a city's garrison: the figures of the military unit stationed in a city stand in a\n"
 	 "ring along the city tile's edges that face land, facing outward. Needs ServerUnits = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
 	 "Perimeter Garrisons"},
@@ -297,6 +353,9 @@ const Def kDefs[kCount] = {
 	{"Extras", "FixMinimapUnexplored", kTypeInt, 1, 0, 1,
 	 "Clears tiles from the minimap when the game hides them again (a mod or a script that sets\n"
 	 "tiles back to unexplored); without it they stay on the minimap until the next load.\n"
+	 "Vox Populi hides tiles again only in its debug mode: without a mod or script that does,\n"
+	 "this changes nothing. Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the default).\n"
 	 "  1 = on (the default; also needs EnableBugfixes = 1).\n"
 	 "  0 = off: as the game does it.",
 	 kCatBugfix, NULL,
@@ -324,6 +383,8 @@ const Def kDefs[kCount] = {
 	{"Performance", "RenderFrameJobs", kTypeInt, -1, -1, 8,
 	 "How many helper threads the patch's 64-bit server uses to prepare each picture of the map\n"
 	 "(needs ServerRenderer = 1).\n"
+	 "Helper threads get each picture of the map ready sooner on a processor with spare threads;\n"
+	 "more than 2 has not been measured to help. 0 uses the least processor time.\n"
 	 "  -1 = automatic (default): 2 on a processor with more than 2 threads, else none.\n"
 	 "  0 = none: the server prepares each picture on its drawing thread alone.\n"
 	 "  1 to 8 = that many helper threads.",
@@ -335,6 +396,7 @@ const Def kDefs[kCount] = {
 	 "one step per notch, as a notched wheel does. The game takes every wheel message as one\n"
 	 "full step whatever its size, so a light trackpad flick zooms three steps or more, and a\n"
 	 "fast spin of several notches can count as one.\n"
+	 "Recommended: on (the default); a notched mouse wheel works as before.\n"
 	 "  1 = on (the default; also needs EnableBugfixes = 1): small movements are added up to\n"
 	 "      whole notches, and each notch is one step.\n"
 	 "  0 = off: as the game does it.",
@@ -347,6 +409,7 @@ const Def kDefs[kCount] = {
 	 "folders in Logs\\VP64\\run (one for each start of the patch's server, about 33 MB an hour\n"
 	 "of play) and the compositor's older logs (shell_composite.<date>.log, about 25 MB an\n"
 	 "hour). The oldest go first; saves, this file and error reports are never deleted.\n"
+	 "More logs help when you report a problem; fewer save disk space. Play is not affected.\n"
 	 "  1 to 100 = keep that many of each (default 10); the newest is always kept.",
 	 kCatNone, NULL, "How many diagnostic logs are kept"},
 	// id 39: was [Renderer] HideTreadEffect (ticket 0784, D268, default 1). The owner, D316, 2026-11-28 (ticket 0896): a bug
@@ -361,6 +424,8 @@ const Def kDefs[kCount] = {
 	 "Whether the patch's 64-bit server remembers every city and improvement model it has drawn,\n"
 	 "so that none of them flashes away for a frame while the map moves or a turn is processed\n"
 	 "(needs ServerRenderer = 1 and ServerCities or ServerLandmarks = 1).\n"
+	 "Recommended: on (the default): no flashing models. The memory is the 64-bit server's,\n"
+	 "not the 32-bit game's.\n"
 	 "  1 = on (default): a model stays drawn until the game shows it is gone; some tens of\n"
 	 "      megabytes of the server's memory on the largest maps.\n"
 	 "  0 = off: only the models of the last few seconds are remembered (the patch before).",
@@ -396,6 +461,8 @@ const Def kDefs[kCount] = {
 	 "result is the same; only the time it is shown changes. Needs ServerUnits = 1 and\n"
 	 "ServerCombat = 1 (the server plays the fights). With the game's own Quick Combat on no\n"
 	 "fight is shown at all, so this has nothing to shorten.\n"
+	 "A fight of 2.5 to 5 seconds takes about 1.5 to 2.5, so turns with many fights end sooner.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default): every fight at its full length.\n"
 	 "  1 = on (also needs EnableVisualAdditions = 1): every fight shown briefly.",
 	 kCatVisual, NULL,
@@ -404,6 +471,7 @@ const Def kDefs[kCount] = {
 	// extra's default is the owner's approval, D170/D173); the same rule as EnableVisualAdditions
 	{"Extras", "EnableGameplayChanges", kTypeInt, 0, 0, 1,
 	 "Changes to how the game plays (what the AI does and when), which the game does not have.\n"
+	 "A game with one of them on plays differently from the same game without it.\n"
 	 "  0 = off (default): no gameplay change is used, whatever its own line says.\n"
 	 "  1 = on: every gameplay change below that is switched on is used.",
 	 kCatSwitch, NULL,
@@ -417,6 +485,7 @@ const Def kDefs[kCount] = {
 	 "How a road is drawn where it is part of a city connection (the road the game counts as\n"
 	 "joining a city to your capital; the game already draws it a little wider than a plain\n"
 	 "road). Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1).\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = as the game draws a connection (default).\n"
 	 "  1 = 1.25 times as wide. 2 = 1.5 times. 3 = 1.75 times.\n"
 	 "  4 = two lanes with a gap between them, as wide as 0. 5 = two lanes, 1.5 times.\n"
@@ -427,6 +496,7 @@ const Def kDefs[kCount] = {
 	 "How a railroad is drawn where it is part of a city connection (the game already draws it\n"
 	 "wider than a plain railroad).\n"
 	 "Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1).\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = as the game draws a connection (default).\n"
 	 "  1 = 1.25 times as wide. 2 = 1.5 times. 3 = 1.75 times.\n"
 	 "  4 = a double track, as wide as 0. 5 = a double track, 1.5 times.\n"
@@ -440,6 +510,8 @@ const Def kDefs[kCount] = {
 	 "The game changes a farm's fields only when it loads a save: a farm pillaged in play keeps\n"
 	 "its normal fields (only the smoke shows) until the next load, and a repaired one keeps its\n"
 	 "pillaged fields until then.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the default).\n"
 	 "  1 = on (the default; also needs EnableBugfixes = 1): the fields follow the farm at once.\n"
 	 "  0 = off: as the game; the fields keep the look of the last load.\n"
 	 "With RoadLayout = 1 or 2 it does the same for pillaged roads and railroads. With RoadLayout = 0\n"
@@ -450,6 +522,7 @@ const Def kDefs[kCount] = {
 	{"Extras", "AirRebaseFlight", kTypeInt, 0, 0, 1,
 	 "Shows your and your team's aircraft flying from their old base to the new one when you rebase\n"
 	 "them, at the height of an air strike. Needs ServerUnits = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
 	 "Rebased aircraft fly to their new base"},
@@ -459,6 +532,8 @@ const Def kDefs[kCount] = {
 	 "Makes the patch's copy of the game's 3D model data avoid reading graphics memory back,\n"
 	 "which is slow on some graphics drivers (AMD Radeon) and under Wine/Proton on Linux\n"
 	 "(needs ServerRenderer = 1).\n"
+	 "Recommended: on (the default): faster on AMD Radeon cards and on Linux, little change on\n"
+	 "NVIDIA. Switch it off if you suspect it of a picture fault, and report it.\n"
 	 "  1 = on (default): the game writes those buffers into ordinary memory that the patch\n"
 	 "      then passes on to the graphics driver. Parts of a buffer the game did not fill this\n"
 	 "      time keep their older contents instead of whatever the driver held there.\n"
@@ -471,6 +546,8 @@ const Def kDefs[kCount] = {
 	 "(and power and fan noise) when the game would otherwise draw more than you need. At 30 and\n"
 	 "60 the AI players' turns were not slower in our tests; limits below 20 are untested. Works\n"
 	 "with ServerRenderer = 1; VSync and the graphics driver's own limit still apply on top of it.\n"
+	 "Measured on a huge map (4-core machine): a limit of 60 used 57 % less processor time,\n"
+	 "30 used 79 % less. The game's results do not change.\n"
 	 "  0 = no limit (default): as the game.\n"
 	 "  1 to 1000 = at most this many pictures a second, for example 60 or 30.",
 	 kCatNone, NULL, "Frame rate limit (pictures a second)"},
@@ -482,6 +559,8 @@ const Def kDefs[kCount] = {
 	 "runs to its own 20-second limit (whatever is not shown by then is skipped; the aircraft\n"
 	 "are back at their base). The fight's result is the same; the AI players' turns wait less.\n"
 	 "Needs ServerUnits = 1 and ServerCombat = 1 (the server plays the fights).\n"
+	 "A short limit can end an air strike before its bombs land: then its explosion and sound\n"
+	 "are not shown. Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default): every air fight at its full length.\n"
 	 "  1 to 20 = at most this many seconds (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
@@ -491,6 +570,8 @@ const Def kDefs[kCount] = {
 	{"Renderer", "ServerMinimap", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the minimap (experimental; needs\n"
 	 "ServerRenderer = 1).\n"
+	 "You see the same minimap either way, with no known gain in speed or memory. The server's\n"
+	 "minimap is new; the installer leaves it off.\n"
 	 "  0 = off (default): the game draws the minimap itself.\n"
 	 "  1 = on: the server draws it and the game shows the server's picture; the game's own\n"
 	 "      drawing is switched off except for one frame whenever the explored area grows, so\n"
@@ -508,6 +589,7 @@ const Def kDefs[kCount] = {
 	 "nobody owns, or the land of another civilization or a city-state, it is drawn as a plain\n"
 	 "road although it still counts for the connection.\n"
 	 "Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1).\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
 	 "  0 = off (default): as the game draws it.\n"
 	 "  1 = on: the connection look wherever a connection runs.",
 	 kCatVisual, NULL,
@@ -521,6 +603,8 @@ const Def kDefs[kCount] = {
 	 "before the game moves on. The patch lands it where the unit's normal attack lands.\n"
 	 "  1 = on (the default; also needs EnableBugfixes = 1): the fight ends after its strike.\n"
 	 "  0 = off: as the game; the fight's animation holds for 12 seconds.\n"
+	 "The fight's result is the same; such a fight no longer holds the turn for 12 seconds.\n"
+	 "Recommended: on (the default).\n"
 	 "Used only while the server draws the fights (ServerCombat = 1).",
 	 kCatBugfix, NULL,
 	 "City attacks without a hit moment end"},
@@ -533,6 +617,8 @@ const Def kDefs[kCount] = {
 	 "disappears under its fields and shows again beyond them.\n"
 	 "  1 = on (the default; also needs EnableBugfixes = 1): the road is drawn over the fields.\n"
 	 "  0 = off: as the game; the rice fields cover the road.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "Recommended: on (the default).\n"
 	 "Used only while the patch's server draws the world (ServerRenderer = 1).",
 	 kCatBugfix, NULL,
 	 "Roads over rice farm fields"},
@@ -560,6 +646,7 @@ const Def kDefs[kCount] = {
 	 "heap, for the patch's server, because with it the server's drawing crashes on some NVIDIA\n"
 	 "systems (GeForce RTX 50 boards with recent Proton). The game itself keeps your settings.\n"
 	 "If your own DXVK_CONFIG already sets dxvk.enableDescriptorHeap, yours is used.\n"
+	 "Recommended: 1 (the default): it prevents that crash.\n"
 	 "  1 = on (default): the server gets dxvk.enableDescriptorHeap = False.\n"
 	 "  2 = only with an NVIDIA graphics card: AMD and Intel cards keep DXVK's own choice.\n"
 	 "  0 = off: the server uses DXVK's own choice.",
@@ -582,6 +669,7 @@ const Def kDefs[kCount] = {
 	 "Reads a save in large blocks while it loads (faster loads with the 64-bit patch: on a huge\n"
 	 "save about eight seconds less). The game's data are the same either way: the blocks are checked\n"
 	 "against the save file, and on any difference the load goes on in small pieces.\n"
+	 "Recommended: on (the default): faster loads, the same game.\n"
 	 "  1 = on (default).\n"
 	 "  0 = off: the save is read in small pieces, as before.",
 	 kCatNone, NULL, "Faster save loading (read in blocks)"},
@@ -593,9 +681,34 @@ const Def kDefs[kCount] = {
 	 "(178 MB) before each new game and each load, so that the game then takes only what the\n"
 	 "map needs: about 125 MB less on a Standard map, 52 MB less on a Huge map. More room for the\n"
 	 "game's 32-bit process on long games.\n"
+	 "The map and the game are the same either way.\n"
+	 "Recommended: on (the installer's setting), for the memory it frees.\n"
 	 "  1 = on.\n"
 	 "  0 = off (default): the game keeps the memory it set aside, as before.",
 	 kCatNone, NULL, "Free unused terrain memory (more headroom)"},
+	// id 60 (ticket 4989, epic 0455 X8; the ticket's "one [Extras] key, default 0, a visual addition under
+	// EnableVisualAdditions"): a damaged aircraft trails smoke while it flies (srv_unit_damage_smoke.h)
+	{"Extras", "AircraftDamageSmoke", kTypeInt, 0, 0, 1,
+	 "Shows a damaged aircraft (at or below half its hit points) trailing the game's own fire and\n"
+	 "smoke trail while it flies: on its way to and from an air strike, and on the flights that\n"
+	 "AirInterceptPatrol and AirRebaseFlight draw. A parked aircraft does not smoke.\n"
+	 "Needs ServerUnits = 1 and ServerCombat = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
+	 kCatVisual, NULL,
+	 "Damaged aircraft trail smoke"},
+	// id 61 (ticket 5512, fork #78; the ticket's "visual addition, default 0"): a wonder the game put over water moves to a
+	// land corner of its class (srv_wonder_place.h)
+	{"Extras", "WonderPlacement", kTypeInt, 0, 0, 1,
+	 "Moves a wonder that the game puts beside a city partly in the water (such as the Pyramids\n"
+	 "beside a coastal city) to a spot on land at the same distance from the city. Wonders that\n"
+	 "stand on land stay where the game puts them; the choice is made once per city and does not\n"
+	 "change while you play. Wonders inside the city and harbour wonders never move.\n"
+	 "Needs ServerCities = 1.\n"
+	 "Only the picture changes; the game's rules and saves do not.\n"
+	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
+	 kCatVisual, NULL,
+	 "Move wonders off the water"},
 };
 #if defined(__clang__)
 #pragma clang diagnostic pop
@@ -608,6 +721,7 @@ const TextDef kTextDefs[kTextCount] = {
 	 "Text put in front of the game window's title while the patch runs, so that the taskbar\n"
 	 "and Alt+Tab show that the game runs with the patch. Keep the double quotes: they keep the\n"
 	 "space at the end. With the patch switched off the title is the game's own.\n"
+	 "Nothing in play changes.\n"
 	 "  \"[VP64] \" = the default: the title reads \"[VP64] Sid Meier's Civilization V (DX11)\".\n"
 	 "  \"\" = the game's own title, unchanged. At most 64 characters.",
 	 // ticket 0745 (G1): the installer's options page shows this row as a checkbox with this title (ticked = the

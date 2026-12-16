@@ -146,6 +146,9 @@ take's tag (`Release-5.5` -> 5.5), else in its descriptor's tag (a `--base-commi
 index's `default_vp`. A VP release with no journeys in the index is skipped (not played). An index that names no
 release at all (no `vp` on any journey, no `default_vp`: before 0770, a test's or a planted copy) is one set played on
 every release, as before. The outputs record `vp`.
+A VP release whose saves load another's (ticket 5381: VP 5.5 saves load on 5.5.1, D239, 5384 item 4) may replay that
+release's journeys: its entries name the other release in `same_save_as` and carry the other entries' trace and start
+save unchanged (the committed-index test checks they are equal).
 """
 from __future__ import annotations
 
@@ -444,6 +447,10 @@ def load_index(path=None, vp=None) -> dict:
         if (j.get('name'), jv) in seen:
             raise IndexError_(f'{p}: journey {j.get("name")!r} is listed twice for VP {jv}')
         seen.add((j.get('name'), jv))
+        sv = j.get('same_save_as')
+        if sv is not None and (not isinstance(sv, str) or not VP_RE.match(sv) or sv == jv):
+            raise IndexError_(f'{p}: journey {j.get("name")!r}: same_save_as must name another VP release like '
+                              f'"5.5", not {sv!r}')
     d['vps'] = sorted({j.get('vp', default_vp) for j in d['journeys']})
     if 'default_vp' not in d and not any('vp' in j for j in d['journeys']):
         # an index that names no VP release (before 0770; a test's or a planted copy) is one set for every release
@@ -620,15 +627,15 @@ def set_key(path: Path, key: str, value: str) -> bool:
     return False
 
 
-def keep(ctx, path: Path, label: str, undo: list, sub='kept') -> str | None:
-    """Back `path` up (SHA-256 checked) into <work>/hi_journey/<sub>/ and register its restore by hash; returns the
-    hash (None: the file did not exist; the undo removes it)."""
+def keep(ctx, path: Path, label: str, undo: list, sub='kept', stage='hi_journey') -> str | None:
+    """Back `path` up (SHA-256 checked) into <work>/<stage>/<sub>/ and register its restore by hash; returns the
+    hash (None: the file did not exist; the undo removes it). `stage`: the tier's liveterrain keeps its own (5454)."""
     if not path.exists():
         undo.append((f'{label} removed', undo_fn(ctx, {'kind': 'put_back', 'path': str(path), 'kept': None,
                                                          'sha256': None})))
         return None
     want = sha256_file(path)
-    d = ctx.dir('hi_journey', sub)
+    d = ctx.dir(stage, sub)
     bak = d / f'{path.name}.{want[:12]}.bak'
     shutil.copy2(path, bak)
     if sha256_file(bak) != want:

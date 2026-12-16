@@ -66,6 +66,7 @@ public:
 	void DoGameStarted();
 
 	void update();
+	static bool IsGameCoreUpdate();
 	void updateScore(bool bForce = false);
 
 	int GetMapScoreMod() const;
@@ -808,7 +809,7 @@ public:
 	// TA14's guard (c5-64bit-patch ticket 4809): is the closest-city map by plots waiting for its lazy rebuild?
 	bool VP64IsClosestCityPlotsMapDirty() const { return m_cityDistancePlots.IsDirty(); }
 #endif
-#line 807
+#line 808
 
 	PlayerTypes GetClosestCityOwnerByPlots(  const CvPlot* pPlot, bool bMajorsOnly=false );
 

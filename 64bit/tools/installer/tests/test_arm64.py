@@ -35,8 +35,31 @@ WARN = 'WARNING: untested platform: Windows on ARM (ARM64). '
 NOTICE = ('The 64-bit patch was never tested on Windows on ARM: Civilization V and Vox Populi are known to run there, '
           "but whether the patch's 64-bit program (run by Windows' x64 emulation) and the picture it shares with the "
           'game work on this computer is not known.')
-# the page names the script's own AppSupportURL (through ISPP's SetupSetting), whatever it is
-SUPPORT = re.search(r'^AppSupportURL=(\S+)', ISS.read_text(encoding='utf-8'), re.M).group(1)
+
+
+def ispp_expand(script: str, value: str) -> str:
+    """Expand {#Name} in a [Setup] value the way ISPP does, for the script's string defines of the form
+    `#define Name "text"` or `#define Name Other + "text"` (ticket 5382 moved the links into such defines; 5489)."""
+    defines = {}
+    for name, expr in re.findall(r'^#define\s+(\w+)\s+(.+?)\s*$', script, re.M):
+        parts = [p.strip() for p in expr.split('+')]
+        out = []
+        for p in parts:
+            if len(p) >= 2 and p[0] == p[-1] == '"':
+                out.append(p[1:-1])
+            elif p in defines:
+                out.append(defines[p])
+            else:
+                out = None   # not a plain string define (a number, a call): left alone
+                break
+        if out is not None:
+            defines[name] = ''.join(out)
+    return re.sub(r'\{#(\w+)\}', lambda m: defines.get(m.group(1), m.group(0)), value)
+
+
+# the page names the script's own AppSupportURL (through ISPP's SetupSetting), whatever it is, as ISPP expands it
+_SCRIPT = ISS.read_text(encoding='utf-8')
+SUPPORT = ispp_expand(_SCRIPT, re.search(r'^AppSupportURL=(\S+)', _SCRIPT, re.M).group(1))
 
 
 class StaticTests(unittest.TestCase):
@@ -49,6 +72,11 @@ class StaticTests(unittest.TestCase):
     def setup_lines(self, key):
         return [ln.split('=', 1)[1].strip() for ln in self.text.splitlines()
                 if ln.split('=', 1)[0].strip().lower() == key.lower() and not ln.lstrip().startswith(';')]
+
+    def test_support_url_expanded(self):
+        # the page shows the URL as ISPP expands it, so the expectation must be expanded too (ticket 5489)
+        self.assertNotIn('{#', SUPPORT)
+        self.assertRegex(SUPPORT, r'^https://\S+$')
 
     def test_x64_and_arm64_allowed(self):
         self.assertEqual(self.setup_lines('ArchitecturesAllowed'), ['x64 arm64'])

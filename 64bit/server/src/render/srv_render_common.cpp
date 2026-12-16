@@ -23,6 +23,8 @@ constexpr double kSlowWriteMs = 50.0;
 constexpr size_t kBodyBytes = 4096;
 constexpr size_t kLineBytes = kBodyBytes + 32;   // "hh:mm:ss.mmm " or "render: " + the body + "\n"
 LONG s_bodyCuts = 0;   // bodies cut at kBodyBytes - 1 since the start (the first is said, once)
+// ticket 5570 (W8): the collector RLog / RNote write into on this thread (LogCollectScope); null: they write
+thread_local LogCollector* t_collect = nullptr;
 
 double NowMs()
 {
@@ -260,10 +262,13 @@ DWORD WINAPI WriterThread(void*)
 	}
 }
 
-void EmitBody(bool note, const char* body, bool timed)
+void EmitBody(bool note, const char* body, bool timed, const SYSTEMTIME* at)
 {
 	SYSTEMTIME st;
-	GetLocalTime(&st);
+	if(at)
+		st = *at;   // ticket 5570: a collected line keeps the time it was made
+	else
+		GetLocalTime(&st);
 	const double t0 = NowMs();
 	if(s_mode != kModeSync && s_mode != kModeStopped)
 	{
@@ -312,15 +317,39 @@ void EmitBody(bool note, const char* body, bool timed)
 		            "render log: the line before took %.1f ms to write (waiting for the log lock %.1f ms, render.log %.1f ms, "
 		            "server.log and stdout %.1f ms; slow write %ld)",
 		            t3 - t0, t1 - t0, t2 - t1, t3 - t2, (long)s_slowWrites);
-		EmitBody(note, b, false);
+		EmitBody(note, b, false, nullptr);
 	}
+}
+
+// ticket 5570 (W8): a line goes to the calling thread's collector when one is open, else to the log (EmitBody). at: the
+// line's own time (a flushed line), null: now
+void Out(bool note, const char* body, bool timed, const SYSTEMTIME* at)
+{
+	if(LogCollector* c = t_collect)
+	{
+		if(c->lines.size() >= kLogCollectMaxLines)
+		{
+			c->dropped++;
+			return;
+		}
+		LogCollected l;
+		l.note = note;
+		if(at)
+			l.at = *at;
+		else
+			GetLocalTime(&l.at);
+		l.body = body;
+		c->lines.push_back(std::move(l));
+		return;
+	}
+	EmitBody(note, body, timed, at);
 }
 
 void Emit(bool note, const char* fmt, va_list ap)
 {
 	char body[kBodyBytes];   // ticket 5273: was 1536
 	const int n = _vsnprintf_s(body, sizeof(body), _TRUNCATE, fmt, ap);
-	EmitBody(note, body, true);
+	Out(note, body, true, nullptr);   // ticket 5570: through the collector
 	// ticket 5273: a body cut at the limit is said once per run, after it (the line before is the cut one; later cuts are
 	// not said: a line that is cut once is cut every time it is written)
 	if(n < 0 && InterlockedIncrement(&s_bodyCuts) == 1)
@@ -330,7 +359,7 @@ void Emit(bool note, const char* fmt, va_list ap)
 		            "render log: the line before was cut at %zu bytes, its head: \"%.60s\" (ticket 5273; said once per run, later "
 		            "cuts are not said)",
 		            kBodyBytes - 1, body);
-		EmitBody(true, b, false);
+		Out(true, b, false, nullptr);   // ticket 5570: after the cut line, in the same collector
 	}
 }
 }  // namespace
@@ -620,6 +649,46 @@ bool LogTestHoldWriter(HANDLE ev)
 	s_testHold = ev;
 	SetEvent(s_wake);
 	return WaitForSingleObject(s_testParked, 5000) == WAIT_OBJECT_0;
+}
+
+// ---- ticket 5570 (W8): the thread-local log collector ---------------------------------------------------------------
+
+LogCollectScope::LogCollectScope(LogCollector& c) : m_outer(t_collect)
+{
+	t_collect = &c;
+}
+
+LogCollectScope::~LogCollectScope()
+{
+	t_collect = m_outer;
+}
+
+LogCollector* LogCollecting()
+{
+	return t_collect;
+}
+
+size_t LogCollectFlush(LogCollector& c)
+{
+	// the lines are taken out first: a flush into c itself (a scope on c on this thread) cannot loop
+	std::vector<LogCollected> lines;
+	lines.swap(c.lines);
+	const size_t dropped = c.dropped;
+	c.dropped = 0;
+	for(const LogCollected& l : lines)
+		Out(l.note, l.body.c_str(), true, &l.at);
+	size_t n = lines.size();
+	if(dropped)
+	{
+		char b[300];
+		_snprintf_s(b, sizeof(b), _TRUNCATE,
+		            "LOUD: render log: %zu lines of a frame job were dropped after the first %zu it collected (ticket 5570, W8: "
+		            "the collector's cap)",
+		            dropped, kLogCollectMaxLines);
+		Out(true, b, false, nullptr);
+		++n;
+	}
+	return n;
 }
 
 }  // namespace srvrender

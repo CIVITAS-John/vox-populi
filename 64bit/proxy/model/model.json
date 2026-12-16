@@ -1,12 +1,12 @@
 {
  "generated_by": "proxy/gen/classify.py (+ extract_model.py, verify_slots.py, extract_lua.py)",
- "generated_at": "2026-12-13T08:42:26",
+ "generated_at": "2026-12-15T18:39:08",
  "source": {
-  "fork_path": "C:/c5-64bit-work/5567/src-x64-b13925c16",
-  "commit": "b13925c160f1cb192779e8df2f21ddb75f11d545"
+  "fork_path": "C:/c5-64bit-work/5569/pins/src-x64",
+  "commit": "cd49e5a203c4021648fe344084e3f0b0740e802e"
  },
  "usage_scan_source": {
-  "commit": "b13925c160f1cb192779e8df2f21ddb75f11d545"
+  "commit": "cd49e5a203c4021648fe344084e3f0b0740e802e"
  },
  "toolchains": {
   "x86": "clang-cl 19.1.7 -m32, VS 2008 (VC9) headers via vsvars32.bat, DLL release defines",
@@ -137784,10 +137784,10 @@
  },
  "lua": {
   "generated_by": "proxy/gen/extract_lua.py",
-  "generated_at": "2026-12-13T08:42:24-05:00",
+  "generated_at": "2026-12-15T18:39:06-05:00",
   "source": {
-   "fork_path": "C:/c5-64bit-work/5567/src-x64-b13925c16",
-   "commit": "b13925c160f1cb192779e8df2f21ddb75f11d545"
+   "fork_path": "C:/c5-64bit-work/5569/pins/src-x64",
+   "commit": "cd49e5a203c4021648fe344084e3f0b0740e802e"
   },
   "counts": {
    "raw_grep_Method_tokens": 3493,
@@ -138040,73 +138040,73 @@
     "tus": [
      [
       "CvLuaArea.cpp",
-      147052841,
-      87241
+      146996036,
+      87347
      ],
      [
       "CvLuaCity.cpp",
-      152512274,
-      88545
+      152413570,
+      88651
      ],
      [
       "CvLuaDeal.cpp",
-      148370850,
-      88909
+      148311992,
+      89015
      ],
      [
       "CvLuaExe.cpp",
-      146849971,
-      87167
+      146794266,
+      87273
      ],
      [
       "CvLuaFractal.cpp",
-      146871618,
-      87171
+      146815733,
+      87277
      ],
      [
       "CvLuaGame.cpp",
-      150855600,
-      88275
+      150770698,
+      88381
      ],
      [
       "CvLuaLeague.cpp",
-      148510138,
-      87708
+      148451576,
+      87814
      ],
      [
       "CvLuaMap.cpp",
-      147140456,
-      87270
+      147081176,
+      87376
      ],
      [
       "CvLuaPlayer.cpp",
-      168831877,
-      93522
+      168680543,
+      93628
      ],
      [
       "CvLuaPlot.cpp",
-      149771001,
-      87749
+      149684183,
+      87855
      ],
      [
       "CvLuaTeam.cpp",
-      148244767,
-      87555
+      148180498,
+      87661
      ],
      [
       "CvLuaTeamTech.cpp",
-      147110025,
-      87235
+      147053485,
+      87341
      ],
      [
       "CvLuaUnit.cpp",
-      152146813,
-      89429
+      152053820,
+      89535
      ]
     ],
     "note": "x86 configuration only; clang text AST streamed, not stored; [TU, AST bytes, methods in TU]"
    },
-   "preprocessed_mb_total": 293.6,
+   "preprocessed_mb_total": 293.5,
    "lua_api_form": {
     "form": "master_luaex",
     "types": {
@@ -187357,7 +187357,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4351,
+    "line": 4378,
     "wrapper": "CvGame::AddUIAddinToMPMP",
     "calls": [
      {
@@ -187418,7 +187418,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3983,
+    "line": 4010,
     "wrapper": null,
     "calls": [
      {
@@ -187473,7 +187473,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4037,
+    "line": 4064,
     "wrapper": null,
     "calls": [
      {
@@ -187528,7 +187528,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3949,
+    "line": 3976,
     "wrapper": null,
     "calls": [
      {
@@ -187583,7 +187583,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3928,
+    "line": 3955,
     "wrapper": null,
     "calls": [
      {
@@ -187645,7 +187645,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3935,
+    "line": 3962,
     "wrapper": null,
     "calls": [
      {
@@ -187707,7 +187707,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3942,
+    "line": 3969,
     "wrapper": null,
     "calls": [
      {
@@ -187769,7 +187769,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4017,
+    "line": 4044,
     "wrapper": null,
     "calls": [
      {
@@ -187831,7 +187831,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3989,
+    "line": 4016,
     "wrapper": null,
     "calls": [
      {
@@ -187893,7 +187893,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4031,
+    "line": 4058,
     "wrapper": null,
     "calls": [
      {
@@ -187948,7 +187948,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3996,
+    "line": 4023,
     "wrapper": null,
     "calls": [
      {
@@ -188010,7 +188010,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4010,
+    "line": 4037,
     "wrapper": null,
     "calls": [
      {
@@ -188072,7 +188072,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4024,
+    "line": 4051,
     "wrapper": null,
     "calls": [
      {
@@ -188134,7 +188134,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3976,
+    "line": 4003,
     "wrapper": null,
     "calls": [
      {
@@ -188196,7 +188196,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4043,
+    "line": 4070,
     "wrapper": null,
     "calls": [
      {
@@ -188258,7 +188258,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4058,
+    "line": 4085,
     "wrapper": null,
     "calls": [
      {
@@ -188320,7 +188320,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4003,
+    "line": 4030,
     "wrapper": null,
     "calls": [
      {
@@ -188382,7 +188382,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4065,
+    "line": 4092,
     "wrapper": null,
     "calls": [
      {
@@ -188444,7 +188444,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4072,
+    "line": 4099,
     "wrapper": null,
     "calls": [
      {
@@ -188506,7 +188506,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3955,
+    "line": 3982,
     "wrapper": null,
     "calls": [
      {
@@ -188568,7 +188568,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3969,
+    "line": 3996,
     "wrapper": null,
     "calls": [
      {
@@ -188865,7 +188865,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4088,
+    "line": 4115,
     "wrapper": null,
     "calls": [
      {
@@ -189962,7 +189962,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4350,
+    "line": 4377,
     "wrapper": "CvGame::CopyModDataToMPMP",
     "calls": [
      {
@@ -190516,7 +190516,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3415,
+    "line": 3442,
     "wrapper": null,
     "calls": [
      {
@@ -190612,7 +190612,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4348,
+    "line": 4375,
     "wrapper": "CvGame::CreateMPMP",
     "calls": [
      {
@@ -190857,7 +190857,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4282,
+    "line": 4309,
     "wrapper": null,
     "calls": [
      {
@@ -190909,7 +190909,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4347,
+    "line": 4374,
     "wrapper": "CvGame::DeleteMPMP",
     "calls": [
      {
@@ -191909,7 +191909,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4273,
+    "line": 4300,
     "wrapper": null,
     "calls": [
      {
@@ -191976,7 +191976,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4105,
+    "line": 4132,
     "wrapper": null,
     "calls": [
      {
@@ -192223,7 +192223,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3783,
+    "line": 3810,
     "wrapper": null,
     "calls": [
      {
@@ -192268,7 +192268,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4079,
+    "line": 4106,
     "wrapper": null,
     "calls": [
      {
@@ -192704,7 +192704,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4152,
+    "line": 4179,
     "wrapper": null,
     "calls": [
      {
@@ -192774,7 +192774,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4230,
+    "line": 4257,
     "wrapper": null,
     "calls": [
      {
@@ -193313,7 +193313,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3568,
+    "line": 3595,
     "wrapper": null,
     "calls": [
      {
@@ -193866,7 +193866,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4332,
+    "line": 4359,
     "wrapper": null,
     "calls": [
      {
@@ -194782,7 +194782,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3962,
+    "line": 3989,
     "wrapper": null,
     "calls": [
      {
@@ -194914,7 +194914,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4178,
+    "line": 4205,
     "wrapper": null,
     "calls": [
      {
@@ -195322,7 +195322,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3819,
+    "line": 3846,
     "wrapper": null,
     "calls": [
      {
@@ -195681,7 +195681,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3791,
+    "line": 3818,
     "wrapper": null,
     "calls": [
      {
@@ -196505,12 +196505,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3479,
+    "line": 3506,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkArtist",
+      "sig": "CvString (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -196531,14 +196539,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkArtist",
-      "sig": "CvString (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -196562,7 +196562,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -196585,12 +196585,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3466,
+    "line": 3493,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkClass",
+      "sig": "GreatWorkClass (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -196611,14 +196619,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkClass",
-      "sig": "GreatWorkClass (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -196642,7 +196642,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -196665,12 +196665,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3542,
+    "line": 3569,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkController",
+      "sig": "PlayerTypes (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -196691,14 +196699,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkController",
-      "sig": "PlayerTypes (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -196722,7 +196722,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -196745,12 +196745,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3529,
+    "line": 3556,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkCreator",
+      "sig": "PlayerTypes (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -196771,14 +196779,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkCreator",
-      "sig": "PlayerTypes (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -196802,7 +196802,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -196825,12 +196825,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3555,
+    "line": 3582,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkCurrentThemingBonus",
+      "sig": "int (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -196851,14 +196859,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkCurrentThemingBonus",
-      "sig": "int (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -196882,7 +196882,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -196905,12 +196905,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3491,
+    "line": 3518,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkEra",
+      "sig": "CvString (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -196931,14 +196939,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkEra",
-      "sig": "CvString (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -196962,7 +196962,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -196985,12 +196985,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3503,
+    "line": 3530,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkEraAbbreviation",
+      "sig": "CvString (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -197011,14 +197019,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkEraAbbreviation",
-      "sig": "CvString (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -197042,7 +197042,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -197065,12 +197065,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3516,
+    "line": 3543,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkEraShort",
+      "sig": "CvString (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -197091,14 +197099,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkEraShort",
-      "sig": "CvString (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -197122,7 +197122,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -197145,12 +197145,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3441,
+    "line": 3468,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkName",
+      "sig": "CvString (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -197171,14 +197179,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkName",
-      "sig": "CvString (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -197202,7 +197202,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -197225,12 +197225,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3428,
+    "line": 3455,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkTooltip",
+      "sig": "CvString (int, PlayerTypes) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -197251,14 +197259,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkTooltip",
-      "sig": "CvString (int, PlayerTypes) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -197288,7 +197288,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -197311,12 +197311,20 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3453,
+    "line": 3480,
     "wrapper": null,
     "calls": [
      {
-      "fn": "CvGameCulture::GetNumGreatWorks",
-      "sig": "int () __attribute__((thiscall)) const",
+      "fn": "IsLuaGreatWorkIndex",
+      "sig": "bool (lua_State *, int, const char *)",
+      "const": false,
+      "static": true,
+      "effect": "read",
+      "rule": "free_function_by_name[I]"
+     },
+     {
+      "fn": "CvGameCulture::GetGreatWorkType",
+      "sig": "GreatWorkType (int) __attribute__((thiscall)) const",
       "const": true,
       "static": false,
       "effect": "read",
@@ -197337,14 +197345,6 @@
       "static": false,
       "effect": "read",
       "rule": "nonconst_getter_by_name[I]"
-     },
-     {
-      "fn": "CvGameCulture::GetGreatWorkType",
-      "sig": "GreatWorkType (int) __attribute__((thiscall)) const",
-      "const": true,
-      "static": false,
-      "effect": "read",
-      "rule": "const_member[C]"
      }
     ],
     "shape_rule": "textual_body_parse[I]",
@@ -197368,7 +197368,7 @@
      "zero_means_nil": true
     },
     "access": "read",
-    "access_rule": "getters(const or by name)[I]:CvGame::GetGameCulture,CvGlobals::getGame",
+    "access_rule": "getters(const or by name)[I]:IsLuaGreatWorkIndex,CvGame::GetGameCulture,CvGlobals::getGame",
     "special": [],
     "depends_on": [],
     "cacheable": true,
@@ -197651,7 +197651,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4162,
+    "line": 4189,
     "wrapper": null,
     "calls": [
      {
@@ -197721,7 +197721,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4187,
+    "line": 4214,
     "wrapper": null,
     "calls": [
      {
@@ -198087,7 +198087,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3584,
+    "line": 3611,
     "wrapper": null,
     "calls": [
      {
@@ -198345,7 +198345,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3897,
+    "line": 3924,
     "wrapper": null,
     "calls": [
      {
@@ -198502,7 +198502,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3903,
+    "line": 3930,
     "wrapper": null,
     "calls": [
      {
@@ -198565,7 +198565,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3891,
+    "line": 3918,
     "wrapper": null,
     "calls": [
      {
@@ -198612,7 +198612,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3909,
+    "line": 3936,
     "wrapper": null,
     "calls": [
      {
@@ -198675,7 +198675,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3879,
+    "line": 3906,
     "wrapper": null,
     "calls": [
      {
@@ -198738,7 +198738,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3873,
+    "line": 3900,
     "wrapper": null,
     "calls": [
      {
@@ -198982,7 +198982,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4112,
+    "line": 4139,
     "wrapper": null,
     "calls": [
      {
@@ -199108,7 +199108,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3771,
+    "line": 3798,
     "wrapper": null,
     "calls": [
      {
@@ -199163,7 +199163,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4124,
+    "line": 4151,
     "wrapper": null,
     "calls": [
      {
@@ -199837,7 +199837,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3577,
+    "line": 3604,
     "wrapper": null,
     "calls": [
      {
@@ -199939,7 +199939,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3777,
+    "line": 3804,
     "wrapper": null,
     "calls": [
      {
@@ -200042,7 +200042,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4118,
+    "line": 4145,
     "wrapper": null,
     "calls": [
      {
@@ -200787,7 +200787,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3885,
+    "line": 3912,
     "wrapper": null,
     "calls": [
      {
@@ -200850,7 +200850,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4130,
+    "line": 4157,
     "wrapper": null,
     "calls": [
      {
@@ -201103,7 +201103,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4326,
+    "line": 4353,
     "wrapper": null,
     "calls": [
      {
@@ -203285,7 +203285,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4313,
+    "line": 4340,
     "wrapper": null,
     "calls": [
      {
@@ -203419,7 +203419,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3637,
+    "line": 3664,
     "wrapper": null,
     "calls": [
      {
@@ -204310,7 +204310,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3915,
+    "line": 3942,
     "wrapper": null,
     "calls": [
      {
@@ -205369,7 +205369,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4136,
+    "line": 4163,
     "wrapper": null,
     "calls": [
      {
@@ -205439,7 +205439,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4144,
+    "line": 4171,
     "wrapper": null,
     "calls": [
      {
@@ -205509,7 +205509,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4097,
+    "line": 4124,
     "wrapper": null,
     "calls": [
      {
@@ -205579,7 +205579,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3812,
+    "line": 3839,
     "wrapper": null,
     "calls": [
      {
@@ -205953,7 +205953,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4307,
+    "line": 4334,
     "wrapper": null,
     "calls": [
      {
@@ -206592,7 +206592,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4301,
+    "line": 4328,
     "wrapper": null,
     "calls": [
      {
@@ -206839,7 +206839,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4050,
+    "line": 4077,
     "wrapper": null,
     "calls": [
      {
@@ -207833,7 +207833,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3761,
+    "line": 3788,
     "wrapper": null,
     "calls": [
      {
@@ -207962,7 +207962,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3805,
+    "line": 3832,
     "wrapper": null,
     "calls": [
      {
@@ -208007,7 +208007,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3798,
+    "line": 3825,
     "wrapper": null,
     "calls": [
      {
@@ -208508,7 +208508,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3734,
+    "line": 3761,
     "wrapper": null,
     "calls": [
      {
@@ -208594,7 +208594,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3749,
+    "line": 3776,
     "wrapper": null,
     "calls": [
      {
@@ -209328,7 +209328,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4170,
+    "line": 4197,
     "wrapper": null,
     "calls": [
      {
@@ -210942,7 +210942,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 3826,
+    "line": 3853,
     "wrapper": null,
     "calls": [
      {
@@ -211241,7 +211241,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4291,
+    "line": 4318,
     "wrapper": null,
     "calls": [
      {
@@ -211299,7 +211299,7 @@
     "instance_type": "CvGame",
     "self": false,
     "file": "CvGameCoreDLL_Expansion2/Lua/CvLuaGame.cpp",
-    "line": 4349,
+    "line": 4376,
     "wrapper": "CvGame::WriteMPMP",
     "calls": [
      {
@@ -368519,11 +368519,11 @@
     "shape_rule": "textual_body_parse[I]",
     "args": [
      {
-      "pos": 0,
+      "pos": 1,
       "accessor": "GetInstance",
       "kind": "instance",
       "instance": "Unit",
-      "optional": false
+      "optional": true
      }
     ],
     "results": {

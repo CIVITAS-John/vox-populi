@@ -124,6 +124,134 @@ Turn-280 load, 39,237 records (7,020,544 B) dropped over 196 s of a 282 s no-swa
   queue from inside the thunk when full (lossless, but runs consumers in the middle of a producer).
 - The guard thunk sees reservations, not dispatch, so it cannot filter by listener (terrain.md).
 
+## 1b. Queue C (0x2A0F480): growable halves, no lock, main thread only (ticket 5455, 2026-12-10) [C]
+
+Read-only Ghidra of build 4390913 (no decompiler output committed, D83); details, addresses and the crash it explains:
+`../06-tooling-and-workflows/known-crash-causes.md` K71.2-K71.5. In short:
+
+- Unlike the 4 MB queue (fixed buffers, posts by `InterlockedExchangeAdd`), queue C's halves are growable vectors
+  (`0x2A0FA88 + c*0x28`); a post reads the global channel index and the flip counter, appends a ZERO-FILLED record with
+  the vector insert 0x797840 (which may reallocate) and writes the header after. Nothing takes a lock.
+- The pump 0x7052B0 (every frame, main thread) takes only a re-entry latch (0x2A0FB80, shared by all channels and by
+  the record/replay pumps 0x503E90 / 0x636A90), flips with 0x59F1A0 and walks the other half with 0x757150, which calls
+  `table[type].handler` with no NULL check.
+- So queue C is safe only when every post is on the main thread. The EXE breaks that itself:
+  `ICvUserInterface1::PublishPlayerTurnStatus` (0x542260) posts for the DLL, which calls it on the game-core thread at
+  every turn change (K71). The patch's fix (`proxy/src/proxy_turnstatus.*`) moves those calls to the main thread.
+- The global channel index of 0x1A0E400, 0x2A0F480 and 0x2A10200 is also switched and restored by two sub-application
+  updates (0x7800D0, 0x78F7C0) and about 20 listener wrappers (registered by 0x40B410 and 0x624610); all run on the main
+  thread as far as read.
+
+## 1c. Which DLL-called EXE methods reach a queue C post: the full sweep (ticket 5457, 2026-12-10)
+
+Written by impl-5457 (account B), 2026-12-10, static only: read-only headless Ghidra of build 4390913 (a copy of 5455's
+project; disassembly made in memory only, nothing saved; no decompiler output committed, D83), the catalogue
+(`tools/ifcat/catalogue/index.tsv`) and the DLL source at the beta 9 pin 623567bc1. Addresses are VAs of build 4390913
+(D202). The scripts are the agent's own, kept outside git in `C:/c5-64bit-work/5457/scripts` (`QcRev.java` backward
+search, `Qc2.java` forward search with virtual call sites, `RawRefs.java`, `Strs.java`, `Back.java`).
+
+**Method.** A *post* is an instruction that names queue C's buffer pairs [0x2A0FA88, 0x2A0FB84) (51 sites; the pump
+0x7052B0, swap 0x59F1A0, dispatcher 0x757150 and the record/replay pumps 0x503E90 / 0x636A90 excluded as consumers); a
+*switch* is a write of the channel index 0x2A0F480 (48 sites, set and restore). (1) Backward, at instruction level, from every post and
+every switch through fall-through, jump and call references up to 12 call levels: Ghidra's references plus every rel32
+call or jump found in the raw bytes of `.text`, with the start of a routine Ghidra never disassembled found from the
+padding before it (266 routine entries reached; 21 call sites and 17 routine starts were disassembled in memory for it).
+So code that Ghidra holds in no function is included, and callers 5455's function-based reading could not see are found
+(e.g. the nine 4-instruction post helpers 0x444850, 0x50DE50, ... are called only from undisassembled code at 0x75FD50). Every instruction reached that is referenced
+as data (a vtable slot, a callback stored by code, a switch table) is recorded as a *virtual entry*. (2) Forward, from
+every slot of the DLL-called EXE vtables, the direct call tree by instruction flow (tail jumps included) and every
+virtual call site in it to 5 levels, with its slot offset, calling convention and argument count.
+
+**Vtables swept** [C]: the engine utility 0x9EA718, **slots 0-259** (ICvEngineUtility1-4 as the catalogue numbers them;
+5455 swept 0-229); the user interface the DLL holds, **0xA04240, slots 0-151** (the `ICvUserInterface2` base at +4 of the
+EXE's UI object: its entries are `this - 4` adjustor thunks, e.g. slot 50 = 0x5AA160 -> 0x542260, slot 29 = 0x54D850
+-> 0x5CB7C0, or own copies for slots 74-76); the object's primary vtable **0xA3FE70** (151 entries, slot 150 = the
+deleting destructor 0x657A60; 5455's table, same implementations for the DLL's slots below 150); the script system
+0xA5502C, slots 0-13. The script-system argument objects only push and read values [I: not swept].
+
+**Result: the DLL-called methods whose call tree reaches a queue C post** (direct calls; any depth). No slot of any of
+the four vtables reaches a write of the channel index.
+
+| Method (slot) | EXE entry (interface thunk) | How it posts | Mark, how checked | Who in the DLL calls it (pin 623567bc1), thread | Race? |
+|---|---|---|---|---|---|
+| `ICvUserInterface1::PublishPlayerTurnStatus` (50) | 0x542260 (0x5AA160) | itself, types 0x23-0x25 | [C] both searches; [L] K71.6 | `CvPlayer::setTurnActive`, every player at every turn change, inside `ICvGame1::Update`: **game-core thread** [C source, L K71.6] | **yes: K71, fixed by 5455** |
+| `ICvUserInterface1::selectCity` (29) | 0x5CB7C0 (0x54D850) | itself | [C] both | `CvGame::cycleCities` and `doControl(CONTROL_SELECTCAPITAL)`, reached from `handleAction` (the EXE's input, Lua `Game.HandleAction`): main thread [I, source] | no |
+| `toggleYieldVisibleMode` (74) | 0x53C250 (0x5B8680) | the options save 0x539490 | [C] both | `CvGame::doControl`: main thread [I] | no |
+| `toggleResourceVisibleMode` (75) | 0x622A50 (0x5053F0) | 0x539490 | [C] both | `CvGame::doControl`: main thread [I] | no |
+| `toggleGridVisibleMode` (76) | 0x447160 (0x497BF0) | 0x539490 | [C] both | not called by the DLL at the pin (catalogue `dll_calls` no) | - |
+| `ToggleStrategicView` (135) | 0x467BA0 (0x499670) | 0x6ADAB0 posts | [C] both | `CvGame::canDoControl(CONTROL_TOGGLE_STRATEGIC_VIEW)` (stock quirk: the "can" test toggles), from `canHandleAction` / `handleAction`: the EXE's input and UI Lua, main thread [I] | no |
+| `ICvEngineUtility1::QuickLoad` (138) | 0x690DD0 | **6 levels down**: 0x5FD190 > 0x659AC0 > 0x78E0A0 > 0x6B8E50 > 0x636590 > 0x560340 (the load path) | [C] both; **new**, below 5455's 4-level reading | `doControl(CONTROL_QUICK_LOAD)`: main thread [I] | no |
+| `SetAdvisorBadAttackInterrupt` (213) | 0x707D80 | 0x539490 | [C] both | Lua `Game.SetAdvisorBadAttackInterrupt` (`CvLuaGame.cpp`), the options screen: main thread [I] | no (see route L) |
+| `SetAdvisorCityAttackInterrupt` (215) | 0x7655C0 | 0x539490 | [C] both | Lua `Game.SetAdvisorCityAttackInterrupt`: main thread [I] | no (see route L) |
+
+`PublishRemotePlayerTurnStart` (slot 151, called from `setTurnActive` on the game-core thread in multiplayer, 0x431A70)
+and every other slot, ICvEngineUtility2-4's 30 included (`TradeVisuals_*`, `FlushTurnReminders`, `SendAICivsProcessed`,
+the league sends), reach no post [C].
+
+**Virtual calls.** Every way into queue C posting other than a direct call (the backward search's virtual entries) is
+one of these; none was found reached from a DLL-called method's tree:
+
+- (a) The UI object's own slots above, through either vtable. In the slots' trees (5 levels) the 33 virtual call sites
+  at those slots' offsets (+0x74, +0xC8, +0x128, +0x12C, +0x130, +0x21C) do not fit them [C, by convention, argument
+  count and return use]: 22 push the object last (the DLL interfaces' convention: calls into the DLL, e.g. every +0x74
+  site); four thiscall sites at +0xC8 (0x43B192, 0x58D4F3, 0x59F481, 0x7E950C, in `FlushTurnReminders`, `IsHost`,
+  `QuickLoad`) pass no argument and test a bool, slot 50 takes three; the thiscall +0x12C / +0x130 sites use a return
+  value, the toggles are void; the thiscall +0x21C site (0x5429D3) passes two arguments, slot 135 none.
+- (b) The engine utility's slots 138, 213, 215: the five sites at +0x354 / +0x35C in the slots' trees push the object
+  last, the DLL interfaces' convention, so they call into the DLL, not the EXE's engine utility; none is at +0x228 [C].
+- (c) Framework classes (no RTTI in this EXE, so receivers are not provable statically): the app frame (vtable 0xA20908,
+  slots 3-5: 0x7253E0, 0x66CE00, 0x501770), the sub-application and listener-wrapper vtables 0xA77E4C, 0xA797D8,
+  0xA7A030 (the channel switchers 0x624610, 0x421900, 0x7800D0, 0x700F10, 0x78F7C0, 0x40B410, 0x75E1F0, 0x4A4C20),
+  0xA21E34 slot 1 (0x4AEAB0), 0xA8FD18 slot 39 (0x5489C0), 0xA10754 slot 32 (0x41E1A0, a teardown path to a channel
+  write), 0xB855F4 (0x7CCE20). DLL-called trees make about 640 thiscall virtual calls; those at these classes' offsets
+  (mostly +0 to +0x14, which every class has) go through game objects in the code read [I].
+- (d) Listener callbacks on the event queues (registered by 0x40B410, 0x624610 and code at 0x5A0909, 0x6B7547,
+  0x641BBB, 0x71011B, 0x5E518D, 0x6BCB1D, 0x726ACD, 0x73DC61): run by the queue pumps on the main thread [I].
+- (e) The engine's named command table (0x400 entries at 0xCC2320, filled by static initializers):
+  `PublishRecordCommandStreams` 0x5D1010, `ToggleStrategicView` 0x6A30C0, `SetGameViewRenderType` 0x784640 [C for
+  the entries; I for the main thread].
+- (f) **Lua bindings** [C for the posting and the names]: the `Call` closure (Lua `Events.<name>(...)`; registered
+  beside `Add`, `CallImmediate`, `Count`, `Dispatch`, `Remove`, `RemoveAll`) of eight Lua events reads its arguments
+  and posts one record. The names come from the `Events` table builder near 0x42B5E9, which pushes each name, then the
+  event's constructor (constructor > method-table builder > `Call`):
+
+  | Event | Constructor | `Call` |
+  |---|---|---|
+  | `CityHandleCreated` | 0x5E96C0 | 0x5228C0 |
+  | `GameViewTypeChanged` | 0x471F20 | 0x534840 |
+  | `WonderStateChanged` | 0x413520 | 0x79C9F0 |
+  | `WonderTogglePlacement` | 0x664570 | 0x714A50 |
+  | `BuildingLibrarySwap` | 0x4B78D0 | 0x495ED0 |
+  | `AIProcessingStartedForPlayer` | 0x75CC30 | 0x7755D0 |
+  | `AIProcessingEndedForPlayer` | 0x47C9F0 | 0x697350 |
+  | `AIProcessingStepChanged` | 0x6C6310 | 0x552470 |
+
+  Methods of front-end tables also reach posts deeper (0x7933F0 beside `HostHotSeatGame` / `HostServerGame`, 0x416E90
+  beside `IsActive` / `SetActive`, 0x48D820 / 0x74FFD0 / 0x4CE260 in `Modding`: `DeactivateMods`, `DeactivateDLC`,
+  `ActivateDLC`, `ActivateAllowedDLC`), and the Lua globals of (e) (`ToggleStrategicView()`,
+  `SetGameViewRenderType()`). The `AIProcessing*` events are presumably the listeners of `PublishPlayerTurnStatus`'s
+  record types 0x23-0x25 [I].
+- (g) Switch-dispatched posts: 0x75FD50 (entered through the jump 0x4CD533; its cases call the nine small post helpers)
+  and the app frame's own switches in 0x4B31C0 and 0x6F3ED0 (called from 0x7253E0) [I: main thread for the latter; the
+  former not placed].
+
+**Route L: Lua run on the game-core thread [C for the shipped Lua, I beyond].** The DLL calls the EXE's script system
+(`ICvEngineScriptSystem1::CallHook` and the other `Call*` slots) on the game-core thread for every GameEvents hook inside
+`ICvGame1::Update`. A GameEvents handler in a UI Lua context that called a binding of (f) or (e) would post to queue C
+off the main thread, the K71 race. In the fork's Lua at 623567bc1 (Community Patch, Vox Populi, the EUI compatibility
+files and `UI_bc1`, grepped for every name above): the eight events are only listened to (`.Add`), never called; the
+calls of `ToggleStrategicView()` are in key handlers, a button callback and `OnActivePlayerChanged`, a listener of
+`Events.GameplaySetActivePlayer` (Lua `Events` listeners run from the queue pumps on the main thread [I]);
+`SetGameViewRenderType()` and the `Modding` calls are in the front end's staging room and replay viewer;
+`Game.SetAdvisor*Interrupt` is not called from the fork's Lua at all (its caller is the game's own options screen
+[I]). So **no shipped Lua makes route L real**; a third-party
+mod's GameEvents handler could [I]. That the installed VP 5.5.1 modpack's Lua equals the fork's for these files is
+[I]. Nothing else found makes a DLL-to-EXE call reach queue C off the main thread.
+
+**Not covered.** Virtual calls nested inside a virtual entry (one level of virtual dispatch was examined); code reached
+only through pointers that no raw dword names; receivers of the framework-class offsets in (c); the DLL's call sites'
+threads beyond reading the source (no run); third-party mods' Lua.
+
 ## 2. The 1 MB UI draw-list buffer (units-on-screen crash)
 
 Found 2026-09-29/30 ("Myth 10"): every load crashed at **400-450 units on screen** (placing 391-400, 421-430,

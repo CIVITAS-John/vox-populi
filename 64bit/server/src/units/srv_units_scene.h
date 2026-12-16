@@ -197,6 +197,12 @@ struct UnitsOptions
 	                                     // is drawn on its walk out of the fog and in its fight.
 	                                     // false: the filter as before 5138, byte for byte. The TEST environment variable
 	                                     // C5_RENDER_UNITS_FIGHT_FOG=0 sets it false in UnitsHost (server.exe and sceneshot)
+	bool fightEndsTeleportHold = true;   // ticket 5137 (TEST field, no configuration key; a parity fix, D255): a combat
+	                                     // naming a unit a teleport holds (0971) ends that hold at its newest teleport's
+	                                     // plot (UnitsCore::setFightEndsTeleportHold), so the fight is laid out from there,
+	                                     // not from a stale EXE root. false: main's rule, byte for byte. The TEST
+	                                     // environment variable C5_RENDER_UNITS_FIGHT_HOLD_END=0 sets it false in UnitsHost
+	                                     // (server.exe and sceneshot)
 
 	bool openAsync = false;             // ticket 0704: the drawing renderer opened, and the art rows of the table's units loaded
 	                                     // and uploaded, on a worker thread after the pre-check passed (server.exe's factory
@@ -314,6 +320,9 @@ public:
 		(void)h;
 		(void)cam;
 	}
+	// Ticket 4989: an attached unit extra draws its own particles (UnitsExtras::wantsParticles): the scene then calls
+	// drawParticles while render_particles is 0 as well (it draws only the extras' instances then). False: as before.
+	virtual bool extraParticles() const { return false; }
 	// Ticket 4785 (unit-combat-server.md 9 and 13): the shadow-mask pass (the module's PassKind::ShadowMask: the EXE's pass-1
 	// programs, no depth, blend off) of the frame's plans into rtv (w x h: the EXE's ShadowRaw size; cleared, or at quality 1
 	// the tapped map's copy, by the caller) with cb1 r4-r7 = shadowMatrix0 (the tapped ShadowMatrix0 of view 0, row-major as
@@ -473,6 +482,10 @@ struct UnitOverride
 	                              // last level per unit and on a change gives the controller the unit's `move` (1400, the
 	                              // flight clip) or `arrive` (1000, parked) in that frame's close (AnimFeed::flying); a unit
 	                              // held in a fight is never given one (the fight owns its figures). false: as before
+	bool smoke = false;           // ticket 4989 (AircraftDamageSmoke): a level, the unit trails UnitsExtras::particleEffect() at
+	                              // its drawn figure while set (the host starts, moves and stops one instance per unit in the
+	                              // trigger stream's extras particle scene). Kept for a unit held in a fight (it moves nothing
+	                              // of the fight's figures). false: as before
 };
 const float kMaxUnitExtraScale = 4.0f;
 const float kMaxUnitExtraLift = 200.0f;
@@ -502,6 +515,11 @@ public:
 	// gives the drawing renderer placementOver(its source) instead of its source. Null or false: as before.
 	virtual bool wantsPlacement() const { return false; }
 	virtual c5r::units::PlacementSource* placementOver(c5r::units::PlacementSource* inner) { (void)inner; return nullptr; }
+	// Ticket 4989: an extra in effect gives UnitOverride::smoke; the host then opens the trigger stream's extras particle
+	// scene (TriggerStreamConfig::extraParticles) for particleEffect(), a particle-only VisEffect of the install. False /
+	// null: as before (no scene, no tick, no draw).
+	virtual bool wantsParticles() const { return false; }
+	virtual const char* particleEffect() const { return nullptr; }
 };
 typedef std::unique_ptr<UnitsExtras> (*UnitsExtrasFactory)();
 void RegisterUnitsExtrasFactory(UnitsExtrasFactory f);   // defined in srv_units_scene.cpp (the units module)

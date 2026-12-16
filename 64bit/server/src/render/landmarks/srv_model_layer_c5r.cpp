@@ -44,6 +44,8 @@
 #include "srv_models_scene.h"
 #include "srv_model_r5.h"   // ticket 0845
 #include "srv_model_tap.h"
+#include "srv_wonder_place.h"   // ticket 5512
+#include "srv_wonder_shadow.h"  // ticket 5529
 #include "c5r/landmarks/cpumesh.h"
 #include "c5r/landmarks/draw.h"
 #include "c5r/landmarks/inputs.h"
@@ -60,6 +62,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -251,6 +254,7 @@ public:
 		C5R_TRY(m_index->build());
 		addCpuTextureNames(*m_index);   // ticket 4879: the bridge's maps (no library file names them)
 		C5R_TRY(m_programs.open(o.exe));
+		m_wsExe = o.exe;   // ticket 5529: the wonder shadow finds its programs in the same install EXE
 		// ticket 4882: the PS inputs the EXE supplies itself (t2-t6, t9), from the same install. Ticket 5341: and from the
 		// install as the EXE mounts it at Texture Quality Low (its Resource/DX9_Low packs above the base ones), whose
 		// smaller cubes the EXE binds then (landmark-renderer.md 7.11); without it such a draw's t2 is unbound and black.
@@ -269,6 +273,7 @@ public:
 			if(m.file >= 0 && (size_t)m.file < m_fileSources.size())
 				m_fileSources[(size_t)m.file].insert(SourceOf(m.source));
 		m_prepared.assign(m_lib.files().size(), false);
+		buildWonderTables();   // ticket 5512: each wonder file's DisplayPosition class, the wooded features
 		{
 			// ticket 0845: DIAGNOSTIC only (no config or options key): "1" restores R5's old rule for CPU-built records
 			char v[8] = {};
@@ -285,6 +290,9 @@ public:
 	{
 		m_renderer.release();   // also the programs' device objects
 		m_inputs.release();
+		m_ws.reset();   // ticket 5529: its programs and targets belong to the old device (made again at its next act)
+		m_wsTried = false;
+		m_wsDev = dev;
 		m_prepared.assign(m_lib.files().size(), false);
 		m_next = 0;
 		m_deviceOk = false;
@@ -416,7 +424,7 @@ public:
 	}
 	std::string geometryLine() const override
 	{
-		char b[256];
+		char b[384];   // ticket 5529: 384 for the wshadow part (was 256)
 		_snprintf_s(b, sizeof(b), _TRUNCATE, " cpu held=%u kb=%llu keys=%u r32=%u resolved=%u nogeom=%u stride=%u unnamed=%u notex=%u",
 		            (uint32_t)m_cpu.size(), (unsigned long long)(m_cpu.bytes() / 1024), (uint32_t)m_cpuKeys.size(), m_cpuRep.r32,
 		            m_cpuRep.resolved, m_cpuRep.noGeometry, m_cpuRep.badStride, m_cpuRep.textureUnnamed, m_cpuNoTex);
@@ -442,6 +450,31 @@ public:
 			            (unsigned long long)m_bridgeT.noBuffer, m_bridgeT.maxShift, m_bridgeT.maxTurn);
 			out += b;
 		}
+		if(m_wonderEver)   // ticket 5512: only once a WonderPlacement world was handed over (never with the extra off)
+		{
+			const srvwonders::PlaceCounters& wc = m_placer.counters();
+			_snprintf_s(b, sizeof(b), _TRUNCATE,
+			            " wonders seen=%llu moved=%llu kept_land=%llu kept_noland=%llu nocity=%llu ambiguous=%llu notready=%llu "
+			            "decisions=%llu noclass=%llu max_shift=%.1f",
+			            (unsigned long long)wc.seen, (unsigned long long)wc.moved, (unsigned long long)wc.keptLand,
+			            (unsigned long long)wc.keptNoLand, (unsigned long long)wc.noCity, (unsigned long long)wc.ambiguous,
+			            (unsigned long long)wc.notReady, (unsigned long long)wc.decisions, (unsigned long long)m_wonderNoClass,
+			            wc.maxShift);
+			out += b;
+			if(m_wsAdded)   // ticket 5529: only once a moved wonder made a shadow job
+			{
+				const srvwonders::WonderShadow* ws = m_ws.get();
+				_snprintf_s(b, sizeof(b), _TRUNCATE,
+				            " wshadow jobs=%zu added=%llu pruned=%llu applied=%llu q1=%llu refused=%llu notwanted=%llu parts_missing=%llu "
+				            "water_default=%llu water_other=%llu off=%d max_ms=%.2f",
+				            m_wsJobs.size(), (unsigned long long)m_wsAdded, (unsigned long long)m_wsPruned,
+				            (unsigned long long)(ws ? ws->applied : 0), (unsigned long long)(ws ? ws->appliedQ1 : 0),
+				            (unsigned long long)(ws ? ws->refused : 0), (unsigned long long)m_wsNotWanted,
+				            (unsigned long long)(ws ? ws->partsMissing : 0), (unsigned long long)m_wsWaterDefault,
+				            (unsigned long long)m_wsWaterOther, m_wsFailed ? 1 : 0, ws ? ws->maxCpuMs : 0.0);
+				out += b;
+			}
+		}
 		if(m_clearTaps)   // ticket 4936: only once RoadClearance's slot was armed
 		{
 			_snprintf_s(b, sizeof(b), _TRUNCATE,
@@ -453,18 +486,79 @@ public:
 		}
 		return out;
 	}
+	AcceptTimes acceptTimes() const override { return m_acceptTimes; }
+	// Ticket 5226 (log only): accept()'s time by part; declared first in accept(), so the rest holds the frame's and the
+	// scene's destruction too
+	struct AcceptLap
+	{
+		AcceptTimes& t;
+		double* part;
+		int64_t q;
+		explicit AcceptLap(AcceptTimes& times) : t(times), part(&times.readMs), q(Qpc()) { t.calls++; }
+		void to(double* next)
+		{
+			const int64_t now = Qpc();
+			*part += QpcToMs(now - q);
+			part = next;
+			q = now;
+		}
+		~AcceptLap() { *part += QpcToMs(Qpc() - q); }
+		AcceptLap(const AcceptLap&) = delete;
+		AcceptLap& operator=(const AcceptLap&) = delete;
+	};
+	AcceptTimes m_acceptTimes;
+	// Ticket 5538 (log only): a named stretch inside accept()'s rest (missedMs, sightMs), added to it as well by the lap
+	struct SubLap
+	{
+		double& ms;
+		const int64_t q;
+		explicit SubLap(double& sink) : ms(sink), q(Qpc()) {}
+		~SubLap() { ms += QpcToMs(Qpc() - q); }
+		SubLap(const SubLap&) = delete;
+		SubLap& operator=(const SubLap&) = delete;
+	};
+	// Ticket 5538 (log only): draw()'s time by part and pass (DrawTimes), as AcceptLap: declared first, starts in the rest
+	struct DrawLap
+	{
+		double* part;
+		int64_t q;
+		explicit DrawLap(DrawTimes& t) : part(&t.restMs), q(Qpc()) { t.calls++; }
+		void to(double* next)
+		{
+			const int64_t now = Qpc();
+			*part += QpcToMs(now - q);
+			part = next;
+			q = now;
+		}
+		~DrawLap() { *part += QpcToMs(Qpc() - q); }
+		DrawLap(const DrawLap&) = delete;
+		DrawLap& operator=(const DrawLap&) = delete;
+	};
+	DrawTimes m_drawTimes[2];
+	DrawTimes drawTimes(int pass) const override { return m_drawTimes[pass ? 1 : 0]; }
 	c5r::Status accept(const uint8_t* image, size_t n) override
 	{
+		AcceptLap lap(m_acceptTimes);   // ticket 5226
 		TapFrame f;
 		C5R_TRY(readTap(image, n, f));
+		for(const TapDraw& d : f.draws)   // ticket 5538 (log only): the tap's draws and instances
+		{
+			m_acceptTimes.draws++;
+			m_acceptTimes.instances += d.instanceCount;
+			if(d.flags & VPMTAP_DRAW_DROPPED)
+				m_acceptTimes.droppedInstances += d.instanceCount;
+		}
+		lap.to(&m_acceptTimes.resolveMs);
 		ModelScene s;
 		ResolveReport rep;
 		C5R_TRY(resolve(*m_index, m_lib, f, s, &rep));
 		postClearance(s);   // ticket 4936: RoadClearance's footprints (every record, before the drawn ones are picked)
+		lap.to(&m_acceptTimes.cpuMs);
 		// ticket 4879: the CPU-built draws whose buffers the store holds; a new key whose textures are drawable joins the
 		// identity set (the compositor drops it only then: until the set has it, it is tapped and passed)
 		CpuResolveReport crep;
 		C5R_TRY(resolveCpu(m_cpu, *m_index, f, s, &crep));
+		lap.to(&m_acceptTimes.restMs);
 		m_cpuRep = crep;
 		countNoGeometry(f, s, crep);   // ticket 0791
 		{
@@ -487,7 +581,11 @@ public:
 			s.cpuItems.swap(drawable);
 		}
 		placeBridges(s);   // ticket 0808: under RoadLayout, the EXE's bridges onto our roads' crossings
-		checkMissed(f, s);   // ticket 0789: the residual flash of the frame drawn before this tap
+		placeWonders(s, f);   // ticket 5512: under WonderPlacement, a class 2 or 4 wonder off water (before the store sees it)
+		{
+			const SubLap missedLap(m_acceptTimes.missedMs);   // ticket 5538 (log only)
+			checkMissed(f, s);   // ticket 0789: the residual flash of the frame drawn before this tap
+		}
 		// ticket 0789: the keys this tap DROPPED (the offline stand-in for the published sets, R5), and the classes it
 		// dropped (with the header's latch: the offline stand-in for the server's mode bits)
 		uint32_t droppedBits = 0;
@@ -570,24 +668,27 @@ public:
 		// ticket 0709 / 0789: the instances this tap draws, as the sightings each pass commits once it draws this tap: own
 		// copies, made now (before any camera is put in)
 		m_keepPresent = (int64_t)f.presentCount;
-		for(int p = 0; p < 2; ++p)
 		{
-			PassStore& ps = m_ps[p];
-			if(ps.target < 0)
-				continue;
-			try
+			const SubLap sightLap(m_acceptTimes.sightMs);   // ticket 5538 (log only)
+			for(int p = 0; p < 2; ++p)
 			{
-				makeSightings(f, (uint32_t)ps.target, ps.seen);
-				ps.pending = true;
+				PassStore& ps = m_ps[p];
+				if(ps.target < 0)
+					continue;
+				try
+				{
+					makeSightings(f, (uint32_t)ps.target, ps.seen);
+					ps.pending = true;
+				}
+				catch(...)
+				{
+					ps.seen.clear();   // no memory: this tap gives no sightings (the store keeps what it has)
+					ps.pending = false;
+				}
 			}
-			catch(...)
-			{
-				ps.seen.clear();   // no memory: this tap gives no sightings (the store keeps what it has)
-				ps.pending = false;
-			}
+			if(++m_acceptsSincePoolSweep >= 256)
+				sweepPool();
 		}
-		if(++m_acceptsSincePoolSweep >= 256)
-			sweepPool();
 		m_haveScene = true;
 		m_lastReport = rep;
 		return c5r::Status::Ok();
@@ -595,6 +696,8 @@ public:
 	c5r::Status draw(ID3D11DeviceContext* ctx, int pass, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
 	                 uint32_t h, const FrameTextures& ft, LayerDrawStats* st) override
 	{
+		DrawTimes& dt = m_drawTimes[pass ? 1 : 0];   // ticket 5538 (log only)
+		DrawLap lap(dt);
 		if(st)
 			*st = LayerDrawStats();
 		if(!m_haveScene || !m_deviceOk)
@@ -614,6 +717,7 @@ public:
 		{
 			if(ps.pending)
 			{
+				lap.to(&dt.commitMs);   // ticket 5538
 				ps.keep.commit(tap, &ps.held, ps.haveVp ? ps.tapVp : nullptr, ft.wrapPeriod, ps.seen);
 				ps.pending = false;
 				ps.seen.clear();
@@ -623,7 +727,9 @@ public:
 					st->handOverInst = m_tapHandInst;
 				}
 			}
+			lap.to(&dt.keptMs);   // ticket 5538
 			kept = buildKept(ps, (uint32_t)target, tap, ft, &kst, pass == 0 ? &m_frameKeptIds : nullptr);
+			lap.to(&dt.restMs);
 		}
 		// the residual-flash check (checkMissed), with or without the store: this scene pass's drawn instances and camera
 		if(pass == 0 && target >= 0 && ft.haveViewProj)
@@ -663,6 +769,16 @@ public:
 			st->exactRemoved = xc.removed;
 			st->exactOutsideMax = xc.outsideMax;
 			st->exactNoEvidence = xc.noEvidence;
+			const KeepIndexTotals& ic = ps.keep.commitTotals();   // ticket 5555: the grid index's walks
+			const KeepIndexTotals& is = ps.keep.selectTotals();
+			st->indexCells = (uint32_t)ps.keep.cellCount();
+			st->indexCommitWalks = ic.walks;
+			st->indexCommitVisited = ic.visited;
+			st->indexCommitEntries = ic.entries;
+			st->indexSelectWalks = is.walks;
+			st->indexSelectVisited = is.visited;
+			st->indexSelectEntries = is.entries;
+			st->indexFull = ic.full + is.full;
 			noteStore(pass, kst, ps.keep.evicted(), !tap.complete);
 		}
 		if((m_scene.items.empty() && m_scene.cpuItems.empty() && !kept) || target < 0)
@@ -679,11 +795,13 @@ public:
 		for(int i = 0; i < 5; ++i)
 			env.frame[i] = ft.t[i];
 		// ticket 4882: t2-t4 by identity, t5 / t6 / t9 from the install; t7 / t8 the server's fog, else white / black
+		lap.to(&dt.fillMs);   // ticket 5538
 		m_inputs.fill(m_scene, (uint32_t)target, env);
 		if(!env.frame[kFrameFogMask])
 			env.frame[kFrameFogMask] = m_inputs.white();
 		if(!env.frame[kFrameCloudBase])
 			env.frame[kFrameCloudBase] = m_inputs.black();
+		lap.to(&dt.camMs);   // ticket 5538
 		CameraShift cam;
 		if(ft.haveViewProj)
 		{
@@ -701,9 +819,11 @@ public:
 			applyFrameCamera(m_scene, (uint32_t)target, fc, m_tapRows, &cam);
 			noteWrap(pass, cam, ft.wrapPeriod);
 		}
+		lap.to(&dt.renderMs);   // ticket 5538
 		DrawReport rep;
 		c5r::Status s = m_scene.items.empty() && m_scene.cpuItems.empty() ? c5r::Status::Ok()
 		                                                                  : m_renderer.draw(ctx, m_scene, v, env, &rep);
+		lap.to(&dt.keptDrawMs);   // ticket 5538: nothing when no kept instance is drawn
 		if(s.ok() && kept)
 		{
 			// ticket 0709: the kept instances at the frame's camera (each constant at its wrap copy, as the tap's), after the
@@ -717,6 +837,7 @@ public:
 			rep.skipped += rk.skipped;
 			rep.envMissing += rk.envMissing;
 		}
+		lap.to(&dt.restMs);   // ticket 5538
 		if(st)
 		{
 			st->camConsts = cam.consts;
@@ -785,6 +906,7 @@ public:
 		m_pool.clear();
 		m_poolBytes = 0;
 		m_tap = KeepTap();
+		m_wsJobs.clear();   // ticket 5529: a load forgets the moved wonders' shadows (the placer's decisions go with its loadSeq)
 	}
 	void setDrawAll(bool all) override { m_drawAll = all; }
 	void setPaletteOwn(bool own) override   // ticket 5234
@@ -1136,6 +1258,299 @@ private:
 		}
 		s.cpuItems.swap(keep);
 	}
+	// ---- ticket 5512 ----
+	// [Extras] WonderPlacement (srv_wonder_place.h; research/05-graphics-composition/wonder-placement.md 7): with a world
+	// handed over (only while the extra is in effect), every resolved record of a wonder file (its file used by the Wonder
+	// source alone, of one DisplayPosition class 2 or 4) whose origin is a city's corner of that class gets its instance rows
+	// appended with the origin moved to the corner the placer chose (one decision per city, class and stock corner for the
+	// session); the record then points at the new rows. Every part of the wonder (one matrix) moves alike, in both passes,
+	// and the model store sees the moved origin from the first frame on. Without a world: nothing, not even a count.
+	void setWonderWorld(std::shared_ptr<const srvwonders::World> w) override
+	{
+		std::lock_guard<std::mutex> lk(m_wonderMx);
+		m_wonderWorldIn = std::move(w);
+	}
+	void buildWonderTables()
+	{
+		m_fileClass.assign(m_lib.files().size(), 0);
+		std::map<std::string, int> typeClass;   // WonderArtInfo Type -> DisplayPosition (-1: two buildings disagree)
+		for(const c5r::cities::DisplayBuilding& b : m_art.displayBuildings())
+			for(const c5r::cities::WonderForm& f : b.forms)
+			{
+				auto it = typeClass.find(f.type);
+				if(it == typeClass.end())
+					typeClass[f.type] = b.displayPosition;
+				else if(it->second != b.displayPosition)
+					it->second = -1;
+			}
+		for(const Model& m : m_lib.models())
+		{
+			if(m.source != Source::Wonder || m.file < 0 || (size_t)m.file >= m_fileClass.size())
+				continue;
+			int& fc = m_fileClass[(size_t)m.file];
+			for(const std::string& t : m.wonderTypes)
+			{
+				auto it = typeClass.find(t);
+				if(it == typeClass.end() || it->second <= 0)
+					continue;
+				fc = fc == 0 || fc == it->second ? it->second : -1;
+			}
+		}
+		// a file another source uses too (a landmark row, a city set) is never moved
+		for(size_t f = 0; f < m_fileClass.size(); ++f)
+			if(m_fileClass[f] > 0 && (m_fileSources[f].size() != 1 || *m_fileSources[f].begin() != KeySource::Wonder))
+				m_fileClass[f] = -1;
+		std::set<int> wooded;
+		std::vector<c5m::DbRow> rows;
+		c5m::Error e;
+		if(m_db.rows("Features", {"ID", "Type"}, rows, &e))
+		{
+			for(const c5m::DbRow& r : rows)
+				if(r.size() >= 2 && !r[0].null && !r[1].null && (r[1].text == "FEATURE_FOREST" || r[1].text == "FEATURE_JUNGLE"))
+					wooded.insert(std::atoi(r[0].text.c_str()));
+		}
+		else
+			m_wonderWoodsWhy = "Features: " + e.what;
+		m_placer.setWooded(wooded);
+		uint32_t c2 = 0, c4 = 0, conflict = 0;
+		for(int c : m_fileClass)
+		{
+			c2 += c == 2;
+			c4 += c == 4;
+			conflict += c < 0;
+		}
+		m_wonderFiles2 = c2;
+		m_wonderFiles4 = c4;
+		m_wonderFilesConflict = conflict;
+		m_wonderWooded = (uint32_t)wooded.size();
+	}
+	void placeWonders(ModelScene& s, const TapFrame& f)
+	{
+		std::shared_ptr<const srvwonders::World> w;
+		{
+			std::lock_guard<std::mutex> lk(m_wonderMx);
+			w = m_wonderWorldIn;
+		}
+		if(!w)
+			return;
+		if(!m_wonderEver)
+		{
+			m_wonderEver = true;
+			RNote("models: wonders: WonderPlacement (ticket 5512): wonder files of class 2: %u, class 4: %u, never moved (another "
+			      "source uses the file, or its buildings disagree on the class): %u; wooded features %u%s%s",
+			      m_wonderFiles2, m_wonderFiles4, m_wonderFilesConflict, m_wonderWooded, m_wonderWoodsWhy.empty() ? "" : ": ",
+			      m_wonderWoodsWhy.c_str());
+		}
+		if(w != m_wonderWorld)
+		{
+			const bool newLoad = !m_wonderWorld || m_wonderWorld->loadSeq != w->loadSeq;
+			m_wonderWorld = w;
+			if(newLoad)
+			{
+				m_wonderLines = 0;
+				m_wsJobs.clear();   // ticket 5529
+			}
+			else if(!m_wsJobs.empty())
+			{
+				// ticket 5529: a city gone from the world (razed) takes its wonders' shadows with it
+				std::vector<std::pair<int32_t, int32_t>> cities;
+				cities.reserve(w->cities.size());
+				for(const srvwonders::City& c : w->cities)
+					cities.emplace_back(c.x, c.y);
+				m_wsPruned += m_wsJobs.prune(cities);
+			}
+		}
+		m_placer.setWorld(m_wonderWorld.get());
+		// the records to place: a wonder file of class 2 or 4 (one placement per record; its instances each)
+		bool any = false;
+		for(const DrawItem& it : s.items)
+			if(it.file < m_fileClass.size() && (m_fileClass[it.file] == 2 || m_fileClass[it.file] == 4))
+			{
+				any = true;
+				break;
+			}
+		if(!any)
+			return;
+		for(const DrawItem& it : s.items)
+		{
+			if(it.file >= m_fileClass.size() || (m_fileClass[it.file] != 2 && m_fileClass[it.file] != 4))
+				continue;
+			const uint32_t n = it.instanceCount ? it.instanceCount : 1;
+			for(uint32_t i = 0; i < n; ++i)
+				if((size_t)it.instRow + 4 * (i + 1) <= s.rows.size())
+				{
+					float r[16];
+					memcpy(r, &s.rows[it.instRow + 4 * i], sizeof(r));
+					m_placer.note(m_fileClass[it.file], r);
+				}
+		}
+		for(DrawItem& it : s.items)
+		{
+			if(it.file >= m_fileClass.size())
+				continue;
+			const int cls = m_fileClass[it.file];
+			if(cls != 2 && cls != 4)
+			{
+				if(cls < 0 && m_fileSources[it.file].count(KeySource::Wonder))
+					m_wonderNoClass++;
+				continue;
+			}
+			const uint32_t n = it.instanceCount ? it.instanceCount : 1;
+			if((size_t)it.instRow + 4 * n > s.rows.size())
+				continue;
+			std::vector<Float4> rows(s.rows.begin() + it.instRow, s.rows.begin() + it.instRow + 4 * n);
+			bool movedAny = false;
+			for(uint32_t i = 0; i < n; ++i)
+			{
+				float r[16];
+				memcpy(r, &rows[4 * i], sizeof(r));
+				const float before[3] = {r[12], r[13], r[14]};
+				const srvwonders::PlaceResult pr = m_placer.place(cls, r);
+				if(pr.moved)
+				{
+					// ticket 5529: the moved part's shadow job (the EXE's rows and the placer's), for a record the server draws
+					// (the compositor dropped or held the EXE's colour draw; every record in the tests' draw-all)
+					const bool serverDraws = m_drawAll || (it.tapDraw < f.draws.size() && ServerDrawsRecord(f.draws[it.tapDraw].flags));
+					if(serverDraws && pr.city >= 0 && (size_t)pr.city < m_wonderWorld->cities.size())
+					{
+						srvwonders::ShadowJob j;
+						j.file = it.file;
+						j.part = it.part;
+						memcpy(j.stock, &rows[4 * i], sizeof(j.stock));
+						memcpy(j.moved, r, sizeof(j.moved));
+						j.waterZ = waterZOf(s, it);
+						j.cityX = m_wonderWorld->cities[(size_t)pr.city].x;
+						j.cityY = m_wonderWorld->cities[(size_t)pr.city].y;
+						if(m_wsJobs.add(j))
+							m_wsAdded++;
+					}
+					memcpy(&rows[4 * i], r, sizeof(r));
+					movedAny = true;
+				}
+				if(pr.decidedNow && pr.city >= 0 && m_wonderLines < kWonderLinesMax)
+				{
+					m_wonderLines++;
+					const srvwonders::City& c = m_wonderWorld->cities[(size_t)pr.city];
+					char tail[96] = "";
+					if(pr.moved)
+						_snprintf_s(tail, sizeof(tail), _TRUNCATE, " to the corner at %.0f deg, by (%.1f, %.1f, %.1f)",
+						         srvwonders::CornerAngleDeg(pr.corner), pr.dx, pr.dy, pr.dz);
+					RLog("models: wonder %s (class %d) of the city at (%d, %d), on its corner at %.0f deg (%s out) at (%.1f, %.1f, "
+					     "%.1f): %s%s",
+					     m_lib.files()[it.file].gr2.c_str(), cls, c.x, c.y, srvwonders::CornerAngleDeg(pr.stock),
+					     pr.ring == 1 ? "one radius" : "two radii", before[0], before[1], before[2], srvwonders::WhyName(pr.why),
+					     tail);
+				}
+			}
+			if(!movedAny)
+				continue;
+			it.instRow = (uint32_t)s.rows.size();
+			s.rows.insert(s.rows.end(), rows.begin(), rows.end());
+		}
+	}
+	// ---- ticket 5529: the moved wonders' shadow (srv_wonder_shadow.h; wonder-placement.md 7.10) ----
+	// The mask PS's cb1[20].x: the record's tapped colour-pass PS cb1 row 20.x, equal to the mask pass's (7.10.1, 64 of 64
+	// pairs); kWaterZ when the record has none or a value out of reason (counted).
+	float waterZOf(const ModelScene& s, const DrawItem& it)
+	{
+		if(it.psCb1 != kNoConst && it.psCb1 < s.consts.size())
+		{
+			const TapConst& c = s.consts[it.psCb1];
+			const size_t row = (size_t)c.firstRow + 20;
+			if(c.rows > 20 && row < s.rows.size())
+			{
+				const float z = s.rows[row].x;
+				if(std::isfinite(z) && z > -1000.0f && z < 1000.0f)
+				{
+					if(std::fabs(z - srvwonders::kWaterZ) > 0.01f)
+						m_wsWaterOther++;
+					return z;
+				}
+			}
+		}
+		m_wsWaterDefault++;
+		return srvwonders::kWaterZ;
+	}
+	// The jobs that can reach this slot's map
+	void reachingJobs(const float* sm0, float period, std::vector<srvwonders::ShadowJob>& out) const
+	{
+		out.clear();
+		for(const srvwonders::ShadowJob& j : m_wsJobs.jobs())
+			if(srvwonders::JobReachesMap(j, sm0, period))
+				out.push_back(j);
+	}
+	ID3D11ShaderResourceView* wonderShadow(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW,
+	                                       uint32_t rawH, const float* sm0, float wrapPeriod, std::string& why) override
+	{
+		if(m_wsJobs.empty() || !m_deviceOk || !m_wsDev || !sm0 || m_wsFailed)
+			return nullptr;   // nothing moved (the extra off: always), or the step is off for the session
+		reachingJobs(sm0, wrapPeriod, m_wsFrameJobs);
+		const char* w = nullptr;
+		if(!srvwonders::WonderShadowWanted(m_wsFrameJobs.size(), quality, in != nullptr, rawW, rawH, &w))
+		{
+			m_wsNotWanted++;
+			why = w;
+			return nullptr;
+		}
+		if(!m_ws && !m_wsTried)
+		{
+			m_wsTried = true;
+			std::unique_ptr<srvwonders::WonderShadow> u(new srvwonders::WonderShadow());
+			std::string e;
+			if(!u->init(m_wsDev, m_wsExe, e))
+			{
+				// a visual addition: without it the picture is the shipped one (the EXE's shadow at the stock spot), not D118
+				m_wsFailed = true;
+				RNote("LOUD: models: wonder shadow (ticket 5529): off for this session, the moved wonders' shadows stay where the "
+				      "game put them: %s", e.c_str());
+				why = e;
+				return nullptr;
+			}
+			m_ws = std::move(u);
+			RNote("models: wonder shadow (ticket 5529): on: %zu moved wonder parts so far; the EXE's mask and ShadowShader "
+			      "programs found in the install", m_wsJobs.size());
+		}
+		if(!m_ws)
+			return nullptr;
+		ID3D11ShaderResourceView* out = m_ws->apply(ctx, in, quality, rawW, rawH, sm0, std::isfinite(wrapPeriod) ? wrapPeriod : 0.0f,
+		                                            m_wsFrameJobs,
+		                                            [this](uint32_t file, uint32_t part, srvwonders::MaskMesh& mm) {
+			                                            ModelRenderer::PartGpu pg;
+			                                            if(!m_renderer.partGpu(file, part, &pg).ok())
+				                                            return false;
+			                                            mm.vb = pg.vb;
+			                                            mm.ib = pg.ib;
+			                                            mm.indexFormat = pg.indexFormat;
+			                                            mm.stride = pg.stride;
+			                                            mm.indexCount = pg.indexCount;
+			                                            mm.firstIndex = pg.firstIndex;
+			                                            mm.baseVertex = pg.baseVertex;
+			                                            mm.t0 = pg.t0;
+			                                            return true;
+		                                            },
+		                                            why);
+		if(!out && why != m_wsLastWhy)
+			RNote("LOUD: models: wonder shadow (ticket 5529): not merged (quality %u): %s", quality, why.c_str());
+		m_wsLastWhy = out ? std::string() : why;
+		return out;
+	}
+	bool wonderShadowPredict(ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW, uint32_t rawH, const float* sm0,
+	                         float wrapPeriod, ID3D11ShaderResourceView** srv) const override
+	{
+		if(srv)
+			*srv = nullptr;
+		if(m_wsJobs.empty() || !m_deviceOk || !m_wsDev || !sm0 || m_wsFailed)
+			return true;
+		size_t reach = 0;
+		for(const srvwonders::ShadowJob& j : m_wsJobs.jobs())
+			reach += srvwonders::JobReachesMap(j, sm0, wrapPeriod) ? 1 : 0;
+		if(!srvwonders::WonderShadowWanted(reach, quality, in != nullptr, rawW, rawH, nullptr))
+			return true;
+		if(!m_ws)
+			return m_wsTried;   // tried and failed: hands none; not tried: made in that call
+		return m_ws->predict(in, quality, rawW, rawH, srv);
+	}
+
 	// ---- ticket 0789 ----
 	// The residual flash: tap P arrives after frame P was drawn (from tap P - 1 and the store). Its DROPPED instances on the
 	// scene target whose origin lies on screen at frame P's camera and that frame P did not draw were drawn by nobody in
@@ -1536,6 +1951,27 @@ private:
 		float maxShift = 0, maxTurn = 0;
 	};
 	BridgeTotals m_bridgeT;
+	// ticket 5512: WonderPlacement (placeWonders)
+	std::mutex m_wonderMx;
+	std::shared_ptr<const srvwonders::World> m_wonderWorldIn;   // the Scene's, under m_wonderMx
+	std::shared_ptr<const srvwonders::World> m_wonderWorld;     // the one the placer reads (render thread)
+	srvwonders::Placer m_placer;
+	std::vector<int> m_fileClass;   // per library file: its wonders' DisplayPosition, 0 none, -1 never moved
+	bool m_wonderEver = false;
+	static const uint32_t kWonderLinesMax = 64;   // decision lines per load
+	uint32_t m_wonderLines = 0;
+	uint64_t m_wonderNoClass = 0;   // records of a wonder file that is never moved (counted only with a world)
+	uint32_t m_wonderFiles2 = 0, m_wonderFiles4 = 0, m_wonderFilesConflict = 0, m_wonderWooded = 0;
+	std::string m_wonderWoodsWhy;
+	// ticket 5529: the moved wonders' shadow (render thread)
+	srvwonders::ShadowJobs m_wsJobs;                 // the session's moved parts (placeWonders)
+	std::vector<srvwonders::ShadowJob> m_wsFrameJobs;   // this frame's reaching ones
+	std::unique_ptr<srvwonders::WonderShadow> m_ws;   // made at its first act on this device
+	ID3D11Device* m_wsDev = nullptr;
+	std::wstring m_wsExe;
+	bool m_wsTried = false, m_wsFailed = false;
+	uint64_t m_wsAdded = 0, m_wsPruned = 0, m_wsNotWanted = 0, m_wsWaterDefault = 0, m_wsWaterOther = 0;
+	std::string m_wsLastWhy;
 	bool m_wrapNoted[2] = {false, false};
 	uint64_t m_wrapTotal[2] = {0, 0}, m_unfitTotal[2] = {0, 0}, m_unfitFrames[2] = {0, 0};
 	int64_t m_unfitLoudQpc[2] = {0, 0};

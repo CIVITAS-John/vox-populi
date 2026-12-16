@@ -153,6 +153,20 @@ public:
     // Makes the t0 / t1 of a CPU-built draw drawable (as prepare does for a file's parts): false when a named texture is
     // not in the install or not creatable.
     bool prepareTextures(const std::string& t0, const std::string& t1);
+    // Ticket 5529: one rigid part's GPU buffers, index range and t0 as the colour pass binds them, for a pass of the
+    // caller's own (the server's mask of a moved wonder, server/src/render/landmarks/srv_wonder_shadow.h). Read-only:
+    // the buffers and the view stay the renderer's, valid until release() or a new device. Checks: not initialised
+    // [Device]; file or part out of range [BadLayout]; a skinned part [Unsupported]; the file's buffers failing [their
+    // code]. t0 is null when the part names none or it is not drawable.
+    struct PartGpu {
+        ID3D11Buffer* vb = nullptr;
+        ID3D11Buffer* ib = nullptr;
+        DXGI_FORMAT indexFormat = DXGI_FORMAT_R16_UINT;
+        UINT stride = 0, indexCount = 0, firstIndex = 0;
+        INT baseVertex = 0;
+        ID3D11ShaderResourceView* t0 = nullptr;
+    };
+    Status partGpu(uint32_t file, uint32_t part, PartGpu* out);
     void release();
     // Ticket 5234: the palette route of the skinned draws (default Own; Rows is the TEST ONLY old path).
     void setPaletteBuffer(PaletteBuffer p) { palMode_ = p; }

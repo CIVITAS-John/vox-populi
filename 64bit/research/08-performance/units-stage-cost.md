@@ -693,3 +693,87 @@ default stays the expectation of 11.2 `[I]`, and nothing below is measured yet.
 - **Expected** `[I, design 7]`: 1.0-2.0 ms off the job at the laptop's median, 1.5-2.9 ms in army pans; the first row
   (1.0 / 1.5 ms) if step 1's open question (prepare grows while moving: memory traffic or a shared core) also slows a
   helper.
+
+**The live result, as shipped (ticket 5522, 2026-12-12, w1-0686) `[L]`.** The arm series above (z / j / a) was not run;
+5522's camera-move baseline measured the shipped default instead: 0.1b8h1 (which carries 5239, 5240, 5250 and 5298) and
+main against stock on the laptop's VP 5.5.1 copy `tb1-551`, the same Large T200 save as 5226 and 5239 (kit save
+699e9bde...), 6 interleaved jobs, n = 6 launches an arm (auto-cycle-pan-cost.md 14.3; `perf/evidence/0686/c1/large/`).
+render.log's `units 1s` lines, medians across about 312 seconds a launch (`perf/evidence/0686/c1/beginparts5522.py`):
+
+| ms | build + fog (A) | controller (B) | prepare (P) | job | join wait mean / max | join help | animated drawn |
+|---|---|---|---|---|---|---|---|
+| 0.1b7 (5226's series, 6 launches) | 0.88 | 3.21 | 3.86 | 8.0 | 4.2 / 7.2 | - | 15 |
+| 5239's branch (its series, 6) | 0.85 | 1.56 | 3.82 | 6.3 | 2.4 / 5.1 | - | 15 |
+| 0.1b8h1 (6) | 8.68 | 1.64 | 2.01 | 12.6 | 8.3 / 12.0 | 0.95 | 30 |
+| main (6) | 8.71 | 1.66 | 2.03 | 12.6 | 8.3 / 12.0 | 0.95 | 30 |
+
+- The pool runs `help join` (range items in job 1's h launch: 239,673 taken by the job, 234,151 at the join, 0 by the worker, over 311 seconds;
+  `unitsline5250.py`), as
+  11.2 expected for the laptop. Prepare is 3.8 -> 2.0 ms, so 5240 + 5250 take about 1.8 ms off it (the bar of 9: at least
+  1.0 ms at the median: met), on top of 10.4's controller cut (B 3.2 -> 1.6 ms).
+- The job as a whole did NOT shrink: part A grew from 0.9 to 8.7 ms. `[I, strong]` This is the `[Extras]
+  FixUnitPlacement` extra, on since beta 8 (D392): about 38,600 root overrides and 46,300 foot-radius unit-frames a second
+  on this save, against 0 in the 5226 and 5239 logs (the extra was off there). The join wait follows the job (8.3 ms).
+  Confirmed on the huge save (5522's h0 arm, n = 6, auto-cycle-pan-cost.md 14.4) `[L]`: with `FixUnitPlacement = 0`
+  part A is 7.55 -> 0.70 ms, the job 9.26 -> 3.35 ms, the join wait 2.84 -> 0.00 ms; the frame while moving -1.02 ms
+  [-1.73, -0.31]. Its Large-save share is not measured.
+- Animated figures drawn doubled (15 -> 30, every second); not explained `[I]`.
+
+### 11.6 Part A's FixUnitPlacement cost: the split and the cache (ticket 5531, w2-0686, 2026-12-12)
+
+**The split** `[L, laptop tb1-551, one launch, grade B]`: job `20261212-145306-47b6`, arm a = 0.1b8h1 with main + the
+extra's `place 1s:` note (server 65978c7e6, DLL lock 623567bc1) laid by hash, Large T200 save (699e9bde...), 5522's job
+(16 auto pans + drags + one far jump), 311 s, medians across seconds (`perf/evidence/0686/5531/place5531.py`,
+`perf/evidence/0686/c1/beginparts5522.py`): part A 8.54 ms (5522's main 8.71), job 12.40, join wait 8.13 / 11.93 max;
+inside the extra per frame (its own clock on 1 frame in 8): unit() 7.11 ms = 534 ground signatures 6.52 ms (12.2 us each)
++ 0.58 ms for 798 land unit-frames (std::map rest state, plotCentre, the choice); beginFrame's sweep 0.07 ms; picks 0.
+Outside the extra 1.36 ms of part A. Method and the fix: research/05-graphics-composition/extras-units.md 4982.12.
+
+**Why the numbers should move** `[I]`: the fix removes the signatures (6.52 ms) from every frame without a height write
+and replaces the map and per-unit plotCentre by one hash lookup and cached values: expected part A about 1.5 ms.
+
+**The live A/B** `[L, laptop tb1-551, grade A, 2026-12-12 15:19-17:54 EST]`: jobs `20261212-151807-286b`,
+`-154436-2c08`, `-161049-11a7`, `-163633-33ca`, `-170222-7aa8`, `-172820-8e99`, orders hnz nzh zhn hzn znh nhz, every job
+rc 0, disturbed_by empty, DLL, m set and VP64Options.ini back by hash. Arms: **h** = 0.1b8h1 (VP 5.5.1) as installed,
+**n** = h with the fix's server build (d58c3f7fe, lock 623567bc1) laid by hash, key at its release value 1, **z** = h with
+`FixUnitPlacement = 0` in the instance's options file. Same Large T200 save and job as 5522 (14.3). Foreign cores
+0.333-0.361: the MC counted jobs under 0.40 for this series only (#42093; #41658's rule is 0.35; MsMpEng 220-236 cpu-s a
+job is what grew). Jobs 5 and 6 show `outside_is_own=False` because the testbed's quiet record misses the job's own THIRD
+EXE (pids 1828, 7420; no outside game) `[L]`. n = 6 launches an arm; Welch 95 % and the job-paired difference (n = 6):
+
+| measure (camera moving, per-launch means) | h | n (fix) | z (key off) | n - h | n - z |
+|---|---|---|---|---|---|
+| units part A, ms | 9.00 | **1.41** | 1.05 | -7.59 [-7.90, -7.28], paired -7.59 [-7.88, -7.30] | **+0.37 [+0.33, +0.40]**, paired +0.37 [+0.33, +0.41] |
+| units job, ms | 12.98 | 6.93 | 6.48 | -6.05 [-6.47, -5.63] | +0.46 [+0.27, +0.64] |
+| join wait mean / max, ms | 8.51 / 12.2 | 1.53 / 4.3 | 1.07 / 3.6 | -6.98 [-7.29, -6.67] / -7.90 | +0.45 [+0.38, +0.53] / +0.74 [+0.54, +0.94] |
+| extra's signatures a frame / own time a frame | 534 / 7.1 ms (series a) | **0 / 0.30 ms** | - | | |
+| F1 EXE frame mean, ms | 23.16 | **20.21** | 20.23 | -2.95 [-3.45, -2.46], paired -2.95 [-3.33, -2.57] | -0.02 [-0.46, +0.42] |
+| F1 p50 / p99, ms | 22.5 / 35.3 | 19.2 / 32.3 | 19.2 / 33.7 | p99 -3.0 [-4.7, -1.3] | p99 -1.3 [-3.3, +0.6] |
+| F2 world-update 1 % low, fps | 20.16 | **22.34** | 20.18 | +2.18 [-0.79, +5.15] | +2.16 [-0.90, +5.22] |
+| F2 0.1 % low, fps | 7.34 | 7.77 | 6.99 | +0.42 [-1.35, +2.19] | +0.77 [-0.81, +2.35] |
+| F2 world updates a second | 44.3 | 50.6 | 50.6 | +6.3 [+5.1, +7.4] | 0.0 |
+| F3 freezes over 50 ms | 0 | 0 | 0 | | |
+
+The acceptance's bound (part A with the key on within 1 ms of the key-off arm) is **met**: +0.37 ms, the interval's top
++0.41. Against stock, from 5522's series of the same morning (14.3: stock 16.15 ms, F2 1 % low 24.5 fps; another series,
+an indication only): n's frame +4.06 ms over stock (h's was +6.39 there), n's 1 % low 22.3 fps = 91 % of stock's.
+**Why it moved** `[C+L]`: the extra's own time fell 7.11 -> 0.30 ms a frame (signatures 534 -> 0 at rest; nothing writes
+heights in place while the camera moves), so part A fell by about that (-7.59). The join wait falls with it (-6.98): the
+units job is no longer the pass's last worker, so the EXE's lockstep wait for the server shrinks; the frame drops less
+(-2.95) because the rest of the pass and the EXE's own frame overlap the job. The residue against the key-off arm (+0.37
+ms part A) is the extra's remaining per-unit work (798 hash lookups and cached answers, about 0.30 ms) plus applying its
+overrides. n and z draw the same frame time (-0.02 ms [-0.46, +0.42]).
+
+**Trend against the foreign load** (MC #42093; `perf/evidence/0686/5531/trend5531.py`): per-job paired deltas against
+foreign cores 0.333-0.361, least-squares slope per 0.01 core with its 95 % interval: n - h frame -0.06 [-0.48, +0.37] ms,
+1 % low +0.48 [-2.41, +3.37] fps, part A -0.16 [-0.40, +0.08] ms; n - z frame +0.08 [-0.34, +0.50], 1 % low -0.95
+[-4.41, +2.51], part A +0.02 [-0.01, +0.06]; z - h frame -0.14 [-0.43, +0.16], 1 % low +1.43 [-0.58, +3.44], part A
+-0.18 [-0.43, +0.08]. No slope differs from zero (|r| at most 0.70 over 6 points): the deltas do not trend with the load.
+
+**5532 check (b), z - h on the Large save** (FixUnitPlacement's whole share before the fix; closes the open item of
+auto-cycle-pan-cost.md 14.5): frame mean -2.93 [-3.30, -2.56] ms (paired -2.93 [-3.25, -2.62]), 1 % low +0.02 [-3.67,
++3.72] fps, part A -7.96 [-8.27, -7.64] ms, join wait -7.43 [-7.74, -7.12] ms. So the extra explained 2.9 of 5522's
+6.4 ms gap on this save; with the fix it costs 0.0 of frame time (n - z above).
+
+Tables: `perf/evidence/0686/5531/series/` (an5522's `an6.txt`/`an6.tsv` base h, `an6-h0.txt` base z, `partA6.tsv`,
+`trend6.tsv`, `jobs-status.tsv`, the series log).

@@ -131,6 +131,7 @@ Status FightMotion::build(const CombatResult& r, const CombatUnitFigures& attack
         auto it = figs_.find(std::make_tuple(h.player, h.id, h.figure));
         if (it != figs_.end()) it->second.home = h.place;
     }
+    turns_ = r.turns;   // 5508: the participants that walked home to their turned slots (walk_home_turned)
     for (const HomePlace& h : r.stays) {   // 5130: the riders that stayed after a kill without an advance
         auto it = figs_.find(std::make_tuple(h.player, h.id, h.figure));
         if (it != figs_.end()) it->second.snap = true;
@@ -162,8 +163,10 @@ Status FightMotion::build(const CombatResult& r, const CombatUnitFigures& attack
             it->second.targets.push_back(std::make_pair(st.time, std::make_tuple(-1, -1, -1)));
         else if (st.state == FigState::Reface)   // 4742: home from its walk, it refaces: the placement's heading (-3)
             it->second.targets.push_back(std::make_pair(st.time, std::make_tuple(-3, -3, -3)));
-        // Done / Victory keep the heading they had (a Done figure walking home faces its way while it moves) [I: the EXE
-        // refaces to the unit's facing at the end (state 7, 1000); the walk after the end then turns the figure]
+        // Done / Victory keep the heading they had (a Done figure walking home faces its way while it moves). 5508 (W348
+        // [L]): stock's survivors reface on their turned slots facing the opponent and keep that heading after the end;
+        // with walk_home_turned the refaced figure takes the unit's turned heading (homeTurn) and the server draws the
+        // unit at that facing after the fight, so nothing walks or turns after the end
     }
     return Status::Ok();
 }
@@ -176,6 +179,16 @@ const FightMotion::Fig* FightMotion::find(int32_t player, int32_t id, uint16_t f
 bool FightMotion::hasUnit(int32_t player, int32_t id) const {
     for (size_t s = 0; s < sides_.size(); ++s)
         if (figured_[s] && sides_[s].first == player && sides_[s].second == id && id >= 0) return true;
+    return false;
+}
+
+bool FightMotion::homeTurn(int32_t player, int32_t id, float& yaw, float& turn) const {
+    for (const HomeTurn& h : turns_)
+        if (h.player == player && h.id == id && h.turn != 0.f) {
+            yaw = static_cast<float>(std::remainder(static_cast<double>(h.yaw0) + h.turn, 6.283185307179586));
+            turn = h.turn;
+            return true;
+        }
     return false;
 }
 
@@ -254,6 +267,11 @@ bool FightMotion::pose(double t, int32_t player, int32_t id, uint16_t figure, Fi
         tg = s.second;
     }
     if (std::get<0>(tg) == -3) {   // 4742: refaced at home: the placement's heading (the unit's facing)
+        float hy = 0, ht = 0;
+        if (homeTurn(player, id, hy, ht)) {   // 5508: the heading it walked home turned to (walk_home_turned)
+            out.yaw = hy;
+            return true;
+        }
         out.yaw_known = false;
         return true;
     }

@@ -57,23 +57,23 @@ MODS_LIST = ";".join(MODS + "/" + m for m in ("(1) Community Patch", "(2) Vox Po
                                                   "(3a) VP - EUI Compatibility Files"))
 DEF = {
     "game": INST + "/install",
-    "db": "F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db",
-    "census": "F:/c5-64bit-work/0374/4408/census/census.json",
-    "table4407": "F:/c5-64bit-work/0374/4407/table_4407.csv",
-    "blends4407": "F:/c5-64bit-work/0374/4407/blends_a.json",
+    "db": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-db/Civ5DebugDatabase.db",   # 5401: kept copy of F:/c5-64bit-work/0327/db
+    "census": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0374-4408-census/census.json",   # 5401: was F:/c5-64bit-work/0374/4408/census/census.json
+    "table4407": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0374-4407/table_4407.csv",   # 5401: was F:/c5-64bit-work/0374/4407/
+    "blends4407": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0374-4407/blends_a.json",   # 5401: was F:/c5-64bit-work/0374/4407/
     "q1": os.path.join(REPO, "render", "evidence", "0374", "4405", "Q1.csv"),
     "scenes": os.path.join(REPO, "render", "evidence", "0041", "4355", "scenes"),
     # 4406 r2, the palettes step: the extracted unit models and clips (as 4407's blends.py), unitscene.exe ("" = the
     # one beside --exe's build tree)
-    "table4405": "F:/c5-64bit-work/0374/4405/tables/table_4405.csv",   # 4406 r3 ("" = without)
-    "units_dir": "F:/c5-64bit-work/0327/extract/fpk/UnitModels",
+    "table4405": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0374-4405-tables/table_4405.csv",   # 4406 r3; 5401: was F:/c5-64bit-work/0374/4405/tables/; ("" = without)
+    "units_dir": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-extract/fpk/UnitModels",   # 5401: was F:/c5-64bit-work/0327/extract/fpk/UnitModels
     "unitscene": "",
     "mechfits": os.path.join(REPO, "render", "evidence", "0374", "4406", "r2", "mech_idleb_aim_fits.json"),
     # ticket 0395, the live0395 step: the table of render/evidence/0395/table_0395.py, the fits and bones of the
     # captures, and the FADE blend fit ("" = none)
-    "table0395": "F:/c5-64bit-work/0395/tables/table_0395.csv",
-    "fits0395": "F:/c5-64bit-work/0395/fits",
-    "bones0395": "F:/c5-64bit-work/0395/bones",
+    "table0395": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0395-tables/table_0395.csv",   # 5401: was F:/c5-64bit-work/0395/tables/
+    "fits0395": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0395-fits",   # 5401: was F:/c5-64bit-work/0395/fits
+    "bones0395": "F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/anim/0395-bones",   # 5401: was F:/c5-64bit-work/0395/bones
     "fade0395": "",
 }
 WORK_ROOTS = ("c:/c5-64bit-work/", "f:/c5-64bit-work/")

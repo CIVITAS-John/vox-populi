@@ -118,12 +118,32 @@ FORMAT_HEADER = '# vp64-purity 1'
 # Moved again the same day to x64-0.1b8-pins-h1 077dc9808 (434786df9 + the five H1 upstream DLL changes for VP 5.5.1,
 # D396; lead-5381 #36739): the derivation keeps all 170 rows, 0 dropped; re-baselined under MC #36618.
 # Was 434786df9c16d0ec81e29814a75c7f20d1cdbf3a.
-AUDITED_AT ='b13925c160f1cb192779e8df2f21ddb75f11d545'
+# Moved 2026-12-08 to x64-0.1b8-pins-h2 22a12e2bc (077dc9808 + ticket 5386's fix of upstream issue #13822, one function,
+# CvTeam::updateTeamStatus; MC #37206): impl-5381d's derivation kept all 170 rows, 0 dropped; AUDITED_AT and the
+# baseline moved by the take (impl-5381c, lead-5381 #37714, 2026-12-09). Was 077dc98088b2b1eb7528d157d276bb0936cdcb69.
+# Moved 2026-12-10 to x64-0.1b9-pins 623567bc1 (22a12e2bc + upstream #13679 + ticket 5329's open-list package behind
+# VP64_SPEED_OPENLIST, its marker header and #line numbers; ticket 5423): at the first cut cce8ddf7e (without #13679) the
+# derivation dropped 16 rows only for callee-name definition counts (size 13 -> 14, empty 10 -> 11, Get 9 -> 11,
+# Key 3 -> 4: members of the package's own VP64OpenList types in CvAStar.h); re-audited by hand (proxy-design.md 17.5),
+# re-baselined; at 623567bc1 against that baseline 170 kept, 0 dropped. Was 22a12e2bcae1d4839cc668ba287ef1f750a5a73e.
+# Moved 2026-12-13 to x64-0.1b10-pins 4035ac846 (623567bc1 + upstream #13845, #13847, #13776's IsNone hunk, #13734 and
+# the six tactical AI PRs, 0.1b8h1's five fixes and #13831; ticket 5562): the derivation at 4035ac846 keeps all 170 rows,
+# 0 dropped; re-baselined. Was 623567bc161069f8c71e60b1d3dc0ac96256a071.
+# Moved 2026-12-14 to x64-0.1b9b-pins ee1082679 (4035ac846 + upstream #13866, #13872 and #13873 with their #line
+# commits; ticket 5595): the derivation at ee1082679 keeps all 170 rows, 0 dropped; re-baselined. Was
+# 4035ac8464d8e28045c637bfed5fb633a2908313.
+# Moved 2026-12-15 to x64-0.1b9c-pins 0ad1ec653 (ee1082679 + upstream #13876's CvGame.cpp part, CvGame::InitPlayers and
+# two static helpers; ticket 5599): the derivation at 0ad1ec653 keeps all 170 rows, 0 dropped; re-baselined. Was
+# ee108267958c723e3fa31bfa7c1922a6170b698c.
+# Moved 2026-12-15 to x64-0.1b9d-pins cd49e5a20 (0ad1ec653 + K76's fix: the 11 Game.GetGreatWork* Lua bindings refuse an
+# index outside [0, N); ticket 5504's two commits, ticket 5569): the derivation at cd49e5a20 keeps all 170 rows, 0 dropped;
+# re-baselined. Was 0ad1ec65396e48434e5887f74bd232b44e80580a.
+AUDITED_AT ='cd49e5a203c4021648fe344084e3f0b0740e802e'
 # One-off 9087 (D286): the lists of the VP 5.4.8 builds (proxy/model-vp-5.4.8, C5_VP_RELEASE=5.4.8) are audited at the
 # 5.4.8 pin (deps/vp-5.4.8/dll.lock); --make-baseline there uses this commit. Re-baselined 2026-11-27 at x64-548-backport
 # e11d5b9ef (1b87dd185 + 7 upstream crash fixes): the derivation keeps all 169 rows there, so beta 4's audit (1b87dd185,
 # ticket 0616) holds unchanged (research/06-tooling-and-workflows/release-builds.md 8.4). Was 1b87dd185.
-AUDITED_AT_BY_RELEASE = {'5.5': AUDITED_AT, '5.4.8': 'e11d5b9efc0794f64cd5f138665026dd47827e64'}
+AUDITED_AT_BY_RELEASE = {'5.5': AUDITED_AT, '5.4.8': '40f92d7b64c92b0e7f1fa7836baba1b60cae45bd'}
 AUDITED_AT = AUDITED_AT_BY_RELEASE.get(VP_RELEASE, AUDITED_AT)
 LISTS = [
     {'file': 'pure-methods.tsv', 'kind': 'method', 'key': 'key', 'verdict': 'verdict', 'evidence': 'evidence',

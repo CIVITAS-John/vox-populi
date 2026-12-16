@@ -32,6 +32,7 @@
 #include "proxy_u8.h"       // ticket 0920: every path here is UTF-8 and opened with the wide call
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters (fork #59)
 #include "proxy_brief_movement.h"  // ticket 5213: [Extras] ExperimentBriefMovement, switched at the boot
+#include "proxy_mapanswer.h"  // ticket 5488: the map answers' generation (engine calls and served calls)
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,12 @@ bool OnUnload(char* line, size_t cap);
 namespace ProxyMilesGuard  // proxy_miles_guard.h (ticket 5352, K67): the Miles Ogg plug-in's allocations cleared
 {
 void Install();
+bool OnUnload(char* line, size_t cap);
+}
+
+namespace ProxyLabelGuard  // proxy_label_guard.h (ticket 5467, K72): a label text of 16 KB or more cut before the EXE's
+{                          // setter (the owner-OKed in-memory jump; off on CEG builds)
+void Install(const char* when);
 bool OnUnload(char* line, size_t cap);
 }
 
@@ -1156,6 +1163,13 @@ bool ServeStreamWrite(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& c
 void OnCall(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args, vpipc::Writer& ret)
 {
 	ProxyRt::DispatchScope scope;
+	// Ticket 5488 (proxy_mapanswer.h): the DLL calls out; its code may have changed the map before (and will run again
+	// after) this call: the map answers' generation moves at both ends.
+	struct MapAnswerServed
+	{
+		MapAnswerServed() { ProxyMapAnswer::OnServed(); }
+		~MapAnswerServed() { ProxyMapAnswer::OnServed(); }
+	} mapAnswerServed;
 	// The CALL payload lives in the channel's data area, which the next nested call on this channel overwrites;
 	// a handler that calls back (a DLL call inside an engine call, Lua) must still read its arguments, and
 	// const char* arguments decoded by pointer must stay valid during the call: work on a private copy
@@ -1712,6 +1726,8 @@ ICvGameContext1* BootOff(const char* fallbackWhy = NULL, const char* notice = NU
 			    "(ticket 0635, D224, D225)", what, how.c_str());
 			ProxyQueueGuard::InstallWhenOff();
 			ProxyShell::OnBootOff();  // D225: the farm builder guard with rule 2
+			// Ticket 5467 (K72): VP's own 32-bit DLL meets the same setter; the guard's own line follows (on, or off and why)
+			ProxyLabelGuard::Install("off mode");
 		}
 		else
 			LogErr("LOUD: boot: %s: %s: the guards are LEFT OUT (the UI message queue guard, the farm builder guard); the "
@@ -2915,6 +2931,14 @@ bool End(vpipc::Channel& chIn, uint32_t method, vpipc::Reader& r)
 	const uint32_t n = f->w.size();
 	const bool budget = ProxyBudget::On();  // ticket 4652: this thread has a call in flight from here
 	const int64_t budgetT0 = budget ? ProxyBudget::OutBegin() : 0;
+	// Ticket 5488 (proxy_mapanswer.h): an engine call into the server (not a Lua call) moves the map answers'
+	// generation when it is sent and when it has returned, also on unwinding.
+	struct MapAnswerCall
+	{
+		uint32_t m;
+		explicit MapAnswerCall(uint32_t method) : m(method) { ProxyMapAnswer::OnEngineCall(m, true); }
+		~MapAnswerCall() { ProxyMapAnswer::OnEngineCall(m, false); }
+	} mapAnswerCall(method);
 	vpipc::Writer& cw = ch.begin_call(method);
 	if (n)
 	{
@@ -3776,6 +3800,8 @@ extern "C" ICvGameContext1* DllGetGameContext()
 			}
 			// Ticket 5352 (K67, fork #66): mssogg.asi's allocator import slot, so a failed Ogg stream open fails cleanly
 			ProxyMilesGuard::Install();
+			// Ticket 5467 (K72, fork #77): the EXE's label text setter guarded (a text of 16 KB or more cut first)
+			ProxyLabelGuard::Install("64-bit start");
 			// Ticket 5213: [Extras] ExperimentBriefMovement, the cap on GetMoveRate's answer (proxy_brief_movement.h)
 			{
 				const Vp64Opt::ExtraState brief = ProxyRtInt::ProxyOptions().Extra(Vp64Opt::kExperimentBriefMovement);
@@ -3834,6 +3860,10 @@ void DetachOnUnload()
 	{
 		char line[600];  // ticket 5352: mssogg.asi's allocator slot back (nothing when not installed)
 		if (ProxyMilesGuard::OnUnload(line, sizeof(line))) Log("detach: %s", line);
+	}
+	{
+		char line[600];  // ticket 5467: the label text setter's bytes back (nothing when not installed)
+		if (ProxyLabelGuard::OnUnload(line, sizeof(line))) Log("detach: %s", line);
 	}
 	{
 		char line[600];  // ticket 5109: the watch of the EXE's boxes (nothing left when Shutdown stopped it)
@@ -3937,6 +3967,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 		FreeReturnRing();
 		FreeThreadState();
 		ProxyLocal::FreeThread();  // issue 0119
+		ProxyMapAnswer::FreeThread();  // ticket 5488
 		break;
 	case DLL_PROCESS_DETACH:
 		// Only on FreeLibrary: at process exit other threads were killed and may have held a lock; the server sees
@@ -3948,6 +3979,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 			FreeReturnRing();
 			FreeThreadState();
 			ProxyLocal::FreeThread();  // issue 0119
+			ProxyMapAnswer::FreeThread();  // ticket 5488
 			if (g_tls != TLS_OUT_OF_INDEXES) TlsFree(g_tls);
 			g_tls = TLS_OUT_OF_INDEXES;
 		}

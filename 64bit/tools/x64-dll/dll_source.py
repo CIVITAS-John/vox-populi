@@ -126,6 +126,12 @@ def origin(environ=None, setting_file: Path = SETTING_FILE) -> str:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv:
+        asked = argv[0] in ('-h', '--help')
+        print(__doc__ if asked else 'usage: python tools/x64-dll/dll_source.py   (no arguments; --help)',
+              file=sys.stdout if asked else sys.stderr)
+        return 0 if asked else 2
     try:
         value, where = setting()
         fvalue, fwhere = fork_setting()

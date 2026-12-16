@@ -175,6 +175,7 @@ class StageFixture(unittest.TestCase):
         # stays thin as before unless a test names them (a test take: driver() records --test-only for it)
         d.pop('shell_config', None)
         d.pop('options', None)
+        d.pop('option_offers', None)   # ticket 5381: D392's offers, i3 only like the options
         d.update(over)
         return descriptor.parse(d, 'test', expect_tag=tag)
 

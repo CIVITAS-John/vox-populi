@@ -45,6 +45,10 @@
 #include <utility>
 #include <vector>
 
+namespace srvwonders {
+struct World;   // ticket 5512: srv_wonder_place.h
+}
+
 namespace srvmodels {
 
 struct KeyInfo;
@@ -96,6 +100,10 @@ struct ModelsOptions
 	// own, written once per pass and never renamed, with views kept (true, the default); false = render_models_palette_
 	// buffer=rows (TEST ONLY): a new view per draw call on the frame's DYNAMIC row block, the build before 5234.
 	bool paletteOwn = true;
+	// Ticket 5512 ([Extras] WonderPlacement, fork #78; srv_wonder_place.h): render_wonder_placement (1: the scene hands the
+	// layer a srvwonders::World and the layer moves a class 2 or 4 wonder off water; 0, the default: no World, the frame as
+	// before byte for byte). server.exe: the extra in effect with ServerCities = 1, or the test key; read by the Scene.
+	bool wonderPlacement = false;
 	bool any() const { return cities || landmarks; }
 };
 
@@ -277,6 +285,31 @@ struct KeepOptions
 	// pass's store and the hand-over records (R5)
 	bool store = false;
 	int refuteTaps = kStoreRefuteTapsDefault;
+	// ticket 5555: R3's absence walk and the selection visit only the ground cells of their boxes (CulledKeep's grid
+	// index); false walks every entry (the unit tests' reference; no configuration key: the entries chosen are the same)
+	bool index = true;
+};
+// Ticket 5555 (auto-cycle-pan-cost.md 18): the store's grid index. Every entry sits in the cell of its origin's world x, y
+// (floor(x / kKeepCellSize), the same for y; no wrap folding: an origin is indexed where it lies, and a walk visits the
+// cells of each wrap copy of its box, as GroundBoxOutside tests them), or in the far list (an origin not finite or beyond
+// kKeepCellFar), which every walk visits. A walk's boxes are widened by their rule's margin and 1 world unit for
+// rounding; the rules themselves are tested on every entry visited, unchanged, so the entries chosen are those of the
+// full walk.
+const float kKeepCellSize = 256.0f;   // world units: 4 hex columns (64 units a column)
+const float kKeepCellFar = 1.0e8f;
+// One walk's visits (the last commit's R3 walk, the last selection): the cells visited (non-empty), the entries visited
+// (with the far list's), the far list's size, and whether the walk went over every cell (index off, or a box beyond
+// kKeepCellFar or not finite)
+struct KeepVisit
+{
+	uint32_t cells = 0, entries = 0, farEntries = 0;
+	bool full = false;
+};
+// The walks' totals: walks made, of them full, cells and entries visited, and the store's entries at each walk (what the
+// full walk would have visited)
+struct KeepIndexTotals
+{
+	uint64_t walks = 0, full = 0, cells = 0, visited = 0, entries = 0;
 };
 // Ticket 0789: the store's options from the module's (on: no age bound, the R3 / R5 rules, both passes; off: 0709's keep)
 inline KeepOptions StoreKeepOptions(bool on, bool store, int64_t keepMaxAge, int refuteTaps, size_t maxEntries)
@@ -296,7 +329,9 @@ inline KeepOptions StoreKeepOptions(bool on, bool store, int64_t keepMaxAge, int
 }
 struct KeepStats
 {
-	uint32_t candidates = 0;   // remembered, within the age, not held by tap C, of a class dropped at P
+	// remembered, within the age, not held by tap C, of a class dropped at P, inside camera P's box + lead (ticket 5555: was
+	// counted before the (e) test, over every entry; the selection now visits only the cells of that box)
+	uint32_t candidates = 0;
 	uint32_t kept = 0;
 	bool sameCamera = false;   // camera P is camera C: no re-entry
 	// ticket 0789: the kept by their rule: re-entries (a)-(e), absent inside tap C's box (f), a cut tap (g)
@@ -385,7 +420,38 @@ public:
 		int absent = 0;     // ticket 0789: complete taps since `last` that tapped its class and lacked it inside their box
 		bool exact = false; // ticket 0792: last seen in a tap whose exact box held it (its class's)
 		Payload payload;
+		// ticket 5555: its place in the grid index (the cell's key and its slot in the cell's list, or in the far list)
+		bool inFar = false;
+		uint64_t cell = 0;
+		uint32_t slot = 0;
 	};
+	CulledKeep() {}
+	// ticket 5555: the index holds pointers into m_map: a copy or a move rebuilds it
+	CulledKeep(const CulledKeep& o) { *this = o; }
+	CulledKeep(CulledKeep&& o) { *this = std::move(o); }
+	CulledKeep& operator=(const CulledKeep& o)
+	{
+		if(this != &o)
+		{
+			copyState(o);
+			m_map = o.m_map;
+			reindex();
+		}
+		return *this;
+	}
+	CulledKeep& operator=(CulledKeep&& o)
+	{
+		if(this != &o)
+		{
+			copyState(o);
+			m_map = std::move(o.m_map);
+			o.m_map.clear();
+			o.m_cells.clear();
+			o.m_far.clear();
+			reindex();
+		}
+		return *this;
+	}
 	void configure(const KeepOptions& o)
 	{
 		m_o = o;
@@ -396,9 +462,65 @@ public:
 	void clear()
 	{
 		m_map.clear();
+		m_cells.clear();   // ticket 5555
+		m_far.clear();
 		m_have = false;
 		m_newest = 0;
 		m_exactRefused = -1;
+	}
+	// Ticket 5555: the grid index: its non-empty cells, the far list, the last walks' visits and the totals
+	size_t cellCount() const { return m_cells.size(); }
+	size_t farCount() const { return m_far.size(); }
+	const KeepVisit& lastCommitVisit() const { return m_visitCommit; }
+	const KeepVisit& lastSelectVisit() const { return m_visitSelect; }
+	const KeepIndexTotals& commitTotals() const { return m_totCommit; }
+	const KeepIndexTotals& selectTotals() const { return m_totSelect; }
+	// The cell an origin is indexed in (false: the far list)
+	static bool CellOf(float x, float y, uint64_t& key)
+	{
+		if(!(std::fabs(x) < kKeepCellFar) || !(std::fabs(y) < kKeepCellFar))
+			return false;   // not finite, or too far for a 32-bit cell number
+		key = CellKey(CellNum(x), CellNum(y));
+		return true;
+	}
+	// Test only: whether the entry `id` sits in the index where its origin says (its cell's list or the far list, at its
+	// slot), and every list's slots agree with their entries
+	bool indexConsistent() const
+	{
+		size_t n = 0;
+		for(const auto& c : m_cells)
+		{
+			if(c.second.empty())
+				return false;
+			for(size_t i = 0; i < c.second.size(); ++i)
+			{
+				const Entry* e = c.second[i];
+				uint64_t k = 0;
+				if(e->inFar || e->slot != i || e->cell != c.first || !CellOf(e->x, e->y, k) || k != c.first ||
+				   m_map.count(e->id) == 0 || &m_map.find(e->id)->second != e)
+					return false;
+				n++;
+			}
+		}
+		for(size_t i = 0; i < m_far.size(); ++i)
+		{
+			const Entry* e = m_far[i];
+			uint64_t k = 0;
+			if(!e->inFar || e->slot != i || CellOf(e->x, e->y, k) || m_map.count(e->id) == 0 || &m_map.find(e->id)->second != e)
+				return false;
+			n++;
+		}
+		return n == m_map.size();
+	}
+	// Test only: the cell of an entry (false: not stored, or in the far list)
+	bool cellOfEntry(uint64_t id, int32_t& cx, int32_t& cy) const
+	{
+		const auto it = m_map.find(id);
+		if(it == m_map.end() || it->second.inFar)
+			return false;
+		cx = (int32_t)(uint32_t)(it->second.cell >> 32);
+		cy = (int32_t)(uint32_t)it->second.cell;
+		return true;
 	}
 	const ExactCounters& exactCounters() const { return m_x; }   // ticket 0792
 	size_t size() const { return m_map.size(); }
@@ -420,6 +542,7 @@ public:
 		out.clear();
 		if(st)
 			*st = KeepStats();
+		m_visitSelect = KeepVisit();   // ticket 5555
 		if(!m_o.on || m_map.empty() || !tapVp || !frameVp)
 			return;
 		const bool same = SameViewProj(tapVp, frameVp);
@@ -431,24 +554,26 @@ public:
 		if(!bf.ok || (!bc.ok && (!m_o.store || t.complete)))
 			return;
 		const bool exact = m_o.store && m_o.exactBox && t.boxExact && t.complete && t.present != m_exactRefused;   // ticket 0792
-		for(const auto& kv : m_map)
-		{
-			const Entry& e = kv.second;
+		// ticket 5555: every entry chosen lies inside camera P's box + lead ((e) below): only that box's cells are visited
+		CellRect rc[3];
+		int nr = 0;
+		const bool boxed = AddCellRects(bf, m_o.lead > 0.0f ? m_o.lead : 0.0f, wrapPeriod, rc, nr);
+		visit(rc, nr, !m_o.index || !boxed, m_visitSelect, m_totSelect, [&](const Entry& e) {
 			if(e.last >= t.present || (m_o.maxAgePresents > 0 && e.last < t.present - m_o.maxAgePresents) || held.count(e.id) ||
 			   !e.box.ok)
-				continue;
+				return;
 			if(m_o.store && !(e.bit & t.ownedBits))
-				continue;   // the EXE draws its class at P
+				return;   // the EXE draws its class at P
+			if(!(GroundBoxOutside(bf, e.x, e.y, wrapPeriod) < m_o.lead))
+				return;   // (e): not in the EXE's box at P either
 			if(st)
 				st->candidates++;
-			if(!(GroundBoxOutside(bf, e.x, e.y, wrapPeriod) < m_o.lead))
-				continue;   // (e): not in the EXE's box at P either
 			if(m_o.store && !t.complete)
 			{
 				out.push_back(&e);   // (g): a cut tap holds nothing to go by
 				if(st)
 					st->cut++;
-				continue;
+				return;
 			}
 			// ticket 0792: the exact box of tap C for its class (inside by more than the guard; the band is neither)
 			const bool ex = exact && (e.bit & t.boxBit);
@@ -456,10 +581,10 @@ public:
 			if(ex ? dc > -m_o.exactGuard : dc > m_o.culledBy)
 			{
 				if(same)
-					continue;   // a still camera: nothing re-enters
+					return;   // a still camera: nothing re-enters
 				const float dl = e.exact ? 0.0f : GroundBoxOutside(e.box, e.x, e.y, wrapPeriod);
 				if(!(dc > dl + m_o.approach))
-					continue;
+					return;
 				out.push_back(&e);
 				if(st)
 					st->reentry++;
@@ -470,7 +595,7 @@ public:
 				if(st)
 					st->absent++;
 			}
-		}
+		});
 		std::sort(out.begin(), out.end(), [](const Entry* a, const Entry* b) { return a->id < b->id; });
 		if(st)
 			st->kept = (uint32_t)out.size();
@@ -500,8 +625,13 @@ public:
 		// forgets everything, as 0709's keep does at any step back
 		if(m_have && present < m_newest && m_o.store && m_newest - present <= kStoreStepBackPresents)
 			return;
+		m_visitCommit = KeepVisit();   // ticket 5555
 		if(m_have && present < m_newest)
+		{
 			m_map.clear();
+			m_cells.clear();   // ticket 5555
+			m_far.clear();
+		}
 		m_have = true;
 		m_newest = present;
 		// ticket 0792: the tap's exact box, unless a sighting of its class lies outside it (then refused for this tap)
@@ -535,26 +665,38 @@ public:
 		{
 			const GroundBox bc = tapVp ? CullGroundBox(tapVp) : GroundBox();
 			if(bc.ok || exact)
-				for(auto it = m_map.begin(); it != m_map.end();)
-				{
-					Entry& e = it->second;
+			{
+				// ticket 5555: an entry counted lies inside tap C's box + culledBy (with its wrap copies) or inside one of
+				// its exact boxes less the guard: only those boxes' cells are visited; the removals go after the walk
+				CellRect rc[5];
+				int nr = 0;
+				bool boxed = AddCellRects(bc, m_o.culledBy > 0.0f ? m_o.culledBy : 0.0f, wrapPeriod, rc, nr);
+				if(exact)
+					for(int v = 0; v < t.boxViews && v < 2; ++v)
+						boxed = boxed && AddCellRects(t.box[v], -m_o.exactGuard > 0.0f ? -m_o.exactGuard : 0.0f, 0.0f, rc, nr);
+				m_drop.clear();
+				visit(rc, nr, !m_o.index || !boxed, m_visitCommit, m_totCommit, [&](Entry& e) {
 					const bool ex = exact && (e.bit & t.boxBit);
 					const bool inside = ex ? ExactBoxOutside(t, e.x, e.y) <= -m_o.exactGuard
 					                       : bc.ok && GroundBoxOutside(bc, e.x, e.y, wrapPeriod) <= m_o.culledBy;
 					if((e.bit & t.tappedBits) && !held->count(e.id) && inside && ++e.absent >= m_o.refuteTaps)
 					{
-						it = m_map.erase(it);
+						m_drop.push_back(&e);
 						m_removed++;
 						if(ex)
 							m_x.removed++;
 					}
-					else
-						++it;
-				}
+				});
+				for(Entry* e : m_drop)
+					erase(e->id);
+				m_drop.clear();
+			}
 		}
 		for(const Seen& s : seen)
 		{
+			const size_t before = m_map.size();
 			Entry& e = m_map[s.id];
+			const bool fresh = m_map.size() != before;   // ticket 5555
 			e.id = s.id;
 			e.last = present;
 			e.x = s.x;
@@ -564,10 +706,22 @@ public:
 			e.absent = 0;
 			e.exact = exact && (s.bit & t.boxBit);   // ticket 0792
 			e.payload = s.payload;
+			if(fresh)
+				link(e);   // ticket 5555
+			else
+				relink(e);
 		}
 		if(m_o.maxAgePresents > 0)
 			for(auto it = m_map.begin(); it != m_map.end();)
-				it = it->second.last < present - m_o.maxAgePresents ? m_map.erase(it) : std::next(it);
+			{
+				if(it->second.last < present - m_o.maxAgePresents)
+				{
+					unlink(it->second);   // ticket 5555
+					it = m_map.erase(it);
+				}
+				else
+					++it;
+			}
 		while(m_map.size() > m_o.maxEntries)
 		{
 			int64_t oldest = present;
@@ -579,6 +733,7 @@ public:
 			{
 				if(it->second.last == oldest)
 				{
+					unlink(it->second);   // ticket 5555
 					it = m_map.erase(it);
 					m_evicted++;
 				}
@@ -589,6 +744,167 @@ public:
 	}
 
 private:
+	// ---- ticket 5555: the grid index ----
+	struct CellRect
+	{
+		int64_t x0 = 0, x1 = 0, y0 = 0, y1 = 0;   // cell numbers, inclusive
+	};
+	static int32_t CellNum(float v) { return (int32_t)std::floor((double)v / (double)kKeepCellSize); }
+	static uint64_t CellKey(int64_t cx, int64_t cy) { return ((uint64_t)(uint32_t)(int32_t)cx << 32) | (uint64_t)(uint32_t)(int32_t)cy; }
+	// The cells of box b widened by margin (+ 1 world unit for rounding), and of its copies moved by -W and +W when the
+	// wrap period W > 0 (GroundBoxOutside's copies); appended to r[n]. Nothing for a box that is not ok (no entry lies
+	// inside it); false when an edge is not finite or lies beyond kKeepCellFar (the walk then visits every cell).
+	static bool AddCellRects(const GroundBox& b, float margin, float wrapPeriod, CellRect* r, int& n)
+	{
+		if(!b.ok)
+			return true;
+		const double m = (double)margin + 1.0;
+		const bool wrap = wrapPeriod > 0.0f && std::isfinite(wrapPeriod);
+		for(int k = wrap ? -1 : 0; k <= (wrap ? 1 : 0); ++k)
+		{
+			const double sh = wrap ? k * (double)wrapPeriod : 0.0;
+			const double x0 = (double)b.x0 - m + sh, x1 = (double)b.x1 + m + sh, y0 = (double)b.y0 - m, y1 = (double)b.y1 + m;
+			if(!(std::fabs(x0) < kKeepCellFar && std::fabs(x1) < kKeepCellFar && std::fabs(y0) < kKeepCellFar &&
+			     std::fabs(y1) < kKeepCellFar))
+				return false;
+			CellRect c;
+			c.x0 = (int64_t)std::floor(x0 / kKeepCellSize);
+			c.x1 = (int64_t)std::floor(x1 / kKeepCellSize);
+			c.y0 = (int64_t)std::floor(y0 / kKeepCellSize);
+			c.y1 = (int64_t)std::floor(y1 / kKeepCellSize);
+			r[n++] = c;
+		}
+		return true;
+	}
+	static bool InRect(const CellRect& c, int64_t cx, int64_t cy) { return cx >= c.x0 && cx <= c.x1 && cy >= c.y0 && cy <= c.y1; }
+	// Calls f(Entry&) once for every entry in the cells of r[0..n) (each cell once, however many rects hold it) and in the
+	// far list; with `full` for every entry. The order is the index's (selection sorts its result; R3 counts each entry
+	// alone). Probes the rects' cells, or, when they outnumber the non-empty cells, scans those.
+	template <class F>
+	void visit(const CellRect* r, int n, bool full, KeepVisit& v, KeepIndexTotals& tot, F&& f) const
+	{
+		v = KeepVisit();
+		v.full = full;
+		tot.walks++;
+		tot.entries += m_map.size();
+		const auto cell = [&](const std::vector<Entry*>& list) {
+			v.cells++;
+			for(Entry* e : list)
+			{
+				v.entries++;
+				f(*e);
+			}
+		};
+		double probes = 0.0;
+		for(int i = 0; i < n && !full; ++i)
+			probes += (double)(r[i].x1 - r[i].x0 + 1) * (double)(r[i].y1 - r[i].y0 + 1);
+		if(full || probes > (double)m_cells.size())
+		{
+			for(const auto& c : m_cells)
+			{
+				bool in = full;
+				const int64_t cx = (int32_t)(uint32_t)(c.first >> 32), cy = (int32_t)(uint32_t)c.first;
+				for(int i = 0; i < n && !in; ++i)
+					in = InRect(r[i], cx, cy);
+				if(in)
+					cell(c.second);
+			}
+		}
+		else
+			for(int i = 0; i < n; ++i)
+				for(int64_t cx = r[i].x0; cx <= r[i].x1; ++cx)
+					for(int64_t cy = r[i].y0; cy <= r[i].y1; ++cy)
+					{
+						bool earlier = false;   // the cell of an earlier rect: visited already
+						for(int j = 0; j < i && !earlier; ++j)
+							earlier = InRect(r[j], cx, cy);
+						if(earlier)
+							continue;
+						const auto it = m_cells.find(CellKey(cx, cy));
+						if(it != m_cells.end())
+							cell(it->second);
+					}
+		v.farEntries = (uint32_t)m_far.size();
+		for(Entry* e : m_far)
+		{
+			v.entries++;
+			f(*e);
+		}
+		if(full)
+			tot.full++;
+		tot.cells += v.cells;
+		tot.visited += v.entries;
+	}
+	void link(Entry& e)
+	{
+		uint64_t k = 0;
+		e.inFar = !CellOf(e.x, e.y, k);
+		e.cell = e.inFar ? 0 : k;
+		std::vector<Entry*>& list = e.inFar ? m_far : m_cells[k];
+		e.slot = (uint32_t)list.size();
+		list.push_back(&e);
+	}
+	void unlink(Entry& e)
+	{
+		std::vector<Entry*>* list = &m_far;
+		typename std::unordered_map<uint64_t, std::vector<Entry*>>::iterator it;
+		if(!e.inFar)
+		{
+			it = m_cells.find(e.cell);
+			if(it == m_cells.end())
+				return;   // not indexed (cannot happen)
+			list = &it->second;
+		}
+		if(e.slot >= list->size() || (*list)[e.slot] != &e)
+			return;   // not indexed there (cannot happen)
+		Entry* last = list->back();
+		(*list)[e.slot] = last;
+		last->slot = e.slot;
+		list->pop_back();
+		if(!e.inFar && list->empty())
+			m_cells.erase(it);
+	}
+	// A stored entry seen again: moved to its new cell when its origin changed cell
+	void relink(Entry& e)
+	{
+		uint64_t k = 0;
+		const bool isFar = !CellOf(e.x, e.y, k);
+		if(isFar == e.inFar && (isFar || k == e.cell))
+			return;
+		unlink(e);
+		link(e);
+	}
+	void erase(uint64_t id)
+	{
+		const auto it = m_map.find(id);
+		if(it == m_map.end())
+			return;
+		unlink(it->second);
+		m_map.erase(it);
+	}
+	void reindex()
+	{
+		m_cells.clear();
+		m_far.clear();
+		m_drop.clear();
+		for(auto& kv : m_map)
+			link(kv.second);
+	}
+	void copyState(const CulledKeep& o)
+	{
+		m_o = o.m_o;
+		m_have = o.m_have;
+		m_newest = o.m_newest;
+		m_removed = o.m_removed;
+		m_evicted = o.m_evicted;
+		m_exactRefused = o.m_exactRefused;
+		m_x = o.m_x;
+		m_visitCommit = o.m_visitCommit;
+		m_visitSelect = o.m_visitSelect;
+		m_totCommit = o.m_totCommit;
+		m_totSelect = o.m_totSelect;
+	}
+
 	KeepOptions m_o;
 	std::unordered_map<uint64_t, Entry> m_map;
 	bool m_have = false;
@@ -596,6 +912,14 @@ private:
 	uint64_t m_removed = 0, m_evicted = 0;
 	int64_t m_exactRefused = -1;   // ticket 0792: the tap whose exact box a sighting refuted
 	ExactCounters m_x;
+	// ticket 5555: the grid index (pointers into m_map's nodes, which a rehash keeps), the R3 walk's removals, the visits
+	std::unordered_map<uint64_t, std::vector<Entry*>> m_cells;
+	std::vector<Entry*> m_far;
+	std::vector<Entry*> m_drop;
+	KeepVisit m_visitCommit;
+	mutable KeepVisit m_visitSelect;
+	KeepIndexTotals m_totCommit;
+	mutable KeepIndexTotals m_totSelect;
 };
 
 struct LayerDrawStats
@@ -634,6 +958,12 @@ struct LayerDrawStats
 	float exactOutsideMax = 0.0f;
 	uint64_t missedLandmarks = 0;   // of `missed`, the landmark class
 	uint64_t exactNoEvidence = 0;   // taps of the INCOMPLETE flag (no R3 evidence)
+	// ticket 5555 (scene pass, totals): the store's grid index (CulledKeep::commitTotals / selectTotals): its non-empty
+	// cells now; R3's walks and the selections, the entries they visited and the entries a full walk would have visited;
+	// the walks that went over every cell
+	uint32_t indexCells = 0;
+	uint64_t indexCommitWalks = 0, indexCommitVisited = 0, indexCommitEntries = 0;
+	uint64_t indexSelectWalks = 0, indexSelectVisited = 0, indexSelectEntries = 0, indexFull = 0;
 };
 
 // Ticket 0789 (R5, architect-2026-11-25-retained-world.md 6.3): one identity set the server published, by key: the key's
@@ -697,6 +1027,30 @@ public:
 	// Ticket 0789: the identity sets and mode bits the hand-over records (R5) and the store's class check go by; called
 	// before accept() whenever they change
 	virtual void setOwnership(const ModelOwnership& o) { (void)o; }
+	// Ticket 5512: the world [Extras] WonderPlacement places by (srv_wonder_place.h), handed over by the Scene only while
+	// the extra is in effect; null (never set) = no wonder moves. Called before accept(); a layer without it ignores it.
+	virtual void setWonderWorld(std::shared_ptr<const srvwonders::World> w) { (void)w; }
+	// Ticket 5529: the moved wonders' shadow (landmarks/srv_wonder_shadow.h), render thread, after the units' shadow merge and
+	// before the terrain: the map the terrain (t3) and the water (t13) bind this frame instead of `in`, or null (`in` stays;
+	// why names a refusal). in = the map they would bind, quality / rawW / rawH / sm0 the bound shadow slot's (ShadowMatrix0
+	// of view 0), wrapPeriod the frame camera's (0 none). Null whenever no wonder was moved: the extra off is no work at all.
+	virtual ID3D11ShaderResourceView* wonderShadow(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* in, uint32_t quality,
+	                                               uint32_t rawW, uint32_t rawH, const float* sm0, float wrapPeriod, std::string& why)
+	{
+		(void)ctx; (void)in; (void)quality; (void)rawW; (void)rawH; (void)sm0; (void)wrapPeriod; (void)why;
+		return nullptr;
+	}
+	// Ticket 5529: the record-ahead prediction (ticket 0753) of wonderShadow() with the same inputs, without its side effects:
+	// true and *srv = the map it will hand (null: it will hand none); false = not predictable (its module or targets are made
+	// in that call).
+	virtual bool wonderShadowPredict(ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW, uint32_t rawH, const float* sm0,
+	                                 float wrapPeriod, ID3D11ShaderResourceView** srv) const
+	{
+		(void)in; (void)quality; (void)rawW; (void)rawH; (void)sm0; (void)wrapPeriod;
+		if(srv)
+			*srv = nullptr;
+		return true;
+	}
 	virtual std::string describe() const = 0;   // one line for the log (library counts, index, renderer)
 	// ---- ticket 4879: the CPU-built meshes (srv_model_geom.h); a layer without them holds nothing ----
 	// One buffer of the geometry section (kind VPMGEOM_KIND_*): Ok held; refused with the store's reason (oversize
@@ -719,6 +1073,37 @@ public:
 	// identity set is built again.
 	virtual bool takeCpuKeysChanged() { return false; }
 	virtual std::string geometryLine() const { return std::string(); }   // " cpu ..." for the models line
+	// Ticket 5226 (log only): accept()'s calls and their time since the layer was made, split into the tap's read
+	// (readTap), the resolve against the library, the CPU-built resolve (resolveCpu) and the rest (the keep and R5 sets,
+	// the sightings); a call that ends early counts its time to the part it ended in. A layer without it returns zeros.
+	// Ticket 5538 (log only): two named stretches of the rest (missedMs: checkMissed, the residual-flash check; sightMs: the
+	// sightings and the pool sweep; both inside restMs, never added to it), and the tapped frames' counts: draws, instances
+	// (every draw's instanceCount) and the instances of DROPPED draws (the ones the server draws), summed over the calls whose
+	// tap was read.
+	struct AcceptTimes
+	{
+		int64_t calls = 0;
+		double readMs = 0, resolveMs = 0, cpuMs = 0, restMs = 0;
+		double missedMs = 0, sightMs = 0;   // ticket 5538: inside restMs
+		int64_t draws = 0, instances = 0, droppedInstances = 0;   // ticket 5538
+		double totalMs() const { return readMs + resolveMs + cpuMs + restMs; }
+	};
+	virtual AcceptTimes acceptTimes() const { return AcceptTimes(); }
+	// Ticket 5538 (log only): draw()'s calls and their time since the layer was made, per pass (0 scene, 1 reflection), split
+	// into the store's commit of the drawn tap's sightings, the kept instances' selection (buildKept), the frame inputs'
+	// fill, the frame camera put into the tap's records, the renderer's draw of the tap's records, the kept instances' draw
+	// (their fill, camera and draw) and the rest (the stats, the early returns). A layer without it returns zeros.
+	struct DrawTimes
+	{
+		int64_t calls = 0;
+		double commitMs = 0, keptMs = 0, fillMs = 0, camMs = 0, renderMs = 0, keptDrawMs = 0, restMs = 0;
+		double totalMs() const { return commitMs + keptMs + fillMs + camMs + renderMs + keptDrawMs + restMs; }
+	};
+	virtual DrawTimes drawTimes(int pass) const
+	{
+		(void)pass;
+		return DrawTimes();
+	}
 };
 typedef std::unique_ptr<ModelLayer> (*ModelLayerFactory)();
 void RegisterModelLayerFactory(ModelLayerFactory f);   // srv_models_scene.cpp
@@ -777,6 +1162,10 @@ struct ModelsCounters
 	float exactOutsideMax = 0.0f;
 	uint64_t missedLandmarks = 0;
 	uint64_t exactNoEvidence = 0;
+	// ticket 5555: the scene store's grid index (LayerDrawStats::index*)
+	uint32_t indexCells = 0;
+	uint64_t indexCommitWalks = 0, indexCommitVisited = 0, indexCommitEntries = 0;
+	uint64_t indexSelectWalks = 0, indexSelectVisited = 0, indexSelectEntries = 0, indexFull = 0;
 };
 
 class ModelsScene
@@ -801,6 +1190,25 @@ public:
 	virtual void drawReflection(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
 	                            uint32_t h, const FrameTextures& ft) = 0;
 	virtual void frameDone(int64_t qpc) = 0;   // after the frame's draws: the mode writer's frame rule
+	// Ticket 5512: the WonderPlacement world (ModelLayer::setWonderWorld), kept and handed to the layer now and whenever a
+	// layer is made later; null = none
+	virtual void setWonderWorld(std::shared_ptr<const srvwonders::World> w) { (void)w; }
+	// Ticket 5529: the layer's wonderShadow() and wonderShadowPredict() (ModelLayer above); a module without a layer, or
+	// without this folder in the build, hands no map and predicts none.
+	virtual ID3D11ShaderResourceView* wonderShadow(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* in, uint32_t quality,
+	                                               uint32_t rawW, uint32_t rawH, const float* sm0, float wrapPeriod, std::string& why)
+	{
+		(void)ctx; (void)in; (void)quality; (void)rawW; (void)rawH; (void)sm0; (void)wrapPeriod; (void)why;
+		return nullptr;
+	}
+	virtual bool wonderShadowPredict(ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW, uint32_t rawH, const float* sm0,
+	                                 float wrapPeriod, ID3D11ShaderResourceView** srv) const
+	{
+		(void)in; (void)quality; (void)rawW; (void)rawH; (void)sm0; (void)wrapPeriod;
+		if(srv)
+			*srv = nullptr;
+		return true;
+	}
 	virtual bool failed(std::string& why) const = 0;
 	virtual bool on() const = 0;
 	virtual uint32_t modeBits() const = 0;
@@ -830,6 +1238,38 @@ public:
 	{
 		(void)in;
 		return c5r::Status::fail(c5r::Err::Unsupported, "this model module holds no CPU-built geometry");
+	}
+	// Ticket 5226 (log only): the polls since resetPollSplit() (the host's pass) split by part, for the host's
+	// "polls split:" line: " models: reader=<ms> accepts=<n> read=<ms> resolve=<ms> cpu=<ms> rest=<ms> geom=<ms>
+	// publish=<ms> other=<ms>" ("" when no poll ran); the reader's time holds its content check, i.e. the accept parts.
+	virtual void resetPollSplit() {}
+	virtual void pollSplitText(char* out, size_t n) const
+	{
+		if(n)
+			out[0] = 0;
+	}
+	// Ticket 5226 (log only): "models accepts: poll n=<calls> ms=<ms> read= resolve= cpu= rest= | frame n= ms= read= resolve=
+	// cpu= rest=", the layer's accepts since the start by caller (poll: the reader's content check; frame: beginFrame's
+	// pairing wait and put-back), a line of its own; "" without a layer that times them.
+	// Ticket 5538: each caller's part also gives missed= sight= (inside rest) and draws= inst= dropped= (the tapped frames'
+	// sums), and two parts follow, all since the start: " | stage frames=<beginFrame calls> begin=<ms> own= pair= put=
+	// puts=<put-back accepts> draw=<drawScene ms> commit= kept= fill= cam= render= keptdraw= lrest=" (the layer's scene
+	// pass, DrawTimes) and " | refl n= ms= layer=" (drawReflection, in the water's stage).
+	virtual void acceptLine(char* out, size_t n) const
+	{
+		if(n)
+			out[0] = 0;
+	}
+	// Ticket 5538 (log only): the drawn frame's two models marks since resetPollSplit() (the host's pass), split by part, for
+	// the host's "models split:" line: " begin=<ms> own= pair= put= puts=<n> accepts=<n> read= resolve= cpu= rest= inst= |
+	// draw=<ms> commit= kept= fill= cam= render= keptdraw= lrest= module= | other=<stageMs - begin - draw> | refl=<ms>"
+	// ("" when no beginFrame or draw ran). stageMs is the pass's models stage (both marks), other its time outside the
+	// module's two calls (the frame camera's set-up in Scene::draw).
+	virtual void frameSplitText(double stageMs, char* out, size_t n) const
+	{
+		(void)stageMs;
+		if(n)
+			out[0] = 0;
 	}
 };
 typedef std::unique_ptr<ModelsScene> (*ModelsSceneFactory)();

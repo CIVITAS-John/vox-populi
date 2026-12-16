@@ -188,6 +188,18 @@ def test_p14_row(tmp_path, monkeypatch):
     assert b.marker_defines(source(tmp_path / "f", "VP64SpeedP14.h")) == []
 
 
+def test_openlist_row(tmp_path, monkeypatch):
+    # ticket 5423 (beta 9's pin batch): 5329's open list goes on with its marker header (added in the fork by the pin
+    # batch), after P14; a source without the header (beta 8's pin) does not get it; the opt-out turns it off too
+    assert b.marker_defines(source(tmp_path / "h", "VP64SpeedOpenList.h")) == ["VP64_SPEED_OPENLIST"]
+    got = b.cl_args(source(tmp_path / "a", "VP64SpeedP14.h", "VP64SpeedOpenList.h"), "release", True, None, None)
+    assert got.index("/DVP64_SPEED_OPENLIST") == got.index("/DVP64_SPEED_P14") + 1
+    old = b.cl_args(source(tmp_path / "o", "VP64SpeedP14.h"), "release", True, None, None)
+    assert "/DVP64_SPEED_OPENLIST" not in old
+    monkeypatch.setenv(b.MARKER_OPT_OUT_ENV, "0")
+    assert b.marker_defines(source(tmp_path / "f", "VP64SpeedOpenList.h")) == []
+
+
 def test_markers_elsewhere_do_not_count(tmp_path):
     src = source(tmp_path)
     (src / "VP64SpeedDanger.h").write_text("x", encoding="ascii")

@@ -719,15 +719,15 @@ static void testEffectsByTrigger5378()
 		r.step({T(1, 10, 0, 101, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});
 		CHECK(r.sink.of(VPTRIG_EFFECT_START).size() == 1 && r.em->liveEffects() == 1);
 		CHECK(r.em->counters().effectsRenewed == 1 && r.em->counters().effectsReleased == 1);
-		// lives its interval (0.667 s) and the hold (0.1 s) from the renewing trigger: no stop in 22 frames (0.733 s),
-		// stopped by the 24th (0.8 s)
+		// lives its interval (0.667 s) from the renewing trigger: no ClipEnded releases it again, so 5406 stops it at the
+		// interval's end (20.01 frames), no hold after it (5378 had the hold too: 23-24 frames)
 		int frames = 0;
 		while(r.em->liveEffects() && frames < 60)
 		{
 			r.step();
 			++frames;
 		}
-		CHECK(frames >= 23 && frames <= 24 && stopsOf(r.sink, h) == 1);
+		CHECK(frames >= 20 && frames <= 21 && stopsOf(r.sink, h) == 1);
 		CHECK(trigchecks::checkStream(r.sink.recs, true).ok() && r.sink.bad == 0);
 	}
 	// (2) a clip change with no re-entry: stopped `hold` after the ClipEnded (3 or 4 frames), not at once; the per-effect
@@ -818,6 +818,57 @@ static void testEffectsByTrigger5378()
 		CHECK(frames >= 20 && frames <= 21);
 		CHECK(trigchecks::checkStream(r.sink.recs, true).ok() && r.sink.bad == 0);
 	}
+}
+
+// 5406 (effects-server.md 5.28): under effectsByTrigger a lasting trigger effect whose trigger interval ends while its
+// clip instance still plays (no ClipEnded, so not released) is stopped at the interval's end, as main's rule stops it:
+// stock posts nothing after the interval, and its sword trail shows no births after it (5.28, by eye). The hold stays
+// only after a ClipEnded release (5378's renewal window across a re-entered clip).
+static void testIntervalEndStops5406()
+{
+	const double hold = 0.1, d = 0.11;   // the swordsman's trigger 1140 and the sword trail's fBaseDuration
+	EmitterParams on;
+	on.effectsByTrigger = true;
+	on.effectHold = hold;
+	auto run = [&](bool release, int& frames, size_t& movesAfter) {
+		Rig r(on);
+		r.begin();
+		r.em->fightStarted(F(5, 900, 1, 10, 2, 20));
+		r.em->triggers({T(1, 10, 0, 100, TrigType::Effect, 1140, "FX_SWORD", kDt, d, "B")});
+		r.em->endFrame();
+		const std::vector<VPTrigRecord> st = r.sink.of(VPTRIG_EFFECT_START);
+		CHECK(st.size() == 1 && (st[0].flags & VPTRIG_FLAG_FOLLOWS_OWNER) && st[0].instance == 0);
+		const uint32_t h = st.empty() ? 0 : st[0].handle;
+		frames = 0;
+		movesAfter = 0;
+		size_t movesAtD = 0;
+		while(r.em->liveEffects() && frames < 60)
+		{
+			r.pos.shift += 1.0f;   // the bone keeps moving after the interval (the swing's follow-through)
+			if(release && frames == 0)
+				r.step({}, {E(5, 900, FightEnd::ClipEnded, 1, 10, 0, 100)});
+			else
+				r.step();
+			++frames;
+			if((frames + 0.5) * kDt < d)
+				movesAtD = r.sink.of(VPTRIG_EFFECT_MOVE).size();
+		}
+		movesAfter = r.sink.of(VPTRIG_EFFECT_MOVE).size() - movesAtD;
+		size_t stops = 0;
+		for(const VPTrigRecord& x : r.sink.recs)
+			stops += x.kind == VPTRIG_EFFECT_STOP && x.handle == h && x.instance == 0;
+		CHECK(stops == 1);
+		CHECK(trigchecks::checkStream(r.sink.recs, true).ok() && r.sink.bad == 0);
+	};
+	int frames = 0;
+	size_t movesAfter = 0;
+	// (1) no ClipEnded: stopped at d (3.3 frames at 30 fps: the 4th), not d + hold (6.3: the 7th)
+	run(false, frames, movesAfter);
+	CHECK(frames >= 3 && frames <= 4);
+	CHECK(movesAfter <= 1);   // at most the move of the frame the interval ends in
+	// (2) released by its ClipEnded after one frame: 5378's hold is kept (stopped about hold after the release)
+	run(true, frames, movesAfter);
+	CHECK(frames >= 3 && frames <= 5);
 }
 
 // 4783 (W33 #8801): a fight that started without its EXE event id learns it late (FightClock::setOwner ->
@@ -1880,6 +1931,7 @@ int main(int argc, char** argv)
 	testLoopsHeartbeatAndRenew();
 	testOwnerEnds();
 	testEffectsByTrigger5378();   // 5378
+	testIntervalEndStops5406();   // 5406
 	testLateOwner();   // 4783
 	testVictoryTail();
 	testRunStopTail();   // 5077

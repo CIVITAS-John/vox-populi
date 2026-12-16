@@ -19,12 +19,13 @@ import pytest
 
 CASES = ["reader_accepts", "reader_refusals", "reader_torn", "set_build", "set_publish", "set_check_negative",
          "mode_sets_and_keeps_units", "mode_stale_and_hold", "mode_load_ends_loss", "mode_stall_steps", "mode_filter_fatal",
-         "mode_install_bound", "scene_full_path", "scene_liveness_without_units", "geom_reader","scene_set_refused", "scene_failures", "scene_file_image", "scene_pairing",
+         "mode_install_bound", "scene_full_path", "scene_liveness_without_units", "geom_reader","scene_set_refused", "scene_failures", "scene_file_image", "scene_pairing", "scene_accept_split", "scene_stage_split",
          "scene_recorded_image", "scene_geometry_member", "scene_set_rule", "feed_flag", "feed_model_load_begin", "scene_camera_rows", "keep_ground_box", "keep_rule", "scene_keep_switch",
          "store_rule", "scene_store_switch", "scene_store_ownership", "scene_cut_tap",   # ticket 0789
          "server_draws_held",   # ticket 0788
          "geom_keep_bound", "scene_geom_keep",   # ticket 0791
          "r5_cpu_passed",   # ticket 0845
+         "store_index_cells", "store_index_equal", "store_index_visits",   # ticket 5555
          "selftest_fail"]
 EXPECT_FAIL = {"selftest_fail"}
 

@@ -1,6 +1,6 @@
 {
- "kWireProtocol": 1,
- "sha256": "c7fb6bde4c74e53b175920341c88cb48c96be61a8a476366d698cb39db4d7e49",
+ "kWireProtocol": 2,
+ "sha256": "0abf9e1b716823263128f7a3339b10767fa9dbe3cf59191cb7f13658e2bf4c53",
  "files": [
   "proxy/include/vp_wire.h",
   "proxy/include/vp_stream_push.h",

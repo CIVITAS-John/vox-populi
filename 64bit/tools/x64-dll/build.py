@@ -703,6 +703,7 @@ MARKER_DEFINES = (
     ('VP64SpeedP7.h', ('VP64_SPEED_P7',)),                  # ticket 5324's P7 (homeland, builder tasking, military)
     ('VP64SpeedP11.h', ('VP64_SPEED_P11',)),                # ticket 5327's P11 (city-state bonus passes)
     ('VP64SpeedP14.h', ('VP64_SPEED_P14',)),                # ticket 5326's P14 (path finder neighbour fills deferred)
+    ('VP64SpeedOpenList.h', ('VP64_SPEED_OPENLIST',)),      # ticket 5329's open list (epic 0562), shipped by 5423 (beta 9)
 )
 MARKER_OPT_OUT_ENV = 'VP64_MARKER_DEFINES'
 

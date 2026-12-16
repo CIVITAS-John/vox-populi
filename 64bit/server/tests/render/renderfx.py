@@ -41,7 +41,9 @@ def env_keys():
     """Ticket 0753: C5_RENDER_TEST_KEYS = "key=value;key=value" adds render keys to every config a Rig writes (a test's own
     keys win). The suite's arm "record ahead under the D3D debug layer" runs with
     C5_RENDER_TEST_KEYS="render_record_ahead=1;render_test_record_ahead_always=1;render_test_d3d_debug=1" and then reads
-    every render.log for "LOUD: d3d debug:" lines (server/evidence/0753/debug_scan_0753.py)."""
+    every render.log for "LOUD: d3d debug:" lines (server/evidence/0753/debug_scan_0753.py). Ticket 5554 (W10): its jobs arm
+    adds render_record_ahead_jobs=1 (the three lists as frame jobs; with render_test_record_ahead_always=1 the owner checks
+    are fatal) and, for the jitter arm, render_test_frame_jobs_jitter=1."""
     out = {}
     for kv in os.environ.get("C5_RENDER_TEST_KEYS", "").split(";"):
         if "=" in kv:

@@ -17,7 +17,10 @@
 //      colour = linear in four rgba keys at u = 0, +0x160, +0x164, 1 (u = age / life); size = linear in the particle's
 //      three keys at u = 0, +0x188, 1; angle += spin dt_e; motion: v += (F + (+0x194) v) dt_e, pos += v dt_e,
 //      v += G (+0x1E0) dt_e; age += dt_e with the age flags (0x20000000 frozen, 0x10000000 held just below the life,
-//      0x100000 looping); a particle whose step would pass its life only ages
+//      0x100000 looping); a particle whose step would pass its life only ages. 5422 (effects-server.md 5.30), both off by
+//      default: SimOptions::curveBeforeStep draws size and colour at the age before the latest update, as stock does;
+//      SimOptions::burstBirthUpdate lets a burst tick's births take this update before their first draw, as stock's
+//      first-frame bursts are drawn [C for both, 4788's records]
 //   3. the emitter update [C]: particles whose age has reached their life are freed; one draw record per live particle
 //
 // Read since 5280 and wired by 5285 (effects-server.md 5.11.8): the twelve emission shapes of +0x1F8's low byte with
@@ -226,6 +229,15 @@ struct SimOptions {
     uint32_t motionDelayTicks = 0;
     float distanceFactor = 0;       // distance emission: births per world unit x rate x +0x220 [C: the term; I: the constant]
     uint32_t maxPerTick = 8192;     // births a tick at most (the free list's bound in the read is 8,192 deaths a tick)
+    // 5422 (effects-server.md 5.30) [C, 4788's records]: stock draws size and colour at the age a particle had before
+    // its latest update (position and angle after it): a steady birth shows its birth curve twice. Off: at the age after
+    // the update (4789's reading). Off by default; render_particles=1's scene (srv_trigger_stream.cpp) turns it on, so
+    // every other user stays as before.
+    bool curveBeforeStep = false;
+    // 5422 [C, 4788's records]: stock's first-frame bursts are first drawn one update out (moved one step; curve at age 0
+    // with curveBeforeStep). On: the births of a tick in which the burst fired take that tick's update. Off (default):
+    // every newborn is first drawn at its birth state (5379). Turned on with curveBeforeStep.
+    bool burstBirthUpdate = false;
 };
 
 // One live particle as E5 (4790) draws it: one quad [C: 5.11.6 "the draw record"].
@@ -299,6 +311,7 @@ private:
         uint32_t frameOffset = 0;
         uint32_t id = 0;
         uint32_t updates = 0;   // per-particle updates since birth (motionDelayTicks)
+        float curveAge = 0;     // 5422: the age before the latest update (the birth age before the first): curveBeforeStep
     };
     void birth(const V3& origin, float age0);
     void shapeOf(V3& point, V3& dir);   // the start point and direction of +0x1F8's shape (or the path shape)

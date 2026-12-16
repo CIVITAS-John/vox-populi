@@ -1,6 +1,7 @@
 # scenerun: the scene library run, its report and the copy to a test machine (epic 0301, task 3906)
 
-`scenerun.py` runs every bundle of the scene library (`F:/c5-64bit-work/scene-library/`, contract section 11) at every
+`scenerun.py` runs every bundle of the scene library (master `F:/c5-64bit-work/scene-library/`, contract section 11; runs
+read the checked copy `C:/c5-64bit-work/scene-library/`, ticket 0611) at every
 camera with 3905's player `sceneshot.exe`, with no game instance, and writes a report that keeps two comparisons apart:
 
 - **Regression:** each shot against the player's own earlier picture of the same bundle and shot on the same adapter
@@ -14,10 +15,13 @@ Beside them, when the run is on the bundle's adapter, each recorded frame is com
 ## Commands
 
 ```
-# the run (workstation): every bundle, every camera; pictures recorded as DIAGNOSTIC (D138)
+# the run (workstation): every bundle, every camera; pictures recorded as DIAGNOSTIC (D138). On the C: copy, checked first;
+# without --library and --no-baseline-write it is the F: master (a new baseline, fidelity against stock/)
+python -I -X utf8 tools/scenelib/scenelib.py check
 python -I perf/quietlock/quietlock.py run --who <id> --what "scenerun" -- \
-    python -I server/tools/scenerun/scenerun.py run --player C:/c5-64bit-work/<id>/ss/bin/sceneshot.exe \
-        --out F:/c5-64bit-work/<id>/run --issue <id> [--bundle ID ...] [--tolerance 1:1] [--asset-root DIR]
+    python -I server/tools/scenerun/scenerun.py --library C:/c5-64bit-work/scene-library run \
+        --player C:/c5-64bit-work/<id>/ss/bin/sceneshot.exe --out C:/c5-64bit-work/<id>/run --issue <id> \
+        --no-baseline-write [--bundle ID ...] [--tolerance 1:1] [--asset-root DIR]
 
 # times (indications): five passes without pictures; quietlock.py check --quiet is read before each
     ... scenerun.py run ... --no-pictures --no-record --repeat 5

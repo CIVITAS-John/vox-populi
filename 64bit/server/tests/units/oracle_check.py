@@ -70,9 +70,11 @@ def main():
     ap.add_argument('--unitscene', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--scenes', default=str(REPO / 'render' / 'evidence' / '0041' / '4355' / 'scenes'))
-    ap.add_argument('--db', default='F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db')
-    ap.add_argument('--heightfield', default='C:/c5-64bit-work/0364/bundles/C5H-0301-TINY_0009_20261115-225124_workstation/'
-                                             'heightfield/load0003.c5hf')
+    # 5401: the kept copy of F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db (COMMON 16)
+    ap.add_argument('--db', default='F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/0327-db/Civ5DebugDatabase.db')
+    # 5401: the kept copy (was C:/c5-64bit-work/0364/bundles/<same bundle>/heightfield/, gone by 2026-12-09)
+    ap.add_argument('--heightfield', default='F:/c5-64bit-work/keep/5401-test-inputs/unit-oracle/heightfield/'
+                                             'C5H-0301-TINY_0009_20261115-225124_workstation/load0003.c5hf')
     ap.add_argument('--game', default=INST + '/install')
     a = ap.parse_args()
     out = Path(a.out)

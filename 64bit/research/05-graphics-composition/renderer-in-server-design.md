@@ -87,7 +87,11 @@ at b4f7748 (origin named in each file; shell_server.cpp unchanged). Marks as in 
   `render: LOUD: not started: server.cfg KEY=VALUE: ...` and the game goes on. Defaults: `render_exe` =
   `<game_dir>\CivilizationV_DX11.exe`, `render_log` = `<run_dir>\render.log`, `render_handover` = `v3`.
 - **Adapter**: `render_luid`, else the composite's `clientLuid` from the version-3 header, else the hardware adapter with
-  the most dedicated video memory (shell_server's rule). When a composite later reports another adapter the device is
+  the most dedicated video memory, the first hardware adapter listed when all report 0 MB (ties keep the first; the
+  software adapter is never taken without a LUID). Corrected 2026-12-13 (ticket 5566, fork #89, K79 `[C]`, unit test
+  `server/tests/render/adapterpick/`): it read "(shell_server's rule)", which refused a hardware adapter with 0 MB
+  dedicated memory (Parallels on a Mac: `VPFSF_ADAPTER`, "no adapter"); the choice is now `ChooseAdapter` in
+  `server/src/render/srv_adapter_pick.h`. When a composite later reports another adapter the device is
   re-created on it once per LUID (not counted as a lost device).
 - **Logs**: everything into `render.log` (per-second lines `terrain 1s:` and `host 1s:`, memory every 10 s); notes and
   LOUD lines also into server.log with the prefix `render: `; the report gets one summary line (state, draws,

@@ -633,6 +633,35 @@ void PrintPlayerInfo(int iIndex)
 };
 
 //------------------------------------------------------------------------------
+/// Is a civ in play on this team?
+static bool IsTeamInPlay(TeamTypes eTeam)
+{
+	for (int iI = 0; iI < MAX_MAJOR_CIVS; iI++)
+	{
+		const PlayerTypes eLoopPlayer = static_cast<PlayerTypes>(iI);
+		SlotStatus eStatus = CvPreGame::slotStatus(eLoopPlayer);
+		if (eStatus != SS_CLOSED && eStatus != SS_OBSERVER && CvPreGame::teamType(eLoopPlayer) == eTeam)
+			return true;
+	}
+
+	return false;
+}
+
+//------------------------------------------------------------------------------
+/// The last team that no civ in play is on. There always is one if a major slot is closed or observes.
+static TeamTypes GetFreeObserverTeam()
+{
+	for (int iI = OBSERVER_TEAM; iI >= 0; iI--)
+	{
+		const TeamTypes eTeam = static_cast<TeamTypes>(iI);
+		if (!IsTeamInPlay(eTeam))
+			return eTeam;
+	}
+
+	return OBSERVER_TEAM;
+}
+
+//------------------------------------------------------------------------------
 void CvGame::InitPlayers()
 {
 	CivilizationTypes eBarbCiv = (CivilizationTypes)GD_INT_GET(BARBARIAN_CIVILIZATION);
@@ -662,10 +691,15 @@ void CvGame::InitPlayers()
 		const PlayerTypes eLoopPlayer = static_cast<PlayerTypes>(iI);
 		PlayerColorTypes ePlayerColor = NO_PLAYERCOLOR;
 		SlotStatus eStatus = CvPreGame::slotStatus(eLoopPlayer);
+		// An observer keeps the team of its slot in the lobby, and a civ can be on that team
+		if (eStatus == SS_OBSERVER && IsTeamInPlay(CvPreGame::teamType(eLoopPlayer)))
+		{
+			CvPreGame::setTeamType(eLoopPlayer, GetFreeObserverTeam());
+		}
 		// Fix Really Advanced Setup mod setting unused slots to closed slots without any civilization assigned
 		if (eStatus == SS_CLOSED)
 		{
-			CvPreGame::setTeamType(eLoopPlayer, OBSERVER_TEAM);
+			CvPreGame::setTeamType(eLoopPlayer, GetFreeObserverTeam());
 			CvPreGame::setSlotStatus(eLoopPlayer, SS_OBSERVER);
 			CvPreGame::setMinorCiv(eLoopPlayer, false);
 			CivilizationTypes ePlayerCiv = CvPreGame::civilization(eLoopPlayer);
@@ -1637,9 +1671,32 @@ bool ExternalPause()
 }
 #endif
 
+// The thread which is running CvGame::update(), 0 outside of it.
+static DWORD s_dwUpdateThread = 0;
+
+namespace {
+struct UpdateThreadScope
+{
+	UpdateThreadScope() : m_dwPrevious(s_dwUpdateThread) { s_dwUpdateThread = GetCurrentThreadId(); }
+	~UpdateThreadScope() { s_dwUpdateThread = m_dwPrevious; }
+
+	DWORD m_dwPrevious;
+};
+}
+
+//	---------------------------------------------------------------------------
+/// Is the caller the game core's own update, and not the UI?
+/// gDLL->IsGameCoreThread() alone can't tell: it is always false when the game core has no thread of its own
+/// (EnableGameCoreThreading = 0 in config.ini) and its updates run on the main thread, like the UI.
+bool CvGame::IsGameCoreUpdate()
+{
+	return s_dwUpdateThread == GetCurrentThreadId() || gDLL->IsGameCoreThread();
+}
+
 //	---------------------------------------------------------------------------
 void CvGame::update()
 {
+	const UpdateThreadScope kUpdateThread;
 	g_ulTContainerCacheThread = GetCurrentThreadId(); // see TContainer::Get
 	m_iCacheStamp++; // bug 0116: see GetCacheStamp
 	UpdateDeferredLayout();

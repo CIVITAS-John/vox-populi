@@ -1436,6 +1436,11 @@ VisEffect's times the reference's), an end time (the VisEffect's duration; a re-
 lasting flag; it lives while the flag is set or the end time is above the age. Per draw it hands the model's draw item
 the age and age / fScrollTime. `ModelEffectSet` keeps the same rules for the records the trigger stream sends
 (start / re-post, move, stop, tick); a stop ends the instance at the next tick [I].
+*(Note 2026-12-10, W310, ticket 5406, effects-server.md 5.28 [I, by eye]: the sword trail's particles do not show the
+re-post extension: in pure stock (W296's J2 melee) the trail shows no births after its trigger interval (about 8 frames
+at 60 Hz from first sight, no blob left at the arc's end), where age + duration after the last post would give births
+to about 0.21 s. Whether a re-post does not extend a particle emitter's emission or the emitter's own time ends it is
+not read.)*
 
 ### 17.4 The four readings: W254's inference [I] and the capture's values [L] (`FxReadings`)
 
