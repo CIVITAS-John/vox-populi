@@ -197,9 +197,49 @@ protected:
 	unsigned int m_uiPosition;	
 };
 
+#if defined(VP64_MT_AI_C8)
+// VP64_MT_AI_C8 (c5-64bit-patch ticket 5640, item G22 of the "VP64 Multithreaded AI" port; adapted from OberjarlMagnus's
+// build v0.1.0-beta, MidnightSaveArrays): a run of plain integers is written into the save as one block, with the
+// same bytes and the same writes reaching the target stream as one write per element. The block is taken only while
+// a VP64SaveBlocks::Scope has made this stream the active one (CvGameCoreUtils.h), only for element types whose
+// FDataStream::Write is a single WriteIt of the element's own bytes (bool, float, double, WCHAR and enums are left
+// to the element loop), and only when the stream wants the machine's byte order.
+namespace VP64SaveBlocks
+{
+	bool CanWrite(FDataStream& stream, unsigned int width, size_t count);
+	void Write(FDataStream& stream, const void* values, unsigned int width, size_t count);
+
+	template<typename T> inline unsigned int Width(const T*) { return 0; }
+	inline unsigned int Width(const char*) { return sizeof(char); }
+	inline unsigned int Width(const unsigned char*) { return sizeof(unsigned char); }
+	inline unsigned int Width(const INT16*) { return sizeof(INT16); }
+	inline unsigned int Width(const UINT16*) { return sizeof(UINT16); }
+	inline unsigned int Width(const INT32*) { return sizeof(INT32); }
+	inline unsigned int Width(const UINT32*) { return sizeof(UINT32); }
+	inline unsigned int Width(const unsigned long*) { return sizeof(unsigned long); }
+	inline unsigned int Width(const INT64*) { return sizeof(INT64); }
+	inline unsigned int Width(const UINT64*) { return sizeof(UINT64); }
+
+	template<typename T>
+	inline bool TryWrite(FDataStream& stream, const T* values, size_t count)
+	{
+		const unsigned int width = Width(values);
+		if (!width || !CanWrite(stream, width, count))
+			return false;
+		Write(stream, values, width, count);
+		return true;
+	}
+}
+#endif
+#line 200
 template<typename ValueType, size_t count>
 FDataStream & operator<<(FDataStream & saveTo, const ValueType (&readFrom)[count])
 {
+#if defined(VP64_MT_AI_C8)
+	if (VP64SaveBlocks::TryWrite(saveTo, readFrom, count))
+		return saveTo;
+#endif
+#line 203
 	size_t i = 0;
 	for(i = 0; i < count; ++i)
 	{
@@ -299,6 +339,11 @@ inline void FDataStream::Write( int count, const T values[] )
 		WriteIt( count, values );
 	else
 	{
+#if defined(VP64_MT_AI_C8)
+		if (count > 0 && VP64SaveBlocks::TryWrite(*this, values, static_cast<size_t>(count)))
+			return;
+#endif
+#line 302
 		int i;
 		for(i=0;i<count;i++)
 		{
@@ -482,6 +527,11 @@ FDataStream & operator<<(FDataStream & saveTo, const ArrayWrapper<ValueType> & v
 	int i = 0;
 	int count = v.getCount();
 	const ValueType * values = v.getArray();
+#if defined(VP64_MT_AI_C8)
+	if (count > 0 && VP64SaveBlocks::TryWrite(saveTo, values, static_cast<size_t>(count)))
+		return saveTo;
+#endif
+#line 485
 	for(i = 0; i < count; ++i)
 	{
 		saveTo << values[i];
@@ -508,6 +558,11 @@ FDataStream & operator<<(FDataStream & saveTo, const ArrayWrapperConst<ValueType
 	int i = 0;
 	int count = v.getCount();
 	const ValueType * values = v.getArray();
+#if defined(VP64_MT_AI_C8)
+	if (count > 0 && VP64SaveBlocks::TryWrite(saveTo, values, static_cast<size_t>(count)))
+		return saveTo;
+#endif
+#line 511
 	for(i = 0; i < count; ++i)
 	{
 		saveTo << values[i];
@@ -547,6 +602,11 @@ FDataStream & operator >> ( FDataStream & kStream, Firaxis::Array<T, ARRAY_SIZE>
 template< class T, unsigned int ARRAY_SIZE >
 FDataStream & operator << (FDataStream & kStream, const Firaxis::Array< T, ARRAY_SIZE > & kArray )
 {
+#if defined(VP64_MT_AI_C8)
+	if (kArray.size() > 1 && VP64SaveBlocks::TryWrite(kStream, &kArray[0], kArray.size()))
+		return kStream;
+#endif
+#line 550
 	for( unsigned int i = 0; i < kArray.size(); ++i )
 	{
 		kStream << kArray[i];

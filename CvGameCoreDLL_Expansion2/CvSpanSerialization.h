@@ -9,6 +9,12 @@
 template<typename T, std::size_t N>
 inline FDataStream& operator<<(FDataStream& saveTo, const CvSpan<T, N>& readFrom)
 {
+#if defined(VP64_MT_AI_C8)
+	if (readFrom.begin() != readFrom.end() &&
+		VP64SaveBlocks::TryWrite(saveTo, readFrom.data(), readFrom.size()))
+		return saveTo;
+#endif
+#line 12
 	for (typename CvSpan<T, N>::Iterator it = readFrom.begin(); it != readFrom.end(); ++it)
 	{
 		saveTo << *it;
@@ -28,6 +34,12 @@ inline FDataStream& operator>>(FDataStream& loadFrom, const CvSpan<T, N>& writeT
 template<typename T>
 inline FDataStream& operator<<(FDataStream& saveTo, const CvSpan<T, DYNAMIC_EXTENT>& readFrom)
 {
+#if defined(VP64_MT_AI_C8)
+	if (readFrom.begin() != readFrom.end() &&
+		VP64SaveBlocks::TryWrite(saveTo, readFrom.data(), readFrom.size()))
+		return saveTo;
+#endif
+#line 31
 	for (typename CvSpan<T, DYNAMIC_EXTENT>::Iterator it = readFrom.begin(); it != readFrom.end(); ++it)
 	{
 		saveTo << *it;

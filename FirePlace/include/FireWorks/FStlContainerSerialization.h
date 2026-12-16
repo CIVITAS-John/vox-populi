@@ -223,9 +223,33 @@ FDataStream & operator<<(FDataStream & saveTo, const std::list<ElementType> & re
 	return saveTo;
 }
 
+#if defined(VP64_MT_AI_C8)
+#include "FDataStream.h"
+namespace VP64SaveBlocks
+{
+	// VP64_MT_AI_C8 (ticket 5640): a vector of plain integers as its count, then one block (FDataStream.h).
+	template<typename T>
+	inline bool TryVector(FDataStream& stream, const std::vector<T>& values)
+	{
+		const unsigned int width = Width(static_cast<const T*>(NULL));
+		if (!width || !CanWrite(stream, width, values.size()))
+			return false;
+		stream << FStlSerializedCount(values.size());
+		Write(stream, &values[0], width, values.size());
+		return true;
+	}
+	inline bool TryVector(FDataStream&, const std::vector<bool>&) { return false; }
+}
+#endif
+#line 226
 template<typename ElementType> 
 FDataStream & operator<<(FDataStream & saveTo, const std::vector<ElementType> & readFrom)
 {
+#if defined(VP64_MT_AI_C8)
+	if (VP64SaveBlocks::TryVector(saveTo, readFrom))
+		return saveTo;
+#endif
+#line 229
 	std::for_each(readFrom.begin(), readFrom.end(), SerializeFromSequenceContainer<const ElementType, const std::vector<ElementType> >(saveTo, readFrom));
 	return saveTo;
 }

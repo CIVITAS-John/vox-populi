@@ -40,6 +40,13 @@ public:
 
 	virtual unsigned int WriteIt(unsigned int byteCount, const void* buffer);
 	virtual void Flush();
+#if defined(VP64_MT_AI_C8)
+	// ticket 5640 (VP64SaveBlocks): count values of width bytes each, written with the flushes the element loop makes
+	void WriteScalarSpan(const void* values, unsigned int width, size_t count);
+	// ticket 5640: count plot team rows of VP64SaveBlocks::PLOT_TEAM_ROW_BYTES each (CvPlot::Serialize), the same way
+	void WritePlotTeamRows(const unsigned char* rows, unsigned int count);
+#endif
+#line 43
 
 	virtual unsigned int ReadIt(unsigned int byteCount, void* buffer);
 	virtual void Skip(unsigned int deltaByteCount);
@@ -57,6 +64,47 @@ private:
 	char* m_pBuffer;
 	unsigned int m_uiUsed;
 };
+#if defined(VP64_MT_AI_C8)
+// VP64_MT_AI_C8 (c5-64bit-patch ticket 5640, item G22 of the port of OberjarlMagnus's "VP64 Multithreaded AI" build
+// v0.1.0-beta; its MidnightSaveArrays and PlotTeamSave): while a Scope is open on a save section's buffered stream,
+// runs of plain integers (FDataStream.h, FStlContainerSerialization.h, CvSpanSerialization.h) and the per-team rows of
+// each plot (CvPlot::Serialize) go into the buffer as blocks instead of one write per value. The save's bytes are the
+// same, and so is every write the buffer passes on to the target stream: a block fills the buffer only with whole
+// values, as the element loop does, and a plot row that does not fit whole is written value by value.
+// The key: [Performance] SaveWriteBlocks of VP64Options.ini (ticket 5645 points the reader there); until then the
+// environment variable VP64_SAVE_WRITE_BLOCKS, read once per process (1 or on = on; unset or anything else = off).
+// The Scope opens only with the key on and outside multiplayer; otherwise every write is the stock one.
+// Tests: VP64_MT_AI_C8_DIR = a folder; at DLL unload VP64MtAiC8-<pid>.txt is written there (the key, the blocks and
+// rows taken, the writes the buffers passed to their targets with a hash of their sizes, the time in the scoped
+// sections).
+namespace VP64SaveBlocks
+{
+	enum { PLOT_TEAM_ROW_BYTES = 16 };
+
+	bool KeyOn();
+
+	class Scope
+	{
+	public:
+		explicit Scope(CvBufferedWriteStream& kStream);
+		~Scope();
+	private:
+		Scope(const Scope&);
+		Scope& operator=(const Scope&);
+		CvBufferedWriteStream* m_pPrevious;
+		bool m_bOpen;
+		long long m_llStart;
+	};
+
+	// the stream's buffer when a Scope has made it the active one and it wants the machine's byte order; else NULL
+	CvBufferedWriteStream* ActiveFor(FDataStream& kStream);
+
+	// test counters
+	void CountTargetWrite(unsigned int uiBytes);
+	void CountRows(unsigned int uiWhole, unsigned int uiSplit);
+}
+#endif
+#line 60
 
 #ifdef WIN32
 // Runtime opt-outs via marker files (crashlogs\nodumps.please and

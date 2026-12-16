@@ -193,6 +193,10 @@ void CvDllMap::Read(FDataStream& kStream)
 void CvDllMap::Write(FDataStream& kStream) const
 {
 	CvBufferedWriteStream kBuffered(kStream);
+#if defined(VP64_MT_AI_C8)
+	VP64SaveBlocks::Scope kBlocks(kBuffered);
+#endif
+#line 196
 	m_pMap->Write(kBuffered);
 	kBuffered.Flush();
 }

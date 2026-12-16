@@ -51,17 +51,34 @@ unsigned int CvBufferedWriteStream::WriteIt(unsigned int byteCount, const void* 
 	{
 		Flush();
 		if (byteCount >= BUFFERED_WRITE_STREAM_SIZE)
+#if defined(VP64_MT_AI_C8)
+		{
+			VP64SaveBlocks::CountTargetWrite(byteCount);
 			return m_kTarget.WriteIt(byteCount, buffer);
+		}
+#else
+#line 54
+			return m_kTarget.WriteIt(byteCount, buffer);
+#endif
+#line 55
 	}
 	memcpy(m_pBuffer + m_uiUsed, buffer, byteCount);
 	m_uiUsed += byteCount;
 	return byteCount;
 }
 
+#if defined(VP64_MT_AI_C8)
+#include "VP64MtAiC8.inl"
+#endif
+#line 61
 void CvBufferedWriteStream::Flush()
 {
 	if (m_uiUsed > 0)
 	{
+#if defined(VP64_MT_AI_C8)
+		VP64SaveBlocks::CountTargetWrite(m_uiUsed);
+#endif
+#line 65
 		m_kTarget.WriteIt(m_uiUsed, m_pBuffer);
 		m_uiUsed = 0;
 	}

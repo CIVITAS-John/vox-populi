@@ -155,6 +155,10 @@ void CvDllTeam::Read(FDataStream& kStream)
 void CvDllTeam::Write(FDataStream& kStream) const
 {
 	CvBufferedWriteStream kBuffered(kStream);
+#if defined(VP64_MT_AI_C8)
+	VP64SaveBlocks::Scope kBlocks(kBuffered);
+#endif
+#line 158
 	m_pTeam->Write(kBuffered);
 	kBuffered.Flush();
 }
