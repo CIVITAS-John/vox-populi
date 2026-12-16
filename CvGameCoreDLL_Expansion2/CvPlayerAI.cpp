@@ -3768,8 +3768,74 @@ const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
 	return m_vCurrentCitadelTargets;
 }
 
+// VP64 TA14: follow GetBestCultureBombPlots with no exclusions or danger check up to its first city lookup.
+static CvPlot* VP64P3FirstCitadelCityRead(const CvPlayerAI& kPlayer, const UnitTypes eUnit)
+{
+	if (eUnit == NO_UNIT)
+		return NULL;
+	CvUnitEntry* pkUnitInfo = GC.getUnitInfo(eUnit);
+	for (int iI = 0; iI < GC.getNumBuildInfos(); iI++)
+	{
+		if (!pkUnitInfo->GetBuilds(iI))
+			continue;
+		BuildTypes eBuild = static_cast<BuildTypes>(iI);
+		CvBuildInfo* pkBuildInfo = GC.getBuildInfo(eBuild);
+		if (!pkBuildInfo)
+			continue;
+		ImprovementTypes eImprovement = static_cast<ImprovementTypes>(pkBuildInfo->getImprovement());
+		CvImprovementEntry* pkImprovementInfo = GC.getImprovementInfo(eImprovement);
+		if (!pkImprovementInfo)
+			continue;
+		if (pkImprovementInfo->GetCultureBombRadius() <= 0)
+			continue;
+		for (int iJ = 0; iJ < GC.getMap().numPlots(); iJ++)
+		{
+			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iJ);
+			// the scan's plots to avoid are empty: no distance test
+			ImprovementTypes eExistingImprovement = pPlot->getImprovementType();
+			if (eExistingImprovement != NO_IMPROVEMENT)
+			{
+				CvImprovementEntry* pkImprovementInfo2 = GC.getImprovementInfo(eExistingImprovement);
+				if (pkImprovementInfo2->IsCreatedByGreatPerson())
+					continue;
+			}
+			if (!pPlot->canBuild(eBuild, kPlayer.GetID()))
+				continue;
+			CvCity* pCity = pPlot->getOwningCity();
+			if (pCity && pCity->IsRazing())
+				continue;
+			if (pPlot->GetDefenseBuildValue(kPlayer.GetID(), eBuild, eImprovement) / 10 <= 0)
+				continue;
+			return pPlot;
+		}
+		// the scan uses the first improvement that culture bombs and stops
+		break;
+	}
+	return NULL;
+}
+
 bool CvPlayerAI::IsNicePlotForCitadel(const CvPlot* pPlot)
 {
+	// Tactical scoring never reads bMightWantCitadel. Preserve the lazy city map refresh
+	// and run the full scan when canBuild can raise PlotCanImprove events.
+	if (!MOD_EVENTS_PLOT)
+	{
+		if (m_iCurrentCitadelTargetsTurn != GC.getGame().getGameTurn())
+		{
+			m_iCurrentCitadelTargetsTurn = GC.getGame().getGameTurn();
+			if (isMajorCiv() && GC.getGame().VP64IsClosestCityPlotsMapDirty())
+			{
+				static const UnitClassTypes eGeneralClass = static_cast<UnitClassTypes>(GC.getInfoTypeForString("UNITCLASS_GREAT_GENERAL"));
+				CvPlot* pRead = VP64P3FirstCitadelCityRead(*this, GetSpecificUnitType(eGeneralClass));
+				if (pRead)
+				{
+					GetClosestCityByPlots(pRead);
+				}
+			}
+		}
+		return false;
+	}
+
 	const vector<CvPlot*>& choices = GetTopCitadelPlotsCached();
 	return std::find(choices.begin(), choices.end(), pPlot) != choices.end();
 }
