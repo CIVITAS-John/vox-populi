@@ -1735,7 +1735,58 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 		{
 			std::string script(rawScript);
 			std::string id(rawId);
-			HandleLuaExecute(script.c_str(), id.c_str());
+
+			// Vox Deorum: target selects the Lua context the script runs in. Presence is
+			// checked before any string conversion so an explicit null or a non-string
+			// value is refused instead of reading as an absent field and defaulting to
+			// gameplay. Only the exact lowercase strings "gameplay" and "client" pass.
+			LuaExecutionContext eContext = LUA_CONTEXT_GAMEPLAY;
+			bool bTargetValid = true;
+			const char* rawTarget = NULL;
+			std::string target;
+			if (m_pMainThreadReadBuffer->containsKey("target"))
+			{
+				rawTarget = (*m_pMainThreadReadBuffer)["target"];
+				if (rawTarget)
+				{
+					target.assign(rawTarget);
+				}
+				if (target == "client")
+				{
+					eContext = LUA_CONTEXT_CLIENT;
+				}
+				else if (target != "gameplay")
+				{
+					bTargetValid = false;
+				}
+			}
+
+			if (!bTargetValid)
+			{
+				m_pMainThreadWriteBuffer->clear();
+				(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
+				(*m_pMainThreadWriteBuffer)["id"] = id;
+				(*m_pMainThreadWriteBuffer)["success"] = false;
+				(*m_pMainThreadWriteBuffer)["error"]["code"] = "INVALID_TARGET";
+				(*m_pMainThreadWriteBuffer)["error"]["message"] = "lua_execute target must be \"gameplay\" or \"client\"";
+				SendMessage(*m_pMainThreadWriteBuffer);
+
+				std::stringstream ss;
+				ss << "RouteMessage - Rejected lua_execute for id " << id
+					<< ": target must be \"gameplay\" or \"client\"";
+				if (rawTarget)
+				{
+					ss << ", got \"" << target << "\"";
+				}
+				else
+				{
+					ss << ", got a non-string value";
+				}
+				Log(LOG_WARNING, ss.str().c_str());
+				return true;  // Answered with an error response, so it is handled
+			}
+
+			HandleLuaExecute(script.c_str(), id.c_str(), eContext);
 		}
 	}
 	else if (messageType == "lua_call")
@@ -1907,10 +1958,11 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 }
 
 // Handle Lua execute command from Bridge Service
-void CvConnectionService::HandleLuaExecute(const char* script, const char* id)
+void CvConnectionService::HandleLuaExecute(const char* script, const char* id, LuaExecutionContext eContext)
 {
 	std::stringstream logMsg;
-	logMsg << "HandleLuaExecute - Executing script for id: " << id;
+	logMsg << "HandleLuaExecute - Executing script for id: " << id
+		<< ", target: " << (eContext == LUA_CONTEXT_CLIENT ? "client" : "gameplay");
 	Log(LOG_DEBUG, logMsg.str().c_str());
 
 	// Handle thread locks for safe Lua execution
@@ -1920,16 +1972,32 @@ void CvConnectionService::HandleLuaExecute(const char* script, const char* id)
 		ReleaseBridgeGameCoreLock();
 	}
 
+	// Vox Deorum: Select the state this script runs on. Both logical targets map to the
+	// engine-created state for now: it stays the client and save context, and no second
+	// owning pointer exists yet. This is the baseline for migrating callers to a separate
+	// state, not a fallback after a failure, so neither branch is an error path.
+	lua_State* pLuaState = NULL;
+	switch (eContext)
+	{
+	case LUA_CONTEXT_CLIENT:
+		pLuaState = m_pLuaState;
+		break;
+	case LUA_CONTEXT_GAMEPLAY:
+	default:
+		pLuaState = m_pLuaState;
+		break;
+	}
+
 	// Vox Deorum: Anything already on this state belongs to a caller further out, not to
 	// us. Record where our own results begin so ProcessLuaResult reports and pops exactly
 	// those. See its declaration for the frame this protects.
-	const int iStackBase = lua_gettop(m_pLuaState);
+	const int iStackBase = lua_gettop(pLuaState);
 
 	// Execute the Lua script using luaL_dostring (which is luaL_loadstring + lua_pcall)
-	int result = luaL_dostring(m_pLuaState, script);
+	int result = luaL_dostring(pLuaState, script);
 
 	// Process the Lua execution result
-	ProcessLuaResult(m_pLuaState, result, id, iStackBase);
+	ProcessLuaResult(pLuaState, result, id, iStackBase);
 
 	// Restore game core lock if we had it
 	if (bHadLock)

@@ -248,8 +248,17 @@ private:
 		DrainScope& operator=(const DrainScope&);
 	};
 	
+	// Vox Deorum: Which Lua context a raw lua_execute request asked for. The message's
+	// optional target field is validated in RouteMessage and resolved to one of these
+	// before HandleLuaExecute selects the state to run on.
+	enum LuaExecutionContext
+	{
+		LUA_CONTEXT_GAMEPLAY,  // The default: omitted target, or target "gameplay"
+		LUA_CONTEXT_CLIENT,    // target "client"
+	};
+
 	// Lua execution handlers
-	void HandleLuaExecute(const char* script, const char* id);
+	void HandleLuaExecute(const char* script, const char* id, LuaExecutionContext eContext);
 	void HandleLuaCall(const char* functionName, const JsonArray& args, const char* id);
 
 	// Vox Deorum: iStackBase is lua_gettop as it stood before the call whose result this
