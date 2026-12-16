@@ -26,10 +26,12 @@
 // the P5 package (ticket 5322)
 #include "VP64SpeedP5.h"
 #endif
+#line 22
 #if defined(VP64_SPEED_P6)
 // the P6 package (ticket 5325)
 #include "VP64SpeedP6.h"
 #endif
+#line 22
 
 class CvAStar;
 typedef int(*CvAPointFunc)(int, int, const SPathFinderUserData&, const CvAStar*);
@@ -218,6 +220,7 @@ public:
 	// Vox Deorum: keep verification data with its finder. VC9 cannot store a vector in TLS.
 	mutable std::vector<VP64P14::Shadow> m_vVP64P14Shadow;
 #endif
+#line 206
 #if defined(VP64_SPEED_P5)
 	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF9, PF14) and the
 	// destination table of GetMultiplePaths (PF15). Owned by the finder object; live only inside one search, which
@@ -243,6 +246,7 @@ public:
 	}
 	mutable VP64P5::FinderData m_kVP64P5;
 #endif
+#line 206
 #if defined(VP64_SPEED_P6)
 	// the P6 package (VP64SpeedP6.h, ticket 5325): this finder's kept unit inputs of one unit path search (PF1) and its
 	// per-plot end-turn terms (PF1). Owned by the finder object; live only inside one search, which neither lets go of
@@ -259,6 +263,7 @@ public:
 	bool VP64P6Active() const { return m_kVP64P6.bAllowed && m_kVP64P6.uKeepGen == m_iCurrentGenerationID; }
 	mutable VP64P6::FinderData m_kVP64P6;
 #endif
+#line 206
 
 	//--------------------------------------- PROTECTED FUNCTIONS -------------------------------------------
 protected:

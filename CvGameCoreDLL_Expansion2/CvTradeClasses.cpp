@@ -5422,6 +5422,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 		VP64_SPEED_CHECK_K("TRADE_TR7", "UpdateFurthestPossibleTradeRoute", iVP64Tr7Longest, iLongestRoute, m_pPlayer->GetID(),
 			pOriginCity->GetID(), eDomain, iMaxRange);
 #endif
+#line 5332
 	pOriginCity->SetLongestPotentialTradeRoute(iLongestRoute == 0 ? iMaxRange : iLongestRoute, eDomain);
 }
 //	--------------------------------------------------------------------------------
@@ -5568,6 +5569,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	return iVP64Tr8;
 #  endif
 #endif
+#line 5443
 	int iTurnChange = 0;
 	int iLoop = 0;
 	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
@@ -5599,6 +5601,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	VP64_SPEED_CHECK_K("TRADE_TR8", "GetTradeRouteTurnMod", iVP64Tr8, iTurnChange, m_pPlayer->GetID(),
 		pOriginCity ? pOriginCity->GetID() : -1, 0, 0);
 #endif
+#line 5470
 	return iTurnChange;
 }
 

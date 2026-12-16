@@ -748,6 +748,7 @@ int VP64P6CostsForMove(const CvUnit* pUnit, VP64P6::MoveKeep& k, const CvPlot* p
 	return min(iRegularCost,iRouteCost);
 }
 #endif
+#line 374
 
 //	---------------------------------------------------------------------------
 int CvUnitMovement::MovementCost(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, int iTerrainFeatureCostMultiplierFromPromotions, int iTerrainFeatureCostAdderFromPromotions)

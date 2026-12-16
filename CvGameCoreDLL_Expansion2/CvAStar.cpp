@@ -39,6 +39,7 @@ static int VP64P5ArmyStepValidMixed(const CvAStarNode* parent, const CvAStarNode
 static int VP64P5BuildRouteCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar* finder);
 static bool VP64P5PF4Skip(const CvAStar* finder, const CvAStarNode* node, const CvAStarNode* check);
 #endif
+#line 29
 #if defined(VP64_SPEED_P6)
 #if defined(VP64_SPEED_P6_VERIFY) || defined(VP64_SPEED_P6_SPOIL) || defined(VP64_SPEED_P6_SPOIL_EVERY)
 #include "VP64SpeedVerify.h"
@@ -70,6 +71,7 @@ namespace VP64P6Verify
 }
 #endif
 #endif
+#line 29
 #if defined(VP64_SPEED_P14)
 #if defined(VP64_SPEED_P14_VERIFY) || defined(VP64_SPEED_P14_SPOIL) || defined(VP64_SPEED_P14_SPOIL_EVERY)
 #include "VP64SpeedVerify.h"
@@ -84,6 +86,7 @@ static void VP64P14Gen(const CvAStar* finder, const CvAStarNode* node, const cha
 static void VP64P14StockFill(CvAStarNode* node, const CvUnit* pUnit, const CvAStar* finder);
 #endif
 #endif
+#line 29
 
 #define PATH_BASE_COST											(120)	//base cost per movement point expended
 #define PATH_ATTACK_WEIGHT										(200)	//per percent penalty on attack
@@ -704,6 +707,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 		VP64_SPEED_CHECK("P14.PF7nodes", "CreateChildren", 0, 0);
 #  endif
 #endif
+#line 693
 
 	//direct neighbors
 	for(int i = 0; i < NUM_DIRECTION_TYPES; i++)
@@ -732,6 +736,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 		if (bVP64P14)
 			VP64P14Fill(check, pVP64P14Unit, this);
 #endif
+#line 702
 #if defined(VP64_SPEED_P5)
 		// PF13 (VP64SpeedP5.h): in an army search a child whose known cost is at most this node's plus the smallest army
 		// step cannot be linked (LinkChild returns NS_OBSOLETE or NS_FORBIDDEN and changes nothing; a step finder adds
@@ -743,6 +748,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 			continue;
 #  endif
 #endif
+#line 702
 #if defined(VP64_SPEED_P6)
 		// PF6 (VP64SpeedP6.h), unit path searches only: 0 = stock; 1 = dead (revealed, its intermediate terrain or
 		// territory answer false: PathValid is FALSE for every parent, with no side effect); 2 = bound (known cost > 0 and
@@ -784,14 +790,17 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 		if (bVP64Valid)
 #  endif
 #else
+#line 702
 		if(udFunc(udValid, node, check, m_sData))
 #endif
+#line 703
 		{
 #if defined(VP64_SPEED_P5) && defined(VP64_SPEED_P5_VERIFY)
 			// PF4: would LinkChild skip this child's cost (decided before the link changes anything)
 			const bool bVP64PF4 = udCost == PathCost && VP64P5PF4Skip(this, node, check);
 			const int iVP64KnownBefore = check->m_iKnownCost;
 #endif
+#line 704
 #if defined(VP64_SPEED_P6) && defined(VP64_SPEED_P6_VERIFY)
 			// PF6g: a bound child's skipped PathCost would fill its end-turn danger only where P5's PF4 guard refuses the
 			// skip (an AI unit's search with danger, the child's danger unknown). P6 skips it there too, on the argument
@@ -811,6 +820,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 				}
 			}
 #endif
+#line 704
 			NodeState result = LinkChild(node, check);
 #if defined(VP64_SPEED_P6) && defined(VP64_SPEED_P6_VERIFY)
 			// PF6: a bound child must not have been linked
@@ -819,6 +829,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 					node->m_iKnownCost, check->m_iKnownCost);
 			const bool bVP64HadStop = bHaveStopNodeHere;
 #endif
+#line 705
 #if defined(VP64_SPEED_P5) && defined(VP64_SPEED_P5_VERIFY)
 			// PF13: the stock test ran (and is played); a skipped child must not have been linked
 			if (bVP64Skip || (result == NS_VALID && udCost == VP64P5ArmyStepCost && VP64_P5_SPOIL("P5.PF13")))
@@ -829,6 +840,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 				VP64_SPEED_CHECK_K("P5.PF4", "LinkChild", 0, result == NS_VALID ? 1 : 0, check->m_iX, check->m_iY,
 					node->m_iKnownCost, iVP64KnownBefore);
 #endif
+#line 705
 			
 			if (result==NS_VALID)
 			{
@@ -855,6 +867,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 					VP64_SPEED_CHECK("P6.PF6s", "CreateChildren", 0, 0);
 			}
 #endif
+#line 720
 		}
 	}
 
@@ -887,6 +900,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 			(udGetExtraChildrenFunc == CityConnectionLandGetExtraChildren || udGetExtraChildrenFunc == CityConnectionGetExtraChildren);
 		const unsigned int uVP64Seen = bVP64PF12 ? VP64P5NextSeen() : 0;
 #endif
+#line 728
 		if (!extraChildren.empty())
 		{
 			// update the cache flags if we have found extra children
@@ -947,6 +961,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 				}
 #  endif
 #endif
+#line 759
 
 				if (udFunc(udValid, node, check, m_sData))
 				{
@@ -957,6 +972,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 						VP64_SPEED_CHECK_K("P5.PF4", "LinkChild", 0, result == NS_VALID ? 1 : 0, check->m_iX, check->m_iY,
 							node->m_iKnownCost, iVP64KnownBefore);
 #endif
+#line 763
 
 					if (result == NS_VALID)
 						m_iProcessedNodes++;
@@ -969,6 +985,7 @@ void CvAStar::CreateChildren(CvAStarNode* node)
 					VP64_SPEED_CHECK_K("P5.PF12", "CreateChildren", 0, bVP64Linked ? 1 : 0, check->m_iX, check->m_iY,
 						node->m_iX, node->m_iY);
 #endif
+#line 769
 
 				if (IsPathDest(check->m_iX, check->m_iY))
 					m_iDestHitCount++;
@@ -997,6 +1014,7 @@ NodeState CvAStar::LinkChild(CvAStarNode* node, CvAStarNode* check)
 	const bool bVP64DangerKnown = check->m_kCostCacheData.bEndTurnDangerKnown;
 #  endif
 #endif
+#line 785
 
 	//seems innocent, but is very important
 	int iKnownCost = udFunc(udCost, node, check, m_sData);
@@ -1021,6 +1039,7 @@ NodeState CvAStar::LinkChild(CvAStarNode* node, CvAStarNode* check)
 				check->m_iX, check->m_iY, node->m_iKnownCost, check->m_iKnownCost);
 	}
 #endif
+#line 788
 
 	//invalid cost function
 	if (iKnownCost < 0)
@@ -1404,6 +1423,7 @@ static void VP64P14Fill(CvAStarNode* check, const CvUnit* pUnit, const CvAStar* 
 #endif
 }
 #endif
+#line 1058
 
 //-------------------------------------------------------------------------------------
 // get all information which is constant during a path planning operation
@@ -1498,6 +1518,7 @@ void UnitPathInitialize(const SPathFinderUserData& data, CvAStar* finder)
 		e.iDamageWeight = GD_INT_GET(PATH_DAMAGE_WEIGHT);
 	}
 #endif
+#line 1079
 }
 
 //	--------------------------------------------------------------------------------
@@ -1627,9 +1648,11 @@ void UpdateNodeCacheData(CvAStarNode* node, const CvUnit* pUnit, const CvAStar* 
 		kToNodeCacheData.bCanEnterTerrainPermanent = bVP64Permanent;
 	}
 #else
+#line 1189
 	kToNodeCacheData.bCanEnterTerrainIntermediate = pUnit->canEnterTerrain(*pPlot,iMoveFlags); //assuming we will _not_ stop here
 	kToNodeCacheData.bCanEnterTerrainPermanent = pUnit->canEnterTerrain(*pPlot,iMoveFlags|CvUnit::MOVEFLAG_DESTINATION); //assuming we will stop here
 #endif
+#line 1191
 	kToNodeCacheData.bCanEnterTerritoryIntermediate = finder->HaveFlag(CvUnit::MOVEFLAG_IGNORE_RIGHT_OF_PASSAGE) || pUnit->canEnterTerritory(ePlotTeam, false);
 	kToNodeCacheData.bCanEnterTerritoryPermanent = finder->HaveFlag(CvUnit::MOVEFLAG_IGNORE_RIGHT_OF_PASSAGE) || pUnit->canEnterTerritory(ePlotTeam, true);
 
@@ -1665,6 +1688,7 @@ bool CvPathFinder::DestinationReached(int iToX, int iToY) const
 			VP64P14Gen(this, GetNode(iToX, iToY), "DestinationReached");
 	}
 #endif
+#line 1216
 
 	if ( HaveFlag(CvUnit::MOVEFLAG_APPROX_TARGET_RING2) )
 	{
@@ -2201,6 +2225,7 @@ static int VP64P6MovementCost(const CvUnit* pUnit, const CvPlot* pFromPlot, cons
 	return std::min(iCost, iStartMoves);
 }
 #endif
+#line 1524
 bool NeedToCheckStacking(const CvAStarNode* node, int iTurnsOverride = -1)
 {
 	//sometimes the turns stored in the node are not up to date
@@ -2227,6 +2252,7 @@ int PathCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFind
 	VP64P14Gen(finder, parent, "PathCost");
 	VP64P14Gen(finder, node, "PathCost");
 #endif
+#line 1545
 	int iStartMoves = parent->m_iMoves;
 	int iTurns = parent->m_iTurns;
 
@@ -2268,6 +2294,7 @@ int PathCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFind
 #if defined(VP64_SPEED_P6)
 	int iVP64Dist = -1; // the step's plot distance when VP64P6MovementCost computed it
 #endif
+#line 1583
 	if( (node->m_kCostCacheData.bIsVisibleEnemyCombatUnit && !finder->HaveFlag(CvUnit::MOVEFLAG_IGNORE_ENEMIES)) || node->m_kCostCacheData.bIsEnemyCity)
 		//if the unit would end its turn, we spend all movement points. even if we can move after attacking, we can't assume we will kill the enemy!
 		iMovementCost = iStartMoves;
@@ -2283,6 +2310,7 @@ int PathCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFind
 				bCheckZOC, finder, data, iVP64Dist);
 		else
 #endif
+#line 1591
 		if (bCheckZOC)
 		{
 			if (finder->HaveFlag(CvUnit::MOVEFLAG_SELECTIVE_ZOC))
@@ -2309,6 +2337,7 @@ int PathCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFind
 	finder->VP64P5Data().pTempParent = parent;
 	finder->VP64P5Data().pTempNode = node;
 #endif
+#line 1612
 
 	//base cost. normalize by movement speed of the unit so that faster movement is cheaper.
 	//we want to optimize the number of turns for the path, not movement points spent!
@@ -2318,8 +2347,10 @@ int PathCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFind
 #if defined(VP64_SPEED_P6)
 	iCost += PATH_STEP_WEIGHT * (iVP64Dist >= 0 ? iVP64Dist : plotDistance(iFromPlotX, iFromPlotY, iToPlotX, iToPlotY));
 #else
+#line 1618
 	iCost += PATH_STEP_WEIGHT * plotDistance(iFromPlotX, iFromPlotY, iToPlotX, iToPlotY);
 #endif
+#line 1619
 
 	//when in doubt avoid domain changes because too many of them look stupid
 	if (bFromPlotIsWater != bToPlotIsWater)
@@ -2344,8 +2375,10 @@ int PathCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFind
 		// PF1, end-turn part (VP64SpeedP6.h)
 		int iEndTurnCost = VP64P6EndTurnCost(pToPlot, kToNodeCacheData, pUnitDataCache, node->m_iTurns, finder->GetData().iFlags, finder, node->m_iX, node->m_iY);
 #else
+#line 1639
 		int iEndTurnCost = PathEndTurnCost(pToPlot, kToNodeCacheData, pUnitDataCache, node->m_iTurns, finder->GetData().iFlags);
 #endif
+#line 1640
 		if (iEndTurnCost < 0)
 			return -1; //don't get killed
 
@@ -2426,6 +2459,7 @@ int PathValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFin
 	VP64P14Gen(finder, parent, "PathValid");
 	VP64P14Gen(finder, node, "PathValid");
 #endif
+#line 1715
 
 	// Cached values for this node that we will use
 	const CvPathNodeCacheData& kToNodeCacheData = node->m_kCostCacheData;
@@ -2498,9 +2532,11 @@ int PathValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFin
 			if (bVP64CannotEnter || (kToNodeCacheData.bIsNonEnemyCity && !pUnit->IsCivilianUnit()))
 				return FALSE;
 #else
+#line 1773
 			if (!canEnterTerritoryAndTerrain(pUnit, pToPlot, kToNodeCacheData.iMoveFlags) || (kToNodeCacheData.bIsNonEnemyCity && !pUnit->IsCivilianUnit()))
 				return FALSE;
 #endif
+#line 1775
 		}
 		else
 		{
@@ -2620,6 +2656,7 @@ void CvTwoLayerPathFinder::NodeAddedToPath(CvAStarNode* parent, CvAStarNode* nod
 		VP64_SPEED_CHECK_K("P5.PF4t", "NodeAddedToPath", 1, (VP64P5Data().pTempParent == parent && VP64P5Data().pTempNode == node) ? 1 : 0,
 			node->m_iX, node->m_iY, (int)operation, 0);
 #endif
+#line 1888
 		node->m_iMoves = GetCachedMoveCount();
 		node->m_iTurns = GetCachedTurnCount();
 
@@ -2687,6 +2724,7 @@ void CvTwoLayerPathFinder::NodeAddedToPath(CvAStarNode* parent, CvAStarNode* nod
 			return;
 	}
 #endif
+#line 1910
 
 	if (bUpdateCacheForNeighbors)
 	{
@@ -3175,6 +3213,7 @@ int UnitPathGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vec
 	// P14: the node's cache read here must be this search's
 	VP64P14Gen(finder, node, "UnitPathGetExtraChildren");
 #endif
+#line 2394
 
 	// Vox Deorum: skip nodes with no special transport, including VP sealift.
 	if (!node->m_kCostCacheData.hasTransport())
@@ -3981,6 +4020,7 @@ bool CvTwoLayerPathFinder::CanEndTurnAtNode(const CvAStarNode* temp) const
 	// P14: the node's cache read here must be this search's
 	VP64P14Gen(this, temp, "CanEndTurnAtNode");
 #endif
+#line 3260
 
 	if (temp->m_kCostCacheData.bIsRevealedToTeam)
 		if (!temp->m_kCostCacheData.bCanEnterTerrainPermanent || !temp->m_kCostCacheData.bCanEnterTerritoryPermanent || temp->m_kCostCacheData.bIsNonEnemyCity)
@@ -4041,6 +4081,7 @@ bool CvTwoLayerPathFinder::AddStopNodeIfRequired(const CvAStarNode* current, con
 	// P14: the next node's cache read below must be this search's
 	VP64P14Gen(this, next, "AddStopNodeIfRequired");
 #endif
+#line 3316
 
 	const UnitPathCacheData* pUnitDataCache = reinterpret_cast<const UnitPathCacheData*>(GetScratchBuffer());
 
@@ -4081,8 +4122,10 @@ bool CvTwoLayerPathFinder::AddStopNodeIfRequired(const CvAStarNode* current, con
 		// PF1, end-turn part (VP64SpeedP6.h)
 		int iEndTurnCost = VP64P6EndTurnCost(pToPlot, current->m_kCostCacheData, pUnitDataCache, current->m_iTurns, GetData().iFlags, this, current->m_iX, current->m_iY);
 #else
+#line 3352
 		int iEndTurnCost = PathEndTurnCost(pToPlot, current->m_kCostCacheData, pUnitDataCache, current->m_iTurns, GetData().iFlags);
 #endif
+#line 3353
 		if (iEndTurnCost < 0)
 			return false;
 
@@ -4211,6 +4254,7 @@ bool CvStepFinder::Configure(const SPathFinderUserData& config)
 		m_iBasicPlotCost = PATH_BASE_COST;
 		break;
 #else
+#line 3466
 	case PT_ARMY_LAND:
 		SetFunctionPointers(NULL, StepHeuristic, ArmyStepCost, ArmyStepValidLand, NULL, NULL, NULL);
 		m_iBasicPlotCost = PATH_BASE_COST;
@@ -4224,6 +4268,7 @@ bool CvStepFinder::Configure(const SPathFinderUserData& config)
 		m_iBasicPlotCost = PATH_BASE_COST;
 		break;
 #endif
+#line 3478
 	case PT_TRADE_WATER:
 		SetFunctionPointers(NULL, StepHeuristic, TradePathWaterCost, TradePathWaterValid, NULL, TradePathInitialize, TradePathUninitialize);
 		m_iBasicPlotCost = PATH_BASE_COST;
@@ -4490,9 +4535,11 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 	std::stable_sort( vDestPlots.begin(), vDestPlots.end(), PrSortByPlotIndex() );
 #  endif
 #else
+#line 3707
 	//sort for fast search
 	std::stable_sort( vDestPlots.begin(), vDestPlots.end(), PrSortByPlotIndex() );
 #endif
+#line 3709
 
 	//there is no destination! the return value will always be false
 	CvAStar::FindPathWithCurrentConfiguration(pStartPlot->getX(),pStartPlot->getY(), -1, -1);
@@ -4531,9 +4578,11 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 		std::pair<CvPlot**,CvPlot**> bounds(ppVP64Hit, ppVP64Hit ? ppVP64Hit + 1 : NULL);
 #  endif
 #else
+#line 3723
 		std::pair<std::vector<CvPlot*>::iterator,std::vector<CvPlot*>::iterator> bounds =
 			std::equal_range( vDestPlots.begin(), vDestPlots.end(), GC.getMap().plot(temp->m_iX,temp->m_iY), PrSortByPlotIndex() );
 #endif
+#line 3725
 
 		if (bounds.first != bounds.second)
 		{
@@ -4575,8 +4624,10 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 			vDestPlots.erase(bounds.first);
 #  endif
 #else
+#line 3760
 			vDestPlots.erase(bounds.first);
 #endif
+#line 3761
 		}
 	}
 
@@ -5904,3 +5955,4 @@ static bool VP64P5PF4Skip(const CvAStar* finder, const CvAStarNode* node, const 
 	return !pCacheData->isAIControl() || !pCacheData->doDanger() || check->m_kCostCacheData.bEndTurnDangerKnown;
 }
 #endif
+#line 4692

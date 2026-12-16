@@ -4971,6 +4971,7 @@ void CvUnit::VP64CanEnterTerrainBoth(const CvPlot& enterPlot, int iMoveFlags, bo
 	}
 }
 #endif
+#line 4823
 bool CvUnit::CanStayInOcean() const
 {
 	//this promotion overrides the exception ...
@@ -12798,7 +12799,7 @@ void CvUnit::PerformCultureBomb(int iRadius)
 		if (pCapitalCity != NULL)
 			pBestCity = pCapitalCity;
 	}
-	//A culture bomb needs a city to receive the tiles.
+	// A culture bomb needs a city to receive the tiles.
 	if (pBestCity == NULL)
 		return;
 
