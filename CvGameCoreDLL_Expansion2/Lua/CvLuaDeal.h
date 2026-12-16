@@ -21,10 +21,8 @@ protected:
 	static int lResetIterator(lua_State* L);
 	static int lGetNextItem(lua_State* L);
 
-	static int lClearItems(lua_State* L)
-	{
-		return BasicLuaMethod(L, &CvDeal::ClearItems);
-	};
+	// Vox Deorum: clears a deal and releases a gameplay scratch deal.
+	static int lClearItems(lua_State* L);
 	static int lGetNumItems(lua_State* L)
 	{
 		return BasicLuaMethod(L, &CvDeal::GetNumItems);

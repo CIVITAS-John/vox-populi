@@ -105,6 +105,21 @@ void CvLuaDeal::Register(ScriptingApiCollection::Object& kType)
 }
 
 //------------------------------------------------------------------------------
+// Vox Deorum: clear the deal, then release the gameplay scratch deal if this is it.
+// Clearing a gameplay scratch deal destroys its handle; acquire again to continue.
+int CvLuaDeal::lClearItems(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	pkDeal->ClearItems();
+
+	CvGameDeals& kGameDeals = GC.getGame().GetGameDeals();
+	if(kGameDeals.GetScratchDeal() == pkDeal)
+		kGameDeals.ReleaseScratchDeal();
+
+	return 0;
+}
+
+//------------------------------------------------------------------------------
 int CvLuaDeal::lRemoveByType(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);

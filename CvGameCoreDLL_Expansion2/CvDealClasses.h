@@ -342,6 +342,15 @@ public:
 	CvDeal* GetTempDeal();
 	void SetTempDeal(CvDeal* pDeal);
 
+	// Vox Deorum: one clean native scratch deal for gameplay Lua, separate from m_TempDeal.
+	// Acquire returns NULL while another operation holds it; clearing the deal releases it.
+	CvDeal* AcquireScratchDeal();
+	void ReleaseScratchDeal();
+	CvDeal* GetScratchDeal() const
+	{
+		return m_pScratchDeal;
+	};
+
 	PlayerTypes HasMadeProposal(PlayerTypes ePlayer);
 	bool ProposedDealExists(PlayerTypes eFromPlayer, PlayerTypes eToPlayer);
 	CvDeal* GetProposedDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer);
@@ -391,6 +400,8 @@ protected:
 	void LogDealFailed(CvDeal* pDeal, bool bNoRenew, bool bNotAccepted, bool bNotValid);
 
 	CvDeal m_TempDeal;
+	// Vox Deorum: held gameplay scratch deal, not serialized.
+	CvDeal* m_pScratchDeal;
 
 	//Programmer Note:
 	//Rather than use the common idiom of using the index of the deal in an array as the public

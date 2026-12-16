@@ -342,6 +342,10 @@ protected:
 	static int lGetRelationshipDuration(lua_State* L);
 	static int lGetPeaceDuration(lua_State* L);
 
+	// Vox Deorum: gameplay deal entry points.
+	static int lGetScratchDeal(lua_State* L);
+	static int lGetCurrentDeals(lua_State* L);
+
 	static int lGetRenewDeal(lua_State* L);
 	static int lGetRenewDealGoldPerTurn(lua_State* L);
 	static int lGetRenewDealResourceCount(lua_State* L);

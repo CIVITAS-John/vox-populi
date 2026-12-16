@@ -4232,6 +4232,7 @@ void CvDeal::RemoveTechTrade(TechTypes eTech)
 /// Constructor
 CvGameDeals::CvGameDeals()
 	: m_iNextDealID(0)
+	, m_pScratchDeal(NULL)
 	, m_uiDealCounter(0)
 {
 	Init();
@@ -4240,6 +4241,8 @@ CvGameDeals::CvGameDeals()
 /// Destructor
 CvGameDeals::~CvGameDeals()
 {
+	ReleaseScratchDeal();
+
 	for(std::vector<std::pair<uint, CvDeal*> >::iterator it = m_Deals.begin();
 	        it != m_Deals.end(); ++it)
 	{
@@ -4253,6 +4256,9 @@ CvGameDeals::~CvGameDeals()
 /// Initialize
 void CvGameDeals::Init()
 {
+	// Vox Deorum: a new game or load starts with no gameplay scratch deal held.
+	ReleaseScratchDeal();
+
 	m_ProposedDeals.clear();
 	m_CurrentDeals.clear();
 	m_HistoricalDeals.clear();
@@ -5348,9 +5354,34 @@ void CvGameDeals::SetTempDeal(CvDeal* pDeal)
 	m_TempDeal = *pDeal;
 }
 
+// Vox Deorum: hand out the one gameplay scratch deal. A fresh deal starts clean, and a
+// nested acquisition returns NULL without touching the offer already in use.
+CvDeal* CvGameDeals::AcquireScratchDeal()
+{
+	if(m_pScratchDeal != NULL)
+		return NULL;
+
+	m_pScratchDeal = FNEW(CvDeal, c_eCiv5GameplayDLL, 0);
+	m_pScratchDeal->ClearItems();
+	return m_pScratchDeal;
+}
+
+// Vox Deorum: destroy the gameplay scratch deal. Its destructor invalidates any Lua handle.
+void CvGameDeals::ReleaseScratchDeal()
+{
+	if(m_pScratchDeal != NULL)
+	{
+		delete m_pScratchDeal;
+		m_pScratchDeal = NULL;
+	}
+}
+
 /// Update deals for the start of a new turn
 void CvGameDeals::DoTurn()
 {
+	// Vox Deorum: no gameplay scratch offer survives a turn boundary.
+	ReleaseScratchDeal();
+
 	DealList::iterator it;
 
 	if (!m_CurrentDeals.empty())

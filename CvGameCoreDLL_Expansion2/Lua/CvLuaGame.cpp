@@ -501,6 +501,9 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(GetDealDuration);
 	Method(GetRelationshipDuration);
 	Method(GetPeaceDuration);
+	// Vox Deorum: gameplay deal entry points.
+	Method(GetScratchDeal);
+	Method(GetCurrentDeals);
 
 	Method(GetRenewDeal);
 	Method(GetRenewDealGoldPerTurn);
@@ -2855,6 +2858,115 @@ int CvLuaGame::lGetPeaceDuration(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvGame::GetPeaceDuration);
 }
+//------------------------------------------------------------------------------
+// Vox Deorum: accept only an exact integer in the gameplay player ID range.
+static bool ReadPlayerIdArgument(lua_State* L, int idx, PlayerTypes& ePlayer)
+{
+	if(lua_type(L, idx) != LUA_TNUMBER)
+		return false;
+
+	const lua_Number value = lua_tonumber(L, idx);
+	// Positive comparison also rejects NaN before the integer cast.
+	if(!(value >= 0 && value < static_cast<lua_Number>(MAX_CIV_PLAYERS)))
+		return false;
+
+	const int iValue = static_cast<int>(value);
+	if(static_cast<lua_Number>(iValue) != value)
+		return false;
+
+	ePlayer = static_cast<PlayerTypes>(iValue);
+	return true;
+}
+
+//------------------------------------------------------------------------------
+// Deal Game.GetScratchDeal()
+// Vox Deorum: acquire the clean gameplay scratch deal, or return nil and a reason.
+int CvLuaGame::lGetScratchDeal(lua_State* L)
+{
+	CvDeal* pDeal = GC.getGame().GetGameDeals().AcquireScratchDeal();
+	if(pDeal == NULL)
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "scratch deal is already in use");
+		return 2;
+	}
+
+	luaEx_pushDeal(L, pDeal);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// table Game.GetCurrentDeals(playerID)
+// Vox Deorum: copy a player's current deals into plain Lua data.
+int CvLuaGame::lGetCurrentDeals(lua_State* L)
+{
+	PlayerTypes ePlayer = NO_PLAYER;
+	if(!ReadPlayerIdArgument(L, 1, ePlayer))
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "invalid player ID");
+		return 2;
+	}
+
+	const DealList& kDeals = GC.getGame().GetGameDeals().m_CurrentDeals;
+	unsigned int uiDealCount = 0;
+	for(DealList::const_iterator it = kDeals.begin(); it != kDeals.end(); ++it)
+	{
+		if(it->m_eFromPlayer == ePlayer || it->m_eToPlayer == ePlayer)
+			++uiDealCount;
+	}
+
+	lua_createtable(L, static_cast<int>(uiDealCount), 0);
+	const int tDeals = lua_gettop(L);
+	int iDealIndex = 1;
+	for(DealList::const_iterator it = kDeals.begin(); it != kDeals.end(); ++it)
+	{
+		const CvDeal& kDeal = *it;
+		if(kDeal.m_eFromPlayer != ePlayer && kDeal.m_eToPlayer != ePlayer)
+			continue;
+
+		lua_createtable(L, 0, 2);
+		const int tDeal = lua_gettop(L);
+
+		const PlayerTypes eOtherPlayer = kDeal.m_eFromPlayer == ePlayer ? kDeal.m_eToPlayer : kDeal.m_eFromPlayer;
+		lua_pushinteger(L, eOtherPlayer);
+		lua_setfield(L, tDeal, "otherPlayerID");
+
+		lua_createtable(L, static_cast<int>(kDeal.m_TradedItems.size()), 0);
+		const int tItems = lua_gettop(L);
+		int iItemIndex = 1;
+		for(TradedItemList::const_iterator item = kDeal.m_TradedItems.begin(); item != kDeal.m_TradedItems.end(); ++item)
+		{
+			lua_createtable(L, 0, 8);
+			const int tItem = lua_gettop(L);
+
+			lua_pushinteger(L, item->m_eItemType);
+			lua_setfield(L, tItem, "itemType");
+			lua_pushinteger(L, item->m_iDuration);
+			lua_setfield(L, tItem, "duration");
+			lua_pushinteger(L, item->m_iFinalTurn);
+			lua_setfield(L, tItem, "finalTurn");
+			lua_pushinteger(L, item->m_iData1);
+			lua_setfield(L, tItem, "data1");
+			lua_pushinteger(L, item->m_iData2);
+			lua_setfield(L, tItem, "data2");
+			lua_pushinteger(L, item->m_iData3);
+			lua_setfield(L, tItem, "data3");
+			lua_pushboolean(L, item->m_bFlag1);
+			lua_setfield(L, tItem, "flag1");
+			lua_pushinteger(L, item->m_eFromPlayer);
+			lua_setfield(L, tItem, "fromPlayerID");
+
+			lua_rawseti(L, tItems, iItemIndex++);
+		}
+		lua_setfield(L, tDeal, "items");
+
+		lua_rawseti(L, tDeals, iDealIndex++);
+	}
+
+	return 1;
+}
+
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetRenewDeal(lua_State* L)
 {
