@@ -782,6 +782,8 @@ public:
 	CvCity* GetClosestCityByPlots(  const CvPlot* pPlot, bool bMajorOnly=false );
 	int GetClosestCityDistanceInPlots(  const CvPlot* pPlot, PlayerTypes ePlayer );
 	CvCity* GetClosestCityByPlots(  const CvPlot* pPlot, PlayerTypes ePlayer );
+	// Is the closest-city map by plots waiting for a lazy rebuild?
+	bool VP64IsClosestCityPlotsMapDirty() const { return m_cityDistancePlots.IsDirty(); }
 
 	PlayerTypes GetClosestCityOwnerByPlots(  const CvPlot* pPlot, bool bMajorsOnly=false );
 
