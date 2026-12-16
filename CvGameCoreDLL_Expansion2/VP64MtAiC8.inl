@@ -11,7 +11,7 @@
 // multiplayer, one active-stream pointer for both kinds of block, test counters. The analysis against stock is in
 // c5-64bit-patch research/08-performance/mt-ai-c8.md.
 //
-// Why the bytes and the target writes are the stock ones (CvGameCoreUtils.h has the summary):
+// Why the bytes and the target writes are the stock ones (VP64MtAiC8.h has the summary):
 // - Stock writes every integer of a run with FDataStream::Write(const T&), which makes exactly one WriteIt of
 //   sizeof(T) bytes of the value, byte-swapped only when the stream wants the other byte order (CanWrite refuses that
 //   case). CvBufferedWriteStream::WriteIt flushes the buffer to the target when the next value does not fit whole, so

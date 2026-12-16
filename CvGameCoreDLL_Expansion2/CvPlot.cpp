@@ -14046,7 +14046,7 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 	}
 
 #if defined(VP64_MT_AI_C8)
-	// ticket 5640 (VP64SaveBlocks, CvGameCoreUtils.h): with the key on, the 16 bytes each team's values take in the save
+	// ticket 5640 (VP64SaveBlocks, VP64MtAiC8.h): with the key on, the 16 bytes each team's values take in the save
 	// (the eight 1-byte values as Write(char / unsigned char / bool) writes them, the two enums as ints) built in a
 	// row and given to the buffer as rows; otherwise the stock loop below
 	CvBufferedWriteStream* pRows = bSaving ? VP64SaveBlocks::ActiveFor(visitor.stream()) : NULL;

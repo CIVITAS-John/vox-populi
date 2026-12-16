@@ -201,7 +201,7 @@ protected:
 // VP64_MT_AI_C8 (c5-64bit-patch ticket 5640, item G22 of the "VP64 Multithreaded AI" port; adapted from OberjarlMagnus's
 // build v0.1.0-beta, MidnightSaveArrays): a run of plain integers is written into the save as one block, with the
 // same bytes and the same writes reaching the target stream as one write per element. The block is taken only while
-// a VP64SaveBlocks::Scope has made this stream the active one (CvGameCoreUtils.h), only for element types whose
+// a VP64SaveBlocks::Scope has made this stream the active one (VP64MtAiC8.h), only for element types whose
 // FDataStream::Write is a single WriteIt of the element's own bytes (bool, float, double, WCHAR and enums are left
 // to the element loop), and only when the stream wants the machine's byte order.
 namespace VP64SaveBlocks
