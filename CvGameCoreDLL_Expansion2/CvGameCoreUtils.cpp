@@ -100,6 +100,7 @@ void CvBufferedWriteStream::RaiseException(std::exception& kException) const
 	throw kException;
 }
 
+#if !defined(VP_OUT_OF_PROCESS)
 CvBufferedReadStream* CvBufferedReadStream::s_pActive = NULL;
 
 namespace
@@ -405,6 +406,8 @@ void CvBufferedReadStream::RaiseException(std::exception& kException) const
 	throw kException;
 }
 
+
+#endif // !VP_OUT_OF_PROCESS
 
 // Returns a shortened version of a source file path for display in assertion dialogs.
 // Removes everything before the repository folder: "Vox-Populi", or "Community-Patch-DLL" in clones made before the rename

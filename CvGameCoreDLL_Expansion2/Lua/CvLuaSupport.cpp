@@ -461,9 +461,128 @@ namespace LuaSupport {
 	void RunScript(lua_State* L, const char* script) { gDLL->GetScriptSystem()->LoadFile(L,script); }
 
 
+	namespace
+	{
+		struct DeferredHookArg
+		{
+			ICvEngineScriptSystemArgs1::ArgType eType;
+			int iValue;
+			float fValue;
+			bool bValue;
+			std::string strValue;
+			DeferredHookArg() : eType(ICvEngineScriptSystemArgs1::ARGTYPE_NONE), iValue(0), fValue(0.f), bValue(false) {}
+		};
+		struct DeferredHook
+		{
+			std::string strName;
+			std::vector<DeferredHookArg> vArgs;
+		};
+		// Vox Deorum: only the outer scope owns a queue. Other threads dispatch normally.
+		typedef std::vector<DeferredHook> DeferredHooks;
+		static __declspec(thread) DeferredHooks* s_pDeferredHooks = NULL;
+
+		// Copies a hook's arguments for later. Anything that cannot be read back
+		// exactly is not deferred: the hook then runs at once, as before.
+		bool DeferHook(const char* szName, ICvEngineScriptSystemArgs1* args)
+		{
+			if (!s_pDeferredHooks)
+				return false;
+			DeferredHook kHook;
+			kHook.strName = szName;
+			const unsigned int uiCount = args ? args->Count() : 0;
+			// The engine's argument indices may start at 0 or 1; detect which.
+			const unsigned int uiFirst = (uiCount > 0 && args->GetType(0) == ICvEngineScriptSystemArgs1::ARGTYPE_NONE) ? 1 : 0;
+			for (unsigned int i = 0; i < uiCount; ++i)
+			{
+				DeferredHookArg kArg;
+				kArg.eType = args->GetType(uiFirst + i);
+				bool bRead = true;
+				switch (kArg.eType)
+				{
+				case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
+					bRead = args->GetBool(uiFirst + i, kArg.bValue);
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
+					bRead = args->GetInt(uiFirst + i, kArg.iValue);
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
+					bRead = args->GetFloat(uiFirst + i, kArg.fValue);
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
+				{
+					char* szValue = NULL;
+					bRead = args->GetString(uiFirst + i, szValue) && szValue;
+					if (bRead)
+						kArg.strValue = szValue;
+					break;
+				}
+				default:
+					bRead = false;
+				}
+				if (!bRead)
+				{
+					return false;
+				}
+				kHook.vArgs.push_back(kArg);
+			}
+			s_pDeferredHooks->push_back(kHook);
+			return true;
+		}
+	}
+
+	DeferredHookScope::DeferredHookScope() : m_bActive(!s_pDeferredHooks)
+	{
+		if (m_bActive)
+			s_pDeferredHooks = new DeferredHooks;
+	}
+
+	DeferredHookScope::~DeferredHookScope()
+	{
+		Flush();
+	}
+
+	void DeferredHookScope::Flush()
+	{
+		if (!m_bActive)
+			return;
+		m_bActive = false;
+		DeferredHooks vHooks;
+		vHooks.swap(*s_pDeferredHooks);
+		delete s_pDeferredHooks;
+		s_pDeferredHooks = NULL;
+		ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+		if (!pkScriptSystem)
+			return;
+		for (size_t iHook = 0; iHook < vHooks.size(); ++iHook)
+		{
+			const DeferredHook& kHook = vHooks[iHook];
+			CvLuaArgsHandle args;
+			for (size_t i = 0; i < kHook.vArgs.size(); ++i)
+			{
+				const DeferredHookArg& kArg = kHook.vArgs[i];
+				switch (kArg.eType)
+				{
+				case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL: args->Push(kArg.bValue); break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_INT: args->Push(kArg.iValue); break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT: args->Push(kArg.fValue); break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_STRING: args->Push(kArg.strValue.c_str(), kArg.strValue.size()); break;
+				default: args->PushNULL(); break;
+				}
+			}
+			bool bResult = false;
+			LuaSupport::CallHook(pkScriptSystem, kHook.strName.c_str(), args.get(), bResult);
+		}
+	}
+
 	//------------------------------------------------------------------------------
 	bool CallHook(ICvEngineScriptSystem1* pkScriptSystem, const char* szName, ICvEngineScriptSystemArgs1* args, bool& value)
 	{
+		// Vox Deorum: bridge callbacks can also release the lock. Forward once on flush.
+		if ((!MOD_API_DISABLE_LUA_HOOKS || MOD_IPC_CHANNEL) && DeferHook(szName, args))
+			return false;
+
 		// Vox Deorum: Forward the event to the Bridge Service (non-blocking)
 		// This happens before the Lua hook to ensure we capture all events
 		if (MOD_IPC_CHANNEL) {

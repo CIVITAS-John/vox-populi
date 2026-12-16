@@ -69,7 +69,10 @@ namespace CvLuaGameInfo {
 		ScriptingApiCollection::Object& map = coll->addGamecoreUtility("GameInfoTypes");
 
 		const CvGlobals::InfosMap& kInfosMap = GC.GetInfoTypes();
-		for(CvGlobals::InfosMap::const_iterator it = kInfosMap.begin(); it != kInfosMap.end(); ++it)
+		// Insert in type name order, not in hash map order, so the table is built the same way by every build
+		std::vector< std::pair<std::string, int> > vTypes(kInfosMap.begin(), kInfosMap.end());
+		std::sort(vTypes.begin(), vTypes.end());
+		for(std::vector< std::pair<std::string, int> >::const_iterator it = vTypes.begin(); it != vTypes.end(); ++it)
 		{
 			map.namedValue(it->first.c_str(),(int)(it->second));
 		}

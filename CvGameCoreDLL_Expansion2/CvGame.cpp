@@ -1163,6 +1163,9 @@ void CvGame::DoGameStarted()
 //	--------------------------------------------------------------------------------
 void CvGame::uninit()
 {
+#if defined(VP64_HIDDEN_EMBARK)
+	VP64HiddenEmbark::Clear();
+#endif
 	if (MOD_IPC_CHANNEL) {
 		// Shutdown ConnectionService for Bridge communication
 		CvConnectionService::GetInstance().Shutdown();

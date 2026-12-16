@@ -56,3 +56,7 @@ BOOL APIENTRY DllMain(HANDLE hModule,
 
 	return TRUE;	// success
 }
+
+#if defined(VP64_RENDER_EVENTS)
+#include "VP64RenderEvents.inl"
+#endif

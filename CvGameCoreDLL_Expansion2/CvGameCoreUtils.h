@@ -70,6 +70,16 @@ private:
 	unsigned int m_uiUsed;
 };
 
+#if defined(VP_OUT_OF_PROCESS)
+// Vox Deorum: the server receives a stream from its host, without the EXE's zlib objects.
+class CvBufferedReadStream
+{
+public:
+	static FDataStream& Begin(FDataStream& kSource) { return kSource; }
+	static FDataStream& Get(FDataStream& kSource) { return kSource; }
+	static void End() {}
+};
+#else
 // The game loads through a stream that decompresses every read it is given on its own, and the game core
 // reads one field at a time. CvBufferedReadStream reads the stream in larger blocks. One reader serves the
 // whole load: the game's load passes the stream only to the game core (game, map, teams, players, then the
@@ -125,6 +135,7 @@ private:
 
 	static CvBufferedReadStream* s_pActive;
 };
+#endif
 
 #ifdef WIN32
 // Runtime opt-outs via marker files (crashlogs\nodumps.please and

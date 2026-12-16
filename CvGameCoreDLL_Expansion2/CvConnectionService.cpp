@@ -95,6 +95,15 @@ static bool PushPrivateFunction(lua_State* L, const char* tableKey, const char* 
 	return true;
 }
 
+// Invalidate any active trade search before another thread can change the map.
+static void ReleaseBridgeGameCoreLock()
+{
+#if defined(VP64_SPEED_TRADE)
+	VP64Trade::LockYield();
+#endif
+	gDLL->ReleaseGameCoreLock();
+}
+
 // Singleton instance getter
 CvConnectionService& CvConnectionService::GetInstance()
 {
@@ -646,7 +655,7 @@ static SOCKET OpenTcpListener(int iPort, int& iError)
 	kAddress.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
 	u_long ulNonBlocking = 1;
-	if (bind(kListener, (const sockaddr*)&kAddress, sizeof(kAddress)) == SOCKET_ERROR
+	if (::bind(kListener, (const sockaddr*)&kAddress, sizeof(kAddress)) == SOCKET_ERROR
 		|| listen(kListener, 4) == SOCKET_ERROR
 		|| ioctlsocket(kListener, FIONBIO, &ulNonBlocking) == SOCKET_ERROR)
 	{
@@ -1628,7 +1637,7 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 			bool bHadLock = gDLL->HasGameCoreLock();
 			if (bHadLock)
 			{
-				gDLL->ReleaseGameCoreLock();
+				ReleaseBridgeGameCoreLock();
 			}
 
 			int result = lua_gc(m_pLuaState, LUA_GCCOUNT, 0);
@@ -1908,7 +1917,7 @@ void CvConnectionService::HandleLuaExecute(const char* script, const char* id)
 	bool bHadLock = gDLL->HasGameCoreLock();
 	if (bHadLock)
 	{
-		gDLL->ReleaseGameCoreLock();
+		ReleaseBridgeGameCoreLock();
 	}
 
 	// Vox Deorum: Anything already on this state belongs to a caller further out, not to
@@ -1972,7 +1981,7 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 	bool bHadLock = gDLL->HasGameCoreLock();
 	if (bHadLock)
 	{
-		gDLL->ReleaseGameCoreLock();
+		ReleaseBridgeGameCoreLock();
 	}
 	
 	// Vox Deorum: Record the frame as it stands before we push anything. This state can
@@ -2948,7 +2957,7 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 			bool bHadLock = gDLL->HasGameCoreLock();
 			if (bHadLock)
 			{
-				gDLL->ReleaseGameCoreLock();
+				ReleaseBridgeGameCoreLock();
 			}
 
 			// Push the function from our private registry table, skipping post-processing
@@ -3032,7 +3041,7 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 				bool bHadLock = gDLL->HasGameCoreLock();
 				if (bHadLock)
 				{
-					gDLL->ReleaseGameCoreLock();
+					ReleaseBridgeGameCoreLock();
 				}
 				Sleep(20);
 				if (bHadLock)
@@ -3254,7 +3263,7 @@ void CvConnectionService::SerializeEventSequence()
 	bool bHadLock = gDLL->HasGameCoreLock();
 	if (bHadLock)
 	{
-		gDLL->ReleaseGameCoreLock();
+		ReleaseBridgeGameCoreLock();
 	}
 
 	// Execute the script
@@ -3307,7 +3316,7 @@ bool CvConnectionService::TryReadGameUuid(std::string& uuidText)
 	bool bHadLock = gDLL->HasGameCoreLock();
 	if (bHadLock)
 	{
-		gDLL->ReleaseGameCoreLock();
+		ReleaseBridgeGameCoreLock();
 	}
 
 	int result = luaL_dostring(m_pLuaState, script);
@@ -3363,7 +3372,7 @@ void CvConnectionService::DeserializeEventSequence()
 	bool bHadLock = gDLL->HasGameCoreLock();
 	if (bHadLock)
 	{
-		gDLL->ReleaseGameCoreLock();
+		ReleaseBridgeGameCoreLock();
 	}
 
 	// Execute the script
@@ -3451,7 +3460,7 @@ void CvConnectionService::HandleExternalCallCallback(const ExternalCallResult& r
 		bool bHadLock = gDLL->HasGameCoreLock();
 		if (bHadLock)
 		{
-			gDLL->ReleaseGameCoreLock();
+			ReleaseBridgeGameCoreLock();
 		}
 
 		// Get the callback function from our private registry table

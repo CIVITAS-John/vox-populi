@@ -270,6 +270,9 @@ typedef wchar_t          wchar;
 #if defined(VP64_SPEED_DANGER)
 #include "VP64SpeedDanger.h"
 #endif
+#if defined(VP64_HIDDEN_EMBARK)
+#include "VP64HiddenEmbark.h"
+#endif
 #if defined(_WIN64) && (defined(VP64_SPEED_TRADE) || defined(VP64_SPEED_TRADE_TR7) || defined(VP64_SPEED_TRADE_TR8))
 #include "VP64SpeedTrade.h"
 #endif

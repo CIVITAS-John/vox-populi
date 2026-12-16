@@ -1,4 +1,8 @@
 #include "CvGameCoreDLLPCH.h"
+
+// Out of process (VP_OUT_OF_PROCESS) no Civ V EXE hosts the DLL: there is nothing to detect or hook, so this
+// file compiles to nothing and Exe::* answers as for an unknown EXE (CvExe.cpp).
+#if !defined(VP_OUT_OF_PROCESS)
 #include "CvExeApi.h"
 #include "CvExeSymbols.h"
 #include "LintFree.h"
@@ -542,3 +546,4 @@ bool ExeApi::CvZLibStream_HashUpdate(void* pContext, const void* pData,
 
 	return true;
 }
+#endif // !VP_OUT_OF_PROCESS
