@@ -22033,6 +22033,10 @@ void CvUnit::updateConditionalPromotions()
 		bool bNowActive = arePromotionConditionsFulfilled(ePromotion);
 		if (isPromotionActive(ePromotion) != bNowActive)
 		{
+#if defined(VP64_SPEED_DANGER)
+			// Conditional promotions bypass setHasPromotion and can change movement without changing maxMoves.
+			VP64Danger::PlotScope kVP64DangerScope(plot());
+#endif
 			setPromotionActive(ePromotion, bNowActive);
 			// for promotions that give additional movement
 			restoreFullMoves();
