@@ -19,9 +19,9 @@ class FDataStream;
 // The key: [Performance] SaveWriteBlocks of VP64Options.ini (ticket 5645 points the reader there); until then the
 // environment variable VP64_SAVE_WRITE_BLOCKS, read once per process (1 or on = on; unset or anything else = off).
 // The Scope opens only with the key on and outside multiplayer; otherwise every write is the stock one.
-// Tests: VP64_MT_AI_C8_DIR = a folder; at DLL unload VP64MtAiC8-<pid>.txt is written there (the key, the blocks and
-// rows taken, the writes the buffers passed to their targets with a hash of their sizes, the time in the scoped
-// sections).
+// Tests: VP64_MT_AI_C8_DIR = a folder; VP64MtAiC8-<pid>.txt is rewritten there after every save section and at DLL
+// unload (the key, the blocks and rows taken, the writes the buffers passed to their targets with a hash of their
+// sizes, the time in the scoped sections).
 namespace VP64SaveBlocks
 {
 	enum { PLOT_TEAM_ROW_BYTES = 16 };
@@ -47,6 +47,8 @@ namespace VP64SaveBlocks
 	// test counters
 	void CountTargetWrite(unsigned int uiBytes);
 	void CountRows(unsigned int uiWhole, unsigned int uiSplit);
+	// writes the counters file now when VP64_MT_AI_C8_DIR is set (after every save section)
+	void ReportNow();
 }
 
 #endif

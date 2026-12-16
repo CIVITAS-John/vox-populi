@@ -43,6 +43,10 @@ CvBufferedWriteStream::~CvBufferedWriteStream()
 {
 	// Callers flush at the end of the section; bytes left here belong to a save that failed part way.
 	SAFE_DELETE_ARRAY(m_pBuffer);
+#if defined(VP64_MT_AI_C8)
+	VP64SaveBlocks::ReportNow();	// test counters only (VP64_MT_AI_C8_DIR); nothing without it
+#endif
+#line 46
 }
 
 unsigned int CvBufferedWriteStream::WriteIt(unsigned int byteCount, const void* buffer)

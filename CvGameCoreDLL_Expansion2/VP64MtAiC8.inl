@@ -99,9 +99,10 @@ namespace VP64SaveBlocks
 		s_kCounters.llPlotsRows++;
 	}
 
-	struct Report
+	// the counters file, rewritten after every save section (CvBufferedWriteStream's destructor) and at unload: the
+	// server ends with TerminateProcess, so an unload write alone never runs there (found by 5636, 2026-12-16)
+	void ReportNow()
 	{
-		~Report()
 		{
 			const char* szDir = ReportDir();
 			if (!szDir)
@@ -121,6 +122,11 @@ namespace VP64SaveBlocks
 			fprintf(pFile, "scope_seconds %.6f\n", f.QuadPart ? double(s_kCounters.llScopeTicks) / double(f.QuadPart) : 0.0);
 			fclose(pFile);
 		}
+	}
+
+	struct Report
+	{
+		~Report() { ReportNow(); }
 	};
 	static Report s_kReport;
 
