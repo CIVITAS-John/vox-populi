@@ -6888,10 +6888,43 @@ CvTacticalPlot::eTactPlotDomain DomainForUnit(const CvUnit* pUnit)
 	}
 }
 
+size_t CDangerCache::Probe(const DefendKey& key) const
+{
+	DefendKeyHash hash;
+	size_t iMask = slots.size() - 1;
+	size_t i = hash(key) & iMask;
+
+	//a stale slot is empty in the current generation, so the probe stops there
+	while (slots[i].iGeneration == iGeneration && !(slots[i].key == key))
+		i = (i + 1) & iMask;
+
+	return i;
+}
+
+void CDangerCache::Resize(size_t iNewSize)
+{
+	std::vector<Slot> oldSlots(iNewSize);
+	oldSlots.swap(slots);
+
+	for (size_t i = 0; i < oldSlots.size(); ++i)
+	{
+		if (oldSlots[i].iGeneration == iGeneration)
+			slots[Probe(oldSlots[i].key)] = oldSlots[i];
+	}
+}
+
 void CDangerCache::clear()
 {
-	dangerStats.clear();
-	attackDamage.clear();
+	//older generations become stale; only a wrap needs to visit the slots
+	++iGeneration;
+	if (iGeneration == 0)
+	{
+		for (size_t i = 0; i < slots.size(); ++i)
+			slots[i].iGeneration = 0;
+		attackDamage.clear();
+		iGeneration = 1;
+	}
+	iSize = 0;
 }
 
 // During a tactical search the board is fixed, so the attacker and target plot determine
@@ -6905,7 +6938,7 @@ int CDangerCache::getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttack
 	const unsigned int hash = pAttacker->GetID() * 2654435761u + pDefender->GetID() * 2246822519u
 		+ pPlot->GetPlotIndex() * 3266489917u + iAttackerDamage * 668265263u + iDefenderDamage * 374761393u;
 	DamageEntry& entry = attackDamage[hash >> (32 - bits)];
-	if (entry.pAttacker == pAttacker && entry.pDefender == pDefender && entry.pPlot == pPlot
+	if (entry.iGeneration == iGeneration && entry.pAttacker == pAttacker && entry.pDefender == pDefender && entry.pPlot == pPlot
 		&& entry.iAttackerDamage == iAttackerDamage && entry.iDefenderDamage == iDefenderDamage)
 	{
 		iReceived = entry.iReceived;
@@ -6913,7 +6946,7 @@ int CDangerCache::getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttack
 	}
 
 	const int iDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pDefender, pAttacker, pPlot, pFrom, iReceived, false, iAttackerDamage, iDefenderDamage, true);
-	DamageEntry fresh = { pAttacker, pDefender, pPlot, iAttackerDamage, iDefenderDamage, iDealt, iReceived };
+	DamageEntry fresh = { pAttacker, pDefender, pPlot, iAttackerDamage, iDefenderDamage, iDealt, iReceived, iGeneration };
 	entry = fresh;
 	return iDealt;
 }
@@ -6926,7 +6959,27 @@ void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDama
 	key.iPrevDamage = iPrevDamage;
 	key.iDamageHash = unitDamageDealt.GetHash();
 
-	dangerStats[key] = iDanger;
+	if (slots.empty())
+		Resize(64);
+
+	size_t i = Probe(key);
+	if (slots[i].iGeneration == iGeneration)
+	{
+		slots[i].iDanger = iDanger;
+		return;
+	}
+
+	//grow before the new entry reaches 75% load
+	if (iSize + 1 >= slots.size() - slots.size() / 4)
+	{
+		Resize(slots.size() * 2);
+		i = Probe(key);
+	}
+
+	slots[i].key = key;
+	slots[i].iDanger = iDanger;
+	slots[i].iGeneration = iGeneration;
+	++iSize;
 }
 
 bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int& iDanger) const
@@ -6937,14 +6990,15 @@ bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamag
 	key.iPrevDamage = iPrevDamage;
 	key.iDamageHash = unitDamageDealt.GetHash();
 
-	std::tr1::unordered_map<DefendKey, int, DefendKeyHash>::const_iterator it =
-		dangerStats.find(key);
-
-	if (it != dangerStats.end())
+	if (!slots.empty())
 	{
-		iDanger = it->second;
-		gDangerCacheHit++;
-		return true;
+		size_t i = Probe(key);
+		if (slots[i].iGeneration == iGeneration)
+		{
+			iDanger = slots[i].iDanger;
+			gDangerCacheHit++;
+			return true;
+		}
 	}
 
 	iDanger = 0;
