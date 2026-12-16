@@ -5765,16 +5765,25 @@ void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* 
 
 	//same result as GC.GetStepFinder().GetPlotsInReach(pTargetPlot, data), see GetPlotsInReachSimple
 	ReachablePlots eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
-	for (ReachablePlots::const_iterator it = eReachablePlots.begin(); it != eReachablePlots.end(); ++it)
-		gDistanceToTargetPlots[it->iPlotIndex].first = it->iPathLength;
+	// Fill both domains backwards so the first record wins, as in ReachablePlots::find.
+	for (ReachablePlots::const_iterator it = eReachablePlots.end(); it != eReachablePlots.begin(); )
+	{
+		--it;
+		if ((size_t)it->iPlotIndex < gDistanceToTargetPlots.size())
+			gDistanceToTargetPlots[it->iPlotIndex].first = it->iPathLength;
+	}
 
 	data.ePath = PT_NAVAL_UNIT_SIMPLE;
 	if (!GET_TEAM(GET_PLAYER(ePlayer).getTeam()).CanBuildOceanCrossingUnit())
 		data.iFlags |= CvUnit::MOVEFLAG_NO_OCEAN;
 
 	eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
-	for (ReachablePlots::const_iterator it = eReachablePlots.begin(); it != eReachablePlots.end(); ++it)
-		gDistanceToTargetPlots[it->iPlotIndex].second = it->iPathLength;
+	for (ReachablePlots::const_iterator it = eReachablePlots.end(); it != eReachablePlots.begin(); )
+	{
+		--it;
+		if ((size_t)it->iPlotIndex < gDistanceToTargetPlots.size())
+			gDistanceToTargetPlots[it->iPlotIndex].second = it->iPathLength;
+	}
 	gTargetPlot = pTargetPlot;
 }
 
