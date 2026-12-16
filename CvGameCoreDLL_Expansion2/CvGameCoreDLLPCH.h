@@ -20,6 +20,7 @@
 #ifndef _WIN64
 #define VP64_SPEED_DANGER
 #define VP64_SPEED_DANGER_DG7
+#define VP64_SPEED_P3
 #define VP64_SPEED_P5
 #define VP64_SPEED_P6
 #define VP64_SPEED_P14
@@ -28,6 +29,7 @@
 #if defined(VPDEBUG)
 #define VP64_SPEED_DANGER_VERIFY
 #define VP64_SPEED_DANGER_DG7_VERIFY
+#define VP64_SPEED_P3_VERIFY
 #define VP64_SPEED_P5_VERIFY
 #define VP64_SPEED_P6_VERIFY
 #define VP64_SPEED_P14_VERIFY
@@ -262,6 +264,10 @@ typedef wchar_t          wchar;
 #if defined(VP64_SPEED_DANGER)
 #include "VP64SpeedDanger.h"
 #endif
+#if defined(_WIN64) && (defined(VP64_SPEED_TRADE) || defined(VP64_SPEED_TRADE_TR7) || defined(VP64_SPEED_TRADE_TR8))
+#include "VP64SpeedTrade.h"
+#endif
+#line 260
 
 using namespace fastdelegate;
 

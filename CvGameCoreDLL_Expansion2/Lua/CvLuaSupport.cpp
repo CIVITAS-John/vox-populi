@@ -475,6 +475,10 @@ namespace LuaSupport {
 
 		// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
 		bool bHadLock = gDLL->HasGameCoreLock();
+#if defined(VP64_SPEED_TRADE)
+		if (bHadLock)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
+#endif
 		if(bHadLock)
 			gDLL->ReleaseGameCoreLock();
 		bool bResult = pkScriptSystem->CallHook(szName, args, value);
@@ -491,6 +495,10 @@ namespace LuaSupport {
 
 		// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
 		bool bHadLock = gDLL->HasGameCoreLock();
+#if defined(VP64_SPEED_TRADE)
+		if (bHadLock)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
+#endif
 		if(bHadLock)
 			gDLL->ReleaseGameCoreLock();
 		bool bResult = pkScriptSystem->CallTestAll(szName, args, value);
@@ -507,6 +515,10 @@ namespace LuaSupport {
 
 		// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
 		bool bHadLock = gDLL->HasGameCoreLock();
+#if defined(VP64_SPEED_TRADE)
+		if (bHadLock)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
+#endif
 		if(bHadLock)
 			gDLL->ReleaseGameCoreLock();
 		bool bResult = pkScriptSystem->CallTestAny(szName, args, value);
@@ -523,6 +535,10 @@ namespace LuaSupport {
 
 		// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
 		bool bHadLock = gDLL->HasGameCoreLock();
+#if defined(VP64_SPEED_TRADE)
+		if (bHadLock)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
+#endif
 		if(bHadLock)
 			gDLL->ReleaseGameCoreLock();
 		bool bResult = pkScriptSystem->CallAccumulator(szName, args, value);
@@ -539,6 +555,10 @@ namespace LuaSupport {
 
 		// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
 		bool bHadLock = gDLL->HasGameCoreLock();
+#if defined(VP64_SPEED_TRADE)
+		if (bHadLock)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
+#endif
 		if(bHadLock)
 			gDLL->ReleaseGameCoreLock();
 		bool bResult = pkScriptSystem->CallAccumulator(szName, args, value);

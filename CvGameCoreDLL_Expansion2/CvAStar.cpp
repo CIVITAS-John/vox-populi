@@ -26,17 +26,22 @@
 #include "CvUnitMovement.h"
 #include <numeric>
 #include "LintFree.h"
+#if defined(VP64_SPEED_TRADE)
+// the trade package (ticket 4808): see VP64SpeedTrade.inl, included at the end of this file
+static inline void VP64TradeTouch(const CvPlot* pPlot);
+static int VP64TradeLookup(const CvPlot* pStart, const SPathFinderUserData& d, const SPathFinderUserData& cur, map<int, SPath>& out);
+static void VP64TradeStore(int iState, const map<int, SPath>& result, const SPathFinderUserData& cur);
+#endif
+#line 29
 #if defined(VP64_SPEED_P5)
 #if defined(VP64_SPEED_P5_VERIFY) || defined(VP64_SPEED_P5_SPOIL) || defined(VP64_SPEED_P5_SPOIL_EVERY)
 #include "VP64SpeedVerify.h"
 #endif
-// the P5 package (ticket 5322, VP64SpeedP5.h): the memo wrappers of the army and build-route callbacks, defined at the
-// end of this file
+// the P5 package (ticket 5322, VP64SpeedP5.h): the army callback wrappers are defined at the end of this file
 static int VP64P5ArmyStepCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar* finder);
 static int VP64P5ArmyStepValidLand(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
 static int VP64P5ArmyStepValidWater(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
 static int VP64P5ArmyStepValidMixed(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
-static int VP64P5BuildRouteCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar* finder);
 static bool VP64P5PF4Skip(const CvAStar* finder, const CvAStarNode* node, const CvAStarNode* check);
 #endif
 #line 29
@@ -53,7 +58,7 @@ int VP64P6CostsForMove(const CvUnit* pUnit, VP64P6::MoveKeep& k, const CvPlot* p
 #endif
 #include "CvDangerPlots.h"
 // verify build only, for the check P6.PF6g: could a GetDanger call for this player's unit rebuild the danger plots now
-// (CvPlayer::UpdateDangerPlotsIfDirty: dirty and on the game-core thread)? CvPlayer::m_pDangerPlots is private and
+// (CvPlayer::UpdateDangerPlotsIfDirty: dirty during a game-core update)? CvPlayer::m_pDangerPlots is private and
 // CvPlayer.h is outside this package's files; an explicit instantiation may name a private member (C++ [temp.explicit]),
 // so the friend function below returns the member pointer. Read only; nothing is written.
 namespace VP64P6Verify
@@ -66,7 +71,7 @@ namespace VP64P6Verify
 		if (ePlayer < 0 || ePlayer >= MAX_PLAYERS)
 			return false;
 		const CvDangerPlots* pDanger = GET_PLAYER(ePlayer).*Get(DangerTag());
-		return pDanger && pDanger->IsDirty() && gDLL->IsGameCoreThread();
+		return pDanger && pDanger->IsDirty() && CvGame::IsGameCoreUpdate();
 	}
 }
 #endif
@@ -407,12 +412,89 @@ int CvAStar::udFunc(CvAStarConst2Func func, const CvAStarNode* param1, const CvA
 }
 
 //	--------------------------------------------------------------------------------
+// Per-search memo of the build route callbacks (PT_BUILD_ROUTE, PT_BUILD_ROUTE_MIXED).
+// BuildRouteCost and BuildRouteValid are called once per edge, and the river extra children of a route search hand each
+// fresh-water node every plot of each river it touches, so the same plot is evaluated many times in one search. Within
+// one search, BuildRouteCost depends only on the plot and the search's user data, and so does BuildRouteValid except for
+// IsPlotSafeForRoute of the parent plot (itself a function of that plot and the search's player). The memo keeps these
+// per plot, tagged with the stamp of the search that computed them. A search takes a new stamp when it starts and when it
+// resumes after a nested route search, and CvCityConnections::Update (the one routine reachable from the callbacks that
+// changes their inputs, through the lazy refresh in GetDirectConnectionsFromCity) gives the open search a new stamp too.
+// Nothing is kept across searches, and the callbacks return the same values in the same order.
+struct CvRouteSearchMemo
+{
+	CvRouteSearchMemo() : iStamp(0), iCounter(0) {}
+
+	void Resize(int iNumPlots)
+	{
+		if (aCostStamp.size() == (size_t)iNumPlots)
+			return;
+		aCostStamp.assign(iNumPlots, 0);
+		aValidStamp.assign(iNumPlots, 0);
+		aSafeStamp.assign(iNumPlots, 0);
+		aCost.assign(iNumPlots, 0);
+		aValid.assign(iNumPlots, 0);
+		aSafe.assign(iNumPlots, 0);
+	}
+	unsigned int NextStamp()
+	{
+		if (++iCounter == 0)
+		{
+			//wrapped: no old entry may match a new stamp
+			std::fill(aCostStamp.begin(), aCostStamp.end(), 0u);
+			std::fill(aValidStamp.begin(), aValidStamp.end(), 0u);
+			std::fill(aSafeStamp.begin(), aSafeStamp.end(), 0u);
+			iCounter = 1;
+		}
+		return iCounter;
+	}
+
+	unsigned int iStamp; //stamp of the open route search, 0 = none
+	unsigned int iCounter;
+	vector<unsigned int> aCostStamp, aValidStamp, aSafeStamp;
+	vector<int> aCost;
+	vector<unsigned char> aValid; //0 = invalid, 1 = valid, 2 = valid exactly if the parent plot is safe for a route
+	vector<unsigned char> aSafe;
+};
+static CvRouteSearchMemo gRouteSearchMemo;
+
+// Gives a route search its own memo stamp for its lifetime; the search it interrupted (if any) resumes with a new stamp.
+class CvRouteSearchMemoScope
+{
+public:
+	explicit CvRouteSearchMemoScope(bool bRouteSearch) : m_bActive(bRouteSearch), m_iPrevStamp(gRouteSearchMemo.iStamp)
+	{
+		if (!m_bActive)
+			return;
+		gRouteSearchMemo.Resize(GC.getMap().numPlots());
+		gRouteSearchMemo.iStamp = gRouteSearchMemo.NextStamp();
+	}
+	~CvRouteSearchMemoScope()
+	{
+		if (m_bActive)
+			gRouteSearchMemo.iStamp = (m_iPrevStamp != 0) ? gRouteSearchMemo.NextStamp() : 0;
+	}
+private:
+	bool m_bActive;
+	unsigned int m_iPrevStamp;
+};
+
+// Drops the memo entries of an open route search (see CvRouteSearchMemo)
+void InvalidateRouteSearchMemo()
+{
+	if (gRouteSearchMemo.iStamp != 0)
+		gRouteSearchMemo.iStamp = gRouteSearchMemo.NextStamp();
+}
+
+//	--------------------------------------------------------------------------------
 // Generates a path from iXstart,iYstart to iXdest,iYdest
 // private method - not threadsafe!
 bool CvAStar::FindPathWithCurrentConfiguration(int iXstart, int iYstart, int iXdest, int iYdest)
 {
 	if (!IsInitialized(iXstart, iYstart, iXdest, iYdest))
 		return false;
+
+	CvRouteSearchMemoScope routeMemoScope(m_sData.ePath == PT_BUILD_ROUTE || m_sData.ePath == PT_BUILD_ROUTE_MIXED);
 
 	//this is the version number for the node cache
 	m_iCurrentGenerationID++;
@@ -3162,7 +3244,15 @@ static void AddCityConnectionRiverConnections(CvPlot* pPlot, const CvAStar* find
 		if (!pRiver)
 			continue;
 
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 2347
 		std::vector<CvPlot*> pRiverPlots = pRiver->GetPlots();
+#else
+		// VP64 (ticket 5181): read the river's own list (CvRiver::GetPlots returns a reference in this build); nothing
+		// in the loop changes it
+		const std::vector<CvPlot*>& pRiverPlots = pRiver->GetPlots();
+#endif
+#line 2348
 		for (std::vector<CvPlot*>::const_iterator it = pRiverPlots.begin(); it != pRiverPlots.end(); ++it)
 		{
 			CvPlot* pRiverPlot = *it;
@@ -3706,8 +3796,8 @@ static int BuildRouteVillageBonus(CvPlot* pPlot, RouteTypes eRouteType, CvBuilde
 }
 
 //	--------------------------------------------------------------------------------
-/// Build route cost
-int BuildRouteCost(const CvAStarNode* /*parent*/, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar*)
+/// Build route cost of a plot, without the per-search memo
+static int BuildRouteCostUncached(const CvAStarNode* node, const SPathFinderUserData& data)
 {
 	CvPlot* pPlot = GC.getMap().plotUnchecked(node->m_iX, node->m_iY);
 	CvPlayer* pPlayer = &GET_PLAYER(data.ePlayer);
@@ -3798,12 +3888,73 @@ int BuildRouteCost(const CvAStarNode* /*parent*/, const CvAStarNode* node, const
 }
 
 //	--------------------------------------------------------------------------------
-/// Build Route path finder - check validity of a coordinate
-int BuildRouteValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar*)
+/// Build route cost (memoized per search, see CvRouteSearchMemo)
+int BuildRouteCost(const CvAStarNode* /*parent*/, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar*)
 {
-	if(parent == NULL || data.ePlayer == NO_PLAYER)
-		return TRUE;
+	CvRouteSearchMemo& memo = gRouteSearchMemo;
+	if (memo.iStamp == 0)
+		return BuildRouteCostUncached(node, data);
 
+	const size_t iIndex = (size_t)GC.getMap().plotNum(node->m_iX, node->m_iY);
+	if (iIndex >= memo.aCostStamp.size())
+		return BuildRouteCostUncached(node, data);
+
+	if (memo.aCostStamp[iIndex] == memo.iStamp)
+	{
+#if defined(VP64_SPEED_P5_VERIFY)
+		// Vox Deorum: verify a hit against the uncached callback, not another memo.
+		const int iFast = memo.aCost[iIndex];
+		const int iOrig = BuildRouteCostUncached(node, data);
+		VP64_SPEED_CHECK_K("ROUTE_COST", "BuildRouteCost", iFast, iOrig, node->m_iX, node->m_iY, (int)data.eRoute, (int)data.eRoutePurpose);
+		return iOrig;
+#else
+		return memo.aCost[iIndex];
+#endif
+	}
+
+	//keep the value only if the memo was not invalidated while computing it
+	const unsigned int iStamp = memo.iStamp;
+	int iCost = BuildRouteCostUncached(node, data);
+	if (memo.iStamp == iStamp)
+	{
+		memo.aCost[iIndex] = iCost;
+		memo.aCostStamp[iIndex] = iStamp;
+	}
+	return iCost;
+}
+
+/// IsPlotSafeForRoute(plot, true) of the search's player (memoized during a route search)
+static bool IsPlotSafeForRouteMemo(const CvPlayer& kPlayer, int iX, int iY)
+{
+	CvRouteSearchMemo& memo = gRouteSearchMemo;
+	const unsigned int iStamp = memo.iStamp;
+	const size_t iIndex = (size_t)GC.getMap().plotNum(iX, iY);
+	const bool bUseMemo = (iStamp != 0 && iIndex < memo.aSafeStamp.size());
+	if (bUseMemo && memo.aSafeStamp[iIndex] == iStamp)
+	{
+#if defined(VP64_SPEED_P5_VERIFY)
+		// Vox Deorum: verify the parent's safety independently of the child plot.
+		const bool bOrig = kPlayer.IsPlotSafeForRoute(GC.getMap().plotUnchecked(iX, iY), true);
+		VP64_SPEED_CHECK_K("ROUTE_SAFE", "IsPlotSafeForRoute", memo.aSafe[iIndex] != 0, bOrig, iX, iY, kPlayer.GetID(), 0);
+		return bOrig;
+#else
+		return memo.aSafe[iIndex] != 0;
+#endif
+	}
+
+	bool bSafe = kPlayer.IsPlotSafeForRoute(GC.getMap().plotUnchecked(iX, iY), true /*bIncludeAdjacent*/);
+	if (bUseMemo && memo.iStamp == iStamp)
+	{
+		memo.aSafe[iIndex] = bSafe ? 1 : 0;
+		memo.aSafeStamp[iIndex] = iStamp;
+	}
+	return bSafe;
+}
+
+/// The tests of BuildRouteValid that do not read the parent plot, in the same order:
+/// 0 = invalid, 1 = valid, 2 = valid exactly if the parent plot is safe for a route
+static int BuildRouteValidPlotTerms(const CvAStarNode* node, const SPathFinderUserData& data)
+{
 	PlayerTypes ePlayer = data.ePlayer;
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	bool bThisPlayerIsMinor = kPlayer.isMinorCiv();
@@ -3812,20 +3963,20 @@ int BuildRouteValid(const CvAStarNode* parent, const CvAStarNode* node, const SP
 	//can we build it?
 	RouteTypes eRoute = data.eRoute;
 	if (eRoute != ROUTE_ANY && eRoute > kPlayer.getBestRoute())
-		return FALSE;
+		return 0;
 
 	CvPlot* pNewPlot = GC.getMap().plotUnchecked(node->m_iX, node->m_iY);
 	if(!bThisPlayerIsMinor && !(pNewPlot->isRevealed(kPlayer.getTeam())))
-		return FALSE;
+		return 0;
 
 	if(pNewPlot->isWater())
-		return FALSE;
+		return 0;
 
 	if(!pNewPlot->isValidMovePlot(ePlayer) && !(pNewPlot->isMountain() && kPlayer.WorkersMountainPass()))
-		return FALSE;
+		return 0;
 
 	if (!bIsManual && pNewPlot->GetPlannedRouteState(ePlayer) == ROAD_PLANNING_EXCLUDE && !pNewPlot->isCity())
-		return FALSE;
+		return 0;
 
 	PlayerTypes ePlotOwnerPlayer = pNewPlot->getOwner();
 	if(ePlotOwnerPlayer != NO_PLAYER && pNewPlot->getTeam() != kPlayer.getTeam() && !GET_TEAM(pNewPlot->getTeam()).IsVassal(kPlayer.getTeam()))
@@ -3833,25 +3984,59 @@ int BuildRouteValid(const CvAStarNode* parent, const CvAStarNode* node, const SP
 		bool bPlotOwnerIsMinor = GET_PLAYER(ePlotOwnerPlayer).isMinorCiv();
 		if ((bThisPlayerIsMinor && bPlotOwnerIsMinor) || (!bThisPlayerIsMinor && !bPlotOwnerIsMinor))
 		{
-			return FALSE;
+			return 0;
 		}
 	}
 
 	if ((ePlotOwnerPlayer == NO_PLAYER || ePlotOwnerPlayer == ePlayer) && kPlayer.GetSameRouteBenefitFromTrait(pNewPlot, eRoute))
-		return TRUE;
+		return 1;
 
 	//if the plot and its parent are both too far from our borders, don't build here
 	if (!bIsManual)
 	{
-		if (!kPlayer.IsPlotSafeForRoute(pNewPlot, true /*bIncludeAdjacent*/))
+		if (!IsPlotSafeForRouteMemo(kPlayer, node->m_iX, node->m_iY))
+			return 2;
+	}
+
+	return 1;
+}
+
+//	--------------------------------------------------------------------------------
+/// Build Route path finder - check validity of a coordinate (the plot's own tests memoized per search)
+int BuildRouteValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar*)
+{
+	if(parent == NULL || data.ePlayer == NO_PLAYER)
+		return TRUE;
+
+	CvRouteSearchMemo& memo = gRouteSearchMemo;
+	const unsigned int iStamp = memo.iStamp;
+	const size_t iIndex = (size_t)GC.getMap().plotNum(node->m_iX, node->m_iY);
+	int iPlotTerms = 0;
+	if (iStamp != 0 && iIndex < memo.aValidStamp.size() && memo.aValidStamp[iIndex] == iStamp)
+	{
+		iPlotTerms = memo.aValid[iIndex];
+#if defined(VP64_SPEED_P5_VERIFY)
+		// Vox Deorum: check the three possible results before applying the parent's safety.
+		const int iOrig = BuildRouteValidPlotTerms(node, data);
+		VP64_SPEED_CHECK_K("ROUTE_VALID", "BuildRouteValidPlotTerms", iPlotTerms, iOrig, node->m_iX, node->m_iY, (int)data.eRoute, (int)data.eRoutePurpose);
+		iPlotTerms = iOrig;
+#endif
+	}
+	else
+	{
+		iPlotTerms = BuildRouteValidPlotTerms(node, data);
+		//keep the result only if the memo was not invalidated while computing it
+		if (iStamp != 0 && iIndex < memo.aValidStamp.size() && memo.iStamp == iStamp)
 		{
-			CvPlot* pFromPlot = GC.getMap().plotUnchecked(parent->m_iX, parent->m_iY);
-			if (!kPlayer.IsPlotSafeForRoute(pFromPlot, true /*bIncludeAdjacent*/))
-				return FALSE;
+			memo.aValid[iIndex] = (unsigned char)iPlotTerms;
+			memo.aValidStamp[iIndex] = iStamp;
 		}
 	}
 
-	return TRUE;
+	if (iPlotTerms == 2)
+		return IsPlotSafeForRouteMemo(GET_PLAYER(data.ePlayer), parent->m_iX, parent->m_iY) ? TRUE : FALSE;
+
+	return iPlotTerms == 1 ? TRUE : FALSE;
 }
 
 bool BothHaveSamePassabilityAndDomain(const CvPlot* pA, const CvPlot* pB)
@@ -4277,17 +4462,6 @@ bool CvStepFinder::Configure(const SPathFinderUserData& config)
 		SetFunctionPointers(NULL, StepHeuristicTradeLand, TradePathLandCost, TradePathLandValid, NULL, TradePathInitialize, TradePathUninitialize);
 		m_iBasicPlotCost = PATH_BASE_COST;
 		break;
-#if defined(VP64_SPEED_P5)
-	// PF9 (VP64SpeedP5.h): the route cost through the per-plot memo wrapper
-	case PT_BUILD_ROUTE:
-		SetFunctionPointers(NULL, NULL, VP64P5BuildRouteCost, BuildRouteValid, config.bUseRivers ? CityConnectionLandGetExtraChildren : NULL, NULL, NULL);
-		m_iBasicPlotCost = PATH_BASE_COST;
-		break;
-	case PT_BUILD_ROUTE_MIXED:
-		SetFunctionPointers(NULL, NULL, VP64P5BuildRouteCost, BuildRouteValid, CityConnectionGetExtraChildren, NULL, NULL);
-		m_iBasicPlotCost = PATH_BASE_COST;
-		break;
-#else
 	case PT_BUILD_ROUTE:
 		SetFunctionPointers(NULL, NULL, BuildRouteCost, BuildRouteValid, config.bUseRivers ? CityConnectionLandGetExtraChildren : NULL, NULL, NULL);
 		m_iBasicPlotCost = PATH_BASE_COST;
@@ -4296,7 +4470,6 @@ bool CvStepFinder::Configure(const SPathFinderUserData& config)
 		SetFunctionPointers(NULL, NULL, BuildRouteCost, BuildRouteValid, CityConnectionGetExtraChildren, NULL, NULL);
 		m_iBasicPlotCost = PATH_BASE_COST;
 		break;
-#endif
 	case PT_AREA_CONNECTION:
 		SetFunctionPointers(NULL, NULL, NULL, AreaValid, NULL, NULL, NULL);
 		m_iBasicPlotCost = PATH_BASE_COST;
@@ -4509,6 +4682,17 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 			gDLL->ReleaseGameCoreLock();
 		return result;
 	}
+#if defined(VP64_SPEED_TRADE)
+	// the trade package (ticket 4808): under the lock, after Configure; 1 = the kept result of an unchanged search
+	const int iVP64TradeState = VP64TradeLookup(pStartPlot, data, GetData(), result);
+	if (iVP64TradeState == 1)
+	{
+		if(!bHadLock)
+			gDLL->ReleaseGameCoreLock();
+		return result;
+	}
+#endif
+#line 3706
 
 #if defined(VP64_SPEED_P5)
 	// PF15 + TR5 (VP64SpeedP5.h): the destinations as a per-plot count stamped for this call (the stock list's
@@ -4598,6 +4782,19 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 				path.iTotalTurns = temp->m_iTurns;
 
 				CvAStarNode* node = temp;
+#if defined(VP64_SPEED_SMALLHEAP)
+				// VP64 (ticket 5181): count the nodes the loop below stores (the same stop rules), so vPlots is allocated
+				// once instead of growing 1, 2, 3, 4, 6, 9 ... node by node
+				size_t nPathNodes = 0;
+				for (const CvAStarNode* pCount = temp; pCount; pCount = pCount->m_pParent)
+				{
+					nPathNodes++;
+					if (pCount == pCount->m_pParent || nPathNodes > 10000)
+						break;
+				}
+				path.vPlots.reserve(nPathNodes);
+#endif
+#line 3740
 				while (node)
 				{
 					path.vPlots.push_back( SPathNode(node) );
@@ -4614,7 +4811,14 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 
 				//store it
 				
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 3756
 				result[ (*bounds.first)->GetPlotIndex() ] = path;
+#else
+				// VP64 (ticket 5181): path is not read again; moving it hands its buffers over instead of copying them
+				result[ (*bounds.first)->GetPlotIndex() ] = std::move(path);
+#endif
+#line 3757
 			}
 
 			//don't need to check this again
@@ -4630,6 +4834,10 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 #line 3761
 		}
 	}
+#if defined(VP64_SPEED_TRADE)
+	VP64TradeStore(iVP64TradeState, result, GetData());
+#endif
+#line 3763
 
 	if(!bHadLock)
 		gDLL->ReleaseGameCoreLock();
@@ -4938,6 +5146,11 @@ int TradePathLandCost(const CvAStarNode* parent, const CvAStarNode* node, const 
 	CvMap& kMap = GC.getMap();
 	CvPlot* pFromPlot = kMap.plotUnchecked(parent->m_iX, parent->m_iY);
 	CvPlot* pToPlot = kMap.plotUnchecked(node->m_iX, node->m_iY);
+#if defined(VP64_SPEED_TRADE)
+	VP64TradeTouch(pFromPlot);
+	VP64TradeTouch(pToPlot);
+#endif
+#line 4038
 
 	const TradePathCacheData* pCacheData = reinterpret_cast<const TradePathCacheData*>(finder->GetScratchBuffer());
 	FeatureTypes eFeature = pToPlot->getFeatureType();
@@ -4997,6 +5210,11 @@ int TradePathLandValid(const CvAStarNode* parent, const CvAStarNode* node, const
 
 	const TradePathCacheData* pCacheData = reinterpret_cast<const TradePathCacheData*>(finder->GetScratchBuffer());
 	CvPlot* pToPlot = GC.getMap().plotUnchecked(node->m_iX, node->m_iY);
+#if defined(VP64_SPEED_TRADE)
+	VP64TradeTouch(GC.getMap().plotUnchecked(parent->m_iX, parent->m_iY));
+	VP64TradeTouch(pToPlot);
+#endif
+#line 4123
 
 	if (!pToPlot->isRevealed(pCacheData->GetTeam()))
 	{
@@ -5041,6 +5259,10 @@ int TradePathWaterCost(const CvAStarNode*, const CvAStarNode* node, const SPathF
 	CvMap& kMap = GC.getMap();
 	const TradePathCacheData* pCacheData = reinterpret_cast<const TradePathCacheData*>(finder->GetScratchBuffer());
 	CvPlot* pToPlot = kMap.plotUnchecked( node->m_iX,  node->m_iY);
+#if defined(VP64_SPEED_TRADE)
+	VP64TradeTouch(pToPlot);
+#endif
+#line 4167
 
 	int iCost = PATH_BASE_COST;
 
@@ -5071,6 +5293,11 @@ int TradePathWaterValid(const CvAStarNode* parent, const CvAStarNode* node, cons
 
 	CvMap& kMap = GC.getMap();
 	CvPlot* pNewPlot = kMap.plotUnchecked(node->m_iX, node->m_iY);
+#if defined(VP64_SPEED_TRADE)
+	VP64TradeTouch(kMap.plotUnchecked(parent->m_iX, parent->m_iY));
+	VP64TradeTouch(pNewPlot);
+#endif
+#line 4197
 
 	if (!pNewPlot->isRevealed(pCacheData->GetTeam()))
 		return FALSE;
@@ -5118,6 +5345,7 @@ int TradePathWaterValid(const CvAStarNode* parent, const CvAStarNode* node, cons
 	return FALSE;
 }
 
+#if !defined(_WIN64) && !defined(__LP64__)
 // Vox Deorum: Adapted from VP64 TR3/TR4. Store the exact inputs to the trade callbacks.
 // A water step depends on revelation, ice, depth, canals and enemy coastal cities.
 static unsigned long long PlotSigWater(const CvPlot* p, PlayerTypes ePlayer, TeamTypes eTeam)
@@ -5357,6 +5585,8 @@ map<int, SPath> CvStepFinder::GetTradePaths(const CvPlot* origin, const vector<C
 	return result;
 }
 
+#endif
+
 int ArmyStepCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData&, CvAStar* finder)
 {
 	CvMap& kMap = GC.getMap();
@@ -5578,7 +5808,7 @@ FDataStream& operator>>(FDataStream& kStream, CvPathNodeArray& writeTo)
 {
 	writeTo.clear();
 
-	size_t count = 0;
+	uint count = 0;
 	CvPathNode current;
 
 	kStream >> count;
@@ -5594,7 +5824,7 @@ FDataStream& operator>>(FDataStream& kStream, CvPathNodeArray& writeTo)
 //cannot use templated serialziation because this is a derived class
 FDataStream& operator<<(FDataStream& kStream, const CvPathNodeArray& readFrom)
 {
-	kStream << readFrom.size();
+	kStream << (uint)readFrom.size();
 	for (size_t i = 0; i < readFrom.size(); i++)
 		kStream << readFrom.at(i);
 
@@ -5805,9 +6035,14 @@ FDataStream & operator << (FDataStream & kStream, const CvPathNode & node)
 	kStream << node.m_iY;
 	return kStream;
 }
+#if defined(_WIN64) && (defined(VP64_SPEED_TRADE) || defined(VP64_SPEED_TRADE_TR7) || defined(VP64_SPEED_TRADE_TR8))
+// the trade package (ticket 4808)
+#include "VP64SpeedTrade.inl"
+#endif
+#line 4692
 #if defined(VP64_SPEED_P5)
 //	--------------------------------------------------------------------------------
-// the P5 package (ticket 5322, VP64SpeedP5.h): the per-plot memo wrappers of PF9 and PF14. A memo entry is stamped with
+// the P5 package (ticket 5322, VP64SpeedP5.h): the per-plot memo wrappers of PF14. A memo entry is stamped with
 // the search's generation id, so it is read only inside the search that filled it; a search neither lets go of the
 // game-core lock nor raises a hook, so nothing a callback reads changes while the entry is live.
 
@@ -5916,30 +6151,6 @@ static int VP64P5ArmyStepValidWater(const CvAStarNode* parent, const CvAStarNode
 static int VP64P5ArmyStepValidMixed(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder)
 {
 	return VP64P5ArmyValid(ArmyStepValidMixed, parent, node, data, finder, !GC.getMap().plotUnchecked(node->m_iX, node->m_iY)->isWater());
-}
-
-// PF9: BuildRouteCost reads only the node's plot and the search's data (the parent is unused)
-static int VP64P5BuildRouteCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar* finder)
-{
-	VP64P5::PlotMemo& m = finder->VP64P5Memo(node);
-	const unsigned int uGen = finder->GetCurrentGenerationID();
-	if (m.uCostGen != uGen)
-	{
-		m.iCost = BuildRouteCost(parent, node, data, finder);
-		m.uCostGen = uGen;
-		return m.iCost;
-	}
-
-	int iFast = m.iCost;
-	if (VP64_P5_SPOIL("P5.PF9"))
-		iFast += 1;
-#if defined(VP64_SPEED_P5_VERIFY)
-	const int iOrig = BuildRouteCost(parent, node, data, finder);
-	VP64_SPEED_CHECK_K("P5.PF9", "BuildRouteCost", iFast, iOrig, node->m_iX, node->m_iY, (int)data.eRoute, (int)data.eRoutePurpose);
-	return iOrig;
-#else
-	return iFast;
-#endif
 }
 
 // PF4: may LinkChild skip PathCost for this child (the caller has checked udCost == PathCost)? Bound 0: the child's

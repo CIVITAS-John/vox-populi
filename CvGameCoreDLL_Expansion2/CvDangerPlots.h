@@ -12,96 +12,104 @@
 
 #include <vector>
 #include <set>
+#include <new>
 #include "CvEnums.h"
 
-// The unit and city lists of a danger plot entry. Every player keeps one entry per plot of the map, so the size of the
-// list object matters more than its speed: this one is a pointer and two 16-bit counts (8 bytes; std::vector is 16 with
-// VS2008). It keeps the elements in insertion order, as std::vector does, and offers only what the danger code uses.
-template<typename T>
-class CvDangerList
+#if defined(_WIN64) || defined(__LP64__)
+// A minimal vector for trivially copyable elements that keeps the first N elements inside the object and only
+// allocates heap storage when it grows beyond that. clear() releases any heap storage again.
+// Each player keeps three of these for every plot of the map. With std::vector, every list that was ever written
+// kept its own small heap block for the rest of the game (hundreds of thousands of blocks on large maps), which
+// fragments the 32-bit address space. Most lists are empty and most of the others hold a single entry, so with
+// N = 1 the danger map needs no heap blocks for them and each plot entry keeps the size it had with std::vector.
+// Elements are kept in insertion order, exactly as std::vector does.
+template<typename T, unsigned int N>
+class CvInlineVector
 {
 public:
 	typedef T value_type;
 	typedef T* iterator;
 	typedef const T* const_iterator;
+	typedef unsigned int size_type;
 
-	CvDangerList() : m_pData(NULL), m_uSize(0), m_uCapacity(0) {}
-	CvDangerList(const CvDangerList& other) : m_pData(NULL), m_uSize(0), m_uCapacity(0) { assign(other); }
-	~CvDangerList() { delete[] m_pData; }
-	CvDangerList& operator=(const CvDangerList& other)
+	CvInlineVector() : m_uSize(0), m_uCapacity(N) {}
+	CvInlineVector(const CvInlineVector& other) : m_uSize(0), m_uCapacity(N) { append(other); }
+	~CvInlineVector() { clear(); }
+
+	CvInlineVector& operator=(const CvInlineVector& other)
 	{
 		if (this != &other)
-			assign(other);
+		{
+			clear();
+			append(other);
+		}
 		return *this;
 	}
 
-	iterator begin() { return m_pData; }
-	iterator end() { return m_pData + m_uSize; }
-	const_iterator begin() const { return m_pData; }
-	const_iterator end() const { return m_pData + m_uSize; }
-	size_t size() const { return m_uSize; }
-	bool empty() const { return m_uSize == 0; }
-	size_t capacity() const { return m_uCapacity; }
+	iterator begin() { return data(); }
+	iterator end() { return data() + m_uSize; }
+	const_iterator begin() const { return data(); }
+	const_iterator end() const { return data() + m_uSize; }
 
-	void clear() { m_uSize = 0; }
-	// frees the storage too
-	void release()
-	{
-		delete[] m_pData;
-		m_pData = NULL;
-		m_uSize = m_uCapacity = 0;
-	}
-	void reserve(size_t uCapacity)
-	{
-		if (uCapacity > m_uCapacity)
-			grow(uCapacity);
-	}
+	size_type size() const { return m_uSize; }
+	bool empty() const { return m_uSize == 0; }
+
 	void push_back(const T& value)
 	{
+		const T copy(value); // value may refer to an element that grow() moves
 		if (m_uSize == m_uCapacity)
-		{
-			// a list holds each unit or city at most once per update, so this needs 65535 live units (or cities) of other
-			// players that can reach one plot
-			if (m_uCapacity == USHRT_MAX)
-			{
-				ASSERT(false, "danger list full: entry dropped");
-				return;
-			}
-			grow(m_uCapacity < 4 ? 4 : std::min<size_t>(2 * m_uCapacity, USHRT_MAX));
-		}
-		m_pData[m_uSize++] = value;
+			grow(m_uCapacity * 2 > 4 ? m_uCapacity * 2 : 4);
+		new (data() + m_uSize) T(copy);
+		m_uSize++;
+	}
+
+	// removes all elements and frees any heap storage
+	void clear()
+	{
+		if (isOnHeap())
+			::operator delete(m_storage.pHeap);
+		m_uSize = 0;
+		m_uCapacity = N;
 	}
 
 private:
-	void grow(size_t uCapacity)
+	bool isOnHeap() const { return m_uCapacity > N; }
+	T* data() { return isOnHeap() ? m_storage.pHeap : reinterpret_cast<T*>(m_storage.auInline); }
+	const T* data() const { return isOnHeap() ? m_storage.pHeap : reinterpret_cast<const T*>(m_storage.auInline); }
+
+	void grow(size_type uNewCapacity)
 	{
-		T* pData = new T[uCapacity];
-		for (unsigned short i = 0; i < m_uSize; ++i)
-			pData[i] = m_pData[i];
-		delete[] m_pData;
-		m_pData = pData;
-		m_uCapacity = static_cast<unsigned short>(uCapacity);
-	}
-	void assign(const CvDangerList& other)
-	{
-		if (other.m_uSize > m_uCapacity)
-		{
-			release();
-			grow(other.m_uSize);
-		}
-		for (unsigned short i = 0; i < other.m_uSize; ++i)
-			m_pData[i] = other.m_pData[i];
-		m_uSize = other.m_uSize;
+		T* pNew = static_cast<T*>(::operator new(uNewCapacity * sizeof(T)));
+		T* pOld = data();
+		for (size_type i = 0; i < m_uSize; i++)
+			new (pNew + i) T(pOld[i]);
+		if (isOnHeap())
+			::operator delete(m_storage.pHeap);
+		m_storage.pHeap = pNew;
+		m_uCapacity = uNewCapacity;
 	}
 
-	T* m_pData;
-	unsigned short m_uSize;
-	unsigned short m_uCapacity;
+	void append(const CvInlineVector& other)
+	{
+		for (const_iterator it = other.begin(); it != other.end(); ++it)
+			push_back(*it);
+	}
+
+	size_type m_uSize;
+	size_type m_uCapacity; // N while the elements are stored inline
+	union
+	{
+		T* pHeap;
+		unsigned int auInline[(N * sizeof(T) + sizeof(unsigned int) - 1) / sizeof(unsigned int)];
+	} m_storage;
 };
 
 // Stores all possible damage sources on a tile (terrain, improvements, cities, units)
-typedef CvDangerList<std::pair<PlayerTypes,int>> DangerUnitVector;
-typedef CvDangerList<std::pair<PlayerTypes,int>> DangerCityVector;
+typedef CvInlineVector<std::pair<PlayerTypes,int>, 1> DangerUnitVector;
+typedef CvInlineVector<std::pair<PlayerTypes,int>, 1> DangerCityVector;
+#else
+#include "CvDangerList.h"
+#endif
 typedef std::set<std::pair<PlayerTypes,int>> UnitSet;
 
 // Vox Deorum: an optional sink for the native starting danger forecast.
@@ -134,10 +142,17 @@ struct CvDangerPlotContents
 		m_iImprovementDamage = 0;
 		m_iFogCount = 0;
 
+#if defined(_WIN64) || defined(__LP64__)
+		//short lists live inside the plot entry, longer ones release their heap storage here
+		m_apUnits.clear();
+		m_apCities.clear();
+		m_apCaptureUnits.clear();
+#else
 		//make sure the allocated size doesn't grow too much over time
 		m_apUnits.clear(); if (m_apUnits.capacity() > 5) { m_apUnits.release(); m_apUnits.reserve(5); }
 		m_apCities.clear(); //cities are fairly static so don't care to prune
 		m_apCaptureUnits.clear(); if (m_apCaptureUnits.capacity() > 5) { m_apCaptureUnits.release(); }
+#endif
 	};
 
 	int GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, class CDangerCache* pCache = NULL);

@@ -144,7 +144,13 @@ public:
 	void SetID(int iID);
 
 	void AddPlot(CvPlot* pPlot);
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 147
 	vector<CvPlot*> GetPlots() const;
+#else
+	const vector<CvPlot*>& GetPlots() const; // VP64 (ticket 5181): no copy per call
+#endif
+#line 148
 
 	// for serialization
 	template<typename River, typename Visitor>

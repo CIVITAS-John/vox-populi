@@ -3865,6 +3865,7 @@ const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
 		goodPlots.pop();
 
 		//give up if the rest is much worse than what we just had
+		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13885
 		if (goodPlots.empty() || goodPlots.top().score < candidate.score * 0.7f)
 			break;
 	}
@@ -3874,7 +3875,14 @@ const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
 }
 
 // Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13884
-// VP64 TA14: follow GetBestCultureBombPlots with no exclusions or danger check up to its first city lookup.
+#if defined(VP64_SPEED_P3)
+// TA14 (c5-64bit-patch ticket 4809, research/08-performance/speedup-p3-tactical.md section 1): the citadel scan's result
+// is never read; its one side effect on the game is the lazy rebuild of the closest-city map by plots, which its first
+// GetClosestCityByPlots makes when the map is dirty. This replays GetBestCultureBombPlots(eUnit, {}, false) up to that
+// call (the same builds, the same plots in the same order, the same tests before it) and returns its plot, or NULL when
+// the scan would never make the call.
+#include "VP64SpeedVerify.h"
+#include "VP64SpeedP3.h"
 static CvPlot* VP64P3FirstCitadelCityRead(const CvPlayerAI& kPlayer, const UnitTypes eUnit)
 {
 	if (eUnit == NO_UNIT)
@@ -3919,29 +3927,59 @@ static CvPlot* VP64P3FirstCitadelCityRead(const CvPlayerAI& kPlayer, const UnitT
 	}
 	return NULL;
 }
+#endif
+#line 3770
 
 bool CvPlayerAI::IsNicePlotForCitadel(const CvPlot* pPlot)
 {
-	// Tactical scoring never reads bMightWantCitadel. Preserve the lazy city map refresh
-	// and run the full scan when canBuild can raise PlotCanImprove events.
+#if defined(VP64_SPEED_P3)
+	// with EVENTS_PLOT on the scan raises PlotCanImprove: then it stays
+#  if defined(VP64_SPEED_P3_TA14_FORCE_DIRTY)
+	// the guard's exercise: every n-th first scan of a major civ's turn finds the map dirty (rebuilding an up-to-date
+	// map gives the same map; the reference build rebuilds it at its next reader instead)
+	if (!MOD_EVENTS_PLOT && m_iCurrentCitadelTargetsTurn != GC.getGame().getGameTurn() && isMajorCiv() &&
+		VP64_SPEED_SPOIL_EVERY("P3_TA14F", VP64_SPEED_P3_TA14_FORCE_DIRTY))
+		GC.getGame().SetClosestCityMapDirty();
+#  endif
+#  if defined(VP64_SPEED_P3_VERIFY)
+	// the verify build runs the scan and checks that the guard makes the same map rebuild as the scan does
+	if (!MOD_EVENTS_PLOT && m_iCurrentCitadelTargetsTurn != GC.getGame().getGameTurn())
+	{
+		const bool bDirty = isMajorCiv() && GC.getGame().VP64IsClosestCityPlotsMapDirty();
+		static const UnitClassTypes eVerifyGeneralClass = static_cast<UnitClassTypes>(GC.getInfoTypeForString("UNITCLASS_GREAT_GENERAL"));
+		const bool bGuard = bDirty && VP64P3FirstCitadelCityRead(*this, GetSpecificUnitType(eVerifyGeneralClass)) != NULL;
+		const vector<CvPlot*>& vChoices = GetTopCitadelPlotsCached();
+		const bool bScan = bDirty && !GC.getGame().VP64IsClosestCityPlotsMapDirty();
+		VP64_SPEED_CHECK_K("P3_TA14V", "IsNicePlotForCitadel guard vs scan rebuild", bGuard ? 1 : 0, bScan ? 1 : 0, GetID(),
+			bDirty ? 1 : 0, 0, 0);
+		if (bDirty)
+			VP64_SPEED_CHECK("P3_TA14G", "IsNicePlotForCitadel guard replay", 0, 0);
+		return std::find(vChoices.begin(), vChoices.end(), pPlot) != vChoices.end();
+	}
+#  else
 	if (!MOD_EVENTS_PLOT)
 	{
 		if (m_iCurrentCitadelTargetsTurn != GC.getGame().getGameTurn())
 		{
 			m_iCurrentCitadelTargetsTurn = GC.getGame().getGameTurn();
+			VP64_P3_COUNT("P3_TA14", "IsNicePlotForCitadel scan skipped");
 			if (isMajorCiv() && GC.getGame().VP64IsClosestCityPlotsMapDirty())
 			{
 				static const UnitClassTypes eGeneralClass = static_cast<UnitClassTypes>(GC.getInfoTypeForString("UNITCLASS_GREAT_GENERAL"));
 				CvPlot* pRead = VP64P3FirstCitadelCityRead(*this, GetSpecificUnitType(eGeneralClass));
+				VP64_P3_COUNT("P3_TA14G", "IsNicePlotForCitadel guard replay");
 				if (pRead)
 				{
 					GetClosestCityByPlots(pRead);
+					VP64_P3_COUNT("P3_TA14R", "IsNicePlotForCitadel guard refresh");
 				}
 			}
 		}
 		return false;
 	}
-
+#  endif
+#endif
+#line 3773
 	const vector<CvPlot*>& choices = GetTopCitadelPlotsCached();
 	return std::find(choices.begin(), choices.end(), pPlot) != choices.end();
 }

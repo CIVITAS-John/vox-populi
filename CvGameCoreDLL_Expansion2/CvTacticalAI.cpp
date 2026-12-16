@@ -6,6 +6,9 @@
 	All rights reserved. 
 	------------------------------------------------------------------------------------------------------- */
 #include "CvGameCoreDLLPCH.h"
+#if defined(VP64_SPEED_P3)
+#include "VP64SpeedVerify.h"
+#endif
 #include "CvTacticalAI.h"
 // Vox Deorum: the search internals the air search scorers in CvTacticalAirSearch.cpp share
 #include "CvTacticalSearchShared.h"
@@ -5488,15 +5491,23 @@ bool CvTacticalAI::FindUnitsForHarassing(CvPlot* pTarget, int iNumTurnsAway, int
 		if (checkLand && NeedsLandPath(pLoopUnit, iFlags) &&
 			pLoopUnit->GetTurnsToReachTargetEstimate(pTarget, iFlags, iNumTurnsAway) < 0)
 		{
+#if defined(VP64_SPEED_P3)
+			VP64_P3_COUNT("P3_A5T", "FindUnitsForHarassing A5 test");
+#endif
 			if (reachable.empty())
 				checkLand = !CanTransferBetweenAreas(m_pPlayer->getTeam());
 			if (checkLand && !HasHarassApproach(pTarget, m_pPlayer->getTeam(), pLoopUnit->plot()->GetPlotIndex(), reachable, frontier, next))
 			{
-#if defined(VPDEBUG)
-				ASSERT(pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway) > iNumTurnsAway,
-					"Skipped a reachable harassment target");
+#if defined(VP64_SPEED_P3)
+				VP64_P3_COUNT("P3_A5", "FindUnitsForHarassing A5 skip");
 #endif
-				continue;
+#if defined(VP64_SPEED_P3_VERIFY)
+				const int iCheck = pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway);
+				VP64_SPEED_CHECK_K("P3_A5", "FindUnitsForHarassing skipped reach", 0, iCheck <= iNumTurnsAway ? 1 : 0,
+					pLoopUnit->GetID(), pTarget->GetPlotIndex(), iFlags, iNumTurnsAway);
+				if (iCheck > iNumTurnsAway)
+#endif
+					continue;
 			}
 		}
 
@@ -6259,6 +6270,9 @@ vector<int> TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(const CvUnit* pUnit
 
 void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot)
 {
+#if defined(VP64_SPEED_P3)
+	VP64_P3_COUNT("P3_TA2U", "UpdatePlotDistanceToTarget dense fill");
+#endif
 	// Vox Deorum: Store only the two path lengths used by move scoring. Unvisited plots stay unreachable.
 	gDistanceToTargetPlots.assign(GC.getMap().numPlots(), make_pair(INT_MAX, INT_MAX));
 
@@ -6296,6 +6310,9 @@ int TacticalAIHelpers::GetPlotDistanceToTarget(int iPlotIndex, DomainTypes eDoma
 	if (gDistanceToTargetPlots.empty() || (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR))
 		return plotDistance(gTargetPlot->GetPlotIndex(), iPlotIndex);
 
+#if defined(VP64_SPEED_P3)
+	VP64_P3_COUNT("P3_TA2", "GetPlotDistanceToTarget dense read");
+#endif
 	if ((size_t)iPlotIndex >= gDistanceToTargetPlots.size())
 		return INT_MAX;
 
@@ -7971,12 +7988,24 @@ void CvBasePosition::UpdateScore(int iUnitId, int iPlotScore, int iOldPlotScore,
 	iBonusScore += iBonusScore_;
 	iTotalScore += (iDamageDelta_ + iBonusScore_) * 10;
 
-	const short sPreviousPlotScore = plotScores.read().get(iUnitId);
+#if defined(VP64_SPEED_P3)
+	// VX4 (ticket 5321): the scores' type (VP64SpeedP3.h); the same find and the same insert-or-set below
+	const VP64P3PlotScores& plotScores_r = plotScores.read();
+
+	VP64P3PlotScores::const_iterator it = plotScores_r.find(iUnitId);
+#else
+#line 7301
+	const map<int, short>& plotScores_r = plotScores.read();
+
+	map<int, short>::const_iterator it = plotScores_r.find(iUnitId);
+#endif
+#line 7304
+	short sPreviousPlotScore = it != plotScores_r.end() ? it->second : 0;
 	iScoreOverParent -= sPreviousPlotScore;
 	if (iPlotScore != sPreviousPlotScore)
 	{
 		short sNewPlotScore = static_cast<short>(iPlotScore);
-		plotScores.write().set(iUnitId, sNewPlotScore);
+		plotScores.write()[iUnitId] = sNewPlotScore;
 		iTotalScore += sNewPlotScore - sPreviousPlotScore;
 	}
 }
@@ -10819,7 +10848,7 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 
 	//sometimes we want to do combo moves, ie swaps should have the combined score of two moves
 	//be generous when checking the candidates, so 5x the number of children we want in the end
-	const size_t iMaxCandidates = max(iMaxBranches * 5u, gOverAllChoices.size() / 2);
+	const size_t iMaxCandidates = max<size_t>(iMaxBranches * 5u, gOverAllChoices.size() / 2);
 	const size_t nChoices = gOverAllChoices.size();
 
 	// If every shortlisted move is blocked, keep looking until we have a candidate.
@@ -13914,7 +13943,9 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	finishedUnits.clear();
 	finalCombatPositionUnits.clear();
 	plotScores.clear();
+#if defined(VP64_SPEED_P3)
 	plotScores.write().reserve(ourUnits.size()); // Vox Deorum: reserve support scores
+#endif
 	supportGroupEnds.clear();
 
 	vector<SUnitStats>& finalCombatPositionUnits_w = finalCombatPositionUnits.write();
@@ -15078,8 +15109,22 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 			break;
 
 		//be a good citizen and let the UI run in between ... stupid design
+#if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA17)
+		// TA17 (ticket 5321): on the headless host no ui thread waits for the lock: no hand-over (and so no
+		// LockYield either: the lock is never let go, so no other thread can change the game here)
+		if (iOldPauseCount != iNewPauseCount && VP64P3HeadlessHost())
+		{
+			VP64_P3_COUNT("P3_TA17", "FindBestUnitAssignments hand-over skipped");
+			iOldPauseCount = iNewPauseCount;
+		}
+#endif
+#line 12595
 		if (iOldPauseCount!=iNewPauseCount && gDLL->HasGameCoreLock())
 		{
+#if defined(VP64_SPEED_TRADE)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): the ui thread may change game state here
+#endif
+#line 12597
 			gDLL->ReleaseGameCoreLock();
 			Sleep(1);
 			gDLL->GetGameCoreLock();
@@ -15679,8 +15724,21 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 			break;
 
 		//be a good citizen and let the UI run in between ... stupid design
+#if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA17)
+		// TA17 (ticket 5321): as in FindBestUnitAssignments
+		if (iOldPauseCount != iNewPauseCount && VP64P3HeadlessHost())
+		{
+			VP64_P3_COUNT("P3_TA17", "AddSupportMoves hand-over skipped");
+			iOldPauseCount = iNewPauseCount;
+		}
+#endif
+#line 13041
 		if (iOldPauseCount != iNewPauseCount && gDLL->HasGameCoreLock())
 		{
+#if defined(VP64_SPEED_TRADE)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): the ui thread may change game state here
+#endif
+#line 13043
 			gDLL->ReleaseGameCoreLock();
 			Sleep(1);
 			gDLL->GetGameCoreLock();
@@ -15735,18 +15793,55 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	return true;
 }
 
-// MB1 includes the next slot because peekNext can give it spare buffers before use.
+#if defined(VP64_SPEED_P3)
+// MB2 (c5-64bit-patch ticket 4809, research/08-performance/speedup-p3-tactical.md section 2): a hard reset (the
+// simulating player changed) keeps the pools' buffers as a soft reset does, unless the tactical pool's kept capacity
+// passes the cap; then it wipes as the pin does. Exact: every slot is re-initialised before it is read (initFromScratch
+// clears, initFromParent inherits, STacticalAssignment::init clears), so only capacity is kept, never contents read.
+// Two threads: the decision flag and the row file are written only here, inside FindBestUnitAssignments (game core).
+// The cap, VP64_SPEED_P3_MB2_CAP_MB (MiB, default 16), is read in VP64SpeedP3.h; the row file VP64P3Mb2.csv and
+// the counters only in a statistics build (VP64_SPEED_P3_STATS_ON there).
+// MB1 (ticket 5321, the note's section 7): when a hard reset does wipe (MB2 at its cap), each pool wipes only the slots
+// handed out or peeked since its last wipe (vp64Touched, raised at every reset, soft or hard, to the slot count in use
+// plus the one peekNext may have given buffers to). A slot above that mark has not been touched since a wipe, so it is
+// already in the wiped state and wipe() would change nothing in it; slots are only read after an init.
+#include "VP64SpeedVerify.h"
+#include "VP64SpeedP3.h"
 static bool s_bVP64P3Mb2Kept = false; // set by the tactical pool's hard reset, read by the two that follow it
 template<typename T> static size_t VP64P3Bytes(const vector<T>& v) { return v.capacity() * sizeof(T); }
-static size_t VP64P3Bytes(const TacticalPlotScores& m) { return m.retainedBytes(); }
+static size_t VP64P3Bytes(const VP64P3PlotScores& m) { return m.capacity() * sizeof(VP64P3PlotScores::value_type); }
 static size_t VP64P3Bytes(const SUnitIDValueContainer& c) { return VP64P3Bytes(c.m_aExtraStorage); }
 static void VP64P3Touch(int& iTouched, int iCount, int iSize) { iTouched = std::max(iTouched, std::min(iSize, iCount + 1)); }
-
-// MB2 estimates retained capacity from the tactical pool for all three pools.
+#if VP64_SPEED_P3_STATS_ON
+static void VP64P3Mb2Row(int iPlayer, size_t nBytes, bool bKept)
+{
+	static FILE* s_pFile = NULL;
+	static bool s_bTried = false;
+	if (!s_bTried)
+	{
+		s_bTried = true;
+		char szPath[1024];
+		const char* szDir = getenv("VP64_SPEED_DIR");
+		if (szDir && szDir[0])
+			_snprintf_s(szPath, sizeof(szPath), _TRUNCATE, "%s\\VP64P3Mb2.csv", szDir);
+		else
+			_snprintf_s(szPath, sizeof(szPath), _TRUNCATE, "VP64P3Mb2.csv");
+		if (fopen_s(&s_pFile, szPath, "w") == 0 && s_pFile)
+			fprintf(s_pFile, "turn,prev_player,kept_bytes,action\n");
+		else
+			s_pFile = NULL;
+	}
+	if (s_pFile)
+	{
+		fprintf(s_pFile, "%d,%d,%llu,%s\n", ::vp64speed::Turn(), iPlayer, (unsigned long long)nBytes, bKept ? "kept" : "wiped");
+		fflush(s_pFile);
+	}
+}
+#endif
 size_t CvTactPosStorage::vp64KeptBytes() const
 {
 	size_t n = 0;
-	// Vox Deorum: the search limit can shrink and wiped slots still own child lists.
+	// Vox Deorum: the search limit can shrink while slots above it still retain buffers.
 	for (int i = 0; i < iCapacity; i++)
 	{
 		const CvTacticalPosition& p = aPositions[i];
@@ -15768,57 +15863,140 @@ size_t CvTactPosStorage::vp64KeptBytes() const
 	return n;
 }
 
-// Clear search state every time, even when the next player can reuse the buffers.
+#endif
+
+#line 13097
 void CvTactPosStorage::reset(bool bHard)
 {
+#if defined(VP64_SPEED_P3)
 	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
+#endif
+#line 13099
+	//this is normally enough
 	iCount = 0;
 	attackCache.clear();
 	dangerCache.clear();
-	// Vox Deorum: the neighborhood cache holds unit facts and auras for one search
+	// Vox Deorum: release all per-search state even when reusing pool buffers.
 	neighborhoodCache.clear();
 	releasePlacement();
+#if defined(VP64_SPEED_P3)
+	if (bHard)
+	{
+		const size_t nKept = vp64KeptBytes();
+		s_bVP64P3Mb2Kept = nKept <= (size_t)(VP64P3_MB2_CAP_MIB) * 1024u * 1024u;
+#  if VP64_SPEED_P3_STATS_ON
+		VP64P3Mb2Row((int)eLastTactSimPlayer, nKept, s_bVP64P3Mb2Kept);
+		VP64_P3_COUNT(s_bVP64P3Mb2Kept ? "P3_MB2" : "P3_MB2W", "CvTactPosStorage::reset");
+#  endif
+		if (s_bVP64P3Mb2Kept)
+			bHard = false;
+		else
+		{
+			// MB1: the pin's wipe, only up to the mark (the spare lists go as in the pin)
+			for (int i = 0; i < vp64Touched; i++)
+				aPositions[i].wipe();
+			spareTactPlots.clear();
+			spareUnitLists.clear();
+#  if VP64_SPEED_P3_STATS_ON
+			for (int i = vp64Touched; i < iSize; i++)
+				VP64_P3_COUNT("P3_MB1", "CvTactPosStorage::reset slot wipe saved");
+#  endif
+			vp64Touched = 0;
+			bHard = false;
+		}
+	}
+#endif
+#line 13103
 
-	if (!bHard)
-		return;
+	//in a hard reset we recreate all stl containers from scratch
+	//because their capacity tends to increase over time otherwise
+	if (bHard)
+	{
+		//PrintMemoryInfo("before hard reset");
 
-	const size_t nKept = vp64KeptBytes();
-	s_bVP64P3Mb2Kept = nKept <= 16u * 1024u * 1024u;
-	if (s_bVP64P3Mb2Kept)
-		return;
+		for (int i = 0; i < iSize; i++)
+			aPositions[i].wipe();
 
-	for (int i = 0; i < vp64Touched; i++)
-		aPositions[i].wipe();
-	spareTactPlots.clear();
-	spareUnitLists.clear();
-	vp64Touched = 0;
+		// free the recycled buffers too, keeping the lists' reserved capacity
+		spareTactPlots.clear();
+		spareUnitLists.clear();
+
+		//for some reason the memory usage is not affected immediately ... but the wiping works
+		//PrintMemoryInfo("after hard reset");
+	}
 }
 
-// Follow the tactical pool's decision on a player change.
 void CvSupportPosStorage::reset(bool bHard)
 {
+#if defined(VP64_SPEED_P3)
 	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
+#endif
+#line 13124
+	//this is normally enough
 	iCount = 0;
-	if (bHard && !s_bVP64P3Mb2Kept)
+#if defined(VP64_SPEED_P3)
+	if (bHard && s_bVP64P3Mb2Kept)
+		bHard = false;
+	if (bHard)
 	{
+		// MB1: the pin's wipe, only up to the mark
 		for (int i = 0; i < vp64Touched; i++)
 			aPositions[i].wipe();
 		vp64Touched = 0;
+		bHard = false;
+	}
+#endif
+#line 13126
+
+	//in a hard reset we recreate all stl containers from scratch
+	//because their capacity tends to increase over time otherwise
+	if (bHard)
+	{
+		//PrintMemoryInfo("before hard reset");
+
+		for (int i = 0; i < iSize; i++)
+			aPositions[i].wipe();
+
+		//for some reason the memory usage is not affected immediately ... but the wiping works
+		//PrintMemoryInfo("after hard reset");
 	}
 }
 
-// Finish the three-pool reset. Within a search only rewind the assignments.
 void CvTactAssignmentStorage::reset(bool bHard)
 {
+#if defined(VP64_SPEED_P3)
 	VP64P3Touch(vp64Touched, iCount, iSize); // MB1
+#endif
+#line 13143
+	//this is normally enough
 	iCount = 0;
-	if (bHard && !s_bVP64P3Mb2Kept)
+#if defined(VP64_SPEED_P3)
+	if (bHard && s_bVP64P3Mb2Kept)
+		bHard = false;
+	s_bVP64P3Mb2Kept = false;
+	if (bHard)
 	{
+		// MB1: the pin's wipe, only up to the mark
 		for (int i = 0; i < vp64Touched; i++)
 			aAssignments[i].wipe();
 		vp64Touched = 0;
+		bHard = false;
 	}
-	s_bVP64P3Mb2Kept = false;
+#endif
+#line 13145
+
+	//in a hard reset we recreate all stl containers from scratch
+	//because their capacity tends to increase over time otherwise
+	if (bHard)
+	{
+		//PrintMemoryInfo("before hard reset");
+
+		for (int i = 0; i < iSize; i++)
+			aAssignments[i].wipe();
+
+		//for some reason the memory usage is not affected immediately ... but the wiping works
+		//PrintMemoryInfo("after hard reset");
+	}
 }
 
 const char* tacticalMoveNames[] =

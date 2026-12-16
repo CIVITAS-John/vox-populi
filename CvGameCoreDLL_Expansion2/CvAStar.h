@@ -216,13 +216,21 @@ public:
 	// the enemy-reach cache (VP64SpeedDanger.h): the nodes the last search closed, read for an entry's region
 	const std::vector<CvAStarNode*>& VP64ClosedNodes() const { return m_closedNodes; }
 #endif
+#if defined(VP64_SPEED_MISSIONARY)
+	// ticket 0965 (c5-64bit-patch): the missionary target choice reads the plots its failed searches closed. True when
+	// the last search ran and ended with its open list empty (FindPathWithCurrentConfiguration's "search exhausted"):
+	// m_pBest is NULL then and the closed list holds the start node at least; a search refused before its start node
+	// (no valid destination, a refused configuration) leaves the closed list empty, a found path leaves m_pBest set.
+	bool VP64MissionaryLastSearchExhausted() const { return m_pBest == NULL && !m_closedNodes.empty(); }
+	const std::vector<CvAStarNode*>& VP64MissionaryClosedNodes() const { return m_closedNodes; }
+#endif
 #if defined(VP64_SPEED_P14_VERIFY)
 	// Vox Deorum: keep verification data with its finder. VC9 cannot store a vector in TLS.
 	mutable std::vector<VP64P14::Shadow> m_vVP64P14Shadow;
 #endif
 #line 206
 #if defined(VP64_SPEED_P5)
-	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF9, PF14) and the
+	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF14) and the
 	// destination table of GetMultiplePaths (PF15). Owned by the finder object; live only inside one search, which
 	// neither lets go of the game-core lock nor raises a hook.
 	VP64P5::FinderData& VP64P5Data() const { return m_kVP64P5; }
@@ -382,6 +390,7 @@ public:
 //-------------------------------------------------------------------------------------------------
 class CvStepFinder : public CvPathFinder
 {
+#if !defined(_WIN64) && !defined(__LP64__)
 public:
 	// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
 	// Vox Deorum: Reuse the last land or sea search for this city while its inputs still match.
@@ -406,6 +415,7 @@ private:
 	typedef map<pair<int, PathType>, TradeSearch> TradeSearches;
 	TradeSearches m_tradeSearches;
 	size_t m_tradeSearchBytes;
+#endif
 
 	virtual bool CanEndTurnAtNode(const CvAStarNode* temp) const;
 	virtual bool CommonNeighborIsPassable(const CvAStarNode* a, const CvAStarNode* b) const;
@@ -477,6 +487,7 @@ int InfluenceCost(const CvAStarNode* parent, const CvAStarNode* node, const SPat
 
 int BuildRouteCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar* finder);
 int BuildRouteValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
+void InvalidateRouteSearchMemo();
 
 int RebaseValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
 int RebaseGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vector<pair<int,int>>& out);

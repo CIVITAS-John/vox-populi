@@ -11,6 +11,10 @@
 #define CIV5_TACTICAL_AI_H
 
 #include "CvAStar.h"
+#if defined(VP64_SPEED_P3)
+#include "VP64SpeedP3.h"
+#endif
+#line 14
 
 // Vox Deorum: operational movement, search intent and air combat.
 #include "CvAIOperation.h"
@@ -1329,6 +1333,16 @@ template<typename T>
 inline void CopyFromCoWParent(T& dst, const T& src) { dst = src; }
 template<typename T, typename A>
 inline void CopyFromCoWParent(vector<T, A>& dst, const vector<T, A>& src) { dst.reserve(src.capacity()); dst = src; }
+#if defined(VP64_SPEED_SMALLHEAP)
+//VP64 (ticket 5181): empty a field for wipe(). A map is cleared: swapping it with a new empty map allocated the new
+//map's head node and freed the old one; clear() frees the same elements and keeps the head. Every other type (the
+//vectors, whose capacity wipe() gives back) is swapped as before.
+template<typename T>
+inline void WipeCoWData(T& data) { T().swap(data); }
+template<typename K, typename V, typename C, typename A>
+inline void WipeCoWData(std::map<K, V, C, A>& data) { data.clear(); }
+#endif
+#line 1122
 
 //copy-on-write for often reused seldom updated fields in tactical positions
 template<typename T>
@@ -1362,7 +1376,13 @@ struct SCoWField {
 	}
 
 	void wipe() {
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 1155
 		T().swap(localData);
+#else
+		WipeCoWData(localData);
+#endif
+#line 1156
 		parentData = NULL;
 		dirty = false;
 	}
@@ -1376,59 +1396,17 @@ struct SCoWField {
 	}
 };
 
-// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
-// Vox Deorum: Adapted from VP64 VX4. A child copies all its scores in one allocation on its first write.
-class TacticalPlotScores
-{
-	typedef std::pair<int, short> Score;
-	std::vector<Score> scores;
-
-	struct ByUnit
-	{
-		// Compare only the unit ID, including when its score is negative.
-		bool operator()(const Score& a, const Score& b) const { return a.first < b.first; }
-	};
-
-public:
-	// Keep the root's allocation size when a child first changes its scores.
-	friend void CopyFromCoWParent(TacticalPlotScores& dst, const TacticalPlotScores& src)
-	{
-		CopyFromCoWParent(dst.scores, src.scores);
-	}
-
-	// Each unit can contribute at most one score.
-	void reserve(size_t units) { scores.reserve(units); }
-
-	// Missing units contribute zero without inserting into a shared parent.
-	short get(int id) const
-	{
-		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
-		return it != scores.end() && it->first == id ? it->second : 0;
-	}
-
-	// Replace an existing value or insert in unit order.
-	void set(int id, short value)
-	{
-		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
-		if (it != scores.end() && it->first == id)
-			it->second = value;
-		else
-			scores.insert(it, Score(id, value));
-	}
-
-	// Count the allocation even when the scores are empty.
-	size_t retainedBytes() const { return scores.capacity() * sizeof(Score); }
-	// Keep storage for the next position.
-	void clear() { scores.clear(); }
-	// Allow a hard pool reset to release storage.
-	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
-};
-
 class CvBasePosition
 {
 protected:
 	//for final sorting (does not include intermediate moves)
-	SCoWField<TacticalPlotScores> plotScores; // not additive (only the final plot value is included in the total evaluation)
+#if defined(VP64_SPEED_P3)
+	SCoWField<VP64P3PlotScores> plotScores; // VX4 (ticket 5321): the same lookups in a sorted flat vector
+#else
+#line 1173
+	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
+#endif
+#line 1174
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // weighted damage and bonus plus the stored plot scores
@@ -1437,7 +1415,12 @@ protected:
 	// Vox Deorum: replace a unit's provisional value without copying the plot scores.
 	int getFinalPlotAdjustment(int iUnitID, int iNewPlotScore) const
 	{
-		return iNewPlotScore - plotScores.read().get(iUnitID);
+#if defined(VP64_SPEED_P3)
+		VP64P3PlotScores::const_iterator it = plotScores.read().find(iUnitID);
+#else
+		map<int, short>::const_iterator it = plotScores.read().find(iUnitID);
+#endif
+		return iNewPlotScore - (it != plotScores.read().end() ? it->second : 0);
 	}
 	//for heap sorting (included all moves made in the last generation)
 	int iScoreOverParent;
@@ -1737,6 +1720,7 @@ protected:
 
 	virtual void wipeDerived()
 	{
+		vector<CvTacticalPosition*>().swap(childPositions);
 		tactPlotLookup.wipe();
 		tactPlots.wipe();
 		pRootTactPlotSlots = NULL;
@@ -1773,7 +1757,9 @@ public:
 	void reservePlotStorage(size_t units)
 	{
 		// Vox Deorum: Reserve scores once for this search.
+#if defined(VP64_SPEED_P3)
 		plotScores.write().reserve(units);
+#endif
 		tactPlots.write().reserve(MAX_TACT_PLOTS);
 		tactPlotLookup.write().reserve(MAX_TACT_PLOTS);
 	}
@@ -1982,6 +1968,7 @@ protected:
 
 	virtual void wipeDerived()
 	{
+		vector<CvSupportPosition*>().swap(childPositions);
 		finalCombatPositionUnits.wipe();
 	}
 

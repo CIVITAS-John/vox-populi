@@ -4567,15 +4567,15 @@ void CvTeam::setAtWar(TeamTypes eIndex, bool bNewValue, bool bAggressorPacifier)
 	}
 
 	m_abAggressorPacifier[eIndex] = bAggressorPacifier;
-	const bool bWarChanged = m_abAtWar[eIndex] != bNewValue;
+	const bool bVP64WarChange = (m_abAtWar[eIndex] != bNewValue);
 	m_abAtWar[eIndex] = bNewValue;
 #if defined(VP64_SPEED_DANGER)
-	VP64Danger::TeamScope kVP64DangerA(bWarChanged ? (int)GetID() : -1);
-	VP64Danger::TeamScope kVP64DangerB(bWarChanged ? (int)eIndex : -1);
+	VP64Danger::TeamScope kVP64DangerA(bVP64WarChange ? (int)GetID() : -1);
+	VP64Danger::TeamScope kVP64DangerB(bVP64WarChange ? (int)eIndex : -1);
 #endif
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
-	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bWarChanged)
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bVP64WarChange)
 		VoxRlCapture::GetInstance().NoteWarStateChanged(GetID(), eIndex);
 
 	if (bNewValue)

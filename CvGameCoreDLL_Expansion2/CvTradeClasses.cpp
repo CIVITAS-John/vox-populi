@@ -527,6 +527,11 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		}
 	}
 
+#if defined(VP64_SPEED_TRADE)
+	// the trade package (ticket 4808): the searches of this loop may reuse their last result (core thread only)
+	VP64Trade::Begin(ePlayer1);
+#endif
+#line 494
 	int iOriginCityLoop = 0;
 	for (CvCity* pOriginCity = kPlayer1.firstCity(&iOriginCityLoop); pOriginCity != NULL; pOriginCity = kPlayer1.nextCity(&iOriginCityLoop))
 	{
@@ -548,7 +553,11 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		//get all paths
 		//paths from origin city to dest city
 		//map<index of dest's city plot, path to this city>
+#ifdef _WIN64
+		map<int, SPath> waterpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+#else
 		map<int, SPath> waterpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
+#endif
 		for (map<int, SPath>::iterator it = waterpaths.begin(); it != waterpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -567,7 +576,11 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		data.ePath = PT_TRADE_LAND;
 
 		//get all paths
+#ifdef _WIN64
+		map<int, SPath> landpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+#else
 		map<int, SPath> landpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
+#endif
 		for (map<int, SPath>::iterator it = landpaths.begin(); it != landpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -580,6 +593,10 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 			AddTradePathToCache(m_aLandPaths, iCityPlotIndex, pDestCity->plot()->GetPlotIndex(), it->second, kPlayer1, eMyTeam, bInvulnerability, aiTeamDanger);
 		}
 	}
+#if defined(VP64_SPEED_TRADE)
+	VP64Trade::End();
+#endif
+#line 546
 
 	SetTradePathsCacheUpdateCounter(ePlayer1, GC.getGame().getGameTurn());
 
@@ -5351,6 +5368,9 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 			}
 		}
 	}
+#ifdef _WIN64
+	VP64Trade::CountTR7(bVP64Tr7Fast);
+#endif
 #  if !defined(VP64_SPEED_TRADE_VERIFY)
 	if (bVP64Tr7Fast)
 	{
@@ -5565,6 +5585,9 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 			}
 		}
 	}
+#ifdef _WIN64
+	VP64Trade::CountTR8();
+#endif
 #  if !defined(VP64_SPEED_TRADE_VERIFY)
 	return iVP64Tr8;
 #  endif
