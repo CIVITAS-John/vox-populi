@@ -756,6 +756,11 @@ public:
 
 	bool canEnterTerritory(TeamTypes eTeam, bool bEndTurn = true) const;
 	bool canEnterTerrain(const CvPlot& enterPlot, int iMoveFlags = 0) const;
+#if defined(VP64_SPEED_P5)
+	// PF2 (VP64SpeedP5.h, ticket 5322): canEnterTerrain(enterPlot, iMoveFlags) and
+	// canEnterTerrain(enterPlot, iMoveFlags | MOVEFLAG_DESTINATION) in one evaluation
+	void VP64CanEnterTerrainBoth(const CvPlot& enterPlot, int iMoveFlags, bool& bWithoutDestination, bool& bWithDestination) const;
+#endif
 	bool canMoveInto(const CvPlot& pPlot, int iMoveFlags = 0) const;
 	bool canMoveOrAttackInto(const CvPlot& pPlot, int iMoveFlags = 0) const;
 

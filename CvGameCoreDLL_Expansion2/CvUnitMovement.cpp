@@ -371,6 +371,383 @@ int CvUnitMovement::GetCostsForMove(const CvUnit* pUnit, const CvPlot* pFromPlot
 	//sometimes the route cost can be higher than what we get with promotions
 	return min(iRegularCost,iRouteCost);
 }
+#if defined(VP64_SPEED_P6)
+#include "VP64SpeedP6.h"
+
+//	---------------------------------------------------------------------------
+// P6, PF1's GetCostsForMove part (VP64SpeedP6.h, ticket 5325): GetCostsForMove line for line, for the unit path finder
+// only, with the unit, owner, team, trait and game-option inputs read once per search (MoveKeep, filled in
+// UnitPathInitialize), the two isValidRoute(pUnit) answers taken from the nodes' caches of this search and the plot
+// distance the caller has. Per-type answers (ignore terrain or feature cost in or from a type) are asked on first use
+// in the search and kept.
+static bool VP64P6IgnoreTerrainIn(const CvUnit* pUnit, VP64P6::MoveKeep& k, TerrainTypes e)
+{
+	if ((int)e < 0 || (int)e >= VP64P6::kTypeCap)
+		return pUnit->isIgnoreTerrainCostIn(e);
+	unsigned char& c = k.aTerrainIn[e];
+	if (c == 0)
+		c = pUnit->isIgnoreTerrainCostIn(e) ? 2 : 1;
+	return c == 2;
+}
+static bool VP64P6IgnoreFeatureIn(const CvUnit* pUnit, VP64P6::MoveKeep& k, FeatureTypes e)
+{
+	if ((int)e < 0 || (int)e >= VP64P6::kTypeCap)
+		return pUnit->isIgnoreFeatureCostIn(e);
+	unsigned char& c = k.aFeatureIn[e];
+	if (c == 0)
+		c = pUnit->isIgnoreFeatureCostIn(e) ? 2 : 1;
+	return c == 2;
+}
+static bool VP64P6IgnoreTerrainFrom(const CvUnit* pUnit, VP64P6::MoveKeep& k, TerrainTypes e)
+{
+	if ((int)e < 0 || (int)e >= VP64P6::kTypeCap)
+		return pUnit->isIgnoreTerrainCostFrom(e);
+	unsigned char& c = k.aTerrainFrom[e];
+	if (c == 0)
+		c = pUnit->isIgnoreTerrainCostFrom(e) ? 2 : 1;
+	return c == 2;
+}
+static bool VP64P6IgnoreFeatureFrom(const CvUnit* pUnit, VP64P6::MoveKeep& k, FeatureTypes e)
+{
+	if ((int)e < 0 || (int)e >= VP64P6::kTypeCap)
+		return pUnit->isIgnoreFeatureCostFrom(e);
+	unsigned char& c = k.aFeatureFrom[e];
+	if (c == 0)
+		c = pUnit->isIgnoreFeatureCostFrom(e) ? 2 : 1;
+	return c == 2;
+}
+
+int VP64P6CostsForMove(const CvUnit* pUnit, VP64P6::MoveKeep& k, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iDist,
+	bool bRouteFrom, bool bRouteTo, int iTerrainFeatureCostMultiplierFromPromotions, int iTerrainFeatureCostAdderFromPromotions)
+{
+	int iMoveDenominator = k.iMoveDenominator;
+	int iRegularCost = iMoveDenominator;
+	int iRouteCost = INT_MAX; //assume no route
+
+	PlayerTypes kPlayerId = (PlayerTypes)k.iOwner;
+	DomainTypes domain = (DomainTypes)k.iDomain;
+
+	// wormholes always consume all moves
+	if (iDist > 1)
+		return INT_MAX;
+
+	//some easy checks first
+	if (k.bHumanAIUnits && !pToPlot->isRevealed((TeamTypes)k.iTeam))
+	{
+		//moving into unknown tiles ends the turn for humans (to prevent information leakage from the displayed path)
+		return INT_MAX;
+	}
+	else if (domain == DOMAIN_AIR)
+	{
+		return iMoveDenominator;
+	}
+
+	if (pToPlot->IsFreeMoveAcross() && pToPlot->getOwner() == kPlayerId)
+	{
+		return 0;
+	}
+
+	bool bAmphibious = k.bAmphibious;
+	bool bHover = k.bHover;
+
+	TeamTypes eUnitTeam = (TeamTypes)k.iTeam;
+	CvTeam& kUnitTeam = GET_TEAM(eUnitTeam);
+
+	//try to avoid calling directionXY too often
+	bool bRiverCrossing = pFromPlot->getRiverCrossingCount()>0 && pToPlot->getRiverCrossingCount()>0 && pFromPlot->isRiverCrossing(directionXY(pFromPlot, pToPlot));
+	FeatureTypes eToFeature = pToPlot->getFeatureType();
+	CvFeatureInfo* pToFeatureInfo = (eToFeature > NO_FEATURE) ? GC.getFeatureInfo(eToFeature) : NULL;
+	TerrainTypes eToTerrain = pToPlot->getTerrainType();
+	CvTerrainInfo* pToTerrainInfo = (eToTerrain > NO_TERRAIN) ? GC.getTerrainInfo(eToTerrain) : NULL;
+	FeatureTypes eFromFeature = pFromPlot->getFeatureType();
+
+	bool bToIsWater = pToPlot->isWater();
+	bool bFromIsWater = pFromPlot->isWater();
+
+	//route preparation: bRouteTo and bRouteFrom are the caller's (the nodes' isValidRoute(pUnit) of this search)
+
+	//ideally there'd be a check of the river direction to make sure it's the same river
+	bool bMovingAlongRiver = pToPlot->isRiver() && pFromPlot->isRiver() && !bRiverCrossing;
+	bool bFakeRouteTo = (k.bTraitRiver && bMovingAlongRiver);
+	bool bFakeRouteFrom = (k.bTraitRiver && bMovingAlongRiver);
+
+	if (!k.bSane)
+	{
+		// VP does not require plot ownership
+		bFakeRouteTo |= (k.bTraitWoodland && (eToFeature == FEATURE_FOREST || eToFeature == FEATURE_JUNGLE) && (k.bAltIroquois || pToPlot->getTeam() == eUnitTeam));
+		bFakeRouteFrom |= (k.bTraitWoodland && (eFromFeature == FEATURE_FOREST || eFromFeature == FEATURE_JUNGLE) && (k.bAltIroquois || pToPlot->getTeam() == eUnitTeam));
+	}
+
+	//check routes
+	if (!bHover &&
+		(bRouteFrom || bFakeRouteFrom) &&
+		(bRouteTo || bFakeRouteTo) &&
+		(!bRiverCrossing || k.bBridge || bAmphibious))
+	{
+		RouteTypes eFromRoute = bFakeRouteFrom && pFromPlot->getRouteType() < ROUTE_ROAD ? ROUTE_ROAD : pFromPlot->getRouteType();
+		CvRouteInfo* pFromRouteInfo = GC.getRouteInfo(eFromRoute);
+		int iFromMovementCost = pFromRouteInfo ? pFromRouteInfo->getMovementCost() : 0;
+		int iFromFlatMovementCost = pFromRouteInfo ? pFromRouteInfo->getFlatMovementCost() : 0;
+
+		RouteTypes eToRoute = bFakeRouteTo && pToPlot->getRouteType() < ROUTE_ROAD ? ROUTE_ROAD : pToPlot->getRouteType();
+		CvRouteInfo* pToRouteInfo = GC.getRouteInfo(eToRoute);
+		int iToMovementCost = pToRouteInfo ? pToRouteInfo->getMovementCost() : 0;
+		int iToFlatMovementCost = pToRouteInfo ? pToRouteInfo->getFlatMovementCost() : 0;
+
+		//routes only on land
+		int iBaseMoves = k.iBaseMovesLand;
+
+		int iRouteVariableCost = std::max(iFromMovementCost + kUnitTeam.getRouteChange(eFromRoute), iToMovementCost + kUnitTeam.getRouteChange(eToRoute));
+		int iRouteFlatCost = std::max(iFromFlatMovementCost * iBaseMoves, iToFlatMovementCost * iBaseMoves);
+
+		iRouteCost = std::min(iRouteVariableCost, iRouteFlatCost);
+
+		if (pToPlot->isCity()) //don't consider terrain/feature effects for cities
+			return iRouteCost;
+	}
+
+	//check embarkation
+	bool bFullCostEmbarkStateChange = false;
+	bool bCheapEmbarkStateChange = false;
+	bool bFreeEmbarkStateChange = false;
+	if ((bToIsWater != bFromIsWater) && k.bCanEverEmbark)
+	{
+		bool bFromEmbark = pFromPlot->needsEmbarkation(pUnit);
+		bool bToEmbark = pToPlot->needsEmbarkation(pUnit);
+
+		if (!bToEmbark && bFromEmbark)
+		{
+			if (k.bTraitEmbarkFlat || k.bDisembarkFlat)
+				bCheapEmbarkStateChange = true;
+
+			if (pToPlot->isCoastalCityOrPassableImprovement(kPlayerId,true,true))
+			{
+				if (k.bCityNoEmbark)
+					bFreeEmbarkStateChange = true;
+				else if (k.bCityLessEmbark)
+					bCheapEmbarkStateChange = true;
+			}
+
+			bFullCostEmbarkStateChange = !(bFreeEmbarkStateChange || bCheapEmbarkStateChange);
+		}
+
+		if (bToEmbark && !bFromEmbark)
+		{
+			if (k.bTraitEmbarkFlat || k.bEmbarkFlat)
+				bCheapEmbarkStateChange = true;
+
+			if (pFromPlot->isCoastalCityOrPassableImprovement(kPlayerId,true,true))
+			{
+				if (k.bCityNoEmbark)
+					bFreeEmbarkStateChange = true;
+				else if (k.bCityLessEmbark)
+					bCheapEmbarkStateChange = true;
+			}
+
+			bFullCostEmbarkStateChange = !(bFreeEmbarkStateChange || bCheapEmbarkStateChange);
+		}
+
+		if (bFullCostEmbarkStateChange)
+		{
+			return INT_MAX;
+		}
+		else if (bFreeEmbarkStateChange && !k.bCargo)
+		{
+			return iMoveDenominator / 10;
+		}
+		else if (bCheapEmbarkStateChange && !k.bCargo)
+		{
+			return iMoveDenominator;
+		}
+	}
+
+	//flat cost only after embarkation/disembarkation
+	if (k.bFlat)
+		return iMoveDenominator;
+
+	//check border obstacle - great wall ends the turn
+	TeamTypes eToTeam = pToPlot->getTeam();
+	TeamTypes eFromTeam = pFromPlot->getTeam();
+	if (eToTeam != NO_TEAM && eUnitTeam != eToTeam && eToTeam != eFromTeam)
+	{
+		CvTeam& kToPlotTeam = GET_TEAM(eToTeam);
+		CvPlayer& kToPlotPlayer = GET_PLAYER(pToPlot->getOwner());
+
+		if (!kToPlotTeam.IsAllowsOpenBordersToTeam(eUnitTeam))
+		{
+			if (kToPlotTeam.isBorderObstacle() || kToPlotPlayer.isBorderObstacle())
+			{
+				if (!bToIsWater && domain == DOMAIN_LAND)
+				{
+					return INT_MAX;
+				}
+			}
+			CvCity* pCity = pToPlot->getOwningCity();
+			if (pCity)
+			{
+				if (!bToIsWater && domain == DOMAIN_LAND && pCity->IsBorderObstacleLand())
+				{
+					return INT_MAX;
+				}
+				if (bToIsWater && pCity->IsBorderObstacleWater() && (domain == DOMAIN_SEA || pToPlot->needsEmbarkation(pUnit)))
+				{
+					return INT_MAX;
+				}
+			}
+		}
+	}
+
+	if (pToPlot->isRoughGround() && k.bRoughEnds && !(bRouteFrom && bRouteTo))
+	{
+		return INT_MAX;
+	}
+	else if ((domain == DOMAIN_SEA && k.bConvert && !bToIsWater && bFromIsWater) ||
+			 (domain == DOMAIN_LAND && k.bConvert && bToIsWater && !bFromIsWater) )
+	{
+		return INT_MAX;
+	}
+	else if (pToPlot->isCity() && !kUnitTeam.isAtWar(eToTeam) && (!bRiverCrossing || k.bBridge))
+	{
+		return iMoveDenominator;
+	}
+#if defined(MOD_CARGO_SHIPS)
+	else if (k.bCargo && domain == DOMAIN_LAND &&
+		k.bTraitEmbarkFlat &&
+		pToPlot->isCoastalLand(1) && bFromIsWater)
+	{
+		iRegularCost = 0;
+	}
+#endif
+	else //normal case, check terrain and features
+	{
+		bool bIgnoreCostsHere = k.bIgnoreTerrain;
+		bool bNoRiverCrossingPenalty = !bRiverCrossing || bHover || bAmphibious || (bIgnoreCostsHere && k.iIgnoreGlobalRivers > 0);
+		bool bIsHills = pToPlot->isHills();
+		bool bIsMountain = pToPlot->isMountain();
+
+		if (bIsHills && k.bIgnoreInHill)
+		{
+			bIgnoreCostsHere = true;
+		}
+		else if (bIsMountain && k.bIgnoreInMountain)
+		{
+			bIgnoreCostsHere = true;
+		}
+		else if (VP64P6IgnoreTerrainIn(pUnit, k, eToTerrain))
+		{
+			bIgnoreCostsHere = true;
+		}
+		else if (VP64P6IgnoreFeatureIn(pUnit, k, eToFeature))
+		{
+			bIgnoreCostsHere = true;
+		}
+
+		if (k.bSane)
+		{
+			if (iTerrainFeatureCostAdderFromPromotions == INT_MAX)
+				iTerrainFeatureCostAdderFromPromotions = CvUnitMovement::GetMovementCostChangeFromPromotions(pUnit, pToPlot);
+
+			if ((k.bRiverDouble && pFromPlot->IsAlongSameRiver(pToPlot)) || iTerrainFeatureCostAdderFromPromotions < 0)
+			{
+				bIgnoreCostsHere = true;
+				iTerrainFeatureCostAdderFromPromotions = 0;
+			}
+		}
+		else
+		{
+			if (iTerrainFeatureCostAdderFromPromotions == INT_MAX)
+				iTerrainFeatureCostAdderFromPromotions = CvUnitMovement::GetMovementCostAdderFromPromotions(pUnit, pToPlot);
+		}
+
+		if (bIgnoreCostsHere && !bNoRiverCrossingPenalty && k.iIgnoreSpecificRivers > 0)
+			bNoRiverCrossingPenalty = true;
+
+		// Incan UA
+		if ((bIsHills && k.bTraitHills) || (bIsMountain && k.bTraitMountainPass))
+		{
+			bIgnoreCostsHere = true;
+			if (!k.bAltInca)
+				bNoRiverCrossingPenalty = true;
+		}
+
+		if (bIgnoreCostsHere && bNoRiverCrossingPenalty)
+			iRegularCost = 1;
+		else
+		{
+			if (bIgnoreCostsHere)
+				iRegularCost = 1;
+			else
+			{
+				if (eToFeature == NO_FEATURE)
+				{
+					if (VP64P6IgnoreTerrainFrom(pUnit, k, eToTerrain))
+						iRegularCost = 1;
+					else
+						iRegularCost = pToTerrainInfo ? pToTerrainInfo->getMovementCost() : 0;
+				}
+				else
+				{
+					if (VP64P6IgnoreFeatureFrom(pUnit, k, eToFeature))
+						iRegularCost = 1;
+					else
+						iRegularCost = pToFeatureInfo ? pToFeatureInfo->getMovementCost() : 0;
+				}
+
+				if ((bIsHills && !k.bIgnoreFromHill) || (bIsMountain && !k.bIgnoreFromMountain))
+				{
+					iRegularCost += k.iHillsExtra;
+				}
+			}
+
+			if (!bNoRiverCrossingPenalty && domain == DOMAIN_LAND)
+			{
+				iRegularCost += k.iRiverExtra;
+			}
+		}
+
+		if (iRegularCost > 0)
+		{
+			iRegularCost = std::max(1, (iRegularCost - k.iExtraMoveDiscount));
+		}
+
+		iRegularCost *= iMoveDenominator;
+
+		if (!k.bSane)
+		{
+			if (iTerrainFeatureCostMultiplierFromPromotions == INT_MAX)
+				iTerrainFeatureCostMultiplierFromPromotions = CvUnitMovement::GetMovementCostMultiplierFromPromotions(pUnit, pToPlot);
+
+			if (iTerrainFeatureCostMultiplierFromPromotions == iMoveDenominator)
+			{
+				if (k.bRiverDouble && pFromPlot->IsAlongSameRiver(pToPlot))
+				{
+					iTerrainFeatureCostMultiplierFromPromotions /= 2;
+				}
+			}
+			iRegularCost *= iTerrainFeatureCostMultiplierFromPromotions;
+			iRegularCost /= iMoveDenominator;
+		}
+
+		iRegularCost += iTerrainFeatureCostAdderFromPromotions;
+
+		bool bSlowDown = false;
+		if (eToTeam != NO_TEAM && eUnitTeam != eToTeam)
+		{
+			if (!pToPlot->IsFriendlyTerritory(kPlayerId))
+			{
+				bSlowDown = k.bSlowEnemy;
+			}
+		}
+
+		if (bSlowDown)
+		{
+			iRegularCost += iMoveDenominator;
+		}
+	}
+
+	return min(iRegularCost,iRouteCost);
+}
+#endif
 
 //	---------------------------------------------------------------------------
 int CvUnitMovement::MovementCost(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, int iTerrainFeatureCostMultiplierFromPromotions, int iTerrainFeatureCostAdderFromPromotions)

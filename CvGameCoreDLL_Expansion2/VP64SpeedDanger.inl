@@ -444,11 +444,6 @@ namespace
 
 	inline unsigned int NextGeneration(unsigned int id)
 	{
-#ifndef _WIN64
-		// Vox Deorum: the 32-bit finder restarts before the reserved 0xffff generation.
-		if (id == 0xfffeu)
-			return 1u;
-#endif
 		unsigned int n = id + 1; // A10 (32-bit generation id): the finder sets 0 back to 1
 		return n == 0 ? 1u : n;
 	}

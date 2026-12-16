@@ -4847,6 +4847,130 @@ bool CvUnit::canEnterTerrain(const CvPlot& enterPlot, int iMoveFlags) const
 	}
 }
 
+#if defined(VP64_SPEED_P5)
+//	--------------------------------------------------------------------------------
+// PF2 (VP64SpeedP5.h, ticket 5322): canEnterTerrain above with and without MOVEFLAG_DESTINATION in one evaluation. The
+// tests are canEnterTerrain's, in its order, each evaluated once; the two answers differ only at the three places that
+// read MOVEFLAG_DESTINATION (high seas for sea units, ice, passable ocean), where bDest is the first call's own flag.
+void CvUnit::VP64CanEnterTerrainBoth(const CvPlot& enterPlot, int iMoveFlags, bool& bWithoutDestination, bool& bWithDestination) const
+{
+	VALIDATE_OBJECT();
+	const bool bDest = (iMoveFlags & CvUnit::MOVEFLAG_DESTINATION) != 0;
+	DomainTypes eDomain = getDomainType();
+
+	bWithoutDestination = false;
+	bWithDestination = false;
+
+	if (!isHuman(ISHUMAN_AI_UNITS) && !enterPlot.isRevealed(getTeam()) && (iMoveFlags & CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED) == 0 && AI_getUnitAIType() != UNITAI_EXPLORE)
+		return;
+
+	if (eDomain==DOMAIN_AIR)
+	{
+		bWithoutDestination = bWithDestination = (enterPlot.isCity() && enterPlot.getPlotCity()->getOwner()==getOwner()) || canLoad(enterPlot);
+		return;
+	}
+
+	if (eDomain==DOMAIN_IMMOBILE || m_bImmobile)
+		if (!at(enterPlot.getX(),enterPlot.getY()) && !enterPlot.isCity())
+			return;
+
+	if (eDomain==DOMAIN_SEA)
+	{
+		if (!enterPlot.isWater() && !enterPlot.isCoastalCityOrPassableImprovement(getOwner(), false, !isTrade()))
+			return;
+	}
+
+	if (!CanEverEmbark() || (iMoveFlags & MOVEFLAG_NO_EMBARK))
+	{
+		if (enterPlot.needsEmbarkation(this))
+			return;
+	}
+
+	CvPlayer& kPlayer = GET_PLAYER(getOwner());
+
+	if(enterPlot.isImpassable(getTeam()))
+	{
+		if(canMoveImpassable() || canMoveAllTerrain() || isTrade())
+		{
+			bWithoutDestination = bWithDestination = true;
+			return;
+		}
+
+		if(enterPlot.isRoute() && !enterPlot.IsRoutePillaged())
+		{
+			bWithoutDestination = bWithDestination = true;
+			return;
+		}
+
+		if (enterPlot.isDeepWater() && enterPlot.getFeatureType()==NO_FEATURE)
+		{
+			if(eDomain == DOMAIN_SEA)
+			{
+				const bool bCrossOceans = canCrossOceans();
+				bWithoutDestination = !bDest || bCrossOceans;
+				bWithDestination = bCrossOceans;
+				return;
+			}
+			else if(eDomain == DOMAIN_LAND)
+			{
+				bWithoutDestination = bWithDestination = IsEmbarkAllWater() || IsEmbarkDeepWater() || kPlayer.CanCrossOcean();
+				return;
+			}
+		}
+
+		if (enterPlot.isIce())
+		{
+			const bool bCanCross = canCrossIce() || kPlayer.CanCrossIce();
+			bWithoutDestination = bCanCross || (eDomain==DOMAIN_SEA && enterPlot.isOwned() && !bDest);
+			bWithDestination = bCanCross;
+			return;
+		}
+
+		if (enterPlot.isMountain())
+		{
+			bWithoutDestination = bWithDestination = canCrossMountains() || kPlayer.CanCrossMountain();
+			return;
+		}
+
+		if(enterPlot.getFeatureType() != NO_FEATURE && m_Promotions.HasAllowFeaturePassable() && m_Promotions.GetAllowFeaturePassable(enterPlot.getFeatureType(), getTeam()))
+		{
+			bWithoutDestination = bWithDestination = true;
+			return;
+		}
+		else if(enterPlot.getTerrainType() != NO_TERRAIN && m_Promotions.HasAllowTerrainPassable())
+		{
+			bWithoutDestination = bWithDestination = m_Promotions.GetAllowTerrainPassable(enterPlot.getTerrainType(), getTeam());
+			return;
+		}
+
+		return;
+	}
+	else
+	{
+		if (enterPlot.isDeepWater() && enterPlot.getFeatureType()==NO_FEATURE)
+		{
+			const bool bStay = CanStayInOcean();
+			bWithDestination = bStay;
+			bWithoutDestination = (bDest || enterPlot.needsEmbarkation(this)) ? bStay : true;
+			return;
+		}
+		else if(enterPlot.getFeatureType() != NO_FEATURE && isFeatureImpassable(enterPlot.getFeatureType()))
+		{
+			return;
+		}
+		else if(enterPlot.getTerrainType() != NO_TERRAIN && isTerrainImpassable(enterPlot.getTerrainType()))
+		{
+			return;
+		}
+		else if (MOD_BALANCE_MINORS_CANNOT_ENTER_ENCAMPMENTS && kPlayer.isMinorCiv() && enterPlot.getRevealedImprovementType(getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
+		{
+			return;
+		}
+
+		bWithoutDestination = bWithDestination = true;
+	}
+}
+#endif
 bool CvUnit::CanStayInOcean() const
 {
 	//this promotion overrides the exception ...

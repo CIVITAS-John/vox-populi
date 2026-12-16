@@ -19,6 +19,17 @@
 
 #include "CvAStarNode.h"
 #include <queue>
+#if defined(VP64_SPEED_P14_VERIFY)
+#include "VP64SpeedP14.h"
+#endif
+#if defined(VP64_SPEED_P5)
+// the P5 package (ticket 5322)
+#include "VP64SpeedP5.h"
+#endif
+#if defined(VP64_SPEED_P6)
+// the P6 package (ticket 5325)
+#include "VP64SpeedP6.h"
+#endif
 
 class CvAStar;
 typedef int(*CvAPointFunc)(int, int, const SPathFinderUserData&, const CvAStar*);
@@ -135,7 +146,7 @@ public:
 		return isValid(m_iXdest,m_iYdest);
 	}
 
-	inline unsigned short GetCurrentGenerationID() const
+	inline unsigned int GetCurrentGenerationID() const
 	{
 		return m_iCurrentGenerationID;
 	}
@@ -203,6 +214,51 @@ public:
 	// the enemy-reach cache (VP64SpeedDanger.h): the nodes the last search closed, read for an entry's region
 	const std::vector<CvAStarNode*>& VP64ClosedNodes() const { return m_closedNodes; }
 #endif
+#if defined(VP64_SPEED_P14_VERIFY)
+	// Vox Deorum: keep verification data with its finder. VC9 cannot store a vector in TLS.
+	mutable std::vector<VP64P14::Shadow> m_vVP64P14Shadow;
+#endif
+#if defined(VP64_SPEED_P5)
+	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF9, PF14) and the
+	// destination table of GetMultiplePaths (PF15). Owned by the finder object; live only inside one search, which
+	// neither lets go of the game-core lock nor raises a hook.
+	VP64P5::FinderData& VP64P5Data() const { return m_kVP64P5; }
+	VP64P5::PlotMemo& VP64P5Memo(const CvAStarNode* node) const
+	{
+		const size_t nCells = (size_t)m_iColumns * (size_t)m_iRows;
+		if (m_kVP64P5.vMemo.size() != nCells)
+			m_kVP64P5.vMemo.assign(nCells, VP64P5::PlotMemo());
+		return m_kVP64P5.vMemo[(size_t)node->m_iX * (size_t)m_iRows + (size_t)node->m_iY];
+	}
+	// PF12: a fresh stamp for one extra-children list (0 is never a live stamp; on the wrap every memo's mark is cleared)
+	unsigned int VP64P5NextSeen() const
+	{
+		if (++m_kVP64P5.uSeenStamp == 0)
+		{
+			for (size_t i = 0; i < m_kVP64P5.vMemo.size(); i++)
+				m_kVP64P5.vMemo[i].uSeen = 0;
+			m_kVP64P5.uSeenStamp = 1;
+		}
+		return m_kVP64P5.uSeenStamp;
+	}
+	mutable VP64P5::FinderData m_kVP64P5;
+#endif
+#if defined(VP64_SPEED_P6)
+	// the P6 package (VP64SpeedP6.h, ticket 5325): this finder's kept unit inputs of one unit path search (PF1) and its
+	// per-plot end-turn terms (PF1). Owned by the finder object; live only inside one search, which neither lets go of
+	// the game-core lock nor raises a hook (the package's guard).
+	VP64P6::FinderData& VP64P6Data() const { return m_kVP64P6; }
+	VP64P6::PlotMemo& VP64P6Memo(int iX, int iY) const
+	{
+		const size_t nCells = (size_t)m_iColumns * (size_t)m_iRows;
+		if (m_kVP64P6.vMemo.size() != nCells)
+			m_kVP64P6.vMemo.assign(nCells, VP64P6::PlotMemo());
+		return m_kVP64P6.vMemo[(size_t)iX * (size_t)m_iRows + (size_t)iY];
+	}
+	// true when this search's kept data are filled and the package may act
+	bool VP64P6Active() const { return m_kVP64P6.bAllowed && m_kVP64P6.uKeepGen == m_iCurrentGenerationID; }
+	mutable VP64P6::FinderData m_kVP64P6;
+#endif
 
 	//--------------------------------------- PROTECTED FUNCTIONS -------------------------------------------
 protected:
@@ -247,7 +303,7 @@ protected:
 	CvAEnd udUninitializeFunc;					// Called at the end to uninitialize any run specific data
 
 	SPathFinderUserData m_sData;				// Data passed back to functions
-	unsigned short m_iCurrentGenerationID;		// the cache in each node is tagged with a generation ID which is incremented for each call
+	unsigned int m_iCurrentGenerationID;		// the cache in each node is tagged with a generation ID which is incremented for each call
 
 	int m_iColumns;	
 	int m_iRows;
@@ -263,6 +319,10 @@ protected:
 	//vector performance is better than lists! open nodes form a binary heap with the best node first
 	std::vector<CvAStarNode*> m_openNodes;
 	std::vector<CvAStarNode*> m_closedNodes;
+
+	//children of all nodes in the current search, each node's children stored contiguously
+	//(one buffer per pathfinder instead of one heap block per node)
+	std::vector<CvAStarNode*> m_childNodes;
 
 	// The best node - just popped from open nodes. walking backwards from here gives the current path
 	CvAStarNode* m_pBest;
