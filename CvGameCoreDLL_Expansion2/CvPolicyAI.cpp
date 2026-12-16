@@ -222,6 +222,7 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 	}
 
 	// Vox Deorum: Ranked choices and the recording share the same eligibility rules.
+	VP64_POLICY_DECISION_SCOPE(pPlayer)
 	UpdateAdoptablePolicies(pPlayer, bIgnoreCost, true);
 	int iRtnValue = (int)NO_POLICY;
 	m_AdoptablePolicies.StableSortItems();
@@ -3995,7 +3996,7 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 
 		if (pPlayer->getCapitalCity())
 		{
-			int iBaseValue = pPlayer->getCapitalCity()->GetCityStrategyAI()->GetUnitProductionAI()->CheckUnitBuildSanity(eUnit, false, 10, true, true);
+			int iBaseValue = VP64_POLICY_UNIT_SANITY(pPlayer, eUnit); // the capital's CheckUnitBuildSanity(eUnit, false, 10, true, true): VP64SpeedPolicy.h
 
 			if (PolicyInfo->IsFaithPurchaseUnitClass(eUnitClass, /*INDUSTRIAL*/ GD_INT_GET(RELIGION_GP_FAITH_PURCHASE_ERA)) != 0)
 			{
@@ -4031,7 +4032,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		eImprovement = (ImprovementTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumImprovements = VP64Policy::CountAll(pPlayer, VP64Policy::kCountImprovement, eImprovement); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3828
 		int NumImprovements = pPlayer->CountAllImprovement(eImprovement);
+#endif
+#line 3829
 
 		if (NumImprovements <= 0)
 			continue;
@@ -4130,7 +4137,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 			yield[YIELD_GOLD] += 100;
 		}
 
+#if defined(VP64_SPEED_PO1)
+		int NumResources = VP64Policy::CountAll(pPlayer, VP64Policy::kCountResource, eResource); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3927
 		int NumResources = pPlayer->CountAllResource(eResource);
+#endif
+#line 3928
 
 		if (NumResources <= 0)
 			continue;
@@ -4157,7 +4170,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		ePlot = (PlotTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumPlot = VP64Policy::CountAll(pPlayer, VP64Policy::kCountPlotType, ePlot); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3954
 		int NumPlot = pPlayer->CountAllPlotType(ePlot);
+#endif
+#line 3955
 
 		if (NumPlot <= 0)
 			continue;
@@ -4184,7 +4203,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		eFeature = (FeatureTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumFeature = VP64Policy::CountAll(pPlayer, VP64Policy::kCountFeature, eFeature); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3981
 		int NumFeature = pPlayer->CountAllFeature(eFeature);
+#endif
+#line 3982
 
 		if (NumFeature <= 0)
 			continue;
@@ -4233,7 +4258,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		eTerrain = (TerrainTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumTerrain = VP64Policy::CountAll(pPlayer, VP64Policy::kCountTerrain, eTerrain); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 4030
 		int NumTerrain = pPlayer->CountAllTerrain(eTerrain);
+#endif
+#line 4031
 
 		if (NumTerrain <= 0)
 			continue;
@@ -5568,3 +5599,8 @@ CvString CvPolicyAI::GetLogFileName(CvString& playerName) const
 
 	return strLogName;
 }
+
+#if defined(VP64_SPEED_POLICY)
+// the policy choice's unit sanity values, once per decision: VP64SpeedPolicy.h
+#include "VP64SpeedPolicy.inl"
+#endif

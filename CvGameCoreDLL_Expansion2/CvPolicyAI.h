@@ -103,4 +103,8 @@ private:
 FDataStream& operator<<(FDataStream&, const CvPolicyAI&);
 FDataStream& operator>>(FDataStream&, CvPolicyAI&);
 
+// the policy choice's unit sanity values once per decision (64-bit build, VP64_SPEED_POLICY); without the define its two
+// macros expand to the original code
+#include "VP64SpeedPolicy.h"
+
 #endif //CIV5_POLICYAI_H

@@ -16,13 +16,16 @@
 #ifndef CVGAMECOREDLLPCH_H
 #define CVGAMECOREDLLPCH_H
 
-// Vox Deorum: enable VP64 pathfinding and danger caches before the first indirect CvAStar.h include.
+// Vox Deorum: enable VP64 AI and pathfinding caches before the first indirect CvAStar.h include.
 #ifndef _WIN64
 #define VP64_SPEED_DANGER
 #define VP64_SPEED_DANGER_DG7
 #define VP64_SPEED_P3
 #define VP64_SPEED_P5
 #define VP64_SPEED_P6
+#define VP64_SPEED_P7
+#define VP64_SPEED_POLICY
+#define VP64_SPEED_PO1
 #define VP64_SPEED_P14
 #define VP64_SPEED_TRADE_TR7
 #define VP64_SPEED_TRADE_TR8
@@ -32,6 +35,9 @@
 #define VP64_SPEED_P3_VERIFY
 #define VP64_SPEED_P5_VERIFY
 #define VP64_SPEED_P6_VERIFY
+#define VP64_SPEED_P7_VERIFY
+#define VP64_SPEED_POLICY_VERIFY
+#define VP64_SPEED_PO1_VERIFY
 #define VP64_SPEED_P14_VERIFY
 #define VP64_SPEED_TRADE_VERIFY
 #endif

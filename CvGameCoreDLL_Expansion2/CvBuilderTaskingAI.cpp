@@ -21,6 +21,11 @@
 
 // include after all other headers
 #include "LintFree.h"
+#if defined(VP64_SPEED_P7)
+#include "VP64SpeedVerify.h"
+#include "VP64SpeedP7.h"
+#endif
+#line 24
 
 /// Constructor
 CvBuilderTaskingAI::CvBuilderTaskingAI(void)
@@ -2494,6 +2499,11 @@ vector<OptionWithScore<BuilderDirective>> CvBuilderTaskingAI::GetImprovementDire
 	RouteTypes eBestRoute = m_pPlayer->getBestRoute();
 	UpdateAllCityWorstPlots();
 
+#if defined(VP64_SPEED_P7)
+	// HL7 + HL8: canBuild and the theft likelyhood kept per plot for the rest of this pass (VP64SpeedP7.h)
+	VP64P7::PassScope kP7Pass(this);
+#endif
+#line 2490
 	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
 	{
 		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iI);
@@ -3672,6 +3682,40 @@ static Likelyhood GetPlotTheftLikelyhood(const CvPlayer* pPlayer, const CvPlot* 
 	}
 }
 
+#if defined(VP64_SPEED_P7)
+// HL8: GetPlotTheftLikelyhood kept per plot while a worker pass of this builder AI is open on this thread
+static Likelyhood VP64P7TheftLikelyhood(const void* pOwner, const CvPlayer* pPlayer, const CvPlot* pPlot)
+{
+	int iKept = 0;
+	bool bOpen = false;
+	if (VP64P7::Theft(pOwner, pPlot->GetPlotIndex(), iKept, bOpen))
+	{
+		VP64P7::Count("P7_HL8H", 1);
+		// negative control at the use of a kept value (a stored one may never be read again)
+		if (VP64P7_SPOIL_NOW())
+		{
+			iKept = (iKept == (int)LIKELYHOOD_IMPOSSIBLE) ? (int)LIKELYHOOD_CERTAIN : (int)LIKELYHOOD_IMPOSSIBLE;
+			VP64P7::KeepTheft(pPlot->GetPlotIndex(), iKept);
+		}
+#if defined(VP64_SPEED_P7_VERIFY)
+		const Likelyhood eOrig = GetPlotTheftLikelyhood(pPlayer, pPlot);
+		VP64_SPEED_CHECK_K("P7", "HL8", iKept, (int)eOrig, pPlot->getX(), pPlot->getY(), pPlayer->GetID(), 0);
+		return eOrig;
+#else
+		return (Likelyhood)iKept;
+#endif
+	}
+	const Likelyhood eValue = GetPlotTheftLikelyhood(pPlayer, pPlot);
+	if (bOpen)
+	{
+		VP64P7::KeepTheft(pPlot->GetPlotIndex(), (int)eValue);
+		VP64P7::Count("P7_HL8S", 1);
+	}
+	return eValue;
+}
+
+#endif
+#line 3668
 PlotBuildScore CvBuilderTaskingAI::ScorePlotBuild(CvPlot* pPlot, ImprovementTypes eImprovement, BuildTypes eBuild, const SBuilderState& sState, RouteTypes eAssumedRoute)
 {
 	PlotBuildScore score = ScorePlotBuildBase(pPlot, eImprovement, eBuild, sState, NULL, eAssumedRoute);
@@ -3786,7 +3830,14 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 			return PlotBuildScore(-1);
 	}
 
+#if defined(VP64_SPEED_P7)
+	// HL8: kept per plot for one worker pass (VP64SpeedP7.h)
+	Likelyhood plotTheftLikelyhood = VP64P7TheftLikelyhood(this, m_pPlayer, pPlot);
+#else
+#line 3782
 	Likelyhood plotTheftLikelyhood = GetPlotTheftLikelyhood(m_pPlayer, pPlot);
+#endif
+#line 3783
 	if (pkImprovementInfo && pkImprovementInfo->IsBlockTileSteal())
 	{
 		switch (plotTheftLikelyhood)
@@ -3915,6 +3966,10 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 
 	vector<ImprovementTypes> bestPotentialImprovementInDirection((size_t)NUM_DIRECTION_TYPES, NO_IMPROVEMENT);
 
+#if defined(VP64_SPEED_P7)
+	long long nP7Stored = 0, nP7Read = 0;
+#endif
+#line 3911
 	// Calculate the best potential adjacent improvements
 	if (MOD_BALANCE_VP && bIsWithinWorkRange && eImprovement != NO_IMPROVEMENT)
 	{
@@ -3943,6 +3998,11 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 
 			int iBestImprovementScore = 0;
 
+#if defined(VP64_SPEED_P7)
+			// HL7: this plot's canBuild answers, kept for the rest of the worker pass (-1: no pass open)
+			const int iP7Row = VP64P7::Row(this, pAdjacentPlot->GetPlotIndex());
+#endif
+#line 3939
 			for (int iBuild = 0; iBuild < GC.getNumBuildInfos(); iBuild++)
 			{
 				BuildTypes eOtherBuild = (BuildTypes)iBuild;
@@ -3963,8 +4023,41 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 				if (pkOtherImprovementInfo->IsCreatedByGreatPerson() && !pkOtherBuildInfo->isRepair())
 					continue;
 
+#if defined(VP64_SPEED_P7)
+				bool bP7CanBuild = false;
+				if (iP7Row >= 0)
+				{
+					signed char& cKept = VP64P7::Kept().aRows[iP7Row + iBuild];
+					if (cKept < 0)
+					{
+						bP7CanBuild = m_pPlayer->canBuild(pAdjacentPlot, eOtherBuild, true);
+						cKept = (signed char)(bP7CanBuild ? 1 : 0);
+						++nP7Stored;
+					}
+					else
+					{
+						++nP7Read;
+						// negative control at the use of a kept value (a stored one may never be read again)
+						if (VP64P7_SPOIL_NOW())
+							cKept = (signed char)(cKept ? 0 : 1);
+#if defined(VP64_SPEED_P7_VERIFY)
+						bP7CanBuild = m_pPlayer->canBuild(pAdjacentPlot, eOtherBuild, true);
+						VP64_SPEED_CHECK_K("P7", "HL7", (int)cKept, bP7CanBuild ? 1 : 0, pAdjacentPlot->getX(), pAdjacentPlot->getY(), iBuild, m_pPlayer->GetID());
+#else
+						bP7CanBuild = (cKept != 0);
+#endif
+					}
+				}
+				else
+					bP7CanBuild = m_pPlayer->canBuild(pAdjacentPlot, eOtherBuild, true);
+				if (!bP7CanBuild)
+					continue;
+#else
+#line 3959
 				if (!m_pPlayer->canBuild(pAdjacentPlot, eOtherBuild, true))
 					continue;
+#endif
+#line 3961
 
 				int iImprovementScore = 0;
 
@@ -3993,6 +4086,11 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 			}
 		}
 	}
+#if defined(VP64_SPEED_P7)
+	VP64P7::Count("P7_HL7S", nP7Stored);
+	VP64P7::Count("P7_HL7H", nP7Read);
+#endif
+#line 3989
 
 	for (uint ui = 0; ui < NUM_YIELD_TYPES; ui++)
 	{

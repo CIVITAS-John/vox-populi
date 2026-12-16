@@ -23,6 +23,11 @@
 // must be included after all other headers
 #include "VoxDeorumRL/VoxRlCapture.h"
 #include "LintFree.h"
+#if defined(VP64_SPEED_P7)
+#include "VP64SpeedVerify.h"
+#include "VP64SpeedP7.h"
+#endif
+#line 23
 
 // set this to 1 in debugger if needed
 int gDebugOutput = 0;
@@ -846,6 +851,148 @@ bool MilitaryAIHelpers::ArmyPathIsGood(const SPath & path, PlayerTypes eAttacker
 	return (iThirdPartyPlots < iThresholdForDiscard) && (iWrongCityPlots < iThresholdForDiscard);
 }
 
+#if defined(VP64_SPEED_P7)
+// MI1: ArmyPathIsGood's test of one plot near a city, for one side
+static inline void P7ClassifyPathPlot(const CvPlot* pPlot, const CvCity* pCity, PlayerTypes eAttacker, PlayerTypes eIntendedEnemy, bool bWaterPath,
+                                      int iEndCityID, int iStartCityID, int& iThirdPartyPlots, int& iWrongCityPlots)
+{
+	//passing another city of our enemy? then we should attack that one first
+	if (pCity->getOwner() == eIntendedEnemy)
+	{
+		if (iEndCityID != pCity->GetID())
+		{
+			if (!bWaterPath || pCity->isCoastal())
+				iWrongCityPlots++;
+		}
+	}
+	//maybe we have a better muster plot?
+	else if (pCity->getOwner() == eAttacker)
+	{
+		if (iStartCityID != pCity->GetID())
+		{
+			if (!bWaterPath || pCity->isCoastal())
+				iWrongCityPlots++;
+		}
+	}
+	//passing through a different warzone? not good
+	else if (GET_PLAYER(eAttacker).IsAtWarWith(pCity->getOwner()))
+		iThirdPartyPlots++;
+	//the trade path may lead through third-party territory
+	else if (pPlot->isOwned() && pPlot->getOwner()!=eIntendedEnemy && !pPlot->IsFriendlyTerritory(eAttacker))
+		iThirdPartyPlots++;
+}
+
+// MI1: ArmyPathIsGood(path, eAttacker, eIntendedEnemy, iThresholdForward) and, from the same walk, what
+// ArmyPathIsGood(the inverted path, eIntendedEnemy, eAttacker, iThresholdReverse) answers (bReverse). The inverted path's
+// start is this path's end and its second plot this path's second to last; its middle plots are the same.
+static bool P7ArmyPathIsGoodBoth(const SPath& path, PlayerTypes eAttacker, PlayerTypes eIntendedEnemy, int iThresholdForward, int iThresholdReverse, bool& bReverse)
+{
+	//define short paths as safe (start and dest plot are included in count)
+	if (path.vPlots.size() < 4)
+	{
+		bReverse = true;
+		return true;
+	}
+
+	const bool bWaterPathF = path.get(1)->isWater();
+	const bool bWaterPathR = path.get(-2)->isWater();
+	const int iStartCityID = path.get(0)->getOwningCityID();
+	const int iEndCityID = path.get(-1)->getOwningCityID();
+	int iThirdF = 0, iWrongF = 0, iThirdR = 0, iWrongR = 0;
+
+	//ignore beginning and end of path!
+	for (size_t i = 3; i < path.vPlots.size() - 3; i++)
+	{
+		CvPlot* pPlot = GC.getMap().plot(path.vPlots[i].x,path.vPlots[i].y);
+		int iCityDistance = GC.getGame().GetClosestCityDistanceInPlots(pPlot);
+
+		//if we're far from a city it's ok
+		if (iCityDistance > 3 && !pPlot->isOwned())
+			continue;
+
+		//else check whose city it is
+		CvCity* pCity = GC.getGame().GetClosestCityByPlots(pPlot);
+		if (!pCity)
+			continue;
+
+		P7ClassifyPathPlot(pPlot, pCity, eAttacker, eIntendedEnemy, bWaterPathF, iEndCityID, iStartCityID, iThirdF, iWrongF);
+		P7ClassifyPathPlot(pPlot, pCity, eIntendedEnemy, eAttacker, bWaterPathR, iStartCityID, iEndCityID, iThirdR, iWrongR);
+	}
+
+	bReverse = (iThirdR < iThresholdReverse) && (iWrongR < iThresholdReverse);
+	return (iThirdF < iThresholdForward) && (iWrongF < iThresholdForward);
+}
+
+// MI1 at the forward call: the forward answer now, the reverse one kept for the reverse call
+static bool P7ForwardPathIsGood(const SPath& path, PlayerTypes eAttacker, PlayerTypes eIntendedEnemy, bool& bReverse, long long& nFused)
+{
+	++nFused;
+	bool bForward = P7ArmyPathIsGoodBoth(path, eAttacker, eIntendedEnemy, 3, 6, bReverse);
+	if (VP64P7_SPOIL_NOW())
+		bReverse = !bReverse;
+#if defined(VP64_SPEED_P7_VERIFY)
+	const bool bOrig = MilitaryAIHelpers::ArmyPathIsGood(path, eAttacker, eIntendedEnemy, 3);
+	VP64_SPEED_CHECK_K("P7", "MI1F", bForward ? 1 : 0, bOrig ? 1 : 0, path.get(0)->GetPlotIndex(), path.get(-1)->GetPlotIndex(), eAttacker, eIntendedEnemy);
+	bForward = bOrig;
+#endif
+	return bForward;
+}
+
+// MI1 at the reverse call (the path is inverted now)
+static bool P7ReversePathIsGood(const SPath& invertedPath, PlayerTypes eAttacker, PlayerTypes eIntendedEnemy, bool bKeptReverse)
+{
+#if defined(VP64_SPEED_P7_VERIFY)
+	const bool bOrig = MilitaryAIHelpers::ArmyPathIsGood(invertedPath, eAttacker, eIntendedEnemy, 6);
+	VP64_SPEED_CHECK_K("P7", "MI1R", bKeptReverse ? 1 : 0, bOrig ? 1 : 0, invertedPath.get(0)->GetPlotIndex(), invertedPath.get(-1)->GetPlotIndex(), eAttacker, eIntendedEnemy);
+	return bOrig;
+#else
+	(void)invertedPath;
+	(void)eAttacker;
+	(void)eIntendedEnemy;
+	return bKeptReverse;
+#endif
+}
+
+// MI3: one UpdateAttackTargets call's approaches, kept per (staging plot, target plot, player)
+typedef std::map<long long, pair<int, int> > P7ApproachMemo;
+
+static void P7SetBestTargetApproach(CvAttackTarget& target, PlayerTypes ePlayer, P7ApproachMemo& kMemo, long long& nHit, long long& nMiss)
+{
+	const CvPlot* pStagingPlot = target.GetStagingPlot();
+	const CvPlot* pTargetPlot = target.GetTargetPlot();
+	// the original writes a debug line per approach
+	if (gDebugOutput || !pStagingPlot || !pTargetPlot)
+	{
+		MilitaryAIHelpers::SetBestTargetApproach(target, ePlayer);
+		return;
+	}
+
+	const long long iKey = ((long long)pStagingPlot->GetPlotIndex() << 32) | ((long long)pTargetPlot->GetPlotIndex() << 8) | (long long)ePlayer;
+	P7ApproachMemo::iterator it = kMemo.find(iKey);
+	if (it != kMemo.end())
+	{
+		++nHit;
+		// negative control at the use of a kept value (a stored one may never be read again)
+		if (VP64P7_SPOIL_NOW())
+			it->second.first += 1;
+#if defined(VP64_SPEED_P7_VERIFY)
+		MilitaryAIHelpers::SetBestTargetApproach(target, ePlayer);
+		VP64_SPEED_CHECK_K("P7", "MI3", (long long)it->second.first * 100 + it->second.second + 1, (long long)target.m_iApproachScore * 100 + (int)target.m_armyType + 1,
+			pStagingPlot->GetPlotIndex(), pTargetPlot->GetPlotIndex(), ePlayer, 0);
+#else
+		target.m_iApproachScore = it->second.first;
+		target.m_armyType = (ArmyType)it->second.second;
+#endif
+		return;
+	}
+
+	++nMiss;
+	MilitaryAIHelpers::SetBestTargetApproach(target, ePlayer);
+	kMemo[iKey] = make_pair(target.m_iApproachScore, (int)target.m_armyType);
+}
+
+#endif
+#line 719
 bool CvMilitaryAI::IsPossibleAttackTarget(const CvCity* pCity, ArmyType eArmyType) const
 {
 	if (!pCity || pCity->getOwner()==m_pPlayer->GetID())
@@ -948,6 +1095,13 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 	vector<OptionWithScore<CvAttackTarget>> vAttackOptions;
 	vector<OptionWithScore<CvAttackTarget>> vDefenseOptions;
 
+#if defined(VP64_SPEED_P7)
+	// MI3 + MI1 (VP64SpeedP7.h): approaches kept for this call, one walk per path for both directions
+	P7ApproachMemo kP7Approaches;
+	long long nP7Hit = 0, nP7Miss = 0, nP7Fused = 0;
+	bool bP7Reverse = false;
+#endif
+#line 821
 	int iCityLoop = 0;
 	for (CvCity* pMusterCity = m_pPlayer->firstCity(&iCityLoop); pMusterCity != NULL; pMusterCity = m_pPlayer->nextCity(&iCityLoop))
 	{
@@ -963,21 +1117,40 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 			CvAttackTarget target;
 			target.SetWaypoints(it->second);
+#if defined(VP64_SPEED_P7)
+			P7SetBestTargetApproach(target, m_pPlayer->GetID(), kP7Approaches, nP7Hit, nP7Miss);
+
+			//keep it if it seems we can move an army there
+			if (target.m_iApproachScore > 0 && P7ForwardPathIsGood(it->second, m_pPlayer->GetID(), eOtherPlayer, bP7Reverse, nP7Fused))
+				vAttackOptions.push_back(OptionWithScore<CvAttackTarget>(target, ScoreAttackTarget(target)));
+#else
+#line 836
 			MilitaryAIHelpers::SetBestTargetApproach(target, m_pPlayer->GetID());
 
 			//keep it if it seems we can move an army there
 			if (target.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, m_pPlayer->GetID(), eOtherPlayer, 3))
 				vAttackOptions.push_back(OptionWithScore<CvAttackTarget>(target, ScoreAttackTarget(target)));
+#endif
+#line 841
 
 			//and now the other way around - this is not 100% accurate because we used the wrong terrain ownership to generate the path!
 			it->second.invert();
 
 			CvAttackTarget reverseTarget;
 			reverseTarget.SetWaypoints(it->second);
+#if defined(VP64_SPEED_P7)
+			P7SetBestTargetApproach(reverseTarget, eOtherPlayer, kP7Approaches, nP7Hit, nP7Miss);
+
+			//use a more liberal check here, never know what the enemy might do ... better safe than sorry!
+			if (reverseTarget.m_iApproachScore > 0 && (target.m_iApproachScore > 0 ? P7ReversePathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), bP7Reverse) : MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6)))
+#else
+#line 847
 			MilitaryAIHelpers::SetBestTargetApproach(reverseTarget, eOtherPlayer);
 
 			//use a more liberal check here, never know what the enemy might do ... better safe than sorry!
 			if (reverseTarget.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6))
+#endif
+#line 851
 			{
 				//do not try any advanced scoring, just use a basic approach/distance score
 				int iScore = (reverseTarget.m_iApproachScore * 10) / sqrti(it->second.length());
@@ -994,21 +1167,40 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 
 			CvAttackTarget target;
 			target.SetWaypoints(it->second);
+#if defined(VP64_SPEED_P7)
+			P7SetBestTargetApproach(target, m_pPlayer->GetID(), kP7Approaches, nP7Hit, nP7Miss);
+
+			//keep it if it seems we can move an army there
+			if (target.m_iApproachScore > 0 && P7ForwardPathIsGood(it->second, m_pPlayer->GetID(), eOtherPlayer, bP7Reverse, nP7Fused))
+				vAttackOptions.push_back(OptionWithScore<CvAttackTarget>(target, ScoreAttackTarget(target)));
+#else
+#line 867
 			MilitaryAIHelpers::SetBestTargetApproach(target, m_pPlayer->GetID());
 
 			//keep it if it seems we can move an army there
 			if (target.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, m_pPlayer->GetID(), eOtherPlayer, 3))
 				vAttackOptions.push_back(OptionWithScore<CvAttackTarget>(target, ScoreAttackTarget(target)));
+#endif
+#line 872
 
 			//and now the other way around - this is not 100% accurate because we used the wrong terrain ownership to generate the path!
 			it->second.invert();
 
 			CvAttackTarget reverseTarget;
 			reverseTarget.SetWaypoints(it->second);
+#if defined(VP64_SPEED_P7)
+			P7SetBestTargetApproach(reverseTarget, eOtherPlayer, kP7Approaches, nP7Hit, nP7Miss);
+
+			//use a more liberal check here, never know what the enemy might do ... better safe than sorry!
+			if (reverseTarget.m_iApproachScore > 0 && (target.m_iApproachScore > 0 ? P7ReversePathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), bP7Reverse) : MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6)))
+#else
+#line 878
 			MilitaryAIHelpers::SetBestTargetApproach(reverseTarget, eOtherPlayer);
 
 			//use a more liberal check here, never know what the enemy might do ... better safe than sorry!
 			if (reverseTarget.m_iApproachScore > 0 && MilitaryAIHelpers::ArmyPathIsGood(it->second, eOtherPlayer, m_pPlayer->GetID(), 6))
+#endif
+#line 882
 			{
 				//do not try any advanced scoring, just use a basic approach/distance score
 				int iScore = (reverseTarget.m_iApproachScore * 10) / sqrti(it->second.length());
@@ -1016,6 +1208,12 @@ size_t CvMilitaryAI::UpdateAttackTargets()
 			}
 		}
 	}
+#if defined(VP64_SPEED_P7)
+	VP64P7::Count("P7_MI3H", nP7Hit);
+	VP64P7::Count("P7_MI3M", nP7Miss);
+	VP64P7::Count("P7_MI1", nP7Fused);
+#endif
+#line 889
 
 	if (!vAttackOptions.empty())
 	{
@@ -1186,6 +1384,121 @@ bool CvMilitaryAI::RequestCityAttack(PlayerTypes eIntendedTarget, int iNumUnitsW
 	return false;
 }
 
+#if defined(VP64_SPEED_P7)
+// MI4: EvaluateTargetApproach for the three army types in one walk. A land staging plot gives the land approach (both
+// water approaches are 0 at once), a water one the naval and the combined approach (the land one is 0 at once), from
+// one walk that counts each plot for each of the two it suits. The plain distance tests come first; every test is a
+// const read, so their order does not change which plots count. Returns whether the staging plot is water.
+static bool P7EvaluateTargetApproaches(const CvAttackTarget& target, PlayerTypes ePlayer, int& iLandScore, int& iNavalScore, int& iCombinedScore)
+{
+	iLandScore = 0;
+	iNavalScore = 0;
+	iCombinedScore = 0;
+
+	CvPlot* pStagingPlot = target.GetStagingPlot();
+	CvPlot* pTargetPlot = target.GetTargetPlot();
+	const bool bWaterStaging = pStagingPlot->isWater();
+
+	CvCity* pTargetCity = pTargetPlot->getPlotCity();
+	if (!pTargetCity)
+		return bWaterStaging;
+
+	bool bMountainBonus = GET_PLAYER(ePlayer).CanCrossMountain();
+	bool bForestJungleBonus = GET_PLAYER(ePlayer).GetPlayerTraits()->IsWoodlandMovementBonus();
+	bool bHillBonus = GET_PLAYER(ePlayer).GetPlayerTraits()->IsFasterInHills();
+	bool bRiverBonus = GET_PLAYER(ePlayer).GetPlayerTraits()->IsRiverTradeRoad();
+
+	// [0] land or naval, [1] combined
+	int nGoodPlots[2] = { 0, 0 };
+	int nUsablePlots[2] = { 0, 0 };
+
+	TeamTypes eTeam = GET_PLAYER(ePlayer).getTeam();
+	for (int i = RING0_PLOTS; i < RING4_PLOTS; i++)
+	{
+		CvPlot* pLoopPlot = iterateRingPlots(pTargetPlot,i);
+		if (pLoopPlot == NULL)
+			continue;
+
+		//ignore plots outside of the zone
+		int iStagingDistance = plotDistance(*pStagingPlot, *pLoopPlot);
+		int iTargetDistance = plotDistance(*pTargetPlot, *pLoopPlot);
+		if (iTargetDistance > 3 || iStagingDistance > 3)
+			continue;
+
+		//cannot go here? important, ignore territory checks (typically we are at peace without open borders)
+		if (!pLoopPlot->isValidMovePlot(ePlayer,false) || pLoopPlot->isCity())
+			continue;
+
+		//ignore plots owned by third parties
+		if (pLoopPlot->isOwned() && pLoopPlot->getTeam() != eTeam && pLoopPlot->getTeam() != pTargetPlot->getTeam())
+			if (!GET_TEAM(eTeam).IsAllowsOpenBordersToTeam(pLoopPlot->getTeam()))
+				continue;
+
+		//correct area?
+		if (!pTargetCity->HasAccessToArea(pLoopPlot->getArea()))
+			continue;
+
+		bool bFirst = false;
+		bool bCombined = false;
+		if (!bWaterStaging)
+			//siege weapons cannot set up here
+			bFirst = !pLoopPlot->isWater();
+		else
+		{
+			//ships cannot go here
+			bFirst = pLoopPlot->isWater();
+			//for naval invasions we want coastal plots
+			bCombined = pLoopPlot->isWater() || pLoopPlot->isCoastalLand();
+		}
+		if (!bFirst && !bCombined)
+			continue;
+
+		//enemy citadels are dangerous, pretend we cannot use those plots
+		if (TacticalAIHelpers::GetOtherPlayerImprovementDamage(pLoopPlot, ePlayer, false) >= 25)
+			continue;
+
+		bool bIsGood = false;
+
+		//rough terrain makes us slow
+		bool bWoodlandException = bForestJungleBonus && (pLoopPlot->getFeatureType() == FEATURE_FOREST || pLoopPlot->getFeatureType() == FEATURE_JUNGLE) && (MOD_BALANCE_ALTERNATE_IROQUOIS_TRAIT || pLoopPlot->getTeam() == GET_PLAYER(ePlayer).getTeam());
+		if (bWoodlandException || (bMountainBonus && pLoopPlot->isMountain()) || (bHillBonus && pLoopPlot->isHills()) || (bRiverBonus && pLoopPlot->isRiver()) || !pLoopPlot->isRoughGround())
+			bIsGood = true;
+
+		// owned by us and has a road?
+		bIsGood |= pLoopPlot->getTeam() == GET_PLAYER(ePlayer).getTeam() && pLoopPlot->getRouteType() != NO_ROUTE && !pLoopPlot->IsRoutePillaged();
+
+		//we want to have plots for our siege units
+		bIsGood |= iTargetDistance == 2 && pLoopPlot->canSeePlot(pTargetPlot,NO_TEAM,2,NO_DIRECTION);
+
+		if (bFirst)
+		{
+			if (bIsGood)
+				nGoodPlots[0]++;
+			else
+				nUsablePlots[0]++;
+		}
+		if (bCombined)
+		{
+			if (bIsGood)
+				nGoodPlots[1]++;
+			else
+				nUsablePlots[1]++;
+		}
+	}
+
+	//all else equal, we prefer a pure naval approach over combined
+	if (!bWaterStaging)
+		iLandScore = ((nGoodPlots[0] * 3 + nUsablePlots[0]) * 100) / 45;
+	else
+	{
+		iNavalScore = ((nGoodPlots[0] * 3 + nUsablePlots[0]) * 100) / 45;
+		iCombinedScore = ((nGoodPlots[1] * 3 + nUsablePlots[1]) * 100) / 54;
+	}
+	return bWaterStaging;
+}
+
+#endif
+#line 1056
 void MilitaryAIHelpers::SetBestTargetApproach(CvAttackTarget& target, PlayerTypes ePlayer)
 {
 	//default
@@ -1193,9 +1506,46 @@ void MilitaryAIHelpers::SetBestTargetApproach(CvAttackTarget& target, PlayerType
 	target.m_armyType = ARMY_TYPE_ANY;
 
 	//compare
+#if defined(VP64_SPEED_P7)
+	// MI4 (VP64SpeedP7.h): one walk; the original writes a debug line per approach, so it keeps the three calls then
+	int iLandScore = 0, iNavalScore = 0, iCombinedScore = 0;
+	if (!gDebugOutput)
+	{
+		const bool bWater = P7EvaluateTargetApproaches(target, ePlayer, iLandScore, iNavalScore, iCombinedScore);
+		if (VP64P7_SPOIL_NOW())
+		{
+			if (bWater)
+				iNavalScore += 1;
+			else
+				iLandScore += 1;
+		}
+		VP64P7::Count("P7_MI4", 1);
+		VP64P7::Count("P7_MI4W", bWater ? 1 : 0);
+#if defined(VP64_SPEED_P7_VERIFY)
+		const int iLandOrig = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_LAND);
+		const int iNavalOrig = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_NAVAL);
+		const int iCombinedOrig = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_COMBINED);
+		VP64_SPEED_CHECK_K("P7", "MI4", (long long)iLandScore * 1000000 + (long long)iNavalScore * 1000 + iCombinedScore,
+			(long long)iLandOrig * 1000000 + (long long)iNavalOrig * 1000 + iCombinedOrig,
+			target.GetStagingPlot()->GetPlotIndex(), target.GetTargetPlot()->GetPlotIndex(), ePlayer, 0);
+		iLandScore = iLandOrig;
+		iNavalScore = iNavalOrig;
+		iCombinedScore = iCombinedOrig;
+#endif
+	}
+	else
+	{
+		iLandScore = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_LAND);
+		iNavalScore = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_NAVAL);
+		iCombinedScore = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_COMBINED);
+	}
+#else
+#line 1063
 	int iLandScore = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_LAND);
 	int iNavalScore = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_NAVAL);
 	int iCombinedScore = EvaluateTargetApproach(target,ePlayer,ARMY_TYPE_COMBINED);
+#endif
+#line 1066
 
 	//we want a minimum score of 30!
 	if (iLandScore >= iNavalScore && iLandScore >= iCombinedScore && iLandScore>30)
