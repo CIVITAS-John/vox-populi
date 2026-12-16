@@ -30,7 +30,7 @@ Sources: every file of this section's sources that names an EXE address: `exe-wo
 - **Source keys**: P = PROBES.md; DS = civ5-exe-disable-systems.md; G = GATES.md; S = STUBS.md; T = stubs/terrain.md;
   U = stubs/unit.md; L = stubs/landmark.md; RA = stubs/river_arrows.md; C = stubs/coupling.md; CAM = CAMERA.md;
   AT = alloc-trace-README.md; AS = allocsites.txt; IM = imports.txt; Q = civ5-exe-message-queue-overflow.md;
-  UM = units-myth-plan.md + investigation-log item 30; GT = game-core-thread.md (issue 0335, 2026-11-15, read from 0317's stall dumps and the EXE file); PP = the client's update pacing, `game-core-thread.md` 6 (4656: static, 2026-11-16, Steam EXE `b2ce96ae...`, ImageBase 0x400000; 4661: live read-only poll, 2026-11-17, workstation, S2i on M); VM = tools/view_mask.py; LT = LOADTIME.md (2026-11-10;
+  UM = units-myth-plan.md + investigation-log item 30; GT = game-core-thread.md (issue 0335, 2026-11-15, read from 0317's stall dumps and the EXE file); PP = the client's update pacing, `game-core-thread.md` 6 (4656: static, 2026-11-16, Steam EXE `b2ce96ae...`, ImageBase 0x400000; 4661: live read-only poll, 2026-11-17, workstation, S2i on M); VM = tools/view_mask.py; K72 = `../06-tooling-and-workflows/known-crash-causes.md` K72 (tickets 5464, 5467: byte reads of the golden copy, 2026-12-10/11); LT = LOADTIME.md (2026-11-10;
   L rows are main-thread frames from live `cdb -pv` stack samples of the huge-save load, raw `dps` scan).
 - **Build 26577625 (Firaxis' update of 2026-11-19, stamp 0x6AF3837D)**: every address in this file is for build
   4390913 (stamp 0x546CD0A8). In the new build every function and global moved (re-linked); structure offsets did not.
@@ -170,11 +170,13 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x4B4067 | frame function's call to the 4 MB queue pump 0x459D20 (last of four pumps) | LT | C |
 | 0x4B5580 | MovementPath startup "cvMovementPathVisSystem"; uses the pose pool (crash A frame 0x4B59D2) | U | C |
 | 0x4D2966 | Lua Events.SpawnArrowEvent registration, unconditional (RemoveAllArrowsEvent at 0x4D2989) | RA | C |
+| 0x4D3E60 | the UI manager's size-bucket string allocator (one argument, the bytes; ret 4): ten pools of 32 B to 16 KB, returns 0 above 0x4000 (K72; catalogue `lbg_stralloc`, ticket 5467: its 160 bytes are a pattern of `proxy/src/proxy_label_guard.h`) | K72 | C |
 | 0x4D8BF0 | game-core thread step (thread object vftable 0xA55BA0 slot 1): semaphore +0x3C, `ICvGame1::Update` (vtable +0x120, return 0x4D8C4A) unless the update hold is set, pending +0x40 decremented, self-suspend requested (0335) | GT | C |
 | 0x4E5590 | Arrows render "Arrow Visualization"; opens with RenderBatch::Reset([this+0x74]) | RA | C |
 | 0x4FB9F0 | queue-B empty check used by LoadGameState state 5 (arg buffer 0x2A10E08 + idx*0x4C) | LT | C |
 | 0x4CFC40 | the AI-turn byte's drop with arg2 0: appends one 0x60-byte record (header words 0x60, 0x98) to queue B's write half under the queue's critical section (+0x34) through 0x71CB50, which also `InterlockedIncrement`s the queue's word +0x28 (4665) | PP | C |
 | 0x50A170 | setter of the frame's AI-turn byte 0x2DE0447 (4656); (on, arg2): on = 1 with the byte 0: spins on `InterlockedCompareExchange(0x2A10F00, 1, 0)`, byte := 1, `InterlockedIncrement(0x2DE0448)`; on = 0 with the byte 1: 0x2A10F00 := 0, byte := 0, and with arg2 = 0 the record of 0x4CFC40. Callers: the frame 0x72579E (F, 0), 0x580C89 (0, 1; a GameViewState method), 0x6A36AD (0, 0), the thunk 0x582180 (arg, 0) (4665) | PP | C |
+| 0x542260 | `ICvUserInterface1::PublishPlayerTurnStatus` (UI vftable 0xA3FE70 slot 50): by the status 0/1/2 appends a 0x60-byte record of type 0x23/0x24/0x25 to queue C's write half with no lock (allocators 0x796DE0, 0x48B190, 0x4774E0: zero-filled vector insert 0x797840, then the header), stores the player, copies 63 characters of the tag; called by the DLL's `CvPlayer::setTurnActive` on the game-core thread: the K71 race (5455) | Q | C |
 | 0x5426A0 | getter of the AI-turn byte 0x2DE0447 (used twice by `GameViewState::Update`) (4665) | PP | C |
 | 0x50F370 | Lua HexToWorld C function -> 0x6851C0 | CAM,C | C |
 | 0x517880 | Marsh::Startup (ecx 0xD3DCB8; marsh_stamp.dds; exit(0) if missing) | T | C |
@@ -183,6 +185,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x51B070 | Terrain per-frame update | T | C |
 | 0x51B1E0 | `ICvEngineUtility1::GameplayDiplomacyAILeaderMessage` handler (engine utility slot 184 -> thunk 0x605CB0; this = [[0xCC8E74]+0xD0], current leader at +0x1E4): on the leader-screen branch increments the update hold 0x2DE044C (0335) | GT | C |
 | 0x51DF70 | GameViewState::UpdateViews: writes g_Proj / g_View / planes once per 3D frame (signature site 0x51DFBD) | CAM,G | C |
+| 0x521400 | the UI label's text setter (thiscall (control, text), ret 4; 116 bytes): `n = strnlen(text, 0x4000)` (slot 0x9D67D8), the block at control+0xC4 replaced by `0x4D3E60(n + 1)` with no NULL check: a text of 16,384 bytes or more reads address 4 at 0x52145A (K72). Its first 6 bytes are three whole instructions without relative or absolute operands (`53 56 8B 74 24 0C`); 16-byte aligned. The proxy's guard writes a 5-byte jump here in memory on builds without CEG (catalogue `lbg_settext`, ticket 5467) | K72 | C |
 | 0x522910 | WorldAnchor projection (D3DXVec3Project with the view globals) | CAM | C |
 | 0x522B70 | WorldAnchor signature site: 68 <world> 55 68 <proj> 68 <viewport> 57 | CAM | C |
 | 0x523CA0 | shadow pass, every frame, gated internally (skips when 0xDA12B8 is 0) | C,T | C |
@@ -205,6 +208,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x591200 | LoadGameState::Enter (vtbl 0xA20EBC +0x04): starts `LoadGameState_TOTAL`, loads FrontEnd/LoadScreen, MapSetup 0x535BF0 | LT,C | C |
 | 0x595690 | MovementPath startup caller (Unit-alone crash stack) | U | C |
 | 0x597590 | leader-head scene class (vftable 0xA1DAE0) slot 2: drops the update hold if set, resets the scene (0335) | GT | C |
+| 0x59F1A0 | queue C's swap: flip counter +1, the new write half emptied (end = begin); no lock (5455) | Q | C |
 | 0x5A0F80 | reflection pass "Clear Reflections", gated internally (0xDA12C0) | C,U,T | C |
 | 0x5A3490 | GridHeightmap height setter | C | C |
 | 0x5AD360 | queue-A pump (0x2A0FF80), first pump of the frame function | LT | C |
@@ -274,10 +278,12 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x748FC0 | farm-field builder listener (ART_DEF_IMPROVEMENT_FARM; EXE+0x348FC0) | Q,L | C |
 | 0x7492E0 | 3D render pass B; arrows test at 0x7495D6 (a test of the view mask's Arrows bit followed by a short jump; checked by a byte pattern in the product, `pxm_arrows_test` in proxy/src/proxy_shell.cpp; D83 edit 2026-11-25, 0772: the written-out signature bytes were dropped) | RA,C | C |
 | 0x74E510 | is the update held ([0x2DE044C] != 0); callers 0x4D8C36, 0x53B026, 0x5975A9, 0x6C8DD0, 0x72552D (0335) | GT | C |
+| 0x757150 | queue C's record dispatcher: walks `{size, type, 0, 0, payload}` records, calls `table[type].handler(record + 0x10, list)` with no NULL check (K71, 5455) | Q | C |
 | 0x758440 | RoadLayout listener registration (8 listeners incl. route builder 0x5EC250) | L,C | C |
 | 0x769FB0 | update hold(bool): `InterlockedIncrement` / `InterlockedDecrement` of 0x2DE044C; callers 0x51B31B (true), 0x5975B4 (false) (0335) | GT | C |
 | 0x77C1C0 | innermost EXE frame of the farm-field layout chain in the load gap | LT | L |
 | 0x785AF0 | queue-B pump (0x2A10200); called by the frame function at 0x4B4029 and at the end of GVS::StartupGame 0x4686C0 | LT | C |
+| 0x797840 | `std::vector<uchar>`-style insert(pos, n, &byte) used by queue C's posters (may reallocate) (5455) | Q | C |
 | 0x79C2D0 | City-update helper writing city-field stamps | L | C |
 | 0x79C33D | LANDMARK CRASH: mov [edi+2008h],ecx through the NULL stamp vector (crashes.log 0x39b73d) | L,S | C |
 | 0x7A2200 | app Shutdown, per-bit gated on [app+0x940] | RA,C | C |
@@ -313,6 +319,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x9D66D8 | MSVCR90 IAT slot _aligned_free | AT | C |
 | 0x9D66DC | MSVCR90 IAT slot realloc | AT | C |
 | 0x9D66E0 | MSVCR90 IAT slot _aligned_malloc | AT | C |
+| 0x9D67D8 | MSVCR90 IAT slot strnlen (the label setter 0x521400's length; catalogue `lbg_iat_strnlen`, ticket 5467) | K72 | C |
 | 0x9D67E0 | MSVCR90 IAT slot malloc | AT | C |
 | 0x9D67E4 | MSVCR90 IAT slot free | AT | C |
 | 0x9E402C | `.rdata` float 0.1, compiler-pooled (50 `.text` instructions name it): the update tick's threshold through 0x704B60; never written (read-only section, and not "the" interval alone) (4656) | PP | C |
@@ -321,6 +328,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0xA1DAE0 | leader-head scene class vftable (.rdata) (0335) | GT | C |
 | 0xA20908 | GameViewState vtable; `[[0xCC8E74]+0xC0]` carries it in a game (the proxy checks it before every write of D165 option 2, 4665) | CAM,RA,PP | C |
 | 0xA20EBC | LoadGameState vtable | T,C | C |
+| 0xA3FE70 | the EXE's `ICvUserInterface2` object's vftable (.rdata, 152 slots, slot numbers = policy-table `slot_x86`; slot 50 0x542260, slot 135 0x467BA0 ToggleStrategicView) (5455) | Q,U | C |
 | 0xA55BA0 | game-core thread object vftable (.rdata) (0335) | GT | C |
 | 0xA7AEA8 | modinfo string ReloadLandmarkSystem (0xA7AEC4 StrategicView, 0xA7AEE4 Unit, 0xA7AE90 Audio) | RA,C | C |
 | 0xA9A1B0 | FCamera vtable (dtor 0x8E5320, Update 0x8E4D70, GetViewProj 0x8E4A80) | CAM | C |
@@ -370,6 +378,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x1A0E400 | `g_EventSystemLocalMachine` (engine symbol, PR #13379, EXE_DATA label; data entries carry no byte signature, so the name rests on the PR [I]) = the 4 MB queue index global = the stubs' internal event manager "A" (EXE+0x160E400). *Corrected 2026-11-10 (librarian): was "internal event manager A" with no engine name, while LOADTIME.md used the PR name; both describe the same global.* | Q,C,U,PR,LT | C |
 | 0x1A0F080 | 4 MB queue channel 0; channel c at +c*0x800180, two 0x400080 buffers each | Q | C |
 | 0x2A0F480 | queue / event manager "C", "Q1" (EXE+0x260F480); carries the `LocalMachine*` Lua events (e.g. LocalMachineUnitPositionChanged), hence the analysts' "LocalMachine" label. Not `g_EventSystemLocalMachine` (that is 0x1A0E400); engine name unknown. *Label clarified 2026-11-10 (librarian); was "LocalMachine event manager C".* | Q,C,U | C |
+| 0x2A0FA88 | queue C channel 0's buffer pair (two halves {.., begin, end, capacity} of 0x10 bytes, flip counter +0x20, high-water +0x24); channel c at +c*0x28; the type tables at 0x2A0F488 + c*0x180 (48 types x {handler, list}); the pump latch 0x2A0FB80 (5455) | Q | C |
 | 0x2A0FF80 | first queue pumped by the frame function (EXE+0x260FF80) | Q | C |
 | 0x2A10200 | queue / Lua-visible event manager B, 156 named events, "Q2" (EXE+0x2610200) | Q,C,U | C |
 | 0x2A10E08 | queue-B buffer array (buffer idx at +idx*0x4C), checked by 0x4FB9F0 | LT | C |

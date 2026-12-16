@@ -16,7 +16,9 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
+#include <set>
 #include <stdio.h>
 #include <string>
 #include <unordered_set>
@@ -1511,10 +1513,46 @@ struct FakeLayer : ModelLayer
 		return st;
 	}
 	int64_t lastPresent = 0;   // the Present of the frame the layer holds (R1 pairing)
+	// ticket 5226: fixed times an accept (1 + 2 + 0.5 + 0.25 ms), so the module's split by caller is exact
+	AcceptTimes acceptTimes() const override
+	{
+		AcceptTimes t;
+		t.calls = accepts;
+		t.readMs = 1.0 * accepts;
+		t.resolveMs = 2.0 * accepts;
+		t.cpuMs = 0.5 * accepts;
+		t.restMs = 0.25 * accepts;
+		// ticket 5538: inside the rest 0.15 + 0.05 ms; a tap of 3 draws, 10 instances, 4 of them DROPPED
+		t.missedMs = 0.15 * accepts;
+		t.sightMs = 0.05 * accepts;
+		t.draws = 3LL * accepts;
+		t.instances = 10LL * accepts;
+		t.droppedInstances = 4LL * accepts;
+		return t;
+	}
+	// ticket 5538: fixed times a draw per pass (commit 0.01, kept 0.02, fill 0.03, cam 0.04, render 0.5, keptdraw 0.06,
+	// rest 0.07 = 0.73 ms; the reflection pass twice that)
+	int passDraws[2] = {0, 0};
+	DrawTimes drawTimes(int pass) const override
+	{
+		const double k = pass ? 2.0 : 1.0;
+		const int nd = passDraws[pass ? 1 : 0];
+		DrawTimes t;
+		t.calls = nd;
+		t.commitMs = 0.01 * k * nd;
+		t.keptMs = 0.02 * k * nd;
+		t.fillMs = 0.03 * k * nd;
+		t.camMs = 0.04 * k * nd;
+		t.renderMs = 0.5 * k * nd;
+		t.keptDrawMs = 0.06 * k * nd;
+		t.restMs = 0.07 * k * nd;
+		return t;
+	}
 	c5r::Status draw(ID3D11DeviceContext*, int pass, ID3D11RenderTargetView*, ID3D11DepthStencilView*, uint32_t, uint32_t,
 	                 const FrameTextures& ft, LayerDrawStats* st) override
 	{
 		draws++;
+		passDraws[pass ? 1 : 0]++;   // ticket 5538
 		lastFt = ft;
 		if(st)
 		{
@@ -2150,6 +2188,132 @@ static void CaseScenePairing()
 	char line[2048] = {};
 	s->line(line, sizeof(line));
 	CHECK(strstr(line, " pair exact=") != nullptr);
+}
+
+// Ticket 5226 step 1 (log only): the layer's accepts split by caller (the polls' content check, beginFrame's put-back) in
+// the "models accepts:" line, and the polls' parts since resetPollSplit() for the host's "polls split:" line.
+static void CaseSceneAcceptSplit()
+{
+	ProductCompositor pc;
+	VPShellMode block;
+	FakeLayer* l = nullptr;
+	std::unique_ptr<ModelsScene> s = NewScene(true, false, &l, &block);
+	char text[2048] = "x";   // ticket 5538: 512 -> 2048 (the line's stage and reflection parts; the scene's ml is 2048)
+	s->acceptLine(text, sizeof(text));
+	CHECK(text[0] == 0);   // no accept yet: no line
+	s->setExePid(pc.pid);
+	s->setDatabase(L"db", 1);
+	SceneLoop(*s, &pc, 20);
+	const int pollAccepts = l->accepts;
+	CHECK(pollAccepts > 0);
+	s->beginFrame(1018);   // an older tap of the history: one accept by beginFrame
+	CHECK(l->accepts == pollAccepts + 1);
+	s->beginFrame(1018);   // the layer holds it already: none
+	CHECK(l->accepts == pollAccepts + 1);
+	s->acceptLine(text, sizeof(text));
+	printf("  %s\n", text);
+	long long pn = -1, fn = -1, pdraws = -1, pinst = -1, pdrop = -1, finst = -1;
+	double pms = -1, pread = -1, presolve = -1, pcpu = -1, prest = -1, pmissed = -1, psight = -1, fms = -1;
+	// ticket 5538: missed= sight= draws= inst= dropped= after each caller's rest
+	const int got = sscanf_s(text,
+	                         "models accepts: poll n=%lld ms=%lf read=%lf resolve=%lf cpu=%lf rest=%lf missed=%lf sight=%lf draws=%lld "
+	                         "inst=%lld dropped=%lld | frame n=%lld ms=%lf",
+	                         &pn, &pms, &pread, &presolve, &pcpu, &prest, &pmissed, &psight, &pdraws, &pinst, &pdrop, &fn, &fms);
+	CHECK(got == 13);
+	CHECK(pn == pollAccepts && fabs(pms - 3.75 * pollAccepts) < 0.06 && fabs(pread - pollAccepts) < 0.06 &&
+	      fabs(presolve - 2.0 * pollAccepts) < 0.06 && fabs(pcpu - 0.5 * pollAccepts) < 0.06 &&
+	      fabs(prest - 0.25 * pollAccepts) < 0.06);
+	CHECK(fabs(pmissed - 0.15 * pollAccepts) < 0.06 && fabs(psight - 0.05 * pollAccepts) < 0.06);   // ticket 5538
+	CHECK(pdraws == 3LL * pollAccepts && pinst == 10LL * pollAccepts && pdrop == 4LL * pollAccepts);
+	CHECK(fn == 1 && fabs(fms - 3.75) < 0.06);
+	const char* fpart = strstr(text, "| frame n=1 ");
+	CHECK(fpart && sscanf_s(fpart, "| frame n=%*lld ms=%*lf read=%*lf resolve=%*lf cpu=%*lf rest=%*lf missed=%*lf sight=%*lf "
+	                               "draws=%*lld inst=%lld", &finst) == 1 && finst == 10);
+	// the polls' split: empty after a reset with no poll; one poll that accepts a new frame: accepts=1 and its parts
+	s->resetPollSplit();
+	s->pollSplitText(text, sizeof(text));
+	CHECK(text[0] == 0);
+	pc.next();
+	s->poll(srvrender::Qpc());
+	CHECK(l->accepts == pollAccepts + 2);
+	s->pollSplitText(text, sizeof(text));
+	printf("  split:%s\n", text);
+	CHECK(strstr(text, " models: polls=1 ms=") == text);
+	CHECK(strstr(text, " accepts=1 read=1.00 resolve=2.00 cpu=0.50 rest=0.25 geom=") != nullptr);
+	CHECK(strstr(text, " reader=") != nullptr && strstr(text, " publish=") != nullptr && strstr(text, " other=") != nullptr);
+	CHECK(strstr(text, " missed=0.15 sight=0.05 draws=3 inst=10 dropped=4") != nullptr);   // ticket 5538: the tap's counts
+	// a poll with no new frame: two polls, still one accept
+	s->poll(srvrender::Qpc());
+	s->pollSplitText(text, sizeof(text));
+	CHECK(strstr(text, " models: polls=2 ms=") == text && strstr(text, " accepts=1 ") != nullptr);
+	s->resetPollSplit();
+	s->pollSplitText(text, sizeof(text));
+	CHECK(text[0] == 0);
+}
+
+// Ticket 5538 (log only): the drawn frame's two models marks by part for the host's "models split:" line (beginFrame:
+// giveOwnership, the pairing, the put-back and its accept; drawScene: the layer's parts; drawReflection apart), reset with
+// the polls' split at each pass, and the same since the start in the "models accepts:" line's stage and refl parts.
+static void CaseSceneStageSplit()
+{
+	ProductCompositor pc;
+	VPShellMode block;
+	FakeLayer* l = nullptr;
+	std::unique_ptr<ModelsScene> s = NewScene(true, false, &l, &block);
+	char text[2048] = "x";
+	s->frameSplitText(5.0, text, sizeof(text));
+	CHECK(text[0] == 0);   // nothing drawn yet: no line
+	s->setExePid(pc.pid);
+	s->setDatabase(L"db", 1);
+	SceneLoop(*s, &pc, 20);   // 20 scene passes, no beginFrame
+	const int scenePasses = l->passDraws[0];
+	CHECK(scenePasses > 0 && l->passDraws[1] == 0);
+	const int accepts0 = l->accepts;
+	// a pass: reset, then one drawn frame (an older tap of the history: one put-back), its reflection and its scene pass
+	s->resetPollSplit();
+	s->frameSplitText(5.0, text, sizeof(text));
+	CHECK(text[0] == 0);   // reset: no frame yet
+	s->beginFrame(1018);
+	CHECK(l->accepts == accepts0 + 1);
+	FrameTextures ft;
+	s->drawReflection(nullptr, (ID3D11RenderTargetView*)(uintptr_t)1, nullptr, 64, 64, ft);
+	s->drawScene(nullptr, (ID3D11RenderTargetView*)(uintptr_t)1, nullptr, 64, 64, ft);
+	s->frameSplitText(100.0, text, sizeof(text));
+	printf("  frame:%s\n", text);
+	CHECK(strstr(text, " begin=") == text);
+	CHECK(strstr(text, " puts=1 accepts=1 read=1.00 resolve=2.00 cpu=0.50 rest=0.25 inst=10 | draw=") != nullptr);
+	CHECK(strstr(text, " commit=0.01 kept=0.02 fill=0.03 cam=0.04 render=0.50 keptdraw=0.06 lrest=0.07 module=") != nullptr);
+	double begin = -1, own = -1, pair = -1, put = -1, draw = -1, module = -1, other = -1000, refl = -1;
+	CHECK(sscanf_s(text, " begin=%lf own=%lf pair=%lf put=%lf", &begin, &own, &pair, &put) == 4);
+	CHECK(own >= 0 && pair >= 0 && put >= 0 && own + pair + put <= begin + 0.016);   // the parts lie inside the whole
+	// drawScene's time is measured (the stand-in's 0.73 ms of parts are reported, not spent): module = max(0, draw - 0.73)
+	const char* d = strstr(text, "| draw=");
+	CHECK(d && sscanf_s(d, "| draw=%lf", &draw) == 1 && draw >= 0.0 && draw < 0.7);
+	const char* m = strstr(text, " module=");
+	CHECK(m && sscanf_s(m, " module=%lf | other=%lf | refl=%lf", &module, &other, &refl) == 3);
+	CHECK(module == 0.0);
+	CHECK(fabs(begin + draw + other - 100.0) < 0.016);   // other = the stage - begin - draw
+	CHECK(refl >= 0.0);   // drawReflection's whole time (the water's stage: not part of the models stage)
+	// the next pass: a frame that pairs the tap the layer holds: no put-back, no accept
+	s->resetPollSplit();
+	s->beginFrame(1018);
+	CHECK(l->accepts == accepts0 + 1);
+	s->drawScene(nullptr, (ID3D11RenderTargetView*)(uintptr_t)1, nullptr, 64, 64, ft);
+	s->frameSplitText(1.0, text, sizeof(text));
+	printf("  frame:%s\n", text);
+	CHECK(strstr(text, " puts=0 accepts=0 ") != nullptr);
+	CHECK(strstr(text, " refl=0.00") != nullptr);
+	// since the start: frames 2, one put-back, every scene pass's layer parts (20 + 2), one reflection pass of 1.46 ms
+	s->acceptLine(text, sizeof(text));
+	printf("  %s\n", text);
+	const char* g = strstr(text, "| stage frames=2 ");
+	CHECK(g != nullptr && strstr(text, " puts=1 draw=") != nullptr);
+	double render = -1, reflLayer = -1;
+	long long refls = -1;
+	const char* r = strstr(text, " render=");
+	CHECK(r && sscanf_s(r, " render=%lf", &render) == 1 && fabs(render - 0.5 * (scenePasses + 2)) < 0.06);
+	const char* rf = strstr(text, "| refl n=");
+	CHECK(rf && sscanf_s(rf, "| refl n=%lld ms=%*lf layer=%lf", &refls, &reflLayer) == 2 && refls == 1 && fabs(reflLayer - 1.46) < 0.06);
 }
 
 // ticket 4883: the image the module reports (imageHash, writeCurrentImage: what the scene recorder writes as the frame's
@@ -3339,6 +3503,374 @@ static void CaseSceneCutTap()
 	}
 }
 
+// ---- ticket 5555: the store's grid index by ground cell (srv_models_scene.h, CulledKeep) ----
+static uint32_t Lcg(uint32_t& s)
+{
+	s = s * 1664525u + 1013904223u;
+	return s >> 8;
+}
+static float Rnd(uint32_t& s, float lo, float hi) { return lo + (hi - lo) * (float)(Lcg(s) & 0xFFFFFFu) / 16777216.0f; }
+static int64_t TestCell(double v) { return (int64_t)std::floor(v / 256.0); }
+// The test's own statement of the index's rule: the cells of box b widened by margin + 1 world unit, and of its copies
+// moved by -W and +W when W > 0; the entries of `pts` in those cells, and the cells that hold one
+static uint32_t BoxCellEntries(const std::vector<std::pair<float, float>>& pts, const GroundBox& b, float margin, float W,
+                               uint32_t* cellsOut)
+{
+	std::set<std::pair<int64_t, int64_t>> cs, used;
+	if(b.ok)
+		for(int k = W > 0.0f ? -1 : 0; k <= (W > 0.0f ? 1 : 0); ++k)
+			for(int64_t cx = TestCell((double)b.x0 - ((double)margin + 1.0) + k * (double)W);
+			     cx <= TestCell((double)b.x1 + ((double)margin + 1.0) + k * (double)W); ++cx)
+				for(int64_t cy = TestCell((double)b.y0 - ((double)margin + 1.0)); cy <= TestCell((double)b.y1 + ((double)margin + 1.0)); ++cy)
+					cs.insert(std::make_pair(cx, cy));
+	uint32_t n = 0;
+	for(const auto& p : pts)
+	{
+		if(!(std::fabs(p.first) < 1e8f && std::fabs(p.second) < 1e8f))
+			continue;   // the far list: counted by the caller
+		const auto c = std::make_pair(TestCell(p.first), TestCell(p.second));
+		if(cs.count(c))
+		{
+			n++;
+			used.insert(c);
+		}
+	}
+	if(cellsOut)
+		*cellsOut = (uint32_t)used.size();
+	return n;
+}
+
+// Inserted, moved and erased entries (R3, the age bound, the memory bound, a load's step back, clear) sit in the right
+// cell or in the far list (an origin not finite or beyond 1e8), every list's slots agree; a copy and a move rebuild it
+static void CaseStoreIndexCells()
+{
+	const KeepOptions so = StoreKeepOptions(true, true, 120, kStoreRefuteTapsDefault, 0);
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	TestKeep k;
+	k.configure(so);
+	StoreCommit(k, StoreTap(100), {1, 2, 3, 4, 5, 6}, 0.0f,
+	            {StoreSeen(1, 10.0f, 10.0f, 0.0f, 11), StoreSeen(2, -1.0f, 300.0f, 0.0f, 22), StoreSeen(3, 256.0f, -256.0f, 0.0f, 33),
+	             StoreSeen(4, 255.9f, -0.5f, 0.0f, 44), StoreSeen(5, nan, 0.0f, 0.0f, 55), StoreSeen(6, 2.0e8f, 0.0f, 0.0f, 66)});
+	int32_t cx = 0, cy = 0;
+	CHECK(k.size() == 6 && k.cellCount() == 4 && k.farCount() == 2 && k.indexConsistent());
+	CHECK(k.cellOfEntry(1, cx, cy) && cx == 0 && cy == 0);
+	CHECK(k.cellOfEntry(2, cx, cy) && cx == -1 && cy == 1);
+	CHECK(k.cellOfEntry(3, cx, cy) && cx == 1 && cy == -1);
+	CHECK(k.cellOfEntry(4, cx, cy) && cx == 0 && cy == -1);
+	CHECK(!k.cellOfEntry(5, cx, cy) && !k.cellOfEntry(6, cx, cy) && k.has(5) && k.has(6));
+	// moved: 1 to another cell, 5 from the far list into a cell, 4 seen again where it was, 3 into the far list
+	StoreCommit(k, StoreTap(101), {1, 2, 3, 4, 5, 6}, 0.0f,
+	            {StoreSeen(1, 600.0f, 10.0f, 0.0f, 11), StoreSeen(5, 100.0f, 100.0f, 0.0f, 55), StoreSeen(4, 255.9f, -0.5f, 0.0f, 44),
+	             StoreSeen(3, -3.0e8f, 0.0f, 0.0f, 33)});
+	CHECK(k.cellOfEntry(1, cx, cy) && cx == 2 && cy == 0);
+	CHECK(k.cellOfEntry(5, cx, cy) && cx == 0 && cy == 0);
+	CHECK(k.cellOfEntry(4, cx, cy) && cx == 0 && cy == -1);
+	CHECK(!k.cellOfEntry(3, cx, cy) && k.has(3));
+	CHECK(k.size() == 6 && k.cellCount() == 4 && k.farCount() == 2 && k.indexConsistent());   // (2,0) (-1,1) (0,-1) (0,0)
+	// erased by R3: 1 lacked inside camera 600's box by two complete taps
+	StoreCommit(k, StoreTap(102), {2, 3, 4, 5, 6}, 600.0f, {});
+	CHECK(k.has(1) && k.indexConsistent());
+	StoreCommit(k, StoreTap(103), {2, 3, 4, 5, 6}, 600.0f, {});
+	CHECK(!k.has(1) && !k.cellOfEntry(1, cx, cy) && k.removed() == 1 && k.size() == 5 && k.cellCount() == 3 && k.indexConsistent());
+	// a copy and a move rebuild the index over their own entries, and select the same
+	{
+		TestKeep c1 = k;
+		CHECK(c1.indexConsistent() && c1.size() == k.size() && c1.cellCount() == k.cellCount() && c1.farCount() == k.farCount());
+		TestKeep c2(std::move(c1));
+		CHECK(c2.indexConsistent() && c2.size() == k.size() && c1.size() == 0 && c1.cellCount() == 0 && c1.indexConsistent());
+		CHECK(StoreSelect(c2, StoreTap(104), {}, 600.0f, 0.0f) == StoreSelect(k, StoreTap(104), {}, 600.0f, 0.0f));
+		TestKeep c3;
+		c3 = k;
+		c3.clear();
+		CHECK(c3.size() == 0 && c3.cellCount() == 0 && c3.farCount() == 0 && c3.indexConsistent() && k.size() == 5);
+	}
+	// a load's step back (more than 16 Presents older) forgets every entry, the index with them
+	StoreCommit(k, StoreTap(50), {7}, 0.0f, {StoreSeen(7, 700.0f, -700.0f, 0.0f, 77)});
+	CHECK(k.size() == 1 && k.cellCount() == 1 && k.farCount() == 0 && k.cellOfEntry(7, cx, cy) && cx == 2 && cy == -3 &&
+	      k.indexConsistent());
+	// 0709's age bound
+	{
+		TestKeep k0;
+		k0.configure(StoreKeepOptions(true, false, 120, 2, 0));
+		k0.commit(100, {KeepSeen(1, 10.0f, 10.0f, 0.0f, 11), KeepSeen(2, 900.0f, 10.0f, 0.0f, 22)});
+		CHECK(k0.cellCount() == 2 && k0.indexConsistent());
+		k0.commit(300, {KeepSeen(2, 900.0f, 10.0f, 0.0f, 22)});
+		CHECK(k0.size() == 1 && !k0.has(1) && k0.cellCount() == 1 && k0.indexConsistent());
+	}
+	// the memory bound: the oldest entry goes from its cell
+	{
+		TestKeep kb;
+		kb.configure(StoreKeepOptions(true, true, 120, 2, 3));
+		StoreCommit(kb, StoreTap(100), {1, 2}, 0.0f, {StoreSeen(1, 10.0f, 10.0f, 0.0f, 11), StoreSeen(2, 1000.0f, 10.0f, 0.0f, 22)});
+		StoreCommit(kb, StoreTap(101), {3, 4}, 5000.0f,
+		            {StoreSeen(3, 2000.0f, 10.0f, 5000.0f, 33), StoreSeen(4, 3000.0f, 10.0f, 5000.0f, 44)});
+		CHECK(kb.size() == 3 && kb.evicted() == 1 && kb.has(3) && kb.has(4) && kb.cellCount() == 3 && kb.indexConsistent());
+	}
+	k.clear();
+	CHECK(k.size() == 0 && k.cellCount() == 0 && k.farCount() == 0 && k.indexConsistent());
+}
+
+// The entries chosen equal the full walk's (KeepOptions::index false) on every frame of a scripted tap sequence: 3,000
+// instances over a wrapped map (W 8192, some origins beyond 0 .. W), a pan to the right across the wrap seam and back,
+// cut taps, exact-box taps, a still frame, instances removed from the world and moved; for the store, the store with a
+// small memory bound (evictions) and 0709's keep (age bound). R3's removals, the counts and the stats equal too.
+static void CaseStoreIndexEqual()
+{
+	const float W = 8192.0f;
+	struct Inst
+	{
+		uint64_t id;
+		float x, y;
+		uint32_t bit;
+	};
+	std::vector<Inst> world;
+	uint32_t seed = 5555;
+	for(uint64_t id = 1; id <= 3000; ++id)
+	{
+		Inst i;
+		i.id = id;
+		i.x = Rnd(seed, -400.0f, W + 400.0f);
+		i.y = Rnd(seed, -1500.0f, 2500.0f);
+		i.bit = (id & 1) ? VPMODE_LANDMARKS : VPMODE_CITIES;
+		world.push_back(i);
+	}
+	for(int variant = 0; variant < 3; ++variant)
+	{
+		const KeepOptions o =
+		    variant == 2 ? StoreKeepOptions(true, false, 40, 2, 0) : StoreKeepOptions(true, true, 120, 2, variant == 1 ? 300 : 0);
+		KeepOptions full = o;
+		full.index = false;
+		CHECK(o.index && !full.index);
+		TestKeep a, b;
+		a.configure(o);
+		b.configure(full);
+		uint64_t frames = 0, diff = 0, statDiff = 0, stateDiff = 0, inconsistent = 0, kept = 0, keptAcross = 0;
+		uint64_t reentry = 0, absent = 0, cut = 0, exactTaps = 0;
+		float cam = W - 2400.0f;
+		for(int step = 0; step < 240; ++step)
+		{
+			const int64_t p = 100 + step;
+			const float v = step < 120 ? 40.0f : -40.0f;   // right across the seam at W, then back
+			float vp[16], fvp[16];
+			KeepCam(cam, vp);
+			const bool still = step % 13 == 6;
+			KeepCam(still ? cam : cam + v, fvp);
+			const GroundBox box = CullGroundBox(vp);
+			KeepTap t = StoreTap(p, step % 11 != 5);
+			if(variant != 2 && step % 7 == 3)
+			{
+				const int16_t eb[2][4] = {{(int16_t)box.x0, (int16_t)box.y0, (int16_t)box.x1, (int16_t)box.y1}, {0, 0, 0, 0}};
+				KeepTapBox(t, VPMTAP_BOX_VALID, 1, eb);
+				exactTaps += t.boxExact ? 1 : 0;
+			}
+			std::unordered_set<uint64_t> held;
+			std::vector<TestKeep::Seen> seen;
+			for(const Inst& i : world)
+			{
+				if(step >= 60 && i.id % 37 == 0)
+					continue;   // removed from the world
+				const float x = (step >= 30 && i.id % 53 == 0) ? i.x + 300.0f : i.x;   // moved
+				if(GroundBoxOutside(box, x, i.y, W) <= 0.0f)
+				{
+					held.insert(i.id);
+					if(step % 5 != 2 || i.id % 3)
+					{
+						TestKeep::Seen s;
+						s.id = i.id;
+						s.x = x;
+						s.y = i.y;
+						s.box = box;
+						s.bit = i.bit;
+						s.payload = (int)i.id;
+						seen.push_back(s);
+					}
+				}
+			}
+			if(variant == 2)
+			{
+				a.commit(p, seen);
+				b.commit(p, seen);
+			}
+			else
+			{
+				a.commit(t, &held, vp, W, seen);
+				b.commit(t, &held, vp, W, seen);
+			}
+			if(!a.indexConsistent())
+				inconsistent++;
+			if(a.size() != b.size() || a.removed() != b.removed() || a.evicted() != b.evicted())
+				stateDiff++;
+			for(const Inst& i : world)
+				if(a.has(i.id) != b.has(i.id))
+					stateDiff++;
+			std::vector<const TestKeep::Entry*> oa, ob;
+			KeepStats sa, sb;
+			if(variant == 2)
+			{
+				a.select(p, held, vp, fvp, W, oa, &sa);
+				b.select(p, held, vp, fvp, W, ob, &sb);
+			}
+			else
+			{
+				a.select(t, held, vp, fvp, W, oa, &sa);
+				b.select(t, held, vp, fvp, W, ob, &sb);
+			}
+			frames++;
+			bool same = oa.size() == ob.size();
+			for(size_t j = 0; same && j < oa.size(); ++j)
+				same = oa[j]->id == ob[j]->id && oa[j]->payload == ob[j]->payload && oa[j]->absent == ob[j]->absent;
+			if(!same)
+				diff++;
+			if(sa.candidates != sb.candidates || sa.kept != sb.kept || sa.reentry != sb.reentry || sa.absent != sb.absent ||
+			   sa.cut != sb.cut || sa.sameCamera != sb.sameCamera)
+				statDiff++;
+			kept += oa.size();
+			reentry += sa.reentry;
+			absent += sa.absent;
+			cut += sa.cut;
+			for(const TestKeep::Entry* e : oa)
+				if(std::fabs(e->x - cam) > W * 0.5f)
+					keptAcross++;   // chosen through a wrap copy of the frame's box
+			cam += v;
+		}
+		const KeepIndexTotals& ts = a.selectTotals();
+		const KeepIndexTotals& tc = a.commitTotals();
+		printf("  variant %d: frames %llu kept %llu (reentry %llu absent %llu cut %llu, across the seam %llu) removed %llu evicted "
+		       "%llu exact taps %llu; select visited %llu of %llu (full walks %llu), R3 visited %llu of %llu; full walk %llu of %llu\n",
+		       variant, (unsigned long long)frames, (unsigned long long)kept, (unsigned long long)reentry,
+		       (unsigned long long)absent, (unsigned long long)cut, (unsigned long long)keptAcross, (unsigned long long)a.removed(),
+		       (unsigned long long)a.evicted(), (unsigned long long)exactTaps, (unsigned long long)ts.visited,
+		       (unsigned long long)ts.entries, (unsigned long long)ts.full, (unsigned long long)tc.visited,
+		       (unsigned long long)tc.entries, (unsigned long long)b.selectTotals().visited, (unsigned long long)b.selectTotals().entries);
+		CHECK(frames == 240 && diff == 0 && statDiff == 0 && stateDiff == 0 && inconsistent == 0);
+		// the sequence exercises the rules it compares, and the index visits fewer entries than the full walk
+		CHECK(kept > 0 && reentry > 0 && keptAcross > 0);
+		// 0709's keep (variant 2) holds only the last 40 taps, near the camera: fewer, not under half
+		CHECK(ts.full == 0 && tc.full == 0 && ts.visited < ts.entries && (variant == 2 || ts.visited * 2 < ts.entries) &&
+		      (tc.walks == 0 || tc.visited * 2 < tc.entries));
+		CHECK(b.selectTotals().full == b.selectTotals().walks && b.selectTotals().visited == b.selectTotals().entries);
+		if(variant == 0)
+			CHECK(absent > 0 && cut > 0 && a.removed() > 0 && exactTaps > 0);
+		if(variant == 1)
+			CHECK(a.evicted() > 0);
+	}
+}
+
+// The visit counter: a selection visits exactly the entries in the cells of camera P's box + 64 (+ 1) and of its wrap
+// copies, R3's walk those of the tap's box (+ culledBy 0 + 1) and of its exact box, plus the far list; the full walk
+// (index off) every entry
+static void CaseStoreIndexVisits()
+{
+	const float W = 8192.0f;
+	const KeepOptions so = StoreKeepOptions(true, true, 120, 2, 0);
+	TestKeep k;
+	k.configure(so);
+	std::vector<TestKeep::Seen> seen;
+	std::vector<std::pair<float, float>> pts;
+	std::unordered_set<uint64_t> all;
+	uint64_t id = 1;
+	for(float x = 10.0f; x < W; x += 64.0f)
+		for(float y = -2038.0f; y < 2048.0f; y += 64.0f)
+		{
+			seen.push_back(StoreSeen(id, x, y, 0.0f, (int)id));
+			pts.push_back(std::make_pair(x, y));
+			all.insert(id++);
+		}
+	float farCam[16];
+	KeepCam(-100000.0f, farCam);   // a tap camera far from every entry
+	k.commit(StoreTap(100), &all, farCam, W, seen);
+	CHECK(k.size() == pts.size() && k.farCount() == 0 && k.indexConsistent());
+	CHECK(k.lastCommitVisit().entries == 0 && !k.lastCommitVisit().full);   // the store was empty at R3's walk
+	// a selection: tap camera 4000, frame camera 4040
+	{
+		float c[16], f[16];
+		KeepCam(4000.0f, c);
+		KeepCam(4040.0f, f);
+		std::vector<const TestKeep::Entry*> out;
+		k.select(StoreTap(101), {}, c, f, W, out, nullptr);
+		uint32_t cells = 0;
+		const uint32_t want = BoxCellEntries(pts, CullGroundBox(f), 64.0f, W, &cells);
+		const KeepVisit& v = k.lastSelectVisit();
+		printf("  select at 4040: visited %u entries in %u cells of %zu (want %u in %u)\n", v.entries, v.cells, k.size(), want, cells);
+		CHECK(!v.full && v.entries == want && v.cells == cells && v.farEntries == 0 && want > 0 && v.entries * 8 < k.size());
+	}
+	// across the seam: frame camera at x 50 (its box reaches below 0): the copy at +W adds the cells near W
+	{
+		float c[16], f[16];
+		KeepCam(10.0f, c);
+		KeepCam(50.0f, f);
+		std::vector<const TestKeep::Entry*> out;
+		k.select(StoreTap(101), {}, c, f, W, out, nullptr);
+		uint32_t cells = 0;
+		const uint32_t want = BoxCellEntries(pts, CullGroundBox(f), 64.0f, W, &cells);
+		const uint32_t noWrap = BoxCellEntries(pts, CullGroundBox(f), 64.0f, 0.0f, nullptr);
+		const KeepVisit& v = k.lastSelectVisit();
+		printf("  select at 50: visited %u entries in %u cells (want %u, without the wrap copies %u)\n", v.entries, v.cells, want, noWrap);
+		CHECK(!v.full && v.entries == want && v.cells == cells && want > noWrap && v.entries * 8 < k.size());
+		uint32_t nearW = 0;
+		for(const TestKeep::Entry* e : out)
+			nearW += e->x > W * 0.5f ? 1 : 0;
+		CHECK(nearW > 0);   // chosen through the copy
+	}
+	// R3's walk: tap camera 4000 (every entry held: nothing counted), its box's cells only
+	{
+		float c[16];
+		KeepCam(4000.0f, c);
+		k.commit(StoreTap(102), &all, c, W, {});
+		uint32_t cells = 0;
+		const uint32_t want = BoxCellEntries(pts, CullGroundBox(c), 0.0f, W, &cells);
+		const KeepVisit& v = k.lastCommitVisit();
+		printf("  R3 at 4000: visited %u entries in %u cells (want %u in %u)\n", v.entries, v.cells, want, cells);
+		CHECK(!v.full && v.entries == want && v.cells == cells && v.entries * 8 < k.size() && k.size() == pts.size());
+	}
+	// R3's walk of an exact tap: the rebuilt box far away (no cells), the exact box 1000 .. 1600 x -200 .. 300 (no wrap
+	// copies; guard 48 > 0: the box itself, + 1)
+	{
+		const KeepTap t = ExactTap(103, 1000.0f, -200.0f, 1600.0f, 300.0f);
+		CHECK(t.boxExact);
+		k.commit(t, &all, farCam, W, {});
+		GroundBox eb;
+		eb.ok = true;
+		eb.x0 = 1000.0f;
+		eb.y0 = -200.0f;
+		eb.x1 = 1600.0f;
+		eb.y1 = 300.0f;
+		uint32_t cells = 0;
+		const uint32_t want = BoxCellEntries(pts, eb, 0.0f, 0.0f, &cells);
+		const KeepVisit& v = k.lastCommitVisit();
+		printf("  R3 of the exact tap: visited %u entries in %u cells (want %u in %u)\n", v.entries, v.cells, want, cells);
+		CHECK(!v.full && v.entries == want && v.cells == cells && want > 0);
+	}
+	// the far list is visited by every walk
+	{
+		const std::unordered_set<uint64_t> heldFar = {999999};
+		k.commit(StoreTap(104), &heldFar, farCam, W, {StoreSeen(999999, std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 9)});
+		CHECK(k.farCount() == 1 && k.indexConsistent());
+		float c[16], f[16];
+		KeepCam(4000.0f, c);
+		KeepCam(4040.0f, f);
+		std::vector<const TestKeep::Entry*> out;
+		k.select(StoreTap(105), {}, c, f, W, out, nullptr);
+		const uint32_t want = BoxCellEntries(pts, CullGroundBox(f), 64.0f, W, nullptr);
+		CHECK(k.lastSelectVisit().farEntries == 1 && k.lastSelectVisit().entries == want + 1);
+	}
+	// the full walk (index off): every entry, every cell
+	{
+		KeepOptions off = so;
+		off.index = false;
+		k.configure(off);
+		CHECK(k.size() == pts.size() + 1);
+		float c[16], f[16];
+		KeepCam(4000.0f, c);
+		KeepCam(4040.0f, f);
+		std::vector<const TestKeep::Entry*> out;
+		k.select(StoreTap(106), {}, c, f, W, out, nullptr);
+		const KeepVisit& v = k.lastSelectVisit();
+		CHECK(v.full && v.entries == k.size() && v.cells == k.cellCount());
+		CHECK(k.selectTotals().full == 1);
+	}
+}
+
 // Ticket 0788: the records the server draws: DROPPED and HELD ones (with any other flag beside), never a plain passed one
 // (not in the set, bit off, unhashed, deferred alone)
 static void CaseServerDrawsHeld()
@@ -3492,6 +4024,8 @@ int main(int argc, char** argv)
 	                   {"scene_failures", CaseSceneFailures},
 	                   {"scene_file_image", CaseSceneFileImage},
 	                   {"scene_pairing", CaseScenePairing},
+	                   {"scene_accept_split", CaseSceneAcceptSplit},   // ticket 5226
+	                   {"scene_stage_split", CaseSceneStageSplit},     // ticket 5538
 	                   {"scene_recorded_image", CaseSceneRecordedImage},
 	                   {"scene_geometry_member", CaseSceneGeometryMember},
 	                   {"scene_set_rule", CaseSceneSetRule},
@@ -3507,6 +4041,9 @@ int main(int argc, char** argv)
 	                   {"scene_cut_tap", CaseSceneCutTap},
 	                   {"server_draws_held", CaseServerDrawsHeld},   // ticket 0788
 	                   {"r5_cpu_passed", CaseR5CpuPassed},           // ticket 0845
+	                   {"store_index_cells", CaseStoreIndexCells},   // ticket 5555
+	                   {"store_index_equal", CaseStoreIndexEqual},
+	                   {"store_index_visits", CaseStoreIndexVisits},
 	                   {"selftest_fail", CaseSelftestFail}};
 	if(argc < 2)
 	{

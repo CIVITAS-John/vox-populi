@@ -2474,6 +2474,104 @@ C5R_TEST(a_type_2_attacker_keeps_its_rank_when_it_closes_in) {
     }
 }
 
+// 5561 (CombatParams::reach_cut_unclaimed, unit-combat-server.md 18.123): stock's melee figure strikes at the two
+// AttackRadius values of ITS target and runs past a nearer figure another attacker has claimed [C 18.44; L 5183: 4 of 14
+// phase-3 strikes stand 9.4-14.0 from such a figure, each claimed]; route S's melee_reach cut stopped every strike approach
+// at the first standing opponent figure, so against a defender with one figure standing out every striker stopped 16 short
+// of it. Twelve attackers on a defender of twelve in three columns with its last figure (doomed first by LastFirst) 14
+// units out in front, seeds 1-6, before the attacker's first landing. On (the default): some strike approach ends nearer
+// than 15.5 to a standing defender figure other than its target (a pass), none ends nearer than 16 to its own target
+// minus 0.001, and the deaths are off's. Off (the rule before 5561): no pass. A defender of one figure (nothing to pass), a
+// rush attacker and melee_reach off are the same on and off, byte for byte. Fails on the code before 5561 (no knob; and
+// with it removed from the case, no pass).
+namespace {
+CombatUnitFigures cornerDefenders() {
+    std::vector<std::pair<int, int>> at;
+    for (int x : {64, 74, 84})
+        for (int y : {0, 10, 20})
+            if (!(x == 84 && y == 20)) at.push_back(std::make_pair(x, y));
+    at.push_back(std::make_pair(84, 30));
+    at.push_back(std::make_pair(74, 30));
+    at.push_back(std::make_pair(64, 30));
+    at.push_back(std::make_pair(50, 15));   // the corner: the last index, doomed first
+    return placed(63, 2, soldier("D", 12), at);
+}
+// strike approaches (a move with a target) of player 0 begun before `before`: passes (an end nearer than 15.5 to a standing
+// defender figure other than its target) and the least distance of an end to its own target
+void passes(const CombatResult& r, const CombatUnitFigures& D, double before, size_t& n, double& own) {
+    n = 0;
+    own = 1e30;
+    for (auto& m : r.moves) {
+        if (m.player != 0 || m.t0 >= before - 1e-9) continue;
+        int target = -1;
+        for (auto& s : r.steps)
+            if (s.player == 0 && s.figure == m.figure && std::fabs(s.time - m.t0) < 1e-9 &&
+                (s.state == FigState::Approach || s.state == FigState::Charge) && s.target_player == 63)
+                target = s.target_figure;
+        if (target < 0) continue;
+        std::vector<std::pair<double, double>> at;
+        standAt(r, D, m.t1, at);
+        bool pass = false;
+        for (size_t i = 0; i < at.size(); ++i) {
+            bool down = false;
+            for (auto& s : r.steps)
+                if (s.player == 63 && s.figure == i && s.time <= m.t1 + 1e-9 &&
+                    (s.state == FigState::Dying || s.state == FigState::Removed))
+                    down = true;
+            const double d = std::hypot(at[i].first - m.x1, at[i].second - m.y1);
+            if (static_cast<int>(i) == target) own = std::min(own, d);
+            else if (!down && d < 15.5) pass = true;
+        }
+        if (pass) ++n;
+    }
+}
+}  // namespace
+
+C5R_TEST(a_striker_runs_past_a_claimed_figure_to_its_own_targets_reach) {
+    CombatParams on;
+    CHECK(on.reach_cut_unclaimed);   // on by default (a parity fix, D255) 5561-knob
+    CombatParams off = on;
+    off.reach_cut_unclaimed = false;   // 5561-knob
+    size_t passOn = 0, passOff = 0;
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        on.seed = off.seed = seed;
+        Clips c1, c2;
+        const CombatUnitFigures A = twelveAttackers(), D = cornerDefenders();
+        CombatResult r = choreograph(melee(30, 60), A, D, c1, on);
+        CombatResult q = choreograph(melee(30, 60), A, D, c2, off);
+        CHECK(r.status.ok() && q.status.ok() && !r.at_limit && !q.at_limit);
+        CHECK_EQ(r.defender.died, q.defender.died);
+        CHECK_EQ(r.attacker.died, q.attacker.died);
+        size_t n = 0, n0 = 0;
+        double own = 0, own0 = 0;
+        passes(r, D, firstHitOf(r, 0, -1), n, own);
+        passes(q, D, firstHitOf(q, 0, -1), n0, own0);
+        CHECK(own >= 16.0 - 1e-3);   // never inside its own target's reach
+        CHECK_EQ(n0, 0u);            // off: every approach is cut at the first standing figure
+        passOn += n;
+        passOff += n0;
+        std::printf("5561 seed %llu: passes on %zu off %zu, own-target distance min %.2f (off %.2f)\n",
+                    static_cast<unsigned long long>(seed), n, n0, own, own0);
+    }
+    if (!(passOn > 0))
+        c5r::test::fail(__FILE__, __LINE__, "no strike approach ran past a claimed figure (off " + std::to_string(passOff) + ")");
+    // no pass possible, or the rule not read: on equals off byte for byte
+    {
+        Clips c1, c2, c3, c4, c5, c6;
+        const CombatUnitFigures one = placed(63, 2, soldier("D", 1), {{64, 15}});
+        CHECK_EQ(dump(choreograph(melee(30, 60), twelveAttackers(), one, c1, on)),
+                 dump(choreograph(melee(30, 60), twelveAttackers(), one, c2, off)));
+        CombatUnitFigures RA = twelveAttackers();
+        RA.members[0].rush = true;
+        CHECK_EQ(dump(choreograph(melee(30, 60), RA, cornerDefenders(), c3, on)),
+                 dump(choreograph(melee(30, 60), RA, cornerDefenders(), c4, off)));
+        CombatParams on2 = on, off2 = off;
+        on2.melee_reach = off2.melee_reach = false;
+        CHECK_EQ(dump(choreograph(melee(30, 60), twelveAttackers(), cornerDefenders(), c5, on2)),
+                 dump(choreograph(melee(30, 60), twelveAttackers(), cornerDefenders(), c6, off2)));
+    }
+}
+
 // 0989 (CombatParams::rush_phase3_to_lines, F1; unit-combat-server.md 18.64): stock's phase 3 of a rider fight ends when its
 // last rider stands at its line [L 16 / 16 stock Knight fights]: no figure of either side strikes while a rider is still
 // on its first ride. The shapes: three riders on eight spearmen (10 / 60), five riders on twelve (40 / 60, a kill 20 / 100,
@@ -3213,6 +3311,7 @@ C5R_TEST(the_deepest_rider_dies_and_a_killed_defender_s_spare_makes_way) {
                                        {"kn4-live", fourRiders(), liveFacingSpearmen(), 20, 36, false},
                                        {"kn-live", fourRiders(), liveKillSpearmen(), 20, 93, false}};
     size_t fights = 0, deepOn = 0, deathsOn = 0, lastOff = 0, deathsOff = 0, spares = 0, kills = 0, ends = 0;
+    std::set<std::string> cutShapes;   // 5377: the shapes whose spare's run is cut at 5073's longest
     std::string why;
     for (const Shape& sh : shapes)
         for (uint64_t seed = 1; seed <= 4; ++seed) {
@@ -3221,6 +3320,10 @@ C5R_TEST(the_deepest_rider_dies_and_a_killed_defender_s_spare_makes_way) {
             on.type2_phase2 = off.type2_phase2 = true;
             on.limit = off.limit = 15.0;
             off.rider_deepest_dies = false;   // 5356-knob
+            // 5398: the synthetic kn5 (two attacker deaths, no stock record) with stock's corridor marks left as its
+            // phase-4 death the figure nearest the E slot, whose riders both die, so a surviving rider re-charged to it;
+            // 5519 (rider_spare_first_strike) gives that death to the first rider's target: kn5 runs with the corridor
+            // (until 5519 it kept main's picks)
             Clips c1, c2;
             const CombatResult r = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c1, on);
             const CombatResult q = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c2, off);
@@ -3316,7 +3419,14 @@ C5R_TEST(the_deepest_rider_dies_and_a_killed_defender_s_spare_makes_way) {
                 for (auto& s : r.steps)
                     if (s.player == 63 && s.figure == m.figure && s.state == FigState::Dying) died = s.time;
                 const double dist = std::hypot(m.x1 - px, m.y1 - py);
-                if (dist <= 0.5 && m.t1 < rideEnd && died > rideEnd) ++spares;
+                // 5377: or a run cut at 5073's longest straight toward the place (on twelveSpearmen's facings the place
+                // can lie beyond it: 5377's picks leave figure 11, at the front, as the spare). The synthetic kills
+                // kn4-kill and kn5-kill take this branch, and only they (checked below: a real case moving onto it shows)
+                const double run = std::hypot(m.x1 - m.x0, m.y1 - m.y0), from = std::hypot(px - m.x0, py - m.y0);
+                const bool cut = dist > 0.5 && std::fabs(run - CombatParams().rush_defender_makes_way_max) < 0.01 &&
+                                 std::fabs(run + dist - from) < 0.01;
+                if (cut) cutShapes.insert(sh.name);
+                if ((dist <= 0.5 || cut) && m.t1 < rideEnd && died > rideEnd) ++spares;
                 else
                     why += " " + tag + ": spare " + std::to_string(m.figure) + " ends " + std::to_string(dist) +
                            " from the place at " + std::to_string(m.t1) + " (riders stand " + std::to_string(rideEnd) +
@@ -3346,6 +3456,7 @@ C5R_TEST(the_deepest_rider_dies_and_a_killed_defender_s_spare_makes_way) {
     CHECK_EQ(lastOff, deathsOff);   // off: LastFirst, the rule before 5356
     CHECK_EQ(spares, kills);
     CHECK_EQ(ends, kills);
+    CHECK(cutShapes == (std::set<std::string>{"kn4-kill", "kn5-kill"}));   // 5377-knob: the cut branch above
     // off: the place is not read; with rider_line_slots off the knob is not read
     {
         CombatParams a, b, c, d;
@@ -3360,6 +3471,961 @@ C5R_TEST(the_deepest_rider_dies_and_a_killed_defender_s_spare_makes_way) {
                  dump(choreograph(melee(20, 100), fourRiders(), liveKillSpearmen(), c2, b)));
         CHECK_EQ(dump(choreograph(melee(20, 100), fourRiders(), liveKillSpearmen(), c3, c)),
                  dump(choreograph(melee(20, 100), fourRiders(), liveKillSpearmen(), c4, d)));
+    }
+}
+
+// 5377 (CombatParams::rider_picks_by_index; unit-combat-server.md 18.105, 18.102 (7)): which defender figures the riders'
+// paths take. Stock [L, the 8 kn_kill / kn_kill_b sampler records on the live facings]: the marked (1280) figures, the
+// ride's deaths, are the lowest-index standing figures within 7 units of a rider's straight path: kn_kill (60 -> 93, not
+// a kill) {0, 1, 3}, its phase-4 death figure 4 (6.3 units from the C slot, 8.9 from E) and figure 2 stands to the end
+// without a run; kn_kill_b (a kill) {0, 1, 3, 4}, figure 2 the spare. Route S's F4 (its turn over the riders) took
+// figure 4 on the C path and left figure 2, which 5356's S2 then ran 11 units in kn_kill. The shapes: kn_kill's riders
+// (four, at stock's start places in w208u's record relative to their unit's root) against kn_kill_b's defender
+// (liveKillSpearmen: figures 0-4 standing, its root) at 93 (kn-stock) and 100 (knb-stock), and 5356's kn-live / knb-live
+// (fourRiders in a column), seeds 1-4, phase 2 on, no end home. On (the default): in the stock-placed shapes the 1280
+// figures before the riders stand are stock's and each is landed on by stock's rider (the one within the path width
+// whose landing lies earliest along its ride: the A rider takes 0, 1 and 3, the C rider 4 in the kill [L 68 of 68
+// stock killers]), every planned death is paid, in kn-stock figure 4 dies after the riders
+// stand (phase 4) and figure 2 neither dies nor runs (no defender move over 2 units before the first landing), and in
+// knb-stock figure 2 is the one figure that runs; in every shape the marks are the ride's deaths, no rider 1120 or 1140
+// after the gate and nothing noted "5350 re-charge". Off: kn-stock's marks are not stock's (F4's turn). With
+// rider_line_slots off the knob is not read.
+namespace {
+CombatUnitFigures stockKnRiders() {   // w208u kn_kill's four riders (attack frame from their unit's root: 5.8/-11.3,
+    // -6.1/-13.5, 14.5/-1.1, -12.6/10.2; the defender's root 63.8 ahead), placed against liveKillSpearmen's root (110, 20)
+    CombatUnitFigures u = placed(0, 1, rider("K", 4), {{52, 9}, {40, 7}, {61, 19}, {34, 30}});
+    u.has_centre = true;
+    u.centre_x = 46;
+    u.centre_y = 20;
+    return u;
+}
+}  // namespace
+
+C5R_TEST(the_ride_picks_take_the_figures_on_the_paths_in_figure_order) {
+    CHECK(CombatParams().rider_picks_by_index);   // 5377-knob: on by default (D255)
+    struct Shape {
+        const char* name;
+        CombatUnitFigures a, d;
+        int32_t df;
+        bool stock;
+        std::set<uint16_t> marks;   // stock's (the stock-placed shapes only)
+        int p4;                     // stock's phase-4 defender death (-1: none named)
+        std::map<int, int> killer;  // stock's: ride death -> the rider that lands on it (w208u's records [L])
+    };
+    const std::vector<Shape> shapes = {
+        {"kn-stock", stockKnRiders(), liveKillSpearmen(), 93, true, {0, 1, 3}, 4, {{0, 0}, {1, 0}, {3, 0}}},
+        {"knb-stock", stockKnRiders(), liveKillSpearmen(), 100, true, {0, 1, 3, 4}, 2, {{0, 0}, {1, 0}, {3, 0}, {4, 1}}},
+        {"kn-live", fourRiders(), liveKillSpearmen(), 93, false, {}, -1, {}},
+        {"knb-live", fourRiders(), liveKillSpearmen(), 100, false, {}, -1, {}}};
+    size_t fights = 0, stockMarks = 0, offStock = 0, stockFights = 0;
+    std::string why;
+    for (const Shape& sh : shapes)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            on.limit = off.limit = 15.0;
+            off.rider_picks_by_index = false;   // 5377-knob
+            // 5520: the figure order is read for a damaged defender only with rider_corridor_damaged off; these shapes
+            // lay the defender with seed 0 (liveKillSpearmen), where the corridor gives kn-stock {0, 1, 4} (18.118), so
+            // the case keeps main's seed-0 damaged rule and the 5520 case covers the corridor there
+            on.rider_corridor_damaged = off.rider_corridor_damaged = false;   // 5520-knob
+            Clips c1, c2;
+            const CombatResult r = choreograph(melee(20, sh.df), sh.a, sh.d, c1, on);
+            const CombatResult q = choreograph(melee(20, sh.df), sh.a, sh.d, c2, off);
+            const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            CHECK_EQ(r.defender.died, q.defender.died);
+            ++fights;
+            int rider = -1;
+            const double rideEnd = firstRideEnd(r, rider), qRideEnd = firstRideEnd(q, rider);
+            CHECK(rideEnd > 0 && qRideEnd > 0);
+            std::set<uint16_t> marked, rideDeaths, qMarked;
+            std::map<uint16_t, double> died;
+            for (auto& s : r.steps) {
+                if (s.player != 63) continue;
+                if (s.state == FigState::Dying && !died.count(s.figure)) died[s.figure] = s.time;
+                if (s.time > rideEnd + kH + 1e-9) continue;
+                if (s.state == FigState::Defend && s.code == 1280) marked.insert(s.figure);
+                if (s.state == FigState::Dying) rideDeaths.insert(s.figure);
+            }
+            for (auto& s : q.steps)
+                if (s.player == 63 && s.time <= qRideEnd + kH + 1e-9 && s.state == FigState::Defend && s.code == 1280)
+                    qMarked.insert(s.figure);
+            auto list = [](const std::set<uint16_t>& v) {
+                std::string o;
+                for (uint16_t f : v) o += " " + std::to_string(f);
+                return o;
+            };
+            if (marked != rideDeaths) why += " " + tag + ": marked" + list(marked) + ", ride deaths" + list(rideDeaths) + ";";
+            // no re-charge after the gate
+            size_t rech = 0;
+            for (auto& m : r.moves)
+                if (m.player == 0 && m.code == 1120 && !m.turn && m.t0 > rideEnd + 1e-9) ++rech;
+            for (auto& st : r.steps)
+                if (st.player == 0 && st.state == FigState::Strike && st.code == 1140 && st.time > rideEnd + 1e-9) ++rech;
+            for (auto& nt : r.notes)
+                if (nt.text.find("5350 re-charge") != std::string::npos) ++rech;
+            if (rech) why += " " + tag + ": " + std::to_string(rech) + " re-charges or 1140s after the gate;";
+            if (!sh.stock) continue;
+            ++stockFights;
+            if (marked == sh.marks) ++stockMarks;
+            else why += " " + tag + ": marked" + list(marked) + ", stock's" + list(sh.marks) + ";";
+            if (qMarked != sh.marks) ++offStock;
+            // which rider lands on each ride death: the first attacker hit on it before the riders stand
+            std::map<int, int> killer;
+            for (auto& h : r.hits)
+                if (h.player == 0 && h.target_player == 63 && h.time <= rideEnd + kH + 1e-9 && rideDeaths.count(
+                        static_cast<uint16_t>(h.target_figure)) && !killer.count(h.target_figure))
+                    killer[h.target_figure] = h.figure;
+            if (killer != sh.killer) {
+                why += " " + tag + ": killers";
+                for (auto& kv : killer) why += " " + std::to_string(kv.first) + "<-r" + std::to_string(kv.second);
+                why += ";";
+            }
+            // the phase-4 death and, in kn_kill, figure 2 standing without a run
+            if (!died.count(static_cast<uint16_t>(sh.p4)) || died[static_cast<uint16_t>(sh.p4)] <= rideEnd)
+                why += " " + tag + ": figure " + std::to_string(sh.p4) + " does not die in phase 4;";
+            const double landing = firstHitOf(r, 0, -1);
+            CHECK(landing > 0);
+            std::set<uint16_t> ran;
+            for (auto& m : r.moves)
+                if (m.player == 63 && !m.turn && m.t0 < landing - 1e-9 && std::hypot(m.x1 - m.x0, m.y1 - m.y0) > 2.0)
+                    ran.insert(m.figure);
+            if (sh.df == 93) {
+                if (died.count(2)) why += " " + tag + ": figure 2 dies;";
+                if (ran.count(2)) why += " " + tag + ": figure 2 runs before the first landing;";
+            } else if (ran != std::set<uint16_t>{2}) {
+                why += " " + tag + ": runners before the first landing" + list(ran) + " (stock: 2);";
+            }
+        }
+    CHECK_EQ(fights, static_cast<size_t>(16));
+    std::printf("5377: fights %zu, stock-placed %zu, stock's marks %zu, off not stock's %zu\n", fights, stockFights,
+                stockMarks, offStock);
+    if (!why.empty()) c5r::test::fail(__FILE__, __LINE__, "5377:" + why);
+    CHECK_EQ(stockMarks, stockFights);
+    CHECK(offStock > 0);   // off: F4's turn over the riders, the rule before 5377
+    // 5073's make-way places: a whole unit keeps them on its standing figures' centroid even with its root given 4 units
+    // off it (only a damaged unit's stand on the root): every run before the first landing that is not 5356's spare
+    // heads for its own index's place of 5073's table on the centroid frame (forward to the attacker's centroid), and at
+    // least one run would miss the root frame's place by more than 0.5 units
+    {
+        static const double kPlace[12][2] = {{27.6, -16.9}, {16.8, -13.7}, {13.6, -24.5}, {2.7, -21.3}, {-0.5, -32.2},
+                                             {28.5, 15.4},  {17.5, 12.8},  {14.8, 23.8},  {3.8, 21.1},  {1.2, 32.1},
+                                             {-0.8, -32.3}, {-3.4, -21.3}};
+        CombatUnitFigures d = liveFacingSpearmen();
+        d.has_centre = true;
+        d.centre_x = 110;
+        d.centre_y = 24;
+        const CombatUnitFigures a = fiveRiders();
+        size_t runs = 0, onCentroid = 0, offRoot = 0;
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams p;
+            p.seed = seed;
+            p.type2_phase2 = true;
+            Clips c;
+            const CombatResult r = choreograph(melee(20, 36), a, d, c, p);
+            CHECK(r.status.ok() && !r.at_limit);
+            const double landing = firstHitOf(r, 0, -1);
+            CHECK(landing > 0);
+            double ax = 0, ay = 0, cx = 0, cy = 0;
+            for (size_t i = 0; i < a.x.size(); ++i) {
+                ax += a.x[i] / a.x.size();
+                ay += a.y[i] / a.x.size();
+            }
+            for (size_t i = 0; i < d.x.size(); ++i) {
+                cx += d.x[i] / d.x.size();
+                cy += d.y[i] / d.x.size();
+            }
+            std::set<uint16_t> dies;
+            for (auto& s : r.steps)
+                if (s.player == 63 && s.state == FigState::Dying) dies.insert(s.figure);
+            for (auto& m : r.moves) {
+                if (m.player != 63 || m.turn || !(m.t0 < landing - 1e-9)) continue;
+                const double len = std::hypot(m.x1 - m.x0, m.y1 - m.y0);
+                if (len < 1e-3 || dies.count(m.figure)) continue;   // 5356's spare is doomed; 5073 runs no doomed figure
+                ++runs;
+                auto missBy = [&](double ox, double oy) {   // the run's end from the line start -> its place on frame o
+                    double fx = ax - ox, fy = ay - oy;
+                    const double fl = std::hypot(fx, fy);
+                    fx /= fl;
+                    fy /= fl;
+                    const double px = ox + fx * kPlace[m.figure][0] - fy * kPlace[m.figure][1];
+                    const double py = oy + fy * kPlace[m.figure][0] + fx * kPlace[m.figure][1];
+                    const double vx = px - m.x0, vy = py - m.y0, vl = std::hypot(vx, vy);
+                    return std::fabs((m.x1 - m.x0) * vy - (m.y1 - m.y0) * vx) / vl;
+                };
+                if (missBy(cx, cy) < 0.05) ++onCentroid;
+                if (missBy(d.centre_x, d.centre_y) > 0.5) ++offRoot;
+            }
+        }
+        std::printf("5377: whole unit, root 4 off: runs %zu, toward the centroid frame's place %zu, off the root frame's "
+                    "%zu\n", runs, onCentroid, offRoot);
+        CHECK(runs > 0);
+        CHECK_EQ(onCentroid, runs);
+        CHECK(offRoot > 0);
+    }
+    // with rider_line_slots off the knob is not read
+    {
+        CombatParams c, d;
+        c.rider_line_slots = d.rider_line_slots = false;
+        d.rider_picks_by_index = false;   // 5377-knob
+        c.type2_phase2 = d.type2_phase2 = true;
+        Clips c3, c4;
+        CHECK_EQ(dump(choreograph(melee(20, 93), stockKnRiders(), liveKillSpearmen(), c3, c)),
+                 dump(choreograph(melee(20, 93), stockKnRiders(), liveKillSpearmen(), c4, d)));
+    }
+}
+
+// 5398 (CombatParams::rider_picks_by_corridor; unit-combat-server.md 18.114; server/evidence/0042/5398/): which figures
+// stock's riders mark in a WHOLE 12-figure defender. Stock's phase-3 entry [C, static read of EXE 4390913, behaviour
+// only]: per rider (figure order) a list of every participant's figures (attacker first, then defender, each in figure
+// order; not the rider) inside its corridor toward its slot (along the way at least 0 and less than its length plus
+// the figure's MoveRadius; off it less than the rider's MoveRadius plus the figure's), then the marks round over the
+// riders by depth (each rider's first entry, then each one's second, ...; an attacker entry or a figure already marked
+// gives nothing). Route S's slot is where stock's rider reached its line; stock's slot lies further along the ride, by
+// rider_corridor_beyond (2.25 [I]: every one of the 20 Knight records is named exactly for 1.75-2.75). The shapes: four
+// stock records [L], the riders and the standing defender figures at their start places in the attack frame (forward
+// from the attacker's root to the defender's, left of forward), the defender's root at the record's distance: W91 run 1
+// wh_knight (12 standing, 7 deaths: stock's marks {0, 1, 4, 7, 8, 9}; main's rule on route S's slot table
+// {0, 1, 3, 4, 5, 6}), W91 run 2 wh_knight_pike (12 standing, 4 deaths: {0, 1, 8} against {0, 1, 2}), and w208u's
+// kn_kill (5 of 12 standing, 4 deaths, four riders: {0, 1, 3}) and kn_kill_b (a kill: {0, 1, 3, 4}): a DAMAGED defender
+// takes the corridor too since 5520 (rider_corridor_damaged; its case below), which names stock's marks here as 5377's
+// figure order does; *5520, 2026-12-12: was "keeps 5377's figure order (the switch acts on a whole defender only, a
+// product compromise [I] ...)": the seed-0 starts that named kn_kill {0, 1, 4} were the offline formation seed*;
+// seeds 1-4, phase 2 on. On (the default): the 1280 marks before the riders stand are stock's
+// and are the ride's deaths, every planned death is paid, no rider 1120 or 1140 after the gate. Off: the marks are
+// main's. With rider_line_slots off the switch is not read.
+namespace {
+// the figures at their attack-frame places (world = frame: x forward, y left), the unit's root at (cx, cy)
+CombatUnitFigures placed5398(int32_t player, int32_t id, CombatMemberArt m, const double (*at)[2], size_t n, double cx,
+                             double cy) {
+    m.count = static_cast<int>(n);
+    CombatUnitFigures u = unit(player, id, {m});
+    for (size_t i = 0; i < n; ++i) {
+        u.x.push_back(static_cast<float>(at[i][0]));
+        u.y.push_back(static_cast<float>(at[i][1]));
+    }
+    u.has_centre = true;
+    u.centre_x = static_cast<float>(cx);
+    u.centre_y = static_cast<float>(cy);
+    return u;
+}
+// the attack frame's places (forward, left) of server/evidence/0042/5377/pick-stock.txt (the 'new' record's starts)
+const double kW91KnightA[5][2] = {{4.6, -10.4}, {-5.3, -14.1}, {14.2, -0.7}, {-12.7, 9.9}, {-0.9, 15.4}};
+const double kW91KnightD[12][2] = {{72.9, -7.4}, {64.1, -14.0}, {82.9, -0.2}, {53.5, -16.9}, {68.6, 2.3}, {59.9, -3.0},
+                                   {77.7, 9.4},  {49.0, -7.5},  {63.3, 10.5}, {53.7, 6.0},   {73.0, 17.9}, {42.7, 2.7}};
+const double kW91PikeA[5][2] = {{4.5, -9.9}, {-5.4, -14.6}, {14.6, -1.7}, {-12.4, 9.2}, {-1.2, 17.0}};
+const double kW91PikeD[12][2] = {{71.4, -7.3}, {64.7, -11.3}, {78.0, 1.1}, {54.1, -12.6}, {84.0, 9.4}, {43.6, -11.4},
+                                 {65.9, 4.0},  {57.5, -0.0},  {72.2, 10.4}, {49.1, -1.7}, {77.4, 20.6}, {38.7, -1.1}};
+const double kW208KnA[4][2] = {{5.8, -11.3}, {-6.1, -13.5}, {14.5, -1.1}, {-12.6, 10.2}};
+const double kW208KnD[5][2] = {{73.5, -8.0}, {65.0, -13.4}, {82.9, -0.7}, {53.7, -17.1}, {69.5, 2.9}};
+const double kW208KnbA[4][2] = {{4.6, -10.4}, {-5.3, -14.1}, {14.2, -0.7}, {-12.7, 9.9}};
+const double kW208KnbD[5][2] = {{72.9, -7.4}, {64.1, -14.0}, {82.9, -0.2}, {53.5, -16.9}, {68.6, 2.3}};
+// a damaged 12-figure defender with figures 0-4 standing at `at`
+CombatUnitFigures damaged5398(const double (*at)[2], double cx) {
+    CombatUnitFigures u = placed5398(63, 2, soldier("S", 5), at, 5, cx, 0);
+    u.members[0].count = 12;
+    u.standing = {0, 1, 2, 3, 4};
+    return u;
+}
+}  // namespace
+
+C5R_TEST(the_ride_marks_take_stock_s_corridor_lists_by_depth_in_a_whole_unit) {
+    CHECK(CombatParams().rider_picks_by_corridor);                       // 5398-knob: on by default (D255)
+    CHECK_NEAR(CombatParams().rider_corridor_beyond, 2.25, 1e-6);        // 5398-knob
+    struct Shape {
+        const char* name;
+        CombatUnitFigures a, d;
+        int32_t df;
+        uint32_t deaths;
+        std::set<uint16_t> marks, offMarks;   // stock's; main's rule (5377's figure order) on route S's slot table
+    };
+    const std::vector<Shape> shapes = {
+        {"w91-1 wh_knight", placed5398(0, 1, rider("K", 5), kW91KnightA, 5, 0, 0),
+         placed5398(63, 2, soldier("S", 12), kW91KnightD, 12, 63.4, 0), 60, 7, {0, 1, 4, 7, 8, 9}, {0, 1, 3, 4, 5, 6}},
+        {"w91-2 wh_knight_pike", placed5398(0, 1, rider("K", 5), kW91PikeA, 5, 0, 0),
+         placed5398(63, 2, soldier("S", 12), kW91PikeD, 12, 63.1, 0), 35, 4, {0, 1, 8}, {0, 1, 2}},
+        {"w208u kn_kill", placed5398(0, 1, rider("K", 4), kW208KnA, 4, 0, 0), damaged5398(kW208KnD, 63.8), 93, 4,
+         {0, 1, 3}, {0, 1, 3}},
+        {"w208u kn_kill_b", placed5398(0, 1, rider("K", 4), kW208KnbA, 4, 0, 0), damaged5398(kW208KnbD, 63.4), 100, 5,
+         {0, 1, 3, 4}, {0, 1, 3, 4}}};
+    size_t fights = 0, stockMarks = 0, offMain = 0;
+    std::string why;
+    auto list = [](const std::set<uint16_t>& v) {
+        std::string o;
+        for (uint16_t f : v) o += " " + std::to_string(f);
+        return o;
+    };
+    for (const Shape& sh : shapes)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            on.limit = off.limit = 15.0;
+            off.rider_picks_by_corridor = false;   // 5398-knob
+            Clips c1, c2;
+            const CombatResult r = choreograph(melee(20, sh.df), sh.a, sh.d, c1, on);
+            const CombatResult q = choreograph(melee(20, sh.df), sh.a, sh.d, c2, off);
+            const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+            CHECK_EQ(r.defender.planned, sh.deaths);
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            ++fights;
+            int rider = -1;
+            const double rideEnd = firstRideEnd(r, rider), qRideEnd = firstRideEnd(q, rider);
+            CHECK(rideEnd > 0 && qRideEnd > 0);
+            std::set<uint16_t> marked, rideDeaths, qMarked;
+            for (auto& s : r.steps) {
+                if (s.player != 63 || s.time > rideEnd + kH + 1e-9) continue;
+                if (s.state == FigState::Defend && s.code == 1280) marked.insert(s.figure);
+                if (s.state == FigState::Dying) rideDeaths.insert(s.figure);
+            }
+            for (auto& s : q.steps)
+                if (s.player == 63 && s.time <= qRideEnd + kH + 1e-9 && s.state == FigState::Defend && s.code == 1280)
+                    qMarked.insert(s.figure);
+            if (marked != rideDeaths) why += " " + tag + ": marked" + list(marked) + ", ride deaths" + list(rideDeaths) + ";";
+            if (marked == sh.marks) ++stockMarks;
+            else why += " " + tag + ": marked" + list(marked) + ", stock's" + list(sh.marks) + ";";
+            if (qMarked == sh.offMarks) ++offMain;
+            else why += " " + tag + ": off marked" + list(qMarked) + ", main's" + list(sh.offMarks) + ";";
+            size_t rech = 0;
+            for (auto& m : r.moves)
+                if (m.player == 0 && m.code == 1120 && !m.turn && m.t0 > rideEnd + 1e-9) ++rech;
+            for (auto& st : r.steps)
+                if (st.player == 0 && st.state == FigState::Strike && st.code == 1140 && st.time > rideEnd + 1e-9) ++rech;
+            if (rech) why += " " + tag + ": " + std::to_string(rech) + " re-charges or 1140s after the gate;";
+        }
+    CHECK_EQ(fights, static_cast<size_t>(16));
+    std::printf("5398: fights %zu, stock's marks %zu, off = main's %zu\n", fights, stockMarks, offMain);
+    if (!why.empty()) c5r::test::fail(__FILE__, __LINE__, "5398:" + why);
+    CHECK_EQ(stockMarks, fights);
+    CHECK_EQ(offMain, fights);
+    // with rider_line_slots off the switch is not read
+    {
+        CombatParams c, d;
+        c.rider_line_slots = d.rider_line_slots = false;
+        d.rider_picks_by_corridor = false;   // 5398-knob
+        c.type2_phase2 = d.type2_phase2 = true;
+        Clips c3, c4;
+        CHECK_EQ(dump(choreograph(melee(20, 60), shapes[0].a, shapes[0].d, c3, c)),
+                 dump(choreograph(melee(20, 60), shapes[0].a, shapes[0].d, c4, d)));
+    }
+}
+
+// 5520 (CombatParams::rider_corridor_damaged; unit-combat-server.md 18.118; render/evidence/0042/5520/): 5398's corridor
+// lists for a DAMAGED defender too. Route S's live-facing defender starts lay 0.9-1.5 units off stock's only by the
+// formation seed [L: every one of the 20 Knight records' defender starts is the formation slot rule with its own seed,
+// rms 0.003-0.004, fitdef-stock.txt]; with each record's seed the corridor names kn 8 of 8 for every defender
+// [C: prod-slot.txt], so stock's one loop [C 18.114 (2)] serves both cases and 5398's whole-unit split goes. The shapes
+// (shapes5520.py, attack frame as 5398's, on 5088's slot table: no facing given): w208u kn_kill's four riders against
+// its damaged defender (figures 0-4 standing, 60 -> 93, four deaths) laid by route S's placement rule (Phalanx, all 12
+// members) with the record's seed 43 (stock's starts: corridor and figure order both {0, 1, 3}, stock's) and with seed 0
+// (what trigger_scene and test_combat laid before 5520: the corridor {0, 1, 4}, stock's rule on that geometry [C];
+// main's figure order {0, 1, 3}); seeds 1-4, phase 2 on. On (the default): the 1280 marks before the riders stand are
+// the corridor's and the ride's deaths, every planned death paid, no rider 1120 or 1140 after the gate. Off: main's
+// figure order in both. With rider_picks_by_corridor off the switch is not read.
+namespace {
+const double kW208KnSeed0D[5][2] = {{73.7, -9.0}, {65.4, -13.7}, {83.4, -1.6}, {53.4, -17.4}, {69.1, 1.7}};
+}  // namespace
+
+C5R_TEST(the_ride_marks_take_the_corridor_lists_in_a_damaged_unit_too) {
+    CHECK(CombatParams().rider_corridor_damaged);   // 5520-knob: on by default (D255)
+    struct Shape {
+        const char* name;
+        CombatUnitFigures a, d;
+        std::set<uint16_t> marks, offMarks;   // the corridor's (on); main's figure order (off)
+    };
+    const std::vector<Shape> shapes = {
+        {"w208u kn_kill seed 43", placed5398(0, 1, rider("K", 4), kW208KnA, 4, 0, 0), damaged5398(kW208KnD, 63.8),
+         {0, 1, 3}, {0, 1, 3}},
+        {"w208u kn_kill seed 0", placed5398(0, 1, rider("K", 4), kW208KnA, 4, 0, 0), damaged5398(kW208KnSeed0D, 63.8),
+         {0, 1, 4}, {0, 1, 3}}};
+    size_t fights = 0, onMarks = 0, offMain = 0;
+    std::string why;
+    auto list = [](const std::set<uint16_t>& v) {
+        std::string o;
+        for (uint16_t f : v) o += " " + std::to_string(f);
+        return o;
+    };
+    for (const Shape& sh : shapes)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            on.limit = off.limit = 15.0;
+            off.rider_corridor_damaged = false;   // 5520-knob
+            Clips c1, c2;
+            const CombatResult r = choreograph(melee(20, 93), sh.a, sh.d, c1, on);
+            const CombatResult q = choreograph(melee(20, 93), sh.a, sh.d, c2, off);
+            const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+            CHECK_EQ(r.defender.planned, 4u);
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            ++fights;
+            int rider = -1;
+            const double rideEnd = firstRideEnd(r, rider), qRideEnd = firstRideEnd(q, rider);
+            CHECK(rideEnd > 0 && qRideEnd > 0);
+            std::set<uint16_t> marked, rideDeaths, qMarked;
+            for (auto& s : r.steps) {
+                if (s.player != 63 || s.time > rideEnd + kH + 1e-9) continue;
+                if (s.state == FigState::Defend && s.code == 1280) marked.insert(s.figure);
+                if (s.state == FigState::Dying) rideDeaths.insert(s.figure);
+            }
+            for (auto& s : q.steps)
+                if (s.player == 63 && s.time <= qRideEnd + kH + 1e-9 && s.state == FigState::Defend && s.code == 1280)
+                    qMarked.insert(s.figure);
+            if (marked != rideDeaths) why += " " + tag + ": marked" + list(marked) + ", ride deaths" + list(rideDeaths) + ";";
+            if (marked == sh.marks) ++onMarks;
+            else why += " " + tag + ": marked" + list(marked) + ", the corridor's" + list(sh.marks) + ";";
+            if (qMarked == sh.offMarks) ++offMain;
+            else why += " " + tag + ": off marked" + list(qMarked) + ", main's" + list(sh.offMarks) + ";";
+            size_t rech = 0;
+            for (auto& m : r.moves)
+                if (m.player == 0 && m.code == 1120 && !m.turn && m.t0 > rideEnd + 1e-9) ++rech;
+            for (auto& st : r.steps)
+                if (st.player == 0 && st.state == FigState::Strike && st.code == 1140 && st.time > rideEnd + 1e-9) ++rech;
+            if (rech) why += " " + tag + ": " + std::to_string(rech) + " re-charges or 1140s after the gate;";
+        }
+    CHECK_EQ(fights, static_cast<size_t>(8));
+    std::printf("5520: fights %zu, the corridor's marks %zu, off = main's %zu\n", fights, onMarks, offMain);
+    if (!why.empty()) c5r::test::fail(__FILE__, __LINE__, "5520:" + why);
+    CHECK_EQ(onMarks, fights);
+    CHECK_EQ(offMain, fights);
+    // with rider_picks_by_corridor off the switch is not read
+    {
+        CombatParams c, d;
+        c.rider_picks_by_corridor = d.rider_picks_by_corridor = false;
+        d.rider_corridor_damaged = false;   // 5520-knob
+        c.type2_phase2 = d.type2_phase2 = true;
+        Clips c3, c4;
+        CHECK_EQ(dump(choreograph(melee(20, 93), shapes[1].a, shapes[1].d, c3, c)),
+                 dump(choreograph(melee(20, 93), shapes[1].a, shapes[1].d, c4, d)));
+    }
+}
+
+// 5517 (CombatParams::rider_slots_formation; unit-combat-server.md 18.116; render/evidence/0042/5517/): WHERE stock's
+// rider slot table stands per fight. W91's sampler wrote the attacker's table (participant + 0x2B8C) at the phase-3 line:
+// the attacker's own formation layout (its start places, figure i in slot i) turned from its facing to face the defender
+// and moved onto the defender's root [L: 12 of 12 W91 Knight records within 0.03 units]; each rider stops short of its
+// entry by the step rule (the first step within MoveRadius at MoveRate x 64) and 5398's corridor runs to the entry. The
+// shapes: four stock records [L] in the plot frame (x from the attacker's plot centre to the defender's, y left), both
+// roots the plot centres, the attacker's facing 30 degrees (its yaw, every record): w208u wh_knight (12 standing, 4
+// deaths; stock's marks {0, 4, 6}; 5088's fixed table named {0, 4, 8}), W91-2 wh_knight (7 deaths; {0, 1, 4, 7, 8, 11}),
+// W91-1 wh_knight (7 deaths; {0, 1, 4, 7, 8, 9}) and w208u kn_kill (four riders of five, a damaged defender: 5377's figure
+// order, {0, 1, 3}); seeds 1-4, phase 2 on. On (the default): the 1280 marks before the riders stand are stock's and are
+// the ride's deaths, every rider's ride ends within 0.5 units of the line the record's rider reached, every planned death
+// is paid, no rider 1120 or 1140 after the gate. Off: every ride ends on 5088's table on the roots (main's). Main's table
+// for the fight (the same result as off) without the attacker's facing, without either root, with a rider's member
+// missing (one rider of five standing) and with a rider's entry within MoveRadius + 1 of it; with rider_line_slots off
+// the switch is not read.
+namespace {
+// a unit of `count` figures whose standing figures 0 .. n-1 stand at `at` (the plot frame), its root at (cx, 0); with a
+// facing of 30 degrees (the stock records' attacker yaw) when `facing`
+CombatUnitFigures placed5517(int32_t player, int32_t id, CombatMemberArt m, int count, const double (*at)[2], size_t n,
+                             double cx, bool facing) {
+    m.count = count;
+    CombatUnitFigures u = unit(player, id, {m});
+    u.standing.clear();
+    for (size_t i = 0; i < n; ++i) {
+        u.standing.push_back(static_cast<uint16_t>(i));
+        u.x.push_back(static_cast<float>(at[i][0]));
+        u.y.push_back(static_cast<float>(at[i][1]));
+    }
+    u.has_centre = true;
+    u.centre_x = static_cast<float>(cx);
+    u.centre_y = 0.0f;
+    if (facing) {
+        u.has_facing = true;
+        u.facing_yaw = 0.52359877559829887f;
+    }
+    return u;
+}
+// render/evidence/0042/5517/shapes5517.py (the 'new' record's starts and each rider's line, the plot frame)
+const double k5517W208KnightA[5][2] = {{6.21, -12.24}, {-6.16, -14.12}, {16.41, -3.55}, {-10.96, 9.07}, {-1.95, 14.77}};
+const double k5517W208KnightD[12][2] = {{74.02, -8.58}, {64.44, -12.40}, {83.41, -0.14}, {54.94, -16.10},
+                                        {69.76, 2.26},  {58.60, -3.88},  {77.93, 9.07},  {48.91, -7.27},
+                                        {63.61, 11.53}, {53.51, 5.41},   {72.01, 19.05}, {44.21, 1.73}};
+const double k5517W208KnightL[5][2] = {{71.19, -12.38}, {48.12, -5.36}, {74.67, -0.87}, {47.27, 5.88}, {73.02, 12.52}};
+const double k5517W912KnightA[5][2] = {{4.91, -10.00}, {-4.46, -17.44}, {15.73, -2.01}, {-11.46, 7.35}, {-1.20, 14.48}};
+const double k5517W912KnightD[12][2] = {{73.73, -7.90}, {64.52, -12.68}, {83.48, 0.28}, {54.48, -17.47},
+                                        {69.06, 1.06},  {59.18, -3.00},  {77.45, 7.84}, {49.89, -7.48},
+                                        {64.04, 12.25}, {54.84, 5.73},   {72.93, 18.41}, {43.23, 2.21}};
+const double k5517W912KnightL[5][2] = {{74.89, -12.51}, {49.54, -6.72}, {72.43, -0.80}, {48.56, 6.25}, {70.41, 12.71}};
+const double k5517W911KnightA[5][2] = {{5.37, -11.90}, {-4.38, -15.88}, {14.73, -1.97}, {-12.49, 7.85}, {-0.84, 13.71}};
+const double k5517W911KnightD[12][2] = {{73.51, -6.94}, {64.94, -13.79}, {83.37, 0.51}, {54.44, -16.99},
+                                        {68.99, 2.64},  {60.46, -2.87},  {77.88, 10.02}, {49.68, -7.72},
+                                        {63.42, 10.72}, {53.99, 5.93},   {72.95, 18.35}, {43.05, 2.30}};
+const double k5517W911KnightL[5][2] = {{73.69, -11.73}, {48.26, -7.32}, {74.75, -1.31}, {49.14, 6.21}, {70.82, 11.84}};
+const double k5517W208KnA[4][2] = {{6.50, -12.21}, {-5.34, -14.65}, {14.92, -1.85}, {-12.35, 8.90}};
+const double k5517W208KnD[5][2] = {{74.10, -7.46}, {65.71, -13.01}, {83.30, 0.03}, {54.53, -16.96}, {69.88, 3.34}};
+const double k5517W208KnL[4][2] = {{71.52, -11.95}, {75.14, -0.92}, {70.03, 11.28}, {47.60, -5.61}};
+// per rider figure: the end of its phase-3 ride (its 1120 moves before the riders' first ride ends; false: none)
+bool rideEnd5517(const CombatResult& r, uint16_t figure, double end, double& x, double& y) {
+    const FigureMove* last = nullptr;
+    for (auto& m : r.moves)
+        if (m.player == 0 && m.figure == figure && m.code == 1120 && !m.turn && m.t0 < end + 1e-9 &&
+            (!last || m.t0 >= last->t0))
+            last = &m;
+    if (!last) return false;
+    x = last->x1;
+    y = last->y1;
+    return true;
+}
+}  // namespace
+
+C5R_TEST(the_rider_slot_table_is_the_attacker_s_layout_on_the_defender_s_root) {
+    CHECK(CombatParams().rider_slots_formation);   // 5517-knob: on by default (D255)
+    struct Shape {
+        const char* name;
+        CombatUnitFigures a, d;
+        int32_t df;
+        uint32_t deaths;
+        std::set<uint16_t> marks;     // stock's
+        const double (*lines)[2];     // per rider figure: stock's reached line
+    };
+    const std::vector<Shape> shapes = {
+        {"w208u wh_knight", placed5517(0, 1, rider("K", 5), 5, k5517W208KnightA, 5, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W208KnightD, 12, 64, false), 35, 4, {0, 4, 6}, k5517W208KnightL},
+        {"w91-2 wh_knight", placed5517(0, 1, rider("K", 5), 5, k5517W912KnightA, 5, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W912KnightD, 12, 64, false), 60, 7, {0, 1, 4, 7, 8, 11},
+         k5517W912KnightL},
+        {"w91-1 wh_knight", placed5517(0, 1, rider("K", 5), 5, k5517W911KnightA, 5, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W911KnightD, 12, 64, false), 60, 7, {0, 1, 4, 7, 8, 9},
+         k5517W911KnightL},
+        {"w208u kn_kill", placed5517(0, 1, rider("K", 5), 5, k5517W208KnA, 4, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W208KnD, 5, 64, false), 93, 4, {0, 1, 3}, k5517W208KnL}};
+    static const double kSlot[5][2] = {{7.9, -12.3}, {-15.5, -5.8}, {10.3, -1.5}, {-15.3, 6.4}, {8.0, 11.5}};
+    static const int kOrder5[5] = {0, 1, 2, 3, 4}, kOrder4[4] = {0, 2, 4, 1};
+    size_t fights = 0, stockMarks = 0, atLines = 0, riders = 0, offOnTable = 0, offRiders = 0;
+    std::string why;
+    auto list = [](const std::set<uint16_t>& v) {
+        std::string o;
+        for (uint16_t f : v) o += " " + std::to_string(f);
+        return o;
+    };
+    for (const Shape& sh : shapes)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            on.limit = off.limit = 15.0;
+            off.rider_slots_formation = false;   // 5517-knob
+            // 5518: the kn_kill record has a rider death (18.114: all 20 Knight records do), the shape's attacker (4 of 5
+            // standing at final damage 20) none: the record's count (planned - 1) is main's rule
+            if (std::string(sh.name) == "w208u kn_kill") on.rider_marks_all_without_attacker_deaths = false;    // 5518-knob
+            if (std::string(sh.name) == "w208u kn_kill") off.rider_marks_all_without_attacker_deaths = false;   // 5518-knob
+            Clips c1, c2;
+            const CombatResult r = choreograph(melee(20, sh.df), sh.a, sh.d, c1, on);
+            const CombatResult q = choreograph(melee(20, sh.df), sh.a, sh.d, c2, off);
+            const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+            CHECK_EQ(r.defender.planned, sh.deaths);
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            ++fights;
+            int last = -1;
+            const double end = firstRideEnd(r, last), qEnd = firstRideEnd(q, last);
+            CHECK(end > 0 && qEnd > 0);
+            std::set<uint16_t> marked, rideDeaths, qMarked;
+            for (auto& s : r.steps) {
+                if (s.player != 63 || s.time > end + kH + 1e-9) continue;
+                if (s.state == FigState::Defend && s.code == 1280) marked.insert(s.figure);
+                if (s.state == FigState::Dying) rideDeaths.insert(s.figure);
+            }
+            for (auto& s : q.steps)
+                if (s.player == 63 && s.time <= qEnd + kH + 1e-9 && s.state == FigState::Defend && s.code == 1280)
+                    qMarked.insert(s.figure);
+            if (marked != rideDeaths) why += " " + tag + ": marked" + list(marked) + ", ride deaths" + list(rideDeaths) + ";";
+            if (marked == sh.marks) ++stockMarks;
+            else why += " " + tag + ": marked" + list(marked) + ", stock's" + list(sh.marks) + " (off" + list(qMarked) + ");";
+            const size_t n = sh.a.standing.size();
+            for (uint16_t k = 0; k < n; ++k) {
+                double x = 0, y = 0;
+                ++riders;
+                if (!rideEnd5517(r, k, end, x, y)) {
+                    why += " " + tag + " rider " + std::to_string(k) + ": no ride;";
+                    continue;
+                }
+                const double off5517 = std::hypot(x - sh.lines[k][0], y - sh.lines[k][1]);
+                if (off5517 <= 0.5) ++atLines;
+                else why += " " + tag + " rider " + std::to_string(k) + ": ends " + std::to_string(off5517) +
+                            " from stock's line;";
+                // off: main's table (5088's slots on the roots: forward +x from the attacker's root, left +y)
+                ++offRiders;
+                const double* s = kSlot[n == 5 ? kOrder5[k] : kOrder4[k]];
+                if (rideEnd5517(q, k, qEnd, x, y) && std::hypot(x - (64.0 + s[0]), y - s[1]) <= 0.01) ++offOnTable;
+                else why += " " + tag + " rider " + std::to_string(k) + ": off does not end on 5088's slot;";
+            }
+            size_t rech = 0;
+            for (auto& m : r.moves)
+                if (m.player == 0 && m.code == 1120 && !m.turn && m.t0 > end + 1e-9) ++rech;
+            for (auto& st : r.steps)
+                if (st.player == 0 && st.state == FigState::Strike && st.code == 1140 && st.time > end + 1e-9) ++rech;
+            if (rech) why += " " + tag + ": " + std::to_string(rech) + " re-charges or 1140s after the gate;";
+        }
+    CHECK_EQ(fights, static_cast<size_t>(16));
+    std::printf("5517: fights %zu, stock's marks %zu, riders %zu at stock's lines %zu, off on 5088's table %zu of %zu\n",
+                fights, stockMarks, riders, atLines, offOnTable, offRiders);
+    if (!why.empty()) c5r::test::fail(__FILE__, __LINE__, "5517:" + why);
+    CHECK_EQ(stockMarks, fights);
+    CHECK_EQ(atLines, riders);
+    CHECK_EQ(offOnTable, offRiders);
+    // main's table for the fight (the result equals off's) where the per-fight table cannot be built
+    struct Fallback {
+        const char* name;
+        CombatUnitFigures a, d;
+    };
+    std::vector<Fallback> falls;
+    {
+        Fallback f{"no facing", shapes[0].a, shapes[0].d};
+        f.a.has_facing = false;
+        falls.push_back(f);
+    }
+    {
+        Fallback f{"no attacker root", shapes[0].a, shapes[0].d};
+        f.a.has_centre = false;
+        falls.push_back(f);
+    }
+    {
+        Fallback f{"no defender root", shapes[0].a, shapes[0].d};
+        f.d.has_centre = false;
+        falls.push_back(f);
+    }
+    {   // one rider of five standing: its slot (A) is the layout's member 1, which has no start place
+        falls.push_back({"a member without a start place", placed5517(0, 1, rider("K", 5), 5, k5517W208KnightA, 1, 0, true),
+                         shapes[0].d});
+    }
+    {   // the attacker facing the defender's root (no turn of the layout), that root where the first rider's entry (its
+        // slot A: member 1's place moved by the roots' offset) lies 0.5 units ahead of the first rider
+        Fallback f{"an entry within MoveRadius + 1", shapes[0].a, shapes[0].d};
+        const float ox = static_cast<float>(k5517W208KnightA[0][0] - k5517W208KnightA[1][0] + 0.5);
+        const float oy = static_cast<float>(k5517W208KnightA[0][1] - k5517W208KnightA[1][1]);
+        f.d.centre_x = ox;
+        f.d.centre_y = oy;
+        f.a.facing_yaw = yawFacing(ox, oy);
+        falls.push_back(f);
+    }
+    for (const Fallback& f : falls) {
+        CombatParams on, off;
+        on.seed = off.seed = 2;
+        on.type2_phase2 = off.type2_phase2 = true;
+        on.limit = off.limit = 15.0;
+        off.rider_slots_formation = false;   // 5517-knob
+        Clips c3, c4;
+        const CombatResult r = choreograph(melee(20, 35), f.a, f.d, c3, on);
+        CHECK(r.status.ok());
+        if (dump(r) != dump(choreograph(melee(20, 35), f.a, f.d, c4, off)))
+            c5r::test::fail(__FILE__, __LINE__, std::string("5517 fallback '") + f.name + "': on differs from off");
+    }
+    // with rider_line_slots off the switch is not read
+    {
+        CombatParams c, d;
+        c.rider_line_slots = d.rider_line_slots = false;
+        d.rider_slots_formation = false;   // 5517-knob
+        c.type2_phase2 = d.type2_phase2 = true;
+        Clips c5, c6;
+        CHECK_EQ(dump(choreograph(melee(20, 35), shapes[0].a, shapes[0].d, c5, c)),
+                 dump(choreograph(melee(20, 35), shapes[0].a, shapes[0].d, c6, d)));
+    }
+}
+
+// 5519 (CombatParams::rider_spare_first_strike; unit-combat-server.md 18.117; render/evidence/0042/5519/): WHICH defender
+// figure dies in phase 4 of a rider fight that is not a kill. Stock: every standing rider strikes at the phase-4 entry;
+// the rider that reached its line first strikes first [L: req-stock.txt] and its target, 18.44's chooser (the nearest
+// standing figure not taken by a rider before it in figure order), dies [L: p4rule-stock.txt]. Shapes: 5517's three
+// stock records (stock's phase-4 death: w208u wh_knight 7, W91-1 wh_knight 5; w208u kn_kill, a damaged defender, 4) and
+// 5356's synthetic kn5 (a whole unit, two attacker deaths, no record) with 5398's corridor marks; seeds 1-4, phase 2
+// on. On (the default): the defender's death after the riders' gate is stock's (the records), exactly one, every
+// planned death paid, the protected survivor stands, no rider 1120 or 1140 after the gate (kn5 included); a move is
+// noted "5519 spare". Off: nothing noted, and in a fight with the move the phase-4 death is main's (another figure).
+// With rider_line_slots off the switch is not read.
+C5R_TEST(the_phase4_death_is_the_target_of_the_rider_that_reached_its_line_first) {
+    CHECK(CombatParams().rider_spare_first_strike);   // 5519-knob: on by default (D255)
+    struct Shape {
+        const char* name;
+        CombatUnitFigures a, d;
+        int32_t af, df;
+        int stock;   // stock's phase-4 death (-1: no record)
+    };
+    const std::vector<Shape> shapes = {
+        {"w208u wh_knight", placed5517(0, 1, rider("K", 5), 5, k5517W208KnightA, 5, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W208KnightD, 12, 64, false), 20, 35, 7},
+        {"w91-1 wh_knight", placed5517(0, 1, rider("K", 5), 5, k5517W911KnightA, 5, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W911KnightD, 12, 64, false), 20, 60, 5},
+        {"w208u kn_kill", placed5517(0, 1, rider("K", 5), 5, k5517W208KnA, 4, 0, true),
+         placed5517(63, 2, soldier("S", 12), 12, k5517W208KnD, 5, 64, false), 20, 93, 4},
+        {"kn5", fiveRiders(), twelveSpearmen(), 40, 60, -1}};
+    size_t fights = 0, stockHits = 0, stockFights = 0, moved = 0, offMain = 0;
+    std::string why;
+    for (const Shape& sh : shapes)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            on.limit = off.limit = 15.0;
+            off.rider_spare_first_strike = false;   // 5519-knob
+            // 5518: the kn_kill record has a rider death (18.114), the shape's attacker none: main's count, as in 5517's case
+            if (std::string(sh.name) == "w208u kn_kill") on.rider_marks_all_without_attacker_deaths = false;    // 5518-knob
+            if (std::string(sh.name) == "w208u kn_kill") off.rider_marks_all_without_attacker_deaths = false;   // 5518-knob
+            Clips c1, c2;
+            const CombatResult r = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c1, on);
+            const CombatResult q = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c2, off);
+            const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            CHECK_EQ(r.defender.died, q.defender.died);
+            ++fights;
+            int last = -1;
+            const double end = firstRideEnd(r, last), qEnd = firstRideEnd(q, last);
+            CHECK(end > 0 && qEnd > 0);
+            std::set<uint16_t> p4, qp4;
+            for (auto& s : r.steps)
+                if (s.player == 63 && s.state == FigState::Dying && s.time > end + kH + 1e-9) p4.insert(s.figure);
+            for (auto& s : q.steps)
+                if (s.player == 63 && s.state == FigState::Dying && s.time > qEnd + kH + 1e-9) qp4.insert(s.figure);
+            if (p4.size() != 1) why += " " + tag + ": " + std::to_string(p4.size()) + " phase-4 deaths;";
+            if (r.defender.protected_figure >= 0 && p4.count(static_cast<uint16_t>(r.defender.protected_figure)))
+                why += " " + tag + ": the protected survivor died;";
+            bool noted = false, qNoted = false;
+            for (auto& nt : r.notes) noted = noted || nt.text.find("5519 spare") != std::string::npos;
+            for (auto& nt : q.notes) qNoted = qNoted || nt.text.find("5519 spare") != std::string::npos;
+            if (qNoted) why += " " + tag + ": off noted a move;";
+            if (noted) {
+                ++moved;
+                if (p4 != qp4) ++offMain;
+                else why += " " + tag + ": moved, yet off's phase-4 death is the same;";
+            }
+            if (sh.stock >= 0) {
+                ++stockFights;
+                if (p4.size() == 1 && *p4.begin() == sh.stock) ++stockHits;
+                else {
+                    std::string got, offs;
+                    for (uint16_t f : p4) got += " " + std::to_string(f);
+                    for (uint16_t f : qp4) offs += " " + std::to_string(f);
+                    why += " " + tag + ": phase-4 death" + got + ", stock's " + std::to_string(sh.stock) + " (off" + offs + ");";
+                }
+            }
+            size_t rech = 0;
+            for (auto& m : r.moves)
+                if (m.player == 0 && m.code == 1120 && !m.turn && m.t0 > end + 1e-9) ++rech;
+            for (auto& st : r.steps)
+                if (st.player == 0 && st.state == FigState::Strike && st.code == 1140 && st.time > end + 1e-9) ++rech;
+            if (rech) why += " " + tag + ": " + std::to_string(rech) + " re-charges or 1140s after the gate;";
+        }
+    CHECK_EQ(fights, static_cast<size_t>(16));
+    std::printf("5519: fights %zu, stock's phase-4 death %zu of %zu, moved %zu (off another figure %zu)\n", fights,
+                stockHits, stockFights, moved, offMain);
+    if (!why.empty()) c5r::test::fail(__FILE__, __LINE__, "5519:" + why);
+    CHECK_EQ(stockHits, stockFights);
+    CHECK(moved > 0);
+    // with rider_line_slots off the switch is not read
+    {
+        CombatParams c, d;
+        c.rider_line_slots = d.rider_line_slots = false;
+        d.rider_spare_first_strike = false;   // 5519-knob
+        c.type2_phase2 = d.type2_phase2 = true;
+        Clips c5, c6;
+        CHECK_EQ(dump(choreograph(melee(20, 60), shapes[1].a, shapes[1].d, c5, c)),
+                 dump(choreograph(melee(20, 60), shapes[1].a, shapes[1].d, c6, d)));
+    }
+}
+
+// 5518 (CombatParams::rider_marks_all_without_attacker_deaths; unit-combat-server.md 18.114 and 5518's section;
+// render/evidence/0042/5518/): HOW MANY of the defender's planned deaths the ride marks. Stock marks all of them, capped
+// by its corridor lists, when the attacker has no planned deaths, and planned - 1 when it has [L: W348's 40 stock
+// fights, result-w348.txt]; route S on main marked planned - 1 in every fight and killed the one left in phase 4.
+// Shapes: W348's ten records (acc5518.cpp's attack-frame starts of the riders and of the standing defender figures,
+// 0.1 units; acc-lib-main.txt names main's marks), six without an attacker death (afinal 5) and four with one (afinal
+// 20), the defender's damage giving the record's planned deaths; seeds 1-4, phase 2 on. On (the default), in every
+// fight: every planned death is paid, no fight holds to the limit, the End within 2.5 s of the last removal (the after
+// phase, main 1.9-2.2 s), and the counts of marks and of phase-4 defender deaths are stock's (all 10 fights; nothing
+// tuned). Without an attacker death: the marks are the ride's deaths and the deaths left (the corridor's cap) die
+// after the riders' gate, each a spare (no stall); hs-ar0-3 (9 planned): all 9 marked, no phase-4 death (main: 8 marks
+// and one phase-4 death); hs-ar0b-2 (10 planned): two spares, each dies in phase 4 (Sim::land's planned-death victim
+// rule). With an attacker death: on = off byte for byte. Off: main's marks and phase-4 deaths (acc-lib-main.txt). With
+// rider_line_slots off the switch is not read.
+namespace {
+const double k5518Hs3A[5][2] = {{6.2, 10.2}, {14.5, 0.7}, {-6.1, 13.8}, {-1.1, -14.9}, {-13.5, -9.8}};
+const double k5518Hs3D[12][2] = {{64.2, 6.5},  {70.9, 6.2},  {56.0, 10.9}, {79.4, -1.8}, {47.1, 14.3}, {84.3, -8.9},
+                                 {57.0, 0.4},  {65.5, -4.2}, {51.0, 2.2},  {73.5, -12.9}, {39.3, 3.3}, {79.2, -15.9}};
+const double k5518Hs2A[5][2] = {{11.9, -0.4}, {7.7, -12.3}, {9.1, 12.0}, {-13.6, -6.3}, {-15.1, 7.1}};
+const double k5518Hs2D[12][2] = {{68.3, 3.0},  {71.3, -3.0},  {68.1, 12.3}, {68.4, -14.4}, {66.7, 21.7}, {64.7, -22.1},
+                                 {59.4, 6.3},  {59.5, -3.4},  {58.1, 12.3}, {55.9, -14.6}, {53.4, 23.1}, {56.0, -21.1}};
+const double k5518B0A[5][2] = {{-6.7, -9.8}, {-14.5, 0.1}, {5.3, -14.1}, {1.9, 14.9}, {14.0, 9.0}};
+const double k5518B0D[12][2] = {{63.5, -6.5}, {56.8, -5.8}, {71.5, -11.4}, {48.7, 2.7}, {80.2, -15.1}, {44.2, 10.0},
+                                {71.0, -0.8}, {62.8, 4.3},  {76.9, -2.9},  {55.3, 13.4}, {88.5, -4.6}, {49.8, 16.7}};
+const double k5518B1A[5][2] = {{5.3, -10.7}, {-7.2, -12.6}, {14.9, -2.3}, {-12.0, 8.9}, {-1.0, 16.7}};
+const double k5518B1D[12][2] = {{67.9, -3.7}, {64.1, -9.2}, {76.1, 0.9}, {52.7, -12.1}, {83.6, 6.6}, {44.1, -12.5},
+                                {66.6, 5.7},  {58.2, 1.0},  {71.3, 9.7}, {46.6, -1.2},  {78.6, 19.0}, {41.0, -4.3}};
+const double k5518B5A[5][2] = {{-11.9, 0.7}, {-7.4, 12.5}, {-9.4, -11.8}, {13.7, 6.0}, {14.9, -7.4}};
+const double k5518B5D[12][2] = {{59.7, -2.8}, {56.8, 3.3}, {59.6, -12.2}, {59.9, 14.6}, {60.7, -21.6}, {63.9, 22.2},
+                                {68.4, -6.3}, {68.6, 3.3}, {69.6, -12.4}, {72.5, 14.5}, {74.1, -23.3}, {72.5, 20.9}};
+const double k5518Kn3A[5][2] = {{6.5, 10.0}, {14.5, 0.2}, {-5.6, 14.0}, {-1.6, -14.9}, {-13.9, -9.3}};
+const double k5518Kn3D[6][2] = {{62.2, 5.4}, {70.0, 5.5}, {52.1, 11.0}, {80.2, -5.6}, {55.3, -4.3}, {61.4, -12.1}};
+const double k5518Kn2A[5][2] = {{11.9, -0.7}, {7.4, -12.5}, {9.4, 11.8}, {-13.7, -6.0}, {-15.0, 7.4}};
+const double k5518Kn2D[6][2] = {{68.2, 3.9}, {72.2, -2.9}, {68.1, 15.4}, {67.7, -17.2}, {56.3, 5.0}, {52.6, -4.2}};
+const double k5518Kn5A[5][2] = {{-11.9, 0.5}, {-7.7, 12.3}, {-9.1, -12.0}, {13.6, 6.3}, {15.1, -7.1}};
+const double k5518Kn5D[6][2] = {{59.9, -3.9}, {55.7, 2.7}, {60.2, -15.4}, {60.0, 17.2}, {71.8, -4.9}, {75.3, 4.4}};
+}  // namespace
+
+C5R_TEST(the_ride_marks_every_planned_death_when_the_attacker_has_none) {
+    CHECK(CombatParams().rider_marks_all_without_attacker_deaths);   // on by default (D255): 5518-knob
+    struct Shape {
+        const char* name;
+        CombatUnitFigures a, d;
+        int32_t af, df;
+        uint32_t aPlanned, dPlanned;
+        std::set<uint16_t> mainMarks, mainP4;   // acc-lib-main.txt (main 10c40c492, seeds 1-4 equal)
+        size_t stockMarks, stockP4;             // W348's record: marks and phase-4 defender deaths
+    };
+    auto sh = [](const char* name, const double (*a)[2], const double (*d)[2], size_t nd, double cx, int32_t af,
+                 int32_t df, uint32_t ap, uint32_t dp, std::set<uint16_t> mm, std::set<uint16_t> mp, size_t sm, size_t sp) {
+        return Shape{name, placed5398(0, 1, rider("K", 5), a, 5, 0, 0), placed5398(63, 2, soldier("S", 12), d, nd, cx, 0),
+                     af, df, ap, dp, mm, mp, sm, sp};
+    };
+    const std::vector<Shape> shapes = {
+        sh("kn-sc0-3", k5518Kn3A, k5518Kn3D, 6, 63.5, 5, 75, 0, 5, {0, 2, 4, 5}, {1}, 5, 0),
+        sh("kn-sc0-2", k5518Kn2A, k5518Kn2D, 6, 64.2, 5, 75, 0, 5, {0, 1, 3, 5}, {2}, 5, 0),
+        sh("hs-ar0-3", k5518Hs3A, k5518Hs3D, 12, 63.9, 5, 71, 0, 9, {0, 1, 2, 3, 7, 8, 9, 10}, {6}, 9, 0),
+        sh("hs-ar0b-0", k5518B0A, k5518B0D, 12, 64.1, 5, 80, 0, 10, {0, 1, 2, 3, 5, 6, 7, 8, 9}, {11}, 10, 0),
+        sh("hs-ar0b-1", k5518B1A, k5518B1D, 12, 62.6, 5, 88, 0, 11, {0, 1, 2, 3, 5, 6, 7, 8, 9, 11}, {4}, 10, 1),
+        sh("hs-ar0b-2", k5518Hs2A, k5518Hs2D, 12, 62.5, 5, 80, 0, 10, {0, 1, 2, 3, 4, 6, 7, 8, 9}, {11}, 8, 2),
+        sh("kn-sc0-5", k5518Kn5A, k5518Kn5D, 6, 63.8, 20, 59, 1, 4, {0, 1, 2}, {3}, 3, 1),
+        sh("hs-ar0-2", k5518Hs2A, k5518Hs2D, 12, 62.5, 20, 71, 1, 9, {0, 1, 2, 3, 6, 7, 8, 9}, {5}, 8, 1),
+        sh("hs-ar0b-3", k5518Hs3A, k5518Hs3D, 12, 63.9, 20, 71, 1, 9, {0, 1, 2, 3, 7, 8, 9, 10}, {6}, 8, 1),
+        sh("hs-ar0b-5", k5518B5A, k5518B5D, 12, 65.5, 20, 71, 1, 9, {0, 1, 2, 3, 6, 7, 8, 9}, {5}, 8, 1)};
+    auto list = [](const std::set<uint16_t>& v) {
+        std::string o;
+        for (uint16_t f : v) o += " " + std::to_string(f);
+        return o.empty() ? std::string(" -") : o;
+    };
+    size_t fights = 0, offMain = 0, sameOneDeath = 0, allMarked = 0, spareFights = 0, multiSpare = 0, stockCount = 0;
+    std::string why, table;
+    for (const Shape& s : shapes)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            off.rider_marks_all_without_attacker_deaths = false;   // 5518-knob
+            Clips c1, c2;
+            const CombatResult r = choreograph(melee(s.af, s.df), s.a, s.d, c1, on);
+            const CombatResult q = choreograph(melee(s.af, s.df), s.a, s.d, c2, off);
+            const std::string tag = std::string(s.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            CHECK_EQ(r.attacker.planned, s.aPlanned);
+            CHECK_EQ(r.defender.planned, s.dPlanned);
+            if (r.at_limit) why += " " + tag + ": at the limit;";
+            if (q.at_limit) why += " " + tag + ": off at the limit;";
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            ++fights;
+            int rider = -1;
+            const double ride = firstRideEnd(r, rider), qRide = firstRideEnd(q, rider);
+            CHECK(ride > 0 && qRide > 0);
+            std::set<uint16_t> marks, rideDeaths, p4, qMarks, qP4;
+            double lastRemoval = -1;
+            for (auto& st : r.steps) {
+                if (st.state == FigState::Removed) lastRemoval = std::max(lastRemoval, st.time);
+                if (st.player != 63) continue;
+                const bool inRide = st.time <= ride + kH + 1e-9;
+                if (inRide && st.state == FigState::Defend && st.code == 1280) marks.insert(st.figure);
+                if (st.state == FigState::Dying) (inRide ? rideDeaths : p4).insert(st.figure);
+            }
+            for (auto& st : q.steps) {
+                if (st.player != 63) continue;
+                const bool inRide = st.time <= qRide + kH + 1e-9;
+                if (inRide && st.state == FigState::Defend && st.code == 1280) qMarks.insert(st.figure);
+                if (st.state == FigState::Dying && !inRide) qP4.insert(st.figure);
+            }
+            if (qMarks == s.mainMarks && qP4 == s.mainP4) ++offMain;
+            else why += " " + tag + ": off marked" + list(qMarks) + " p4" + list(qP4) + ", main's" + list(s.mainMarks) +
+                        " p4" + list(s.mainP4) + ";";
+            if (marks.size() == s.stockMarks && p4.size() == s.stockP4) ++stockCount;
+            else why += " " + tag + ": " + std::to_string(marks.size()) + " marks, " + std::to_string(p4.size()) +
+                        " phase-4 deaths, stock's " + std::to_string(s.stockMarks) + " and " + std::to_string(s.stockP4) + ";";
+            const double after = r.end - lastRemoval;
+            if (!(after > 0 && after <= 2.5)) why += " " + tag + ": End " + std::to_string(after) + " s after the last removal;";
+            if (seed == 1)
+                table += std::string("  ") + s.name + ": marks " + std::to_string(marks.size()) + list(marks) + ", p4" +
+                         list(p4) + " (off " + std::to_string(qMarks.size()) + ", p4" + list(qP4) + "), End-removal " +
+                         std::to_string(after) + "\n";
+            if (s.aPlanned > 0) {   // an attacker death: main's rule, byte for byte
+                if (dump(r) == dump(q)) ++sameOneDeath;
+                else why += " " + tag + ": on differs from off with an attacker death;";
+                continue;
+            }
+            if (marks != rideDeaths) why += " " + tag + ": marked" + list(marks) + ", ride deaths" + list(rideDeaths) + ";";
+            if (marks.size() + p4.size() != r.defender.planned)
+                why += " " + tag + ": " + std::to_string(marks.size()) + " marks + " + std::to_string(p4.size()) +
+                       " phase-4 deaths against " + std::to_string(r.defender.planned) + " planned;";
+            if (p4.empty()) ++allMarked;
+            else ++spareFights;
+            if (p4.size() > 1) ++multiSpare;
+            if (r.defender.protected_figure >= 0 && (marks.count(static_cast<uint16_t>(r.defender.protected_figure)) ||
+                                                     p4.count(static_cast<uint16_t>(r.defender.protected_figure))))
+                why += " " + tag + ": the protected survivor died;";
+            if (std::string(s.name) == "hs-ar0-3" && (marks.size() != 9 || !p4.empty()))
+                why += " " + tag + ": " + std::to_string(marks.size()) + " marks, phase-4" + list(p4) + " (want 9, none);";
+            if (std::string(s.name) == "hs-ar0b-2" && p4.size() < 2)
+                why += " " + tag + ": phase-4" + list(p4) + " (want two or more spares);";
+        }
+    CHECK_EQ(fights, static_cast<size_t>(40));
+    std::printf("5518: fights %zu, stock's counts %zu, off = main %zu, one-death on = off %zu, all marked %zu, with spares "
+                "%zu (2+: %zu)\n%s",
+                fights, stockCount, offMain, sameOneDeath, allMarked, spareFights, multiSpare, table.c_str());
+    if (!why.empty()) c5r::test::fail(__FILE__, __LINE__, "5518:" + why);
+    CHECK_EQ(stockCount, fights);
+    CHECK_EQ(offMain, fights);
+    CHECK_EQ(sameOneDeath, static_cast<size_t>(16));
+    CHECK(allMarked > 0);
+    CHECK(multiSpare > 0);
+    // with rider_line_slots off the switch is not read
+    {
+        CombatParams c, d;
+        c.rider_line_slots = d.rider_line_slots = false;
+        d.rider_marks_all_without_attacker_deaths = false;   // 5518-knob
+        c.type2_phase2 = d.type2_phase2 = true;
+        Clips c3, c4;
+        CHECK_EQ(dump(choreograph(melee(5, 71), shapes[2].a, shapes[2].d, c3, c)),
+                 dump(choreograph(melee(5, 71), shapes[2].a, shapes[2].d, c4, d)));
+    }
+    // 5517's and 5519's w208u kn_kill shape (run there with the switch off: at final damage 20 its attacker has no
+    // planned death, its record one) given its record's rider death (the first final damage with one attacker planned
+    // death): on = off byte for byte
+    {
+        const CombatUnitFigures ka = placed5517(0, 1, rider("K", 5), 5, k5517W208KnA, 4, 0, true);
+        const CombatUnitFigures kd = placed5517(63, 2, soldier("S", 12), 12, k5517W208KnD, 5, 64, false);
+        int32_t af = -1;
+        for (int32_t x = 21; x < 100 && af < 0; ++x) {
+            CombatParams p;
+            p.type2_phase2 = true;
+            Clips c;
+            if (choreograph(melee(x, 93), ka, kd, c, p).attacker.planned == 1) af = x;
+        }
+        CHECK(af > 0);
+        for (uint64_t seed = 1; seed <= 4 && af > 0; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            on.limit = off.limit = 15.0;
+            off.rider_marks_all_without_attacker_deaths = false;   // 5518-knob
+            Clips c5, c6;
+            const CombatResult r = choreograph(melee(af, 93), ka, kd, c5, on);
+            CHECK(r.status.ok() && r.attacker.planned == 1 && r.defender.planned < 5);
+            CHECK_EQ(dump(r), dump(choreograph(melee(af, 93), ka, kd, c6, off)));
+        }
+        std::printf("5518: w208u kn_kill with its rider death at final damage %d: on = off\n", af);
     }
 }
 
@@ -4317,6 +5383,7 @@ C5R_TEST(a_type_2_foot_fight_kills_in_stock_s_two_waves) {
     CHECK(CombatParams().melee_stock_waves);     // 5190-knob: a parity fix (D255), on by default
     CHECK(CombatParams().melee_waves_front4);    // 5190-knob
     CombatParams on;
+    on.struck_1100_dies_at_hit = false;   // 5391-knob: 5190 (5) as written (a struck 1100 plays its clip on)
     CombatParams off = on;
     off.melee_stock_waves = false;   // 5190-knob
     Waves won, woff;
@@ -4445,6 +5512,620 @@ C5R_TEST(melee_stock_waves_off_is_the_rule_before_and_other_fights_are_unchanged
              dump(choreograph(melee(25, 50), twelveAttackersFrontLast(), footDefenders(archer("R", 9)), c6, off)));
     CHECK_EQ(dump(choreograph(melee(25, 50), unit(0, 1, {soldier("A", 12)}), unit(63, 2, {soldier("D", 12)}), c7, on)),
              dump(choreograph(melee(25, 50), unit(0, 1, {soldier("A", 12)}), unit(63, 2, {soldier("D", 12)}), c8, off)));
+}
+
+// ---- 5396 (CombatParams::struck_hits_stop_at_death, the comment there; unit-combat-server.md 18.106): stock lands no hit
+// of a struck striker that falls due after its death [L: 5183's sampler record, 100 struck strikers; 5188's strike tables];
+// 5190 (5) landed them at the clip's triggers, and with 5276 a hitless 1140 at its clip's end. The failing case (fails on
+// main: struck strikers' hits launch after their death): 5190's twelve-by-twelve foot fight (seeds 1-6 x damages 25 / 50,
+// 25 / 70 and 70 / 50) with the default clips (1100's hit at 0.4889 s, 1140's at 0.363 s) and with stock's hit moments
+// per member (StockClips: Swordsman-like attackers on Spearman-like defenders). On (the default): no struck striker's hit
+// launches in the step of its death or later (of two strikers due on each other in one step only the first lands: stock
+// shows no mutual landing in one frame); a struck striker whose hit launched before still lands it and some never land;
+// every planned death is paid, no fight is at the limit, and the struck strikers still finish their clip (5190 (5)'s 1600
+// step, then 1200). Off: 5190's landings after the death. With melee_stock_waves off the switch is not read (dumps
+// equal), and a rider fight is the same on and off. The Scout's hitless 1140 (5276) is checked in trigger_scene's Scout
+// set (fights5276.sh): this fixture's Scout shape has no struck striker.
+namespace {
+// stock's hit moments per member (18.106 (1), land - c0 of unstruck strikes [L]): member `sword` strikes as the
+// Swordsman (1100 at 0.733 s, 1140 at 0.266 s), member `spear` as the Spearman (1100 at 0.400 s, 1140 at 0.333 s of a
+// 1.1 s clip), so a striker is often struck before its own hit (with the default clips both sides hit at one moment and a
+// struck striker's hit falls in the step of its death)
+class StockClips : public Clips {
+public:
+    StockClips(const std::string& sword, const std::string& spear) {
+        by[sword][1100] = timing(1.0f, {0.733f});
+        by[sword][1140] = timing(1.0f, {0.266f});
+        by[spear][1100] = timing(1.0f, {0.400f});
+        by[spear][1140] = timing(1.1f, {0.333f});
+    }
+    std::map<std::string, std::map<int32_t, ActionTiming>> by;
+    ActionTiming timing(int32_t pl, int32_t id, const CombatMemberArt& m, int32_t code) override {
+        auto i = by.find(m.member);
+        if (i != by.end() && i->second.count(code)) return i->second[code];
+        return Clips::timing(pl, id, m, code);
+    }
+    using Clips::timing;
+};
+struct Struck {
+    size_t struck = 0;        // figures stepped Dying with no request (5190 (5): struck while their strike clip plays)
+    size_t after = 0;         // hits of theirs launched after the step of their death
+    size_t atDeath = 0;       // hits of theirs launched in the step of their death
+    size_t landedBefore = 0;  // struck strikers whose own hit launched in their strike before the step of their death
+    size_t finished = 0;      // struck strikers with 5190 (5)'s 1600 step after their death and their 1200 after it
+};
+void struckHits(const CombatResult& r, Struck& s) {
+    for (size_t i = 0; i < r.steps.size(); ++i) {
+        const FigureStep& d = r.steps[i];
+        if (d.state != FigState::Dying || d.code != 0) continue;
+        double strike = -1, ready = -1, req = -1;
+        for (auto& x : r.steps) {
+            if (x.player != d.player || x.figure != d.figure) continue;
+            if (x.state == FigState::Strike && x.time <= d.time + 1e-9) strike = x.time;
+            if (x.state == FigState::Dying && x.code == 1600 && x.time > d.time && ready < 0) ready = x.time;
+            if (x.state == FigState::Dying && x.code == 1200 && x.time > d.time && req < 0) req = x.time;
+        }
+        if (strike < 0) continue;
+        ++s.struck;
+        if (ready > 0 && req > ready) ++s.finished;
+        bool before = false;
+        for (auto& h : r.hits) {
+            if (h.player != d.player || h.figure != d.figure || h.launch < strike - 1e-9) continue;
+            if (h.launch > d.time + 1e-9) ++s.after;
+            else if (h.launch > d.time - 1e-9) ++s.atDeath;
+            else before = true;
+        }
+        if (before) ++s.landedBefore;
+    }
+}
+}  // namespace
+
+C5R_TEST(a_struck_striker_lands_no_hit_due_after_its_death) {
+    CHECK(CombatParams().struck_hits_stop_at_death);   // 5396-knob: a parity fix (D255), on by default
+    // per fixture: [0] on, [1] off. dflt: the default clips; stock: StockClips (Swordsman-like attackers on Spearman-like
+    // defenders). The struck strikers whose hit falls due after their death come with the attacker's damage 70 / the
+    // defender's 50 (the defenders kill 8 attackers: some while their strike clip plays, before its hit)
+    Struck dflt[2], stock[2];
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        const std::string tag = "seed " + std::to_string(seed);
+        CombatParams arm[2];
+        arm[0].seed = arm[1].seed = seed;
+        arm[1].struck_hits_stop_at_death = false;   // 5396-knob
+        arm[0].struck_1100_dies_at_hit = arm[1].struck_1100_dies_at_hit = false;   // 5391-knob: 5396 as written
+        for (std::pair<int, int> dmg : {std::make_pair(25, 50), std::make_pair(25, 70), std::make_pair(70, 50)}) {
+            const CombatUnitFigures A = twelveAttackersFrontLast(), D = twelveSpearmen();
+            for (int k = 0; k < 2; ++k) {
+                Clips c;
+                StockClips s("A", "S");
+                const CombatResult r = choreograph(melee(dmg.first, dmg.second), A, D, c, arm[k]);
+                const CombatResult q = choreograph(melee(dmg.first, dmg.second), A, D, s, arm[k]);
+                CHECK(r.status.ok() && q.status.ok());
+                if (k == 0 && (r.at_limit || q.at_limit))
+                    c5r::test::fail(__FILE__, __LINE__, tag + ": on, a foot fight at the limit");
+                CHECK_EQ(r.defender.died, r.defender.planned);
+                CHECK_EQ(r.attacker.died, r.attacker.planned);
+                CHECK_EQ(q.defender.died, q.defender.planned);
+                CHECK_EQ(q.attacker.died, q.attacker.planned);
+                struckHits(r, dflt[k]);
+                struckHits(q, stock[k]);
+            }
+        }
+    }
+    std::printf("5396 struck strikers (on / off): default clips %zu / %zu (hits after the death %zu / %zu, in its step %zu / "
+                "%zu, landed before %zu / %zu, finished %zu / %zu); stock clips %zu / %zu (after %zu / %zu, in the step %zu "
+                "/ %zu, before %zu / %zu, finished %zu / %zu)\n",
+                dflt[0].struck, dflt[1].struck, dflt[0].after, dflt[1].after, dflt[0].atDeath, dflt[1].atDeath,
+                dflt[0].landedBefore, dflt[1].landedBefore, dflt[0].finished, dflt[1].finished, stock[0].struck,
+                stock[1].struck, stock[0].after, stock[1].after, stock[0].atDeath, stock[1].atDeath, stock[0].landedBefore,
+                stock[1].landedBefore, stock[0].finished, stock[1].finished);
+    CHECK(dflt[0].struck > 0 && stock[0].struck > 0);
+    for (const Struck* s : {&dflt[0], &stock[0]})
+        if (s->after + s->atDeath != 0)
+            c5r::test::fail(__FILE__, __LINE__, "5396: on, " + std::to_string(s->after) + " hits of struck strikers launch "
+                                                    "after their death and " + std::to_string(s->atDeath) +
+                                                    " in its step (stock: none)");
+    CHECK(dflt[0].landedBefore > 0);               // a hit launched before the death still lands
+    CHECK(stock[0].landedBefore > 0);
+    CHECK(dflt[0].struck > dflt[0].landedBefore);  // ... and one due later never does
+    CHECK_EQ(dflt[0].finished, dflt[0].struck);    // 5190 (5)'s clip end: one 1600 step, then the 1200
+    CHECK_EQ(stock[0].finished, stock[0].struck);
+    CHECK(dflt[1].after > 0);                      // off: 5190 (5)'s landings after the death
+    // with melee_stock_waves off there is no struck striker: the switch is not read; a rider fight is the same on and off
+    {
+        CombatParams a, b;
+        a.melee_stock_waves = b.melee_stock_waves = false;
+        b.struck_hits_stop_at_death = false;   // 5396-knob
+        Clips c1, c2;
+        CHECK_EQ(dump(choreograph(melee(25, 50), twelveAttackersFrontLast(), twelveSpearmen(), c1, a)),
+                 dump(choreograph(melee(25, 50), twelveAttackersFrontLast(), twelveSpearmen(), c2, b)));
+        CombatParams e, g;
+        g.struck_hits_stop_at_death = false;   // 5396-knob
+        Clips c3, c4;
+        CHECK_EQ(dump(choreograph(melee(10, 60), riders(), spearmen(soldier("S", 8)), c3, e)),
+                 dump(choreograph(melee(10, 60), riders(), spearmen(soldier("S", 8)), c4, g)));
+    }
+}
+
+// ---- 5391 (CombatParams::struck_1100_dies_at_hit, the comment there; unit-combat-server.md, the 5391 section): stock asks
+// a struck striker's death (1200) in the frame of the hit, and only a struck charge attack (1140) plays its clip on; a
+// struck 1100 is cut there and its death clip starts 1-2 frames later [L: 5183's sampler record, 18.106 (1): 47 of 47
+// cut, the played action leaving 11xx 0.032-0.067 s after the hit; its death clip ends 0.73-0.83 / 1.50-1.60 s after
+// that for the Spearman's A / B]. A fight's survivors finish when the last dying figure's death clip has played, in stock
+// (23 of 24 fights to the frame, the 24th one frame later) and in route S, so a struck 1100 played on to its clip's end
+// holds the survivors up to a clip longer. 5190 (5) played every struck strike on. The failing case (fails on main: a
+// struck 1100 steps Dying with no request and asks 1200 only at its clip's end): 5396's twelve-by-twelve foot fight with
+// the default clips, with stock's hit moments (StockClips) and with StockClips whose 1100 hits late (0.9 s), seeds 1-6 x
+// damages 25 / 50, 25 / 70 and 70 / 50. On (the default): every struck 1100
+// asks 1200 in the step of the hit that kills it (no step of 1600, no hit of its own after it); every struck 1140 keeps
+// 5190 (5)'s clip end (no request at the hit, one step of 1600, then 1200); every planned death is paid and no fight is at
+// the limit. Off: 5190 (5) for both (a struck 1100 plays on). With melee_stock_waves off the switch is not read.
+namespace {
+struct Struck1100 {
+    size_t s1100 = 0;      // figures killed while their 1100's clip played (a Death hit inside it)
+    size_t s1100Hit = 0;   // ... whose death request (Dying with 1200) is their first Dying step, in the step of the hit
+    size_t s1100On = 0;    // ... whose first Dying step has no request (5190 (5): it plays the 1100 on)
+    size_t s1100Ready = 0; // ... with a Dying step of 1600 (5190 (5)'s clip end)
+    size_t s1100After = 0; // own hits launched after the step of the death
+    size_t s1140 = 0;      // the same for a struck 1140
+    size_t s1140On = 0;    // ... whose first Dying step has no request and whose 1200 follows a 1600 step
+    double end = 0;        // the fights' ends, summed
+};
+// stock: StockClips (every 1100 and the attacker's 1140 last 1.0 s, the defender's (member "S") 1140 1.1 s); else the
+// default clips (every strike 1.0 s)
+void struck1100(const CombatResult& r, Struck1100& s, bool stock) {
+    s.end += r.end;
+    std::map<std::pair<int32_t, uint16_t>, std::vector<const FigureStep*>> by;
+    for (auto& x : r.steps) by[std::make_pair(x.player, x.figure)].push_back(&x);
+    for (auto& kv : by) {
+        // its first Dying step (the step of the hit that kills it) and the step before it: a strike whose clip still plays
+        // there (Sim::die's test: the step's time - the strike's < the clip's length)
+        const FigureStep* strike = nullptr;
+        const FigureStep* dying = nullptr;
+        bool ready = false;
+        double req = -1;
+        for (const FigureStep* x : kv.second) {
+            if (!dying && x->state != FigState::Dying) {
+                strike = x->state == FigState::Strike ? x : nullptr;
+                continue;
+            }
+            if (x->state != FigState::Dying) continue;
+            if (!dying) dying = x;
+            if (x->code == 1600) ready = true;
+            if (x->code == 1200 && req < 0) req = x->time;
+        }
+        if (!strike || !dying) continue;
+        const double len = stock && strike->code == 1140 && strike->player != 0 ? 1.1 : 1.0;
+        if (!(dying->time - strike->time + 1e-9 < len)) continue;
+        if (strike->code == 1100) {
+            ++s.s1100;
+            if (dying->code == 1200) ++s.s1100Hit;
+            if (dying->code == 0) ++s.s1100On;
+            if (ready) ++s.s1100Ready;
+            for (auto& h : r.hits)
+                if (h.player == kv.first.first && h.figure == kv.first.second && h.launch > dying->time + 1e-9 &&
+                    h.launch < strike->time + len + 1e-6)
+                    ++s.s1100After;
+        } else if (strike->code == 1140) {
+            ++s.s1140;
+            if (dying->code == 0 && ready && req > dying->time + 1e-9) ++s.s1140On;
+        }
+    }
+}
+}  // namespace
+
+C5R_TEST(a_struck_1100_asks_its_death_at_the_hit_and_a_struck_1140_plays_on) {
+    CHECK(CombatParams().struck_1100_dies_at_hit);   // 5391-knob: a parity fix (D255), on by default
+    Struck1100 arm[2];   // [0] on, [1] off
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+        const std::string tag = "seed " + std::to_string(seed);
+        CombatParams p[2];
+        p[0].seed = p[1].seed = seed;
+        p[1].struck_1100_dies_at_hit = false;   // 5391-knob
+        for (std::pair<int, int> dmg : {std::make_pair(25, 50), std::make_pair(25, 70), std::make_pair(70, 50)}) {
+            const CombatUnitFigures A = twelveAttackersFrontLast(), D = twelveSpearmen();
+            for (int k = 0; k < 2; ++k)
+                for (int set = 0; set < 3; ++set) {
+                    // 0: the default clips; 1: StockClips; 2: StockClips with both members' 1100 hit late (0.9 s of 1.0),
+                    // so that a striker is often struck in its 1100 before its own hit
+                    Clips c;
+                    StockClips s("A", "S");
+                    if (set == 2) s.by["A"][1100] = s.by["S"][1100] = Clips::timing(1.0f, {0.9f});
+                    const CombatResult r = set == 0 ? choreograph(melee(dmg.first, dmg.second), A, D, c, p[k])
+                                                    : choreograph(melee(dmg.first, dmg.second), A, D, s, p[k]);
+                    CHECK(r.status.ok());
+                    if (k == 0 && r.at_limit)
+                        c5r::test::fail(__FILE__, __LINE__, tag + ", set " + std::to_string(set) + ": on, a foot fight at the limit");
+                    CHECK_EQ(r.defender.died, r.defender.planned);
+                    CHECK_EQ(r.attacker.died, r.attacker.planned);
+                    struck1100(r, arm[k], set != 0);
+                }
+        }
+    }
+    std::printf("5391 struck 1100s (on / off): %zu / %zu (1200 at the hit %zu / %zu, played on %zu / %zu, a 1600 step %zu / "
+                "%zu, own hits after the death %zu / %zu); struck 1140s %zu / %zu (played on %zu / %zu); fights' end, mean "
+                "%.3f / %.3f s\n",
+                arm[0].s1100, arm[1].s1100, arm[0].s1100Hit, arm[1].s1100Hit, arm[0].s1100On, arm[1].s1100On,
+                arm[0].s1100Ready, arm[1].s1100Ready, arm[0].s1100After, arm[1].s1100After, arm[0].s1140, arm[1].s1140,
+                arm[0].s1140On, arm[1].s1140On, arm[0].end / 54.0, arm[1].end / 54.0);
+    CHECK(arm[0].s1100 > 0 && arm[1].s1100 > 0);
+    if (arm[0].s1100Hit != arm[0].s1100)
+        c5r::test::fail(__FILE__, __LINE__, "5391: on, " + std::to_string(arm[0].s1100 - arm[0].s1100Hit) + " of " +
+                                                std::to_string(arm[0].s1100) + " struck 1100s do not ask 1200 at the hit "
+                                                "(stock: every one)");
+    CHECK_EQ(arm[0].s1100Ready, 0u);
+    CHECK_EQ(arm[0].s1100After, 0u);
+    CHECK(arm[0].s1140 > 0);
+    CHECK_EQ(arm[0].s1140On, arm[0].s1140);   // a struck 1140 keeps 5190 (5)'s clip end
+    CHECK_EQ(arm[1].s1100On, arm[1].s1100);   // off: 5190 (5), a struck 1100 plays on
+    CHECK_EQ(arm[1].s1140On, arm[1].s1140);
+    // with melee_stock_waves off the switch is not read (no struck striker is kept in its clip)
+    {
+        CombatParams a, b;
+        a.melee_stock_waves = b.melee_stock_waves = false;
+        b.struck_1100_dies_at_hit = false;   // 5391-knob
+        StockClips c1("A", "S"), c2("A", "S");
+        CHECK_EQ(dump(choreograph(melee(70, 50), twelveAttackersFrontLast(), twelveSpearmen(), c1, a)),
+                 dump(choreograph(melee(70, 50), twelveAttackersFrontLast(), twelveSpearmen(), c2, b)));
+    }
+}
+
+// ---- 5186 (unit-combat-server.md, the section after 18.106): stock's type 2 phase 2 lasts the DEFENDER's turn, from the
+// fight's start, not a fixed 0.665 s [L: 46 stock fights, 5183's sampler (24, W248), W91's (10) and 5184's st-live.tsv
+// (12); every defender figure leaves 0xF in the same frame; the defender's turn is its unit heading (SE for a Lua-made
+// unit) to the bearing of the attacker's centre]. The charge (phase 3) starts at 0.106 / 0.444 / 0.704 / 0.945 s (group
+// means, n 6 / 12 / 22 / 6) for a turn of 0 / 60 / 120 / 180 degrees, the same to a frame for one direction; after an
+// attacker's reform that outlasted the turn phase 2 lasts one frame (W91's sp_warrior: reform 0.734 s, charge 0.800 s).
+namespace {
+// a placed type 2 fight: 6 soldiers about (0, 0), 12 about (64, 0) whose heading is `turn` radians off facing the
+// attacker; the attacker faces the defender
+struct Type2Turn {
+    CombatUnitFigures a, d;
+};
+Type2Turn type2Turn(double turn, float attackerSpread = 10.0f, int attackerReform = 0, int defenderReform = 0) {
+    CombatMemberArt am = soldier("A", 6), dm = soldier("S", 12);
+    am.motion.reform = attackerReform;
+    dm.motion.reform = defenderReform;
+    std::vector<std::pair<float, float>> at, dt;
+    for (float x : {-6.0f, 6.0f})
+        for (float y : {-1.0f, 0.0f, 1.0f}) at.push_back({x, y * attackerSpread});
+    for (float x : {52.0f, 60.0f, 68.0f, 76.0f})
+        for (float y : {-8.0f, 0.0f, 8.0f}) dt.push_back({x, y});
+    Type2Turn f{placedAt(0, 1, am, at), placedAt(63, 2, dm, dt)};
+    f.a.has_facing = f.d.has_facing = true;
+    f.a.facing_yaw = yawFacing(1.0f, 0.0f);
+    f.d.facing_yaw = static_cast<float>(yawFacing(-1.0f, 0.0f) + turn);
+    return f;
+}
+double firstCharge(const CombatResult& r, int32_t player) {
+    for (auto& s : r.steps)
+        if (s.player == player && (s.code == 1120 || s.code == 1400 || s.code == 1450) && s.state != FigState::Reform)
+            return s.time;
+    return -1.0;
+}
+}  // namespace
+
+C5R_TEST(a_type_2_charge_waits_for_the_defender_s_turn_as_stock) {
+    const double kPi = 3.14159265358979;
+    const double stock[4] = {0.106, 0.444, 0.704, 0.945};   // [L] group means for 0, 60, 120, 180 degrees
+    CombatParams p;
+    p.type2_phase2 = true;   // the product's setting (18.91: UnitsOptions::type2Phase2)
+    for (int k = 0; k <= 3; ++k)
+        for (int sign : {1, -1}) {
+            if (k == 0 && sign < 0) continue;
+            for (uint64_t seed = 1; seed <= 2; ++seed) {
+                p.seed = seed;
+                Clips c;
+                c.t[1450] = Clips::timing(0.5f, {});
+                Type2Turn f = type2Turn(sign * k * kPi / 3.0);
+                CombatResult r = choreograph(melee(20, 40), f.a, f.d, c, p);
+                CHECK(r.status.ok() && !r.at_limit);
+                const double m = firstCharge(r, 0);
+                std::printf("5186 turn %+4d deg seed %llu: charge %.3f s (stock %.3f)\n", sign * 60 * k,
+                            static_cast<unsigned long long>(seed), m, stock[k]);
+                if (!(m >= 0 && std::fabs(m - stock[k]) <= 0.05))
+                    c5r::test::fail(__FILE__, __LINE__, "5186: turn " + std::to_string(sign * 60 * k) + " deg: charge at " +
+                                                            std::to_string(m) + " s, stock " + std::to_string(stock[k]));
+            }
+        }
+    // an attacker's reform that outlasts the defender's turn: phase 2 ends with phase 1 (stock: one frame after it)
+    {
+        Clips c;
+        c.t[1450] = Clips::timing(0.5f, {});
+        // a column 100 units long facing a quarter turn off: its re-laid slots form a row (a half turn would map the
+        // symmetric layout onto itself: nobody runs); the end figures run about 62 units (1.2 s)
+        Type2Turn f = type2Turn(2.0 * kPi / 3.0, 50.0f, 1, 0);
+        f.a.facing_yaw = yawFacing(0.0f, 1.0f);
+        p.seed = 1;
+        CombatResult r = choreograph(melee(20, 40), f.a, f.d, c, p);
+        CHECK(r.status.ok() && !r.at_limit);
+        double arrive = -1;
+        for (auto& mv : r.moves)
+            if (mv.player == 0 && !mv.turn && mv.code != 1120 && mv.t0 < 0.5)   // the reform's runs (from the start)
+                arrive = std::max(arrive, static_cast<double>(mv.t1));
+        const double m = firstCharge(r, 0);
+        std::printf("5186 reform: last arrival %.3f s, charge %.3f s\n", arrive, m);
+        CHECK(arrive > 0.80);   // the reform outlasts the 120 degree turn
+        if (!(m + 1e-9 >= arrive && m <= arrive + 2 * kH + 1e-6))
+            c5r::test::fail(__FILE__, __LINE__, "5186: after a reform to " + std::to_string(arrive) + " s the charge at " +
+                                                    std::to_string(m) + " s (stock: one frame after phase 1)");
+    }
+    // a defender that reforms (its figures re-laid to face the attacker) keeps the fixed phase 2 after its reform
+    // (W91's rf_lancer [L]: 0.667 s after a 1.13 s reform)
+    {
+        Clips c;
+        c.t[1450] = Clips::timing(0.5f, {});
+        Type2Turn f = type2Turn(kPi / 2.0, 10.0f, 0, 2);   // a quarter turn: its 4 x 3 block re-lays as 3 x 4
+        p.seed = 1;
+        CombatResult r = choreograph(melee(20, 40), f.a, f.d, c, p);
+        CHECK(r.status.ok() && !r.at_limit);
+        double arrive = -1;
+        for (auto& mv : r.moves)
+            if (mv.player == 63 && !mv.turn && mv.t0 < 0.5) arrive = std::max(arrive, static_cast<double>(mv.t1));
+        const double m = firstCharge(r, 0);
+        std::printf("5186 defender reform: last arrival %.3f s, charge %.3f s\n", arrive, m);
+        CHECK(arrive > 0);
+        CHECK(m + 1e-9 >= arrive + p.type2_phase2_s && m <= arrive + p.type2_phase2_s + 2 * kH + 1e-6);
+    }
+    // the switch: on by default; off, its constants are not read and the charge comes at main's fixed phase (lines
+    // tagged 5186-knob: allb5186.sh ff strips them for main's code, which has no such member)
+    CHECK(CombatParams().type2_phase2_turn);   // 5186-knob
+    for (int k = 0; k <= 3; ++k) {   // 5186-knob
+        CombatParams off = p, off2 = p;   // 5186-knob
+        off.type2_phase2_turn = off2.type2_phase2_turn = false;   // 5186-knob
+        off2.type2_turn_base_s = 3.0;   // 5186-knob
+        off2.type2_turn_rate_deg = 1.0;   // 5186-knob
+        off2.type2_turn_accel_deg = 0.0;   // 5186-knob
+        Clips c1, c2;   // 5186-knob
+        c1.t[1450] = c2.t[1450] = Clips::timing(0.5f, {});   // 5186-knob
+        Type2Turn f = type2Turn(k * kPi / 3.0);   // 5186-knob
+        CombatResult a = choreograph(melee(20, 40), f.a, f.d, c1, off);   // 5186-knob
+        CombatResult b = choreograph(melee(20, 40), f.a, f.d, c2, off2);   // 5186-knob
+        CHECK_EQ(dump(a), dump(b));   // 5186-knob
+        const double m = firstCharge(a, 0);   // 5186-knob
+        CHECK(m + 1e-9 >= p.type2_phase2_s && m < p.type2_phase2_s + kH + 1e-9);   // 5186-knob
+    }   // 5186-knob
+}
+
+// ---- 5514 (unit-combat-server.md, the section after 18.118; render/evidence/0042/5514/): live, a charge attack (1140)
+// waits for the controller's figure to play its clip (4782's live wait: its machine finishes the run first). A wave
+// figure struck in that wait was taken for one struck standing: it asked 1200 at the hit while its machine still had the
+// 1140 to play, and the core removed it before the controller began its death clip (5499's product runs: one attacker
+// death in each of 60). CombatParams::struck_waiting_charge_plays_on (on by default): it is kept in its strike as
+// 5190 (5)'s struck 1140; the clip's clock starts when the controller plays it, then one 1600 step and the 1200.
+namespace {
+// a feedback double with the omni machine's charge rule (RunLoopMachine's, 4743) and a wait: a 1140 taken in the run
+// loop begins `delay` seconds later (the defender's; the attacker's `delay0`; < 0: never); every clip lasts StockClips' length; a death request (1200) that
+// reaches a figure whose 1140 is queued or playing is counted (`asked`) and taken at the clip's end, as the
+// controller's machine does (5499's trigger logs); any other one is taken at once. Clock: min(dt, 0.2) per frame.
+class ChargeWaitMachine : public CombatFeedback {
+public:
+    enum { kReady, kStarting, kRun, kPend, kAttack, kDead };
+    struct F {
+        int state = kReady;
+        double t = 0;
+        int32_t code = 0;
+        bool dies = false;     // a death request reached it in its 1140
+        double pend = -1;      // the clock when its last 1140 was taken
+        double attack = -1;    // ... and when that 1140's clip began
+    };
+    ChargeWaitMachine(double d, double d0) : delay(d), delay0(d0) {}
+    double delay, delay0;
+    double clock = 0;
+    size_t asked = 0;   // death requests that reached a figure with its 1140 queued or playing
+    size_t taken = 0, begun = 0, ignored = 0;   // 1140s taken in the run loop, begun, asked outside it
+    std::map<std::pair<int32_t, uint16_t>, F> figs;   // (player, figure)
+    static double len(int32_t player, int32_t code) { return player == 63 && code == 1140 ? 1.1 : 1.0; }
+    bool accepts(int32_t player, int32_t, uint16_t figure, int32_t code) override {
+        const F& f = figs[std::make_pair(player, figure)];
+        return code == 1140 ? f.state == kRun : f.state == kReady;
+    }
+    bool playing(int32_t player, int32_t, uint16_t figure, int32_t code) override {
+        const F& f = figs[std::make_pair(player, figure)];
+        return f.state == kAttack && f.code == code;
+    }
+    int32_t playingVariant(int32_t player, int32_t, uint16_t figure, int32_t code) override {
+        const F& f = figs[std::make_pair(player, figure)];
+        return code == 1200 && f.state == kDead ? 1200 : 0;
+    }
+    void frame(const std::vector<TimedEvent>& evs, double dt) {
+        std::map<std::pair<int32_t, uint16_t>, int32_t> last;
+        for (auto& e : evs) {
+            int32_t c = 0;
+            if (e.ev.kind == EventKind::Kill) c = 1200;
+            else if (e.ev.kind == EventKind::Action) c = RunLoopMachine::codeOf(e.ev.action);
+            else continue;
+            std::vector<uint16_t> who = e.ev.figures.figures;
+            if (e.ev.figures.all)
+                for (uint16_t i = 0; i < 12; ++i) who.push_back(i);
+            for (uint16_t x : who) last[std::make_pair(e.ev.player, x)] = c;
+        }
+        for (auto& kv : last) {
+            F& f = figs[kv.first];
+            const int32_t c = kv.second;
+            if (f.state == kDead) continue;
+            if (c == 1200) {
+                if (f.state == kPend || (f.state == kAttack && f.code == 1140)) {
+                    if (!f.dies) ++asked;
+                    f.dies = true;
+                } else {
+                    f.state = kDead;
+                }
+            } else if (f.dies) {
+                continue;
+            } else if (c == 1120 && f.state == kReady) {
+                f.state = kStarting;
+                f.t = 0;
+            } else if (c == 1140 && f.state != kRun) {
+                ++ignored;
+            } else if (c == 1140 && f.state == kRun) {
+                ++taken;
+                f.state = kPend;
+                f.t = 0;
+                f.code = 1140;
+                f.pend = clock;
+                f.attack = -1;
+            } else if (c == 1100 && f.state == kReady) {
+                f.state = kAttack;
+                f.t = 0;
+                f.code = 1100;
+            } else if (c != 1120 && c != 1140 && c != 1100 && (f.state == kStarting || f.state == kRun)) {
+                f.state = kReady;
+            }
+        }
+        clock += dt;
+        for (auto& kv : figs) {
+            F& f = kv.second;
+            f.t += std::min(dt, 0.2);
+            if (f.state == kStarting && f.t >= 0.1) {
+                f.state = kRun;
+                f.t = 0;
+            }
+            const double wait = kv.first.first == 0 ? delay0 : delay;
+            if (f.state == kPend && wait >= 0 && f.t >= wait) {
+                f.state = kAttack;
+                f.t = 0;
+                f.attack = clock;
+                ++begun;
+            }
+            if (f.state == kAttack && f.t >= len(kv.first.first, f.code)) {
+                f.state = f.dies ? kDead : kReady;
+                f.t = 0;
+            }
+        }
+    }
+};
+struct Waiting {
+    size_t waited = 0;     // figures struck in their 1140 before the controller began its clip
+    size_t atOnce = 0;     // ... whose first Dying step is the death request (the rule before 5514)
+    size_t kept = 0;       // ... whose first Dying step has no request, then one 1600 step, then 1200
+    size_t afterClip = 0;  // ... whose 1200 comes when the controller's clip has played (its start + its length)
+    size_t guard = 0;      // ... whose 1200 comes one clip length after the hit (the controller never played it)
+    size_t asked = 0;      // death requests that reached a figure with its 1140 queued or playing (the double's count)
+    size_t limit = 0;      // fights at the limit
+    size_t strikes1140 = 0, taken = 0, begun = 0, ignored = 0, dead = 0;   // the core's 1140 strikes; the double's counts
+};
+CombatResult runWaiting(const CombatParams& p, ChargeWaitMachine& fb, int32_t afinal, int32_t dfinal) {
+    StockClips clips("A", "S");
+    CombatRun run;
+    CHECK(run.start(melee(afinal, dfinal), twelveAttackersFrontLast(), twelveSpearmen(), clips, p, &fb).ok());
+    std::vector<TimedEvent> evs;
+    for (int k = 0; k < 2000; ++k) {
+        evs.clear();
+        const bool done = run.advance(kH, evs);
+        fb.frame(evs, kH);
+        if (done) break;
+    }
+    return run.result();
+}
+void waiting(const CombatResult& r, const ChargeWaitMachine& fb, Waiting& w) {
+    w.asked += fb.asked;
+    w.taken += fb.taken;
+    w.begun += fb.begun;
+    w.ignored += fb.ignored;
+    if (r.at_limit) ++w.limit;
+    for (auto& x : r.steps) {
+        if (x.state == FigState::Strike && x.code == 1140) ++w.strikes1140;
+        if (x.state == FigState::Dying && x.code == 1200) ++w.dead;
+    }
+    std::map<std::pair<int32_t, uint16_t>, std::vector<const FigureStep*>> by;
+    for (auto& x : r.steps) by[std::make_pair(x.player, x.figure)].push_back(&x);
+    for (auto& kv : by) {
+        const FigureStep* strike = nullptr;
+        const FigureStep* dying = nullptr;
+        double ready = -1, req = -1;
+        for (const FigureStep* x : kv.second) {
+            if (!dying && x->state != FigState::Dying) {
+                strike = x->state == FigState::Strike ? x : nullptr;
+                continue;
+            }
+            if (x->state != FigState::Dying) continue;
+            if (!dying) dying = x;
+            if (x->code == 1600 && ready < 0) ready = x->time;
+            if (x->code == 1200 && req < 0) req = x->time;
+        }
+        if (!strike || !dying || strike->code != 1140) continue;
+        auto i = fb.figs.find(kv.first);
+        if (i == fb.figs.end() || i->second.pend < 0) continue;
+        const double attack = i->second.attack;
+        // the core's step at the hit read the double as of the frame before: a clip begun at that frame's end or later
+        // had not begun for it
+        if (attack >= 0 && attack < dying->time - 1e-9) continue;
+        ++w.waited;
+        if (dying->code == 1200) ++w.atOnce;
+        if (dying->code == 0 && ready > dying->time && req > ready) ++w.kept;
+        const double len = ChargeWaitMachine::len(kv.first.first, 1140);
+        if (attack >= 0 && req + 1e-9 >= attack + len) ++w.afterClip;
+        if (attack < 0 && req + 1e-9 >= dying->time + len && req < dying->time + len + 2 * kH + 1e-6) ++w.guard;
+    }
+}
+}  // namespace
+
+C5R_TEST(a_charge_attack_struck_while_it_waits_for_its_clip_plays_it_before_its_death) {
+    // the double's 1140 begins 0.5 s after it is taken for the attacker and 1.8 s for the defender (5499's product runs:
+    // 0.085 s, the hit 0.066 s after the request [C, accept-diag.txt]). In this fixture the defenders charge after the
+    // attacker's first landing and the attacker's second wave strikes them about 1.1-1.9 s after their 1140 request, so
+    // the defender's long wait is what puts hits in it; the rule is the same for any wait
+
+    Waiting on, off;
+    for (uint64_t seed = 1; seed <= 6; ++seed)
+        for (std::pair<int, int> dmg : {std::make_pair(25, 50), std::make_pair(25, 70), std::make_pair(70, 50)}) {
+            CombatParams p;
+            p.seed = seed;
+            ChargeWaitMachine m(1.8, 0.5);
+            const CombatResult r = runWaiting(p, m, dmg.first, dmg.second);
+            CHECK(r.status.ok());
+            CHECK_EQ(r.defender.died, r.defender.planned);
+            CHECK_EQ(r.attacker.died, r.attacker.planned);
+            waiting(r, m, on);
+            CombatParams q = p;   // 5514-knob
+            q.struck_waiting_charge_plays_on = false;   // 5514-knob
+            ChargeWaitMachine m2(1.8, 0.5);   // 5514-knob
+            waiting(runWaiting(q, m2, dmg.first, dmg.second), m2, off);   // 5514-knob
+        }
+    std::printf("5514 struck in the 1140's wait (on / off): %zu / %zu; 1200 at the hit %zu / %zu; kept in the strike %zu / %zu; "
+                "1200 after the controller's clip %zu / %zu; deaths asked while the 1140 is queued or playing %zu / %zu; "
+                "at the limit %zu / %zu; 1140 strikes %zu / %zu (taken %zu / %zu, begun %zu / %zu, asked outside the run loop "
+                "%zu / %zu); deaths %zu / %zu\n",
+                on.waited, off.waited, on.atOnce, off.atOnce, on.kept, off.kept, on.afterClip, off.afterClip, on.asked,
+                off.asked, on.limit, off.limit, on.strikes1140, off.strikes1140, on.taken, off.taken, on.begun, off.begun,
+                on.ignored, off.ignored, on.dead, off.dead);
+    CHECK(on.waited > 0);
+    if (on.asked != 0 || on.atOnce != 0)
+        c5r::test::fail(__FILE__, __LINE__, "5514: " + std::to_string(on.atOnce) + " of " + std::to_string(on.waited) +
+                                                " figures struck while their 1140 waits ask 1200 at the hit; " +
+                                                std::to_string(on.asked) + " death requests reach a queued or playing 1140");
+    CHECK_EQ(on.kept, on.waited);
+    CHECK_EQ(on.afterClip, on.waited);
+    CHECK_EQ(on.limit, 0u);
+    CHECK(CombatParams().struck_waiting_charge_plays_on);   // 5514-knob: a parity fix (D255), on by default
+    CHECK(off.waited > 0);   // 5514-knob
+    CHECK_EQ(off.atOnce, off.waited);   // 5514-knob: off, the rule before 5514
+    CHECK(off.asked > 0);   // 5514-knob
+    // a controller that never plays the defender's 1140 (the attacker's after 0.5 s): a struck defender asks 1200 one clip
+    // length after the hit (the guard)
+    {
+        Waiting g;
+        for (uint64_t seed = 1; seed <= 3; ++seed) {
+            CombatParams p;
+            p.seed = seed;
+            ChargeWaitMachine m(-1, 0.5);
+            const CombatResult r = runWaiting(p, m, 70, 50);
+            CHECK(r.status.ok());
+            waiting(r, m, g);
+        }
+        std::printf("5514 never played: struck in the wait %zu, 1200 one clip after the hit %zu; 1140 strikes %zu (taken %zu); "
+                    "at the limit %zu\n", g.waited, g.guard, g.strikes1140, g.taken, g.limit);
+        CHECK(g.waited > 0);
+        CHECK_EQ(g.guard, g.waited);
+    }
+    // self-timed (no feedback) the switch is not read
+    {
+        CombatParams a, b;   // 5514-knob
+        b.struck_waiting_charge_plays_on = false;   // 5514-knob
+        StockClips c1("A", "S"), c2("A", "S");   // 5514-knob
+        CHECK_EQ(dump(choreograph(melee(70, 50), twelveAttackersFrontLast(), twelveSpearmen(), c1, a)),   // 5514-knob
+                 dump(choreograph(melee(70, 50), twelveAttackersFrontLast(), twelveSpearmen(), c2, b)));   // 5514-knob
+    }
 }
 
 C5R_TEST_MAIN

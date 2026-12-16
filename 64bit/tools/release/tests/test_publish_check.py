@@ -524,7 +524,278 @@ class UsageErrors(Base):
         self.assertIn('not a github.com address', buf.getvalue())
 
 
+def recommit(f: Fixture, changes: dict, msg='recommit'):
+    """A new commit on the fork's x64 with CHANGES (path -> text, None removes it); the export tag moves onto it. The
+    online runs fetch it from the fork; the clone of the fixture does not have it."""
+    git(f.fork, 'checkout', '-q', 'x64')
+    for rel, text in changes.items():
+        if text is None:
+            git(f.fork, 'rm', '-q', rel)
+        else:
+            put(f.fork, rel, text)
+    git(f.fork, 'add', '-A')
+    git(f.fork, 'commit', '-q', '-m', msg)
+    git(f.fork, 'tag', '-f', f.tag)
+    git(f.fork, 'checkout', '-q', 'base')
+    return git(f.fork, 'rev-parse', 'x64')
+
+
+def check_line(out, kind, check):
+    return next((ln for ln in out.splitlines() if ln.startswith(f'{kind} {check}:')), '')
+
+
+class KeptPaths(Base):
+    """Ticket 5407 (beta 8's FAIL tag-tree): files outside 64bit/ that package.py --keep-tip-outside laid over the pin
+    (the fork master's own .github files) differ from the pin at the tag. publish_check takes them from the package's
+    summary.txt (--package) or --keep-tip-outside and passes them with a NOTE; the package's recorded blob binds
+    each; any other difference still fails."""
+
+    KEEP = ('.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/lure-moderation.yml')
+
+    def setUp(self):
+        super().setUp()
+        self.e = recommit(self.f, {p: f'kept {p}\n' for p in self.KEEP})
+        self.blobs = {p: git(self.f.fork, 'rev-parse', f'{self.f.tag}:{p}') for p in self.KEEP}
+
+    def package(self, entries=None, name='package'):
+        """A package folder whose summary.txt has package.py's kept-tip-outside lines (None: the tip's absence)."""
+        d = self.f.root / name
+        d.mkdir()
+        entries = self.blobs if entries is None else entries
+        rows = [f'export-commit\t{self.e}', 'lockstep\torigin/x64']
+        for p, b in entries.items():
+            rows.append(f"kept-tip-outside\t{p}  (the tip's " + (f'{b[:12]}, mode 100644' if b else 'absence') + ')')
+        (d / 'summary.txt').write_text('\n'.join(rows + ['', 'The push ...']) + '\n', encoding='utf-8')
+        return d
+
+    def test_kept_paths_fail_without_the_package(self):
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(lines(out, 'FAIL'), {'tag-tree'}, out)
+        for p in self.KEEP:
+            self.assertIn(p, check_line(out, 'FAIL', 'tag-tree'))
+
+    def test_package_kept_paths_pass_with_a_note(self):
+        rc, out = self.f.run('--package', str(self.package()), offline=False)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lines(out, 'PASS'), ALL, out)
+        note = check_line(out, 'NOTE', 'tag-tree')
+        self.assertIn('--keep-tip-outside', note)
+        for p in self.KEEP:
+            self.assertIn(p, note)
+            self.assertIn(self.blobs[p][:12], note)
+        self.assertIn('2 kept path(s)', check_line(out, 'PASS', 'tag-tree'))
+        self.assertIn('RESULT PASS: 9 checks (1 with a note)', out)
+
+    def test_kept_path_with_another_blob_fails(self):
+        entries = dict(self.blobs)
+        entries[self.KEEP[0]] = '0' * 40
+        rc, out = self.f.run('--package', str(self.package(entries)), offline=False)
+        self.assertEqual(rc, 1, out)
+        fail = check_line(out, 'FAIL', 'tag-tree')
+        self.assertIn(f"{self.KEEP[0]} is {self.blobs[self.KEEP[0]][:12]} at the tag, the package kept 000000000000", fail)
+        self.assertNotIn(self.KEEP[1], fail)
+
+    def test_a_path_the_package_does_not_keep_still_fails(self):
+        rc, out = self.f.run('--package', str(self.package({self.KEEP[0]: self.blobs[self.KEEP[0]]})), offline=False)
+        self.assertEqual(rc, 1, out)
+        fail = check_line(out, 'FAIL', 'tag-tree')
+        self.assertIn(f"outside 64bit/ the tree is not the pin's: {self.KEEP[1]}", fail)
+        self.assertNotIn(self.KEEP[0], fail)
+
+    def test_kept_paths_by_option(self):
+        argv = [x for p in self.KEEP for x in ('--keep-tip-outside', p)]
+        rc, out = self.f.run(*argv, offline=False)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('NOTE tag-tree:', out)
+
+    def test_kept_removal_on_the_tip(self):
+        self.e = recommit(self.f, {'License.rtf': None})
+        entries = dict(self.blobs)
+        entries['License.rtf'] = None
+        rc, out = self.f.run('--package', str(self.package(entries)), offline=False)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("License.rtf (the tip's absence)", check_line(out, 'NOTE', 'tag-tree'))
+        rc, out = self.f.run('--package', str(self.package(name='package2')), offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the tree is not the pin's: License.rtf", out)
+
+    def test_usage(self):
+        rc, out = self.f.run('--keep-tip-outside', '64bit/deps/dll.lock', offline=False)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('under 64bit/', out)
+        empty = self.f.root / 'empty'
+        empty.mkdir()
+        rc, out = self.f.run('--package', str(empty), offline=False)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('summary.txt', out)
+
+
+class PgoOverride(Base):
+    """Ticket 5407 (beta 8's FAIL profile on 5.5.1): the release's pin was built with the locked profile of the
+    previous pin by the descriptor's pgo_commit_override (release-builds.md 16). publish_check reads the override from
+    the descriptor at the tag (64bit/tools/release/releases/<the works' VP tag>.json) or --descriptor."""
+
+    def setUp(self):
+        super().setUp()
+        f = self.f
+        old = f.profile
+        f.profile = f'vp64-{f.base[:9]}.profdata'       # trained on the previous pin
+        lock = (f'# pgo\npin          = {f.base}\nprofile      = {f.profile}\nsha256       = {sha(PROFILE_BYTES)}\n'
+                f'bytes        = {len(PROFILE_BYTES)}\n')
+        dll_lock = (f'# lock\nbranch      = dllpin\ncommit      = {f.pin}\nprofile      = sha256 {sha(PROFILE_BYTES)} '
+                    f'bytes {len(PROFILE_BYTES)} pin {f.base} name {f.profile}\nrelease-config = release-pgo\n')
+        self.changes = {'64bit/tools/x64-dll/pgo/pgo.lock': lock, '64bit/deps/dll.lock': dll_lock}
+        for w in f.record['works'].values():
+            w['tag'] = 'Release-5.5'
+        f.write_record()
+        (f.rel / old).rename(f.rel / f.profile)
+        f.sums = {INSTALLER: sha(INSTALLER_BYTES), f.profile: sha(PROFILE_BYTES)}
+        f.assets = [INSTALLER, f.profile, pc.SUMS]
+        f.write_sums()
+        f.write_release()
+
+    def descriptor(self, commit):
+        return json.dumps({'format': 1, 'tag': 'Release-5.5',
+                           'pgo_commit_override': {'commit': commit, 'ruling': 'the ruling, 2026-12-08'}})
+
+    def test_without_an_override_the_pin_mismatch_fails(self):
+        recommit(self.f, self.changes)
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(lines(out, 'FAIL'), {'profile'}, out)
+        self.assertIn(f"pgo.lock is for {self.f.base[:12]}, the release's pin is {self.f.pin[:12]}", out)
+
+    def test_the_override_at_the_tag_passes_with_a_note(self):
+        recommit(self.f, dict(self.changes, **{'64bit/tools/release/releases/Release-5.5.json':
+                                                self.descriptor(self.f.pin)}))
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lines(out, 'PASS'), ALL, out)
+        note = check_line(out, 'NOTE', 'profile')
+        self.assertIn('PGO COMMIT OVERRIDE (the ruling, 2026-12-08)', note)
+        self.assertIn(f'trained on {self.f.base[:9]}', note)
+        self.assertIn(f'built the pin {self.f.pin[:9]}', note)
+        self.assertIn('64bit/tools/release/releases/Release-5.5.json', note)
+
+    def test_an_override_for_another_commit_fails(self):
+        recommit(self.f, dict(self.changes, **{'64bit/tools/release/releases/Release-5.5.json':
+                                                self.descriptor(self.f.base)}))
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"pgo_commit_override names {self.f.base[:12]}, not the pin", check_line(out, 'FAIL', 'profile'))
+
+    def test_the_override_at_the_takes_cut_when_the_tag_lacks_it(self):
+        """tools/release/releases/ is not exported (0.1b8's tag has no descriptor): the record's tools_commit, the
+        take's cut in this repository, gives it."""
+        recommit(self.f, self.changes)
+        repo = self.f.root / 'repo'
+        repo.mkdir()
+        git(repo, 'init', '-q', '-b', 'main')
+        put(repo, 'tools/release/releases/Release-5.5.json', self.descriptor(self.f.pin))
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', 'cut')
+        cut = git(repo, 'rev-parse', 'HEAD')
+        put(repo, 'tools/release/releases/Release-5.5.json', self.descriptor(self.f.base))   # main moved on later
+        git(repo, 'commit', '-q', '-am', 'later')
+        for w in self.f.record['works'].values():
+            w['tools_commit'] = cut
+        self.f.write_record()
+        old = pc.ROOT
+        pc.ROOT = repo
+        try:
+            rc, out = self.f.run(offline=False)
+        finally:
+            pc.ROOT = old
+        self.assertEqual(rc, 0, out)
+        note = check_line(out, 'NOTE', 'profile')
+        self.assertIn('PGO COMMIT OVERRIDE', note)
+        self.assertIn(f"at the take's cut {cut[:12]} (the record's tools_commit)", note)
+
+    def test_the_override_by_option(self):
+        recommit(self.f, self.changes)
+        d = self.f.root / 'Release-5.5.json'
+        d.write_text(self.descriptor(self.f.pin), encoding='utf-8')
+        rc, out = self.f.run('--descriptor', str(d), offline=False)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('PGO COMMIT OVERRIDE', check_line(out, 'NOTE', 'profile'))
+
+    def test_a_broken_descriptor_fails_the_profile(self):
+        recommit(self.f, dict(self.changes, **{'64bit/tools/release/releases/Release-5.5.json': '{not json'}))
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('is not JSON', check_line(out, 'FAIL', 'profile'))
+
+    def test_the_override_does_not_excuse_a_missing_asset(self):
+        recommit(self.f, dict(self.changes, **{'64bit/tools/release/releases/Release-5.5.json':
+                                                self.descriptor(self.f.pin)}))
+        self.f.assets.remove(self.f.profile)
+        del self.f.sums[self.f.profile]
+        self.f.write_sums()
+        self.f.write_release()
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('is not a release asset', check_line(out, 'FAIL', 'profile'))
+
+
+class NoPgo(Base):
+    """Ticket 5407 (beta 8's FAIL profile on 5.4.8): a release built without PGO, as its DLL lock at the tag declares
+    (tools/release/stages/build.py x64_config): `release-config = release`, or no release-config and no profile line
+    (the VP 5.4.8 lock). No profile asset is then needed; the profile check passes with a NOTE."""
+
+    def drop_profile_asset(self):
+        f = self.f
+        f.assets.remove(f.profile)
+        (f.rel / f.profile).unlink()
+        del f.sums[f.profile]
+        f.write_sums()
+        f.write_release()
+
+    def lock(self, *extra):
+        return '\n'.join(['# lock', 'branch      = dllpin', f'commit      = {self.f.pin}', *extra]) + '\n'
+
+    def test_release_config_release(self):
+        prof = (f'profile      = sha256 {sha(PROFILE_BYTES)} bytes {len(PROFILE_BYTES)} pin {self.f.base} '
+                'name vp64-other.profdata')
+        recommit(self.f, {'64bit/deps/dll.lock': self.lock(prof, 'release-config = release'),
+                          '64bit/tools/x64-dll/pgo/pgo.lock': f'pin = {self.f.base}\nprofile = vp64-other.profdata\n'})
+        self.drop_profile_asset()
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 0, out)
+        note = check_line(out, 'NOTE', 'profile')
+        self.assertIn('without PGO', note)
+        self.assertIn('release-config = release', note)
+        self.assertIn(f'pgo.lock is for {self.f.base[:12]}', note)
+
+    def test_a_lock_without_profile_or_config(self):
+        recommit(self.f, {'64bit/deps/dll.lock': self.lock()})
+        self.drop_profile_asset()
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('no release-config and no profile line', check_line(out, 'NOTE', 'profile'))
+
+    def test_release_pgo_still_needs_its_profile(self):
+        prof = (f'profile      = sha256 {sha(PROFILE_BYTES)} bytes {len(PROFILE_BYTES)} pin {self.f.pin} '
+                f'name {self.f.profile}')
+        recommit(self.f, {'64bit/deps/dll.lock': self.lock(prof, 'release-config = release-pgo')})
+        self.drop_profile_asset()
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('is not a release asset', check_line(out, 'FAIL', 'profile'))
+
+    def test_a_profile_line_without_config_is_not_a_declaration(self):
+        self.drop_profile_asset()           # the fixture's lock: a profile line, no release-config
+        rc, out = self.f.run()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(lines(out, 'FAIL'), {'profile'}, out)
+
+
 class Helpers(unittest.TestCase):
+    def test_parse_kept_summary(self):
+        text = ("export-commit\tabc\nkept-tip-outside\t.github/a b.yml  (the tip's bc1733f848fb, mode 100644)\n"
+                "kept-tip-outside\tgone.txt  (the tip's absence)\n")
+        self.assertEqual(pc.parse_kept(text), {'.github/a b.yml': ('100644', 'bc1733f848fb'), 'gone.txt': None})
+
     def test_parse_lock_first_key_wins_and_skips_continuations(self):
         d = pc.parse_lock('# c\ncommit = a\n  more = x\ncommit = b\nprofile-file = <p>/f\n')
         self.assertEqual(d, {'commit': 'a', 'profile-file': '<p>/f'})

@@ -48,6 +48,10 @@ public:
 	// Issue 4986: after a successful beginFrame the module asks for a remark to log once ("units extra <name>: <line>"); an
 	// extra returns true at most once per remark (AirInterceptPatrol: a mod's promotion changes the intercept range).
 	virtual bool takeNote(std::string& line) { (void)line; return false; }
+	// Ticket 4989: the extra gives UnitOverride::smoke, so the host needs the extras' particle scene for its effect (a
+	// particle-only VisEffect of the install, read at run time); the module's wantsParticles() / particleEffect() say it
+	virtual bool wantsParticles() const { return false; }
+	virtual const char* particleEffect() const { return nullptr; }
 };
 
 typedef std::unique_ptr<UnitExtra> (*UnitExtraMaker)();

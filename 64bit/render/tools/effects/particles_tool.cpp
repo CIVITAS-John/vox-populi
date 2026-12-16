@@ -5,6 +5,7 @@
 //   c5r_effects_particles --game INSTALL --psb NAME --emitter I --times FILE --out FILE
 //       [--effect VISEFFECT] [--rec-scale S] [--start T] [--stop T] [--seeds N] [--seed0 S] [--preroll SECONDS]
 //       [--gravity X,Y,Z] [--burst count|cap (default count)] [--motion-delay N] [--strict]
+//       [--curve-lag 0|1] [--burst-update 0|1]
 //
 // --effect: the VisEffect whose Transform places the emitter (effects-formats.md 14.4, effectLocal of
 // projectile_model.h); without it the identity. --rec-scale: the record's scale (5.11.1: lengths only). The placement
@@ -12,6 +13,8 @@
 // (seconds from the start's mark). The emitter starts at --start (default 0) and stops at --stop (default never);
 // --preroll runs that many seconds at 1/30 s before --start (a prewarm stand-in [I]: Fork's prewarm is not read).
 // --gravity: overrides Fork's fixed vector G in the world (default (0, 0, 1), world up: effects-server.md 5.11.8).
+// --curve-lag, --burst-update (5422, effects-server.md 5.30; default 0 = SimOptions' defaults): SimOptions::curveBeforeStep
+// and SimOptions::burstBirthUpdate.
 // Output CSV, one row per seed and frame: seed,t,count,mx,my,mz,spread,size,alpha (positions in world units relative
 // to the start point; size = half the draw record's size x, the quad's TANGENT.x; alpha = rgba.a x 255, COLOR0.a).
 // Prints `particles Ok ...` with the counters. Exit codes: 0 Ok; 2 usage; 4 inputs (install, .psb, emitter index,
@@ -88,7 +91,7 @@ Pop population(const std::vector<ParticleDraw>& d) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string game, psb, times, out, effect, burst = "count";
+    std::string game, psb, times, out, effect, burst = "count", curveLag = "0", burstUpdate = "0";
     int emitter = -1, seeds = 4;
     unsigned long long seed0 = 100;
     float recScale = 1, start = 0, stop = INFINITY, preroll = 0;
@@ -120,10 +123,13 @@ int main(int argc, char** argv) {
         else if (a == "--gravity") { if (!parseV3(v, gravity)) return fail(2, "usage: --gravity X,Y,Z"); }
         else if (a == "--burst") burst = v;
         else if (a == "--motion-delay") motionDelay = static_cast<uint32_t>(std::atoi(v.c_str()));
+        else if (a == "--curve-lag") curveLag = v;
+        else if (a == "--burst-update") burstUpdate = v;
         else return fail(2, "usage: unknown option " + a);
     }
     if (game.empty() || psb.empty() || emitter < 0 || times.empty() || out.empty() || seeds < 1 || seeds > 1000 ||
-        (burst != "cap" && burst != "count"))
+        (burst != "cap" && burst != "count") || (curveLag != "0" && curveLag != "1") ||
+        (burstUpdate != "0" && burstUpdate != "1"))
         return fail(2, "usage: c5r_effects_particles --game INSTALL --psb NAME --emitter I --times FILE --out FILE ...");
 
     std::vector<float> ts;
@@ -175,6 +181,8 @@ int main(int argc, char** argv) {
     o.strict = strict;
     o.burst = burst == "cap" ? BurstRule::TopUpToCap : BurstRule::TopUpToCount;
     o.motionDelayTicks = motionDelay;
+    o.curveBeforeStep = curveLag == "1";      // 5422 (effects-server.md 5.30)
+    o.burstBirthUpdate = burstUpdate == "1";
 
     std::FILE* f = _wfopen(gamefs::fromUtf8(out).c_str(), L"wb");
     if (!f) return fail(5, "out: cannot write " + out);

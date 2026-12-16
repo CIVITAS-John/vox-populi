@@ -18,6 +18,9 @@
 #include "proxy_local.h"
 #include "proxy_luaexec.h"  // ticket 0805: ProxyLuaExec::InertImageValues
 #include "proxy_luamultret.h"  // kRtE_LuaCall with LUA_MULTRET: every result kept
+#include "proxy_libref.h"  // ticket 5482: a registered library table crosses as kLLib
+#include "proxy_mapanswer.h"  // ticket 5488: the map's dimensions and structure answered here
+#include "proxy_luacrossing.h"  // ticket 5491: the reply buffer and the release queue of a Lua call
 #include "proxy_purity.h"
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_session.h"  // ticket 0765: the Exe table's GetBuildName
@@ -38,10 +41,27 @@ extern "C" {
 #include <set>
 #include <string>
 #include <vector>
+#include <new>
 
 using namespace ProxyRtInt;
 
 static lua_State* ThreadOf(uint32_t id);  // below (engine hooks); issue 0315's MakePostCalls uses it
+
+// Ticket 5488: the generation of the map answers (proxy_mapanswer.h); proxy_rt.cpp marks every engine call and every
+// served call through these two.
+namespace ProxyMapAnswer
+{
+Gen g_gen = {0, 0};
+__declspec(thread) LONG t_mine = 0;
+__declspec(thread) Cache* t_cache = NULL;  // made on the thread's first answerable call
+void OnEngineCall(uint32_t method, bool begin) { EngineCall(g_gen, t_mine, method, begin); }
+void OnServed() { Served(g_gen); }
+void FreeThread()
+{
+	delete t_cache;
+	t_cache = NULL;
+}
+}  // namespace ProxyMapAnswer
 
 namespace
 {
@@ -72,6 +92,7 @@ struct LuaLockInit
 // Registry keys: addresses of these bytes, pushed as light userdata.
 char kKeyAnchor, kKeySRefMt, kKeySRefGcMt, kKeySRefCache, kKeyMethodCache;
 char kKeyMasterTypes, kKeyMasterInst, kKeyInstMarker;  // issue 0314
+char kKeyUidTypes;  // ticket 5348: the engine-side type tables of #13776's UID form, per global state
 volatile LONG g_nMethodHits = 0, g_nMethodFills = 0, g_nPureStubCalls = 0;  // issue 0313
 volatile LONG g_nMasterInstPushed = 0, g_nMasterInstMade = 0, g_nMasterTypes = 0;  // issue 0314
 
@@ -90,7 +111,12 @@ struct InstUd
 	uint32_t magic;
 	uint32_t token;
 };
-std::map<std::string, int> g_typeForm;  // type name -> 1 master form (userdata), 0 the pin's (instance tables)
+// Ticket 5348: upstream #13776's UID form (merged as 0295e0cfc) is described with kFormKey = "uid": its instances are
+// userdata as master's (the token is the UID), and on 32-bit the type's one function table is the global <name>, the
+// entry LuaTypes[name] and the __index of its instances' metatable at once, so a function a mod adds to Player reaches
+// every player. Here that table is made once per type and global state (PushUidTypeTable), set as those globals at each
+// registration (SetUidTypeGlobals) and used as the __index of the type's engine-side metatable (PushMasterMeta).
+std::map<std::string, int> g_typeForm;  // type name -> 1 master form (userdata), 2 the UID form, 0 the pin's (instance tables)
 
 const uint32_t kSRefMagic = 0x46455253u;  // 'SREF'
 struct SRefUd
@@ -100,13 +126,9 @@ struct SRefUd
 	uint32_t chan;
 };
 
-struct Token
-{
-	uint64_t ptr;
-	std::string name;
-};
-std::vector<Token> g_tokens;  // instance token = index + 1
-std::map<std::pair<std::string, uint64_t>, uint32_t> g_tokenIndex;
+// Instance token = index + 1 (ticket 5491: appended under the Lua lock, read without it: TokenLookup).
+ProxyLuaCrossing::TokenStore<LuaLock> g_tokens;
+std::map<std::pair<std::string, uint64_t>, uint32_t> g_tokenIndex;  // under the Lua lock
 
 std::map<std::string, std::vector<uint8_t> > g_typeDesc;  // LuaTypes name -> kRt_LuaDescribeType RETURN
 
@@ -122,7 +144,8 @@ std::vector<uint32_t> g_erefFree;
 std::map<uint32_t, lua_State*> g_threads;  // engine Lua thread id -> engine thread (CreateLuaThread)
 uint32_t g_nextThread = 0;
 
-std::vector<uint32_t> g_release[vpipc::kMaxChannels];  // queued kLSRef releases per channel
+// Queued kLSRef releases per channel (ticket 5491: an empty queue is seen without the Lua lock).
+ProxyLuaCrossing::ReleaseQueue<LuaLock> g_release[vpipc::kMaxChannels];
 std::set<std::string> g_unsupLogged;
 
 // ============================================================================================ helpers
@@ -199,22 +222,15 @@ uint32_t TokenFor(const std::string& name, uint64_t ptr)
 	const std::pair<std::string, uint64_t> k(name, ptr);
 	std::map<std::pair<std::string, uint64_t>, uint32_t>::iterator it = g_tokenIndex.find(k);
 	if (it != g_tokenIndex.end()) return it->second;
-	Token t;
-	t.ptr = ptr;
-	t.name = name;
-	g_tokens.push_back(t);
-	const uint32_t tok = (uint32_t)g_tokens.size();
-	g_tokenIndex[k] = tok;
+	const uint32_t tok = g_tokens.Append(name, ptr);
+	if (tok) g_tokenIndex[k] = tok;
 	return tok;
 }
 
+// Ticket 5491: without the Lua lock (TokenStore); every instance argument of a call reads its token here.
 bool TokenLookup(uint32_t tok, std::string& name, uint64_t& ptr)
 {
-	LuaLock l;
-	if (tok == 0 || tok > g_tokens.size()) return false;
-	name = g_tokens[tok - 1].name;
-	ptr = g_tokens[tok - 1].ptr;
-	return true;
+	return g_tokens.Lookup(tok, name, ptr);
 }
 
 // Issue 0314: the value at idx is a master-form instance made here (an InstUd whose metatable carries the marker); its
@@ -274,6 +290,9 @@ void EncTable(lua_State* L, int idx, vpipc::Writer& w, uint32_t depth, EncCtx& c
 		return;
 	}
 	lua_pop(L, 1);
+	// Ticket 5482: a library table of the DLL's registration (Map, Game, ...: RegisterScriptLibraries recorded it) goes
+	// as a reference; the server pushes its own table of that name. A colon call (Map:IsWrapX()) sent it by value.
+	if (ProxyLibRef::Encode(L, idx, w)) return;
 	if (depth >= vpw::kLuaMaxDepth || cx.over)
 	{
 		EncUnsupported(w, depth >= vpw::kLuaMaxDepth ? "table (deeper than kLuaMaxDepth)" : "table (over kLuaMaxBytes)");
@@ -427,8 +446,7 @@ void PushInstance(lua_State* L, const std::string& name, uint64_t ptr);
 
 void QueueRelease(uint32_t chan, uint32_t id)
 {
-	LuaLock l;
-	if (chan < vpipc::kMaxChannels) g_release[chan].push_back(id);
+	if (chan < vpipc::kMaxChannels) g_release[chan].Push(id);
 }
 
 int SRefGc(lua_State* L)
@@ -670,6 +688,22 @@ bool Dec(lua_State* L, vpipc::Reader& r, uint32_t depth)
 		lua_pushnil(L);
 		return r.ok();
 	}
+	case vpw::kLLib:  // ticket 5482: the server does not send it in this step; accepted for symmetry
+	{
+		uint32_t len = 0;
+		const char* s = r.cstr(&len);
+		if (!r.ok() || !s)
+		{
+			lua_pushnil(L);
+			return false;
+		}
+		const LONG bad = ProxyLibRef::Count().decodedBad;
+		ProxyLibRef::PushDecoded(L, s, len);
+		if (ProxyLibRef::Count().decodedBad != bad)
+			Log("LOUD: Lua: kLLib(%.*s) from the server names no library table of this state: an empty table (ticket 5482)",
+			    (int)len, s);
+		return true;
+	}
 	default:
 		Log("Lua: unknown value tag %u", tag);
 		lua_pushnil(L);
@@ -780,12 +814,13 @@ void PushTypeTable(lua_State* L, const std::string& name)
 
 // Issue 0314: whether `name` is a type of upstream master's form: its description's first member is kFormKey =
 // "userdata" (srv_remote_lua.cpp DescribeMasterType). Decided once per type and process (one DLL per process).
-bool MasterForm(const std::string& name)
+// Ticket 5348: TypeForm gives 2 for #13776's UID form (kFormKey = "uid"), whose instances are userdata as well.
+int TypeForm(const std::string& name)
 {
 	{
 		LuaLock l;
 		std::map<std::string, int>::const_iterator it = g_typeForm.find(name);
-		if (it != g_typeForm.end()) return it->second == 1;
+		if (it != g_typeForm.end()) return it->second;
 	}
 	uint32_t len = 0;
 	uint8_t* buf = TypeDescription(name, len);
@@ -803,15 +838,74 @@ bool MasterForm(const std::string& name)
 			{
 				uint32_t vl = 0;
 				const char* v = r.cstr(&vl);
-				form = r.ok() && v && vl == 8 && !memcmp(v, "userdata", 8) ? 1 : 0;
+				form = r.ok() && v && vl == 8 && !memcmp(v, "userdata", 8) ? 1
+				       : r.ok() && v && vl == 3 && !memcmp(v, "uid", 3)    ? 2  // ticket 5348
+				                                                           : 0;
 			}
 		}
 	}
 	free(buf);
-	if (!known) return false;  // not kept: asked again at the next use
+	if (!known) return 0;  // not kept: asked again at the next use
 	LuaLock l;
 	g_typeForm[name] = form;
-	return form == 1;
+	return form;
+}
+
+// Instances of `name` are userdata (master's form or #13776's UID form), not instance tables.
+bool MasterForm(const std::string& name) { return TypeForm(name) != 0; }
+
+// Ticket 5348: pushes the engine-side function table of the UID-form type `name` in L's global state (made on first use
+// from kRt_LuaDescribeType, kept in the registry): the one table that is the global <name>, LuaTypes[name] and the
+// __index of the type's instances' metatable, as on 32-bit.
+void PushUidTypeTable(lua_State* L, const std::string& name)
+{
+	PushRegistry(L, &kKeyUidTypes);
+	if (!lua_istable(L, -1))
+	{
+		lua_pop(L, 1);
+		lua_newtable(L);
+		lua_pushlightuserdata(L, &kKeyUidTypes);
+		lua_pushvalue(L, -2);
+		lua_rawset(L, LUA_REGISTRYINDEX);
+	}
+	const int types = lua_gettop(L);
+	lua_pushlstring(L, name.data(), name.size());
+	lua_rawget(L, types);
+	if (lua_istable(L, -1))
+	{
+		lua_replace(L, types);
+		return;
+	}
+	lua_pop(L, 1);
+	lua_newtable(L);
+	const int ft = lua_gettop(L);
+	uint32_t len = 0;
+	uint8_t* buf = TypeDescription(name, len);
+	if (buf)
+	{
+		vpipc::Reader r(buf, len);
+		const uint32_t n = len ? r.u32() : 0;
+		for (uint32_t i = 0; i < n && r.ok(); ++i)
+		{
+			uint32_t kl = 0;
+			const char* k = r.cstr(&kl);
+			Dec(L, r, 0);
+			if (!k || !strcmp(k, kFormKey))
+			{
+				lua_pop(L, 1);
+				continue;
+			}
+			NoteThunkName(L, -1, name + "." + std::string(k, kl));  // the UI-Lua mirror's names
+			lua_pushlstring(L, k, kl);
+			lua_insert(L, -2);
+			lua_rawset(L, ft);
+		}
+		free(buf);
+	}
+	lua_pushlstring(L, name.data(), name.size());
+	lua_pushvalue(L, ft);
+	lua_rawset(L, types);
+	lua_replace(L, types);
 }
 
 // Issue 0314: pushes the engine-side metatable of the master-form type `name` (one per type and global state, kept in
@@ -839,10 +933,14 @@ void PushMasterMeta(lua_State* L, const std::string& name)
 	lua_pop(L, 1);
 	lua_createtable(L, 0, 4);
 	const int mt = lua_gettop(L);
-	lua_newtable(L);
+	const bool uid = TypeForm(name) == 2;  // ticket 5348: __index is the type's one table (PushUidTypeTable)
+	if (uid)
+		PushUidTypeTable(L, name);
+	else
+		lua_newtable(L);
 	const int ft = lua_gettop(L);
 	uint32_t len = 0;
-	uint8_t* buf = TypeDescription(name, len);
+	uint8_t* buf = uid ? NULL : TypeDescription(name, len);
 	if (buf)
 	{
 		vpipc::Reader r(buf, len);
@@ -968,12 +1066,9 @@ void PushInstance(lua_State* L, const std::string& name, uint64_t ptr)
 // ============================================================================================ calls into the server
 void FlushReleases(uint32_t chan)
 {
+	if (chan >= vpipc::kMaxChannels) return;
 	std::vector<uint32_t> ids;
-	{
-		LuaLock l;
-		if (chan >= vpipc::kMaxChannels || g_release[chan].empty()) return;
-		ids.swap(g_release[chan]);
-	}
+	if (!g_release[chan].Take(ids)) return;  // ticket 5491: no lock while the queue is empty
 	vpipc::Channel& ch = ProxyRt::Chan();
 	vpipc::Writer& w = ProxyRt::Begin(ch, vpw::kRt_LuaRelease);
 	w.u32((uint32_t)ids.size());
@@ -991,6 +1086,9 @@ void FlushReleases(uint32_t chan)
 // names is (the purity belongs to the C function).
 const uint32_t kFnMax = 16384;
 std::string g_fnName[kFnMax];
+// Ticket 5482: the library and key each DLL function was registered under (proxy_libref.h NoteLibrary), for a colon
+// call whose self is a copy of that library (EncodeSelf in SendLuaCall).
+std::string g_fnLib[kFnMax], g_fnKey[kFnMax];
 volatile uint8_t g_fnPure[kFnMax];
 volatile LONG g_fnCand[kFnMax], g_fnHit[kFnMax], g_fnWould[kFnMax], g_fnStore[kFnMax];
 const uint32_t kWordWould = 1u << 29;  // bit 29 of the nargs word: a would-hit (shadow) or the verifying call of a hit
@@ -1024,6 +1122,11 @@ volatile LONG g_nSweeps = 0, g_nSweepValues = 0, g_nSweepStores = 0, g_nSweepHit
 __declspec(thread) vpw::LuaLeanSet t_lean[kSweepFnCount];
 volatile LONG g_nSweepNotLean = 0;  // swept-function calls whose arguments the lean key cannot hold (crossed alone)
 
+// Ticket 5488 (proxy_mapanswer.h): the map's dimensions and structure answered here while the generation holds; one
+// cache per thread that asks them, made on its first such call (freed with the thread's other proxy state at exit).
+volatile uint8_t g_fnMap[kFnMax];  // ProxyMapAnswer::Kind of the function id; 0 = not answered here
+ProxyMapAnswer::Counts g_mapCounts = {0, 0, 0, 0, 0, 0, 0};
+
 // Issue 3503: the pure Lua names are data (the `lua` lines of purity.tsv, loaded at the boot; proxy_purity.h), no longer
 // a compiled kLuaPure; with no purity file every Lua call crosses.
 void NoteFuncName(uint32_t id, const std::string& name)
@@ -1032,10 +1135,13 @@ void NoteFuncName(uint32_t id, const std::string& name)
 	const bool pure = ProxyPurity::IsPureLuaName(name.c_str());
 	LuaLock l;
 	if (g_fnName[id].empty()) g_fnName[id] = name;
+	if (g_fnLib[id].empty()) ProxyLibRef::SplitLibName(name, g_fnLib[id], g_fnKey[id]);  // ticket 5482
 	if (pure) g_fnPure[id] = 1;
 	if (pure)  // ticket 5242: only a pure-listed name is swept
 		for (uint32_t i = 0; i < kSweepFnCount; ++i)
 			if (name == kSweepFns[i].name) g_fnSweep[id] = (uint8_t)(i + 1);
+	const ProxyMapAnswer::Kind mk = ProxyMapAnswer::KindOfName(name.c_str());  // ticket 5488
+	if (mk != ProxyMapAnswer::kNone && !g_fnMap[id]) g_fnMap[id] = (uint8_t)mk;
 }
 
 // Issue 0313: the function ids marked pure so far (any of their names is pure-listed).
@@ -1139,14 +1245,49 @@ bool ReplyScalarBytes(const uint8_t* data, uint32_t size)
 	return r.ok() && r.remaining() == 0;
 }
 
-bool ReplyScalar(const std::string& reply)
+bool ReplyScalar(const ProxyLuaCrossing::ReplyBuf& reply)
 {
-	return ReplyScalarBytes(reinterpret_cast<const uint8_t*>(reply.data()), (uint32_t)reply.size());
+	return ReplyScalarBytes(reply.data(), reply.size());
 }
 
 // kRt_LuaCall with the arguments L[firstArg..firstArg+nargs-1]; the reply (status onwards) copied into out.
+// Ticket 5482: a library function called with a table as argument 1 that is not taken for the colon call's self: the
+// first 3 such calls of each function are logged with what the table holds under the function's key (diagnostic).
+volatile LONG g_fnSelfMiss[kFnMax], g_nSelfOther = 0;
+void NoteSelfMiss(lua_State* L, int idx, uint32_t id)
+{
+	if (InterlockedIncrement(&g_fnSelfMiss[id]) > 3) return;
+	idx = AbsIndex(L, idx);
+	lua_pushlstring(L, g_fnKey[id].data(), g_fnKey[id].size());
+	lua_rawget(L, idx);
+	const int ty = lua_type(L, -1);
+	const lua_CFunction cf = ty == LUA_TFUNCTION ? lua_tocfunction(L, -1) : NULL;
+	double up = -1;
+	if (cf && lua_getupvalue(L, -1, 1))
+	{
+		up = lua_type(L, -1) == LUA_TNUMBER ? lua_tonumber(L, -1) : -2;
+		lua_pop(L, 1);
+	}
+	lua_pop(L, 1);
+	uint32_t n = 0;
+	lua_pushnil(L);
+	while (lua_next(L, idx) && n < 100000)
+	{
+		++n;
+		lua_pop(L, 1);
+	}
+	size_t len = 0;
+	const char* rec = ProxyLibRef::NameOf(L, idx, &len);
+	Log("Lua: ticket 5482: %s (id %u; library '%s', key '%s') called with a table as argument 1 that is not taken as its "
+	    "self: its key holds a %s (%s C function%s, upvalue 1 = %.0f), %u entries, metatable %s, recorded as %s, state %p",
+	    g_fnName[id].c_str(), id, g_fnLib[id].c_str(), g_fnKey[id].c_str(), lua_typename(L, ty),
+	    cf == FuncThunk ? "the proxy's thunk" : cf == SRefFuncThunk ? "a server-value thunk" : cf ? "another" : "no",
+	    "", up, n, lua_getmetatable(L, idx) ? (lua_pop(L, 1), "yes") : "no", rec ? std::string(rec, len).c_str() : "-",
+	    (void*)L);
+}
+
 bool SendLuaCall(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int firstArg, int nargs, uint32_t word,
-                 std::string& out)
+                 ProxyLuaCrossing::ReplyBuf& out)
 {
 	vpipc::Channel& ch = ProxyRt::Chan();
 	vpipc::Writer& w = ProxyRt::Begin(ch, vpw::kRt_LuaCall);
@@ -1154,11 +1295,28 @@ bool SendLuaCall(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fi
 	w.u32(id);
 	if (tag == vpw::kLSRef) w.u32(ltype);
 	w.u32((uint32_t)nargs | word);
-	for (int i = 0; i < nargs; ++i) EncTop(L, firstArg + i, w);
+	for (int i = 0; i < nargs; ++i)
+	{
+		// Ticket 5482: a colon call's self that is a copy of the function's library (the map script's Map:IsWrapX())
+		// goes as kLLib(library), like the library table itself (EncTable); anything else as before.
+		if (i == 0 && tag == vpw::kLCFunc && id < kFnMax)
+		{
+			if (!g_fnLib[id].empty() &&
+			    ProxyLibRef::EncodeSelf(L, firstArg, g_fnLib[id].data(), g_fnLib[id].size(), g_fnKey[id].data(),
+			                            g_fnKey[id].size(), FuncThunk, id, w))
+				continue;
+			if (g_fnSelfMiss[id] < 3 && lua_type(L, firstArg) == LUA_TTABLE) NoteSelfMiss(L, firstArg, id);
+		}
+		else if (i == 0 && tag != vpw::kLCFunc && g_nSelfOther < 5 && lua_type(L, firstArg) == LUA_TTABLE &&
+		         InterlockedIncrement(&g_nSelfOther) <= 5)
+			Log("Lua: ticket 5482: a call of a server value (tag %u, id 0x%08x) with a table as argument 1 (diagnostic)", tag,
+			    id);
+		EncTop(L, firstArg + i, w);
+	}
 	vpipc::Reader r0;
 	if (!ProxyRt::End(ch, vpw::kRt_LuaCall, r0)) return false;
 	const uint32_t n = r0.ok() ? r0.remaining() : 0u;
-	out.assign(n ? reinterpret_cast<const char*>(r0.cursor()) : "", n);
+	out.Assign(r0.cursor(), n);  // ticket 5491: no heap string for a reply of up to ReplyBuf::kInline bytes
 	return true;
 }
 
@@ -1197,6 +1355,11 @@ int PushReplyBytes(lua_State* L, const uint8_t* data, uint32_t size)
 int PushReply(lua_State* L, const std::string& reply)
 {
 	return PushReplyBytes(L, reinterpret_cast<const uint8_t*>(reply.data()), (uint32_t)reply.size());
+}
+
+int PushReply(lua_State* L, const ProxyLuaCrossing::ReplyBuf& reply)
+{
+	return PushReplyBytes(L, reply.data(), reply.size());
 }
 
 // The phase the server counts a call under (srv_remote_lua.cpp LuaStatAdd), bits 30-31 of the nargs word: 1 = the
@@ -1375,11 +1538,10 @@ int SweptCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot,
 		if (ProxyLocal::Verify())
 		{
 			// The verifying read is pure in this epoch (the function is pure-listed): it must not move it.
-			std::string srv;
+			ProxyLuaCrossing::ReplyBuf srv;
 			ProxyLocal::ForcePureNext();
 			if (SendLuaCall(L, vpw::kLCFunc, id, 0, firstArg, nargs, PhaseWord() | kWordWould, srv))
-				ProxyLocal::LuaVerifyResult(g_fnName[id].c_str(),
-				                            srv.size() == len && (!len || memcmp(srv.data(), val, len) == 0));
+				ProxyLocal::LuaVerifyResult(g_fnName[id].c_str(), srv.equals(val, len));
 		}
 		return PushReplyBytes(L, val, len);
 	}
@@ -1394,7 +1556,7 @@ int SweptCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot,
 	}
 	if (mode == 2) ProxyLocal::ForcePureNext();  // the pure-listed call does not move the epoch (exactly this one)
 	else ProxyLocal::LuaShadowMarkNext();       // shadow: it moves g_epoch as before, discounted in the Lua epoch
-	std::string reply;
+	ProxyLuaCrossing::ReplyBuf reply;
 	const bool ok = SendLuaCall(L, vpw::kLCFunc, id, 0, firstArg, nargs, word, reply);
 	if (mode == 1) ProxyLocal::LuaShadowEnd();
 	if (!ok)
@@ -1405,9 +1567,93 @@ int SweptCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot,
 	if (ReplyScalar(reply) && ProxyLocal::LuaKeep(t))
 	{
 		vpw::LuaLeanEntry& e = vpw::LuaLeanTake(t_lean[slot], id, tok, skey, t.epoch);
-		if (vpw::LuaLeanStore(e, bit, reply.data(), (uint32_t)reply.size())) InterlockedIncrement(&g_fnStore[id]);
+		if (vpw::LuaLeanStore(e, bit, reply.data(), reply.size())) InterlockedIncrement(&g_fnStore[id]);
 	}
 	return PushReply(L, reply);
+}
+
+// Ticket 5488: the token of a plot instance at idx (an instance table's __instance, or a master-form userdata's).
+bool MapToken(lua_State* L, int idx, uint32_t* tok)
+{
+	if (lua_type(L, idx) == LUA_TTABLE)
+	{
+		lua_pushstring(L, "__instance");
+		lua_rawget(L, idx);
+		const bool ok = lua_islightuserdata(L, -1) != 0;
+		if (ok) *tok = (uint32_t)(uintptr_t)lua_touserdata(L, -1);
+		lua_pop(L, 1);
+		return ok;
+	}
+	return MasterInstanceAt(L, idx, tok);
+}
+
+const int kMapCross = -2;  // MapAnswer: not answered here; the call crosses
+
+// Ticket 5488 (proxy_mapanswer.h): a call of a map function answered from this thread's cache, or kMapCross. On a miss
+// that may be kept, keep = true with the key and generation for MapKeep after the crossing.
+int MapAnswer(lua_State* L, uint32_t id, int firstArg, int nargs, ProxyMapAnswer::Key& k, uint32_t& gen, bool& keep)
+{
+	using namespace ProxyMapAnswer;
+	if (!KeyOf(L, (Kind)g_fnMap[id], id, firstArg, nargs, MapToken, k))
+	{
+		InterlockedIncrement(&g_mapCounts.noKey);
+		return kMapCross;
+	}
+	if (!Usable(g_gen, t_mine, &gen))
+	{
+		InterlockedIncrement(&g_mapCounts.unusable);
+		return kMapCross;
+	}
+	if (!t_cache)
+	{
+		Cache* c = new (std::nothrow) Cache();
+		if (!c || !c->Init(kSlots))
+		{
+			delete c;
+			return kMapCross;
+		}
+		t_cache = c;
+	}
+	const Entry* e = t_cache->Find(k, gen);
+	if (!e)
+	{
+		InterlockedIncrement(&g_mapCounts.misses);
+		keep = true;
+		return kMapCross;
+	}
+	uint8_t val[kReplyMax];
+	const uint32_t len = e->len;
+	memcpy(val, e->reply, len);  // a nested call while pushing may refill the slot
+	InterlockedIncrement(&g_mapCounts.hits);
+	if (ProxyLocal::Verify())
+	{
+		// local_verify=1: the server is asked too (a pure read: it must not move the Lua epoch) and must agree.
+		ProxyLuaCrossing::ReplyBuf srv;
+		ProxyLocal::ForcePureNext();
+		if (SendLuaCall(L, vpw::kLCFunc, id, 0, firstArg, nargs, PhaseWord() | kWordWould, srv))
+		{
+			InterlockedIncrement(&g_mapCounts.verified);
+			if (!srv.equals(val, len))
+			{
+				if (InterlockedIncrement(&g_mapCounts.mismatches) <= 20)
+					LogErrPublic("Lua: LOUD: ticket 5488: the map answer of %s (generation %u) differs from the server's "
+					             "(%u bytes against %u); the server's is used",
+					             g_fnName[id].c_str(), gen, (unsigned)len, (unsigned)srv.size());
+				return PushReply(L, srv);
+			}
+		}
+	}
+	return PushReplyBytes(L, val, len);
+}
+
+// Ticket 5488: keeps a crossed call's reply when the generation it was asked in still holds.
+void MapKeep(const ProxyMapAnswer::Key& k, uint32_t gen, const ProxyLuaCrossing::ReplyBuf& reply)
+{
+	using namespace ProxyMapAnswer;
+	uint32_t now = 0;
+	if (!t_cache || !Usable(g_gen, t_mine, &now) || now != gen) return;
+	if (t_cache->Put(k, gen, reply.data(), reply.size()))
+		InterlockedIncrement(&g_mapCounts.stores);
 }
 
 // kRt_LuaCall with the arguments L[firstArg..top], or its answer from the UI-Lua mirror. Returns the number of
@@ -1417,6 +1663,15 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 {
 	const int top = lua_gettop(L);
 	const int nargs = top >= firstArg ? top - firstArg + 1 : 0;
+	// Ticket 5488: the map's dimensions and structure, answered here while the generation holds (local_answers=1).
+	ProxyMapAnswer::Key mapKey;
+	uint32_t mapGen = 0;
+	bool mapKeep = false;
+	if (tag == vpw::kLCFunc && id < kFnMax && g_fnMap[id] && ProxyLocal::On())
+	{
+		const int r = MapAnswer(L, id, firstArg, nargs, mapKey, mapGen, mapKeep);
+		if (r != kMapCross) return r;
+	}
 	const int mode = ProxyLocal::LuaMode();
 	const bool pureFn = mode != 0 && tag == vpw::kLCFunc && id < kFnMax && g_fnPure[id];
 	// Ticket 5242 (F2b): a swept function's call with a lean key (an instance, the swept argument an integer 0..63, the
@@ -1443,7 +1698,8 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 	// this branch too; only keyed runs count them as stub calls.)
 	const bool pureCross = pureFn && !cand && ArgsPureStubs(L, firstArg, top);
 	if (pureCross && keyed) InterlockedIncrement(&g_nPureStubCalls);
-	std::string key, reply;
+	std::string key;
+	ProxyLuaCrossing::ReplyBuf reply;  // ticket 5491
 	bool would = false;
 	if (cand)
 	{
@@ -1458,10 +1714,10 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 				if (ProxyLocal::Verify())
 				{
 					// The verifying read is pure in this epoch (the function is pure-listed): it must not move it.
-					std::string srv;
+					ProxyLuaCrossing::ReplyBuf srv;
 					ProxyLocal::ForcePureNext();
 					if (SendLuaCall(L, tag, id, ltype, firstArg, nargs, PhaseWord() | kWordWould, srv))
-						ProxyLocal::LuaVerifyResult(g_fnName[id].c_str(), srv == val);
+						ProxyLocal::LuaVerifyResult(g_fnName[id].c_str(), srv.equals(val.data(), (uint32_t)val.size()));
 				}
 				return PushReply(L, val);
 			}
@@ -1486,9 +1742,10 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 	}
 	if (cand && t.ok && ReplyScalar(reply))
 	{
-		ProxyLocal::LuaPut(t, key, reply);
+		ProxyLocal::LuaPut(t, key, reply.str());
 		InterlockedIncrement(&g_fnStore[id]);
 	}
+	if (mapKeep) MapKeep(mapKey, mapGen, reply);  // ticket 5488
 	return PushReply(L, reply);
 }
 
@@ -1744,6 +2001,48 @@ void MirrorDllTypes(lua_State* L, int idx)
 		Log("RegisterScriptLibraries(%p): %u DLL types mirrored into the engine registry's vpdllinternals (issue 0315)", L, n);
 }
 
+// Ticket 5348: for each type of #13776's UID form in the server's list {[i] = {tag, hint, name}} at idx, the global
+// <name> and LuaTypes[name] of L become the type's one engine-side table (PushUidTypeTable), as the DLL's
+// addGamecoreType makes them one table on 32-bit (the server sends every LuaTypes type table empty). LuaTypes is made as
+// the DLL makes it when L has none.
+volatile LONG g_nUidTypeGlobals = 0;
+void SetUidTypeGlobals(lua_State* L, int idx)
+{
+	lua_checkstack(L, 12);
+	const int top = lua_gettop(L);
+	uint32_t n = 0;
+	std::string names;
+	for (int i = 1;; ++i)
+	{
+		lua_rawgeti(L, idx, i);
+		if (!lua_istable(L, -1)) break;
+		const std::string name = FieldString(L, lua_gettop(L), "name");
+		lua_settop(L, top);
+		if (name.empty() || TypeForm(name) != 2) continue;  // may cross (kRt_LuaDescribeType) once per type and process
+		VP_PUSHLIT(L, "LuaTypes");
+		lua_gettable(L, LUA_GLOBALSINDEX);  // lua_getglobal(L, "LuaTypes"), as the DLL reads it
+		if (!lua_istable(L, -1))
+		{
+			lua_pop(L, 1);
+			lua_newtable(L);
+			lua_pushvalue(L, -1);
+			lua_setglobal(L, "LuaTypes");
+		}
+		const int lt = lua_gettop(L);
+		PushUidTypeTable(L, name);
+		lua_pushlstring(L, name.data(), name.size());
+		lua_pushvalue(L, -2);
+		lua_rawset(L, lt);                                  // LuaTypes[name] = T
+		lua_setfield(L, LUA_GLOBALSINDEX, name.c_str());    // <name> = T
+		lua_settop(L, top);
+		names += (n++ ? ", " : "") + name;
+	}
+	lua_settop(L, top);
+	if (n && InterlockedIncrement(&g_nUidTypeGlobals) <= 8)
+		Log("RegisterScriptLibraries(%p): %u types of upstream #13776's UID form, each one table as global, LuaTypes entry and "
+		    "its instances' __index (ticket 5348): %s", L, n, names.c_str());
+}
+
 int PostGetGlobalFn(lua_State* L)
 {
 	lua_getfield(L, LUA_GLOBALSINDEX, lua_tostring(L, 1));
@@ -1828,10 +2127,12 @@ int ProxyLua_InertImage(lua_State* L)
 {
 	ProxyLuaExec::InertCounts* c = static_cast<ProxyLuaExec::InertCounts*>(lua_touserdata(L, 1));
 	void* const metaKeys[] = {&kKeySRefMt, &kKeySRefGcMt};
-	void* const dropKeys[] = {&kKeySRefCache, &kKeyMethodCache, &kKeyMasterInst, &kKeyAnchor};
+	// Ticket 5348: the UID-form type tables (kKeyUidTypes) are the __index of master-type metatables, so they lose their
+	// functions with those; their registry entry goes too.
+	void* const dropKeys[] = {&kKeySRefCache, &kKeyMethodCache, &kKeyMasterInst, &kKeyAnchor, &kKeyUidTypes};
 	{
 		LuaLock l;  // the bridge's own maps are not touched; the lock orders this against a late served Lua call
-		ProxyLuaExec::InertImageValues(L, metaKeys, 2, &kKeyMasterTypes, dropKeys, 4, c);
+		ProxyLuaExec::InertImageValues(L, metaKeys, 2, &kKeyMasterTypes, dropKeys, 5, c);
 	}
 	return 0;
 }
@@ -2061,7 +2362,7 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 	vpipc::Reader r;
 	uint8_t* buf = CopyRest(r0, r);
 	const uint32_t n = r.u32();
-	uint32_t set = 0, merged = 0, skipped = 0;
+	uint32_t set = 0, merged = 0, skipped = 0, libs = 0, libFns = 0;
 	const int base = lua_gettop(L);
 	int typesRef = LUA_NOREF, postRef = LUA_NOREF;  // issue 0315
 	for (uint32_t i = 0; i < n && r.ok(); ++i)
@@ -2127,6 +2428,10 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 			++skipped;
 			continue;
 		}
+		// Ticket 5482: a non-empty table of the server's (a library: Map, Game, Players, ...; the server sends type tables
+		// empty) is recorded once it is the global, so that it crosses back as kLLib (proxy_libref.h).
+		const bool libCand = ProxyLibRef::IsCandidate(L, -1, name.c_str(), name.size());
+		if (libCand) libFns += ProxyLibRef::NoteLibrary(L, -1, name.c_str(), name.size(), FuncThunk, g_fnLib, g_fnKey, kFnMax);
 		lua_pushlstring(L, name.c_str(), name.size());
 		lua_rawget(L, LUA_GLOBALSINDEX);  // old, new
 		if (lua_istable(L, -1) && lua_istable(L, -2))
@@ -2147,8 +2452,17 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 			lua_setfield(L, LUA_GLOBALSINDEX, name.c_str());
 			++set;
 		}
+		if (libCand && ProxyLibRef::RecordGlobal(L, name.c_str(), name.size())) ++libs;
 	}
 	lua_settop(L, base);
+	// Ticket 5348: the UID-form types' globals and LuaTypes entries (before the aliases below skip them, and before the
+	// DLL's gc_post reads core.LuaTypes.Player).
+	if (typesRef != LUA_NOREF)
+	{
+		lua_rawgeti(L, LUA_REGISTRYINDEX, typesRef);
+		SetUidTypeGlobals(L, lua_gettop(L));
+		lua_settop(L, base);
+	}
 	// The DLL sets the globals Team and Player to LuaTypes.Team / LuaTypes.Player (CvLuaSupport.cpp:69-74); the server
 	// sends type tables empty, so alias them here to the engine-side type tables (integration 2026-11-10).
 	{
@@ -2184,8 +2498,11 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 		luaL_unref(L, LUA_REGISTRYINDEX, postRef);
 		lua_settop(L, base);
 	}
-	Log("RegisterScriptLibraries(%p): %u globals from the server: %u set, %u merged, %u skipped (%.1f ms) on thread %lu", L,
-	    n, set, merged, skipped, (Now() - t0) * 1000.0, GetCurrentThreadId());
+	Log("RegisterScriptLibraries(%p): %u globals from the server: %u set, %u merged, %u skipped; %u library tables recorded "
+	    "for kLLib, %u functions named by library (ticket 5482; sent as kLLib so far: %ld recorded tables, %ld colon-call "
+	    "selves that copy a library) (%.1f ms) on thread %lu", L, n, set, merged, skipped, libs, libFns,
+	    ProxyLibRef::Count().encoded,
+	    ProxyLibRef::Count().encodedSelf, (Now() - t0) * 1000.0, GetCurrentThreadId());
 	// Ticket 0765: VP 5.5's Exe table answered by the proxy (above); the ui channel's thread is the EXE's main thread.
 	{
 		uint32_t chan = 0;
@@ -2648,6 +2965,10 @@ void ProxyLuaMirrorReport()
 	    "here %ld, failed %ld; calls not held by the lean key (crossed alone) %ld",
 	    g_sweepState == 1 ? "on" : (g_sweepState == 0 ? "off" : "not read"), g_nSweeps, g_nSweepValues, g_nSweepStores,
 	    g_nSweepHits, g_nSweepFails, g_nSweepNotLean);
+	Log("local: map answers (ticket 5488): answered here %ld, kept %ld, misses %ld, not keyable %ld, another thread's "
+	    "engine call in flight %ld; local_verify checked %ld, mismatches %ld; generation %ld",
+	    g_mapCounts.hits, g_mapCounts.stores, g_mapCounts.misses, g_mapCounts.noKey, g_mapCounts.unusable,
+	    g_mapCounts.verified, g_mapCounts.mismatches, ProxyMapAnswer::g_gen.gen);
 	Log("local: Lua bridge (issue 0313): DLL functions of server-side userdata from the per-stub cache %ld (filled %ld); "
 	    "pure-listed calls with server-side userdata arguments crossed without moving the epoch %ld",
 	    g_nMethodHits, g_nMethodFills, g_nPureStubCalls);

@@ -10,9 +10,13 @@
 //
 //   minimap_inputs_test.exe --work DIR     (writes only below DIR); last line RESULT: <n> passed, <f> failed, 0 skipped
 //
-// Needs: the scene library's bundle C5H-0301-HUGE_0350_20261122-124422_workstation (C5_SCENE_LIBRARY, else the C: copy
-// C:/c5-64bit-work/scene-library/bundles; only its feed.bin, 0.7 MB, is read) and an install for the textures
+// Needs: the scene library's newest bundle of the scene HUGE_0350 (C5_SCENE_LIBRARY, else the C: copy
+// C:/c5-64bit-work/scene-library/bundles; its feed.bin, ice and water members are read) and an install for the textures
 // (C5_GAME_DIR, else C5R_GAME_DIR). Either missing is a failure that names it (a skip counts as failed in this suite).
+// Ticket 5503 (2026-12-11): the bundle is found by its scene id through the library's index (index.json beside
+// bundles/, written by server/tools/scenerun/scenerun.py index), never by a dated folder name: a re-record (5492)
+// moves the old bundle to the library's retired/ folder and out of the index. No listed bundle of the scene, or a
+// listed one whose folder is missing, fails loudly.
 #include "srv_scene_bundle.h"
 #include "srv_scene_sources.h"   // ticket 5203: LoadMinimapMember (the player's loader)
 #include "srv_minimap.h"         // ticket 5203: the server's fill and colour byte
@@ -22,7 +26,9 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <ctype.h>
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -52,7 +58,7 @@ static std::wstring g_work;
 		}                                                                                                                 \
 	} while(0)
 
-static const char* kHugeBundle = "C5H-0301-HUGE_0350_20261122-124422_workstation";
+static const char* kHugeScene = "HUGE_0350";   // ticket 5503: the scene id, not a dated bundle folder
 
 static std::string Env(const char* a, const char* b, const char* dflt)
 {
@@ -74,6 +80,351 @@ static bool ReadAll(const std::string& path, std::vector<uint8_t>* out)
 		out->insert(out->end(), b, b + n);
 	fclose(f);
 	return true;
+}
+
+// Ticket 5503: the library index's bundle entries. A small reader of the JSON scenerun.py writes: the top object's
+// "bundles" object, per key its "save" string; every other value is skipped (but must be well-formed JSON).
+struct IndexEntry
+{
+	std::string name, save;
+};
+
+class IndexReader
+{
+public:
+	explicit IndexReader(const std::string& s) : m_s(s) {}
+	bool read(std::vector<IndexEntry>* out, std::string* why)
+	{
+		ws();
+		if(!eat('{'))
+			return bad("the top value is not an object", why);
+		bool any = false;
+		ws();
+		if(eat('}'))
+			return bad("no \"bundles\" object", why);
+		for(;;)
+		{
+			std::string key;
+			ws();
+			if(!str(&key) || (ws(), !eat(':')))
+				return bad("a malformed top-level key", why);
+			ws();
+			if(key == "bundles")
+			{
+				if(!bundles(out))
+					return bad("a malformed \"bundles\" object", why);
+				any = true;
+			}
+			else if(!skip(0))
+				return bad("a malformed value of \"" + key + "\"", why);
+			ws();
+			if(eat(','))
+				continue;
+			if(eat('}'))
+				break;
+			return bad("a malformed top object", why);
+		}
+		ws();
+		if(m_i != m_s.size())
+			return bad("text after the top object", why);
+		return any ? true : bad("no \"bundles\" object", why);
+	}
+
+private:
+	bool bad(const std::string& what, std::string* why)
+	{
+		*why = what + " (at byte " + std::to_string(m_i) + ")";
+		return false;
+	}
+	void ws()
+	{
+		while(m_i < m_s.size() && (m_s[m_i] == ' ' || m_s[m_i] == '\t' || m_s[m_i] == '\n' || m_s[m_i] == '\r'))
+			++m_i;
+	}
+	bool eat(char c)
+	{
+		if(m_i < m_s.size() && m_s[m_i] == c)
+		{
+			++m_i;
+			return true;
+		}
+		return false;
+	}
+	bool str(std::string* out)   // bundle names and saves are ASCII: an escape other than \" \\ \/ is refused
+	{
+		if(!eat('"'))
+			return false;
+		out->clear();
+		while(m_i < m_s.size())
+		{
+			char c = m_s[m_i++];
+			if(c == '"')
+				return true;
+			if((unsigned char)c < 0x20)
+				return false;
+			if(c == '\\')
+			{
+				if(m_i >= m_s.size())
+					return false;
+				c = m_s[m_i++];
+				if(c != '"' && c != '\\' && c != '/')
+					return false;
+			}
+			out->push_back(c);
+		}
+		return false;
+	}
+	bool skip(int depth)   // any JSON value
+	{
+		if(depth > 32 || m_i >= m_s.size())
+			return false;
+		std::string s;
+		const char c = m_s[m_i];
+		if(c == '"')
+			return str(&s);
+		if(c == '{' || c == '[')
+		{
+			const char close = c == '{' ? '}' : ']';
+			++m_i;
+			ws();
+			if(eat(close))
+				return true;
+			for(;;)
+			{
+				ws();
+				if(c == '{' && (!str(&s) || (ws(), !eat(':'))))
+					return false;
+				ws();
+				if(!skip(depth + 1))
+					return false;
+				ws();
+				if(eat(','))
+					continue;
+				return eat(close);
+			}
+		}
+		const size_t start = m_i;
+		while(m_i < m_s.size() && (isalnum((unsigned char)m_s[m_i]) || m_s[m_i] == '-' || m_s[m_i] == '+' || m_s[m_i] == '.'))
+			++m_i;
+		const std::string w = m_s.substr(start, m_i - start);
+		if(w == "true" || w == "false" || w == "null")
+			return true;
+		char* end = nullptr;
+		strtod(w.c_str(), &end);
+		return !w.empty() && end && *end == 0;
+	}
+	bool bundles(std::vector<IndexEntry>* out)
+	{
+		if(!eat('{'))
+			return false;
+		ws();
+		if(eat('}'))
+			return true;
+		for(;;)
+		{
+			IndexEntry e;
+			ws();
+			if(!str(&e.name) || (ws(), !eat(':')) || (ws(), !eat('{')))
+				return false;
+			ws();
+			if(!eat('}'))
+				for(;;)
+				{
+					std::string k;
+					ws();
+					if(!str(&k) || (ws(), !eat(':')))
+						return false;
+					ws();
+					if(k == "save" && m_i < m_s.size() && m_s[m_i] == '"')
+					{
+						if(!str(&e.save))
+							return false;
+					}
+					else if(!skip(1))
+						return false;
+					ws();
+					if(eat(','))
+						continue;
+					if(eat('}'))
+						break;
+					return false;
+				}
+			out->push_back(e);
+			ws();
+			if(eat(','))
+				continue;
+			return eat('}');
+		}
+	}
+	const std::string& m_s;
+	size_t m_i = 0;
+};
+
+// The newest bundle of a scene id that the library's index lists. LIB is the bundles/ folder (C5_SCENE_LIBRARY); the
+// index is LIB/../index.json. An entry is of the scene when its "save" is "<prefix>-<scene>" (C5H-0301-HUGE_0350) and its
+// name is "<save>_<yyyymmdd-hhmmss>_<machine>" (the recorder's folder name); the newest is the largest stamp. Retired
+// bundles are not in the index (5492 moved the old HUGE_0350 to retired/). False, with WHY naming the index and the
+// scene, when the index is missing or malformed, lists no bundle of the scene, or lists one whose folder is missing.
+static bool FindBundleByScene(const std::string& lib, const std::string& scene, std::string* dir, std::string* why)
+{
+	std::string root = lib;
+	while(!root.empty() && (root.back() == '/' || root.back() == '\\'))
+		root.pop_back();
+	const std::string index = root + "/../index.json";
+	std::vector<uint8_t> raw;
+	if(!ReadAll(index, &raw))
+	{
+		*why = "no library index " + index + " (C5_SCENE_LIBRARY names the bundles/ folder; scenerun.py index writes it)";
+		return false;
+	}
+	const std::string text(raw.begin(), raw.end());
+	std::vector<IndexEntry> entries;
+	std::string err;
+	IndexReader rd(text);
+	if(!rd.read(&entries, &err))
+	{
+		*why = "the library index " + index + " is not readable: " + err;
+		return false;
+	}
+	const std::string tail = "-" + scene;
+	std::string best, bestStamp;
+	int found = 0;
+	for(const IndexEntry& e : entries)
+	{
+		if(e.save.size() <= tail.size() || e.save.compare(e.save.size() - tail.size(), tail.size(), tail) != 0)
+			continue;
+		// <save>_<yyyymmdd-hhmmss>_<machine>
+		const std::string head = e.save + "_";
+		if(e.name.compare(0, head.size(), head) != 0 || e.name.size() < head.size() + 16 || e.name[head.size() + 15] != '_')
+		{
+			*why = "the library index " + index + " lists \"" + e.name + "\" of the save " + e.save +
+			       " with a name not of the form <save>_<yyyymmdd-hhmmss>_<machine>";
+			return false;
+		}
+		const std::string stamp = e.name.substr(head.size(), 15);
+		bool digits = stamp[8] == '-';
+		for(size_t i = 0; i < stamp.size(); ++i)
+			digits = digits && (i == 8 || isdigit((unsigned char)stamp[i]));
+		if(!digits)
+		{
+			*why = "the library index " + index + " lists \"" + e.name + "\" with the stamp \"" + stamp +
+			       "\", not yyyymmdd-hhmmss";
+			return false;
+		}
+		++found;
+		if(stamp > bestStamp)
+		{
+			bestStamp = stamp;
+			best = e.name;
+		}
+	}
+	if(!found)
+	{
+		*why = "the library index " + index + " lists no bundle of the scene " + scene + " (" +
+		       std::to_string(entries.size()) + " bundle(s) listed)";
+		return false;
+	}
+	*dir = root + "/" + best;
+	const DWORD at = GetFileAttributesA(dir->c_str());
+	if(at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY))
+	{
+		*why = "the library index " + index + " lists " + best + " (the newest of " + std::to_string(found) +
+		       " of the scene " + scene + ") but its folder is missing: " + *dir;
+		return false;
+	}
+	printf("bundle by scene: %s -> %s (newest of %d listed in %s)\n", scene.c_str(), best.c_str(), found, index.c_str());
+	return true;
+}
+
+// The huge bundle's folder, looked up once (a failure is one loud CHECK per caller).
+static bool HugeBundleDir(std::string* dir)
+{
+	static bool done = false, ok = false;
+	static std::string s_dir, s_why;
+	if(!done)
+	{
+		done = true;
+		ok = FindBundleByScene(Env("C5_SCENE_LIBRARY", nullptr, "C:/c5-64bit-work/scene-library/bundles"), kHugeScene,
+		                       &s_dir, &s_why);
+	}
+	CHECK(ok, "the scene library's %s bundle is needed: %s", kHugeScene, s_why.c_str());
+	*dir = s_dir;
+	return ok;
+}
+
+// Ticket 5503: the lookup on synthetic libraries below the work folder: the newest of the scene among others, retired
+// and unlisted folders not taken, and a refusal per check (no index, malformed, no entry, a missing folder, a bad name).
+static void WriteText(const std::string& path, const std::string& text)
+{
+	FILE* f = fopen(path.c_str(), "wb");
+	if(f)
+	{
+		fwrite(text.data(), 1, text.size(), f);
+		fclose(f);
+	}
+}
+
+static void TestBundleLookup()
+{
+	const std::string w = std::string(c5r::gamefs::toUtf8(g_work)) + "/lookup";
+	CreateDirectoryA(w.c_str(), nullptr);
+	auto lib = [&](const char* name, const std::vector<std::string>& folders, const char* index) {
+		const std::string root = w + "/" + name;
+		CreateDirectoryA(root.c_str(), nullptr);
+		CreateDirectoryA((root + "/bundles").c_str(), nullptr);
+		CreateDirectoryA((root + "/retired").c_str(), nullptr);
+		for(const std::string& f : folders)
+			CreateDirectoryA((root + "/" + f).c_str(), nullptr);
+		if(index)
+			WriteText(root + "/index.json", index);
+		return root + "/bundles";
+	};
+	auto entry = [](const char* name, const char* save) {
+		return std::string("  \"") + name + "\": {\"bytes\": 1, \"created\": \"2026-12-11T12:28:08-05:00\", \"map\": \"128x84\", "
+		       "\"members\": [1, {\"a\": null}], \"save\": \"" + save + "\", \"turn\": 350}";
+	};
+	const std::string a = "C5H-0301-HUGE_0350_20261122-124422_workstation", b = "C5H-0301-HUGE_0350_20261211-122643_workstation",
+	                  r = "C5H-0301-HUGE_0350_20261212-000000_workstation", t = "C5H-0301-TINY_0009_20261219-123934_workstation";
+	const std::string good = "{\n \"bundles\": {\n" + entry(a.c_str(), "C5H-0301-HUGE_0350") + ",\n" +
+	                         entry(b.c_str(), "C5H-0301-HUGE_0350") + ",\n" + entry(t.c_str(), "C5H-0301-TINY_0009") +
+	                         "\n },\n \"by\": \"server/tools/scenerun/scenerun.py index\",\n \"format_version\": 1\n}\n";
+	std::string dir, why;
+	// the newest listed; a newer folder in retired/ and an unlisted newer folder in bundles/ are not taken
+	std::string l = lib("ok", {"bundles/" + a, "bundles/" + b, "bundles/" + t, "retired/" + r, "bundles/" + r}, good.c_str());
+	CHECK(FindBundleByScene(l, "HUGE_0350", &dir, &why) && dir == l + "/" + b, "newest: %s (%s)", dir.c_str(), why.c_str());
+	CHECK(FindBundleByScene(l + "/", "TINY_0009", &dir, &why) && dir == l + "/" + t, "other scene: %s (%s)", dir.c_str(), why.c_str());
+	// a scene id that is only a suffix of another's ("0350" of "HUGE_0350") is not that scene's
+	CHECK(!FindBundleByScene(l, "0350", &dir, &why) && why.find("lists no bundle of the scene 0350") != std::string::npos,
+	      "a partial scene id was taken: %s", why.c_str());
+	// refusals
+	l = lib("noindex", {"bundles/" + b}, nullptr);
+	CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("no library index") == 0, "no index: %s", why.c_str());
+	l = lib("noscene", {"bundles/" + t}, ("{\"bundles\": {" + entry(t.c_str(), "C5H-0301-TINY_0009") + "}}").c_str());
+	CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("lists no bundle of the scene HUGE_0350") != std::string::npos,
+	      "no entry: %s", why.c_str());
+	l = lib("empty", {}, "{\"bundles\": {}}");
+	CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("(0 bundle(s) listed)") != std::string::npos,
+	      "empty index: %s", why.c_str());
+	l = lib("nofolder", {"bundles/" + a, "retired/" + b}, good.c_str());   // the newest listed was moved to retired/
+	CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("its folder is missing") != std::string::npos &&
+	      why.find(b) != std::string::npos, "a missing folder: %s", why.c_str());
+	const char* malformed[] = {"", "[]", "{\"bundles\": [1]}", "{\"bundles\": {\"x\": {\"save\": \"a\"}}", "{\"by\": 1}",
+	                           "{\"bundles\": {}} x", "{\"bundles\": {\"x\": {\"save\": \"a\\u0041\"}}}", "{\"bundles\": {}, \"n\": 1e}"};
+	int n = 0;
+	for(const char* m : malformed)
+	{
+		l = lib(("bad" + std::to_string(n++)).c_str(), {}, m);
+		CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("is not readable") != std::string::npos,
+		      "malformed index %d (%s) taken: %s", n - 1, m, why.c_str());
+	}
+	l = lib("badname", {}, ("{\"bundles\": {" + entry("C5H-0301-HUGE_0350-20261211", "C5H-0301-HUGE_0350") + "}}").c_str());
+	CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("not of the form") != std::string::npos, "a bad name: %s",
+	      why.c_str());
+	l = lib("badstamp", {}, ("{\"bundles\": {" + entry("C5H-0301-HUGE_0350_2026121x-122643_workstation", "C5H-0301-HUGE_0350") +
+	                         "}}").c_str());
+	CHECK(!FindBundleByScene(l, "HUGE_0350", &dir, &why) && why.find("not yyyymmdd-hhmmss") != std::string::npos, "a bad stamp: %s",
+	      why.c_str());
+	printf("bundle lookup: done\n");
 }
 
 // The feed's plot record to the minimap's (minimap-server.md 2.1: the terrain class from TERRAIN_COAST 5 and
@@ -153,8 +504,10 @@ static void TestFileForm()
 
 static void TestHugeBundle()
 {
-	std::string lib = Env("C5_SCENE_LIBRARY", nullptr, "C:/c5-64bit-work/scene-library/bundles");
-	std::string feedPath = lib + "/" + kHugeBundle + "/feed.bin";
+	std::string hugeDir;
+	if(!HugeBundleDir(&hugeDir))
+		return;
+	std::string feedPath = hugeDir + "/feed.bin";
 	std::vector<uint8_t> raw;
 	if(!ReadAll(feedPath, &raw))
 	{
@@ -535,8 +888,9 @@ static void TestGridFromCamera()
 // on synthetic meshes and records.
 static void TestMeshes()
 {
-	std::string lib = Env("C5_SCENE_LIBRARY", nullptr, "C:/c5-64bit-work/scene-library/bundles");
-	const std::string dir = lib + "/" + kHugeBundle;
+	std::string dir;
+	if(!HugeBundleDir(&dir))
+		return;
 	std::string why;
 	// --- the ice
 	std::vector<uint8_t> raw;
@@ -700,6 +1054,7 @@ int wmain(int argc, wchar_t** argv)
 			ch = L'/';
 	CreateDirectoryW(g_work.c_str(), nullptr);
 	TestFileForm();
+	TestBundleLookup();   // ticket 5503
 	TestHugeBundle();
 	TestServerMember();   // ticket 5203
 	TestFogOverride();    // ticket 5472

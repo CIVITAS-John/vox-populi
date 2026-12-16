@@ -16,6 +16,7 @@
 #include "srv_hidden_embark.h"	// ticket 0573: [Performance] HiddenEmbarks into the DLL
 #include "srv_defer_ai_diplomacy.h"	// ticket 0787: [Extras] DeferAIDiplomacy into the DLL
 #include "feed/srv_render_events.h"	// ticket 4932: the DLL's render messages (export VP64RenderEvent)
+#include "srv_mp_digest.h"	// ticket 5431: the turn digest at the turn change
 #include "srv_options.h"
 #include "srv_power.h"	// bug 0118: power-throttling opt-out (header only)
 #include "srv_prefetch.h"	// ticket 0922: the server's own modules read ahead at start
@@ -1042,6 +1043,7 @@ namespace
 				SrvLog("turn %d done: %.3f s, %ld updates; now turn %d; working set %.0f MB", iTurn, now - tTurn,
 				       lTurnUpdates, t, pmc.WorkingSetSize / 1048576.0);
 				SrvRenderEvents::TurnDone(iTurn);   // ticket 4932: render-events-per-turn.tsv (only when the DLL sends)
+				SrvMpDigest::AtTurn(s_pContext, NULL, t);   // ticket 5431: the turn digest (mp_turn_digest; off: one check)
 				iTurn = t;
 				tTurn = now;
 				lTurnUpdates = 0;

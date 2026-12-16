@@ -13,11 +13,12 @@ namespace srveffects {
 
 using namespace c5r::effects;
 
-SrvParticleScene::SrvParticleScene(c5m::FileProvider& files, const c5m::EffectLibrary& lib)
+SrvParticleScene::SrvParticleScene(c5m::FileProvider& files, const c5m::EffectLibrary& lib, bool testSwitches)
 	: files_(files), lib_(lib), renderer_(new ParticleRenderer(files))
 {
-	// Ticket 4794 (TEST ONLY): the stats file, only when the environment names one (this object exists only with
-	// render_particles = 1). Unset: nothing below runs.
+	if (!testSwitches)
+		return;   // ticket 5424: only 4790's scene (render_particles = 1) reads 4794's switches
+	// Ticket 4794 (TEST ONLY): the stats file, only when the environment names one. Unset: nothing below runs.
 	wchar_t path[1024];
 	const DWORD n = GetEnvironmentVariableW(L"VP64_TEST_PARTICLE_STATS", path, 1024);
 	if (n > 0 && n < 1024)

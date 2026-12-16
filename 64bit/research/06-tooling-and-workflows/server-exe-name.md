@@ -63,6 +63,9 @@ because every resolver accepts the old name.
   ("missing <build>in\server.exe"). Ticket 5297 (2026-12-07, `[L]` prep on c5h-a with a 5.4.8 build of that day)
   made both take either name, the new one first. The grep above skipped it because it skips every `evidence/` folder:
   tools that live there and that other tickets reuse (lay.py is used by many live drivers) need their own check.
+  The original, `research/02-exe-internals/evidence/4967/lay.py`, still wants `bin/server.exe` (`[C]` read in its `prep`,
+  ticket 5413, 2026-12-10): it refuses today's builds. Its header says so now and runbook 3.3 names 0600's copy; an older
+  live driver that calls 4967's copy must be pointed at 0600's (the same commands) before it is run on a new build.
 - Not functional (no change): the harness's production code finds the EXE's children by parent pid, not by name
   (`tools/harness/children.py`); `server/src` names the program only in comments and in log and report labels;
   `proxy_shell.cpp` and `proxy_report.cpp` only in comments; the crash dumps are named by pid, not by program

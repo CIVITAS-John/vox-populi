@@ -173,7 +173,8 @@ as not validated.
 
 1. **UI-Lua read path.** Read cache in the client vs a server-side Lua host for UI queries. Up to 53k calls in one slot;
    `Unit.IsHasPromotion` alone 300-440k per turn. Invalidation rules unknown. *Still open (2026-11-10): not a transport
-   question; belongs to I1-C.*
+   question; belongs to I1-C.* *(2026-12-13, ticket 5572, fork #90: what one Lua call into the DLL costs in the product,
+   the map script's place, the start window and the three candidate read paths with their sizes: section 8.)*
 2. **Two channels, one lock.** The server must serve the UI-thread and core-thread channels with the EXE's lock semantics;
    `Update` on the core thread overlaps UI-thread calls. *Answered for the transport (2026-11-10, epic 1200): channels
    `ui`, `core`, `aux` never block each other and the transport implements no lock; the server emulates the lock and
@@ -462,6 +463,129 @@ channel now keeps its failure status. The hung-detection bound is `hungAfterMs +
 Re-run on the code with task 1209's fast admission (team branch 4af16c6, 2026-11-10 09:38:55-09:39:30, settle 0,
 no other load found): every scenario passed again on both servers (`ipc/results/robustness-2026-11-10-post1209.md`)
 [L].
+
+## 8. One Lua call into the DLL in the product: cost, the start window, the read paths (ticket 5572, fork #90, 2026-12-13)
+
+**The report (VoxPopuliTeam/VP64 #90, 2026-12-13, a trusted reporter; 0.1b8h1 for VP 5.5.1 on Linux with Proton 11.0
+and LuaJIT as the game's Lua).** 200,000 calls a row after a first round: `plot:IsWater` 2.18 us against 0.06 in process,
+`GetTerrainType` 2.18 / 0.07, `GetX` 2.45 / 0.06, `Map.GetPlot` 3.19 / 0.62, `Map.GetPlotByIndex` 2.75 / 0.41,
+`Map.PlotDirection` 2.66 / 0.20, `plot:CalculateYield(0)` 0.13 / 0.16, CP's `Plot_GetPlotsInCircle` radius 3 106 / 15;
+for about 18 s after a new game starts about 90 us a call (200,000 `Map.GetPlot` 18.1 s, moments later 0.64 s); a huge
+Climatic map spends 60-92 % of its generation steps in these calls. Ticket text: `tracker/issues/5572-*.md`.
+
+### 8.1 The call path, read in the code [C, main a99b46d2e and the 0.1b8 cut fa640f42e]
+
+- **Where the Lua runs.** All interface, mod and map-script Lua runs in the EXE's 32-bit VM (proxy-design.md 11.5).
+  Each DLL function there is a proxy thunk (`proxy_lua.cpp` `FuncThunk` -> `LuaCallImpl` -> `SendLuaCall`): it encodes
+  the arguments with the Lua value codec (an instance as its token's type and server pointer) and sends `kRt_LuaCall`
+  on the calling EXE thread's channel (`ui` for the main thread, `core` for the game-core thread); the server decodes
+  the callee and arguments onto its scratch state of that channel, calls the DLL's function in protected mode and
+  writes the results (`srv_remote_lua.cpp`); the proxy pushes them (`PushReplyBytes`).
+- **Where the map script runs: in the EXE's VM, against the proxy.** The DLL's `CvMapGenerator` gets a server scratch
+  thread whose globals' `__index` fetches the engine thread's globals; the script's functions are engine stubs called
+  through the EXE's `CallFunction` (`kRtE_LuaCall`), and every `Map`/`Plot` call the script makes comes back as a
+  `kRt_LuaCall` (proxy-design.md 11.5). Live evidence: 9.8-10.2 M crossings per Huge Continental_Drift map, all on one
+  EXE thread, phase `in_flight` (server-host.md 22-22.4) [L]. Only the headless direct mode runs a map script in the
+  server's own VM.
+- **What is answered in the proxy without a crossing.** (a) 5242's sweep: `Plot.CalculateYield` from a lean cache per
+  plot while the Lua epoch holds, **only with `[Performance] PlotYieldsOneCrossing = 1`**; 0.1b8, 0.1b8h1 and main ship
+  it 0 (the installed VP64Options.ini, 0.1b8's patch notes), so with the defaults `CalculateYield` crosses like any
+  other call. (b) On main only (ticket 5488, after 0.1b8h1): `Map.GetGridSize`, `IsWrapX`, `IsWrapY`, `GetPlot`,
+  `PlotDirection`, `PlotXYWithRangeCheck`, `GetPlotByIndex`, `Plot.GetX`, `GetY`, `GetIndex`, from a per-thread cache
+  while the map generation holds and no OTHER EXE thread has an engine call in flight (`proxy_mapanswer.h`). (c) The
+  UI-Lua mirror of pure-listed functions is shadow-only in releases (`lua_mirror=0`): it answers nothing.
+- **The reporter's build.** 0.1b8h1's crossing path is 0.1b8's cut fa640f42e: `git diff fa640f42e 12730802c` (0.1b8h1's
+  5.5.1 cut) changes only 5469's bound on a call's result in `srv_remote_lua.cpp`. None of 5482 (a library table by
+  reference), 5488 (the map answers), 5491 (about 0.5 us off each crossing) or 5501 is in it; all four are on main.
+- **Expected per call, from the stamped profiles of server-host.md 22.4-22.8 (Windows, the map script's calls):** on
+  0.1b8 a crossing about 3.3 us (proxy 1.07, transport 0.38, server around the DLL call 1.03, the DLL's pcall 0.71, less
+  0.13 of stamps); on main about 2.8 us (0.82, 0.37, 0.78, 0.69) and 0.2-0.4 us for a map answer; the transport round
+  trip alone 0.25-0.37 us (section 7.4). So about 2.3 us of each crossing is the patch's own bookkeeping and codec on the
+  two sides, not the transport. A sparse call (more than about 50 us after the previous one, `idleSpinUs`) also pays
+  one event wake of the server's service thread, 7-15 us (section 7.4): in 5491's stamped logs (PA2, Huge, 2026-12-11)
+  the interface's calls during the InGame load cost 4-25 us each, almost all of it in `wait` [L,
+  `server/evidence/5572/luaprof_series.py`].
+- **The start window** (90 us a call in a dense loop) is not explained by anything in the code above: a dense loop
+  keeps the service thread spinning. Measured in 8.3 (corrected 2026-12-15: it was open here, with three candidates; the
+  live runs tie it to the server's post-load bake-ahead competing for CPU).
+
+### 8.2 Per call, measured live (2026-12-15) [L]
+
+Setup: workstation (32 logical CPUs), test copy c5h-551-b (EXE 26577625, VP 5.5.1 in the mods form), new games on VP's
+Continental_Drift (a copy named CDrift5572), MapRandSeed/SyncRandSeed 5471, quick speed, Prince. Arms: **S** stock 32-bit
+DLL; **P** the 0.1b8 installer as shipped (`VP64-Patch-0.1b8-for-VP5.5.1.exe`, the same crossing path as the reporter's
+0.1b8h1, 8.1); **F** P with 5491's kept server and proxy swapped in (0.1b8 + 5482 + 5488 + 5491, the crossing on main);
+**D** F with 5488's LUAPROF stamps (diagnostic build, never shipped); **Y** P with `[Performance] PlotYieldsOneCrossing = 1`.
+A per-frame sampler (`server/evidence/5572/sampler_install.lua`, main thread, round robin, 8-30 ms of calls a frame)
+ran for 160 s from the load screen, then the reporter's snippet (200,000 calls a row, two rounds) on the main thread and
+on the Lua channel's thread. Steady values (sampler, 60-150 s after the first frame; us per call; n = 1 launch per arm):
+
+| arm | Map.GetPlot | plot:IsWater | GetTerrainType | GetX | CalculateYield(0) | server's own us/call (proxy-lua-calls.tsv) |
+|---|---|---|---|---|---|---|
+| S Small | 0.36 | 0.11 | 0.11 | 0.11 | 0.13 | - |
+| P Small | 3.23 | 2.38 | 2.52 | 2.61 | 2.75 | 0.92-0.96 |
+| P Huge (140x88, 11 AIs) | 3.35 | 2.38 | 2.51 | 2.60 | 2.82 | 0.92-1.05 |
+| S Huge | 0.39 | 0.11 | 0.11 | 0.11 | 0.17 | - |
+| F Small | 1.58 | 1.59 | 1.64 | 0.17 | 1.75 | 0.45-0.62 |
+| D Small (stamped) | 2.45 | 2.28 | 2.20 | 0.21 | 2.38 | 0.86-0.97 |
+| Y Small | 3.05 | 2.34 | 2.45 | 2.55 | 0.23 | 0.90-0.96 |
+
+- **0.1b8 reproduces the report**: the snippet's round 2 on the main thread under P Small gives `Map.GetPlot` 3.05,
+  `IsWater` 2.33, `GetTerrainType` 2.16, `GetX` 2.21, `GetPlotByIndex` 2.61, `PlotDirection` 3.17 us (the reporter: 3.19,
+  2.18, 2.18, 2.45, 2.75, 2.66), stock 0.08-0.34 us; the channel's thread gives the same within 0.3 us. CP's
+  `Plot_GetPlotsInCircle` radius 3 costs 329 us under P against the reporter's 106 (their Lua is LuaJIT; stock's figure
+  could not be taken: `include` of MapmakerUtilities failed in stock's context of the snippet).
+- **The reporter's `CalculateYield` 0.13 us** is what `PlotYieldsOneCrossing = 1` gives (Y: 0.23-0.34 us, from the
+  proxy's yield cache); with the shipped default 0 it crosses like any call (P: 2.5-2.8 us). So the reporter most likely
+  runs with that key on [I].
+- **Main's crossing (F) is about 0.8 us cheaper a call** (server side 0.93 -> 0.45 us, 5491) and answers `GetX`, `GetY`,
+  `GetIndex`, `GetPlot`, `GetPlotByIndex` and `PlotDirection` from the proxy when cached (5488): `GetX` 0.17 us; `GetPlot`
+  0.84-1.6 us (the sampler's running index misses the cache more than the snippet).
+- **The map script's time** (Lua.log, first to last `Map Script:` line, n = 1): Small S 1.7 s, P 17.1, F 4.0, D 5.2, Y
+  17.3; Huge S 6.8 s, P 63.5 s (54.9 s on 4 CPUs), D 18.6 s (stamped; no unstamped F launch on Huge). So a Huge map's
+  script is about 9x stock on 0.1b8 and under 2.7x stock on main's path (server-host.md 22.7 measured 91 -> 16.5 s on
+  Huge Continental_Drift with 12 civs, stock 7.3-9.8 s).
+- **Split of one crossing** (D Small, main thread, in game, 10 s bins over 200 s, stable to 0.3 us;
+  `server/evidence/5572/results/luaprof-D4.tsv`): 2.9 us in the proxy's stamps = proxy pre 0.21, encode 0.25, send 0.07,
+  wait 1.48 (of which the server's own handling 1.17: decode in 0.19, callee 0.19, arguments 0.21, the DLL's pcall 0.38,
+  results 0.06, encode out 0.14), receive 0.17, post 0.15. Transport and wake: wait less the server's handling = 0.31 us,
+  the known round trip (7.4). **No lock wait shows**: no segment is left over beyond the transport's own 0.31 us. The
+  stamps themselves cost about 0.6-0.7 us a call here (D against F in the table), more than the 0.13 us estimated in
+  server-host.md 22.4, so the shares above are of a stamped call. Unstamped, about 1.6 of the 2.3 us an F crossing costs
+  is the two sides' encode, decode and bookkeeping, 0.3 transport, about 0.3 the DLL's function in protected mode.
+
+### 8.3 The start window: the server's post-load bake-ahead (2026-12-15) [L, mechanism under Proton I]
+
+- **Not reproduced at full size on this workstation**: from the first frame on, every 5 s window of P Small, P Huge and D
+  Huge stays within 15 % of the steady value (P Huge 0-5 s: `GetPlot` 3.45, `IsWater` 2.13 us); stock (S Small, S Huge)
+  has no window either.
+- **The server's post-load bake-ahead lasts the reporter's 18 s on Huge**: render.log's `post-load bake-ahead ... ended`
+  comes 19.3 s (P Huge), 19.4 s (D Huge) and 20.7 s (P Huge on 4 CPUs) after the first drawn frame, against 5.2-5.6 s on
+  Small (`server/evidence/5572/results/map-and-bake.tsv`). It bakes all 7475 land tiles of the whole map (radius -1, the
+  default) with a prep worker busy about 15 s of it.
+- **Under CPU contention the window appears**: with the EXE and the server held to 4 logical CPUs (process affinity of
+  those two test processes, `server/evidence/5572/affinity5572.ps1`; P Huge, launch P9), per-call cost is +35-60 % for the
+  first 10 s (`GetPlot` 4.15, `GetX` 3.81 us against 2.96 and 2.26 steady), +15-40 % from 10 to 20 s, and back to steady
+  from 20 s, when the bake-ahead ends.
+- **Why the reporter sees 30x, not 1.5x** [I, not measured: no Proton machine]: a dense loop stays fast only while the
+  server's service thread keeps spinning (`replySpinUs` 100, `idleSpinUs` 50). When the bake-ahead's threads take the CPU,
+  the service thread or the EXE thread is preempted, the spin runs out, and the call pays an event wake. On Windows a wake
+  costs 7-15 us (7.4); under Wine without esync or fsync each wait and set goes through wineserver, typically tens of us
+  each way, which fits 90 us a call. Questions for the reporter: the CPU's core count, and whether esync/fsync are on
+  (`PROTON_NO_ESYNC`, `PROTON_NO_FSYNC`).
+
+### 8.4 The three read paths of fork #90, sized (2026-12-15) [I, from 8.1-8.3]
+
+| idea | what | size | risk | expected gain |
+|---|---|---|---|---|
+| a game-side read copy | the proxy answers pure plot-state getters (`IsWater`, terrain, feature, resource, owner, flags) from a per-plot table the server keeps current through a write-through hook in the DLL's plot setters | 4-6 days (fork change + proxy) | medium: a missed setter is a silent stale read; needs 5488's local verify over a map script, AI turns and a load | about 3.5 M of the ~6 M crossings left per Huge map: 5-8 s of a Huge map on main; interface plot reads too |
+| map generation in the server's Lua | remote mode runs the map script in the server's direct-mode engine Lua host (server-host.md 2) instead of the EXE's VM | 1-2 weeks | high: mods' VFS in remote mode, EXE-only globals, the same map for a seed (pairs() order 32 vs 64 bit), 5369's error text | every crossing of the map script: Huge from about 16.5 s (main, unstamped, server-host.md 22.7) to stock's 6.8-7.3 s; nothing for interface Lua |
+| a cheaper call path | a lean wire form for an instance plus up to 3 scalars returning one scalar: fixed record, no value codec, no per-call callee decode, epoch bookkeeping only for impure functions | 3-5 days | medium: every Lua call's hot path; the 5242/0313 epoch rules must stay exact | the 1.6 us of bookkeeping of 8.2 to about 0.5: a crossing about 2.3 -> 1.0-1.3 us on main; every interface and map-script call |
+| the start window | the bake-ahead yields to Lua crossings (pause it while a crossing arrived within the last few ms, or cap its workers to cores - 2), and the reporter's core count and esync/fsync | 1-2 days | low | the 18 s window on Huge: the reporter's 18 s of 200,000 calls back to about 0.6 s |
+
+Tools and raw results: `server/evidence/5572/` (drivers `drv5572.sh`, `seq5572.sh`; `summarize5572.py`,
+`luaprof_series.py`; `results/summary.txt` with every arm's windows and snippet rounds). The 9 launches' full logs stay in
+`C:/c5-64bit-work/5572/live/inst-c5h-551-b` (not in git).
 
 ## Contradictions and uncertainty
 

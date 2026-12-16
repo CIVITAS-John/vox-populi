@@ -1,5 +1,5 @@
 // test_scene_units.cpp - tests of the server's unit scene (epic 0375, issue 4454; srv_units_scene.h, srv_units_core.h).
-// Written 2026-11-15 for this repository (GPL-3.0-or-later). Build: build_units_tests.py; run: run_units_tests.py.
+// Written 2026-11-15 for this repository (GPL-3.0-or-later). Build: build_units_tests.py; run: test_units_runner.py (pytest).
 //
 //   test_scene_units.exe [case ...]          every case (or the named ones); "CASE <name> PASS|FAIL <why>" per case
 //   test_scene_units.exe oracle --scenes DIR --db FILE --heightfield FILE --out DIR
@@ -3652,27 +3652,30 @@ bool CasePositionsQuietRule()
 	b.paths.push_back(pe);
 	core.onBatch(b, 10);
 	// the records taken after frame 100 are drawn first in frame 101: F9's clock counts from there (a batch drained after a
-	// long draw is not old), so the walk ends at 101 + kWalkQuietFrames + 1
-	for(int64_t fr = 101; fr <= 101 + kWalkQuietFrames; ++fr)
-		core.build(nullptr, nullptr, (double)fr, bf, fr);
+	// long draw is not old). Ticket 5150: the clock is time (frames 20 ms apart here), so the walk ends at the first frame
+	// more than kWalkQuietMs after frame 101: 101 + quietN + 1 (was: 101 + kWalkQuietFrames + 1)
+	auto T = [](int64_t fr) { return 20.0 * (double)fr; };
+	const int64_t quietN = (int64_t)(kWalkQuietMs / 20.0);   // 25
+	for(int64_t fr = 101; fr <= 101 + quietN; ++fr)
+		core.build(nullptr, nullptr, T(fr), bf, fr);
 	EXPECT(core.walking(0, 1001) && core.posCounters().quietEnds == 0);
 	af.close(core, 131, 131, f, pl);
 	EXPECT(Kinds(f) == "move:1001,move:1002");
-	core.build(nullptr, nullptr, 132, bf, 101 + kWalkQuietFrames + 1);
+	core.build(nullptr, nullptr, T(101 + quietN + 1), bf, 101 + quietN + 1);
 	EXPECT(!core.walking(0, 1001) && core.walking(0, 1002) && core.posCounters().quietEnds == 1 && !UnitOf(bf, 1001)->has_root);
 	af.close(core, 131, 131, f, pl);
 	EXPECT(Kinds(f) == "arrive:1001");
 	EXPECT(LogCount("F9: the walk of unit (0, 1001)") == 1 && LogCount("LOUD") == 0);
 	// a redraw / a new composite (frame ids back to 5); ticket 0974: 1002 has no first position, so frames do not end its walk
 	// (was: kWalkStartQuietFrames from frame 5); a unit event of turn 3 (kHoldTeleportTurns after its kind 12's turn 1) does
-	core.build(nullptr, nullptr, 132, bf, 5);
+	core.build(nullptr, nullptr, T(5), bf, 5);
 	for(int64_t fr = 6; fr <= 5 + 2 * kWalkStartQuietFrames; ++fr)
-		core.build(nullptr, nullptr, (double)fr, bf, fr);
+		core.build(nullptr, nullptr, T(fr), bf, fr);
 	EXPECT(core.walking(0, 1002) && core.posCounters().quietEnds == 1);
 	SrvFeed::Event t3 = Ev(5, SrvFeed::kUnitShouldDimFlag, 0, 1001, 0);   // unit seq 5 (5 was a bridge record: its own count)
 	t3.turn = 3;
 	core.onBatch(BatchOf({t3}), 300);
-	core.build(nullptr, nullptr, 300, bf, 6 + 2 * kWalkStartQuietFrames);
+	core.build(nullptr, nullptr, T(6 + 2 * kWalkStartQuietFrames), bf, 6 + 2 * kWalkStartQuietFrames);
 	EXPECT(!core.walking(0, 1002) && core.posCounters().quietEnds == 2 && core.posCounters().quietByTurn == 1 &&
 	       LogCount("ended by the turn bound: no first position since its kind 12 of turn 1, now turn 3") == 1);
 	EXPECT(std::string(core.ledger()[1].end) == "quiet" && core.ledger()[1].firstPosSeq == 0);
@@ -4046,8 +4049,10 @@ bool CaseHoldVisuals()
 	EXPECT(p.visDropped == 1 && core.visualsWaiting() == 0 && !core.frozen(0, 1009));
 	EXPECT(p.visGiven == p.visByPos + p.visByArrival + p.visByTurn + p.visByQuiet + p.visByFight + p.visByOther &&
 	       p.visQueued == p.visGiven + p.visDropped);
+	// ticket 5137: (6)'s combat ends 1006's hold (teleByFight), not its removal (teleByGone)
 	EXPECT(p.teleHolds == p.teleByPos + p.teleByArrival + p.teleByTurn + p.teleByHide + p.teleByEmbark + p.teleByQuiet + p.teleByGone +
-	                          p.teleByOther);
+	                          p.teleByOther + p.teleByFight);
+	EXPECT(p.teleByFight == 1);
 
 	// off: 0971's rule (the teleport of a unit the table holds hidden after its batch is not held; nothing waits)
 	FakePort p2;
@@ -4102,7 +4107,7 @@ bool CasePositionsTeleportHoldQuiet()
 // (quick movement off) gets its first position only at the phase's end: the walk stays open, the unit at the plot it left,
 // however many frames pass. A unit event kHoldTeleportTurns game turns after the walk's newest kind 12 ends a walk that
 // never got a position (arrive, the unit at its plot, one line). Without any game turn (none since the start or a load)
-// the frame bound kWalkStartQuietFrames stays; after the first position F9's kWalkQuietFrames is unchanged.
+// the bound kWalkStartQuietMs stays; after the first position F9's kWalkQuietMs (ticket 5150: both in time, were frames).
 bool CasePositionsWalkStartTurnBound()
 {
 	auto T = [](SrvFeed::Event e, int turn) {
@@ -4114,6 +4119,7 @@ bool CasePositionsWalkStartTurnBound()
 		b.events[0].turn = turn;
 		return b;
 	};
+	auto Ms = [](int64_t f) { return 20.0 * (double)f; };   // ticket 5150: F9's clock is time; frames 20 ms apart
 	FakePort port;
 	port.units = {Rec(0, 1001, 7, 23, 4, cu::kFlagVisible, 0, 100, 1), Rec(0, 1002, 7, 24, 4, cu::kFlagVisible, 0, 100, 2),
 	              Rec(0, 1003, 7, 25, 4, cu::kFlagVisible, 0, 100, 3)};
@@ -4140,7 +4146,7 @@ bool CasePositionsWalkStartTurnBound()
 	core.onBatch(Walk(4, 1001, 26, 5), 20);
 	int64_t fr = 11;
 	for(; fr <= 10 + 245; ++fr)
-		core.build(nullptr, nullptr, (double)fr, bf, fr);
+		core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	const cu::UnitInput* u = UnitOf(bf, 1001);
 	EXPECT(core.walking(0, 1001) && core.posCounters().quietEnds == 0 && u && !u->has_root && u->plot_x == 3 && u->plot_y == 2);
 	af.close(core, 255, 255, f, pl);
@@ -4148,16 +4154,16 @@ bool CasePositionsWalkStartTurnBound()
 	// a unit event of the next turn keeps it (under AiDrainUnordered = 0 the EXE's replay of turn 5 runs into turn 6)
 	core.onBatch(BatchOf({T(Ev(5, SrvFeed::kUnitShouldDimFlag, 0, 1003, 0), 6)}), 30);
 	for(; fr <= 400; ++fr)
-		core.build(nullptr, nullptr, (double)fr, bf, fr);
+		core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	EXPECT(core.walking(0, 1001) && core.posCounters().quietEnds == 0 && UnitOf(bf, 1001)->plot_x == 3);
 	// the EXE's replay at the phase's end: its first position, then its arrival: the walk ends by the arrival, no F9
 	core.onBatch(BatchOf({Pos(6, 0, 1001, 150, 140, 2)}), 40);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	++fr;
 	u = UnitOf(bf, 1001);
 	EXPECT(u && u->has_root && u->root_x == 150 && core.walking(0, 1001));
 	core.onBatch(BatchOf({Pos(7, 0, 1001, 160, 140, 2, true)}), 50);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	++fr;
 	EXPECT(!core.walking(0, 1001) && core.posCounters().arrived == 1 && core.posCounters().quietEnds == 0);
 	af.close(core, 410, 410, f, pl);
@@ -4171,14 +4177,14 @@ bool CasePositionsWalkStartTurnBound()
 	EXPECT(Kinds(f) == "move:1002");
 	const int64_t fr2 = fr;
 	for(; fr < fr2 + 3 * kWalkStartQuietFrames; ++fr)
-		core.build(nullptr, nullptr, (double)fr, bf, fr);
+		core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	EXPECT(core.walking(0, 1002) && core.posCounters().quietEnds == 0 && UnitOf(bf, 1002)->plot_x == 4);
 	core.onBatch(BatchOf({T(Ev(9, SrvFeed::kUnitShouldDimFlag, 0, 1003, 0), 7)}), 70);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	++fr;
 	EXPECT(core.walking(0, 1002) && core.posCounters().quietEnds == 0);
 	core.onBatch(BatchOf({T(Ev(10, SrvFeed::kUnitShouldDimFlag, 0, 1003, 0), 8)}), 80);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	++fr;
 	u = UnitOf(bf, 1002);
 	EXPECT(!core.walking(0, 1002) && core.posCounters().quietEnds == 1 && core.posCounters().quietByTurn == 1 && u && !u->has_root &&
@@ -4196,25 +4202,27 @@ bool CasePositionsWalkStartTurnBound()
 	port.units[0].plot = 28;
 	core.onBatch(Walk(12, 1001, 28, 9), 100);
 	core.onBatch(BatchOf({T(Ev(13, SrvFeed::kUnitShouldDimFlag, 0, 1003, 0), 10)}), 110);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	++fr;
 	EXPECT(core.walking(0, 1001) && core.posCounters().quietEnds == 1 && UnitOf(bf, 1001)->plot_x == 6);   // left 26 = (6, 2)
 	core.onBatch(BatchOf({T(Ev(14, SrvFeed::kUnitShouldDimFlag, 0, 1003, 0), 11)}), 120);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	++fr;
 	EXPECT(!core.walking(0, 1001) && core.posCounters().quietEnds == 2 && UnitOf(bf, 1001)->plot_x == 8);
-	// (4) after the first position F9's frame bound is unchanged: kWalkQuietFrames drawn frames with no position end it
+	// (4) after the first position F9's bound: kWalkQuietMs with no position ends it (ticket 5150: in time, was
+	// kWalkQuietFrames drawn frames): 25 frames of 20 ms keep it, the 26th ends it
 	port.units[2].plot = 35;
 	core.onBatch(Walk(15, 1003, 35, 11), 130);
 	core.onBatch(BatchOf({Pos(16, 0, 1003, 300, 140, 2)}), 140);
 	const int64_t fr4 = fr;
-	for(; fr <= fr4 + kWalkQuietFrames; ++fr)
-		core.build(nullptr, nullptr, (double)fr, bf, fr);
+	for(; fr <= fr4 + (int64_t)(kWalkQuietMs / 20.0); ++fr)
+		core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	EXPECT(core.walking(0, 1003) && core.posCounters().quietEnds == 2);
-	core.build(nullptr, nullptr, (double)fr, bf, fr);
+	core.build(nullptr, nullptr, Ms(fr), bf, fr);
 	EXPECT(!core.walking(0, 1003) && core.posCounters().quietEnds == 3 && core.posCounters().quietByTurn == 2 &&
 	       LogCount("(kind 12 seq 15) ended by the rule: no position for") == 1);
-	// (5) no game turn at all (events of turn -1 since the start): the frame bound kWalkStartQuietFrames stays
+	// (5) no game turn at all (events of turn -1 since the start): the bound kWalkStartQuietMs stays (ticket 5150: in time,
+	// was kWalkStartQuietFrames frames)
 	g_log.clear();
 	FakePort p2;
 	p2.units = {Rec(0, 1001, 7, 23, 4, cu::kFlagVisible, 0, 100, 1)};
@@ -4226,10 +4234,10 @@ bool CasePositionsWalkStartTurnBound()
 	c2.build(nullptr, nullptr, 0, bf, 1);
 	p2.units[0].plot = 26;
 	c2.onBatch(Walk(2, 1001, 26, -1), 10);
-	for(fr = 2; fr <= 2 + kWalkStartQuietFrames; ++fr)
-		c2.build(nullptr, nullptr, (double)fr, bf, fr);
+	for(fr = 2; fr <= 2 + (int64_t)(kWalkStartQuietMs / 20.0); ++fr)
+		c2.build(nullptr, nullptr, Ms(fr), bf, fr);
 	EXPECT(c2.walking(0, 1001) && c2.posCounters().lastTurn == -1);
-	c2.build(nullptr, nullptr, (double)fr, bf, fr);
+	c2.build(nullptr, nullptr, Ms(fr), bf, fr);
 	EXPECT(!c2.walking(0, 1001) && c2.posCounters().quietEnds == 1 && c2.posCounters().quietByTurn == 0 &&
 	       LogCount("ended by the rule: no first position for") == 1 &&
 	       UnitOf(bf, 1001)->plot_x == 6);
@@ -4256,10 +4264,16 @@ bool CasePositionsF7()
 	       LogCount("LOUD: units: positions: F7: position seq 8 of unit (0, 1001) is below its kind 12 seq 10") == 1);
 	core.onBatch(BatchOf({Pos(11, 0, 1001, 150, 140, 2)}), 40);   // the first position, 4 frames after the move's frame 20
 	EXPECT(core.posCounters().firstPosFramesMax == 4 && core.posCounters().firstPosOver2 == 1 && core.posCounters().inWalk == 1);
-	// a long draw (40 frame ids, more than kWalkQuietFrames) with the position drained before the next frame: not quiet
-	core.build(nullptr, nullptr, 50, bf, 64);
+	// a long draw (40 frame ids and 2 s, more than kWalkQuietFrames and kWalkQuietMs) with the position drained before the next
+	// frame: not quiet
+	core.build(nullptr, nullptr, 2030, bf, 64);
 	EXPECT(core.walking(0, 1001) && core.posCounters().quietEnds == 0);
-	core.build(nullptr, nullptr, 60, bf, 64 + kWalkQuietFrames + 1);   // nothing more: quiet from 64
+	// nothing more: quiet from 64. Ticket 5150: in time, each frame's step capped at kWalkQuietDtCapMs (was: one frame 31 ids
+	// later): five frames of 100 ms keep it (500 ms, not more than kWalkQuietMs), the sixth ends it
+	for(int k = 1; k <= 5; ++k)
+		core.build(nullptr, nullptr, 2030 + 100.0 * k, bf, 64 + k);
+	EXPECT(core.walking(0, 1001) && core.posCounters().quietEnds == 0);
+	core.build(nullptr, nullptr, 2030 + 600.0, bf, 70);
 	EXPECT(!core.walking(0, 1001) && core.posCounters().quietEnds == 1);
 	return true;
 }
@@ -4770,6 +4784,61 @@ bool CaseWalkTurnEdges()
 	}
 	return true;
 }
+// Ticket 5508 (CombatParams::walk_home_turned, unit-combat-server.md 18.121): a unit whose survivors walked home turned
+// keeps the turned facing after its fight (stock's [L W348]): keepTurned takes the facing of the yaw (facing 1 at 90
+// degrees, turned 120 degrees to facing 5 at 210 = -150), draws it at once (no 0685 turn) while the unit stands, and the
+// unit's next move walks from it; a turn, an arrival, a place, a create or a removal ends it; a yaw no facing has, or a
+// unit not followed, keeps nothing.
+bool CaseFightKeepsTurnedFacing()
+{
+	const double dt = 1.0 / 60.0;
+	const double deg = kTurnPi / 180.0;
+	auto drawn = [](const WalkFacings& wf) {
+		cu::UnitScene sc;
+		cu::UnitInput u;
+		u.player = 0;
+		u.id = 1001;
+		u.facing = 1;   // the record's facing (the DLL's: a fight does not change it)
+		sc.units.push_back(u);
+		wf.apply(sc);
+		return (int)sc.units[0].facing;
+	};
+	WalkFacings wf;
+	EXPECT(!wf.keepTurned(kTurnKey, (float)(-150.0 * deg)));   // not followed
+	wf.follow(TurnFrame({TurnEv(ca::EventKind::Create, 1)}, dt));
+	wf.advance(dt, kRate075);
+	EXPECT(drawn(wf) == 1);
+	EXPECT(!wf.keepTurned(kTurnKey, (float)(-120.0 * deg)));   // no facing has this yaw
+	EXPECT(drawn(wf) == 1);
+	EXPECT(wf.keepTurned(kTurnKey, (float)(-150.0 * deg + 0.01)));
+	int fc = -1;
+	EXPECT(wf.kept(kTurnKey, fc) && fc == 5 && drawn(wf) == 5);
+	wf.follow(TurnFrame({}, dt));
+	wf.advance(dt, kRate075);
+	EXPECT(wf.turnYaws().empty() && wf.turnCounters().turns == 0);   // drawn at once, no turn
+	EXPECT(wf.target(kTurnKey, fc) && fc == 5 && drawn(wf) == 5);
+	// the next move walks from the kept facing; its turn takes over
+	wf.follow(TurnFrame({TurnEv(ca::EventKind::Move, 0, 2)}, dt));
+	wf.advance(dt, kRate075);
+	EXPECT(!wf.kept(kTurnKey, fc) && wf.walking() == 1 && drawn(wf) == 5 && wf.turnYaws().empty());
+	wf.follow(TurnFrame({TurnEv(ca::EventKind::Turn, 0, 0)}, dt));
+	wf.advance(dt, kRate075);
+	EXPECT(drawn(wf) == 0);
+	wf.follow(TurnFrame({TurnEv(ca::EventKind::Arrive, 1)}, dt));
+	wf.advance(dt, kRate075);
+	EXPECT(wf.walking() == 0 && drawn(wf) == 1);
+	// kept again; a turn event ends it, and so do an arrival, a place, a create and a removal (lead-0042 #43557 (3))
+	for(ca::EventKind k : {ca::EventKind::Turn, ca::EventKind::Arrive, ca::EventKind::Place, ca::EventKind::Create,
+	                       ca::EventKind::Remove})
+	{
+		WalkFacings w2;
+		w2.follow(TurnFrame({TurnEv(ca::EventKind::Create, 1)}, dt));
+		EXPECT(w2.keepTurned(kTurnKey, (float)(30.0 * deg)) && drawn(w2) == 2);
+		w2.follow(TurnFrame({TurnEv(k, 1, 0, 1)}, dt));
+		EXPECT(!w2.kept(kTurnKey, fc) && drawn(w2) == 1);
+	}
+	return true;
+}
 
 // MergeWalkTurns: a turning unit drawn at its target facing gets the rigid turn (heading, yaw = the drawn yaw), once for
 // all three copies; an extra's heading composes; a unit drawn at another facing is left as placed; nothing turning, no
@@ -5071,10 +5140,16 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_restorework.inc" // ticket 5461 F1: a worker mid-build keeps its work over a load (restorework_*)
 #include "test_scene_units_activate.inc"    // ticket 5465 F2: the spread's activate plays before its reset (activate_*)
 #include "test_scene_units_moveend.inc"     // ticket 5165: a plain move whose arrive is dropped (the moveend_* cases)
+#include "test_scene_units_moorleave.inc"   // ticket 5502: the walk's yaw on the drawn root, an extra's heading handed over
 #include "test_scene_units_fogattack.inc"   // ticket 5129: an attack out of the fog (the fogattack_* cases)
 #include "test_scene_units_fightend.inc"    // ticket 5117: the fights' end lines, a queued fight, dead entries (fightend_*)
 #include "test_scene_units_heldembark.inc"  // ticket 5118: a unit embarked out of view and held in a fight (heldembark_*)
+#include "test_scene_units_embattack.inc"   // ticket 5463: an embarked unit walks, attacks a land unit and advances (embattack_*)
+#include "test_scene_units_walkquiet.inc"   // ticket 5150: F9's walk end in time, not drawn frames (the walkquiet_* cases)
+#include "test_scene_units_corelessquiet.inc"   // ticket 5506: the coreless walk's F9 end in time (the corelessquiet_* cases)
+#include "test_scene_units_corelessfight.inc"   // ticket 5515: the coreless walk's fight bound (the corelessfight_* cases)
 #include "test_scene_units_particles.inc"   // ticket 4790 stage 4: the particles drawn after the units (particles_after_units)
+#include "test_scene_units_smoke.inc"       // ticket 4989: a unit extra's own particles with render_particles 0 (extras_smoke)
 
 // Ticket 5256 (unit-combat-server.md 18.96, "The second record"): the logs must name a fight that ends with owner 0.
 // (1) 25 AnimFailed notes of another kind use up the per-status limit (the first 20, then every 100th), as the embarked-art
@@ -5420,10 +5495,14 @@ const Case kCases[] = {
     {"walk_turn_smooth", CaseWalkTurnSmooth, false},   // 0685 (epic 0673)
     {"walk_turn_edges", CaseWalkTurnEdges, false},
     {"walk_turn_merge", CaseWalkTurnMerge, false},
+    {"fight_keeps_turned_facing", CaseFightKeepsTurnedFacing, false},   // ticket 5508
     {"walk_curve", CaseWalkCurve, false},   // 0783 (epic 0673)
     // issue 4774 (epic 0042): the per-unit hold and the fight player (test_scene_units_fights.inc)
     {"fight_hold", CaseFightHold, false},
     {"fight_advance_dest", CaseFightAdvanceDest, false},   // ticket 0987: the advance's plot behind its combat
+    {"fight_advance_after_run_stop", CaseFightAdvanceAfterRunStop, false},   // ticket 5098: the advance's Place after the run stop
+    {"fight_advance_after_run_stop_rules", CaseFightAdvanceAfterRunStopRules, false},   // ticket 5098: off, grace, bound, others
+    {"fight_advance_after_run_stop_land", CaseFightAdvanceAfterRunStopLand, false},     // ticket 5098: a land advance, no jump
     {"fight_quick_combat", CaseFightQuickCombat, false},
     {"fight_air_cap", CaseFightAirCap, false},   // ticket 4988 (AirAnimationMaxSeconds)
     {"fight_no_player", CaseFightNoPlayer, false},
@@ -5438,6 +5517,8 @@ const Case kCases[] = {
     {"particles_instance_line", CaseParticlesInstanceLine, true},   // ticket 4790 stage 4 (W287): the TEST ONLY line per instance
     {"particles_one_shot", CaseParticlesOneShot, true},   // ticket 4790 stage 4 (W288): a 0.010 s one-shot draws
     {"particles_stop_before_tick", CaseParticlesStopBeforeTick, true},   // ticket 4790 stage 4 (W289): a stop before the first tick draws
+    {"extras_smoke", CaseExtrasSmoke, true},           // ticket 4989: an extra's smoke started, drawn and stopped (key 0)
+    {"extras_smoke_off", CaseExtrasSmokeOff, true},    // ticket 4989: no extras scene without a request; an unknown effect LOUD
     {"fightend_lines", CaseFightEndLines, false},       // ticket 5117 (1): one end line per fight, every reason
     {"fightend_queued", CaseFightEndQueued, false},     // ticket 5117 (1): a blitz's queued fight and a Reset
     {"fightend_queued_controller", CaseFightEndQueuedController, true},   // ticket 5117 (2): the queue refuses nothing
@@ -5542,6 +5623,41 @@ const Case kCases[] = {
     {"stop_pause_resume", CaseStopPauseResume, false},
     {"stop_off", CaseStopOff, false},                   // setWalkStops(false): main's rule
     {"legs_facing", CaseLegsFacing, false},   // ticket 5249 (fork #61): the drawn yaw through leg 2 (0.1b7's drift off)
+    // ticket 5150 (5139 (2c)): at 286 drawn frames a second F9's frame bound ended walks the EXE still played
+    {"walkquiet_leg_gap_fast", CaseWalkQuietLegGapFast, false},     // failing-first: the 0.164 s gap between two legs
+    {"walkquiet_pause_fast", CaseWalkQuietPauseFast, false},        // failing-first: a 0.40 s pause inside one walk
+    {"walkquiet_first_pos_fast", CaseWalkQuietFirstPosFast, false}, // guard: the first position at 0.164 s (0974: turns)
+    {"walkquiet_advance_root", CaseWalkQuietAdvanceRoot, false},    // failing-first: F9's end snapped the advance's root to W
+    {"walkquiet_ends_in_time", CaseWalkQuietEndsInTime, false},     // kWalkQuietMs at 3.5, 16 and 32 ms a frame
+    {"walkquiet_fight", CaseWalkQuietFight, false},                 // kWalkFightQuietMs: never later than main's 31 frames
+    {"walkquiet_stall", CaseWalkQuietStall, false},                 // a 2 s frame counts kWalkQuietDtCapMs
+    {"walkquiet_keeps_advance", CaseWalkQuietKeepsAdvance, false},  // F9's end keeps the root as 5151's arrival does
+    {"walkquiet_off", CaseWalkQuietOff, false},                     // setWalkQuietByTime(false): main's frame bounds
+    // ticket 5506: AnimFeed's coreless walk (5219) ends by F9 in time, as 5150's core does
+    {"corelessquiet_fast", CaseCorelessQuietFast, false},           // failing-first: 500 ms (143 closes) at 3.5 ms, not 31
+    {"corelessquiet_slow", CaseCorelessQuietSlow, false},           // failing-first: 512 ms (16 closes) at 32 ms, not 31
+    {"corelessquiet_pause_fast", CaseCorelessQuietPauseFast, false},// failing-first: a 0.40 s pause, then the arrival
+    {"corelessquiet_stall", CaseCorelessQuietStall, false},         // a 2 s close counts kWalkQuietDtCapMs
+#ifndef CORELESSQUIET_FF
+    {"corelessquiet_clock_back", CaseCorelessQuietClockBack, false},// the clock or the frame ids go back: counted again
+    {"corelessquiet_off", CaseCorelessQuietOff, false},             // setCorelessQuietByTime(false): main's frame rule
+#endif
+    // ticket 5515: a coreless walk with a combat behind it ends at 5150's fight bound (the core's fightBehindSince)
+    {"corelessfight_fast", CaseCorelessFightFast, false},           // failing-first: 100 ms (29 closes) at 3.5 ms, not 143
+    {"corelessfight_slow", CaseCorelessFightSlow, false},           // failing-first: 128 ms (4 closes) at 32 ms, not 16
+    {"corelessfight_none", CaseCorelessFightNone, false},           // no combat after the walk's kind 12: 500 ms
+    {"corelessfight_defend", CaseCorelessFightDefend, false},       // the unit defends in the combat after it: 500 ms
+#ifndef CORELESSFIGHT_FF
+    {"corelessfight_later", CaseCorelessFightLater, false},         // the combat taken with no core walk open: 100 ms
+    {"corelessfight_pause_cut", CaseCorelessFightPauseCut, false},  // the price: a 0.40 s pause cut at 100 ms
+    {"corelessfight_off", CaseCorelessFightOff, false},             // setCorelessFightQuiet(false): 5506's 500 ms
+#endif
+    // ticket 5502 (fork #60 again): a moored ship's walk out of port turns from its moored heading and follows the drawn root
+    {"moorleave_turns", CaseMoorLeaveTurns, false},   // the failing-first case (main: 31 degrees sideways)
+    {"moorleave_off", CaseMoorLeaveOff, false},       // setExtraRootTrack(false) = main's rule; the default is on
+    {"moorleave_gap", CaseMoorLeaveGap, false},       // a heading two frames old is not taken
+    {"moorleave_flight_rest", CaseMoorLeaveFlightRest, false},   // flights and roots at rest: as main
+    {"moorleave_garrison", CaseMoorLeaveGarrison, false},        // GarrisonVisible's heading handed over at the walk's start
     // ticket 5129 (fork #36): an attacker the active team does not see moves, attacks, kills and advances in one drain;
     // ticket 5138: it is drawn in its fight (the fog filter keeps a unit a running fight names; root_s rows: ticket 5137)
     {"fogattack_nopos", CaseFogAttackNoPos, true},
@@ -5550,11 +5666,27 @@ const Case kCases[] = {
     {"fogattack_seen_telepos", CaseFogAttackSeenTelePos, true},
     {"fogattack_seen_nopos", CaseFogAttackSeenNoPos, true},
     {"fogattack_off", CaseFogAttackOff, true},   // ticket 5138: fightKeepsFogged off = main's picture
+    {"fogattack_root_s", CaseFogAttackRootS, true},             // ticket 5137: an EXE root left on the fogged S
+    {"fogattack_root_s_late", CaseFogAttackRootSLate, true},    // ticket 5137: the EXE's position at M one frame late
+    {"fogattack_root_s_off", CaseFogAttackRootSOff, true},      // ticket 5137: setFightEndsTeleportHold(false) = main
+    {"teleport_fight_walk_from", CaseTeleportFightWalkFrom, false},   // ticket 5137: the core's end of the hold, on and off
     // ticket 5138 (5139's live fog3 / fog4 shapes): the walk out of the fog is drawn from its start; a fog-to-fog hop stays hidden
     {"fogwalk_out", CaseFogWalkOut, true},
     {"fogwalk_out_late", CaseFogWalkOutLate, true},
     {"fogwalk_off", CaseFogWalkOff, true},
     {"foghop_hidden", CaseFogHopHidden, true},
+    {"fogwalk_out_off5151", CaseFogWalkOutOff5151, true},   // ticket 5151: setArrivalKeepsAdvance(false) = the base's numbers
+    {"arrival_keeps_advance", CaseArrivalKeepsAdvance, false},   // ticket 5151: the core's arrival rule, on, off, no position
+    // ticket 5463 (a player report, VP 5.5.1): an embarked unit walks over the water, attacks a land unit, wins, disembarks
+    // and advances in one drain; the investigation's numbers (land figures on the water, the fight's start)
+    {"embattack_distance", CaseEmbAttackDistance, true},
+    {"embattack_dist_nopos", CaseEmbAttackDistanceNoPos, true},
+    {"embattack_adjacent", CaseEmbAttackAdjacent, true},
+    {"embattack_land", CaseEmbAttackLand, true},
+    // ticket 5470: the rows above assert stock's look (the boat walks, fights from B, swaps after the fight); the off row:
+    // setSwapWaitsBehind(false) = main's lines byte for byte
+    {"embattack_off", CaseEmbAttackOff, true},
+    {"embattack_gone", CaseEmbAttackGone, true},   // ticket 5470: the attacker removed while its swap waits
 };
 
 // ------------------------------------------------------------------------------------- issue 4460: the pre-check mode

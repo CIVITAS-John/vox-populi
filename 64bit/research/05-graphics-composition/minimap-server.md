@@ -1871,3 +1871,164 @@ shadow, unit shadow, units, units extras, unitfeed, sceneshot, the scene-bundle 
 (`compiled_by.py`; built OK in 225 s); the shell build and `shell/tests/test_minimap_copy.py` `6 passed`,
 `minimap_copy_host: OK 144 checks`; `server/tests/render/test_render_host.py` (C5_RENDER_TEST_BUILD = the phase's rtests) `174 passed in 284.68s`; `server/tests/feed/test_consumers.py` `20 passed`; `proxy/tools/test_policy_table.py
 --src <d351d20b3 copy>` `13/13 passed` (the consumer column of both models applied by `apply_consumers.py`).
+
+## 7. InGame Editor+'s "Glance at map" leaves the server's minimap unrevealed (ticket 5472, 2026-12-10)
+
+The owner's play report (2026-12-10 23:5x EST): "when using IGE, glance at map doesn't reveal the minimap". Read by
+impl-5472 (account B) 2026-12-10 23:20-23:40 EST, while the owner played: reading only, no game, no build.
+
+### 7.1 What IGE+ does [C, IGE+'s public source]
+
+Source: InGame Editor+ from its own public repository (`n-core/InGame-Editor-Plus`, GPL v3, commit cd00ebeff of
+2023-06-02), cloned read-only into `C:/c5-64bit-work/5472/ige-src/` (not committed, nothing of IGE in the repository).
+Whether this is byte-equal to the owner's installed IGE+ is not checked (the owner's MODS folder is not read, D380).
+
+- "Glance at map." is the IGE window's top-bar button `RevealMapButton` (`IGE_Window.xml` line 63, tooltip
+  `TXT_KEY_IGE_GLANCE_AT_MAP_BUTTON_HELP`: "This will let you see the whole map but won't trigger diplomatic contacts and
+  such. The fog will be restored after you close IGE."). Its click (`IGE_Window.lua` 623-627) toggles `IGE.revealMap` and
+  raises `LuaEvents.IGE_ToggleRevealMap`.
+- `IGE_Controller_Fog.lua` `Update` (38-49) then calls `HideFog` (27-35): `FOW_SetAll(0)`, `Game.UpdateFOW(true)`,
+  `UI.RequestMinimapBroadcast()`. So **Glance at map is exactly the path 0865 called IGE's "Reveal map"**
+  (`fog-of-war.md` 13.1; its `server/evidence/0865/ige_reveal.lua` is this function). Closing IGE (`IGE_Closing`,
+  `IGE_Show_Fail`) or taking another player's seat calls `RestoreFog` (9-24): `FOW_SetAll(1)`, `Plot:UpdateFog()` on every
+  plot, `Game.UpdateFOW(true)`, `UI.RequestMinimapBroadcast()` (0865's "Cover map").
+- The DLL's reveal state is not changed by either (13.1). The players panel's own "Reveal map" (`IGE_PlayersPanel.lua`
+  422, `IGE_ForceRevealMap(true, true)`) is a different path: `SetRevealed` and `ChangeVisibilityCount` on every plot,
+  then `UpdateFog`: DLL events, which the server's minimap follows already.
+- IGE's window has a minimap of its own (`BulkUI/IGE_MiniMap.lua`): a control that shows the EXE's minimap texture by
+  the handle of `MinimapTextureBroadcastEvent` (it calls `UI:RequestMinimapBroadcast()` when IGE opens). It is the same
+  texture as the main panel's, so it shows whatever the compositor copied into it.
+
+### 7.2 The owner's run [L, the owner's own VP64 log, read-only, D380]
+
+Run folder `Logs/VP64/run/20261210-231617-2920-1` (EXE build 26577625, a 140 x 88 map): `vpproxy.log`
+`options: [Renderer] ServerMinimap = 1 (from the file)` (the option's default is 0), `FixMinimapUnexplored = 1
+(default)`, `minimap route (a) ... LIVE`.
+
+| vpproxy.log / render.log | what |
+|---|---|
+| 303.229 `ui bridge: HexFOWStateChanged whole-map call 3: hex a table, fowType number 2` | the Glance (`FOW_SetAll(0)` arrives as fowType 2, visible) |
+| render.log 23:21:21.093 `fog: an EXE-side whole-map fog event (fowType 2, visible; record 3, ticket 0865)` | the server's world fog takes 0865's override: the world is revealed |
+| 304.459 / 304.573 `minimap route (a) ... box 0,0..139,87 slot 0, box gen 6` then `LIVE` | the EXE's minimap handler set its box to the whole map (6.6 of observer-switch-minimap.md, "every plot"); route (a) pulsed once and stayed LIVE: **the panel shows the server's minimap** |
+| render.log 23:24:35.894 `fog: the EXE-side whole-map fog state ends (every plot had a per-plot event after it ...)` and 500.023 `minimap fog: slot 0: 12282 cell(s) marked unexplored ...; box first 124,41 low 124,37 high 129,46` | IGE closed: RestoreFog; the world's fog and the EXE's cells are back to the DLL's state (0727's fix) |
+
+**The few revealed frames the owner saw, and what paints over them** (the owner's detail, MC #39786: "Glance at map DOES
+reveal the minimap for one or a few frames, then it is blanked out again"). Frame order [L: the log's times; C: route (a),
+4.3]: (1) the Glance's whole-map event reaches the EXE's minimap handler, which marks every cell explored and sets its box
+to the whole map; (2) the proxy's box reader sees the new box (gen 6) and route (a) sets the Minimap view bit back
+(304.459 `not live: the Minimap view bit kept, the EXE draws its own minimap`): the EXE draws its OWN minimap, revealed;
+(3) 114 ms later (304.573, about 7 frames at 60 Hz) route (a) is LIVE again: the bit is cleared and the compositor copies
+the server's newest picture of box gen 6 over the EXE's texture at the next Present: the server's picture, drawn from the
+DLL's fog bits, blanks the unexplored plots. 0727's re-marking is not involved: its only line of the run is at IGE's close
+(500.023). The same short "not live" window shows at every box change of the run (253.110 to 253.173, 63 ms).
+
+### 7.3 Root cause [C, srv_minimap.cpp and srv_fow_scene.cpp at main 1a2f1fccc; L for the owner's options]
+
+Ours, not stock's. With `ServerMinimap = 1` the minimap picture is the server's (`MinimapPass::tick`), and its plots come
+only from the DLL's table: `SrvFeed::CopyPlots` -> `MinimapFillPlots`, explored = `PlotRecord::fow` bit 0. 0865's EXE-side
+whole-map override (kinds 9 and 10 of the Lua bridge) lives only in `FowScene` (`m_over`, `m_overState`, applied in
+`readTable`), which the minimap pass never reads. So after the Glance the server's minimap keeps the DLL's fog while its
+box (the EXE's, read by the proxy) grows to the whole map: the panel zooms out to the whole map and shows the fog
+parchment over everything the player has not explored. With `ServerMinimap = 0` (the default) the panel is the EXE's own
+minimap, whose fog handler marks every cell explored on the whole-map event: as stock (0865, `fog-of-war.md` 13.1 [L]).
+The click mapping is not affected (the EXE's box, route (a)).
+
+### 7.4 The stock reference [C, observer-switch-minimap.md 6.6; L for 0865's stock arm]
+
+The EXE's minimap handler: a whole-map event with an explored state (fowType 1 or 2) clears every cell's unexplored bit
+and sets the box to the whole map; an unexplored state (fowType 0, IGE's RestoreFog `FOW_SetAll(1)`, a load's own reset)
+changes no cell and no box. A per-plot event in an explored state clears that one cell. So stock's minimap after the Glance
+shows the whole map, and after RestoreFog keeps showing it (the stock bug that 0727's fix corrects from the DLL's
+`GameplayFOWChanged(unexplored)` calls, which RestoreFog's `UpdateFog` makes for every unrevealed plot).
+
+### 7.5 Fix route proposed (PLAN to the MC, 2026-12-10; no code before its OK)
+
+The server's minimap takes the fog scene's override, explored states only:
+- `MinimapFillPlots` gains an optional override view (a per-plot "takes the override" mask and whether the override's
+  state is explored); a plot under an explored override (fowType 1 or 2) is drawn explored, every other plot as today. An
+  unexplored override (fowType 0) is not taken, as the EXE's handler ignores it; RestoreFog's plots leave the minimap by
+  the DLL's per-plot events, as today.
+- `FowScene` gets a read-only accessor of `m_over` and `m_overState` (with the table's size); `MinimapPass::tick` takes it
+  from the render host (`srv_render_host.cpp` `TakeInputs`: `h.minimap.tick(..., &h.scene.fow())`), used only when the
+  fog's table size equals the minimap's plot table. The fog is drained before the minimap in `DrainFeed`, so both see the
+  same batch.
+- No option (D255: it restores stock parity, no extra cost); no new record kind, no proxy change, no C5MM format change
+  (the override is applied before the inputs, so `minimap.c5mm` records what was drawn).
+- Tests first: a `MinimapFillPlots` unit case (no override, an explored override, an unexplored override, a plot released
+  by its per-plot event, a table of another size) that fails on main, and a render-host case that feeds a kind-9 record
+  and checks the published picture's explored count.
+- Live: stock (patch removed) against the fixed build on a VP 5.5.1 test copy with IGE+, ServerMinimap = 1 and 0, the
+  Glance, IGE closed, and 0865's Reveal / Cover map as controls.
+
+The MC accepted the plan as written (#39799, 2026-12-10 23:4x EST).
+
+### 7.6 The fix as built (ticket 5472, branch `task-5472-ige-glance-minimap`) [C code; tests 7.7]
+
+- `srv_minimap.h`: `struct MinimapFogOverride { const uint8_t* plots; uint32_t width, height; bool explored; }`;
+  `MinimapFillPlots(t, w, h, in, over = nullptr)` sets `kExplored` on a plot when its DLL fow bit 0 is set **or** the
+  override is explored, of the table's size (w x h) and holds the plot; `MinimapPass::tick(dev, ctx, hdr, fog = nullptr)`.
+- `srv_fow_scene.h`: `exeOverrideMask()` (the per-plot `m_over`) and `exeOverrideState()` (`m_overState`), read-only.
+- `srv_render_host.cpp` `TakeInputs`: while the minimap is on and the fog's override is on with a mask of the table's
+  size, the view goes to `tick` (explored = the override's state is not Unexplored). The fog drains each batch before the
+  minimap (`DrainFeed`), and `tick` runs after the drain, so the minimap's fill and the world's fog see the same records.
+- render.log: `minimap: the fog's EXE-side whole-map override (ticket 5472): taken | unexplored: not taken | of another
+  table size: not taken | none: the DLL's fog only (fog table WxH, plots WxH)` at each change, at most 40.
+- Unchanged: no option (D255: stock parity, no extra cost), no proxy or record-kind change, C5MM unchanged (the override
+  is in the plots' flags, so `minimap.c5mm` records what was drawn), the EXE's box and route (a) as before.
+- **Tests** (`server/tests/render/scenebundle/minimap_inputs_test.cpp` `TestFogOverride`, 2026-12-10, workstation, a plain
+  GAP below normal with ninja at 2 jobs while the owner played, MC #39805) [L]: RED at the failing-first stage 83efb5e34
+  (the argument not taken): `RESULT: 100 passed, 2 failed` (`the Glance: 5 of 24 explored`, `released plots: 5 explored
+  (want 22)`); the cases that must not change (no override, an unexplored override, another size, a null mask) passed
+  there too; GREEN with the fix (c73f14982 and later): `RESULT: 102 passed, 0 failed, 0 skipped` (23:55 EST; the common
+  objects, srv_render_host.cpp among them, compile with clang-cl /WX). Command: `C:/c5-64bit-work/5472/sb.sh <tree> <out> [--c5render <out>/c5render]` = runbook 1.6b's last line
+  with `CMAKE_BUILD_PARALLEL_LEVEL=2`, `C5R_GAME_DIR`, `C5R_EXE`, `C5_SCENE_LIBRARY` set, under `cmd.exe /c "start /b
+  /belownormal /wait ..."`. A `git archive` tree for the RED stage needs `exebuild/`, `proxy/`, `ipc/` and the top
+  `CMakeLists.txt` beside server, shell, render, models, options, tools, perf, deps (two failed starts without them).
+- **The builders of the changed shared sources and the render-host suite** [L, 2026-12-11 01:04-01:32 EST, plain GAP #40010,
+  MC GO #40006, branch head 6990c31f3 with main merged]: `bash server/evidence/5472/allb5472.sh` (below normal, ninja 4):
+  build_render_tests OK, `server/tests/render/test_render_host.py` **197 passed** (282 s), test_fow_build, farm fields,
+  forest, overlay scene, scene shadow, units, units extras, unitfeed and sceneshot `--smoke` all OK (`END fails: none`);
+  the fog scene cases (`server/tests/render/fow/test_fow_scene.py`, every case of test_fow_scene.exe) 3 passed (205 s).
+- **The server for the live arms** [L, 2026-12-11 00:24-00:28 EST, plain GAP #39908-#39913, MC GO #39906]: VP64Server.exe of
+  beta 8's cut fa640f42e (the owner's build: `build: repo fa640f42e` in the owner's run log) with the four files of the fix
+  applied (`git diff fa640f42e HEAD` of them holds only this ticket's change), against the shared pin 22a12e2bc (runbook 1.1):
+  `bash server/evidence/5472/buildrel5472.sh tree` then `build` (below normal, `--jobs 2`): `build_server: OK in 232 s`,
+  sha256 03bfc89cb518b637..., `C:/c5-64bit-work/5472/srv-rel/bin` (swapped into an installed 0.1b8 by `drv5472.sh swap`).
+- Limits [I]: a plot released by its own per-plot event during the Glance (a DLL event, e.g. a unit's sight) follows the
+  DLL's table again, as the world's fog does (13.5), while the EXE's own minimap would keep it explored; a scene bundle
+  whose recording starts while an override is on does not carry the override (13.5's gap), but its `minimap.c5mm` does.
+
+### 7.7 Live arms: stock, 0.1b8 and 0.1b8 with the fix (2026-12-11 01:58-02:17 EST) [L]
+
+Copy c5h-551-b (F:, VP 5.5.1 by the provision route, EXE 26577625, mods cp, vp, eui and InGame Editor+ v46 from its public
+source cd00ebeff laid into the copy's MODS only), a new Small Continents game per arm (new games are random maps, so the
+arms compare approximately, not the same view), single player, hidden through the harness; desk SLOT #40073-#40099 (MC GO
+#40014, excepted by DESK HOLD #40065). Pictures: the Visual Checks feed, issue 5472 (back-buffer dumps `bb-*`, `drv5472.sh bb`).
+
+- **IGE+ v46 does not open on VP 5.5.1** [L]: its top-bar button (and Ctrl+I) shows its own popup "IGE couldn't start":
+  `IGE_API_Data.lua:1138: attempt to call field 'Improvement_AdjacentImprovementYieldChanges' (a nil value)` from
+  `SetImprovementsData` / `IGE_TerrainPanel.lua: 48 (InitializeData)`. The public repository has no newer commit than
+  cd00ebeff (2023-06-02). The owner's copy of IGE (not read, D380) evidently opens, so it is another version. The arms
+  therefore ran IGE's own HideFog / RestoreFog code (7.1) on the main thread through the Lua channel
+  (`server/evidence/5472/ige5472.lua glance | unglance`, as 0865's `reveal_main.lua`): the same three calls the button makes.
+- **Stock (patch off)**: after HideFog the world is revealed and the EXE's minimap shows the whole map; after RestoreFog the
+  world's fog is back and the EXE's minimap still shows the whole map (7.4's stock leak).
+- **0.1b8 as released** (installer `VP64-Patch-0.1b8-for-VP5.5.1.exe`, sha256 0c155d8bd89c31c8076c..., installed over the
+  VP 5.5.1 release DLL because it refuses the copy's test DLL, exit 7; `ServerMinimap = 1` added under `[Renderer]`, the
+  installer writes no such line): after HideFog the fog draws every plot revealed (render.log `fog 1s: revealed=2772`,
+  `an EXE-side whole-map fog event (fowType 2, visible; record 2, ticket 0865)`), the world is revealed, and the
+  server-drawn minimap shows only the explored start: **the owner's bug reproduced** (feed `vc-20261211-020935-...`, fail).
+- **0.1b8 with the fixed VP64Server.exe** (03bfc89cb518b637..., 7.6, swapped in by hash): after HideFog the world is
+  revealed and the server-drawn minimap shows the whole map (feed `vc-20261211-021443-...`, pass); render.log at the same
+  millisecond as the fog's override line: `minimap: the fog's EXE-side whole-map override (ticket 5472): taken: ... (fog table
+  66x42, plots 66x42)`. After RestoreFog: `unexplored: not taken`, then `none: the DLL's fog only` when the DLL's per-plot
+  events end the override (300 ms later); the minimap shows the explored plots again, as the world's fog does. Stock's EXE
+  minimap keeps the whole map there; the server's does not copy that leak (FixMinimapUnexplored's intent, 0727).
+- Not run: the fixed server with `ServerMinimap = 0` (the server minimap is off there, the EXE draws its own, and the fix
+  touches only `MinimapPass::tick`); IGE's own window and button (it does not open on 5.5.1, above).
+- Copy restored [L]: server.exe back by hash, options back by hash, patch removed (the tree differs from the pre-install
+  tree only in Logs and cache), the copy's DLL back by hash (5b1316123998322d), IGE+ removed, config.ini and
+  GraphicsSettingsDX11.ini by hash; the arms' autosaves (ModdedSaves/single/auto) stay on the copy.
+- Camera note [L]: the 0.1b8 arm's first view after the new game sat at the map's north edge (polar ice and the off-map
+  cloud), which made the world look fogged after the Glance; `ige5472.lua look` (UI.LookAt the first unit) gives a view of
+  the revealed land. PrintWindow gave interface-less frames for two of the shots; the back-buffer dump has none of that.

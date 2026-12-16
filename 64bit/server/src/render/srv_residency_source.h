@@ -570,6 +570,36 @@ private:
 	void noteSteps(int kind);                  // after a pipeline bake: its PipelineStepTimes into the kind's sums
 	void requestPrep(bool afterDraw);          // after beforeDraw (both lanes) or idle (the ahead lane)
 	void stepsLine(double nowMs);
+	// ticket 5537 (epic 0686 C2b): where the scene's predraw mark (vppacing kStPreDraw = this beforeDraw) goes, per live
+	// drawn frame, by class (0 still, 1 moving: ResidencyView::moving). Counters and log lines only. Parts (ms): decals =
+	// pumpHeldDecals; head = the checks, the fit's gap, the held camera's drop; fwd = forwardDraw without the residency's
+	// call (the camera compare, the view's copy, takeVisibleChanged); res = Residency::beforeDraw, split by its DrawLaps
+	// (cull, rings, upres, scan, bake, copies, caches, count; resrest = res minus those: the call and its early lines);
+	// prep = requestPrep (nextBakes and the prep requests); steps = stepsLine; line = the last frame's own lines;
+	// rest = total minus every part. The "predraw split 1s:" line each second (the second's means per class and the
+	// sums since the start), a "predraw frame:" line for a frame whose predraw took >= 8 ms (at most 5 a second).
+	struct PredrawAgg
+	{
+		int64_t n = 0;
+		double total = 0, totalMax = 0, decals = 0, head = 0, fwd = 0, res = 0, prep = 0, steps = 0, line = 0;
+		double cull = 0, rings = 0, upres = 0, scan = 0, bake = 0, copies = 0, caches = 0, count = 0;
+		int64_t changed = 0, handed = 0, drawCopies = 0, bakes = 0, visible = 0;
+	};
+	struct PredrawLap
+	{
+		int64_t q0 = 0, qDecals = 0, qHead = 0, qFwd = 0, qPrep = 0, qSteps = 0;   // QPC at each part's end
+		int64_t resTicks = 0;                                                    // the residency's call (forwardDraw)
+		bool counted = false;                                                    // the residency ran a new call
+	};
+	PredrawAgg m_pdSec[2], m_pdTot[2];
+	PredrawLap m_pdLap;
+	double m_pdLineMs = -1;
+	double m_pdLineCost = 0;                   // the last frame's own lines (ms), counted into the next frame's `line`
+	int m_pdFrameLines = 0;                    // "predraw frame:" lines this second
+	void predrawNote(const ViewInfo& view);    // the frame's laps into the sums, its lines
+	void predrawLine(double nowMs);
+	static void predrawAdd(PredrawAgg& a, const PredrawAgg& f);
+	static int predrawText(char* out, size_t n, const PredrawAgg& a, bool means);   // means: per frame, else the sums
 	c5r::gamefs::GameFiles m_decalFs;       // the install with the mods' folders above it (decal names and textures)
 	bool m_decalFsOpen = false;
 	std::shared_ptr<const c5r::decal::DecalSet> m_decals;   // resolved names

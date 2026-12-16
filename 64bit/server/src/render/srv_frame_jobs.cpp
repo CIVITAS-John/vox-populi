@@ -424,6 +424,7 @@ void FrameJobs::fork(FrameJob& job, std::function<void(FrameJob&)> fn, std::init
 	job.m_jobMs = 0;
 	job.m_rangeStats = FrameJobResult();   // ticket 5250
 	job.m_runThread = 0;
+	job.m_helped = false;   // ticket 5570
 	job.m_ownerCount = 0;
 	for(FrameJobOwner* ow : owners)
 	{
@@ -586,6 +587,71 @@ void FrameJobs::workerMain(int index, unsigned mxcsr, int priority)
 
 const FrameJobResult& FrameJobs::join(FrameJob& job)
 {
+	return joinImpl(job, nullptr, 0);
+}
+
+const FrameJobResult& FrameJobs::join(FrameJob& job, std::initializer_list<FrameJob*> helpWith)
+{
+	return joinImpl(job, helpWith.begin(), helpWith.size());
+}
+
+uint32_t FrameJobs::helpQueued(FrameJob& job, FrameJob* const* helpWith, size_t helpCount, double& ms)
+{
+	// ticket 5570 (W4). One job per round: the claim is under m_mu, as a worker's (R4), so a job is run once, by a worker
+	// or here; the queue is read again each round (a worker may have claimed the next one meanwhile)
+	uint32_t ran = 0;
+	for(;;)
+	{
+		FrameJob* h = nullptr;
+		{
+			std::unique_lock<std::mutex> lk(m_mu);
+			if(job.m_state != FrameJob::kRunning)
+				break;   // queued (R4 runs it here, no wait) or done: no wait, no help
+			if(m_opt.jitter)
+			{
+				lk.unlock();
+				jitterSleep(m_forkRng);   // R8 (ticket 5570): before each help, so a worker's claim comes first now and then
+				lk.lock();
+				if(job.m_state != FrameJob::kRunning)
+					break;
+			}
+			size_t pos = 0;
+			for(size_t q = 0; q < m_queue.size() && !h; ++q)
+			{
+				FrameJob* const cand = m_queue[q];
+				if(cand == &job || cand->m_state != FrameJob::kQueued)
+					continue;
+				for(size_t k = 0; k < helpCount && !h; ++k)
+					if(helpWith[k] == cand)
+					{
+						h = cand;
+						pos = q;
+					}
+			}
+			if(!h)
+				break;   // nothing named is queued any more
+			m_queue.erase(m_queue.begin() + (ptrdiff_t)pos);   // the first named job in queue order
+			h->m_state = FrameJob::kRunning;   // claimed by this thread, under the lock (R4)
+			h->m_helped = true;
+			m_counts.helpedRuns++;
+			if(ran == 0)
+				m_counts.helpingJoins++;
+		}
+		const double h0 = NowMs();
+		const unsigned own = _mm_getcsr();
+		_mm_setcsr(h->m_mxcsr);   // R7: the job's (its fork's)
+		runFn(*h);   // owners' runner: this thread (R2); a throw is kept for the job's own join (W7)
+		_mm_setcsr(own);
+		ms += NowMs() - h0;
+		++ran;
+		std::lock_guard<std::mutex> lk(m_mu);
+		h->m_state = FrameJob::kDone;   // its own join reads it (and the job's results) under this lock
+	}
+	return ran;
+}
+
+const FrameJobResult& FrameJobs::joinImpl(FrameJob& job, FrameJob* const* helpWith, size_t helpCount)
+{
 	if(!job.m_pool)
 		return job.m_result;
 	if(job.m_pool != this)
@@ -595,7 +661,7 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 			m_counts.misuses++;
 		}
 		Loud(std::string("LOUD: frame jobs: job ") + job.m_name + " joined through another pool (ticket 0711)", g_ownerFatal.load());
-		return job.m_pool->join(job);
+		return job.m_pool->joinImpl(job, helpWith, helpCount);
 	}
 	if(GetCurrentThreadId() != job.m_forkThread)
 	{
@@ -606,6 +672,9 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 		Loud(std::string("LOUD: frame jobs: job ") + job.m_name + " joined on another thread than its fork (ticket 0711)",
 		     g_ownerFatal.load());
 	}
+	// ticket 5570 (W4): before any wait, the named jobs still queued run here (their time is not this join's wait)
+	double helpMs = 0;
+	const uint32_t helpedN = helpCount ? helpQueued(job, helpWith, helpCount, helpMs) : 0;
 	const double t0 = NowMs();
 	bool here = false;
 	double helped = 0;   // ticket 5250: this thread's time in the job's range items (not asleep)
@@ -662,7 +731,7 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 			}
 		}
 	}
-	const double waited = here ? 0.0 : (std::max)(0.0, NowMs() - t0 - helped);
+	const double waited = here || job.m_helped ? 0.0 : (std::max)(0.0, NowMs() - t0 - helped);
 	if(here)
 		runFn(job);   // the forking thread's MXCSR is this thread's
 	FrameJobResult r;
@@ -676,6 +745,9 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 	r.joinHelpMs = job.m_rangeStats.joinHelpMs;
 	r.rangeCloseMs = job.m_rangeStats.rangeCloseMs;
 	r.rangeCloseMaxMs = job.m_rangeStats.rangeCloseMaxMs;
+	r.helpedRun = job.m_helped;   // ticket 5570 (W4); m_helped was written under m_mu before the state this join read
+	r.helpedJobs = helpedN;
+	r.helpJobsMs = helpMs;
 	r.lines.swap(job.m_lines);
 	if(job.m_threw)
 	{

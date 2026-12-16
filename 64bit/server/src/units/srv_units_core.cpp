@@ -660,6 +660,8 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 	// ticket 0850: the visible flag before this batch (the last table copy, before takeTable below) of each unit this batch
 	// sends a kUnitVisibility; -1 = not known (not in that copy, no copy yet, or created or removed in this batch)
 	std::map<int64_t, int8_t> priorVisible;
+	// ticket 5470: the units that attacked in a combat taken earlier in this batch (their kind 21 is the advance's swap)
+	std::set<int64_t> attackedNow;
 	for(const SrvFeed::Event& e : b.events)
 		if(e.kind == SrvFeed::kUnitVisibility)
 			priorVisible.emplace(UnitKeyOf(e.a[0], e.a[1]), (int8_t)-1);
@@ -782,6 +784,30 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 							mark(m.player, m.id);
 					}
 			}
+			if(m_posExe && m_walkQuietByTime && !m_pos.empty())
+			{
+				// ticket 5150: the attacker's combat waits behind its open walk (5066 (a)); the EXE starts it right after the
+				// walk's last position, so F9's end of this walk is the fight's start (kWalkFightQuietMs)
+				const SrvFeed::CombatRecord& cr = b.combats[(size_t)e.a[2]];
+				if(cr.attackerOwner >= 0 && cr.attackerUnit >= 0)
+				{
+					auto ps = m_pos.find(UnitKeyOf(cr.attackerOwner, cr.attackerUnit));
+					if(ps != m_pos.end() && ps->second.walking)
+						ps->second.fightBehind = true;
+				}
+			}
+			if(m_posExe && !m_pos.empty())
+			{
+				// ticket 5515: the same attacker kept as the record's seq, walking or not (fightBehindSince): a walk the feed
+				// opened after the core's walk had ended (5219's coreless walk) reads it for 5150's kWalkFightQuietMs
+				const SrvFeed::CombatRecord& cr = b.combats[(size_t)e.a[2]];
+				if(cr.attackerOwner >= 0 && cr.attackerUnit >= 0)
+				{
+					auto ps = m_pos.find(UnitKeyOf(cr.attackerOwner, cr.attackerUnit));
+					if(ps != m_pos.end())
+						ps->second.fightBehindSeq = e.seq;
+				}
+			}
 			if(m_posExe && m_holdVisuals && !m_pos.empty())
 			{
 				// ticket 0973: a unit this combat names gets its queued visual events now, and its later ones pass during this
@@ -812,8 +838,37 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 					}
 				eraseGone();
 			}
+			if(m_posExe && m_fightEndsHold && !m_pos.empty())
+			{
+				// ticket 5137: a unit this combat names that a teleport holds is at its newest teleport's plot now (the EXE
+				// dispatched the teleports before the combat), before the fight's hold freezes the view at this drain's close
+				const SrvFeed::CombatRecord& cr = b.combats[(size_t)e.a[2]];
+				auto ends = [&](int32_t owner, int32_t id) {
+					if(owner < 0 || id < 0)
+						return;
+					const int64_t k = UnitKeyOf(owner, id);
+					auto ps = m_pos.find(k);
+					if(ps != m_pos.end())
+						fightEndsHold(k, ps->second);
+				};
+				ends(cr.attackerOwner, cr.attackerUnit);
+				ends(cr.defenderOwner, cr.defenderUnit);
+				if(cr.nMembers && (size_t)cr.firstMember + cr.nMembers <= b.combatMembers.size())
+					for(uint32_t i = 0; i < cr.nMembers; ++i)
+					{
+						const SrvFeed::CombatMember& m = b.combatMembers[(size_t)cr.firstMember + i];
+						if(!(m.flags & 1))   // not INFO_FLAG_IS_CITY
+							ends(m.player, m.id);
+					}
+				eraseGone();   // a removal given from the queue (endHold gives it)
+			}
 			m_alloc->NoteCombat(e, tMs / 1000.0, combatNoteOf(b.combats[(size_t)e.a[2]]));
 			m_c.combatNotes++;
+			{
+				const SrvFeed::CombatRecord& cr = b.combats[(size_t)e.a[2]];
+				if(cr.attackerUnit >= 0 && cr.attackerCity < 0)
+					attackedNow.insert(UnitKeyOf(cr.attackerOwner, cr.attackerUnit));   // ticket 5470
+			}
 			if(m_anim) m_anim->take(e, b);   // issue 4774: the fight clock's input, in the DLL's order
 			continue;
 		}
@@ -848,11 +903,16 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 			// 12.7.3 S3): handed on as a creation of a held key, which the controller applies as remove + create
 			// (srv_units_anim.cpp), so the unit binds its new art (the embarked row, or the land row again) through
 			// inputOf; its figures restart in the default state, as the controller's own embark event does.
+			// ticket 5470: the kind 21 of a unit that attacked earlier in this batch (the winner's advance off a boat) is
+			// handed on as the attacker's swap, which waits behind its walk and its fight (AnimFeed::setSwapWaitsBehind)
 			if(e.kind == SrvFeed::kUnitEmbark && m_anim->holds(e.a[0], e.a[1]))
 			{
 				SrvFeed::Event c = e;
 				c.kind = SrvFeed::kUnitCreated;
-				m_anim->take(c, b);
+				if(attackedNow.count(UnitKeyOf(e.a[0], e.a[1])))
+					m_anim->takeSwap(c, b);
+				else
+					m_anim->take(c, b);
 			}
 			else
 				m_anim->take(e, b);   // issue 4456: the controller's timeline (unit-controller.md 3)
@@ -997,6 +1057,26 @@ bool UnitsCore::rootOf(int32_t owner, int32_t id, float& x, float& y, float& z) 
 	return true;
 }
 
+// Ticket 5502 (header): the notes of the last buildList
+bool UnitsCore::trackRootOf(int32_t owner, int32_t id, float& x, float& y) const
+{
+	auto it = m_trackRoots.find(UnitKeyOf(owner, id));
+	if(it == m_trackRoots.end())
+		return false;
+	x = it->second.x;
+	y = it->second.y;
+	return true;
+}
+
+bool UnitsCore::extraYawOf(int32_t owner, int32_t id, float& yaw) const
+{
+	auto it = m_extraYaws.find(UnitKeyOf(owner, id));
+	if(it == m_extraYaws.end())
+		return false;
+	yaw = it->second;
+	return true;
+}
+
 bool UnitsCore::walking(int32_t owner, int32_t id) const
 {
 	auto it = m_pos.find(UnitKeyOf(owner, id));
@@ -1065,6 +1145,8 @@ void UnitsCore::endWalk(int64_t key, PosState& s, const char* why, uint32_t seq,
 	s.legGap = false;
 	s.legFought = false;
 	s.legMoved = false;     // ticket 5237
+	s.moveAfterFight = false;   // ticket 5151
+	s.fightBehind = false;      // ticket 5150
 	s.still = 0;
 	s.stood = false;
 	s.stoodFrame = -1;
@@ -1240,6 +1322,7 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 	}
 	const int64_t key = UnitKeyOf(owner, id);
 	PosState& s = m_pos[key];
+	s.fightPlot = -1;   // ticket 5137: the EXE has placed its unit (a root, or an arrival at its plot)
 	if(arrival)
 	{
 		if(embarkArrival(key, s, e.seq))
@@ -1249,6 +1332,7 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 		}
 		m_pc.arrivals++;
 		s.exeArrivals++;   // ticket 5219 (before endWalk: a walk's own arrival is not counted after its end)
+		const bool hadRoot = s.have;   // ticket 5151: the newest root before the hold's end below clears it
 		if(s.held)
 			endHold(key, s, m_pc.teleByArrival, false, &m_pc.visByArrival);   // ticket 0971 (0973: with its queue)
 		else if(!s.queue.empty())
@@ -1263,6 +1347,34 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 			return;
 		}
 		s.have = false;   // the arrival snaps the unit to its plot centre
+		if(m_arrivalKeepsAdvance && s.walking && s.moveAfterFight)
+		{
+			// ticket 5151: the walk's advance waits behind its fight (the EXE plays it after the fight): the unit stands where
+			// this walk arrived, not on the record's plot (the advance's end), and its fight starts there
+			if(!(x == 0.0f && y == 0.0f))
+			{
+				s.have = true;
+				s.x = x;
+				s.y = y;
+				s.z = z;
+			}
+			else if(hadRoot)
+				s.have = true;   // the bridge's arrival with no known position: the newest root (s.x, s.y, s.z kept)
+			if(s.have)
+			{
+				m_pc.arrivalsKeptForAdvance++;
+				posLine(false, "the arrival seq %u of unit (%d, %d) ends a walk whose advance waits behind its fight: the root kept at "
+				        "(%.1f, %.1f), not snapped to the record's plot %d (ticket 5151; %llu so far)", e.seq, owner, id, s.x, s.y, r.plot,
+				        (unsigned long long)m_pc.arrivalsKeptForAdvance);
+			}
+			else
+			{
+				m_pc.arrivalsSnappedNoPos++;
+				posLine(false, "the arrival seq %u of unit (%d, %d) ends a walk whose advance waits behind its fight, with no position "
+				        "and no root: snapped to the record's plot %d as before (ticket 5151; %llu so far)", e.seq, owner, id, r.plot,
+				        (unsigned long long)m_pc.arrivalsSnappedNoPos);
+			}
+		}
 		if(s.walking)
 		{
 			m_pc.arrived++;
@@ -1341,6 +1453,7 @@ void UnitsCore::endHold(int64_t key, PosState& s, uint64_t& by, bool keepRoot, u
 {
 	s.held = false;
 	s.heldPlot = -1;
+	s.telePlot = -1;   // ticket 5137
 	if(!keepRoot)
 		s.have = false;
 	by++;
@@ -1349,6 +1462,23 @@ void UnitsCore::endHold(int64_t key, PosState& s, uint64_t& by, bool keepRoot, u
 		giveVisuals(key, s, *visBy, false);
 	if(s.queue.empty())
 		s.owedFront = 0;
+}
+
+// Ticket 5137: a combat named the unit s while a teleport holds it. The EXE has dispatched the teleports before the combat
+// (queue B's order), so the hold ends with the unit at its newest teleport's plot and no root (the header's rule); a walk it
+// opens after this starts there, and so does a walk opened while held that has had no position yet.
+void UnitsCore::fightEndsHold(int64_t key, PosState& s)
+{
+	if(!s.held)
+		return;
+	const int32_t plot = s.telePlot;
+	endHold(key, s, m_pc.teleByFight, false, &m_pc.visByFight);
+	if(plot < 0 || !m_width || (uint32_t)plot >= m_width * m_height)
+		return;   // a NULL plot: the unit at its record's plot, as an end of the hold before 5137
+	if(s.walking && !s.walkHasPos)
+		s.fromPlot = plot;
+	else if(!s.walking)
+		s.fightPlot = plot;
 }
 
 bool UnitsCore::frozen(int32_t owner, int32_t id) const { return m_frozen.count(UnitKeyOf(owner, id)) != 0; }
@@ -1847,18 +1977,20 @@ void UnitsCore::noteTurn(int32_t turn)
 	if(!m_log)
 		return;
 	const uint64_t sum = p.teleHolds + p.teleRenewed + p.teleNotHeld + p.teleByPos + p.teleByArrival + p.teleByTurn + p.teleByHide +
-	                     p.teleByEmbark + p.teleByQuiet + p.teleByGone + p.teleByOther;
+	                     p.teleByEmbark + p.teleByQuiet + p.teleByGone + p.teleByOther + p.teleByFight;
 	if(sum != m_holdLineAt)
 	{
 		m_holdLineAt = sum;
 		char line[600];
 		snprintf(line, sizeof(line),
 		         "units: positions: teleport holds at turn %d: held=%llu renewed=%llu not_held=%llu | ended by position=%llu arrival=%llu "
-		         "bound=%llu hide=%llu embark=%llu quiet=%llu gone=%llu other=%llu | open=%zu held_frames=%llu (ticket 0971)",
+		         "bound=%llu hide=%llu embark=%llu quiet=%llu gone=%llu other=%llu | open=%zu held_frames=%llu (ticket 0971) "
+		         "fight=%llu (ticket 5137)",
 		         turn, (unsigned long long)p.teleHolds, (unsigned long long)p.teleRenewed, (unsigned long long)p.teleNotHeld,
 		         (unsigned long long)p.teleByPos, (unsigned long long)p.teleByArrival, (unsigned long long)p.teleByTurn,
 		         (unsigned long long)p.teleByHide, (unsigned long long)p.teleByEmbark, (unsigned long long)p.teleByQuiet,
-		         (unsigned long long)p.teleByGone, (unsigned long long)p.teleByOther, open, (unsigned long long)p.teleFrames);
+		         (unsigned long long)p.teleByGone, (unsigned long long)p.teleByOther, open, (unsigned long long)p.teleFrames,
+		         (unsigned long long)p.teleByFight);
 		m_log(line);
 	}
 	const uint64_t vsum = p.visQueued + p.visGiven + p.visDropped;
@@ -1922,7 +2054,13 @@ void UnitsCore::posEvent(const SrvFeed::Event& e, const std::map<int64_t, int32_
 			auto op = oldPlots.find(key);
 			// ticket 0971: a unit held by a teleport left the plot of its hold, not the table's plot before this batch
 			s.fromPlot = s.held && !s.have && s.heldPlot >= 0 ? s.heldPlot : op != oldPlots.end() ? op->second : -1;
+			// ticket 5137: a combat ended its teleport hold at the teleport's plot: the walk starts there (the advance)
+			if(!s.held && !s.have && s.fightPlot >= 0)
+				s.fromPlot = s.fightPlot;
+			s.fightPlot = -1;
 			s.posFrame = s.moveFrame = m_frameId;   // the quiet rule counts from the kind 12 until the first position
+			s.quietMs = 0;            // ticket 5150
+			s.fightBehind = false;    // ticket 5150
 			s.fresh = true;
 			s.legs = 1;   // ticket 5225
 			s.legGap = false;
@@ -1936,6 +2074,8 @@ void UnitsCore::posEvent(const SrvFeed::Event& e, const std::map<int64_t, int32_
 		{
 			if(!s.legFought)
 				s.legs++;   // ticket 5225: one more EXE walk of this walk, with its own arrival record (not after a fight)
+			else
+				s.moveAfterFight = true;   // ticket 5151: the advance after the fight: the EXE plays it after the fight
 			if(s.ledger >= 0 && (size_t)s.ledger < m_ledger.size())
 				m_ledger[(size_t)s.ledger].moves++;
 		}
@@ -1955,6 +2095,7 @@ void UnitsCore::posEvent(const SrvFeed::Event& e, const std::map<int64_t, int32_
 		}
 		closeLedger(s, "next", e.seq);
 		openLedger(key, s, e.kind, e.seq);
+		s.fightPlot = -1;   // ticket 5137: placed again
 		// ticket 0971 (pan-coherence.md 7.4 F-A): the EXE moves its unit, and the flag with it, only when it dispatches
 		// this record (under AiSkipVisualDrain at the AI phase's end): the figure stays at its newest position, or at the
 		// plot it left, until the EXE posts one. Not held (the unit at its plot at once, as before): a unit the table holds
@@ -2003,6 +2144,7 @@ void UnitsCore::posEvent(const SrvFeed::Event& e, const std::map<int64_t, int32_
 		s.held = true;
 		s.heldPlot = left;
 		s.heldTurn = turn;
+		s.telePlot = e.kind == SrvFeed::kUnitTeleported ? e.a[2] : e.a[3];   // ticket 5137: the newest held teleport's plot
 		break;
 	}
 	case SrvFeed::kUnitEmbark:
@@ -2281,13 +2423,13 @@ bool UnitsCore::inputOf(const SrvFeed::UnitRecord& u, cu::UnitInput& ui) const
 void UnitsCore::build(const CullCamera* cam, const c5r::heightfield::HeightGrid* grid, double tMs, BuiltFrame& out, int64_t frameId)
 {
 	if(!m_frameNoted)
-		noteFrame(frameId);   // issue 4755
+		noteFrame(frameId, tMs);   // issue 4755 (ticket 5150: with the frame's clock)
 	m_frameNoted = false;
 	noteGeometry(cam, grid);   // ticket 5171: the plot centres of walk embarks
 	buildList(cam, grid, tMs, out);
 }
 
-void UnitsCore::noteFrame(int64_t frameId)
+void UnitsCore::noteFrame(int64_t frameId, double tMs)
 {
 	// issue 4755: the frame's id (the stamp of what the next batches take) and F9's rule on the open walks
 	if(frameId < 0)
@@ -2295,6 +2437,22 @@ void UnitsCore::noteFrame(int64_t frameId)
 	m_frameId = frameId;
 	m_haveFrame = true;
 	m_frameNoted = true;
+	// ticket 5150: this frame's step for F9's clock in time, capped (a stall counts as one capped step); a clock that goes
+	// back restarts every count (as frame ids that go back do)
+	double stepMs = 0;
+	bool clockBack = false;
+	if(m_walkQuietByTime)
+	{
+		if(m_haveNoteMs)
+		{
+			if(tMs < m_noteMs)
+				clockBack = true;
+			else
+				stepMs = (std::min)(tMs - m_noteMs, kWalkQuietDtCapMs);
+		}
+		m_noteMs = tMs;
+		m_haveNoteMs = true;
+	}
 	if(m_posExe)
 		for(auto& kv : m_pos)
 		{
@@ -2302,15 +2460,41 @@ void UnitsCore::noteFrame(int64_t frameId)
 			if(s.fresh)
 			{
 				s.posFrame = frameId;   // taken since the last noted frame: drawn first in this one
+				s.quietMs = 0;          // ticket 5150
 				s.fresh = false;
 			}
+			else
+				s.quietMs += stepMs;    // ticket 5150
 			if(!s.walking)
 				continue;
-			if(frameId < s.posFrame)
+			if(frameId < s.posFrame || clockBack)
+			{
 				s.posFrame = frameId;   // the frame ids went back (a new composite): count again from here
+				s.quietMs = 0;          // ticket 5150: the clock too
+			}
 			if(!s.walkHasPos && s.moveTurn >= 0)
 				continue;   // ticket 0974: before the first position the bound counts game turns (noteTurn), never frames
-			const int64_t quiet = frameId - s.posFrame, bound = s.walkHasPos ? kWalkQuietFrames : kWalkStartQuietFrames;
+			const int64_t quiet = frameId - s.posFrame;
+			if(m_walkQuietByTime)
+			{
+				// ticket 5150: the bounds in time; a walk whose attacker's combat waits behind it, with no leg left before the
+				// fight, ends kWalkFightQuietMs after its last position (the EXE's RunCombatSim follows it at once)
+				const bool fight = s.walkHasPos && s.fightBehind && s.legs <= 1;
+				const double bound = !s.walkHasPos ? kWalkStartQuietMs : fight ? kWalkFightQuietMs : kWalkQuietMs;
+				if(s.quietMs <= bound)
+					continue;
+				m_pc.quietEnds++;
+				if(fight)
+					m_pc.quietByFight++;
+				posLine(false, "F9: the walk of unit (%d, %d) (kind 12 seq %u) ended by the rule: %s for %.1f ms (%lld drawn frames%s) at frame "
+				        "%lld: arrive, the unit at its plot (%llu so far)",
+				        (int32_t)(kv.first >> 32), (int32_t)(uint32_t)kv.first, s.moveSeq, s.walkHasPos ? "no position" : "no first position",
+				        s.quietMs, (long long)quiet, fight ? ", its combat waits behind it" : "", (long long)frameId,
+				        (unsigned long long)m_pc.quietEnds);
+				quietEnd(kv.first, s);
+				continue;
+			}
+			const int64_t bound = s.walkHasPos ? kWalkQuietFrames : kWalkStartQuietFrames;
 			if(quiet <= bound)
 				continue;
 			m_pc.quietEnds++;
@@ -2325,7 +2509,18 @@ void UnitsCore::noteFrame(int64_t frameId)
 
 void UnitsCore::quietEnd(int64_t key, PosState& s)
 {
-	s.have = false;
+	// ticket 5150: a walk whose advance waits behind its fight (5151's moveAfterFight) keeps its newest root at F9's end as
+	// at its arrival (5151): stock posts no arrival before RunCombatSim, so F9 is what ends this walk, and the record's
+	// plot is already the advance's end
+	const bool keep = m_walkQuietByTime && m_arrivalKeepsAdvance && s.walking && s.walkHasPos && s.moveAfterFight && s.have && !s.held;
+	if(keep)
+	{
+		m_pc.quietKeptForAdvance++;
+		posLine(false, "F9's end of the walk of unit (%d, %d) (kind 12 seq %u) whose advance waits behind its fight: the root kept at "
+		        "(%.1f, %.1f), not snapped to the record's plot (ticket 5150; %llu so far)", (int32_t)(key >> 32), (int32_t)(uint32_t)key,
+		        s.moveSeq, s.x, s.y, (unsigned long long)m_pc.quietKeptForAdvance);
+	}
+	s.have = keep;
 	if(s.held)
 		endHold(key, s, m_pc.teleByQuiet, false, &m_pc.visByQuiet);   // ticket 0971: the walk's end puts the unit at its plot
 	else if(!s.queue.empty())
@@ -2346,6 +2541,9 @@ void UnitsCore::buildList(const CullCamera* cam, const c5r::heightfield::HeightG
 	out.listed = out.culled = out.notDrawn = 0;
 	out.fading = false;
 	out.xforms.clear();
+	out.smoke.clear();   // ticket 4989
+	m_trackRoots.clear();   // ticket 5502: this frame's notes only
+	m_extraYaws.clear();
 	m_c.frames++;
 	std::set<int32_t> used[3];
 	const bool cull = cam && cam->valid && grid;
@@ -2415,7 +2613,12 @@ void UnitsCore::buildList(const CullCamera* cam, const c5r::heightfield::HeightG
 		    fadeState(fi == m_fades.end() ? none : fi->second, (u.flags & cu::kFlagVisible) != 0, tMs, from, to, p, running);
 		UnitOverride ov;
 		if(xOn && (ghost || !extraOverride(u, key, stockListed, ov)))
+		{
+			// ticket 4989: a fight-held unit keeps its smoke (it moves none of the fight's figures); nothing else of the override
+			const bool heldSmoke = !ghost && ov.smoke && m_fightHeld.count(key) != 0;
 			ov = UnitOverride();   // ticket 0973: a ghost gets no extra (the extras read the table, which no longer holds it)
+			ov.smoke = heldSmoke;
+		}
 		// ticket 5196 (hunk H3): the flight level of every table unit, before the cull, to the controller's feed, which gives
 		// a move (1400) or an arrive (1000) on a change at this frame's close; held in a fight: forgotten, no event. With no
 		// extra in effect only while a unit still flies (the module dropped: each one lands)
@@ -2510,6 +2713,19 @@ void UnitsCore::buildList(const CullCamera* cam, const c5r::heightfield::HeightG
 		}
 		// issue 4981: the extras' root, after the scene's own (the hook's input); epic 0042's per-figure combat offsets (4776)
 		// come after the hook, in the unit's own frame (extras-units.md 4981.1)
+		if(m_extraRootTrack && xOn)
+		{
+			// ticket 5502: the root an extra draws a walking unit at, without a heading of its own, while the scene has the
+			// EXE's root (the walk's tangent follows it); and an extra's heading (the walk's drawn yaw starts there after it)
+			if(ov.root && !ov.heading && hasRoot && rh == kRootFree && m_posExe)
+			{
+				TrackRoot& t = m_trackRoots[key];
+				t.x = ov.rootX;
+				t.y = ov.rootY;
+			}
+			if(ov.heading)
+				m_extraYaws[key] = ov.yaw;
+		}
 		if(ov.root)
 		{
 			hasRoot = true;
@@ -2583,6 +2799,8 @@ void UnitsCore::buildList(const CullCamera* cam, const c5r::heightfield::HeightG
 				x.scale = ov.scale;
 				x.lift = ov.lift;   // issue 4986 (H2)
 			}
+			if(ov.smoke)   // ticket 4989: the host trails the extras' particle effect at this unit's drawn figure
+				out.smoke.push_back(key);
 		}
 	}
 	for(int c = 0; c < 3; ++c)

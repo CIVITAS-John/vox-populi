@@ -4,7 +4,7 @@ and the core stepped live against the controller; unit-combat-server.md 18.29.3)
 
     python -I server/tests/effects/run_type2_scenes.py --exe TRIGGER_SCENE.EXE --game INSTALL --db DB --work DIR
         [--seeds 1,2,3] [--cases kn_kill,...] [--expect-fail] [--exe-base BASE_TRIGGER_SCENE.EXE [--no-victory-word]]
-        [--table] [--csv OUT.csv]
+        [--table] [--csv OUT.csv] [--formation-seed-0]   (5520: seed 0 for every unit, the lines before 5520)
 
 The knob: CombatParams::type2_phase2 (trigger_scene --type2-phase2 / --no-type2-phase2; off by default until the MC's
 word). Stock (W91's sampler of these cases, 18.29.3 [L]): phase 2 lasts 0.665 s and the charge starts 0.699 s after the
@@ -18,6 +18,10 @@ Great War Infantry on a Machine Gun).
   Default arm (--type2-phase2): a type 2 case passes when trigger_scene exits 0, its attFirstMove lies within
   [P2 - 0.04, P2 + 0.10] s (P2 = 0.665, one 1/30 s step of slack below) and every defender with Walk took the stance
   (defStances > 0); a control passes when its `trigger_scene:` line and triggers.log equal the --no-type2-phase2 run's.
+  5186 (unit-combat-server.md 18.108): phase 2 lasts the DEFENDER's turn (CombatParams::type2_phase2_turn), and P2 is
+  the 120-degree case W91's fights had, so the default arm's 'on' run of a type 2 case stands the defender two facings
+  off (--defender-turn 2); with trigger_scene's own default (the defender facing) the charge comes at about 0.1 s, as
+  stock's. The off and control runs keep their geometry.
   --expect-fail: the cases run with --no-type2-phase2 (the rule before 5067) and the arm passes when EVERY type 2 case
   breaks its expectation (the controls are left out).
   --exe-base BASE: also runs BASE with no knob flag and requires the --no-type2-phase2 run's `trigger_scene:` line and
@@ -80,6 +84,10 @@ ON, OFF = ['--type2-phase2'], ['--no-type2-phase2']
 STEP_ON, STEP_OFF = ['--type2-phase2', '--defender-step'], ['--type2-phase2', '--no-defender-step']   # 5061
 ATT_ON, ATT_OFF = ['--type2-phase2', '--attacker-step'], ['--type2-phase2', '--no-attacker-step']      # 5068
 MW_ON, MW_OFF = ['--type2-phase2'], ['--type2-phase2', '--no-rush-defender-makes-way']                 # 5073
+# 5520 (unit-combat-server.md 18.118): the formation seeds of the w208u stock record of each case with one (attacker,
+# defender; render/evidence/0042/5520/fitdef-stock.txt), laid unless --formation-seed-0 (the lines before 5520: seed 0,
+# a trigger_scene without the formation-seed options)
+FORM_SEEDS = {'wh_knight': (38, 39), 'wh_knight_pike': (40, 41), 'kn_kill': (42, 43), 'kn_kill_b': (44, 45)}
 
 
 def run(exe, a, label, seed, arm, flags):
@@ -88,6 +96,9 @@ def run(exe, a, label, seed, arm, flags):
     out.mkdir(parents=True, exist_ok=True)
     cmd = [exe, '--game', a.game, '--db', a.db, '--out', str(out), '--attacker', att, '--defender', dfn,
            '--seed', seed] + extra + flags
+    if label in FORM_SEEDS and not a.formation_seed_0:   # 5520
+        cmd += ['--attacker-formation-seed', str(FORM_SEEDS[label][0]),
+                '--defender-formation-seed', str(FORM_SEEDS[label][1])]
     if a.no_5061 and pathlib.Path(exe) == pathlib.Path(a.exe) and '--defender-step' not in flags:   # 5061: EXE only
         cmd.append('--no-defender-step')
     if a.no_5068 and pathlib.Path(exe) == pathlib.Path(a.exe) and '--attacker-step' not in flags:   # 5068: EXE only
@@ -328,6 +339,9 @@ def main():
     ap.add_argument('--no-victory-word', action='store_true',
                     help='5059 off on EXE only (CombatParams::victory_needs_word, on by default since 5059 W100): '
                          'with --exe-base, the identity against a base built before 5059')
+    ap.add_argument('--formation-seed-0', action='store_true',
+                    help='5520: lay every case with formation seed 0 (the lines before 5520) instead of its stock '
+                         "record's seeds (FORM_SEEDS)")
     a = ap.parse_args()
     labels = [c for c in a.cases.split(',') if c]
     bad = [c for c in labels if c not in CASES]
@@ -359,7 +373,8 @@ def main():
         group = CASES[label][0]
         for seed in seeds:
             off = run(a.exe, a, label, seed, 'off', OFF + nv)
-            on = None if a.expect_fail else run(a.exe, a, label, seed, 'on', ON + nv)
+            p2geo = ['--defender-turn', '2'] if group != 'control' else []   # 5186: W91's 120-degree geometry
+            on = None if a.expect_fail else run(a.exe, a, label, seed, 'on', ON + nv + p2geo)
             checks = []
             if a.expect_fail:
                 if group != 'control':

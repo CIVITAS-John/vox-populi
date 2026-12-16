@@ -72,7 +72,7 @@ def table_rows(path):
     out = {}
     for ln in Path(path).read_text(encoding='utf-8').splitlines():
         if ln and not ln.startswith('#'):
-            h, size, rel, major, link = ln.split('\t')
+            h, size, rel, major, link = ln.split('\t')[:5]   # ticket 5493: a sixth column, modinfo
             out[h] = (int(size), rel, int(major), link)
     return out
 
@@ -156,9 +156,15 @@ class VersionCheck551Tests(unittest.TestCase):
         upstream) ADDS VPUI/FrontEnd/LoadMenu.lua, the K52 fix; its .luacheckrc change is a `left` row."""
         vf = self.rec['vp_fixes']
         self.assertEqual(vf['release'], V551)
-        self.assertEqual(vf['prs'], [13827])
+        # ticket 5535: + #13840 and #13841 (JohnsterID); ticket 5575: + #13759 (vaderkos) at its head f30d8c82e
+        self.assertEqual(vf['prs'], [13759, 13827, 13840, 13841])
         self.assertEqual([(f['mod'], f['path'], f.get('own')) for f in vf['files']],
-                         [('VPUI', 'FrontEnd/LoadMenu.lua', None),                                   # ticket 5381
+                         [('(1) Community Patch', 'Core Files/Overrides/Includes/MapmakerUtilities.lua', None),   # 5575
+                          ('(2) Vox Populi', 'Core Files/Overrides/AssignStartingPlots.lua', None),
+                          ('VPUI', 'FrontEnd/LoadMenu.lua', None),                                   # ticket 5381
+                          ('(2) Vox Populi', 'LUA/LoadScreen.xml', None),                            # ticket 5535
+                          ('(2) Vox Populi', 'Core Files/Overrides/MilitaryOverview.lua', None),
+                          ('(4a) Squads for VP', 'UI/Squads.lua', None),
                           ('(3a) VP - EUI Compatibility Files', 'LUA/UnitPanel.lua', 'unitpanel-sort+unitpanel-actions'),
                           ('UI_bc1', 'GameSetup/PopulateUniques.lua', 'eui-traits-query'),
                           ('(1) Community Patch', 'Core Files/Overrides/TechPanel.lua', 'techpanel-hidden'),   # 5415
@@ -167,11 +173,10 @@ class VersionCheck551Tests(unittest.TestCase):
                           ('UI_bc1', 'Options/OptionsMenu.lua', 'highlight-bonuses-options'),
                           ('VPUI Text', 'VPUI_tips_en_us.xml', 'highlight-bonuses-text')])
         left ={(f['mod'], f['path']): f['why'] for f in vf['left']}
-        self.assertEqual(sorted(left), [('(1) Community Patch', 'Core Files/Overrides/Includes/MapmakerUtilities.lua'),
-                                        ('(2) Vox Populi', 'Core Files/Overrides/AssignStartingPlots.lua'),
-                                        ('-', '.luacheckrc')])
-        self.assertIn('#13759', left[('(2) Vox Populi', 'Core Files/Overrides/AssignStartingPlots.lua')])
-        self.assertIn('#13759', left[('(1) Community Patch', 'Core Files/Overrides/Includes/MapmakerUtilities.lua')])
+        # ticket 5575: the two map-generation files are #13759's rows (were its DROPPED `left` rows)
+        self.assertEqual(sorted(left), [('-', '.luacheckrc')])
+        asp = [f for f in vf['files'] if f['path'] == 'Core Files/Overrides/AssignStartingPlots.lua']
+        self.assertEqual([f['commit'] for f in asp], ['f30d8c82e1ce555f812c56b09b47f609636e3e6b'])
         self.assertTrue(self.rec['vp_own_fixes'])
         for f in vf['files']:
             staged = self.exe.parent / 'payload' / 'vpfix' / f['mod'] / Path(f['path'])
@@ -184,8 +189,25 @@ class VersionCheck551Tests(unittest.TestCase):
         self.assertIn('the research panel refreshed when it is shown, not while it is hidden', inc)   # ticket 5415
         # ticket 5476: a text file among them: 'files', not 'Lua files', in the page and the notice
         self.assertIn('the tooltip of Highlight Building Bonuses without its crash warning', inc)
-        self.assertIn('up to 7 files of Vox Populi 5.5.1', inc)
+        self.assertIn('up to 12 files of Vox Populi 5.5.1', inc)   # ticket 5535: 7 + 3; ticket 5575: + 2
+        self.assertIn('slow map generation', inc)   # ticket 5575: #13759's words in the box
+        # ticket 5535: the two fixes named in the box's words, their author in the notice, 'files' (one is .xml)
+        self.assertIn("the Military Overview''s and the Squads list''s missing units", inc)
+        self.assertIn("the load screen''s unreadable progress text without EUI", inc)
         notice = (self.exe.parent / 'notice.txt').read_text(encoding='utf-8')
+        self.assertIn('the following 6 files of Vox', notice.replace('\r\n', ' ').replace('\n', ' '))   # 5575: 4 + 2
+        # ticket 5575: #13759's author; its MapmakerUtilities.lua as 5.5.1's file with the commits' changes merged in,
+        # its AssignStartingPlots.lua upstream's file at the head
+        flat = notice.replace('\r\n', ' ').replace('\n', ' ')
+        self.assertIn('(pull request #13759 by vaderkos)', notice)
+        self.assertIn("(1) Community Patch\\Core Files\\Overrides\\Includes\\MapmakerUtilities.lua: Vox Populi 5.5.1's "
+                      "file with the changes of upstream commits 2711df8175747a9a4f2f89fd81989f4d4d47b3bf", flat)
+        self.assertIn('(2) Vox Populi\\Core Files\\Overrides\\AssignStartingPlots.lua: upstream commit '
+                      'f30d8c82e1ce555f812c56b09b47f609636e3e6b', flat)
+        self.assertIn('(2) Vox Populi\\LUA\\LoadScreen.xml: upstream commit cbf5f4f7556d4eafc95bc44666e14bca0d7e5bd8 '
+                      '(pull request #13841 by JohnsterID)', notice)
+        self.assertIn('(4a) Squads for VP\\UI\\Squads.lua: upstream commit d092acf0873e2b037165e86e6ef8b325c4f29045 '
+                      '(pull request #13840 by JohnsterID)', notice)
         self.assertIn('other than the fixed files named below', notice)
         self.assertNotIn('which leaves what the game shows and does as it was', notice)
         self.assertIn("VPUI Text\\VPUI_tips_en_us.xml: Vox Populi 5.5.1's file (Release-5.5.1) changed by this patch",

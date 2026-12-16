@@ -1,7 +1,8 @@
 // particle_draw.cpp - ticket 4790 (E5 of epic 0042, route S stage B): the Fork particles drawn with the EXE's own Fork
 // programs (particle_draw.h). Own code, GPL-3.0-or-later, written from effects-server.md 5.1, 5.9, 5.11.1, 5.13 and
 // 5.14 (stage 3: the builders, the axes, the blend table and set 49's t1, in our words; no EXE code), and 5.15 (ticket
-// 5359: the strip, face the emitter and the newest-first list, from 4788's tap records of stock's draws).
+// 5359: the strip, face the emitter and the newest-first list, from 4788's tap records of stock's draws). Ticket 5385
+// adds two TEST ONLY environment switches for the strips (a dump of what is uploaded, a depth-off look; see stripTest).
 // Nothing here comes from the EXE or the game's files (D83): programs by digest, textures and blocks at run time.
 #include "c5r/effects/particle_draw.h"
 
@@ -59,6 +60,113 @@ void put3(float* at, const V3& v) {
 }
 const float kDegToRad = 3.14159265358979323846f / 180.0f;
 const float kInvSqrt2 = 0.70710678118654752f;
+
+// ---------------------------------------------------------------------------------------------- 5385, TEST ONLY
+// Ticket 5385 (effects-server.md 5.21 / 5.26): two TEST ONLY switches for the strips (builder 2), read from the
+// environment at each ParticleRenderer::create (once per device); unset, nothing below runs after that read. The
+// renderer exists only with server.cfg render_particles = 1 (TEST ONLY itself, default 0).
+//   VP64_TEST_STRIP_DUMP=1 with VP64_TEST_PARTICLE_STATS=<path>: every strip command of every draw call is appended to
+//     <path>.strips as uploaded (format below; at most kStripDumpCap bytes, then one end record).
+//   VP64_TEST_STRIP_DEPTH_OFF=1: every strip is drawn without the depth view (no depth test); =alt: only in the draw
+//     calls whose QPC time falls in an odd whole second (depth-on and depth-off strips in one run). Quads unchanged.
+// The file: the 8-byte magic "C5SD5385", then records {u32 kind, u32 bytes, payload}: kind 1 a JSON line (the
+// switches, then the target and depth descriptions whenever they change); kind 2 one strip command (StripRecord, then
+// segments x 4 ForkVertex of 68 bytes); kind 3 the end (the cap was reached). Read by
+// render/evidence/0042/5385/dumpstrips.py.
+constexpr uint64_t kStripDumpCap = 64ull << 20;
+struct StripRecord {
+    int64_t qpc;         // QueryPerformanceCounter at the draw call
+    int64_t qpcFreq;
+    uint64_t call;       // the draw call's number (per process, counted while either switch is on)
+    uint32_t depthOff;   // 1: drawn without the depth view
+    uint32_t set, blend, segments;
+    uint32_t reserved;   // 0 (keeps the record a multiple of 8 bytes)
+    float offset[3];     // the wrap copy's offset
+    float viewport[6];   // TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth
+    float cb[32];        // cb1 as uploaded: view rows 0-3, projection rows 4-7
+    char texture[64];    // t0's bare name (truncated)
+};
+static_assert(sizeof(StripRecord) == 272, "StripRecord: 8 + 8 + 8 + 20 + 12 + 24 + 128 + 64 bytes, no padding");
+struct StripTestState {
+    bool dump = false;
+    int depthOff = 0;   // 0 off, 1 every strip, 2 alt
+    FILE* f = nullptr;
+    std::wstring path;
+    uint64_t bytes = 0, call = 0;
+    bool capped = false;
+    std::string lastTarget;
+};
+StripTestState& stripTest() {
+    static StripTestState s;
+    return s;
+}
+std::wstring envW(const wchar_t* name) {
+    wchar_t buf[1024];
+    const DWORD n = GetEnvironmentVariableW(name, buf, 1024);
+    return (n > 0 && n < 1024) ? std::wstring(buf, n) : std::wstring();
+}
+bool stripWrite(StripTestState& s, uint32_t kind, const void* a, uint32_t na, const void* b = nullptr, uint32_t nb = 0) {
+    if (!s.f || s.capped) return false;
+    const uint32_t total = na + nb;
+    if (s.bytes + 8 + total + 8 > kStripDumpCap) {
+        const uint32_t end[2] = {3u, 0u};
+        std::fwrite(end, 4, 2, s.f);
+        std::fflush(s.f);
+        s.capped = true;
+        return false;
+    }
+    const uint32_t h[2] = {kind, total};
+    std::fwrite(h, 4, 2, s.f);
+    if (na) std::fwrite(a, 1, na, s.f);
+    if (nb) std::fwrite(b, 1, nb, s.f);
+    s.bytes += 8 + total;
+    return true;
+}
+void stripTestRead() {   // at create: the switches; the dump file opened once per path (kept across devices)
+    StripTestState& s = stripTest();
+    const std::wstring d = envW(L"VP64_TEST_STRIP_DUMP"), o = envW(L"VP64_TEST_STRIP_DEPTH_OFF");
+    const std::wstring stats = envW(L"VP64_TEST_PARTICLE_STATS");
+    s.dump = d == L"1" && !stats.empty();
+    s.depthOff = o == L"1" ? 1 : (o == L"alt" ? 2 : 0);
+    const std::wstring want = s.dump ? stats + L".strips" : std::wstring();
+    if (s.f && want != s.path) {
+        std::fclose(s.f);
+        s.f = nullptr;
+        s.path.clear();
+    }
+    if (s.dump && !s.f) {
+        s.f = _wfopen(want.c_str(), L"wb");
+        s.path = want;
+        s.bytes = 0;
+        s.capped = false;
+        s.lastTarget.clear();
+        if (s.f) {
+            std::fwrite("C5SD5385", 1, 8, s.f);
+            s.bytes = 8;
+            const std::string j = std::string("{\"ticket\": \"5385\", \"version\": 1, \"depth_off\": ") +
+                                  std::to_string(s.depthOff) + "}";
+            stripWrite(s, 1, j.data(), static_cast<uint32_t>(j.size()));
+            std::fflush(s.f);
+        }
+    }
+}
+std::string texDesc(ID3D11View* v) {   // "format w h samples" of a view's Texture2D, or "-"
+    if (!v) return "-";
+    ID3D11Resource* r = nullptr;
+    v->GetResource(&r);
+    if (!r) return "-";
+    ID3D11Texture2D* t = nullptr;
+    std::string out = "?";
+    if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t))) && t) {
+        D3D11_TEXTURE2D_DESC d;
+        t->GetDesc(&d);
+        out = std::to_string(static_cast<int>(d.Format)) + " " + std::to_string(d.Width) + " " + std::to_string(d.Height) +
+              " " + std::to_string(d.SampleDesc.Count);
+        t->Release();
+    }
+    r->Release();
+    return out;
+}
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------- names
@@ -523,6 +631,7 @@ Status ParticleRenderer::create(ID3D11Device* dev) {
     if (!programsOpen()) return Status::fail(Err::NotFound, "the Fork programs are not open");
     if (dev_ && dev_ != dev) release();
     dev_ = dev;
+    stripTestRead();   // 5385 TEST ONLY: the strip switches (environment; unset: nothing else runs)
     const D3D11_INPUT_ELEMENT_DESC layout[] = {   // the 68-byte vertex [C, 5.1]
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -679,6 +788,8 @@ Status ParticleRenderer::draw(ID3D11DeviceContext* ctx, const std::vector<DrawIt
         ID3D11ShaderResourceView* aux;
         size_t first, quads;   // quads: 4 vertices each (a strip's segments too)
         bool strip;            // the strip's index pattern (kForkStripIndices)
+        const DrawItem* item;  // 5385 TEST ONLY: the strip dump's record (offset, set, blend, texture)
+        const std::string* tex;
     };
     std::vector<Cmd> cmds;
     scratch_.clear();
@@ -726,7 +837,8 @@ Status ParticleRenderer::draw(ID3D11DeviceContext* ctx, const std::vector<DrawIt
                 ++st.emptyItems;   // a lone particle: no segment
                 continue;
             }
-            cmds.push_back(Cmd{vs, ps, blend, srv, auxSrv, first, n, true});
+            cmds.push_back(Cmd{vs, ps, blend, srv, auxSrv, first, n, true, &it,
+                               &s.textures[static_cast<size_t>(cell.texture)]});
             ++st.items;
             ++st.strips;
             st.segments += n;
@@ -753,7 +865,7 @@ Status ParticleRenderer::draw(ID3D11DeviceContext* ctx, const std::vector<DrawIt
                 continue;
             }
             if (newItem || cell.texture != curTex || cmds.empty() || cmds.back().srv != srv) {
-                cmds.push_back(Cmd{vs, ps, blend, srv, auxSrv, scratch_.size() / 4, 0, false});
+                cmds.push_back(Cmd{vs, ps, blend, srv, auxSrv, scratch_.size() / 4, 0, false, &it, nullptr});
                 curTex = cell.texture;
                 newItem = false;
             }
@@ -806,7 +918,49 @@ Status ParticleRenderer::draw(ID3D11DeviceContext* ctx, const std::vector<DrawIt
     ctx->PSSetSamplers(0, 2, samplers);
     int curVs = -1, curPs = -1, curBlend = -1;
     const float factor[4] = {0, 0, 0, 0};
+    // 5385 TEST ONLY (stripTest, read at create): this call's strip switches; both off: nothing more below
+    StripTestState& tst = stripTest();
+    const bool tDump = tst.dump && tst.f && !tst.capped;
+    bool tOff = false, dsvOff = false;
+    LARGE_INTEGER tQpc = {}, tFreq = {};
+    if (tDump || tst.depthOff) {
+        QueryPerformanceCounter(&tQpc);
+        QueryPerformanceFrequency(&tFreq);
+        tOff = tst.depthOff == 1 || (tst.depthOff == 2 && tFreq.QuadPart > 0 && ((tQpc.QuadPart / tFreq.QuadPart) & 1) != 0);
+        ++tst.call;
+        if (tDump) {   // the target and depth descriptions, when they change
+            const std::string t = "{\"rtv\": \"" + texDesc(pass.rtv) + "\", \"dsv\": \"" + texDesc(pass.dsv) + "\"}";
+            if (t != tst.lastTarget) {
+                tst.lastTarget = t;
+                stripWrite(tst, 1, t.data(), static_cast<uint32_t>(t.size()));
+            }
+        }
+    }
     for (const Cmd& c : cmds) {
+        if (tOff && pass.dsv && c.strip != dsvOff) {   // 5385 TEST ONLY: strips without the depth view
+            dsvOff = c.strip;
+            ctx->OMSetRenderTargets(1, &pass.rtv, dsvOff ? nullptr : pass.dsv);
+        }
+        if (tDump && c.strip && c.item) {   // 5385 TEST ONLY: the strip as uploaded
+            StripRecord rec = {};
+            rec.qpc = tQpc.QuadPart;
+            rec.qpcFreq = tFreq.QuadPart;
+            rec.call = tst.call;
+            rec.depthOff = (tOff && pass.dsv) ? 1u : 0u;
+            rec.set = c.item->style ? static_cast<uint32_t>(c.item->style->set) : 0u;
+            rec.blend = c.item->style ? c.item->style->blendField : 0u;
+            rec.segments = static_cast<uint32_t>(c.quads);
+            rec.offset[0] = c.item->offset.x;
+            rec.offset[1] = c.item->offset.y;
+            rec.offset[2] = c.item->offset.z;
+            const D3D11_VIEWPORT& vp = pass.viewport;
+            const float v6[6] = {vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth};
+            std::memcpy(rec.viewport, v6, sizeof(v6));
+            std::memcpy(rec.cb, cb, sizeof(cb));
+            if (c.tex) std::snprintf(rec.texture, sizeof(rec.texture), "%s", c.tex->c_str());
+            stripWrite(tst, 2, &rec, static_cast<uint32_t>(sizeof(rec)), scratch_.data() + c.first * 4,
+                       static_cast<uint32_t>(c.quads * 4 * sizeof(ForkVertex)));
+        }
         if (c.vs != curVs) {
             ctx->IASetInputLayout(layout_[c.vs]);
             ctx->VSSetShader(vs_[c.vs], nullptr, 0);
@@ -836,6 +990,8 @@ Status ParticleRenderer::draw(ID3D11DeviceContext* ctx, const std::vector<DrawIt
             done += n;
         }
     }
+    if (dsvOff) ctx->OMSetRenderTargets(1, &pass.rtv, pass.dsv);   // 5385 TEST ONLY: the pass's views as bound before
+    if (tDump) std::fflush(tst.f);
     return Status::Ok();
 }
 

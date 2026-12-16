@@ -468,8 +468,9 @@ LeagueVoteAbstain, LeagueProposeEnact, LeagueProposeRepeal, LeagueEditName (leag
 eleven `Response*` calls delivered to the server's DLL; the game went on (a 60 s watch), turn 0 ended and turn 1 came
 back (`turns.py end` / `wait`, rc 0), then an in-game exit. The server's `Logs/custommods.log` (lower case in the run
 folder) holds exactly eleven refusal lines, one per message (`server/evidence/5132/live-fix-custommods-refusals.txt`);
-the pin runs hold none. Both archaeology lines name choice 0, although the second chunk call passed 1 [L]: unexplained
-(the EXE's binding or the proxy's marshalling of the enum) [I]. The arms' own log: `live-arms-c5h-55-c.txt`.
+the pin runs hold none. Both archaeology lines name choice 0, although the second chunk call passed 1 [L]: the binding
+takes (player, unit index, choice), so the 1 was a unit index and the choice was absent (section 26.8, 2026-12-12; was:
+"unexplained (the EXE's binding or the proxy's marshalling of the enum) [I]"). The arms' own log: `live-arms-c5h-55-c.txt`.
 
 A first try on c5h-55-mpk2 (VP 5.5 modpack form on F:) failed for a reason outside the ticket: two launches stalled
 before any window or log at 25 s of CPU right after the NVIDIA D3D start (`no main window after 120 s`), with F:
@@ -495,7 +496,8 @@ x64 link of the three-message commit `c9d8daf27` (`d2430348...`) was superseded 
   reading only; all eleven were refused live on the fix.
 - A message WITH its state (a finished dig, a spy, a league, an ideology switch) after the guards: the guards' conditions
   are exactly the callees' checks [C], and the 20-turn AI smoke is identical, but no human path with state was played.
-- Why the second archaeology refusal logs choice 0 (section 8.4).
+- ~~Why the second archaeology refusal logs choice 0 (section 8.4).~~ Explained by the binding's argument order (26.8,
+  2026-12-12).
 - `run_d10.py` and the PGO identity sets were not run on the fix.
 
 Sources: the pins' and upstream master's sources (read-only in `C:/c5-64bit-work/5132/fork`); the run folders under
@@ -1651,8 +1653,38 @@ are the same as before. Only a mod civilization with Playable = 0 and AIPlayable
 entries instead of 0), which a reader without the change also reads by count; stock 5.5.1 has the change anyway. 5155's
 hold was written against the earlier head `e259faa4b`'s description ("still not save compatible for games with an
 AI-only major civilization"); for VP data the D239/D240 concern does not arise, and the player's stock VP 5.5.1 carries
-the same code, so a VP64 beta 8 save and a stock 5.5.1 save of one game are read by the same logic. Not verified live:
-no save pair was run (5155's remaining acceptance).
+the same code, so a VP64 beta 8 save and a stock 5.5.1 save of one game are read by the same logic. *(Replaced
+2026-12-10: "Not verified live: no save pair was run"; ticket 5155 ran it, next paragraph.)*
+
+**#13767 in beta 8 as cut, and the save pair (ticket 5155, 2026-12-10).** Beta 8's pins moved after the table above was
+written; the released ones hold the change too [C, `evidence/5155/pins.sh`, `pins.log`]: x64 `22a12e2bc` has
+`c54ac32c6` and i0 `f8326e6d8` has `b69f7ae2c`, both with `44e73decb`'s patch id `b688e15c...`, and no later commit names
+#13767 or #13705. The 0.1b8 installer for VP 5.5.1 (`0c155d8b...`) ships the x64 DLL `9dc38795...`, whose version string
+is `Release-5.5-138-g22a12e2bca`. In `CvEspionageClasses.cpp` the x64 pin differs from the tag in 15 lines: 14 write a
+table's count as `(uint)`, so the x64 build saves it in 4 bytes as the 32-bit one does, and one is a `min<size_t>`.
+
+The pair ran on 2026-12-10, 13:01-13:21 EST, on oldpc's VP 5.5.1 copy `tb1-551` (mods form, EXE 26577625; MC-B's grant
+#38731) and **passes both ways** [L, `evidence/5155/acceptance.txt`]. One 22-civ game went through three jobs, each
+loading the save the one before had written. `digest.lua` read the state before each save and after each load: cities,
+units, population, gold, faith, culture and techs per player, every spy's city, rank and state, and
+`GetNumTechsToSteal` for all 22 major slots (the sizes of `m_aaPlayerStealableTechList`, one of #13767's three tables).
+
+| Job | Runs | Loads | Result |
+| --- | --- | --- | --- |
+| `20261210-130056-b796` | the 32-bit 5.5.1 DLL, no patch file | a copy of `VP55-HUGE_0350-B` (`87fbdfec...`) | turn 350 played, saved at 351 (`7324dbdf...`) |
+| `20261210-130814-934f` | beta 8's shipped files, patch on | that stock save | **29 of 29 rows equal**; the server: "the running DLL 22: loads"; turns 351-352 played, saved at 353 (`44a26368...`) |
+| `20261210-131425-2150` | beta 8's files after `vp64helper off` (the code of "Remove 64bit patch"): mode=off, the 32-bit 5.5.1 DLL | beta 8's save | **29 of 29 rows equal**; turns 353-354 played, saved at 355 (`68dcc8a3...`) |
+
+The digest does react: 9, 18 and 12 rows changed over each job's own turns, and the tables held entries (38-39 spies in
+the game). Every job restored the copy by SHA-256 and `provision.py verify` returned 0. No earlier check had loaded a
+beta 8 save on the 32-bit DLL (5384 loaded 0.1b7's saves on beta 8, `cut-saves.md` section 5).
+
+Not covered: the DLL file VP ships (`68737006...`). The 32-bit side was the project's -ia build of the tag's source
+(`5b131612...`), because the shipped DLL has no Lua channel to drive or read the game. Also not covered: the installer's
+`pack=1` check (its manifest names the shipped DLL), a 43-civ game, the modpack form, a game started on 5.5.1 (this one
+was started on 5.5), and the tables `m_aiNumTechsToStealList` and `m_aiNumSpyActionsDone` read directly (no Lua method
+returns them). Trap: `product_path.py` takes the newest folder under `Logs/VP64/run`, so a run without a server reports
+the previous job's server logs and LOUD count; job 3's `server.log` is job 2's, byte for byte.
 
 **#13690 as merged** [C, the merge commit's message and file list, `gh-13690-commit.log`]: five files
 (`CvDllNetInitInfo.cpp` +15/-1, `.h` +2, `CvGame.cpp` +14, `CvGameCoreUtils.h` +9, `CvGlobals.cpp` +29). Saves store
@@ -1667,3 +1699,1799 @@ tag that contains it. 5143's acceptance (message box in the server process again
 
 **#13734** [C, `gh-prs.log`]: unchanged since 2026-11-30; 0986 keeps waiting on upstream's merge. Its repository name
 is now VoxPopuliTeam/Vox-Populi (D378).
+
+## 20. Alpakinator's Linux click fix (#13825, now part of #13828) on the h2 pins (ticket 5397, 2026-12-09/10)
+
+Ticket 5397 (p4, account B, impl-5397), D358 (Alpakinator is on the trusted list). Branch
+`task-5397-upstream-13825-r3`. Evidence `tools/release/evidence/5397/`; own `--shared` clone `C:/c5-64bit-work/5397/fork`, handle identity set (D329).
+
+**State, 2026-12-10 13:11 EST: both compiles and the Windows check passed; the three branches are on `VoxPopuliTeam/VP64`
+(branches only, no pull request), in no pin yet.** Not in beta 9's batch (MC #38707): it goes into the next pin change.
+**Under Wine: NOT VERIFIED.** Wine is not available on our machines and none is installed for this (MC #38720). The effect
+rests on the author's measured runs [I], and those ran his whole change, not the part taken here. It stays so until a
+Linux player or the author runs a build with the take.
+
+**The pull requests** [C, `gh api`, 2026-12-09 04:19 and 2026-12-10 12:46 EST]: #13825 (head `54d886f75`, `CvGlobals.cpp`
++161, Wine only) was closed on 2026-12-09 and folded into #13828 "Borderless fullscreen in the modpack, and fix clicks
+above the cursor on Linux" (OPEN, parent upstream master `b9853a10c`). #13828 is **one commit, `221df818e`**: there are
+no separate click commits to pick. Its `CvGlobals.cpp` part (+286) is one window watcher for both features.
+
+**Why the DLL part is not taken whole** [C, by reading]: the borderless half is on when the DLL's path holds
+`\assets\dlc\`, so in the modpack form it also runs **on Windows**: a thread starts, and a window whose settings say
+"windowed at the monitor's resolution" loses its title bar (`SetWindowLongA` on the EXE's window). It expects the PR's
+Lua to apply the resolution again. That changes stock behaviour (D255) and is ticket 5400's to judge.
+
+**What is taken: the Wine rule only, cut out of `221df818e`.** 201 lines on i0. Eleven of them are not lines of #13828
+(listed in `take28.log`): three are #13825's own, eight are comments or statements that lost their borderless half.
+
+- `CvGlobals::init` calls `StartWindowWatch()`, which returns at once unless `ntdll.dll` exports `wine_get_version` (the
+  same probe as VP64's `ring::UnderWine`). **On Windows no thread starts and no hook is set, modpack or not.**
+- Under Wine a thread sets two out-of-context WinEvent hooks (window moved, window came to the front) and sleeps. 500 ms
+  after an event on a window of class `WinClass_FXS` it checks once. A visible popup window without a title bar, in
+  front and not on its monitor's rectangle gets one asynchronous `SetWindowPos` back onto it. After two moves that did
+  not hold it stops.
+- New against #13825: a window is left alone when `GraphicsSettingsDX11.ini` (DX9's file for the DX9 EXE) says windowed
+  at a size other than the monitor's. Without a readable file the rule works as in #13825.
+- `StopWindowWatch()` waits up to 5 s for the thread, as #13825 did. #13828's message loop there is left out: it exists
+  because `SetWindowLongA` makes the thread wait for the window's thread, and the take never calls it.
+- It reads and writes no game object and sends nothing over the network: no game-state, save or multiplayer effect [C].
+
+**In the server process** [C by reading; I for the live behaviour]: the DLL runs in the x64 server, the window belongs to
+the EXE. `FindWindowA`, `GetForegroundWindow`, `GetWindowLongA`, `GetWindowRect`, `GetMonitorInfoA`, desktop-wide WinEvent
+hooks and an asynchronous `SetWindowPos` all work across processes on one desktop; the author ran it there. The settings
+path comes from `GetUserConfigIniPath`, which `ReadCrashOptOuts` calls at the same point of `init` already. The x64 DLL
+already links `user32.lib`. No product code in `shell/`, `proxy/`, `server/` or `render/` moves the window or changes its
+style (only the test program `shell/standin/test_host.cpp` does, to its own). One limit [I]: `FindWindowA(class, NULL)`
+takes the first such window, so with two games on one Wine desktop a server may check the other game's window.
+
+**Headers** [C, Windows SDK 10.0.26100.0 `WinUser.h`]: the pins define `NOUSER`, which hides lines 64-12247. The functions
+the change declares itself lie inside that range; the monitor and WinEvent names it uses lie after it (13608-14197), and
+`HWINEVENTHOOK` is in `windef.h`. Both compiles see every name [C, below].
+
+**The compiles** [C, `compile_5397.sh` / `compile.log`, 2026-12-10 13:06-13:09 EST, GO #38720 and #38744]:
+
+| Take | Build | Result |
+|---|---|---|
+| x64 `38e77b616` | `build.py --config fast --unlocked --shorten`, 5.5 stubs | exit 0 in 145 s, 0 unresolved, narrowing 797 sites, **0 new**, 12 gone; DLL `A1CD5757...`, 13,935,616 B |
+| i0 `e9d81d6c7` | `build_x86.sh` debug | exit 0 in 51 s; DLL `9FF65FEA...`, 19,924,992 B |
+
+No x64 warning lies in the new lines. `x64-u` (arm U) was not compiled: its take is the same text as x64's. Neither DLL was
+run in a game or in the headless server. The take adds 14 static imports from `user32.dll` (window, monitor, message and
+WinEvent functions) [C, `llvm-readobj --coff-imports` of the x64 DLL: these and `MessageBoxA`].
+
+**The Windows check** [C, `wincheck_5397.py` / `wincheck.log`, 2026-12-10 13:03 EST, PASS]: the window block of each
+committed take, unchanged, in a console program (x64 and x86) on the workstation's Windows 11.
+
+- After three starts and 1.5 s: threads 4 -> 4, handles 61 -> 61 (x86 81 -> 81), the settings path never looked up, the
+  block's variables untouched; the stop does nothing.
+- Positive control, the Wine test answered yes: threads 4 -> 5, three starts make one thread, the stop ends it. The control
+  looks for a window class that does not exist and cannot move a window.
+- Text: the commit changes only `CvGlobals.cpp` and adds only the block and its two calls; before the Wine test
+  `StartWindowWatch` only reads its own handle and looks up `ntdll.dll`; the block names no game object.
+
+**The branches** [C, `take28_5397.sh` / `take28.log` rc 0, 2026-12-10 12:49 EST; pushed 13:10 EST with
+`push_5397.sh`, heads read back with `ls-remote`, `push.log`]:
+
+| Branch | Head | On | Content |
+|---|---|---|---|
+| `take/upstream-13828-click-i0` | `e9d81d6c7` | i0 `f8326e6d8` | the take |
+| `take/upstream-13828-click-x64-u` | `47769fae8` | arm U-h2 `c105cee2b` | the take `f2ea6f560` + a `#line` commit |
+| `take/upstream-13828-click-x64` | `38e77b616` | x64 `22a12e2bc` | the take `c45e985f8` + a `#line` commit |
+
+- Author Alpakinator with the date of `221df818e`, committer the handle. The message is #13825's plus a paragraph saying
+  that only the Linux part of #13828 is in the commit. **The patch id cannot equal the PR's** (the ticket's acceptance
+  asked for that when #13825 was a commit of its own).
+- The change's context is upstream #13680, which i0 has and the x64 line holds back on purpose (section 18, H3). So
+  `splice_5397.py` carries the i0 text into the x64 lines. They differ from i0 by three lines: the `uninit` call has its
+  own `#ifdef WIN32` block.
+- **`#line`**: the 204 new lines sit above the `VP64_SPEED_SMALLHEAP` block in `CvGlobals::getInfoTypeForString`. Its two
+  `#line` numbers are in arm U as well, so **linecheck55, which takes U as the base, cannot see them** (the class of
+  0960's two wrong numbers, section 6.11 of [upstream-13522-address-space.md](upstream-13522-address-space.md)).
+  7970/7971 became 8174/8175, checked by `smallheap_line_check.py`: the take alone FAILS, both heads are OK. linecheck55
+  over the two x64 heads: OK, 17 files.
+- Trap [L, 2026-12-09]: linecheck55 `--fix` with every `VP64_SPEED_*` define "fixed" three numbers of `VP64SpeedVerify.h`
+  wrongly, because `VP64_SPEED_POLICY` blocks are in arm U too. Pass the package defines only, as `check_5381.sh` does.
+- **Beta 9's pin batch** (ticket 5423, head `623567bc1`, read from its local clone): the x64 take merges cleanly in
+  memory. The batch does not touch `CvGlobals.cpp`, so the `#line` numbers hold (`onto_b9_5397.sh` / `onto_b9.log`).
+
+**Replaced**: the branches of 2026-12-09 against #13825, `take/upstream-13825-i0` `6a088c0c0`, `-x64` `5a12a1c79` and
+`-x64-u` `cefca134f` (`pick_5397.sh`, `line_5397.sh` and their logs). Local only, not to be used.
+
+**At the next pin change**: pick the take commit of each line onto the new pin, then set the two SMALLHEAP `#line` numbers
+again (`smallheap_line_check.py`). The take adds functions, so a PGO profile trained without it does not cover them. Compare
+#13828's head with `221df818e` first (still open at that head, 2026-12-10 13:10 EST); when a pin moves to an upstream
+release that has #13828, drop this take. If the take should go in before beta 9's cut, the MC wants to be asked again for a
+second pin step (#38707).
+
+## 21. #13679 (the trade path cache per thread) taken into beta 9's x64 pin (ticket 5423, 2026-12-10)
+
+[C, 2026-12-10, `perf/evidence/0562/5423/pick13679_5423.sh`, `pick13679.log`, `check.log`] Upstream #13679
+(JohnsterID, trusted list D358; merged upstream 2026-12-09 as `adb203948`, "Let each thread clear only its own copy of
+the trade path cache") is in x64 `623567bc1` (branch `x64-0.1b9-pins` of VoxPopuliTeam/VP64) as `bb7f8c276`, on the
+MC's word (#38618 on ticket 5423) after 5423's survey of upstream master `aca3e581e..b9853a10c`. Author, date and
+message kept (`git commit -C`), committer the handle, no cherry-pick line. It applies cleanly to beta 8's pin
+`22a12e2bc`; the changed lines (40) equal `adb203948`'s, while `git patch-id --stable` differs because a
+`VP64_SPEED_TRADE` block sits in a hunk's context. It touches only `CvTradeClasses.cpp/.h`, where the TRADE speed
+package lives: the six `#line` numbers after TRADE's blocks moved by +30 (`398c38115`, numbers only), and the
+#else-drift scan of every `VP64_` block of the two files found 0 drift (its new `ClearTradePathsCacheIfRequested()`
+call is at the top of `UpdateTradePathCache`, outside the package blocks). Not in the 32-bit i0 line. The same survey's
+other answers: #13824 does not apply (needs #13776), #13690 stays held (section 19), #13828's Wine part is ticket
+5397's, the VP 5.5.2 changes wait for a VP release pin. Details: research/08-performance/speedup-second-tier-plan.md 16.
+
+## 22. #13833 (no use of a unit after kill(false) for lack of a valid plot) on both x64 pins (ticket 5478, 2026-12-11)
+
+Upstream VoxPopuliTeam/Vox-Populi #13833 (JohnsterID, trusted list D358; open, head `08323b9e6`, one commit, base
+upstream `b9853a10c`; a crash fix, so also for VP 5.4.8, D410). Evidence and scripts: `server/evidence/5478/`; crash
+table row K74 in `research/06-tooling-and-workflows/known-crash-causes.md`.
+
+**22.1 The bug [C, source at both pins].** `CvUnit::kill(false)` deletes the unit at once: past the `bDelay` early return
+(`CvUnit.cpp` 2531 at 623567bc1) it ends in `GET_PLAYER(eUnitOwner).deleteUnit(GetID())` (2745), which calls
+`m_units.Remove(iID)`, and `TContainer<T>::Remove` does `delete m_items[...]` (`TContainer.h` 174). Four callers went on
+using the pointer after a failed `jumpToNearestValidPlot*`:
+
+| Site (5.5.1 pin line) | Use after the delete | Reached when |
+|---|---|---|
+| `CvCity::produce`, Conquest of the World trait's free unit (`CvCity.cpp` 29952) | notification reads `getNameKey`, `getX`, `getY` | mods only (trait unused by VP) |
+| `CvPlayerContracts::InitContractUnits` (`CvContractClasses.cpp` 516) | `getUnitType()`, then `setHasPromotion` WRITES into the freed unit | mods only (contracts) |
+| `CvPlayer::DoSpawnGreatPerson` (`CvPlayer.cpp` 29914) | `DoGreatPersonSpawnBonus`, `incrementGreatPersonCount(getUnitInfo())`, notification | a CP policy VP turns off; the GP can normally stay in its city |
+| `CvPlayer::DoCivilianReturnLogic` (`CvPlayer.cpp` 38082) | AI major: `getUnitInfo()` for the settler bonus; human: notification reads info and plot; city-state: none | a returned civilian with no valid plot near it while its owner has no city (rare) |
+
+The four regions are text-identical at the 5.5.1 pin 623567bc1 and beta 8's 5.4.8 pin 40f92d7b6 (only line numbers
+differ: 29961, 516, 29417, 37581 at 5.4.8). The PR clears the pointer (three sites) or returns (great person), and reads
+the civilian's settler flag before the jump so the bonus is still counted.
+
+**22.2 Sweep [C, heuristic + reading].** `scan_kill_after_jump.py` lists every `X->kill(false)` within 3 lines after a
+`jumpToNearestValidPlot*` call in the DLL's `.cpp` files and the first later mention of `X`: 27 sites at each pin. At the
+pins 15 are flagged, at the fix heads 11; each of the 11 was read: the use is in the `else` branch of the same `if`
+(`CvCity.cpp` 7151, 7181, 35948; `CvPlayer.cpp` 8421, 8550; `CvMinorCivAI.cpp` 16607; `CvTraitClasses.cpp` 7917, 7932)
+or a new declaration of the same name in the next loop (`CvPlayer.cpp` 45385, 45406, 45426). So after the take no
+kill(false)-after-jump site uses the unit at either pin; the four the PR fixes were the only ones.
+
+**22.3 Branches [C].** Fork VoxPopuliTeam/VP64 (new branches, nothing on master, pin branches or upstream):
+`task-5478-unit-after-kill-551` `9a245a68c` on 623567bc1 and `task-5478-unit-after-kill-548` `3da68bec0` on 40f92d7b6.
+`git cherry-pick` without `-x`: author JohnsterID and the author date kept, committer the handle (D329), no cherry-pick
+line (D95). Both clean; `git patch-id --stable` of each equals the PR's (`34e6953b`). `#line`: CvCity.cpp has four
+(SMALLHEAP) at the 5.5.1 pin, all above the hunk; the other files have none; nothing to renumber.
+
+**22.4 ASan stand-in [L, 2026-12-11 01:2x EST, MSVC 2022 x64 `/fsanitize=address`].**
+`test_unit_after_kill_5478.py` cuts each site verbatim from the fork at a commit (first line to the last use, open braces
+closed) into a host with same-shape shims (kill deletes; the jump's result chosen per run). Pins: with no valid plot,
+heap-use-after-free in S1 (`getNameKey`), S2 (`getUnitType`, the READ in the condition comes before the write), S3
+(`DoGreatPersonSpawnBonus`), S4 AI major and S4 human (`getUnitInfo`); the S4 city-state path has no use (no report).
+Fix heads: no report on any path; no notification, promotion, spawn bonus or great person count for the deleted unit;
+the AI civilian return still counts 5 (settler, ancient era). With a valid plot every site behaves the same at pins and
+heads. 77 steps OK (`asan-steps.txt`). This is a stand-in: the DLL itself was not run under ASan.
+
+**22.5 Builds and push [L, 2026-12-11].** x64 `build.py --config fast --shorten` (compile and link, no LTO) of both heads,
+one plain GAP: 551 head exit 0 in 116 s, narrowing gate 797 sites, baseline 809, 0 new; 548 head (`C5_VP_RELEASE=5.4.8`,
+the 0.1b stubs) exit 0 in 244 s, 794 sites, 0 new; 0 errors, 0 unresolved (`build-results.txt`). Both branches pushed to
+VP64 01:29 EST. Not done here: an LTO release build, a game run (no save reaches the paths), the 32-bit i0 lines (the
+same code is likely there [I]). For the MC: the next 5.5.1 x64 pin change takes the -551 commit; a 5.4.8 hotfix take
+(D410) the -548 commit; neither touches a VP64 package or a `#line`.
+
+## 23. #13831 (a pact renewal checks the other trade conditions again) on both x64 pins (ticket 5495, 2026-12-11)
+
+Upstream VoxPopuliTeam/Vox-Populi #13831 (JohnsterID, trusted list D358), merged 2026-12-11 17:19 UTC as the squash
+commit `788ae0fa3ed6989e0065e6b189fabc989838b576` (one parent `25663e348`, author JohnsterID, the PR's message plus
+" (#13831)"); `git patch-id --stable` equals the PR head `bf48e013f`'s (`8e8a20a9`). One file, `CvDealClasses.cpp`, three
+lines removed. Low severity, no crash: D44's next pin change. Evidence and scripts: `server/evidence/5495/`.
+
+**23.1 The bug [C, source at both pins].** Upstream 11af84d69 (axatin, 2026-03-02, "Deal renewal rework") turned a loop
+over renewal deals into an `if` and kept the loop's `break;`. Inside the `switch (eItem)` that `break` leaves the case:
+
+| Function, case (5.5.1 pin line) | What the `break` skipped |
+|---|---|
+| `CvDeal::IsPossibleToTradeItem`, `TRADE_ITEM_DEFENSIVE_PACT` (758) | both players' pact limit; the `bIgnoreExistingDP` adjustment (the renewed pact counted once) was dead code. A renewal was always possible, also over the limit (the limit falls when majors die or become vassals) |
+| `CvDeal::GetReasonsItemUntradeable`, `TRADE_ITEM_OPEN_BORDERS` (1771) | every later reason (AI teammate, war, tech, embassy): a refused renewal showed no reason |
+| `CvDeal::GetReasonsItemUntradeable`, `TRADE_ITEM_DEFENSIVE_PACT` (1855) | every later reason, the limit included |
+
+`GetReasonsItemUntradeable` returns no text when `IsPossibleToTradeItem` says yes, so for a Defensive Pact renewal over
+the limit the human saw it offered with no reason; for an Open Borders renewal that is not possible (no embassy) the
+tooltip was `[ENDCOLOR]` alone. 11af84d69 is in both x64 pins (623567bc1 for VP 5.5.1, beta 8's 40f92d7b6 for VP 5.4.8),
+and the three regions are text-identical at both (only line numbers differ: 758/1761/1843 at 5.4.8). The fix removes the
+three `break`s. Behaviour after: a DP renewal is refused when it would take either side over its limit (the renewed pact
+not counted twice), with the limit text; new deals and other items are unchanged. Game results change only where a
+renewal over the limit comes up [I: the only changed branch]. Trade rules are evaluated from synced state, so MP stays
+in step (the PR's LAN runs; not run here).
+
+**23.2 Branches [C].** Fork VoxPopuliTeam/VP64 (new branches only; nothing on master, pin branches or upstream), own
+`--shared` clone `C:/c5-64bit-work/5495/fork`, handle identity (D329):
+
+| Branch | Base | Commits |
+|---|---|---|
+| `task-5495-pact-renewal-551` | VP 5.5.1 x64 pin 623567bc1 (`deps/dll.lock`, x64-0.1b9-pins) | pick `b63b7d58fa8d163aca4e2d630fd1b610e5b9356b` + `#line` `3e1b41ca8ede42983437a173242d43aa2c68ae14` (head) |
+| `task-5495-pact-renewal-548` | beta 8's VP 5.4.8 x64 pin 40f92d7b6 (`deps/vp-5.4.8/dll.lock`, x64-548-beta8) | pick `778074b5a68f8f1b2a4d97753908c20775bfb029` (head) |
+
+`git cherry-pick` without `-x`: author JohnsterID and the author date kept, committer the handle, no cherry-pick line
+(D95); both clean, patch id of each pick = upstream's. **`#line` at 5.5.1:** `CvDealClasses.cpp` has four
+VP64_SPEED_SMALLHEAP `#line` lines (two `#if defined` reserve blocks in `BlockTemporaryForPermanentTrade`, the `#if
+!defined` signature of `ContainsItemTypes`), all after the first removed line, so the pick alone leaves them 1 or 3 too
+high; the second commit sets 1434, 1454, 3115, 3116 to 1433, 1453, 3112, 3113 (numbers only; message "VP64 packages:
+#line numbers after the upstream pick", as 5397's). `line_check_5495.py` (both block forms; 5397's
+`smallheap_line_check.py` knows only `#if !defined`) gives OK at the pin, FAIL on the pick alone, OK at the head; 5.4.8's
+file has no `#line`. Added lines keep CRLF.
+
+**23.3 Stand-in check [L, 2026-12-11 12:47 EST, MSVC 2022 x64].** `test_pact_renewal_5495.py` cuts the OB and DP cases of
+both functions verbatim from the fork at a commit into host functions that keep the real ones' local names and their
+order (reasons ask `IsPossibleToTradeItem` first, `[ENDCOLOR]` appended at the end); players, teams, the renewal deal and
+the localisation are shims. 11 scenarios at each of the two pins and the two heads, 70 steps OK, 0 FAIL (`test-steps.txt`):
+
+| Scenario | Pins | Heads |
+|---|---|---|
+| DP renewal, the human at 4 pacts with a limit of 3 | possible, no reason | refused, `TXT_KEY_DIPLO_DEFENSIVE_PACT_LIMIT_REACHED(3)` |
+| DP renewal, the AI partner over its limit (either side giving) | possible, no reason | refused, `..._LIMIT_REACHED_THEM(3)` |
+| DP renewal at the limit (3 of 3, this pact included) or under it | possible | possible (counted once) |
+| new DP over the limit / within / with a pact already | refused + limit / possible / refused + `DEF_PACT_EXISTS` | the same |
+| OB renewal without the partner's embassy | refused, tooltip `[ENDCOLOR]` only | refused, `TXT_KEY_DIPLO_THEY_NEED_EMBASSY_TT` |
+| OB renewal possible / new OB already allowed | possible / refused + `OPEN_BORDERS_HAVE` | the same |
+
+This is a stand-in, not the DLL in a game: no headless or live game ran a renewal over the limit (setting one up needs a
+deal at its renewal turn with a lowered limit; the PR's author ran that in his games, 22 renewals refused with the text).
+
+**23.4 Builds and push [L, 2026-12-11].** x64 `build.py --config fast --shorten` (compile and link, no LTO) of both
+heads in one plain GAP (#40743, `gap_5495.sh`): 551 head exit 0 in 92 s, 0 errors, 0 unresolved, narrowing gate 797
+sites, baseline 809, **0 new**, DLL `921d586a...`, 13,933,568 B; 548 head (`C5_VP_RELEASE=5.4.8`, the 0.1b stubs) exit 0
+in 156 s, 0 errors, 0 unresolved, 794 sites, **0 new**, DLL `c5503a62...`, 23,551,488 B; no warning in
+`CvDealClasses.cpp` (`build-results.txt`). Both branches pushed to VP64 at 12:52 EST (`push.log`, `ls-remote` read back
+at the heads above); `privacy.sh`: identity clean, no local path, internal id or owner name in the new commits. Nothing
+upstream (D344): no push, post or comment there.
+
+**23.5 For the next pin change.** The next VP 5.5.1 x64 pin change takes both commits of `task-5495-pact-renewal-551`
+(pick `b63b7d58f`, then `#line` `3e1b41ca8`). On a pin whose CvDealClasses.cpp differs from 623567bc1, pick only
+`b63b7d58f` (or upstream `788ae0fa3`) and run `line_check_5495.py --fix` again rather than the `#line` commit; when a
+pin moves to an upstream base that holds `788ae0fa3`, drop the take. A 5.4.8 take (D410: it is not a crash fix, so the
+MC's call) picks `778074b5a` from `task-5495-pact-renewal-548`. The take changes no saved layout; a game changes from
+the first DP renewal over a limit. Not done: a game run of a renewal over the limit (the stand-in above only), an LTO
+release build, the 32-bit i0 lines (the same code is likely there [I]).
+
+## 24. #13776's `CvLuaUnit::lIsNone` hunk alone (Unit.IsNone reads its argument) on the VP 5.5.1 x64 pin (ticket 5498, 2026-12-11)
+
+Upstream VoxPopuliTeam/Vox-Populi #13776 (schnetziomi5, commit author `Daniel`, merged 2026-12-08 as the squash commit
+`0295e0cfc58d664065d7f6a30de03a58dffebe6f`, one parent `6ffb50c37`; read only from upstream master) fixes, among the
+UID work, the stack index of every `IsNone`. 5496 needs it: upstream #13689's EUI unit-flag guard `unit:IsNone()` raises
+"Invalid instance!" for a live unit on our DLLs (`research/06-tooling-and-workflows/installer-notes.md` section 30;
+`upstream-13776-scripting-uids.md` section 6). Evidence and scripts: `server/evidence/5498/`.
+
+**24.1 What was taken, and what not [C].** Of #13776's three hunks in `Lua/CvLuaUnit.cpp` only the middle one:
+`GetInstance(L, false)` -> `GetInstance(L, 1, false)` in `CvLuaUnit::lIsNone` (the pin's `GetInstance(lua_State* L,
+int idx = 1, bool raise_error = true)` took `false` as index 0 with errors on). The other two hunks of the file (the
+`Method` macro and `REGISTER_SCRIPTING_LIBRARY`) are the UID registration, which needs the rest of #13776 (5459's take,
+`upstream-13776-scripting-uids.md` section 13). Not taken, on purpose (the ticket and the brief name only the unit's
+method; no Lua file of Release-5.5.1 calls any `IsNone`, `git grep` in 5496): the same one-line fix in `CvLuaCity`,
+`CvLuaLeague`, `CvLuaPlot`, `CvLuaTeam` (lines 772, 102, 491, 252 at the pin), and `CvLuaArea::lIsNone` (line 61),
+where #13776 ALSO inverts the answer (the pin pushes `bExists`, true for a live area; upstream pushes `bDoesNotExist`):
+a behaviour change for any mod Lua calling `Area:IsNone()`, so it belongs with the whole take, not here. Nor the
+`CvPlayer::nextUnit(const CvUnit*, bool)` count fix (no caller at the pin).
+
+**24.2 The branch [C].** Fork VoxPopuliTeam/VP64, own `--shared` clone `C:/c5-64bit-work/5498/fork` (`mkfork.sh`,
+handle identity, D329); new branch **`task-5498-isnone-551`** = the VP 5.5.1 x64 pin `623567bc1` (`deps/dll.lock`,
+x64-0.1b9-pins) + one commit **`5981b3456acd7cd55e304984e73c07463e9d3b9d`**: upstream's hunk cut from upstream's own
+diff and applied with `git apply` (`pick.sh`; a `cherry-pick` of the squash would conflict across the UID work), author
+`Daniel` and the author date of `0295e0cfc` kept, committer the handle, message without a cherry-pick line or any
+internal id (D95), naming upstream `0295e0cfc (#13776)`. One line replaced: no VP64 `#line` moves; the file's blob at
+the pin is upstream's pre-#13776 blob `cbbc2399d`; LF kept (0 CR at pin and head). `privacy.sh` clean. Pushed
+2026-12-11 14:30 EST (`push.log`, ls-remote read back at `5981b3456`). Nothing upstream (D344/D346): no PR, comment or
+push there. 5.4.8 does not take it (D410: not a crash fix).
+
+**24.3 Build [L, 2026-12-11 14:27-14:29 EST].** x64 `build.py --config fast --shorten` (no LTO, functional only, never
+timed) of the head in one plain GAP (desk 0136 #40826 START, #40827 END; `gap_5498.sh`): exit 0 in 73 s, 0 errors, 0
+unresolved, narrowing gate 797 sites, baseline 809, **0 new**; DLL `fc9b6b46e8201e69...`, 13,933,056 B; no warning in
+`CvLuaUnit.cpp` (`build-results.txt`).
+
+**24.4 5496's probe against the source [L, offline, 2026-12-11 14:28 EST].** `isnone_probe_5498.py` (5496's probe
+form: the server's Lua 5.1, `lua51_x64.dll` `30724d6d...0f1a`, through ctypes) reads `lIsNone`'s `GetInstance` call and
+GetInstance's defaults from the fork at a commit and evaluates them as the DLL's template does (`lua_type(L, idx) ==
+LUA_TUSERDATA`, the tag compared, the auto-invalidated pointer NULL for a gone unit, "Invalid instance!" when NULL and
+`raise_error`), on a userdata of `LuaTaggedAutoPointer`'s x64 shape, at #13689's three call sites, for a live and a gone
+unit (`probe.log`):
+
+| Commit | `lIsNone`'s call | live unit, 3 sites | gone unit, 3 sites |
+|---|---|---|---|
+| pin `623567bc1` | `GetInstance(L, false)` = idx 0, raise | raises "Invalid instance!" | raises |
+| `task-5498-isnone-551` | `GetInstance(L, 1, false)` | **false**, the handler goes on | **true**, returns at the guard (IsDead not asked) |
+
+Negative checks: the pin expected as fixed exits 1; an unknown ref exits 2. This is the DLL's logic re-evaluated from its
+source text in the server's Lua, not the built DLL called (the method is not exported); no game ran.
+
+**24.5 With 5459 [C, `with_5459.sh`].** 5459's `take/upstream-13776-x64` (`f60fd48a3`: all of #13776, #13824, the
+`#line` commit and the fast path, on the same pin) holds the same line. `git merge-tree` of the two branches, either
+order: no conflict, and the merged tree equals `f60fd48a3`'s tree (`e91ed750a`). So a pin change that takes 5459's
+branch needs nothing from this one; one that does not take #13776 takes `5981b3456`.
+
+**24.6 For the next pin change (the MC's call).** The next VP 5.5.1 x64 pin change takes `5981b3456` (or 5459's branch,
+24.5). The installer picks own fixes by VP release only and does not check the packaged DLL's commit, so 5496's
+`eui-unitflags-gone` stays `'shipped': False` until then, and **the flip ('shipped' True in
+`tools/installer/vp_own_fixes.py`, the table row by `vp_lua_fixes.py`, 5496's `TestNotShipped` turned round, the
+installer suites) goes into the SAME commit that moves `deps/dll.lock` onto a commit holding this fix** (MC #40824,
+2026-12-11, as 0981 did for 0918). Then the live probe installer-notes.md section 30 names (a unit killed while its flag
+is shown, on the product path) is a SLOT on the MC's GO. Not done: a game run, an LTO release build, the 32-bit i0 line
+(the same `GetInstance(L, false)` is likely there [I]).
+
+## 25. #13847 (the game-core-thread checks ask "inside the game core update"): the x64 server answers both checks alike; taken onto both VP 5.5.1 pin lines (ticket 5552, 2026-12-12)
+
+Upstream VoxPopuliTeam/Vox-Populi #13847 (JohnsterID, trusted D358; one commit `4a85e882ae47a6463a5fde08d5a91047b7f7aa93`,
+merged 2026-12-12 23:58 UTC as `37f3ec5d53c5527fd8c40f7b3cb38363b25eef64`; read from its public diff) replaces
+`gDLL->IsGameCoreThread()` by a new `CvGame::IsGameCoreUpdate()` in the checks of #13720 (danger plots, `CvPlayer.cpp`),
+#13807 (tactical zones `CvTacticalAnalysisMap.cpp`, unit upkeep `CvTreasury.cpp`, the UI's longest-route map), the
+trade-path caches and trade stats of `CvTradeClasses.cpp`, and the surface-approach assert of `CvDiplomacyAI.cpp`. The
+reason: with `EnableGameCoreThreading = 0` in `config.ini` the stock EXE runs `Update` on its main thread and answers
+`IsGameCoreThread` false always, so none of these values was rebuilt any more, and players with different values of the
+setting went out of sync. The new check is `s_dwUpdateThread == GetCurrentThreadId() || gDLL->IsGameCoreThread()`, where
+an RAII scope at the top of `CvGame::update()` sets `s_dwUpdateThread` to the calling thread and restores the previous
+value at its end. Inputs, commands and line numbers: `server/evidence/5552/acceptance-readonly.txt`.
+
+**25.1 On the x64 server the old and the new check give the same answer everywhere [C, code read 2026-12-12; x64 pin
+`623567bc1`, i0 pin `f8326e6d8`, this repository at main `b4911f529`].**
+
+- `CvGame::update()` has one caller on both pins, `CvDllGame::Update` (`ICvGame1::Update`).
+- Remote mode (the product): the generated dispatcher of `ICvGame1::Update` wraps the DLL call in
+  `SrvRt::EnterUpdate`/`LeaveUpdate` (`proxy/gen/gen_runtime.py`), and `IsGameCoreThread` returns
+  `SrvRemote::InUpdate()`, a per-thread depth (`server/src/remote/srv_rt.cpp`, `srv_remote_objects.cpp`). Direct mode
+  (headless): the core thread sets a thread-local flag around `pGame->Update()` (`server/src/srv_main.cpp`,
+  `srv_ifaces.cpp`); new game, load and map work run on the main thread with the answer false.
+- So, in both modes: inside `CvGame::update` both checks are true; inside the `Update` dispatch but outside
+  `CvGame::update` (`Exe::AnnounceTunerAfterLoad` before it; `LeaveUpdate`'s feed, digest and turn reads after it, at
+  depth 0) the new check equals the old one, because it ORs it; outside `Update` both are false; a `ui`-channel call
+  made while an `Update` runs gets false from both (`s_dwUpdateThread` then holds the core service thread's id).
+- The EXE's `EnableGameCoreThreading` does not reach the server's answer: the proxy binds the EXE thread whose first call
+  is `GetGame` or `Update` to the `core` channel; an `Update` on another channel is logged as a `BINDING` line (fatal only
+  with `strict=1`) and still dispatched with `EnterUpdate` on the server thread that serves it. The server answers by
+  role in every case, so it never had the stale-data fault, and two VP64 x64 players with different values of the
+  setting could not go out of sync through these checks [C from the code; no run].
+
+So the take changes no result on the x64 server; the D24 identity after the pick is expected to hold. Only the engine
+call counter `ICvEngineUtility1::IsGameCoreThread` in `server-report.txt` will fall, because inside `CvGame::update` the
+first clause answers before the engine is asked (a counter, not game state) [I].
+
+**25.2 For the pick [C].** The `CvTreasury.cpp` hunk does not apply on either pin:
+both carry the 0116 form with no thread check there, as for #13807's third commit (14.1). The `CvGame.cpp` context line
+(`g_ulTContainerCacheThread = ...` at the top of `update()`) is on both pins. VP64's own speed packages on the x64 pin
+keep `gDLL->IsGameCoreThread()` (`CvAStar.cpp` P6, `VP64SpeedDanger.inl`, `VP64SpeedTrade.inl`); on the server they
+agree with the new check (25.1), so the take leaves them consistent. The i0 pin (the 32-bit DLL in the EXE) has no speed
+packages; there the EXE answers `IsGameCoreThread` itself, so #13847 acts on i0 exactly as upstream intends.
+(Corrected 2026-12-12 by the pick, 25.4: on the i0 pin one more hunk does not apply, the one in
+`CvGameTrade::ClearTradePathsCacheIfRequested()`: that function is #13679's (the trade path cache per thread, section
+21), which only the x64 pin carries. Replaced: "The CvTreasury.cpp hunk does not apply on either pin" as the only
+exception.)
+
+**25.3 Not verified (the read-only part; see 25.8 for the pick).** Any run: no build, no game, no D24 run yet; the EXE
+with `EnableGameCoreThreading = 0` has never been tried with VP64; no multiplayer game (held).
+
+**25.4 The pick onto both VP 5.5.1 pin lines [C, `server/evidence/5552/pick.sh`, `pick.log`, `verify.log`, 2026-12-12
+21:40 EST].** Own `--shared` clone `C:/c5-64bit-work/5552/fork` (`mkfork.sh`, handle identity D329), the pins fetched
+by name, upstream master and `pull/13847/head` fetched read only. Upstream's merge `37f3ec5d5` is a squash with the same
+patch id as the author's commit `4a85e882a` (`75a1892e`), so the author's commit is the one picked. `git cherry-pick
+--no-commit 4a85e882a`; `CvTreasury.cpp` set back to the pin's text (it conflicts on both pins); on i0 the one other
+conflict, the incoming `ClearTradePathsCacheIfRequested()` in `CvTradeClasses.cpp` against nothing, resolved by dropping
+the incoming function (`resolve_5552.py`, which refuses any other conflict); `git commit -C 4a85e882a` keeps the author
+JohnsterID, his author date and his message, to which one line is added naming what was left out; committer the handle,
+no cherry-pick line (D95). `CvGame.h` on the x64 pin has a VP64_ package block whose `#line 807` follows the added
+declaration, so a numbers-only commit sets it to 808 (`perf/evidence/0986/line_check_0986.py --fix`, 5513's form).
+`CvDiplomacyAI.cpp`'s check already fails at the x64 pin (2 of its 14 `#line` lines, 22916 and 22924, are 7 off): the
+pick changes no line count there, so it is left as the pin has it (a pin matter, not this take's). The i0 files have no
+`#line`. CRLF kept everywhere.
+
+| Branch (new, VP64) | Base | Commits | Head |
+|---|---|---|---|
+| `take/upstream-13847-x64-551` | VP 5.5.1 x64 pin `623567bc1` (`deps/dll.lock`, x64-0.1b9-pins) | `7b4d6307b` (the pick) + `e37117a21` (`#line`) | `e37117a21efeea15a6ede6637c460c01c38d24c9` |
+| `take/upstream-13847-i0-551` | VP 5.5.1 i0 pin `f8326e6d8` (`deps/i0.lock`, i0-0.1b8-u2-h2) | `bca893205` (the pick) | `bca8932058b035f65b9d367679ce60e51a716e25` |
+
+Changed lines against upstream's commit (`compare_5552.py`, multisets of removed and added lines; a patch id cannot be
+used because the x64 pin's context differs): x64 = upstream's 52 lines minus exactly the 4 of `CvTreasury.cpp`, nothing
+extra; i0 = upstream's minus those 4 and the 2 of `ClearTradePathsCacheIfRequested` (the function's other lines are
+context, not changed lines), nothing extra. After the pick no `IsGameCoreThread()` is left in the six touched files on
+either head; the remaining ones elsewhere ask which thread owns something (path finder, map, random, Lua bindings, the
+EXE layer), as upstream's message says, plus the x64 speed packages of 25.2.
+
+Pushed to VP64 2026-12-12 21:5x EST as new branches (`push.sh`, `push.log`, read back by `ls-remote` at the heads above;
+`privacy.sh` clean: identity, no local path, internal id or owner name in the new commits). Nothing on master, pin or
+upstream-tracking branches, no PR, nothing upstream (D344/D346). The pins have not moved.
+
+**25.5 Builds [L, 2026-12-12 21:42-21:47 EST, workstation, one plain GAP on desk 0136 (START #42394), each build through
+quietlock run, `gap_build.sh`, `gap_build.log`].** No LTO, functional checks only, never timed:
+
+| Build | Command | Result |
+|---|---|---|
+| x64 take head `e37117a21` | `tools/x64-dll/build.py --unlocked --config fast --shorten --jobs 8`, 5.5 stubs | exit 0, 0 errors, 0 unresolved, narrowing 797 sites (baseline 809, **0 new**), DLL `d31d0036...` 13,933,056 B, 107 s |
+| x64 pin `623567bc1` (the identity run's control) | the same | exit 0, 797 (0 new), DLL `97a245f2...` 13,933,056 B, 95 s |
+| i0 take head `bca893205` | the tree's `build_vp_clang.py --config debug` (`server/evidence/0902/build_x86.sh`) | exit 0, link 1.4 s, DLL `04b64569...` 19,922,432 B, 39 s |
+
+The pin's fast DLL differs from 5544's fast build of the same commit (`b0ab37e4...`, 26.5) [I: the build folder's path
+is inside the binary, e.g. in assert file names; the repeatability check finds no time stamp].
+
+**25.6 Save identity (D24) on the x64 server [L, 2026-12-12 21:49-21:51 EST, workstation, headless direct mode, MC GO
+#42398 (this run stands for the ticket's D24; a release-build D24 is not needed for this take), desk SLOT `--plain`
+START #42402, `ident.sh`, `ident-run.log`, `ident-cmp.log`].** A copy of the Release-5.5 reference save HUGE_0350
+(SHA-256 `87fbdfec...`, a project save, not an owner's; copy named `5552-HUGE_0350`) played 350 -> 360 by
+`run_server.py --load` with VP 5.5.1 data in two copies of 0986's pin server bin (server.exe `ee255619...`), one with the
+pin's fast DLL `97a245f2...`, one with the take's `d31d0036...`; `--save-out end`. Both exit 0 (59 s and 57 s), Lua
+errors 0, turn 360 reached. Results: `final-summary.txt` IDENTICAL (`e7a04e72...`, 3,678 B), `end.pregame.bin` IDENTICAL
+(`998d8121...`), `end.body.bin` (36,798,364 B each) identical except 9 bytes at offsets up to 47, the DLL's version string
+the body opens with (`...-102-g623567bc16` against `...-104-ge37117a21e`); from byte 64 on IDENTICAL (`e2ac3217...`).
+The two `CvAssert.log`s hold the same two diplomacy-response asserts (Washington), their `CvGame.cpp` line numbers 23
+higher on the take (the 23 added lines). So the take changes no game result and no saved field on the x64 server, as
+25.1 says.
+The engine-call counter `ICvEngineUtility1::IsGameCoreThread` in `server-report.txt` fell from 9,513,335 calls (pin) to
+115,932 (take) over the 10 turns, -98.8 %: inside `CvGame::update` the new check's first clause answers before the engine
+is asked (25.1's [I], now [L]). The turn loop took 55.4 s against 52.8 s; that is one untimed pair on the workstation
+outside a window, an indication only and no speed claim (D40, COMMON 23). Whether 9.4 million fewer server calls in 10
+turns is a measurable gain is for a testbed comparison (not asked).
+
+**25.7 The multiplayer note (D398-D405) [C from the code and 25.1; no multiplayer game, HOLD #39025].** VP64
+multiplayer runs through the EXE's netcode with every player on the exact same patch and modpack (D398), each machine
+with its own x64 server. #13847's desync came from players whose EXEs answered `IsGameCoreThread` differently
+(`EnableGameCoreThreading` 1 against 0), so the AI rebuilt danger plots, tactical zones and trade caches on one machine
+and not on the other. On the x64 server that answer never came from the EXE's setting (25.1: the server answers by role,
+true inside its `Update` dispatch), so two VP64 x64 players could not go out of sync this way before the take, and the
+take keeps that: the new check equals the old one there. The take changes no net message, no saved field and no setup
+fingerprint input. On the i0 line (the 32-bit DLL, where the EXE answers itself) the take removes the desync between
+players with different values, as upstream intends. The take does not rest on an MP test of ours (D400's "once our own
+MP tests show they help" is for taking an MP fix without asking): it is a trusted upstream merge (D358) that changes no
+x64 result (25.6). Open: an `EnableGameCoreThreading = 0` EXE has never been run with VP64 (25.3).
+
+**25.8 Not verified (the pick).** Release builds and `run_d10.py` (x64 against x86 writer identity; not needed, MC
+#42398); the i0 take's DLL in any game (the debug build only links); the x64 take in remote mode (the product path with
+the EXE; 25.1 reads it as identical, no run); an `EnableGameCoreThreading = 0` EXE; any multiplayer game (HOLD #39025).
+For the next VP 5.5.1 pin move: x64 `e37117a21` (2 commits), i0 `bca893205`. No VP 5.4.8 take: the brief named the two
+VP 5.5.1 pin lines; #13847 is no crash fix (D410).
+
+
+## 26. #13845 (an archaeology choice that needs a slot when none is left) on four pin lines (ticket 5544, 2026-12-12)
+
+Upstream VoxPopuliTeam/Vox-Populi #13845 (JohnsterID, trusted list D358; opened 2026-12-12 22:04 UTC, open, one commit
+`da510ba3480bd4ce24cf7bbf33cd8accdb9fa2d1`, parent upstream `3d60b6dcc`, "Keep the dig when its artifact slot is gone
+(crash fix)"). One file, `CvCultureClasses.cpp`, +5 lines. A crash fix, so for VP 5.4.8 too (D410). Evidence and
+scripts: `server/evidence/5544/`; crash table row K78 in `research/06-tooling-and-workflows/known-crash-causes.md`.
+
+**26.1 The bug [C, source at all four pins and the PR's base].** `CvPlayerCulture::DoArchaeologyChoice(eChoice)`
+(`CvCultureClasses.cpp` 2842 at every pin) runs a player's dig choice. For the three choices that store a great work
+(`ARCHAEOLOGY_ARTIFACT_PLAYER1`, `_PLAYER2`, `_WRITING`) it asks `GetClosestAvailableGreatWorkSlot(x, y, slot type,
+...)` for the housing city and then calls `pHousingCity->GetCityBuildings()->SetBuildingGreatWork(...)` with no NULL
+test. That function returns NULL exactly when no city of the player has a free slot of the type (it calls each city's
+`GetNextAvailableGreatWorkSlot` until the first success, and every city is tried before one succeeds, since any
+`plotDistance` is under `MAX_INT`), which is the same predicate as `CvPlayerCulture::HasAvailableGreatWorkSlot` (each
+city's `CvCityBuildings::HasAvailableGreatWorkSlot` is `GetNextAvailableGreatWorkSlot` of the same type) [C]. So a
+slot-needing choice made with no slot of its type left reads through a NULL city: an access violation near address 0
+(the member offset of `m_pCityBuildings`). By then the function has already changed state: the plot owner's negative
+archaeology points (PLAYER1/2/WRITING), `CvGameCulture::CreateGreatWork` (a new great work in the game's list) and, for
+PLAYER1 with the WLTKD trait, every city's WLTKD counter.
+
+Who can send such a choice [C unless marked]:
+
+| Caller | Can it choose a slot-needing choice with no slot? |
+|---|---|
+| The AI after its own dig (`CvPlot.cpp` 13111: `GetArchaeologyChoice` then `DoArchaeologyChoice` in the same call) | No: `GetArchaeologyChoice` returns LANDMARK or CULTURE_BOOST when no art slot and (no written artifact or no literature slot), and PLAYER1/PLAYER2/WRITING only after `HasAvailableGreatWorkSlot` of that type |
+| A human through the dig window (Expansion2's `ChooseArchaeologyPopup.lua`, VP ships no other) | The window reads `HasAvailableGreatWorkSlot` for art and writing only in `RefreshList` when it opens (line 97-98) and greys the choices then; the choice is sent by `Network.SendArchaeologyChoice(player, unit index, choice)` and reaches `CvDllNetMessageHandler::ResponseArchaeologyChoice` on every machine of the game, which checks only the player and game state. In multiplayer (simultaneous turns) another player can take the city with the last free slot while the window is open: every machine then runs the choice and stops (the PR's LAN runs: 3 of 3 crashed). In single player the open window holds the turn (`UI.incTurnTimerSemaphore`), so no AI move happens while it is open, and a reopened window reads the slots again [I, strong: by the UI's code; not played] |
+| A modded UI, a console or a peer out of step | Yes, in any game (the PR's single-player arm sent each choice with no slot: crash for the second artifact and for writing) |
+
+VP64's own guard from ticket 5132 (section 8: return when `GetNextDigCompleteArchaeologist` finds no finished dig) is in
+all four pins just above the new lines; it covers a choice with no dig, not a dig with no slot.
+
+**26.2 The fix [C].** After the slot types are known and before the `switch`, the PR returns when the choice is PLAYER1
+or PLAYER2 and the player has no free art-artifact slot, or WRITING and no free literature slot. Nothing is changed then:
+the dig stays pending (`SetNumArchaeologyChoices` and `RemoveDigCompletePlot` are not reached), the archaeologist lives,
+and the player can open the window again and take the landmark or the culture (DO_NOTHING, LANDMARK and CULTURE_BOOST
+are not touched). The test reads only synced state, so all machines of a multiplayer game decide alike; no saved field
+changes. With a free slot the function runs exactly as before. `CultureHelpers::GetArtifact(pPlot)` still runs before
+the return (as at the pins, it runs for every choice).
+
+**26.3 Branches [C, `pick.sh`, `pick.log`].** Own `--shared` clone `C:/c5-64bit-work/5544/fork` (removed after the merge, 2026-12-12; rebuild from the take/upstream-13845-* branches) (`mkfork.sh`, handle
+identity, D329), VP64 pins fetched by name. `git cherry-pick` of `da510ba34` without `-x`: author JohnsterID and the
+author date kept, committer the handle, no cherry-pick line (D95). All four clean; `git patch-id --stable` of each =
+upstream's (`2088b01c`); `CvCultureClasses.cpp` has no `#line` at any of the four pins (nothing to renumber); CRLF kept
+(all lines CR LF before and after).
+
+| Branch (new, VP64) | Base | Head |
+|---|---|---|
+| `take/upstream-13845-x64-551` | VP 5.5.1 x64 pin `623567bc1` (`deps/dll.lock`, x64-0.1b9-pins) | `3dfb2a595c6385927c3d4126d994e99a655753f5` |
+| `take/upstream-13845-i0-551` | VP 5.5.1 i0 pin `f8326e6d8` (`deps/i0.lock`, i0-0.1b8-u2-h2) | `a267feae52d7c6bd3c6c786aa1ff9637d351be7f` |
+| `take/upstream-13845-x64-548` | the 5.4.8 hotfix line's x64 pin `fd3c5c9c0` (x64-548-0.1b8h1 = beta 8's 40f92d7b6 + 0.1b8h1's fixes, release-builds.md 24) | `d8c97f749fa14b0edb9f387fa04aa7aa37f6ffc1` |
+| `take/upstream-13845-i0-548` | the 5.4.8 hotfix line's i0 pin `1664b31c5` (i0-548-0.1b8h1) | `26c251e5dad8595746e3ab2031bed7a5ecae33ec` |
+
+`DoArchaeologyChoice` is text-identical at the four pins (316 lines; 5.4.8's file is 21 lines shorter elsewhere), and
+differs from the PR's base only by 5132's guard (`read.sh`, `read.log`). The 5.4.8 heads also apply to beta 8's pin
+`40f92d7b6` (`deps/vp-5.4.8/dll.lock`): the file is the same there [C: fd3c5c9c0's 0.1b8h1 fixes do not touch it].
+
+**26.4 No failing-first case headless [C].** Neither headless host has a Lua `Network` table and their net loopbacks carry
+only messages the DLL sends itself (section 8.3), and the AI never makes the choice without a slot (26.1), so no headless
+game can reach the NULL city. A live reproduction needs a multiplayer game (HOLD #39025: none) or a Lua
+`Network.SendArchaeologyChoice` with a finished dig and no free slot on the product path (a SLOT on the MC's GO; not
+asked). The fault and the fix rest on the reading above and on the author's runs (MSVC and clang-cl, Release and Debug,
+DX11 and DX9; LAN and single player).
+
+**26.5 Builds [L, 2026-12-12 17:54-18:02 EST, workstation, one plain GAP on desk 0136 (#42147 START), each build
+through quietlock run, `gap_build.sh`].** No LTO, functional checks only, never timed:
+
+| Build | Command | Result |
+|---|---|---|
+| x64-551 head `3dfb2a595` | `build.py --unlocked --config fast --shorten --jobs 8`, 5.5 stubs | exit 0, 0 errors, 0 unresolved, narrowing 797 sites (baseline 809, **0 new**), DLL `5ce4108c...` 13,933,056 B, compile 70 s |
+| x64-548 head `d8c97f749` | the same with `C5_VP_RELEASE=5.4.8`, the 0.1b stubs | exit 0, 0 errors, 0 unresolved, narrowing 794 (**0 new**), DLL `a91612bb...` 23,552,512 B |
+| x64 pin `623567bc1` (the identity run's control) | as x64-551 | exit 0, 797 (0 new), DLL `b0ab37e4...` 13,933,056 B |
+| i0-551 head `a267feae5` | the tree's `build_vp_clang.py --config debug` (`server/evidence/0902/build_x86.sh`) | exit 0, cpps 28 s, link 1.2 s, DLL `5727d4ad...` 19,921,920 B |
+| i0-548 head `26c251e5d` | the same | exit 0, DLL `6dba82f2...` 26,644,480 B |
+
+The x64 head's `CvCultureClasses` warnings are the pin's two (lines 120 and the header's 67), none on the new lines.
+Builds were kept in `C:/c5-64bit-work/5544/fast-*` and the worktrees' `clang-output/Debug` (removed after the merge, 2026-12-12; rebuild from the take/upstream-13845-* branches).
+
+**26.6 Game identity on a save with digs [L, 2026-12-12 18:23-18:26 EST, workstation, headless, MC GO #42126, desk 0136
+SLOT (`--plain`, note #42201) #42206-#42207, `ident.sh`, `ident-cmp.log`].** A copy of the Release-5.5 reference save
+HUGE_0350 (SHA-256 `87fbdfec...`, a project save, not an owner's) played 350 -> 358 by `run_server.py --load` with VP
+5.5.1 data (`Release-5.5.1.json`; the game folder is the test-data copy, read in place, never the Steam install) in two
+copies of 0986's pin server bin (server.exe `ee255619...`), one with the pin's fast DLL `b0ab37e4...`, one with the
+take's `5ce4108c...`; `--save-out end`; the read-only census probe `probe_5544.lua`. Both exit 0 (55 s and 49 s, Lua errors
+0, 243 updates). The probe shows digs finishing every turn on both arms alike: archaeologists 11 -> 6, visible sites
+41 -> 34, hidden 12 -> 9, landmarks 5 -> 8, great works held 120 -> 129, so the AI's `DoArchaeologyChoice` ran about ten
+times through the new check; no player was ever left with an archaeologist and no free artifact slot (so the check never
+returned). Results: `final-summary.txt` IDENTICAL (`fb8b83da...`), `end.pregame.bin` IDENTICAL, the probe's 9 lines
+IDENTICAL, `end.body.bin` (36,729,766 B) identical except 11 bytes at offsets 35-47, which are the DLL's version string
+the body opens with (`0.1b5h3-102-g623567bc16 Clean` against `0.1b5h3-103-g3dfb2a595c Clean`); from byte 64 on IDENTICAL
+(`dae2e61a...`). The two `CvAssert.log`s hold the same two asserts (a diplomacy response for Washington), apart from the
+time. So the take changes no game result and no saved field on a game with archaeology [L], as the reading says (26.2).
+Not run: `run_d10.py` (x64 against x86 writer identity and cross-load: it needs release builds; the brief allows fast
+builds only); a game where a player has no free slot when a dig ends (the AI then picks LANDMARK, never reaching the
+check); the 5.4.8 and i0 DLLs in a game.
+
+**26.7 A side finding: "closest" slot is the first city with one [C].** `GetClosestAvailableGreatWorkSlot` passes its own
+`eBuildingClassReturned` and `iSlotReturned` (both -1) to each city's `GetNextAvailableGreatWorkSlot`, whose body runs
+only `if (eBuildingClass && iSlot)`. After the first city with a free slot, `iSlotReturned` is that slot's index,
+usually 0, so every later (nearer) city's call returns false at once: the artifact goes to the first city in the
+player's city order that has a free slot in its slot 0, not to the nearest one. Game rule only (where an artifact is
+housed), stock and VP64 alike, untouched by #13845; an upstream note is the owner's call (D344).
+
+**26.8 Correction to section 8.4 [I, strong].** 5132's live archaeology arms sent `Network.SendArchaeologyChoice(0, 0)`
+and `(0, 1)` and both refusals logged choice 0. The stock window calls the binding with THREE arguments (player, unit
+index, choice; `ChooseArchaeologyPopup.lua` `OnConfirmYes`), and the DLL's handler takes no unit, so the second
+argument was a unit index and the choice was absent (0) both times. *Replaces 8.4's "unexplained ... [I]" (2026-12-12).*
+
+**26.9 For the next pin change, and what is not verified.** The next VP 5.5.1 pin change takes `3dfb2a595` (x64) and
+`a267feae5` (i0) with #13734, 5498, 5459, 5496 and 5504 (the ticket's list); a 5.4.8 hotfix take (D410: a crash fix)
+takes `d8c97f749` and `26c251e5d`. No `#line` and no saved field, so no package or save-format step. If upstream changes
+the PR before its merge, the branches follow it (re-pick, patch id against the new head); when a pin moves onto an
+upstream base that holds the merged commit, drop the take. Not verified: a run of the fault or the fix's return (no
+headless path, no multiplayer game under HOLD #39025; a live Lua `Network.SendArchaeologyChoice` with a finished dig and
+no free slot on the product path would show both, a SLOT on the MC's GO); release (LTO, PGO) builds and `run_d10.py`;
+the 5.4.8 and i0 DLLs in any game (compile and link only).
+
+## 27. Beta 10's DLL pin batch: the take branches of 5544, 5552, 5498 and 5513, 0.1b8h1's DLL fixes and #13831 on new VP 5.5.1 pins, and #13845 on a 5.4.8 hotfix line (ticket 5562, 2026-12-13)
+
+Evidence and scripts: `perf/evidence/5562/` (runbook, the 5562 paragraph). Fork VoxPopuliTeam/VP64, own `--shared`
+clone `C:/c5-64bit-work/5562/fork` (handle identity, remote `vp64`).
+
+**27.1 A gap in beta 9's pin [C, `inspect.log`, 2026-12-12 23:4x].** The x64 pin `623567bc1` (x64-0.1b9-pins) does NOT
+hold 0.1b8h1's DLL fixes: `fix-5466-notification-bound-x64` (2 commits), `task-5475-checkstack-551`,
+`task-5478-unit-after-kill-551` (#13833) and `fix-5477-advisor-stale-x64` all sit ON `623567bc1`, and 0.1b8h1 itself was
+built from picks of them onto beta 8's `22a12e2bc` (release-builds.md 24). The same holds for i0: `i0-0.1b8h1`
+`5f113f9cb` = `f8326e6d8` + the five. A pin batch from `623567bc1` that names only the new takes would ship without them
+(D223); the MC added them (#42577), and #13831 (`task-5495-pact-renewal-551`, 23.5).
+
+**27.2 The branches [C, `branch.log`, `branch-extra.log`, `verify.log`, `privacy.log`].** `git cherry-pick --ff` of each
+source branch's own commits over its pin, in this order; no -x (D95), author and author date kept, committer the handle.
+Every pick clean; every patch id (`--stable`) equal to its source commit's; each head's tree equal to the tree of a
+`merge-tree --write-tree` chain of the source heads onto the pin (no pick lost or doubled).
+
+| Branch (new, local until the MC's word) | Base | Commits | Head |
+|---|---|---|---|
+| `x64-0.1b10-pins` | `623567bc1` | 5544 `3dfb2a595` (taken as is) + 5552 (pick + `#line`) + 5498 `5981b3456` + 5513 (#13734, #13849, #13844, #13846, #13842, #13838, #13839, `#line`) + 5466 (2) + 5475 + 5478 + 5477 + 5495 (pick + `#line`) = 19 | `4035ac8464d8e28045c637bfed5fb633a2908313` (Release-5.5-162-g4035ac8464, fingerprint `b9c0258b...` 508 files) |
+| `i0-0.1b10-pins` | `f8326e6d8` | 5544 `a267feae5` (as is) + 5552 + 5513 (7) + i0-0.1b8h1's five = 14 | `24c74daf64172235e4e69d34e016815bf15b0672` (Release-5.5-114-g24c74daf64, `81c2a8fe...` 486 files) |
+| `x64-548-0.1b8h2` | 5.4.8 hotfix line `fd3c5c9c0` | 5544's -548 take only (D410) | `d8c97f749` (the take commit itself) |
+| `i0-548-0.1b8h2` | `1664b31c5` | 5544's -548 take only | `26c251e5d` (the take commit itself) |
+
+5498: the take is its own `task-5498-isnone-551` (one line), not `take/upstream-13776-x64` (5459's whole #13776, not in
+this batch; MC #42577). No `#line` file is touched by two takes (`files.log`), so each take's own `#line` commit stays
+valid; `line_check_0986.py` at the x64 head: OK in CvGame.h, CvTacticalAI.cpp/.h, CvTacticalAnalysisMap.cpp,
+CvTradeClasses.cpp, CvDealClasses.cpp; CvCity.cpp (2 of 4 lines, -14) and CvDiplomacyAI.cpp (2 of 14, -7) fail exactly
+as at `623567bc1` (a pin matter, 25.4; the batch moves neither). The branch names of the 5.4.8 line are this ticket's
+proposal (0.1b8h1's form); the MC may rename before the push.
+
+**27.3 What the pin feeds [C/L, 2026-12-13].** (a) `deps/dll.lock`, `deps/i0.lock`: moved in the batch's last commit.
+(b) Purity: derive at the head 170 kept, 0 dropped; `AUDITED_AT` moved; re-baselined, `cmp_baselines` 170 identical (60
+with moved lines); `gen_pure_list --check` OK; `test_purity_drops` 19 passed (5.5), 18 + 1 skipped (5.4.8)
+(`purity.log`). (c) `proxy/model` (`regen_model --write`): DIFFERENT (82) = time, source path, commit and moved lines
+(CvLuaPlayer.cpp +1 line from 5466/5477 above most Lua methods); policy table and generated runtime EQUAL
+(`model-report.txt`). (d) The i0 `-ia` instruments patch: `ia-f8326e6d8.patch` fails two hunks on the new i0 pin
+(CvGame.cpp hunk 5: update() now opens with #13847's `UpdateThreadScope`; CvTacticalAnalysisMap.cpp hunk 2: the
+condition reads `CvGame::IsGameCoreUpdate()`); resolved with both sides kept (`ia_resolve_5562.py`, 5381's form) as
+`perf/evidence/5562/ia-24c74daf6.patch` (SHA-256 `16aab7c0...`), `iapatch.py` 1 of 1 apply, 26 files; it belongs in
+`tools/release/ia/` with a README row at the pin move (not in this ticket's touches). (e) `test_pin_defaults`' x86 release
+folder test names `i0ship-24c74daf` once the i0 release is laid out. (f) The DB import coverage test on the head's fast
+DLL: 3 passed. (g) 7010's baselines (turn-time numbers in PERFORMANCE.md and turn-time-baselines.md): taken on older
+pins and labelled so; 5513 changes AI play (its oldpc grade A, ai-turn-time-5513.md), so a new-pin turn-time baseline is
+open (a testbed series, not asked here). (h) The 5.4.8 hotfix line has no lock of its own in the repository
+(`deps/vp-5.4.8/dll.lock` names beta 8's `40f92d7b6`; 0.1b8h1's pins live in its take's descriptor): the next 5.4.8 hotfix
+take names `d8c97f749` / `26c251e5d`.
+
+**27.4 Builds [L, workstation, light under OWNER PLAYS #42550, below normal].** x64 fast of the head (GAP #42591,
+`--jobs 6`; the MC's rule #42572 is `--jobs 4`, kept from then on): 0 errors, 0 unresolved, narrowing gate 796 sites,
+baseline 809, 0 new, 13 gone; DLL `913763f6...` 13,934,592 B; compile 96 s. i0 debug: `24c74daf6` `6a0e17cc...`
+19,911,680 B (41 s); `26c251e5d` `bdfda077...` 26,646,016 B (51 s).
+LTO links [L, workstation, after the lift #42630, LTO #42645-#42652, 2026-12-13 05:03-05:23 EST, below normal, one at
+a time]: x64 pgo-instr of 4035ac846 `9DEE4F78...` 31,925,248 B (300 s); i0 release `24c74daf6` `01fcb5f8...` 12,162,048 B
+(218 s, link 179 s) and `26c251e5d` `b0458e89...` 17,162,752 B (272 s, link 217 s), both `clang-output/Release` in their
+worktrees; x64 5.4.8 release `d8c97f749` (no PGO on 5.4.8, `--unlocked`, 0.1b stubs) `7536a3b8...` 23,737,856 B, 0
+errors, 0 unresolved, narrowing 794 (baseline 809, 0 new, 15 gone), link 295 s.
+
+**27.5 No save-format change from upstream master [C, `save_compat_5562.sh`, `save-compat.log`, 2026-12-13 01:0x].**
+Upstream closed #13851 unmerged because upstream master no longer loads VP 5.5/5.5.1 saves: #13736 (`62d05b2d6`,
+"Better Lakes": new resource, feature and improvement rows mid-list) and #13781 (`5dadb5c69`, plot yields stored in 16
+bits). Against upstream master `d092acf08`: neither is an ancestor of any of the four batch branches or of their pins;
+no new commit of the batch has either's patch id (`--stable`) or names it; and the plot yield array is `uint8*
+m_aiYield` at all four heads (upstream master: `uint16*`). The batch shares files with them (#13736: CvCity.cpp via
+5478, CvPlot.cpp via #13734; #13781: CvPlot.cpp via #13734) but depends on neither: every pick applied cleanly on pins
+without them and the heads compile (27.4). The proof of save compatibility stays the D24 test on a 5.5.1 save (D239).
+
+**27.6 Identity [L, workstation, SLOT #42641-#42644, 2026-12-13 04:56-05:02 EST, headless `run_server.py --load`, fast
+DLLs, Release-5.5.1 data for the 5.5 pairs and Release-5.4.8 for p548, copies of the reference saves
+`Release-5.5-HUGE_0350` / `Release-5.4.8-HUGE_0350` 350 -> 358, `ident_5562.sh`, `ident-cmp.log`].** Each pair's
+`final-summary.txt`, `end.pregame.bin` and end body (after its version string) are byte-identical, 0 Lua errors:
+p5498 (pin 623567bc1 against 5498 alone, 5981b3456): summary `fb8b83da`, body `28bd89e4` (36,729,713 B), so #13776's
+`lIsNone` hunk changes nothing in AI play; pbatch (5513's branch 186ba30dc against the head 4035ac846): summary
+`99085b0a`, body `09101b6f` (36,722,002 B), so the head's other picks (5544, 5552, 5498, 0.1b8h1, 5495) leave the
+5513 game as it was; p548 (fd3c5c9c0 against d8c97f749): summary `7de52dfb`, body `d31ba9f6` (37,935,526 B). 5513
+itself changes AI play (its own grade A), so pin against head is not identical and is not compared. Trap: the body opens
+with a length-prefixed describe string (u32 at offset 20, text at 24); a worktree build reads the tag form
+(`Release-5.5-162-g...`) where a plain copy reads `0.1b5h3-...`, so a fixed-offset compare from byte 64 reports
+millions of differing bytes when the two describes differ in length. `ident_5562.sh cmp` now skips the string by its
+length.
+
+**27.7 PGO profile [L, D338 record, 2026-12-13 05:23-05:25 EST].** Trained on the WORKSTATION, not a testbed (MC #42643:
+account B, which grants testbed jobs, was in a usage stop): one headless SLOT (#42653) through quietlock run, below
+normal, untimed, by `perf/evidence/5562/train_5562.py` (tools/x64-dll/pgo/train.py's three runs and merge, unchanged
+except that its Release-5.5-save / Release-5.5.1-run check is not applied, as 5423's testbed job did not apply it), on
+copies of the reference saves under `C:/c5-64bit-work/5562/train-saves`, VP 5.5.1 data. pgo-instr DLL `9dee4f78...`;
+G `VP55-HUGE_0350-B` 350->355 33 s, L `HI-0771-LC21B55-T200` 200->210 31 s, S continents-standard fixed seed 0->50
+12 s, all passed, 0 Lua errors. Profile `vp64-4035ac846.profdata` SHA-256
+`c76009b53815ccef60bfe05ca1af6fef44abb0a825ca4add14984158a2d59ad0`, 7,433,232 B, 30,170 functions (5423's on
+623567bc1: `71f784ac...`, 7,434,984 B, 30,175), LLVM 19.1.7; kept as `<pgo_dir>/vp64-4035ac846.profdata`
+(`C:/c5-64bit-work/keep/pgo`), named in `deps/dll.lock` and `tools/x64-dll/pgo/pgo.lock`. The release that ships this
+pin attaches this file and its hash (D338).
+The release-pgo link of 4035ac846 with it (LTO #42655-#42656, 05:25-05:30 EST, plain source copy, fingerprint
+matched): DLL `033dfb72eb4fcaab22a6508a813112dfec6f221b564312ea0116f7e993f75d0f` 17,229,312 B, 0 errors, 0 unresolved,
+narrowing 796, unmatched 0 of 30,170 functions (threshold 1 %), every PGO diagnostic 0, link peak 9.6 GB private.
+i0 release layouts for the MC's `<pins_dir>`: `C:/c5-64bit-work/5562/layouts/i0ship-24c74daf` (named by the moved
+`release` line of `deps/i0.lock`) and `layouts/i0ship-26c251e5` (the 5.4.8 hotfix line's, for its take if wanted). The
+5.4.8 i0 26c251e5d takes `ia-5d18d3d6c-4968.patch` by base (`iapatch.py` 1 of 1, 28 files); note that `iapatch.py
+--commit` wants the full 40-hex id with a `--shared` clone (a 12-hex prefix reported "no such commit").
+
+**27.8 D24 [L, workstation, headless, `run_d10.py --games tiny,standard --allow-subset --jobs 1`, 2026-12-13].** 5.5.1
+05:31-05:48 EST: x64 release-pgo `033dfb72...` of 4035ac846 in server.exe `ee255619` against the i0 release `01fcb5f8...`
+of 24c74daf6, VP 5.5.1 data: PASS, parts 1-3, tiny and standard (`perf/evidence/5562/d24-551-report.txt`). 5.4.8
+05:48-06:13 EST: x64 release `7536a3b8...` of d8c97f749 in beta 8's 5.4.8 VP64Server.exe `fe8fe2ea` against the i0
+release `b0458e89...` of 26c251e5d, VP 5.4.8 data: PASS, parts 1-3 (`d24-548-report.txt`). The huge game was not run
+(subset, as 5423). With 27.5 this is the save compatibility proof of the batch (D239). The four branches were pushed
+to VP64 on the MC's word (#42661) after both passed.
+
+## 28. #13859 (TContainer clears its lookup cache after an item is deleted, not before) on beta 9's two VP 5.5.1 pins (ticket 5563, 2026-12-13)
+
+Upstream VoxPopuliTeam/Vox-Populi #13859 (JohnsterID, trusted list D358; PR head `e2448600747561fd323cee95e346a96e3aac776c`
+on upstream `3d60b6dcc`; merged 2026-12-13 19:10 UTC as the squash `1301e9ec563e6e325cbd6c7212a73aa18ac753ec`, one
+parent `d092acf08`, "Clear the lookup cache after an item is deleted, not before"). One file, `TContainer.h`, +9 -7.
+`git patch-id --stable` of the squash = the PR head's = `5566d264`. Evidence and scripts: `server/evidence/5563/`
+(runbook: the take form of 5544, section 26).
+
+**28.1 The cache and the order [C, source at both pins and the PR's base].** #13396 gave `TContainer<T>::Get(iID)` a
+64-slot direct-mapped cache (`m_cache[iID & 63]`: ID and pointer) used only on the thread `CvGame::update` records in
+`g_ulTContainerCacheThread` (the game-core thread; the x64 pin reads the thread id from `gs:[0x48]`, the x86 forms from
+`fs:[0x24]`). A Get that misses fills the slot from `m_items`. At the pins `Remove(iID)` runs `ForgetCached(iID)`, then
+erases the pointer from `m_order`, then `delete m_items[iID]` (the item's destructor), then erases the map entry;
+`RemoveAt(i)` the same without the `m_order` step first. So a `Get(iID)` of the same ID made on the game-core thread
+from inside the destructor still finds the item in `m_items` and caches its pointer again; the map entry then goes,
+and every later `Get(iID)` on that thread returns the freed pointer from the cache instead of NULL (until the slot is
+overwritten by another ID with the same low 6 bits). The fix deletes and erases first and calls `ForgetCached(iID)` last,
+so nothing a destructor caches survives. `RemoveAll` (deletes everything, then `ClearCache()`) and `Add` / `Load`
+(which forget the new ID) are unchanged and already safe. No saved field, no game rule.
+
+**28.2 Who could look an item up from its own destructor [C, x64 pin 4035ac846 unless marked].** The containers are
+`CvPlayer::m_cities` / `m_units` / `m_armyAIs` and `CvMap::m_areas` / `m_landmasses` / `m_continents` / `m_rivers`;
+`Remove` is called by `CvPlayer::deleteCity` / `deleteUnit` / `deleteArmyAI` and `CvMap::deleteArea` / landmass / river
+deletes; `RemoveAt` has no caller. No destructor at the pin makes such a lookup: `~CvUnit` (`FSerialization` list,
+`gDLL->GameplayUnitDestroyed` on a `CvDllUnit` wrapper of `this`, `plotManager().RemoveUnit` by IDInfo, `uninit`),
+`~CvCity` (`CvCityManager::OnCityDestroyed` walks its own map by pointer, `uninit` clears members; the destructors and
+`Uninit` of the parts it deletes, in `CvBuildingClasses`, `CvCityStrategyAI`, `CvCityCitizens`, `CvReligionClasses`,
+`CvCityEspionage`, `CvCultureClasses` and `CvEmphasisClasses`, call no `getCity` / `getUnit` / `getArmyAI`), `~CvArea`
+(`uninit`) look up nothing by ID. `~CvArmyAI` calls `ReleaseAllUnits` -> `RemoveUnit(unit, false)` ->
+`CvAIOperation::UnitWasRemoved(GetID(), slot)`, which DOES call `getArmyAI(iArmyID)` (`CvAIOperation.cpp` 861) for an
+operation gathering, moving or at its target; that is the one path of this kind, but the only deleter,
+`CvArmyAI::Kill`, runs `ReleaseAllUnits` before `deleteArmyAI`, so the destructor finds no used slot and makes no call.
+On the x64 server the `GameplayUnitDestroyed` handler (`server/src/remote/srv_remote_objects.cpp`) reads only the
+passed unit's `GetOwner` / `GetID` and forwards the call to the EXE, whose handler uses the unit's getters
+(`proxy-design.md`, slot 149) [I: no ID lookup recorded]. So, as the ticket says, no known caller today on VP64 either:
+the take is defensive (a later destructor or engine callback that looks itself up would otherwise leave a dangling
+pointer in the cache). The PR's report of one crash in four Huge games with a test DLL is the author's, not reproduced
+here.
+
+**28.3 The 5.4.8 hotfix line: nothing to take [C, `read.log`].** `TContainer.h` at `x64-548-0.1b8h2` `d8c97f749` and
+`i0-548-0.1b8h2` `26c251e5d` (blob `b749f252`, 282 lines) has no lookup cache (#13396 is not on the 5.4.8 line: no
+`m_cache`, no `ForgetCached`): `Remove` deletes and erases with nothing cached, so the fault cannot exist there. No
+5.4.8 branch (D410: crash fixes only, and here there is nothing to fix).
+
+**28.4 Branches [C, `pick.sh`, `pick.log`, `privacy.log`].** Own `--shared` clone `C:/c5-64bit-work/5563/fork`
+(`mkfork.sh`, handle identity, D329). `git cherry-pick` of the squash `1301e9ec5` without `-x`: author JohnsterID and
+the author date kept, committer the handle, no cherry-pick line (D95). Both clean; patch id = upstream's (`5566d264`);
+no `#line` in `TContainer.h` at either pin; CRLF kept. The i0 pin's file is the PR base's blob (`80f789ee`); the x64
+pin's differs from it only by its TEB thread-id lines (6 lines near line 40), outside the PR's hunks.
+
+| Branch (new, VP64) | Base | Head |
+|---|---|---|
+| `take/upstream-13859-x64-551` | beta 9's VP 5.5.1 x64 pin `4035ac846` (`deps/dll.lock`, x64-0.1b10-pins) | `15e7d778b3041408c588ac1193853f94d6716d84` |
+| `take/upstream-13859-i0-551` | beta 9's VP 5.5.1 i0 pin `24c74daf6` (`deps/i0.lock`, i0-0.1b10-pins) | `7934dad31046b986e698967cf364663fa0103e23` |
+
+Both branches were pushed to VP64 as new branches after the builds below passed and `privacy.sh` (fork_identity check
+and the grep) was clean (`push.log`, 2026-12-13 14:58 EST).
+
+**28.5 Builds [L, 2026-12-13 14:50-14:57 EST, workstation, one plain GAP on desk 0136 (START #42817), each through
+quietlock run, `gap_build.sh`].** No LTO, functional checks only, never timed:
+
+| Build | Command | Result |
+|---|---|---|
+| x64-551 head `15e7d778b` | `build.py --unlocked --config fast --shorten --jobs 8`, 5.5 stubs | exit 0, 0 errors, 0 unresolved, narrowing 796 sites (baseline 809, **0 new**, 13 gone), DLL `fca306bd...` 13,934,592 B, compile 98 s |
+| x64 pin `4035ac846` (the identity run's control) | as x64-551 | exit 0, 796 (0 new), DLL `cfab4443...` 13,934,592 B |
+| i0-551 head `7934dad31` | the tree's `build_vp_clang.py --config debug` (`server/evidence/0902/build_x86.sh`) | exit 0, link 3.8 s, DLL `ebc397dc...` 19,910,144 B |
+
+**28.6 Identity [L, 2026-12-13 14:57-15:00 EST, workstation, headless, desk 0136 SLOT (`--plain`) START #42852,
+`ident.sh`, `ident-cmp.log`].** A copy of the Release-5.5 reference save HUGE_0350 (SHA-256 `87fbdfec...`, a project
+save, not an owner's) played 350 -> 358 by `run_server.py --load --save-out end` with VP 5.5.1 data in two copies of
+0986's pin server bin (server.exe `ee255619...`), one with the pin's fast DLL `cfab4443...`, one with the take's
+`fca306bd...`. Both exit 0 (93 s and 91 s), 0 Lua errors. `final-summary.txt` IDENTICAL (`99085b0a...`, 3,678 B),
+`end.pregame.bin` IDENTICAL (`593ed2c5...`), `end.body.bin` (36,722,055 B) identical after its length-prefixed version
+string (`0.1b5h3-121-g4035ac8464` against `0.1b5h3-122-g15e7d778b3`; the 11 differing bytes are that string), the rest
+`09101b6f...` 36,722,002 B. These are the same hashes as 5562's pbatch arm at the same pin (27.6), so the run reproduces
+the pin's game. Every unit consumed or killed in those eight AI turns (settlers founding, upgrades, combat) goes through
+`CvPlayer::deleteUnit` -> `TContainer::Remove`, the changed function [C, code path; the count was not taken]. So the
+take changes no game result and no saved field [L], as the reading says (28.1).
+
+**28.7 D24.** The x64 release-pgo link of the take [L, 2026-12-13 16:00-16:06 EST, LTO START #42938 / END #42944,
+`lto.sh rel`, `build.py --unlocked --config release-pgo`, the locked profile `vp64-4035ac846.profdata` `c76009b5...`]:
+exit 0, 0 errors, 0 unresolved, narrowing 796 (0 new), every PGO diagnostic 0, 0 of 30,170 functions unmatched; DLL
+`a45f2e7bd8e248546f5eac044fee867a70d9e63678d55bb4de64ed0d6602f43b` 17,229,312 B, link 381 s in all. build.py's retrain
+rule warns, as for any source other than the trained pin: a release built from a pin that holds the take retrains (D338).
+The i0 release link (START #42945) was stopped after 12 s by its own pid under the MC's DESK HOLD #42912 (END #42946);
+the i0 link and the D24 SLOT have the place `impl-5563 LTO 5563`, `impl-5563 SLOT 5563` in the MC's hold order #43077;
+an OWNER PLAYS hold (#43127, 19:20) stopped all LTO and SLOT starts with that place hours away, so the ticket was
+handed back at 19:5x with D24 NOT RUN. To finish: remove `C:/c5-64bit-work/5563/STOP`, then from a worktree with main's `desk_slots`, `bash <copy of
+server/evidence/5563/chain.sh> C:/c5-64bit-work/5563 600` (it skips the done x64 link, runs the i0 release link and then
+`d24.sh`, each when desk_slots clears it, START / --after-start / END inside; about 5 + 20 min).
+
+**28.8 For the next pin change, and what is not verified.** The next VP 5.5.1 pin change takes `15e7d778b` (x64) and
+`7934dad31` (i0); when a pin moves onto an upstream base that holds `1301e9ec5`, drop the take. No `#line`, no saved
+field, no package. Not verified: a run of the fault (no caller exists to drive it, 28.2); D24 of the take (28.7: not run
+yet; the identity run 28.6 shows no change in the saved game against the pin, whose own D24 passed in 27.8).
+A desk finding (2026-12-13 16:00): `desk_slots.py` before ticket 5573 read the MC's free-text DESK HOLD #42912 as
+nothing and cleared an LTO under it; 5573 (main 2760fba19) adds the hold order form, which it reads.
+
+
+## 29. #13866 (a city's longest potential trade route follows each turn's value) on beta 9's two VP 5.5.1 pins (ticket 5580, 2026-12-13)
+
+Upstream VoxPopuliTeam/Vox-Populi #13866 (JohnsterID, trusted list D358), "Keep the longest trade route of a city up to
+date": one commit `7542cbc9984a9a821fe9d8f03a43e4350beefc0d` on upstream `d092acf08`, `CvTradeClasses.cpp` +1 -1,
+`git patch-id --stable` `790dffef`. **Still open when taken** (2026-12-13 22:2x EST): the take is the PR head's commit;
+when upstream merges, compare the merged commit's patch id with `790dffef` (a squash of this one commit keeps it).
+Evidence and scripts: `server/evidence/5580/` (5563's form, section 28).
+
+**29.1 The fault [C, both 5.5.1 pins and the PR's base].** `CvGameTrade::SetLongestPotentialTradeRoute(iValue, iCityID,
+eDomain)` stored with `longestRoutes[iCityID].insert(std::make_pair(eDomain, iValue))`; `std::map::insert` leaves an
+existing key alone, so only the first value per city and domain after the map was empty was ever kept. The map
+(`m_aiLongestPotentialTradeRoute`, and since #13679's thread split its UI-thread copy `m_aiLongestPotentialTradeRouteUi`,
+the same line serves both) starts empty in every process and on every load, and nothing clears it. The setter's one
+caller is `CvPlayerTrade::UpdateFurthestPossibleTradeRoute` (land and sea for every city of a player), run by
+`CvGameTrade::UpdateTradePathCache`, which rebuilds a major player's path cache at most once a game turn, on demand
+(the AI's `CvTradeAI::GetAvailableTR` and the two path look-ups at lines 280 and 297 of the x64 pin): it computes the
+longest valid international route of the city (at the x64 pin also by VP64's TR7 fast walk, ticket 4808, which ends in
+the same setter). The one reader is `CvPlayerTrade::GetTradeConnectionDistanceValueModifierTimes100`: the gold of an
+international (or gold internal) route is cut by `100 - 100 * length / longest`, at most 50 %; it feeds the route
+yield sums (ten call sites in `CvTradeClasses.cpp`), the AI's route choice and Lua's
+`Player.GetTradeConnectionDistanceValueModifierTimes100` (the trade screens). So with the bug the cut used the value
+from the first turn after the start or load; a save and load, or a player who joins a running multiplayer game, starts
+from a newer value than the machines that kept playing, which changes route gold and can change AI routes (the PR's
+LAN test: out of sync 12 turns after a rejoin). The fix assigns (`longestRoutes[iCityID][eDomain] = iValue`).
+
+**29.2 Save format (D239) [C].** `CvGameTrade::Serialize` visits `m_aTradeConnections`, `m_routesPerPlayer`,
+`m_aaiTechDifference`, `m_aaiPolicyDifference` and `m_iNextID` only; neither longest-route map is saved or loaded, and
+the take adds no field. Saves are unchanged in form: the take does not belong to 5574.
+
+**29.3 The 5.4.8 hotfix line: not taken [C].** `x64-548-0.1b8h2` `d8c97f749` and `i0-548-0.1b8h2` `26c251e5d` (one
+blob, `b5d86d02`) have the same `insert` (one map, no UI copy, so the PR would not apply as is). The desync needs
+machines that built the map at different times (a rejoin, a hot join); a game whose machines start or load together
+stays in sync every turn. D398-D405 take a multiplayer fix onto 5.4.8 only for a crash or a desync every turn, so no
+5.4.8 branch.
+
+**29.4 Branches [C, `pick.sh`, `pick.log`, `privacy.log`].** Own `--shared` clone `C:/c5-64bit-work/5580/fork`
+(`mkfork.sh`, handle identity). `git cherry-pick` of `7542cbc99` without `-x`: author JohnsterID and the author date
+kept, committer the handle, no cherry-pick line (D95); both clean. The changed line is line 113 (x64) / 110 (i0), before
+the x64 pin's first `#line` (528), so nothing to renumber. x64: patch id = upstream's. i0: the two changed lines are
+upstream's byte for byte, but the patch id differs (`debb112b`) because the hunk's trailing context differs: the i0 pin
+lacks #13679's `ClearTradePathsCacheIfRequested` that follows the setter at upstream and on x64 (ticket 5423 took #13679
+onto x64 only, section 21).
+
+| Branch (new, VP64) | Base | Head |
+|---|---|---|
+| `take/upstream-13866-x64-551` | beta 9's VP 5.5.1 x64 pin `4035ac846` (`deps/dll.lock`, x64-0.1b10-pins) | `6c2503a7e177c478004cb5cb90a7357bbb0bc310` |
+| `take/upstream-13866-i0-551` | beta 9's VP 5.5.1 i0 pin `24c74daf6` (`deps/i0.lock`, i0-0.1b10-pins) | `3a2d7701134ecc786291c718751e740420e94a73` |
+
+Both branches were pushed to VP64 as new branches after the builds below passed and `privacy.sh` (fork_identity
+check and the grep) was clean (`push.log`, 2026-12-14 01:41 EST).
+
+**29.5 Builds [L, 2026-12-14 01:38-01:41 EST, workstation, one plain GAP on desk 0136 (START #43361, MC hold
+#43271), each through quietlock run, `gap_build.sh`, `gap.log`].** No LTO, functional checks only, never timed:
+
+| Build | Command | Result |
+|---|---|---|
+| x64-551 head `6c2503a7e` | `build.py --unlocked --config fast --shorten --jobs 8`, 5.5 stubs | exit 0, 0 errors, 0 unresolved, narrowing 796 sites (baseline 809, **0 new**), DLL `c9ba11cb...` 13,934,592 B, compile 62 s |
+| probe `424117a1f` (the x64 pin + `probe.patch`, local only, never pushed) | as x64-551 | exit 0, 796 (0 new), DLL `e47dd34d...` |
+| i0-551 head `3a2d77011` | the tree's `build_vp_clang.py --config debug` (`server/evidence/0902/build_x86.sh`) | exit 0, link 1.0 s, DLL `0357e050...` 19,911,680 B |
+
+The pin's own fast DLL was not rebuilt: 5563's `cfab4443...` (section 28.5) is the same pin.
+
+**29.6 Identity: the take changes the game, the probe says why [L, 2026-12-14 01:42-01:44 EST, workstation,
+headless, desk 0136 SLOT (`--plain`) START #43364, `ident.sh`, `ident-cmp.log`, `probe-stats.log`].** A copy of the
+Release-5.5 reference save HUGE_0350 (SHA-256 `87fbdfec...`, a project save) played 350 -> 358 by `run_server.py --load
+--save-out end` with VP 5.5.1 data in copies of 0986's pin server bin (server.exe `ee255619...`): the take's fast DLL and
+the probe's; the control is 5563's pin run of the same save, server and pin DLL `cfab4443...` (section 28.6). Both exit
+0 (46 s each), 0 Lua errors.
+- **Probe = pin**: `final-summary.txt` IDENTICAL (`99085b0a...`), `end.body.bin` after the version string IDENTICAL
+  (`09101b6f...`, 36,722,002 B). So the probe changes nothing and the pin's eight turns replay exactly (the third time:
+  5562, 5563, 5580). `end.pregame.bin` differs from 5563's in 4 bytes only: the loaded save's own path, which holds the
+  ticket number (`...\5563\saves\5563-...` against `5580`); the take's and the probe's pregame are identical to each other.
+- **Take differs from the pin**: `end.body.bin` after the version string `d1fd897e...` 36,735,158 B (13,156 B more);
+  `final-summary.txt` differs for three majors at turn 358: Egypt gold 2299 -> 2353 and units 65 -> 66, America gold
+  3924 -> 3868, units 112 -> 111, score 1866 -> 1860, Venice gold 1363 -> 1317, units 37 -> 40, pop 189 -> 190, score
+  1185 -> 1190; every other player's line, the cities, the techs and the alive set are equal.
+- **Why [L, probe rows]**: 12,242 calls of the setter in the eight turns (1,000 to 1,800 on each full turn 350-357: a player's path cache
+  is rebuilt several times a turn, after each invalidation), all on the game-core thread but 138 on the other thread
+  (turns 351, 353, 356). 4,085 of them (33 %) brought a value that differs from the one the pin keeps, from the load turn
+  on: 130 already on turn 350 (the cache is rebuilt again within the first turn), up to 879 on turn 357; 114 of the 192
+  city-domain pairs went stale at least once (32 of them on turn 350). Most changes are small (median 1 %), but 18 rows
+  were off by more than a factor 2: e.g. city 524292's sea route stored 48 at the load (no sea route then: the fallback
+  `iMaxRange`) and 3,801 from turn 355 on. So from turn 350 the pin computes route gold from values the take has
+  replaced; the only code difference between the two DLLs is the one line, so every difference in the take's game is
+  the route-gold fix and what the AI did with the changed gold (purchases, units). [I for the chain from route gold to
+  units and score; the line-level cause is C.]
+- **An upstream detail seen in the probe, not part of #13866 [C, the x64 pin's `UpdateFurthestPossibleTradeRoute`]**: when a
+  city has no candidate route the setter stores `iMaxRange`, the range in plots (32 to 93 in this game), while route
+  lengths are in normalized units (`SPath::getNormalizedDistanceBase()` times plots; 2,076 to 8,301 here, median 4,206). And the
+  candidates are taken with `bIgnoreExisting = false`, so a destination this city already trades with is left out. A
+  route measured against the plot fallback gets `100 * length / 48` far above 100, so no distance cut at all [I: from the
+  formula]. Before the fix such a fallback stayed for the whole session once stored at the load; after it, it stands
+  only on turns with no other candidate. Not changed here; worth a look by whoever next reads the trade code upstream.
+
+**29.7 For the next pin change, and what is not verified.** The next VP 5.5.1 pin change takes `6c2503a7e` (x64) and
+`3a2d77011` (i0); when a pin moves onto an upstream base that holds #13866's merged commit, drop the take. No `#line`,
+no saved field, no package, no option (a multiplayer fix must be the same on every machine). Not verified: the
+multiplayer rejoin itself (HOLD #39025: no multiplayer games); D24 of the take (not part of this ticket's acceptance;
+the beta 9 pin batch's D24 covers it if the take joins the batch). The take's game was not played against a hand-computed route gold (the
+probe shows the stale values, not the gold of each route); the i0 take was only built (debug), not run.
+
+## 30. #13871 (the travel-time map to the closest city rebuilt every turn) on beta 9's VP 5.5.1 x64 pin, and the shared measurement plan of 5583, 5585 and 5587 (ticket 5583, 2026-12-14)
+
+Upstream VoxPopuliTeam/Vox-Populi #13871 (JohnsterID, trusted list D358), "Refresh the travel times to the closest city
+every turn": one commit `8576f5bd2a87c8fcf0cd9923df35c7d23d5832b1` on upstream `1301e9ec5`, `CvGame.cpp` +3,
+`git patch-id --stable` `e6fdfe64`. **Still open when taken** (2026-12-14 02:3x EST): the take is the PR head's commit.
+Tickets 5585 (#13872, section 31) and 5587 (#13873, section 32) share this section's plan: one pin build, one baseline
+series, one identity SLOT. Evidence and scripts: `server/evidence/5583/` (5580's and 5513's forms; README there).
+Work folder `C:/c5-64bit-work/5583` (own fork clone, trees, builds, runs; not committed).
+
+**30.1 What it changes [C, the x64 pin 4035ac846 and the PR].** `CvGame::doTurn` gets
+`m_cityDistancePathLength.SetDirty()` after `PublishNewGameTurn`. `m_cityDistancePathLength` (`CvDistanceMapByPathLength`,
+`CvDistanceMap.cpp`) holds, for every plot, the travel time in turns (path length, `PT_ARMY_MIXED`, at most 36 turns,
+72 = very far) to the closest city of each major, of all majors and of all players, with that city's owner and id. It
+is rebuilt lazily (`Update` at the next `GetDistance` / `GetFeatureId` / `GetFeatureOwner` while dirty). On the pin it
+is made dirty only by `SetClosestCityMapDirty` (game init, a city founded or lost: `CvCity.cpp` 853, `CvPlayer.cpp`
+2945, 42225, 46548, `CvPlayerAI.cpp` 3834) and is not saved, so a load rebuilds it from the current roads and features
+while a game that kept playing keeps an older map; that is the save/load difference the PR names. `Update` runs one
+step-finder reach (`GC.GetStepFinder().GetPlotsInReach`, 36 turns, no player: through unrevealed and foreign plots)
+from every city of every living player, barbarians included. With the take this happens once per turn (at the first
+reader after `doTurn`) instead of only after a city change. Readers: `CvGame::GetClosestCityDistancePathLength` and
+`GetClosestCityByPathLength` (by player, or all / major players), called from 27 sites in CvAIOperation, CvDealAI,
+CvDiplomacyAI, CvEconomicAI, CvHomelandAI, CvMilitaryAI, CvMinorCivAI, CvPlayer, CvSiteEvaluationClasses and
+CvTacticalAI. The plot-count map
+`m_cityDistancePlots` is not touched by the PR (it does not depend on routes). VP64's
+`VP64IsClosestCityPlotsMapDirty` (CvGame.h 810, read in `CvPlayerAI.cpp` 3840-3858) reads only the plot-count map, so
+the take does not change VP64's code paths.
+
+**30.2 Save format (D239) [C].** `m_cityDistancePathLength` is not serialized (no `CvGame` Read/Write visits it); the
+take adds no field. Not for 5574.
+
+**30.3 Branch [C, `pick.sh`, `pick.log`].** Own `--shared` clone `C:/c5-64bit-work/5583/fork` (`mkfork.sh`, handle
+identity, D329). `git cherry-pick` of `8576f5bd2` without `-x` onto the x64 pin `4035ac846`: author JohnsterID and the
+author date kept, committer the handle, no cherry-pick line (D95); clean. CvGame.cpp has no `#line` lines, so nothing to
+renumber; the changed lines are upstream's byte for byte; the patch id (`1f0e4beb`) differs from upstream's only by the
+hunk's context (the pin's `doTurn` differs around the line). No i0 branch (the brief: an i0 build only for 5587); no
+5.4.8 branch (an AI behaviour change, not a crash or a per-turn desync: D398-D405).
+
+| Branch (new, VP64) | Base | Head |
+|---|---|---|
+| `take/upstream-13871-x64-551` | beta 9's VP 5.5.1 x64 pin `4035ac846` (`deps/dll.lock`, x64-0.1b10-pins) | `bd9234e05f19753956939308371266720213fb7d` (pushed 2026-12-14 16:14 EST after the GAP builds and `privacy.sh`, `push.log`) |
+
+**30.4 The shared measurement plan (5583, 5585, 5587).** All on the workstation through desk 0136 and on oldpc through
+MC-B's per-job grant; PENDING (MC desk order #43395 places the GAP, LTO and SLOT after W13's RULE A 5554).
+- Trees: `src-base` (the pin, detached), `src-t71`, `src-t72`, `src-t73` (the three take heads), `src-i73` (#13873 on
+  the i0 pin), and the counting trees `src-cbase` / `src-c72` (the pin / #13872's take with `count_patch_5585.py`: 0986's
+  `TS_*` counters in `FindAndExecuteBestUnitAssignments` and `MN_*` counters in `makeNextAssignments`; the same 20 added
+  lines in both, `count_trees.log`).
+- GAP (`slot.sh GAP`, `build.sh`): x64 fast `--shorten` of the three heads (fast71/72/73), counting builds cbase and c72
+  (fast, `-DVP64_SPEED_P3_COUNT`), i0 debug of src-i73, x64 debug pairs dbg73 and dbgbase (`build_all.py --config debug`
+  + `build_server.py --config debug --no-proxy`).
+- LTO (`slot.sh LTO`): release-pgo of base, t71, t72, t73 with the pin's own profile `vp64-4035ac846` (`c76009b5...`),
+  `--profile-unlocked`.
+- SLOT (`slot.sh SLOT ... t71 t72 t73 dbg73 dbgbase`, `ident.sh`): each take's fast DLL in a copy of 0986's pin server
+  bin (server.exe `ee255619`), a copy of HUGE_0350 350 -> 358, compared with 5563's pin run (fast pin DLL `cfab4443`,
+  final-summary `99085b0a`, copied to the work folder by hash; the control 5580 used); the debug pairs 350 -> 360.
+- oldpc (`tb5583.py`, `job5583.py --mode all`): grade A, four arms base, t71, t72, t73 (release-pgo), 12 interleaved
+  rounds with rotation per window, G = `VP55-HUGE_0350-B` timed 351..358 and L = `HI-0771-LC21B55-T200` timed 201..210
+  (Large, 21 majors: the late stress window on VP 5.5; no 5.5 save of D157's stress map exists, section
+  `upstream-13776-scripting-uids.md` 12.2), AI logging off, statistics logging on; statscmp of round 1 of each take
+  against base; six sampled profiles (G and L of base, t71, t73); the counting builds once per window.
+
+**30.5 What the two other picks change, read before the runs (for 5585 and 5587; their results go into sections 31 and
+32) [C, the PR heads and the x64 pin].**
+- **#13872** (CIVITAS-John, `c8977783c5dbabc7ca39e3aec16734ed4ad1ef64` on `1301e9ec5`, CvTacticalAI.cpp +2 -1, patch id
+  `dcdf4326`): in `CvTacticalPosition::makeNextAssignments` the candidate loop ran over the first
+  `iMaxCandidates = max(5 * iMaxBranches, nChoices / 2)` of the sorted choices; now it goes on past them while
+  `gMovesToAdd` is still empty, until one move is added or the choices end. So a position whose whole shortlist was
+  blocked (`blocks > 1`, or one blocker with no swap or chain, or only `A_MOVE_DOUBLE`) now gets children instead of
+  none. Only positions with an empty shortlist change; the others run exactly as before. On the x64 pin the pick is
+  clean (line 10287 area); 15 `#line` lines after it move by one (the numbers-only commit `530424d44`; the check passes
+  at the head). Save format unchanged: no saved field. Take branch (pushed, 30.6) `take/upstream-13872-x64-551` `530424d44`.
+- **#13873** (CIVITAS-John, `b00c364958b1e97950f2de52302780cccad71b44` on `1301e9ec5`, +52 -13 over CvDangerPlots.cpp/.h,
+  CvPlayer.cpp/.h, CvTacticalAI.cpp/.h, CvUnit.cpp/.h, patch id `b5df6f7f`): `CDangerCache` (the tactical search's danger
+  cache, `gTactPosStorage`, one global, cleared in `CvTactPosStorage::reset` at every search start, CvTacticalAI.cpp
+  14079 at the pin + the pick) gets a direct-mapped table of 8,192 `DamageEntry` (attacker, defender, plot pointers;
+  attacker damage, defender damage, damage dealt, damage received), made on first use and refilled with zeros at each
+  search's first lookup (`clear()` keeps the capacity; `resize` writes 8,192 entries). `GetUnitDangerForPlot` passes it
+  through `CvUnit::GetDanger` -> `CvPlayer::GetPlotDanger` -> `CvDangerPlots::GetDanger` ->
+  `CvDangerPlotContents::GetDanger`, where each attacker's `GetSimulatedDamageFromAttackOnUnit` is answered from the
+  table when attacker, defender, plot and both damages match (the attack origin `pFrom` is not in the key: on a fixed
+  board it follows from attacker and plot). Size: 28 B x 8,192 = 224 KiB in the 32-bit DLL (upstream's figure); in the
+  x64 DLL 3 pointers (24 B) + 4 ints (16 B) = **40 B x 8,192 = 320 KiB** [C: the struct, no padding at 8-byte
+  alignment], one table per process, kept for the session, plus a 320 KiB zero fill per tactical search. The VP64
+  packages on the path do not bypass it: `VP64_SPEED_DANGER`/`DG7` change how the danger plots are filled
+  (`UpdateDangerSingleUnit`), not `CvDangerPlotContents::GetDanger`'s attacker loop; `VP64_SPEED_P3`'s
+  `CvTactPosStorage::reset` keeps calling `dangerCache.clear()` (VP64's kept-bytes rule MB2 does not count the new
+  vector) [C, src-t73]. x64 pick clean; `#line`: CvTacticalAI.cpp and .h numbers-only commit `54c901906` (check passes
+  at the head); CvUnit.cpp's one `#line` (4823, after a `VP64_SPEED_P5` block) follows the file's physical numbering and
+  fails the stripped-file check at the pin already, and the pick changes one line in place after it, so it is left as
+  the pin has it. i0 pick clean (no `#line` lines there). Save format unchanged. Take branches (pushed, 30.6)
+  `take/upstream-13873-x64-551` `54c901906`, `take/upstream-13873-i0-551` `7b5004342`.
+
+**30.6 The plan's GAP builds [L, 2026-12-14 15:56-16:14 EST, workstation, one plain GAP on desk 0136 (START #43575, order #43534),
+each through quietlock run, `build.sh`, `builds.txt`, `gap.log`].** No LTO, functional only, never timed. All exit 0:
+
+| Kind | Tree | Command | Result |
+|---|---|---|---|
+| fast71 / fast72 / fast73 | take heads `bd9234e05` / `530424d44` / `54c901906` | `build.py --unlocked --config fast --shorten --jobs 8`, 5.5 stubs | 0 errors, 0 unresolved, narrowing 796 (baseline 809, **0 new**) each; DLLs `31a2a7e1...` / `4e6b4710...` / `5a26824d...`; 111-116 s |
+| cbase / c72 | the pin / #13872's take + `count_patch_5585.py` | the same without `--shorten`, `CL=-DVP64_SPEED_P3_COUNT` | `6f53a450...` / `1b9f7b0c...`; 102-107 s |
+| i73 | `take/upstream-13873-i0-551` `7b5004342` | the tree's `build_vp_clang.py --config debug` (`server/evidence/0902/build_x86.sh`) | `39e7e362...`; 60 s |
+| dbg73 / dbgbase | #13873's take / the pin | `build_all.py --config debug --offline --unlocked` + `server/build_server.py --config debug --no-proxy --unlocked` (VPDEBUG, own debug stubs; the server program is `VP64Server.exe`) | 0 errors, 0 unresolved, narrowing 796 / 0 new; DLLs `fef8352a...` / `0bd1139e...`; 225 s / 166 s |
+
+All four take branches were pushed to VP64 as new branches after these builds and `privacy.sh` (fork_identity check
+and the grep) passed (`push.log`, 16:14 EST): `take/upstream-13871-x64-551` `bd9234e05`, `take/upstream-13872-x64-551`
+`530424d44`, `take/upstream-13873-x64-551` `54c901906`, `take/upstream-13873-i0-551` `7b5004342`.
+
+**30.7 Identity of the three takes on HUGE_0350 [L, 2026-12-14 16:34-16:37 EST, workstation, headless, desk 0136 SLOT
+(`--plain`) START #43590, `ident.sh`, `ident-cmp.log`].** A copy of the Release-5.5 reference save HUGE_0350 (SHA-256
+`87fbdfec...`, a project save) played 350 -> 358 by `run_server.py --load --save-out end`, VP 5.5.1 data, each take's
+fast DLL in a copy of 0986's pin server bin (server.exe `ee255619`); the control is 5563's pin run (fast pin DLL
+`cfab4443`, the same save and server; copied by hash into the work folder), as in 29.6. All exit 0 (45-48 s), 0 Lua
+errors; `CvAssert.log` holds the pin's two stock asserts (CvGame.cpp 6101 and 6195, diplomacy responses) and nothing
+else in every arm. `end.pregame.bin` differs from the pin run's in 2 bytes only, the loaded copy's own path (`5563`
+against `5583`); the three takes' pregame bytes are identical to each other.
+
+| Arm | `final-summary.txt` | `end.body.bin` after the version string (36,722,002 B) | Reading |
+|---|---|---|---|
+| t71 (#13871) | IDENTICAL `99085b0a` | **IDENTICAL** `09101b6f` | the rebuilt travel-time map changed no decision in these 8 turns: here #13871 is a cost only |
+| t72 (#13872) | IDENTICAL | **DIFFERS** (`4dc3a113`, same length) | the extended candidate loop changed tactical moves; no player-level total moved by turn 358 |
+| t73 (#13873) | IDENTICAL | **IDENTICAL** `09101b6f` | upstream's "byte-identical decisions" holds here (5587; the release-pgo statscmp is in 32) |
+
+**30.8 Turn time, grade A [L, oldpc, job `20261214-163748-6cec`, 2026-12-14 16:40-17:21 EST, MC-B's grant #43569;
+evidence `server/evidence/5583/oldpc-6cec/`].** One quiet job, all four arms release-pgo with the pin's own profile
+`vp64-4035ac846` (PGO unmatched: base 0, t71 0, t72 1, t73 9 of 30,170 functions, `lto.log`), server.exe `ee255619`, VP 5.5.1
+test data (5381's `testdata551`), AI logging off, statistics logging on; 12 rounds of the four arms interleaved, the
+order rotated each round, one process at a time; seconds per AI turn = the mean of server.exe's `turn-times.tsv` over
+the timed turns (boot and load excluded: G 5.2-5.4 s, L 3.5-3.6 s in every arm). `perf/tbjobs/analyze.py --ref base`
+(`analyze-G.txt`, `analyze-L.txt`). The job ran alone (`alone` true, foreign cores 0.113, `disturbed_by` empty, no
+`refused` line); `windowcheck.py` flagged 5 windows (MsMpEng.exe at about 0.14 core; one 16:48-16:50 window at 1.05
+cores), and every verdict below is the same with the flagged runs left out (`windowcheck-series-*.txt`). oldpc's free
+commit before the submit: 6.05 GB (memprobe `20261214-163636-4690`; floor 6 GB).
+
+| Window | base s/turn (sd, cv) | t71 = #13871 | t72 = #13872 | t73 = #13873 |
+|---|---|---|---|---|
+| G `VP55-HUGE_0350-B` 351-358 | 2.641 (0.032, 1.22 %) | 2.721: **+0.079 s, +3.00 % (95 % CI +0.046 .. +0.112 s)**, significant; flagged out +2.81 % (+1.35 .. +4.27 %) | 2.669: +1.03 % (CI -0.71 .. +2.77 %), not significant | 2.647: +0.21 % (CI -1.21 .. +1.63 %), not significant |
+| L `HI-0771-LC21B55-T200` 201-210 | 1.560 (0.014, 0.92 %) | 1.616: **+0.057 s, +3.63 % (CI +0.045 .. +0.068 s)**, significant; flagged out +3.55 % (+2.70 .. +4.41 %) | 1.573: +0.84 % (CI -0.07 .. +1.74 %), not significant; flagged out -0.05 % | 1.557: -0.15 % (CI -1.07 .. +0.77 %), not significant |
+
+Smallest detectable differences: G 0.044-0.060 s, L 0.016-0.019 s. The games (statscmp of round 1's stats.db against
+base, every table): **t71** G IDENTICAL (15 tables, 102,433 rows), L DIFFERENT from turn 204 (only `WorldStateLog`: one
+city-state's approach counters, `MinorIgnore` 297 -> 296 and `MinorProtective` 83 -> 84, i.e. one minor's approach
+to one major changed; the minor-civ AI reads `GetClosestCityByPathLength` / `GetCityDistancePathLength`, CvMinorCivAI.cpp
+3026 and 9184 [I: the reader that changed]); **t72** G DIFFERENT from turn 357 (`MapUnitsState`: 10 unit positions,
+one unit's HP at 359; `MilitarySummary` danger at 358), L IDENTICAL; **t73** IDENTICAL in both windows.
+
+**Why #13871 costs about 3 % [L, one sampled profile per window and arm, `perf/sampler` 10 ms; `delta-G-t71.txt`,
+`delta-L-t71.txt`, inline-aware shares `share.txt`].** `CvDistanceMapByPathLength::Update` (inclusive) takes 0.65 G
+cycles on the pin in G (1.6 %) and 0.18 G in L (0.3 %): the one rebuild after the load (no city changed hands in these
+turns). With the take it takes **1.80 G (4.3 %) in G and 1.85 G (3.3 %) in L**: one rebuild per turn, a 36-turn
+step-finder reach from every city (`GetPlotsInReach`). The increase, +1.15 G (2.9 % of base's 40.3 G) and +1.67 G (3.0 %
+of 54.9 G), matches the timed +3.0 % / +3.6 % (the profile totals: +3.7 % G, +0.8 % L, one run each and noisy). The cost is per city and per reach, so it grows with the number of cities and the map size:
+upstream's 0.16-0.20 s per turn on a Huge map at T150 with 176 cities is their machine and save; here it is 0.08 s on
+the huge late save and 0.06 s on the Large one, on oldpc.
+
+**30.9 Recommendation for 5583 (the MC's decision; acceptance: "otherwise ask the MC with the numbers").** The cost is
+not within noise and not small: +3.0 % (huge, T351-358) and +3.6 % (Large, T201-210) of every AI turn, for a fix whose
+game effect in these 18 turns was one city-state's approach (L) and nothing on the huge save. For comparison, 5513's six
+tactical fixes together made the turn 1.0-1.6 % faster. So **not into beta 9's pin batch as it is**; the take branch
+stays on VP64 for a later decision. Options for the MC: (a) take it as is (save/load and hot-join consistency of the
+travel-time map, at +3 %); (b) a cheaper refresh of the same map, e.g. only when a route or feature changed since the
+last rebuild (`CvPlot::setRouteType`, `setFeatureType`, pillage), or every N turns, which keeps all machines in step
+because every machine plays the same turn processing; whether (b) saves much in a late game, where some road changes
+somewhere almost every turn, is not measured [I]; upstream only if asked (D344); (c) leave it out. The save/load
+difference the PR fixes stays in the pin meanwhile: a loaded game rebuilds the map from the current roads and features,
+a game that kept playing uses the map of its last city change (30.1).
+
+## 31. #13872 (the tactical search looks past a blocked shortlist) on beta 9's VP 5.5.1 x64 pin (ticket 5585, 2026-12-14)
+
+Upstream VoxPopuliTeam/Vox-Populi #13872 (CIVITAS-John, trusted list D358), "Keep looking when every shortlisted
+tactical move is blocked": one commit `c8977783c5dbabc7ca39e3aec16734ed4ad1ef64` on upstream `1301e9ec5`,
+CvTacticalAI.cpp +2 -1, patch id `dcdf4326`. **Still open when taken.** What it changes: 30.5. Measured in 5583's shared
+plan (30.4, 30.6-30.8); acceptance `server/evidence/5585/acceptance.txt`; raw evidence `server/evidence/5583/`.
+
+**31.1 Branch and builds [C, L].** `take/upstream-13872-x64-551` `530424d44573e75d5a2c8c7a4c2e6d45a399893a` on the x64
+pin `4035ac846` (pushed 2026-12-14 16:14 EST): the PR's commit (author John Chen and the author date kept, no
+cherry-pick line, changed lines = upstream's; patch id `8bf0355b` by context only) + the numbers-only `#line` commit (15
+`#line` lines after line 10287 move by one; the check passes at the head). Fast `--shorten` exit 0 (narrowing 796 / 0
+new, `4e6b4710...`), release-pgo with the pin's profile exit 0 (1 of 30,170 functions unmatched, `7f11abf0...`).
+Save format unchanged (a loop bound; no saved field). No 5.4.8 branch (AI behaviour, D398-D405).
+
+**31.2 Turn time [L, 30.8's job].** G (huge 351-358) 2.641 -> 2.669 s: **+1.03 % (95 % CI -0.71 .. +2.77 %), not
+significant** (flagged windows out +0.74 %); L (Large 201-210) 1.560 -> 1.573 s: **+0.84 % (CI -0.07 .. +1.74 %), not
+significant** (flagged out -0.05 %). Detectable 0.060 s (G), 0.019 s (L). The work the change adds is small: the
+counting runs (31.3) make G 140,443 -> 140,677 position expansions (+0.17 %) and L 206,275 -> 206,379 (+0.05 %), so a
+cost of the order of the point estimates is not expected from the change itself [I].
+
+**31.3 Behaviour sign [L, the counting builds cbase / c72 of 30.4 played once per window in the same job;
+`count-G/`, `count-L/` of `server/evidence/5583/oldpc-6cec/`].** `MN_*` counters of `count_patch_5585.py` in
+`makeNextAssignments`, cumulative to the last turn counted (G 357, L 210):
+
+| Counter | G pin | G take | L pin | L take |
+|---|---|---|---|---|
+| position expansions (`MN_CALL`) | 140,443 | 140,677 | 206,275 | 206,379 |
+| ... with no move to add, so no child (`MN_EMPTY`) | 136 | **3** | 30 | **12** |
+| ... of them with choices left past the shortlist (`MN_SHORTBLK`) | 133 | 0 | 18 | 0 |
+| candidate loops that went past the shortlist (`MN_BEYOND`) | 0 | 147 | 0 | 18 |
+
+So on the pin 133 (G) and 18 (L) expansions ended without a child although moves remained beyond the shortlist; with
+the take every one of them found a move (no `MN_SHORTBLK` left), and childless expansions fell from 136 to 3 and 30 to
+12. 0986's `TS_*` counts (calls 542 / 1,465, searches 591 / 1,640, plans executed 420 / 1,055, failed executions 43 /
+159) are equal in both arms to the last turn counted: the extra children changed which plan was chosen, not how many
+searches ran. Upstream's crowded replayed turn (finished plans 0 -> 625) is an extreme case; in these two late windows
+the case is rare (about 0.1 % of expansions on G, under 0.01 % on L).
+
+**31.4 Games [L].** The take changes decisions on purpose. HUGE_0350 350 -> 358 (30.7): final-summary IDENTICAL, body
+DIFFERS. statscmp of the series' round 1: G DIFFERENT from turn 357 (`MapUnitsState`: 10 unit positions and one unit's
+HP; `MilitarySummary`: one danger value at 358), L IDENTICAL over 71,492 rows.
+
+**31.5 Recommendation.** Neutral on time within what the series can resolve, with a clear behaviour sign (no tactical
+position is left without a move while moves remain): **take with the next pin batch** (D358). Not verified: D24 of the
+take (the batch's D24 covers it), that the AI plays better (only that it now acts where it found nothing), other saves
+and phases of the game.
+
+## 32. #13873 (damage forecasts reused within a tactical search) on beta 9's VP 5.5.1 x64 pin (ticket 5587, 2026-12-14)
+
+Upstream VoxPopuliTeam/Vox-Populi #13873 (CIVITAS-John, trusted list D358), "Reuse pairwise damage forecasts within a
+tactical search": one commit `b00c364958b1e97950f2de52302780cccad71b44` on upstream `1301e9ec5`, +52 -13 over eight files,
+patch id `b5df6f7f`; upstream compiled it only for the 32-bit DLL and ran no debug build. **Still open when taken.** What
+it changes and the table's size: 30.5. Measured in 5583's shared plan (30.4, 30.6-30.8); acceptance
+`server/evidence/5587/acceptance.txt`; raw evidence `server/evidence/5583/`.
+
+**32.1 Branches and builds [C, L].** `take/upstream-13873-x64-551` `54c90190680c8f5fc7afbbb3f5c833f7059bcf71` on the x64
+pin `4035ac846` (the PR's commit, author John Chen and the author date kept, no cherry-pick line, changed lines =
+upstream's; + the numbers-only `#line` commit for CvTacticalAI.cpp/.h) and `take/upstream-13873-i0-551`
+`7b50043424c065f1e718012edfd1fe98d1486f96` on the i0 pin `24c74daf6`; both pushed 2026-12-14 16:14 EST. All builds exit 0
+(30.6): x64 fast `--shorten` (narrowing 0 new), i0 debug, the x64 debug pair (VPDEBUG, `build_all` + `build_server`), and
+release-pgo with the pin's profile (9 of 30,170 functions unmatched: the changed danger and tactical functions). Save
+format unchanged (the table is a member of the tactical storage, never saved). No 5.4.8 branch.
+
+**32.2 Identity: exact [L].** Every comparison is equal, as upstream claims:
+- HUGE_0350 350 -> 358, fast DLL, against 5563's pin run (30.7): final-summary and the body after the version string
+  IDENTICAL.
+- The release-pgo arms in the oldpc series: statscmp of round 1 against the pin, G IDENTICAL (15 tables, 102,433 rows,
+  turns 350-359) and L IDENTICAL (16 tables, 71,492 rows, turns 200-211).
+- The x64 debug pairs 350 -> 360: the take's final-summary and body equal the pin's debug build's.
+The table's key compares the attacker, defender and plot pointers and both damages, and the search's board is fixed,
+so a hit returns what `GetSimulatedDamageFromAttackOnUnit` would; a hash collision only replaces an entry [C].
+
+**32.3 Turn time [L, 30.8's job].** G (huge 351-358) 2.641 -> 2.647 s: **+0.21 % (95 % CI -1.21 .. +1.63 %), not
+significant** (flagged out -0.21 %); L (Large 201-210, the late stress window on 5.5) 1.560 -> 1.557 s: **-0.15 % (CI -1.07
+.. +0.77 %), not significant**. Detectable 0.049 s (G), 0.019 s (L). One sampled profile per window and arm
+(inline-aware `share.txt`): the forecasts themselves fall (`GetSimulatedDamageFromAttackOnUnit` G 0.48 -> 0.22 G cycles,
+L 0.46 -> 0.42), the cache costs time of its own (`CDangerCache::` G 0.04 -> 0.42 G, L 0.52 -> 0.36 G, which includes the
+existing danger map's lookups), and the unit-assignment search's share moves within one profile's noise (G 8.3 -> 7.9 %,
+L 16.7 -> 16.4 %). Upstream's -8.6 % of search time over 1,011 searches (T429-488 of their game) would be about -0.7 % of
+a G turn and -1.4 % of an L turn if the search shares were the same; the series does not see it, and the cache's own
+cost (a 320 KiB zero fill at each search's first lookup: up to 591 searches in G and 1,640 in L, about 0.19 GB and 0.5 GB
+written over the windows [I: from the counts]) is a likely part of why.
+
+**32.4 Memory [C, L].** 8,192 entries x 40 B = **320 KiB** in the x64 DLL (224 KiB in the 32-bit one), one table per
+process (the tactical search runs on the game-core thread only), made on first use and kept; the peak working set of the
+server is equal in both arms (G 216 MB, L 188-189 MB: under the series' resolution).
+
+**32.5 Debug run of 10 turns: no assert from the change [L, 2026-12-14 16:37-16:44 EST, SLOT START #43590].** The x64
+debug pair of the take (`dbg73`, VPDEBUG DLL `fef8352a...`, `VP64Server.exe`) and of the pin (`dbgbase`, `0bd1139e...`)
+played a HUGE_0350 copy 350 -> 360 (203 s and 201 s, exit 0, 0 Lua errors): each `CvAssert.log` holds the same two stock
+asserts (CvGame.cpp 6101 "Failed to generate diplo response query" and 6195, LEADER_WASHINGTON), and the two games are
+identical. The i0 debug DLL was built, not run.
+
+**32.6 Recommendation.** Identical in every comparison and not slower: **take with the next pin batch** (D358). The
+speedup upstream measured is not visible in a whole AI turn here, so no speed claim is made for it (no
+`research/08-performance` row). Not verified: D24 of the take (the batch's D24 covers it), other saves and phases.
+
+## 33. Beta 9's DLL pin batch 2: #13866, #13872 and #13873 on new VP 5.5.1 pins (ticket 5595, 2026-12-14)
+
+Evidence and scripts: `perf/evidence/5595/` (runbook, the 5595 paragraph; 5562's form, section 27). Fork VoxPopuliTeam/VP64,
+own `--shared` clone `C:/c5-64bit-work/5595/fork` (handle identity, remote `vp64`). The batch takes the three take branches
+accepted after 5562's pins (5580 section 29, 5585 section 31, 5587 section 32); #13871 (5583, section 30) is not in it
+(30.9, the MC's decision (c)). Not for the 5.4.8 line: none of the three is a crash fix (D410; 29.3).
+
+**33.1 The branches [C, `branch.log`, `verify.log`, `privacy.log`, 2026-12-14 17:52-17:58 EST].** `git cherry-pick --ff`
+of each take branch's own commits over the pin, in this order; no -x (D95), author and author date kept, committer the
+handle (`branch_5595.sh`).
+
+| Branch (new) | Base | Commits | Head |
+|---|---|---|---|
+| `take/upstream-13872-i0-551` | i0 pin `24c74daf6` | upstream #13872's PR commit `c8977783c` (the same commit `take/upstream-13872-x64-551` carries as `c6dddb6cb`; author John Chen kept, no cherry-pick line); patch id `dcdf4326` = upstream's (on x64 it differs by context only, `8bf0355b`); the i0 pin has no `#line` lines, so no numbers commit | `8ce7e8b2ccdd88b27f5f83067842ee876dd279a7` |
+| `x64-0.1b9b-pins` | x64-0.1b10-pins `4035ac846` | 5580 `6c2503a7e` (as is) + 5585 (PR commit + `#line` commit, patch ids equal to the take's) + 5587 (PR commit, patch id equal; `#line` commit remade, below) = 5 | `ee108267958c723e3fa31bfa7c1922a6170b698c` (Release-5.5-167-gee10826795, fingerprint `ffdac6a2...` 508 files) |
+| `i0-0.1b9b-pins` | i0-0.1b10-pins `24c74daf6` | 5580 `3a2d77011` (as is) + the new i0 take of #13872 + 5587 `7b5004342` = 3, every patch id equal to its source's | `5fa48f5aafef4ee63cd0a795f05a135b50d47fad` (Release-5.5-117-g5fa48f5aa, fingerprint `d99eb125...` 486 files) |
+
+**The one conflict: two numbers commits in one file.** 5585's and 5587's take branches each carry a numbers-only commit
+("VP64 packages: #line numbers after the upstream pick") that renumbers the `#line` lines of CvTacticalAI.cpp (and
+5587's also CvTacticalAI.h) after its own PR commit, each made on the pin alone. Over 5585's numbers, 5587's
+`54c901906` conflicts in CvTacticalAI.cpp (the same `#line` lines, 5585 having moved those after line 10287 by one).
+Resolved in the take's own form: the pick aborted and the commit made again by `perf/evidence/0986/line_check_0986.py
+--fix` on the files 5587's PR commit changed whose `#line` lines pass the check at the pin (CvUnit.cpp's one `#line`
+fails at the pin already and stays as the pin has it, 30.5), committed with `commit -C 54c901906` (message and author
+kept): 34 `#line` lines changed in the same two files as the source (CvTacticalAI.cpp 24 + 8 already right, .h 10),
+patch id `cee04166` against the source's `2b84169b`. Checks (`verify_5595.sh`): the full merge-tree chain of the three
+take heads conflicts for the same reason, so the head is compared with a merge-tree chain of the takes' PR commits
+(numbers commits left out): they differ in `#line N` lines only (34 lines, 0 other changed lines); `line_check_0986.py`
+at the head OK in CvTacticalAI.cpp, CvTacticalAI.h, CvTradeClasses.cpp and CvUnit.h, CvUnit.cpp failing exactly as at the
+pin; the i0 head's tree equals the merge-tree chain of its three sources. A later batch that meets two numbers commits in
+one file does the same: never pick the second numbers commit over the first; regenerate.
+
+Upstream status when taken (2026-12-14 17:5x EST): #13872's PR head is still `c8977783c` (unchanged since 5585);
+#13866 and #13873 as in 29 and 32 (open; their merged commits' patch ids are compared when upstream merges).
+
+**33.2 What the pin feeds [C/L, 2026-12-14].** (a) `deps/dll.lock`, `deps/i0.lock`: moved in the batch's last commit.
+(b) Purity (`purity_5595.sh`, `purity.log`): derive at the head 170 kept, 0 dropped; `AUDITED_AT` moved to `ee1082679`;
+re-baselined, `cmp_baselines` 170 identical, 0 with moved lines (no audited function's file moved: the three takes touch
+CvTradeClasses, CvTacticalAI, CvDangerPlots, CvPlayer and CvUnit away from every cited line); `gen_pure_list --check` OK;
+`test_purity_drops` 19 passed (5.5), 18 + 1 skipped (5.4.8). (c) The i0 `-ia` instruments patch: `ia-24c74daf6.patch`
+applies unchanged on `5fa48f5aa` (`iapatch.py` 1 of 1, 26 files; no hunk touches the three takes' lines); copied as
+`tools/release/ia/ia-5fa48f5aa.patch` (the same bytes, SHA-256 `16aab7c0...`) with its README row (`iapatch.log`: the pick
+by pin, 1 of 1). Before the copy, `iapatch.py --commit 5fa48f5aa...` without `--patch` fell back to the by-base row (0766's
+`ia-b0bce8c2f-0766.patch`), which fails seven hunks on this pin: a new i0 pin always needs its own `ia-<pin>.patch` file.
+(d) `proxy/model` (`regen_model --write`, `model-report.txt`): EQUAL; only time, source path, commit and the AST counts
+moved (none of the three takes touches a Lua binding file or a proxy-modelled interface). (e) The DB import coverage test
+on the head's fast DLL: 3 passed. (f) `test_pin_defaults` 6 passed once the i0 `release` line names `i0ship-5fa48f5a`.
+(g) Turn-time baselines: none on this pin (5580 and 5585 change play; the grade A series of 30.8 measured 5585 and 5587
+alone on the old pin, not significant).
+
+**33.3 Builds [L, workstation].** Light builds before the desk places on the MC's word (#43685), 2026-12-14
+18:01-18:09 EST, below normal, one at a time through quietlock run, `--jobs 4` (`fast_5595.sh`, `fast.log`): x64 fast of
+the head `ee1082679` `4882ddac...` 13,935,616 B (0 errors, 0 unresolved, narrowing 796, baseline 809, **0 new**, 13 gone;
+compile 114 s); x64 fast of the identity arm p72 = `1c35aa2aa` (the pin + 5580 + 5585, without 5587) `ca6f3956...`
+(0 new); i0 debug of `5fa48f5aa` `13e9eb87...` 19,920,896 B (38 s) and of `take/upstream-13872-i0-551` `8ce7e8b2c`
+`6e778d33...` (35 s). LTO place (0136 LTO START #43718, 21:17-21:28 EST; an earlier START #43713 at 21:10 ran no step,
+see the trap in the runbook paragraph): pgo-instr of `ee1082679` `93402265...` 31,928,320 B (0 errors, 0 unresolved,
+narrowing 796, 0 new; link 308 s); i0 release of `5fa48f5aa` `cb1344de776b2d133f82559dba0ba029c4155614394a103523eff5b4e54e0e8c`
+12,165,120 B (link 210 s; PDB `498cfd3a...`; version string "Release-5.5-117-g5fa48f5aaf Clean"), laid out for the MC as
+`C:/c5-64bit-work/5595/layouts/i0ship-5fa48f5a` (SHA256.txt, `sha256sum -c` OK) and named by `deps/i0.lock`'s `release`
+line.
+
+**33.4 Identity [L, 0136 SLOT START #43728, 2026-12-14 21:29-21:31 EST, workstation, headless `run_server.py --load`,
+fast DLLs, VP 5.5.1 data, a copy of the Release-5.5 reference save HUGE_0350 (SHA-256 `87fbdfec...`) 350 -> 358 in copies
+of 0986's pin server bin (server.exe `ee255619`); control 5563's pin run of the same save (fast DLL `cfab4443`, summary
+`99085b0a`), as 29.6 and 30.7; `ident_5595.sh`, `ident-cmp.log`].** Both arms exit 0 (62-63 s), 0 Lua errors, each
+`CvAssert.log` only the pin's two stock asserts (CvGame.cpp 6101, 6195).
+- **head (`ee1082679`) = p72 (`1c35aa2aa`, without 5587)**: `final-summary.txt` (`8b940145`), `end.pregame.bin` and the end
+  body after its version string (`898f0bee`, 36,735,158 B) byte-identical. So #13873 changes nothing inside the batch, as
+  it changed nothing alone (32.2).
+- **head against the old pin**: differs, by design. `final-summary.txt` differs in exactly the three lines 5580's take
+  alone changed (29.6: Egypt gold 2299 -> 2353, units 65 -> 66; America gold 3924 -> 3868, units 112 -> 111, score
+  1866 -> 1860; Venice gold 1363 -> 1317, units 37 -> 40, pop 189 -> 190, score 1185 -> 1190), and the body has 5580's
+  length (36,735,158 B, 13,156 B more than the pin's) but not 5580's hash (`d1fd897e` alone, `898f0bee` here): #13872's
+  tactical changes (30.7: body differs, no player total moved by 358) ride on top. `end.pregame.bin` differs from the
+  control's only by the loaded copy's path (ticket number in the folder name, as 29.6).
+
+**33.5 PGO profile [L, D338 record, the same SLOT #43728, 2026-12-14 21:31-21:33 EST].** Trained on the workstation
+in 5595's SLOT on the MC's word (#43685), headless, untimed, by `perf/evidence/5595/train_5595.py` (5562's
+train_5562.py; train.py's three runs and merge, its Release-5.5-save check not applied as in 5423 and 5562), copies of the
+saves under `C:/c5-64bit-work/5595/train-saves`, VP 5.5.1 data, pgo-instr DLL `93402265...`: G `VP55-HUGE_0350-B`
+350->355 41 s, L `HI-0771-LC21B55-T200` 200->210 44 s, S continents-standard fixed seed 0->50 18 s, all passed, 0 Lua
+errors (`train.log`). Profile `vp64-ee1082679.profdata` SHA-256
+`beb75242484262bdcad4bb1945f54b12dd6911dbe8f07727c0342231cb9d7df3`, 7,434,128 B, 30,173 functions (4035ac846's: 30,170),
+LLVM 19.1.7; kept as `<pgo_dir>/vp64-ee1082679.profdata` (`C:/c5-64bit-work/keep/pgo`), named in `deps/dll.lock` and
+`tools/x64-dll/pgo/pgo.lock` (`pgo5595.py lock`). The release that ships this pin attaches this file and its hash (D338).
+The release-pgo link of `ee1082679` with it (0136 LTO START #43731, 21:34-21:41 EST, plain source copy, fingerprint
+matched): DLL `8fa417e9f9ee77e7e9bb2097a2d90e1f80a27ca4a422c133c58d81b2e7f2e43b` 17,238,016 B, 0 errors, 0 unresolved,
+narrowing 796 (0 new), unmatched 0 of 30,173 functions (threshold 1 %), every PGO diagnostic 0, link 378 s, peak 9.6 GB
+private.
+
+**33.6 D24 [L, workstation, headless, 0136 SLOT, `run_d10.py --games tiny,standard --allow-subset --jobs 1`, 2026-12-14
+21:42-22:04 EST].** x64 release-pgo `8fa417e9...` of `ee1082679` in server.exe `ee255619` against the i0 release
+`cb1344de...` of `5fa48f5aa`, VP 5.5.1 data: **PASS**, parts 1-3, tiny and standard (1288 s, 0 `refused` lines;
+`perf/evidence/5595/d24-551-report.txt`). The huge game was not run (subset, as 5423 and 5562). None of the three takes
+adds or changes a saved field (29.2, 30.5, 31.1, 32.1), and this is the batch's save compatibility proof (D239).
+
+**33.7 Pushed and open.** `take/upstream-13872-i0-551` pushed 2026-12-14 18:09 EST after its i0 debug build; the two pin
+branches pushed as new branches after D24 and a clean privacy check on the MC's word (#43685; `push.log`). For the MC at
+the merge: lay out `C:/c5-64bit-work/5595/layouts/i0ship-5fa48f5a` into `<pins_dir>/dlls/` (named by `deps/i0.lock`'s
+`release` line). Not verified: the huge D24; a turn-time baseline on the new pin; the `-ia` DLL of `5fa48f5aa` (the release
+take builds it); the i0 debug and release DLLs were built, not played (the D24 played the i0 release).
+
+## 34. #13875 (a support unit keeps its own tile outside the tactical search radius) on the VP 5.5.1 x64 pin ee1082679, and the shared measurement plan of 5598 and 5597 (ticket 5598, 2026-12-15)
+
+Upstream VoxPopuliTeam/Vox-Populi #13875 (CIVITAS-John, trusted list D358), "Let support units stay put outside the
+tactical search radius": one commit `46c701d221e32f0743956170f1f6117b90899b64` on upstream `1301e9ec5`, CvTacticalAI.cpp
++3 -4, `git patch-id --stable` `f46f088d`; compiled only upstream (MSVC 2008 and clang-cl x86; a replay on the author's
+simulator fork, no in-game build). **Still open when taken** (2026-12-15 00:0x EST): the take is the PR head's commit.
+Ticket 5597 (#13874, section 35) shares this section's plan: one pin build, one baseline series, one identity SLOT.
+Evidence and scripts: `server/evidence/5598/` (5583's form, README there). Work folder `C:/c5-64bit-work/5598` (own fork
+clone, trees, builds, runs; not committed). Not for beta 9 (its cut is 2026-12-15 18:00 EST): the next pin batch.
+
+**34.1 What it changes [C, the x64 pin ee1082679 and the PR].** `CvSupportPosition::updateMovePlotsForUnit` (the support
+search inside the tactical search: Great Generals, Great Admirals, siege towers; CvTacticalAI.cpp 12778 at the pin) builds,
+on a cache miss, the plots a support unit can reach this turn and drops every plot whose distance to the target is more
+than `TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2` (4 + 2 = 6). On the pin that filter also drops the unit's own plot when
+the unit starts farther away, so a General waiting in a safe city 7 or more plots from the fight keeps only plots near
+it; when none of those is safe, `AddSupportMoves(..., bEarlyExit = true)`, called for every ending of the tactical search
+by a player with a General, Admiral or siege tower in it (`CvTacticalPosition::makeNextAssignments`, 10481), finds no
+move for that unit and returns false, so every ending is refused (`giInvalidEndPos`, no problem unit named). With the
+take the unit's own plot is never dropped by the distance filter (`it->iPlotIndex != unit.iPlotIndex && ...`); the
+safety and end-turn checks after it are unchanged, and the limit for moving to another plot stays. Upstream's replay:
+General at distance 9, all 48 kept plots unsafe, 1,424 of 1,424 endings refused before, 577 completed after.
+The change acts only through the support search's plot set; a game in which no support unit starts beyond distance 6
+of a target is unchanged.
+
+**34.2 Save format (D239) [C].** No saved field: the reachable-plot cache (`gReachablePlotsLookup`) is rebuilt per search.
+Not for 5574.
+
+**34.3 Branches [C, `mkfork.log`, `pick.log`, `privacy.log`, `push.log`].** Own `--shared` clone `C:/c5-64bit-work/5598/fork`
+(`mkfork.sh`, handle identity, D329). `git cherry-pick` without `-x` of each PR's one commit onto the x64 pin
+`ee1082679` (x64-0.1b9b-pins, `deps/dll.lock`): author John Chen and the author date kept, committer the handle, no
+cherry-pick line (D95); both clean; patch ids equal to upstream's; changed lines byte for byte upstream's. Each pick
+moves `#line` lines of the VP64 package blocks after it, so each branch carries a numbers-only commit
+(`perf/evidence/0986/line_check_0986.py --fix`; the check passes at the pin and at each head). Both pushed to VP64 as
+new branches 2026-12-15 00:08 EST after the fast builds and `privacy.sh`. No 5.4.8 branch (AI behaviour, not a crash or
+a per-turn desync: D398-D405). No i0 branch (no i0 build was asked).
+
+| Branch (new, VP64) | Base | Commits | Head |
+|---|---|---|---|
+| `take/upstream-13875-x64-551` | x64 pin `ee1082679` | #13875 `aec06b470` (patch id `f46f088d` = upstream's) + `#line` commit (13 lines after line 12814) | `81cbe37933d03ddc1a1801a44bd087d2b1c03bbf` |
+| `take/upstream-13874-x64-551` | x64 pin `ee1082679` | #13874 `c48e17502` (patch id `4879c5ca` = upstream's) + `#line` commit (all 32 `#line` lines of the file) | `7510ef3cd5636d1ba5e3802a8ab73467e3293d22` |
+
+The two take branches touch the same file and both carry a numbers-only commit: a batch that takes both regenerates the
+second numbers commit (33.1's rule), never picks it over the first.
+The pin moved during the work (5599, 2026-12-15: x64-0.1b9c-pins `0ad1ec653` = ee1082679 + #13876's CvGame.cpp part). The
+takes stay on ee1082679 as measured (MC 04:4x: rebase only if it costs nothing; it would cost new builds with the new
+profile, a new identity control and the count job again). Both take branches merge cleanly onto `0ad1ec653`
+(`git merge-tree`, 2026-12-15 04:40 EST; #13876 touches only CvGame.cpp) [C].
+
+**34.4 The shared measurement plan (5598, 5597).**
+- Trees: `src-base` (the pin, detached), `src-t75`, `src-t74` (the take heads), and the counting trees `src-cbase`,
+  `src-c75`, `src-c74` (`count_patch_5598.py`: 0986's `TS_*` counters in `FindAndExecuteBestUnitAssignments` and, at
+  the places the two PRs act, `SU_*` (support search: endings checked and refused, a support unit's own plot beyond
+  distance 6 and whether it was kept), `DE_*` (searches, searches that completed no candidate, those after 5,000 or more
+  positions = upstream #13874's "dead-end searches", positions in hundreds), `EP_*` (endings refused, with a problem
+  unit) and `DD_ELIG` (end-turn checks where #13874's reduced discount applies); the same 45 added lines in all three
+  trees, `count_trees.log`).
+- Light builds under the OWNER PLAYS hold #43747, below normal, one at a time through quietlock run, `--jobs 4`, no
+  desk slot (MC #43756): x64 fast `--shorten` of the two heads (fast75, fast74), counting builds cbase / c75 / c74 (fast,
+  `-DVP64_SPEED_P3_COUNT`), x64 debug builds dbgbase / dbg75 / dbg74 (`build_all.py --config debug --offline` +
+  `build_server.py --config debug --no-proxy`).
+- oldpc count job (MC-B's grant #43757): the three counting DLLs once on G and L (untimed).
+- LTO (desk order #43756, after the lift): release-pgo of base, t75, t74 with the pin's own profile `vp64-ee1082679`
+  (`beb75242...`), `--profile-unlocked`.
+- SLOT: each take's fast DLL in a copy of 5595's server bin (server.exe `ee255619`) on a copy of HUGE_0350 350 -> 358,
+  compared with 5595's head run of the pin (fast `--shorten` DLL `4882ddac`, final-summary `8b940145`; copied to the work
+  folder by hash); the three debug builds 350 -> 360.
+- oldpc grade A (a second grant from MC-B after the LTO): three arms base, t75, t74 (release-pgo), 12 interleaved
+  rounds with rotation per window, G = `VP55-HUGE_0350-B` timed 351..358 and L = `HI-0771-LC21B55-T200` timed 201..210
+  (30.4's windows), AI logging off, statistics logging on; statscmp of round 1 of each take against base; six sampled
+  profiles (G and L of base, t75, t74).
+
+**34.5 Builds [L, workstation, 2026-12-15 00:03-00:27 EST, light builds under OWNER PLAYS #43747 (MC #43756), below
+normal, one at a time through quietlock run, `--jobs 4`; `build.sh`, `builds.txt`].** No LTO, functional only, never
+timed. All exit 0, 0 errors, 0 unresolved, narrowing 796 (baseline 809, **0 new**):
+
+| Kind | Tree | Result |
+|---|---|---|
+| fast75 / fast74 | take heads `81cbe3793` / `7510ef3cd`, `build.py --unlocked --config fast --shorten`, 5.5 stubs | DLLs `7be481b1...` / `0fa145c5...`; 113-118 s |
+| cbase / c75 / c74 | the counting trees (34.4), fast without `--shorten`, `CL=-DVP64_SPEED_P3_COUNT` | `f903dc31...` / `1f124afd...` / `bb8faa0a...`; 115-134 s |
+| dbgbase / dbg75 / dbg74 | the pin / the two takes, `build_all.py --config debug --offline --unlocked` + `server/build_server.py --config debug --no-proxy --unlocked` (VPDEBUG, `VP64Server.exe`) | `4bcc99ec...` / `4c301bdc...` / `1b9878ca...`; 179-195 s |
+
+**34.6 Behaviour sign [L, oldpc job `20261215-001545-277d`, 2026-12-15 00:17-00:21 EST, MC-B's grant #43757, quiet and
+alone (foreign cores 0.079); memprobe `20261215-001400-d657` 6.55 GB free commit; evidence
+`server/evidence/5598/oldpc-277d/`, table by `count_table.py`].** The three counting DLLs (fast, never timed) each played
+G (`VP55-HUGE_0350-B` 350 -> 359) and L (`HI-0771-LC21B55-T200` 200 -> 211) once, VP 5.5.1 test data, server.exe
+`ee255619`. Counts are cumulative from the load to the last turn written (G 357 in every arm; L 210, c75 209). Each take
+changes play from its first turns (statscmp against cbase: c75 G from turn 352, L from 202; c74 G from 350, L from 201),
+so after the first turns the arms play different games and their counts are not paired turn by turn.
+
+| Counter | G pin | G #13875 | G #13874 | L pin | L #13875 | L #13874 |
+|---|---|---|---|---|---|---|
+| endings checked by the support search (`SU_CHK`) | 21,796 | 22,015 | 23,242 | 52,677 | 44,775 | 51,250 |
+| ... refused by support placement (`SU_REJ`) | **2,673** | **53** | 2,550 | **368** | **98** | 1,037 |
+| support move-plot sets built (`SU_MOVEPLOTS`) | 314 | 379 | 317 | 1,085 | 1,002 | 967 |
+| ... the unit's own plot beyond distance 6 (`SU_OWNFAR`) | 29 | 20 | 21 | 14 | 14 | 15 |
+| ... own plot kept (`SU_OWNKEPT`) | 0 | **20** | 0 | 0 | **14** | 0 |
+| ... no plot left (`SU_NOPLOT`) | 11 | 0 | 8 | 4 | 0 | 7 |
+| full support searches with no position (`SU_FULLNO`) | 5 | 2 | 3 | 12 | 14 | 8 |
+| tactical searches (`DE_SEARCH`) | 1,136 | 1,121 | 1,134 | 2,272 | 1,976 | 2,246 |
+| ... completing no candidate (`DE_NONE`) | 640 | 600 | 629 | 1,028 | 875 | 1,028 |
+| ... none after 5,000+ positions (`DE_NONE5K`) | 0 | 0 | 0 | 0 | 0 | 0 |
+| positions used, hundreds (`DE_HPOS`) | 1,492 | 1,511 | 1,564 | 2,264 | 2,033 | 2,370 |
+| endings refused (`EP_BAD`) / with a problem unit (`EP_BADU`) | 43,669 / 15,493 | 42,782 / 17,020 | 41,717 / 13,580 | 75,120 / 32,994 | 64,072 / 25,907 | 77,814 / 32,387 |
+| end-turn checks where #13874's reduced discount applies (`DD_ELIG`) | 136,484 | 156,682 | 45,619 | 237,113 | 215,948 | 56,209 |
+| `FindAndExecuteBestUnitAssignments` calls / plans executed / failed executions (`TS_CALL` / `TS_EXEC` / `TS_EFAIL`) | 557 / 423 / 46 | 562 / 444 / 46 | 550 / 422 / 48 | 1,453 / 1,053 / 155 | 1,219 / 942 / 152 | 1,428 / 1,036 / 156 |
+
+**#13875 acts as upstream describes**: on the pin a support unit's own plot beyond distance 6 is dropped every time
+(29 sets in G, 14 in L; 11 and 4 sets then hold no plot at all), and support placement refuses 2,673 (G) and 368 (L)
+tactical endings; with the take the own plot is kept in every such set (20 of 20, 14 of 14), no set is empty, and
+refusals fall to 53 (-98 %) and 98 (-73 %), while the endings checked stay of the same order (+1 % G, -15 % L in a game
+that has diverged). In G the plans executed rise 423 -> 444 (+5 %, 398 calls ending with a plan against 377). The
+case is common in these late windows, unlike upstream's single replayed turn.
+**#13874**: the dead-end case upstream counts (a search completing nothing after 5,000 or more positions) does not occur
+in either window on any arm (searches here use about 130 positions on average: `DE_HPOS` / `DE_SEARCH`); searches that
+complete nothing move G 640 -> 629 (-1.7 %) and L 1,028 -> 1,028 (0 %), positions +4.8 % (G) and +4.7 % (L), refused
+endings -4.5 % (G) and +3.6 % (L). The reduced discount applies in 45,619 (G) and 56,209 (L) end-turn checks with the
+take (the pin's 136,484 / 237,113 count the same condition with the pin's per-unit counts, which also grow after the
+first completed candidate; the take stops counting there). So #13874 acts often but shows no dead-end reduction in
+these windows; section 35 has the rest.
+
+Release-pgo [L, 0136 LTO START #43877 / END #43892, 2026-12-15 05:22-05:38 EST, below normal, `--jobs 8`, the pin's
+profile `vp64-ee1082679` (`beb75242...`), `--profile-unlocked`]: base (the pin) `890438f2482cc4d5...` 355 s, t75
+`82791cf433142434...` 322 s, t74 `03d341931b8c4449...` 304 s (link 260-300 s each); 0 errors, 0 unresolved; PGO unmatched
+0 / 1 / 2 of 30,173 functions (the changed tactical functions; threshold 1 %).
+
+**34.7 Identity [L, 0136 SLOT START #43893 / END #43900, 2026-12-15 05:38-05:51 EST, headless `run_server.py --load`,
+VP 5.5.1 data, a copy of HUGE_0350 (SHA-256 `87fbdfec...`) 350 -> 358, fast `--shorten` DLLs in copies of 5595's server
+bin (server.exe `ee255619`); control 5595's head run of the pin (fast DLL `4882ddac`, final-summary `8b940145`, copied by
+hash); `ident.sh`, `ident-cmp.log`].** Both takes exit 0 (48 s, 46 s), 0 Lua errors, `CvAssert.log` only the pin's two
+stock asserts (CvGame.cpp 6101, 6195). Both change the game on purpose, and visibly by turn 358:
+- **t75 (#13875)**: `final-summary.txt` differs for 7 of 8 majors and 5 city-states (e.g. Egypt gold 2353 -> 2676 and
+  units 66 -> 69; America gold 3868 -> 4709; Persia units 111 -> 107; Venice cities 9 -> 10, pop 190 -> 210) and
+  city-state 33 is destroyed (alive on the pin); body 36,721,860 B against the pin's 36,735,158 B.
+- **t74 (#13874)**: the same kind of spread (America gold 3868 -> 2482; Venice cities 9 -> 10, pop 190 -> 210;
+  Ethiopia units 67 -> 68), city-state 33 destroyed as well; body 36,694,461 B.
+The release-pgo series' statscmp is in 34.8.
+
+**34.8 Turn time, grade A [L, oldpc, job `20261215-054043-aa62`, 2026-12-15 05:42-06:12 EST, MC-B's grant #43895;
+evidence `server/evidence/5598/oldpc-aa62/`].** One quiet job, the three release-pgo arms of 34.5 (server.exe
+`ee255619`), VP 5.5.1 test data, AI logging off, statistics logging on; 12 rounds interleaved, the order rotated each
+round, one process at a time; seconds per AI turn = the mean of `turn-times.tsv` over the timed turns (boot and load
+excluded: G 5.2-5.3 s, L 3.5-3.6 s in every arm); `perf/tbjobs/analyze.py --ref base` (`analyze-G.txt`, `analyze-L.txt`).
+The job ran alone (foreign cores 0.088, no `refused` line); `windowcheck.py` flagged 2 windows (05:43-05:45, svchost and
+MsMpEng at 0.41 cores), and every verdict is the same with the flagged runs left out (`windowcheck-series-*.txt`).
+oldpc's free commit before the submit: 6.7 GB (memprobe `20261215-053937-cdfc`; floor 6 GB).
+
+| Window | base s/turn (sd, cv) | t75 = #13875 | t74 = #13874 |
+|---|---|---|---|
+| G `VP55-HUGE_0350-B` 351-358 | 2.703 (0.018, 0.68 %) | 2.700: -0.11 % (95 % CI -0.67 .. +0.44 %), not significant; flagged out -0.09 % | 2.629: **-0.074 s, -2.73 % (CI -3.30 .. -2.17 %)**, significant; flagged out -2.87 % |
+| L `HI-0771-LC21B55-T200` 201-210 | 1.561 (0.006, 0.38 %) | 1.567: +0.43 % (CI -0.26 .. +1.11 %), not significant; flagged out +0.19 % | 1.558: -0.18 % (CI -0.48 .. +0.13 %), not significant |
+
+Smallest detectable differences: G 0.020 s, L 0.006-0.014 s. Peak working set G 224 / 218 / 215 MB, L 187 / 191 / 194
+MB (base / t75 / t74). The games (statscmp of round 1's stats.db against base, every table): t75 DIFFERENT from turn
+352 (G) and 202 (L), t74 from turn 350 (G) and 201 (L), as in the count job (34.6).
+**Why t74 is faster on G [L, one sampled profile per window and arm, `perf/sampler` 10 ms; `delta-G-t74.txt`, inline-aware
+`share.txt`; I for the cause].** Not from cheaper tactical searches: `TacticalAIHelpers::FindBestUnitAssignments`
+(inclusive) is 3.59 G cycles on the pin and 3.52 G with t74, `CvTacticalPosition::makeNextAssignments` 2.38 -> 2.41 G.
+The profile's total falls 41.0 -> 40.1 G (-2.2 %) through work outside the tactical AI (`CvGameTrade::UpdateTradePathCache`
+self 2.44 -> 1.99 G, `TradePathLandCost` 1.69 -> 1.38 G, the army path step checks and the builder AI), and the per-turn
+means differ most on the last timed turn (358: 2.827 -> 2.318 s). With #13874 the game differs from the first timed
+turn (a city-state is destroyed by 358, 34.7), and the different board costs less there; the counting run (34.6) shows
+4.7 % more search positions, not fewer. So the -2.7 % is a property of this game's branch, not a speedup of the change;
+on L, the other window, it is -0.18 %, not significant. No speed claim is made (no `research/08-performance` row).
+#13875: no cost or gain within 0.4-0.7 % in either window.
+
+**34.9 Debug runs of 10 turns: no assert from either change [L, the same SLOT #43893].** The x64 debug builds of
+34.5 (VPDEBUG, `VP64Server.exe`): dbgbase (the pin, `4bcc99ec...`), dbg75 (`4c301bdc...`) and dbg74 (`1b9878ca...`)
+each played a HUGE_0350 copy 350 -> 360 (211 s, 204 s, 208 s, exit 0, 0 Lua errors). Each `CvAssert.log` holds exactly
+the pin's two stock asserts (CvGame.cpp 6101 "Failed to generate diplo response query" and 6195, LEADER_WASHINGTON);
+the assert sites of dbg75 and dbg74 equal dbgbase's. Their games differ from dbgbase's by design (as 34.7; in dbg74
+city-state 30 is destroyed by turn 360).
+
+**34.10 Recommendation for 5598 (the MC decides, D44, D358).** Neutral on turn time (G -0.11 %, L +0.43 %, neither
+significant), no new assert in a 10-turn debug run, save format unchanged, and a clear behaviour sign: the support
+search no longer refuses almost every tactical ending when a General waits beyond distance 6 (refusals G 2,673 -> 53,
+L 368 -> 98; the case occurs in both late windows). **Take with the next pin batch.** The branch is on ee1082679
+(x64-0.1b9b-pins) and merges cleanly onto the current pin `0ad1ec653` (34.3). Not for 5.4.8 (AI behaviour). Not
+verified: D24 of the take (the batch's D24 covers it), that the AI plays better (only that its plans with support units
+are no longer refused), other saves and phases of the game; no i0 build.
+
+## 35. #13874 (the danger discount shrinks after repeated end-position failures of one unit) on the VP 5.5.1 x64 pin ee1082679 (ticket 5597, 2026-12-15)
+
+Upstream VoxPopuliTeam/Vox-Populi #13874 (CIVITAS-John, trusted list D358), "Reduce tactical danger discounts after
+repeated end-position failures": one commit `4688b5fe9ea8b3c26157f65cb7decab314d7816b` on upstream `1301e9ec5`,
+CvTacticalAI.cpp +16 -4, patch id `4879c5ca`; compiled only upstream. The author's own words: evidence for fewer dead
+ends, "not a demonstrated speed or gameplay improvement" (his simulator: dead-end searches 1,875 -> 1,486 over 1,199
+paired three-turn starts; positions 270.43 M -> 267.46 M). **Still open when taken.** Measured in 5598's plan (34.4);
+branch in 34.3; evidence `server/evidence/5598/`; acceptance `server/evidence/5597/acceptance.txt`.
+
+**35.1 What it changes [C, the x64 pin and the PR].** The tactical search checks at each step whether a unit could
+probably end its turn where it was put (`CvTacticalPosition::canProbablyEndTurnAfterAssignment`); the danger there is
+discounted by the aggression level (`iDanger /= max(1, aggression)`) because a later move may still kill the threat.
+The take keeps that discount, except for a unit that has already caused refused endings in this search
+(`gBadUnitsCount`, per unit) and whose XP is at or above the median (`gMedianUnitXP`; less experienced units can still
+use the final check's loss allowance): its discount is scaled by `width / (width + failures)`, width =
+`gTacticalSearchWidth` = the search's `iMaxBranches` (the handicap's tactical branch count, 2..9), so the discount halves
+after one width of failures. Second hunk: a refused ending counts against its unit only while no candidate has been
+completed yet (`completedPositions.empty()`); on the pin it counted always. The retry without problem units (the units
+in `gBadUnitsCount` when the search completes nothing) reads the same counts as before in that case, since a search
+that ever completed a candidate keeps it. New global `int gTacticalSearchWidth`, set at each search start. Save format
+unchanged (no saved field; the counts are cleared per search). Not for 5574.
+
+**35.2 Branch and builds [C, L; 34.3, 34.5].** `take/upstream-13874-x64-551` `7510ef3cd5636d1ba5e3802a8ab73467e3293d22` on
+ee1082679 (pushed 2026-12-15 00:08 EST): the PR's commit (John Chen, author date kept, no cherry-pick line, patch id =
+upstream's) + a numbers-only `#line` commit (all 32 `#line` lines of CvTacticalAI.cpp; the check passes at the head);
+merges cleanly onto the current pin `0ad1ec653`. Fast `--shorten` exit 0 (narrowing 796 / 0 new, `0fa145c5...`), x64
+debug exit 0 (`1b9878ca...`), release-pgo with the pin's profile exit 0 (2 of 30,173 functions unmatched,
+`03d34193...`). Save format unchanged. No 5.4.8 branch (AI behaviour, D398-D405).
+
+**35.3 Behaviour sign [L, 34.6, counting build c74].** The changed discount acts often: 45,619 (G) and 56,209 (L)
+end-turn checks use the reduced discount. Upstream's measure, searches that complete nothing after 5,000 or more
+positions, does not occur in these windows on any arm (searches use about 130 positions on average). Searches that
+complete nothing: G 640 -> 629 (-1.7 %), L 1,028 -> 1,028; positions +4.8 % (G) and +4.7 % (L); refused endings -4.5 %
+(G), +3.6 % (L). The games diverge from the first timed turn, so these counts are not paired turn by turn. No dead-end
+reduction is seen here; neither is a harm (the TS_* counts, plans executed G 423 -> 422 and L 1,053 -> 1,036, move with
+the game).
+
+**35.4 Identity, turn time, debug run [L].** HUGE_0350 350 -> 358 (34.7): final-summary and body DIFFER (by design;
+city-state 33 destroyed). Grade A (34.8): G -2.73 % significant but explained by the diverged game's cheaper turns outside
+the tactical AI, not by the change's searches; L -0.18 %, not significant. x64 debug 350 -> 360 (34.9): only the pin's
+two stock asserts.
+
+**35.5 Recommendation for 5597 (the MC decides, D44, D358).** The change is safe to take (no assert, no save change,
+no cost on time) but shows no benefit on our builds and windows: upstream's dead-end case does not occur in these late
+games, and the author himself claims no proven speed or play gain. It changes AI decisions from the first turn. Options:
+(a) take it with the next pin batch on the author's reasoning (fewer fallbacks to the non-tactical path where long
+dead-end searches happen, e.g. crowded fronts we did not measure); (b) leave it out until a save with dead-end searches
+shows a gain. Recommendation: **(a) take** — trusted author (D358), neutral here, and it touches only the discount of
+units that have already failed; but the MC's call, since no gain was measured. Not verified: a game state with 5,000+
+position dead-end searches, D24 of the take, other saves; no i0 build.
+
+## 36. #13876 (observers get a team no civ in play is on): its CvGame.cpp part on beta 9's VP 5.5.1 pins as pin batch 3, and on the 5.4.8 hotfix pins (ticket 5599, 2026-12-15)
+
+Upstream VoxPopuliTeam/Vox-Populi #13876 (JohnsterID, trusted list D358), "Keep observers off the teams of civs in play":
+one commit `396f34cc6798ce3c66a4c140a85908df9ff7941c` on upstream `1301e9ec5` (#13859), `CvGame.cpp` +35 -1,
+`CvTeam.cpp` +4 -4, `git patch-id --stable` `7513f034` (its `CvGame.cpp` part alone `f4c21178`). **Open when taken**
+(2026-12-15 00:4x EST, head unchanged since 2026-12-15 05:17 UTC). Evidence and scripts: `server/evidence/5599/`
+(5595's form, section 33; the runbook's 5599 paragraph).
+
+**36.1 What the PR fixes [C, the PR's text and code].** `CvGame::InitPlayers` turns every closed major slot into an
+observer slot on `OBSERVER_TEAM` (= `MAX_MAJOR_CIVS - 1`, the last major team, team 21 on the 22-civ build, 42 on the
+43-civ build). When the civ of the last major slot plays (Advanced Setup can close an earlier slot), or when an MP lobby
+puts a civ on an observer's team, a playing civ shares a team with an observer slot. Upstream's stock
+`CvTeam::updateTeamStatus` made the whole team an observer team as soon as ONE member observed, so that civ was neither
+major nor minor, saw the whole map, and the game stopped at the first city-state quest for it
+(`CvMinorCivQuest::IsComplete`'s major check). The PR (a) gives such observers "the last team that no civ in play is on"
+(`GetFreeObserverTeam`, from `OBSERVER_TEAM` down; `IsTeamInPlay` reads the major slots' pregame status and team) and
+(b) makes a team observe only if all its members do. The author's runs: crash on turn 5-6 on master, 14-25 turns clean
+with the fix (single player, LAN, a save made on master), no desync with forced resyncs, a normal game identical.
+
+**36.2 Part (b) is already on every VP64 pin: 5386's fix of the same crash [C, `read_5599.sh`, `read.log`].** VP64
+fixed this stop on 2026-12-08 from the player report upstream #13822 (ticket 5386, crash table K70,
+`player-limits.md` 11): `22a12e2bc` "Keep a team with a playing civ out of observer status" makes
+`CvTeam::updateTeamStatus` mark a team observer only when all members are observer slots (same rule as the PR's (b)),
+writes one `CustomMods.log` line per mixed team, and adds `#line 3080` (3000 on 5.4.8) after the function. It is on all
+four pins of this ticket (x64 `ee1082679`, i0 `5fa48f5aa`, x64-548 `d8c97f749`, i0-548 `26c251e5d`; shipped since beta 8
+and 0.1b8h1). So on VP64 **the crash route of #13876 is already closed**; the PR's (b) hunk conflicts with 5386's text.
+`InitPlayers` is text-identical at the four pins and the PR's base.
+
+**36.3 What part (a) still changes on VP64 [C for the code; I for the live effect, not reproduced].** With 5386 alone the
+civ stays major, but a closed earlier slot (or an MP-lobby observer) is still a MEMBER of that civ's team:
+- VP's tech cost: `CvTeamTechs::GetResearchCost` multiplies by `100 + TECH_COST_EXTRA_TEAM_MEMBER_MODIFIER *
+  (getNumMembers() - 1)` (CvTechClasses.cpp 2527 at the x64 pin), the define is 100 in VP (`DefineChanges.sql` 358), and
+  `getNumMembers` is `m_members.size()`, observers included: the civ pays double for every tech [C: formula; the member
+  list holds the observer, as 5386's save showed {14, 41}].
+- An observer slot that shares a playing team sees that team's view (5386's noted corner).
+With (a), such an observer is put on a team no major in play is on, so neither happens in a new game. A save made
+with a shared team keeps it (InitPlayers runs only for a new game: `CvGame::init2`), as the PR says.
+**Side finding, not changed [C]:** `IsTeamInPlay` reads the MAJOR slots only (`iI < MAX_MAJOR_CIVS`); K70's save also had
+city-state 43 on team 42 = `OBSERVER_TEAM` of the 43-civ build (a World Builder map's team numbers), so on such a map
+`GetFreeObserverTeam` can still return a city-state's team; 5386's rule keeps that team playing. An upstream note is the
+owner's call (D344).
+
+**36.4 Branches [C, `pick_5599.sh`, `pick.log`, `privacy.log`].** Own `--shared` clone `C:/c5-64bit-work/5599/fork`
+(`clone_5599.sh`, handle identity). `git cherry-pick` of `396f34cc6` without `-x`; the `CvTeam.cpp` conflict resolved to
+the pin's text (`checkout --ours`; VP64's version is the same rule, with its log line and `#line`), so each take is the
+PR's `CvGame.cpp` part only: changed lines = upstream's byte for byte, patch id `f4c21178` = upstream's `CvGame.cpp`
+part on all four (not the whole commit's `7513f034`). Author JohnsterID and the author date kept, committer the handle,
+no cherry-pick line (D95); upstream's message kept with one added paragraph ("VP64: the CvTeam.cpp part of this change is
+already in VP64 ..."). `CvGame.cpp` has no `#line` at any pin; `CvTeam.cpp` is not changed (its one `#line` reads as at
+the pin). The batch 3 pin branches are the 5.5.1 take commits themselves (one take, 5562's form).
+
+| Branch (new, VP64) | Base | Head |
+|---|---|---|
+| `take/upstream-13876-x64-551` = `x64-0.1b9c-pins` | x64-0.1b9b-pins `ee1082679` | `0ad1ec65396e48434e5887f74bd232b44e80580a` (Release-5.5-168-g0ad1ec6539, fingerprint `7685889d...` 508 files) |
+| `take/upstream-13876-i0-551` = `i0-0.1b9c-pins` | i0-0.1b9b-pins `5fa48f5aa` | `fb63ac22c52c9650124800d984362fe2cfbe952e` (Release-5.5-118-gfb63ac22c5, fingerprint `4267f887...` 486 files) |
+| `take/upstream-13876-x64-548` | x64-548-0.1b8h2 `d8c97f749` | `fa181f827d7d59a641da88552d7b2ee37a116e0e` |
+| `take/upstream-13876-i0-548` | i0-548-0.1b8h2 `26c251e5d` | `c6c5c3ad44925c6d286bb945a696a257e806c0bb` |
+
+**36.5 Save format (D239) [C].** The take changes pregame team numbers of observer slots at a new game's start only; no
+field is added to or read from a save (`CvGame::Serialize`, `CvTeam` and `CvPreGame` untouched). Saves are unchanged in
+form; old saves load as before (a shared team in an old save stays, 36.3).
+
+**36.6 What the pin feeds [C/L, 2026-12-15 00:5x EST].** (a) `deps/dll.lock`, `deps/i0.lock` moved to the batch 3 heads
+(fingerprints from git and from a git archive copy equal, `srccopy.log`). (b) Purity (`purity_5599.sh`, `purity.log`):
+derive at 0ad1ec653 170 kept, 0 dropped; `AUDITED_AT` moved; re-baselined, `cmp_baselines` 170 identical (24 with moved
+lines: CvGame.cpp's citations after `InitPlayers`, +34 lines); `gen_pure_list --check` OK; `test_purity_drops` 19 passed
+(5.5), 18 + 1 skipped (5.4.8). (c) The i0 `-ia` patch: `ia-5fa48f5aa.patch` applies unchanged on `fb63ac22c` (1 of 1, 26
+files); copied as `tools/release/ia/ia-fb63ac22c.patch` (same bytes, SHA-256 `16aab7c0...`) with its README row; then
+`iapatch.py --commit fb63ac22c...` picks it by pin (`iapatch.log`). (d) `proxy/model` (`regen_model --write`,
+`model-report.txt`): EQUAL; only the commit and scan stamps moved. (e) The DB import coverage test on the head's fast DLL:
+3 passed.
+
+**36.7 Light builds [L, 2026-12-15 00:50-00:57 EST, workstation, below normal, one at a time through quietlock run,
+`--jobs 4`, no desk place (the brief), `fast_5599.sh`, `fast.log`].**
+
+| Build | Result |
+|---|---|
+| x64 fast of the head `0ad1ec653` (locked, plain copy, 5.5 stubs, `C5_RELEASE=Release-5.5.1`) | exit 0, 0 errors, 0 unresolved, narrowing 796 (baseline 809, **0 new**), DLL `d00dae53...` 13,937,152 B, compile 93 s |
+| x64 fast of `take/upstream-13876-x64-548` `fa181f827` (`C5_VP_RELEASE=5.4.8`, 0.1b stubs) | exit 0, 0 errors, 0 unresolved, narrowing 794 (**0 new**), DLL `11bdff02...` 23,554,048 B, 175 s |
+| i0 debug of `fb63ac22c` (`build_x86.sh`) | exit 0, DLL `37361c24...` 19,919,872 B, 34 s |
+| i0 debug of `take/upstream-13876-i0-548` `c6c5c3ad4` | exit 0, DLL `47512032...` 26,644,480 B, 44 s |
+
+**36.8 LTO place 1 [L, 0136 LTO START #43786, 2026-12-15 02:24-02:33 EST, `slot-lto1.log`].** pgo-instr of `0ad1ec653`
+`eb1517aa...` 31,930,880 B (0 errors, 0 unresolved, narrowing 796, **0 new**; 302 s); i0 release of `fb63ac22c`
+`2fd4c533df7b408bca3268a4ba83940c7682779135684600cac926c34781da35` 12,165,120 B (link 177 s; PDB `924baa5c...`; version
+string "Release-5.5-118-gfb63ac22c5 Clean"), laid out for the MC as `C:/c5-64bit-work/5599/layouts/i0ship-fb63ac22`
+(SHA256.txt, `sha256sum -c` OK) and named by `deps/i0.lock`'s `release` line; `test_pin_defaults`, `test_hi_coverage`
+and `test_vp_release` then 57 passed, 13 skipped.
+
+**36.9 Identity [L, 0136 SLOT START #43793, 2026-12-15 02:33-02:35 EST, headless `run_server.py`, fast DLLs, VP 5.5.1
+data, copies of 0986's pin server bin (server.exe `ee255619`); `ident_5599.sh`, `ident-cmp.log`].**
+- **Load arm**: a copy of the Release-5.5 reference save HUGE_0350 (SHA-256 `87fbdfec...`) 350 -> 358 with the head's fast
+  DLL `d00dae53` against 5595's run of the same save with `ee1082679`'s fast DLL `4882ddac` (33.4): `final-summary.txt`
+  IDENTICAL (`8b940145`), end body after the version string IDENTICAL (`898f0bee`, 36,735,158 B); `end.pregame.bin`
+  differs only by the loaded copy's path (ticket number in the folder name, as 29.6); 0 Lua errors; `CvAssert.log` the
+  pin's two stock asserts. Expected: a load does not run `InitPlayers`.
+- **New-game arm** (the only path to the change): `continents-standard-fixed-seed.json` (8 majors, so closed slots 8..21
+  pass through the new code) 0 -> 50 on both DLLs, 15-17 s each: `final-summary.txt` IDENTICAL (`072c00b7`),
+  `end.pregame.bin` IDENTICAL (`58269c99`, 14,086 B: the slot and team table after `InitPlayers`, so every observer slot
+  got the same team, `OBSERVER_TEAM`, as before), end body the same length (17,927,821 B) but 157 bytes differ: the game's
+  GUID string (offset 21253, 36 characters), 16 bytes at 24395 (a second GUID-like block) and about 55 four-byte fields of
+  the form `ffffffff <value> ff` holding 0, 0x172 or 0x204 (and a few larger values such as 0x0053ef6b) at different places
+  in the two files. **They are run-to-run values** [L, 0136 SLOT START #43812, 02:44-02:45 EST, `ngcmp_5599.py`, `ngcmp.log`]: a repeat of both DLLs (ngpin2, nghead2) gives the same summary (`072c00b7`) and pregame (`58269c99`) on all four runs, and the end bodies of two runs of the SAME DLL differ just as much (ee1082679 twice: 154 bytes in 53 groups; 0ad1ec653 twice: 130 in 50); every byte where pin and head differ (157, and 127 for the second pair) lies inside those same-DLL differences. So the take plays a new game exactly as 0.1b9b does, up to the values a new game draws afresh in every run (its GUID and the like); a new game's end body is not a byte-identity check by itself.
+
+**36.10 PGO profile [L, D338 record, the same SLOT #43793, 02:35-02:36 EST].** Trained headless, untimed, by
+`train_5599.py` (5595's form), copies of the saves under `C:/c5-64bit-work/5599/train-saves`, VP 5.5.1 data, pgo-instr DLL
+`eb1517aa...`: G `VP55-HUGE_0350-B` 350->355 32 s, L `HI-0771-LC21B55-T200` 200->210 35 s, S continents-standard fixed seed
+0->50 15 s, all passed, 0 Lua errors (`train.log`). Profile `vp64-0ad1ec653.profdata` SHA-256
+`2a87aecdb363e2d36fa1bd48398b212d10e9a34890d18a0d6bed80ffd03e9d1c`, 7,434,368 B, 30,174 functions (ee1082679's: 30,173;
+the take adds two static helpers; that only one more function is profiled suggests one is inlined [I]), LLVM 19.1.7; kept as `<pgo_dir>/vp64-0ad1ec653.profdata`
+(`C:/c5-64bit-work/keep/pgo`), named in `deps/dll.lock` and `tools/x64-dll/pgo/pgo.lock` (`pgo5599.py lock`,
+`dll-lock-profile.txt`). The release that ships this pin attaches this file and its hash (D338).
+
+**36.11 Release-pgo link [L, 0136 LTO START #43801, 2026-12-15 02:38-02:43 EST, `slot-lto2.log`].** `0ad1ec653` with
+`vp64-0ad1ec653.profdata` (plain source copy, fingerprint matched): DLL
+`0ad0695ee4795093b8782df770168a0c89befe6417adbd369d4ce268b9b5278` 17,238,016 B, 0 errors, 0 unresolved, narrowing 796
+(**0 new**), unmatched 0 of 30,174 functions (threshold 1 %), every PGO diagnostic 0, link 248 s, peak 9.6 GB private.
+
+**36.12 D24 [L, workstation, headless, 0136 SLOT #43812, `run_d10.py --games tiny,standard --allow-subset --jobs 1`,
+2026-12-15 02:45-03:04 EST].** x64 release-pgo `0ad0695e...` of `0ad1ec653` in server.exe `ee255619` against the i0 release
+`2fd4c533...` of `fb63ac22c`, VP 5.5.1 data: **PASS**, parts 1-3, tiny and standard (1103 s, 0 `refused` lines;
+`server/evidence/5599/d24-551-report.txt`). Both D24 games are new games, so they ran the changed `InitPlayers` on both
+the x64 and the 32-bit side. The huge game was not run (subset, as 5423, 5562, 5595). The take adds no saved field (36.5):
+this is the batch's save compatibility proof (D239).
+
+**36.13 Pushed, and for the next pin change.** The four take branches pushed 2026-12-15 00:58-00:59 EST after their builds;
+`x64-0.1b9c-pins` and `i0-0.1b9c-pins` pushed 03:04 EST after D24 (both clean privacy checks; `push.log`). For the MC at
+the merge: lay out `C:/c5-64bit-work/5599/layouts/i0ship-fb63ac22` into `<pins_dir>/dlls/` (named by `deps/i0.lock`'s
+`release` line). The 5.4.8 take heads (`fa181f827`, `c6c5c3ad4`) wait for a 5.4.8 hotfix's pin move (D410; the MC's
+call now that the take is a gameplay fix, not a crash fix). When upstream merges #13876 and a pin moves onto it, the
+`CvGame.cpp` part arrives with it and `CvTeam.cpp` meets 5386's text again: keep 5386's version (same rule, with the log
+line and `#line`) or take upstream's, one or the other. Not verified: a live game with a closed earlier slot (Advanced
+Setup) or an MP-lobby observer on a civ's team, on either build (the headless spec has no closed-slot or lobby-team
+setting that survives setup, 5386's note in `player-limits.md` 11; no multiplayer under HOLD #39025), so the tech-cost and
+shared-sight effects of 36.3 rest on the code; the huge D24; a turn-time baseline on the new pin; the `-ia` DLL of
+`fb63ac22c` (the release take builds it); the 5.4.8 and i0 debug DLLs were built, not played.
+
+## 37. The TT package: #13871's travel-time map, rebuilt at a turn only after one of its inputs changed (ticket 5594, 2026-12-15)
+
+Section 30.9's option (b), filed by the MC as ticket 5594 (p1 idea). Evidence and scripts: `server/evidence/5594/`
+(README there; 5598's forms). Work folder `C:/c5-64bit-work/5594` (own fork clone, trees, builds, runs; not committed).
+
+**37.1 What the map reads [C, the x64 pin 0ad1ec653: CvDistanceMap.cpp, CvAStar.cpp, CvPlot.cpp/.h].**
+`CvDistanceMapByPathLength::Update` runs `GC.GetStepFinder().GetPlotsInReach` (PT_ARMY_MIXED, no player, 36 steps)
+from every city of every living player and keeps, per plot, the smallest step count (`iPathLength` = the node's
+`m_iTurns`, the number of steps of the cheapest path, not its cost) and that city's owner and id, in three maps (all
+players, all majors, each major alone). With no player, `ArmyStepValidMixed` passes every plot, `CanEndTurnAtNode` is
+true, and `ArmyStepCost` (and P5's PF14 copy `VP64P5ArmyStepCost`, which reads the same plot flags) depends only on the
+target plot's `isRoute()` (a route type set: pillage is NOT read), `isRoughGround()` (`m_bRoughPlot`, written only in
+`CvPlot::updateImpassable` and the save reader), `isWater()` (the plot type) and `isCity()` of both plots; its enemy-city
+term needs a player (its `GetClosestCityDistanceInPlots` read refreshes the plots map, a function of the cities only).
+`SCityTiebreak` decides an equal distance by the plot's OWNER first, then by the cities' existence and founding turns;
+a later strictly shorter distance replaces the entry whole, so the owner of a plot leaves a trace only where the plot's
+FINAL distance was reached by two cities (a tie). The cities' set, order, ids and founding turns change only with a
+city founded or lost, which already calls `SetClosestCityMapDirty` on the pin.
+
+**37.2 The package [C, fork branch `perf/speed-traveltime-5594-55`].** On VoxPopuliTeam/VP64, off the x64 pin
+`0ad1ec653` (x64-0.1b9c-pins): `41da1c54b` = upstream #13871's commit `8576f5bd2` (author JohnsterID and the author date
+kept, no cherry-pick line, D95) and the TT commit (VP64 package form: marker header `VP64SpeedTravelTime.h`, every change
+inside `#if defined(VP64_SPEED_TT)`; CvGame.cpp, CvPlot.cpp, CvDistanceMap.cpp/.h; no `#line` lines in those files).
+Each write of an input bumps one serial: `CvPlot::setRouteType` (route set <-> none), `updateImpassable` (`m_bRoughPlot`
+changed), `setPlotType`, `setIsCity`, `setOwner` (only on a plot the last build marked: a tie at its final distance;
+the marks are kept per build for the three maps), `CvGame::SetClosestCityMapDirty` (cities) and `CvGame::Read` (a load
+into a running process). #13871's per-turn `SetDirty` is unchanged; `Update` keeps the map when the serial is the one of
+its last build, else rebuilds. A kept map is the map a rebuild would make at that reader, so every reader sees #13871's
+map at #13871's reader: the game must equal #13871's game byte for byte, which is what 37.4 tests. Defines:
+`VP64_SPEED_TT_VERIFY` (every kept map rebuilt beside it and compared entry by entry, the rebuilt one used),
+`VP64_SPEED_TT_STATS` (counts of rebuilds, kept maps and inputs that moved), `VP64_SPEED_TT_SPOIL_EVERY=n` (negative
+control: every n-th needed rebuild skipped). Save format unchanged (nothing new is saved; the map never was). The
+release build needs a `tools/x64-dll/build.py` MARKER_DEFINES row `('VP64SpeedTravelTime.h', ('VP64_SPEED_TT',))` when
+taken (not in this ticket's touches; the measurement builds pass `CL=-DVP64_SPEED_TT`).
+
+**37.3 Builds [L, 2026-12-15 10:31-11:04 EST, workstation, light on MC-B's word #44051/#44061 (one core: `JOBS=1
+CMAKE_BUILD_PARALLEL_LEVEL=1`, below normal, quietlock run, one at a time), `build.sh`, `builds.txt`].** x64 fast of
+`db6910b84` with `CL=-DVP64_SPEED_TT` (tt `15b36e00...`, `--shorten`: 0 errors, 0 unresolved, narrowing 796, 0 new),
++ `_STATS` (ttstat `f83bf2ec...`), + `_VERIFY _STATS` (ttver `45dd30b3...`), + `_SPOIL_EVERY=2` (ttspoil `a02337fe...`),
+and #13871 alone on the same pin (`41da1c54b`, t71 `c323367b...`, 0 new narrowing); 360-416 s each on one core. `CL`
+reaches clang-cl without appearing on build.py's logged command line (the TT symbols are in tt's PDB).
+
+**37.4 The count: TT never keeps the map [L, oldpc job `20261215-110737-231b`, 2026-12-15 11:07-11:11 EST, MC-B's
+grant 5594-O1 #44071, count-only (no timing claim), quiet, alone; evidence `server/evidence/5594/oldpc-231b/`].**
+ttstat and ttver played G (`VP55-HUGE_0350-B` 350 -> 359) and L (`HI-0771-LC21B55-T200` 200 -> 211) once each, server.exe
+`ee255619`, VP 5.5.1 test data. Every `Update` logged its inputs moved since the last build (`VP64SpeedDiffs.csv`, rows
+`TT.ev`): **0 of 20 turn refreshes kept** (G 9, L 11); every Update rebuilt (G 15 = 1 after the load + 9 turn starts + 5
+after a city change; L 14 = 1 + 11 + 2).
+
+| Window | route set or removed, per turn | rough flips | owner changes (on a tie plot) | city plots / cities calls |
+|---|---|---|---|---|
+| G 351-359 | 5, 1, 3, 6, 7, 4, 2, 2, 4 (37 in all, at least 1 every turn) | 14 | 273 (127) | 10 / 80 |
+| L 201-211 | 1, 2, 3, 5, 3, 2, 2, 4, 7, 1, 2 (34, at least 1 every turn) | 8 | 125 (77) | 3 / 68 |
+
+Route flips alone (a road built where there was none, or removed; road -> railroad is not counted) force a rebuild at
+every turn of both late windows, so no gate on "an input changed" can save anything there; the owner-of-a-tie
+refinement (it cuts owner bumps to 47 % / 62 %) and the rough ground do not matter. Plots marked as ties per build:
+about 4,200 (G 58,884 marks over 14 builds) and 3,100 (L) [L]. Games: ttstat's (TT) and ttver's (TT with every kept
+map rebuilt, i.e. #13871's map) statistics databases are IDENTICAL (G 15 tables, 102,380 rows; L 16 tables, 71,467
+rows), trivially, since no map was kept (`TT.keep` made no check). The planned workstation SLOT (identity against
+#13871, save/load split) and the grade A series were not run (37.5).
+
+**37.5 Result and decision.** The cheaper refresh by "rebuild only after a change" gives **0 %** of #13871's +3.0 % /
++3.6 % back in the late game [L, 37.4]; it could only help in early or quiet games where whole turns pass without a
+road. Not built further (rule of the brief: no gain, ask first; MC-B #44081): no LTO builds, no oldpc grade A, the fork
+branch `perf/speed-traveltime-5594-55` (`41da1c54b` + `db6910b84`) kept LOCAL in the work folder's clone, not pushed.
+What might still pay, not measured [I]: (1) a per-city cache of reaches, recomputing only the cities whose search
+touched a changed plot (exact; but a 36-step mixed-domain reach covers most of a landmass on a Huge map, so most cities
+on the continent of each new road); (2) a cheaper rebuild itself (one search per player instead of per city), not
+exact to `SCityTiebreak`'s order and the step-count semantics without its own proof; (3) every N turns: not
+consistent across a load or a hot-join (the map is not saved; saving it changes the save format, D239). #13871 stays
+out of the pins (30.9 decision (c)). Decision (MC-B, 2026-12-15 11:13 EST, 0136 #44082): STOP as a dated negative
+result, so nobody retries this gate; the MC decides 5594's fate (closed, or a new ticket for option (1)). Where the
+code lives: the fork clone `C:/c5-64bit-work/5594/fork`, local branch `perf/speed-traveltime-5594-55` at `db6910b84`
+(parent `41da1c54b`, #13871), NOT pushed to VoxPopuliTeam/VP64; scripts and the count evidence in `server/evidence/5594/`.
+
+## 38. #13424 (the tactical search skips ranged-attack lists for melee units and copies of move-plot sets) on the VP 5.5.1 x64 pin 1ce8dcba5 (ticket 5614, 2026-12-15)
+
+Upstream VoxPopuliTeam/Vox-Populi #13424 (CIVITAS-John, trusted list D358), "Avoid unnecessary work in tactical movement
+and ranged attack caches": open since 2026-10-11, reworked and renamed 2026-12-15 (16:47 EST, fork watcher); one commit
+`ef1daa3f1284d4a49ae21fec56811251bc03747d` on upstream `1301e9ec5`, CvAStarNode.h +1, CvTacticalAI.cpp +17 -12,
+`git patch-id --stable` `ee2cc4a6`; no measurements stated in the PR. **Still open when taken**: the take is the PR
+head's commit. Evidence and scripts: `server/evidence/5614/` (5598's forms, README there). Work folder
+`C:/c5-64bit-work/5614` (own fork clone, trees, builds, runs; not committed). Not for beta 9 (its cut is 2026-12-15
+18:00 EST): the next pin batch.
+
+**38.1 What it changes [C, the x64 pin 1ce8dcba5 and the PR].** Three places of the tactical search (`CvTacticalAI.cpp`;
+line numbers at the pin):
+- `CvBasePosition::getReachablePlotsForUnit` (7762; called for every unit's move choices, 9986 and the support search
+  12330): the lookup key into `gReachablePlotsLookup` was built as `SPathFinderStartPos key(unit, freedPlots.read())`,
+  which COPIES the position's freed-plot list (`PlotIndexContainer`, a `vector<int>`) into the key; the take builds it with
+  the pin's existing `SPathFinderStartPos::LookupOnly` constructor, which borrows the list (the form the pin already uses
+  at 11207 and 12785). Hash and equality read `GetFreedPlots()` either way: the same entry is found.
+- `CvTacticalPosition::updateMoveAndAttackPlotsForUnit` (11201; per available unit at every lazy move-plot update,
+  `updateMovePlotsIfRequired` 10522) and `CvSupportPosition::updateMovePlotsForUnit` (12778): on a cache miss the pruned
+  move-plot set (`ReachablePlots`: a `vector<SMovePlot>` of 16 B entries and a `vector<pair<int,size_t>>` index) was
+  copy-assigned into the map entry; the take swaps it in (a new `ReachablePlots::swap` in CvAStarNode.h, swapping both
+  vectors). The local set is not read after the store. The map keeps the local vectors' capacity instead of an exact-size
+  copy; the map is cleared at every search start (13289), so the slack lives one search at most.
+- the end of `updateMoveAndAttackPlotsForUnit` (11294-11304): the range-attack list of the unit's start plot
+  (`TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pUnit, pStartPlot, true, true)`, the ring of `max(1, GetRange())`
+  plots checked for an enemy and `canEverRangeStrikeAt`) was looked up and, on a miss, built and stored in
+  `gRangeAttackPlotsLookup` for every unit; the take does this only when `pUnit->IsCanAttackRanged()` (`GetRange() > 0 &&
+  GetBaseRangedCombatStrength() > 0`, CvUnit.cpp 31733). The list's only reader, `getRangeAttackPlotsForUnit` (9918), is
+  called at 10053 behind `pUnit->IsCanAttackRanged()`, so no reader ever saw a melee unit's list [C: every use of
+  `gRangeAttackPlotsLookup` at the pin: 47 (definition), 6243 (P3's TA11 recorder, below), 9922, 11296-11303, 13290 (clear)].
+  VP64's code on the path: TA11's `Scalars` (6229-6245) records the address of the unit's range-attack entry (0 when
+  none) as one of the inputs that must repeat; with the take a melee unit's entry is always absent (0), which TA11
+  compares as consistently as the pin's address. TA11 is not in the product (`tools/x64-dll/build.py` MARKER_DEFINES:
+  "P3's TA11 and TA17 stay off"); the product's `VP64_SPEED_P3` does not touch these lines.
+So every answer the search reads is unchanged: the take is exact by construction, and the games must be identical to
+the pin's (38.6 tests it).
+
+**38.2 Save format (D239) [C].** No saved field: `gReachablePlotsLookup` and `gRangeAttackPlotsLookup` are file-scope
+caches cleared at every search start (13289-13290), never serialized; `ReachablePlots::swap` adds a method, no member.
+Not for 5574.
+
+**38.3 Branch [C, `mkfork.log`, `pick.log`, `privacy.log`].** Own `--shared` clone `C:/c5-64bit-work/5614/fork`
+(`mkfork.sh`, handle identity, D329), the pin from VP64's branch x64-0.1b10a-pins at `1ce8dcba5` (5603's beta 10 pin
+batch 1, pushed 2026-12-15 14:17 EST, MC-B's line). `git cherry-pick` without `-x` of `ef1daa3f1` onto `1ce8dcba5`: author
+John Chen and the author date kept, committer the handle, no cherry-pick line (D95); clean; patch id `ee2cc4a6` =
+upstream's; changed lines byte for byte upstream's. The pick moves 24 `#line` lines of the VP64 package blocks after it
+(-1 line at 7765, +5 at 11289, +1 at 12834), so the branch carries a numbers-only commit (`line_check_0986.py --fix`; 32 `#line`
+lines, the check passes at the pin and at the head; CvAStarNode.h has none). No 5.4.8 branch (a speed change, not a
+crash or a per-turn desync: D398-D405); no i0 branch (none asked).
+
+| Branch (new, VP64) | Base | Commits | Head |
+|---|---|---|---|
+| `take/upstream-13424-x64-551` | x64 pin `1ce8dcba5` (x64-0.1b10a-pins) | #13424 `ae0ba2eb6` (patch id `ee2cc4a6` = upstream's) + `#line` commit | `4857c9c0e21d961bdb9deca8a168d086f5c976a2` (pushed to VP64 as a new branch 2026-12-15 17:40 EST after the fast build and `privacy.sh`, `push.log`) |
+
+**38.4 Plan, cut short by the count (MC-B's lines on 0136, #44200/#44201).** Count first on the workstation (one headless
+server, below normal, copies of the two reference saves; one place on the desk), and STOP before any timing if the count
+shows no gain worth an oldpc grade A series (5594's rule, section 37). The count showed none (38.5), so the oldpc series,
+the release-pgo link, the x64 debug run and D24 were NOT run (38.7 lists what they would take).
+
+**38.5 The count [L, workstation, 2026-12-15 17:31-17:35 EST, desk 0136 GAP START #44203 / END #44205 (place 40 of the
+MC's order #44201), headless `run_server.py --load`, VP 5.5.1 data, server.exe `ee255619` (a copy of 5603's `in/bin`),
+untimed; evidence `server/evidence/5614/count-ws/`, table by `count_table_5614.py`].** Two counting DLLs, fast (no LTO,
+no PGO), `-DVP64_SPEED_P3_COUNT`, one core, below normal (`builds.txt`): cbase = the pin 1ce8dcba5 + `count_patch_5614.py`
+(`da480a5c...`, 343 s), c24 = the take head + the same 80 added lines (`be38da47...`, 342 s). The patch adds plain
+counters and `__rdtsc` sums at the three places of 38.1 (KEY: key + find in `getReachablePlotsForUnit`; RA: the whole
+range-attack block; ST: the two store statements) and an empty rdtsc pair per KEY call (34 cycles, subtracted per timed
+section), and writes the cumulative values at every tactical search's end (rows `C5614K/R/C/E` of VP64SpeedDiffs.csv).
+Shares are of the TSC span from the first to the last search end of the run, the emission removed (G 142.0 G cycles over
+turns 350-357, L 107.4 G over 200-209); a fast counting build on the shared workstation: the SIZE of the work, not a timing
+result (COMMON rule 23). Windows: G = a copy of HUGE_0350 (`87fbdfec...`, = oldpc's `VP55-HUGE_0350-B`) 350 -> 358, L = a
+copy of `HI-0771-LC21B55-T200` (`3a660ea8...`) 200 -> 210. All four runs exit 0 (37-50 s), 0 Lua errors, `CvAssert.log`
+only the pin's two stock asserts (CvGame.cpp 6135 and 6229 at this pin, the diplomacy responses of 34.9).
+
+| Per run (G / L) | pin (cbase) | take (c24) |
+|---|---|---|
+| tactical searches | 1,121 / 1,976 | the same |
+| `getReachablePlotsForUnit` calls (KEY) / with a non-empty freed-plot list (the pin copies it) | 429,400 / 455,451; 21,148 (4.9 %) / 42,869 (9.4 %) | the same counts (the take borrows the list) |
+| KEY cycles, net | 0.023 G (0.016 %) / 0.029 G (0.027 %) | 0.019 G / 0.021 G |
+| range-attack blocks (RA) / of them melee | 50,776 / 78,329; 20,390 (40 %) / 28,136 (36 %) | the same |
+| range-attack lists built (misses) / for melee units | 7,137 / 10,602; **2,386 / 4,680** (33 % / 44 %), every melee list EMPTY | 4,751 / 5,922; **0 / 0** |
+| RA cycles, net (of it melee blocks) | 0.019 G (0.005 G) / 0.027 G (0.008 G) | 0.016 G (0.002 G) / 0.021 G (0.003 G) |
+| move-plot sets stored (ST: tactical + support) / plots each | 8,107 / 13,031; 26.7 / 14.1 | the same |
+| ST cycles, net (pin: copy, take: swap) | 0.011 G (0.008 %) / 0.016 G (0.015 %) | 0.004 G / 0.007 G |
+| the three places together | **0.053 G (0.037 %) / 0.072 G (0.067 %)** | 0.039 G / 0.049 G |
+| **saved by the take (paired)** | | **0.014 G (0.010 %) / 0.023 G (0.022 %)** |
+
+**#13424 acts as described**: no ranged-attack list is built for a melee unit any more (2,386 and 4,680 builds per window
+gone, a third to a half of all builds), the stores swap instead of copying (ST cycles -64 % / -56 %), and the keys no longer
+copy a freed-plot list (KEY -17 % / -28 %). Every melee list the pin built was empty (0 of 2,386 and 0 of 4,680), as
+`canEverRangeStrikeAt` requires a ranged unit. **But the work it removes is tiny**: all three places together cost 0.04 % /
+0.07 % of the run on the pin, and the take saves 0.010 % / 0.022 %, about 0.5 ms and 0.7 ms per AI turn on the workstation
+[I: the TSC span over the same turns' summed `turn-times.tsv` (G 45.1 s, L 34.0 s), about 3.2 G cycles per second; these fast counting builds take 5.0-6.4 s (G) and 3.0-3.7 s (L) per turn]. The smallest differences oldpc's
+grade A series resolved on the same windows are 0.020 s (G) and 0.006-0.014 s (L) per turn (34.8): the gain is 30-40 times
+(G) and 10-20 times (L) below what a timing series could see. The span difference between the arms' runs (G 142.0 G
+against 138.9 G cycles, L 107.4 G against 107.1 G) is the workstation's run-to-run spread (one run each, beside a
+one-core build), not the take.
+
+**38.6 Identity [L, the same runs].** The take plays the same game: every count of the pair is equal (searches, KEY calls,
+RA blocks, stores, plots stored; `count_table_5614.py` "counts paired: YES"), `final-summary.txt` is identical on both
+windows (G `0f5b879d`, L `9e894db0`), and `end.body.bin` after the version string is identical (G `107aacc2`, 36,721,860 B;
+L `8576bc63`, 28,785,158 B). On G both also equal 5603's head run of the pin 1ce8dcba5 (fast `--shorten` DLL `62d5801e`,
+final-summary `0f5b879d`, body `107aacc2`; `C:/c5-64bit-work/5603/runs/head`), so the counters change nothing either.
+This is the identity of 38.1's "exact by construction" on two late windows (18 turns, about 3,100 tactical searches);
+D24 (tiny and standard) was not run (38.7).
+
+**38.7 Recommendation for 5614 (the MC decides, D44, D358).** Exact (the same game on both windows, by construction and
+by the runs), save format unchanged, no new assert in the four counting runs, and it acts as upstream says; but its gain is
+0.01-0.02 % of a turn, far below anything measurable (no timing series was run, by MC-B's rule). D358 takes a trusted
+author's change "once confirmed beneficial": this one is harmless but not measurably beneficial. **Recommendation: do
+not take it on its own; let it come with upstream** (once merged there, it arrives with the next upstream sync of the pins
+at no cost, and the branch shows it applies cleanly). If the MC prefers to take it now (for parity with upstream's
+tactical code, should a later PR of the same author build on it [I]), the take branch is ready, and the remaining acceptance items are, in order: the release-pgo link of the take
+with the pin's profile `vp64-1ce8dcba5` (`9e623886...`; one LTO place, about 5 min; the pin's own release-pgo DLL is
+5603's `6cf1a5de...`, reproducible), an x64 debug build and a 10-turn debug run on a HUGE_0350 copy (about 4 + 4 min, a
+SLOT), and D24 tiny + standard of the take's release-pgo DLL against the i0 pin's x86 DLL (`run_d10 --games tiny,standard
+--jobs 1`, about 16 min, a SLOT; 5603's D24 of the pin with that x86 DLL `0900261c` passed): a PASS shows the take's x64
+games equal to the pin's on both maps. No oldpc series is needed for a take that is not claimed as a speedup (no
+`research/08-performance` row). Not for 5.4.8 (no crash, no desync). The fast `--shorten` build of the take: 38.8.
+
+**38.8 Builds [L, workstation, 2026-12-15 17:18-17:39 EST, one at a time on one core (`JOBS=1`,
+`CMAKE_BUILD_PARALLEL_LEVEL=1`), below normal (`bn.sh`), through quietlock run, no desk place (MC-B #44200); `build.sh`,
+`builds.txt`].** All exit 0, 0 errors, 0 unresolved: cbase (the pin's counting build, 343 s, `da480a5c...`), c24 (the
+take's counting build, 342 s, `be38da47...`), fast24 (the take head `4857c9c0e`, `build.py --unlocked --config fast
+--shorten`, 5.5 stubs, 338 s, `11ad0fba...`; narrowing gate 796 sites, baseline 809, **0 new**). Not built (38.7): the
+release-pgo and the x64 debug builds. Not verified: D24 tiny and standard, a debug run, other saves and phases of the
+game (an early game with few melee units in tactical searches would save less), the i0 (32-bit) build.

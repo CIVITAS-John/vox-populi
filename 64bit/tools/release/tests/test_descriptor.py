@@ -351,6 +351,7 @@ class Fields(unittest.TestCase):
         def i3(options='absent'):
             d = copy.deepcopy(GOOD)
             d.pop('options', None)   # ticket 0837: GOOD (Release-5.4.8.json) carries the shipped set
+            d.pop('option_offers', None)   # ticket 5381: and its offers (D392)
             d['shell_config'] = 'i3'
             if options != 'absent':
                 d['options'] = options
@@ -365,6 +366,7 @@ class Fields(unittest.TestCase):
         for shell in (None, 'thin', 'i2'):                                  # options only with i3
             d = copy.deepcopy(GOOD)
             d.pop('options', None)   # ticket 0837
+            d.pop('option_offers', None)   # ticket 5381
             if shell:
                 d['shell_config'] = shell
             else:
@@ -394,6 +396,7 @@ class Fields(unittest.TestCase):
         d = copy.deepcopy(GOOD)
         d['shell_config'] = 'i3'
         d['options'] = {'Extras': {'AirAnimationMaxSeconds': 0}}
+        d.pop('option_offers', None)                                        # ticket 5381: GOOD carries D392's offer
         self.assertIsNone(self.load(d).option_offers)                       # absent: None
         d['option_offers'] = {'Extras': {'AirAnimationMaxSeconds': 3}}
         self.assertEqual(self.load(d).option_offers, {'Extras': {'AirAnimationMaxSeconds': 3}})
@@ -409,6 +412,7 @@ class Fields(unittest.TestCase):
         for shell in ('thin', 'i2'):
             d2 = copy.deepcopy(GOOD)
             d2.pop('options', None)
+            d2.pop('option_offers', None)
             d2['shell_config'] = shell
             d2['option_offers'] = {'Extras': {'AirAnimationMaxSeconds': 3}}
             with self.subTest(shell=shell):

@@ -238,6 +238,230 @@ bool CaseFightAdvanceDest()
 	return true;
 }
 
+// Ticket 5098 (research unit-combat-server.md 18.67, gap (1)): a melee ship's advance comes as a teleport (kind 13) that
+// the fights' hold keeps behind its combat; ship_stock_melee walks the ship into the combat's plot inside the fight and
+// asks its run stop (1000, the 1440 clip) in the fight's last step. Before 5098 the hold gave the teleport back in that
+// same frame and the controller's Place (create: every figure back to its default state) wiped the stop clip in the frame
+// it began: stock plays it at End +0.08 at the dead ship's plot. Here the Place waits until the attacker's run stop
+// (1440) was seen playing and then not. The playing query stands in for the controller (unit (0, 1001), figure 0).
+bool CaseFightAdvanceAfterRunStop()
+{
+	FightRig r;
+	bool stopPlays = false;
+	int asked = 0;
+	r.af.setPlayingQuery([&](int32_t owner, int32_t id, uint16_t fig, int32_t code) {
+		if(owner == 0 && id == 1001 && fig == 0 && code == 1440)
+		{
+			asked++;
+			return stopPlays;
+		}
+		return false;
+	});
+	r.start();
+	r.port.units = {Rec(0, 1001, 7, 24, 1, cu::kFlagVisible, 20, 100, 9), Rec(0, 1003, 7, 30, 2, cu::kFlagVisible, 0, 100, 3)};
+	SrvFeed::Batch b = BatchOf({});
+	AddCombat(b, 4, 0, 1001, 1, 2001, kFightFlags, 777, 20, 100);
+	b.combats.back().plot = 24;   // the combat's plot: the defender's
+	b.events.push_back(Ev(5, SrvFeed::kUnitSetDamage, 1, 2001, 100, 0));
+	b.events.push_back(Ev(6, SrvFeed::kUnitDestroyedInCombat, 1, 2001));
+	b.events.push_back(Ev(7, SrvFeed::kUnitDestroyed, 1, 2001));
+	b.events.push_back(Ev(8, SrvFeed::kUnitSetDamage, 0, 1001, 20, 0));
+	b.events.push_back(Ev(9, SrvFeed::kUnitTeleported, 0, 1001, 24));   // the ship's advance onto the dead ship's plot
+	r.core.onBatch(b, r.t);
+	r.frame();   // 42: the combat is added; the advance is held with its units' ops
+	EXPECT(r.af.hold().held(0, 1001) && r.af.heldMoveDest(0, 1001, 4) == 24);
+	r.frame();   // 43: the fight starts
+	r.frame();   // 44
+	r.frame();   // 45: the fight ends (its last step asks the run stop); every op but the advance comes back now
+	EXPECT(Kinds(r.f) == "damage:2001,destroyed:2001,remove:2001,damage:1001");   // main: "...,damage:1001,place:1001"
+	EXPECT(r.af.lastFightEnds().size() == 1 && r.af.lastFightEnds()[0].released == 5);
+	r.frame();   // the stop is not drawn yet (its request is applied after this close): within the grace, the advance waits
+	EXPECT(Kinds(r.f).empty());
+	stopPlays = true;
+	for(int k = 0; k < 12; ++k)   // the run stop plays (0.4 s; stock's ship stops last 0.3-0.6 s)
+	{
+		r.frame();
+		EXPECT(Kinds(r.f).empty());
+	}
+	stopPlays = false;
+	r.frame();   // the run stop has ended: the advance's Place now, on the combat's plot
+	EXPECT(Kinds(r.f) == "place:1001");
+	EXPECT(r.f.events.size() == 1 && r.f.events[0].a == 4 && r.f.events[0].b == 2);
+	EXPECT(asked > 0);
+	r.frame();
+	EXPECT(Kinds(r.f).empty());
+	return true;
+}
+
+// Ticket 5098: the rules around fight_advance_after_run_stop (AnimFeed::setAdvanceAfterRunStop). The kill of
+// CaseFightAdvanceAfterRunStop with an advance of the given kind (13 a teleport, 30 a rebase, 12 a move) to plot `to`,
+// optionally a later op of the attacker (seq 10, a damage the fights' hold keeps too); the rig ends the fight at frame 45.
+struct RunStopRig : FightRig
+{
+	bool stopPlays = false;
+	RunStopRig()
+	{
+		af.setPlayingQuery([this](int32_t owner, int32_t id, uint16_t fig, int32_t code) {
+			return owner == 0 && id == 1001 && fig == 0 && code == AnimFeed::kRunStopCode && stopPlays;
+		});
+	}
+	std::string endKinds;   // the kinds of the fight's end frame (45)
+	void kill(uint16_t advKind, int to, bool laterOp, bool refuse = false)
+	{
+		start();
+		port.units = {Rec(0, 1001, 7, to, 1, cu::kFlagVisible, 20, 100, 9), Rec(0, 1003, 7, 30, 2, cu::kFlagVisible, 0, 100, 3)};
+		SrvFeed::Batch b = BatchOf({});
+		AddCombat(b, 4, 0, 1001, 1, 2001, kFightFlags, 777, 20, 100);
+		b.combats.back().plot = 24;
+		b.events.push_back(Ev(5, SrvFeed::kUnitSetDamage, 1, 2001, 100, 0));
+		b.events.push_back(Ev(6, SrvFeed::kUnitDestroyedInCombat, 1, 2001));
+		b.events.push_back(Ev(7, SrvFeed::kUnitDestroyed, 1, 2001));
+		b.events.push_back(Ev(8, SrvFeed::kUnitSetDamage, 0, 1001, 20, 0));
+		if(advKind == SrvFeed::kUnitMoved)
+			AddMove(b, 9, 0, 1001, {to});
+		else if(advKind == SrvFeed::kUnitRebased)
+			b.events.push_back(Ev(9, SrvFeed::kUnitRebased, 0, 1001, 23, to));
+		else
+			b.events.push_back(Ev(9, SrvFeed::kUnitTeleported, 0, 1001, to));
+		if(laterOp)
+			b.events.push_back(Ev(10, SrvFeed::kUnitSetDamage, 0, 1001, 25, 0));
+		if(refuse)
+			fp.refuse.insert(4);
+		core.onBatch(b, t);
+		frame();   // 42
+		if(refuse)
+		{
+			endKinds = Kinds(f);
+			return;   // refused: the fight ends where it would start (frame 43)
+		}
+		frame();   // 43
+		frame();   // 44
+		frame();   // 45: the end
+		endKinds = Kinds(f);
+	}
+	// frames until one is not empty (at most n): its index (1-based) and kinds in k; -1 when none
+	int until(int n, std::string& k)
+	{
+		for(int i = 1; i <= n; ++i)
+		{
+			frame();
+			k = Kinds(f);
+			if(!k.empty())
+				return i;
+		}
+		k.clear();
+		return -1;
+	}
+};
+
+bool CaseFightAdvanceAfterRunStopRules()
+{
+	const std::string before = "damage:2001,destroyed:2001,remove:2001,damage:1001";
+	std::string k;
+	{
+		RunStopRig r;   // off: the rule before 5098 (the Place in the end frame, the stop wiped)
+		r.af.setAdvanceAfterRunStop(false);
+		EXPECT(!r.af.advanceAfterRunStop());
+		r.kill(SrvFeed::kUnitTeleported, 24, true);
+		EXPECT(r.endKinds == before + ",place:1001,damage:1001" && r.af.advancesWaiting() == 0 && r.af.counters().advanceWaits == 0);
+	}
+	{
+		RunStopRig r;   // the default is on; a rebase into the combat's plot waits too; a later op of the unit waits behind it
+		EXPECT(r.af.advanceAfterRunStop());
+		r.kill(SrvFeed::kUnitRebased, 24, true);
+		EXPECT(r.endKinds == before && r.af.advancesWaiting() == 1 && r.af.counters().advanceWaits == 1 &&
+		       r.af.counters().advanceHeldOps == 1);
+		r.stopPlays = true;
+		EXPECT(r.until(5, k) == -1);
+		r.stopPlays = false;
+		EXPECT(r.until(1, k) == 1 && k == "place:1001,damage:1001");
+		EXPECT(r.af.advancesWaiting() == 0 && r.af.counters().advanceAfterStop == 1);
+	}
+	{
+		RunStopRig r;   // no run stop seen (no stop asked, or no controller): the Place after the grace (0.5 s, 15 frames)
+		r.kill(SrvFeed::kUnitTeleported, 24, false);
+		EXPECT(r.endKinds == before);
+		const int at = r.until(30, k);
+		EXPECT(at >= 14 && at <= 16 && k == "place:1001" && r.af.counters().advanceNoStop == 1);
+	}
+	{
+		RunStopRig r;   // a stop that never ends: the Place at the bound (2 s, 60 frames), LOUD once
+		r.kill(SrvFeed::kUnitTeleported, 24, false);
+		r.stopPlays = true;
+		const int at = r.until(90, k);
+		EXPECT(at >= 59 && at <= 61 && k == "place:1001" && r.af.counters().advanceBound == 1);
+		bool loud = false;
+		for(const std::string& l : r.af.lastLoud())
+			loud = loud || l.find("ticket 5098: the run stop of unit (0, 1001)") != std::string::npos;
+		EXPECT(loud);
+	}
+	{
+		RunStopRig r;   // a teleport to another plot than the combat's, and a move (kind 12): not the walked advance
+		r.kill(SrvFeed::kUnitTeleported, 31, false);
+		EXPECT(r.endKinds == before + ",place:1001" && r.af.counters().advanceWaits == 0);
+		RunStopRig m;
+		m.kill(SrvFeed::kUnitMoved, 24, false);
+		EXPECT(m.endKinds == before + ",move:1001,arrive:1001" && m.af.counters().advanceWaits == 0);
+	}
+	{
+		RunStopRig r;   // a refused fight (the core walked nothing): the ops come back at once, nothing waits
+		r.kill(SrvFeed::kUnitTeleported, 24, false, true);
+		r.frame();   // 43: refused at its start
+		EXPECT(Kinds(r.f).find("place:1001") != std::string::npos && r.af.counters().advanceWaits == 0);
+	}
+	{
+		RunStopRig r;   // a load while the advance waits: the waiting ops first, then the load's removals
+		r.kill(SrvFeed::kUnitTeleported, 24, false);
+		EXPECT(r.af.advancesWaiting() == 1);
+		r.core.onBatch(BatchOf({Ev(20, SrvFeed::kLoadBegin, 1, 0)}), r.t);
+		r.frame();
+		const std::string ks = Kinds(r.f);
+		const size_t place = ks.find("place:1001"), gone = ks.find("remove:1001");
+		EXPECT(gone != std::string::npos && (place == std::string::npos || place < gone));   // never a Place after the removal
+		EXPECT(r.af.advancesWaiting() == 0 && r.af.counters().advanceByEvent == 1);
+	}
+	return true;
+}
+
+// Ticket 5098 (lead-0042 #40342): a LAND melee advance through the same give-back. The rig's units are UNIT_WARRIORs (the
+// feed's rule looks at the op's kind and plot, never at the domain). A land winner's advance is the DLL's kind 12 (an EXE
+// walk, 5066 (b)): it never waits. Should it come as a kind 13 (Quick Movement shows steps so, 21.5) and no run stop be
+// asked (ship_stock_melee walks ships only), the Place waits the grace (0.5 s) and comes then; meanwhile the drawn unit
+// stands on the table's plot (the combat's: 24 = (4, 2)) from the fight's end on, so the wait shows no jump.
+bool CaseFightAdvanceAfterRunStopLand()
+{
+	const std::string before = "damage:2001,destroyed:2001,remove:2001,damage:1001";
+	std::string k;
+	{
+		RunStopRig r;   // the land advance as it comes: a kind 12, given back at the end as before 5098
+		r.kill(SrvFeed::kUnitMoved, 24, false);
+		EXPECT(r.endKinds == before + ",move:1001,arrive:1001");
+		EXPECT(r.af.advancesWaiting() == 0 && r.af.counters().advanceWaits == 0);
+	}
+	{
+		RunStopRig r;   // a land teleport into the combat's plot: no 1440 asked, the grace gives it back
+		r.kill(SrvFeed::kUnitTeleported, 24, false);
+		EXPECT(r.endKinds == before && r.af.advancesWaiting() == 1);
+		const cu::UnitInput* a = r.listed(0, 1001);
+		EXPECT(a && a->plot_x == 4 && a->plot_y == 2);   // the end frame: already on the table's plot
+		int at = -1;
+		for(int i = 1; i <= 30 && at < 0; ++i)
+		{
+			r.frame();
+			a = r.listed(0, 1001);
+			EXPECT(a && a->plot_x == 4 && a->plot_y == 2);   // every frame of the wait and after: the same plot, no jump
+			if(!Kinds(r.f).empty())
+			{
+				at = i;
+				k = Kinds(r.f);
+			}
+		}
+		EXPECT(at >= 14 && at <= 16 && k == "place:1001");
+		EXPECT(r.af.counters().advanceWaits == 1 && r.af.counters().advanceNoStop == 1 && r.af.counters().advanceAfterStop == 0);
+	}
+	return true;
+}
+
 // Ticket 4988 ([Extras] AirAnimationMaxSeconds): the feed's air cap reaches the clock it has and every clock it makes; an
 // air fight that would not end by itself ends at the cap's real seconds (frames of 1/30 s) with FightEnd::Limit, its held
 // ops given back as at any end; cap 0 and a fight without an air figure run on.

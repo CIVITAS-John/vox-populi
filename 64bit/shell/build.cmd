@@ -10,9 +10,8 @@ rem   bin\shell_composite.dll (x86)  composite DLL loaded into the EXE (or into 
 rem   bin\test_host.exe       (x86)  stand-in for CivilizationV_DX11.exe
 rem   bin\fakehook\RTSSHooks.dll (x86) ticket 0877: stand-in for another graphics hooker (test program only)
 rem   bin\shell_composite.ini        default config (copied once, never overwritten)
-rem Output folder (rule 15, decision D37): %C5_SHELL_BUILD%, required since 2026-11-11 (see below); formerly else D:\c5-64bit-work\3000\shell-build when
-rem D:\c5-64bit-work exists, else shell\build (git-ignored). Nothing built is committed. Since D133 (2026-11-14) build
-rem trees go on C:, e.g. C:\c5-64bit-work\<epic>\<you>\shell-build, never on D: (ticket 0193).
+rem Output folder: %C5_SHELL_BUILD%, required since 2026-11-11 (see below), on C: (rule 15, decision D133), e.g.
+rem C:\c5-64bit-work\<ticket>\shell-build, never on D:. Nothing built is committed.
 rem Needs VS 2022 (MSVC v143, VSDIR overridable) and Windows SDK 10.0.26100.0 (fxc, SDKVER overridable). No downloads.
 rem
 rem shell\build.cmd asan (issue 3013): the same three programs and MinHook with MSVC /fsanitize=address, a TEST VARIANT
@@ -28,7 +27,10 @@ rem DLL and test_host.exe stay /MT. c5render is built first by render\build.py i
 rem applies: exit 3 while another team holds the quiet-machine lock). The asan variant links the same non-instrumented
 rem c5render and turns off the STL's container annotations on the server side (_DISABLE_*_ANNOTATION), which would
 rem otherwise refuse to link instrumented and non-instrumented objects together.
-rem Several checkouts building at once: set C5_SHELL_BUILD per checkout (the default folder is shared).
+rem Several checkouts building at once: set C5_SHELL_BUILD per checkout (there is no default folder).
+rem -h or --help prints the usage and builds nothing (ticket 5413).
+if /i "%~1"=="-h" goto :usage
+if /i "%~1"=="--help" goto :usage
 setlocal
 rem bug 0108: vcvarsall otherwise starts a background PowerShell for its telemetry
 set VSCMD_SKIP_SENDTELEMETRY=1
@@ -102,6 +104,15 @@ exit /b 0
 :fail
 echo BUILD FAILED
 exit /b 1
+
+:usage
+echo usage: set "C5_SHELL_BUILD=C:\c5-64bit-work\<ticket>\shell-build" ^& shell\build.cmd [asan]
+echo   Builds shell_composite.dll, shell_server.exe, test_host.exe and the shell test programs into %%C5_SHELL_BUILD%%\bin.
+echo   C5_SHELL_BUILD  this checkout's own output folder; required, no default
+echo   asan            the MSVC /fsanitize=address test variant (give it its own folder; never loaded into the game)
+echo   VSDIR, SDKVER   another Visual Studio 2022 folder or Windows SDK version
+echo   Exit: 0 built (last line BUILD OK), 1 failed, 2 usage, 3 refused by the launch gate. Details: the header of this file.
+exit /b 0
 
 :fxc
 "%FXC%" /nologo /O3 /T %1 /E %2 /Fh "%GEN%\%2.h" /Vn g_%2 "%ROOT%common\shaders.hlsl" >nul || exit /b 1

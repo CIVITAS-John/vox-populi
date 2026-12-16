@@ -49,7 +49,9 @@ struct FogAttackNumbers
 //      dispatches its queue after the DLL's Update: the fight's hold has already frozen the view by then)
 // keep (ticket 5138): MotionRig::fightKeepsFogged, UnitsOptions::fightKeepsFogged (the product's default on); false: the
 // fog filter as before 5138
-bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true)
+// holdEnd (ticket 5137): UnitsCore::setFightEndsTeleportHold (the product's default on); false: main's rule (the combat leaves
+// the teleport hold at the stale EXE root)
+bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true, bool holdEnd = true)
 {
 	n.name = name;
 	MotionRig r;
@@ -62,6 +64,7 @@ bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true)
 		printf("fogattack: open: %s\n", r.why.c_str());
 		return false;
 	}
+	r.core.setFightEndsTeleportHold(holdEnd);
 	r.af.setFightAfterWalk(true);   // the product's default (render_units_fight_after_walk 1)
 	r.runner.setUnplacedFromTable(true);   // the product's default (render_units_unplaced_from_table 1, 5079)
 	r.fog.assign(80, 0);
@@ -193,6 +196,9 @@ bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true)
 	printf("fogattack %-22s fight (5138, keep %d): drawn %d of %d frames, fog kept %d frames (%d after the end), farthest drawn "
 	       "%.1f from S\n",
 	       name, keep ? 1 : 0, n.fightDrawn, n.fightFrames, n.keptFrames, n.afterKept, n.fightMaxS);
+	printf("fogattack %-22s holds (5137, hold end %d): teleport holds begun %llu, ended by a combat %llu, by a position %llu\n", name,
+	       holdEnd ? 1 : 0, (unsigned long long)r.core.posCounters().teleHolds, (unsigned long long)r.core.posCounters().teleByFight,
+	       (unsigned long long)r.core.posCounters().teleByPos);
 	if(trace)
 		for(const std::string& l : g_log)
 			if(l.find("positions:") != std::string::npos || l.find("F9") != std::string::npos)
@@ -202,7 +208,9 @@ bool FogAttack(int exe, const char* name, FogAttackNumbers& n, bool keep = true)
 
 // Ticket 5138: the attacker drawn in every frame its fight runs (from the frame after the drain's to the end), the fog
 // filter's keep in no frame after the end. nopos and walk_from_s need the keep (their scene plot is the fogged held plot S;
-// fogged: kept every fight frame); the other arms never need it (kept 0: the filter as before 5138).
+// fogged: kept every fight frame); the other arms never need it (kept 0: the filter as before 5138). Ticket 5137: seen_nopos
+// and root_s need it too (the combat ends the teleport hold, so their scene plot is the advance's walk-start M, fogged, not
+// the record's seen plot W beside a held root; their numbers are those of main for seen_nopos).
 bool FogAttackDrawnInFight(const FogAttackNumbers& n, bool needsKeep)
 {
 	EXPECT(n.started && n.ended);
@@ -230,13 +238,152 @@ bool FogAttackCase5138(int exe, const char* name, bool needsKeep)
 	EXPECT(n.afterMaxW < 80.0f && n.afterMinS > 100.0f && n.snap < 16.0f);
 	return true;
 }
-// 5129's rows with 5138's measure (root_s and root_s_late, exe 2 and 6, are ticket 5137's rows: they fight from S until its
-// fix; FogAttackCase5138(2 or 6, name, false) is their check then: they never need the keep)
+// 5129's rows with 5138's measure (root_s and root_s_late, exe 2 and 6, are ticket 5137's rows below: they fight from S
+// until its fix)
 bool CaseFogAttackNoPos() { return FogAttackCase5138(0, "fogattack_nopos", true); }
 bool CaseFogAttackTelePos() { return FogAttackCase5138(1, "fogattack_telepos", false); }
 bool CaseFogAttackWalkFromS() { return FogAttackCase5138(3, "fogattack_walk_from_s", true); }
 bool CaseFogAttackSeenTelePos() { return FogAttackCase5138(4, "fogattack_seen_telepos", false); }
-bool CaseFogAttackSeenNoPos() { return FogAttackCase5138(5, "fogattack_seen_nopos", false); }
+// seen_nopos (the AiSkipVisualDrain shape of a seen unit, its teleport shown only after the end): on main it was listed by its
+// seen record plot W with the held root on S (5138: kept 0); since 5137 the fog filter's keep draws it from M in every fight
+// frame, with main's numbers (start 0.2 from M, after the end 62.7 / 129.3, drawn 174 of 174; ff-cases.txt)
+bool CaseFogAttackSeenNoPos() { return FogAttackCase5138(5, "fogattack_seen_nopos", true); }
+// Ticket 5137 (W315, 2026-12-10, fork #36): the report's shape, an EXE root left on the fogged S. Stock fights from M (the
+// EXE dispatches the teleports before the combat in its queue [I]); main fights from the held root S (5129: start 126.7
+// from M). root_s: no EXE position for the teleports before the end, so after 5137's fix (the hold ends at M with no root)
+// its scene plot is the advance's walk-start M, fogged: the keep draws it (needsKeep true, as nopos); root_s_late: the
+// EXE's position at M the frame after the drain makes it listed by its seen record plot W (no keep).
+bool CaseFogAttackRootS() { return FogAttackCase5138(2, "fogattack_root_s", true); }
+bool CaseFogAttackRootSLate() { return FogAttackCase5138(6, "fogattack_root_s_late", false); }
+// Ticket 5137's off arm (UnitsCore::setFightEndsTeleportHold(false) = main): both rows fight from S with main's numbers of the
+// failing-first run (server/evidence/0042/5137/ff-cases.txt, 2026-12-10 15:51, main 5715aa33e's code): the fight starts on S
+// (126.7 from M) and is not kept; after the end root_s 62.7 from W / 129.3 to S, root_s_late 189.1 / 3.4 (back on S)
+bool CaseFogAttackRootSOff()
+{
+	FogAttackNumbers a, b;
+	if(!FogAttack(2, "fogattack_root_s_off", a, true, false) || !FogAttack(6, "fogattack_root_s_late_off", b, true, false))
+		return false;
+	for(const FogAttackNumbers* n : {&a, &b})
+		EXPECT(n->started && n->ended && std::fabs(n->startM - 126.7f) < 0.1f && n->keptFrames == 0);
+	EXPECT(std::fabs(a.afterMaxW - 62.7f) < 0.1f && std::fabs(a.afterMinS - 129.3f) < 0.1f);
+	EXPECT(std::fabs(b.afterMaxW - 189.1f) < 0.1f && std::fabs(b.afterMinS - 3.4f) < 0.1f);
+	return true;
+}
+
+// Ticket 5137, the core alone (no controller, no fog): an EXE root on S = 21, two teleports S -> 22 -> M = 23 (held at the
+// root), a combat naming the unit, the advance M -> W = 24 (kind 12) in one drain; arm `late`: the kind 12 comes before the
+// combat (a walk opened while held). On: the hold ends at the combat (teleByFight 1), the unit has no root and is listed at
+// M (3, 2), the walk's start; off (main): listed at its stale root (100, 200).
+bool CaseTeleportFightWalkFrom()
+{
+	for(int arm = 0; arm < 4; ++arm)
+	{
+		const bool on = arm < 2, walkFirst = (arm & 1) != 0;
+		FakePort port;
+		port.units = {Rec(0, 1001, 7, 21, 4, cu::kFlagVisible, 0, 100, 1), Rec(1, 2001, 7, 24, 4, cu::kFlagVisible, 0, 100, 2)};
+		port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
+		UnitsCore core(port, Log);
+		core.setDatabase(TestLookups(), nullptr);
+		core.setPositionsExe(true);
+		core.setFightEndsTeleportHold(on);
+		core.onBatch(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7), Ev(2, SrvFeed::kUnitCreated, 1, 2001, 7)}), 0);
+		BuiltFrame bf;
+		core.build(nullptr, nullptr, 0, bf, 10);
+		core.onBatch(BatchOf({Mark(3, 300, 1), Pos(4, 0, 1001, 100, 200, 2)}), 10);
+		core.build(nullptr, nullptr, 10, bf, 11);
+		const cu::UnitInput* u = UnitOf(bf, 1001);
+		EXPECT(u && u->has_root && u->root_x == 100);
+		port.units = {Rec(0, 1001, 7, 24, 4, cu::kFlagVisible, 10, 100, 9)};   // 2001 gone, 1001 on W
+		SrvFeed::Batch b = BatchOf({Ev(5, SrvFeed::kUnitTeleported, 0, 1001, 22), Ev(6, SrvFeed::kUnitTeleported, 0, 1001, 23)});
+		if(walkFirst)
+			AddMove(b, 7, 0, 1001, {23, 24});
+		AddCombat(b, 8, 0, 1001, 1, 2001, kFightFlags, 4251, 10, 100);
+		b.events.push_back(Ev(9, SrvFeed::kUnitDestroyed, 1, 2001));
+		if(!walkFirst)
+			AddMove(b, 10, 0, 1001, {23, 24});
+		core.onBatch(b, 20);
+		core.build(nullptr, nullptr, 20, bf, 12);
+		u = UnitOf(bf, 1001);
+		const PosCounters& p = core.posCounters();
+		printf("teleport_fight_walk_from (on %d, walk first %d): root %d (%.0f, %.0f) plot (%d, %d) walking %d; holds %llu, ended by a "
+		       "combat %llu\n",
+		       on ? 1 : 0, walkFirst ? 1 : 0, u && u->has_root ? 1 : 0, u ? u->root_x : -1.0f, u ? u->root_y : -1.0f, u ? u->plot_x : -1,
+		       u ? u->plot_y : -1, core.walking(0, 1001) ? 1 : 0, (unsigned long long)p.teleHolds, (unsigned long long)p.teleByFight);
+		EXPECT(u && core.walking(0, 1001) && p.teleHolds == 1);
+		if(on)
+			EXPECT(!u->has_root && u->plot_x == 3 && u->plot_y == 2 && p.teleByFight == 1);
+		else
+			EXPECT(u->has_root && u->root_x == 100 && u->root_y == 200 && p.teleByFight == 0);
+		// the EXE's walk: its first position M -> W, then its arrival on W (24 = (4, 2)): the unit at W, no hold left
+		core.onBatch(BatchOf({Mark(11, 301, 1), Pos(12, 0, 1001, 230, 200, 2)}), 30);
+		core.onBatch(BatchOf({Mark(13, 302, 1), Pos(14, 0, 1001, 0, 0, 0, true)}), 40);
+		core.build(nullptr, nullptr, 40, bf, 13);
+		u = UnitOf(bf, 1001);
+		EXPECT(u && !u->has_root && u->plot_x == 4 && u->plot_y == 2 && !core.walking(0, 1001));
+	}
+	return true;
+}
+// Ticket 5151, the core alone (no controller, no fog): a walk 21 -> 22 -> M = 23 (kind 12), a combat naming the walker, its
+// advance onto W = 24 (kind 12, the record's plot) in one drain, then the walk's EXE arrival. Arms: 0 an in-walk position at
+// (300, 200) and the arrival there; 1 that position and the bridge's arrival with no position (0, 0); 2 no position and the
+// arrival (0, 0) (no root); 3 as 0 with setArrivalKeepsAdvance(false); 4 as 0 with no kind 12 after the combat (no advance).
+// On (0, 1): the root kept at (300, 200), arrivalsKeptForAdvance 1; arm 2: the snap (no root, listed at W (4, 2)),
+// arrivalsSnappedNoPos 1; arms 3 and 4: the snap as before 5151, no counter.
+bool CaseArrivalKeepsAdvance()
+{
+	for(int arm = 0; arm < 5; ++arm)
+	{
+		FakePort port;
+		port.units = {Rec(0, 1001, 7, 21, 4, cu::kFlagVisible, 0, 100, 1), Rec(1, 2001, 7, 24, 4, cu::kFlagVisible, 0, 100, 2)};
+		port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
+		UnitsCore core(port, Log);
+		core.setDatabase(TestLookups(), nullptr);
+		core.setPositionsExe(true);
+		EXPECT(core.arrivalKeepsAdvance());   // the default
+		core.setArrivalKeepsAdvance(arm != 3);
+		core.onBatch(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7), Ev(2, SrvFeed::kUnitCreated, 1, 2001, 7)}), 0);
+		BuiltFrame bf;
+		core.build(nullptr, nullptr, 0, bf, 10);
+		port.units = {Rec(0, 1001, 7, arm == 4 ? 23 : 24, 4, cu::kFlagVisible, 10, 100, 9)};   // 2001 gone; 1001 on W (M: no advance)
+		SrvFeed::Batch b = BatchOf({});
+		AddMove(b, 3, 0, 1001, {22, 23});
+		AddCombat(b, 4, 0, 1001, 1, 2001, kFightFlags, 4251, 10, 100);
+		b.events.push_back(Ev(5, SrvFeed::kUnitDestroyed, 1, 2001));
+		if(arm != 4)
+			AddMove(b, 6, 0, 1001, {24});
+		core.onBatch(b, 10);
+		core.build(nullptr, nullptr, 10, bf, 11);
+		EXPECT(core.walking(0, 1001));
+		if(arm != 2)
+			core.onBatch(BatchOf({Mark(7, 300, 1), Pos(8, 0, 1001, 300, 200, 2)}), 20);
+		const bool noPos = arm == 1 || arm == 2;
+		core.onBatch(BatchOf({Mark(9, 301, 1), Pos(10, 0, 1001, noPos ? 0.0f : 300.0f, noPos ? 0.0f : 200.0f, noPos ? 0.0f : 2.0f, true)}), 30);
+		core.build(nullptr, nullptr, 30, bf, 12);
+		const cu::UnitInput* u = UnitOf(bf, 1001);
+		const PosCounters& p = core.posCounters();
+		printf("arrival_keeps_advance (arm %d): walking %d root %d (%.0f, %.0f) plot (%d, %d); kept %llu, snapped with no position %llu\n", arm,
+		       core.walking(0, 1001) ? 1 : 0, u && u->has_root ? 1 : 0, u ? u->root_x : -1.0f, u ? u->root_y : -1.0f, u ? u->plot_x : -1,
+		       u ? u->plot_y : -1, (unsigned long long)p.arrivalsKeptForAdvance, (unsigned long long)p.arrivalsSnappedNoPos);
+		EXPECT(u && !core.walking(0, 1001) && p.arrived == 1);
+		if(arm == 0 || arm == 1)
+			EXPECT(u->has_root && u->root_x == 300 && u->root_y == 200 && p.arrivalsKeptForAdvance == 1 && p.arrivalsSnappedNoPos == 0);
+		else if(arm == 2)
+			EXPECT(!u->has_root && u->plot_x == 4 && u->plot_y == 2 && p.arrivalsKeptForAdvance == 0 && p.arrivalsSnappedNoPos == 1);
+		else
+			EXPECT(!u->has_root && p.arrivalsKeptForAdvance == 0 && p.arrivalsSnappedNoPos == 0);
+		if(arm == 0)
+		{
+			// the advance after the fight: the EXE's positions M -> W (no walk open) and its arrival on W: the unit at W
+			core.onBatch(BatchOf({Mark(11, 302, 1), Pos(12, 0, 1001, 330, 200, 2)}), 40);
+			core.onBatch(BatchOf({Mark(13, 303, 1), Pos(14, 0, 1001, 0, 0, 0, true)}), 50);
+			core.build(nullptr, nullptr, 50, bf, 13);
+			u = UnitOf(bf, 1001);
+			EXPECT(u && !u->has_root && u->plot_x == 4 && u->plot_y == 2 && p.arrivalsIdle == 1 && p.arrivalsKeptForAdvance == 1);
+		}
+	}
+	return true;
+}
+
 // The off arm (MotionRig::fightKeepsFogged false = UnitsOptions::fightKeepsFogged false = the filter before 5138): main's
 // picture of 5129's fogattack_main.txt: nopos's and walk_from_s's attacker not drawn in any frame of its fight, after the
 // end the same numbers as main (nopos 62.7 / 129.3 / 3.2, walk_from_s 190.7 / 2.2 / 4.3); telepos as with the keep.
@@ -270,8 +417,20 @@ struct FogWalkNumbers
 	float snap = 0;                     // the largest centroid step between two drawn frames
 	int snapFrame = -1;                 // the frame of that step
 	int fightStart = -1, endFrame = -1; // the frame the hold first names the attacker, the fight's end frame
+	// ticket 5151: the walk's arrival (the frame of its arrival record, firstPos + 30) and the advance after the fight
+	int arrivalFrame = -1;
+	float arrivalStep = 0;              // the largest centroid step in the arrival's frame and the two after it
+	bool started = false;
+	float startM = -1, startW = -1;     // the fight's start centroid (its first frame with a fight motion) to M and to W
+	float endStep = 0;                  // the largest centroid step in the fight's end frame and the two after it
+	float afterFirstM = -1;             // after the end: the first drawn centroid's distance to M (the advance's start)
+	float afterSnap = 0;                // after the end: the largest centroid step between two drawn frames
+	float afterMaxW = 0;                // after the end: the largest centroid distance from W
+	float lastW = -1;                   // the last drawn centroid's distance to W (the advance's end)
+	uint64_t keptArrivals = 0, snappedNoPos = 0;   // PosCounters::arrivalsKeptForAdvance / arrivalsSnappedNoPos at the run's end
 };
-bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true)
+// keepAdvance (ticket 5151): UnitsCore::setArrivalKeepsAdvance (the product's default on); false: the rule before 5151
+bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true, bool keepAdvance = true)
 {
 	MotionRig r;
 	g_log.clear();
@@ -282,6 +441,8 @@ bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true
 		printf("fogwalk: open: %s\n", r.why.c_str());
 		return false;
 	}
+	EXPECT(r.core.arrivalKeepsAdvance());   // the default
+	r.core.setArrivalKeepsAdvance(keepAdvance);
 	r.af.setFightAfterWalk(true);
 	r.runner.setUnplacedFromTable(true);
 	r.fog.assign(80, 0);
@@ -317,6 +478,7 @@ bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true
 	int walk = -1, adv = -1, endFrame = -1;
 	std::pair<float, float> prev(0.0f, 0.0f);
 	bool havePrev = false;
+	n.arrivalFrame = firstPos + walkFrames;
 	for(int frame = 0; frame < 30 * 30; ++frame)
 	{
 		if(frame == firstPos)
@@ -348,6 +510,9 @@ bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true
 		n.frames++;
 		if(r.fogLast.kept)
 			(r.af.hold().named(1, 1001) ? n.fightKept : n.walkKept)++;
+		double mt = 0;
+		bool me = false;
+		const bool hasMotion = r.runner.motionOf(1, 1001, mt, me);
 		if(!a.empty())
 		{
 			const std::pair<float, float> c = Centroid(a);
@@ -357,10 +522,31 @@ bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true
 				n.firstDrawn = frame;
 				n.startS = Dist(c, sx, sy);
 			}
-			if(havePrev && Dist(c, prev.first, prev.second) > n.snap)
+			const float step = havePrev ? Dist(c, prev.first, prev.second) : 0.0f;
+			if(havePrev && step > n.snap)
 			{
-				n.snap = Dist(c, prev.first, prev.second);
+				n.snap = step;
 				n.snapFrame = frame;
+			}
+			// ticket 5151: the walk's arrival, the fight's start and the advance after the fight's end
+			if(frame >= n.arrivalFrame && frame <= n.arrivalFrame + 2)
+				n.arrivalStep = (std::max)(n.arrivalStep, step);
+			if(endFrame >= 0 && frame >= endFrame && frame <= endFrame + 2)
+				n.endStep = (std::max)(n.endStep, step);
+			if(!n.started && hasMotion && !me && r.af.hold().named(1, 1001))
+			{
+				n.started = true;
+				n.startM = Dist(c, mx, my);
+				n.startW = Dist(c, wx, wy);
+			}
+			if(endFrame >= 0 && frame > endFrame)
+			{
+				if(n.afterFirstM < 0)
+					n.afterFirstM = Dist(c, mx, my);
+				else
+					n.afterSnap = (std::max)(n.afterSnap, step);
+				n.lastW = Dist(c, wx, wy);
+				n.afterMaxW = (std::max)(n.afterMaxW, n.lastW);
 			}
 			prev = c;
 			havePrev = true;
@@ -374,14 +560,25 @@ bool FogWalk(int firstPos, const char* name, FogWalkNumbers& n, bool keep = true
 	       "kept walking %d, in the fight %d, largest step %.1f at frame %d, fight named at frame %d, ended at frame %d\n",
 	       name, keep ? 1 : 0, firstPos, n.drawn, n.frames, n.firstDrawn, n.startS, n.walkKept, n.fightKept, n.snap, n.snapFrame,
 	       n.fightStart, n.endFrame);
+	n.keptArrivals = r.core.posCounters().arrivalsKeptForAdvance;
+	n.snappedNoPos = r.core.posCounters().arrivalsSnappedNoPos;
+	printf("fogwalk %-20s (5151) arrival at frame %d: largest step %.1f in its frame and the two after; fight start %.1f from M, %.1f "
+	       "from W; at the end: largest step %.1f; after the end: first drawn %.1f from M, farthest %.1f from W, largest step %.1f, "
+	       "last drawn %.1f from W; arrivals kept %llu, snapped with no position %llu\n",
+	       name, n.arrivalFrame, n.arrivalStep, n.startM, n.startW, n.endStep, n.afterFirstM, n.afterMaxW, n.afterSnap, n.lastW,
+	       (unsigned long long)n.keptArrivals, (unsigned long long)n.snappedNoPos);
 	return true;
 }
 
 // Stock's picture of fog3 (W231 2b [L]): drawn from the walk's start, on S, and in every frame after. The keep counts a walk
 // from the frame after its kind 12 (FightKeysOf), so the attacker shows from frame 1 (the drain's frame 0 hides it, one
 // frame, as for a fight), kept until its first EXE position moves its root onto a seen plot (frames 1 .. firstPos - 1).
-// Not checked here: the largest step, 68.3 units at the walk's arrival in both arms (the arrival snaps the root to the
-// record's plot, W after the in-drain advance, before the fight that waited behind the walk; 5138's READY drafts it).
+// Ticket 5151 (5138's draft (2)): before 5151 the walk's arrival snapped the root to the record's plot, W after the in-drain
+// advance, a 68.3-unit step at the arrival's frame in both arms, before the fight that waited behind the walk. Stock: the
+// fight starts where the walk arrived (M), and the advance walks M -> W after the fight's end. Checked: no step over 16
+// units in the arrival's frame and the two after it, the fight's start within 24 of M, after the end no centroid farther
+// than 80 from W (M is 64 from W, S 192), no step over 16, the last drawn within 24 of W (fogattack's measures; one plot is
+// 64; a walk step here is 4.3, an advance step 3.2).
 bool FogWalkCase(int firstPos, const char* name)
 {
 	FogWalkNumbers n;
@@ -390,10 +587,41 @@ bool FogWalkCase(int firstPos, const char* name)
 	EXPECT(n.ended);
 	EXPECT(n.firstDrawn == 1 && n.drawn == n.frames - 1 && n.startS < 24.0f);
 	EXPECT(n.walkKept == firstPos - 1 && n.fightKept == 0);
+	EXPECT(n.arrivalStep < 16.0f);
+	EXPECT(n.started && n.startM < 24.0f);
+	EXPECT(n.endStep < 16.0f);   // 5151's fix: no jump back from W to M at the fight's end either
+	EXPECT(n.afterFirstM >= 0.0f && n.afterMaxW < 80.0f && n.afterSnap < 16.0f && n.lastW >= 0.0f && n.lastW < 24.0f);
+	EXPECT(n.keptArrivals == 1 && n.snappedNoPos == 0);
 	return true;
 }
 bool CaseFogWalkOut() { return FogWalkCase(5, "fogwalk_out"); }             // the first position 5 frames after the drain
 bool CaseFogWalkOutLate() { return FogWalkCase(40, "fogwalk_out_late"); }   // 40 frames (the EXE slow to dispatch)
+// Ticket 5151's off arm (UnitsCore::setArrivalKeepsAdvance(false) = the rule before 5151): both rows give the base's numbers
+// of the failing-first run exactly (server/evidence/0042/5151/ff-cases.txt, 2026-12-10 19:38 EST, task-0042-lead114's code):
+// the arrival's step 68.3 (at frame 35 / 70), the fight laid out from W (start 65.3 from M, 2.2 from W), named at frame
+// 36 / 71, ended at 238 / 273; after the end first drawn 2.2 from M, farthest 62.7 from W, step 3.2, last 2.2 from W.
+// Ticket 5497 (2026-12-11): since 5186 (CombatParams::type2_phase2_turn, default on; unit-combat-server.md 18.108) the
+// fight ends at 232 / 269. Both sides stand on W here, so 5186's bearing is read from a 0.17-unit offset of the attacker's
+// figure centroid from the defender's centre (theta 39.3 degrees, phase 2 to 0.344 s, was the fixed 0.665 s); with the
+// switch off the build gives 238 / 273 again (server/evidence/0042/5497/). Every other number of this arm is unchanged.
+bool CaseFogWalkOutOff5151()
+{
+	FogWalkNumbers a, b;
+	if(!FogWalk(5, "fogwalk_out_off5151", a, true, false) || !FogWalk(40, "fogwalk_out_late_off5151", b, true, false))
+		return false;
+	auto approx = [](float v, float want) { return std::fabs(v - want) < 0.1f; };
+	for(const FogWalkNumbers* n : {&a, &b})
+	{
+		EXPECT(n->ended && n->started && n->firstDrawn == 1 && n->drawn == 899 && n->frames == 900 && n->fightKept == 0);
+		EXPECT(approx(n->snap, 68.3f) && n->snapFrame == n->arrivalFrame && approx(n->arrivalStep, 68.3f));
+		EXPECT(approx(n->startM, 65.3f) && approx(n->startW, 2.2f));
+		EXPECT(approx(n->afterFirstM, 2.2f) && approx(n->afterMaxW, 62.7f) && approx(n->afterSnap, 3.2f) && approx(n->lastW, 2.2f));
+		EXPECT(n->keptArrivals == 0 && n->snappedNoPos == 0);
+	}
+	EXPECT(a.walkKept == 4 && a.arrivalFrame == 35 && a.fightStart == 36 && a.endFrame == 232);   // 238 before 5186 (5497)
+	EXPECT(b.walkKept == 39 && b.arrivalFrame == 70 && b.fightStart == 71 && b.endFrame == 269);  // 273 before 5186 (5497)
+	return true;
+}
 // The off arm (the filter before 5138 = main): hidden until the walk's first EXE position, never kept
 bool CaseFogWalkOff()
 {

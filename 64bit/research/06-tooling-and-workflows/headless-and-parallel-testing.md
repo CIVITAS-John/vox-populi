@@ -347,6 +347,13 @@ snapshot event), `research/sources/memory-notes/n5-run-plan.md`.
 Tool: `tools/instances/provision.py` (usage in `tools/instances/README.md`). It applies the 3.7 checklist; nothing
 was launched, no EXE from a copy was run. Evidence: `tools/harness/evidence/1106/`.
 
+**Which `steam_api.dll` (2026-12-13, ticket 5545).** Every instance on the workstation and every testbed copy still
+runs on the test copies' own `steam_api.dll`. A copy on oldpc or the laptop can be put on Valve's own file
+(`provision.py set-steam NAME --api valve`, D334; never on the workstation, where `instance.py` refuses it). Moving the
+D162 journey and the multiplayer smoke to such copies, the testbed's new modpack profile `modpack551` for network games,
+and what still waits (the owner's Steam sign-in on oldpc, the owner's choice for the workstation's game places) are in
+[multi-client-on-one-machine.md](multi-client-on-one-machine.md) section 13.
+
 What a copy is (profile `mods548`) [C, files]:
 - `install\` = pure_vp minus the old run logs, `CvMiniDump_*.dmp`, the three `.lnk`, `CvAssert.log`, `Callstack.log`,
   `RendererStats.csv`, `LauncherLog.txt`, `CivilizationV_DX11.exe.bak`, `d3d9.dll`, four opening movies (the
@@ -1080,8 +1087,36 @@ release driver's `-ia` step on master (`release-driver.md` W7.2 row 11). Evidenc
   values (none on 2026-11-11 00:14).
 - Machine places come from the environment, for another test machine (issue 9016): `C5_PURE_VP_ROOT`,
   `C5_GAME_USER_DIR`, `C5_STEAM_COMMON` and `C5_DEFAULT_INSTANCES_ROOT`. The defaults are derived from the user
-  profile and equal the old literals on the owner's machine. The owner's literal places stay forbidden for writes and launches
-  whatever the environment says.
+  profile and equal the old literals on the owner's machine. The real account's places (its `Desktop/pure_vp` and
+  `Documents/My Games/Sid Meier's Civilization 5`) stay forbidden for writes and launches whatever the environment says.
+  (Corrected 2026-12-12, ticket 5509: those were literal paths with the owner's user folder; they are now taken from the
+  account's profile folder as Windows reports it, see 6.2a. Replaced: "The owner's literal places stay forbidden".)
+- **6.2a User folder from the environment, not a literal (ticket 5509, 2026-12-12) [C code and offline tests; L probe].**
+  The tools' code and tests under `tools/` (harness, its native helper and wrapper, testbed jobs and tests, queue,
+  instances, drift, i0, scenario, diskwatch) no longer carry the user folder as a literal path. Two sources:
+  - Defaults and suggestions (instance roots, `c5-ops`, `c5-i0/runs`, `civ5-headless`, RenderDoc under `<home>/tools`,
+    the stand-in test roots, the main checkout for `C5_QUIETLOCK`) come from `USERPROFILE` / `Path.home()` (they agree on
+    Windows); docstrings write `%USERPROFILE%`. `tools/queue/owners.py DEFAULT_OPS` = `Path.home()/c5-ops` and
+    `ticketq.DEFAULT_OPS` takes it; the preload allowlist key is `launch.RENDERDOC_147_X86_HOME` (`instance.HOME/tools/...`).
+  - Safety lists (what must never be launched from or written to) use `instance.ACCOUNT_HOME` =
+    `provision.ACCOUNT_HOME` = `account_profile()`: `SHGetKnownFolderPath(FOLDERID_Profile)`. Probe (2026-12-12,
+    workstation, `USERPROFILE=C:\probe-home`): FOLDERID_Profile kept the real profile, while `Path.home()` followed the
+    variable and FOLDERID_Documents / FOLDERID_Desktop failed with 0x80070003 (their stored values expand
+    `%USERPROFILE%`), so only FOLDERID_Profile plus `Documents`/`Desktop` is used [L]. `native/wrapper.py` loads
+    `instance.py` by path for both values (REFUSED_ROOTS has the real and the environment's places); `bg_helper32.cpp`
+    builds `<profile>\Desktop\pure_vp\` from the same call and refuses every EXE (exit 5) if the call fails.
+  - Test: `tools/harness/tests/test_pool.py::test_machine_paths_come_from_the_environment` runs a child Python with
+    `USERPROFILE` set to a temporary folder and checks that the default instances root resolves to `c5-instances` under
+    that folder, that
+    `ACCOUNT_HOME` in instance.py and provision.py is the real profile (not the tmp folder), and that both forbidden lists
+    hold the real account's `Desktop/pure_vp` and `Documents/My Games/Sid Meier's Civilization 5`.
+  - Left as they are, with the reason: `tools/d10/tests/data/tiny-x86T25-resave-x86-i0ship.Civ5Save` and
+    `tiny-x86T25-resave-x64-29f15ac3.Civ5Save` hold the user folder inside the game's own save data: at offset 8226 of
+    each, in the uncompressed part, a length-prefixed string (0x57 bytes) naming the input save the resave was loaded
+    from (`<home>\AppData\Local\Temp\claude\o9011\tiny-main\inputs\D10-TINY-...`) [C, read 2026-12-12]. They are the
+    fixed input of `tools/d10/tests/test_savecmp.py`, and changing a byte would change what the test compares. Not code, so not in 5509 (child (b) of 5419, the scripted batch): the Markdown files
+    under `tools/` and `tools/harness/assets/dialogs/templates.json` (its `source` fields name the screenshots the
+    templates were cut from), `tools/release/releases/Release-5.4.8.json`, `tools/testbed/bases.json`.
 - `pool.py`: one claim file per instance under `<default root>/_pool/claims/` (`C5_POOL_DIR`), created with
   O_CREAT|O_EXCL (with 8 concurrent claimers of one instance exactly one wins, test). No claim is made on an instance
   with a live process (the state file's pid with its create time, or any process whose image lies in the instance
@@ -1530,3 +1565,21 @@ and `MPK55-STD-T0019.Civ5Save` (fefe04b7..., the 5.5 T19 that `stages/modpack.py
 load check in the modpack form: 0 activated mods, turn 20 Aztecs, 8 majors, 80 x 52, one turn 20 -> 21 in 3 s, gated
 stop, verify ok. TRAP (lead-5381 #37602, release-builds.md 17): on an F: instance the stock launch's database rebuild
 after a DLL change may not fit the 600 s front-end wait; warm it once before a timed run.
+
+**c5h-551-mpk2, the second VP 5.5.1 modpack copy** (ticket 5452, MC GO #38864, 2026-12-10 14:13-14:17 EST, workstation)
+[L]: so that a two-instance network game can run the current release. On `F:/c5-instances` beside c5h-551-mpk, profile
+modpack551, EXE 26577625, port 47602. Made like c5h-551-mpk, but with every source written out instead of `--like`:
+`provision.py --root F:/c5-instances create c5h-551-mpk2 --profile modpack551 --exe-build 26577625 --source-install <pure_vp
+install> --build-source <golden 26577625> --vp-tree <vp-Release-5.5.1> --modpack-src <modpack551/VP_MODPACK> --dll
+<vp551-ia> --user-src C:/c5-64bit-work/5384/user --gbe-dir <shared tools folder> --import-wrapper --min-free-gb 40` through
+`quietlock.py run`: 16,059 + 5 files, 8.24 GB, 158.8 s; F: had 88.2 GB free afterwards. `verify --full` ok, no warning (51.7 s);
+`collisions` none. Against c5h-551-mpk's manifest: all 2,747 modpack files equal, EXE `a7b4f520...` and DLL `5b131612...`
+equal; of all 16,059 files only the two settings files that name the instance differ. It has no `Saves\single` yet.
+Its first launch (14:30-14:33, no patch, no game started): `Restoring MainMenu UI` in Lua.log after 103 s, the first
+database build included; start-up watch ok, no box, the launcher's stop exit 0 (with `--human-turn-hook
+tools.harness.turns:stop_readiness`); all 204 folder redirects in `run/shim.log` lead into the instance; `verify --full` ok
+again (48.4 s), with the three shortcuts the EXE writes pointing into the instance. `cli.py status` exits 1 for "not running":
+a script reads `running` from its JSON, not the exit code.
+**Snapshots without the owner's folder:** `C5_GAME_USER_DIR=<a kept folder> provision.py snapshot OUT` lists pure_vp and
+the top of the Steam install and never opens the owner's My Games tree (D380); before and after the copy: no differences.
+Without that variable the command lists that tree and hashes three files in it.

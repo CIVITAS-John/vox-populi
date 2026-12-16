@@ -1299,3 +1299,724 @@ a copy with VP #13365's error put into it gave, through the fixed proxy, server.
 with the file, line, message and the stack equal to Lua.log's, where 0.1b7h1 logged `CallFunction failed`
 (fog-of-war.md 16.4). So the map script does not fail on the patch as such; fork #69's stop is in the player's setup
 (the include of `AssignStartingPlots`, VP #13365, is the known candidate `[I]`), and the next build's report will name it.
+
+## 22. Restart Game and every new map: where the time goes in remote mode (ticket 5471, 2026-12-10, account B)
+
+**The report.** The owner, 2026-12-10 23:3x, from their own play on 0.1b8: Restart Game at turn 0 (the in-game menu's
+first button; it makes a new map) takes much longer than on stock.
+
+**What Restart Game does [C].** The in-game menu's button calls `Game.DoControl(ControlTypes.CONTROL_RESTART_GAME)`
+(`Assets/UI/InGame/Menus/GameMenu.lua` 98-103, read in a VP 5.5.1 test copy's install; no mod overrides it); the DLL's
+`CvGame::doControl` calls `gDLL->RestartGame()` (`CvGame.cpp` 4099-4101 of the x64 tree), an `ICvEngineUtility1` method
+(slot 141) that the server forwards to the EXE (`proxy/model/policy-table.tsv`, a sync call). The EXE then starts a new
+game with the same setup: in the proxy's log two `CacheGameDatabaseData` calls, then `CreateLuaThread(Map Script)` and
+the whole new-game sequence of section 1 (Init2 with the map script, the InGame UI, the EXE's terrain build, the
+server's field). So a restart costs what a new game from the setup screen costs, minus the front end; nothing in it is
+specific to the restart [L, the owner's logs below: the first map of a session and each restart show the same phases].
+
+**The owner's timings [L, read-only from the owner's own VP64 run folders under D380, 2026-12-10 23:3x; 0.1b8 =
+proxy build fa640f42e, VP 5.5.1 mods form, VP's `Continental_Drift.lua`, Huge 140 x 88; earlier builds for contrast].**
+Proxy clock in seconds; the server's marks moved onto it by the `CreateLuaThread(Map Script)` pair. CGDD = the first
+`CacheGameDatabaseData` of the new game (the earliest mark the VP64 logs carry; the click itself is not logged there);
+InGame = the InGame state's `RegisterScriptLibraries` (74 globals); tap = the EXE's terrain tap READY; draw = the
+server's first draw of the load (`server/evidence/5471/owner_runs.py`, output `owner-logs-summary.txt`):
+
+| Map (0.1b8, one EXE session 23:16) | CGDD -> map thread | map thread -> InGame | InGame -> tap | tap -> draw | CGDD -> draw |
+|---|---|---|---|---|---|
+| first game, from the setup screen | (front end) | 72.3 | 14.9 | 3.7 | - |
+| restart 1 | 0.5 | 74.6 | 19.1 | 4.1 | 98.3 |
+| restart 2 | 1.0 | 79.4 | 18.4 | 3.9 | 102.6 |
+| restart 3 | 2.0 | 94.4 | 23.5 | 3.6 | 123.5 |
+| restart 4 | - | 85.9 | 17.2 | 4.0 | - |
+
+So **76-80 % of a restart is the span from the map script's thread to the InGame state** (Init2: the map script and the
+DLL's new-game work); the EXE's InGame load and terrain build 15-24 s, the server's field and first draw 3.6-4.1 s (field
+3.3 s: setHeightField 1.56, tile source 0.89, trees 0.50, water 0.35; the first draw's 104-108 bakes 0.3 s).
+
+**Why the map phase is slow [L counts and times; C code].** In remote mode the map script runs in the EXE's 32-bit Lua VM
+and each of its `Map`, `Plot`, ... calls crosses to the server's DLL (section 21). The proxy's `proxy-lua-calls.tsv` of
+the owner's run of 2026-12-10 01:51 (0.1b8, one Continental_Drift Huge map, then play) counts, in phase `in_flight` (the
+calls made while the EXE's `ICvGame2` call that runs Init2 is in flight): **9.84 M crossings, 43.5 s of round trip,
+2,537 MB sent**; `proxy-calls-per-turn.tsv` turn -1: one `ICvGame2` span of 74.8 s holding `runtime` engine->dll 10.2 M
+calls / 46.4 s. Of the 43.5 s, **35.4 s are two functions: `Map.IsWrapX` 955,943 calls, 17.90 s, 1,177 B sent per call,
+18.7 us per call; `Map.IsWrapY` 920,595 calls, 17.49 s, 1,222 B per call, 19.0 us**. Every other hot getter costs 0.6-1.5
+us per call with 12-48 B (`Map.GetGridSize` 1.11 M calls 0.65 s, `Plot.CalculateYield` 1.49 M 1.43 s, `Map.GetPlot`
+1.13 M 1.21 s).
+- The cause [C]: Continental_Drift's `AddLakes` (`ApplyHexAdjustment`, lines 1401-1415 of VP 5.5.1's copy) calls
+  `Map.GetGridSize()` and then `Map:IsWrapX()` / `Map:IsWrapY()` **with a colon**, so the `Map` library table itself is the
+  first argument. The proxy's encoder (`proxy/src/proxy_lua.cpp` `EncTable`) sends a plain table by value: every pair,
+  here every function of the `Map` library as a key string and a `kLCFunc` id (about 1.2 KB); the server
+  (`server/src/remote/srv_remote_lua.cpp` `DecodeValue` `kLTable`) builds a new table for it and pushes each function
+  again in its wrapper closure (`PushFunc`), per call; the DLL's `IsWrapX` never reads the argument. On stock the same
+  call passes a table reference in-process. CP's `AssignStartingPlots.lua` uses the same colon form 24 times, but once
+  per function, not per plot. The same encoding shows on `Game:IsNetworkMultiPlayer()` (6,270 B, 156 us per call).
+- The count of colon calls depends on the map (the lake loop's tries): the owner's run of 2026-12-08 (proxy build 7345445b8,
+  the same script and size) crossed `Map.IsWrapX` only 82,634 times at 13 B average and its map phase took
+  21.5 s; the encoder did not change between the two builds (`git diff 7345445b8 fa640f42e -- proxy/src/proxy_lua.cpp`
+  adds only the 5242 sweep, which encodes arguments the same way) [C]. So the restart time varies with the rolled map
+  (74.6-94.4 s above) [L], and the colon-form calls are the variable part [I: per-map counts for the restarts are written
+  only at the EXE's exit].
+- The rest of the map phase: about 8 s of the other 8 M crossings (about 0.6-1.5 us each, where an in-process call costs a
+  fraction of that) and about 31 s outside the crossings. Stock spends about 10 s on the same map script (22.1 below), so
+  most of those 31 s are the patch's too [I: the proxy's per-call work outside the timed round trip, e.g. the by-value
+  encoding of the `Map` table, is the likely part; not profiled]. (Corrected 2026-12-11 by the live series; replaced
+  "which stock spends too [I: stock not yet measured]".)
+
+### 22.1 Stock against 0.1b8 on the same map, by mouse [L, 2026-12-11 01:04-02:09 EST, account B]
+
+**Setup.** c5h-551-mpk2 (F:, VP 5.5.1 modpack form, EXE 26577625), one game at a time, hidden through the harness.
+Stock = the copy at rest (VP 5.5.1's instance-aware DLL `5b131612...`, for the Lua channel); P = the 0.1b8 installer for
+VP 5.5.1 (proxy build fa640f42e, the owner's) laid and removed by its own installer. Map: VP's `Continental_Drift.lua`
+(an exact copy in the copy's Maps folder, the same bytes as the mods form's `c3635475...`: a modpack copy's front end
+lists no VP map script), Huge (140 x 88), 11 AIs, quick speed, Prince; MapRandSeed = SyncRandSeed = 5471, so every launch's
+first map is the same in both arms (the minimap pictures of both arms match); the restarts' maps are not (corrected
+2026-12-11 by 5482, 22.3: the rifts of the restarts differ between launches of one arm; both arms draw from the same
+spread; replaced "every game and restart rolled the same map"). Launches S P S P, each a new game
+then 4 Restart Game clicks (Esc, a posted click on the menu's first button); time from the click to the load screen's
+Continue button (Lua channel, 0.5 s poll). Commands: runbook 3.5f; data `server/evidence/5471/series-results.txt`,
+`restarts.tsv`. A workstation series without the quiet lock, so an indication under COMMON 23, not a grade-A result; a
+gap of this size (3x) is far above the workstation's 5-15 % spread. Load: no other registered job during the stock arms
+and P1 (quietlock check 01:02); impl-5472's game on c5h-551-b ran beside P2 from 01:57. The C: write stalls of
+2026-12-10 (#38979) do not touch this F: copy; the runs began 10 min after the owner's game had closed (00:52, DESK LIFT
+#39990).
+
+| Restart Game, click -> Continue | n | mean | sd | median | min-max | 95 % interval of the mean |
+|---|---|---|---|---|---|---|
+| stock | 8 | **39.4 s** | 7.4 | 38.9 | 30.0-48.4 | +-6.2 |
+| 0.1b8 | 8 | **122.0 s** | 18.7 | 117.1 | 103.5-160.4 | +-15.6 |
+| 0.1b8 - stock | | **+82.6 s** (95 % CI 66.5-98.6, Welch df 9.2), ratio 3.10 | | | | |
+
+New game from the launch to Continue (front end included): stock 147.0 / 160.0 s, 0.1b8 229.1 / 237.1 s.
+
+**The slow phase [L].** The map script's span in `Lua.log` ("Generating Map" to "Determining continents", the same lines
+in both arms; on stock it equals `stopwatch.log`'s `CvMapGenerator - GenerateRandomMap()` within 0.1 s): stock restarts
+10.4, 8.5, 12.6, 8.8, 8.8, 9.7, 8.4, 10.9 s (mean **9.8 s**); 0.1b8 restarts 116.9, 109.8, 85.2, 91.7, 84.3, 82.4, 76.6,
+81.5 s (mean **91.1 s**, 9.3x stock). The difference, 81.3 s, is 98 % of the restart's 82.6 s gap; the rest of a restart
+(click to Continue minus the map script: the EXE's teardown, the DLL's new-game work, the InGame load, the terrain and the
+server's field) is 29.6 s on stock and 31.0 s on 0.1b8, equal within the noise. Inside the patch's map script, per map
+(each launch's run folder, 5 maps): Lua crossings 61.3 s (P1) and 47.4 s (P2), of which `Map.IsWrapX` + `Map.IsWrapY`
+50.3 s and 38.6 s (about 1.9 M calls a map at 1,177 / 1,222 B, 20-27 us each); every other crossing 9-11 s. So: **the slow
+phase is the map script, and half of it is `Map:IsWrapX/Y` sending the `Map` table by value**; 0.6 us calls from the
+other 8 M crossings and about 30 s per map outside the timed round trips make up the rest of the gap.
+
+### 22.2 Expected effect, fix plan, open points
+
+**Expected effect of a fix [I, from the counts above; to be confirmed live].** A `Map` table that crosses as a reference
+instead of by value brings `IsWrapX/Y` to the 0.6 us of `GetGridSize`: about 1.1 s instead of 35.4 s for the owner's map,
+so the map phase from about 75 s to about 41 s, and a restart from about 100 s to about 65 s; on 22.1's map about -40 to
+-50 s of the 82.6 s gap (a restart about 122 -> 75-80 s against stock's 39 s), more if the by-value encoding outside the
+timed round trip is part of the unattributed 30 s. Answering the map's dimensions
+(`GetGridSize`, `IsWrapX`, `IsWrapY`) in the proxy would save about 2-3 s more. The fix plan and its options are in the
+5471 hand-back to the MC (tracker/issues/5471).
+
+**Fix plan (proposed 2026-12-10 to the MC on thread 5471; no code before the MC's OK).**
+1. *A registered library table crosses as a reference.* (Done by ticket 5482 on 2026-12-11 as planned here, with one
+   narrowing: only the server's non-empty tables are recorded; 22.3.) Proxy: when `RegisterScriptLibraries` sets or merges a global
+   table from the server's `kRt_LuaRegister` answer (`Map`, `Game`, `Players`, ... 72 in the InGame state; not
+   `LuaTypes`, not the `Team`/`Player` type aliases, not instance tables), it records that table in a weak-keyed table in
+   the engine registry (table -> name). `EncTable` looks there first (after the `__instance` check): a recorded table is
+   sent as a new value tag `kLLib = 11` with `str name`, 11 bytes for `Map` (u32 tag, u32 length, 3 bytes) instead of
+   about 1,177 bytes; an unrecorded table goes by value as today. Server: `DecodeValue` `kLLib` pushes the global of that
+   name from the calling scratch state's registered globals (`RegisteredCtx()`, `globalsRef`), i.e. the table the DLL's
+   own registration built there; a name it does not hold (none is expected) pushes an empty table and is counted LOUD;
+   `DescribeValue` names it. The proxy's decoder accepts the tag too (the server does not send it in this step).
+   Wire: `kWireProtocol` 1 -> 2 with its History line, `proxy/tests/wire_protocol/test_wire_pin.py --repin`,
+   `wire_pin.json` committed; a proxy and a server of different steps refuse each other at boot (5283's handshake), as
+   every release ships both. How a library method called with a colon behaves:
+   - stock: the DLL's C function gets the EXE VM's own `Map` table as argument 1 and ignores it;
+   - today's patch: argument 1 is a new table on the server, a by-value copy of the EXE's `Map` (each key a DLL function
+     pushed again in its wrapper closure), built and dropped per call; the result is the same, at about 19 us; an engine
+     Lua function inside such a table would also leave an engine registry reference per call (proxy-design.md 11, known
+     gap 3) [I: whether `Game` carries one is not checked];
+   - after: argument 1 is the server's own library table (the DLL's registration on that state), the same relation as on
+     stock; no copy. The one difference from today's copy: keys a script adds to the EXE's `Map` after the registration
+     are not in the server's table. **The grep the MC asked for (2026-12-10 23:5x, `[C]` on the source copy of the
+     0.1b8 pin 22a12e2bc, `C:/c5-64bit-work/4989/src-22a12e2bc/CvGameCoreDLL_Expansion2/Lua`):** in the non-instance
+     libraries (`CvLuaMap.cpp` 39 functions, `CvLuaGame.cpp` 376, `CvLuaFractal.cpp`, `CvLuaGameInfo.cpp`,
+     `CvLuaExe.cpp`, `CvLuaEnums.cpp`, `CvLuaSupport.cpp`, `CvLuaArgsHandle.cpp`), searched for every read of a table's
+     contents or identity (`lua_getfield`, `lua_gettable`, `lua_rawget`, `lua_rawgeti`, `lua_next`, `lua_objlen`,
+     `lua_rawequal`, `lua_topointer`, `lua_istable`, `lua_type`, `luaL_checktype`, `lua_getmetatable`): **no Map or Game
+     function reads its argument 1 as a table**. The only table reads of arguments are `Game.CanHandleActions` (a list at
+     index 3), `Fractal.Create` / `CreateRifts` / `BuildRidges` (a flags table at index 4 / 4 / 3, its `FRAC_*` keys) and
+     `vputils.vpnewproxy` (`CvLuaSupport.cpp` 168: index 1 must be a table and becomes a new userdata's metatable; no
+     call of it in VP 5.5.1's Lua). Positional reads of index 1 (`lua_tointeger`, `luaL_check*`, `lua_toboolean`) in a
+     colon call give the same result for the EXE's table, today's copy and the server's own table (each a table).
+   Tests: proxy codec unit tests (a recorded table -> `kLLib`, an unrecorded one by value, a recorded table nested in a
+   table argument -> `kLLib`), a server decode test (rawequal to the scratch global; an unknown name -> empty table and
+   the LOUD count), the wire pin test, then the live arm of `plan.txt` 3 (same seeds, `Map.IsWrapX` bytes per call and
+   the map phase). Expected: about -34 s on this map [I].
+2. *Map dimensions answered in the proxy, only if exact.* `Map.GetGridSize`, `Map.IsWrapX`, `Map.IsWrapY` change only
+   inside an engine -> DLL call (map init in Init2, a load, a World Builder map) [I]. Pure-listing them
+   (`proxy/model/lua-pure-bindings.tsv`) helps no player today: the UI-Lua mirror is shadow-only in releases
+   (`lua_mirror=0`). An always-on answer for these three would need the pure cache's epoch rule (any crossing that is not
+   a pure read drops it) applied to them alone, as 5242's sweep is applied to its functions. Gain after step 1 about
+   1.5-1.8 s on this map [I]; worth it only if the measured map phase after step 1 still leaves a gap to stock.
+3. *The map script in the server's own Lua VM* (direct mode, as headless: Tiny map generation 1.45 s against 4.15 s
+   through the proxy, proxy-design.md, epic 2300's calls table) removes the crossings altogether but changes which VM and which `include` resolution runs the
+   script: the Architect's question (MC #39821), not now.
+
+### 22.3 Step 1 done: a library table crosses by reference (ticket 5482, 2026-12-11, account B)
+
+**What changed [C].** `vp_wire.h` value tag `kLLib = 11` (`str` global name); `kWireProtocol` 1 -> 2 (History line,
+`wire_pin.json` repinned): a proxy and a server of different steps refuse each other at `kRt_Boot` (5283), so both ship
+together. Proxy (`proxy/src/proxy_libref.h`, used by `proxy_lua.cpp`): `RegisterScriptLibraries` records, per global of
+the server's reply, the resulting global table when the server sent a NON-EMPTY table and the name is not `LuaTypes`,
+`Team` or `Player` (the server sends every type table empty, so `LuaTypes.*` and the UID-form type tables are never
+recorded; an instance table never is). The record is a weak-keyed table in the engine registry (table -> name), so a table
+that stops being a global (the `Exe` table the proxy replaces) is collected. After a merge (an engine global table that
+existed before) the engine's own table is the one recorded. `EncTable` looks there right after the `__instance` check: a
+recorded table goes as `kLLib(name)` (12 bytes; a colon call's arguments 16 bytes with the count), any other table by value
+as before, also when nested (a recorded table inside a table, or as a key, goes as `kLLib`). The proxy's decoder accepts
+`kLLib` (the global of that name when it is the table recorded under that name, else an empty table and a LOUD line); the
+server does not send it in this step. Server (`server/src/remote/srv_lua_libref.h`, used by `srv_remote_lua.cpp`
+`DecodeValue`): `kLLib(name)` pushes the global `name` of the scratch MAIN state's globals (`LuaCtx::globalsRef`, a raw
+read, never a scratch thread's own globals or their `__index`), i.e. what the DLL's own registration made there: a table,
+or on VP 5.5.1 the `Map` / `Game` userdata static, which is what the DLL's own VM holds as `Map` on stock; a name that is
+neither there pushes an empty table, counted and a LOUD line (the first 20); `DescribeValue` names "the
+library table <name>"; the Lua report line "library tables by reference (kLLib)" counts both. The registration log line
+of the proxy says how many tables were recorded and how many `kLLib` were sent so far.
+
+**The map script's `Map` is a COPY of the library [L, 2026-12-11 05:49-05:56, c5h-551-mpk2, first build of 5482].** With
+only the step above, the first live launch (arm F, Huge Continental_Drift, seeds 5471) sent 0 `kLLib` (the proxy's
+registration lines: 70 tables recorded in each of three registrations, `0 sent as kLLib so far` after two map scripts) and
+`proxy-lua-calls.tsv` still showed `Map.IsWrapX` 1,896,669 calls, 2,232,730,588 bytes in = 1,177 B a call, 22.2 us; one
+restart 99.8 s. So the `Map` table the map script's colon call passes is not the table `RegisterScriptLibraries` set (the
+VP 5.5.1 registration of 22a12e2bc runs in the `!VPDLL` thread at boot, about 13 s; the map script's thread
+`CreateLuaThread(Map Script)` comes at 34.7 s; the EXE's InGame registration only after the map script) but another table
+holding the same DLL functions [L by the byte count: a by-value copy of a table of 38 thunks]. Why [L, diagnostic build
+of 2026-12-11 06:24, its vpproxy.log]: on VP 5.5.1's DLL (pin 22a12e2bc, upstream master's instance form, issue 0314)
+`Map` and `Game` are userdata statics on the server, so `RegisterScriptLibraries` brings no `Map` or `Game` TABLE (of its
+75 globals, 70 non-empty tables are recorded: enum and info tables; the DLL functions they hold are 10); the engine's `Map`
+(38 entries, no metatable) and `Game` (381 entries) are tables built per Lua state from the function names the server
+sends (`kLuaFuncNamesKey`, 3,608 names) and the mirrored types (issue 0315). The same diagnostic showed the UI's
+`Game:GetActivePlayer()`, `Game:IsNetworkMultiPlayer()` and `Game:GetWinner()` sending the 381-entry `Game` table by value
+(5471's 6,270 B per call). Second step (same ticket): the self of a colon call. the proxy keeps, per DLL function id, the library and key it was
+registered under: from its registered name `<library>.<key>` (`NoteFuncName` -> `SplitLibName`: exactly one dot, not
+`LuaTypes`, `Team`, `Player`; this is where VP 5.5.1's `Map.IsWrapX` comes from) or, for a function first seen in a
+library table of the registration, from that table (`NoteLibrary`); the first name wins. `SendLuaCall` sends argument 1
+of a call of DLL function `id` as `kLLib(<its library>)` when it is a table (not an instance table) whose raw field
+`<its key>` is that very function (the proxy's thunk of `id`): exactly a colon call on the library or on any copy of it.
+Every other argument, and argument 1 of any other call, is encoded as before. The DLL reads argument 1 of no library
+function as a table (22.2's grep), so which library table it gets makes no difference; a function registered in two
+libraries (`Rand` is not: Map's and Game's are different functions) would get the first one.
+
+**Offline evidence [L, 2026-12-11, workstation, through `quietlock.py run`].** `proxy/tests/libref/test_libref.py`
+(stock Lua 5.1.4 from source, the proxy's toolchain clang-cl -m32 with VC9 headers, MSVC ASan x86): 14/14 (47 checks); its
+failing-first arm (`-DLIBREF_TODAY`, the encoder and `SendLuaCall` without the `kLLib` steps, as before 5482) fails exactly
+the 10 checks marked `[5482]`: `Map:IsWrapX()`'s arguments, on the recorded table, on a copy and on a table built from the
+names, are a `kLTable` of 1,268 bytes (39 functions of `CvLuaMap` with their names), 16 bytes after; encoding argument 1
+2.37 us -> 0.08 us in the test's model encoder. `server/tests/remote/libref/test_libref_server.py` (x64 clang-cl and MSVC
+ASan x64): 13/13 (17 checks); failing-first arm (the decoder without the `kLLib` case, as the server before 5482: "Lua
+value tag unknown", a nil) fails its 10 `[5482]` checks; end to end (the recorded table and a copy as the self), the DLL's
+`IsWrapX` stand-in gets the server's own `Map` as argument 1 (rawequal) and the same result as with a by-value copy; a
+userdata library global is pushed as it is; decoding `Map` as argument 1 by value
+6.7 us (944 bytes, the test's plain C functions; the server's `PushFunc` wrapper closures not modelled) against 0.04 us by
+reference. Outputs: `server/evidence/5482/test_libref_proxy.txt`, `test_libref_server.txt`. Branch compile check
+(`build_5482.sh branch`: lock 623567bc1, deps of pin 22a12e2bc) of the final form `build_server: OK in 132 s` with the
+proxy (07:10). Four builds of the live arm were needed (05:46 first form, 06:02 copy self, 06:12 and 06:21 diagnostics, 06:33
+final): the first two sent 0 `kLLib` live.
+
+**Live series [L, 2026-12-11 06:36-07:05 EST, workstation, MC SLOT GO #40371/#40375].** 5471's setup (22.1: c5h-551-mpk2,
+VP 5.5.1 modpack, EXE 26577625, VP's Continental_Drift.lua copy, Huge, 11 AIs, quick, Prince, seeds 5471); arm F = the 0.1b8
+installer laid, then its proxy DLL and `VP64/VP64Server.exe` swapped by SHA-256 for 0.1b8's cut fa640f42e + 5482's final
+form (`build_5482.sh b8`; `shell_composite.sha256` rewritten by the cut's `shell_manifest.py`; back by hash after each F
+launch); launches F S F S, each a new game and 4 Restart Game clicks; data `server/evidence/5482/restarts.tsv`,
+`series-results.txt`. Beside impl-5480's headless LTO release take and two plain GAPs (5470, 5098) on the same machine
+(the arms alternate, so the load hits both; a workstation indication under COMMON 23, not grade A).
+
+| Restart Game, click -> Continue | n | mean | sd | min-max | 95 % interval |
+|---|---|---|---|---|---|
+| stock (S) | 8 | **30.2 s** | 1.3 | 28.8-32.2 | +-1.1 |
+| 0.1b8 + 5482 (F) | 8 | **53.8 s** | 2.6 | 51.3-58.5 | +-2.2 |
+| F - S | | **+23.6 s** (95 % CI 21.3-25.9, Welch df 10.3), ratio 1.78 | | | |
+| 5471's 0.1b8 (P, 01:04-02:09, another session) - F | | -68.1 s (95 % CI 52.4-83.9) [indication] | | | |
+
+New game, launch to Continue: S 105.6 / 102.2 s, F 121.6 / 126.6 s (0.1b8 229-237 s in 5471). The map script's span
+(Lua.log, 5471's `mapspans.py`): F 29.3-36.9 s (mean 31.3 over 10 maps), S 7.2-8.7 s (mean 7.8); the rest of a restart is
+22.5 s in F and 22.4 s in S. So **the whole remaining gap (+23.6 s) is the map script**, and the rest of a restart is equal.
+Inside it, per F launch (5 maps): 9,179,204 and 9,234,858 `kLLib` selves sent, 0 LOUD (`server-report.txt`: "9179213
+library tables by reference (kLLib, ticket 5482), 0 of them with no such table"); `Map.IsWrapX` + `Map.IsWrapY` 9.4 M calls
+in 7.7-8.3 s at 23.7 B a call (0.8 us; 0.1b8: 20-22 us at 1,177-1,222 B); all crossings 48.6-49.3 M calls in 52.4-57.2 s, so
+about 10.5-11.4 s of a map's 31 s are timed round trips (`Plot.CalculateYield` 7.5 M, `Map.GetPlot` 5.7 M,
+`Map.GetGridSize` 5.6 M, ... each 0.8-1.2 us) and about 20 s are outside them (the proxy's per-call work outside the timed
+round trip and the map script itself in the EXE's VM, which stock spends in 7.8 s) [L counts; I split]. (Corrected
+2026-12-11 by 5488, 22.4: those "timed round trips" are the server's handler time; measured per map, the script in the
+EXE's VM is about 4.7 s, and the rest is per-crossing cost: proxy 10.4 s, transport 3.5 s, server around the DLL call
+9.6 s, the DLL calls 5.8 s.) No Lua error in the
+F arm's Lua.log (the S arm's 4 are EUI's TopPanel `os` global, stock only). The restarts' maps are NOT the same map in either
+arm: the first map of each launch is (rift x 18, 109 in every launch), the restarts' rifts differ between launches of the
+same arm (S2 59/111, 22/74, ...; S4 75/0, 137/62, ...), so seeds 5471 fix the first map only [L, Lua.log "First Rift at x"];
+both arms draw from the same spread, and 5471's minimap check covered the first map.
+
+**What remains (5482's acceptance: within 15 % of stock or the remaining gap explained).** Not within 15 % (ratio 1.78);
+the remaining 23.6 s are explained above: about 10-11 s of ~9.7 M per-call crossings per map at about 1 us each, and about
+13 s more of map-script time outside the timed round trips. (Corrected 2026-12-11 by 5488, 22.4: the whole gap is
+per-crossing cost, about 2.3 us a crossing over about 10 M crossings a map; the EXE's VM time is not part of it.) Step 2 (map dimensions answered in the proxy: `GetGridSize`,
+`IsWrapX`, `IsWrapY`, 15.0-15.1 M calls in 12.0-13.0 s per launch, about 2.4-2.6 s a map) would take a part; the bulk needs fewer
+crossings per map (step 3, the map script in the server's VM, the Architect's question) or a cheaper crossing [I].
+
+**Not verified after 5482.** A save made, loaded and played on with 5482 (no wire change to saves: D239 holds by
+construction, `kLLib` crosses only in Lua call arguments) [I]; other map scripts and the UI's colon calls on `Game` timed
+(the diagnostic saw `Game:GetActivePlayer()` and others send 381 entries by value; they now go as `kLLib`, untimed); the
+release build with PGO (the live arm's proxy and server were plain release builds of the cut, not the installer's).
+
+**Not verified yet.** (The stock comparison was measured on 2026-12-11: 22.1.) The phases outside the map script one by
+one in the stock arm (22.1 gives their sum, equal in both arms); a grade-A series on the testbed or in an MC window; the
+patch's 30 s per map outside the timed crossings (a sampling profile of the EXE during map generation would split it);
+how much other map scripts lose this way (the owner's Crescent maps of 2026-12-01..06 crossed `IsWrapX`
+at 12 B per call, so without the colon form; their map phases took 17-48 s).
+
+### 22.4 Where the remaining map-script time goes after 5482: a per-call profile (ticket 5488, 2026-12-11, account B)
+
+**What `proxy-lua-calls.tsv` times [C, 2026-12-11, `server/src/remote/srv_remote_lua.cpp` kRt_LuaCall].** Its
+`seconds` column is the SERVER's handler time (q0 at the case's entry to q1 before `LuaStatAdd`: the callee's and the
+arguments' decode, the protected call into the DLL's function, the result write), not the proxy's round trip. So 22.3's
+"10.5-11.4 s of a map's 31 s are timed round trips" is server handler time; the "about 20 s outside them" holds the
+transport both ways, the server's `OnCall` around the handler, the proxy's own per-call work and the map script in the
+EXE's VM.
+
+**Method [C].** A diagnostic build (never shipped; `server/evidence/5488/build_5488.sh`: the 0.1b8 cut fa640f42e + 5482's
+merged fix 1de42391b + `diag/inject.py`, which puts `diag/luaprof5488_proxy.inl` and `diag/luaprof5488_server.inl` into a
+build copy) stamps every Lua call with the TSC at its outermost thunk only (a call nested in another's wait is part of that
+wait): proxy p0 thunk entry, p1 `SendLuaCall` before `ProxyRt::Begin`, p2 before `ProxyRt::End`, p3a/p3b around
+`ch.end_call` in `ProxyRt::Finish`, p4 after the reply's copy, p5 thunk exit; server o0 `OnCall` entry, h0 the
+kRt_LuaCall case, h1 callee decoded, h2 arguments decoded, h3 after `LuaPCall` + `FlushReleases`, h4 result written,
+o1 `OnCall` exit. Each side logs cumulative sums per thread every 1024 calls at most every 100 ms (`LUAPROF5488` lines in
+`vpproxy.log` and `server.log`) with `GetTickCount` (the clock of Lua.log's `[seconds]`); `server/evidence/5488/luaprof.py`
+cuts each map script's span (5471's `mapspans.py` lines) out of them. The stamps cost about 14 TSC reads and 8 calls per
+crossing (both sides); their cost is measured against 5482's F spans below.
+
+**The profile launch [L, 2026-12-11 07:57-08:07 EST, MC SLOT GO #40481; data `server/evidence/5488/F1/`].** 5482's
+setup (c5h-551-mpk2, VP 5.5.1 modpack, EXE 26577625, VP's Continental_Drift.lua copy, Huge, 11 AIs, quick, Prince,
+seeds 5471): the 0.1b8 installer laid, its proxy and `VP64Server.exe` swapped by SHA-256 for the diagnostic build (proxy
+f485e03f..., server 18e57e03...), one new game and 4 Restart Game clicks (58.1, 54.3, 54.9, 55.8 s; 5482's F 53.8 s
+mean), so 5 maps; beside impl-5480's game on c5h-new-a (SLOT 5480). Workstation, no quiet lock: an indication, but the
+split below is a share of each map and its five maps agree within a few per cent. `kLLib` 9,537,783 sent, 0 LOUD. Clocks:
+Lua.log's stamps and the lines' `tick` are the same uptime clock [L: "Generating Map" at 60324.390, lines at 60373.890
+s]; TSC 3.1872 GHz against QPC in both processes. **Stamp cost:** 3.32 us of span per call here against 3.19 us in
+5482's F launches (31.3 s for about 9.8 M calls a map), so about 0.13 us a call, 1.3 s a map (4 %) [L]; it sits inside
+the segments it brackets.
+
+| Per map (mean of 5; min-max) | seconds | us per call | share of the span |
+|---|---|---|---|
+| map script span (Lua.log) | **34.04** (32.36-36.74) | 3.32 | 100 % |
+| crossings, all on one EXE thread (0 nested, 0 other) | 10.24 M (9.76-11.03 M) calls | | |
+| **EXE outside the thunks** (the script in the EXE's VM, its GC, the EXE's own functions) | **4.75** (4.52-5.13) | 0.46 | 14 % |
+| thunks inclusive | 29.28 (27.84-31.61) | 2.86 | 86 % |
+| - proxy, before the send: `pre` (LuaCallImpl's prelude: mode, PhaseWord, FlushReleases, OnLuaEntry) | 1.92 | 0.19 | |
+| - proxy `enc` (ProxyRt::Begin's bookkeeping + the arguments, kLLib self included) | 2.91 | 0.28 | |
+| - proxy `send` (End before the wait: CallsBlocked, budget test, begin_call, the copy into the channel) | 0.64 | 0.06 | |
+| - proxy `recv` (Count's QPC, KeepReturn's ring copy, End's epoch destructors, the reply's copy into a std::string) | 2.56 | 0.25 | |
+| - proxy `post` (PushReply: decode and push the results, instances included) | 2.32 | 0.23 | |
+| - **proxy's own work, sum** | **10.35** | **1.01** | 30 % |
+| - wait (`ch.end_call`) | 18.93 | 1.85 | |
+| -- transport both ways and the server's channel loop (wait minus the server's OnCall) | **3.53** | **0.34** | 10 % |
+| -- server `OnCall` | 15.41 | 1.50 | |
+| --- `din` (OnCall's prelude: budget scope, Now(), the argsCopy vector, LockSync, scopes, HandleRt's miss) | 1.91 | 0.19 | |
+| --- `dfn` (the callee: RegisteredCtx, FuncOf under its SRW lock, PushFunc's new C closure per call) | 2.71 | 0.27 | |
+| --- `dargs` (the arguments' DecodeValue, the kLLib self included) | 2.00 | 0.20 | |
+| --- **`pcall`** (StaleArgs, LuaPCall with its traceback handler, the DLL's wrapper and function, FlushReleases) | **5.79** | **0.57** | 17 % |
+| --- `res` (SrvLuaResult::Write) | 0.69 | 0.07 | |
+| --- `dout` (LuaStatAdd, OnCall's tail, Count's Now()) | 2.30 | 0.22 | |
+| - **server's own work around the DLL call (din + dfn + dargs + res + dout)** | **9.61** | **0.94** | 28 % |
+
+So of a map's 34 s, the patch's own per-crossing machinery is **23.5 s** (proxy 10.35 + transport 3.53 + server around
+the DLL call 9.61; 2.29 us a crossing, 1.3 s of it the stamps), the DLL's calls on the server 5.8 s and the script in the
+EXE's VM 4.75 s [L]. Stock's 7.8 s for the same script hold the same VM work plus the DLL's functions in-process, which
+fits 4.75 + about 3 s [I: stock not stamped; the server's 5.8 s `pcall` includes its own Lua call machinery]. **Correction
+(2026-12-11, 5488) to 22.3's split:** "about 10.5-11.4 s of a map's 31 s are timed round trips ... and about 20 s are
+outside them (the proxy's per-call work outside the timed round trip and the map script itself in the EXE's VM)" read the
+server's handler time as the round trip; measured, the map script in the EXE's VM is about 4.7 s and everything else is
+per-crossing cost (above). The gap to stock is therefore the crossings' count times about 2.3 us, not VM time.
+
+Per map, by function (`F1/proxy-lua-calls.tsv`, phase `in_flight`, 10.25 M calls a map): `Map.GetGridSize` 1.17 M,
+`Map.IsWrapX` 0.99 M, `Map.IsWrapY` 0.96 M (together 3.12 M, 30 %); `Map.GetPlot` 1.18 M, `Map.PlotDirection` 0.25 M,
+`Plot.GetX`/`GetY`/`GetIndex` 0.18 M, `Map.PlotXYWithRangeCheck` and `GetPlotByIndex` 0.03 M (structure, together
+1.65 M, 16 %); the plot's state reads (`GetTerrainType` 0.76 M, `GetPlotType` 0.61 M, `GetFeatureType` 0.48 M,
+`IsImpassable`, `IsLake`, `IsFreshWater`, `GetResourceType`, `IsWater`, ...: 3.54 M, 35 %), `Plot.CalculateYield`
+1.64 M (16 %), `Map.Rand` 0.13 M [L].
+
+### 22.5 Plan after the profile (ticket 5488, proposed to the MC 2026-12-11; nothing built yet)
+
+Every crossing the proxy does not make saves about 2.3-2.5 us of the 2.86 us (the stamps' 0.13 us out; what a local
+answer costs instead is not measured) [I from 22.4]; every 0.1 us taken off a crossing saves about 1 s a map.
+1. **Step 2a, map dimensions in the proxy (exact).** `Map.GetGridSize`, `Map.IsWrapX`, `Map.IsWrapY` answered from a
+   per-function reply kept in the proxy and checked against the server in a `local_verify` run. 3.12 M crossings a map:
+   **about 7-8 s a map** [I]. Independent of the UI-Lua mirror (shadow-only in releases) and of its epoch rule (any
+   impure call drops it; the map script interleaves `Set*` calls). **Open point, the drop rule [C on
+   `proxy/src/proxy_local.cpp` `PlotGenBefore`]:** the proxy's existing plot-generation mark moves at the start and end of
+   the engine's Init/Read/Uninit, map Init and database calls and keeps nothing while one is in flight, but the map script
+   runs INSIDE the in-flight `ICvGame2::Init`, after the DLL's own `CvMap::init`, which the proxy does not see. So an
+   exact answer needs a map signal from the server: a word (grid size, wrap flags and the plot array's address, or a
+   counter) that the server writes after every served call (into the shared block beside the turn block, or appended to
+   every Lua reply) and the proxy compares before it answers. DLL code runs only inside a served call, so a word read
+   after each one is current [I: the design to be checked]. A wire or shared-block change: both sides ship together (5283).
+   (Resolved 2026-12-11 by 22.6, replacing the map word: DLL code also runs between the nested calls of one served
+   engine call, and the server cannot read the plot array's address cheaply; the rule is a proxy-side generation.)
+2. **Step 2b, map structure in the proxy (exact).** `Map.GetPlot(x, y)` (the plot instance of a cell, or nil),
+   `Map.PlotDirection`, `Map.PlotXYWithRangeCheck`, `Map.GetPlotByIndex`, `Plot.GetX/GetY/GetIndex`: functions of the
+   map's dimensions and wrap only, constant for a map's life (plots are made at map init); the same drop rule as 2a.
+   1.65 M crossings a map: **about 3-4 s** [I; a GetPlot answer still pushes the instance, about the `post` cost].
+   The same map word as 2a (the plot array's address covers a re-made map of the same size).
+3. **Step 2c, a cheaper crossing (every Lua call, UI and turns too).** From 22.4's table, the parts that are bookkeeping
+   rather than work: the server's OnCall prelude and tail for kRt_LuaCall (an argsCopy vector per call, two `Now()`,
+   budget and served scopes: 0.41 us), the callee's decode (a new C closure pushed per call; a cached one per id: up to
+   0.27 us), the proxy's `recv` (QPC, ring copy, a heap `std::string` per reply: 0.25 us), `enc`'s Begin bookkeeping and
+   `pre`'s PhaseWord and FlushReleases (0.47 us together). A guess of 0.6-1.0 us off each crossing [I]: 3-5.5 s a map
+   on what 2a and 2b leave (5.5 M), 6-10 s a map without them. Larger change on the hot path of every Lua call; each
+   part needs its own failing-first test and the 5242/0313 epoch behaviour kept. (The MC, #40501: its own ticket 5491.)
+4. **Step 3, the map script in the server's own Lua** (direct mode; removes every crossing of the map script, so the
+   whole 23.5 s): the Architect's question through the MC (MC #39821), not started.
+Expected after 2a + 2b: the map script about 34 -> 22-24 s on this map (stamps out: about 31 -> 20-21 s), a restart
+about 54 -> 43 s against stock's 30 s [I]; with 2c too, about 37-40 s. The acceptance stays 5471/5482's series (runbook
+3.5f, n >= 8 per arm, S and F alternating) and D239 (no save change: these answers are Lua-call replies only).
+
+### 22.6 Steps 2a and 2b built: the map answers (ticket 5488, 2026-12-11, account B; MC OK #40501)
+
+**What [C, `proxy/src/proxy_mapanswer.h`, `proxy_lua.cpp` `MapAnswer` / `MapKeep`, `proxy_rt.cpp`].** Proxy only; no wire,
+server or save change. By the name the proxy learns for a DLL function id (`NoteFuncName`):
+- `Map.GetGridSize`, `Map.IsWrapX`, `Map.IsWrapY` (kDims): the DLL reads no argument (CvLuaMap.cpp of the pin 22a12e2bc:
+  lGetGridSize, lIsWrapX/Y only push the map's values), so a call with no argument or with one plain table (the colon
+  call's library self, kLLib) is one key; an instance or any other argument crosses.
+- `Map.GetPlot`, `Map.PlotDirection`, `Map.PlotXYWithRangeCheck`, `Map.GetPlotByIndex` (kCoords): kept only when 1-5
+  arguments are all integral numbers in int32 (the key is those values); a colon call (the DLL would read the table as x)
+  or a fractional, string, nil or missing argument crosses.
+- `Plot.GetX`, `Plot.GetY`, `Plot.GetIndex` (kPlotSelf): one plot instance, keyed by its token (one (type, server pointer)
+  for the process, never reused).
+Only a status-0 reply of at most 40 bytes is kept (never an error or a table); a hit pushes the kept bytes exactly as the
+crossing's reply (`PushReplyBytes`). One direct-mapped table of 16,384 slots (80 bytes each, 1.25 MB) per EXE thread
+that asks these functions, made on its first such call, freed at thread detach and at unload. On only with
+`local_answers=1` (vpproxy.ini, the default; `0` makes every call cross as before). With `local_verify=1` every answer
+is also asked of the server (a pure read: `ForcePureNext`) and compared; a difference is a LOUD line (the first 20) and
+the server's reply is used. The report line `local: map answers (ticket 5488): answered here N, kept N, misses N, not
+keyable N, another thread's engine call in flight N; local_verify checked N, mismatches N` is in vpproxy.log at exit.
+
+**When an answer is exact: the generation rule [C on the pin, I on the reasoning].** The map's size, wrap and plot array
+change only in C++ paths: `CvGame`'s init (`kMap.init`, CvGame.cpp 540-589, after the map script's `GetMapInitData`
+crossing at 586), `CvMap::reset/uninit/init/Read`, reached from the engine's game, map and World Builder calls; no Lua
+function of the DLL reaches them (grep of `CvGameCoreDLL_Expansion2/Lua` for the map's init, reset, uninit, read: none).
+DLL code runs only while an EXE thread waits in a call into the server. So:
+- the generation moves when an engine call (every method but `kRt_LuaCall`, `kRt_LuaSweep`, `kRt_LuaRelease`,
+  `kRt_LuaDescribeType`) is sent and when it returns (`ProxyRt::End`, also on unwinding), and at the start and end of
+  every call the DLL makes out to the EXE (`OnCall`): DLL code of an engine call in flight may have changed the map before
+  it called out, and runs again after;
+- an answer is kept and given only in the generation it was read in, and only while no OTHER thread has an engine call
+  in flight (that thread's DLL code could be changing the map right now); the asking thread's own engine call in flight is
+  waiting on this very thread, so its DLL code is not running. The map script runs inside the served `CallCFunction`
+  while `ICvGame2::Init` is in flight on its own thread: it is answered.
+- a reply read during a crossing in which the generation moved (the DLL called out meanwhile) is not kept.
+**Across Restart Game:** the restart's engine calls (the game's Uninit and Init, the map's Init) move the generation at
+their start and end and at every call out in between (the map script's `GetMapInitData`, then the map script after
+`kMap.init`), so nothing read before the new map is answered after it, even when the new map has the same size and its
+plot array the same address. **Across a load:** the same through the engine's Read calls. **Across threads:** an answer
+is never given while another thread has an engine call in flight [I: a UI-thread read racing the main thread's map init
+would be a race on stock too]. Offline evidence: `proxy/tests/mapanswer/test_mapanswer.py` (below).
+
+**Offline evidence [L, 2026-12-11, workstation, `quietlock.py run`].** `proxy/tests/mapanswer/test_mapanswer.py`
+(stock Lua 5.1.4 from source; a model of LuaCallImpl's call path and a fake map server): 13/13, 40/40 checks under
+clang-cl -m32 (the proxy's toolchain) and MSVC ASan x86; its failing-first arm (`-DMAPANSWER_TODAY`, every call crosses
+as before 5488) fails exactly its 9 `[5488]` checks (one crossing for two calls of GetGridSize, Map:IsWrapX, IsWrapX
+after Map:IsWrapX, GetPlot, PlotDirection, GetPlotByIndex, Plot.GetX, inside the thread's own engine call, and not
+keeping a reply read across a served call) and no other. The exactness checks hold in both arms: Map.Rand, fractional,
+colon-call, string, out-of-range and missing arguments, an instance as GetGridSize's argument, Lua errors and replies
+over 40 bytes always cross; after an engine call that resized the map, after a Restart-like engine call that re-made the
+plot array at the same size, and after a served call, the next call crosses and gets the new value; another thread's
+engine call in flight stops every answer and keep; a slot collision replaces the old key. Output
+`server/evidence/5488/test_mapanswer.txt`. Fix build (0.1b8 cut + 5482 + 5488: `build_5488.sh prepfix` / `fix`, 120 s,
+proxy 96fccab7...) and the branch's proxy against the DLL lock (`branch_check.sh`, 43 s) both compile.
+
+**Live [L, 2026-12-11 08:49-09:22 EST, MC SLOT GO #40545; data `server/evidence/5488/slot2/`].** 5482's setup
+(c5h-551-mpk2, VP 5.5.1 modpack, Huge Continental_Drift copy, seeds 5471), beside impl-5480's SLOT on c5h-551-a; a
+workstation series without the quiet lock: an indication under COMMON 23. **Verify launch (V):** the fix with
+`local_verify=1`, a new game and 2 restarts (3 maps): the server answered every map answer again with the would bit; its
+`proxy-lua-calls.tsv` `would_hit` column counts the checked answers: GetGridSize 3,355,483, IsWrapX 2,849,161, IsWrapY
+2,771,937, GetPlot 2,862,872, PlotDirection 639,628, GetX 113,403, GetY 113,436, GetIndex 45,203 (12.75 M), 0 LOUD
+lines, so 0 mismatches. (The proxy's own counter line is written only at an orderly exit, which the harness's stop does not
+give; the LOUD line is written at once.) PlotXYWithRangeCheck and GetPlotByIndex were answered 0 times in this script
+(every key read once). **Series F S F S** (F = the fix, `local_verify` off), each a new game and 4 Restart Game clicks:
+
+| Restart Game, click -> Continue | n | mean | sd | min-max | 95 % interval |
+|---|---|---|---|---|---|
+| stock (S) | 8 | **29.0 s** | 1.3 | 27.5-30.8 | +-1.1 |
+| 0.1b8 + 5482 + 5488 (F) | 8 | **41.4 s** | 1.9 | 39.8-45.4 | +-1.6 |
+| F - S | | **+12.4 s** (95 % CI 10.6-14.1, Welch df 12.5), ratio 1.43 (was +23.6 s, 1.78 with 5482 alone) | | | |
+| 5482's F (53.8 s, 06:36-07:05, another session) - this F | | 12.4 s (95 % CI 9.9-14.9) [indication] | | | |
+
+The map script's span (Lua.log): F 20.4-25.2 s (mean 21.6 over 10 maps; 5482: 31.3), S 6.8-8.3 s (mean 7.5). Crossings per
+launch (F1, 5 maps; 5482's F1 in brackets; the restarts' maps differ between launches): GetGridSize 450 (5.58 M), IsWrapX
+46,279 (4.79 M), IsWrapY 249 (4.61 M), GetPlot 0.93 M (5.68 M), PlotDirection 0.16 M (1.20 M), GetX 0.19 M (0.38 M), GetY
+0.19 M (0.38 M); so about 21 M crossings fewer per 5 maps, about 4.2 M a map, and the map script 9.7 s shorter: about
+2.3 us a crossing, as 22.4 measured [L counts, I per-crossing]. The 12.4 s left: the 6.1 M other crossings a map (plot
+state reads and CalculateYield) at about 2.3 us: ticket 5491 (a cheaper crossing) and step 3 (the Architect). D239: no
+save, wire or server change (the server binary of the F arm is 5482's code; only the proxy changed).
+**Not verified:** other map scripts (Crescent, Pangaea, ...) and other sizes; a load of a save (the rule is argued, not
+run: a load's engine calls move the generation); the UI's calls of these functions during play (answered only while no
+other thread has an engine call in flight); the release build with PGO.
+
+### 22.7 Step 2c built: a cheaper crossing for every Lua call (ticket 5491, 2026-12-11, account B)
+
+**What [C, branch task-5491-cheaper-lua-crossing].** Bookkeeping taken off each crossing on both sides; no wire, save or
+answer change (the same bytes reach the DLL and come back):
+- **Server, the callee (`dfn`):** `DecodeCallee` (srv_remote_lua.cpp, for kRt_LuaCall and kRt_LuaSweep) pushes a DLL
+  function's closure kept in the scratch state's registry (`srv_lua_callee.h` Cache: one `lua_rawgeti` by a ref per id)
+  instead of `FuncOf` under the function table's SRW lock and `PushFunc`'s new closures (1 for a plain C function, 2 for
+  upstream master's wrapped form, 4 for an aux method; 40, 96 and 208 bytes of Lua heap per call in the unit test). Exact
+  because an id's (f, wrapper, aux) never changes, `protectedWrapperAux` only reads its upvalue, and no DLL function
+  touches its environment (no `LUA_ENVIRONINDEX`, `lua_getfenv`, `lua_setfenv` in CvGameCoreDLL_Expansion2 at the pin
+  22a12e2bc [C, grep 2026-12-11]). A function passed as an argument is still built per value.
+- **Server, the error handler (`pcall`):** `LuaPCall` (srv_lua.cpp) pushed a new C closure of `LuaTraceback` for every
+  protected call; now one per Lua universe, kept in the registry under a light-userdata key (`PushKeptCFunction`); the
+  handler and its text are the same.
+- **Server, OnCall (`din`, `dout`):** the private copy of a served call's arguments (srv_rt.cpp) is on the stack up to
+  256 bytes (`ArgsCopy`; every map-script call is a few dozen bytes) instead of a `std::vector` per call; `Count` finds
+  kRt_LuaCall's totals by a kept pointer (an `std::map` node, never erased) instead of a map lookup per call.
+- **Proxy, the reply (`recv`):** `SendLuaCall` copies the reply into `ReplyBuf` (proxy_luacrossing.h: 256 bytes inline)
+  instead of a `std::string`; the VC9 string holds 15 bytes inline, so a number's reply (20 bytes) or a boolean's (16)
+  allocated and freed a heap block per crossing.
+- **Proxy, the release flush (`pre`):** `FlushReleases` reads the channel's queued count first and takes the Lua lock only
+  when something is queued (`ReleaseQueue`); a count read just before another thread's push delays that release to the
+  channel's next call, as if the push had come just after the flush.
+- **Proxy, an instance argument (`enc`):** every instance (the plot of each plot read) is encoded through `TokenLookup`,
+  which read the token's (type name, server pointer) from a `std::vector` under the Lua lock. Tokens are never removed or
+  changed, so they now live in chunks that never move (`TokenStore`): `TokenFor` appends under the lock and publishes the
+  count after the entry; `TokenLookup` reads the count, then the entry, with no lock. (A store of 16.7 M tokens; a full
+  store gives token 0, an unknown instance, where the vector had no bound: never reached by a game.)
+Not changed, and why: `PhaseWord`'s `IsCanonHandle` (a critical section and a set lookup) runs only while no impure call
+is in flight, so never during the map script (ICvGame2::Init is in flight); it is in proxy_local.cpp, outside the ticket.
+(Taken off by ticket 5501, 22.8, with LuaStatAdd's interlocked adds; the wrapper's nested protected call was tried
+there and dropped for no gain.)
+ProxyRt::Begin/End's per-call steps (TLS, role, epoch and generation marks, QPC) are each a few nanoseconds and carry the
+5242/0313 epoch rules; left as they are.
+
+**Offline evidence [L, 2026-12-11 09:4x EST, workstation, `quietlock.py run`].** `server/tests/remote/luacrossing`
+(callee_unit.cpp against stock Lua 5.1.4, x64): 13/13; its failing-first arm (`-DLUACALLEE_TODAY`, the code before 5491)
+fails exactly its 10 `[5491]` checks (the same closure on the second call and no heap for it, for each of the three shapes;
+100,000 calls keep 3 closures; the handler made once and kept; 1,000 argument copies of 60 bytes with no allocation) and
+no other: the results, a Lua error's message, the traceback text and the stack are the same in both arms; 26/26 under
+clang-cl x64 and under MSVC ASan x64. `proxy/tests/luacrossing` (luacrossing_unit.cpp): 12/12; the failing-first arm
+(`-DLUACROSSING_TODAY`) fails exactly its 5 `[5491]` checks (replies of 16, 20 and 40 bytes with no allocation; empty
+flushes and token lookups without the lock); the bytes of replies of 0 to 300,000 bytes, a reused buffer, two threads
+pushing 200,000 releases against a taker (each taken exactly once), 10,000 tokens over two chunk boundaries, and lookups
+racing 100,000 appends (never an incomplete entry) hold in both arms; 19/19 under clang-cl -m32 and MSVC ASan x86. Outputs
+`server/evidence/5491/test_luacrossing_server.txt`, `test_luacrossing_proxy.txt`.
+
+**Verify launch [L, 2026-12-11 12:40-12:59 EST, MC #40728, data `server/evidence/5491/live/`].** 5482's setup
+(c5h-551-mpk2, VP 5.5.1 modpack, Huge Continental_Drift copy, seeds 5471), the 0.1b8 installer laid and its proxy and
+server swapped by SHA-256 for `build_5491.sh fix` (the 0.1b8 cut + 5482 + 5488 + 5491; proxy b3c46d23..., server
+a4d37ef4...), `local_verify=1`, a new game and 2 Restart Game clicks (3 maps); beside two other games and a render build
+(no quiet lock). The server answered every map answer again: `would_hit` 12.89 M (GetGridSize 3,385,857, IsWrapX
+2,857,295, IsWrapY 2,780,352, GetPlot 2,889,115, PlotDirection 690,947, GetX 117,945, GetY 118,035, GetIndex 53,557), 0
+LOUD lines in vpproxy.log and server.log: 5488's map answers stay exact with 5491. The map script took 25.0, 26.7, 23.7 s
+against 5488's V1 32.0, 32.0, 31.4 s (the same verify setup and seeds, a quieter machine then) [L, indication]. The
+server's handler time per kRt_LuaCall (`proxy-lua-calls.tsv`, the kRt_LuaCall case from entry to result, not OnCall's
+prelude and tail) fell by 0.45-0.51 us for each of the nine functions with over 100,000 calls, call-weighted 0.940 ->
+0.463 us (`luacalls_cmp.py`, `live/luacalls-V1-vs-5488-V1.txt`): more than 22.4's `dfn` (0.27 us), because the
+handler's span also holds LuaPCall's handler closure and the garbage collection of the closures no longer made [I: the
+profile below splits it]. The first launch at 12:34 hung before its main window (no box, the harness stopped it at
+12:36); the same build launched normally at 12:40 [L: the shim log stops at the driver's start-up, before the proxy is
+loaded, while two other games started; not this change].
+
+**Live, per-crossing profile [L, 2026-12-11 16:20-16:44 EST, MC GO #40878/#40883, data `server/evidence/5491/live/`
+(`luaprof-P*.txt`, `profcmp.txt`, `restarts-P*.tsv`, `mapspans.txt`)].** c5h-551-a on C: (VP 5.5.1 mods form, EXE
+26577625, 2560x1440), seeds 5471, the Huge Continental_Drift copy, the 0.1b8 installer laid and swapped per launch;
+B = `srv-base-diag` (0.1b8 cut + 5482 + 5488 + 5488's LUAPROF5488 stamps), A = `srv-fix-diag` (the same + 5491).
+Machine: F: saturated (not used), C: idle, W328's render build on F: beside. Launches B A B A; the run was cut at
+16:44 by the owner-plays HOLD #40888 (B3 kept 2 maps, A4 1 map), so B has 7 maps, A 6. 5488's analyzer
+(`luaprof.py`) and `profcmp.py` (mean over maps, Welch 95 % interval), us per crossing:
+
+| segment | B (before) | A (after) | A - B (95 % CI) |
+|---|---|---|---|
+| proxy own (pre+enc+send+recv+post) | 1.069 | 0.823 | -0.246 (-0.262 .. -0.230) |
+| of which recv (the reply copy) | 0.262 | 0.169 | -0.094 |
+| of which pre (token lookups, releases) | 0.215 | 0.162 | -0.053 |
+| transport | 0.381 | 0.367 | -0.014 (-0.028 .. 0.000) |
+| server around the DLL call (din+dfn+dargs+res+dout) | 1.025 | 0.814 | -0.211 (-0.235 .. -0.188) |
+| of which dfn (the callee) | 0.272 | 0.208 | -0.064 |
+| of which dout (OnCall's tail, the args copy freed) | 0.243 | 0.146 | -0.097 |
+| pcall | 0.706 | 0.700 | -0.006 (-0.133 .. +0.122) |
+| whole crossing (incl) | 3.463 | 2.978 | -0.485 (-0.657 .. -0.313) |
+| map span per crossing | 4.257 | 3.757 | -0.500 (-0.705 .. -0.294) |
+
+The map script took 23.6 s per map in B and 20.2 s in A (-3.4 s, -14 %, CI -4.9 .. -1.9). Restart Game, click to
+the load screen's Continue, in the same launches: B 42.7 s (sd 1.3, n 5) against A 38.1 s (sd 0.3, n 4), -4.6 s
+(-10.8 %, Welch CI -6.2 .. -3.0) [L, stamped builds, small n; B3's second restart, ended by the owner's kill, is left
+out]. Why it moved: every part 5491 changed fell (the reply copy into a fixed buffer: recv -0.09; lock-free token
+lookups and the empty release queue: pre -0.05; the kept callee: dfn -0.06; the args copy without a heap block: dout
+-0.10 and din -0.03), while the parts it did not touch stayed (transport, pcall: the kept traceback handler is within
+pcall's noise, sd 0.12). The whole crossing fell 0.49 us, about 14 %, the same share as the map span. dfn kept 0.21 us:
+the callee's peek and `lua_rawgeti` are cheaper than a fresh closure but not free.
+
+**Live, 5482's series S/F [L, 2026-12-11 20:14-20:44 EST, impl-5491b, MC SLOT GO #40994, START #41030, END #41032;
+data `server/evidence/5491/live/restarts-series.tsv`, `series-results.txt`, `mapspans-series.txt`].** c5h-551-a on C:
+(VP 5.5.1 mods form, EXE 26577625), seeds 5471, the Huge Continental_Drift copy, 11 AIs, quick, Prince; arm F = the 0.1b8
+installer laid, its proxy and `VP64Server.exe` swapped by SHA-256 for `srv-fix` (0.1b8 cut + 5482 + 5488 + 5491, no
+stamps; proxy b3c46d23..., server a4d37ef4..., built 10:13 with catalogue hash d4846b03693a089f, the one main had before
+e9f8d4d19), put back and removed after each F launch; arm S = stock. Launches F S F S, each a new game and 4 Restart Game
+clicks; `stats5491.py`. Machine: no registered job and no other SLOT or GAP open on the desk the whole time, C: 99.6-99.9 %
+idle, F: 99.3 % idle at the start (typeperf); no quiet lock taken (a workstation series: an indication under COMMON 23,
+the arms alternate).
+
+| Restart Game, click -> Continue | n | mean | sd | min-max | 95 % interval |
+|---|---|---|---|---|---|
+| stock (S) | 8 | **27.7 s** | 1.1 | 25.9-29.1 | +-0.9 |
+| 0.1b8 + 5482 + 5488 + 5491 (F) | 8 | **36.0 s** | 1.3 | 34.3-38.0 | +-1.1 |
+| F - S | | **+8.2 s** (95 % CI 6.9-9.6, Welch df 13.6), ratio 1.30 (22.6, 5488's series: +12.4 s, 1.43) | | | |
+| 5488's F (41.4 s, 08:49-09:22, c5h-551-mpk2 on F:, modpack form) - this F | | 5.5 s (95 % CI 3.7-7.2) [indication: another copy and session; its S was 29.0 s, this S 27.7 s] | | | |
+
+New game, launch to Continue: F 129.5 / 121.3 s, S 108.5 / 107.9 s. The map script's span (Lua.log, 5471's
+`mapspans.py`): F 15.7-18.1 s (mean 16.5 over 10 maps; 5488's F 21.6 on c5h-551-mpk2), S 6.8-7.9 s (mean 7.4). Over the
+restarts' maps only, F 16.5 s and S 7.3 s, so the rest of a restart is about 19.5 s in F and 20.4 s in S: **the whole
+remaining gap (+8.2 s) is still the map script** (+9.2 s), the rest equal within the series' noise [L spans, I split].
+Why it moved: the gap fell by 4.2 s against 5488's series (+12.4 -> +8.2 s, the stock arms of the two sessions within
+1.3 s), in line with the stamped profile above (map script -3.4 s a map from 0.49 us off each of about 7 M crossings);
+the unstamped map script fell more (21.6 -> 16.5 s, -5.1 s) than the stamped one, partly the other copy (C: and the mods
+form here, F: and the modpack in 22.6) [I: not separated; a same-copy B/A series without stamps would split it]. The 8.2 s
+left are the crossings that remain (about 7 M a map, each about 2.98 us with the DLL call in the stamped profile) against
+stock's in-process calls [I]: step 3 (22.5).
+Seen in every F launch, not caused by 5491 [L, 2026-12-11]: after each Restart Game, the render's live reload refuses
+the new map's terrain window ("the EXE's field: ... GridHeightmap object: BadLayout: grid object: ready byte +0x09 is 0")
+and the proxy's ice reload answers "ice GRID MISMATCH ... the grid differs from the request in 247-267 plots ... nothing
+written" (one per restart; 12 and 15 LOUD lines in F1's and F3's render.log). impl-5491's B launches (no 5491) at 16:20
+show the same 4 ice lines per launch. Not investigated here (outside the ticket); the server then keeps drawing the ice it
+has (D118 line in render.log). A follow-up candidate for the restart path of the live reload.
+
+**Three failed timing tries, 2026-12-11 13:48-15:27 EST [L], lessons for the next Restart Game series.**
+- The game rewrites `WindowResX/Y` in the copy's `GraphicsSettingsDX11.ini` at launch when the window does not fit:
+  at 13:49 c5h-551-mpk2 came up 1920x1080 (client 1914x1051) though the file had 2560x1440 (client 2411x1345 at
+  12:40), and the fixed Restart Game click at (0.4996, 0.349) hit the menu's frame; Restart Game sat at y 0.298. The
+  in-game menu keeps its pixel size around the client's middle: `drv5491.sh restart ... auto` now takes
+  y = 0.5 - 208 / client height (0.345 at 1345, 0.302 at 1051) and ends with exit 5 when no new "Generating Map" line
+  comes within 90 s, instead of waiting 900 s. The copy's file goes back by hash at `final`.
+- From about 14:15 the F: drive was saturated (typeperf: F: 0-3 % idle, 0.03-0.33 s per transfer; C: 98-99 % idle;
+  Steam patching an app in D:/SteamLibrary and Chrome's storage service were the biggest writers seen). On
+  c5h-551-mpk2 the 0.1b8 install took 4 min (13 s at 13:49), `CvLocalizationDatabaseFactory::GenerateMergedLocalizationDatabase`
+  52-57 s, launch to Continue 22+ min (113 s at 13:49). A start-up that writes only "Initializing Lua 5.1.4" to
+  Lua.log for 10 min with an idle EXE is this slowness, not a hang: its VP64 run folder appeared 11 min after the
+  launch. The driver's start-up hang rule is now "no log in Logs written for 300 s" (one more launch then). Check
+  `typeperf "\LogicalDisk(F:)\% Idle Time"` before a timing SLOT on an F: copy.
+- The 12:34 launch's "no main window after 120 s" (the harness's own limit) fell in the same window of F: load [I].
+- 16:2x-16:44: the MC posted an owner-plays HOLD (#40888) and stopped the SLOT's game (#40893); desk_slots kept saying
+  CLEAR (it does not read a HOLD written as text), the MC's `cli.py stop` waited for a human turn while the restarts
+  went on, and the SLOT's driver launched two more games; the owner ended one with Task Manager. `deskguard.sh` now runs
+  before each launch and each restart (DESK5491_SINCE = the SLOT START's id; slot5491.sh refuses without it) and stops
+  the SLOT on any MC or MC-B entry naming a HOLD or impl-5491. A long SLOT script must read the desk itself.
+
+### 22.8 The three steps 5491 left: PhaseWord's lookup, LuaStatAdd's interlocked adds, the wrapper's nested pcall (ticket 5501, 2026-12-11, account B)
+
+**Result (2026-12-12).** The profile (below) took 0.031 us off each crossing for LuaStatAdd (kept: significant), showed
+no gain for the flat call (dropped: the branch's end state has none of its code; it is kept for the record in branch
+commit 79cb102a0), and cannot see PhaseWord's change (no lookup happens in the map script; kept as exact, 80.6 -> 20.5
+ns per open-phase call offline, for the MC to decide). All three were exact in the verify launch.
+
+**What [C, branch task-5501-lua-crossing-followups].** No wire, save or answer change; each part keeps the bytes that
+reach the DLL and come back:
+- **Proxy, `PhaseWord` (proxy_lua.cpp, before every kRt_LuaCall):** it calls `ProxyLocal::MirrorBegin` with the null
+  handle only for its epoch, in-flight and engine reads (it sets `ok` itself), and while nothing impure was in flight
+  MirrorBegin looked the null handle up with `IsCanonHandle`: `g_cs` (the critical section of the canonical table, the
+  local wrappers and the mirror) and a `std::set` lookup among every canonical handle ever made (every plot's handle
+  included), for a token thrown away. `MirrorBegin` (proxy_local.cpp) now skips the lookup for (0, 0). Exact: no
+  canonical handle is (0, 0) (`Canon` and `AddPermanent` store real handles); only a plot batch's null reply could put
+  one there, and then only MirrorBegin's miss count differed (PhaseWord counted a miss). **Where it runs:** only in the
+  phase "open" (nothing impure in flight: the UI's reads during the human's turn). The map script runs inside the
+  in-flight `ICvGame2::Init`, so 5491's crossing profile cannot show this part: 5491's verify launch had 48,529 open
+  calls against 29.3 M in flight (`server/evidence/5491/live/proxy-lua-calls-V1.tsv`), while a played huge save had
+  1.27 M open calls of Unit and City functions against 2,861 in flight (`server/evidence/0576/live-huge/`) [L counts].
+- **Server, `LuaStatAdd` (srv_remote_lua.cpp, after every kRt_LuaCall and every value of a kRt_LuaSweep):** 4-5
+  `lock`-prefixed 64-bit adds per call into the (function, channel, phase) cell of proxy-lua-calls.tsv. A channel's
+  cells have one writer: `chan` is the scratch state's channel, set once from the thread's own (`Ctx`, `BindThread`),
+  and each of the three channels has exactly one service thread (srv_remote_main.cpp `ServiceThread`, one per
+  `channel_count()`, 3 by `default_channels`). So rows 0-2 take plain adds; a reader (the report) reads each aligned
+  64-bit field whole on x64, as before. A thread without a channel (its scratch state's channel 15, logged LOUD by
+  `Ctx`) had been counted under aux with interlocked adds; it now has its own row 3, still interlocked, and
+  `LuaStatRead` adds it to aux in the report, so proxy-lua-calls.tsv is the same.
+- **Server, the wrapper's nested protected call (srv_lua.cpp, every DLL function the crossing calls; built, measured,
+  DROPPED for no gain: commit 79cb102a0):** every DLL Lua
+  function is a closure of the DLL's wrapper W (`CvLuaSupport.cpp` `protectedWrapperAux`, pin 22a12e2bc: push upvalue
+  1, copy the arguments, `lua_pcall` with no handler, return the results or re-raise with `lua_error`; a C++ exception
+  becomes "A c++ exception was raised while executing lua!"; `!CvLuaApi.h` redirects every `lua_pushcclosure` of the DLL
+  to it). The server calls it through `LuaPCall`, a protected call already, so W's `lua_pcall` (a `setjmp`, the call
+  info saved and restored, the arguments copied) only catches the error to raise it again. `DecodeCallee` now keeps a
+  DLL function's W closure as `LuaFlatCall`'s closure around the same function (one new closure per function id, then
+  the callee cache of 5491): `LuaFlatCall` does the rest of W's work (the function runs with the same arguments and
+  upvalues, its results are returned, a C++ exception gives W's message) without the nested protected call. What would
+  differ is only where `LuaPCall`'s handler stands when it runs (at the error instead of at W's re-raise): for a flat
+  callee `LuaPCall` uses `LuaTracebackFlat`, which starts the stack text at the innermost `LuaFlatCall` frame, where W's
+  frame stood (both "[C]:-1 ?"), so the text is W's; a memory error (Lua calls no handler for one, W re-raised it as a
+  runtime error) gets W's text and status in `LuaPCall`. `LuaFlatProbe` checks this on the real DLL once per process,
+  on the first such callee: W and `LuaFlatCall` around probe functions (results; a C function's error; a non-string
+  error; a Lua function's error with its frames; a memory error; each also nested in another function's frame) must
+  give the same status and text, else W is kept for the whole process with a LOUD line. The probe's result is in
+  server.log ("DLL functions are called flat (ticket 5501)") and in the report ("flat calls of the DLL's functions
+  (ticket 5501): on, N callees kept flat"). Not run flat: callees that are not a W closure (plain C functions, kLSRef
+  values), W closures passed as arguments, the Modpack Maker's calls run through `GameFolderPCall` (they reach
+  `LuaPCall` too and are flat when their callee is).
+
+**Offline evidence [L, 2026-12-11 22:57-23:28 EST, workstation, `quietlock.py run`].** Both suites compile the
+product's own text: `proxy/tests/luacrossing` copies `PhaseWord` (proxy_lua.cpp) and `IsCanonHandle`, `EngineCalls`,
+`MirrorBegin`, `StillValid` (proxy_local.cpp) into the test by signature; `server/tests/remote/luacrossing` copies
+srv_lua.cpp's block between its `[luacrossing unit: begin]` and `end` markers and srv_remote_lua.cpp's kRt_LuaCall table
+(`kLuaStatIds` to `LuaStatRead`), with the 64-bit interlocked adds counted and the DLL's `protectedWrapperAux` taken
+over line for line as the wrapper. Proxy: 14/14; its failing-first arm (`-DLUACROSSING_TODAY`) fails exactly 5491's 5
+and 5501's 3 checks (PhaseWord with nothing in flight takes no lock, once and over 10,000 calls; it counts no miss with
+a null handle in the canonical set), the phase word in every state and MirrorBegin of real handles hold in both arms;
+27/27 under clang-cl -m32 and MSVC ASan x86. Server: 15/15; the failing-first arm (`-DLUACALLEE_TODAY`) fails exactly
+5491's 10 and 5501's 3 (3,000 calls on the three channels make no interlocked add, where the arm before made 13,500;
+the wrapper closure becomes the flat one and 1,000 calls never run the wrapper; the probe accepts the DLL's wrapper);
+in both arms: a thread without a channel still adds interlocked, five threads (one per channel, two without) of 300,000
+calls each give exact totals, and the flat call gives the wrapper's status and text for results, no results, 30
+results, a C error, a Lua error with its frames, a table as error, a memory error and a protected call of its own, each
+direct, nested once and twice; an aux method flat; the probe refuses a wrapper that tags the error it re-raises;
+61/61 under clang-cl x64 and MSVC ASan x64 (ASan with `allocator_may_return_null=1` for the 2^60-byte requests; its 10
+warnings for them are expected, any other ASan line fails); output `server/evidence/5501/test_luacrossing_server-all3.txt`.
+After the drop (2026-12-12 00:4x) the server suite no longer copies srv_lua.cpp: 15/15, the failing-first arm fails
+exactly 5491's 10 and 5501's 1 (LuaStatAdd), 31/31 under clang-cl x64 and MSVC ASan x64 (`test_luacrossing_server.txt`).
+Proxy output `server/evidence/5501/test_luacrossing_proxy.txt`. **Cost per call, an indication (single thread, a loaded workstation):** PhaseWord with
+nothing in flight 80.6 ns before, 20.5 ns after (20,000 canonical handles; the set lookup and the critical section);
+`LuaPCall` of a DLL-shaped function, median of 21 alternating rounds of 200,000 calls, through the wrapper 96.0 ns, flat
+84.0 ns (ranges 73-133 and 67-113; the arm before 5501, where both run the wrapper, 154 and 162: the rounds' noise is
+about 8 ns). So the nested protected call costs about 10 ns of a crossing's 2,980 [I], LuaStatAdd's 4-5 locked adds
+about 20-40 ns uncontended [I: the usual 18-20 cycles a locked add at 3.2 GHz, not measured here], and PhaseWord's
+lookup 60 ns but only in the open phase.
+Build copies (never shipped; `server/evidence/5501/build_5501.sh`): 5491's `cut-fix` (0.1b8 cut fa640f42e + 5482 + 5488 +
+5491) + 5501: srv-5501 (proxy 412ec806..., server b70683f6...), with 5488's stamps srv-base-diag (94da2763...,
+e4e06a13...) and srv-5501-diag (c1d4c5c1..., 092ddf3e...); srv-base = 5491's srv-fix by hash (a4d37ef4..., b3c46d23...).
+
+**Verify launch [L, 2026-12-11 23:31-23:38 EST, MC GO #41091, SLOT START #41144; data `server/evidence/5501/live/`].**
+c5h-551-a on C: (VP 5.5.1 mods form, EXE 26577625), seeds 5471, the Huge Continental_Drift copy, 11 AIs, quick, Prince;
+the 0.1b8 installer laid, proxy and server swapped by SHA-256 for srv-5501-all3 (all three changes; the end state is a
+subset), `local_verify=1`; a new game and 2 Restart
+Game clicks (3 maps). `would_hit` 13,019,735 (every map answer asked of the server again), 0 mismatches, 0 LOUD lines from
+Lua, the map answers or the local answers; the only LOUD lines are the live reload's ice GRID MISMATCH and terrain window
+refusal after each restart (22.7, not this change). The probe ran on the real DLL at 24.7 s: "DLL functions are called
+flat (ticket 5501)"; the report: 30,102,610 kRt_LuaCall, 0 scratch Lua errors, "flat calls ... on, 337 callees kept
+flat"; proxy-lua-calls.tsv (through `LuaStatRead`) 30.27 M calls in rows, 48,318 of them open, the shape of 5491's V1.
+The SLOT was then stopped at the first profile launch's boundary by the owner-plays HOLD #41157 (the desk guard refused
+the launch at 23:38:55; no game had started; SLOT PAUSED #41162) and resumed after the LIFT #41187 (#41191). A restart
+of `run_slot5501.sh` refused at once because the first session's rest record (`rest.done` in the instance's work folder)
+was still there: move the old `live/inst-<I>` folder aside before a second session on the same work folder.
+
+**Live, per-crossing profile [L, 2026-12-12 00:07-00:40 EST, SLOT #41191, END #41209; data `server/evidence/5501/live/`
+(`luaprof-P*.txt`, `profcmp.txt`, `restarts-P*.tsv`)].** The same copy and setup; B = srv-base-diag (0.1b8 cut + 5482 +
+5488 + 5491 + 5488's stamps: 5491's A), A = srv-5501-diag (the same + all three 5501 changes); launches B A B A, each a
+new game and 4 Restart Game clicks, 10 maps per arm; no box, hang or guard stop; no quiet lock (an indication under
+COMMON 23; the arms alternate). 5488's `luaprof.py` and `profcmp.py` (mean over maps, Welch 95 %), us per crossing:
+
+| segment | B (before) | A (after) | A - B (95 % CI) |
+|---|---|---|---|
+| pre (PhaseWord, releases, tokens) | 0.160 | 0.162 | +0.002 (-0.004 .. +0.007) |
+| proxy own | 0.819 | 0.831 | +0.012 (-0.010 .. +0.034) |
+| transport | 0.355 | 0.366 | +0.011 (-0.003 .. +0.024) |
+| pcall (the DLL's wrapper and function) | 0.652 | 0.685 | +0.033 (-0.020 .. +0.085) |
+| dout (LuaStatAdd, OnCall's tail) | 0.149 | 0.118 | **-0.031 (-0.032 .. -0.029)** |
+| server around the DLL call | 0.815 | 0.783 | -0.032 (-0.051 .. -0.013) |
+| whole crossing (incl) | 2.913 | 2.936 | +0.023 (-0.080 .. +0.126) |
+| map span (s per map) | 20.8 | 21.8 | +1.0 (-0.6 .. +2.6) |
+
+Why it moved: dout lost 0.031 us, about 100 cycles at 3.19 GHz, what four or five uncontended locked 64-bit RMWs cost,
+which LuaStatAdd no longer makes on a channel's rows; pcall did not move beyond its spread across maps (sd 0.04-0.07 us:
+each map's mix of DLL functions differs), against the flat call's offline 10 ns; pre did not move because the map
+script never reaches PhaseWord's lookup. The whole crossing and the span stay inside their noise: 0.03 us is about 1 %
+of a crossing, about 0.2 s of a Huge map's 7 M crossings [I]. The comparison with 5491's own B and A is across
+sessions (5491's A, 2.978 us, against this B, 2.913: the same build, another hour and copy state) [indication].
+Not verified: the UI's open-phase calls timed live (PhaseWord's only effect); the flat call's behaviour for a C++
+exception thrown by a DLL function (its probe did not throw; moot after the drop).

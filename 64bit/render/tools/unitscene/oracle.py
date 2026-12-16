@@ -4,7 +4,9 @@ game instance. Own code, 2026-11-15. Research: research/05-graphics-composition/
     python -I -X utf8 render/tools/unitscene/oracle.py --out C:/c5-64bit-work/0041/4355/oracle
            --exe C:/c5-64bit-work/render-build/<key>/Release/tools/unitscene/unitscene.exe [--game INSTALL] [--frames F,...]
 
-Every input defaults to the oracle set of worker-common.md (read only): 3907's index and frame records and exports,
+--list-inputs lists every input (ok/MISSING, kept or not) and runs nothing (5401). Every captured or extracted input
+defaults to its copy in F:/c5-64bit-work/keep/5401-test-inputs (5401; was the work folders of 0301, 0327 and the
+scene library; each --<input> option overrides): 3907's index and frame records and exports,
 3909's per-frame unit records, 0327's K3 fits of every catalogue instance (exact_t.py's instances.csv: clip, t, s,
 yaw, T per mesh-instance), 0327's extraction (gr2 manifest, archives) with c5h-c's install and MODS, the catalogue's
 database copy, the bundle's height field, 4354's catalogue text. Steps, each written to OUT:
@@ -44,22 +46,92 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROWS = 98
 WORK_ROOTS = ("c:/c5-64bit-work/", "f:/c5-64bit-work/")
 INST = os.path.expanduser("~").replace("\\", "/") + "/c5-instances/c5h-c"
+# 5401 (2026-12-09): every captured or extracted input is a copy in the kept folder (COMMON 16; on F: by the MC's
+# order #37687), never a ticket's tree that a clean-up removes. Originals and hash lists: ORACLE_KEEP/README.txt and
+# KEEP/3907-exports/README.txt; runbook.md 1.6e.
+KEEP = "F:/c5-64bit-work/keep/5401-test-inputs"
+KEPT_ROOTS = ("c:/c5-64bit-work/keep/", "f:/c5-64bit-work/keep/")
+ORACLE_KEEP = KEEP + "/unit-oracle"
 DEFAULTS = {
     "index": str(REPO / "shell" / "evidence" / "0301" / "3907" / "index.csv"),
-    "runs": "F:/c5-64bit-work/0301/3907/runs",
-    "units_dir": "F:/c5-64bit-work/0301/3909/out/units",
-    "instances": "F:/c5-64bit-work/0327/4153/w2b/all/instances.csv",
-    "manifest": "F:/c5-64bit-work/0327/extract/gr2_manifest.tsv",
-    "fpk_root": "F:/c5-64bit-work/0327/extract/fpk",
+    "runs": ORACLE_KEEP + "/3907-runs",                      # was F:/c5-64bit-work/0301/3907/runs
+    "units_dir": ORACLE_KEEP + "/3909-out/units",            # was F:/c5-64bit-work/0301/3909/out/units (+ ../figures.json)
+    "instances": ORACLE_KEEP + "/4153-instances.csv",        # was F:/c5-64bit-work/0327/4153/w2b/all/instances.csv
+    "manifest": ORACLE_KEEP + "/0327-extract/gr2_manifest.tsv",   # was F:/c5-64bit-work/0327/extract/gr2_manifest.tsv
+    "fpk_root": ORACLE_KEEP + "/0327-extract/fpk",           # was F:/c5-64bit-work/0327/extract/fpk
     "install": INST + "/install",
     "mods": INST + "/Documents/My Games/Sid Meier's Civilization 5/MODS",
-    "db": "F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db",
+    "db": ORACLE_KEEP + "/0327-db/Civ5DebugDatabase.db",     # was F:/c5-64bit-work/0327/db/Civ5DebugDatabase.db
     # 4406 (MC #2108): the TINY_0009 bundle as 0364 re-recorded it at format 3; the 070309 bundle is in
-    # scene-library/retired/ (unit-controller.md 15)
-    "heightfield": "F:/c5-64bit-work/scene-library/bundles/C5H-0301-TINY_0009_20261115-225124_workstation/"
-                   "heightfield/load0003.c5hf",
+    # scene-library/retired/ (unit-controller.md 15). 5401: by then that bundle had moved to scene-library/retired/.
+    "heightfield": ORACLE_KEEP + "/heightfield/C5H-0301-TINY_0009_20261115-225124_workstation/load0003.c5hf",
     "catalogue": str(REPO / "models" / "evidence" / "0041" / "4354" / "catalogue_figures.tsv"),
+    # The exports index.csv (export_dir) and 3909's unit records ("export") name under EXPORTS_3907_ORIG, read from
+    # this copy instead (5401: every export they name whose original still existed on 2026-12-09).
+    "exports": KEEP + "/3907-exports",
+    "export_3901": ORACLE_KEEP + "/0327-export-3901",        # was F:/c5-64bit-work/0327/exports/3901 (oracle_draws)
 }
+EXPORTS_3907_ORIG = "f:/c5-64bit-work/0301/3907/exports/"
+
+
+def kept_export(path, exports_root):
+    """An export path as index.csv or a 3909 unit record writes it (F:/c5-64bit-work/0301/3907/exports/<rel>, either
+    slash) -> the same export under the kept copy EXPORTS_ROOT; any other path is returned unchanged."""
+    p = str(path).replace("\\", "/")
+    if p.lower().startswith(EXPORTS_3907_ORIG):
+        return exports_root.rstrip("/\\") + "/" + p[len(EXPORTS_3907_ORIG):]
+    return str(path)
+
+
+def kept_index(index_path, exports_root, out_path):
+    """index.csv with every export_dir moved to the kept copy, for 4352's oracle_manifest.py (B and C)."""
+    with open(index_path, encoding="utf-8", newline="") as f:
+        rd = csv.DictReader(f)
+        rows, fields = list(rd), rd.fieldnames
+    for r in rows:
+        r["export_dir"] = kept_export(r["export_dir"], exports_root)
+    with open(out_path, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows(rows)
+    return out_path
+
+
+def is_kept(path):
+    return str(path).replace("\\", "/").lower().startswith(KEPT_ROOTS)
+
+
+def list_inputs(a):
+    """--list-inputs (5401): every input of a run, direct and through index.csv, 3909's records and oracle_draws, with
+    'ok' or 'MISSING' and whether it is under the kept folder. Reads names and JSON only.
+    Required: DEFAULTS (a missing one ends a run with exit 3), figures.json, the export of every unit row of index.csv
+    (4352's oracle_manifest.py refuses a missing one: step B fails). Optional: the exports 3909's records name (the pose
+    step counts a missing one as 'file missing'; cities c_industrial and c_modern have been gone since 2026-12-08).
+    Exit 0 every required input present, 3 not."""
+    items = [(k, getattr(a, k), True) for k in DEFAULTS]
+    items.append(("units_dir/../figures.json", str(Path(a.units_dir).parent / "figures.json"), True))
+    if os.path.isfile(a.index):
+        seen = set()
+        for r in csv.DictReader(open(a.index, encoding="utf-8")):
+            if r["kind"] == "unit" and r["export_dir"] not in seen:
+                seen.add(r["export_dir"])
+                items.append(("index export_dir (%s %s)" % (r["scenario"], r["frame"]),
+                              kept_export(r["export_dir"], a.exports), True))
+    if os.path.isdir(a.units_dir):
+        for p in sorted(Path(a.units_dir).glob("*.json")):
+            ex = json.load(open(p, encoding="utf-8")).get("export")
+            if ex:
+                items.append(("3909 record export (%s)" % p.stem, kept_export(ex, a.exports), False))
+    missing = absent = 0
+    for k, v, req in items:
+        ok = os.path.exists(v)
+        missing += req and not ok
+        absent += not req and not ok
+        print("%s\t%s\t%s\t%s" % ("ok" if ok else ("MISSING" if req else "absent-optional"),
+                                  "kept" if is_kept(v) else "not-kept", k, v))
+    print("oracle inputs: %d listed, %d required missing, %d optional absent, %d outside the kept folder"
+          % (len(items), missing, absent, sum(1 for _, v, _r in items if not is_kept(v))))
+    return 3 if missing else 0
 POSE_ROT_TOL = 0.05    # degrees: 0327's fit criterion (unit-playback.md 1, unit-formations.md 12.2)
 POSE_TRANS_TOL = 0.01  # world units (0327: p95 0.0009)
 FIT_TILT_TOL = 0.05    # degrees: a fit whose placement is not a rotation about z alone (rigid-mesh ambiguity: the free
@@ -142,8 +214,10 @@ def unit_figures(insts, members, meshes_per_member):
 # ---------------------------------------------------------------------------------------------- main
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--exe", required=True, help="unitscene.exe of a render build")
+    ap.add_argument("--out", help="required unless --list-inputs")
+    ap.add_argument("--exe", help="unitscene.exe of a render build (required unless --list-inputs)")
+    ap.add_argument("--list-inputs", action="store_true",
+                    help="list every input with ok/MISSING and kept/not-kept, then exit (0 or 3); runs nothing")
     ap.add_argument("--game", default=os.environ.get("C5R_GAME_DIR", INST + "/install"))
     ap.add_argument("--frames", default="", help="only these frames (units_land_L01,...)")
     ap.add_argument("--no-c", action="store_true", help="skip C (the module's draws against the captured ones; GPU)")
@@ -155,6 +229,12 @@ def main(argv=None):
     for k, v in DEFAULTS.items():
         ap.add_argument("--" + k.replace("_", "-"), dest=k, default=v)
     a = ap.parse_args(argv)
+    if a.list_inputs:
+        return list_inputs(a)
+    if not a.out or not a.exe:
+        ap.print_usage(sys.stderr)
+        print("oracle: --out and --exe are required", file=sys.stderr)
+        return 2
     out = Path(a.out)
     if not under_work(out):
         print("oracle: OUT must be under C:/c5-64bit-work/ or F:/c5-64bit-work/ (D83)", file=sys.stderr)
@@ -196,7 +276,8 @@ def main(argv=None):
     # B: 4352's draw-input checks over the manifest (3907's frames and 3901)
     bc = out / "bc"
     bc.mkdir(exist_ok=True)
-    man = OD.write_manifest(bc, a.index, a.db, log)
+    OD.EXPORT_3901 = a.export_3901
+    man = OD.write_manifest(bc, kept_index(a.index, a.exports, bc / "index_kept.csv"), a.db, log)
     bunits, bcb1, bsum, bmeshes = OD.run_b(bc, man, draw_oracle, a.game, a.db, game_exe, log)
     summary["B"] = {"summary": bsum, "cb1": {"%s %s" % k: v for k, v in sorted(bcb1.items())}}
     print("B:", bsum)
@@ -248,7 +329,7 @@ def main(argv=None):
         if rec:
             d = next((d for d in rec["draws"] if str(d["n"]) == row["draw"]), None)
             if d and d.get("t27"):
-                row["_buf"] = os.path.join(rec["export"], "buffers", "%s_%s.bin" % (d["t27"]["res"], d["t27"]["sha"]))
+                row["_buf"] = os.path.join(kept_export(rec["export"], a.exports), "buffers", "%s_%s.bin" % (d["t27"]["res"], d["t27"]["sha"]))
         by_unit[(fr, int(row["object"]))].append(row)
 
     # 3. pose: list and rows

@@ -15,6 +15,8 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent / 'tiers'))
 import take_release as tr  # noqa: E402
 from stages import instance as I  # noqa: E402
+sys.path.insert(0, str(HERE))
+import export_fixture as xf  # noqa: E402  (ticket 0857: skips in an export)
 
 TIER_STAGES = HERE.parent / 'tiers' / 'stages'
 SHA55 = '6d1f3a1016624dc97bdd48f8f2a54e180ebb2237599e3119b653b19e968c0f57'
@@ -52,6 +54,10 @@ class VpOfTag(unittest.TestCase):
 
 
 class TierStages(unittest.TestCase):
+    def setUp(self):
+        # the take's suites (2026-12-09): in an export the tier stages are absent and these failed instead of skipping
+        xf.skip_without(TIER_STAGES, 'the release tiers')   # ticket 0857: the tier module is not exported
+
     def test_modpack(self):
         m = tr.load_stage_module('modpack', TIER_STAGES)
         self.assertEqual(m.vp_defaults(ctx('Release-5.5.1')),

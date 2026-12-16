@@ -98,6 +98,11 @@ struct TriggerStreamConfig
 	// the section while route S is taken; the units host ticks and draws them. Mixed particle and model VisEffects stay
 	// stage A (counted). The offline log keeps every record. Off: nothing of 4790 runs.
 	bool particles = false;
+	// Ticket 4989 (AircraftDamageSmoke; research/05 extras-units.md 4989): the unit extras' own particle instances
+	// (srvunits::UnitsExtras::particleEffect(), a particle-only VisEffect of the install), in a scene of their own,
+	// extraParticles(), with no divert: every fight record goes on exactly as without it, with or without `particles`.
+	// Empty (no unit extra wants particles): nothing of 4989 runs.
+	std::string extraParticleEffect;
 };
 
 // Ticket 5052 (T): the Terrains and Features rows' EffectTypeTag by ID. False with why (out then holds what was read).
@@ -205,6 +210,12 @@ public:
 	// Stage 4 (the live look's pass words): with lines given, one 'units particles (4790): ...' line of the divert's and
 	// the scene's counters, at most every 10 s and only when one of them changed (0795's props line pattern).
 	void particlesFrame(double nowMs, std::vector<std::string>* lines = nullptr);
+	// Ticket 4989: the unit extras' particle scene (null unless cfg.extraParticleEffect was named, the effect routes opened
+	// and that effect resolves as a particle-only VisEffect of the install; extraParticlesWhy() says why when it was
+	// named), and its tick by the frame's clock (nothing without the scene).
+	SrvParticleScene* extraParticles() { return xscene_.get(); }
+	const std::string& extraParticlesWhy() const { return xparticlesWhy_; }
+	void extraParticlesFrame(double nowMs);
 
 	class Subs;
 
@@ -220,6 +231,9 @@ private:
 	std::unique_ptr<Subs> subs_;
 	std::unique_ptr<FightGeometry> geo_;          // 4728: the positions (figures, bones) and the flight planner
 	c5m::EffectLibrary fxlib_;                    // 4728
+	std::unique_ptr<SrvParticleScene> xscene_;    // 4989: the unit extras' particles (after fxlib_: destroyed before it)
+	std::string xparticlesWhy_;
+	double xparticleLastMs_ = -1;
 	std::unique_ptr<c5r::effects::EffectNames> names_;
 	std::unique_ptr<EffectRoutes> routes_;
 	std::string effectsWhy_;

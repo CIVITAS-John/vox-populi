@@ -33,8 +33,8 @@ inline uint32_t MakeType(uint32_t kind, bool engine) { return (kind & kKindMask)
 // was such a change). The proxy sends it with kRt_Boot and the server answers with its own; a pair that differs
 // refuses to go on at that first call, and the player gets the D118 report and popup naming both numbers and the
 // remedy (run the VP64 patch installer again). 0 is what a side older than ticket 5283 shows (it sends no number).
-// History: 1 = the wire of ticket 5283 (5248's push token and 5252's read-ahead included).
-const uint32_t kWireProtocol = 1u;
+// History: 1 = ticket 5283's wire (5248's push token and 5252's read-ahead included); 2 = 5482 (Lua value tag kLLib).
+const uint32_t kWireProtocol = 2u;
 const uint32_t kWireProtocolNone = 0u;  // the other side sent no number: it is older than ticket 5283
 // The pair goes on only with equal numbers; a side without the number (0) never matches.
 inline bool WireProtocolMatch(uint32_t mine, uint32_t theirs) { return theirs != kWireProtocolNone && theirs == mine; }
@@ -291,7 +291,8 @@ const char* const kLockShmPrefix = "Local\\VPProxyLock_";
 
 // ------------------------------------------------------------------------------------------ Lua value codec
 // One value = u32 tag, then the tag's payload. Tables are copied by value (keys and values recursively, at most
-// kLuaMaxDepth levels and kLuaMaxBytes per value; beyond that the value is sent as kLUnsupported and counted).
+// kLuaMaxDepth levels and kLuaMaxBytes per value; beyond that the value is sent as kLUnsupported and counted), except a
+// library table of the DLL's registration, which the proxy sends as kLLib (ticket 5482).
 enum LuaTag
 {
 	kLNil = 0,
@@ -310,7 +311,12 @@ enum LuaTag
 	                   // __instance is a lightuserdata token (proxy table token -> pointer), metatable LuaTypes[name].
 	kLERef = 9,        // u32 ref id, u32 Lua type: an engine-side value kept in the engine registry (a Lua function
 	                   // of the map script). Server side: a stub C closure that calls kRtE_LuaCall.
-	kLUnsupported = 10 // str Lua type name of a value the codec cannot carry (decoded as nil, counted, logged once)
+	kLUnsupported = 10, // str Lua type name of a value the codec cannot carry (decoded as nil, counted, logged once)
+	kLLib = 11         // (ticket 5482) str global name: a library table the DLL's registration made (Map, Game, Players,
+	                   // ...), sent by reference instead of by value (a colon call such as Map:IsWrapX() passes it as
+	                   // argument 1). The proxy sends it for a table RegisterScriptLibraries recorded (proxy_libref.h);
+	                   // the server pushes its scratch state's global of that name, an empty table (LOUD, counted) when
+	                   // that is not a table (srv_lua_libref.h). The server does not send it in 5482's step.
 };
 const uint32_t kLuaMaxDepth = 16;
 const uint32_t kLuaMaxBytes = 4u * 1024u * 1024u;

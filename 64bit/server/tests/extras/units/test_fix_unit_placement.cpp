@@ -19,6 +19,8 @@
 #include "units/srv_units_core.h"
 #include "extras/units/srv_units_extras.h"
 #include "extras/units/srv_unit_placement_fix.h"
+#include "render/srv_height_generation.h"   // ticket 5531
+#include "render/srv_liveterrain.h"         // ticket 5531: ApplyWindow, the server's in-place height writer
 #include "c5r/heightfield/heightfield.h"
 #include "c5r/units/placement.h"
 #include "srv_options.h"
@@ -591,13 +593,265 @@ bool CaseCache()
 	}
 	PlacementCounts n;
 	EXPECT(srvextras::PlacementCountsOf(*x, n) && n.picks == 1 && n.moved == 3);
-	// the plot's ground flattened in place (same grid object): the next frame picks again and no longer moves
+	// the plot's ground flattened in place (same grid object) and the write announced as ApplyWindow announces it (ticket
+	// 5531: the per-frame signature is gone; only the server's in-place writer changes heights in place): the next frame
+	// picks again and no longer moves
 	for(uint32_t r = 0; r < g.samplesY; ++r)
 		for(uint32_t c = 0; c < g.samplesX; ++c)
 			g.h[g.index(c, r)] = 0;
+	srvrender::BumpHeightWriteGeneration();
 	io = UnitOverride();
 	EXPECT(x->beginFrame(fr, why) && x->unit(XU(table[0]), io, why) && !io.root);
 	EXPECT(srvextras::PlacementCountsOf(*x, n) && n.picks == 2 && n.flat == 1);
+	return true;
+}
+
+// ---- ticket 5531: the per-unit cache ----------------------------------------------------------------------------------
+// A frame of the extra alone over the table: every unit at rest at its record's plot centre (no scene root); out = the
+// override of each unit in table order.
+bool PlaceFrame(srvextras::UnitExtra& x, UnitExtrasFrame& fr, const std::vector<SrvFeed::UnitRecord>& table, double t,
+                std::vector<UnitOverride>& out)
+{
+	std::string why;
+	fr.tMs = t;
+	fr.units = &table;
+	if(!x.beginFrame(fr, why))
+		return false;
+	out.assign(table.size(), UnitOverride());
+	for(size_t i = 0; i < table.size(); ++i)
+	{
+		const int px = table[i].plot % (int)fr.width, py = table[i].plot / (int)fr.width;
+		if(!x.unit(XU(table[i], true, px, py), out[i], why))
+			return false;
+	}
+	return true;
+}
+
+// The uncached answer for a unit at rest (taken at once) on the plot: the pick computed now from the field as it is
+bool Uncached(const c5r::heightfield::HeightGrid& g, int plot, int width, UnitOverride& want)
+{
+	float cx = 0, cy = 0;
+	if(!cu::plotCentre(g, plot % width, plot / width, cx, cy).ok())
+		return false;
+	const FlatGround fg = srvextras::FindFlatGround(g, cx, cy);
+	want = UnitOverride();
+	want.footRadius = srvextras::FootRadiusFor(fg);
+	if(fg.move)
+	{
+		want.root = true;
+		want.rootX = cx + fg.dx;
+		want.rootY = cy + fg.dy;
+	}
+	return true;
+}
+
+bool SameOverride(const UnitOverride& a, const UnitOverride& b)
+{
+	return a.root == b.root && (!a.root || (a.rootX == b.rootX && a.rootY == b.rootY)) && a.footRadius == b.footRadius &&
+	       a.show == b.show && a.heading == b.heading && a.scale == b.scale && a.lift == b.lift;
+}
+
+// A rectangle of the field written through liveterrain::ApplyWindow (the server's in-place writer), every height = h
+bool WriteFlat(c5r::heightfield::HeightGrid& g, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint16_t height)
+{
+	namespace liveterrain = srvrender::liveterrain;
+	liveterrain::Rect r;
+	r.x0 = x0;
+	r.y0 = y0;
+	r.w = w;
+	r.h = h;
+	r.heights.assign((size_t)w * h, height);
+	r.materials.assign((size_t)w * h, 0);
+	liveterrain::ApplyStats st;
+	std::string why;
+	return liveterrain::ApplyWindow(g, std::vector<liveterrain::Rect>(1, r), st, why);
+}
+
+// Steady state: after the first frame no signature and no pick runs (main computed one signature per plot per frame)
+bool CaseSteady()
+{
+	c5r::heightfield::HeightGrid g = Grid();
+	std::unique_ptr<srvextras::UnitExtra> x = srvextras::MakeFixUnitPlacement(Vp64Opt::kCount);
+	const uint8_t v = cu::kFlagVisible;
+	std::vector<SrvFeed::UnitRecord> table = {Rec(0, 7001, kWarrior, kLand, 23, v, 1), Rec(0, 7002, kWarrior, kLand, 23, v, 2),
+	                                          Rec(0, 7003, kWarrior, kLand, 21, v, 3), Rec(0, 7004, kWarrior, kLand, 26, v, 4)};
+	UnitExtrasFrame fr;
+	fr.grid = &g;
+	fr.width = 10;
+	fr.height = 8;
+	std::vector<UnitOverride> io;
+	PlacementCounts n;
+	EXPECT(PlaceFrame(*x, fr, table, 1000, io) && srvextras::PlacementCountsOf(*x, n));
+	const uint64_t sigs1 = n.sigs, picks1 = n.picks;
+	EXPECT(picks1 == 3 && n.cachedPlots == 3);   // plots 21, 23, 26 (two units on 23)
+	for(int f = 1; f < 10; ++f)
+		EXPECT(PlaceFrame(*x, fr, table, 1000 + 16.0 * f, io));
+	EXPECT(srvextras::PlacementCountsOf(*x, n) && n.frames == 10 && n.picks == picks1 && n.sigs == sigs1 && n.moved == 20);
+	return true;
+}
+
+// A write through ApplyWindow drops the cache: a plot whose ground changed is picked again, one whose ground did not keeps
+// its pick (its signature is compared once after the write); the bump alone compares again and picks nothing
+bool CaseWrite()
+{
+	c5r::heightfield::HeightGrid g = Grid();
+	std::unique_ptr<srvextras::UnitExtra> x = srvextras::MakeFixUnitPlacement(Vp64Opt::kCount);
+	const uint8_t v = cu::kFlagVisible;
+	std::vector<SrvFeed::UnitRecord> table = {Rec(0, 7001, kWarrior, kLand, 23, v, 1), Rec(0, 7002, kWarrior, kLand, 26, v, 2)};
+	UnitExtrasFrame fr;
+	fr.grid = &g;
+	fr.width = 10;
+	fr.height = 8;
+	std::vector<UnitOverride> io;
+	PlacementCounts n0, n;
+	EXPECT(PlaceFrame(*x, fr, table, 1000, io) && io[0].root && !io[1].root && srvextras::PlacementCountsOf(*x, n0));
+	// the bump alone: both plots compared once, nothing picked, the same answer
+	srvrender::BumpHeightWriteGeneration();
+	EXPECT(PlaceFrame(*x, fr, table, 1016, io) && io[0].root && srvextras::PlacementCountsOf(*x, n));
+	EXPECT(n.picks == n0.picks && n.sigs == n0.sigs + 2);
+	EXPECT(PlaceFrame(*x, fr, table, 1032, io) && srvextras::PlacementCountsOf(*x, n) && n.sigs == n0.sigs + 2);
+	// plot (3, 2)'s ground flattened through ApplyWindow (centre (192, 110.9): samples x 150..233, rows 100..155)
+	EXPECT(WriteFlat(g, 150, 100, 84, 56, 0));
+	EXPECT(PlaceFrame(*x, fr, table, 1048, io) && !io[0].root && io[0].footRadius == 0 && srvextras::PlacementCountsOf(*x, n));
+	EXPECT(n.picks == n0.picks + 1 && n.sigs == n0.sigs + 4);   // (3, 2) picked again; (6, 2) compared and kept
+	UnitOverride want;
+	EXPECT(Uncached(g, 23, 10, want) && SameOverride(io[0], want) && Uncached(g, 26, 10, want) && SameOverride(io[1], want));
+	return true;
+}
+
+// A change of plot, of the grid object, of its size or of its sample buffer gives the answer for the new input
+bool CaseChange()
+{
+	c5r::heightfield::HeightGrid g = Grid();
+	std::unique_ptr<srvextras::UnitExtra> x = srvextras::MakeFixUnitPlacement(Vp64Opt::kCount);
+	std::vector<SrvFeed::UnitRecord> table = {Rec(0, 7001, kWarrior, kLand, 23, cu::kFlagVisible, 1)};
+	UnitExtrasFrame fr;
+	fr.grid = &g;
+	fr.width = 10;
+	fr.height = 8;
+	std::vector<UnitOverride> io;
+	UnitOverride want;
+	EXPECT(PlaceFrame(*x, fr, table, 1000, io) && io[0].root);
+	// the plot changes (still at rest): the flat plot's answer at once
+	table[0].plot = 26;
+	EXPECT(PlaceFrame(*x, fr, table, 1016, io) && !io[0].root && Uncached(g, 26, 10, want) && SameOverride(io[0], want));
+	table[0].plot = 23;
+	EXPECT(PlaceFrame(*x, fr, table, 1032, io) && io[0].root && Uncached(g, 23, 10, want) && SameOverride(io[0], want));
+	// another grid object, flat: picked again
+	c5r::heightfield::HeightGrid flat = Grid();
+	std::fill(flat.h.begin(), flat.h.end(), (uint16_t)0);
+	fr.grid = &flat;
+	EXPECT(PlaceFrame(*x, fr, table, 1048, io) && !io[0].root && io[0].footRadius == 0);
+	// the same object, a new sample buffer moved in (a load of another field, as the scene's tapPoll does)
+	fr.grid = &g;
+	EXPECT(PlaceFrame(*x, fr, table, 1064, io) && io[0].root);
+	c5r::heightfield::HeightGrid load = Grid();
+	std::fill(load.h.begin(), load.h.end(), (uint16_t)0);
+	g = std::move(load);
+	EXPECT(PlaceFrame(*x, fr, table, 1080, io) && !io[0].root && Uncached(g, 23, 10, want) && SameOverride(io[0], want));
+	// a larger grid in the same object (another map size): picked again
+	g = Grid(12, 8);
+	EXPECT(PlaceFrame(*x, fr, table, 1096, io) && Uncached(g, 23, 10, want) && SameOverride(io[0], want));
+	return true;
+}
+
+// N frames equal to the uncached path: units at rest on slope, rough and flat plots, plots changing between frames, and
+// ApplyWindow writes at some frames; every frame every unit's override equals the pick computed from the field as it is
+bool CaseUncached()
+{
+	c5r::heightfield::HeightGrid g = Grid();
+	std::unique_ptr<srvextras::UnitExtra> x = srvextras::MakeFixUnitPlacement(Vp64Opt::kCount);
+	const uint8_t v = cu::kFlagVisible;
+	std::vector<SrvFeed::UnitRecord> table;
+	for(int i = 0; i < 24; ++i)
+		table.push_back(Rec(i % 3, 8000 + i, kWarrior, kLand, 21 + (i % 7) + 10 * (i % 3), v, (uint32_t)i + 1));
+	std::sort(table.begin(), table.end(), [](const SrvFeed::UnitRecord& a, const SrvFeed::UnitRecord& b) {
+		return a.owner != b.owner ? a.owner < b.owner : a.id < b.id;
+	});
+	UnitExtrasFrame fr;
+	fr.grid = &g;
+	fr.width = 10;
+	fr.height = 8;
+	std::vector<UnitOverride> io;
+	size_t compared = 0, moved = 0;
+	for(int f = 0; f < 40; ++f)
+	{
+		if(f % 5 == 3)
+			for(size_t i = 0; i < table.size(); i += 4)
+				table[i].plot = 21 + (int)((table[i].plot - 21 + 3 + f) % 7) + 10 * (int)(i % 3);   // some units change plot
+		if(f == 11)
+			EXPECT(WriteFlat(g, 150, 100, 84, 56, 0));               // (3, 2) flattened
+		if(f == 23)
+			EXPECT(WriteFlat(g, 40, 150, 60, 60, 30 * 255));          // a plateau at 30 units on row 3's west
+		if(f == 31)
+			EXPECT(WriteFlat(g, 150, 100, 84, 56, 40 * 255));         // (3, 2) raised to a step
+		EXPECT(PlaceFrame(*x, fr, table, 1000 + 16.0 * f, io));
+		for(size_t i = 0; i < table.size(); ++i)
+		{
+			UnitOverride want;
+			EXPECT(Uncached(g, table[i].plot, 10, want));
+			if(!SameOverride(io[i], want))
+			{
+				char b[200];
+				snprintf(b, sizeof(b), "frame %d unit %d plot %d: root %d (%.3f, %.3f) foot %.2f, uncached root %d (%.3f, %.3f) foot %.2f", f,
+				         table[i].id, table[i].plot, (int)io[i].root, io[i].rootX, io[i].rootY, io[i].footRadius, (int)want.root,
+				         want.rootX, want.rootY, want.footRadius);
+				g_fail = b;
+				return false;
+			}
+			compared++;
+			moved += io[i].root ? 1 : 0;
+		}
+	}
+	EXPECT(compared == 40 * 24 && moved > 0 && moved < compared);
+	return true;
+}
+
+// The rest state's rule at the lookup (ticket 5531: no per-frame sweep): a unit absent for ONE frame is first seen again
+// when it comes back (the move at once, no ease), a unit offered every frame keeps easing in across the table's sweep
+// (every 64 frames), and the sweep changes no answer
+bool CaseAbsent()
+{
+	c5r::heightfield::HeightGrid g = Grid();
+	std::unique_ptr<srvextras::UnitExtra> x = srvextras::MakeFixUnitPlacement(Vp64Opt::kCount);
+	std::vector<SrvFeed::UnitRecord> table = {Rec(0, 7001, kWarrior, kLand, 23, cu::kFlagVisible, 1)};
+	std::vector<SrvFeed::UnitRecord> none;
+	UnitExtrasFrame fr;
+	fr.grid = &g;
+	fr.units = &table;
+	fr.width = 10;
+	fr.height = 8;
+	const FlatGround pick = srvextras::FindFlatGround(g, kCx3, kCy2);
+	EXPECT(pick.move);
+	std::string why;
+	auto frame = [&](double t, float rootX, UnitOverride& io) {
+		fr.tMs = t;
+		fr.units = &table;
+		io = UnitOverride();
+		UnitExtraUnit u = XU(table[0]);
+		u.hasRoot = true;
+		u.rootX = rootX;
+		u.rootY = kCy2;
+		return x->beginFrame(fr, why) && x->unit(u, io, why);
+	};
+	UnitOverride io;
+	EXPECT(frame(1000, kCx3 - 20.0f, io) && !io.root);                      // walking in
+	EXPECT(frame(1016, kCx3, io) && io.root && io.rootX == kCx3 && x->animating());   // arrived: eases in from share 0
+	fr.units = &none;
+	fr.tMs = 1032;
+	EXPECT(x->beginFrame(fr, why));                                          // absent for one frame
+	EXPECT(frame(1048, kCx3, io) && io.root && io.rootX == kCx3 + pick.dx && !x->animating());   // first seen again: at once
+	// walk off and arrive again, then stay offered across frames 64 and 128 (sweeps): the ease runs its 400 ms unchanged
+	EXPECT(frame(1064, kCx3 + 5.0f, io) && !io.root);
+	EXPECT(frame(2000, kCx3, io) && io.root && io.rootX == kCx3);            // arrived at t = 2000
+	double t = 2000;
+	for(int f = 0; f < 140; ++f)
+	{
+		t += 4.0;   // 140 frames of 4 ms: the ease (400 ms) ends at frame 100, two sweeps on the way
+		EXPECT(frame(t, kCx3, io) && io.root);
+		const float share = srvextras::SettleShare(t, 2000);
+		EXPECT(io.rootX == kCx3 + pick.dx * share && x->animating() == (share < 1.0f));
+	}
 	return true;
 }
 
@@ -736,6 +990,8 @@ const Case kCases[] = {
     {"place_flag_off", CaseFlagOff}, {"place_inputs", CaseInputs}, {"place_held", CaseHeld},
     {"place_settle", CaseSettle},   {"place_cache", CaseCache},   {"place_cost", CaseCost},
     {"place_foot", CaseFoot},
+    {"place_steady", CaseSteady},   {"place_write", CaseWrite},   {"place_change", CaseChange},   // ticket 5531
+    {"place_uncached", CaseUncached}, {"place_absent", CaseAbsent},
 };
 
 }  // namespace

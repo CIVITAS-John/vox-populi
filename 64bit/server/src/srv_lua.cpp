@@ -16,6 +16,7 @@
 //     or a table of column values), GameDefines (Defines), DB.Query / DB.CreateQuery, Locale (over the real CvLocalization:
 //     srv_loc.cpp, issue 1704), MapModData, Modding (no mods), Events / LuaEvents (no-op).
 #include "srv_common.h"
+#include "remote/srv_lua_callee.h"	// ticket 5491: LuaPCall's handler kept per Lua universe
 #include <stdio.h>
 #include <stdarg.h>
 #include <map>
@@ -633,10 +634,14 @@ static int LuaTraceback(lua_State* L)
 	return 1;
 }
 
+// Ticket 5491: LuaTraceback's closure, made once per Lua universe and kept in its registry under this byte's address
+// (before 5491 every protected call built a new C closure for its handler: one allocation per kRt_LuaCall).
+static char s_kTracebackKey;
+
 int LuaPCall(lua_State* L, int nArgs, int nRet)
 {
 	const int base = lua_gettop(L) - nArgs;
-	lua_pushcfunction(L, LuaTraceback);
+	SrvLuaCallee::PushKeptCFunction(L, &s_kTracebackKey, LuaTraceback);
 	lua_insert(L, base);
 	const int rc = lua_pcall(L, nArgs, nRet, base);
 	lua_remove(L, base);

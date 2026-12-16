@@ -1083,4 +1083,33 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	                           (unsigned)attached.size())));
 	return true;
 }
+
+// ================================================================================================ ticket 5414
+// The shared tail of the non-fatal reports: the lines and their order are those of the inline tails it replaces
+// (proxy_ui_bridge_rt.cpp WriteUiDrawReport, the four route S parts' ReportThread; the unit test compares them).
+bool ReportNonFatal(Input in, const std::string& proxyDir, const std::string& optionsIni, const NonFatalSink& sink)
+{
+	in.nonFatal = true;
+	in.d33 = false;
+	const std::string prefix = std::string(sink.prefix ? sink.prefix : "") + ": ";
+	std::wstring root, dir;
+	std::vector<std::string> lines;
+	if (!Root(&root))
+		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
+	else
+		Write(in, root, &dir, &lines);
+	if (sink.log)
+		for (size_t i = 0; i < lines.size(); ++i) sink.log((prefix + lines[i]).c_str());
+	if (dir.empty()) dir = root;
+	std::string helperLine;
+	const bool started = (sink.startHelper ? sink.startHelper : ProxySession::StartHelper)(
+	    ProxySession::Widen(proxyDir), L"popup", dir, optionsIni.empty() ? std::wstring() : ProxySession::Widen(optionsIni),
+	    &helperLine);
+	if (sink.log)
+		sink.log((prefix + (started ? "" : (sink.popupFailed ? sink.popupFailed : "")) + Scrub(helperLine) +
+		          "; the game goes on (non-fatal)")
+		             .c_str());
+	if (sink.flush) sink.flush();
+	return started;
+}
 }  // namespace ProxyReport

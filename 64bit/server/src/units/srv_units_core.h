@@ -175,6 +175,8 @@ struct BuiltFrame
 	size_t listed = 0, culled = 0, notDrawn = 0;
 	bool fading = false;          // a fade is running in this frame
 	std::map<int64_t, UnitXform> xforms;   // issue 4981: by UnitKeyOf; empty without a unit extra
+	std::vector<int64_t> smoke;            // ticket 4989: the listed (not culled) units an extra smokes (UnitOverride::smoke),
+	                                       // by UnitKeyOf in table order; empty without such an extra
 };
 
 // Issue 4981: each prepared unit of `plan` with an entry in `xforms` turned to its yaw and scaled about its pivot (the
@@ -196,8 +198,27 @@ size_t ApplyUnitXforms(c5r::units::FramePlan& plan, const std::map<int64_t, Unit
 // whole AI phase (up to 245 frames), so a frame bound ended the walk with the unit at its new plot ahead of its flag. A
 // walk with no position is ended once a unit event of turn kHoldTeleportTurns or more after its newest kind 12 is taken;
 // kWalkStartQuietFrames is left only for a walk with no game turn known (none since the start or a load).
+// Ticket 5150 (unit-combat-server.md 18.x; 5139 (2c) [L]): F9's bounds count TIME, not drawn frames. At the AI phase's ~286
+// drawn frames a second 30 frames were about 0.105 s, shorter than the EXE's own pauses inside one walk (the first position
+// of a leg 0.164 s after its dispatch, an embark pause on its plot 0.1-0.4 s), so F9 ended walks the EXE still played. The
+// quiet time is the sum, over the frames noted since the newest position (or the kind 12), of each frame's step capped at
+// kWalkQuietDtCapMs (a stall, with no EXE frames and so no positions, counts as one capped step), restarted when the clock
+// or the frame ids go back. kWalkQuietMs after a position (30 frames at 60 frames a second), kWalkStartQuietMs before the
+// first one where 0974's turn bound does not apply (no game turn known, a leg's gap). A walk whose attacker's combat waits
+// behind it (fightBehind: a combat record of this walk names the unit as its attacker) with no leg of it left before the
+// fight (legs <= 1) ends kWalkFightQuietMs after its last position: the EXE starts RunCombatSim right after the walk's last
+// position and posts no arrival before it [L, 5139's stock timeline], and the server's fight waits behind the walk (5066
+// (a)) until F9 ends it, so the bound is its start; 500 ms there would start it later than at 30 frames at high rates. The
+// clock is UnitsHost's frame clock (cam.nowMs), a bundle's recorded nowMs in unitfeed. With that, F9's end of a walk whose
+// advance waits behind its fight (5151's moveAfterFight, under setArrivalKeepsAdvance) keeps its newest root as 5151's
+// arrival does (counted quietKeptForAdvance): live F9, not an arrival, ends that walk. Off (setWalkQuietByTime(false)):
+// main's frame bounds kWalkQuietFrames / kWalkStartQuietFrames and main's F9 end, byte for byte.
 const int64_t kWalkQuietFrames = 30;
 const int64_t kWalkStartQuietFrames = 120;
+const double kWalkQuietMs = 500.0;
+const double kWalkStartQuietMs = 2000.0;
+const double kWalkFightQuietMs = 100.0;
+const double kWalkQuietDtCapMs = 100.0;
 // Ticket 0971 (pan-coherence.md 7.4 F-A, unit-server-scene.md 17.6): in mode exe a teleport or rebase (kinds 13 / 30) does
 // not move the figure before the EXE does. The unit stays at its newest position (its last EXE root) or, without one, at
 // the plot it stood on before the batch, until the EXE posts a position for it (the EXE moves its unit, and the flag with
@@ -221,6 +242,23 @@ const int32_t kHoldTeleportTurns = 2;
 // F9's end of a walk, a combat naming the unit and a kOverflow give the rest at once; a load drops it. Once a combat names a
 // unit its later visual events pass for the rest of that hold (the fights take them as before). Off (setHoldVisuals(false)):
 // 0971's rule, byte for byte.
+// Ticket 5137 (unit-combat-server.md 18.x, fork #36): in mode exe a combat (25 / 28) that names a unit held by a teleport
+// ends that hold at the combat's drain, with the unit at its newest held teleport's plot (kind 13's a[2], kind 30's a[3])
+// and no root: the EXE dispatches the teleports before the combat in queue B, so stock fights from there, while the hold
+// kept the figure at its stale EXE root (or the plot it left), and the fight's hold froze that view at the drain. A walk
+// the unit opens after it (the winner's advance, kind 12 in the same drain) starts from that plot, as does a walk opened
+// while held before the combat that has no position yet. The queued visual events are given as 0973's fight rule gives
+// them. A newest plot of -1 (a NULL plot) leaves the unit at its record's plot. Known limit [I]: a combat queued behind
+// another fight or a walk moves the figure at the drain, while stock moves it when queue B reaches the teleport. Off
+// (setFightEndsTeleportHold(false)): main's rule, byte for byte.
+// Ticket 5151 (unit-combat-server.md 18.x, 5138's draft (2)): in mode exe a kind 12 taken while the unit walks and a combat
+// has named it (5225's legFought: the winner's advance in the same drain) continues the open walk, and the fight waits
+// behind that walk (5066 (a)). The EXE plays the advance only after the fight, so at the arrival that ends the walk the
+// unit stands where its walk arrived: the root is kept at the arrival's position (its x, y, z; the bridge's (0, 0), no known
+// position: the newest root), not cleared to the record's plot (already the advance's end), and the fight starts there.
+// The advance's own positions and arrival come after the fight (no walk open; 5219's coreless end gives its arrive).
+// Counted arrivalsKeptForAdvance; an arrival with no position of a unit with no root keeps the snap (arrivalsSnappedNoPos).
+// Off (setArrivalKeepsAdvance(false)): the rule before 5151, byte for byte.
 // Ticket 5171 (unit-server-scene.md 17.7.6, fork #42): in mode exe an embark or disembark (kind 21) of a walking unit waits
 // in the same queue until the EXE's walk reaches the plot it was posted on. The DLL posts the whole move in one call: the
 // hops so far (kind 12), the embark on the last of them (pOldPlot, the event's plot), the rest (kind 12); the EXE plays the
@@ -275,6 +313,8 @@ struct PosCounters
 	uint64_t quietEnds = 0;       // walks ended by F9's rule (no position for kWalkQuietFrames / kWalkStartQuietFrames, or
 	                              // ticket 0974: no first position for kHoldTeleportTurns game turns)
 	uint64_t quietByTurn = 0;     // ticket 0974: of quietEnds, those ended by the turn bound (no first position)
+	uint64_t quietByFight = 0;    // ticket 5150: of quietEnds, those ended by kWalkFightQuietMs (a combat waits behind)
+	uint64_t quietKeptForAdvance = 0;   // ticket 5150: of quietEnds, walks whose advance waits behind the fight: root kept
 	uint64_t placeEnds = 0;       // walks ended by a teleport or a rebase (kinds 13 / 30)
 	uint64_t removeEnds = 0;      // walks ended by the unit's removal (kind 14)
 	uint64_t loadEnds = 0;        // walks ended by a load (kind 32)
@@ -295,6 +335,7 @@ struct PosCounters
 	uint64_t teleByQuiet = 0;     // ... by F9's end of a walk begun while held
 	uint64_t teleByGone = 0;      // ... by the unit's creation (11), removal (14) or a load (32)
 	uint64_t teleByOther = 0;     // ... by a kind 13 / 30 that cannot be held (the unit hidden in the table, ...)
+	uint64_t teleByFight = 0;     // ticket 5137: ... by a combat naming the unit (at its newest teleport's plot)
 	uint64_t teleFrames = 0;      // unit-frames drawn held by a teleport (at its last root or the plot it left)
 	int32_t lastTurn = -1;        // the newest game turn of a unit event taken (-1 none since the start or the load)
 	// ticket 0973: the visual events behind the hold (setHoldVisuals)
@@ -330,6 +371,9 @@ struct PosCounters
 	uint64_t legEnds = 0;         // arrival records that ended a leg of an open walk with a later leg to play (no arrive)
 	uint64_t legsMerged = 0;      // arrivals with legs left by the count that came on the table's plot: the walk ended (the
 	                              // EXE played its kind 12s as one walk)
+	// ticket 5151: the arrival of a walk whose advance (a kind 12 after a combat that named the walking unit) waits
+	uint64_t arrivalsKeptForAdvance = 0;   // its root kept at the arrival's position (no snap to the record's plot)
+	uint64_t arrivalsSnappedNoPos = 0;     // such arrivals with no position of a unit with no root: the snap, as before
 	// ticket 5237: the figures stop with the EXE's root (setWalkStops)
 	uint64_t rootStops = 0;       // open walks whose root stood (kRootStillPositions still positions after it moved)
 	uint64_t rootStopsLeg = 0;    // of them, stops before a later leg (the walk's current facing, not the end facing)
@@ -414,13 +458,26 @@ public:
 	void build(const CullCamera* cam, const c5r::heightfield::HeightGrid* grid, double tMs, BuiltFrame& out, int64_t frameId = -1);
 	// Issue 4755: a drawn frame's id before its build (the host calls it for every frame, also one it does not build, so
 	// that its frame stamps are unitfeed's, which builds every frame); the next build then takes it instead of frameId.
-	void noteFrame(int64_t frameId);
+	// Ticket 5150: tMs is that frame's clock (the host's frame clock; build passes its own tMs), F9's clock in time.
+	void noteFrame(int64_t frameId, double tMs);
 	// Issue 4755: the root position source (false own, the default; true exe). Set before the first batch.
 	void setPositionsExe(bool on);
 	bool positionsExe() const { return m_posExe; }
 	// Ticket 0973: the visual events behind the teleport hold (on by default; off: 0971's rule). Set before the first batch.
 	void setHoldVisuals(bool on) { m_holdVisuals = on; }
 	bool holdVisuals() const { return m_holdVisuals; }
+	// Ticket 5137: a combat naming a teleport-held unit ends its hold at its newest teleport's plot (on by default; off:
+	// main's rule). Set before the first batch. The rule: ticket 5137's paragraph above (after 0973's).
+	void setFightEndsTeleportHold(bool on) { m_fightEndsHold = on; }
+	bool fightEndsTeleportHold() const { return m_fightEndsHold; }
+	// Ticket 5151: the arrival of a walk whose advance waits behind its fight keeps its root (on by default; off: the rule
+	// before 5151). Set before the first batch. The rule: ticket 5151's paragraph above.
+	void setArrivalKeepsAdvance(bool on) { m_arrivalKeepsAdvance = on; }
+	bool arrivalKeepsAdvance() const { return m_arrivalKeepsAdvance; }
+	// Ticket 5150: F9's bounds in time (kWalkQuietMs, kWalkStartQuietMs, kWalkFightQuietMs; on by default; off: main's frame
+	// bounds byte for byte). Set before the first batch. The rule: ticket 5150's paragraph at kWalkQuietMs.
+	void setWalkQuietByTime(bool on) { m_walkQuietByTime = on; }
+	bool walkQuietByTime() const { return m_walkQuietByTime; }
 	// Ticket 5171: a walking unit's embark behind its walk (on by default; off: main's rule). Set before the first batch.
 	void setHoldWalkEmbarks(bool on) { m_holdWalkEmbarks = on; }
 	bool holdWalkEmbarks() const { return m_holdWalkEmbarks; }
@@ -432,6 +489,17 @@ public:
 	// batch. The rule: kRootStillUnits above.
 	void setWalkStops(bool on) { m_walkStops = on; }
 	bool walkStops() const { return m_walkStops; }
+	// Ticket 5502 (fork #60 again; unit-server-scene.md 24): a walking unit's drawn heading follows the root the frame draws.
+	// buildList notes, per listed unit and frame, (1) the root an extra gave without a heading while the scene has the EXE's
+	// root for the unit (a walk under way: ShipsMoored's fade out of and into a port), and (2) the yaw of an extra's heading.
+	// AnimRunner::apply then samples the walk's tangent at (1) instead of the EXE's root (WalkFacings::track), and a walking
+	// unit whose extra gave a heading on the frame just before and none now starts its drawn yaw there
+	// (WalkFacings::extraHeadings). On by default; off: main's rule byte for byte (nothing noted, the EXE's root sampled).
+	void setExtraRootTrack(bool on) { m_extraRootTrack = on; }
+	bool extraRootTrack() const { return m_extraRootTrack; }
+	// 5502: this frame's notes of the last buildList (false: none for the unit, or the switch off)
+	bool trackRootOf(int32_t owner, int32_t id, float& x, float& y) const;
+	bool extraYawOf(int32_t owner, int32_t id, float& yaw) const;
 	bool stood(int32_t owner, int32_t id) const;   // ticket 5237: the unit's open walk has stood (its root stopped)
 	size_t walkEmbarksWaiting() const;   // ticket 5171: events queued behind walk embarks now
 	size_t walkEmbarkUnits() const;      // ticket 5171: units whose walk embark waits now
@@ -450,6 +518,13 @@ public:
 	// The core keeps one walk per unit (a kind 12 while the walk is open continues it), so a kind 12 the feed held behind a
 	// fight or a walk may be walked by the EXE after the core's walk has ended; AnimFeed reads these to end such a walk.
 	bool exeSinceWalkEnd(int32_t owner, int32_t id, uint32_t& positions, uint32_t& arrivals, int64_t& posFrame) const;
+	// Ticket 5515 (unit-server-scene.md 17.9.6): 5150's fightBehind for a walk the core does not hold. True when the core has
+	// taken a combat record naming the unit as its attacker with a seq above sinceSeq (mode exe; any walk state: the record
+	// is noted whatever setWalkQuietByTime says, and kept past the walk's end). AnimFeed passes the seq of its coreless walk's newest kind
+	// 12: a combat after it waits behind that walk (5066 (a)), and no kind 12 of the walk is left before the fight (5150's
+	// legs <= 1), so the walk's F9 end is the fight's start (kWalkFightQuietMs). Seqs only grow while m_pos lives (onBatch
+	// skips a seq not above the last taken; a load clears m_pos). Defined inline below.
+	bool fightBehindSince(int32_t owner, int32_t id, uint32_t sinceSeq) const;
 	// The move ledger (off by default; unitfeed turns it on): every walk / teleport / rebase taken in mode exe, in order.
 	void setLedger(bool on) { m_ledgerOn = on; }
 	const std::vector<WalkRecord>& ledger() const { return m_ledger; }
@@ -506,6 +581,10 @@ private:
 		uint32_t seq = 0;             // the newest position's seq
 		int64_t posFrame = -1;        // F9's clock: the first frame noted after the newest position (or the walk's kind 12)
 		bool fresh = false;           // a position (or the kind 12) came since the last noted frame: noteFrame sets posFrame
+		double quietMs = 0;           // ticket 5150: F9's clock in time: the capped steps of the frames noted after posFrame's
+		bool fightBehind = false;     // ticket 5150: a combat record taken during this walk names the unit as its attacker
+		uint32_t fightBehindSeq = 0;  // ticket 5515: the seq of the newest combat record naming the unit as its attacker (0
+		                              // none), walking or not: fightBehindSince
 		int64_t moveFrame = -1;       // the frame stamp of the walk's kind 12 (the last noted frame before it)
 		bool walking = false;
 		bool walkHasPos = false;      // a position came since the walk's kind 12
@@ -518,6 +597,9 @@ private:
 		bool held = false;            // a kind 13 / 30 the EXE has not shown: drawn at the root (have) or heldPlot
 		int32_t heldPlot = -1;        // the plot it stood on before the batch of its first held teleport (used without a root)
 		int32_t heldTurn = -1;        // the game turn of its newest held teleport (the bound)
+		int32_t telePlot = -1;        // ticket 5137: the plot of its newest held teleport (kind 13 a[2], 30 a[3]; -1 none)
+		int32_t fightPlot = -1;       // ticket 5137: the plot a combat ended its hold at, for the next walk's start (-1 none)
+		bool moveAfterFight = false;  // ticket 5151: a kind 12 continued this walk after a combat named it (the advance)
 		bool noHold = false;          // an embark or disembark since its last position: teleports are not held
 		int32_t noHoldTurn = -1;      // the game turn of that embark (noHold also ends kHoldTeleportTurns after it)
 		// ticket 0973: the visual events behind the hold
@@ -561,6 +643,13 @@ private:
 	bool m_holdWalkEmbarks = true;
 	bool m_walkLegs = true;           // ticket 5225
 	bool m_walkStops = true;          // ticket 5237
+	bool m_extraRootTrack = true;     // ticket 5502
+	struct TrackRoot
+	{
+		float x = 0, y = 0;
+	};
+	std::map<int64_t, TrackRoot> m_trackRoots;   // ticket 5502: this frame's extra roots of walking units (no heading)
+	std::map<int64_t, float> m_extraYaws;        // ticket 5502: this frame's extra headings
 	void rootStep(int64_t key, PosState& s, float x, float y, uint32_t seq);   // ticket 5237: an in-walk position's step
 	void stopArrival(PosState& s);    // ticket 5237: an arrival of a stood walk (the stop's frames counted)
 	void legEnd(int64_t key, PosState& s, uint32_t seq);   // ticket 5225: an arrival that ends a leg; the walk goes on
@@ -585,7 +674,10 @@ private:
 	void visualEffect(const SrvFeed::Event& e, double tMs, int8_t prior);
 	void eraseGone();                 // ticket 0973: the states whose queued removal was given
 	bool m_holdVisuals = true;
-	std::set<int64_t> m_frozen;       // ticket 0973: units with events queued (ghosts included)
+	bool m_fightEndsHold = true;      // ticket 5137
+	bool m_arrivalKeepsAdvance = true;   // ticket 5151
+	void fightEndsHold(int64_t key, PosState& s);   // ticket 5137: a combat named the held unit
+	std::set<int64_t> m_frozen;      // ticket 0973: units with events queued (ghosts included)
 	std::vector<int64_t> m_goneKeys;
 	std::map<int64_t, SrvFeed::UnitRecord> m_batchPrev;   // ticket 0973: per unit of this batch, its record before the event
 	                                                      // being taken (the drawn record before the batch, then its events)
@@ -612,6 +704,9 @@ private:
 	int64_t m_frameId = -1;           // the last build's frame id (the stamp of what onBatch takes after it)
 	bool m_haveFrame = false;
 	bool m_frameNoted = false;        // noteFrame ran since the last build
+	bool m_walkQuietByTime = true;    // ticket 5150
+	double m_noteMs = 0;              // ticket 5150: the clock of the last noted frame (m_haveNoteMs)
+	bool m_haveNoteMs = false;
 	void buildList(const CullCamera* cam, const c5r::heightfield::HeightGrid* grid, double tMs, BuiltFrame& out);
 	bool m_ledgerOn = false;
 	std::vector<WalkRecord> m_ledger;
@@ -714,6 +809,12 @@ inline bool UnitsCore::exeSinceWalkEnd(int32_t owner, int32_t id, uint32_t& posi
 	arrivals = it->second.exeArrivals - it->second.arrivalsAtEnd;
 	posFrame = it->second.posFrame;
 	return true;
+}
+// Ticket 5515 (UnitsCore::fightBehindSince)
+inline bool UnitsCore::fightBehindSince(int32_t owner, int32_t id, uint32_t sinceSeq) const
+{
+	auto it = m_pos.find(UnitKeyOf(owner, id));
+	return it != m_pos.end() && it->second.fightBehindSeq > sinceSeq;
 }
 // The kinds the scene takes as unit events (11-25, 29-31 units, 32 load, 33 era; 26-28 city kinds are 0042's).
 bool IsUnitKind(uint16_t kind);

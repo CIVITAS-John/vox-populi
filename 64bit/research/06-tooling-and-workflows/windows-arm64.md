@@ -42,6 +42,10 @@ there. Marks: `[C]` from a document, the source or a run here, `[I]` inferred, `
   ISCC 6.2.2, so the script compiles with `x64 arm64`; hidden silent test-mode runs), each through `quietlock.py run`:
   `test_arm64.py` 11 passed, `test_ignore_running.py` 3, `tools/installer/tests/test_both_forms.py` 16,
   `tools/harness/tests/test_installer.py` 67 (the x64 paths unchanged); no skips `[C]`.
+- The page-text test takes the support link from the script's `AppSupportURL=` line. Since ticket 5382 (2026-12-08)
+  that line is `{#P64Issues}`, an ISPP define, so the test expands the script's string `#define`s first (ticket 5489,
+  2026-12-11; before that it failed on main, expecting the literal `{#P64Issues}` on the page). `test_arm64.py`
+  12 passed (one new static check: no unexpanded `{#`), workstation, 2026-12-11 `[L]`.
 
 ## 3. What else on that path assumes an x64 Windows (none of it run on ARM)
 

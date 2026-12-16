@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include "srv_liveterrain.h"
+#include "srv_height_generation.h"   // ticket 5531: ApplyWindow announces its in-place writes
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -180,6 +181,8 @@ bool ApplyWindow(c5r::heightfield::HeightGrid& g, const std::vector<Rect>& windo
 			st.y1 = std::max(st.y1, r.y0 + r.h);
 		}
 	}
+	if(st.heightsChanged)
+		srvrender::BumpHeightWriteGeneration();   // ticket 5531: heights written in place (FixUnitPlacement's cache)
 	return true;
 }
 

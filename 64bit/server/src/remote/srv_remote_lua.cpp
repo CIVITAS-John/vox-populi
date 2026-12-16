@@ -30,14 +30,21 @@
 //   * issue 0314: upstream master's instance form (userdata of the registry's vpdllinternals types): a static (Game,
 //     Map) -> kLInstance(type, 1), a live instance the DLL's cache confirms -> kLInstance(type, object) (EncodeMaster);
 //     decoded back to the DLL's own userdata (DecodeMaster), found again by its identity on another channel's state.
+//   * ticket 5348: upstream #13776's UID form (merged as 0295e0cfc): an 8-byte UID userdata of a vpdllinternals type
+//     whose __meta.__index is LuaTypes[name] -> kLInstance(type, UID), decoded to the state's cached userdata of that
+//     UID or a new one (DecodeUid), valid on every channel; an aux method (registerFunctionWithAux: Player:Cities(),
+//     Units(), UnitsInSquad(), Map.Areas()) -> kLCFunc of its C function with the aux recorded (AuxShape, PushFunc).
 // Decoding: kLInstance -> LuaTypes[name].__instances[pointer] when it exists, else a new {__instance = lightuserdata,
 // __vptype = name} with metatable LuaTypes[name] (recorded in __instances when that exists); kLERef -> a C closure
 // that calls kRtE_LuaCall on the calling thread's channel (nret LUA_MULTRET sent as 0xFFFFFFFF); its eref is released
-// (kRtE_LuaRelease, batched) after the closure is collected.
+// (kRtE_LuaRelease, batched) after the closure is collected. Ticket 5482: kLLib(name), a library table the proxy sends
+// by reference (Map in Map:IsWrapX()) -> the scratch main state's global of that name (srv_lua_libref.h).
 #include "srv_remote.h"
 #include "srv_lua_stale.h"	// ticket 0576
 #include "srv_lua_sweep.h"	// ticket 5242: kRt_LuaSweep
 #include "srv_lua_result.h"	// ticket 5469: the reply body of a call
+#include "srv_lua_libref.h"	// ticket 5482: kLLib, a library table by reference
+#include "srv_lua_callee.h"	// ticket 5491: the callee's kept closure
 #include "srv_options.h"	// ticket 4804: [Performance] GameEventsOneCrossing
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
@@ -147,6 +154,7 @@ namespace
 	// ---- counters and the error list ----
 	volatile long s_lErrors = 0, s_lUnsupported = 0, s_lBadRefs = 0, s_lUnknownThreads = 0, s_lLuaCalls = 0;
 	volatile long s_lLuaSweeps = 0, s_lLuaSweepValues = 0, s_lLuaSweepStale = 0;	// ticket 5242: kRt_LuaSweep
+	volatile long s_lLibRef = 0, s_lLibRefBad = 0;	// ticket 5482: kLLib values decoded, of them without a library table
 	CRITICAL_SECTION s_csLog;
 	std::vector<std::string> s_errors;					// first 50 scratch Lua errors
 	std::map<std::string, long> s_unsupportedKinds;
@@ -184,37 +192,46 @@ namespace
 	// without upvalues). Such a closure is rebuilt exactly in any Lua state from (wrapper, f), so it crosses as
 	// kLCFunc like a plain C function at the pin: the id stands for the pair, and decoding pushes the closure again.
 	// The wrapper's address is learnt from the DLL's registration (LearnWrapper); a closure of any other C function, or
-	// with other upvalues (iterators such as Player:Cities(), luaVp_pushcclosure with a debug helper), stays kLSRef.
+	// with other upvalues (luaVp_pushcclosure with a debug helper), stays kLSRef.
+	// Ticket 5348: upstream #13776 (merged as 0295e0cfc) registers the iterator methods (Player:Cities(), Units(),
+	// UnitsInSquad(), Map.Areas()) with registerFunctionWithAux: lua_pushcclosure(aux, 0) then lua_pushcclosure(f, 1),
+	// both through luaVp_pushcclosure, so the method is W{M} with M = the C closure f whose one upvalue is A = W{aux}
+	// (W the wrapper, aux a C function without upvalues; f pushes A with luaEx_pushAux). That closure is rebuilt exactly
+	// from (W, f, aux) as well: it crosses as kLCFunc of f with the aux recorded (AuxShape, PushFunc).
 	struct FuncDesc
 	{
-		lua_CFunction f;	// the C function (for a wrapped one: upvalue 1 of the wrapper)
+		lua_CFunction f;	// the C function (for a wrapped one: upvalue 1 of the wrapper; for an aux method: the method's)
 		lua_CFunction wrap;	// NULL for a plain C function; else the wrapper closure's C function
+		lua_CFunction aux;	// ticket 5348: an aux method's aux function (inside its own wrapper closure); else NULL
 	};
 	SRWLOCK s_lockF = SRWLOCK_INIT;
 	std::vector<FuncDesc> s_funcs(1, FuncDesc());
 	std::unordered_map<void*, uint32_t> s_funcIds;		// plain C functions
 	std::unordered_map<void*, uint32_t> s_wrapIds;		// wrapped ones, by the wrapped function
+	std::unordered_map<void*, uint32_t> s_auxIds;		// ticket 5348: aux methods, by the method's C function
 	void* volatile s_wrapper = NULL;					// learnt by LearnWrapper (once per process; NULL at the pin)
 	uintptr_t s_dllLo = 0, s_dllHi = 0;					// the DLL's image (SrvLuaInstall)
 	thread_local bool t_trustWrapShape = false;			// issue 0315: CFuncIdAt, while a DLL thread's globals go out
 	volatile long s_lWrapperLogged = 0;
 
-	FuncDesc FuncDescOf(lua_CFunction f, lua_CFunction wrap)
+	FuncDesc FuncDescOf(lua_CFunction f, lua_CFunction wrap, lua_CFunction aux)
 	{
 		FuncDesc d;
 		d.f = f;
 		d.wrap = wrap;
+		d.aux = aux;
 		return d;
 	}
 
-	uint32_t FuncId(lua_CFunction f, lua_CFunction wrap = NULL)
+	uint32_t FuncId(lua_CFunction f, lua_CFunction wrap = NULL, lua_CFunction aux = NULL)
 	{
-		std::unordered_map<void*, uint32_t>& ids = wrap ? s_wrapIds : s_funcIds;
+		std::unordered_map<void*, uint32_t>& ids = aux ? s_auxIds : wrap ? s_wrapIds : s_funcIds;
 		AcquireSRWLockShared(&s_lockF);
 		std::unordered_map<void*, uint32_t>::const_iterator it = ids.find((void*)f);
 		uint32_t id = it != ids.end() ? it->second : 0;
 		// Issue 0315: a wrapped function is one id per (function, wrapper); the same function in another wrapper has none.
-		if(id && wrap && s_funcs[id].wrap != wrap)
+		// Ticket 5348: an aux method one id per (method, wrapper, aux) likewise.
+		if(id && (wrap || aux) && (s_funcs[id].wrap != wrap || s_funcs[id].aux != aux))
 			id = UINT32_MAX;
 		ReleaseSRWLockShared(&s_lockF);
 		if(id == UINT32_MAX)
@@ -224,11 +241,11 @@ namespace
 		AcquireSRWLockExclusive(&s_lockF);
 		it = ids.find((void*)f);
 		if(it != ids.end())
-			id = wrap && s_funcs[it->second].wrap != wrap ? 0 : it->second;
+			id = (wrap || aux) && (s_funcs[it->second].wrap != wrap || s_funcs[it->second].aux != aux) ? 0 : it->second;
 		else
 		{
 			id = (uint32_t)s_funcs.size();
-			s_funcs.push_back(FuncDescOf(f, wrap));
+			s_funcs.push_back(FuncDescOf(f, wrap, aux));
 			ids[(void*)f] = id;
 		}
 		ReleaseSRWLockExclusive(&s_lockF);
@@ -245,6 +262,15 @@ namespace
 	// Pushes the function of a kLCFunc id: the C function, or the wrapper closure around it (issue 0313).
 	void PushFunc(lua_State* L, const FuncDesc& d)
 	{
+		if(d.aux)
+		{
+			// Ticket 5348: as registerFunctionWithAux builds it: A = W{aux}, M = f{A}, the method W{M}.
+			lua_pushcfunction(L, d.aux);
+			lua_pushcclosure(L, d.wrap, 1);
+			lua_pushcclosure(L, d.f, 1);
+			lua_pushcclosure(L, d.wrap, 1);
+			return;
+		}
 		lua_pushcfunction(L, d.f);
 		if(d.wrap)
 			lua_pushcclosure(L, d.wrap, 1);
@@ -279,8 +305,48 @@ namespace
 		return inner;
 	}
 
+	// Ticket 5348: whether the closure at idx is an aux method of #13776's form (see FuncDesc): W{M}, M = a C closure
+	// with exactly one upvalue A, A = W{aux} with the same W and aux a C function without upvalues (WrappedFunc). The
+	// method's C function in *pf, aux in *paux. wrapper NULL: any C closure function as W. Leaves the stack as it was.
+	bool AuxShape(lua_State* L, int idx, lua_CFunction wrapper, lua_CFunction* pf, lua_CFunction* paux)
+	{
+		if(idx < 0 && idx > LUA_REGISTRYINDEX)
+			idx = lua_gettop(L) + idx + 1;
+		if(!lua_iscfunction(L, idx))
+			return false;
+		const lua_CFunction outer = lua_tocfunction(L, idx);
+		if(wrapper && outer != wrapper)
+			return false;
+		if(lua_getupvalue(L, idx, 2))
+		{
+			lua_pop(L, 1);
+			return false;
+		}
+		if(!lua_getupvalue(L, idx, 1))
+			return false;
+		const int m = lua_gettop(L);
+		lua_CFunction f = NULL, aux = NULL;
+		if(lua_iscfunction(L, m))
+		{
+			f = lua_tocfunction(L, m);
+			if(lua_getupvalue(L, m, 2))
+				lua_pop(L, 1);	// a second upvalue: not this shape
+			else if(lua_getupvalue(L, m, 1))
+			{
+				aux = WrappedFunc(L, lua_gettop(L), outer);
+				lua_pop(L, 1);
+			}
+		}
+		lua_pop(L, 1);
+		if(!f || !aux || f == outer)
+			return false;
+		*pf = f;
+		*paux = aux;
+		return true;
+	}
+
 	// The kLCFunc id of the function at idx, or 0 when it does not cross as kLCFunc (a closure with upvalues other than
-	// the learnt wrapper's, a Lua function).
+	// the learnt wrapper's or an aux method's, a Lua function).
 	uint32_t CFuncIdAt(lua_State* L, int idx)
 	{
 		if(!lua_iscfunction(L, idx))
@@ -289,6 +355,7 @@ namespace
 			return FuncId(lua_tocfunction(L, idx));
 		lua_pop(L, 1);
 		const lua_CFunction w = reinterpret_cast<lua_CFunction>(s_wrapper);
+		lua_CFunction f = NULL, aux = NULL;  // ticket 5348
 		if(!w)
 		{
 			// Issue 0315: before the wrapper is learnt (upstream master's NotifyDatabaseCached runs GamecoreInit.lua
@@ -300,10 +367,17 @@ namespace
 				return 0;
 			const lua_CFunction outer = lua_tocfunction(L, idx);
 			const lua_CFunction in0 = WrappedFunc(L, idx, NULL);
-			return in0 && InDll((const void*)outer) && InDll((const void*)in0) ? FuncId(in0, outer) : 0;
+			if(in0)
+				return InDll((const void*)outer) && InDll((const void*)in0) ? FuncId(in0, outer) : 0;
+			return AuxShape(L, idx, NULL, &f, &aux) && InDll((const void*)outer) && InDll((const void*)f) &&
+			               InDll((const void*)aux)
+			           ? FuncId(f, outer, aux)
+			           : 0;
 		}
 		const lua_CFunction inner = WrappedFunc(L, idx, w);
-		return inner ? FuncId(inner, w) : 0;
+		if(inner)
+			return FuncId(inner, w);
+		return AuxShape(L, idx, w, &f, &aux) ? FuncId(f, w, aux) : 0;  // ticket 5348
 	}
 
 	// ---- issue 2805: kRt_LuaCall / kRt_LuaIndex per Lua function (always on) ----
@@ -323,7 +397,10 @@ namespace
 	{
 		volatile LONG64 calls, ticks, bytesIn, bytesOut, would;
 	};
-	LuaStat s_luaStat[kLuaStatIds][3][3];				// [id][channel ui/core/aux][phase unknown/open/in flight]
+	// [id][row][phase unknown/open/in flight]; rows 0-2 the channels ui/core/aux, row 3 (ticket 5501) a thread that
+	// serves no channel (its scratch state's channel is 15; written with interlocked adds, reported under aux).
+	const uint32_t kLuaStatRows = 4;
+	LuaStat s_luaStat[kLuaStatIds][kLuaStatRows][3];
 	std::vector<std::string> s_funcNames;				// by function id, under s_lockF
 	std::vector<uint32_t> s_funcAliases;				// further names of the same C function
 	std::map<std::string, uint32_t> s_funcAllNames;		// every name -> function id (issue 0313: sent to the proxy)
@@ -339,18 +416,60 @@ namespace
 	const char* const kLuaDllTypesKey = "__vpproxy_dll_types";
 	const char* const kLuaPostCallsKey = "__vpproxy_post_calls";
 
+	// Ticket 5501: a channel's rows have one writer. chan is the scratch state's channel (Ctx: the thread's own, set
+	// once by BindThread), and each channel has exactly one service thread (srv_remote_main.cpp ServiceThread), so the
+	// cells of rows 0-2 are only ever written by that thread: plain adds lose nothing, and the 4-5 locked instructions
+	// per crossing are gone. A reader (WriteLuaCallTable) reads each aligned 64-bit field whole on x64, as before.
+	// Only row 3 (a thread without a channel, which Ctx logs as LOUD) can have several writers: interlocked as before.
 	void LuaStatAdd(uint32_t id, uint32_t chan, uint32_t phase, LONG64 ticks, uint32_t bytesIn, uint32_t bytesOut,
 	                bool would = false)
 	{
 		if(id >= kLuaStatIds)
 			id = kLuaStatOver;
-		LuaStat& s = s_luaStat[id][chan < 3u ? chan : 2u][phase < 3u ? phase : 0u];
+#ifdef LUACALLEE_TODAY
+		LuaStat& s = s_luaStat[id][chan < 3u ? chan : 2u][phase < 3u ? phase : 0u];  // as before 5501
+#else
+		LuaStat& s = s_luaStat[id][chan < 3u ? chan : 3u][phase < 3u ? phase : 0u];
+		if(chan < 3u)
+		{
+			s.calls = s.calls + 1;
+			s.ticks = s.ticks + ticks;
+			s.bytesIn = s.bytesIn + bytesIn;
+			s.bytesOut = s.bytesOut + bytesOut;
+			if(would)
+				s.would = s.would + 1;
+			return;
+		}
+#endif
 		InterlockedIncrement64(&s.calls);
 		InterlockedExchangeAdd64(&s.ticks, ticks);
 		InterlockedExchangeAdd64(&s.bytesIn, bytesIn);
 		InterlockedExchangeAdd64(&s.bytesOut, bytesOut);
 		if(would)
 			InterlockedIncrement64(&s.would);
+	}
+
+	// Ticket 5501: the totals of (id, channel 0-2, phase) as proxy-lua-calls.tsv reports them: aux includes row 3 (a
+	// thread without a channel was counted under aux before 5501).
+	LuaStat LuaStatRead(uint32_t id, uint32_t chan, uint32_t phase)
+	{
+		const LuaStat& a = s_luaStat[id][chan][phase];
+		LuaStat r;
+		r.calls = a.calls;
+		r.ticks = a.ticks;
+		r.bytesIn = a.bytesIn;
+		r.bytesOut = a.bytesOut;
+		r.would = a.would;
+		if(chan == 2u)
+		{
+			const LuaStat& o = s_luaStat[id][3][phase];
+			r.calls = r.calls + o.calls;
+			r.ticks = r.ticks + o.ticks;
+			r.bytesIn = r.bytesIn + o.bytesIn;
+			r.bytesOut = r.bytesOut + o.bytesOut;
+			r.would = r.would + o.would;
+		}
+		return r;
 	}
 
 	// ---- ticket 0879: the Modpack Maker's calls, run with the game folder as the working folder ----
@@ -446,6 +565,10 @@ namespace
 		uint32_t tag = 0;			// the vpdllinternals key (luaEx_pushtag: the DWORD tag as a light userdata)
 		int staticRef = LUA_NOREF;	// a static type: registry ref of its global userdata
 		int resolve = kResNone;		// how a missing instance is found again (DecodeMaster)
+		// Ticket 5348: a type of upstream #13776's UID form (merged as 0295e0cfc): its instances are 8-byte userdata
+		// holding the scripting UID (32-bit serial, 8-bit type tag = `tag`, 24-bit record index), cached per state in
+		// vpdllinternals[1][index], and its __meta.__index is the very table LuaTypes[name] (and the global `name`).
+		bool uid = false;
 	};
 	// Issue 0315: an engine function the DLL called during its RegisterScriptLibraries on a scratch state (upstream
 	// master's executeSupportEvent("gc_post"): _eventfunc of its thread !VPDLL, CvLuaSupport.cpp DoRegisterScriptData).
@@ -475,12 +598,14 @@ namespace
 		std::map<const void*, MasterType> masterByMt;
 		std::map<std::string, const void*> masterByName;
 		bool masterLearnt = false;
+		size_t nUidTypes = 0;	// ticket 5348: types of #13776's UID form among them
 		// Ticket 0576: the stale-instance guard (srv_lua_stale.h): this state's LuaTypes.Unit / City tables, the kinds
 		// it covers here (0 until RebuildTypeNames learnt them) and a registry ref of the Players table.
 		const void* staleMts[SrvLuaStale::kKinds] = {};
 		unsigned staleMask = 0;
 		int playersRef = LUA_NOREF;
 		std::vector<PostCall> postCalls;	// issue 0315: kept at this state's registration, sent with every reply
+		SrvLuaCallee::Cache callees;		// ticket 5491: the kept closure of each DLL function called here (DecodeCallee)
 	};
 	thread_local LuaCtx* t_ctx = NULL;
 	// Issue 0315: the state whose RegisterScriptLibraries the DLL is running on this service thread (RegisteredCtx), or
@@ -542,6 +667,10 @@ namespace
 		// Ticket 0576: the guard's functions and this state's Unit / City type tables (the instances' metatables).
 		const unsigned before = ctx->staleMask;
 		ctx->staleMask = SrvLuaStale::Learn(L, lua_gettop(L), ctx->staleMts);
+		// Ticket 5348: under #13776's UID form LuaTypes.Unit / City are function tables, not the instances' metatables,
+		// and a stale UID is refused by the DLL itself ("Object deleted!"): the guard has nothing to check.
+		if(ctx->nUidTypes)
+			ctx->staleMask = 0;
 		if(ctx->staleMask && ctx->playersRef == LUA_NOREF)
 		{
 			PushMainGlobal(L, ctx, "Players");
@@ -850,6 +979,14 @@ namespace
 	const char* const kFormKey = "__vpproxy_form";	// the describe reply's first member (proxy_lua.cpp: the same literal)
 	volatile long s_lMasterEnc = 0, s_lMasterStaticEnc = 0, s_lMasterNotCached = 0, s_lMasterDec = 0, s_lMasterMiss = 0,
 	              s_lMasterResolved = 0, s_lMasterDead = 0, s_lMasterLost = 0, s_lMasterLearnt = 0;
+	// Ticket 5348: #13776's UID form. Sent; received and found in this state's uid table, received and made (cached or
+	// not); refused at encoding (not 8 bytes, or a UID of another tag than its metatable's type: sent as a server value).
+	volatile long s_lUidEnc = 0, s_lUidDecHit = 0, s_lUidDecMade = 0, s_lUidDecUncached = 0, s_lUidBad = 0;
+	typedef unsigned long long Uid64;	// UIDSystem::uid_t (!CvScriptingUID.h at 0295e0cfc)
+	const unsigned kUidIndexBits = 24, kUidTagBits = 8, kUidSerialShift = 32;
+	uint32_t UidIndex(Uid64 uid) { return (uint32_t)(uid & ((1u << kUidIndexBits) - 1u)); }
+	uint32_t UidTag(Uid64 uid) { return (uint32_t)((uid >> kUidIndexBits) & ((1u << kUidTagBits) - 1u)); }
+	uint32_t UidSerial(Uid64 uid) { return (uint32_t)(uid >> kUidSerialShift); }
 	// The DLL's getters a missing instance is identified with ([kind][0]: GetID / GetX, [kind][1]: GetOwner / GetY).
 	lua_CFunction volatile s_resGet[kResKinds][2] = {};
 
@@ -917,6 +1054,12 @@ namespace
 			return;
 		}
 		const int vi = lua_gettop(L);
+		// Ticket 5348: #13776's registry has the uid table at vpdllinternals[1]; its types' __meta.__index is LuaTypes[name].
+		lua_rawgeti(L, vi, 1);
+		const bool uidTable = lua_istable(L, -1);
+		lua_pop(L, 1);
+		PushMainGlobal(L, ctx, "LuaTypes");
+		const int lt = lua_gettop(L);
 		lua_pushnil(L);
 		while(lua_next(L, vi))
 		{
@@ -930,14 +1073,23 @@ namespace
 				lua_getfield(L, e, "__meta");
 				if(!hint.empty() && lua_istable(L, -1) && MasterMetaSupported(L, lua_gettop(L)))
 				{
+					const int me = lua_gettop(L);
 					MasterType t;
 					t.name = PinTypeName(hint);
 					t.hint = hint;
 					t.tag = tag;
-					t.resolve = ResolveKindOf(t.name);
+					if(uidTable && lua_istable(L, lt))
+					{
+						lua_getfield(L, lt, hint.c_str());
+						lua_getfield(L, me, "__index");
+						t.uid = lua_istable(L, -1) && lua_rawequal(L, -1, -2) != 0 && tag != 0 && tag < 256;
+						lua_settop(L, me);
+					}
+					t.resolve = t.uid ? kResNone : ResolveKindOf(t.name);  // a UID is checked by the DLL itself
 					const void* mt = lua_topointer(L, -1);
 					ctx->masterByMt[mt] = t;
 					ctx->masterByName[t.name] = mt;
+					ctx->nUidTypes += t.uid ? 1 : 0;
 					// the getters that identify a missing instance (the same functions in every state of one DLL)
 					if(t.resolve && !s_resGet[t.resolve][0])
 					{
@@ -986,10 +1138,16 @@ namespace
 		lua_settop(L, top);
 		ctx->masterLearnt = !ctx->masterByMt.empty();
 		if(ctx->masterLearnt && InterlockedIncrement(&s_lMasterLearnt) <= 8)
+		{
 			SrvLog("remote: Lua: %zu types of upstream master's instance form (%zu static) on channel %u: instances cross "
 			       "as kLInstance(type, object), statics with pointer 1; resolvers Unit %s, City %s, Plot %s (issue 0314)",
 			       ctx->masterByMt.size(), nStatic, ctx->chan, s_resGet[kResUnit][0] ? "yes" : "no",
 			       s_resGet[kResCity][0] ? "yes" : "no", s_resGet[kResPlot][0] ? "yes" : "no");
+			if(ctx->nUidTypes)
+				SrvLog("remote: Lua: %zu of them in upstream #13776's UID form on channel %u: instances (8-byte UID userdata) "
+				       "cross as kLInstance(type, UID), valid on every channel; the DLL checks each UID itself, so the "
+				       "stale-instance guard (ticket 0576) does not apply to them (ticket 5348)", ctx->nUidTypes, ctx->chan);
+		}
 	}
 
 	LuaCtx* Ctx()
@@ -1078,8 +1236,8 @@ namespace
 				       "unregistered and the next request registers again (issue 0308)", ctx->chan);
 			return ctx;
 		}
+		LearnMasterTypes(ctx);  // issue 0314: before any value of this state is encoded (5348: and before the guard learns)
 		RebuildTypeNames(ctx);
-		LearnMasterTypes(ctx);  // issue 0314: before any value of this state is encoded
 		LearnWrapper(ctx);  // issue 0313: before any value of this state is encoded, and before the names
 		NameFuncs(ctx);  // issue 2805
 		for(size_t i = 0; i < ctx->postCalls.size(); ++i)
@@ -1160,6 +1318,25 @@ namespace
 			return false;
 		const MasterType& t = it->second;
 		const size_t len = lua_objlen(L, idx);
+		if(t.uid)
+		{
+			// Ticket 5348: #13776's instance: (type, UID). A UID names one object for the life of the DLL in every Lua
+			// state (a deleted object's UID is refused by the DLL with "Object deleted!"), so no cache check is needed.
+			const Uid64* pu = static_cast<const Uid64*>(lua_touserdata(L, idx));
+			if(len != sizeof(Uid64) || !pu || !UidIndex(*pu) || UidTag(*pu) != t.tag)
+			{
+				if(InterlockedIncrement(&s_lUidBad) <= 20)
+					SrvLog("remote: LOUD: a userdata of the UID-form type %s that is not one of its UIDs (%zu bytes%s): sent as "
+					       "a server value (ticket 5348)", t.name.c_str(), len,
+					       len == sizeof(Uid64) && pu ? (UidIndex(*pu) ? ", another type tag" : ", index 0") : "");
+				return false;
+			}
+			w.u32(vpw::kLInstance);
+			vpipc::write_string(w, t.name);
+			w.u64((uint64_t)*pu);
+			InterlockedIncrement(&s_lUidEnc);
+			return true;
+		}
 		if(len == 0)
 		{
 			if(t.staticRef == LUA_NOREF)
@@ -1316,6 +1493,79 @@ namespace
 	// userdata for p when it is live for p; else (the engine got it on another channel, whose scratch state is another
 	// Lua state) it is looked up again by the object's identity (ResolveFrame); failing that, the DLL's invalidated
 	// userdata of that address when there is one (a call on it gets the DLL's own "Invalid instance!"), else nil.
+	// Ticket 5348: pushes the userdata of #13776's form for `uid` as the DLL's CvLuaDynamicInstance::Push would have it in
+	// this state: the one cached in the uid table vpdllinternals[1][index] when it holds this UID, else a new 8-byte
+	// userdata with the UID and the metatable vpdllinternals[<the UID's tag>].__meta (luaVp_pushCreateUIDObject), cached
+	// at the index unless the cache holds a UID of a later serial there (a record's serial only grows: the newer one is
+	// the live one or a later one, never replaced by an older). The DLL's GetInstance checks only the size, the record and
+	// the tag, so the value is valid on every channel; a deleted object's UID gets the DLL's own "Object deleted!".
+	void DecodeUid(lua_State* L, const MasterType& t, Uid64 uid)
+	{
+		const int base = lua_gettop(L);
+		lua_checkstack(L, 8);
+		const uint32_t index = UidIndex(uid), tag = UidTag(uid);
+		lua_getfield(L, LUA_REGISTRYINDEX, "vpdllinternals");  // base+1
+		const bool vi = lua_istable(L, base + 1);
+		if(vi)
+			lua_rawgeti(L, base + 1, 1);  // base+2: the uid table
+		else
+			lua_pushnil(L);
+		bool cacheIt = lua_istable(L, base + 2) && index != 0;
+		if(cacheIt)
+		{
+			lua_rawgeti(L, base + 2, (int)index);  // base+3
+			const Uid64* have = static_cast<const Uid64*>(lua_touserdata(L, base + 3));
+			if(lua_type(L, base + 3) == LUA_TUSERDATA && lua_objlen(L, base + 3) == sizeof(Uid64) && have)
+			{
+				if(*have == uid)
+				{
+					lua_replace(L, base + 1);
+					lua_settop(L, base + 1);
+					InterlockedIncrement(&s_lUidDecHit);
+					return;
+				}
+				cacheIt = UidSerial(*have) < UidSerial(uid);
+			}
+			lua_settop(L, base + 2);
+		}
+		Uid64* u = static_cast<Uid64*>(lua_newuserdata(L, sizeof(Uid64)));  // base+3
+		*u = uid;
+		bool meta = false;
+		if(vi)
+		{
+			lua_pushlightuserdata(L, (void*)(uintptr_t)tag);
+			lua_rawget(L, base + 1);
+			if(lua_istable(L, -1))
+			{
+				lua_getfield(L, -1, "__meta");
+				meta = lua_istable(L, -1);
+				if(meta)
+					lua_setmetatable(L, base + 3);
+				else
+					lua_pop(L, 1);
+			}
+			lua_pop(L, 1);
+		}
+		if(!meta || tag != t.tag)
+		{
+			if(InterlockedIncrement(&s_lUidBad) <= 20)
+				SrvLog("remote: LOUD: a %s UID 0x%016llx with type tag %u (the type's %u)%s: passed to the DLL as it is, "
+				       "which refuses it (ticket 5348)", t.name.c_str(), uid, tag, t.tag,
+				       meta ? "" : ", no metatable for that tag in this state");
+			cacheIt = false;
+		}
+		if(cacheIt)
+		{
+			lua_pushvalue(L, base + 3);
+			lua_rawseti(L, base + 2, (int)index);
+			InterlockedIncrement(&s_lUidDecMade);
+		}
+		else
+			InterlockedIncrement(&s_lUidDecUncached);
+		lua_replace(L, base + 1);
+		lua_settop(L, base + 1);
+	}
+
 	bool DecodeMaster(lua_State* L, LuaCtx* ctx, const std::string& name, void* p)
 	{
 		if(ctx->masterByName.empty())
@@ -1324,6 +1574,11 @@ namespace
 		if(it == ctx->masterByName.end())
 			return false;
 		const MasterType& t = ctx->masterByMt[it->second];
+		if(t.uid)
+		{
+			DecodeUid(L, t, (Uid64)(uintptr_t)p);  // ticket 5348
+			return true;
+		}
 		lua_checkstack(L, 8);
 		if(t.staticRef != LUA_NOREF)
 		{
@@ -1555,7 +1810,7 @@ namespace
 		const bool bFirst = ++s_refusedFuncs[name] == 1;
 		LeaveCriticalSection(&s_csLog);
 		if(bFirst)
-			SrvLog("remote: LOUD: Lua result over the bound (ticket 5469): %s (%s) returned a table of %s%u bytes as "
+			SrvLog("remote: LOUD: Lua result over the bound: %s (%s) returned a table of %s%u bytes as "
 			       "result %d, over SrvLuaResult::kMaxResultBytes = %u; the script gets a Lua error instead of the value "
 			       "(refusal %ld of this run; later ones of this function are counted in server-report.txt only)",
 			       name.c_str(), szSite, r.overflowed ? "more than " : "", r.bytes, r.index, SrvLuaResult::ResultBound(), n);
@@ -1712,11 +1967,54 @@ namespace
 			InterlockedIncrement(&s_lUnsupported);
 			lua_pushnil(L);
 			return;
+		case vpw::kLLib:
+		{
+			// Ticket 5482: a library table of the DLL's registration, by reference (srv_lua_libref.h): this scratch
+			// state's own global of that name, as stock gives the DLL the VM's own Map in Map:IsWrapX().
+			uint32_t n = 0;
+			const char* s = r.cstr(&n);
+			if(!r.ok() || !s)
+			{
+				lua_pushnil(L);
+				return;
+			}
+			InterlockedIncrement(&s_lLibRef);
+			if(!SrvLuaLibRef::Push(L, ctx ? ctx->globalsRef : LUA_NOREF, s, n))
+			{
+				const long c = InterlockedIncrement(&s_lLibRefBad);
+				if(c <= 20)
+					SrvLog("remote: LOUD: kLLib(%.*s) on channel %u: no library table of that name in the scratch state's "
+					       "globals: an empty table (ticket 5482; %ld so far)", (int)n, s, ctx ? ctx->chan : 0u, c);
+			}
+			return;
+		}
 		default:
 			SrvLog("remote: LOUD: Lua value tag %u unknown", tag);
 			lua_pushnil(L);
 			return;
 		}
+	}
+
+	// Ticket 5491 (srv_lua_callee.h): the callee of a kRt_LuaCall or kRt_LuaSweep. A DLL function's closure kept in this
+	// state's cache is pushed as it is (no FuncOf lock, no new closure); anything else is decoded as any value, and a
+	// DLL function's new closure is kept for its next call. An unknown id still decodes to nil with its LOUD line.
+	void DecodeCallee(lua_State* L, vpipc::Reader& args, LuaCtx* ctx)
+	{
+		vpipc::Reader peek = args;
+		if(peek.u32() == vpw::kLCFunc)
+		{
+			const uint32_t id = peek.u32();
+			if(peek.ok() && SrvLuaCallee::Push(L, ctx->callees, id))
+			{
+				args = peek;
+				return;
+			}
+			DecodeValue(L, args, ctx, 0, 0);
+			if(peek.ok())
+				SrvLuaCallee::Keep(L, ctx->callees, id);
+			return;
+		}
+		DecodeValue(L, args, ctx, 0, 0);
 	}
 
 	// ---- engine values: a call through the engine's own CallFunction (kRtE_LuaCall) ----
@@ -2782,6 +3080,13 @@ namespace
 		}
 		case vpw::kLCFunc: r.u32(); *out = "a DLL function"; return r.ok();
 		case vpw::kLSRef: r.u32(); r.u32(); *out = "a server-side value"; return r.ok();
+		case vpw::kLLib:	// ticket 5482
+		{
+			uint32_t n = 0;
+			const char* s = r.cstr(&n);
+			*out = std::string("the library table ") + (s ? std::string(s, n < 40 ? n : 40) : std::string("?"));
+			return r.ok();
+		}
 		case vpw::kLInstance:
 		{
 			uint32_t n = 0;
@@ -2868,6 +3173,8 @@ void LuaReport(FILE* f)
 	EnterCriticalSection(&s_csLog);
 	fprintf(f, "Lua: %ld kRt_LuaCall, %ld scratch Lua errors, %ld values that could not cross, %ld bad references, "
 	           "%ld unknown scratch threads\n", s_lLuaCalls, s_lErrors, s_lUnsupported, s_lBadRefs, s_lUnknownThreads);
+	fprintf(f, "Lua: %ld library tables by reference (kLLib, ticket 5482), %ld of them with no such table (empty table, "
+	           "LOUD)\n", s_lLibRef, s_lLibRefBad);
 	fprintf(f, "Lua: %ld results over the result bound of %u bytes (ticket 5469; the script got a Lua error), from %u "
 	           "functions", s_lResultsRefused, SrvLuaResult::ResultBound(), (unsigned)s_refusedFuncs.size());
 	for(std::map<std::string, long>::const_iterator it = s_refusedFuncs.begin(); it != s_refusedFuncs.end(); ++it)
@@ -2886,6 +3193,9 @@ void LuaReport(FILE* f)
 	           "received %ld from the cache, %ld not live in it: %ld found again by identity, %ld passed invalidated, %ld "
 	           "nil\n", s_lMasterEnc, s_lMasterStaticEnc, s_lMasterNotCached, s_lMasterDec, s_lMasterMiss,
 	        s_lMasterResolved, s_lMasterDead, s_lMasterLost);
+	fprintf(f, "Lua: UID-form instances (upstream #13776, ticket 5348): sent %ld; received %ld found in the state's uid "
+	           "table, %ld made and cached there, %ld made and not cached; %ld refused or LOUD\n", s_lUidEnc, s_lUidDecHit,
+	        s_lUidDecMade, s_lUidDecUncached, s_lUidBad);
 	fprintf(f, "Lua: engine calls the DLL made during RegisterScriptLibraries (issue 0315): kept %ld, sent to the proxy "
 	           "with replies %ld, made at once %ld\n", s_lPostCallsKept, s_lPostCallsSent, s_lPostCallsNow);
 	{
@@ -2971,7 +3281,7 @@ void WriteLuaCallTable(FILE* report)
 		for(uint32_t c = 0; c < 3; ++c)
 			for(uint32_t p = 0; p < 3; ++p)
 			{
-				const LuaStat& s = s_luaStat[id][c][p];
+				const LuaStat s = LuaStatRead(id, c, p);  // ticket 5501: aux with row 3
 				if(!s.calls)
 					continue;
 				Row r = {s.calls, s.ticks, s.bytesIn, s.bytesOut, s.would, id, c, p};
@@ -3028,7 +3338,8 @@ void WriteLuaCallTable(FILE* report)
 	                "written to %s\n", (long long)total, rows.size(), (long long)byPhase[1], (long long)byPhase[2],
 	        (long long)byPhase[0], path.c_str());
 	// Issue 0313: every name recorded for a DLL Lua function (name, id, wrapped = 1 for a closure of master's wrapper),
-	// called or not, so a check can find the functions it expects (for example lua-pure-bindings.tsv's rows).
+	// called or not, so a check can find the functions it expects (for example lua-pure-bindings.tsv's rows). Ticket
+	// 5348: wrapped = 2 for an aux method of #13776's form (an iterator method rebuilt with its aux function).
 	const std::string npath = std::string(SrvRunDir()) + "\\proxy-lua-names.tsv";
 	FILE* nf = NULL;
 	if(fopen_s(&nf, npath.c_str(), "w") || !nf)
@@ -3037,19 +3348,22 @@ void WriteLuaCallTable(FILE* report)
 		return;
 	}
 	fprintf(nf, "name\tid\twrapped\n");
-	size_t nNames = 0, nWrapped = 0;
+	size_t nNames = 0, nWrapped = 0, nAux = 0;
 	AcquireSRWLockShared(&s_lockF);
 	for(std::map<std::string, uint32_t>::const_iterator it = s_funcAllNames.begin(); it != s_funcAllNames.end(); ++it)
 	{
 		const bool wrapped = it->second < s_funcs.size() && s_funcs[it->second].wrap != NULL;
-		fprintf(nf, "%s\t%u\t%d\n", it->first.c_str(), it->second, wrapped ? 1 : 0);
+		const bool aux = wrapped && s_funcs[it->second].aux != NULL;
+		fprintf(nf, "%s\t%u\t%d\n", it->first.c_str(), it->second, aux ? 2 : wrapped ? 1 : 0);
 		++nNames;
 		nWrapped += wrapped ? 1 : 0;
+		nAux += aux ? 1 : 0;
 	}
 	ReleaseSRWLockShared(&s_lockF);
 	fclose(nf);
-	fprintf(report, "Lua function names (issue 0313): %zu names (%zu of closures of the DLL's wrapper; wrapper %s) written "
-	                "to %s\n", nNames, nWrapped, s_wrapper ? "learnt" : "none", npath.c_str());
+	fprintf(report, "Lua function names (issue 0313): %zu names (%zu of closures of the DLL's wrapper, %zu of them aux methods "
+	                "(ticket 5348); wrapper %s) written to %s\n", nNames, nWrapped, nAux, s_wrapper ? "learnt" : "none",
+	        npath.c_str());
 }
 
 bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
@@ -3231,8 +3545,13 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 			lua_pushnil(L);
 		// Issue 0314: a type of master's form (no LuaTypes there): the first member kFormKey = "userdata" tells the proxy
 		// to make its instances userdata; the other members are the __meta.__index function table's.
+		// Ticket 5348: a type of #13776's UID form has both (LuaTypes[name] is its __meta.__index): it is described with
+		// kFormKey = "uid" (userdata instances whose metatable's __index is the engine's own type table, the proxy's
+		// PushUidTypeTable), with the same members.
 		bool master = false;
-		if(!lua_istable(L, -1) && ctx->masterByName.count(name))
+		std::map<std::string, const void*>::const_iterator mn = ctx->masterByName.find(name);
+		const bool uidForm = mn != ctx->masterByName.end() && ctx->masterByMt[mn->second].uid;
+		if((!lua_istable(L, -1) || uidForm) && mn != ctx->masterByName.end())
 		{
 			lua_pop(L, 1);
 			PushInternalsType(L, ctx->masterByMt[ctx->masterByName[name]].tag);
@@ -3275,7 +3594,10 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 			if(master && i == 0)
 			{
 				ret.u32(vpw::kLString);
-				ret.str("userdata", 8);
+				if(uidForm)
+					ret.str("uid", 3);  // ticket 5348
+				else
+					ret.str("userdata", 8);
 				continue;
 			}
 			lua_getfield(L, t, keys[i].c_str());
@@ -3306,7 +3628,7 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 		lua_State* L = ctx->L;
 		const int top = lua_gettop(L);
 		lua_checkstack(L, 64);
-		DecodeValue(L, args, ctx, 0, 0);
+		DecodeCallee(L, args, ctx);  // ticket 5491
 		const LuaCallScope luaCallScope(statId, ctx->chan, args.cursor(), args.remaining());  // ticket 0422
 		// Issue 2805: bits 30-31 of the nargs word carry the proxy's phase (see LuaStatAdd), bit 29 that the UI-Lua
 		// mirror would have answered this call (lua_mirror=0) or that it is the verifying read of a mirror hit
@@ -3387,7 +3709,7 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 		lua_State* L = ctx->L;
 		const int top = lua_gettop(L);
 		lua_checkstack(L, 64);
-		DecodeValue(L, args, ctx, 0, 0);
+		DecodeCallee(L, args, ctx);  // ticket 5491
 		const uint32_t k = args.u32();
 		const uint32_t m = args.u32();
 		double values[SrvLuaSweep::kMax] = {};

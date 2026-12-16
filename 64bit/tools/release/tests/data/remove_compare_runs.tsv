@@ -1,0 +1,167 @@
+# The My Games differences after a clean install-play-remove of the release live checks (ticket 5571), from the drivers'
+# tree compares: 5480 (0.1b8h1, 2026-12-11) VP 5.4.8 on c5h-new-mpk and VP 5.5.1 on c5h-551-mpk, 5567 (0.1b8h2,
+# 2026-12-13) VP 5.4.8 on c5h-new-mpk. Columns: run, change, kind (F file, D folder), path relative to My Games.
+d5480-548	CHANGED	F	cache\Civ5CoreDatabase.db
+d5480-548	CHANGED	F	cache\Civ5DebugDatabase.db
+d5480-548	CHANGED	F	cache\Civ5ModsDatabase.db
+d5480-548	CHANGED	F	cache\Civ5SavedGameDatabase.db
+d5480-548	CHANGED	F	cache\luaexec_result.txt
+d5480-548	CHANGED	F	Logs\APP.log
+d5480-548	CHANGED	F	Logs\Database.log
+d5480-548	CHANGED	F	Logs\init_host.log
+d5480-548	CHANGED	F	Logs\Localization.log
+d5480-548	CHANGED	F	Logs\Lua.log
+d5480-548	CHANGED	F	Logs\modding.log
+d5480-548	CHANGED	F	Logs\net_message_debug.log
+d5480-548	CHANGED	F	Logs\stopwatch.log
+d5480-548	CHANGED	F	Logs\system_init.log
+d5480-548	ADDED	D	Logs\VP64\old\20261211-122937\
+d5480-548	ADDED	F	Logs\VP64\old\20261211-122937\shell_composite.log
+d5480-548	ADDED	F	Logs\VP64\old\20261211-122937\VP64-removed.txt
+d5480-548	ADDED	D	Logs\VP64\run\20261211-122357-36820-1\
+d5480-548	ADDED	D	Logs\VP64\run\20261211-122357-36820-1\cache\
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\CvAssert.log
+d5480-548	ADDED	D	Logs\VP64\run\20261211-122357-36820-1\db\
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\db\Civ5DebugDatabase.1.db
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\db\units-1.1.db
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\farm-builder-calls.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\feed-per-turn.tsv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\gameevents-raises.tsv
+d5480-548	ADDED	D	Logs\VP64\run\20261211-122357-36820-1\Logs\
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\buildertaskinglog.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\citytilescorer.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\custommods.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\espionagelog.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\espionagescoringlog.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\eventcitylogging.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\eventlogging.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\instantyieldsummary.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\Localization.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\randcalls.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\stopwatch.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\traderoutelog.csv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\xml-perf.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\Logs\xml.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\proxy-calls-per-turn.tsv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\proxy-calls.tsv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\proxy-lua-calls.tsv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\proxy-lua-names.tsv
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\render.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\server-report.txt
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\server.cfg
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\server.log
+d5480-548	ADDED	F	Logs\VP64\run\20261211-122357-36820-1\vpproxy.log
+d5480-548	ADDED	F	ModUserData\Squads Options-1.db
+d5480-548	ADDED	F	Saves\single\auto\AutoSave_1199 AD-2000-October.Civ5Save
+d5480-548	ADDED	F	Saves\single\auto\AutoSave_1200 AD-2001-January.Civ5Save
+d5480-548	ADDED	F	Saves\single\auto\AutoSave_Post_1199 AD-2000-October.Civ5Save
+d5480-548	ADDED	F	Saves\single\auto\AutoSave_Post_1200 AD-2001-January.Civ5Save
+d5480-551	CHANGED	F	cache\Civ5CoreDatabase.db
+d5480-551	CHANGED	F	cache\Civ5DebugDatabase.db
+d5480-551	CHANGED	F	cache\Civ5ModsDatabase.db
+d5480-551	CHANGED	F	cache\Localization-BaseGame.db
+d5480-551	CHANGED	F	cache\Localization-Merged.db
+d5480-551	CHANGED	F	cache\luaexec_result.txt
+d5480-551	CHANGED	F	Logs\APP.log
+d5480-551	CHANGED	F	Logs\Database.log
+d5480-551	CHANGED	F	Logs\init_host.log
+d5480-551	CHANGED	F	Logs\Localization.log
+d5480-551	CHANGED	F	Logs\Lua.log
+d5480-551	CHANGED	F	Logs\modding.log
+d5480-551	CHANGED	F	Logs\net_message_debug.log
+d5480-551	CHANGED	F	Logs\stopwatch.log
+d5480-551	CHANGED	F	Logs\system_init.log
+d5480-551	ADDED	D	Logs\VP64\old\20261211-125058\
+d5480-551	ADDED	F	Logs\VP64\old\20261211-125058\shell_composite.log
+d5480-551	ADDED	F	Logs\VP64\old\20261211-125058\VP64-removed.txt
+d5480-551	ADDED	D	Logs\VP64\run\20261211-124113-43244-1\
+d5480-551	ADDED	D	Logs\VP64\run\20261211-124113-43244-1\cache\
+d5480-551	ADDED	D	Logs\VP64\run\20261211-124113-43244-1\crashlogs\
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\crashlogs\CvAssert.log
+d5480-551	ADDED	D	Logs\VP64\run\20261211-124113-43244-1\db\
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\db\Civ5DebugDatabase.1.db
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\db\units-1.1.db
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\feed-per-turn.tsv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\gameevents-raises.tsv
+d5480-551	ADDED	D	Logs\VP64\run\20261211-124113-43244-1\Logs\
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\citytilescorer.csv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\custommods.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\eventcitylogging.csv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\eventlogging.csv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\instantyieldsummary.csv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\Localization.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\stopwatch.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\xml-perf.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\Logs\xml.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\proxy-calls-per-turn.tsv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\proxy-calls.tsv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\proxy-lua-calls.tsv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\proxy-lua-names.tsv
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\render.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\server-report.txt
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\server.cfg
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\server.log
+d5480-551	ADDED	F	Logs\VP64\run\20261211-124113-43244-1\vpproxy.log
+d5480-551	CHANGED	F	ModUserData\Enhanced User Interface Options-1.db
+d5480-551	CHANGED	F	Saves\single\auto\AutoSave_0020 BC-3200.Civ5Save
+d5480-551	ADDED	F	Saves\single\auto\AutoSave_0021 BC-3160.Civ5Save
+d5480-551	CHANGED	F	Saves\single\auto\AutoSave_Post_0020 BC-3200.Civ5Save
+d5480-551	ADDED	F	Saves\single\auto\AutoSave_Post_0021 BC-3160.Civ5Save
+d5567-548	CHANGED	F	cache\Civ5CoreDatabase.db
+d5567-548	CHANGED	F	cache\Civ5DebugDatabase.db
+d5567-548	CHANGED	F	cache\Civ5ModsDatabase.db
+d5567-548	CHANGED	F	cache\Civ5SavedGameDatabase.db
+d5567-548	CHANGED	F	cache\Localization-Merged.db
+d5567-548	CHANGED	F	cache\luaexec_result.txt
+d5567-548	CHANGED	F	Logs\APP.log
+d5567-548	CHANGED	F	Logs\Database.log
+d5567-548	CHANGED	F	Logs\init_host.log
+d5567-548	CHANGED	F	Logs\Localization.log
+d5567-548	CHANGED	F	Logs\Lua.log
+d5567-548	CHANGED	F	Logs\modding.log
+d5567-548	CHANGED	F	Logs\net_message_debug.log
+d5567-548	CHANGED	F	Logs\stopwatch.log
+d5567-548	CHANGED	F	Logs\system_init.log
+d5567-548	ADDED	D	Logs\VP64\old\20261213-144658\
+d5567-548	ADDED	F	Logs\VP64\old\20261213-144658\shell_composite.log
+d5567-548	ADDED	F	Logs\VP64\old\20261213-144658\VP64-removed.txt
+d5567-548	ADDED	D	Logs\VP64\run\20261213-143110-44144-1\
+d5567-548	ADDED	D	Logs\VP64\run\20261213-143110-44144-1\cache\
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\CvAssert.log
+d5567-548	ADDED	D	Logs\VP64\run\20261213-143110-44144-1\db\
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\db\Civ5DebugDatabase.1.db
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\db\units-1.1.db
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\farm-builder-calls.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\feed-per-turn.tsv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\gameevents-raises.tsv
+d5567-548	ADDED	D	Logs\VP64\run\20261213-143110-44144-1\Logs\
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\buildertaskinglog.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\citytilescorer.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\custommods.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\espionagelog.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\espionagescoringlog.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\eventcitylogging.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\eventlogging.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\instantyieldsummary.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\Localization.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\randcalls.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\stopwatch.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\traderoutelog.csv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\xml-perf.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\Logs\xml.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\proxy-calls-per-turn.tsv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\proxy-calls.tsv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\proxy-lua-calls.tsv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\proxy-lua-names.tsv
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\render.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\server-report.txt
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\server.cfg
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\server.log
+d5567-548	ADDED	F	Logs\VP64\run\20261213-143110-44144-1\vpproxy.log
+d5567-548	CHANGED	F	ModUserData\Squads Options-1.db
+d5567-548	ADDED	F	Saves\single\auto\AutoSave_1255 AD-2014-October.Civ5Save
+d5567-548	ADDED	F	Saves\single\auto\AutoSave_1256 AD-2015-January.Civ5Save
+d5567-548	ADDED	F	Saves\single\auto\AutoSave_1257 AD-2015-April.Civ5Save
+d5567-548	ADDED	F	Saves\single\auto\AutoSave_Post_1255 AD-2014-October.Civ5Save
+d5567-548	ADDED	F	Saves\single\auto\AutoSave_Post_1256 AD-2015-January.Civ5Save
+d5567-548	ADDED	F	Saves\single\auto\AutoSave_Post_1257 AD-2015-April.Civ5Save

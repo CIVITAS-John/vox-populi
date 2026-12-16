@@ -230,7 +230,8 @@ def test_the_site_rows_are_parsed():
     filt = FILTER.read_text()
     assert check_sites(progs, p5_rows(), filt, SYMS.read_text()) == []
     assert check_sites(progs, p5_rows(), "", SYMS.read_text()) == ["0 model site rows parsed in unit_filter.cpp's kSites, 10 expected"]
-    assert len(re.findall(r"\{ VPX_uf_\w+_blob, ", filt)) == 22
+    # 22 model blobs + 12 of 4788 a3's particle tap (merge b1c85cfa3; red on main from it until 5381's take branch)
+    assert len(re.findall(r"\{ VPX_uf_\w+_blob, ", filt)) == 34
 
 
 @pytest.mark.parametrize("what,old,new", [

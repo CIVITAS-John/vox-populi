@@ -198,6 +198,19 @@ just after the load returned the map without the interface, on both instances; t
 asked through the Lua channel answers `not_ui_thread` (the channel does not run on the EXE's UI thread): read the
 button's state instead.
 
+### 4.5 What the player texts say, and on what basis (ticket 5425, 2026-12-10)
+
+`docs/BETA-TESTERS.md` (the HiddenEmbarks row, section 6), `docs/INSTALL.md` (2c item 5, 2g) and `README.md` state the
+supported setup of `../07-architecture-decisions/architect-2026-12-08-multiplayer-supported-epic.md` section 4. Update
+them when one of these changes:
+- "tested with two players, through the Internet menu": 4.4's run r2 (6 turns) and ticket 0915 [L]. No LOCAL NETWORK join
+  has completed in our tests (section 5; ticket 5446); no game with more than two humans and no long one is recorded.
+- "does not compare releases or modpacks yet": the setup fingerprint (the note's 5.9) is not built. Only a peer without
+  the patch is stopped, at the first turn end (`sync-archives-multiplayer.md` 7; not seen live).
+- Force Resync "from beta 7": 5125's merge is an ancestor of beta 7's cut f36bffcc2 [C, git].
+- `HiddenEmbarks = 0` in multiplayer stays as advice until the options audit (the note's T6) has tested it. Hot seat: two
+  starts, stopped at seat 1's first turn (`upstream-lua-fixes.md` 18.6).
+
 ## 5. Reproduction and the fix, live [L]
 
 **ARM P, one instance, the release as shipped [L, 2026-11-28 16:21-16:25 EST, workstation, c5h-55-mpk2 (F:, new for

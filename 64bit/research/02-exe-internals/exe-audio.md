@@ -57,6 +57,13 @@ output); `[D]` read from the install's own files at run time on the test instanc
   its `UserSettings.ini`. Stock on the instances therefore starts only loops (all 318 sample lives of 0599 too); a
   player with the effects slider above 0 gets the one-shots. Replaced: "why is not read".*
 
+- **War or peace music (ticket 5523, section 15) [C, L]:** the in-game music manager polls the active team's
+  `ICvTeam1::GetAtWarCount(false)` once a second (0x6406E0) and plays its War playlist while the count is above 0;
+  nothing else of the game state decides it. Live on VP 5.5.1 (Windows), 0.1b8h1 reads it as stock does: fork #83's
+  "no war music" was not reproduced. Since ticket 5525 (section 15.5) the proxy writes that state into `vpproxy.log`
+  (`music state (...)` lines: at-war byte, list in use, leader-screen player, both poll gates, the last answer and the
+  calls since the previous line), so a player's `Logs/VP64` shows what the EXE saw.
+
 ## 1. The pieces [C]
 
 | Layer | What | Where |
@@ -623,7 +630,10 @@ the 3D pool has no free `FSound`.
   `GAME_SFX`, 17 `GAME_INTERFACE`.
 - **Every test instance's `UserSettings.ini` has `Music.Volume = 0`, `Effects.Volume = 0`, `Ambience.Volume = 0`,
   `Speech.Volume = 0`** (read 2026-11-21 11:25 EST on c5h-a, c5h-b, c5h-c, c5h-d, c5h-f, c5h-new-a; the provisioning
-  writes it, `../06-tooling-and-workflows/silent-start.md` 1 and `tools/instances/tests/test_provision.py`). The
+  writes it, `../06-tooling-and-workflows/silent-start.md` 1 and `tools/instances/tests/test_provision.py`).
+  *Corrected 2026-12-12 (ticket 5523): not every instance: the VP 5.5.1 copies c5h-551-a and c5h-551-b have
+  `Music.Volume = 97`, `Effects`, `Ambience` and `Speech` 100 (read 09:30 EST); c5h-a still has all four 0. Replaced:
+  "every test instance".* The
   harness's own mute (`tools/harness/audio.py`, the Windows session's `SetMute`) is separate and does not touch the
   game's knobs.
 
@@ -860,3 +870,415 @@ before the restore and has not entered the wrapper yet when the image unmaps is 
 **Not done.** The other Miles plug-ins (`mssmp3.asi`, `mssvoice.asi`, `binkawin.asi`) were not read for the same
 pattern. The player's mods (YnAEMP, City Limits, Fast Marathon Train and Construct, Ingame Editor, RemoveBanLuxury, No
 Futuristic Units) are not on the test instances, so the save was not loaded.
+
+## 15. The in-game music manager: how the EXE picks Peace or War tracks (ticket 5523, fork #83, 2026-12-12)
+
+impl-5523 (account A), 2026-12-12 08:40-09:40 EST. The report (fork #83, VP 5.5.1, EUI, the modpack, Proton): "war songs
+do not begin during wars" on the patch; war music only in leader screens, never the civilization's war songs.
+Marks: `[C]` read by hand with llvm-objdump in the old build 4390913 (behaviour only, D83; addresses are its VAs, none of
+26577625, D202); `[L]` live on c5h-551-a 2026-12-12 (below); `[I]` inferred.
+
+### 15.1 The objects [C]
+
+- The audio system object is a static at **0xC957A0** (`[DisableSystems]` bit 0x400; section 1). Its update 0x446490
+  (dt as argument, called by the frame function at 0x4B40BB) runs the front-end music (state 0) or, in game (state 1),
+  the in-game audio object at 0xC957A0 + 0x14 (update 0x796C70), whose **music object** is at +4 of it, i.e.
+  **audio object + 0x18** (0xC957B8). The music object is built by 0x43D790 and set up for a game by 0x526B30.
+- Music object fields used here (offsets from the music object): +0x10 the playlist in use; +0x14 a pointer to the
+  playlist block; +0x18..+0x20 the handle of the track playing; +0x28 a byte that skips the war poll (set to 1 by the
+  game set-up 0x526B30, 0 in play `[L]`; its clearing writer was not found `[open]`); +0x2C the poll timer; +0x30 the
+  wait before the next track; +0x38 a player during a leader screen (-1 otherwise, `[L]`: the at-war leader's index while
+  the screen is up); +0x40 "play the active leader's theme next" (1 from the constructor and from the game set-up);
+  +0x41 "the war state changed"; +0x46 "waiting for the next track".
+- The playlist block: the **peace playlist at +0x08** and the **war playlist at +0x40** (0x38 bytes each; +0x30 the player
+  whose civilization names the songs, +0x34 1 for the war list: one byte, the next three hold other data `[L]` 5525,
+  2026-12-12), the **at-war byte at +0x78** and the previous poll's
+  value at +0x79. The set-up 0x526B30 builds one block per player and fills both lists through 0x43AE40 (war flag 0,
+  then 1).
+- Song names: 0x5170F0 formats `SONG_<tag>_<PEACE|WAR>_<n>` (or `SONG_<tag>_<region>_<PEACE|WAR>_<n>` for the border
+  region tracks of `AudioParams.xml` `<Music>`), where `<tag>` is `ICvCivilizationInfo1::GetSoundtrackKey()` of the
+  playlist player's civilization (through `ICvPlayer1::GetCivilizationType` and `ICvGameContext1::GetCivilizationInfo`),
+  or the civilization type without `CIVILIZATION_` when the key is empty, or `ENGLAND` for player -1. 0x717DC0 counts
+  the songs by asking the audio tag table for `n` = 1, 11, 21, ... and back. The scripts are the install's
+  `<Civ>Audio2DScripts.xml` rows (`SONG_AMERICA_WAR_1` -> `SND_EUROPE_WAR_1`, sound type `GAME_MUSIC`) `[D]`.
+
+### 15.2 The state it reads: the active team's war count, polled once a second [C]
+
+- 0x615830 (the music object's tick, dt as argument) counts +0x2C down; when it reaches 0 or +0x41 is set it calls
+  0x7A1D70 and puts +0x2C back to **1.0 s** (the float at 0x9F72F4).
+- 0x7A1D70 returns at once when +0x28 is set or when the App's byte +0x13B0 is set (the App pointer at 0xCC8E74);
+  otherwise it calls **0x6406E0**, then starts the next track through 0x6D4DB0 when nothing is playing (after a 20 s wait,
+  the float at 0x9F39EC) or when +0x41 says the state changed (no wait).
+- **0x6406E0 is the war test.** It asks the game (`ICvGameContext1::GetGameAsynch` then `ICvGameAsynch1::GetActiveTeam`,
+  site 0x640712); for team -1 it changes nothing. With no leader screen (+0x38 = -1) it takes
+  `ICvGameContext1::GetTeam(active team)` and calls **`ICvTeam1::GetAtWarCount(false)`** (slot 3, site 0x640750, the
+  EXE's only call site of that method): the at-war byte (+0x78) is `count > 0`, minors included. During a leader screen
+  (+0x38 = a player) it calls 0x643890 instead: the active team's `ICvTeam1::IsAtWar(that player's team)`. Then it
+  points +0x10 at the war list (+0x40) when the byte is 1, else at the peace list (+0x08), calls 0x72EEC0 on a newly
+  chosen list (picks its next track), and sets +0x41 when the byte differs from the previous poll's (+0x79).
+- So the **only game state the music reads is the DLL's answer to `GetAtWarCount(false)` for the active team**, once a
+  second. `ICvEngineUtility1::GameplayWarStateChanged` (slot 182, the EXE's 0x440720) does not touch the music: when
+  `ICvGame1::IsFinalInitialized` it queues a record on queue B (the Lua event `WarStateChanged`).
+- The leader's own theme: 0x6D4DB0 first calls 0x565780, which, when +0x40 is set, clears it and plays the active
+  leader's theme with the current at-war byte (an interface call that takes the byte and returns the name; the string
+  `AS2D_LEADER_MUSIC_%s_%s` with `PEACE`/`WAR` is beside it) `[C]`; live this is `Kamehameha_Peace` after a load at peace
+  and `Kamehameha_War` after a load at war (Polynesia) `[L]`. Leader screens play the AI leader's `AS2D_LEADER_MUSIC_..`
+  theme on their own path (not read here).
+
+### 15.3 Live: stock against 0.1b8h1, the same save, Windows [L]
+
+c5h-551-a (VP 5.5.1 mods form, cp,vp,eui, EXE 26577625, Goldberg), a copy of the copy's own turn-18 save (Polynesia,
+soundtrack tag `Aztec`, the war list's tracks are `SND_AMERICAREGIONS_WAR_<n>`), hidden, the game's audio session muted
+by the harness (the music still plays inside the EXE; `UserSettings.ini` `Music.Volume = 97` on this copy). Arms: S =
+stock (the copy's -ia DLL 5b131612); P = the published 0.1b8h1 installer for VP 5.5.1 (79552f28..., equal to the
+release asset's digest) over VP 5.5.1's own DLL 68737006. Instruments: `GetSoundInstanceInfo(0, i)` in the InGame Lua
+state (the playing 2D sounds: the file name, volume, and `Yes` for music) and a read-only `ReadProcessMemory` of the
+music object (`server/evidence/5523/musicstate.py`, the audio object carried to 26577625 by `addr_match.py` at run time,
+high confidence, 8/8 xrefs). Results (`server/evidence/5523/live/`):
+
+| Step | S (stock) | P (0.1b8h1) |
+|---|---|---|
+| loaded at peace (turn 18) | at-war byte 0, peace list, `Kamehameha_Peace` | the same |
+| `Teams[0]:DeclareWar(1)` by Lua (Netherlands) | within 3 s: `GetAtWarCount(false)` 1, byte 1, war list, `DisturbingFusion` (`SND_AMERICAREGIONS_WAR_4`); `WarStateChanged` seen twice | within 3 s: the same, `HeavyGurgling` (`SND_AMERICAREGIONS_WAR_24`); `WarStateChanged` twice |
+| leader screen of the enemy opened and closed by Goodbye | +0x38 = 1 while up, -1 after; war list kept; after it `Kamehameha_War` and `William_War` both play | the same (both themes after it) |
+| the save at war (C5523-WAR) loaded | byte 1, war list, `Kamehameha_War` | the same |
+| one turn ended (AI turn), turn 19 | byte 1, war list | the same |
+
+**Not reproduced on Windows:** the patch's EXE reads the war state as stock does, the war list is chosen within a
+poll, and war tracks and the leader's war theme play outside leader screens. Every patch run's `vpproxy.log` had 0 LOUD
+lines; one `server.log` LOUD line in P3 is the renderer's tap check (ticket 0789), not audio.
+
+### 15.4 What could still differ for the player [I]
+
+- Proton/Wine only: nothing on this path is known to depend on it (the war count is an ordinary synchronous call through
+  the proxy, `policy-table.tsv` row `ICvTeam1 GetAtWarCount ... sync`). Not testable here.
+- The modpack form (the player's) against the mods form (here): the music path reads no mod file; the soundtrack tag
+  comes from the database's `Civilizations.SoundtrackTag`.
+- A state the check did not reach: an AI declaring war during its own turn with the "declared war" leader message
+  (here the war was declared by Lua and the leader screen opened by `DoBeginDiploWithHuman`); a long game; +0x28 left
+  set (the poll would stop and the list stay on peace: the symptom), whose clearing writer is not known yet.
+- What would decide it: the player's save from a turn at war and the `Logs` folder (asked by the MC on fork #83); on
+  that save, `musicstate.py` (stock and patch) shows the at-war byte, the list in use and +0x28 directly. From a
+  patch build with 5525 (15.5) the player's own `vpproxy.log` says it too, on Proton included.
+
+### 15.5 The music state in vpproxy.log (ticket 5525, 2026-12-12)
+
+impl-5525 (account B), 2026-12-12 09:34-10:15 EST. Product code in the proxy, reads only (D228: no byte of the EXE
+written, nothing of the EXE called; D255: nothing the player sees or hears changes, so no option). Files:
+`proxy/src/proxy_music_state.h` (the layout and the rules in full), `proxy/src/proxy_music_state.cpp`, one call in
+`proxy/src/proxy_update.cpp` (`BeforeUpdate`), the catalogue row `pxa_audio_system` (`exebuild/symbols/proxy.tsv`, data,
+anchor 0xC957A0 in 4390913) beside `shell.tsv`'s `cam_app` (the App pointer, for the second gate).
+
+- **The carry [C, gen_table 2026-12-12 09:3x EST, golden copies]:** `pxa_audio_system` to 26577625 by its references,
+  `xrefs`, 8 of 8 votes, high confidence (the same as 5523's run-time `addr_match.py` carry). Both tables complete:
+  patterns 318 of 318 OK, symbols 506 of 506, unresolved 0, catalogue hash `e704edf1d5bb14b6` (local only, D202).
+- **What it logs [C, the unit test].** At the first Update one line, `music state: on: <build label>; reads the music
+  object and the App's gate ...`, or `music state: off: not an EXE build the patch knows (...)` / `music state: off:
+  symbol <name> is not carried to <build>` (then nothing more). Then, read at most every 250 ms from the Update hook, a
+  line `music state (first|change|minute): ...` on the first read, on every change of the status, the at-war byte, the
+  list in use, the leader-screen player, the poll gate (+0x28), the App's gate (+0x13B0) or the layout check, and once a
+  minute while a playlist block exists (timers and flags alone are no change). In a game:
+  `music state (change): at-war byte 1 (previous poll 0), list in use war, leader-screen player -1, poll gate 0, App gate
+  0; GetAtWarCount(false): last answer 1, 5 calls since the previous line, the last 0.8 s ago; poll timer 0.25 s, wait
+  12.00 s, flags +0x40..+0x48 [00 01 00 00 00 00 01 00 00], list players peace 0 war 0`. Outside a game: `no playlist
+  block (not in a game)`; a block that cannot be read (freed at a game's end): `the music object or its playlist block is
+  not readable`; a war list whose flag (+0x34) is not 1: `layout unexpected` appended.
+- **The answer** comes from a hand-written hook, `ProxyHook_ICvTeam1_GetAtWarCount`: the generated forwarder, then the
+  answer noted (calls with `false` counted and the last kept; calls with `true` counted apart). The EXE's only call site
+  of the method is the music's war test (15.2), so the `false` answers are the music's.
+- **Threads [C, proxy-design.md 24.1]:** the Update hook runs on the EXE's game-core thread, the music's tick on the
+  main thread; a read is a snapshot beside it (fields may be a poll apart). Every read is behind `VirtualQuery` and SEH.
+- **How to read a player's lines (for fork #83) [I, from 15.2's logic]:**
+
+| The lines show | Meaning | Next |
+|---|---|---|
+| at-war byte 0, list peace, gates 0, calls rising, last answer 0 during a war | the DLL (through the proxy) answers 0 to `GetAtWarCount(false)` for the active team | the server's war state: the team's war count, the active team |
+| last answer above 0, at-war byte 1, list war, gates 0 | the EXE chose the war list as stock does | the playback: the war tracks' scripts and files (the soundtrack tag, Miles' Ogg plug-in on Proton, section 14) |
+| poll gate 1 (or App gate 1), 0 calls since the previous line | the poll is stopped: the list stays where it was (the symptom) | the gate's clearing writer (not found in 5523) and why that path is not reached |
+| no `music state` line | a build without 5525, or no Update reached the proxy | the build id line of the same log |
+
+- **Tests [C, 2026-12-12]:** `python -I -X utf8 proxy/tests/music_state/test_music_state.py --scratch <dir>` 10/10
+  (`music_state_test`: 37/37 checks under clang-cl -m32 /W3 with no warning in the module, and under MSVC x86 ASan with
+  its canary; the run with `--expect-fail` exits 1 with one FAIL line). Fail-first: `python -I -X utf8
+  server/evidence/5525/failfirst_5525.py --scratch <dir>`: against a stand-in of the product before 5525 (no read, no
+  line) the test fails 25 checks (exit 1); against the real file it passes. The release proxy build at lock 623567bc1:
+  `build_proxy: OK in 39 s` (the generated `Proxy_ICvTeam1::GetAtWarCount` calls the hook).
+- **Live on the product path [L, 2026-12-12 09:56-09:58 EST, SLOT 5525 #41673 on the MC's GO #41669].** c5h-551-a (VP
+  5.5.1 mods form, cp,vp,eui, EXE 26577625, Goldberg), the published 0.1b8h1 installer for VP 5.5.1 (79552f28...; its
+  manifest: tools 12730802c, fork 0364c5b38) over VP 5.5.1's own DLL 68737006, then a test proxy swapped in: the 0.1b8h1
+  cut 12730802c + this change (`server/evidence/5525/build_cut5525.sh`; the composite's manifest rewritten by the cut's
+  `shell_manifest.py`). A new copy of the copy's turn-18 save (Polynesia, tag `Aztec`), C5525-BASE. The EXE loaded
+  relocated (base 0xF70000): the rebased reads equal 5523's `musicstate.py` field for field. Arm P1 (vpproxy.log time
+  from the proxy's start):
+  - 28.5 s `music state: on: Steam build 26577625 ...`, then `(first)`: at-war byte 0, peace list, **poll gate 1**,
+    no call yet, flags [01 00 ...] (+0x40 "play the leader's theme next");
+  - 32.4 s `(change)`: **poll gate 0**, 1 call, last answer 0: the gate set by the game set-up (15.1) was cleared
+    within about 4 s of the first read after the load (its clearing writer is still not known; this is when it runs);
+  - `Teams[0]:DeclareWar(1)` by Lua at 09:57:46; 79.5 s `(change)`: at-war byte 1, war list, last answer 1, **47 calls
+    since the previous line** (47 s apart: one poll a second), `musicstate.py` the same; the EXE played the war track
+    `PersistingWriggling`; `WarStateChanged` seen twice. 0 LOUD lines in vpproxy.log and server.log.
+  - Found by this run and fixed the same day: the war list's flag (+0x34) is ONE byte (the next three hold other data);
+    the first reader took 4 bytes and appended `layout unexpected` to every line. The unit test now lays the byte with
+    non-zero bytes after it (the 4-byte read fails its peace-line check).
+  - Arm P2, the fixed proxy (10:03-10:06 EST, the same save copy): 30.6 s `on`, `(first)` with poll gate 1, 34.6 s
+    `(change)` gate 0 (again about 4 s), no `layout unexpected`; 94.7 s `(minute)`: **60 calls since the previous line**;
+    war by Lua at 10:05:19, 114.5 s `(change)`: at-war byte 1, war list, last answer 1, 20 calls; `musicstate.py` the
+    same; war track `DisturbingFusion`. 0 LOUD lines. Evidence: `server/evidence/5525/live/` (`musiclog-P1w.txt`,
+    `musiclog-P2w.txt`, `mem-*.txt`, `lua-*.tsv`). Everything back by SHA-256 (backup verify rc 0, CP DLL 5b131612, the
+    remover exit 0, the save copy removed by hash, autosaves unchanged, `provision.py verify --quick` ok).
+- **Not verified:** Proton; the SEH path of a read racing a free (the tests reach "not readable" through `VirtualQuery`
+  only); a leader screen live (the unit test covers the line).
+
+### 15.6 The player's save, the leader theme and the poll gate (ticket 5526, fork #83 part b, 2026-12-12)
+
+impl-5526 (account B), 2026-12-12 10:25-11:45 EST. Marks as in 15 (`[C]` read by hand in build 4390913's listing,
+behaviour only, D83; the listing stays in the work folder).
+
+- **The player's save does not load on our VP 5.5.1 modpack `[L]`.** The fork #83 save (`AutoSave_Post_0205 AD-0475`,
+  1,619,348 bytes; header `1.0.3.279 (403694)`, Indonesia, King, Epic, Huge, `Maps\VP_MODPACK\Continental_Drift.lua`, 22
+  majors, written under Proton: its paths are in the Wine prefix's user folder) as a copy on c5h-551-mpk (VP 5.5.1 modpack form, EXE 26577625,
+  Goldberg), SLOT 5526 10:28-10:36 EST:
+  - stock (the copy's -ia DLL 5b131612): the game crashed in the load, 0xE06D7363 (an unhandled C++ exception) at
+    KERNELBASE.dll+0x16AEE4 in file, the DLL frame CvGameCore_Expansion2.dll+0x408F92, Sub2G largest free block
+    3,328 KB;
+  - the patch (0.1b8h1 for VP 5.5.1 + 5526's test proxy): refused with the patch's popup ("a different set of mods").
+    server.log: `save mods: LOUD: the game's DLL reports that the save's game data hash
+    [0xb2161ff7-0xabac0a72-0x92f59b91-0x9a88b91f] differs from the running game's
+    [0x7a94aee6-0xb02f569c-0x3a3a98d4-0xc6c4409a]`, the save's body version `Release-5.5-143-g0364c5b38b Copy` (the
+    0.1b8h1 x64 DLL's own pin, so the same DLL code wrote it), then `FDataStream::Read(std::string&): bad string length
+    in the stream` in `ICvGame1::Read`.
+  - Meaning `[I]`: the player's modpack database (the game data the DLL hashes) is not VP 5.5.1's modpack as the
+    project has it (a modpack built with other options or other mods inside); the DLL then reads the save's stream out
+    of step. Stock's crash is the same misread on 32 bits (a huge string length, an allocation the address space cannot
+    give). The music cannot be read on this save without the player's own modpack (the owner decides on fetching it,
+    MC #41699 answer). (Confirmed 2026-12-12 by 15.7: with the reporter's mod data the save loads on both arms, stock
+    without a crash.)
+- **The player's own leader theme plays once per game start or load, never after a war begins `[C]`.** The byte +0x40
+  ("play the active leader's theme next", 15.1) is set to 1 only by the music object's constructor 0x43D790 and the game
+  set-up 0x526B30 (a scan of the whole listing for a byte write of 1 at +0x40 in every function that also uses the music
+  object's +0x28/+0x2C/+0x38/+0x41/+0x46 through the same register: those two, the other hits are stack locals); 0x565780
+  clears it when it plays the theme (`AS2D_LEADER_MUSIC_<leader>_<PEACE|WAR>` by the at-war byte at that moment). So a
+  game loaded at peace plays the leader's PEACE theme once, and a war declared later switches to the war playlist's
+  songs, never to the leader's WAR theme; the leader's WAR theme is heard outside leader screens only as the first track
+  after loading a save that is already at war (15.3: `Kamehameha_War` after the load at war). The reporter's "never
+  their civ's war theme outside the leader screen" is therefore stock behaviour, unless they mean the war playlist.
+- **Indonesia's war playlist exists `[D]`.** Indonesia has no `SoundtrackTag` in VP 5.5.1's `CIV5Civilizations_Expansion2.xml`,
+  so the song names use `INDONESIA` (15.1); `DLC/Expansion2/Sounds/XML/IndonesiaAudio2DScripts.xml` has
+  `SONG_INDONESIA_PEACE_1..44` and `SONG_INDONESIA_WAR_1..44`. The war list of the player's civilization is not empty
+  in the project's data (the player's modpack is not checked).
+- **The poll gate +0x28: its clearing writer is still not found `[open]`, and what is ruled out `[C]`.** Writers in the
+  music functions of 15.1-15.2 (0x615830, 0x7A1D70, 0x6406E0, 0x565780, 0x72EEC0, 0x6D4DB0, 0x643890): none (the
+  constructor writes it from a register, the set-up writes 1). Not in the functions reached from the audio system's and
+  the in-game audio object's methods (0x570100, 0x5E11F0, 0x584530, 0x6F4EF0, 0x446490 on 0xC957A0; 0x6757C0,
+  0x6EE870, 0x796C70 on 0xC957B4) by calls that hand down the object or a sub-object at +0x4/+0x14/+0x18, five levels
+  deep (33-44 functions). Not through the in-game audio object's four interface pointers (+0x95C, +0x960, +0x964,
+  +0x968 set by its constructor 0x6EE870: no byte write at the matching negative offsets -0x930..-0x93C anywhere). Not
+  as +0x40 from 0xC957A0 or +0x2C from 0xC957B4 in those objects' methods. The music object has no vtable (its
+  constructor writes 0x20 at +0). Live (15.5) the gate goes 1 -> 0 about 4 s after the first Update after a load.
+  Left `[I]`: a write through a pointer to the music object kept elsewhere, or a block write over the object.
+  Live, the gate's 1 -> 0 change falls in the same 250 ms read as +0x40's 1 -> 0 (A1-A3 below): the gate opens right
+  before the first track (the active leader's theme, `MontezumaPeace` here) starts.
+- **A war declared by an AI during its own turn switches the music on the patch `[L]`.** SLOT 5526 #41721-#41760
+  (MC GO on #41699), c5h-551-mpk, 0.1b8h1 + 5526's test proxy, the copy's own save MPK55-STD-T0019 (Aztec, turn 20,
+  at peace) as C5526-AIW, three launches 11:24-11:37 EST. `server/evidence/5526/t5526.lua` `T5526.hook(p)` adds a
+  `GameEvents.PlayerDoTurn` listener (from the InGame UI state; on the patch the DLL's event crosses back to it) in which
+  AI player p's team calls `DeclareWar` on the human's team at the start of the AI's turn; then the turn is ended. Each
+  run: the listener fired during the AI turns of turn 20 (`declare_ok=true`, the human's `GetAtWarCount(false)` 1 inside
+  the event), `WarStateChanged` twice, and on the human's turn 21 the vpproxy.log line `at-war byte 1, list in use war,
+  poll gate 0, App gate 0; GetAtWarCount(false): last answer 1` (55, 27 and 24 polls since the previous line, one a
+  second; `musicstate.py` the same), and a war-list track playing: A1 Siam `A_Wild_Beauty_a` (`SND_AMERICAREGIONS_WAR_18`),
+  A2 Mongolia `BadTurbulence` (`SND_AMERICAREGIONS_WAR_1`), A3 Indonesia `Iriri` (`SND_AMERICAREGIONS_EITHER_11`, a
+  song of both lists). 0 LOUD lines in vpproxy.log and server.log of each run. Evidence: `server/evidence/5526/live/`.
+  Not covered: an AI's own diplomacy declaration with its leader screen ("declared war" message) and a long game.
+- **What is left for fork #83 `[I]`:** on Windows, the patch picks the war list for every declaration path tested
+  (Lua in the human's turn: 5523, 5525; an AI during its own turn: here). Untested: Proton/Wine, the player's own
+  modpack (a database other than the project's, see above), an AI declaration through its diplomacy with the leader
+  screen, the long game. The next step is the player's own vpproxy.log from a release that carries 15.5's lines (read
+  with 15.5's table), or their modpack in a test copy (the owner decides). (2026-12-12 12:5x: the owner allowed the
+  download, D412; the result is 15.7.)
+
+### 15.7 The reporter's own logs and modpack (ticket 5526 v2, fork #83, 2026-12-12)
+
+impl-5526 v2 (account B), 2026-12-12 12:42-14:3x EST. The reporter's `Logs.zip` (SHA-256 1cf8bebb...) and
+`5.5.1_TestModpack.zip` (a46c6e7d...), downloaded by the MC on the owner's word (D412), treated as untrusted data: the
+logs extracted into their own folder under the work folder, the modpack read in memory only, nothing from either run.
+
+- **Their logs show no music failure, and cannot show the music state `[C]`.** Two VP64 run folders, both written under
+  Proton (their paths are in the Wine prefix's user folder), both the published 0.1b8h1 (the build line: tools 12730802c, DLL pin
+  0364c5b38; the proxy image 0ca92294, the pack's x64 DLL 270d1858): no `music state` line (15.5 came after that build).
+  - Run A, about 114 s in game after one load, ended normally: its exit counters (`proxy-calls.tsv`) count
+    `ICvTeam1::GetAtWarCount(bool)` 95 times and `ICvTeam1::IsAtWar` 13 times. The EXE's only call site of
+    `GetAtWarCount` is the music's war test (15.2), polled once a second while the poll gate is open, so **the poll ran
+    on Proton** in that session (about one call per second in game).
+  - Run B, about 6,400 s: turns 199 to 233, then 8 save loads replaying turns 204 to 206 (the reporter's "replaying the
+    same save"). The folder was zipped while the game still ran: no exit counters, so no per-method count; the per-turn
+    table (`proxy-calls-per-turn.tsv`) counts calls per interface only. 0 LOUD lines in vpproxy.log; the server.log LOUD
+    lines are the unit and animation ones (4774) and the ring-sync start line, none about audio. The Miles guard (14)
+    counts 417 allocations of the Ogg plug-in, 0 failed: the music's streams open on Proton.
+  - Every load's game data hash (server.log `save mods`) is 0xb2161ff7-0xabac0a72-0x92f59b91-0x9a88b91f, the same as the
+    save of fork #83: the mismatch of 15.6 is only their modpack against ours.
+- **Their modpack against the project's VP 5.5.1 modpack `[C]`** (`keep/vp-release/modpack551/VP_MODPACK`, the copy's
+  `UI_bc1` and `VPUI`; file by file by SHA-256): 2,934 files equal; `UI_bc1` and `VPUI` equal (EUI unchanged); the CP,
+  VP and EUI-compatibility `.modinfo` files and `MPModsPack.Civ5Pkg` differ only by line ends. The differences:
+  - six extra mods in `VP_MODPACK/Mods`: Even More Resources for Vox Populi (v 15), Squads for VP, UI - Promotion Tree
+    for VP (v 28), Unit Scaling and Formation for VP (v 12), Supersettler (v 2), No Random Damages; `UI/InGame.lua` with
+    the three add-in lines the Modpack Maker appends (Squads, supersettler, PromotionTree); `Override/CIV5Units.xml` and
+    `Override/CIV5Units_Mongol.xml` changed;
+  - three new `Override` files, `Audio2DScriptsExpansion1.xml`, `Audio3DScriptsExpansion1.xml`,
+    `AudioDefinesExpansion1.xml`: supersets of the game's own files of those names (`DLC/Expansion/Sounds/XML`), 0
+    lines removed, the added rows speech and unit sounds (great writer and musician speech, wonder speeches, the event
+    choice sound, one unit cannon), no music;
+  - five Lua files of ours absent from theirs (CP `Core Files/Overrides/InGame.lua`, `MiniMapPanel.lua`,
+    `Includes/MapGenerator.lua`; EUI compatibility `LUA/CityView.lua`, `LUA/LeaderHeadRoot.lua`): the Modpack Maker's UI
+    copies (`tools/installer/vp_lua_fixes.py` `MODPACK_UI`), whose `VP_MODPACK/UI` copies are equal to ours;
+  - its binaries are 0.1b8h1's by hash (as the MC's log line says).
+  No file of theirs names `SoundtrackTag`, a `SONG_` script or a leader theme: the music path's data (15.1) is the
+  project's.
+- **Step 2 (their data in a copy, their save, stock and the patch):** `server/evidence/5526/modpack5526.py` lays their
+  data as a delta (plan on c5h-551-mpk: add 429, replace 7, move aside 5, the copy's files equal to the reference; no
+  binary and none of the CP folder's patch files taken) and takes it back by hash; `server/evidence/5526/seq5526v2.sh`
+  runs the arms with `live5526.sh`.
+- **With their data the save loads, and it opens on the war declaration `[L]`** (SLOT 5526 #41846 on the MC's GO
+  #41844, c5h-551-mpk, their data laid, the published 0.1b8h1 over VP 5.5.1's DLL; load P1 13:16-13:38 EST). server.log:
+  the save's game data hash 0xb2161ff7-... equals the running game's (no refusal), body version
+  `Release-5.5-143-g0364c5b38b Copy`. `AutoSave_Post_0205` is written after the AI turns of turn 205: it loads on
+  **turn 206 with two leader screens pending**, first the Ottomans' (player 3) war declaration ("WAR DECLARED!", buttons
+  "You'll pay for this in time." / "Very well."), then Austria's (player 9) trade offer. The Lua channel is silent while
+  a leader screen holds the game (the harness says so), so the reads during the screens are `musicstate.py` only.
+  - Ottoman screen up: leader-screen player (+0x38) 3, at-war byte 1, war list, poll gate 0 (139 reads over 12 min).
+  - "Very well." clicked (the mouse, 0.50 0.977 of the client): Austria's screen, +0x38 = 9, **at-war byte 0, peace
+    list** (8 reads): during a leader screen the war test is `IsAtWar(that leader's team)` (15.2), and Indonesia is not
+    at war with Austria.
+  - REFUSE clicked: +0x38 = -1, at-war byte 1, war list within a poll; Lua: turn 206, `GetAtWarCount(false)` 2,
+    (true) 1, majors at war `[3:CIVILIZATION_OTTOMAN]`, the music playing `Chos` (`SND_ASIA_WAR_3`, a war-only track),
+    volume 0.97. One turn ended (AI turn 11 s): 40 reads, war list throughout; turn 207 still `Chos`. 0 LOUD lines in
+    vpproxy.log; server.log LOUD lines: unit userdata (0314) and one tap line, none about audio.
+  - Loads P2 (13:54-13:57) and P3 (14:00-14:02), the two screens answered by mouse by
+    `server/evidence/5526/seq5526v2.sh screens <tag>` (a click only while `musicstate.py` shows that leader's screen):
+    the same sequence each time (first read after the load: peace list with no screen yet; Ottoman screen: war list;
+    Austria's: peace list; after both: war list, poll gate 0, 20 reads over 60 s war list throughout). The war-list track
+    then playing: P2 `GreatWallOfChina` = `SND_ASIA_EITHER_2` (**a song of both lists**), P3 `Seoto` = `SND_ASIA_WAR_22`.
+    Arm P: war list chosen 3 of 3 after the declaration; the track 2 war-only, 1 shared with the peace list.
+  - Stock (the copy's -ia DLL 5b131612, the patch removed, remover exit 0), loads S1 (14:04-14:08) and S2 (14:09-14:13):
+    the save loads on 32 bits too (no crash: the crash of 15.6 was the misread of the wrong database), the same screen
+    sequence and the same states (Ottoman screen war, Austria's peace, after both war, 20 reads war). Tracks: S1
+    `TiawTang` = `SND_ASIA_EITHER_15`, S2 `Lotus` = `SND_ASIA_EITHER_5`, **both shared with the peace list**.
+  - Over all five loads: the poll gate +0x28 was 0 in all 426 reads, the at-war byte and the list followed the state
+    15.2 describes on both arms; 3 of the 5 tracks playing after the declaration were shared songs.
+- **Conclusion for fork #83 `[L]` for the logic, `[I]` for what the reporter hears:** no defect of the patch and no
+  stuck state. What they hear is stock behaviour: (1) the war list's shared songs (above); (2) the player's own leader
+  theme only as the first track after a start or load (15.6); (3) during a non-war leader's screen the peace list (the
+  `IsAtWar` test with that leader). Proton was not tested here; their own logs show the poll and the Ogg streams
+  working on it. An optional extra (filter the shared songs from the war list while at war; or the leader's war theme
+  once at the change) is drafted for the MC in `server/evidence/5526/acceptance-v2.md` with the fork #83 reply draft.
+- **Indonesia's war list shares 18 of its 44 songs with its peace list `[D]`** (the install's
+  `IndonesiaAudio2DScripts.xml` and `AsiaAudioDefines.xml`, read 2026-12-12): `SONG_INDONESIA_WAR_1..44` point at 26
+  `SND_ASIA_WAR_<n>` and 18 `SND_ASIA_EITHER_<n>` sounds; `SONG_INDONESIA_PEACE_1..44` at 26 `SND_ASIA_PEACE_<n>` and the
+  same 18 `SND_ASIA_EITHER_<n>`. So about 4 picks in 10 from the war list are songs the player also hears in peace:
+  Firaxis' data, the same on stock and on the patch. `[I]` This fits "war music sometimes starts and sometimes not".
+
+### 15.8 Design: war songs only while at war, and the leader's war theme when a war begins (ticket 5534, fork #83 idea)
+
+impl-5534 (account A), 2026-12-12 17:33-17:46 EST. A design, no product code. Marks as in 15: `[C]` read by hand with
+llvm-objdump in build 4390913's listing (behaviour only, D83: the listing stays in the work folder
+`C:/c5-64bit-work/5534`; every address below is a 4390913 VA, none of 26577625, D202); `[I]` inferred; no live run (`[L]`
+none). Both ideas change what the player hears, so both are extras behind their own `[Extras]` keys, category
+`kCatVisual` (governed by `EnableVisualAdditions`, default off, an installer prompt; D255, D169-D173); the defaults are
+the owner's.
+
+**15.8.1 The playlist, read for this design `[C]`.** A playlist (the 0x38-byte peace list at block +0x08, war list at
+block +0x40, 15.1):
+- +0x04/+0x08/+0x0C: a vector of 8-byte entries (begin, end, capacity); an entry is { +0 the playlist's player (+0x30),
+  +4 the **script id** of `SONG_<tag>_<PEACE|WAR>_<n>` }. +0x10 the index of the current entry (-1 after the fill);
+  +0x14 the song count written by the fill; +0x18..+0x2F the shuffle's random generator (seeded from `timeGetTime`,
+  slot 0x9D6A68; 0x41E9D0); +0x30 the player; +0x34 the war flag (one byte).
+- The fill 0x43AE40 (thiscall, (war flag, player)) empties the vector, reserves 100, seeds, calls 0x4AEEA0 (count by
+  0x717DC0, then for n = 1..count one entry, id = the hash below of the formatted name), then **shuffles the vector in
+  place** (0x45BA70: a swap with a random index for every position, then the first and last swapped when the new first
+  equals the previous last). Its only callers are the set-up 0x526B30 (0x526C8E peace, 0x526C99 war); 0x4AEEA0's only
+  caller is 0x43AE40. So a list is built once per game start or load and never rebuilt in play.
+- The set-up keeps **one block per alive player** in a `std::list` at music object +0x04/+0x08 (node 0x98 bytes, block
+  at node +8; block +0 the player); after the loop the music object's +0x14 points at the first node's block.
+- Every reader in the play path takes the size from begin and end, never from +0x14: 0x5AD070 (on a newly chosen list:
+  the index of the entry whose script is playing, else 0), 0x5DE470 (index + 1 modulo the size; true at the wrap),
+  0x45BA70 (the shuffle, called by 0x6D4DB0 at 0x6D4E3C and by 0x5835C0 at 0x5835D6 when 0x5DE470 wrapped), 0x7A0D30
+  (the entry's script id at the index, false and id 0 when the index is out of range), 0x484CA0 (is a script id in the
+  list). Other readers of +0x14: none found in these functions; a whole-listing scan was not made `[open]`.
+- The script id is CRC-32 style: 0x830890 with the table at 0xCB78B8 (built at start-up by 0x5A2480 through 0x6FA940
+  with the polynomial 0xEDB88320; zero in the file), start value 0xFFFFFFFF, no final xor. The audio registry's by-name
+  lookup 0x908A80 upper-cases the name (`_strupr`, slot 0x9D67C8) before hashing. The design below never computes a
+  hash: it looks the list's own ids up.
+
+**15.8.2 From a script id to its sound `[C]` for the code, `[I]` where marked.** The FAudio manager is the pointer at
+**0x606BAF0** (in `.data`'s uninitialised part). Its by-id lookup 0x8DBA20 -> 0x908C40 (type 3 = scripts) finds the id
+in a `std::map<uint32, handle>` at **manager +0x4014** (by name 0x908A80 uses the same map; type 0, the sounds, is at
++0x3FF0): map +4 the head node; a node is { +0 left, +4 parent, +8 right, +0x0C key, +0x10 handle, +0x15 "is nil"
+byte }; the head's +4 is the root (0x426BB0). A handle -> object (0x907020): the high 16 bits pick a 0x60-byte slot in
+the vector at manager **+0x3FC4/+0x3FC8**, the low 16 bits an index below the slot's +0x1C into its pointer array at
++0x14. A script's load (0x9161F0, the base `Load` in vtable 0xAA1AC0 that both derived script classes, vtables 0xAA1AD8
+and 0xAA1AE8, call first) writes the **ScriptID's hash at script +0x30** and the **SoundID's handle at script +0x08**
+(the by-name lookup of type 0); `[I]` that the objects the slot array returns for type 3 are these script objects
+(0x5AD070 reads the same object's byte +0x11 as "playing"). Two scripts that name the same SoundID hold the same sound
+handle (one map entry per name).
+
+**15.8.3 Idea 1: drop the shared songs from the war list (route P, the proxy) `[C]` for the sites, `[I]` for the
+effect.**
+- **Where:** the existing hand-written hook `ProxyHook_ICvTeam1_GetAtWarCount` (`proxy/src/proxy_music_state.cpp`,
+  15.5). Its only EXE caller is the music's war test 0x6406E0 (site 0x640750), which runs on the **main thread** inside
+  the music's own poll (0x615830 -> 0x7A1D70 -> 0x6406E0), before 0x6406E0 points +0x10 at a list and before any track
+  is picked (0x72EEC0, 0x6D4DB0). Every reader and writer of the vector (15.8.1) runs on that thread, so a write from
+  the hook races nothing. During a leader screen (+0x38 a player) the war test calls `IsAtWar` instead and the hook is
+  not reached; the filter has run at the first poll after the load by then (the gate +0x28 opens about 4 s after the
+  first Update, 15.5) `[I]`: a save that opens on a leader screen before the first poll plays the unfiltered list during
+  that screen.
+- **What it writes (data only, D228: heap objects, no byte of the EXE image):** for the current block (music object
+  +0x14): resolve every peace entry's id to its sound handle (15.8.2) into a set; walk the war vector and keep, in order,
+  the entries whose sound handle is not in the set; write them to the front of the vector, set **end = begin + 8 x
+  kept**, set **+0x14 = kept**, and move the index +0x10 to the count of kept entries before it (an index past the end
+  becomes kept - 1, so the next advance wraps and reshuffles; -1 stays -1). The capacity, the allocation and the random
+  state are untouched; a later free of the vector frees the same pointer. Idempotent: a filtered list loses nothing more,
+  so the hook may run it every poll; it acts when the block or the war vector's begin/end differ from what it last left.
+- **Guards (one line each, then off for the session or for that list):** a peace or war entry whose script object's +0x30
+  is not its own id (the layout check of 15.8.2's `[I]`), a handle out of its slot's range, a map walk longer than the
+  map's size, fewer than 4 entries kept (a civilization whose war songs are nearly all shared keeps its list), every read
+  behind `VirtualQuery` and SEH as in 15.5. A new data symbol for 0x606BAF0 carried to 26577625 by `gen_table` like
+  `pxa_audio_system` (the struct offsets +0x4014, +0x3FC4 are in code; the +0x30 check is what proves them per build).
+- **What the player hears `[I]`:** Indonesia's war list goes from 44 to 26 songs, the 26 `SND_ASIA_WAR_*` (15.7); the
+  peace list is unchanged (the shared songs still play in peace). The list is built from what the EXE loaded, so mods'
+  music scripts count as they are. Nothing of the game state is touched: no save, hash or multiplayer effect (the music
+  is local to each player). Key 0: no write, stock byte for byte.
+- **Not covered:** the border-region lists (`SONG_<tag>_<region>_...`, 15.1) live elsewhere in the block (+0x80, not
+  read here) `[I]`; the other alive players' blocks until they become current (hot seat) `[I]`.
+- **The mod-side route, weighed and not proposed `[I]`.** The EXE loads every `*2DScripts.xml` and `*AudioDefines.xml`
+  (the patterns at 0xA762A4, 0xA992BC; 0xA7627C, 0xA99294), and the song count is found by probing n = 1, 11, 21, ...
+  (0x717DC0), so the war list cannot lose songs from its middle without renumbering. (a) Generating each civilization's
+  `<Civ>Audio2DScripts.xml` with the shared war songs removed and the rest renumbered, as a same-name override in the
+  modpack: Firaxis' file content written into the player's install (generated on the player's machine; D83 allows
+  nothing of it in git or a release), a VFS override rule not checked, every civilization's file, and on or off only by
+  running the installer again. (b) A new `SoundtrackTag` per civilization with new song scripts: a database change, so
+  the game data hash changes and saves of the other setting are refused (15.6's `save mods` check). (c) Re-pointing the
+  shared `SONG_<CIV>_WAR_<n>` scripts at war sounds through a second script file: what a second definition of an id
+  does in the registry's map is not known. Route P has none of these costs.
+
+**15.8.4 Idea 2: the active leader's war theme once when a war begins `[C]` for the chain, `[I]` for the effect.**
+- **Where:** the same hook. The hook's own state: the last answer of `GetAtWarCount(false)` per playlist block (the
+  hook is called only while no leader screen is up, so this is the no-screen state). When a block is seen for the first
+  time (a start or a load) the answer is only recorded: the set-up has already set +0x40.
+- **What it writes:** when the previous answer was 0 and this one is above 0, the byte **music object +0x40 = 1** ("play
+  the active leader's theme next", 15.1, 15.6). The chain after the hook returns (15.2): 0x6406E0 writes the at-war byte
+  1, points +0x10 at the war list and sets +0x41 when the previous poll's byte (+0x79) was 0; 0x7A1D70 then starts the
+  next track at once through 0x6D4DB0, whose first call 0x565780 sees +0x40, clears it and plays
+  `AS2D_LEADER_MUSIC_<leader>_WAR` (the at-war byte is 1 by then). So the theme plays once, then the war list as
+  stock. A later peace and a new war play it again.
+- **Cases `[I]`:** a war declared on the player in an enemy's leader screen: the screen's own test already made the
+  byte 1 (+0x79 = 1 after it), so +0x41 is not set when it closes and the theme waits for the end of the war track then
+  playing (the 20 s wait included); still once. A war with a city-state counts (`GetAtWarCount(false)` includes minors,
+  as stock's switch to the war list does). A leader without a `_WAR` theme script plays what stock plays after a load at
+  war for that leader. Key 0: no write.
+
+**15.8.5 Sizes and order.** Idea 2 is small and independent (one byte, the hook's state; about 3 h with its unit test
+and one live arm); idea 1 needs the new symbol and the registry walk (about 6 h). Both keys and their installer prompt
+can go in one change or in each ticket; the drafts are in ticket 5534's hand-back (`server/evidence/5534/acceptance.md`).
+A live arm for either: c5h-551-a, the copy's own turn-18 save (the human's war list is the `SND_AMERICAREGIONS_*` set,
+which has shared `EITHER` songs, 15.6 A3), war by `Teams[0]:DeclareWar(1)` (15.3), the playing track from
+`GetSoundInstanceInfo` and the lists from a read-only dump extended from `musicstate.py`.

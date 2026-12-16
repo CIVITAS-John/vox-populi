@@ -389,3 +389,165 @@ the system temp folder, is right) and the folder given must exist [L].
 
 Not verified: the windowed popup's look (only the `--no-ui` lines are tested, as for every stage); a live mixed lobby.
 
+## 8. R1's send half built offline (ticket 5438, epic 5393 T7a, 2026-12-10, impl-5438, account B)
+
+Branch `task-5438-r1-send-half` @45202f926 (from main 9af44b02f); DLL source at the lock 623567bc1. Offline only (the MC's
+hold on multiplayer games, 2026-12-10); accepted by lead-5393 for its offline part; it reaches main only together with the
+receive half (ticket 5439). Written into this file by lead-5393 (fifth run) from impl-5438's hand-back, 2026-12-10 17:0x EST;
+the marks are impl-5438's.
+
+**What it does [C, source].** With server.cfg `mp_sync_send=1` the server's `RemoteEngineUtility` serves the DLL's four
+`send{Unit,Plot,City,Player}SyncCheck` (`server/src/remote/srv_remote_sync.{h,cpp}`, four forwarding overrides in
+`srv_remote_objects.cpp`) as a nested synchronous call on the calling thread's channel, the way every other 'post' row of
+`proxy/model/policy-table.tsv` crosses; the proxy (`proxy/src/proxy_sync_send.{h,cpp}`) builds a 48-byte FMemoryStream
+look-alike of its own (FireWorks is not linked) and calls the EXE's own `ICvEngineUtility1::send*SyncCheck`. With the key at
+0 (the default; the shipped ini sets nothing) the four stay the generated loud default, UNSERVED as before. A refusal (an
+empty stream, over 1 MiB, a malformed call-stack count, an engine object the proxy does not know, a short or malformed
+payload) ends the game through `SrvRemote::ReportAndExit` (the D118 report and popup, exit 3), with the server's generic
+sentence: a player text of its own would need `proxy_rt.cpp` (open, for 5439's scope). Test trigger: the environment
+variable `VP_SERVER_TEST_SYNC_SEND=<all|empty|big|missing|malformed>`, read once in the DLL's `Destroy` of the old engine
+utility; nothing without it.
+
+**Layouts [C at pin 623567bc1, by the test's name-by-name checks and static_asserts against the DLL's headers].**
+- FDataStream fields: `m_bEnableCB` +0x04, `m_eEndianness` +0x08, `m_uiBytesRead` +0x0C, `m_uiPosition` +0x10
+  (FDataStream.h, about lines 193-197).
+- FMemoryStream: `m_pStart` +0x14, `m_pData` +0x18, `m_pStop` +0x1C, `m_pEndOfBuffer` +0x20, two bools +0x24/+0x25, pool
+  +0x28, tag +0x2C; 48 bytes (FMemoryStream.h lines 82-89).
+- Virtual order: dtor +0x00, ReadIt +0x04, WriteIt +0x08, Skip +0x0C, Rewind +0x10, AtEnd +0x14, FastFwd +0x18, GetBytesUsed
+  +0x1C, GetPosition +0x20, SetPosition +0x24, Truncate +0x28, Flush +0x2C, GetEOF +0x30, GetSizeLeft +0x34, CopyToMem +0x38,
+  RaiseException +0x3C, Init +0x40, Uninit +0x44. The +0x14 word read and the +0x30 slot were also seen through the
+  stand-in [L offline]. Not checked (D83): that the EXE's own vtable has the same 18 slots; the send uses only +0x30
+  (section 3.2).
+- The call-stack argument, a VC9 `std::vector` of string pairs built with `_SECURE_SCL=0` and `_HAS_ITERATOR_DEBUGGING=0`:
+  16 bytes, first +4, last +8, elements 0x38 bytes. A stand-in built without those settings crashed reading at 0x34 [L].
+- `ICvEngineUtility1::send*SyncCheck` are not DLLCALL (ICvDLLUtility.h, about lines 146-150): thiscall on x86.
+- Every policy-table 'post' row is a generated nested synchronous call; the server sends no ring posts to the proxy
+  (the proxy's OnPost ignores them), and a ring post holds at most 16 KiB (`ipc/PROTOCOL.md` 4) [C].
+- The server's FireWorks replacement (`tools/x64-dll/closedlib-stubs/FireWorks/fw_datastream.cpp`) has no
+  `FMemoryStream::GetBuf`, and its `CopyToMem` copies from the read position, so the server reads `m_pStart` through a
+  derived-class pointer to member (no copy, no link) [C].
+- On a server's end the proxy writes its report only with `pack=1` (a real DLL pack); `pack=0` writes none [L offline].
+
+**Tests [L, workstation, 2026-12-10, compile check builds, not the build of record].** `proxy/tests/sync/test_sync_send.py`
+120/120, 0 skipped: core 88/88 with the proxy's toolchain and 88/88 under MSVC `/fsanitize=address` x86 (canary caught,
+`--expect-fail` negative); the stand-in on the built proxy and the real server: on-all (6 sends, every word the EXE reads, an
+FNV of the bytes, the stream's vtable inside the proxy's image, 2 call-stack pairs read back, 1 MiB at the limit), off-all
+(nothing reaches the fake EXE, the server logs the four as UNSERVED, exit 0), negatives on-empty, on-big (1 MiB + 1),
+on-missing, on-malformed (each exit 3 with one report: stage server-death, code server-error, the server's reason quoted, a
+generic popup with no ids). `server/tests/mp/sync_send/run_sync_send_server_test.py` 20/20 under clang-cl x64 and 20/20
+under MSVC ASan x64, each with an `--expect-fail` negative. Regression: `proxy/tests/sync_archive/test_sync_archive.py`
+(5367) 50/50. Commands: `research/06-tooling-and-workflows/runbook.md` 2 (next to the sync archive suite).
+
+**Open.** The build of record (an LTO-class build at the lock, or a deps folder at it); the live legs with T7b after the
+hold: the short product-path run of the hooks (COMMON rule 14 / EFFECTIVENESS For-workers 14) and the two-machine sync
+game; a player text of its own for a send failure (`proxy_rt.cpp`).
+
+## 9. R1's receive half built offline (ticket 5439, epic 5393 T7b, form A, 2026-12-10, impl-5439, account B)
+
+Branch `task-5439-r1-receive-half` @75ea262e5 (from `task-5438-r1-send-half` @fed29d511, origin/main merged); DLL source at
+the lock 623567bc1. Offline only (the MC's hold on multiplayer games, 2026-12-10); behind server.cfg `mp_sync_send` (default
+0); it reaches main only together with T7a (section 8). Written into this file by lead-5393 (sixth run) from impl-5439's
+hand-back, 2026-12-10 19:5x EST; the marks are impl-5439's.
+
+**What it does [C, source].**
+- **Switch off** (`mp_sync_send=0`, the default and every build of record until T6a-3, ticket 5437, is merged): the four
+  `ProxyHook_*_GetSyncArchive` (`proxy/src/proxy_sync_archive.cpp`) ask the server once (the info operation); the server
+  answers off and the proxy calls `ProxyRtInt::MixedLobbyStop` with 5367's key, so the game ends with R2's line, report
+  (stage multiplayer, code mixed-lobby) and popup exactly as before (section 7). A failed info call (an older server's
+  generated loud default "not implemented", or a bad handle) takes the same stop. R2's stop is NOT moved for the switch-off
+  path: the R1 note's 3.5 move (to T6a's lobby check and the sentinel) happens only once 5437 is merged. With the switch on,
+  the sentinel's stop applies.
+- **Switch on: one archive look-alike per kind** (`ProxySyncArchive::Archive`): FAutoArchive.h's five virtuals, then a VC9
+  vector's words (allocator +4, first +8, last +0x0C, end +0x10), then an empty VC9 `std::set` at +0x14; 32 bytes, the
+  proxy's `sizeof(FAutoArchive)` (static_asserts in the glue). Made at the kind's first `GetSyncArchive` from the server's N
+  and names (one info round trip per kind and process). The list's storage is N + P pointers, P = 4,096 (the R1 note's
+  value, kept); entries N .. N + P - 1 all point to the kind's one sentinel element. `GetSyncArchive` sets the archive's
+  current object (the handle) and the calling thread and drops the previous message's answers; after the kind's first call
+  it makes no round trip.
+- **Element** (`ProxySyncArchive::Element`, FAutoVariableBase.h's 12 slots): compare (+0x18), at the first call of a
+  message, reads `GetSizeLeft` bytes with one `ReadIt`, `SetPosition` back, and sends them with the element's index (compare
+  operation); the server answers per entry (index, bytes consumed, equal, and the debugDump text when not equal). Every later
+  element call is answered from that answer when the EXE asks the predicted index at the predicted position (previous
+  position + consumed + 4): `Skip(consumed)`, return equal. The answer is checked before use: first index = the element's,
+  every index < N, consumed + 4 per later entry = the payload's bytes exactly; a skip is never past the payload's end (a read
+  past the end throws in the EXE). An unexpected index or position, or a call after the answer's last entry, drops the
+  answer with one LOUD line (prediction broke, at most 20) and asks the server again from the current position: the interim
+  fallback until T7c's form B (a pull per element). loadDelta (+0x08): the same with the apply operation (one round trip per
+  differing message; the EXE applies only after a difference). debugDump (+0x28): the text from the compare's answer (""
+  and a LOUD line for a variable it did not report). name (+0x20): the cached names. load, save, saveDelta, clearDelta,
+  reset, setStackTraceRemark, toString, the destructor and the archive's five virtuals answer the safe value
+  (`getVariableName` NULL) with one LOUD line per slot. The objects are never freed (class operator delete does nothing).
+- **The sentinel:** every method stops through R2's route (`MixedLobbyStop`, key `<I>::GetSyncArchive()`, text naming the
+  sync check's variable index past this build's N variables of the kind); the index is read back from the 4 bytes before the
+  stream's position. A server answer "different list" (an index >= N later in the payload) takes the same stop at the
+  message's first element call, before any skip.
+- **Other refusals** (an element call from another thread than its `GetSyncArchive` or with no current object; a payload
+  over 1 MiB or with no byte left; a failed or inconsistent answer): the proxy asks the server to end the game (the stop
+  operation with the reason); the server ends it through `SrvRemote::ReportAndExit` (T7a's generic server sentence: stage
+  server-death, code server-error, the reason quoted). If that call comes back at all, `MixedLobbyStop` is the last resort.
+  A player text of their own for these needs `proxy_rt.cpp` (open).
+- **The crossing.** The R1 note's 3.3 roles (kRt_SyncInfo / kRt_SyncCompare / kRt_SyncApply) ride as operations on the four
+  generated method ids of `GetSyncArchive` itself (`kM_ICvCity1_` / `kM_ICvPlayer3_` / `kM_ICvPlot1_` /
+  `kM_ICvUnit2_GetSyncArchive`) with the object's own handle; the generated server dispatch resolves the object and calls the
+  hand-written `ServerHook_*_GetSyncArchive` (`server/src/remote/srv_remote_sync.cpp`; the generator's hook scan dropped the
+  four server loud defaults by itself), which reads the operation word and the payload. Why: no new message id, so
+  `vp_wire.h`, `srv_remote_main.cpp`'s dispatch and `proxy_rt.cpp`'s name table stay untouched, and the object's resolution
+  comes free (lead-5393's decision on the queue, 2026-12-10, thread 5439). Wire after the handle: u32 0x31525356 ("VSR1"), u32
+  op (1 info, 2 compare, 3 apply, 4 stop); compare and apply: u32 first index, bytes; stop: str. Return: info u32 status (0
+  ok, 1 off), when ok u32 N and N x str; compare u32 status (0 ok, 2 different list), when ok u32 count and count x (u32
+  index, u32 consumed, u32 equal, when not equal str text), when different list u32 index and u32 N; apply as compare without
+  equal and text. The wire pin (`test_wire_pin.py`) is unchanged: these bytes are not in `vp_wire.h`. A proxy of this build
+  against an older server gets that server's loud default and stops through R2.
+- **The server** (`RunRecv`) copies the payload (a nested call on the channel, the DLL's compare logging through the engine
+  utility, would overwrite it), views it with an FMemoryStream (`Init(n, p, false)`), and per entry sets the position and
+  calls the variable's own compare (or loadDelta) on the object's real archive (`FAutoArchive::m_contents`, read through a
+  derived class as in `srv_mp_digest.cpp`); consumed = position after - position before. An index >= N answers "different
+  list" (nothing runs after it); a reader that throws (the server's `FMemoryStream::ReadIt` throws past the end), or 1 to 3
+  bytes where an index belongs, ends the game with "the payload is cut short ...". A differing variable gets its
+  debugDump text (empty call stacks) into the answer and one server.log line `multiplayer: sync check: the <kind> object <p>
+  differs in <name> (variable <i>): <text>` (first 200). VP's own `[DESYNC_DETECTED - FIRST/CASCADE]` line comes from the
+  DLL's compare through `netMessageDebugLog`, which crosses to the EXE's `net_message_debug.log` (not server.log); it needs a
+  running network game (the archives are filled only then, and the line needs `GC.getGame()`): the live leg.
+- **Test trigger:** `VP_SERVER_TEST_SYNC_RECV=1` (read in the DLL's `Destroy` of the old engine utility, with T7a's trigger):
+  one stand-in object per kind (a registered handle to a static dummy) with a stand-in archive of six variables (int, vector
+  of int, bool, twice; FAutoVariableBase subclasses whose compare logs a line in VP's format, marked as the stand-in's), their
+  handles and recorded payloads sent to the EXE in one `netMessageDebugLog` line `VP64TEST sync-recv ...`. Nothing without
+  the variable.
+
+**Layouts [C at pin 623567bc1, the proxy's VC9 headers; read back through the stand-in, L offline].** FAutoVariableBase
+slots: destructor +0x00, load +0x04, loadDelta +0x08, save +0x0C, saveDelta +0x10, clearDelta +0x14, compare +0x18, reset
++0x1C, name +0x20, setStackTraceRemark +0x24, debugDump +0x28, toString +0x2C. FAutoArchive: destructor +0x00,
+getVariableName +0x04, setVariableName +0x08, debugDump(var) +0x0C, stackTraceRemark +0x10; `m_contents` +4 (the vector,
+first at +8), `m_deltas` +0x14 (VC9 set: head +0x18, linking to itself when empty; size +0x1C). Not checked (D83): the
+EXE's own copy of these classes.
+
+**Tests [L, workstation, 2026-12-10 19:39-19:44 EST, impl-5439's compile check build: build_server release, offline, with the
+proxy, DLL source at the lock 623567bc1, deps copy 8459e414d; not the build of record; one at a time through quietlock run in
+its desk GAP].** `proxy/tests/sync/test_sync_recv.py` 151/151, rc 0, 20 s: static (virtual orders read from FAutoVariableBase.h
+and FAutoArchive.h, the constants equal on both sides, P = 4096, the generated server dispatch calls the four
+`ServerHook_*_GetSyncArchive` with no loud default); core `sync_recv_unit` 104/104 (clang-cl -m32, VC9 headers) and 102/102
+under MSVC `/fsanitize=address` x86 (the canary's overflow reported), the `--expect-fail` negative one short; the stand-in on
+the built proxy and the real server with `VP_SERVER_TEST_SYNC_RECV=1`: words (N = 6, storage N + 4096, the padding all the
+sentinel, the vtables in the proxy's image, the server's hook got the op word and the payload on the object's own handle
+through the generated dispatch), equal (per kind: `GetSizeLeft` once, one read of the rest, `SetPosition` back once, one skip
+per entry, plus the skip inside the stand-in's `SetPosition`, which is the EXE's Rewind then Skip: N + 1 skips), differ (one
+mismatch at variable 0 with name() and the server's debugDump text; the apply writes the sender's value, the same message is
+then equal; server.log has the stand-in's line in VP's `[DESYNC_DETECTED - FIRST]` format and the server's own line),
+predict (an unexpected position: one LOUD line, the fresh ask answers the rest), slots (eleven other slots: the safe values,
+one LOUD line each), off (switch off: exactly 5367's R2 line, report stage multiplayer code mixed-lobby, exit 3, no
+look-alike made), past (index N: the sentinel stops with R2's route, no compare round trip), later (an index past N later in
+the payload: the server's different-list answer, the same stop), short (a payload cut short: the server's reason "cut short",
+report stage server-death code server-error, the generic sentence with no ids), thread (an element call from another
+thread: the same generic route). `server/tests/mp/sync_recv/run_sync_recv_server_test.py --asan`: 32 passed under clang-cl
+x64 and MSVC ASan x64, both negatives PASS. Regressions on the same build: `test_sync_archive.py` (5367, the switch-off path)
+50/50, `test_sync_send.py` (T7a) 120/120, `run_sync_send_server_test.py --asan` 20 passed. `test_wire_pin.py` PASS at
+75ea262e5 (hash 6af80366bab26b25, kWireProtocol 1; before the MC's re-pin of 2026-12-10, main b0ce66d7d, the pin failed on
+main too, not from this branch). Commands: `research/06-tooling-and-workflows/runbook.md` 2 (next to the sync lines).
+
+**Open.** The build of record; the live legs after the hold and 5437 (the short product-path run of the hooks, COMMON rule
+14; the two-machine game with a forced divergence, T7c/T7d, which shows VP's real `[DESYNC_DETECTED]` line in
+`net_message_debug.log` and the chat warning); T7c's form B (until then a broken prediction asks the server again with a
+LOUD line) and risk 5 (the apply writes DLL state from the receive thread); a player text of their own for a receive
+failure (`proxy_rt.cpp`); the real-archive path (`DllVars`) ran offline only on the stand-in variables, not on the DLL's
+CvSyncVar (no network game offline).
+

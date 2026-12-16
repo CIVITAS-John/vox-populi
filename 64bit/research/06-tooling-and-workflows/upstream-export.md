@@ -1793,7 +1793,9 @@ convention, and after D356's rewrite `master` and `x64` carry the same commits, 
 - `tools/export/package.py`: `--public-tip` default `origin/master` (from `sync_check.DEFAULT_PUBLIC`); `--lockstep` and
   `--no-lockstep` as above (tip mode only; with `--from-base` a usage error); `--fetch` fetches the lockstep branches
   too; the sync check it runs includes check 7; `summary.txt` has a `lockstep` line and prints the push as one command,
-  `git push origin <E>:refs/heads/master <E>:refs/heads/x64`.
+  `git push origin <E>:refs/heads/master <E>:refs/heads/x64`. (Superseded 2026-12-10 by ticket 5407: since the fork's
+  org rulesets `summary.txt` prints the release by pull request, a push of the release branch `x64-export-<rev7>`,
+  `x64` and the export tag, then `gh pr create` into `master`; release-builds.md 23.)
 - Kept as they were, on purpose: the export tag `export/x64-<rev7>` (its name is checked by `publish_check.py` and
   the installer, and names the 64-bit build, not the branch); the local branch `x64-export-<rev7>` in the package's
   fork clone; `import_patch.py`'s default branch `import/x64-<source id>` here. None is the fork's `x64` branch.
@@ -1802,6 +1804,8 @@ convention, and after D356's rewrite `master` and `x64` carry the same commits, 
 `runbook.md` 1.13a: `package.py` (runbook "The export commit on the public tip"), `sync_check.py before` again right
 before the push, then the one push of the same export commit to `master` and `x64` (the line `summary.txt` prints),
 then `sync_check.py after` (checks both), then the export tag and the release, then `publish_check.py`.
+(Superseded 2026-12-10, ticket 5407: the push goes to a release branch, `x64` and the export tag, the owner merges the
+pull request into `master` with a merge commit, `after` accepts that merge; release-builds.md 23, runbook 1.13a.)
 
 **The release tooling's other defaults, moved too (the ticket widened on #26769 / #26775):**
 `tools/installer/notices.py` `DEFAULT_SOURCE_BRANCH` is `'master'` (was `'x64'`): the installer's GPL source line

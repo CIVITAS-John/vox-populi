@@ -374,6 +374,45 @@ chooses at once: `P4==1500` -> 7 (enter fortify), else `R0` (0.6 idle A, 0.4 idl
 | most | 15 enter bombard defend -> 18 loop -> 19 -> 1 | `P4==1280`; `EC(1280)`; 18 -> 19 when P4 is none of nine action codes (`order` 5) | S3, S6 |
 | 1, 3, 9, 12, 14, 16, 17, 18, 22, 23, 26 | 13 death -> 21 final | `P4==1200`; `R6` A/B 50/50; S3 = the state it came from (0-9) | 13 -> 21 on `EC(1200)` / `EC(2200)` by P6 |
 
+**The death row's draw is fair; the calibration's B lean is its few streams** (w332-0042, ticket 5499, 2026-12-11; branch
+`task-5499-death-draw-fair`; files `render/evidence/0042/5499/`). Asked because route S's Spearman defender played DeathB
+for 506 of 684 deaths in 5396's runs of 5188's set and 690 of 1140 (60.5 %) at seeds 1-10 (unit-combat-server.md 18.111
+(c)), against stock's 40 of 89 (45 %).
+- The code `[C]` (main bb11c2e80): the death socket's `R6` is an EventRandomPathOption on path 6 drawn in
+  `FigHost::option` as `drawOption(c, rng.uniform())` = floor(u x 2) (no modulo, 53-bit uniform). `rng` is one
+  xoshiro256** stream per unit, shared by all its figures and every roll and option of their machines, seeded from
+  `unitSeed(scene seed, player, id)` (`random.h`). On the product path the fight core reads the drawn clip
+  (`Controller::playingVariant`); the core's own self-timed draw (no feedback) is `death_rng_.below(2)` (rejection).
+  A figure draws its death once: 13 is left only to 21, the final state with no exit (this section's table and the
+  connectivity note above), so no figure can re-enter the socket after a short clip.
+- The count `[C]` (`render/tests/unitanim/test_death_draw.cpp`, a hand-built machine of this row's shape, no game data;
+  `count-main.txt`, 2026-12-11 23:53-23:55 EST, workstation, plain and ASan): 200 seeds x 8 units (players 0 / 63, ids
+  1, 2, 11, 12) x 4 figures, one draw per entry into 13: **B 3175 of 6400 = 49.6 %** (99.9 % binomial interval around
+  50 %: 47.9-52.1 %), the first draw of each unit 810 of 1600 (50.6 %), every unit 373-421 of 800, per-seed chi-square
+  221.6 on 200 degrees of freedom, no re-entry. The core's self-timed draw: 19078 of 38400 (49.7 %).
+- Why the calibration leans `[C for the mechanism, I for 5391's runs]`: trigger_scene is one process per run, so every
+  run of one seed starts the defender's stream (fixed player and id) in the same state, and the omni combat states roll
+  nothing, so the runs' death draws fall at the same stream positions. The test's part (b) shows it: 24 fresh
+  controllers of one seed and unit that differ only after the last roll repeat one pattern at every seed, and a fair
+  generator counted per death reads 56.25 % B (z 5.48). 5391's 10-seed share per seed has sd 0.191, which a fair draw
+  gives with about 7 independent draws per seed: 60.5 % of about 69 draws is z 1.75, inside the 99.9 % interval;
+  seeds 1-2's 85 % is about 14 draws. Stock's 45 % (40 of 89) is inside the same interval around 50 %.
+- So 18.103's after-phase gap read with a fair draw is 5391's `fair.py` figure: sw after, stock - route S, **-0.099
+  [0.315] s at P(B) 0.50** (-0.067 at 0.45) on 5190's set, against -0.271 observed and 5190's -0.411; at 10 seeds +0.214
+  at 0.50 against +0.182 observed. Neither leaves 0's interval. A calibration that reports the B share should vary the
+  seed per run and count independent streams (one draw position per (seed, ids)), not deaths.
+- **Product path** `[C]` (`product-count.txt`; one light plain GAP, 2026-12-12 00:01-00:05 EST, main bb11c2e80,
+  trigger_scene `--product` on 5188's sw-1-0, seeds 1-20 x id pairs 11/12, 21/22, 31/32, 60 independent streams;
+  `rs5499.sh`, `trig5499.py`, `sum5499.py`, `end5499.py`): the Spearman defender draws **B for 148 of 300 deaths
+  (49.3 %, z -0.23)**, per pair 58, 48 and 42 of 100; the controller's draw for the Swordsman attacker (first death clip
+  per figure in the trigger log) 64 of 120. The attacker's death LENGTH does not tell its variant (A 0.600 / B 0.567 s:
+  0.633 and 0.600 s with the step), so bshare.py's attacker share (5391's "49 %") is not a reading of its draw.
+- **Found beside it** `[C for the counts, I for what is seen]`: one attacker death in every run (60 of 120) is never known
+  to the core: a charge-attack striker (1140) struck in its clip. The core asks its death two steps after the strike
+  and removes it at DeathA's length, while the controller plays the 1140 clip on to its end (about 1.1 s more) and
+  enters its death state only after the removal; the core counts it A. Reported to lead-0042 as a follow-up (5499 makes
+  no fix).
+
 **What an idle unit does over time:** in state 1 a roll of 0.0007 per update; on success 30 % a fidget (1040 or 2040
 by the current idle variant, back to idle when it completes) and 70 % a swap between idle A and B (1020 / 2020, the
 variant flips). The expected wait is 1 / (0.0007 x update rate): 24 s at 60 updates/s, 48 s at 30 [I: the update rate
@@ -4004,3 +4043,17 @@ python -X utf8 perf/evidence/5347/firstlive5347.py <root>/2026120*-* --tsv <out.
 python -X utf8 server/evidence/5243/early5243.py <root>/2026120*-* --tsv <out.tsv>
 # test-only arm: C5_RENDER_UNITS_START_CLIPS=0 (LOUD line) leaves the start states' clips to their first use
 ```
+
+## 24. A unit's state over the controller's start: the load's work event (ticket 5461, 2026-12-10)
+
+Read [civilian-work-pose.md](civilian-work-pose.md). A user report (VP 5.5.1) was reproduced live against stock on a
+copy of the huge T350 save: after a load, a worker in the middle of a build was drawn idle until the player ordered
+it again, while stock's worker kept working. Cause `[C code + L]`: `CvUnit::setupGraphical` posts each unit's work at
+the load, `AnimFeed::take` ignored every event before the controller's start (the first drawn units frame), and the
+start created every unit of the table in its default state. The table's `UnitRecord` keeps the fortify bit but no
+work. **Fix F1 (5461):** `AnimFeed` keeps each unit's last kind-18 build from every event, also before the start, and
+gives `action work <build>` after a create from the table (the start, the overflow's resync, 4739's follow). The
+totals line counts it as `work_restored=`. Section 4 of that file has the details. **Missionaries:** the spread's
+`GameplayUnitActivate` is followed in the same DLL call by `GameplayUnitResetAnimationState`, or by the removal on the
+last spread, which wipes the 1990 request in the same frame. That fix is ticket 5465 (F2 / F2b in that file's
+section 3).

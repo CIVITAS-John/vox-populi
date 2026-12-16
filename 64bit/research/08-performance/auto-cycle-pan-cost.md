@@ -13,6 +13,14 @@ the render thread in front of the camera's frame (about 2.45 merges a pan, P(slo
 **Section 13 (ticket 5243, 2026-12-06): the tree shadows' 0.3-1 s lag is the idle re-bake after a plot's FIRST build in
 a view (89 % of the lagging changes; p50 373 ms, the merge 7-9 ms); fixed offline by making every record's decal ahead
 (`render_forest_shadow_ahead`, default 1 proposed), which also removes the pans' forest merges.**
+**Section 14 (ticket 5522, 2026-12-12): the camera-move baseline on VP 5.5.1 (laptop, n = 6 an arm): 0.1b8h1's frame
+while moving is +6.4 ms over stock on the Large save and +3.75 ms on the huge one; no freeze over 50 ms; the world-update
+1 % low is 85 % / 77 % of stock's (the 90 % limit not met); main equals 0.1b8h1. The [Extras] FixUnitPlacement extra (on
+since beta 8) grew the server's units job by 5.9 ms on the huge save and costs 1.0 ms of its frame and all its world
+intervals over 50 ms.** **Section 15 (ticket 5532, 2026-12-12): the gap is all the server's S over the EXE's E; with
+the extra off (huge save) the job never waits and S is the render thread's serial pass (predraw 3.6, the record-ahead
+recording 4.4, models 3.0 ms); the ranked cut is design 3's first part (record the ahead lists on the idle worker, up
+to 3.0 ms), for the Architect; on the Large save 5531 alone is predicted to bring the frame near stock's `[I]`.**
 
 The owner's report (2026-11-29 01:2x): "camera panning performance seems particularly bad on the 'auto unit selection
 advance' option that automatically pans the camera to the next unit." Related: 0748/0738 (pan start), 0749/0822 (the
@@ -1485,3 +1493,1227 @@ python -I -X utf8 perf/evidence/5299/vis5299.py F:/c5-64bit-work/5243/early/2026
 # (series5243.sh, the first route: a server and x64 DLL swapped into an installed release, is WRONG for any server after
 # ticket 5248 beside an older release's proxy: 13.6)
 ```
+
+## 14. The camera-move baseline on VP 5.5.1: stock, 0.1b8h1 and main (ticket 5522, epic 0686 C1, 2026-12-12)
+
+Written 2026-12-12 by w1-0686 (account B, branch `task-5522-c1-baseline`). The baseline the MC takes to the owner for
+the limits of the frame-pacing epic's definition of done (architect-2026-11-22-frame-pacing-epic.md 5). Measures F1-F6
+as that note's section 3 names them. Evidence: `perf/evidence/0686/c1/` (scripts, `large/`, `huge/`); runbook line
+"Camera moves on VP 5.5.1" (section 3).
+
+### 14.1 What changed since 0.1b8h1 in the frame path, and the arms `[C]`
+
+- 0.1b8h1's repository cut `12730802c` (task-5480-h1-cut-551) is beta 8's cut `fa640f42e` plus the pin move and five code
+  picks (5455, 5472, 5469, 5461 F1, 5461/5465). It is NOT an ancestor of main. Main against h1, after it, changes the
+  frame path in 72 source files: the units scene and AnimFeed (5098, 5150, 5186, 5391, 5396, 5398, 5470, 5502, 5506),
+  render scene and model layer (5512 WonderPlacement, default 0), effects (5406, 5422, 4989, all default off), and the Lua
+  crossing on both sides (5482, 5491, 5501), with the wire protocol 1 -> 2 (5482). The compositor has no source change.
+- The DLL: main's lock is x64 `623567bc1` (0.1b9 pins: + upstream #13679 + 5329's open-list package); 0.1b8h1 is
+  `0364c5b38` (22a12e2bc + 5466 x2, 5475, 5478, 5477). Neither touches the camera path `[I]`.
+- 5239, 5240, 5243, 5250 and 5298 are all in 0.1b8 and in 0.1b8h1 (merge-base checks).
+- Arms: **s** stock VP 5.5.1; **h** the 0.1b8h1 VP 5.5.1 installer (`79552f28...`, from the public release) laid
+  silently; **m** (Large save only) h with main's build laid over it by hash (proxy, helper, `VP64Server.exe`, the x64 DLL
+  and its three libraries, and a purity file derived for its DLL: 170 kept, 0 dropped; the old hashes rewritten in
+  `VP64/manifest.json` and `shell_composite.sha256`, everything put back and checked before the removal). Main's build:
+  repo `8a1b62356`, `build_all --config release-pgo` at the lock (no kept deps folder existed: 346 s), `build_server`
+  with the proxy (118 s). **h0** (huge save only, replacing m after the Large result; the MC's YES on 0686 #41755): h with
+  `[Extras] FixUnitPlacement = 0` in `VP64Options.ini`, set and restored by hash. Installer-side Lua changes after h1
+  (`vp_own_fixes.py`) are not in m.
+
+### 14.2 Method `[C: the scripts]`
+
+`perf/evidence/0686/c1/job5522.py` (5226's job5226.py with these arms and one far jump a launch), `series5522.sh`,
+`mset5522.sh`; laptop copy `tb1-551` (VP 5.5.1 mods, EXE build 4390913), 1920 x 1080, vsync off, quick modes on, TEST
+ONLY `render_pass_long_ms=8`, lockstep CSV. Per launch: 90 s still, 16 auto unit cycles (each an auto pan, then a drag
+of the same vector), then one far jump (Large: the player's farthest city, only 5 plots away; huge: the revealed land
+plot farthest from the capital, MC-B #41658). 6 jobs a save, the orders the six permutations of the three arms (each arm
+twice in each place), n = 6 launches an arm, each launch one run. Analysis `an5522.py` (pans by an5226: the camera's
+move after each skip or drag, at least 6 camera steps):
+- **F1** = the EXE frame interval while the camera moves, for both arms from the Lua frame hook (`frames.tsv`, 1 ms steps)
+  put on the QPC clock by one shift a launch fitted to cam0748's camera rows (every window aligned, the shift's p90 spread
+  0.3-0.6 ms; for the product it agrees with the composite's present intervals within 1-2 ms at p50 and max).
+- **F2** = world-update intervals in the same windows (product: the lockstep CSV's `wu`; stock: = F1). **F3** = intervals
+  over 25 / 33.4 / 50 / 100 ms a minute of camera movement; a freeze = a world-update interval over 50 ms with more than
+  one present. Each interval over 50 ms gets an5226's class (the present's pre / exe / wait / tail against the launch's
+  drag control) and the top stage of the server's `pass long:` lines over it. **F4**, **F5** from the lockstep CSV in the
+  windows; **F6** from pacing_report over the whole launch (product only: no memory sampler for the stock EXE).
+- Units stage: `units5522.py` and `beginparts5522.py` over render.log's `units 1s` lines (medians across seconds).
+- Background load (MC-B #41658): a job counts when its only quiet flag is foreign cores under 0.35 with `disturbed_by`
+  empty; tb's `games_outside_job` listed only each job's own three EXE pids (checked per job, `jobcheck5522.py`).
+
+### 14.3 The Large save (C5522-LARGE-T200 = the VP 5.5 kit save HI-KIT-MEDIEVAL-LARGE-55-T200, 699e9bde..., turn 200) `[L]`
+
+Jobs `20261212-085734-0ffe` .. `20261212-110358-a376`, 08:59-11:28 EST, orders shm hms msh smh mhs hsm, every job rc 0,
+foreign cores 0.296-0.316 (MsMpEng about 190 cpu-s, audiodg 80, svchost 42 a job), every file back by hash; all six
+counted. The 5.5 save loads under VP 5.5.1 (save-mod-mismatch.md 9: no hashed table changed): 16 cycles, A != B in every
+one, the same unit path in every arm. 28 pans a launch (14 auto, 14 drags). Tables `perf/evidence/0686/c1/large/`.
+
+While the camera moves (auto pans and drags), per-launch means, arm - stock with Welch 95 % (job-paired nearly equal):
+
+| measure | stock | 0.1b8h1 | main | h - s | m - s |
+|---|---|---|---|---|---|
+| F1 EXE frame, mean ms | 16.15 | 22.54 | 22.92 | **+6.39 [+5.99, +6.78]** | +6.77 [+6.33, +7.20] |
+| F1 p50 / p95 / p99 ms | 16.0 / 22.1 / 27.3 | 21.7 / 30.6 / 35.0 | 22.0 / 30.7 / 35.7 | p99 +7.7 [+5.3, +10.1] | p99 +8.3 [+6.1, +10.6] |
+| F1 max ms (the selection frame) | 155 | 137 | 149 | -17 [-36, +2] | -6 [-28, +17] |
+| F2 world update p50 ms | 16.0 | 21.0 | 21.6 | +5.03 [+4.61, +5.45] | +5.59 [+4.86, +6.33] |
+| F2 world updates a second | 63.2 | 45.5 | 44.8 | -17.7 | -18.4 |
+| **F2 1 % low fps** | 24.5 | 20.8 (85.1 %) | 19.7 (80.3 %) | -3.66 [-6.47, -0.84] | -4.82 [-7.95, -1.69] |
+| F2 0.1 % low fps | 6.48 | 7.48 | 6.88 | +1.0 [+0.1, +1.9] | +0.4 [-0.7, +1.5] |
+| **F3 freezes over 50 ms a minute** | (none by definition) | **0** | **0** | | |
+| F3 world intervals over 50 / 33.4 / 25 ms a minute | 3.2 / 5.9 / 67 | 3.3 / 48.8 / 899 | 3.6 / 54.0 / 940 | 50: +0.1 [-1.4, +1.6] | 50: +0.4 [-1.7, +2.6] |
+| F4 world age p50 / p99 ms | 0 | 18.2 / 30.6 | 18.6 / 30.5 | | |
+| F5 exact share | 1 | 1.000 | 1.000 | | |
+| F6 private MB max: EXE / server | - | 1499 / 2420 | 1504 / 2409 | | |
+
+5226's own measures (an5226, auto pans): the pan's median interval 16.23 / 22.96 / 23.29 ms (h - s **+6.73 [+6.02,
++7.45]**); middle mean 16.39 / 23.30 / 23.66; intervals over 25 ms a pan 1.17 / 12.80 / 13.37; the drags' median
+interval 15.76 / 21.82 / 22.70 (+6.05 [+5.42, +6.69]). **main - h: nothing significant** (frame mean +0.38 [-0.13,
++0.89], F2 p50 +0.56 [-0.20, +1.33], 1 % low -1.16 [-3.85, +1.53]; `large/L-mh.tsv`).
+
+Every interval over 50 ms while moving has a name: in all arms about 3 a minute, the auto pan's first frame (the unit
+panel's Lua at the selection, sections 4-9; product class EXE-before-insertion, some with the server's predraw or units
+stage on top); in main also one frame of 157 ms publish-to-ready and one of 51 ms not matched to a present. The far jump
+(5 plots on this save) had no frame over 50 ms in any arm (longest 25 / 28 / 32 ms).
+
+**Why the product's frame is 6.4 ms longer** (the frame split of 10.1, h, middle of the auto pan): pre 3.29 + exe 11.15 +
+wait 8.28 + tail 0.53 = 23.3 ms, the server's pass 17.2 ms. At 5226 (0.1b7): 3.0 + 11.7 + 5.6 + 0.5 = 20.8 ms, pass
+14.9 ms. The EXE's own part is the same; the lockstep wait for the server's pass grew 2.7 ms. Inside the pass, the units
+job (render.log `units 1s`, medians of about 312 seconds a launch, the six launches within 0.4 ms of each other):
+
+| units job, ms | build + fog (A) | controller (B) | prepare (P) | job | join wait | animated drawn |
+|---|---|---|---|---|---|---|
+| 0.1b7, 5226's series | 0.88 | 3.21 | 3.86 | 8.0 | 4.2 | 15 |
+| 5239's branch (U1), 5239's series | 0.85 | 1.56 | 3.82 | 6.3 | 2.4 | 15 |
+| 0.1b8h1, this series | **8.68** | 1.64 | 2.01 | 12.6 | 8.3 | 30 |
+| main, this series | 8.71 | 1.66 | 2.03 | 12.6 | 8.3 | 30 |
+
+So 5239 (U1, controller -1.6 ms) and 5240/5250 (U2, prepare -1.8 ms; help mode `join`, range items taken at the join,
+none by the worker) hold live. But part A (`UnitsCore::build` + `filterByFog`) grew from 0.9 to 8.7 ms, more than both
+gains. `[I, strong]` The cause is the `[Extras] FixUnitPlacement` extra, on since beta 8 (D392): every product log says
+`extras FixUnitPlacement on` (5226 and 5239: `off`), and its overrides count about 38,600 root overrides and 46,300
+foot-radius unit-frames a second on this save (about 800 drawn units a frame), where 5226 and 5239 count 0. Its cost had
+been measured offline only (extras-units.md 4982.5 E8). The doubled animated count (15 -> 30) is not explained `[I]`.
+The huge series' h0 arm (14.4) measures the extra's share.
+
+**Limits on the Large save** (epic 5, item 1): no freeze over 50 ms: **met** (h and m). The product's world-update 1 % low
+at least 90 % of stock's: **not met** (85.1 % h, 80.3 % m). The 0.1 % low beside stock's: 7.48 / 6.88 against 6.48 fps
+(the selection frame sets it in every arm). Every interval over the limit has a named cause (one main frame unmatched).
+
+**Against 5226's 0.1b7 numbers** (same save bytes and method; other VP data 5.5 -> 5.5.1, another EXE build 26577625 ->
+4390913, another day: an indication only): stock's pan median 14.72 -> 16.23 ms, the product's 20.16 -> 22.96 ms, the gap
++5.43 [+4.47, +6.40] -> +6.73 [+6.02, +7.45]; over 25 ms a pan 6.56 -> 12.80. Part A explains the product's growth
+inside the server's pass; stock's own 1.5 ms is the data or the EXE build `[I]`.
+
+**Background load**: the job-paired deltas against each job's foreign cores (0.296-0.316, a range too narrow to fit a
+slope) show slopes of both signs (`large/L.tsv`, last table); the interleaving puts each job's load on all three arms.
+
+### 14.4 The huge save (C5522-HUGE_0350 = VP55-HUGE_0350-B, 87fbdfec..., turn 350): stock, 0.1b8h1, h0 `[L]`
+
+Jobs `20261212-113830-b4cd` .. `20261212-134641-1b76`, 11:39-14:12 EST on TB_GRANT 5522-L2, at `aa8734fbc`, orders shz
+hzs zsh szh zhs hsz (z = h0), every job rc 0, foreign cores 0.306-0.337 (MsMpEng 196-217 cpu-s, audiodg 84-89, svchost
+45-47), `disturbed_by` empty, games outside = own pids: all six counted. The h0 edit, every job: the instance's own
+`C:\c5-testbed\instances\tb1-551\Documents\My Games\Sid Meier's Civilization 5\VP64Options.ini` (installed `9feaac46...`,
+`FixUnitPlacement = 1` replaced by `= 0`, put back and equal by hash), and the server's own line `options: extras:
+FixUnitPlacement: off: FixUnitPlacement = 0 (from the file)`. 24 pans a launch (13 auto, 11 drags: three of the 16 cycles
+are a unit on the same plot or a neighbour, too short a move); the far jump went to a revealed land plot 86 plots from
+the capital in every arm. The Lua clock's shift: 23-24 of 24 windows aligned, p90 spread at most 0.76 ms. Tables
+`perf/evidence/0686/c1/huge/` (`H.tsv` against stock, `H-h0h1.tsv` h0 against h, `H-an5226.tsv`, `H-units.tsv`,
+`H-beginparts.tsv`, `H-long.tsv`, `H-launches.tsv`, `jobs.tsv`).
+
+While the camera moves, per-launch means (n = 6), arm - stock and h0 - h with Welch 95 % (job-paired in brackets after):
+
+| measure | stock | 0.1b8h1 | h0 (extra off) | h - s | h0 - h |
+|---|---|---|---|---|---|
+| F1 EXE frame, mean ms | 14.31 | 18.06 | 17.03 | **+3.75 [+3.09, +4.41]** | **-1.02 [-1.73, -0.31]**; paired [-2.02, -0.02] |
+| F1 p50 / p95 / p99 ms | 14.2 / 19.4 / 25.0 | 17.3 / 27.0 / 33.3 | 16.2 / 26.0 / 31.7 | p99 +8.3 [+6.1, +10.6] | p50 -1.17 [-2.04, -0.29] |
+| F1 max ms | 57 | 62 | 50 | n.s. | n.s. |
+| F2 world update p50 ms | 14.2 | 17.2 | 16.4 | +2.99 [+2.28, +3.70] | -0.80 [-1.49, -0.11] |
+| F2 world updates a second | 71.2 | 56.6 | 59.9 | -14.6 | +3.3 |
+| **F2 1 % low fps** | 33.2 | 25.6 (77.0 %) | 27.5 (82.7 %) | -7.64 [-12.45, -2.84] | +1.89 [-0.50, +4.28] |
+| F2 0.1 % low fps | 25.2 | 16.9 | 21.0 | -8.3 [-18.5, +1.8] | +4.18 [-0.11, +8.47]; paired [+0.31, +8.05] |
+| **F3 freezes over 50 ms a minute** | (none by definition) | **0** | **0** | | |
+| F3 world intervals over 50 ms a minute | 0.52 | 3.87 | 0.50 | +3.35 [+0.10, +6.61] | **-3.38 [-6.63, -0.13]** |
+| F3 world intervals over 33.4 / 25 ms a minute | 4.2 / 38 | 29.5 / 300 | 23.5 / 232 | | 25: -67 [-147, +12] |
+| F4 world age p50 / p99 / max ms | 0 | 14.4 / 27.9 / 58.3 | 13.4 / 27.5 / 42.7 | | |
+| F5 exact share | 1 | 1.000 | 1.000 | | |
+| F6 private MB max: EXE / server | - | 1460 / 2930 | 1467 / 2956 | | |
+
+5226's measures (an5226, auto pans): median interval 14.95 / 17.78 / 17.13 ms (h - s +2.83 [+2.16, +3.49]); middle mean
+14.92 / 18.03 / 17.22; over 25 ms a pan 0.79 / 4.38 / 4.40; drags' median 14.97 / 18.50 / 18.26 (h - s +3.52).
+
+Every interval over 50 ms has a name (`H-long.tsv`): stock one selection frame (170 ms); h 8 world intervals a launch set
+(3.9 a minute), all class EXE-before-insertion, 2 with the server's units stage and 1 with draw on top; h0 one world
+interval (62 ms, EXE-update) and 2 EXE frames not matched to a present (58, 65 ms). The far jump (86 plots): no frame
+over 50 ms in any arm (the hook's longest 37 / 42 / 41 ms; present and world 39 / 38 ms).
+
+**FixUnitPlacement's share (h0 against h)** `[L]`. The units job (`H-beginparts.tsv`, every launch within 0.1 ms):
+part A (build + fog) **7.55 -> 0.70 ms**, the job 9.26 -> 3.35 ms (-5.91 [-6.06, -5.83], paired range), the render
+thread's join wait 2.84 -> 0.00 ms (max 6.44 -> 0.01); 21,000 root overrides and 24,300 foot-radius unit-frames a second
+-> 0; the controller B 0.90 -> 1.12 and prepare P 0.88 -> 1.55 ms (with the long job, more of the prepare range is taken
+at the join; that time sits in the join wait). The frame gains less than the job: the units job runs beside the pass's
+other stages, so only its overhang (the join wait, 2.8 ms on average) can come off the pass. The frame split (middle of
+the auto pan, h -> h0): pre 3.21 -> 3.28, exe 8.70 -> 8.78, **wait 5.62 -> 4.72**, tail 0.43 -> 0.43; the server's pass
+13.93 -> 12.93 ms. So the extra costs about 1.0 ms of the 3.75 ms frame gap here, and it causes the product's world
+intervals over 50 ms (3.9 -> 0.5 a minute, stock's level). With it off, the 1 % low is still 82.7 % of stock's (not met).
+On the Large save (about 1.8 times the overrides a second) its part A was 8.7 ms against 0.9 before the extra (14.3)
+`[I]`: there its share of the 6.4 ms gap is probably larger. **Measured 2026-12-12** (ticket 5531's series, z - h, n = 6,
+units-stage-cost.md 11.6) `[L]`: frame mean -2.93 [-3.30, -2.56] ms, part A -7.96 ms; with 5531's cache the key-on
+arm draws the key-off frame (-0.02 [-0.46, +0.42] ms). (Replaced: "a short Large h/h0 pair would measure it".)
+
+**Limits on the huge save:** freezes over 50 ms: **met** (0 in h and h0). The 1 % low at least 90 % of stock's: **not met**
+(h 77.0 %, h0 82.7 %). Every interval over 50 ms named (two h0 EXE frames not matched to a present).
+
+**Background load:** the job-paired deltas against foreign cores (0.306-0.337, again too narrow a range) give slopes of
+both signs (h1 - stock f1_p50 r = 0.76 rests on one job at 0.306; h0 - stock r = 0.31); the h0 - h pairs share each job's
+load.
+
+### 14.5 Not verified
+
+- ~~FixUnitPlacement's share on the Large save~~: measured by 5531's series (2026-12-12, units-stage-cost.md 11.6).
+- Why the animated count doubled (15 -> 30) between 0.1b7 and 0.1b8h1 on the Large save.
+- main on the huge save (the m arm was dropped there after main equalled 0.1b8h1 on the Large save).
+- Stock's F6 (no memory sampler for the stock EXE in this job).
+- F1 for stock rests on the Lua hook's 1 ms clock; its p50 values are whole milliseconds.
+
+### 14.6 Commands
+
+The runbook line "Camera moves on VP 5.5.1" (section 3); per series:
+```
+BUILD=C:/c5-64bit-work/0686/w1/srv-m SRC=C:/c5-64bit-work/0686/w1/src-623567bc1 OUT=C:/c5-64bit-work/0686/w1/mset bash perf/evidence/0686/c1/mset5522.sh
+TB_GRANT=<grant> N0=0 ORDERS="shm" OUT=F:/c5-64bit-work/0686/w1/L SAVE=C5522-LARGE-T200 SAVEFILE=<copy> INSTALLER=<0.1b8h1 VP 5.5.1> MSET=<mset>/m bash perf/evidence/0686/c1/series5522.sh   # then N0=1 ORDERS="hms msh smh mhs hsm"
+python -X utf8 perf/evidence/0686/c1/an5522.py F:/c5-64bit-work/0686/w1/L/2026121*-* --arms stock,h1,main --tsv large/L.tsv --json <F> --long-tsv large/L-long.tsv
+python -X utf8 perf/evidence/5226/an5226.py F:/c5-64bit-work/0686/w1/L/2026121*-* --arms stock,h1,main --tsv large/L-an5226.tsv
+python -I -X utf8 perf/evidence/0686/c1/units5522.py F:/c5-64bit-work/0686/w1/L/2026121*-* --arms h1,main
+python -I perf/evidence/0686/c1/beginparts5522.py <job>/out/<arm>/render.log ...
+sh perf/evidence/0686/c1/jobstsv5522.sh F:/c5-64bit-work/0686/w1/L large/jobs.tsv
+# the huge series (arm z = h0): the same with SAVE=C5522-HUGE_0350, OUT=F:/c5-64bit-work/0686/w1/H, ORDERS "shz", then
+# "hzs zsh szh zhs hsz"; analysis with --arms stock,h1,h0 (and --arms h1,h0 --base h1 for the extra's share):
+python -X utf8 perf/evidence/0686/c1/an5522.py F:/c5-64bit-work/0686/w1/H/20261212-* --arms h1,h0 --base h1 --tsv huge/H-h0h1.tsv
+python -I -X utf8 perf/evidence/0686/c1/units5522.py F:/c5-64bit-work/0686/w1/H/20261212-* --arms h1,h0
+```
+
+## 15. The server pass's critical path while moving, by stage, and the ranked cuts (ticket 5532, epic 0686 C2, 2026-12-12)
+
+Written 2026-12-12 by w1-0686 (account B, branch `task-5532-c2-stage-split`). Read-only over the logs 5522 fetched
+(section 14: laptop, tb1-551, n = 6 launches an arm; huge save h1 and h0, Large save h1 and main). No game run, no
+build, no source change. Evidence: `perf/evidence/0686/c2/` (`split5532.py`, `drawsplit5532.py`, `test_split5532.py`,
+`tables/split-huge.tsv`, `tables/split-large.tsv`, `tables/drawsplit-*.tsv`).
+
+### 15.1 Method `[C: the scripts]`
+
+Per present inside the pans (an5522's windows, auto pans and drags), exact presents only (kind 0), from the lockstep
+CSV: **E** = insertion - publish, **S** = the server's ready - its camera publish = wake (pass start - publish) + pass
+(submit - pass start) + post (ready - submit), the wait, head and tail. The frame is head + max(E, S) + tail under exact
+lockstep (architect-2026-11-25-frame-gap-route.md 3); the means agree with F1 within 0.2 ms. Each present's pass is
+matched to its render.log `pass long:` line by frame id (its `qpc0` equals the row's `srv_wake_qpc` in every match),
+which gives the pass's stages. The stage marks (`vp_pacing.h`, `Scene::draw`) `[C]`: **predraw** = the residency's
+`beforeDraw` (per camera: the visible set, copies; no predraw-kind tile bakes were logged in these runs), **fog**,
+**terrain / draw / forest** = with record ahead on (`render_record_ahead=auto`, the laptop's driver has command lists:
+`driver_lists=1`) these three stages are almost all the recording of the terrain, middle and end lists before the units'
+join (`record ahead 1s`: record_ms_mean 4.5-5.2, exec_ms_mean 0.15-0.17), **units** = the units' render-thread work
+**and the join wait** (`unitShadowStep` runs under the units mark), then **models** (cities and landmarks, two marks),
+**water** (with its reflection), **handover**. The idle slice comes after the submit (not in S). Coverage: `pass long:`
+lines exist only for passes over 8 ms (TEST ONLY `render_pass_long_ms=8`) and at most 20 a second, so 33-42 % of the
+moving presents are matched; the matched presents' S is 0.4-0.5 ms above all presents' (a small bias to long passes).
+"Still" = the drawn passes 20 s to 2 s before the first pan. Gains are counterfactual per present: mean(max(S, E)) -
+mean(max(S - x, E)) for a cut x, which is the frame time saved under lockstep. A cut of render-thread work before the
+join (predraw, fog, the recording) saves only max(0, x - w), w = that frame's join wait (the units stage minus 0.55 ms,
+the units stage where the job never waits: huge h0): `*_joinaware` columns.
+
+### 15.2 The split while moving, per present (means of 6 launches; Welch 95 % for h0 - h1) `[L]`
+
+| ms | huge h1 | huge h0 (extra off) | h0 - h1 | Large h1 | Large main |
+|---|---|---|---|---|---|
+| E (the EXE beside) | 8.86 | 8.91 | +0.06 [-0.50, +0.61] | 10.77 | 11.06 |
+| S | 14.11 | 12.99 | -1.13 [-1.66, -0.59] | 18.75 | 19.01 |
+| of it: wake / pass / post | 0.30 / 13.80 / 0.01 | 0.40 / 12.58 / 0.01 | | **1.93** / 16.82 / 0.01 | 1.86 / 17.15 / 0.01 |
+| lockstep wait | 5.36 | 4.16 | -1.21 [-1.52, -0.89] | 7.97 | 7.97 |
+| presents with S > E | 95 % | 93 % | | 99.8 % | 99.7 % |
+| S - E, p50 | 4.83 | 3.38 | | 7.62 | 7.61 |
+| head + E + tail (the frame with no wait) | 12.54 | 12.70 | | 14.40 | 14.79 |
+| stages (matched presents): predraw | 3.55 | 3.60 | | 1.77 | 1.64 |
+| fog | 0.09 | 0.10 | | 0.08 | 0.08 |
+| terrain + draw + forest (the recording ahead) | 4.40 | 4.37 | | 2.33 | 2.43 |
+| units (own work + join wait) | 2.51 (wait 2.00) | **0.54 (0.09)** | -1.97 | **9.60 (9.05)** | 9.91 (9.36) |
+| models | 2.44 | **2.97** | +0.53 [+0.26, +0.79] | 1.94 | 1.96 |
+| water | 0.74 | 0.93 | +0.18 [+0.13, +0.24] | 0.88 | 0.89 |
+| handover | 0.55 | 0.58 | | 0.45 | 0.47 |
+| still: predraw / models | 1.67 / 2.39 | 1.83 / 3.09 | | 0.80 / 1.78 | 0.80 / 1.85 |
+
+Read: **the whole frame gap to stock is S over E.** With no wait the product's frame would be head + E + tail = 12.7 ms on
+the huge save and 14.4 on the Large one, under stock's 14.31 and 16.15 (the EXE draws no world). On the Large save the
+units' join wait (9 ms, FixUnitPlacement's part A, section 14) is the critical path; on the huge save with the extra off
+(h0) the job never waits (0.09 ms) and **S is the render thread's own serial pass**: predraw 3.6 + the recording 4.4 +
+models 3.0 + water 0.9 + handover 0.6 + units 0.5. The predraw's move cost: 3.6 against 1.8 ms still (huge), 1.8 against
+0.8 (Large). The draw stage's time is its end stretch (cloud planes, fog particles, the path: `drawsplit5532.py`, the
+head and middle stretches are 0.02 ms). Not explained `[I]`: h0's models (+0.5 to +0.7 ms) and water (+0.2 to +0.3 ms)
+are slower than h1's, moving and still alike; and the Large save's wake of 1.9 ms (the pass starts 1.9 ms after the
+camera's publish; 0.3-0.4 ms on the huge save).
+
+The cut S needs for parity with stock (`gain_cut_*`): huge h0 needs 2.7 ms off the frame = about 4.3 ms off every S
+(a cut of x gives 0.91 / 1.73 / 2.38 / 2.86 / 3.23 ms of frame for x = 1 / 2 / 3 / 4 / 5 ms). The Large save needs 6.4 ms
+= about 7.5 ms off S (1.0 ms of frame per ms of S up to 4 ms, 5.7 at 6 ms, 6.8 at 8 ms).
+
+### 15.3 The ranked cuts (gains per moving frame, laptop; counterfactual `[I from 15.2]`, each to be measured by its own A/B)
+
+| # | lever | frame gain, huge (state after 5531: h0) | frame gain, Large | size, first step | touches; checked 2026-12-12 against 0042, 5519, 5531, 0729 (the claimed tickets) |
+|---|---|---|---|---|---|
+| 0 | **5531 / C1b: FixUnitPlacement's cost** (already claimed) | the h0 arm: -1.02 ms measured (section 14.4) | `[I]` the largest: the job 12.6 -> about 5-5.5 ms (part A -7.8; prepare and controller lose the join's help: +0.9 ms on the huge save), the join wait 9 -> about 1-1.5 ms, so S - about 7.5 ms and the frame about -6.5 ms, near stock's 16.15 | claimed by w2-0686 | its own |
+| 1 | **Design 3, first part: record the ahead lists (terrain, middle, end: 4.4 ms) on the frame-jobs worker that is idle once the units job is short**, beside the predraw | **up to 3.0 ms** (`gain_rec3_off_joinaware` 2.97), bounded by the render thread's work beside it before the terrain executes (predraw + fog, about 3.7 ms): about 2.5-3.0 ms | 0.06 now (under the join wait); after 5531 up to the part over the remaining wait | the Architect (design 3 of the frame-gap route: each recorded stage's CPU inputs final and safe off the render thread; deferred contexts recorded on another thread); then about 10-16 h | `server/src/render/srv_render_scene.{h,cpp}` (the record point, 0753's lists), `srv_frame_jobs.{h,cpp}`: no claimed ticket |
+| 2 | **The predraw's move cost** (residency `beforeDraw` per camera: 2.0 ms over its still level while moving) | about 1.5 ms (`gain_predraw_move_joinaware` 1.51) | 0.3-0.4 now; about 0.9 after 5531 | a split line of `beforeDraw` (visible set, copies, decal pump) first, 2-3 h; then the cut (off the render thread beside the pass like 0712's prep, or less per camera) | `server/src/render/srv_residency_source.{h,cpp}`, `render/src/bakeresidency/residency.cpp`, `render/include/c5r/bake/residency.h`: no claimed ticket |
+| 3 | **The models stage** (cities and landmarks: 2.4-3.0 ms huge, 1.9 Large, moving and still alike) | halved: 1.4 ms (gone: 2.6) | halved: 1.0 (after the join: valid now) | a split line of the two models marks first, 2-3 h; model-store.md's store costs about 0.7 ms at p90 of it | `server/src/render/landmarks/`: no claimed ticket (0042's touches are the models library's readers, not the layer) |
+| 4 | Design 3, second part: models / water on workers too | with 1: most of the rest of S - E | | the Architect, after 1 | as 1 |
+| 5 | The Large save's wake (1.9 ms from publish to the pass's start) | 0.1 (0.4 there) | up to 1.9 `[I: cause not read]` | read first: which pass runs at the camera's publish (a prepare pass, 0713; or the previous pass's idle slice) from `pass long:` qpc0/qpc1 against the publish, 1-2 h, read-only | `srv_render_host.cpp` (pacing): no claimed ticket |
+| 6 | U4 (0909's cuts 2, 4, 5, 6) and U2 (prepare split) | 0 (the job never waits on the huge save with the extra off) | after 5531: up to the remaining join wait, about 1-1.5 ms `[I]` | after 5531's Large measurement | `render/src/units/`, `render/src/unitanim/`: epic 0042's folders (lead-0042's yes; 0042 claims `render/src/units/placement.cpp/h`, 5519 `render/src/unitanim/combat.cpp`) |
+| 7 | U3 (record more beside the job) | 0 (no wait to fill) | after 5531: about as 6 | superseded by 1 where the job is short | as 1 |
+| 8 | D2 (the decal set hand-over) | not in the median (the hitches over 25 ms, section 10) | | as 11.5 | server residency |
+| - | water 0.9, terrain's execution, handover 0.5-0.6 | under 0.9 each | | | |
+
+**For the MC (the acceptance's rule):** the top cut on the state 5531 leaves (huge save, h0) is **1, design 3's first
+part**, so it goes to the MC for the Architect. It changes route 7 of the frame-gap note ("design 2, then design 3"):
+with the job short, design 2 (the begin forked at the tap) gains nothing, and design 3 is the step. Cheap checks before
+it, all config-only on the laptop (each a START-REQUEST): (a) `render_record_ahead=0` on h0 (does recording ahead cost
+more than drawing at once when nothing waits?); (b) a Large h/h0 pair (5531's prediction for the Large save, cut 0);
+(c) `render_bake_budget_ms` lower on h0 (the predraw; watch the gray-tile counters, D85/D86).
+
+### 15.4 Not verified
+
+- Every gain is counterfactual from per-present times; none is measured. Cut 1's bound assumes the worker records
+  beside the predraw with no slow-down of either (the laptop's begin ran 1.9 times slower on the worker than inline,
+  route note 4).
+- The units stage's own work (0.55 ms) is taken from the huge save's h0 arm for both saves.
+- The 20-lines-a-second limit and the 8 ms floor of `pass long:` select 33-42 % of the moving presents (biased long by
+  about 0.5 ms of S).
+- Why h0's models and water are slower than h1's; what the predraw does per camera while moving; the Large save's wake.
+
+### 15.5 Commands
+
+```
+python -X utf8 perf/evidence/0686/c2/split5532.py F:/c5-64bit-work/0686/w1/H/20261212-* --arms h1,h0 --tsv perf/evidence/0686/c2/tables/split-huge.tsv
+python -X utf8 perf/evidence/0686/c2/split5532.py F:/c5-64bit-work/0686/w1/L/20261212-* --arms h1,main --tsv perf/evidence/0686/c2/tables/split-large.tsv
+python -X utf8 perf/evidence/0686/c2/drawsplit5532.py F:/c5-64bit-work/0686/w1/H/20261212-* --arms h1,h0 > perf/evidence/0686/c2/tables/drawsplit-huge.tsv
+python -X utf8 perf/evidence/0686/c2/test_split5532.py
+# run without -I (an5522's helpers import OpenCV from the user site); the job folders: D:/c5-64bit-evidence/0686/c1/{L,H}
+```
+
+## 16. The Large save's wake: the camera waits for the tap pass's models poll (ticket 5539, epic 0686 C2d, 2026-12-12)
+
+Written 2026-12-12 by w4-0686 (account B, branch `task-5539-large-wake`). Read-only over 5522's job folders
+(`D:/c5-64bit-evidence/0686/c1/L` arms h1 and main, `c1/H` arms h1 and h0; laptop, tb1-551, n = 6 launches an arm;
+section 14). No game, no build, no source change. Code read on main at `4eeb81f3c`. Evidence: `perf/evidence/0686/c2d/`
+(`wake5539.py`, `splits5539.py`, `tables/wake-large.tsv`, `tables/wake-huge.tsv`, `tables/splits.tsv`).
+
+**Answer.** The 1.9 ms between the camera's publish and the drawn pass's start on the Large save is the rest of the
+**tap pass** (0713's prepare phase) that is still running when the camera comes: the render thread is busy in
+`Scene::poll`, and 96-98 % of a long prepare is one step, the **models poll** (`m_models->poll`: the city and landmark
+model tap's copy and validator, the layer's whole accept; 11.3's reading). On the Large save the prepare takes 3.5 ms a
+tap pass and the camera comes 1.8-1.9 ms after the tap pass started, so 91-94 % of the moving cameras wait for it; on
+the huge save it takes 2.0-2.2 ms against 2.6-2.7 ms to the camera, so 34-38 % wait, and briefly. The cause is `[L]` by
+the pass timing and `[C]` by the code path; why the accept costs 1.5 ms more on the Large save is `[I]` (below).
+
+### 16.1 The path from the publish to the pass's start `[C: srv_render_host.cpp Loop, PassWoken; shell_composite.cpp LkTapsDone]`
+
+1. The composite's Present hook writes its taps; after the last one (or on the model publication worker of 0876,
+   whichever ends last: `UnitFilter_TapsDone` -> `LkTapsDone`) it stores the Present's number in
+   `VPFramePublish::tapPresent` and sets `<base>.Tap`.
+2. The server's render thread waits in `WaitForMultipleObjects` on stop, `<base>.Cam` and `<base>.Tap`. Woken by the
+   tap with no camera pending, the pass is a **tap pass**: `TakeInputs(prepare)` = the feed's drain and `Scene::poll`
+   (units, tap, water, overlay, decal, shadow, ice, forest, the decals, roads, farm, `wonderWorldPoll`, then the models
+   poll: `ModelTapReader::poll` copies the slot and runs the validator), stage `prepare`; no decide, no draw; the idle
+   slice gets budget 0 once a camera or tap is pending; then the log stage and the wait again.
+3. The EXE's next frame publishes its camera (UpdateViews) and sets `<base>.Cam`. If the tap pass still runs, nothing
+   reads the event until the pass reaches its wait; the wait then returns at once (`PassWoken` stores now - publish).
+4. The next loop top is `srv_wake_qpc` (`now`, the pass's start). The camera's tap number equals the prepared one, so
+   it is a **camera hit**: the feed drained once more (0970), decide, the units' job forked, `DrawFrame`.
+
+So the wake = what is left of the tap pass at the publish, plus the thread's own wake (0.01-0.02 ms: the huge save's
+p50). A camera published after the tap pass ended finds the thread in its wait and starts at once.
+
+### 16.2 What runs at the publish, per moving present `[L]`
+
+Method (`wake5539.py`): every present of the lockstep CSV drawn exactly (kind 0) whose camera moved more than 0.5
+world units since the present before (the pans, the drags and the far jump; the wake's means agree with 15.2's pan-only
+values within 0.1 ms); wake = `srv_wake_qpc` - `srv_cam_pub_qpc`. For each present whose previous drawn pass has a
+`pass long:` line (about 40 % of them: 8 ms floor and 20 lines a second), the pass after it starts exactly at that
+line's `qpc1` + `wait`; that start is compared with the publish and with the drawn pass's start. The prepare stage per
+tap pass comes from the `pass 1s:` lines (the per-pass mean x passes / the second's prepare passes from `prepare 1s:`)
+over the seconds with at least 20 moving presents. Means of 6 launches an arm:
+
+| ms | Large h1 | Large main | huge h1 | huge h0 |
+|---|---|---|---|---|
+| wake mean (p50 / p90) | **1.87** (1.25 / 4.64) | **1.84** (1.25 / 4.48) | 0.39 (0.02 / 0.92) | 0.50 (0.02 / 1.30) |
+| wake per launch, range | 1.61-2.11 | 1.31-2.34 | 0.26-0.48 | 0.41-0.64 |
+| moving presents with a wake over 1 ms | 59 % | 57 % | 10 % | 13 % |
+| a pass between the previous drawn pass and this one | 98.5 % | 99.6 % | 100 % | 100 % |
+| the previous drawn pass's busy part after its ready (its idle slice, log) | 0.25 | 0.17 | 0.30 | 0.30 |
+| that pass (the tap pass) starts after the previous ready | 2.11 | 2.11 | 1.60 | 1.59 |
+| the camera's publish after the tap pass's start | **1.80** | **1.90** | 2.66 | 2.56 |
+| the drawn pass's start after the tap pass's start | 3.82 | 3.79 | 3.07 | 3.08 |
+| publishes before the drawn pass's start (the camera waited) | **94 %** | **91 %** | 34 % | 38 % |
+| prepare stage per tap pass (moving seconds) | **3.50** | **3.50** | 1.98 | 2.24 |
+| tap passes = camera hits a second; camera polls a second | 45.8 = 45.8; 0.6 | 45.9 = 46.0; 0 | 58.0 = 58.0; 0.04 | 62.7 = 62.7; 0.03 |
+
+The previous drawn pass's tail ends about 3.7 ms before the publish, so its idle slice never holds the camera here
+(unlike the workstation's idle bakes of pan-coherence.md 5.8); the units' job is joined inside the drawn pass
+(`joinFrameJobs` on every path) and is not on the render thread at the publish. **What the camera waits for is the tap
+pass**: 3.8 ms from its start to the drawn pass (3.5 of it the prepare stage) against a publish 1.8-1.9 ms after its
+start leaves about 1.9 ms. Logged tap passes of 8 ms or more (2.6-2.7 % of the Large presents, prepare 9.5 ms) carry
+6.1-6.5 ms wakes, 0.16-0.18 ms of the mean.
+
+**The prepare is the models poll** (`splits5539.py`, the `polls split:` lines of passes without a frame, prepare of
+4 ms or more, 287-658 lines a Large launch, 96-318 a huge one): the models step is 95-98 % of the scene part on the Large
+save (8.6-9.0 ms of 8.9-9.2), 71-92 % on the huge save; tap, forest, decals and the rest under 0.35 ms on the Large save.
+The `models:` 1 s line's `copy_ms` (copy, checks and validator of the second's last tap, sampled) has its launch medians
+at **2.4-3.4 ms on the Large save** against 1.4-1.8 (h1) and 1.7-2.1 (h0) on the huge one, at 46 taps accepted a second
+(Large) and 56-61 (huge); identity keys 5,572 (664 cities, 4,908 landmarks) and 5,553 alike.
+
+**Why the accept is dearer on the Large save** `[I]`: not the identity set (same size); most likely the tap's instance
+count (the EXE draws more city and landmark instances a frame on this map), which no line logs. The tap pass also starts
+0.5 ms later after the ready (2.11 against 1.60 ms), consistent with the composite's model publication (0876) ending
+later on the same larger tap `[I]`. h0's prepare (2.24 against h1's 1.98 ms) and `copy_ms` (+0.3 ms) are slower on the
+same save, like its models and water stages (15.2): a general slowdown of the arm that draws more frames a second
+`[I: open, 5538 names it]`.
+
+### 16.3 Cut `[I: counterfactual from the per-present times, laptop]`
+
+Frame gains under exact lockstep (`gain_*` columns: mean max(S, E) - mean max(S - removed wake, E)), where a prepare x
+ms shorter removes at most x ms of each present's wake:
+
+| frame gain, ms | Large h1 | Large main | huge h1 | huge h0 |
+|---|---|---|---|---|
+| the wake gone (the tap pass off the camera's path) | **1.83** | **1.79** | 0.37 | 0.46 |
+| the prepare 1 / 2 / 3 ms shorter | 0.77 / 1.19 / 1.44 | 0.75 / 1.18 / 1.42 | 0.18 / 0.25 / 0.28 | 0.22 / 0.31 / 0.36 |
+
+**The cut: the models tap's accept off the render thread's prepare**, in two steps:
+
+1. **Split line first (counters only)**: the poll split by part and the layer's accepts by caller (the poll against
+   `ModelsScene::beginFrame`) and by phase (readTap / resolve / resolveCpu / sets), plus the tap's instance count. The
+   code exists: 5226's step-1 commit `18036e2c2` (reverted on its branch, still in the history; it touches
+   `server/src/render/landmarks/srv_model_layer_c5r.cpp`, `srv_models_scene.{h,cpp}`, `srv_render_host.cpp`,
+   `srv_render_scene.{h,cpp}`, the models tests). It fits **5538's** touches (`server/src/render/landmarks/` counters, one
+   laptop pair): folded into 5538 it costs about 2 h more and confirms (a) the instance count against `copy_ms` on both
+   saves, (b) whether the models stage of the drawn pass (5538's subject, 1.9-3.0 ms) holds a second accept of the paired
+   older tap (`pair older` is every frame in these logs; 11.3's open point).
+2. **Then the cut, by the numbers**: (a) the copy and validator on a worker started at the tap, joined where the drawn
+   pass first needs the accepted image (the models stage, about 8-14 ms into the pass by 15.2's stages; the poll's dirty flag from
+   "a new tap was seen", which is cheap), the pairing unchanged (P13: the layer takes a finished scene only): **gain up
+   to the whole wake, about 1.8 ms a moving frame on the Large save, 0.4-0.5 on the huge save**; size about 8-12 h with
+   tests; it puts a thread hand-over into the models layer, so the Architect first (frame-jobs R5: a worker that is
+   free while the units job is short, 15.3 cut 1, or its own), then a laptop A/B on both saves. Or (b) a cheaper accept
+   (the resolve kept across taps for unchanged instances): 1.2 ms on the Large save at -2 ms, 4-8 h, inside the layer,
+   if step 1 shows resolve is the bulk. Touches: `server/src/render/landmarks/srv_model_tap.{h,cpp}`,
+   `srv_models_scene.{h,cpp}`, `srv_model_layer_c5r.cpp`, `server/src/render/srv_render_scene.cpp` (`Scene::poll`);
+   no claimed ticket holds them (checked 2026-12-12: 5538 is blocked on 5536 and holds the landmarks counters only; 0042
+   holds the models library's readers, not the layer). It ranks with 15.3's cut 2 on the Large save and below it on the
+   huge one; after 5531 the Large save's S shrinks by the join wait but the wake stays (it lies before the pass).
+
+### 16.4 Not verified
+
+- Every gain is counterfactual; no cut is built. A worker accept competes with the units' job for the laptop's four
+  cores (the begin ran 1.9 times slower on the worker than inline, route note 4).
+- The tap's instance count on either save (not logged); the tap pass's own stages for passes under 8 ms (only the
+  per-second means); the 40 % of presents whose previous drawn pass was logged stand for all.
+- Why h0's prepare is slower than h1's on the same save.
+
+### 16.5 Commands
+
+```
+python -I -X utf8 perf/evidence/0686/c2d/wake5539.py D:/c5-64bit-evidence/0686/c1/L/20261212-* --arms h1,main --tsv perf/evidence/0686/c2d/tables/wake-large.tsv
+python -I -X utf8 perf/evidence/0686/c2d/wake5539.py D:/c5-64bit-evidence/0686/c1/H/20261212-* --arms h1,h0 --tsv perf/evidence/0686/c2d/tables/wake-huge.tsv
+python -I -X utf8 perf/evidence/0686/c2d/splits5539.py D:/c5-64bit-evidence/0686/c1/L/20261212-* D:/c5-64bit-evidence/0686/c1/H/20261212-* --arms h1,main,h0 > perf/evidence/0686/c2d/tables/splits.tsv
+# stdlib only (python -I); about 1 min a save of 6 jobs on the workstation
+```
+
+## 17. Two config-only checks on main with 5531: record ahead off, and half the bake budget (ticket 5536, epic 0686 C2a, 2026-12-12)
+
+Written 2026-12-12 by w5-0686 (account B, branch `task-5536-config-checks`). The cheap checks (a) and (c) of 15.3, run on
+main after 5531 (the FixUnitPlacement cache), on the huge save, laptop. No default changed, no source change. Evidence:
+`perf/evidence/0686/c2a/` (`job5536.py`, `test_job5536.py`, `series5536.sh`, `grays5536.py`, `tables/`).
+
+### 17.1 The keys and their defaults `[C]`
+
+- `render_record_ahead`: `auto` (-1) when absent (`server/src/render/srv_render_host.h:99`, parsed at
+  `srv_render_host.cpp:4139`); `Scene::init` turns it on when the device has driver command lists and the frame jobs have
+  a worker (`srv_render_scene.cpp`, the block that logs `record ahead: ...`). On the laptop it resolves to on (server
+  line `record ahead: on ... (render_record_ahead=auto ...)`), so arm m records the terrain, the arc to the trees and the
+  draw stage's end on a deferred context while the units' job runs (15.1).
+- `render_bake_budget_ms`: **4.0 ms** (`HostConfig::bakeBudgetMs`, `server/src/render/srv_render_host.h:75`, "CPU per
+  beforeDraw / idle call"; the residency's own default `srv_residency_source.h:135`; range 0-1000 at
+  `srv_render_host.cpp:4083`). Half = 2 ms.
+
+### 17.2 Method `[C: the scripts]` and the series `[L]`
+
+Section 14.2's job (job5522: 90 s still, 16 auto unit cycles each an auto pan and a drag of the same vector, one far
+jump), laptop copy `tb1-551` (VP 5.5.1, EXE 4390913), 1920 x 1080, vsync off, quick modes on, TEST ONLY
+`render_pass_long_ms=8`, lockstep CSV. Save C5522-HUGE_0350 = VP55-HUGE_0350-B (`87fbdfec...`, turn 350). Every arm is
+the installed 0.1b8h1 (installer `79552f28...`) with main's build laid by hash (the m set, `mset.txt` `500502c4...`:
+server built 2026-12-12 18:5x from main fa28f805a, which equals 35448e208 for server/, render/, shell/, proxy/ and deps/,
+release, DLL lock 623567bc1 from a copy of a release-pgo deps folder; VP64Server.exe `10daf06e...`, proxy `78a4e575...`,
+x64 DLL `1ac8d8a8...`):
+- **m** (folder main): as laid; **r** (ra0): m + `render_record_ahead=0`; **b** (bb2): m + `render_bake_budget_ms=2`.
+
+The two keys go into the job's own `server_cfg_extra.cfg` beside `render_pass_long_ms=8`, named in the laptop copy's
+vpproxy.ini and put back by hash after each launch (`vpproxy_ini_back_equal` true in all 24 launches). The server took
+them: `record ahead: off ... (render_record_ahead=0` in every r launch, `residency: ... budget 2.0 ms` in every b launch
+(m and r: 4.0) (`grays5536.py`'s last columns).
+
+Jobs `20261212-190031-58a8` .. `20261212-220412-88ca`, 19:01-22:30 EST on TB_GRANT 5536-L1 (MC-B #42224), all at
+131e38a55 (the job runs the submitting HEAD), orders mrb rbm bmr mbr brm rmb, then the re-runs mbr brm; every job rc 0,
+the DLL, the m set and vpproxy.ini back by hash, `disturbed_by` empty, about 25 min a job. Foreign cores 0.343, 0.342,
+0.349, **0.383**, **0.368**, 0.340, **0.359**, 0.341 (MsMpEng 224-272 cpu-s, audiodg 89-93, svchost 48-51). Count rule:
+the MC's ruling #42424 counts this series under 0.40 (as 5531), so all **8 jobs count, n = 8 launches an arm**; the 0.35
+subset (jobs 1, 2, 3, 6, 8; n = 5) is reported beside it. Job 6's `outside_is_own=False` is the testbed's known pid miss
+(its own main-arm EXE, pid 5984, a reused number, named in that arm's `shell_composite.log`; #42392).
+
+### 17.3 Results while the camera moves (per-launch means; arm - m with Welch 95 % and the job-paired interval) `[L]`
+
+All 8 jobs (n = 8 an arm):
+
+| measure | m (main) | r (record ahead off) | b (bake budget 2 ms) | r - m | b - m |
+|---|---|---|---|---|---|
+| F1 EXE frame mean, ms | 17.16 (sd 0.32, 16.58-17.63) | 17.31 (sd 0.33) | 17.10 (sd 0.30) | +0.15 [-0.20, +0.49]; paired [-0.26, +0.55]; mdd 0.49 | -0.06 [-0.39, +0.27]; paired [-0.42, +0.30]; mdd 0.47 |
+| F1 p50 / p99, ms | 16.6 / 30.8 | 16.9 / 31.3 | 16.5 / 31.3 | +0.25 / +0.50, n.s. | -0.13 / +0.50, n.s. |
+| F2 world update 1 % low, fps | 26.50 (sd 3.98) | 26.85 | 27.74 | +0.35 [-3.56, +4.26] | +1.25 [-3.13, +5.62] |
+| F2 0.1 % low, fps | 17.2 | 18.7 | 20.8 | +1.6 [-8.0, +11.1] | +3.6 [-5.5, +12.7] |
+| F2 world updates a second | 59.4 | 58.9 | 59.6 | -0.49 [-1.69, +0.71] | +0.19 [-0.98, +1.37] |
+| F3 freezes over 50 ms | 0 | 0 | 0 | | |
+| F3 world intervals over 50 ms a minute | 1.79 | 2.19 | 1.80 | +0.40 [-2.16, +2.96] | +0.01 [-2.59, +2.62] |
+| F4 world age p50 / p99, ms | 13.55 / 26.2 | 13.04 / 26.5 | 13.52 / 26.7 | p50 **-0.52 [-0.80, -0.24]** | n.s. |
+| F5 exact share | 1.000 | 1.000 | 1.000 | | |
+| F6 private MB max, EXE / server | 1472 / 2937 | 1466 / 2928 | 1471 / 2944 | | |
+| **S** (server ready - publish), ms | 13.05 | 12.57 | 12.99 | **-0.48 [-0.77, -0.20]**; paired [-0.82, -0.15] | -0.07 [-0.35, +0.22] |
+| E (the EXE beside), ms | 8.99 | 8.75 | 8.97 | -0.24 [-0.47, -0.01] | -0.02 |
+| lockstep wait, ms | 4.18 | 3.98 | 4.10 | -0.20 [-0.38, -0.02] | -0.08 [-0.22, +0.06] |
+| head / tail of the present, ms | 3.39 / 0.47 | 3.81 / 0.63 | 3.42 / 0.47 | **+0.42 [+0.27, +0.56] / +0.16 [+0.14, +0.19]** | +0.03 / -0.00 |
+| stages (matched presents): terrain + draw + forest (the recording), ms | 4.40 | **3.72** | 4.46 | **-0.69 [-0.84, -0.53]** | +0.06 [-0.11, +0.23] |
+| units (own work + join wait), ms | 0.54 (wait 0.08) | **0.92 (wait 0.50)** | 0.54 (0.09) | join wait **+0.42 [+0.38, +0.45]** | 0.00 |
+| water / handover, ms | 0.89 / 0.60 | 0.79 / 0.49 | 0.91 / 0.58 | -0.10 / -0.12 | +0.02 / -0.03 |
+| predraw moving (its move cost over still), ms | 3.66 (2.07) | 3.71 (2.04) | 3.77 (2.14) | +0.05 [-0.32, +0.41] | +0.10 [-0.24, +0.45] |
+| models, ms | 3.01 | 3.00 | 2.92 | -0.01 | -0.09 [-0.26, +0.09] |
+
+The 0.35 subset (jobs 1, 2, 3, 6, 8; n = 5): F1 m 17.08, r - m +0.16 [-0.42, +0.73], b - m -0.17 [-0.63, +0.30]; S r - m
+-0.44 [-0.91, +0.02]; the recording -0.62 [-0.81, -0.44], join wait +0.43; head +0.40 [+0.18, +0.62]; F2 1 % low r - m
++0.39 [-5.59, +6.38], b - m +3.78 [-1.76, +9.33]; b's 0.1 % low +9.7 [-1.6, +21.1] (paired [+0.2, +19.3]) rests on m's
+single long intervals (141-171 ms in jobs 1, 2 and 8: two `publish-to-ready`, one EXE-before-insertion,
+`tables/an8-long.tsv`; none a freeze), not on b. **The conclusion is the same in both sets.**
+
+**Gray tiles and bakes (D85/D86)** `[L]` (`tables/grays8.tsv`, 24 launches): gray frames, gray tile-frames and
+gray-after-ahead **0 in every launch of every arm**; from the first pan on **0 bakes, 0 rebakes, 0 gray tile-frames and
+0 stale frames in every launch**: the whole-map bake-ahead (radius -1, D89) ends 15-42 s before the first pan (m 31.1 s
+on average, r 29.7, b 32.4). The bake-ahead takes the same time with half the budget (ahead_ms 97.2 / 98.9 / 97.1 s) in
+11 % more idle slices (5579 -> 6197): it is bound elsewhere (the bake rate or the GPU `[I]`), not by the per-call budget.
+Stale frames (all during the load) 27 / 29 / 30 a launch.
+
+**Trend against the foreign load** (`tables/trend8.tsv`, per-job paired deltas, foreign 0.340-0.383; slope per 0.01
+core with its 95 % interval): r - m frame -0.06 [-0.36, +0.24] ms (r = -0.21), 1 % low -0.29 [-3.63, +3.06]; b - m frame
++0.07 [-0.20, +0.34] (r = +0.24), 1 % low -1.97 [-5.50, +1.56] (r = -0.49). No slope differs from zero. Per job
+(foreign: r - m frame / b - m frame, ms): 0.343: +1.10 / +0.36; 0.342: +0.12 / -0.08; 0.349: -0.56 / -0.16; 0.383:
+-0.10 / -0.03; 0.368: +0.14 / +0.06; 0.340: +0.27 / +0.07; 0.359: +0.34 / +0.34; 0.341: -0.15 / -1.03.
+
+### 17.4 Why the numbers moved, and why they did not `[C+L; I where marked]`
+
+- **r: record ahead off saves server time that the frame does not keep.** Drawn at once, the three ahead lists cost
+  0.69 ms less than recorded (4.40 -> 3.72 ms: recording is about 1.18 times the inline draw on this save, less than the
+  1.5 of 0753's laptop measurement, 5.20.8), and their later execution goes (water -0.10, handover -0.12). But with the
+  units job short after 5531, the recording was what kept the render thread busy while the job ran: drawn inline, the
+  render thread reaches the units' join earlier and waits there (+0.42 ms). Net S -0.48 ms. The frame does not follow:
+  the present's head and tail on the EXE's side grow by +0.42 and +0.16 ms and eat the saving (frame = head +
+  max(E, S) + tail: about -0.45 + 0.58 = +0.13, measured +0.15). Why the EXE side grows is not read `[I]`: probably the
+  driver's immediate-context work now runs in the render thread's submission while the EXE builds its own frame on the
+  laptop's cores at the same time (with command lists the driver batches that work into one execute). The world age p50 falls 0.52 ms
+  (the server's picture is ready sooner) without a faster frame.
+- **b: the budget has nothing to limit while the camera moves.** It caps the bake CPU per `beforeDraw` / idle call;
+  every launch finished the whole-map bake-ahead before the pans, and no bake ran in any pan window, so halving it
+  changes neither the predraw (+0.10 ms, n.s.) nor the frame (-0.06 ms, n.s.). So the predraw's move cost (2.0-2.1 ms
+  over its still level, 15.3 cut 2) is **not bake work**: it is the visible set and the copies per camera, the target of
+  cut 2's split line.
+
+### 17.5 Recommendation per key (no default changed here)
+
+- **`render_record_ahead`: keep `auto`.** Off is not faster on the huge save after 5531 (frame +0.15 [-0.20, +0.49] ms;
+  S -0.48 ms, paid back on the EXE's side). For the Architect's design 3 (record on the worker,
+  `research/07-architecture-decisions/architect-2026-12-12-record-on-worker.md` 7): **r did not beat m**, so the baseline
+  that design 3's A/B has to beat stays today's default (m). The predicted gain of off, "about 1 ms" `[I]`, is not there in
+  the frame, and its S-side part is 0.48 ms. Arm r is still a useful third arm for that A/B: it shows where the
+  recording's time goes (into the join wait). No .ini change is needed for a kept default (D255).
+- **`render_bake_budget_ms`: drop it from the levers (keep 4.0).** It does not touch the moving frame with the whole-map
+  bake-ahead, and halving it does not slow the bake-ahead. Worth a look only for a bake radius under the whole map
+  (D89's default is -1), where bakes happen while the camera moves.
+
+### 17.6 Not verified
+
+- Why the EXE's head and tail grow with record ahead off (17.4's first point is an inference).
+- The Large save (its units job still differs after 5531, so the recording's share differs) and oldpc.
+- A bake radius under the whole map, where `render_bake_budget_ms` binds while moving.
+- The pass stages come from the `pass long:` lines (passes over 8 ms, at most 20 a second): 33-34 % of the moving
+  presents are matched in each arm.
+
+### 17.7 Commands
+
+The runbook entry "A server config key as an arm of that job, on main's m set" (section 3); here:
+```
+python -I -X utf8 server/build_server.py --src C:/c5-64bit-work/0686/w5/src-623567bc1 --deps C:/c5-64bit-work/0686/w5/deps-623567bc1 --config release --offline --out C:/c5-64bit-work/0686/w5/srv-m
+BUILD=C:/c5-64bit-work/0686/w5/srv-m SRC=C:/c5-64bit-work/0686/w5/src-623567bc1 OUT=C:/c5-64bit-work/0686/w5/mset bash perf/evidence/0686/c1/mset5522.sh
+TB_GRANT=42224 N0=0 ORDERS="mrb" OUT=F:/c5-64bit-work/0686/w5/S SAVE=C5522-HUGE_0350 SAVEFILE=<copy> INSTALLER=<0.1b8h1 VP 5.5.1> MSET=C:/c5-64bit-work/0686/w5/mset/m bash perf/evidence/0686/c2a/series5536.sh   # then N0=1 ORDERS="rbm bmr mbr brm rmb", then N0=6 ORDERS="mbr brm"
+python -X utf8 perf/evidence/0686/c1/an5522.py F:/c5-64bit-work/0686/w5/S/20261212-* --arms main,ra0,bb2 --base main --tsv tables/an8.tsv --long-tsv tables/an8-long.tsv --json <F>
+python -X utf8 perf/evidence/0686/c2/split5532.py F:/c5-64bit-work/0686/w5/S/20261212-* --arms main,ra0,bb2 --base main --tsv tables/split8.tsv
+python -I -X utf8 perf/evidence/0686/5531/trend5531.py --an <an json> --jobs F:/c5-64bit-work/0686/w5/S/20261212-* --pairs ra0-main,bb2-main --tsv tables/trend8.tsv
+python -I -X utf8 perf/evidence/0686/c2a/grays5536.py F:/c5-64bit-work/0686/w5/S/20261212-* --tsv tables/grays8.tsv
+sh perf/evidence/0686/c1/jobstsv5522.sh F:/c5-64bit-work/0686/w5/S tables/jobs-status.tsv
+# the 0.35 subset: the same an5522 and split5532 lines over jobs 1, 2, 3, 6, 8 -> tables/an5-q035.*, tables/split5-q035.*
+```
+
+## 18. The model store indexed by ground cell: the drawn pass's store commit and kept selection visit only their boxes' cells (ticket 5555, epic 0686 C2e, 2026-12-13)
+
+Written 2026-12-13 by w10-0686 (account B, branch `task-5555-store-index`), the cut 19.6 named. Evidence and scripts:
+`perf/evidence/0686/c2e/`. Status of each part is marked; parts not yet run say so.
+
+### 18.1 The change `[C]`
+
+`CulledKeep` (`server/src/render/landmarks/srv_models_scene.h`), the model store of both passes, keeps a grid index of
+its entries beside its map:
+- **Cells.** An entry sits in the cell (floor(x / 256), floor(y / 256)) of its origin's world x, y (256 units = 4 hex
+  columns of 64). An origin that is not finite or lies beyond 1e8 units goes to a far list, which every walk visits. No
+  wrap folding: an origin is indexed where it lies.
+- **Kept on every change.** Insert (a new sighting), move (a sighting whose origin changed cell, also into or out of
+  the far list), and every erase: R3's removals, 0709's age bound, the memory bound's evictions, a load's step back and
+  `clear`. The cells hold pointers to the map's nodes, which a rehash keeps; a copy or a move of the store rebuilds the
+  index.
+- **R3's absence walk** (`commit`) visits only the cells of the tap's rebuilt box widened by culledBy (0), with its wrap
+  copies at -W and +W (`ft.wrapPeriod`, as `GroundBoxOutside` tests them), and of the tap's exact boxes (no wrap copies,
+  as `ExactBoxOutside`), plus the far list. An entry R3 counts lies inside one of those by its rule, so no other entry
+  can count. The removals are made after the walk (the walk's lists stay valid).
+- **The selection** (`select`, called once a pass by the layer's `buildKept`) visits only the cells of camera P's box
+  widened by `lead` (64), with its wrap copies, plus the far list: every rule (a)-(g) asks (e), inside that box.
+- **The rules are unchanged.** Each walk's boxes are widened by their rule's margin plus 1 world unit for rounding, and
+  each rule is still tested on every entry visited, word for word. So the entries chosen, R3's counts and removals, and
+  the memory bound's choice are those of the full walk. A cell held by two boxes (overlapping wrap copies) is visited
+  once.
+- **Probe or scan.** A walk probes its boxes' cells one by one; when they outnumber the store's non-empty cells (a far
+  zoom), it scans the non-empty cells and takes those inside a box. A box not finite or beyond 1e8 walks every cell.
+- **`KeepStats::candidates`** now counts the candidates inside camera P's box + lead (it was counted before test (e),
+  over every entry). It is printed nowhere; two unit cases read it, and both still hold.
+- **`KeepOptions::index`** (default true) switches the index off for the unit tests' reference walk. It is no
+  configuration key: the entries chosen are the same either way.
+- **Counters (log only).** The `models store:` line ends with `index cells= commit_walks= commit_visited= commit_of=
+  select_walks= select_visited= select_of= full=` for the scene store: its non-empty cells, R3's walks and the
+  selections, the entries they visited against the entries a full walk would have visited, and the walks over every
+  cell (`srv_models_scene.cpp` storeLine; `LayerDrawStats::index*` from `srv_model_layer_c5r.cpp`).
+
+### 18.2 Tests `[L]` (2026-12-13, branch head 56a09ac13, clang-cl release; outputs in `perf/evidence/0686/c2e/`)
+
+Results: plain build 44 passed (`tests-56a09ac13.txt`); ASan build 43 of 44, the three new cases and every store and
+keep case pass with no ASan report; the one failure, `scene_full_path` (`block.word == 0` after 30 loops), is a timing
+flake that main's own ASan build shows too (six interleaved runs each: main 4 pass, the branch 4 pass). Failing first:
+(1) main 10c40c492's sources with the branch's test file fail to compile on the index API (`cellOfEntry`, `cellCount`,
+`farCount`, `indexConsistent`: `failing-first-main.txt`); (2) the branch with `KeepOptions::index` defaulting to false
+(the full walk) fails `store_index_visits` (8192 of 8192 entries visited where the rule says 560) and the visit checks
+of `store_index_equal`, while its equality checks hold (`failing-first-index-off.txt`). In `store_index_equal` the index
+visits 33,436 of 95,740 entries in the selections and 28,539 of 86,500 in R3's walks over the scripted taps (3,000
+instances spread over the whole map; on a real save the share is far lower, 18.3).
+
+`server/tests/render/cities/models_test.cpp`, three new cases (also in `test_models.py`):
+- `store_index_cells`: inserted, moved (cell to cell, far list to cell, cell to far list) and erased (R3, the age bound,
+  the memory bound, a load's step back, clear) entries sit in the right cell or the far list; `indexConsistent()` checks
+  every list's slots against its entries; a copy and a move rebuild the index and select the same.
+- `store_index_equal`: a scripted tap sequence (3,000 instances over a wrapped map, W 8192, some origins beyond 0..W; 240
+  taps panning right across the wrap seam and back; cut taps, exact-box taps, still frames, instances removed from the
+  world and moved) on two stores, index on and off, for the store, the store with a small memory bound and 0709's keep:
+  on every frame the same entries (id, payload, absent), the same KeepStats, the same R3 removals and evictions; and the
+  sequence exercises the rules (re-entries, absents, cut taps, entries chosen across the seam, removals, evictions).
+- `store_index_visits`: the visit counter: a selection visits exactly the entries in the cells of camera P's box + 65
+  and its wrap copies (the test's own statement of the rule), across the seam too; R3's walk those of the tap's box + 1
+  and of its exact box; the far list on every walk; the full walk every entry.
+
+### 18.3 The laptop A/B `[L]` (2026-12-13)
+
+**Series.** Laptop tb1-551 under TB_GRANT 5555-L1 (#42934), job5555.py = job5522 plus arm `i` (the branch's set laid
+from its own folder), `series5555.sh`; 0.1b8h1 for VP 5.5.1 (`79552f28...`) installed and removed per launch, one of
+two sets laid over it, both servers built by `build_server.py --config release` against one deps copy (x64 DLL 623567bc1
+release-pgo; no build_all at the 4035ac846 lock existed), so the arms differ only in `VP64Server.exe`, the proxy and the
+helper: arm **m** = merge base 10c40c492 (mset.txt `2bb71531...`), arm **i** = the branch 56a09ac13 (`a3051808...`)
+(hashes: `perf/evidence/0686/c2e/sets5555.txt`). 5522's arguments (16 auto pans, 16 drags, the far jump a launch,
+`render_pass_long_ms=8` TEST ONLY). Interleaved, one job of two launches at a time, orders mi im mi im mi im, n = 6 a
+save, about 18.5 min a job on the huge save. Saves by hash: `W10-5555-HUGE_0350` `87fbdfec...` (= C5522-HUGE_0350) and
+`W10-5555-LARGE-T200` `699e9bde...` (= C5522-LARGE-T200). Count rule: every job exit 0, foreign cores under 0.40,
+`disturbed_by` empty, the DLL back by hash, the sets back (`tables/jobcheck-*.txt`).
+
+**Huge save, 6 jobs** (16:00-17:51; foreign cores 0.336-0.386, all six counted; the 0.35 subset is jobs 1-2 only).
+Per-launch means while the camera moves, i - m with Welch 95 % and the job-paired interval (`tables/*-huge.tsv`):
+
+| measure | m (main) | i (index) | i - m |
+|---|---|---|---|
+| models stage (split5538 moving), ms | 2.875 (sd 0.171) | **1.072** (sd 0.041) | **-1.80 [-1.99, -1.62]**; paired [-1.96, -1.65] |
+| of which the store's commit, ms | 1.489 | 0.416 | **-1.07 [-1.18, -0.97]** |
+| of which the kept selection, ms | 0.828 | 0.046 | **-0.78 [-0.87, -0.70]** |
+| models stage still, ms | 3.140 | 1.880 | -1.26 [-1.43, -1.09] |
+| **S** (server ready - publish), ms | 13.07 | **11.66** | **-1.42 [-1.83, -1.00]**; paired [-1.81, -1.02] |
+| lockstep wait, ms | 4.25 | 2.50 | -1.75 [-2.02, -1.49] |
+| E (the EXE beside), ms / head of the present | 8.92 / 3.41 | 9.37 / 3.86 | +0.45 [+0.20, +0.71] / +0.45 [+0.36, +0.53] |
+| **F1 EXE frame mean**, ms | 17.21 (16.71-17.78) | **16.34** (15.82-16.74) | **-0.86 [-1.36, -0.37]**; paired [-1.23, -0.50]; mdd 0.69 |
+| F1 p50 / p99, ms | 16.5 / 31.2 | 15.8 / 30.2 | -0.67 [-1.30, -0.04] / -1.0 n.s. |
+| F2 world update 1 % low / 0.1 % low, fps | 27.0 / 18.7 | 29.4 / 23.6 | +2.4 [-1.8, +6.5] / +4.9 [-2.6, +12.4], n.s. |
+| F2 world updates a second | 59.3 | 62.3 | **+3.0 [+1.3, +4.7]** |
+| F3 freezes over 50 ms / world intervals over 50 ms a minute | 0 / 1.93 | 0 / 0.95 | 0 / -0.98 n.s. |
+| F4 world age p50 / p99, ms | 13.56 / 27.3 | 12.26 / 25.5 | **-1.30 [-1.71, -0.89]** / -1.8 n.s. |
+| F5 exact share | 1.000 | 1.000 | |
+| F6 private MB max, EXE / server | 1470 / 2957 | 1473 / 2938 | +3 / -18, n.s. |
+| auto pans only: F1 mean, ms | 17.67 | 16.81 | -0.86 [-1.51, -0.21] |
+
+The 0.35 subset (jobs 1-2, n = 2 an arm, grade B): F1 mean m 16.86, i 16.04 (-0.82), the same as the whole series. The
+frame difference does not trend with the jobs' foreign load (trend5531: r = -0.02, slope per 0.01 core -0.003
+[-0.26, +0.25] ms; `tables/trend-huge.tsv`). Grade A for the huge save (6 interleaved jobs an arm, quiet, counted).
+
+**Large save, 6 jobs** (17:52-19:11 and 19:46-20:24; foreign cores 0.350-0.372, all six counted, none under 0.35).
+The owner began to play at 19:20 (MC #43127): job 5 as first submitted (`20261213-191245-1e11`) was cancelled in its
+first launch and is not counted (the repair after it: runbook, the testbed-cancel trap); after the MC's lift (#43170)
+jobs 5 and 6 ran in the same orders (mi, im). **n = 6 an arm, grade A.**
+
+| measure | m (main) | i (index) | i - m |
+|---|---|---|---|
+| models stage (split5538 moving), ms | 2.947 (sd 0.095) | **2.120** (sd 0.051) | **-0.83 [-0.93, -0.72]**; paired [-0.90, -0.76] |
+| of which the store's commit / the kept selection, ms | 1.141 / 0.533 | 0.665 / 0.114 | **-0.48 [-0.53, -0.43] / -0.42 [-0.44, -0.39]** |
+| models stage still, ms | 2.754 | 2.337 | -0.42 [-0.53, -0.31] |
+| **S**, ms | 15.72 | **14.99** | **-0.73 [-1.18, -0.28]**; paired [-1.21, -0.25] |
+| lockstep wait, ms / E | 2.95 / 12.95 | 2.29 / 13.03 | -0.66 [-1.05, -0.27] / +0.08 n.s. |
+| **F1 EXE frame mean**, ms | 20.48 (19.99-20.97) | **20.01** (19.64-20.56) | **-0.47 [-0.94, +0.00]**; paired **[-0.89, -0.05]**; mdd 0.66 |
+| F1 p50 / p99, ms | 19.3 / 34.0 | 19.0 / 32.7 | -0.3 / -1.3, n.s. |
+| F2 world update 1 % low / 0.1 % low, fps | 20.9 / 7.2 | 20.9 / 7.6 | -0.0 / +0.4, n.s. |
+| F2 world updates a second | 49.9 | 51.1 | +1.2 [-0.0, +2.3]; paired [+0.1, +2.2] |
+| F3 freezes over 50 ms / world intervals over 50 ms a minute | 0 / 3.12 | 0 / 4.86 | 0 / +1.7 [-0.4, +3.9] n.s. |
+| F4 world age p50 / p99, ms | 16.15 / 28.7 | 15.62 / 27.7 | **-0.54 [-0.89, -0.19]** / -0.9 n.s. |
+| F5 exact share | 1.000 | 1.000 | |
+| F6 private MB max, EXE / server | 1509 / 2416 | 1518 / 2421 | +10 / +5, n.s. |
+| auto pans only: F1 mean, ms | 21.21 | 20.68 | -0.53 [-1.44, +0.38] n.s. |
+
+On the Large save the stage gain is about half the huge save's (the store holds about 4,600 entries, half the huge
+save's, and the walks visit 24 % of them: 94 cells), and the frame is bound by the units stage and the EXE (E 13 ms,
+units 4.3 ms, 5532/5539), so S falls by 0.73 ms and the frame by 0.47 ms (job-paired interval clear of zero, Welch's
+just touching it). The F3 world intervals over 50 ms a minute (+1.7, n.s.) and the 1 % low (whose job difference trends
+with the jobs' foreign load, trend5531 r = -0.86) are the only measures that moved the wrong way, neither significant;
+no freeze in either arm. The index's memory is under 0.3 MB `[C: sizes]` (4,651 entries carry 16 more bytes each and 94
+cell lists hold one pointer an entry); the server's +5 MB is n.s. (after 4 jobs it read +26 [+3, +48]: noise).
+
+**The index's own counters** (`tables/sum5555-huge.tsv`, `tables/sum5555-large.tsv`: the last `models store:` line of
+each i launch): huge 187-194 non-empty cells, about 20,500-21,600 commit walks and as many selections a launch, each
+visiting 9.2-10.1 % of the entries a full walk would have visited; Large 93-94 cells, about 18,200-18,900 walks, 24 %;
+both saves 0 walks over every cell.
+
+### 18.4 Why the numbers moved `[C+L; I where marked]`
+
+- **The cost that moved is the two walks.** On the huge save the store holds about 9,000 entries at the end of a launch
+  (`keep_entries=9058` on m's `models:` line), and on main both R3's absence walk and the selection ran over every one
+  of them on every drawn pass, each entry paying a hash-map step and a box test. With the index each walk visits about
+  a tenth of them (18.3's counters): the selection's part fell from 0.83 to 0.05 ms and the commit's from 1.49 to
+  0.42 ms. What stays in the commit is the per-sighting work, which the index does not touch: one map lookup and
+  update per tap instance (about 950 a tap here) and the cell bookkeeping of new and moved entries `[I: from the code;
+  no part counter splits it]`. The still frames' commit stays higher (0.93 ms) because a still tap is a full tap of the
+  view with more sightings to fold in `[I]`.
+- **From the stage to S.** The models stage runs on the server's render thread in the drawn pass, so its 1.80 ms come
+  off the pass; S fell by 1.42 ms, not the whole 1.80, because the other stages grew a little with the faster pass
+  (draw +0.17, units +0.04, render +0.04: the GPU and the EXE now overlap more of the pass `[I]`).
+- **From S to the frame.** The EXE's frame is the larger of its own work and the server's: the wait in lockstep fell
+  by 1.75 ms and S/E from 0.94 to 0.81, so in more frames the EXE beside (E 9.4 ms, its head +0.45 ms) sets the pace.
+  The frame mean fell by 0.86 ms, the frame p50 by 0.67, the world age by 1.30, and the world updates a second rose
+  by 3.0. Ticket 5555's projection (1.2-1.6 ms off the huge frame, `[I]`) assumed the whole S gain reaches the frame;
+  the EXE's own share now bounds it. On the Large save (projection "up to 1 ms") the stage gain is 0.83 ms, S 0.73 ms
+  and the frame 0.47 ms: there the units stage and the EXE set the pace (18.3).
+- **The picture is the same.** The index changes which entries are visited, never the rule applied to each, and
+  `store_index_equal` checks the same output on every frame of the scripted sequence (18.2); F5 exact share stays
+  1.000. No configuration key is added (D255: no change in the picture or in the memory, server F6 -18 MB n.s.).
+
+### 18.5 Rule A `[L]` (2026-12-13 20:17-21:15, RULE A START #43194 under the MC's GO #42920)
+
+Branch at c3d8759aa (code 1d061702c = 56a09ac13 merged with main 72e5b407c), `perf/evidence/0686/c2e/rulea5555.sh`
+(run_all's four suites, the checked C: library copy, the 4390913 copy): render-host 353 passed / 1 failed / 0 skipped,
+scenebundle-programs PASS 5, scenebundle-py PASS 42, offline-equals-live PASS 18 (17 bundles and the case); run_all
+exit 1 for the one render-host case, `test_bake_fit.py::test_fit_cuts_the_slice_to_the_camera_gap` (9 yields against 13
+idle slices, the bound is under half: a timing bound on the terrain residency's idle bakes, code the index does not
+touch). In the same slot (`rulea5555b.sh`): that case alone three times on the run's own build, 3 x PASS; and
+offline-equals-live for GARRISON, GARRISON2, FOG_0008 and HUGE_0350 with `C5_P1_TOLERANCE=0:0`, 4 passed (byte-equal).
+W11's rule A of the same evening (#43190) failed another `test_bake_fit` case the same way. Outputs:
+`perf/evidence/0686/c2e/rulea5555.txt`.
+
+### 18.6 Not verified
+
+- The arms carry the x64 DLL of the release-pgo build_all 623567bc1, not of the 4035ac846 lock (no build_all at that
+  lock existed on 2026-12-13); both arms carry the same one, so the difference is the server's alone.
+- Only the drawn pass's walks are measured; a far zoom (a selection box with more cells than the store has non-empty
+  cells, so the walk scans) is covered by the unit tests only, not by the laptop's camera moves.
+- Stock is not an arm of this series; the stock frame on these saves is in 14.
+- The still frames' remaining commit cost (0.93 ms on the huge save) is not split further (18.4).
+
+### 18.7 Commands
+
+The build GAP, the two sets and the laptop series: runbook "A server change against main as two laid sets in one
+laptop job" (beside 5538's split line). Reading:
+```
+python -X utf8 perf/evidence/0686/c1/an5522.py <jobs> --arms main,index --base main --tsv F --json F
+python -X utf8 perf/evidence/0686/c2/split5532.py <jobs> --arms main,index --base main --tsv F
+python -X utf8 perf/evidence/0686/c2c/split5538.py <jobs> --arms main,index --base main --tsv F --json F
+python -I -X utf8 perf/evidence/0686/c2e/sum5555.py --split <split5538 json> --jobs <jobs> --tsv F     # --self-test
+python -I -X utf8 perf/evidence/0686/5531/trend5531.py --an <an5522 json> --jobs <jobs> --pairs index-main --tsv F
+python -I perf/evidence/0686/c1/jobcheck5522.py <job>
+```
+(the first three without -I, as runbook says: OpenCV from the user site; under -I add the user site in a wrapper). Rule
+A: `bash perf/evidence/0686/c2e/rulea5555.sh` in a RULE A place.
+
+## 19. The models stage split by part while moving, the accepts by caller and phase, the tap's instance count (ticket 5538, epic 0686 C2c, 2026-12-12)
+
+Written 2026-12-12 by w6-0686 (account B, branch `task-5538-models-split`). Counters and log lines only, no output change.
+Server built at 0e33e3295: x64 DLL lock 623567bc1, release, against a copy of a release-pgo build_all. Laptop tb1-551
+under TB_GRANT 5538-L1, 0.1b8h1 for VP 5.5.1 (79552f28...) with the branch's m set laid over it (mset.txt 4ad7ad90...).
+Job 1 `20261212-223316-b4a0` was the huge pair: arm **n** = the branch with FixUnitPlacement on (its default), arm **n0**
+= the same with `[Extras] FixUnitPlacement = 0`. Job 2 `20261212-225138-1e8f` was one Large launch of n. The job args
+were 5522's (16 auto pans, 16 drags, the far jump, `render_pass_long_ms=8` TEST ONLY). One launch an arm, so the grade
+is C. Evidence: `perf/evidence/0686/c2c/` (`split5538.py`, `tables/split-huge.tsv`, `tables/split-large.tsv`, the
+failing-first outputs).
+
+**Answer.**
+- **The drawn pass's models stage holds no accept.** The put-backs and beginFrame's accepts are 0 over 20,666 (n huge),
+  20,238 (n0 huge) and 18,804 (Large) drawn frames. The layer already holds the tap the frame pairs with. 5539's
+  "second accept" does not exist, and 16.3's open point (b) is closed.
+- **The stage is the layer's draw.** Of it, the **model store's commit and kept selection** take 2.47 of 3.04 ms
+  moving on the huge save (9,272 entries) and 1.57 of 2.91 ms on the Large save (4,284 entries). The renderer's own
+  draw calls take 0.48 ms (huge) and 1.15 ms (Large).
+- **The split meets the 0.2 ms rule.** On every moving pass the two parts add up to the stage's mark within 0.2 ms;
+  the largest gap is 0.08 ms.
+- **The tap's instance count explains the Large save's dearer accept:** 849 instances a tap moving on the Large save
+  against 421 on the huge save. 5539's `[I]` is now `[L]`.
+- **The accept's resolve is not its bulk:** 17-18 % on both saves. This is 5555's gate; see 19.5.
+
+### 19.1 The counters `[C]`
+
+All are log-only. A part's time is the time between two `Qpc()` reads on the render thread; nothing outside the
+counters changed.
+- `ModelLayer::AcceptTimes` (5226 step 1, commit `18036e2c2`, cherry-picked unchanged). `C5rLayer::accept` is timed as
+  readTap / resolve (with postClearance) / resolveCpu / rest. Rest holds the drawable filter, the bridges and wonders,
+  checkMissed, the dropped keys, the held sets, drawsAtP's filter, the sightings, and the destruction of the frame and
+  the scene.
+- 5538 adds two stretches inside rest: `missed` (checkMissed) and `sight` (makeSightings and the pool sweep). It also
+  adds the tap's draws, instances (every draw's instanceCount) and the instances of DROPPED draws.
+- `ModelLayer::DrawTimes` per pass (new). `C5rLayer::draw` is timed as:
+  - **commit**: the store's commit of the drawn tap's sightings and R3's absence walk over every stored entry, once
+    per tap;
+  - **kept**: buildKept, the store's selection at the frame camera;
+  - **fill**: the frame inputs;
+  - **cam**: applyFrameCamera;
+  - **render**: the renderer's draw of the tap's records;
+  - **keptdraw**: the kept instances' fill, camera and draw;
+  - **lrest**: the stats and the early returns.
+- The module (`srv_models_scene.cpp`):
+  - beginFrame is timed whole (`begin`), with giveOwnership (`own`), the pairing and its wait (`pair`), the put-back
+    (`put`, `puts`) and the accepts inside it;
+  - drawScene and drawReflection are timed whole (`draw`, `refl`), with the layer's parts;
+  - `module` = drawScene minus the layer's parts.
+  All of this is kept per pass (reset with the polls split at each pass) and since the start.
+- Lines:
+  - `models split: frame= models_ms= qpc0= | begin= ... | draw= ... module= | other= | refl=` beside every `pass
+    long:` line whose pass has a models stage, where other = the stage's mark minus begin minus draw;
+  - the `models accepts:` 1 s line, now with missed, sight, draws, inst and dropped per caller, plus `| stage frames=
+    ...` and `| refl n= ms= layer=`, all cumulative;
+  - `polls split: ... | models: ...`, which gains missed, sight, draws, inst and dropped.
+- Code: `server/src/render/landmarks/srv_models_scene.{h,cpp}`, `srv_model_layer_c5r.cpp`,
+  `server/src/render/srv_render_scene.{h,cpp}` (`Scene::modelsFrameSplitText`, re-applied `resetPollSplit` and
+  `modelsPollSplitText`), and `srv_render_host.cpp` (the `models split:` line).
+
+### 19.2 Tests and rule A `[L, workstation, 2026-12-12]`
+
+- `server/tests/render/cities/models_test.cpp`: the new case `scene_stage_split` (the pass's parts, its reset, no
+  put-back on a frame of the held tap, the totals); `scene_accept_split` is extended (missed, sight, draws, inst,
+  dropped per caller and in the polls split).
+- Failing-first, with the commit before (the 18036e2c2-only module) in the work tree: `scene_stage_split` gave 15 FAIL
+  lines and `scene_accept_split` 6, exit 1 (`failing-first-*.txt`).
+- On the branch: `test_models.py` 41 passed, exit 0.
+- `build_server.py` OK in 131 s (repo_commit 0e33e3295, dirty 0).
+- Rule A, RULE A slot #42408-#42492, run_all on 41e0a9e8e (the same server, render, shell and proxy sources as
+  0e33e3295), 21:52-22:52 EST: **exit 1**.
+  - render-host 351 passed / **2 failed**, both in `test_bake_fit.py`:
+    - `test_fit_cuts_the_slice_to_the_camera_gap`: yields 14 against a bound under 0.5 x 14 slices;
+    - `test_post_load_fit_default_fits_the_bake_ahead_at_rest`: yields 10 against a bound under 0.75 x 13 slices.
+  - scenebundle-programs 5/0; scenebundle-py 42/0; offline-equals-live 18/0 (the 17 library bundles byte-equal at the
+    table default).
+  - The two failures are the residency's camera-timing cases (stand-in rig, Python cameras), the load-sensitive class
+    of ticket 0839. This branch does not touch the residency.
+  - Reruns alone in the slot on the same rt build: the file 10 passed / 1 failed (the post-load case, yields 10 against
+    a bound of 9.75); that case alone passed (11 of 15); the file again 11/11, exit 0.
+  - Rule A is therefore exit 1 with two load-sensitive failures that passed on the reruns. It is not a clean pass; the
+    MC judges it at the merge.
+
+### 19.3 The split while moving, per logged pass (means of the moving passes; still = 20 s to 2 s before the first pan) `[L]`
+
+| ms per drawn frame | huge n | huge n0 (key off) | n0 - n (Welch over passes, grade C) | Large n |
+|---|---|---|---|---|
+| passes matched (moving / still) | 411 / 323 | 379 / 326 | | 494 / - |
+| **models stage (both marks)** | **3.04** | **3.15** | +0.11 [-0.17, +0.39] | **2.91** |
+| begin (beginFrame) | 0.011 | 0.005 | | 0.005 |
+| of it: own / pair / put | 0.006 / 0.001 / 0 | 0.002 / 0.000 / 0 | | 0.003 / 0.002 / 0 |
+| draw (drawScene) | 3.02 | 3.14 | +0.12 [-0.16, +0.39] | 2.90 |
+| of it: **store commit** | **1.59** | 1.66 | +0.07 [-0.11, +0.25] | **1.08** |
+| **store kept (buildKept)** | **0.87** | 0.95 | +0.07 [-0.05, +0.19] | **0.49** |
+| render (the tap's draw calls) | 0.48 | 0.46 | -0.02 | 1.15 |
+| cam / fill / keptdraw / lrest / module | 0.05 / 0.02 / 0.004 / 0.004 / 0.002 | 0.04 / 0.02 / 0.003 / 0.004 / 0.002 | | 0.11 / 0.04 / 0.02 / 0.004 / 0.002 |
+| **other = stage - begin - draw** (mean abs / max abs / share within 0.2 ms) | 0.005 / 0.05 / 100 % | 0.005 / 0.05 / 100 % | | 0.004 / 0.08 / 100 % |
+| refl (drawReflection, in the water's stage) | 0.52 | 0.45 | -0.07 [-0.13, -0.01] | 0.70 |
+| still: stage / commit / kept | 3.20 / 1.75 / 0.74 | 3.19 / 1.71 / 0.72 | | 2.73 / 0.98 / 0.29 |
+| model store entries (scene / reflection, at the end) | 9,272 / 461 | 9,261 / 394 | | 4,284 / 126 |
+
+**The per-second cross-check, over all frames.** The cumulative `models accepts:` line was read over the moving
+seconds (20, 22 and 30 seconds) and over the whole launch. The pass 1s models stage (mean x passes) per drawn frame
+minus begin + draw per frame is +0.012 / +0.007 / +0.003 ms on the moving seconds and +0.006 / +0.006 / +0.005 ms over
+the whole launch (huge n / n0 / Large). Per frame: huge n 2.97 against 2.96; Large 2.73 against 2.73. The split
+therefore holds for every drawn frame, not only the logged long ones.
+
+### 19.4 The accepts by caller and phase, and the instance count (per accepted tap) `[L]`
+
+| per tap | huge n moving | huge n0 moving | huge n launch | Large n moving | Large n launch |
+|---|---|---|---|---|---|
+| accepts by caller: poll / beginFrame | 1,165 / 0 | 1,312 / 0 | 20,663 / 0 | 1,553 / 0 | 18,803 / 0 |
+| accepts a second (moving) | 58.3 | 59.6 | 61.5 (launch) | 51.8 | 55.1 (launch) |
+| **accept ms** | **1.70** | 1.29 | 1.88 | **2.60** | 2.68 |
+| read (readTap) | 0.45 | 0.33 | 0.46 | 0.73 | 0.66 |
+| **resolve** (with postClearance) | 0.29 (**17 %**) | 0.22 (17 %) | 0.31 (17 %) | 0.46 (**18 %**) | 0.47 (17 %) |
+| resolveCpu | 0.03 | 0.03 | 0.03 | 0.06 | 0.06 |
+| rest | 0.93 | 0.71 | 1.07 | 1.35 | 1.49 |
+| of rest: missed / sight | 0.08 / 0.10 | 0.08 / 0.09 | 0.10 / 0.12 | 0.13 / 0.18 | 0.14 / 0.20 |
+| **instances in the tap** (of them DROPPED, the server's) | **421** (418) | 395 (392) | 546 (541) | **849** (845) | 833 (826) |
+| draws in the tap | 236 | 226 | 285 | 481 | 485 |
+| long prepares (`polls split:` with a models part, prepare >= 4 ms): instances a tap / resolve ms a tap | 1,043 / 1.16 | 1,159 / 1.19 | | 1,153 / 1.40 | |
+
+Read:
+- The accept costs about 1.5 times as much on the Large save as on the huge save. The Large tap holds twice the
+  instances (849 against 421 while moving). That is 5539's "why is the accept dearer" `[L]`.
+- The long prepares are the taps with more instances (about 1,050-1,150).
+- Rest is the bulk: 52-55 % of the accept, of it 0.75-1.05 ms outside missed and sight (the sets, the filters, the
+  frame's and scene's destruction). Next comes read at 26-28 %.
+
+### 19.5 h0's models stage over h1's (5522), and 5555's gate `[L for the facts; I where marked]`
+
+**h0 against h1.**
+- 5522 measured the models stage at 2.44 ms on h1 (0.1b8h1, FixUnitPlacement on, the units job's join wait 2.0 ms
+  before the stage) and 2.97 ms on h0 (key off, wait 0.09 ms).
+- On main's build both arms carry 5531's placement cache, so both have a short units job. There the stage is 3.04 (key
+  on) and 3.15 ms (key off), with no difference [-0.17, +0.39]; every part lies within 0.1 ms.
+- So both main arms sit at h0's level. **h1 was the fast arm, not h0 the slow one.** The difference does not come from
+  the key's own work in the models stage, which equals in n and n0.
+- What made h1's models stage 0.5-0.7 ms cheaper is **open** `[I]`. h1's stage started about 2 ms later in the pass,
+  after the join wait. A likely cause is the laptop's four cores: the models stage of h0 and n overlaps the EXE's own
+  frame work (E = 8.9 ms against a stage starting about 8.5 ms into S), and h1's starts after it.
+- What would confirm it: per moving present, the models stage's cost against whether the EXE's insertion (`ins_qpc`)
+  came before the stage began. That needs a build with h1's long units job and these counters, which no current build
+  has.
+- The water stage's +0.2 ms (15.2) is the same pattern. Here refl is 0.45 (n0) against 0.52 ms (n).
+
+**5555's gate: not met.** 5555 needs "resolve is the bulk of the accept on the Large save". Resolve is 18 % (0.46 of
+2.60 ms moving). Kept across taps, it can save at most about 0.4 ms an accept on the Large save. The accept's rest
+(1.35 ms) and read (0.73 ms) are larger. For the MC: re-scope 5555 to the rest's sets and filters, or drop it.
+
+### 19.6 The next cut `[I: counterfactual from 19.3]`
+
+**The model store's per-frame walk** (store commit plus kept) is 2.47 ms of the drawn pass's 3.04 ms models stage on
+the huge save and 1.57 of 2.91 ms on the Large save, while moving.
+- How it works: commit walks every stored entry for R3's absences (9.3k on the huge save, `CulledKeep::commit` in
+  `srv_models_scene.h`), and select walks them again for the frame camera (`buildKept`).
+- Both need only the entries near the tap's box and the frame camera's ground box. A grid index of the entries by
+  ground cell (kept by insert and erase) would visit only the cells inside those boxes, with the same entries chosen.
+  The picture would be identical by construction: rule A plus the store's unit cases.
+- Counterfactual gain: up to the walk's share of the entries outside the boxes, about 1.5-2 ms of the stage on the
+  huge save and 1 ms on the Large one. Under lockstep that is about 1.2-1.6 ms of frame on huge h0 (15.2's gain curve)
+  and up to 1 ms on the Large save after 5531.
+- Size: 6-10 h with tests. Touches: `server/src/render/landmarks/srv_models_scene.h` (CulledKeep),
+  `srv_model_layer_c5r.cpp` (buildKept), `server/tests/render/cities/models_test.cpp` (keep_rule, store_rule,
+  scene_store_*), `test_models.py`.
+- Claims checked 2026-12-12 23:05: 5555 (blocked) holds `srv_model_layer_c5r.cpp` and the models tests.
+- It ranks with 15.3's cut 2 (the predraw's move cost, about 1.5 ms) on the huge save.
+- An alternative is the commit off the drawn pass, in the tap pass's accept. It is not recommended: on the Large save
+  the tap pass is on the camera's path (16).
+- This corrects 15.3's cut 3 ("model-store.md's store costs about 0.7 ms at p90 of it"). The store is most of the
+  stage: 2.5 ms a moving frame on the huge save (2026-12-12, `[L]`).
+- `research/05-graphics-composition/model-store.md` line 13's indication (+0.7 ms at p90) is outside this ticket's
+  touches, so it is left for its owner.
+
+### 19.7 Not verified
+
+- One launch an arm (grade C). The passes are pooled as samples, but they are not independent.
+- The Large save ran with n only. Its 0.388 foreign cores count by MC #42424 (under 0.40) but are not in the 0.35
+  subset; the huge job's 0.341 is.
+- h1's cheaper models stage: its cause (19.5).
+- The index cut's gain: no index was built or measured.
+- The DrawTimes and AcceptTimes laps of the real layer are covered by the laptop run and the per-pass check (other
+  within 0.2 ms), not by a unit test: `build_models_tests.py` links the stand-in layer only.
+
+### 19.8 Commands
+
+```
+python -I tools/exebuild/gen_table.py --identity --old <4390913 DX11 EXE>          # and --new <26577625> --steam-build 26577625; table.json back by hash after the build
+python -I perf/quietlock/quietlock.py run --who <t> --what "server build" -- python -I -X utf8 server/build_server.py --src <copy>/src-623567bc1 --deps <copy>/deps-623567bc1 --config release --offline --out <W>/srv
+BUILD=<W>/srv SRC=<copy>/src-623567bc1 OUT=<W>/mset bash perf/evidence/0686/c1/mset5522.sh
+TB_GRANT=<entry> ORDERS="ny" OUT=<F: folder>/H SAVE=C5522-HUGE_0350 SAVEFILE=<copy> INSTALLER=<0.1b8h1 VP 5.5.1> MSET=<W>/mset/m bash perf/evidence/0686/5531/series5531.sh   # then ORDERS="n" SAVE=C5522-LARGE-T200
+python -I perf/evidence/0686/c1/jobcheck5522.py <job>                              # the count rule's fields
+python -X utf8 perf/evidence/0686/c2c/split5538.py <huge job> --arms n,n0 --tsv perf/evidence/0686/c2c/tables/split-huge.tsv
+python -X utf8 perf/evidence/0686/c2c/split5538.py <Large job> --arms n --tsv perf/evidence/0686/c2c/tables/split-large.tsv
+python -I -X utf8 perf/evidence/0686/c2c/split5538.py --self-test
+# tools/harness/native/bin is a build output: copy it into the worktree before series5531.sh (else exit 2 "missing")
+```
+
+## 20. The residency predraw split by part while moving (ticket 5537, epic 0686 C2b, 2026-12-13)
+
+Written 2026-12-13 by w9-0686 (account B, branch `task-5537-predraw-split`). Counters and log lines only, no output change.
+Branch server built at 592e9daef (the counters; later commits touch only `perf/evidence/` and the tracker), main's at
+1f23c3426 (the branch's merge base) from a `git archive` copy: x64 DLL lock 623567bc1, release, against a copy of a
+release-pgo build_all (both `build_server.py` OK, 206 s and 212 s, below normal at 4 jobs, plain GAP #42587-#42592).
+Laptop tb1-551 under TB_GRANT 5537-L1 (MC-B #42596), 0.1b8h1 for VP 5.5.1 (79552f28...) with each set laid over it: arm
+**m** = main (mset.txt 439ecb50...), arm **b** = the branch (mset.txt 03ecc11d...); the x64 DLL is the same file in both
+(1ac8d8a8...), the server and the proxy differ by the build id. Save C5522-HUGE_0350 = VP55-HUGE_0350-B (87fbdfec...,
+turn 350). Job args 5522's (16 auto pans, 16 drags, the far jump, `render_pass_long_ms=8` TEST ONLY, lockstep CSV).
+Evidence: `perf/evidence/0686/c2b/` (`split5537.py`, `job5537.py`, `series5537.sh`, `build5537.sh`, `buildmain5537.sh`,
+`test5537.sh`, `stub5537.py`, `tables/`, the failing-first output).
+
+### 20.1 The counters `[C]`
+
+All are log-only: each part is the time between two `Qpc()` reads on the render thread, and nothing reads a counter back
+into a decision.
+- `c5r::bake::DrawLaps` (`render/include/c5r/bake/residency.h`), the last `Residency::beforeDraw`'s laps, read by
+  `Residency::lastDrawLaps()`: **cull** (setView's frustum walk over the 8 x 8 tile blocks and their tiles at the three
+  wrap copies, its sort by depth and the set compare), **rings** (computeRings' breadth-first walk over every tile and
+  evictOutside, only when the visible set changed), **upres** (nearFrame: the EXE's visible list `exeFrameLod`, the near
+  machine and its up-res bakes), **scan** (the visible tiles without a bake, and the first-draw probes: GetThreadTimes and
+  K32GetProcessMemoryInfo, every call), **bake** (the burst and the catch-up), **copies** (updateDrawCopies: a walk over
+  every tile, the draw copies of the tiles within one ring), **caches** (the hand-over walk over every tile:
+  nearDraw per tile, setTileCache for the changed ones), **count** (the gray and stale count over the visible set, the
+  counters, the log lines), total; and the counts visible, handed, drawCopies, bakes, changed, calls.
+- `ResidencySource` (`server/src/render/srv_residency_source.{h,cpp}`), per live drawn frame (not the offline settle,
+  not a held frame's preparation), by the residency's class (`ResidencyView::moving`: the view or projection changed
+  since the last draw): **decals** (pumpHeldDecals), **head** (the checks, the fit's gap, the held camera's drop),
+  **fwd** (forwardDraw without the residency's call), **res** (the residency's call, split by DrawLaps; **resrest** = res
+  minus the eight laps), **prep** (requestPrep: nextBakes and the prep requests), **steps** (stepsLine), **line** (the
+  last frame's own lines, which ran under its mark after its total was taken), **rest** = total minus every part. The
+  frame's total is taken from the call's entry to its end plus the last frame's line time, so the sums over frames equal
+  the sums of the scene's predraw marks (`vppacing::kStPreDraw` = `Scene::draw`'s StageScope around this call).
+- Lines: `predraw split 1s: qpc_now= | moving <means per frame> | still <means> | tot moving <sums since the start> |
+  tot still <sums>` once a second (`n= total= max= decals= head= fwd= res= cull= rings= upres= scan= bake= copies=
+  caches= count= resrest= prep= steps= line= rest= changed= handed= dcopies= bakes= visible=`); `predraw frame: frame=
+  moving= qpc0= | <the frame's parts>` for a frame whose predraw took 8 ms or more, at most 5 a second.
+
+### 20.2 Tests `[L, workstation, 2026-12-13]`
+
+- `render/tests/bakeresidency/residency_test.cpp`: the new case `draw_laps_split_the_call` (the laps add up to the
+  call's total; the first draw counts its catch-up bakes, its hand-over, its draw copies and the visible set; the same
+  camera again: no change, no rings, no bakes, nothing handed; a move runs the rings again; a residency without a field
+  is not counted).
+- Failing-first (`stub5537.py apply`: `lastDrawLaps()` returns zeros, as before 5537): the case gave 18 FAIL lines, the
+  other 45 cases passed, `c5r_bakeresidency_test` exit 1 (`failing-first-draw_laps_split_the_call.txt`); the stub
+  removed, residency.cpp back by hash (8034211c...).
+- On the branch: `c5r_bakeresidency_test` 46 cases passed, ctest 1/1, exit 0 (`green-c5r_bakeresidency_test.txt`).
+- `split5537.py --self-test`: OK.
+
+### 20.3 The jobs `[L, laptop, 2026-12-13]`
+
+Two jobs of two launches, 00:07-00:42 EST, at b84a18fe3 (the job runs the submitting HEAD): `20261213-000606-c0f0`
+(order mb) and `20261213-002422-77bf` (order bm); both rc 0, the x64 DLL back equal, both sets back by hash in every
+launch, `disturbed_by` empty; foreign cores **0.375** and **0.339** (MsMpEng 168 / 153 cpu-s, audiodg 62, svchost 32-34).
+Both count under 0.40 (MC #42424); the 0.35 subset is job 2 alone, and every conclusion below holds in it.
+The pair is n = 2 launches an arm: grade C for any main-against-branch difference; the split itself is per frame over
+about 20,800 drawn frames a launch.
+
+### 20.4 The split per frame, by the residency's class (both launches of b; ms per drawn frame) `[L]`
+
+| part | moving (1,212 / 1,199 frames) | still (19,701 / 19,654) | moving - still |
+|---|---|---|---|
+| **total (the predraw)** | **3.42 / 3.46** | **1.83 / 1.78** | **+1.64** |
+| cull (setView's frustum walk, sort, compare) | 0.345 / 0.346 | 0.376 / 0.364 | -0.02 |
+| **rings (computeRings + evictOutside)** | **1.221 / 1.240** | 0 / 0 | **+1.23** |
+| **upres (nearFrame, its bakes)** | **0.887 / 0.908** | 0.294 / 0.295 | **+0.60** |
+| scan (unbaked count, the first-draw probes) | 0.013 / 0.014 | 0.013 / 0.013 | 0 |
+| bake (burst, catch-up) | 0.002 / 0.002 | 0.002 / 0.002 | 0 |
+| copies (updateDrawCopies: every tile) | 0.341 / 0.333 | 0.391 / 0.381 | -0.05 |
+| caches (the hand-over: every tile) | 0.598 / 0.605 | 0.730 / 0.708 | -0.12 |
+| count, resrest | 0.003, 0.001 | 0.003, 0.001 | 0 |
+| decals + head + fwd + prep + steps + line + rest | 0.010 / 0.011 | 0.016 / 0.015 | 0 |
+| visible tiles; set changed (share of frames) | 102.4; 0.55 / 0.57 | 104.0; 0 | |
+| tiles handed; draw copies made (per frame) | 4.0; 3.9-4.0 | 0.29; 0.01 | |
+| bakes before the draw | 0 | 0 | |
+
+Read:
+- **The move cost (1.6 ms a moving frame) is two parts: the rings (1.23 ms) and the up-res pass (+0.60 ms).** The rings
+  run on 55-57 % of the moving frames, the ones whose visible set changed, at about **2.2 ms each**: computeRings walks
+  every tile of the map breadth-first from the visible set and rebuilds the whole bake order, and evictOutside returns
+  at once with the whole-map radius (-1, D89). With the whole-map bake-ahead done before the first pan (17.3: 0 bakes
+  in every pan window) nothing the walk produces changes what is drawn but the ring-1 draw copies.
+- The up-res pass costs 0.29 ms still and 0.89 ms moving `[I: its own parts not split]`: the EXE's visible list
+  (`exeFrameLod`) is built every frame either way, and the moving frames add the near machine's work and its one up-res
+  attempt a moving frame (the near pairs' bakes are inside upres, not in `bakes`).
+- **The still level (1.8 ms) is the per-frame walks:** caches 0.71-0.73 (nearDraw on every tile of the map, setTileCache
+  on the changed ones: 0.29 a still frame), copies 0.38-0.39 (every tile's ring test), cull 0.36-0.38, upres 0.29. The
+  walks over every tile are 1.1 ms of every frame, moving or still.
+- 17.4's "the visible set and the copies per camera" is now split: the visible set's own walk (cull) is the same moving
+  and still; what moving adds is the rings and the up-res pass. The decal pump, prep and the ResidencySource's own parts
+  are 0.01-0.02 ms together.
+
+### 20.5 The check against the predraw mark (the acceptance's 0.2 ms) `[L]`
+
+- **The parts add up to the total by construction** (rest 0.0002 ms; resrest 0.0015 ms: the residency call's own entry).
+- **The total against the scene's predraw mark** (`pass 1s:` predraw mean x passes, cumulative, read at each split line):
+  over every interval of the launch **+0.0013 / +0.0016 ms a frame** (20,893 / 20,833 frames); over the still windows
+  (20 s to 2 s before the first pan) +0.004 / +0.007 ms. Over the pan intervals the same reading gives -0.19 / -0.26 ms,
+  and read the other way (the split's cumulative curve read at the pass lines' seconds inside the pans) +2.2 % / +9.1 %:
+  the sign flips with the side that is interpolated, so it is the 1 Hz lines' linear interpolation inside seconds whose
+  frames are half moving and half still (`pan_moving_share` 0.55 / 0.64), not a gap in the split.
+- **Per frame** (`predraw frame:` lines, frames of 8 ms or more, against the `pass long:` line of the same frame whose
+  start is the last before the call's): 28 / 39 matched, mark - total mean +0.06 / +0.04 ms, **96 % / 95 % within
+  0.2 ms**, at most 0.31 ms (frames during the load, at 00:27:41-00:27:51 of job 2).
+- So every part is within 0.2 ms of its share of the mark: the split meets the acceptance.
+
+### 20.6 Main against the branch: the counters cost nothing measurable (n = 2 an arm, grade C) `[L]`
+
+From split5532.py and an5522.py over the same two jobs (`tables/split5532-mb.tsv`, `tables/an-mb.tsv`): the predraw
+stage on the matched moving presents main 3.85, b 3.74 ms (b - main -0.11 [-0.79, +0.58]); its move cost over still
+2.26 / 2.15 ms; S 12.94 / 12.83 ms; the EXE's frame F1 mean 17.03 / 16.83 ms (-0.20 [-1.00, +0.60]). No difference
+reaches its interval. 15.2's 3.6 ms moving against 1.8 still holds on main after 5531 (3.85 against 1.76 on the matched
+long presents, which are biased long by about 0.5 ms of S, 15.1).
+
+### 20.7 The next cut `[I: counterfactual from 20.4]`
+
+1. **The rings off the predraw** (1.2 ms of every moving frame; about 1.1 ms of frame on huge h0 by 15.2's gain curve, if
+   the render thread's work before the join is the path, as on the huge save after 5531). In setView, when the visible
+   set changed: compute only what the frame needs, the distance of the tiles within one ring of the new visible set (the
+   ring-1 draw copies of updateDrawCopies; a bounded walk over about the visible set and its neighbours), and mark the
+   full ring walk and the bake order stale; rebuild them in `idle()` (the idle slice after the pass) or when
+   `nextBakes()` / a bake needs the order. The bake order after the rebuild must equal today's (the same breadth-first
+   walk from the same visible set): `residency_test.cpp`'s ring and order cases (`visible_first_then_rings_and_gray_counter`,
+   `radius_zero_evicts_after_a_move`, `next_bakes_follow_the_idle_order_and_the_visible_set`) and a new case that compares
+   the order of a lazy rebuild with an eager one. With a radius under the whole map the eviction still runs at once
+   (memory), only the order is deferred. Size: 4-6 h with tests, then one laptop pair. Touches:
+   `render/src/bakeresidency/residency.cpp` (setView, computeRings, idle, nextBakes), `render/include/c5r/bake/residency.h`
+   (doc lines), `render/tests/bakeresidency/residency_test.cpp`. Claims checked 2026-12-13 14:29 (tracker: no live ticket names residency.cpp but 5537): none of these held.
+2. **The walks over every tile, moving and still** (caches 0.6-0.7 + copies 0.34-0.39 ms: about 1.0 ms of every frame):
+   the hand-over walks every tile for `nearDraw` and the dirty flag, and updateDrawCopies tests every tile's ring. Keep a
+   list of the dirty tiles and of the ring-1 tiles (changed only by setView, the bakes and the near machine) and walk
+   those. Same touches as 1; the near pairs' state changes (`nearShown`) must mark tiles dirty where the walk now finds
+   them, so the near tests (`near_draw_binds_the_pair_in_state_5_and_the_bc1_pair_otherwise` and the near_switch cases)
+   are the guard. Size 4-6 h. This one also lowers the still level.
+3. The up-res pass's move cost (+0.6 ms): split it first (exeFrameLod, the near machine's frame, the up-res bakes), 1-2 h,
+   counters only, same touches.
+
+Ranked against 19.6 (the model store's walk, 1.2-1.6 ms of frame on the huge save): cut 1 is about the same size and
+smaller in code; cuts 1 and 2 together take the predraw from 3.4 to about 1.2 ms moving.
+
+### 20.8 Not verified
+
+- n = 2 launches an arm on one machine (the laptop); the Large save and oldpc not run.
+- The up-res pass's own parts (20.7 cut 3), and why its moving cost is 0.6 ms.
+- The gains of 20.7 are counterfactual; no cut was built.
+- `predraw frame:` lines cover only frames of 8 ms or more (rare while moving: 67-68 a launch, most at the load).
+- Rule A: see 20.9.
+
+### 20.9 Rule A
+
+`[L, workstation, 2026-12-13]` run_all exit 0 in 2,488 s (18:41-19:23 EST, below normal, desk 0136 #43094-#43134) on 3c59d0ff9 (the counters + main 72e5b407c), EXE 4390913 golden copy: render-host 354 passed, scenebundle-programs 5, scenebundle-py 42, offline-equals-live 18; 0 failed, 0 skipped. The counters write log lines only, and every picture comparison of the four suites passes.
+
+### 20.10 Commands
+
+```
+# the builds (plain GAP, below normal, 4 jobs; exe tables generated and put back by hash), the tests (red, then green)
+MSYS_NO_PATHCONV=1 cmd.exe /c "start /b /belownormal /wait bash <copy of perf/evidence/0686/c2b/build5537.sh>"
+git archive -o $W/main-src.tar <base>; (cd $W/main-src && tar -x -f ../main-src.tar); echo <base> > $W/main-src/.repo-commit
+MSYS_NO_PATHCONV=1 cmd.exe /c "start /b /belownormal /wait bash <copy of perf/evidence/0686/c2b/buildmain5537.sh>"
+MSYS_NO_PATHCONV=1 cmd.exe /c "start /b /belownormal /wait bash <copy of perf/evidence/0686/c2b/test5537.sh> both"
+BUILD=$W/srv SRC=$W/src-623567bc1 OUT=$W/mset-b bash perf/evidence/0686/c1/mset5522.sh        # and BUILD=$W/srv-main OUT=$W/mset-m
+# the pair (laptop, under a TB_GRANT; tools/harness/native/bin copied into the worktree; the job runs the pushed HEAD)
+TB_GRANT=<entry> ORDERS="mb bm" OUT=F:/c5-64bit-work/0686/w9/H SAVE=C5522-HUGE_0350 SAVEFILE=<copy> INSTALLER=<0.1b8h1 VP 5.5.1> MSET=$W/mset-m/m BSET=$W/mset-b/m bash perf/evidence/0686/c2b/series5537.sh
+python -I perf/evidence/0686/c1/jobcheck5522.py <job>
+python -X utf8 perf/evidence/0686/c2b/split5537.py F:/c5-64bit-work/0686/w9/H/20261213-* --arms b --tsv perf/evidence/0686/c2b/tables/split-huge.tsv
+python -X utf8 perf/evidence/0686/c2/split5532.py F:/c5-64bit-work/0686/w9/H/20261213-* --arms main,b --base main --tsv perf/evidence/0686/c2b/tables/split5532-mb.tsv
+python -X utf8 perf/evidence/0686/c1/an5522.py F:/c5-64bit-work/0686/w9/H/20261213-* --arms main,b --base main --tsv perf/evidence/0686/c2b/tables/an-mb.tsv
+python -I -X utf8 perf/evidence/0686/c2b/split5537.py --self-test
+# rule A (RULE A slot only)
+MSYS_NO_PATHCONV=1 cmd.exe /c "start /b /belownormal /wait bash <copy of perf/evidence/0686/c2b/rulea5537.sh>"
+```
+
+## 21. The residency rings deferred out of the predraw: the laptop A/B (ticket 5586, epic 0686, 2026-12-15)
+
+Written 2026-12-15 by w14-0686 (account B, fourth W14) from the third W14's series. 20.7's cut 1, built: at radius -1 a
+visible-set change walks rings 0 and 1 only, and the whole ring walk and the bake order are rebuilt when a reader needs
+them (`idle()` about to bake, `nextBakes` with a tile outside the view to bake). The change, its tests and the
+residency's own parts: research/05-graphics-composition/terrain-bake-residency.md 11 (11.5 holds the part-by-part table
+and why copies, caches and prep rose). Evidence: `perf/evidence/0686/ringcut/` (`tables/`, `rulea5586.txt`, `gap/`).
+
+### 21.1 The series `[L]` (laptop tb1-551, TB_GRANT 5586-L1, 2026-12-15 08:22-12:41 EST)
+
+5555's route (18.3): job5555.py, one job of two launches at a time, `series5586.sh`, orders mi im mi im mi im, arm
+**main** = merge base 5fbf037db (mset `45a43c4a...`), arm **index** = the branch 62475924c (mset `698ca25c...`), both
+servers `build_server.py --config release --offline` at the lock 4035ac846 against one release-pgo deps copy, so the
+arms differ only in the server, the proxy and the helper. 0.1b8h1 for VP 5.5.1 (`79552f28...`), 5522's arguments (16
+auto pans, 16 drags, the far jump, `render_pass_long_ms=8` TEST ONLY). Count rule (grant terms #43373): every job rc 0,
+foreign cores under 0.40, `disturbed_by` empty, the instance's files back by hash (`backup_verify` equal in every job).
+- Huge (C5522-HUGE_0350, `87fbdfec...`): 6 jobs `20261215-082245-a448` to `-100443-d675`, foreign cores 0.344-0.378,
+  all counted. The 0.35 subset is jobs 1 and 6 (n = 2): F1 mean -0.33 ms, its interval meaningless at n = 2.
+- Large (C5522-LARGE-T200, `699e9bde...`): 7 jobs; job 5 (`20261215-114316-250f`, mi) at 0.418 is over the limit, NOT
+  counted, and was repeated as job 7 (`-122223-0531`, mi, 0.354); counted 0.348-0.395. The 0.35 subset is job 1 alone
+  (n = 1): no interval.
+- tb.py prints `undisturbed=False` for all 13 jobs: that flag uses the scheduler's own foreign limit (0.1 core); the
+  grant's 0.40 rule and `disturbed_by` (empty in all 13) govern here, as in 18.3.
+
+### 21.2 Results while the camera moves (per-launch means, n = 6 an arm; index - main, Welch 95 %, job-paired interval) `[L]`
+
+| measure | huge main | huge index | huge index - main | Large main | Large index | Large index - main |
+|---|---|---|---|---|---|---|
+| rings (split5537, moving class), ms | 1.377 | 0.004 | **-1.373 [-1.412, -1.333]** | 0.418 | 0.004 | **-0.414 [-0.464, -0.364]** |
+| **moving predraw total**, ms | 3.734 | 2.500 | **-1.233 [-1.383, -1.084]**; paired [-1.430, -1.037] | 1.919 | 1.554 | **-0.365 [-0.466, -0.264]**; paired [-0.491, -0.239] |
+| predraw over the pan windows, ms | 3.164 | 2.367 | -0.798 [-1.075, -0.521] | 1.564 | 1.365 | -0.200 [-0.312, -0.088] |
+| **F1 EXE frame mean**, ms | 16.670 | 16.006 | **-0.664 [-1.251, -0.078]**; paired [-1.269, -0.059]; mdd 0.811 | 20.337 | 20.554 | +0.217 [-0.188, +0.622] n.s.; paired [-0.280, +0.714]; mdd 0.562 |
+| auto pans / drags: F1 mean, ms | 17.35 / 16.13 | 16.40 / 15.70 | -0.95 [-1.68, -0.22] / -0.43 [-0.96, +0.10] n.s. | 21.07 / 19.85 | 20.96 / 20.29 | -0.11 n.s. / +0.44 [-0.07, +0.95] n.s. |
+| F1 p50 / p99, ms | 16.3 / 30.5 | 15.8 / 30.7 | -0.50 [-1.10, +0.10] / +0.2, n.s. | 19.2 / 33.3 | 19.5 / 33.0 | +0.33 / -0.33, n.s. |
+| F2 world updates a second | 61.1 | 63.6 | **+2.5 [+0.3, +4.6]** | 50.2 | 49.7 | -0.5 [-1.5, +0.5] n.s. |
+| F2 world update 1 % low / 0.1 % low, fps | 29.1 / 22.7 | 28.2 / 21.2 | -0.9 / -1.5, n.s. | 22.4 / 8.4 | 22.4 / 8.0 | +0.1 / -0.3, n.s. |
+| F3 freezes over 50 ms / world intervals over 50 ms a minute | 0 / 0.43 | 0 / 2.26 | 0 / +1.8 [-1.5, +5.1] n.s. | 0 / 3.14 | 0 / 3.06 | 0 / -0.1 n.s. |
+| F4 world age p50 / p99, ms | 12.62 / 26.1 | 11.81 / 25.7 | **-0.81 [-1.27, -0.35]** / -0.4 n.s. | 15.84 / 28.1 | 16.09 / 28.4 | +0.25 [-0.05, +0.54] / +0.2, n.s. |
+| F5 exact share | 1.000 | 1.000 | | 1.000 | 1.000 | |
+| F6 private MB max, EXE / server | 1467 / 2942 | 1468 / 2957 | +0.3 / +15, n.s. | 1507 / 2407 | 1514 / 2418 | +7 / +11, n.s. |
+
+Tables: `perf/evidence/0686/ringcut/tables/` (`sum5586-{huge,large}.tsv` from `split5537-*.tsv`; `an5522-{huge,large}.txt`
+and `.tsv`; `an5522-huge-sub035.tsv`; `series-{huge,large}.log`). Grade A on both saves (6 interleaved jobs an arm,
+counted under the grant's terms).
+
+### 21.3 Why the numbers moved `[C+L; I where marked]`
+
+- **The stage.** The rings were a whole-map breadth-first walk on every visible-set change (54-55 % of the moving
+  frames in both arms): about 2.5 ms a change on huge and 0.77 ms on Large. The branch walks rings 0 and 1 only
+  (0.004 ms a moving frame). Of the 1.37 ms, 0.12 came back in the two other walks over every tile (copies, caches):
+  on main they followed a walk that had just touched every tile, and on the branch they read the tile array as a still
+  frame does `[I: the moving-against-still pattern in terrain-bake-residency.md 11.5]`. The moving predraw fell by
+  1.23 ms on huge and 0.37 ms on Large.
+- **From the predraw to the huge frame.** The predraw runs on the server's render thread before the pass, so the
+  pass and S shorten. The EXE's frame is the larger of its own work and the server's (18.4): the huge frame fell by
+  0.66 ms, about half the predraw's gain, the world updates a second rose by 2.5 and the world age p50 fell by 0.81 ms.
+  20.7's counterfactual (about 1.1 ms of frame) assumed the whole stage gain reaches the frame; in the frames where the
+  EXE beside sets the pace it does not `[I: S and E not split for this series]`. The auto pans gained more (-0.95 ms)
+  than the drags (-0.43 n.s.).
+- **The Large frame did not move** (+0.22 [-0.19, +0.62], n.s., mdd 0.56): there the gain in the predraw is 0.37 ms,
+  under the frame's minimum detectable difference, and the frame is bound by the EXE and the units stage (E about
+  13 ms, 18.3 and 15). Nothing is claimed for the Large frame, neither a gain nor a loss.
+- **Measures that moved the wrong way, none significant:** huge world intervals over 50 ms a minute +1.8 (0.43 to 2.26;
+  [-1.5, +5.1]), with no freeze in either arm; huge F2 1 % low -0.9 fps; Large drags +0.44 ms. No conclusion rests on
+  them; a deferred rebuild runs the 2.5 ms walk in `idle()` or prep, far under 50 ms `[I]`.
+- **The picture is the same:** rule A byte-equal at 0:0 (terrain-bake-residency.md 11.5), F5 exact share 1.000. Memory
+  unchanged (F6 n.s.; the branch keeps two small tile lists, `near1` and `ringSeed`).
+
+### 21.4 Not verified
+
+- S, E and the lockstep wait were not split for this series (split5532 not run); the share of the predraw gain that
+  reaches the frame is read from F1, F2 and F4 only.
+- No counter counts the deferred rebuilds and their cost in `idle()` (terrain-bake-residency.md 11.6).
+- Laptop only; oldpc not run. The 0.35 subsets are n = 2 (huge) and n = 1 (Large): no interval given.
+
+### 21.5 Commands
+
+The GAP (`gap5586.sh`), rule A (`rulea5586.sh`), the series (`series5586.sh`) and the reading are in the runbook, "the
+deferred residency rings (5586)", beside 5555's lines. Reading, per save (`<label>` huge or large, the six counted job
+folders):
+```
+python -E -P -X utf8 <worktree>/perf/evidence/0686/c2b/split5537.py <jobs> --arms main,index --json <F> --tsv perf/evidence/0686/ringcut/tables/split5537-<label>.tsv
+python -I -X utf8 perf/evidence/0686/ringcut/sum5586.py --split <F> --label <label> --tsv perf/evidence/0686/ringcut/tables/sum5586-<label>.tsv
+python -E -P -X utf8 <worktree>/perf/evidence/0686/c1/an5522.py <jobs> --arms main,index --base main --tsv perf/evidence/0686/ringcut/tables/an5522-<label>.tsv > perf/evidence/0686/ringcut/tables/an5522-<label>.txt
+```
+(`-E -P` instead of `-I` for these two only: OpenCV comes from the user site, which `-I` turns off; `-P` puts neither the
+script's folder nor the current folder on the path, so give the script by its full path; MC-B's ruling, 2026-12-15.)

@@ -11,7 +11,7 @@ Design: `research/06-tooling-and-workflows/installer-notes.md` sections 3 and 4;
 | `notices.py` | `VP64-NOTICE.txt` and `VP64-LICENSE.txt` (GPL-3.0, Lua, zlib, SQLite, MinHook for i2, Inno Setup) | 2602 |
 | `install_stub.iss` | a stand-in for `install.iss` with the same interface (writes only a stub record); tests | 2602 |
 | `install.iss`, `tests/` | install, update, removal, the install record (included inside `patch64.iss`'s `[Code]`); since 2026-11-16 also `P64StaleHelperOff` (2602) | 2603, then 2602 |
-| `vp_releases.py`, `vp_releases.tsv` | the version table: every VP release's 32-bit DLL by SHA-256 | 2601 |
+| `vp_releases.py`, `vp_releases.tsv` | the version table: every VP release's 32-bit DLL by SHA-256, and (5493) the release's `(1)`/`(2)` `.modinfo` SHA-256s that tell its data from development data with the same DLL; `--installed` checks an installed VP | 2601, 5493 |
 | `vp_lua_fixes.py`, `vp_lua_fixes.tsv` | Vox Populi's own Lua crash fixes the installer may put in place (D225): per release, the files by SHA-256 as installed and as fixed; `python -I tools/installer/vp_lua_fixes.py --fork <clone> [--check]` (every release of `RELEASES`: 5.4.8 and, since 0917, 5.5); research/03-dll-engine-boundary/upstream-lua-fixes.md 7-8. Since 5113 also #13750 (faster map generation, an open pull request at its head pinned in `OPEN_PRS`): the clone needs `git -C <clone> fetch upstream +refs/pull/13750/head:refs/remotes/upstream/pr/13750`, else the generator (exit 2) and the build (exit 4) refuse; upstream-lua-fixes.md 11. Since 5116 also #13748 (the tropical band, MapmakerUtilities.lua, taken at its author's commit 7aa88b73 below the pinned head d589ef9c6): the same fetch with `13748`; upstream-lua-fixes.md 12. Since 5120 also JohnsterID's #13755 (Lakes.lua's Resources option) and #13756 (ChooseTradeUnitNewHome.lua's trade route quest mark), each at its pinned head: the same fetch with `13755` and `13756`; upstream-lua-fixes.md 13. Since 5124 also JohnsterID's merged #13723 (ProductionPopup.lua) and #13706 (both DiploCorner.lua, only for a release that has #13379: `INTRODUCED_BY`, so 5.5 and not 5.4.8): the clone needs upstream master at or past `8cbddf877` (`git -C <clone> fetch upstream +refs/heads/master:refs/remotes/upstream/master`); upstream-lua-fixes.md 14. Since 5131 also vaderkos's #13759 (faster map generation, six commits at its pinned head abba5fd55): the same fetch with `13759` (it also brings #13750's merge commit 96d5e4743, which the #13750 row now takes; `OPEN_PRS` no longer pins #13750); #13748 is now taken at its moved head 21cb1c0 (pinned there: fetch `13748` anew; `LuaCATS/Map.d.lua` a `left` row); #13759's commits of MapmakerUtilities.lua are made on top of #13748's fix by `git merge-file` (`APPLY_ON_TOP`, written `apply:<commit>` in the table; `apply_chain`, which `build_installer.py` runs the same way; a conflict refuses, exit 4); upstream-lua-fixes.md 15. Since 5149 also vaderkos's #13760 (the Communitas map's path search in a binary heap, `Mapscripts/Communitu_79a.lua`, one commit at its pinned head 7c07a9a27, the plain rule): the same fetch with `13760`; upstream-lua-fixes.md 16. Since 5287 also vaderkos's #13803 (network and hot-seat games show the interface without waiting for the map layout, both `LUA/LoadScreen.lua`, one commit at its pinned head e1297faf3; 5.5 only: `INTRODUCED_BY` #13633) and azum4roll's #13805 (the % sign of a building tooltip's projected yield modifiers, `InfoTooltipInclude.lua` at its pinned head 5aa50b6f6, with the merged #13672 and #13735 before it as an exact chain; 5.5 only): the same fetch with `13803` and `13805`, and upstream master at or past `e61b7008a`; upstream-lua-fixes.md 18. Since 5295 also JohnsterID's #13809 (the load menu greys out Load Game for a save whose mods are not active, the K52 crash, and closes its queries before loading; two commits at its pinned head 5b596238a): its `VPUI/FrontEnd/LoadMenu.lua` is a file the fixes ADD to the game folder (`GAME_ADDED`, MC #34915: Release-5.5 only, installed hash `-`; `install.iss` adds it under `<game folder>\Assets\DLC` only where no file is, and the removal deletes it only on the fixed hash): the same fetch with `13809`; upstream-lua-fixes.md 19 | 0638, 5113, 5116, 5120, 5124, 5131, 5149, 5287, 5295 |
 | `tests/test_vpfix.py`, `tests/test_vpfix_build.py` | the fixes' install and removal (with test_install_removal.py's driver), and their build and the built installer's box | 0638 |
 | `vp_own_fixes.py`, `tests/test_vp_own_fixes.py` | changes of the patch's own making to VP Lua files, as exact edits of one release's file (`unitpanel-sort`: EUI's unit panel sort with each distance once, Release-5.5); placed by the same vpfix route (table rows `own:<id>`); the one switch `SHIPPED` (or `build_installer.py --no-own-vp-fixes` for one build); the test proves the same order under Lua 5.1 (plain python, lupa); research/03-dll-engine-boundary/upstream-lua-fixes.md 9 | 0917 |
@@ -27,11 +27,16 @@ Design: `research/06-tooling-and-workflows/installer-notes.md` sections 3 and 4;
 
 - **Error report** (after a failure of the 64-bit path, written by the proxy or the server; the popup's "Open folder"):
   `Documents\My Games\Sid Meier's Civilization 5\VP64\reports\<yyyymmdd-hhmmss>\`.
-- **Diagnostic report on demand** (ticket 0861; a wrong picture, a stutter, anything without an error report): close
-  the game, then double-click `vp64helper.exe` in the `(1) Community Patch` folder (the patch's folder, beside the
-  proxy DLL) and answer Yes, or run `vp64helper.exe report` there from a command prompt. It writes
-  `VP64\reports\<yyyymmdd-hhmmss>-diagnostic\` and the same files in `<that folder>.zip`, and opens Explorer with the
-  zip selected; the player attaches the zip to the issue. Same privacy rules as the error report. What it collects:
+- **Bug report zip** (ticket 5456, fork #74; a wrong picture, a stutter, a crash, anything): close the game, then the
+  Start-menu entry "Vox Populi 64-bit patch - make a bug report", a double-click on `vp64helper.exe` in the patch's
+  folder, or the error popup's "Make bug report zip", and answer Yes. It writes
+  `VP64\reports\<yyyymmdd-hhmmss>-bugreport.zip` (the patch's logs and settings, the last error report, the two newest
+  autosaves and a newer quicksave, the game's crash logs and Logs folder; crash dumps only on a second Yes; under 24 MB)
+  and opens Explorer with it selected; the player attaches it to the issue. What it packs:
+  `research/06-tooling-and-workflows/bug-report-bundle.md`.
+- **Diagnostic report on demand** (ticket 0861): `vp64helper.exe report` from a command prompt in the patch's folder
+  (the double-click made it until ticket 5456). It writes `VP64\reports\<yyyymmdd-hhmmss>-diagnostic\` and the same
+  files in `<that folder>.zip`. Same privacy rules as the error report. What it collects:
   `research/06-tooling-and-workflows/diagnostic-report.md`.
 - **The grey world** (ticket 0872, K15: config.ini keeps the patch's settings while the game loads another DLL, after
   Vox Populi was installed again over the patch or, with the modpack form, mods were activated in MODS): the finished
@@ -42,8 +47,15 @@ Design: `research/06-tooling-and-workflows/installer-notes.md` sections 3 and 4;
   `vp64-config-side.ini` still beside config.ini, Install's checks name it and a silent Remove's refusal says to choose
   Install, then Remove. `research/06-tooling-and-workflows/installer-notes.md` 18.
 - The removal's "remove logs" choice (`/REMOVELOGS=1`) deletes `VP64\reports` with both kinds in it.
-- The installer makes no Start-menu shortcut (`DisableProgramGroupPage=yes`, no `[Icons]`): a shortcut would need its
-  own removal in `install.iss` and the removal tests; the double-click on the helper serves instead (0861).
+- Ticket 5456 (fork #74): one Start-menu entry per user, `Vox Populi 64-bit patch - make a bug report.lnk` in
+  `{userprograms}` (no program group page, no `[Icons]`: `patch64.iss` `StartMenuPut`/`StartMenuDrop` with Inno's
+  `CreateShellLink`). It runs `<patch folder>\vp64helper.exe bundle --ask --config "<My Games>\config.ini"`. Made after
+  every successful install (an update makes it again over the old one); deleted by every successful removal and after
+  a failed install that left no helper in the patch folder; a failure there is one `WARNING: start menu:` log line and
+  the install stands. Only that one file name is ever made or deleted. One entry for the player: with two installs
+  (mods and a modpack) the last install's wins, and removing either deletes it. Test mode writes it only into the
+  folder `/P64STARTMENU=<folder>` names; without that switch no entry is made or removed (`tools/harness/tests/
+  test_installer.py` `test_5456_*`).
 
 ## Build
 
@@ -154,7 +166,8 @@ resources and slow map generation".)
 
 Test mode, `/P64TEST=1`, refuses to start (exit 1) without `/DIR`, `/GAMEDIR` and `/P64PROCROOT=<folder>` (only
 processes started from under that folder count as a running game, because the workstation runs other teams' games),
-and allows the test-only `/P64RUNTIME=ok|missing|old` (fakes the runtime check; the registry is not read) and, with
+and allows the test-only `/P64STARTMENU=<folder>` (ticket 5456: the Start-menu entry's folder; none = no entry),
+`/P64RUNTIME=ok|missing|old` (fakes the runtime check; the registry is not read) and, with
 the stub only, `/P64STUBFAIL=install|remove`. A silent run that finds the runtime missing or too old stops (exit 7).
 
 Dev only, TEST builds only (`build_installer.py --test-build`; epic 0673, the project owner's order of 2026-11-22):

@@ -1,0 +1,58 @@
+FAIL source proxy_report.h: declares NonFatalSink and ReportNonFatal
+FAIL source proxy_report.cpp: defines ReportNonFatal
+ok   source proxy_ui_bridge_rt.cpp: WriteUiDrawReport found
+FAIL source proxy_ui_bridge_rt.cpp: WriteUiDrawReport calls ProxyReport::ReportNonFatal  [			                st.wentLive, st.boxGen, st.boxChanges, st.pulses, st.pulseWaits, st.rePulses, st.liveLosses,
+			                st.picLags, ProxyMinimapFog::Test::ReaderNotMap(), g_mmMapW, g_mmMapH, g_mmWrites,
+			                g_mmHaveBroadcast ? g_mmLast.gen : 0, ProxyShellMinimap::BitNow());
+		}
+		if (ProxyMinimapFog::Test::Noted() > 0)   // ticket 0727: once a plot was set back to unexplored
+		{
+			char mf[600];
+			ProxyMinimapFog::CountersLine(mf, sizeof(mf));
+			ProxyRtInt::Log("%s", mf);
+		}
+		const ProxyLiveReload::Stats ls = ProxyLiveReload::GetStats();   // ticket 0586: once it has work
+		if (ls.opens || ls.requests)
+		{
+			char lr[400];
+			ProxyLiveReload::StatusLine(lr, sizeof(lr));
+			ProxyRtInt::Log("%s", lr);
+		}
+	}
+}
+}  // namespace ProxyUiBridgeRt
+]
+FAIL source proxy_ui_bridge_rt.cpp: WriteUiDrawReport no longer writes, starts the helper or logs by itself  [ProxyReport::Write(, ProxyReport::Root(, ProxySession::StartHelper(, ProxyRtInt::Log(]
+FAIL source proxy_ui_bridge_rt.cpp: the "replaces it after epic 0437 merges" note is gone
+info proxy_combat_hold.cpp: still the inline tail (follow-up, epic 0042)
+info proxy_sound_exec.cpp: still the inline tail (follow-up, epic 0042)
+info proxy_effect_player.cpp: still the inline tail (follow-up, epic 0042)
+info proxy_route_s.cpp: still the inline tail (follow-up, epic 0042)
+nonfatal_unit.cpp(266,22) : error: no type named 'NonFatalSink' in namespace 'ProxyReport'
+  266 |                         const ProxyReport::NonFatalSink sink = {"effect player", "the popup FAILED to start: ", LogTo, Flush, StubStart};
+      |                               ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(267,16) : error: no member named 'ReportNonFatal' in namespace 'ProxyReport'
+  267 |                         ProxyReport::ReportNonFatal(MakeInput("effect-player"), kProxyDir, kIni, sink);
+      |                         ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(285,21) : error: no type named 'NonFatalSink' in namespace 'ProxyReport'
+  285 |                 const ProxyReport::NonFatalSink sink = {"route S", "the popup FAILED to start: ", LogTo, Flush, NULL};
+      |                       ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(286,30) : error: no member named 'ReportNonFatal' in namespace 'ProxyReport'
+  286 |                 const bool r = ProxyReport::ReportNonFatal(MakeInput("route-s"), noHelper, "", sink);
+      |                                ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(306,21) : error: no type named 'NonFatalSink' in namespace 'ProxyReport'
+  306 |                 const ProxyReport::NonFatalSink sink = {"uidraw", "FAILED: ", LogTo, NULL, StubStart};
+      |                       ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(307,15) : error: no member named 'ReportNonFatal' in namespace 'ProxyReport'
+  307 |                 ProxyReport::ReportNonFatal(in, kProxyDir, kIni, sink);
+      |                 ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(351,23) : error: no type named 'NonFatalSink' in namespace 'ProxyReport'
+  351 |                                 const ProxyReport::NonFatalSink sink = {k.prefix, k.popupFailed, LogTo, k.flush ? Flush : NULL, StubStart};
+      |                                       ~~~~~~~~~~~~~^
+<worktree>\proxy\tests\report_nonfatal\report_nonfatal_unit.cpp(352,35) : error: no member named 'ReportNonFatal' in namespace 'ProxyReport'
+  352 |                                 const bool rNew = ProxyReport::ReportNonFatal(in, kProxyDir, iniFound ? kIni : "", sink);
+      |                                                   ~~~~~~~~~~~~~^
+14 errors generated.
+
+FAIL build: report_nonfatal_unit.cpp + proxy_report/session/pack.cpp (clang-cl -m32, VC9 headers, /MT)
+test_report_nonfatal: 1/7 checks passed

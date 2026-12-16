@@ -2885,6 +2885,78 @@ no far-deck line: this session's random layout had no far deck, so the end rule 
 Not verified live: a far deck (one in four launches before; the end rule's Move and Drop), RoadLayout 2, the
 43-civ layout.
 
+### 13.14 Doubled, flickering bridges after beta 8 (ticket 5530, fork #57, impl-5530, account A, 2026-12-12)
+
+The report (fork #57, 2026-12-12, a trusted reporter, after 0.1b8; screenshot not downloaded, D308): roads no longer run
+through the water and two-lane routes merge onto the bridge (5241, extras.md X4c, confirmed), but over rivers the bridges
+are drawn twice and one of the two flickers hard; also where the route is not a city connection; seen in the Industrial
+era, likely in the Renaissance too. The merged lanes mean the reporter plays with `RoadLayout` 1 or 2 (5241's merge
+exists only there). Branch `task-5530-doubled-bridges`. Marks: `[C]` code read, `[L]` the live runs below, `[I]` inferred.
+
+**What changed for bridges between beta 7 and beta 8 [C, git diff 7345445b8 (0.1b7h1's cut) .. fa640f42e (0.1b8's cut3)
+.. 12730802c (0.1b8h1's cut)]:** in the bridge path (`render/src/extras/roads.cpp` `placeBridge`, the layer's
+`placeBridges`, the model store, R5, the compositor's CPU-built rule) only 5241's river cut and lane merge in
+`roads.cpp`; `placeBridge` / `edgeCrossing` unchanged; the layer's diff is 5341's Low packs and 5234's skinned palette;
+the compositor's diff is 5221 / 5234 (skinned draws). 0.1b8 and 0.1b8h1 are equal in all of these files.
+
+**Driver** `server/evidence/5530/live5530.sh` (live5525.sh's install and remove, 0893's `crossing.lua` looks): c5h-551-a
+(C:, VP 5.5.1 mods form, EXE 26577625), the published 0.1b8h1 installer for VP 5.5.1 (79552f28...) over VP 5.5.1's release
+DLL, a copy `C5530-HUGE` of the 5.5.1 reference save `Release-5.5-HUGE_0350` (87fbdfec..., huge T350, bridge building);
+per arm one launch, the first N crossings looked at (4 zoom-in steps, 8 s settling) with a burst of 4 shots each, logs
+collected. Arms: R0 the installer's options (RoadLayout 0), R1 + `EnableVisualAdditions = 1`, `RoadLayout = 1`, R1d = R1
++ `RoadConnectionLook = 5`, `RailConnectionLook = 5` (two lanes merging onto the deck, as the reporter has them). MC GO
+#41848 / #41887, SLOT #41888-#41952.
+
+**Live [L, 2026-12-12 14:29-14:56 EST, c5h-551-a, installed 0.1b8h1: proxy 0ca92294..., composite 914474cc..., the
+installer's VP64Options.ini fd3a7fa6...]:** crossings (the same 6 in every arm, 0893's picker): road NE (90,56)-(90,57),
+road NE (86,54)-(86,55), rail NE (86,56)-(86,57), road E (90,56)-(91,56) (q pillaged in the save), road E (86,54)-(87,54),
+rail E (97,65)-(98,65). Shots DIAGNOSTIC in Visual Checks (issue 5530; local `C:/c5-64bit-work/5530/live/c5h-551-a/shots`,
+crops in `.../crops`, not committed).
+- **No doubled and no flickering bridge in any arm.** R0: the EXE's decks on the EXE's curves, one per crossing. R1: one
+  deck per crossing on our road, steady over each 4-shot burst; also after a pillage and a repair of crossing 2 (two EXE
+  re-lays, placers 2 and 3) and after one turn ended (350 -> 351, the AI's turns, placers 4 and 5), every crossing looked
+  at again. R1d: the two lanes close onto one deck (5241's merge, as the reporter confirmed), one deck, steady; also after
+  a look 12 plots away and back and after a pillage and a repair of crossing 3.
+- Counters (end of each arm): R1 render.log ` bridges seen=88618 moved=41567 dropped=47051 kept=0 dup=0 fitfail=0 nobuf=0
+  max_shift=7.7 max_turn=25.6`, R1d `seen=49960 moved=24861 dropped=25099 kept=0 dup=0 max_shift=11.2`; ` cpu held=44 / 64
+  keys=28 / 47 nogeom_dropped=0`; the composite (`shell_composite.log`) `cpu_seen=138610 cpu_nogeom=0` (R1) and
+  `cpu_seen=67628 cpu_nogeom=0` (R1d), `modelgeom totals` 52 / 64 entries held, no `full`, `changed`, `oversize`,
+  `notkeyable` or `failed`. So in these runs the compositor dropped every EXE bridge draw and the server drew one moved
+  deck per edge. R0 has no placer (no `bridges` part), `cpu keys=28 nogeom_dropped=0`.
+- Not run: `RoadLayout = 2` (All connections), `RoadJunction`, `RoadClearance = 1` (the reporter's settings from fork #54
+  and #58, tickets 5236 and 5244 [I: their earlier reports, not their current file]), a long session, camera drags, AMD
+  or Proton, the reporter's save. The 1 h timebox (D187) and the slot's three arms were used up.
+
+**Who could draw the second deck: the candidates from the code [C], and what the runs say [L].** A double that shows as
+two decks (not one) needs two copies at different places, i.e. under RoadLayout 1 or 2 (with RoadLayout 0 two copies lie
+on the same pixels); the flicker fits two decks at the same height overlapping (the placer keeps the EXE's deck height,
+0808: z in the vertices, only a turn about z and a move in x / y), which z-fight where they overlap [I].
+1. *The EXE's own deck passed while the server draws the moved one.* The compositor passes a CPU-built draw when its
+   buffers are not both section entries (13.3); since 0845 the server leaves such a passed record to the EXE (13.12.1), so
+   the server's moved copy then comes only from DROPPED / HELD records of the same key, i.e. a one-frame overlap at a
+   hand-over (R5's designed hand-over, the section's freeing frame). Under RoadLayout that one frame shows two decks at
+   two places. Not seen in the runs (`cpu_nogeom` 0, no refusal) [L]; a persistent pass would need a refused buffer, and
+   then the server has no copy either [C: `resolveCpu` needs both buffers held].
+2. *The store's kept instances bypass the placer's one-deck-per-edge rule [C].* `placeBridges` drops a second deck on an
+   edge only within one tap's `cpuItems` (`placed` per target and edge); `buildKept` adds the store's instances (each with
+   its rows as sighted, i.e. already moved) after it, unchecked against the edge. Every EXE re-lay makes a new mesh (new
+   vertex buffer, so a new store id) at the same crossing; the old id is drawn by rule (f) until two complete taps lack it
+   inside their box (R3, one frame late by design, 13.13's `still_bridged`), so after each re-lay the old and the new
+   moved deck lie on the same edge for one to two frames [I]. Persistent only if R3 never counts the old id (its origin
+   outside the rebuilt box, an incomplete or cut tap) [I]. In the runs: re-lays gave no visible double 3-8 s later [L].
+3. *`m_bridgeVbs` stops at 4,096 vertex buffers per session [C, `placeBridges`].* A bridge mesh first seen after that is no
+   longer recognised as a bridge: drawn unmoved at the EXE's place, off our road. Each re-lay of a river plot makes new
+   meshes, so a long Industrial-era session can reach it [I]. By itself a single deck off the road, not a double.
+4. *RoadLayout 2 (All connections) crosses more river edges than 1 [C, extras.md X3.10].* The placer still moves each EXE
+   deck onto the nearest edge middle within 20 iso samples (or by its ends, 13.13.1); where the EXE laid two decks near one
+   bend (0806 saw two decks at one crossing in a stock session) both can land on neighbouring edges of our denser network,
+   side by side [I]. Not run live.
+
+**Result:** not reproduced on the reference save with 0.1b8h1 under RoadLayout 0, 1 and 1 with the two-lane looks;
+the cause is not established. The next step needs the reporter's `VP64Options.ini` (asked on fork #57) and a save, and
+one diagnostic the server lacks: a count of edges drawn with two bridge decks in one frame, the store's kept instances
+included (candidate 2), and a LOUD note when `m_bridgeVbs` is full (candidate 3).
+
 ## 14. The model pass's cost on the server (ticket 4884, worker-4884, 2026-11-19)
 
 Branch `task-4884-model-pass-cost` (team branch ca5a6ee7c merged). Why: 4882's live run (11.12 (b)) found the server's frame

@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <vector>
 #include "shell_shared.h"
 
 namespace srvrender {
@@ -87,6 +88,48 @@ LogWriterCounters LogCounters();
 // TEST ONLY (server/tests/render/logwriter): the writer waits on ev (until it is set) before it takes its next batch, as a
 // writer blocked on the disk; returns once the writer waits there (at most 5 s; false if it did not). null: no hold.
 bool LogTestHoldWriter(HANDLE ev);
+
+// Ticket 5570 (epic 0686, the Architect's design 3 rule W8, research/07-architecture-decisions/
+// architect-2026-12-12-record-on-worker.md section 4): the thread-local log collector. While a LogCollectScope lives on a
+// thread, RLog and RNote on that thread write nothing: each line (its formatted body, RLog or RNote, its local time) is
+// appended to the scope's LogCollector. LogCollectFlush(c) later writes c's lines in the order they were made, with their
+// own times, as RLog / RNote would have, and empties c. A frame job's closure opens the scope around its work and the render
+// thread flushes after the job's join (srv_frame_jobs.h R6), so no stage's code changes. Rules:
+//   - one thread at a time uses a collector (the pool's fork and join hand it over, under its mutex);
+//   - a scope restores the scope it replaced when it ends (nested scopes; a helped job on the render thread);
+//   - a flush on a thread inside a scope goes into that scope's collector (the order holds through nesting);
+//   - a job that throws keeps the lines made before the throw: the collector is outside the job's code and the scope ends in
+//     the unwinding;
+//   - at most kLogCollectMaxLines lines are kept; later ones are counted (dropped) and the flush writes one LOUD RNote line
+//     with the count after the kept lines;
+//   - the slow-write and the cut-body notices keep their places (a cut body's notice is collected after the line).
+constexpr size_t kLogCollectMaxLines = 4096;
+struct LogCollected
+{
+	bool note = false;   // RNote (render.log and the host's callback), else RLog (render.log only)
+	SYSTEMTIME at = {};  // local time of the RLog / RNote call (render.log's stamp)
+	std::string body;    // the formatted body, without the stamp and the '\n'
+};
+struct LogCollector
+{
+	std::vector<LogCollected> lines;
+	size_t dropped = 0;   // lines past kLogCollectMaxLines since the last flush
+};
+class LogCollectScope
+{
+public:
+	explicit LogCollectScope(LogCollector& c);
+	~LogCollectScope();
+	LogCollectScope(const LogCollectScope&) = delete;
+	LogCollectScope& operator=(const LogCollectScope&) = delete;
+
+private:
+	LogCollector* m_outer;
+};
+// The collector the calling thread writes into (null: none, RLog / RNote write).
+LogCollector* LogCollecting();
+// Writes c's lines (see above) and empties c (dropped too). Returns how many lines it wrote, the LOUD count line included.
+size_t LogCollectFlush(LogCollector& c);
 
 // A consistent copy of a seqlocked block whose first member is `volatile uint32_t seq` (0 = never written).
 template <class T> inline bool SnapBlock(const T* src, T& out)

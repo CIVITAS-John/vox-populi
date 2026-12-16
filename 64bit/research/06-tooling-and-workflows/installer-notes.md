@@ -173,6 +173,44 @@ A running `CivilizationV.exe`, `CivilizationV_DX11.exe` or `CivilizationV_Tablet
    message. (The owner [reworded for privacy] floated, for maybe later, a fourth column naming the patch release for each VP release, once there are several.)
    This replaces the proposal of section 6 that the installer may only warn: the proxy's run-time check (section 6)
    stays as the second line.
+5. **Development data that carry a release's DLL (ticket 5493, fork #81; 2026-12-11).** The DLL's hash does not tell a
+   release from upstream's master between releases: upstream commits the 32-bit DLL only at a release, so master
+   carries the last release's DLL with newer data `[C, GitHub API, 2026-12-11]`: `(1) Community
+   Patch/CvGameCore_Expansion2.dll` is git blob `57948f56...` at Release-5.5.1 (7b6fd9864), at 62d05b2d6 (Better Lakes,
+   #13736) and at 0eed0f584 (master that day). A save made on 5.5.0/5.5.1 data does not load on such data
+   (research/03-dll-engine-boundary/save-mod-mismatch.md 9). What does change is the `.modinfo` files, which list every
+   data file of their mod: `(2) Vox Populi (v 17).modinfo` is `9afc97a9...` at Release-5.5.1 and `f96f8b73...` from
+   62d05b2d6 on; `(1) Community Patch (v 152).modinfo` is `d5ece88d...` at Release-5.5.1 and `a7ce80b3...` since 088b2088e.
+   Installed `.modinfo` files are the tag's blobs byte for byte, in the mods form and in a modpack made by VP's Modpack
+   Maker `[C, 2026-12-11: SHA-256 of keep/vp-release/vp-Release-5.5.1 and modpack551, and of modpack55, against the tags]`.
+   - **The table's sixth column** `modinfo` (`tools/installer/vp_releases.py`): the sorted, comma-separated SHA-256 of
+     every `.modinfo` file directly in the tag's `(1) ...` and `(2) ...` folders, over every tag that carries the row's
+     DLL (a data-only re-release counts too); `-` where the tag has none (12 rows, the oldest tags). The 43-civ row has
+     the same set as its 22-civ twin (the 43-civ install writes its DLL into `(1)` and keeps `(1)`'s `.modinfo`).
+     `build_installer.py` takes a 5- or 6-column table (5: nothing checked) and passes the set as the fourth field
+     after the hash of each `VerRows` line of `payload.iss`.
+   - **The rule** (`patch64.iss` `VpDataCheck`, after the variant match; `vp_releases.data_check` the same in Python):
+     every `.modinfo` file directly in the found `(1)` folder and in its sibling `(2) *` folders must be in the row's
+     set. Then one check line "Vox Populi's data files: those of the Vox Populi 5.5.1 release (2 .modinfo files
+     checked)." No row hashes or no `.modinfo` found: "not checked" with the reason. Otherwise a **warning, never a
+     refusal**: a page of its own after the checks ("Vox Populi's data files", Next installs anyway, Cancel stops), in a
+     silent run one `WARNING:` line ending "(Silent install: installed anyway.)", and the same paragraph on the finished
+     page. The text names the files that are not the release's, says "This is development data, not a release (for
+     example Vox Populi's files taken from its source repository between two releases), or files changed by hand", that
+     saves of the release may not load on them and the other way round, and links the release's installer. Nothing of
+     Vox Populi is changed. Test mode: `/P64VPDATAPAGETEST=<file>` writes the page as `VpuiPageSelfTest` does.
+   - **Limit** `[C, GitHub API, 2026-12-11]`: upstream does not rewrite the `.modinfo` files on every data commit (the
+     MD5s in them go stale): 310b49a91 ("Change priority of rice", after 5.5.1) changed data and no `.modinfo`. So the
+     check catches development data with an added or removed file (or a ModBuddy rebuild), as fork #81's Better Lakes
+     rows, and misses an edit of an existing file. Comparing each listed file's MD5 with the file would catch more
+     `[I, not built]`; it reads all of `(1)` and `(2)` (about 270 MB).
+   - **Triage**: `python -I tools/installer/vp_releases.py --installed "<...>\(1) Community Patch"` prints the DLL's row,
+     each `.modinfo` with `[release]` or `[NOT the release's]`, and the verdict (exit 0 release, 1 not, 2 not checked).
+   - **Tests** `[L, 2026-12-11, workstation]`: `tools/installer/tests/test_vp_releases.py` (the generator on a synthetic
+     repository, `data_check`, `--installed`, the real 5.5 and 5.5.1 rows) and `test_vp_dev_data.py` (fixture installers:
+     release data pass in both forms and for Community Patch only, development data and a changed `(1)` `.modinfo`
+     warned in both forms and installed, a 5-column table and no `.modinfo` not checked); both failed first on main
+     (`tools/installer/tests/evidence/5493/`). The error report and the save-mods popup are ticket 5494.
 
 ### 4.4 The Visual C++ runtime (D28: detected and linked)
 
@@ -466,7 +504,7 @@ own writing of the file is unchanged. Details and tests: `research/07-architectu
 
 | Call | When | What it does | Exit |
 |---|---|---|---|
-| `vp64helper on` | at install, and as the popup's "Try again next start" | refuses unless vpproxy.ini exists and can be written; `ServerRenderer = 1` into VP64Options.ini (the last `ServerRenderer` line replaced, else the proxy's commented default line `; ServerRenderer = 0`, else the line inserted under `[Renderer]`, else `[Renderer]` and the line appended; no file: a new small one), the file as it was recorded first in `vp64-options-side.ini`; stores the player's values of the A'' keys in `vp64-config-side.ini` beside config.ini, then writes ours; then `mode=on` and removes `failed=`. config.ini refused: VP64Options.ini put back; mode= not writable: both put back. A read-only, UTF-16, NUL-holding or over-64-KB VP64Options.ini refuses `on` with nothing changed (0030) | 0 ok; 1 refused, nothing changed |
+| `vp64helper on` | at install, and as the popup's "Try again next start" | refuses unless vpproxy.ini exists and can be written; `ServerRenderer = 1` into VP64Options.ini (the last `ServerRenderer` line replaced, else the proxy's commented default line `; ServerRenderer = 0`, else the line inserted under `[Renderer]`, else `[Renderer]` and the line appended; no file: a new small one), the file as it was recorded first in `vp64-options-side.ini`; stores the player's values of the A'' keys in `vp64-config-side.ini` beside config.ini, then writes ours; then `mode=on` and removes `failed=`. config.ini refused: VP64Options.ini put back; mode= not writable: both put back. A read-only, UTF-16, NUL-holding or over-64-KB VP64Options.ini refuses `on` with nothing changed (0030). The reason is one line on stdout only (`on: FAILED: ...`), no log file; since 5564 the installer captures it (section 32) | 0 ok; 1 refused, nothing changed |
 | `vp64helper off` | the off switch, and at uninstall before the files go | puts the player's values back (only keys that still hold ours; a key the player changed is left alone); then VP64Options.ini: unchanged since `on`, its recorded bytes come back byte for byte (removed when `on` created it); edited after `on`, only the `ServerRenderer` line goes back (the other edits kept, said in the line); `ServerRenderer` changed by the player after `on`, left and named `kept:ServerRenderer` (0030); then `mode=off`. If config.ini cannot be restored, VP64Options.ini and vpproxy.ini are left as they are. If VP64Options.ini cannot be restored, `mode=off` is still written and the line says `FAILED` (ServerRenderer means nothing to a mode=off start). Without a usable side file (`on` never ran, the file lost or damaged) the file concerned is left as it is and the line says so (`no side file ...` / `side file ... unusable ...: ... left as it is`); a damaged side file is moved to `<side file>.unusable` (issue 0378, 2026-11-15; until then the stock values were written, 11.3) | 0 ok; 1 failed |
 | `vp64helper status` | diagnosis | prints config.ini's state, the keys that differ, VP64Options.ini's state and value (`status: VP64Options.ini on (<path>): ServerRenderer = 1`), `status: switch partial` when the two files disagree, `mode` and `failed` | 0 off, 3 on (both files), 4 partial, 5 no config.ini |
 | `vp64helper failed` | started by the proxy on a failure in a D33 session | after the EXE's end, off's config.ini part, then VP64Options.ini as `off` (0030; a failure there is logged in helper.log and `failed=1` is still written), then `failed=1` and the popup | as before |
@@ -1020,7 +1058,9 @@ install mode (the registry check names `HKLM64` itself), `Compression=lzma`, `So
   EXE names, and `server.exe` only when its path has a `\VP64\` folder. In test mode only processes whose path lies
   under `/P64PROCROOT` count: the workstation runs other teams' games.
 - **Test mode** `/P64TEST=1` refuses to start (exit 1) without `/DIR`, `/GAMEDIR` and `/P64PROCROOT`, so a test never
-  falls back on the real Documents folder; it allows `/P64RUNTIME=ok|missing|old` (the registry is then not read) and
+  falls back on the real Documents folder; it allows `/P64STARTMENU=<folder>` (ticket 5456, 2026-12-10: the folder of
+  the Start-menu entry "make a bug report"; without it no entry is made or removed, so a test never touches the real
+  Start menu; the entry itself: `tools/installer/README.md`), `/P64RUNTIME=ok|missing|old` (the registry is then not read) and
   the stub's `/P64STUBFAIL`. A silent run that finds the runtime missing or old refuses (exit 7): no one answers the
   Continue/Stop box.
 - **Not verified:** the interactive pages (no window was shown on the workstation: every run was silent on a hidden
@@ -1692,7 +1732,8 @@ mode=off kept from the earlier install", exit 0, `mode=off` in the new file. The
 **The whole My Games tree after everything (install, boot, journeys, two updates, removal) equals the tree before the
 first install**, except the game's own run outputs (`cache`, `Logs`, the autosave folder `ModdedSaves\single\auto`):
 `evidence/2600/mods-c5h-d/tree-start-vs-end-outside-run-outputs.txt` ("IDENTICAL"). An update from an older release
-(other bytes) is covered only by 2603's hermetic tests (13.6). c5h-d: DLL back to the pin's instance-aware build
+(other bytes) is covered by 2603's hermetic tests (13.6) and, live, by 0.1b8h1 over 0.1b8 with a player's edit kept
+(2026-12-11, ticket 5475 H1, release-builds.md 24). c5h-d: DLL back to the pin's instance-aware build
 (`set-dll`), `provision.py verify c5h-d --full` ok, no error, no warning; claim released 01:08.
 
 ### 14.9 The modpack form on c5h-mpk: the patch crashes the game at start (finding) [L, 2026-11-17 01:09-01:25 EST]
@@ -2657,7 +2698,9 @@ it writes one)", exit 1, and the install rolls back (exit 20). patch64.iss's own
 search) accepts the same file. Not a player case (the EXE writes CRLF), but any test that ships the real helper must
 write `config.ini` as bytes (`test_vp55.py game_case`). The installer's message "its line is in <My Games>\Logs\VP64"
 is wrong for `on`: the helper writes its line only to stdout, which the installer's hidden `Exec` drops; it was
-reproduced by running the helper by hand on a copy of the fixture's file.
+reproduced by running the helper by hand on a copy of the fixture's file. **Fixed by ticket 5564 (2026-12-13, section
+32):** the installer now captures the helper's line and puts it into the error; a CR CR LF config.ini is refused before
+any change. (A player met the bare message: fork #88, section 32; whether through CR CR LF is not known.)
 
 ### 17.5 Not verified
 
@@ -3287,6 +3330,9 @@ Python readers; 2026-12-08 15:2x-15:5x EST]
   2026-12-09, section 27: lifted; 5.5.1 takes the re-submission #13827, which ADDS LoadMenu.lua**). #13759 (still open)
   was refused by the generator for 5.5.1 (exit 4: its commits were made on files 5.5.1 does not have, so 5131's
   three-way rule cannot place them), so `DROPPED[13759]['Release-5.5.1']` makes it a `left` row too (MC told, #36800s).
+  (*Corrected 2026-12-14, ticket 5575, section 33: the DROPPED entry is lifted; 5.5.1 takes #13759 at its head
+  `f30d8c82e` (apply_chain's one-line case places its MapmakerUtilities.lua commits on 5.5.1's file). Was, 2026-12-13:
+  "#13759 stays dropped on 5.5.1, but both of its files carry #13863's rows"; before that "a `left` row too".*)
   Upstream state on 2026-12-08 15:4x EST: in 5.5.1 by ancestry #13463 #13467 #13539
   #13750 #13723 #13706 #13672 #13735; by squash merge the six above; not in 5.5.1 #13759 (open) and #13809 (reverted).
 - **The table is regenerated** (2026-12-08 16:0x EST) from impl-5381a's clone `C:/c5-64bit-work/5381/fork`, which has
@@ -3492,3 +3538,763 @@ staged in `payload/vpfix/VPUI/FrontEnd/`, `P64VpFixAddsFile 1`, the crash words 
 
 - K52 live on VP 5.5.1 with the built installer (the greyed Load Game in the plain main menu); 19.6's list applies.
 - That `7151a94eb` stays #13827's head: the build refuses if the pull request moves (`open_pr_refused`).
+
+## 28. Highlight Building Bonuses on by default in VP64, and the City Screen hover crash (ticket 5473, D411, 2026-12-11)
+
+The owner (D411): for VP64 only, the EUI interface option Highlight Building Bonuses defaults to on and its tooltip
+loses the red crash warning; a crash on the hover is root-caused and fixed. Marks: `[C]` source read, `[L]` live,
+`[I]` inferred. Readers: `server/evidence/5473/read_551_lines.sh` (the three files at a tag and the DLL function at the
+x64 pin, GitHub API, read only), `server/evidence/5473/fetch_pin_files.sh`.
+
+### 28.1 Where the default and the text live (Release-5.5.1) [C, read 2026-12-11 00:0x EST]
+
+| What | File as Vox Populi's installer lays it | Line at Release-5.5.1 |
+|---|---|---|
+| The value the hover uses | mod folder `(3a) VP - EUI Compatibility Files\LUA\CityView.lua` | 118 `local g_isHighlightBuildingBonuses = g_options.GetValue( "HighlightBuildingBonuses" ) == 1` (read once when the City View loads: "Requires reload" is still true) |
+| The checkbox shown and saved | game folder `Assets\DLC\UI_bc1\Options\OptionsMenu.lua` (EUI; VP's installer, both EUI components) | 671 `SetCheck( EUI_options.GetValue( "HighlightBuildingBonuses" ) == 1 )`; 119 `OnOK` saves `SetValue( "HighlightBuildingBonuses", <checkbox>:IsChecked() )` with every other EUI box |
+| The tooltip | `My Games\Sid Meier's Civilization 5\Text\VPUI_tips_en_us.xml` (VP's installer, `{app}\Text`; the modpack form the same, 14.1a) | 24 `TXT_KEY_EUI_HIGHLIGHT_BUILDING_BONUSES_BODY`: "Highlight plots that would be buffed by a building when hovering over it in the city view production menu.[NEWLINE][COLOR_NEGATIVE_TEXT](Requires reload to take effect. May cause crashes for some players when hovering over buildings in the City Screen.)[ENDCOLOR]" |
+
+The value is stored in the EUI user data (`Modding.OpenUserData( "Enhanced User Interface Options", 1 )`, the player's
+`ModUserData`); an unset key reads as nil, so `== 1` makes "never saved" mean off. EUI's own default-on boxes use
+`~= 0` (`AutoClose`, `CityAdvisor`, `CityRibbon` at OptionsMenu.lua 642-647) [C]. Only English defines the two keys
+(the other languages show nothing of their own) [C, grep of the fork clone]. The option came with upstream #10941
+(2024-05-29, the owner's own pull request) as a reaction to the hover crash reports #10534, #10938, #10900, #10848
+[C, GitHub]. Consequence for "a player who set the option keeps it" [C]: `OnOK` saves every EUI box, so any player who
+ever pressed OK in the options has 0 stored (off) and keeps off after a `~= 0` change; only profiles that never saved
+the options get the new default.
+
+### 28.2 Root cause of the hover crash [C source; L stock and 0.1b8, 2026-12-11, ticket 5475's arms]
+
+`City:GetPlotsBoostedByBuilding(building)` (DLL, `CvLuaCity::lGetPlotsBoostedByBuilding`, the same at Release-5.5.1,
+upstream master and the VP64 x64 pin 623567bc1 line 1722) returns every boosted plot of the city's workable area as a
+separate return value: one `lua_push` per plot, no `lua_checkstack`. Lua 5.1 guarantees a C function only
+`LUA_MINSTACK` = 20 free slots (`ldo.c` `luaD_precall`: `luaD_checkstack(L, LUA_MINSTACK)`); the array holds
+`stacksize = newsize + 1 + EXTRA_STACK(5)` slots (`luaD_reallocstack`), and without `LUA_USE_APICHECK` (neither the
+game's `lua51_Win32.dll` [I] nor our `lua51_x64.dll` [C, `build_stubs.py` `lua_args`]) a push past the array writes
+into the heap block after it. The workable area is up to `RING_PLOTS[MAX_CITY_RADIUS = 5]` = 91 plots (`CvCity.cpp`
+`GetPlotsBoostedByBuilding`, `CvDefines.h`); a building that boosts sea plots, a common feature or terrain (Lighthouse,
+Harbor, Smokehouse, Herbalist ...) in a large city easily passes 20. Whether that corrupts depends on how large the
+state's stack already is (it only grows, and the GC halves it when a quarter is used): hence "some players", "late
+game", "loading the save or IGE makes it go away", and the minidump buckets `HEAP_CORRUPTION ... CivilizationV_DX11.exe`
+and the Lua log's "Memory Allocation Error" in #10848. The stock DLL's own list function caps itself at 20
+(`lGetBuyablePlotList`: `aiPlotList.resize(20, -1)`), the same limit. The other function the hover reaches,
+`Events.SerialEventHexHighlight` with style `BoostedResourcePlot`, is ruled out as the usual cause: the style is in
+VPUI `Highlights.xml` of 5.4.8 and 5.5.x, so bug 0127's missing-style path (`fork26-worker-planner-crash.md`) does not
+apply to an install made by VP's installer [C].
+
+**With the 64-bit patch** [C code read; L live 2026-12-11, ticket 5475]: the EXE's UI Lua never runs the DLL function;
+it calls the proxy's stub, which pushes the server's results with `lua_checkstack(L, n + 8)` (`proxy_lua.cpp`
+`PushReplyBytes`): the EXE side is safe. The server runs the DLL function on its own state after `lua_checkstack(L, 64)`
+(`srv_remote_lua.cpp` `kRt_LuaCall`). In Lua 5.1.4 that call grows a 45-slot stack (`BASIC_STACK_SIZE` 40 +
+`EXTRA_STACK` 5) by `luaD_growstack(L, 64)` to `stacksize + 64` = 109, an array of 115 slots, not to top + 64. So 90
+results pushed from a low top stay inside the array. The server writes past the array only after a stack history that
+leaves the array smaller than the call's top + 3 + n [I, not seen]. Live (5475, c5h-551-a, VP55-HUGE_0350-B copy, Asyut
+at work distance 5): 0.1b8 showed no crash and no sign in 43 mouse hovers of 72-90 results and a turn. Stock VP 5.5.1
+(no patch) logged 'Memory Allocation Error: not enough memory' at the first 90-result hover and hung after the City
+Screen closed (`server/evidence/5475/live/README.md`). So the crash of D411's warning is the stock 32-bit game's; on VP64
+5475's `luaL_checkstack` is a safeguard, and the warning removal stands on this finding (MC #40281: D411 came from
+EUI's own warning text, no hover crash was ever reported on VP64). *Corrected 2026-12-11 (5475 live check): replaces
+'so the function has about 61 + 6 slots before the array ends: the overflow needs about 63 boosted plots or more [I] ...
+So the patch makes the crash much rarer but does not remove it, and it would then corrupt the server's heap.'*
+
+### 28.3 Fix and shipping route (PLAN accepted by the MC, #39881: item 1 is ticket 5475, item 2 ticket 5476)
+
+*Updated 2026-12-11: the owner's answer to item 3 (MC #39887): "Yes, once at install": VP64's installer switches
+HighlightBuildingBonuses on once per install for players with a stored 0; a later off is kept (5476's acceptance).
+5475 wrote item 1 on both x64 pins' fork branches (`known-crash-causes.md` K73). Items 2 and 3 are done by ticket 5476
+(28.5); item 3 by the fixed Lua with a mark key, once per profile, not by the installer (MC #40352).*
+
+1. **DLL (the root cause), VP64 fork x64 branch:** in `lGetPlotsBoostedByBuilding`, before the pushes,
+   `luaL_checkstack(L, (int)aiPlotList.size() + LUA_MINSTACK, "GetPlotsBoostedByBuilding")` (grows the stack; at most
+   91 + 20 slots, far below `LUAI_MAXCSTACK`); results unchanged. The same pattern in `CvLuaUnit::lGetSquadMovementPreview`
+   (one push per path plot) gets the same line. A failing-first test: the server's Lua host with a stand-in C function
+   of the same shape under ASan, or a debug build with `LUA_USE_APICHECK`.
+2. **The default and the text, VP64 only, as fixes of the patch's own (`vp_own_fixes.py`, the route of 0917) for
+   Release-5.5.1:** CityView.lua line 118 `== 1` -> `~= 0` (mod folder: the table's normal case); OptionsMenu.lua line
+   671 `== 1` -> `~= 0` (a game-folder file: needs the MC's narrow exception widened by one file, as #28561 did for
+   `PopulateUniques.lua`); the tooltip's red part becomes "(Requires reload to take effect.)" in
+   `My Games\...\Text\VPUI_tips_en_us.xml` (a My Games file: a new kind for the table, or the MC's ruling). Removal
+   restores all three by hash, so stock VP returns to its own default.
+3. **Open question for the owner (via the MC):** existing players with 0 saved keep off under step 2. A one-time VP64
+   switch-on (set 1 once when a VP64 marker key is unset) would reach them but overrides a deliberate off.
+
+### 28.4 Not verified (2026-12-11 00:1x EST; updated 05:0x EST)
+
+- The crash live: done by 5475's arms, which stand as 5473's repro (MC #40281); see 28.2. *Was: "waits for the desk
+  lift and an MC slot".*
+- The 63-plot estimate: corrected in 28.2 (2026-12-11). The patched game draws the `BoostedResourcePlot` outlines
+  (5475's B8 pictures) [L].
+- A server-side overflow after a stack history that leaves the array smaller than top + 3 + n [I, not seen].
+- The fixed DLL live: done 2026-12-11 by 5475's H1 arm on the 0.1b8h1 VP 5.5.1 candidate (fork 0364c5b38): 45 hovers
+  with 72-90 results, no crash, the returned plots equal the predicted ones, the ring-5 outline drawn [L]
+  (`server/evidence/5475/live/README.md`, H1).
+
+### 28.5 The shipped form: three own fixes for Release-5.5.1 (ticket 5476, D411, 2026-12-11)
+
+Marks as above. Code: `tools/installer/vp_own_fixes.py` (`highlight-bonuses-cityview`, `-options`, `-text`),
+`vp_lua_fixes.py` (`own_split`, `own_row`), `install.iss` (`P64PlaceVpFixes`), the table `vp_lua_fixes.tsv`; evidence
+scripts `tools/installer/evidence/5476/`.
+
+**The three files at Release-5.5.1** [C, `show_files.py`, clone `C:/c5-64bit-work/5381/fork`]: equal to Release-5.5's.
+Installed form CRLF for all three (VP's `.gitattributes`: `*.lua eol=crlf`, `*.xml eol=crlf`); equal by SHA-256 on
+c5h-551-a, c5h-551-b and (OptionsMenu.lua, the text file) c5h-551-mpk [L, `cmp_installed.py`, 2026-12-11]:
+
+| Row (mod folder, path) | Where the installer lays it | VP's SHA-256 (installed) | Fixed SHA-256 | Size fixed |
+|---|---|---|---|---|
+| `(3a) VP - EUI Compatibility Files`, `LUA/CityView.lua` (modpack UI copy `CityView.lua`) | MODS or the pack, both copies or neither | `87d8108d...5624` | `05faef12...823f` | 117,344 |
+| `UI_bc1`, `Options/OptionsMenu.lua` | `<game folder>\Assets\DLC` | `e4a78f72...f7d3` | `0ec4a501...b9f8` | 71,604 |
+| `VPUI Text`, `VPUI_tips_en_us.xml` | `<My Games>\Text` (VP's installer puts `VPUI Text` there in both forms) | `28a3061c...bbae` | `3cb20b83...6f8d` | 9,090 |
+
+**Release-5.4.8 gets none** [C]: its CityView.lua is another file (`bcf16c1a...` LF) and already carries upstream
+#13539's row; a box shown on while the City View reads the option as off would disagree. D410: 5.4.8 takes crash fixes
+only (MC #40352). OptionsMenu.lua and the text file are the same bytes in 5.4.8, 5.5 and 5.5.1.
+
+**The edits** (each old text exactly once, `apply()` refuses otherwise):
+- CityView.lua line 118: `== 1` becomes `~= 0`, and before it the once-code below on `g_options`.
+- OptionsMenu.lua: the once-code right after line 12 (`local EUI_options = Modding.OpenUserData(...)`, file level: it
+  runs when the context loads, in the front end at game start and in game), and line 671 `== 1` becomes `~= 0`.
+- The text: the red part of `TXT_KEY_EUI_HIGHLIGHT_BUILDING_BONUSES_BODY` becomes `(Requires reload to take effect.)`
+  (still true: CityView reads the option once when the City View loads).
+
+**The one-time switch-on (the owner's "once at install", MC #40352)** [C code; L the Lua tests]: Inno Pascal cannot
+write EUI's store (an SQLite database, `ModUserData/Enhanced User Interface Options-1.db`, table
+`SimpleValues(Name TEXT Primary Key, Value VARIANT)`; EUI's OK stores each box as int 0/1, seen on c5h-a), and the
+helper has no SQLite, so the fixed Lua does it, as 28.3 item 3 put it to the owner:
+
+```
+if <store>.GetValue( "VP64HighlightBuildingBonusesOnce" ) ~= 1 then
+	if <store>.GetValue( "HighlightBuildingBonuses" ) == 0 then <store>.SetValue( "HighlightBuildingBonuses", 1 ) end
+	<store>.SetValue( "VP64HighlightBuildingBonusesOnce", 1 )
+end
+```
+
+Behaviour: whichever of the two files loads first on a profile without the mark switches a stored 0 to 1 and sets the
+mark; an unset option stays unset (read as on by `~= 0`); a stored 1 stays. Once the mark is set nothing is switched
+again: a later off by the player is kept at every load, after an update, and after a removal and a reinstall (the
+store is the player's; removal puts back VP's three files by hash and leaves both keys). The one difference from the
+ticket's wording "once per install" (the MC tells the owner): a removal and a later reinstall does not switch it on
+again. Stock VP (after the removal) reads `== 1`, so a profile the patch switched on stays on there too; one that
+never stored the key returns to stock's off.
+
+**The installer side** [C; L the hermetic suites, 28.6]: `GAME_FILES` gains `UI_bc1/Options/OptionsMenu.lua` (the MC
+widened #28561 by this one file in the ticket); a new kind of row, `MYGAMES_FILES` = `VPUI Text/VPUI_tips_en_us.xml`
+with mod folder `VPUI Text`, laid at `<My Games>\Text\<name>` only on VP's hash, backed up under its SHA-256, a
+`vpfix` record line with an `MG\` path, put back by hash on removal; any other `VPUI Text` row is left with one line
+("a file of the My Games folder that the installer does not change"); a file with another hash is left with one line
+naming its SHA-256 (the rule of every row). The checks-page warning about VPUI now names both game-folder files; the
+notice and the page say "files" (not "Lua files") once a text file is among them, and the notice no longer says the
+changes leave what the game shows as it was (`changes_game` on the three fixes).
+
+### 28.6 Tests and the live check (ticket 5476, 2026-12-11)
+
+- **Lua and release tests** [L, 05:3x and 06:1x EST, workstation, clone `C:/c5-64bit-work/5381/fork`]:
+  `tools/installer/tests/test_vp_own_fixes_highlight.py` 13/13 (the once-code under Lua 5.1 with a stand-in store shared
+  by both files: fresh profile, stored 0, stored 1, a later 0 across loads and a reinstall, a marked 0, both load
+  orders; two mutations caught; the fixed files equal the table, only the edits differ, both Lua files compile, the
+  XML parses with the body `...[COLOR_NEGATIVE_TEXT](Requires reload to take effect.)[ENDCOLOR]`).
+- **Installer suites** [L, 06:14-06:22 EST, beside LTO 5480 on the MC's START BESIDE LTO #40389, below normal,
+  `evidence/5476/suites_5476.sh`]: table check up to date (43 files); own-fix Lua tests highlight 13/13, techpanel
+  8/8, unitpanel 7/7, actions 7/7, eui 6/6; `test_vpfix_build` 32/32 (the table's 5.5.1 own rows with their hashes),
+  `test_vp551` 9/9 (a built 5.5.1 test installer carries the seven rows, the page says "up to 7 files", the notice
+  "the fixed files named below" and names `VPUI Text\VPUI_tips_en_us.xml`), `test_vp55` 11/11, `test_vpfix` 77/77
+  (16 new, `VpHighlightBonuses` mods and modpack: all three laid and put back by hash, the record's `MG\Text\` path,
+  another hash left with one line each, a missing text file not created, another `VPUI Text` row never written, a
+  changed file left at removal, update keeps them, the box off gives them back, a fault at every step rolls back),
+  `test_vpui` 13/13.
+- **Live** [L, 06:25-06:32 EST, c5h-551-a (C:, mods551, EXE 26577625, Goldberg), MC GO #40358, beside LTO 5480, GAPs
+  5098 and 5470 and impl-5482's SLOT on c5h-551-mpk2]: 0.1b8 for VP 5.5.1 (`0c155d8b...`) installed by its installer
+  over VP 5.5.1's release DLL, then the three fixed files laid by `evidence/5476/live5476.sh lay` from
+  `stage5476.py`'s output (each only on VP's hash, hashes = the table's; the installer's own placing of the three rows
+  is proven by the hermetic suites, not live). The copy's EUI db had neither key (a fresh profile for this option).
+  A copy of `VP55-HUGE_0350-B` (turn 350, Egypt) loaded hidden with a watcher; mouse only: the menu button, OPTIONS,
+  INTERFACE OPTIONS: **Highlight Building Bonuses ticked**; the mouse on it: **the tooltip ends "(Requires reload to
+  take effect.)", no crash warning** (Visual Checks `HB-tip`, 06:30); Cancel, RETURN TO GAME, Alexandria's banner, the
+  mouse on Agribusiness in the production list: **its boosted plots outlined** (`HB-hover`, 06:31;
+  `proxy-lua-calls.tsv`: `City.GetPlotsBoostedByBuilding` 1 call, 48 bytes out). Read-only Lua: the text key as above;
+  EUI's store `VP64HighlightBuildingBonusesOnce` = 1, `HighlightBuildingBonuses` = nil (unset, read as on). After the
+  harness stop the db read the same (the mark written, the option left unset). No box, the server alive throughout,
+  Lua.log 0 runtime errors, vpproxy.log 0 LOUD, server.log 3 LOUD (the render tap's still-camera lines, as in 5415's
+  runs). Restored by hash: the three files, 0.1b8 removed (exit 0), CP DLL `5b131612` (-ia), EUI db `880d6026`,
+  autosaves by snapshot; backup verify 0, the DLC tree identical, `provision.py verify --full` ok.
+- **Live with the real installer, the stored 0 included** [L, 2026-12-11 13:48-14:05 EST, ticket 5475 H1 (impl-5475h1),
+  c5h-551-a, mods form]: the 0.1b8h1 VP 5.5.1 installer (`79552f28...`) run silently over 0.1b8 placed the three files
+  at the fixed hashes (`placed ... CityView.lua (05faef12...)`, `OptionsMenu.lua (0ec4a501...)`,
+  `Text\VPUI_tips_en_us.xml (3cb20b83...)`). The copy's EUI db was given `HighlightBuildingBonuses = 0` (no mark) before
+  the launch: in game it read 1 and the mark 1 (the once-code switched the stored 0 on), Interface Options showed the
+  box ticked and the tooltip without the warning (mouse only), and Asyut's 90-plot Wind Power Plant hover drew its
+  outline. The removal put VP's three files back (`87d8108d`, `e4a78f72`, `28a3061c`). Evidence
+  `server/evidence/5475/live/README.md` (H1).
+- **Not verified:** the modpack form live (hermetic only). *Was (2026-12-11 06:3x): "the stored-0 switch-on live (by
+  the Lua tests only); ... a build of a real installer carrying the three rows placed them on a live copy": both done
+  by 5475 H1 above.*
+
+## 29. The option descriptions say what changes for the player (ticket 5487, fork #80, 2026-12-11)
+
+A player asked (fork #80, 2026-12-11) that the installer's option descriptions say how an option affects play, not only
+what it draws (their examples: the attack arc, the planned-move markers, the minimap). Texts only: no default, range,
+key, category, needsKey or title changed.
+
+**Where the texts are [C].** The description the options page shows under an option's title is `Def::help` of its row
+in `options/src/vp64_options.cpp` (`kDefs`; the text option `[Shell] WindowTitlePrefix` in `kTextDefs`), verbatim:
+`server.exe --write-options-schema` carries it to `build_installer.py` (16.1-16.4). The same text is each key's comment
+block in `VP64Options.ini` (`DefaultFileText`). One table feeds both installers: the 5.5.1 and the 5.4.8 builds make the
+page from their staged `server.exe`, and the two releases' option sets are equal (`tools/release/releases/Release-5.5.1.json`
+and `Release-5.4.8.json`, `options`, read 2026-12-11). `docs/OPTIONS.md` is the longer player document; it was not
+changed (its test needs only each key's default line).
+
+**The form.** Every old line stays word for word. New lines go before the value lines (two bugfixes, whose help ends
+in a line after the values, get them after the values): what the player sees on and off, any speed or stability
+effect, and a line `Recommended: <value> (the default | the installer's setting): <why>`. The rule for that line
+(MC #40465, 2026-12-11): it names the shipped value (the release's option set where it sets the key, else the table's
+default), or is left out where nobody has chosen a default; it never recommends against the default. Visual additions
+whose default is still the maintainer's open choice (E4, D170) get "Only the picture changes; the game's rules and
+saves do not." and no recommendation. No new line says "needs <Key> = 1": `options_schema.py` reads that phrase to
+place an option in the page's tree.
+
+**Checks [L, 2026-12-11].** A scratch reader of the table (`C:/c5-64bit-work/5487/helps.py`, `schema_check.py`, not
+committed) ran `options_schema.py`'s value-line and needs rules over the old and the new texts: every radio caption and
+every option's parent on the page unchanged (57 options). Every help line is at most 96 characters with its `; `, ASCII.
+The default file grows from 28,006 to 34,448 bytes (still under the 64 KB `kMaxFileBytes` the proxy and the helper
+read); `test_options.cpp` bounded it at 30,000 and kept it in 32,768-byte buffers, so its bound is now 60,000 (and
+`kMaxFileBytes`) and its buffers 65,536. One new line first named `[Extras]` in ServerUnits' help, which broke
+`TestExtras`' check that `[Extras]` appears once in the file; reworded. Tests: `ipc/build.py --arch both --target
+test_options` and both `test_options.exe` with `docs/OPTIONS.md` (1670 passed, 0 failed, each tree);
+`test_options_schema.py` 41 OK; `tools/harness/tests/test_installer.py` 71 OK (222 s; it builds the page from the
+stand-in server.exe, so from these texts); `pytest tools/installer/tests` without the five `lupa` Lua-fix files (they
+do not collect under `python -I`; runbook): 322 passed, 1 failed in 12 min. The one failure,
+`test_arm64.py::test_arm64_page_text`, is not this ticket's: it reads `AppSupportURL` from `patch64.iss` as written and
+gets the define `{#P64Issues}` instead of the address (section 24's change); 5487 changes no installer file. All
+through `quietlock.py run`, 2026-12-11 07:3x-07:53 EST. Fixed 2026-12-11 by ticket 5489 `[L]`: the test was wrong,
+the installer right (the built page shows `https://github.com/VoxPopuliTeam/VP64/issues/new`); `test_arm64.py` now
+expands the script's string `#define`s before it compares, and a static check fails on any unexpanded `{#`.
+
+**Not verified:** the page on a screen with the longer texts (the description box scrolls since 16.13); a real
+installer built from these texts.
+
+**The added lines, and the file behind each** (sections and numbers as cited; `docs/OPTIONS.md` where its entry was
+the source of a player-facing fact already shipped):
+
+| Option | Added lines (every old line kept word for word) | Backed by (research/ unless named) |
+|---|---|---|
+| `[Renderer] BakedTileCameraRadius` | Recommended: -1 (the default): no gray tiles. Lower it only if video memory runs short. | 07 options-file.md 10.1 (about 413 MB on huge, D88) |
+| `[Renderer] ServerRenderer` | Not a choice on this page: the installer switches it on with the patch, and the patch's other drawing options work only while it is on. | 06 installer-notes.md 16.2 (locked, set by `vp64helper on`); 07 options-file.md 10.1 (ServerRenderer row) |
+| `[Renderer] WhiteFogMask` | Recommended: on (the default); off only to compare pictures. | 07 options-file.md 10.1 (D136); 02 disable-systems-and-masks.md (FluidFOW off: deep red) |
+| `[Renderer] ServerUnits` | Off also turns off the extras for units (garrisons, moored ships, aircraft). Recommended: on (the default); off only if units look, move or fight wrong (please report). | 06 release-builds.md 9.3 (D195, D352); 05 extras-units.md (unit extras read ServerUnits) |
+| `[Renderer] ServerArc` | You see the same kind of arc either way, with no known gain in speed or memory. The server's arc is a test of the patch's renderer: it has not been checked against the game's picture for a release, and nothing takes over if it fails. Recommended: off (the default and the installer's setting). | 06 release-builds.md 1 (MC #6561: diagnostic pictures, no D118 failure route) and 9.3; 05 arrows-and-path-line.md 13.6 |
+| `[Renderer] ServerPath` | You see the same markers either way, with no known gain in speed or memory. The server's markers are a test of the patch's renderer: they have not been checked against the game's picture for a release, and nothing takes over if they fail. Recommended: off (the default and the installer's setting). | 06 release-builds.md 1 and 9.3; 05 path-models.md 7.6-7.9 |
+| `[Renderer] ServerFarmFields` | It removes a crash: the game's own farm-field layout can crash huge loads and large late games. The cost: the fields' pattern is the patch's, not the game's, and each farm's building stands at the centre of its tile. Recommended: on (the installer's setting), for the crash fix. | 06 known-crash-causes.md K1 (fix and its cost); 06 release-builds.md 9.3 (D230, D231) |
+| `[Performance] AiUpdateTickMs` | Your own turn and the game's results do not change; only the AI turns get shorter. Recommended: 0 (the default and the installer's setting), for the shortest AI turns. | 06 release-builds.md 9.3 (D191); 08 turn-time-study.md |
+| `[Performance] AiSkipVisualDrain` | Acts only while the game's Quick Combat and Quick Movement are both on; otherwise the game waits after each AI player as usual. The game's results do not change. Recommended: 1 (the installer's setting), with AiDrainUnordered = 1: shorter AI turns. | 06 release-builds.md 9.3 (D197, D246: only with both quick modes on); 02 quick-combat-movement-seat.md |
+| `[Performance] AiDrainUnordered` | The game's results do not change. Recommended: on (the installer's setting), with AiSkipVisualDrain = 1. | 06 release-builds.md 9.3 (D197, D246) |
+| `[Performance] GameEventsOneCrossing` | The installer leaves it off. | 06 release-builds.md 9.3 (MC #8392 Q4: stays 0) |
+| `[Renderer] ServerCities` | You see the same cities either way; a mod's model the server lacks is drawn by the game. Recommended: on (the installer's setting): the patch is tested and released with it on. | 06 release-builds.md 9.3 (release set 1); 07 options-file.md 10.1 |
+| `[Renderer] ServerLandmarks` | You see the same models either way; a mod's model the server lacks is drawn by the game. Recommended: on (the installer's setting): the patch is tested and released with it on. | 06 release-builds.md 9.3 (release set 1); 07 options-file.md 10.1 |
+| `[Extras] FixUnknownWonderBase` | Vox Populi adds no such wonder: without a mod that does, this changes nothing. Only the picture changes; the game's rules and saves do not. Recommended: on (the default). | docs/OPTIONS.md entry (Vox Populi adds no such wonder); D169 (a bugfix on by default) |
+| `[Performance] HiddenEmbarks` | The game's results do not change. Multiplayer has not been tested with it. Recommended: on (the installer's setting): about 2 to 3 s shorter AI turns mid-game. | 08 hidden-embarks.md (2-3 s per turn); 07 architect-2026-11-24-bugfix-list.md 6.4; 06 release-builds.md 9.3 (D193) |
+| `[Extras] EnableBugfixes` | Only the picture changes; the game's rules and saves do not. Recommended: on (the default). | 07 options-file.md 10.1 (D169) |
+| `[Extras] EnableVisualAdditions` | Only the picture changes; the game's rules and saves do not. Some shorten animations (fights, walks), so turns that show them wait less. | 07 options-file.md 10.1 (D169, D170); 05 quick-combat-extra.md, 05 extras-units.md (shorter fights and walks) |
+| `[Extras] RoadLayout` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] RoadClearance` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] VisibleAreaOutline` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] FixUnitPlacement` | Only the picture changes; the game's rules and saves do not. Recommended: on (the installer's setting). | 06 release-builds.md 9.3 (release set 1, ticket 5381 take); 05 extras-units.md |
+| `[Extras] GarrisonVisible` | (test value, not on the page (D243)) | - |
+| `[Extras] ShipsMoored` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] FixAirBases` | Only the picture changes; the game's rules and saves do not. Recommended: on (the default). | 07 options-file.md 10.1 (D235 (2)) |
+| `[Extras] AirInterceptPatrol` | Only the picture changes; the game's rules and saves do not. The installer sets 4, shown only while visual additions are on. | 06 release-builds.md 9.3 and Release-5.5.1/5.4.8 descriptors (set 4); 07 options-file.md 10.1 |
+| `[Renderer] ServerCombat` | Recommended: on (the default): the patch is tested and released with it on. | 06 release-builds.md 9.3 (D210, MC #8627) |
+| `[Proxy] GuardsWhenOff` | The guards stop two of the game's own crashes: on long loads (the interface's message queue) and in the farm-field layout of large late games. Recommended: on (the default); off only to find out whether a guard causes a problem. | 06 known-crash-causes.md K1, K3; 07 options-file.md 10.1 (D224, D225) |
+| `[Extras] RoadJunction` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] RoadJitter` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] PerimeterGarrisons` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] FixMinimapUnexplored` | Vox Populi hides tiles again only in its debug mode: without a mod or script that does, this changes nothing. Only the picture changes; the game's rules and saves do not. Recommended: on (the default). | 05 minimap-server.md; docs/OPTIONS.md entry (VP hides tiles only in debug mode); D169 |
+| `[Proxy] KeyboardHookThread` | (unchanged: its text already says what changes for the player) | - |
+| `[Proxy] LeaderScenes` | (unchanged: its text already says what changes for the player) | - |
+| `[Performance] RenderFrameJobs` | Helper threads get each picture of the map ready sooner on a processor with spare threads; more than 2 has not been measured to help. 0 uses the least processor time. | 07 options-file.md 10.1 10.2 R9 (0711: 2 workers by default) |
+| `[Extras] FixSmoothWheel` | Recommended: on (the default); a notched mouse wheel works as before. | 02 camera-and-picking.md 11.4; D256 |
+| `[Logs] KeepRuns` | More logs help when you report a problem; fewer save disk space. Play is not affected. | 07 options-file.md 10.1 10.2 R12 (about 33 MB of logs an hour per run folder) |
+| `[Renderer] ModelStore` | Recommended: on (the default): no flashing models. The memory is the 64-bit server's, not the 32-bit game's. | 07 options-file.md 10.1 (D269: server memory only, about 1.5 MB on a late map) |
+| `[Extras] DeferAIDiplomacy` | (unchanged: its text already says what changes for the player) | - |
+| `[Extras] QuickCombatAnimations` | A fight of 2.5 to 5 seconds takes about 1.5 to 2.5, so turns with many fights end sooner. Only the picture changes; the game's rules and saves do not. | 05 quick-combat-extra.md 6, 11 |
+| `[Extras] EnableGameplayChanges` | A game with one of them on plays differently from the same game without it. | 07 deferred-ai-deals-spec.md; docs/OPTIONS.md "Extras" (a game plays differently) |
+| `[Extras] RoadConnectionLook` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] RailConnectionLook` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] FixPillageAtOnce` | Only the picture changes; the game's rules and saves do not. Recommended: on (the default). | D328 (default 1); 05 extras.md |
+| `[Extras] AirRebaseFlight` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Performance] ModelCaptureStaging` | Recommended: on (the default): faster on AMD Radeon cards and on Linux, little change on NVIDIA. Switch it off if you suspect it of a picture fault, and report it. | 08 frame-rate-phase2.md 4.5; D340 |
+| `[Performance] MaxFrameRate` | Measured on a huge map (4-core machine): a limit of 60 used 57 % less processor time, 30 used 79 % less. The game's results do not change. | 08 idle-frame-rate.md 5 (30 and 60 fps: 79 % and 57 % less CPU, AI turn not slower) |
+| `[Extras] AirAnimationMaxSeconds` | A short limit can end an air strike before its bombs land: then its explosion and sound are not shown. Only the picture changes; the game's rules and saves do not. | 05 extras-units.md (4988) |
+| `[Renderer] ServerMinimap` | You see the same minimap either way, with no known gain in speed or memory. The server's minimap is new; the installer leaves it off. | 05 minimap-server.md; options table comment (default 1 is the MC's and the owner's call) |
+| `[Extras] RoadConnectionAnyOwner` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Extras] FixHitlessCityStrike` | The fight's result is the same; such a fight no longer holds the turn for 12 seconds. Recommended: on (the default). | 05 unit-combat-server.md 18.79 (the 12 s hold) |
+| `[Extras] FixFieldsOverRoads` | Only the picture changes; the game's rules and saves do not. Recommended: on (the default). | 05 extras.md X3.20; 05 farm-fields-layout.md 19 |
+| `[Extras] ExperimentBriefMovement` | (unchanged: its text already says what changes for the player) | - |
+| `[Compatibility] ProtonDescriptorHeapOff` | Recommended: 1 (the default): it prevents that crash. | 06 known-crash-causes.md K60; D384 |
+| `[Performance] PlotYieldsOneCrossing` | (unchanged: its text already says what changes for the player) | - |
+| `[Performance] SaveStreamReadAhead` | Recommended: on (the default): faster loads, the same game. | 03 save-load-time.md 5-6; D385 |
+| `[Memory] FreeTerrainReserve` | The map and the game are the same either way. Recommended: on (the installer's setting), for the memory it frees. | 03 upstream-13810-terrain-memory.md 6, 8; 06 release-builds.md 9.3 (release set 1) |
+| `[Extras] AircraftDamageSmoke` | Only the picture changes; the game's rules and saves do not. | 05 extras.md, 05 extras-units.md; docs/OPTIONS.md "Extras" (display only) |
+| `[Shell] WindowTitlePrefix` | Nothing in play changes. | 07 options-file.md 10.1 (G1, 0745): a title text only |
+
+## 30. Upstream #13689 (EUI unit flags of units already gone): written as an own fix, NOT shipped (ticket 5496, 2026-12-11)
+
+Upstream #13689 by JohnsterID (merged 2026-12-11 17:43 UTC as 3d60b6dcc; one commit da5501b62; trusted author, D358)
+changes `(3a) VP - EUI Compatibility Files/LUA/UnitFlagManager.lua` only: `FinishMove`, `UpdateFlagType` and the
+`LocalMachineUnitPositionChanged` handler return when the flag's unit `IsNone()` or `IsDead()`, and `FinishMove` skips
+the old carrier's cargo count when that carrier `IsNone()` (an upgraded carrier's aircraft flags stayed on the old
+tile). The author's own numbers (stock route, upstream master, Vox Populi with EUI): 17 "Object deleted!" errors in 40
+turns down to 0, game state identical to master for 40 turns, LAN in sync. Marks: `[C]` source read, `[L]` run
+(offline), `[I]` inferred. Scripts: `tools/installer/evidence/5496/` (`fetch_files.sh`, `fetch_dll_src.sh`: GitHub API,
+read only; `check_upstream.py`; `isnone_probe.py`; `suites_5496.sh`).
+
+**Overlap** `[C]`: none with the patch's own unit-flags guard (D235 is the UI draw-buffer growth, K4: the interface's
+draw list, not Lua) and none with the installer's rows (no `UnitFlagManager.lua` row for any release in
+`vp_lua_fixes.tsv`). Release-5.5.1's file (`c46af680...`) is not the pull request's base (`5ef229ef...`, upstream
+5ec0e50e5): 5.5.1 has the sleep icons (`UpdateFlagSleep`) that master does not, and none of the four hunks touches them.
+Release-5.5 and 5.4.8 share one file (`af7112b5...`). 5.4.8 does not get it (D410: not a crash fix).
+
+**Why it is not shipped: `Unit.IsNone` at Release-5.5.1 and at the x64 pin** `[C]`. `CvLuaUnit::lIsNone` is
+`GetInstance(L, false) == NULL` at Release-5.5.1 and at the x64 pin 623567bc1, with
+`GetInstance(lua_State* L, int idx = 1, bool raise_error = true)` (`!CvLuaApiInstanceTemplates.h`): `false` is index 0
+and errors stay on. Upstream master changed it to `GetInstance(L, 1, false)` in #13776 (merged 2026-12-08, 0295e0cfc;
+`upstream-13776-scripting-uids.md` section 6 named the bug), and #13689 was written and tested on that master. Lua 5.1
+without `LUA_USE_APICHECK` reads index 0 as the slot at `L->top`, the first slot above the arguments. `[L, offline,
+2026-12-11 13:1x EST]` `isnone_probe.py` with the server's Lua build (`lua51_x64.dll` of ship-b5): a C method standing for
+`lIsNone`, called by the guard in the register layouts of the three call sites, saw at index 0 a table (FinishMove) and nil
+(UpdateFlagType, the position handler), never the unit; only a frame whose register above the arguments had held the
+unit saw a userdata. So on those DLLs the guard raises "Invalid instance!" for a LIVE unit (the flag update stops at the
+guard, every time: worse than today) or answers for whatever lies above the arguments `[I]` for the game's own Lua 5.1
+in stock and for the server's state on VP64, where the slot holds the server's leftovers. No Lua file of Release-5.5.1 or
+Release-5.4.8 contains `IsNone` (`git grep -c IsNone <tag> -- '*.lua'` in the project's upstream clone: no match) `[C]`,
+which fits the bug going unseen.
+
+**What is in the code** `[C; L the tests]`: `vp_own_fixes.py` entry `eui-unitflags-gone` (Release-5.5.1, `'shipped':
+False`): four edits that are #13689's hunks, so `for_release()` leaves it out, no table row is made and no installer
+carries it. `check_upstream.py`: the edits made on upstream's base give upstream's merged file byte for byte
+(`fd7e6ba2...` both), and the 16 changed lines on Release-5.5.1 are upstream's 16 `[L]`. The fixed 5.5.1 file compiles
+under Lua 5.1 (lupa) `[L]`. Test `tools/installer/tests/test_vp_own_fixes_unitflags.py` (no lupa, runs under `python -I`):
+failing first (KeyError: no such fix), then 9/9: each guard before the unit's other calls in its function, the carrier
+check before `GetOwner`, the edits the only change, applying once only (each guard once, every old text gone, a second
+`apply()` refused), not shipped for any release and no table row. Suites `[L, 2026-12-11 13:48-14:10 EST,
+`suites_5496.sh`, plain GAP]`: table check up to date (43 files, unchanged), the five lupa own-fix tests 41/41, and
+`pytest tools/installer/tests` under `-I` without the five lupa files 355 passed (21 min).
+
+**To ship it** (a later ticket): a pin whose `Unit.IsNone` reads its argument (upstream #13776's six-line `IsNone` fix
+taken on the VP64 x64 branch, or a pin that carries #13776), then `'shipped': True`, the table row by
+`vp_lua_fixes.py`, and the test's `TestNotShipped` turned round. On VP64 the guard then also meets the server's own
+handling of a deleted unit (5.5 form: the DLL's invalidated userdata gives "Invalid instance!", proxy-design.md 5288ff);
+whether `IsNone()` answers true there for a deleted unit needs a live probe (a unit killed while its flag is shown).
+*Updated 2026-12-11 (ticket 5498):* the fix is VP64 branch `task-5498-isnone-551` (`5981b3456`, the unit's hunk only;
+`research/03-dll-engine-boundary/upstream-dll-takes.md` section 24). The installer picks own fixes by VP release and
+does not check the packaged DLL's commit, so the flip (`'shipped': True`, the table row, `TestNotShipped` turned round,
+the installer suites) goes into the SAME commit that moves the VP 5.5.1 x64 pin onto a commit holding that fix (MC
+#40824), never before.
+
+**Not verified:** nothing ran in the game (no live check: the fix is not shipped); the index-0 reading in the game's
+own Lua 5.1 (stock) is inferred from Lua 5.1's source and the offline probe on the server's build; whether the
+server's stack leftovers at a real `IsNone` call ever hold a unit.
+
+## 31. Upstream #13840 and #13841 (JohnsterID): the Military Overview's and the Squads list's missing units, the plain load screen's progress text; VP 5.5.1 only (ticket 5535, 2026-12-12)
+
+Both by JohnsterID (trusted, D358), merged upstream on 2026-12-12 as squash commits on master: #13841 `cbf5f4f75`
+(23:59:32Z, parent `e24a17d6a`), then #13840 `d092acf08` (23:59:53Z, parent `cbf5f4f75`). Taken at the merge commits
+(no pull request head is pinned; nothing to follow). Marks: `[C]` source or hash read, `[L]` run. Scripts:
+`tools/installer/evidence/5535/` (`blob_ids.sh`, `fetch_files.sh`: GitHub API, read only; `cmp_installed.py`: read only
+on test instances; `suites_5535.sh`).
+
+**What they change** `[C]`:
+- #13840, `(2) Vox Populi/Core Files/Overrides/MilitaryOverview.lua` and `(4a) Squads for VP/UI/Squads.lua`, +5 -2 each:
+  in `BuildUnitList`, the religious unit branch with no spreads left ("Inquisitor") looked up
+  `GameInfo.Religions[unit:GetReligion()].IconString`; a Great Prophet whose owner has no religion yet has religion -1,
+  the lookup is nil, the index raises, and `BuildUnitList`'s loop stops: that row half filled, every later unit missing,
+  each time the screen opens or closes. Now the icon is skipped when there is no religion. (The branch with spreads left
+  keeps its unguarded lookup, as upstream has it; that a prophet without a religion has no spreads left is upstream's
+  reading `[I]`.)
+- #13841, `(2) Vox Populi/LUA/LoadScreen.xml`, one line: the `LoadingLabel`'s colours `35,70,87,200` / `72,156,212,64`
+  become `255,255,200,255` / `5,10,10,255`, the EUI load screen's (`(3a) .../LUA/LoadScreen.xml` writes the same numbers
+  with dots). Release-5.5.1's `(2) LUA/LoadScreen.lua` already fills the bar with the map layout's progress and sets
+  `TXT_KEY_VP_LOADSCREEN_PREPARING_MAP` (lines 125-127), so the text sits over the dark empty bar.
+
+**Overlap and releases** `[C]`: the three files at Release-5.5.1 are byte for byte the merge commits' parents (blob ids:
+MilitaryOverview.lua `5f2b0946` in 5.4.8, 5.5, 5.5.1 and the parent; Squads.lua `5db1553b` in 5.5, 5.5.1, the parent;
+LoadScreen.xml `f4e272c2` in 5.5, 5.5.1, the parent), so 0638's plain rule: the fixed files are upstream's blobs at the
+merge commits. No 5.5.1 row of these files existed. 5.4.8's Squads.lua row (#13463, #13539; fixed `1e0c4fb8...`, which is
+5.5.1's own file) stays as it was; D410: neither fix is a crash fix, so no 5.4.8 row; D407: no 5.5 installer is built,
+so no 5.5 row. Both in `RELEASES_OF` for Release-5.5.1 only.
+
+**The route: generator rows, not own fixes.** Upstream's bytes are taken unchanged (`FIXES` + the two commits,
+`PR_AUTHORS` JohnsterID for both, `PR_WORDS` "the Military Overview's and the Squads list's missing units" and "the load
+screen's unreadable progress text without EUI"). The generator laid `.lua` only (upstream-lua-fixes.md 20); it now also
+takes the .xml files named in `UPSTREAM_UI_XML` (`(2) Vox Populi/LUA/LoadScreen.xml` only): a UI context's layout file,
+loaded through the VFS beside its `.lua` (`import="1"` in the `.modinfo`, line 1377 of v17), not a database file, so MC
+#36156's "no installer rows for database XML" (5372) stands and any other .xml is still refused (exit 4). The installed
+form is CRLF as for Lua: VP's `.gitattributes` has `*.xml eol=crlf`; the blob has 0 CR bytes, and the MD5 of its CRLF
+form is `682F9C799CF8109B56AA3C345C296FBF`, the md5 the `.modinfo` lists for `LUA/LoadScreen.xml` `[C]`; the CRLF form
+of `MilitaryOverview.xml` equals the installed file on c5h-551-b (mods), c5h-551-mpk and c5h-551-mpk2 (modpack) by SHA-256
+`[L, cmp_installed.py, 2026-12-12 19:2x EST]`, and so do MilitaryOverview.lua (all three) and Squads.lua (c5h-551-b;
+the modpacks have no Squads mod). `install.iss` needed no change (a mod-folder row is placed by path, any extension).
+The notice and the box's upstream-only words say "files" instead of "Lua files" when an upstream file is not `.lua`
+(`notices.vp_fixes_text`, `build_installer.vpfix_texts`).
+
+**The rows** (Release-5.5.1; installed -> fixed SHA-256, fixed size, CRLF):
+
+| Mod folder, path | VP's installed | Fixed | Size | Commit, PR |
+|---|---|---|---|---|
+| `(2) Vox Populi`, `LUA/LoadScreen.xml` | `7810d824...f634` | `b897a2f0...e247` | 7,557 | `cbf5f4f75`, #13841 |
+| `(2) Vox Populi`, `Core Files/Overrides/MilitaryOverview.lua` | `603cf994...2c5c` | `da90426c...e743` | 21,157 | `d092acf08`, #13840 |
+| `(4a) Squads for VP`, `UI/Squads.lua` | `1e0c4fb8...b656` | `0e3e4234...25a4` | 36,342 | `d092acf08`, #13840 |
+
+Table: 46 `file` rows (was 43). A 5.5.1 build: `vp_fixes.prs` [13827, 13840, 13841], 10 files in the box (7 + 3).
+
+**Where it reaches** `[C; I for the game's loading]`: VP's installer lays `(2) Vox Populi/LUA/` only in its form
+without EUI (the EUI installs c5h-551-b, -mpk, -mpk2 have no such folder: `(3a)`'s LoadScreen files are in effect,
+upstream-lua-fixes.md 18), so on an EUI install the LoadScreen.xml row counts as absent and nothing is laid; #13841
+matters only without EUI. The Military Overview fix reaches both forms; the Squads fix only where `(4a) Squads for VP`
+is installed.
+
+**The clone.** The generator and the build refuse a clone without the commits (exit 2, "lacks the commit"). The keep
+clone `C:/c5-64bit-work/5381/fork` (C5_VP_CLONE of the suites) got them on 2026-12-12 19:1x EST, refs added only:
+`git -C C:/c5-64bit-work/5381/fork fetch -q https://github.com/VoxPopuliTeam/Vox-Populi.git +d092acf0873e2b037165e86e6ef8b325c4f29045:refs/remotes/upstream/merged/13840`
+(`cbf5f4f75` is its parent). Any other clone used for an installer build or the table check needs the same fetch (or
+upstream master at or after `d092acf08`).
+
+**Tests** (`[L]` results below): `tools/installer/tests/test_vp_upstream_13840_13841.py` (`python -I`, no Lua): the
+rows, the exact chain and hashes from the clone, the files as `build_installer.stage_vpfix` stages them equal upstream's
+blobs, the Lua change is exactly the guarded lookup, the label's colours equal EUI's and the release's do not, one line
+differs, `vpfix.tsv`'s pull requests, `UPSTREAM_UI_XML` and the only upstream .xml row; and
+`test_vp_upstream_13840_lupa.py` (plain python, lupa in the user site, as the own-fix lupa tests): the block from
+`-- religious units` to `-- Infixo: ShowXPinMO/end` of each staged file run as `BuildUnitList`'s loop runs it, under
+Lua 5.1: the release's block raises "attempt to index" at a prophet without a religion and the units after it get no
+row; the shipped block names all five units; with religions both give the same names; both whole files compile. Failing
+first on main's installer code (`b4911f529`, `git archive` copy with the two tests): 5 run, 1 failure and 4 errors
+(no rows, no `PR_AUTHORS[13840]`), and the lupa file's set-up refused (no rows) `[L, 2026-12-12 19:2x EST]`.
+`test_vpfix_build.py` (46 rows, the 5.5.1 upstream rows, `RELEASES_OF`) and `test_vp551.py` (the build's pull
+requests and files, "up to 10 files", the box's words, the notice's author lines, "the following 4 files") updated.
+Suites `[L, 2026-12-12 19:26-19:46 EST, workstation, suites_5535.sh, plain GAP #42294-#42319, C5_VP_CLONE the keep
+clone]`: table check up to date (46 files); the new `-I` test 9 OK (10 in the pytest run, with the `UPSTREAM_UI_XML`
+test added during the run); the new lupa test 4 OK; the five own-fix lupa tests 7, 7, 6, 13, 8 OK; `pytest
+tools/installer/tests` under `-I` without the six lupa files 365 passed in 1,072 s (5496's 355 + 10; `test_vp551` with
+real Inno builds among them, 0 skipped). Evidence: `tools/installer/evidence/5535/acceptance.txt`.
+
+**Not verified:** nothing ran in the game: the Military Overview and the Squads list with a prophet and no religion, and
+the plain load screen's text, were not seen live (no game run was asked for this ticket); the modpack form of a VP
+install without EUI (none on the test machines); the installer's live placement of the three files on 5.5.1.
+
+## 32. Fork #88: "`vp64helper on` refused with exit code 1" on the VP 5.4.8 installer; the helper's reason now reaches the player (ticket 5564, 2026-12-13)
+
+**The report.** Fork #88 (2026-12-13): the 0.1b8 and the 0.1b8h1 VP 5.4.8 installers both end with "The install failed
+and was undone: `vp64helper on` refused with exit code 1 (its line is in <My Games>\Logs\VP64)", VP 5.4.8 installed
+"as a mod" (the MODS form), a legitimate copy with all DLC, no logs.
+
+**Reproduction [L, 2026-12-13 14:50-14:56 EST, workstation, scratch layout `C:/c5-64bit-work/5564/mods1`].** VP 5.4.8's
+four mods copied from c5h-d (read only) with VP 5.4.8's release DLL (`262aee88...`, from 5567's take; c5h-d's own is
+the provisioned test DLL, which the installer refuses with exit 7, runbook 9087), c5h-d's config.ini, a game folder with
+c5h-d's `CivilizationV_DX11.exe` and `Assets\DLC\Expansion2`. Installer: 0.1b8h2's VP 5.4.8 `.exe` from 5567's
+deliverables (0.1b8h1's VP 5.4.8 `.exe` is not on the workstation and was not downloaded; `P64RunHelper` and the `on`
+step are the same code in both), run by `research/06-tooling-and-workflows/evidence/2600/run_installer.py` with
+explicit `/DIR`, `/GAMEDIR`, `/P64PROCROOT`.
+- The clean MODS form installs (exit 0, `helper on exit code 0`): **the MODS form itself is not the cause**.
+- With config.ini read-only the reporter's message comes back word for word (exit 20, rolled back, config.ini's SHA-256
+  unchanged), and `<My Games>\Logs` does not exist afterwards: the message names a folder where nothing is written.
+- The helper alone (`vp64helper on` with `--config`, `--options`, `--vp64-options` on scratch copies) refuses with exit
+  1 for: config.ini read-only; config.ini without `[DisableSystems]`; config.ini UTF-16; VP64Options.ini read-only; an
+  unusable `vp64-config-side.ini`; a read-only vpproxy.ini. A duplicated key that is not one of the six A'' keys is
+  accepted. Each prints one line `on: FAILED: <reason>` on stdout (scripts `C:/c5-64bit-work/5564/variants.sh`,
+  `ro_repro.sh`, not committed).
+
+**Cause [C: code; L: the runs above].** Two faults.
+1. The helper prints its reason only to stdout (`vp64helper.cpp` `Out`, `CmdOn`); it writes no log file for `on` or
+   `off`. `install.iss P64RunHelper` ran it with `Exec(..., SW_HIDE, ...)`, which discards stdout, and the message
+   pointed at `Logs\VP64`. So every refusal of `on` (and of `off` at a removal, and of the stale-record `off`) reached the
+   player as a bare exit code. Known since 2026-11-25 (section 17.4's fixture trap) and not fixed then.
+2. Which refusal the reporter met is not known (no helper line exists to read). patch64.iss's page check
+   (`ConfigIniOk`: the text holds `[DisableSystems]`) passed, so their config.ini holds that text and is neither UTF-16
+   nor section-less as a substring; it does not check the line rule the helper uses, nor the read-only attribute. The
+   remaining candidates, most likely first: **config.ini read-only** (a common Civilization V tweak to stop the game
+   rewriting it; reproduces the report exactly) `[I]`; config.ini with CR CR LF line ends (written in text mode by another
+   program; section 17.4: the helper finds no section, the page check passes) `[I]`; an unusable side file of an earlier
+   install `[I]`; a write blocked by Windows' Controlled Folder Access or an antivirus (the helper's `WriteAtomic` fails;
+   not testable here) `[I]`. The question for the reporter (is config.ini read-only?) is on the 5564 thread (#42839).
+
+**Fix [C: code; L: the suites below] (branch `task-5564-548-installer-helper`; installer files only, no payload change,
+so it fits a hotfix installer built from an existing take).**
+- `install.iss P64RunHelper` runs the helper through `cmd.exe /D /S /C ""<helper>" <args> > "<{tmp}\p64-helper-<verb>.txt>" 2>&1"`
+  (`/D`: no AutoRun commands; `/S`: the outer quotes stripped as they are; cmd returns the helper's exit code). The
+  output's non-empty lines, joined by ` / `, are kept in `P64HelperSaid`, logged (`helper on exit code N; it said: ...`)
+  and put into the error: "`vp64helper on` refused with exit code 1: on: FAILED: config.ini: config.ini is read-only:
+  ...". The same for `off` at a removal and for the stale-record `off`. A missing helper file still counts as "could not
+  be started" (code 2), as `Exec` gave it. Known limit: cmd expands `%NAME%` in the command line, so a folder name
+  holding a defined variable between two `%` would break the paths (no such Documents path seen). Non-ASCII letters,
+  `&` and the apostrophe in the paths pass and the helper's UTF-8 line reads back correctly (`Tést & Üser` in the
+  error and the log) [L, scratch runs below].
+- `install.iss P64ConfigIniProblem` (called in `P64InstallCore` before any change, only when `on` will run: i2/i3 and
+  the player's mode=off not kept): read-only, UTF-16, NUL bytes, and the helper's own line rule for `[DisableSystems]`
+  (lines end at LF, one CR before it dropped, UTF-8 BOM skipped, spaces and tabs trimmed, any letter case; a file whose
+  text holds the section only with other line ends gets its own message about line ends). Each refusal names the
+  remedy and says nothing was changed.
+- `patch64.iss` checks (4.5): after `ConfigIniOk`, a read-only config.ini is refused (exit 7) with "Clear its Read-only
+  box (right-click the file, Properties), then run this installer again." The attribute is the player's and is left.
+
+**Tests (failing first).** `tools/installer/tests/test_install_removal.py` (InstallRemoveI2): the refusal's own reason
+in the error and the log and no `Logs\VP64` in it; the success line logged; read-only, section-less, CR CR LF and UTF-16
+config.ini refused before any change (no helper call, no `VP64` folder, the same tree, the attribute kept); a section
+in any letter case and spacing after a BOM accepted; a thin install with a read-only config.ini not refused; a refused
+`off` names its reason. The stand-in helper (`standin_vp64helper.c`) prints the real helper's line form.
+`tools/harness/tests/test_installer.py` `InstallerI2Tests.test_config_ini_read_only_refused_at_the_checks` (exit 7, no
+record, attribute kept). Script: `tools/installer/evidence/5564/suites_5564.sh` (one plain GAP on 0136; failing first on
+main's `install.iss` through the suite's `P64TEST_INSTALL_ISS` define and main's `patch64.iss` swapped in for the one
+page test; then the suites; then a TEST installer of the branch from 5567's 0.1b8h2 VP 5.4.8 take run by
+`tools/installer/evidence/5564/scratch_runs.py` on a scratch MODS layout under a user folder named `Tést & Üser`).
+**Results [L, 2026-12-13 15:34-16:11 EST, workstation, plain GAP #42909 on 0136, each step through `quietlock run`,
+`C5_VP_CLONE=C:/c5-64bit-work/5381/fork`; logs in `C:/c5-64bit-work/5564/suites/`, summary
+`tools/installer/evidence/5564/acceptance.txt`].**
+- Failing first: InstallRemoveI2 on main's `install.iss` 23 run, 7 failures (exactly the 7 new tests that must fail;
+  the any-letter-case and the thin read-only tests pass on main, as they should); the page test on main's
+  `patch64.iss` fails (exit 0, not 7).
+- The change: `test_install_removal.py` 83 OK; the six lupa files (plain python) 7, 7, 6, 13, 8, 4 OK;
+  `pytest tools/installer/tests` (`-I`, the six lupa files left out) 374 passed in 1,296 s.
+- `test_installer.py` first ran with 6 failures, all in InstallerRealTests (i3 and stale-i2 installs, exit 20): the
+  fixture trap of section 17.4. `Trees` wrote config.ini with `write_text` (CR CR LF), which the new check refuses as
+  the real helper would; `Trees` now writes bytes (CR LF). Rerun (GAP #42954): 1 failure, the stale-off test's
+  assertion of the old message `(exit 5); nothing was installed` (now `(exit 5: off: FAILED: ...)`), updated; rerun
+  (GAP #42956, 16:2x EST): 72 OK.
+- TEST installer `VP64-Patch-0.1b8h2-5564-UNTESTED-for-VP5.4.8-TEST.exe` (SHA-256 `fda2e3e8...`, 20 s build from
+  5567's take), `scratch_runs.py` on `...\Users\Tést & Üser\Documents\My Games\Sid Meier's Civilization 5` with the
+  real 0.1b8h2 helper: ro_config exit 7 with the remedy, tree and attribute unchanged; crcrlf exit 20 "line ends", no
+  helper run, tree unchanged; bad_side exit 20 with "`vp64helper on` refused with exit code 1: on: FAILED: config.ini:
+  the side file ... cannot be used (side file line 1 not understood) ...", tree unchanged; normal install exit 0 with
+  "helper on exit code 0; it said: on: ok: ..." in the log, removal exit 0, tree identical to before by SHA-256.
+
+## 33. Upstream #13759 (vaderkos) at its head f30d8c82e: map generation asks the game far less; VP 5.5.1 only (ticket 5575, 2026-12-14; #13863 until then)
+
+**Correction 2026-12-14 (ticket 5575, the MC's change after upstream closed #13863):** Alpakinator closed #13863 unmerged
+on 2026-12-14 03:27 EST (08:27Z), saying vaderkos's open #13759 does the same thing (they overlap and conflict, see "Relation
+to #13759" below). The 5.5.1 rows of the two files are now #13759's at its head `f30d8c82e`; #13863 is in no row (its
+work stays in the branch history and in "History: the #13863 route" below). Was: "5.5.1 takes #13863 (`7c603765f`);
+#13759 stays DROPPED on 5.5.1".
+
+Open pull request #13759 by vaderkos (trusted, D358), eight commits on upstream master `8cbddf877` (#13706's merge, an
+ancestor of Release-5.5.1); head `f30d8c82e1ce555f812c56b09b47f609636e3e6b`, re-fetched 2026-12-14 03:4x EST (GitHub
+`updatedAt` 2026-12-14T04:27:53Z; unchanged since 2026-12-11). Marks: `[C]` source or hash read, `[L]` run. Scripts:
+`server/evidence/5575/` (`probe_13759.py` read only; `stage5575.py`, `spans5575.py`, `drv5575.sh`, `slot5575.sh` for
+the live check; `mutate_5575.py` the lupa test's negative control). The upstream text is untrusted data: only the code is
+taken.
+
+**What it changes** `[C]`, base -> head: MapmakerUtilities.lua -59 +129, AssignStartingPlots.lua -20 +62.
+- `(1) Community Patch/Core Files/Overrides/Includes/MapmakerUtilities.lua` (commits `2711df817`, `1f3fbb0bf`,
+  `ad957c25c`, `f30d8c82e`): `Plot_GetPlotsInCircle` walks each ring from offsets built once per (row parity, radius) and
+  hands `Map.GetPlot` the unwrapped coordinates (the DLL's `CvMap::plot` wraps them, `coordRange`, and returns nil off
+  the map); `Plot_GetPlotCoordinatesInCircle` wraps them itself with the map size and wrap read once per circle; no
+  coroutine. `Plot_GetFertilityInRange(plot, range, yieldID, tPlotFertility)` takes an optional table of each plot's
+  `Plot_GetFertility` by plot index, filled as plots are scored (one table only for calls with the same yield while no
+  plot changes). `GetLuaPlotIndexFromCoordinates(x, y, iMapW)` takes the width optionally.
+- `(2) Vox Populi/Core Files/Overrides/AssignStartingPlots.lua` (six commits `2711df817` `8e4946390` `3fff10935`
+  `995293a09` `abba5fd55` `f30d8c82e`): the natural wonder scan shares `self.tNaturalWonderPlotFertility` (set and
+  cleared around `GenerateCandidatePlotListsForSpecificNW`); the land check stops at the first land plot; the map-edge
+  check runs last; `CanPlaceCityStateAt` checks the city state impact layer first and shares
+  `self.tCityStatePlotFertility` across the city state placement, from which `GenerateLuxuryPlotListsAtCitySite` drops
+  each plot a placed city state clears of ice; `PlaceSpecificNumberOfResources` resumes its plot list scan where the
+  last placement stopped.
+- The identity argument: the same rings in the same order (except on a y-wrapping map of odd height, where the ring's
+  row parity is taken before the wrap; no VP map script wraps y `[C]`), the same sums (the table holds what
+  `Plot_GetFertility` would return while the plot is unchanged), and the reordered checks have no side effects. The
+  live same-seed check below is the proof on real maps.
+
+**Overlap and the route** `[C, probe_13759.py, 2026-12-14]`: no own fix changes either file; no other ticket's row is
+touched. 5.4.8 and 5.5 keep #13759's first six commits (to `abba5fd55`, ticket 5131) with unchanged rows and hashes:
+`COMMIT_RELEASES` (new) takes `ad957c25c` and `f30d8c82e` for Release-5.5.1 only; `OPEN_PRS[13759]` moves to `f30d8c82e`
+(the six earlier commits are its ancestors, so the 5.4.8 and 5.5 rows stay valid against the moved ref).
+`DROPPED[13759]['Release-5.5.1']` (ticket 5384) is lifted: AssignStartingPlots.lua at the base IS 5.5.1's (`338a24a0`),
+so its six commits are an exact chain (shipped = upstream's blob at the head); MapmakerUtilities.lua at the base is NOT
+(`31a9526d` against 5.5.1's `6189b252`: 5.5.1 adds #13748's squash merge, IsTropical by the rainfall option's name, -1
++27 lines), which is why 5384 refused it. `apply_chain`'s one-line case (the 2026-12-13 "ancestor case", widened): a
+commit that may be applied (`APPLY_ON_TOP`), FIRST in its file's chain, whose parent's file is not the release's, is
+merged by `git merge-file` (base its parent's file, ours the release's) when its parent commit is an ancestor of the
+release (#13759's MapmakerUtilities.lua on 5.5.1) or the release is an ancestor of it (#13863's case); later commits
+follow 5131's rule. The four MapmakerUtilities.lua commits merge without a conflict, and the shipped file differs from
+5.5.1's by exactly the pull request's own change (-59 +129, line for line), with 5.5.1's IsTropical change kept.
+
+**The rows** (Release-5.5.1; installed -> fixed SHA-256, fixed size, CRLF):
+
+| Mod folder, path | VP's installed | Fixed | Size | Commits, PR |
+|---|---|---|---|---|
+| `(1) Community Patch`, `Core Files/Overrides/Includes/MapmakerUtilities.lua` | `37093fb0...9c53` | `3ec7d546...d841` | 37,456 | `apply:` 2711df817, 1f3fbb0bf, ad957c25c, f30d8c82e; #13759 |
+| `(2) Vox Populi`, `Core Files/Overrides/AssignStartingPlots.lua` | `8f858966...7fed` | `3adeec77...cee2` | 423,702 | 2711df817 ... abba5fd55, f30d8c82e (exact chain); #13759 |
+
+Table: 48 `file` rows (46 on main); 5.5.1's `left` rows: `.luacheckrc` only. A 5.5.1 build: `vp_fixes.prs` [13759,
+13827, 13840, 13841], 12 files in the box (6 upstream + 6 own), "slow map generation" in the box's words (#13759's).
+
+**The clone must carry the moved ref.** The generator and `build_installer.py` refuse while a clone's
+`refs/remotes/upstream/pr/13759` is not at `f30d8c82e` ("the pull request moved"). On 2026-12-14 the keep clone
+`C:/c5-64bit-work/5381/fork` still has it at `abba5fd55` (main's pin), so this branch's checks ran on a scratch clone
+`C:/c5-64bit-work/5575/fork` (objects borrowed from the keep clone by `alternates`, the ref moved there). At the merge the
+builder's clone needs: `git -C <clone> fetch https://github.com/VoxPopuliTeam/Vox-Populi.git
++refs/pull/13759/head:refs/remotes/upstream/pr/13759` (then main's own 5.4.8 builds need the same ref; their rows are
+unchanged). If #13759's head moves again, the generator refuses until the table follows (a new `FIXES` row and pin).
+
+**Tests.** `tools/installer/tests/test_vp_upstream_13759_551.py` (`python -I`, no Lua, 15): the 5.5.1 rows, hashes,
+commits and marks; no 5.5.1 `left` row and nothing DROPPED; the 5.4.8 and 5.5 rows keep the six commits and do not take
+the two later ones; author, words, pinned head, `COMMIT_RELEASES`, #13863 in no row; 5.5.1's files' hashes and the line
+of history (base an ancestor of 5.5.1, ASP equal, MMU not); the one-line case on the real clone (without `may_apply` a
+`left` row; with it only the PR's own change; the head commit alone refused, its parent being off the release's line; a
+commit skipped in the chain refused); the staged files (ASP = upstream's blob at the head; MMU = 5.5.1 + the PR's own
+change, 5.5.1's own later change kept, no `coroutine.wrap`, the ring offsets and the table argument present; each
+fertility table opened once and cleared once, in that order); `vpfix.tsv`; the notice (author, the merged-file line,
+"not yet merged"). `tools/installer/tests/test_vp_upstream_13759_551_lupa.py` (plain python, lupa, 7): each whole
+MapmakerUtilities.lua (5.5.1's, the shipped) under Lua 5.1 on stand-in maps (10x8 x-wrap, 21x13 no wrap, 16x10 both
+wraps, 80x52 x-wrap; Park and Miller's generator; `Map.GetPlot` follows `CvMap::plot`'s `coordRange` with C's truncating
+`%`): every plot's circle at five radius forms, plots and coordinates, the same plots in the same order; every plot's
+fertility at five (range, yield) pairs exactly equal (`%.17g`) without the table, with it and with it again; the plot
+index with the width passed; a dropped table entry scored again (without the drop the old score stays); game calls for
+every plot of 80x52 at range 3: release 2,105,814, shipped 1,656,854, shipped with one table 350,324 `[L, 2026-12-14]`
+(the stand-in's own call count, not the game's cost); the whole shipped files compile. `mutate_5575.py` `[L]`: 9 of 9
+mutations of the shipped MapmakerUtilities.lua caught (row parity swapped, ring start, distance weight, one ring cache
+for both parities, coordinate x and y wraps dropped, table read at the wrong key, table never filled, x and y swapped).
+`test_vpfix_build.py` (48 rows; the 5.5.1 rows first; no 5.5.1 `left` row; 5.4.8 and 5.5 at `abba5fd55`;
+`COMMIT_RELEASES`; two hermetic `ApplyOnTopTest` cases, the release ancestor of the commit and the commit's parent
+ancestor of the release) and `test_vp551.py` (the build's pull requests and files, "up to 12 files", "the following 6
+files", the author and the merged-file line) updated.
+
+**Live check** (ticket 5575; c5h-551-b, VP 5.5.1 mods form, EXE 26577625, 0.1b8h1 for VP 5.5.1 laid by its installer;
+Continents, seeds 5575, Standard R F R F and Huge R F R F, R = 5.5.1's files, F = the shipped ones; then VP64 removed and
+stock VP arms V1R Standard, V2R Huge with 5.5.1's files; the map plot by plot and the start plots dumped (5113's
+`mapdump.py`), Lua errors and "Invalid instance" lines counted in Lua.log) `[L, 2026-12-15 03:40-05:21 EST, SLOT START
+#43864, desk 0136; main's server as laid by 0.1b8h1]`. Results (`server/evidence/5575/results5575.tsv`; seconds from
+Lua.log's step lines by `spans5575.py`):
+
+| Arm | Files | Map SHA-256 (dump incl. start plots) | Lua errors | Invalid instance | Map gen | Start placement | NW + CS steps |
+|---|---|---|---|---|---|---|---|
+| S1R, S3R Standard | 5.5.1 | `df1d462c...4266` both | 0, 0 | 0, 0 | 7.156, 7.047 | 6.344, 6.141 | 5.375, 5.140 |
+| S2F, S4F Standard | shipped | `df1d462c...4266` both | 0, 0 | 0, 0 | 3.328, 3.234 | 2.359, 2.188 | 1.656, 1.468 |
+| H1R, H3R Huge | 5.5.1 | `f8e2500b...fcb2` both | 0, 0 | 0, 0 | 18.657, 20.625 | 16.578, 18.344 | 14.453, 16.188 |
+| H2F, H4F Huge | shipped | `f8e2500b...fcb2` both | 0, 0 | 0, 0 | 8.437, 7.969 | 6.203, 5.828 | 4.765, 4.265 |
+| V1R Standard, stock VP (VP64 removed) | 5.5.1 | not dumped (see below) | 0 | 0 | 1.313 | 0.688 | 0.469 |
+
+- **Identity:** with the same seed, every arm of a size gives the same dump (every plot's type, terrain, feature,
+  resource and quantity, rivers, area, continent art, improvement, owner, and every player's start plot): the shipped
+  files make the same maps and start positions as 5.5.1's on Standard and Huge `[L]`.
+- **Time under VP64** (n = 2 per arm, so a description, not a graded claim under PERFORMANCE.md): start placement
+  Standard 6.24 -> 2.27 s (mean of two, -64 %), Huge 17.46 -> 6.02 s (-66 %); whole map generation Standard 7.10 ->
+  3.28 s, Huge 19.64 -> 8.20 s. The two runs of each arm lie within 12 % of each other and the arms do not overlap. Why:
+  under VP64 every Lua call into the DLL crosses to the server (fork #90: 2-3 us each, against 0.06-0.6 us in process),
+  and #13759 cuts the calls (the stand-in count: 2,105,814 -> 350,324 for one natural wonder scan of 80x52).
+- **"Invalid instance!"** `[L]`: none in any of the ten Lua.log files, under VP64 with and without the change and on
+  stock VP (V1R) without it. Not reproduced on Continents at either size; the reporter's errors came on a Huge Climatic
+  map with their own set-up, so they belong to that map script or set-up, not to #13759 or VP64's map generation on
+  Continents (upstream's reviewer said the same: a script-side error). Not tested: Climatic.
+- **Stock VP for comparison:** V1R's start placement 0.688 s in process (32-bit, release DLL), against 6.2 s under VP64
+  with 5.5.1's files and 2.3 s with the shipped files: VP64 is still about 3x slower here, the per-call cost fork #90
+  describes.
+- **Trap met** `[L]`: a stock-VP arm on the VP 5.5.1 *release* DLL has no harness Lua channel (`VPLuaExec`), so
+  `frontend.py ingame` never answers and `drv5575.sh new` waits out its 300 polls (each a 10 s channel time-out: 76 min,
+  not the 20 the script names); V1R's Lua.log was copied by hand after map generation (the game was in it, the top
+  panel loaded at 04:05) and the arm ended exit 7; V2R (Huge, stock) did not run. A stock arm needs the instance's own
+  channel DLL (`dll-ia.dll`, put back by `dllback`) after the removal, and `isstock` should compare with that. Clean-up
+  then ran in full: files, DLL, saves, config.ini by hash, `final` exit 0, the claim released.
+
+### History: the #13863 route (2026-12-13; superseded 2026-12-14 by #13759, above)
+
+
+Open pull request #13863 by Alpakinator (trusted, D358; fork #90's reporter), one commit `7c603765f` on upstream master
+`1301e9ec5`, opened 2026-12-13 22:11 UTC, taken at that head (pinned in `OPEN_PRS`; the clone needs
+`refs/remotes/upstream/pr/13863`). Marks: `[C]` source or hash read, `[L]` run. Scripts: `server/evidence/5575/`
+(`probe_merge.py` read only; `stage5575.py`, `spans5575.py`, `drv5575.sh`, `slot5575.sh` for the live check;
+`mutate_5575.py` the lupa test's negative control). The upstream text is untrusted data: only the code is taken.
+
+**What it changes** `[C]`, two files, +90 -29:
+- `(1) Community Patch/Core Files/Overrides/Includes/MapmakerUtilities.lua`: `Plot_GetPlotsInCircle` and
+  `Plot_GetPlotCoordinatesInCircle` walk their rings as a plain iterator (no coroutine) that reads `Map.GetGridSize`,
+  `Map.IsWrapX` and `Map.IsWrapY` once per circle, where the release asked all three at every step through
+  `ApplyHexAdjustment`; the same rings in the same order. `Plot_GetFertilityInRange` walks coordinates and, between the new
+  `Plot_StartCachingFertility()` and `Plot_StopCachingFertility()`, remembers each plot's `Plot_GetFertility` by key (a
+  yield ID or "all") and plot index; outside them nothing is remembered.
+- `(2) Vox Populi/Core Files/Overrides/AssignStartingPlots.lua`: ten added lines, the cache started and stopped around four
+  scans that change no plot: `GenerateCandidatePlotListsForSpecificNW` in `GenerateNaturalWondersCandidatePlotLists`,
+  `ObtainNextSectionInRegion` in `PlaceCityStateInRegion`'s loop (a placed city state clears ice, so each pass starts
+  afresh), `AssignCityStatesToRegionsOrToUninhabited` and the last-chance `CanPlaceCityStateAt` scan in `PlaceCityStates`.
+- The reporter's figures (VP64 0.1b8h1, VP 5.5.1; their own, not ours): Huge Climatic start placement 27.5 -> 15.2 s,
+  the wonder-to-city-state step 15.9 -> 5.3 s; Standard Communitu that step 3.8 -> 1.2 s; same maps on 95,200 offline
+  cases and same-seed games.
+
+**Overlap** `[C]`: both files were Release-5.5.1 `left` rows of the table (#13759 DROPPED there, ticket 5384, section
+25); no own fix changes either file; no other release takes #13863 (D407: installers are for 5.5.1; D410: 5.4.8 takes crash
+fixes only, this is a speed change). The 5.4.8 and 5.5 rows of the two files (#13467/#13750/#13748/#13759 chains) are
+unchanged. `MapmakerUtilities.lua` at the commit's parent IS Release-5.5.1's (blob `6189b252`), so 0638's plain rule:
+the shipped file is upstream's blob at `7c603765f` (`bf02a137`). `AssignStartingPlots.lua` at the parent is NOT
+(`1113e12a` against 5.5.1's `338a24a0`): upstream's #13736 (Better Lakes, `62d05b2d6`) changed it after 5.5.1 (lake fish,
+salt lakes), so upstream's blob would bring #13736 along. Release-5.5.1 is an ancestor of `7c603765f` `[C]`.
+
+**The route: generator rows, and `apply_chain`'s ancestor case.** `vp_lua_fixes.py`: `FIXES` + `7c603765f`,
+`RELEASES_OF[13863] = ('Release-5.5.1',)`, `APPLY_ON_TOP` + 13863, `OPEN_PRS[13863]` the head, `PR_AUTHORS[13863] =
+'Alpakinator'`, `PR_WORDS[13863] = 'slow map generation'` (said once with the others of that name). `apply_chain` gains
+one case: a commit that may be applied, FIRST in its file's chain, whose parent's file is not the release's, is merged
+by `git merge-file` (base the parent's file, ours the release's, theirs the commit's) when the release tag is an
+ancestor of the commit, so the parent's file is the release's plus upstream's later changes: the merge adds the commit's
+own change and keeps the later ones out; a conflict refuses as before (exit 4). After an earlier commit of the chain, or
+for a commit the release is not an ancestor of (#13759's on 5.5.1), it refuses as before. `probe_merge.py` `[L]`: the
+merged `AssignStartingPlots.lua` differs from 5.5.1's by exactly the commit's own change (-0 +10 lines, the same lines).
+A DROPPED pull request's file that a shipped fix also changes now gets that fix's row and no `left` row (it was
+refused, "not handled"): #13759's commits are not in the chain. `build_installer.py` makes the same bytes (it calls
+`apply_chain` with the table's `apply:` marks); the notice says "Vox Populi 5.5.1's file with the change of upstream
+commit 7c603765f... made on top of it" and names "(pull request #13863 by Alpakinator)" (D346).
+
+**The rows** (Release-5.5.1; installed -> fixed SHA-256, fixed size, CRLF):
+
+| Mod folder, path | VP's installed | Fixed | Size | Commits, PR |
+|---|---|---|---|---|
+| `(1) Community Patch`, `Core Files/Overrides/Includes/MapmakerUtilities.lua` | `37093fb0...9c53` | `202cd8ce...b514` | 37,414 | `7c603765f`, #13863 |
+| `(2) Vox Populi`, `Core Files/Overrides/AssignStartingPlots.lua` | `8f858966...7fed` | `bb76f2fa...8cd2` | 422,339 | `apply:7c603765f`, #13863 |
+
+Table: 48 `file` rows (was 46); 5.5.1's `left` rows: `.luacheckrc` only. A 5.5.1 build: `vp_fixes.prs` [13827, 13840,
+13841, 13863], 12 files in the box (6 upstream + 6 own). The installed forms on c5h-551-b (VP 5.5.1 mods form) equal the
+"installed" column by SHA-256 `[L, read only, 2026-12-13 18:0x EST]`. Neither file is a Modpack Maker `UI\` copy.
+
+**Tests.** `tools/installer/tests/test_vp_upstream_13863.py` (`python -I`, no Lua, 16): the rows, hashes and marks; no
+`left` row for the two files on 5.5.1 and #13759 still DROPPED; no other release; author, words, pinned head,
+`APPLY_ON_TOP`; the ancestor case (without `may_apply` a `left` row; with it only the commit's own lines; refused for
+#13759's `2711df817` on 5.5.1's MapmakerUtilities.lua and for a second commit after the first); the staged files
+(MapmakerUtilities.lua = upstream's blob; AssignStartingPlots.lua = 5.5.1's + 10 lines, no `lake_fish_ID`; each cache
+start has its stop in the same function, in the four scans' functions in order; the cache functions defined only in the
+shipped MapmakerUtilities.lua); `vpfix.tsv`; the notice. `tools/installer/tests/test_vp_upstream_13863_lupa.py` (plain
+python, lupa in the user site, 7): each whole MapmakerUtilities.lua (release, shipped) run under Lua 5.1 on stand-in maps
+(10x8 x-wrap, 21x13 no wrap, 16x10 both wraps, 80x52 x-wrap; plots drawn from a fixed seed by Park and Miller's
+generator, every Map and plot call counted): every plot's circle at five radius forms, plots and coordinates, the same
+plots in the same order; every plot's `Plot_GetFertilityInRange` at five (range, yield) pairs, exactly equal (`%.17g`)
+with and without the cache and twice cached; both keys in one cached scan; no remembering outside start and stop; game
+calls for every plot of 80x52 at range 3: release 2,105,814, shipped 1,664,854, shipped with the cache 71,925 `[L]`
+(29x fewer; the stand-in's own calls, not the game's cost); the whole shipped files compile. `test_vpfix_build.py`
+(48 rows, the 5.5.1 rows, no 5.5.1 `left` row for the two files, `RELEASES_OF`, `APPLY_ON_TOP`, a hermetic
+`ApplyOnTopTest` case for the ancestor rule on a synthetic clone) and `test_vp551.py` (the build's pull requests and
+files, "up to 12 files", "slow map generation" in the box, "the following 6 files", the author line and the merged-file
+line in the notice) updated.
+Trap met `[L]`: a Lua 5.1 LCG of the form `seed * 1103515245 % 2^31` loses its low bits in doubles (products above 2^53):
+the first stand-in map was nearly all mountains, every sum 0, and the equality tests passed vacuously; the mutation run
+showed it. Park and Miller's `seed * 16807 % (2^31 - 1)` stays exact; the test now also asserts a varied map.
+
+**Relation to #13759 (vaderkos), asked by upstream's reviewer on #13863** `[C, 2026-12-13 18:1x EST; read only: gh, a
+fetch into the keep clone's new ref refs/remotes/upstream/pr13759-head-5575]`. #13759 (open) changes the same two files
+with the same aims: its 2711df817 scores each plot's fertility once in the natural wonder scan (a per-scan table passed
+to `Plot_GetFertilityInRange`), 1f3fbb0bf walks plot circles without a coroutine, and two commits added after our pin,
+ad957c25c (circles from cached ring offsets) and f30d8c82e (reuse plot fertility in `CanPlaceCityStateAt`, a table
+dropped per plot when a city state's placement changes it). So the two pull requests overlap in purpose and conflict in
+text: `git merge-tree` of #13759's head `f30d8c82e` and #13863's `7c603765f` conflicts in BOTH files. Upstream can take
+one and rebase or close the other, not both as they stand.
+- Taking #13863 alone for 5.5.1 stays correct whatever happens to #13759: our 5.5.1 rows are 5.5.1's files plus #13863's
+  own change only (#13759 is DROPPED for 5.5.1, 5384; neither is in Release-5.5.1), checked by hash. If #13759 merges
+  first and #13863 is rebased onto it, the merged #13863 is no longer placeable on 5.5.1's bytes (the same fate as
+  #13759's on 5.5.1), so the 5.5.1 row stays at the pinned head until a VP release carries the merged code; the
+  ticket's "follow the merged form" then means: if #13863 merges unchanged (or only rebased without code change), point
+  the row at the merge commit; if its code changes, re-check sameness before moving the row. A later VP release carries
+  whichever form upstream merged, and its table is generated against that release (no row).
+- The two must never both be in one release's chain: `apply_chain` would refuse the second (conflict, exit 4).
+- Found on the way: #13759's head moved on 2026-12-11 (`abba5fd55` -> `f30d8c82e`, two commits on top; the pin is an
+  ancestor). The 5.4.8 and 5.5 rows still take the six pinned commits; a clone whose `refs/remotes/upstream/pr/13759` is
+  re-fetched makes the generator and `build_installer.py` refuse ("the pull request moved"), which matters for the 5.4.8
+  hotfix installers. The keep clone `C:/c5-64bit-work/5381/fork` keeps the pinned ref; the new head is under a separate
+  ref only.
+
+**"Invalid instance!" and #13776** `[C, GitHub compare and contents API, read only, 2026-12-13 18:1x EST]`: the reviewer
+notes that the reporter's "Invalid Instance!" errors come from the map script and that #13776's clearer messages are not
+in the reporter's DLL. Confirmed for VP64: neither 0.1b8h1's DLL pin `0364c5b38` nor the current x64 pin `4035ac846`
+(`deps/dll.lock`) contains #13776's merge `0295e0cfc` (both "diverged" from it); both raise the plain
+`luaL_error(L,"Invalid instance!")` in `!CvLuaApiInstanceTemplates.h` (line 86), where upstream master names the object.
+The current pin does carry the `Unit.IsNone` fix (`GetInstance(L, 1, false)`, section 30's 5498 take).

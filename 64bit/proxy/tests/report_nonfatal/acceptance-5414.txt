@@ -1,0 +1,66 @@
+Ticket 5414: one shared ProxyReport::ReportNonFatal for the proxy's non-fatal reports (0487's leftover)
+Branch task-5414-report-nonfatal from main 7793b15c2; account B; 2026-12-12 01:08-01:30 EST. No game, no live run.
+
+Acceptance (ticket): "The proxy's non-fatal report sites call one shared function; behaviour and log lines unchanged;
+tests pass." Scope narrowed by the MC (#41250): the helper in proxy_report.h/.cpp, its one caller outside epic 0042
+(proxy_ui_bridge_rt.cpp) moved; the four callers in 0042's files move in a follow-up.
+
+1. What changed
+   - proxy/src/proxy_report.h/.cpp: struct NonFatalSink {prefix, popupFailed, log, flush, startHelper} and
+     bool ReportNonFatal(Input, proxyDir, optionsIni, const NonFatalSink&): Root, Write, "<prefix>: <line>" per line,
+     the helper's popup on the folder written, "<prefix>: [<popupFailed>]<helper line, scrubbed>; the game goes on
+     (non-fatal)", flush. Namespace ProxyReport (not ProxyRtInt as 0487's note planned): proxy_report.cpp has no engine
+     dependency, so the proxy's log/flush/helper start come in through the sink; NULL startHelper = ProxySession::StartHelper.
+   - proxy/src/proxy_ui_bridge_rt.cpp: WriteUiDrawReport builds its Input as before and calls ReportNonFatal with
+     {"uidraw", "FAILED: ", LogLine, NULL, NULL}: the same lines, no flush, as before. The stale "replaces it after epic
+     0437 merges" note is replaced.
+   - Not moved (follow-up, epic 0042's files): proxy_combat_hold.cpp, proxy_sound_exec.cpp, proxy_effect_player.cpp,
+     proxy_route_s.cpp ReportThread. Their sink: {"combat hold" | "sound exec" | "effect player" | "route S",
+     "the popup FAILED to start: ", <ProxyRtInt::Log("%s", line)>, ProxyRtInt::LogFlush, NULL}.
+
+2. Failing first: proxy/tests/report_nonfatal/failing-first-5414.txt (before the helper: 1/7, the unit does not build:
+   "no type named 'NonFatalSink' in namespace 'ProxyReport'"; the source checks fail).
+
+3. The new test, at the branch (python -I -X utf8 proxy/tests/report_nonfatal/test_report_nonfatal.py --scratch <dir>):
+   ok   source proxy_report.h: declares NonFatalSink and ReportNonFatal
+   ok   source proxy_report.cpp: defines ReportNonFatal
+   ok   source proxy_ui_bridge_rt.cpp: WriteUiDrawReport found
+   ok   source proxy_ui_bridge_rt.cpp: WriteUiDrawReport calls ProxyReport::ReportNonFatal
+   ok   source proxy_ui_bridge_rt.cpp: WriteUiDrawReport no longer writes, starts the helper or logs by itself
+   ok   source proxy_ui_bridge_rt.cpp: the "replaces it after epic 0437 merges" note is gone
+   info proxy_combat_hold.cpp: still the inline tail (follow-up, epic 0042)
+   info proxy_sound_exec.cpp: still the inline tail (follow-up, epic 0042)
+   info proxy_effect_player.cpp: still the inline tail (follow-up, epic 0042)
+   info proxy_route_s.cpp: still the inline tail (follow-up, epic 0042)
+   ok   build: report_nonfatal_unit.cpp + proxy_report/session/pack.cpp (clang-cl -m32, VC9 headers, /MT)
+   ok   unit x86: report_nonfatal_unit: 55/55 checks passed
+   ok   asan: vcvarsall x86
+   ok   asan: cl.exe found
+   ok   asan: canary.exe compiled with MSVC /fsanitize=address (x86)
+   ok   asan: report_nonfatal_unit.exe compiled with MSVC /fsanitize=address (x86)
+   ok   asan (negative): the canary's heap-buffer-overflow is reported (ASan active)
+   ok   asan unit x86: report_nonfatal_unit: 55/55 checks passed, no AddressSanitizer report
+   test_report_nonfatal: 14/14 checks passed
+   The unit's cases: written, failed, noroot, scrub, default (negative: the product's StartHelper refuses a folder
+   without vp64helper.exe), forced (nonFatal false / d33 true in: still the non-fatal report), and legacy-* (30 checks):
+   a verbatim copy of the old inline tail against the shared function, same Input and stub helper, for each of the
+   five callers' prefix and failure text, started / not started / no Root: the same log lines (report folder masked),
+   flushes, result and helper arguments.
+
+4. Builders of the changed files (tools/exebuild/compiled_by.py), each through quietlock run:
+   build_proxy.py (pin source at lock 623567bc1): build_proxy: OK in 39 s, no warning in the changed files
+   build_server.py (lock source, kept 0.1b8 deps, --offline): build_server: OK in 136 s (proxy built)
+   report_nonfatal      exit=0  test_report_nonfatal: 14/14 checks passed
+   proxy_rt --asan      exit=0  test_proxy_rt: 359/359 checks passed (173 s)
+   proxy_session unit   exit=0  test_proxy_session: 15/15 (session_unit 239/239, ASan 239/239)
+   report_processor     exit=0  test_report_processor: 55/55 checks passed
+   combat_hold          exit=0  test_combat_hold: 15/15 passed
+   sound_exec           exit=0  test_sound_exec: 12/12 passed
+   effect_player        exit=0  test_effect_player: 12/12 passed
+   route_s              exit=0  test_route_s: 9/9 passed
+   player_texts         exit=1  11 passed, 1 failed: the one finding is server/src/remote/srv_remote_lua.cpp:1813
+                                (ticket 5469's LOUD line names a ticket): on main before 5414, not in this change.
+
+5. Not verified: no live run (the uidraw failure is reached live only with 0487's TEST ONLY VP64_UIDRAW_TEST_FAIL);
+   the test_proxy_rt build's bin/ carries the 0.1b8 x64 DLL (no keep deps folder at the lock; the LTO place was held by
+   SLOT 5502), so that suite checks the proxy, not a build of record.

@@ -53,6 +53,8 @@ with its owner, and what is decided and what is still a design, are in
 | The proxy (`proxy/`, with the shell side in `shell/`) | 32 | Sits in the game DLL's place inside the EXE, forwards the EXE's calls into the DLL to the server and back (`ipc/`), and draws the server's world picture into the EXE's frame. |
 | The server (`server/`, with the world renderer in `render/`) | 64 | Loads the DLL built for x64, holds the game state, runs the AI and draws the world (terrain, water, rivers, roads, units, cities). |
 
+Multiplayer through the game's own Internet and Local Network menus is supported when every player runs the same VP64 release and the same modpack (so far tested with two players through the Internet menu); mixed lobbies are not supported.
+
 Two properties hold throughout:
 
 - **Saves stay compatible.** The x64 DLL writes saves in the 32-bit DLL's save format, so a save made with VP64 loads

@@ -934,6 +934,56 @@ with a tuned rate floor, (D) no code. The MC chose B: "it must stay minutes, not
 - Tests: `bake_idle_test.cpp` (the period's life, its ends, a live edit, off and settle, mode 2 without prep);
   `test_bake_fit.py` `test_post_load_*` (the default fits the bake-ahead at rest, off keeps the slices, a bad value, no
   yield, the bound with cameras faster than a bake); 0703's cases there run with the period off (an autouse fixture).
+- **The default case's flake was the fit's knife edge, not load alone (ticket 5579, 2026-12-15)** [L: workstation, rt
+  build of 9c6247008 (5570's run_all build), the stand-in baker's 8-ms QPC spin; series and sweep in
+  `server/evidence/5579/`, C:/c5-64bit-work/5579]. `test_post_load_fit_default_fits_the_bake_ahead_at_rest` asserts
+  yields < 0.75 x idle slices (10 or 11 of 13 against 9.75 in RULE A, 14 of 14 in w12's run_all, #43277). The fit's window
+  runs from the host's ready (its first `idle()` after the draw, `m_fitReadyMs`), not from the camera's arrival [C:
+  `fitIdle`, `BakeFitBudget`]: at 40 Hz (25.0 ms) it admits three 8-ms bakes (starts at 0, 8, 16 ms, before 25 - 0.3 - 8 =
+  16.7) that end 24 ms plus the ready's lag (the poll, the draw, the bakes' overhead, about 1 ms) after the camera came,
+  the next camera's time. A slice that met a camera starts its successor late by that lag again, so with an even clock the
+  yields lock in [I: from the counts below]. The old rig's cameras (a thread in the pytest process, `time.sleep(1/hz)`)
+  came every 25.4-27.0 ms solo (sd 0.2-0.4 ms; 2-3 yields of 12-13, the legacy slices'), just off the edge by sleep
+  overshoot; GIL holds in the pytest process (15 ms every 25 ms) gave gaps of sd 10 ms, max 60 ms, and 3 of 12 runs
+  failed (7 of 8, 8 of 10, 8 of 9 yields). Cameras from a process of their own on an exact QPC schedule
+  (`SteadyCameras`) at 40 Hz: 11 of 12 passed with 2 to 13 of 13 yields; the rate sweep (8 runs each, solo) had only the
+  legacy slices' 2-4 yields at 36, 38, 39, 41, 42 and 44 Hz and from 2 of 17 to 11 of 13 at 40 Hz. **Fix (test only)**: the case's
+  cameras come from `SteadyCameras` at `FIT_HZ` = 44 Hz (22.7 ms: two bakes, a third would start past 14.4 ms; they end
+  6.7 ms before the next camera); a camera the OS held more than 2 ms re-anchors the writer's clock (one longer gap, never
+  a shorter one; 4.4, 6.5 and 9.2 ms slips seen once each in about 100 runs); the case fails, naming the rig, if a gap
+  came 2 ms or more short. The bound stays 0.75. After the fix: 12 of 12 under the GIL holds, 12 of 12 beside 8
+  below-normal busy loops, 2-3 yields of 17-18 slices in every run. Open product point [I]: anchoring the window at the
+  camera's arrival (or adding the measured ready lag to the 0.3-ms margin) would remove the lock where the game's frame
+  gap is near a whole number of bakes; not changed here (5579 is test-only). **Measured by 5608 (below); the [I] point
+  is now [L].**
+- **0703's case on the exact clock, and the product point measured (ticket 5608, 2026-12-15)** [L: workstation, GAP
+  #44012, rt build of 432e2c060 + 5608's test-only change, the stand-in's 8-ms bakes; outputs
+  `server/evidence/5608/series_2026-12-15.txt`, `replay_2026-12-15.txt`; runs in C:/c5-64bit-work/5608/gap].
+  (a) `test_fit_cuts_the_slice_to_the_camera_gap` (mode 1, moving camera) on Cameras' thread at 40 Hz failed 4 of 12
+  under 5579's GIL holds (`gil:15:25`: 5/8, 6/10, 6/10, 5/10 yields against the bound 0.5 x slices; writer gaps sd 9.8
+  ms, max 58.7 ms), 12 of 12 passed solo and beside 8 busy loops. Moved to `SteadyCameras` at `FIT_HZ` (44 Hz;
+  `run_to_ahead_done(..., steady=True)`, the slice bound's allowance from the writer's longest gap): 36 of 36 passed (12
+  solo, 12 GIL holds, 12 busy loops), 2-3 yields of 17-18 slices (2 of 32 once). On the exact clock 40 Hz is mode 1's
+  knife edge too: 2 of 8 failed solo (7/14, 8/12 yields). The render-host suite's files, two runs at once on the
+  branch: 378 passed each, exit 0 (18 min). The writer's record now carries each camera's QPC count
+  after its block was written (`arrival_qpc`, `qpc_freq`).
+  (b) **The rule as built against the cameras' arrivals** (`replay_5608.py`: the post-load case 12 runs at 40 Hz and
+  12 at 44 Hz with every pass of 0.2 ms or more logged, `C5_RENDER_TEST_KEYS=render_pass_long_ms=0.2`; each pass's
+  qpc0 / qpc1 and stage times give the beforeDraw time and the fit's ready R, the writer gives the arrival A; the
+  period's gap estimate and bake estimate rebuilt as fitIdle does, then each fitted slice's admitted bakes; 251 fitted
+  slices). Budget = gapEst - 0.3 - bakeEst; a third bake is admitted when budget >= 2 x bake.
+  | camera rate | budget - 2 x bake (per run) | as built: bakes / fitted slices | anchored at arrival | margin + ready lag | slices ending after the next camera (seen; arrival; lag) | replay = slices |
+  |---|---|---|---|---|---|---|
+  | 40 Hz (25.0 ms) | -0.15 to +0.64 ms | 3: 86, 2: 23 of 109 | 2: 101, 3: 2, 0: 6 | 2: 109 | 63; 6; 6 | 88 of 109 (misses within 0.2 ms of the edge) |
+  | 44 Hz (22.7 ms) | -2.56 to -1.89 ms | 2: 142 of 142 | 2: 142 | 2: 142 | 0; 0; 0 | 142 of 142 |
+  The ready lag R - A is 1.02 ms median (p10 0.62, p90 1.63; the 0.5-1 ms poll of the legacy pacing, median 0.53, plus
+  the draw and hand-over), while the gap estimate comes from draw-only frames (clean gaps 24.4-25.2 ms from ready at 40
+  Hz): a baking frame's window is about 1 ms too long. **Answer:** anchoring the window at the camera's arrival, or
+  adding the ready lag to the margin, changes the admitted bakes at 40 Hz (three to two in most slices; the slices that
+  end after the next camera fall from 63 to 6 of 109) and changes nothing at 44 Hz. The composite already writes the
+  block's `readQpc` (the read's QPC, the server's clock; `shell_composite.cpp`), so arrival anchoring needs no new
+  field. No product change in 5608 (test-only touches): the MC (0136 #44018) filed the server change (anchor at
+  `readQpc`) as ticket 5610.
 
 ### 10.3 The beta 5 env arms on the laptop (before the step 1 build)
 
@@ -1105,3 +1155,146 @@ S - R by Welch:
 - `redraws 1s` in S's early window: 4-12 redraws left out a second, 0 drawn; at rest 0 and 0. The first wake after a drawn
   pass is the tap 2.2-2.3 ms after the pass's end inside the bake-ahead (a bake runs first) and 1.5-1.6 ms at rest [L:
   `20261129-104156-8078` render.log].
+
+## 11. The full rings deferred out of the predraw (ticket 5586, epic 0686, 2026-12-14) [C: code; L: as marked]
+
+Written 2026-12-14 by w14-0686 (account B, branch `task-5586-rings-deferred`, from main 93a6aca1c). The cut 1 of
+research/08-performance/auto-cycle-pan-cost.md 20.7: on the huge save the whole-map ring walk ran on 55-57 % of the
+moving frames (each visible-set change), about 2.2 ms each, 1.2 ms of the 3.4 ms moving predraw (5537, 20.4).
+
+### 11.1 Who read the rings and the order before 5586 [C: `render/src/bakeresidency/residency.cpp` at 93a6aca1c]
+
+- `computeRings` (a breadth-first walk over the 8 neighbours of every tile, columns wrapping with the field, from the
+  visible list in its depth order; the order = the land tiles in walk order, then the land tiles not reached by index;
+  both cursors to 0) ran in `setView` at every visible-set change, then `evictOutside` (returns at once at radius -1).
+- `Tile::dist` readers: `updateDrawCopies` (only `dist <= 1`: the draw copies of the tiles within one ring), `inRadius`
+  (only at radius >= 0), the trace line of a bake (`ring %d`).
+- `order` / `cursor` readers: `idle()` (the stale pass and the ring pass take tiles from it), `checkAhead` (the
+  bake-ahead's end), `nextBakes` (0712's prep hints: called by `ResidencySource::requestPrep` after `beforeDraw`, inside
+  the predraw mark, and after `idle()`), `fieldDigest` [2] (4909's tests).
+- A visible list with the same set can come back in another depth order without a change (a small camera move): the
+  eager walk kept the order of the change (setView only walks when the set changed).
+
+### 11.2 The change [C: `residency.{h,cpp}` on the branch]
+
+- At radius -1 a visible-set change runs `nearRings` only: ring 0 = the visible set, ring 1 = their 8 neighbours (the
+  same wrap rule), after resetting the last such tiles (`near1`), so exactly the tiles of rings 0 and 1 hold `dist` 0 or
+  1 in the same frame (all `updateDrawCopies` reads); the visible list of the change is kept (`ringSeed`); the full rings
+  and the order are marked stale. Radius >= 0 keeps the eager walk and eviction (the eviction reads every ring).
+- `ensureRings` = `computeRings` from `ringSeed`: the order, the rings and the cursors (0) the eager walk gave at that
+  change. The cursors match because every event that can make a tile need a bake resets them (`raiseTile`,
+  `onOutOfMemory`, a field), so no tile before an eager cursor needs a bake.
+- It runs at the first reader that needs entries: `idle()` when its slice would take a tile (budget > 0, a token, a bake
+  due), `nextBakes` when a tile OUTSIDE the visible set needs a bake (the visible ones are hinted before the order is
+  read, so a baked map's predraw never walks), `fieldDigest`, `bakeOrder`, a traced bake's line, `onOutOfMemory` (before
+  the radius drops). `checkAhead` answers from "a bake is due" while deferred (the order holds every land tile and a
+  rebuild starts at its first). "No tile needs a bake" is memoised (`noBakeDue`) until a raise, a field, a dropped tile,
+  a bake or a walk, so a baked map is scanned once, not every frame.
+- New accessors for tests: `ringsDeferred`, `tileRing`, `visibleTiles`, `bakeOrder`. `DrawLaps::rings` now times the
+  rings 0-1 walk at radius -1.
+- No key: the order every reader sees and the draw copies of each frame are today's (11.3, 11.4); RULE A in 11.5.
+
+### 11.3 The design checked by a model [L: workstation, Python, 2026-12-14]
+
+`perf/evidence/0686/ringcut/model5586.py` runs eager and deferred side by side in Python under random views (shuffled
+lists, so same-set reorders occur), idle slices with token counts, raises, hints and failing bakes, on random maps with
+and without wrap, and compares every bake sequence, every hint list, aheadDone, each frame's ring 0/1 set and the order
+after a forced rebuild. The first design (the rebuild walked from the visible list of now) gave **11 mismatches in 500
+seeds** (`--no-seed`): a same-set reordered view changed the order; with `ringSeed` **0 in 4,000 seeds**. A model of the
+design, not the C++.
+
+### 11.4 Tests [L: workstation, 2026-12-15 08:03-08:18 EST, GAP 5586, `render/build.py` Release, D3D11 hardware device]
+
+`render/tests/bakeresidency/residency_test.cpp`: `rings_deferred_rings_0_1_at_once_and_todays_order_after` (a deferred
+residency against an independent walk in the test and an eager one at radius 128 over nine views, with and without
+wrap, then two views with the same set in another depth order), and
+`rings_deferred_readers_rebuild_only_when_a_bake_needs_the_order`. Failing-first: the accessors with main's behaviour at
+1367477b0 (`gap5586.sh red`).
+
+- **Red** (1367477b0's `residency.{h,cpp}` with the branch's test, head 92f7d9051): `c5r_bakeresidency_test` exit 1,
+  48 cases run, the two 5586 cases FAIL (24 checks: `ringsDeferred()` false where the change defers, `tileRing` of a
+  tile beyond ring 1 not -1), the 46 other cases pass; both files back by SHA-256. **Green** (the branch): exit 0, every
+  case passes. Outputs: `perf/evidence/0686/ringcut/gap/` (`gap.log`, `red-summary.txt`, `green-summary.txt`).
+- **Negative result, the probe** [L]: the first test searched for two views with the same visible set in another depth
+  order over a grid of near cameras (heights 150-230, distances 60-160, at tile (6, 5), 1,066 views) and found none, on
+  either field. Why [C: `setView`]: the visible list is sorted by clip w, and the test's cameras look from the south,
+  so a tile's x never enters w; a near camera's set changes with every tilt large enough to reorder its rows. The fix
+  (92f7d9051): a camera 1,500 above the map's centre tile (8, 6), 60 back, sees every tile, and from the south and from
+  the north (back -60) the rows come in reverse order: the same set, another order. On the old code the probe
+  block finds its pair and passes its order checks (the eager walk keeps the change's order) and fails only its
+  `ringsDeferred()` check (line 2235, once per field); red's 24 failed checks are all deferral checks (16 at line 2144,
+  2 at 2235, 6 in the readers case).
+- The new code compiled at the first build; no compile fix was needed.
+
+### 11.5 Rule A, the A/B [L: as marked; I: marked]
+
+Written 2026-12-15 by w14-0686 (account B, fourth W14) from the third W14's series; the tables were re-made from the
+fetched jobs on 2026-12-15 12:4x (`split5537.py` with `python -E -P`, then `sum5586.py`) and are equal to the committed
+ones. Frame-level tables and the why of the frame: research/08-performance/auto-cycle-pan-cost.md 21.
+
+- **Rule A** [L: workstation, 2026-12-15 08:21-09:06 EST, RULE A START #43967]: head ce00f42fc (the branch with
+  origin/main merged), EXE 4390913, `C5_P1_TOLERANCE=0:0`: run_all **exit 0**, render-host 378/0/0, scenebundle-programs
+  5/0/0, scenebundle-py 42/0/0, offline-equals-live 18/0/0: byte-equal, so **no key** (D255 not triggered;
+  `perf/evidence/0686/ringcut/rulea5586.txt`).
+- **The A/B** [L: laptop tb1-551, TB_GRANT 5586-L1, 2026-12-15 08:22-12:41 EST]: one job of two launches at a time, orders
+  mi im mi im mi im, arm main = merge base 5fbf037db (mset `45a43c4a...`), arm index = the branch 62475924c (mset
+  `698ca25c...`; 92f7d9051 later changed only the test), both servers built at the lock 4035ac846 against one
+  release-pgo deps copy (the same x64 DLL in both arms), 0.1b8h1 for VP 5.5.1 (`79552f28...`) with each set laid over
+  it, 5522's job arguments. Saves C5522-HUGE_0350 (`87fbdfec...`, turn 350) and C5522-LARGE-T200 (`699e9bde...`, turn
+  200). Every job rc 0, alone, `disturbed_by` empty, the instance's files back by hash in every launch (`backup_verify`
+  equal: both DLLs, config.ini, GraphicsSettingsDX11.ini `a71765b6...`, the front-end Lua). Huge: 6 jobs, foreign cores
+  0.344-0.378, all counted. Large: 7 jobs, job 5 (`20261215-114316-250f`, 0.418) over the 0.40 limit, NOT counted and
+  repeated (job 7, 0.354); 6 counted, 0.348-0.395. The 0.35 subset is n = 2 on huge (jobs 1 and 6: F1 mean -0.33, no
+  interval worth giving) and n = 1 on Large: no interval, and no conclusion rests on it.
+- **The residency's own parts, ms per moving frame of the residency's class over the whole launch** (per-launch means,
+  n = 6 an arm, index - main with Welch's 95 % and the job-paired interval; `perf/evidence/0686/ringcut/tables/sum5586-*.tsv`):
+
+| part | huge main | huge index | huge index - main | Large main | Large index | Large index - main |
+|---|---|---|---|---|---|---|
+| **rings** | 1.377 | 0.004 | **-1.373 [-1.412, -1.333]** | 0.418 | 0.004 | **-0.414 [-0.464, -0.364]** |
+| **moving predraw total** | 3.734 | 2.500 | **-1.233 [-1.383, -1.084]**, paired [-1.430, -1.037] | 1.919 | 1.554 | **-0.365 [-0.466, -0.264]**, paired [-0.491, -0.239] |
+| copies (updateDrawCopies, every tile) | 0.371 | 0.420 | +0.049 [+0.027, +0.071] | 0.169 | 0.196 | +0.027 [+0.018, +0.036] |
+| caches (the hand-over, every tile) | 0.671 | 0.728 | +0.057 [+0.006, +0.107], paired [-0.012, +0.125] | 0.271 | 0.288 | +0.017 n.s. |
+| prep (requestPrep: nextBakes) | 0.003 | 0.021 | +0.018 [+0.010, +0.025] | 0.001 | 0.002 | +0.001 n.s. |
+| cull / upres | 0.364 / 0.918 | 0.369 / 0.932 | +0.004 / +0.014, n.s. | 0.234 / 0.798 | 0.234 / 0.804 | -0.001 / +0.006, n.s. |
+| set changed (share of moving frames) | 0.553 | 0.545 | -0.007 n.s. | 0.543 | 0.543 | 0.000 |
+| still predraw total | 1.918 | 1.889 | -0.029 n.s. | 1.026 | 1.023 | -0.003 n.s. |
+| over the pan windows: total / rings | 3.164 / 0.806 | 2.367 / 0.002 | -0.798 [-1.075, -0.521] / -0.804 | 1.564 / 0.231 | 1.365 / 0.002 | -0.200 [-0.312, -0.088] / -0.228 |
+
+**Why the numbers moved** [L for the numbers; I where marked]:
+- **The rings.** A visible-set change (on 54-55 % of the moving frames, the same in both arms) now walks rings 0 and 1
+  only, about 0.004 ms a moving frame, where main walked every tile of the map breadth-first and rebuilt the whole bake
+  order (about 2.5 ms a change on huge, 0.77 on Large: the moving-frame mean over the change share). The Large map has
+  fewer tiles, so its walk and its gain are about a third of the huge save's.
+- **What came back: copies +0.03 to +0.05 ms and caches +0.06 ms (huge).** Both are walks over every tile that run on
+  every frame in both arms with the same work (the same draw copies made, 3.8-3.9 a moving frame, and the same tiles
+  handed, 3.9-4.0). The cause is the memory cache `[I: from the pattern below; no cache counter was read]`: on main the
+  ring walk had just written `dist` in every tile of the map, so the next two walks over the same tile array found it in
+  the cache; with the walk gone they read it as a still frame does. The pattern `[L]`: on main a moving frame's copies
+  and caches were CHEAPER than a still frame's (huge copies 0.371 moving against 0.41 still, caches 0.671 against 0.77;
+  20.4 of auto-cycle-pan-cost.md saw the same, 0.34 against 0.39 and 0.60 against 0.72), while on the branch moving and
+  still are about equal (copies 0.420 against 0.41, caches 0.728 against 0.75). So the branch did not add work there:
+  it lost the warm cache that main's whole-map walk paid for. The net gain is the predraw total's (-1.23 ms huge), not
+  the rings' (-1.37).
+- **prep +0.018 ms (huge), and not in the pans.** `nextBakes` (inside requestPrep, in the predraw) asks, while the order
+  is deferred, whether any tile outside the visible set needs a bake (`bakeDue(true)`, a scan over every tile), and
+  rebuilds the order (the whole walk) when one does. The scan is memoised only when no tile at all needs a bake, and a
+  bake, a raise or a dropped tile clears that. Over the pan windows prep is equal (0.0009 ms in both arms, huge and
+  Large), and over the still frames too (0.009 huge): so the rise sits in the moving frames outside the pans, the
+  load's settle and the far jump, where tiles still need bakes `[I: from where it is and is not; no counter counts the
+  scans or the rebuilds]`. There the scan runs on each such frame, and a frame with a tile outside the view to bake
+  pays the whole walk in prep. On the Large save (+0.001 n.s.) the map is smaller.
+- **Where the full walk went.** It runs in `idle()` (the slice after the pass) when that slice will take a tile, or
+  in prep as above; on a baked map with no raise it does not run at all. Its cost in `idle()` is outside the predraw
+  and is not measured here (11.6).
+- **The picture is the same** (rule A byte-equal; 11.4's tests compare the order every reader sees with the eager walk's).
+
+### 11.6 Not verified (5586)
+
+- No counter counts the deferred rebuilds or the `bakeDue` scans: where prep's +0.018 ms comes from is read from
+  where it is (outside the pans) and is not (pans, still frames) `[I]`; the cost of the walk now in `idle()` is not
+  measured.
+- The cache explanation of copies and caches is inferred from the moving-against-still pattern; no hardware counter
+  was read.
+- The A/B ran on the laptop only (no oldpc run) and at radius -1 only; radius >= 0 keeps the eager walk (11.2).
+- The model of 11.3 is a model of the design in Python, not of the C++; the C++ is checked by 11.4's tests.

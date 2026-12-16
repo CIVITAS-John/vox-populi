@@ -16,6 +16,7 @@ struct MergeRig
 	ca::TimelineFrame f;
 	std::vector<cu::PlayerInput> pl;
 	double t = 1000;
+	double dt = 1000.0 / 30.0;   // ticket 5506: the frame step (the corelessquiet_* cases close at 3.5 and 32 ms)
 	int64_t id = 41;
 	uint32_t seq = 1;
 	MergeRig() : core(port, Log)
@@ -47,7 +48,7 @@ struct MergeRig
 			af.view().applyTo(sc, c);
 			af.view().remember(sc, c);
 		}
-		t += 1000.0 / 30.0;
+		t += dt;
 		id++;
 	}
 	// one EXE frame's position record of 1001 (a frame mark first, as the bridge sends them)

@@ -100,6 +100,7 @@ class TestDescriptor(unittest.TestCase):
         d = xf.descriptor_raw('Release-5.4.8')
         if over.get('shell_config', 'i3') != 'i3':
             d.pop('options', None)   # ticket 0837: the file carries the i3 option set, allowed only with i3
+            d.pop('option_offers', None)   # ticket 5381: and D392's offers, also i3 only
         d.update(over)
         return descriptor.parse(d, 'test', expect_tag='Release-5.4.8')
 

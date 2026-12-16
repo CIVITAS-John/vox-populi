@@ -1898,6 +1898,67 @@ sha256 b2522fa1...; the laptop's testbed runner restarted 14:52 on runner 0723.1
 - **For J2 (0713)**: the window before the join stays the predraw (1.4-1.8 ms wide) plus a 0.02 ms draw head; the polls
   (4.6-4.9 ms a frame on this laptop) are the room J2 moves after the fork.
 
+#### 5.16.4 Design 3's two pool parts for the record-ahead jobs: W4's helping join and W8's log collector (ticket 5570, merged in main `85c11bdba`; written 2026-12-14 by w13-0686 for ticket 5554) [C: the headers and tests at `85c11bdba`]
+
+Design: the Architect's design 3 note, `research/07-architecture-decisions/architect-2026-12-12-record-on-worker.md`
+section 4, rules W4 and W8. Built by 5570 (worker w11-0686, branch `task-5570-helping-join`, squash `63e2e06bd`, merge
+`85c11bdba`); its proof and the commands are in `server/evidence/0686/d3s1/a/README.md`. At that merge nothing in the scene
+uses either part (no key, no default, no output change). Line numbers below are at `85c11bdba` (unchanged in main
+`c2dd86bc8`).
+
+**W4, the helping join** (`server/src/render/srv_frame_jobs.h`):
+
+- `const FrameJobResult& FrameJobs::join(FrameJob& job, std::initializer_list<FrameJob*> helpWith);` (h:285; the plain
+  `join(FrameJob&)` is h:278). When `job` runs on a worker (`kRunning`: the join would wait), the join first claims each
+  job of `helpWith` that is still queued, in the pool's queue order (not the list's), one per round under the pool's mutex
+  (the claim is R4's, so a job runs once: on a worker or here), and runs it on the joining thread under that job's own
+  MXCSR (R7); the helped job's owners have the joining thread as runner (R2), so its own module's `mayCall` is true there.
+  It stops helping once `job` has ended, then waits as before. Skipped: a named job a worker has claimed, one not forked,
+  `job` itself, one of another pool. A join whose job is still queued (R4 runs it inline) or already done helps nobody.
+  (`srv_frame_jobs.cpp` `FrameJobs::helpQueued`, `joinImpl`.)
+- A helped job stays forked and owned until its own `join`, which returns at once: `FrameJobResult::helpedRun` true
+  (h:162), `inlineRun` false, `joinWaitMs` 0; its `lines` and `failed` as at any join (a throw in a helped job is reported
+  at that job's own join, W7).
+- The helping join's own result: `helpedJobs` (h:164, how many it ran) and `helpJobsMs` (h:165, its time in them; not in
+  `joinWaitMs`, which stays the time asleep).
+- `FrameJobs::Counts` (h:296): `helpedRuns` (jobs run by a helping join; `inlineRuns` and `workerRuns` do not count them, so
+  `workerRuns + inlineRuns + helpedRuns` = runs) and `helpingJoins` (joins that ran at least one).
+- R8's jitter (`render_test_frame_jobs_jitter`): 0-5 ms before each job a helping join claims (`helpQueued`, after the
+  state check, then the state is read again).
+- Tests (`server/tests/render/frame_jobs/frame_jobs_test.cpp`): `TestHelpingJoin` ("a helped job runs once": U on the one
+  worker, E and T queued; `join(u, {&t, &e})` runs E then T on the joining thread, each once, `mayCall` true inside, owners
+  held until their own joins, `helpedRun` there with `joinWaitMs` 0, counts `helpedRuns 2, helpingJoins 1`);
+  `TestHelpAfterClaim` ("a help after the claim runs nothing": a named job a worker has claimed is left to it and its join
+  waits as always; with 0 workers and with the joined job already done the join helps nobody); `TestHelpJitter(1|2
+  workers)`: design 3's frame shape (U; T and E forked; `join(U,{T,E})`, `join(T,{E})`, M forked, `join(M,{E})`,
+  `join(E)`) over 200 frames under jitter: every job once a frame, outputs equal to the serial ones, the three paths adding
+  up to the runs. The helped path is rare under jitter (12 + 6 of 1,600 runs on the workstation [L, 5570's run]); its
+  behaviour is proved by the two deterministic tests.
+
+**W8, the log collector** (`server/src/render/srv_render_common.h`):
+
+- `constexpr size_t kLogCollectMaxLines = 4096;` (h:106); `struct LogCollected { bool note; SYSTEMTIME at; std::string
+  body; }` (h:107: RNote or RLog, the line's local time, the formatted body without stamp and newline); `struct
+  LogCollector { std::vector<LogCollected> lines; size_t dropped; }` (h:113); `class LogCollectScope { explicit
+  LogCollectScope(LogCollector& c); ~LogCollectScope(); }` (h:118); `LogCollector* LogCollecting();` (h:130, the calling
+  thread's collector or null); `size_t LogCollectFlush(LogCollector& c);` (h:132).
+- While a scope lives on a thread, `RLog` and `RNote` on that thread write nothing: each line is appended to the scope's
+  collector (a thread-local pointer, `srv_render_common.cpp` `Out`). A scope restores the scope it replaced when it ends
+  (nesting: a helped job's scope inside the render thread's own).
+- `LogCollectFlush(c)` writes c's lines in the order they were made, with their own times, as RLog / RNote would have,
+  empties c (and its `dropped`) and returns how many lines it wrote, the LOUD line included. A flush on a thread inside a
+  scope goes into that scope's collector (order holds through nesting).
+- The cap: at most 4,096 lines between two flushes; later lines are only counted (`dropped`) and the flush ends with one
+  `LOUD: render log: N lines of a frame job were dropped after the first 4096 it collected (ticket 5570, W8: the
+  collector's cap)` RNote line.
+- Use: the job's closure opens the scope around its work; the render thread calls `LogCollectFlush` after the job's join.
+  One thread at a time uses a collector (the pool's fork and join hand it over under its mutex). A job that throws keeps
+  what it logged before the throw. The body-cut notice (5273) is collected right after its line; the slow-write notice is
+  about the flush's write. The crash path does not know a collector's lines (`LogFlushForCrash`): lines in a collector when
+  the process dies are lost, as `FrameJob::log` lines were before.
+- Tests: `TestLogCollector` (two jobs on two workers at once, held until the flush; the flush order is the log's order; a
+  throwing job's lines kept; nested scopes; the cap's 4,096 kept + one LOUD line).
+
 ### 5.17 0713: the prepare phase (the drain and the polls before the camera) [C: the code; L: marked]
 
 Written 2026-11-24 by the 0713 implementer (account B, branch `task-0713-prepare-phase`). Design: the Architect's
@@ -2300,6 +2361,10 @@ Written 2026-11-25 from 14:05 EST by the 0753 implementer (account A, branch `ta
 Architect's route (a), `research/07-architecture-decisions/architect-2026-11-25-frame-gap-route.md` section 5 (rules
 A1-A6).
 
+*Which input table is current (2026-12-12, 5553):* 5.20.10, made at main `aaf4df968` for all three lists with the
+fork-to-join column of design 3. The A2 table in 5.20.2 is 0753's (2026-11-25, end list only, recorded on the render
+thread) and stays as its record.
+
 #### 5.20.1 Step 0: the join wait before any build [L: 0748's and 0754's logs; no run of this ticket]
 
 Reader: `server/evidence/0753/step0_0753.py RENDER_LOG ...` (the `units 1s` job numbers weighted by the second's jobs, and
@@ -2582,6 +2647,502 @@ MC-B, no other form tried.)*
   scene) do not meet the recorded stages [L].
 - **ASan** (`run_all.py --asan --only render-host`, 14:22-14:48): 247 passed, none skipped, no ASan report [L].
 
+#### 5.20.10 The input table again for design 3 (W3): all three lists, with the fork-to-join column (5553 phase A, 2026-12-12) [C: the code at main `aaf4df968`; I: marked]
+
+Written 2026-12-12 22:35 EST by w7-0686 (account B, ticket 5553 phase A, branch `task-5553-d3-step0`). Read only: no
+build, no run. Design: the Architect's W1-W3 (`research/07-architecture-decisions/architect-2026-12-12-record-on-worker.md`
+section 4). Method and grep patterns: `server/evidence/0686/d3s0/method_5553a.md`. Line numbers are at `aaf4df968`;
+`srs` = `server/src/render/srv_render_scene.cpp`, `fow` = `server/src/render/srv_fow_scene.cpp`, `ter` =
+`render/src/terrain/terrain.cpp`, `for` = `server/src/forest/srv_forest_scene.cpp`.
+
+**The spans (W1).** T and E are forked at today's record point (`srs` 1467); M after T's join, the terrain's execute and
+its brackets (after `srs` 1487). The render thread inside each span [C]:
+- T (to the terrain's place, `srs` 1471): `unitShadowStep` (1468: the units' join 3433 with `beginJoined` 3521,
+  `UnitShadow::apply` 3439 with the units' `drawMask`, `WaterSceneShadow` 3454), `raCheckPrediction` (1470). Jobs
+  beside it: E, and the units' job until 3433.
+- M (to the middle's place, 1612): the units' join when there is no shadow step (1518), the models' camera rows and
+  `beginFrame` (1527-1549), the water with its reflection callbacks (ice, units' and models' `drawReflection`, 1553-1606),
+  `IceHook` (1608). Job beside it: E.
+- E (to `drawEnd`, 1667): all of the above, the terrain's and the middle's executes, the models' `drawScene` (1648), the
+  units' `drawScene`, `unitsFrameDone`, `drawParticles` (1655-1663), the models' `frameDone` (1666). Jobs beside it: T, M,
+  the units' job.
+
+Decision words: **stays** (no writer and no conflicting reader in the span); **W2** (taken as a value at the record
+point; for outputs: handed back as a value and applied by the render thread after the join); **assigned** (one side owns
+it from fork to join; the order of W1 or the join does the rest); **filled** (made before the fork: init); **locked**.
+
+**List T, the terrain (`recordStep2`, `srs` 3618-3638): 8 rows.**
+
+| # | Input (owner) | Written [C] | Touched between fork and join? | Decision |
+|---|---|---|---|---|
+| T1 | `cam` (`c5t::Camera`, Scene::draw local) | `srs` 1222-1228 | no (a local; a job needs its own copy) | W2 |
+| T2 | `SceneFrame f` (frame id for `raFinish`) | the host / decide (R9) | no | W2 |
+| T3 | Options `opT` (copy of `op`, predicted shadow, `gpuTiming=false`) | `op` 1229-1452; `opT` 3624-3626 | yes: the shadow step writes `op.shadow.srv` (3452); `opT` is already a copy | W2 (the closure owns the copy) |
+| T4 | the predicted shadow SRV in `opT` (`UnitShadow::m_outSrv`, `mergedSrv()`, `srv_unit_shadow.h` 62) | `UnitShadow::makeTargets` releases and remakes it (`srv_unit_shadow.cpp` 217, 42-49), called by `apply` on a tap size or format change (345-354) | **yes**: `apply` runs on the render thread inside T's span; a worker could bind a released view. A changed view only drops the list after the step (`srs` 3663) | **W2 with a reference**: AddRef at the record point, Release after T's join; the misprediction rule stays. **Blocks T off the render thread** until done |
+| T5 | targets `rtv`, `dsv`, `w`, `h` (the sink's) | the host, fixed over the draw | no | W2 (values) |
+| T6 | the terrain renderer's tables (`Impl`: tiles' caches, styles, z range, pages, shaders, states, buffers, LUTs, `fogRamp`, `specMap`) | `setTileCache` (`render/src/bakeresidency/residency.cpp` 1380, from `beforeDraw` `srs` 1220), `setTileStyles` (poll 1011, 1056), `setHeightField` / `updateHeightRegion` (poll, `applyField` 763, live terrain), init | no: the render thread's only renderer calls in the span are the brackets after T's join (`srs` 1476-1478) and the inline fallbacks; no pass of section 8 holds the renderer (below) | stays |
+| T7 | the renderer's per-draw scratch: `cbFrame`, `cbFog`, `cbTile`, `cbOwn`, `cbWater` (Map DISCARD, `ter` 571-577), `blockZ0/Z1/blockCulled` (2007-2009, 2064), `drawMark` and tiles' `grayMark` (1956, 2140), `lod` (read 1794, committed 2230), `lastGpuMs` (read 2228) | T itself; M's Screen Overlay pass (the same buffers and vectors, `drawMark`); the brackets `gpuTimingBegin` / `End` (`listQ`, `q`, `serial`, `pollQueries` -> `lastGpuMs`, `ter` 580-599, 1606-1626) | only by M and the brackets, which W1 puts after T's join | assigned: T to its join, then the brackets, then M (W1's order; W5 owner on the renderer for T and M alike) |
+| T8 | T's outputs `m_raTerrainFs`, `m_raTerrainDs`, `m_raTerrainList` | `srs` 3633-3637 | read at the execute, after the join | assigned (the job's result) |
+
+**List M, the middle (`srs` 3640-3656): 14 rows.**
+
+| # | Input (owner) | Written [C] | Touched between fork and join? | Decision |
+|---|---|---|---|---|
+| M1 | `f.cam` view 0 and projection, `f.nowMs`, `f.frameId` (arc, extras, forest) | the host (R9) | no | W2 |
+| M2 | the arc's queued spawn `m_arcPending`, `m_arcPend` | `arcFeed` (`srs` 3795-3816, the drain before decide); cleared by `arcDraw` 3849 | no (the drain is not in the draw) | stays |
+| M3 | the arc's state: sim `m_arc` (`render/src/arc/mesh.cpp` 350-380), renderer `Impl` (`draw.cpp` 217-218, 242, 245), `m_arcLastMs`, `m_arcC`, `m_arcLastErr` | `arcDraw` itself; `arcFeed` (`removeAll`) | no | assigned (M) |
+| M4 | `m_grid`, `m_haveGrid` (arc, extras, forest, path; also the units' job and passes, read only) | `applyField` (`srs` 758-774) and live terrain (`srv_liveterrain_scene.cpp` 758, 883), both from `poll` (`srs` 1059) | no | stays |
+| M5 | the extras module (`VisibleOutline` state, `srv_extra_visible_outline.cpp` 536-625; its buffer grows by `CreateBuffer` 298-322) | `extrasDraw` itself | no (`totalsLine` reads its counters after the draw) | assigned (M) |
+| M6 | the fog view the extras read: `m_fow.state()`, `states()` address and size, `tableWidth/Height`, `fogGeneration()` (`srs` 4375-4383) | `readTable` (`fow` 716-778, the drain), `fail()` from `admit` / `handOver` (`fow` 1154-1331, 1653, before the record point), `drawWithout` (`PollScene`, `srv_render_host.cpp` 2384, outside the draw) | no writer in the span [C]; a read of another list's module (E owns the fog scene) | W2 (the fog view) |
+| M7 | the path's depth decision and copy target: `m_pathDepthSaved`, `m_pathDepthAhead`, `m_pathDepthTex`, `m_pathDepth` | `pathDepthPrepare` (`srs` 4083-4130; may remake the texture 4103-4127 and call `pathFail`), `pathSaveDepth` (4067-4081), draw start (1208) | yes: E reads the decision and the view (4136-4137) | W2: `pathDepthPrepare` at the record point always; M's `pathSaveDepth` only issues the `CopyResource` with the value |
+| M8 | the forest's own state (`m_last`, `m_blocks`, `m_built`, `m_state` and `fail()`, counters, load waits, placement cache `placement.cpp` 602-619, Screen Overlay target `ensureTarget` `for` 477-522, tree renderer `forest/draw.cpp` 682) | `drawStage` itself (`for` 991-1204); `onField` (poll) | no; the tree-shadow hook (1212-1283) has no production caller (`setPlotHook`: tests only) | assigned (M) |
+| M9 | the forest's reads of the renderer's tables: `fogRamp()` (`for` 1038, 1169), `fowLut(i)` (1173), `tileGrid()` / `tileStyleAt()` (938-956) | as T6 | no | stays |
+| M10 | the forest's Screen Overlay pass (`terrain.drawScreenOverlay`, `for` 1117 = `drawPass(.., true)`): reads the LOD T committed (`ter` 1794, 1801, 2230) and `lastGpuMs`; writes T7's buffers, block vectors, `drawMark` | `ter` 1635-2233 | only by T and the brackets, both before M's fork | assigned (as T7). This is why M can never overlap T (5.20.3's LOD reason plus the shared scratch) |
+| M11 | `fowAnim` (a pointer into the fog scene's `m_terrain.fowAnim`, `for` 1157-1158, passed at `srs` 3654) | `beforeWorld` (`fow` 1563), `releaseDevice` | no writer in the span; a pointer into E's module | W2 (`fowAnim` by value) |
+| M12 | the forest's Options (`opT` today, predicted shadow) | `op` 1229-1452, the shadow step 3452 | with M forked after the shadow step: no | W2: `op` as after the shadow step (no prediction for M) |
+| M13 | forest cut and feature ids (`m_cut`, `ForestFeatureIdsNow()`, `srv_forest_ids.h` 37-46) | the cut tap; any DLL thread | the ids may change at any time | locked (SRW lock, as today) |
+| M14 | M's outputs `m_raMidList`, `m_raMidPathDepth` | `srs` 3656, 3648 | read at the execute, after the join | assigned (the job's result); `m_raMidPathDepth` goes with M7 |
+
+**List E, the end (`recordDrawEnd`, `srs` 3689-3719): 11 rows.**
+
+| # | Input (owner) | Written [C] | Touched between fork and join? | Decision |
+|---|---|---|---|---|
+| E1 | the fog scene's draw inputs: `m_state`, `m_maskOk`, `m_level`, `m_partOn`, `m_partSeed`, `m_terrain.mask/fowAnim`, `m_drawViews`, `m_cloudWorld`, `m_lastIn` (which points into `m_states` and `m_views`, `fow` 1471, 1506-1508) | `beforeWorld` (`fow` 1372-1574, before the record point), `readTable` (the drain), `init`, `releaseDevice` | no writer. Other readers in the span, all const: the models' `modelsFrameTextures` (`srs` 3282-3288), the forest's inline fallback | assigned (E owns the fog scene, W5) |
+| E2 | the fog scene's outputs: cloud, cell and particle stats and counters, error strings (`fow` 1656-1700, 1904-1952), the scratch depth (`scratchDepth`, created at draw time, 1954-2014) | `afterWorld` itself; `afterWorld` writes no `m_state` (no `fail`, `drawWithout`) | read by `listTiming` after the join (1741) and `secondLine` / `totalsLine` after the draw | assigned (E) |
+| E3 | the particle sim and its step thread (`render/src/fow/particles.cpp`) | `frame` joins the previous step (1006) and starts the next at its end (1071, `launch` 795-803) on the renderer's own `std::thread` (771, 798), with `StepPool` helpers (196-276); `sim()` and `reset()` join (834, 985) | the step runs past the call into the next frame, as today | assigned (E; only `afterWorld` calls `frame`) |
+| E4 | `m_recording`, `m_recTimed` (`setRecording`, `srv_fow_scene.h` 285-291; `fow` 1750-1753) | `recordDrawEnd` (`srs` 3697, 3709, 3716) | `listTiming` reads it at E's place, after the join | assigned (E) |
+| E5 | the path's feed inputs `m_pathChanged`, `m_pathNodes`, `m_pathBits`, `m_pathMouseX/Y`, `m_pathShown` | `pathFeed` (`srs` 3961-4040, the drain) | no (`m_pathShown` is also read by `pathDepthPrepare`, before the fork) | stays |
+| E6 | the path's own state `m_pathInst`, `m_pathClock`, `m_pathLastMs`, `m_pathC`, `m_pathPlacedLogs`, `m_pathLastErr`; models `m_pathM`, renderer `m_pathR` | `pathDraw` (4132-4306); `pathFail` from `pathDepthPrepare` (before the fork) | no | assigned (E) |
+| E7 | the path's depth decision and view (`m_pathDepthSaved`, `m_pathDepth`, `srs` 4136-4137) | M7 | yes (M today) | W2 (M7) |
+| E8 | the fog view the path reads: `m_fow.states()`, `tableWidth/Height` (4158-4159) | as M6 | no writer; another list's read of E's own module is fine, but the value is shared with M | W2 (the same fog view as M6) |
+| E9 | `f.cam` (every view, `numViews`, `camWorld`, projection), `f.nowMs`, `f.frameId` | the host (R9) | no | W2 |
+| E10 | `m_grid` | as M4 | no | stays |
+| E11 | E's outputs `m_raEndList`, `m_raEndInline`, `m_raEndTimed` | `srs` 3714-3717 | read at `drawEnd` after the join | assigned (the job's result) |
+
+**Shared across lists, passes and the process: 13 rows.**
+
+| # | Input (owner) | Written [C] | Touched between fork and join? | Decision |
+|---|---|---|---|---|
+| S1 | `m_dirty` (`srv_render_scene.h` 1118) | `arcDraw` (M, `srs` 3897) and `pathDraw` (E, 4305) set it; the render thread clears it at 1495, inside T's and E's spans | **yes**: a write-write race in design 3. **At main today** the arc's and the path's request, recorded at the record point, is cleared by 1495 whenever record ahead is on, so a growing arc or a turning destination ring does not keep a still camera's frames coming [C: the order]; [I: seen live only when the EXE's frame stamp holds, `srs` 1150]; the clear moved before the record point by ticket 5560 (2026-12-12, end of this section) | W2 (output): each stage hands back "redraw wanted"; the render thread ORs it into `m_dirty` at the list's execute. **Blocks M and E off the render thread** |
+| S2 | `m_rac` counters, `m_raLastErr` (`raFinish` 3600-3617, `recordAhead` 3557-3577) | every list's `raFinish`; the render thread at each execute | yes (`finishFailed` from three lists) | assigned: per-list counters, summed by the render thread after each join (W8) |
+| S3 | `m_raCtx`, the one deferred context (`srs` 284, released 664) | T, M and E record on it in turn | yes once two lists record at once | assigned: three contexts made at init, one per list (W1) |
+| S4 | `m_raRecordTicks` (3649, 3718; read 1640) and the `StageScope` marks in `recordStep2` / `recordDrawEnd` (`vppacing::CurrentPass` is thread-local) | the recordings | yes (read at 1640 inside E's span) | assigned: each job measures its own time (W8) |
+| S5 | `RNote` and the modules' log callbacks (the extras' `ExtrasLog` 4325) | `srv_render_common.cpp` 270-305: SRW locks `s_logLock` / `s_qLock`; the host callback `s_fn` is called unlocked | from any thread | locked; the host callback's thread safety is [I]; W8's collector keeps the order |
+| S6 | device calls at draw time: E's scratch depth (`fow` 1977-2003), the extras' buffer growth, the forest's overlay target, the path depth target (moves to the record point with M7); in the passes: the unit shadow's targets (`srv_unit_shadow.cpp` 230-250), water geometry (`render/src/water/water.cpp` 719, 722), the models' lazy views, buffers and textures (`render/src/landmarks/draw.cpp` 347, 505-510, 548-575, 701-749, 1002), the units' buffers (`render/src/units/draw.cpp` 792, 833-834; `particle_draw.cpp` 724, 887) | the device | yes, from several threads | stays: the device is not single-threaded (`srv_render_host.cpp` 1528) [S: D3D11 device calls are thread-safe] |
+| S7 | shader loaders (`render/src/shaders`: `ShaderSection` immutable after parse, no statics) and `gamefs::GameFiles` (const reads, per-module instances) | init only for every list module; draw-time lazy reads only in landmarks and units, each on its own instance | no | filled (at init) |
+| S8 | `ForestFeatureIds` (`srv_forest_ids.h` 45) | any DLL thread | yes | locked (SRW) |
+| S9 | the fog resample's shader blob cache (`render/src/fow/resample.cpp` 112-113) | the overlay resample, render thread, before the record point (`srs` 1269, 1328) | not reached by any list | locked (mutex) |
+| S10 | `m_opt` (`SceneOptions`) | init | no | filled (init) |
+| S11 | `StripTestState` (`render/src/effects/particle_draw.cpp` 100, unlocked) | the units' particle pass (render thread) | not reached by any list (`render/src/fow/particles.cpp` does not use effects) | stays (render thread only) |
+| S12 | the roads producer's slots (`srv_extras.h` 114, 254-267, 328-357; `srv_extra_roads.cpp` 84-85, 418) | the models' layer (`srv_model_layer_c5r.cpp` 1046, 2035, 2111) | not reached by `extrasDraw` (only the outline, `srv_extras.cpp` 48-63) | locked (mutex), not a list input |
+| S13 | the frame-jobs pool itself | the units' evaluate step fans out on it (`FrameJob::runRange`, `server/src/units/srv_units_scene.cpp` 1939) | the recording jobs would queue beside it [I] | assigned by W4's helping join; the units' range keeps its own claim (R4) |
+
+**Totals.** 46 rows: T 8, M 14, E 11, shared 13. **Stays: 10** (T6, M2, M4, M9, E5, E10, S6, S11; with S7 and S10 filled
+at init). **W2: 14** (T1-T5, M1, M6, M7, M11, M12, E7, E8, E9, and S1 as an output). **Assigned: 17** (T7, T8, M3, M5,
+M8, M10, M14, E1-E4, E6, E11, S2, S3, S4, S13). **Locked: 5** (M13, S5, S8, S9, and S12, which is not a list input).
+The shared caches and their decisions: the terrain renderer's scratch (T7 / M10, assigned by W1's order), the fog scene
+(E1-E4, assigned to E, its view to M and the path by value), the path depth target (W2 at the record point), the one
+deferred context (three), the counters and stage marks (per job), the log (locked), the device (free-threaded [S]), the
+shader loaders and game files (filled at init), the forest ids and the resample cache (locked).
+
+**Rows that block a list from recording off the render thread** until phase B does what the row says: T4 (T: the
+predicted shadow view's lifetime); S1 (M and E: `m_dirty`); M7 / E7 (M and E: the path depth decision and target); M6,
+M11, E8 (M and E: the fog view and `fowAnim` as values); M12 (M: the Options after the shadow step); S2, S3, S4 (all
+three: counters, contexts, timing). With them done, no row is "yes" without a decision.
+
+**W2's list, confirmed and extended.** Confirmed: `cam`, the `SceneFrame`, the Options (T with the predicted shadow map;
+M as after the shadow step), `fowAnim`, the fog view (state, `states()` address and size, table width and height, fog
+generation), the path's depth decision. Extended: (a) the predicted shadow view is held with a reference by T's closure
+(T4); (b) the path depth target's view and texture go with the decision (M7); (c) the targets and size (T5); (d) outputs
+come back as values: "redraw wanted" for the arc and the path (S1), each list's counters and recording time (S2, S4),
+T's `FrameStats` and status, E's "timed" bit.
+
+**Section 8 of the Architect's note, answered [C unless marked]:**
+- *The models' layers* reach the fog scene only through `modelsFrameTextures()` (`srs` 3282-3288: `m_fow.terrainInputs()`,
+  const; the mask and cloud base), written only before the record point. No reference to the terrain renderer, the
+  forest, the arc, the path or `Scene::m_extras` (searched `terrain::Renderer|Renderer&|fogRamp|fowLut|FowScene|
+  terrainInputs|SceneForest|m_arc|m_extras|pathDepth` over `server/src/render/landmarks`, `cities`, `server/src/units`,
+  `srv_water_scene.*`, `srv_unit_shadow.*`: comments only). They use the roads producer's locked slots (S12). They load
+  model files and make views and buffers lazily at draw time (S6). The models' per-frame state across `beginFrame` /
+  `drawReflection` / `drawScene` was not audited for design 3's second part (5.20.3 still holds).
+- *The water* holds no pointer to the renderer, the fog scene, the forest or the path. Its inputs are unlocked namespace
+  globals (`g_waterOverlay`, `g_waterShadow`, `g_waterFow`, the hooks; `srv_water_scene.cpp` 594-686), written only by
+  `Scene::draw` (before the record point and in the shadow step) and `srv_render_host.cpp` 3125: render thread only, not
+  a list input. It loads its own fog ramp (`water.cpp` 852).
+- *The ice* draws from `m_iceIn`, copied at `srs` 1426-1450 before the record point; `ice.cpp` 657-696 reads only those
+  SRVs. `Renderer::fogRamp()` and `fowLut()` are plain getters (`ter` 1562, 866-868) whose pointers change only at init,
+  `setFowLut` (no server caller) and release.
+- *The units' passes* (reflection, scene, particles, `unitsFrameDone`) reach no list object: `UnitsCameraOf` is built
+  from `f` (`srs` 1168), the grid is read only, `unitsFrameDone` writes `m_unitsMode` only (3366-3370).
+- *The units' job* copies the plot states and table at its head (`srs` 3486-3489) and reads `&m_grid` only. It already
+  runs beside today's recording (`recordAhead` records only while it is forked, 3554).
+- *The unit shadow step* is the one pass that frees something a list holds: T4.
+- *Statics under `render/src/`*: none mutable in terrain, fow (except the particle step's own thread, E3, and the
+  `static ParticleSim none` fallback, `particles.cpp` 832), pathmodels, forest or arc (searched `^\s*static\s|thread_local|
+  mutex|atomic|g_`). Process-wide objects are S5-S12.
+- *Corrections to the note* (2026-12-12): (1) section 3, "the fog scene's state as the extras read it (`m_fow.state()`,
+  which the end list's failure path can write)": `afterWorld` writes no `m_state` at `aaf4df968` (`fow` 1656-2013 hold no
+  `fail(`, `m_state =`, `drawWithout`); the state changes only before the record point and in `PollScene`. The fog view
+  still goes by value (W2), as a read of E's module. (2) Section 8, "the fog particles' step has a worker of its own,
+  joined inside the call": it is joined at the *next* `frame` (E3), so the step thread outlives E's join, as it outlives
+  today's inline draw.
+
+**Phase B's plan (the code step 0 needs), file by file.** Still recorded on the render thread; rule A byte-equal.
+- `srv_render_scene.h`: `m_raCtx` becomes three contexts (T, M, E), made where `srs` 284 makes one and released at 664.
+  A per-list record (context, list, frame id, the W2 inputs, the outputs: status and `FrameStats` for T, "timed" for E,
+  "redraw wanted", finish failures, recording ms, inline count). `m_raMidPathDepth` goes; `m_pathDepthAhead` stays a
+  render-thread flag.
+- `srv_render_scene.cpp`:
+  1. At the record point (1467): take the W2 values once: `cam`, `f`, `opT` with the predicted view AddRef'ed (T4), the
+     fog view and `fowAnim` (M6, M11, E8), and run `pathDepthPrepare` always (M7), as the end-only path does today.
+  2. Record T, then E, on their own contexts at the record point. Record M after the terrain's execute and brackets
+     (after 1487; the draw returns at 1506 on a failed terrain draw as today) with `op` as after the shadow step;
+     `raCheckPrediction` then drops T only, and M never predicts.
+  3. `arcDraw`, `extrasDraw`, `pathSaveDepth`, `pathDraw` and the forest call take the values instead of reading
+     `m_fow`, `m_pathDepth*` and `f` from members: `extrasDraw(.., fogView)`, `pathDraw(.., fogView, depth)`,
+     `pathSaveDepth(ctx, dsv, depth)` (the copy only), the forest's `fowAnim` from the value.
+  4. `m_dirty`: `arcDraw` and `pathDraw` return "redraw wanted"; the render thread ORs it into `m_dirty` at the list's
+     execute or the inline place. With record ahead on this changes which frames are drawn (it repairs S1's lost
+     request); no picture changes. The lead decides whether step 0 carries that repair or keeps today's loss.
+  5. W6 part: each list carries its frame id; the execute compares it with the frame drawn; a mismatch is LOUD,
+     counted, fatal in test builds, and drawn inline. Failing-first needs a seam that shifts the id without a new key
+     (for example a test-only entry the render-host test program calls) [I: the form is phase B's].
+  6. `raFinish`, the exception path and `dropRecorded` per context; the guard at the end of `draw` releases all three.
+- `srv_fow_scene.h/.cpp`: one accessor for the fog view as a value (state, `states()` address and size, width, height,
+  fog generation, `fowAnim`).
+- `srv_render_host.h/.cpp`: `record ahead 1s` gains per-list recording time and the inline count (W8 part); totals
+  likewise.
+- `server/tools/sceneshot/sceneshot.cpp`: the per-list counters in its end line.
+- `server/tests/render/test_render_host.py` (the new fields, the frame-id test), `renderfx.py` only if a TEST variable
+  is added.
+- Proof as the ticket says: rule A in two arms (off; on), the debug layer, ASan on the render-host suite.
+
+*S1's repair (ticket 5560, w8-0686, 2026-12-12 23:32 EST; branch `task-5560-redraw-lost`):* at main `d6d986eb3` the
+order holds [C]: `Scene::draw` calls `recordAhead` at `srs` 1493, which records `arcDraw` (3677, sets `m_dirty` at 3929
+while the arc grows) and `pathDraw` (3734, sets it at 4337 while the ring turns), and the clear was at 1521, after the
+terrain's place; nothing else between those lines sets `m_dirty` (feeds and polls run outside the draw). The fix moves
+`m_dirty = false` to just before the record point (one line moved, no new flag); inline draws are unchanged (their arc
+and path come after both places). Phase B's step 4 (the OR at the execute) is then needed only when the lists move off
+the render thread. Test: `test_record_ahead_keeps_the_recorded_redraw_request` (source order; render_host_test has no
+arc or path to grow). Who it touches [C]: the release descriptors ship `[Renderer] ServerArc = 0` and `ServerPath = 0`
+(`tools/release/releases/Release-5.5.json`, `Release-5.5.1.json`; `options/src/vp64_options.cpp` defaults 0), so in a
+shipped build the EXE draws the arc and the path and this code does not run: no player sees the loss today (5560 stays
+p4, no hotfix, MC #42566). Live, 2026-12-13 17:46-17:56 EST [L] (fix build `bf4676783`, c5h-551-b, VP 5.5.1 mods, T18
+save copy, ServerArc = ServerPath = 1, harness cap 30 fps, camera still; `server/evidence/5560/results.txt`): record ahead
+auto 30.4 drawn frames/s with 30.4 lists/s, record ahead 0 30.5/s, and in both arms 0 redraws (no draw of a stamp already
+drawn): **at a still camera the EXE publishes a new camera block every frame**, so `Scene::decide`'s early return
+(`srs` 1176) does not hold and every frame is drawn whatever `m_dirty` says. So main's loss cannot lower the drawn rate
+there; it matters only while a stamp is held (the fog, the field or the tap holding the camera) [I; main's arm was dropped
+by MC #42566]. The ticket's "falls to about 0" is therefore not seen in play. Trap [L]: arcs raised by `lua.py --state
+InGame` with `Events.SpawnArrowEvent` never reach the server (0 `arc: spawn` lines): in that state the event is the stock
+table, and the bridge's wrapper lives in the InGame context's own environment (vpproxy.log gen 1); a live arc needs the
+game's own raise (a ranged unit's attack aim).
+
+#### 5.20.11 Design 3 step 0 as built: three contexts, inputs by value, and the input table at this head with the fork-to-join column (5553 phase B, 2026-12-13) [C: the code at branch `task-5553-d3-step0b` `e430c5edb`; L: marked; I: marked]
+
+Written 2026-12-13 by w12-0686 (account B, ticket 5553 phase B). Design: the Architect's W1, W2, W3, W6 and W8
+(`research/07-architecture-decisions/architect-2026-12-12-record-on-worker.md` section 4); plan: 5.20.10's "Phase B's
+plan". Base: 5560's fix (`task-5560-redraw-lost` @`bf4676783`, the `m_dirty` clear before the record point) with main
+`10c40c492`. Line numbers are at `e430c5edb`; `srs` = `server/src/render/srv_render_scene.cpp`. Every list is still
+recorded on the render thread (step 1 moves the recordings into frame jobs); no key, no default and no timing claim.
+
+**What step 0 changed [C].**
+- *Three deferred contexts (W1, row S3).* `Scene::m_ra[kSceneListT|M|E]` (`RaList`: context, this draw's list, the frame
+  id recorded into it, the redraw request), all three made by `init` (`srs` 287, all or none: a failure turns record
+  ahead off, LOUD) and released with the device. `FinishCommandList`, every execute and every release stay where they
+  were (A1); the same calls go into the same lists.
+- *The values (W2).* The record point (`recordAhead`, `srs` 3645) takes once, on the render thread, `m_raIn`: the
+  `SceneFrame` (camera block, clock, frame id), the terrain camera, the targets and size, the fog view (`FowScene::view()`,
+  `srv_fow_scene.cpp` 1742: state, the plot states' address and count, table width and height, fog generation and
+  FOWAnim; rows M6, M11, E8) and the path's depth decision (`pathDepthPrepare` there always, `srs` 3676; rows M7, E7) as a
+  `ScenePathDepth` (saved, texture, view). `pathSaveDepth` only issues the copy with the decision it is given;
+  `pathDraw` and `extrasDraw` take the fog view and the depth as arguments; the inline places pass `FowScene::view()` and
+  the draw's own decision (`pathDepthAtPlace`, the old rule: decided at the copy's place unless the record point took it).
+- *T (`recordTerrain`, `srs` 3812)* records at the record point with its own copy of the Options (row T3) whose shadow map
+  is the one the shadow step will hand the terrain. That view is held by a reference (`AddRef`, row T4) until T's place
+  (`raReleasePrediction` right after the terrain's execute or inline draw, `srs` 1563, and in `dropRecorded`): the map
+  that `UnitShadow::apply` may free and make again can no longer be bound by the list after its release, and the
+  prediction check (`raCheckPrediction`, now dropping T only) can no longer match a new view that took the freed one's
+  address [C: the reference keeps the old object alive].
+- *E (`recordDrawEnd`, `srs` 3899)* records at the record point after T, from `m_raIn` alone.
+- *M (`recordMiddle`, `srs` 3866)* is recorded after the terrain's place (`srs` 1580: after T's execute, its timing
+  brackets and the terrain draw's failure return), with its own copy of the Options as the shadow step left them (row
+  M12: no prediction any more) and `m_raIn`. It is recorded whenever the draw recorded at the record point (also when T
+  was not predicted or was dropped). Before 5553 M was recorded at the record point right after T, with T's predicted
+  Options, and dropped with T on a misprediction.
+- *Row S1 by value.* `arcDraw` and `pathDraw` return their redraw request (the arc grows, the ring turns) instead of
+  writing `m_dirty`; inline the caller sets `m_dirty` at once; a recorded list keeps it in `RaList::redraw` and the render
+  thread sets `m_dirty` at the list's place (executed or mismatched), when the list is dropped, or when
+  `FinishCommandList` refused it. With 5560's clear before the record point no request is lost [C]; no job writes
+  `m_dirty` any more.
+- *W6, the frame id.* Each list is stamped with `m_raIn.f.frameId` at `FinishCommandList`; at its place `raTake`
+  (`srs` 3756) compares it with the frame drawn. A mismatch: LOUD (the first three, then every 100th), counted
+  (`frameMismatch`), the list released unexecuted and the stage drawn inline at its place; fatal (stderr line, exit
+  `0xF1`, `TerminateProcess`, no box) while the frame jobs' owner checks are fatal (`render_test_frame_jobs_jitter=1`, the
+  test programs). TEST ONLY seam: `C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=N` adds N to every stamp, taken only with record
+  ahead on and `render_test_record_ahead_always=1` (else LOUD "ignored"); no server.cfg key.
+- *W8 part.* Per list: lists recorded, recording ms, places drawn inline in a draw that recorded (no list: not recorded,
+  refused, dropped or mismatched); `record ahead 1s:` gains `t_rec= t_rec_ms_mean= t_inline= m_rec= m_rec_ms_mean=
+  m_inline= e_rec= e_rec_ms_mean= e_inline=` before ` | ` and `t_inline= m_inline= e_inline= frame_mismatch=` in the
+  totals part; `record ahead totals:` gains `per list (ticket 5553) recorded t m e, record ms t m e, inline t m e, frame
+  mismatches`; sceneshot's end gains `sceneshot: record ahead lists: ...`. `record_ms_max` is now per drawn frame over
+  every list's recording (it was the record point's whole call).
+
+**The spans at this head (where step 1 forks and joins; the render thread's own work in each) [C].**
+- T: forked at the record point (`srs` 1539), joined at the terrain's place (1545). Render thread: `unitShadowStep`
+  (1540: the units' join 3531 with `beginJoined`, `UnitShadow::apply` 3537, `WaterSceneShadow`), `raCheckPrediction`
+  (1542). Jobs beside it: E, the units' job until its join.
+- E: forked at the record point after T, joined at the end's place (`drawEnd` 3931 via 1739). Render thread: all of the
+  draw from 1540 to 1739, including T's execute and brackets (1545-1561), M's fork (1580), the units' join without the
+  shadow step (1592), the models' `beginFrame` (1623), the water with its reflection passes (1675), the ice (1682), M's
+  execute (1684), the models' and the units' scene passes, the particles, the models' `frameDone`. Jobs beside it: T, M,
+  the units' job.
+- M: forked after T's place (1580), joined at the middle's place (1684). Render thread: the units' join without the
+  shadow step (1592) and `beginJoined`, the models' camera rows and `beginFrame` (1601-1623), the water with its
+  reflection callbacks (ice, units' and models' `drawReflection`, 1675), `IceHook` (1682). Jobs beside it: E, the units'
+  job until 1592.
+
+**The table (W3) at this head: every row of 5.20.10 with the column "written or read by the render thread, or by another
+list's job, between this list's fork and its join?" and its decision now.** Decision words as in 5.20.10. "Done" names
+where this head implements the decision.
+
+| # | Input | Touched between fork and join? | Decision at this head |
+|---|---|---|---|
+| T1 | `cam` | no | W2, done (`m_raIn.cam`) |
+| T2 | `SceneFrame` | no | W2, done (`m_raIn.f`) |
+| T3 | T's Options | yes for `op` (the shadow step writes `op.shadow.srv`); T reads only its copy | W2, done (`recordTerrain`'s `opT`) |
+| T4 | the predicted shadow view | yes (`apply` may free and remake it inside T's span) | W2 with a reference, done (AddRef at the record point, Release at T's place / `dropRecorded`) |
+| T5 | targets, size | no | W2, done (`m_raIn.rtv/dsv/w/h`) |
+| T6 | the terrain renderer's tables | no (no renderer call in T's span but the inline fallback, which runs only without T's list) | stays |
+| T7 | the renderer's per-draw scratch | only by the brackets (around T's execute, after T's join) and M's Screen Overlay pass (M forked after T's place) | assigned by W1's order, done (M moved after T's place) |
+| T8 | T's outputs (`m_raTerrainDs`, `m_raTerrainFs`, T's list) | read after the join | assigned |
+| M1 | `f` (camera, clock, id) | no | W2, done (`m_raIn.f`) |
+| M2 | the arc's queued spawn | no (the drain is outside the draw) | stays |
+| M3 | the arc's state | no | assigned (M) |
+| M4 | `m_grid` | no (written only by the poll) | stays |
+| M5 | the extras module | no | assigned (M) |
+| M6 | the fog view the extras read | no writer; a read of E's module | W2, done (`m_raIn.fog`) |
+| M7 | the path's depth decision and copy target | was yes (E read M's decision) | W2, done (decided at the record point; M's `pathSaveDepth` only copies by `m_raIn.depth`) |
+| M8 | the forest's own state | no | assigned (M) |
+| M9 | the forest's reads of the renderer's tables | no | stays |
+| M10 | the forest's Screen Overlay pass (T's LOD, T7's scratch) | T and its brackets are before M's fork now | assigned by W1's order, done |
+| M11 | `fowAnim` | no writer; a pointer into E's module before | W2, done (`m_raIn.fog.fowAnim`) |
+| M12 | the forest's Options | no (M is forked after the shadow step) | W2, done (`recordMiddle`'s `opM`, no prediction) |
+| M13 | forest cut and feature ids | any DLL thread | locked (SRW, as before) |
+| M14 | M's list | read at its execute after the join | assigned; `m_raMidPathDepth` removed |
+| E1 | the fog scene's draw inputs | no writer; const reads by the models and the forest's inline fallback | assigned (E) |
+| E2 | the fog scene's outputs | read after the join | assigned (E) |
+| E3 | the particle sim and its step thread | the step runs past the call, as inline | assigned (E) |
+| E4 | `m_recording`, `m_recTimed` | read at E's place after the join | assigned (E) |
+| E5 | the path's feed inputs | no (`m_pathShown` read by `pathDepthPrepare` before E's fork) | stays |
+| E6 | the path's own state | no (`pathFail` from `pathDepthPrepare` is before E's fork) | assigned (E) |
+| E7 | the path's depth decision and view | no (a value) | W2, done (`m_raIn.depth`) |
+| E8 | the fog view the path reads | no writer; shared with M as a value | W2, done (`m_raIn.fog`) |
+| E9 | `f.cam`, clock, id | no | W2, done (`m_raIn.f`) |
+| E10 | `m_grid` | no | stays |
+| E11 | E's outputs (`m_raEndInline`, `m_raEndTimed`, E's list) | read at E's place after the join | assigned |
+| S1 | `m_dirty` | no job writes it at this head | W2 (output), done (`RaList::redraw`, set by the render thread at the place) |
+| S2 | the counters `m_rac`, `m_raLastErr` | step 0: written only on the render thread; step 1: `raFinish` and `raRecorded` would run on the recording threads | assigned: per-list arrays at this head (`listRecorded`, `listRecordMs`, `listInline`); the shared sums (`recordMsTotal/Sec/MaxSec`, `finishFailed`, `m_raLastErr`) and the per-list ones must be handed back and summed after each join in step 1 (W8's collector). **Done by 5554 (2026-12-14, 5.20.12):** `RaJobOut` handed back, summed by `raCommit` on the render thread after the join |
+| S3 | the deferred context | no (one per list) | assigned, done (three contexts) |
+| S4 | `m_raRecordTicks` and the stage marks | `m_raRecordTicks` written by M's and E's recordings, read at 1712 inside E's span | assigned: each list's own time is measured at this head (`listRecordMs`); in step 1 the job hands its time back and `m_raRecordTicks` is summed after the joins (the marks on a worker count nothing). **Done by 5554 (2026-12-14, 5.20.12), not as a sum after the joins:** a thread-local of the recordings' draw-stage time on a thread with a pass timer, read by the render thread as a window (an E helped at the units' join would be missed by a sum after M's join) |
+| S5 | `RNote` and the log callbacks | from any thread | locked (W8's collector keeps the order in step 1) |
+| S6 | device calls at draw time | from several threads | stays (free-threaded device); the new `AddRef`/`Release` of T4 run on the render thread |
+| S7 | shader loaders, game files | no | filled (init) |
+| S8 | `ForestFeatureIds` | any DLL thread | locked |
+| S9 | the fog resample's blob cache | not reached by a list | locked |
+| S10 | `m_opt` | no | filled (init) |
+| S11 | `StripTestState` | not reached by a list | stays |
+| S12 | the roads producer's slots | not a list input | locked |
+| S13 | the frame-jobs pool | the recordings would queue beside the units' range | assigned by W4 (step 1) |
+| S14 (new) | `m_raIn` itself | written only at the record point, before every fork | stays (the W2 store; read only by the lists) |
+| S15 (new) | `m_pathDepthPick`, `m_pathDepthAhead` | written at the record point (before the forks) and at the middle's inline place only in a draw that did not record | stays (render thread); the lists read `m_raIn.depth` |
+| S16 (new) | `m_pathDepthTex`, `m_pathDepth` (the target behind the value) | remade only by `pathDepthPrepare` (before the forks), released with the device | stays |
+| S17 (new) | `RaList` (context, list, frame id, redraw) | each list writes only its own element; the render thread reads it at the place after the join | assigned per list |
+| S18 (new) | `m_raShadowPredicted` | render thread only (record point, check, T's place) | stays (render thread); T reads its own `opT` |
+| S19 (new) | `m_raTestFrameSkew` | init only | filled |
+
+**Totals.** 52 rows (46 of 5.20.10 + 6 new). Every row is "no", or its input is a value (W2: T1-T5, M1, M6, M7, M11,
+M12, E7, E8, E9, S1, 14 rows, all done at this head), or it is assigned, filled or locked and named. Two assigned rows
+need step 1's collector to stay true once a worker records: S2 (the shared counter sums) and S4 (the record ticks);
+at this head both are written only on the render thread. The shared caches: the terrain renderer's scratch (T7, M10:
+W1's order), the fog scene (E1-E4 assigned to E, its view by value), the path depth target (S16, made before the forks),
+the three contexts (S3), the counters and marks (S2, S4, per list), the log (locked), the device (free-threaded [S]), the
+loaders and files (filled), the forest ids and the resample cache (locked).
+
+**Why the re-order is a no-op for the pictures [C; rule A below proves it].** M moved from the record point to after T's
+place. Between the two points the render thread runs `unitShadowStep`, the prediction check, T's execute with the
+terrain's GPU timing brackets, the inline terrain draw when T has no list, and `raReleasePrediction`. M's stages read none
+of what those write: the brackets write only `lastGpuMs` (`render/src/terrain/terrain.cpp` 599), which the Screen Overlay
+pass copies into its own `FrameStats.gpuMs` and draws nothing from (2228); the shadow step's map reaches M only through
+the Options, which M takes after the step (equal to T's prediction whenever T's list is executed); T's LOD and scratch are
+written by T's recording or the inline draw, both before M either way. E moved from after M to right after T at the
+record point; M's and E's stages share no state (5.20.10 rows M3-M14 against E1-E11) except the path's depth decision,
+which is now a value taken before both. The inline arm (record ahead off) runs the same stages at the same places as
+before with values equal to the members it read (`FowScene::view()` at the place, `m_pathDepthPick` the decision
+`pathSaveDepth` took before).
+
+**Builds and tests (2026-12-13, workstation, plain GAPs #42908 and #43261) [L].** Server compile check (`build_server.py`
+on the lock `4035ac846`'s source with release-pgo deps, runbook 1.2's 5431 form): OK in 280 s. Failing first: the
+render tests built at `f91579938` (the seam and the tests, `raTake` without the check) fail both W6 tests (no mismatch
+line; no exit 0xF1), exit 1. At the head (`4fdc11f9a`, main merged): render-host plain 357/1, the one failure the
+bake-fit case of ticket 5579 (it also fails 2 of 5 solo on 5570's own build, without this code); render-host ASan 358/0
+with 0 reports (at `8865420aa`, before the last two main merges); the debug layer (`render_test_d3d_debug=1`) off arm
+358/0, on arm (`render_record_ahead=1`, `render_test_record_ahead_always=1`) 356/2: 5579's case and the skew-refused case,
+which took `always=1` from the arm's keys (fixed by setting `always=0` in the case: the record-ahead tests 15/15 plain, the
+W6 tests 4/4 in the on arm); `debug_scan_0753.py`: one message in both arms, the same (`OpenSharedResourceByName`
+E_INVALIDARG in `test_missing_cache_texture_use`, which opens a missing name on purpose), so record ahead's three
+contexts add none (14,277 lists recorded in the on arm). The first GAP's render-host run also found a real gap: the
+`record ahead totals:` line was skipped when lists were recorded but none executed (`m_raOn` is off by the totals), fixed
+in `8865420aa`.
+
+**Rule A (2026-12-14 00:05-01:09 EST, workstation, RULE A #43320 under MC GO #42972; branch head `bbce6ae61`, code
+`255336f1f`) [L].** `bash server/evidence/0686/d3s0/rulea5553b.sh all|raon|show`; record ahead off (the player's
+default): run_all exit 0, render-host 358/0, scenebundle-programs 5/0, scenebundle-py 42/0, offline-equals-live 18/0;
+record ahead on (`C5_SCENESHOT_RECORD_AHEAD=1`, `C5_SCENESHOT_FRAME_JOBS=1`): offline-equals-live 18/0. Single bundles at
+tolerance 0:0, colour and depth, both arms: GARRISON_0009 8/8 and 8/8, FOG_0008 8/8 and 8/8, HUGE_0350 (the library's
+`C5H-0301-HUGE_0350_20261211-122643_workstation`; the 2026-11-22 bundle that `show_0753.sh` names is no longer in the
+library) 8/8 and 8/8. The on arm's own lines: 8 lists a run, recorded t 7, m 8, e 8, inline t 1 (the first frame has no
+merged shadow map yet, so T is not predicted and is drawn at its place), frame mismatches 0, dropped 0, finish failed 0;
+recording ms per run t 1.7-3.8, m 2.4-4.0, e 3.1-13.9 (offline, 8 frames: not a timing claim). Every result:
+`server/evidence/0686/d3s0/acceptance.txt`. A first start (#43278) was paused for OWNER PLAYS (#43279) after its
+render-host suite; that run is void and all suites were run again from the start.
+
+#### 5.20.12 Design 3 step 1 as built: the three lists as frame jobs (5554, 2026-12-14) [C: the code at branch `task-5554-d3-step1-jobs` `cc2b2c7e5`; L: marked; I: marked]
+
+Written 2026-12-14 by w13-0686 (account B, ticket 5554, D3-1b). Design: the Architect's W1 and W4-W10
+(`research/07-architecture-decisions/architect-2026-12-12-record-on-worker.md` section 4) on step 0 (5.20.11) and on
+5570's helping join and log collector (5.16.4). Base: main `c2dd86bc8`. `srs` = `server/src/render/srv_render_scene.cpp`,
+line numbers at `cc2b2c7e5`. No default change: `render_record_ahead_jobs` auto is OFF in this ticket; no timing claim.
+
+**The key and its resolution (W9) [C].** `render_record_ahead_jobs` = auto (absent) | 0 | 1 (`HostConfig::recordAheadJobs`,
+`srv_render_host.cpp`; any other value refuses the configuration). `Scene::init` (`srs` 361-397) turns the jobs on only with
+1, record ahead on (its three contexts), at least one frame-jobs worker and a device without
+`D3D11_CREATE_DEVICE_SINGLETHREADED`; auto says "auto is off until the default's A/B". 1 is also taken without driver
+command lists (as A4's 1; LOUD). One line names it: `record ahead jobs: on|off (render_record_ahead_jobs=..., ticket 5554):
+lists TME; device flags 0x.. (single-threaded .., PREVENT_INTERNAL_THREADING_OPTIMIZATIONS set|not set), driver command
+lists .., frame-jobs workers N[: why]`. TEST key `render_test_record_ahead_jobs_lists` = 1..7 (bit 1 T, 2 M, 4 E: only those
+lists are jobs, the others recorded on the render thread at their record points). With the jobs on, any TEST key
+(`render_test_frame_jobs_jitter`, `_record_ahead_always`, `_end_only`, `_jobs_lists`) makes the owner checks fatal (W5,
+exit 0xF1). The offline player takes the bundle's key (absent = 0) and the variables `C5_SCENESHOT_RECORD_AHEAD_JOBS`
+(auto/0/1) and `C5_SCENESHOT_RECORD_AHEAD_JOBS_LISTS` (1..7); its end line `sceneshot: record ahead jobs: on|off, lists N:
+worker t m e; at a join t m e; helped t m e; join wait ms t m e; job failures N`. The live server writes the key into a
+recorded bundle's render_config (`render_record_ahead_jobs`, not a renderer input).
+
+**Fork and join (W1, W4, W6) [C].** Each list's recording body is a lambda that captures `this` and its own Options copy
+by value (T: `opT` with the predicted shadow map; M: `opM` after the shadow step) and reads `m_raIn` (W2's values) and its
+own `RaList` element. `raRun` (`srs` 4020) forks it as the list's `FrameJob` (`m_raJobT|M|E`, `srv_render_scene.h`) with
+the modules it enters as owners (W5), or, with the jobs off or for a list the TEST key leaves out, runs it on the render
+thread and commits it at once (design 1 as 5553 left it). The places:
+- T forked at the record point after the render thread's prediction and its AddRef; `pathDepthPrepare` stays on the render
+  thread there, before E's fork (E owns the path's models); E forked next, whatever T's draw will return (a job's result is
+  known only at its join; a failed terrain draw ends the draw at T's place and the guard then joins and drops E's list:
+  counted `dropped`, and its redraw request is kept by row S1, so such a frame asks for one more draw, where the
+  render-thread arm never recorded E; the picture is the same, the draw ends at T's place in both).
+- The units' join in the shadow step helps `{T, E}` (`srs` 3692); the units' later join (no shadow step) helps `{M, E}`
+  (`srs` 1706). W4: a join that would wait runs those lists' jobs first if still queued, in the pool's queue order.
+- T joined right after the shadow step (`srs` 1652, helping `{E}`), before the prediction check; M forked after T's place
+  (after the terrain's execute and its GPU timing brackets) and joined at the middle's place (`srs` 1798, helping `{E}`);
+  E joined at the end's place (`drawEnd`, `srs` 4260).
+- The end guard (`JoinAtEnd`), `releaseDevice`, `joinFrameJobs` and the start of `recordAhead` join every list (T, M, E,
+  no rethrow) before `dropRecorded`; a list joined there and never executed counts as `dropped`.
+
+**Owners (W5) [C].** `FrameJobOwner`s in `Scene`: the terrain renderer, the fog scene, the path's models, the arc, the
+extras, the forest. T owns {terrain}; M {arc, extras, forest, terrain}; E {fog, path}. The render thread's entry points
+call `mayCall` (`Scene::raMay`): at the top of `arcDraw`, `extrasDraw`, `pathDepthPrepare`, `pathDraw`, and at the
+render-thread calls into the terrain renderer at T's place (`gpuTimingBegin`, the inline `draw`), the inline trees at the
+middle's place (forest and terrain) and the fog scene at the end's place (`listTiming`, the inline `afterWorld`). The
+render thread's reads of the fog scene inside E's span move to values: `modelsFrameTextures` reads `m_drawFog`, the copy of
+`FowScene::terrainInputs()` taken right after `beforeWorld` (row E1: no writer after it), and the inline extras and trees
+in a draw that recorded read the record point's `m_raIn.fog` (`Scene::fogViewHere`, rows M6, M11: the same values;
+`FowScene::view()` copies FOWAnim from the same member the terrain inputs hold).
+
+**The hand-back (W8, rows S1, S2, S4) [C].** A recording writes only its own list's members: `raFinish` (`srs` 3881), on
+the recording's thread, calls `FinishCommandList`, stamps the frame id (W6) and fills `RaJobOut` (recorded, made, the
+HRESULT, its own ticks). `raCommit` (`srs` 3903), on the render thread, at once after a render-thread recording and after
+the join for a job, does what `raFinish` did before: `listRecorded`, and for a refusal the kept redraw request (row S1),
+E's inline flag, `finishFailed`, the LOUD line and `m_raLastErr`; then `raRecorded` (record ms per list, total, second,
+max per frame). Row S4: a recording adds its draw-stage time to a thread-local (`RaPassDrawTicks`, `srs` 31) only on a
+thread with a pass timer (`vppacing::CurrentPass` is thread-local, null on a worker); the render thread reads its own as a
+window from the draw's start to the mid mark (`srs` 1827), so `drawMidTicks` leaves out exactly the recording its own draw
+stage counted, also when E was helped at the units' join before the mark. This replaces the brief's "sum m_raRecordTicks
+after the joins": a sum after M's join would miss an E recorded by the render thread at the units' join (counted in its
+draw stage) and count an E recorded by a worker (counted in no stage).
+
+**Logs and failures (W7, W8) [C].** The job opens a `LogCollectScope` on its list's `LogCollector` inside the job, so a
+worker, the render thread at the list's own join and the render thread helping at another join all collect. `raJoin`
+(`srs` 4043) then writes in order: the job's lines (`LogCollectFlush`), the pool's lines (`FrameJobResult::lines`: a
+throw's LOUD line), the pool's LOUD lines (owner violations), and `raCommit`'s. A job that threw ends the draw at its list's
+join with `std::runtime_error("ticket 5554: the recording of <the list> (frame job) threw: <the pool's line>")`; the joins
+come in place order, so the lowest-placed failure is the one reported; the guard and the clean-up joins never rethrow.
+
+**Counters (W8) [C].** Per list in `SceneRecordAheadCounters`: recorded by a worker, by the render thread at a join, of
+those helped at an earlier join; joins and their waits (mean, max); job failures. Lines: `record ahead jobs 1s: t_wk=
+t_join= t_help= t_wait_ms_mean= t_wait_ms_max= (m_, e_ the same) | total ...` and `record ahead jobs totals: lists N (bits T
+1, M 2, E 4); recorded by a worker t m e, by the render thread at a join t m e, of those helped t m e; joins t m e, join
+wait ms t m e, max t m e; job failures N` (only with the jobs on or a count). `perf/evidence/0686/c2/split5532.py` reads
+them per launch (`ra_<list>_rec_ms`, `ra_<list>_wk_share`, `ra_<list>_wait_ms`); with the jobs on, its `rec3` measures the
+render thread's own recording only (a list a worker recorded counts in no stage).
+
+**TEST seams [C].** Environment, honoured only with record ahead on and `render_test_record_ahead_always=1`, LOUD,
+otherwise one LOUD "ignored" line: `C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG=1` (each recording writes three numbered lines
+naming its thread; each join one line before the job's lines) and `C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW=<t, m, e>` (the
+named lists' recordings throw).
+
+**Tests (failing first) [C].** In `server/tests/render/test_render_host.py`: `test_record_ahead_jobs_hand_back_sums`
+(every recorded list counted by exactly one path; worker + at-join = recorded per list; record ms total = the per-list
+sums; nothing refused, dropped, inline or mismatched; a worker recorded some), `..._log_lines_after_the_join_in_order`,
+`..._throw_surfaces_at_the_join` (t, me, tme, e), `..._end_guard_counts_dropped` (jobs 1: dropped 1; jobs 0: 0),
+`..._test_lists_key`, `..._off` (W9's five reasons), `..._keys_refused`, and the source-order test extended (no recording
+writes `m_rac`, `m_raLastErr`, `m_dirty` or `m_raRecordTicks`). The failing-first commit `6d614016b` carries four stubs
+(no collector scope in a job; the per-path counts not made; a guard's join discards the hand-back; a job's throw only
+written), removed by `cc2b2c7e5`. Scripts: `server/evidence/0686/d3s1/gap5554.sh` (tables, compile check, ff, render-host
+plain and ASan, the debug layer in the jobs and jobs + jitter arms, restore) and `rulea5554.sh` (all, raon, jobs, jitter,
+show).
+
+**Builds and tests (2026-12-14 05:10-07:08 EST, workstation, plain GAP #43425, END #43459) [L].** `gap5554.sh` at
+`daab402b6` (code `cc2b2c7e5`): gen_table both builds exit 0, the tables back by hash. Server compile check against the
+lock `4035ac846`'s source (a `--shared` clone fetching VP64's `x64-0.1b10-pins`; fingerprint matches) with a copy of
+`623567bc1`'s release-pgo deps: OK in 143 s (not a build of record: its `bin` carries the older DLL). Failing first: the
+render tests built at `6d614016b` (the four stubs) fail the hand-back test (worker + at-join 0 against 80 recorded), the
+log-order test (a worker's numbered lines before its join line), the four throw tests (no FAILED: the stub only writes
+the throw) and the jobs arm of the end-guard test (the same stub ends it first, so the "guard discards the hand-back"
+stub is not shown failing on its own) - pytest exit 1. The render-thread arm of the end-guard test also failed there: my
+test's bug (with nothing recorded and record ahead off after the failure no totals line is written), fixed in
+`63c88cf9e`. At the head: render-host plain 378/0 (5553's 358 + 20 new), ASan 378/0 with 0 reports. The D3D debug layer
+(`render_test_d3d_debug=1`) over the render-host suite's binaries with `render_record_ahead=1;
+render_test_record_ahead_always=1; render_record_ahead_jobs=1; render_frame_jobs=2` added to every Rig config
+(`C5_RENDER_TEST_KEYS`): 376 passed, 1 failed, 1 skipped. The failure is by design: 5553's frame-id mismatch test with the
+lists as jobs and a TEST key has fatal owner checks (W5), so its mismatch ends the process (0xF1); the test now pins
+`render_record_ahead_jobs=0` and `render_test_frame_jobs_jitter=0` (the jitter key alone makes the checks fatal, 0711).
+The skip was the off test's "absent" case under an arm that sets the key; it now leaves the key out (`None`), no skip
+(COMMON 9). `debug_scan_0753.py`: one message, the pre-existing `OpenSharedResourceByName` E_INVALIDARG of
+`test_missing_cache_texture_use` (also in both of 5553's arms), so the jobs add none over 14,856 recorded lists; 163 logs
+ran with the jobs on, 0 owner-violation, one-writer or FATAL lines. The same with `render_test_frame_jobs_jitter=1`: 350
+passed, 27 failed, all timing or throughput cases that the 0-5 ms sleeps at every fork and job start slow below their
+bounds (event pacing, the prepare phase, camera drains, bake fit and yield, residency and bake-ahead deadlines, decal
+re-bake deadlines, idle-bake windows) plus the mismatch test above; the same single scan message (9,561 lists), 0 owner
+violations in 163 logs. The record-ahead tests (`-k record_ahead`, 35 cases) rerun on the same binaries at `206bba140`:
+plain 35/0, jobs arm 35/0, jobs + jitter arm 35/0. Status: `server/evidence/0686/d3s1/gap5554.status.txt`.
+
+**Rule A (2026-12-14 07:09-08:44 EST, workstation, RULE A #43460 under hold #43395; head `017729406`, code `cc2b2c7e5`)
+[L].** `bash server/evidence/0686/d3s1/rulea5554.sh all|raon|jobs|jitter|show`. Record ahead off (the player's default):
+run_all exit 0, render-host 378/0, scenebundle-programs 5/0, scenebundle-py 42/0, offline-equals-live 18/0. Record ahead
+on the render thread (`C5_SCENESHOT_RECORD_AHEAD=1`, `C5_SCENESHOT_FRAME_JOBS=2`, `C5_SCENESHOT_RECORD_AHEAD_JOBS=0`):
+offline-equals-live 18/0. The lists as frame jobs (`..._RECORD_AHEAD_JOBS=1`): 18/0. Jobs + jitter
+(`C5_SCENESHOT_FRAME_JOBS_JITTER=1`, owner checks fatal): 18/0. Single bundles at tolerance 0:0, colour and depth, in all
+four arms: GARRISON_0009, FOG_0008 and HUGE_0350 (`C5H-0301-HUGE_0350_20261211-122643_workstation`) 8/8 EQUAL each, 0 owner
+violations, 0 job failures, 0 frame mismatches, recorded t 7 m 8 e 8 (inline t 1: the first frame has no merged shadow
+map) in every on arm. Which path recorded the lists (8 frames, offline: not a timing claim): jobs arm GARRISON and
+HUGE_0350 worker t 0 m 8 e 8, T at its join 7 (all 7 helped: run by the render thread at the units' join, W4), FOG_0008
+worker t 3 m 8 e 5, at a join t 4 e 3 (E's 3 helped); with the jitter's sleeps at the forks the workers took nearly all
+(t 6-7, m 7, e 8). Every result: `server/evidence/0686/d3s1/acceptance.txt`.
+
+**Not verified.** No live launch ran: the MC moved the live launches (one hidden launch per machine class with the key on)
+unchanged to the default-A/B ticket, as its first step before any jobs-on arm (MC answer to lead-0686 #43462, main
+`5fbf037db`); 5554 merges on the offline evidence with `render_record_ahead_jobs` off and auto off. No timing claim of
+any kind (the record ms and join waits above are offline, 8 frames). The rows of 5.20.11 marked "no" are taken as
+5553 proved them; the owner checks guard only the named entry points (a module reached by another route is not checked).
+
 ### 5.21 0749: the idle bakes paused while the camera moves in the first 60 s after a load (the bake half of 0738's B) [C: the code; L: marked; I: marked]
 
 Written 2026-11-26 21:0x EST by impl-0749 (account B, branch `task-0749-idle-bake-after-load`). The target is 5.18
@@ -2682,6 +3243,7 @@ workstation was not possible in the session (the quiet lock was free but heavy j
 
 **Not done in 0749's claim** (MC #17846): the units' renderer opened off the render thread (0738's B, second half; its
 files are 0042's). It follows when 0042's wave lands, or as a follow-up ticket.
+(Corrected 2026-12-12 by the MC, from lead-0686's read-only check: this item is done on main since 2026-11-24 by ticket 0704 (5e02e4fcc: OpenRun opens the units' drawing renderer, loads and uploads its rows on its own thread; `openAsync = true` by default), with 5105, 5298 and 5347 after it; what remains after a load is the units' first drawn frame, 69-78 ms on oldpc by 5298. Ticket 0823 is closed as done by them.)
 
 **The laptop series** (MC #18392's grant, 2026-11-27 00:07 onwards) [C: the scripts; L: the runs].
 `server/evidence/0749/lap0749.sh` runs 0738's method (5.18) on the VP 5.5 copy tb1-55 with VP55-HUGE_0350-B:

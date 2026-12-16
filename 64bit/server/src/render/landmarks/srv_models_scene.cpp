@@ -118,7 +118,34 @@ public:
 			m_layer->setDrawAll(m_opt.drawAll);
 			m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
 			m_layer->setKeep(m_keep);   // ticket 0709
+			if(m_wonderWorld)
+				m_layer->setWonderWorld(m_wonderWorld);   // ticket 5512
 		}
+	}
+	void setWonderWorld(std::shared_ptr<const srvwonders::World> w) override
+	{
+		m_wonderWorld = w;   // ticket 5512
+		if(m_layer)
+			m_layer->setWonderWorld(w);
+	}
+	// ticket 5529: the layer's, while it is open on a device and the module has not failed
+	ID3D11ShaderResourceView* wonderShadow(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW,
+	                                       uint32_t rawH, const float* sm0, float wrapPeriod, std::string& why) override
+	{
+		if(m_failed || !m_layer || !m_layerOk || !m_deviceOk)
+			return nullptr;
+		return m_layer->wonderShadow(ctx, in, quality, rawW, rawH, sm0, wrapPeriod, why);
+	}
+	bool wonderShadowPredict(ID3D11ShaderResourceView* in, uint32_t quality, uint32_t rawW, uint32_t rawH, const float* sm0,
+	                         float wrapPeriod, ID3D11ShaderResourceView** srv) const override
+	{
+		if(m_failed || !m_layer || !m_layerOk || !m_deviceOk)
+		{
+			if(srv)
+				*srv = nullptr;
+			return true;
+		}
+		return m_layer->wonderShadowPredict(in, quality, rawW, rawH, sm0, wrapPeriod, srv);
 	}
 	void attachMode(VPShellMode* block) override
 	{
@@ -163,6 +190,9 @@ public:
 		if(!m_opt.any() || m_opt.source != kModelsSourceExe || m_failed)
 			return false;
 		m_c.polls++;
+		// ticket 5226 (log only): this poll's time by part (pollSplitText) and its accepts (the 1 s line)
+		const int64_t splitQ0 = Qpc();
+		const ModelLayer::AcceptTimes acc0 = acceptNow();
 		bool changed = false;
 		{
 			// the game database copy (srv_remote_main.cpp, made at each load while ModelDatabaseWanted, MC #6166)
@@ -189,9 +219,14 @@ public:
 		{
 			// until the layer is open the frames are not read (the control block is opened and the want bits written, so
 			// the compositor taps already; its frames are not acked, which it only counts)
+			const int64_t readerQ0 = Qpc();   // ticket 5226
+			bool got = false;
 			if(!m_layerOk)
 				m_reader->openOnly();
-			else if(m_reader->poll())
+			else
+				got = m_reader->poll();
+			m_split.readerMs += QpcToMs(Qpc() - readerQ0);
+			if(got)
 			{
 				m_c.framesAccepted++;
 				remember();
@@ -205,16 +240,20 @@ public:
 			// ticket 4879: the geometry section's buffers into the layer's store; the CPU-built keys the layer resolved since
 			if(m_geom && m_layerOk && m_deviceOk)
 			{
+				const int64_t geomQ0 = Qpc();   // ticket 5226
 				m_geom->poll(*m_layer);
 				const std::string note = m_geom->takeNote();
 				if(!note.empty())
 					RNote("LOUD: models: %s (the draw stays the EXE's)", note.c_str());
+				m_split.geomMs += QpcToMs(Qpc() - geomQ0);
 			}
 			if(m_layerOk && m_layer->takeCpuKeysChanged())
 				m_keysDirty = true;
 			if(m_layerOk)
 				freshness(qpc);
+			const int64_t pubQ0 = Qpc();   // ticket 5226
 			publishIfChanged(qpc);
+			m_split.publishMs += QpcToMs(Qpc() - pubQ0);
 			if(m_pub && m_reader->control())
 			{
 				const bool was = m_setAcked;
@@ -242,7 +281,184 @@ public:
 			if(m_mode.failed(why))
 				fail(why);
 		}
+		// ticket 5226 (log only)
+		const ModelLayer::AcceptTimes acc1 = acceptNow();
+		AddAccept(m_split.acc, acc0, acc1);
+		AddAccept(m_pollAcc, acc0, acc1);
+		m_split.polls++;
+		m_split.totalMs += QpcToMs(Qpc() - splitQ0);
 		return changed;
+	}
+	// ---- ticket 5226 (log only): the polls' parts and the accepts by caller ----
+	struct PollSplit
+	{
+		int64_t polls = 0;
+		double totalMs = 0, readerMs = 0, geomMs = 0, publishMs = 0;
+		ModelLayer::AcceptTimes acc;   // the accepts the polls ran (inside the reader's time: its content check)
+	};
+	PollSplit m_split;
+	ModelLayer::AcceptTimes m_pollAcc, m_frameAcc;   // since the start: the polls' accepts, beginFrame's
+	ModelLayer::AcceptTimes acceptNow() const { return m_layer ? m_layer->acceptTimes() : ModelLayer::AcceptTimes(); }
+	static void AddAccept(ModelLayer::AcceptTimes& sink, const ModelLayer::AcceptTimes& a0, const ModelLayer::AcceptTimes& a1)
+	{
+		sink.calls += a1.calls - a0.calls;
+		sink.readMs += a1.readMs - a0.readMs;
+		sink.resolveMs += a1.resolveMs - a0.resolveMs;
+		sink.cpuMs += a1.cpuMs - a0.cpuMs;
+		sink.restMs += a1.restMs - a0.restMs;
+		sink.missedMs += a1.missedMs - a0.missedMs;   // ticket 5538
+		sink.sightMs += a1.sightMs - a0.sightMs;
+		sink.draws += a1.draws - a0.draws;
+		sink.instances += a1.instances - a0.instances;
+		sink.droppedInstances += a1.droppedInstances - a0.droppedInstances;
+	}
+	// beginFrame's accepts (its pairing wait's reader polls and the put-back of the paired tap), on every return
+	struct FrameAcceptScope
+	{
+		ModelsSceneImpl& s;
+		const ModelLayer::AcceptTimes a0;
+		explicit FrameAcceptScope(ModelsSceneImpl& scene) : s(scene), a0(scene.acceptNow()) {}
+		~FrameAcceptScope()
+		{
+			const ModelLayer::AcceptTimes a1 = s.acceptNow();
+			AddAccept(s.m_frameAcc, a0, a1);
+			AddAccept(s.m_stage.acc, a0, a1);   // ticket 5538: the pass's
+		}
+		FrameAcceptScope(const FrameAcceptScope&) = delete;
+		FrameAcceptScope& operator=(const FrameAcceptScope&) = delete;
+	};
+	// ---- ticket 5538 (log only): the drawn frame's two models marks by part (beginFrame, drawScene) and drawReflection ----
+	struct StageSplit
+	{
+		int64_t frames = 0, puts = 0, refls = 0;
+		double beginMs = 0, ownMs = 0, pairMs = 0, putMs = 0;   // beginFrame: the whole, giveOwnership, the pairing, the put-back
+		double drawMs = 0, reflMs = 0;                          // drawScene and drawReflection, whole
+		ModelLayer::AcceptTimes acc;                            // beginFrame's accepts (the pass's split only)
+		ModelLayer::DrawTimes draw, refl;                       // the layer's draw() by part, scene and reflection pass
+	};
+	StageSplit m_stage, m_stageTot;   // since the host's pass began (resetPollSplit); since the start
+	static void AddDraw(ModelLayer::DrawTimes& sink, const ModelLayer::DrawTimes& a0, const ModelLayer::DrawTimes& a1)
+	{
+		sink.calls += a1.calls - a0.calls;
+		sink.commitMs += a1.commitMs - a0.commitMs;
+		sink.keptMs += a1.keptMs - a0.keptMs;
+		sink.fillMs += a1.fillMs - a0.fillMs;
+		sink.camMs += a1.camMs - a0.camMs;
+		sink.renderMs += a1.renderMs - a0.renderMs;
+		sink.keptDrawMs += a1.keptDrawMs - a0.keptDrawMs;
+		sink.restMs += a1.restMs - a0.restMs;
+	}
+	ModelLayer::DrawTimes drawNow(int pass) const { return m_layer ? m_layer->drawTimes(pass) : ModelLayer::DrawTimes(); }
+	// beginFrame's whole time and its parts into both splits, on every return
+	struct BeginScope
+	{
+		ModelsSceneImpl& s;
+		const int64_t q0;
+		double ownMs = 0, pairMs = 0, putMs = 0;
+		int64_t puts = 0;
+		explicit BeginScope(ModelsSceneImpl& scene) : s(scene), q0(Qpc()) {}
+		~BeginScope()
+		{
+			const double ms = QpcToMs(Qpc() - q0);
+			for(StageSplit* t : {&s.m_stage, &s.m_stageTot})
+			{
+				t->frames++;
+				t->beginMs += ms;
+				t->ownMs += ownMs;
+				t->pairMs += pairMs;
+				t->putMs += putMs;
+				t->puts += puts;
+			}
+		}
+		BeginScope(const BeginScope&) = delete;
+		BeginScope& operator=(const BeginScope&) = delete;
+	};
+	// a drawPass's whole time and the layer's parts into both splits
+	void timedDrawPass(ID3D11DeviceContext* ctx, int pass, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
+	                   uint32_t h, const FrameTextures& ft)
+	{
+		const int64_t q0 = Qpc();
+		const ModelLayer::DrawTimes d0 = drawNow(pass);
+		drawPass(ctx, pass, rtv, dsv, w, h, ft);
+		const ModelLayer::DrawTimes d1 = drawNow(pass);
+		const double ms = QpcToMs(Qpc() - q0);
+		for(StageSplit* t : {&m_stage, &m_stageTot})
+		{
+			if(pass == 0)
+			{
+				t->drawMs += ms;
+				AddDraw(t->draw, d0, d1);
+			}
+			else
+			{
+				t->refls++;
+				t->reflMs += ms;
+				AddDraw(t->refl, d0, d1);
+			}
+		}
+	}
+	void resetPollSplit() override
+	{
+		m_split = PollSplit();
+		m_stage = StageSplit();   // ticket 5538
+	}
+	void acceptLine(char* out, size_t n) const override
+	{
+		if(!n)
+			return;
+		out[0] = 0;
+		if(!m_layer || !(m_pollAcc.calls || m_frameAcc.calls))
+			return;
+		const ModelLayer::AcceptTimes& p = m_pollAcc;
+		const ModelLayer::AcceptTimes& f = m_frameAcc;
+		const StageSplit& g = m_stageTot;
+		const ModelLayer::DrawTimes& d = g.draw;
+		_snprintf_s(out, n, _TRUNCATE,
+		            "models accepts: poll n=%lld ms=%.2f read=%.2f resolve=%.2f cpu=%.2f rest=%.2f missed=%.2f sight=%.2f draws=%lld "
+		            "inst=%lld dropped=%lld | frame n=%lld ms=%.2f read=%.2f resolve=%.2f cpu=%.2f rest=%.2f missed=%.2f sight=%.2f "
+		            "draws=%lld inst=%lld dropped=%lld | stage frames=%lld begin=%.2f own=%.2f pair=%.2f put=%.2f puts=%lld draw=%.2f "
+		            "commit=%.2f kept=%.2f fill=%.2f cam=%.2f render=%.2f keptdraw=%.2f lrest=%.2f | refl n=%lld ms=%.2f layer=%.2f",
+		            (long long)p.calls, p.totalMs(), p.readMs, p.resolveMs, p.cpuMs, p.restMs, p.missedMs, p.sightMs, (long long)p.draws,
+		            (long long)p.instances, (long long)p.droppedInstances, (long long)f.calls, f.totalMs(), f.readMs, f.resolveMs,
+		            f.cpuMs, f.restMs, f.missedMs, f.sightMs, (long long)f.draws, (long long)f.instances, (long long)f.droppedInstances,
+		            (long long)g.frames, g.beginMs, g.ownMs, g.pairMs, g.putMs, (long long)g.puts, g.drawMs, d.commitMs, d.keptMs,
+		            d.fillMs, d.camMs, d.renderMs, d.keptDrawMs, d.restMs, (long long)g.refls, g.reflMs, g.refl.totalMs());
+	}
+	void frameSplitText(double stageMs, char* out, size_t n) const override
+	{
+		if(!n)
+			return;
+		out[0] = 0;
+		const StageSplit& g = m_stage;
+		if(!g.frames && !g.draw.calls && g.drawMs <= 0)
+			return;
+		const ModelLayer::AcceptTimes& a = g.acc;
+		const ModelLayer::DrawTimes& d = g.draw;
+		const double module = (std::max)(0.0, g.drawMs - d.totalMs());   // drawPass's own checks and counters
+		const double other = stageMs - g.beginMs - g.drawMs;              // signed: a negative value is a mark that missed
+		_snprintf_s(out, n, _TRUNCATE,
+		            " begin=%.2f own=%.2f pair=%.2f put=%.2f puts=%lld accepts=%lld read=%.2f resolve=%.2f cpu=%.2f rest=%.2f inst=%lld | "
+		            "draw=%.2f commit=%.2f kept=%.2f fill=%.2f cam=%.2f render=%.2f keptdraw=%.2f lrest=%.2f module=%.2f | other=%.2f | "
+		            "refl=%.2f",
+		            g.beginMs, g.ownMs, g.pairMs, g.putMs, (long long)g.puts, (long long)a.calls, a.readMs, a.resolveMs, a.cpuMs, a.restMs,
+		            (long long)a.instances, g.drawMs, d.commitMs, d.keptMs, d.fillMs, d.camMs, d.renderMs, d.keptDrawMs, d.restMs,
+		            module, other, g.reflMs);
+	}
+	void pollSplitText(char* out, size_t n) const override
+	{
+		if(!n)
+			return;
+		out[0] = 0;
+		if(!m_split.polls)
+			return;
+		const ModelLayer::AcceptTimes& a = m_split.acc;
+		const double other = (std::max)(0.0, m_split.totalMs - m_split.readerMs - m_split.geomMs - m_split.publishMs);
+		_snprintf_s(out, n, _TRUNCATE,
+		            " models: polls=%lld ms=%.2f reader=%.2f accepts=%lld read=%.2f resolve=%.2f cpu=%.2f rest=%.2f geom=%.2f "
+		            "publish=%.2f other=%.2f missed=%.2f sight=%.2f draws=%lld inst=%lld dropped=%lld",
+		            (long long)m_split.polls, m_split.totalMs, m_split.readerMs, (long long)a.calls, a.readMs, a.resolveMs, a.cpuMs,
+		            a.restMs, m_split.geomMs, m_split.publishMs, other, a.missedMs, a.sightMs, (long long)a.draws, (long long)a.instances,
+		            (long long)a.droppedInstances);   // ticket 5538: the rest's two stretches and the taps' counts at the end
 	}
 	void idle(double budgetMs) override
 	{
@@ -263,10 +479,15 @@ public:
 	}
 	void beginFrame(int64_t present) override
 	{
+		BeginScope split(*this);   // ticket 5538 (log only): declared first, so it holds the accept scope's work too
 		m_lastLag = -1;
+		const int64_t ownQ0 = Qpc();   // ticket 5538
 		giveOwnership();   // ticket 0789: the mode bits of this frame for the records put back below (R5)
+		split.ownMs = QpcToMs(Qpc() - ownQ0);
+		const FrameAcceptScope frameAccepts(*this);   // ticket 5226 (log only)
 		if(!present || !m_reader || !m_layerOk || m_failed)
 			return;   // no pairing: the newest frame the layer holds (offline, tests)
+		const int64_t pairQ0 = Qpc();   // ticket 5538: the pairing (its wait's reader polls included) up to the put-back
 		const Tap* t = findPresent(present);
 		double waited = 0;
 		if(!t && m_opt.pairWaitMs > 0)
@@ -320,6 +541,7 @@ public:
 			else
 			{
 				m_c.pairNone++;
+				split.pairMs = QpcToMs(Qpc() - pairQ0);   // ticket 5538
 				return;
 			}
 		}
@@ -357,9 +579,13 @@ public:
 				      m_hist.empty() ? -1LL : (long long)m_hist.back().present);
 			}
 		}
+		const int64_t putQ0 = Qpc();   // ticket 5538
+		split.pairMs = QpcToMs(putQ0 - pairQ0);
 		if(t->seq != m_layerSeq)
 		{
+			split.puts = 1;
 			const c5r::Status st = Validate(this, t->img->data(), t->img->size());
+			split.putMs = QpcToMs(Qpc() - putQ0);
 			if(!st.ok())
 			{
 				m_c.drawErrors++;
@@ -372,12 +598,12 @@ public:
 	void drawScene(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
 	               const FrameTextures& ft) override
 	{
-		drawPass(ctx, 0, rtv, dsv, w, h, ft);
+		timedDrawPass(ctx, 0, rtv, dsv, w, h, ft);   // ticket 5538 (log only): drawPass, timed
 	}
 	void drawReflection(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
 	                    uint32_t h, const FrameTextures& ft) override
 	{
-		drawPass(ctx, 1, rtv, dsv, w, h, ft);
+		timedDrawPass(ctx, 1, rtv, dsv, w, h, ft);   // ticket 5538
 	}
 	void frameDone(int64_t qpc) override
 	{
@@ -486,6 +712,19 @@ public:
 			            (unsigned long long)m_c.exactRefused, (unsigned long long)m_c.exactOutside, (double)m_c.exactOutsideMax,
 			            (unsigned long long)m_c.exactRemoved, (unsigned long long)m_c.missedLandmarks,
 			            (unsigned long long)m_c.exactNoEvidence);
+		}
+		// ticket 5555: the scene store's grid index: R3's walks and the selections, the entries visited against those a
+		// full walk would have visited (of=), the walks over every cell
+		if(strlen(out) + 1 < n)
+		{
+			const size_t u = strlen(out);
+			_snprintf_s(out + u, n - u, _TRUNCATE,
+			            " index cells=%u commit_walks=%llu commit_visited=%llu commit_of=%llu select_walks=%llu select_visited=%llu "
+			            "select_of=%llu full=%llu",
+			            m_c.indexCells, (unsigned long long)m_c.indexCommitWalks, (unsigned long long)m_c.indexCommitVisited,
+			            (unsigned long long)m_c.indexCommitEntries, (unsigned long long)m_c.indexSelectWalks,
+			            (unsigned long long)m_c.indexSelectVisited, (unsigned long long)m_c.indexSelectEntries,
+			            (unsigned long long)m_c.indexFull);
 		}
 		// ticket 0791: the CPU-built buffers kept after the geometry section freed them (here: the models line is full)
 		if(m_geom && strlen(out) + 1 < n)
@@ -808,6 +1047,8 @@ private:
 			m_layer->setDrawAll(m_opt.drawAll);
 			m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
 			m_layer->setKeep(m_keep);   // ticket 0709
+			if(m_wonderWorld)
+				m_layer->setWonderWorld(m_wonderWorld);   // ticket 5512
 		}
 		if(!m_layer || m_openStarted || m_dbPath.empty())
 			return;
@@ -1023,6 +1264,17 @@ private:
 			m_c.exactOutsideMax = (std::max)(m_c.exactOutsideMax, st.exactOutsideMax);
 			m_c.missedLandmarks = (std::max)(m_c.missedLandmarks, st.missedLandmarks);
 			m_c.exactNoEvidence = (std::max)(m_c.exactNoEvidence, st.exactNoEvidence);
+			if(st.indexCommitWalks || st.indexSelectWalks)   // ticket 5555: the scene store's index (totals)
+			{
+				m_c.indexCells = st.indexCells;
+				m_c.indexCommitWalks = (std::max)(m_c.indexCommitWalks, st.indexCommitWalks);
+				m_c.indexCommitVisited = (std::max)(m_c.indexCommitVisited, st.indexCommitVisited);
+				m_c.indexCommitEntries = (std::max)(m_c.indexCommitEntries, st.indexCommitEntries);
+				m_c.indexSelectWalks = (std::max)(m_c.indexSelectWalks, st.indexSelectWalks);
+				m_c.indexSelectVisited = (std::max)(m_c.indexSelectVisited, st.indexSelectVisited);
+				m_c.indexSelectEntries = (std::max)(m_c.indexSelectEntries, st.indexSelectEntries);
+				m_c.indexFull = (std::max)(m_c.indexFull, st.indexFull);
+			}
 		}
 		else
 		{
@@ -1075,6 +1327,7 @@ private:
 	mutable double m_winMaxPx[2] = {0, 0};   // ticket 4882: the largest shift per pass since the last line()
 
 	ModelsOptions m_opt;
+	std::shared_ptr<const srvwonders::World> m_wonderWorld;   // ticket 5512: null unless WonderPlacement is in effect
 	KeepOptions m_keep;   // ticket 0709
 	bool m_keepSaid = false, m_keepSaidOn = false, m_keepSaidStore = false;
 	// ticket 0789: the ownership handed to the layer (R5), the last one handed, and the previous accepted tap's header

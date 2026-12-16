@@ -107,6 +107,9 @@ def line(res: dict, dll_sha256: str | None = None) -> str:
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] in (['-h'], ['--help']):
+        print(__doc__)
+        sys.exit(0)
     if len(sys.argv) != 2:
         sys.exit('usage: python -I repeatcheck.py <out>/link.rsp')
     r = check(Path(sys.argv[1]))

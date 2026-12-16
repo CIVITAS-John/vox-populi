@@ -72,7 +72,7 @@ static UnitHold::Result Take(UnitHold& h, const HeldOp& o)
 
 static void TestWaitsKinds()
 {
-	const uint16_t yes[] = {12, 13, 14, 15, 16, 30, kHoldArrive};
+	const uint16_t yes[] = {12, 13, 14, 15, 16, 30, kHoldArrive, kHoldSwap};   // ticket 5470: kHoldSwap
 	for(uint16_t k : yes)
 		CHECK(UnitHold::waits(k));
 	const uint16_t no[] = {11, 17, 18, 19, 20, 21, 22, 23, 24, 25, 28, 29, 31, 32, 33, 101, 102};
@@ -710,8 +710,11 @@ void TestOtherReleases()
 	CHECK(r.drawn(1011) == 1 && !r.core.walking(0, 1011));
 	EmbarkCall(r, 1012, {43, 44}, true, {45}, 45, V | E);
 	CHECK(r.posAt(1012, r.cx(43), r.cy(43)) == 0);
-	for(int i = 0; i <= (int)kWalkQuietFrames + 1; ++i)
+	for(int i = 0; i <= (int)(kWalkQuietMs / 20.0) + 2; ++i)   // ticket 5150: F9 in time (was kWalkQuietFrames + 2 frames)
+	{
+		r.t += 20;
 		r.draw();
+	}
 	CHECK(r.drawn(1012) == 1 && !r.core.walking(0, 1012) && r.core.posCounters().quietEnds == 1);
 	EmbarkCall(r, 1013, {63, 64}, true, {65}, 65, V | E);
 	CHECK(r.drawn(1013) == 0);

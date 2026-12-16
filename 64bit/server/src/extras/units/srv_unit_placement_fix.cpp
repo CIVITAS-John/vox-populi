@@ -2,12 +2,15 @@
 // Written 2026-11-20 for this repository. SPDX-License-Identifier: GPL-3.0-or-later
 #include "srv_unit_placement_fix.h"
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
-#include <map>
+#include <unordered_map>
 #include <vector>
 
 #include "c5r/heightfield/heightfield.h"
+#include "../../render/srv_height_generation.h"   // ticket 5531 (relative: every builder of this file finds it)
 #include "c5r/units/placement.h"
 #include "c5r/units/unit_scene.h"
 
@@ -232,6 +235,25 @@ uint32_t GroundSignature(const hf::HeightGrid& g, float cx, float cy)
 	return h;
 }
 
+// Ticket 5531: the extra's own clock on the timed frames (a lap adds the nanoseconds since its start to acc on scope exit)
+typedef std::chrono::steady_clock LapClock;
+struct Lap
+{
+	bool on;
+	uint64_t& acc;
+	LapClock::time_point t0;
+	Lap(bool on_, uint64_t& acc_) : on(on_), acc(acc_)
+	{
+		if(on)
+			t0 = LapClock::now();
+	}
+	~Lap()
+	{
+		if(on)
+			acc += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(LapClock::now() - t0).count();
+	}
+};
+
 class FixUnitPlacement : public UnitExtra
 {
 public:
@@ -263,54 +285,112 @@ public:
 		}
 		if(!f.grid)
 			return true;   // no height field this frame: the scene draws no unit either
-		if(f.grid != m_lastGrid || f.grid->samplesX != m_lastSamplesX || f.grid->samplesY != m_lastSamplesY)
+		const uint16_t* buf = f.grid->h.empty() ? nullptr : f.grid->h.data();
+		if(f.grid != m_lastGrid || f.grid->samplesX != m_lastSamplesX || f.grid->samplesY != m_lastSamplesY || buf != m_lastBuf ||
+		   f.width != m_width || f.height != m_height)
 		{
-			m_plots.clear();   // another field: every pick again
+			// another field (another object, size or sample buffer: a load moves a new field in) or another plot grid:
+			// every centre and every pick again (ticket 5531: the buffer and the plot grid added to 4982's object and size)
 			m_lastGrid = f.grid;
 			m_lastSamplesX = f.grid->samplesX;
 			m_lastSamplesY = f.grid->samplesY;
+			m_lastBuf = buf;
+			m_width = f.width;
+			m_height = f.height;
+			m_geoGen++;
+			m_hGen++;
+			m_plots.assign((size_t)m_width * m_height, PlotPick());
+			m_cachedPlots = 0;
+			m_lastWrites = srvrender::HeightWriteGeneration();
 			if(!InnerRadius(*f.grid, m_inner, why))
 			{
 				m_lastGrid = nullptr;
 				return false;   // E6: a field that gives no plot centres
 			}
 		}
+		else
+		{
+			// ticket 5531: the server wrote heights in place (liveterrain::ApplyWindow): each plot's pick is checked against
+			// its ground signature once, at its next use (between writes the heights cannot change, so this is 4982's
+			// per-frame check without the frames in which nothing was written)
+			const uint64_t writes = srvrender::HeightWriteGeneration();
+			if(writes != m_lastWrites)
+			{
+				m_lastWrites = writes;
+				m_hGen++;
+			}
+		}
 		m_grid = f.grid;
-		m_width = f.width;
-		m_height = f.height;
 		m_now = f.tMs;
 		m_frame++;
 		m_c.frames++;
-		// units not seen in the last frame are gone (or not offered): their rest state is forgotten
-		for(auto it = m_units.begin(); it != m_units.end();)
+		m_timed = m_frame % kPlacementTimedEvery == 0;   // ticket 5531
+		if(m_timed)
+			m_c.timedFrames++;
+		if(m_frame % kSweepEvery == 0)
 		{
-			if(it->second.seen + 1 < m_frame)
-				it = m_units.erase(it);
-			else
-				++it;
+			// ticket 5531: the rest state of units not offered in the last frame is dropped here only to bound the table;
+			// unit() already treats such an entry as never seen (4982's rule: a unit not offered for a frame is forgotten)
+			Lap lap(m_timed, m_c.nsBegin);
+			for(auto it = m_units.begin(); it != m_units.end();)
+			{
+				if(it->second.seen + 1 < m_frame)
+					it = m_units.erase(it);
+				else
+					++it;
+			}
 		}
-		m_c.cachedPlots = m_plots.size();
+		m_c.cachedPlots = m_cachedPlots;
+		noteSecond();
+		return true;
+	}
+
+	bool takeNote(std::string& line) override
+	{
+		if(m_note.empty())
+			return false;
+		line.swap(m_note);
+		m_note.clear();
 		return true;
 	}
 
 	bool unit(const UnitExtraUnit& u, UnitOverride& io, std::string& why) override
 	{
 		(void)why;
+		Lap lap(m_timed && m_grid, m_c.nsUnit);   // ticket 5531
 		if(!m_grid || !u.rec || u.rec->domain != kPlacementDomainLand)
 			return true;
 		m_c.land++;
 		const SrvFeed::UnitRecord& r = *u.rec;
 		const bool plotOk = m_width && m_height && r.plot >= 0 && (uint32_t)r.plot < m_width * m_height;
 		const int32_t rx = plotOk ? r.plot % (int32_t)m_width : -1, ry = plotOk ? r.plot / (int32_t)m_width : -1;
+		// ticket 5531: the unit's entry holds its rest state and its cache (plot centre, pick); one hash lookup a unit-frame
+		UnitState& st = m_units[KeyOf(r.owner, r.id)];
+		if(st.seen != 0 && st.seen + 1 < m_frame)
+		{
+			const UnitCache keep = st.cache;   // not offered last frame: forgotten (4982), its cache stays (keyed by its inputs)
+			st = UnitState();
+			st.cache = keep;
+		}
+		UnitCache& k = st.cache;
 		float cx = 0, cy = 0;
 		bool centreOk = false, walking = false;
 		if(plotOk)
 		{
-			centreOk = cu::plotCentre(*m_grid, rx, ry, cx, cy).ok();
+			if(k.plot != r.plot || k.geoGen != m_geoGen)
+			{
+				k.plot = r.plot;
+				k.geoGen = m_geoGen;
+				k.hGen = 0;   // the pick follows the plot
+				k.centreOk = cu::plotCentre(*m_grid, rx, ry, k.cx, k.cy).ok();
+				m_c.centres++;
+			}
+			centreOk = k.centreOk;
+			cx = k.cx;
+			cy = k.cy;
 			walking = PlacementWalking(u, rx, ry, centreOk, cx, cy, m_inner);
 		}
 		const PlacementChoice c = ChoosePlacement(u, io, plotOk && centreOk, walking);
-		UnitState& st = m_units[KeyOf(r.owner, r.id)];
 		const bool firstSeen = st.seen == 0;
 		st.seen = m_frame;
 		const bool atRest = c.kind == PlacementChoice::Candidate;
@@ -329,7 +409,14 @@ public:
 		case PlacementChoice::Candidate: break;
 		default: return true;
 		}
-		const FlatGround& fg = pick(r.plot, cx, cy);
+		if(k.hGen != m_hGen)
+		{
+			k.fg = pick(r.plot, cx, cy);   // ticket 5531: the unit's own copy, taken again on a change of plot or ground
+			k.hGen = m_hGen;
+		}
+		else
+			m_c.unitHits++;
+		const FlatGround& fg = k.fg;
 		const float foot = FootRadiusFor(fg);
 		if(!fg.move && foot <= 0)
 		{
@@ -367,8 +454,20 @@ public:
 private:
 	struct PlotPick
 	{
-		uint32_t sig = 0;
-		uint64_t checked = 0;     // the extra's frame count when the signature was last compared
+		bool have = false;        // picked once on this field
+		uint32_t sig = 0;         // the ground signature the pick was made or last confirmed on
+		uint64_t hGen = 0;        // ticket 5531: the height generation it was made or last confirmed on
+		FlatGround fg;
+	};
+	// Ticket 5531: one unit's cache: its plot centre (for its plot on this field's geometry) and its pick (for that plot on
+	// this height generation). The answer depends on nothing else: FindFlatGround reads the heights around the centre,
+	// FootRadiusFor reads the pick (the unit's art and formation are not inputs; 0042's placement places the figures).
+	struct UnitCache
+	{
+		int32_t plot = -1;
+		uint64_t geoGen = 0, hGen = 0;   // 0: never (the generations start at 1)
+		bool centreOk = false;
+		float cx = 0, cy = 0;
 		FlatGround fg;
 	};
 	struct UnitState
@@ -376,26 +475,72 @@ private:
 		uint64_t seen = 0;        // the extra's frame count when last offered (0: never)
 		bool atRest = false;
 		double restSince = -1;    // the frame clock when rest began; -1: at rest when first seen
+		UnitCache cache;          // ticket 5531
 	};
+	static const uint64_t kSweepEvery = 64;   // ticket 5531: frames between two sweeps of the rest table (memory only)
 
+	// The pick for a plot on the current height generation: per plot, made once on a field and confirmed by its ground
+	// signature once after each in-place write (4982's cache; ticket 5531: no signature in a frame without a write)
 	const FlatGround& pick(int32_t plot, float cx, float cy)
 	{
-		auto it = m_plots.find(plot);
-		if(it != m_plots.end() && it->second.checked == m_frame)
-			return it->second.fg;   // checked this frame already (another unit of the plot)
-		const uint32_t sig = GroundSignature(*m_grid, cx, cy);
-		if(it != m_plots.end() && it->second.sig == sig)
+		PlotPick& p = m_plots[(size_t)plot];   // plot < width * height: checked by unit()
+		if(p.have && p.hGen == m_hGen)
+			return p.fg;   // made or confirmed on these heights (another unit of the plot, or a unit that changed plot)
+		uint32_t sig;
 		{
-			it->second.checked = m_frame;
-			return it->second.fg;
+			Lap lap(m_timed, m_c.nsSig);   // ticket 5531
+			sig = GroundSignature(*m_grid, cx, cy);
+			m_c.sigs++;
 		}
-		PlotPick& p = m_plots[plot];
+		if(p.have && p.sig == sig)
+		{
+			p.hGen = m_hGen;
+			return p.fg;
+		}
+		if(!p.have)
+			m_cachedPlots++;
+		p.have = true;
 		p.sig = sig;
-		p.checked = m_frame;
-		p.fg = FindFlatGround(*m_grid, cx, cy);
+		p.hGen = m_hGen;
+		{
+			Lap lap(m_timed, m_c.nsPick);   // ticket 5531
+			p.fg = FindFlatGround(*m_grid, cx, cy);
+		}
 		m_c.picks++;
-		m_c.cachedPlots = m_plots.size();
+		m_c.cachedPlots = m_cachedPlots;
 		return p.fg;
+	}
+
+	// Ticket 5531: one `place 1s:` note a second of frame clock, the counts as deltas over that second and the timed frames'
+	// mean microseconds (a clock that goes back starts the second again)
+	void noteSecond()
+	{
+		if(!m_noteSet || m_now < m_noteMs)
+		{
+			m_noteSet = true;
+			m_noteMs = m_now;
+			m_noteBase = m_c;
+			return;
+		}
+		if(m_now - m_noteMs < 1000.0)
+			return;
+		const PlacementCounts& a = m_noteBase;
+		const PlacementCounts& b = m_c;
+		const uint64_t tf = b.timedFrames - a.timedFrames;
+		const double per = tf ? 1.0 / (1000.0 * (double)tf) : 0.0;   // ns summed -> us per timed frame
+		char line[400];
+		snprintf(line, sizeof(line),
+		         "place 1s: frames=%llu walked=%llu cand=%llu moved=%llu feet=%llu sigs=%llu picks=%llu centres=%llu unit_hits=%llu "
+		         "plots=%zu units=%zu timed=%llu us_begin=%.1f us_unit=%.1f us_sig=%.1f us_pick=%.1f",
+		         (unsigned long long)(b.frames - a.frames), (unsigned long long)(b.land - a.land),
+		         (unsigned long long)((b.moved + b.flat) - (a.moved + a.flat)), (unsigned long long)(b.moved - a.moved),
+		         (unsigned long long)(b.feet - a.feet), (unsigned long long)(b.sigs - a.sigs), (unsigned long long)(b.picks - a.picks),
+		         (unsigned long long)(b.centres - a.centres), (unsigned long long)(b.unitHits - a.unitHits), m_cachedPlots,
+		         m_units.size(), (unsigned long long)tf, (double)(b.nsBegin - a.nsBegin) * per,
+		         (double)(b.nsUnit - a.nsUnit) * per, (double)(b.nsSig - a.nsSig) * per, (double)(b.nsPick - a.nsPick) * per);
+		m_note = line;
+		m_noteMs = m_now;
+		m_noteBase = m_c;
 	}
 
 	Vp64Opt::Id m_id;
@@ -407,8 +552,18 @@ private:
 	double m_now = 0;
 	uint64_t m_frame = 0;
 	bool m_settling = false;
-	std::map<int32_t, PlotPick> m_plots;
-	std::map<int64_t, UnitState> m_units;
+	bool m_timed = false;            // ticket 5531: this frame runs the extra's clock
+	bool m_noteSet = false;          // ticket 5531: the `place 1s:` note's second
+	double m_noteMs = 0;
+	PlacementCounts m_noteBase;
+	std::string m_note;
+	const uint16_t* m_lastBuf = nullptr;   // ticket 5531: the field's sample buffer (a load moves a new one in)
+	uint64_t m_geoGen = 0;                 // ticket 5531: bumped on another field or plot grid (centres and picks again)
+	uint64_t m_hGen = 0;                   // ticket 5531: bumped with m_geoGen and on an in-place height write
+	uint64_t m_lastWrites = 0;             // ticket 5531: srvrender::HeightWriteGeneration() as last seen
+	size_t m_cachedPlots = 0;
+	std::vector<PlotPick> m_plots;                    // ticket 5531: by plot index (was a map)
+	std::unordered_map<int64_t, UnitState> m_units;   // ticket 5531: by unit key (was a map swept every frame)
 };
 
 }  // namespace

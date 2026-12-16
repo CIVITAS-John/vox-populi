@@ -15,7 +15,8 @@ as 5265 measured its fitted model (5.11.3). err = the mean over the runs; ratio 
     python -I -X utf8 render/tools/effects/particle_check.py --tool <render build>/tools/effects/c5r_effects_particles.exe
         --out C:/c5-64bit-work/4789/check/<run> [--table C:/c5-64bit-work/5265/table/fit_table.jsonl]
         [--sweep DIR ...] [--census C:/c5-64bit-work/4788/census] [--orders 1-50] [--jobs 8]
-        [--gravity X,Y,Z] [--burst count|cap] [--motion-delay N] [--game INSTALL]
+        [--gravity X,Y,Z] [--burst count|cap] [--motion-delay N] [--curve-lag 0|1] [--burst-update 0|1]
+        [--game INSTALL]
 
 Exit codes: 0 done (the summary printed and written); 2 usage (--out inside the repository); 3 an input absent: the
 table ("SKIP = FAIL: fit table absent"), the records, the census, the tool or the install (each named; a skipped check
@@ -91,6 +92,10 @@ def main(argv=None):
     ap.add_argument('--gravity')
     ap.add_argument('--burst', default='count', choices=('count', 'cap'))
     ap.add_argument('--motion-delay', type=int, default=0)
+    # 5422 (effects-server.md 5.30): the tool's --curve-lag and --burst-update (SimOptions::curveBeforeStep,
+    # burstBirthUpdate; default 0, the options' defaults)
+    ap.add_argument('--curve-lag', type=int, default=0, choices=(0, 1))
+    ap.add_argument('--burst-update', type=int, default=0, choices=(0, 1))
     a = ap.parse_args(argv)
 
     out = Path(a.out).resolve()
@@ -150,7 +155,8 @@ def main(argv=None):
         cmd = [a.tool, '--game', game, '--psb', p, '--emitter', str(i), '--times', str(tf), '--out', str(of),
                '--effect', cover[row['order']]['viseffect'], '--rec-scale', str(row.get('scale') or 1.0),
                '--start', '%.4f' % row['t_on'], '--stop', '%.4f' % stop, '--seeds', str(a.seeds),
-               '--burst', a.burst, '--motion-delay', str(a.motion_delay)]
+               '--burst', a.burst, '--motion-delay', str(a.motion_delay), '--curve-lag', str(a.curve_lag),
+               '--burst-update', str(a.burst_update)]
         if row.get('prewarm'):
             mean_life = (row.get('life') or {}).get('mean') or 0
             cmd += ['--preroll', '%.4f' % max(0.0, mean_life)]
@@ -250,7 +256,8 @@ def main(argv=None):
     summary = {'rows_selected': len(sel), 'rows_checked': len(done),
                'skipped': dict(collections.Counter(r.get('skip') for r in results if 'skip' in r)),
                'errors': sum(1 for r in results if 'error' in r),
-               'options': {'gravity': a.gravity, 'burst': a.burst, 'motion_delay': a.motion_delay, 'seeds': a.seeds},
+               'options': {'gravity': a.gravity, 'burst': a.burst, 'motion_delay': a.motion_delay, 'seeds': a.seeds,
+                           'curve_lag': a.curve_lag, 'burst_update': a.burst_update},
                'all': {'n': len(done), 'ratio_q': quart([r['ratio'] for r in done]),
                        'fit_ratio_q': quart([r['fit_ratio'] for r in done]),
                        'within_2': sum(1 for r in done if r['ratio'] <= 2.0),

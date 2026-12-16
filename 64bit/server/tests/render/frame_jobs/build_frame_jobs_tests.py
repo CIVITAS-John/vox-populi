@@ -4,7 +4,8 @@
         python -I server/tests/render/frame_jobs/build_frame_jobs_tests.py --out DIR [--asan]
 
 frame_jobs_test.exe = server/src/render/srv_frame_jobs.cpp (the source server.exe and every builder of the render units
-compile) + server/tests/render/frame_jobs/frame_jobs_test.cpp. No c5render, no D3D: the pool needs neither.
+compile) + srv_render_common.cpp (ticket 5570: W8's log collector; its header needs shell/common) +
+server/tests/render/frame_jobs/frame_jobs_test.cpp. No c5render, no D3D: the pool needs neither.
 Normal: clang-cl x64 /std:c++14 /W3 /WX /O2 /MD (the server's toolchain, tools/x64-dll/build.py). --asan: MSVC cl
 /fsanitize=address into DIR/bin-asan with the ASan runtime copied beside it.
 Outputs DIR/bin[-asan]/frame_jobs_test.exe. Exit 0 built, 1 a step failed (last line `build_frame_jobs_tests: FAILED:
@@ -20,8 +21,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 NOWIN = 0x08000000
-SRC = [REPO / 'server' / 'src' / 'render' / 'srv_frame_jobs.cpp', HERE / 'frame_jobs_test.cpp']
-INCLUDES = [REPO / 'server' / 'src' / 'render']
+SRC = [REPO / 'server' / 'src' / 'render' / 'srv_frame_jobs.cpp', REPO / 'server' / 'src' / 'render' / 'srv_render_common.cpp',
+       HERE / 'frame_jobs_test.cpp']
+INCLUDES = [REPO / 'server' / 'src' / 'render', REPO / 'shell' / 'common']
 ASAN_RUNTIME = ['clang_rt.asan_dynamic-x86_64.dll', 'clang_rt.asan_dynamic-x86_64.pdb']
 
 

@@ -36,8 +36,17 @@
 //                        item is done and no helper is registered (the close waits for a helper inside an item: range_close_ms);
 //                        a help ticket taken after the close runs nothing; the join returns only after the job's function has
 //                        returned (R3). No output is read half-made.
+//   W4 helping join      ticket 5570 (the Architect's design 3, research/07-architecture-decisions/
+//                        architect-2026-12-12-record-on-worker.md section 4): join(job, {named jobs}) on a job a worker is
+//                        running (a join that would wait) first claims the named jobs still queued, in the pool's queue order,
+//                        and runs each on the joining thread under its own MXCSR; only then it waits. A named job a worker
+//                        has claimed is left to it (the claim is R4's, under the same lock: a help that comes after it runs
+//                        nothing). A helped job is joined later as always; its join does not wait (FrameJobResult::helpedRun).
+//                        A job that is queued, or done, is not waited for, so its join helps nobody.
 //   R6 no context/IPC/log  the user's for the context and IPC; for the log, FrameJob::log collects lines in the job and the
-//                        render thread writes them after the join, in order (FrameJobResult::lines).
+//                        render thread writes them after the join, in order (FrameJobResult::lines). Ticket 5570 (W8): code
+//                        that writes RNote / RLog itself is collected by srv_render_common.h's LogCollectScope, which the
+//                        job's closure opens, and written by LogCollectFlush after the join (this file has no log).
 //   R7 the same MXCSR    the fork stores the forking thread's MXCSR in the job and the worker runs the job under it (and
 //                        restores its own after); every worker also starts with the MXCSR of the thread that started the pool,
 //                        and with its scheduling priority (the render thread's ABOVE_NORMAL; on the 4-core laptop the begin
@@ -46,7 +55,7 @@
 //                        render_test_frame_jobs_jitter); the TEST jitter sleeps 0-5 ms at each fork (render thread, after the
 //                        job is published) and before each worker's claim (so both the worker path and the inline path are
 //                        taken), and (ticket 5250) 0-5 ms before a helper registers and now and then 0-2 ms between two of a
-//                        helper's items.
+//                        helper's items, and (ticket 5570) 0-5 ms before each job a helping join (W4) claims.
 //   R9 the frame's clock the host's (SceneFrame::nowMs at the pass's start); a job gets it by value in its closure.
 //
 // No D3D, no IPC, no log file here: plain threads, one mutex, three condition variables. Every server/src/render/*.cpp is
@@ -149,6 +158,11 @@ struct FrameJobResult
 	double joinHelpMs = 0;       // the joining thread's time in items
 	double rangeCloseMs = 0;     // the job's waits for helpers at its ranges' closes: the sum ...
 	double rangeCloseMaxMs = 0;  // ... and the longest
+	// ticket 5570 (W4)
+	bool helpedRun = false;      // run by the forking thread inside another job's helping join, before this join (which
+	                             // then waited for nothing: joinWaitMs 0)
+	uint32_t helpedJobs = 0;     // this join's help: the named jobs it ran before it waited ...
+	double helpJobsMs = 0;       // ... and its time in them (not in joinWaitMs)
 };
 
 class FrameJobs;
@@ -226,6 +240,7 @@ private:
 	double m_jobMs = 0;
 	Range m_range;                 // ticket 5250: the open range (at most one at a time; R10)
 	DWORD m_runThread = 0;         // the thread running the function (0: not running)
+	bool m_helped = false;         // ticket 5570: run by a helping join (W4), under the pool's mutex
 	FrameJobResult m_rangeStats;   // ranges, rangeItems, joinHelpMs, rangeCloseMs/Max of this run (copied at the join)
 };
 
@@ -261,6 +276,13 @@ public:
 	// R3, R4: claims the job if no worker has (and runs it here), else waits for the worker's run. Clears the owners. A job
 	// that is not forked returns its last result unchanged. Same thread as the fork (else a misuse, LOUD).
 	const FrameJobResult& join(FrameJob& job);
+	// Ticket 5570 (W4): the helping join. As join(job), but when job is running on a worker (the join would wait), first
+	// claims every job of helpWith that is still queued, in the pool's queue order (not the list's), and runs it here; then
+	// waits. Stops helping as soon as job has ended. A named job that a worker has claimed, that is not forked, that is
+	// job itself or that belongs to another pool is skipped. The helped jobs stay forked and owned until their own joins,
+	// which return at once with helpedRun (their lines, failure and owners as at any join). The result's helpedJobs and
+	// helpJobsMs say what this join ran.
+	const FrameJobResult& join(FrameJob& job, std::initializer_list<FrameJob*> helpWith);
 
 	// Counters since start (render thread).
 	struct Counts
@@ -269,6 +291,9 @@ public:
 		// ticket 5250: ranges opened, help tickets queued, helpers that took items (the joining thread, a worker), and help
 		// tickets that found their range closed (or no slot) and ran nothing
 		uint64_t ranges = 0, helpTickets = 0, joinHelps = 0, workerHelps = 0, helpLate = 0;
+		// ticket 5570 (W4): jobs run by a helping join (inlineRuns and workerRuns do not count them), and helping joins
+		// that ran at least one
+		uint64_t helpedRuns = 0, helpingJoins = 0;
 	};
 	Counts counts() const;
 
@@ -280,6 +305,9 @@ private:
 	};
 	void workerMain(int index, unsigned mxcsr, int priority);
 	static void runFn(FrameJob& job);
+	const FrameJobResult& joinImpl(FrameJob& job, FrameJob* const* helpWith, size_t helpCount);
+	// ticket 5570 (W4): runs the queued jobs of helpWith while job runs on a worker; returns how many, adds the time to ms
+	uint32_t helpQueued(FrameJob& job, FrameJob* const* helpWith, size_t helpCount, double& ms);
 	void jitterSleep(uint32_t& state);
 	// ticket 5250, under m_mu: may the joining thread help the job's open range now; a free slot (or kFrameJobsRangeSlots)
 	bool joinMayHelp(const FrameJob& job) const;

@@ -215,6 +215,20 @@ struct FowTerrainInputs
 	float windowProj[VPSHELL_OVERLAY_MAX_VIEWS][16] = {};
 };
 
+// ---- ticket 5553 (design 3 step 0, W2; pan-coherence.md 5.20.10 rows M6, M11, E8): the fog view as a value ----
+// What the lists outside the fog scene read of it (the extras and the path its plot states, the trees FOWAnim), taken by
+// the render thread at a list's record point (FowScene::view). states points into the scene's table (m_states): it is
+// written only in the feed's drain, the fog's init and release (before the record point, outside the draw), so the
+// address and the count stay valid until the list's join. state: FowScene::State.
+struct FowView
+{
+	int state = 0;
+	const c5r::fow::PlotState* states = nullptr;
+	size_t stateCount = 0;
+	uint32_t width = 0, height = 0, generation = 0;
+	float fowAnim[4] = {0.002f, 0.002f, 0.0f, 0.0f};
+};
+
 // ---- ticket 0813: the composite's insertion counters (shell/common/vp_frame.h VPFramePublish, writer the composite) ----
 // The host copies them from the frame section's publish block every pass (FowScene::setComposite). While the fog holds
 // its install, the composite's insertion of every published frame counts as heldSkips (or misses, when it did not wait),
@@ -291,6 +305,8 @@ public:
 	bool recordedTimed() const { return m_recTimed; }
 	void listTiming(ID3D11DeviceContext* immediate, bool begin);
 	const FowTerrainInputs& terrainInputs() const { return m_terrain; }   // for 3953 (valid after beforeWorld)
+	// ticket 5553 (W2): the fog view other lists read, as a value (FowView above; valid after beforeWorld)
+	FowView view() const;
 	// The install failure (once true, stays): why = the text for the report.
 	bool failed(std::string& why) const
 	{

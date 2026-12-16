@@ -116,7 +116,11 @@ The MC copies the rule block into `docs/briefs/COMMON.md` and the handoff; the c
 ### Commands a worker uses
 
 All builds and runs through `perf/quietlock/quietlock.py run --who <ticket>` (no `--take`), C5_JOB_OWNER set; outputs
-under `C:/c5-64bit-work/<ticket>/`; the library's master copy on F: (D141; section 11).
+under `C:/c5-64bit-work/<ticket>/`; the library's master copy on F: (D141; section 11). Corrected 2026-12-10 (5413):
+**reads go to the checked C: copy** `C:/c5-64bit-work/scene-library/` (`tools/scenelib/scenelib.py sync`, then `check`;
+0611, runbook 4.3): `C5_SCENE_LIBRARY=C:/c5-64bit-work/scene-library/bundles` for item 3, `scenerun.py --library
+C:/c5-64bit-work/scene-library run ... --no-baseline-write` for item 4, the same folder for a `--bundle` of item 2. The
+F: paths below are the master: for recording a bundle, for baselines and for fidelity (`stock/`), and the tools' defaults.
 
 1. **Record a bundle** (product path, a game instance; the keys of section 9 in server.cfg). With 3904's driver:
    ```
@@ -4236,3 +4240,187 @@ Written 2026-11-29 14:2x EST by impl-0908s2 (branch `task-0908s2-uprez-changed-f
   this bundle (the first live bundle with walks into fights, section 43) `[I]`; bisect it with
   `arm5262.sh src|build|shot` (one sceneshot build about 4-7 min, one replay about 1 min, no game) before blaming the
   replay.
+- **Recorded again (ticket 5268, beta 8's take, impl-5381r, 2026-12-09) [L]/[C].** Beta 8's 5.5.1 take (cut
+  fa640f42e) STOPPED its tier's scenes stage on the 20261204-055050 bundle: 8 shots 1547..1897 differ from the live
+  dump with "regression: equal" (no picture moved): 5262's gap, because **the tier's scenes stage (scenerun) does not
+  read `KNOWN_GAPS`**; only the pytest does. Recorded again by 5191's route (`server/evidence/5268/`, scripts of
+  impl-5268's unfinished first attempt of 2026-12-06 with defaults changed) on the cut's server/proxy/composite code
+  built with the VP 5.4.8 beta 8 x64 pin 40f92d7b6 (the 5.4.8 take's source and build_all release read only,
+  `C5_VP_RELEASE=5.4.8`, no LTO; VP64Server.exe `dde90f7b9b5f7c9b...`, x64 DLL `230916393e858e28...`), c5h-a, EXE
+  4390913, 2026-12-09 17:43:50-17:50:11: **`C5H-0742-OVERTAKE_0009_20261209-174350_workstation`** (450 frames from
+  1458, 9 dumps 1458..1858 every 50, 4.17 GB; damage A 10 / B 74 / C 13 / D 45 as before), checker OK, sceneshot
+  `--dumped --compare` 9/9 colour and depth EQUAL with the cut's sceneshot, offline-equals-live on it alone 2 passed.
+  Swapped by `swap5268.py` (the 20261204 bundle to `retired/`, `index-before-5268.json` kept); `KNOWN_GAPS` empty
+  again. **Rule A passed 2026-12-10 08:15-09:00 EST `[L]`** (impl-5268, `rulea5268.sh` on main d3aef1597 with the C:
+  library copy of 17 bundles, alone on the workstation): render-host 353, scenebundle-programs 5, scenebundle-py 42,
+  offline-equals-live 18 passed, 0 xfailed (634 s); `run_all: OK` (was: "rule A left for the MC's slot after the take";
+  beta 8's take had already rerun its scenes stage on the new library, 146 equal). Two traps met: (1) **main's
+  `proxy/model-vp-5.4.8` lagged its own `deps/vp-5.4.8/dll.lock`** (the older 5.4.8 pin's model while the lock names
+  40f92d7b6), so `build_server.py` with `C5_VP_RELEASE=5.4.8` failed in build_proxy's purity step ("the pin drops 1
+  audited purity row(s) ...: lua Player.IsMinorCivDisplayedQuestForPlayer"); the build used the 5.4.8 take's cut's
+  model (purity `audited_at` 40f92d7b6), copied in uncommitted: check that `purity-baseline.json`'s `audited_at` equals
+  the 5.4.8 lock's commit before such a build. (2) The server is `VP64Server.exe` since 5135: a layout check for
+  `bin/server.exe` (5191's live script) refuses a current layout. Numbers: `server/evidence/5268/results.txt`.
+  **Rule for the next units change** (as 5262's): a change that moves a figure in a recorded walk or fight moves this
+  bundle; it is recorded again by `server/evidence/5268/` (about 30 min: build 10, game 7, checks 3, swap and sync 15)
+  before a take, or its tier's scenes stage STOPs.
+- **Gap from 5186, recorded again (ticket 5486, impl-5492, 2026-12-11) [L]/[C].** 5186 (fba3e820b, squash 4be80c068: a
+  foot type 2 charge's phase 2 lasts the defender's turn toward the attacker, `CombatParams::type2_phase2_turn`, default
+  on) moved the 20261209-174350 bundle's replay from frame 1508 (a dated `KNOWN_GAPS` entry). Recorded again by 5268's
+  route (`server/evidence/5486/`: 5268's `live5486.sh` with the owner and folders changed) on ticket 5492's build of main
+  c7c177b65 (`server/evidence/5492/build5492.sh` on branch `task-5492-rerecord-huge0350`: one plain GAP 11:29-11:40 for
+  both re-records, `C5_VP_RELEASE=5.4.8`, pin 40f92d7b6's source and build_all deps copied, no LTO; VP64Server
+  `8864fa1a99133076...`, x64 DLL `230916393e858e28...` = 5268's bytes, sceneshot `035d8821ae241b69...`), c5h-a, EXE
+  4390913, 2026-12-11 12:33:54-12:39:27 EST (SLOT #40733 on the MC's GO #40667/#40722):
+  **`C5H-0742-OVERTAKE_0009_20261211-123354_workstation`** (format 12, 450 frames from 1416, 9 dumps 1416..1816 every
+  50, 485 members, 4,139,914,192 B; stim setup and options OK, damage A 10 / B 74 / C 13 / D 45 as before), checker OK,
+  sceneshot `--dumped --compare --tolerance 1:1` **9/9 colour and depth EQUAL**, offline-equals-live on it alone 2
+  passed (54 s); 5186's `KNOWN_GAPS` entry removed. Master write 2026-12-11 13:51-14:01 EST (SLOT #40785 after W327's
+  RULE A END 5098 #40782, right after 5492's HUGE_0350 swap, section 46): `swap5486.py` (the 20261209-174350 bundle to
+  `retired/` with a RETIRED.log line, `index-before-5486.json` kept, `--undo` exists), scenerun pass 1 and pass 2 OK (9
+  shots), `scenelib.py sync` (4.20 GB read, 230 s) and `check` OK: 17 bundles, 13.28 GB; F: and C: `index.json`
+  `e2e51a11e71d8bec16fd1b48795e76c059bb341119f3790707c1dda39e96eeff`; the new bundle's scene.json SHA-256
+  `55cd1e2f6578d3b015328661591fbd8ef7a9050816f084e720a5d138a8d556a8`. **Not run yet (2026-12-11 15:19 EST):** the
+  whole offline-equals-live suite alone on the library (`bash server/evidence/5486/oel5486.sh all`, a RULE A slot on the
+  MC's GO #40790; 18 passed, 0 xfailed wanted): RULE A stayed blocked by a timing SLOT from 13:48. HUGE_0350's new
+  bundle (section 46) passed `-k HUGE_0350` on the same library copy.
+  **Run 2026-12-11 (impl-5486, #40964, RULE A alone, C: copy equal to the F: master, 17 bundles): 18 passed, 0 xfailed,
+  0 skipped, 654 s, rc 0** (both entries removed; merged with 5492 the same day).
+- **Gap from 5391, recorded again (ticket 5505, impl-5505, account B, 2026-12-12) [L]/[C].** 5391 (ccd8bd71f:
+  `CombatParams::struck_1100_dies_at_hit`, default on: a struck 1100 asks its death at the hit, as stock's;
+  unit-combat-server.md 18.111) moved the 20261211-123354 bundle's replay in frame 1466 only (2,306 px, 1,445 depth
+  values; the switch off replays 9 of 9 frames equal; numbers from 5391's RULE A, `[I]` here; a dated `KNOWN_GAPS`
+  entry from 1466). Recorded again by 5486's
+  route with the owner and folders changed (`server/evidence/5505/`: `build5505.sh`, `live5505.sh`, `deskguard5505.sh`,
+  `notes5505.py`, `oel5505.sh`, `swap5505.py`, `baselines5505.sh`; numbers in `results.txt`). **Build [C, 2026-12-12
+  04:34:18-04:43:12 EST, one plain GAP #41414/#41417 on the MC's GO #41411]:** `build5505.sh all` from main 9a06e41b6 +
+  this ticket's scripts, `C5_VP_RELEASE=5.4.8`, two light phases added in front of 5492's: `native` (the worktree's
+  `tools/harness/native/build.bat`, 9 s) and `tables` (runbook 1.14, gen_table identity + 26577625, 505 of 505 carried,
+  47 s); the pin 40f92d7b6's source and build_all deps copied from the 5.4.8 beta 8 take's read-only folders (7 s),
+  `build_server --offline` release with those deps (no LTO, 126 s), shell, layout, c5render, recorder_test, sceneshot
+  (9 min in all; 5492's took 11). VP64Server.exe `b2625696a008841c...`, proxy `e4fbc9102876e433...`, composite
+  `9b2845fd300f85fc...`, x64 DLL `230916393e858e28...` (the same bytes as 5268's and 5486's), recorder_test
+  `5ecd64536d3030f0...`, sceneshot `8f10f1e00231efa3...`. **Recording [L, c5h-a (C:, mods548, EXE 4390913), RTX 4080,
+  2026-12-12 04:51:54-04:57:39 EST, SLOT #41421-#41425 beside the plain GAPs 5506 and 5512 on the MC's desk order
+  #41420]:** `live5505.sh c5h-a claim | stamp | snap take | rec | snap restore | release`; the desk guard said clear before
+  the launch; prep rc 0, run rc 0, stim rc 0 (setup OK, Quick Combat / Movement off, damage A 10 / B 74 / C 13 / D 45 as
+  in every earlier recording), restore rc 0, `provision.py verify` rc 0, no box, the autosave snapshot back with equal
+  hashes (27 + 21 files). qread5176's one read (rc 1, `game QUICK_COMBAT true`) is again the read before the stim's set,
+  as 5268's (the save has Quick Combat on; the stim turns it off). **`C5H-0742-OVERTAKE_0009_20261212-045153_workstation`**:
+  format 12, 488 members (489 files with scene.json), 4,193,062,510 B, 450 frames from 1356, 9 dumps 1356..1756 every 50,
+  pins `dll_lock` 40f92d7b6 / `230916393e...`, i0 `25a8607f...`, server `b2625696...`; one `note:` added by
+  `notes5505.py` (scene.json SHA-256 after it: `7bc397fa34fa1f36735314cec96abb02214db889a89b02fab29a4b0bc42e28ac`).
+  The span starts 60 ids earlier than 5486's (1356, was 1416): frame ids are the server's own count, so 5391's frame
+  1466 of the old bundle has no fixed id in this one; the stimulus and the span length are the same, and which of the 9
+  dumps falls nearest the struck 1100's hit was not checked (offline-equals-live compares each bundle with its own
+  dumps only). **Checks [C, 04:58-05:00 EST]:** checker `scenebundle: OK`; sceneshot `--dumped
+  --compare --tolerance 1:1` **9 of 9 frames colour and depth EQUAL (0 of 3,603,694 pixels, 0 depth values)**, exit 0;
+  offline-equals-live on the new bundle alone (`oel5505.sh new`): 2 passed, 46 s. 5391's `KNOWN_GAPS` entry removed.
+  **Master write [C, 2026-12-12 05:02-05:06 EST, SLOT #41429-#41431 on the MC's #41427, no RULE A open]:**
+  `swap5505.py` through `quietlock.py run` (the 4.2 GB copy into the F: master took 13 s): the 20261211-123354 bundle to
+  `retired/` (one RETIRED.log line, kept), the new one in `bundles/`, `index-before-5505.json` kept (the index before:
+  `e2e51a11e71d8bec...`); `baselines5505.sh`: scenerun pass 1 and pass 2 OK (9 shots each), `scenelib.py sync` (4.25 GB
+  read, 53 s) and `check` OK: F: and C: `index.json`
+  `900b49d2bbed0a7b61f450979244be965122cb87122dddafa8eb009ef28eae81`, 17 bundles, 13.39 GB.
+  **RULE A [C, 2026-12-12 06:37:27-06:48:23 EST, #41479-#41503, alone]:** `oel5505.sh all` on the checked C: copy with
+  the entry removed: **18 passed, 0 xfailed, 0 skipped, 655 s, rc 0**. Until this branch merges, main's test file keeps
+  5391's entry, which names the retired bundle and so applies to nothing: W335's RULE A 5398 on the swapped library
+  (#41478) also had offline-equals-live 18 passed, 0 xfailed. Desk notes: a SLOT is blocked by any open plain GAP in
+  `desk_slots`; the recording and the master write ran beside plain GAPs on the MC's written orders #41420 / #41427 (the
+  recording is byte-checked against its own dumps; the master write touches no game instance); RULE A stayed alone.
+  From now on an offline-equals-live failure on OVERTAKE_0009 is not 5391's gap.
+- **Moved by 5561, recorded again (ticket 5602, W356, account B, 2026-12-15) [L]/[C].**
+  5561 (ff458d6f3, merged 2026-12-14: Route S, the attacker's stop against a defender that starts turned away) moves the
+  20261212-045153 bundle's replay on purpose from frame 1406 on: frame 1356 colour and depth EQUAL, 1406..1756 DIFFER
+  (83,082-104,292 of 3,603,694 pixels, 52,093-66,307 depth values; `server/evidence/0042/5561/p2/rulea.txt`, `[C]` there);
+  5518 (868fff18e, merged 2026-12-15) does not touch this bundle (no riders) and its RULE A shows the same 9 lines
+  (`render/evidence/0042/5518/rulea.txt`). So from 5561's merge every RULE A on main failed this bundle against its own
+  live reference, a recording of main 9a06e41b6. No `KNOWN_GAPS` entry was added. Recorded again on main after both by
+  5505's route (`server/evidence/5602/`: 5505's scripts with the owner, the ticket and `W=C:/c5-64bit-work/0042/w356/5602`
+  changed; README there; numbers in `results.txt`). One change of substance in `build5602.sh`: its `tables` phase writes
+  a private copy of the EXE tables (`C5_EXE_TABLES=W/exe-tables`, copied from the shared folder with its hand reviews),
+  so the shared `table.json` files are never rewritten (the runbook's TRAP of 5555 and 5553). **Build [C, 2026-12-15
+  03:04:25-03:15:23 EST, one plain GAP #43848/#43859, place 16 of the MC's DESK HOLD #43818]:** `build5602.sh all` from
+  main 3be1bd9ea + this ticket's scripts, `C5_VP_RELEASE=5.4.8`; tables 506 of 506, server 256 s, 11 min in all.
+  VP64Server.exe `8fc1c20c9811c633...`, proxy `15ce579074b0a1ed...`, composite `70c7439b4a173d1e...`, x64 DLL
+  `230916393e858e28...` (the same bytes as 5505's), recorder_test `05e17c2d3ab7e366...`, sceneshot `392dc151346e10a1...`.
+  **Recording [L, c5h-a (C:, mods548, EXE 4390913), 2026-12-15 03:16:16-03:22:37 EST, SLOT #43860/#43861, place 17]:**
+  `live5602.sh c5h-a claim | stamp | snap take | rec | snap restore | release`; desk guard clear; prep, run, stim rc 0
+  (setup OK, Quick Combat / Movement off, damage A 10 / B 74 / C 13 / D 45 as in every earlier take), restore rc 0,
+  `provision.py verify` rc 0, no box, the autosave snapshot back with equal hashes (27 + 21 files).
+  **`C5H-0742-OVERTAKE_0009_20261215-031616_workstation`**: format 12, 486 members (487 files with scene.json),
+  4,151,066,409 B, 450 frames from 1357, 9 dumps 1357..1757 every 50; scene.json SHA-256 after `notes5602.py`
+  `7404d41d9ca88428e9dad119f68d5af9195529a89f4e14f300cc97bb38669a7d`. **Checks [C, 03:23-03:25 EST]:** checker
+  `scenebundle: OK`; sceneshot `--dumped --compare --tolerance 1:1` **9 of 9 frames colour and depth EQUAL (0 of 3,603,694
+  pixels, 0 depth values)**, exit 0; `oel5602.sh new` on it alone: 2 passed, 45 s. **Master write [C, 2026-12-15
+  03:25:45-03:29:29 EST, SLOT #43862, place 18, no RULE A open]:** `swap5602.py` through `quietlock.py run`: the
+  20261212-045153 bundle to `retired/` (RETIRED.log line, kept), the new one in `bundles/`, `index-before-5602.json` kept;
+  `baselines5602.sh`: scenerun pass 1 and pass 2 OK (9 shots each), `scenelib.py sync` (4.21 GB read, 39 s) and `check`
+  OK: F: and C: `index.json` `efceb796dd053ced4865407def1607cc2ce4334e9141a5d5a73f7041243445f6`, 17 bundles, 13.41 GB.
+  **RULE A [C, 2026-12-15 03:29:38-03:39:44 EST, same SLOT #43862/#43863, alone]:** `oel5602.sh all` on the checked C:
+  copy with main's test file (`KNOWN_GAPS` empty, nothing added): **18 passed, 0 failed, 0 xfailed, 0 skipped, 605 s, rc
+  0**. From now on an offline-equals-live failure on OVERTAKE_0009 is not 5561's move: the reference is main 3be1bd9ea.
+
+## 46. HUGE_0350 recorded again after 5461's work pose from the load (ticket 5492, 2026-12-11)
+
+Written 2026-12-11 by impl-5492 (account B, branch `task-5492-rerecord-huge0350` from main c7c177b65). Evidence:
+`server/evidence/5492/` (`build5492.sh`, `rec5492.py`, `live5492.sh`, `notes5492.py`, `oel5492.sh`, `swap5492.py`,
+`baselines5492.sh`, `worker_crop.py`; numbers and acceptance in `results.txt`). Marks as in 38.
+
+**Why [C, W326].** From main 8e63420dd (5461: `UnitsHost::startDatabase` keeps the kept work across the new AnimFeed, so a
+worker mid-build at the load is given `action work <build>` at the controller's start, as stock shows it after a load;
+civilian-work-pose.md 7) `C5H-0301-HUGE_0350_20261122-124422_workstation` replayed different from its live dumps in all
+8 frames: one modern-era Worker at the picture's left edge holds its tools in the replay and stands idle in the dumps of
+2026-11-22 (1692-1750 px per frame; `server/evidence/0042/5186/huge0350-W326.txt`). 5186 gave it a dated `KNOWN_GAPS`
+entry with `"all_frames": True`; this section records it again and removes the entry.
+
+**Build [C, 2026-12-11 11:29-11:40 EST, one plain GAP, #40673 / #40689].** `build5492.sh all` from this branch (main
+c7c177b65 + scripts) with `C5_VP_RELEASE=5.4.8` (the instances c5h-a/b/c are mods548, EXE 4390913): the x64 pin
+40f92d7b6's source and build_all release deps COPIED from the 5.4.8 beta 8 take's read-only folders into
+`C:/c5-64bit-work/5492` (13 s), server + proxy `--offline` with those deps (no LTO, 308 s), shell, layout, c5render,
+recorder_test, sceneshot (11 min in all). VP64Server.exe `8864fa1a99133076...`, proxy `69e233db695d4b2a...`, composite
+`13edf7b25cf86623...`, x64 DLL `230916393e858e28...` (the same bytes as 5268's), recorder_test `d754d5054efd299e...`,
+sceneshot `035d8821ae241b69...`. The build also served ticket 5486 (OVERTAKE_0009, section 45).
+
+**Recipe.** The bundle's own (38/39, 0672's `rec_0672.sh` case `huge`): `rec_4883.py --save huge` (VP64Options.ini
+`[Renderer]` ServerRenderer, ServerCities, ServerLandmarks = 1; `render_units=1` in the run's extra.cfg, TEST ONLY;
+the save copy `C5H-0301-HUGE_0350` of the instance's `C5H-VP8P-HUGE_0350` by hash), `--after 900 --frames 8 --dump all`,
+settle 120 s, wrapped by `rec5492.py` so the pins stamp reads `deps/vp-5.4.8/` (0978's `rec0978.py` rule). One change
+from the old recording: the x64 DLL is the 5.4.8 pin's release build, not the render-events DLL addd57b8b of 38 (the
+huge bundle's units come from the TEST key and no extra reads kinds 1000/1001; a `note:` in scene.json says so).
+
+**Recording [L, c5h-a (C:, mods548, EXE 4390913), RTX 4080, 2026-12-11 12:26:43-12:33:10 EST, SLOT #40723 on the MC's
+GO #40652/#40722, beside W327's plain GAP 5098 and impl-5480's SLOT 5480].** `live5492.sh c5h-a claim | stamp | snap take
+| rec | snap restore | release`: prep rc 0 (`render_units=1`, options sha256 `468778eb...`), run rc 0, stamp and checker
+`scenebundle: OK`, restore by hash rc 0 (VP64Options.ini equal), save copy removed, frontend restore rc 0,
+`provision.py verify` rc 0, no box, the autosave snapshot back with equal hashes. **`C5H-0301-HUGE_0350_20261211-122643_workstation`**:
+format 12, 57 members, 649,666,843 B, span from frame 776 (published 899), 8 frames dumped **776..783 (consecutive;
+the 2026-11-22 recording's 8 were 1112..1164, every 6-12 ids: frame ids are the server's own count, `[I]` the server
+now draws a frame per id in the span)**, pins `dll_lock` 40f92d7b6 / `230916393e...`, i0 `25a8607f...`, server
+`8864fa1a...`; one `note:` added by `notes5492.py` (scene.json's SHA-256 below is after it).
+
+**Checks [C, 12:41-12:45 EST].** Checker OK; sceneshot (`035d8821...`) `--dumped --compare --tolerance 1:1`: **8 of 8
+frames colour and depth EQUAL (0 of 3,603,694 pixels, 0 depth values)**, `sceneshot: OK 8 shot(s), each byte-equal`;
+offline-equals-live on the new bundle alone (`oel5492.sh new`): 2 passed, 56 s. The work pose [L, picture
+`vc-20261211-124406-workstation-bcd2`, DIAGNOSTIC, `worker_crop.py`]: at the load camera's left edge (box x 0-120,
+y 300-420) the old live dump shows the Worker idle without tools, main's replay of the old bundle shows it with tools in
+the work pose (1,741 px, W326's number), and the new live dump shows it with tools in the work pose, as 5461 intends.
+A pixel count between the two recordings means nothing (2.77 M px differ over the frame: other renderer changes since
+2026-11-22 and another span start); each bundle is compared with its own dumps only.
+
+**The swap [C, 2026-12-11 13:48-13:51 EST, SLOT #40785 after W327's RULE A END 5098 #40782, the MC's rule #40652: no
+master write while a RULE A reads the library].** `swap5492.py`: the 20261122-124422 bundle to `retired/` (one
+RETIRED.log line, kept), the new one copied into `bundles/`, `index-before-5492.json` kept (the index before:
+`7558b615eebfc9d6...`), `index.json` written again (17 bundles, `c599b6218f3295ae...`); `--undo` exists.
+`baselines5492.sh`: scenerun pass 1 and pass 2 OK (8 shots each), `scenelib.py sync` (0.71 GB, 28 s) and `check` OK.
+Then 5486's OVERTAKE_0009 swap followed (section 45), so the library's `index.json` became
+`e2e51a11e71d8bec16fd1b48795e76c059bb341119f3790707c1dda39e96eeff` (F: and C:, 17 bundles, 13.28 GB). (Corrected
+2026-12-12 by 5505: it said "current"; after 5505's OVERTAKE_0009 swap the index was `900b49d2bbed0a7b...`, 13.39 GB,
+section 45; corrected again 2026-12-15 by 5602: after 5602's swap it is `efceb796dd053ced...`, 13.41 GB, section 45.) **The new
+bundle's scene.json SHA-256: `2c50a32ad6e3db402cc27d7a4640b3547fa4756f8e94f790bbcd631ddf99407a`.** Offline-equals-live
+`-k HUGE_0350` on the checked C: copy with the entry removed (`oel5492.sh lib`, 14:02-14:03): 1 passed, 17 deselected.
+
+**Not verified (5492).** No full rule A on this branch (5486's offline-equals-live alone on the whole library, the MC's
+GO #40790, runs on 5486's branch, whose test file differs from this one only in the entry of a retired bundle). No
+oldpc replay. The worker's pose is read from a picture by eye, not by a tool (no screen-to-plot tool). From now on an
+offline-equals-live failure on HUGE_0350 is not 5461's gap.

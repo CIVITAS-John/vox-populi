@@ -1228,3 +1228,20 @@ also covers inner tiles is (d5cb 28.84, C5 11.90). SCALES stops at 1.15: a faste
 is modelled as 1.15, so its edge tiles' counterparts are placed less far out than they are (the rule leaves out fewer
 tiles than it could). The other rest0790 cases were not re-scored (their frames were deleted by the stage); the rule
 only removes tiles, so their tops can only fall.
+
+### 9.7 A clipped hover tooltip scores as a flash: beta 8's drag0300l_r1 (ticket 5381, 2026-12-09) [L]
+
+G4 flash of the beta 8 take (VP 5.5.1, laptop tb1-551, VP55-HUGE_0350-B, cut2d 5a3327e9f; 0136 #37952/#37964) failed on
+one case: rest0790 `drag0300l_r1` f20-f21, t2 8.29 > 6.00 (stock's top 4.03). A files-only side-by-side
+(`tools/release/evidence/5381/take/fcmp.py ROOT CASE FIRST LAST [X0 Y0] [--mask OUT]`: per-frame mean difference of the
+whole picture and of a right-edge strip; `--mask` writes copies with the strip blacked out in every frame) showed:
+- Both arms show a text panel fading in at the lower right edge (x >= 0.95 w, y >= 0.6 h of the 560x360 score picture)
+  while the camera is still before the drag; lines start N/Th/Re/G/D/O, clipped by the edge [I: the EXE's hover
+  tooltip of the plot under the cursor]. In stock the camera starts moving at f20, after two fade frames; in product
+  at f22, so the panel reaches full opacity in f20-f21 and the move then wipes it: a 2-frame "flash".
+- The scorer's tooltip mask (`tip_mask`, ticket 0832) did not catch it (`tip 0` in both arms): a tooltip clipped by the
+  picture's edge is not found as a text window.
+- Re-scored with `flashscore.py` on the masked copies: product t2 8.29@f20 -> 0.02, stock 4.03@f18 -> 0.03. The case's
+  whole score is the tooltip; the world picture has no flash there.
+Reading for later takes: a rest0790 drag case failing on a 2-frame run at the right or bottom edge just before the
+camera starts is first checked this way (stock's same frames, masked re-score) before it is called a product flash.

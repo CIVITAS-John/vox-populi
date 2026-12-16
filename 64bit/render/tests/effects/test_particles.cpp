@@ -637,6 +637,87 @@ C5R_TEST(first_draw_is_at_the_birth_age) {
     CHECK(newborn == 8 && newest == 1);
 }
 
+// 5422 (effects-server.md 5.30) [C, 4788's records]: stock draws size and colour at the age a particle had before its
+// latest update, position and angle after it (SimOptions::curveBeforeStep); and a tick's burst births take that tick's
+// update before their first draw (SimOptions::burstBirthUpdate). Both off by default (4789's reading, 5379's first
+// draw); render_particles=1's scene turns them on. A linear alpha ramp 1 -> 0 and size 10 -> 20 over a life of 10.5
+// steps, speed 30 along +y, no gravity.
+namespace {
+struct Rec {
+    float age, alpha, size, y;
+};
+std::vector<Rec> firstParticle(bool burst, bool curveBeforeStep, bool burstBirthUpdate, int ticks = 14) {
+    Block bl;
+    for (int c = 0; c < 4; ++c)
+        for (int k = 1; k < 4; ++k) bl.f(psbf::kColourKeys + 16 * k + 4 * c, c == 3 ? 0.0f : 1.0f);
+    bl.f(psbf::kColourT1, 1.0f).f(psbf::kColourT2, 1.0f).f(psbf::kSizeMidT, 1.0f);
+    for (int a = 0; a < 3; ++a) bl.f(psbf::kSizeMin + 4 * a, a == 0 ? 10.0f : 20.0f).f(psbf::kSizeMax + 4 * a, a == 0 ? 10.0f : 20.0f);
+    const float life = 10.5f * kDt;
+    bl.f(psbf::kLifeMin, life).f(psbf::kLifeMax, life).f(psbf::kSpeedMin, 30.0f).f(psbf::kSpeedMax, 30.0f);
+    bl.f(psbf::kCap, 100.0f);
+    if (burst)
+        bl.u(psbf::kBurst, 1);
+    else
+        bl.f(psbf::kRate, 30.0f);   // one birth a tick of 1/30 s
+    SimOptions o;
+    o.burst = BurstRule::TopUpToCount;
+    o.curveBeforeStep = curveBeforeStep;
+    o.burstBirthUpdate = burstBirthUpdate;
+    Placement pl = known();
+    pl.gravity = V3{0, 0, 0};
+    ParticleEmitter e = make(bl, pl, o);
+    std::vector<Rec> out;
+    for (int i = 0; i < ticks; ++i) {
+        CHECK_OK(e.tick(kDt));
+        for (const ParticleDraw& d : e.draws())
+            if (d.id == 0) out.push_back(Rec{d.age, d.rgba[3], d.size[0], d.pos.y});
+    }
+    return out;
+}
+void printRecs(const char* what, const std::vector<Rec>& r) {
+    std::printf("  %s: %zu frames, age/alpha/size/y", what, r.size());
+    for (const Rec& x : r) std::printf(" %.4f/%.4f/%.3f/%.3f", x.age / kDt, x.alpha, x.size, x.y);
+    std::printf("\n");
+}
+}  // namespace
+
+C5R_TEST(curves_lag_the_age_step_and_bursts_take_their_first_update) {
+    const float n = 10.5f;
+    // off (the default): steady and burst alike, frame k at age k steps, curve at age k (5379's first draw)
+    std::vector<Rec> r = firstParticle(false, false, false);
+    printRecs("steady, off", r);
+    CHECK(r.size() == 11);
+    for (size_t k = 0; k < r.size(); ++k)
+        CHECK(near(r[k].alpha, 1.0f - static_cast<float>(k) / n, 1e-3f) && near(r[k].y, 30.0f * kDt * k, 1e-3f));
+    // steady, curveBeforeStep: frame 0 at the birth state; frame k >= 1 has moved k steps and shows the curve of age
+    // k - 1 (alpha 1, 1, 1 - 1/n, ...; size 10, 10, 10 + 10/n, ...); its age (the draw record's) is still k steps
+    r = firstParticle(false, true, false);
+    printRecs("steady, curve before the step", r);
+    CHECK(r.size() == 11);
+    for (size_t k = 0; k < r.size(); ++k) {
+        const float ca = k == 0 ? 0.0f : static_cast<float>(k - 1);
+        CHECK(near(r[k].alpha, 1.0f - ca / n, 1e-3f));
+        CHECK(near(r[k].size, 10.0f + 10.0f * ca / n, 1e-3f));
+        CHECK(near(r[k].y, 30.0f * kDt * k, 1e-3f) && near(r[k].age, kDt * k, 1e-3f));
+    }
+    // burst, both on: the birth tick's update comes before the first draw: frame k has moved k + 1 steps, age k + 1,
+    // and shows the curve of age k (the flash's key 0 first, 5.18); it dies a frame earlier (10 frames, not 11)
+    r = firstParticle(true, true, true);
+    printRecs("burst, both on", r);
+    CHECK(r.size() == 10);
+    for (size_t k = 0; k < r.size(); ++k) {
+        CHECK(near(r[k].alpha, 1.0f - static_cast<float>(k) / n, 1e-3f));
+        CHECK(near(r[k].size, 10.0f + 10.0f * static_cast<float>(k) / n, 1e-3f));
+        CHECK(near(r[k].y, 30.0f * kDt * (k + 1), 1e-3f) && near(r[k].age, kDt * (k + 1), 1e-3f));
+    }
+    // steady births are not burst births: burstBirthUpdate leaves them as curveBeforeStep alone has them
+    std::vector<Rec> s = firstParticle(false, true, true);
+    CHECK(s.size() == 11);
+    for (size_t k = 0; k < s.size() && k < 11; ++k)
+        CHECK(near(s[k].alpha, k == 0 ? 1.0f : 1.0f - static_cast<float>(k - 1) / n, 1e-3f) &&
+              near(s[k].y, 30.0f * kDt * k, 1e-3f));
+}
+
 // ---------------------------------------------------------------------------------------------- motion
 // v += (F + k v) dt; pos += v dt; v += G g dt (semi-implicit, gravity enters the position one step late) [C]
 C5R_TEST(motion_drag_and_gravity_order) {

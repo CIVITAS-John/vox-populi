@@ -75,6 +75,9 @@ public:
     // True when (player, id) is a unit participant of the fight with figures (4726: the interceptor and the damage
     // members too).
     bool hasUnit(int32_t player, int32_t id) const;
+    // 5508 (CombatParams::walk_home_turned): the heading (player, id) walked home to (CombatResult::turns: its start
+    // heading plus its turn to face its opponent, a whole facing) and that turn. False: no turn (the knob off, a turn of 0).
+    bool homeTurn(int32_t player, int32_t id, float& yaw, float& turn) const;
 
     // The offsets of the unit's placed figures at t (placement.h's FigureOffset, in the unit's own frame of `p`): up to
     // the end each fighting figure at its pose; after the end the survivors walk back, each at its member's MoveRate x
@@ -116,6 +119,7 @@ private:
     std::vector<std::pair<int32_t, int32_t>> sides_;
     std::vector<bool> figured_, centred_;
     std::vector<std::pair<float, float>> centre_;
+    std::vector<HomeTurn> turns_;   // 5508: CombatResult::turns
 };
 
 // The placement wrapper (see the head of this file).

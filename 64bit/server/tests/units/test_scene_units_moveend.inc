@@ -646,8 +646,8 @@ bool CaseLegsOff()
 }
 
 // (3) a leg that never starts (no position after leg 1's arrival): F9 ends the walk within drawn frames although the game
-// turn is known (the leg's gap counts frames, not 0974's game turns): kWalkStartQuietFrames with no position after the
-// arrival, kWalkQuietFrames when the EXE's one position after its arrival record came (as it does, unit-feed-contract.md
+// turn is known (the leg's gap counts F9's clock, not 0974's game turns): kWalkStartQuietMs with no position after the
+// arrival, kWalkQuietMs (ticket 5150: in time; were kWalkStartQuietFrames / kWalkQuietFrames frames) when the EXE's one position after its arrival record came (as it does, unit-feed-contract.md
 // F7); then the arrive, the unit at its plot, and no run in place for turns
 bool CaseLegsGapBound()
 {
@@ -668,7 +668,8 @@ bool CaseLegsGapBound()
 			a1.events.push_back(Pos(10, 0, 1001, 170, 140, 2));
 		MH_KINDS(NoTurns(r.step(&a1)), "");
 		EXPECT(r.core.walking(0, 1001) && r.core.walkHasPos(0, 1001) == (trailing != 0));
-		const int64_t bound = trailing ? kWalkQuietFrames : kWalkStartQuietFrames;
+		// ticket 5150: the bounds in time; the rig steps 33 ms a close (was: kWalkQuietFrames / kWalkStartQuietFrames closes)
+		const int64_t bound = (int64_t)((trailing ? kWalkQuietMs : kWalkStartQuietMs) / 33.0);
 		int ended = -1;
 		for(int k = 0; k < (int)kWalkStartQuietFrames + 5 && ended < 0; ++k)
 			if(r.step() == "arrive:1001")

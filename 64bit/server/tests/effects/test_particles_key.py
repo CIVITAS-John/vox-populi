@@ -11,7 +11,9 @@ Checks, each named on a FAIL line:
   stream   srv_trigger_stream.h: `bool particles = false;` in TriggerStreamConfig; srv_trigger_stream.cpp: the divert
            made only when cfg.particles (`if(!particles) return s;` in the chain's front); stage 4 (W284, 2026-12-07):
            particlesFrame's counters line `units particles (4790): diverted ...` (at most every 10 s, only on change),
-           said by srv_units_scene.cpp from the tick under `m_opt.particles` only
+           said by srv_units_scene.cpp from the tick under `m_opt.particles` only; 5422: SimOptions' curveBeforeStep and
+           burstBirthUpdate default false (particles.h) and are set true only where pscene_ is made (setSimOptions once);
+           5424: SrvParticleScene's testSwitches defaults false, is true only for pscene_, and gates every environment read
   scene    srv_render_scene.cpp: the one drawParticles call, under `m_units && m_opt.unitsOpt.particles`, after the
            units' drawScene and before the cloud planes' drawEnd
 --root reads another tree (main's, to see the checks fail: 4790's failing-first evidence).
@@ -66,6 +68,28 @@ def main():
     tc = src('server/src/effects/srv_trigger_stream.cpp')
     check('stream: the divert only when on', 'const bool particles = cfg.particles && cfg.provider;' in tc and
           re.search(r'if\(!particles\)\s*return s;', tc) is not None and tc.count('new ParticleDivert(') == 1)
+    # 5422 (effects-server.md 5.30): the two SimOptions default false and are set true only for pscene_
+    sop = src('render/include/c5r/effects/particles.h')
+    sop = sop[sop.find('struct SimOptions'):]
+    sop = sop[:sop.find('};')]
+    check('stream: 5422 options default false, on only in the pscene_ block', all(
+        re.search(r'\bbool %s = false;' % n, sop) is not None for n in ('curveBeforeStep', 'burstBirthUpdate')) and
+        re.search(r'if\(particles\)\s*\{\s*pscene_\.reset\(new SrvParticleScene\([^\n]*\n(?:\s*//[^\n]*\n)?'
+                  r'\s*c5r::effects::SimOptions so;\s*so\.curveBeforeStep = true;\s*so\.burstBirthUpdate = true;'
+                  r'\s*pscene_->setSimOptions\(so\);\s*\}', tc) is not None and tc.count('setSimOptions(') == 1)
+    # 5424 (effects-server.md 7.3): 4794's TEST ONLY environment switches are read only by a scene made with testSwitches
+    # (default false), and only pscene_ is: 4989's xscene_ neither opens the stats file nor takes NODRAW
+    ph = src('server/src/effects/srv_particle_scene.h')
+    pc = src('server/src/effects/srv_particle_scene.cpp')
+    check('stream: 5424 testSwitches defaults to false, true only for pscene_', re.search(
+        r'SrvParticleScene\(c5m::FileProvider& files, const c5m::EffectLibrary& lib, bool testSwitches = false\);',
+        ph) is not None and
+        re.findall(r'(\w+)\.reset\(new SrvParticleScene\(([^;]*)\)\);', tc) == [
+            ('pscene_', '*cfg.provider, fxlib_, true'), ('xscene_', '*cfg.provider, fxlib_')])
+    gate = pc.find('if (!testSwitches)\n\t\treturn;')
+    reads = [m.start() for m in re.finditer(r'GetEnvironmentVariable|getenv', pc)]
+    check('stream: 5424 the scene reads the environment only after the testSwitches gate',
+          gate >= 0 and len(reads) == 2 and all(r > gate for r in reads))
     pf = tc[tc.find('void TriggerStream::particlesFrame('):]
     pf = pf[:pf.find('\n}\n')]
     check('stream: the counters line (stage 4), every 10 s at most and only on change', all(x in pf for x in (
@@ -81,8 +105,11 @@ def main():
     if len(calls) == 1:
         i = calls[0]
         before = rs[:i]
-        check('scene: under m_units && m_opt.unitsOpt.particles',
-              re.search(r'if\(m_units && m_opt\.unitsOpt\.particles\)\s*m_units$', before) is not None)
+        # ticket 4989: or while an attached unit extra draws its own particles (m_units->extraParticles(), false
+        # without such an extra: the call as before)
+        check('scene: under m_units && (m_opt.unitsOpt.particles || m_units->extraParticles())',
+              re.search(r'if\(m_units && \(m_opt\.unitsOpt\.particles \|\| m_units->extraParticles\(\)\)\)\s*m_units$',
+                        before) is not None)
         d = before.rfind('m_units->drawScene(')
         e = rs.find('drawEnd(ctx', i)
         check('scene: after the units, before the cloud planes', d >= 0 and e > i and before.rfind('drawEnd(ctx') < d)

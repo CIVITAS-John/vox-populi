@@ -44,7 +44,9 @@ struct ParticleSceneCounters
 class SrvParticleScene : public ParticleTarget   // stage 2: fed by ParticleDivert (srv_particle_divert.h)
 {
 public:
-	SrvParticleScene(c5m::FileProvider& files, const c5m::EffectLibrary& lib);
+	// testSwitches (ticket 5424): this scene reads 4794's two TEST ONLY environment variables (below). Only 4790's scene
+	// (render_particles = 1) is made with it; 4989's extras scene, which plays without that key, never reads them.
+	SrvParticleScene(c5m::FileProvider& files, const c5m::EffectLibrary& lib, bool testSwitches = false);
 	~SrvParticleScene() override;
 
 	// ParticleTarget (stage 2): the divert's records; the results are counted in set().counters().
@@ -79,6 +81,8 @@ public:
 	const c5r::effects::ParticleEffectSet& set() const { return set_; }
 	const ParticleSceneCounters& counters() const { return c_; }
 	void setOptions(const c5r::effects::DrawOptions& o) { opts_ = o; }
+	// 5422 (effects-server.md 5.30): the simulation options of the emitters started from now (the set's; default: all off)
+	void setSimOptions(const c5r::effects::SimOptions& o) { set_.setOptions(o); }
 
 	// Ticket 4790 stage 4 (W287; effects-server.md 5.13.1 "Live look, second attempt"): one TEST ONLY line per instance
 	// when it ends (render_particles is a TEST ONLY key), at most kTraceLines per load: the effect, its world position,
@@ -91,14 +95,14 @@ public:
 	std::vector<std::string> takeTraceLines();
 
 	// Ticket 4794 (W291; effects-server.md 7, stage B against stage A): TEST ONLY per-frame particle stats, written only
-	// when the environment names a file in VP64_TEST_PARTICLE_STATS (and this object exists, i.e. render_particles = 1);
-	// unset, nothing here runs and the scene behaves byte for byte as before. Tab-separated lines: 'I' an instance's
-	// start (time, handle, effect, start point, scale, emitters, its pixel of w x h), 'E' one per emitter of it (index, set, +0x21C,
+	// when the environment names a file in VP64_TEST_PARTICLE_STATS and the scene was made with testSwitches (5424: 4790's
+	// scene, i.e. render_particles = 1); else nothing here runs and the scene behaves byte for byte as before.
+	// Tab-separated lines: 'I' an instance's start (time, handle, effect, start point, scale, emitters, its pixel of w x h), 'E' one per emitter of it (index, set, +0x21C,
 	// +0x1F9, +0x178, frame-0 texture, .psb, block name), 'F' a drawn frame's time, 'S' one per emitter with particles
 	// in that frame (quads, the centres' bounds in world units, the mean of keys x tint x 255 as rgba). Times are seconds
 	// of the steady clock. At most statsCap lines (kStatsCap by default): the first line past it is not written and one
 	// LOUD trace line says so. The file opening (or failing to, LOUD) is said as a trace line too.
-	// VP64_TEST_PARTICLE_NODRAW = 1 (also TEST ONLY, also only with render_particles = 1): the set runs and the stats
+	// VP64_TEST_PARTICLE_NODRAW = 1 (also TEST ONLY, also only with testSwitches): the set runs and the stats
 	// are written, but nothing is drawn: the control arm's frames (every diverted effect absent, the trigger records
 	// as in the drawn arms), the background of 4794's coverage measure. Said as one trace line.
 	static constexpr uint64_t kStatsCap = 200000;

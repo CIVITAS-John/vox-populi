@@ -1223,10 +1223,15 @@ install (nothing of them in git, D83: the table names emitters by digests only).
 - **Particles do not keep their place in the draw.** Many emitters put births at the head of the list and lose the
   oldest at the tail (order 1), others reuse free slots (order 8). Tracks are therefore built from the particles' state,
   never from their order.
-- **A particle stands still in the first two frames that show it, then moves by semi-implicit Euler** (velocity first,
-  then position, once per frame): order 2 (dirt thrown up and falling) has equal positions in a particle's first two
-  frames and from the third a constant second difference, an acceleration of about -1,010 world units/s^2 on z; order 1's
-  positions are equal in their first two frames too. The angle already turns in the first frame.
+- **A particle moves from its first update, position first** (pos += v dt, then v += acceleration dt, once per frame;
+  5.11.2 point 4): a launched particle moves at its first step; a particle born with **zero start velocity** shows equal
+  positions in its first two frames (the first update adds v = 0, then gravity to v) and then steps of 1, 2, 3 ... x
+  a dt^2. Order 2 (dirt falling, no start velocity: xy never moves) steps 0, -1.04, -2.08, -3.16 world units on z, an
+  acceleration of about -920 to -1,015 world units/s^2; order 1 (+5 /s^2) the same pattern. The angle already turns in
+  the first frame. *(Corrected 2026-12-10 by 5404, 5.25's note: replaced "A particle stands still in the first two
+  frames that show it, then moves by semi-implicit Euler (velocity first, then position)", which holds only for
+  particles without a start velocity; over J1 and J2 the steady births still at step 0 are static or start from rest
+  in all 85 such groups, and launched ones move at step 0 in 198 groups.)*
 - **Several emitters can share one draw.** Order 99 draws two emitters with the same texture and blend in one Fork draw;
   their particles differ in COLOR1 and `BINORMAL`. The fit splits a draw group by the emitter constants COLOR1, `NORMAL`
   and `TANGENT`.y when its particles fall into 2 to 4 classes each holding at least 5 % of them.
@@ -1901,7 +1906,8 @@ The error is mostly where the particles are: the shapes and G are seams (5.12.2)
 - **c2, `--burst cap`** (the literal reading): all 5.04, 16.0, 27.5, 35 within 2; FakeVolume / burst median 16.0 and
   other / burst 22.0 (peak count 14 and 31 times the records', count term 12.3 and 19.6). This chose the default (5.12.3).
 - **d2, `--motion-delay 2`** (5.11.1's two still frames): all 1.87, 2.89, 5.77, 119 within 2: no clear change; the code
-  keeps the read's order (delay 0) `[I]`.
+  keeps the read's order (delay 0) `[I]`. *(2026-12-10, 5404: stock has no motion delay; its "two still frames" are
+  zero start velocity under position-first integration, which delay 0 reproduces, 5.25's 5404 note.)*
 - *Before the two fixes of W272 (first set, 20:39-20:56, same arms with the cap rule as default and the 1.17 factor for
   gravity): 226 of 426 rows checked, 200 skipped as "group key ambiguous" (the table's group names material, pass and
   blend but not the texture; the check now also compares the row's texture size, format and mips), and the burst
@@ -1982,6 +1988,7 @@ ellipsoid surface (1) 19, 1.37, 11 (3.92, 4); spherical cap surface (10) 18, 1.9
   other / burst 22.2 (count term median 8.3): `TopUpToCount` stays the default (5.12.3).
 - **d3, `--motion-delay 2`**: all 1.29, 2.05, 3.57, 208 within 2; paired against a3: 66 rows better, 231 worse, 129
   within 1 %. With the shapes in, the two still frames of 5.11.1 make it worse: the read's order (delay 0) stays.
+  *(2026-12-10, 5404: stock has no motion delay; 5.11.1 is corrected and 5.25's 5404 note says why.)*
 
 **What still separates the simulation from the fit** (a3 median 1.91 against 0.96) `[I, from the terms and classes]`:
 the mean position term (median 0.73) is still the largest, highest for the spherical cap (1.5), the cone surface
@@ -2925,7 +2932,11 @@ lead-0042's decision of 2026-12-08 after step (1)) `[C code]`:
   (`TriggerEmitter::setEffectHolds`, which copies the map). The shipped path (`render_particles` unset) is unchanged:
   step (1) showed no visible gain there.
 - On: a lasting trigger effect (any trigger with a duration) is started with `left = d - late + hold` (stock's posts stop
-  at the interval's end, then the instance lives its own duration) and its records carry **instance 0** (the fight's, as
+  at the interval's end, then the instance lives its own duration) *(Corrected 2026-12-10 by W310, ticket 5406, 5.28: an
+  effect that no ClipEnded released is now stopped at its interval's end, `d - late`, with no hold after it: pure stock's
+  sword trail shows no births after the interval, and the hold's EffectMoves on the bone drifted the server's emitter.
+  The hold and its renewal window stay for a ClipEnded release only. Was: the hold after every interval's end.)* and its
+  records carry **instance 0** (the fight's, as
   `loopsByFight`'s loops; the figure is kept), so no ClipEnded of the shell's player (`EndOwned` matches a clip end on
   player, unit, figure AND instance) or of 5375's divert (the same rule) stops it.
 - The same trigger again (same fight seq, player, unit, figure, trigger id, trigger file and effect name) while the effect
@@ -2961,7 +2972,9 @@ DIAGNOSTIC; against W296's J2 stock 20261208-102843-4af5]`, the server.log insta
   age 0.200`-`0.217` (definition `duration 0.100 lasting`), peak quads 6-9, quads 58-113, moves 7-12; that is trigger
   1140's 0.11 s plus the definition's 0.1 s hold. Before: 0.016-0.050 (5359's e271, the divert's any-OwnerEnd stops) and
   0.116 (5375's b6, ageEffects at the interval's end). The divert's counters for the fight: `stopped 7, owner stops 0`:
-  each by the emitter's own stop, none by a ClipEnded; all ended before the fight's end.
+  each by the emitter's own stop, none by a ClipEnded; all ended before the fight's end. *(Note 2026-12-10, W310, ticket
+  5406, 5.28: since 5406 these unreleased sword instances stop at the interval's end, about 0.1 s, as the 0.116 of b6;
+  the 0.2 s here was the hold, which pure stock does not show for the sword.)*
 - Tanks (tankkill, fight seq 509, end at 111.827 s): 10 trail instances. `PANZER_DIRT_TRAIL_MD` (definition `duration
   0.000`, so the 0.1 s fallback hold): stops at age 0.183, 0.183, 0.184, 0.251, 0.033; `PANZER_DUST_TRAIL_SM` (0.100):
   0.283, 0.283, 0.267, 0.351, 0.033 (b6: 0.05-0.16). The two 0.033 ones (one move each) started in the fight's last
@@ -3132,8 +3145,13 @@ the consequences unless a run is named]`:
   so the strip's head reaches it.
 - **The set's split tick** (W288: a one-shot ending inside a tick runs tick(before), stop, tick(rest)): births of the
   `before` part take the `rest` step before their first record.
-- **Motion**: the birth frame is now still; 5.11.1's records show two still frames, so `SimOptions::motionDelayTicks` 1
-  would now give stock's two `[I]`. The default stays 0 (lead-0042 #36415): a candidate for a later ticket.
+- **Motion**: the birth record is at the birth point and the first update moves the particle by its start velocity
+  (position first, then gravity into the velocity), as stock does: a launched particle moves from its second frame, a
+  particle born at rest shows two equal positions, as 5.11.1's records show. `SimOptions::motionDelayTicks` stays 0
+  `[C, the records; 5404, 5.25]`. *(Corrected 2026-12-10 by 5404: replaced "the birth frame is now still; 5.11.1's records
+  show two still frames, so `SimOptions::motionDelayTicks` 1 would now give stock's two [I]. The default stays 0
+  (lead-0042 #36415): a candidate for a later ticket", and 5395's measured note under it (delay 1: 11 rows better,
+  284 worse of 426, 5.25).)*
 - **`render_particles=0` (the shipped path)**: unchanged `[C]`: the set and its emitters exist only under
   `render_particles=1` (TEST ONLY, default 0; `SrvParticleScene`, 5.16).
 
@@ -3221,8 +3239,8 @@ control, then summary; out in C:/c5-64bit-work/0042/w298/an/b3, outside git]`:
   are therefore not judged here. Reported to the MC (#36953); the MC holds frame-capture jobs on oldpc until the owner
   decides (#36957). The tap and the stats (all measures above) do not read the screen.
 
-Open: the tail frame and the middle frames of the short flashes above; cannon smoke's surplus; `motionDelayTicks` 1;
-the header comment.
+Open: the tail frame and the middle frames of the short flashes above; cannon smoke's surplus; `motionDelayTicks` 1
+*(closed 2026-12-10: 5395 measured it worse, 5404 showed stock has no motion delay, 5.25)*; the header comment.
 
 ### 5.19 Explicit drag on a long frame: stock freezes and flips too (ticket 5383, W300, account B, branch `task-5383-particle-drag`, 2026-12-08)
 
@@ -3484,8 +3502,11 @@ the particles' spread, the fixed set 1.05 `[C]`.
   5.11.1 `[C]` shows stock's particle standing still in its first TWO frames while ours moves from its second
   (`SimOptions::motionDelayTicks` 0; 5.18 leaves 1 open). The two ring groups each of 109 (ratios 0.41 / 0.46 against
   5373's table) and 172 ANTI_AIR (3.38 / 3.30, was 1.50 / 1.47) are lost by 5379 already on v3 and stay lost under v4:
-  a first-motion timing against the fit's tau, which starts at the particle's second frame `[I]`. **Open**: the motion
-  delay (draft (ii) below).
+  a first-motion timing against the fit's tau, which starts at the particle's second frame `[I]`. *(2026-12-10, 5404:
+  stock's two still frames are zero start velocity only; launched particles move at their first update, as ours do;
+  5.11.1 corrected, 5.25's 5404 note.)* **Open**: the motion
+  delay (draft (ii) below). *(2026-12-10, 5395, 5.25: delay 1 scales these ratios by exactly the window arithmetic
+  (172 to 2.34 / 2.28, 109 to 0.22 / 0.24) and makes the offline check worse; not the cause, the default stays 0.)*
 - **(B) v4 + d2 against v3, the same tool: the gate as fixed FAILS by 10.** 705 keys: 82 not judgeable (v3 agreed in
   70 of them; per order 11 x2, 56, 58 x2, 101 x2, 122 x2, 126 x2, 143 x3, 144 x2, 147 x3, 156 x2, 160 x2, 165 x2,
   168 x3, 172 x2, 173, 175-179 x2 each, 181 x2, 189 x2, 190 x2, 192 x2, 194 x2, 195 x4, 199, 203 x4, 204 x4, 205 x8,
@@ -3508,7 +3529,8 @@ the particles' spread, the fixed set 1.05 `[C]`.
   the 10 losses are a class the mean-direction measure cannot judge. Follow-ups drafted in 5390's READY: (i) a
   per-seed distribution test for stock groups whose every candidate is radial or a cone over 60 degrees (an offline
   rescore of the kept 64-seed rows; p1 idea under D275); (ii) `motionDelayTicks` 1 against stock's two still frames,
-  swept with the tool's `--motion-delay 1` and looked at live.
+  swept with the tool's `--motion-delay 1` and looked at live. *(Done as 5395 (worse) and 5404 (stock has no motion
+  delay), 5.25, 2026-12-10.)*
 
 ### 5.23 A distribution test for wide emitters: the sweep's 10 losses rescored (ticket 5394, W305, account B, branch `task-5394-wide-emitter-test`, 2026-12-08)
 
@@ -3718,6 +3740,744 @@ run below normal; logs in F:/c5-64bit-work/0042/w301/gap (scratch)]`:
   commit the tree is on: a later "after" run needs the tool rebuilt at the head (this GAP's first synthetic run read a
   tool rebuilt at main and showed 0 degrees; caught by the tool's log line, rerun). (2) Never edit a bash script while it
   runs: bash reads it as it goes (an edit made during the sweep broke the script's tail; nothing harmful ran).
+
+### 5.25 motionDelayTicks 1 against stock's two still frames (ticket 5395, W307, account B, branch `task-5395-motion-delay`, 2026-12-09)
+
+**Verdict: a measured negative. Delay 1 makes particle_check worse (11 rows better, 284 worse of 426) and loses 54 ring
+groups of the v4 + d2 gate; the default stays 0 and no code changed** (lead-0042's decision rule, #37678 / #37679).
+Offline read 2026-12-09 12:10-12:15 EST; PLAN #37678, accepted by lead-0042 #37679. The GAP in two parts on the
+workstation: GO #37684, START #37700, stopped at a step end for beta 8's take, END #37724 (2026-12-09 12:33-12:53 EST:
+the tool, G1, G2's v3); GO #38040, START #38061, END #38083 (2026-12-10 00:30-00:49 EST: G2's v4, G3). The particles
+tool built at `task-5395-motion-delay` (main 351f7757f's render code; no code change). Evidence
+`render/evidence/0042/5395/` (`sweep_md.py`, `compare_5395.py`, `gap5395.sh`, `sweep-gate-v3.txt`, `rings-v3.txt`,
+`sweep-gate-v4d2.txt`, `rings-v4.txt`, `check-compare.txt`); the
+sweep CSVs with direction values stay in scratch `C:/c5-64bit-work/0042/w307/gap` (D83). Marks: `[C]` code, fields or
+arithmetic on the rows; `[L]` the GAP's runs; `[I]` inferred. `render_particles` untouched (TEST ONLY, default 0).
+
+**What delay 1 does** `[C, code]`: `SimOptions::motionDelayTicks` (`render/include/c5r/effects/particles.h`, default 0)
+is read only in `ParticleEmitter::update`: the motion block (drag, position, gravity) runs once the particle's update count
+exceeds the delay. Since 5379 (5.18) a newborn's first draw record is at its birth point and its first update comes on
+its next tick, so delay 0 shows one still frame and delay 1 two, as 5.11.1's records show stock. *(2026-12-10, 5404:
+for a launched particle; a particle born at rest shows two at delay 0 already, as stock does; the 5404 note below.)* The product path
+(`ParticleEffectSet::start`, `render/src/effects/particle_effects.cpp`) copies the set's options, which nothing in
+`server/` sets, and fills only the distance factor: delay 0 under `render_particles=1` today. The tool and
+`particle_check.py` take `--motion-delay`; 5373's `sweep_dirs.py` and 5390's `sweep_v4.py` do not, so `sweep_md.py` adds it
+to every tool call of the unchanged scripts (selftest: a fake tool receives the option once; other commands untouched).
+
+**Why the sweep sees the delay only through its window** `[C, sweep_dirs.py stock_ring and ring_stats; I for the
+consequence]`: 5373's ring measure (and 5390's v4 on its fixed set) compares velocities, not times. Stock's side is the
+fitted start velocity spread integrated with the fitted drag over the window t1 - t0 = two frames from tau 0, which the
+fit puts at the stock particle's second frame: two motion steps, the first undamped. Ours is the particles' drift between
+the tool's first tick (t0 = 1/30 s, a newborn's first record since 5379) and its third (t1 = 0.1 s). At delay 0 ours moves
+at ticks 2 and 3, the same two steps as stock's model; at delay 1 only at tick 3. So delay 1 scales a ratio of particles
+born at the first tick by about 1 / (1 + q), q = 1 + k ts dt the emitter's velocity factor per step (k = +0x194,
+ts = +0x220, dt = 1/30; drag-free 0.5), whatever stock does. A window shifted by one frame (t0 2/30, t1 4/30) gives such
+particles the same two steps back. The sweep therefore cannot tell the delays apart; it can only show its anchor. The judge
+of a start delay is a measure of positions over time: `particle_check.py` (5.12.5: each fitted group simulated at its
+run's own frame times from t_on and compared with 4788's records).
+
+**Predictions** (fixed before the run, #37683; `[C]` the fields, `[I]` the factor): 172 ANTI_AIR's two ring groups via
+`fx_antiairmuzblast01.psb/6` (k -1.848, ts 9, burst 6: x 0.692): 3.38 -> 2.34, 3.30 -> 2.28; 109 SNOW's m49 groups via
+`/1` (k -3.6, ts 1: x 0.532): 0.41 -> 0.22, 0.46 -> 0.24; its m45 groups via `/0` (k -2.97, ts 2: x 0.555): 0.98 -> 0.54,
+0.97 -> 0.54; the other airwake ring emitters `fx_gunship_air_wake_{mud,leaves,sand}.psb/1` x 0.526, `_dirt.psb/1`
+x 0.544 (the 109 and airwake values are v4's fixed-set ratios). Prior for particle_check: 5285's d3 (`--motion-delay 2`
+before 5379, the same two still frames as delay 1 now) made 66 rows better and 231 worse of 426 (5.12.6).
+
+**The before** `[L, G1, 12:40-12:43]`: v3 and v4 at delay 0 with this GAP's tool on orders 109, 151 and 172 equal 5390's
+kept tables (`F:/c5-64bit-work/0042/w303/gap/sweep_v{3,4}.csv`, tool at main d1bc87fbd, 5374 between) row for row, 22 of
+22 in each (`compare_5395.py ident`). Those tables are the before (630 of 716 under v3; 574 of 623 judgeable under v4 +
+d2, 5.22); copied by hash to `C:/c5-64bit-work/0042/w307/kept` (sweep_v3.csv a5da3f8f..., sweep_v4.csv 2baf38bd...).
+
+**v3 at delay 1** `[L, G2, 12:43-12:53; sweep-gate-v3.txt, rings-v3.txt]`:
+- 172's ring groups **3.38 -> 2.34 and 3.30 -> 2.28**: the prediction to the second digit; toward 1, still outside the
+  loose band (0.5-2).
+- The whole cover set **630 -> 423 of 716**; on the 705 keys of both tables 619 -> 414, **gained 1, lost 206**. 181 of
+  the losses are direction-judged groups of steady emitters (CITY_BUILD_DUST_01, RELIGION_ACTIVATE_FOLLOWERS,
+  SPACESHIP_LAUNCH_SMOKE, ...: cos 0.72-0.87 -> 0.51-0.65): with two still frames the t1 mean holds two ticks of
+  newborns at the shape, not one, so 5390's births-in-the-window dilution (5.22) doubles `[I, the mechanism]`. 25 are ring
+  groups. Ring groups judged on both sides (100): tight 49 -> 8, loose 17 -> 33, fail 34 -> 59; median |ln ratio|
+  0.29 -> 0.77; 13 toward 1, 83 away. The 31 airwake ring groups (v3's diluted form): median |ln ratio| 1.08 -> 1.20,
+  agree 3 -> 1; 109's m49 0.34 / 0.38 -> 0.33 / 0.37 and m45 0.47 / 0.46 -> 0.46 / 0.46 (v3 mixes the window's births
+  into these steady emitters, so v3 is not where the 109 prediction is read).
+- v3 is the measure 5390 replaced for exactly this dilution; v4's fixed set (no births after t0) and particle_check are the
+  readings that decide.
+
+**v4 + d2 at delay 1** `[L, G2, 2026-12-10 00:30-00:43; sweep-gate-v4d2.txt, rings-v4.txt]`: emitters 563 by the fixed
+set, 33 by v3's rows (as 5390). The whole cover set 584 -> 530 of 716; judgeable (d2) **574 -> 520 of 623, gained 0,
+lost 54, all 54 ring-judged** (growth ratios that fell under the loose band). Ring groups judged on both sides (125):
+tight 84 -> 11, loose 34 -> 53, fail 7 -> 61; median |ln ratio| 0.19 -> 0.69; 15 toward 1, 110 away. The 31 airwake
+rings: median |ln ratio| 0.29 -> 0.87, agree 29 -> 12. **The six named ratios equal the predictions to the second digit**:
+172 3.38 -> 2.34, 3.30 -> 2.28 (toward 1, still fail); 109 m49 0.41 -> 0.22, 0.46 -> 0.24 and m45 0.98 -> 0.54,
+0.97 -> 0.54 (tight -> loose). The sweep moved exactly as its window arithmetic says, so G4 (the shifted window) was not
+run: lead-0042's condition (#37679 (b): a miss of more than 10 %, or step 2 earned by particle_check) was not met.
+
+**particle_check at delay 0 (a) and 1 (d)** `[L, G3, 2026-12-10 00:43-00:49; check-compare.txt; 4 seeds, --jobs 8;
+inputs 5265's fit table and 4788's three sweep jobs as 5.12.5; outputs in scratch gap/check_{a,d}]`: 426 rows selected
+and checked in each arm, 0 skipped, 0 errors, exit 0.
+
+| Arm | ratio q1, median, q3 | within 2 | term medians: mean position, spread, size, alpha, count |
+|---|---|---|---|
+| a, delay 0 (today's code) | 0.94, 1.24, 1.75 | 345 | 0.384, 0.166, 0.271, 0.082, 0.017 |
+| d, delay 1 | 1.04, 1.34, 1.95 | 327 | 0.433, 0.199, 0.271, 0.082, 0.017 |
+
+Paired by row: **11 better, 284 worse**, 131 within 1 %. By class (median a -> d): FakeVolume / burst 1.15 -> 1.26,
+FakeVolume / steady 1.53 -> 1.55, other / burst 1.31 -> 1.53, other / steady 1.13 -> 1.19, other / prewarm 1.23 -> 1.24,
+FakeVolume / prewarm 0.86 -> 0.89, other / persistent 2.89 = 2.89. Only the position terms move (mean position and
+spread), as a start delay would. (Arm a's median 1.24 against 5285's a3 1.91, 5.12.6: the code has gained 5361, 5374,
+5375, 5379 and 5383 since; one tool for both arms here.)
+
+**Reading: stock has no motion delay (ticket 5404, W312, account B, branch `task-5404-delay0-still-frames`, 2026-12-10)**.
+Offline read 04:1x EST, no game, no build, no desk item; PLAN #38410, accepted by lead-0042 #38412. Script
+`render/evidence/0042/5404/still_frames.py` (`frames`, `steps`, `survey`, `summary`, `tool`; paths from arguments,
+numbers only); the survey's rows in scratch `C:/c5-64bit-work/0042/w312/survey_j1j2_r1.jsonl` (outside git, D83). Marks:
+`[C]` the records of 4788 a3 (J1 `20261206-050640-2be0`, J2 `20261206-074235-d82e`; run r1 unless named), read with
+5265's reader and tracker, and 5395's kept tool rows; `[I]` inferred.
+
+**Verdict: neither named cause.** Stock's two still frames are **particles born with zero start velocity under
+position-first integration** (pos += v dt, then the acceleration into v; 5.11.2 point 4, `ParticleEmitter::update`),
+which delay 0 already reproduces. Delay 1 adds a still step stock does not have (three still frames for a particle at
+rest, one for a launched one): hence 5395's 11 rows better and 284 worse. `motionDelayTicks` stays 0, now on the records.
+- **Frame spacing is not it** `[C, still_frames.py frames and steps]`: every present is in the records (presentCount
+  +1 between all consecutive frames of s001 and s002, r1 and r2, 300-301 frames each), spacing median 33.3-33.4 ms
+  (31.1-36.8). Per frame exactly the previous frame's newborns sit at a position of the previous frame (order 2 r1:
+  median 10, max 11, at about 10 births a frame); every older particle moves every frame: one update per present, no
+  repeated or skipped step.
+- **Order 2's tracks** `[C, steps]`: r1 1,479 tracks of 7+ frames (r2 1,478): xy never moves (no start velocity); the
+  z steps are 0, -1.04, -2.08, -3.16, -4.26, -5.39 world units (exactly still at step 0: 1,471 of 1,479; r2 1,451 of
+  1,478), that is 0, 1, 2, 3, 4, 5 x a dt^2: the first update adds v = 0 to the position and the acceleration to v.
+  Delay 0 gives this sequence from the birth record, delay 1 gives 0, 0, 1, 2 ... Order 1 the same at +5 /s^2 (491 of
+  491 still at step 0, then 0.006, 0.011, 0.017 ...). For particles at rest 5.11.1's old reading (velocity first, after
+  two still frames) and position first without a delay coincide; launched particles tell them apart:
+- **The survey** `[C, survey and summary over the 216 r1 files of J1 and J2: 585 group x class rows with 5+ tracks of
+  4+ frames]`: steady births (`later`, 297 rows) are still at step 0 in 85 rows, every one static (65: no motion at
+  steps 1 and 2) or starting from rest under an acceleration (20: speed ratio of steps 2 and 1, v2/v1, median 2.00, q10
+  1.89, q90 2.02); they move at step 0 in 198 rows, all launched (v2/v1 median 0.97, q10 0.79, q90 1.09; v1 median
+  12.6 /s); 14 rows mixed. First-frame particles
+  (bursts, prewarm; 288 rows) move at step 0 in 269 rows; 13 are still (11 static, order 2, and one group of order 116
+  with 6 tracks, not looked into), 6 mixed.
+- **Why delay 0 fits** `[C, tool on 5395's kept rows: order 2 r1, check_a against check_d]`: mean z per frame (frame 1
+  the group's first), records / delay 0 / delay 1: frame 4 -0.43 / -0.52 / 0.02, frame 7 -4.97 / -4.27 / -2.28,
+  frame 10 -12.38 / -11.19 / -7.60; mean-position term 0.053 against 0.296, spread 0.040 against 0.184, the other terms
+  equal.
+- **The tool's clock is not a frame off** `[C, code and rows]`: the tool ticks at the records' own present times from
+  t_on, which 5265's fit puts half a frame before the group's first frame (the midpoint, `fit_core.fit_group`): order
+  2's first frames hold 4, 14, 24 particles in the tool against 9, 19, 29 in the records, a half-frame lag of the first
+  births (count term 0.016), not a frame.
+
+Open `[I]`:
+- (a) **Steady births' curves start a step late in stock, often.** In about half the groups a steady birth's size and
+  alpha do not change at its first update while its position and angle do: of the rows with 20+ tracks whose curve
+  moves at steps 1 and 2, size is unchanged at step 0 in 74 of 146 (35 changed, 37 mixed), alpha in 80 of 132 (16
+  changed, 36 mixed); order 1: 491 of 491 for both, the size rate of step 1 equal to step 2's (median ratio 1.000, q10
+  0.91, q90 1.10: a whole step late, not a curve knot). First-frame particles always change (size 85 of 87, alpha 83 of
+  85), as 5.18's flash shows. Our code advances every older particle's age at its first update (`particles.cpp`
+  `ParticleEmitter::update`, `q.age += dte`) and the draw record takes size and colour at the new age (`tick`, step 3):
+  a possible one-step curve lead for steady births; stock's cause not read. Drafted for the MC by lead-0042 from 5404.
+  *(2026-12-10, 5422, W313, 5.30 `[C, the records]`: one rule: stock draws size and colour at the age before the latest
+  update, position after it; most steady births are not updated before their first draw (ages 0, 0, 1, 2), first-frame
+  bursts are (moved one step, ages 0, 1, 2); mixed groups hold both kinds per track. Ours ran the steady curves one step
+  ahead and the burst positions one step behind; `SimOptions::curveBeforeStep` and `burstBirthUpdate` (on for
+  render_particles=1) model it. Which steady births take the early update stays open (5.30 Open (a)).)*
+- (b) 5265's fit model starts motion at a particle's second frame (tau, `fit_core.simulate`), which holds launched
+  particles still one step: the offline fit's motion only, no product effect.
+- (c) Order 2's per-step z acceleration grows over steps 1-5 (median -920, -944, -968, -990, -1,015 /s^2): a velocity
+  term (+0x194) or the open 1.17 factor of G (5.11.2), not looked into.
+
+*(Replaced 2026-12-10 by the above: the Reading `[I]` "a particle that moves from its second frame fits better ...
+although 5.11.1 reads two still frames; possible reasons, none checked: the records' frame spacing against the EXE's
+step, or the tool's first tick and the records' t_on a frame apart".)* The sweep's ring measure is still no judge of a
+start delay (above), and its 172 / 109 groups stay open as 5.22 left them.
+
+### 5.26 The sword trail strip live: the server's depth test hides it (ticket 5385, W306, account B, branch `task-5385-sword-strip-live`, 2026-12-09/10)
+
+5.21 left the gap after the vertices. Two points it had not settled `[C, read 2026-12-09 12:1x EST]`: b6, its stage-B
+reference, was taken 2026-12-08 09:28, before 5378 (13:18) and 5379 (18:49) were merged; and the chain test checked w,
+COLOR0/1 and BINORMAL, not TANGENT.y/z (the vertex program turns BINORMAL about NORMAL by TANGENT.y + TANGENT.z, 5.14.2
+item 1), NORMAL or TEXCOORD0. PLAN #37680, accepted by lead-0042 #37681. Marks: `[C]` code, the install or a record
+read by the named script; `[L]` this run; `[I]` inferred.
+
+**Where the strip's depth comes from** `[C code, main d6c7dedc0]`: `ParticleRenderer::draw` binds the Fork depth state
+(test on, LESS_EQUAL, no write; 5.1) with `OMSetRenderTargets(pass.rtv, pass.dsv)`; the dsv is the scene pass's depth
+right after the units' `drawScene` (`srv_render_scene.cpp`, `m_units->drawParticles(ctx, rtv, dsv, ...)`). The composite
+blends the server frame opaque (`shell/composite/shell_composite.ini` `blend=opaque`), so the Fork blends' alpha (ONE /
+ZERO) never reaches the picture. The server publishes its whole depth texture at the frame's end (`srv_v3_sink.cpp`
+`CopyResource(m_depthShared, m_depthTex)`), and stage A's composite writes it into the EXE's cleared depth view
+(`depth_write=1`, A1's `shell_composite.log` config line) `[C]`.
+
+**The TEST ONLY switches** (`render/src/effects/particle_draw.cpp`): read from the environment at each
+`ParticleRenderer::create`; unset, nothing else runs. *(Corrected 2026-12-10, 5424: this said "only where
+`render_particles=1` made the renderer"; since 4989 the unit extras' scene has a renderer without that key, and it reads
+them too; 7.3, known limit.)*
+- `VP64_TEST_STRIP_DUMP=1` with `VP64_TEST_PARTICLE_STATS=<path>`: every strip command into `<path>.strips`: magic
+  `C5SD5385`, then records {u32 kind, u32 bytes}: 1 a JSON line (the switches; the target's and depth's DXGI format,
+  size and samples whenever they change), 2 a strip command (QPC and its frequency, draw call, depth flag, set, +0x21C,
+  segments, wrap offset, viewport, cb1's 32 floats, t0's name, then the 68-byte vertices as uploaded), 3 the end at 64 MB.
+- `VP64_TEST_STRIP_DEPTH_OFF=1`: every strip drawn with no depth view bound; `=alt`: only in draw calls whose QPC time is
+  in an odd whole second, so one run holds depth-on and depth-off strips. Quads are not affected.
+- Test `strip_dump_and_depth_off_test_only` (`render/tests/effects/test_particle_draw.cpp`) `[L: GAP 5385, workstation,
+  2026-12-10 00:31-00:42 EST, MC GO #38040, Release and ASan, 4 of 4 particle tests each, 0 ASan reports]`: unset, a
+  4-segment strip draws 509 pixels at depth 1 and 0 at depth 0 and no file appears; with the dump the same 509 pixels and
+  one strip record equal to `buildStrip`'s vertices byte for byte, cb1 and viewport as bound; with depth off 509 pixels
+  through a depth of 0 while corner quads stay hidden; alt: each call off exactly when its record says so.
+- Driver `render/evidence/0042/5385/job_5385.py` (5375's `job_4794.py` arm b plus the switches, alt by default); reader
+  `render/evidence/0042/5385/dumpstrips.py` (`fields`, `swings`, `frames`, `selftest`).
+
+**The arm** `[L: oldpc tb1-55 (VP 5.5), job 20261210-004930-c576, 2026-12-10 00:49-00:56 EST, MC GO #38077, MC-B grant
+#38080; REL55-TINY_0008, fights kill and melee, render_particles=1, QuickCombatAnimations=0, uncapped; server.exe
+7b43e969... built at this branch (head 7202f3230) on the 5.5 pin b2690b0e1 with --unlocked from a git-init copy of the pin
+source (TEST build, never shipped, MC #37690), x64 DLL 4822a2b2... (the pin's), proxy 5bd5eadd..., composite 86ff0201...;
+fetched to C:/c5-64bit-work/0042/w306/jobs/b1, outside git]`: the server's target is DXGI 87 (B8G8R8A8_UNORM) 1914 x
+1051, 1 sample; its depth DXGI 39 (R32_TYPELESS), the same size, 1 sample. 1,032 strip commands; the sword's (texture
+`fx_trailwhite_01.dds`, set 45, +0x21C 1, wrap copy 0): 36 in the kill fight, 308 in the melee fight.
+
+**The vertices against stock's** (`dumpstrips.py fields`, kill; stock = 4794's A1 tap, 40 strips) `[C records]`:
+
+| Field | Server (36) | Stock A1 (40) |
+|---|---|---|
+| w (TANGENT.x) newest | 3.640 | 3.640 |
+| TANGENT.y, .z, .w | 0, 0, 1 (all) | 0, 0, 1 (all) |
+| COLOR1 | (88, 90, 122, 255) | (88, 90, 122, 255) |
+| COLOR0 newest (mode) | (192, 192, 192, 102) in 21 | (192, 192, 192, 102) in 21 |
+| TEXCOORD0 of a segment | (0,1) (1,1) (0,0) (1,0) | the same |
+| BINORMAL length | 1.000 | 1.000 |
+| segments median (max) | 5 (9) | 4 (6) |
+| path length median (max), world units | 12.63 (45.19) | 28.21 (43.29) |
+| NORMAL z (all draws) | -0.945 | -0.820 |
+
+So everything the vertex program reads per vertex matches, with TANGENT.y + z = 0 (no turn about NORMAL, so NORMAL does
+not move a corner). Two differences remain in the records: the server's strips are shorter at the median (12.6 against
+28.2 units, with more, closer particles) and its emitter y axis is tilted differently (NORMAL z -0.945 against -0.820,
+constant within each run). The fights are not one-to-one (A1 is another run of the kill fight), so both are leads, not
+findings `[I]`.
+
+**The depth test hides the strip** `[L, this arm]` *(Corrected 2026-12-10 by W309, 5.27's live pair: with the depth view bound for every strip on one build, the server's strip glows as stage A's (kill arc median 14.9 against 14.2, melee 9.9 against 11.3); the medians below are from this alt run and are not reproduced. Kept as measured.)*:
+- Kill, `swings` (two swings): the depth-on swing (16 commands, peak 8 segments) changes its projected triangles' mean
+  RGB by (+0.6, +3.6, +10.2) against the frame 0.3 s before, its ring around by (-2.0, -1.7, +8.4): nothing drawn. The
+  depth-off swing (20 commands, 9 segments, 0.62 s later) gives (+17.5, +11.2, +26.2) inside against (-4.9, -3.8, -2.3)
+  in the ring: a pale streak at the newest end, visible on the frame (crop in scratch, `swings/kill`).
+- Per frame, `frames` (glow = inside minus ring luminance, minus the same on the frame 0.3 s before): melee depth on 22
+  frames, median -2.2 (share above 5: 0.36); depth off 57 frames, median **12.1** (0.72). Kill: on 15 frames, median 6.3
+  (0.60); off 19 frames, median 10.6 (0.68).
+- Stock (A1 frame 131 with the tapped triangles, 5.21) shows the glow across the figures' bodies.
+
+**Why stock's strip is not hidden is NOT settled.** Stage A's Fork draws use the same projection as the server's (cb1
+rows 4-7 equal to 4 decimals, `C:/c5-64bit-work/0042/w306/projcmp.py`) and, by the code above, test against the server's
+whole published depth. The tap records no depth state or depth view per draw, so it cannot say what A1's Fork draws were
+tested against. Ranked `[I]`: (1) the EXE's Fork pass is bound to a depth view other than the one the composite writes
+(the composite writes the view the scene clear cleared; 5.1's pairs name target 2419 / depth 2429, not checked against
+it), so in stage A it tests against depth without the server's figures; (2) the EXE clears or replaces that depth between
+the composite's insertion and its Fork pass; (3) pure stock (the EXE drawing its own units) also lets the trail cross the
+figures because the trail is drawn before the units or against another depth. No fix is made (lead-0042 #37681: no
+guessed fix).
+
+**Next** (one of these settles it): a TEST ONLY line in the composite's particle tap naming the depth view bound at each
+Fork draw against the one `depth_write` wrote (shell/composite, outside 5385's touches); or a pure-stock look of the kill
+fight (render_particles 0, the server's units off) to see whether stock's own figures hide the trail. If stock's Fork pass
+does not test against the figures, the server's strip (and every Fork draw) wants a depth without the units, e.g. a copy
+of the depth taken before `drawScene` (server/src, outside 5385's touches). The shorter path and the tilted NORMAL are
+separate leads for the same follow-up.
+
+*(Corrected 2026-12-10 by W309, ticket 5405, 5.27: causes (1)-(3) above are refuted: stock's Fork draws bind the scene-clear depth that `depth_write` fills, after the figures' pass-0 draws, with one clear per frame and no copy (87 captures), and stage A shows the EXE's strip against the server's figures. The server's arc equals stock's; its strip differs after the arc. Was: the three ranked causes as the current reading.)*
+
+### 5.27 The Fork pass's depth view: stock tests against the figures too; the server's sword strip differs after the arc (ticket 5405, W309, account B, branch `task-5405-fork-depth-view`, 2026-12-10)
+
+5.26 (5385, W306) found the server's sword strip hidden by
+its own depth test and ranked three causes for stock's strip not being hidden: (1) the EXE's Fork pass binds a depth view
+other than the one the composite's `depth_write=1` fills; (2) the EXE clears or replaces that depth between the
+composite's insertion and its Fork pass; (3) stock draws the trail before the units or against another depth. **All three
+are refuted** (F1, F2 below), offline, with no run (PLAN #38115, accepted by lead-0042 #38116). The difference lies in the
+strip, not in the depth view (F3). Scripts: `render/evidence/0042/5405/fork_depth_5405.py` and `strips_5405.py` (own
+code; they print ids and numbers only, D83). Marks: `[C]` read from the named files by those scripts; `[I]` inferred.
+
+**F1, stock's Fork draws test against the scene depth that holds the figures** `[C, the RenderDoc exports and XML
+conversions of tasks 3907 and 3910 (F:/c5-64bit-work/0301/{3907,3910}/exports, captured 2026-11-15 on c5h-c, EXE build
+4390913, the EXE drawing the whole picture with Particle on), read 2026-12-10 01:1x-01:3x EST]`:
+- `fork_depth_5405.py exports`: 77 of the 81 export folders the walk finds hold Fork draws (VS `ec8fba0f` / `121efb79`),
+  1,336 draws (5.1's walk counted 83 / 79 / 1,346; the four folders this walk does not reach are not resolved here),
+  **every one** on render target resource 2419 with depth resource 2429 (D24_UNORM_S8_UINT, view 2430). Other
+  draws share that depth in all 77.
+- The units' pass-0 draws (PS `60d270e1`, `5def4f99`, `0e7a3566`, `shell/common/unit_programs.h`) in the 74 exports
+  that hold both: all lie before the first Fork draw (74 of 74); on 2429 they test LESS_EQUAL **with depth write** in
+  1,117 draws (3 without write: 2 GREATER, 1 LESS_EQUAL); 1,118 more draw on another depth (832).
+- `fork_depth_5405.py xml` over the 87 captures: view 2430 (resource 2429) is cleared **exactly once per frame** in every
+  capture, in the deferred list that also clears the scene's colour view 2428 (resource 2419, the grey clear): that is
+  the list the composite's `tag_rule=after`, `tag_match=clear_bb` insertion follows and whose depth clear `depth_write`
+  writes into (`OnExecAfter` -> `g_insDsv = t.clearDsv`, `shell/composite/shell_composite.cpp`). The other clears are of
+  830 (2 or 3 times) and 832 (once); no `CopyResource`, `CopySubresourceRegion` or `ResolveSubresource` writes 2429.
+- So stock's Fork pass tests against the scene-clear depth after the figures were drawn into it, with nothing clearing or
+  replacing it in between: the server's choice (`ParticleRenderer::draw` against the scene pass's depth after the units'
+  `drawScene`, 5.26) is stock's.
+
+**F2, stage A tests the EXE's strip against the server's figures and still shows it** `[C, 4794's A1 job,
+C:/c5-64bit-work/0042/w291/jobs/a1, its shell_composite.log of 2026-12-08 03:11-03:20 EST]`: `lockstep: depth target:
+the scene-clear DSV ... (format 45, 1914x1051, 1 samples) is written with the server's depth`, and the 1 s lines count
+`depth=60` / `61` per second with `depth_nodsv=0 depth_refused=0 depth_nosrc=0`; `unit_filter` drops the EXE's units'
+pass-0 draws (word 0x11 / 0x17) while the server draws them (`ServerUnits = 1`). Stage A's arcs are seen (5.21, A1 frame
+131; W296's J1 on the shipped path, 5.17: "arcs of the same size"), as are pure stock's (W294's `091822-ca04`, W296's J2
+`102843-4af5`, 5.15 and 5.17). So the same depth (the server's figures) passes the EXE's strip and hides the server's:
+**the server's strip itself differs** `[I, from F1 and F2]`. No depth-view change in `server/src` is wanted (a depth
+without the units would depart from stock) and no composite tap line is needed.
+
+**F3, the strips over a swing, server against stock** `[C records: the server's strip dump of 5385's b1 job
+20261210-004930-c576 (C:/c5-64bit-work/0042/w306/jobs/b1) against stock's tap of A1, the kill fight; strips_5405.py
+geom / swings, read 2026-12-10 01:2x EST]`:
+- Over the fight: server 36 strips (210 particles), stock 40 (193). Particle z p10 **14.59 against 17.11**, median 16.54
+  against 26.80, the newest particle's z median **14.78 against 17.11**; distance from the newest particle median 1.95
+  against 8.34. The x range (1354.6-1377.1) and the top (z 33.6) are the same.
+- **The arc is the same.** The server's depth-off swing (swing 1) against stock's swings, by time from the first strip:
+  newest z 33.61 / 33.11 / 26.80 / 21.15 / 18.33 / 17.13 (server, t + 0 to 0.083 s) against 33.42 / 32.83 / 26.39 /
+  20.91 / 18.09 / 16.90 (stock), path length 6.69 / 15.04 / 27.39 / 35.65 / 41.67 / 43.25 against 6.80 / 15.20 / 27.61 /
+  35.66 / 41.66 / 43.20: within 0.25 units at every step.
+- **After the arc they part.** Stock's newest particle stays where the arc ended (z 16.90 or 17.11) and its w falls from
+  t + 0.116 s (no birth after about 0.1 s); the strip ages out by about 0.18 s. The server's emitter keeps moving down to
+  z 14.5-14.8 (newest 2.3 units lower; at the 45-degree camera that is about 2.7 units lower on screen at the same camera
+  depth) and keeps giving birth until about 0.18-0.2 s (`end: a stop at age 0.217` in its TEST ONLY lines), so its strip
+  lives 0.25-0.32 s, and from 0.15 s on it is a short pile at the low point (17 of 36 strips at t >= 0.15 s, path length
+  median 2.1-6.3). That is 5.26's "shorter path, more and closer particles" (median 12.6 against 28.2): the median mixes
+  the long low tail, not a shorter arc. NORMAL (5.26's other lead) moves no corner (TANGENT.y + z = 0) and the positions
+  match during the arc.
+- The kill fight's only depth-on swing (swing 0) began late: its first strip already has 2 particles 24.2 units apart
+  (z 30.93 to 21.32), so b1 holds no depth-on arc drawn as finely as stock's; W306's "pale streak at the newest end" with
+  depth off is this low tail.
+- Stock's strip at rest gives birth for the whole lasting interval `[C, 4788's sweep file s051_r1.ptz (order 51, the
+  berserker's axe trail, scale 1, emitter at rest, oldpc 2026-12-06), strips_5405.py rest]`: 152 strip draws over
+  5.03 s, the newest w at its birth value (12.00) in 98.7 % of them, until the stop. So stock does not end a lasting strip
+  at the VisEffect's fBaseDuration (0.1 s); A1's end of births at about 0.1 s comes from its records' stop `[I]`.
+- **Caveat:** A1 (2026-12-08 03:09) predates 5378's stop change (5.17, merged 13:18), which lets the trails run their
+  trigger interval; so A1's stop time is not stock's own, and pure stock has no tap. Which of the two stop times stock
+  has, and whether the server's arc frames (t < 0.1 s) are hidden by depth at all, is not settled by these files.
+
+*(Superseded 2026-12-10 02:1x by the live pair below; it was: "Not settled, next ranked step: (1) the server's tail ...
+where depth hides it ...; (2) whether depth hides the server's arc frames: one pair of arms on one build".)*
+
+**The live pair: stage A against stage B on one build** `[L: W309, MC GO #38129, GAP #38130-#38135, MC-B TB_GRANT
+#38138; oldpc tb1-55 (VP 5.5, EXE 4390913), REL55-TINY_0008, fights kill and melee, QuickCombatAnimations=0, uncapped;
+TEST server VP64Server.exe 59701c1d... built --unlocked at the 5.5 pin b2690b0e1 from branch head 7473cb786 (main with
+5385, so with 5378's and 5379's changes), proxy DLL e57398f5..., x64 DLL 4822a2b2..., composite 688f83dd...; job a
+20261210-014922-cc7f (render/evidence/0042/5375/job_4794.py --arm4794 a: stage A, the EXE draws the strips, particle
+tap), 01:49-01:54 EST, rc 0; job b 20261210-015644-b06a (render/evidence/0042/5385/job_5385.py --depth-off 0: stage B,
+render_particles=1, strip dump, the depth view bound for every strip), 01:57-02:02 EST, rc 0; fetched to
+C:/c5-64bit-work/0042/w309/jobs/{a,b}, outside git (note 2026-12-12: removed 2026-12-11 with w309; job a was recorded
+again on 2026-12-12 as 20261212-032447-035f, kept at D:/c5-64bit-evidence/0042/5421/job-a-20261212-032447-035f, 5.31);
+analysis 02:0x EST]`:
+- **The same records give the same arc** (`strips_5405.py swings`, kill, by time from each swing's first strip):
+  stage A's newest z 33.39 / 32.89 / 26.56 / 20.95 / 18.10 / 16.91 (t + 0 to 0.083 s), path length 6.75 / 15.10 / 27.45 /
+  35.66 / 41.72 / 43.29; stage B's swings follow the same values within 0.25 units, as against A1 above.
+- **After the arc the EXE stops giving birth, the server does not.** Stage A (today's records, 5378's stop rule in
+  force): the newest particle stays at z 16.91 / 17.12 from t + 0.083 s, its w falls from t + 0.117 s, each swing's strip
+  ends at t + 0.200 s (13 strips per swing in the kill). Stage B: births go on to about 0.2 s while the emitter drifts to
+  z 14.4-14.8, the strip lives 0.27-0.32 s (17 and 20 strips per swing). By time bin, kill, t in [0.10, 0.15): stage A
+  newest z median 16.91, path 43.29; stage B 14.59, 12.16. Melee: stage A 138 sword strips, stage B 310.
+  *(Corrected 2026-12-10 by W311, ticket 5420, 5.29: stage A's 138 is what the reader kept, not what the EXE drew: the
+  readers drop every tap draw flagged VPPTAP_F_VTX_OUTSIDE; counted from the indices, stage A drew 213 melee sword strips.
+  The kill's counts are whole (no such draw).)*
+  *(Corrected 2026-12-10 by W310, ticket 5406, 5.28: the two arms did NOT get the same stop records. Job a had no
+  `render_particles` (main's rule: the sword's EffectStop at the trigger interval's end, d 0.11 s, about 6 moves); job b
+  had `render_particles=1`, which turns on 5378's `effectsByTrigger`: the stop at d + the 0.1 s hold (`a stop at age
+  0.216`), with EffectMoves on the bone during the hold. So "the EXE stops giving birth, the server does not" is the
+  records' difference, not the EXE's or the divert's rule; and "5378's stop rule in force" in stage A was wrong.)*
+- **Depth does not hide the server's strip on this build.** The glow measure of 5385's `frames` (inside minus ring
+  luminance against the frame 0.3 s before), per capture frame and per class of strip by the newest particle's z
+  (`strips_5405.py glow`, arc >= 16.0, tail below), with the depth view bound in stage B:
+  | Fight | Stage A arc | Stage B arc | Stage B tail |
+  |---|---|---|---|
+  | kill | 28 frames, median 14.2, share > 5: 0.79 | 11 frames, 14.9, 0.82 | 23 frames, 11.5, 0.70 |
+  | melee | 59 frames, 11.3, 0.66 | 50 frames, 9.9, 0.66 | 67 frames, 7.2, 0.57 |
+  *(Caveat added 2026-12-10 by W311, ticket 5420, 5.29: stage A's melee column masks only the 138 sword draws whose
+  vertices the tap copied whole; 75 more were drawn in those frames and left out of the masks.)*
+  5385's own `dumpstrips.py frames` on job b (depth on throughout): melee 81 frames, median 9.6, share above 5 0.58; kill
+  34 frames, 11.6, 0.74. By eye (crop of kill swing 1, scratch only): a pale streak at the strip's newest end, as 5.26 saw
+  with the depth off.
+- **So 5.26's "the server's own depth test hides the strip" does not hold for today's code.** Its depth-on medians
+  (melee -2.2 over 22 frames, kill 6.3 over 15) came from job b1's `alt` run, where depth was on only in even QPC seconds;
+  why those frames measured low is not settled `[I: b1's reference frame 0.3 s earlier may have held a depth-off strip
+  of the previous second, or b1 (head 7202f3230) drew differently; not checked]`.
+
+**What remains** `[I]`: the server's sword strip draws, and its arc equals stock's; the difference against stage A is that
+the server keeps emitting after the arc until the record's stop (about 0.2 s), with the emitter drifting to the rest
+point, where the EXE gives no birth after about 0.1 s (the VisEffect's fBaseDuration is 0.1 s for the sword trail and
+the berserker's axe trail, the install's definitions). The sweep's berserker start (above) gave birth for 5 s, so the
+EXE's rule is not "fBaseDuration ends every lasting start"; which record field or flag makes the fight's start end its
+births at 0.1 s is the next read (the shell player's 0x29 posts, `proxy/src/proxy_effect_player.cpp`, and the divert's
+`lasting` rule, `server/src/effects/srv_particle_divert.cpp`: FOLLOWS or LOOP means lasting until the stop). A fix would
+live there or in `render/src/effects` (outside this ticket's touches; lead-0042 decides). The export roots named in F1
+are being copied to `F:/c5-64bit-work/keep/5401-test-inputs` (ticket 5401, 2026-12-10) before 0301's clean-up.
+*(Answered 2026-12-10 by W310, ticket 5406, 5.28: no record field or flag: the stop records themselves differed between
+the arms (5378's hold under `render_particles=1` only). The shell's posts and the divert's lasting rule are right; the
+fix is in the trigger emitter.)*
+
+### 5.28 The sword trail's birth stop: the arms' stop records differed; an unreleased trigger effect stops at its interval's end (ticket 5406, W310, account B, branch `task-5406-sword-birth-stop`, 2026-12-10)
+
+5.27's pair found the EXE ending the sword's births at about 0.1 s and the server going on to about 0.2 s with its
+emitter drifting 2.3 units down. Read offline from 5405's jobs a and b (C:/c5-64bit-work/0042/w309/jobs, outside git;
+note 2026-12-12: removed 2026-12-11; job a's new record D:/c5-64bit-evidence/0042/5421/job-a-20261212-032447-035f, 5.31) and
+the code (PLAN #38223, lead-0042 #38224, #38227, #38230). Marks: `[C]` code or records, `[I]` inferred.
+
+**The cause: the arms got different stop records** `[C]`. Job a's `server.cfg` has no `render_particles` key; job b's has
+`render_particles=1` (its TEST ONLY extra). `TriggerStream` turns on `EmitterParams::effectsByTrigger` whenever the
+particles are the server's (`srv_trigger_stream.cpp`, `ep.effectsByTrigger || particles`, 5378), so:
+- job a: the sword (trigger 1140, d 0.11 s) is stopped by `ageEffects` at `d - late`: about 6 EffectMoves each (the
+  shell's counters over the kill fight: 2 lasting starts, 12 moves, 2 stops; melee 96 moves over 16);
+- job b: `left = d - late + hold` with the definition's 0.1 s as the hold: every sword instance ends at `a stop at age
+  0.216`-`0.218` (18 of 18), moves 9-12; during the hold `ageEffects` goes on posting EffectMoves on the bone, which keeps
+  swinging down: the 2.3-unit drift and the births to about 0.2 s of 5.27.
+The EXE's rule is the same in both arms (a 0x29 start gives births until its 0x2A; the sweep's berserker start, 5 s, is
+the same rule). The shell's player (`proxy_effect_player.cpp`: FOLLOWS -> 0x29 lasting, a stop -> 0x2A) and the particle
+divert (`srv_particle_divert.cpp`: FOLLOWS or LOOP -> lasting until the stop) treat the records alike; neither changes.
+
+**Which window is stock's** `[I, by eye; frames read only, scratch contact sheets C:/c5-64bit-work/0042/w310/j2_*.png,
+never in git]`. Effects-formats.md 17.3 `[C static]` reads a re-post as setting the instance's end to age + duration,
+which would give stock births to about d + 0.1 s at the last post's point. W296's pure-stock J2 (20261208-102843-4af5,
+oldpc tb1-55, melee, 60 Hz capture, 500 x 350 jpg of the 800 x 560 crop) does not show that: one arc (crop 260-380 x
+90-190) is faint at frame 124, a full arc 126-128, fading 129-130, faint 131, gone 132: about 8 frames (0.13 s) from
+first sight, with no pale blob left at its end; another (crop 140-280 x 120-220) shows for about 4 frames (partly out of
+the crop). Stage A's tapped particle alpha (born 102, peak about 240 at age 0.08 s, about 1 by 0.15 s) predicts for births
+ending at about 0.09 s a strip bright to about +0.2 s and nothing after, and for births to about 0.21 s at a fixed point a
+bright short blob at the arc's end from about +0.15 to +0.3 s (frames +9 to +18). J2 shows the first. Caveats: one fight,
+two arcs, a downscaled jpg, overlapping figures; it tells births to 0.1 s from births to 0.2 s, not 0.09 from 0.11.
+Either a re-post does not extend a particle emitter's emission, or the emitter's own time ends it; not read (a static read
+on the desk would settle it; not needed for the fix).
+
+**Renewals in the hold** `[C records, I the reading]`: the emitter's renew and release counters are not logged. The sword's
+instance lines (5405 b 18, 5385 b1 17, 5378 J4 7) all stop at d + hold (0.200-0.218): no renewal. 5378's J4 tanks
+(tankkill): PANZER_DIRT_TRAIL_MD 0.183 x 3 (clip end about 0.083 + hold 0.1), 0.251, 0.033 (fight end);
+PANZER_DUST_TRAIL_SM 0.283, 0.283, 0.267, 0.351, 0.033: the 0.25-0.35 ones are a later ClipEnded or a renewal inside the
+hold after a release; the logs cannot tell. Hence the narrow fix below.
+
+**The fix** (commit 697748cac; failing-first stub c8ba6bdc0; lead-0042 #38230) `[C code]`:
+`TriggerEmitter::ageEffects` (`server/src/effects/srv_trigger_emitter.cpp`): under `effectsByTrigger`, an effect that no
+ClipEnded released is stopped when its interval ends (`left` down to its hold: `d - late` after its start or renewal), as
+main's rule stops it; a ClipEnded release keeps 5378's `left = min(left, hold)` and its renewal window exactly (the tanks).
+`effectsByTrigger` off (`render_particles` unset, the shipped path): unchanged, byte for byte. Tests
+(`server/tests/effects/test_trigger_emitter.cpp`): new `testIntervalEndStops5406` (d 0.11, hold 0.1, a bone moving every
+frame at 30 fps: no ClipEnded -> stopped on the 3rd-4th frame, at most one EffectMove after d; a ClipEnded after one frame
+-> stopped a hold later, 3-5 frames); `testEffectsByTrigger5378` case (1)'s tail after the renewal (no release after it)
+now stops at d, 20-21 frames, where it asserted d + hold, 23-24; its instance-0, renewal, release, fight-end and off
+checks are unchanged.
+
+**The GAP** `[L, workstation, MC GO #38237, START #38242 / END #38278, 2026-12-10 02:55-03:06 EST,
+C:/c5-64bit-work/0042/w310/gap5406.sh, trees on F:/c5-64bit-work/5406]`: on the stub c8ba6bdc0 the emitter runner fails on
+exactly the two new checks (frames 3-4, moves after d); on 697748cac 4915 / 0 plain and under ASan (canary caught,
+negative PASS); the particle divert, effect routes and walk effects runners plain and ASan OK; `test_particles_key.py`
+PASS. TEST server (`--unlocked`, the 5.5 pin source, never shipped) VP64Server.exe 396ed6ac..., proxy DLL 026baddc...,
+x64 DLL 4822a2b2... (the pin's), the composite of 5405 688f83dd... (shell/ unchanged).
+
+**The live stage-B arm against 5405's stage A** `[L: oldpc tb1-55 (VP 5.5, EXE 4390913), MC-B TB_GRANT #38263, job
+20261210-032637-0ed1, 03:26-03:32 EST, rc 0; render/evidence/0042/5385/job_5385.py --depth-off 0, REL55-TINY_0008, kill
+and melee, QuickCombatAnimations=0, uncapped; fetched to C:/c5-64bit-work/0042/w310/jobs/b, outside git (gone by
+2026-12-12, 5.31); against 5405's
+job a 20261210-014922-cc7f; strips_5405.py swings and render/evidence/0042/5406/melee_sum.py]`:
+- server.log: all 18 sword instances end at `a stop at age 0.116`-`0.118` (was 0.216-0.218), moves 6 (one 3); no LOUD
+  line about effects; the EXE ended with code 15 (the driver's exit), no crash.
+- Kill, swing 1 (the swing both arms hold whole): newest z 33.61 / 33.11 / 26.75 / 21.17 / 18.32 / 17.12 at t + 0 to
+  0.083 s (stage A 33.61 / 33.10 / 26.72 / 21.16 / 18.32 / 17.12), then held at 17.12 to the end as stage A's; the newest
+  w falls from t + 0.100 s (stage A t + 0.117: one frame earlier); 14 strips over 0.217 s (stage A 13 over 0.200).
+  Swing 0 began late as in 5405 (its first strip already 24 units long). Kill strips 25 against 26 (5405's b: 37).
+- Melee: swing 0 (alone) 13 strips over 0.200 s against stage A's 14 over 0.217. The whole fight: strip draws 210 against
+  stage A's 138 (5405's b: 310), frames with strips 68 against 70 (82), span 1.233 s against 1.268 (1.350). So the birth
+  window and the strip's life now match stage A. What remains is more strips at once in the overlapping swings: up to 7
+  draws in one frame against stage A's 3, particles summed 1,013 against 673, with 16 melee sword starts in both (the
+  shell's lasting starts in job a, the instance lines here) `[I: stage A draws fewer sword strips at once, by merging
+  instances into one draw, skipping some, or the EXE's own limit; not read]`.
+  *(Corrected 2026-12-10 by W311, ticket 5420, 5.29: nothing remains. Stage A's 138 strips, 673 particles and "3 a frame"
+  are what 5385's and 5405's readers kept: they drop the 75 tap draws flagged VPPTAP_F_VTX_OUTSIDE. Counted from the
+  indices, stage A drew 213 melee sword strips, 1,030 particles, up to 7 a frame, 16 instances, each paired with one of
+  stage B's 16. So after 5406's fix the melee matches stage A too.)*
+- `render_particles=0` is untouched: `effectsByTrigger` is off there and the change is inside its branch (test (4) of
+  `testEffectsByTrigger5378`, main's rule, passes unchanged) `[C]`.
+
+**Open** `[I]`: (1) the melee's concurrent sword strips (7 against 3 per frame) *(closed 2026-12-10 by W311, ticket 5420,
+5.29: a reader artifact; stage A also draws up to 7 a frame)*; (2) why a re-post does not extend the
+sword's emission in stock (17.3), a static read; (3) whether the tanks' 0.25-0.35 s stops were renewals in the hold
+(the emitter's renew / release counters are not logged).
+
+### 5.29 The melee's "more sword strips at once": the tap readers dropped stage A's draws (ticket 5420, W311, account B, branch `task-5420-melee-strip-overlap`, 2026-12-10)
+
+5.28 left the melee with 210 sword strip draws on the server against stage A's 138, up to 7 a frame against 3, and
+particles 1,013 against 673, with 16 starts in both. Read offline from 5405's job a (stage A, 20261210-014922-cc7f,
+C:/c5-64bit-work/0042/w309/jobs/a) and 5406's job (stage B, 20261210-032637-0ed1, C:/c5-64bit-work/0042/w310/jobs/b),
+both outside git (note 2026-12-12: both folders gone, w309 removed 2026-12-11; job a's new record
+D:/c5-64bit-evidence/0042/5421/job-a-20261212-032447-035f; the readers now count by indices, 5.31); PLAN #38369, accepted by lead-0042 #38370. No code changed, no run. Script
+`render/evidence/0042/5420/overlap_5420.py` (own code, numbers only; paths from its arguments). Marks: `[C]` read from
+those records by that script, `[I]` inferred.
+
+**The cause: the readers, not the EXE or the server** `[C, 2026-12-10 03:5x EST]`. 5385's `dumpstrips.py` and 5405's
+`strips_5405.py` (and `melee_sum.py` through it) skip every tap draw whose indices point outside the tap's copied
+vertex range (`starts.max() + 4 > len(V)`): the draws the tap flags `VPPTAP_F_VTX_OUTSIDE`
+(`shell/common/shell_particle_tap.h`: the tap copies the vertex range of the quad rule, first = startIndex / 6 x 4 - 4,
+count = indexCount / 6 x 4 + 8, one quad more on each side, 4788 a3). In job a's melee 75 of the 213 sword strip draws
+carry that flag. They occur only in frames with two or more sword strips (flagged of all, by the frame's strip count:
+1: 0 of 24, 2: 2 of 34, 3: 2 of 12, 4: 6 of 20, 5: 21 of 45, 6: 20 of 36, 7: 24 of 42), which is why the kill (one strip at a time) was whole and the melee was not. Why the strips'
+vertices lie outside the copied range when several are drawn is not read `[I: each strip's vertices sit elsewhere in
+the shared dynamic vertex buffer]`.
+
+**Counted from the indices** (a draw's segments are its index count / 6; no vertex needed), melee, the sword's draw key
+(t0 32 x 32, ONE / ONE, material 45) `[C]`:
+
+| | Strip draws | VTX_OUTSIDE | Particles summed | Frames with strips | Most draws a frame | Draws per frame (frames) |
+|---|---|---|---|---|---|---|
+| Stage A (tap) | 213 | 75 | 1,030 | 71 | 7 | 1: 24, 2: 17, 3: 4, 4: 5, 5: 9, 6: 6, 7: 6 |
+| Stage B (dump) | 210 | 0 | 1,013 | 68 | 7 | 1: 23, 2: 17, 4: 6, 5: 7, 6: 11, 7: 4 |
+| Stage A, complete draws only (5.28's reading) | 138 | - | 673 | 70 | 3 | 1: 26, 2: 20, 3: 24 |
+
+**Per instance** `[C]`: draws of consecutive frames are one instance when they share a particle position (a strip's
+particles keep their world position). Keeping the in-range segments of the flagged draws (`--partial`), stage A has 16
+instances and stage B 16; each B instance pairs with one A instance by its oldest or newest particle (within 1.5 units)
+and its first draw (within -0.05 to +0.1 s). Lives: B 0.200-0.216 s (13-14 draws each); A 0.151-0.218 s (10-14 draws;
+the shorter ones lack draws with no segment in the copied range, 17 such draws). Both arms have up to 7 instances live
+at once. Complete draws only, the same reading gives stage A 15 instances, 7 of them "cut" and one "never drawn", with
+at most 3 live: the shape of an instance cap, which the flagged draws disprove.
+
+**So** the melee matches stage A after 5406's fix: births, life and count per start, and the number of strips at once.
+The residue (3 draws, 17 particles, frames 71 against 68) is within the arms' one-frame start offsets. Stage A's first
+draw of an instance comes 0 to 0.05 s after stage B's on the two clocks aligned at the fight's first strip `[C]`.
+Kill (unchanged): A 26 draws, 128 particles; B 25, 100 (5.28: its swing 0 began late).
+
+**What this changes** `[C]`: 5.28's "What remains" and Open (1) are closed (corrected in place); 5.27's melee stage-A
+count of 138 and its melee glow column (masks from the complete draws only) carry a note. No server or renderer change
+is wanted for the melee count. Any later count of stage A strips in frames with several strips must count by indices or
+keep the in-range segments, as this script does.
+
+**Follow-up (an idea, lead-0042 files it with the MC; outside this ticket's touches)** `[I]`: (1) the tap readers
+(`dumpstrips.py`, `tapstrips.py`, `strips_5405.py`) count VTX_OUTSIDE draws by their indices or keep the in-range
+segments *(done 2026-12-12 by ticket 5421, 5.31: they count by indices and keep the in-range segments)*; (2) the tap
+copies the indices' minimum-to-maximum vertex range for strip draws, so the records are whole.
+
+Command (workstation, 2026-12-10, about 20 s a fight):
+`python -I render/evidence/0042/5420/overlap_5420.py <worktree> <stage A out> <stage B out> --fight melee [--partial]
+[--frames]`.
+
+### 5.30 Size and colour are drawn at the age before the latest update; first-frame bursts are drawn one update out (ticket 5422, W313, account B, branch `task-5422-first-update-curves`, 2026-12-10)
+
+5.25's Open (a): in about half the steady-birth groups of 4788's records a particle's size and alpha do not change at its
+first update while its position and angle do; ours always change. Offline read 2026-12-10 04:57-05:13 EST (no game, no
+build, no desk item); PLAN #38469, accepted by lead-0042 #38470 (A, with conditions); touches granted MC #38477. Script
+`render/evidence/0042/5422/first_update.py` (`survey`, `fields`, `report`, `spawn`; paths from arguments, numbers only);
+its rows stay in scratch `C:/c5-64bit-work/0042/w313` (`tracks_j1j2_r1.jsonl`, `fields_j1j2_r1.jsonl`; outside git,
+D83). Inputs: 4788 a3's J1 `20261206-050640-2be0` and J2 `20261206-074235-d82e`, run r1 (216 files), read with 5265's
+reader and tracker; the emitter blocks by the fit table's digest from the install's `.psb` files (read at run time).
+Marks: `[C]` the records (and the blocks' fields), `[I]` inferred.
+
+**The rule** `[C, the records]`: stock draws a particle's size and colour at the age it had **before its latest update**,
+its position and angle after it. What splits the halves of 5404's count is only whether a newborn takes an update before
+its first draw:
+- **Most steady births do not.** Their first record is at the spawn point at age 0; the next is moved one step and still
+  at age 0; then age 1, 2 ... one step behind for the whole life, not only at the first update. The alpha read back
+  through the block's colour keys (first segment, `implied_alpha_ages`) gives ages 0.00, 0.00, 1.00, 2.00 steps at frames
+  0-3 over 4,987 tracks of 37 late rows. On launched point-shape emitters (+0x1F8 kind 8, every birth at the emitter's
+  point) these tracks' first records sit exactly on one point: orders 41, 45, 96, 97, 98 and 111, 399 of 399 tracks, curve
+  change at step 0 in 0 of them.
+- **First-frame bursts do.** In 25 of 25 launched point-shape burst groups the first records are already one update out:
+  one step back by quadratic extrapolation (3 P0 - 3 P1 + P2) shrinks their spread to 0.5-16 % of P0's (order 189 7.62 ->
+  0.04; order 61 4.79 -> 0.06; order 3 6.30 -> 0.66), and their curve is at age 0, then 1, 2 (order 3 0.00, 1.04, 2.07;
+  order 121 0.00, 0.98, 1.99; order 145 0.00, 1.03, 2.02). One update before the first draw with the curve read before the
+  step gives exactly 5.18's flash (key 0 first) with the position one step out.
+- **Mixed rows hold both kinds, per track**: order 12 (`m45.p0|b2/2`): 162 tracks at the spawn point (size changes at
+  step 0 in 1 %, alpha 0 %) and 62 moved (100 %, 89 %); order 139 (`m45.p0|b5/6`): 63 at the spawn point (6 %, 2 %; ages
+  0, 0, 0.97, 1.97) and 171 moved (100 %, 99 %; ages 0, 1.08, 2.15, 3.30; one step back shrinks their spread 1.22 ->
+  0.48). The moved newborns are not at the head of the draw list (slot / count median 0.14 and 0.03 against 0.000 for
+  the ones at the spawn point; in order 12's frames with two births the head one is at the spawn point and the other
+  moved).
+
+5404's counts reproduce exactly with this script (size 146 rows: late 74, advancing 35, mixed 37; alpha 132: 80, 16, 36).
+
+**Ours (main before this ticket)** `[C, code]`: `ParticleEmitter::tick` draws size and colour at the age after the step
+and never updates a newborn in its birth tick (5379). So a steady birth's curve runs one step **ahead** of stock's for
+its whole life (0, 1, 2, 3 against 0, 0, 1, 2), its position right; a burst's curve is right and its position one step
+**behind** stock's for its whole life.
+
+**The change** (render_particles=1 only) `[C, code]`: `SimOptions::curveBeforeStep` (the draw record's size and colour
+at `Particle::curveAge`, the age before the latest update, the birth age before the first; the frame, the position and
+the record's age stay on the age `[I for the frame]`) and `SimOptions::burstBirthUpdate` (the births of a tick in which
+the burst fired take that tick's update `[I: steady births of the same tick with them]`). Both default **off**, because
+4989's extras scene (`xscene_` in `srv_trigger_stream.cpp`, the aircraft damage smoke, open while render_particles = 0)
+also runs emitters; `TriggerStream::open` turns both on for `pscene_` only (`SrvParticleScene::setSimOptions`), as 5378
+did with effectsByTrigger; `server/tests/effects/test_particles_key.py` checks the chain from the sources. The tool's
+`--curve-lag 0|1`, `--burst-update 0|1` and `particle_check.py`'s same flags run the arms. A consequence `[C, test]`: a
+burst particle is shown one frame fewer (its first frame is one update out), which 5.18's open "one frame more than A at
+the tail" of the tank flash and the machine gun would match `[I, not run live]`.
+
+**Tests**: `render/tests/effects/test_particles.cpp` case `curves_lag_the_age_step_and_bursts_take_their_first_update`
+(both off: today's sequence; steady with the lag: alpha 1, 1, 1 - 1/10.5 ..., size 10, 10, 10 + 10/10.5 ..., positions
+and ages unchanged; burst with both: frame k moved k + 1 steps, curve of age k, 10 frames instead of 11). No existing
+case moves (both options default off). Failing first: the stub 65b4d72d8 (header, tests, tool, check and server hunks;
+main's particles.cpp); the fix 035457226.
+
+**The GAP** `[C: these runs; plain GAP 5422, MC GO #38488, START #38490, END #38514, workstation, 2026-12-10
+05:24-05:58 EST; script render/evidence/0042/5422/gap5422.sh with gate.py; trees C:/c5-64bit-work/0042/w313/b]`, on the
+branch with 4989 merged (main ff1e77057):
+- Stub 65b4d72d8: `c5r_effects_test_particles` FAILS as intended: 35 run, 1 case (the new one), 42 failed checks, exit 1
+  (`render/evidence/0042/5422/failing-first.txt`).
+- Fix: the four render particle tests (particles, particle_draw, particle_effects, particle_trail) 4 of 4, 0 skipped;
+  `test_particles_key.py` PASS; `run_particle_divert_test` OK; `test_aircraft_damage_smoke` 5 of 5, `test_units_extras`
+  18 of 18, `test_scene_units` 190 of 190 (all on the branch's c5render); ASan: the four render particle tests, 0 ASan
+  reports (the canary reported its overflow); `test_particles_unchanged.py` 2 passed (test_fow_scene from main's tree and
+  main's c5render against the branch's: 24 frames equal).
+- **particle_check** (4 seeds, `--jobs 8`, inputs as 5.12.5; outputs in scratch `gap/check_{a,b,c}`; aggregates in
+  `render/evidence/0042/5422/check-compare.txt`, `compare_5422.py`): every arm 426 rows selected and checked, 0 skipped,
+  0 errors. **Arm a (both off) equals 5395's check_a row for row** (426 rows, 0 differ): the before.
+
+| Arm (against a) | ratio q-median a -> arm | paired better / worse | within 2 | term medians that move |
+|---|---|---|---|---|
+| b, curve lag only | 1.240 -> 1.375 | 96 / 232 | 345 -> 332 | size 0.271 -> 0.297, alpha 0.082 -> 0.107 |
+| **c, both (render_particles=1)** | **1.240 -> 1.203** | **199 / 141** | **345 -> 352** | mean position 0.384 -> 0.368, spread 0.166 -> 0.140, size 0.271 -> 0.295, alpha 0.082 -> 0.084 |
+
+By class, arm c against a (median ratio; better / worse; the terms that move): FakeVolume / burst 1.148 -> 1.133 (32 / 26;
+mean position 0.536 -> 0.483); other / burst 1.313 -> 1.244 (110 / 60; mean position 0.471 -> 0.441, spread 0.220 ->
+0.185); FakeVolume / steady 1.525 -> 1.492 (18 / 24; alpha 0.069 -> 0.031, size 0.226 -> 0.290); other / steady 1.114
+-> 1.084 (26 / 24; alpha 0.092 -> 0.085, size 0.163 -> 0.171); other / prewarm 1.234 -> 1.197; other / persistent
+2.886 -> 2.831; FakeVolume / prewarm (3 rows) 0.864 -> 0.869, the worst class change, +0.6 %. **lead-0042's decision
+rule (#38470 (5)) is met** (paired better on the whole set, no class median worse by more than 5 %): both options on for
+render_particles=1. Arm b alone fails it (other / burst +19.5 %): the curve lag without the bursts' first update makes
+the bursts' curves one step late.
+
+Predictions fixed before the run (#38469, `compare_5422.py`): c lowers the steady classes' alpha term (yes: 0.069 ->
+0.031, 0.092 -> 0.085) and the burst classes' mean-position term (yes: 0.536 -> 0.483, 0.471 -> 0.441); b raises the
+burst classes' size and alpha terms (yes). **Missed: the steady classes' size term rises** (0.226 -> 0.290, 0.163 ->
+0.171), and the bursts' too (0.283 -> 0.307, 0.350 -> 0.395). Why `[C for the ratios, I for the cause]`
+(`render/evidence/0042/5422/size_sign.py`, 2026-12-10 05:59, offline): our simulated mean size is already **below** the
+records' before this change, median sim / records 0.734 over 407 rows (FakeVolume / steady 0.777, other / steady 0.872,
+other / burst 0.680) in arm a, 0.707 in arm c. Sizes mostly grow over a life, so a curve one step later, and a burst
+shown one frame less at its end, make the too-small sizes smaller still. The size term therefore measures that older
+bias (5.12.6: the size term unchanged by the shapes and G; candidates the effect-time keys and the size row), not the
+step; the alpha term, with no such bias, moves as the records say.
+
+**Open** `[I]`:
+- (a) **Which steady births take an update before their first draw.** Head-of-list births do not; the moved ones sit
+  deeper in the list; why is not read. The share is large in some groups (order 139: 171 of 234 after its first 14
+  frames). Ranked next step: a desk Ghidra read of Fork's tick order (where a birth enters the list against the update
+  loop), then the rule into `ParticleEmitter::tick`; not done now (lead-0042 #38470 (6)).
+- (b) **A static ground-decal emitter design** (orders 76, 79, 108, 109, 131: flags 0x20, +0x308 2, speed 0, point shape,
+  FakeVolume) shows its first record at age 0.85-1.00 steps, and order 201's `m45.p0|b2/2` group with flag 0x80000 at
+  0.75: they do not move, so the position cannot say whether they took one update before the first draw with the curve
+  after the step, or were not drawn in their birth frame.
+- (c) Size keys with the middle key at 0 (+0x188 = 0: orders 74, 105, 106): the size changes at step 0 while the alpha
+  does not, consistent with a birth record at size key 0 and the first update at the curve's value at u = 0 (key 1); ours
+  draws key 1 from the birth.
+- (d) Live: not run (render_particles=1 only, no product effect).
+- (e) Our sizes run at about 0.73 of stock's in the median (above): a size scale or curve item of its own, older than
+  this ticket.
+
+Commands (workstation, 2026-12-10): the read, about 45 s for the survey with 4 processes:
+`python -I -X utf8 render/evidence/0042/5422/first_update.py survey --jobs 4 --out <scratch>/tracks.jsonl <J1 and J2
+r1 .ptz>`, then `fields --survey <tracks> --out <scratch>/fields.jsonl`, `report` and `spawn --survey <tracks> --fields
+<fields>` (seconds each); the arms: `WT=<worktree> bash render/evidence/0042/5422/gap5422.sh prep|ff|fix|srv|asan|fow|check`
+(34 min in all on 2026-12-10); `python -I render/evidence/0042/5422/compare_5422.py ident|check A B`; the size sign:
+`python -I -X utf8 render/evidence/0042/5422/size_sign.py <check dir> [...]` (about 1 min).
+
+### 5.31 The tap readers count VTX_OUTSIDE strip draws by their indices (ticket 5421, W336, account B, branch `task-5421-tap-readers-vtx-outside`, 2026-12-12)
+
+5.29 found that 5385's and 5405's readers dropped every strip draw the particle tap flags `VPPTAP_F_VTX_OUTSIDE` (75 of
+213 stage A melee sword strips of 5405's job a). 2026-12-12 02:56-03:5x EST: the readers changed offline, then 5405's job a
+recorded again on oldpc (its old tap was gone) and the readers gated on it; no shell, server or renderer source changed.
+Marks: `[C]` read by the scripts named, `[L]` live, `[I]` inferred.
+
+**The reader route** `[C, code]`: one helper, `render/evidence/0042/5421/tapidx.py` (`strip_draw(img, d, VTX)`), turns a tap
+draw record into a strip draw counted by its indices: segments = index count / 6, particles = segments + 1, whether or not
+the tap copied the vertices those indices reach; `outside` when a segment's four vertices are not all in the copied range
+(the readers' old skip test `starts.max() + 4 > len(V)`, plus `starts.min() < 0`), `starts_in` the segments the tap did
+copy. The index test (0,1,2,1,2,3 in steps of 4, 16-bit indices, vertex bytes present) is the readers' own, unchanged.
+Every tap reader now goes through it:
+- `render/evidence/0042/5405/strips_5405.py` `tap_strips`: every strip draw is a row; rows are `TapRow` tuples (the same
+  `(t, particles, cb[, V])` shape) with `n` (particles by the indices), `segs`, `outside`, `copied`; a draw's particles
+  and vertices are those of its copied segments, an empty list when none was copied. `swings`, `geom`, `glow` and
+  `rest` count every draw and read positions, w and masks from the copied segments (a draw with none prints as
+  "no segment in the tap's vertex copy" and is left out of the glow masks, which says so).
+- `render/evidence/0042/5385/dumpstrips.py` `tap_strips` / `summary`: `segs` by the indices, `outside`, `segs_copied`;
+  the vertex fields from the copied segments (None when none); `summary` counts every draw and adds a "by indices" line.
+- `render/evidence/0042/5385/tapstrips.py`: every strip draw counted per key, a `particles` column, and the number
+  outside the copy.
+- 5406's `melee_sum.py` (particles = `row.n`) and `swing_frames.py` (a swing's first position from a draw with copied
+  segments).
+`overlap_5420.py` already counted by indices (`BYIDX`) and is unchanged. `render/evidence/0042/5385/stock51.py` (a
+sample printer of one sweep start, one strip at a time) is not changed `[I: it has no range test and would raise on a
+flagged draw; sweeps hold none, 5.29]`.
+
+**Draws without the flag are read exactly as before** `[C, 2026-12-12]`: on a synthetic job with complete strip draws
+only, every mode of main's readers and of the fixed ones prints the same lines (`strips_5405.py swings`, `geom`, `rest`,
+`dumpstrips.py fields`, `melee_sum.py`); `tapstrips.py` adds only its `| particles N` column. The per-frame diff of
+`count_5421.py` (below) checks it on recorded taps: in every frame, the fixed count minus the draws outside the copy
+equals main's count, and the fixed count equals the index count.
+
+**Self-test** `[C]`: `render/evidence/0042/5421/selftest_5421.py WORKTREE` writes a synthetic tap (two frames, material
+45: two complete strips, one flagged strip with 2 of its 4 segments copied, one flagged strip with none copied; by the
+indices 4 draws, 17 particles) and runs every reader. On main's readers (`git archive origin/main` of the reader folders,
+2026-12-12) it fails: `strips_5405.tap_strips`, `dumpstrips.tap_strips`, `tapstrips.py` and `melee_sum.py` count 2 draws,
+8 particles; on the branch all pass with 4 and 17 (`render/evidence/0042/5421/selftest_on_main.txt`,
+`selftest_on_branch.txt`).
+
+**5405's job a is gone** `[C, 2026-12-12 03:0x EST]`: its tap (`tap4794.ptz` of 20261210-014922-cc7f), which 5.27-5.29
+read from C:/c5-64bit-work/0042/w309/jobs/a, was removed with the w309 work folder in lead-0042's disk clean-up of
+2026-12-11 (it was not moved to D:); the oldpc testbed still lists the job (done) but its out/ no longer holds the .ptz
+(`tb.py fetch --include "*.ptz"` returns the logs, marks and capture frames only, 1,146 files). 5406's stage-B job
+(C:/c5-64bit-work/0042/w310/jobs/b) is gone the same way. The only tap files left on the workstation's disks are W291's
+A1 (`D:/c5-64bit-evidence/0042/w291/jobs/a1/out/tap4794.ptz`, 2026-12-08, stage A, fights cannon, artillery, kill,
+mounted, gunmelee, tankkill; no melee) and W295's b6 (`D:/c5-64bit-evidence/0042/w295/jobs/b6/out/`). So the acceptance
+"re-reading 5405 job a gives 213 draws, 1,030 particles" could not be run on the old record; the MC chose a re-record
+(#41357; MC-B's grant #41358; builds on MC #41365, MC-B #41366).
+
+**The re-record of job a** `[L, oldpc tb1-55 (VP 5.5, EXE 4390913), MC-B TB_GRANT #41358, job 20261212-032447-035f,
+03:24-03:31 EST, rc 0 ("fights exit 0, autosaves equal"); 5405's own command: render/evidence/0042/5375/job_4794.py
+--arm4794 a --arm product --instance tb1-55 --save REL55-TINY_0008 --fights kill,melee --extras QuickCombatAnimations=0
+--uncapped --crop-max 1500x880; builds as 5405's (two plain GAPs on desk 0136, #41368-#41371, C:/c5-64bit-work/0042/w336/b):
+TEST server VP64Server.exe aa090874... (`build_server.py --unlocked --offline` at the 5.5 pin b2690b0e1, a git copy of
+C:/c5-64bit-work/5277/src-b2690b0e, deps F:/c5-64bit-work/keep/pin-b2690b0e1-release-pgo; repo d670e4fc6, which differs
+from main only in the readers), x64 DLL 4822a2b2... (the pin's, = job a's), proxy DLL b00eda2c..., shell_composite.dll
+bb5570cf...; the tap, marks, server.cfg and queue record kept at
+D:/c5-64bit-evidence/0042/5421/job-a-20261212-032447-035f with SHA256.txt (tap 834135ea..., 44,203,153 B)]`.
+The gate `[C, 2026-12-12 03:4x EST, count_5421.py on main's readers and on the branch's, through quietlock.py run;
+records render/evidence/0042/5421/a2/]`:
+
+| Melee, sword strips (material 45) | Strip draws | Particles | Frames |
+|---|---|---|---|
+| By the indices (tapidx) | 214, of them 83 flagged VPPTAP_F_VTX_OUTSIDE (16 with no copied segment) | 1,025 | 67 |
+| Main's readers (strips_5405, dumpstrips, tapstrips) | 131 | 623 | 66 |
+| The branch's readers | 214 | 1,025 | 67 |
+
+- 0 dropped: every reader equals the index count; the per-frame diff is OK in every frame (the branch's count minus the
+  draws outside the copy equals main's count). Kill: 26 draws, 126 particles, none flagged, the same in both.
+- Against 5.29's counts of the old record (213 draws, 75 flagged, 1,030 particles, 71 frames): one draw more, 5 particles
+  fewer, 4 frames fewer. A new live run of the same fights, not the same frames: the swings start a frame earlier or later
+  and the uncapped frame rate differs, so an instance's draw count moves by about one `[I]`. The shape is the same: up to 7
+  draws a frame (frames by draws: 1: 23, 2: 15, 4: 7, 5: 5, 6: 11, 7: 6), and flagged draws only in frames with two or more
+  (by draws in the frame, flagged of all: 1: 0 of 23, 2: 3 of 30, 4: 10 of 28, 5: 11 of 25, 6: 35 of 66, 7: 24 of 42),
+  as 5.29 found.
+- The glow of stage A's melee on this record (`strips_5405.py glow` without `--dump`, stage A alone, a 5421 option):
+  the branch's reader, arc 56 frames, median 13.5, share above 5 0.68; tail 41 frames, median 2.7, 0.41. Main's reader
+  (complete draws only) on the same record: arc 56 frames, 15.5, 0.71; tail 32 frames, -1.4, 0.28
+  (render/evidence/0042/5421/a2/glow-melee.txt).
+
+**On W291's A1** `[C, 2026-12-12 03:1x-03:2x EST; count_5421.py on main's readers and on the branch's, read in place from
+D:, through quietlock.py run]`: the kill holds 40 sword strip draws, 193 particles over 35 frames in every reader on
+both trees, the per-frame diff OK (mounted and gunmelee: no material-45 strip draw). A survey of every strip draw of
+both remaining taps (A1: 23,135 frames; b6: 23,669) finds no record flagged VPPTAP_F_VTX_OUTSIDE (the frame headers'
+`vtxOutside` sum 0 in both) and none outside by the reader's own test: these records exercise only the unchanged path
+(the re-record above exercises the flagged one). Records: `render/evidence/0042/5421/a1/`.
+
+**What 5405's and 5406's conclusions become** `[C: 5.29's index counts of the old record and this re-record's; I where
+marked]`: with the fixed readers stage A's melee is 213 sword strip draws, 1,030 particles, up to 7 a frame on the old
+record (5.29) and 214, 1,025, up to 7 on the re-record. 5405 (5.27): "melee: stage A 138 sword strips, stage B 310"
+becomes about 213 against 310; the conclusion that 5405's stage B sword outlived stage A's (births to about 0.2 s against
+about 0.1 s) stands, since it rests on the kill, which has no flagged draw (26 draws whole in every reading, the
+re-record too). 5.27's melee glow table: its stage A arc column (59 frames, median 11.3, share 0.66) was measured with
+masks of the complete draws only; on the re-record the full masks give arc 56 frames, median 13.5, share 0.68 (main's
+reader on the same record: 15.5, 0.71), so stage A's arc still glows at least as much as stage B's (50 frames, 9.9,
+0.66): "depth does not hide the server's strip" stands. The stage B columns cannot be re-read (job b is gone; the server
+dump has no flagged draws anyway). 5406 (5.28): "strip draws 210 against stage A's 138, frames 68 against 70, up to 7 a
+frame against 3, particles 1,013 against 673" becomes 210 against 213 (214 on the re-record), 68 against 71 (67), 7
+against 7, 1,013 against 1,030 (1,025): the "more strips at once" that 5.28 left open was the readers' (closed by 5.29),
+and after 5406's fix the melee matches stage A within one draw a start. Its kill comparison (swing 1, 14 strips against
+13) is unchanged. No conclusion of 5405 or 5406 turns over; only their melee stage A counts change.
+
+**Commands** (workstation; seconds to about a minute per fight of a 250 MB tap; `strips_5405.py glow . --tap <A out>
+--fight melee` without `--dump` measures stage A alone):
+`python -I render/evidence/0042/5421/selftest_5421.py <tree>` (exit 1 when a reader fails);
+`python -I render/evidence/0042/5421/count_5421.py count <tree> <job out> --fight melee --json <file> [--readers DIR]
+[--b-out <B out>]`, once with main's tree (`git archive -o <tar> origin/main render/evidence/0042/5385
+render/evidence/0042/5405 render/evidence/0042/5406 proxy/evidence/0042/4788`, extracted to scratch) and once with the
+branch, then `count_5421.py diff <main json> <branch json>` (exit 1 when a frame differs).
+
+**Trace (MC, 2026-12-12):** the build trees C:/c5-64bit-work/0042/w336/b and the job folder w336/jobs/a named above were removed after 5421's merge, as allowed. The record a reader needs is at D:/c5-64bit-evidence/0042/5421/job-a-20261212-032447-035f (with its SHA256.txt); the builds are reproducible from the 5.5 pin b2690b0e1 by runbook 1.2.
 
 ## 6. Route S's hit effects start under the ground: the artillery and cannon impacts' hard edges (ticket 5358, impl-5358, account B, branch `task-5358-impact-hard-edges`, 2026-12-07)
 
@@ -3929,14 +4689,33 @@ All arms are route S product jobs (look_4790.py's fights on oldpc tb1-55, EXE 43
   models' VisEffects) are as in A and B. It is the frames' background for coverage. Chosen over `Particle` in
   `[DisableSystems]` because the effect player would then post into a disabled system (a crash risk not ruled out
   offline); it does not depend on 5361's fix (nothing drawn), so it runs with the A jobs.
-- **The server's stats** (`server/src/effects/srv_particle_scene.{h,cpp}`, TEST ONLY, only where `render_particles=1`
-  made the scene and `VP64_TEST_PARTICLE_STATS` names a file; unset, the constructor's environment read is the only
-  difference): tab-separated lines `I` (an instance's start: steady-clock seconds, handle, effect, start point, record
+- **The server's stats** (`server/src/effects/srv_particle_scene.{h,cpp}`, TEST ONLY, only in 4790's scene, which
+  `render_particles=1` makes (since 5424 by the constructor's `testSwitches`, next bullet), and where
+  `VP64_TEST_PARTICLE_STATS` names a file; unset, the constructor's environment read is the only difference): tab-separated lines `I` (an instance's start: steady-clock seconds, handle, effect, start point, record
   scale, emitters), `E` (per emitter: index, set, +0x21C, +0x1F9, +0x178, frame-0 texture, .psb, block name, live), `F`
   (a drawn frame's time), `S` (per emitter with particles: quads, the centres' bounds, the mean of keys x tint x 255);
   at most 200,000 lines, then one LOUD trace line. MSVC's steady clock counts the QPC, so its seconds are comparable
   with the job's raw QPC marks `[I]`. Case: `particles_instance_line` runs `CaseParticlesStats4794` (unset: no file,
   no line; set: the lines, drawing equal to the unset run; a cap of 6; NODRAW: the same S lines, nothing drawn).
+- **Only 4790's scene reads the two switches** (ticket 5424, W314, 2026-12-10, branch `task-5424-extras-scene-flag2`)
+  `[C: code, and the GAP below]`. Since 4989 the trigger stream can hold a second `SrvParticleScene` (`xscene_`, the unit
+  extras' smoke, also with `render_particles=0`), and until 5424 every scene read both variables. Now the constructor takes
+  `testSwitches` (default false: it reads no environment variable), and `TriggerStream::open` passes true for `pscene_` only.
+  - Tests: two source checks in `server/tests/effects/test_particles_key.py`, and `CaseExtrasSwitches5424`
+    (`server/tests/units/test_scene_units_smoke.inc`, run by the case `extras_smoke`): one smoking unit, 60 frames, with
+    both variables unset, both set at `render_particles` 0, and both set at 1 beside one effect in 4790's scene.
+  - Failing first (7c0930852, the case without the fix), `extras_smoke` exit 1: unset, the smoke has 180 draws and 7,522
+    quads; both set at key 0, the extras' scene opens the file (246 lines) and draws 0; at key 1 both scenes write one
+    file, which ends with 249 lines of the 246 + 139 written.
+  - With the fix (7c3e80693): the smoke has 180 draws and 7,522 quads in all three runs and no file at key 0; at key 1
+    4790's scene still honours both (139 lines, all its own; 0 draws). `test_scene_units` 190 of 190, among them 4794's
+    unchanged `particles_instance_line`; the divert, key and product-switches tests pass; the six `extras_smoke*` and
+    `particles_*` cases pass under ASan with 0 reports (no canary was run with that build).
+  - GAP 5424 (MC GO #38752, workstation, 2026-12-10 13:53-14:30 EST): `WT=<worktree> CASE=7c0930852 bash
+    server/evidence/0042/5424/gap5424.sh`; results in `server/evidence/0042/5424/results.txt`. Not run live.
+  - **Known limit, left as it is** `[C: code]`: 5385's strip switches (5.26) are read by the renderer, not by the scene, so
+    the extras' renderer still reads `VP64_TEST_STRIP_DUMP` (which takes its path from `VP64_TEST_PARTICLE_STATS`) and
+    `VP64_TEST_STRIP_DEPTH_OFF`. Without those two variables nothing happens there.
 
 ### 7.4 G1: the EXE's own spread, from 4788 a3's sweep `[C, 2026-12-08 02:27-02:28 EST, workstation, GAP 4794 #35914]`
 

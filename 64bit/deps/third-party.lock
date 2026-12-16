@@ -34,3 +34,16 @@ source  = downloaded from zlib.net/fossils 2026-11-10 by the team-2000 coordinat
           download 2026-11-10 08:25 EST (zlib.net publishes no SHA-256 for fossils; not compared with a published value)
 why     = the game's zlib1.dll (EXE import) is zlib 1.2.3; only 1.2.3 reproduces the game's compressed save bodies
           byte for byte (issue 2001, research/03-dll-engine-boundary/server-host.md section 9)
+
+[zlib-helper]
+version = 1.3.1
+file    = zlib-1.3.1.tar.gz
+url     = https://zlib.net/fossils/zlib-1.3.1.tar.gz
+size    = 1512791
+sha256  = 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+sha1    = f535367b1a11e2f9ac3bec723fb007fbc0d189e5
+source  = downloaded from zlib.net/fossils 2026-12-10 16:05 EST by impl-5456; sha256 and sha1 computed on that download
+          (the sha256 is the one zlib.net listed with the 1.3.1 release; its page now lists 1.4 only, so not compared
+          with a page read on 2026-12-10)
+why     = vp64helper.exe deflates its bug report zip (ticket 5456); any current zlib will do, the helper needs no byte
+          identity with the game (the server keeps 1.2.3 above); 1.3.1 has the deflate fix of CVE-2018-25032 (1.2.12)

@@ -401,13 +401,17 @@ installer's `--source-commit` named a local commit that was never public (ticket
 python -I -X utf8 tools/export/package.py --rev <REV> --out C:/c5-64bit-work/<t>/package --fork-clone <own clone> --fetch \
        [--dll-branch <the pin's fork branch> [--dll-since <the last export's pin> | --squash-dll]] [--tag <name>] \
        [--author-file C:/c5-64bit-work/keep/fork-author.txt] [--export-message <file>] [--last-export <public commit>] \
-       [--landed <public commit>=<import commit> ...] [--drop <path under 64bit/> ...]
+       [--landed <public commit>=<import commit> ...] [--drop <path under 64bit/> ...] \
+       [--keep-tip-outside <file outside 64bit/> ...]     # 9.8 (ticket 5381): keep the tip's files the pin lacks
 # the first pull request's two commits on Release-5.5, as before
 python -I -X utf8 tools/export/package.py --from-base --rev <REV> --dll-branch <branch> --out <dir> [--keep-dll-commits ...]
-# right before the push (after a fresh fetch of x64), and after it (fetched back)
+# right before the push (after a fresh fetch of master and x64), and after the owner's merge (fetched back)
 python -I tools/export/sync_check.py before --fork <clone> --export-commit <E> --rev <REV> --manifest <OUT>/files.tsv
 python -I tools/export/sync_check.py after --fork <clone> --export-commit <E> --manifest <OUT>/files.tsv
 ```
+Since 2026-12-10 (ticket 5407, the fork's org rulesets) the push is not to `master`: `summary.txt` prints one push of the
+release branch, `x64` and the export tag and a `gh pr create` into `master`; `after` passes on the owner's merge commit
+whose second parent is E (release-builds.md 23).
 
 Exit codes of both: 0 done/passed, 1 refused (a check), 2 usage or git error.
 
@@ -459,7 +463,8 @@ hash), or one that `--landed S=I` names (a port by hand); (4) every file such a 
 and the tip still has is in the export (an outside file the allow-list does not export would be deleted by the
 export), unless `--drop` names it; (5) every file outside `64bit/` such a commit changed has the tip's blob in the
 export commit, else "the export would revert its change ... move the DLL pin onto it first"; when the tip's DLL part
-is kept, a NOTE says the pin may lack it (a pin move on the DLL fork); (6) the export commit's `64bit/` equals the
+is kept, a NOTE says the pin may lack it (a pin move on the DLL fork); a file outside the DLL that the pin should not
+own (the fork's `.github/`) is kept by `package.py --keep-tip-outside` (9.8, 2026-12-09), which gives the same NOTE; (6) the export commit's `64bit/` equals the
 manifest: path, size and SHA-256 of every file, no other file. `after` checks that the public branch is the export
 commit and its `64bit/` equals the manifest. The check reads only; it fetches nothing.
 
@@ -497,7 +502,9 @@ about 220 s.
 ### 9.7 The release step: the export tag on the fork, and the installer's source line (ticket 0884, 2026-11-28)
 
 package.py's tag `export/x64-<rev7>` (9.2) is made on REV in this repository; the fork does not have it until the
-release pushes it. The release order (D306 with D261) is then:
+release pushes it. (Step 2's push below is superseded since 2026-12-10, ticket 5407: the push names the release branch
+`x64-export-<rev7>`, `x64` and the tag ref `<E>:refs/tags/export/x64-<rev7>` in one push, and `master` moves only by the
+owner's merge of the pull request; release-builds.md 23, runbook 1.13a.) The release order (D306 with D261) is then:
 
 1. `sync_check.py before` passes (9.1).
 2. In the fork clone, tag the export commit E with the same name and push the branch and the tag together (one
@@ -517,6 +524,93 @@ release pushes it. The release order (D306 with D261) is then:
 `[C: tools/harness/tests/test_installer.py InstallerArtWaiverTests, test_0884_*, 2026-11-28]`: both forms of the
 source line (tag alone, tag with a DLL commit), six malformed tags refused, the tag beside `--source-commit` refused.
 Not verified: no push of a tag to the real fork has been made (the step 2 commands are not yet `[L]`).
+
+### 9.8 Files outside `64bit/` that the tip has and the pin lacks: `--keep-tip-outside` (ticket 5381, 2026-12-09)
+
+**The case `[C, L 2026-12-09]`.** Beta 8's local export package (cut fa640f42e, DLL pin branch `x64-0.1b8-pins-h2` at
+22a12e2bc, last export `export/x64-7345445` = dfacd77231b9) was refused by the sync check, rule 5 (9.4): the fork's
+`master` a8ccba471 ("Issue tracker: lure moderation workflow ...", an owner commit made on GitHub after the last
+export) adds or changes three files outside `64bit/`: `.github/ISSUE_TEMPLATE/bug_report_v5.yml`,
+`.github/ISSUE_TEMPLATE/config.yml` (both changed; the pin has the last export's blobs 3937a744 and 3ba13e0c) and
+`.github/workflows/lure-moderation.yml` (new; absent on the pin and the last export). The pin moved (VP 5.5.1 base),
+so `make_on_tip` made each pin commit again with the pin's whole tree outside `64bit/`, which reverts those files.
+No older option fitted: `--drop` is for `64bit/` only, and packaging without `--dll-branch` keeps the OLD pin's DLL.
+Moving the pin onto a8ccba471 would change the pin commit, so `deps/dll.lock` and the playtested deliverable's recorded
+pin would no longer match (lead-5381's proposal 5381 #38026; the MC chose the tools fix, #38027).
+
+**The option `[C: code and test]`.** `package.py --keep-tip-outside PATH` (repeatable; on the tip only, exit 2 with
+`--from-base`): PATH is a repository path of a FILE outside `64bit/`. The tip's entry of PATH (blob and mode; absent on
+the tip = removed) is laid over the pin's tree on every DLL commit the package makes on the tip (the pin's commits one
+by one and the `--squash-dll` form) and therefore on the export commit, by a temporary index (`read-tree`,
+`update-index --cacheinfo` / `--force-remove`, `write-tree`; no checkout). The pin with the kept paths laid over equal
+to the tip outside `64bit/` counts as "the pin did not move" (no DLL commit). Refused with exit 1 and one line: a path
+under `64bit/`; a path that is a folder on the tip; a path that a pin commit being made again changes itself (`git
+rev-list <since>..<pin> -- PATH`; then the pin, not the tip, owns it: move the pin onto the change); with
+`--squash-dll`, a path whose entry on the pin differs from the last export's. `verify_on_tip` then checks the export
+commit's tree outside `64bit/` against the DLL branch's PLUS the kept paths, and that every made commit carries the
+tip's entry of each kept path; `summary.txt` lists them (`kept-tip-outside\t<path>  (the tip's <blob>, mode <m>)`).
+`sync_check.py` is unchanged: rule 5 passes because the export commit has the tip's blob, and it writes a NOTE.
+
+**When to use it.** Only when `sync-check.txt` says "the export would revert its change to <path> (outside 64bit/)"
+for a commit on the tip that is NOT a DLL change the pin should carry: the fork's own files (`.github/`, the fork's
+README) changed on GitHub. A DLL source file reverted this way still means "move the pin onto it" (rule 5's text).
+Name every file of that commit outside `64bit/` (the sync check names each one). Corrected 2026-12-10 (ticket 5408):
+the sync check names them only at the FIRST export after the change; name the same files again at every later
+export until the pin carries them (9.9).
+
+**Test `[C, 2026-12-09, workstation, Python 3.11.5]`.** `test_package.py`
+`TestOnTip.test_keep_tip_outside_keeps_an_outside_change_the_pin_lacks`: an outside commit on the tip changes two
+`.github` files; without the option exit 1 (rule 5); with it exit 0, both files the tip's on both DLL commits and the
+export commit, the DLL file the new pin's, sync check PASS with the NOTE; the old pin plus the kept paths = "did not
+move"; the `--squash-dll` form; refusals for `64bit/src/main.cpp`, for a pin commit that changes a kept file
+(exit 1 in both forms) and for `--from-base` (exit 2). One case, 44 s.
+
+**Beta 8's rerun `[L, 2026-12-10 00:38-00:43 EST, workstation, light, beside two plain GAPs]`.** The take's
+`export.sh` (it now takes `PKG=<abs package.py>` and `PKGARGS`, and passes `--root $WT` so the revision, the tag and the
+ledgers stay the cut checkout's) with this branch's package.py and the three paths:
+`OUT=F:/c5-64bit-work/5381/take/package2 PKG=<worktree>/tools/export/package.py PKGARGS="--keep-tip-outside
+.github/ISSUE_TEMPLATE/bug_report_v5.yml --keep-tip-outside .github/ISSUE_TEMPLATE/config.yml --keep-tip-outside
+.github/workflows/lure-moderation.yml" bash <worktree>/tools/release/evidence/5381/take/newcut.sh export.sh`.
+Package exit 0 in 303 s: the pin moved, 76 commits of `x64-0.1b8-pins-h2` after 35ed84e905ec (the last export's pin,
+found on the pin's line) made again on the tip a8ccba471, each with its own author; export commit
+**f91c1d7c0c83e8020bdbcaea0612fb8d44a0d713**, local branch `x64-export-fa640f4` in the take's fork clone
+`C:/c5-64bit-work/5381/take/fork`; 1,951 files (product 1,671, notes 280), manifest sha256 33ef8d45...98763e; 94 added,
+314 changed, 0 removed under `64bit/`; every check OK, among them "the export commit's tree outside 64bit/ is the DLL
+branch's plus the tip's entries of the 3 kept path(s)" and "the 3 kept path(s) have the tip's entry on the 76 DLL
+commit(s) and the export commit"; **sync-check: PASS** with three NOTEs (a8ccba471 changed each `.github` file; the
+export keeps it). Made in the shared repository: the local tag `export/x64-fa640f4` on fa640f42e (never pushed; the
+release uses it again) and the two ledger lines, which export.sh moved out of the cut checkout into OUT. Nothing pushed;
+the pin stays 22a12e2bc. `publish_check.py 0.1b8 --offline --branch x64-export-fa640f4` on the local draft
+`F:/c5-64bit-work/5381/take/draft-0.1b8`: record, installer asset, sums, body PASS; tag-on-fork, pin-on-fork,
+tag-tree, tag-on-branch and profile FAIL because the export and its tag are not pushed yet (as before the fix). Note:
+the summary line "the N DLL commits have the DLL branch's trees" compares with the planned trees, which carry the kept
+paths. Evidence: `F:/c5-64bit-work/5381/take/package2/` (summary.txt, sync-check.txt).
+
+### 9.9 The export after a kept one: the same paths again (ticket 5408, 2026-12-10)
+
+**The fault `[C: failing-first test; the search on beta 8's real commits]`.** Beta 8's export f91c1d7c0 kept three
+`.github` files (9.8), so its tree outside `64bit/` is the pin 22a12e2bc's plus three entries, and no pin commit has that
+tree. `package.py` looked for the last export's pin by whole-tree equality, so the next package of any pin grown from
+22a12e2bc would have ended with exit 2 ("the pin does not grow from the last export's pin"), with or without
+`--keep-tip-outside`, and `--dll-since 22a12e2bc` failed the same comparison.
+
+**The fix `[C]`.** When whole trees do not match and paths are kept, the search and `--dll-since` compare without the
+kept paths (`find_since_kept`, `same_but_kept`: one `git diff-tree` a commit). Of neighbouring commits that differ in
+kept paths alone the oldest is taken, so a pin commit that changes a kept file is still refused (`pin_owns_kept`).
+
+**The rule for the next export.** Pass all three again:
+`--keep-tip-outside .github/ISSUE_TEMPLATE/bug_report_v5.yml --keep-tip-outside .github/ISSUE_TEMPLATE/config.yml
+--keep-tip-outside .github/workflows/lure-moderation.yml`. A forgotten one is refused: exit 2, whose text now says so.
+Exception `[I, code reading]`: `--squash-dll`. With the paths it refuses them (the pin's entries differ from the last
+export's); without them it would take the pin's tree, and the sync check's rule 5 reads only commits after the last
+export, so it would not notice the moderation workflow's loss. Do not use it while the fork has files of its own.
+
+**Test.** `TestOnTip.test_the_export_after_a_kept_one_keeps_the_files_again`: an export with two kept files, a pull
+request that changes one of them merged by a merge commit, a pin one commit further. Both files are the tip's on the
+next export, one DLL commit is made, the sync check passes, also with `--dll-since`; none or one of the two paths named
+is refused; a pin commit that changes a kept file is refused. On the real commits: the old search finds nothing, the new
+one finds 22a12e2bc in 0.2 s, and with the workflow left out nothing (100 commits, 8.9 s). Evidence:
+`tools/export/evidence/5408/` (`acceptance.txt`, `real_pin_search.py`). Not verified: a whole package run on the fork.
 
 ## 10. pr-dll rebuilt with hotfix 2's code (ticket 0885, D311/D313/D314, 2026-11-28)
 

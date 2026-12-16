@@ -5,7 +5,11 @@ rem   <outdir>\bin\ring_consumer.exe   (x86) ring_source.cpp + standin\ring_cons
 rem   <outdir>\bin\premise_fence_x64.exe / premise_fence_x86.exe (tests\premise: premise 1)
 rem and compile-checks ring_sink.cpp on x86 and ring_source.cpp on x64 (both stay bitness-clean), C++14 like the server.
 rem asan: the same with MSVC /fsanitize=address (/MD; the runtime DLLs copied beside the binaries). Test variant only.
-rem Needs VS 2022 (VSDIR overridable) and the Windows SDK; no downloads. Nothing built is committed (rule 15: use D:).
+rem Needs VS 2022 (VSDIR overridable) and the Windows SDK; no downloads. Nothing built is committed (rule 15, D133:
+rem <outdir> on C:, e.g. C:\c5-64bit-work\<ticket>\frame-build, never on D:).
+rem -h or --help prints the usage and builds nothing (ticket 5413; before it they were taken for <outdir>).
+if /i "%~1"=="-h" goto :usage
+if /i "%~1"=="--help" goto :usage
 setlocal
 set "ROOT=%~dp0"
 set "OUT=%~1"
@@ -42,6 +46,15 @@ endlocal
 echo [3/3] runtimes
 if defined SAN call :asanrt || exit /b 1
 echo BUILD OK: %BIN%
+exit /b 0
+
+:usage
+echo usage: shell\frame\build.cmd ^<outdir^> [asan]
+echo   Builds the ring hand-over's stand-ins (ring_producer.exe x64, ring_consumer.exe x86, premise_fence_x64/x86.exe) into
+echo   ^<outdir^>\bin; ^<outdir^> on C:, e.g. C:\c5-64bit-work\^<ticket^>\frame-build.
+echo   asan    the MSVC /fsanitize=address test variant
+echo   VSDIR   another Visual Studio 2022 folder
+echo   Exit: 0 built (last line BUILD OK), 1 failed, 2 usage.
 exit /b 0
 
 :asanrt

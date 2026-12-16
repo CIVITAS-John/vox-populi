@@ -29,3 +29,5 @@ shell/composite/landmark_box.cpp
 proxy/src/proxy_resync.h
 # ticket 5297: the terrain pool reserve (start-up site, reserve, the two pool resizes)
 proxy/src/proxy_terrainpool.h
+# ticket 5467 (K72): the label text setter (the guard's jump site) and the string allocator it calls
+proxy/src/proxy_label_guard.h

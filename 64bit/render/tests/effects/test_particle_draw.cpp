@@ -1381,4 +1381,214 @@ C5R_TEST(sword_strip_chain_as_stock) {
     rel(dev);
 }
 
+// 5385 (effects-server.md 5.26), TEST ONLY switches of ParticleRenderer, read from the environment at create():
+// unset, a strip is drawn as before (pixels with the depth at 1, none at 0) and no file is written; with
+// VP64_TEST_STRIP_DUMP=1 the strip command lands in <VP64_TEST_PARTICLE_STATS>.strips byte for byte as buildStrip makes it,
+// with cb1, the viewport and the texture, and the draw is unchanged; VP64_TEST_STRIP_DEPTH_OFF=1 draws the strip
+// through a depth cleared to 0 (no depth view bound), and =alt does so exactly in the calls its record marks.
+namespace {
+void setEnv(const wchar_t* k, const wchar_t* v) { SetEnvironmentVariableW(k, v); }
+struct DumpRec {
+    uint32_t kind = 0;
+    std::vector<uint8_t> body;
+};
+std::vector<DumpRec> readDump(const std::string& path, bool& magicOk) {
+    std::vector<DumpRec> out;
+    magicOk = false;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return out;
+    std::vector<uint8_t> all;
+    uint8_t buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) all.insert(all.end(), buf, buf + n);
+    std::fclose(f);
+    if (all.size() < 8 || std::memcmp(all.data(), "C5SD5385", 8) != 0) return out;
+    magicOk = true;
+    size_t at = 8;
+    while (at + 8 <= all.size()) {
+        uint32_t h[2];
+        std::memcpy(h, all.data() + at, 8);
+        at += 8;
+        if (at + h[1] > all.size()) break;
+        DumpRec r;
+        r.kind = h[0];
+        r.body.assign(all.begin() + static_cast<std::ptrdiff_t>(at), all.begin() + static_cast<std::ptrdiff_t>(at + h[1]));
+        out.push_back(r);
+        at += h[1];
+    }
+    return out;
+}
+// The kind-2 record's fixed part (particle_draw.cpp's StripRecord, 272 bytes): the offsets this test reads.
+constexpr size_t kRecQpc = 0, kRecFreq = 8, kRecDepthOff = 24, kRecSet = 28, kRecBlend = 32, kRecSegments = 36;
+constexpr size_t kRecViewport = 56, kRecCb = 80, kRecTexture = 208, kRecSize = 272;
+uint32_t recU32(const DumpRec& r, size_t off) {
+    uint32_t v = 0;
+    std::memcpy(&v, r.body.data() + off, 4);
+    return v;
+}
+int64_t recI64(const DumpRec& r, size_t off) {
+    int64_t v = 0;
+    std::memcpy(&v, r.body.data() + off, 8);
+    return v;
+}
+}  // namespace
+
+C5R_TEST(strip_dump_and_depth_off_test_only) {
+    c5r::gamefs::GameFiles gf;
+    CHECK_OK(gf.open(c5r::gamefs::fromUtf8(c5r::test::gameDir())));
+    c5r::shaders::ShaderSection sec;
+    CHECK_OK(sec.open(c5r::gamefs::fromUtf8(c5r::test::exePath())));
+    c5r::units::GameFilesProvider files(gf);
+    ParticleRenderer r(files);
+    CHECK_OK(r.openPrograms(sec));
+    EmitterStyle st;   // the first Default (45), ONE / ONE camera-facing emitter with a texture, drawn as a strip
+    bool found = false;
+    for (const std::string& n : gf.names()) {
+        if (found || n.size() < 4 || n.compare(n.size() - 4, 4, ".psb") != 0) continue;
+        std::vector<uint8_t> bytes;
+        c5m::PsbFile pf;
+        if (!gf.read(n, bytes).ok() || !c5m::parse_psb(bytes, pf, nullptr)) continue;
+        for (const c5m::PsbEmitter& em : pf.emitters) {
+            EmitterStyle s;
+            if (decodeStyle(em, s).ok() && s.set == ForkSet::Default && s.blend == ForkBlend::OneOne &&
+                s.facing == ForkFacing::Camera && !s.velocityStreak && !s.facesEmitter && !s.textures.empty()) {
+                st = s;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        CHECK(found);
+        return;
+    }
+    st.builder = ForkBuilder::Strip;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr,
+                                   &ctx);
+    if (FAILED(hr))
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+    if (FAILED(hr)) c5r::test::skip("no D3D11 device (hardware and WARP refused)");
+    std::vector<ParticleDraw> trail;   // across the camera's right, along world z (as gpu_draws_and_depth_tests' strip)
+    for (int i = 0; i < 5; ++i) {
+        ParticleDraw d = particle(0, 0, 10.0f * static_cast<float>(i) - 20.0f);
+        d.size[0] = d.size[1] = d.size[2] = 60;
+        d.rgba[0] = d.rgba[1] = d.rgba[2] = d.rgba[3] = 1;
+        d.tint[0] = d.tint[1] = d.tint[2] = d.tint[3] = 1;
+        trail.push_back(d);
+    }
+    char tmp[MAX_PATH] = {};
+    GetTempPathA(MAX_PATH, tmp);
+    const std::string stats = std::string(tmp) + "c5r_5385_" + std::to_string(GetCurrentProcessId()) + ".tsv";
+    const std::string dump = stats + ".strips";
+    std::remove(dump.c_str());
+    const std::wstring statsW(stats.begin(), stats.end());
+    auto unsetAll = [&]() {
+        setEnv(L"VP64_TEST_STRIP_DUMP", nullptr);
+        setEnv(L"VP64_TEST_STRIP_DEPTH_OFF", nullptr);
+        setEnv(L"VP64_TEST_PARTICLE_STATS", nullptr);
+    };
+
+    // unset (the stats file named, as in a 4794 job, but no strip switch): drawn as before, hidden by a depth of 0, no dump
+    unsetAll();
+    setEnv(L"VP64_TEST_PARTICLE_STATS", statsW.c_str());
+    CHECK_OK(r.create(dev));
+    ForkDrawStats a, b;
+    long boxA[4] = {0, 0, -1, -1};
+    const long shown = drawCount(dev, ctx, r, trail, st, 1.0f, &a, EmitterAxes(), nullptr, boxA);
+    const long hidden = drawCount(dev, ctx, r, trail, st, 0.0f, &b);
+    std::printf("strip test only: unset: %ld pixels at depth 1, %ld at depth 0, segments %zu\n", shown, hidden, a.segments);
+    CHECK(shown > 0 && hidden == 0 && a.strips == 1 && a.segments == trail.size() - 1);
+    FILE* none = std::fopen(dump.c_str(), "rb");
+    CHECK(none == nullptr);
+    if (none) std::fclose(none);
+
+    // the dump: the same pixels, and the record holds what was uploaded
+    setEnv(L"VP64_TEST_STRIP_DUMP", L"1");
+    CHECK_OK(r.create(dev));
+    ForkDrawStats c;
+    long boxC[4] = {0, 0, -1, -1};
+    const long dumped = drawCount(dev, ctx, r, trail, st, 1.0f, &c, EmitterAxes(), nullptr, boxC);
+    CHECK(dumped == shown && boxC[0] == boxA[0] && boxC[1] == boxA[1] && boxC[2] == boxA[2] && boxC[3] == boxA[3]);
+    std::vector<uint32_t> order;
+    const ForkView view = sweepView(200);
+    particleOrder(trail, view, V3{}, false, order);
+    const FrameCell cell = frameCell(st.textures.size(), 1, trail[order[0]].frame);
+    std::vector<ForkVertex> want;
+    const size_t segs = buildStrip(trail, order, st, view, EmitterAxes(), V3{}, cell, DrawOptions(), want);
+    bool magic = false;
+    std::vector<DumpRec> recs = readDump(dump, magic);
+    CHECK(magic);
+    size_t jsons = 0, strips = 0;
+    for (const DumpRec& x : recs) {
+        if (x.kind == 1) ++jsons;
+        if (x.kind != 2) continue;
+        ++strips;
+        CHECK(x.body.size() == kRecSize + segs * 4 * sizeof(ForkVertex));
+        if (x.body.size() != kRecSize + segs * 4 * sizeof(ForkVertex)) continue;
+        CHECK(recU32(x, kRecSegments) == segs && recU32(x, kRecDepthOff) == 0);
+        CHECK(recU32(x, kRecSet) == static_cast<uint32_t>(st.set) && recU32(x, kRecBlend) == st.blendField);
+        CHECK(recI64(x, kRecFreq) > 0 && recI64(x, kRecQpc) > 0);
+        CHECK(std::memcmp(x.body.data() + kRecSize, want.data(), want.size() * sizeof(ForkVertex)) == 0);
+        float cb[32], vp[6];
+        std::memcpy(cb, x.body.data() + kRecCb, sizeof(cb));
+        std::memcpy(vp, x.body.data() + kRecViewport, sizeof(vp));
+        CHECK(std::memcmp(cb, view.view.m, 64) == 0 && std::memcmp(cb + 16, view.proj.m, 64) == 0);
+        CHECK(approx(vp[2], 128) && approx(vp[3], 128) && approx(vp[5], 1));
+        CHECK(std::string(reinterpret_cast<const char*>(x.body.data() + kRecTexture)) == st.textures[0]);
+    }
+    std::printf("strip test only: dump: %ld pixels, %zu records (%zu JSON, %zu strips), %zu segments\n", dumped, recs.size(),
+                jsons, strips, segs);
+    CHECK(jsons == 2 && strips == 1);   // the switches, the target and depth; one strip command
+
+    // depth off: the strip through a depth of 0; quads are not affected (a corner quad stays hidden)
+    setEnv(L"VP64_TEST_STRIP_DEPTH_OFF", L"1");
+    CHECK_OK(r.create(dev));
+    ForkDrawStats d;
+    const long through = drawCount(dev, ctx, r, trail, st, 0.0f, &d);
+    EmitterStyle quad = st;
+    quad.builder = ForkBuilder::Corner;
+    ForkDrawStats q;
+    const long quadHidden = drawCount(dev, ctx, r, trail, quad, 0.0f, &q);
+    std::printf("strip test only: depth off: strip %ld pixels at depth 0 (%ld at 1), corner quads %ld\n", through, shown,
+                quadHidden);
+    CHECK(through == shown && quadHidden == 0 && q.quads == trail.size());
+    recs = readDump(dump, magic);
+    CHECK(!recs.empty() && recs.back().kind == 2 && recs.back().body.size() >= kRecSize &&
+          recU32(recs.back(), kRecDepthOff) == 1);
+
+    // alt: off exactly in the calls whose record says so (odd whole QPC seconds)
+    setEnv(L"VP64_TEST_STRIP_DEPTH_OFF", L"alt");
+    CHECK_OK(r.create(dev));
+    size_t offSeen = 0, onSeen = 0;
+    for (int i = 0; i < 4; ++i) {
+        ForkDrawStats e;
+        const long px = drawCount(dev, ctx, r, trail, st, 0.0f, &e);
+        recs = readDump(dump, magic);
+        CHECK(!recs.empty() && recs.back().kind == 2 && recs.back().body.size() >= kRecSize);
+        if (recs.empty() || recs.back().body.size() < kRecSize) break;
+        const DumpRec& x = recs.back();
+        const int64_t qpc = recI64(x, kRecQpc), fq = recI64(x, kRecFreq);
+        const uint32_t off = recU32(x, kRecDepthOff);
+        CHECK(fq > 0 && off == static_cast<uint32_t>(((qpc / fq) & 1) != 0 ? 1 : 0));
+        CHECK(off ? px == shown : px == 0);
+        (off ? offSeen : onSeen) += 1;
+        if (i < 3) Sleep(600);   // the next call in the other half of the second, most of the time
+    }
+    std::printf("strip test only: alt: %zu calls off, %zu on\n", offSeen, onSeen);
+
+    // unset again: the file is closed, drawing as at the start
+    unsetAll();
+    CHECK_OK(r.create(dev));
+    ForkDrawStats f;
+    CHECK(drawCount(dev, ctx, r, trail, st, 0.0f, &f) == 0);
+    CHECK(drawCount(dev, ctx, r, trail, st, 1.0f, &f) == shown);
+    CHECK(std::remove(dump.c_str()) == 0);
+    r.release();
+    rel(ctx);
+    rel(dev);
+}
+
 C5R_TEST_MAIN

@@ -19,7 +19,12 @@ tooltip's projected yield modifiers, at its pinned head) with the two tooltip co
 same InfoTooltipInclude.lua (#13672, #13735), an exact chain; ticket 5295 adds #13809 (the load menu greys out Load Game
 for a save whose mods are not active, and closes its database queries before loading), whose two commits ADD a file to
 the game folder's VPUI (GAME_ADDED); ticket 5381 adds #13827, which re-submits #13809 on newer upstream (the same two
-commits' bytes and one lint commit), for Release-5.5.1 only (RELEASES_OF; 5.5 keeps #13809's). This script reads a clone of upstream (read only: `git rev-parse`, `git show`, `git merge-base`) and writes,
+commits' bytes and one lint commit), for Release-5.5.1 only (RELEASES_OF; 5.5 keeps #13809's); ticket 5535 adds two
+fixes by JohnsterID merged upstream on 2026-12-12, #13840 (Great Prophets without a religion in the Military Overview and
+the Squads list) and #13841 (the colours of the plain load screen's progress text, the script's first .xml file, a UI
+layout file named in UPSTREAM_UI_XML), for
+Release-5.5.1 only (RELEASES_OF); ticket 5575 takes #13759 for Release-5.5.1 too, at its moved head f30d8c82e (its two
+later commits for 5.5.1 only, COMMIT_RELEASES; the 5.4.8 and 5.5 rows keep the six commits of abba5fd55). This script reads a clone of upstream (read only: `git rev-parse`, `git show`, `git merge-base`) and writes,
 for each release tag (--release, repeatable; default RELEASES), the rows the installer needs to put upstream's fixed
 files in place of the release's own. Ticket 0917 adds fixes of the patch's own making (vp_own_fixes.OWN_FIXES: exact
 edits of one release's file): their `file` rows have `own:<fix id>` as commits and `-` as pull requests, and the fixed
@@ -51,8 +56,12 @@ Rules ("upstream's bytes or nothing", MC ruling on 0638, #9044):
   parent's file is the release's or upstream's file at an earlier commit of the chain, and only without a conflict
   (else the table is refused, exit 4); its commit is written `apply:<commit>` (apply_chain, which build_installer.py
   runs the same way). The file is then upstream's commits applied in order with no hand edit, but not one upstream blob.
+  Ticket 5575: the FIRST commit of a file's chain may also have been made on another file of the release's own line
+  (its parent an ancestor of the release, or the release an ancestor of it): the 3-way merge puts that commit's own
+  change on the release's file (#13759's MapmakerUtilities.lua on 5.5.1, whose file adds #13748's squash merge);
 Hashes are of the INSTALLED form: VP's .gitattributes has `*.lua eol=crlf` and VP's installer packs a checkout, so the
-installed file is the blob with LF turned into CRLF (a blob holding a CR is refused). `modpack UI copy`: the Modpack
+installed file is the blob with LF turned into CRLF (a blob holding a CR is refused); the same for `*.xml` (ticket 5535:
+an upstream fix row may be one of the UI layout files named in UPSTREAM_UI_XML; database XML stays out, MC #36156). `modpack UI copy`: the Modpack
 Maker copies an activated mod's InGame.lua, CityView.lua, LeaderHeadRoot.lua, MiniMapPanel.lua and MapGenerator.lua
 into the pack's UI\\ folder as well (installer-notes 14.1); InGame.lua gets lines appended there, so it is refused.
 
@@ -126,6 +135,14 @@ FIXES = [
      'faster map generation: PlaceSpecificNumberOfResources resumes its plot list scan'),
     ('abba5fd55c56caf6789f9c7b461f0326c9d00432', 13759,
      'faster map generation: map edges checked last in CanBeThisNaturalWonderType'),
+    # ticket 5575 (MC 2026-12-14 03:4x EST, after #13863 was closed for it): #13759's two later commits (its head moved
+    # abba5fd55 -> f30d8c82e on 2026-12-11), for Release-5.5.1 only (COMMIT_RELEASES; the 5.4.8 and 5.5 rows keep the
+    # six commits above); on 5.5.1 its MapmakerUtilities.lua commits are made on 5.5.1's file by apply_chain's one-line
+    # case (installer-notes.md 33)
+    ('ad957c25c446b8ef15e17e1e684314d1bc6dbe04', 13759,
+     'faster map generation: plot circles walked from cached ring offsets'),
+    ('f30d8c82e1ce555f812c56b09b47f609636e3e6b', 13759,
+     'faster map generation: CanPlaceCityStateAt reuses each plot\'s fertility'),
     # ticket 5149 (D358): open pull request #13760 by vaderkos, one commit on upstream master 8cbddf877; its parent's
     # Communitu_79a.lua is 5.4.8's and 5.5's own file, so the plain rule (upstream-lua-fixes.md 16)
     ('7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987', 13760,
@@ -162,12 +179,27 @@ FIXES = [
     ('7151a94ebc7dca65c2cfb286aa404ae72c87ce89', 13827,
      "the load menu's luacheck warnings: unused locals and a parameter dropped, one local declared (no change of what "
      "it does)"),
+    # ticket 5535 (D358, MC-B #42261): two fixes by JohnsterID, merged upstream 2026-12-12 as squash commits on master
+    # (cbf5f4f75 at 23:59:32Z, then d092acf08 at 23:59:53Z); the parents' files are Release-5.5.1's own (the plain rule);
+    # for Release-5.5.1 only (RELEASES_OF; D410: neither is a crash fix) (installer-notes.md 31)
+    ('cbf5f4f7556d4eafc95bc44666e14bca0d7e5bd8', 13841,
+     "the plain load screen's progress text has the EUI load screen's colours, readable over the empty bar"),
+    ('d092acf0873e2b037165e86e6ef8b325c4f29045', 13840,
+     'the Military Overview and the Squads list show a Great Prophet whose owner has no religion yet, and the units '
+     'after it'),
 ]
 # ticket 5381 (MC #37589): a pull request taken only for these releases; for any other release the table skips it (no
 # row of its own). #13827 re-submits #13809 on upstream master after 5.5.1, so a release takes one of the two: 5.5 (and
 # 5.4.8, whose row is GAME_ADDED's `left` row) #13809's commits, 5.5.1 #13827's. A pull request not named here applies
 # to every release.
-RELEASES_OF = {13809: ('Release-5.4.8', 'Release-5.5'), 13827: ('Release-5.5.1',)}
+# Ticket 5535: #13840 and #13841 for Release-5.5.1 only (D407: later installers are for VP 5.5.1; D410: 5.4.8 takes
+# crash fixes only; Release-5.5's files are the same, but no 5.5 installer is built any more).
+RELEASES_OF = {13809: ('Release-5.4.8', 'Release-5.5'), 13827: ('Release-5.5.1',),
+               13840: ('Release-5.5.1',), 13841: ('Release-5.5.1',)}
+# ticket 5575: single commits taken only for these releases (a pull request's later commits for one release while the
+# others keep its earlier commits): {commit: releases}; any other commit follows its pull request (RELEASES_OF)
+COMMIT_RELEASES = {'ad957c25c446b8ef15e17e1e684314d1bc6dbe04': ('Release-5.5.1',),
+                   'f30d8c82e1ce555f812c56b09b47f609636e3e6b': ('Release-5.5.1',)}
 # ticket 5131: pull requests whose commits may be made on top of the earlier fixes of the same file when upstream made
 # them on a file without those fixes (see apply_chain); any other fix keeps 0638's rule (an exact chain or a `left` row)
 APPLY_ON_TOP = (13759,)
@@ -193,6 +225,8 @@ PR_WORDS = {13750: 'slow map generation', 13748: 'misplaced tropical resources',
             13803: 'the missing interface at the start of network and hot-seat games',   # ticket 5287
             13809: 'the crash of a save loaded while its mods are not active',            # ticket 5295
             13827: 'the crash of a save loaded while its mods are not active',            # ticket 5381
+            13840: "the Military Overview's and the Squads list's missing units",       # ticket 5535
+            13841: "the load screen's unreadable progress text without EUI",            # ticket 5535
             # ticket 5287: the three commits of InfoTooltipInclude.lua, said once
             13672: 'errors in unit and building tooltips', 13735: 'errors in unit and building tooltips',
             13805: 'errors in unit and building tooltips'}
@@ -203,7 +237,8 @@ PR_AUTHORS = {13750: 'Alpakinator', 13748: 'Alpakinator', 13755: 'JohnsterID', 1
               13760: 'vaderkos',   # ticket 5149
               13803: 'vaderkos', 13672: 'Hokath', 13735: 'azum4roll', 13805: 'azum4roll',   # ticket 5287
               13809: 'JohnsterID',   # ticket 5295
-              13827: 'JohnsterID'}   # ticket 5381
+              13827: 'JohnsterID',   # ticket 5381
+              13840: 'JohnsterID', 13841: 'JohnsterID'}   # ticket 5535
 # ticket 5113 (MC #26713): a pull request not merged upstream is taken at a pinned head commit; the clone must hold
 # the pull request's head under this ref, fetched with
 #   git -C <clone> fetch upstream +refs/pull/<pr>/head:refs/remotes/upstream/pr/<pr>
@@ -217,7 +252,9 @@ OPEN_PRS = {# ticket 5131: no pin for #13750 any more: merged upstream as 96d5e4
             13755: ('refs/remotes/upstream/pr/13755', 'e80ec8a76a8d928e74d131433b586dc18f5dd2a1'),
             13756: ('refs/remotes/upstream/pr/13756', '535048bf124e1183d160023d5ba1e3675ff041b6'),
             # ticket 5131: the head of #13759 (its six commits are the fix rows' commits)
-            13759: ('refs/remotes/upstream/pr/13759', 'abba5fd55c56caf6789f9c7b461f0326c9d00432'),
+            # ticket 5575: moved to f30d8c82e (was abba5fd55, the last of the six commits the 5.4.8 and 5.5 rows take),
+            # fetched 2026-12-14 03:4x EST
+            13759: ('refs/remotes/upstream/pr/13759', 'f30d8c82e1ce555f812c56b09b47f609636e3e6b'),
             # ticket 5149: the head of #13760 (one commit, the fix row's commit)
             13760: ('refs/remotes/upstream/pr/13760', '7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987'),
             # ticket 5287: the head of #13803 (one commit, the fix row's commit)
@@ -241,12 +278,10 @@ MERGED_AS = {13748: '7c523f548ecd61ec408bb278700f5b94c29c04fe', 13755: '5c24fd18
 # touches gets a `left` row with this reason for that release, and no fix row. {pr: {release: why}}
 # Ticket 5381 (MC #37589): DROPPED[13809]['Release-5.5.1'] (MC #36791: #13809 merged after 5.5.1 and reverted by #13821)
 # lifted: 5.5.1 takes #13827, the re-submission (RELEASES_OF).
-DROPPED = {# the generator refuses #13759 on 5.5.1 (exit 4): its commits were made on #13748's and #13750's pre-merge
-           # files, and 5.5.1 holds #13748 squash-merged, so no commit's parent file is 5.5.1's or a state of the chain
-           # (5131's 3-way rule). Upstream's bytes or nothing: left out until upstream merges or rebases it.
-           13759: {'Release-5.5.1': "ticket 5384: #13759 (open) was made on files 5.5.1 does not have (#13748 is "
-                                    "squash-merged in 5.5.1); its commits cannot be placed on 5.5.1's bytes by 5131's "
-                                    "rule, so it is left out until upstream merges or rebases it"}}
+# Ticket 5575 (MC 2026-12-14): DROPPED[13759]['Release-5.5.1'] (ticket 5384: its MapmakerUtilities.lua commits were made
+# on a file 5.5.1 does not have) lifted: apply_chain's one-line case places them on 5.5.1's file (5.5.1's file is their
+# parent's plus #13748's squash merge only). 5.5.1 takes #13759 at its head f30d8c82e.
+DROPPED = {}
 MOD_FOLDERS = ('(1) Community Patch', '(2) Vox Populi', '(3a) VP - EUI Compatibility Files', '(4a) Squads for VP')
 LEFT_OUT = {
     'UI_bc1/CityView/CityView.lua': "MC ruling on 0638 (#9044, 2): EUI's own file in the game folder; not loaded while "
@@ -266,6 +301,12 @@ LEFT_OUT = {
 GAME_ADDED = {'VPUI/FrontEnd/LoadMenu.lua': ('Release-5.5', 'Release-5.5.1')}
 GAME_ADDED_LEFT = "MC #34915, #37589: added to the game folder for Release-5.5 and Release-5.5.1 only"
 ABSENT = '-'   # the installed hash of a GAME_ADDED row: the release has no such file
+# Ticket 5535: the .xml files an upstream fix row may replace in a mod folder, by name: a UI context's layout file,
+# loaded through the VFS beside its .lua (import="1" in the .modinfo), never a database file (MC #36156, ticket 5372:
+# no rows for database XML; upstream-lua-fixes.md 20). VP's .gitattributes has `*.xml eol=crlf` as for `*.lua`
+# (Release-5.5.1), so the installed form is the blob with LF turned into CRLF: the .modinfo's md5 of LoadScreen.xml,
+# 682F9C79..., is that form's (installer-notes.md 31). A GAME_ADDED file stays .lua.
+UPSTREAM_UI_XML = ('(2) Vox Populi/LUA/LoadScreen.xml',)   # #13841
 MODPACK_UI = ('CityView.lua', 'LeaderHeadRoot.lua', 'MiniMapPanel.lua', 'MapGenerator.lua')
 MODPACK_UI_APPENDED = ('InGame.lua',)
 HEADER = ("# Vox Populi's own Lua fixes for the installer (ticket 0638, D225): generated by tools/installer/vp_lua_fixes.py "
@@ -293,7 +334,7 @@ def git(repo, *args, binary=False, ok=False):
 
 
 def installed(blob: bytes, what: str) -> bytes:
-    """The installed (CRLF) form of a .lua blob."""
+    """The installed (CRLF) form of a .lua (or UPSTREAM_UI_XML .xml) blob."""
     if b'\r' in blob:
         raise Refused(f'{what} holds a CR: its installed form is not known')
     return blob.replace(b'\n', b'\r\n')
@@ -368,7 +409,15 @@ def apply_chain(repo, release, path, chain, rel_b=None):
     table marks apply:) whose parent's file is not the file so far is made by `git merge-file`, only when its parent's
     file is a state upstream itself had on the way (the release's file or upstream's file at an earlier commit of this
     chain), so that exactly that commit's own change is merged, and only without a conflict. Shared by the generator
-    and build_installer.py, so the build makes the same bytes; the table's SHA-256 checks them."""
+    and build_installer.py, so the build makes the same bytes; the table's SHA-256 checks them.
+
+    Ticket 5575 (the one-line case): the FIRST commit of a file's chain, with may_apply, may also have been made on a file
+    of the release's own line other than the release's: its parent commit is an ancestor of the release (the release's
+    file is the parent's plus upstream's later commits: #13759's MapmakerUtilities.lua on 5.5.1, which adds #13748's
+    squash merge), or the release is an ancestor of the commit (the parent's file is the release's plus later commits).
+    The 3-way merge (base the parent's file, ours the release's) then adds that commit's own change to the release's file
+    and nothing else; a conflict refuses as above. Later commits of the chain follow the 5131 rule (their parent is
+    upstream's file at the commit before)."""
     if rel_b is None:
         rel_b = git(repo, 'show', f'{release}:{path}', binary=True, ok=True)
     if rel_b is None:
@@ -381,7 +430,10 @@ def apply_chain(repo, release, path, chain, rel_b=None):
             prev = theirs
             applied.append(False)
         elif may_apply:
-            if parent is None or parent not in states:
+            # ticket 5575: the one-line case, for the first commit of the chain only
+            one_line = (parent is not None and len(states) == 1
+                        and (is_ancestor(repo, commit + '^', release) or is_ancestor(repo, release, commit)))
+            if parent is None or (parent not in states and not one_line):
                 raise Refused(f"{path}: {commit[:9]} was made on a file that is neither {release}'s nor upstream's file "
                               f"at an earlier commit of its chain; it cannot be applied on top of the fixes before it")
             merged = merge3(prev, parent, theirs)
@@ -466,6 +518,8 @@ def table(repo, release) -> str:
             raise SystemExit(f'vp_lua_fixes: {why}')
         if pr in RELEASES_OF and release not in RELEASES_OF[pr]:   # ticket 5381: the other pull request's release
             continue
+        if commit in COMMIT_RELEASES and release not in COMMIT_RELEASES[commit]:   # ticket 5575
+            continue
         if is_ancestor(repo, commit, release):
             continue
         if pr in MERGED_AS and is_ancestor(repo, MERGED_AS[pr], release):   # ticket 5384: squash-merged upstream
@@ -494,8 +548,9 @@ def table(repo, release) -> str:
             continue
         if mod is None:
             raise Refused(f'{path}: a fix outside the four VP mod folders and not in LEFT_OUT')
-        if not path.endswith('.lua'):
-            raise Refused(f'{path}: only .lua files are handled (their installed form is CRLF)')
+        if not (path.endswith('.lua') or path in UPSTREAM_UI_XML):
+            raise Refused(f'{path}: only .lua files and the UI layout files of UPSTREAM_UI_XML are handled (their '
+                          'installed form is CRLF; no database XML, MC #36156)')
         base = rel.rsplit('/', 1)[-1]
         if base in MODPACK_UI_APPENDED:
             raise Refused(f'{path}: the Modpack Maker appends lines to its UI copy; not handled')

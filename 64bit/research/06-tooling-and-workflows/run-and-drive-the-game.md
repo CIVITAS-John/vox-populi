@@ -1636,6 +1636,61 @@ MC-B #11348). Acceptance record:
   `native/wrapper.py`'s renames, the testbed jobs' own `write_json` result files. Test:
   `tools/harness/tests/test_replace_retry.py` (two refusals then success; always refused: 10 tries, tmp removed).
 
+### 11.13 The launcher honours desk 0136's holds and another party's stop (ticket 5500, 2026-12-11) [C, offline]
+
+- The incident `[L]` (2026-12-11 16:18-16:44 EST, impl-5491's report #40928, MC-B #40934): impl-5491's timing driver
+  (SLOT START #40887, c5h-551-a) went on launching games after the MC's owner-plays hold #40888 (16:21) and stop #40893:
+  pids 29920 (16:20:53), 41980 (16:28:57), 39244 (16:36:32, ended by the owner in Task Manager about 16:39:39, server
+  `PeerDied`, exit 3) and 29340 (16:41:33). Three causes: (1) #40888 was free text (`MC, HOLD (owner plays, ...`), which
+  `desk_slots.py` did not read: it said CLEAR during the hold; (2) the driver read the desk only before the SLOT, never
+  between launches; (3) the MC's `cli.py stop` at 16:23:48 waited for the human turn (no human-turn check) while the
+  driver's restarts went on. No data was lost (provision verify ok, only the turn-0 autosave changed).
+- desk_slots (5500) `[C]` (tests `tools/harness/tests/test_launch_desk_hold.py`, the real posts #39025, #40887, #40888,
+  #40893, #40903, #40941 copied in):
+  - The owner-plays hold: an MC entry that OPENS (same lead as a desk order: `[tags]`, `MC,` / `MC:` / `MC-B`, a time)
+    with `HOLD (owner plays` (also `owner-plays`, `the owner plays`, `owner playing`) is an open order of accounts A and
+    B (MC-B's: B only) that blocks RULE A, SLOT and LTO starts (the MC's "light builds only": a plain GAP is not blocked
+    by it) and every game launch. Printed `OWNER-PLAYS HOLD A+B (no RULE A, SLOT, LTO) by MC #40888 ...`.
+  - `DESK STOP <address>[ <address> ...]: <text>` by MC or MC-B blocks every start (any kind) and every game launch of
+    the named addresses (matched against `--who`, any case, any account).
+  - Both end with `DESK LIFT #<id>` or `LIFT of HOLD #<id>` (the MC's #40941 form) opening an MC entry (MC-B lifts only
+    its own); they never go stale. `... the lift of HOLD #40888` later in a post (#40893) is a quote, not a lift.
+  - `desk_slots.py --launch --who <claimant> --account A|B` answers the launcher's question: blocked (exit 3) by the
+    MC/MC-B holds without RESUME (not stale), the owner-plays hold, a DESK STOP naming `--who`, and the desk orders for
+    the account that block SLOT or RULE A starts (or every start); never by open slots of other workers.
+- The launcher (5500) `[C]`: `launch.launch()` asks, after the quiet-machine and pool gates and before any process:
+  - another party's stop mark (any instance, any machine): `<pool dir>/stop_requests/<name>.json`. `cli.py stop` writes
+    it first (before any wait or refusal) when the instance has a pool claim and the requester is not the claimant;
+    requester = `--requested-by WHO`, else `C5_POOL_OWNER` (drivers set it), else "unknown" (also not the claimant).
+    The launch is refused while the mark of the CURRENT claim (same owner and `claimed` time) stands: `MC asked to stop
+    this instance at <time> (stop mark ...): read the desk, then the claimant clears it with cli.py -i <name> clear-stop
+    --by <owner>`. `clear-stop --by` is allowed to the claimant, MC and MC-B (others exit 2); the mark is kept in
+    `stop_requests/cleared/`. A mark of an earlier claim (released, re-claimed) is retired there with a log line; an
+    unreadable mark refuses.
+  - desk 0136, for a game EXE on the workstation only (`winapi.child_guard_wanted()`, D63: off it the launch goes on;
+    #40888 itself said "oldpc and the laptop go on"): `desk_slots.launch_verdict` of main's checkout copy (found from the
+    worktree's `.git` file; this tree's copy until main has `launch_verdict`; `C5_DESK_SLOTS` names another), who =
+    `C5_POOL_OWNER` else the claim's owner, account = `C5_DESK_ACCOUNT` else the queue account of the claim's ticket
+    (`ticketq.py --json show <ticket>`), else none (every open desk order blocks). Refusal: `LaunchRefused`, the CLI's
+    exit 2 with one line `refused: instance <name>: desk 0136 refuses a game launch on the workstation: OWNER-PLAYS HOLD
+    ... #40888 ...; wait for its lift (desk_slots.py --launch --who <who> --account B) and read the desk; the MC alone
+    passes with --desk-override "MC: WHY"`. A desk that cannot be read or a reader that does not import refuses too
+    (fail closed). The MC's override: `cli.py launch --desk-override "MC: WHY"` or `C5_DESK_OVERRIDE`, exactly `MC:` and
+    a reason (MC-B, workers and a bare reason are refused); logged `desk_override` in `run\harness.log`; a clear check
+    logs `desk_clear` (who, account, reader).
+  - Offline tests read an empty desk dump (`C5_DESK_JSON`, conftest's hermetic fixture); never set it for work.
+- Failing first `[C]` 2026-12-11: `bash tools/harness/evidence/5500/failing_first.sh` runs the new test file against
+  the base 7bc94e4af's harness and queue: 19 failed, 1 passed (the off-workstation case, which asks for no change); the
+  acceptance case `test_a_hold_posted_after_the_first_launch_refuses_the_second` fails there with `DID NOT RAISE
+  LaunchRefused` (the second launch went ahead under #40888, as on 2026-12-11). On the branch: 20 passed.
+- Replay `[L]` 2026-12-11 22:2x EST of the whole desk dump (#1-#41093, 14,927 entries): only #40888 and #40941 match
+  the new forms (no other entry changes meaning); `--launch --who impl-5491 --account B --upto` 40887 CLEAR, 40888 /
+  40893 / 40940 BLOCKED by `OWNER-PLAYS HOLD A+B ... #40888`, 40941 CLEAR. Evidence
+  `tools/harness/evidence/5500/acceptance.txt`.
+- Not covered: a free-text hold in other words (`URGENT: HOLD all multiplayer pair games`, #39025) is still not read:
+  the MC posts a hold in one of the forms above. A driver that loops on its own without `cli.py launch` / `launch.launch`
+  (none known) is not gated. Not verified live (no game run; the check runs before any process).
+
 ## 12. First live test instance (1108, 2026-11-10)
 
 First launch of the real game through the harness: instance `c5h-a` (re-provisioned 03:22-03:25 with 1107's
@@ -3037,6 +3092,7 @@ those processes in `dialog_state`'s form, `text` = the EDIT control's text, plus
 snapshot (`CreateToolhelp32Snapshot` + `Process32NextW`, pid, parent pid, image) 29-36 ms; `psutil.Process(pid).create_time()`
 0.06-0.09 ms. So `process_snapshot()` takes one Toolhelp32 snapshot and reads creation times only for candidates. Never
 use `process_iter` in a watcher poll on this machine.
+Why it is slow, and how to read image paths without it: 17.9 (ticket 5412, 2026-12-10).
 
 **dismiss [C, tests].** `dismiss_dialog` adds `patch_popups(inst)` to the dialogs it finds (by hwnd, without
 duplicates).
@@ -3376,6 +3432,41 @@ pid 8528 ended only after its creation time (1795049044.7105432) and image match
 `out/` and `work/` (autosaves aside, stats.db collected, `set-proxy --original`, the RC extras by hash, the front-end
 and std-backup restores, the save copy by hash, `provision.py verify` rc 0), `leftovers` empty. A pattern for a series
 that ended with exit 6 when the game itself is already stopped.
+
+### 17.9 Why a process walk with psutil takes seconds, and `pool.py list` without it (ticket 5412, 2026-12-10)
+
+**Cause [C, psutil 5.9.0's source and a timed split, implementer of 5412, 2026-12-10 13:40 EST, workstation].** Reading the
+image path is cheap: psutil's platform object (`psutil._psplatform.Process(pid).exe()`) needs no handle and read 587
+processes in 8 ms. The public `psutil.Process(pid)`, which `process_iter` makes for each process, first reads the creation
+time; where the process refuses a handle (149 processes of about 524) psutil falls back to `cext.proc_info`, a
+snapshot of the whole system for that one process: median 24.9 ms, maximum 143 ms, 5.3 s together, against 6 ms for the 352
+processes that can be opened. A second walk in the same Python process is faster (1.4-1.6 s against 5.5 s), because psutil keeps
+its objects. `pool.py list` did the walk once per instance (`claim_state` -> `alive`), 19 times.
+
+**Change.** `pool._process_images` reads each path through the platform object; a process for which that gives nothing (or a
+psutil without the object) goes through the public route, so none is left out. `pool.table` (`list`) lists the processes
+once for all instances. `claim` and `reap` act on the answer and still list afresh for each instance; their listings
+are the fast ones now, and so are those of `audit`, `release` and the queue's live-claim check.
+
+**Measured [L, 2026-12-10 13:44-13:50 EST]** with `tools/harness/evidence/5412/series.py` (numbers: `series.json` there):
+`pool.py list --json` on the real pool (19 instances, none claimed, none running), 6 interleaved rounds, one process at a
+time, about 530 processes, the workstation under its usual load (total CPU 25-59 %, another ticket's whole-program link
+registered, no quiet lock). An indication for this machine, not a grade A number; the arms do not overlap.
+
+| Arm | Mean s | sd | Median | Min-max | 95 % interval |
+|---|---|---|---|---|---|
+| before (main@e665194c7) | 57.9 | 18.9 | 51.4 | 39.1-85.3 | 38.0-77.7 |
+| one listing, old lister | 3.10 | 1.14 | 2.74 | 1.88-5.10 | 1.90-4.30 |
+| one listing, new lister (5412) | 0.60 | 0.13 | 0.59 | 0.48-0.78 | 0.47-0.73 |
+
+Paired difference, new minus before: -57.3 s (95 % interval +-19.8 s). The single listing removes 18 of 19 walks; the new
+lister removes the last walk's 2.5 s, without which a loaded run still went over 5 s.
+
+**Same output [L].** stdout and stderr were byte-identical between the arms in 6 of 6 rounds, and in both forms of `list` on a
+throw-away pool with a real process in an instance folder, a live claim and a stale one (`evidence/5412/same_output.py`).
+`tests/test_pool_list_speed.py` pins the text and the JSON; the old code passes the same pins.
+
+**Not changed.** `tools/instances/provision.py` `_process_images` has the same slow walk (once per call).
 
 ## Game recorders and the hidden test instances (2026-11-25)
 

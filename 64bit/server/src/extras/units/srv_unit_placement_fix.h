@@ -27,7 +27,10 @@
 // Inputs: the scene's unit table and height field (UnitExtrasFrame). No unit table: E6, off with one line. No height field
 // this frame: nothing to do (the scene draws no unit either).
 // Cost: the pick depends only on the plot and the heights around it, so it is cached per plot and recomputed only when a
-// sparse checksum of the samples around that plot changes (a live terrain change).
+// sparse checksum of the samples around that plot changes (a live terrain change). Ticket 5531: each unit keeps its own
+// plot centre and pick (recomputed when its plot, the field's object, size or sample buffer, or the plot grid changes);
+// the checksum is compared only after an in-place height write (srv_height_generation.h, bumped by
+// liveterrain::ApplyWindow), never in a frame without one; the rest state is a hash table with 4982's rules.
 // Display only: reads the scene's tables, never calls the DLL.
 #pragma once
 #include <stdint.h>
@@ -107,7 +110,16 @@ struct PlacementCounts
 	uint64_t frames = 0, land = 0, moved = 0, settling = 0, flat = 0, embarked = 0, dead = 0, notDrawn = 0, held = 0,
 	         rooted = 0, noPlot = 0, walking = 0, picks = 0, feet = 0;   // feet: unit-frames given a foot radius (part B)
 	size_t cachedPlots = 0;
+	// Ticket 5531 (attribution): ground signatures computed (per plot per frame), and the clock inside the extra on every
+	// kPlacementTimedEvery-th frame (timedFrames of them): beginFrame, unit() as a whole, and within unit() the signatures
+	// and the picks (nanoseconds, summed over the timed frames). The extra writes one `place 1s:` note a second of frame
+	// clock with these as per-second deltas (takeNote: the module logs it as `units extra FixUnitPlacement: place 1s: ...`).
+	uint64_t sigs = 0, timedFrames = 0, nsBegin = 0, nsUnit = 0, nsSig = 0, nsPick = 0;
+	// Ticket 5531 (the cache): plot centres computed (a unit's plot or the field's geometry changed), and candidate
+	// unit-frames answered from the unit's own cached pick
+	uint64_t centres = 0, unitHits = 0;
 };
+const uint64_t kPlacementTimedEvery = 8;   // ticket 5531: the extra's clock runs on one frame in this many
 bool PlacementCountsOf(const UnitExtra& x, PlacementCounts& out);
 
 }  // namespace srvextras

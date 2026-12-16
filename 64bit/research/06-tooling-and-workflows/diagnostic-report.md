@@ -15,6 +15,12 @@ report folder only on a failure of the 64-bit path, and players collected the fi
 
 ## 2. How a player makes it [C, tested 2026-11-28]
 
+*Corrected 2026-12-10 (ticket 5456): the double-click, the installer's finished page and the Start menu now make the
+bug report zip (`bug-report-bundle.md` section 4), which carries this report's text as its report.txt; `vp64helper
+report` (below) is unchanged and stays for scripts and the tests. The head-and-tail cut of both is now
+`helper_bundle.cpp` `ReadCut` (same marker text for this report). The paragraph on the double-click below describes
+the state before 5456.*
+
 - **Double-click** `vp64helper.exe` in the patch's folder (`MODS\(1) Community Patch`, beside the proxy DLL; in the
   modpack form the DLC folder that holds the proxy), after closing the game. Started with no argument and without a
   console (no output handle, `AttachConsole(ATTACH_PARENT_PROCESS)` fails), the helper asks in a message box "Make a

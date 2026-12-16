@@ -28,7 +28,8 @@ DEFAULT_CACHE = (Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' 
 CURL = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'curl.exe'
 # The build-script option that names each archive explicitly (only used in error messages).
 OPTION = {'lua': '--lua-tarball (build_stubs.py, build_all.py)', 'sqlite': '--sqlite-zip (build_db.py, build_all.py)',
-          'zlib': '--zlib-tarball (server/build_server.py)'}
+          'zlib': '--zlib-tarball (server/build_server.py)',
+          'zlib-helper': 'no option (proxy/build_proxy.py step 5b, ticket 5456): put it in the cache'}
 
 
 class ThirdPartyError(Exception):

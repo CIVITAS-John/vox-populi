@@ -26,6 +26,7 @@
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_leaderscene.h"
 #include "proxy_pacing.h"
+#include "proxy_music_state.h"  // ticket 5525
 #include "proxy_u8.h"  // ticket 0920
 #include <stdio.h>
 #include <string.h>
@@ -295,6 +296,7 @@ void BeforeUpdate()
 	ProxyLuaExec::Poll();
 	ProxyUiBridgeRt::OnUpdate();  // issue 0178: the Lua bridge's heartbeat (no Lua here; proxy_ui_bridge_rt.h)
 	ProxyLeaderScene::OnUpdate();  // ticket 0381: 3D leader scenes for majors above slot 21 (proxy_leaderscene.h)
+	ProxyMusicState::OnUpdate();  // ticket 5525 (fork #83): the EXE's music state, read only, in vpproxy.log
 	TestSlotPoll();  // issue 2805: one flag test unless test_slot_poll= is set and honoured
 }
 

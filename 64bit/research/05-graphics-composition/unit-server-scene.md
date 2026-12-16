@@ -3000,12 +3000,16 @@ frame mark: `a[0]` the bridge's drain number, kept as `exe_frame=`).
   two-plot walk) [L, 4754]. *(Corrected 2026-11-30 by ticket 0974, 17.8: before the first position the bound counts game
   turns, `kHoldTeleportTurns` = 2 after the walk's newest kind 12, never frames; 120 frames is left only for a walk with
   no game turn known. Was: 120 drawn frames, which ended 11 of 1,144 AI walks early under the stock drain and 16 % under
-  AiSkipVisualDrain [L].)*
+  AiSkipVisualDrain [L].)* *(Corrected 2026-12-11 by ticket 5150, 17.9: both bounds count time, `kWalkQuietMs` = 500 and
+  `kWalkStartQuietMs` = 2000, each frame's step capped at 100 ms, and 100 ms for a walk its attacker's combat waits
+  behind. Was: 30 / 120 drawn frame ids, which at ~286 drawn frames/s cut EXE pauses inside a walk.)*
 - **Refused records** (LOUD, counted, not applied): a player outside 0..63, an arrival field other than 0 / 1, a
   non-finite x, y or z (`bad=`); a kind-6 / 7 seq not above the last one (`ooo=`). A record of a unit the table does not
   hold is counted (`unk=`), not LOUD.
 - **Frame stamps.** `UnitsHost::beginFrame` calls `UnitsCore::noteFrame(frameId)` for every frame, also one it does not
-  build (not ready), so the server's stamps equal unitfeed's, which builds every frame of `frames.bin`.
+  build (not ready), so the server's stamps equal unitfeed's, which builds every frame of `frames.bin`. *(Since ticket
+  5150, 2026-12-11: `noteFrame(frameId, tMs)`, with the host's frame clock `m_bodyT`; unitfeed's build passes frames.bin's
+  nowMs, 17.9.)*
 - **Lines.** The `units 1s` line gains `pos=<own|exe> positions= arrivals= walks= open= arrived= quiet_ends= place_ends=
   before_move= pos_bad= pos_unknown= exe_frame=`; the totals line gains `| pos <src> p= a= in= out= w= mv= arr= idle= quiet=
   place= rm= load= f7= unk= bad= ooo= own= hold= first_max= first_over2= marks= arrives= deferred=`. unitfeed prints one
@@ -3546,7 +3550,8 @@ Code: `srv_units_core.{h,cpp}` (`PosState::moveTurn`, `PosCounters::quietByTurn`
   the server also draws it. The bound only covers the server misreading the EXE.
 - **Kept on frames**: `kWalkQuietFrames` (30 drawn frames with no position AFTER the first one: the EXE posts one every
   frame while it plays a walk, 17.2) is unchanged. `kWalkStartQuietFrames` (120) is now used only for a walk with no game
-  turn known (no turn since the start or a load: `moveTurn` -1).
+  turn known (no turn since the start or a load: `moveTurn` -1). *(Changed 2026-12-11 by ticket 5150, 17.9: both now
+  count time, 500 / 2000 ms; the frame constants stay for its off switch.)*
 - `quietByTurn` is not printed in the `units 1s` line (`srv_units_scene.cpp` was outside the ticket's touches). The
   per-end line is the evidence.
 
@@ -3599,6 +3604,197 @@ Code: `srv_units_core.{h,cpp}` (`PosState::moveTurn`, `PosCounters::quietByTurn`
   within a frame, 17.4); multiplayer.
 - Whether the 11 late walks of R0 wait behind other walks of queue B or behind something else (their first positions
   were not timed per unit).
+
+### 17.9 Ticket 5150: F9 counts time, not drawn frames; a walk its fight waits behind; F9 keeps the advance's root (W329, 2026-12-11) [C: the code and its tests; L: 5139's recorded run; I where marked]
+
+Written 2026-12-11 from 16:31 EST by w329-0042 (epic 0042, account B), branch `task-5150-walk-quiet-by-time` from main
+48deb2242. PLAN #40908, accepted by lead-0042 #40916 (the second item #40923). Evidence of the live case:
+`server/evidence/0042/5139/` (`render_F5P-r1_lines.txt`, `an_p_F5P-r1.txt`); unit-combat-server.md 18.77 (2c) and 18.78
+5 (a) hold the earlier reading. Not run live.
+
+#### 17.9.1 The cause, corrected [C, L, I]
+
+The ticket (from 5139 (2c), `[I]` there) read: "F9's 31 drawn frames (~0.1 s at ~286 drawn frames/s) ended a walk out of
+the fog before the EXE's first walk position (0.16 s)". **Corrected 2026-12-11:** that walk had positions when F9 ended
+it.
+- `[C]` The line reads "ended by the rule: no position for 31 drawn frames". In 5139's build (main 0d11e6cdb,
+  `UnitsCore::noteFrame`) as on main the words "no position" are printed only when the walk already had a position
+  (`walkHasPos`: the 30-frame bound); before the first position the line says "no first position", and since 0974 (17.8)
+  a walk whose game turn is known is never ended by frames before its first position.
+- `[L]` Stock's timeline of that attacker (63/1058): SerialEventUnitMoveToHexes at 6.894 s; the first
+  LocalMachineUnitPositionChanged at 7.058 s (0.164 s later); a position every 2-8 ms (one gap of 44 ms) to the walk's
+  end on 13,11 at 7.70 s; the standing position every frame to 7.848 s; RunCombatSim at 7.851 s; then no position and
+  **no arrival** (UnitMoveQueueChanged false) until 19.97 s, after the fight.
+- `[I]` So the server's fight waited behind the open walk (5066 (a)), nothing but F9 could end a walk that gets no arrival
+  before its fight, F9 fired 31 drawn frames (about 0.108 s) after the last position, and the 5079 line 6 ms later shows
+  that fight starting. In that run F9 was the fight's start, not an early cut.
+- `[C, I]` Where the frame count does cut walks the EXE still plays: any EXE pause inside one walk longer than 30 drawn
+  frames, which at ~286 drawn frames/s is about 0.105 s: the gap before a later leg's first position (5225, 23; the
+  first-position delay is 0.164 s `[L]`) and the embark pause on its plot (0.1-0.4 s `[L]`, 17.7.6, where 5171 flagged
+  it `[I]`). Supporting `[L]`: 5225's scan of 9 recorded runs (23.1), idle = (mv - w) + quiet + place: every walk F9
+  ended still got its arrival later.
+
+#### 17.9.2 The rule as built [C]
+
+Code: `srv_units_core.{h,cpp}` (the header paragraph at `kWalkQuietMs`; `PosState::quietMs`, `fightBehind`;
+`PosCounters::quietByFight`, `quietKeptForAdvance`; `noteFrame`, `quietEnd`, `onBatch`'s combat), one call in
+`srv_units_scene.cpp`. Mode exe only.
+- **The clock.** `noteFrame(frameId, tMs)`: `UnitsHost::beginHead` passes `m_bodyT` (cam.nowMs, the clock it already
+  read); `build` passes its own tMs (unitfeed: frames.bin's recorded nowMs, so replays stay deterministic). F9's quiet time
+  is the sum, over the frames noted since the newest position (or the kind 12), of each frame's step capped at
+  `kWalkQuietDtCapMs` = 100 ms; it restarts when the clock or the frame ids go back. A stall (a load, a hitch, a minimised
+  window: no EXE frames, so no positions) counts as one capped step.
+- **The bounds.** `kWalkQuietMs` = 500 after a position (30 frames at 60 frames/s; above the longest measured EXE pause
+  inside a walk, 0.40 s, and the first-position delay, 0.164 s). `kWalkStartQuietMs` = 2000 before the first one where
+  0974's turn bound does not apply (no game turn known, a leg's gap). 0974's turn bound is unchanged.
+- **A walk its fight waits behind.** A combat record taken while its attacker walks marks that walk (`fightBehind`; under
+  the switch, independent of `setWalkLegs`). With a position and no leg left before the fight (`legs <= 1`) it ends
+  `kWalkFightQuietMs` = 100 ms after its last position (counted `quietByFight`): the EXE starts RunCombatSim right after
+  the walk's last position and posts no arrival before it [L, 17.9.1], so this end is the server's fight start. At 3.5 ms
+  a frame (285.7 frames/s) it ends after 29 frames (main: 31); at 16 ms after 7 (main: 31 frames, 0.50 s), so a waiting
+  fight never starts later than on main.
+- **F9 keeps the advance's root** (the second item). F9's end (`quietEnd`) of a walk with a position whose advance waits
+  behind its fight (5151's `moveAfterFight`, under `setArrivalKeepsAdvance`) keeps its newest root, as 5151's arrival
+  does (ticket 5151: srv_units_core.h's paragraph), counted `quietKeptForAdvance` (apart from `arrivalsKeptForAdvance`), one
+  line: `units: positions: F9's end of the walk of unit (p, id) (kind 12 seq S) whose advance waits behind its fight: the
+  root kept at (x, y), not snapped to the record's plot (ticket 5150; K so far)`. Main cleared the root: the unit snapped
+  to its record's plot, already the advance's end, in the frame before its fight. Live this end, not 5151's arrival, is
+  the path before the fight `[I]` (no arrival before RunCombatSim `[L]`).
+- **The line.** `units: positions: F9: the walk of unit (p, id) (kind 12 seq S) ended by the rule: no position for 512.0 ms
+  (32 drawn frames[, its combat waits behind it]) at frame N: arrive, the unit at its plot (K so far)`.
+- **Why time.** These pauses are 0.1-0.4 s inside one action: a game-turn bound would leave a walk the EXE abandons
+  running in place for a turn; EXE frames (kind 7) ran ~211 a second in that phase, the same fault as drawn frames.
+- **Switch.** `UnitsCore::setWalkQuietByTime` (default on; off: main's frame bounds and main's F9 end, byte for byte); a
+  fault fix (D255): no player, host or options-file key. `setArrivalKeepsAdvance(false)` also gives main's `quietEnd`.
+
+#### 17.9.3 Tests [C]
+
+`server/tests/units/test_scene_units_walkquiet.inc`. Failing-first on main's code (main's interfaces only):
+`walkquiet_leg_gap_fast` (the 0.164 s gap after leg 1's arrival at 286 frames/s: main ends the walk after 31 frames),
+`walkquiet_pause_fast` (a 0.40 s pause inside one walk), `walkquiet_advance_root` (the snap). Guard
+`walkquiet_first_pos_fast`: the ticket's own shape (a first position at 0.164 s, turn known) passes on main too (0974).
+With the rule: `walkquiet_ends_in_time` (3.5, 16 and 32 ms frames: 143, 32 and 16 frames), `walkquiet_fight` (3.5 and 16
+ms), `walkquiet_stall`, `walkquiet_keeps_advance` (with the setArrivalKeepsAdvance(false) arm), `walkquiet_off`. Moved to
+the time clock: `positions_quiet_rule`, `positions_walk_start_turn_bound`, `positions_f7`, `legs_gap_bound`
+(test_scene_units_moveend.inc), `test_units_queue`'s TestOtherReleases. Results: in the READY of 5150 (the builds wait
+for the MC's lift of HOLD #40888 at this writing).
+
+#### 17.9.4 Not covered [I]
+
+- AnimFeed's own F9 for a coreless walk (5219, `srv_units_anim.cpp`: `frameId - posFrame > kWalkQuietFrames`) still counts
+  drawn frames (outside 5150's touches; a follow-up draft is in 5150's READY). *(Done 2026-12-12 by ticket 5506, 17.9.5:
+  it counts time now.)*
+- An embark pause inside a walk its fight waits behind is cut at 100 ms (main cuts it at 30 frames, ~0.105 s at 286
+  frames/s); a waiting fight's start would be exact at the walk's root stop (5237) or at the EXE's combat instead of F9.
+- Not run live: the drawn picture, the live F9 counts and the fight's start after the change.
+
+#### 17.9.5 Ticket 5506: the coreless walk's F9 end counts time too (impl-5506, 2026-12-12) [C: the code and its tests; I where marked]
+
+Written 2026-12-12 from 04:26 EST by impl-5506 (account B), branch `task-5506-coreless-walk-by-time` from main a9e35b21a.
+Offline only; not run live.
+- **The fault [C].** 5219's coreless walk (a walk the feed opened for a unit the core was not walking: a kind 12 held
+  behind a fight and given back after the core's walk had ended; unit-combat-server.md 18.96) ends on the EXE's records
+  since the core's walk ended (`UnitsCore::exeSinceWalkEnd`): an arrival, or F9 on the unit's positions with no arrival.
+  `AnimFeed::endCorelessWalks` counted that F9 as `frameId - posFrame > kWalkQuietFrames`: 31 drawn frames after the
+  newest position, so 0.108 s at 3.5 ms a frame (the AI phase's ~286 drawn frames a second, 17.9.1) and 0.99 s at 32 ms.
+  The EXE's own pauses inside one walk are 0.164 s and 0.1-0.4 s [L, 17.9.1], so at the fast rate F9 ended the walk in
+  such a pause: the arrive came early and the combat waiting behind the walk (5066 (a)) started while the EXE still
+  walked. Not seen live [I]: 5219's live cases ended by the arrival.
+- **The rule as built [C].** `srv_units_anim.{h,cpp}` only (`AnimFeed::setCorelessQuietByTime`, `noteQuietClock`,
+  `corelessQuietMs`, `endCorelessWalks`). The walk ends once more than `kWalkQuietMs` (500 ms, 5150's bound after a
+  position) has passed on the feed's quiet clock since the frame the newest position was first drawn in (posFrame). The
+  quiet clock is the sum of the close clock's steps (`close`'s tMs: `UnitsHost::beginBody`'s `m_bodyT`, the same clock the
+  core's `noteFrame` takes; in unitfeed the bundle's recorded nowMs), each capped at `kWalkQuietDtCapMs` (100 ms: a stall
+  counts as one capped step), stored per close frame id (a redraw keeps the id's first close) for the last 2 x
+  `kWalkQuietMs`; posFrame reads the first close at or after its frame. It restarts when the clock or the frame ids go
+  back (a posFrame older than the restart, or above every id after the ids went back, counts from the restart); once an
+  entry has been dropped the front is more than 2 x 500 ms old, so an older posFrame reads above the bound. Mode exe only;
+  the clock runs at every close (also with no walk open).
+- **Why not the core's own quiet time.** 5150's `PosState::quietMs` already counts this for every unit, but it is private
+  to `srv_units_core` and the core was outside this ticket's touches (5150's READY draft proposed an `exeSinceWalkEnd`
+  out value). The two clocks differ only where `UnitsHost` notes a frame it does not build (no grid, not ready): the core
+  counts that frame's step, the feed (no close) counts the gap as one capped step at the next close [I: the frames the
+  host skips are the start-up ones, before any walk].
+- **The 5150 fight bound is not taken over.** `kWalkFightQuietMs` (100 ms for a walk whose attacker's combat waits behind
+  it) needs the core's `fightBehind`; a coreless walk with a combat behind it ends at 500 ms. At 3.5 ms a frame that is
+  0.39 s later than main's 31 frames (main's cut was the fault above); at 32 ms 0.48 s earlier [C, the cases below].
+  *(Corrected 2026-12-12 by ticket 5515, 17.9.6: such a walk now ends at 100 ms through `UnitsCore::fightBehindSince`;
+  5506's corelessquiet_* rows run with that switch off and still time the 500 ms rule.)*
+- **Switch.** `AnimFeed::setCorelessQuietByTime` (default on; off: main's frame rule byte for byte, and `noteQuietClock`
+  does not run); a fault fix (D255): no player, host or options-file key. Independent of `UnitsCore::setWalkQuietByTime`.
+- **Tests [C].** `server/tests/units/test_scene_units_corelessquiet.inc` on 5219's walkopen_second_walk_quiet shape
+  (`MergeRig` gained a frame step `dt`, default 33.3 ms as before). Failing-first on main's code (built with
+  `CORELESSQUIET_FF` over main's `srv_units_anim.{h,cpp}`): `corelessquiet_fast` (3.5 ms: the end after 143 closes,
+  500.5 ms), `corelessquiet_slow` (32 ms: 16 closes, 512 ms), `corelessquiet_pause_fast` (a 0.40 s pause, 115 closes, then
+  the arrival ends it); guard `corelessquiet_stall` (a 2 s close counts 100 ms: the end at close 14). With the switch:
+  `corelessquiet_clock_back` (the clock back 10 s, and the frame ids back 1000, at close 100: the end 143 closes later),
+  `corelessquiet_off` (31 closes at 3.5 and 32 ms, the pause cut, `kOn` by hand = the default).
+- **Results [L, workstation, 2026-12-12, one plain GAP #41416-#41467 on 0136, below normal via quietlock; trees on
+  C:/c5-64bit-work/5506, scripts outside git].** Failing-first (04:41, main a9e35b21a's `srv_units_anim.{h,cpp}` with the
+  branch's `server/tests/units`): `corelessquiet_fast` FAIL (31 closes, 108.5 ms), `_slow` FAIL (31 closes, 992 ms),
+  `_pause_fast` FAIL (F9 cut the pause), `_stall` PASS. On the branch: fast 143 closes (500.5 ms), slow 16 (512 ms),
+  the paused walk ended by its arrival, stall close 14, clock and ids back 243, off 31 and 31. test_scene_units 230/230
+  plain and 230/230 under MSVC `/fsanitize=address` (2222 s, peak 1843 MB); fights, queue (plain and ASan), records, seed
+  runners OK; missing art 3/3; units runner 7 passed; the six units extras 18/14/7/11/10/9 of as many; unitfeed's test 25
+  passed; trigger_scene product switches PASS; particles key PASS; effect routes and trigger emitter OK. unitfeed A/B/OFF
+  on the 9 fixtures (good, aiturn, aiturnforest, aiturnplains, special, nukelong, nuker1, cityshot, cityshotnoplot): A-OFF
+  0 files differ, A-B 0 files differ: no fixture has a coreless walk ended by F9, so the fixtures show only that nothing
+  else moved. Not run: rule A (no ask in the ticket; the change can move a recorded bundle only where a coreless walk ends
+  by F9), server.exe, any live game.
+
+#### 17.9.6 Ticket 5515: a coreless walk with a fight behind it ends at 5150's fight bound (impl-5515, 2026-12-12) [C: the code and its tests; I where marked]
+
+Written 2026-12-12 from 06:27 EST by impl-5515 (account B), branch `task-5515-coreless-walk-fight-behind` from main
+81043cba0. Offline only; not run live.
+- **The gap [C].** 17.9.5 left a coreless walk (5219) with a combat behind it at 5506's 500 ms: the core's 100 ms bound
+  (`kWalkFightQuietMs`, 5150) reads `PosState::fightBehind`, which the core sets only while it walks the unit and clears
+  at the walk's end. In the coreless shape (A walks W1, attacks c1, walks W2, attacks c2 in one drain) the core folds W2's
+  kind 12 into its one walk (5225's legFought: not a leg), sets fightBehind for c1 and c2, and clears it at W1's arrival;
+  W2 opens in the feed only at c1's end, when the core holds nothing for A. So c2, which waits behind W2 (5066 (a)) and
+  which the EXE starts right after W2's last position [L, 5139's stock timeline, 17.9], started 500 ms after it.
+- **The rule as built [C].** The core keeps 5150's fightBehind as a seq that outlives the walk: `PosState::fightBehindSeq`
+  is the seq of the newest combat record naming the unit as its attacker, noted in mode exe whether the unit walks or not
+  and whatever `setWalkQuietByTime` says (`srv_units_core.cpp`, beside 5150's fightBehind block). `UnitsCore::
+  fightBehindSince(owner, id, sinceSeq)` is true when that seq is above sinceSeq. AnimFeed's `Walk::moveSeq` is the seq of
+  the newest kind 12 given to (or kept in, 5176 / 5237) the walk; `endCorelessWalks` under `setCorelessQuietByTime` uses
+  `kWalkFightQuietMs` instead of `kWalkQuietMs` when `fightBehindSince(owner, id, w.moveSeq)`: a combat after the walk's
+  newest kind 12 waits behind it, and no kind 12 of the walk is left before the fight (the core's `legs <= 1`). A combat
+  before the walk's kind 12 (c1), or one where the unit defends, does not count. Counted `AnimCounters::
+  corelessQuietByFight` (of corelessQuiet; not in the units totals line, `srv_units_scene.cpp` was outside the touches).
+  Seqs only grow while the core's `m_pos` lives (onBatch skips a unit event whose seq is not above the last taken; a load
+  clears `m_pos`), so a stale seq cannot name a later walk's fight [C, `srv_units_core.cpp` onBatch].
+- **Switch.** `AnimFeed::setCorelessFightQuiet` (default on; off: 5506's rule byte for byte, `kWalkQuietMs` for every
+  coreless walk); a fault fix (D255): no player, host or options-file key. Under `setCorelessQuietByTime(false)` (main's
+  frame rule) nothing changes either way. The core's new seq is noted always; nothing reads it with the switch off.
+- **The price, as in the core (17.9.4) [C].** An EXE pause inside such a walk (an embark pause, 0.1-0.4 s [L, 17.9.1]) is
+  cut at 100 ms and the combat starts in it (`corelessfight_pause_cut`). The exact start would be the walk's root stop
+  (5237) or the EXE's own combat record, as 17.9.4 says for the core.
+- **Tests [C].** `server/tests/units/test_scene_units_corelessfight.inc` on 5506's shape (its `corelessquiet::Run` gained
+  the fight switch's arm and c2's shape: A attacks after W2, none, D attacks A, A attacks in a drain of its own after W2
+  opened). Failing-first (built with `CORELESSFIGHT_FF` over main's `srv_units_{anim,core}.{h,cpp}`):
+  `corelessfight_fast` (3.5 ms: 29 closes, 101.5 ms; main 143), `corelessfight_slow` (32 ms: 4 closes, 128 ms; main 16);
+  guards `corelessfight_none` and `_defend` (500 ms, 143 closes, on main and the branch). With the switch:
+  `corelessfight_later` (c2 taken with no core walk open: 100 ms), `corelessfight_pause_cut`, `corelessfight_off` (143 and
+  16 closes with it off, 31 closes under the frame rule with it on or off, `kOn` by hand = the default). 5506's
+  corelessquiet_* rows (and the stall case) now pass `setCorelessFightQuiet(false)`: their c2 waits behind W2, and they
+  time the 500 ms rule.
+- **Results [L, workstation, 2026-12-12, one plain GAP #41524 on 0136 (a first START #41480 crossed RULE A 5505 and ran
+  nothing), below normal via quietlock; trees on C:/c5-64bit-work/5515, scripts outside git].** Failing-first (07:35,
+  main 81043cba0's `srv_units_{anim,core}.{h,cpp}` with the branch's `server/tests/units`, `CORELESSFIGHT_FF`):
+  `corelessfight_fast` FAIL (143 closes, 500.5 ms; expected 29), `_slow` FAIL (16 closes, 512 ms; expected 4); guards
+  `_none` and `_defend` PASS (143 closes) and 5506's six corelessquiet_* rows PASS. On the branch (07:36): fast 29 closes
+  (101.5 ms, by fight 1), slow 4 (128 ms), none 143, defend 143, later 29 (by fight 1), pause cut (by fight 1), off 143 and
+  16 with the switch off, 31 under the frame rule with it on and off, 29 by hand on; 5506's rows unchanged (143, 16, the
+  paused walk ended by its arrival, stall close 14, clock and ids back 243, off 31/31); the walkopen_*, walkquiet_* and
+  positions_quiet_rule rows pass (31 of 31 rows). test_scene_units 237/237 plain (240 s); fights, queue, records, seed
+  runners OK; missing art 3/3; units runner 7 passed; the six units extras 18/14/7/11/10/9 of as many; unitfeed's test 25
+  passed; trigger_scene product switches PASS; particles key PASS; effect routes and trigger emitter OK.
+  Under MSVC `/fsanitize=address` (its own ASan c5render): test_scene_units 237/237 (2376 s, peak 1837 MB, memcap 8 GB),
+  the queue test OK. unitfeed A (main 81043cba0) / B (branch) / OFF (branch, `m_corelessFightQuiet = false`) on the 9
+  fixtures (good, aiturn, aiturnforest, aiturnplains, special, nukelong, nuker1, cityshot, cityshotnoplot; 08:54 under GAP
+  #41624 beside LTO 5522 on the MC's desk order #41615): A-OFF 0 files differ, A-B 0 files differ. As for 5506, no fixture
+  has a coreless walk ended by F9, so they show only that nothing else moved. Not run: rule A (not asked), server.exe, any
+  live game; the live start of such a combat after the change [I] is unmeasured.
 
 ## 18. Trade units: facing and figures (ticket 0502, 2026-11-17)
 
@@ -5615,4 +5811,121 @@ with the walk log (`C5_RENDER_UNITS_WALK_LOG=1`, 19.9).
 **Not verified (5249):** a picture of a ship through the bend (the workstation's game window is hidden, D63); an AI ship's
 legs under AiSkipVisualDrain; a second order whose leg 2 is a straight line (no visible drift on 0.1b7 then: the end facing
 is the leg's direction).
+
+## 24. A moored ship's walk out of its city slid sideways: the walk's yaw now follows the drawn root, and an extra's last heading hands over (ticket 5502, fork #60 again, 2026-12-11)
+
+Written 2026-12-11 by W331 of epic 0042 (account B), branch `task-5502-moored-first-move`. PLAN #41026, accepted by
+lead-0042 #41027. Marks: `[C]` code or a unit test read or run on the workstation, `[L]` live, `[I]` reading. Evidence:
+`server/evidence/5502/`.
+
+### 24.1 The report and the cause
+
+**The report** (fork #60, a collaborator's comment of 2026-12-11 18:13 EST on 0.1b8 with ShipsMoored = 1): the ship leaves
+its mooring (5247's fix works) but takes the heading it would have in the city centre and slides sideways to the next
+tile, like fork #61's drift (23.9), instead of turning on a curve as it moves off.
+
+**The cause `[C, code read on main c681c8932]`.**
+- A walking unit's drawn yaw is WalkFacings' (19.6, 19.13): `track` sampled `UnitsCore::rootOf`, the EXE's root, so the
+  walk's tangent was the line from the city's centre C to the next plot's centre N. ShipsMoored (extras-units.md 4984.12)
+  draws a ship walking out at that root plus `w (S - C)` (S its slot) with no heading of its own, so the drawn root runs
+  S -> N while the hull points along C -> N. With look (a) at 1.2 inner from C and N at 2 inner, an exit 60 degrees from
+  the mooring side gives a drawn motion 37 degrees off the hull, 120 degrees 22, 90 degrees 31 (the unit test's shape)
+  `[C: geometry]`.
+- The extra gives the ship its moored heading only while it waits for the walk's first EXE position (`leaving()`, no
+  root). At the first position the heading stops, so the drawn yaw jumped from the moored yaw to WalkFacings' yaw, which
+  is still the facing the ship had before the walk (the record's, "the way it would face in the city"), and from there
+  turned to the C -> N tangent.
+- The frame's order (`UnitsHost::beginBody`): `UnitsCore::build` (the extras run and give their roots and headings) ->
+  `AnimRunner::apply` (follow, holdWalks, track, advance) -> `fillFigures` -> `mergeWalkTurns`. So the root an extra
+  draws a unit at in a frame is known when that frame's `track` runs.
+
+**Stock `[C 19.1, L 19.4]`:** stock has no mooring (a ship in a city is hidden, 4981.2). Its walk out of a city is the
+EXE's root, straight from C to N (a path without a bend is straight; a bend is cut on a curve), the hull turned from its
+facing to the walk's direction at the unit's TurnFacingRate. Parity for the moored ship is therefore: the hull turns at
+the unit's rate from where it is drawn (its moored heading) to the way it is drawn moving, and then follows the drawn
+path; never a heading off the drawn motion.
+
+### 24.2 The rule as built `[C]`
+
+`srv_units_core.{h,cpp}`, `srv_units_anim.{h,cpp}`; mode exe; a parity fix (D255: no player, host or options-file key;
+D242: no timer, only the frame's own inputs).
+- **The core's notes.** With `UnitsCore::setExtraRootTrack` on (the default) and an extra in effect, `buildList` notes per
+  listed unit and frame (cleared at each build): (1) the root an extra gave without a heading while the scene has the
+  EXE's root for the unit (`sceneRoot` kRootFree with a root: a walk under way); (2) the yaw of an extra's heading.
+  `trackRootOf` / `extraYawOf` read them.
+- **TrackWalkRoots** (`srv_units_anim`, called by `AnimRunner::apply` between holdWalks and advance, and by the tests):
+  first `WalkFacings::extraHeadings` on (2), then 0783's `track` on (1) where noted, else on `rootOf` as before.
+- **The hand-over** (`WalkFacings::extraHeadings`): a walking unit whose extra gave a heading on the frame just before
+  and none now, with its walk's EXE root known, starts its drawn yaw at that heading (`Heading::xHold`) and keeps it until
+  the walk's first tangent; `advance` then turns it at the unit's rate (0685) to the tangent. A heading two or more frames
+  old is never taken (`xHad` lives one frame). Counted `TurnCounters::handOvers`.
+- **Off** (`setExtraRootTrack(false)`): nothing noted, `track` on `rootOf` only, no hand-over: main byte for byte.
+- **A second effect of the same switch** (accepted inside 5502 by lead-0042 #41039): GarrisonVisible looks (a)-(c) give a
+  garrison a heading at rest and nothing once it walks, so its walk now starts at the garrison heading and turns at the
+  unit's rate to the walk's tangent instead of snapping to the facing it had (its root still jumps from the city's edge to
+  the EXE's root: that extra has no fade, unchanged).
+
+**Which extras it touches `[C, code read]`** (every `UnitOverride` writer in `server/src/extras/units/`):
+
+| extra | root without heading while the EXE root is known? | heading that ends while walking? | change |
+|---|---|---|---|
+| ShipsMoored (5247) | yes: the fade out of a port and into one | yes: the hold's moored heading | tangent on the drawn path; the moored heading handed over |
+| GarrisonVisible (looks a, b, c) | no (a walking unit gets nothing; placed: root and heading) | yes: placed at rest and within 0.02 inner of the centre, nothing once walking | the garrison's heading handed over at the walk's start (no snap); tangent unchanged |
+| GarrisonVisible (d, perimeter) | no (no root) | no | none |
+| FixUnitPlacement (4982) | only at rest (no EXE root, not walking) | no heading | none |
+| AirInterceptPatrol, RebaseFlights | no (root and heading together) | ends with the flight, whose arrive ends the walk first; no EXE root | none |
+| FixAirBases, AircraftDamageSmoke | no root, no heading | no | none |
+
+### 24.3 Tests `[C]`
+
+`server/tests/units/test_scene_units_moorleave.inc`, cases `moorleave_*`: UnitsCore + AnimFeed in mode exe (5065's
+AfterWalkRig, 5176's move timing on), a stand-in for the extras module shaped as each real extra, and a WalkFacings fed
+in `apply`'s order; the drawn yaw read as the host composes it (fillFigures' facing, MergeWalkTurns). The walk: C ->
+plot 24 -> plot 25 east, 16 EXE positions a plot.
+- `moorleave_turns` (the failing-first case): the hold at the slot with the moored yaw (180); the first position keeps
+  180 (hand-over); after the turn (59 degrees, 2 frames at the default rate) the drawn yaw is within 5 degrees of the
+  drawn motion (121) on every frame to plot 24; past it on the EXE's path (90). Main's rule: 90 against 121 (the slide).
+- `moorleave_off`: the switch off notes nothing and hands nothing over; a new core's default is on.
+- `moorleave_gap`: the heading ends a frame before the first position: not taken.
+- `moorleave_flight_rest`: a flight's root and heading, and a root at rest: every drawn yaw as main's.
+- `moorleave_garrison`: GarrisonVisible's heading handed over at the walk's start, then the tangent.
+
+### 24.4 Results (2026-12-11/12)
+
+**Offline `[C]`** (the GAP of 2026-12-11 23:15 to 2026-12-12 01:10, `server/evidence/5502/allb5502.sh`, summary in
+`gap-summary.txt`): units 224/224 (the five `moorleave_*`, 5247's and 5249/5225's cases included), plain and under MSVC
+ASan (peak 1867 MB, no report); the units runners, the six units extras tests (test_ships_moored 11/11), unitfeed 25
+passed, trigger_scene, product switches, routes, emitter and the link builders pass. **OFF** (the default flipped):
+221/224, failing only `moorleave_turns` (the yaw snaps away from 180 at the first position), `moorleave_off` (its
+default line) and `moorleave_garrison`. **A = main 6d69247e0 against OFF and against B** (the branch): unitfeed on the
+13 fixture bundles and the 19 trigger scenes, 0 files differ in all 28 comparisons (`gap-compare.txt`): no fixture has a
+moored ship or an extra's heading, so B = A there too.
+
+**Live `[L]`** (2026-12-12 01:13-01:26, c5h-551-mpk2, VP 5.5.1 modpack, EXE 26577625, a copy of MPK55-STD-T0019, 5247's
+case: a coastal city founded by Lua at 54,38, a trireme made in it, ordered to 54,37 and back; OLD = the 0.1b8 installer
+with EnableVisualAdditions = 1 and ShipsMoored = 1; NEW = the same with the branch's server built on beta 8's cut
+fa640f42e, `build5502.sh`). From the server's walk log (`C5_RENDER_UNITS_WALK_LOG=1`; `live-walklog-OLD.txt`,
+`live-walklog-NEW.txt`; the angle is the log's yaw in degrees):
+- OLD, walk out: yaw 30 (the EXE's line C -> N) from the first position to the arrival, while the drawn root runs at 71.6:
+  a 41.6 degree slide. Walk in: yaw -150 against a drawn motion of -108.4, the same slide in reverse.
+- NEW, walk out: the yaw starts at the moored -180 and turns at the unit's rate (153.2, 124.6, 90.6, 71.6: 108 degrees
+  in 4 frames, about 0.12 s, while the root moves about 5 units), then stays on the drawn motion (71.6) to N. At the
+  arrival it turns 42 degrees to the facing (30) in 2 frames, because the fade ends at N with its motion off the facing.
+- NEW, walk in: it turns from 30 to -108.4 (138 degrees in 4 frames), sails bow first along the slot line, and at the
+  slot swings through -142 to the moored heading.
+- For comparison: OLD's own walk-in start turn is 180 degrees in 6 frames at the same rate (every unit's stock start
+  turn), so the new turns are no faster or larger than turns the game already shows.
+- Pictures (outside git): the walk in, OLD above NEW, shows OLD's bow toward the city while the ship slides left and
+  NEW bow first to the left. The first walk out's bursts are covered in both arms by the Natural Wonder popup that the
+  city's founding raises (`popups.lua` reports it closed, but it still shows through the burst); `e5502.py` with
+  `R5502=2` adds a second, popup-free walk out and back in (not run: the MC judged the pair enough, #41295).
+
+**Rule A `[C]`** (2026-12-12 01:58-02:39, the branch with main f2997e928 merged, `rulea-summary.txt`): render-host 353,
+scenebundle-programs 5, scenebundle-py 42, offline-equals-live 17 passed (1 xfail, main's own KNOWN_GAPS entry for
+5391's overtake bundle `[I]`); no bundle moved, and 5502 adds no entry.
+
+**Step one or two.** Step one (this rule) was built. The curved exit in `srv_unit_moored.cpp` (lead-0042 #41027) was not
+built: live, the hull follows the drawn path with no slide, and its start turn is the unit's ordinary turn at its own
+rate. What is left is the 42 degree turn at N when the walk ends (2 frames), and the swing into the berth on the way in.
+Only a curved fade path would remove these.
 

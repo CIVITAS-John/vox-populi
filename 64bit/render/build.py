@@ -190,8 +190,8 @@ def run(cmd, env):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="Release", choices=["Release", "Debug", "RelWithDebInfo"])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config",default="Release", choices=["Release", "Debug", "RelWithDebInfo"])
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--target")

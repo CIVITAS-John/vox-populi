@@ -124,6 +124,7 @@ struct Fig {
     bool p2stance = false;        // 5067 S1: a defender figure in the type 2 phase 2 (Turn with 1450) until phase2_end_
     bool home_wait = false;       // 5072: home from its walk, it waits there without a request until the fight's end
     double turn_stop_until = 0;   // 5074: after its turn it stands (1000: the run stop, then idle) and looks from here
+    double angle_turn_end = -1;   // 5099: a ship's broadside turn by its angle ends here (ship_turn_by_angle); -1: none
     int aim = -1;                 // 5068: the defender figure its last step aimed at (a claim while it holds no target)
     bool mw_mark = false;         // 5073 (b): a doomed figure marked at the riders' charge start (Defend 1280) until the
                                   // first landing (CombatParams::rush_defender_makes_way)
@@ -151,6 +152,7 @@ struct Fig {
     bool slot_leg = false;
     bool slot_rode = false;       // 5088 F4: its ride to the slot has begun (once)
     bool path_mark = false;
+    double ride_len = -1;         // 5519: its ride's length, from where decideSlots found it to its slot (-1: none)
     // 5190 (CombatParams::melee_stock_waves): struck while its strike clip plays, it is counted dead (state Dying, out of
     // every chooser) but plays its clip on; its death request (1200) comes at the clip's end (dieNow)
     bool strike_dying = false;
@@ -164,6 +166,10 @@ struct Fig {
 const float kRiderSlots[5][2] = {{7.9f, -12.3f}, {-15.5f, -5.8f}, {10.3f, -1.5f}, {-15.3f, 6.4f}, {8.0f, 11.5f}};
 const int kRiderSlotOrder5[5] = {0, 1, 2, 3, 4};   // A B C D E (10 of 11 five-rider records)
 const int kRiderSlotOrder4[4] = {0, 2, 4, 1};      // A C E B (8 of 8 four-rider records); 1-3 riders: its first n [I]
+// 5517 (CombatParams::rider_slots_formation, the comment there): per slot A-E, the member of the attacker's own formation
+// layout whose place stock's per-fight table gives it [C: the slot rule of unit-formations.md 3 for DefaultCavalry, front
+// row C (centre) A E, back row B D; L: the 12 W91 tables]
+const int kRiderSlotMember[5] = {1, 3, 0, 4, 2};
 
 // 5073 (CombatParams::rush_defender_makes_way, the comment there): stock's phase-3 table for the defender of a mounted
 // attack [L, W91's sampler: the mean of the 12 mounted fights, ticket 5073 Design 1 and step 2]: per place, forward (from
@@ -191,6 +197,7 @@ struct Part {
     // 5069 (walk_home_nearest): the survivors' pairing with their places, made once at the first walk home; per figure
     // of `figs` its place (-1: none) and the place's position
     bool homes_set = false;
+    bool relaid = false;          // 5508: it re-laid its own formation in phase 1 (reformFirst; walk_home_turned skips it)
     std::vector<int> home_place;
     std::vector<float> home_x, home_y;
     int need() const { return static_cast<int>(planned - died) + static_cast<int>(owed - paid); }
@@ -394,7 +401,9 @@ private:
     bool closeOut();
     void note(double t, const std::string& s) { r_.notes.push_back(CombatNote{t, s}); }
     // 4776; 5068: extra widens the melee reach (attacker_step_rank; 0: the reach as before)
-    bool moveTo(int pi, int fi, double t, int32_t code, double& dur, bool no_shuffle = false, double extra = 0);
+    // 5561 (reach_cut_unclaimed): claimed = an attacking figure's strike approach to its own claimed target
+    bool moveTo(int pi, int fi, double t, int32_t code, double& dur, bool no_shuffle = false, double extra = 0,
+                bool claimed = false);
     // 0743 (CombatParams::melee_reach): an attacking land figure of a member without RushAttackFormation, not air
     bool reaches(int pi, const Fig& f) const {
         const CombatMemberArt& m = mem(pi, f);
@@ -455,6 +464,7 @@ private:
     bool waitsTurns(int pi, const Fig& f, double t) const;               // 0988: before the defenders' turn gate
     bool endShuffle(int pi, int fi, double t);                           // 5053 end_after_dying
     void type2Phase2(double t);                                          // 5067 S1
+    bool defenderTurnEnd(double& end) const;                             // 5186
     void makeWay(double t);                                              // 5073
     bool makeWayMover(int pi, const Fig& f) const;                       // 5073
     void decideSlots(double t);                                          // 5088 F4
@@ -509,15 +519,20 @@ private:
     double def_turn_end_ = -1;    // 0988: the defenders' last turn_first turn end (-1: no defender figure turned)
     bool phase2_decided_ = false; // 5067 S1: the type 2 phase 2 is laid out (the first step at or after phase 1's end)
     double phase2_end_ = 0;       // 5067 S1: nobody looks before it (0: no phase 2)
+    bool def_relaid_ = false;     // 5186: the defender re-laid its own formation in phase 1 (reformFirst)
     bool makeway_decided_ = false;   // 5073: the riders' charge start has been met (the make-way is laid out once)
     bool slots_decided_ = false;  // 5088 F4: the riders' slots and picks are laid out (once, at the first rider's charge)
     bool slots_on_ = false;       // 5088 F4: ... and the rule applies to this fight
     std::vector<int> slot_order_; // 5088 F4: the fight's slot order (kRiderSlots entries by rider rank)
     float slot_fx_ = 0, slot_fy_ = 0, slot_lx_ = 0, slot_ly_ = 0, slot_cx_ = 0, slot_cy_ = 0;   // 5088: the attack frame
-    int slot_spare_ = -1;         // 5356 S2: decideSlots' remaining planned death of the defender (-1: none)
+    bool slots_form_ = false;     // 5517 (rider_slots_formation): the slots are stock's per-fight table
+    std::vector<float> slot_px_, slot_py_;   // 5517: per slot order index, the ride end of the rider of that rank
+    int slot_spare_ = -1;        // 5356 S2: decideSlots' remaining planned death of the defender (-1: none)
     bool deepest_doomed_ = false; // 5356 S1: the attacker's doomed set was re-picked (its deepest riders)
+    bool marks_all_ = false;      // 5518: decideSlots marked every open planned death of the defender (no spare)
     bool deepestDies(const std::vector<int>& riders);   // 5356 S1 (CombatParams::rider_deepest_dies)
     void spareMakesWay(double t);                       // 5356 S2
+    void spareFirstStrike(double t);                    // 5519
     bool riders_held_ = false;   // 5072, 0849: the last end test held the attacker (its riders, its foot figures): they stand
     // 5072: a rider held by type2_end_after_dying (a rush member of the attacker, not an aircraft, in a type 2 fight)
     bool heldRider(size_t pi, const Fig& f) const;
@@ -533,6 +548,8 @@ private:
     bool standDue(int pi, const Fig& f, double t) const;
     void sendStand(int pi, int fi, double t);
     void homeTable(int pi, double t);   // 5069: the participant's survivors paired with their places (walk_home_nearest)
+    // 5508 (walk_home_turned): the participant's turn to face its opponent, a whole facing, about (cx, cy); false: none
+    bool homeTurn(int pi, float& cx, float& cy, float& yaw0, float& turn) const;
     // 0987 (CombatParams::ship_stock_melee, the comment there): an attacking figure of a Sea member in a melee attack on a
     // unit (not air, not a flyer)
     bool stockShip(int pi, const Fig& f) const {
@@ -567,6 +584,7 @@ private:
     bool waveFront(int pi, int fi);               // (1): no standing own figure in front of it
     void waveCut(double t);                       // (2): the charges at the attacker's first landing
     bool landDue(int pi, int fi, double t);       // the strike's hits due by t (progress; (5)'s clip after the death)
+    void dueInOrder(double t);                    // 5396: a wave fight's hits due in this step, by their moments
     void dieNow(int pi, int fi, double t);        // the death request and its clip (die; (5) at the clip's end)
 };
 
@@ -1087,7 +1105,7 @@ void Sim::startStrike(int pi, int fi, double t) {
 // the move runs at MoveRate; both x 64 world units per second. False when the figure is already within reach. The move
 // is recorded in r_.moves and the figure's position becomes its arrival point. 4777: an aircraft flies at its altitude
 // and never shuffles.
-bool Sim::moveTo(int pi, int fi, double t, int32_t code, double& dur, bool no_shuffle, double extra) {
+bool Sim::moveTo(int pi, int fi, double t, int32_t code, double& dur, bool no_shuffle, double extra, bool claimed) {
     Fig& f = parts_[pi].figs[fi];
     const CombatMotion& mo = mem(pi, f).motion;
     if (f.tpart < 0) return false;
@@ -1112,9 +1130,13 @@ bool Sim::moveTo(int pi, int fi, double t, int32_t code, double& dur, bool no_sh
         // the last figures by index, the rear of the formation), so the run is cut where it first comes within that
         // reach of any standing opponent figure: stock's stop, without running into the defender's ranks
         const double ux = dx / d, uy = dy / d;
+        // 5561 (CombatParams::reach_cut_unclaimed, unit-combat-server.md 18.123): stock's striker stops at the reach of its
+        // own target, the chooser's nearest unclaimed figure, and runs past a figure another attacker claims [C 18.44, L]
+        const bool skip_claimed = claimed && p_.reach_cut_unclaimed && extra <= 0;
         for (size_t i = 0; i < T.figs.size(); ++i) {
             const Fig& g = T.figs[i];
             if (g.st == FigState::Dying || g.st == FigState::Removed || g.returning) continue;
+            if (skip_claimed && static_cast<int>(i) != f.tfig && g.strikers > 0) continue;   // 5561: claimed by another
             double r = static_cast<double>(mo.attack_radius) + mem(f.tpart, g).motion.attack_radius;
             if (extra > 0) r += extra;   // 5068
             const double wx = f.x - g.x, wy = f.y - g.y, b = ux * wx + uy * wy, c = wx * wx + wy * wy - r * r;
@@ -1358,7 +1380,13 @@ bool Sim::turnFirst(int pi, int fi, double t) {
     const double rate = m.motion.turn_rate_min + 0.5 * (std::max(m.motion.turn_rate_max, m.motion.turn_rate_min) -
                                                          m.motion.turn_rate_min);
     double dur = rate > 0 ? std::fabs(off) / (kTwoPi * rate) : p_.turn_max;
-    dur = std::min(std::max(dur, p_.turn_min), std::max(p_.turn_min, p_.turn_max));
+    const bool by_angle = broadside && p_.ship_turn_by_angle;   // 5099: stock's ship turns at TurnRateMin, no floor
+    if (by_angle) {
+        const double rmin = m.motion.turn_rate_min;
+        dur = rmin > 0 ? std::min(std::fabs(off) / (kTwoPi * rmin), std::max(0.0, p_.turn_max)) : p_.turn_max;
+    } else {
+        dur = std::min(std::max(dur, p_.turn_min), std::max(p_.turn_min, p_.turn_max));
+    }
     FigureMove mv;
     mv.player = P.player;
     mv.id = P.id;
@@ -1374,6 +1402,7 @@ bool Sim::turnFirst(int pi, int fi, double t) {
     mv.keep_yaw = broadside;   // 0987: it stands broadside, not facing its target
     r_.moves.push_back(mv);
     f.until = t + dur;
+    if (by_angle) f.angle_turn_end = f.until;   // 5099: entryAfterTurn's stance ends from here
     if (P.role == Role::Defender) def_turn_end_ = std::max(def_turn_end_, f.until);   // 0988: its 0xF ends here
     step(pi, fi, FigState::Turn, 1400, 1);
     return true;
@@ -1417,6 +1446,8 @@ void Sim::reformFirst(double t) {
             cy = static_cast<float>(sy / P.figs.size());
         }
         if (ox == cx && oy == cy) continue;
+        if (P.role == Role::Defender) def_relaid_ = true;   // 5186: its figures face the attacker after the re-lay
+        P.relaid = true;                                    // 5508: its slots are not turned again (walk_home_turned)
         const float want = yawFacing(ox - cx, oy - cy);
         const double d = std::remainder(static_cast<double>(want) - P.unit->facing_yaw, kTwoPi);
         // yaw a faces (sin a, -cos a): adding d turns every offset about the centre by d (counter-clockwise for d > 0)
@@ -1579,7 +1610,10 @@ bool Sim::entryAfterTurn(int pi, int fi, double t) {
     if (!has(m, "CombatReady") || !has(m, "Idle")) return false;
     const ActionTiming& s = timing(pi, f, 1440);
     if (!s.found) return false;   // no run stop clip: no new hold
-    const double stance_end = f.t0 + p_.attack_turn_stance_s;   // f.t0: the turn's start (turnFirst's step)
+    // 5099 (ship_turn_by_angle): a ship's broadside turn by its angle stands ship_turn_lag_s after the turn's end instead
+    const bool by_angle = ship && f.angle_turn_end >= 0;
+    const double stance_end = by_angle ? f.angle_turn_end + std::max(0.0, p_.ship_turn_lag_s)
+                                       : f.t0 + p_.attack_turn_stance_s;   // f.t0: the turn's start (turnFirst's step)
     if (t + kEps < stance_end) {   // stock's 0xF lasts its phase 2: the run plays on where the figure stands
         f.until = stance_end;
         return true;
@@ -1588,7 +1622,8 @@ bool Sim::entryAfterTurn(int pi, int fi, double t) {
     f.astance_walk = false;
     f.entry_wait = true;
     f.ran = false;
-    f.turn_stop_until = t + std::max(static_cast<double>(s.duration), p_.attack_turn_stop_s);
+    f.turn_stop_until = t + std::max(static_cast<double>(s.duration), p_.attack_turn_stop_s) +
+                        (by_angle ? std::max(0.0, p_.ship_stop_stand_s) : 0.0);   // 5099 (3)
     step(pi, fi, FigState::Look, 1000);
     return true;
 }
@@ -1724,7 +1759,7 @@ bool Sim::runStrikes(int pi, const Fig& f) {
 
 // 5071: the rider's target part is the defender and a landing now would pay its last planned death
 bool Sim::keepsLast(const Fig& f) const {
-    if (f.tpart != 1) return false;
+    if (f.tpart != 1 || marks_all_) return false;   // 5518: every planned death a mark: the ride pays the last one too
     const Part& T = parts_[1];
     return T.planned > T.died && T.planned - T.died <= 1;
 }
@@ -1923,6 +1958,9 @@ double Sim::walkStand(int pi, const Fig& f, double wx, double wy) const {
 // 1450 clip takes stock's 0xF (Turn with 1450) meanwhile, the attacker's figures stand with no request (stock's 3).
 void Sim::type2Phase2(double t) {
     phase2_end_ = t + std::max(p_.type2_phase2_s, 0.0);
+    // 5186 (CombatParams::type2_phase2_turn): the defender's turn from the fight's start, at the earliest phase 1's end
+    double turn_end = 0;
+    if (p_.type2_phase2_turn && defenderTurnEnd(turn_end)) phase2_end_ = std::max(t, turn_end);
     Part& D = parts_[1];
     if (D.role != Role::Defender || D.figureless) return;
     for (size_t i = 0; i < D.figs.size(); ++i) {
@@ -1937,6 +1975,51 @@ void Sim::type2Phase2(double t) {
         f.until = phase2_end_;
         step(1, static_cast<int>(i), FigState::Turn, 1450);
     }
+}
+
+// 5186 (CombatParams::type2_phase2_turn, the comment there): when the defender's unit has turned from its heading to the
+// attacker, on the fight's clock: type2_turn_base_s plus an accelerating turn of theta (the angle between the heading
+// and the bearing of the attacker's figure centroid from the defender's centre, reformFirst's centres). False (the fixed
+// phase) when a side is not placed or has no figures, the defender has no heading, re-laid its formation in phase 1, or
+// the rate is not positive.
+bool Sim::defenderTurnEnd(double& end) const {
+    const Part& A = parts_[0];
+    const Part& D = parts_[1];
+    if (D.role != Role::Defender || D.figureless || !D.placed || !D.unit || !D.unit->has_facing || D.figs.empty()) return false;
+    if (def_relaid_ || A.figureless || !A.placed || A.figs.empty()) return false;
+    if (!(p_.type2_turn_rate_deg > 0)) return false;
+    double ox = 0, oy = 0;
+    for (const Fig& g : A.figs) {
+        ox += g.x;
+        oy += g.y;
+    }
+    ox /= static_cast<double>(A.figs.size());
+    oy /= static_cast<double>(A.figs.size());
+    double cx = D.cx, cy = D.cy;
+    if (!D.unit->has_centre) {
+        double sx = 0, sy = 0;
+        for (const Fig& g : D.figs) {
+            sx += g.x;
+            sy += g.y;
+        }
+        cx = sx / static_cast<double>(D.figs.size());
+        cy = sy / static_cast<double>(D.figs.size());
+    }
+    if (ox == cx && oy == cy) return false;
+    const double kTwoPi = 6.283185307179586;
+    const double want = yawFacing(static_cast<float>(ox - cx), static_cast<float>(oy - cy));
+    const double th = std::fabs(std::remainder(want - static_cast<double>(D.unit->facing_yaw), kTwoPi)) * 360.0 / kTwoPi;
+    const double w = p_.type2_turn_rate_deg, al = p_.type2_turn_accel_deg;
+    double turn = 0;
+    if (th > 0) {
+        if (!(al > 0)) turn = th / w;   // no acceleration: the top rate from the start
+        else {
+            const double thc = w * w / (2.0 * al);   // the angle turned while speeding up to the top rate
+            turn = th <= thc ? std::sqrt(2.0 * th / al) : w / al + (th - thc) / w;
+        }
+    }
+    end = std::max(p_.type2_turn_base_s, 0.0) + turn;
+    return true;
 }
 
 // 5073: a standing defender figure of a land member without RushAttackFormation that can attack (the figures 5057 (B)
@@ -1986,6 +2069,13 @@ void Sim::makeWay(double t) {
     ay /= an;
     cx /= dn;
     cy /= dn;
+    // 5377 (rider_picks_by_index): a damaged defender's places stand on its unit's root, the whole layout's centre, as
+    // 5088 F4's slots do [I: stock's kn_kill survivor (figure 2) does not run [L]; on the standing figures' centroid it
+    // would run 19.5 units to place 2, on the root that place lies across the lane]; a whole unit's centroid is its root
+    if (p_.rider_picks_by_index && slots_on_ && D.centred && D.unit && D.standing < D.unit->figures()) {
+        cx = D.cx;
+        cy = D.cy;
+    }
     double fx = ax - cx, fy = ay - cy;
     const double fl = std::sqrt(fx * fx + fy * fy);
     if (!(fl > 0)) return;
@@ -2115,10 +2205,18 @@ double segmentDistance(double x0, double y0, double x1, double y1, double px, do
 // attacker's centroid to the defender's, left of forward, on the defender's centroid: the standing figures now), each
 // rider's slot by its rank among the riders, the planned deaths but one re-picked by path in turn over the riders (the
 // standing figure nearest the rider's straight segment from where it stands to its slot within rider_line_slots_path;
-// fewer found: the nearest segment at any distance), the remaining planned death the highest-index other figure, the
+// 5377, rider_picks_by_index: instead the standing figures within rider_line_slots_path of a segment in figure order,
+// each the pick of the rider among those whose landing on it lies earliest along its ride; 5398, rider_picks_by_corridor,
+// in its place: stock's corridor lists per rider, marked round the riders by depth, each pick's rider as 5377's; fewer
+// found: the nearest segment at any distance), the remaining
+// planned death the other figure nearest a rider's slot, the
 // protected survivor the LastToDie figure or the first figure not doomed (a killed defender: every figure stays doomed),
 // and each rider's picks in the order it passes them, landing where its segment first comes within
-// rider_line_slots_pass of the figure (at least one unit from its start, at most its slot)
+// rider_line_slots_pass of the figure (at least one unit from its start, at most its slot). 5517, rider_slots_formation:
+// each rider's slot is stock's per-fight table entry (the attacker's own layout on the defender's root) less its stop by
+// the step rule, and 5398's corridor runs to the entry. 5518, rider_marks_all_without_attacker_deaths: an attacker
+// without planned deaths against a defender not killed marks every planned death (the corridor: up to its cap, no
+// fall-back), the rest each a spare nearest a rider's slot in turn
 void Sim::decideSlots(double t) {
     if (slots_decided_) return;
     slots_decided_ = true;
@@ -2176,12 +2274,49 @@ void Sim::decideSlots(double t) {
     const double lx = -fy, ly = fx;   // left of forward
     slot_order_.clear();
     for (size_t k = 0; k < n; ++k) slot_order_.push_back(n == 5 ? kRiderSlotOrder5[k] : kRiderSlotOrder4[k]);
-    for (size_t k = 0; k < n; ++k) {
-        const float* s = kRiderSlots[slot_order_[k]];
-        const double sx = cx + fx * s[0] + lx * s[1], sy = cy + fy * s[0] + ly * s[1];
-        if (!(std::sqrt((sx - rx[k]) * (sx - rx[k]) + (sy - ry[k]) * (sy - ry[k])) >= 1.0)) return;   // no ride [I]
+    // 5517 (rider_slots_formation): stock's per-fight table, the attacker's own layout (its members' start places)
+    // turned from its facing to face the defender and moved onto the defender's root; per rider its entry, and its stop
+    // short of the entry by the step rule (the first step within MoveRadius at MoveRate x 64). Any rider without a
+    // member's start place or within MoveRadius + 1 of its entry: main's table for the fight
+    std::vector<double> ex, ey, stop;
+    bool form = p_.rider_slots_formation && A.centred && D.centred && A.unit && A.unit->has_facing &&
+                std::isfinite(A.unit->facing_yaw) && p_.step > 0;
+    if (form) {
+        const double rot = std::atan2(fx, -fy) - static_cast<double>(A.unit->facing_yaw);   // placement.h's yaw: (sin, -cos)
+        const double c = std::cos(rot), s = std::sin(rot);
+        const CombatUnitFigures& U = *A.unit;
+        for (size_t k = 0; k < n && form; ++k) {
+            const int m = kRiderSlotMember[slot_order_[k]];
+            size_t si = U.standing.size();
+            for (size_t j = 0; j < U.standing.size(); ++j)
+                if (U.standing[j] == m) si = j;
+            if (si >= U.standing.size() || si >= U.x.size() || si >= U.y.size()) {
+                form = false;
+                break;
+            }
+            const double ox = static_cast<double>(U.x[si]) - A.cx, oy = static_cast<double>(U.y[si]) - A.cy;
+            const double qx = cx + c * ox - s * oy, qy = cy + s * ox + c * oy;
+            const Fig& r = A.figs[riders[k]];
+            const double radius = mem(0, r).motion.move_radius;
+            const double leg = static_cast<double>(mem(0, r).motion.move_rate) * kMoveRateUnits * p_.step;
+            const double dx = qx - rx[k], dy = qy - ry[k], len = std::sqrt(dx * dx + dy * dy);
+            if (!(radius >= 0) || !(leg > 0) || !(len > radius + 1.0)) {
+                form = false;
+                break;
+            }
+            ex.push_back(qx);
+            ey.push_back(qy);
+            stop.push_back(len - std::min(len, std::ceil((len - radius) / leg) * leg));
+        }
     }
+    if (!form)
+        for (size_t k = 0; k < n; ++k) {
+            const float* s = kRiderSlots[slot_order_[k]];
+            const double sx = cx + fx * s[0] + lx * s[1], sy = cy + fy * s[0] + ly * s[1];
+            if (!(std::sqrt((sx - rx[k]) * (sx - rx[k]) + (sy - ry[k]) * (sy - ry[k])) >= 1.0)) return;   // no ride [I]
+        }
     slots_on_ = true;
+    slots_form_ = form;
     slot_fx_ = static_cast<float>(fx);
     slot_fy_ = static_cast<float>(fy);
     slot_lx_ = static_cast<float>(lx);
@@ -2192,8 +2327,17 @@ void Sim::decideSlots(double t) {
         Fig& r = A.figs[riders[k]];
         const float* s = kRiderSlots[slot_order_[k]];
         r.slot = slot_order_[k];
-        r.slot_x = static_cast<float>(cx + fx * s[0] + lx * s[1]);
-        r.slot_y = static_cast<float>(cy + fy * s[0] + ly * s[1]);
+        if (form) {   // 5517: its ride end, short of its entry by its stop
+            const double dx = ex[k] - rx[k], dy = ey[k] - ry[k], len = std::sqrt(dx * dx + dy * dy);
+            r.slot_x = static_cast<float>(rx[k] + dx / len * (len - stop[k]));
+            r.slot_y = static_cast<float>(ry[k] + dy / len * (len - stop[k]));
+            slot_px_.push_back(r.slot_x);
+            slot_py_.push_back(r.slot_y);
+        } else {
+            r.slot_x = static_cast<float>(cx + fx * s[0] + lx * s[1]);
+            r.slot_y = static_cast<float>(cy + fy * s[0] + ly * s[1]);
+        }
+        r.ride_len = std::sqrt((r.slot_x - rx[k]) * (r.slot_x - rx[k]) + (r.slot_y - ry[k]) * (r.slot_y - ry[k]));
         r.picks.clear();
         r.pick_next = 0;
     }
@@ -2205,14 +2349,121 @@ void Sim::decideSlots(double t) {
     for (size_t i = 0; i < D.figs.size(); ++i)
         if (alive(D.figs[i]) && static_cast<int>(i) != lt) cand.push_back(static_cast<int>(i));
     const uint32_t open = D.planned > D.died ? D.planned - D.died : 0;
-    const size_t want = std::min<size_t>(open > 0 ? open - 1 : 0, cand.size());
+    // 5518 (rider_marks_all_without_attacker_deaths): an attacker without planned deaths against a defender not killed:
+    // every open planned death is a mark, stock's corridor cap the only limit (no fall-back at any distance)
+    const bool mark_all = p_.rider_marks_all_without_attacker_deaths && A.planned == 0 && D.planned < D.standing;
+    const size_t want = std::min<size_t>(mark_all ? open : (open > 0 ? open - 1 : 0), cand.size());
     auto segDist = [&](size_t k, int c) {
         const Fig& r = A.figs[riders[k]];
         return segmentDistance(rx[k], ry[k], r.slot_x, r.slot_y, D.figs[c].x, D.figs[c].y);
     };
     std::vector<int> owner(D.figs.size(), -1);   // the rider rank the figure is a pick of
     size_t got = 0;
-    for (bool any = true; got < want && any;) {
+    // 5398: a WHOLE defender only (no absent places); a damaged one keeps 5377's figure order (a product compromise
+    // against route S's placement scatter, not stock's one loop [I 18.114]). 5520: the scatter was the offline formation
+    // seed (18.118); rider_corridor_damaged takes the corridor for a damaged defender too, stock's one loop [C 18.114 (2)]
+    const bool corridor = p_.rider_picks_by_corridor && D.unit &&
+                          (p_.rider_corridor_damaged || D.standing >= D.unit->figures());
+    if (corridor) {   // 5398: stock's corridor lists, marked round the riders by depth [C 18.114]
+        // a pick's rider: 5377's, the one within the path width whose landing on it lies earliest along its ride
+        const double pass = std::max(0.0f, p_.rider_line_slots_pass);
+        auto landingRider = [&](int c) {
+            int bk = -1;
+            double bs = 0;
+            for (size_t k = 0; k < n; ++k) {
+                if (!(segDist(k, c) <= p_.rider_line_slots_path)) continue;
+                const Fig& r = A.figs[riders[k]];
+                const double dx = r.slot_x - rx[k], dy = r.slot_y - ry[k], len = std::sqrt(dx * dx + dy * dy);
+                const double vx = D.figs[c].x - rx[k], vy = D.figs[c].y - ry[k];
+                const double proj = (vx * dx + vy * dy) / len, off = std::fabs(vx * dy - vy * dx) / len;
+                const double s = std::max(0.0, std::min(len, off < pass ? proj - std::sqrt(pass * pass - off * off) : proj));
+                if (bk < 0 || s < bs) {
+                    bk = static_cast<int>(k);
+                    bs = s;
+                }
+            }
+            return bk;
+        };
+        // every placed participant's living figures in figure order, the attacker's first, with their MoveRadius
+        struct Entry {
+            int pi, fi;
+            double x, y, radius;
+        };
+        std::vector<Entry> all;
+        for (size_t pi = 0; pi < parts_.size(); ++pi) {
+            const Part& P = parts_[pi];
+            if (P.figureless || !P.placed || !P.unit) continue;
+            for (size_t i = 0; i < P.figs.size(); ++i) {
+                if (!alive(P.figs[i])) continue;
+                float x = 0, y = 0;
+                position(static_cast<int>(pi), static_cast<int>(i), t, x, y);
+                all.push_back({static_cast<int>(pi), static_cast<int>(i), x, y,
+                               mem(static_cast<int>(pi), P.figs[i]).motion.move_radius});
+            }
+        }
+        // each rider's list: the figures in its corridor toward its slot (stock's slot: route S's, rider_corridor_beyond
+        // further along the ride): along the way at least 0 and less than its length plus the figure's MoveRadius, off
+        // it less than the rider's MoveRadius plus the figure's; at most 32 entries over all riders, as stock's buffer
+        const double beyond = std::max(0.0f, p_.rider_corridor_beyond);
+        std::vector<std::vector<size_t>> lists(n);
+        size_t entries = 0, depth = 0;
+        for (size_t k = 0; k < n; ++k) {
+            const Fig& r = A.figs[riders[k]];
+            const double dx = r.slot_x - rx[k], dy = r.slot_y - ry[k], d = std::sqrt(dx * dx + dy * dy);
+            if (!(d > 0)) continue;
+            // 5517: on stock's per-fight table the corridor runs to the entry itself (its stop beyond the ride end)
+            const double ux = dx / d, uy = dy / d, len = d + (form ? stop[k] : beyond);
+            const double rr = mem(0, r).motion.move_radius;
+            for (size_t e = 0; e < all.size() && entries < 32; ++e) {
+                if (all[e].pi == 0 && all[e].fi == riders[k]) continue;
+                const double vx = all[e].x - rx[k], vy = all[e].y - ry[k];
+                const double along = vx * ux + vy * uy, lat = vy * ux - vx * uy, fr = all[e].radius;
+                if (!(along >= 0.0)) continue;
+                if (!(along - len < 0.0 || std::fabs(along - len) < fr)) continue;
+                if ((lat - rr < 0.0 && -lat - rr < 0.0) || std::fabs(lat - rr) < fr || std::fabs(-lat - rr) < fr) {
+                    lists[k].push_back(e);
+                    ++entries;
+                }
+            }
+            depth = std::max(depth, lists[k].size());
+        }
+        // the marks round over the riders by depth; an attacker entry or a figure already taken gives nothing
+        for (size_t dep = 0; dep < depth && got < want; ++dep)
+            for (size_t k = 0; k < n && got < want; ++k) {
+                if (dep >= lists[k].size()) continue;
+                const Entry& e = all[lists[k][dep]];
+                if (e.pi != 1 || e.fi == lt || owner[e.fi] >= 0) continue;
+                const int bk = landingRider(e.fi);
+                owner[e.fi] = bk >= 0 ? bk : static_cast<int>(k);
+                ++got;
+            }
+    } else if (p_.rider_picks_by_index) {   // 5377: stock's picks, the figures on a path in figure order [L 18.105]
+        const double pass = std::max(0.0f, p_.rider_line_slots_pass);
+        for (int c : cand) {
+            if (got >= want) break;
+            // its rider: the one within the path width whose landing on it (where its segment first comes within
+            // rider_line_slots_pass, else its nearest point) lies earliest along its ride [L: 68 of 68 stock ride deaths]
+            int bk = -1;
+            double bs = 0;
+            for (size_t k = 0; k < n; ++k) {
+                if (!(segDist(k, c) <= p_.rider_line_slots_path)) continue;
+                const Fig& r = A.figs[riders[k]];
+                const double dx = r.slot_x - rx[k], dy = r.slot_y - ry[k], len = std::sqrt(dx * dx + dy * dy);
+                const double vx = D.figs[c].x - rx[k], vy = D.figs[c].y - ry[k];
+                const double proj = (vx * dx + vy * dy) / len, off = std::fabs(vx * dy - vy * dx) / len;
+                const double s = std::max(0.0, std::min(len, off < pass ? proj - std::sqrt(pass * pass - off * off) : proj));
+                if (bk < 0 || s < bs) {
+                    bk = static_cast<int>(k);
+                    bs = s;
+                }
+            }
+            if (bk >= 0) {
+                owner[c] = bk;
+                ++got;
+            }
+        }
+    }
+    for (bool any = !p_.rider_picks_by_index && !corridor; got < want && any;) {
         any = false;
         for (size_t k = 0; k < n && got < want; ++k) {
             int best = -1;
@@ -2232,7 +2483,8 @@ void Sim::decideSlots(double t) {
             }
         }
     }
-    while (got < want) {   // fewer on the paths: the nearest segment at any distance [I]
+    // fewer on the paths: the nearest segment at any distance [I]; 5518: not in its case under the corridor (stock's cap)
+    while (!(mark_all && corridor) && got < want) {
         int bc = -1, bk = -1;
         double bd = 0;
         for (int c : cand) {
@@ -2252,29 +2504,41 @@ void Sim::decideSlots(double t) {
     }
     // the remaining planned death: the other figure nearest a rider's slot (lowest index on a tie), so that phase 4's
     // strike reaches it where the riders stand (stock: no rider moves or sends 1140 in phase 4, 0989 F3 [L]; which
-    // figure stock leaves is not read: spare5088.py, lowest index 7 of 20, nearest a line 3 of 20)
-    int spare = -1;
-    double spareD = 0;
-    for (size_t i = 0; open > 0 && i < D.figs.size(); ++i) {
-        if (!alive(D.figs[i]) || static_cast<int>(i) == lt || owner[i] >= 0) continue;
-        double d = -1;
-        for (size_t k = 0; k < n; ++k) {
-            const Fig& r = A.figs[riders[k]];
-            const double dx = static_cast<double>(D.figs[i].x) - r.slot_x, dy = static_cast<double>(D.figs[i].y) - r.slot_y;
-            const double e = std::sqrt(dx * dx + dy * dy);
-            if (d < 0 || e < d) d = e;
+    // figure stock leaves is not read: spare5088.py, lowest index 7 of 20, nearest a line 3 of 20; 5519,
+    // rider_spare_first_strike: at the F1 gate it moves to the first striker's target, spareFirstStrike)
+    // 5518: in its case the planned deaths the marks leave (none when all are marked) are the spares, each so in turn
+    const size_t nspare = mark_all ? (open > got ? open - got : 0) : (open > 0 ? 1 : 0);
+    std::vector<int> spares;
+    for (size_t s = 0; s < nspare; ++s) {
+        int spare = -1;
+        double spareD = 0;
+        for (size_t i = 0; i < D.figs.size(); ++i) {
+            if (!alive(D.figs[i]) || static_cast<int>(i) == lt || owner[i] >= 0) continue;
+            if (std::find(spares.begin(), spares.end(), static_cast<int>(i)) != spares.end()) continue;
+            double d = -1;
+            for (size_t k = 0; k < n; ++k) {
+                const Fig& r = A.figs[riders[k]];
+                const double dx = static_cast<double>(D.figs[i].x) - r.slot_x, dy = static_cast<double>(D.figs[i].y) - r.slot_y;
+                const double e = std::sqrt(dx * dx + dy * dy);
+                if (d < 0 || e < d) d = e;
+            }
+            if (spare < 0 || d < spareD) {
+                spare = static_cast<int>(i);
+                spareD = d;
+            }
         }
-        if (spare < 0 || d < spareD) {
-            spare = static_cast<int>(i);
-            spareD = d;
-        }
+        if (spare < 0) break;
+        spares.push_back(spare);
     }
+    const int spare = spares.empty() ? -1 : spares.front();
+    // 5518: every open planned death marked: the ride pays the last one too (keepsLast; stock: no phase-4 death, W348)
+    marks_all_ = mark_all && got > 0 && spares.empty() && got >= open;
     if (D.planned < D.standing) {   // not a kill: the doomed set and the protected survivor follow the picks
         for (Fig& g : D.figs)
             if (alive(g)) g.doomed = g.protect = false;
         for (int c : cand)
             if (owner[c] >= 0) D.figs[c].doomed = true;
-        if (spare >= 0) D.figs[spare].doomed = true;
+        for (int s : spares) D.figs[s].doomed = true;
         int keep = lt;
         for (size_t i = 0; i < D.figs.size() && keep < 0; ++i)
             if (alive(D.figs[i]) && !D.figs[i].doomed) keep = static_cast<int>(i);
@@ -2405,6 +2669,102 @@ void Sim::spareMakesWay(double t) {
     f.until = mv.t1;
     if (code == 1120) step(1, i, FigState::Charge, 1120, 2);
     else step(1, i, FigState::Approach, code, 1);
+}
+
+// 5519 (CombatParams::rider_spare_first_strike, the comment there): at the F1 gate (every rider stands at its line, route
+// S's phase-4 entry) of a fight decideSlots laid out against a defender that is not killed, the remaining planned death
+// (decideSlots' spare) moves to the target of the rider that reached its line first (the shortest ride; ties the lower
+// index), by 18.44's chooser: over the riders standing then in figure order, each takes the nearest standing defender
+// figure no rider before it took (all taken: the nearest), a LastToDie figure and a figure picked by path left out. The
+// protected survivor follows. Main's path (nothing moves) when the spare is not one figure that stands unstruck, when
+// the target is the spare already or is struck. ride_len: on 5517's table the distance to the ride end, whole steps of
+// MoveRate x 64 x step [C: decideSlots' stop by the step rule], so equal steps tie; every rider starts its ride in the
+// same step [L: 92 of 92 route S rider fights on trigger_scene --product, walk5130.sh's 36 and prod5519.sh's 56,
+// 2026-12-12], so the shortest ride stands at its line first (a tie in one step: the lower index [I: stock's tie
+// order is not read])
+void Sim::spareFirstStrike(double t) {
+    if (!p_.rider_spare_first_strike || !slots_on_ || parts_.size() < 2) return;
+    Part& A = parts_[0];
+    Part& D = parts_[1];
+    if (D.figureless || !D.unit || D.planned >= D.standing || D.planned <= D.died) return;   // a kill, or nothing open
+    auto alive = [](const Fig& g) { return g.st != FigState::Dying && g.st != FigState::Removed; };
+    int spare = -1, spares = 0;
+    for (size_t i = 0; i < D.figs.size(); ++i) {
+        const Fig& g = D.figs[i];
+        if (alive(g) && g.doomed && !g.path_mark) {
+            spare = static_cast<int>(i);
+            ++spares;
+        }
+    }
+    if (spares != 1 || D.figs[spare].strikers > 0) return;
+    int lt = -1;
+    for (size_t i = 0; i < D.figs.size() && lt < 0; ++i)
+        if (alive(D.figs[i]) && D.unit->members[D.figs[i].member].last_to_die) lt = static_cast<int>(i);
+    std::vector<int> cand;
+    std::vector<float> cx, cy;
+    for (size_t i = 0; i < D.figs.size(); ++i) {
+        const Fig& g = D.figs[i];
+        if (!alive(g) || g.returning || g.path_mark || static_cast<int>(i) == lt) continue;
+        float x = 0, y = 0;
+        position(1, static_cast<int>(i), t, x, y);
+        cand.push_back(static_cast<int>(i));
+        cx.push_back(x);
+        cy.push_back(y);
+    }
+    if (cand.empty()) return;
+    // the riders standing at the gate in figure order, and the first to reach its line (the shortest ride)
+    int first = -1;
+    double firstLen = 0;
+    std::vector<int> claimed;
+    int target = -1;
+    std::vector<int> riders;
+    for (size_t i = 0; i < A.figs.size(); ++i) {
+        const Fig& r = A.figs[i];
+        if (r.flyer || r.slot < 0 || r.ride_len < 0 || !alive(r)) continue;
+        riders.push_back(static_cast<int>(i));
+        if (first < 0 || r.ride_len < firstLen - 1e-3) {   // whole steps of the ride: a tie within 1e-3 keeps the lower index
+            first = static_cast<int>(i);
+            firstLen = r.ride_len;
+        }
+    }
+    if (first < 0) return;
+    for (int ri : riders) {
+        float rx = 0, ry = 0;
+        position(0, ri, t, rx, ry);
+        int best = -1, any = -1;
+        double bd = 0, ad = 0;
+        for (size_t c = 0; c < cand.size(); ++c) {
+            const double d = std::sqrt((cx[c] - rx) * (cx[c] - rx) + (cy[c] - ry) * (cy[c] - ry));
+            if (any < 0 || d < ad) {
+                any = cand[c];
+                ad = d;
+            }
+            if (std::find(claimed.begin(), claimed.end(), cand[c]) != claimed.end()) continue;
+            if (best < 0 || d < bd) {
+                best = cand[c];
+                bd = d;
+            }
+        }
+        const int pick = best >= 0 ? best : any;
+        claimed.push_back(pick);
+        if (ri == first) {
+            target = pick;
+            break;
+        }
+    }
+    if (target < 0 || target == spare || D.figs[target].strikers > 0) return;
+    D.figs[spare].doomed = false;
+    D.figs[target].doomed = true;
+    int keep = lt;
+    for (Fig& g : D.figs)
+        if (alive(g)) g.protect = false;
+    for (size_t i = 0; i < D.figs.size() && keep < 0; ++i)
+        if (alive(D.figs[i]) && !D.figs[i].doomed) keep = static_cast<int>(i);
+    if (keep >= 0) D.figs[keep].protect = true;
+    r_.defender.protected_figure = keep >= 0 ? static_cast<int32_t>(D.figs[keep].index) : -1;
+    note(t, "5519 spare " + std::to_string(D.figs[spare].index) + " -> " + std::to_string(D.figs[target].index) +
+                " (rider " + std::to_string(A.figs[first].index) + ")");
+    slot_spare_ = target;
 }
 
 // 5088 F4: a rider's first ride in phase 3 under rider_line_slots: the target look() reserved gives way to its picks and
@@ -2629,7 +2989,9 @@ void Sim::look(int pi, int fi, double t) {
             }
             // 5088 F4 (rider_line_slots): a rider's first ride in phase 3 goes straight to its line slot
             const int slotted = placed && !f3 && code == 1120 ? slotRide(pi, fi, t, dur) : -1;
-            if (placed && (f3 || (slotted >= 0 ? slotted == 0 : !moveTo(pi, fi, t, code, dur)))) {   // within reach: no move
+            if (placed && (f3 || (slotted >= 0 ? slotted == 0
+                                               : !moveTo(pi, fi, t, code, dur, false, 0,
+                                                         P.role == Role::Attacker)))) {   // within reach: no move
                 f.engaged = true;
                 // 5071: a rider still in its run (1140) or combat ready after its run strike (1100) strikes at once
                 if (f.rode && (f.last == 1120 || f.combat_ready) && runStrikes(pi, f) &&
@@ -2899,7 +3261,7 @@ void Sim::waveCut(double t) {
         parts_[1].reserved++;
         double dur = 0;
         const int32_t code = f.st == FigState::Charge ? 1120 : (has(mem(0, f), "Run") ? 1400 : 0);
-        if (moveTo(0, fi, t, code, dur, true)) {
+        if (moveTo(0, fi, t, code, dur, true, 0, parts_[0].role == Role::Attacker)) {   // 5561: its claimed target
             f.until = t + dur;   // a new leg in the same request (step code 0 keeps the run)
             step(0, fi, f.st, 0, f.st == FigState::Charge ? 2 : 1);
         }
@@ -3046,6 +3408,10 @@ bool Sim::landDue(int pi, int fi, double t) {
         const int32_t trig = f.next_hit < f.tm.hit_ids.size() ? f.tm.hit_ids[f.next_hit] : -1;
         const double launch = f.t0 + f.tm.hits[f.next_hit++];
         if (f.tpart < 0) continue;
+        // 5396 (CombatParams::struck_hits_stop_at_death, unit-combat-server.md 18.106): a struck striker's hit due from
+        // the step of its death on never lands, as stock's [L] (of two strikers due on each other in one step, the one the
+        // step takes first lands: stock shows no mutual landing in one frame)
+        if (f.strike_dying && p_.struck_hits_stop_at_death && launch > f.killed_at - kEps) continue;
         Landing l;
         l.launch = launch;
         l.spart = pi;
@@ -3075,6 +3441,31 @@ bool Sim::landDue(int pi, int fi, double t) {
         }
     }
     return spent;
+}
+
+// 5396 (CombatParams::struck_hits_stop_at_death, unit-combat-server.md 18.106): in a wave fight the hits of the strikes
+// under way that fall due in this step land in the order of their moments, before the figures step (the figure loop
+// takes them in part and figure order): a striker struck by an earlier hit of the same step is struck before its own
+// hit, which landDue then drops, as stock's striker that died first lands nothing [L]. Ties keep the figure order. A
+// strike not yet timed (stuck, live and waiting for its clip) or of a one-shot weapon is left to progress().
+void Sim::dueInOrder(double t) {
+    struct Due {
+        double at;
+        int pi, fi;
+    };
+    std::vector<Due> due;
+    for (size_t pi = 0; pi < parts_.size(); ++pi)
+        for (size_t i = 0; i < parts_[pi].figs.size(); ++i) {
+            const Fig& f = parts_[pi].figs[i];
+            if (!(f.st == FigState::Strike || f.strike_dying) || f.stuck || f.live_wait || f.tpart < 0) continue;
+            if (f.next_hit >= f.tm.hits.size() || f.t0 + f.tm.hits[f.next_hit] > t + kEps) continue;
+            const CombatWeapon* w = weapon(static_cast<int>(pi), f, parts_[f.tpart].city);
+            if (w && w->one_shot) continue;
+            due.push_back(Due{f.t0 + f.tm.hits[f.next_hit], static_cast<int>(pi), static_cast<int>(i)});
+        }
+    if (due.size() < 2) return;
+    std::stable_sort(due.begin(), due.end(), [](const Due& a, const Due& b) { return a.at < b.at; });
+    for (const Due& d : due) landDue(d.pi, d.fi, t);
 }
 
 void Sim::land(const Landing& l) {
@@ -3360,9 +3751,14 @@ void Sim::die(int pi, int fi, double t) {
     // 5190 (melee_stock_waves (5)): a wave figure struck while its strike clip plays is dead for every count and chooser
     // (state Dying) but keeps its clip and its target; its hits land and its death request comes at the clip's end (the
     // tick's Dying case) [L 18.90 E, 18.92]. Not a one-shot striker (its own hit kills it), not a strike that does not
-    // play (stuck, or live still waiting for its clip: struck standing, it dies at once)
-    if (wave(pi, f) && f.st == FigState::Strike && f.tpart >= 0 && !f.stuck && !f.live_wait &&
-        t - f.t0 + kEps < f.tm.duration) {
+    // play (stuck, or live still waiting for its clip: struck standing, it dies at once; 5514: a waiting 1140 excepted)
+    // 5391 (struck_1100_dies_at_hit): only a struck charge attack (1140) plays its clip on; any other struck strike (1100)
+    // is cut at the hit and asks its death there, as stock's [L 18.106 (1), 18.111]
+    // 5514 (struck_waiting_charge_plays_on): live, a struck 1140 still waiting for the controller to play its clip is
+    // kept as well; its clock starts when the clip plays (the tick's Dying case)
+    const bool waiting = p_.struck_waiting_charge_plays_on && fb_ && f.live_wait && f.code == 1140;
+    if (wave(pi, f) && f.st == FigState::Strike && f.tpart >= 0 && !f.stuck && (!f.live_wait || waiting) &&
+        (waiting || t - f.t0 + kEps < f.tm.duration) && (!p_.struck_1100_dies_at_hit || f.code == 1140)) {
         const CombatWeapon* w = weapon(pi, f, parts_[f.tpart].city);
         if (!(w && w->one_shot)) {
             f.strike_dying = true;
@@ -3663,8 +4059,12 @@ bool Sim::advanceStay(int pi, int fi, double t) {
             for (size_t k = 0; k < m; ++k) {
                 if (taken[k]) continue;
                 const float* s = kRiderSlots[slot_order_[k]];
-                const double sx = slot_cx_ + slot_fx_ * s[0] + slot_lx_ * s[1] - gx;
-                const double sy = slot_cy_ + slot_fy_ * s[0] + slot_ly_ * s[1] - gy;
+                double sx = slot_cx_ + slot_fx_ * s[0] + slot_lx_ * s[1] - gx;
+                double sy = slot_cy_ + slot_fy_ * s[0] + slot_ly_ * s[1] - gy;
+                if (slots_form_ && k < slot_px_.size()) {   // 5517: the per-fight ride ends
+                    sx = static_cast<double>(slot_px_[k]) - gx;
+                    sy = static_cast<double>(slot_py_[k]) - gy;
+                }
                 const double d = sx * sx + sy * sy;
                 if (best < 0 || d < bd) {
                     best = static_cast<int>(k);
@@ -3681,7 +4081,13 @@ bool Sim::advanceStay(int pi, int fi, double t) {
                 g.slot = -1;   // no place left: it walks home [I]
                 continue;
             }
-            const float* s = kRiderSlots[slot_order_[static_cast<size_t>(place[i])]];
+            const size_t k = static_cast<size_t>(place[i]);
+            if (slots_form_ && k < slot_px_.size()) {   // 5517: the per-fight ride end of that rank
+                g.slot_x = slot_px_[k];
+                g.slot_y = slot_py_[k];
+                continue;
+            }
+            const float* s = kRiderSlots[slot_order_[k]];
             g.slot_x = slot_cx_ + slot_fx_ * s[0] + slot_lx_ * s[1];
             g.slot_y = slot_cy_ + slot_fy_ * s[0] + slot_ly_ * s[1];
         }
@@ -3799,6 +4205,49 @@ bool Sim::shipAdvance(int pi, int fi, double t) {
 // r: the start slot of the standing figure whose index is r; a missing index costs each survivor its distance to its own
 // start slot, 4742's gap rule) by the least longest distance, then the least total; a figure of another member than
 // place r's figure pays 10000 units for it, so only a pairing that cannot avoid it mixes members. Into CombatResult::homes.
+// 5508 (CombatParams::walk_home_turned, the comment there; unit-combat-server.md 18.121): stock's survivors walk home to
+// their start slots turned with the unit to face its opponent, about the unit's centre [L 5183, W91, W348]. The turn d:
+// from the participant's heading to the bearing of the opponent's centre (its root, else the centroid of its start
+// slots) from the participant's centre (its root, else the centroid of its start slots), rounded to a whole facing
+// (k x 60 degrees; adjacent plots are a whole facing apart) [I: beyond an adjacent melee]. False (no turn): a ranged
+// fight, a participant that is not the attacker or the defender, has no figures, no positions or no heading, re-laid its
+// formation in phase 1, an opponent without a position, or k = 0.
+bool Sim::homeTurn(int pi, float& cx, float& cy, float& yaw0, float& turn) const {
+    if (pi < 0 || pi > 1 || parts_.size() < 2 || (in_.flags & kCombatRanged)) return false;
+    const Part& P = parts_[pi];
+    const Part& O = parts_[pi == 0 ? 1 : 0];
+    if (P.role != Role::Attacker && P.role != Role::Defender) return false;
+    if (P.figureless || !P.placed || !P.unit || !P.unit->has_facing || P.figs.empty() || P.relaid || !O.placed) return false;
+    auto start = [](const Part& Q, double& x, double& y) {   // its root when given, else the centroid of its start slots
+        if (Q.figureless || Q.figs.empty() || (Q.unit && Q.unit->has_centre)) {
+            x = Q.cx;
+            y = Q.cy;
+            return;
+        }
+        x = y = 0;
+        for (const Fig& g : Q.figs) {
+            x += g.hx;
+            y += g.hy;
+        }
+        x /= static_cast<double>(Q.figs.size());
+        y /= static_cast<double>(Q.figs.size());
+    };
+    double px = 0, py = 0, ox = 0, oy = 0;
+    start(P, px, py);
+    start(O, ox, oy);
+    if (ox == px && oy == py) return false;
+    const double kTwoPi = 6.283185307179586, kSixth = kTwoPi / 6.0;
+    const double want = yawFacing(static_cast<float>(ox - px), static_cast<float>(oy - py));
+    const double d = std::remainder(want - static_cast<double>(P.unit->facing_yaw), kTwoPi);
+    const double k = std::round(d / kSixth);
+    if (k == 0) return false;
+    cx = static_cast<float>(px);
+    cy = static_cast<float>(py);
+    yaw0 = P.unit->facing_yaw;
+    turn = static_cast<float>(k * kSixth);
+    return true;
+}
+
 void Sim::homeTable(int pi, double t) {
     Part& P = parts_[pi];
     P.homes_set = true;
@@ -3820,14 +4269,42 @@ void Sim::homeTable(int pi, double t) {
         sy[a] = P.figs[surv[a]].y;
         position(pi, surv[a], t, sx[a], sy[a]);
     }
+    // 5508 (walk_home_turned): the start slots turned with the unit to face its opponent (homeTurn; off or no turn: the
+    // start slots as they are)
+    std::vector<float> hx(P.figs.size()), hy(P.figs.size());
+    for (size_t i = 0; i < P.figs.size(); ++i) {
+        hx[i] = P.figs[i].hx;
+        hy[i] = P.figs[i].hy;
+    }
+    float tcx = 0, tcy = 0, yaw0 = 0, turn = 0;
+    const bool turned = p_.walk_home_turned && homeTurn(pi, tcx, tcy, yaw0, turn);
+    if (turned) {
+        const double c = std::cos(static_cast<double>(turn)), s = std::sin(static_cast<double>(turn));
+        for (size_t i = 0; i < P.figs.size(); ++i) {   // yaw a faces (sin a, -cos a): +turn turns the offset as reformFirst
+            const double ex = static_cast<double>(hx[i]) - tcx, ey = static_cast<double>(hy[i]) - tcy;
+            hx[i] = static_cast<float>(tcx + c * ex - s * ey);
+            hy[i] = static_cast<float>(tcy + s * ex + c * ey);
+        }
+        HomeTurn ht;
+        ht.player = P.player;
+        ht.id = P.id;
+        ht.yaw0 = yaw0;
+        ht.turn = turn;
+        r_.turns.push_back(ht);
+    }
     std::vector<std::vector<double>> c(m, std::vector<double>(m, 0));
     for (size_t a = 0; a < m; ++a) {
-        const Fig& f = P.figs[surv[a]];
         for (size_t r = 0; r < m; ++r) {
             const bool own = owner[r] < 0;
-            const float px = own ? f.hx : P.figs[owner[r]].hx, py = own ? f.hy : P.figs[owner[r]].hy;
+            const size_t k = own ? static_cast<size_t>(surv[a]) : static_cast<size_t>(owner[r]);
+            const float px = hx[k], py = hy[k];
             const double dx = static_cast<double>(px) - sx[a], dy = static_cast<double>(py) - sy[a];
-            c[a][r] = std::sqrt(dx * dx + dy * dy) + (!own && P.figs[owner[r]].member != f.member ? 10000.0 : 0.0);
+            // 5508: a turned participant pairs across its members, as stock's survivors take turned places of other
+            // members' figures [L 5183, W91: frame5508.py's survivor -> slot lists]; turned slots of the own member can lie
+            // across the formation (W352 2026-12-14: with the member rule the stock-geometry attacker walked 39.6, 48.8 at
+            // kD 2, against 34.6 without)
+            c[a][r] = std::sqrt(dx * dx + dy * dy) +
+                      (!own && !turned && P.figs[owner[r]].member != P.figs[surv[a]].member ? 10000.0 : 0.0);
         }
     }
     const std::vector<int> col = leastLongest(c);
@@ -3836,8 +4313,9 @@ void Sim::homeTable(int pi, double t) {
         if (r < 0) continue;
         Fig& f = P.figs[surv[a]];
         P.home_place[surv[a]] = r;
-        P.home_x[surv[a]] = owner[r] < 0 ? f.hx : P.figs[owner[r]].hx;
-        P.home_y[surv[a]] = owner[r] < 0 ? f.hy : P.figs[owner[r]].hy;
+        const size_t k = owner[r] < 0 ? static_cast<size_t>(surv[a]) : static_cast<size_t>(owner[r]);
+        P.home_x[surv[a]] = hx[k];
+        P.home_y[surv[a]] = hy[k];
         HomePlace h;
         h.player = P.player;
         h.id = P.id;
@@ -3930,10 +4408,13 @@ bool Sim::tick() {
             else if (rush3_charged_) {
                 att_landed_ = true;
                 att_landed_at_ = t;
+                spareFirstStrike(t);   // 5519: the planned death phase 4 pays goes to the first striker's target
             }
         }
         // 5190 (melee_stock_waves (2)): the charges still under way at the attacker's first landing look again
         if (waves_ && att_landed_ && !wave_cut_) waveCut(t);
+        // 5396 (struck_hits_stop_at_death): the strikers' hits due in this step land in the order of their moments
+        if (waves_ && p_.struck_hits_stop_at_death) dueInOrder(t);
         for (size_t pii = 0; pii < parts_.size(); ++pii)
             for (size_t i = 0; i < parts_[pii].figs.size(); ++i) {
                 const int pi = static_cast<int>(pii);
@@ -4062,6 +4543,25 @@ bool Sim::tick() {
                     break;
                 case FigState::Dying:
                     if (f.strike_dying) {   // 5190 (5): a struck striker plays its clip on; its hits land
+                        if (f.live_wait) {
+                            // 5514 (struck_waiting_charge_plays_on; set only with it on): struck before the controller
+                            // played its 1140; the clip's clock starts when it does (as progress()), else after the
+                            // clip's length from the hit it asks its death (the rule before 5514)
+                            const Part& SP = parts_[pi];
+                            if (fb_->playing(SP.player, SP.id, f.index, f.code) ||
+                                (f.play != f.code && fb_->playing(SP.player, SP.id, f.index, f.play))) {
+                                f.live_wait = false;
+                                f.t0 = t;
+                            } else {
+                                if (t - f.killed_at + kEps >= f.tm.duration) {
+                                    f.live_wait = false;
+                                    f.strike_dying = false;
+                                    release(pi, f);
+                                    dieNow(pi, fi, t);
+                                }
+                                break;
+                            }
+                        }
                         landDue(pi, fi, t);
                         if (t - f.t0 + kEps >= f.tm.duration) {
                             // its machine is back in combat ready for one frame (stock's one frame of 1600 [L 18.92]),

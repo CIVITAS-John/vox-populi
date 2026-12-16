@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -1989,6 +1990,339 @@ C5R_TEST(next_bakes_follow_the_idle_order_and_the_visible_set) {
     f.res.nextBakes(nearH,ahead, 6);
     CHECK(ahead.size() == 1 && ahead[0].tile.x == 5 && ahead[0].tile.y == 5 && ahead[0].contentGeneration == 2);
     CHECK(nearH.empty());   // near pairs off
+}
+
+// Ticket 5537 (epic 0686 C2b): the laps of beforeDraw (DrawLaps). The parts add up to the call's total; the first draw
+// counts its catch-up bakes, its hand-over and the visible set; the same camera again changes nothing (no rings, no bakes,
+// nothing handed); a move runs the rings again; a call that returns early (no field) is not counted.
+C5R_TEST(draw_laps_split_the_call) {
+    ResidencyOptions o = fast();
+    Fixture f(o);
+    CHECK_EQ(f.res.lastDrawLaps().calls, int64_t(0));
+    auto sumOf = [](const DrawLaps& a) {
+        return a.cull + a.rings + a.upres + a.scan + a.bake + a.copies + a.caches + a.count;
+    };
+    auto partsOk = [](const DrawLaps& a) {
+        return a.cull >= 0 && a.rings >= 0 && a.upres >= 0 && a.scan >= 0 && a.bake >= 0 && a.copies >= 0 && a.caches >= 0 &&
+               a.count >= 0;
+    };
+    f.res.beforeDraw(f.d.ctx, f.r, view(8, 6), 5000);
+    const DrawLaps a = f.res.lastDrawLaps();
+    const ResidencyStats& s = f.res.stats();
+    CHECK_EQ(a.calls, int64_t(1));
+    CHECK(a.changed);
+    CHECK(a.total > 0);
+    CHECK(a.rings > 0);
+    CHECK(a.bake > 0);
+    CHECK(a.caches > 0);
+    CHECK(partsOk(a));
+    const double d1 = sumOf(a) - a.total;
+    CHECK(d1 < 1e-6 && d1 > -1e-6);
+    CHECK(a.visible > 0);
+    CHECK_EQ(a.visible, s.visible);
+    CHECK_EQ(static_cast<int64_t>(a.bakes), s.bakes);   // the catch-up's bakes (near pairs off)
+    CHECK(a.bakes > 0);
+    CHECK(a.handed >= a.bakes);
+    CHECK_EQ(static_cast<int64_t>(a.drawCopies), s.drawCopies);
+    CHECK(a.drawCopies > 0);   // arrays on: the tiles within one ring get their draw copies
+    // the same camera: no change, no rings, no bakes, nothing handed, no copies
+    f.res.beforeDraw(f.d.ctx, f.r, view(8, 6), 5000);
+    const DrawLaps b = f.res.lastDrawLaps();
+    CHECK_EQ(b.calls, int64_t(2));
+    CHECK(!b.changed);
+    CHECK_EQ(b.rings, 0.0);
+    CHECK_EQ(b.bakes, 0u);
+    CHECK_EQ(b.handed, 0u);
+    CHECK_EQ(b.drawCopies, 0u);
+    CHECK(b.total > 0);
+    CHECK(partsOk(b));
+    const double d2 = sumOf(b) - b.total;
+    CHECK(d2 < 1e-6 && d2 > -1e-6);
+    // a move: the set changes, the rings run again
+    f.res.beforeDraw(f.d.ctx, f.r, view(12, 8), 5000);
+    const DrawLaps c = f.res.lastDrawLaps();
+    CHECK_EQ(c.calls, int64_t(3));
+    CHECK(c.changed);
+    CHECK(c.rings > 0);
+    CHECK(c.handed > 0);
+    // a residency without a field returns early: not counted
+    Residency none;
+    none.beforeDraw(f.d.ctx, f.r, view(8, 6), 5000);
+    CHECK_EQ(none.lastDrawLaps().calls, int64_t(0));
+}
+
+// Ticket 5586: the rings and the bake order of today's rule, written here from it (terrain-bake-residency.md 11): a
+// breadth-first walk over the 8 neighbours (columns wrapping with the field, rows not) from the visible tiles in their
+// order; the order is the land tiles in walk order, then the land tiles the walk did not reach, by index.
+static void refRings(const Residency& r, bool wrap, const std::vector<uint32_t>& vis, std::vector<int>& dist,
+                     std::vector<uint32_t>& order) {
+    const int tx = static_cast<int>(r.tilesX()), ty = static_cast<int>(r.tilesY());
+    const uint32_t n = static_cast<uint32_t>(tx * ty);
+    dist.assign(n, -1);
+    std::vector<uint32_t> q;
+    for (uint32_t i : vis)
+        if (dist[i] < 0) {
+            dist[i] = 0;
+            q.push_back(i);
+        }
+    for (size_t h = 0; h < q.size(); ++h) {
+        const int x = static_cast<int>(q[h]) % tx, y = static_cast<int>(q[h]) / tx;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                int nx = x + dx;
+                const int ny = y + dy;
+                if ((!dx && !dy) || ny < 0 || ny >= ty) continue;
+                if (nx < 0 || nx >= tx) {
+                    if (!wrap) continue;
+                    nx = (nx + tx) % tx;
+                }
+                const uint32_t j = static_cast<uint32_t>(ny * tx + nx);
+                if (dist[j] >= 0) continue;
+                dist[j] = dist[q[h]] + 1;
+                q.push_back(j);
+            }
+    }
+    order.clear();
+    auto land = [&](uint32_t i) { return r.tileClass(i % tx, i / tx) >= 2; };
+    for (uint32_t i : q)
+        if (land(i)) order.push_back(i);
+    for (uint32_t i = 0; i < n; ++i)
+        if (land(i) && dist[i] < 0) order.push_back(i);
+}
+
+// Ticket 5586 (epic 0686): at radius -1 a visible-set change sets rings 0 and 1 at once (the same frame's draw copies) and
+// defers the full rings and the bake order; the first reader that needs the order rebuilds it, and it is today's. Against
+// the walk above and against an eager residency (radius 128 covers this map: its rings run in setView as before, nothing is
+// evicted) over a set of view changes, with a reader after a change and with several changes before one reader; the field
+// without and with wrap (view (0, 6): ring 1 wraps to column 15). Then a view whose visible set is the last change's in
+// another depth order (a high camera that sees every tile, from the south and from the north; a probe residency checks it): no change, and the order a reader
+// gets is still the change's (the walk takes ring 0 in the list's order at the change).
+C5R_TEST(rings_deferred_rings_0_1_at_once_and_todays_order_after) {
+    const std::string exe = c5r::test::exePath();   // skips when C5R_EXE is not set
+    for (int w = 0; w < 2; ++w) {
+        const bool wrap = w == 1;
+        Dev d;
+        heightfield::HeightGrid g = field();
+        g.wrapX = wrap;
+        terrain::Renderer rl, re;
+        CHECK_OK(rl.init(d.dev, std::wstring(exe.begin(), exe.end()), L""));
+        CHECK_OK(re.init(d.dev, std::wstring(exe.begin(), exe.end()), L""));
+        CHECK_OK(rl.setHeightField(g, 1));
+        CHECK_OK(re.setHeightField(g, 1));
+        StandinBaker bl{StandinFaults()}, be{StandinFaults()}, bp{StandinFaults()};
+        CHECK_OK(bl.init(d.dev, d.ctx));
+        CHECK_OK(be.init(d.dev, d.ctx));
+        CHECK_OK(bp.init(d.dev, d.ctx));
+        ResidencyOptions oe = fast();
+        oe.radius = 128;
+        Residency lazy, eager;
+        CHECK_OK(lazy.init(&bl, fast()));
+        CHECK_OK(eager.init(&be, oe));
+        CHECK_OK(lazy.onField(d.dev, g, 1, 1));
+        CHECK_OK(eager.onField(d.dev, g, 1, 1));
+        struct Step {
+            ResidencyView v;
+            bool read;   // read the order after this step
+        };
+        const Step steps[] = {{view(8, 6), true},  {view(9, 6), false}, {view(12, 8), true},
+                              {view(3, 3), false}, {view(0, 6), false}, {view(0, 6), true},
+                              {view(8, 6, 400.0f, 300.0f), true},       {view(15, 10), false},
+                              {view(2, 1), true}};
+        std::vector<uint32_t> vis, visE, ordL, ordE, ref, seed;   // seed: the visible list at the last change
+        std::vector<int> dist;
+        std::vector<uint64_t> digL, digE;
+        int changes = 0, reads = 0;
+        for (const Step& st : steps) {
+            lazy.beforeDraw(d.ctx, rl, st.v, 5000);
+            eager.beforeDraw(d.ctx, re, st.v, 5000);
+            lazy.visibleTiles(vis);
+            eager.visibleTiles(visE);
+            CHECK(!vis.empty());
+            CHECK(vis == visE);
+            CHECK(!eager.ringsDeferred());
+            if (lazy.lastDrawLaps().changed) {
+                CHECK(lazy.ringsDeferred());
+                changes++;
+                seed = vis;
+            }
+            refRings(lazy, wrap, seed, dist, ref);
+            // rings 0 and 1 in the same frame (beyond them -1 while deferred); the eager residency has every ring
+            const bool def = lazy.ringsDeferred();
+            uint32_t badL = 0, badE = 0;
+            for (uint32_t i = 0; i < TX * TY; ++i) {
+                const int want = dist[i], wantL = def && want > 1 ? -1 : want;
+                if (lazy.tileRing(i % TX, i / TX) != wantL) badL++;
+                if (eager.tileRing(i % TX, i / TX) != want) badE++;
+            }
+            CHECK_EQ(badL, 0u);
+            CHECK_EQ(badE, 0u);
+            // the frame's bakes and its draw copies (the tiles within one ring) are the eager residency's
+            CHECK_EQ(lazy.stats().bakes, eager.stats().bakes);
+            CHECK_EQ(lazy.stats().drawInUse, eager.stats().drawInUse);
+            CHECK_EQ(lazy.stats().drawCopies, eager.stats().drawCopies);
+            for (uint32_t i = 0; i < TX * TY; ++i) CHECK_EQ(lazy.tileBaked(i % TX, i / TX), eager.tileBaked(i % TX, i / TX));
+            if (!st.read) continue;
+            reads++;
+            lazy.bakeOrder(ordL);
+            eager.bakeOrder(ordE);
+            CHECK(!lazy.ringsDeferred());
+            CHECK(!ordL.empty());
+            CHECK(ordL == ref);
+            CHECK(ordE == ref);
+            uint32_t bad = 0;
+            for (uint32_t i = 0; i < TX * TY; ++i) bad += lazy.tileRing(i % TX, i / TX) != dist[i];
+            CHECK_EQ(bad, 0u);
+            CHECK_OK(lazy.fieldDigest(digL));
+            CHECK_OK(eager.fieldDigest(digE));
+            CHECK(digL.size() == 3 && digE.size() == 3 && digL[2] == digE[2]);
+        }
+        CHECK(changes >= 6);   // the repeated view (0, 6) changes nothing
+        CHECK_EQ(reads, 5);
+        // the same set in another depth order: two probe views whose lists hold the same tiles, their land tiles in
+        // another order (the probe bakes nothing: burst 0, no catch-up). setView sorts by clip w, and a camera that looks
+        // from the south or the north has no x in w, so a near camera's set moves with every tilt that reorders it (the
+        // first grid over heights 150-230 and distances 60-160 at tile (6, 5) found no pair, GAP 2026-12-15); a high
+        // camera over the map's centre sees every tile, and looking from the south or from the north reverses the rows
+        // (5586, third W14)
+        terrain::Renderer rp;
+        CHECK_OK(rp.init(d.dev, std::wstring(exe.begin(), exe.end()), L""));
+        CHECK_OK(rp.setHeightField(g, 1));
+        ResidencyOptions op = fast();
+        op.burst = 0;
+        op.catchUpVisible = false;
+        Residency probe;
+        CHECK_OK(probe.init(&bp, op));
+        CHECK_OK(probe.onField(d.dev, g, 1, 1));
+        auto landOnly = [&](const std::vector<uint32_t>& v) {
+            std::vector<uint32_t> o;
+            for (uint32_t i : v)
+                if (probe.tileClass(i % TX, i / TX) >= 2) o.push_back(i);
+            return o;
+        };
+        std::map<std::vector<uint32_t>, std::pair<std::vector<uint32_t>, ResidencyView>> bySet;
+        ResidencyView va, vb;
+        bool found = false;
+        const float cand[][2] = {{1500.0f, 60.0f}, {1500.0f, -60.0f}, {2000.0f, 120.0f}, {2000.0f, -120.0f}};
+        for (const auto& c : cand) {
+            if (found) break;
+            const ResidencyView v = view(8, 6, c[0], c[1]);
+            probe.beforeDraw(d.ctx, rp, v, 5000);
+            std::vector<uint32_t> pv, ps;
+            probe.visibleTiles(pv);
+            ps = pv;
+            std::sort(ps.begin(), ps.end());
+            auto it = bySet.find(ps);
+            if (it == bySet.end()) {
+                bySet[ps] = std::make_pair(pv, v);
+            } else if (landOnly(it->second.first) != landOnly(pv)) {
+                va = it->second.second;
+                vb = v;
+                found = true;
+            }
+        }
+        CHECK_EQ(probe.stats().bakes, int64_t(0));
+        CHECK(found);
+        if (!found) continue;
+        lazy.beforeDraw(d.ctx, rl, view(14, 10), 5000);   // away first: va is a change
+        eager.beforeDraw(d.ctx, re, view(14, 10), 5000);
+        lazy.beforeDraw(d.ctx, rl, va, 5000);
+        eager.beforeDraw(d.ctx, re, va, 5000);
+        CHECK(lazy.lastDrawLaps().changed);
+        lazy.visibleTiles(seed);
+        lazy.beforeDraw(d.ctx, rl, vb, 5000);
+        eager.beforeDraw(d.ctx, re, vb, 5000);
+        CHECK(!lazy.lastDrawLaps().changed);
+        CHECK(lazy.ringsDeferred());
+        lazy.visibleTiles(vis);
+        CHECK(landOnly(vis) != landOnly(seed));
+        std::vector<uint32_t> refNow;
+        refRings(lazy, wrap, vis, dist, refNow);
+        refRings(lazy, wrap, seed, dist, ref);
+        CHECK(ref != refNow);
+        lazy.bakeOrder(ordL);
+        eager.bakeOrder(ordE);
+        CHECK(ordE == ref);
+        CHECK(ordL == ref);
+    }
+}
+
+// Ticket 5586: a reader rebuilds the deferred order only when a bake needs it (nextBakes runs inside the predraw, so a
+// rebuild there would bring the walk back). Everything baked: nextBakes and idle() answer as before (nothing) and leave the
+// rings deferred; a raised visible tile is hinted from the visible set, still deferred; idle() then needs the order: rebuilt
+// (today's), the tile baked; a raised tile beyond ring 1: nextBakes rebuilds and hints it. A radius under the whole map
+// keeps the rings eager (its eviction needs every ring).
+C5R_TEST(rings_deferred_readers_rebuild_only_when_a_bake_needs_the_order) {
+    Fixture f(fast());
+    f.res.beforeDraw(f.d.ctx, f.r, view(8, 6), 5000);
+    CHECK(f.res.ringsDeferred());
+    f.idleUntilAhead();   // the bake-ahead needs the order
+    CHECK(f.res.stats().aheadDone);
+    CHECK(!f.res.ringsDeferred());
+    CHECK_EQ(f.res.stats().resident, LAND);
+    f.res.beforeDraw(f.d.ctx, f.r, view(12, 8), 5000);
+    CHECK(f.res.lastDrawLaps().changed);
+    CHECK(f.res.ringsDeferred());
+    std::vector<Residency::Hint> nearH, ahead;   // `near` is a Windows macro
+    f.res.nextBakes(nearH, ahead, 6);
+    CHECK(ahead.empty());
+    for (int i = 0; i < 3; ++i) {
+        Sleep(1);
+        f.res.idle(f.d.ctx, 50);
+    }
+    CHECK(f.res.ringsDeferred());
+    CHECK_EQ(f.res.stats().bakes, static_cast<int64_t>(LAND));
+    // a raised visible tile: hinted from the visible set without the order
+    std::vector<uint32_t> vis, ord, ref;
+    std::vector<int> dist;
+    f.res.visibleTiles(vis);
+    uint32_t v0 = TX * TY;
+    for (uint32_t i : vis)
+        if (f.res.tileClass(i % TX, i / TX) >= 2) {
+            v0 = i;
+            break;
+        }
+    CHECK(v0 < TX * TY);
+    if (v0 >= TX * TY) return;
+    CHECK(f.res.raiseTile(v0 % TX, v0 / TX));
+    f.res.nextBakes(nearH, ahead, 6);
+    CHECK(ahead.size() == 1 && ahead[0].tile.x == v0 % TX && ahead[0].tile.y == v0 / TX && ahead[0].contentGeneration == 2);
+    CHECK(f.res.ringsDeferred());
+    Sleep(1);
+    f.res.idle(f.d.ctx, 50);   // a bake needs the order
+    CHECK(!f.res.ringsDeferred());
+    CHECK(f.res.tileBaked(v0 % TX, v0 / TX));
+    refRings(f.res, false, vis, dist, ref);
+    f.res.bakeOrder(ord);
+    CHECK(ord == ref);
+    // a raised tile beyond ring 1 after the next move: nextBakes needs the order
+    f.res.beforeDraw(f.d.ctx, f.r, view(3, 3), 5000);
+    CHECK(f.res.ringsDeferred());
+    f.res.visibleTiles(vis);
+    refRings(f.res, false, vis, dist, ref);
+    CHECK(!ref.empty());
+    if (ref.empty()) return;
+    const uint32_t farTile = ref.back();   // the land tile farthest from the view
+    CHECK(dist[farTile] > 1);
+    CHECK_EQ(f.res.tileRing(farTile % TX, farTile / TX), -1);
+    CHECK(f.res.raiseTile(farTile % TX, farTile / TX));
+    f.res.nextBakes(nearH, ahead, 6);
+    CHECK(ahead.size() == 1 && ahead[0].tile.x == farTile % TX && ahead[0].tile.y == farTile / TX);
+    CHECK(!f.res.ringsDeferred());
+    CHECK_EQ(f.res.tileRing(farTile % TX, farTile / TX), dist[farTile]);
+    f.res.bakeOrder(ord);
+    CHECK(ord == ref);
+    // radius 3: the rings stay eager
+    ResidencyOptions o3 = fast();
+    o3.radius = 3;
+    Fixture e(o3);
+    e.res.beforeDraw(e.d.ctx, e.r, view(8, 6), 5000);
+    CHECK(e.res.lastDrawLaps().changed);
+    CHECK(!e.res.ringsDeferred());
+    e.res.visibleTiles(vis);
+    refRings(e.res, false, vis, dist, ref);
+    uint32_t bad = 0;
+    for (uint32_t i = 0; i < TX * TY; ++i) bad += e.res.tileRing(i % TX, i / TX) != dist[i];
+    CHECK_EQ(bad, 0u);
 }
 
 C5R_TEST_MAIN

@@ -11,6 +11,8 @@
 #include "vp_pacing.h"                   // ticket 0688: the pass's stage marks (shell/common)
 #include <algorithm>
 #include <cmath>
+#include <cstdio>    // ticket 5553: the W6 check's fatal line
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -21,6 +23,26 @@ namespace c5t = c5r::terrain;
 namespace c5h = c5r::heightfield;
 
 namespace {
+// Ticket 5554 (design 3 step 1, row S4 of pan-coherence.md 5.20.11): the recordings' draw-stage time on the calling thread,
+// added only where a pass timer runs (the render thread: vppacing::CurrentPass is thread-local, null on a pool worker, whose
+// stage marks count nothing either). The render thread reads its own as a window (Scene::draw: the draw's start to the mid
+// mark), so that drawMidTicks leaves out exactly the recording its own draw stage counted, whichever list ran there and
+// whether at its record point, at its own join or helped at another join (W4). A worker's copy is read by nobody.
+int64_t& RaPassDrawTicks()
+{
+	static thread_local int64_t t = 0;
+	return t;
+}
+
+void RaAddPassDraw(int64_t ticks)
+{
+	if(vppacing::CurrentPass())
+		RaPassDrawTicks() += ticks;
+}
+
+// ticket 5554: the lists' names in the LOUD lines (as 0753's and 5553's)
+const char* const kRaWhat[kSceneLists] = {"the terrain", "the arc to the trees", "the cloud planes and the path"};
+
 // Ticket 5052 (T): the fog scene's plot table for the units' $(TERRAIN), beside each setPlotStates before beginFrame (the
 // same width and height as the states; key = the fog scene's read count). No fog scene or no good read: null (every unit
 // DIRT, counted plotNoTable). The units copy only with UnitsOptions::triggerTerrain on. unit-combat-server.md 18.25.3.
@@ -280,13 +302,47 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 		const bool want = o.recordAhead == 1 || (o.recordAhead < 0 && m_raDriverLists && jobs > 0);
 		m_raOn = false;
 		if(want && dev)
-		{
-			const HRESULT hr = dev->CreateDeferredContext(0, &m_raCtx);
-			if(SUCCEEDED(hr) && m_raCtx)
+		{   // ticket 5553 (design 3 step 0, W1): one deferred context per list (T, M, E), all three or none
+			HRESULT hr = S_OK;
+			for(int i = 0; i < kSceneLists && SUCCEEDED(hr); ++i)
+			{
+				hr = dev->CreateDeferredContext(0, &m_ra[i].ctx);
+				if(SUCCEEDED(hr) && !m_ra[i].ctx)
+					hr = E_POINTER;
+			}
+			if(SUCCEEDED(hr))
 				m_raOn = true;
 			else
-				RNote("LOUD: record ahead: CreateDeferredContext failed 0x%08X: the draw stage's end is drawn inline at its place "
+			{
+				for(RaList& l : m_ra)
+					SafeRelease(l.ctx);
+				RNote("LOUD: record ahead: CreateDeferredContext failed 0x%08X: every stage is drawn inline at its place "
 				      "(ticket 0753)", (unsigned)hr);
+			}
+		}
+		// ticket 5553 (W6, TEST ONLY): C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW = N adds N to the frame id every list is stamped
+		// with, so that the execute's check finds a mismatch (the failing-first test of the check). Taken only with record ahead
+		// on and the TEST key render_test_record_ahead_always=1, LOUD; anything but a whole number is ignored, LOUD
+		m_raTestFrameSkew = 0;
+		{
+			char v[32] = {};
+			const DWORD n = GetEnvironmentVariableA("C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW", v, (DWORD)sizeof(v));
+			if(n > 0 && n < sizeof(v))
+			{
+				char* end = nullptr;
+				const long long k = strtoll(v, &end, 10);
+				if(!m_raOn || !o.recordAheadAlways)
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=%s ignored: only with record ahead on and "
+					      "render_test_record_ahead_always=1 (ticket 5553)", v);
+				else if(end == v || *end)
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=%s ignored: not a whole number (ticket 5553)", v);
+				else
+				{
+					m_raTestFrameSkew = k;
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=%lld: every recorded list is stamped with the frame id "
+					      "plus %lld, so its execute finds a mismatch (ticket 5553, W6)", k, k);
+				}
+			}
 		}
 		RNote("record ahead: %s (render_record_ahead=%s, ticket 0753): driver command lists %s, frame-jobs workers %d%s%s",
 		      !m_raOn ? "off"
@@ -297,6 +353,90 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 		      o.recordAhead < 0 ? "auto" : o.recordAhead ? "1" : "0", m_raDriverLists ? "yes" : "no (the runtime replays a list's calls)",
 		      jobs, o.recordAhead == 1 && !m_raDriverLists ? "; LOUD: on by the key without driver command lists" : "",
 		      m_raOn && o.recordAheadAlways ? "; LOUD: TEST KEY render_test_record_ahead_always=1: recorded on every draw" : "");
+		// ticket 5554 (design 3 step 1, W9; research/07 architect-2026-12-12-record-on-worker.md 4): the lists as frame jobs only
+		// with record ahead on (its three contexts), at least one pool worker and a device that is not single-threaded; auto
+		// is off in this ticket (the default's A/B is a later ticket); 1 also without driver command lists (as A4's 1: the
+		// runtime records the lists, LOUD). Any TEST key with the jobs on makes the owner checks fatal (W5)
+		m_raJobs = false;
+		m_raJobLists = 0;
+		{
+			const UINT flags = dev ? dev->GetCreationFlags() : 0u;
+			const bool single = (flags & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+			const bool prevent = (flags & D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS) != 0;
+			const unsigned lists = o.recordAheadJobsLists >= 1 && o.recordAheadJobsLists <= 7 ? (unsigned)o.recordAheadJobsLists : 7u;
+			const char* why = o.recordAheadJobs < 0 ? "auto is off until the default's A/B"
+			                  : o.recordAheadJobs == 0 ? "render_record_ahead_jobs=0"
+			                  : !m_raOn ? "record ahead is off"
+			                  : jobs < 1 ? "no frame-jobs worker"
+			                  : single ? "the device is single-threaded" : nullptr;
+			m_raJobs = why == nullptr;
+			m_raJobLists = m_raJobs ? lists : 0u;
+			const bool testKey = o.frameJobsJitter || o.recordAheadAlways || o.recordAheadEndOnly || o.recordAheadJobsLists != 0;
+			if(m_raJobs && testKey)
+				FrameJobsSetOwnerChecksFatal(true);   // W5: fatal with any TEST key while the lists are jobs
+			char ls[8] = {};
+			{
+				size_t k = 0;
+				for(int i = 0; i < kSceneLists; ++i)
+					if(m_raJobLists & (1u << i))
+						ls[k++] = "TME"[i];
+				if(!k)
+					ls[0] = '-';
+			}
+			RNote("record ahead jobs: %s (render_record_ahead_jobs=%s, ticket 5554): lists %s; device flags 0x%X (single-threaded %s, "
+			      "PREVENT_INTERNAL_THREADING_OPTIMIZATIONS %s), driver command lists %s, frame-jobs workers %d%s%s%s%s",
+			      m_raJobs ? "on: each recorded list a frame job on its own context, joined at its place" : "off",
+			      o.recordAheadJobs < 0 ? "auto" : o.recordAheadJobs ? "1" : "0", ls, (unsigned)flags, single ? "yes" : "no",
+			      prevent ? "set" : "not set", m_raDriverLists ? "yes" : "no", jobs, why ? ": " : "", why ? why : "",
+			      m_raJobs && !m_raDriverLists ? "; LOUD: on by the key without driver command lists" : "",
+			      !m_raJobs ? ""
+			      : o.recordAheadJobsLists ? "; LOUD: TEST KEY render_test_record_ahead_jobs_lists: only these lists are jobs, owner "
+			                                 "checks fatal"
+			      : testKey ? "; LOUD: a TEST key is set: owner checks fatal" : "");
+		}
+		// ticket 5554 (TEST ONLY): the log-order and the throw seams of the jobs' tests (srv_render_scene.h m_raTestJobLog)
+		m_raTestJobLog = false;
+		m_raTestThrow = 0;
+		{
+			char v[16] = {};
+			const DWORD n = GetEnvironmentVariableA("C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG", v, (DWORD)sizeof(v));
+			if(n > 0 && n < sizeof(v))
+			{
+				if(!m_raOn || !o.recordAheadAlways || strcmp(v, "1") != 0)
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG=%s ignored: only 1, with record ahead on and "
+					      "render_test_record_ahead_always=1 (ticket 5554)", v);
+				else
+				{
+					m_raTestJobLog = true;
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_JOBS_LOG=1: each recording writes three numbered lines, each join one "
+					      "line before them (ticket 5554, W8)");
+				}
+			}
+			char t[16] = {};
+			const DWORD nt = GetEnvironmentVariableA("C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW", t, (DWORD)sizeof(t));
+			if(nt > 0 && nt < sizeof(t))
+			{
+				unsigned bits = 0;
+				bool bad = false;
+				for(const char* c = t; *c; ++c)
+					if(*c == 't')
+						bits |= 1u << kSceneListT;
+					else if(*c == 'm')
+						bits |= 1u << kSceneListM;
+					else if(*c == 'e')
+						bits |= 1u << kSceneListE;
+					else
+						bad = true;
+				if(!m_raOn || !o.recordAheadAlways || bad || !bits)
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW=%s ignored: only the letters t, m, e, with record ahead "
+					      "on and render_test_record_ahead_always=1 (ticket 5554)", t);
+				else
+				{
+					m_raTestThrow = bits;
+					RNote("LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW=%s: those lists' recordings throw (ticket 5554, W7)", t);
+				}
+			}
+		}
 	}
 	if(m_units)   // epic 0375, issue 4454
 		m_units->setDevice(dev);
@@ -660,9 +800,13 @@ void Scene::releaseSource()
 void Scene::releaseDevice()
 {
 	joinUnitsJob(false);       // ticket 0711 (R3): a forked begin ends before the module loses its device
+	raJoinAll();               // ticket 5554 (W6): a list's job ends before its context and targets go
 	dropRecorded();            // ticket 0753 (J3): a recorded list and the deferred context go with the device
-	SafeRelease(m_raCtx);
+	for(RaList& l : m_ra)      // ticket 5553 (W1): the three contexts
+		SafeRelease(l.ctx);
 	m_raOn = false;
+	m_raIn = RaInputs();       // ticket 5553: the values hold views of this device (not referenced)
+	m_pathDepthPick = ScenePathDepth();
 	if(m_units)                // epic 0375, issue 4454: the drawing renderer goes with the device (tables, allocator kept)
 		m_units->setDevice(nullptr);
 	if(m_models)               // epic 0561, ticket 4875: the model renderer goes with the device (library, tap kept)
@@ -953,6 +1097,7 @@ void Scene::tapPoll()
 	liveTerrainJoin();   // epic 0465, ticket 4909: a live apply's page worker reads m_grid until it ends
 	m_grid = std::move(g);
 	m_haveGrid = true;
+	m_wonderDirty = m_wonderOn;   // ticket 5512: the corner heights from the new field
 	m_fieldLoadSeq = tb.loadSeq;
 	applyField(wantTilePlots());
 }
@@ -962,6 +1107,32 @@ const char* Scene::pollPartName(int i)
 	static const char* const kNames[kPpCount] = {"units",   "tap",     "water", "overlay", "decal",   "shadow",       "ice",  "forest",
 	                                             "forest_decal", "roads", "farm", "models",  "residency", "live_terrain", "tiles"};
 	return i >= 0 && i < kPpCount ? kNames[i] : "?";
+}
+
+void Scene::resetPollSplit()   // ticket 5226
+{
+	for(double& v : m_pollMs)
+		v = 0;
+	if(m_models)
+		m_models->resetPollSplit();
+}
+
+void Scene::modelsPollSplitText(char* out, size_t n) const   // ticket 5226
+{
+	if(!n)
+		return;
+	out[0] = 0;
+	if(m_models)
+		m_models->pollSplitText(out, n);
+}
+
+void Scene::modelsFrameSplitText(double stageMs, char* out, size_t n) const   // ticket 5538
+{
+	if(!n)
+		return;
+	out[0] = 0;
+	if(m_models)
+		m_models->frameSplitText(stageMs, out, n);
 }
 
 namespace {
@@ -1038,6 +1209,7 @@ void Scene::poll()
 	lap.mark(kPpFarm);
 	if(m_models)       // epic 0561, ticket 4875: the model tap for this EXE, the identity set, the model bits
 	{
+		wonderWorldPoll();   // ticket 5512: nothing with WonderPlacement off
 		m_models->setExePid(exePid());
 		if(m_models->poll(Qpc()))
 			m_dirty = true;
@@ -1197,13 +1369,18 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		Scene& s;
 		~JoinAtEnd()
 		{
+			s.raJoinAll();      // ticket 5554 (W6): every list's job joined before anything is released (no rethrow here)
 			s.dropRecorded();   // ticket 0753: a list recorded ahead whose place this draw did not reach (counted)
 			s.joinUnitsJob(false);
 		}
 	} joinAtEnd{*this};
+	m_renderThread = GetCurrentThreadId();   // ticket 5554 (the TEST lines say which thread recorded)
 	m_drawHeadTicks = m_drawMidTicks = m_raRecordTicks = 0;
-	m_raExecFrameMs = 0;
+	m_raPassDraw0 = RaPassDrawTicks();
+	m_raExecFrameMs = m_raRecordFrameMs = 0;
+	m_raRecording = false;      // ticket 5553 (set by this draw's record point)
 	m_pathDepthAhead = false;   // ticket 0753 (set again by this draw's record ahead)
+	m_pathDepthPick = ScenePathDepth();
 	if(TileCacheSource* src = source())
 	{
 		ViewInfo vi;
@@ -1310,6 +1487,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		                                                      m_haveGrid ? &m_grid : nullptr);
 		vppacing::PassMark(paceBefore, &Qpc);
 		const FowTerrainInputs& fi = m_fow.terrainInputs();
+		m_drawFog = fi;   // ticket 5554: the models' fog inputs of this frame (modelsFrameTextures), before any job owns the fog
 		bool fowPlaced = false;
 		if(fi.on && fi.cameraWindow)
 		{
@@ -1461,36 +1639,42 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	// beforeWorld above, the path's from the feed before decide; pan-coherence.md 5.20's table)
 	// Step 2 (5.20.3): before it, the terrain draw and the middle stretch (arc, extras, the path's depth copy, forest) into
 	// two lists, with the Options the shadow step will produce; checked after the step
+	// Ticket 5560: this draw's request is cleared here, before the record point, not after the terrain's place: the recorded
+	// arc (growing) and path (destination ring turning) set m_dirty for the next frame inside recordAhead, and a clear after
+	// it lost that request, so a still camera stopped drawing them (pan-coherence.md 5.20.10). Nothing between here and the
+	// terrain's place sets it otherwise (the feeds and polls run outside the draw).
+	m_dirty = false;
 	if(m_raOn)
 		recordAhead(rtv, dsv, w, h, f, cam, op);
 	const bool unitsBegun = unitShadowStep(ctx, f, op);
-	if(m_raTerrainList || m_raMidList)
-		raCheckPrediction(op, f.frameId);   // ticket 0753: a missed prediction drops both lists (drawn inline below)
 	vppacing::PassMark(vppacing::kStTerrain, &Qpc);
+	// ticket 5554 (W6): T joined at the terrain's place (a join that would wait records E first, W4); its hand-back counted
+	raJoin(kSceneListT, {&m_raJobE}, true);
+	if(m_ra[kSceneListT].list)
+		raCheckPrediction(op, f.frameId);   // ticket 0753: a missed prediction drops T (drawn inline below; 5553: T only)
 	c5r::Status ds = c5r::Status::Ok();
-	if(m_raTerrainList)
+	if(raTake(kSceneListT, f.frameId, "the terrain"))
 	{   // ticket 0753: the clear and the terrain draw as recorded, with the draw's GPU timing around the execute
 		const int64_t q0 = Qpc();
+		raMay(m_ownTerrain, "Renderer::gpuTimingBegin (the terrain's place)");   // ticket 5554 (W5): T joined, M not forked
 		m_r->gpuTimingBegin(ctx);
-		ctx->ExecuteCommandList(m_raTerrainList, FALSE);
+		ctx->ExecuteCommandList(m_ra[kSceneListT].list, FALSE);
 		m_r->gpuTimingEnd(ctx);
-		SafeRelease(m_raTerrainList);
+		SafeRelease(m_ra[kSceneListT].list);
 		fs = m_raTerrainFs;
 		ds = m_raTerrainDs;
 		m_rac.terrainLists++;
-		const double ms = QpcToMs(Qpc() - q0);
-		m_rac.execMsTotal += ms;
-		m_rac.execMsSec += ms;
-		m_raExecFrameMs += ms;
+		raExecuted(q0);
 	}
 	else
 	{
 		const float clear[4] = {0, 0, 0, 0};   // transparent outside the terrain
 		ctx->ClearRenderTargetView(rtv, clear);
+		raMay(m_ownTerrain, "Renderer::draw (the terrain's place)");   // ticket 5554 (W5)
 		ds = m_r->draw(ctx, rtv, dsv, cam, op, &fs);
 	}
-	m_lastDrawnStamp = f.frameId;
-	m_dirty = false;
+	raReleasePrediction();   // ticket 5553 (row T4): T's place passed, its list executed or gone
+	m_lastDrawnStamp = f.frameId;   // (ticket 5560: m_dirty was cleared before the record point above)
 	if(!ds.ok())
 	{
 		drawErrTotal++;
@@ -1502,6 +1686,12 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		return ds;
 	}
 	m_lastDrawError.clear();
+	// ticket 5553 (design 3 step 0, W1): M's record point, after T's place (the terrain's execute and its timing brackets):
+	// the arc to the trees on M's own context with the Options as the shadow step left them (row M12) and the record point's
+	// values; executed at the middle's place below. Ticket 5554 (W1): forked here as M's job (after T's join and the terrain's
+	// execute with its timing brackets), or recorded here on the render thread
+	if(m_raRecording && !m_opt.recordAheadEndOnly)
+		recordMiddle(op);
 	vppacing::PassMark(vppacing::kStUnits, &Qpc);   // ticket 0688
 	// epic 0375, issue 4455 (decision 7 (c)): the units' frame (lists and plans) before the water; with render_units_passes=1
 	// their reflection pass is drawn by the water scene's models hook into t4 with 0382's reflection camera (the EXE's
@@ -1513,7 +1703,7 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		// were handed and the begin forked by forkFrameJobs at the top of draw(); joined here, before the reflection pass
 		if(!m_unitsForked)
 			forkFrameJobs(f);
-		joinUnitsJob(true);
+		joinUnitsJob(true, {&m_raJobM, &m_raJobE});   // ticket 5554 (W4): a join that would wait records the queued lists first
 	}
 	// epic 0561, ticket 4875 (R1): the model tap of this frame's Present (its VS cb1 holds this camera), before the water's
 	// reflection pass and the scene pass draw it. Ticket 4882: the records are drawn at this frame's camera and fog placement
@@ -1605,39 +1795,45 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	if(m_iceWanted && !m_iceDrawnFrame)
 		IceHook(this, ctx, rtv, dsv);
 	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the arc, the extras, the path's depth
-	const bool midListed = m_raMidList != nullptr;   // ticket 0753 (step 2): the arc to the trees as recorded
+	raJoin(kSceneListM, {&m_raJobE}, true);   // ticket 5554 (W6): M joined at the middle's place (W4: E recorded first if queued)
+	const bool midListed = raTake(kSceneListM, f.frameId, "the arc to the trees");   // ticket 0753 (step 2): as recorded
 	if(midListed)
 	{
 		const int64_t q0 = Qpc();
-		ctx->ExecuteCommandList(m_raMidList, FALSE);
-		SafeRelease(m_raMidList);
+		ctx->ExecuteCommandList(m_ra[kSceneListM].list, FALSE);
+		SafeRelease(m_ra[kSceneListM].list);
 		m_rac.midLists++;
-		const double ms = QpcToMs(Qpc() - q0);
-		m_rac.execMsTotal += ms;
-		m_rac.execMsSec += ms;
-		m_raExecFrameMs += ms;
+		raExecuted(q0);
 	}
 	else
 	{
 		// ticket 0199 part 2: the ranged-attack arc after the water and the ice, before the trees and the units (stock's pass
 		// B: after Terrain, Waves and the 0x20 system, before Forest 0x80, City and Unit; arrows-and-movement-path.md 1.7),
 		// into the same colour and depth; a failure is LOUD and counted, the frame stands
-		arcDraw(ctx, rtv, dsv, w, h, f);
+		if(arcDraw(ctx, rtv, dsv, w, h, f))
+			m_dirty = true;   // ticket 5553 (S1): the arc's request, by value
 		// epic 0454, ticket 4938: the extras on the ground, after the arc and before the trees, the cities and the units (so
-		// that those stand on them), into the same colour and depth; nothing without an extra in effect
-		extrasDraw(ctx, rtv, dsv, w, h, f);
+		// that those stand on them), into the same colour and depth; nothing without an extra in effect. Ticket 5554 (W5): in a
+		// draw that recorded, the record point's fog view (E's job may own the fog scene here; the same values, row M6)
+		extrasDraw(ctx, rtv, dsv, w, h, f, fogViewHere("FowScene::view (the middle's place)"));
 		// ticket 0300 part 2: the depth of the terrain, the water and the ice, for the path's models (drawn at the end of the
 		// world pass but not hidden by the trees or the units, as stock's; path-models.md 7.4)
-		pathSaveDepth(ctx, dsv);
+		pathDepthAtPlace(ctx, dsv);
 	}
 	// epic 0431, ticket 4554: the Screen Overlay pass and the trees after the water and the ice, before the units and the
 	// cloud planes (stock's order: trees.md 11.1), with this frame's terrain camera and Options (op: the overlay pair, the fog
 	// of war); failures in play are counted and LOUD by the forest scene, the frame stands
 	vppacing::PassMark(vppacing::kStForest, &Qpc);   // ticket 0688
+	m_raRecordTicks = RaPassDrawTicks() - m_raPassDraw0;   // ticket 5554 (S4): this thread's recordings in the draw stage so far
 	if(const vppacing::PassTimer* pt = vppacing::CurrentPass())   // ticket 0711: the draw stage after the water (drawMidTicks)
 		m_drawMidTicks = pt->t[vppacing::kStDraw] - m_drawHeadTicks - m_raRecordTicks;   // ticket 0753: the end's recording is the end's
 	if(m_forest && !midListed)
-		m_forest->drawStage(ctx, rtv, dsv, w, h, f.cam, *m_r, cam, op, m_fow.terrainInputs().fowAnim);
+	{
+		raMay(m_ownForest, "SceneForest::drawStage (the middle's place)");   // ticket 5554 (W5)
+		raMay(m_ownTerrain, "SceneForest::drawStage's terrain renderer (the middle's place)");
+		// ticket 5554: in a draw that recorded, FOWAnim of the record point's fog view (row M11: the same value)
+		m_forest->drawStage(ctx, rtv, dsv, w, h, f.cam, *m_r, cam, op, fogViewHere("FowScene::terrainInputs (the trees)").fowAnim);
+	}
 	vppacing::PassMark(vppacing::kStModels, &Qpc);   // ticket 0688
 	// epic 0561, ticket 4875: the cities and landmarks the compositor dropped, after the trees and before the units (stock's
 	// world pass B: Forest 0x80, then City, then Unit; arrows-and-movement-path.md 1.7), with the server's own fog (PS t7,
@@ -1656,7 +1852,8 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	// ticket 4790 (route S stage B, E5; render_particles, default 0, D255): the Fork particles of the particle-only
 	// VisEffects after the units' pass and before the cloud planes (stock draws them after the units), the three wrap
 	// copies sorted together; failures are LOUD once and turn the route off for the load, the frame stands. Off: no call
-	if(m_units && m_opt.unitsOpt.particles)
+	// ticket 4989: also while an attached unit extra draws its own particles (AircraftDamageSmoke; off: no call, as before)
+	if(m_units && (m_opt.unitsOpt.particles || m_units->extraParticles()))
 		m_units->drawParticles(ctx, rtv, dsv, w, h, UnitsCameraOf(f));
 	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the cloud planes, the path
 	if(m_models)   // ticket 4875: the model bits from this frame's readiness (srv_models_mode.h)
@@ -1783,16 +1980,53 @@ void Scene::secondLine(char* out, size_t n)
 	if(m_raOn)   // ticket 0753 (J3): record ahead, a line of its own
 	{
 		SceneRecordAheadCounters& r = m_rac;
-		RLog("record ahead 1s: lists=%lld not_forked=%lld record_ms_mean=%.3f record_ms_max=%.3f exec_ms_mean=%.3f exec_ms_max=%.3f | "
+		// ticket 5553 (W8 part): per list (t, m, e) the lists recorded this second, their mean recording time and the places
+		// drawn inline in a draw that recorded; in the totals also the frame-id mismatches (W6)
+		auto mean = [&](int i) { return r.listRecordedSec[i] ? r.listRecordMsSec[i] / (double)r.listRecordedSec[i] : 0.0; };
+		RLog("record ahead 1s: lists=%lld not_forked=%lld record_ms_mean=%.3f record_ms_max=%.3f exec_ms_mean=%.3f exec_ms_max=%.3f "
+		     "t_rec=%lld t_rec_ms_mean=%.3f t_inline=%lld m_rec=%lld m_rec_ms_mean=%.3f m_inline=%lld e_rec=%lld e_rec_ms_mean=%.3f "
+		     "e_inline=%lld | "
 		     "total lists=%lld not_forked=%lld finish_failed=%lld dropped=%lld timed=%lld driver_lists=%d terrain_lists=%lld "
-		     "mid_lists=%lld no_prediction=%lld mispredicted=%lld end_only=%d",
+		     "mid_lists=%lld no_prediction=%lld mispredicted=%lld end_only=%d t_inline=%lld m_inline=%lld e_inline=%lld "
+		     "frame_mismatch=%lld",
 		     (long long)r.listsSec, (long long)r.notForkedSec, r.listsSec ? r.recordMsSec / r.listsSec : 0.0, r.recordMsMaxSec,
-		     r.listsSec ? r.execMsSec / r.listsSec : 0.0, r.execMsMaxSec, (long long)r.lists, (long long)r.notForked,
+		     r.listsSec ? r.execMsSec / r.listsSec : 0.0, r.execMsMaxSec, (long long)r.listRecordedSec[kSceneListT], mean(kSceneListT),
+		     (long long)r.listInlineSec[kSceneListT], (long long)r.listRecordedSec[kSceneListM], mean(kSceneListM),
+		     (long long)r.listInlineSec[kSceneListM], (long long)r.listRecordedSec[kSceneListE], mean(kSceneListE),
+		     (long long)r.listInlineSec[kSceneListE], (long long)r.lists, (long long)r.notForked,
 		     (long long)r.finishFailed, (long long)r.dropped, (long long)r.timedLists, m_raDriverLists ? 1 : 0,
 		     (long long)r.terrainLists, (long long)r.midLists, (long long)r.noPrediction, (long long)r.mispredicted,
-		     m_opt.recordAheadEndOnly ? 1 : 0);
+		     m_opt.recordAheadEndOnly ? 1 : 0, (long long)r.listInline[kSceneListT], (long long)r.listInline[kSceneListM],
+		     (long long)r.listInline[kSceneListE], (long long)r.frameMismatch);
+		// ticket 5554 (design 3 step 1, W8): per list, how this second's recorded lists were made (a worker, the render thread
+		// at a join, of those helped at an earlier join) and the wait at the list's join (mean over its joins, max); 0 with the
+		// jobs off. A line of its own (the line above is near the log's line body)
+		if(m_raJobs || r.listJoins[kSceneListT] || r.listJoins[kSceneListM] || r.listJoins[kSceneListE])
+		{
+			auto wmean = [&](int i) { return r.listJoinsSec[i] ? r.listJoinWaitMsSec[i] / (double)r.listJoinsSec[i] : 0.0; };
+			RLog("record ahead jobs 1s: t_wk=%lld t_join=%lld t_help=%lld t_wait_ms_mean=%.3f t_wait_ms_max=%.3f m_wk=%lld m_join=%lld "
+			     "m_help=%lld m_wait_ms_mean=%.3f m_wait_ms_max=%.3f e_wk=%lld e_join=%lld e_help=%lld e_wait_ms_mean=%.3f "
+			     "e_wait_ms_max=%.3f | total jobs=%d lists=%u t_wk=%lld t_join=%lld t_help=%lld m_wk=%lld m_join=%lld m_help=%lld "
+			     "e_wk=%lld e_join=%lld e_help=%lld job_failures=%lld",
+			     (long long)r.listWorkerSec[kSceneListT], (long long)r.listAtJoinSec[kSceneListT], (long long)r.listHelpedSec[kSceneListT],
+			     wmean(kSceneListT), r.listJoinWaitMaxMsSec[kSceneListT], (long long)r.listWorkerSec[kSceneListM],
+			     (long long)r.listAtJoinSec[kSceneListM], (long long)r.listHelpedSec[kSceneListM], wmean(kSceneListM),
+			     r.listJoinWaitMaxMsSec[kSceneListM], (long long)r.listWorkerSec[kSceneListE], (long long)r.listAtJoinSec[kSceneListE],
+			     (long long)r.listHelpedSec[kSceneListE], wmean(kSceneListE), r.listJoinWaitMaxMsSec[kSceneListE], m_raJobs ? 1 : 0,
+			     m_raJobs ? m_raJobLists : 0u, (long long)r.listWorker[kSceneListT], (long long)r.listAtJoin[kSceneListT],
+			     (long long)r.listHelped[kSceneListT], (long long)r.listWorker[kSceneListM], (long long)r.listAtJoin[kSceneListM],
+			     (long long)r.listHelped[kSceneListM], (long long)r.listWorker[kSceneListE], (long long)r.listAtJoin[kSceneListE],
+			     (long long)r.listHelped[kSceneListE], (long long)r.jobFailures);
+		}
 		r.listsSec = r.notForkedSec = 0;
 		r.recordMsSec = r.recordMsMaxSec = r.execMsSec = r.execMsMaxSec = 0;
+		for(int i = 0; i < kSceneLists; ++i)
+		{
+			r.listRecordedSec[i] = r.listInlineSec[i] = 0;
+			r.listRecordMsSec[i] = 0;
+			r.listWorkerSec[i] = r.listAtJoinSec[i] = r.listHelpedSec[i] = r.listJoinsSec[i] = 0;   // ticket 5554
+			r.listJoinWaitMsSec[i] = r.listJoinWaitMaxMsSec[i] = 0;
+		}
 	}
 	if(m_units)   // epic 0375, issue 4454: a line of its own
 	{
@@ -1808,6 +2042,9 @@ void Scene::secondLine(char* out, size_t n)
 		m_models->line(ml, sizeof(ml));
 		RLog("%s", ml);
 		m_models->storeLine(ml, sizeof(ml));   // ticket 0789: the model store's counters, a line of their own
+		if(ml[0])
+			RLog("%s", ml);
+		m_models->acceptLine(ml, sizeof(ml));   // ticket 5226 (log only): the layer's accepts by caller
 		if(ml[0])
 			RLog("%s", ml);
 	}
@@ -1852,12 +2089,32 @@ void Scene::secondLine(char* out, size_t n)
 
 void Scene::totalsLine(char* out, size_t n)
 {
-	if(m_raOn || m_rac.lists || m_rac.finishFailed)   // ticket 0753 (J3)
+	// ticket 0753 (J3); ticket 5553: also when every list was recorded but none executed (frame-id mismatches: lists 0), as
+	// m_raOn is off again by the time the totals are written
+	if(m_raOn || m_rac.lists || m_rac.finishFailed || m_rac.frameMismatch || m_rac.listRecorded[kSceneListT] ||
+	   m_rac.listRecorded[kSceneListM] || m_rac.listRecorded[kSceneListE])
 		RNote("record ahead totals: lists %lld not forked %lld finish failed %lld dropped %lld timed %lld record ms %.1f exec ms %.1f "
-		      "driver lists %d terrain lists %lld mid lists %lld no prediction %lld mispredicted %lld", (long long)m_rac.lists,
-		      (long long)m_rac.notForked, (long long)m_rac.finishFailed, (long long)m_rac.dropped, (long long)m_rac.timedLists,
-		      m_rac.recordMsTotal, m_rac.execMsTotal, m_raDriverLists ? 1 : 0, (long long)m_rac.terrainLists,
-		      (long long)m_rac.midLists, (long long)m_rac.noPrediction, (long long)m_rac.mispredicted);
+		      "driver lists %d terrain lists %lld mid lists %lld no prediction %lld mispredicted %lld; per list (ticket 5553) "
+		      "recorded t %lld m %lld e %lld, record ms t %.1f m %.1f e %.1f, inline t %lld m %lld e %lld, frame mismatches %lld",
+		      (long long)m_rac.lists, (long long)m_rac.notForked, (long long)m_rac.finishFailed, (long long)m_rac.dropped,
+		      (long long)m_rac.timedLists, m_rac.recordMsTotal, m_rac.execMsTotal, m_raDriverLists ? 1 : 0,
+		      (long long)m_rac.terrainLists, (long long)m_rac.midLists, (long long)m_rac.noPrediction, (long long)m_rac.mispredicted,
+		      (long long)m_rac.listRecorded[kSceneListT], (long long)m_rac.listRecorded[kSceneListM],
+		      (long long)m_rac.listRecorded[kSceneListE], m_rac.listRecordMs[kSceneListT], m_rac.listRecordMs[kSceneListM],
+		      m_rac.listRecordMs[kSceneListE], (long long)m_rac.listInline[kSceneListT], (long long)m_rac.listInline[kSceneListM],
+		      (long long)m_rac.listInline[kSceneListE], (long long)m_rac.frameMismatch);
+	// ticket 5554 (design 3 step 1, W8): the lists as frame jobs, a line of its own
+	if(m_raJobs || m_rac.listJoins[kSceneListT] || m_rac.listJoins[kSceneListM] || m_rac.listJoins[kSceneListE] || m_rac.jobFailures)
+		RNote("record ahead jobs totals: lists %u (bits T 1, M 2, E 4); recorded by a worker t %lld m %lld e %lld, by the render thread "
+		      "at a join t %lld m %lld e %lld, of those helped t %lld m %lld e %lld; joins t %lld m %lld e %lld, join wait ms t %.1f m %.1f "
+		      "e %.1f, max t %.3f m %.3f e %.3f; job failures %lld",
+		      m_raJobs ? m_raJobLists : 0u, (long long)m_rac.listWorker[kSceneListT], (long long)m_rac.listWorker[kSceneListM],
+		      (long long)m_rac.listWorker[kSceneListE], (long long)m_rac.listAtJoin[kSceneListT], (long long)m_rac.listAtJoin[kSceneListM],
+		      (long long)m_rac.listAtJoin[kSceneListE], (long long)m_rac.listHelped[kSceneListT], (long long)m_rac.listHelped[kSceneListM],
+		      (long long)m_rac.listHelped[kSceneListE], (long long)m_rac.listJoins[kSceneListT], (long long)m_rac.listJoins[kSceneListM],
+		      (long long)m_rac.listJoins[kSceneListE], m_rac.listJoinWaitMs[kSceneListT], m_rac.listJoinWaitMs[kSceneListM],
+		      m_rac.listJoinWaitMs[kSceneListE], m_rac.listJoinWaitMaxMs[kSceneListT], m_rac.listJoinWaitMaxMs[kSceneListM],
+		      m_rac.listJoinWaitMaxMs[kSceneListE], (long long)m_rac.jobFailures);
 	if(m_units)   // epic 0375, issue 4454: a line of its own (the host's line is 4,096 bytes)
 	{
 		char ul[4096];   // ticket 5273: as the 1 s line's (the extras' part is a line of its own since 5273)
@@ -1877,6 +2134,9 @@ void Scene::totalsLine(char* out, size_t n)
 		m_models->line(ml, sizeof(ml));
 		RNote("totals %s", ml);
 		m_models->storeLine(ml, sizeof(ml));   // ticket 0789
+		if(ml[0])
+			RNote("totals %s", ml);
+		m_models->acceptLine(ml, sizeof(ml));   // ticket 5226
 		if(ml[0])
 			RNote("totals %s", ml);
 	}
@@ -2576,6 +2836,7 @@ c5r::Status Scene::loadField(const uint8_t* c5hf, size_t bytes, uint32_t loadSeq
 		m_res->prepJoin();   // ticket 0712: the bake's prep worker reads m_grid until it is joined
 	m_grid = std::move(g);
 	m_haveGrid = true;
+	m_wonderDirty = m_wonderOn;   // ticket 5512
 	m_fieldLoadSeq = loadSeq;
 	if(!applyField(wantTilePlots()))
 		return c5r::Status::fail(c5r::Err::NotFound, "the field was not applied (renderer not initialised or setHeightField failed; logged)");
@@ -3099,6 +3360,18 @@ void ModelsFatalStep(Scene& s, void (*fatal)(int code, const char* why), bool& d
 // ---- epic 0561, ticket 4875: the model module (landmarks/srv_models_scene.h) ----
 bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why)
 {
+	// ticket 5512: WonderPlacement needs the server's cities (the EXE's own wonder draws cannot be moved)
+	const bool wonders = o.wonderPlacement && o.cities && o.source == srvmodels::kModelsSourceExe;
+	if(o.wonderPlacement && !wonders)
+		RNote("models: render_wonder_placement=1 but %s: the wonders stand where the game puts them",
+		      !o.cities ? "render_cities=0 (the game draws its own wonders)" : "render_models_source=own");
+	if(wonders != m_wonderOn)
+	{
+		m_wonderOn = wonders;
+		m_wonderDirty = wonders;
+		if(!wonders && m_models)
+			m_models->setWonderWorld(nullptr);
+	}
 	if(!o.any())
 	{
 		if(m_models)
@@ -3125,6 +3398,9 @@ bool Scene::configureModels(const srvmodels::ModelsOptions& o, std::string& why)
 	RNote("models: render_cities=%d render_landmarks=%d render_models_source=%s (no_frame_ms=%.0f hold_ms=%.0f install_ms=%.0f%s)",
 	      o.cities ? 1 : 0, o.landmarks ? 1 : 0, o.source == srvmodels::kModelsSourceExe ? "exe" : "own", o.noFrameMs, o.holdMs,
 	      o.installMs, o.drawAll ? ", TEST KEY render_test_models_draw_all=1" : "");
+	if(m_wonderOn)
+		RNote("models: render_wonder_placement=1 ([Extras] WonderPlacement, ticket 5512): a class 2 or 4 wonder over water moves to "
+		      "a land corner of its class, chosen once per city for the session");
 	return true;
 }
 
@@ -3138,6 +3414,122 @@ void Scene::modelsFeed(const SrvFeed::Batch& b)
 			m_models->onLoadBegin(Qpc());
 			m_dirty = true;
 		}
+	if(!m_wonderOn)
+		return;   // ticket 5512: nothing kept, nothing handed over with WonderPlacement off
+	// ticket 5512: the cities by their plots, as the minimap keeps them (kinds 4-6 carry x, y since ticket 5203)
+	for(const SrvFeed::Event& e : b.events)
+	{
+		if(e.kind == SrvFeed::kLoadBegin)
+		{
+			m_wonderCities.clear();
+			m_wonderLoadSeq++;
+			m_wonderDirty = true;
+			continue;
+		}
+		if(e.kind != SrvFeed::kCityCreated && e.kind != SrvFeed::kCityCaptured && e.kind != SrvFeed::kCityDestroyed)
+			continue;
+		int x = 0, y = 0;
+		if(!SrvFeed::UnpackCityXY(e.a[3], x, y))
+		{
+			m_wonderCityNoXY++;
+			continue;
+		}
+		size_t at = m_wonderCities.size();
+		for(size_t i = 0; i < m_wonderCities.size(); ++i)
+			if(m_wonderCities[i].x == x && m_wonderCities[i].y == y)
+			{
+				at = i;
+				break;
+			}
+		m_wonderDirty = true;
+		if(e.kind == SrvFeed::kCityDestroyed)
+		{
+			if(at < m_wonderCities.size())
+				m_wonderCities.erase(m_wonderCities.begin() + (ptrdiff_t)at);
+			continue;
+		}
+		const int owner = e.kind == SrvFeed::kCityCaptured ? e.a[0] : e.a[1];
+		if(at < m_wonderCities.size())
+			m_wonderCities[at].owner = owner;
+		else
+		{
+			srvwonders::City c;
+			c.x = x;
+			c.y = y;
+			c.owner = owner;
+			m_wonderCities.push_back(c);
+		}
+	}
+	if(b.snapshotGen != m_wonderPlotGen || !b.changedPlots.empty())
+		m_wonderDirty = true;
+}
+
+// Ticket 5512: the WonderPlacement world (srv_wonder_place.h) from the feed's plot table, the cities and the terrain field,
+// handed to the model module when anything it holds changed. Waits (stays dirty) until the table and a field of the same
+// map are there.
+void Scene::wonderWorldPoll()
+{
+	if(!m_wonderOn || !m_models || !m_wonderDirty || !m_haveGrid)
+		return;
+	if(!m_wonderTable)
+		m_wonderTable.reset(MakeFeedPlotTable().release());
+	if(!m_wonderTable)
+		return;
+	std::vector<SrvFeed::PlotRecord> recs;
+	uint32_t gen = 0, w = 0, h = 0;
+	m_wonderTable->copy(recs, gen, w, h);
+	if(!w || !h || recs.size() != (size_t)w * h)
+		return;
+	if(!c5r::heightfield::gridFitsMap(m_grid, w, h))
+	{
+		if(!m_wonderGridSaid)
+		{
+			m_wonderGridSaid = true;
+			RNote("models: wonders: the terrain field (%ux%u plots) is not of the plot table's map (%ux%u): WonderPlacement waits",
+			      m_grid.mapW, m_grid.mapH, w, h);
+		}
+		return;
+	}
+	m_wonderGridSaid = false;
+	std::shared_ptr<srvwonders::World> wd = std::make_shared<srvwonders::World>();
+	wd->loadSeq = m_wonderLoadSeq;
+	wd->generation = ++m_wonderGen;
+	wd->width = w;
+	wd->height = h;
+	wd->wrapX = m_grid.wrapX;
+	wd->cells.resize(recs.size());
+	for(size_t i = 0; i < recs.size(); ++i)
+	{
+		wd->cells[i].plotType = recs[i].plotType;
+		wd->cells[i].feature = recs[i].feature;
+		wd->cells[i].owner = recs[i].owner;
+		wd->cells[i].flags = recs[i].flags;
+	}
+	uint32_t noZ = 0;
+	wd->cities = m_wonderCities;
+	for(srvwonders::City& c : wd->cities)
+	{
+		c.zOk = true;
+		for(int r = 0; r < 2 && c.zOk; ++r)
+			for(int k = 0; k < srvwonders::kCorners && c.zOk; ++k)
+			{
+				float px, py;
+				srvwonders::CornerPoint(c.x, c.y, r + 1, k, w, h, px, py);
+				c.zOk = srvwonders::GridHeightAt(m_grid, px, py, c.z[r][k]);
+			}
+		noZ += c.zOk ? 0 : 1;
+	}
+	m_wonderPlotGen = gen;
+	m_wonderDirty = false;
+	if(wd->loadSeq != m_wonderSaidLoad)
+	{
+		m_wonderSaidLoad = wd->loadSeq;
+		RNote("models: wonders: world %llu for load %u: %ux%u plots (wrap %d), %zu cities (%u without corner heights, %llu city "
+		      "events without x, y)",
+		      (unsigned long long)wd->generation, wd->loadSeq, w, h, wd->wrapX ? 1 : 0, wd->cities.size(), noZ,
+		      (unsigned long long)m_wonderCityNoXY);
+	}
+	m_models->setWonderWorld(std::shared_ptr<const srvwonders::World>(wd));
 }
 
 srvmodels::FrameTextures Scene::modelsFrameTextures() const
@@ -3145,7 +3537,9 @@ srvmodels::FrameTextures Scene::modelsFrameTextures() const
 	// the server's own fog for the BuildingShader PS (fog-of-war.md 2: the mask in t7, the cloud base in t8); the EXE's
 	// white mask (D136) stays in the EXE's own model draws only
 	srvmodels::FrameTextures ft = m_modelsCam;   // ticket 4882: the frame's camera rows (set in draw())
-	const FowTerrainInputs& fi = m_fow.terrainInputs();
+	// ticket 5554 (W5): the copy draw() took right after the fog's beforeWorld, not the fog scene itself, which E's job may own
+	// while the models draw (5.20.11 row E1: nothing writes it after beforeWorld, so the values are the same)
+	const FowTerrainInputs& fi = m_drawFog;
 	ft.fogOn = fi.on;
 	if(fi.on)
 	{
@@ -3295,7 +3689,7 @@ bool Scene::unitShadowStep(ID3D11DeviceContext* ctx, const SceneFrame& f, c5t::O
 	// as the units' job); joined here, before the mask pass is its first use (R3)
 	if(!m_unitsForked)
 		forkFrameJobs(f);   // not forked by the host or draw() (a test that calls this step alone): begun here
-	joinUnitsJob(true);
+	joinUnitsJob(true, {&m_raJobT, &m_raJobE});   // ticket 5554 (W4): a join that would wait records the queued lists first
 	srvunits::SceneUnits* su = m_units.get();
 	const float* sm0 = sf.matrices[0];
 	bool maskOk = true;
@@ -3374,14 +3768,16 @@ void Scene::forkFrameJobs(const SceneFrame& f)
 // The join (R3, R4): the render thread claims the job if no worker has (and runs it), else waits for the worker; then the
 // body's lines are written in order and the job's numbers counted (beginJoined). rethrow: a job that threw ends this draw
 // with the exception, as an exception of the begin did before 0711 (the guard and the clean-up paths only log it).
-bool Scene::joinUnitsJob(bool rethrow)
+// Ticket 5554 (W4): help names the recording jobs of this frame that a join that would wait runs here first, in the pool's
+// queue order (5570's helping join); they stay forked until their own joins at their places.
+bool Scene::joinUnitsJob(bool rethrow, std::initializer_list<FrameJob*> help)
 {
 	if(!m_unitsForked)
 		return false;
 	m_unitsForked = false;
 	if(!m_unitsJob.forked() || !m_jobs)
 		return true;   // the head ended the begin (or there was no pool): nothing forked
-	const FrameJobResult& r = m_jobs->join(m_unitsJob);
+	const FrameJobResult& r = help.size() ? m_jobs->join(m_unitsJob, help) : m_jobs->join(m_unitsJob);
 	if(m_units)
 		m_units->beginJoined(r);
 	for(const std::string& l : FrameJobsTakeLoudLines())
@@ -3394,27 +3790,40 @@ bool Scene::joinUnitsJob(bool rethrow)
 void Scene::joinFrameJobs()
 {
 	joinUnitsJob(false);
+	raJoinAll();   // ticket 5554 (R3): none is forked after a draw (its guard joined them); this is the host's after every path
 }
 
 // ---- ticket 0753 (J3): record ahead (research/07 architect-2026-11-25-frame-gap-route.md 5, rules A1-A6) ----
-// A1: the list holds exactly the calls FowScene::afterWorld and pathDraw make today, executed where they stand today
-// (drawEnd). A2: their CPU inputs are final when draw() records them (pan-coherence.md 5.20, the table); the path's depth
-// copy decision is taken here and its copy stays at its place. A3: the deferred context starts every list in the default
-// state and both stages set all they use; ExecuteCommandList(.., FALSE) leaves the immediate context in the default state
-// and the host's hand-over and every stage of the next pass set their own. A5: no query is read on the deferred context
-// (FowScene::setRecording); a list FinishCommandList refuses is drawn inline at its place, LOUD and counted.
-// The record point (before unitShadowStep): step 2's terrain and middle lists, then step 1's end list, in the stages' own
-// order (the CPU side effects keep their relative order: the terrain's LOD before the trees' Screen Overlay, the middle's
-// path depth decision before the end's path draw).
+// A1: a list holds exactly the calls its stages make inline, executed where they stand inline. A2: their CPU inputs are
+// final when draw() records them (pan-coherence.md 5.20, the table). A3: a deferred context starts every list in the
+// default state and the stages set all they use; ExecuteCommandList(.., FALSE) leaves the immediate context in the default
+// state and the host's hand-over and every stage of the next pass set their own. A5: no query is read on a deferred
+// context (FowScene::setRecording, Options::gpuTiming); a list FinishCommandList refuses is drawn inline at its place, LOUD
+// and counted.
+// Ticket 5553 (design 3 step 0; research/07 architect-2026-12-12-record-on-worker.md 4 W1, W2, W6, W8; the input table
+// pan-coherence.md 5.20.10 and its remake at this head): three lists, each on its own deferred context. The record point
+// (before unitShadowStep) takes the values every list reads (m_raIn: W2) and the path's depth decision, then records T
+// (with the predicted shadow map, held by a reference) and E; M is recorded after the terrain's place with the Options
+// after the shadow step (recordMiddle).
+// Ticket 5554 (design 3 step 1; the same note's W1, W4-W10): with render_record_ahead_jobs on (W9), each list's recording is
+// a frame job of the scene's pool, forked at its record point (T, then E, at the record point; M after the terrain's place)
+// with its inputs by value (its Options copy, m_raIn) and the modules it enters as owners (W5), and joined at its place
+// (raJoin: T after the shadow step, M at the middle's place, E at the end's place; a join that would wait records the queued
+// lists first, W4). The job uses only its own deferred context and calls FinishCommandList itself; the executes and the
+// releases stay on the render thread at today's places (A1). What the job hands back (RaJobOut: the list made or the
+// refusal, its own time) is summed into the counters by the render thread after the join (raCommit; rows S2, S4), its log
+// lines are collected (LogCollectScope) and written after the join in their order (W8). Without the jobs (0, or the lists
+// the TEST key leaves out) the same recording runs on the render thread at the record point and is committed at once:
+// design 1 as 5553 left it.
 void Scene::recordAhead(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h, const SceneFrame& f,
                         const c5t::Camera& cam, const c5t::Options& op)
 {
+	raJoinAll();      // ticket 5554: no job of an earlier draw (its guard joined them; never one here)
 	dropRecorded();   // never a list of an earlier draw (a draw that left one behind is counted there)
 	m_raEndInline = false;
 	m_raEndTimed = false;
-	m_raMidPathDepth = false;
-	m_raShadowPredicted = nullptr;
-	if(!m_raCtx)
+	m_raRecording = false;
+	if(!m_ra[kSceneListT].ctx)   // the three are made together at init, or none
 		return;
 	if((!m_unitsForked || !m_unitsJob.forked()) && !m_opt.recordAheadAlways)
 	{   // nothing in flight to hide (no units, the head ended the begin, no pool): drawn at their places
@@ -3422,30 +3831,34 @@ void Scene::recordAhead(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv
 		m_rac.notForkedSec++;
 		return;
 	}
-	const int64_t q0 = Qpc();
-	try
-	{
-		const bool go = m_opt.recordAheadEndOnly || recordStep2(rtv, dsv, w, h, f, cam, op);
-		if(go)   // false: the recorded terrain draw failed, so the draw ends at the terrain's place (nothing after it recorded)
-			recordDrawEnd(rtv, dsv, w, h, f);
-	}
-	catch(...)
-	{   // a stage threw while recording (as it would have thrown inline): no partial recording is left for the next draw
-		m_fow.setRecording(false);
-		ID3D11CommandList* partial = nullptr;
-		m_raCtx->FinishCommandList(FALSE, &partial);
-		SafeRelease(partial);
-		throw;
-	}
-	const double ms = QpcToMs(Qpc() - q0);   // every list of this draw (record_ms of the second's line: per drawn frame)
-	m_rac.recordMsTotal += ms;
-	m_rac.recordMsSec += ms;
-	m_rac.recordMsMaxSec = (std::max)(m_rac.recordMsMaxSec, ms);
+	m_raRecording = true;
+	// W2: the values, once, on the render thread
+	RaInputs& in = m_raIn;
+	in.f = f;
+	in.cam = cam;
+	in.fog = m_fow.view();   // rows M6, M11, E8 (FOWAnim with it)
+	in.rtv = rtv;
+	in.dsv = dsv;
+	in.w = w;
+	in.h = h;
+	in.depth = ScenePathDepth();
+	// ticket 5554 (W1): T forked first. A job's terrain draw result is known only at its join, so E is forked whatever it is
+	// (a failed terrain draw ends the draw at the terrain's place; E's list is then joined by the guard and counted dropped)
+	const bool go = m_opt.recordAheadEndOnly || recordTerrain(op);
+	if(!go)   // the recorded terrain draw failed: the draw ends at the terrain's place (nothing after it recorded)
+		return;
+	// rows M7 / E7: the path's depth decision here, always (as 0753's end-only path did); M's list or the middle's place
+	// only issues the copy, E's path binds the copy by the same value. Ticket 5554: on the render thread, before E (which owns
+	// the path's models) is forked
+	m_pathDepthPick = pathDepthPrepare(dsv);
+	m_pathDepthAhead = true;
+	in.depth = m_pathDepthPick;
+	recordDrawEnd();
 }
 
 // The merged shadow map's srv the shadow step will hand the terrain this frame, without the step's side effects
 // (unitShadowStep's own conditions in its order). false: not predictable (the step makes its UnitShadow this frame, or no
-// merged map was made yet): step 2 is not recorded.
+// merged map was made yet): T is not recorded.
 bool Scene::raPredictShadow(const c5t::Options& op, ID3D11ShaderResourceView*& srv) const
 {
 	srv = op.shadow.srv;
@@ -3462,25 +3875,251 @@ bool Scene::raPredictShadow(const c5t::Options& op, ID3D11ShaderResourceView*& s
 	return srv != nullptr;
 }
 
-bool Scene::raFinish(ID3D11CommandList** out, const char* what, int64_t frameId)
+// On the recording's thread (its job's, or the render thread's): FinishCommandList on the list's own context, the frame id
+// stamped (W6), the outcome kept for the render thread (RaJobOut). Ticket 5554: the counters, the LOUD line of a refusal and
+// the kept redraw request are the render thread's, in raCommit (rows S1, S2).
+bool Scene::raFinish(SceneList which)
 {
-	*out = nullptr;
-	const HRESULT hr = m_raCtx->FinishCommandList(FALSE, out);
-	if(SUCCEEDED(hr) && *out)
+	RaList& l = m_ra[which];
+	RaJobOut& o = m_raOut[which];
+	l.list = nullptr;
+	const HRESULT hr = l.ctx->FinishCommandList(FALSE, &l.list);
+	o.recorded = true;
+	o.hr = hr;
+	if(SUCCEEDED(hr) && l.list)
+	{
+		l.frameId = m_raIn.f.frameId + m_raTestFrameSkew;   // W6 (the TEST skew is 0 unless its variable is set)
+		o.made = true;
 		return true;
-	SafeRelease(*out);
-	m_rac.finishFailed++;
-	char e[64];
-	_snprintf_s(e, sizeof(e), _TRUNCATE, "0x%08X", (unsigned)hr);
-	if(m_raLastErr != e || m_rac.finishFailed <= 3)
-		RNote("LOUD: record ahead: FinishCommandList failed %s for %s (frame %lld; %lld so far): drawn inline at its place this "
-		      "frame (its CPU part runs again)", e, what, (long long)frameId, (long long)m_rac.finishFailed);
-	m_raLastErr = e;
+	}
+	SafeRelease(l.list);
+	o.made = false;
 	return false;
 }
 
-bool Scene::recordStep2(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h, const SceneFrame& f,
-                        const c5t::Camera& cam, const c5t::Options& op)
+// The render thread: one recording's hand-back into the counters (ticket 5554, W8; pan-coherence.md 5.20.11 rows S1, S2,
+// S4): at once after a recording on the render thread, after the join for a job. Nothing when nothing was recorded (a
+// recording that threw, a job not forked).
+void Scene::raCommit(SceneList which)
+{
+	RaJobOut& o = m_raOut[which];
+	if(!o.recorded)
+		return;
+	o.recorded = false;
+	RaList& l = m_ra[which];
+	if(o.made)
+	{
+		m_rac.listRecorded[which]++;
+		m_rac.listRecordedSec[which]++;
+	}
+	else
+	{
+		if(l.redraw)   // row S1: the request of a list that was not made is kept
+			m_dirty = true;
+		l.redraw = false;
+		if(which == kSceneListE)
+			m_raEndInline = true;   // the cloud planes and the path drawn inline at their place (their CPU part runs again)
+		m_rac.finishFailed++;
+		char e[64];
+		_snprintf_s(e, sizeof(e), _TRUNCATE, "0x%08X", (unsigned)o.hr);
+		if(m_raLastErr != e || m_rac.finishFailed <= 3)
+			RNote("LOUD: record ahead: FinishCommandList failed %s for %s (frame %lld; %lld so far): drawn inline at its place this "
+			      "frame (its CPU part runs again)", e, kRaWhat[which], (long long)m_raIn.f.frameId, (long long)m_rac.finishFailed);
+		m_raLastErr = e;
+	}
+	raRecorded(which, o.ticks);
+}
+
+void Scene::raAbort(SceneList which)
+{
+	RaList& l = m_ra[which];
+	ID3D11CommandList* partial = nullptr;   // the partial recording is discarded (the context back to its default state)
+	if(l.ctx)
+		l.ctx->FinishCommandList(FALSE, &partial);
+	SafeRelease(partial);
+}
+
+void Scene::raRecorded(SceneList which, int64_t ticks)
+{
+	const double ms = QpcToMs(ticks);
+	m_rac.listRecordMs[which] += ms;
+	m_rac.listRecordMsSec[which] += ms;
+	m_rac.recordMsTotal += ms;
+	m_rac.recordMsSec += ms;
+	m_raRecordFrameMs += ms;   // the max is per drawn frame: every list of the draw
+	m_rac.recordMsMaxSec = (std::max)(m_rac.recordMsMaxSec, m_raRecordFrameMs);
+}
+
+void Scene::raExecuted(int64_t q0)
+{
+	const double ms = QpcToMs(Qpc() - q0);
+	m_rac.execMsTotal += ms;
+	m_rac.execMsSec += ms;
+	m_raExecFrameMs += ms;   // the max is per drawn frame: every list of the draw
+	m_rac.execMsMaxSec = (std::max)(m_rac.execMsMaxSec, m_raExecFrameMs);
+}
+
+bool Scene::raTake(SceneList which, int64_t frameId, const char* what)
+{
+	RaList& l = m_ra[which];
+	if(l.redraw)   // row S1: the recorded stage's redraw request, set by the render thread at the list's place
+		m_dirty = true;
+	l.redraw = false;
+	if(l.list && l.frameId != frameId)
+	{   // W6: a list of another frame is never executed: LOUD, counted, released, the stage drawn inline below
+		m_rac.frameMismatch++;
+		char line[512];
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "LOUD: record ahead: frame id mismatch: %s list was recorded for frame %lld but frame %lld is drawn (%lld so far): "
+		            "not executed, drawn inline at its place (ticket 5553, W6)",
+		            what, (long long)l.frameId, (long long)frameId, (long long)m_rac.frameMismatch);
+		if(m_rac.frameMismatch <= 3 || m_rac.frameMismatch % 100 == 0)
+			RNote("%s", line);
+		SafeRelease(l.list);
+		if(FrameJobsOwnerChecksFatal())
+		{   // test runs (the frame jobs' owner checks are fatal): the process ends here, as a fatal owner violation does
+			fprintf(stderr, "%s\nLOUD: record ahead: FATAL (the owner checks are fatal in this run); exit code %d\n", line,
+			        kFrameJobsFatalExit);
+			fflush(stderr);
+			fflush(stdout);
+			TerminateProcess(GetCurrentProcess(), (UINT)kFrameJobsFatalExit);
+		}
+	}
+	if(l.list)
+		return true;
+	if(m_raRecording)
+	{   // W8: a place drawn inline in a draw that recorded
+		m_rac.listInline[which]++;
+		m_rac.listInlineSec[which]++;
+	}
+	return false;
+}
+
+void Scene::raDrop(SceneList which)
+{
+	RaList& l = m_ra[which];
+	if(l.redraw)   // row S1: a dropped list's request is kept (as when the stage set m_dirty while it recorded)
+		m_dirty = true;
+	l.redraw = false;
+	if(!l.list)
+		return;
+	SafeRelease(l.list);
+	m_rac.dropped++;
+}
+
+void Scene::raReleasePrediction()
+{
+	SafeRelease(m_raShadowPredicted);
+}
+
+// ---- ticket 5554 (design 3 step 1): the lists as frame jobs ----
+// A recording: forked as the list's job when the list is one (W1, W9), with the owners it enters (W5), its lines collected
+// on whichever thread runs it (W8: the scope is opened inside the job, so a worker, the render thread at the list's own join
+// and the render thread helping at another join all collect); else run here on the render thread and committed at once.
+// body captures its inputs by value (R1, W2) and writes only its own list's members (RaList, RaJobOut, its outputs).
+void Scene::raRun(SceneList l, const std::function<void()>& body, std::initializer_list<FrameJobOwner*> owners)
+{
+	m_raOut[l] = RaJobOut();
+	if(!raIsJob(l) || !m_jobs)
+	{
+		body();   // a throw ends the draw here, as before 5554 (the body discarded its partial recording)
+		raCommit(l);
+		return;
+	}
+	LogCollector* lc = &m_raLog[l];
+	const std::function<void()> fn = body;   // the closure's own copy (the caller's goes out of scope)
+	m_jobs->fork(raJob(l),
+	             [lc, fn](FrameJob&) {
+		             LogCollectScope scope(*lc);   // W8: RNote / RLog of every stage it calls, held until the join
+		             fn();
+	             },
+	             owners);
+}
+
+// At the list's place (or in the guard): the join (R3, R4; W4's help), then in this order the job's lines (W8), the pool's
+// lines (a failure's LOUD line, owner violations), the hand-back (raCommit: a refusal's LOUD line). A job that threw ends
+// the draw here with its exception (W7: at that list's join; the first join in place order that finds one reports it, so
+// the lowest-placed failure is the one reported), unless rethrow is off (the guard and the clean-up paths: written only).
+void Scene::raJoin(SceneList l, std::initializer_list<FrameJob*> help, bool rethrow)
+{
+	FrameJob& job = raJob(l);
+	if(!job.forked() || !m_jobs)
+		return;
+	const FrameJobResult& r = help.size() ? m_jobs->join(job, help) : m_jobs->join(job);
+	const char* path = r.helpedRun ? "helped at an earlier join" : r.inlineRun ? "the render thread at its join" : "a worker";
+	if(m_raTestJobLog)   // TEST ONLY: before the job's own lines (they must follow it: the log-order test)
+		RNote("record ahead TEST: list %c frame %lld joined (%s)", "tme"[l], (long long)m_raIn.f.frameId, path);
+	LogCollectFlush(m_raLog[l]);
+	for(const std::string& s : r.lines)
+		RNote("%s", s.c_str());
+	for(const std::string& s : FrameJobsTakeLoudLines())
+		RNote("%s", s.c_str());
+	SceneRecordAheadCounters& c = m_rac;
+	c.listJoins[l]++;
+	c.listJoinsSec[l]++;
+	c.listJoinWaitMs[l] += r.joinWaitMs;
+	c.listJoinWaitMsSec[l] += r.joinWaitMs;
+	c.listJoinWaitMaxMs[l] = (std::max)(c.listJoinWaitMaxMs[l], r.joinWaitMs);
+	c.listJoinWaitMaxMsSec[l] = (std::max)(c.listJoinWaitMaxMsSec[l], r.joinWaitMs);
+	if(r.failed)
+		c.jobFailures++;
+	else if(m_raOut[l].recorded)
+	{
+		if(r.helpedRun || r.inlineRun)
+		{
+			c.listAtJoin[l]++;
+			c.listAtJoinSec[l]++;
+			if(r.helpedRun)
+			{
+				c.listHelped[l]++;
+				c.listHelpedSec[l]++;
+			}
+		}
+		else
+		{
+			c.listWorker[l]++;
+			c.listWorkerSec[l]++;
+		}
+	}
+	raCommit(l);
+	if(r.failed && rethrow)
+		throw std::runtime_error(std::string("ticket 5554: the recording of ") + kRaWhat[l] + " (frame job) threw: " +
+		                         (r.lines.empty() ? std::string("?") : r.lines.back()));
+}
+
+void Scene::raJoinAll()
+{
+	raJoin(kSceneListT, {}, false);   // in place order
+	raJoin(kSceneListM, {}, false);
+	raJoin(kSceneListE, {}, false);
+}
+
+// TEST ONLY (srv_render_scene.h m_raTestJobLog, m_raTestThrow): inside a recording, on its thread
+void Scene::raTestBody(SceneList l)
+{
+	if(m_raTestJobLog)
+		for(int i = 0; i < 3; ++i)
+			RNote("record ahead TEST: list %c frame %lld line %d on %s", "tme"[l], (long long)m_raIn.f.frameId, i,
+			      GetCurrentThreadId() == m_renderThread ? "the render thread" : "a worker");
+	if(m_raTestThrow & (1u << l))
+		throw std::runtime_error(std::string("record ahead TEST throw in the recording of ") + kRaWhat[l] +
+		                         " (C5_RENDER_TEST_RECORD_AHEAD_JOBS_THROW)");
+}
+
+FowView Scene::fogViewHere(const char* what) const
+{
+	if(m_raRecording)
+		return m_raIn.fog;
+	raMay(m_ownFog, what);
+	return m_fow.view();
+}
+
+// T: the clear and the terrain draw on T's context, with T's own copy of the Options (row T3) whose shadow map is the one
+// the shadow step will hand the terrain (held by a reference until T's place: row T4, so that the map the step may free
+// and make again can never be bound by the list or match the check by its address). The prediction and its reference are
+// taken here on the render thread; the recording is T's job (ticket 5554) or runs here. false: the terrain draw failed (the
+// render-thread recording only: a job's result is read at its place)
+bool Scene::recordTerrain(const c5t::Options& op)
 {
 	ID3D11ShaderResourceView* pred = nullptr;
 	if(!raPredictShadow(op, pred))
@@ -3492,39 +4131,43 @@ bool Scene::recordStep2(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv
 	opT.shadow.srv = pred;
 	opT.gpuTiming = false;   // A5: no query on the deferred context; gpuTimingBegin / End around the execute
 	m_raShadowPredicted = pred;
-	{   // the terrain list: the clear and the terrain draw
-		vppacing::StageScope pace(vppacing::kStTerrain, &Qpc);
-		const float clear[4] = {0, 0, 0, 0};   // transparent outside the terrain
-		m_raCtx->ClearRenderTargetView(rtv, clear);
-		m_raTerrainFs = c5t::FrameStats();
-		m_raTerrainDs = m_r->draw(m_raCtx, rtv, dsv, cam, opT, &m_raTerrainFs);
-	}
-	if(!raFinish(&m_raTerrainList, "the terrain", f.frameId))
-		return true;   // the terrain (and so the middle) drawn inline at their places; the end still recorded
-	if(!m_raTerrainDs.ok())
-		return false;   // the list holds what the failed draw issued; the draw ends at the terrain's place, as inline
-	// the middle list: the arc, the extras, the path's depth copy (its decision too), the trees
-	{
-		vppacing::StageScope pace(vppacing::kStDraw, &Qpc);
-		const int64_t q0 = Qpc();
-		arcDraw(m_raCtx, rtv, dsv, w, h, f);
-		extrasDraw(m_raCtx, rtv, dsv, w, h, f);
-		pathSaveDepth(m_raCtx, dsv);
-		m_raMidPathDepth = true;
-		m_raRecordTicks += Qpc() - q0;
-	}
-	{
-		vppacing::StageScope pace(vppacing::kStForest, &Qpc);
-		if(m_forest)
-			m_forest->drawStage(m_raCtx, rtv, dsv, w, h, f.cam, *m_r, cam, opT, m_fow.terrainInputs().fowAnim);
-	}
-	raFinish(&m_raMidList, "the arc to the trees", f.frameId);   // on failure: drawn inline at its place
-	return true;
+	if(pred)
+		pred->AddRef();
+	raRun(
+	    kSceneListT,
+	    [this, opT]() {
+		    raMay(m_ownTerrain, "Renderer::draw (T's recording)");
+		    RaList& l = m_ra[kSceneListT];
+		    const RaInputs& in = m_raIn;
+		    const int64_t q0 = Qpc();
+		    try
+		    {
+			    vppacing::StageScope pace(vppacing::kStTerrain, &Qpc);
+			    raTestBody(kSceneListT);
+			    const float clear[4] = {0, 0, 0, 0};   // transparent outside the terrain
+			    l.ctx->ClearRenderTargetView(in.rtv, clear);
+			    m_raTerrainFs = c5t::FrameStats();
+			    m_raTerrainDs = m_r->draw(l.ctx, in.rtv, in.dsv, in.cam, opT, &m_raTerrainFs);
+		    }
+		    catch(...)
+		    {   // a stage threw while recording (as it would have thrown inline): no partial recording is left for the next draw
+			    raAbort(kSceneListT);
+			    throw;
+		    }
+		    raFinish(kSceneListT);
+		    m_raOut[kSceneListT].ticks = Qpc() - q0;
+	    },
+	    {&m_ownTerrain});
+	if(raIsJob(kSceneListT))
+		return true;   // ticket 5554: read at T's place after its join
+	if(!m_ra[kSceneListT].list)
+		return true;   // the terrain drawn inline at its place; the end still recorded
+	return m_raTerrainDs.ok();   // false: the list holds what the failed draw issued; the draw ends at the terrain's place
 }
 
-// After unitShadowStep: the terrain and the trees were recorded with the map it would hand them; another map (apply()
-// made a new one or none) drops both lists, and both are drawn inline at their places (their CPU part runs again: the
-// terrain's LOD rule is idempotent for one camera, the arc's and the path's clocks add 0)
+// After unitShadowStep: T was recorded with the map it would hand the terrain; another map (apply() made a new one or none)
+// drops T, and the terrain is drawn inline at its place (its CPU part runs again: the terrain's LOD rule is idempotent for
+// one camera). M is recorded after the step with its Options, so it never predicts (row M12).
 void Scene::raCheckPrediction(const c5t::Options& op, int64_t frameId)
 {
 	if(op.shadow.srv == m_raShadowPredicted)
@@ -3532,98 +4175,130 @@ void Scene::raCheckPrediction(const c5t::Options& op, int64_t frameId)
 	m_rac.mispredicted++;
 	if(m_rac.mispredicted <= 3 || m_rac.mispredicted % 100 == 0)
 		RNote("LOUD: record ahead: the shadow step handed the terrain another map than predicted (frame %lld; %lld so far): the "
-		      "terrain and the arc-to-trees lists are dropped and drawn inline", (long long)frameId, (long long)m_rac.mispredicted);
-	raDropStep2();
+		      "terrain list is dropped and drawn inline", (long long)frameId, (long long)m_rac.mispredicted);
+	raDrop(kSceneListT);
 }
 
-void Scene::raDropStep2()
+// M: the arc, the extras, the path's depth copy (the record point's decision) and the trees on M's context, after the
+// terrain's place (W1: the trees' Screen Overlay pass reads the LOD the terrain draw committed and shares its scratch,
+// pan-coherence.md 5.20.3 and 5.20.10 rows T7, M10), with the Options after the shadow step (row M12). Ticket 5554: M's job
+// (owners: the arc, the extras, the forest, the terrain renderer) or here.
+void Scene::recordMiddle(const c5t::Options& op)
 {
-	if(m_raTerrainList)
-	{
-		SafeRelease(m_raTerrainList);
-		m_rac.dropped++;
-	}
-	if(m_raMidList)
-	{
-		SafeRelease(m_raMidList);
-		m_rac.dropped++;
-	}
-	m_raMidPathDepth = false;
+	c5t::Options opM = op;
+	opM.gpuTiming = false;   // A5 (as T's)
+	raRun(
+	    kSceneListM,
+	    [this, opM]() {
+		    RaList& l = m_ra[kSceneListM];
+		    const RaInputs& in = m_raIn;
+		    const int64_t q0 = Qpc();
+		    try
+		    {
+			    {
+				    vppacing::StageScope pace(vppacing::kStDraw, &Qpc);
+				    raTestBody(kSceneListM);
+				    const int64_t qa = Qpc();
+				    l.redraw = arcDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f);   // row S1: set into m_dirty at M's place
+				    extrasDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f, in.fog);
+				    pathSaveDepth(l.ctx, in.dsv, in.depth);
+				    RaAddPassDraw(Qpc() - qa);   // row S4: counts only on the render thread's pass timer
+			    }
+			    {
+				    vppacing::StageScope pace(vppacing::kStForest, &Qpc);
+				    if(m_forest)
+					    m_forest->drawStage(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f.cam, *m_r, in.cam, opM, in.fog.fowAnim);
+			    }
+		    }
+		    catch(...)
+		    {
+			    raAbort(kSceneListM);
+			    throw;
+		    }
+		    raFinish(kSceneListM);   // on failure: drawn inline at its place
+		    m_raOut[kSceneListM].ticks = Qpc() - q0;
+	    },
+	    {&m_ownArc, &m_ownExtras, &m_ownForest, &m_ownTerrain});
 }
 
-void Scene::recordDrawEnd(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h, const SceneFrame& f)
+// E: the cloud planes, the particles and the path on E's context. Ticket 5554: E's job (owners: the fog scene, the path's
+// models) or here.
+void Scene::recordDrawEnd()
 {
-	vppacing::StageScope pace(vppacing::kStDraw, &Qpc);   // the recording is the draw stage's end, done earlier
-	const int64_t q0 = Qpc();
-	if(!m_raMidPathDepth)
-	{   // the middle list did not take the path depth decision: take it here, the copy stays at its place
-		m_pathDepthSaved = pathDepthPrepare(dsv);
-		m_pathDepthAhead = true;
-	}
-	m_fow.setRecording(true);
-	try
-	{
-		m_fow.afterWorld(m_raCtx, rtv, dsv, w, h);
-		pathDraw(m_raCtx, rtv, dsv, w, h, f);
-	}
-	catch(...)
-	{
-		m_fow.setRecording(false);
-		ID3D11CommandList* partial = nullptr;   // the partial recording is discarded (the context back to its default state)
-		m_raCtx->FinishCommandList(FALSE, &partial);
-		SafeRelease(partial);
-		throw;
-	}
-	m_fow.setRecording(false);
-	m_raEndTimed = m_fow.recordedTimed();
-	// on failure the cloud planes and the path are drawn inline at their place (their CPU part runs again: the particles
-	// step once more)
-	if(!raFinish(&m_raEndList, "the cloud planes and the path", f.frameId))
-		m_raEndInline = true;
-	m_raRecordTicks += Qpc() - q0;
+	raRun(
+	    kSceneListE,
+	    [this]() {
+		    vppacing::StageScope pace(vppacing::kStDraw, &Qpc);   // the recording is the draw stage's end, done earlier
+		    const int64_t q0 = Qpc();
+		    RaList& l = m_ra[kSceneListE];
+		    const RaInputs& in = m_raIn;
+		    m_fow.setRecording(true);
+		    try
+		    {
+			    raTestBody(kSceneListE);
+			    m_fow.afterWorld(l.ctx, in.rtv, in.dsv, in.w, in.h);
+			    l.redraw = pathDraw(l.ctx, in.rtv, in.dsv, in.w, in.h, in.f, in.fog, in.depth);   // row S1: set at E's place
+		    }
+		    catch(...)
+		    {
+			    m_fow.setRecording(false);
+			    raAbort(kSceneListE);
+			    throw;
+		    }
+		    m_fow.setRecording(false);
+		    m_raEndTimed = m_fow.recordedTimed();
+		    // on failure the cloud planes and the path are drawn inline at their place (their CPU part runs again: the particles
+		    // step once more)
+		    raFinish(kSceneListE);
+		    const int64_t t = Qpc() - q0;
+		    RaAddPassDraw(t);   // row S4: counts only on the render thread's pass timer
+		    m_raOut[kSceneListE].ticks = t;
+	    },
+	    {&m_ownFog, &m_ownPath});
 }
 
 void Scene::drawEnd(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
                     const SceneFrame& f)
 {
-	if(m_raEndList)
+	raJoin(kSceneListE, {}, true);   // ticket 5554 (W6): E joined at the end's place
+	if(raTake(kSceneListE, f.frameId, "the cloud planes and the path"))
 	{
+		RaList& l = m_ra[kSceneListE];
 		const int64_t q0 = Qpc();
+		raMay(m_ownFog, "FowScene::listTiming (the end's place)");   // ticket 5554 (W5): after E's join
 		if(m_raEndTimed)
 			m_fow.listTiming(ctx, true);
-		ctx->ExecuteCommandList(m_raEndList, FALSE);
+		ctx->ExecuteCommandList(l.list, FALSE);
 		if(m_raEndTimed)
 		{
 			m_fow.listTiming(ctx, false);
 			m_rac.timedLists++;
 		}
-		SafeRelease(m_raEndList);
-		const double ms = QpcToMs(Qpc() - q0);
+		SafeRelease(l.list);
 		m_rac.lists++;
 		m_rac.listsSec++;
-		m_rac.execMsTotal += ms;
-		m_rac.execMsSec += ms;
-		m_raExecFrameMs += ms;   // the max is per drawn frame: every list of the draw
-		m_rac.execMsMaxSec = (std::max)(m_rac.execMsMaxSec, m_raExecFrameMs);
+		raExecuted(q0);
 		return;
 	}
 	m_raEndInline = false;
 	// issue 3954: the cloud planes after the terrain and the water, into the same colour and depth (fog-of-war.md 2.3, 5.1);
 	// a failure is LOUD and counted by the fog scene, the frame stands
+	raMay(m_ownFog, "FowScene::afterWorld (the end's place)");   // ticket 5554 (W5)
 	m_fow.afterWorld(ctx, rtv, dsv, w, h);
 	// ticket 0300 part 2: the move-order path's models at the end of the world pass, after the cloud planes (stock: FluidFOW
 	// 0x602B10 before MovementPath's render 0x519B90, the last call of world pass B; path-models.md 7.2), into the same colour
-	// and depth; a failure is LOUD and counted, the frame stands
-	pathDraw(ctx, rtv, dsv, w, h, f);
+	// and depth; a failure is LOUD and counted, the frame stands. Ticket 5553: the fog view read here, the depth decision of
+	// this draw (the middle's place or the record point)
+	if(pathDraw(ctx, rtv, dsv, w, h, f, m_fow.view(), m_pathDepthPick))
+		m_dirty = true;   // ticket 5553 (S1): the path's request, by value
 }
 
 void Scene::dropRecorded()
 {
-	raDropStep2();
-	if(!m_raEndList)
-		return;
-	SafeRelease(m_raEndList);
-	m_rac.dropped++;
+	raDrop(kSceneListT);
+	raDrop(kSceneListM);
+	raDrop(kSceneListE);
+	raReleasePrediction();
 }
 
 // ---- ticket 0199 part 2: the ranged-attack arc (research/05-graphics-composition/arrows-and-path-line.md 13) ----
@@ -3681,11 +4356,12 @@ void Scene::arcFeed(const SrvFeed::Batch& b)
 	}
 }
 
-void Scene::arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
+bool Scene::arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
                     const SceneFrame& f)
 {
+	raMay(m_ownArc, "Scene::arcDraw");   // ticket 5554 (W5): M's job owns the arc from its fork to its join
 	if(!m_opt.arc || !m_arcR)
-		return;
+		return false;
 	const double now = f.nowMs >= 0 ? f.nowMs : QpcToMs(Qpc());
 	c5r::arc::DrawInput in;
 	in.colour = rtv;
@@ -3745,21 +4421,22 @@ void Scene::arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D1
 	if(!us.ok())
 	{
 		fail(m_arcC.drawErrors, "update", us);
-		return;
+		return false;
 	}
 	if(!m_arc.visible())
-		return;
+		return false;
 	c5r::arc::DrawStats ds;
 	const c5r::Status st = m_arcR->draw(ctx, in, m_arc, &ds);
 	if(!st.ok())
 	{
 		fail(m_arcC.drawErrors, "draw", st);
-		return;
+		return false;
 	}
 	m_arcC.drawnFrames++;
 	m_arcC.uploads += ds.uploads;
-	if(m_arc.growing())
-		m_dirty = true;   // the next frame grows it further, also when the camera holds still
+	// the next frame grows it further, also when the camera holds still: the request goes back as a value (ticket 5553, row
+	// S1: the caller sets m_dirty, inline at once, for a recorded list at its place)
+	return m_arc.growing();
 }
 
 // ---- ticket 0300 part 2: the move-order path's models (research/05-graphics-composition/path-models.md 7) ----
@@ -3929,27 +4606,34 @@ static c5r::pathmodels::Mat4 PathCameraWorld(const float* v)
 	return c;
 }
 
-void Scene::pathSaveDepth(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv)
+// ticket 5553 (design 3 step 0, W2): only the copy, with the decision given as a value (pan-coherence.md 5.20.10 row M7)
+void Scene::pathSaveDepth(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv, const ScenePathDepth& depth)
 {
-	// ticket 0753 (J3): record ahead took the decision (and made the texture) before it recorded pathDraw; only the copy is
-	// left for this place
-	if(!m_pathDepthAhead)
-		m_pathDepthSaved = pathDepthPrepare(dsv);
-	m_pathDepthAhead = false;
-	if(!m_pathDepthSaved)
+	if(!depth.saved || !depth.tex)
 		return;
 	ID3D11Resource* res = nullptr;
 	dsv->GetResource(&res);
 	if(res)
-		ctx->CopyResource(m_pathDepthTex, res);
+		ctx->CopyResource(depth.tex, res);
 	SafeRelease(res);
 }
 
-bool Scene::pathDepthPrepare(ID3D11DepthStencilView* dsv)
+// ticket 0753 (J3): record ahead took the decision (and made the texture) at the record point this draw; else it is taken
+// here, at the copy's place, as before
+void Scene::pathDepthAtPlace(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv)
 {
+	if(!m_pathDepthAhead)
+		m_pathDepthPick = pathDepthPrepare(dsv);
+	pathSaveDepth(ctx, dsv, m_pathDepthPick);
+}
+
+ScenePathDepth Scene::pathDepthPrepare(ID3D11DepthStencilView* dsv)
+{
+	raMay(m_ownPath, "Scene::pathDepthPrepare");   // ticket 5554 (W5): before E's fork (E owns the path's models)
+	ScenePathDepth no;
 	// only while a path is shown (the list may be rebuilt at this frame's pathDraw: shown is enough)
 	if(!m_opt.path || !m_pathR || !m_pathShown || !dsv || !m_dev)
-		return false;
+		return no;
 	ID3D11Resource* res = nullptr;
 	dsv->GetResource(&res);
 	ID3D11Texture2D* src = nullptr;
@@ -3957,7 +4641,7 @@ bool Scene::pathDepthPrepare(ID3D11DepthStencilView* dsv)
 		res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&src));
 	SafeRelease(res);
 	if(!src)
-		return false;
+		return no;
 	D3D11_TEXTURE2D_DESC sd;
 	src->GetDesc(&sd);
 	SafeRelease(src);
@@ -3988,19 +4672,24 @@ bool Scene::pathDepthPrepare(ID3D11DepthStencilView* dsv)
 			SafeRelease(m_pathDepth);
 			SafeRelease(m_pathDepthTex);
 			pathFail(m_pathC.drawErrors, "depth copy", c5r::Status::fail(c5r::Err::Device, "the depth copy could not be made"), 0);
-			return false;
+			return no;
 		}
 	}
-	return true;
+	ScenePathDepth d;
+	d.saved = true;
+	d.tex = m_pathDepthTex;
+	d.view = m_pathDepth;
+	return d;
 }
 
-void Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-                     const SceneFrame& f)
+bool Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
+                     const SceneFrame& f, const FowView& fog, const ScenePathDepth& depth)
 {
+	raMay(m_ownPath, "Scene::pathDraw");   // ticket 5554 (W5): E's job owns the path's models
 	if(!m_opt.path || !m_pathR || !m_pathM)
-		return;
-	if(m_pathDepthSaved && m_pathDepth)
-		dsv = m_pathDepth;   // the depth before the trees and the units (pathSaveDepth)
+		return false;
+	if(depth.saved && depth.view)
+		dsv = depth.view;   // the depth before the trees and the units (pathSaveDepth)
 	namespace pm = c5r::pathmodels;
 	// the SelectedAni clock (the EXE's +0x5E88: the frames' dt summed, path-models.md 7.1), clamped per frame as the arc's
 	const double now = f.nowMs >= 0 ? f.nowMs : QpcToMs(Qpc());
@@ -4020,10 +4709,12 @@ void Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D
 		m_pathC.rebuilds++;
 		if(m_pathShown)
 		{
-			const std::vector<c5r::fow::PlotState>& fs = m_fow.states();
-			const uint32_t fw = m_fow.tableWidth(), fh = m_fow.tableHeight();
+			// ticket 5553 (W2, row E8): the fog view as a value (the plot states' address and count, the table size)
+			const c5r::fow::PlotState* fs = fog.states;
+			const size_t fn = fs ? fog.stateCount : 0;
+			const uint32_t fw = fog.width, fh = fog.height;
 			auto unexplored = [&](int x, int y) -> uint8_t {
-				if(fs.empty() || x < 0 || y < 0 || (uint32_t)x >= fw || (uint32_t)y >= fh || (size_t)y * fw + x >= fs.size())
+				if(!fn || x < 0 || y < 0 || (uint32_t)x >= fw || (uint32_t)y >= fh || (size_t)y * fw + x >= fn)
 					return 0;
 				return fs[(size_t)y * fw + x] == c5r::fow::PlotState::Unexplored ? 1 : 0;
 			};
@@ -4089,7 +4780,7 @@ void Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D
 		m_pathC.lastInstances = (uint32_t)m_pathInst.size();
 	}
 	if(m_pathInst.empty())
-		return;
+		return false;
 	// the EXE's two lists (path-models.md 7.1): each instance with the first view that holds it, at most two views; here
 	// "holds" is the view whose clip-space position of the instance is nearest the screen's middle, within 1.25 [I: the
 	// EXE tests world boxes widened by 64 units]
@@ -4159,15 +4850,15 @@ void Scene::pathDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D
 		if(!st.ok())
 		{
 			pathFail(m_pathC.drawErrors, "draw", st, f.frameId);
-			return;
+			return false;
 		}
 		m_pathC.draws += (int64_t)items.size();
 		drew = true;
 	}
 	if(drew)
 		m_pathC.drawnFrames++;
-	if(animated)
-		m_dirty = true;   // the destination ring turns: the next frame is drawn also when the camera holds still
+	// the destination ring turns: the next frame is drawn also when the camera holds still (ticket 5553, row S1: by value)
+	return animated;
 }
 
 void IceFatalStep(Scene& s, void (*fatal)(int code, const char* why), bool& done)
@@ -4219,8 +4910,9 @@ void Scene::configureExtras(const Vp64Opt::Options& o, bool fogConfigured)
 }
 
 void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-                       const SceneFrame& f)
+                       const SceneFrame& f, const FowView& fog)
 {
+	raMay(m_ownExtras, "Scene::extrasDraw");   // ticket 5554 (W5): M's job owns the extras
 	if(!m_extras)
 		return;
 	srvextras::ExtrasFrame ef;
@@ -4238,14 +4930,13 @@ void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID
 			ef.viewProj[i * 4 + j] = a;
 		}
 	ef.grid = m_haveGrid ? &m_grid : nullptr;
-	const std::vector<c5r::fow::PlotState>& st = m_fow.states();
-	if(m_fow.state() == FowScene::kActive && !st.empty() &&
-	   st.size() == (size_t)m_fow.tableWidth() * (size_t)m_fow.tableHeight())
+	// ticket 5553 (W2, row M6): the fog view as a value
+	if(fog.state == FowScene::kActive && fog.states && fog.stateCount == (size_t)fog.width * (size_t)fog.height)
 	{
-		ef.fowStates = st.data();
-		ef.fowW = m_fow.tableWidth();
-		ef.fowH = m_fow.tableHeight();
-		ef.fowGeneration = m_fow.fogGeneration();
+		ef.fowStates = fog.states;
+		ef.fowW = fog.width;
+		ef.fowH = fog.height;
+		ef.fowGeneration = fog.generation;
 	}
 	ef.frameId = f.frameId;
 	m_extras->draw(ctx, ef);

@@ -8,8 +8,9 @@
 // pass (0321 3.2, 3.4). The server's DLL-side events of a fighter arrive at once (4771 P1 [L]), so the server keeps the
 // same wait itself, released by its own fight clock (srv_units_fights.h, 4782):
 //
-//   UnitHold   the ops of kinds 12 moved, 13 teleported, 14 destroyed, 15 died in combat, 16 damage, 30 rebased and the
-//              EXE's arrival (mode exe: AnimFeed::arrive) of a unit named by a pending or playing fight wait in that unit's
+//   UnitHold   the ops of kinds 12 moved, 13 teleported, 14 destroyed, 15 died in combat, 16 damage, 30 rebased, the
+//              EXE's arrival (mode exe: AnimFeed::arrive) and the attacker's marked model swap (kHoldSwap, ticket 5470) of
+//              a unit named by a pending or playing fight wait in that unit's
 //              queue, each owned by the latest fight that named the unit when it came. When a fight ends, the front run of
 //              each of its units' queues whose owners have all ended comes back in order (several fights on one unit:
 //              what came between fight A and fight B comes back at A's end, before B starts). Other kinds and other
@@ -40,6 +41,10 @@ namespace srvunits {
 const size_t kHoldUnitMax = 256;     // ops held for one unit (a fighter makes a handful per fight)
 const size_t kHoldTotalMax = 8192;   // ops held for every unit together
 const uint16_t kHoldArrive = 0xFF01; // the EXE's arrival of a walk (AnimFeed's own op kind for arrive(), mode exe)
+// Ticket 5470 (unit-combat-server.md 18.109): the model swap of a fight's attacker that its own kind 21 posted after the
+// combat in the same drain (the winner's advance off a boat): AnimFeed's marked swap (setSwapWaitsBehind). The EXE's queue
+// keeps that Embark record behind the held RunCombatSim like the unit's moves, so the boat fights and the swap comes after.
+const uint16_t kHoldSwap = 0xFF02;
 
 // One held op: AnimFeed's op with its seq (0 for an arrival, which has none) and, for a kind 12, the path's last plot.
 struct HeldOp
@@ -70,7 +75,7 @@ struct HoldCounters
 class UnitHold
 {
 public:
-	// The kinds that wait for a held unit (12, 13, 14, 15, 16, 30 and kHoldArrive).
+	// The kinds that wait for a held unit (12, 13, 14, 15, 16, 30, kHoldArrive and kHoldSwap).
 	static bool waits(uint16_t kind);
 	// A fight (its seq, the DLL's order) names the unit: from now on its waiting ops are held, owned by this fight.
 	void begin(int32_t owner, int32_t id, uint32_t fightSeq);

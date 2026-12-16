@@ -295,6 +295,16 @@ enum Id
 	                             // empty, so the map build allocates only its map's blocks instead of keeping the 178 MiB
 	                             // start-up reserve (proxy/src/proxy_terrainpool.h); 0 = off (default until the owner's word
 	                             // on the live numbers): the EXE keeps its reserve, as before
+	kAircraftDamageSmoke = 60,   // [Extras] AircraftDamageSmoke (ticket 4989, epic 0455 X8; research/05 extras-units.md 4989):
+	                             // visual addition, 0 = off (default), 1 = a damaged aircraft (at or below half its hit
+	                             // points) trails the game's own fire-and-smoke trail while it flies (an air strike, or the
+	                             // flights of AirInterceptPatrol / AirRebaseFlight), drawn by the server's particle route
+	                             // (server/src/extras/units/srv_unit_damage_smoke.*). Needs ServerUnits and ServerCombat = 1
+	kWonderPlacement = 61,       // [Extras] WonderPlacement (ticket 5512, fork #78; research/05 wonder-placement.md 3 and 7):
+	                             // visual addition, 0 = off (default: every wonder where the game puts it), 1 = the server
+	                             // moves a wonder the game put on a corner over water (DisplayPosition classes 2 and 4) to a
+	                             // land corner of the same class, chosen once per city for the session
+	                             // (server/src/render/landmarks/srv_wonder_place.*). Needs ServerCities = 1
 	kCount
 };
 
