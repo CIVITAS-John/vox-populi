@@ -221,7 +221,37 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 			return iForcedPolicy;
 	}
 
+	// Vox Deorum: Ranked choices and the recording share the same eligibility rules.
+	UpdateAdoptablePolicies(pPlayer, bIgnoreCost, true);
 	int iRtnValue = (int)NO_POLICY;
+	m_AdoptablePolicies.StableSortItems();
+	LogPossiblePolicies();
+
+	// Make our policy choice from the top choices
+	if (!m_AdoptablePolicies.empty())
+	{
+		iRtnValue = m_AdoptablePolicies.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getPolicyChoiceCutoffThreshold(), CvSeeder::fromRaw(0x5fef0474).mix(pPlayer->GetID()).mix(pPlayer->GetPlayerPolicies()->GetNumPoliciesOwned(false, false, true)));
+
+		// Log our choice
+		if (iRtnValue != (int)NO_POLICY)
+		{
+			if (iRtnValue >= GC.getNumPolicyBranchInfos())
+			{
+				LogPolicyChoice((PolicyTypes)(iRtnValue - GC.getNumPolicyBranchInfos()));
+			}
+			else
+			{
+				LogBranchChoice((PolicyBranchTypes)iRtnValue);
+			}
+		}
+	}
+
+	return iRtnValue;
+}
+
+// Vox Deorum: Recording only needs the eligible IDs. Skip AI scoring for that read.
+void CvPolicyAI::UpdateAdoptablePolicies(CvPlayer* pPlayer, bool bIgnoreCost, bool bRank)
+{
 	int iPolicyLoop = 0;
 	vector<int> aLevel3Tenets;
 
@@ -235,7 +265,8 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 	{
 		if(m_pCurrentPolicies->CanAdoptPolicy((PolicyTypes) iPolicyLoop, bIgnoreCost) && (!bMustChooseTenet || m_pCurrentPolicies->GetPolicies()->GetPolicyEntry(iPolicyLoop)->GetLevel() > 0))
 		{
-			int iWeight = WeighPolicy(pPlayer, (PolicyTypes)iPolicyLoop);
+			// Vox Deorum: Unranked snapshots retain enumeration order.
+			int iWeight = bRank ? WeighPolicy(pPlayer, (PolicyTypes)iPolicyLoop) : 0;
 
 			m_AdoptablePolicies.push_back(iPolicyLoop + GC.getNumPolicyBranchInfos(), iWeight);
 
@@ -302,6 +333,12 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 
 				if(m_pCurrentPolicies->CanUnlockPolicyBranch(ePolicyBranch, bIgnoreCost) && !m_pCurrentPolicies->IsPolicyBranchUnlocked(ePolicyBranch))
 				{
+					// Vox Deorum: Branch scoring recursively evaluates the policies in each branch.
+					if (!bRank)
+					{
+						m_AdoptablePolicies.push_back(iBranchLoop, 0);
+						continue;
+					}
 					int iBranchWeight = 0;
 
 					// Does this branch actually help us, based on game options?
@@ -326,30 +363,6 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 			}
 		}
 	}
-
-	m_AdoptablePolicies.StableSortItems();
-	LogPossiblePolicies();
-
-	// Make our policy choice from the top choices
-	if (!m_AdoptablePolicies.empty())
-	{
-		iRtnValue = m_AdoptablePolicies.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getPolicyChoiceCutoffThreshold(), CvSeeder::fromRaw(0x5fef0474).mix(pPlayer->GetID()).mix(pPlayer->GetPlayerPolicies()->GetNumPoliciesOwned(false, false, true)));
-
-		// Log our choice
-		if (iRtnValue != (int)NO_POLICY)
-		{
-			if (iRtnValue >= GC.getNumPolicyBranchInfos())
-			{
-				LogPolicyChoice((PolicyTypes)(iRtnValue - GC.getNumPolicyBranchInfos()));
-			}
-			else
-			{
-				LogBranchChoice((PolicyBranchTypes)iRtnValue);
-			}
-		}
-	}
-
-	return iRtnValue;
 }
 
 bool CvPolicyAI::CanContinuePolicyBranch(PolicyBranchTypes ePolicyBranch)

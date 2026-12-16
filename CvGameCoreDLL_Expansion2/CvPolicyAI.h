@@ -49,7 +49,9 @@ public:
 	int WeighBranch(CvPlayer* pPlayer, PolicyBranchTypes eBranch);
 	int WeighPolicy(CvPlayer* pPlayer, PolicyTypes ePolicy);
 
-	// Vox Deorum: Get possible policies by calling ChooseNextPolicy and returning m_AdoptablePolicies
+	// Vox Deorum: Collect the same eligible policies and branches with optional AI scoring.
+	void UpdateAdoptablePolicies(CvPlayer* pPlayer, bool bIgnoreCost, bool bRank);
+	// Vox Deorum: Read the candidates from the most recent collection or decision.
 	const CvWeightedVector<int>& GetAdoptablePolicies() const { return m_AdoptablePolicies; }
 
 	// Vox Deorum: Force next policy selection

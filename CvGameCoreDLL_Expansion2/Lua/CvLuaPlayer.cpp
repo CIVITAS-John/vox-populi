@@ -19990,7 +19990,7 @@ int CvLuaPlayer::lGetPossibleTechs(lua_State* L)
 }
 
 //------------------------------------------------------------------------------
-// Vox Deorum: Get possible policies by calling ChooseNextPolicy and returning m_AdoptablePolicies
+// Vox Deorum: GetPossiblePolicies(ignoreCost, rank = true) returns ranked choices by default.
 // Returns two tables: policies and policy branches
 int CvLuaPlayer::lGetPossiblePolicies(lua_State* L)
 {
@@ -20003,9 +20003,12 @@ int CvLuaPlayer::lGetPossiblePolicies(lua_State* L)
 		bIgnoreCost = lua_toboolean(L, 2);
 	}
 
-	// Call ChooseNextPolicy to update m_AdoptablePolicies
+	// Vox Deorum: Only an explicit false on a cost-free read skips the normal AI ranking.
 	CvPolicyAI* pPolicyAI = pkPlayer->GetPlayerPolicies()->GetPolicyAI();
-	pPolicyAI->ChooseNextPolicy(pkPlayer, bIgnoreCost);
+	if (bIgnoreCost && lua_isboolean(L, 3) && !lua_toboolean(L, 3) && pkPlayer->isMajorCiv())
+		pPolicyAI->UpdateAdoptablePolicies(pkPlayer, true, false);
+	else
+		pPolicyAI->ChooseNextPolicy(pkPlayer, bIgnoreCost);
 
 	// Get the adoptable policies after the call
 	const CvWeightedVector<int>& adoptablePolicies = pPolicyAI->GetAdoptablePolicies();
