@@ -3919,6 +3919,9 @@ void CvTeam::changeBorderObstacleCount(int iChange)
 	if(iChange != 0)
 	{
 		m_iBorderObstacleCount = (m_iBorderObstacleCount + iChange);
+#if defined(VP64_SPEED_DANGER)
+		VP64Danger::TeamPlotsEvent(GetID());
+#endif
 		ASSERT(getBorderObstacleCount() >= 0);
 	}
 }
@@ -4275,6 +4278,10 @@ void CvTeam::makeHasMet(TeamTypes eIndex, bool bSuppressMessages)
 	if (!GET_TEAM(eIndex).isHasMet(GetID()))
 		LogDiplomacyEventTeams(GetID(), eIndex, "MET");
 
+#if defined(VP64_SPEED_DANGER)
+	VP64Danger::TeamScope kVP64DangerA(GetID());
+	VP64Danger::TeamScope kVP64DangerB(eIndex);
+#endif
 	SetTurnTeamMet(eIndex, GC.getGame().getGameTurn());
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
@@ -4562,6 +4569,10 @@ void CvTeam::setAtWar(TeamTypes eIndex, bool bNewValue, bool bAggressorPacifier)
 	m_abAggressorPacifier[eIndex] = bAggressorPacifier;
 	const bool bWarChanged = m_abAtWar[eIndex] != bNewValue;
 	m_abAtWar[eIndex] = bNewValue;
+#if defined(VP64_SPEED_DANGER)
+	VP64Danger::TeamScope kVP64DangerA(bWarChanged ? (int)GetID() : -1);
+	VP64Danger::TeamScope kVP64DangerB(bWarChanged ? (int)eIndex : -1);
+#endif
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bWarChanged)
@@ -5065,6 +5076,10 @@ void CvTeam::SetAllowsOpenBordersToTeam(TeamTypes eIndex, bool bNewValue)
 	{
 		m_abOpenBorders[eIndex] = bNewValue;
 		LogDiplomacyEventTeams(GetID(), eIndex, bNewValue ? "OPENED_BORDERS" : "CLOSED_BORDERS");
+#if defined(VP64_SPEED_DANGER)
+		VP64Danger::TeamScope kVP64DangerA(GetID());
+		VP64Danger::TeamScope kVP64DangerB(eIndex);
+#endif
 
 		// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
@@ -6401,6 +6416,10 @@ void CvTeam::setHasTech(TechTypes eIndex, bool bNewValue, PlayerTypes ePlayer, b
 	int iChange = (bNewValue) ? 1 : -1;
 	if(GetTeamTechs()->HasTech(eIndex) != bNewValue)
 	{
+#if defined(VP64_SPEED_DANGER)
+		// processTech changes the team's movement counters, impassability and traits: at the start and every exit
+		VP64Danger::TeamScope kVP64DangerScope(GetID());
+#endif
 		if (MOD_ENABLE_ACHIEVEMENTS)
 		{
 			CvPlayerAI& kResearchingPlayer = GET_PLAYER(ePlayer);
@@ -9675,6 +9694,10 @@ void CvTeam::setVassal(TeamTypes eIndex, bool bNewValue, bool bVoluntary)
 
 	m_eMaster = bNewValue ? eIndex : NO_TEAM;
 	m_bIsVoluntaryVassal = bNewValue ? bVoluntary : false;
+#if defined(VP64_SPEED_DANGER)
+	VP64Danger::TeamEvent(GetID());
+	VP64Danger::TeamEvent(eIndex);
+#endif
 }
 
 //	-----------------------------------------------------------------------------------------------

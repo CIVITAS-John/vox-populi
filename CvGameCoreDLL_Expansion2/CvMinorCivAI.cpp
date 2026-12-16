@@ -11003,6 +11003,15 @@ bool CvMinorCivAI::SetAllyInternal(PlayerTypes eNewAlly)
 	}
 
 	m_eAlly = eNewAlly;
+#if defined(VP64_SPEED_DANGER)
+	// friendly territory and airlift through allied minors: the minor's plots, its team, the old and new ally
+	const bool bVP64AllyChange = (eOldAlly != eNewAlly);
+	VP64Danger::PlayerScope kVP64DangerMinor(bVP64AllyChange ? (int)m_pPlayer->GetID() : -1);
+	VP64Danger::PlayerScope kVP64DangerOld(bVP64AllyChange ? (int)eOldAlly : -1);
+	VP64Danger::PlayerScope kVP64DangerNew(bVP64AllyChange ? (int)eNewAlly : -1);
+	if (bVP64AllyChange)
+		VP64Danger::PlayerPlotsEvent(m_pPlayer->GetID());
+#endif
 	m_iTurnAllied = GC.getGame().getGameTurn();
 
 	// Seed the GP counter?
@@ -11310,7 +11319,14 @@ void CvMinorCivAI::SetFriends(PlayerTypes ePlayer, bool bValue)
 	if (m_abFriends[ePlayer] != bValue)
 		GET_PLAYER(ePlayer).GetDiplomacyAI()->LogMinorStatusChange(m_pPlayer->GetID(), bValue ? "gained friend" : "lost friend");
 
+#if defined(VP64_SPEED_DANGER)
+	const bool bVP64Change = (m_abFriends[ePlayer] != bValue);
 	m_abFriends[ePlayer] = bValue;
+	if (bVP64Change)
+		VP64Danger::PlayerPlotsEvent(m_pPlayer->GetID());
+#else
+	m_abFriends[ePlayer] = bValue;
+#endif
 }
 
 
@@ -11712,8 +11728,16 @@ void CvMinorCivAI::DoSetBonus(PlayerTypes ePlayer, bool bAdd, bool bFriendChange
 void CvMinorCivAI::DoUpdateNumThreateningBarbarians()
 {
 	m_iNumThreateningBarbarians = GetNumThreateningBarbarians() + GetNumThreateningMajors();
+#if defined(VP64_SPEED_DANGER)
+	if (m_iNumThreateningBarbarians > 0 && !m_bAllowMajorsToIntrude)
+	{
+		m_bAllowMajorsToIntrude = true;
+		VP64Danger::PlayerPlotsEvent(m_pPlayer->GetID());
+	}
+#else
 	if (m_iNumThreateningBarbarians > 0)
 		m_bAllowMajorsToIntrude = true;
+#endif
 }
 
 // Vox Deorum: return the stored threat count used for intrusion, which can include major units.
@@ -11737,6 +11761,9 @@ int CvMinorCivAI::GetTakeoverTurn() const
 /// Major Civs intruding in our lands?
 void CvMinorCivAI::DoIntrusion()
 {
+#if defined(VP64_SPEED_DANGER)
+	const bool bVP64IntrudeBefore = m_bAllowMajorsToIntrude;
+#endif
 	int iNumThreateningBarbariansLastTurn = m_iNumThreateningBarbarians;
 	DoUpdateNumThreateningBarbarians();
 
@@ -11755,6 +11782,10 @@ void CvMinorCivAI::DoIntrusion()
 			break;
 		}
 	}
+#if defined(VP64_SPEED_DANGER)
+	if (m_bAllowMajorsToIntrude != bVP64IntrudeBefore)
+		VP64Danger::PlayerPlotsEvent(m_pPlayer->GetID());
+#endif
 
 	vector<PlayerTypes> vIntruders;
 

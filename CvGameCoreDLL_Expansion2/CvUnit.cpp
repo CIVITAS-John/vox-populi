@@ -2131,6 +2131,10 @@ void CvUnit::kill(bool bDelay, PlayerTypes ePlayer /*= NO_PLAYER*/)
 	//nothing to do
 	if (bDelay && isDelayedDeath())
 		return;
+#if defined(VP64_SPEED_DANGER)
+	// the unit's plot at the start and at every exit (the guard keeps the plot index, never this: kill can delete it)
+	VP64Danger::PlotScope kVP64DangerScope(plot());
+#endif
 
 	VALIDATE_OBJECT();
 	CvUnit* pTransportUnit = NULL;
@@ -7215,6 +7219,9 @@ void CvUnit::setEmbarked(bool bValue)
 		m_bEmbarked = bValue;
 		UpdateAreaEffect(false); // the domain may have changed
 	}
+#if defined(VP64_SPEED_DANGER)
+	VP64Danger::UnitEvent(this);
+#endif
 }
 
 //	--------------------------------------------------------------------------------
@@ -20883,6 +20890,9 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 	}
 
 	ASSERT(plot() == pNewPlot, "plot is expected to equal pNewPlot");
+#if defined(VP64_SPEED_DANGER)
+	VP64Danger::UnitMove(pOldPlot, pNewPlot);
+#endif
 
 	if(pNewPlot != NULL)
 	{
@@ -22131,6 +22141,10 @@ void CvUnit::updateConditionalPromotions()
 		bool bNowActive = arePromotionConditionsFulfilled(ePromotion);
 		if (isPromotionActive(ePromotion) != bNowActive)
 		{
+#if defined(VP64_SPEED_DANGER)
+			// Conditional promotions bypass setHasPromotion and can change movement without changing maxMoves.
+			VP64Danger::PlotScope kVP64DangerScope(plot());
+#endif
 			setPromotionActive(ePromotion, bNowActive);
 			// for promotions that give additional movement
 			restoreFullMoves();
@@ -26544,6 +26558,9 @@ void CvUnit::setTransportUnit(CvUnit* pTransportUnit)
 
 	if(pOldTransportUnit != pTransportUnit)
 	{
+#if defined(VP64_SPEED_DANGER)
+		VP64Danger::PlotScope kVP64DangerScope(plot());
+#endif
 		if(pOldTransportUnit != NULL)
 		{
 			pOldTransportUnit->changeCargo(-1);
@@ -28358,6 +28375,9 @@ void CvUnit::setHasPromotion(PromotionTypes eIndex, bool bNewValue)
 	CvPromotionEntry& thisPromotion = *GC.getPromotionInfo(eIndex);
 	if (isHasPromotion(eIndex) != bNewValue)
 	{
+#if defined(VP64_SPEED_DANGER)
+		VP64Danger::PlotScope kVP64DangerScope(plot());
+#endif
 		if (bNewValue && getUnitInfo().CannotEmbark())
 		{
 			if (thisPromotion.IsAllowsEmbarkation() || thisPromotion.IsEmbarkedAllWater())
