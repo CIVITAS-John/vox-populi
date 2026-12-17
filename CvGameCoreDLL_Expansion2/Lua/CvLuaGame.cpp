@@ -31,14 +31,13 @@
 
 #include "../CvLoggerCSV.h"
 
-#define Method(func) lua_pushcclosure(L, l##func, 0); lua_setfield(L, 1, #func)
+#define Method(func) kType.registerFunction(#func, &l##func);
 
 //------------------------------------------------------------------------------
 CvGame* CvLuaGame::GetStaticInstance(){ return &GC.getGame(); }
 //------------------------------------------------------------------------------
-void CvLuaGame::CreateFunctable(lua_State* L)
+void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 {
-	lua_createtable(L,0,500);
 	
 	Method(CanHandleAction);
 	Method(CanHandleActions);
@@ -4378,3 +4377,4 @@ LUAAPIIMPL(Game, CopyModDataToMPMP)
 LUAAPIIMPL(Game, AddUIAddinToMPMP)
 
 LuaTypes_DefineStatic( CvGame, CvLuaGame );
+REGISTER_SCRIPTING_LIBRARY(Game, CvLuaGame::RegisterType);

@@ -78,6 +78,9 @@ void SyncPlayer()
 {
 	if(GC.getGame().isNetworkMultiPlayer())
 	{
+		if (GC.getMap().IsVisibilityHashesDirty())
+			GC.getMap().RecomputeVisibilityHashes();
+
 		PlayerTypes eAuthoritativePlayerID = GC.getGame().getActivePlayer();
 		CvPlayer& authoritativePlayer = GET_PLAYER(eAuthoritativePlayerID);
 		CvSyncArchive<CvPlayer>& archive = authoritativePlayer.getSyncArchive();
@@ -656,6 +659,7 @@ CvPlayer::CvPlayer() :
 	, m_aiWarValueLost()
 	, m_aiWarDamageValue()
 	, m_aiWarWeariness()
+	, m_iTeamVisibilityHash(0)
 	, m_aiMostRecentWarScore()
 	, m_aiNumUnitsBuilt()
 	, m_aiProximityToPlayer()
@@ -813,6 +817,8 @@ CvPlayer::CvPlayer() :
 }
 CvPlayer::~CvPlayer()
 {
+	SCRIPTING_UID_INVALIDATE_NOW();
+	
 	if (MOD_UNIT_KILL_STATS && isMajorCiv() && GC.getAILogging())
 		GC.getMap().ExportUnitKillCount(GetID());
 
@@ -1906,6 +1912,9 @@ void CvPlayer::reset(PlayerTypes eID, bool bConstructorCall)
 
 	m_aiWarWeariness.clear();
 	m_aiWarWeariness.resize(MAX_MAJOR_CIVS, 0);
+
+	m_iTeamVisibilityHash = 0;
+	GC.getMap().SetVisibilityHashesDirty();
 
 	m_aiMostRecentWarScore.clear();
 	m_aiMostRecentWarScore.resize(MAX_PLAYERS, 0);
@@ -10947,6 +10956,16 @@ void CvPlayer::updateTimers()
 	}
 
 	GetDiplomacyAI()->update();
+}
+
+int CvPlayer::GetTeamVisibilityHash() const
+{
+	return m_iTeamVisibilityHash;
+}
+
+void CvPlayer::SetTeamVisibilityHash(int iValue)
+{
+	m_iTeamVisibilityHash = iValue;
 }
 
 bool CvPlayer::hasPromotableUnit() const
@@ -34577,7 +34596,6 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn) // R: bDoTurn default
 
 			if(GetID() == kGame.getActivePlayer())
 			{
-				GetUnitCycler().Rebuild();
 				if(DLLUI->GetLengthSelectionList() == 0)
 				{
 					DLLUI->setCycleSelectionCounter(1);
@@ -42571,11 +42589,11 @@ const CvUnit* CvPlayer::nextUnit(const CvUnit* pCurrent, bool bRev) const
 		if (iIdx > 0)
 			iIdx--;
 		else
-			iIdx = m_cities.GetCount() - 1;
+			iIdx = m_units.GetCount() - 1;
 	}
 	else
 	{
-		if (iIdx == m_cities.GetCount() - 1)
+		if (iIdx == m_units.GetCount() - 1)
 			iIdx = 0;
 		else
 			iIdx++;

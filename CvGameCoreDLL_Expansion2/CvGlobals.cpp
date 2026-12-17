@@ -2051,6 +2051,8 @@ PlayerTypes GetCurrentPlayer()
 }
 
 #ifdef WIN32
+// The thread that crashed, when another thread writes its report (stack overflow, see StackOverflowHandler)
+static volatile DWORD g_dwCrashThreadId = 0;
 #if defined(MOD_DEBUG_MINIDUMP)
 /************************************************************************************************/
 /* MINIDUMP_MOD                           04/10/11                                terkhen       */
@@ -2457,6 +2459,35 @@ extern "C" {
 	__declspec(dllimport) int __stdcall MessageBoxA(void* hWnd, const char* lpText, const char* lpCaption, unsigned int uType);
 }
 
+// The installer's names for the builds: "43 Civ" for 43, no prefix for the standard 22
+static CvString MajorCivBuildName(int iMaxMajorCivs)
+{
+	if (iMaxMajorCivs == 22)
+		return "the standard version (22 major civilizations)";
+	if (iMaxMajorCivs == 43)
+		return "the 43 Civ version (43 major civilizations)";
+	return CvString::format("a version for %d major civilizations", iMaxMajorCivs);
+}
+
+void ReportMajorCivCountMismatch(bool bSave, int iOtherMaxMajorCivs)
+{
+	const CvString strThis = MajorCivBuildName(MAX_MAJOR_CIVS);
+	CvString strText;
+	if (!bSave)
+		strText = CvString::format("The host plays %s, but this game runs %s, so it cannot join this game.\n\n"
+			"Join with the same version as the host.", MajorCivBuildName(iOtherMaxMajorCivs).c_str(), strThis.c_str());
+	else if (iOtherMaxMajorCivs < 0)
+		strText = CvString::format("This save was made with an older version of the mod, which this game, running %s, cannot load.\n\n"
+			"Load the save with the version that made it. The game will now close.", strThis.c_str());
+	else
+		strText = CvString::format("This save was made with %s, but this game runs %s, which cannot load it.\n\n"
+			"Load the save with the version that made it. The game will now close.", MajorCivBuildName(iOtherMaxMajorCivs).c_str(), strThis.c_str());
+
+	CUSTOMLOG("%s", strText.c_str());
+	if (!AreErrorPopupsSuppressed())
+		MessageBoxA(NULL, strText.c_str(), "Vox Populi", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+}
+
 #if defined(MOD_DEBUG_MINIDUMP)
 // Load the best available dbghelp.dll
 static bool LoadBestDbgHelp()
@@ -2636,7 +2667,7 @@ void CreateMiniDump(EXCEPTION_POINTERS* pep)
 	GetFullPathNameA(szDumpFilename, MAX_PATH, g_szLastMiniDumpPath, NULL);
 
 	MINIDUMP_EXCEPTION_INFORMATION mdei;
-	mdei.ThreadId = GetCurrentThreadId();
+	mdei.ThreadId = g_dwCrashThreadId ? g_dwCrashThreadId : GetCurrentThreadId();
 	mdei.ExceptionPointers = pep;
 	mdei.ClientPointers = FALSE;
 
@@ -2837,7 +2868,7 @@ static void GetOsDescription( char* out, size_t len )
 			WINE_GET_HOST_VERSION fWineGetHostInfo = (WINE_GET_HOST_VERSION)GetProcAddress(hNt,"wine_get_host_version");
 			const char* host_sysname = NULL;
 			const char* host_release = NULL;
-			if( fWineGetHostInfo ) 
+			if( fWineGetHostInfo )
 			{
 				fWineGetHostInfo( &host_sysname, &host_release ) ;
 			}
@@ -2876,29 +2907,71 @@ static const char* GetOnlyFilename( const char* in )
 	return ret == NULL ? in : ( ret + 1 ) ;
 }
 
-// --- Call-site-verified raw stack scan -------------------------------------
+// --- Crash-time call stack (EBP chain + call-site-verified scan) -----------
 // Why not dbghelp StackWalk64/SymInitialize: the dominant field crash class
 // is 32-bit address-space exhaustion (largest free Sub2G block under 1 MB;
 // issues 13262/13270/13344). Under that condition LoadLibrary(dbghelp) and
 // its working-buffer allocations fail (verified under exhaustion in a test
 // harness), and for the frequent eip=0 execute-AV signature StackWalk64 has
-// no valid starting frame at all. The raw scan allocates NOTHING (stack
-// buffers only), needs no PDBs at runtime, and recovers caller candidates
-// even from eip=0. False-positive risk (stale values that pass the
-// preceded-by-call test) is acceptable for a first-pass triage line and is
-// filtered offline against the official PDB, exactly like the dumps are.
+// no valid starting frame at all. This walker allocates NOTHING (stack
+// buffers only) and needs no PDBs at runtime:
+//  - eip outside every module (typically 0, a call through a NULL pointer):
+//    the call left its return address at [esp], which is the caller.
+//  - EBP chain: exact for code built with frame pointers (Debug /Oy-, most
+//    system DLLs). Release /Oy code uses EBP as a general register; the
+//    chain then stops at the first link that is not a verified call site.
+//  - Scan: call-site-verified values above esp outside the chain. These are
+//    candidates (stale return addresses from earlier, deeper calls pass the
+//    call-site test too); they are filtered offline against the official PDB.
+//    Repeats of a recent value are counted, not listed, so a stale flood
+//    (deep recursion leftovers) cannot crowd the real outer frames out.
 
-// Does the byte sequence immediately before 'addr' decode as an x86 CALL?
-// Covers E8 rel32 (5 bytes), FF /2 r/m32 (2..7 bytes), 9A ptr16:32 (7 bytes).
-static bool IsPrecededByCall(const unsigned char* addr)
+// return the operand length, or zero if the SIB byte would be outside the candidate.
+static int ModRmOperandLength(const unsigned char* pModRm, int iBytesAvailable)
 {
-	if (addr[-5] == 0xE8) return true;                       // call rel32
-	if (addr[-7] == 0x9A) return true;                       // call far
+	const int iMod = pModRm[0] >> 6;
+	const int iRm = pModRm[0] & 7;
+	int n = 1;
+	if (iMod == 3)
+		return n;
+	if (iRm == 4)
+	{
+		if (iBytesAvailable < 2)
+			return 0;
+		++n; // SIB
+		if (iMod == 0 && (pModRm[1] & 7) == 5)
+			n += 4;
+	}
+	else if (iMod == 0 && iRm == 5)
+		n += 4;
+	if (iMod == 1)
+		n += 1;
+	else if (iMod == 2)
+		n += 4;
+	return n;
+}
+
+// Does a call instruction end exactly at 'addr' (inside module hMod)?
+// E8 rel32 whose target lies in the same module, FF /2 r/m32 with its full
+// ModRM/SIB/displacement encoding (2..7 bytes), or 9A ptr16:32 (7 bytes).
+static bool IsPrecededByCall(const unsigned char* addr, HMODULE hMod)
+{
+	if (addr[-5] == 0xE8) // call rel32
+	{
+		const unsigned char* pTarget = addr + *(const int*)(addr - 4);
+		HMODULE hTarget = NULL;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                       (LPCSTR)pTarget, &hTarget) && hTarget == hMod)
+			return true;
+	}
+#if !defined(_M_X64)
+	if (addr[-7] == 0x9A) return true; // call far
+#endif
 	for (int len = 2; len <= 7; ++len)
 	{
 		const unsigned char* p = addr - len;
-		if (p[0] == 0xFF && ((p[1] >> 3) & 7) == 2) return true; // call r/m32
-		if (len >= 3 && p[0] == 0x66 && p[1] == 0xFF && ((p[2] >> 3) & 7) == 2) return true;
+		if (p[0] == 0xFF && ((p[1] >> 3) & 7) == 2 && 1 + ModRmOperandLength(p + 1, len - 1) == len)
+			return true; // call r/m32
 	}
 	return false;
 }
@@ -2913,16 +2986,12 @@ static bool IsRangeReadable(const void* p, SIZE_T n)
 	return ((const unsigned char*)p + n) <= ((const unsigned char*)mi.BaseAddress + mi.RegionSize);
 }
 
+#if defined(_M_X64)
 // Appends up to nMax call-site-verified return-address candidates from the
 // crash-time stack as "module+0xRVA" lines. Zero heap allocation; safe under
 // address-space exhaustion. Returns the number of frames appended.
 static int AppendStackScan(char* szOut, size_t cchOut, const CONTEXT* pCtx, int nMax)
 {
-#if !defined(_M_IX86) && !defined(_M_X64)
-	// Other architectures: the scan reads ESP/RSP and decodes x86/x64 CALL encodings.
-	(void)szOut; (void)cchOut; (void)pCtx; (void)nMax;
-	return 0;
-#else
 	size_t used = strlen(szOut);
 	int nFound = 0;
 
@@ -2932,11 +3001,7 @@ static int AppendStackScan(char* szOut, size_t cchOut, const CONTEXT* pCtx, int 
 	// IsPrecededByCall also holds on x64: E8 rel32, FF /2 (REX prefixes sit
 	// before the FF byte; FF 15 disp32 is the RIP-relative and CFG form).
 	NT_TIB* pTib = (NT_TIB*)NtCurrentTeb();
-#if defined(_M_X64)
 	ULONG_PTR* pStack = (ULONG_PTR*)(pCtx->Rsp & ~(ULONG_PTR)7);
-#else
-	ULONG_PTR* pStack = (ULONG_PTR*)(pCtx->Esp & ~(ULONG_PTR)3);
-#endif
 	ULONG_PTR* pStackTop = (ULONG_PTR*)pTib->StackBase;
 
 	// Hard caps so a corrupt ESP cannot spin the filter: 16k slots = 64 KB (x86), 128 KB (x64).
@@ -2963,7 +3028,7 @@ static int AppendStackScan(char* szOut, size_t cchOut, const CONTEXT* pCtx, int 
 
 		if (!IsRangeReadable((const unsigned char*)(UINT_PTR)dwVal - 8, 8))
 			continue;
-		if (!IsPrecededByCall((const unsigned char*)(UINT_PTR)dwVal))
+		if (!IsPrecededByCall((const unsigned char*)(UINT_PTR)dwVal, hMod))
 			continue; // not a plausible return address
 
 		char szMod[MAX_PATH] = "???";
@@ -2978,8 +3043,174 @@ static int AppendStackScan(char* szOut, size_t cchOut, const CONTEXT* pCtx, int 
 	}
 	szOut[used] = '\0';
 	return nFound;
-#endif
 }
+#else
+// Is dwVal a return address: inside a loaded module's code, directly after
+// a call instruction? Fills the module handle and RVA.
+static bool IsReturnAddress(DWORD dwVal, HMODULE& hMod, DWORD& dwRva)
+{
+	if (dwVal < 0x10000)
+		return false; // below any module
+	hMod = NULL;
+	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        (LPCSTR)(UINT_PTR)dwVal, &hMod))
+		return false; // not inside any loaded module
+	dwRva = dwVal - (DWORD)(UINT_PTR)hMod;
+	if (dwRva < 0x1000)
+		return false; // inside the PE headers, not code
+	if (!IsRangeReadable((const unsigned char*)(UINT_PTR)dwVal - 8, 8))
+		return false;
+	return IsPrecededByCall((const unsigned char*)(UINT_PTR)dwVal, hMod);
+}
+
+// Appends one "  module+0xRVA  (how, esp+0xOFFSET)" line.
+static bool AppendStackLine(char* szOut, size_t cchOut, size_t& used, HMODULE hMod, DWORD dwRva,
+                            const char* szHow, DWORD dwEspOffset)
+{
+	char szMod[MAX_PATH] = "???";
+	GetModuleFileNameA(hMod, szMod, MAX_PATH);
+	int n = _snprintf_s(szOut + used, cchOut - used, _TRUNCATE, "  %s+0x%08x  (%s, esp+0x%x)\n",
+	                    GetOnlyFilename(szMod), dwRva, szHow, dwEspOffset);
+	if (n < 0)
+		return false; // output buffer full
+	used += n;
+	return true;
+}
+
+static const int STACK_SCAN_RECENT = 8; // repeat-suppression window
+static const int STACK_SCAN_BELOW_CHAIN = 8; // most lines from below the first EBP link
+
+// Scans [dwFrom, dwTo) for call-site-verified values, appending them as
+// "scan" lines; a value equal to one of the last few listed is counted in
+// iRepeats instead.
+static void AppendScanRange(char* szOut, size_t cchOut, size_t& used, int& nFound, int nMax, DWORD dwEsp,
+                            DWORD dwFrom, DWORD dwTo, DWORD* pRecent, int& iRecent, int& iRepeats)
+{
+	// Hard cap so a corrupt ESP cannot spin the filter: 16k DWORDs = 64 KB.
+	int iScanBudget = 16384;
+	for (DWORD dwAddr = dwFrom; dwAddr + 4 <= dwTo && iScanBudget-- > 0 && nFound < nMax; dwAddr += 4)
+	{
+		if (!IsRangeReadable((const void*)(UINT_PTR)dwAddr, sizeof(DWORD)))
+			break; // walked off the committed stack
+		DWORD dwVal = *(const DWORD*)(UINT_PTR)dwAddr;
+		HMODULE hMod = NULL;
+		DWORD dwRva = 0;
+		if (!IsReturnAddress(dwVal, hMod, dwRva))
+			continue;
+		bool bRepeat = false;
+		for (int i = 0; i < STACK_SCAN_RECENT; ++i)
+			if (pRecent[i] == dwVal)
+				bRepeat = true;
+		if (bRepeat)
+		{
+			++iRepeats;
+			continue;
+		}
+		pRecent[iRecent++ % STACK_SCAN_RECENT] = dwVal;
+		if (!AppendStackLine(szOut, cchOut, used, hMod, dwRva, "scan", dwAddr - dwEsp))
+			break;
+		++nFound;
+	}
+}
+
+// Appends up to nMax return addresses from the crash-time stack, innermost
+// first, as "module+0xRVA" lines tagged with how each was found. Zero heap
+// allocation; safe under address-space exhaustion. Returns the number of
+// frames appended.
+static int AppendStackScan(char* szOut, size_t cchOut, const CONTEXT* pCtx, int nMax)
+{
+	size_t used = strlen(szOut);
+	int nFound = 0;
+
+	// Crash-time stack bounds: ESP from the exception context, stack top from
+	// the TEB (NT_TIB::StackBase) - the filter runs on the faulting thread.
+	NT_TIB* pTib = (NT_TIB*)NtCurrentTeb();
+	const DWORD dwEsp = pCtx->Esp & ~(DWORD)3;
+	const DWORD dwTop = (DWORD)(UINT_PTR)pTib->StackBase;
+	DWORD dwFrom = dwEsp; // everything below has been accounted for
+
+	DWORD aRecent[STACK_SCAN_RECENT] = {0};
+	int iRecent = 0;
+	int iRepeats = 0;
+	HMODULE hMod = NULL;
+	DWORD dwRva = 0;
+
+	// eip outside every module: [esp] is the return address of the call that
+	// jumped there.
+	HMODULE hEip = NULL;
+	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        (LPCSTR)(UINT_PTR)pCtx->Eip, &hEip) &&
+	    dwEsp + 4 <= dwTop && IsRangeReadable((const void*)(UINT_PTR)dwEsp, sizeof(DWORD)) &&
+	    IsReturnAddress(*(const DWORD*)(UINT_PTR)dwEsp, hMod, dwRva) &&
+	    AppendStackLine(szOut, cchOut, used, hMod, dwRva, "caller of invalid eip", 0))
+	{
+		aRecent[iRecent++] = *(const DWORD*)(UINT_PTR)dwEsp;
+		++nFound;
+		dwFrom = dwEsp + 4;
+	}
+
+	// Length of the EBP chain (no output yet), so the scan below its first
+	// link cannot take the lines the chain needs: a crashing function with a
+	// large uninitialised frame holds nothing but stale values there.
+	int nChain = 0;
+	for (DWORD dwLink = pCtx->Ebp; nChain < nMax && (dwLink & 3) == 0 && dwLink >= dwFrom && dwLink + 8 <= dwTop &&
+	     IsRangeReadable((const void*)(UINT_PTR)dwLink, 8); )
+	{
+		const DWORD dwNextLink = ((const DWORD*)(UINT_PTR)dwLink)[0];
+		if (!IsReturnAddress(((const DWORD*)(UINT_PTR)dwLink)[1], hMod, dwRva))
+			break;
+		++nChain;
+		if (dwNextLink <= dwLink)
+			break;
+		dwLink = dwNextLink;
+	}
+
+	// EBP chain. Values below its first link are scanned first, up to
+	// STACK_SCAN_BELOW_CHAIN lines: frames of functions without a frame
+	// pointer (Release DLL code) sit between esp and the first
+	// frame-pointer frame.
+	DWORD dwEbp = pCtx->Ebp;
+	bool bChainStarted = false;
+	while (nFound < nMax && (dwEbp & 3) == 0 && dwEbp >= dwFrom && dwEbp + 8 <= dwTop &&
+	       IsRangeReadable((const void*)(UINT_PTR)dwEbp, 8))
+	{
+		const DWORD dwNextEbp = ((const DWORD*)(UINT_PTR)dwEbp)[0];
+		const DWORD dwRet = ((const DWORD*)(UINT_PTR)dwEbp)[1];
+		if (!IsReturnAddress(dwRet, hMod, dwRva))
+			break; // not a frame-pointer frame: EBP is a general register here
+		if (!bChainStarted)
+		{
+			int nBelow = nMax - nFound - nChain; // keep the chain's lines free
+			if (nBelow > STACK_SCAN_BELOW_CHAIN)
+				nBelow = STACK_SCAN_BELOW_CHAIN;
+			if (nBelow < 0)
+				nBelow = 0;
+			const int nBelowMax = nFound + nBelow;
+			AppendScanRange(szOut, cchOut, used, nFound, nBelowMax, dwEsp, dwFrom, dwEbp + 4, aRecent, iRecent, iRepeats);
+			bChainStarted = true;
+		}
+		if (nFound >= nMax || !AppendStackLine(szOut, cchOut, used, hMod, dwRva, "ebp", dwEbp + 4 - dwEsp))
+			break;
+		aRecent[iRecent++ % STACK_SCAN_RECENT] = dwRet;
+		++nFound;
+		dwFrom = dwEbp + 8;
+		if (dwNextEbp <= dwEbp)
+			break; // a chain only grows toward the stack base
+		dwEbp = dwNextEbp;
+	}
+
+	// Past the chain (or without one): scan the rest of the stack.
+	AppendScanRange(szOut, cchOut, used, nFound, nMax, dwEsp, dwFrom, dwTop, aRecent, iRecent, iRepeats);
+	if (iRepeats > 0)
+	{
+		int n = _snprintf_s(szOut + used, cchOut - used, _TRUNCATE, "  (%d repeated candidates omitted)\n", iRepeats);
+		if (n > 0)
+			used += n;
+	}
+	szOut[used] = '\0';
+	return nFound;
+}
+#endif
 
 // printf formats for addresses and sizes in the crash report: unchanged on x86,
 // full width on x64 (a 32-bit format would truncate the vararg).
@@ -3055,7 +3286,8 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 		while (currentAddress < maxAddress)
 		{
 			MEMORY_BASIC_INFORMATION mInfo = { 0 };
-			VirtualQuery(currentAddress, &mInfo, sizeof(mInfo));
+			if (!VirtualQuery(currentAddress, &mInfo, sizeof(mInfo)) || mInfo.RegionSize == 0)
+				break;
 
 			bool below2GB = currentAddress < (byte*)0x80000000;
 			if (below2GB && currentAddress + mInfo.RegionSize >= (byte*)0x80000000)
@@ -3177,13 +3409,17 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 			bAddressSpaceLow ? " (note: address space nearly exhausted, see largest free block below)" : "");
 	}
 
-	// Call-site-verified stack scan: full list into crashes.log; the popup
-	// later shows only the first frames so its height stays bounded. Uses
-	// only stack memory - works under address-space exhaustion and for the
-	// eip=0 signature where a real unwinder has no starting frame.
+	// Crash-time call stack: full list into crashes.log; the popup later
+	// shows only the first frames so its height stays bounded. Uses only
+	// stack memory - works under address-space exhaustion and for the eip=0
+	// signature where a real unwinder has no starting frame.
 	char szStackTrace[2048];
 	_snprintf_s(szStackTrace, _countof(szStackTrace), _TRUNCATE,
+#if defined(_M_X64)
 		"Stack (return-address candidates, module+RVA, innermost first):\n");
+#else
+		"Stack (module+RVA, innermost first; ebp = frame-pointer chain, scan = candidate, may be stale):\n");
+#endif
 	int iStackFrames = 0;
 	if (ExceptionInfo && ExceptionInfo->ContextRecord)
 		iStackFrames = AppendStackScan(szStackTrace, _countof(szStackTrace), ExceptionInfo->ContextRecord, 24);
@@ -3199,7 +3435,7 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 		_snprintf_s(szCrashLogDirLine, _countof(szCrashLogDirLine), _TRUNCATE, "Crash log folder: %s (%s)\n", g_szCrashLogDir, g_szCrashLogDirNote);
 
 	char szCrashInfo[3072];
-	_snprintf_s(szCrashInfo, _countof(szCrashInfo), _TRUNCATE, 
+	_snprintf_s(szCrashInfo, _countof(szCrashInfo), _TRUNCATE,
 		"--Crash details--\n"
 		"Exception: 0x%08x (%s)\n"
 		"Crash class: %s\n"
@@ -3252,11 +3488,12 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 	HANDLE hCrashlogs = CreateFileA(szCrashesLogPath, FILE_APPEND_DATA, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if( hCrashlogs != INVALID_HANDLE_VALUE )
 	{
-		WriteFile(hCrashlogs, szCrashInfo, strlen(szCrashInfo), NULL, NULL);
+		DWORD dwWritten;
+		WriteFile(hCrashlogs, szCrashInfo, static_cast<DWORD>(strlen(szCrashInfo)), &dwWritten, NULL);
 		// full stack scan goes to the log only - the popup gets a capped
 		// excerpt below so its height stays bounded on small screens
-		WriteFile(hCrashlogs, szStackTrace, strlen(szStackTrace), NULL, NULL);
-		WriteFile(hCrashlogs, "\n", 1, NULL, NULL);
+		WriteFile(hCrashlogs, szStackTrace, static_cast<DWORD>(strlen(szStackTrace)), &dwWritten, NULL);
+		WriteFile(hCrashlogs, "\n", 1, &dwWritten, NULL);
 		CloseHandle(hCrashlogs);
 	}
 
@@ -3343,6 +3580,84 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 
 	return EXCEPTION_EXECUTE_HANDLER;
 }
+
+// Stack overflow: the overflowed thread has only the last stack page left, far less than CustomFilter
+// needs, so when the stack pointer itself reached the end the report never got written and the game
+// just vanished. A vectored handler (it runs before any frame-based handler, with very little stack)
+// hands the report to a helper thread with its own stack, waits for it, and ends the game the way
+// CustomFilter's EXCEPTION_EXECUTE_HANDLER would.
+static HANDLE g_hStackOverflowRequest = NULL;
+static HANDLE g_hStackOverflowDone = NULL;
+static HANDLE g_hStackOverflowThread = NULL;
+static PVOID g_pStackOverflowHandler = NULL;
+static EXCEPTION_POINTERS* volatile g_pStackOverflowPointers = NULL;
+static volatile LONG g_lStackOverflowReported = 0;
+static volatile LONG g_lStackOverflowQuit = 0;
+
+static DWORD WINAPI StackOverflowReportThread(LPVOID)
+{
+	WaitForSingleObject(g_hStackOverflowRequest, INFINITE);
+	if (!g_lStackOverflowQuit && g_pStackOverflowPointers)
+		CustomFilter(g_pStackOverflowPointers);
+	SetEvent(g_hStackOverflowDone);
+	return 0;
+}
+
+static LONG CALLBACK StackOverflowHandler(EXCEPTION_POINTERS* pep)
+{
+	if (pep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW || g_lStackOverflowQuit)
+		return EXCEPTION_CONTINUE_SEARCH;
+	if (InterlockedExchange(&g_lStackOverflowReported, 1) != 0)
+		return EXCEPTION_CONTINUE_SEARCH;
+
+	g_dwCrashThreadId = GetCurrentThreadId();
+	g_pStackOverflowPointers = pep;
+	SetEvent(g_hStackOverflowRequest);
+	WaitForSingleObject(g_hStackOverflowDone, INFINITE);
+	TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void InstallStackOverflowHandler()
+{
+	if (g_pStackOverflowHandler)
+		return;
+	g_lStackOverflowQuit = 0;
+	g_hStackOverflowRequest = CreateEvent(NULL, TRUE, FALSE, NULL);
+	g_hStackOverflowDone = CreateEvent(NULL, TRUE, FALSE, NULL);
+	if (g_hStackOverflowRequest && g_hStackOverflowDone)
+		g_hStackOverflowThread = CreateThread(NULL, 256 * 1024, StackOverflowReportThread, NULL, 0, NULL);
+	if (g_hStackOverflowThread)
+		g_pStackOverflowHandler = AddVectoredExceptionHandler(1, StackOverflowHandler);
+}
+
+// Before the DLL unloads: the handler and the thread's code live in this DLL
+static void RemoveStackOverflowHandler()
+{
+	if (g_pStackOverflowHandler)
+	{
+		RemoveVectoredExceptionHandler(g_pStackOverflowHandler);
+		g_pStackOverflowHandler = NULL;
+	}
+	if (g_hStackOverflowThread)
+	{
+		InterlockedExchange(&g_lStackOverflowQuit, 1);
+		SetEvent(g_hStackOverflowRequest);
+		WaitForSingleObject(g_hStackOverflowThread, 5000);
+		CloseHandle(g_hStackOverflowThread);
+		g_hStackOverflowThread = NULL;
+	}
+	if (g_hStackOverflowRequest)
+	{
+		CloseHandle(g_hStackOverflowRequest);
+		g_hStackOverflowRequest = NULL;
+	}
+	if (g_hStackOverflowDone)
+	{
+		CloseHandle(g_hStackOverflowDone);
+		g_hStackOverflowDone = NULL;
+	}
+}
 #endif // WIN32
 
 //
@@ -3352,6 +3667,7 @@ void CvGlobals::init()
 {
 #ifdef WIN32
 	SetUnhandledExceptionFilter(CustomFilter);
+	InstallStackOverflowHandler();
 
 	// Read the runtime opt-outs (marker files, environment, config.ini) once;
 	// crash-time code only checks the cached flags. Nothing set = default
@@ -3499,7 +3815,8 @@ void CvGlobals::init()
 	};
 
 	ASSERT(gDLL != NULL, "Civ app needs to set gDLL");
-	m_asyncRand = FNEW(CvRandom("UiRng"), c_eCiv5GameplayDLL, 0);
+	// Local to each machine (UI and other non-gameplay rolls), so it is not synchronous: the UI thread may use it while the game core runs
+	m_asyncRand = FNEW(CvRandom("UiRng", false), c_eCiv5GameplayDLL, 0);
 
 	gDLL->InitGlobals();	// some globals need to be allocated outside the dll
 
@@ -3556,6 +3873,10 @@ void CvGlobals::init()
 //
 void CvGlobals::uninit()
 {
+#ifdef WIN32
+	RemoveStackOverflowHandler();
+#endif
+
 	CvPlayerAI::freeStatics();
 	CvTeam::freeStatics();
 
@@ -7968,7 +8289,6 @@ int CvGlobals::getInfoTypeForString(const char* szType, bool hideAssert) const
 
 
 #if !defined(VP64_SPEED_SMALLHEAP)
-#line 7970
 	InfosMap::const_iterator it = m_infosMap.find(szType);
 #else
 	// VP64 (ticket 5181): m_infosMap is a stdext::hash_map keyed by std::string, which has no lookup by const char* under
@@ -7980,7 +8300,6 @@ int CvGlobals::getInfoTypeForString(const char* szType, bool hideAssert) const
 	s_strInfoKey.assign(szType);
 	InfosMap::const_iterator it = m_infosMap.find(s_strInfoKey);
 #endif
-#line 7971
 	if(it!=m_infosMap.end())
 	{
 		return it->second;

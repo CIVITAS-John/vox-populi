@@ -22,6 +22,7 @@
 #include "TContainer.h"
 #include "CvMinorCivAI.h"
 #include "CvSerialize.h"
+#include "Lua/!CvScriptingUID.h"
 
 class CvPlayerPolicies;
 class CvEconomicAI;
@@ -196,18 +197,25 @@ private:
 	std::vector<value_type> m_entries;
 };
 
-class CvPlayer
+class CvPlayer : public UIDSystem::UIDObject<CvPlayerAI>
 {
 	friend class CvPlayerPolicies;
 private:
 	CvPlayer(const CvPlayer&); //hide copy constructor
 	CvPlayer& operator=(const CvPlayer&); //hide assignment operator
-
-public:
-	typedef CvReplayTurnData TurnData;
-
+	
+	// Schnetziomi5: Formally ensure that only CvPlayerAI instances can exist.
+	// The gamecore does implicitly assume so at too many places anyway
+	// CvPlayer and CvPlayerAI shall be merged at some point during cleanup
+	friend class CvPlayerAI;
 	CvPlayer();
 	virtual ~CvPlayer();
+
+public:
+	static const char* getTypeName() { return "Player"; }
+	
+	typedef CvReplayTurnData TurnData;
+
 
 	void init(PlayerTypes eID);
 	void setupGraphical();
@@ -359,6 +367,9 @@ public:
 	void UpdateReligion();
 
 	void updateTimers();
+
+	int GetTeamVisibilityHash() const;
+	void SetTeamVisibilityHash(int iValue);
 
 	bool hasPromotableUnit() const;
 
@@ -3658,6 +3669,7 @@ protected:
 	std::vector<int> m_aiWarValueLost;
 	std::vector<int> m_aiWarDamageValue;
 	std::vector<int> m_aiWarWeariness;
+	int m_iTeamVisibilityHash; // copy of CvTeam::GetVisibilityHash for the sync check, not serialized
 	std::vector<int> m_aiMostRecentWarScore;
 	std::vector<int> m_aiNumUnitsBuilt;
 	std::vector<int> m_aiProximityToPlayer;
@@ -3921,8 +3933,6 @@ protected:
 
 	friend FDataStream& operator>>(FDataStream&, CvPlayer::ConqueredByBoolField&);
 	friend FDataStream& operator<<(FDataStream&, const CvPlayer::ConqueredByBoolField&);
-public:
-	AutoInvalidatedPointerList m_PointerList;
 };
 
 inline FDataStream& operator>>(FDataStream& stream, CvPlayer::ConqueredByBoolField& bfEverConqueredBy)
@@ -4525,6 +4535,7 @@ SYNC_ARCHIVE_VAR(bool, m_refuseDefensivePactTrade)
 SYNC_ARCHIVE_VAR(bool, m_refuseBrokeredWarTrade)
 SYNC_ARCHIVE_VAR(bool, m_refuseBrokeredPeaceTrade)
 SYNC_ARCHIVE_VAR(bool, m_refuseResearchAgreementTrade)
+SYNC_ARCHIVE_VAR(int, m_iTeamVisibilityHash)
 SYNC_ARCHIVE_END()
 
 

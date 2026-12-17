@@ -19,7 +19,7 @@ local ESPIONAGE_SECURITY_PER_POPULATION_BUILDING_SCALER = GetDefineValue("ESPION
 local ESPIONAGE_SPY_POINT_UNIT = GetDefineValue("ESPIONAGE_SPY_POINT_UNIT");
 local MIN_WATER_SIZE_FOR_OCEAN = GetDefineValue("MIN_WATER_SIZE_FOR_OCEAN");
 local BALANCE_BUILDING_INVESTMENT_BASELINE = GetDefineValue("BALANCE_BUILDING_INVESTMENT_BASELINE");
-local INQUISITION_EFFECTIVENESS = GetDefineValue("INQUISITION_EFFECTIVENESS");
+local INQUISITOR_CONVERSION_REDUCTION_FACTOR = GetDefineValue("INQUISITOR_CONVERSION_REDUCTION_FACTOR");
 
 -- Cache these values
 local eMerchantOfVeniceUnit;
@@ -791,7 +791,7 @@ function GetHelpTextForUnit(eUnit, bIncludeRequirementsInfo, pCity, bExcludeName
 						GameInfo.UnitCombatInfos[strEraCombatType].Description, kEraInfo.Description);
 				end
 				if next(tEraPromotionArray) then
-					table.insert(tEraPromotionLines, L("TXT_KEY_PRODUCTION_UNIT_PROMOTION_FROM_ERA", table.concat(tEraPromotionArray, ", ")));
+					table.insert(tEraPromotionLines, L("TXT_KEY_PRODUCTION_UNIT_PROMOTION_FROM_ERA", table.concat(tEraPromotionArray, ", "), kEraInfo.Description));
 				end
 			end
 		end
@@ -988,7 +988,7 @@ function GetHelpTextForUnit(eUnit, bIncludeRequirementsInfo, pCity, bExcludeName
 	-- Block/weaken active spread
 	if kUnitInfo.ProhibitsSpread then
 		if MOD_BALANCE_INQUISITOR_NERF then
-			AddTooltip(tAbilityLines, "TXT_KEY_PRODUCTION_UNIT_PROHIBIT_SPREAD_PARTIAL", INQUISITION_EFFECTIVENESS);
+			AddTooltip(tAbilityLines, "TXT_KEY_PRODUCTION_UNIT_PROHIBIT_SPREAD_PARTIAL", 100 - INQUISITOR_CONVERSION_REDUCTION_FACTOR);
 		else
 			AddTooltip(tAbilityLines, "TXT_KEY_PRODUCTION_UNIT_PROHIBIT_SPREAD");
 		end
@@ -1319,18 +1319,20 @@ function GetHelpTextForUnit(eUnit, bIncludeRequirementsInfo, pCity, bExcludeName
 	end
 
 	-- Buildings required for purchase/investment
-	local tBuildings = {};
-	for row in GameInfo.Unit_BuildingClassPurchaseRequireds{UnitType = kUnitInfo.Type} do
-		local eBuilding = GetUniqueBuildingFromBuildingClass(GameInfoTypes[row.BuildingClassType], pActivePlayer, pCity);
-		if eBuilding ~= -1 then
-			AddTooltip(tBuildings, GameInfo.Buildings[eBuilding].Description);
-		else
-			AddTooltip(tBuildings, GameInfo.BuildingClasses[row.BuildingClassType].Description);
+	if kUnitInfo.HurryCostModifier ~= -1 then
+		local tBuildings = {};
+		for row in GameInfo.Unit_BuildingClassPurchaseRequireds{UnitType = kUnitInfo.Type} do
+			local eBuilding = GetUniqueBuildingFromBuildingClass(GameInfoTypes[row.BuildingClassType], pActivePlayer, pCity);
+			if eBuilding ~= -1 then
+				AddTooltip(tBuildings, GameInfo.Buildings[eBuilding].Description);
+			else
+				AddTooltip(tBuildings, GameInfo.BuildingClasses[row.BuildingClassType].Description);
+			end
 		end
-	end
-	if next(tBuildings) then
-		local strTextKey = MOD_BALANCE_BUILDING_INVESTMENTS and "TXT_KEY_PRODUCTION_REQUIRED_BUILDINGS_INVEST" or "TXT_KEY_PRODUCTION_REQUIRED_BUILDINGS_PURCHASE";
-		table.insert(tReqLines, L(strTextKey, table.concat(tBuildings, ", ")));
+		if next(tBuildings) then
+			local strTextKey = MOD_BALANCE_UNIT_INVESTMENTS and "TXT_KEY_PRODUCTION_REQUIRED_BUILDINGS_INVEST" or "TXT_KEY_PRODUCTION_REQUIRED_BUILDINGS_PURCHASE";
+			table.insert(tReqLines, L(strTextKey, table.concat(tBuildings, ", ")));
+		end
 	end
 
 	-- May be purchased/invested in puppets
@@ -3487,8 +3489,16 @@ function GetHelpTextForBuilding(eBuilding, bExcludeName, _, bNoMaintenance, pCit
 		local kResourceInfo = GameInfo.Resources[row.ResourceType];
 		table.insert(tReqResources, string.format("%s %s", kResourceInfo.IconString, L(kResourceInfo.Description)));
 	end
-	if next(tReqResources) then
+	local tReqImprovements = {};
+	for row in GameInfo.Building_LocalImprovementOrs{BuildingType = kBuildingInfo.Type} do
+		table.insert(tReqImprovements, L(GameInfo.Improvements[row.ImprovementType].Description));
+	end
+	if next(tReqResources) and next(tReqImprovements) then
+		AddTooltip(tReqLines, "TXT_KEY_PRODUCTION_BUILDING_LOCAL_RESOURCE_OR_IMPROVEMENT_OR", table.concat(tReqResources, ", "), table.concat(tReqImprovements, ", "));
+	elseif next(tReqResources) then
 		AddTooltip(tReqLines, "TXT_KEY_PRODUCTION_BUILDING_LOCAL_RESOURCE_OR", table.concat(tReqResources, ", "));
+	elseif next(tReqImprovements) then
+		AddTooltip(tReqLines, "TXT_KEY_PRODUCTION_BUILDING_LOCAL_IMPROVEMENT_OR", table.concat(tReqImprovements, ", "));
 	end
 	tReqResources = {};
 	for row in GameInfo.Building_LocalResourceAnds{BuildingType = kBuildingInfo.Type} do
@@ -4127,12 +4137,12 @@ function GetHelpTextForBuilding(eBuilding, bExcludeName, _, bNoMaintenance, pCit
 	end
 
 	if bBoostedYields or bBoostedModifiers or bBoostedHappiness then
-		local tProjectedLines = {}
+		local tProjectedLines = {};
 		if bBoostedYields then
 			AddTooltipSimpleYieldBoostTable(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_CHANGE", tProjectedYields);
 		end
 		if bBoostedModifiers then
-			AddTooltipSimpleYieldBoostTable(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_MODIFIER", tProjectedModifiers);
+			AddTooltipSimpleYieldModifierTable(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_MODIFIER", tProjectedModifiers);
 		end
 		if bBoostedHappiness then
 			AddTooltipNonZeroSigned(tProjectedLines, "TXT_KEY_PRODUCTION_BUILDING_PROJECTED_HAPPINESS", iHappinessTotal);

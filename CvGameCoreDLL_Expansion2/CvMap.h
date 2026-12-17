@@ -194,6 +194,7 @@ typedef std::map<PlayerTypes, std::map<int, int>> UnitKillCount;
 class CvMap
 {
 public:
+	static const char* getTypeName() { return "Map"; }
 
 	CvMap();
 	virtual ~CvMap();
@@ -212,6 +213,10 @@ public:
 	void erasePlots();
 	void setRevealedPlots(TeamTypes eTeam, bool bNewValue, bool bTerrainOnly = false);
 	void setAllPlotTypes(PlotTypes ePlotType);
+
+	void RecomputeVisibilityHashes();
+	void SetVisibilityHashesDirty();
+	bool IsVisibilityHashesDirty() const;
 
 	void doTurn();
 
@@ -237,7 +242,6 @@ public:
 	CvArea* findBiggestArea(bool bWater);
 	CvLandmass* findBiggestLandmass(bool bWater);
 
-	int getMapFractalFlags();
 	bool findWater(CvPlot* pPlot, int iRange, bool bFreshWater);
 
 	inline int isPlot(int iX, int iY) const
@@ -455,6 +459,7 @@ protected:
 	int m_iGridSize; // not serialized as it is always w*h
 	int m_iLandPlots;
 	int m_iOwnedPlots;
+	bool m_bVisibilityHashesDirty; // not serialized
 	int m_iTopLatitude;
 	int m_iBottomLatitude;
 	int m_iNumNaturalWonders;
@@ -475,7 +480,7 @@ protected:
 	vector<int> m_vVisibilityScratchpad;
 	vector<int> m_vKnownVisibilityScratchpad;
 
-	uint8* m_pYields;
+	uint16* m_pYields;
 	uint8* m_pPlayerCityRadiusCount;
 	uint8* m_pVisibilityCount;				//actual vis count
 	uint8* m_pVisibilityCountThisTurnMax;	//maximum vis count this turn

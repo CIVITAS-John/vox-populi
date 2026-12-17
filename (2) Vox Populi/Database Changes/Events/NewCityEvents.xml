@@ -1164,6 +1164,7 @@
 			<RequiredBuildingClass>BUILDINGCLASS_HARBOR</RequiredBuildingClass>
 			<SpyIDChance>75</SpyIDChance>
 			<SpyKillChance>25</SpyKillChance>
+			<Expires>true</Expires>
 			<MutuallyExclusiveGroup>1</MutuallyExclusiveGroup>
 		</Row>
 		<!-- Radicalize the rural citizenry -->

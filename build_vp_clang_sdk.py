@@ -7,6 +7,7 @@ import time
 import tempfile
 from pathlib import Path
 import argparse
+import shutil
 
 class Config(Enum):
     Release = 0
@@ -14,7 +15,21 @@ class Config(Enum):
 
 CORE_DLL = 'CvGameCore_Expansion2'
 PROJECT_DIR = Path().resolve()
-SDK_VERSION = '7.0'  # Change this to the appropriate SDK version if different, e.g. 7.0A
+VC9_DIR = r'C:\Program Files (x86)\Microsoft Visual Studio 9.0\VC'
+SDK_ROOT = r'C:\Program Files (x86)\Microsoft SDKs\Windows'
+
+def find_sdk_version() -> str:
+    """SDK 7.0 (what vc9-toolset installs, and CI), else 7.0A (installed with Visual Studio 2010)."""
+    if not os.path.isfile(os.path.join(VC9_DIR, 'include', 'yvals.h')):
+        sys.exit(f'VC9 (Visual C++ 2008 SP1) not found in {VC9_DIR}. install-vc9.ps1 from '
+                 'https://github.com/JohnsterID/vc9-toolset installs it with SDK 7.0, without Visual Studio 2008.')
+    for version in ('7.0', '7.0A'):
+        if os.path.isfile(os.path.join(SDK_ROOT, f'v{version}', 'Include', 'Windows.h')):
+            return version
+    sys.exit(f'Windows SDK 7.0 or 7.0A not found in {SDK_ROOT}. install-vc9.ps1 from '
+             'https://github.com/JohnsterID/vc9-toolset installs SDK 7.0.')
+
+SDK_VERSION = find_sdk_version()
 INCLUDE_PATHS = [
     rf'C:\Program Files (x86)\Microsoft SDKs\Windows\v{SDK_VERSION}\Include',
     rf'C:\Program Files (x86)\Microsoft Visual Studio 9.0\VC\include'
@@ -204,7 +219,6 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvEspionageClasses.cpp',
     'CvGameCoreDLL_Expansion2\\CvEventLog.cpp',
     'CvGameCoreDLL_Expansion2\\CvFlavorManager.cpp',
-    'CvGameCoreDLL_Expansion2\\CvFractal.cpp',
     'CvGameCoreDLL_Expansion2\\CvGame.cpp',
     'CvGameCoreDLL_Expansion2\\CvGameCoreDLL.cpp',
     'CvGameCoreDLL_Expansion2\\CvGameCoreEnumSerialization.cpp',
@@ -338,6 +352,18 @@ def set_environment(sdk_version: str):
     os.environ['INCLUDE'] = f'{sdk_path}\\Include;{vs_path}\\include'
     os.environ['LIB'] = f'{sdk_path}\\Lib;{vs_path}\\lib'
     os.environ['PATH'] = f'{sdk_path}\\Bin;{vs_path}\\bin;' + os.environ['PATH']
+
+def warn_if_32bit_linker(config: Config):
+    """The Release build links with LTO, which needs more memory than a 32-bit lld-link.exe can use."""
+    linker = shutil.which('lld-link.exe')
+    if config != Config.Release or linker is None:
+        return
+    with open(linker, 'rb') as f:
+        header = f.read(4096)
+    pe = int.from_bytes(header[0x3c:0x40], 'little')
+    if header[pe + 4:pe + 6] == b'\x4c\x01':  # IMAGE_FILE_MACHINE_I386
+        print(f'WARNING: {linker} is 32-bit; the Release (LTO) link can run out of memory. '
+              'Put a 64-bit LLVM (C:\\Program Files\\LLVM\\bin) first in PATH.')
 
 def print_environment():
     print("INCLUDE:", os.environ.get('INCLUDE', 'Not Set'))
@@ -514,6 +540,7 @@ config = Config.Release if args.config == 'release' else Config.Debug
 
 cl = 'clang-cl.exe'
 link = 'lld-link.exe'
+warn_if_32bit_linker(config)
 build_dir = PROJECT_DIR.joinpath(BUILD_DIR[config])
 out_dir = PROJECT_DIR.joinpath(PROJECT_DIR, OUT_DIR[config])
 cl_args = ' '.join(build_cl_config_args(config))

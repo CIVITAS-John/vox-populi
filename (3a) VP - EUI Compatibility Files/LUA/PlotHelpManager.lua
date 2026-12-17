@@ -98,6 +98,7 @@ local g_specialFeatures = {
 --	[FeatureTypes.FEATURE_MARSH or -1] = true,
 --	[FeatureTypes.FEATURE_OASIS or -1] = true,
 	[FeatureTypes.FEATURE_ICE or -1] = true,
+	[GameInfoTypes.FEATURE_LAKE_SALT or -1] = true,
 --	[FeatureTypes.FEATURE_FLOOD_PLAINS or -1] = true,
 } g_specialFeatures[-1] = nil
 local g_miasmaBurb = Map_GetPlot(0,0).HasMiasma and (GameInfo.Features[FeatureTypes.FEATURE_MIASMA] or {}).Description
@@ -716,8 +717,8 @@ local PlotToolTips = EUI.PlotToolTips or function( plot, isExtraTips )
 			end
 -- CSD
 			-- Resource Hookup info
-			local resourceEnablerTechID = civ5_mode and GameInfoTypes[resource.TechCityTrade] -- todo
-			if resourceEnablerTechID and resourceEnablerTechID ~= -1 and not activeTeamTechs:HasTech(resourceEnablerTechID) then
+			local resourceEnablerTechID = civ5_mode and GameInfoTypes[resource.TechImproveable]
+			if resourceEnablerTechID and resourceEnablerTechID ~= -1 and not activePlayer:IsResourceImproveable(resourceID) then
 
 				local techName = GameInfoTechnologies[resourceEnablerTechID]
 				techName = techName and techName.Description or "<unknown tech>"
@@ -981,7 +982,8 @@ local PlotToolTips = EUI.PlotToolTips or function( plot, isExtraTips )
 				local buildID = build.ID
 				local buildTip = L(build.Description)
 
-				local canBuild = plot:CanBuild( buildID, activePlayerID ) and build.ShowInPedia and isWaterPlot == build.Water -- filter duplicates, fix DLL bug can build roads in lakes
+				-- bTestPlotOwner false: also list what could be built on plots outside the player's territory
+				local canBuild = plot:CanBuild( buildID, activePlayerID, false, false ) and build.ShowInPedia and isWaterPlot == build.Water -- filter duplicates, fix DLL bug can build roads in lakes
 				local isBasicBuild = true
 				local buildImprovementType = build.ImprovementType
 				local buildImprovement = GameInfo.Improvements[ buildImprovementType or -1 ]

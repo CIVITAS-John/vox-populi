@@ -121,7 +121,7 @@ local g_leaderMode, g_LeaderPopups, g_leaderID
 local g_screenWidth , g_screenHeight = UIManager:GetScreenSizeVal()
 local g_chatPanelHeight = 170
 local g_diploButtonsHeight = 108
-local g_maxTotalStackHeight, g_isShowCivList, g_isUpdateCivList
+local g_isShowCivList, g_isUpdateCivList
 local g_civPanelOffsetY = g_diploButtonsHeight
 local g_alertMessages = {}
 local g_alertButton
@@ -351,7 +351,8 @@ local function ProcessStackSizes( resetCivPanelElevator )
 	else
 		Controls.BigStack:CalculateSize()
 		Controls_SmallStack:CalculateSize()
-		maxTotalStackHeight = g_maxTotalStackHeight - Controls.BigStack:GetSizeY()
+		-- the minimap panel moves the stack up when the minimap is larger than 320 x 190
+		maxTotalStackHeight = g_screenHeight - Controls.OuterStack:GetOffsetY() - g_civPanelOffsetY - Controls.BigStack:GetSizeY()
 		smallStackHeight = Controls_SmallStack:GetSizeY()
 	end
 
@@ -608,13 +609,34 @@ for _, button in pairs( Controls ) do
 end
 
 -------------------------------------------------
+-- The game engine passes at most 1,023 bytes of a notification's text and 255 of its summary to this event.
+-- Read longer ones in full from the player's notification list.
+-------------------------------------------------
+local function GetFullNotificationText( playerID, Id, toolTip, strSummary )
+	if #toolTip < 1023 and #strSummary < 255 then
+		return toolTip, strSummary
+	end
+	local player = Players[ playerID ]
+	if player then
+		-- The new notification can still be one past the end of the list while this event runs
+		for i = player:GetNumNotifications(), 0, -1 do
+			if player:GetNotificationIndex( i ) == Id then
+				return player:GetNotificationStr( i ), player:GetNotificationSummaryStr( i )
+			end
+		end
+	end
+	return toolTip, strSummary
+end
+
+-------------------------------------------------
 -- Notification Added
 -------------------------------------------------
 Events.NotificationAdded.Add(
-function( Id, type, ... ) -- toolTip, strSummary, iGameValue, iExtraGameData, playerID )
+function( Id, type, toolTip, strSummary, iGameValue, iExtraGameData, playerID )
 
 	local name = not g_ActiveNotifications[ Id ] and (g_notificationNames[ type ] or "Generic")
 	if name then
+		toolTip, strSummary = GetFullNotificationText( playerID, Id, toolTip, strSummary )
 		local button = Controls[ name ]
 		local bundled = button or g_notificationBundled[ type ]
 		local index = bundled and name or Id
@@ -654,10 +676,10 @@ function( Id, type, ... ) -- toolTip, strSummary, iGameValue, iExtraGameData, pl
 			button:SetVoid1( Id )
 		end
 		if bundled then
-			table_insert( instance, { Id, type, ... } )
+			table_insert( instance, { Id, type, toolTip, strSummary, iGameValue, iExtraGameData, playerID } )
 			SetupNotification( instance, #instance )
 		else
-			SetupNotification( instance, nil, Id, type, ... )
+			SetupNotification( instance, nil, Id, type, toolTip, strSummary, iGameValue, iExtraGameData, playerID )
 		end
 
 		ProcessStackSizes( true )
@@ -1741,7 +1763,6 @@ local g_isChatOpen = false
 local function OnChatToggle( isChatOpen )
 	g_isChatOpen = isChatOpen
 	g_civPanelOffsetY = g_diploButtonsHeight + (isChatOpen and g_chatPanelHeight or 0)
-	g_maxTotalStackHeight = g_screenHeight - Controls.OuterStack:GetOffsetY() - g_civPanelOffsetY
 	if not g_leaderMode then
 		Controls.CivPanel:SetOffsetY( g_civPanelOffsetY )
 		ProcessStackSizes( true )
@@ -1910,6 +1931,7 @@ do
 end
 
 LuaEvents.ChatShow.Add( OnChatToggle )
+LuaEvents.MiniMapPanelResized.Add( function() ProcessStackSizes() end )
 Events.SerialEventGameDataDirty.Add( UpdateCivList )
 Events.SerialEventScoreDirty.Add( UpdateCivList )
 Events.SerialEventCityInfoDirty.Add( UpdateCivList )

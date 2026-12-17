@@ -346,7 +346,7 @@ int CvDllPlayer::GetNumPolicyBranchesFinished() const
 //------------------------------------------------------------------------------
 void CvDllPlayer::Read(FDataStream& kStream)
 {
-	m_pPlayer->Read(kStream);
+	m_pPlayer->Read(CvBufferedReadStream::Get(kStream));
 }
 //------------------------------------------------------------------------------
 void CvDllPlayer::Write(FDataStream& kStream) const
