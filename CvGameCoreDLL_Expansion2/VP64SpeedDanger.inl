@@ -158,8 +158,13 @@ namespace
 	// exit). Before it exists every event is dropped and nothing is cached.
 	State* volatile s_pState = NULL;
 	// the nesting depth of Reach on this thread, and whether a nested Reach ran inside the outer one's search
+#ifdef _WIN64
 	thread_local int t_iDepth = 0;
 	thread_local bool t_bNested = false;
+#else
+	__declspec(thread) int t_iDepth = 0;
+	__declspec(thread) bool t_bNested = false;
+#endif
 
 	inline State* Get() { return s_pState; }
 
@@ -208,6 +213,12 @@ namespace
 		p->uMark = 0;
 	}
 
+#if !defined(_WIN64) && !defined(__LP64__)
+	// Vox Deorum: bound the estimated storage for stamps, reach and derived tiles together.
+	const u64 kBudget = 16u * 1024u * 1024u;
+	u64 StampBytes(int n) { return (u64)n * (MAX_TEAMS + 2) * sizeof(u32); }
+#endif
+
 	bool EnsureArrays(State* p)
 	{
 		if (p->iNumPlots > 0)
@@ -215,6 +226,10 @@ namespace
 		const int n = GC.getMap().numPlots();
 		if (n <= 0)
 			return false;
+#if !defined(_WIN64) && !defined(__LP64__)
+		if (StampBytes(n) >= kBudget)
+			return false;
+#endif
 		p->plotStamp = new u32[n];
 		p->teamPlotStamp = new u32[(size_t)n * MAX_TEAMS];
 		p->mark = new u32[n];
@@ -230,7 +245,11 @@ namespace
 	u64 EntryBytes(const Entry& e)
 	{
 		// the map node, the region and the result's storage with its index (pairs of int and size_t)
-		return 64 + sizeof(Entry) + e.region.capacity() * sizeof(int) + e.result.size() * (sizeof(SMovePlot) + 16);
+		u64 bytes = 64 + sizeof(Entry) + e.region.capacity() * sizeof(int) + e.result.size() * (sizeof(SMovePlot) + 16);
+#if defined(VP64_SPEED_DANGER_VERIFY)
+		bytes += e.parents.capacity() * sizeof(int);
+#endif
+		return bytes;
 	}
 
 	inline u64 UnitKey(int eOwner, int iID) { return ((u64)(u32)eOwner << 32) | (u64)(u32)iID; }
@@ -1043,6 +1062,16 @@ ReachablePlots Reach(const CvUnit* pUnit, int iFlags, const PlotIndexContainer& 
 	}
 	else
 	{
+#if !defined(_WIN64) && !defined(__LP64__)
+		// Vox Deorum: avoid building a region when even the reach alone cannot fit.
+		const u64 minimum = 64 + sizeof(Entry) + result.size() * (sizeof(SMovePlot) + 16);
+		if (StampBytes(p->iNumPlots) + p->bytes + minimum > kBudget)
+		{
+			if (!bHadLock)
+				gDLL->ReleaseGameCoreLock();
+			return result;
+		}
+#endif
 		Entry e;
 		e.snap = snap;
 		e.eTeam = eTeam;
@@ -1079,6 +1108,14 @@ ReachablePlots Reach(const CvUnit* pUnit, int iFlags, const PlotIndexContainer& 
 		{
 			e.result = result;
 			e.uBytes = EntryBytes(e);
+#if !defined(_WIN64) && !defined(__LP64__)
+			if (StampBytes(p->iNumPlots) + p->bytes + e.uBytes > kBudget)
+			{
+				if (!bHadLock)
+					gDLL->ReleaseGameCoreLock();
+				return result;
+			}
+#endif
 			p->bytes += e.uBytes;
 			VP64_DANGER_STAT(p->st.stores++);
 			VP64_DANGER_STAT(p->st.regionPlots += e.region.size());
@@ -1348,6 +1385,16 @@ bool Tiles(const CvUnit* pUnit, ReachablePlots& reach, std::vector<int>& attack,
 		d.capture = capture;
 		d.bKept = true;
 		e.uBytes = EntryBytes(e) + DgBytes(d);
+#if !defined(_WIN64) && !defined(__LP64__)
+		if (StampBytes(p->iNumPlots) + p->bytes + e.uBytes > kBudget)
+		{
+			p->cache.erase(it);
+			p->bDg7Valid = false;
+			if (!bHadLock)
+				gDLL->ReleaseGameCoreLock();
+			return true;
+		}
+#endif
 		p->bytes += e.uBytes;
 		VP64_DANGER_STAT(p->st.dStores++);
 		VP64_DANGER_STAT(p->st.dRegionPlots += d.region.size());

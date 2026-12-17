@@ -84,14 +84,17 @@ void CvUnitProductionAI::AddFlavorWeights(FlavorTypes eFlavor, int iWeight)
 	if (iWeight==0)
 		return;
 
+	// Apply sqrti per-accumulator before XML multiplication to preserve XML flavor differentiation.
+	// sqrti uses abs() internally so we must preserve sign explicitly.
+	int iModifiedWeight = (iWeight > 0 ? 1 : -1) * sqrti(10 * abs(iWeight));
+
 	// Loop through all units
 	for(int iUnit = 0; iUnit < m_pUnits->GetNumUnits(); iUnit++)
 	{
 		CvUnitEntry* entry = m_pUnits->GetEntry(iUnit);
 		if(entry)
 		{
-			// Set its weight by looking at unit's weight for this flavor and using iWeight multiplier passed in
-			m_UnitAIWeights.IncreaseWeight(iUnit, entry->GetFlavorValue(eFlavor) * iWeight);
+			m_UnitAIWeights.IncreaseWeight(iUnit, entry->GetFlavorValue(eFlavor) * iModifiedWeight);
 		}
 	}
 }
@@ -173,12 +176,6 @@ int CvUnitProductionAI::CheckUnitBuildSanity(UnitTypes eUnit, bool bForOperation
 {
 	//value to be added
 	int iBonus = 0;
-
-	if(iFlavorWeight < 1)
-		return SR_IMPOSSIBLE;
-
-	//this seems to work well to bring the raw flavor weight into a sensible range [0 ... 200]
-	iFlavorWeight = sqrti(10 * iFlavorWeight);
 
 	CvUnitEntry* pkUnitEntry = GC.getUnitInfo(eUnit);
 	if (!pkUnitEntry)
@@ -1080,10 +1077,15 @@ int CvUnitProductionAI::CheckUnitBuildSanity(UnitTypes eUnit, bool bForOperation
 		if (m_pCity->getFoodTurnsLeft() <= 1)
 			return SR_STRATEGY;
 
+		// Vox Deorum: Check if in VD's custom flavor mode
+		bool VDCustomFlavor = MOD_IPC_CHANNEL && kPlayer.GetFlavorManager()->HasCustomFlavors();
+
 		//this checks war state, grand strategy and more!
-		static EconomicAIStrategyTypes eNoMoreExpand = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_ENOUGH_EXPANSION");
-		if (GET_PLAYER(m_pCity->getOwner()).GetEconomicAI()->IsUsingStrategy(eNoMoreExpand))
-			return SR_STRATEGY;
+		if (!VDCustomFlavor) {
+			static EconomicAIStrategyTypes eNoMoreExpand = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_ENOUGH_EXPANSION");
+			if (GET_PLAYER(m_pCity->getOwner()).GetEconomicAI()->IsUsingStrategy(eNoMoreExpand))
+				return SR_STRATEGY;
+		}
 
 		AICityStrategyTypes eEnoughSettlers = (AICityStrategyTypes)GC.getInfoTypeForString("AICITYSTRATEGY_ENOUGH_SETTLERS");
 		if (m_pCity->GetCityStrategyAI()->IsUsingCityStrategy(eEnoughSettlers))
@@ -1096,16 +1098,23 @@ int CvUnitProductionAI::CheckUnitBuildSanity(UnitTypes eUnit, bool bForOperation
 
 		int iFlavorExpansion = kPlayer.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_EXPANSION"));
 
+		// Vox Deorum: VD's flavor is a smooth trajectory
+		if (VDCustomFlavor) {
+			// 0-10 flavor => roughly -150 ~ 150, centered at 5
+			iFlavorExpansion = (iFlavorExpansion - 5) * 30;
+		} else {
+			// If we are running "ECONOMICAISTRATEGY_EARLY_EXPANSION"
+			if (kPlayer.IsEarlyExpansionPhase())
+				//strategies affect unit flavors but unfortunately we largely ignore "pre" score from the flavor system
+				// JC: this number may need revising down since we changed how "pre" score is calculated
+				iFlavorExpansion += 100;
+		}
+
 		//we already checked ECONOMICAISTRATEGY_ENOUGH_EXPANSION, so we know we have a good settle plot
 		//but let's bump the prio based on the quality of the plot
 		int iQuality = kPlayer.GetSettlePlotQualityMeasure(kPlayer.GetBestSettlePlot(NULL));
 		if (iQuality>0)
 			iFlavorExpansion += iQuality;
-
-		// If we are running "ECONOMICAISTRATEGY_EARLY_EXPANSION"
-		if (kPlayer.IsEarlyExpansionPhase())
-			//strategies affect unit flavors but unfortunately we largely ignore "pre" score from the flavor system
-			iFlavorExpansion += 100;
 
 		AICityStrategyTypes eFeeder = (AICityStrategyTypes)GC.getInfoTypeForString("AICITYSTRATEGY_NEW_CONTINENT_FEEDER");
 		if (m_pCity->GetCityStrategyAI()->IsUsingCityStrategy(eFeeder))

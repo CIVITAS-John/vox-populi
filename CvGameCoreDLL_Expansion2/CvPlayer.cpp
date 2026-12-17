@@ -7,6 +7,8 @@
 	------------------------------------------------------------------------------------------------------- */
 
 #include "CvGameCoreDLLPCH.h"
+// Vox Deorum: retain cross-player military transfers before their source disappears.
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 #include "CvGlobals.h"
 #include "CvArea.h"
 #include "CvMap.h"
@@ -57,10 +59,12 @@
 
 #include "CvDllCity.h"
 #include "CvDllPlot.h"
+#include "CvConnectionService.h"
 #include "CvGoodyHuts.h"
 #include "SqliteLoggerRegistrations.h"
 
 #include "CvDllNetMessageExt.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
 // Include this after all other headers.
 #define LINT_WARNINGS_ONLY
 #include "LintFree.h"
@@ -3377,7 +3381,11 @@ CvCity* CvPlayer::acquireCity(CvCity* pCity, bool bConquest, bool bGift, bool bO
 			if (iCaptureGold <= 0)
 				iCaptureGold = 0;
 			else
+			{
+				// Vox Deorum: branches simulate capture gold, so capture books it as a reward, not external gold.
+				VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_CAPTURE);
 				GetTreasury()->ChangeGold(iCaptureGold);
+			}
 
 			// Culture from plundering?
 			iCaptureCulture = pCity->getYieldRateTimes100(YIELD_CULTURE);
@@ -10206,6 +10214,11 @@ void CvPlayer::doTurn()
 		ChangeFaithPurchaseCooldown(-1);
 	}
 
+	if (MOD_IPC_CHANNEL) {
+		// Process messages from the Connection Service
+		CvConnectionService::GetInstance().ProcessMessages();
+	}
+	
 	if (isMajorCiv())
 	{
 		CheckForLuxuryResourceGainInstantYields(NO_RESOURCE);
@@ -10339,6 +10352,11 @@ void CvPlayer::doTurn()
 		{
 			DoTradeInfluenceAP();
 		}
+
+		if (MOD_IPC_CHANNEL) {
+			// Process messages from the Connection Service
+			CvConnectionService::GetInstance().ProcessMessages();
+		}
 	}
 
 	bool bHasActiveDiploRequest = false;
@@ -10408,16 +10426,35 @@ void CvPlayer::doTurnPostDiplomacy()
 		UpdatePlots();
 		UpdateAreaEffectUnits();
 		UpdateAreaEffectPlots();
+		// Vox Deorum: Moved both here so the capture stays together and true.
+		UpdateMilitaryStats();
+		DoProcessGoldenAge();
+		// Vox Deorum: recording capture builds WORLD at this supported
+		// pre-refresh checkpoint, immediately before the danger refresh.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().OnPreDangerCheckpoint(GetID());
+		}
 		UpdateDangerPlots();
 		GetTacticalAI()->GetTacticalAnalysisMap()->Invalidate();
-		UpdateMilitaryStats();
 		GET_TEAM(getTeam()).ClearWarDeclarationCache();
 		UpdateCurrentAndFutureWars();
 
 		if (!isBarbarian())
 		{
 			GetEconomicAI()->DoTurn();
+			
+			if (MOD_IPC_CHANNEL) {
+				// Process messages from the Connection Service
+				CvConnectionService::GetInstance().ProcessMessages();
+			}
+
 			GetMilitaryAI()->DoTurn();
+
+			if (MOD_IPC_CHANNEL) {
+				// Process messages from the Connection Service
+				CvConnectionService::GetInstance().ProcessMessages();
+			}
 
 			if (isMajorCiv())
 			{
@@ -10429,12 +10466,20 @@ void CvPlayer::doTurnPostDiplomacy()
 		}
 		else
 		{
+			// Vox Deorum: retain the barbarian actor and turn boundary for shared events.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				VoxRlCapture::GetInstance().SetMilitaryPhase(GetID(), VOX_RL_MILITARY_PHASE_TURN_PREPARATION);
 			CvBarbarians::DoCamps();
 		}
 
 		if(isMinorCiv())
 		{
 			GetMinorCivAI()->DoTurn();
+		}
+
+		if (MOD_IPC_CHANNEL) {
+			// Process messages from the Connection Service
+			CvConnectionService::GetInstance().ProcessMessages();
 		}
 	}
 
@@ -10478,9 +10523,6 @@ void CvPlayer::doTurnPostDiplomacy()
 
 	DoChangeGreatGeneralRate();
 	DoChangeGreatAdmiralRate();
-
-	// Golden Age
-	DoProcessGoldenAge();
 
 	// Great People gifts from Allied City States (if we have that policy)
 	DoGreatPeopleSpawnTurn();
@@ -10567,6 +10609,11 @@ void CvPlayer::doTurnPostDiplomacy()
 			}
 		}
 	}
+	
+	if (MOD_IPC_CHANNEL) {
+		// Process messages from the Connection Service
+		CvConnectionService::GetInstance().ProcessMessages();
+	}
 
 	// Science
 	doResearch();
@@ -10602,6 +10649,11 @@ void CvPlayer::doTurnPostDiplomacy()
 
 	DoEvents();
 
+	if (MOD_IPC_CHANNEL) {
+		// Process messages from the Connection Service
+		CvConnectionService::GetInstance().ProcessMessages();
+	}
+
 	updateYieldPerTurnHistory();
 
 	for (int iInstantYield = 0; iInstantYield < NUM_INSTANT_YIELD_TYPES; iInstantYield++)
@@ -10633,6 +10685,12 @@ void CvPlayer::doTurnPostDiplomacy()
 		}
 	}
 
+	// Vox Deorum: Check custom flavor expiration
+	if (GetFlavorManager())
+	{
+		GetFlavorManager()->CheckCustomFlavorExpiration();
+	}
+
 	//note that this isn't actually the end of the turn - AI_unitUpdate is called later
 	AI_doTurnPost();
 
@@ -10659,6 +10717,9 @@ void CvPlayer::doTurnPostDiplomacy()
 
 void CvPlayer::doTurnUnits()
 {
+	// Vox Deorum: unit cleanup and domain-ordered unit turns share one maintenance phase.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().SetMilitaryPhase(GetID(), VOX_RL_MILITARY_PHASE_UNIT_MAINTENANCE);
 	AI_doTurnUnitsPre();
 
 	// Start: old unit AI processing
@@ -10736,6 +10797,8 @@ void CvPlayer::SetAllUnitsUnprocessed()
 /// Units heal and then get their movement back
 void CvPlayer::DoUnitReset()
 {
+	// Vox Deorum: capture turn healing (including the city bonus), citadel damage, and deep water damage.
+	VoxRlDamageScope captureHeal(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_TURN, NO_PLAYER, NO_PLAYER);
 	int iLoop = 0;
 	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
 	{
@@ -12922,6 +12985,8 @@ void CvPlayer::receiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit)
 	if (iGold > 0)
 	{
 		goodyValueModifier(iGold, GC.getGame().getGameSpeedInfo().getGoldPercent(), true, true);
+		// Vox Deorum: branches simulate goody gold, so capture books it as a reward, not external gold.
+		VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_GOODY);
 		GetTreasury()->ChangeGold(iGold);
 		changeInstantYieldValue(YIELD_GOLD, iGold);
 		strBuffer += " ";
@@ -13381,7 +13446,12 @@ void CvPlayer::receiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit)
 				}
 			}
 
-			CvUnit* pNewUnit = initUnit(eUpgradeUnit, pPlot->getX(), pPlot->getY(), newAIDefault, REASON_GIFT, false, false, 0, pUnit->GetNumGoodyHutsPopped());
+			CvUnit* pNewUnit = NULL;
+			{
+				// Vox Deorum: capture records the goody-hut replacement as an upgrade, not a gift arrival.
+				VoxRlMilitaryUpgradeScope captureUpgrade(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled);
+				pNewUnit = initUnit(eUpgradeUnit, pPlot->getX(), pPlot->getY(), newAIDefault, REASON_GIFT, false, false, 0, pUnit->GetNumGoodyHutsPopped());
+			}
 			pUnit->finishMoves();
 			pUnit->SetBeenPromotedFromGoody(true);
 
@@ -24800,7 +24870,9 @@ void CvPlayer::doAdoptPolicy(PolicyTypes ePolicy)
 	bool bTenet = pkPolicyInfo->GetLevel() > 0;
 
 	// Pay Culture cost - if applicable
-	if (bTenet && GetNumFreeTenets() > 0)
+	const bool bSpendsFreeTenet = bTenet && GetNumFreeTenets() > 0; // Vox Deorum: Clear the wait when the pick is spent.
+	GET_PLAYER(GetID()).OnStrategistPolicyPicked(bSpendsFreeTenet);
+	if (bSpendsFreeTenet)
 	{
 		ChangeNumFreeTenets(-1, false);
 	}
@@ -34465,6 +34537,9 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn) // R: bDoTurn default
 
 		if(isTurnActive())
 		{
+			// Vox Deorum: label the actor's preparation before its normal turn work begins.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				VoxRlCapture::GetInstance().SetMilitaryPhase(GetID(), VOX_RL_MILITARY_PHASE_TURN_PREPARATION);
 			PRECONDITION(isAlive(), "isAlive is expected to be true");
 
 			setEndTurn(false);
@@ -34618,6 +34693,9 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn) // R: bDoTurn default
 
 		else
 		{
+			// Vox Deorum: unit reset and supported relocation define the captured turn end.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				VoxRlCapture::GetInstance().SetMilitaryPhase(GetID(), VOX_RL_MILITARY_PHASE_TURN_END);
 			if (MOD_CORE_DELAYED_VISIBILITY)
 			{
 				// Visibility expires now!
@@ -34641,7 +34719,23 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn) // R: bDoTurn default
 
 			if (MOD_EVENTS_PLAYER_TURN)
 			{
-				GAMEEVENTINVOKE_HOOK(GAMEEVENT_PlayerDoneTurn, GetID());
+				// Vox Deorum added a second argument: who is the next player?
+				// Find the next alive player
+				PlayerTypes eNextPlayer = NO_PLAYER;
+				PlayerTypes eCurrentPlayer = GetID();
+
+				// Start from current player + 1 and wrap around (including barbarian player at index 63)
+				for (int i = 1; i < MAX_PLAYERS; i++)
+				{
+					PlayerTypes eCheckPlayer = (PlayerTypes)((eCurrentPlayer + i) % MAX_PLAYERS);
+					if (GET_PLAYER(eCheckPlayer).isAlive())
+					{
+						eNextPlayer = eCheckPlayer;
+						break;
+					}
+				}
+
+				GAMEEVENTINVOKE_HOOK(GAMEEVENT_PlayerDoneTurn, GetID(), static_cast<int>(eNextPlayer));
 			}
 
 			if (!kGame.isGameMultiPlayer() || !kGame.isSimultaneousTeamTurns())
@@ -34702,6 +34796,9 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn) // R: bDoTurn default
 				}
 			}
 
+			// Vox Deorum: close capture after turn-end effects, before off-turn danger updates.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				VoxRlCapture::GetInstance().OnTurnComplete(GetID());
 			DLLUI->PublishPlayerTurnStatus(DLLUIClass::TURN_END, GetID());
 		}
 	}
@@ -38380,6 +38477,9 @@ void CvPlayer::AddIncomingUnit(PlayerTypes eFromPlayer, CvUnit* pUnit)
 			ASSERT(!unitGift.hasIncomingUnit(), "Adding incoming unit when one is already on its way.");
 			if (!unitGift.hasIncomingUnit())
 			{
+				// Vox Deorum: the outgoing identity survives the native travel interval.
+				if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+					VoxRlNoteMilitaryTransferStarted(*pUnit, GetID(), GC.getGame().getGameTurn() + GD_INT_GET(MINOR_UNIT_GIFT_TRAVEL_TURNS));
 				unitGift.init(*pUnit, /*3*/ GD_INT_GET(MINOR_UNIT_GIFT_TRAVEL_TURNS), eFromPlayer);
 			}
 		}
@@ -38393,6 +38493,10 @@ void CvPlayer::AddIncomingUnit(PlayerTypes eFromPlayer, CvUnit* pUnit)
 		int iX = pUnit->getX();
 		int iY = pUnit->getY();
 		UnitTypes eType = pUnit->getUnitType();
+
+		// Vox Deorum: the minor's unit leaves as a gift before the native replacement.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlNoteMilitaryDeparture(*pUnit, GetID(), VOX_RL_EVENT_GIFT);
 
 		// Get rid of the old unit
 		pUnit->kill(true);
@@ -38411,6 +38515,12 @@ void CvPlayer::AddIncomingUnit(PlayerTypes eFromPlayer, CvUnit* pUnit)
 				if (getCapitalCity() != NULL)
 				{
 					pNewUnit->setOriginCity(getCapitalCity()->GetID());
+				}
+				// Vox Deorum: retain the original lineage, then label the arrival as the minor's gift.
+				if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				{
+					VoxRlCompleteMilitaryUnit(*pNewUnit, pUnit);
+					VoxRlNoteMilitaryGiftArrival(*pNewUnit, eFromPlayer);
 				}
 			}
 		}
@@ -38888,6 +38998,9 @@ void CvPlayer::changeNumResourceUsed(ResourceTypes eIndex, int iChange)
 	if(iChange != 0)
 	{
 		m_paiNumResourceUsed[eIndex] = m_paiNumResourceUsed[eIndex] + iChange;
+		// Vox Deorum: a changed use counter changes availability, so the capture writes the resource rows again.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlayerResourceChanged(GetID());
 	}
 
 	GC.GetEngineUserInterface()->setDirty(GameData_DIRTY_BIT, true);
@@ -42236,6 +42349,18 @@ CvCity* CvPlayer::addCity()
 
 void CvPlayer::deleteCity(int iID)
 {
+	// Vox Deorum: every player can have orders for this city, including its opponents.
+	for (int i = 0; i < MAX_PLAYERS; ++i)
+	{
+		CvMilitaryAI* military = GET_PLAYER((PlayerTypes)i).GetMilitaryAI();
+		if (military)
+			military->ClearCityTacticalFlavorModifiers(GetID(), iID);
+	}
+
+	// Vox Deorum: capture city removal marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteCityRemoved(GetID(), iID);
+
 	m_cities.Remove(iID);
 	m_iNumUnitsSuppliedCached = -1;
 	m_iNumUnitsSuppliedCachedWarWeariness = -1;
@@ -42629,6 +42754,10 @@ CvUnit* CvPlayer::addUnit()
 
 void CvPlayer::deleteUnit(int iID)
 {
+	// Vox Deorum: capture unit removal marking; the owner is this player.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitRemoved(GetID(), iID);
+
 	if(GC.getGame().isNetworkMultiPlayer())
 	{
 		CvUnit* pUnit = m_units.Get(iID);
@@ -42795,6 +42924,10 @@ CvAIOperation* CvPlayer::addAIOperation(AIOperationTypes eOperationType, size_t 
 		return NULL;
 	}
 
+	// Vox Deorum: record only accepted creations, so failed temporary operations never become labels.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteOperationCreated(GetID(), pNewOperation->GetID());
+
 	return pNewOperation;
 }
 
@@ -42804,6 +42937,10 @@ void CvPlayer::deleteAIOperation(int iID)
 	{
 		if (m_AIOperations[i].first == iID)
 		{
+			// Vox Deorum: direct deletion retains the last accepted cause and final reason.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				VoxRlCapture::GetInstance().NoteOperationRemoved(GetID(), iID,
+					static_cast<int>(m_AIOperations[i].second->GetAbortReason()));
 			delete(m_AIOperations[i].second);
 			m_AIOperations.erase(m_AIOperations.begin() + i);
 			return;
@@ -45234,7 +45371,7 @@ void CvPlayer::processPolicies(PolicyTypes ePolicy, int iChange)
 		{
 			if (isHuman(ISHUMAN_AI_POLICY_CHOICE))
 				ChooseIdeology();
-			else
+			else if (!GET_PLAYER(GetID()).ShouldWaitForStrategistIdeology()) // Vox Deorum: The mid-turn adoption also checks the first-tenet queue before waiting.
 				GetPlayerPolicies()->DoChooseIdeology();
 		}
 
@@ -45748,6 +45885,12 @@ CvBuilderTaskingAI* CvPlayer::GetBuilderTaskingAI() const
 CvCityConnections* CvPlayer::GetCityConnections() const
 {
 	return m_pCityConnections;
+}
+
+// Vox Deorum: read the native connection plot cache used by the land route yields.
+const std::vector<int>& CvPlayer::VoxRlGetCityConnectionPlots() const
+{
+	return GetCityConnections()->VoxRlGetCityConnectionPlots();
 }
 
 /// Get the player's information about their espionage
@@ -47903,6 +48046,10 @@ void CvPlayer::UpdateMilitaryStats()
 
 void CvPlayer::UpdateAreaEffectUnits()
 {
+	// Vox Deorum: mark the interceptor cache for the next capture delta.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteInterceptorCacheChanged(GetID());
+
 	m_areaEffectUnitInfos.clear();
 	m_unitsAreaEffectPromotion.clear();
 
@@ -47969,6 +48116,19 @@ const vector<SAreaEffectUnitInfo>& CvPlayer::GetAreaEffectUnits() const
 	return m_areaEffectUnitInfos;
 }
 
+// Vox Deorum: export the interceptors in native cache order using the existing RL record format.
+std::vector<std::pair<int, int> > CvPlayer::GetPossibleInterceptors() const
+{
+	std::vector<std::pair<int, int> > vInterceptors;
+	for (size_t i = 0; i < m_areaEffectUnitInfos.size(); ++i)
+	{
+		const SAreaEffectUnitInfo& kInfo = m_areaEffectUnitInfos[i];
+		if (kInfo.iInterceptRange > 0)
+			vInterceptors.push_back(std::make_pair(kInfo.iUnitID, GC.getMap().plotNum(kInfo.iX, kInfo.iY)));
+	}
+	return vInterceptors;
+}
+
 // Make sure this isn't called while looping through the vector
 // Returns the index of the unit in the area effect vector
 int CvPlayer::AddOrReplaceAreaEffectUnit(const SAreaEffectUnitInfo& info)
@@ -47978,6 +48138,10 @@ int CvPlayer::AddOrReplaceAreaEffectUnit(const SAreaEffectUnitInfo& info)
 		// Existing entry
 		if (m_areaEffectUnitInfos[i].iUnitID == info.iUnitID)
 		{
+			// Vox Deorum: capture replacement, movement, or loss of interception capability.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && (info.iInterceptRange > 0 || m_areaEffectUnitInfos[i].iInterceptRange > 0))
+				VoxRlCapture::GetInstance().NoteInterceptorCacheChanged(GetID());
+
 			m_areaEffectUnitInfos[i] = info;
 			return static_cast<int>(i);
 		}
@@ -47985,6 +48149,10 @@ int CvPlayer::AddOrReplaceAreaEffectUnit(const SAreaEffectUnitInfo& info)
 
 	// New entry
 	m_areaEffectUnitInfos.push_back(info);
+	// Vox Deorum: capture newly cached interceptors.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && info.iInterceptRange > 0)
+		VoxRlCapture::GetInstance().NoteInterceptorCacheChanged(GetID());
+
 	return static_cast<int>(m_areaEffectUnitInfos.size() - 1);
 }
 
@@ -47992,6 +48160,11 @@ int CvPlayer::AddOrReplaceAreaEffectUnit(const SAreaEffectUnitInfo& info)
 void CvPlayer::RemoveAreaEffectUnit(int iIndex)
 {
 	int iLastIndex = static_cast<int>(m_areaEffectUnitInfos.size() - 1);
+
+	// Vox Deorum: a swap may reorder the interceptor list even if the removed unit was not an interceptor.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled &&
+		(m_areaEffectUnitInfos[iIndex].iInterceptRange > 0 || m_areaEffectUnitInfos[iLastIndex].iInterceptRange > 0))
+		VoxRlCapture::GetInstance().NoteInterceptorCacheChanged(GetID());
 
 	// Clear the index on the unit that is being removed
 	CvUnit* pRemovedUnit = getUnit(m_areaEffectUnitInfos[iIndex].iUnitID);
@@ -48340,7 +48513,7 @@ ostream& operator<<(ostream& os, const CvPlot* pPlot)
 	return os;
 }
 
-CvPlot* CvPlayer::GetBestSettlePlot(CvUnit* pUnit, CvAIOperation* pOpToIgnore, bool bForceLogging) const
+std::vector<SPlotWithScore> CvPlayer::GetBestSettlePlots(CvUnit* pUnit, CvAIOperation* pOpToIgnore, bool bForceLogging, int iMaxPlots) const
 {
 	std::vector<SPlotWithScore> vSettlePlots;
 
@@ -48524,43 +48697,62 @@ CvPlot* CvPlayer::GetBestSettlePlot(CvUnit* pUnit, CvAIOperation* pOpToIgnore, b
 		}
 	}
 
-	if (vSettlePlots.empty())
-		return 0;
-
 	//order by increasing score
 	std::stable_sort( vSettlePlots.begin(), vSettlePlots.end() );
-	int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED;
 
-	if (!pUnit)
-		return vSettlePlots.back().pPlot;
-
-	// Try the top candidates individually first; successful paths terminate quickly.
-	// After enough consecutive failures (enemy territory likely blocking), switch to a
-	// single calculation of all plots in reach.
-	const int iMaxDirectAttempts = 3;
-	int iFailedAttempts = 0;
-	ReachablePlots reachablePlots;
-	for (vector<SPlotWithScore>::reverse_iterator it = vSettlePlots.rbegin(); it != vSettlePlots.rend(); ++it)
+	//filter by reachability if we have a unit
+	if (pUnit)
 	{
-		if (iFailedAttempts < iMaxDirectAttempts)
+		int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED;
+		std::vector<SPlotWithScore> vReachablePlots;
+		const int iMaxDirectAttempts = 3;
+		int iFailedAttempts = 0;
+		ReachablePlots reachablePlots;
+
+		for (vector<SPlotWithScore>::reverse_iterator it = vSettlePlots.rbegin(); it != vSettlePlots.rend(); ++it)
 		{
-			if (!pUnit->GeneratePath(it->pPlot, iFlags, 23))
+			if (iFailedAttempts < iMaxDirectAttempts)
 			{
-				iFailedAttempts++;
-				continue;
+				if (!pUnit->GeneratePath(it->pPlot, iFlags, 23))
+				{
+					iFailedAttempts++;
+					continue;
+				}
+			}
+			else
+			{
+				if (reachablePlots.empty())
+					reachablePlots = GC.GetPathFinder().GetPlotsInReach(pUnit->plot(), SPathFinderUserData(pUnit, iFlags, 23));
+
+				if (reachablePlots.find(it->pPlot->GetPlotIndex()) == reachablePlots.end())
+					continue;
+			}
+
+			vReachablePlots.push_back(*it);
+			if (iMaxPlots > 0 && (int)vReachablePlots.size() >= iMaxPlots)
+			{
+				break;
 			}
 		}
-		else
-		{
-			if (reachablePlots.empty())
-				reachablePlots = GC.GetPathFinder().GetPlotsInReach(pUnit->plot(), SPathFinderUserData(pUnit, iFlags, 23));
-
-			if (reachablePlots.find(it->pPlot->GetPlotIndex()) == reachablePlots.end())
-				continue;
-		}
-		return it->pPlot;
+		return vReachablePlots;
 	}
-	return NULL;
+
+	//trim to max plots if requested
+	if (iMaxPlots > 0 && (int)vSettlePlots.size() > iMaxPlots)
+		vSettlePlots.erase(vSettlePlots.begin(), vSettlePlots.end() - iMaxPlots);
+
+	return vSettlePlots;
+}
+
+CvPlot* CvPlayer::GetBestSettlePlot(CvUnit* pUnit, CvAIOperation* pOpToIgnore, bool bForceLogging) const
+{
+	std::vector<SPlotWithScore> vSettlePlots = GetBestSettlePlots(pUnit, pOpToIgnore, bForceLogging, 1);
+
+	if (vSettlePlots.empty())
+		return NULL;
+
+	//return the best plot (last element since sorted by increasing score)
+	return vSettlePlots.back().pPlot;
 }
 
 PlayerTypes CvPlayer::GetPlayerWhoStoleMyFavoriteCitySite()

@@ -12,13 +12,16 @@
 #include "CvDiplomacyAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
+#include "CvTacticalAnalysisMap.h" // Vox Deorum: city zone identity
 #include "CvGrandStrategyAI.h"
 #include "CvCitySpecializationAI.h"
 #include "cvStopWatch.h"
+#include "CvConnectionService.h"
 #include "CvSpanSerialization.h"
 #include "SqliteLoggerRegistrations.h"
 
 // must be included after all other headers
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include "LintFree.h"
 #if defined(VP64_SPEED_P7)
 #include "VP64SpeedVerify.h"
@@ -328,6 +331,12 @@ void CvMilitaryAI::Reset()
 	for (int iI = 0; iI < MAX_MAJOR_CIVS; iI++)
 		m_aiWarFocus[iI] = WARTYPE_UNDEFINED;
 
+	m_cityTacticalFlavors.clear(); // Vox Deorum: reset city orders
+	// Vox Deorum: no tactical flavor modifiers until a tool or producer sets one
+	for (int iI = 0; iI < MAX_PLAYERS * NUM_TACTICAL_FLAVOR_SLOTS; iI++)
+		m_aiTacticalFlavorModifier[iI] = 0;
+	m_iNumTacticalFlavorModifierCivs = 0;
+
 	m_iNumFreeCarriers = 0;
 	//new unit counters
 	m_iNumArcherLandUnits = 0;
@@ -395,13 +404,93 @@ void CvMilitaryAI::Serialize(MilitaryAI& militaryAI, Visitor& visitor)
 	visitor(MakeConstSpan(militaryAI.m_pabUsingStrategy, iNumMilitaryAIStrategies));
 	visitor(MakeConstSpan(militaryAI.m_paiTurnStrategyAdopted, iNumMilitaryAIStrategies));
 	visitor(militaryAI.m_aiWarFocus);
+
+	// Vox Deorum: tactical flavor modifiers by opponent
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		visitor(militaryAI.m_aiTacticalFlavorModifier);
+}
+
+// Vox Deorum: replace one signed modifier and discard a row when its last slot is cleared.
+void CvMilitaryAI::SetCityTacticalFlavorModifier(const CvCity& city, DomainTypes domain, int slot, int value)
+{
+	if ((domain != DOMAIN_LAND && domain != DOMAIN_SEA) || slot < 0 || slot >= NUM_TACTICAL_FLAVOR_SLOTS)
+		return;
+	const CityFlavorKey key(std::make_pair(city.getOwner(), city.GetID()), domain);
+	std::vector<short>& row = m_cityTacticalFlavors[key];
+	if (row.empty())
+		row.resize(NUM_TACTICAL_FLAVOR_SLOTS, 0);
+	row[slot] = (short)range(value, -1000, 1000);
+	if (std::count(row.begin(), row.end(), 0) == NUM_TACTICAL_FLAVOR_SLOTS)
+		m_cityTacticalFlavors.erase(key);
+}
+
+// Vox Deorum: capture and destruction retire both domains of the old city.
+void CvMilitaryAI::ClearCityTacticalFlavorModifiers(PlayerTypes owner, int cityID)
+{
+	if (m_cityTacticalFlavors.empty())
+		return;
+	m_cityTacticalFlavors.erase(CityFlavorKey(std::make_pair(owner, cityID), DOMAIN_LAND));
+	m_cityTacticalFlavors.erase(CityFlavorKey(std::make_pair(owner, cityID), DOMAIN_SEA));
+}
+
+// Vox Deorum: remote areas and zones whose city has disappeared have no local order.
+const short* CvMilitaryAI::GetZoneTacticalFlavorModifiers(const CvTacticalDominanceZone* zone) const
+{
+	if (!zone || m_cityTacticalFlavors.empty())
+		return NULL;
+	const CvCity* city = zone->GetZoneCity();
+	if (!city)
+		return NULL;
+	const CityFlavorKey key(std::make_pair(city->getOwner(), city->GetID()), zone->GetDomain());
+	CityFlavorRows::const_iterator it = m_cityTacticalFlavors.find(key);
+	return it == m_cityTacticalFlavors.end() ? NULL : &it->second[0];
 }
 
 /// Serialization read
 void CvMilitaryAI::Read(FDataStream& kStream)
 {
+	m_cityTacticalFlavors.clear(); // Vox Deorum: city orders are not serialized
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+	UpdateTacticalFlavorModifierCount(); // Vox Deorum
+}
+
+// Vox Deorum: sets one tactical flavor modifier against another player, clamped to the game scale.
+void CvMilitaryAI::SetTacticalFlavorModifier(PlayerTypes eOther, int iSlot, int iValue)
+{
+	if (eOther < 0 || eOther >= MAX_PLAYERS || iSlot < 0 || iSlot >= NUM_TACTICAL_FLAVOR_SLOTS)
+		return;
+	m_aiTacticalFlavorModifier[eOther * NUM_TACTICAL_FLAVOR_SLOTS + iSlot] = (short)range(iValue, -1000, 1000);
+	UpdateTacticalFlavorModifierCount();
+}
+
+// Vox Deorum: reads one tactical flavor modifier against another player.
+int CvMilitaryAI::GetTacticalFlavorModifier(PlayerTypes eOther, int iSlot) const
+{
+	if (eOther < 0 || eOther >= MAX_PLAYERS || iSlot < 0 || iSlot >= NUM_TACTICAL_FLAVOR_SLOTS)
+		return 0;
+	return m_aiTacticalFlavorModifier[eOther * NUM_TACTICAL_FLAVOR_SLOTS + iSlot];
+}
+
+// Vox Deorum: returns the modifiers against one player, or NULL when they are all zero.
+const short* CvMilitaryAI::GetTacticalFlavorModifiers(PlayerTypes eOther) const
+{
+	if (eOther < 0 || eOther >= MAX_PLAYERS)
+		return NULL;
+	const short* pModifiers = &m_aiTacticalFlavorModifier[eOther * NUM_TACTICAL_FLAVOR_SLOTS];
+	for (int iSlot = 0; iSlot < NUM_TACTICAL_FLAVOR_SLOTS; iSlot++)
+		if (pModifiers[iSlot] != 0)
+			return pModifiers;
+	return NULL;
+}
+
+// Vox Deorum: recounts the players with any nonzero tactical flavor modifier.
+void CvMilitaryAI::UpdateTacticalFlavorModifierCount()
+{
+	m_iNumTacticalFlavorModifierCivs = 0;
+	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; iPlayer++)
+		if (GetTacticalFlavorModifiers((PlayerTypes)iPlayer) != NULL)
+			m_iNumTacticalFlavorModifierCivs++;
 }
 
 /// Serialization write
@@ -458,6 +547,32 @@ bool CvMilitaryAI::IsUsingStrategy(MilitaryAIStrategyTypes eStrategy)
 	return m_pabUsingStrategy[(int) eStrategy];
 }
 
+/// Vox Deorum: Check if a military strategy meets prerequisites
+bool CvMilitaryAI::IsStrategyAllowed(MilitaryAIStrategyTypes eStrategy, CvMilitaryAIStrategyXMLEntry* pStrategy)
+{
+	// Minor Civs can't run some Strategies
+	if(GetPlayer()->isMinorCiv() && pStrategy->IsNoMinorCivs())
+		return false;
+
+	// Some strategies ONLY for Minor Civs
+	if(!GetPlayer()->isMinorCiv() && pStrategy->IsOnlyMinorCivs())
+		return false;
+
+	// Has the prereq Tech necessary?
+	if(pStrategy->GetTechPrereq() != NO_TECH && !GET_TEAM(GetPlayer()->getTeam()).GetTeamTechs()->HasTech((TechTypes) pStrategy->GetTechPrereq()))
+		return false;
+
+	// Has the Tech which obsoletes this Strategy?
+	if(pStrategy->GetTechObsolete() != NO_TECH && GET_TEAM(GetPlayer()->getTeam()).GetTeamTechs()->HasTech((TechTypes) pStrategy->GetTechObsolete()))
+		return false;
+
+	// Not time to check this yet?
+	if(GC.getGame().getGameTurn() < pStrategy->GetFirstTurnExecuted())
+		return false;
+
+	return true;
+}
+
 /// Signifies that eStrategy is now being utilized by this AI Player
 void CvMilitaryAI::SetUsingStrategy(MilitaryAIStrategyTypes eStrategy, bool bValue)
 {
@@ -493,6 +608,9 @@ void CvMilitaryAI::SetTurnStrategyAdopted(MilitaryAIStrategyTypes eStrategy, int
 /// Process through all the military activities for a player's turn
 void CvMilitaryAI::DoTurn()
 {
+	// Vox Deorum: label military precomputation for capture requests and buffered events.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().SetMilitaryPhase(m_pPlayer->GetID(), VOX_RL_MILITARY_PHASE_MILITARY_PREPARATION);
 	ScanForBarbarians();
 	UpdateBaseData();
 	UpdateDefenseState();
@@ -504,7 +622,16 @@ void CvMilitaryAI::DoTurn()
 
 	if(!m_pPlayer->isHuman(ISHUMAN_AI_UNITS))
 	{
+		// Vox Deorum: selection labels are scoped to the choices inside UpdateOperations.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().SetMilitaryPhase(m_pPlayer->GetID(), VOX_RL_MILITARY_PHASE_OPERATION_SELECTION);
 		UpdateOperations();
+		// Vox Deorum: retain the completed selection batch, including an empty batch.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().OnOperationSelectionComplete(m_pPlayer->GetID());
+		// Vox Deorum: purchases and disbanding share the military purchase phase.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().SetMilitaryPhase(m_pPlayer->GetID(), VOX_RL_MILITARY_PHASE_MILITARY_PURCHASES);
 		if (!m_pPlayer->isHuman(ISHUMAN_AI_ECONOMY))
 		{
 			MakeEmergencyPurchases();
@@ -541,6 +668,9 @@ bool CvMilitaryAI::RequestPillageAttack(PlayerTypes eEnemy)
 /// Send an army to force concessions
 bool CvMilitaryAI::RequestBullyingOperation(PlayerTypes eEnemy)
 {
+	// Vox Deorum: accepted bullying requests are operation choices by this owner.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+		m_pPlayer->GetID(), m_pPlayer->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 	if (GET_PLAYER(eEnemy).isBarbarian())
 		return false;
 
@@ -1193,6 +1323,9 @@ map<int, SPath> CvMilitaryAI::GetArmyPathsFromCity(CvCity* pMusterCity, bool bWa
 
 bool CvMilitaryAI::RequestCityAttack(PlayerTypes eIntendedTarget, int iNumUnitsWillingToBuild, bool bCareful)
 {
+	// Vox Deorum: accepted city attack requests retain their owner-qualified choice cause.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+		m_pPlayer->GetID(), m_pPlayer->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 	//note that a given target might be repeated with different muster points / army types
 	for (size_t i = 0; i < m_potentialAttackTargets.size(); i++)
 	{
@@ -2310,39 +2443,16 @@ void CvMilitaryAI::UpdateMilitaryStrategies()
 		if(pStrategy == NULL)	// Can have holes in the list
 			continue;
 
-		// Minor Civs can't run some Strategies
-		if(GetPlayer()->isMinorCiv() && pStrategy->IsNoMinorCivs())
-			continue;
-
-		// Some strategies ONLY for Minor Civs
-		if(!GetPlayer()->isMinorCiv() && pStrategy->IsOnlyMinorCivs())
-			continue;
-
-		bool bTestStrategyStart = true;
-
-		// Do we already have this Strategy adopted?
-		if(IsUsingStrategy(eStrategy))
-			bTestStrategyStart = false;
-
-		else
-		{
-			// Has the prereq Tech necessary?
-			if(pStrategy->GetTechPrereq() != NO_TECH && !GET_TEAM(GetPlayer()->getTeam()).GetTeamTechs()->HasTech((TechTypes) pStrategy->GetTechPrereq()))
-			{
-				bTestStrategyStart = false;
-			}
-
-			// Has the Tech which obsoletes this Strategy?
-			if(bTestStrategyStart && pStrategy->GetTechObsolete() != NO_TECH && GET_TEAM(GetPlayer()->getTeam()).GetTeamTechs()->HasTech((TechTypes) pStrategy->GetTechObsolete()))
-			{
-				bTestStrategyStart = false;
-			}
-
-			// Not time to check this yet?
-			if(GC.getGame().getGameTurn() < pStrategy->GetFirstTurnExecuted())
-			{
-				bTestStrategyStart = false;
-			}
+		// Use utility function to check if strategy is allowed (pass pStrategy to avoid redundant lookup)
+		bool bTestStrategyStart = !IsUsingStrategy(eStrategy);
+		if (bTestStrategyStart)
+			bTestStrategyStart = IsStrategyAllowed(eStrategy, pStrategy);
+		
+		// If we just disabled a strategy through Lua API, don't try to re-enable it for at least 10 turns
+		// Only the Lua API would set the turn to a non-negative value when disabling a strategy
+		if (bTestStrategyStart) {
+			int adopted = GetTurnStrategyAdopted(eStrategy);
+			bTestStrategyStart = adopted == -1 || GC.getGame().getGameTurn() >= adopted + 10;
 		}
 
 		bool bTestStrategyEnd = false;
@@ -2758,6 +2868,13 @@ void CvMilitaryAI::UpdateOperations()
 	if(!m_pPlayer->isMajorCiv())
 		return;
 
+	// Vox Deorum: recording capture builds CAMPAIGN at this operational
+	// seam, after precomputation and before maintenance and choices.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().OnCampaignSeam(m_pPlayer->GetID());
+	}
+
 	vector<CvCity*> allCities = m_pPlayer->GetThreatenedCities(false);
 	CvCity* pThreatenedCityA = allCities.empty() ? NULL : allCities[0];
 	CvCity* pThreatenedCityB = allCities.size()<2 ? NULL : allCities[1];
@@ -2792,6 +2909,9 @@ void CvMilitaryAI::UpdateOperations()
 			// if we're at war with this player
 			if (m_pPlayer->IsAtWarWith(eLoopPlayer))
 			{
+				// Vox Deorum: defense removal and offensive changes are choices; diplomacy above uses the default cause.
+				VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+					m_pPlayer->GetID(), m_pPlayer->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 				//Defense check.
 				if (pThreatenedCoastalCityA == NULL)
 					m_pPlayer->StopAllSeaDefensiveOperationsAgainstPlayer(eLoopPlayer, AI_ABORT_WAR_STATE_CHANGE);
@@ -2809,6 +2929,11 @@ void CvMilitaryAI::UpdateOperations()
 				DoNuke(eLoopPlayer);
 				DoCityAttacks(eLoopPlayer);
 			}
+			
+			if (MOD_IPC_CHANNEL) {
+				// Process messages from the Connection Service
+				CvConnectionService::GetInstance().ProcessMessages();
+			}
 		}
 	}
 
@@ -2818,6 +2943,9 @@ void CvMilitaryAI::UpdateOperations()
 	{
 		if(pLoopUnit->AI_getUnitAIType() == UNITAI_CARRIER_SEA && pLoopUnit->getArmyID() == -1 && !pLoopUnit->shouldHeal(false))
 		{
+			// Vox Deorum: accepting an idle carrier is an operation choice.
+			VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+				m_pPlayer->GetID(), m_pPlayer->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 			//the operation will find it's own target and remain active until indefinitely.
 			//the airplanes rebase independently, they are not part of the operation.
 			m_pPlayer->addAIOperation(AI_OPERATION_CARRIER_GROUP, 0, NO_PLAYER, NULL, NULL);

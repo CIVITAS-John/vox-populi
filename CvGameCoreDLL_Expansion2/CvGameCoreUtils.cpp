@@ -630,6 +630,15 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 		return false;
 	}
 
+	// Vox Deorum: Preserve multiplayer's diagnostic chat even when dialogs are suppressed.
+#if defined(VPRELEASE_ERRORMSG)
+	if (GC.getGamePointer() && GC.getGame().isReallyNetworkMultiPlayer())
+	{
+		TrySendErrorChat("A code error has occurred", expr, szFile, uiLine, msg);
+		return false;
+	}
+#endif
+
 	// Runtime popup opt-out (see ReadCrashOptOuts): the assert is logged
 	// above; auto-ignore it so unattended sessions keep running.
 	if (AreErrorPopupsSuppressed())
@@ -643,14 +652,6 @@ bool CvAssertDlg(const char* expr, const char* szFile, unsigned int uiLine, bool
 	FormatErrorDetail(szDetail, _countof(szDetail), expr, szFile, uiLine, msg);
 
 #if defined(VPRELEASE_ERRORMSG)
-	if (GC.getGame().isReallyNetworkMultiPlayer())
-	{
-		TrySendErrorChat("A code error has occurred", expr, szFile, uiLine, msg);
-		g_AssertTracker.IgnoreForSession(assertKey);
-		bIgnoreAlways = true;
-		return false;
-	}
-	else
 	{
 		char szBuffer[4096];
 		_snprintf_s(szBuffer, _countof(szBuffer), _TRUNCATE,

@@ -142,6 +142,21 @@
 			</SlideAnim>
 		</Container>
 	</Instance>
+	<!-- Vox Deorum: newspaper issue notification -->
+	<Instance Name="VoxDeorumNewspaper">
+		<Container ID="Container" Anchor="R,C" Size="80,80" ConsumeMouseButton="1">
+			<SlideAnim ID="NotificationSlide" Anchor="L,T" Style="NotificationSlide">
+				<AlphaAnim Style="NewFinger"/>
+				<Button ID="Button" Anchor="R,C" Size="80,80" Texture="NotificationFrameBase.dds">
+					<ShowOnMouseOver>
+						<Image Anchor="C,C" Size="80,80" Texture="NotificationFrameBase.dds"/>
+						<AlphaAnim Anchor="C,C" AnchorSide="O.O" Size="80,80" Texture="NotificationFrameGlow2.dds" Pause="0" Cycle="Bounce" Speed="1" AlphaStart="1" AlphaEnd="0"/>
+					</ShowOnMouseOver>
+					<Image Anchor="C,C" Size="80,80" Texture="VoxDeorumNewspaperNotification80.dds"/>
+				</Button>
+			</SlideAnim>
+		</Container>
+	</Instance>
 	<!--=======================================================================================================================-->
 	<!-- Pantheon Notification Item -->
 	<!--=======================================================================================================================-->

@@ -15,6 +15,7 @@
 #include <new>
 #include "CvEnums.h"
 
+#if defined(_WIN64) || defined(__LP64__)
 // A minimal vector for trivially copyable elements that keeps the first N elements inside the object and only
 // allocates heap storage when it grows beyond that. clear() releases any heap storage again.
 // Each player keeps three of these for every plot of the map. With std::vector, every list that was ever written
@@ -106,7 +107,13 @@ private:
 // Stores all possible damage sources on a tile (terrain, improvements, cities, units)
 typedef CvInlineVector<std::pair<PlayerTypes,int>, 1> DangerUnitVector;
 typedef CvInlineVector<std::pair<PlayerTypes,int>, 1> DangerCityVector;
+#else
+#include "CvDangerList.h"
+#endif
 typedef std::set<std::pair<PlayerTypes,int>> UnitSet;
+
+// Vox Deorum: an optional sink for the native starting danger forecast.
+class VoxRlStartingDangerTrace;
 
 //todo: return more information on top of the total danger
 //might help to make better decisions in tactical AI
@@ -135,10 +142,17 @@ struct CvDangerPlotContents
 		m_iImprovementDamage = 0;
 		m_iFogCount = 0;
 
+#if defined(_WIN64) || defined(__LP64__)
 		//short lists live inside the plot entry, longer ones release their heap storage here
 		m_apUnits.clear();
 		m_apCities.clear();
 		m_apCaptureUnits.clear();
+#else
+		//make sure the allocated size doesn't grow too much over time
+		m_apUnits.clear(); if (m_apUnits.capacity() > 5) { m_apUnits.release(); m_apUnits.reserve(5); }
+		m_apCities.clear(); //cities are fairly static so don't care to prune
+		m_apCaptureUnits.clear(); if (m_apCaptureUnits.capacity() > 5) { m_apCaptureUnits.release(); }
+#endif
 	};
 
 	int GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, class CDangerCache* pCache = NULL);
@@ -151,13 +165,29 @@ struct CvDangerPlotContents
 	// just for internal use
 	int GetAirUnitDamage(const CvUnit* pUnit, AirActionType iAirAction = AIR_ACTION_ATTACK);
 
+	// ordered so that the entry has no padding inside it (40 bytes): one entry per plot for every player
 	CvPlot* m_pPlot;
-	bool m_bFlatPlotDamage;
 	int m_iImprovementDamage; //only one citadel can affect a unit at a time
+	int m_iFogCount;
 	DangerUnitVector m_apUnits;
 	DangerCityVector m_apCities;
 	DangerUnitVector m_apCaptureUnits; //for civilians
-	int m_iFogCount;
+	bool m_bFlatPlotDamage;
+
+private: // Vox Deorum: keeps the shared danger calculations internal.
+	friend class CvDangerPlots; // Vox Deorum: lets the danger map invoke traced calculations.
+
+	// Vox Deorum: shares combat math with the traced calculation and compiles out the trace when unused.
+	template<bool Trace>
+	int GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage,
+		AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache);
+	// Vox Deorum: keeps attacker contributions from the city calculation used for a garrison.
+	template<bool Trace>
+	int GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage,
+		int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace);
+	// Vox Deorum: identifies the one attacker that contributes interception or air sweep damage.
+	template<bool Trace>
+	int GetAirDanger(const CvUnit* pUnit, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace);
 };
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -169,6 +199,8 @@ struct CvDangerPlotContents
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 class CvDangerPlots
 {
+	// Vox Deorum: the operational loop splits a unit's danger by threat from the plot contents.
+	friend class CvTacticalOperationalLoop;
 public:
 	CvDangerPlots(void);
 	~CvDangerPlots(void);
@@ -182,12 +214,20 @@ public:
 	int GetDanger(const CvPlot& pPlot, bool bFixedDamageOnly);
 
 	std::vector<CvUnit*> GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const;
+	// Vox Deorum: the known enemy units that can move onto the plot this turn, melee or ranged (the capture list)
+	std::vector<CvUnit*> GetPossibleCapturers(const CvPlot& Plot) const;
 	bool IsKnownAttacker(const CvUnit* pUnit) const;
 	bool AddKnownAttacker(const CvUnit* pUnit);
 	const UnitSet& GetVanishedUnits() const { return m_vanishedUnits; }
 
 	void SetDirty();
 	bool IsDirty() const { return m_bDirty; }
+
+	// Vox Deorum: narrow capture reads of stored danger state. They never
+	// trigger a refresh and never mutate the cache.
+	PlayerTypes GetObserver() const { return m_ePlayer; }
+	int GetTurnBuilt() const { return m_iTurnBuilt; }
+	const UnitSet& GetKnownUnits() const { return m_knownUnits; }
 
 	template<typename DangerPlots, typename Visitor>
 	static void Serialize(DangerPlots& dangerPlots, Visitor& visitor);

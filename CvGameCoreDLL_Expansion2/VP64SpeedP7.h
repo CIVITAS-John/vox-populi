@@ -115,10 +115,23 @@ struct VP64P7
 		SKept() : pOwner(NULL), iNested(0), uGen(0), iRowLen(0) {}
 	};
 
+#if !defined(_WIN64)
+	// Vox Deorum: VC9 cannot construct vectors in TLS. The outer pass owns the table.
+	static SKept*& ActivePass()
+	{
+		static __declspec(thread) SKept* pActive = NULL;
+		return pActive;
+	}
+#endif
+
 	static SKept& Kept()
 	{
+#if defined(_WIN64)
 		static thread_local SKept s_kept;
 		return s_kept;
+#else
+		return *ActivePass();
+#endif
 	}
 
 	// one pass: opened by the caller's scope object, closed when it ends
@@ -127,6 +140,10 @@ struct VP64P7
 	public:
 		explicit PassScope(const void* pOwner) : m_bOpen(false), m_bNested(false)
 		{
+#if !defined(_WIN64)
+			if (!ActivePass())
+				ActivePass() = &m_kept;
+#endif
 			SKept& k = Kept();
 			if (k.pOwner != NULL || k.iNested > 0)
 			{
@@ -169,9 +186,16 @@ struct VP64P7
 				--k.iNested;
 			if (m_bOpen)
 				k.pOwner = NULL;
+#if !defined(_WIN64)
+			if (ActivePass() == &m_kept)
+				ActivePass() = NULL;
+#endif
 		}
 
 	private:
+#if !defined(_WIN64)
+		SKept m_kept;
+#endif
 		bool m_bOpen;
 		bool m_bNested;
 		PassScope(const PassScope&);
@@ -181,6 +205,10 @@ struct VP64P7
 	// the offset of the plot's canBuild row in Kept().aRows (made on first use), or -1 when no pass of this owner is open
 	static int Row(const void* pOwner, int iPlot)
 	{
+#if !defined(_WIN64)
+		if (!ActivePass())
+			return -1;
+#endif
 		SKept& k = Kept();
 		if (k.pOwner == NULL || k.pOwner != pOwner || k.iNested > 0)
 			return -1;
@@ -196,6 +224,13 @@ struct VP64P7
 	// the kept theft likelyhood of the plot: true and iValue when kept; else false (bOpen: a pass of this owner is open)
 	static bool Theft(const void* pOwner, int iPlot, int& iValue, bool& bOpen)
 	{
+#if !defined(_WIN64)
+		if (!ActivePass())
+		{
+			bOpen = false;
+			return false;
+		}
+#endif
 		SKept& k = Kept();
 		bOpen = (k.pOwner != NULL && k.pOwner == pOwner && k.iNested == 0);
 		if (!bOpen || k.aTheftStamp[iPlot] != k.uGen)

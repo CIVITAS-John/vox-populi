@@ -6,6 +6,9 @@
 	All rights reserved. 
 	------------------------------------------------------------------------------------------------------- */
 #include "CvGameCoreDLLPCH.h"
+// Vox Deorum: retain military gold rewards generated during combat resolution.
+#include "VoxDeorumRL/VoxRlCapture.h"
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 #include "CvUnit.h"
 #include "CvUnitCombat.h"
 #include "CvUnitMission.h"
@@ -560,8 +563,15 @@ void CvUnitCombat::ResolveMeleeCombat(const CvCombatInfo& kCombatInfo, uint uiPa
 				if(bCanAdvance)
 				{
 					if(kCombatInfo.getAttackerAdvancedVisualization())
+					{
+						// Vox Deorum: this advance goes straight to move after the visualization.
+#if defined(MOD_IPC_CHANNEL)
+						VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL,
+							*pkAttacker, pkTargetPlot, -1, -1, true);
+#endif
 						// The combat vis has already 'moved' the unit.  Have the game side just do its movement calculations and pop the unit to the new location.
 						pkAttacker->move(*pkTargetPlot, false, pkAttacker->IsFreeAttackMoves());
+					}
 					else
 						pkAttacker->UnitMove(pkTargetPlot, true, pkAttacker);
 
@@ -2795,7 +2805,7 @@ int CvUnitCombat::GenerateNuclearExplosionDamage(CvPlot* pkTargetPlot, int iDama
 
 	CvCity* pDefenderCity = NULL;
 	CvUnit* pDefenderUnit = NULL;
-	if (MOD_EVENTS_BATTLES)
+	if (pkAttacker && MOD_EVENTS_BATTLES)
 	{
 		if (pkTargetPlot->isCity())
 		{
@@ -3090,6 +3100,8 @@ bool CvUnitCombat::ParadropIntercept(CvUnit& paraUnit, CvPlot& dropPlot)
 
 			// Killing the unit during the drop is a really bad idea, the game crashes at random after the drop
 			int iEffectiveDamage = std::min(paraUnit.GetCurrHitPoints() - 1, iInterceptionDamage);
+			// Vox Deorum: log the interception damage as a fight for the grade's unit losses.
+			VoxRlDamageScope captureFight(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_FIGHT, paraUnit.getOwner(), pInterceptor->getOwner());
 			paraUnit.changeDamage(iEffectiveDamage, pInterceptor->getOwner());
 
 			if (GC.getGame().getActivePlayer() == paraUnit.getOwner()) 
@@ -3113,6 +3125,9 @@ bool CvUnitCombat::ParadropIntercept(CvUnit& paraUnit, CvPlot& dropPlot)
 	return paraUnit.IsDead();
 }
 
+// Vox Deorum: scoped expected roll per 200 for operational estimates; 100 is the native average.
+int operationalExpectedRollPer200 = 100;
+
 //result is times 100
 int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength100, int iDefaultDamage100, int iMaxRandomDamage100, bool bIncludeRand, const CvSeeder& randomSeed, int iModifierPercent)
 {
@@ -3127,7 +3142,9 @@ int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength10
 	else
 	{
 		//just use the expected value of the random roll
-		iDamage += iMaxRandomDamage100 / 2;
+		// Vox Deorum: rolls are 0..200; iMaxRandomDamage100 <= INT_MAX / 200 (10,737,418) keeps the product in int.
+		// Vox Deorum: native random damage ranges are far below that bound; 100 preserves native integer division by 2.
+		iDamage += iMaxRandomDamage100 * operationalExpectedRollPer200 / 200;
 	}
 
 	// Calculations performed to dampen amount of damage by units that are close in strength
@@ -3163,6 +3180,12 @@ int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength10
 //	---------------------------------------------------------------------------
 void CvUnitCombat::ResolveCombat(const CvCombatInfo& kInfo, uint uiParentEventID /* = 0 */)
 {
+	// Vox Deorum: nested damage, capture, and instant yields share this classification.
+	VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_COMBAT);
+	// Vox Deorum: log each unit's and city's hit point change in this fight or nuke for the grade.
+	VoxRlDamageScope captureFight(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+		kInfo.getAttackIsNuclear() ? VOX_RL_DAMAGE_NUKE : VOX_RL_DAMAGE_FIGHT,
+		VoxRlCombatOwner(kInfo, BATTLE_UNIT_ATTACKER), VoxRlCombatOwner(kInfo, BATTLE_UNIT_DEFENDER));
 	PlayerTypes eAttackingPlayer = NO_PLAYER;
 	// Restore visibility
 	CvUnit* pAttacker = kInfo.getUnit(BATTLE_UNIT_ATTACKER);

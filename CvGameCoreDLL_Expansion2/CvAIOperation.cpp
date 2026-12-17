@@ -1,4 +1,4 @@
-﻿/*	-------------------------------------------------------------------------------------------------------
+/*	-------------------------------------------------------------------------------------------------------
 	© 1991-2012 Take-Two Interactive Software and its subsidiaries.  Developed by Firaxis Games.  
 	Sid Meier's Civilization V, Civ, Civilization, 2K Games, Firaxis Games, Take-Two Interactive Software 
 	and their respective logos are all trademarks of Take-Two interactive Software, Inc.  
@@ -7,6 +7,8 @@
 	------------------------------------------------------------------------------------------------------- */
 
 #include "CvGameCoreDLLPCH.h"
+// Vox Deorum: operation choices and lifecycle changes share one capture contract.
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include "CvGlobals.h"
 #include "CvPlayerAI.h"
 #include "CvTeam.h"
@@ -76,6 +78,38 @@ void CvAIOperation::Reset()
 	m_iTurnStarted = -1;
 	m_iDistanceMusterToTarget = -1;
 	m_progressToTarget.clear();
+	// Vox Deorum: no tactical flavor modifier until one is set
+	for (int iSlot = 0; iSlot < NUM_TACTICAL_FLAVOR_SLOTS; iSlot++)
+		m_aiTacticalFlavorModifier[iSlot] = 0;
+}
+
+// Vox Deorum: sets one tactical flavor modifier for this operation's searches, clamped to the game scale.
+// A change gives the operation a new captured version.
+void CvAIOperation::SetTacticalFlavorModifier(int iSlot, int iValue)
+{
+	if (iSlot < 0 || iSlot >= NUM_TACTICAL_FLAVOR_SLOTS)
+		return;
+	short iNew = (short)range(iValue, -1000, 1000);
+	if (m_aiTacticalFlavorModifier[iSlot] == iNew)
+		return;
+	m_aiTacticalFlavorModifier[iSlot] = iNew;
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteOperationChanged(GetOwner(), GetID());
+}
+
+// Vox Deorum: reads one tactical flavor modifier of this operation.
+int CvAIOperation::GetTacticalFlavorModifier(int iSlot) const
+{
+	return (iSlot >= 0 && iSlot < NUM_TACTICAL_FLAVOR_SLOTS) ? m_aiTacticalFlavorModifier[iSlot] : 0;
+}
+
+// Vox Deorum: returns the operation's modifiers, or NULL when they are all zero.
+const short* CvAIOperation::GetTacticalFlavorModifiers() const
+{
+	for (int iSlot = 0; iSlot < NUM_TACTICAL_FLAVOR_SLOTS; iSlot++)
+		if (m_aiTacticalFlavorModifier[iSlot] != 0)
+			return m_aiTacticalFlavorModifier;
+	return NULL;
 }
 
 bool CvAIOperation::IsOffensive() const
@@ -193,6 +227,9 @@ void CvAIOperation::SetTargetPlot(CvPlot* pTarget)
 	//update the distance
 	m_iDistanceMusterToTarget = GetStepDistanceBetweenPlots(GetMusterPlot(),GetTargetPlot());
 	m_progressToTarget.clear();
+	// Vox Deorum: retain the completed commitment change for the next consumer.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteOperationChanged(GetOwner(), GetID());
 }
 
 /// Retrieve plot where this operation assembles
@@ -226,6 +263,9 @@ void CvAIOperation::SetMusterPlot(CvPlot* pMuster)
 	CvArmyAI* pArmy = GetArmy(0);
 	for(size_t iI = 0; pArmy && iI < pArmy->GetNumFormationEntries(); iI++)
 		pArmy->GetSlotStatus(iI)->ResetTurnsToCheckpoint();
+	// Vox Deorum: retain the completed commitment change for the next consumer.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteOperationChanged(GetOwner(), GetID());
 }
 
 int CvAIOperation::GetGatherTolerance(CvArmyAI* pArmy, CvPlot* pPlot) const
@@ -378,6 +418,8 @@ bool CvAIOperation::FinishedBuildingUnit(OperationSlot thisOperationSlot)
 /// Assigns available units to our operation. Returns true if all needed units assigned.
 bool CvAIOperation::RecruitUnit(CvUnit* pUnit)
 {
+	// Vox Deorum: retain the cause through nested native calls and early returns.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_UNIT_ASSIGNMENT, GetID());
 	if(!pUnit)
 		return false;
 
@@ -451,6 +493,8 @@ bool CvAIOperation::RecruitUnit(CvUnit* pUnit)
 //negative return: error; otherwise number of additionally recruited units
 int CvAIOperation::GrabUnitsFromTheReserves(CvPlot* pMusterPlot, CvPlot* pTargetPlot, CvArmyAI* pArmy)
 {
+	// Vox Deorum: retain the cause through nested native calls and early returns.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_UNIT_ASSIGNMENT, GetID());
 	if (!pMusterPlot || !pTargetPlot || pArmy == NULL)
 		return -1;
 
@@ -540,10 +584,11 @@ int CvAIOperation::GrabUnitsFromTheReserves(CvPlot* pMusterPlot, CvPlot* pTarget
 	return iCount;
 }
 
-CvPlot* CvAIOperation::GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget, int iStep, bool bForward) const
+// Vox Deorum: finds an army route using the operation's native land or naval rules.
+SPath CvAIOperation::GetStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget) const
 {
-	if (!pCurrentPosition || !pTarget || iStep<0)
-		return NULL;
+	if (!pCurrentPosition || !pTarget)
+		return SPath();
 
 	//make sure the start position is valid
 	//target is handled automatically via approximate mode
@@ -553,7 +598,7 @@ CvPlot* CvAIOperation::GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTar
 			pCurrentPosition = MilitaryAIHelpers::GetCoastalWaterNearPlot(pCurrentPosition);
 
 		if (!pCurrentPosition)
-			return NULL;
+			return SPath();
 	}
 
 	//once the army has gathered both pure and mixed naval ops can only use water plots
@@ -562,42 +607,36 @@ CvPlot* CvAIOperation::GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTar
 	if (GetArmy(0) && !GetArmy(0)->IsAllOceanGoing())
 		data.iFlags |= CvUnit::MOVEFLAG_NO_OCEAN;
 
-	SPath path = GC.GetStepFinder().GetPath(pCurrentPosition, pTarget, data);
+	return GC.GetStepFinder().GetPath(pCurrentPosition, pTarget, data);
+}
+
+// Vox Deorum: picks a step in either direction and optionally keeps the corridor for March.
+CvPlot* CvAIOperation::GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget, int iStep, bool bForward,
+	std::vector<CvPlot*>* pCorridor) const
+{
+	if (iStep < 0)
+		return NULL;
+
+	const SPath path = GetStepPath(pCurrentPosition, pTarget);
 	if (!path)
 		return NULL;
 
-	int iNodeIndex = 0;
-	if (bForward)
-		iNodeIndex = std::min( path.length()-1, iStep );
-	else
-		iNodeIndex = std::max( 0, path.length()-1-iStep );
-					
+	if (pCorridor)
+	{
+		pCorridor->resize(path.length());
+		for (int i = 0; i < path.length(); ++i)
+			(*pCorridor)[i] = path.get(i);
+	}
+
+	const int iNodeIndex = bForward ? std::min(path.length() - 1, iStep) : std::max(0, path.length() - 1 - iStep);
 	return path.get(iNodeIndex);
 }
 
+// Vox Deorum: counts the path's plots, including its start, with the native failure sentinel.
 int CvAIOperation::GetStepDistanceBetweenPlots(CvPlot* pCurrentPosition, CvPlot* pTarget) const
 {
-	if (!pCurrentPosition || !pTarget)
-		return -1;
-
-	//make sure the start position is valid
-	//target is handled automatically via approximate mode
-	if (IsNavalOperation())
-	{
-		if (!pCurrentPosition->isWater())
-			pCurrentPosition = MilitaryAIHelpers::GetCoastalWaterNearPlot(pCurrentPosition);
-
-		if (!pCurrentPosition)
-			return -1;
-	}
-
-	//use the step path finder to compute distance (pass type param 1 to ignore barbarian camps)
-	//once the army has gathered both pure and mixed naval ops can only use water plots
-	SPathFinderUserData data(m_eOwner, IsNavalOperation() ? PT_ARMY_WATER : PT_ARMY_LAND, m_eEnemy, INT_MAX);
-	if (GetArmy(0) && !GetArmy(0)->IsAllOceanGoing())
-		data.iFlags |= CvUnit::MOVEFLAG_NO_OCEAN;
-
-	return GC.GetStepFinder().GetPathLengthInPlots(pCurrentPosition, pTarget, data);
+	const SPath path = GetStepPath(pCurrentPosition, pTarget);
+	return !path ? -1 : path.length();
 }
 
 /// Report percentage distance traveled from muster point to target (using army that is furthest along)
@@ -655,6 +694,8 @@ int CvAIOperation::PercentFromMusterPointToTarget() const
 /// Returns true when we should abort the operation totally (besides when we have lost all units in it)
 bool CvAIOperation::ShouldAbort()
 {
+	// Vox Deorum: retain the cause through nested native calls and early returns.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_MAINTENANCE, GetID());
 	//failsafe in case we're stuck somehow
 	int iTurns = GC.getGame().getGameTurn() - GetTurnStarted();
 	if (iTurns > 42 && !IsNeverEnding())
@@ -703,6 +744,9 @@ void CvAIOperation::SetToAbort(AIOperationAbortReason eReason)
 		m_eCurrentState = AI_OPERATION_STATE_ABORTED;
 		m_eAbortReason = eReason;
 	}
+	// Vox Deorum: retain the completed commitment change for the next consumer.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteOperationChanged(GetOwner(), GetID());
 }
 
 /// Perform the deletion of this operation
@@ -721,6 +765,9 @@ void CvAIOperation::Kill()
 		m_eAbortReason = AI_ABORT_KILLED;
 	}
 
+	// Vox Deorum: removal retains the final reason before Reset clears native state.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteOperationRemoved(eOwner, iID, m_eAbortReason);
 	LogOperationEnd();
 	Reset();
 
@@ -728,14 +775,15 @@ void CvAIOperation::Kill()
 	GET_PLAYER(eOwner).deleteAIOperation(iID);
 }
 
-bool CvAIOperation::Move()
+// Vox Deorum: recruits reserves, updates checkpoints and remembers the army's starting formation.
+CvArmyAI* CvAIOperation::PrepareMove(SAIOperationMoveStart& start)
 {
 	//single army only for now
 	CvArmyAI* pThisArmy = GetArmy(0);
 	if (!pThisArmy)
 	{
 		SetToAbort(AI_ABORT_NO_UNITS);
-		return false;
+		return NULL;
 	}
 
 	//recruit more units if needed
@@ -748,11 +796,26 @@ bool CvAIOperation::Move()
 	if (ShouldAbort())
 	{
 		pThisArmy->ReleaseAllUnits();
-		return false;
+		return NULL;
 	}
 
 	float fOldVarX = 0.f, fOldVarY = 0.f;
 	CvPlot* pOldCOM = pThisArmy->GetCenterOfMass(false,&fOldVarX,&fOldVarY);
+	start.pCenter = pOldCOM;
+	start.fVarX = pOldCOM ? fOldVarX : 0.0f;
+	start.fVarY = pOldCOM ? fOldVarY : 0.0f;
+	return pThisArmy;
+}
+
+// Vox Deorum: dispatches native movement between the same prepare and finish used by the loop.
+bool CvAIOperation::Move()
+{
+	// Vox Deorum: retain the cause through nested native calls and early returns.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_EXECUTION, GetID());
+	SAIOperationMoveStart start;
+	CvArmyAI* pThisArmy = PrepareMove(start);
+	if (!pThisArmy)
+		return false;
 
 	//todo: move the relevant code from tactical AI to operations
 	switch (GetArmyType())
@@ -772,6 +835,12 @@ bool CvAIOperation::Move()
 		return false;
 	}
 
+	return FinishMove(pThisArmy, start);
+}
+
+// Vox Deorum: runs the post-movement abort check, releases on abort and stamps a successful move pass.
+bool CvAIOperation::FinishMove(CvArmyAI* pThisArmy, const SAIOperationMoveStart& start)
+{
 	//this might cause us to abort
 	if (ShouldAbort())
 	{
@@ -785,7 +854,7 @@ bool CvAIOperation::Move()
 		float fNewVarX = 0.f, fNewVarY = 0.f;
 		//center of mass should be moving
 		CvPlot* pNewCOM = pThisArmy->GetCenterOfMass(false, &fNewVarX, &fNewVarY);
-		if (pNewCOM && pNewCOM == pOldCOM && fNewVarX >= max(5.f, fOldVarX) && fNewVarY >= max(5.f, fOldVarY))
+		if (pNewCOM && pNewCOM == start.pCenter && fNewVarX >= max(5.f, start.fVarX) && fNewVarY >= max(5.f, start.fVarY))
 		{
 			OutputDebugString(CvString::format("Warning: Operation %d with army at (%d,%d) not making movement progress!\n", m_iID, pNewCOM->getX(), pNewCOM->getY()).c_str());
 		}
@@ -795,9 +864,18 @@ bool CvAIOperation::Move()
 	return true;
 }
 
+// Vox Deorum: applies the native stage transition once the operation has finished its move pass.
+void CvAIOperation::FinishTurn()
+{
+	CheckTransitionToNextStage();
+	LogOperationStatus(false);
+}
+
 /// Update operation for the next turn
 bool CvAIOperation::DoTurn()
 {
+	// Vox Deorum: retain the cause through nested native calls and early returns.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_EXECUTION, GetID());
 	if (GetLastTurnMoved()==GC.getGame().getGameTurn())
 		return true;
 
@@ -805,8 +883,7 @@ bool CvAIOperation::DoTurn()
 
 	if ( Move() )
 	{
-		CheckTransitionToNextStage();
-		LogOperationStatus(false);
+		FinishTurn();
 		return true;
 	}
 	else
@@ -890,6 +967,13 @@ void CvAIOperation::UnitWasRemoved(int iArmyID, int iSlotID)
 /// Pick this turn's desired "center of mass" for the army
 CvPlot* CvAIOperation::ComputeTargetPlotForThisTurn(CvArmyAI* pArmy) const
 {
+	// Vox Deorum: the native move only needs the waypoint.
+	return ComputeTargetPlotForThisTurn(pArmy, NULL);
+}
+
+// Vox Deorum: chooses the native waypoint and can also return the corridor used to find it.
+CvPlot* CvAIOperation::ComputeTargetPlotForThisTurn(CvArmyAI* pArmy, std::vector<CvPlot*>* pCorridor) const
+{
 	CvPlot* pRtnValue = NULL;
 	CvPlot* pNextWaypoint = NULL;
 
@@ -925,7 +1009,8 @@ CvPlot* CvAIOperation::ComputeTargetPlotForThisTurn(CvArmyAI* pArmy) const
 		}
 
 		//get where we want to be next. always put the carrot a little bit further out
-		pRtnValue = GetPlotXInStepPath(pCurrent, pNextWaypoint, pArmy->GetMovementRate() + 1, true);
+		// Vox Deorum: keep the corridor from this search when preparing March.
+		pRtnValue = GetPlotXInStepPath(pCurrent, pNextWaypoint, pArmy->GetMovementRate() + 1, true, pCorridor);
 		if (!pRtnValue)
 		{
 			// Can't plot a path, probably due to change of control of hexes.  Will probably abort the operation
@@ -938,8 +1023,19 @@ CvPlot* CvAIOperation::ComputeTargetPlotForThisTurn(CvArmyAI* pArmy) const
 	return pRtnValue;
 }
 
+// Vox Deorum: checks whether a combat army's advance would take it too close to a different enemy's city.
+bool CvAIOperation::IsWaypointTooDangerous(const CvPlot* pWaypoint) const
+{
+	if (GetEnemy() == NO_PLAYER || GC.getGame().GetClosestCityDistanceInPlots(pWaypoint) >= 3)
+		return false;
+	const PlayerTypes eCityOwner = GC.getGame().GetClosestCityOwnerByPlots(pWaypoint);
+	return eCityOwner != GetEnemy() && GET_PLAYER(GetOwner()).IsAtWarWith(eCityOwner);
+}
+
 bool CvAIOperation::BuyFinalUnit()
 {
+	// Vox Deorum: retain the cause through nested native calls and early returns.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_UNIT_ASSIGNMENT, GetID());
 	if(m_viListOfUnitsWeStillNeedToBuild.size() != 1 || m_eCurrentState != AI_OPERATION_STATE_RECRUITING_UNITS)
 		return false;
 
@@ -993,6 +1089,10 @@ void CvAIOperation::Serialize(AIOperation& aiOperation, Visitor& visitor)
 	visitor(aiOperation.m_viListOfUnitsWeStillNeedToBuild);
 	visitor(aiOperation.m_viListOfUnitsCitiesHaveCommittedToBuild);
 	visitor(aiOperation.m_iDistanceMusterToTarget);
+
+	// Vox Deorum: tactical flavor modifiers for this operation
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+		visitor(aiOperation.m_aiTacticalFlavorModifier);
 }
 
 /// Read serialized data

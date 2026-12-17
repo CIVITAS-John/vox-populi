@@ -1330,6 +1330,9 @@ enum CLOSED_ENUM GameOptionTypes
 
 #define GAMEOPTION_KEEP_UNMET_PLAYERS_UNKNOWN			"GAMEOPTION_KEEP_UNMET_PLAYERS_UNKNOWN"
 
+// Vox Deorum: Advanced Setup option for the four tactical search features.
+#define GAMEOPTION_VOX_TACTICAL_SEARCH "GAMEOPTION_VOX_TACTICAL_SEARCH"
+
 enum CLOSED_ENUM MultiplayerOptionTypes
 {
 	NO_MPOPTION = -1,

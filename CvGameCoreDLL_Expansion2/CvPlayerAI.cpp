@@ -8,6 +8,9 @@
 
 #include "CvGameCoreDLLPCH.h"
 #include "CvPlayerAI.h"
+
+// Vox Deorum: military capture phase and operation lifecycle boundaries.
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include "CvRandom.h"
 #include "CvGlobals.h"
 #include "CvGameCoreUtils.h"
@@ -24,6 +27,7 @@
 #include "CvDiplomacyAI.h"
 #include "CvGrandStrategyAI.h"
 #include "CvTechAI.h"
+#include "CvPolicyAI.h" // Vox Deorum: Check the first-tenet queue before starting an ideology wait.
 #include "CvDangerPlots.h"
 #include "CvImprovementClasses.h"
 #include "CvTacticalAnalysisMap.h"
@@ -37,6 +41,7 @@
 #include "CvEnumMap.h"
 
 #include "CvDistanceMap.h"
+#include "CvConnectionService.h"
 
 // Include this after all other headers.
 #include "LintFree.h"
@@ -99,7 +104,84 @@ void CvPlayerAI::AI_reset()
 	m_iCurrentCitadelTargetsTurn = -1;
 	m_bInPolicyChoice = false;
 	m_bPolicyChoicePending = false;
+	m_lVoxStrategistConnection = 0; // Vox Deorum: Clear the strategist mark on reset.
+	// Vox Deorum: Clear pending waits on reset.
+	for (int i = 0; i < NUM_STRATEGIST_CHOICES; ++i)
+		m_aiStrategistWaitTurns[i] = -1;
+	m_bIdeologyFallbackTenet = false;
 	AI_uninit();
+}
+
+// Vox Deorum: Mark this player for the current bridge connection, or clear the mark.
+void CvPlayerAI::SetVoxStrategist(bool bActive)
+{
+	long lConnection = 0;
+	if (bActive && MOD_IPC_CHANNEL)
+	{
+		const CvConnectionService& kConnection = CvConnectionService::GetInstance();
+		const long lCurrentConnection = kConnection.GetConnectionCounter();
+		if (kConnection.IsClientConnected())
+			lConnection = lCurrentConnection;
+	}
+	m_lVoxStrategistConnection = lConnection;
+}
+
+// Vox Deorum: Report whether the strategist mark belongs to the live bridge connection.
+bool CvPlayerAI::IsVoxStrategist() const
+{
+	if (!MOD_IPC_CHANNEL || m_lVoxStrategistConnection == 0)
+		return false;
+
+	const CvConnectionService& kConnection = CvConnectionService::GetInstance();
+	return kConnection.IsClientConnected() && m_lVoxStrategistConnection == kConnection.GetConnectionCounter();
+}
+
+// Vox Deorum: Give a marked player one turn to answer when no usable choice is queued.
+// This records the wait, so evaluate it last in any condition.
+bool CvPlayerAI::ShouldWaitForStrategist(StrategistChoice eChoice)
+{
+	if (!IsVoxStrategist())
+		return false;
+
+	int& iWaitTurn = m_aiStrategistWaitTurns[eChoice];
+	const int iCurrentTurn = GC.getGame().getGameTurn();
+	// A wait older than last turn belongs to a choice that stopped being due, so start a new one.
+	if (iWaitTurn == -1 || iWaitTurn < iCurrentTurn - 1)
+		iWaitTurn = iCurrentTurn;
+	return iWaitTurn == iCurrentTurn;
+}
+
+// Vox Deorum: Both ideology entry points wait only if a marked player has no eligible first tenet.
+bool CvPlayerAI::ShouldWaitForStrategistIdeology()
+{
+	return IsVoxStrategist() && !GetPlayerPolicies()->GetPolicyAI()->ValidateFirstTenet(this)
+		&& ShouldWaitForStrategist(STRATEGIST_IDEOLOGY);
+}
+
+// Vox Deorum: Report an unresolved wait from this turn or the last one.
+// The strategist may read it after the round ends, before its next turn starts.
+bool CvPlayerAI::IsStrategistWaiting(StrategistChoice eChoice) const
+{
+	const int iWaitTurn = m_aiStrategistWaitTurns[eChoice];
+	return iWaitTurn != -1 && iWaitTurn >= GC.getGame().getGameTurn() - 1 && IsVoxStrategist();
+}
+
+// Vox Deorum: Clear the policy wait when a policy is bought and use up the exception on a free tenet.
+void CvPlayerAI::OnStrategistPolicyPicked(bool bSpentFreeTenet)
+{
+	m_aiStrategistWaitTurns[STRATEGIST_POLICY] = -1;
+	if (bSpentFreeTenet)
+		m_bIdeologyFallbackTenet = false;
+}
+
+// Vox Deorum: Clear the ideology wait and let its fallback spend the first free tenet without another wait.
+void CvPlayerAI::OnStrategistIdeologyPicked(bool bGrantsFreeTenet)
+{
+	const int iWaitTurn = m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY];
+	// Vox Deorum: A queued first tenet can spend the free tenet without the fallback exception.
+	m_bIdeologyFallbackTenet = bGrantsFreeTenet && iWaitTurn != -1 && iWaitTurn < GC.getGame().getGameTurn() && IsVoxStrategist()
+		&& GetPlayerPolicies()->GetPolicyAI()->GetFirstTenet() == NO_POLICY;
+	m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY] = -1;
 }
 
 void CvPlayerAI::AI_doTurnPre()
@@ -167,6 +249,9 @@ void CvPlayerAI::AI_doTurnUnitsPre()
 	AI_repairGarrisonLinks();
 
 	int iLoop = 0;
+	// Vox Deorum: cleanup and validation changes are maintenance, including nested aborts.
+	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+		GetID(), GetID(), VOX_RL_OPERATION_CHANGE_MAINTENANCE);
 
 	//order is important. when a unit was killed, an army might become invalid, which might invalidate an operation
 
@@ -329,8 +414,16 @@ void CvPlayerAI::AI_unitUpdate(bool bUpdateHomelandAI)
 		// Now let the tactical AI run.  Putting it after the operations update allows units who have
 		// just been handed off to the tactical AI to get a move in the same turn they switch between
 		GetTacticalAI()->Update();
+		// Vox Deorum: homeland processing follows all tactical phases.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().SetMilitaryPhase(GetID(), VOX_RL_MILITARY_PHASE_HOMELAND);
 		GetHomelandAI()->Update(true);
 		GetTacticalAI()->CleanUp();
+	}
+
+	if (MOD_IPC_CHANNEL) {
+		// Process messages from the Connection Service
+		CvConnectionService::GetInstance().ProcessMessages();
 	}
 }
 
@@ -668,7 +761,14 @@ void CvPlayerAI::AI_chooseResearch()
 
 		if(eBestTech == NO_TECH)
 		{
-			eBestTech = GetPlayerTechs()->GetTechAI()->ChooseNextTech(this);
+			CvTechAI* pTechAI = GetPlayerTechs()->GetTechAI(); // Vox Deorum: Check the queued tech before the game AI picks.
+			if (IsVoxStrategist() && isMajorCiv() && GetPlayerTechs()->IsResearch() && !GC.getGame().isOption(GAMEOPTION_NO_SCIENCE))
+			{
+				const TechTypes eQueuedTech = pTechAI->GetNextResearch();
+				if ((eQueuedTech == NO_TECH || !GetPlayerTechs()->CanResearch(eQueuedTech)) && ShouldWaitForStrategist(STRATEGIST_RESEARCH))
+					return;
+			}
+			eBestTech = pTechAI->ChooseNextTech(this);
 		}
 
 		if(eBestTech != NO_TECH)
@@ -676,6 +776,10 @@ void CvPlayerAI::AI_chooseResearch()
 			pushResearch(eBestTech);
 		}
 	}
+
+	// Vox Deorum: Queued, AI, teammate and Lua choices all finish the research wait.
+	if (GetPlayerTechs()->GetCurrentResearch() != NO_TECH)
+		m_aiStrategistWaitTurns[STRATEGIST_RESEARCH] = -1;
 }
 
 void CvPlayerAI::AI_ChoosePolicy()
@@ -698,7 +802,8 @@ void CvPlayerAI::AI_ChoosePolicy()
 	{
 		m_bPolicyChoicePending = false;
 
-		if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
+		if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE
+			&& !ShouldWaitForStrategistIdeology()) // Vox Deorum: Wait before both the free tech and the ideology pick.
 		{
 			if (GetPlayerTraits()->IsAdoptionFreeTech())
 			{
@@ -3760,7 +3865,8 @@ const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
 		goodPlots.pop();
 
 		//give up if the rest is much worse than what we just had
-		if (goodPlots.top().score < candidate.score * 0.7f)
+		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13885
+		if (goodPlots.empty() || goodPlots.top().score < candidate.score * 0.7f)
 			break;
 	}
 

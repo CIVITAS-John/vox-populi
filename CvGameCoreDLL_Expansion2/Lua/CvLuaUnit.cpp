@@ -17,6 +17,7 @@
 #include "../CvMinorCivAI.h"
 #include "../CvPlayerAI.h"
 #include "../CvUnitCombat.h"
+#include "../CvTacticalAnalysisMap.h"
 
 #pragma warning(disable:4800 ) //forcing value to bool 'true' or 'false'
 
@@ -612,6 +613,7 @@ void CvLuaUnit::Register(ScriptingApiCollection::Object& kType)
 	Method(GetAIOperationInfo);
 	Method(GetMissionInfo);
 	Method(GetDanger);
+	Method(GetTacticalZoneID);
 
 	Method(AddMessage);
 	Method(IsCivilization);
@@ -6673,6 +6675,33 @@ int CvLuaUnit::lGetDanger(lua_State* L)
 	int iDanger = pUnit->GetDanger();
 
 	lua_pushinteger(L, iDanger);
+	return 1;
+}
+
+// Vox Deorum: Returns the tactical zone ID for this unit's current position
+// Optional parameter: PlayerID to get zone from a different player's perspective
+int CvLuaUnit::lGetTacticalZoneID(lua_State* L)
+{
+	CvUnit* pUnit = GetInstance(L);
+
+	// Check for optional PlayerID parameter
+	PlayerTypes ePlayer = pUnit->getOwner();
+	if (lua_gettop(L) >= 2)
+	{
+		ePlayer = (PlayerTypes)lua_tointeger(L, 2);
+	}
+
+	CvTacticalDominanceZone* pZone = GET_PLAYER(ePlayer).GetTacticalAI()->GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot());
+
+	if (pZone)
+	{
+		lua_pushinteger(L, pZone->GetZoneID());
+	}
+	else
+	{
+		lua_pushinteger(L, -1);
+	}
+
 	return 1;
 }
 

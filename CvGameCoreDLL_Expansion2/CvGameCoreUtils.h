@@ -15,6 +15,9 @@
 
 #undef min
 
+// Vox Deorum: Suppress blocking error dialogs when the bridge is active.
+void SetVoxDeorumMode();
+
 void CvPreconditionDlg(const char* expr, const char* szFile, unsigned int uiLine, const char* msg);
 const char* ShortenFilePath(const char* szFile);
 

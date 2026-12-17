@@ -1501,6 +1501,10 @@ public:
 
 	void updateStrengthValue();
 	int getStrengthValue(bool bForRangeStrike = false, bool bIgnoreBuildings = false, const CvUnit* pDefender = NULL, bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL) const;
+	// Vox Deorum: exposes the cached ranged strength for capture without recomputing combat rules.
+	int getStrengthValueRanged() const;
+	// Vox Deorum: calculates the effective religion modifier used by city range strikes.
+	int GetCityBeliefRangeStrikeModifier() const;
 	int GetPower() const;
 
 	int getDamage() const;
@@ -1649,6 +1653,8 @@ public:
 	{
 		return m_unitBeingBuiltForOperation.IsValid();
 	}
+	// Vox Deorum: exposes the active operation production promise to recording capture.
+	const OperationSlot& GetUnitBeingBuiltForOperation() const { return m_unitBeingBuiltForOperation; }
 
 	const char* GetCityBombardEffectTag() const;
 	uint GetCityBombardEffectTagHash() const;

@@ -26,7 +26,7 @@
 // Patch's NewCustomModOptions.xml (EVENTS_CITY_SEALIFT is not listed there: 0).
 //
 // No state in the product build: the guard is computed from the options and the search's unit at each use (the same
-// answer during one search). The verify build adds a thread-local shadow table per finder (below).
+// answer during one search). The verify build adds a shadow table per finder (below).
 //
 // The defines (compile time only, no environment switch):
 //   VP64_SPEED_P14             the items above.
@@ -63,13 +63,6 @@ namespace VP64P14
 		Shadow() : uGen(0) {}
 	};
 
-	// one finder's shadow table (one per thread and finder object: the ui thread's unit path finder is its own object)
-	struct FinderShadow
-	{
-		const void* pFinder;
-		std::vector<Shadow> v;
-		FinderShadow() : pFinder(0) {}
-	};
 }
 #endif
 

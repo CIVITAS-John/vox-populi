@@ -11,6 +11,8 @@
 #include "CvMilitaryAI.h"
 #include "cvStopWatch.h"
 #include "CvDiplomacyAI.h"
+// Vox Deorum: capture notification for the rebuilt dominance zone table.
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include <sstream>
 #include <iomanip>
 
@@ -540,6 +542,7 @@ void CvTacticalDominanceZone::AddNeighboringZone(int iZoneID)
 		m_vNeighboringZones.push_back(iZoneID);
 }
 
+// Vox Deorum: upstreamed https://github.com/LoneGazebo/Community-Patch-DLL/pull/13519
 void CvTacticalAnalysisMap::EstablishZoneNeighborhood()
 {
 #if defined(VP64_SPEED_P4)
@@ -662,13 +665,26 @@ void CvTacticalAnalysisMap::RefreshIfOutdated()
 	//this is where the sausage is made
 	CreateDominanceZones();
 
+	// Vox Deorum: the rebuilt dominance zones mark the capture snapshot dirty,
+	// so the next collected request compares and re-accepts the table.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteTacticalZonesRebuilt();
+	}
+
 	//barbarians don't care about tactical dominance
 	if(m_ePlayer!=BARBARIAN_PLAYER)
 	{
 		EstablishZoneNeighborhood();
 		CalculateMilitaryStrengths();
+		// Vox Deorum: bind the actor-visible observation before native posture selection.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().OnStanceAssessmentReady(m_ePlayer);
 		UpdatePostures();
 		PrioritizeZones();
+		// Vox Deorum: retain labels only after priority order is final.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().OnStanceChoicesReady(m_ePlayer);
 
 		//only temporary measure, creates a huge amount of logs
 		if (g_bLogZones)
@@ -684,6 +700,7 @@ int CvTacticalAnalysisMap::GetNumZones()
 };
 
 /// Add data for this cell into dominance zone information
+// Vox Deorum: upstreamed https://github.com/LoneGazebo/Community-Patch-DLL/pull/13519
 void CvTacticalAnalysisMap::CreateDominanceZones()
 {
 #if defined(VP64_SPEED_P4)
@@ -847,6 +864,7 @@ void CvTacticalAnalysisMap::CreateDominanceZones()
 }
 
 /// Calculate military presences in each owned dominance zone
+// Vox Deorum: upstreamed https://github.com/LoneGazebo/Community-Patch-DLL/pull/13519
 void CvTacticalAnalysisMap::CalculateMilitaryStrengths()
 {
 #if defined(VP64_SPEED_P4)

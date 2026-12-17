@@ -72,12 +72,14 @@ extern "C" __declspec(dllimport) long __stdcall CoCreateGuid(GUID* pguid);
 
 #include "CvSpanSerialization.h"
 #include "CvEnumMapSerialization.h"
+#include "CvConnectionService.h"
 
 //updated by pre-build hook
 #include "../commit_id.inc"
 
 // Public Functions...
 // must be included after all other headers
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include "LintFree.h"
 
 int GetNextGlobalID() { return GC.getGame().GetNextGlobalID(); }
@@ -200,6 +202,9 @@ void CvGame::init(HandicapTypes eHandicap)
 	//--------------------------------
 	// Init saved data
 	reset(eHandicap);
+
+	// Vox Deorum: save the selected option, including the default, and cache it for search.
+	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
 
 	m_mapRand.init(CvPreGame::mapRandomSeed() % 73637381);
 	m_jonRand.init(CvPreGame::syncRandomSeed() % 52319761);
@@ -517,6 +522,39 @@ void SetAllPlotsVisible(TeamTypes eTeam)
 
 			pLoopPlot->setRevealed(eTeam, true);
 		}
+	}
+}
+
+// Vox Deorum: extracted verbatim from setAIAutoPlay's activation path so the same
+// copy can also run when the override is set after autoplay is already going (see
+// setObserverUIOverridePlayer).
+//
+// Make an observer team's map knowledge match another team's exactly, so an observer
+// seat pinned to a civ (see CvGame::getObserverUIOverridePlayer) looks at that civ's
+// fog of war instead of the whole map. Every count and reveal flag is *assigned* the
+// source team's value rather than merged, so this retracts knowledge as well as adds
+// it -- which is what lets it undo an earlier SetAllPlotsVisible.
+//
+// The per-plot observer mirrors at the end of CvPlot::changeVisibilityCount and
+// CvPlot::setRevealed only fire for the override player's team, so writing to the
+// observer team here does not re-enter them.
+void CopyPlotVisibilityToObserverTeam(TeamTypes eObserverTeam, TeamTypes ePlayerTeam)
+{
+	if (eObserverTeam == NO_TEAM || ePlayerTeam == NO_TEAM || eObserverTeam == ePlayerTeam)
+		return;
+
+	const int iNumInvisibleInfos = NUM_INVISIBLE_TYPES;
+	for (int plotID = 0; plotID < GC.getMap().numPlots(); plotID++)
+	{
+		CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(plotID);
+		pLoopPlot->changeVisibilityCount(eObserverTeam, pLoopPlot->getVisibilityCount(ePlayerTeam) - pLoopPlot->getVisibilityCount(eObserverTeam), NO_INVISIBLE, true, false);
+		pLoopPlot->flipVisibility(eObserverTeam);
+		pLoopPlot->changeInvisibleVisibilityCountUnit(eObserverTeam, pLoopPlot->getInvisibleVisibilityCountUnit(ePlayerTeam) - pLoopPlot->getInvisibleVisibilityCountUnit(eObserverTeam));
+		for (int iJ = 0; iJ < iNumInvisibleInfos; iJ++)
+		{
+			pLoopPlot->changeInvisibleVisibilityCount(eObserverTeam, ((InvisibleTypes)iJ), pLoopPlot->getInvisibleVisibilityCount(ePlayerTeam, ((InvisibleTypes)iJ)) - pLoopPlot->getInvisibleVisibilityCount(eObserverTeam, ((InvisibleTypes)iJ)));
+		}
+		pLoopPlot->setRevealed(eObserverTeam, pLoopPlot->isRevealed(ePlayerTeam));
 	}
 }
 
@@ -1142,6 +1180,17 @@ void CvGame::DoGameStarted()
 	GET_PLAYER(getActivePlayer()).GetUnitCycler().Clear();
 
 	CvPlayerManager::Refresh(false);
+
+	if (MOD_IPC_CHANNEL) {
+		// Initialize ConnectionService for Bridge communication
+		CvConnectionService::GetInstance().Setup();
+	}
+
+	// Vox Deorum: a game start or load resets recording capture state; the
+	// identity is re-read from the loaded save at the next checkpoint.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled) {
+		VoxRlCapture::GetInstance().OnGameStartOrLoad();
+	}
 }
 
 
@@ -1152,6 +1201,19 @@ void CvGame::uninit()
 #if defined(VP64_HIDDEN_EMBARK)
 	VP64HiddenEmbark::Clear();
 #endif
+	if (MOD_IPC_CHANNEL) {
+		// Shutdown ConnectionService for Bridge communication
+		CvConnectionService::GetInstance().Shutdown();
+	}
+
+	// Vox Deorum: close the recording capture segment at teardown.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled) {
+		VoxRlCapture::GetInstance().Shutdown();
+	}
+
+	// Vox Deorum: clear the cached option before the next game starts or loads.
+	gCustomMods.setVoxTacticalSearch(false);
+
 	CvGoodyHuts::Uninit();
 	CvBarbarians::Uninit();
 
@@ -1660,8 +1722,9 @@ bool ExternalPause()
 		{
 			//couldn't acquire it, we should pause
 			bPause = true;
+
 			//sleep a little bit for simple rate limiting
-			Sleep(200);
+			Sleep(MOD_IPC_CHANNEL ? 20 : 200);
 		}
 		//close the handle in any case
 		CloseHandle(hMutex);
@@ -1700,6 +1763,10 @@ void CvGame::update()
 	g_ulTContainerCacheThread = GetCurrentThreadId(); // see TContainer::Get
 	m_iCacheStamp++; // bug 0116: see GetCacheStamp
 	UpdateDeferredLayout();
+
+	// Vox Deorum: service bridge messages before diplomacy can block this update.
+	if (MOD_IPC_CHANNEL)
+		CvConnectionService::GetInstance().ProcessMessages();
 
 	if (GC.getMap().IsVisibilityHashesDirty())
 		GC.getMap().RecomputeVisibilityHashes();
@@ -1755,10 +1822,19 @@ void CvGame::update()
 				gDLL->AutoSave(true);
 			}
 
+			// Vox Deorum: skip turn-advancing logic while a player is paused, but let
+			// the rest of update() (Lua hooks, normal return) run so the engine keeps
+			// pumping its UI/popup queue (Civilopedia, Demographics, dialogs) instead
+			// of freezing them until resume. Folded into bExternalPause so the pause
+			// reuses the proven external-pause control flow. Re-query the state at each
+			// gate rather than caching it once at the top: doTurn() and the automoves
+			// below can change which player is turn-active, and a newly-activated player
+			// may itself be paused, so the pause must be re-evaluated to keep an update
+			// from sneaking through.
 #if defined(EXTERNAL_PAUSING)
-			bool bExternalPause = ExternalPause();
+			bool bExternalPause = ExternalPause() || (MOD_IPC_CHANNEL && CvConnectionService::GetInstance().ShouldPauseGameCore());
 #else
-			bool bExternalPause = false;
+			bool bExternalPause = MOD_IPC_CHANNEL && CvConnectionService::GetInstance().ShouldPauseGameCore();
 #endif
 
 			// If there are no active players, move on to the AI
@@ -1767,6 +1843,13 @@ void CvGame::update()
 				if (gDLL->CanAdvanceTurn())
 					doTurn();
 			}
+
+			// Re-query the pause state: doTurn() may have advanced to a paused player.
+#if defined(EXTERNAL_PAUSING)
+			bExternalPause = ExternalPause() || (MOD_IPC_CHANNEL && CvConnectionService::GetInstance().ShouldPauseGameCore());
+#else
+			bExternalPause = MOD_IPC_CHANNEL && CvConnectionService::GetInstance().ShouldPauseGameCore();
+#endif
 
 			if(!isPaused() && !bExternalPause) // Check for paused again, the doTurn call might have called something that paused the game and we don't want an update to sneak through
 			{
@@ -1851,6 +1934,11 @@ void CvGame::CheckPlayerTurnDeactivate()
 					if(bAutoMovesComplete)
 					{
 						kPlayer.setTurnActive(false);
+
+						// Vox Deorum: Start cooldown timer when an AI player's turn ends
+						if (MOD_IPC_CHANNEL && !kPlayer.isHuman() && !kPlayer.isMinorCiv() && !kPlayer.isBarbarian()) {
+							CvConnectionService::GetInstance().OnAITurnDeactivated();
+						}
 
 						// Activate the next player
 						// This is not done if simultaneous turns is enabled (Networked MP).
@@ -5670,21 +5758,8 @@ void CvGame::setAIAutoPlay(int iNewValue, PlayerTypes eReturnAsPlayer)
 			else
 			{
 				// for all plots we have to copy visibility/revealed status from the team of eTurnActivePlayer to the team of getActivePlayer
-				TeamTypes eObserverTeam = GET_PLAYER((PlayerTypes)iObserver).getTeam();
-				TeamTypes ePlayerTeam = GET_PLAYER(getObserverUIOverridePlayer()).getTeam();
-				const int iNumInvisibleInfos = NUM_INVISIBLE_TYPES;
-				for (int plotID = 0; plotID < GC.getMap().numPlots(); plotID++)
-				{
-					CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(plotID);
-					pLoopPlot->changeVisibilityCount(eObserverTeam, pLoopPlot->getVisibilityCount(ePlayerTeam) - pLoopPlot->getVisibilityCount(eObserverTeam), NO_INVISIBLE, true, false);
-					pLoopPlot->flipVisibility(eObserverTeam);
-					pLoopPlot->changeInvisibleVisibilityCountUnit(eObserverTeam, pLoopPlot->getInvisibleVisibilityCountUnit(ePlayerTeam) - pLoopPlot->getInvisibleVisibilityCountUnit(eObserverTeam));
-					for (int iJ = 0; iJ < iNumInvisibleInfos; iJ++)
-					{
-						pLoopPlot->changeInvisibleVisibilityCount(eObserverTeam, ((InvisibleTypes)iJ), pLoopPlot->getInvisibleVisibilityCount(ePlayerTeam, ((InvisibleTypes)iJ)) - pLoopPlot->getInvisibleVisibilityCount(eObserverTeam, ((InvisibleTypes)iJ)));
-					}
-					pLoopPlot->setRevealed(eObserverTeam, pLoopPlot->isRevealed(ePlayerTeam));
-				}
+				// Vox Deorum: this loop lifted into CopyPlotVisibilityToObserverTeam, shared with setObserverUIOverridePlayer
+				CopyPlotVisibilityToObserverTeam(GET_PLAYER((PlayerTypes)iObserver).getTeam(), GET_PLAYER(getObserverUIOverridePlayer()).getTeam());
 			}
 
 			CvPreGame::setSlotClaim((PlayerTypes)iObserver, SLOTCLAIM_ASSIGNED);
@@ -6520,7 +6595,48 @@ PlayerTypes CvGame::getObserverUIOverridePlayer() const
 
 void CvGame::setObserverUIOverridePlayer(PlayerTypes ePlayer)
 {
+	PlayerTypes eOldPlayer = m_eObserverUIOverridePlayer;
 	m_eObserverUIOverridePlayer = ePlayer;
+
+	// Vox Deorum: the usual ordering is override-then-autoplay, and setAIAutoPlay's
+	// activation hands the observer team its map knowledge as it seats it: the
+	// override player's fog of war when an override is pinned, every plot when not
+	// (CvGame.cpp:5492-5501). When the override instead *changes* with autoplay
+	// already running -- pinning the observer seat to a civ mid-game, or clearing a
+	// stale override carried by an adopted save -- that activation is long past and
+	// cannot be replayed (setAIAutoPlay bails once the active player is already an
+	// observer), so the observer team would be left with whatever visibility it had.
+	// Redo the activation's visibility step here for the new override state, in
+	// both directions: copy the pinned civ's fog of war, or reveal all plots on a
+	// clear.
+	if (ePlayer == eOldPlayer)
+		return;
+
+	PlayerTypes eActivePlayer = getActivePlayer();
+	if (getAIAutoPlay() <= 0 || eActivePlayer == NO_PLAYER || !GET_PLAYER(eActivePlayer).isObserver())
+		return;
+
+	if (ePlayer == NO_PLAYER)
+		SetAllPlotsVisible(GET_PLAYER(eActivePlayer).getTeam());
+	else
+		CopyPlotVisibilityToObserverTeam(GET_PLAYER(eActivePlayer).getTeam(), GET_PLAYER(ePlayer).getTeam());
+
+	// Vox Deorum: the observer team is the active team here, so setRevealed already
+	// refreshed every plot it actually changed. Rebuild the aggregate views once,
+	// mirroring what setActivePlayer does after an autoplay seat switch.
+	if (GC.IsGraphicsInitialized())
+	{
+		CvMap& theMap = GC.getMap();
+		theMap.updateFog();
+		theMap.updateVisibility();
+
+		ICvUserInterface2* theUI = GC.GetEngineUserInterface();
+		theUI->setDirty(GameData_DIRTY_BIT, true);
+		theUI->setDirty(MinimapSection_DIRTY_BIT, true);
+		theUI->setDirty(CityInfo_DIRTY_BIT, true);
+		theUI->setDirty(UnitInfo_DIRTY_BIT, true);
+		theUI->setDirty(BlockadedPlots_DIRTY_BIT, true);
+	}
 }
 
 //	--------------------------------------------------------------------------------
@@ -6921,8 +7037,27 @@ void CvGame::setWinner(TeamTypes eNewWinner, VictoryTypes eNewVictory)
 						pNotifications->Add(NOTIFICATION_VICTORY, localizedText.toUTF8(), localizedSummary.toUTF8(), -1, -1, -1);
 				}
 
-				if (pkVictoryInfo)
+				if (pkVictoryInfo) {
 					LogGameResult(pkVictoryInfo->GetText(), kWinningTeamLeader.getCivilizationShortDescription());
+					// MODMOD: log Victory as an event.
+					if (MOD_IPC_CHANNEL) {
+						// Vox Deorum: conclude the RL capture before the victory
+						// event reaches the pipeline, so the archive can move
+						// the recording with the file handles released.
+						if (gVoxRlCaptureEnabled)
+							VoxRlCapture::GetInstance().OnGameConcluded();
+						ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+						if (pkScriptSystem)
+						{
+							CvLuaArgsHandle args;
+							args->Push(kWinningTeamLeader.GetID());
+							args->Push(getVictory());
+
+							bool bResult = false;
+							LuaSupport::CallHook(pkScriptSystem, "PlayerVictory", args.get(), bResult);
+						}
+					}
+				}
 
 				//--Start Achievements
 				//--Don't allow most in multiplayer so friends can't achieve-whore it up together
@@ -8299,6 +8434,12 @@ void CvGame::setOption(GameOptionTypes eIndex, bool bEnabled)
 //	--------------------------------------------------------------------------------
 void CvGame::setOption(const char* pszOption, bool bEnabled)
 {
+	// Vox Deorum: keep the tactical cache in sync and turn the option off if its row is missing.
+	if (pszOption && strcmp(pszOption, GAMEOPTION_VOX_TACTICAL_SEARCH) == 0)
+	{
+		bEnabled = bEnabled && GC.getInfoTypeForString(pszOption, true) != -1;
+		gCustomMods.setVoxTacticalSearch(bEnabled);
+	}
 	CvPreGame::SetGameOption(pszOption, (int)bEnabled);
 }
 
@@ -8640,6 +8781,12 @@ void CvGame::doTurn()
 		if(GET_TEAM((TeamTypes)iI).isAlive())
 		{
 			GET_TEAM((TeamTypes)iI).doTurn();
+
+			if (MOD_IPC_CHANNEL) {
+				// Process messages from the Connection Service
+				CvConnectionService::GetInstance().ProcessMessages();
+			}
+
 		}
 	}
 
@@ -8653,6 +8800,11 @@ void CvGame::doTurn()
 	GetGameCulture()->DoTurn();
 	GetGameCorporations()->DoTurn();
 	GetGameContracts()->DoTurn();
+
+	if (MOD_IPC_CHANNEL) {
+		// Process messages from the Connection Service
+		CvConnectionService::GetInstance().ProcessMessages();
+	}
 
 	for (int iLoop = 0; iLoop < GC.getNumResourceInfos(); iLoop++)
 	{
@@ -11167,6 +11319,9 @@ void CvGame::Read(FDataStream& kStream)
 
 	reset(NO_HANDICAP);
 
+	// Vox Deorum: the save's game options have already been loaded by CvPreGame.
+	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
+
 	// Save header information
 	{
 		uint32 saveVersion = 0;
@@ -11293,6 +11448,12 @@ void CvGame::Write(FDataStream& kStream) const
 
 	CvStreamSaveVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+
+	// Saving the Connection Service event sequencing into SaveGameDB
+	if (MOD_IPC_CHANNEL) {
+		// Shutdown ConnectionService for Bridge communication
+		CvConnectionService::GetInstance().SerializeEventSequence();
+	}
 
 	// Save game database comes last
 	writeSaveGameDB(kStream);

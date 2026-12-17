@@ -26,12 +26,168 @@
 #include "../CvGameTextMgr.h"
 #include "../CvReplayMessage.h"
 #include "../cvStopWatch.h"
+#include "../CvPreGame.h"
+#include "../CvConnectionService.h"
 
 #pragma warning(disable:4800 ) //forcing value to bool 'true' or 'false'
 
 #include "../CvLoggerCSV.h"
 
 #define Method(func) kType.registerFunction(#func, &l##func);
+
+// Vox Deorum: Open a UTF-8 newspaper path for a read-only availability check.
+static HANDLE OpenNewspaperPath(const char* path, bool directory)
+{
+	wchar_t widePath[MAX_PATH];
+	if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, widePath, MAX_PATH))
+		return INVALID_HANDLE_VALUE;
+	// Require an absolute drive path; device and network paths are outside this local cache API.
+	if (wcslen(widePath) < 3 || widePath[1] != L':' || (widePath[2] != L'\\' && widePath[2] != L'/'))
+		return INVALID_HANDLE_VALUE;
+	return CreateFileW(widePath, directory ? 0 : GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+// Vox Deorum: Verify cache confinement, readability, and the supported single-level DDS formats.
+int CvLuaGame::lIsNewspaperTextureAvailable(lua_State* L)
+{
+	const char* root = luaL_checkstring(L, 1);
+	const char* path = luaL_checkstring(L, 2);
+	const int width = luaL_checkint(L, 3);
+	const int height = luaL_checkint(L, 4);
+	bool valid = false;
+	HANDLE rootHandle = OpenNewspaperPath(root, true);
+	HANDLE fileHandle = OpenNewspaperPath(path, false);
+	if (rootHandle != INVALID_HANDLE_VALUE && fileHandle != INVALID_HANDLE_VALUE
+		&& width > 0 && width <= 4096 && height > 0 && height <= 4096)
+	{
+		wchar_t finalRoot[MAX_PATH], finalFile[MAX_PATH];
+		DWORD rootLength = GetFinalPathNameByHandleW(rootHandle, finalRoot, MAX_PATH, FILE_NAME_NORMALIZED);
+		DWORD fileLength = GetFinalPathNameByHandleW(fileHandle, finalFile, MAX_PATH, FILE_NAME_NORMALIZED);
+		if (rootLength > 0 && rootLength < MAX_PATH && fileLength > rootLength && fileLength < MAX_PATH)
+		{
+			while (rootLength > 0 && finalRoot[rootLength - 1] == L'\\') --rootLength;
+			const bool contained = _wcsnicmp(finalRoot, finalFile, rootLength) == 0 && finalFile[rootLength] == L'\\';
+			const bool ddsExtension = fileLength >= 4 && _wcsicmp(finalFile + fileLength - 4, L".dds") == 0;
+			DWORD header[32], readBytes = 0;
+			LARGE_INTEGER fileSize;
+			if (contained && ddsExtension && GetFileSizeEx(fileHandle, &fileSize)
+				&& ReadFile(fileHandle, header, sizeof(header), &readBytes, NULL) && readBytes == sizeof(header))
+			{
+				const bool bc1 = header[20] == 4 && header[21] == 0x31545844;
+				const bool bgra = header[20] == 0x41 && header[21] == 0 && header[22] == 32
+					&& header[23] == 0x00ff0000 && header[24] == 0x0000ff00
+					&& header[25] == 0x000000ff && header[26] == 0xff000000;
+				const LONGLONG payload = bc1 ? ((width + 3) / 4) * ((height + 3) / 4) * 8 : width * height * 4;
+				// Vox Deorum: Match the converter's pitch, linear-size, and single-mip checks.
+				const bool validSize = (header[2] & 0x80008) != 0
+					&& (!(header[2] & 0x80000) || header[5] == payload)
+					&& (!(header[2] & 8) || !bgra || header[5] == (DWORD)(width * 4));
+				valid = header[0] == 0x20534444 && header[1] == 124 && header[19] == 32
+					&& header[3] == (DWORD)height && header[4] == (DWORD)width
+					&& (header[2] & 0x1007) == 0x1007 && header[6] <= 1 && header[7] <= 1
+					&& header[27] == 0x1000 && header[28] == 0 && (bc1 || bgra)
+					&& (!(header[2] & 0x20000) || header[7] == 1)
+					&& validSize && fileSize.QuadPart == 128 + payload;
+			}
+		}
+	}
+	if (fileHandle != INVALID_HANDLE_VALUE) CloseHandle(fileHandle);
+	if (rootHandle != INVALID_HANDLE_VALUE) CloseHandle(rootHandle);
+	lua_pushboolean(L, valid);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Helper functions to allow Lua <=> External service communication.
+int CvLuaGame::lRegisterFunction(lua_State* L)
+{
+	// Get function name from first argument
+	const char* functionName = luaL_checkstring(L, 1);
+
+	// Verify second argument is a function
+	luaL_checktype(L, 2, LUA_TFUNCTION);
+
+	// Forward to ConnectionService with lua_State
+	CvConnectionService::GetInstance().RegisterLuaFunction(functionName, L, 2);
+
+	return 0;  // No return values
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Let a UI context drain the bridge's incoming queue.
+// The engine stops ticking CvGame::update while the leaderhead scene is up, which is
+// exactly when a diplomacy conversation needs its pushes delivered: without this the
+// queue sits untouched until the player leaves the scene. Call it from a per-frame
+// ContextPtr:SetUpdate on a context that stays alive there. Cheap when the queue is
+// empty, and a no-op if another thread is already draining.
+int CvLuaGame::lProcessConnectionMessages(lua_State* L)
+{
+	CvConnectionService::GetInstance().ProcessMessagesFromUI();
+	return 0;  // No return values
+}
+
+//------------------------------------------------------------------------------
+int CvLuaGame::lUnregisterFunction(lua_State* L)
+{
+	// Get function name from first argument
+	const char* functionName = luaL_checkstring(L, 1);
+
+	// Forward to ConnectionService to unregister
+	CvConnectionService::GetInstance().UnregisterLuaFunction(functionName);
+
+	return 0;  // No return values
+}
+
+//------------------------------------------------------------------------------
+int CvLuaGame::lCallExternal(lua_State* L)
+{
+	// Call the external function and return the number of values pushed onto the stack
+	return CvConnectionService::GetInstance().CallExternalFunction(L);
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Broadcast a custom game event from Lua through the IPC pipe.
+// Args: eventName (string, required), payload (table, optional),
+//       generateId (bool, optional) -- when true, attach a real turn-scoped
+//       event id so the event flows through the mcp-server's id-based handling
+//       (storage key, lastID resume marker, resync) rather than being treated
+//       as an id-less broadcast. Defaults to false; render events omit it.
+int CvLuaGame::lBroadcastEvent(lua_State* L)
+{
+	return CvConnectionService::GetInstance().BroadcastEventFromLua(L);
+}
+
+// Vox Deorum: Returns current wall-clock time as Unix epoch milliseconds.
+// Uses Win32 GetSystemTimeAsFileTime for MSVC compatibility.
+int CvLuaGame::lGetCurrentTimeEpochMs(lua_State* L)
+{
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	ULARGE_INTEGER uli;
+	uli.LowPart  = ft.dwLowDateTime;
+	uli.HighPart = ft.dwHighDateTime;
+	// Offset between 1601-01-01 and 1970-01-01 in 100ns units
+	const ULONGLONG EPOCH_OFFSET = 116444736000000000UI64;
+	lua_pushnumber(L, (lua_Number)((uli.QuadPart - EPOCH_OFFSET) / 10000ULL));
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+int CvLuaGame::lIsExternalRegistered(lua_State* L)
+{
+	// Get external function name from first argument
+	const char* functionName = luaL_checkstring(L, 1);
+
+	// Check if the function is registered
+	bool bRegistered = CvConnectionService::GetInstance().IsExternalFunctionRegistered(functionName);
+
+	// Return the result
+	lua_pushboolean(L, bRegistered);
+
+	return 1;
+}
 
 //------------------------------------------------------------------------------
 CvGame* CvLuaGame::GetStaticInstance(){ return &GC.getGame(); }
@@ -78,6 +234,7 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(CanTrainNukes);
 
 	Method(GetCurrentEra);
+	Method(GetMapScriptName);
 
 	Method(GetDiploResponse);
 
@@ -240,6 +397,7 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(SetName);
 	Method(GetName);
 	Method(Rand);
+	Method(GetRandomSeeds);
 	Method(CalculateSyncChecksum);
 	Method(CalculateOptionsChecksum);
 
@@ -345,6 +503,9 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(GetDealDuration);
 	Method(GetRelationshipDuration);
 	Method(GetPeaceDuration);
+	// Vox Deorum: gameplay deal entry points.
+	Method(GetScratchDeal);
+	Method(GetCurrentDeals);
 
 	Method(GetRenewDeal);
 	Method(GetRenewDealGoldPerTurn);
@@ -495,6 +656,18 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(GetActiveContractUnitList);
 
 	Method(DoSpawnFreeCity);
+
+	//Connection Service
+	Method(RegisterFunction);
+	Method(UnregisterFunction);
+	Method(ProcessConnectionMessages);
+	Method(CallExternal);
+	Method(IsExternalRegistered);
+	Method(GetCurrentTimeEpochMs);
+	Method(BroadcastEvent);
+
+	// Vox Deorum: A read-only check avoids modal engine errors for missing newspaper images.
+	Method(IsNewspaperTextureAvailable);
 
 	Method(DeleteCSV);
 	Method(WriteCSV);
@@ -814,6 +987,15 @@ int CvLuaGame::lCanTrainNukes(lua_State* L)
 int CvLuaGame::lGetCurrentEra(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvGame::getCurrentEra);
+}
+//------------------------------------------------------------------------------
+//string GetMapScriptName();
+//Allow most in-game Lua scripts since they don't have access to PreGame anymore.
+int CvLuaGame::lGetMapScriptName(lua_State* L)
+{
+	const CvString& mapScriptName = CvPreGame::mapScriptName();
+	lua_pushstring(L, mapScriptName.c_str());
+	return 1;
 }
 //------------------------------------------------------------------------------
 //string GetDiploResponse(leaderType, responseType)
@@ -1751,6 +1933,23 @@ int CvLuaGame::lRand(lua_State* L)
 	const int rand_val = GetInstance()->getJonRandNum(max_num, strLog);
 
 	lua_pushinteger(L, rand_val);
+	return 1;
+}
+//------------------------------------------------------------------------------
+// table GetRandomSeeds()
+int CvLuaGame::lGetRandomSeeds(lua_State* L)
+{
+	// Return CvPreGame's original seed inputs, not the mutable live RNG states.
+	// Vox uses these values to verify that config.ini seed locking took effect.
+	lua_createtable(L, 0, 2);
+	const int t = lua_gettop(L);
+
+	lua_pushnumber(L, static_cast<lua_Number>(CvPreGame::syncRandomSeed()));
+	lua_setfield(L, t, "SyncRandSeed");
+
+	lua_pushnumber(L, static_cast<lua_Number>(CvPreGame::mapRandomSeed()));
+	lua_setfield(L, t, "MapRandSeed");
+
 	return 1;
 }
 //------------------------------------------------------------------------------
@@ -2736,6 +2935,115 @@ int CvLuaGame::lGetPeaceDuration(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvGame::GetPeaceDuration);
 }
+//------------------------------------------------------------------------------
+// Vox Deorum: accept only an exact integer in the gameplay player ID range.
+static bool ReadPlayerIdArgument(lua_State* L, int idx, PlayerTypes& ePlayer)
+{
+	if(lua_type(L, idx) != LUA_TNUMBER)
+		return false;
+
+	const lua_Number value = lua_tonumber(L, idx);
+	// Positive comparison also rejects NaN before the integer cast.
+	if(!(value >= 0 && value < static_cast<lua_Number>(MAX_CIV_PLAYERS)))
+		return false;
+
+	const int iValue = static_cast<int>(value);
+	if(static_cast<lua_Number>(iValue) != value)
+		return false;
+
+	ePlayer = static_cast<PlayerTypes>(iValue);
+	return true;
+}
+
+//------------------------------------------------------------------------------
+// Deal Game.GetScratchDeal()
+// Vox Deorum: acquire the clean gameplay scratch deal, or return nil and a reason.
+int CvLuaGame::lGetScratchDeal(lua_State* L)
+{
+	CvDeal* pDeal = GC.getGame().GetGameDeals().AcquireScratchDeal();
+	if(pDeal == NULL)
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "scratch deal is already in use");
+		return 2;
+	}
+
+	luaEx_pushDeal(L, pDeal);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// table Game.GetCurrentDeals(playerID)
+// Vox Deorum: copy a player's current deals into plain Lua data.
+int CvLuaGame::lGetCurrentDeals(lua_State* L)
+{
+	PlayerTypes ePlayer = NO_PLAYER;
+	if(!ReadPlayerIdArgument(L, 1, ePlayer))
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "invalid player ID");
+		return 2;
+	}
+
+	const DealList& kDeals = GC.getGame().GetGameDeals().m_CurrentDeals;
+	unsigned int uiDealCount = 0;
+	for(DealList::const_iterator it = kDeals.begin(); it != kDeals.end(); ++it)
+	{
+		if(it->m_eFromPlayer == ePlayer || it->m_eToPlayer == ePlayer)
+			++uiDealCount;
+	}
+
+	lua_createtable(L, static_cast<int>(uiDealCount), 0);
+	const int tDeals = lua_gettop(L);
+	int iDealIndex = 1;
+	for(DealList::const_iterator it = kDeals.begin(); it != kDeals.end(); ++it)
+	{
+		const CvDeal& kDeal = *it;
+		if(kDeal.m_eFromPlayer != ePlayer && kDeal.m_eToPlayer != ePlayer)
+			continue;
+
+		lua_createtable(L, 0, 2);
+		const int tDeal = lua_gettop(L);
+
+		const PlayerTypes eOtherPlayer = kDeal.m_eFromPlayer == ePlayer ? kDeal.m_eToPlayer : kDeal.m_eFromPlayer;
+		lua_pushinteger(L, eOtherPlayer);
+		lua_setfield(L, tDeal, "otherPlayerID");
+
+		lua_createtable(L, static_cast<int>(kDeal.m_TradedItems.size()), 0);
+		const int tItems = lua_gettop(L);
+		int iItemIndex = 1;
+		for(TradedItemList::const_iterator item = kDeal.m_TradedItems.begin(); item != kDeal.m_TradedItems.end(); ++item)
+		{
+			lua_createtable(L, 0, 8);
+			const int tItem = lua_gettop(L);
+
+			lua_pushinteger(L, item->m_eItemType);
+			lua_setfield(L, tItem, "itemType");
+			lua_pushinteger(L, item->m_iDuration);
+			lua_setfield(L, tItem, "duration");
+			lua_pushinteger(L, item->m_iFinalTurn);
+			lua_setfield(L, tItem, "finalTurn");
+			lua_pushinteger(L, item->m_iData1);
+			lua_setfield(L, tItem, "data1");
+			lua_pushinteger(L, item->m_iData2);
+			lua_setfield(L, tItem, "data2");
+			lua_pushinteger(L, item->m_iData3);
+			lua_setfield(L, tItem, "data3");
+			lua_pushboolean(L, item->m_bFlag1);
+			lua_setfield(L, tItem, "flag1");
+			lua_pushinteger(L, item->m_eFromPlayer);
+			lua_setfield(L, tItem, "fromPlayerID");
+
+			lua_rawseti(L, tItems, iItemIndex++);
+		}
+		lua_setfield(L, tDeal, "items");
+
+		lua_rawseti(L, tDeals, iDealIndex++);
+	}
+
+	return 1;
+}
+
 //------------------------------------------------------------------------------
 int CvLuaGame::lGetRenewDeal(lua_State* L)
 {

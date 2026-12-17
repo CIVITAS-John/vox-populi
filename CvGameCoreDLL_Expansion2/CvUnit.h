@@ -161,67 +161,70 @@ struct SStrengthModifierInput
 	int m_iTheirDamage;
 };
 
-// a unit where a placement puts it
+// Vox Deorum: a unit where a placement puts it
 struct SPlacedUnit
 {
-	// Starts without a unit or plot.
-	SPlacedUnit() : pUnit(NULL), pPlot(NULL), iMoves(0), bEmbarked(false) {}
-	// Records a unit at its effective plot.
-	SPlacedUnit(const CvUnit* pUnit_, const CvPlot* pPlot_, int iMoves_, bool bEmbarked_) : pUnit(pUnit_), pPlot(pPlot_), iMoves(iMoves_), bEmbarked(bEmbarked_) {}
+	SPlacedUnit() : pUnit(NULL), pPlot(NULL), iMoves(0), bEmbarked(false), iExtraDamage(0) {}
+	SPlacedUnit(const CvUnit* pUnit_, const CvPlot* pPlot_, int iMoves_, bool bEmbarked_) : pUnit(pUnit_), pPlot(pPlot_), iMoves(iMoves_), bEmbarked(bEmbarked_), iExtraDamage(0) {}
 
 	const CvUnit* pUnit;
 	const CvPlot* pPlot;
 	int iMoves;
 	bool bEmbarked;
+	int iExtraDamage;  // damage already assigned before choosing the next defender
 };
 
-// Units on the real board or in one tactical position, with the attacker on its candidate plot.
-class CvTacticalPosition;
-struct SUnitStats;
-struct SNeighborhoodCache;
-class CvCombatPlacement
+// Vox Deorum: where units stand when a neighborhood record is built. The real board puts every unit where it is. The
+// tactical search puts its own units at their planned plots and leaves out units its plan has killed.
+class CvUnitPlacement
 {
 public:
-	// Starts with the real board.
-	CvCombatPlacement() : m_pPosition(NULL), m_ePlayer(NO_PLAYER), m_pCache(NULL), m_pAttacker(NULL), m_pAttackerPlot(NULL) {}
-	// Indexes the living search units at their planned plots.
-	void bind(const CvTacticalPosition& position, SNeighborhoodCache& cache);
-	// Forgets the position before it can change.
-	void unbind() { m_pPosition = NULL; }
-	// Whether a position has been indexed.
-	bool isBound() const { return m_pPosition != NULL; }
-	// Places the attacker on its candidate plot for this record.
-	void setAttacker(const CvUnit* pAttacker, const CvPlot* pPlot) { m_pAttacker = pAttacker; m_pAttackerPlot = pPlot; }
-	// Lists the units standing on a plot.
-	void getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const;
-	// Whether a same-team unit of the class stands on a plot, excluding the reference unit.
-	bool hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference) const;
-	// Finds a living unit's plot, moves and embarkation state.
-	bool locate(const CvUnit* pUnit, SPlacedUnit& placed) const;
-
-private:
-	// Returns its planned index, -1 if killed, or -2 if the search does not move it.
-	int findPlanned(const CvUnit* pUnit) const;
-	// Whether planned damage killed a unit outside the search's own lists.
-	bool isKilled(const CvUnit* pUnit) const;
-	// Places a search unit unless its planned damage killed it.
-	bool place(const SUnitStats& stats, SPlacedUnit& placed) const;
-	const CvTacticalPosition* m_pPosition;
-	PlayerTypes m_ePlayer;
-	SNeighborhoodCache* m_pCache;
-	const CvUnit* m_pAttacker;
-	const CvPlot* m_pAttackerPlot;
-	std::vector<SPlacedUnit> m_placed;
-	std::vector<std::pair<int, int> > m_plannedIDs;
+	virtual ~CvUnitPlacement() {}
+	/// Lists the units standing on a plot.
+	virtual void getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const = 0;
+	/// Vox Deorum: finds a same-team unit of the class, excluding pReference, without allocating. A wrapper
+	/// excludes its moved unit from the base placement and checks that unit at its new plot.
+	virtual bool hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded = NULL) const = 0;
+	/// Finds where a unit stands. Returns false when the unit is gone.
+	virtual bool locate(const CvUnit* pUnit, SPlacedUnit& placed) const = 0;
 };
 
-// the friendly promotion auras that reach a unit, each from the last eligible provider in its owner's list
+// Vox Deorum: the real board as a placement
+class CvBoardPlacement : public CvUnitPlacement
+{
+public:
+	/// Lists the living units on a plot as they stand now.
+	virtual void getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const;
+	/// Vox Deorum: checks the plot's units in place, skipping the reference and excluded units.
+	virtual bool hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded = NULL) const;
+	/// Finds where a unit stands now. Returns false for a unit about to die.
+	virtual bool locate(const CvUnit* pUnit, SPlacedUnit& placed) const;
+};
+
+// Vox Deorum: a placement that moves the attacker to the plot it attacks from and leaves everything else to another placement
+class CvAttackerPlacement : public CvUnitPlacement
+{
+public:
+	CvAttackerPlacement(const CvUnitPlacement& base, const CvUnit* pAttacker, const CvPlot* pAttackerPlot) :
+		m_base(base), m_pAttacker(pAttacker), m_pAttackerPlot(pAttackerPlot) {}
+	/// Lists the units on a plot, with the attacker only on its attack plot.
+	virtual void getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const;
+	/// Vox Deorum: checks the attacker at its attack plot, then the base with the attacker excluded.
+	virtual bool hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded = NULL) const;
+	/// Finds a unit, with the attacker on its attack plot.
+	virtual bool locate(const CvUnit* pUnit, SPlacedUnit& placed) const;
+
+private:
+	const CvUnitPlacement& m_base;
+	const CvUnit* m_pAttacker;
+	const CvPlot* m_pAttackerPlot;
+};
+
+// Vox Deorum: the friendly promotion auras that reach a unit, each from the last eligible provider in its owner's list
 struct SGiveAuras
 {
-	// Starts with no promotion auras.
 	SGiveAuras() : iCombat(0), iDefense(0), iOutsideLands(0) {}
 
-	// Takes each nonzero aura from the next eligible provider.
 	void add(const CvUnit* pProvider);
 
 	int iCombat;
@@ -229,30 +232,34 @@ struct SGiveAuras
 	int iOutsideLands;
 };
 
-// Neighbor terms used to estimate one attack on the planned board. General support, sappers, blockade
-// and the ranged belief bonus against other religions remain outside this record. Unused terms keep their
-// defaults, and melee flank counts keep only their difference to let equivalent attacks share cache entries.
+// Vox Deorum: defined below SCombatNeighborhood, whose sides it remembers
+struct SNeighborhoodCache;
+
+// Vox Deorum: every combat term that depends on other units, worked out once for one attack. The strength functions
+// read it in place of looking at the board, so a caller can describe a board that differs from the real one (the
+// tactical search describes its planned position). Values that depend only on the two units are not stored here.
+// Terms the strength functions won't read for this pair of units keep their defaults, and the melee flank counts keep
+// only their difference, so two records that give the same strengths compare equal and share attack cache entries.
 struct SCombatNeighborhood
 {
-	static const int ATTACKER = 0;
-	static const int DEFENDER = 1;
+	enum { ATTACKER = 0, DEFENDER = 1 };
 
 	struct Side
 	{
 		bool bFriendAdjacent;     // a same-team combat unit, embarked or not, next to this side's plot
 		bool bNearbyClass;        // a same-team unit of the class that gives this side's unit its nearby-class bonus is in range
+		int iFlankSupport;        // Vox Deorum: flank support from the opposing combatant's teammates
 		short iFlankCount;        // flank power of units at war with the other side, next to the other side's plot
-		short iFlankSupport;      // extra flanking from the combatant's own team
 		short iClassGeneric;      // per-adjacent-class modifiers of this side's unit, summed over its adjacent friends
 		short iClassAttack;       // attacker side only
 		short iClassDefense;      // defender side only
 		short iGiveCombat;        // friendly aura values that reach this side's plot (the last eligible provider wins)
 		short iGiveDefense;
 		short iGiveOutsideLands;
-		short iReverseGeneral;    // the strongest enemy reverse-general aura that reaches this side's plot
+		short iReverseGeneral;    // lowest nonzero enemy aura modifier reaching this side's plot, or zero
 
 		/// Starts with no neighbors.
-		Side() : bFriendAdjacent(false), bNearbyClass(false), iFlankCount(0), iFlankSupport(0), iClassGeneric(0), iClassAttack(0), iClassDefense(0),
+		Side() : bFriendAdjacent(false), bNearbyClass(false), iFlankSupport(0), iFlankCount(0), iClassGeneric(0), iClassAttack(0), iClassDefense(0),
 			iGiveCombat(0), iGiveDefense(0), iGiveOutsideLands(0), iReverseGeneral(0) {}
 
 		/// Compares two sides field by field.
@@ -276,7 +283,6 @@ struct SCombatNeighborhood
 	{
 		return sides[0] == rhs.sides[0] && sides[1] == rhs.sides[1] && bDefenderTrapped == rhs.bDefenderTrapped;
 	}
-	// Whether any strength term differs.
 	bool operator!=(const SCombatNeighborhood& rhs) const { return !(*this == rhs); }
 
 	/// Hashes every field, for attack caches.
@@ -286,31 +292,33 @@ struct SCombatNeighborhood
 		for (int i = 0; i < 2; i++)
 		{
 			const Side& s = sides[i];
-			int aValues[11] = { s.bFriendAdjacent, s.bNearbyClass, s.iFlankCount, s.iClassGeneric, s.iClassAttack, s.iClassDefense,
-				s.iGiveCombat, s.iGiveDefense, s.iGiveOutsideLands, s.iReverseGeneral, s.iFlankSupport };
+			int aValues[11] = { s.bFriendAdjacent, s.bNearbyClass, s.iFlankCount, s.iFlankSupport, s.iClassGeneric, s.iClassAttack, s.iClassDefense,
+				s.iGiveCombat, s.iGiveDefense, s.iGiveOutsideLands, s.iReverseGeneral };
 			for (int j = 0; j < 11; j++)
 				h ^= (size_t)aValues[j] + 0x9e3779b9 + (h << 6) + (h >> 2);
 		}
 		return h;
 	}
 
-	// Fills a search attack record, reusing attacker sides while the cache holds one unchanged position.
-	// A city target has no unit defender.
-	void build(const CvCombatPlacement& placement, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
-		const CvPlot* pDefenderPlot, SNeighborhoodCache& cache);
+	/// Vox Deorum: fills an attack record. A city target has no defender. A supplied cache holds attacker sides
+	/// for one unchanged position until forgetHeldAttackerSides is called. Without one, the record uses a local cache.
+	void build(const CvUnitPlacement& placement, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
+		SNeighborhoodCache* pCache = NULL);
+	/// Fills the record from the real board, the same values full combat rules see.
+	void buildFromBoard(const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender, const CvPlot* pDefenderPlot);
 
 private:
 	/// One pass over the units next to a combatant: fills its side's adjacency terms and returns the other side's flank count.
-	static int scanNeighbors(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, const CvUnit* pOther,
+	static int scanNeighbors(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, const CvUnit* pOther,
 		bool bAttacking, bool bFlank, Side& side, int& iFlankSupport);
 	/// Fills a side's aura and nearby-class terms.
-	static void fillAuras(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking, Side& side);
+	static void fillAuras(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking, Side& side);
 	/// Whether every retreat tile of the defender away from the attacker is blocked.
-	static bool isDefenderTrapped(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
+	static bool isDefenderTrapped(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
 		const CvPlot* pAttackerPlot);
 };
 
-// what the neighborhood records of one search share. Promotions don't change and only the search's own units
+// Vox Deorum: what the neighborhood records of one search share. Promotions don't change and only the search's own units
 // move during a search, so the owner clears it once per search. The real units on each plot and the live retreat checks
 // are kept as first seen. The auras that come from units the search doesn't move (the defender's own auras and the
 // reverse general on the attacker) keep the providers that reach a plot on the real board; each record then drops the
@@ -332,11 +340,11 @@ struct SNeighborhoodCache
 	/// The nonzero per-adjacent-class modifiers of a unit, listed on first use.
 	const std::vector<SClassMod>& getClassMods(const CvUnit* pUnit);
 	/// The give auras a defender's own side lends it at a plot, from the providers still alive in the placement.
-	void getDefenderGiveAuras(const CvCombatPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot, SGiveAuras& auras);
+	void getDefenderGiveAuras(const CvUnitPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot, SGiveAuras& auras);
 	/// The reverse-general aura the attacker's enemies put on it at a plot, from the providers still alive in the placement.
-	int getAttackerReverseGeneral(const CvCombatPlacement& placement, const CvUnit* pAttacker, const CvPlot* pPlot);
-	/// The defender's reverse-general aura, using search candidates checked against this record's placement.
-	int getDefenderReverseGeneral(const CvCombatPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot);
+	int getAttackerReverseGeneral(const CvUnitPlacement& placement, const CvUnit* pAttacker, const CvPlot* pPlot);
+	/// Vox Deorum: the defender's reverse-general aura, using search candidates checked against this record's placement.
+	int getDefenderReverseGeneral(const CvUnitPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot);
 	/// The real units on a plot as the board lists them, listed on first use.
 	const std::vector<SPlacedUnit>& getBoardUnits(const CvPlot* pPlot);
 	/// Whether the live move check keeps a defender out of a plot, worked out on first use. Without unit checks the
@@ -354,13 +362,17 @@ struct SNeighborhoodCache
 	{
 		m_heldAttackerSides[std::make_pair(pAttacker, iPlotIndex)] = side;
 	}
-	/// Forgets attacker sides when a position hold starts or ends.
+	/// Vox Deorum: forgets attacker sides when a position hold starts or ends.
 	void forgetHeldAttackerSides() { m_heldAttackerSides.clear(); }
 
 	std::vector<SPlacedUnit> scratch;     // reusable buffer for plot queries
 
 private:
-	// A possible reverse-general provider, before placement, survival and range checks.
+	std::map<const CvUnit*, std::vector<SClassMod> > m_classMods;
+	typedef std::vector<const CvUnit*> Providers;  // aura providers that reach a plot on the real board, in their owner's order
+	std::map<std::pair<const CvUnit*, int>, Providers> m_defenderGiveAuras;  // by defender and plot index
+	// Vox Deorum: reverse-general values are read once from the fork's negative-aura providers, then reused.
+	typedef std::vector<std::pair<const CvUnit*, int> > ReverseGeneralProviders;
 	struct SReverseGeneralCandidate
 	{
 		const CvUnit* pUnit;
@@ -368,10 +380,6 @@ private:
 		int iRange;
 	};
 	typedef std::vector<SReverseGeneralCandidate> ReverseGeneralCandidates;
-	std::map<const CvUnit*, std::vector<SClassMod> > m_classMods;
-	typedef std::vector<const CvUnit*> Providers;  // aura providers that reach a plot on the real board, in their owner's order
-	typedef std::vector<std::pair<const CvUnit*, int> > ReverseGeneralProviders;  // providers and their cached area-effect modifiers
-	std::map<std::pair<const CvUnit*, int>, Providers> m_defenderGiveAuras;  // by defender and plot index
 	std::map<long long, ReverseGeneralProviders> m_attackerReverseGeneral;  // by plot index, owner and domain
 	std::map<std::pair<PlayerTypes, DomainTypes>, ReverseGeneralCandidates> m_defenderReverseGeneral;  // by defender owner and domain
 	std::map<int, std::vector<SPlacedUnit> > m_boardUnits;                   // by plot index
@@ -722,7 +730,9 @@ public:
 
 	void DoLocationPromotions(bool bSpawn, CvPlot* pOldPlot = NULL, CvPlot* pNewPlot = NULL);
 
-	bool isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttacker) const;
+	// Vox Deorum: compares live defenders or the same units in a supplied placement.
+	bool isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttacker,
+		const SPlacedUnit* pPlaced = NULL, const SPlacedUnit* pPlacedDefender = NULL) const;
 
 	bool canDoCommand(CommandTypes eCommand, int iData1, int iData2, bool bTestVisible = false, bool bTestBusy = true) const;
 	void doCommand(CommandTypes eCommand, int iData1, int iData2);
@@ -1176,7 +1186,12 @@ public:
 	void SetBaseCombatStrength(int iCombat);
 	void ChangeBaseCombatStrength(int iValue);
 	int GetBaseCombatStrength() const;
-	int GetBestAttackStrength() const; //ranged or melee, whichever is greater
+	// Vox Deorum: Shares the native era strength update with simulation.
+	void UpdateEraCombatStrength(EraTypes eEra);
+	// Vox Deorum: Shares the native pillaged-improvement strength overwrite.
+	void UpdatePillageCombatStrength(bool bPillaged);
+	// Vox Deorum: iAssumeExtraDamage applies the wound penalty of damage the unit has not taken yet
+	int GetBestAttackStrength(int iAssumeExtraDamage = 0) const; //ranged or melee, whichever is greater
 	int GetDamageCombatModifier(bool bForDefenseAgainstRanged = false, int iAssumeSelfDamage = 0) const;
 
 	int GetCombatModifierFromCapitalDistance(const CvPlot* pBattlePlot) const;
@@ -1216,7 +1231,9 @@ public:
 	bool canAirDefend(const CvPlot* pPlot = NULL) const;
 
 	int GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand = true, const CvPlot* pTargetPlot = NULL) const;
-	int GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand = true, const CvPlot* pTargetPlot = NULL) const;
+	// Vox Deorum: the tactical simulation can assume extra damage on the interceptor and on the attacker
+	int GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand = true, const CvPlot* pTargetPlot = NULL,
+									int iAssumeSelfDamage = 0, int iAssumeAttackerDamage = 0) const;
 
 	int GetResistancePower(const CvUnit* pOtherUnit) const;
 
@@ -1232,6 +1249,7 @@ public:
 	bool ignoreTerrainCost() const;
 	int getIgnoreTerrainCostCount() const;
 	void changeIgnoreTerrainCostCount(int iValue);
+	const CvUnitPromotions& GetPromotions() const;
 
 	bool ignoreTerrainDamage() const;
 	int getIgnoreTerrainDamageCount() const;
@@ -1577,6 +1595,8 @@ public:
 
 	void setOriginCity(int iNewValue);
 	CvCity* getOriginCity() const;
+	// Vox Deorum: Exposes the stored origin without resolving the capital fallback.
+	int getRawOriginCityId() const;
 
 	int getLastMoveTurn() const;
 	void setLastMoveTurn(int iNewValue);
@@ -1585,10 +1605,7 @@ public:
 	void SetCycleOrder(int iNewValue);
 
 	bool IsRecentlyDeployedFromOperation() const;
-	void SetDeployFromOperationTurn(int iTurn)
-	{
-		m_iDeployFromOperationTurn = iTurn;
-	};
+	void SetDeployFromOperationTurn(int iTurn);
 	int GetDeployFromOperationTurn()
 	{
 		return m_iDeployFromOperationTurn;
@@ -1618,6 +1635,8 @@ public:
 	int addDamageReceivedThisTurn(int iDamage, CvUnit* pAttacker=NULL);
 	void flipDamageReceivedPerTurn();
 	bool isProjectedToDieNextTurn() const;
+	// Vox Deorum: Exposes the current owner-turn damage accumulator to military capture.
+	int GetDamageTakenThisTurn() const;
 	int GetDamageTakenLastTurn() const;
 
 	int getMoves() const;
@@ -1897,12 +1916,12 @@ public:
 	int GetGoldenAgeGeneralExpPercent() const;
 	int GetGiveExperiencePercentToUnit() const;
 	int GetGiveCombatModToUnit(const CvPlot * pAtPlot = NULL) const;
-	// aura rules shared by the live getters (no placement: the real board) and neighborhood records
+	// Vox Deorum: aura rules shared by the live getters (no placement: the real board) and neighborhood records
 	// (pProviders, when given, receives every provider that reaches pAtPlot, in the owner's order)
-	void ResolveGiveAuras(const CvPlot* pAtPlot, SGiveAuras& auras, const CvCombatPlacement* pPlacement = NULL, std::vector<const CvUnit*>* pProviders = NULL) const;
-	// Finds the strongest reverse-general aura and optionally lists its providers with their cached modifiers.
-	int ResolveReverseGeneral(const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement = NULL, std::vector<std::pair<const CvUnit*, int> >* pProviders = NULL) const;
-	bool IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement = NULL) const;
+	void ResolveGiveAuras(const CvPlot* pAtPlot, SGiveAuras& auras, const CvUnitPlacement* pPlacement = NULL, std::vector<const CvUnit*>* pProviders = NULL) const;
+	// Vox Deorum: lists reverse-general providers with the modifiers used to resolve the aura.
+	int ResolveReverseGeneral(const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement = NULL, std::vector<std::pair<const CvUnit*, int> >* pProviders = NULL) const;
+	bool IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement = NULL) const;
 	int GetGiveDefenseModToUnit() const;
 	int GetHealEnemyTerritoryFromNearbyUnit() const;
 	int GetHealNeutralTerritoryFromNearbyUnit() const;
@@ -1957,6 +1976,8 @@ public:
 
 	bool isNoSupply() const;
 	void changeNoSupply(int iChange);
+	// Vox Deorum: Exposes the mutable counter independently of unit-type rules.
+	int getNoSupplyCount() const;
 
 	int getMaxHitPointsBase() const;
 	void setMaxHitPointsBase(int iMaxHitPoints);
@@ -2043,6 +2064,8 @@ public:
 	int getUpgradeDiscount() const;
 	void changeUpgradeDiscount(int iChange);
 
+	// Vox Deorum: captures the stored XP percentage before live aura and player terms.
+	int VoxRlGetExperiencePercentBase() const { return m_iExperiencePercent; }
 	int getExperiencePercent() const;
 	void changeExperiencePercent(int iChange);
 
@@ -2069,6 +2092,8 @@ public:
 	void ChangeExtraAirInterceptRange(int iChange);
 
 	bool canInterceptNow() const;
+	// Vox Deorum: scores this interceptor at the health the plan expects it to have.
+	int GetAirInterceptionValue(int iExtraDamage = 0) const;
 	int getMadeInterceptionCount() const;
 	void increaseInterceptionCount();
 	void resetInterceptionCount();
@@ -2339,7 +2364,8 @@ public:
 	bool canRangeStrike() const;
 	bool canEverRangeStrikeAt(int iX, int iY, const CvPlot* pSourcePlot, bool bIgnoreVisibility) const;
 	bool canEverRangeStrikeAt(int iX, int iY) const;
-	bool canRangeStrikeAt(int iX, int iY, bool bNeedWar = true, bool bNoncombatAllowed = true) const;
+	// Vox Deorum: pSourcePlot checks the strike from an assumed plot instead of the unit's own
+	bool canRangeStrikeAt(int iX, int iY, bool bNeedWar = true, bool bNoncombatAllowed = true, const CvPlot* pSourcePlot = NULL) const;
 
 #if defined(MOD_GLOBAL_STACKING_RULES)
 	int getNumberStackingUnits() const;
@@ -2353,6 +2379,8 @@ public:
 
 	bool canAirSweep() const;
 	bool canAirSweepAt(int iX, int iY) const;
+	// Vox Deorum: as above, but from an assumed base plot instead of the unit's own plot
+	bool canAirSweepAt(int iX, int iY, const CvPlot* pSourcePlot) const;
 	bool airSweep(int iX, int iY);
 
 	bool attemptGroundAttacks(const CvPlot& pPlot);
@@ -3023,6 +3051,8 @@ protected:
 #endif
 
 	int  GetNumFallBackPlotsAvailable(const CvUnit& pAttacker) const;
+	// Vox Deorum: the neighborhood record reads retreat tiles from the real board
+	friend struct SCombatNeighborhood;
 	int  GetWithdrawChance(const CvUnit& pAttacker, int iAttackerMoves = -1) const;
 	bool CheckWithdrawal(const CvUnit& pAttacker, int iAttackerMoves = -1) const;
 	bool DoFallBack(const CvUnit& pAttacker, bool bWithdraw = false, bool bCaptured = false);

@@ -12,6 +12,8 @@
 
 #include "CvEnumMap.h"
 
+class CvTacticalDominanceZone;
+
 enum DefenseState
 {
     NO_DEFENSE_STATE = -1,
@@ -211,6 +213,31 @@ public:
 		return m_iRecLandUnits + m_iRecNavalUnits + m_iRecExplorerUnits;
 	};
 
+	// Vox Deorum: read-only accessors for stored military AI state.
+	const std::vector<CvAttackTarget>& GetPotentialAttackTargets() const { return m_potentialAttackTargets; }
+	const std::vector<CvAttackTarget>& GetExposedCities() const { return m_exposedCities; }
+	int GetNumLandUnitsInArmies() const { return m_iNumLandUnitsInArmies; }
+	int GetNumNavalUnitsInArmies() const { return m_iNumNavalUnitsInArmies; }
+	int GetRecommendedLandUnits() const { return m_iRecLandUnits; }
+	int GetRecommendedNavalUnits() const { return m_iRecNavalUnits; }
+	int GetRecommendedExplorerUnits() const { return m_iRecExplorerUnits; }
+
+	// Vox Deorum: tactical flavor modifiers for searches against one other player, in game scale
+	void SetTacticalFlavorModifier(PlayerTypes eOther, int iSlot, int iValue);
+	int GetTacticalFlavorModifier(PlayerTypes eOther, int iSlot) const;
+	// Vox Deorum: the five modifiers against one player, or NULL when they are all zero
+	const short* GetTacticalFlavorModifiers(PlayerTypes eOther) const;
+	// Vox Deorum: whether any player has a nonzero tactical flavor modifier
+	bool HasTacticalFlavorModifiers() const { return m_iNumTacticalFlavorModifierCivs > 0; }
+
+	// Vox Deorum: city orders survive zone rebuilds, but expire on capture, destruction or load.
+	void SetCityTacticalFlavorModifier(const CvCity& city, DomainTypes domain, int slot, int value);
+	void ClearCityTacticalFlavorModifiers(PlayerTypes owner, int cityID);
+	// Vox Deorum: read the current zone's city and domain without refreshing the map.
+	const short* GetZoneTacticalFlavorModifiers(const CvTacticalDominanceZone* zone) const;
+	// Vox Deorum: skip zone lookups when this player has no city orders.
+	bool HasCityTacticalFlavorModifiers() const { return !m_cityTacticalFlavors.empty(); }
+
 	int GetPowerOfStrongestBuildableUnit(DomainTypes eDomain);
 	bool HasAirforce() const
 	{
@@ -289,6 +316,17 @@ public:
 	{
 		return m_iNumFreeCarriers;
 	}
+	// Vox Deorum: Getters for barbarian counts
+	int GetBarbarianCampCount() const
+	{
+		return m_iBarbarianCampCount;
+	}
+	int GetVisibleBarbarianCount() const
+	{
+		return m_iVisibleBarbarianCount;
+	}
+
+	bool IsStrategyAllowed(MilitaryAIStrategyTypes eStrategy, CvMilitaryAIStrategyXMLEntry* pStrategy);
 
 private:
 
@@ -322,6 +360,15 @@ private:
 	int* m_paiTurnStrategyAdopted;
 	CvEnumMap<FlavorTypes, int> m_aiTempFlavors;
 	int m_aiWarFocus[MAX_MAJOR_CIVS];
+	// Vox Deorum: five tactical flavor modifiers per other player, and how many players have any
+	short m_aiTacticalFlavorModifier[MAX_PLAYERS * NUM_TACTICAL_FLAVOR_SLOTS];
+	int m_iNumTacticalFlavorModifierCivs;
+	void UpdateTacticalFlavorModifierCount();
+
+	// Vox Deorum: issuing player owns these unsaved rows, keyed by target owner, city and domain.
+	typedef std::pair<std::pair<PlayerTypes, int>, DomainTypes> CityFlavorKey;
+	typedef std::map<CityFlavorKey, std::vector<short> > CityFlavorRows;
+	CityFlavorRows m_cityTacticalFlavors;
 
 	// Internal calculated values - must be serialized
 	int m_iNumberOfTimesOpsBuildSkippedOver;

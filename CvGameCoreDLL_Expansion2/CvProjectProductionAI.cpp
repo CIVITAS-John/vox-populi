@@ -74,6 +74,10 @@ void CvProjectProductionAI::AddFlavorWeights(FlavorTypes eFlavor, int iWeight)
 	if (iWeight==0)
 		return;
 
+	// Apply sqrti per-accumulator before XML multiplication to preserve XML flavor differentiation.
+	// sqrti uses abs() internally so we must preserve sign explicitly.
+	int iModifiedWeight = (iWeight > 0 ? 1 : -1) * sqrti(10 * abs(iWeight));
+
 	int iProject = 0;
 	CvProjectEntry* entry(NULL);
 
@@ -83,8 +87,7 @@ void CvProjectProductionAI::AddFlavorWeights(FlavorTypes eFlavor, int iWeight)
 		entry = GC.GetGameProjects()->GetEntry(iProject);
 		if(entry)
 		{
-			// Set its weight by looking at project's weight for this flavor and using iWeight multiplier passed in
-			m_ProjectAIWeights.IncreaseWeight(iProject, entry->GetFlavorValue(eFlavor) * iWeight);
+			m_ProjectAIWeights.IncreaseWeight(iProject, entry->GetFlavorValue(eFlavor) * iModifiedWeight);
 		}
 	}
 }
@@ -142,6 +145,8 @@ ProjectTypes CvProjectProductionAI::RecommendProject()
 		return NO_PROJECT;
 	}
 }
+
+// Score project effects on top of the accumulated flavor weight.
 int CvProjectProductionAI::CheckProjectBuildSanity(ProjectTypes eProject, int iFlavorWeight)
 {
 	if(eProject == NO_PROJECT)
@@ -153,14 +158,11 @@ int CvProjectProductionAI::CheckProjectBuildSanity(ProjectTypes eProject, int iF
 
 	CvPlayerAI& kPlayer = GET_PLAYER(m_pCity->getOwner());
 
-	if (iFlavorWeight < 1)
-		return SR_IMPOSSIBLE;
-
 	if (m_pCity->isUnderSiege())
 		return SR_STRATEGY;
 
-	//this seems to work well to bring the raw flavor weight into a sensible range [0 ... 200]
-	int iTempWeight = sqrti(10 * iFlavorWeight);
+	// Vox Deorum: flavor weights were already converted before accumulation.
+	int iTempWeight = iFlavorWeight;
 
 	if (pkProjectInfo->IsRepeatable())
 	{
@@ -393,7 +395,7 @@ int CvProjectProductionAI::CheckProjectBuildSanity(ProjectTypes eProject, int iF
 	}
 
 	// If the city is happy and this project is only for happiness, we don't want it
-	if (m_pCity->getHappinessDelta() > 0 && iTempWeight <= sqrti(10 * iFlavorWeight))
+	if (m_pCity->getHappinessDelta() > 0 && iTempWeight <= iFlavorWeight)
 		return SR_USELESS;
 
 	// If enemies are nearby, the unhappiness is likely caused by blockaded tiles

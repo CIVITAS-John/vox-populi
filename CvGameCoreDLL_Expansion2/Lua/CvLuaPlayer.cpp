@@ -16,6 +16,7 @@
 #include "../CvGameCoreDLLPCH.h"
 #include "CvLuaPlayer.h"
 #include "CvLuaMajorCivIndex.h"
+#include "CvLuaSupport.h"
 #include "../CvDiplomacyAI.h"
 #include "../CvMinorCivAI.h"
 #include "../CvDealClasses.h"
@@ -27,6 +28,10 @@
 #include "../CvMilitaryAI.h"
 #include "../CvTextBound.h"
 #include "../CvCitySpecializationAI.h"
+#include "../CvTechAI.h"
+#include "../CvPolicyAI.h"
+#include "../CvTacticalAnalysisMap.h"
+#include "../CvFlavorManager.h"
 #include "ICvDLLUserInterface.h"
 #include "CvDllInterfaces.h"
 #include "CvDllNetMessageExt.h"
@@ -90,6 +95,22 @@ void CvLuaPlayer::Register(ScriptingApiCollection::Object& kType)
 	Method(AddFreeUnit);
 
 	Method(ChooseTech);
+	Method(GetPossibleTechs); // Vox Deorum: Get possible tech choices
+	Method(GetPossiblePolicies); // Vox Deorum: Get possible policy choices
+	Method(SetNextResearch); // Vox Deorum: Force next tech selection
+	Method(GetNextResearch); // Vox Deorum: Get forced next tech
+	Method(SetNextPolicy); // Vox Deorum: Force next policy selection
+	Method(GetNextPolicy); // Vox Deorum: Get forced next policy
+	Method(GetPossibleFirstTenets); // Vox Deorum: List first-tenet policy IDs.
+	Method(SetFirstTenet); // Vox Deorum: Store or clear the first-tenet pick.
+	Method(GetFirstTenet); // Vox Deorum: Read the first-tenet pick.
+	Method(IsTimeToChooseIdeology); // Vox Deorum: Report whether the ideology unlock condition is met.
+	Method(SetVoxStrategist); // Vox Deorum: Set or clear the strategist mark.
+	Method(IsVoxStrategist); // Vox Deorum: Report whether the strategist mark is active.
+	Method(GetStrategistWaits); // Vox Deorum: Report which choices are waiting for the strategist.
+	Method(AddReplayMessage); // Vox Deorum: Add replay message
+	Method(GetPossibleEconomicStrategies); // Vox Deorum: Get possible economic strategies
+	Method(GetPossibleMilitaryStrategies); // Vox Deorum: Get possible military strategies
 
 	Method(GetSpecificUnitType);
 	Method(GetSpecificBuildingType);
@@ -991,7 +1012,9 @@ void CvLuaPlayer::Register(ScriptingApiCollection::Object& kType)
 	Method(IsFriendDeclaredWarOnUs);
 	Method(GetWeDeclaredWarOnFriendCount);
 	Method(CanRequestCoopWar);
+	Method(IsValidCoopWarTarget); // Vox Deorum: Inspect cooperative-war target eligibility
 	Method(GetCoopWarAcceptedState);
+	Method(SetPromise); // Vox Deorum: apply/clear an agent-diplomacy promise (interactive-diplomacy stage 6)
 	Method(GetNumWarsFought);
 
 	Method(GetLandDisputeLevel);
@@ -1467,6 +1490,14 @@ void CvLuaPlayer::Register(ScriptingApiCollection::Object& kType)
 	Method(SetPersona);
 	Method(GetDiplomacyEvaluation);
 
+	// Vox Deorum: Scenario modifiers
+	Method(GetScenarioModifier1);
+	Method(GetScenarioModifier2);
+	Method(GetScenarioModifier3);
+	Method(SetScenarioModifier1);
+	Method(SetScenarioModifier2);
+	Method(SetScenarioModifier3);
+	
 	Method(GetResponsibleForRouteCount);
 	Method(GetResponsibleForImprovementCount);
 	Method(DoInstantYield);
@@ -1537,6 +1568,17 @@ void CvLuaPlayer::Register(ScriptingApiCollection::Object& kType)
 	Method(SetEconomicStrategies);
 	Method(GetMilitaryStrategies);
 	Method(SetMilitaryStrategies);
+
+	Method(GetNumTacticalZones); // Vox Deorum: Get number of tactical zones
+	Method(GetTacticalZone);     // Vox Deorum: Get tactical zone information
+	Method(GetBestSettlementInfo); // Vox Deorum: Get best settlement location info
+
+	Method(SetCustomFlavors);   // Vox Deorum: Set custom flavor values
+	Method(UnsetCustomFlavors); // Vox Deorum: Unset custom flavor values
+	Method(GetCustomFlavors);   // Vox Deorum: Get custom flavor values
+
+	Method(SetTacticalFlavorModifiers);  // Vox Deorum: Set tactical flavor modifiers against another civ
+	Method(GetTacticalFlavorModifiers);  // Vox Deorum: Get tactical flavor modifiers against another civ
 }
 //------------------------------------------------------------------------------
 // static: Player.GetByID(iPlayer) - returns the player, or nil if iPlayer is out of range
@@ -7074,7 +7116,8 @@ int CvLuaPlayer::lGetTradeRoutesToYou(lua_State* L)
 		lua_pushinteger(L, iToDelta);
 		lua_setfield(L, t, "ToTourism");
 
-		lua_pushinteger(L, GC.getGame().getGameTurn() - pConnection->m_iTurnRouteComplete);
+		// Fixed this inconcistency
+		lua_pushinteger(L, pConnection->m_iTurnRouteComplete - GC.getGame().getGameTurn());
 		lua_setfield(L, t, "TurnsLeft");
 
 		lua_rawseti(L, -2, index++);
@@ -7714,14 +7757,21 @@ int CvLuaPlayer::lDoAdoptPolicy(lua_State* L)
 
 
 //------------------------------------------------------------------------------
-//bool CanUnlockPolicyBranch(PolicyBranchTypes  iIndex);
+//bool CanUnlockPolicyBranch(PolicyBranchTypes  iIndex, bool bIgnoreCost = false);
 int CvLuaPlayer::lCanUnlockPolicyBranch(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
 	const PolicyBranchTypes iIndex = (PolicyBranchTypes)lua_tointeger(L, 2);
 
+	// Get optional bIgnoreCost parameter (defaults to false)
+	bool bIgnoreCost = false;
+	if(lua_gettop(L) >= 3)
+	{
+		bIgnoreCost = lua_toboolean(L, 3);
+	}
+
 	const bool bResult
-	    = pkPlayer->GetPlayerPolicies()->CanUnlockPolicyBranch(iIndex);
+	    = pkPlayer->GetPlayerPolicies()->CanUnlockPolicyBranch(iIndex, bIgnoreCost);
 	lua_pushboolean(L, bResult);
 	return 1;
 }
@@ -11281,8 +11331,8 @@ int CvLuaPlayer::lUnitsInSquadAux(lua_State* L) // aux( {Player,iSquadNumber,iLa
 	lua_rawgeti(L,1,3);
 	
 	CvPlayerAI* pkPlayer = GetInstance(L,3);
-	int iSquadNumber = static_cast<int>(lua_tointeger(L,4));
-	int i = static_cast<int>(lua_tointeger(L,5));
+	int iSquadNumber = LuaSupport::ToGameInt(L,4);
+	int i = LuaSupport::ToGameInt(L,5);
 	
 	CvUnit* pkUnit = (i == -1) ? pkPlayer->firstUnitInSquad(&i, iSquadNumber) : pkPlayer->nextUnitInSquad(&i, iSquadNumber);
 
@@ -12022,6 +12072,24 @@ int CvLuaPlayer::lCanRequestCoopWar(lua_State* L)
 	return 1;
 }
 //------------------------------------------------------------------------------
+// Vox Deorum: Read-only: is eTargetPlayer a structurally valid cooperative-war target for this player?
+// Mirrors the target-validity portion of CanRequestCoopWar without requiring a Declaration
+// of Friendship between the two allies, so agent-mediated diplomacy can inspect coop-war
+// eligibility while bypassing that political prerequisite (interactive-diplomacy).
+// bAtWarException (default false) follows CanRequestCoopWar's request-phase semantics: an
+// already-at-war target is NOT eligible. Pass true for the CanStartCoopWar execution phase.
+int CvLuaPlayer::lIsValidCoopWarTarget(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	PlayerTypes eTargetPlayer = (PlayerTypes) lua_tointeger(L, 2);
+	const bool bAtWarException = luaL_optbool(L, 3, false);
+
+	const bool bValue = pkPlayer->GetDiplomacyAI()->IsValidCoopWarTarget(eTargetPlayer, bAtWarException);
+
+	lua_pushboolean(L, bValue);
+	return 1;
+}
+//------------------------------------------------------------------------------
 int CvLuaPlayer::lGetCoopWarAcceptedState(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
@@ -12042,6 +12110,104 @@ int CvLuaPlayer::lGetCoopWarAcceptedState(lua_State* L)
 
 	lua_pushinteger(L, iState);
 	return 1;
+}
+//------------------------------------------------------------------------------
+// Vox Deorum: apply (or clear) a diplomatic promise the promiser (fromPlayerID) makes toward THIS
+// player, the recipient — the agent-diplomacy promise write path (interactive-diplomacy stage 6).
+// Promise state lives on the recipient's CvDiplomacyAI keyed by the giver, so this is called on the
+// recipient. It dispatches over all nine promise kinds (forward-compatible beyond the five the shipped
+// ledger authorizes) to the existing SetXxxPromiseState setters — which stamp their own turn and carry
+// their reciprocal side-effects — plus the companion calls the stock accept flow performs outside the
+// setters (Spy -> EvaluateSpiesAssignedToTargetPlayer; No-Convert / No-Digging -> SetPlayerAskedNotTo*;
+// Coop War -> paired SetCoopWarState on both principals plus approach = WAR and the recent-assist bonus).
+// This is a fire-and-forget void write: all structural validation is done UPFRONT by the enact-mode
+// script (distinct living majors, not-already-made via the exposed reads, valid coop-war target) before
+// any write, so there is no runtime return value and no rollback — a setter that silently declines
+// (e.g. the military setter's vassal / mutual-human guards, or an idempotent re-set of an already-made
+// promise) simply leaves that term unenforced. apply = false clears (NO_PROMISE_STATE / NO_COOP_WAR_STATE).
+// No CvDealAI / acceptability logic is ever consulted.
+// Usage: Players[recipient]:SetPromise(fromPlayerID, kind, targetID, apply)
+//   kind     : "MILITARY" | "EXPANSION" | "BORDER" | "NO_CONVERT" | "NO_DIGGING" | "SPY" |
+//              "BULLY_CITY_STATE" | "ATTACK_CITY_STATE" | "COOP_WAR"
+//   targetID : third-party target player ID for COOP_WAR (-1 / omitted otherwise)
+//   apply    : true to make the promise, false to clear it (defaults true)
+int CvLuaPlayer::lSetPromise(lua_State* L)
+{
+	CvPlayerAI* pkRecipient = GetInstance(L);
+	const PlayerTypes eRecipient = pkRecipient->GetID();
+	const PlayerTypes ePromiser = (PlayerTypes) lua_tointeger(L, 2);
+	const char* szKind = luaL_checkstring(L, 3);
+	const PlayerTypes eTarget = (PlayerTypes) luaL_optint(L, 4, -1);
+	const bool bApply = luaL_optbool(L, 5, true);
+
+	CvDiplomacyAI* pRecipientDiplo = pkRecipient->GetDiplomacyAI();
+	const PromiseStates eNewState = bApply ? PROMISE_STATE_MADE : NO_PROMISE_STATE;
+
+	// Coop War is structurally different (three-party, its own saved cooperative-war state), so it is
+	// handled apart from the SetXxxPromiseState setters.
+	if (strcmp(szKind, "COOP_WAR") == 0)
+	{
+		const CoopWarStates eNewCW = bApply ? COOP_WAR_STATE_PREPARING : NO_COOP_WAR_STATE;
+
+		// Paired write on BOTH principals (a coop war binds the two of them jointly against the target).
+		pRecipientDiplo->SetCoopWarState(ePromiser, eTarget, eNewCW);
+		GET_PLAYER(ePromiser).GetDiplomacyAI()->SetCoopWarState(eRecipient, eTarget, eNewCW);
+
+		if (bApply)
+		{
+			// The stock accept block's companions, applied to both principals since the promise is mutual:
+			// pursue the target (approach = WAR) and record the reciprocal recent-assist bonus.
+			pRecipientDiplo->SetCivApproach(eTarget, CIV_APPROACH_WAR);
+			GET_PLAYER(ePromiser).GetDiplomacyAI()->SetCivApproach(eTarget, CIV_APPROACH_WAR);
+			pRecipientDiplo->ChangeRecentAssistValue(ePromiser, 300);
+			GET_PLAYER(ePromiser).GetDiplomacyAI()->ChangeRecentAssistValue(eRecipient, 300);
+		}
+		return 0;
+	}
+
+	if (strcmp(szKind, "MILITARY") == 0)
+	{
+		pRecipientDiplo->SetMilitaryPromiseState(ePromiser, eNewState);
+	}
+	else if (strcmp(szKind, "EXPANSION") == 0)
+	{
+		pRecipientDiplo->SetExpansionPromiseState(ePromiser, eNewState);
+	}
+	else if (strcmp(szKind, "BORDER") == 0)
+	{
+		pRecipientDiplo->SetBorderPromiseState(ePromiser, eNewState);
+	}
+	else if (strcmp(szKind, "NO_CONVERT") == 0)
+	{
+		pRecipientDiplo->SetNoConvertPromiseState(ePromiser, eNewState);
+		// The promiser records that the recipient asked it not to convert (stock accept companion).
+		GET_PLAYER(ePromiser).GetDiplomacyAI()->SetPlayerAskedNotToConvert(eRecipient, bApply);
+	}
+	else if (strcmp(szKind, "NO_DIGGING") == 0)
+	{
+		pRecipientDiplo->SetNoDiggingPromiseState(ePromiser, eNewState);
+		GET_PLAYER(ePromiser).GetDiplomacyAI()->SetPlayerAskedNotToDig(eRecipient, bApply);
+	}
+	else if (strcmp(szKind, "SPY") == 0)
+	{
+		pRecipientDiplo->SetSpyPromiseState(ePromiser, eNewState);
+		// Re-evaluate the promiser's spies now assigned to the recipient (stock accept companion).
+		GET_PLAYER(ePromiser).GetEspionageAI()->EvaluateSpiesAssignedToTargetPlayer(eRecipient);
+	}
+	else if (strcmp(szKind, "BULLY_CITY_STATE") == 0)
+	{
+		pRecipientDiplo->SetBullyCityStatePromiseState(ePromiser, eNewState);
+	}
+	else if (strcmp(szKind, "ATTACK_CITY_STATE") == 0)
+	{
+		pRecipientDiplo->SetAttackCityStatePromiseState(ePromiser, eNewState);
+	}
+	else
+	{
+		return luaL_error(L, "SetPromise: unknown promise kind '%s'", szKind);
+	}
+
+	return 0;
 }
 //------------------------------------------------------------------------------
 int CvLuaPlayer::lGetNumWarsFought(lua_State* L)
@@ -14763,6 +14929,7 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 
 				int iGameTurn = GC.getGame().getGameTurn();
 				int iHighestTurnDifference = 0;
+				CvString strPartners;
 
 				for (int iThirdPartyLoop = 0; iThirdPartyLoop < MAX_MAJOR_CIVS; iThirdPartyLoop++)
 				{
@@ -14780,6 +14947,10 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 					if (GET_PLAYER(ePlayer).GetDiplomacyAI()->GetCoopWarState(eThirdParty, pkPlayer->GetID()) != COOP_WAR_STATE_PREPARING)
 						continue;
 
+					if (!strPartners.empty())
+						strPartners += ", ";
+					strPartners += GET_PLAYER(eThirdParty).getCivilizationShortDescription();
+
 					int iTurnDifference = iGameTurn - GET_PLAYER(ePlayer).GetDiplomacyAI()->GetCoopWarStateChangeTurn(eThirdParty, pkPlayer->GetID());
 					if (iTurnDifference > iHighestTurnDifference)
 					{
@@ -14787,7 +14958,7 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 					}
 				}
 
-				kOpinion.m_str = GetLocalizedText("TXT_KEY_DIPLO_COOP_WAR_AGAINST_TURNS", /*10*/ GD_INT_GET(COOP_WAR_SOON_COUNTER) - iHighestTurnDifference);
+				kOpinion.m_str = GetLocalizedText("TXT_KEY_DIPLO_COOP_WAR_AGAINST_TURNS", strPartners, /*10*/ GD_INT_GET(COOP_WAR_SOON_COUNTER) - iHighestTurnDifference);
 				aOpinions.push_back(kOpinion);
 			}
 
@@ -14864,6 +15035,27 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 
 				kOpinion.m_str = str;
 				aOpinions.push_back(kOpinion);
+			}
+
+			// Vox Deorum: in debug mode, show public and private opinions
+			if (MOD_IPC_CHANNEL && (bForceDebugMode || MOD_DIPLO_DEBUG_MODE)) {
+				int iModifier1 = pDiplo->GetScenarioModifier1(ePlayer);
+				if (iModifier1 != 0) {
+					Opinion kOpinion;
+					kOpinion.m_iValue = iModifier1;
+					Localization::String strOpinion = Localization::Lookup("TXT_KEY_SPECIFIC_DIPLO_STRING_1_SELF");
+					kOpinion.m_str = strOpinion.toUTF8();
+					aOpinions.push_back(kOpinion);
+				}
+				
+				int iModifier2 = pDiplo->GetScenarioModifier2(ePlayer);
+				if (iModifier2 != 0) {
+					Opinion kOpinion;
+					kOpinion.m_iValue = iModifier2;
+					Localization::String strOpinion = Localization::Lookup("TXT_KEY_SPECIFIC_DIPLO_STRING_2_SELF");
+					kOpinion.m_str = strOpinion.toUTF8();
+					aOpinions.push_back(kOpinion);
+				}
 			}
 
 			// Untrustworthy friend?
@@ -17166,7 +17358,6 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 		////////////////////////////////////
 		// MODMOD MODIFIERS
 		////////////////////////////////////
-
 		iValue = pDiplo->GetDiploModifiers(ePlayer, aOpinions);
 	}
 
@@ -17313,9 +17504,17 @@ int CvLuaPlayer::lGetOpinionTable(lua_State* L)
 			strOutput.insert(0, strIntensePositiveColor);
 		}
 
+		const size_t PlaceholderPos = strOutput.find("%d");
+		// Vox Deorum: Replace %d placeholder with actual value
+		if (PlaceholderPos != string::npos)
+		{
+			char valueBuffer[16];
+			sprintf(valueBuffer, "%d", -(aOpinions[ui].m_iValue));
+			strOutput.replace(PlaceholderPos, 2, valueBuffer);
+		} 
 		// Should we display the number value of opinion modifiers?
 		// Only do this if the value is non-zero, otherwise it's annoying.
-		if (bShowAllValues && aOpinions[ui].m_iValue != 0)
+		else if (bShowAllValues && aOpinions[ui].m_iValue != 0)
 		{
 			CvString strTemp;
 
@@ -17444,6 +17643,87 @@ int CvLuaPlayer::lGetDiplomacyEvaluation(lua_State* L)
 	lua_settable(L, -3);
 
 	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get ScenarioModifier1
+int CvLuaPlayer::lGetScenarioModifier1(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iOtherPlayer = LuaSupport::ToGameInt(L, 2);
+
+	// Directly get the cached value without triggering Lua callbacks
+	const int iValue = pkPlayer->GetDiplomacyAI()->GetCachedScenarioModifier1((PlayerTypes)iOtherPlayer);
+
+	lua_pushinteger(L, iValue);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get ScenarioModifier2
+int CvLuaPlayer::lGetScenarioModifier2(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iOtherPlayer = LuaSupport::ToGameInt(L, 2);
+
+	// Directly get the cached value without triggering Lua callbacks
+	const int iValue = pkPlayer->GetDiplomacyAI()->GetCachedScenarioModifier2((PlayerTypes)iOtherPlayer);
+
+	lua_pushinteger(L, iValue);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get ScenarioModifier3
+int CvLuaPlayer::lGetScenarioModifier3(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iOtherPlayer = LuaSupport::ToGameInt(L, 2);
+
+	// Directly get the cached value without triggering Lua callbacks
+	const int iValue = pkPlayer->GetDiplomacyAI()->GetCachedScenarioModifier3((PlayerTypes)iOtherPlayer);
+
+	lua_pushinteger(L, iValue);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Set ScenarioModifier1
+int CvLuaPlayer::lSetScenarioModifier1(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iOtherPlayer = LuaSupport::ToGameInt(L, 2);
+	const int iValue = LuaSupport::ToGameInt(L, 3);
+	
+	pkPlayer->GetDiplomacyAI()->SetScenarioModifier1((PlayerTypes)iOtherPlayer, iValue);
+	
+	return 0;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Set ScenarioModifier2
+int CvLuaPlayer::lSetScenarioModifier2(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iOtherPlayer = LuaSupport::ToGameInt(L, 2);
+	const int iValue = LuaSupport::ToGameInt(L, 3);
+	
+	pkPlayer->GetDiplomacyAI()->SetScenarioModifier2((PlayerTypes)iOtherPlayer, iValue);
+	
+	return 0;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Set ScenarioModifier3
+int CvLuaPlayer::lSetScenarioModifier3(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iOtherPlayer = LuaSupport::ToGameInt(L, 2);
+	const int iValue = LuaSupport::ToGameInt(L, 3);
+	
+	pkPlayer->GetDiplomacyAI()->SetScenarioModifier3((PlayerTypes)iOtherPlayer, iValue);
+	
+	return 0;
 }
 
 //------------------------------------------------------------------------------
@@ -17580,7 +17860,10 @@ int CvLuaPlayer::lSetPersona(lua_State* L)
 			CvDiplomacyAI* pDiplo = pkPlayer->GetDiplomacyAI();
 
 			if (!pDiplo)
-							return 0;
+			{
+							lua_pushboolean(L, false);
+							return 1;
+			}
 
 			// Check if argument is a table
 			if (!lua_istable(L, 2))
@@ -17588,7 +17871,9 @@ int CvLuaPlayer::lSetPersona(lua_State* L)
 				luaL_error(L, "SetPersona requires a table argument");
 			}
 
-			// Helper macro to get value from table
+			bool bChanged = false;
+
+			// Helper macro to get value from table and track changes
 #define GET_TABLE_VALUE(key, var) \
 			{ \
 							lua_pushstring(L, key); \
@@ -17598,7 +17883,7 @@ int CvLuaPlayer::lSetPersona(lua_State* L)
 											int value = lua_tointeger(L, -1); \
 											if (value < 1) value = 1; \
 											if (value > 10) value = 10; \
-											if (value >= 0) var = value; \
+											if (var != value) { var = value; bChanged = true; } \
 							} \
 							lua_pop(L, 1); \
 			}
@@ -17639,7 +17924,8 @@ int CvLuaPlayer::lSetPersona(lua_State* L)
 
 #undef GET_TABLE_VALUE
 
-			return 0;
+			lua_pushboolean(L, bChanged);
+			return 1;
 }
 
 //------------------------------------------------------------------------------
@@ -17743,11 +18029,16 @@ int CvLuaPlayer::lIsTradeItemValuedImpossible(lua_State* L)
 	return 1;
 }
 //------------------------------------------------------------------------------
+// Vox Deorum: optional 3rd arg bTreatAsHumanToHuman (default false) mirrors the override on
+// CvDeal::IsPossibleToTradeItem. The agent-mediated trade UI admits items under human-to-human
+// legality, so valuation must be asked the same question or a legal deal reads "Impossible!".
+// Usage: player:GetTotalValueToMeNormal(deal [, bTreatAsHumanToHuman])
 int CvLuaPlayer::lGetTotalValueToMeNormal(lua_State* L)
 {
 	CvPlayerAI* pkThisPlayer = GetInstance(L);
 	CvDeal* pkDeal = luaEx_toDeal(L, 2);
-	int iResult = pkThisPlayer->GetDealAI()->GetDealValue(pkDeal);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
+	int iResult = pkThisPlayer->GetDealAI()->GetDealValue(pkDeal, bTreatAsHumanToHuman);
 
 	if (iResult == INT_MAX || iResult == (INT_MAX * -1))
 	{
@@ -17763,12 +18054,15 @@ int CvLuaPlayer::lGetTotalValueToMeNormal(lua_State* L)
 	return 1;
 }
 //------------------------------------------------------------------------------
+// Vox Deorum: optional 3rd arg bTreatAsHumanToHuman (default false), see lGetTotalValueToMeNormal.
+// Usage: player:GetTotalValueToMe(deal [, bTreatAsHumanToHuman])
 int CvLuaPlayer::lGetTotalValueToMe(lua_State* L)
 {
 	CvPlayerAI* pkThisPlayer = GetInstance(L);
 	CvDeal* pkDeal = luaEx_toDeal(L, 2);
 	int iResult = 0;
-	iResult = pkThisPlayer->GetDealAI()->GetDealValue(pkDeal);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
+	iResult = pkThisPlayer->GetDealAI()->GetDealValue(pkDeal, bTreatAsHumanToHuman);
 	if (iResult < 0)
 	{
 		iResult *= -1;
@@ -20261,11 +20555,17 @@ int CvLuaPlayer::lGetGrandStrategy(lua_State* L)
 int CvLuaPlayer::lSetGrandStrategy(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
+	bool bChanged = false;
+
 	if (pkPlayer && pkPlayer->GetGrandStrategyAI())
 	{
 		const int iGrandStrategy = lua_tointeger(L, 2);
 		AIGrandStrategyTypes eGrandStrategy = (AIGrandStrategyTypes)iGrandStrategy;
-		// Should we refactor?
+
+		// Check if grand strategy actually changed
+		AIGrandStrategyTypes eOldStrategy = pkPlayer->GetGrandStrategyAI()->GetActiveGrandStrategy();
+		if (eOldStrategy != eGrandStrategy) bChanged = true;
+
 		pkPlayer->GetGrandStrategyAI()->SetActiveGrandStrategy(eGrandStrategy);
 		pkPlayer->GetGrandStrategyAI()->SetNumTurnsSinceActiveSet(1);
 		pkPlayer->GetCitySpecializationAI()->SetSpecializationsDirty(SPECIALIZATION_UPDATE_NEW_GRAND_STRATEGY);
@@ -20294,6 +20594,9 @@ int CvLuaPlayer::lSetGrandStrategy(lua_State* L)
 			// If we have a valid new primary pursuit
 			if (eNewPrimaryPursuit != NO_VICTORY_PURSUIT)
 			{
+				// Suggested by Recursive: also set the current victory pursuit.
+				pDiploAI->SetCurrentVictoryPursuit(eNewPrimaryPursuit);
+
 				// Get current primary and secondary pursuits
 				VictoryPursuitTypes eCurrentPrimary = pDiploAI->GetPrimaryVictoryPursuit();
 				VictoryPursuitTypes eCurrentSecondary = pDiploAI->GetSecondaryVictoryPursuit();
@@ -20313,39 +20616,464 @@ int CvLuaPlayer::lSetGrandStrategy(lua_State* L)
 			}
 		}
 	}
+
+	lua_pushboolean(L, bChanged);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get possible techs by calling RecommendNextTech and returning m_ResearchableTechs
+int CvLuaPlayer::lGetPossibleTechs(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+
+	// Vox Deorum: Get optional bPredictNext parameter (defaults to false)
+	// If true, passes the currently researching tech to RecommendNextTech
+	bool bPredictNext = false;
+	if(lua_gettop(L) >= 2)
+	{
+		bPredictNext = lua_toboolean(L, 2);
+	}
+
+	// Call RecommendNextTech to update m_ResearchableTechs
+	CvTechAI* pTechAI = pkPlayer->GetPlayerTechs()->GetTechAI();
+
+	// If bPredictNext is true, get the currently researching tech and pass it as bAssumingTech
+	TechTypes eAssumingTech = NO_TECH;
+	if(bPredictNext)
+	{
+		eAssumingTech = pkPlayer->GetPlayerTechs()->GetCurrentResearch();
+	}
+
+	pTechAI->RecommendNextTech(pkPlayer, NO_TECH, eAssumingTech);
+
+	// Get the researchable techs after the call
+	const CvWeightedVector<int>& researchableTechs = pTechAI->GetResearchableTechs();
+
+	// Push the tech list to Lua as a table
+	lua_createtable(L, researchableTechs.size(), 0);
+	for(int i = 0; i < researchableTechs.size(); i++)
+	{
+		lua_pushinteger(L, researchableTechs.GetElement(i)); // Push the tech ID
+		lua_rawseti(L, -2, i + 1); // Lua arrays are 1-indexed
+	}
+
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: GetPossiblePolicies(ignoreCost, rank = true) returns ranked choices by default.
+// Returns two tables: policies and policy branches
+int CvLuaPlayer::lGetPossiblePolicies(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+
+	// Get optional bIgnoreCost parameter (defaults to false)
+	bool bIgnoreCost = false;
+	if(lua_gettop(L) >= 2)
+	{
+		bIgnoreCost = lua_toboolean(L, 2);
+	}
+
+	// Vox Deorum: Only an explicit false on a cost-free read skips the normal AI ranking.
+	CvPolicyAI* pPolicyAI = pkPlayer->GetPlayerPolicies()->GetPolicyAI();
+	if (bIgnoreCost && lua_isboolean(L, 3) && !lua_toboolean(L, 3) && pkPlayer->isMajorCiv())
+		pPolicyAI->UpdateAdoptablePolicies(pkPlayer, true, false);
+	else
+		pPolicyAI->ChooseNextPolicy(pkPlayer, bIgnoreCost);
+
+	// Get the adoptable policies after the call
+	const CvWeightedVector<int>& adoptablePolicies = pPolicyAI->GetAdoptablePolicies();
+
+	// Create two separate lists: one for policies, one for branches
+	lua_createtable(L, 0, 0); // First table for policies
+	lua_createtable(L, 0, 0); // Second table for branches
+
+	int policyIndex = 1;
+	int branchIndex = 1;
+
+	for(int i = 0; i < adoptablePolicies.size(); i++)
+	{
+		// Note: Policies are stored with branch IDs first, then actual policy IDs offset by NUM_POLICY_BRANCH_TYPES
+		// We need to check if this is a branch or a policy
+		int iElement = adoptablePolicies.GetElement(i);
+		if(iElement >= GC.getNumPolicyBranchInfos())
+		{
+			// This is a policy, adjust the ID and add to the policies table
+			lua_pushinteger(L, iElement - GC.getNumPolicyBranchInfos());
+			lua_rawseti(L, -3, policyIndex++); // -3 because we have two tables on the stack
+		}
+		else
+		{
+			// This is a branch, add to the branches table
+			lua_pushinteger(L, iElement);
+			lua_rawseti(L, -2, branchIndex++); // -2 for the second table
+		}
+	}
+
+	return 2; // Return two tables
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Set the next research to force selection
+int CvLuaPlayer::lSetNextResearch(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iTech = LuaSupport::ToGameInt(L, 2);
+
+	if (pkPlayer && pkPlayer->GetPlayerTechs())
+	{
+		CvTechAI* pTechAI = pkPlayer->GetPlayerTechs()->GetTechAI();
+		pTechAI->SetNextResearch((TechTypes)iTech);
+	}
+
 	return 0;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get the forced next research selection
+int CvLuaPlayer::lGetNextResearch(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+
+	if (pkPlayer && pkPlayer->GetPlayerTechs())
+	{
+		CvTechAI* pTechAI = pkPlayer->GetPlayerTechs()->GetTechAI();
+		lua_pushinteger(L, pTechAI->GetNextResearch());
+		return 1;
+	}
+
+	lua_pushinteger(L, NO_TECH);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Set the next policy to force selection
+// Takes two parameters: policy ID and branch ID (-1 means ignore)
+int CvLuaPlayer::lSetNextPolicy(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iPolicy = LuaSupport::ToGameInt(L, 2);
+	const int iBranch = LuaSupport::ToGameInt(L, 3);
+
+	if (pkPlayer && pkPlayer->GetPlayerPolicies())
+	{
+		CvPolicyAI* pPolicyAI = pkPlayer->GetPlayerPolicies()->GetPolicyAI();
+
+		// Determine what to set based on the parameters
+		// -1 means ignore that parameter
+		int iNextPolicy = -1;
+
+		if (iBranch >= 0)
+		{
+			// Branch is specified, use it directly
+			iNextPolicy = iBranch;
+		}
+		else if (iPolicy >= 0)
+		{
+			// Policy is specified, offset it by the number of branches
+			iNextPolicy = iPolicy + GC.getNumPolicyBranchInfos();
+		}
+
+		pPolicyAI->SetNextPolicy(iNextPolicy);
+	}
+
+	return 0;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get the forced next policy selection
+// Returns two values: policy ID and branch ID (-1 if not set)
+int CvLuaPlayer::lGetNextPolicy(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+
+	if (pkPlayer && pkPlayer->GetPlayerPolicies())
+	{
+		CvPolicyAI* pPolicyAI = pkPlayer->GetPlayerPolicies()->GetPolicyAI();
+		int iNextPolicy = pPolicyAI->GetNextPolicy();
+
+		// Split the stored value into policy and branch
+		if (iNextPolicy >= 0)
+		{
+			if (iNextPolicy >= GC.getNumPolicyBranchInfos())
+			{
+				// This is a policy, return it adjusted and branch as -1
+				lua_pushinteger(L, iNextPolicy - GC.getNumPolicyBranchInfos());
+				lua_pushinteger(L, -1);
+				return 2;
+			}
+			else
+			{
+				// This is a branch, return policy as -1 and the branch ID
+				lua_pushinteger(L, -1);
+				lua_pushinteger(L, iNextPolicy);
+				return 2;
+			}
+		}
+	}
+
+	lua_pushinteger(L, -1);
+	lua_pushinteger(L, -1);
+	return 2;
+}
+
+// Vox Deorum: Return a 1-based array of first-tenet policy IDs, which may be empty.
+int CvLuaPlayer::lGetPossibleFirstTenets(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	std::vector<PolicyTypes> vTenets;
+	if (pkPlayer)
+		pkPlayer->GetPlayerPolicies()->GetPolicyAI()->GetPossibleFirstTenets(pkPlayer, vTenets);
+
+	const int iNumTenets = (int)vTenets.size();
+	lua_createtable(L, iNumTenets, 0);
+	for (int i = 0; i < iNumTenets; ++i)
+	{
+		lua_pushinteger(L, vTenets[i]);
+		lua_rawseti(L, -2, i + 1);
+	}
+	return 1;
+}
+
+// Vox Deorum: Store the first-tenet policy ID, with -1 clearing the pick.
+int CvLuaPlayer::lSetFirstTenet(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iPolicy = (int)luaL_checkinteger(L, 2);
+	if (pkPlayer)
+		pkPlayer->GetPlayerPolicies()->GetPolicyAI()->SetFirstTenet(iPolicy);
+	return 0;
+}
+
+// Vox Deorum: Return the saved first-tenet policy ID, or -1 when empty.
+int CvLuaPlayer::lGetFirstTenet(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_pushinteger(L, pkPlayer ? pkPlayer->GetPlayerPolicies()->GetPolicyAI()->GetFirstTenet() : NO_POLICY);
+	return 1;
+}
+
+// Vox Deorum: Return whether the player meets the ideology unlock condition.
+int CvLuaPlayer::lIsTimeToChooseIdeology(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_pushboolean(L, pkPlayer && pkPlayer->GetPlayerPolicies()->IsTimeToChooseIdeology());
+	return 1;
+}
+
+// Vox Deorum: Set or clear this player's strategist mark from a Lua boolean.
+int CvLuaPlayer::lSetVoxStrategist(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const bool bActive = lua_toboolean(L, 2) != 0;
+	if (pkPlayer)
+		pkPlayer->SetVoxStrategist(bActive);
+
+	return 0;
+}
+
+// Vox Deorum: Return whether this player's strategist mark is active.
+int CvLuaPlayer::lIsVoxStrategist(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsVoxStrategist());
+	return 1;
+}
+
+// Vox Deorum: Return the unresolved wait status for research, policy and ideology.
+int CvLuaPlayer::lGetStrategistWaits(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	lua_createtable(L, 0, 3);
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsStrategistWaiting(CvPlayerAI::STRATEGIST_RESEARCH));
+	lua_setfield(L, -2, "Research");
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsStrategistWaiting(CvPlayerAI::STRATEGIST_POLICY));
+	lua_setfield(L, -2, "Policy");
+	lua_pushboolean(L, pkPlayer && pkPlayer->IsStrategistWaiting(CvPlayerAI::STRATEGIST_IDEOLOGY));
+	lua_setfield(L, -2, "Ideology");
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Add a replay message for this player
+// Parameters: text (string), plotX (int, optional, default -1), plotY (int, optional, default -1)
+int CvLuaPlayer::lAddReplayMessage(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const char* szText = lua_tostring(L, 2);
+	const int iPlotX = luaL_optint(L, 3, -1);
+	const int iPlotY = luaL_optint(L, 4, -1);
+
+	if (pkPlayer && szText)
+	{
+		CvGame& kGame = GC.getGame();
+		// Use type 0 (REPLAY_MESSAGE_MAJOR_EVENT) and the player ID
+		kGame.addReplayMessage((ReplayMessageTypes)0, pkPlayer->GetID(), szText, iPlotX, iPlotY);
+	}
+
+	return 0;
+}
+
+// Vox Deorum: Helper function to check if an economic strategy is blacklisted
+// Blacklisted strategies have immediate effects or are not suitable for LLM decision-making
+static bool IsEconomicStrategyBlacklisted(int iStrategyID)
+{
+	static std::set<int> blacklistedStrategies;
+	static bool initialized = false;
+
+	if (!initialized)
+	{
+		// TradeWithCityState - immediate effect: triggers trade routes with city-states
+		int iTradeWithCityState = GC.getInfoTypeForString("ECONOMICAISTRATEGY_TRADE_WITH_CITY_STATE");
+		if (iTradeWithCityState != -1) blacklistedStrategies.insert(iTradeWithCityState);
+
+		// FoundCity - immediate effect: triggers city founding operations
+		int iFoundCity = GC.getInfoTypeForString("ECONOMICAISTRATEGY_FOUND_CITY");
+		if (iFoundCity != -1) blacklistedStrategies.insert(iFoundCity);
+
+		// InfluenceCityState - immediate effect: asks diplomat to influence city-state
+		int iInfluenceCityState = GC.getInfoTypeForString("ECONOMICAISTRATEGY_INFLUENCE_CITY_STATE");
+		if (iInfluenceCityState != -1) blacklistedStrategies.insert(iInfluenceCityState);
+
+		// ConcertTour - immediate effect: triggers great musician concert tour
+		int iConcertTour = GC.getInfoTypeForString("ECONOMICAISTRATEGY_CONCERT_TOUR");
+		if (iConcertTour != -1) blacklistedStrategies.insert(iConcertTour);
+
+		// NeedArchaeologists - checked with a formula, not suitable for LLM
+		int iNeedArchaeologists = GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_ARCHAEOLOGISTS");
+		if (iNeedArchaeologists != -1) blacklistedStrategies.insert(iNeedArchaeologists);
+
+		// EnoughArchaeologists - checked with a formula, not suitable for LLM
+		int iEnoughArchaeologists = GC.getInfoTypeForString("ECONOMICAISTRATEGY_ENOUGH_ARCHAEOLOGISTS");
+		if (iEnoughArchaeologists != -1) blacklistedStrategies.insert(iEnoughArchaeologists);
+
+		// NeedGuilds - checked with a formula, not suitable for LLM
+		int iNeedGuilds = GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_GUILDS");
+		if (iNeedGuilds != -1) blacklistedStrategies.insert(iNeedGuilds);
+
+		// NeedMuseums - checked with a formula, not suitable for LLM
+		int iNeedMuseums = GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_MUSEUMS");
+		if (iNeedMuseums != -1) blacklistedStrategies.insert(iNeedMuseums);
+
+		// OneOrFewerCoastalCities - checked with a formula, not suitable for LLM
+		int iOneOrFewerCoastalCities = GC.getInfoTypeForString("ECONOMICAISTRATEGY_ONE_OR_FEWER_COASTAL_CITIES");
+		if (iOneOrFewerCoastalCities != -1) blacklistedStrategies.insert(iOneOrFewerCoastalCities);
+
+		initialized = true;
+	}
+
+	return blacklistedStrategies.find(iStrategyID) != blacklistedStrategies.end();
+}
+
+//------------------------------------------------------------------------------
+// Get possible economic strategies (returns only allowed strategy IDs)
+// Optional parameter: includeBlacklisted (default false) - if true, returns blacklisted strategies too
+int CvLuaPlayer::lGetPossibleEconomicStrategies(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	CvEconomicAI* pEconomicAI = pkPlayer->GetEconomicAI();
+	int iNumStrategies = pEconomicAI->GetEconomicAIStrategies()->GetNumEconomicAIStrategies();
+
+	// Check if includeBlacklisted parameter is provided (optional, defaults to false)
+	bool bIncludeBlacklisted = false;
+	if (lua_gettop(L) >= 2 && lua_isboolean(L, 2))
+	{
+		bIncludeBlacklisted = lua_toboolean(L, 2);
+	}
+
+	// Push only allowed strategy IDs to Lua as a table
+	lua_createtable(L, iNumStrategies, 0);
+	int iIndex = 1; // Lua arrays are 1-indexed
+	for (int i = 0; i < iNumStrategies; i++)
+	{
+		EconomicAIStrategyTypes eStrategy = (EconomicAIStrategyTypes)i;
+		CvEconomicAIStrategyXMLEntry* pStrategy = pEconomicAI->GetEconomicAIStrategies()->GetEntry(i);
+		if (pStrategy && pEconomicAI->IsStrategyAllowed(eStrategy, pStrategy))
+		{
+			// Skip blacklisted strategies unless explicitly requested
+			if (!bIncludeBlacklisted && IsEconomicStrategyBlacklisted(i))
+			{
+				continue;
+			}
+
+			lua_pushinteger(L, i);  // Push the strategy ID
+			lua_rawseti(L, -2, iIndex++);
+		}
+	}
+
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Get possible military strategies (returns only allowed strategy IDs)
+int CvLuaPlayer::lGetPossibleMilitaryStrategies(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	CvMilitaryAI* pMilitaryAI = pkPlayer->GetMilitaryAI();
+	int iNumStrategies = pMilitaryAI->GetMilitaryAIStrategies()->GetNumMilitaryAIStrategies();
+
+	// Push only allowed strategy IDs to Lua as a table
+	lua_createtable(L, iNumStrategies, 0);
+	int iIndex = 1; // Lua arrays are 1-indexed
+	for (int i = 0; i < iNumStrategies; i++)
+	{
+		MilitaryAIStrategyTypes eStrategy = (MilitaryAIStrategyTypes)i;
+		CvMilitaryAIStrategyXMLEntry* pStrategy = pMilitaryAI->GetMilitaryAIStrategies()->GetEntry(i);
+		if (pStrategy && pMilitaryAI->IsStrategyAllowed(eStrategy, pStrategy))
+		{
+			lua_pushinteger(L, i);  // Push the strategy ID
+			lua_rawseti(L, -2, iIndex++);
+		}
+	}
+
+	return 1;
 }
 
 //------------------------------------------------------------------------------
 //array, array GetEconomicStrategies();
 // Returns two arrays: first with strategy IDs, second with corresponding active turns
+// Optional parameter: includeBlacklisted (default false) - if true, returns blacklisted strategies too
 int CvLuaPlayer::lGetEconomicStrategies(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
 	lua_newtable(L); // Create the first array (strategy IDs)
 	lua_newtable(L); // Create the second array (active turns)
-	
+
+	// Check if includeBlacklisted parameter is provided (optional, defaults to false)
+	bool bIncludeBlacklisted = false;
+	if (lua_gettop(L) >= 2 && lua_isboolean(L, 2))
+	{
+		bIncludeBlacklisted = lua_toboolean(L, 2);
+	}
+
 	if (pkPlayer && pkPlayer->GetEconomicAI())
 	{
 		int iCurrentTurn = GC.getGame().getGameTurn();
 		int iNumStrategies = pkPlayer->GetEconomicAI()->GetEconomicAIStrategies()->GetNumEconomicAIStrategies();
 		int iActiveCount = 0;
-		
+
 		for (int i = 0; i < iNumStrategies; i++)
 		{
 			EconomicAIStrategyTypes eStrategy = (EconomicAIStrategyTypes)i;
 			if (pkPlayer->GetEconomicAI()->IsUsingStrategy(eStrategy))
 			{
+				// Skip blacklisted strategies unless explicitly requested
+				if (!bIncludeBlacklisted && IsEconomicStrategyBlacklisted(i))
+				{
+					continue;
+				}
+
 				int iTurnAdopted = pkPlayer->GetEconomicAI()->GetTurnStrategyAdopted(eStrategy);
 				int iActiveTurns = (iTurnAdopted != -1) ? (iCurrentTurn - iTurnAdopted) : 0;
-				
+
 				iActiveCount++;
-				
+
 				// Add to strategy IDs array
 				lua_pushinteger(L, iActiveCount);
 				lua_pushinteger(L, i);
 				lua_settable(L, -4);
-				
+
 				// Add to active turns array
 				lua_pushinteger(L, iActiveCount);
 				lua_pushinteger(L, iActiveTurns);
@@ -20353,53 +21081,122 @@ int CvLuaPlayer::lGetEconomicStrategies(lua_State* L)
 			}
 		}
 	}
-	
+
 	return 2;
 }
 
 //------------------------------------------------------------------------------
 //void SetEconomicStrategies(array enabledStrategies);
 // Takes an array of strategy IDs to enable, all others will be disabled
+// Optional parameter: includeBlacklisted (default false) - if true, allows setting blacklisted strategies too
 int CvLuaPlayer::lSetEconomicStrategies(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
+	bool bChanged = false;
+
 	if (pkPlayer && pkPlayer->GetEconomicAI())
 	{
-		int iNumStrategies = pkPlayer->GetEconomicAI()->GetEconomicAIStrategies()->GetNumEconomicAIStrategies();
-		
-		// First, disable all strategies
-		for (int i = 0; i < iNumStrategies; i++)
+		CvEconomicAI* pEconomicAI = pkPlayer->GetEconomicAI();
+		int iNumStrategies = pEconomicAI->GetEconomicAIStrategies()->GetNumEconomicAIStrategies();
+		int iNumFlavors = GC.getNumFlavorTypes();
+
+		// Check if includeBlacklisted parameter is provided (optional, defaults to false)
+		bool bIncludeBlacklisted = false;
+		if (lua_gettop(L) >= 3 && lua_isboolean(L, 3))
 		{
-			EconomicAIStrategyTypes eStrategy = (EconomicAIStrategyTypes)i;
-			pkPlayer->GetEconomicAI()->SetUsingStrategy(eStrategy, false);
+			bIncludeBlacklisted = lua_toboolean(L, 3);
 		}
-		
-		// Check if argument is a table (array)
+
+		// Extract incoming strategies into a set for comparison
+		std::set<int> newStrategies;
 		if (lua_istable(L, 2))
 		{
-			// Get array length
 			int iLen = lua_objlen(L, 2);
-			
-			// Enable strategies specified in the array
 			for (int i = 1; i <= iLen; i++)
 			{
 				lua_rawgeti(L, 2, i);
 				if (lua_isnumber(L, -1))
 				{
 					const int iStrategy = lua_tointeger(L, -1);
-					
-					// Validate strategy ID
 					if (iStrategy >= 0 && iStrategy < iNumStrategies)
 					{
-						EconomicAIStrategyTypes eStrategy = (EconomicAIStrategyTypes)iStrategy;
-						pkPlayer->GetEconomicAI()->SetUsingStrategy(eStrategy, true);
+						if (bIncludeBlacklisted || !IsEconomicStrategyBlacklisted(iStrategy))
+						{
+							newStrategies.insert(iStrategy);
+						}
 					}
 				}
 				lua_pop(L, 1);
 			}
 		}
+
+		// Temporary flavor array for applying changes
+		CvEnumMap<FlavorTypes, int> tempFlavors;
+		tempFlavors.init();
+
+		// Compare current strategies with new strategies
+		for (int i = 0; i < iNumStrategies; i++)
+		{
+			if (bIncludeBlacklisted || !IsEconomicStrategyBlacklisted(i))
+			{
+				EconomicAIStrategyTypes eStrategy = (EconomicAIStrategyTypes)i;
+				bool bCurrentlyUsing = pEconomicAI->IsUsingStrategy(eStrategy);
+				bool bShouldUse = newStrategies.count(i) > 0;
+
+				if (bCurrentlyUsing != bShouldUse)
+				{
+					bChanged = true;
+					CvEconomicAIStrategyXMLEntry* pStrategy = pEconomicAI->GetEconomicAIStrategies()->GetEntry(i);
+
+					if (bShouldUse)
+					{
+						// Adopting strategy - apply positive flavor changes
+						pEconomicAI->SetUsingStrategy(eStrategy, true);
+
+						// Apply player flavor changes
+						for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+						{
+							tempFlavors[iFlavorLoop] = pStrategy->GetPlayerFlavorValue(iFlavorLoop);
+						}
+						pkPlayer->GetFlavorManager()->ChangeActivePersonalityFlavors(tempFlavors, pStrategy->GetType(), true);
+
+						// Apply city flavor changes
+						for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+						{
+							tempFlavors[iFlavorLoop] = pStrategy->GetCityFlavorValue(iFlavorLoop);
+						}
+						pkPlayer->GetFlavorManager()->ChangeCityFlavors(tempFlavors, pStrategy->GetType(), true);
+					}
+					else
+					{
+						// Ending strategy - apply negative flavor changes
+						pEconomicAI->SetUsingStrategy(eStrategy, false);
+
+						// Apply negative player flavor changes
+						for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+						{
+							tempFlavors[iFlavorLoop] = -pStrategy->GetPlayerFlavorValue(iFlavorLoop);
+						}
+						pkPlayer->GetFlavorManager()->ChangeActivePersonalityFlavors(tempFlavors, pStrategy->GetType(), false);
+
+						// Apply negative city flavor changes
+						for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+						{
+							tempFlavors[iFlavorLoop] = -pStrategy->GetCityFlavorValue(iFlavorLoop);
+						}
+						pkPlayer->GetFlavorManager()->ChangeCityFlavors(tempFlavors, pStrategy->GetType(), false);
+					}
+				}
+
+				// Force refresh the adopted turn to avoid in-game AI overriding
+				pEconomicAI->SetTurnStrategyAdopted(eStrategy,
+					bShouldUse ? GC.getGame().getGameTurn() + 10 : GC.getGame().getGameTurn());
+			}
+		}
 	}
-	return 0;
+
+	lua_pushboolean(L, bChanged);
+	return 1;
 }
 
 //------------------------------------------------------------------------------
@@ -20449,43 +21246,836 @@ int CvLuaPlayer::lGetMilitaryStrategies(lua_State* L)
 int CvLuaPlayer::lSetMilitaryStrategies(lua_State* L)
 {
 	CvPlayerAI* pkPlayer = GetInstance(L);
+	bool bChanged = false;
+
 	if (pkPlayer && pkPlayer->GetMilitaryAI())
 	{
-		int iNumStrategies = pkPlayer->GetMilitaryAI()->GetMilitaryAIStrategies()->GetNumMilitaryAIStrategies();
-		
-		// First, disable all strategies
-		for (int i = 0; i < iNumStrategies; i++)
-		{
-			MilitaryAIStrategyTypes eStrategy = (MilitaryAIStrategyTypes)i;
-			pkPlayer->GetMilitaryAI()->SetUsingStrategy(eStrategy, false);
-		}
-		
-		// Check if argument is a table (array)
+		CvMilitaryAI* pMilitaryAI = pkPlayer->GetMilitaryAI();
+		int iNumStrategies = pMilitaryAI->GetMilitaryAIStrategies()->GetNumMilitaryAIStrategies();
+		int iNumFlavors = GC.getNumFlavorTypes();
+
+		// Extract incoming strategies into a set for comparison
+		std::set<int> newStrategies;
 		if (lua_istable(L, 2))
 		{
-			// Get array length
 			int iLen = lua_objlen(L, 2);
-			
-			// Enable strategies specified in the array
 			for (int i = 1; i <= iLen; i++)
 			{
 				lua_rawgeti(L, 2, i);
 				if (lua_isnumber(L, -1))
 				{
 					const int iStrategy = lua_tointeger(L, -1);
-					
-					// Validate strategy ID
 					if (iStrategy >= 0 && iStrategy < iNumStrategies)
 					{
-						MilitaryAIStrategyTypes eStrategy = (MilitaryAIStrategyTypes)iStrategy;
-						pkPlayer->GetMilitaryAI()->SetUsingStrategy(eStrategy, true);
+						newStrategies.insert(iStrategy);
 					}
 				}
 				lua_pop(L, 1);
 			}
 		}
+
+		// Temporary flavor array for applying changes
+		CvEnumMap<FlavorTypes, int> tempFlavors;
+		tempFlavors.init();
+
+		// Compare current strategies with new strategies
+		for (int i = 0; i < iNumStrategies; i++)
+		{
+			MilitaryAIStrategyTypes eStrategy = (MilitaryAIStrategyTypes)i;
+			bool bCurrentlyUsing = pMilitaryAI->IsUsingStrategy(eStrategy);
+			bool bShouldUse = newStrategies.count(i) > 0;
+
+			if (bCurrentlyUsing != bShouldUse)
+			{
+				bChanged = true;
+				CvMilitaryAIStrategyXMLEntry* pStrategy = pMilitaryAI->GetMilitaryAIStrategies()->GetEntry(i);
+
+				if (bShouldUse)
+				{
+					// Adopting strategy - apply positive flavor changes
+					pMilitaryAI->SetUsingStrategy(eStrategy, true);
+
+					// Apply player flavor changes
+					for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+					{
+						tempFlavors[iFlavorLoop] = pStrategy->GetPlayerFlavorValue(iFlavorLoop);
+					}
+					pkPlayer->GetFlavorManager()->ChangeActivePersonalityFlavors(tempFlavors, pStrategy->GetType(), true);
+
+					// Apply city flavor changes
+					for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+					{
+						tempFlavors[iFlavorLoop] = pStrategy->GetCityFlavorValue(iFlavorLoop);
+					}
+					pkPlayer->GetFlavorManager()->ChangeCityFlavors(tempFlavors, pStrategy->GetType(), true);
+
+					// Update city specializations if required
+					if (pStrategy->RequiresCitySpecializationUpdate())
+					{
+						pkPlayer->GetCitySpecializationAI()->SetSpecializationsDirty(SPECIALIZATION_UPDATE_STRATEGY_NOW_ON);
+					}
+				}
+				else
+				{
+					// Ending strategy - apply negative flavor changes
+					pMilitaryAI->SetUsingStrategy(eStrategy, false);
+
+					// Apply negative player flavor changes
+					for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+					{
+						tempFlavors[iFlavorLoop] = -pStrategy->GetPlayerFlavorValue(iFlavorLoop);
+					}
+					pkPlayer->GetFlavorManager()->ChangeActivePersonalityFlavors(tempFlavors, pStrategy->GetType(), false);
+
+					// Apply negative city flavor changes
+					for (int iFlavorLoop = 0; iFlavorLoop < iNumFlavors; iFlavorLoop++)
+					{
+						tempFlavors[iFlavorLoop] = -pStrategy->GetCityFlavorValue(iFlavorLoop);
+					}
+					pkPlayer->GetFlavorManager()->ChangeCityFlavors(tempFlavors, pStrategy->GetType(), false);
+
+					// Update city specializations if required
+					if (pStrategy->RequiresCitySpecializationUpdate())
+					{
+						pkPlayer->GetCitySpecializationAI()->SetSpecializationsDirty(SPECIALIZATION_UPDATE_STRATEGY_NOW_OFF);
+					}
+				}
+			}
+
+			// Force refresh the adopted turn to avoid in-game AI overriding
+			pMilitaryAI->SetTurnStrategyAdopted(eStrategy,
+				bShouldUse ? GC.getGame().getGameTurn() + 10 : GC.getGame().getGameTurn());
+		}
 	}
-	return 0;
+
+	lua_pushboolean(L, bChanged);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get the number of tactical zones
+//------------------------------------------------------------------------------
+int CvLuaPlayer::lGetNumTacticalZones(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if (pkPlayer && pkPlayer->GetTacticalAI())
+	{
+		CvTacticalAnalysisMap* pTactMap = pkPlayer->GetTacticalAI()->GetTacticalAnalysisMap();
+		if (pTactMap)
+		{
+			lua_pushinteger(L, pTactMap->GetNumZones());
+			return 1;
+		}
+	}
+	lua_pushinteger(L, 0);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get tactical zone information by index
+// Returns a table with zone information
+//------------------------------------------------------------------------------
+int CvLuaPlayer::lGetTacticalZone(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	const int iIndex = LuaSupport::ToGameInt(L, 2);
+
+	if (pkPlayer && pkPlayer->GetTacticalAI())
+	{
+		CvTacticalAnalysisMap* pTactMap = pkPlayer->GetTacticalAI()->GetTacticalAnalysisMap();
+		if (pTactMap)
+		{
+			CvTacticalDominanceZone* pZone = pTactMap->GetZoneByIndex(iIndex);
+			if (pZone)
+			{
+				// Create a Lua table to return zone information
+				lua_createtable(L, 0, 10);
+
+				// Zone ID
+				lua_pushinteger(L, pZone->GetZoneID());
+				lua_setfield(L, -2, "ZoneID");
+
+				// Territory type
+				const char* territoryType = "None";
+				switch (pZone->GetTerritoryType())
+				{
+					case TACTICAL_TERRITORY_FRIENDLY: territoryType = "Friendly"; break;
+					case TACTICAL_TERRITORY_ENEMY: territoryType = "Enemy"; break;
+					case TACTICAL_TERRITORY_NEUTRAL: territoryType = "Neutral"; break;
+				}
+				lua_pushstring(L, territoryType);
+				lua_setfield(L, -2, "Territory");
+
+				// Dominance flag
+				const char* dominance = "No Units";
+				switch (pZone->GetOverallDominanceFlag())
+				{
+					case TACTICAL_DOMINANCE_FRIENDLY: dominance = "Friendly"; break;
+					case TACTICAL_DOMINANCE_ENEMY: dominance = "Enemy"; break;
+					case TACTICAL_DOMINANCE_EVEN: dominance = "Even"; break;
+				}
+				lua_pushstring(L, dominance);
+				lua_setfield(L, -2, "Dominance");
+
+				// Domain
+				lua_pushstring(L, pZone->GetDomain() == DOMAIN_SEA ? "Sea" : "Land");
+				lua_setfield(L, -2, "Domain");
+
+				// Posture
+				const char* posture = "NONE";
+				switch (pZone->GetPosture())
+				{
+					case TACTICAL_POSTURE_WITHDRAW: posture = "Withdraw"; break;
+					case TACTICAL_POSTURE_ATTRITION: posture = "Attrition"; break;
+					case TACTICAL_POSTURE_EXPLOIT_FLANKS: posture = "Exploit Flanks"; break;
+					case TACTICAL_POSTURE_STEAMROLL: posture = "Steamroll"; break;
+					case TACTICAL_POSTURE_SURGICAL_CITY_STRIKE: posture = "Surgical City Strike"; break;
+					case TACTICAL_POSTURE_HEDGEHOG: posture = "Hedgehog"; break;
+					case TACTICAL_POSTURE_COUNTERATTACK: posture = "Counterattack"; break;
+				}
+				lua_pushstring(L, posture);
+				lua_setfield(L, -2, "Posture");
+
+				// Area ID
+				lua_pushinteger(L, pZone->GetAreaID());
+				lua_setfield(L, -2, "AreaID");
+
+				// Zone city (if any)
+				CvCity* pCity = pZone->GetZoneCity();
+				if (pCity)
+				{
+					lua_pushstring(L, pCity->getName());
+				}
+				else
+				{
+					lua_pushnil(L);
+				}
+				lua_setfield(L, -2, "City");
+
+				// Center coordinates
+				lua_pushinteger(L, pZone->GetCenterX());
+				lua_setfield(L, -2, "CenterX");
+
+				lua_pushinteger(L, pZone->GetCenterY());
+				lua_setfield(L, -2, "CenterY");
+
+				// Number of plots in zone
+				lua_pushinteger(L, pZone->GetNumPlots());
+				lua_setfield(L, -2, "Plots");
+
+				// Dominance zone value (priority)
+				lua_pushinteger(L, pZone->GetDominanceZoneValue());
+				lua_setfield(L, -2, "Value");
+
+				// Strength information
+				lua_pushinteger(L, pZone->GetOverallFriendlyStrength());
+				lua_setfield(L, -2, "FriendlyStrength");
+
+				lua_pushinteger(L, pZone->GetOverallEnemyStrength());
+				lua_setfield(L, -2, "EnemyStrength");
+
+				lua_pushinteger(L, pZone->GetNeutralStrength());
+				lua_setfield(L, -2, "NeutralStrength");
+
+				// Neighboring zones
+				const std::vector<int>& neighbors = pZone->GetNeighboringZones();
+				lua_createtable(L, static_cast<int>(neighbors.size()), 0);
+				for (size_t i = 0; i < neighbors.size(); i++)
+				{
+					lua_pushinteger(L, neighbors[i]);
+					lua_rawseti(L, -2, static_cast<int>(i + 1));
+				}
+				lua_setfield(L, -2, "Neighbors");
+
+				return 1;
+			}
+		}
+	}
+
+	lua_pushnil(L);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get best settlement locations information
+// Arguments: topK (integer, optional, default 0 = all plots)
+// Returns: array of strings with settlement info
+//------------------------------------------------------------------------------
+int CvLuaPlayer::lGetBestSettlementInfo(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if (!pkPlayer)
+	{
+		lua_createtable(L, 0, 0);
+		return 1;
+	}
+
+	// Get optional topK parameter (default 0 = all plots)
+	int iTopK = luaL_optint(L, 2, 0);
+
+	// Get the best settle plots
+	std::vector<SPlotWithScore> vPlots = pkPlayer->GetBestSettlePlots(NULL, NULL, false, iTopK);
+	if (vPlots.empty())
+	{
+		lua_createtable(L, 0, 0);
+		return 1;
+	}
+
+	// Create array table
+	lua_createtable(L, static_cast<int>(vPlots.size()), 0);
+	int index = 1;
+
+	// Iterate through plots (best plots are at the end, so reverse iteration)
+	for (int i = static_cast<int>(vPlots.size()) - 1; i >= 0; i--)
+	{
+		CvPlot* pSettlePlot = vPlots[i].pPlot;
+		if (!pSettlePlot)
+			continue;
+
+		// Build the information string
+		int iX = pSettlePlot->getX();
+		int iY = pSettlePlot->getY();
+
+		// Calculate quality measure with sqrt scaling: sqrt(percentage/100) * 100
+		int iQualityMeasure = pkPlayer->GetSettlePlotQualityMeasure(pSettlePlot);
+		int iQualityPercent = (int)(sqrt((double)(iQualityMeasure + 50) / 100.0) * 100);
+
+		// Build string: coordinates (Quality always present, then optional info)
+		CvString result;
+		result.Format("%d, %d (Quality: %d%%", iX, iY, iQualityPercent);
+
+		// Add distance from our closest city
+		int iOurDist = pkPlayer->GetCityDistancePathLength(pSettlePlot);
+		if (iOurDist != INT_MAX && iOurDist >= 0)
+		{
+			CvString temp;
+			temp.Format("; %d tiles from us", iOurDist);
+			result += temp;
+		}
+
+		// Check for nearby foreign city
+		CvCity* pClosestCity = GC.getGame().GetClosestCityByPathLength(pSettlePlot, true);
+		if (pClosestCity && pClosestCity->getOwner() != pkPlayer->GetID())
+		{
+			CvString temp;
+			int iTheirDist = GC.getGame().GetClosestCityDistancePathLength(pSettlePlot, true);
+			CvPlayer& foreignPlayer = GET_PLAYER(pClosestCity->getOwner());
+			temp.Format("; near %s, %d tiles away", foreignPlayer.getCivilizationShortDescription(), iTheirDist);
+			result += temp;
+		}
+
+		// Check for new continent
+		const CvLandmass* pLandmass = GC.getMap().getLandmassById(pSettlePlot->getLandmass());
+		if (pLandmass && pLandmass->getCitiesPerPlayer(pkPlayer->GetID()) == 0 && pkPlayer->getNumCities() > 0)
+		{
+			result += "; New Continent";
+		}
+
+		// Close parentheses
+		result += ")";
+
+		// Add to array
+		lua_pushstring(L, result.c_str());
+		lua_rawseti(L, -2, index++);
+	}
+
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Set custom flavor values that auto-expire after 10 turns
+int CvLuaPlayer::lSetCustomFlavors(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if (!pkPlayer)
+	{
+		lua_pushboolean(L, false);
+		return 1;
+	}
+
+	CvFlavorManager* pFlavorManager = pkPlayer->GetFlavorManager();
+	if (!pFlavorManager)
+	{
+		lua_pushboolean(L, false);
+		return 1;
+	}
+
+	// Expect a Lua table of flavor name->value pairs
+	if (!lua_istable(L, 2))
+	{
+		lua_pushboolean(L, false);
+		return 1;
+	}
+
+	// Build a CvEnumMap with flavor values
+	CvEnumMap<FlavorTypes, int> flavors;
+	flavors.init(50);
+	pFlavorManager->GetCustomFlavors(flavors);
+
+	// Iterate through the Lua table and override provided flavors
+
+	// Iterate through the Lua table
+	lua_pushnil(L); // First key
+	while (lua_next(L, 2) != 0)
+	{
+		// Key is at index -2, value is at index -1
+		if (lua_isstring(L, -2))
+		{
+			const char* szFlavorKey = lua_tostring(L, -2);
+			int iValue = LuaSupport::ToGameInt(L, -1);
+
+			// Convert FLAVOR_XXX string to FlavorTypes enum
+			FlavorTypes eFlavor = (FlavorTypes)GC.getInfoTypeForString(szFlavorKey);
+			if (eFlavor != NO_FLAVOR && eFlavor >= 0 && eFlavor < GC.getNumFlavorTypes())
+			{
+				flavors[eFlavor] = iValue;
+			}
+		}
+
+		// Remove value, keep key for next iteration
+		lua_pop(L, 1);
+	}
+
+	// Call SetCustomFlavors
+	pFlavorManager->SetCustomFlavors(flavors);
+
+	// Vox Deorum: Auto-activate economic strategies based on custom flavor thresholds
+	CvEconomicAI* pEconomicAI = pkPlayer->GetEconomicAI();
+	if (pEconomicAI)
+	{
+		// Get flavor type IDs
+		FlavorTypes eFlavorHappiness = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_HAPPINESS");
+		FlavorTypes eFlavorRecon = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_RECON");
+		FlavorTypes eFlavorNavalRecon = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_NAVAL_RECON");
+		FlavorTypes eFlavorDiplomacy = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_DIPLOMACY");
+		FlavorTypes eFlavorSpaceship = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_SPACESHIP");
+		FlavorTypes eFlavorReligion = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_RELIGION");
+		FlavorTypes eFlavorExpansion = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_EXPANSION");
+
+		// Get strategy type IDs
+		EconomicAIStrategyTypes eStrategyNeedHappiness = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_HAPPINESS");
+		EconomicAIStrategyTypes eStrategyNeedHappinessCritical = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_HAPPINESS_CRITICAL");
+		EconomicAIStrategyTypes eStrategyLosingMoney = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_LOSING_MONEY");
+		EconomicAIStrategyTypes eStrategyNeedRecon = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_RECON");
+		EconomicAIStrategyTypes eStrategyNeedReconSea = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_RECON_SEA");
+		EconomicAIStrategyTypes eStrategyNeedDiplomats = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_DIPLOMATS");
+		EconomicAIStrategyTypes eStrategyNeedDiplomatsCritical = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_NEED_DIPLOMATS_CRITICAL");
+		EconomicAIStrategyTypes eStrategySpaceshipHomeStretch = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_GS_SPACESHIP_HOMESTRETCH");
+		EconomicAIStrategyTypes eStrategyBuildingReligion = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_DEVELOPING_RELIGION");
+		EconomicAIStrategyTypes eStrategyEnoughExpansion = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_ENOUGH_EXPANSION");
+		EconomicAIStrategyTypes eStrategyGSDiplomacy = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_GS_DIPLOMACY");
+		EconomicAIStrategyTypes eStrategyGSSpaceship = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_GS_SPACESHIP");
+		EconomicAIStrategyTypes eStrategyGSCulture = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_GS_CULTURE");
+		EconomicAIStrategyTypes eStrategyGSConquest = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_GS_CONQUEST");
+		EconomicAIStrategyTypes eStrategyEarlyExpansion = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_EARLY_EXPANSION");
+		EconomicAIStrategyTypes eStrategyExpandToOtherContinents = (EconomicAIStrategyTypes)GC.getInfoTypeForString("ECONOMICAISTRATEGY_EXPAND_TO_OTHER_CONTINENTS");
+
+		// Build set of strategies that should be enabled based on custom flavor thresholds
+		std::set<int> strategiesToEnable;
+
+		// ECONOMICAISTRATEGY_NEED_HAPPINESS: if custom happiness > 60
+		if (eStrategyNeedHappiness != NO_ECONOMICAISTRATEGY && eFlavorHappiness != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorHappiness, 60))
+			{
+				strategiesToEnable.insert((int)eStrategyNeedHappiness);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_NEED_HAPPINESS_CRITICAL: if custom happiness > 80
+		if (eStrategyNeedHappinessCritical != NO_ECONOMICAISTRATEGY && eFlavorHappiness != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorHappiness, 80))
+			{
+				strategiesToEnable.insert((int)eStrategyNeedHappinessCritical);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_LOSING_MONEY: if economic AI precondition is met
+		if (eStrategyLosingMoney != NO_ECONOMICAISTRATEGY)
+		{
+			if (EconomicAIHelpers::IsTestStrategy_LosingMoney(eStrategyLosingMoney, pkPlayer))
+			{
+				strategiesToEnable.insert((int)eStrategyLosingMoney);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_NEED_RECON: if recon > 70
+		if (eStrategyNeedRecon != NO_ECONOMICAISTRATEGY && eFlavorRecon != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorRecon, 70))
+			{
+				strategiesToEnable.insert((int)eStrategyNeedRecon);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_NEED_RECON_SEA: if sea recon > 70
+		if (eStrategyNeedReconSea != NO_ECONOMICAISTRATEGY && eFlavorNavalRecon != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorNavalRecon, 70))
+			{
+				strategiesToEnable.insert((int)eStrategyNeedReconSea);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_NEED_DIPLOMATS: if diplomacy > 70
+		if (eStrategyNeedDiplomats != NO_ECONOMICAISTRATEGY && eFlavorDiplomacy != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorDiplomacy, 70))
+			{
+				strategiesToEnable.insert((int)eStrategyNeedDiplomats);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_NEED_DIPLOMATS_CRITICAL: if diplomacy > 90
+		if (eStrategyNeedDiplomatsCritical != NO_ECONOMICAISTRATEGY && eFlavorDiplomacy != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorDiplomacy, 90))
+			{
+				strategiesToEnable.insert((int)eStrategyNeedDiplomatsCritical);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_GS_SPACESHIP_HOMESTRETCH: if spaceship > 90
+		if (eStrategySpaceshipHomeStretch != NO_ECONOMICAISTRATEGY && eFlavorSpaceship != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorSpaceship, 90))
+			{
+				strategiesToEnable.insert((int)eStrategySpaceshipHomeStretch);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_DEVELOPING_RELIGION: if religion > 60
+		if (eStrategyBuildingReligion != NO_ECONOMICAISTRATEGY && eFlavorReligion != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorReligion, 60))
+			{
+				strategiesToEnable.insert((int)eStrategyBuildingReligion);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_ENOUGH_EXPANSION: if expansion < 30
+		if (eStrategyEnoughExpansion != NO_ECONOMICAISTRATEGY && eFlavorExpansion != NO_FLAVOR)
+		{
+			if (!pFlavorManager->IsCustomFlavorHigherThan(eFlavorExpansion, 30))
+			{
+				strategiesToEnable.insert((int)eStrategyEnoughExpansion);
+			}
+		}
+
+		// Grand strategy checks based on diplomacy AI
+		CvDiplomacyAI* pDiplomacyAI = pkPlayer->GetDiplomacyAI();
+		if (pDiplomacyAI)
+		{
+			// ECONOMICAISTRATEGY_GS_DIPLOMACY: if grand strategy is diplomacy
+			if (eStrategyGSDiplomacy != NO_ECONOMICAISTRATEGY && pDiplomacyAI->IsGoingForDiploVictory())
+			{
+				strategiesToEnable.insert((int)eStrategyGSDiplomacy);
+			}
+
+			// ECONOMICAISTRATEGY_GS_SPACESHIP: if grand strategy is spaceship
+			if (eStrategyGSSpaceship != NO_ECONOMICAISTRATEGY && pDiplomacyAI->IsGoingForSpaceshipVictory())
+			{
+				strategiesToEnable.insert((int)eStrategyGSSpaceship);
+			}
+
+			// ECONOMICAISTRATEGY_GS_CULTURE: if grand strategy is culture
+			if (eStrategyGSCulture != NO_ECONOMICAISTRATEGY && pDiplomacyAI->IsGoingForCultureVictory())
+			{
+				strategiesToEnable.insert((int)eStrategyGSCulture);
+			}
+
+			// ECONOMICAISTRATEGY_GS_CONQUEST: if grand strategy is conquest
+			if (eStrategyGSConquest != NO_ECONOMICAISTRATEGY && pDiplomacyAI->IsGoingForWorldConquest())
+			{
+				strategiesToEnable.insert((int)eStrategyGSConquest);
+			}
+		}
+
+		// ECONOMICAISTRATEGY_EARLY_EXPANSION: if expansion > 60 then check the in-game code
+		if (eStrategyEarlyExpansion != NO_ECONOMICAISTRATEGY && eFlavorExpansion != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorExpansion, 60))
+			{
+				if (EconomicAIHelpers::IsTestStrategy_EarlyExpansion(eStrategyEarlyExpansion, pkPlayer))
+				{
+					strategiesToEnable.insert((int)eStrategyEarlyExpansion);
+				}
+				else
+				{
+					// Or, check ECONOMICAISTRATEGY_EXPAND_TO_OTHER_CONTINENTS
+					if (eStrategyExpandToOtherContinents != NO_ECONOMICAISTRATEGY)
+					{
+						if (EconomicAIHelpers::IsTestStrategy_ExpandToOtherContinents(eStrategyExpandToOtherContinents, pkPlayer))
+						{
+							strategiesToEnable.insert((int)eStrategyExpandToOtherContinents);
+						}
+					}
+				}
+			}
+		}
+
+		// Loop through all economic strategies and update their state
+		int iNumStrategies = pEconomicAI->GetEconomicAIStrategies()->GetNumEconomicAIStrategies();
+		for (int i = 0; i < iNumStrategies; i++)
+		{
+			if (IsEconomicStrategyBlacklisted(i))
+			{
+				continue;
+			}
+			
+			EconomicAIStrategyTypes eStrategy = (EconomicAIStrategyTypes)i;
+			bool bCurrentlyUsing = pEconomicAI->IsUsingStrategy(eStrategy);
+			bool bShouldUse = strategiesToEnable.count(i) > 0;
+
+			if (bCurrentlyUsing != bShouldUse)
+			{
+				pEconomicAI->SetUsingStrategy(eStrategy, bShouldUse);
+			}
+
+			// Force refresh the adopted turn to avoid in-game AI overriding
+			pEconomicAI->SetTurnStrategyAdopted(eStrategy,
+				bShouldUse ? GC.getGame().getGameTurn() + 10 : GC.getGame().getGameTurn());
+		}
+	}
+
+	// Vox Deorum: Auto-activate military strategies based on custom flavor thresholds
+	CvMilitaryAI* pMilitaryAI = pkPlayer->GetMilitaryAI();
+	if (pMilitaryAI)
+	{
+		// Get flavor type IDs
+		FlavorTypes eFlavorDefense = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_DEFENSE");
+		FlavorTypes eFlavorNaval = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_NAVAL");
+
+		// Get strategy type IDs
+		MilitaryAIStrategyTypes eStrategyEmpireDefense = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_EMPIRE_DEFENSE");
+		MilitaryAIStrategyTypes eStrategyEmpireDefenseCritical = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_EMPIRE_DEFENSE_CRITICAL");
+		MilitaryAIStrategyTypes eStrategyNeedNavalUnits = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_NEED_NAVAL_UNITS");
+		MilitaryAIStrategyTypes eStrategyNeedNavalUnitsCritical = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_NEED_NAVAL_UNITS_CRITICAL");
+		MilitaryAIStrategyTypes eStrategyEnoughNavalUnits = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_ENOUGH_NAVAL_UNITS");
+		MilitaryAIStrategyTypes eStrategyEradicateBarbarians = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_ERADICATE_BARBARIANS");
+		MilitaryAIStrategyTypes eStrategyEradicateBarbariansCritical = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_ERADICATE_BARBARIANS_CRITICAL");
+
+		// Build set of strategies that should be enabled based on custom flavor thresholds
+		std::set<int> militaryStrategiesToEnable;
+
+		// MILITARYAISTRATEGY_EMPIRE_DEFENSE: if defense > 60
+		if (eStrategyEmpireDefense != NO_MILITARYAISTRATEGY && eFlavorDefense != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorDefense, 60))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyEmpireDefense);
+			}
+		}
+
+		// MILITARYAISTRATEGY_EMPIRE_DEFENSE_CRITICAL: if defense > 80
+		if (eStrategyEmpireDefenseCritical != NO_MILITARYAISTRATEGY && eFlavorDefense != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorDefense, 80))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyEmpireDefenseCritical);
+			}
+		}
+
+		// MILITARYAISTRATEGY_NEED_NAVAL_UNITS: if naval > 60
+		if (eStrategyNeedNavalUnits != NO_MILITARYAISTRATEGY && eFlavorNaval != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorNaval, 60))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyNeedNavalUnits);
+			}
+		}
+
+		// MILITARYAISTRATEGY_NEED_NAVAL_UNITS_CRITICAL: if naval > 80
+		if (eStrategyNeedNavalUnitsCritical != NO_MILITARYAISTRATEGY && eFlavorNaval != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorHigherThan(eFlavorNaval, 80))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyNeedNavalUnitsCritical);
+			}
+		}
+
+		// MILITARYAISTRATEGY_ENOUGH_NAVAL_UNITS: if naval < 25
+		if (eStrategyEnoughNavalUnits != NO_MILITARYAISTRATEGY && eFlavorNaval != NO_FLAVOR)
+		{
+			if (pFlavorManager->IsCustomFlavorLowerThan(eFlavorNaval, 25))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyEnoughNavalUnits);
+			}
+		}
+
+		// MILITARYAISTRATEGY_ERADICATE_BARBARIANS: use built-in test
+		if (eStrategyEradicateBarbarians != NO_MILITARYAISTRATEGY)
+		{
+			// Use the helper function to check if strategy should be active
+			if (MilitaryAIHelpers::IsTestStrategy_EradicateBarbarians(eStrategyEradicateBarbarians, pkPlayer,
+				pMilitaryAI->GetBarbarianCampCount(), pMilitaryAI->GetVisibleBarbarianCount()))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyEradicateBarbarians);
+			}
+		}
+
+		// MILITARYAISTRATEGY_ERADICATE_BARBARIANS_CRITICAL: use built-in test
+		if (eStrategyEradicateBarbariansCritical != NO_MILITARYAISTRATEGY)
+		{
+			// Use the helper function to check if strategy should be active
+			if (MilitaryAIHelpers::IsTestStrategy_EradicateBarbariansCritical(eStrategyEradicateBarbariansCritical, pkPlayer,
+				pMilitaryAI->GetBarbarianCampCount(), pMilitaryAI->GetVisibleBarbarianCount()))
+			{
+				militaryStrategiesToEnable.insert((int)eStrategyEradicateBarbariansCritical);
+			}
+		}
+
+		// Loop through all military strategies and update their state
+		int iNumMilitaryStrategies = pMilitaryAI->GetMilitaryAIStrategies()->GetNumMilitaryAIStrategies();
+		for (int i = 0; i < iNumMilitaryStrategies; i++)
+		{
+			MilitaryAIStrategyTypes eStrategy = (MilitaryAIStrategyTypes)i;
+			bool bCurrentlyUsing = pMilitaryAI->IsUsingStrategy(eStrategy);
+			bool bShouldUse = militaryStrategiesToEnable.count(i) > 0;
+
+			if (bCurrentlyUsing != bShouldUse)
+			{
+				pMilitaryAI->SetUsingStrategy(eStrategy, bShouldUse);
+			}
+
+			// Force refresh the adopted turn to avoid in-game AI overriding
+			pMilitaryAI->SetTurnStrategyAdopted(eStrategy,
+				bShouldUse ? GC.getGame().getGameTurn() + 10 : GC.getGame().getGameTurn());
+		}
+	}
+
+	lua_pushboolean(L, true);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Unset custom flavor values
+int CvLuaPlayer::lUnsetCustomFlavors(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if (!pkPlayer)
+	{
+		lua_pushboolean(L, false);
+		return 1;
+	}
+
+	CvFlavorManager* pFlavorManager = pkPlayer->GetFlavorManager();
+	if (!pFlavorManager)
+	{
+		lua_pushboolean(L, false);
+		return 1;
+	}
+
+	// Simply call UnsetCustomFlavors
+	pFlavorManager->UnsetCustomFlavors();
+
+	lua_pushboolean(L, true);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: returns the tactical flavor slot a FLAVOR_XXX key names, or -1
+static int TacticalFlavorSlotForKey(const char* szKey)
+{
+	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
+		if (strcmp(szKey, TACTICAL_FLAVOR_TYPES[i]) == 0)
+			return i;
+	return -1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: sets this player's tactical flavor modifiers against another civ, in game scale (the unit of a
+// strategy flavor row). Player:SetTacticalFlavorModifiers(otherPlayer, { FLAVOR_RISK = 40, ... }). Listed
+// slots are replaced; others keep their value. Returns success.
+int CvLuaPlayer::lSetTacticalFlavorModifiers(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	int iOtherPlayer = luaL_checkint(L, 2);
+	if (iOtherPlayer < 0 || iOtherPlayer >= MAX_PLAYERS || !lua_istable(L, 3))
+	{
+		lua_pushboolean(L, false);
+		return 1;
+	}
+
+	lua_pushnil(L);
+	while (lua_next(L, 3) != 0)
+	{
+		int iSlot = lua_isstring(L, -2) ? TacticalFlavorSlotForKey(lua_tostring(L, -2)) : -1;
+		if (iSlot >= 0)
+			pkPlayer->GetMilitaryAI()->SetTacticalFlavorModifier((PlayerTypes)iOtherPlayer, iSlot, LuaSupport::ToGameInt(L, -1));
+		lua_pop(L, 1);
+	}
+
+	lua_pushboolean(L, true);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: returns this player's nonzero tactical flavor modifiers against another civ as a FLAVOR_XXX table.
+// Player:GetTacticalFlavorModifiers(otherPlayer)
+int CvLuaPlayer::lGetTacticalFlavorModifiers(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	int iOtherPlayer = luaL_checkint(L, 2);
+
+	lua_createtable(L, 0, 0);
+	if (iOtherPlayer < 0 || iOtherPlayer >= MAX_PLAYERS)
+		return 1;
+	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
+	{
+		int iValue = pkPlayer->GetMilitaryAI()->GetTacticalFlavorModifier((PlayerTypes)iOtherPlayer, i);
+		if (iValue != 0)
+		{
+			lua_pushinteger(L, iValue);
+			lua_setfield(L, -2, TACTICAL_FLAVOR_TYPES[i]);
+		}
+	}
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: Get current custom flavor values
+int CvLuaPlayer::lGetCustomFlavors(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if (!pkPlayer)
+	{
+		lua_createtable(L, 0, 0);
+		return 1;
+	}
+
+	CvFlavorManager* pFlavorManager = pkPlayer->GetFlavorManager();
+	if (!pFlavorManager)
+	{
+		lua_createtable(L, 0, 0);
+		return 1;
+	}
+
+	// Get custom flavors from FlavorManager
+	CvEnumMap<FlavorTypes, int> customFlavors;
+	customFlavors.init(50);
+	pFlavorManager->GetCustomFlavors(customFlavors);
+
+	// Convert to Lua table with FLAVOR_XXX keys
+	lua_createtable(L, 0, 0);
+
+	int iNumFlavors = GC.getNumFlavorTypes();
+	for (int i = 0; i < iNumFlavors; i++)
+	{
+		FlavorTypes eFlavor = (FlavorTypes)i;
+		if (customFlavors[eFlavor] != 50) // Only include non-zero values
+		{
+			CvString szFlavorType = GC.getFlavorTypes(eFlavor);
+			if (!szFlavorType.empty())
+			{
+				lua_pushinteger(L, customFlavors[eFlavor]);
+				lua_setfield(L, -2, szFlavorType.c_str());
+			}
+		}
+	}
+
+	return 1;
 }
 
 void CvLuaPlayer::Push(lua_State* L, CvPlayer* inst) { CvLuaDynamicInstance<CvLuaPlayer,CvPlayerAI>::Push(L,(CvPlayerAI*)inst); }

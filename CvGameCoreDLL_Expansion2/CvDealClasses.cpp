@@ -15,6 +15,9 @@
 #include "CvMilitaryAI.h"
 #include "CvDiplomacyRequests.h"
 #include "CvCitySpecializationAI.h"
+#include "CvConnectionService.h"
+// Vox Deorum: retain the broker behind another player's military commitment.
+#include "VoxDeorumRL/VoxRlCapture.h"
 
 // must be included after all other headers
 #include "LintFree.h"
@@ -338,7 +341,7 @@ int CvDeal::GetGoldAvailable(PlayerTypes ePlayer, TradeableItems eItemToBeChange
 
 /// Is it actually possible for a player to offer up this trade item?
 /// The Data parameters can be -1, which means we don't care about whatever data is stored there (e.g. -1 for Gold means "can we trade ANY amount of Gold?")
-bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, TradeableItems eItem, int iData1, int iData2, int iData3, bool bFlag1, bool bFinalizing)
+bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, TradeableItems eItem, int iData1, int iData2, int iData3, bool bFlag1, bool bFinalizing, bool bTreatAsHumanToHuman)
 {
 	if (eItem <= TRADE_ITEM_NONE || eItem >= NUM_TRADEABLE_ITEMS)
 		return false;
@@ -359,7 +362,9 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 	CvTeam* pToTeam = &GET_TEAM(eToTeam);
 
 	bool bPeaceDeal = pFromTeam->isAtWar(eToTeam);
-	bool bHumanToHuman = pFromPlayer->isHuman(ISHUMAN_AI_DIPLOMACY) && pToPlayer->isHuman(ISHUMAN_AI_DIPLOMACY);
+	// Vox Deorum: OR in the caller-supplied override (default false). Stock callers leave it false,
+	// reproducing the computed human-to-human classification exactly; the agent path passes true.
+	bool bHumanToHuman = bTreatAsHumanToHuman || (pFromPlayer->isHuman(ISHUMAN_AI_DIPLOMACY) && pToPlayer->isHuman(ISHUMAN_AI_DIPLOMACY));
 	bool bSameTeam = eFromTeam == eToTeam;
 	bool bOneSided = this->GetSurrenderingPlayer() != NO_PLAYER || this->GetDemandingPlayer() != NO_PLAYER || this->GetRequestingPlayer() != NO_PLAYER;
 
@@ -412,7 +417,9 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 	iGoldAvailable -= iCost;
 
 	// AI will refuse to trade temporary items for permanent items.
-	if (BlockTemporaryForPermanentTrade(eItem, ePlayer, eToPlayer))
+	// Vox Deorum: AI-only heuristic; deals under human-to-human rules (real pair or the
+	// agent-mediated override, see bHumanToHuman above) are exempt.
+	if (!bHumanToHuman && BlockTemporaryForPermanentTrade(eItem, ePlayer, eToPlayer))
 		return false;
 
 	if (BlockGoldOnlyTrade(eItem, ePlayer, eToPlayer))
@@ -480,6 +487,13 @@ bool CvDeal::IsPossibleToTradeItem(PlayerTypes ePlayer, PlayerTypes eToPlayer, T
 	case TRADE_ITEM_DECLARATION_OF_FRIENDSHIP:
 		{
 			if (!bHumanToHuman || bSameTeam)
+				return false;
+
+			// Vox Deorum: can't declare friendship with a team you haven't met. The stock trade screen never
+			// opens for an un-met civ, so stock code relied on that entry gate; the agent/inspect path
+			// evaluates un-met pairs directly, so gate it explicitly here. (Unlike an embassy, which is a
+			// valid first-contact exchange and deliberately carries no met requirement.)
+			if (!pFromTeam->isHasMet(eToTeam))
 				return false;
 
 			// Already have a DoF?
@@ -1530,7 +1544,7 @@ bool CvDeal::BlockGoldOnlyTrade(TradeableItems eItemType, PlayerTypes eFromPlaye
 
 /// Why can't this item be traded?
 /// The Data parameters can be -1, which means we don't care about whatever data is stored there (e.g. -1 for Gold means can we trade ANY amount of Gold?)
-CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToPlayer, TradeableItems eItem, int iData1, int iData2, int iData3, bool bFlag1)
+CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToPlayer, TradeableItems eItem, int iData1, int iData2, int iData3, bool bFlag1, bool bTreatAsHumanToHuman)
 {
 	CvString strTooltip = "";
 	CvString strReason = "";
@@ -1564,8 +1578,10 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 	if (!GET_PLAYER(ePlayer).isAlive() || !GET_PLAYER(eToPlayer).isAlive())
 		return strError;
 
-	// Item must in fact be untradeable
-	if (IsPossibleToTradeItem(ePlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1, false))
+	// Item must in fact be untradeable (under the same human-to-human semantics as the caller's
+	// legality check, so the reason path never reports a stale reason for an item the agent path
+	// would actually allow).
+	if (IsPossibleToTradeItem(ePlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1, false, bTreatAsHumanToHuman))
 		return strError;
 
 	CvPlayer* pFromPlayer = &GET_PLAYER(ePlayer);
@@ -1581,12 +1597,17 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 	bool bSameTeam = eFromTeam == eToTeam;
 	bool bOneSided = this->GetSurrenderingPlayer() != NO_PLAYER;
 
-	// This deal must have only one human player
-	if (bFromHuman && bToHuman)
-		return strError;
+	// Vox Deorum: the human-count early-outs serve the native UI only; the agent-mediated
+	// override needs reason strings for AI pairs too.
+	if (!bTreatAsHumanToHuman)
+	{
+		// This deal must have only one human player
+		if (bFromHuman && bToHuman)
+			return strError;
 
-	if (!bFromHuman && !bToHuman)
-		return strError;
+		if (!bFromHuman && !bToHuman)
+			return strError;
+	}
 
 	// Can't trade anything if embargoed by the World Congress (except for peace deals)
 	if (MOD_BALANCE_VP && !bPeaceDeal)
@@ -1616,7 +1637,9 @@ CvString CvDeal::GetReasonsItemUntradeable(PlayerTypes ePlayer, PlayerTypes eToP
 	bool bIsThirdPartyDeal = eItem == TRADE_ITEM_THIRD_PARTY_PEACE || eItem == TRADE_ITEM_THIRD_PARTY_WAR;
 
 	// AI will refuse to trade temporary items for permanent items.
-	if (BlockTemporaryForPermanentTrade(eItem, ePlayer, eToPlayer))
+	// Vox Deorum: mirrors the legality gate in IsPossibleToTradeItem — deals under
+	// human-to-human rules are exempt from this rule, so its reason must not fire either.
+	if (!(bTreatAsHumanToHuman || (bFromHuman && bToHuman)) && BlockTemporaryForPermanentTrade(eItem, ePlayer, eToPlayer))
 	{
 		if (bIsGold || bIsThirdPartyDeal)
 		{
@@ -3263,12 +3286,12 @@ void CvDeal::SetRequestingPlayer(PlayerTypes ePlayer)
 // METHODS TO ADD A CvTradedItem TO A DEAL
 
 /// Insert an immediate gold trade
-void CvDeal::AddGoldTrade(PlayerTypes eFrom, int iAmount, bool bDoNotRemove)
+void CvDeal::AddGoldTrade(PlayerTypes eFrom, int iAmount, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iAmount >= 0, "DEAL: Trying to add a negative amount of Gold to a deal.");
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD, iAmount))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD, iAmount, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_GOLD;
@@ -3282,14 +3305,14 @@ void CvDeal::AddGoldTrade(PlayerTypes eFrom, int iAmount, bool bDoNotRemove)
 }
 
 /// Insert a gold per turn trade
-void CvDeal::AddGoldPerTurnTrade(PlayerTypes eFrom, int iAmount, int iDuration, bool bDoNotRemove)
+void CvDeal::AddGoldPerTurnTrade(PlayerTypes eFrom, int iAmount, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iAmount >= 0, "DEAL: Trying to add a negative amount of GPT to a deal.");
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD_PER_TURN, iAmount, iDuration))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD_PER_TURN, iAmount, iDuration, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_GOLD_PER_TURN;
@@ -3308,11 +3331,11 @@ void CvDeal::AddGoldPerTurnTrade(PlayerTypes eFrom, int iAmount, int iDuration, 
 }
 
 /// Insert a map trade
-void CvDeal::AddMapTrade(PlayerTypes eFrom, bool bDoNotRemove)
+void CvDeal::AddMapTrade(PlayerTypes eFrom, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_MAPS))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_MAPS, -1, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_MAPS;
@@ -3329,14 +3352,14 @@ void CvDeal::AddMapTrade(PlayerTypes eFrom, bool bDoNotRemove)
 }
 
 /// Insert a resource trade
-void CvDeal::AddResourceTrade(PlayerTypes eFrom, ResourceTypes eResource, int iAmount, int iDuration, bool bDoNotRemove)
+void CvDeal::AddResourceTrade(PlayerTypes eFrom, ResourceTypes eResource, int iAmount, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iAmount >= 0, "DEAL: Trying to add a negative amount of a Resource to a deal.");
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_RESOURCES, eResource, iAmount))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_RESOURCES, eResource, iAmount, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_RESOURCES;
@@ -3356,7 +3379,7 @@ void CvDeal::AddResourceTrade(PlayerTypes eFrom, ResourceTypes eResource, int iA
 }
 
 /// Insert a city trade
-void CvDeal::AddCityTrade(PlayerTypes eFrom, int iCityID, bool bDoNotRemove)
+void CvDeal::AddCityTrade(PlayerTypes eFrom, int iCityID, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
@@ -3367,7 +3390,7 @@ void CvDeal::AddCityTrade(PlayerTypes eFrom, int iCityID, bool bDoNotRemove)
 	int x = pCity->getX();
 	int y = pCity->getY();
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_CITIES, x, y))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_CITIES, x, y, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_CITIES;
@@ -3388,11 +3411,11 @@ void CvDeal::AddCityTrade(PlayerTypes eFrom, int iCityID, bool bDoNotRemove)
 }
 
 /// Insert adding an embassy to the deal
-void CvDeal::AddAllowEmbassy(PlayerTypes eFrom, bool bDoNotRemove)
+void CvDeal::AddAllowEmbassy(PlayerTypes eFrom, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_ALLOW_EMBASSY))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_ALLOW_EMBASSY, -1, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_ALLOW_EMBASSY;
@@ -3407,13 +3430,13 @@ void CvDeal::AddAllowEmbassy(PlayerTypes eFrom, bool bDoNotRemove)
 }
 
 /// Insert an open borders pact
-void CvDeal::AddOpenBorders(PlayerTypes eFrom, int iDuration, bool bDoNotRemove)
+void CvDeal::AddOpenBorders(PlayerTypes eFrom, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_OPEN_BORDERS, iDuration))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_OPEN_BORDERS, iDuration, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_OPEN_BORDERS;
@@ -3431,13 +3454,13 @@ void CvDeal::AddOpenBorders(PlayerTypes eFrom, int iDuration, bool bDoNotRemove)
 }
 
 /// Insert a defensive pact
-void CvDeal::AddDefensivePact(PlayerTypes eFrom, int iDuration, bool bDoNotRemove)
+void CvDeal::AddDefensivePact(PlayerTypes eFrom, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_DEFENSIVE_PACT, iDuration))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_DEFENSIVE_PACT, iDuration, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_DEFENSIVE_PACT;
@@ -3455,13 +3478,13 @@ void CvDeal::AddDefensivePact(PlayerTypes eFrom, int iDuration, bool bDoNotRemov
 }
 
 /// Insert a Research Agreement
-void CvDeal::AddResearchAgreement(PlayerTypes eFrom, int iDuration, bool bDoNotRemove)
+void CvDeal::AddResearchAgreement(PlayerTypes eFrom, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_RESEARCH_AGREEMENT, iDuration))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_RESEARCH_AGREEMENT, iDuration, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_RESEARCH_AGREEMENT;
@@ -3479,11 +3502,11 @@ void CvDeal::AddResearchAgreement(PlayerTypes eFrom, int iDuration, bool bDoNotR
 }
 
 /// Insert ending a war
-void CvDeal::AddPeaceTreaty(PlayerTypes eFrom, int iDuration, bool bDoNotRemove)
+void CvDeal::AddPeaceTreaty(PlayerTypes eFrom, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_PEACE_TREATY))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_PEACE_TREATY, -1, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_PEACE_TREATY;
@@ -3500,11 +3523,11 @@ void CvDeal::AddPeaceTreaty(PlayerTypes eFrom, int iDuration, bool bDoNotRemove)
 }
 
 /// Insert going to peace with a third party
-void CvDeal::AddThirdPartyPeace(PlayerTypes eFrom, TeamTypes eThirdPartyTeam, int iDuration, bool bDoNotRemove)
+void CvDeal::AddThirdPartyPeace(PlayerTypes eFrom, TeamTypes eThirdPartyTeam, int iDuration, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_THIRD_PARTY_PEACE, eThirdPartyTeam))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_THIRD_PARTY_PEACE, eThirdPartyTeam, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_THIRD_PARTY_PEACE;
@@ -3522,11 +3545,11 @@ void CvDeal::AddThirdPartyPeace(PlayerTypes eFrom, TeamTypes eThirdPartyTeam, in
 }
 
 /// Insert going to war with a third party
-void CvDeal::AddThirdPartyWar(PlayerTypes eFrom, TeamTypes eThirdPartyTeam, bool bDoNotRemove)
+void CvDeal::AddThirdPartyWar(PlayerTypes eFrom, TeamTypes eThirdPartyTeam, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_THIRD_PARTY_WAR, eThirdPartyTeam))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_THIRD_PARTY_WAR, eThirdPartyTeam, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_THIRD_PARTY_WAR;
@@ -3544,11 +3567,11 @@ void CvDeal::AddThirdPartyWar(PlayerTypes eFrom, TeamTypes eThirdPartyTeam, bool
 }
 
 /// Insert adding a declaration of peace to the deal
-void CvDeal::AddDeclarationOfFriendship(PlayerTypes eFrom, bool bDoNotRemove)
+void CvDeal::AddDeclarationOfFriendship(PlayerTypes eFrom, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_DECLARATION_OF_FRIENDSHIP))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_DECLARATION_OF_FRIENDSHIP, -1, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		if (!ContainsItemType(TRADE_ITEM_DECLARATION_OF_FRIENDSHIP, eFrom))
 		{
@@ -3566,11 +3589,11 @@ void CvDeal::AddDeclarationOfFriendship(PlayerTypes eFrom, bool bDoNotRemove)
 }
 
 /// Insert a vote commitment to the deal
-void CvDeal::AddVoteCommitment(PlayerTypes eFrom, int iResolutionID, int iVoteChoice, int iNumVotes, bool bRepeal, bool bDoNotRemove)
+void CvDeal::AddVoteCommitment(PlayerTypes eFrom, int iResolutionID, int iVoteChoice, int iNumVotes, bool bRepeal, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_VOTE_COMMITMENT, iResolutionID, iVoteChoice, iNumVotes, bRepeal))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_VOTE_COMMITMENT, iResolutionID, iVoteChoice, iNumVotes, bRepeal, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_VOTE_COMMITMENT;
@@ -3588,7 +3611,8 @@ void CvDeal::AddVoteCommitment(PlayerTypes eFrom, int iResolutionID, int iVoteCh
 	}
 }
 
-bool CvDeal::ChangeGoldTrade(PlayerTypes eFrom, int iNewAmount)
+// Vox Deorum: preserve stock legality by default, with an explicit human-to-human override for Vox edits.
+bool CvDeal::ChangeGoldTrade(PlayerTypes eFrom, int iNewAmount, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Changing deal item for a player that's not actually in this deal!");
 
@@ -3603,7 +3627,7 @@ bool CvDeal::ChangeGoldTrade(PlayerTypes eFrom, int iNewAmount)
 			iOldValue = it->m_iData1;
 			it->m_iData1 = 0;
 
-			if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD, iNewAmount))
+			if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD, iNewAmount, -1, -1, false, false, bTreatAsHumanToHuman))
 			{
 				it->m_iData1 = iNewAmount;
 				return true;
@@ -3618,7 +3642,8 @@ bool CvDeal::ChangeGoldTrade(PlayerTypes eFrom, int iNewAmount)
 	return false;
 }
 
-bool CvDeal::ChangeGoldPerTurnTrade(PlayerTypes eFrom, int iNewAmount, int iDuration)
+// Vox Deorum: preserve stock legality by default, with an explicit human-to-human override for Vox edits.
+bool CvDeal::ChangeGoldPerTurnTrade(PlayerTypes eFrom, int iNewAmount, int iDuration, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
@@ -3629,7 +3654,7 @@ bool CvDeal::ChangeGoldPerTurnTrade(PlayerTypes eFrom, int iNewAmount, int iDura
 	{
 		if(it->m_eItemType == TRADE_ITEM_GOLD_PER_TURN && it->m_eFromPlayer == eFrom)
 		{
-			if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD_PER_TURN, iNewAmount, iDuration))
+			if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_GOLD_PER_TURN, iNewAmount, iDuration, -1, false, false, bTreatAsHumanToHuman))
 			{
 				it->m_iData1 = iNewAmount;
 				it->m_iDuration = iDuration;
@@ -3717,7 +3742,8 @@ int CvDeal::GetNumStrategicsOnTheirSide(PlayerTypes eFrom)
 	return iNum;
 }
 
-bool CvDeal::ChangeResourceTrade(PlayerTypes eFrom, ResourceTypes eResource, int iAmount, int iDuration)
+// Vox Deorum: preserve stock legality by default, with an explicit human-to-human override for Vox edits.
+bool CvDeal::ChangeResourceTrade(PlayerTypes eFrom, ResourceTypes eResource, int iAmount, int iDuration, bool bTreatAsHumanToHuman)
 {
 	ASSERT(iDuration >= 0, "DEAL: Trying to add a negative duration to a TradeItem.");
 	ASSERT(iDuration < GC.getGame().getEstimateEndTurn() * 2, "DEAL: Trade item has a crazy long duration (probably invalid).");
@@ -3730,7 +3756,7 @@ bool CvDeal::ChangeResourceTrade(PlayerTypes eFrom, ResourceTypes eResource, int
 		        it->m_eFromPlayer == eFrom &&
 		        (ResourceTypes)it->m_iData1 == eResource)
 		{
-			if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_RESOURCES, eResource, iAmount))
+			if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_RESOURCES, eResource, iAmount, -1, false, false, bTreatAsHumanToHuman))
 			{
 				it->m_iData2 = iAmount;
 				it->m_iDuration = iDuration;
@@ -4082,11 +4108,11 @@ FDataStream& operator<<(FDataStream& saveTo, const CvDeal& readFrom)
 }
 
 /// Insert a tech trade
-void CvDeal::AddTechTrade(PlayerTypes eFrom, TechTypes eTech, bool bDoNotRemove)
+void CvDeal::AddTechTrade(PlayerTypes eFrom, TechTypes eTech, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_TECHS, eTech))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_TECHS, eTech, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_TECHS;
@@ -4104,11 +4130,11 @@ void CvDeal::AddTechTrade(PlayerTypes eFrom, TechTypes eTech, bool bDoNotRemove)
 }
 
 /// Insert Vassalage Trade
-void CvDeal::AddVassalageTrade(PlayerTypes eFrom, bool bDoNotRemove)
+void CvDeal::AddVassalageTrade(PlayerTypes eFrom, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_VASSALAGE))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_VASSALAGE, -1, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_VASSALAGE;
@@ -4123,11 +4149,11 @@ void CvDeal::AddVassalageTrade(PlayerTypes eFrom, bool bDoNotRemove)
 }
 
 /// Insert Vassalage Trade
-void CvDeal::AddRevokeVassalageTrade(PlayerTypes eFrom, bool bDoNotRemove)
+void CvDeal::AddRevokeVassalageTrade(PlayerTypes eFrom, bool bDoNotRemove, bool bTreatAsHumanToHuman)
 {
 	ASSERT(eFrom == m_eFromPlayer || eFrom == m_eToPlayer, "DEAL: Adding deal item for a player that's not actually in this deal!");
 
-	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_VASSALAGE_REVOKE))
+	if(IsPossibleToTradeItem(eFrom, GetOtherPlayer(eFrom), TRADE_ITEM_VASSALAGE_REVOKE, -1, -1, -1, false, /*bFinalizing*/ false, bTreatAsHumanToHuman))
 	{
 		CvTradedItem item;
 		item.m_eItemType = TRADE_ITEM_VASSALAGE_REVOKE;
@@ -4220,6 +4246,7 @@ void CvDeal::RemoveTechTrade(TechTypes eTech)
 /// Constructor
 CvGameDeals::CvGameDeals()
 	: m_iNextDealID(0)
+	, m_pScratchDeal(NULL)
 	, m_uiDealCounter(0)
 {
 	Init();
@@ -4228,6 +4255,8 @@ CvGameDeals::CvGameDeals()
 /// Destructor
 CvGameDeals::~CvGameDeals()
 {
+	ReleaseScratchDeal();
+
 	for(std::vector<std::pair<uint, CvDeal*> >::iterator it = m_Deals.begin();
 	        it != m_Deals.end(); ++it)
 	{
@@ -4241,6 +4270,9 @@ CvGameDeals::~CvGameDeals()
 /// Initialize
 void CvGameDeals::Init()
 {
+	// Vox Deorum: a new game or load starts with no gameplay scratch deal held.
+	ReleaseScratchDeal();
+
 	m_ProposedDeals.clear();
 	m_CurrentDeals.clear();
 	m_HistoricalDeals.clear();
@@ -4358,12 +4390,14 @@ bool CvGameDeals::RemoveProposedDeal(PlayerTypes eFromPlayer, PlayerTypes eToPla
 	return true;
 }
 
-bool CvDeal::AreAllTradeItemsValid()
+bool CvDeal::AreAllTradeItemsValid(bool bTreatAsHumanToHuman)
 {
 	TradedItemList::iterator iter;
 	for (iter = m_TradedItems.begin(); iter != m_TradedItems.end(); ++iter)
 	{
-		if (!IsPossibleToTradeItem(iter->m_eFromPlayer, GetOtherPlayer(iter->m_eFromPlayer), iter->m_eItemType, iter->m_iData1, iter->m_iData2, iter->m_iData3, iter->m_bFlag1, true))
+		// Vox Deorum: thread the override into the 9th arg (bTreatAsHumanToHuman); the 8th (bFinalizing)
+		// stays true as before. Default false leaves stock validation unchanged.
+		if (!IsPossibleToTradeItem(iter->m_eFromPlayer, GetOtherPlayer(iter->m_eFromPlayer), iter->m_eItemType, iter->m_iData1, iter->m_iData2, iter->m_iData3, iter->m_bFlag1, /*bFinalizing*/ true, bTreatAsHumanToHuman))
 			return false;
 	}
 	return true;
@@ -4382,17 +4416,18 @@ bool CvGameDeals::FinalizeMPDealLatest(PlayerTypes eFromPlayer, PlayerTypes eToP
 }
 
 /// Moves a deal from the proposed list to the active one (returns FALSE if deal not valid)
-bool CvGameDeals::FinalizeMPDeal(CvDeal kDeal, bool bAccepted)
+bool CvGameDeals::FinalizeMPDeal(CvDeal kDeal, bool bAccepted, bool bTreatAsHumanToHuman)
 {
 	PlayerTypes eFromPlayer = kDeal.m_eFromPlayer;
 	PlayerTypes eToPlayer = kDeal.m_eToPlayer;
 	bool bFoundIt = true;
-	bool bValid = kDeal.AreAllTradeItemsValid();
+	// Vox Deorum: validate under the caller-supplied override (default false = stock).
+	bool bValid = kDeal.AreAllTradeItemsValid(bTreatAsHumanToHuman);
 	CvWeightedVector<TeamTypes> veNowAtPeacePairs; // hacked CvWeighedVector to keep track of third party minors that this deal makes at peace
 
 	if(bValid && bAccepted)
 	{
-		FinalizeDealValidAndAccepted(eFromPlayer, eToPlayer, kDeal, bAccepted, veNowAtPeacePairs);
+		FinalizeDealValidAndAccepted(eFromPlayer, eToPlayer, kDeal, bAccepted, veNowAtPeacePairs, bTreatAsHumanToHuman);
 		GC.getGame().GetGameDeals().SetRenewDealID(eFromPlayer, eToPlayer, -1); // this must be reset before the remaining notifications are checked
 		PlayerTypes eLoopPlayer;
 		for (int iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
@@ -4421,7 +4456,7 @@ bool CvGameDeals::FinalizeMPDeal(CvDeal kDeal, bool bAccepted)
 	return bFoundIt && bValid;
 }
 
-void CvGameDeals::FinalizeDealValidAndAccepted(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, CvDeal& kDeal, bool bAccepted, CvWeightedVector<TeamTypes>& veNowAtPeacePairs)
+void CvGameDeals::FinalizeDealValidAndAccepted(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, CvDeal& kDeal, bool bAccepted, CvWeightedVector<TeamTypes>& veNowAtPeacePairs, bool bTreatAsHumanToHuman)
 {
 	if (!bAccepted)
 		return;
@@ -4429,7 +4464,8 @@ void CvGameDeals::FinalizeDealValidAndAccepted(PlayerTypes eFromPlayer, PlayerTy
 	if (kDeal.m_TradedItems.empty())
 		return;
 
-	ActivateDeal(eFromPlayer, eToPlayer, kDeal, veNowAtPeacePairs);
+	// Vox Deorum: pass the override through to the peace-surrender assignment (default false = stock).
+	ActivateDeal(eFromPlayer, eToPlayer, kDeal, veNowAtPeacePairs, bTreatAsHumanToHuman);
 }
 
 #endif
@@ -4488,7 +4524,7 @@ bool CvGameDeals::FinalizeDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, b
 	return bFoundIt && bValid;
 }
 
-void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, CvDeal& kDeal, CvWeightedVector<TeamTypes>& veNowAtPeacePairs)
+void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, CvDeal& kDeal, CvWeightedVector<TeamTypes>& veNowAtPeacePairs, bool bTreatAsHumanToHuman)
 {
 	// Determine total duration of the Deal
 	int iLatestItemLastTurn = 0;
@@ -4496,14 +4532,20 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 
 	// Set the surrendering player for a human v. human war (based on who puts what where).
 	bool bIsPeaceDeal = kDeal.IsPeaceTreatyTrade(eFromPlayer) || kDeal.IsPeaceTreatyTrade(eToPlayer);
+	// Vox Deorum: bHumanToHuman stays the true computed classification — the observer/debug notification
+	// gates below must keep using it so agent-brokered third-party war/peace still notifies observers.
+	// The peace-surrender assignment, however, ORs in the override: an agent peace deal is built from
+	// scratch with no surrendering side, so without it ActivateDeal would activate with none assigned.
 	bool bHumanToHuman = GET_PLAYER(eFromPlayer).isHuman(ISHUMAN_AI_DIPLOMACY) && GET_PLAYER(eToPlayer).isHuman(ISHUMAN_AI_DIPLOMACY);
-	bool bShouldSetHumanSurrender = bHumanToHuman && bIsPeaceDeal;
+	bool bShouldSetHumanSurrender = (bHumanToHuman || bTreatAsHumanToHuman) && bIsPeaceDeal;
 	bool bFromPlayerItem = false;
 	bool bToPlayerItem = false;
 	bool bFromPlayerWon = GET_PLAYER(eFromPlayer).GetWarScore(eToPlayer) >= WARSCORE_THRESHOLD_POSITIVE;
 	bool bToPlayerWon = GET_PLAYER(eToPlayer).GetWarScore(eFromPlayer) >= WARSCORE_THRESHOLD_POSITIVE;
-	bool bFromPlayerSurrender = !bShouldSetHumanSurrender && bToPlayerWon;
-	bool bToPlayerSurrender = !bShouldSetHumanSurrender && bFromPlayerWon;
+	// Vox Deorum: war victory bonuses follow the war score alone. Upstream withholds them in human-to-human
+	// peace unless the loser is the only side giving items; agent-brokered deals would lose them the same way.
+	bool bFromPlayerSurrender = bToPlayerWon;
+	bool bToPlayerSurrender = bFromPlayerWon;
 	TeamTypes eFromTeam = GET_PLAYER(eFromPlayer).getTeam();
 	TeamTypes eToTeam = GET_PLAYER(eToPlayer).getTeam();
 
@@ -5174,6 +5216,9 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 							continue;
 
 						bool bCareful = GET_PLAYER(vAttackingTeam[i]).CountNumDangerousMajorsAtWarWith(true, false) > 0;
+						// Vox Deorum: the receiving player paid for this owner's attack.
+						VoxRlOperationCaptureScope captureRequest(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+							vAttackingTeam[i], eReceivingPlayer, VOX_RL_OPERATION_CHANGE_CHOICE);
 						GET_PLAYER(vAttackingTeam[i]).GetMilitaryAI()->RequestCityAttack(vTargetTeam[j], 2, bCareful);
 					}
 				}
@@ -5271,6 +5316,38 @@ void CvGameDeals::ActivateDeal(PlayerTypes eFromPlayer, PlayerTypes eToPlayer, C
 	m_CurrentDeals.push_back(kDeal);
 
 	LogDealComplete(&kDeal);
+	// to avoid caching issues
+	GC.getGame().changeTurnSlice(1);
+
+	if (MOD_IPC_CHANNEL) {
+		// Fire Lua hook for deal made between two players
+		ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+		if (pkScriptSystem)
+		{
+			CvLuaArgsHandle args;
+			args->Push(eFromPlayer);
+			args->Push(eToPlayer);
+			args->Push(static_cast<int>(kDeal.GetStartTurn()));
+			args->Push(static_cast<int>(kDeal.GetPeaceTreatyType()));
+
+			// Push deal items count
+			args->Push(static_cast<int>(kDeal.m_TradedItems.size()));
+
+			// Push each traded item's basic info
+			for (TradedItemList::const_iterator it = kDeal.m_TradedItems.begin(); it != kDeal.m_TradedItems.end(); ++it)
+			{
+				args->Push(it->m_eFromPlayer);
+				args->Push(static_cast<int>(it->m_eItemType));
+				args->Push(it->m_iData1);
+				args->Push(it->m_iData2);
+				args->Push(it->m_iData3);
+				args->Push(it->m_iDuration);
+			}
+
+			// Forward to the ConnectionService - this event could be too long to handle
+			CvConnectionService::GetInstance().ForwardGameEvent("DealMade", args.get());
+		}
+	}
 
 	if (pRenewDeal)
 	{
@@ -5291,9 +5368,34 @@ void CvGameDeals::SetTempDeal(CvDeal* pDeal)
 	m_TempDeal = *pDeal;
 }
 
+// Vox Deorum: hand out the one gameplay scratch deal. A fresh deal starts clean, and a
+// nested acquisition returns NULL without touching the offer already in use.
+CvDeal* CvGameDeals::AcquireScratchDeal()
+{
+	if(m_pScratchDeal != NULL)
+		return NULL;
+
+	m_pScratchDeal = FNEW(CvDeal, c_eCiv5GameplayDLL, 0);
+	m_pScratchDeal->ClearItems();
+	return m_pScratchDeal;
+}
+
+// Vox Deorum: destroy the gameplay scratch deal. Its destructor invalidates any Lua handle.
+void CvGameDeals::ReleaseScratchDeal()
+{
+	if(m_pScratchDeal != NULL)
+	{
+		delete m_pScratchDeal;
+		m_pScratchDeal = NULL;
+	}
+}
+
 /// Update deals for the start of a new turn
 void CvGameDeals::DoTurn()
 {
+	// Vox Deorum: no gameplay scratch offer survives a turn boundary.
+	ReleaseScratchDeal();
+
 	DealList::iterator it;
 
 	if (!m_CurrentDeals.empty())

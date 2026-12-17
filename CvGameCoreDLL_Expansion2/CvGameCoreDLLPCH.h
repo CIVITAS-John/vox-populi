@@ -16,6 +16,33 @@
 #ifndef CVGAMECOREDLLPCH_H
 #define CVGAMECOREDLLPCH_H
 
+// Vox Deorum: enable VP64 AI and pathfinding caches before the first indirect CvAStar.h include.
+#ifndef _WIN64
+#define VP64_SPEED_DANGER
+#define VP64_SPEED_DANGER_DG7
+#define VP64_SPEED_P3
+#define VP64_SPEED_P5
+#define VP64_SPEED_P6
+#define VP64_SPEED_P7
+#define VP64_SPEED_POLICY
+#define VP64_SPEED_PO1
+#define VP64_SPEED_P14
+#define VP64_SPEED_TRADE_TR7
+#define VP64_SPEED_TRADE_TR8
+#if defined(VPDEBUG)
+#define VP64_SPEED_DANGER_VERIFY
+#define VP64_SPEED_DANGER_DG7_VERIFY
+#define VP64_SPEED_P3_VERIFY
+#define VP64_SPEED_P5_VERIFY
+#define VP64_SPEED_P6_VERIFY
+#define VP64_SPEED_P7_VERIFY
+#define VP64_SPEED_POLICY_VERIFY
+#define VP64_SPEED_PO1_VERIFY
+#define VP64_SPEED_P14_VERIFY
+#define VP64_SPEED_TRADE_VERIFY
+#endif
+#endif
+
 #include <assert.h>
 
 /// Displays a platform specific assertion related dialogue.
@@ -77,19 +104,11 @@
 #endif // STRONG_ASSUMPTIONS
 
 
-/// Similar to `ASSERT`, calling PRECONDITION with an expression that is `false` will cause the game to crash.
-// Depending on the project settings (see `CVASSERT_ENABLE` in CvAssert.h) a message dialog may be shown in both debug and release configurations.
+// Vox Deorum: Preconditions use ordinary assertions, including the build's
+// assertion enablement and the per-call-site ignore flag.
+#define PRECONDITION(expr, ...) ASSERT(expr)
 
-#define PRECONDITION(expr, ...) if (!(expr)) {CvPreconditionFailedFormat(#expr, __FILE__, __LINE__, __VA_ARGS__);}
-/// Indicates that some location is unreachable.
-///
-/// Reaching this location during execution will result in the program trapping.
-/// 
-/// This is similar to `ASSERT` its primary purpose is to trap when the program is entered but it does not require
-/// that a conditional expression be provided and can more clearly represent what was meant when a code author
-/// placed it at a location. This makes it primarily useful as a statement within a `switch` `case` or `else` branch
-/// when it can be assumed that the location is unreachable.
-/// 
+// Like PRECONDITION, this reports a failure when assertions are enabled.
 #define UNREACHABLE() PRECONDITION(false, "UNREACHABLE")
 
 /// Similar to `UNREACHABLE` but with the option to disable the runtime overhead by defining `STRONG_ASSUMPTIONS`.
@@ -257,7 +276,7 @@ typedef wchar_t          wchar;
 #if defined(VP64_DEFER_AI_DIPLOMACY)
 #include "VP64DeferAIDiplomacy.h"
 #endif
-#if defined(VP64_SPEED_TRADE) || defined(VP64_SPEED_TRADE_TR7) || defined(VP64_SPEED_TRADE_TR8)
+#if defined(_WIN64) && (defined(VP64_SPEED_TRADE) || defined(VP64_SPEED_TRADE_TR7) || defined(VP64_SPEED_TRADE_TR8))
 #include "VP64SpeedTrade.h"
 #endif
 #line 260

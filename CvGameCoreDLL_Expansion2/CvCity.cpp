@@ -7,6 +7,8 @@
 	------------------------------------------------------------------------------------------------------- */
 
 #include "CvGameCoreDLLPCH.h"
+// Vox Deorum: retain completed military purchases and their actual charges.
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 #include "CvGlobals.h"
 #include "CvCity.h"
 #include "CvArea.h"
@@ -42,6 +44,7 @@
 #include "cvStopWatch.h"
 #include "CvCityManager.h"
 #include "CvBarbarians.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
 
 #include "CvDllNetMessageExt.h"
 
@@ -1136,6 +1139,12 @@ void CvCity::init(int iID, PlayerTypes eOwner, int iX, int iY, bool bBumpUnits, 
 	{
 		AI_chooseProduction(false, false);
 	}
+
+	// Vox Deorum: capture marks the new city after initialization completes.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteCityCreated(getOwner(), GetID());
+	}
 }
 
 //	--------------------------------------------------------------------------------
@@ -2054,6 +2063,10 @@ void CvCity::PreKill()
 {
 	VALIDATE_OBJECT();
 
+	// Vox Deorum: a city captured or destroyed in an open damage scope is removed there.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlNoteCityDamage(*this, getDamage());
+
 	if (isCitySelected())
 	{
 		DLLUI->clearSelectedCities();
@@ -2365,6 +2378,8 @@ void CvCity::doTurn()
 
 	if (getDamage() > 0 && !IsBlockadedWaterAndLand())
 	{
+		// Vox Deorum: log the city's turn heal for the grade.
+		VoxRlDamageScope captureHeal(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_TURN, NO_PLAYER, NO_PLAYER);
 		int iHitsHealed = /*20 in CP, 8 in VP*/ GD_INT_GET(CITY_HIT_POINTS_HEALED_PER_TURN);
 
 		int iBuildingDefense = m_pCityBuildings->GetBuildingDefense();
@@ -15782,6 +15797,9 @@ void CvCity::CheckForOperationUnits()
 								{
 									kPlayer.CityFinishedBuildingUnitForOperationSlot(m_unitBeingBuiltForOperation, pUnit);
 									m_unitBeingBuiltForOperation.Invalidate();
+									// Vox Deorum: completed production releases its promised army slot.
+									if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+										VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 								}
 								else
 								{
@@ -15829,6 +15847,9 @@ void CvCity::CheckForOperationUnits()
 						{
 							kPlayer.CityCommitToBuildUnitForOperationSlot(thisOperationSlot);
 							m_unitBeingBuiltForOperation = thisOperationSlot;
+							// Vox Deorum: production promises are military checkpoint inputs.
+							if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+								VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 							kPlayer.GetMilitaryAI()->ResetNumberOfTimesOpsBuildSkippedOver();
 						}
 						//Log it
@@ -16466,6 +16487,9 @@ void CvCity::SetGarrison(CvUnit* pUnit)
 
 	// Update City Strength
 	updateStrengthValue();
+	// Vox Deorum: a replacement garrison changes capture identity even at equal strength.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 
 	GET_PLAYER(getOwner()).CalculateNetHappiness();
 	updateNetHappiness();
@@ -27742,6 +27766,9 @@ void CvCity::updateStrengthValue()
 		// set new strength values
 		m_iStrengthValueRanged = iStrengthValueRanged;
 		m_iStrengthValue = iStrengthValue;
+		// Vox Deorum: publish cached strength changes caused by garrison and board updates.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 		bool bHasCityYieldsPerCityStrength = false;
 		for (int iI = 0; iI < NUM_YIELD_TYPES; iI++)
 		{
@@ -27768,6 +27795,7 @@ void CvCity::updateStrengthValue()
 }
 
 //	--------------------------------------------------------------------------------
+
 int CvCity::getStrengthValue(bool bForRangeStrike, bool bIgnoreBuildings, const CvUnit* pDefender, bool bOverrideGarrison, const CvUnit* pGarrisonOverride) const //result is times 100
 {
 	VALIDATE_OBJECT();
@@ -27864,41 +27892,7 @@ int CvCity::getStrengthValue(bool bForRangeStrike, bool bIgnoreBuildings, const 
 			iModifier += GET_PLAYER(getOwner()).GetBarbarianCombatBonus(false);
 		}
 
-		// Religion city strike mod
-		ReligionTypes eMajority = GetCityReligions()->GetReligiousMajority();
-		BeliefTypes eSecondaryPantheon = NO_BELIEF;
-		if (eMajority != NO_RELIGION)
-		{
-			const CvReligion* pReligion = GetCityReligions()->GetMajorityReligion();
-			if (pReligion)
-			{
-				iModifier += pReligion->m_Beliefs.GetCityRangeStrikeModifier(getOwner(), GET_PLAYER(getOwner()).getCity(GetID()));
-				eSecondaryPantheon = GetCityReligions()->GetSecondaryReligionPantheonBelief();
-				if (eSecondaryPantheon != NO_BELIEF)
-				{
-					iModifier += GC.GetGameBeliefs()->GetEntry(eSecondaryPantheon)->GetCityRangeStrikeModifier();
-				}
-			}
-		}
-
-		// Mod for civs keeping their pantheon belief forever
-		if (MOD_BALANCE_PERMANENT_PANTHEONS)
-		{
-			if (GC.getGame().GetGameReligions()->HasCreatedPantheon(getOwner()))
-			{
-				const CvReligion* pPantheon = GC.getGame().GetGameReligions()->GetReligion(RELIGION_PANTHEON, getOwner());
-				BeliefTypes ePantheonBelief = GC.getGame().GetGameReligions()->GetBeliefInPantheon(getOwner());
-				if (pPantheon != NULL && ePantheonBelief != NO_BELIEF && ePantheonBelief != eSecondaryPantheon)
-				{
-					// Check that the our religion does not have our belief, to prevent double counting
-					const CvReligion* pReligion = GetCityReligions()->GetMajorityReligion();
-					if (pReligion == NULL || !pReligion->m_Beliefs.IsPantheonBeliefInReligion(ePantheonBelief, eMajority, getOwner()))
-					{
-						iModifier += GC.GetGameBeliefs()->GetEntry(ePantheonBelief)->GetCityRangeStrikeModifier();
-					}
-				}
-			}
-		}
+		iModifier += GetCityBeliefRangeStrikeModifier();
 
 		iValue *= (100 + iModifier);
 		iValue /= 100;
@@ -27940,6 +27934,45 @@ int CvCity::getStrengthValue(bool bForRangeStrike, bool bIgnoreBuildings, const 
 }
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: calculates the effective religion modifier used by city range strikes.
+int CvCity::GetCityBeliefRangeStrikeModifier() const
+{
+	int iModifier = 0;
+	ReligionTypes eMajority = GetCityReligions()->GetReligiousMajority();
+	BeliefTypes eSecondaryPantheon = NO_BELIEF;
+	if (eMajority != NO_RELIGION)
+	{
+		const CvReligion* pReligion = GetCityReligions()->GetMajorityReligion();
+		if (pReligion)
+		{
+			iModifier += pReligion->m_Beliefs.GetCityRangeStrikeModifier(getOwner(), GET_PLAYER(getOwner()).getCity(GetID()));
+			eSecondaryPantheon = GetCityReligions()->GetSecondaryReligionPantheonBelief();
+			if (eSecondaryPantheon != NO_BELIEF)
+				iModifier += GC.GetGameBeliefs()->GetEntry(eSecondaryPantheon)->GetCityRangeStrikeModifier();
+		}
+	}
+	if (MOD_BALANCE_PERMANENT_PANTHEONS && GC.getGame().GetGameReligions()->HasCreatedPantheon(getOwner()))
+	{
+		const CvReligion* pPantheon = GC.getGame().GetGameReligions()->GetReligion(RELIGION_PANTHEON, getOwner());
+		BeliefTypes ePantheonBelief = GC.getGame().GetGameReligions()->GetBeliefInPantheon(getOwner());
+		if (pPantheon != NULL && ePantheonBelief != NO_BELIEF && ePantheonBelief != eSecondaryPantheon)
+		{
+			const CvReligion* pReligion = GetCityReligions()->GetMajorityReligion();
+			if (pReligion == NULL || !pReligion->m_Beliefs.IsPantheonBeliefInReligion(ePantheonBelief, eMajority, getOwner()))
+				iModifier += GC.GetGameBeliefs()->GetEntry(ePantheonBelief)->GetCityRangeStrikeModifier();
+		}
+	}
+	return iModifier;
+}
+
+//	--------------------------------------------------------------------------------
+// Vox Deorum: exposes the cached ranged strength for capture without recomputing combat rules.
+int CvCity::getStrengthValueRanged() const
+{
+	return m_iStrengthValueRanged;
+}
+
+//	--------------------------------------------------------------------------------
 int CvCity::GetPower() const
 {
 	VALIDATE_OBJECT();
@@ -27963,6 +27996,13 @@ void CvCity::setDamage(int iValue, bool noMessage)
 		iValue = 0;
 	else if (iValue > GetMaxHitPoints())
 		iValue = GetMaxHitPoints();
+
+	// Vox Deorum: capture city damage change marking, and log the change for an open damage scope.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && iValue != m_iDamage)
+	{
+		VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
+		VoxRlNoteCityDamage(*this, m_iDamage);
+	}
 
 	if (iValue != getDamage())
 	{
@@ -28987,6 +29027,10 @@ void CvCity::BuyPlot(int iPlotX, int iPlotY, bool bAutomaticPurchaseFromBuilding
 		}
 	}
 
+	// Vox Deorum: Fire StealPlot event for foreign tile purchase
+	if (MOD_IPC_CHANNEL && ePlotOwner != NO_PLAYER)
+		GAMEEVENTINVOKE_HOOK(GAMEEVENT_StealPlot, iPlotX, iPlotY, ePlotOwner, getOwner());
+
 	DoAcquirePlot(iPlotX, iPlotY);
 
 	if (MOD_EVENTS_CITY)
@@ -29672,6 +29716,9 @@ void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 	{
 		kOwner.CityUncommitToBuildUnitForOperationSlot(m_unitBeingBuiltForOperation);
 		m_unitBeingBuiltForOperation.Invalidate();
+		// Vox Deorum: cancelled production releases its promised army slot.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 	}
 
 	// Finishing the order runs code (instant yields, AI policy choice, Lua hooks) that can change this queue. If the order is no
@@ -29765,7 +29812,7 @@ void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 				localizedText = Localization::Lookup(((isProductionLimited()) ? "TXT_KEY_MISC_WORK_HAS_BEGUN_IN_CITY_LIMITED" : "TXT_KEY_MISC_WORK_HAS_BEGUN_IN_CITY"));
 				localizedText << getProductionNameKey() << getNameKey();
 			}
-			DLLUI->AddCityMessage(0, GetIDInfo(), getOwner(), false, /*10*/ GD_INT_GET(EVENT_MESSAGE_TIME), localizedText.toUTF8()/*, szSound, MESSAGE_TYPE_MINOR_EVENT, szIcon, (ColorTypes)GC.getInfoTypeForString("COLOR_WHITE"), getX(), getY(), true, true*/);
+			DLLUI->AddCityMessage(0, GetIDInfo(), GC.getGame().getActivePlayer(), false, /*10*/ GD_INT_GET(EVENT_MESSAGE_TIME), localizedText.toUTF8()/*, szSound, MESSAGE_TYPE_MINOR_EVENT, szIcon, (ColorTypes)GC.getInfoTypeForString("COLOR_WHITE"), getX(), getY(), true, true*/);
 		}
 	}
 	if (bUpdateStrength)
@@ -30341,6 +30388,9 @@ CvUnit* CvCity::CreateUnit(UnitTypes eUnitType, UnitAITypes eAIType, UnitCreatio
 
 	doUnitCompletionYields(pUnit, eReason);
 
+	// Vox Deorum: retain placement, promotions, and completion effects for arrivals.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlNoteMilitaryCityArrival(*pUnit, getOwner(), GetID());
 	return pUnit;
 }
 
@@ -31150,6 +31200,8 @@ CvUnit* CvCity::PurchaseUnit(UnitTypes eUnitType, YieldTypes ePurchaseYield)
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
 	CvUnit* pNewUnit = NULL;
 	bool bInvest = (ePurchaseYield == YIELD_GOLD) && (MOD_BALANCE_UNIT_INVESTMENTS || (MOD_BALANCE_VP && pGameUnit->GetSpaceshipProject() != NO_PROJECT));
+	// Vox Deorum: completed unit purchases own their costs and rewards.
+	VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && !bInvest, VOX_RL_EVENT_PURCHASE);
 
 	switch (ePurchaseYield)
 	{
@@ -31405,6 +31457,9 @@ CvUnit* CvCity::PurchaseUnit(UnitTypes eUnitType, YieldTypes ePurchaseYield)
 		}
 	}
 
+	// Vox Deorum: purchase completion owns the initialized movement and placement state.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && pNewUnit != NULL)
+		VoxRlCompleteMilitaryUnit(*pNewUnit);
 	return pNewUnit;
 }
 
@@ -33035,6 +33090,11 @@ void CvCity::ChangeNumTimesAttackedThisTurn(PlayerTypes ePlayer, int iValue)
 	VALIDATE_OBJECT();
 	PRECONDITION(ePlayer >= 0, "ePlayer expected to be >= 0");
 	PRECONDITION(ePlayer < REALLY_MAX_PLAYERS, "ePlayer expected to be < NUM_DOMAIN_TYPES");
+
+	// Vox Deorum: capture city attack count change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteCityAttackCountChanged(getOwner(), GetID());
+
 	m_aiNumTimesAttackedThisTurn[ePlayer] = m_aiNumTimesAttackedThisTurn[ePlayer] + iValue;
 }
 int CvCity::GetNumTimesAttackedThisTurn(PlayerTypes ePlayer) const
@@ -33455,6 +33515,7 @@ int CvCity::rangeCombatDamage(const CvUnit* pDefender, bool bIncludeRand, const 
 }
 
 //	--------------------------------------------------------------------------------
+
 int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand) const
 {
 	if (pAttacker && pAttacker->getForcedDamageValue() != 0)
@@ -35522,9 +35583,10 @@ int CvCity::GetDefenseProcessTurns() const
 }
 void CvCity::ChangeDefenseProcessTurns(int iValue) //Set in city::doturn
 {
+	// Vox Deorum: route increments through the setter so RL capture sees every counter change.
 	if (iValue != 0)
 	{
-		m_iDefenseProcessTurns += iValue;
+		SetDefenseProcessTurns(m_iDefenseProcessTurns + iValue);
 	}
 }
 void CvCity::SetDefenseProcessTurns(int iValue)
@@ -35532,6 +35594,9 @@ void CvCity::SetDefenseProcessTurns(int iValue)
 	if (iValue != m_iDefenseProcessTurns)
 	{
 		m_iDefenseProcessTurns = iValue;
+		// Vox Deorum: record a city change even when the defense counter is its only change.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteCityChanged(getOwner(), GetID());
 	}
 }
 

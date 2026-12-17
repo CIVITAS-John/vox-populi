@@ -401,6 +401,8 @@ public:
 
 	bool IsThreateningBarbariansEventActiveForPlayer(PlayerTypes ePlayer);
 	int GetNumThreateningBarbarians();
+	// Vox Deorum: return the stored threat count used for intrusion, which can include major units.
+	int GetStoredThreatCount() const;
 	int GetNumThreateningMajors();
 	bool IsAnyBarbarianInBorders();
 
@@ -612,9 +614,13 @@ public:
 
 	void DoUpdateNumThreateningBarbarians();
 	void DoIntrusion();
+	// Vox Deorum: return whether major civilizations are allowed to intrude.
+	bool IsAllowMajorsToIntrude() const;
 
 	void SetReadyForTakeOver();
 	bool IsReadyForTakeOver() const;
+	// Vox Deorum: return the turn when the minor was marked ready for takeover.
+	int GetTakeoverTurn() const;
 	void DoDefection();
 
 	bool IsPlayerHasOpenBorders(PlayerTypes ePlayer);

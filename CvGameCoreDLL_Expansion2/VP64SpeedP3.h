@@ -84,6 +84,14 @@ public:
 			it = m_v.insert(it, value_type(iKey, 0));
 		return it->second;
 	}
+	// Vox Deorum: keep the parent's allocation size on the first write in a child.
+	friend void CopyFromCoWParent(VP64P3PlotScores& dst, const VP64P3PlotScores& src)
+	{
+		dst.m_v.reserve(src.m_v.capacity());
+		dst.m_v = src.m_v;
+	}
+	// Vox Deorum: reserve one score per unit at the root.
+	void reserve(size_t n) { m_v.reserve(n); }
 	void clear() { m_v.clear(); }
 	void swap(VP64P3PlotScores& other) { m_v.swap(other.m_v); }
 	size_t size() const { return m_v.size(); }

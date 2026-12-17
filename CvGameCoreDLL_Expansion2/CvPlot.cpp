@@ -37,6 +37,7 @@
 #include "CvDllUnit.h"
 #include "CvUnitMovement.h"
 #include "CvTargeting.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include "CvTypes.h"
 #include "Exe/CvExe.h"
 // Include this after all other headers.
@@ -3645,27 +3646,29 @@ CvUnit* CvPlot::getBestGarrison(PlayerTypes eOwner) const
 }
 
 //	--------------------------------------------------------------------------------
-CvUnit* CvPlot::getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer, const CvUnit* pAttacker, bool bTestAtWar, bool bIgnoreVisibility, bool bTestCanMove, bool bNoncombatAllowed, const CvUnit* pIgnoreUnit) const
+CvUnit* CvPlot::getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer, const CvUnit* pAttacker, bool bTestAtWar, bool bIgnoreVisibility, bool bTestCanMove, bool bNoncombatAllowed, const CvUnit* pIgnoreUnit, const std::vector<SPlacedUnit>* pPlacedUnits) const
 {
-	const IDInfo* pUnitNode = headUnitNode();
-	CvUnit* pLoopUnit = NULL;
+	const IDInfo* pUnitNode = pPlacedUnits ? NULL : headUnitNode();
 	CvUnit* pBestUnit = NULL;
+	const SPlacedUnit* pBestPlaced = NULL;
 
 	//early out
 	if (eAttackingPlayer != NO_PLAYER && !bIgnoreVisibility && !isVisible(GET_PLAYER(eAttackingPlayer).getTeam()))
 		return NULL;
 
-	while(pUnitNode != NULL)
+	// Vox Deorum: read the supplied occupants in place of the plot list, then run the common filters and ranking.
+	for (size_t i = 0; pPlacedUnits ? i < pPlacedUnits->size() : pUnitNode != NULL; i++)
 	{
 		//for performance, avoid looking up unit pointers if we can
-		if ((eOwner != NO_PLAYER && pUnitNode->eOwner != eOwner) || (eAttackingPlayer != NO_PLAYER && pUnitNode->eOwner == eAttackingPlayer))
-		{
+		const SPlacedUnit* pPlaced = pPlacedUnits ? &(*pPlacedUnits)[i] : NULL;
+		const IDInfo& kID = pPlaced ? pPlaced->pUnit->GetIDInfo() : *pUnitNode;
+		if (pUnitNode)
 			pUnitNode = nextUnitNode(pUnitNode);
+		if ((eOwner != NO_PLAYER && kID.eOwner != eOwner) || (eAttackingPlayer != NO_PLAYER && kID.eOwner == eAttackingPlayer))
 			continue;
-		}
-
-		pLoopUnit = GetPlayerUnit(*pUnitNode);
-		pUnitNode = nextUnitNode(pUnitNode);
+		CvUnit* pLoopUnit = pPlaced ? const_cast<CvUnit*>(pPlaced->pUnit) : GetPlayerUnit(kID);
+		if (pPlaced && pPlaced->iExtraDamage >= pLoopUnit->GetCurrHitPoints())
+			continue;
 
 		if (pLoopUnit && pLoopUnit == pIgnoreUnit)
 			continue;
@@ -3678,9 +3681,10 @@ CvUnit* CvPlot::getBestDefender(PlayerTypes eOwner, PlayerTypes eAttackingPlayer
 				{
 					if(!bTestCanMove || (pLoopUnit->canMove() && !(pLoopUnit->isCargo())))
 					{
-						if(pLoopUnit->isBetterDefenderThan(pBestUnit, pAttacker))
+						if(pLoopUnit->isBetterDefenderThan(pBestUnit, pAttacker, pPlaced, pBestPlaced))
 						{
 							pBestUnit = pLoopUnit;
+							pBestPlaced = pPlaced;
 						}
 					}
 				}
@@ -3747,8 +3751,10 @@ int CvPlot::GetInterceptorCount(PlayerTypes eAttackingPlayer, CvUnit* pAttacking
 
 
 //	--------------------------------------------------------------------------------
-CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* pAttackingUnit /* = NULL */, 
-	bool bLandInterceptorsOnly /*false*/, bool bVisibleInterceptorsOnly /*false*/, int* piNumPossibleInterceptors) const
+// Vox Deorum: selects an interceptor using live or forecast interception counts.
+CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* pAttackingUnit /* = NULL */,
+	bool bLandInterceptorsOnly /*false*/, bool bVisibleInterceptorsOnly /*false*/, int* piNumPossibleInterceptors,
+	const std::map<int, int>* pInterceptionsUsed) const
 {
 	PRECONDITION(eAttackingPlayer != NO_PLAYER, "eAttackingPlayer is not assigned a valid value");
 	VALIDATE_OBJECT();
@@ -3793,7 +3799,7 @@ CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* p
 				continue;
 
 			int iPlotDistance = plotDistance(iX, iY, it2->iX, it2->iY);
-			if (iPlotDistance > it2->iInterceptRange)
+			if (it2->iInterceptRange == 0 || iPlotDistance > it2->iInterceptRange)
 				continue;
 
 			if (!piNumPossibleInterceptors && iValue == iBestValue && iPlotDistance > iBestDistance)
@@ -3825,8 +3831,17 @@ CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* p
 
 			// Can this unit intercept right now?
 			CvUnit* pInterceptorUnit = kLoopPlayer.getUnit(it2->iUnitID);
-			if (!pInterceptorUnit->canInterceptNow())
+			if (!pInterceptorUnit || pInterceptorUnit->isDelayedDeath() || !pInterceptorUnit->canInterceptNow())
 				continue;
+
+			// Vox Deorum: an earlier forecast strike may already have spent this interception.
+			if (pInterceptionsUsed)
+			{
+				std::map<int, int>::const_iterator used = pInterceptionsUsed->find(it2->iUnitID);
+				if (used != pInterceptionsUsed->end() &&
+					pInterceptorUnit->getMadeInterceptionCount() + used->second >= pInterceptorUnit->GetNumInterceptions())
+					continue;
+			}
 
 			// All checks passed, increment the interceptor count and save the best score
 			if (piNumPossibleInterceptors)
@@ -3842,6 +3857,31 @@ CvUnit* CvPlot::GetBestInterceptor(PlayerTypes eAttackingPlayer, const CvUnit* p
 	}
 
 	return pBestUnit;
+}
+
+// Vox Deorum: how well this unit would intercept an attack over this plot, or -1 if it cannot. The tactical simulation
+// passes planned damage and interception uses. The operational forecast also passes planned interception uses.
+int CvPlot::GetInterceptorValue(const CvUnit* pInterceptorUnit, int iDistance, bool bLandInterceptorsOnly, int iExtraDamage, int iExtraInterceptionsUsed) const
+{
+	// Must not have already intercepted this turn
+	if (!pInterceptorUnit->plot() || pInterceptorUnit->isDelayedDeath() || !pInterceptorUnit->canIntercept() || pInterceptorUnit->getMadeInterceptionCount() + iExtraInterceptionsUsed >= pInterceptorUnit->GetNumInterceptions())
+		return -1;
+
+	// Check conditions
+	if (bLandInterceptorsOnly && pInterceptorUnit->getDomainType() != DOMAIN_LAND)
+		return -1;
+	if (iDistance > pInterceptorUnit->GetAirInterceptRange())
+		return -1;
+
+	//do not violate neutral players' airspace
+	CvPlayer& kInterceptorOwner = GET_PLAYER(pInterceptorUnit->getOwner());
+	if (isOwned() && !kInterceptorOwner.IsAtWarWith(getOwner()) && !IsFriendlyTerritory(kInterceptorOwner.GetID()))
+		return -1;
+
+	if (iExtraDamage > 0 && iExtraDamage >= pInterceptorUnit->GetCurrHitPoints())
+		return -1;
+
+	return pInterceptorUnit->GetAirInterceptionValue(iExtraDamage);
 }
 
 CvCity* CvPlot::GetNukeInterceptor(PlayerTypes eAttackingPlayer) const
@@ -4933,29 +4973,16 @@ bool CvPlot::isEnemyCity(const CvUnit& kUnit) const
 //	--------------------------------------------------------------------------------
 bool CvPlot::isFriendlyCity(const CvUnit& kUnit) const
 {
-	if(!isCity())
-	{
+	if (!isCity() || getTeam() == NO_TEAM)
 		return false;
-	}
+	return isFriendlyCityForTeam(GET_PLAYER(kUnit.getCombatOwner(getTeam(), *this)).getTeam());
+}
 
-	TeamTypes ePlotTeam = getTeam();
-
-	if(NO_TEAM != ePlotTeam)
-	{
-		TeamTypes eTeam = GET_PLAYER(kUnit.getCombatOwner(ePlotTeam, *this)).getTeam();
-
-		if(eTeam == ePlotTeam)
-		{
-			return true;
-		}
-
-		if(GET_TEAM(ePlotTeam).IsAllowsOpenBordersToTeam(eTeam))
-		{
-			return true;
-		}
-	}
-
-	return false;
+// Vox Deorum: the city shelter rule used by unit danger, tactical searches and retreat destinations.
+bool CvPlot::isFriendlyCityForTeam(TeamTypes eTeam) const
+{
+	const TeamTypes ePlotTeam = getTeam();
+	return isCity() && ePlotTeam != NO_TEAM && (ePlotTeam == eTeam || GET_TEAM(ePlotTeam).IsAllowsOpenBordersToTeam(eTeam));
 }
 
 bool CvPlot::isFortification(TeamTypes eOccupyingTeam) const
@@ -5809,6 +5836,9 @@ void CvPlot::setArea(int iNewValue)
 {
 	if(getArea() != iNewValue)
 	{
+		// Vox Deorum: capture topology invalidation marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteTopologyInvalidated();
 		if(area() != NULL)
 		{
 			processArea(area(), -1);
@@ -5834,6 +5864,9 @@ void CvPlot::setLandmass(int iNewValue)
 {
 	if(m_iLandmass != iNewValue)
 	{
+		// Vox Deorum: capture topology invalidation marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteTopologyInvalidated();
 		// cleanup old one
 		CvLandmass* pLandmass = GC.getMap().getLandmassById(m_iLandmass);
 		if(pLandmass != NULL)
@@ -6368,6 +6401,10 @@ void CvPlot::setNEOfRiver(bool bNewValue, FlowDirectionTypes eRiverDir)
 
 	ASSERT(eRiverDir == FLOWDIRECTION_SOUTHEAST || eRiverDir == FLOWDIRECTION_NORTHWEST || eRiverDir == NO_FLOWDIRECTION, "setting invalid flow direction");
 
+	// Vox Deorum: capture topology invalidation marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteTopologyInvalidated();
+
 	// This adds or removes a river segment
 	if (isNEOfRiver() != bNewValue)
 	{
@@ -6420,6 +6457,10 @@ void CvPlot::setWOfRiver(bool bNewValue, FlowDirectionTypes eRiverDir)
 
 	ASSERT(eRiverDir == FLOWDIRECTION_NORTH || eRiverDir == FLOWDIRECTION_SOUTH || eRiverDir == NO_FLOWDIRECTION, "setting invalid flow direction");
 
+	// Vox Deorum: capture topology invalidation marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteTopologyInvalidated();
+
 	// This adds or removes a river segment
 	if (isWOfRiver() != bNewValue)
 	{
@@ -6470,6 +6511,10 @@ void CvPlot::setNWOfRiver(bool bNewValue, FlowDirectionTypes eRiverDir)
 		return;
 
 	ASSERT(eRiverDir == FLOWDIRECTION_NORTHEAST || eRiverDir == FLOWDIRECTION_SOUTHWEST || eRiverDir == NO_FLOWDIRECTION, "setting invalid flow direction");
+
+	// Vox Deorum: capture topology invalidation marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteTopologyInvalidated();
 
 	// This adds or removes a river segment
 	if (isNWOfRiver() != bNewValue)
@@ -6684,6 +6729,12 @@ void CvPlot::updatePotentialCityWork()
 //	--------------------------------------------------------------------------------
 void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUnits, bool, bool bFoundingCity)
 {
+	// Vox Deorum: capture plot and passability change marking for ownership.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+	}
+
 	CvString strBuffer;
 	int iI = 0;
 	
@@ -7337,6 +7388,12 @@ void CvPlot::setPlotType(PlotTypes eNewValue, bool bRecalculate, bool bRebuildGr
 
 	if (getPlotType() == PLOT_OCEAN || eNewValue == PLOT_OCEAN)
 	{
+		// Vox Deorum: capture topology and passability change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NoteTopologyInvalidated();
+		}
+
 		erase(bEraseUnitsIfWater);
 	}
 
@@ -7592,6 +7649,12 @@ void CvPlot::setTerrainType(TerrainTypes eNewValue, bool bRecalculate, bool bReb
 #if defined(VP64_RENDER_EVENTS)
 		const PlotTypes eVp64OldPlot = getPlotType();
 #endif
+		// Vox Deorum: capture topology and passability change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NoteTopologyInvalidated();
+		}
+
 		bUpdateSight = (getTerrainType() != NO_TERRAIN) &&
 		        (eNewValue != NO_TERRAIN) &&
 		        ((GC.getTerrainInfo(getTerrainType())->getSeeFromLevel() != GC.getTerrainInfo(eNewValue)->getSeeFromLevel()) ||
@@ -7716,6 +7779,12 @@ void CvPlot::setFeatureType(FeatureTypes eNewValue)
 
 	if (eOldFeature != eNewValue)
 	{
+		// Vox Deorum: capture plot and passability change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+		}
+
 		// Force flood plains on river desert if it becomes featureless
 		if (eNewValue == NO_FEATURE && getTerrainType() == TERRAIN_DESERT && isRiver())
 		{
@@ -7885,9 +7954,16 @@ ResourceTypes CvPlot::getResourceType(TeamTypes eTeam, bool bIgnoreTechPrereq) c
 				return NO_RESOURCE;
 
 			CvGame& Game = GC.getGame();
-			bool bDebug = Game.isDebugMode() || GET_TEAM(eTeam).isObserver();
+			TeamTypes eResourceVisibilityTeam = eTeam;
+			// Vox Deorum: a semi-observer follows the override player's resource
+			// discovery instead of inheriting the observer team's omniscience.
+			if (GET_TEAM(eTeam).isObserver() && Game.getObserverUIOverridePlayer() != NO_PLAYER)
+			{
+				eResourceVisibilityTeam = GET_PLAYER(Game.getObserverUIOverridePlayer()).getTeam();
+			}
+			bool bDebug = Game.isDebugMode() || GET_TEAM(eResourceVisibilityTeam).isObserver();
 
-			if(!bDebug && !bIgnoreTechPrereq && !GET_TEAM(eTeam).IsResourceRevealed((ResourceTypes)m_eResourceType) && !GET_TEAM(eTeam).isForceRevealedResource((ResourceTypes)m_eResourceType) && !IsResourceForceReveal(eTeam))
+			if(!bDebug && !bIgnoreTechPrereq && !GET_TEAM(eResourceVisibilityTeam).IsResourceRevealed((ResourceTypes)m_eResourceType) && !GET_TEAM(eResourceVisibilityTeam).isForceRevealedResource((ResourceTypes)m_eResourceType) && !IsResourceForceReveal(eResourceVisibilityTeam))
 			{
 				return NO_RESOURCE;
 			}
@@ -7930,6 +8006,10 @@ void CvPlot::setResourceType(ResourceTypes eNewValue, int iResourceNum, bool bIg
 	ResourceTypes eOldValue = (ResourceTypes)m_eResourceType;
 	if(eOldValue != eNewValue)
 	{
+		// Vox Deorum: capture plot change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+
 		if (eNewValue != NO_RESOURCE)
 		{
 			CvResourceInfo* pkResourceInfo = GC.getResourceInfo(eNewValue);
@@ -8358,6 +8438,12 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue, PlayerTypes eBuilder
 #if defined(VP64_SPEED_DANGER)
 		VP64Danger::PlotScope kVP64DangerScope(this);
 #endif
+		// Vox Deorum: capture plot and passability change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+	}
+
 		PlayerTypes eOldBuilder = GetPlayerThatBuiltImprovement();
 
 		// If old improvement was a gift, it ignored our tech limits, so be sure to remove resources properly
@@ -9293,6 +9379,10 @@ void CvPlot::SetImprovementPillaged(bool bPillaged, bool bEvents)
 
 	if (bPillaged != bWasPillaged)
 	{
+		// Vox Deorum: capture plot change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+
 		m_bImprovementPillaged = bPillaged;
 #if defined(VP64_SPEED_DANGER)
 		VP64Danger::PlotScope kVP64DangerScope(this);
@@ -9529,6 +9619,10 @@ void CvPlot::setRouteType(RouteTypes eNewValue, PlayerTypes eBuilder)
 
 	if(eOldRoute != eNewValue || IsRoutePillaged())
 	{
+		// Vox Deorum: capture plot change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+
 		// Remove old effects
 		if(eOldRoute != NO_ROUTE && !isCity())
 		{
@@ -9594,6 +9688,10 @@ void CvPlot::SetRoutePillaged(bool bPillaged, bool bEvents)
 {
 	if (m_bRoutePillaged != bPillaged)
 	{
+		// Vox Deorum: capture plot change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+
 		for(int iI = 0; iI < MAX_TEAMS; ++iI)
 		{
 			if ( GET_TEAM((TeamTypes)iI).isObserver() || ((GET_TEAM((TeamTypes)iI).isAlive()) && GC.getGame().getActiveTeam() == (TeamTypes)iI) )
@@ -9966,6 +10064,9 @@ CvCity* CvPlot::getPlotCity() const
 
 void CvPlot::setOwningCity(PlayerTypes ePlayer, int iCityID)
 {
+	// Vox Deorum: capture changed owning and effective city references.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
 
 	CvCity* pOldCityOverride = getOwningCityOverride();
 	CvCity*	pOldCity = getOwningCity();
@@ -10119,6 +10220,10 @@ void CvPlot::setOwningCityOverride(CvCity* pNewValue)
 	CvCity* pCurrentCity = getOwningCityOverride();
 	if ( pNewValue != pCurrentCity )
 	{
+		// Vox Deorum: capture effective city changes even when plot ownership stays the same.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+
 		if(pNewValue != NULL && pNewValue != getOwningCity())
 		{
 			m_owningCityOverride = pNewValue->GetIDInfo();
@@ -10170,6 +10275,10 @@ int CvPlot::getReconCount() const
 //	--------------------------------------------------------------------------------
 void CvPlot::changeReconCount(int iChange)
 {
+	// Vox Deorum: capture plot change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
+
 	m_iReconCount = (m_iReconCount + iChange);
 #if defined(VP64_SPEED_DANGER_DG7)
 	// seeFromLevel reads the recon count: the kept DG7 tiles' line of sight
@@ -11723,6 +11832,8 @@ void CvPlot::flipVisibility(TeamTypes eTeam)
 	//flip visibility
 	if (m_aiVisibilityCountThisTurnMax[eTeam] != m_aiVisibilityCount[eTeam])
 	{
+		// Vox Deorum: capture effective visibility when delayed sight expires.
+		const bool voxVisibleBefore = isVisible(eTeam);
 		uint uiOldHash = GetVisibilityHash(eTeam);
 #if defined(VP64_SPEED_DANGER)
 		// with MOD_CORE_DELAYED_VISIBILITY isVisible() reads this maximum: a plot seen earlier this turn goes dark here
@@ -11733,6 +11844,12 @@ void CvPlot::flipVisibility(TeamTypes eTeam)
 #else
 		m_aiVisibilityCountThisTurnMax[eTeam] = m_aiVisibilityCount[eTeam];
 #endif
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			const bool voxVisibleAfter = isVisible(eTeam);
+			if (voxVisibleAfter != voxVisibleBefore)
+				VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam, GetPlotIndex(), 1, voxVisibleAfter);
+		}
 		GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
 		if (m_aiVisibilityCount[eTeam] == 0) //in case it's now invisible
 			updateFog();
@@ -11816,13 +11933,21 @@ PlotVisibilityChangeResult CvPlot::changeVisibilityCount(TeamTypes eTeam, int iC
 
 	// Remember the maximum
 	m_aiVisibilityCountThisTurnMax[eTeam] = max(m_aiVisibilityCountThisTurnMax[eTeam], m_aiVisibilityCount[eTeam]);
+
+	// Vox Deorum: capture effective visibility after applying delayed sight.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		const bool voxVisibleAfter = isVisible(eTeam);
+		if (voxVisibleAfter != bOldMaxVisibility)
+			VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam, GetPlotIndex(), 1, voxVisibleAfter);
+	}
+
+	GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
 #if defined(VP64_SPEED_DANGER)
 	// isVisible() reads the turn's maximum when MOD_CORE_DELAYED_VISIBILITY is on (VP), the count otherwise: both
 	if (bOldVisibility != (m_aiVisibilityCount[eTeam] > 0) || bOldMaxVisibility != (getVisibilityCount(eTeam) > 0))
 		VP64Danger::TeamPlotEvent(this, eTeam);
 #endif
-
-	GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
 
 	if (eSeeInvisible != NO_INVISIBLE)
 	{
@@ -12058,6 +12183,13 @@ bool CvPlot::setRevealedOwner(TeamTypes eTeam, PlayerTypes eNewValue)
 	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
 
+	// Vox Deorum: capture override change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		if (getRevealedOwner(eTeam) != eNewValue)
+			VoxRlCapture::GetInstance().NoteRevealedOverrideChanged(eTeam, GetPlotIndex(), false);
+	}
+
 	if(getRevealedOwner(eTeam, false) != eNewValue)
 	{
 		m_aiRevealedOwner[eTeam] = eNewValue;
@@ -12238,6 +12370,18 @@ int CvPlot::GetKnownVisibilityCount(TeamTypes eTeam) const
 }
 
 //	--------------------------------------------------------------------------------
+/// Vox Deorum: the estimate the tactical AI last built for eTeam, without the substitution
+/// GetKnownVisibilityCount makes for the current visibility team. Recording capture stores
+/// this value so a replay does not treat one team's actual sight as the actor's knowledge.
+int CvPlot::GetKnownVisibilityEstimate(TeamTypes eTeam) const
+{
+	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
+	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
+
+	return m_aiKnownVisibilityCount[eTeam];
+}
+
+//	--------------------------------------------------------------------------------
 /// Is this plot visible to eTeam according to current player knowledge
 bool CvPlot::IsKnownVisibleToTeam(TeamTypes eTeam) const
 {
@@ -12263,6 +12407,15 @@ void CvPlot::IncreaseKnownVisibilityCount(TeamTypes eTeam, TeamTypes eTeam2)
 {
 	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTeam < MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
+
+	// Vox Deorum: capture the known-visible bit flip.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam, GetPlotIndex(), 2, true);
+		if (eTeam2 != NO_TEAM)
+			VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam2, GetPlotIndex(), 2, true);
+	}
+
 	// Saturate instead of wrapping. The counts accumulate between the periodic resets in
 	// CvTacticalAI::UpdateVisibility (mass reveals during CvGame::doTurn can push a plot/team
 	// pair past 255), and a wrap to 0 would make a heavily-observed plot look invisible.
@@ -12275,6 +12428,18 @@ void CvPlot::IncreaseKnownVisibilityCount(TeamTypes eTeam, TeamTypes eTeam2)
 
 void CvPlot::ResetKnownVisibility()
 {
+	// Vox Deorum: capture the reset as one operation per affected team. The
+	// reader clears each named team's complete known-visible bitset before the
+	// same request's ordinary flips, so no per-plot rows are needed.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		for (int voxTeam = 0; voxTeam < MAX_TEAMS; ++voxTeam)
+		{
+			if (GetKnownVisibilityEstimate(static_cast<TeamTypes>(voxTeam)) > 0)
+				VoxRlCapture::GetInstance().NoteKnownVisibilityReset(static_cast<TeamTypes>(voxTeam));
+		}
+	}
+
 	for (int iI = 0; iI < MAX_PLAYERS; iI++)
 	{
 		m_aiKnownVisibilityCount[iI] = 0;
@@ -12294,6 +12459,7 @@ void CvPlot::SetTeamImpassable(TeamTypes eTeam, bool bValue)
 {
 	PRECONDITION(eTeam >= 0, "eTeam is expected to be non-negative (invalid Index)");
 	PRECONDITION(eTeam < REALLY_MAX_TEAMS, "eTeam is expected to be within maximum bounds (invalid Index)");
+
 	m_abIsImpassable[eTeam] = bValue;
 }
 
@@ -12328,15 +12494,22 @@ bool CvPlot::setRevealed(TeamTypes eTeam, bool bNewValue, CvUnit* pUnit, bool bT
 	bool bRevealed = isRevealed(eTeam) != bNewValue;
 	CvTeam& kTeam = GET_TEAM(eTeam);
 
+	// Vox Deorum: capture the revealed bit flip.
+	if (bRevealed)
+	{
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam, GetPlotIndex(), 0, bNewValue);
+	}
+
 	if (bRevealed)
 	{
 		bVisibilityUpdated = true;
 		uint uiOldHash = GetVisibilityHash(eTeam);
 		m_bfRevealed.ToggleBit(eTeam);
+		GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
 #if defined(VP64_SPEED_DANGER)
 		VP64Danger::TeamPlotEvent(this, eTeam);
 #endif
-		GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
 		bool bEligibleForAchievement = MOD_ENABLE_ACHIEVEMENTS ? GET_PLAYER(GC.getGame().getActivePlayer()).isHuman(ISHUMAN_ACHIEVEMENTS) && !GC.getGame().isGameMultiPlayer() : false;
 
 		kTeam.ChangeNumRevealedPlots(bNewValue ? 1 : -1);
@@ -12837,6 +13010,13 @@ bool CvPlot::setRevealedImprovementType(TeamTypes eTeam, ImprovementTypes eNewVa
 	if (eNewValue > NO_IMPROVEMENT && GC.getImprovementInfo(eNewValue) == NULL)
 		return false;
 
+	// Vox Deorum: capture override change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		if (getRevealedImprovementType(eTeam) != eNewValue)
+			VoxRlCapture::GetInstance().NoteRevealedOverrideChanged(eTeam, GetPlotIndex(), false);
+	}
+
 	ImprovementTypes eOldImprovementType = getRevealedImprovementType(eTeam);
 	if(eOldImprovementType != eNewValue)
 	{
@@ -12897,6 +13077,13 @@ bool CvPlot::setRevealedRouteType(TeamTypes eTeam, RouteTypes eNewValue)
 		return false;
 	if (eNewValue > NO_ROUTE && GC.getRouteInfo(eNewValue) == NULL)
 		return false;
+
+	// Vox Deorum: capture override change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		if (getRevealedRouteType(eTeam) != eNewValue)
+			VoxRlCapture::GetInstance().NoteRevealedOverrideChanged(eTeam, GetPlotIndex(), false);
+	}
 
 	if(getRevealedRouteType(eTeam, false) != eNewValue)
 	{
@@ -13315,6 +13502,23 @@ bool CvPlot::isInvisibleVisibleUnit(TeamTypes eTeam) const
 	return (getInvisibleVisibilityCountUnit(eTeam) > 0);
 }
 
+// Vox Deorum: refresh matching units on all map layers after detection changes.
+// NO_INVISIBLE selects units hidden by a nearby unit.
+static void NoteUnitsWithChangedInvisibility(const CvPlot& kPlot, InvisibleTypes eInvisible)
+{
+	VoxRlCapture& kCapture = VoxRlCapture::GetInstance();
+	const int iNumUnits = kPlot.getNumLayerUnits();
+	for (int i = 0; i < iNumUnits; ++i)
+	{
+		const CvUnit* pUnit = kPlot.getLayerUnit(i);
+		if (pUnit != NULL && (eInvisible == NO_INVISIBLE ?
+			pUnit->IsHiddenByNearbyUnit(&kPlot) : pUnit->getInvisibleType() == eInvisible))
+		{
+			kCapture.NoteUnitChanged(pUnit->getOwner(), pUnit->GetID());
+		}
+	}
+}
+
 void CvPlot::changeInvisibleVisibilityCountUnit(TeamTypes eTeam, int iChange)
 {
 	bool bOldInvisibleVisible = false;
@@ -13351,6 +13555,14 @@ void CvPlot::changeInvisibleVisibilityCountUnit(TeamTypes eTeam, int iChange)
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
 			VP64Danger::TeamPlotEvent(this, eTeam);
 #endif
+
+		// Vox Deorum: capture the detection bit and refresh units hidden by nearby units.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bOldInvisibleVisible != bNewInvisibleVisible)
+		{
+			VoxRlCapture::GetInstance().NoteVisibilityChanged(eTeam, GetPlotIndex(), 3, bNewInvisibleVisible);
+			NoteUnitsWithChangedInvisibility(*this, NO_INVISIBLE);
+		}
+
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
 		{
 			TeamTypes activeTeam = GC.getGame().getActiveTeam();
@@ -13453,6 +13665,10 @@ void CvPlot::changeInvisibleVisibilityCount(TeamTypes eTeam, InvisibleTypes eInv
 
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
 		{
+			// Vox Deorum: refresh units whose invisibility type just gained or lost detection.
+			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+				NoteUnitsWithChangedInvisibility(*this, eInvisible);
+
 			TeamTypes activeTeam = GC.getGame().getActiveTeam();
 			if (eTeam == activeTeam)
 			{
@@ -13594,6 +13810,9 @@ bool CvPlot::IsRestoreMoves() const
 void CvPlot::ChangeRestoreMovesCount(int iValue)
 {
 	VALIDATE_OBJECT();
+	// Vox Deorum: capture plot change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
 	m_iRestoreMoves += iValue;
 }
 bool CvPlot::IsFreeMoveAcross() const
@@ -13872,7 +14091,11 @@ void CvPlot::showPopupText(PlayerTypes ePlayer, const char* szMessage)
 	if (ePlayer == NO_PLAYER || isVisible(GET_PLAYER(ePlayer).getTeam()))
 	{
 		//show the popup only if we're not on autoplay - too many stored popups seems to lead to crashes
-		if (!GET_PLAYER( GC.getGame().getActivePlayer() ).isObserver())
+		//exception: in human-control mode the observer follows one specific player
+		//(getObserverUIOverridePlayer) who is still watching their own civ, so show
+		//that player's own floating tips (a single civ's worth, no popup pile-up).
+		if (!GET_PLAYER( GC.getGame().getActivePlayer() ).isObserver()
+			|| (ePlayer != NO_PLAYER && GC.getGame().getObserverUIOverridePlayer() == ePlayer))
 		{
 			DLLUI->AddPopupText(getX(), getY(), szMessage, GC.getMap().GetPopupCount(m_iPlotIndex)*0.5f);
 			GC.getMap().IncreasePopupCount(m_iPlotIndex);

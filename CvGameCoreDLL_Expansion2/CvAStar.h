@@ -19,6 +19,9 @@
 
 #include "CvAStarNode.h"
 #include <queue>
+#if defined(VP64_SPEED_P14_VERIFY)
+#include "VP64SpeedP14.h"
+#endif
 #if defined(VP64_SPEED_P5)
 // the P5 package (ticket 5322)
 #include "VP64SpeedP5.h"
@@ -461,9 +464,13 @@ public:
 	bool VP64MissionaryLastSearchExhausted() const { return m_pBest == NULL && !m_closedNodes.empty(); }
 	const std::vector<CvAStarNode*>& VP64MissionaryClosedNodes() const { return m_closedNodes; }
 #endif
+#if defined(VP64_SPEED_P14_VERIFY)
+	// Vox Deorum: keep verification data with its finder. VC9 cannot store a vector in TLS.
+	mutable std::vector<VP64P14::Shadow> m_vVP64P14Shadow;
+#endif
 #line 206
 #if defined(VP64_SPEED_P5)
-	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF9, PF14) and the
+	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF14) and the
 	// destination table of GetMultiplePaths (PF15). Owned by the finder object; live only inside one search, which
 	// neither lets go of the game-core lock nor raises a hook.
 	VP64P5::FinderData& VP64P5Data() const { return m_kVP64P5; }
@@ -629,6 +636,33 @@ public:
 //-------------------------------------------------------------------------------------------------
 class CvStepFinder : public CvPathFinder
 {
+#if !defined(_WIN64) && !defined(__LP64__)
+public:
+	// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
+	// Vox Deorum: Reuse the last land or sea search for this city while its inputs still match.
+	map<int, SPath> GetTradePaths(const CvPlot* origin, const vector<CvPlot*>& destinations, const SPathFinderUserData& data);
+	// Start with an empty search cache.
+	CvStepFinder() : m_tradeSearchBytes(0) {}
+	// Drop the search results when the map changes.
+	virtual void DeInit();
+
+private:
+	struct TradeSearch
+	{
+		int range;
+		unsigned int abilities;
+		vector<int> destinations;
+		vector<int> plots;
+		vector<unsigned long long> inputs;
+		map<int, SPath> paths;
+		// Estimate retained storage for the 32-bit cache budget.
+		size_t bytes() const;
+	};
+	typedef map<pair<int, PathType>, TradeSearch> TradeSearches;
+	TradeSearches m_tradeSearches;
+	size_t m_tradeSearchBytes;
+#endif
+
 	virtual bool CanEndTurnAtNode(const CvAStarNode* temp) const;
 	virtual bool CommonNeighborIsPassable(const CvAStarNode* a, const CvAStarNode* b) const;
 	virtual bool AddStopNodeIfRequired(const CvAStarNode* current, const CvAStarNode* next);

@@ -23,6 +23,8 @@
 #include "!CvScriptingUID.h"
 #include "!VpScriptingSupport.h"
 
+#include "../CvConnectionService.h"
+
 #pragma warning(disable:4800 ) //forcing value to bool 'true' or 'false'
 
 namespace ScriptingSupport {
@@ -307,6 +309,15 @@ namespace LuaSupport { namespace LuaVp {
 // Implement Lua::Support functions //
 //----------------------------------//
 namespace LuaSupport {
+	// Vox Deorum: preserve lua_tointeger coercion for missing and nonnumeric arguments.
+	int ToGameInt(lua_State* L, int index)
+	{
+		const lua_Integer value = lua_tointeger(L, index);
+		if (value < INT_MIN || value > INT_MAX)
+			return luaL_error(L, "Game integer out of range");
+		return static_cast<int>(value);
+	}
+
 	// Anyonymous namespace for helper functions 
 	namespace {
 		struct LuaScriptingContext : ScriptingContext {
@@ -458,144 +469,152 @@ namespace LuaSupport {
 	void RunScript(lua_State* L, const char* script) { gDLL->GetScriptSystem()->LoadFile(L,script); }
 
 
-namespace
-{
-	struct DeferredHookArg
+	namespace
 	{
-		ICvEngineScriptSystemArgs1::ArgType eType;
-		int iValue;
-		float fValue;
-		bool bValue;
-		std::string strValue;
-		DeferredHookArg() : eType(ICvEngineScriptSystemArgs1::ARGTYPE_NONE), iValue(0), fValue(0.f), bValue(false) {}
-	};
-	struct DeferredHook
-	{
-		std::string strName;
-		std::vector<DeferredHookArg> vArgs;
-	};
-	int s_iDeferredHookDepth = 0;
-	DWORD s_uiDeferredHookThread = 0;
-	std::vector<DeferredHook> s_vDeferredHooks;
-
-	// Copies a hook's arguments for later. Anything that cannot be read back
-	// exactly is not deferred: the hook then runs at once, as before.
-	bool DeferHook(const char* szName, ICvEngineScriptSystemArgs1* args)
-	{
-		if (s_iDeferredHookDepth <= 0 || GetCurrentThreadId() != s_uiDeferredHookThread)
-			return false;
-		DeferredHook kHook;
-		kHook.strName = szName;
-		const unsigned int uiCount = args ? args->Count() : 0;
-		// The engine's argument indices may start at 0 or 1; detect which.
-		const unsigned int uiFirst = (uiCount > 0 && args->GetType(0) == ICvEngineScriptSystemArgs1::ARGTYPE_NONE) ? 1 : 0;
-		for (unsigned int i = 0; i < uiCount; ++i)
+		struct DeferredHookArg
 		{
-			DeferredHookArg kArg;
-			kArg.eType = args->GetType(uiFirst + i);
-			bool bRead = true;
-			switch (kArg.eType)
-			{
-			case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
-				break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
-				bRead = args->GetBool(uiFirst + i, kArg.bValue);
-				break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
-				bRead = args->GetInt(uiFirst + i, kArg.iValue);
-				break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
-				bRead = args->GetFloat(uiFirst + i, kArg.fValue);
-				break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
-			{
-				char* szValue = NULL;
-				bRead = args->GetString(uiFirst + i, szValue) && szValue;
-				if (bRead)
-					kArg.strValue = szValue;
-				break;
-			}
-			default:
-				bRead = false;
-			}
-			if (!bRead)
-			{
+			ICvEngineScriptSystemArgs1::ArgType eType;
+			int iValue;
+			float fValue;
+			bool bValue;
+			std::string strValue;
+			DeferredHookArg() : eType(ICvEngineScriptSystemArgs1::ARGTYPE_NONE), iValue(0), fValue(0.f), bValue(false) {}
+		};
+		struct DeferredHook
+		{
+			std::string strName;
+			std::vector<DeferredHookArg> vArgs;
+		};
+		// Vox Deorum: only the outer scope owns a queue. Other threads dispatch normally.
+		typedef std::vector<DeferredHook> DeferredHooks;
+		static __declspec(thread) DeferredHooks* s_pDeferredHooks = NULL;
+
+		// Copies a hook's arguments for later. Anything that cannot be read back
+		// exactly is not deferred: the hook then runs at once, as before.
+		bool DeferHook(const char* szName, ICvEngineScriptSystemArgs1* args)
+		{
+			if (!s_pDeferredHooks)
 				return false;
-			}
-			kHook.vArgs.push_back(kArg);
-		}
-		s_vDeferredHooks.push_back(kHook);
-		return true;
-	}
-}
-
-DeferredHookScope::DeferredHookScope() : m_bActive(true)
-{
-	if (s_iDeferredHookDepth++ == 0)
-		s_uiDeferredHookThread = GetCurrentThreadId();
-}
-
-DeferredHookScope::~DeferredHookScope()
-{
-	Flush();
-}
-
-void DeferredHookScope::Flush()
-{
-	if (!m_bActive)
-		return;
-	m_bActive = false;
-	if (--s_iDeferredHookDepth > 0)
-		return;
-	std::vector<DeferredHook> vHooks;
-	vHooks.swap(s_vDeferredHooks);
-	ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-	if (!pkScriptSystem)
-		return;
-	for (size_t iHook = 0; iHook < vHooks.size(); ++iHook)
-	{
-		const DeferredHook& kHook = vHooks[iHook];
-		CvLuaArgsHandle args;
-		for (size_t i = 0; i < kHook.vArgs.size(); ++i)
-		{
-			const DeferredHookArg& kArg = kHook.vArgs[i];
-			switch (kArg.eType)
+			DeferredHook kHook;
+			kHook.strName = szName;
+			const unsigned int uiCount = args ? args->Count() : 0;
+			// The engine's argument indices may start at 0 or 1; detect which.
+			const unsigned int uiFirst = (uiCount > 0 && args->GetType(0) == ICvEngineScriptSystemArgs1::ARGTYPE_NONE) ? 1 : 0;
+			for (unsigned int i = 0; i < uiCount; ++i)
 			{
-			case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL: args->Push(kArg.bValue); break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_INT: args->Push(kArg.iValue); break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT: args->Push(kArg.fValue); break;
-			case ICvEngineScriptSystemArgs1::ARGTYPE_STRING: args->Push(kArg.strValue.c_str(), kArg.strValue.size()); break;
-			default: args->PushNULL(); break;
+				DeferredHookArg kArg;
+				kArg.eType = args->GetType(uiFirst + i);
+				bool bRead = true;
+				switch (kArg.eType)
+				{
+				case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
+					bRead = args->GetBool(uiFirst + i, kArg.bValue);
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
+					bRead = args->GetInt(uiFirst + i, kArg.iValue);
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
+					bRead = args->GetFloat(uiFirst + i, kArg.fValue);
+					break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
+				{
+					char* szValue = NULL;
+					bRead = args->GetString(uiFirst + i, szValue) && szValue;
+					if (bRead)
+						kArg.strValue = szValue;
+					break;
+				}
+				default:
+					bRead = false;
+				}
+				if (!bRead)
+				{
+					return false;
+				}
+				kHook.vArgs.push_back(kArg);
 			}
+			s_pDeferredHooks->push_back(kHook);
+			return true;
 		}
-		bool bResult = false;
-		LuaSupport::CallHook(pkScriptSystem, kHook.strName.c_str(), args.get(), bResult);
 	}
-}
 
-bool CallHook(ICvEngineScriptSystem1* pkScriptSystem, const char* szName, ICvEngineScriptSystemArgs1* args, bool& value)
-{
-	if (MOD_API_DISABLE_LUA_HOOKS)
-		return false;
-	if (DeferHook(szName, args))
-		return false;
+	DeferredHookScope::DeferredHookScope() : m_bActive(!s_pDeferredHooks)
+	{
+		if (m_bActive)
+			s_pDeferredHooks = new DeferredHooks;
+	}
 
-	// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
-	bool bHadLock = gDLL->HasGameCoreLock();
+	DeferredHookScope::~DeferredHookScope()
+	{
+		Flush();
+	}
+
+	void DeferredHookScope::Flush()
+	{
+		if (!m_bActive)
+			return;
+		m_bActive = false;
+		DeferredHooks vHooks;
+		vHooks.swap(*s_pDeferredHooks);
+		delete s_pDeferredHooks;
+		s_pDeferredHooks = NULL;
+		ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+		if (!pkScriptSystem)
+			return;
+		for (size_t iHook = 0; iHook < vHooks.size(); ++iHook)
+		{
+			const DeferredHook& kHook = vHooks[iHook];
+			CvLuaArgsHandle args;
+			for (size_t i = 0; i < kHook.vArgs.size(); ++i)
+			{
+				const DeferredHookArg& kArg = kHook.vArgs[i];
+				switch (kArg.eType)
+				{
+				case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL: args->Push(kArg.bValue); break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_INT: args->Push(kArg.iValue); break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT: args->Push(kArg.fValue); break;
+				case ICvEngineScriptSystemArgs1::ARGTYPE_STRING: args->Push(kArg.strValue.c_str(), kArg.strValue.size()); break;
+				default: args->PushNULL(); break;
+				}
+			}
+			bool bResult = false;
+			LuaSupport::CallHook(pkScriptSystem, kHook.strName.c_str(), args.get(), bResult);
+		}
+	}
+
+	//------------------------------------------------------------------------------
+	bool CallHook(ICvEngineScriptSystem1* pkScriptSystem, const char* szName, ICvEngineScriptSystemArgs1* args, bool& value)
+	{
+		// Vox Deorum: bridge callbacks can also release the lock. Forward once on flush.
+		if ((!MOD_API_DISABLE_LUA_HOOKS || MOD_IPC_CHANNEL) && DeferHook(szName, args))
+			return false;
+
+		// Vox Deorum: Forward the event to the Bridge Service (non-blocking)
+		// This happens before the Lua hook to ensure we capture all events
+		if (MOD_IPC_CHANNEL) {
+			CvConnectionService::GetInstance().ForwardGameEvent(szName, args);
+		}
+
+		if (MOD_API_DISABLE_LUA_HOOKS)
+			return false;
+
+		// Must release our lock so that if the main thread has the Lua lock and is waiting for the Game Core lock, we don't freeze
+		bool bHadLock = gDLL->HasGameCoreLock();
 #if defined(VP64_SPEED_TRADE)
-	if(bHadLock)
-		VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
+		if (bHadLock)
+			VP64Trade::LockYield(); // the trade package (ticket 4808): another thread may change game state while we wait
 #endif
-#line 433
-	if(bHadLock)
-		gDLL->ReleaseGameCoreLock();
-	bool bResult = pkScriptSystem->CallHook(szName, args, value);
-	if(bHadLock)
-		gDLL->GetGameCoreLock();
-	return bResult;
-}
+		if(bHadLock)
+			gDLL->ReleaseGameCoreLock();
+		bool bResult = pkScriptSystem->CallHook(szName, args, value);
+		if(bHadLock)
+			gDLL->GetGameCoreLock();
+		return bResult;
+	}
 
-//------------------------------------------------------------------------------
+	//------------------------------------------------------------------------------
 	bool CallTestAll(ICvEngineScriptSystem1* pkScriptSystem, const char* szName, ICvEngineScriptSystemArgs1* args, bool& value)
 	{
 		if (MOD_API_DISABLE_LUA_HOOKS)

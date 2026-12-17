@@ -6,6 +6,9 @@
 	All rights reserved. 
 	------------------------------------------------------------------------------------------------------- */
 #include "CvGameCoreDLLPCH.h"
+// Vox Deorum: distance-gift arrivals retain their source lineage across minor turns.
+#include "VoxDeorumRL/VoxRlCapture.h"
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 #include "CvMinorCivAI.h"
 #include "ICvDLLUserInterface.h"
 #include "CvGameCoreUtils.h"
@@ -2788,7 +2791,12 @@ void CvMinorCivQuest::DoStartQuest(int iStartTurn, PlayerTypes pCallingPlayer)
 
 		//Let's issue an attack request.
 		if (!pAssignedPlayer->isHuman(ISHUMAN_AI_UNITS) && GET_TEAM(pAssignedPlayer->getTeam()).canDeclareWar(GET_PLAYER(eTarget).getTeam(), pAssignedPlayer->GetID()))
+		{
+			// Vox Deorum: the minor's quest initiated the major's commitment.
+			VoxRlOperationCaptureScope captureRequest(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+				pAssignedPlayer->GetID(), pMinor->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 			pAssignedPlayer->GetMilitaryAI()->RequestCityAttack(eTarget,2);
+		}
 
 		break;
 	}
@@ -2930,7 +2938,12 @@ void CvMinorCivQuest::DoStartQuest(int iStartTurn, PlayerTypes pCallingPlayer)
 		//Let's issue an attack request.
 		PlayerTypes eCityOwner = pPlot->getOwner();
 		if (!pAssignedPlayer->isHuman(ISHUMAN_AI_UNITS))
+		{
+			// Vox Deorum: the minor's liberation quest initiated this commitment.
+			VoxRlOperationCaptureScope captureRequest(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+				pAssignedPlayer->GetID(), pMinor->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 			pAssignedPlayer->GetMilitaryAI()->RequestCityAttack(eCityOwner,2);
+		}
 
 		break;
 	}
@@ -5265,6 +5278,8 @@ void CvMinorCivAI::DoFirstContactWithMajor(PlayerTypes eMeetingPlayer, bool bSup
 		// Give Gold and Faith gifts
 		if (iGoldGift > 0)
 		{
+			// Vox Deorum: branches simulate first-contact gold, so capture books it as a reward, not external gold.
+			VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_CONTACT);
 			GET_PLAYER(ePlayer).GetTreasury()->ChangeGold(iGoldGift);
 			GET_PLAYER(ePlayer).changeInstantYieldValue(YIELD_GOLD, iGoldGift);
 		}
@@ -11747,6 +11762,24 @@ void CvMinorCivAI::DoUpdateNumThreateningBarbarians()
 #endif
 }
 
+// Vox Deorum: return the stored threat count used for intrusion, which can include major units.
+int CvMinorCivAI::GetStoredThreatCount() const
+{
+	return m_iNumThreateningBarbarians;
+}
+
+// Vox Deorum: return whether major civilizations are allowed to intrude.
+bool CvMinorCivAI::IsAllowMajorsToIntrude() const
+{
+	return m_bAllowMajorsToIntrude;
+}
+
+// Vox Deorum: return the turn when the minor was marked ready for takeover.
+int CvMinorCivAI::GetTakeoverTurn() const
+{
+	return m_iTakeoverTurn;
+}
+
 /// Major Civs intruding in our lands?
 void CvMinorCivAI::DoIntrusion()
 {
@@ -13545,6 +13578,9 @@ CvUnit* CvMinorCivAI::DoSpawnUnit(PlayerTypes eMajor, bool bLocal, bool bExplore
 		return NULL;
 	}
 
+	// Vox Deorum: outside gifts retain final placement and all granted promotions.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlNoteMilitaryGiftArrival(*pNewUnit, GetPlayer()->GetID());
 	return pNewUnit;
 }
 
@@ -15429,6 +15465,23 @@ void CvMinorCivAI::DoElection()
 						strMsg.Format("Spy #%d failed to rig election in %s. Influence lost: %d", ui, pCapital->getName().c_str(), iDiminishAmount / 100);
 						GET_PLAYER(ePlayer).GetEspionage()->LogEspionageMsg(strMsg);
 					}
+
+					if (MOD_EVENTS_ESPIONAGE)
+					{
+						int iLoop = 0;
+						int iSpyID = -1;
+						for (CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
+						{
+							CvCityEspionage* pCityEspionage = pCity->GetCityEspionage();
+							iSpyID = pCityEspionage->GetSpyAssignment(ePlayer);
+							if (iSpyID != -1)
+							{
+								break;
+							}
+						}
+						ASSERT(iSpyID != -1, "Couldn't find a spy in any of the cities of the Minor Civ");
+						GAMEEVENTINVOKE_HOOK(GAMEEVENT_ElectionResultFailure, (int)ePlayer, iSpyID, iDiminishAmount, pCapital->getX(), pCapital->getY());
+					}
 				}
 				else if (bMet && (bFriends || iFriendship > iRelationshipAnchor))
 				{
@@ -15443,23 +15496,8 @@ void CvMinorCivAI::DoElection()
 						strNotification << (iDiminishAmount / 100);
 						pNotifications->Add(NOTIFICATION_SPY_RIG_ELECTION_ALERT, strNotification.toUTF8(), strSummary.toUTF8(), pCapital->getX(), pCapital->getY(), -1);
 					}
-				}
-
-				if (MOD_EVENTS_ESPIONAGE)
-				{
-					int iLoop = 0;
-					int iSpyID = -1;
-					for (CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
-					{
-						CvCityEspionage* pCityEspionage = pCity->GetCityEspionage();
-						iSpyID = pCityEspionage->GetSpyAssignment(ePlayer);
-						if (iSpyID != -1)
-						{
-							break;
-						}
-					}
-					ASSERT(iSpyID != -1, "Couldn't find a spy in any of the cities of the Minor Civ");
-					GAMEEVENTINVOKE_HOOK(GAMEEVENT_ElectionResultFailure, (int)ePlayer, iSpyID, iDiminishAmount, pCapital->getX(), pCapital->getY());
+					// Vox Deorum: Make the event trigger for spy -1 (no spy)
+					GAMEEVENTINVOKE_HOOK(GAMEEVENT_ElectionResultFailure, (int)ePlayer, -1, iDiminishAmount, pCapital->getX(), pCapital->getY());
 				}
 			}
 		}
@@ -16528,6 +16566,9 @@ void CvMinorCivAI::doIncomingUnitGifts()
 									pNewUnit = NULL;
 								}
 							}
+							// Vox Deorum: arrival evidence follows final placement.
+							if (pNewUnit && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+								VoxRlCompleteMilitaryTransfer(*pNewUnit, eLoopPlayer, GetPlayer()->GetID());
 						}
 					}
 				}
@@ -16608,6 +16649,9 @@ void CvMinorCivAI::returnIncomingUnitGift(PlayerTypes eMajor)
 				}
 				else
 				{
+					// Vox Deorum: a returned gift is the original lineage arriving again.
+					if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+						VoxRlCompleteMilitaryTransfer(*pNewUnit, eMajor, GetPlayer()->GetID());
 					CvNotifications* pNotify = GET_PLAYER(eMajor).GetNotifications();
 					if (pNotify)
 					{

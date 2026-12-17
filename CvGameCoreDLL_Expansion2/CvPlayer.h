@@ -58,6 +58,7 @@ class CvTradeAI;
 class CvLeagueAI;
 class CvPlayerCulture;
 struct SPath;
+struct SPlotWithScore;
 
 typedef std::list<CvPopupInfo*> CvPopupQueue;
 
@@ -327,6 +328,11 @@ public:
 	void UpdateDangerPlots();
 	void UpdateDangerPlotsIfDirty();
 	void SetDangerPlotsDirty();
+
+	// Vox Deorum: narrow capture read of the danger cache. Never refreshes.
+	const CvDangerPlots* GetDangerPlots() const { return m_pDangerPlots; }
+	// Vox Deorum: the operational loop rebuilds a dirty cache before it reads plot contents.
+	CvDangerPlots* GetDangerPlots() { return m_pDangerPlots; }
 
 	bool isHuman(IsHumanReason eIsHumanReason = OTHER_ISHUMAN_REASON) const;
 	bool isObserver() const;
@@ -606,6 +612,8 @@ public:
 	void DoUpdateCityConnectionHappiness();
 	int GetYieldFromLandCityConnectionsTimes100(YieldTypes eYield) const;
 	void DoUpdateYieldsFromLandCityConnections();
+	// Vox Deorum: expose the native connection set to military recording without rebuilding routes.
+	const std::vector<int>& VoxRlGetCityConnectionPlots() const;
 
 	// Culture
 	int GetTotalJONSCulturePerTurnTimes100(CvString* toolTipSink = NULL) const;
@@ -2679,6 +2687,8 @@ public:
 	vector<pair<int, int>>& GetAreaEffectPromotionUnits();
 	const std::vector<int>& GetAreaEffectPositiveFromTraitsPlots() const;
 	const vector<SAreaEffectUnitInfo>& GetAreaEffectUnits() const;
+	// Vox Deorum: convert cached interceptors to the unit and plot pairs used by RL capture.
+	std::vector<std::pair<int, int> > GetPossibleInterceptors() const;
 	int AddOrReplaceAreaEffectUnit(const SAreaEffectUnitInfo& info);
 	void RemoveAreaEffectUnit(int iIndex);
 	//this ignores the barbarians
@@ -2722,6 +2732,7 @@ public:
 
 	int GetMinAcceptableSettleQuality() const;
 	bool HaveGoodSettlePlot(int iAreaID);
+	std::vector<SPlotWithScore> GetBestSettlePlots(CvUnit* pUnit, CvAIOperation* pOpToIgnore=NULL, bool bForceLogging=false, int iMaxPlots=0) const;
 	CvPlot* GetBestSettlePlot(CvUnit* pUnit, CvAIOperation* pOpToIgnore=NULL, bool bForceLogging=false) const;
 	PlayerTypes GetPlayerWhoStoleMyFavoriteCitySite();
 	int GetSettlePlotQualityMeasure(CvPlot* pPlot);
@@ -2973,6 +2984,10 @@ public:
 	virtual void invalidatePlotFoundValues();
 	virtual int getPlotFoundValue(int iX, int iY);
 	virtual void setPlotFoundValue(int iX, int iY, int iValue);
+	// Vox Deorum: narrow capture reads of the found-value cache. Never refreshes it, since the lazy
+	// refresh would compute it earlier than native does.
+	const std::vector<int>& VoxRlGetPlotFoundValues() const { return m_viPlotFoundValues; }
+	int VoxRlGetPlotFoundValuesUpdateTurn() const { return m_iPlotFoundValuesUpdateTurn; }
 
 	virtual void AI_chooseFreeGreatPerson() = 0;
 	virtual void AI_chooseFreeTech() = 0;

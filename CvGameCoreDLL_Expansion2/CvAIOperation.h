@@ -18,6 +18,7 @@
 
 class CvArmyAI;
 struct CvAttackTarget;
+struct SPath; // Vox Deorum: the native army step path.
 
 FDataStream& operator<<(FDataStream&, const ArmyType&);
 FDataStream& operator>>(FDataStream&, ArmyType&);
@@ -135,6 +136,14 @@ FDataStream& operator>>(FDataStream&, OperationSlot&);
 //!  - Based class: behavior is inherited from this class for each individual maneuver
 //!  - AI operations are launched by some player strategies
 //!  - Each operations manages one or more armies (multiple armies in an operation not yet tested)
+// Vox Deorum: the starting center and spread for the operation's movement progress diagnostic.
+struct SAIOperationMoveStart
+{
+	CvPlot* pCenter;
+	float fVarX;
+	float fVarY;
+};
+
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 class CvAIOperation
 {
@@ -155,6 +164,7 @@ public:
 	//accessors
 	AIOperationState GetOperationState() { return m_eCurrentState; }
 	int GetLastTurnMoved() const { return m_iLastTurnMoved; }
+	AIOperationAbortReason GetAbortReason() const { return m_eAbortReason; }
 	void SetLastTurnMoved(int iValue) { m_iLastTurnMoved = iValue; }
 	int GetTurnStarted() const { return m_iTurnStarted; }
 	void SetTurnStarted(int iValue) { m_iTurnStarted = iValue; }
@@ -168,6 +178,20 @@ public:
 	bool IsNavalOperation() const { return m_eArmyType == ARMY_TYPE_NAVAL || m_eArmyType == ARMY_TYPE_COMBINED; }
 	const char* GetOperationName() const;
 	CvArmyAI* GetArmy(size_t iIndex) const;
+
+	// Vox Deorum: read-only accessors for the stored operational snapshot fields.
+	const std::vector<int>& GetArmyIDs() const { return m_viArmyIDs; }
+	int GetMusterX() const { return m_iMusterX; }
+	int GetMusterY() const { return m_iMusterY; }
+	int GetTargetX() const { return m_iTargetX; }
+	int GetTargetY() const { return m_iTargetY; }
+	int GetDistanceMusterToTarget() const { return m_iDistanceMusterToTarget; }
+
+	// Vox Deorum: tactical flavor modifiers for this operation's searches, in game scale
+	void SetTacticalFlavorModifier(int iSlot, int iValue);
+	int GetTacticalFlavorModifier(int iSlot) const;
+	// Vox Deorum: the five modifiers, or NULL when they are all zero
+	const short* GetTacticalFlavorModifiers() const;
 
 	bool HasTargetPlot() const { return (m_iTargetX != INVALID_PLOT_COORD && m_iTargetY != INVALID_PLOT_COORD); }
 	bool HasMusterPlot() const { return (m_iMusterX != INVALID_PLOT_COORD && m_iMusterY != INVALID_PLOT_COORD); }
@@ -194,6 +218,15 @@ public:
 	virtual bool DoTurn();
 	virtual bool Move();
 
+	// Vox Deorum: prepare the native army move and retain its starting formation.
+	CvArmyAI* PrepareMove(SAIOperationMoveStart& start);
+	// Vox Deorum: check the mission after movement and stamp a successful move pass.
+	bool FinishMove(CvArmyAI* pArmy, const SAIOperationMoveStart& start);
+	// Vox Deorum: apply the stage transition after a successful move pass.
+	void FinishTurn();
+	// Vox Deorum: checks whether a waypoint approaches a different enemy's city.
+	bool IsWaypointTooDangerous(const CvPlot* pWaypoint) const;
+
 	virtual int  PercentFromMusterPointToTarget() const;
 
 	virtual OperationSlot PeekAtNextUnitToBuild();
@@ -207,6 +240,8 @@ public:
 	virtual int GrabUnitsFromTheReserves(CvPlot* pMusterPlot, CvPlot* pTargetPlot, CvArmyAI* pArmy = NULL);
 	virtual void UnitWasRemoved(int iArmyID, int iSlotID);
 	virtual CvPlot* ComputeTargetPlotForThisTurn(CvArmyAI* pArmy) const;
+	// Vox Deorum: keeps the step path used to select a March waypoint.
+	CvPlot* ComputeTargetPlotForThisTurn(CvArmyAI* pArmy, std::vector<CvPlot*>* pCorridor) const;
 
 	template<typename AIOperation, typename Visitor>
 	static void Serialize(AIOperation& aiOperation, Visitor& visitor);
@@ -223,8 +258,13 @@ public:
 protected:
 	static CvString GetLogFileName(CvString& playerName);
 
-	CvPlot* GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget, int iStep, bool bForward) const;
+	// Vox Deorum: finds a route with the operation's native path rules.
+	SPath GetStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget) const;
+	// Vox Deorum: measures routes with the operation's native path rules.
 	int GetStepDistanceBetweenPlots(CvPlot* pCurrentPosition, CvPlot* pTarget) const;
+	// Vox Deorum: selects a step and optionally keeps its corridor for March.
+	CvPlot* GetPlotXInStepPath(CvPlot* pCurrentPosition, CvPlot* pTarget, int iStep, bool bForward,
+		std::vector<CvPlot*>* pCorridor = NULL) const;
 
 	virtual CvArmyAI* AddArmy(MultiunitFormationTypes eFormation);
 	virtual bool SetUpArmy(CvArmyAI* pArmyAI, CvPlot* pMusterPlot, CvPlot* pTargetPlot, CvPlot* pDeployPlot = NULL);
@@ -258,6 +298,9 @@ protected:
 
 	// Calculate only once, ideally
 	int m_iDistanceMusterToTarget;
+
+	// Vox Deorum: tactical flavor modifiers, saved for the operation's life
+	short m_aiTacticalFlavorModifier[NUM_TACTICAL_FLAVOR_SLOTS];
 
 	// Abort if we're stalling
 	deque<int> m_progressToTarget;

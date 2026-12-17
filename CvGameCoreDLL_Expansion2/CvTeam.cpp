@@ -36,6 +36,7 @@
 #include "SqliteLoggerRegistrations.h"
 
 #include "CvDllUnit.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
 
 #include "LintFree.h"
 
@@ -4303,6 +4304,10 @@ void CvTeam::makeHasMet(TeamTypes eIndex, bool bSuppressMessages)
 #endif
 	SetTurnTeamMet(eIndex, GC.getGame().getGameTurn());
 
+	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteTeamRelationChanged(GetID(), eIndex);
+
 	updateTechShare();
 
 	const vector<PlayerTypes>& vMyTeam = getPlayers();
@@ -4582,14 +4587,16 @@ void CvTeam::setAtWar(TeamTypes eIndex, bool bNewValue, bool bAggressorPacifier)
 	}
 
 	m_abAggressorPacifier[eIndex] = bAggressorPacifier;
-#if defined(VP64_SPEED_DANGER)
 	const bool bVP64WarChange = (m_abAtWar[eIndex] != bNewValue);
 	m_abAtWar[eIndex] = bNewValue;
+#if defined(VP64_SPEED_DANGER)
 	VP64Danger::TeamScope kVP64DangerA(bVP64WarChange ? (int)GetID() : -1);
 	VP64Danger::TeamScope kVP64DangerB(bVP64WarChange ? (int)eIndex : -1);
-#else
-	m_abAtWar[eIndex] = bNewValue;
 #endif
+
+	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bVP64WarChange)
+		VoxRlCapture::GetInstance().NoteWarStateChanged(GetID(), eIndex);
 
 	if (bNewValue)
 	{
@@ -4792,6 +4799,10 @@ void CvTeam::SetTurnMadePeaceTreatyWithTeam(TeamTypes eIndex, int iNewValue)
 	PRECONDITION(eIndex >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eIndex < MAX_TEAMS, "eIndex is expected to be within maximum bounds (invalid Index)");
 	m_paiTurnMadePeaceTreatyWithTeam[eIndex] = iNewValue;
+
+	// Vox Deorum: refresh the team relation after the peace turn is stored.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteTeamRelationChanged(GetID(), eIndex);
 }
 
 //	--------------------------------------------------------------------------------
@@ -5090,6 +5101,10 @@ void CvTeam::SetAllowsOpenBordersToTeam(TeamTypes eIndex, bool bNewValue)
 		VP64Danger::TeamScope kVP64DangerB(eIndex);
 #endif
 
+		// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteTeamRelationChanged(GetID(), eIndex);
+
 		for (int iPlayerLoop = 0; iPlayerLoop < MAX_PLAYERS; iPlayerLoop++)
 		{
 			PlayerTypes eLoopPlayer = (PlayerTypes)iPlayerLoop;
@@ -5309,7 +5324,13 @@ void CvTeam::setForcePeace(TeamTypes eIndex, bool bNewValue)
 {
 	PRECONDITION(eIndex >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eIndex < MAX_TEAMS, "eIndex is expected to be within maximum bounds (invalid Index)");
+
+	const bool bForcePeaceChanged = m_abForcePeace[eIndex] != bNewValue;
 	m_abForcePeace[eIndex] = bNewValue;
+
+	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bForcePeaceChanged)
+		VoxRlCapture::GetInstance().NoteTeamRelationChanged(GetID(), eIndex);
 }
 
 
@@ -6517,7 +6538,16 @@ void CvTeam::setHasTech(TechTypes eIndex, bool bNewValue, PlayerTypes ePlayer, b
 
 			NotificationTypes eNotificationType = NO_NOTIFICATION_TYPE;
 
-			const bool bIsActiveTeam = (GetID() == GC.getGame().getActiveTeam());
+			CvGame& kGame = GC.getGame();
+			const TeamTypes eActiveTeam = kGame.getActiveTeam();
+			const PlayerTypes eObserverUIPlayer = kGame.getObserverUIOverridePlayer();
+			// Vox Deorum: refresh the active observer display when the followed
+			// player's team reveals or unreveals a resource.
+			const bool bIsObserverUIOverrideTeam = eObserverUIPlayer != NO_PLAYER
+				&& eActiveTeam != NO_TEAM
+				&& GET_TEAM(eActiveTeam).isObserver()
+				&& GET_PLAYER(eObserverUIPlayer).getTeam() == GetID();
+			const bool bIsActiveTeam = GetID() == eActiveTeam || bIsObserverUIOverrideTeam;
 			const int iNumPlots = GC.getMap().numPlots();
 			for(int iPlotLoop = 0; iPlotLoop < iNumPlots; iPlotLoop++)
 			{
@@ -9233,10 +9263,8 @@ void CvTeam::SetCurrentEra(EraTypes eNewValue)
 				{
 					if(pLoopUnit->isUnitEraUpgrade())
 					{
-						if((GC.getUnitInfo(pLoopUnit->getUnitType())->GetEraCombatStrength(eNewValue) > 0) && (GET_TEAM(kPlayer.getTeam()).GetCurrentEra() >= eNewValue))
-						{
-							pLoopUnit->SetBaseCombatStrength(GC.getUnitInfo(pLoopUnit->getUnitType())->GetEraCombatStrength(eNewValue));
-						}
+						// Vox Deorum: Share the native era strength update with simulation.
+						pLoopUnit->UpdateEraCombatStrength(eNewValue);
 						UnitCombatTypes eUnitCombatClass;
 						for(int iI = 0; iI < GC.getNumUnitCombatClassInfos(); iI++)
 						{

@@ -13,6 +13,7 @@
 #include "../CvDiplomacyAI.h"
 #include "CvLuaDeal.h"
 #include "CvLuaMajorCivIndex.h"
+#include "CvLuaSupport.h"
 
 #pragma warning(disable:4800 ) //forcing value to bool 'true' or 'false'
 
@@ -52,6 +53,11 @@ void CvLuaDeal::Register(ScriptingApiCollection::Object& kType)
 
 	Method(IsPossibleToTradeItem);
 	Method(GetReasonsItemUntradeable);
+	Method(GetTradeItemValue);
+	Method(Enact); // Vox Deorum: enact an agreed agent deal for real (interactive-diplomacy stage 6)
+#if defined(MOD_ACTIVE_DIPLOMACY)
+	Method(AreAllTradeItemsValid); // Vox Deorum: expose guarded final validation to the stage 7 deal editor.
+#endif
 	Method(BlockTemporaryForPermanentTrade);
 
 	Method(GetRenewDealMessage);
@@ -101,6 +107,21 @@ void CvLuaDeal::Register(ScriptingApiCollection::Object& kType)
 }
 
 //------------------------------------------------------------------------------
+// Vox Deorum: clear the deal, then release the gameplay scratch deal if this is it.
+// Clearing a gameplay scratch deal destroys its handle; acquire again to continue.
+int CvLuaDeal::lClearItems(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	pkDeal->ClearItems();
+
+	CvGameDeals& kGameDeals = GC.getGame().GetGameDeals();
+	if(kGameDeals.GetScratchDeal() == pkDeal)
+		kGameDeals.ReleaseScratchDeal();
+
+	return 0;
+}
+
+//------------------------------------------------------------------------------
 int CvLuaDeal::lRemoveByType(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
@@ -131,8 +152,10 @@ int CvLuaDeal::lIsPossibleToTradeItem(lua_State* L)
 	const int iData2 = lua_tointeger(L, 6);
 	const int iData3 = lua_tointeger(L, 7);
 	const bool bFlag1 = lua_toboolean(L, 8);
+	// Vox Deorum: optional human-to-human override (default false preserves stock behavior).
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 9, false);
 
-	const bool bResult = pkDeal->IsPossibleToTradeItem(eFromPlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1);
+	const bool bResult = pkDeal->IsPossibleToTradeItem(eFromPlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1, /*bFinalizing*/ false, bTreatAsHumanToHuman);
 	lua_pushboolean(L, bResult);
 	return 1;
 }
@@ -147,12 +170,85 @@ int CvLuaDeal::lGetReasonsItemUntradeable(lua_State* L)
 	const int iData2 = lua_tointeger(L, 6);
 	const int iData3 = lua_tointeger(L, 7);
 	const bool bFlag1 = lua_toboolean(L, 8);
+	// Vox Deorum: optional human-to-human override (default false preserves stock behavior).
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 9, false);
 
-	CvString sResult = pkDeal->GetReasonsItemUntradeable(eFromPlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1);
+	CvString sResult = pkDeal->GetReasonsItemUntradeable(eFromPlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1, bTreatAsHumanToHuman);
 	lua_pushstring(L, sResult);
 	return 1;
 }
 
+#if defined(MOD_ACTIVE_DIPLOMACY)
+//------------------------------------------------------------------------------
+// Vox Deorum: validate the complete scratch deal with an optional human-to-human override.
+int CvLuaDeal::lAreAllTradeItemsValid(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 2, false);
+	const bool bResult = pkDeal->AreAllTradeItemsValid(bTreatAsHumanToHuman);
+
+	lua_pushboolean(L, bResult);
+	return 1;
+}
+#endif
+
+//------------------------------------------------------------------------------
+// Vox Deorum: read-only per-item AI value estimate, computed BOTH directions.
+// Wraps CvDealAI::GetTradeItemValue without ever touching the acceptance/enact path.
+// Returns two integers: the value to the giver of parting with the item (bFromMe = true,
+// from eFromPlayer's perspective) and the value to the receiver of gaining it
+// (bFromMe = false, from eToPlayer's perspective). The valuation-layer anti-exploit
+// INT_MAX sentinels (last strategic resource, last luxury while unhappy) surface here
+// as estimates but gate nothing — acceptance is decided by the negotiation. (specs.md §4)
+// Args: deal:GetTradeItemValue(eFromPlayer, eToPlayer, eItem, iData1, iData2, iData3, bFlag1, iDuration)
+int CvLuaDeal::lGetTradeItemValue(lua_State* L)
+{
+	const PlayerTypes eFromPlayer = (PlayerTypes) lua_tointeger(L, 2);
+	const PlayerTypes eToPlayer = (PlayerTypes) lua_tointeger(L, 3);
+	const TradeableItems eItem = (TradeableItems) lua_tointeger(L, 4);
+	const int iData1 = luaL_optint(L, 5, -1);
+	const int iData2 = luaL_optint(L, 6, -1);
+	const int iData3 = luaL_optint(L, 7, -1);
+	const bool bFlag1 = luaL_optbool(L, 8, false);
+	const int iDuration = luaL_optint(L, 9, -1);
+
+	// Value to the giver of giving the item away (from eFromPlayer's perspective).
+	const int iValueToGiver = GET_PLAYER(eFromPlayer).GetDealAI()->GetTradeItemValue(
+		eItem, /*bFromMe*/ true, eToPlayer, iData1, iData2, iData3, bFlag1, iDuration, /*bIsAIOffer*/ false, /*bEqualize*/ true);
+	// Value to the receiver of gaining the item (from eToPlayer's perspective).
+	const int iValueToReceiver = GET_PLAYER(eToPlayer).GetDealAI()->GetTradeItemValue(
+		eItem, /*bFromMe*/ false, eFromPlayer, iData1, iData2, iData3, bFlag1, iDuration, /*bIsAIOffer*/ false, /*bEqualize*/ true);
+
+	lua_pushinteger(L, iValueToGiver);
+	lua_pushinteger(L, iValueToReceiver);
+	return 2;
+}
+
+//------------------------------------------------------------------------------
+// Vox Deorum: enact this (scratch) deal for real — the agent-diplomacy write path
+// (interactive-diplomacy stage 6). A thin wrapper over the existing FinalizeMPDeal chain:
+// acceptance is PRE-DECIDED (bAccepted = true), so CvDealAI is NEVER consulted, and the
+// human-to-human override (bTreatAsHumanToHuman = true) is threaded through so AI-only
+// structural restrictions don't gate the deal while structural legality is still honored.
+// The renew-deal ID for the pair is pre-cleared so ActivateDeal's renewal diff can't clobber
+// an unrelated pending renewal. FinalizeMPDeal takes a copy of the deal (the scratch deal is
+// cleared by the caller afterward). Returns the enactment success bool.
+// Usage: local ok = deal:Enact()
+int CvLuaDeal::lEnact(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	const PlayerTypes eFromPlayer = pkDeal->GetFromPlayer();
+	const PlayerTypes eToPlayer = pkDeal->GetToPlayer();
+
+	// Pre-clear any pending renewal for this pair so it is not clobbered by ActivateDeal.
+	GC.getGame().GetGameDeals().SetRenewDealID(eFromPlayer, eToPlayer, -1);
+
+	const bool bResult = GC.getGame().GetGameDeals().FinalizeMPDeal(*pkDeal, /*bAccepted*/ true, /*bTreatAsHumanToHuman*/ true);
+
+	lua_pushboolean(L, bResult);
+	return 1;
+}
+//------------------------------------------------------------------------------
 int CvLuaDeal::lBlockTemporaryForPermanentTrade(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
@@ -217,13 +313,58 @@ int CvLuaDeal::lGetRenewDealMessage(lua_State* L)
 	return 1;
 }
 //------------------------------------------------------------------------------
+// Vox Deorum: change gold with an optional human-to-human legality override.
+int CvLuaDeal::lChangeGoldTrade(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const int iAmount = LuaSupport::ToGameInt(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
+	const bool bResult = pkDeal->ChangeGoldTrade(eFromPlayer, iAmount, bTreatAsHumanToHuman);
+
+	lua_pushboolean(L, bResult);
+	return 1;
+}
+//------------------------------------------------------------------------------
+// Vox Deorum: change gold per turn with an optional human-to-human legality override.
+int CvLuaDeal::lChangeGoldPerTurnTrade(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const int iAmount = LuaSupport::ToGameInt(L, 3);
+	const int iDuration = LuaSupport::ToGameInt(L, 4);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 5, false);
+	const bool bResult = pkDeal->ChangeGoldPerTurnTrade(eFromPlayer, iAmount, iDuration, bTreatAsHumanToHuman);
+
+	lua_pushboolean(L, bResult);
+	return 1;
+}
+//------------------------------------------------------------------------------
+// Vox Deorum: change a resource amount with an optional human-to-human legality override.
+int CvLuaDeal::lChangeResourceTrade(lua_State* L)
+{
+	CvDeal* pkDeal = GetInstance(L);
+	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const ResourceTypes eResource = (ResourceTypes)lua_tointeger(L, 3);
+	const int iAmount = LuaSupport::ToGameInt(L, 4);
+	const int iDuration = LuaSupport::ToGameInt(L, 5);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 6, false);
+	const bool bResult = pkDeal->ChangeResourceTrade(eFromPlayer, eResource, iAmount, iDuration, bTreatAsHumanToHuman);
+
+	lua_pushboolean(L, bResult);
+	return 1;
+}
+//------------------------------------------------------------------------------
 int CvLuaDeal::lAddGoldTrade(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iAmount = lua_tointeger(L, 3);
+	// Vox Deorum: optional human-to-human override (default false = stock). The game's own
+	// TradeLogic.lua callers pass fewer args and keep stock behavior; the enact path passes true.
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddGoldTrade(eFromPlayer, iAmount);
+	pkDeal->AddGoldTrade(eFromPlayer, iAmount, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -233,8 +374,9 @@ int CvLuaDeal::lAddGoldPerTurnTrade(lua_State* L)
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iAmount = lua_tointeger(L, 3);
 	const int iDuration = lua_tointeger(L, 4);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 5, false);
 
-	pkDeal->AddGoldPerTurnTrade(eFromPlayer, iAmount, iDuration);
+	pkDeal->AddGoldPerTurnTrade(eFromPlayer, iAmount, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -242,8 +384,9 @@ int CvLuaDeal::lAddMapTrade(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 
-	pkDeal->AddMapTrade(eFromPlayer);
+	pkDeal->AddMapTrade(eFromPlayer, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -254,8 +397,9 @@ int CvLuaDeal::lAddResourceTrade(lua_State* L)
 	const ResourceTypes eResource = (ResourceTypes)lua_tointeger(L, 3);
 	const int iAmount = lua_tointeger(L, 4);
 	const int iDuration = lua_tointeger(L, 5);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 6, false);
 
-	pkDeal->AddResourceTrade(eFromPlayer, eResource, iAmount, iDuration);
+	pkDeal->AddResourceTrade(eFromPlayer, eResource, iAmount, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -264,8 +408,9 @@ int CvLuaDeal::lAddCityTrade(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iCityID = lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddCityTrade(eFromPlayer, iCityID);
+	pkDeal->AddCityTrade(eFromPlayer, iCityID, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -273,8 +418,9 @@ int CvLuaDeal::lAddAllowEmbassy(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 
-	pkDeal->AddAllowEmbassy(eFromPlayer);
+	pkDeal->AddAllowEmbassy(eFromPlayer, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -283,8 +429,9 @@ int CvLuaDeal::lAddOpenBorders(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iDuration = lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddOpenBorders(eFromPlayer, iDuration);
+	pkDeal->AddOpenBorders(eFromPlayer, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -293,8 +440,9 @@ int CvLuaDeal::lAddDefensivePact(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iDuration = lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddDefensivePact(eFromPlayer, iDuration);
+	pkDeal->AddDefensivePact(eFromPlayer, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -303,8 +451,9 @@ int CvLuaDeal::lAddResearchAgreement(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iDuration = lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddResearchAgreement(eFromPlayer, iDuration);
+	pkDeal->AddResearchAgreement(eFromPlayer, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -313,8 +462,9 @@ int CvLuaDeal::lAddPeaceTreaty(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const int iDuration = lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddPeaceTreaty(eFromPlayer, iDuration);
+	pkDeal->AddPeaceTreaty(eFromPlayer, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -324,8 +474,9 @@ int CvLuaDeal::lAddThirdPartyPeace(lua_State* L)
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const TeamTypes eThirdPartyTeam = (TeamTypes)lua_tointeger(L, 3);
 	const int iDuration = lua_tointeger(L, 4);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 5, false);
 
-	pkDeal->AddThirdPartyPeace(eFromPlayer, eThirdPartyTeam, iDuration);
+	pkDeal->AddThirdPartyPeace(eFromPlayer, eThirdPartyTeam, iDuration, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -334,8 +485,9 @@ int CvLuaDeal::lAddThirdPartyWar(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const TeamTypes eThirdPartyTeam = (TeamTypes)lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddThirdPartyWar(eFromPlayer, eThirdPartyTeam);
+	pkDeal->AddThirdPartyWar(eFromPlayer, eThirdPartyTeam, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -343,8 +495,9 @@ int CvLuaDeal::lAddDeclarationOfFriendship(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 
-	pkDeal->AddDeclarationOfFriendship(eFromPlayer);
+	pkDeal->AddDeclarationOfFriendship(eFromPlayer, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -356,8 +509,9 @@ int CvLuaDeal::lAddVoteCommitment(lua_State* L)
 	const int iVoteChoice = lua_tointeger(L, 4);
 	const int iNumVotes = lua_tointeger(L, 5);
 	const bool bRepeal = lua_toboolean(L, 6);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 7, false);
 
-	pkDeal->AddVoteCommitment(eFromPlayer, iResolutionID, iVoteChoice, iNumVotes, bRepeal);
+	pkDeal->AddVoteCommitment(eFromPlayer, iResolutionID, iVoteChoice, iNumVotes, bRepeal, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -366,8 +520,9 @@ int CvLuaDeal::lAddTechTrade(lua_State* L)
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
 	const TechTypes eTech = (TechTypes)lua_tointeger(L, 3);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 4, false);
 
-	pkDeal->AddTechTrade(eFromPlayer, eTech);
+	pkDeal->AddTechTrade(eFromPlayer, eTech, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -375,8 +530,9 @@ int CvLuaDeal::lAddVassalageTrade(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 
-	pkDeal->AddVassalageTrade(eFromPlayer);
+	pkDeal->AddVassalageTrade(eFromPlayer, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -384,8 +540,9 @@ int CvLuaDeal::lAddRevokeVassalageTrade(lua_State* L)
 {
 	CvDeal* pkDeal = GetInstance(L);
 	const PlayerTypes eFromPlayer = (PlayerTypes)lua_tointeger(L, 2);
+	const bool bTreatAsHumanToHuman = luaL_optbool(L, 3, false);
 
-	pkDeal->AddRevokeVassalageTrade(eFromPlayer);
+	pkDeal->AddRevokeVassalageTrade(eFromPlayer, /*bDoNotRemove*/ true, bTreatAsHumanToHuman);
 	return 0;
 }
 

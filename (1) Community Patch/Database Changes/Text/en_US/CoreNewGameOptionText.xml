@@ -50,6 +50,14 @@
 			<Text>Display raw numbers next to diplomatic modifiers. In addition, AI leaders will never hide negative modifiers.</Text>
 		</Row>
 
+		<!-- Vox Deorum: text for the tactical search option. -->
+		<Row Tag="TXT_KEY_GAME_OPTION_VOX_TACTICAL_SEARCH">
+			<Text>Vox Deorum Tactical Search</Text>
+		</Row>
+		<Row Tag="TXT_KEY_GAME_OPTION_VOX_TACTICAL_SEARCH_HELP">
+			<Text>Enables the operational loop, coordinated air search, trade search, and flavor-driven tactical scoring for all AI players.</Text>
+		</Row>
+
 		<!-- Multiplayer only -->
 		<Row Tag="TXT_KEY_GAME_OPTION_KEEP_UNMET_PLAYERS_UNKNOWN">
 			<Text>Hide Unmet Civs In Pregame</Text>

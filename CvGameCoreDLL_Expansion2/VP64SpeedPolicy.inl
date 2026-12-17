@@ -10,7 +10,12 @@ namespace VP64Policy
 namespace
 {
 	const int kUnknown = INT_MIN;   // CheckUnitBuildSanity returns an SR_ code (0 to -6) or a weight >= 1
+#if defined(_WIN64)
 	thread_local DecisionScope* t_pDecision = NULL;
+#else
+	// Vox Deorum: VC9 supports constant-initialized TLS pointers.
+	__declspec(thread) DecisionScope* t_pDecision = NULL;
+#endif
 
 	inline int OriginalSanity(CvPlayer* pPlayer, UnitTypes eUnit)
 	{

@@ -1058,7 +1058,9 @@ protected:
 	static int lIsFriendDeclaredWarOnUs(lua_State* L);
 	static int lGetWeDeclaredWarOnFriendCount(lua_State* L);
 	static int lCanRequestCoopWar(lua_State* L);
+	static int lIsValidCoopWarTarget(lua_State* L); // Vox Deorum: Inspect cooperative-war target eligibility
 	static int lGetCoopWarAcceptedState(lua_State* L);
+	static int lSetPromise(lua_State* L); // Vox Deorum: apply/clear an agent-diplomacy promise (interactive-diplomacy stage 6)
 	static int lGetNumWarsFought(lua_State* L);
 	static int lGetLandDisputeLevel(lua_State* L);
 	static int lGetVictoryDisputeLevel(lua_State* L);
@@ -1458,6 +1460,14 @@ protected:
 	static int lSetPersona(lua_State* L);
 	static int lGetDiplomacyEvaluation(lua_State* L);
 
+	// Vox Deorum: Scenario modifiers
+	static int lGetScenarioModifier1(lua_State* L);
+	static int lGetScenarioModifier2(lua_State* L);
+	static int lGetScenarioModifier3(lua_State* L);
+	static int lSetScenarioModifier1(lua_State* L);
+	static int lSetScenarioModifier2(lua_State* L);
+	static int lSetScenarioModifier3(lua_State* L);
+
 	static int lGetResponsibleForRouteCount(lua_State* L);
 	static int lGetResponsibleForImprovementCount(lua_State* L);
 	static int lDoInstantYield(lua_State* L);
@@ -1521,12 +1531,45 @@ protected:
 
 	LUAAPIEXTN(GetCompetitiveSpawnUnitType, int, bIncludeRanged, bIncludeShips, bIncludeRecon, bIncludeUUs, bNoResource, bMinorCivGift, bRandom, tUnitCombatIDs);
 	
+	static int lGetPossibleTechs(lua_State* L);
+	static int lGetPossiblePolicies(lua_State* L);
+	static int lSetNextResearch(lua_State* L);  // Vox Deorum: Force next tech selection
+	static int lGetNextResearch(lua_State* L);  // Vox Deorum: Get forced next tech
+	static int lSetNextPolicy(lua_State* L);    // Vox Deorum: Force next policy selection
+	static int lGetNextPolicy(lua_State* L);    // Vox Deorum: Get forced next policy
+	static int lGetPossibleFirstTenets(lua_State* L); // Vox Deorum: List first-tenet policy IDs.
+	static int lSetFirstTenet(lua_State* L); // Vox Deorum: Store or clear the first-tenet pick.
+	static int lGetFirstTenet(lua_State* L); // Vox Deorum: Read the first-tenet pick.
+	static int lIsTimeToChooseIdeology(lua_State* L); // Vox Deorum: Report whether the ideology unlock condition is met.
+	static int lSetVoxStrategist(lua_State* L); // Vox Deorum: Set or clear the strategist mark.
+	static int lIsVoxStrategist(lua_State* L);  // Vox Deorum: Report whether the strategist mark is active.
+	static int lGetStrategistWaits(lua_State* L); // Vox Deorum: Report which choices are waiting for the strategist.
+	static int lAddReplayMessage(lua_State* L); // Vox Deorum: Add replay message
+
+	static int lGetPossibleEconomicStrategies(lua_State* L);
+	static int lGetPossibleMilitaryStrategies(lua_State* L);
 	static int lGetGrandStrategy(lua_State* L);
 	static int lSetGrandStrategy(lua_State* L);
 	static int lGetEconomicStrategies(lua_State* L);
 	static int lSetEconomicStrategies(lua_State* L);
 	static int lGetMilitaryStrategies(lua_State* L);
 	static int lSetMilitaryStrategies(lua_State* L);
+
+	// Vox Deorum: Tactical zone APIs
+	static int lGetNumTacticalZones(lua_State* L);
+	static int lGetTacticalZone(lua_State* L);
+
+	// Vox Deorum: Settlement analysis
+	static int lGetBestSettlementInfo(lua_State* L);
+
+	// Vox Deorum: Custom flavor management
+	static int lSetCustomFlavors(lua_State* L);
+	static int lUnsetCustomFlavors(lua_State* L);
+	static int lGetCustomFlavors(lua_State* L);
+
+	// Vox Deorum: Tactical flavors and their civ, operation, and zone modifiers
+	static int lSetTacticalFlavorModifiers(lua_State* L);
+	static int lGetTacticalFlavorModifiers(lua_State* L);
 };
 
 /*

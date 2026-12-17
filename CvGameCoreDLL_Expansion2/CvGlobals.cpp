@@ -229,6 +229,11 @@ CvGlobals::CvGlobals() :
 	GD_INT_INIT(AI_TACTICAL_MAP_DOMINANCE_PERCENTAGE, 40),
 	GD_INT_INIT(AI_TACTICAL_MAP_TEMP_ZONE_TURNS, 5),
 	GD_INT_INIT(AI_TACTICAL_RECRUIT_RANGE, 8),
+	// Vox Deorum: operational loop settings
+	GD_INT_INIT(VOX_OPERATIONAL_MAX_COMMANDS, 64),
+	GD_INT_INIT(VOX_OPERATIONAL_AGGRESSION_MEDIUM_RISK, 40),
+	GD_INT_INIT(VOX_OPERATIONAL_AGGRESSION_HIGH_RISK, 60),
+	GD_INT_INIT(VOX_OPERATIONAL_AGGRESSION_BRAVEHEART_RISK, 90),
 	GD_INT_INIT(AI_TACTICAL_BARBARIAN_RELEASE_VARIATION, 15),
 	GD_INT_INIT(AI_HOMELAND_MAX_DEFENSIVE_MOVE_TURNS, 4),
 	GD_INT_INIT(AI_HOMELAND_GREAT_PERSON_TURNS_TO_WAIT, 5),
@@ -2433,9 +2438,18 @@ bool IsMiniDumpDisabledByUser()
 	return g_bMiniDumpDisabledByUser;
 }
 
+// Vox Deorum: The bridge may start after CvGlobals::init reads the user settings.
+static volatile LONG g_lVoxDeorumMode = 0;
+
+// Suppress modal diagnostics so the bridge can retry a crashed game.
+void SetVoxDeorumMode()
+{
+	InterlockedExchange(&g_lVoxDeorumMode, 1);
+}
+
 bool AreErrorPopupsSuppressed()
 {
-	return g_bPopupsDisabledByUser;
+	return g_bPopupsDisabledByUser || InterlockedCompareExchange(&g_lVoxDeorumMode, 0, 0) != 0;
 }
 
 const char* GetCrashLogDir()
@@ -3572,10 +3586,10 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 	_snprintf_s( szBody, _countof(szBody), _TRUNCATE, szBaseMsg, szCrashLogDirHint, szCrashInfo);
 	_snprintf_s( szMessage, _countof(szMessage), _TRUNCATE, "%s%s%s", szBody, szMemoryTips, szStackExcerpt);
 
-	// No dialog if a PRECONDITION already showed one, or if the user opted out
-	// of popups (see ReadCrashOptOuts) - crashes.log and the minidump were
-	// already written above either way.
-	if (!g_bPreconditionFired && !g_bPopupsDisabledByUser)
+	// Vox Deorum: Keep diagnostics for unattended sessions without blocking the bridge.
+	if (AreErrorPopupsSuppressed())
+		OutputDebugStringA(szMessage);
+	else if (!g_bPreconditionFired)
 		MessageBoxA(NULL, szMessage, "Game Crash", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 
 	return EXCEPTION_EXECUTE_HANDLER;
@@ -6381,6 +6395,11 @@ void CvGlobals::cacheGlobals()
 	GD_INT_CACHE(AI_TACTICAL_MAP_DOMINANCE_PERCENTAGE);
 	GD_INT_CACHE(AI_TACTICAL_MAP_TEMP_ZONE_TURNS);
 	GD_INT_CACHE(AI_TACTICAL_RECRUIT_RANGE);
+	// Vox Deorum: operational loop settings
+	GD_INT_CACHE(VOX_OPERATIONAL_MAX_COMMANDS);
+	GD_INT_CACHE(VOX_OPERATIONAL_AGGRESSION_MEDIUM_RISK);
+	GD_INT_CACHE(VOX_OPERATIONAL_AGGRESSION_HIGH_RISK);
+	GD_INT_CACHE(VOX_OPERATIONAL_AGGRESSION_BRAVEHEART_RISK);
 	GD_INT_CACHE(AI_TACTICAL_BARBARIAN_RELEASE_VARIATION);
 	GD_INT_CACHE(AI_HOMELAND_MAX_DEFENSIVE_MOVE_TURNS);
 	GD_INT_CACHE(AI_HOMELAND_GREAT_PERSON_TURNS_TO_WAIT);

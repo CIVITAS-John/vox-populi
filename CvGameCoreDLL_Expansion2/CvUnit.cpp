@@ -57,6 +57,9 @@
 #define LOG_UNIT_MOVES_MESSAGE_OSTR(x)	((void)0)
 #endif
 
+#include "VoxDeorumRL/VoxRlCapture.h"
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
+
 // Come back to this
 #include "LintFree.h"
 
@@ -866,10 +869,8 @@ void CvUnit::initWithNameOffset(int iID, UnitTypes eUnit, int iNameOffset, UnitA
 		for(int iEraLoop = 0; iEraLoop < iNumEraInfos; iEraLoop++)
 		{
 			eEra = (EraTypes) iEraLoop;
-			if((m_pUnitInfo->GetEraCombatStrength(eEra) > 0) && (GET_TEAM(kPlayer.getTeam()).GetCurrentEra() >= eEra))
-			{
-				SetBaseCombatStrength(m_pUnitInfo->GetEraCombatStrength(eEra));
-			}
+			// Vox Deorum: Share the native era strength update with simulation.
+			UpdateEraCombatStrength(eEra);
 			for(int iI = 0; iI < GC.getNumUnitCombatClassInfos(); iI++)
 			{
 				UnitCombatTypes eUnitCombatClass;
@@ -1262,6 +1263,18 @@ void CvUnit::initWithNameOffset(int iID, UnitTypes eUnit, int iNameOffset, UnitA
 
 	if (MOD_EVENTS_UNIT_CREATED)
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitCreated, getOwner(), GetID(), getUnitType(), getX(), getY());
+
+	// Vox Deorum: capture marks the new unit after initialization completes;
+	// the creation may have consumed the plot, so the plot is marked too.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteUnitCreated(getOwner(), GetID(), eReason, pPassUnit);
+		CvPlot* pStartPlot = plot();
+		if (pStartPlot != NULL)
+		{
+			VoxRlCapture::GetInstance().NotePlotChanged(pStartPlot->GetPlotIndex());
+		}
+	}
 }
 
 
@@ -2113,6 +2126,13 @@ void CvUnit::convert(CvUnit* pUnit, bool bIsUpgrade, bool bIsGift)
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitConverted, pUnit->getOwner(),getOwner(), pUnit->GetID(), GetID(), bIsUpgrade);
 	}
 
+	// Vox Deorum: retain conversion lineage and initialized transport before removal.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCompleteMilitaryUnit(*this, pUnit);
+		if (!bIsUpgrade && pUnit->getOwner() != getOwner())
+			VoxRlNoteMilitaryDeparture(*pUnit, getOwner(), bIsGift ? VOX_RL_EVENT_GIFT : VOX_RL_EVENT_CONVERSION);
+	}
 	pUnit->kill(true, NO_PLAYER);
 }
 
@@ -2159,6 +2179,10 @@ void CvUnit::kill(bool bDelay, PlayerTypes ePlayer /*= NO_PLAYER*/)
 			}
 		}
 	}
+
+	// Vox Deorum: a unit that dies in a fight without a hit, such as a sunk carrier's cargo, is still a fight loss.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && !isDelayedDeath())
+		VoxRlNoteUnitDamage(*this, getDamage());
 
 	bool bCheckForMurder = ePlayer != NO_PLAYER && !GET_PLAYER(eUnitOwner).isBarbarian() && GET_PLAYER(eUnitOwner).getNumCities() <= 0 && (GET_PLAYER(eUnitOwner).getNumUnits() <= 1 || canFoundCity(NULL, true, true, true));
 
@@ -2529,10 +2553,22 @@ void CvUnit::kill(bool bDelay, PlayerTypes ePlayer /*= NO_PLAYER*/)
 			GET_PLAYER(ePlayer).DoDifficultyBonus(DIFFICULTY_BONUS_KILLED_BARBARIAN_UNIT);
 	}
 
+	// Vox Deorum: capture treats a unit as gone from the moment its death starts,
+	// matching the native rules that skip delayed deaths. The final deletion of a
+	// delayed death marks again, which the capture ignores for a unit it no longer knows.
 	if (bDelay)
 	{
 		startDelayedDeath();
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NoteUnitRemoved(getOwner(), GetID());
+		}
 		return;
+	}
+
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteUnitRemoved(getOwner(), GetID());
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////////////////
@@ -3103,6 +3139,9 @@ bool CvUnit::getCaptureDefinition(CvUnitCaptureDefinition* pkCaptureDef, PlayerT
 		}
 	}
 
+	// Vox Deorum: retain capture lineage after placement and capture-specific promotions.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && pkCapturedUnit != NULL)
+		VoxRlCompleteMilitaryCapture(*pkCapturedUnit, kCaptureDef.eOldPlayer, kCaptureDef.iUnitID);
 	return pkCapturedUnit;
 }
 
@@ -4355,7 +4394,8 @@ void CvUnit::DoLocationPromotions(bool bSpawn, CvPlot* pOldPlot, CvPlot* pNewPlo
 	}
 }
 //	--------------------------------------------------------------------------------
-bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttacker) const
+bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttacker,
+	const SPlacedUnit* pPlaced, const SPlacedUnit* pPlacedDefender) const
 {
 	VALIDATE_OBJECT();
 	if(pDefender == NULL)
@@ -4385,12 +4425,16 @@ bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttack
 	}
 
 	// Don't let embarked units be best
-	if(isEmbarked() && !pDefender->isEmbarked())
+	// Vox Deorum: use the supplied tile and embarkation when comparing projected defenders.
+	const CvPlot* pAtPlot = pPlaced ? pPlaced->pPlot : plot();
+	const CvPlot* pAttackerPlot = pAttacker ? pAttacker->plot() : NULL;
+	if((pPlaced ? pPlaced->bEmbarked : isEmbarked()) &&
+		!(pPlacedDefender ? pPlacedDefender->bEmbarked : pDefender->isEmbarked()))
 	{
 		return false;
 	}
 
-	int iOurDefense = GetMaxDefenseStrength(plot(), pAttacker, pAttacker ? pAttacker->plot() : NULL, false, true);
+	int iOurDefense = GetMaxDefenseStrength(pAtPlot, pAttacker, pAttackerPlot, false, true, pPlaced ? pPlaced->iExtraDamage : 0);
 	if(::isWorldUnitClass(getUnitClassType()))
 	{
 		iOurDefense /= 2;
@@ -4407,14 +4451,15 @@ bool CvUnit::isBetterDefenderThan(const CvUnit* pDefender, const CvUnit* pAttack
 
 	iOurDefense /= (getCargo() + 1);
 
-	int iTheirDefense = pDefender->GetMaxDefenseStrength(plot(), pAttacker, pAttacker ? pAttacker->plot() : NULL, false, true);
+	int iTheirDefense = pDefender->GetMaxDefenseStrength(pAtPlot, pAttacker, pAttackerPlot, false, true,
+		pPlacedDefender ? pPlacedDefender->iExtraDamage : 0);
 	if(::isWorldUnitClass(pDefender->getUnitClassType()))
 	{
 		iTheirDefense /= 2;
 	}
 
 	//special check for naval garrison in city
-	if (pDefender->getDomainType()==DOMAIN_SEA && !pDefender->plot()->isWater())
+	if (pDefender->getDomainType()==DOMAIN_SEA && !(pPlacedDefender ? pPlacedDefender->pPlot : pDefender->plot())->isWater())
 	{
 		iTheirDefense /= 2;
 	}
@@ -5585,9 +5630,11 @@ int CvUnit::getMeleeCombatDamage(int iStrength, int iOpponentStrength, int& iSel
 			iSelfDamageInflicted = (iSelfDamageInflicted * (pkOtherUnit->GetCurrHitPoints() - iExtraDefenderDamage)) / iDamage;
 		}
 		// will only the attacker be killed? reduce damage taken by the defender
-		else if (iSelfDamageInflicted >= GetCurrHitPoints())
+		// Vox Deorum: the attacker's HP already takes the extra self damage the simulation assumes
+		else if (iSelfDamageInflicted >= max(0, GetCurrHitPoints() - iExtraSelfDamage))
 		{
-			iDamage = (iDamage * (GetCurrHitPoints() - iExtraSelfDamage)) / iSelfDamageInflicted;
+			int iAttackerHP = max(0, GetCurrHitPoints() - iExtraSelfDamage);
+			iDamage = iSelfDamageInflicted > 0 ? (iDamage * iAttackerHP) / iSelfDamageInflicted : 0;
 		}
 	}
 	return iDamage;
@@ -6156,6 +6203,8 @@ bool CvUnit::canScrap(bool bTestVisible, CvString* toolTipSink) const
 //	--------------------------------------------------------------------------------
 void CvUnit::scrap(bool bDelay)
 {
+	// Vox Deorum: classify the actual refund and retain departure capabilities.
+	VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_DISBAND);
 	VALIDATE_OBJECT();
 	if(!canScrap())
 	{
@@ -6163,6 +6212,8 @@ void CvUnit::scrap(bool bDelay)
 	}
 
 	CvPlayer& kOwner = GET_PLAYER(getOwner());
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlNoteMilitaryDeparture(*this, NO_PLAYER, VOX_RL_EVENT_DISBAND);
 
 	if(plot()->getOwner() == getOwner())
 	{
@@ -6390,6 +6441,9 @@ void CvUnit::gift(bool bTestTransport)
 
 		// Set gifted by player
 		pGiftUnit->SetGiftedByPlayer(eCurrentOwner);
+		// Vox Deorum: final gift metadata follows conversion and transport setup.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCompleteMilitaryUnit(*pGiftUnit);
 
 		CvPlayer* pMinorCiv = &GET_PLAYER(pGiftUnit->getOwner());
 
@@ -6497,6 +6551,12 @@ void CvUnit::flipDamageReceivedPerTurn()
 bool CvUnit::isProjectedToDieNextTurn() const
 {
 	return m_iDamageTakenLastTurn>GetCurrHitPoints();
+}
+
+// Vox Deorum: Exposes the current owner-turn damage accumulator to military capture.
+int CvUnit::GetDamageTakenThisTurn() const
+{
+	return m_iDamageTakenThisTurn;
 }
 
 int CvUnit::GetDamageTakenLastTurn() const
@@ -7119,6 +7179,9 @@ void CvUnit::SetTurnPromotionGained(PromotionTypes eIndex, int iValue)
 {
 	PRECONDITION(eIndex >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eIndex < GC.getNumPromotionInfos(), "eIndex is expected to be within maximum bounds (invalid Index)");
+	// Vox Deorum: the acquisition turn changes expiry without changing membership.
+	if (getTurnPromotionGained(eIndex) != iValue && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 	std::map<PromotionTypes, int>& m_map = m_TurnPromotionGained;
 	if (iValue>0)
 		m_map[eIndex] = iValue;
@@ -7537,6 +7600,9 @@ void CvUnit::SetTurnProcessed(bool bValue)
 	if(TurnProcessed() != bValue && !isDelayedDeath())
 	{
 		m_bAITurnProcessed = bValue;
+		// Vox Deorum: capture turn processing changes for end-turn friendly support scoring.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 	}
 }
 
@@ -9185,10 +9251,16 @@ bool CvUnit::paradrop(int iX, int iY, bool& bAnimationShown)
 		}
 	}
 
-	//more first, update movement points later
-	setXY(pPlot->getX(), pPlot->getY(), true, true, !bAnimationShown);
-	setMoves(GD_INT_GET(MOVE_DENOMINATOR)); //keep one move
-	setMadeAttack(true);
+	// Vox Deorum: log the drop's remaining moves before a script hook can remove the unit.
+	{
+#if defined(MOD_IPC_CHANNEL)
+		VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPlot);
+#endif
+		//more first, update movement points later
+		setXY(pPlot->getX(), pPlot->getY(), true, true, !bAnimationShown);
+		setMoves(GD_INT_GET(MOVE_DENOMINATOR)); //keep one move
+		setMadeAttack(true);
+	}
 
 	if (MOD_EVENTS_PARADROPS)
 	{
@@ -10418,6 +10490,10 @@ bool CvUnit::rebase(int iX, int iY, bool bForced)
 		}
 	}
 
+	// Vox Deorum: read the movement points after the direct rebase finishes them.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pTargetPlot);
+#endif
 	setXY(pTargetPlot->getX(), pTargetPlot->getY(), false, bShow, false);
 	finishMoves();
 
@@ -10637,6 +10713,9 @@ bool CvUnit::shouldPillage(const CvPlot* pPlot, bool bConservative, bool bIgnore
 //	--------------------------------------------------------------------------------
 bool CvUnit::pillage()
 {
+	// Vox Deorum: include direct and instant military pillage rewards, and log the pillage heal.
+	VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_PILLAGE);
+	VoxRlDamageScope captureHeal(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_PILLAGE, NO_PLAYER, NO_PLAYER);
 	VALIDATE_OBJECT();
 	CvString strBuffer;
 
@@ -10873,10 +10952,8 @@ bool CvUnit::pillage()
 			changeExperienceTimes100(GetXPFromPillaging() * 100);
 		}
 
-		if (getPillageBonusStrengthPercent() != 0)
-		{
-			SetBaseCombatStrength(getUnitInfo().GetCombat() + ((getPillageBonusStrengthPercent() * getUnitInfo().GetCombat()) / 100));			
-		}
+		// Vox Deorum: Share the native successful-pillage strength update.
+		UpdatePillageCombatStrength(true);
 
 		DoAdjacentPlotDamage(pPlot, getAOEDamageOnPillage(), "TXT_KEY_MISC_YOU_UNIT_WAS_DAMAGED_AOE_STRIKE_PILLAGE");
 
@@ -12347,6 +12424,10 @@ bool CvUnit::trade()
 		kOwner.CreateSpies(m_pUnitInfo->GetExtraSpies());
 	}
 
+	// Vox Deorum: Record successful diplomatic missions before consuming the unit.
+	if (MOD_IPC_CHANNEL && (bGreatDiplomat || GetDiploMissionInfluence() != 0))
+		GAMEEVENTINVOKE_HOOK(GAMEEVENT_DiplomaticMissionCompleted, getOwner(), eMinor, GetID(), getUnitType(), bGreatDiplomat, iInfluence);
+
 	if (IsGreatPerson())
 	{
 		kOwner.DoGreatPersonExpended(getUnitType(), this);
@@ -12934,6 +13015,10 @@ void CvUnit::PerformCultureBomb(int iRadius)
 					kPlayer.doInstantYield(INSTANT_YIELD_TYPE_CULTURE_BOMB, false, NO_GREATPERSON, NO_BUILDING, iPassYield, true, NO_PLAYER, NULL, false, pBestCity, false, true, false, eYield);
 				}
 			}
+
+			// Vox Deorum: Fire StealPlot event before ownership transfer
+			if (MOD_IPC_CHANNEL && ePlotOwner != NO_PLAYER)
+				GAMEEVENTINVOKE_HOOK(GAMEEVENT_StealPlot, pLoopPlot->getX(), pLoopPlot->getY(), ePlotOwner, getOwner());
 
 			// Have to set owner after we do the above stuff
 			pLoopPlot->setOwner(getOwner(), pBestCity->GetID());
@@ -13622,6 +13707,13 @@ bool CvUnit::build(BuildTypes eBuild)
 				CvImprovementEntry* pkImprovementInfo = GC.getImprovementInfo(eImprovement);
 				if (pkImprovementInfo)
 				{
+					// Vox Deorum: Record the host of a completed embassy before consuming its builder.
+					if (MOD_IPC_CHANNEL && pkImprovementInfo->IsEmbassy() && pPlot->getImprovementType() == eImprovement
+						&& pPlot->getOwner() != NO_PLAYER && GET_PLAYER(pPlot->getOwner()).isMinorCiv())
+					{
+						GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityStateEmbassyEstablished, getOwner(), pPlot->getOwner(), GetID(), getUnitType());
+					}
+
 					if (pkImprovementInfo->GetCultureBombRadius() > 0)
 					{
 						int iCultureBomb = pkImprovementInfo->GetCultureBombRadius();
@@ -14495,6 +14587,8 @@ CvUnit* CvUnit::DoUpgrade(bool bFree)
 
 CvUnit* CvUnit::DoUpgradeTo(UnitTypes eUnitType, bool bFree)
 {
+	// Vox Deorum: classify the actual upgrade charge.
+	VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_UPGRADE);
 	// Gold Cost
 	int iUpgradeCost = upgradePrice(eUnitType);
 	CvPlayerAI& thisPlayer = GET_PLAYER(getOwner());
@@ -14505,7 +14599,6 @@ CvUnit* CvUnit::DoUpgradeTo(UnitTypes eUnitType, bool bFree)
 		thisPlayer.GetTreasury()->LogExpenditure(getUnitInfo().GetText(), iUpgradeCost, 3);
 		thisPlayer.GetTreasury()->ChangeGold(-iUpgradeCost);
 	}
-
 	// Add newly upgraded Unit & kill the old one
 	CvUnit* pNewUnit = thisPlayer.initUnit(eUnitType, getX(), getY(), NO_UNITAI, REASON_UPGRADE, false, false, 0, 0, NO_CONTRACT, true, this);
 
@@ -16346,6 +16439,9 @@ int CvUnit::GetUnhappinessCombatPenalty() const
 void CvUnit::SetBaseCombatStrength(int iCombat)
 {
 	VALIDATE_OBJECT();
+	// Vox Deorum: retain engine and Lua strength changes in the next capture update.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && m_iBaseCombat != iCombat)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 	m_iBaseCombat = iCombat;
 }
 
@@ -16362,10 +16458,11 @@ int CvUnit::GetBaseCombatStrength() const
 	return m_iBaseCombat;
 }
 
-int CvUnit::GetBestAttackStrength() const
+int CvUnit::GetBestAttackStrength(int iAssumeExtraDamage) const
 {
-	int iRangedStrength = GetMaxRangedCombatStrength(NULL,NULL,true,NULL,NULL,true,true);
-	int iMeleeStrength = GetMaxAttackStrength(NULL,NULL,NULL,true,true);
+	// Vox Deorum: the tactical simulation ranks interceptors after damage it has planned but not dealt yet
+	int iRangedStrength = GetMaxRangedCombatStrength(NULL,NULL,true,NULL,NULL,true,true,iAssumeExtraDamage);
+	int iMeleeStrength = GetMaxAttackStrength(NULL,NULL,NULL,true,true,iAssumeExtraDamage);
 
 	return max(iRangedStrength,iMeleeStrength);
 }
@@ -16421,6 +16518,9 @@ int CvUnit::GetCombatModifierFromCapitalDistance(const CvPlot* pBattlePlot) cons
 
 //	--------------------------------------------------------------------------------
 /// What are the generic strength modifiers for this Unit?
+
+
+
 int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPlot* pBattlePlot, bool bAttacking,
 				bool bIgnoreUnitAdjacencyBoni, const CvPlot* pFromPlot, bool bQuickAndDirty, const SCombatNeighborhood* pNeighborhood) const
 {
@@ -16998,6 +17098,9 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 
 //	--------------------------------------------------------------------------------
 /// What is the max strength of this Unit when defending?
+
+
+
 int CvUnit::GetMaxDefenseStrength(const CvPlot* pInPlot, const CvUnit* pAttacker, const CvPlot* pFromPlot,
 								bool bFromRangedAttack, bool bQuickAndDirty, int iAssumeExtraDamage, const SCombatNeighborhood* pNeighborhood) const
 {
@@ -17240,6 +17343,9 @@ void CvUnit::SetBaseRangedCombatStrength(int iStrength)
 
 
 //	--------------------------------------------------------------------------------
+
+
+
 int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* pCity, bool bAttacking,
 	const CvPlot* pMyPlot, const CvPlot* pOtherPlot, bool bIgnoreUnitAdjacencyBoni, bool bQuickAndDirty, int iAssumeExtraDamage, int iAssumeExtraOtherDamage,
 	const SCombatNeighborhood* pNeighborhood) const
@@ -17890,6 +17996,9 @@ bool CvUnit::canAirDefend(const CvPlot* pPlot) const
 
 
 //	--------------------------------------------------------------------------------
+
+
+
 int CvUnit::GetAirCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int iGarrisonMaxHP, int& iGarrisonDamage, bool bIncludeRand, int iAssumeExtraSelfDamage, int iAssumeExtraDefenderDamage,
 						const CvPlot* pTargetPlot, const CvPlot* pFromPlot, bool bQuickAndDirty) const
 {
@@ -17898,6 +18007,9 @@ int CvUnit::GetAirCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int
 
 
 //	--------------------------------------------------------------------------------
+
+
+
 int CvUnit::GetRangeCombatDamage(const CvUnit* pDefender, const CvCity* pCity, int iGarrisonMaxHP, int& iGarrisonDamage, bool bIncludeRand, int iAssumeExtraSelfDamage, int iAssumeExtraDefenderDamage,
 	const CvPlot* pTargetPlot, const CvPlot* pFromPlot, bool bIgnoreUnitAdjacencyBoni, bool bQuickAndDirty, const SCombatNeighborhood* pNeighborhood) const
 {
@@ -18030,6 +18142,9 @@ int CvUnit::GetRangeCombatDamage(const CvUnit* pDefender, const CvCity* pCity, i
 	return iDamage;
 }
 
+
+
+
 int CvUnit::GetRangeCombatSplashDamage(const CvPlot* pTargetPlot) const
 {
 	int iTotal = 0;
@@ -18056,6 +18171,9 @@ int CvUnit::GetRangeCombatSplashDamage(const CvPlot* pTargetPlot) const
 
 	return iTotal;
 }
+
+
+
 
 int CvUnit::EstimatePlagueDamage(const CvUnit* pEnemy) const
 {
@@ -18090,6 +18208,9 @@ int CvUnit::EstimatePlagueDamage(const CvUnit* pEnemy) const
 
 
 //	--------------------------------------------------------------------------------
+
+
+
 int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, const CvPlot* /*pTargetPlot*/) const
 {
 	//base value
@@ -18144,7 +18265,13 @@ int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 
 //	--------------------------------------------------------------------------------
 /// Amount of damage done by this unit when intercepting pAttacker
-int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand, const CvPlot* pTargetPlot) const
+
+
+
+// Vox Deorum: iAssumeSelfDamage and iAssumeAttackerDamage are damage the tactical simulation expects the interceptor and
+// the attacker to have taken; with both at 0 this is the live calculation
+int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand, const CvPlot* pTargetPlot,
+	int iAssumeSelfDamage, int iAssumeAttackerDamage) const
 {
 	if (pTargetPlot == NULL)
 		pTargetPlot = plot();
@@ -18155,14 +18282,15 @@ int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncl
 	{
 		case DOMAIN_AIR:
 			//interception happens at the target plot
-			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxRangedCombatStrength(this, /*pCity*/ NULL, false, pTargetPlot, pTargetPlot);
+			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxRangedCombatStrength(this, /*pCity*/ NULL, false, pTargetPlot, pTargetPlot,
+				false, false, iAssumeAttackerDamage, iAssumeSelfDamage);
 			break;
 
 		case DOMAIN_SEA:
 		case DOMAIN_LAND:
 		case DOMAIN_IMMOBILE:
 		case DOMAIN_HOVER:
-			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxDefenseStrength(pTargetPlot, this, pTargetPlot, false);
+			iInterceptedAttackerStrength = pInterceptedAttacker->GetMaxDefenseStrength(pTargetPlot, this, pTargetPlot, false, false, iAssumeAttackerDamage);
 			break;
 
 		default:
@@ -18175,14 +18303,15 @@ int CvUnit::GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncl
 	{
 		case DOMAIN_AIR:
 			//interception happens at the target plot
-			iInterceptorStrength = GetMaxRangedCombatStrength(pInterceptedAttacker, /*pCity*/ NULL, true, pTargetPlot, pTargetPlot);
+			iInterceptorStrength = GetMaxRangedCombatStrength(pInterceptedAttacker, /*pCity*/ NULL, true, pTargetPlot, pTargetPlot,
+				false, false, iAssumeSelfDamage, iAssumeAttackerDamage);
 			break;
 
 		case DOMAIN_SEA:
 		case DOMAIN_LAND:
 		case DOMAIN_IMMOBILE:
 		case DOMAIN_HOVER:
-			iInterceptorStrength = GetMaxAttackStrength(NULL, NULL, pInterceptedAttacker);
+			iInterceptorStrength = GetMaxAttackStrength(NULL, NULL, pInterceptedAttacker, false, false, iAssumeSelfDamage, iAssumeAttackerDamage);
 			break;
 
 		default:
@@ -18346,6 +18475,12 @@ void CvUnit::changeIgnoreTerrainCostCount(int iValue)
 	{
 		m_iIgnoreTerrainCostCount += iValue;
 	}
+}
+
+// Returns the unit's promotion state for callers that need native promotion rules.
+const CvUnitPromotions& CvUnit::GetPromotions() const
+{
+	return m_Promotions;
 }
 
 //	--------------------------------------------------------------------------------
@@ -20619,6 +20754,7 @@ void CvUnit::setHotKeyNumber(int iNewValue)
 }
 
 //	-----------------------------------------------------------------------------------------------------------
+// Moves the unit between plot lists and updates the surrounding game state.
 void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool bCheckPlotVisible, bool bNoMove)
 {
 	VALIDATE_OBJECT();
@@ -20642,6 +20778,37 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 	//avoid recursion with jump to valid plot
 	if (at(iX, iY))
 		return;
+
+	// Vox Deorum: save the destination visibility before removing the old plot's sight.
+#if defined(MOD_IPC_CHANNEL)
+	int iBorderDestinationVisible = -1;
+	if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+	{
+		const CvPlot* pBorderDestination = GC.getMap().plot(iX, iY);
+		if (pBorderDestination != NULL)
+			iBorderDestinationVisible = pBorderDestination->isVisible(eOurTeam);
+	}
+#endif
+
+	// Vox Deorum: defer a pending WORLD replacement until the plot unit lists are stable.
+	VoxRlUnitMoveScope captureMove(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled);
+
+	// Vox Deorum: capture marks the moving unit and its old and new plot
+	// membership after the same-position guard.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+		CvPlot* pOldPlot = plot();
+		if (pOldPlot != NULL)
+		{
+			VoxRlCapture::GetInstance().NotePlotChanged(pOldPlot->GetPlotIndex());
+		}
+		CvPlot* pNewPlot = (iX == INVALID_PLOT_COORD || iY == INVALID_PLOT_COORD) ? NULL : GC.getMap().plot(iX, iY);
+		if (pNewPlot != NULL)
+		{
+			VoxRlCapture::GetInstance().NotePlotChanged(pNewPlot->GetPlotIndex());
+		}
+	}
 
 	ASSERT(!isFighting());
 	ASSERT((iX == INVALID_PLOT_COORD) || (GC.getMap().plot(iX, iY)->getX() == iX));
@@ -20822,6 +20989,8 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 												pLoopUnit->setCapturingPlayer(NO_PLAYER);	// Make absolutely sure this is not valid so the kill does not do the capture.
 											}
 
+											// Vox Deorum: record this hostile civilian loss even without combat.
+											VoxRlCivilianOverrunScope captureOverrun(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, *pLoopUnit, getOwner());
 											pLoopUnit->kill(false, getOwner());
 										}
 									}
@@ -20878,6 +21047,11 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 
 	if(pNewPlot != NULL)
 	{
+		// Vox Deorum: trace actual relocations with the visibility saved before departure.
+#if defined(MOD_IPC_CHANNEL)
+		if (iBorderDestinationVisible >= 0 && pOldPlot != NULL && pOldPlot != pNewPlot)
+			VoxRlBorderTraceStep::NoteRelocation(*this, *pOldPlot, *pNewPlot, iBorderDestinationVisible != 0);
+#endif
 		m_iX = pNewPlot->getX();
 		m_iY = pNewPlot->getY();
 	}
@@ -21727,7 +21901,17 @@ CvCity* CvUnit::getOriginCity() const
 void CvUnit::setOriginCity(int iNewValue)
 {
 	VALIDATE_OBJECT();
+	// Vox Deorum: a raw origin change must appear in the next unit delta.
+	if (m_iOriginCity != iNewValue && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 	m_iOriginCity = iNewValue;
+}
+
+// Vox Deorum: Returns the raw origin ID so capture preserves the -1 sentinel.
+int CvUnit::getRawOriginCityId() const
+{
+	VALIDATE_OBJECT();
+	return m_iOriginCity;
 }
 
 //	--------------------------------------------------------------------------------
@@ -21742,6 +21926,9 @@ int CvUnit::getLastMoveTurn() const
 void CvUnit::setLastMoveTurn(int iNewValue)
 {
 	VALIDATE_OBJECT();
+	// Vox Deorum: track the turn even if movement did not change the plot.
+	if (m_iLastMoveTurn != iNewValue && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 	m_iLastMoveTurn = iNewValue;
 	ASSERT(getLastMoveTurn() >= 0);
 }
@@ -21808,6 +21995,9 @@ void CvUnit::setReconPlot(CvPlot* pNewValue)
 
 	if(pOldPlot != pNewValue)
 	{
+		// Vox Deorum: recon visibility can change without unit movement.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 		if(pOldPlot != NULL)
 		{
 			if (canChangeVisibility())
@@ -21899,6 +22089,14 @@ int CvUnit::setDamage(int iNewValue, PlayerTypes ePlayer, float fAdditionalTextD
 
 	if(iOldValue != getDamage())
 	{
+		// Vox Deorum: synchronize damage changes before the next captured search, and log the
+		// change for an open damage scope before the unit can die.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+			VoxRlNoteUnitDamage(*this, iOldValue);
+		}
+
 		if(IsGarrisoned())
 		{
 			CvCity* pCity = GetGarrisonedCity();
@@ -21908,8 +22106,8 @@ int CvUnit::setDamage(int iNewValue, PlayerTypes ePlayer, float fAdditionalTextD
 			}
 		}
 
-		// Intercept value changes according to HP% for air units
-		if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR)
+		// Vox Deorum: interceptor ranking uses current health in every domain.
+		if (GetAreaEffectCacheIndex() >= 0 && canIntercept())
 		{
 			UpdateAreaEffect();
 		}
@@ -22053,6 +22251,10 @@ int CvUnit::getMoves() const
 //	--------------------------------------------------------------------------------
 void CvUnit::setMoves(int iNewValue)
 {
+	// Vox Deorum: capture unit change marking for moves.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && m_iMoves != iNewValue)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+
 	if(m_iMoves != iNewValue)
 	{
 		m_iMoves = max(0,iNewValue);
@@ -22114,6 +22316,10 @@ void CvUnit::updateConditionalPromotions()
 		bool bNowActive = arePromotionConditionsFulfilled(ePromotion);
 		if (isPromotionActive(ePromotion) != bNowActive)
 		{
+#if defined(VP64_SPEED_DANGER)
+			// Conditional promotions bypass setHasPromotion and can change movement without changing maxMoves.
+			VP64Danger::PlotScope kVP64DangerScope(plot());
+#endif
 			setPromotionActive(ePromotion, bNowActive);
 			// for promotions that give additional movement
 			restoreFullMoves();
@@ -22195,6 +22401,10 @@ void CvUnit::setExperienceTimes100(int iNewValueTimes100, int iMax, bool bDontSh
 
 		if (bStartingXP)
 			setStartingExperienceTimes100(m_iExperienceTimes100);
+
+		// Vox Deorum: retain experience and starting-experience changes in the next capture delta.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 
 		if(getOwner() == GC.getGame().getActivePlayer() && !bDontShow && iExperienceChange > 0)
 		{
@@ -23173,15 +23383,19 @@ int CvUnit::getExtraReconRange() const
 
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: updates the range of existing recon sight where it was established.
 void CvUnit::changeExtraReconRange(int iChange)
 {
 	VALIDATE_OBJECT();
-	if(iChange != 0)
+	if (iChange != 0)
 	{
-		CvPlot* pkPlot = plot();
-		pkPlot->changeAdjacentSight(getTeam(), reconRange(), false, getSeeInvisibleType(), getFacingDirection(true), this);
-		m_iExtraReconRange = (m_iExtraReconRange + iChange);
-		pkPlot->changeAdjacentSight(getTeam(), reconRange(), true, getSeeInvisibleType(), getFacingDirection(true), this);
+		CvPlot* pReconPlot = getReconPlot();
+		bool bUpdateReconSight = pReconPlot && canChangeVisibility();
+		if (bUpdateReconSight)
+			pReconPlot->changeAdjacentSight(getTeam(), reconRange(), false, getSeeInvisibleType(), getFacingDirection(true), this);
+		m_iExtraReconRange += iChange;
+		if (bUpdateReconSight)
+			pReconPlot->changeAdjacentSight(getTeam(), reconRange(), true, getSeeInvisibleType(), getFacingDirection(true), this);
 	}
 }
 
@@ -24213,13 +24427,17 @@ int CvUnit::GetGiveCombatModToUnit(const CvPlot* pAtPlot) const
 			return 0;
 	}
 
-	// the eligibility rules live in ResolveGiveAuras, shared with neighborhood records
+	// Vox Deorum: the eligibility rules live in ResolveGiveAuras, shared with neighborhood records
 	SGiveAuras auras;
 	ResolveGiveAuras(pAtPlot, auras);
 	return auras.iCombat;
 }
 
-// takes one eligible provider's auras. Called in list order, so each nonzero value replaces the one before.
+// Vox Deorum: resolves the combat, defense and outside-friendly-lands auras at pAtPlot in one pass over the owner's
+// providers. For each aura the last eligible provider in the owner's list with a nonzero value wins. Without a placement
+// the providers stand on the real board, as for every live getter; a neighborhood record passes its placement to supply
+// their positions and moves. pProviders, when given, receives every provider that reaches pAtPlot.
+// Vox Deorum: takes one eligible provider's auras. Called in list order, so each nonzero value replaces the one before.
 void SGiveAuras::add(const CvUnit* pProvider)
 {
 	if (pProvider->getGiveCombatMod() != 0)
@@ -24230,12 +24448,11 @@ void SGiveAuras::add(const CvUnit* pProvider)
 		iOutsideLands = pProvider->getGiveOutsideFriendlyLandsModifier();
 }
 
-// Resolves friendly promotion auras in provider order, using planned positions when supplied.
-void CvUnit::ResolveGiveAuras(const CvPlot* pAtPlot, SGiveAuras& auras, const CvCombatPlacement* pPlacement, std::vector<const CvUnit*>* pProviders) const
+void CvUnit::ResolveGiveAuras(const CvPlot* pAtPlot, SGiveAuras& auras, const CvUnitPlacement* pPlacement, std::vector<const CvUnit*>* pProviders) const
 {
 	VALIDATE_OBJECT();
-	CvCombatPlacement board;
-	const CvCombatPlacement& placement = pPlacement ? *pPlacement : board;
+	CvBoardPlacement board;
+	const CvUnitPlacement& placement = pPlacement ? *pPlacement : board;
 
 	auras = SGiveAuras();
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
@@ -24614,81 +24831,65 @@ int CvUnit::GetGreatGeneralStackMovement(const CvPlot* pLoopPlot) const
 	return iRtnValue;
 }
 
+// Returns the strongest active enemy aura at the plot.
 int CvUnit::GetReverseGreatGeneralModifier(const CvPlot* pAtPlot) const
 {
-	VALIDATE_OBJECT();
-
-	const CvPlot* pPlot = pAtPlot ? pAtPlot : plot();
-	if (!pPlot)
-		return 0;
-
-	int iX = pPlot->getX();
-	int iY = pPlot->getY();
-	DomainTypes eDomain = getDomainType();
-	int iMinModifier = MAX_SHORT; // positive values are possible
-	const vector<PlayerTypes>& vEnemies = GET_PLAYER(getOwner()).GetPlayersAtWarWith();
-	for (vector<PlayerTypes>::const_iterator it = vEnemies.begin(); it != vEnemies.end(); ++it)
-	{
-		CvPlayer& kLoopPlayer = GET_PLAYER(*it);
-		const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kLoopPlayer.GetAreaEffectUnits();
-		for (vector<SAreaEffectUnitInfo>::const_iterator it2 = vAreaEffectUnits.begin(); it2 != vAreaEffectUnits.end(); ++it2)
-		{
-			int iPlotDistance = plotDistance(iX, iY, it2->iX, it2->iY);
-			if (iPlotDistance > it2->iNegativeRange)
-				continue;
-
-			// The cached domain already accounted for the embarked case (= NO_DOMAIN)
-			if (it2->eDomain != eDomain)
-				continue;
-
-			iMinModifier = min<int>(iMinModifier, it2->iNegativeModifier);
-		}
-	}
-
-	return (iMinModifier == MAX_SHORT ? 0 : iMinModifier);
+	return ResolveReverseGeneral(pAtPlot ? pAtPlot : plot());
 }
 
-// Checks whether an enemy aura reaches the plot under the placement.
-static bool IsReverseGeneralInRange(const CvUnit* pProvider, DomainTypes eDomain, int iModifier, int iRange,
-	const CvCombatPlacement& placement, const CvPlot* pPlot)
+// Vox Deorum: checks whether an enemy aura reaches the plot under the placement.
+static bool IsReverseGeneralInRange(const CvUnit* pProvider, DomainTypes eDomain, int iRange,
+	const CvUnitPlacement& placement, const CvPlot* pPlot)
 {
-	DomainTypes eProviderDomain = pProvider->getDomainType();
-	if (iModifier == 0 || (eDomain != NO_DOMAIN && eProviderDomain != eDomain))
-		return false;
 	SPlacedUnit placed;
-	return placement.locate(pProvider, placed) && (placed.bEmbarked ? NO_DOMAIN : eProviderDomain) == eDomain &&
+	return placement.locate(pProvider, placed) && !(eDomain == DOMAIN_LAND && placed.bEmbarked) &&
 		plotDistance(*pPlot, *placed.pPlot) <= iRange;
 }
 
-// Finds the strongest nonzero enemy aura using upstream's cached area-effect values.
-int CvUnit::ResolveReverseGeneral(const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement, std::vector<std::pair<const CvUnit*, int> >* pProviders) const
+// Vox Deorum: reads enemy aura strength and range from the area effect cache. A planned provider can move,
+// embark or die, so its position and eligibility come from the supplied board when there is one.
+int CvUnit::ResolveReverseGeneral(const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement, std::vector<std::pair<const CvUnit*, int> >* pProviders) const
 {
-	if (!pPlacement)
-		return GetReverseGreatGeneralModifier(pAtPlot);
-	const CvCombatPlacement& placement = *pPlacement;
-	int iMinModifier = MAX_SHORT;
+	VALIDATE_OBJECT();
 	DomainTypes eDomain = getDomainType();
-	const vector<PlayerTypes>& enemies = GET_PLAYER(getOwner()).GetPlayersAtWarWith();
-	for (vector<PlayerTypes>::const_iterator it = enemies.begin(); it != enemies.end(); ++it)
+	if (!pAtPlot || (eDomain != DOMAIN_LAND && eDomain != DOMAIN_SEA))
+		return 0;
+
+	int iMinModifier = 0;
+	const vector<PlayerTypes>& vEnemies = GET_PLAYER(getOwner()).GetPlayersAtWarWith();
+	for (vector<PlayerTypes>::const_iterator it = vEnemies.begin(); it != vEnemies.end(); ++it)
 	{
-		const CvPlayer& player = GET_PLAYER(*it);
-		const vector<SAreaEffectUnitInfo>& providers = player.GetAreaEffectUnits();
-		for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
+		const CvPlayer& kEnemy = GET_PLAYER(*it);
+		const vector<SAreaEffectUnitInfo>& effects = kEnemy.GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator itEffect = effects.begin(); itEffect != effects.end(); ++itEffect)
 		{
-			if (itP->iNegativeModifier == 0)
+			int iModifier = itEffect->iNegativeModifier;
+			if (iModifier == 0)
 				continue;
 
-			const CvUnit* pProvider = player.getUnit(itP->iUnitID);
-			if (!pProvider)
+			const CvUnit* pProvider = NULL;
+			if (pPlacement || pProviders)
+			{
+				pProvider = kEnemy.getUnit(itEffect->iUnitID);
+				if (!pProvider || pProvider->isDelayedDeath() || pProvider->getDomainType() != eDomain)
+					continue;
+			}
+			if (pPlacement)
+			{
+				if (!IsReverseGeneralInRange(pProvider, eDomain, itEffect->iNegativeRange, *pPlacement, pAtPlot))
+					continue;
+			}
+			else if (itEffect->eDomain != eDomain ||
+				plotDistance(pAtPlot->getX(), pAtPlot->getY(), itEffect->iX, itEffect->iY) > itEffect->iNegativeRange)
 				continue;
-			if (!IsReverseGeneralInRange(pProvider, eDomain, itP->iNegativeModifier, itP->iNegativeRange, placement, pAtPlot))
-				continue;
+
 			if (pProviders)
-				pProviders->push_back(std::make_pair(pProvider, itP->iNegativeModifier));
-			iMinModifier = min<int>(iMinModifier, itP->iNegativeModifier);
+				pProviders->push_back(std::make_pair(pProvider, iModifier));
+			// Zero marks an empty result. A positive modifier can win.
+			iMinModifier = iMinModifier == 0 ? iModifier : min(iMinModifier, iModifier);
 		}
 	}
-	return iMinModifier == MAX_SHORT ? 0 : iMinModifier;
+	return iMinModifier;
 }
 
 //	--------------------------------------------------------------------------------
@@ -24789,15 +24990,16 @@ int CvUnit::GetNearbyUnitClassModifier(UnitClassTypes eUnitClass, int iUnitClass
 				return false;
 		}
 
-		// the search lives in IsNearbyUnitClassPresent, shared with neighborhood records
+		// Vox Deorum: the search lives in IsNearbyUnitClassPresent, shared with neighborhood records
 		if (IsNearbyUnitClassPresent(eUnitClass, iUnitClassRange, pAtPlot))
 			return iUnitClassModifier;
 	}
 	return 0;
 }
 
-// Finds a nearby same-team unit of the class, reading the live board or placement without copying units.
-bool CvUnit::IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement) const
+// Vox Deorum: whether a same-team unit of eUnitClass stands within iUnitClassRange of pAtPlot. Without a placement the
+// units stand on the real board; a neighborhood record passes its placement.
+bool CvUnit::IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement) const
 {
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
 	CvPlot* pLoopPlot = NULL;
@@ -24824,7 +25026,7 @@ bool CvUnit::IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassR
 				{
 					if (pLoopUnit->getUnitClassType() == eUnitClass)
 					{
-						if(GET_PLAYER(pLoopUnit->getOwner()).getTeam() == kPlayer.getTeam())
+						if (pLoopUnit->getTeam() == kPlayer.getTeam())
 						{
 							return true;
 						}
@@ -24887,17 +25089,8 @@ void CvUnit::DoNearbyUnitPromotion(const CvPlot* pPlot)
 				}
 			}
 		}
-		if (getPillageBonusStrengthPercent() != 0)
-		{
-			if (pPlot->IsImprovementPillaged())
-			{
-				SetBaseCombatStrength(getUnitInfo().GetCombat() + ((getPillageBonusStrengthPercent() * getUnitInfo().GetCombat()) / 100));
-			}
-			else
-			{
-				SetBaseCombatStrength(getUnitInfo().GetCombat());
-			}
-		}
+		// Vox Deorum: Share the native location-dependent strength update.
+		UpdatePillageCombatStrength(pPlot->IsImprovementPillaged());
 	}
 }
 void CvUnit::DoImprovementExperience(const CvPlot* pPlot)
@@ -25336,9 +25529,19 @@ bool CvUnit::isNoSupply() const
 	return (m_iNoSupply > 0) || getUnitInfo().IsNoSupply();
 }
 
+// Vox Deorum: Returns the raw no-supply counter for portable capture.
+int CvUnit::getNoSupplyCount() const
+{
+	VALIDATE_OBJECT();
+	return m_iNoSupply;
+}
+
 //	--------------------------------------------------------------------------------
 void CvUnit::changeNoSupply(int iChange)
 {
+	// Vox Deorum: capture gift and promotion-independent supply changes.
+	if (iChange != 0 && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 	m_iNoSupply += iChange;
 }
 
@@ -25356,9 +25559,9 @@ void CvUnit::setMaxHitPointsBase(int iMaxHitPoints)
 	// Do NOT allow changing base max HP to kill the unit
 	setDamage(min(getDamage(), GetMaxHitPoints() - 1));
 
-	// Intercept value changes according to HP% for air units
+	// Vox Deorum: interceptor ranking uses current health in every domain.
 	// Only update if the above function call didn't change the damage value, which would have triggered an UpdateAreaEffect() call already
-	if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR && getDamage() < GetMaxHitPoints() - 1)
+	if (GetAreaEffectCacheIndex() >= 0 && canIntercept() && getDamage() < GetMaxHitPoints() - 1)
 	{
 		UpdateAreaEffect();
 	}
@@ -25384,8 +25587,8 @@ void CvUnit::changeMaxHitPointsChange(int iChange)
 	{
 		m_iMaxHitPointsChange += iChange;
 
-		// Intercept value changes according to HP% for air units
-		if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR)
+		// Vox Deorum: interceptor ranking uses current health in every domain.
+		if (GetAreaEffectCacheIndex() >= 0 && canIntercept())
 		{
 			UpdateAreaEffect();
 		}
@@ -25407,8 +25610,8 @@ void CvUnit::changeMaxHitPointsModifier(int iChange)
 	{
 		m_iMaxHitPointsModifier += iChange;
 
-		// Intercept value changes according to HP% for air units
-		if (GetAreaEffectCacheIndex() >= 0 && getDomainType() == DOMAIN_AIR)
+		// Vox Deorum: interceptor ranking uses current health in every domain.
+		if (GetAreaEffectCacheIndex() >= 0 && canIntercept())
 		{
 			UpdateAreaEffect();
 		}
@@ -25876,6 +26079,11 @@ bool CvUnit::isOutOfAttacks(bool bIgnoreMoves) const
 void CvUnit::setMadeAttack(bool bNewValue)
 {
 	VALIDATE_OBJECT();
+
+	// Vox Deorum: capture unit change marking for the attack flag.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && (bNewValue || m_iAttacksMade > 0))
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+
 	if(bNewValue)
 	{
 		m_iAttacksMade++;
@@ -25934,15 +26142,22 @@ int CvUnit::getMadeInterceptionCount() const
 
 //	--------------------------------------------------------------------------------
 void CvUnit::increaseInterceptionCount()
-	{
-		m_iMadeInterceptionCount++;
-		m_bMovedThisTurn = true; //failsafe: intercepting means no more healing, no matter what happens with the moves
-	}
+{
+	m_iMadeInterceptionCount++;
+	m_bMovedThisTurn = true; //failsafe: intercepting means no more healing, no matter what happens with the moves
+	// Vox Deorum: an interception consumes readiness; capture the interceptor for HasAirCover.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+}
 
 void CvUnit::resetInterceptionCount()
-	{
-		m_iMadeInterceptionCount = 0;
-	}
+{
+	// Vox Deorum: capture readiness restoration; most units never intercepted, so mark only real resets.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && m_iMadeInterceptionCount != 0)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+
+	m_iMadeInterceptionCount = 0;
+}
 
 //	--------------------------------------------------------------------------------
 bool CvUnit::isPromotionReady() const
@@ -25961,6 +26176,10 @@ void CvUnit::setPromotionReady(bool bNewValue)
 	if(isPromotionReady() != bNewValue)
 	{
 		m_bPromotionReady = bNewValue;
+
+		// Vox Deorum: readiness can change without another captured unit mutation.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 
 		if(m_bPromotionReady)
 		{
@@ -26278,21 +26497,27 @@ const InvisibleTypes CvUnit::getSeeInvisibleType() const
 }
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: changes detection on both the unit's tile and any active recon site.
 void CvUnit::setSeeInvisibleType(InvisibleTypes InvisibleType)
 {
 	VALIDATE_OBJECT();
-	if(m_eSeeInvisibleType != InvisibleType)
+	if (m_eSeeInvisibleType != InvisibleType)
 	{
 		CvPlot* pPlot = GC.getMap().plotCheckInvalid(getX(), getY());
-		if(pPlot && canChangeVisibility())
-		{
-			pPlot->changeAdjacentSight(getTeam(), visibilityRange(), false, getSeeInvisibleType(), getFacingDirection(true));
-		}
+		CvPlot* pReconPlot = getReconPlot();
+		bool bUpdateSight = canChangeVisibility();
+
+		if (pPlot && bUpdateSight)
+			pPlot->changeAdjacentSight(getTeam(), visibilityRange(), false, m_eSeeInvisibleType, getFacingDirection(true));
+		if (pReconPlot && bUpdateSight)
+			pReconPlot->changeAdjacentSight(getTeam(), reconRange(), false, m_eSeeInvisibleType, getFacingDirection(true), this);
+
 		m_eSeeInvisibleType = InvisibleType;
-		if(pPlot && canChangeVisibility())
-		{
-			pPlot->changeAdjacentSight(getTeam(), visibilityRange(), true, getSeeInvisibleType(), getFacingDirection(true));
-		}
+
+		if (pPlot && bUpdateSight)
+			pPlot->changeAdjacentSight(getTeam(), visibilityRange(), true, m_eSeeInvisibleType, getFacingDirection(true));
+		if (pReconPlot && bUpdateSight)
+			pReconPlot->changeAdjacentSight(getTeam(), reconRange(), true, m_eSeeInvisibleType, getFacingDirection(true), this);
 	}
 }
 
@@ -26490,6 +26715,15 @@ bool CvUnit::isCargo() const
 
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: deployment cooldown changes are part of the next captured unit delta.
+void CvUnit::SetDeployFromOperationTurn(int iTurn)
+{
+	if (m_iDeployFromOperationTurn == iTurn) return;
+	m_iDeployFromOperationTurn = iTurn;
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+}
+
 void CvUnit::setTransportUnit(CvUnit* pTransportUnit)
 {
 	VALIDATE_OBJECT();
@@ -26535,6 +26769,15 @@ void CvUnit::setTransportUnit(CvUnit* pTransportUnit)
 		VP64_RENDER_EVENT(VP64_RENDER_EVENT_UNIT_CARRIER, (plot() != NULL) ? plot()->GetPlotIndex() : -1, getOwner(), GetID(),
 			m_transportUnit.iID, m_transportUnit.eOwner);
 #endif
+		// Vox Deorum: capture the cargo link and both carriers after transfer completes.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+			if (pOldTransportUnit != NULL)
+				VoxRlCapture::GetInstance().NoteUnitChanged(pOldTransportUnit->getOwner(), pOldTransportUnit->GetID());
+			if (pTransportUnit != NULL)
+				VoxRlCapture::GetInstance().NoteUnitChanged(pTransportUnit->getOwner(), pTransportUnit->GetID());
+		}
 	}
 }
 
@@ -27267,6 +27510,11 @@ void CvUnit::ChangeNumTimesAttackedThisTurn(PlayerTypes ePlayer, int iValue)
 	VALIDATE_OBJECT();
 	PRECONDITION(ePlayer >= 0, "ePlayer expected to be >= 0");
 	PRECONDITION(ePlayer < REALLY_MAX_PLAYERS, "ePlayer expected to be < NUM_DOMAIN_TYPES");
+
+	// Vox Deorum: capture unit attack count change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitAttackCountChanged(getOwner(), GetID());
+
 	m_aiNumTimesAttackedThisTurn[ePlayer] =  m_aiNumTimesAttackedThisTurn[ePlayer] + iValue;
 }
 int CvUnit::GetNumTimesAttackedThisTurn(PlayerTypes ePlayer) const
@@ -28386,6 +28634,9 @@ void CvUnit::setHasPromotion(PromotionTypes eIndex, bool bNewValue)
 			ModifyPlaguesToInflict(sPlaguesToInflict[ui], bNewValue);
 		}
 
+		// Vox Deorum: capture unit promotion change marking.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitPromotionsChanged(getOwner(), GetID());
 		m_Promotions.SetPromotion(eIndex, bNewValue);
 
 		if (thisPromotion.IsConditionalPromotion())
@@ -28446,6 +28697,9 @@ void CvUnit::setPromotionActive(PromotionTypes eIndex, bool bNewValue)
 		return;
 
 	m_Promotions.SetPromotionActive(eIndex, bNewValue);
+	// Vox Deorum: capture conditional promotion activity changes at turn start.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NoteUnitPromotionsChanged(getOwner(), GetID());
 	int iChange = (bNewValue ? 1 : -1);
 
 	// Invisibility and seeing invisible units come only from promotions: work them out again from the active ones
@@ -29746,7 +30000,7 @@ bool CvUnit::canEverRangeStrikeAt(int iX, int iY, const CvPlot* pSourcePlot, boo
 }
 
 //	--------------------------------------------------------------------------------
-bool CvUnit::canRangeStrikeAt(int iX, int iY, bool bNeedWar, bool bNoncombatAllowed) const
+bool CvUnit::canRangeStrikeAt(int iX, int iY, bool bNeedWar, bool bNoncombatAllowed, const CvPlot* pSourcePlot) const
 {
 	VALIDATE_OBJECT();
 
@@ -29755,7 +30009,8 @@ bool CvUnit::canRangeStrikeAt(int iX, int iY, bool bNeedWar, bool bNoncombatAllo
 		return false;
 	}
 
-	if(!canEverRangeStrikeAt(iX, iY, plot(), false))
+	// Vox Deorum: the tactical simulation may assume another source plot
+	if(!canEverRangeStrikeAt(iX, iY, pSourcePlot ? pSourcePlot : plot(), false))
 	{
 		return false;
 	}
@@ -29939,13 +30194,23 @@ bool CvUnit::canAirSweep() const
 /// Sweep the skies and clear out interceptors
 bool CvUnit::canAirSweepAt(int iX, int iY) const
 {
+	return canAirSweepAt(iX, iY, plot());
+}
+
+//	--------------------------------------------------------------------------------
+/// Vox Deorum: sweep the skies from an assumed base plot (execution uses the unit's own plot)
+bool CvUnit::canAirSweepAt(int iX, int iY, const CvPlot* pSourcePlot) const
+{
 	VALIDATE_OBJECT();
 	if(!canAirSweep())
 	{
 		return false;
 	}
 
-	CvPlot* pSourcePlot = plot();
+	if(NULL == pSourcePlot)
+	{
+		return false;
+	}
 
 	CvPlot* pTargetPlot = GC.getMap().plot(iX, iY);
 
@@ -30210,8 +30475,17 @@ void CvUnit::setArmyID(int iNewArmyID)
 		//shouldn't happen
 		OutputDebugString("warning: damaged unit recruited into army!\n");
 	}
-		
+
+	const bool bArmyChanged = (m_iArmyId != iNewArmyID);
 	m_iArmyId = iNewArmyID;
+
+	// Vox Deorum: army membership is a captured unit field, and the aligned CAMPAIGN
+	// checkpoint names the unit filling each formation slot, so the replica needs this
+	// change before the next captured search reads the slot.
+	if (bArmyChanged && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+	{
+		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+	}
 }
 
 CvString CvUnit::getTacticalZoneInfo() const
@@ -30376,6 +30650,14 @@ void CvUnit::SetActivityType(ActivityTypes eNewValue)
 		VP64_RENDER_EVENT(VP64_RENDER_EVENT_UNIT_ACTIVITY, (pPlot != NULL) ? pPlot->GetPlotIndex() : -1, getOwner(), GetID(),
 			eNewValue, eOldActivity);
 #endif
+
+		// Vox Deorum: an aircraft joins or leaves the interception cache when its patrol order changes.
+		if (getDomainType() == DOMAIN_AIR && (eOldActivity == ACTIVITY_INTERCEPT || eNewValue == ACTIVITY_INTERCEPT))
+			UpdateAreaEffect(false);
+
+		// Vox Deorum: every activity transition affects readiness or turn processing.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
 
 		CvInterfacePtr<ICvPlot1> pDllSelectionPlot(DLLUI->getSelectionPlot());
 		int iSelectionPlotIndex = (pDllSelectionPlot.get() != NULL)? pDllSelectionPlot->GetPlotIndex() : -1;
@@ -30958,6 +31240,11 @@ bool CvUnit::UnitMove(CvPlot* pPlot, bool bCombat, CvUnit* pCombatUnit, bool bEn
 	{
 		// execute move
 		LOG_UNIT_MOVES_MESSAGE_OSTR(std::string("UnitMove() : player ") << GET_PLAYER(getOwner()).getName(); << std::string(" ") << getName() << std::string(" id=") << GetID() << std::string(" moving to ") << pPlot->getX() << std::string(", ") << pPlot->getY());
+		// Vox Deorum: keep the actual move gate and identify an advance that can bypass it.
+#if defined(MOD_IPC_CHANNEL)
+		VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPlot,
+			-1, -1, bIsCombatUnit, bCanMoveIntoPlot);
+#endif
 		move(*pPlot, iDistance == 1, bIsCombatUnit && IsFreeAttackMoves());
 	}
 	else
@@ -31100,6 +31387,10 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		SetRevealedPlot(false);
 	}
 
+	// Vox Deorum: earlier exits never relocate the unit. Follow this step through the path exit checks.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pPathPlot, iFlags, bDone);
+#endif
 	//todo: consider movement flags here. especially turn destination, not only path destination
 	bool bMoved = UnitMove(pPathPlot, IsCombatUnit(), NULL, bDone);
 
@@ -31109,6 +31400,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		{
 			if (iFlags & CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED)
 			{
+				// Vox Deorum: the newly revealed enemy cancelled the path.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("reveal");
+#endif
 				ClearPathCache();
 				if (MOD_SQUADS)
 				{
@@ -31122,6 +31418,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		{
 			if (CanClaimGoody())
 			{
+				// Vox Deorum: a claimable ruin cancelled the path.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("ruin");
+#endif
 				ClearPathCache();
 				if (MOD_SQUADS)
 				{
@@ -31133,6 +31434,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 
 		if (HasRevealedPlot() && (iFlags & CvUnit::MOVEFLAG_MAXIMIZE_EXPLORE))
 		{
+			// Vox Deorum: a newly revealed plot cancelled the exploration path.
+#if defined(MOD_IPC_CHANNEL)
+			if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+				borderStep.NotePathExit("explore");
+#endif
 			ClearPathCache();
 			if (MOD_SQUADS)
 			{
@@ -31158,6 +31464,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 			//have we used up all plots or at least for this turn?
 			if (m_kLastPath.empty())
 			{
+				// Vox Deorum: the step consumed the last path node.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("done");
+#endif
 				return MOVE_RESULT_NO_TARGET;
 			}
 			else if (m_kLastPath.front().m_iTurns > 0)
@@ -31166,6 +31477,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 				for (size_t i=0; i<m_kLastPath.size(); i++)
 					m_kLastPath[i].m_iTurns--;
 
+				// Vox Deorum: save the points left after moving before finishMoves clears them.
+#if defined(MOD_IPC_CHANNEL)
+				if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+					borderStep.NotePathExit("nextTurn", getMoves());
+#endif
 				//means we're done for this turn
 				finishMoves();
 				return MOVE_RESULT_NEXT_TURN;
@@ -31178,6 +31494,11 @@ int CvUnit::UnitPathTo(int iX, int iY, int iFlags)
 		}
 	}
 
+	// Vox Deorum: the step leaves the path running, or completes a path with no cached nodes.
+#if defined(MOD_IPC_CHANNEL)
+	if (gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL)
+		borderStep.NotePathExit(bDone ? "done" : "continue");
+#endif
 	//return value must be greater than zero
 	return max(0,iETA);
 }
@@ -31240,6 +31561,10 @@ bool CvUnit::UnitRoadTo(int iX, int iY, int iFlags)
 		return false;
 	}
 
+	// Vox Deorum: retain the route mission's flags for this relocation.
+#if defined(MOD_IPC_CHANNEL)
+	VoxRlBorderTraceStep borderStep(gVoxRlBorderTraceEnabled && MOD_IPC_CHANNEL, *this, pNextPlot, iFlags);
+#endif
 	return UnitMove(pNextPlot, IsCombatUnit(), NULL, true);
 }
 
@@ -34225,7 +34550,13 @@ GreatPeopleDirectiveTypes CvUnit::GetGreatPeopleDirective() const
 //	--------------------------------------------------------------------------------
 void CvUnit::SetGreatPeopleDirective(GreatPeopleDirectiveTypes eDirective)
 {
-	m_eGreatPeopleDirectiveType = eDirective;
+	// Vox Deorum: refresh the recorded unit when its directive changes.
+	if (m_eGreatPeopleDirectiveType != eDirective)
+	{
+		m_eGreatPeopleDirectiveType = eDirective;
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+			VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
+	}
 }
 
 
@@ -34597,6 +34928,21 @@ bool CvUnit::IsWithinDistanceOfTerrain(TerrainTypes iTerrainType, int iDistance)
 	return false;
 }
 
+// Vox Deorum: ranks interceptors with VP's cache formula at live or planned health.
+int CvUnit::GetAirInterceptionValue(int iExtraDamage) const
+{
+	int iHitPoints = max(0, GetCurrHitPoints() - iExtraDamage);
+	int iHealthFactor = getInterceptChance() * iHitPoints / GetMaxHitPoints();
+
+	// Be extra careful with air units at low health in case of air sweeps.
+	if (getDomainType() == DOMAIN_AIR)
+		iHealthFactor = iHealthFactor * iHitPoints / GetMaxHitPoints();
+
+	int iStrengthFactor = GetBestAttackStrength(iExtraDamage) * max(100 + GetInterceptionCombatModifier(), 0);
+	return iStrengthFactor * iHealthFactor;
+}
+
+// Refreshes the unit's area effects and affected city strength.
 void CvUnit::UpdateAreaEffect(bool bUpdateCityStrength)
 {
 	if (isDelayedDeath())
@@ -34646,17 +34992,7 @@ void CvUnit::UpdateAreaEffect(bool bUpdateCityStrength)
 
 	if (canIntercept())
 	{
-		int iStrengthFactor = GetBestAttackStrength() * max(100 + GetInterceptionCombatModifier(), 0);
-
-		int iHealthFactor = interceptionProbability();
-
-		// Be extra careful with air units at low health in case of air sweeps
-		if (getDomainType() == DOMAIN_AIR)
-			iHealthFactor = iHealthFactor * GetCurrHitPoints() / GetMaxHitPoints();
-
-		// Magnitude of this value doesn't matter; it's only used for comparisons to get the best interceptor for a given plot
-		// This is roughly a strength times 10000 value
-		info.iInterceptValue = iStrengthFactor * iHealthFactor;
+		info.iInterceptValue = GetAirInterceptionValue();
 		info.iInterceptRange = static_cast<uint8>(GetAirInterceptRange());
 		bHasEffect = true;
 	}
@@ -35096,9 +35432,119 @@ void CvUnit::DoGreatPersonSpawnBonus(CvCity* pSpawnCity)
 #include "VP64HiddenEmbark.inl"
 #endif
 
-// neighborhood records for combat estimates. See SCombatNeighborhood in CvUnit.h.
+// Vox Deorum: Applies one eligible era's native base combat strength.
+void CvUnit::UpdateEraCombatStrength(EraTypes eEra)
+{
+	if (isUnitEraUpgrade() && m_pUnitInfo->GetEraCombatStrength(eEra) > 0 && GET_TEAM(getTeam()).GetCurrentEra() >= eEra)
+	{
+		SetBaseCombatStrength(m_pUnitInfo->GetEraCombatStrength(eEra));
+	}
+}
 
-// Forgets all search facts and held attacker sides for a new search.
+// Vox Deorum: Applies the native strength overwrite for pillaged improvements.
+void CvUnit::UpdatePillageCombatStrength(bool bPillaged)
+{
+	if (getPillageBonusStrengthPercent() != 0)
+	{
+		if (bPillaged)
+		{
+			SetBaseCombatStrength(getUnitInfo().GetCombat() + ((getPillageBonusStrengthPercent() * getUnitInfo().GetCombat()) / 100));
+		}
+		else
+		{
+			SetBaseCombatStrength(getUnitInfo().GetCombat());
+		}
+	}
+}
+
+// Vox Deorum: neighborhood records for combat estimates. See SCombatNeighborhood in CvUnit.h.
+
+// Lists the units on a plot as they stand now.
+void CvBoardPlacement::getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const
+{
+	units.clear();
+	if (!pPlot)
+		return;
+
+	for (int i = 0; i < pPlot->getNumUnits(); i++)
+	{
+		const CvUnit* pLoopUnit = pPlot->getUnitByIndex(i);
+		if (pLoopUnit)
+			units.push_back(SPlacedUnit(pLoopUnit, pPlot, pLoopUnit->getMoves(), pLoopUnit->isEmbarked()));
+	}
+}
+
+// Vox Deorum: checks a plot's units without copying them, skipping the reference and excluded units.
+bool CvBoardPlacement::hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded) const
+{
+	if (!pPlot)
+		return false;
+
+	TeamTypes eTeam = pReference->getTeam();
+	for (int i = 0; i < pPlot->getNumUnits(); i++)
+	{
+		const CvUnit* pUnit = pPlot->getUnitByIndex(i);
+		if (!pUnit || pUnit == pReference || pUnit == pExcluded || pUnit->getUnitClassType() != eUnitClass || pUnit->getTeam() != eTeam)
+			continue;
+		return true;
+	}
+	return false;
+}
+
+// Finds where a unit stands now.
+bool CvBoardPlacement::locate(const CvUnit* pUnit, SPlacedUnit& placed) const
+{
+	if (!pUnit || !pUnit->plot())
+		return false;
+
+	placed = SPlacedUnit(pUnit, pUnit->plot(), pUnit->getMoves(), pUnit->isEmbarked());
+	return true;
+}
+
+// Lists the units on a plot, with the attacker only on its attack plot.
+void CvAttackerPlacement::getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const
+{
+	m_base.getUnitsAt(pPlot, units);
+	for (size_t i = 0; i < units.size(); i++)
+	{
+		if (units[i].pUnit == m_pAttacker)
+		{
+			units.erase(units.begin() + i);
+			break;
+		}
+	}
+
+	SPlacedUnit attacker;
+	if (pPlot == m_pAttackerPlot && locate(m_pAttacker, attacker))
+		units.push_back(attacker);
+}
+
+// Vox Deorum: checks the attacker at its attack plot, then the base with the attacker excluded.
+bool CvAttackerPlacement::hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded) const
+{
+	if (!pPlot)
+		return false;
+	if (m_pAttacker && m_pAttacker != pReference && m_pAttacker != pExcluded && pPlot == m_pAttackerPlot &&
+		m_pAttacker->getUnitClassType() == eUnitClass && m_pAttacker->getTeam() == pReference->getTeam())
+	{
+		SPlacedUnit placed;
+		if (locate(m_pAttacker, placed) && placed.pPlot == pPlot)
+			return true;
+	}
+	return m_base.hasUnitClassAt(pPlot, eUnitClass, pReference, m_pAttacker);
+}
+
+// Finds a unit, with the attacker on its attack plot.
+bool CvAttackerPlacement::locate(const CvUnit* pUnit, SPlacedUnit& placed) const
+{
+	if (!m_base.locate(pUnit, placed))
+		return false;
+	if (pUnit == m_pAttacker)
+		placed.pPlot = m_pAttackerPlot;
+	return true;
+}
+
+// Vox Deorum: forgets all search facts and held attacker sides for a new search.
 void SNeighborhoodCache::clear()
 {
 	m_classMods.clear();
@@ -35118,7 +35564,7 @@ const std::vector<SPlacedUnit>& SNeighborhoodCache::getBoardUnits(const CvPlot* 
 	if (it == m_boardUnits.end())
 	{
 		it = m_boardUnits.insert(std::make_pair(pPlot->GetPlotIndex(), std::vector<SPlacedUnit>())).first;
-		CvCombatPlacement().getUnitsAt(pPlot, it->second);
+		CvBoardPlacement().getUnitsAt(pPlot, it->second);
 	}
 	return it->second;
 }
@@ -35166,13 +35612,13 @@ const std::vector<SNeighborhoodCache::SClassMod>& SNeighborhoodCache::getClassMo
 // The give auras a defender's own side lends it at a plot. The search never moves those providers, so the ones that
 // reach the plot on the real board are listed once per search; the placement then drops the ones the plan has killed,
 // and the last surviving provider with a nonzero value wins each aura, as in CvUnit::ResolveGiveAuras.
-void SNeighborhoodCache::getDefenderGiveAuras(const CvCombatPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot, SGiveAuras& auras)
+void SNeighborhoodCache::getDefenderGiveAuras(const CvUnitPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot, SGiveAuras& auras)
 {
 	std::pair<const CvUnit*, int> key(pDefender, pPlot->GetPlotIndex());
 	std::map<std::pair<const CvUnit*, int>, Providers>::iterator it = m_defenderGiveAuras.find(key);
 	if (it == m_defenderGiveAuras.end())
 	{
-		CvCombatPlacement board;
+		CvBoardPlacement board;
 		SGiveAuras ignored;
 		it = m_defenderGiveAuras.insert(std::make_pair(key, Providers())).first;
 		pDefender->ResolveGiveAuras(pPlot, ignored, &board, &it->second);
@@ -35187,52 +35633,53 @@ void SNeighborhoodCache::getDefenderGiveAuras(const CvCombatPlacement& placement
 	}
 }
 
-// The reverse-general aura the attacker's enemies put on it at a plot. The search never moves those providers, so the
+// Vox Deorum: the reverse-general aura the attacker's enemies put on it at a plot. The search never moves those providers, so the
 // ones that reach the plot on the real board are listed once per search for each plot, owner and domain; the placement
 // then drops the ones the plan has killed, and the lowest cached modifier wins, as in CvUnit::ResolveReverseGeneral.
-int SNeighborhoodCache::getAttackerReverseGeneral(const CvCombatPlacement& placement, const CvUnit* pAttacker, const CvPlot* pPlot)
+int SNeighborhoodCache::getAttackerReverseGeneral(const CvUnitPlacement& placement, const CvUnit* pAttacker, const CvPlot* pPlot)
 {
 	long long iKey = ((long long)pPlot->GetPlotIndex() << 16) | ((long long)pAttacker->getOwner() << 8) | (long long)(pAttacker->getDomainType() & 0xff);
+	// Vox Deorum: retain each provider's resolved modifier instead of reading it again for every record.
 	std::map<long long, ReverseGeneralProviders>::iterator it = m_attackerReverseGeneral.find(iKey);
 	if (it == m_attackerReverseGeneral.end())
 	{
-		CvCombatPlacement board;
 		it = m_attackerReverseGeneral.insert(std::make_pair(iKey, ReverseGeneralProviders())).first;
-		pAttacker->ResolveReverseGeneral(pPlot, &board, &it->second);
+		pAttacker->ResolveReverseGeneral(pPlot, NULL, &it->second);
 	}
 
-	int iMinModifier = MAX_SHORT;
+	int iMinModifier = 0;
 	for (ReverseGeneralProviders::const_iterator itP = it->second.begin(); itP != it->second.end(); ++itP)
 	{
 		SPlacedUnit placed;
 		if (placement.locate(itP->first, placed))
-			iMinModifier = min<int>(iMinModifier, itP->second);
+			iMinModifier = iMinModifier == 0 ? itP->second : std::min(iMinModifier, itP->second);
 	}
-	return iMinModifier == MAX_SHORT ? 0 : iMinModifier;
+	return iMinModifier;
 }
 
-// Lists the defender's enemy providers once per search, owner and domain. No placement or range filter is
-// cached: the attacker can be a provider at a different origin in each record. Each record checks survival,
-// embarkation and range, then takes the lowest cached modifier, as in CvUnit::ResolveReverseGeneral.
-int SNeighborhoodCache::getDefenderReverseGeneral(const CvCombatPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot)
+// Vox Deorum: lists the defender's enemy providers once per search, owner and domain. Each record checks
+// placement, survival, embarkation and range because the attacker can provide an aura from a different attack plot.
+int SNeighborhoodCache::getDefenderReverseGeneral(const CvUnitPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot)
 {
 	DomainTypes eDomain = pDefender->getDomainType();
+	if (eDomain != DOMAIN_LAND && eDomain != DOMAIN_SEA)
+		return 0;
 	std::pair<PlayerTypes, DomainTypes> key(pDefender->getOwner(), eDomain);
 	std::map<std::pair<PlayerTypes, DomainTypes>, ReverseGeneralCandidates>::iterator it = m_defenderReverseGeneral.find(key);
 	if (it == m_defenderReverseGeneral.end())
 	{
 		it = m_defenderReverseGeneral.insert(std::make_pair(key, ReverseGeneralCandidates())).first;
-		const vector<PlayerTypes>& enemies = GET_PLAYER(pDefender->getOwner()).GetPlayersAtWarWith();
-		for (vector<PlayerTypes>::const_iterator itEnemy = enemies.begin(); itEnemy != enemies.end(); ++itEnemy)
+		const std::vector<PlayerTypes>& enemies = GET_PLAYER(pDefender->getOwner()).GetPlayersAtWarWith();
+		for (std::vector<PlayerTypes>::const_iterator itEnemy = enemies.begin(); itEnemy != enemies.end(); ++itEnemy)
 		{
-			const CvPlayer& player = GET_PLAYER(*itEnemy);
+			CvPlayer& player = GET_PLAYER(*itEnemy);
 			const vector<SAreaEffectUnitInfo>& providers = player.GetAreaEffectUnits();
 			for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
 			{
 				if (itP->iNegativeModifier == 0)
 					continue;
 				const CvUnit* pProvider = player.getUnit(itP->iUnitID);
-				if (!pProvider || (eDomain != NO_DOMAIN && pProvider->getDomainType() != eDomain))
+				if (!pProvider || pProvider->getDomainType() != eDomain)
 					continue;
 				SReverseGeneralCandidate candidate;
 				candidate.pUnit = pProvider;
@@ -35243,24 +35690,24 @@ int SNeighborhoodCache::getDefenderReverseGeneral(const CvCombatPlacement& place
 		}
 	}
 
-	int iMinModifier = MAX_SHORT;
+	int iMinModifier = 0;
 	for (ReverseGeneralCandidates::const_iterator itP = it->second.begin(); itP != it->second.end(); ++itP)
 	{
-		if (!IsReverseGeneralInRange(itP->pUnit, eDomain, itP->iModifier, itP->iRange, placement, pPlot))
+		if (itP->pUnit->isDelayedDeath() ||
+			!IsReverseGeneralInRange(itP->pUnit, eDomain, itP->iRange, placement, pPlot))
 			continue;
-		iMinModifier = min<int>(iMinModifier, itP->iModifier);
+		iMinModifier = iMinModifier == 0 ? itP->iModifier : std::min(iMinModifier, itP->iModifier);
 	}
-	return iMinModifier == MAX_SHORT ? 0 : iMinModifier;
+	return iMinModifier;
 }
 
 // One pass over the units next to a combatant's plot. It fills the combatant's adjacency terms (as
 // CvPlot::IsFriendlyUnitAdjacent, and CvPlot::GetNumSpecificFriendlyUnitCombatsAdjacent times its per-class modifiers)
 // when its unit has any adjacency modifier. With bFlank it returns the flank power of units at war with the combatant,
 // which is the other side's flank count (as CvPlot::GetNumEnemyUnitsAdjacent, pOther excluded).
-int SCombatNeighborhood::scanNeighbors(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot,
+int SCombatNeighborhood::scanNeighbors(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot,
 	const CvUnit* pOther, bool bAttacking, bool bFlank, Side& side, int& iFlankSupport)
 {
-	iFlankSupport = 0;
 	const std::vector<SNeighborhoodCache::SClassMod>& mods = cache.getClassMods(pUnit);
 	bool bAdjacentMods = pUnit->GetAdjacentModifier() != 0 || pUnit->GetNoAdjacentUnitModifier() != 0;
 	bool bAdjacency = bAdjacentMods || !mods.empty();
@@ -35271,6 +35718,7 @@ int SCombatNeighborhood::scanNeighbors(const CvCombatPlacement& placement, SNeig
 	TeamTypes eTeam = pUnit->getTeam();
 	DomainTypes eDomain = pUnit->getDomainType();
 	bool bFriend = false;
+	TeamTypes eSpecificTeam = pOther ? pOther->getTeam() : NO_TEAM;
 	int iFlank = 0, iGeneric = 0, iClass = 0;
 	CvPlot** aNeighbors = GC.getMap().getNeighborsUnchecked(pPlot);
 	for (int iDir = 0; iDir < NUM_DIRECTION_TYPES; iDir++)
@@ -35310,13 +35758,13 @@ int SCombatNeighborhood::scanNeighbors(const CvCombatPlacement& placement, SNeig
 					}
 				}
 			}
-			else if (bCountFlank && pLoopUnit != pOther && !units[i].bEmbarked && (GET_TEAM(eLoopTeam).isAtWar(eTeam) || (pOther && eLoopTeam == pOther->getTeam())))
+			else if (bCountFlank && pLoopUnit != pOther && !units[i].bEmbarked && (GET_TEAM(eTeam).isAtWar(eLoopTeam) || eLoopTeam == eSpecificTeam))
 			{
 				DomainTypes eLoopDomain = pLoopUnit->getDomainType();
 				if (eLoopDomain == eDomain || eLoopDomain == DOMAIN_HOVER || eDomain == NO_DOMAIN)
 				{
 					iFlank += pLoopUnit->GetFlankPower();
-					if (pOther && eLoopTeam == pOther->getTeam())
+					if (eLoopTeam == eSpecificTeam)
 						iFlankSupport += pLoopUnit->GetFlankSupportModifier();
 				}
 			}
@@ -35334,10 +35782,10 @@ int SCombatNeighborhood::scanNeighbors(const CvCombatPlacement& placement, SNeig
 	return iFlank;
 }
 
-// Fills a side's aura and nearby-class terms. The attacker's own auras come from the placement. The defender's reverse
-// general uses cached candidates with placement and range checked per record. The defender's own auras and the reverse
-// general on the attacker use cached providers the search doesn't move, with survival checked per record.
-void SCombatNeighborhood::fillAuras(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking,
+// Fills a side's aura and nearby-class terms. The attacker's own auras and the defender's reverse general come from the
+// placement. The defender's own auras and the reverse general on the attacker come from units the search doesn't move,
+// so the cache lists their providers and the placement only says which are still alive.
+void SCombatNeighborhood::fillAuras(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking,
 	Side& side)
 {
 	side.bNearbyClass = pUnit->getNearbyUnitClassBonus() != 0 &&
@@ -35359,13 +35807,14 @@ void SCombatNeighborhood::fillAuras(const CvCombatPlacement& placement, SNeighbo
 		side.iGiveCombat = static_cast<short>(auras.iCombat);
 		side.iGiveDefense = static_cast<short>(auras.iDefense);
 		side.iGiveOutsideLands = static_cast<short>(auras.iOutsideLands);
+		// Vox Deorum: reuse the held position's candidates, then check this record's placement and range.
 		side.iReverseGeneral = static_cast<short>(cache.getDefenderReverseGeneral(placement, pUnit, pPlot));
 	}
 }
 
 // Whether the defender has no retreat tile away from the attacker, as CvUnit::GetNumFallBackPlotsAvailable returning 0,
 // with the units on each tile taken from the placement. Terrain and territory still come from the real board.
-bool SCombatNeighborhood::isDefenderTrapped(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
+bool SCombatNeighborhood::isDefenderTrapped(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
 	const CvPlot* pAttackerPlot)
 {
 	SPlacedUnit defender;
@@ -35430,15 +35879,25 @@ bool SCombatNeighborhood::isDefenderTrapped(const CvCombatPlacement& placement, 
 	return true;
 }
 
-// Fills the record for an attack under a placement. The attacker stands on its attack plot whatever the placement says.
+// Vox Deorum: fills the record for an attack under a placement. The attacker stands on its attack plot whatever the placement says.
 // Only the terms the strength functions read for this pair of units are worked out (see the struct comment). The
 // attacker's side doesn't depend on the target, apart from the melee flank count, so the supplied cache reuses it.
-void SCombatNeighborhood::build(const CvCombatPlacement& placement, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
-	const CvPlot* pDefenderPlot, SNeighborhoodCache& cache)
+void SCombatNeighborhood::build(const CvUnitPlacement& placement, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
+	const CvPlot* pDefenderPlot, SNeighborhoodCache* pCache)
 {
 	*this = SCombatNeighborhood();
 	if (!pAttacker || !pAttackerPlot || !pDefenderPlot)
 		return;
+
+	if (!pCache)
+	{
+		SNeighborhoodCache localCache;
+		build(placement, pAttacker, pAttackerPlot, pDefender, pDefenderPlot, &localCache);
+		return;
+	}
+
+	SNeighborhoodCache& cache = *pCache;
+	CvAttackerPlacement attackerPlacement(placement, pAttacker, pAttackerPlot);
 
 	// a melee attack weighs both flank counts; a ranged attack reads the attacker's count only with the ranged-flank
 	// promotion, and the defender's count never, since a target can't flank back against a ranged attack
@@ -35448,26 +35907,26 @@ void SCombatNeighborhood::build(const CvCombatPlacement& placement, const CvUnit
 	bool bDefenderFlank = pDefender && !bRanged;
 
 	// a remembered side already has the adjacency and aura terms; the scan runs again only for the defender's flank count
-	int iDefenderFlank = 0;
-	int iDefenderSupport = 0, iAttackerSupport = 0;
+	int iDefenderFlank = 0, iDefenderFlankSupport = 0;
 	const Side* pHeldSide = cache.findHeldAttackerSide(pAttacker, pAttackerPlot->GetPlotIndex());
 	if (pHeldSide)
 	{
 		sides[ATTACKER] = *pHeldSide;
 		if (bDefenderFlank)
-			iDefenderFlank = scanNeighbors(placement, cache, pAttacker, pAttackerPlot, pDefender, true, true, sides[ATTACKER], iDefenderSupport);
+			iDefenderFlank = scanNeighbors(attackerPlacement, cache, pAttacker, pAttackerPlot, pDefender, true, true, sides[ATTACKER], iDefenderFlankSupport);
 	}
 	else
 	{
-		iDefenderFlank = scanNeighbors(placement, cache, pAttacker, pAttackerPlot, pDefender, true, bDefenderFlank, sides[ATTACKER], iDefenderSupport);
-		fillAuras(placement, cache, pAttacker, pAttackerPlot, true, sides[ATTACKER]);
+		iDefenderFlank = scanNeighbors(attackerPlacement, cache, pAttacker, pAttackerPlot, pDefender, true, bDefenderFlank, sides[ATTACKER], iDefenderFlankSupport);
+		fillAuras(attackerPlacement, cache, pAttacker, pAttackerPlot, true, sides[ATTACKER]);
 		cache.rememberHeldAttackerSide(pAttacker, pAttackerPlot->GetPlotIndex(), sides[ATTACKER]);
 	}
 	if (!pDefender)
 		return;
 
-	int iAttackerFlank = scanNeighbors(placement, cache, pDefender, pDefenderPlot, pAttacker, false, bAttackerFlank, sides[DEFENDER], iAttackerSupport);
-	fillAuras(placement, cache, pDefender, pDefenderPlot, false, sides[DEFENDER]);
+	int iAttackerFlankSupport = 0;
+	int iAttackerFlank = scanNeighbors(attackerPlacement, cache, pDefender, pDefenderPlot, pAttacker, false, bAttackerFlank, sides[DEFENDER], iAttackerFlankSupport);
+	fillAuras(attackerPlacement, cache, pDefender, pDefenderPlot, false, sides[DEFENDER]);
 
 	// the melee bonus goes to the side with more flank power, by the difference, so only the difference is kept. Ranged
 	// support fire with the ranged-flank promotion also reads the attacker's count alone, so that case keeps both.
@@ -35479,10 +35938,20 @@ void SCombatNeighborhood::build(const CvCombatPlacement& placement, const CvUnit
 	}
 	sides[ATTACKER].iFlankCount = static_cast<short>(iAttackerFlank);
 	sides[DEFENDER].iFlankCount = static_cast<short>(iDefenderFlank);
-	sides[ATTACKER].iFlankSupport = static_cast<short>(iAttackerSupport);
-	sides[DEFENDER].iFlankSupport = static_cast<short>(iDefenderSupport);
+	sides[ATTACKER].iFlankSupport = iAttackerFlankSupport;
+	sides[DEFENDER].iFlankSupport = iDefenderFlankSupport;
 
 	// only heavy charge and morale break read the retreat tiles
 	if (pAttacker->IsCanHeavyCharge() || pAttacker->GetMoraleBreakChance() != 0)
-		bDefenderTrapped = isDefenderTrapped(placement, cache, pDefender, pDefenderPlot, pAttackerPlot);
+		bDefenderTrapped = isDefenderTrapped(attackerPlacement, cache, pDefender, pDefenderPlot, pAttackerPlot);
+}
+
+// Fills the record from the real board. With both units where they stand, retreat tiles use the game's own check.
+void SCombatNeighborhood::buildFromBoard(const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender, const CvPlot* pDefenderPlot)
+{
+	CvBoardPlacement board;
+	build(board, pAttacker, pAttackerPlot, pDefender, pDefenderPlot);
+	if (pAttacker && pDefender && (pAttacker->IsCanHeavyCharge() || pAttacker->GetMoraleBreakChance() != 0) &&
+		pAttackerPlot == pAttacker->plot() && pDefenderPlot == pDefender->plot())
+		bDefenderTrapped = pDefender->GetNumFallBackPlotsAvailable(*pAttacker) == 0;
 }

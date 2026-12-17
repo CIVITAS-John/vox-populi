@@ -108,6 +108,12 @@ struct CvPathNodeCacheData
 	mutable int iEndTurnDanger;
 	mutable bool bEndTurnDangerKnown;
 
+	// Can this tile offer a non-adjacent move?
+	bool hasTransport() const
+	{
+		return bCanAirliftFromPlotCity || bCanAirliftFromPlotImprovement || bCanSealiftFromPlotCity || bCanChangePortFromPlot;
+	}
+
 	//housekeeping
 	CvPathNodeCacheData() { clear(); }
 	void clear() { memset(this,0,sizeof(CvPathNodeCacheData)); }
@@ -292,6 +298,7 @@ public:
 	size_t size() const { return storage.size(); }
 	bool empty() const { return storage.empty(); }
 	void clear() { storage.clear(); lookup.clear(); }
+	void swap(ReachablePlots& other) { storage.swap(other.storage); lookup.swap(other.lookup); }
 
 	iterator find(int iPlotIndex);
 	const_iterator find(int iPlotIndex) const;

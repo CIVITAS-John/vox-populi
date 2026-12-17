@@ -199,6 +199,7 @@ public:
 	void SetUsingStrategy(EconomicAIStrategyTypes eStrategy, bool bValue);
 	int GetTurnStrategyAdopted(EconomicAIStrategyTypes eStrategy);
 	void SetTurnStrategyAdopted(EconomicAIStrategyTypes eStrategy, int iValue);
+	bool IsStrategyAllowed(EconomicAIStrategyTypes eStrategy, CvEconomicAIStrategyXMLEntry* pStrategy); // Vox Deorum: Check if strategy meets prereqs
 
 	void DoTurn();
 
@@ -220,6 +221,8 @@ public:
 	bool HasExplorationPlots(const CvUnit* pUnit);
 
 	void StartSaveForPurchase(PurchaseType ePurchase, int iAmount, int iPriority);
+	// Vox Deorum: Expose the complete native savings ledger to capture without changing it.
+	const vector<CvPurchaseRequest>& VoxRlGetRequestedSavings() const { return m_RequestedSavings; }
 	bool IsSavingForThisPurchase(PurchaseType ePurchase);
 	void CancelSaveForPurchase(PurchaseType ePurchase);
 	bool CanWithdrawMoneyForPurchase(PurchaseType ePurchase, int iAmount, int iPriority = -1);

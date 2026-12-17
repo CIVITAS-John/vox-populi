@@ -17,6 +17,8 @@ typedef void(*lua_CVoidFunc)(lua_State*);
 
 namespace LuaSupport {
 	
+	// Vox Deorum: read a game integer without wrapping a wide Lua value.
+	int ToGameInt(lua_State* L, int index);
 	void NotifyDatabaseCached();
 	void NotifyDllUnload(bool bProcessExit);
 	

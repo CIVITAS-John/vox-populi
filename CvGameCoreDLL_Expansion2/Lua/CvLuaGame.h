@@ -71,6 +71,7 @@ protected:
 	static int lCanTrainNukes(lua_State* L);
 
 	static int lGetCurrentEra(lua_State* L);
+	static int lGetMapScriptName(lua_State* L);
 	static int lGetDiploResponse(lua_State* L);
 
 	static int lGetActiveTeam(lua_State* L);
@@ -234,6 +235,7 @@ protected:
 	static int lSetName(lua_State* L);
 	static int lGetName(lua_State* L);
 	static int lRand(lua_State* L);
+	static int lGetRandomSeeds(lua_State* L);
 	static int lCalculateSyncChecksum(lua_State* L);
 	static int lCalculateOptionsChecksum(lua_State* L);
 
@@ -341,6 +343,10 @@ protected:
 	static int lGetRelationshipDuration(lua_State* L);
 	static int lGetPeaceDuration(lua_State* L);
 
+	// Vox Deorum: gameplay deal entry points.
+	static int lGetScratchDeal(lua_State* L);
+	static int lGetCurrentDeals(lua_State* L);
+
 	static int lGetRenewDeal(lua_State* L);
 	static int lGetRenewDealGoldPerTurn(lua_State* L);
 	static int lGetRenewDealResourceCount(lua_State* L);
@@ -402,6 +408,15 @@ protected:
 	static int lScorePolicyBranch(lua_State* L);
 
 	static int lIsProcessingMessages(lua_State* L);
+
+	static int lRegisterFunction(lua_State* L);
+	static int lUnregisterFunction(lua_State* L);
+	static int lProcessConnectionMessages(lua_State* L);
+
+	static int lCallExternal(lua_State* L);
+	static int lIsExternalRegistered(lua_State* L);
+	static int lGetCurrentTimeEpochMs(lua_State* L);
+	static int lBroadcastEvent(lua_State* L);
 
 	LUAAPIEXTN(CreateGreatWork, int, iGreatWorkType, iOwningPlayer, iEra, sCreator);
 	static int lGetGreatWorkTooltip(lua_State* L);
@@ -497,6 +512,8 @@ protected:
 	static int lWriteCSV(lua_State* L);
 
 	static int lIsPitbossHost(lua_State* L);
+	// Vox Deorum: Check a generated newspaper texture under the viewer's configured cache root.
+	static int lIsNewspaperTextureAvailable(lua_State* L);
 	static int lIsHost(lua_State* L);
 	static int lGetTimeStringForYear(lua_State* L);
 

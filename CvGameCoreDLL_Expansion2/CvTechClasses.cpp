@@ -16,6 +16,8 @@
 #include "CvInfosSerializationHelper.h"
 #include "CvEnumMapSerialization.h"
 #include "CvSpanSerialization.h"
+// Vox Deorum: capture notification for technology-driven passability changes.
+#include "VoxDeorumRL/VoxRlCapture.h"
 
 #include "LintFree.h"
 
@@ -1405,7 +1407,8 @@ bool CvPlayerTechs::CanEverResearch(TechTypes eTech) const
 }
 
 /// Accessor: Is it possible to research this tech?
-bool CvPlayerTechs::CanResearch(TechTypes eTech, bool bTrade) const
+// Vox Deorum: Added eAssumingTech parameter to check researchability assuming a specific tech is already researched
+bool CvPlayerTechs::CanResearch(TechTypes eTech, bool bTrade, TechTypes eAssumingTech) const
 {
 	bool bFoundPossible = false;
 	bool bFoundValid = false;
@@ -1426,6 +1429,12 @@ bool CvPlayerTechs::CanResearch(TechTypes eTech, bool bTrade) const
 		return false;
 	}
 
+	// Vox Deorum: Don't check the assuming tech itself
+	if(eAssumingTech != NO_TECH && eTech == eAssumingTech)
+	{
+		return false;
+	}
+
 	bFoundPossible = false;
 	bFoundValid = false;
 
@@ -1437,7 +1446,8 @@ bool CvPlayerTechs::CanResearch(TechTypes eTech, bool bTrade) const
 		{
 			bFoundPossible = true;
 
-			if(GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->HasTech(ePrereq))
+			// Vox Deorum: Check if we have the prereq OR if it's the tech we're assuming
+			if(GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->HasTech(ePrereq) || ePrereq == eAssumingTech)
 			{
 				if(!bTrade || !GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->IsNoTradeTech(ePrereq))
 				{
@@ -1459,7 +1469,8 @@ bool CvPlayerTechs::CanResearch(TechTypes eTech, bool bTrade) const
 		TechTypes ePrereq = (TechTypes)pkTechEntry->GetPrereqAndTechs(iI);
 		if(ePrereq != NO_TECH)
 		{
-			if(!GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->HasTech(ePrereq))
+			// Vox Deorum: Check if we have the prereq OR if it's the tech we're assuming
+			if(!GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->HasTech(ePrereq) && ePrereq != eAssumingTech)
 			{
 				return false;
 			}
@@ -2300,6 +2311,14 @@ void CvTeamTechs::SetHasTech(TechTypes eIndex, bool bNewValue)
 	if(m_pabHasTech[eIndex] != bNewValue)
 	{
 		m_pabHasTech[eIndex] = bNewValue;
+
+		// Vox Deorum: technology ownership is the single write point that can
+		// flip terrain and feature passability, so it marks the captured team
+		// passability table dirty.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			VoxRlCapture::GetInstance().NoteTeamTechsChanged();
+		}
 
 		if(bNewValue)
 			SetLastTechAcquired(eIndex);

@@ -5,7 +5,10 @@
 	All other marks and trademarks are the property of their respective owners.  
 	All rights reserved. 
 	------------------------------------------------------------------------------------------------------- */
-#include "CvGameCoreDLLPCH.h" 
+#include "CvGameCoreDLLPCH.h"
+#if defined(VP64_SPEED_TRADE_VERIFY)
+#include "VP64SpeedVerify.h"
+#endif
 #include "CvGameCoreDLLUtil.h" 
 #include "ICvDLLUserInterface.h" 
 #include "CvGameCoreUtils.h" 
@@ -24,6 +27,9 @@
 #include "CvMilitaryAI.h"
 
 #include "CvGrandStrategyAI.h"
+// Vox Deorum: record trade route plunder gold.
+#include "VoxDeorumRL/VoxRlCapture.h"
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
 
 #include "LintFree.h"
 #include "CvTradeClasses.h"
@@ -538,6 +544,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		m_aLandPaths[iCityPlotIndex].clear();
 		m_aWaterPaths[iCityPlotIndex].clear();
 
+		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
 		//first see how far we can go from this city on water
 		int iMaxNormDistSea = kPlayer1.GetTrade()->GetTradeRouteRange(DOMAIN_SEA, pOriginCity);
 		SPathFinderUserData data(ePlayer1, PT_TRADE_WATER);
@@ -546,7 +553,11 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		//get all paths
 		//paths from origin city to dest city
 		//map<index of dest's city plot, path to this city>
+#ifdef _WIN64
 		map<int, SPath> waterpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+#else
+		map<int, SPath> waterpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
+#endif
 		for (map<int, SPath>::iterator it = waterpaths.begin(); it != waterpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -565,7 +576,11 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		data.ePath = PT_TRADE_LAND;
 
 		//get all paths
+#ifdef _WIN64
 		map<int, SPath> landpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+#else
+		map<int, SPath> landpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
+#endif
 		for (map<int, SPath>::iterator it = landpaths.begin(); it != landpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -2193,6 +2208,31 @@ bool CvGameTrade::MoveUnit(int iIndex)
 }
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: moves a trade unit's position on a path of iNumPlots plots one step, turning around at either end.
+// Returns true when the step brings the unit back to its origin, which completes a circuit.
+bool CvGameTrade::StepTradeUnitLocation(int& iLocationIndex, bool& bMovingForward, int iNumPlots)
+{
+	// if the unit needs to turn around
+	bool bAtEndGoingForward = (bMovingForward && iLocationIndex >= (iNumPlots - 1));
+	bool bAtEndGoingBackward = (!bMovingForward && iLocationIndex <= 0);
+	if (bAtEndGoingForward || bAtEndGoingBackward)
+	{
+		bMovingForward = !bMovingForward;
+	}
+
+	// if moving forward
+	if (bMovingForward)
+	{
+		iLocationIndex += 1;
+		return false;
+	}
+
+	// if moving back
+	iLocationIndex -= 1;
+	return iLocationIndex == 0;
+}
+
+//	--------------------------------------------------------------------------------
 /// move a trade unit a single step along its path (called by MoveUnit)
 bool CvGameTrade::StepUnit(int iIndex)
 {
@@ -2202,27 +2242,11 @@ bool CvGameTrade::StepUnit(int iIndex)
 		return false;
 	}
 
-	// if the unit needs to turn around
 	TradeConnection &kTradeConnection = m_aTradeConnections[iIndex];
-	bool bAtEndGoingForward = (kTradeConnection.m_bTradeUnitMovingForward && kTradeConnection.m_iTradeUnitLocationIndex >= ((int)kTradeConnection.m_aPlotList.size() - 1));
-	bool bAtEndGoingBackward = (!kTradeConnection.m_bTradeUnitMovingForward && kTradeConnection.m_iTradeUnitLocationIndex <= 0);
-	if (bAtEndGoingForward || bAtEndGoingBackward)
+	// Vox Deorum: the path arithmetic moved to StepTradeUnitLocation
+	if (StepTradeUnitLocation(kTradeConnection.m_iTradeUnitLocationIndex, kTradeConnection.m_bTradeUnitMovingForward, (int)kTradeConnection.m_aPlotList.size()))
 	{
-		kTradeConnection.m_bTradeUnitMovingForward = !kTradeConnection.m_bTradeUnitMovingForward;
-	}
-
-	// if moving forward
-	if (kTradeConnection.m_bTradeUnitMovingForward)
-	{
-		kTradeConnection.m_iTradeUnitLocationIndex += 1;
-	}
-	else // if moving back
-	{
-		kTradeConnection.m_iTradeUnitLocationIndex -= 1;
-		if (kTradeConnection.m_iTradeUnitLocationIndex == 0)
-		{
-			kTradeConnection.m_iCircuitsCompleted += 1;
-		}
+		kTradeConnection.m_iCircuitsCompleted += 1;
 	}
 
 	// Move the visualization
@@ -5099,7 +5123,11 @@ bool CvPlayerTrade::PlunderTradeRoute(int iTradeConnectionID, CvUnit* pUnit)
 		iPlunderGoldValue *= 3;
 	}
 	iPlunderGoldValue /= 100;
-	m_pPlayer->GetTreasury()->ChangeGold(iPlunderGoldValue);
+	{
+		// Vox Deorum: branches simulate plunder gold, so capture books it as a reward, not external gold.
+		VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_PLUNDER);
+		m_pPlayer->GetTreasury()->ChangeGold(iPlunderGoldValue);
+	}
 
 	// do the floating popup
 	if (GC.getGame().getActivePlayer() == m_pPlayer->GetID())
@@ -5309,6 +5337,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 	// don't calculate trade routes for minors
 	if (m_pPlayer->isMinorCiv())
 		return;
+
 #if defined(VP64_SPEED_TRADE_TR7)
 	// TR7 (ticket 4808): only a destination in the origin city's row of this thread's trade-path cache can have a valid
 	// path length (GetValidTradeRoutePathLength answers from that row, which UpdateTradePathCache has just filled, and
@@ -5339,7 +5368,9 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 			}
 		}
 	}
+#ifdef _WIN64
 	VP64Trade::CountTR7(bVP64Tr7Fast);
+#endif
 #  if !defined(VP64_SPEED_TRADE_VERIFY)
 	if (bVP64Tr7Fast)
 	{
@@ -5348,8 +5379,6 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 	}
 #  endif
 #endif
-#line 5303
-
 	int iLongestRoute = 0;
 	CvString strMsg;
 
@@ -5556,7 +5585,9 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 			}
 		}
 	}
+#ifdef _WIN64
 	VP64Trade::CountTR8();
+#endif
 #  if !defined(VP64_SPEED_TRADE_VERIFY)
 	return iVP64Tr8;
 #  endif
@@ -7836,7 +7867,7 @@ FDataStream& operator<<(FDataStream& saveTo, const CvTradeAI& readFrom)
 	return saveTo;
 }
 
-int TradeConnection::GetMovementSpeed()
+int TradeConnection::GetMovementSpeed() const
 {
 	if (m_eOriginOwner == NO_PLAYER)
 		return 0;

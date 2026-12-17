@@ -10,16 +10,13 @@
 //   PF2                   UpdateNodeCacheData asks CvUnit::canEnterTerrain once for both answers (without and with
 //                         MOVEFLAG_DESTINATION): CvUnit::VP64CanEnterTerrainBoth evaluates every test once and splits
 //                         only where canEnterTerrain reads MOVEFLAG_DESTINATION (high seas for sea units, ice, ocean).
-//   PF9                   the build-route searches (PT_BUILD_ROUTE, PT_BUILD_ROUTE_MIXED): BuildRouteCost ignores the
-//                         parent, so its answer per plot is kept for the rest of the search (a per-plot memo stamped
-//                         with the search's generation id).
 //   PF13                  the army searches (PT_ARMY_LAND, _WATER, _MIXED): a child whose known cost is already at most
 //                         the parent's known cost plus the smallest army step (PATH_BASE_COST * 54 / 100) cannot be
 //                         linked (LinkChild would return NS_OBSOLETE or NS_FORBIDDEN and change nothing), so it is not
 //                         tested; a step finder adds no stop nodes, so nothing else reads that test.
 //   PF14                  the army searches: ArmyStepValidLand / _Water answer per plot (the parent is read only for
 //                         NULL), ArmyStepValidMixed per land plot, and ArmyStepCost's per-plot part (route, rough, water,
-//                         city, near an enemy city) are kept for the rest of the search, stamped as PF9.
+//                         city, near an enemy city) are kept for the rest of the search, stamped with the generation id.
 //   PF15 + TR5            CvPathFinder::GetMultiplePaths finds a closed node among the destinations by a per-plot
 //                         count stamped per call instead of a stable_sort and an equal_range per closed node; the count
 //                         keeps the stock list's multiplicity (one erase per match).
@@ -64,13 +61,12 @@
 
 namespace VP64P5
 {
-	// one plot of one finder: PF9 and PF14's kept answers, each stamped with the search's generation id (0 = none;
+	// one plot of one finder: PF14's kept answers, each stamped with the search's generation id (0 = none;
 	// the id is never 0 during a search and only grows, A10)
 	struct PlotMemo
 	{
 		unsigned int uValidGen;
 		unsigned int uCostGen;
-		int iCost;
 		unsigned int uSeen; // PF12: the extra-children list (stamp of one CreateChildren call) that already holds this plot
 		unsigned char bValid;
 		unsigned char uFlags;

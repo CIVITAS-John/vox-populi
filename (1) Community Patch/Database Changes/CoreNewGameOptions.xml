@@ -36,6 +36,13 @@
 			<Description>TXT_KEY_GAME_OPTION_RANDOMIZE_CITY_NAMES</Description>
 			<Help>TXT_KEY_GAME_OPTION_RANDOMIZE_CITY_NAMES_HELP</Help>
 		</Row>
+		<!-- Vox Deorum: enable the tactical search features together. -->
+		<Row>
+			<Type>GAMEOPTION_VOX_TACTICAL_SEARCH</Type>
+			<Description>TXT_KEY_GAME_OPTION_VOX_TACTICAL_SEARCH</Description>
+			<Help>TXT_KEY_GAME_OPTION_VOX_TACTICAL_SEARCH_HELP</Help>
+			<Default>1</Default>
+		</Row>
 		<!-- Multiplayer only -->
 		<Row>
 			<Type>GAMEOPTION_KEEP_UNMET_PLAYERS_UNKNOWN</Type>

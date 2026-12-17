@@ -1108,6 +1108,17 @@
 #define CUSTOMLOGFUNCINFO
 
 
+// Vox Deorum modmod - opening IPC channel
+#define MOD_IPC_CHANNEL					gCustomMods.isIPC_CHANNEL()
+// Vox Deorum: use combat flavors and default modifiers for each search purpose.
+#define MOD_VOX_TACTICAL_FLAVORS	(gCustomMods.isVOX_TACTICAL_FLAVORS() || gCustomMods.isVoxTacticalSearch())
+// Vox Deorum: tactical search plans air strikes, air sweeps and carrier launches together with ground and naval moves
+#define MOD_VOX_TACTICAL_AIR_SEARCH	(gCustomMods.isVOX_TACTICAL_AIR_SEARCH() || gCustomMods.isVoxTacticalSearch())
+// Vox Deorum: tactical search scores ending on the next steps of enemy trade units to plunder them, and on the endangered next steps of our own
+#define MOD_VOX_TACTICAL_TRADE_SEARCH	(gCustomMods.isVOX_TACTICAL_TRADE_SEARCH() || gCustomMods.isVoxTacticalSearch())
+// Vox Deorum: a global command loop of battlefields replaces the zone posture routines and the reinforcement sweep
+#define MOD_VOX_TACTICAL_OPERATIONAL_LOOP	(gCustomMods.isVOX_TACTICAL_OPERATIONAL_LOOP() || gCustomMods.isVoxTacticalSearch())
+
 //
 // NOTHING BELOW HERE SHOULD NEED CHANGING
 //
@@ -1350,7 +1361,7 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_PlayerCanRevoke				"PlayerCanRevoke",				"ii"
 #define GAMEEVENT_PlayerCanSpreadReligion		"PlayerCanSpreadReligion",		"iiii"
 #define GAMEEVENT_PlayerCanTransitMinorCity		"PlayerCanTransitMinorCity",	"iiiii"
-#define GAMEEVENT_PlayerDoneTurn				"PlayerDoneTurn",				"i"
+#define GAMEEVENT_PlayerDoneTurn				"PlayerDoneTurn",				"ii"
 #define GAMEEVENT_PlayerGifted					"PlayerGifted",					"iiiiii"
 #define GAMEEVENT_PlayerGoldenAge				"PlayerGoldenAge",				"ibi"
 #define GAMEEVENT_PlayerEndOfMayaLongCount		"PlayerEndOfMayaLongCount",		"iii"
@@ -1367,6 +1378,10 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_ResolutionProposing			"ResolutionProposing",			"ii"
 #define GAMEEVENT_ResolutionResult				"ResolutionResult",				"iiibb"
 #define GAMEEVENT_ResolutionVoting				"ResolutionVoting",				"ii"
+#define GAMEEVENT_StealPlot						"StealPlot",					"iiii"
+// Vox Deorum: Completed city-state diplomacy.
+#define GAMEEVENT_DiplomaticMissionCompleted		"DiplomaticMissionCompleted",	"iiiibi"
+#define GAMEEVENT_CityStateEmbassyEstablished	"CityStateEmbassyEstablished",	"iiii"
 #define GAMEEVENT_TeamSetEra					"TeamSetEra",					"iib"
 #define GAMEEVENT_TerraformingMap				"TerraformingMap",				"ii"
 #define GAMEEVENT_TerraformingPlot				"TerraformingPlot",				"iiiiiiii"
@@ -1544,9 +1559,15 @@ public:
 	void prefetchCache();
 	void preloadCache();
 	void reloadCache();
+
+	// Vox Deorum: read the cached game option in tactical search.
+	bool isVoxTacticalSearch() const { return m_bVoxTacticalSearch; }
+	// Vox Deorum: update or clear the cached game option.
+	void setVoxTacticalSearch(bool bEnabled) { m_bVoxTacticalSearch = bEnabled; }
 	int getOption(const char* szOption, int defValue = 0);
 	int getOption(const std::string& sOption, int defValue = 0);
 	int getCivOption(const char* szCiv, const char* szName, int defValue = 0);
+	int enableAllEventOptions();
 
 	// Keystone Options
 	MOD_OPT_DECL(BALANCE_VP);
@@ -1865,8 +1886,16 @@ public:
 	MOD_OPT_DECL(ROUTE_PLANNER);
 	MOD_OPT_DECL(BALANCE_CORE_JFD);
 
+	MOD_OPT_DECL(IPC_CHANNEL);
+	// Vox Deorum: cache the four individual database overrides separately.
+	MOD_OPT_DECL(VOX_TACTICAL_FLAVORS);
+	MOD_OPT_DECL(VOX_TACTICAL_AIR_SEARCH);
+	MOD_OPT_DECL(VOX_TACTICAL_TRADE_SEARCH);
+	MOD_OPT_DECL(VOX_TACTICAL_OPERATIONAL_LOOP);
+
 protected:
 	bool m_bInit;
+	bool m_bVoxTacticalSearch; // Vox Deorum: cached setting for the active game.
 	std::map<std::string, int> m_options;
 };
 

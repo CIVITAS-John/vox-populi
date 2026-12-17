@@ -19,6 +19,7 @@
 #include "CvGrandStrategyAI.h"
 #include "CvMilitaryAI.h"
 #include "CvMinorCivAI.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
 #include "CvNotifications.h"
 #include "SqliteLoggerRegistrations.h"
 
@@ -360,8 +361,10 @@ void CvDiplomacyAI::Init(CvPlayer* pPlayer)
 			m_abVassalTaxLowered[iI] = false;
 			m_aiVassalGoldPerTurnTaxedSinceVassalStarted[iI] = 0;
 			m_aiVassalGoldPerTurnCollectedSinceVassalStarted[iI] = 0;
-
 			m_aTradePriority[iI] = 0.0f;
+			m_aiScenarioModifier1[iI] = 0;
+			m_aiScenarioModifier2[iI] = 0;
+			m_aiScenarioModifier3[iI] = 0;
 		}
 
 		if (iI < MAX_CIV_PLAYERS)
@@ -698,6 +701,14 @@ void CvDiplomacyAI::Serialize(DiplomacyAI& diplomacyAI, Visitor& visitor)
 	visitor(diplomacyAI.m_abVassalTaxLowered);
 	visitor(diplomacyAI.m_aiVassalGoldPerTurnTaxedSinceVassalStarted);
 	visitor(diplomacyAI.m_aiVassalGoldPerTurnCollectedSinceVassalStarted);
+
+	// Vox Deorum: persistent scenario modifiers
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+	{
+		visitor(diplomacyAI.m_aiScenarioModifier1);
+		visitor(diplomacyAI.m_aiScenarioModifier2);
+		visitor(diplomacyAI.m_aiScenarioModifier3);
+	}
 }
 
 /// Serialization read
@@ -5505,6 +5516,10 @@ void CvDiplomacyAI::ChangeOtherPlayerNumMinorsAttacked(PlayerTypes ePlayer, int 
 	if (GET_PLAYER(ePlayer).IsVassalOfSomeone())
 		return;
 
+	// Vox Deorum: capture player resistance change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID(), ePlayer);
+
 	int iWarmongerValueTimes100 = CvDiplomacyAIHelpers::GetWarmongerTriggerPenalty(ePlayer, eAttackedTeam, GetID(), WARMONGER_MINOR_ATTACKED);
 	ChangeOtherPlayerWarmongerAmountTimes100(ePlayer, iWarmongerValueTimes100);
 	SetOtherPlayerNumMinorsAttacked(ePlayer, GetOtherPlayerNumMinorsAttacked(ePlayer) + iChange);
@@ -5580,6 +5595,10 @@ void CvDiplomacyAI::ChangeOtherPlayerNumMajorsAttacked(PlayerTypes ePlayer, int 
 				return;
 		}
 	}
+
+	// Vox Deorum: capture player resistance change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID(), ePlayer);
 
 	int iWarmongerValueTimes100 = CvDiplomacyAIHelpers::GetWarmongerTriggerPenalty(ePlayer, eAttackedTeam, GetID(), WARMONGER_MAJOR_ATTACKED);
 	ChangeOtherPlayerWarmongerAmountTimes100(ePlayer, iWarmongerValueTimes100);
@@ -8215,6 +8234,10 @@ void CvDiplomacyAI::SetNumTimesNuked(PlayerTypes ePlayer, int iValue)
 
 void CvDiplomacyAI::ChangeNumTimesNuked(PlayerTypes ePlayer, int iChange)
 {
+	// Vox Deorum: capture player resistance change marking.
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID(), ePlayer);
+
 	SetNumTimesNuked(ePlayer, GetNumTimesNuked(ePlayer) + iChange);
 
 	// and do diplo...
@@ -9683,6 +9706,9 @@ void CvDiplomacyAI::DoStartCoopWar(PlayerTypes eAllyPlayer, PlayerTypes eTargetP
 		{
 			if (!GET_PLAYER(eAllyPlayer).isHuman(ISHUMAN_AI_UNITS))
 			{
+				// Vox Deorum: retain the partner who requested this ally's commitment.
+				VoxRlOperationCaptureScope captureRequest(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+					eAllyPlayer, GetPlayer()->GetID(), VOX_RL_OPERATION_CHANGE_CHOICE);
 				GET_PLAYER(eAllyPlayer).GetMilitaryAI()->RequestCityAttack(eTargetPlayer, 3, false);
 			}
 
@@ -21019,6 +21045,35 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 		vApproachScores[CIV_APPROACH_NEUTRAL] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_NEUTRAL], 100 + iNeutralMod);
 	}
 
+	// Vox Deorum: Friendly relationship modifiers linearly dampen planned war inclination.
+	// Semantic split: Modifier1 = Public, Modifier2 = Private (per set-relationship tool).
+	//   WAR (openly planning war) is dampened by max(Public, Private):
+	//     either public OR private need to commit to friendliness for WAR to fully de-escalate.
+	//     In stored terms (negative = friendly), the strongest friendly signal is min(Mod1, Mod2).
+	//   DECEPTIVE (friendly façade hiding war intent) is dampened by Private only — since the
+	//     DECEPTIVE premise IS a public-friendly façade, only private friendliness invalidates it.
+	// Clean 1:1 linear formula: factor = max(0, 100 + storedDriver). At max friendly (stored -100)
+	// the factor is 0 and the approach is fully zeroed; at 0 there is no change.
+	// Coop war commitments enforced separately in DoUpdateWarTargets and are NOT affected.
+	if (MOD_IPC_CHANNEL)
+	{
+		// WAR approach: scaled by stronger of Public/Private (= less-negative in stored terms)
+		int iWarDriver = min(GetCachedScenarioModifier1(ePlayer), GetCachedScenarioModifier2(ePlayer));
+		if (iWarDriver < 0)
+		{
+			int iWarScale = max(0, 100 + iWarDriver);
+			vApproachScores[CIV_APPROACH_WAR] = vApproachScores[CIV_APPROACH_WAR] * iWarScale / 100;
+		}
+
+		// DECEPTIVE approach: scaled by Private only
+		int iPrivate = GetCachedScenarioModifier2(ePlayer);
+		if (iPrivate < 0)
+		{
+			int iDeceptiveScale = max(0, 100 + iPrivate);
+			vApproachScores[CIV_APPROACH_DECEPTIVE] = vApproachScores[CIV_APPROACH_DECEPTIVE] * iDeceptiveScale / 100;
+		}
+	}
+
 	//--------------------------------//
 	// [PART 14: THE APPROACH CURVE]  //
 	//--------------------------------//
@@ -26225,6 +26280,15 @@ void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness(bool bMyTurn)
 			if (bEndgameAggressive)
 			{
 				iPeaceScore -= 20;
+			}
+
+			// Vox Deorum: LLM diplomatic modifiers affect peace willingness (-200 to +200 => -20 to +20)
+			// Negative opinion (positive modifier value) reduces peace willingness
+			// Positive opinion (negative modifier value) increases peace willingness
+			if (MOD_IPC_CHANNEL)
+			{
+				int iDiploModifier = GetScenarioModifier1(ePlayer) + GetScenarioModifier2(ePlayer);
+				iPeaceScore += (iDiploModifier * -1) / 10;
 			}
 
 			if (iPeaceScore > 0)
@@ -42723,6 +42787,19 @@ int CvDiplomacyAI::GetCoopWarDesireScore(PlayerTypes eAllyPlayer, PlayerTypes eT
 		}
 	}
 
+	// Vox Deorum: LLM diplomatic modifiers affect coop war desire against target.
+	// Placed before target-value/economic scaling so the modifier is naturally
+	// amplified against soft targets and dampened (or blocked) against hard targets.
+	// Sign: stored positive (hostile toward target) increases desire to coop war against them.
+	if (MOD_IPC_CHANNEL)
+	{
+		// Don't do it if objectively not a good idea
+		if (iScore <= 0)
+			return 0;
+		int iDiploModifier = GetCachedScenarioModifier1(eTargetPlayer) + GetCachedScenarioModifier2(eTargetPlayer);
+		iScore += iDiploModifier / 20;  // combined range (-200,+200) => (-10,+10) raw points
+	}
+
 	if (iScore <= 0)
 		return 0;
 
@@ -49547,16 +49624,19 @@ int CvDiplomacyAI::GetDiploModifiers(PlayerTypes eToPlayer, std::vector<Opinion>
 		aOpinions.push_back(kOpinion);
 	}
 	
+	// This part hides in Vox Deorum!
 	iModifier = GetScenarioModifier2(eToPlayer);
 	if (iModifier != 0) 
 	{
 		iValue += iModifier;
 
-		Opinion kOpinion;
-		kOpinion.m_iValue = iModifier;
-		Localization::String strOpinion = Localization::Lookup("TXT_KEY_SPECIFIC_DIPLO_STRING_2");
-		kOpinion.m_str = strOpinion.toUTF8();
-		aOpinions.push_back(kOpinion);
+		if (!MOD_IPC_CHANNEL) {
+			Opinion kOpinion;
+			kOpinion.m_iValue = iModifier;
+			Localization::String strOpinion = Localization::Lookup("TXT_KEY_SPECIFIC_DIPLO_STRING_2");
+			kOpinion.m_str = strOpinion.toUTF8();
+			aOpinions.push_back(kOpinion);
+		}
 	}
 
 	iModifier = GetScenarioModifier3(eToPlayer);
@@ -49625,11 +49705,14 @@ int CvDiplomacyAI::GetScenarioModifier1(PlayerTypes ePlayer)
 		int iValue = 0;
 		if (LuaSupport::CallAccumulator(pkScriptSystem, "GetScenarioDiploModifier1", args.get(), iValue))
 		{
+			// Vox Deorum: Lua hook returned a value, update storage and return it
+			m_aiScenarioModifier1[ePlayer] = iValue;
 			return iValue;
 		}
 	}
 
-	return 0;
+	// Vox Deorum: No Lua value, return cached modifier
+	return m_aiScenarioModifier1[ePlayer];
 }
 
 int CvDiplomacyAI::GetScenarioModifier2(PlayerTypes ePlayer)
@@ -49644,11 +49727,14 @@ int CvDiplomacyAI::GetScenarioModifier2(PlayerTypes ePlayer)
 		int iValue = 0;
 		if (LuaSupport::CallAccumulator(pkScriptSystem, "GetScenarioDiploModifier2", args.get(), iValue))
 		{
+			// Vox Deorum: Lua hook returned a value, update storage and return it
+			m_aiScenarioModifier2[ePlayer] = iValue;
 			return iValue;
 		}
 	}
 
-	return 0;
+	// Vox Deorum: No Lua value, return cached modifier
+	return m_aiScenarioModifier2[ePlayer];
 }
 
 int CvDiplomacyAI::GetScenarioModifier3(PlayerTypes ePlayer)
@@ -49663,12 +49749,44 @@ int CvDiplomacyAI::GetScenarioModifier3(PlayerTypes ePlayer)
 		int iValue = 0;
 		if (LuaSupport::CallAccumulator(pkScriptSystem, "GetScenarioDiploModifier3", args.get(), iValue))
 		{
+			// Vox Deorum: Lua hook returned a value, update storage and return it
+			m_aiScenarioModifier3[ePlayer] = iValue;
 			return iValue;
 		}
 	}
 
-	return 0;
+	// Vox Deorum: No Lua value, return cached modifier
+	return m_aiScenarioModifier3[ePlayer];
+}
 
+// Vox Deorum: Modifier1 and Modifier2 are the entry points for the MCP `set-relationship`
+// tool. Each setter stores its value in an array on the **caller's own** CvDiplomacyAI,
+// indexed by the target civ ePlayer. The arrays are never read from a foreign civ's
+// DiplomacyAI (all cross-civ reads go through GetCachedOpinionWeight / GetCivOpinion), so
+// the raw modifier values are private to the caller. However, the sum of the modifiers
+// flows through GetDiploModifiers (see line 48750) into the caller's opinion weight,
+// which *is* read cross-civ by VPAI — so a set-relationship call is private at the write
+// site but observable via the opinion cascade. Modifier3 is also exposed but is not
+// currently written by any MCP tool. See mcp-server/docs/TACTICAL_AI_INFLUENCE.md §5 and §6.
+void CvDiplomacyAI::SetScenarioModifier1(PlayerTypes ePlayer, int iValue)
+{
+	if(ePlayer < 0 || ePlayer >= MAX_MAJOR_CIVS) return;
+
+	m_aiScenarioModifier1[ePlayer] = iValue;
+}
+
+void CvDiplomacyAI::SetScenarioModifier2(PlayerTypes ePlayer, int iValue)
+{
+	if(ePlayer < 0 || ePlayer >= MAX_MAJOR_CIVS) return;
+
+	m_aiScenarioModifier2[ePlayer] = iValue;
+}
+
+void CvDiplomacyAI::SetScenarioModifier3(PlayerTypes ePlayer, int iValue)
+{
+	if(ePlayer < 0 || ePlayer >= MAX_MAJOR_CIVS) return;
+
+	m_aiScenarioModifier3[ePlayer] = iValue;
 }
 
 /////////////////////////////////////////////////////////

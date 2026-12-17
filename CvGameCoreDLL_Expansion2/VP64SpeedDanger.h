@@ -1,5 +1,5 @@
 // VP64SpeedDanger.h: a cache of enemy reach for the danger maps, used by the 64-bit out-of-process build.
-// Seen only with VP64_SPEED_DANGER (CvGameCoreDLLPCH.h includes it inside that #if); the x86 build never defines it.
+// Seen only with VP64_SPEED_DANGER (CvGameCoreDLLPCH.h includes it inside that #if).
 //
 // The enemy-reach cache: CvDangerPlots::UpdateDangerSingleUnit asks every enemy unit's reach this turn
 // (TacticalAIHelpers::GetAllPlotsInReachThisTurn with the unit's own maxMoves, max turns 1); the question carries
