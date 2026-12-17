@@ -56,6 +56,7 @@ LIBS = [
 ]
 DEFAULT_LIBS = [
     'winmm.lib',
+    'ws2_32.lib',
     'kernel32.lib',
     'user32.lib',
     'gdi32.lib',
@@ -92,7 +93,7 @@ SHARED_PREDEFS = [
     '_CRT_SECURE_NO_WARNINGS',
     '_WINDLL',
 ]
-RELEASE_PREDEFS = SHARED_PREDEFS + ['STRONG_ASSUMPTIONS', 'NDEBUG', 'VPRELEASE_ERRORMSG']
+RELEASE_PREDEFS = SHARED_PREDEFS + ['STRONG_ASSUMPTIONS', 'NDEBUG']
 DEBUG_PREDEFS = SHARED_PREDEFS + ['VPDEBUG']
 PREDEFS = {
     Config.Release: RELEASE_PREDEFS,
@@ -149,6 +150,16 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvCitySpecializationAI.cpp',
     'CvGameCoreDLL_Expansion2\\CvCityStrategyAI.cpp',
     'CvGameCoreDLL_Expansion2\\CvContractClasses.cpp',
+    'CvGameCoreDLL_Expansion2\\CvConnectionService.cpp',
+    'CvGameCoreDLL_Expansion2\\CvConnectionSchema.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlBlockStorage.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlBlockView.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlBlockWriter.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlCollectors.generated.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\VoxRlCapture.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\VoxRlCaptureMilitaryEvents.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\VoxRlCaptureBuilders.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\VoxRlCaptureFiles.cpp',
     'CvGameCoreDLL_Expansion2\\CvCorporationClasses.cpp',
     'CvGameCoreDLL_Expansion2\\CvCultureClasses.cpp',
     'CvGameCoreDLL_Expansion2\\CvDangerPlots.cpp',
@@ -265,6 +276,11 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvStartPositioner.cpp',
     'CvGameCoreDLL_Expansion2\\cvStopWatch.cpp',
     'CvGameCoreDLL_Expansion2\\CvTacticalAI.cpp',
+    'CvGameCoreDLL_Expansion2\\CvTacticalAirSearch.cpp',
+    'CvGameCoreDLL_Expansion2\\CvTacticalTradeSearch.cpp',
+    'CvGameCoreDLL_Expansion2\\CvTacticalOperationalLoop.cpp',
+    'CvGameCoreDLL_Expansion2\\CvTacticalOperationalValue.cpp',
+    'CvGameCoreDLL_Expansion2\\CvTacticalOperationalWeights.cpp',
     'CvGameCoreDLL_Expansion2\\CvTacticalAnalysisMap.cpp',
     'CvGameCoreDLL_Expansion2\\CvTargeting.cpp',
     'CvGameCoreDLL_Expansion2\\CvTeam.cpp',
@@ -286,6 +302,12 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvWorldBuilderMapLoader.cpp',
     'CvGameCoreDLL_Expansion2\\SqliteLogger.cpp',
 ]
+
+PCHLESS_CPP = {
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlBlockStorage.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlBlockView.cpp',
+    'CvGameCoreDLL_Expansion2\\VoxDeorumRL\\schema\\VoxRlBlockWriter.cpp',
+}
 
 class TaskResult:
     commands: typing.Union[str, list[str]]
@@ -426,7 +448,9 @@ def build_clang_cpp(cl: str, cl_args: str, build_dir: Path, log: typing.IO):
 def update_commit_id(log: typing.IO):
     print('updating commit id...')
     start_time = time.time()
-    cp = subprocess.run('update_commit_id.bat', capture_output=True)
+    # Use an absolute path so the lookup works even when NoDefaultCurrentDirectoryInExePath is set
+    update_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'update_commit_id.bat')
+    cp = subprocess.run(update_script, capture_output=True)
     log.write(str.encode(f'==== update_commit_id.bat ====\n'))
     log.write(cp.stdout)
     log.write(cp.stderr)
@@ -466,7 +490,8 @@ def build_cpps(cl: str, cl_args: str, pch_path: Path, build_dir: Path, log: typi
             cpp_log = tempfile.TemporaryFile()
             logs[cpp_src] = cpp_log
             out = build_dir.joinpath(cpp).with_suffix('.obj')
-            command = f'{cl} "{cpp_src}" /Fo"{out}" /Yu"{PCH_H}" /Fp"{pch_path}" {cl_args}'
+            pch_args = '' if cpp in PCHLESS_CPP else f'/Yu"{PCH_H}" /Fp"{pch_path}"'
+            command = f'{cl} "{cpp_src}" /Fo"{out}" {pch_args} {cl_args}'
             build_tasks.spawn(command, log=cpp_log)
         build_results = build_tasks.wait()
         for cpp_src, cpp_log in logs.items():

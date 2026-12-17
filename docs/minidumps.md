@@ -1,5 +1,7 @@
 # Minidump Guide
 
+Vox Deorum logs failed preconditions as ordinary assertions. Once the bridge starts, it suppresses blocking dialogs so it can retry crashes. It still writes diagnostic files. To compile out minidumps in the Vox Deorum 5.2 source, comment out `MOD_DEBUG_MINIDUMP` in `CvGameCoreDLL_Expansion2/CustomMods.h`. The build option below applies to VP 5.5.
+
 A minidump (crash dump) is a diagnostic file that captures the state of the game when an unhandled exception occurs. This guide explains how to generate, locate, and analyze minidumps to help diagnose crashes in the Community Patch DLL.
 
 ## Table of Contents

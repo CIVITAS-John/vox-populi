@@ -141,7 +141,7 @@ search on every hit, so its finder history is stock's):
   war state: team epoch). DG7 keeps the two tile lists in the entry beside the reach. The ranged list reads plots up
   to the unit's range beyond the reach plots (line of sight: terrain, features, heights), so a DG7 entry gets its own
   region: the reach plots plus `range` rings, stamped like the reach region; the unit's range and indirect-fire
-  promotions are in the snapshot or voided by `setHasPromotion`. Verify: every hit derives again and compares the two
+  promotions are in the snapshot or voided by `setHasPromotion` or `updateConditionalPromotions`. Verify: every hit derives again and compares the two
   lists. Counter `DANGER_DG7` hits/misses. Value: about 0.3 s of H `[I, review DG7]`. Measured share of what DG7 skips
   on a hit (2026-11-18, DG4's profiles below): the ranged call from the danger update 0.37-0.94 % of H, 0.08-0.11 % of
   M, plus the melee and capture loops (inside `UpdateDangerSingleUnit`'s self, 0.23 % of H in the new profile); at the
