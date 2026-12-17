@@ -194,6 +194,7 @@ def main():
     ap.add_argument("--config",default="Release", choices=["Release", "Debug", "RelWithDebInfo"])
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--clean", action="store_true")
+    ap.add_argument("--standalone-only", action="store_true", help="build without live EXE tables")
     ap.add_argument("--target")
     ap.add_argument("--build-dir")
     ap.add_argument("--game-dir")
@@ -232,17 +233,19 @@ def main():
     # Ticket 4960 (epic 0590, D202): the EXE address header from the local per-build tables (setting exe_tables), into
     # <build tree>/gen-exebuild before configuring; CMakeLists.txt puts it and exebuild/include on c5render's path.
     exegen = bdir / "gen-exebuild"
-    cp = subprocess.run([sys.executable, "-I", str(REPO / "tools" / "exebuild" / "emit_header.py"), "--out", str(exegen)],
-                        capture_output=True, text=True, errors="replace")
-    print((cp.stdout + cp.stderr).rstrip(), flush=True)
-    if cp.returncode != 0:
-        print("render/build.py: FAILED: the EXE address header (tools/exebuild/emit_header.py)")
-        return 1
+    if not a.standalone_only:
+        cp = subprocess.run([sys.executable, "-I", str(REPO / "tools" / "exebuild" / "emit_header.py"), "--out", str(exegen)],
+                            capture_output=True, text=True, errors="replace")
+        print((cp.stdout + cp.stderr).rstrip(), flush=True)
+        if cp.returncode != 0:
+            print("render/build.py: FAILED: the EXE address header (tools/exebuild/emit_header.py)")
+            return 1
 
     env = capture_env()
     cfg = ["cmake", "-G", "Ninja", "-S", HERE, "-B", bdir, f"-DCMAKE_BUILD_TYPE={a.config}",
            f"-DCMAKE_MAKE_PROGRAM={NINJA.as_posix()}",
            f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file(a.asan).as_posix()}",
+           f"-DC5R_STANDALONE_ONLY={int(a.standalone_only)}",
            f"-DC5R_EXEBUILD_GEN={exegen.as_posix()}"]
     if run(cfg, env):
         print("render/build.py: FAILED: configure")

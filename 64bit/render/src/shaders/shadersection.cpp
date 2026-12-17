@@ -6,7 +6,11 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef VP_STANDALONE_ONLY
+#include "vp_exe_build.h"
+#else
 #include "vp_exe_symbols.h"   // exebuild/include + the generated vp_exe_tables.gen.h (render/CMakeLists.txt)
+#endif
 
 namespace c5r { namespace shaders {
 
@@ -34,6 +38,10 @@ const CreateSite* createSiteTable(size_t& count) {
 }
 
 CreateSiteArray createSiteArray(int build) {
+#ifdef VP_STANDALONE_ONLY
+    (void)build;
+    return {};
+#else
     CreateSiteArray a;
     int rows = 0, cols = 0;
     a.anchor = VpExeArray(kVpExeBuild4390913, VPXA_render_shader_create_sites, &rows, &cols);
@@ -41,6 +49,7 @@ CreateSiteArray createSiteArray(int build) {
     a.rows = rows;
     a.cols = cols;
     return a;
+#endif
 }
 
 std::string ShaderBlob::model() const {

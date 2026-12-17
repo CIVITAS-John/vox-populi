@@ -84,7 +84,7 @@ def main():
     args += ['/D_SILENCE_TR1_NAMESPACE_DEPRECATION_WARNING']
     args += ['/external:W0'] + [f'/external:I{a.src / d}' for d in x64build.INCLUDE_DIRS]
     args += [f'/I{HERE / "src"}', f'/I{out / "gen"}']
-    args += [f'-Wno-{w}' for w in x64build.CL_SUPPRESS] + ['-Wno-deprecated-declarations', '-Wno-microsoft-include',
+    args += x64build.warning_flags() + ['-Wno-deprecated-declarations', '-Wno-microsoft-include',
                                                            '-Wno-pragma-pack', '-Wno-unused-value',
                                                            '-Wno-overloaded-virtual', '-Wno-invalid-offsetof']
     objs = []

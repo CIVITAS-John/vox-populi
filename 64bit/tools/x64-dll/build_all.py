@@ -150,6 +150,7 @@ def main():
     ap.add_argument('--no-gate', action='store_true', help='no -Wshorten-64-to-32 and no narrowing gate')
     ap.add_argument('--jobs', type=int, help='parallel compiles of the DLL step (default: all cores)')
     ap.add_argument('--timeout', type=int, default=300, help='smoke run timeout, seconds')
+    ap.add_argument('--skip-smoke', action='store_true', help='build the smoke host but skip the private database run')
     ap.add_argument('--db', type=Path,
                     help='gameplay database for the smoke run (issue 1404; run_smoke.py copies it); default: the '
                          'release descriptor\'s test_db (tools/release/releases/<tag>.json, the current release or '
@@ -221,8 +222,8 @@ def main():
     # Issue 3502 (epic 3500): the default database is the release descriptor's test_db. (Replaced: the copy
     # <cache root>/testdb/vp548-cdrift-Civ5DebugDatabase.db, the same bytes as the 5.4.8 descriptor's test_db; the smoke
     # run copies the file it is given, so the pinned file is only read.)
-    db = a.db or default_db()
-    if not Path(db).is_file():
+    db = None if a.skip_smoke else a.db or default_db()
+    if not a.skip_smoke and not Path(db).is_file():
         sys.exit(f'build_all: FAILED: gameplay database {db} not found; pass --db (a Civ5DebugDatabase.db of the '
                  f'release; never the file in My Games itself)')
     if not BUILD_DB.is_file():
@@ -251,7 +252,7 @@ def main():
         ('dll', dll_cmd),
         ('host', py + [HERE / 'smoke-host' / 'build_host.py', '--out', host, '--stubs', stubs, '--src', src,
                        '--config', lib_config] + unlocked),
-        ('smoke', py + [HERE / 'smoke-host' / 'run_smoke.py', '--host', host, '--dll-dir', dll, '--dep-dir', stubs,
+        ('smoke', None if a.skip_smoke else py + [HERE / 'smoke-host' / 'run_smoke.py', '--host', host, '--dll-dir', dll, '--dep-dir', stubs,
                         '--run', run, '--timeout', str(a.timeout), '--db', db]),
     ]
     record = {'started': time.strftime('%Y-%m-%d %H:%M:%S %z'), 'config': a.config, 'src': str(src),

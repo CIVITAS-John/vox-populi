@@ -56,11 +56,16 @@ target_include_directories(c5render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # configures (tools/exebuild/emit_header.py, from the local per-build tables of the setting exe_tables / C5_EXE_TABLES).
 # The one dependency of render/ on the rest of the repository.
 set(C5R_EXEBUILD_GEN "" CACHE PATH "folder holding vp_exe_tables.gen.h (render/build.py sets it)")
-if(NOT C5R_EXEBUILD_GEN OR NOT EXISTS "${C5R_EXEBUILD_GEN}/vp_exe_tables.gen.h")
+option(C5R_STANDALONE_ONLY "Build without live EXE tables" OFF)
+target_include_directories(c5render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../exebuild/include)
+if(C5R_STANDALONE_ONLY)
+    target_compile_definitions(c5render PRIVATE VP_STANDALONE_ONLY)
+elseif(NOT C5R_EXEBUILD_GEN OR NOT EXISTS "${C5R_EXEBUILD_GEN}/vp_exe_tables.gen.h")
     message(FATAL_ERROR "C5R_EXEBUILD_GEN does not name a folder with vp_exe_tables.gen.h: build with render/build.py, "
                         "which writes it from the setting exe_tables (C5_EXE_TABLES; tools/exebuild/emit_header.py)")
+else()
+    target_include_directories(c5render PUBLIC ${C5R_EXEBUILD_GEN})
 endif()
-target_include_directories(c5render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../exebuild/include ${C5R_EXEBUILD_GEN})
 target_compile_options(c5render PRIVATE ${C5R_WARN})
 # Windows SDK only (official): D3D11, DXGI, the D3D compiler (reflection and disassembly), WIC (image files).
 target_link_libraries(c5render PUBLIC d3d11 dxgi dxguid d3dcompiler windowscodecs ole32)

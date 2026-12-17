@@ -1193,6 +1193,13 @@ int main(int argc, char** argv)
 		else if(!strcmp(argv[i], "--config") && i + 1 < argc)
 			szConfig = argv[++i];
 	}
+#ifdef VP_STANDALONE_ONLY
+	if(bRemote)
+	{
+		fprintf(stderr, "server: this standalone-only build does not support --remote\n");
+		return 1;
+	}
+#endif
 	if(iGuard == SRV_GUARD_FAILED && (!szConfig || !LoadConfig(szConfig)))
 		TerminateProcess(GetCurrentProcess(), SrvGuardExitCode());
 	if(!szConfig || !LoadConfig(szConfig) || (bRemote && !szSection))

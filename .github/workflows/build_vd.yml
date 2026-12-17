@@ -1,0 +1,66 @@
+name: Build Vox Deorum x64
+
+on:
+  push:
+    branches: [vox-deorum-vp64]
+  pull_request:
+    branches: [vox-deorum-vp64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Map the hosted VS edition to VP64's Community path
+        shell: pwsh
+        run: |
+          $vs = 'C:\Program Files\Microsoft Visual Studio\2022'
+          if (!(Test-Path "$vs\Community")) {
+            New-Item -ItemType Junction -Path "$vs\Community" -Target "$vs\Enterprise"
+          }
+      - name: Install LLVM 20.1.8
+        shell: pwsh
+        run: |
+          choco install llvm --version=20.1.8 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = & 'C:\Program Files\LLVM\bin\clang-cl.exe' --version | Out-String
+          if ($version -notmatch 'clang version 20\.1\.8\b') { throw "Expected Clang 20.1.8, got $version" }
+      - name: Build gamecore, check narrowing and link standalone server
+        shell: pwsh
+        run: |
+          $env:VD_BUILD_DIR = Join-Path $env:RUNNER_TEMP vd
+          if ('${{ matrix.config }}' -eq 'release') { .\build_vd.cmd --release } else { .\build_vd.cmd }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $out = Join-Path $env:VD_BUILD_DIR '${{ matrix.config }}'
+          & "$out\bin\VP64Server.exe" --remote 2>&1 | Tee-Object -Variable result
+          if ($LASTEXITCODE -ne 1 -or !($result -match 'standalone-only')) {
+            throw 'Expected the standalone server to refuse --remote'
+          }
+          "DLL narrowing, link and standalone mode checked. Private gameplay smoke test skipped." >> $env:GITHUB_STEP_SUMMARY
+          $pgo = (Get-Content "$out\deps\build_all.json" -Raw | ConvertFrom-Json).dll.pgo_retrain
+          if ($pgo) {
+            "PGO: $($pgo.unmatched) of $($pgo.functions) functions unmatched." >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: matrix.config == 'release' && github.event_name != 'pull_request'
+        with:
+          name: vd-x64-release
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/vd/release/bin/*.dll
+            ${{ runner.temp }}/vd/release/bin/*.exe
+            ${{ runner.temp }}/vd/release/bin/*.pdb

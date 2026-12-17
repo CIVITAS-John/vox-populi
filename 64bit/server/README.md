@@ -173,6 +173,10 @@ player's `VP64\reports` and starts `vp64helper.exe popup` (`src/remote/srv_exe_c
 `exe_crash_report`, `proxy_dir`, `report_root`, TEST ONLY `test_exe_kill`, `exe_crash_helper_args`;
 `research/03-dll-engine-boundary/error-report-exe-crash.md`).
 
+For headless simulations, add `--standalone-only` to the build command and use a separate output directory.
+This skips the proxy and both live EXE table generators. The resulting server refuses `--remote`.
+Use `--no-proxy` instead if you need a live server without rebuilding its proxy.
+
 Build: `build_server.py` runs `proxy/gen/gen_runtime.py` into `<out>/gen` (hooks scanned in `proxy/src` and
 `server/src/remote`), compiles the generated server and common code, `src/remote/*.cpp` and `ipc/src/*.cpp` into
 server.exe, then `proxy/build_proxy.py --out <out>/proxy --gen <out>/gen` (`--no-proxy` skips it; since 9008 a

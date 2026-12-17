@@ -146,6 +146,16 @@ CL_SUPPRESS = [
     'c++11-narrowing',  # x86 parity: clang-cl in VC9 mode only warns on these (CvTeam.cpp)
 ]
 
+# Vox Deorum: Clang 20 removed this warning group. Passing it to /WX builds breaks the host and server.
+def warning_flags():
+    """Keep the older toolchain's enum suppression only where the compiler recognizes it."""
+    flags = [f'-Wno-{w}' for w in CL_SUPPRESS]
+    version = re.search(r'clang version (\d+)', first_line([str(CLANG_CL), '--version']))
+    if version and int(version[1]) >= 20:
+        flags.remove('-Wno-enum-constexpr-conversion')
+    return flags
+
+
 # ---- the major-civilisation count (issue 4252, epic 0334; MC decisions G2 and G3, thread 0334 #1614) ----
 # Upstream's 43-civilisation DLL is the same source with `#define MOD_GLOBAL_MAX_MAJOR_CIVS (43)` uncommented in
 # CustomModsGlobal.h (research/03-dll-engine-boundary/player-limits.md 1.1). We build it from the unchanged pin with the
@@ -791,7 +801,7 @@ def cl_args(src: Path, config: str, shorten: bool, overlay: Path = None, major_d
     if render_events_state(src, render_events) == 'on':   # ticket 4932: the same rule for the render messages
         args.append(f'/D{RENDER_EVENTS_DEFINE}')
     args += [f'/I{src / d}' for d in INCLUDE_DIRS]
-    args += [f'-Wno-{w}' for w in CL_SUPPRESS]
+    args += warning_flags()
     if shorten:
         args += [SHORTEN_FLAG] + PHYSICAL_LOC_ARGS
     return args + pgo_cl_args(config, profile_use)
