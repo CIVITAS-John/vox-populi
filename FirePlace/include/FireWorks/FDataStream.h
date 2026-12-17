@@ -204,6 +204,7 @@ protected:
 // a VP64SaveBlocks::Scope has made this stream the active one (VP64MtAiC8.h), only for element types whose
 // FDataStream::Write is a single WriteIt of the element's own bytes (bool, float, double, WCHAR and enums are left
 // to the element loop), and only when the stream wants the machine's byte order.
+#include <string.h>
 namespace VP64SaveBlocks
 {
 	bool CanWrite(FDataStream& stream, unsigned int width, size_t count);
@@ -219,6 +220,88 @@ namespace VP64SaveBlocks
 	inline unsigned int Width(const unsigned long*) { return sizeof(unsigned long); }
 	inline unsigned int Width(const INT64*) { return sizeof(INT64); }
 	inline unsigned int Width(const UINT64*) { return sizeof(UINT64); }
+
+	// ticket 5646 (the forward-port of c5-64bit-patch ticket 5038's SAVEBLK; own code): the buffer of the save section
+	// a Scope has opened on this thread (VP64MtAiC8.h). While it is set, a plain value written to that stream goes into
+	// the buffer in place when it fits whole; a value that does not fit takes the stock path, whose WriteIt flushes
+	// first, so the target stream receives the same writes as without the key. One per thread, zero outside a Scope.
+	struct Sink
+	{
+		FDataStream* pStream;	// the CvBufferedWriteStream of the open Scope, or NULL
+		char* pBuffer;			// its buffer
+		unsigned int* pUsed;	// its bytes in use
+		unsigned int uiSize;	// its size
+#if defined(VP64_MT_AI_C8_COUNT)
+		long long llPuts;		// test build only: values appended in place, and their bytes
+		long long llPutBytes;
+#endif
+	};
+	inline Sink& SinkOfThread()
+	{
+		static thread_local Sink s_kSink;	// zero-initialised (static storage)
+		return s_kSink;
+	}
+
+	// The types whose FDataStream::Write(const T&) is one WriteIt of sizeof(T) bytes of the value on a stream in the
+	// machine's byte order (tools/x64-dll/closedlib-stubs/FireWorks/fw_datastream.cpp); bool is written as 0 or 1.
+	template<typename T> struct Plain { enum { value = 0 }; };
+	template<> struct Plain<bool> { enum { value = 1 }; };
+	template<> struct Plain<char> { enum { value = 1 }; };
+	template<> struct Plain<unsigned char> { enum { value = 1 }; };
+	template<> struct Plain<INT16> { enum { value = 1 }; };
+	template<> struct Plain<UINT16> { enum { value = 1 }; };
+	template<> struct Plain<INT32> { enum { value = 1 }; };
+	template<> struct Plain<UINT32> { enum { value = 1 }; };
+	template<> struct Plain<unsigned long> { enum { value = 1 }; };
+	template<> struct Plain<INT64> { enum { value = 1 }; };
+	template<> struct Plain<UINT64> { enum { value = 1 }; };
+	template<> struct Plain<float> { enum { value = 1 }; };
+	static_assert(sizeof(bool) == 1 && sizeof(INT16) == 2 && sizeof(INT32) == 4 && sizeof(unsigned long) == 4 &&
+		sizeof(INT64) == 8 && sizeof(float) == 4, "VP64SaveBlocks::Plain assumes these sizes");
+
+	template<typename T>
+	inline bool PutBytes(Sink& k, const FDataStream* pStream, const T& value)
+	{
+		if (k.pStream != pStream)
+			return false;
+		const unsigned int n = *k.pUsed;
+		if (n + sizeof(T) > k.uiSize)
+			return false;
+		memcpy(k.pBuffer + n, &value, sizeof(T));
+		*k.pUsed = n + static_cast<unsigned int>(sizeof(T));
+#if defined(VP64_MT_AI_C8_COUNT)
+		k.llPuts++;
+		k.llPutBytes += sizeof(T);
+#endif
+		return true;
+	}
+
+	template<typename T, bool bPlain = (Plain<T>::value != 0)>
+	struct Putter
+	{
+		static inline bool PutIn(Sink&, const FDataStream*, const T&) { return false; }
+	};
+	template<typename T>
+	struct Putter<T, true>
+	{
+		static inline bool PutIn(Sink& k, const FDataStream* pStream, const T& value) { return PutBytes(k, pStream, value); }
+	};
+	template<>
+	struct Putter<bool, true>
+	{
+		static inline bool PutIn(Sink& k, const FDataStream* pStream, const bool& value)
+		{
+			const unsigned char c = value ? 1 : 0;
+			return PutBytes(k, pStream, c);
+		}
+	};
+
+	// FDataStream::operator<<: the value appended in place when this stream is the thread's open save section
+	template<typename T>
+	inline bool Put(const FDataStream* pStream, const T& value)
+	{
+		return Putter<T>::PutIn(SinkOfThread(), pStream, value);
+	}
 
 	template<typename T>
 	inline bool TryWrite(FDataStream& stream, const T* values, size_t count)
@@ -269,6 +352,12 @@ inline FDataStream& FDataStream::operator <<( const T& kData )
 	// the header (FStlContainerSerialization.h, for example), 
 	// if not, implement :
 	// FDataStream & operator<<(FDataStream &, YourCustomType &)
+#if defined(VP64_MT_AI_C8)
+	// ticket 5646 (SAVEBLK): a plain value on the thread's open save section goes into its buffer in place
+	if (VP64SaveBlocks::Plain<T>::value && VP64SaveBlocks::Put(this, kData))
+		return ( *this );
+#endif
+#line 232
 	Write( kData );
 	return ( *this );
 }

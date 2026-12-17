@@ -45,6 +45,8 @@ public:
 	void WriteScalarSpan(const void* values, unsigned int width, size_t count);
 	// ticket 5640: count plot team rows of VP64SaveBlocks::PLOT_TEAM_ROW_BYTES each (CvPlot::Serialize), the same way
 	void WritePlotTeamRows(const unsigned char* rows, unsigned int count);
+	// ticket 5646 (SAVEBLK): the thread's sink of in-place appends pointed at this stream's buffer (VP64MtAiC8.h)
+	void OpenSink(VP64SaveBlocks::Sink& kSink);
 #endif
 #line 43
 

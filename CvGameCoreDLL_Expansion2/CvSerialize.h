@@ -22,6 +22,104 @@
 // Shared empty string
 extern const std::string EmptyString;
 
+#if defined(VP64_MT_AI_C8)
+// ticket 5646 (the forward-port of c5-64bit-patch ticket 5038's SAVEBLK; own code): the enums whose stream operator
+// writes static_cast<int>(value) with Write(const int&), which the save visitor writes as that int: the DLL's 20
+// (CvGameCoreEnumSerialization.cpp, WriteBasicEnum<int>) and 59 of the CvGameCoreDLLUtil library's
+// (tools/x64-dll/closedlib-stubs/CvGameCoreDLLUtil/util_enums.cpp, CV_INT_ENUM_SERIALIZATION; GameTypes, one byte, is
+// not on the list).
+namespace VP64SaveBlocks
+{
+	template<typename T> struct IntEnum { enum { value = 0 }; };
+#define VP64_SAVE_INT_ENUM(E) template<> struct IntEnum<E> { enum { value = 1 }; };
+VP64_SAVE_INT_ENUM(AIGrandStrategyTypes) VP64_SAVE_INT_ENUM(AIHomelandMove) VP64_SAVE_INT_ENUM(AITacticalMove)
+VP64_SAVE_INT_ENUM(ContractTypes) VP64_SAVE_INT_ENUM(DomainTypes) VP64_SAVE_INT_ENUM(FaithPurchaseTypes)
+VP64_SAVE_INT_ENUM(FeatureTypes) VP64_SAVE_INT_ENUM(GreatPersonTypes) VP64_SAVE_INT_ENUM(GreatWorkArtifactClass)
+VP64_SAVE_INT_ENUM(GreatWorkClass) VP64_SAVE_INT_ENUM(GreatWorkType) VP64_SAVE_INT_ENUM(MonopolyTypes)
+VP64_SAVE_INT_ENUM(PlotTypes) VP64_SAVE_INT_ENUM(ProcessTypes) VP64_SAVE_INT_ENUM(ProjectTypes)
+VP64_SAVE_INT_ENUM(PromotionTypes) VP64_SAVE_INT_ENUM(SpecialistTypes) VP64_SAVE_INT_ENUM(TerrainTypes)
+VP64_SAVE_INT_ENUM(TradeConnectionType) VP64_SAVE_INT_ENUM(YieldTypes) VP64_SAVE_INT_ENUM(ActivityTypes)
+VP64_SAVE_INT_ENUM(ArtStyleTypes) VP64_SAVE_INT_ENUM(AutomateTypes) VP64_SAVE_INT_ENUM(BandwidthType)
+VP64_SAVE_INT_ENUM(BuildTypes) VP64_SAVE_INT_ENUM(BuildingClassTypes) VP64_SAVE_INT_ENUM(BuildingTypes)
+VP64_SAVE_INT_ENUM(ButtonPopupTypes) VP64_SAVE_INT_ENUM(CalendarTypes) VP64_SAVE_INT_ENUM(CityAIFocusTypes)
+VP64_SAVE_INT_ENUM(CitySpecializationTypes) VP64_SAVE_INT_ENUM(CivilizationTypes) VP64_SAVE_INT_ENUM(ClimateTypes)
+VP64_SAVE_INT_ENUM(DiploUIStateTypes) VP64_SAVE_INT_ENUM(DirectionTypes) VP64_SAVE_INT_ENUM(EndTurnBlockingTypes)
+VP64_SAVE_INT_ENUM(EraTypes) VP64_SAVE_INT_ENUM(GameMapTypes) VP64_SAVE_INT_ENUM(GameMode)
+VP64_SAVE_INT_ENUM(GameOptionTypes) VP64_SAVE_INT_ENUM(GameSpeedTypes) VP64_SAVE_INT_ENUM(GameStateTypes)
+VP64_SAVE_INT_ENUM(GreatPeopleDirectiveTypes) VP64_SAVE_INT_ENUM(HandicapTypes) VP64_SAVE_INT_ENUM(ImprovementTypes)
+VP64_SAVE_INT_ENUM(InvisibleTypes) VP64_SAVE_INT_ENUM(LeaderHeadTypes) VP64_SAVE_INT_ENUM(LeaderheadAnimationTypes)
+VP64_SAVE_INT_ENUM(LeagueNameTypes) VP64_SAVE_INT_ENUM(LeagueProjectTypes)
+VP64_SAVE_INT_ENUM(LeagueSpecialSessionTypes) VP64_SAVE_INT_ENUM(LeagueTypes) VP64_SAVE_INT_ENUM(MissionAITypes)
+VP64_SAVE_INT_ENUM(MissionTypes) VP64_SAVE_INT_ENUM(NotificationTypes) VP64_SAVE_INT_ENUM(OrderTypes)
+VP64_SAVE_INT_ENUM(PlayerColorTypes) VP64_SAVE_INT_ENUM(PlayerTypes) VP64_SAVE_INT_ENUM(PolicyBranchTypes)
+VP64_SAVE_INT_ENUM(ReligionTypes) VP64_SAVE_INT_ENUM(ReplayMessageTypes) VP64_SAVE_INT_ENUM(ResolutionDecisionTypes)
+VP64_SAVE_INT_ENUM(ResolutionTypes) VP64_SAVE_INT_ENUM(ResourceTypes) VP64_SAVE_INT_ENUM(RouteTypes)
+VP64_SAVE_INT_ENUM(SeaLevelTypes) VP64_SAVE_INT_ENUM(SlotClaim) VP64_SAVE_INT_ENUM(SlotStatus)
+VP64_SAVE_INT_ENUM(StorageLocation) VP64_SAVE_INT_ENUM(TeamTypes) VP64_SAVE_INT_ENUM(TechTypes)
+VP64_SAVE_INT_ENUM(TurnTimerTypes) VP64_SAVE_INT_ENUM(UnitAITypes) VP64_SAVE_INT_ENUM(UnitClassTypes)
+VP64_SAVE_INT_ENUM(UnitTypes) VP64_SAVE_INT_ENUM(VictoryTypes) VP64_SAVE_INT_ENUM(VoteSourceTypes)
+VP64_SAVE_INT_ENUM(VoteTypes) VP64_SAVE_INT_ENUM(WorldSizeTypes)
+#undef VP64_SAVE_INT_ENUM
+	static_assert(sizeof(int) == 4, "VP64SaveBlocks: int-copy enums are 4 bytes");
+
+	// What the save visitor does with one value: a plain value or an int-copy enum appended in place on the thread's
+	// open save section (FDataStream.h), else the stream operator as before
+	template<typename T, int Kind = (Plain<T>::value ? 1 : (IntEnum<T>::value ? 2 : 0))>
+	struct Visit
+	{
+		static inline void Put(Sink&, FDataStream& s, const T& value) { s << value; }
+	};
+	template<typename T>
+	struct Visit<T, 1>
+	{
+		static inline void Put(Sink& k, FDataStream& s, const T& value)
+		{
+			if (!Putter<T>::PutIn(k, &s, value))
+				s << value;
+		}
+	};
+	template<typename T>
+	struct Visit<T, 2>
+	{
+		static inline void Put(Sink& k, FDataStream& s, const T& value)
+		{
+			const int iValue = static_cast<int>(value);
+			if (!Putter<int>::PutIn(k, &s, iValue))
+				s << value;
+		}
+	};
+}
+
+// A serialize visitor that saves items it visits into a stream; on the open save section of this thread
+// (VP64SaveBlocks::Scope, key SaveWriteBlocks) plain values and int-copy enums are appended in place
+class CvStreamSaveVisitor
+{
+public:
+	CvStreamSaveVisitor(FDataStream& stream)
+		: m_stream(stream)
+		, m_kSink(VP64SaveBlocks::SinkOfThread())
+	{}
+
+	template<typename T>
+	inline void operator()(const T& value)
+	{
+		VP64SaveBlocks::Visit<T>::Put(m_kSink, m_stream, value);
+	}
+
+	template<typename To, typename From>
+	inline void as(const From& value)
+	{
+		VP64SaveBlocks::Visit<To>::Put(m_kSink, m_stream, static_cast<To>(value));
+	}
+
+	template<typename T>
+	inline CvStreamSaveVisitor& operator<<(const T& value)
+	{
+		VP64SaveBlocks::Visit<T>::Put(m_kSink, m_stream, value);
+		return *this;
+	}
+#else
+#line 25
 // A serialize visitor that saves items it visits into a stream
 class CvStreamSaveVisitor
 {
@@ -48,6 +146,8 @@ public:
 		m_stream << value;
 		return *this;
 	}
+#endif
+#line 51
 
 	template<typename T>
 	inline CvStreamSaveVisitor& operator>>(const T& value)
@@ -89,6 +189,10 @@ public:
 
 private:
 	FDataStream& m_stream;
+#if defined(VP64_MT_AI_C8)
+	VP64SaveBlocks::Sink& m_kSink;
+#endif
+#line 92
 };
 
 // A serialize visitor that loads items it visits from a stream
