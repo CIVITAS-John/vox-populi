@@ -17,6 +17,7 @@ See tools/x64-dll/README.md for usage, flags and measured timings.
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import concurrent.futures as cf
 import ctypes
@@ -242,7 +243,7 @@ def major_civs_tag(n) -> str:
     """'' for the default 22, else 'm<N>': the layout names (x64-<commit8>-m43-p<tools8>) and the version suffix."""
     return '' if int(n) == MAJOR_CIVS_DEFAULT else f'm{int(n)}'
 DEFAULT_LIBS = [
-    'winmm.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'winspool.lib', 'comdlg32.lib', 'advapi32.lib',
+    'winmm.lib', 'ws2_32.lib', 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'winspool.lib', 'comdlg32.lib', 'advapi32.lib',
     'shell32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'odbc32.lib', 'odbccp32.lib',
 ]
 
@@ -557,6 +558,15 @@ def first_line(cmd, env=None, cwd=None) -> str:
         return f'? ({e})'
 
 
+def read_pchless(src: Path) -> set:
+    """Vox Deorum: share the standalone schema sources with the x86 build."""
+    tree = ast.parse((src / 'build_vp_clang.py').read_text(encoding='utf-8'))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') == 'PCHLESS_CPP':
+            return ast.literal_eval(node.value)
+    return set()
+
+
 def read_cpp_list(src: Path) -> list:
     """The 172 translation units of the fork's build_vp_clang.py `CPP = [...]` list (the PCH TU is separate)."""
     text = (src / 'build_vp_clang.py').read_text(encoding='utf-8')
@@ -795,8 +805,9 @@ def compile_one(env, base, src: Path, out: Path, cpp: str, pch_mode: str):
     obj = obj_path(out, cpp)
     obj.parent.mkdir(parents=True, exist_ok=True)
     # issue 0115: compiled in the source folder with the relative name (anonymous-namespace hashes, __FILE__)
-    cmd = [str(CLANG_CL)] + base + objname_args(obj, out) + [cpp, f'/Fo{obj}', f'{pch_mode}{PCH_H}',
-                                                         f'/Fp{out / PCH}']
+    cmd = [str(CLANG_CL)] + base + objname_args(obj, out) + [cpp, f'/Fo{obj}']
+    if pch_mode:
+        cmd.extend([f'{pch_mode}{PCH_H}', f'/Fp{out / PCH}'])
     t0 = time.perf_counter()
     cp = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=env, cwd=str(src))
     return cpp, cp.returncode, cp.stdout + cp.stderr, time.perf_counter() - t0, cmd
@@ -1728,6 +1739,7 @@ def main():
         f'{commit_inc.read_text(errors="replace").strip() if commit_inc.exists() else "MISSING"}')
 
     cpps = read_cpp_list(src)
+    pchless = read_pchless(src)
     base = cl_args(src, a.config, a.shorten, overlay, major['define'], render_events=not a.no_render_events,
                    profile_use=profile_use)
     summary['render_events'] = render_events_state(src, not a.no_render_events)   # ticket 4932
@@ -1762,7 +1774,7 @@ def main():
             t0 = time.perf_counter()
             failed, per_tu = [], []
             with cf.ThreadPoolExecutor(a.jobs) as ex:
-                futs = [ex.submit(compile_one, env, base, src, out, c, '/Yu') for c in cpps]
+                futs = [ex.submit(compile_one, env, base, src, out, c, '' if c in pchless else '/Yu') for c in cpps]
                 for fut in futs:  # in list order, so compile.log is deterministic
                     cpp, rc, text, dt, cmd = fut.result()
                     clog.write(f'==== {cpp} rc={rc} {dt:.1f}s\n{text}\n')
