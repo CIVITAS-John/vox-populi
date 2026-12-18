@@ -46,7 +46,9 @@ public:
 	Take acquire(ID3D11DeviceContext* ctx, int64_t frameId, SourceFrame& out) override;
 	void release(ID3D11DeviceContext* ctx, const SourceFrame& f) override;
 	void poll(int64_t nowQpc) override;
-	// Poll during one exact wait; submitted starts false for each wait.
+	// Only at a serialized insertion with exclusive use of the immediate context.
+	void pollRender();
+	// Same contract as pollRender; submitted starts false for each exact wait.
 	void pollExact(int64_t nowQpc, int64_t waitStart, bool& submitted);
 	void close() override;
 	const char* name() const override { return "ring"; }
@@ -95,7 +97,7 @@ private:
 	void* m_sec = nullptr;
 	HANDLE m_frm = nullptr, m_cam = nullptr, m_timer = nullptr;
 	wchar_t m_base[200] = {};
-	DWORD m_owner = 0;                 // the thread that opened (the EXE's main thread): only it touches the context
+	DWORD m_owner = 0;                 // opener: implicit context access for generic poll/waitFor only
 	SRWLOCK m_lock = SRWLOCK_INIT;     // the server-process handle (poll() may run on the composite's control thread)
 	HANDLE m_srvProc = nullptr;
 	uint32_t m_srvProcPid = 0;

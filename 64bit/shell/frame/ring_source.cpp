@@ -516,7 +516,14 @@ void RingSource::poll(int64_t nowQpc)
 {
 	(void)nowQpc;
 	if (!m_sec) return;
-	if (GetCurrentThreadId() != m_owner) { serverOk(); return; }   // another thread: liveness only, never the context
+	if (GetCurrentThreadId() != m_owner) { serverOk(); return; }   // generic poll from another thread: liveness only
+	pollRender();
+}
+
+// The EXE can hand its immediate context to a different thread between insertions.
+void RingSource::pollRender()
+{
+	if (!m_sec) return;
 	complete();
 	const VPFrameServer* srv = VPFRAME_SERVER(m_sec);
 	if (m_gen && (srv->magic != VPFRAME_MAGIC || srv->serverPid != m_genPid || m_srvGone))
@@ -533,8 +540,8 @@ void RingSource::poll(int64_t nowQpc)
 // candidate left. Only complete() can release a claim after the GPU finishes.
 void RingSource::pollExact(int64_t nowQpc, int64_t waitStart, bool& submitted)
 {
-	poll(nowQpc);
-	if (submitted || GetCurrentThreadId() != m_owner || !m_sec || !m_gen || !m_pendN) return;
+	pollRender();
+	if (submitted || !m_sec || !m_gen || !m_pendN) return;
 	// Give already submitted work 2 ms to finish before forcing another batch.
 	if (nowQpc - waitStart < ring::QpcFreq() / 500) return;
 	const int latest = VPFRAME_RING(m_sec)->latestSlot;
