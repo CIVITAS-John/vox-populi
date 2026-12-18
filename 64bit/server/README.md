@@ -187,6 +187,27 @@ SetGameDatabase hook), `srv_rt.cpp` (the `SrvRt` API of `srv_rt.h`: channels, ca
 counters, loud stubs), `srv_remote_objects.cpp` (engine objects, the local lock and thread role),
 `srv_remote_lua.cpp` (Lua), `srv_remote.h`, `test/` (the self-test client).
 
+### Sharing a DLL-created Lua thread across channels
+
+A DLL that creates a thread during UI setup and later uses it from a game update can export
+`DllGetPortableLuaV1` (see [srv_portable_lua.h](src/remote/srv_portable_lua.h)). The descriptor selects
+one live thread by its exact `CreateLuaThread` name. Without the export, scratch states remain channel-local.
+
+- Serialize **all** access to this state, including direct DLL calls, and stop callers before
+  `FreeLuaThread`. The server indexes the private VM's script and callback stacks. It does not
+  transfer a channel VM or hold the index lock during IPC.
+- List the qualified DLL binding names that retain or remove callbacks. Aliases of one function ID
+  must use the same failure policy. The server calls `tryAcquire` before decoding arguments, including
+  for direct UI calls. Return the paired state and a non-null lease on success. Allow same-thread
+  nesting; never block another channel while holding an engine lock. The server releases each non-null
+  lease on return. A missing state means busy without a lease or closed with one.
+- Choose `Raise` for a Lua error, `NilAndError` for two return values, or `IgnoreWhenClosed` for
+  cleanup that can succeed without work after shutdown. Callers must handle contention.
+- Scripts loaded with `luaL_loadstring` use the engine's globals. The server skips copying scratch
+  globals over them. Callbacks must belong to the paired engine registry; pass ordinary values,
+  not channel-local server references, across the handoff. This does not move UI-only operations
+  onto the UI OS thread.
+
 ## Renderer (epic 3300, issue 3301)
 
 With `render=1` in the remote-mode server.cfg (`run_server.py --remote-config ... --render 1 [--render-opt

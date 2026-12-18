@@ -4,6 +4,7 @@ wrapped and aux shapes of the DLL's functions), and srv_lua.cpp LuaPCall's error
 callee_unit.cpp against stock Lua 5.1.4 built from source (tools/x64-dll/lua51/fetch.py: the verified tarball of
 deps/third-party.lock, never committed), x64. Nothing is played; no game is started.
 
+The owner fixture also exercises a portable thread handoff, callback decoding and teardown.
 Ticket 5501 adds srv_remote_lua.cpp's kRt_LuaCall table compiled from the product's own text (copied under --scratch):
 LuaStatAdd without interlocked adds on a channel's own rows, exact under five threads; LuaStatRead.
 
@@ -88,6 +89,20 @@ def write_inls(s):
     (s / 'luastat_unit.inl').write_text(head % 'remote/srv_remote_lua.cpp' + rem[rem.rfind('\n', 0, b) + 1:e] + '\n',
                                         encoding='utf-8')
 
+    # Exercise the actual load hook and ownership code with a stand-in for the engine IPC wait.
+    parts = [rem[rem.index('const PortableLuaV1* s_portable'):rem.index('void NameFunc(')],
+             rem[rem.index('const uint32_t kPortableOwner'):rem.index('// ---- encoding ----')]]
+    for name in ('ScratchThread* FindThread(', 'int HookLoadString('):
+        start = rem.index(name)
+        parts.append(rem[start:function_end(rem, start)])
+    # Decode a real engine-function argument. Only the input reader and outbound RPC are stand-ins.
+    start = rem.index('case vpw::kLERef:', rem.index('void DecodeValue('))
+    parts.append('void DecodeValue(lua_State* L, vpipc::Reader& r, LuaCtx*, uint32_t engineThread, uint32_t) ' +
+                 rem[rem.index('{', start):function_end(rem, start)])
+    start = rem.index('void DecodeCallArgs(')
+    parts.append(rem[start:function_end(rem, start)])
+    (s / 'owner_unit.inl').write_text('\n'.join(parts), encoding='utf-8')
+
 
 def build_clang(d, lua_src, defines):
     d.mkdir(parents=True, exist_ok=True)
@@ -136,7 +151,7 @@ def test_server(s, lua_src):
     show(out)
     m, fails = parse(out)
     check('server compiler: %s' % (m.group(0) if m else 'no summary line (exit %d)' % rc),
-          rc == 0 and m is not None and m.group(1) == m.group(2) and int(m.group(2)) >= 17, '; '.join(fails))
+          rc == 0 and m is not None and m.group(1) == m.group(2) and int(m.group(2)) >= 39, '; '.join(fails))
 
 
 def vcvars_env(arch):

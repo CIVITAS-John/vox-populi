@@ -10,6 +10,7 @@ extern "C" {
 }
 
 #include "remote/srv_lua_callee.h"
+#include "remote/srv_portable_lua.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -432,6 +433,144 @@ static void TestLuaStat()
 	      over.calls == 1 && over.ticks == 1);
 }
 
+// A real Lua VM and a second native caller, without a running game.
+namespace OwnerTest
+{
+struct ScratchThread { uint32_t engineId; };
+struct LuaCtx { lua_State* L; uint32_t chan; std::map<lua_State*, ScratchThread> threads; };
+SRWLOCK s_lockF = SRWLOCK_INIT;
+const uint32_t s_registerFid = 1, s_unregisterFid = 2, s_externalFid = 3;
+CRITICAL_SECTION drain;
+lua_State* service;
+struct ERef { uint32_t id, type, thread; };
+const char* kERefMeta = "engine ref";
+
+// Supply a proxy function id followed by its Lua type.
+namespace vpipc {
+struct Reader
+{
+	uint32_t n = 0;
+	bool ok() const { return n <= 2; }
+	uint32_t u32() { return n++ ? LUA_TFUNCTION : 42; }
+};
+}
+
+// A function argument must decode without the unsupported-value path.
+void CountUnsupported(const char*) { abort(); }
+
+// Report the actual destination the decoded closure would send to the proxy.
+int EStub(lua_State* L)
+{
+	ERef* e = static_cast<ERef*>(lua_touserdata(L, lua_upvalueindex(1)));
+	lua_pushinteger(L, e->thread);
+	lua_pushinteger(L, e->id);
+	return 2;
+}
+
+// Stand in for the optional DLL export and its recursive, nonblocking drain fence.
+lua_State* TryAcquire(void** lock)
+{
+	if(!TryEnterCriticalSection(&drain)) return NULL;
+	*lock = &drain;
+	return service;
+}
+
+// The host never needs to know how the DLL serializes access.
+void Release(void* lease) { LeaveCriticalSection(static_cast<CRITICAL_SECTION*>(lease)); }
+
+// Model the normal per-channel context independently of the portable VM.
+LuaCtx* Ctx()
+{
+	static thread_local LuaCtx channel = {};
+	return &channel;
+}
+
+// Return the engine destination instead of issuing a real RPC.
+int ChunkStub(lua_State* L);
+auto o_loadstring = luaL_loadstring;
+#include "owner_unit.inl"
+
+// A script should reach its original engine, even after a channel change.
+int ChunkStub(lua_State* L)
+{
+	lua_pushinteger(L, FindThread(L)->engineId);
+	return 1;
+}
+
+// A concurrent UI update must not touch the registry during an active drain.
+DWORD WINAPI Contend(void*)
+{
+	CallbackScope scope;
+	return scope.Enter(s_unregisterFid) ? 1 : 0;
+}
+
+// Load a script from the core channel after setup on the UI channel.
+DWORD WINAPI Drain(void* ptr)
+{
+	LuaCtx* ctx = static_cast<LuaCtx*>(ptr);
+	lua_State* S = ctx->threads.begin()->first;
+	Check("both stacks follow the owner", Owner(S) == ctx && Owner(ctx->L) == ctx && ctx != Ctx());
+	Check("hook forwards after handoff",
+	      !HookLoadString(S, "return 0") && !lua_pcall(S, 0, 1, 0) && lua_tointeger(S, -1) == 18);
+	lua_settop(S, 0);
+	lua_State* L = ctx->L;
+	lua_getfield(L, LUA_REGISTRYINDEX, "stored");
+	Check("registered UI closure preserves both engine destination and function id",
+	      !lua_pcall(L, 0, 2, 0) && lua_tointeger(L, -2) == 18 && lua_tointeger(L, -1) == 42);
+	lua_settop(L, 0);
+	return 0;
+}
+
+// The channel registry remains separate; teardown must remove both published pointers.
+void TestOwner()
+{
+	LuaCtx& ctx = *new LuaCtx();
+	InitializeCriticalSection(&drain);
+	ctx.chan = kPortableOwner;
+	ctx.L = luaL_newstate();
+	lua_State* S = lua_newthread(ctx.L);
+	ctx.threads[S].engineId = 18;
+	CallbackScope ordinary;
+	Check("no export preserves channel routing", ordinary.Enter(s_registerFid) && !ordinary.ctx);
+	const PortableLuaV1::Binding names[] = {{"Test.Keep", PortableLuaV1::Raise},
+		{"Test.Drop", PortableLuaV1::IgnoreWhenClosed}, {"Test.Send", PortableLuaV1::NilAndError}};
+	const PortableLuaV1 api = {"Example", names, 3, TryAcquire, Release};
+	s_portable = &api;
+	for(unsigned i = 0; i < api.count; ++i) RecordBinding(i + 1, names[i].name);
+	SetPortableOwner(S, &ctx, true);
+	service = S;
+	{
+		CallbackScope direct, nested, normal;
+		Check("top-level UI registration uses private VM", direct.Enter(s_registerFid) && direct.ctx == &ctx && direct.thread == 18);
+		Check("nested external callback", nested.Enter(s_externalFid) && nested.ctx == &ctx && nested.thread == 18 && nested.failure == PortableLuaV1::NilAndError);
+		Check("ordinary call stays on channel", normal.Enter(4) && !normal.ctx && !normal.thread);
+		vpipc::Reader r;
+		DecodeCallArgs(ctx.L, r, direct.ctx, direct, 1);
+		lua_setfield(ctx.L, LUA_REGISTRYINDEX, "stored");
+		HANDLE contending = CreateThread(NULL, 0, Contend, NULL, 0, NULL);
+		DWORD rc = 1;
+		if(!contending || WaitForSingleObject(contending, 5000) != WAIT_OBJECT_0) abort();
+		Check("concurrent unregister refuses without waiting", GetExitCodeThread(contending, &rc) && !rc);
+		CloseHandle(contending);
+	}
+	HANDLE h = CreateThread(NULL, 0, Drain, &ctx, 0, NULL);
+	if(!h || WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0) abort();
+	CloseHandle(h);
+	service = NULL;
+	{
+		CallbackScope closed;
+		Check("closed service refuses registration", !closed.Enter(s_registerFid) && closed.lease);
+	}
+	ClosePortable(S, &ctx);
+	Check("detach both stacks", s_owners.empty());
+	lua_State* local = luaL_newstate();
+	Check("unpaired loads stay local", !HookLoadString(local, "return 42") && !lua_pcall(local, 0, 1, 0) && lua_tointeger(local, -1) == 42);
+	lua_close(local);
+	s_portable = NULL;
+	DeleteCriticalSection(&drain);
+}
+}
+
 int main(int argc, char** argv)
 {
 	g_verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -442,6 +581,7 @@ int main(int argc, char** argv)
 	TestCallee();
 	TestHandler();
 	TestLuaStat();
+	OwnerTest::TestOwner();
 	printf("callee_unit: %d/%d checks passed\n", g_checks - g_failed, g_checks);
 	return g_failed ? 1 : 0;
 }
