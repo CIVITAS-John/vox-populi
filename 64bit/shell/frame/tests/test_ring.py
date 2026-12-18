@@ -131,6 +131,19 @@ def test_premise_fence_x64_to_x86(run, desk):
 # both sides on the stand-in
 
 @pytest.mark.parametrize("sync", ["fence", "cpu"])
+def test_exact_without_present(run, sync):
+    """Fill the ring without Present or readback, then require progress beyond its capacity."""
+    base = run.base()
+    pr = producer(run, base, "--sync", sync)
+    co = consumer(run, base, "--sync", sync, "--frames", "24", "--no-present", "--bound-us", "500000")
+    assert wait_exit(co) == 0, text(co)[-3000:]
+    r = result(co)
+    assert r["waits_missed"] == 0 and r["exact"] == 24 and r["released"] == 24, r
+    assert r["sync"] == (1 if sync == "fence" else 2), r
+    assert wait_exit(pr, 30) == 0
+
+
+@pytest.mark.parametrize("sync", ["fence", "cpu"])
 def test_every_frame_once_in_order(run, sync):
     base = run.base()
     pr = producer(run, base, "--sync", sync)

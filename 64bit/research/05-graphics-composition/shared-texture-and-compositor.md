@@ -2402,3 +2402,19 @@ hidden; 2026-12-03 16:48-16:56) [L]: the ring ran `sync cpu (CPU sync configured
   draw was small (`terrain 1s: gpu_ms=0.034`). On CPU sync the sink's wait also covers the EXE's own GPU work queued on the
   same (emulated) adapter, so a busy spell of the EXE's frames counts too [I]. Which of these made the reporter's frames
   reach 1.3-2 s is not established; with 5167 it no longer matters for the game's survival below 30 s.
+
+### Exact waits when Present is suppressed (2026-12-17)
+
+A DXGI wrapper that returns success without presenting can leave the shell's event queries unsubmitted [I].
+RingSource::complete polls with DONOTFLUSH. When every slot except the latest is claimed, RingSink::begin
+cannot draw the requested frame. An exact wait then prevents the shell from reaching another Present [C].
+The symptom is server-hung: no-frame with the server spending the wait in slot selection [I].
+
+Stand-ins on Windows, Radeon RX 7900 XT system, master a545ce0fb, no save: ring_producer and ring_consumer
+with matching --sync cpu or fence, consumer --no-present --frames 24 --bound-us 150000 (640x360, four slots).
+Without submission both modes delivered four exact frames then missed 20 waits. With RingSource::pollExact
+both delivered 24 exact frames and released 24 uses. The test omits readback because mapping can submit work.
+After 2 ms only the owner thread flushes, at most once per exact wait with pending queries and no free
+candidate. Bounded waits and recovery after a reported hang are unchanged. The lockstep line counts these
+submissions in ring_exact_flushes. The regression test allows 500000 us per frame for slow machines.
+The flush submits work; completion checks still govern reuse [C].
