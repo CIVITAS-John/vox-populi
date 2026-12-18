@@ -7,12 +7,10 @@
 // skipped when no revealed, embark-free route joins the unit to the camp), and on VP 5.5 (section 7 of the note): MB1
 // (a wipe that does run wipes only the slots used since the last wipe), TA2 (the distance-to-target lookups read two
 // dense per-plot arrays), TA17 (no lock hand-over in the tactical searches on the headless host) and VX4 (a position's
-// plot scores in a sorted flat vector instead of a map), and TA11 (a unit's candidate moves reused inside one
-// simulation when every input of the earlier call repeats exactly; its own define).
+// plot scores in a sorted flat vector instead of a map).
 //
 // Defines:
 //   VP64_SPEED_P3                the package (product form: no file, no lock)
-//   VP64_SPEED_P3_TA11           TA11 (with VP64_SPEED_P3; the verify, spoil and spoil-every modes cover it too)
 //   VP64_SPEED_P3_TA17           TA17 (with VP64_SPEED_P3; only the headless host is changed by it, the client never)
 //   VP64_SPEED_P3_STATS          the counters (VP64SpeedTotals.csv through VP64SpeedVerify.h's logger) and MB2's row
 //                                file VP64P3Mb2.csv; any verify, spoil, diagnosis, exercise or count define implies it
@@ -21,8 +19,7 @@
 //   VP64_SPEED_P3_SPOIL_EVERY=<n> every n-th fast answer wrong, verify off (the identity job's negative test)
 //   VP64_SPEED_P3_DIAG           (verify builds) the path behind a wrong A5 skip, plot by plot
 //   VP64_SPEED_P3_TA14_FORCE_DIRTY=<n> exercise of TA14's guard: every n-th first scan finds the map dirty
-//   VP64_SPEED_P3_COUNT          the counting build of TA11 and DG8 (repeated inputs inside one simulation; TA11's
-//                                exact repeats checked against the original; the output is the build without TA11's)
+//   VP64_SPEED_P3_COUNT          the counting build of DG8 (repeated inputs inside one simulation)
 //   VP64_SPEED_P3_MB2_CAP_MB=<n> MB2's cap on the tactical pool's kept buffers, MiB (source default below)
 #pragma once
 #ifndef VP64_SPEED_P3_H
@@ -41,14 +38,6 @@
 #else
 #  define VP64_SPEED_P3_STATS_ON 0
 #  define VP64_P3_COUNT(pkg, site) ((void)0)
-#endif
-
-// TA11's recorder (CvTacticalAI.cpp): in the TA11 builds and in the counting build
-#if defined(VP64_SPEED_P3_TA11) || defined(VP64_SPEED_P3_COUNT)
-#  define VP64_SPEED_P3_TA11_REC 1
-#endif
-#if defined(VP64_SPEED_P3_TA11) && defined(VP64_SPEED_P3_COUNT)
-#  error "VP64_SPEED_P3_COUNT counts the build without TA11's reuse: do not define both"
 #endif
 
 // MB2's cap, MiB (32 until 2026-11-19: 16 cost no measurable time on H and kept 5.6 MB less, speedup-p3-tactical.md
