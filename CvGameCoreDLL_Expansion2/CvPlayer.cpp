@@ -43142,6 +43142,14 @@ FDataStream& operator<<(FDataStream& saveTo, const CvReplayTurnData& readFrom)
 	// The count is 32 bits in the save format, whatever the width of size_t
 	unsigned int count = static_cast<unsigned int>(readFrom.m_entries.size());
 	saveTo << count;
+#if defined(VP64_MT_AI_C8)
+	// ticket 5758 (VP64SaveBlocks): turn and value lie side by side in each entry, so all entries are one run of ints
+	static_assert(sizeof(CvReplayTurnData::value_type) == 2 * sizeof(unsigned int) && sizeof(int) == sizeof(unsigned int),
+		"a replay entry is two 4-byte values");
+	if (count > 0 && VP64SaveBlocks::TryWrite(saveTo, &readFrom.m_entries[0].first, 2 * static_cast<size_t>(count)))
+		return saveTo;
+#endif
+#line 43136
 	for (CvReplayTurnData::const_iterator it = readFrom.m_entries.begin(); it != readFrom.m_entries.end(); ++it)
 	{
 		saveTo << it->first;

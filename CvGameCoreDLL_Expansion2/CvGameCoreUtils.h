@@ -45,8 +45,18 @@ public:
 	void WriteScalarSpan(const void* values, unsigned int width, size_t count);
 	// ticket 5640: count plot team rows of VP64SaveBlocks::PLOT_TEAM_ROW_BYTES each (CvPlot::Serialize), the same way
 	void WritePlotTeamRows(const unsigned char* rows, unsigned int count);
-	// ticket 5646 (SAVEBLK): the thread's sink of in-place appends pointed at this stream's buffer (VP64MtAiC8.h)
-	void OpenSink(VP64SaveBlocks::Sink& kSink);
+	// ticket 5758: one value appended in place when it fits whole; otherwise nothing is done and the caller writes it
+	// the stock way, whose WriteIt flushes first (CvBlockSaveVisitor, VP64MtAiC8Visitor.h)
+	enum { APPEND_BUFFER_SIZE = 64 * 1024 };	// BUFFERED_WRITE_STREAM_SIZE, checked in VP64MtAiC8.inl
+	template<typename T>
+	inline bool Append(const T& value)
+	{
+		if (m_uiUsed + sizeof(T) > APPEND_BUFFER_SIZE)
+			return false;
+		memcpy(m_pBuffer + m_uiUsed, &value, sizeof(T));
+		m_uiUsed += static_cast<unsigned int>(sizeof(T));
+		return true;
+	}
 #endif
 #line 43
 

@@ -21,11 +21,11 @@
 //   the two char-held enums as ints through the enum operators, which write the sign-extended value as one INT32).
 //   Whole rows that fit are copied at once; a row that crosses the buffer's end is written value by value, which
 //   flushes at the same value as stock.
-// - Ticket 5646 (own code, the forward-port of c5-64bit-patch ticket 5038's SAVEBLK): a single plain value appended in
-//   place (VP64SaveBlocks::Sink, FDataStream.h) is the same sizeof(T) bytes the stock Write would pass to WriteIt (bool
-//   as 0 or 1), and it is appended only when it fits whole; otherwise the stock Write runs and WriteIt flushes first,
-//   as without the key. An int-copy enum is the int its stream operator writes. The sink is set only for a stream in
-//   the machine's byte order, by the Scope on the thread that writes, and restored when the Scope closes.
+
+// - Ticket 5758 (own code): a bool is one byte 0 or 1 in a run as in Write(const bool&); a replay entry is its turn and
+//   its value, 4 bytes each; CvBufferedWriteStream::Append takes a value only when it fits whole (WriteIt's own limit).
+
+static_assert(CvBufferedWriteStream::APPEND_BUFFER_SIZE == BUFFERED_WRITE_STREAM_SIZE, "Append's limit is WriteIt's");
 
 namespace VP64SaveBlocks
 {
@@ -120,10 +120,7 @@ namespace VP64SaveBlocks
 			LARGE_INTEGER f;
 			QueryPerformanceFrequency(&f);
 			fprintf(pFile, "key SaveWriteBlocks %d\n", KeyOn() ? 1 : 0);
-			fprintf(pFile, "form saveblk-5646\n");	// ticket 5646: values and int-copy enums appended in place
-#if defined(VP64_MT_AI_C8_COUNT)
-			fprintf(pFile, "puts %lld bytes %lld\n", SinkOfThread().llPuts, SinkOfThread().llPutBytes);
-#endif
+			fprintf(pFile, "form section-5758\n");	// ticket 5758: the key once per section
 			fprintf(pFile, "scopes %lld open %lld\n", s_kCounters.llScopes, s_kCounters.llScopesOpen);
 			fprintf(pFile, "blocks %lld values %lld bytes %lld\n", s_kCounters.llBlocks, s_kCounters.llBlockValues, s_kCounters.llBlockBytes);
 			fprintf(pFile, "plots %lld rows_whole %lld rows_split %lld\n", s_kCounters.llPlotsRows, s_kCounters.llRowsWhole, s_kCounters.llRowsSplit);
@@ -140,8 +137,7 @@ namespace VP64SaveBlocks
 	static Report s_kReport;
 
 	// ---- the scope
-	Scope::Scope(CvBufferedWriteStream& kStream) : m_pPrevious(s_pActive), m_kPreviousSink(SinkOfThread()), m_bOpen(false),
-		m_llStart(0)
+	Scope::Scope(CvBufferedWriteStream& kStream) : m_pPrevious(s_pActive), m_bOpen(false), m_llStart(0)
 	{
 		if (ReportDir())
 		{
@@ -151,7 +147,6 @@ namespace VP64SaveBlocks
 		if (KeyOn() && !GC.getGame().isGameMultiPlayer())
 		{
 			s_pActive = &kStream;
-			kStream.OpenSink(SinkOfThread());	// ticket 5646
 			m_bOpen = true;
 			if (m_llStart)
 				s_kCounters.llScopesOpen++;
@@ -161,15 +156,7 @@ namespace VP64SaveBlocks
 	Scope::~Scope()
 	{
 		if (m_bOpen)
-		{
 			s_pActive = m_pPrevious;
-			// ticket 5646: the sink as it was (the test build's counts stay)
-			Sink& k = SinkOfThread();
-			k.pStream = m_kPreviousSink.pStream;
-			k.pBuffer = m_kPreviousSink.pBuffer;
-			k.pUsed = m_kPreviousSink.pUsed;
-			k.uiSize = m_kPreviousSink.uiSize;
-		}
 		if (m_llStart)
 			s_kCounters.llScopeTicks += Ticks() - m_llStart;
 	}
@@ -218,16 +205,6 @@ void CvBufferedWriteStream::WriteScalarSpan(const void* values, unsigned int wid
 		pData += uiBytes;
 		count -= uiPart;
 	}
-}
-
-// ticket 5646: points the thread's sink at this buffer (a stream in the machine's byte order only; else no sink)
-void CvBufferedWriteStream::OpenSink(VP64SaveBlocks::Sink& kSink)
-{
-	const bool bNative = GetDesiredEndianNess() == FEndian::GetEndianness();
-	kSink.pStream = bNative ? this : NULL;
-	kSink.pBuffer = bNative ? m_pBuffer : NULL;
-	kSink.pUsed = bNative ? &m_uiUsed : NULL;
-	kSink.uiSize = bNative ? BUFFERED_WRITE_STREAM_SIZE : 0;
 }
 
 void CvBufferedWriteStream::WritePlotTeamRows(const unsigned char* rows, unsigned int count)

@@ -238,7 +238,15 @@ namespace VP64SaveBlocks
 		Write(stream, &values[0], width, values.size());
 		return true;
 	}
-	inline bool TryVector(FDataStream&, const std::vector<bool>&) { return false; }
+	// ticket 5758: a vector of bools the same way, one byte each
+	inline bool TryVector(FDataStream& stream, const std::vector<bool>& values)
+	{
+		if (!CanWrite(stream, 1, values.size()))
+			return false;
+		stream << FStlSerializedCount(values.size());
+		WriteBools(stream, values.begin(), values.size());
+		return true;
+	}
 }
 #endif
 #line 226

@@ -19,13 +19,14 @@ class FDataStream;
 // The key: [Performance] SaveWriteBlocks of VP64Options.ini (ticket 5645 points the reader there); until then the
 // environment variable VP64_SAVE_WRITE_BLOCKS, read once per process (1 or on = on; unset or anything else = off).
 // The Scope opens only with the key on and outside multiplayer; otherwise every write is the stock one.
+// Ticket 5758 (own code; replaces ticket 5646's form, which tested the thread's section at every plain value, also with
+// the key off): the key is read once per save section, by the Scope. Runs of bools and the replay entries are blocks too,
+// and a plot is written by its own visitor type (CvBlockSaveVisitor, VP64MtAiC8Visitor.h). With the key off every value
+// goes through the stock stream operator and the stock visitor, without a test; what is left is one test per array and
+// one per plot.
 // Tests: VP64_MT_AI_C8_DIR = a folder; VP64MtAiC8-<pid>.txt is rewritten there after every save section and at DLL
 // unload (the key, the blocks and rows taken, the writes the buffers passed to their targets with a hash of their
 // sizes, the time in the scoped sections).
-// Ticket 5646 (own code, the forward-port of c5-64bit-patch ticket 5038's SAVEBLK onto this pin): with the Scope open,
-// every other plain value a save writes (FDataStream::operator<< and the save visitor, CvSerialize.h) and the 79 enums
-// written as an int copy are appended in place into the same buffer (VP64SaveBlocks::Sink, FDataStream.h), when they
-// fit whole; otherwise the stock write, which flushes first. The target stream still receives the stock writes.
 namespace VP64SaveBlocks
 {
 	enum { PLOT_TEAM_ROW_BYTES = 16 };
@@ -41,7 +42,6 @@ namespace VP64SaveBlocks
 		Scope(const Scope&);
 		Scope& operator=(const Scope&);
 		CvBufferedWriteStream* m_pPrevious;
-		Sink m_kPreviousSink;	// ticket 5646: the thread's sink before this Scope
 		bool m_bOpen;
 		long long m_llStart;
 	};

@@ -29,6 +29,10 @@
 #if defined(VP64_RENDER_EVENTS)
 #include "VP64RenderEvents.h"
 #endif
+#if defined(VP64_MT_AI_C8)
+#include "VP64MtAiC8Visitor.h"
+#endif
+#line 32
 #include "CvDLLUtilDefines.h"
 #include "CvInfosSerializationHelper.h"
 #include "CvBarbarians.h"
@@ -14048,8 +14052,8 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 #if defined(VP64_MT_AI_C8)
 	// ticket 5640 (VP64SaveBlocks, VP64MtAiC8.h): with the key on, the 16 bytes each team's values take in the save
 	// (the eight 1-byte values as Write(char / unsigned char / bool) writes them, the two enums as ints) built in a
-	// row and given to the buffer as rows; otherwise the stock loop below
-	CvBufferedWriteStream* pRows = bSaving ? VP64SaveBlocks::ActiveFor(visitor.stream()) : NULL;
+	// row and given to the buffer as rows; otherwise the stock loop below. ticket 5758: chosen by the visitor's type
+	CvBufferedWriteStream* pRows = VP64SaveBlocks::RowsOf(visitor);
 	if (pRows)
 	{
 		static_assert(sizeof(int) == 4, "plot team rows hold the two enums as 4-byte ints");
@@ -14182,6 +14186,17 @@ void CvPlot::read(FDataStream& kStream, int iX, int iY)
 //
 void CvPlot::write(FDataStream& kStream) const
 {
+#if defined(VP64_MT_AI_C8)
+	// ticket 5758 (VP64MtAiC8Visitor.h): on an open save section the plot is written by the block visitor; otherwise
+	// by the stock visitor below, whose code is the one without the define
+	if (CvBufferedWriteStream* pBlocks = VP64SaveBlocks::ActiveFor(kStream))
+	{
+		CvBlockSaveVisitor blockVisitor(*pBlocks);
+		Serialize(*this, blockVisitor);
+		return;
+	}
+#endif
+#line 14138
 	// Perform shared serialize
 	CvStreamSaveVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
