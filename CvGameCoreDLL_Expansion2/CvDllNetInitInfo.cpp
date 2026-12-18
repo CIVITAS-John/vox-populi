@@ -174,7 +174,18 @@ bool CvDllNetInitInfo::Read(FDataStream& kStream)
 	kStream >> m_iNumMinorCivs;
 	kStream >> m_eMode;
 	kStream >> m_bStatReporting;
-	kStream >> m_aiKnownPlayersTable;
+
+	// The base game's DLL sends its advanced start points before the game mode and no table of known players.
+	// With such a host these are the last bytes of the mode and the flag, not a length: leave the table empty.
+	unsigned int uiNumKnownPlayers = 0;
+	kStream >> uiNumKnownPlayers;
+	m_aiKnownPlayersTable.clear();
+	if (uiNumKnownPlayers <= MAX_PLAYERS)
+	{
+		m_aiKnownPlayersTable.resize(uiNumKnownPlayers);
+		for (unsigned int uiI = 0; uiI < uiNumKnownPlayers; uiI++)
+			kStream >> m_aiKnownPlayersTable[uiI];
+	}
 	return true;
 }
 //------------------------------------------------------------------------------
