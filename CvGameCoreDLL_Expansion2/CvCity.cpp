@@ -4265,7 +4265,7 @@ bool CvCity::IsCityEventChoiceValid(CityEventChoiceTypes eChosenEventChoice, Cit
 		if (pkEventInfo->getPrereqTech() != -1 && !GET_TEAM(getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getPrereqTech()))
 			return false;
 
-		if (pkEventInfo->getObsoleteTech() != -1 && GET_TEAM(getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getPrereqTech()))
+		if (pkEventInfo->getObsoleteTech() != -1 && GET_TEAM(getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getObsoleteTech()))
 			return false;
 
 		if (pkEventInfo->getRequiredEra() != -1 && kPlayer.GetCurrentEra() < (EraTypes)pkEventInfo->getRequiredEra())
@@ -4665,7 +4665,7 @@ bool CvCity::IsCityEventChoiceValidEspionage(CityEventChoiceTypes eEventChoice, 
 	if (pkEventInfo->getPrereqTech() != -1 && !GET_TEAM(GET_PLAYER(eSpyOwner).getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getPrereqTech()))
 		return false;
 
-	if (pkEventInfo->getObsoleteTech() != -1 && GET_TEAM(GET_PLAYER(eSpyOwner).getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getPrereqTech()))
+	if (pkEventInfo->getObsoleteTech() != -1 && GET_TEAM(GET_PLAYER(eSpyOwner).getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getObsoleteTech()))
 		return false;
 
 	if (pkEventInfo->getRequiredEra() != -1 && GET_PLAYER(eSpyOwner).GetCurrentEra() < (EraTypes)pkEventInfo->getRequiredEra())
@@ -5426,6 +5426,8 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 	}
 
 	CvPlayer& kPlayer = GET_PLAYER(m_eOwner);
+	// Spy missions ask the spy's owner, not the city's (see IsCityEventChoiceValidEspionage)
+	CvPlayer& kChooser = (iSpyIndex != -1 && eSpyOwner != NO_PLAYER) ? GET_PLAYER(eSpyOwner) : kPlayer;
 
 	//Lua Hook
 	if (GAMEEVENTINVOKE_TESTALL(GAMEEVENT_CityEventChoiceCanTake, getOwner(), GetID(), eChosenEventChoice) == GAMEEVENTRETURN_FALSE)
@@ -5885,34 +5887,34 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->hasStateReligion() && kPlayer.GetReligions()->GetStateReligion(false) == NO_RELIGION)
+	if (pkEventInfo->hasStateReligion() && kChooser.GetReligions()->GetStateReligion(false) == NO_RELIGION)
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_ANY_STATE_RELIGION");
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getPrereqTech() != -1 && !GET_TEAM(getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getPrereqTech()))
+	if (pkEventInfo->getPrereqTech() != -1 && !GET_TEAM(kChooser.getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getPrereqTech()))
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_TECH");
 		localizedDurationText << GC.getTechInfo((TechTypes)pkEventInfo->getPrereqTech())->GetDescription();
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getObsoleteTech() != -1 && GET_TEAM(getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getObsoleteTech()))
+	if (pkEventInfo->getObsoleteTech() != -1 && GET_TEAM(kChooser.getTeam()).GetTeamTechs()->HasTech((TechTypes)pkEventInfo->getObsoleteTech()))
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_OBSOLETE_TECH");
 		localizedDurationText << GC.getTechInfo((TechTypes)pkEventInfo->getObsoleteTech())->GetDescription();
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getRequiredEra() != -1 && kPlayer.GetCurrentEra() < (EraTypes)pkEventInfo->getRequiredEra())
+	if (pkEventInfo->getRequiredEra() != -1 && kChooser.GetCurrentEra() < (EraTypes)pkEventInfo->getRequiredEra())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_ERA");
 		localizedDurationText << GC.getEraInfo((EraTypes)pkEventInfo->getRequiredEra())->GetDescription();
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getObsoleteEra() != -1 && kPlayer.GetCurrentEra() >= (EraTypes)pkEventInfo->getObsoleteEra())
+	if (pkEventInfo->getObsoleteEra() != -1 && kChooser.GetCurrentEra() >= (EraTypes)pkEventInfo->getObsoleteEra())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_OBSOLETE_ERA");
 		localizedDurationText << GC.getEraInfo((EraTypes)pkEventInfo->getObsoleteEra())->GetDescription();
@@ -5926,46 +5928,46 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getRequiredCiv() != -1 && getCivilizationType() != (CivilizationTypes)pkEventInfo->getRequiredCiv())
+	if (pkEventInfo->getRequiredCiv() != -1 && kChooser.getCivilizationType() != (CivilizationTypes)pkEventInfo->getRequiredCiv())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_CIV");
 		localizedDurationText << GC.getCivilizationInfo((CivilizationTypes)pkEventInfo->getRequiredCiv())->GetDescription();
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getRequiredPolicy() != -1 && !kPlayer.GetPlayerPolicies()->HasPolicy((PolicyTypes)pkEventInfo->getRequiredPolicy()))
+	if (pkEventInfo->getRequiredPolicy() != -1 && !kChooser.GetPlayerPolicies()->HasPolicy((PolicyTypes)pkEventInfo->getRequiredPolicy()))
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_POLICY");
 		localizedDurationText << GC.getPolicyInfo((PolicyTypes)pkEventInfo->getRequiredPolicy())->GetDescription();
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->getRequiredIdeology() != -1 && kPlayer.GetPlayerPolicies()->GetLateGamePolicyTree() != (PolicyBranchTypes)pkEventInfo->getRequiredIdeology())
+	if (pkEventInfo->getRequiredIdeology() != -1 && kChooser.GetPlayerPolicies()->GetLateGamePolicyTree() != (PolicyBranchTypes)pkEventInfo->getRequiredIdeology())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_IDEOLOGY");
 		localizedDurationText << GC.getPolicyBranchInfo((PolicyBranchTypes)pkEventInfo->getRequiredIdeology())->GetDescription();
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->hasPlayerReligion() && kPlayer.GetReligions()->GetOwnedReligion() != GetCityReligions()->GetReligiousMajority())
+	if (pkEventInfo->hasPlayerReligion() && kChooser.GetReligions()->GetOwnedReligion() != GetCityReligions()->GetReligiousMajority())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_PLAYER_RELIGION");
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->lacksPlayerReligion() && kPlayer.GetReligions()->GetOwnedReligion() == GetCityReligions()->GetReligiousMajority())
+	if (pkEventInfo->lacksPlayerReligion() && kChooser.GetReligions()->GetOwnedReligion() == GetCityReligions()->GetReligiousMajority())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_NO_PLAYER_RELIGION");
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->hasPlayerMajority() && kPlayer.GetReligions()->GetReligionInMostCities() != GetCityReligions()->GetReligiousMajority())
+	if (pkEventInfo->hasPlayerMajority() && kChooser.GetReligions()->GetReligionInMostCities() != GetCityReligions()->GetReligiousMajority())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_PLAYER_MAJORITY_RELIGION");
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->lacksPlayerMajority() && kPlayer.GetReligions()->GetReligionInMostCities() == GetCityReligions()->GetReligiousMajority())
+	if (pkEventInfo->lacksPlayerMajority() && kChooser.GetReligions()->GetReligionInMostCities() == GetCityReligions()->GetReligiousMajority())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_NO_PLAYER_MAJORITY_RELIGION");
 		DisabledTT += localizedDurationText.toUTF8();
@@ -5973,7 +5975,7 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 
 	if (pkEventInfo->getRequiredStateReligion() != -1)
 	{
-		if (kPlayer.GetReligions()->GetOwnedReligion() != pkEventInfo->getRequiredStateReligion())
+		if (kChooser.GetReligions()->GetOwnedReligion() != pkEventInfo->getRequiredStateReligion())
 		{
 			localizedDurationText = Localization::Lookup("TXT_KEY_NEED_SPECIFIC_STATE_RELIGION");
 			localizedDurationText << GC.getReligionInfo((ReligionTypes)pkEventInfo->getRequiredStateReligion())->GetDescription();
@@ -6071,7 +6073,7 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 		}
 	}
 
-	if (pkEventInfo->isRequiresIdeology() && kPlayer.GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
+	if (pkEventInfo->isRequiresIdeology() && kChooser.GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_ANY_IDEOLOGY");
 		DisabledTT += localizedDurationText.toUTF8();
@@ -6091,7 +6093,7 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 		}
 	}
 
-	if (pkEventInfo->isRequiresWar() && kPlayer.GetMilitaryAI()->GetNumberCivsAtWarWith(false) <= 0)
+	if (pkEventInfo->isRequiresWar() && kChooser.GetMilitaryAI()->GetNumberCivsAtWarWith(false) <= 0)
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_WAR_MAJOR");
 		DisabledTT += localizedDurationText.toUTF8();
@@ -6134,13 +6136,13 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->isUnhappy() && !kPlayer.IsEmpireUnhappy())
+	if (pkEventInfo->isUnhappy() && !kChooser.IsEmpireUnhappy())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_UNHAPPY");
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->isSuperUnhappy() && !kPlayer.IsEmpireSuperUnhappy())
+	if (pkEventInfo->isSuperUnhappy() && !kChooser.IsEmpireSuperUnhappy())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_SUPER_UNHAPPY");
 		DisabledTT += localizedDurationText.toUTF8();
@@ -6148,20 +6150,20 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 
 	if (pkEventInfo->hasMetAnotherCiv())
 	{
-		if (GET_TEAM(getTeam()).getHasMetCivCount(true) <= 0)
+		if (GET_TEAM(kChooser.getTeam()).getHasMetCivCount(true) <= 0)
 		{
 			localizedDurationText = Localization::Lookup("TXT_KEY_NEED_MET_OTHER_CIV");
 			DisabledTT += localizedDurationText.toUTF8();
 		}
 	}
 
-	if (pkEventInfo->isMaster() && GET_TEAM(getTeam()).GetNumVassals() <= 0)
+	if (pkEventInfo->isMaster() && GET_TEAM(kChooser.getTeam()).GetNumVassals() <= 0)
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_VASSAL");
 		DisabledTT += localizedDurationText.toUTF8();
 	}
 
-	if (pkEventInfo->isVassal() && !GET_TEAM(getTeam()).IsVassalOfSomeone())
+	if (pkEventInfo->isVassal() && !GET_TEAM(kChooser.getTeam()).IsVassalOfSomeone())
 	{
 		localizedDurationText = Localization::Lookup("TXT_KEY_NEED_BE_VASSAL");
 		DisabledTT += localizedDurationText.toUTF8();
@@ -6212,7 +6214,7 @@ CvString CvCity::GetDisabledTooltip(CityEventChoiceTypes eChosenEventChoice, int
 			}
 			if (eLoopPlayer != getOwner())
 			{
-				if (GET_TEAM(getTeam()).isAtWar(GET_PLAYER(eLoopPlayer).getTeam()))
+				if (GET_TEAM(kChooser.getTeam()).isAtWar(GET_PLAYER(eLoopPlayer).getTeam()))
 				{
 					bHas = true;
 					break;
