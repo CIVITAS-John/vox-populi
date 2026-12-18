@@ -972,7 +972,9 @@ end;
   release's data does not load on them. The version table's sixth column (the row's fourth field here) names the release's .modinfo files of (1) and
   (2) by SHA-256 (tools/installer/vp_releases.py); every .modinfo file directly in CpDir and in its sibling "(2) ..."
   folders must be one of them. Read only: one report line, and VpDataWarn when one is not (a warning, never a
-  refusal). Row: the version table's row of the DLL ('' = none). }
+  refusal). Row: the version table's row of the DLL ('' = none). Ticket 5682 (fork #99): the comparison stays byte for
+  byte; the table's set holds each release file with LF and with CR LF line endings (vp_releases.modinfo_hashes), so
+  the release's own files with Windows line endings pass and any other change is still named. }
 procedure VpDataCheck(Report: TStringList; const Row: String);
 var
   Want, Rel, Bad: String;

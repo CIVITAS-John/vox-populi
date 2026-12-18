@@ -358,6 +358,21 @@ static volatile LONG g_mTapAll;             // model_tap_passed (TEST ONLY)
 static int g_mapCache = 1;                  // ticket 0719, model_map_cache: 0 direct, 1 cached, 2 cached and verified (TEST ONLY)
 static int g_pubAsync = 1;                  // ticket 0876, model_publish_async: 1 = the publication's worker (default), 0 = the main thread
 static char g_pubAsyncNote[128];            // ticket 0876: a CONFIG ERROR line (logged at the first Present)
+// ticket 5659: the tap's data section is mapped whole once and kept (PubWrite writes into g_dataView; before 5659 a 4 MB view
+// was mapped and unmapped at every publication, about 60 a second, and a single refused map - error 1455, the system's
+// commit limit, fork issue 99 - turned the model filter off for good). A refused first map is retried at each Present for
+// g_dataRetryMs (model_tap_retry_ms, TEST ONLY; default kDataRetryMsDefault) while the filter drops nothing and reports the
+// model bits "not reported yet"; past it the tap fails LOUD, naming the page file. model_tap_test=view_fail:N|always (TEST
+// ONLY) refuses the first N maps of the data section (or every one) as error 1455.
+static const uint32_t kDataRetryMsDefault = 20000;   // under the server's 30-s install bound, so the composite's reason is the one logged
+static uint32_t g_dataRetryMs = kDataRetryMsDefault;
+static volatile LONG g_dataTestFails;
+// ticket 5661: the identity set's read (ApplySet, once per set generation) met the same commit limit as 5659's data section:
+// a read refused for lack of memory keeps the set in use and is retried at each Present for g_dataRetryMs (the same bound).
+// model_tap_test=set_fail:G:N|always (TEST ONLY) refuses the first N maps (or every one) of identity set generation G and
+// later as error 1455.
+static volatile LONG g_setTestFails;
+static uint32_t g_setTestGen;
 // ticket 0876 step 2, model_merge_async (a diagnostic key, as model_publish_async; only with model_publish_async=1): 1 (the
 // default) = each placement only resolves its list's references and queues the list, and the worker merges the queue into
 // the frame (the constants' dedup by a hash table); 0 = the merge on the main thread at each placement with the linear
@@ -671,6 +686,19 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 	if (!v[0] || !wcscmp(v, L"1")) g_pubAsync = 1;
 	else if (!wcscmp(v, L"0")) g_pubAsync = 0;
 	else { g_pubAsync = 1; _snprintf_s(g_pubAsyncNote, _TRUNCATE, "CONFIG ERROR model_publish_async='%ls' (0 or 1): 1", v); }
+	ReadKey(L"model_tap_test", v, 64);   // ticket 5659 (TEST ONLY, see g_dataTestFails)
+	g_dataTestFails = !_wcsnicmp(v, L"view_fail:", 10) ? (LONG)wcstoul(v + 10, nullptr, 10) : 0;
+	if (!_wcsicmp(v, L"view_fail:always")) g_dataTestFails = 0x7FFFFFFF;
+	g_setTestFails = 0; g_setTestGen = 0;
+	if (!_wcsnicmp(v, L"set_fail:", 9))   // ticket 5661 (TEST ONLY, see g_setTestFails)
+	{
+		wchar_t* end = nullptr;
+		g_setTestGen = (uint32_t)wcstoul(v + 9, &end, 10);
+		if (end && *end == L':') g_setTestFails = !_wcsicmp(end + 1, L"always") ? 0x7FFFFFFF : (LONG)wcstoul(end + 1, nullptr, 10);
+	}
+	ReadKey(L"model_tap_retry_ms", v, 64);   // ticket 5659 (TEST ONLY, see g_dataRetryMs)
+	g_dataRetryMs = v[0] ? (uint32_t)wcstoul(v, nullptr, 10) : kDataRetryMsDefault;
+	if (g_dataRetryMs > 120000u) g_dataRetryMs = 120000u;
 	ReadKey(L"model_merge_async", v, 64);   // ticket 0876 step 2 (see g_mergeAsync)
 	if (!v[0] || !wcscmp(v, L"1")) g_mergeAsync = 1;
 	else if (!wcscmp(v, L"0")) g_mergeAsync = 0;
@@ -3595,6 +3623,13 @@ bool UnitFilter_TexIdentity(const void* res, uint64_t* h)
 // Ticket 4874: the model tap's sections, the identity set, the publication, filterState2 (render thread, at Present)
 // ===========================================================================
 static HANDLE g_ctlMap, g_dataMap;
+static uint8_t* g_dataView;          // ticket 5659: the whole data section (VPSHELL_MODELTAP_SLOTS slots), mapped once, kept
+static bool g_dataPending;           // ticket 5659: a map of the data section was refused and is being retried (nothing dropped)
+static int64_t g_dataFirstFailQpc;   // ticket 5659: the first refusal of this run of retries
+static uint32_t g_dataTries;         // ticket 5659: refused maps so far (all retries)
+static bool g_setPending;            // ticket 5661: an identity set read was refused for lack of memory and is being retried
+static int64_t g_setFirstFailQpc;    // ticket 5661: the first refusal of this run of retries
+static uint32_t g_setTries;          // ticket 5661: refused reads in this run of retries
 static VPShellModelTapControl* g_ctl;
 static uint32_t g_slotBytes;
 static uint64_t g_frameSeq;
@@ -3614,6 +3649,8 @@ static void CtlWrite(void (*fill)(VPShellModelTapControl*))
 	InterlockedIncrement((volatile LONG*)&g_ctl->seq);   // even
 }
 
+static bool EnsureData();   // ticket 5659 (below TapFail)
+
 static VPShellModelTapControl* EnsureControl(const UnitFilterEnv& e)
 {
 	if (g_ctl || g_ctlMap) return g_ctl;
@@ -3630,6 +3667,7 @@ static VPShellModelTapControl* EnsureControl(const UnitFilterEnv& e)
 		c->magic = VPSHELL_MODELTAP_MAGIC; c->version = VPSHELL_MODELTAP_VERSION; c->state = VPMTAP_RUNNING; c->failReason = VPMTAP_FAIL_NONE;
 		c->exePid = GetCurrentProcessId(); c->slots = VPSHELL_MODELTAP_SLOTS; c->slotBytes = s_slot; });
 	ULOG("model_filter: tap control %ls (%u slots of %u KB in the data section, made at the first frame)", n, VPSHELL_MODELTAP_SLOTS, g_slotBytes / 1024);
+	EnsureData();   // ticket 5659: the data section made and mapped here, before the first latch (a refusal is retried)
 	return g_ctl;
 }
 
@@ -3641,15 +3679,99 @@ static void TapFail(uint32_t fail, const char* why)
 	MTurnOff("tap failed", VPMFILTER_R_TAP_FAILED);
 }
 
-// the identity set: copied whole or not at all; any failure leaves no set (no draw dropped) until a good read
-static uint32_t ApplySet(uint32_t spid, uint32_t gen)
+// tickets 5659 and 5661: the errors that mean "no memory now" (retried within the bound), and 1455's text naming the page file
+static bool MemoryRefusal(DWORD err)
+{
+	return err == ERROR_COMMITMENT_LIMIT || err == ERROR_NOT_ENOUGH_MEMORY || err == ERROR_OUTOFMEMORY || err == ERROR_NO_SYSTEM_RESOURCES;
+}
+static const char* CommitText(DWORD err)
+{
+	return err == ERROR_COMMITMENT_LIMIT ? " = ERROR_COMMITMENT_LIMIT: Windows' commit limit is reached (RAM plus the page file: the page "
+	                                       "file is too small, or other programs hold the memory)" : "";
+}
+
+// ticket 5659: the data section, made and mapped whole once (main thread, from PubPrepare or a pending retry at the Present).
+// true = g_dataView is mapped. A refusal for lack of memory (the commit limit 1455, 8, 14, 1450) is retried at the next
+// Presents for g_dataRetryMs; meanwhile g_dataPending holds: the latch drops nothing and filterState2 reports the model bits
+// "not reported yet" (the server sets a bit only on accepted tap frames, so it holds none while no frame was ever published:
+// nothing is drawn twice and nothing is lost). Any other error, or the bound passed: TapFail, LOUD, naming the page file
+// for 1455. Once mapped, nothing of the publication can meet the commit limit again (no view is made per frame).
+static bool EnsureData()
+{
+	if (g_dataView) return true;
+	if (!g_ctl || ModelsOff() || !g_slotBytes) return false;
+	const uint64_t bytes = (uint64_t)VPSHELL_MODELTAP_SLOTS * g_slotBytes;
+	DWORD err = 0;
+	const char* what = "MapViewOfFile";
+	uint32_t fail = VPMTAP_FAIL_VIEW;
+	if (!g_dataMap)
+	{
+		wchar_t n[64]; _snwprintf_s(n, _TRUNCATE, VPSHELL_MODELTAP_DATA_FMT, GetCurrentProcessId());
+		g_dataMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, (DWORD)(bytes >> 32), (DWORD)bytes, n);
+		if (!g_dataMap) { err = GetLastError(); what = "CreateFileMapping"; fail = VPMTAP_FAIL_SECTION; }
+	}
+	if (g_dataMap)
+	{
+		if (g_dataTestFails > 0) { InterlockedDecrement(&g_dataTestFails); err = ERROR_COMMITMENT_LIMIT; }   // model_tap_test (TEST ONLY)
+		else
+		{
+			g_dataView = (uint8_t*)MapViewOfFile(g_dataMap, FILE_MAP_WRITE, 0, 0, (SIZE_T)bytes);
+			if (!g_dataView) err = GetLastError();
+		}
+	}
+	const int64_t now = QpcNow();
+	const double since = g_dataPending ? (double)(now - g_dataFirstFailQpc) * 1000.0 / (double)(g_freq ? g_freq : 1) : 0.0;
+	if (g_dataView)
+	{
+		if (g_dataPending)
+			ULOG("model_filter: the tap's data section is mapped after %u refused tries in %.0f ms: the model filter can drop again (ticket 5659)",
+			     g_dataTries, since);
+		g_dataPending = false;
+		return true;
+	}
+	g_dataTries++;
+	if (!g_dataPending) g_dataFirstFailQpc = now;
+	const bool memory = MemoryRefusal(err);
+	char w[320];
+	_snprintf_s(w, _TRUNCATE, "data section of %llu bytes: %s %lu%s", (unsigned long long)bytes, what, err, CommitText(err));
+	if (!memory || since >= (double)g_dataRetryMs)
+	{
+		if (g_dataPending)
+		{
+			const size_t l = strlen(w);
+			_snprintf_s(w + l, sizeof(w) - l, _TRUNCATE, "; refused %u times in %.0f ms", g_dataTries, since);
+		}
+		g_dataPending = false;
+		TapFail(fail, w);
+		return false;
+	}
+	if (!g_dataPending)
+		ULOG("model_filter: LOUD: the tap's %s; retried at each Present for up to %u ms: meanwhile nothing is dropped and the model "
+		     "bits are reported \"not reported yet\"", w, g_dataRetryMs);
+	g_dataPending = true;
+	return false;
+}
+
+// the identity set: copied whole or not at all. Ticket 5661: only a whole read changes g_set (swapped in, the old one retired);
+// a refusal leaves g_set as it is and the caller (ModelOnPresent) keeps it (a refusal for lack of memory, retried) or drops
+// it (any other). *err = the Windows error of a refused open or map, ERROR_NOT_ENOUGH_MEMORY for the heap (VPMSET_NOMEM),
+// else 0; *what = the call that was refused.
+static uint32_t ApplySet(uint32_t spid, uint32_t gen, DWORD* err, const char** what)
 {
 	g_setReads++;
+	*err = 0; *what = "";
 	wchar_t n[64]; _snwprintf_s(n, _TRUNCATE, VPSHELL_MODELSET_FMT, GetCurrentProcessId());
 	HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, n);
-	if (!h) return VPMSET_OPEN;
+	if (!h) { *err = GetLastError(); *what = "OpenFileMapping"; return VPMSET_OPEN; }
 	uint32_t res = VPMSET_OK;
-	const uint8_t* v = (const uint8_t*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, 0);
+	const uint8_t* v = nullptr;
+	if (g_setTestFails > 0 && gen >= g_setTestGen) { InterlockedDecrement(&g_setTestFails); *err = ERROR_COMMITMENT_LIMIT; }   // model_tap_test (TEST ONLY)
+	else
+	{
+		v = (const uint8_t*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, 0);
+		if (!v) *err = GetLastError();
+	}
+	if (!v) *what = "MapViewOfFile";
 	SetTable* t = nullptr;
 	SetEntry* tmpKeys = nullptr;
 	do
@@ -3672,7 +3794,7 @@ static uint32_t ApplySet(uint32_t spid, uint32_t gen)
 			{ res = VPMSET_BOUNDS; break; }
 		const uint64_t want = hd->fnv1a64;
 		VPModelSetKey* keys = (VPModelSetKey*)malloc((size_t)count * sizeof(VPModelSetKey) + 1);
-		if (!keys) { res = VPMSET_NOMEM; break; }
+		if (!keys) { res = VPMSET_NOMEM; *err = ERROR_NOT_ENOUGH_MEMORY; *what = "malloc"; break; }
 		memcpy(keys, v + off, (size_t)count * sizeof(VPModelSetKey));
 		MemoryBarrier();
 		if (hd->seq != seq0) { free(keys); res = VPMSET_TORN; break; }
@@ -3681,7 +3803,7 @@ static uint32_t ApplySet(uint32_t spid, uint32_t gen)
 		while (cap < 2 * count) cap *= 2;
 		t = (SetTable*)calloc(1, sizeof(SetTable));
 		tmpKeys = t ? (SetEntry*)calloc(cap, sizeof(SetEntry)) : nullptr;
-		if (!t || !tmpKeys) { free(keys); free(t); t = nullptr; free(tmpKeys); tmpKeys = nullptr; res = VPMSET_NOMEM; break; }
+		if (!t || !tmpKeys) { free(keys); free(t); t = nullptr; free(tmpKeys); tmpKeys = nullptr; res = VPMSET_NOMEM; *err = ERROR_NOT_ENOUGH_MEMORY; *what = "calloc"; break; }
 		t->e = tmpKeys; t->cap = cap; t->generation = gen; t->serverPid = spid;
 		for (uint32_t i = 0; i < count; ++i)
 		{
@@ -3697,9 +3819,9 @@ static uint32_t ApplySet(uint32_t spid, uint32_t gen)
 	} while (0);
 	if (v) UnmapViewOfFile(v);
 	CloseHandle(h);
-	SetTable* old = (SetTable*)InterlockedExchangePointer((PVOID volatile*)&g_set, res == VPMSET_OK ? t : nullptr);
+	if (res != VPMSET_OK) { SetFree(t); return res; }
+	SetTable* old = (SetTable*)InterlockedExchangePointer((PVOID volatile*)&g_set, t);
 	SetRetire(old);
-	if (res != VPMSET_OK) SetFree(t);
 	return res;
 }
 
@@ -3707,6 +3829,42 @@ static void DropSet()
 {
 	SetTable* old = (SetTable*)InterlockedExchangePointer((PVOID volatile*)&g_set, nullptr);
 	SetRetire(old);
+}
+
+// ticket 5661: an identity set read refused for lack of memory (1455, 8, 14, 1450, or the heap). Within g_dataRetryMs of the
+// first refusal of this run the set in use is KEPT (g_set unchanged; none before the first set) and the read is retried at
+// each Present; past it the tap fails LOUD (as 5659's data section), naming the page file for 1455. Why keeping is safe
+// (city-renderer.md 10.9): the drops follow the kept set, and each tap frame names that set's generation (PubPrepare), which
+// is what the server's R5 rule reads; the server draws every DROPPED record, a live bit stays live on an older applied
+// generation (the older set is a subset), and a bit is set only once the newest generation is applied.
+static void SetMemoryRefusal(uint32_t gen, uint32_t spid, DWORD err, const char* what)
+{
+	const int64_t now = QpcNow();
+	if (!g_setPending) { g_setFirstFailQpc = now; g_setTries = 0; }
+	g_setTries++;
+	const double since = (double)(now - g_setFirstFailQpc) * 1000.0 / (double)(g_freq ? g_freq : 1);
+	char w[400];
+	_snprintf_s(w, _TRUNCATE, "identity set generation %u of server %u: %s %lu%s", gen, spid, what, err, CommitText(err));
+	if (since >= (double)g_dataRetryMs)
+	{
+		const size_t l = strlen(w);
+		_snprintf_s(w + l, sizeof(w) - l, _TRUNCATE, "; refused %u times in %.0f ms", g_setTries, since);
+		g_setPending = false;
+		DropSet();
+		TapFail(VPMTAP_FAIL_VIEW, w);
+		return;
+	}
+	if (!g_setPending)
+	{
+		const SetTable* t = g_set;
+		if (t)
+			ULOG("model_filter: LOUD: %s; generation %u (%u keys) is kept and the read retried at each Present for up to %u ms: the "
+			     "drops follow the kept set, which the tap frames name", w, t->generation, t->count, g_dataRetryMs);
+		else
+			ULOG("model_filter: LOUD: %s; no set yet: nothing is dropped, the model bits are reported \"not reported yet\" and the "
+			     "read is retried at each Present for up to %u ms", w, g_dataRetryMs);
+	}
+	g_setPending = true;
 }
 
 // ticket 0792: true when a family draw was passed without a record for a bound since the last call (a buffer not copied,
@@ -3786,8 +3944,8 @@ static void PubWrite(const MList& f, const PubJob& j)
 	}
 	const uint32_t slot = (uint32_t)(j.seq % VPSHELL_MODELTAP_SLOTS);
 	const uint64_t at = (uint64_t)slot * g_slotBytes;
-	uint8_t* v = (uint8_t*)MapViewOfFile(g_dataMap, FILE_MAP_WRITE, (DWORD)(at >> 32), (DWORD)at, g_slotBytes);
-	if (!v) { char w[96]; _snprintf_s(w, _TRUNCATE, "data section: MapViewOfFile %lu", GetLastError()); TapFail(VPMTAP_FAIL_VIEW, w); return; }
+	if (!g_dataView) return;   // ticket 5659: PubPrepare published nothing without it (the view is never unmapped)
+	uint8_t* v = g_dataView + at;   // ticket 5659: the section's one view (was a view of the slot mapped here at every publication)
 	VPModelTapFrame* h = (VPModelTapFrame*)v;
 	memset(h, 0, sizeof(*h));
 	h->version = VPSHELL_MODELTAP_VERSION; h->headerBytes = hdr; h->drawBytes = sizeof(VPModelTapDraw);
@@ -3807,7 +3965,6 @@ static void PubWrite(const MList& f, const PubJob& j)
 	MemoryBarrier();
 	h->magic = VPSHELL_MODELTAP_MAGIC;
 	const uint64_t fnv = h->fnv1a64;
-	UnmapViewOfFile(v);
 	g_published++;
 	const uint64_t ack = g_ctl->ackFrameSeq;
 	if (ack + VPSHELL_MODELTAP_SLOTS < j.seq && g_ctl->ackServerPid) g_framesUnacked++;
@@ -3829,13 +3986,7 @@ static void PubWrite(const MList& f, const PubJob& j)
 static bool PubPrepare(const UnitFilterEnv& e, uint32_t latchedBits, uint32_t wantBits, PubJob& j)
 {
 	if (!g_ctl || ModelsOff()) return false;
-	if (!g_dataMap)
-	{
-		wchar_t n[64]; _snwprintf_s(n, _TRUNCATE, VPSHELL_MODELTAP_DATA_FMT, GetCurrentProcessId());
-		const uint64_t bytes = (uint64_t)VPSHELL_MODELTAP_SLOTS * g_slotBytes;
-		g_dataMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, (DWORD)(bytes >> 32), (DWORD)bytes, n);
-		if (!g_dataMap) { char w[96]; _snprintf_s(w, _TRUNCATE, "data section: CreateFileMapping %lu", GetLastError()); TapFail(VPMTAP_FAIL_SECTION, w); return false; }
-	}
+	if (g_dataPending || !EnsureData()) return false;   // ticket 5659: made and mapped once; a refused map is retried at the Present
 	memset(&j, 0, sizeof(j));
 	j.seq = ++g_frameSeq;
 	j.presentCount = (uint64_t)e.presentCount;
@@ -3959,8 +4110,9 @@ static uint32_t ModelState(const UnitFilterEnv& e, uint32_t bit, bool asks)
 	}
 	if (!anyDrop)
 		return VPFILTER_WORD(VPFILTER_CANNOT_DROP, !strcmp(g_mpath2, "not-run") ? VPFILTER_R_PATH2_NOT_RUN : VPFILTER_R_NO_DROP_PROGRAM);
-	if (asks && !g_set && !g_mSetAll) return VPFILTER_WORD(VPFILTER_CANNOT_DROP, VPMFILTER_R_NO_SET);
-	if (!hooked) return VPFILTER_NOT_REPORTED;
+	// ticket 5661: no set yet and its read refused for lack of memory (retried): "not reported yet", nothing is dropped
+	if (asks && !g_set && !g_mSetAll) return g_setPending ? VPFILTER_NOT_REPORTED : VPFILTER_WORD(VPFILTER_CANNOT_DROP, VPMFILTER_R_NO_SET);
+	if (!hooked || g_dataPending) return VPFILTER_NOT_REPORTED;   // ticket 5659: the data section's map is retried, nothing dropped
 	return VPFILTER_CAN_DROP;
 }
 
@@ -3976,13 +4128,35 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 	VPShellModelTapControl* ctl = ModelsOff() ? g_ctl : EnsureControl(e);
 	const uint32_t want = live && ctl ? (ctl->wantBits & (VPMODE_CITIES | VPMODE_LANDMARKS)) : 0;
 	const uint32_t setGen = live && ctl ? ctl->setGeneration : 0;
-	// the identity set: only the live server's, only its current generation
+	// the identity set: only the live server's, only its current generation. Ticket 5661: a set of this server stays in use
+	// until a newer generation is read whole; a read refused for lack of memory keeps it (SetMemoryRefusal: retried within a
+	// bound); any other refusal drops it as before (no draw dropped until a good read)
 	SetTable* cur = g_set;
-	if (cur && (!live || cur->serverPid != spid || cur->generation != setGen)) { DropSet(); cur = nullptr; }
-	if (live && setGen && !cur && !ModelsOff())
+	const bool read = live && setGen && !ModelsOff() && (!cur || cur->serverPid != spid || cur->generation != setGen);
+	if (cur && (!live || cur->serverPid != spid || (cur->generation != setGen && !read))) { DropSet(); g_setPending = false; }
+	if (read)
 	{
-		g_setResult = ApplySet(spid, setGen);
-		if (g_setResult != g_lastSetResultLogged || setGen != g_lastSetGenTried)
+		DWORD err = 0;
+		const char* what = "";
+		g_setResult = ApplySet(spid, setGen, &err, &what);
+		bool kept = false;
+		if (g_setResult == VPMSET_OK)
+		{
+			if (g_setPending)
+			{
+				const double since = (double)(QpcNow() - g_setFirstFailQpc) * 1000.0 / (double)(g_freq ? g_freq : 1);
+				ULOG("model_filter: identity set generation %u read after %u refused tries in %.0f ms: the drops follow it from now on "
+				     "(ticket 5661)", setGen, g_setTries, since);
+			}
+			g_setPending = false;
+		}
+		else if ((g_setResult == VPMSET_OPEN || g_setResult == VPMSET_NOMEM) && MemoryRefusal(err))
+		{
+			SetMemoryRefusal(setGen, spid, err, what);
+			kept = true;   // logged there (LOUD once per run of retries, or the tap failed)
+		}
+		else { DropSet(); g_setPending = false; }
+		if (!kept && (g_setResult != g_lastSetResultLogged || setGen != g_lastSetGenTried))
 		{
 			ULOG("model_filter: identity set generation %u of server %u: %s%s%u keys", setGen, spid, kSetResultNames[g_setResult < VPMSET_RESULT_COUNT ? g_setResult : 0],
 			     g_setResult == VPMSET_OK ? ", " : " (no draw is dropped until a good read), ", g_set ? g_set->count : 0u);
@@ -3990,6 +4164,7 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 		}
 	}
 	// the frame just ended: its last immediate draws, then the publication (only while something is tapped)
+	if (g_dataPending && !ModelsOff()) EnsureData();   // ticket 5659: the retry, also at a Present that publishes nothing
 	const uint32_t frameBits = (uint32_t)g_mDropBits, frameWant = (uint32_t)g_mTapBits;
 	const int64_t tPub = QpcNow();   // ticket 0876: the main thread's publication step (pub_main_ms)
 	if (MergeQueued() || g_placeQ.n) EnqueueImm(); else Place(g_immList);   // ticket 0876 step 2: resolved and queued
@@ -4013,7 +4188,8 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 	for (int i = 0; i < 8; ++i) if (g_retire[i] && g_presentNo - g_retireAt[i] > 8) { SetFree(g_retire[i]); g_retire[i] = nullptr; }
 	// the latch for the next frame
 	const bool on = !ModelsOff() && e.modelMode != UF_MODE_OFF && e.hookModels && e.hookUnits;
-	const uint32_t drop = on ? (e.modelMode == UF_MODE_ON ? (VPMODE_CITIES | VPMODE_LANDMARKS) : (word & (VPMODE_CITIES | VPMODE_LANDMARKS))) : 0u;
+	// ticket 5659: while the data section's map is retried no frame can carry a record, so nothing is dropped
+	const uint32_t drop = on && !g_dataPending ? (e.modelMode == UF_MODE_ON ? (VPMODE_CITIES | VPMODE_LANDMARKS) : (word & (VPMODE_CITIES | VPMODE_LANDMARKS))) : 0u;
 	InterlockedExchange(&g_mDropBits, (LONG)drop);
 	InterlockedExchange(&g_mTapBits, on ? (LONG)(drop | want) : 0);
 	InterlockedExchange(&g_mTapAll, on && e.modelTapPassed ? 1 : 0);

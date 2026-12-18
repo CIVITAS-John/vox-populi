@@ -46,6 +46,12 @@
 // with initial data), Map / Unmap (the Unmap copy of the buffers a family draw reads: slot 1, VS cb0/cb1, PS cb1, VS t27).
 // Keys (shell_composite.ini): model_filter = auto | on | off (on and off TEST ONLY), hook_models, model_tap_passed (TEST
 // ONLY), model_tap_slot_kb. Log lines "model_filter: ...", stats "modelfilter 1s:" / "modelfilter totals:".
+// Ticket 5659: the tap's data section is mapped whole once and kept; a refused first map (the commit limit) is retried for
+// model_tap_retry_ms (TEST ONLY, default 20000) with nothing dropped, then the tap fails LOUD. model_tap_test =
+// view_fail:N | view_fail:always (TEST ONLY): the data section's first N maps (or all) refused as error 1455.
+// Ticket 5661: an identity set read refused for lack of memory keeps the set in use (none before the first) and is retried
+// at each Present within the same bound, then the tap fails LOUD. model_tap_test = set_fail:G:N | set_fail:G:always (TEST
+// ONLY): the first N maps (or all) of identity set generation G and later refused as error 1455.
 #pragma once
 #include <windows.h>
 #include <d3d11.h>

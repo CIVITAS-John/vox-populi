@@ -1366,6 +1366,82 @@ bool CaseFieldsUnderRoutes(std::string& why)
 	return true;
 }
 
+// Ticket 5660: the coast's source. An island of farms in an ocean: with setCoastSource the input carries the load's first
+// table's class letters, the seed and the wrap, the span text has the coast and a replay of it gives the same bytes; a
+// change of the land in play keeps the load's coast (stock: CreateTerrain's, once per load); without a seed no coast.
+bool CaseCoastSource(std::string& why)
+{
+	std::vector<SrvFeed::PlotRecord> rec(kW * kH, Plain(6));   // ocean
+	const int cx = 8, cy = 6;
+	for(uint32_t y = 0; y < kH; ++y)
+		for(uint32_t x = 0; x < kW; ++x)
+		{
+			const int q = (int)x - ((int)y >> 1), cq = cx - (cy >> 1), dq = q - cq, dr = (int)y - cy;
+			const int d = (abs(dq) + abs(dr) + abs(dq + dr)) / 2;
+			SrvFeed::PlotRecord& r = rec[y * kW + x];
+			if(d <= 3)
+			{
+				r.terrain = 0;
+				if(d >= 1)
+				{
+					r.improvement = kFarm;
+					r.improvementState = 2;
+					r.artType = 4;
+				}
+			}
+			else if(d <= 5)
+				r.terrain = 5;
+			r.plotType = d <= 3 ? 2 : 3;
+		}
+	FakeTable* t = nullptr;
+	auto p = Make(&t, true, rec);
+	p->setGameSeed(4242);
+	p->setWorld(kWorld, 1);
+	p->setCoastSource(true, 0x3DFC9816u, false, 1, "");
+	CHECK(CountLog("the coast lines from map seed 1039964182") == 1, "no coast line in the log");
+	p->refresh();
+	CHECK(p->settle(20000), "no settle");
+	const cff::LayoutInput& in = p->producer().input();
+	CHECK(in.coast.have && in.coast.seed == 0x3DFC9816u && !in.coast.wrapX && in.coast.cls.size() == kW * kH, "the input's coast");
+	CHECK(in.coast.cls[cy * kW + cx] == 'L' && in.coast.cls[0] == 'o' && in.coast.cls[cy * kW + cx + 4] == 'c', "the class letters");
+	std::string text, w;
+	CHECK(p->spanState(text, w) && text.find(" coast=1039964182,0,") != std::string::npos, "the span text has no coast");
+	const uint64_t h = Hash(p->producer().decals());
+	// the replay of that text gives the same bytes
+	auto replay = std::unique_ptr<FarmFieldsProducer>(new FarmFieldsProducer(std::unique_ptr<FowPlotTable>(new FakeTable())));
+	FarmFieldsOptions o;
+	replay->setOptions(o);
+	CHECK(replay->restoreSpanInput(text, w), "restore refused: " + w);
+	replay->setFarmTypes(VpTypes());
+	replay->setWorld(kWorld, 1);
+	replay->setCoastSource(false, 0, false, 1, "a tool");   // a restored input keeps its own coast
+	replay->refresh();
+	CHECK(replay->settle(20000), "replay: no settle");
+	CHECK(Hash(replay->producer().decals()) == h, "the replay's decals differ");
+	// land turned to water in play: the load's coast stands (the farm plots change, the classes do not)
+	t->rec[(cy - 3) * kW + cx].terrain = 5;
+	t->rec[(cy - 3) * kW + cx].plotType = 3;
+	t->rec[(cy - 3) * kW + cx].improvement = -1;
+	CHECK(p->onBatch(ChangedBatch((cy - 3) * kW + cx)), "the farm change was not seen");
+	p->refresh();
+	CHECK(p->settle(20000), "no settle after the change");
+	CHECK(p->producer().input().coast.cls == in.coast.cls, "the coast changed in play");
+	// the same map without the coast's seed: no coast, other fields
+	FakeTable* t2 = nullptr;
+	auto q = Make(&t2, true, rec);
+	q->setGameSeed(4242);
+	q->setWorld(kWorld, 1);
+	q->setCoastSource(false, 0, false, 1, "no map seed reader in this process");
+	CHECK(CountLog("laid out without the coast lines") >= 1, "no line for the missing seed");
+	q->refresh();
+	CHECK(q->settle(20000), "q: no settle");
+	CHECK(!q->producer().input().coast.have, "a coast without a seed");
+	CHECK(Hash(q->producer().decals()) != h, "the coast changed no field");
+	why = std::to_string(p->producer().decals().decals.size()) + " decals with the coast, " +
+	      std::to_string(q->producer().decals().decals.size()) + " without";
+	return true;
+}
+
 const Case kCases[] = {{"settle_busy", CaseSettleBusy},       {"not_threaded", CaseNotThreaded},
                        {"ids_wait_loud", CaseIdsWaitLoud},    {"ids_by_name", CaseIdsByName},
                        {"revealed_rule", CaseRevealedRule},   {"seed_fallback", CaseSeedFallback},
@@ -1379,7 +1455,8 @@ const Case kCases[] = {{"settle_busy", CaseSettleBusy},       {"not_threaded", C
                        {"buildings_restored_span", CaseBuildingsRestoredSpan},
                        {"building_points", CaseBuildingPoints},
                        {"field_look_latch", CaseFieldLookLatch},
-                       {"fields_under_routes", CaseFieldsUnderRoutes}};
+                       {"fields_under_routes", CaseFieldsUnderRoutes},
+                       {"coast_source", CaseCoastSource}};
 
 }  // namespace
 

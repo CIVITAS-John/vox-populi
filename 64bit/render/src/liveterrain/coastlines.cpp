@@ -830,31 +830,39 @@ Status CoastStyles::parse(const std::string& xmlIn, const std::function<bool(con
 }
 
 // ------------------------------------------------ the curves
-Status buildCoastCurves(const MapFrame& fr, const PlotTable& plots, const CoastStyles& styles, uint32_t seed,
-                        CoastCurves& out) {
-    if (fr.plotsW <= 0 || fr.plotsH <= 0) return Status::fail(Err::BadLayout, "coastlines: empty map frame");
-    if (fr.plotsW > kMaxPlotsSide || fr.plotsH > kMaxPlotsSide) return Status::fail(Err::Unsupported, "coastlines: map larger than 256 plots");
-    if (plots.w != fr.plotsW || plots.h != fr.plotsH || plots.plots.size() != size_t(plots.w) * plots.h)
-        return Status::fail(Err::BadLayout, "coastlines: plot table " + num(plots.w) + "x" + num(plots.h) + " for a " +
-                            num(fr.plotsW) + "x" + num(fr.plotsH) + " map");
-    Grid g(fr);
-    // the pattern-cell flags (as the producer builds them)
-    std::vector<uint32_t> flags(size_t(g.gw) * g.gh, heightfield::kCellBorder);
-    for (int y = 0; y < plots.h; ++y) for (int x = 0; x < plots.w; ++x) {
+namespace {
+
+// The pattern grid's flags from one flag word per plot (W x H of the frame), as buildCoastCurves always made them: the
+// border pre-fill, then each plot's cell.
+Status gridFlagsOf(const Grid& g, const MapFrame& fr, const std::vector<uint32_t>& plotFlags, std::vector<uint32_t>& flags) {
+    flags.assign(size_t(g.gw) * g.gh, heightfield::kCellBorder);
+    for (int y = 0; y < fr.plotsH; ++y) for (int x = 0; x < fr.plotsW; ++x) {
         const int32_t q = x - (y >> 1), r = y, s = -q - r;
         const int32_t v0 = q * g.G[0] + r * g.G[4] + s * g.G[8] + g.G[12];
         const int32_t v1 = q * g.G[1] + r * g.G[5] + s * g.G[9] + g.G[13];
         const int cy = v1, cx = v0 + (v1 >> 1);
         if (cx < 0 || cx >= g.gw || cy < 0 || cy >= g.gh)
             return Status::fail(Err::BadLayout, "coastlines: plot " + num(x) + "," + num(y) + " maps outside the grid");
-        flags[size_t(cy) * g.gw + cx] = heightfield::patternCellFlags(plots.plots[size_t(y) * plots.w + x].base);
+        flags[size_t(cy) * g.gw + cx] = plotFlags[size_t(y) * fr.plotsW + x];
     }
+    return Status::Ok();
+}
+
+Status checkFrame(const MapFrame& fr) {
+    if (fr.plotsW <= 0 || fr.plotsH <= 0) return Status::fail(Err::BadLayout, "coastlines: empty map frame");
+    if (fr.plotsW > kMaxPlotsSide || fr.plotsH > kMaxPlotsSide) return Status::fail(Err::Unsupported, "coastlines: map larger than 256 plots");
+    return Status::Ok();
+}
+
+// Steps 1-5 on a grid whose flags are given: the extracted polylines in rand order (step 6 order). smoothBad: step 4's
+// zero-tangent cases.
+void extractPolys(Grid& g, const std::vector<uint32_t>& flags, std::vector<Poly>& polys, uint32_t& smoothBad) {
     makeOffsets(g);
     buildEdges(g, flags);
     buildLinks(g);
-    const uint32_t smoothBad = smoothPasses(g);
+    smoothBad = smoothPasses(g);
     // step 5
-    std::vector<Poly> polys;
+    polys.clear();
     for (int pass = 0; pass < 2; ++pass)
         for (int y = 0; y < g.gh; ++y) for (int x = 0; x < g.gw; ++x)
             for (int s = 0; s < 3; ++s) {
@@ -864,6 +872,25 @@ Status buildCoastCurves(const MapFrame& fr, const PlotTable& plots, const CoastS
                 Poly P;
                 if (trace(g, x, y, s, P)) polys.push_back(std::move(P));
             }
+}
+
+}  // namespace
+
+Status buildCoastCurves(const MapFrame& fr, const PlotTable& plots, const CoastStyles& styles, uint32_t seed,
+                        CoastCurves& out) {
+    C5R_TRY(checkFrame(fr));
+    if (plots.w != fr.plotsW || plots.h != fr.plotsH || plots.plots.size() != size_t(plots.w) * plots.h)
+        return Status::fail(Err::BadLayout, "coastlines: plot table " + num(plots.w) + "x" + num(plots.h) + " for a " +
+                            num(fr.plotsW) + "x" + num(fr.plotsH) + " map");
+    Grid g(fr);
+    // the pattern-cell flags (as the producer builds them)
+    std::vector<uint32_t> plotFlags(plots.plots.size());
+    for (size_t i = 0; i < plots.plots.size(); ++i) plotFlags[i] = heightfield::patternCellFlags(plots.plots[i].base);
+    std::vector<uint32_t> flags;
+    C5R_TRY(gridFlagsOf(g, fr, plotFlags, flags));
+    std::vector<Poly> polys;
+    uint32_t smoothBad = 0;
+    extractPolys(g, flags, polys, smoothBad);
     // step 6
     CoastCurves cv;
     Crt rng(seed);
@@ -897,6 +924,95 @@ Status buildCoastCurves(const MapFrame& fr, const PlotTable& plots, const CoastS
     C5R_TRY(assembleCurves(std::move(cv.lines), out));
     out.randDraws = draws; out.randStateAfter = after;
     out.degenerateSmooth = smoothBad; out.degenerate += smoothBad;
+    return Status::Ok();
+}
+
+// ---------------------------------------------------------------- the farm graph's coast lines (ticket 5660)
+
+MapFrame standardFrame(int w, int h, bool wrapX) {
+    MapFrame f;
+    f.plotsW = w; f.plotsH = h; f.wrapX = wrapX;
+    f.h2w[0] = 64; f.h2w[1] = 0; f.h2w[4] = 32; f.h2w[5] = 64; f.h2w[12] = 32; f.h2w[13] = 128; f.h2w[15] = 1;
+    f.G[0] = f.G[5] = f.G[10] = f.G[15] = 1; f.G[12] = -1; f.G[13] = 2; f.G[14] = -1;
+    f.Ginv[0] = f.Ginv[5] = f.Ginv[10] = f.Ginv[15] = 1; f.Ginv[12] = 1; f.Ginv[13] = -2; f.Ginv[14] = 1;
+    return f;
+}
+
+Status coastPolylines(const MapFrame& fr, const std::vector<uint32_t>& plotFlags, uint32_t seed, std::vector<CoastPolyline>& out) {
+    out.clear();
+    C5R_TRY(checkFrame(fr));
+    if (plotFlags.size() != size_t(fr.plotsW) * fr.plotsH)
+        return Status::fail(Err::BadLayout, "coastlines: " + num(int64_t(plotFlags.size())) + " plot flags for a " + num(fr.plotsW) +
+                            "x" + num(fr.plotsH) + " map");
+    Grid g(fr);
+    std::vector<uint32_t> flags;
+    C5R_TRY(gridFlagsOf(g, fr, plotFlags, flags));
+    std::vector<Poly> polys;
+    uint32_t smoothBad = 0;
+    extractPolys(g, flags, polys, smoothBad);
+    Crt rng(seed);
+    out.reserve(polys.size());
+    for (Poly& P : polys) {
+        uint32_t bad = 0;
+        jitter(P, rng, bad);
+        CoastPolyline L;
+        L.type = P.type; L.closed = P.closed;
+        L.pts.resize(P.p.size());
+        for (size_t i = 0; i < P.p.size(); ++i) { L.pts[i].x = P.p[i].x; L.pts[i].y = P.p[i].y; }
+        out.push_back(std::move(L));
+    }
+    return Status::Ok();
+}
+
+Status farmGraphCoastLines(const std::vector<CoastPolyline>& polys, std::vector<CoastPolyline>& out) {
+    out.clear();
+    for (const CoastPolyline& P : polys) {
+        if (P.type != 0) continue;                       // entry +0x24 (the type) == 0 only
+        const size_t n = P.pts.size();
+        if (n < 4) continue;                             // step 5 keeps none shorter; 4n - 6 >= 10 below
+        // two Chaikin rounds on the points (x, y): n -> 2n - 2 -> 4n - 6
+        std::vector<V2> a(n);
+        for (size_t i = 0; i < n; ++i) { a[i].x = P.pts[i].x; a[i].y = P.pts[i].y; }
+        for (int round = 0; round < 2; ++round) {
+            std::vector<V2> o(2 * a.size() - 2);
+            for (size_t j = 0; j + 1 < a.size(); ++j) {
+                const V2& p = a[j]; const V2& q = a[j + 1];
+                o[2 * j].x = q.x * 0.25f + p.x * 0.75f; o[2 * j].y = q.y * 0.25f + p.y * 0.75f;
+                o[2 * j + 1].x = q.x * 0.75f + p.x * 0.25f; o[2 * j + 1].y = q.y * 0.75f + p.y * 0.25f;
+            }
+            a.swap(o);
+        }
+        const int count = int(a.size());                 // 4n - 6
+        const float last = float(int(4 * n) - 8), step = last / float(int(4 * n) - 7);
+        CoastPolyline L;
+        L.type = 0; L.closed = P.closed;
+        L.pts.resize(size_t(count));
+        float t = 0.0f;
+        for (int k = 0; k < count; ++k) {
+            // the quadratic B-spline's value and its 3-point derivative at t (the shared index rule: points i .. i + 2 with
+            // f = t - floor t; from i = count - 2 on, points count - 3 .. count - 1 with f = 1)
+            int i = int(t);
+            float f = float(t - float(std::floor(double(t))));
+            if (count - 2 <= i) { i -= 1; f = 1.0f; }
+            const V2* p = &a[size_t(i)];
+            const V2 d = deriv3(p[0], p[1], p[2], f);
+            const float f2 = f * f;
+            const float c0 = 0.5f * f2 + -1.0f * f + 0.5f, c1 = -1.0f * f2 + 1.0f * f + 0.5f, c2 = 0.5f * f2 + 0.0f * f + 0.0f;
+            const float vx = p[1].x * c1 + p[0].x * c0 + p[2].x * c2;
+            const float vy = c1 * p[1].y + c0 * p[0].y + c2 * p[2].y;
+            const float inv = 1.0f / std::sqrt(d.y * d.y + d.x * d.x);
+            if (std::isfinite(inv)) {                    // 5 samples along the left normal (-d.y, d.x) / |d|
+                L.pts[size_t(k)].y = inv * d.x * 5.0f + vy;
+                L.pts[size_t(k)].x = vx - inv * d.y * 5.0f;
+            } else {                                     // a zero tangent (the EXE would make a NaN point): the value
+                L.pts[size_t(k)].x = vx; L.pts[size_t(k)].y = vy;
+            }
+            float nt = step + t;
+            if (last <= nt) nt = last;
+            t = 0.0f <= nt ? nt : 0.0f;
+        }
+        out.push_back(std::move(L));
+    }
     return Status::Ok();
 }
 

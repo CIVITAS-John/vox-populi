@@ -447,6 +447,185 @@ def test_publication_on_its_worker_or_the_main_thread(mf, async_):
     assert not [ln for ln in mf.lines() if "model_filter: LOUD" in ln], [ln for ln in mf.lines() if "LOUD" in ln]
 
 
+def _never_drops_unreported(fr):
+    """Ticket 5659: a frame drops a cell only when the Present before it reported the bit droppable (filterState2 can drop),
+    so the server never draws a class the EXE also draws without a CANNOT_DROP it can act on (D118)."""
+    for prev, x in zip(fr, fr[1:]):
+        dropped = "D" in x["imm"] or "D" in x["def_"]
+        if dropped:
+            assert prev["fs2"] == fs2(CAN, CAN), (prev, x)
+
+
+@pytest.mark.parametrize("async_", ["1", "0"])
+def test_refused_data_map_is_retried_then_drops(mf, async_):
+    """Ticket 5659 (fork issue 99): the tap's data section is mapped once; a refused map (here the first three, faked as error
+    1455, the system's commit limit) is retried at each Present. Meanwhile nothing is dropped, nothing is published and the
+    model bits read "not reported yet" (never cannot drop: the server would end the game; never can drop: it would draw
+    them too); then the filter drops and every frame's records check, with one LOUD line and one recovery line."""
+    mf.run.set_ini(model_publish_async=async_)
+    mf.go("--frames", "14", "--word", "0:6", env={"VPSHELL_MODEL_TAP_TEST": "view_fail:3"})
+    lines = mf.lines()
+    loud = [ln for ln in lines if "model_filter: LOUD" in ln]
+    assert len(loud) == 1, loud
+    assert "MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT" in loud[0] and "page file" in loud[0] and "retried at each Present" in loud[0], loud
+    assert any("data section is mapped after 3 refused tries" in ln for ln in lines), [ln for ln in lines if "data section" in ln]
+    assert not any("the tap failed" in ln for ln in lines)
+    fr = mf.mframes()
+    assert [x["f"] for x in fr] == list(range(14)), [x["f"] for x in fr]
+    # frame 0's Present may still lack the identity set (cannot drop: no set, as without 5659); from then on only "not
+    # reported yet" while the map is retried, then can drop: never "the tap failed"
+    assert all(x["fs2"] in (0, fs2(CAN, CAN)) for x in fr[1:]), [(x["f"], hex(x["fs2"])) for x in fr]
+    assert not any((x["fs2"] >> 8) & 0xFF == R_TAP_FAILED for x in fr), [(x["f"], hex(x["fs2"])) for x in fr]
+    first_can = next(i for i, x in enumerate(fr) if x["fs2"] == fs2(CAN, CAN))
+    assert first_can >= 1, [(x["f"], hex(x["fs2"])) for x in fr]
+    for x in fr[: first_can + 1]:   # nothing dropped while retried, nor in the frame the first "can drop" latches for
+        assert x["imm"] == ALL_P and x["def_"] == ALL_P, x
+    assert all(x["seq"] == 0 for x in fr[:first_can]), fr[:first_can]   # nothing published while retried
+    _never_drops_unreported(fr)
+    check_drops(fr, 6, first_can + 3)
+    assert fr[-1]["fs2"] == fs2(CAN, CAN), fr[-1]
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["published"] > 0 and t["mismatch"] == 0, t
+
+
+def test_refused_data_map_past_the_bound_fails_loud(mf):
+    """Ticket 5659, the negative arm: every map refused (1455) past model_tap_retry_ms: the tap fails LOUD once, naming the
+    commit limit and the page file and the refusals, nothing is ever dropped or published, filterState2 says cannot drop
+    (the tap failed) for both bits (the server's D118 step), and the host ends normally."""
+    mf.go("--frames", "300", "--word", "0:6", env={"VPSHELL_MODEL_TAP_TEST": "view_fail:always", "VPSHELL_MODEL_TAP_RETRY_MS": "30"})
+    lines = mf.lines()
+    failed = [ln for ln in lines if "model_filter: LOUD: the tap failed (" in ln]
+    assert len(failed) == 1, [ln for ln in lines if "LOUD" in ln]
+    assert "MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT" in failed[0] and "page file" in failed[0], failed
+    assert re.search(r"refused \d+ times in \d+ ms", failed[0]), failed
+    assert not any("data section is mapped after" in ln for ln in lines)
+    fr = mf.mframes()
+    assert all(x["imm"] == ALL_P and x["def_"] == ALL_P and x["seq"] == 0 for x in fr), fr
+    assert not any((x["fs2"] & 0xFF) == CAN or ((x["fs2"] >> 16) & 0xFF) == CAN for x in fr), [hex(x["fs2"]) for x in fr]
+    assert fr[-1]["fs2"] == fs2(cannot(R_TAP_FAILED), cannot(R_TAP_FAILED)), hex(fr[-1]["fs2"])
+
+
+def _cpu_frames(m):
+    """Ticket 5661: the host's C lines (the CPU-built cells, test_cpu_meshes.py's form): frame -> cells."""
+    out = {}
+    for ln in m.run.log_lines("host"):
+        x = re.search(r"\] C (\d+) cells=(\w+) held=(\d+) geom_gen=(\d+) set_gen=(\d+) check=(.*)$", ln)
+        if x:
+            out[int(x.group(1))] = x.group(2)
+    return out
+
+
+def _published_at(m, gen):
+    """Ticket 5661: the frame the host (as the server) published identity set generation `gen` in (its CPU keys)."""
+    for ln in m.run.log_lines("host"):
+        x = re.search(r"cpu keys published in set generation %d at frame (\d+)" % gen, ln)
+        if x:
+            return int(x.group(1))
+    raise AssertionError("generation %d was never published" % gen)
+
+
+def _set_reason(x, reason):
+    return (x["fs2"] >> 8) & 0xFF == reason and x["fs2"] & 0xFF == 0x2 or (x["fs2"] >> 24) & 0xFF == reason and (x["fs2"] >> 16) & 0xFF == 0x2
+
+
+def test_refused_set_map_first_set_is_retried_then_drops(mf):
+    """Ticket 5661 (5659's follow-up): the FIRST identity set's map refused three times (faked as error 1455, the system's
+    commit limit). There is no set to keep, so nothing is dropped and the model bits read "not reported yet" (never cannot
+    drop: no identity set, which the server's D118 step would read as fatal while a bit is held); the read is retried at each
+    Present, then the set is applied, the drops start and every record checks. One LOUD line naming the commit limit and
+    the page file, one recovery line."""
+    mf.go("--frames", "14", "--word", "0:6", env={"VPSHELL_MODEL_TAP_TEST": "set_fail:1:3"})
+    lines = mf.lines()
+    loud = [ln for ln in lines if "model_filter: LOUD: identity set generation 1 " in ln]
+    assert len(loud) == 1, [ln for ln in lines if "LOUD" in ln]
+    assert "MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT" in loud[0] and "page file" in loud[0] and "no set yet" in loud[0], loud
+    assert any("identity set generation 1 read after 3 refused tries" in ln for ln in lines), [ln for ln in lines if "identity set" in ln]
+    assert not any("the tap failed" in ln or "no identity set of this server" in ln for ln in lines), [ln for ln in lines if "LOUD" in ln]
+    fr = mf.mframes()
+    assert [x["f"] for x in fr] == list(range(14)), [x["f"] for x in fr]
+    assert not any(_set_reason(x, R_NO_SET) or _set_reason(x, R_TAP_FAILED) for x in fr[1:]), [(x["f"], hex(x["fs2"])) for x in fr]
+    assert all(x["fs2"] in (0, fs2(CAN, CAN)) for x in fr[1:]), [(x["f"], hex(x["fs2"])) for x in fr]
+    first_can = next(i for i, x in enumerate(fr) if i >= 1 and x["fs2"] == fs2(CAN, CAN))
+    assert first_can >= 2 and all(x["fs2"] == 0 for x in fr[1:first_can]), [(x["f"], hex(x["fs2"])) for x in fr]
+    for x in fr[: first_can + 1]:   # nothing dropped while the set's read is retried, nor in the frame latched at the first "can"
+        assert x["imm"] == ALL_P and x["def_"] == ALL_P, x
+    _never_drops_unreported(fr)
+    check_drops(fr, 6, first_can + 3)
+    assert fr[-1]["fs2"] == fs2(CAN, CAN), fr[-1]
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["published"] > 0 and t["mismatch"] == 0, t
+
+
+def test_refused_set_map_later_generation_keeps_the_set(mf):
+    """Ticket 5661: a LATER generation's map refused four times (faked 1455). Generation 1 (the five model keys) is applied
+    and the cities bit is latched; the host (as the server) then publishes generation 2 with the two CPU-built keys
+    (--cpu --cpu-set held). While generation 2's read is refused, generation 1 is KEPT: the model cells go on being dropped
+    with complete records (before 5661 the set was dropped first: "no identity set" while the bit is latched, the D118
+    end), the CPU-built cells stay the EXE's (passed: not in the kept set, so not drawn twice), filterState2 stays "can
+    drop"; then generation 2 is read and the CPU-built cells are dropped as well (nothing lost)."""
+    mf.go("--cpu", "--cpu-set", "held", "--frames", "26", "--word", "0:%d" % CITIES, "--want", "0x6",
+          env={"VPSHELL_MODEL_TAP_TEST": "set_fail:2:4"})
+    lines = mf.lines()
+    loud = [ln for ln in lines if "model_filter: LOUD" in ln]
+    assert len(loud) == 1, loud
+    assert "identity set generation 2 " in loud[0] and "MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT" in loud[0] and "page file" in loud[0] \
+        and "generation 1 (5 keys) is kept" in loud[0], loud
+    assert any("identity set generation 2 read after 4 refused tries" in ln for ln in lines), [ln for ln in lines if "identity set" in ln]
+    assert any(re.search(r"identity set generation 2 of server \d+: ok", ln) for ln in lines), [ln for ln in lines if "identity set" in ln]
+    pub = _published_at(mf, 2)
+    c = _cpu_frames(mf)
+    fr = mf.mframes()
+    assert [x["f"] for x in fr] == list(range(26)), [x["f"] for x in fr]
+    want = expect(CITIES)
+    d0 = next(x["f"] for x in fr if x["imm"] == want and x["def_"] == want)
+    assert d0 <= pub + 1, (d0, pub, fr)
+    # the kept set: from the first full drop to the end the model cells never stop being dropped (no frame without a set)
+    assert all(x["imm"] == want and x["def_"] == want and x["check"] == "ok" for x in fr if x["f"] >= d0), fr
+    assert all(x["fs2"] & 0xFF == CAN for x in fr if x["f"] >= d0), [(x["f"], hex(x["fs2"])) for x in fr]
+    assert not any(_set_reason(x, R_NO_SET) or _set_reason(x, R_TAP_FAILED) for x in fr if x["f"] >= 1), [(x["f"], hex(x["fs2"])) for x in fr]
+    # the four refused reads take four Presents at or after the publication: the CPU-built cells pass until then
+    assert all(c[f] == "PP" for f in c if f <= pub + 3), (pub, c)
+    assert c[max(c)] == "DD", (pub, c)
+    first_dd = min(f for f in c if c[f] == "DD")
+    assert all(c[f] == "DD" for f in c if f >= first_dd), c
+    assert all(ch in "PD" for f in c for ch in c[f]), c
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["mismatch"] == 0 and t["published"] > 0, t
+
+
+@pytest.mark.parametrize("gen", [1, 2])
+def test_refused_set_map_past_the_bound_fails_loud(mf, gen):
+    """Ticket 5661, the negative arm: every map of identity set generation `gen` refused (1455) past model_tap_retry_ms:
+    the tap fails LOUD once, naming the identity set, the commit limit, the page file and the refusals; from then on nothing
+    is dropped and filterState2 says cannot drop (the tap failed) for both bits (the server's D118 step), and the host ends
+    normally. Generation 1: nothing was ever dropped; generation 2: generation 1 was kept (its drops) until the bound."""
+    args = ["--frames", "300"]
+    args += ["--word", "0:6"] if gen == 1 else ["--cpu", "--cpu-set", "held", "--word", "0:%d" % CITIES, "--want", "0x6"]
+    mf.go(*args, env={"VPSHELL_MODEL_TAP_TEST": "set_fail:%d:always" % gen, "VPSHELL_MODEL_TAP_RETRY_MS": "30"})
+    lines = mf.lines()
+    failed = [ln for ln in lines if "model_filter: LOUD: the tap failed (" in ln]
+    assert len(failed) == 1, [ln for ln in lines if "LOUD" in ln]
+    assert "identity set generation %d " % gen in failed[0] and "MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT" in failed[0] \
+        and "page file" in failed[0], failed
+    assert re.search(r"refused \d+ times in \d+ ms", failed[0]), failed
+    assert not any("identity set generation %d read after" % gen in ln for ln in lines)
+    kept = [ln for ln in lines if "model_filter: LOUD: identity set generation %d " % gen in ln]
+    assert len(kept) == 1 and ("no set yet" if gen == 1 else "generation 1 (5 keys) is kept") in kept[0], kept
+    fr = mf.mframes()
+    assert len(fr) == 300, len(fr)
+    assert fr[-1]["fs2"] == fs2(cannot(R_TAP_FAILED), cannot(R_TAP_FAILED)), hex(fr[-1]["fs2"])
+    end = next(i for i, x in enumerate(fr) if x["fs2"] == fs2(cannot(R_TAP_FAILED), cannot(R_TAP_FAILED)))
+    assert all(x["fs2"] == fs2(cannot(R_TAP_FAILED), cannot(R_TAP_FAILED)) for x in fr[end:]), [hex(x["fs2"]) for x in fr[end:]]
+    assert all(x["imm"] == ALL_P and x["def_"] == ALL_P for x in fr[end + 1:]), fr[end + 1:end + 4]
+    assert not any(_set_reason(x, R_NO_SET) for x in fr[1:end]), [(x["f"], hex(x["fs2"])) for x in fr[:end]]
+    if gen == 1:
+        assert all(x["imm"] == ALL_P and x["def_"] == ALL_P for x in fr), [x for x in fr if x["imm"] != ALL_P][:3]
+    else:
+        assert any(x["imm"] == expect(CITIES) for x in fr[:end]), fr[:end]   # generation 1's drops until the bound
+        assert all(v != "DD" for v in _cpu_frames(mf).values()), _cpu_frames(mf)
+    _never_drops_unreported(fr)
+
+
 def kframes(m):
     """Ticket 0876 step 2: the host's K lines, frame -> (image hash, bytes, rows, constants, targets) of the tap frame read."""
     out = {}

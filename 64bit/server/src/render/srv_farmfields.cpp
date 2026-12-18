@@ -4,6 +4,9 @@
 #include "srv_residency_source.h"   // ParseFarmTypes (farm_types.xml's attributes)
 #include "vp_farm_points.h"         // ticket 0657: the buildings' points for the EXE's placer (shell/common)
 #include "srv_options.h"            // ticket 0891: [Extras] FixPillageAtOnce (SrvOptions)
+#include "srv_liveterrain_features.h"   // ticket 5660: a natural wonder's Type for its pattern-cell flags
+#include "c5r/farmfields/layout.h"      // ticket 5660: coastClassOf
+#include "c5r/heightfield/heightfield.h"
 #include "c5r/gamefs/gamefiles.h"
 #include <algorithm>
 #include <cstdio>
@@ -175,6 +178,49 @@ void FarmFieldsProducer::setGameSeed(uint32_t seed)
 	m_dirty = true;
 }
 
+// Ticket 5660: the plots' land/water classes for the coast lines, as the pattern-cell flags give them (the feed's terrain, plot
+// type and natural wonder, the wonder by its Type), from the load's first table: stock's farm graph keeps the coast of its
+// load (CreateTerrain), whatever changes in play.
+void FarmFieldsProducer::takeCoastClasses()
+{
+	std::string cls(m_rec.size(), 'L');
+	for(size_t i = 0; i < m_rec.size(); ++i)
+	{
+		const SrvFeed::PlotRecord& r = m_rec[i];
+		c5r::heightfield::PlotInfo b;
+		b.terrain = r.terrain;
+		b.hills = r.plotType == 1;
+		b.mountain = r.plotType == 0;
+		b.feature = r.feature;
+		b.naturalWonder = (r.flags & 0x8) != 0;   // the feed's natural-wonder bit (srv_liveterrain.cpp kFlagNaturalWonder)
+		if(b.naturalWonder && r.feature >= 0)
+			b.featureType = LiveTerrainFeatureType(r.feature);
+		cls[i] = cff::coastClassOf(c5r::heightfield::patternCellFlags(b));
+	}
+	m_coastCls.swap(cls);
+	m_haveCoastCls = true;
+	m_dirty = true;
+}
+
+void FarmFieldsProducer::setCoastSource(bool have, uint32_t mapSeed, bool wrapX, uint32_t loadSeq, const std::string& why)
+{
+	if(m_frozen)
+		return;   // a restored input carries its own coast
+	if(loadSeq == m_coastLoad && have == m_coastSeedHave && mapSeed == m_coastSeed && wrapX == m_coastWrap)
+		return;
+	m_coastLoad = loadSeq;
+	m_coastSeedHave = have;
+	m_coastSeed = mapSeed;
+	m_coastWrap = wrapX;
+	m_dirty = true;
+	if(have)
+		RNote("farmfields: load %u: the coast lines from map seed %u (0x%08X), %s (ticket 5660: the farm lines stop at the shore)",
+		      loadSeq, mapSeed, mapSeed, wrapX ? "wrapping in x" : "not wrapping");
+	else
+		RNote("farmfields: load %u: no map seed (%s): the fields are laid out without the coast lines (ticket 5660)", loadSeq,
+		      why.c_str());
+}
+
 void FarmFieldsProducer::setWorld(const float worldRect[4], uint32_t loadSeq)
 {
 	if(!worldRect)
@@ -186,6 +232,9 @@ void FarmFieldsProducer::setWorld(const float worldRect[4], uint32_t loadSeq)
 		m_prod.newLoad();
 		m_loadSeq = loadSeq;
 		m_haveStaticSeed = false;   // taken again from this load's first table
+		m_haveCoastCls = false;     // ticket 5660: likewise the coast's classes
+		m_coastCls.clear();
+		m_coastSeedHave = false;    // until setCoastSource for this load
 		// ticket 0653: a new load starts from an empty building list (its own generation), filled only by this load's
 		// productions; the owners' eras are read again with the load's first table
 		for(int i = 0; i < 64; ++i)
@@ -254,6 +303,8 @@ bool FarmFieldsProducer::readTable(const char* why)
 		m_haveStaticSeed = true;
 		m_dirty = true;
 	}
+	if(m_haveTable && !m_haveCoastCls)
+		takeCoastClasses();
 	const bool changed = farmsFromRecords();
 	m_dirty = changed || m_dirty;
 	// ticket 0653: the owners may have changed (a plot's owner is not in the farm list); the players' eras with the table
@@ -407,7 +458,19 @@ bool FarmFieldsProducer::refresh()
 	}
 	m_dirty = false;
 	if(!m_frozen)
+	{
 		m_in.gameSeed = m_mapSeed ? m_mapSeed : m_staticSeed;   // farm-fields-layout.md 13.1: the map seed, else the plots' own
+		// ticket 5660: the coast lines' source (the classes of the load's first table, the seed of setCoastSource)
+		cff::CoastInput c;
+		if(m_coastSeedHave && m_coastLoad == m_loadSeq && m_haveCoastCls && m_coastCls.size() == (size_t)m_w * m_h)
+		{
+			c.have = true;
+			c.seed = m_coastSeed;
+			c.wrapX = m_coastWrap;
+			c.cls = m_coastCls;
+		}
+		m_in.coast = std::move(c);
+	}
 	if(m_in.gameSeed != m_seedLogged || m_loadSeq != m_seedLoggedLoad)
 	{   // ticket 4853 (acceptance item 7): the seed in use, once per load and on every change
 		m_seedLogged = m_in.gameSeed;

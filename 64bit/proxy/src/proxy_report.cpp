@@ -7,6 +7,7 @@
 #include "../../shell/common/vp_adapters.h"  // ticket 0942: the DXGI adapters and each process's (header only, by path)
 #include "../../shell/common/vp_build_origin.h"  // ticket 0953: "DLL build: official | local (...)" (header only, by path)
 #include "../../shell/common/vp_native_machine.h"  // ticket 5365: the native machine (IsWow64Process2; header only, by path)
+#include "../../shell/common/vp_commit.h"  // ticket 5662: the commit charge and limit, the page file (header only, by path)
 #include "proxy_pack.h"
 #include "proxy_session.h"
 #include "proxy_u8.h"  // ticket 5212: PackFileState's wide file call
@@ -319,8 +320,11 @@ std::string SystemText()
 	MEMORYSTATUSEX ms;
 	ms.dwLength = sizeof(ms);
 	if (GlobalMemoryStatusEx(&ms))
+	{
 		s += Fmt("memory: physical %I64u MB, available %I64u MB; this process's virtual %I64u MB, available %I64u MB\n",
 		         ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ms.ullTotalVirtual >> 20, ms.ullAvailVirtual >> 20);
+		s += VpCommit::Line(ms);  // ticket 5662: the system's commit charge and limit, the page file setting (K80)
+	}
 	{
 		// the largest free block of this process's address space (the 32-bit EXE's limit, bug 0102)
 		SIZE_T largest = 0;

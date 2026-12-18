@@ -116,6 +116,18 @@ inline bool fieldsDamaged(const FarmPlot& p)
     return p.fieldLook == FieldLook::kFollowState ? p.state == FarmState::Pillaged : p.fieldLook == FieldLook::kDamaged;
 }
 
+// Ticket 5660 (farm-fields-layout.md 20): what the farm graph's coast lines are made from. The EXE's CreateTerrain inserts
+// every land/coast line into the farm layout's graph before any farm, so farm lines stop at the shore and no field reaches
+// into the water. have false: no coast lines (every input before 5660, and a server that could not read the map seed).
+struct CoastInput {
+    bool have = false;
+    uint32_t seed = 0;               // CvPreGame::mapRandomSeed (CreateTerrain's srand seed: the coast jitter's draws)
+    bool wrapX = false;              // the map wraps in x
+    std::string cls;                 // mapW x mapH letters, y * mapW + x: coastClassOf (layout.h) of each plot
+};
+bool operator==(const CoastInput& a, const CoastInput& b);
+inline bool operator!=(const CoastInput& a, const CoastInput& b) { return !(a == b); }
+
 struct LayoutInput {
     uint32_t gameSeed = 0;           // a value of the game that a save keeps (the server passes the field's PreGame map
                                      // random seed, HeightGrid::mapSeed); with the plot it seeds every random choice
@@ -123,6 +135,7 @@ struct LayoutInput {
     float worldRect[4] = {0, 0, 0, 0};   // the decals' world rectangle (the tap set's, or (0, 0, samples - 1) of the field)
     FarmTypes types;
     std::vector<FarmPlot> plots;     // every farm plot, ascending by y then x, each once, inside the map
+    CoastInput coast;                // ticket 5660: the coast lines' source (have false: none)
 };
 
 // The seed of one plot: a 32-bit mix of the game's seed and the plot's coordinates (same input, same value; no state).
@@ -362,7 +375,8 @@ bool sameInput(const LayoutInput& a, const LayoutInput& b);
 
 // ---- the producer's input as one line of text (ticket 4852: the scene bundle's render_config render_farmfields_state) ----
 // "fv1 seed=<u32> farm=<int> wheat=<int> map=<W>,<H> world=<x0>,<y0>,<x1>,<y1> farms=<x>.<y>.<state>.<art>.<wheat>,..."
-// (floats as C99 hex, exact; farms in the input's order). farm_types.xml is not in it: the reader takes it from its install.
+// (floats as C99 hex, exact; farms in the input's order), then, only when in.coast.have (ticket 5660),
+// " coast=<seed>,<wrap 0|1>,<the W x H class letters>". farm_types.xml is not in it: the reader takes it from its install.
 std::string spanText(const LayoutInput& in, int farmId, int wheatId);
 // The inverse (types left empty). Errors: BadLayout (another form, a field missing or malformed, a value out of range, an
 // input checkInput refuses); BadVersion (another form version than fv1). Outputs untouched on failure.

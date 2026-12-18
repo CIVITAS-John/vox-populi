@@ -279,7 +279,22 @@ Status checkInput(const LayoutInput& in)
             return Status::fail(Err::BadLayout, "checkInput: " + plotText(in, static_cast<uint32_t>(i)) + " has art type " +
                                                     std::to_string(p.artType) + " (0..4)");
     }
+    if (in.coast.have) {   // ticket 5660
+        if (in.coast.cls.size() != static_cast<size_t>(in.mapW) * in.mapH)
+            return Status::fail(Err::BadLayout, "checkInput: the coast has " + std::to_string(in.coast.cls.size()) + " class letters for a " +
+                                                    std::to_string(in.mapW) + " x " + std::to_string(in.mapH) + " map");
+        for (size_t i = 0; i < in.coast.cls.size(); ++i)
+            if (!coastFlagsOf(in.coast.cls[i]))
+                return Status::fail(Err::BadLayout, "checkInput: the coast's class letter at plot " + std::to_string(i) + " is not L, M, c or o");
+    }
     return Status::Ok();
+}
+
+bool operator==(const CoastInput& a, const CoastInput& b)
+{
+    if (a.have != b.have) return false;
+    if (!a.have) return true;   // no coast: the rest does not matter
+    return a.seed == b.seed && a.wrapX == b.wrapX && a.cls == b.cls;
 }
 
 // ---- THE LAYOUT -------------------------------------------------------------------------------------------------------
@@ -570,6 +585,22 @@ Status layoutFarms(const LayoutInput& in, FarmLayout& out, BlockCache* cache)
         std::memcpy(cache->bounds, bounds, sizeof bounds);
         cache->valid = true;
     }
+    // ticket 5660 (farm-fields-layout.md 20): the coast lines the farm lines stop at, made once per coast input
+    std::shared_ptr<const std::vector<std::vector<double>>> walls;
+    if (in.coast.have) {
+        if (cache && cache->coastValid && cache->coast == in.coast) {
+            walls = cache->walls;
+        } else {
+            auto made = std::make_shared<std::vector<std::vector<double>>>();
+            C5R_TRY(coastWallLines(in.coast, in.mapW, in.mapH, *made));
+            walls = made;
+            if (cache) {
+                cache->coast = in.coast;
+                cache->walls = walls;
+                cache->coastValid = true;
+            }
+        }
+    }
     const float* w = in.worldRect;
     std::vector<int32_t> farmAt(static_cast<size_t>(in.mapW) * in.mapH, -1);
     std::map<std::pair<int32_t, int32_t>, std::vector<uint32_t>> blocks;   // (by, bx) -> farm plots, ascending
@@ -584,14 +615,40 @@ Status layoutFarms(const LayoutInput& in, FarmLayout& out, BlockCache* cache)
     std::vector<const BlockGraph*> graphs;
     std::vector<BlockGraph> local;   // without a cache
     {
+        // each block's coast runs (5660): a cached graph laid out with other runs is laid out again
+        std::map<std::pair<int32_t, int32_t>, std::pair<WallRuns, uint64_t>> runs;
+        if (walls)
+            for (const auto& b : blocks) {
+                double win[4];
+                std::pair<WallRuns, uint64_t>& r = runs[b.first];
+                r.second = 0;
+                if (blockWindow(b.first.second, b.first.first, bounds, win))
+                    wallRunsIn(*walls, in.coast.wrapX, 64.0 * in.mapW, win, r.first, r.second);
+            }
+        auto keyOf = [&](const std::pair<int32_t, int32_t>& b) -> uint64_t {
+            const auto it = runs.find(b);
+            return it == runs.end() ? 0 : it->second.second;
+        };
         std::vector<std::pair<int32_t, int32_t>> missing;
-        for (const auto& b : blocks)
-            if (!cache || cache->graphs.find(b.first) == cache->graphs.end()) missing.push_back(b.first);
+        for (const auto& b : blocks) {
+            if (!cache) {
+                missing.push_back(b.first);
+                continue;
+            }
+            const auto it = cache->graphs.find(b.first);
+            if (it == cache->graphs.end() || it->second.wallKey != keyOf(b.first)) missing.push_back(b.first);
+        }
         std::vector<BlockGraph> made(missing.size());
         std::vector<Status> st(missing.size());
         const unsigned threads = cache && cache->threads ? cache->threads : defaultLayoutThreads();
         parallelFor(missing.size(), threads, [&](size_t k) {
-            st[k] = layoutBlock(in.gameSeed, fp, missing[k].second, missing[k].first, bounds, made[k]);
+            const auto it = runs.find(missing[k]);
+            const WallRuns* w = it == runs.end() || it->second.first.empty() ? nullptr : &it->second.first;
+            st[k] = layoutBlock(in.gameSeed, fp, missing[k].second, missing[k].first, bounds, made[k], LayoutParams(), w);
+            if (st[k].ok() && w) {
+                made[k].wallKey = it->second.second;
+                made[k].wallRuns = static_cast<uint32_t>(w->size());
+            }
         });
         for (const Status& s : st) C5R_TRY(s);
         if (cache) {
@@ -1535,7 +1592,7 @@ bool sameInput(const LayoutInput& a, const LayoutInput& b)
             p.fieldLook != q.fieldLook)
             return false;
     }
-    return true;
+    return a.coast == b.coast;   // ticket 5660
 }
 
 // ---- the producer's state ----
@@ -1648,6 +1705,11 @@ std::string spanText(const LayoutInput& in, int farmId, int wheatId)
                       p.wheat ? 1u : 0u);
         s += b;
     }
+    if (in.coast.have) {   // ticket 5660
+        std::snprintf(b, sizeof b, " coast=%u,%u,", in.coast.seed, in.coast.wrapX ? 1u : 0u);
+        s += b;
+        s += in.coast.cls;
+    }
     return s;
 }
 
@@ -1671,7 +1733,7 @@ Status parseSpanText(const std::string& text, LayoutInput& out, int& farmId, int
     in.mapH = mh;
     for (int k = 0; k < 4; ++k) in.worldRect[k] = static_cast<float>(w[k]);
     p += used;
-    while (*p) {
+    while (*p && *p != ' ') {
         int x = 0, y = 0, n = 0;
         unsigned st = 0, art = 0, wh = 0;
         if (std::sscanf(p, "%d.%d.%u.%u.%u%n", &x, &y, &st, &art, &wh, &n) != 5 || n == 0) return bad("a farm entry is malformed");
@@ -1686,10 +1748,21 @@ Status parseSpanText(const std::string& text, LayoutInput& out, int& farmId, int
         p += n;
         if (*p == ',') {
             ++p;
-            if (!*p) return bad("the farm list ends with ','");
-        } else if (*p) {
+            if (!*p || *p == ' ') return bad("the farm list ends with ','");
+        } else if (*p && *p != ' ') {
             return bad("a farm entry is followed by '" + std::string(1, *p) + "'");
         }
+    }
+    if (*p == ' ') {   // ticket 5660: the optional coast
+        unsigned cseed = 0, cwrap = 0;
+        int cused = 0;
+        if (std::sscanf(p, " coast=%u,%u,%n", &cseed, &cwrap, &cused) != 2 || cused == 0 || cwrap > 1)
+            return bad("the coast field is malformed");
+        p += cused;
+        in.coast.have = true;
+        in.coast.seed = cseed;
+        in.coast.wrapX = cwrap != 0;
+        in.coast.cls.assign(p);
     }
     const Status s = checkInput(in);
     if (!s.ok()) return bad(s.msg);
