@@ -66,6 +66,19 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   before 0303). Exit code 5 when a save's header cannot be read for it. `NAME.pregame.bin` / `.body.bin` are unchanged.
   Test: `server/tests/tools/test_save_mods.py` (hermetic; live with `C5_SERVER_BIN`).
 
+- For an externally controlled standalone game, set `managed_shutdown=1` in `server.cfg`.
+  A `lua_probe` can define `StandalonePoll(gameOver)`. It runs between updates and about every 10 ms
+  while paused or after victory. Return true to hold the simulation for this poll. Use
+  `Events.UserRequestClose()` to finish normally. Victory waits for this request without advancing the
+  game. Reaching the configured turn limit still exits, without idle updates.
+  `start_paused=1` enables managed mode and pauses after arming autoplay. Resume with
+  `Game.SetPausePlayer(-1)`. Supply a controller that can resume or close the game before using these options.
+  `turn_timeout_seconds` replaces the update count limit with a per-turn wall clock limit excluding
+  managed pauses (0 disables the limit, omitted uses `max_updates_per_turn`). It checks between updates.
+  The Python launcher's separate process timeout still applies. For a short controller check, add
+  `--start-paused --lua-probe server/tests/managed.lua --turns 3 --turn-timeout-seconds 60`
+  to a new game run. Expect a requested close on turn 1.
+
 - SPEC: the civ5-headless spec format (`map.script`, `map.size`, `speed`, `era`, `difficulty`, `majors`, `cityStates`,
   `slots`, `gameOptions`, `victories`, `maxTurns`, `seeds`); names are resolved against the database. Fixed seeds only.
   The specs the server is tested with are kept in `server/specs/` (issue 2007): `continents-tiny-fixed-seed.json`

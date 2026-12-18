@@ -252,6 +252,9 @@ def main():
     ap.add_argument('--max-updates', type=int, help='server.cfg max_updates_per_turn (the server default 2000): '
                     'updates without a new turn before the turn loop stops (a failure, or the end of a finished game, bug 0094)')
     ap.add_argument('--lua-probe', type=Path, action='append', default=[])
+    ap.add_argument('--start-paused', action='store_true', help='pause before the first update; implies managed shutdown')
+    ap.add_argument('--managed-shutdown', action='store_true', help='poll Lua and wait for Events.UserRequestClose() after victory')
+    ap.add_argument('--turn-timeout-seconds', type=int, help='active seconds per turn instead of the update limit; 0 disables')
     ap.add_argument('--timeout', type=int, default=7200)
     ap.add_argument('--mem-cap-gb', type=float, default=None,
                     help='ticket 0488: per-process memory cap of server.exe in GB (a job object; default C5_JOBCAP_GB '
@@ -317,6 +320,10 @@ def main():
                                         floor_gb=getattr(_launch_gate, 'SERVER_MIN_FREE_COMMIT_GB', 2.0))  # 7007
     # Issue 9008: a strictness flag of the other mode was ignored silently (the proof harness passed --fail-on-unserved
     # to --remote-config, so the server ran with fail_on_unexpected=0). Refuse it instead.
+    if a.remote_config and (a.start_paused or a.managed_shutdown or a.turn_timeout_seconds is not None):
+        ap.error('managed play and turn timeouts apply to direct runs only')
+    if a.turn_timeout_seconds is not None and (a.turn_timeout_seconds < 0 or a.max_updates is not None):
+        ap.error('use a nonnegative --turn-timeout-seconds without --max-updates')
     if a.remote_config and a.fail_on_unserved:
         ap.error('--fail-on-unserved is the direct mode\'s; with --remote-config use --fail-on-unexpected')
     if not a.remote_config and (a.render is not None or a.render_opt):
@@ -387,6 +394,12 @@ def main():
                 'lua_dll': str(b / 'lua51_x64.dll'), 'db_dll': str(b / 'CvGameDatabase_x64.dll'), 'db': str(db),
                 'loc_dll': str(b / 'CvLocalization_x64.dll'), 'loc_db': str(loc_db) if loc_db else '',
                 'turns': a.turns, 'idle_updates': a.idle_updates, 'dll_logs': int(a.dll_logs)})
+    if a.start_paused:
+        cfg['start_paused'] = 1
+    if a.managed_shutdown:
+        cfg['managed_shutdown'] = 1
+    if a.turn_timeout_seconds is not None:
+        cfg['turn_timeout_seconds'] = a.turn_timeout_seconds
     if a.loc_attach:
         cfg['loc_attach'] = a.loc_attach
     if a.dll_log_flags is not None:
