@@ -2907,8 +2907,9 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 		{
 			FILogFile* log = VoxRlCaptureLog();
 			if (log != NULL)
-				log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=dataValidation section=%s rule=%s row=%u.\n",
-					identity.player, identity.turn, failure.section, failure.check, static_cast<unsigned int>(failure.rowIndex));
+				log->Msg("Capture worldBuild: stage=VoxRlBuildWorldBlock player=%d turn=%d check=dataValidation section=%s rule=%s row=%d.\n",
+					identity.player, identity.turn, failure.section, failure.check,
+					failure.rowIndex == static_cast<size_t>(-1) ? -1 : static_cast<int>(failure.rowIndex));
 			return false;
 		}
 		return worldBlockFailure("ByteLength");

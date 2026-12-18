@@ -2448,6 +2448,44 @@ void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 	{
 		return;
 	}
+	// A stance assessment taken before Campaign start names this segment's WORLD.
+	// Complete the seam and publish that segment before a pending replacement
+	// suppresses it, so the assessment remains readable from the recording. The
+	// replacement segment then reuses the same-turn CAMPAIGN.
+	if (m_worldReplacementPending && m_segment->campaignGeneration == 0 &&
+		!m_collectingState && !m_searchActive && !m_segment->stagingRequest &&
+		!VoxRlUnitMoveScope::IsMoving() &&
+		m_operationState->stanceAssessmentValid &&
+		m_operationState->assessmentPlayer == ePlayer &&
+		m_operationState->assessmentTurn == m_segment->turn &&
+		m_operationState->assessmentWorldGeneration == m_segment->worldGeneration)
+	{
+		Segment& pending = *m_segment;
+		if (!BuildAndBindCampaign(ePlayer, pending.turn, pending.worldGeneration,
+			pending.nextDeltaSequence + 1))
+		{
+			FailSegment("campaignBuild");
+			return;
+		}
+		pending.campaignSeamReached = true;
+		m_operationState->collectTurnEntryEconomics = true;
+		if (!EmitSynchronizationRequest())
+		{
+			if (m_segment != NULL && !m_segment->failed)
+			{
+				FailSegment("campaignEntryRequest");
+			}
+			return;
+		}
+		if (!pending.published)
+		{
+			PublishPendingFrames(true);
+		}
+		if (m_segment == NULL || m_segment->failed)
+		{
+			return;
+		}
+	}
 	if (!ReplacePendingWorld("campaignSeam")) return;
 	Segment& segment = *m_segment;
 	if (segment.campaignGeneration == 0)

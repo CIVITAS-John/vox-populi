@@ -5200,7 +5200,7 @@ bool CollectPlayerRecord(CvPlayer& player, PlayerTypes otherPlayer, PlayerRecord
     out.isEmpireUnhappy = (player.IsEmpireUnhappy()) ? 1 : 0;
     // A very unhappy empire cannot found cities; native settler escorts read it.
     out.isEmpireVeryUnhappy = (player.IsEmpireVeryUnhappy()) ? 1 : 0;
-    // Whether this player may found cities on mountains; native found-city checks read it.
+    // Whether this player's workers may build improvements and routes on mountains; native CvPlot improvement checks and CvAStar route checks read it. True for a MountainPass trait (or the Great General crossing trait after a general is created), worker-ignore-impassable players, and an Inca-style trait whose free promotions allow mountain crossing. City founding does not read it.
     out.workersMountainPass = (player.WorkersMountainPass()) ? 1 : 0;
     // Plot range this player's no-settle promise protects; native found-city checks read it.
     {
@@ -7107,7 +7107,7 @@ bool CollectRequestDeltaPlayerRecord(RequestDeltaPlayerRecord& out)
     // isEmpireUnhappy has no generated assignment because its capture mode is builder.
     // A very unhappy empire cannot found cities; native settler escorts read it.
     // isEmpireVeryUnhappy has no generated assignment because its capture mode is builder.
-    // Whether this player may found cities on mountains; native found-city checks read it.
+    // Whether this player's workers may build improvements and routes on mountains; native CvPlot improvement checks and CvAStar route checks read it. True for a MountainPass trait (or the Great General crossing trait after a general is created), worker-ignore-impassable players, and an Inca-style trait whose free promotions allow mountain crossing. City founding does not read it.
     // workersMountainPass has no generated assignment because its capture mode is builder.
     // Plot range this player's no-settle promise protects; native found-city checks read it.
     // expansionBickerRange has no generated assignment because its capture mode is builder.
