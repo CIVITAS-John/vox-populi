@@ -2452,13 +2452,10 @@ void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 	// Complete the seam and publish that segment before a pending replacement
 	// suppresses it, so the assessment remains readable from the recording. The
 	// replacement segment then reuses the same-turn CAMPAIGN.
-	if (m_worldReplacementPending && m_segment->campaignGeneration == 0 &&
+	if (m_worldReplacementPending &&
 		!m_collectingState && !m_searchActive && !m_segment->stagingRequest &&
 		!VoxRlUnitMoveScope::IsMoving() &&
-		m_operationState->stanceAssessmentValid &&
-		m_operationState->assessmentPlayer == ePlayer &&
-		m_operationState->assessmentTurn == m_segment->turn &&
-		m_operationState->assessmentWorldGeneration == m_segment->worldGeneration)
+		HoldsPreCampaignAssessment(ePlayer, m_segment->turn, m_segment->worldGeneration))
 	{
 		Segment& pending = *m_segment;
 		if (!BuildAndBindCampaign(ePlayer, pending.turn, pending.worldGeneration,
@@ -3882,6 +3879,19 @@ bool VoxRlCapture::EmitSynchronizationRequest()
 	return m_segment != NULL && !m_segment->failed;
 }
 
+// Reports whether the current pre-Campaign segment holds the actor turn's
+// stance assessment bound to its WORLD.
+bool VoxRlCapture::HoldsPreCampaignAssessment(PlayerTypes ePlayer, int iTurn,
+	unsigned int worldGeneration) const
+{
+	return m_segment != NULL && m_segment->campaignGeneration == 0 &&
+		m_operationState != NULL &&
+		m_operationState->stanceAssessmentValid &&
+		m_operationState->assessmentPlayer == ePlayer &&
+		m_operationState->assessmentTurn == iTurn &&
+		m_operationState->assessmentWorldGeneration == worldGeneration;
+}
+
 // Opens a queued WORLD at the first safe capture boundary.
 bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
 {
@@ -3895,6 +3905,14 @@ bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
 	else if (m_segment->stagingRequest) check = "requestStaged";
 	else if (gDLL == NULL || !gDLL->IsGameCoreThread()) check = "notGameCoreThread";
 	else if (VoxRlUnitMoveScope::IsMoving()) check = "unitMoving";
+	// Vox Deorum: a pre-Campaign segment holding the actor-turn's stance
+	// assessment keeps a pending WORLD replacement until Campaign start can
+	// publish the assessment against this segment's WORLD. Native danger
+	// refreshes and searches stay on this segment in the meantime.
+	else if (HoldsPreCampaignAssessment(player, turn, m_segment->worldGeneration))
+	{
+		return true;
+	}
 	else
 	{
 		CloseSegment("worldReplacement");

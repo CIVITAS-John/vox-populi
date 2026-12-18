@@ -425,6 +425,10 @@ private:
 	void LogWorldReplacementTotals() const;
 	void FailSegment(const char* closureReason);
 	void StartSegment(PlayerTypes ePlayer, int iTurn, bool worldReplacement = false);
+	// Reports whether the current pre-Campaign segment holds the actor turn's
+	// stance assessment bound to its WORLD.
+	bool HoldsPreCampaignAssessment(PlayerTypes ePlayer, int iTurn,
+		unsigned int worldGeneration) const;
 	// Opens a pending WORLD at a safe native danger refresh, Campaign start, or eligible search.
 	bool ReplacePendingWorld(const char* omissionStage);
 	bool BuildAndWriteStatic();
