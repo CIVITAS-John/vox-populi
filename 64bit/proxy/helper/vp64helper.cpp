@@ -147,6 +147,7 @@
 #include "../../shell/common/vp_adapters.h"  // header only, by path (ticket 0942: the DXGI adapters; dxgi.dll by name)
 #include "../../shell/common/vp_build_origin.h"  // header only, by path (ticket 0953: the DLL build's origin)
 #include "../../shell/common/vp_native_machine.h"  // header only, by path (ticket 5365: the native machine, IsWow64Process2)
+#include "../../shell/common/vp_commit.h"  // header only, by path (ticket 5662: the commit charge and limit, the page file)
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1794,8 +1795,11 @@ std::string SystemLines()
 	MEMORYSTATUSEX ms;
 	ms.dwLength = sizeof(ms);
 	if (GlobalMemoryStatusEx(&ms))
+	{
 		s += FmtA("memory: physical %I64u MB, available %I64u MB when this report was made\n", ms.ullTotalPhys >> 20,
 		          ms.ullAvailPhys >> 20);
+		s += VpCommit::Line(ms);  // ticket 5662: the system's commit charge and limit, the page file setting (K80)
+	}
 	HMODULE adv = LoadLibraryW(L"advapi32.dll");
 	typedef LONG(WINAPI * RegOpenFn)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
 	typedef LONG(WINAPI * RegQueryFn)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);

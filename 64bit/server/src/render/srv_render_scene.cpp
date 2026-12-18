@@ -938,6 +938,20 @@ bool Scene::applyField(uint32_t tilePlots)
 		m_farm->setCutFrame(m_grid.ox, m_grid.oy);   // ticket 4853: the footprint's frame for the forest's cut lookups
 		m_farm->setPointFrame(m_grid.sx, m_grid.sy, m_grid.ox, m_grid.oy);   // ticket 0657: the EXE's world frame of the points
 		m_farm->setWorld(wr, m_fieldLoadSeq);
+		// ticket 5660 (farm-fields-layout.md 20): the coast lines' seed, the hosted DLL's mapRandomSeed (as live terrain reads it,
+		// srv_liveterrain_seed.cpp; a pure getter, read again here once per load); none in the test and tool builders
+		uint32_t seed = 0;
+		std::string why;
+		const liveterrain::MapSeedFn seedFn = liveterrain::GetMapSeedSource();
+		bool have = seedFn && seedFn(seed, why);
+		if(!seedFn)
+			why = "no map seed reader in this process";
+		else if(have && !seed)
+		{
+			have = false;
+			why = "the hosted DLL's mapRandomSeed is 0";
+		}
+		m_farm->setCoastSource(have, seed, m_grid.wrapX != 0, m_fieldLoadSeq, why);
 	}
 	if(m_roads)
 	{   // ticket 4934: the same world rectangle, the plot grid's wrap and the cut grid's frame

@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include "c5r/gamefs/gamefiles.h"
+#include "c5r/heightfield/heightfield.h"
 #include "c5r/liveterrain/coastlines.h"
 #include "../../common/testkit.h"
 
@@ -290,6 +292,58 @@ C5R_TEST(game_styles) {
     CHECK_EQ(s.style[11].character[2], 6);
     CHECK_EQ(s.style[12].character[2], -1);
     CHECK_EQ(s.style[1].offset[0], -20.0f);
+}
+
+// Ticket 5660: steps 1-6 alone (the farm graph's input) give buildCoastCurves's lines in the same order, with the same
+// point counts and draws; the farm graph's lines (0x566AA0) are the type-0 ones, 4n - 6 points each, 5 samples to one side
+// of the region fill's boundary; the standard frame is the tests' frame.
+C5R_TEST(farm_graph_lines_5660) {
+    const MapFrame f = frame(16, 12, false);
+    const MapFrame g = standardFrame(16, 12, false);
+    CHECK(std::memcmp(f.h2w, g.h2w, sizeof f.h2w) == 0);
+    CHECK(std::memcmp(f.G, g.G, sizeof f.G) == 0);
+    CHECK(std::memcmp(f.Ginv, g.Ginv, sizeof f.Ginv) == 0);
+    const PlotTable t = island(16, 12, 7, 6, 2, 4);
+    CoastCurves cv;
+    CHECK_OK(buildCoastCurves(f, t, styles(), 0x3DFC9816u, cv));
+    std::vector<uint32_t> flags(t.plots.size());
+    for (size_t i = 0; i < flags.size(); ++i) flags[i] = heightfield::patternCellFlags(t.plots[i].base);
+    std::vector<CoastPolyline> polys;
+    CHECK_OK(coastPolylines(f, flags, 0x3DFC9816u, polys));
+    CHECK_EQ(polys.size(), cv.lines.size());
+    size_t type0 = 0;
+    for (size_t i = 0; i < polys.size() && i < cv.lines.size(); ++i) {
+        CHECK_EQ(polys[i].type, cv.lines[i].type);
+        CHECK_EQ(polys[i].closed, cv.lines[i].closed);
+        CHECK_EQ(polys[i].pts.size(), size_t(cv.lines[i].points));
+        type0 += polys[i].type == 0 ? 1 : 0;
+    }
+    std::vector<CoastPolyline> farm;
+    CHECK_OK(farmGraphCoastLines(polys, farm));
+    CHECK_EQ(farm.size(), type0);
+    std::vector<uint8_t> reg;
+    CHECK_OK(regionField(f, t, cv, reg));
+    size_t k = 0, onLand = 0, onWater = 0;
+    for (size_t i = 0; i < polys.size(); ++i) {
+        if (polys[i].type != 0) continue;
+        CHECK_EQ(farm[k].pts.size(), 4 * polys[i].pts.size() - 6);
+        CHECK(farm[k].closed == polys[i].closed);
+        for (const CoastPoint& p : farm[k].pts) {
+            CHECK(std::isfinite(p.x) && std::isfinite(p.y));
+            const int c = int(p.x), r = int(p.y);
+            if (c < 0 || r < 0 || c >= 16 * 64 || r >= 16 * 64) continue;
+            (reg[size_t(r) * 1024 + size_t(c)] == 0 ? onLand : onWater)++;
+        }
+        ++k;
+    }
+    std::printf("farm_graph_lines_5660: %zu type-0 lines; their points on land %zu, on water %zu\n", farm.size(), onLand, onWater);
+    CHECK(onLand + onWater > 0);
+    CHECK(onLand * 10 >= (onLand + onWater) * 9 || onWater * 10 >= (onLand + onWater) * 9);   // one side (which: the KB)
+    // refusals
+    std::vector<uint32_t> few(flags.begin(), flags.end() - 1);
+    CHECK_ERR(coastPolylines(f, few, 1u, polys), Err::BadLayout);
+    MapFrame big = f; big.plotsW = 300;
+    CHECK_ERR(coastPolylines(big, flags, 1u, polys), Err::Unsupported);
 }
 
 C5R_TEST_MAIN

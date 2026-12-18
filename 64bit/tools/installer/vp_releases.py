@@ -27,6 +27,12 @@ tag's blobs, LF; research/06-tooling-and-workflows/headless-and-parallel-testing
 installer (patch64.iss) and the error report apply: every `.modinfo` file directly in the installed `(1)` folder and in
 its sibling `(2) ...` folder must be one of the row's.
 
+Line endings (ticket 5682, fork #99): a player's copy of the release's own `.modinfo` files can have Windows line
+endings (CR LF; a git checkout with autocrlf, an editor, a sync tool). The set therefore holds, for each blob, the hash
+of the blob as committed, of the same bytes with LF line endings and of the same bytes with CR LF line endings
+(`modinfo_hashes`; the BOM and every other byte kept). The check itself stays byte for byte, in the installer and here,
+so a file with any other change is still not the release's. A file with mixed line endings is not the release's.
+
 --check compares a freshly generated table with the committed one and exits 1 when they differ (a new tag in the clone,
 or a changed generator). --installed names what the table says of an installed Vox Populi (exit 0 a release's files,
 1 not a release's files or a DLL the table does not know, 2 usage or not checked). Exit 0 ok, 1 differs, 2 usage.
@@ -66,8 +72,17 @@ def version_key(tag):
     return [(0, int(x), '') if x.isdigit() else (1, 0, x) for x in re.split(r'[.\-]', tag)]
 
 
+def modinfo_hashes(blob: bytes) -> set:
+    """Ticket 5682 (fork #99): the SHA-256s under which a release's .modinfo blob is accepted: the bytes as committed,
+    with LF line endings and with CR LF line endings (every CR LF made LF, then every LF made CR LF; nothing else
+    changed, the BOM kept). For a blob committed with LF that is the blob and its CR LF form."""
+    lf = blob.replace(b'\r\n', b'\n')
+    return {hashlib.sha256(b).hexdigest() for b in (blob, lf, lf.replace(b'\n', b'\r\n'))}
+
+
 def tag_modinfo(repo, tag) -> list:
-    """Ticket 5493: the SHA-256 of every .modinfo file directly in the tag's (1) and (2) folders, sorted."""
+    """Ticket 5493: the SHA-256 of every .modinfo file directly in the tag's (1) and (2) folders, sorted (ticket
+    5682: each in its LF and CR LF forms as well, modinfo_hashes)."""
     top = git(repo, 'ls-tree', '--name-only', tag) or ''
     out = set()
     for folder in top.splitlines():
@@ -77,7 +92,7 @@ def tag_modinfo(repo, tag) -> list:
             if name.lower().endswith('.modinfo') and name.count('/') == 1:
                 blob = git(repo, 'show', f'{tag}:{name}', binary=True)
                 if blob is not None:
-                    out.add(hashlib.sha256(blob).hexdigest())
+                    out.update(modinfo_hashes(blob))
     return sorted(out)
 
 
