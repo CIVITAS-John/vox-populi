@@ -75,6 +75,8 @@ void CvGameTrade::Reset (void)
 	m_iTradePathsClearedUi = 0;
 	m_routesPerPlayer = vector<vector<int>>(MAX_PLAYERS);
 	m_iNextID = 0;
+	ResetTechDifference();
+	ResetPolicyDifference();
 	m_CurrentTemporaryPopupRoute.iPlotX = 0;
 	m_CurrentTemporaryPopupRoute.iPlotY = 0;
 	m_CurrentTemporaryPopupRoute.type = TRADE_CONNECTION_INTERNATIONAL;

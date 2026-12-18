@@ -65,11 +65,13 @@ FDataStream& operator<<(FDataStream& saveTo, const CvNotifications::Notification
 void CvNotifications::Notification::Clear()
 {
 	m_eNotificationType = NO_NOTIFICATION_TYPE;
+	m_ePlayerID = NO_PLAYER;
 	m_strMessage = "";
 	m_strSummary = "";
 	m_iX = -1;
 	m_iY = -1;
 	m_iGameDataIndex = -1;
+	m_iExtraGameData = -1;
 	m_iTurn = -1;
 	m_iLookupIndex = -1;
 	m_bNeedsBroadcast = false;
