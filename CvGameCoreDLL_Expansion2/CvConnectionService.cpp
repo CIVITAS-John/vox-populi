@@ -104,6 +104,51 @@ static void ReleaseBridgeGameCoreLock()
 	gDLL->ReleaseGameCoreLock();
 }
 
+// Local scripts use the game database and objects directly. Engine scripts must
+// yield the core lock before entering the client's Lua lock. Restore either path
+// on early returns and on a nested request targeting the other VM.
+class BridgeLuaLock
+{
+	bool m_hadCore;
+	bool m_needCore;
+public:
+	// Enter with the lock policy of the target VM.
+	explicit BridgeLuaLock(bool local) : m_hadCore(gDLL->HasGameCoreLock()), m_needCore(local)
+	{
+		if (local && !m_hadCore)
+			gDLL->GetGameCoreLock();
+		else if (!local && m_hadCore)
+			ReleaseBridgeGameCoreLock();
+	}
+
+	// Restore the caller's game-core lock.
+	~BridgeLuaLock()
+	{
+		if (m_needCore && !m_hadCore)
+			ReleaseBridgeGameCoreLock();
+		else if (!m_needCore && m_hadCore)
+			gDLL->GetGameCoreLock();
+	}
+};
+
+// Only desktop gameplay accesses native objects without an engine crossing.
+bool CvConnectionService::IsLocalGameplay(lua_State* L) const
+{
+	return m_pGameplayState != m_pLuaState && L == m_pGameplayState;
+}
+
+// Keep the main gameplay stack for callbacks even if registered by a coroutine.
+// The paired client has its own dedicated callback stack, which must stay intact.
+lua_State* CvConnectionService::RegistrationOwner(lua_State* L) const
+{
+	if (m_pGameplayState == m_pLuaState || L == m_pGameplayState)
+		return L;
+	lua_getfield(L, LUA_REGISTRYINDEX, "VoxDeorum.Gameplay");
+	const bool local = lua_toboolean(L, -1) != 0;
+	lua_pop(L, 1);
+	return local ? m_pGameplayState : L;
+}
+
 // Singleton instance getter
 CvConnectionService& CvConnectionService::GetInstance()
 {
@@ -115,6 +160,7 @@ CvConnectionService& CvConnectionService::GetInstance()
 CvConnectionService::CvConnectionService()
 	: m_bInitialized(false)
 	, m_pLuaState(NULL)
+	, m_pGameplayState(NULL)
 	, m_pkScriptSystem(NULL)  // Initialize cached script system
 	, m_hPipe(INVALID_HANDLE_VALUE)
 	, m_hThread(NULL)
@@ -124,7 +170,7 @@ CvConnectionService::CvConnectionService()
 	, m_bShutdownRequested(false)
 	, m_uiNextCallId(1)
 	, m_iProcessingDepth(0)  // Vox Deorum: reentrancy guard for ProcessMessages
-	, m_bUiDrainPolicy(false)  // Vox Deorum: set by whichever drain is outermost
+	, m_outerPump(DRAIN_GAME_CORE)
 	, m_dwLastAITurnDeactivatedTime(0)
 	, m_bAICooldownActive(false)
 	, m_bProductionMode(false)
@@ -182,6 +228,18 @@ bool CvConnectionService::DrainScope::TryAcquire()
 	return m_bHeld;
 }
 
+// Unlike a pump, shutdown and event delivery cannot defer work to another tick.
+// A drain may need the caller's core lock to finish, so yield it on contention.
+void CvConnectionService::DrainScope::Acquire()
+{
+	if (!TryAcquire())
+	{
+		BridgeLuaLock yieldCore(false);
+		EnterCriticalSection(&m_kSection);
+		m_bHeld = true;
+	}
+}
+
 void CvConnectionService::DrainScope::PushDepth()
 {
 	m_iDepth++;
@@ -198,6 +256,19 @@ lua_State* CvConnectionService::TryLockLua(CRITICAL_SECTION** lock)
 	// A held section with no state distinguishes a closed service from contention.
 	*lock = &m_csProcessing;
 	return m_bInitialized ? m_pLuaState : NULL;
+}
+
+// Only the desktop server installs these callbacks. Standalone already owns a local VM.
+typedef lua_State* (*OpenGameplay)(Database::Connection*);
+typedef void (*CloseGameplay)(lua_State*);
+static OpenGameplay s_openGameplay = NULL;
+static CloseGameplay s_closeGameplay = NULL;
+
+// Bind the matching server's Lua lifetime to each game load.
+extern "C" __declspec(dllexport) void DllSetConnectionGameplayLua(OpenGameplay openVm, CloseGameplay closeVm)
+{
+	s_openGameplay = openVm;
+	s_closeGameplay = closeVm;
 }
 
 // Optional desktop-server hook. Standalone and the x86 DLL do not need it.
@@ -240,6 +311,18 @@ bool CvConnectionService::Setup()
 	m_pkScriptSystem = gDLL->GetScriptSystem();
 	m_pLuaState = m_pkScriptSystem->CreateLuaThread("ConnectionService");
 
+	m_pGameplayState = m_pLuaState;
+#if defined(VP_OUT_OF_PROCESS)
+	if (m_pLuaState && s_openGameplay)
+		m_pGameplayState = s_openGameplay(GC.GetGameDatabase());
+#endif
+	if (!m_pGameplayState)
+	{
+		Log(LOG_ERROR, "ConnectionService::Setup() - Could not initialize Lua contexts");
+		ReleaseResources();
+		return false;
+	}
+
 	// Reading counters
 	m_uiCurrentTurn = GC.getGame().getGameTurn();
 	DeserializeEventSequence();
@@ -262,7 +345,25 @@ bool CvConnectionService::Setup()
 	PushPrivateTable(m_pLuaState, s_szCallbacksKey);
 	lua_settop(m_pLuaState, 0);
 
-	Log(LOG_INFO, "ConnectionService::Setup() - Lua state initialized, creating named pipe server");
+	if (m_pGameplayState != m_pLuaState)
+	{
+		// Install native gameplay bindings without replaying gc_post in the engine.
+		if (lua_cpcall(m_pGameplayState, LuaSupport::RegisterGameplayData, NULL) != 0)
+		{
+			const char* error = lua_tostring(m_pGameplayState, -1);
+			Log(LOG_ERROR, error ? error : "ConnectionService::Setup() - Gameplay bindings failed");
+			ReleaseResources();
+			return false;
+		}
+		lua_pushboolean(m_pGameplayState, 1);
+		lua_setfield(m_pGameplayState, LUA_REGISTRYINDEX, "VoxDeorum.Gameplay");
+		PushPrivateTable(m_pGameplayState, s_szFunctionsKey);
+		PushPrivateTable(m_pGameplayState, s_szCallbacksKey);
+		lua_settop(m_pGameplayState, 0);
+	}
+	std::stringstream states;
+	states << "ConnectionService::Setup() - gameplay=" << m_pGameplayState << ", client=" << m_pLuaState;
+	Log(LOG_INFO, states.str().c_str());
 	
 	// Create the Named Pipe server thread
 	m_hThread = CreateThread(
@@ -278,6 +379,7 @@ bool CvConnectionService::Setup()
 		std::stringstream ss;
 		ss << "ConnectionService::Setup() - Failed to create thread, error: " << GetLastError();
 		Log(LOG_ERROR, ss.str().c_str());
+		ReleaseResources();
 		return false;
 	}
 
@@ -330,9 +432,11 @@ void CvConnectionService::Shutdown()
 	// the next drain — including one already on its way in from a UI update, which is not
 	// on this thread and does not stop when the game core does — halts at the initialized
 	// check rather than reaching the critical sections and JSON buffers freed below.
-	EnterCriticalSection(&m_csProcessing);
-	m_bInitialized = false;
-	LeaveCriticalSection(&m_csProcessing);
+	{
+		DrainScope fence(m_csProcessing, m_iProcessingDepth);
+		fence.Acquire();
+		m_bInitialized = false;
+	}
 
 	// Save event sequence before shutting down
 	SerializeEventSequence();
@@ -375,6 +479,20 @@ void CvConnectionService::Shutdown()
 		m_hThread = NULL;
 	}
 
+	ReleaseResources();
+	Log(LOG_INFO, "ConnectionService::Shutdown() - Successfully shut down");
+}
+
+// Callback data structure for Lua external calls
+// The callback function lives in the "VoxDeorum.Callbacks" registry table under strCallId.
+struct LuaExternalCallbackData {
+	lua_State* L;
+	std::string strCallId;
+};
+
+// Shared by failed setup and shutdown after the pipe and drains have stopped.
+void CvConnectionService::ReleaseResources()
+{
 	// Clear all registered Lua functions
 	EnterCriticalSection(&m_csFunctions);
 	m_registeredFunctions.clear();
@@ -382,9 +500,24 @@ void CvConnectionService::Shutdown()
 	
 	// Clear any pending external calls
 	EnterCriticalSection(&m_csPendingCalls);
+	for (std::map<std::string, PendingExternalCall>::iterator it = m_pendingExternalCalls.begin();
+		it != m_pendingExternalCalls.end(); ++it)
+	{
+		if (it->second.pCallback == HandleExternalCallCallback)
+		{
+			LuaExternalCallbackData* data = static_cast<LuaExternalCallbackData*>(it->second.pUserData);
+			delete data;
+		}
+	}
 	m_pendingExternalCalls.clear();
 	m_syncCallResults.clear();
 	LeaveCriticalSection(&m_csPendingCalls);
+
+#if defined(VP_OUT_OF_PROCESS)
+	if (m_pGameplayState && m_pGameplayState != m_pLuaState)
+		s_closeGameplay(m_pGameplayState);
+#endif
+	m_pGameplayState = NULL;
 
 	// Clean up Lua state
 	if (m_pkScriptSystem && m_pLuaState)
@@ -426,7 +559,6 @@ void CvConnectionService::Shutdown()
 	}
 
 	m_bClientConnected = false;
-	Log(LOG_INFO, "ConnectionService::Shutdown() - Successfully shut down");
 }
 
 // Log a message to the connection log file
@@ -1531,10 +1663,10 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 		// A DRAIN_AWAIT that lands here came from Lua on a thread we cannot identify from
 		// here, so it takes the restrictive policy: declining a message costs it a wait,
 		// while routing one wrongly costs game-core work on the wrong thread.
-		m_bUiDrainPolicy = (eCaller != DRAIN_GAME_CORE);
+		m_outerPump = eCaller;
 	}
 	kScope.PushDepth();
-	const bool bUiPolicy = m_bUiDrainPolicy;
+	const bool bUiPolicy = m_outerPump != DRAIN_GAME_CORE;
 
 	int processedCount = 0;
 
@@ -1661,6 +1793,8 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 			}
 
 			int result = lua_gc(m_pLuaState, LUA_GCCOUNT, 0);
+			if (m_pGameplayState != m_pLuaState)
+				result += lua_gc(m_pGameplayState, LUA_GCCOUNT, 0);
 
 			// Restore game core lock if we had it
 			if (bHadLock)
@@ -1982,31 +2116,11 @@ void CvConnectionService::HandleLuaExecute(const char* script, const char* id, L
 {
 	std::stringstream logMsg;
 	logMsg << "HandleLuaExecute - Executing script for id: " << id
-		<< ", target: " << (eContext == LUA_CONTEXT_CLIENT ? "client" : "gameplay");
+		<< ", pump=" << PumpName() << ", target: " << (eContext == LUA_CONTEXT_CLIENT ? "client" : "gameplay");
 	Log(LOG_DEBUG, logMsg.str().c_str());
 
-	// Handle thread locks for safe Lua execution
-	bool bHadLock = gDLL->HasGameCoreLock();
-	if (bHadLock)
-	{
-		ReleaseBridgeGameCoreLock();
-	}
-
-	// Vox Deorum: Select the state this script runs on. Both logical targets map to the
-	// engine-created state for now: it stays the client and save context, and no second
-	// owning pointer exists yet. This is the baseline for migrating callers to a separate
-	// state, not a fallback after a failure, so neither branch is an error path.
-	lua_State* pLuaState = NULL;
-	switch (eContext)
-	{
-	case LUA_CONTEXT_CLIENT:
-		pLuaState = m_pLuaState;
-		break;
-	case LUA_CONTEXT_GAMEPLAY:
-	default:
-		pLuaState = m_pLuaState;
-		break;
-	}
+	lua_State* pLuaState = eContext == LUA_CONTEXT_CLIENT ? m_pLuaState : m_pGameplayState;
+	BridgeLuaLock lock(IsLocalGameplay(pLuaState));
 
 	// Vox Deorum: Anything already on this state belongs to a caller further out, not to
 	// us. Record where our own results begin so ProcessLuaResult reports and pops exactly
@@ -2018,12 +2132,14 @@ void CvConnectionService::HandleLuaExecute(const char* script, const char* id, L
 
 	// Process the Lua execution result
 	ProcessLuaResult(pLuaState, result, id, iStackBase);
+}
 
-	// Restore game core lock if we had it
-	if (bHadLock)
-	{
-		gDLL->GetGameCoreLock();
-	}
+// A direct external wait uses UI policy but does not prove a UI update ran.
+const char* CvConnectionService::PumpName() const
+{
+	if (m_iProcessingDepth > 1 || m_outerPump == DRAIN_AWAIT)
+		return "await";
+	return m_outerPump == DRAIN_UI ? "UI" : "core";
 }
 
 // Handle Lua function call from Bridge Service
@@ -2031,7 +2147,6 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 {
 	std::stringstream logMsg;
 	logMsg << "HandleLuaCall - Calling function '" << functionName << "' for id: " << id;
-	Log(LOG_DEBUG, logMsg.str().c_str());
 
 	// Look up the registered function
 	EnterCriticalSection(&m_csFunctions);
@@ -2064,14 +2179,12 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 	// Get the function info
 	LuaFunctionInfo funcInfo = it->second;
 	LeaveCriticalSection(&m_csFunctions);
+	logMsg << ", owner=" << funcInfo.pLuaState << ", pump="
+		<< PumpName();
+	Log(LOG_DEBUG, logMsg.str().c_str());
 	
-	// Handle thread locks for safe Lua execution
-	bool bHadLock = gDLL->HasGameCoreLock();
-	if (bHadLock)
-	{
-		ReleaseBridgeGameCoreLock();
-	}
-	
+	BridgeLuaLock lock(IsLocalGameplay(funcInfo.pLuaState));
+
 	// Vox Deorum: Record the frame as it stands before we push anything. This state can
 	// already be mid-call — a Lua function reached through an earlier lua_call may be
 	// sitting inside Game.CallExternal, whose wait loop is what drained us — and its
@@ -2082,11 +2195,6 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 	// INVALID_FUNCTION so the MCP server registers it again and retries.
 	if (!PushPrivateFunction(funcInfo.pLuaState, s_szFunctionsKey, functionName))
 	{
-		if (bHadLock)
-		{
-			gDLL->GetGameCoreLock();
-		}
-
 		m_pMainThreadWriteBuffer->clear();
 		(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
 		(*m_pMainThreadWriteBuffer)["id"] = id;
@@ -2115,12 +2223,6 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 
 	// Process the result
 	ProcessLuaResult(funcInfo.pLuaState, result, id, iStackBase);
-	
-	// Restore game core lock if we had it
-	if (bHadLock)
-	{
-		gDLL->GetGameCoreLock();
-	}
 }
 
 // Process the result of a Lua script execution
@@ -2183,7 +2285,7 @@ void CvConnectionService::ProcessLuaResult(lua_State* L, int executionResult, co
 	SendMessage(*m_pMainThreadWriteBuffer);
 
 	// Garbage collect
-	lua_gc(m_pLuaState, LUA_GCCOLLECT, 0);
+	lua_gc(L, LUA_GCCOLLECT, 0);
 }
 
 // Shared function to convert Lua values to fill a key in a JsonDocument
@@ -2658,9 +2760,9 @@ void CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	lua_pushvalue(L, stackIndex);
 	SetPrivateEntry(L, s_szFunctionsKey, name);
 
-	// Store the function info
+	// A gameplay coroutine shares the registry but can disappear after registration.
 	LuaFunctionInfo info;
-	info.pLuaState = L;
+	info.pLuaState = RegistrationOwner(L);
 	info.strDescription = "Registered from Lua";  // Could be enhanced with optional description parameter
 	
 	m_registeredFunctions[name] = info;
@@ -2674,7 +2776,7 @@ void CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	SendMessage(message);
 	
 	char buffer[512];
-	sprintf_s(buffer, sizeof(buffer), "Registered Lua function: %s (L=%p)", name, L);
+	sprintf_s(buffer, sizeof(buffer), "Registered Lua function: %s (owner=%p)", name, info.pLuaState);
 	Log(LOG_INFO, buffer);
 }
 
@@ -2782,6 +2884,16 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 
 	try
 	{	
+		// Events arrive outside drains too. Serialize the lookup and call as one
+		// operation so replacement or teardown cannot invalidate the saved state.
+		DrainScope eventScope(m_csProcessing, m_iProcessingDepth);
+		if (m_pGameplayState != m_pLuaState)
+		{
+			eventScope.Acquire();
+			if (!m_bInitialized)
+				return;
+		}
+
 		// Generate event ID based on turn and sequence
 		unsigned long long eventId = GenerateEventId();
 		
@@ -3027,8 +3139,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 			}
 		}
 
-		// Check if a Lua function named "!PostProcessEvent" exists and call it
-		// Look up the function in the registered functions
 		EnterCriticalSection(&m_csFunctions);
 		std::map<std::string, LuaFunctionInfo>::iterator luaIt = m_registeredFunctions.find("!PostProcessGameEvent");
 		bool hasPostProcessor = (luaIt != m_registeredFunctions.end());
@@ -3041,12 +3151,7 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 
 		if (hasPostProcessor)
 		{
-			// Call the Lua function with eventName and payload
-			bool bHadLock = gDLL->HasGameCoreLock();
-			if (bHadLock)
-			{
-				ReleaseBridgeGameCoreLock();
-			}
+			BridgeLuaLock lock(IsLocalGameplay(postProcessorInfo.pLuaState));
 
 			// Push the function from our private registry table, skipping post-processing
 			// if the entry is gone
@@ -3100,12 +3205,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 
 				// Pop the error message
 				lua_pop(postProcessorInfo.pLuaState, 1);
-			}
-
-			// Restore game core lock if we had it
-			if (bHadLock)
-			{
-				gDLL->GetGameCoreLock();
 			}
 		}
 
@@ -3530,26 +3629,13 @@ std::string CvConnectionService::CleanLuaErrorMessage(const char* errorMsg)
 	return cleanedError;
 }
 
-// Callback data structure for Lua external calls
-// The callback function lives in the "VoxDeorum.Callbacks" registry table under strCallId.
-struct LuaExternalCallbackData {
-	lua_State* L;
-	std::string strCallId;
-};
-
 // Static callback function for external calls
 void CvConnectionService::HandleExternalCallCallback(const ExternalCallResult& result, void* userData)
 {
 	LuaExternalCallbackData* pData = (LuaExternalCallbackData*)userData;
 	if (pData && pData->L)
 	{
-		// Vox Deorum: Must release game core lock before Lua execution to prevent
-		// ABBA deadlock with the UI thread (which holds LuaLock and may need GameCoreLock)
-		bool bHadLock = gDLL->HasGameCoreLock();
-		if (bHadLock)
-		{
-			ReleaseBridgeGameCoreLock();
-		}
+		BridgeLuaLock lock(CvConnectionService::GetInstance().IsLocalGameplay(pData->L));
 
 		// Get the callback function from our private registry table
 		if (PushPrivateFunction(pData->L, s_szCallbacksKey, pData->strCallId.c_str()))
@@ -3578,11 +3664,6 @@ void CvConnectionService::HandleExternalCallCallback(const ExternalCallResult& r
 		// Clean up the callback entry
 		ClearPrivateEntry(pData->L, s_szCallbacksKey, pData->strCallId.c_str());
 
-		// Restore game core lock if we had it
-		if (bHadLock)
-		{
-			gDLL->GetGameCoreLock();
-		}
 
 		// Clean up the callback data
 		delete pData;
@@ -3661,7 +3742,7 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 	{
 		// Create callback data
 		LuaExternalCallbackData* pCallbackData = new LuaExternalCallbackData;
-		pCallbackData->L = L;
+		pCallbackData->L = RegistrationOwner(L);
 		pCallbackData->strCallId = callId;
 
 		// Store the callback function in our private registry table under the call ID

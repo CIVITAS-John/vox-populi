@@ -2813,7 +2813,11 @@ namespace
 			lua_replace(S, LUA_GLOBALSINDEX);
 			ctx->threads[S] = t;
 			if(connection)
+			{
 				SetConnectionOwner(S, ctx, true);
+				SrvLog("ConnectionService client: channel=%d engine=%u script=%p callback=%p",
+				       SrvRemote::ThreadChannel(), id, (void*)S, (void*)L);
+			}
 			SrvLog("remote: CreateLuaThread(%s): engine thread %u, scratch thread %p (channel %u)", t.name.c_str(), id,
 			       (void*)S, ctx->chan);
 			return S;
@@ -3049,6 +3053,15 @@ namespace
 	};
 }  // namespace
 
+// Vox Deorum: Give the DLL the live desktop context without starting a second host.
+static lua_State* OpenConnectionGameplay(Database::Connection* db)
+{
+	lua_State* L = LuaOpenGameplay(db, SrvRemote::Context());
+	SrvRemote::Report("lua: ConnectionService gameplay VM: %p (channel %d, database %p, locale %s)",
+	                  (void*)L, SrvRemote::ThreadChannel(), (void*)db, LocActive() ? "ready" : "unavailable");
+	return L;
+}
+
 void* SrvPatchImport(HMODULE hModule, const char* szDll, const char* szFunc, void* pHook);	// srv_remote_db.cpp
 
 // After kRt_Boot loaded the DLL (issue 2504): the DLL's luaL_loadstring import slot (its x64 image only).
@@ -3067,6 +3080,11 @@ void SrvLuaInstall(HMODULE hDll)
 	}
 	s_tryConnection = hDll ? reinterpret_cast<TryLockConnection>(GetProcAddress(hDll, "DllTryLockConnectionLua")) : NULL;
 	SrvRemote::Report("lua: ConnectionService paired VM: %s", s_tryConnection ? "enabled" : "DLL hook absent");
+	// Vox Deorum: Older DLLs only expose the paired client hook.
+	typedef void (*SetGameplay)(decltype(&OpenConnectionGameplay), decltype(&LuaCloseGameplay));
+	if(s_tryConnection)
+		if(auto install = reinterpret_cast<SetGameplay>(GetProcAddress(hDll, "DllSetConnectionGameplayLua")))
+			install(OpenConnectionGameplay, LuaCloseGameplay);
 	o_loadstring = reinterpret_cast<PLoadString>(SrvPatchImport(hDll, "lua51_x64.dll", "luaL_loadstring", (void*)&HookLoadString));
 	SrvRemote::Report("lua: luaL_loadstring of the DLL %s: chunks it loads on its Lua threads run in the engine VM",
 	                  o_loadstring ? "hooked" : "NOT imported (nothing to redirect)");

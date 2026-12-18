@@ -234,6 +234,9 @@ lua_State* LuaCreateThread(const char* szName);
 void LuaFreeThread(lua_State* L);
 bool LuaLoadFile(lua_State* L, const char* szFile);
 void LuaHideDebug();								// after boot (engine-contract.md 10.5)
+// Vox Deorum: Desktop gameplay reuses the server bindings for one game at a time.
+lua_State* LuaOpenGameplay(Database::Connection* db, ICvGameContext1* context);
+void LuaCloseGameplay(lua_State* L);
 void LuaInstallEngineTables(Database::Connection* pDb);	// GameInfo, GameDefines, DB, Locale, MapModData, Modding, Events
 bool LuaRunString(const char* szChunk, const char* szName, std::string* pstrErr = NULL);
 bool LuaRunFile(const char* szPath, std::string* pstrErr = NULL);

@@ -499,11 +499,33 @@ DWORD WINAPI Contend(void*)
 	return scope.Enter(s_unregisterFid) ? 1 : 0;
 }
 
+// Exercise the actual engine-table chunk with a one-row database and no game process.
+void TestGameplayTables(lua_State* L)
+{
+	luaL_openlibs(L);
+	const char* fixture =
+		"function __SrvQuery(sql) "
+		"if sql:find('Defines') then return {{Name='LIMIT',Value=7}} end "
+		"return {{ID=0,Type='UNIT_TEST'}} end";
+	Check("gameplay bindings load locally", !HookLoadString(L, fixture) && !lua_pcall(L, 0, 0, 0)
+	      && !HookLoadString(L, kEngineTablesLua) && !lua_pcall(L, 0, 0, 0));
+	Check("local GameInfo retains iteration and lookup without desktop saves or listeners",
+	      !luaL_dostring(L, "assert(GameDefines.LIMIT==7 and not Modding and not GameEvents and not LuaEvents); "
+	                       "local row=GameInfo.Units()(); assert(row==GameInfo.Units[0] and row==GameInfo.Units.UNIT_TEST); "
+	                       "assert(DB.Query('SELECT ID FROM Units')().ID==0)"));
+	Check("standalone retains save and event bindings", !luaL_dostring(L, fixture)
+	      && !luaL_dostring(L, "__SrvSaveQuery=__SrvQuery") && !luaL_dostring(L, kEngineTablesLua)
+	      && !luaL_dostring(L, "assert(Modding.OpenSaveData().Query('SELECT ID')().ID==0 and GameEvents and LuaEvents)"));
+}
+
 // Load a script from the core channel after setup on the UI channel.
 DWORD WINAPI Drain(void* ptr)
 {
 	LuaCtx* ctx = static_cast<LuaCtx*>(ptr);
 	lua_State* S = ctx->threads.begin()->first;
+	lua_State* gameplay = luaL_newstate();
+	TestGameplayTables(gameplay);
+	lua_close(gameplay);
 	Check("both stacks follow the owner", Owner(S) == ctx && Owner(ctx->L) == ctx && ctx != Ctx());
 	Check("hook forwards after handoff",
 	      !HookLoadString(S, "return 0") && !lua_pcall(S, 0, 1, 0) && lua_tointeger(S, -1) == 18);

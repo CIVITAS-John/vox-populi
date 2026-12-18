@@ -239,6 +239,7 @@ private:
 
 		// False when another thread already holds the section. Never blocks.
 		bool TryAcquire();
+		void Acquire();
 
 		// Count this drain against the nesting cap for as long as the scope lives.
 		void PushDepth();
@@ -302,7 +303,12 @@ private:
 	
 	// Internal state
 	bool m_bInitialized;
-	lua_State* m_pLuaState;
+	lua_State* m_pLuaState; // Engine thread for client scripts and save data
+	lua_State* m_pGameplayState; // Aliases the engine thread outside desktop VP64
+	void ReleaseResources();
+	bool IsLocalGameplay(lua_State* L) const;
+	lua_State* RegistrationOwner(lua_State* L) const;
+	const char* PumpName() const;
 	ICvEngineScriptSystem1* m_pkScriptSystem;  // Cached script system instance
 
 	// Named Pipe server state
@@ -360,7 +366,7 @@ private:
 	// Vox Deorum: Routing policy of the outermost drain currently on the stack, so a
 	// nested DRAIN_AWAIT inherits it instead of quietly widening what may run. Only
 	// meaningful while m_iProcessingDepth is above zero, and written under m_csProcessing.
-	bool m_bUiDrainPolicy;
+	DrainCaller m_outerPump;
 
 	// Vox Deorum: Number of drains currently on the stack, always read and written under
 	// m_csProcessing. ForwardGameEvent can call ProcessMessages from inside Lua event

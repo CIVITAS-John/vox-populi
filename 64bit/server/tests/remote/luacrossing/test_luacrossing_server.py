@@ -91,6 +91,10 @@ def write_inls(s):
 
     # Exercise the actual load hook and ownership code with a stand-in for the engine IPC wait.
     parts = [rem[rem.index('const uint32_t kConnectionOwner'):rem.index('// ---- encoding ----')]]
+    # Run desktop and standalone table setup against the same deterministic SQL fixture.
+    lua = (REPO / 'server' / 'src' / 'srv_lua.cpp').read_text(encoding='utf-8')
+    start = lua.index('const char* kEngineTablesLua')
+    parts.append(lua[start:lua.index(')LUA";', start) + len(')LUA";')])
     for name in ('ScratchThread* FindThread(', 'int HookLoadString('):
         start = rem.index(name)
         parts.append(rem[start:function_end(rem, start)])

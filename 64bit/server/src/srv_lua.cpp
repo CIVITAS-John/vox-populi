@@ -73,7 +73,10 @@ namespace
 		const char* szState = lua_tostring(L, -1);
 		const std::string state = szState ? szState : "Main";
 		lua_pop(L, 1);
-		LogLine(state.c_str(), line.c_str());
+		if(s_pLuaLog)
+			LogLine(state.c_str(), line.c_str());
+		else
+			SrvLog("Gameplay Lua: %s", line.c_str());
 		return 0;
 	}
 
@@ -328,7 +331,7 @@ local function checked(query)
 end
 local Query = checked(__SrvQuery)
 __SrvQuery = nil
-local SaveQuery = checked(__SrvSaveQuery)
+local SaveQuery = __SrvSaveQuery and checked(__SrvSaveQuery)
 __SrvSaveQuery = nil
 local rawget, rawset, setmetatable, type, pairs, ipairs, tostring, error = rawget, rawset, setmetatable, type, pairs, ipairs, tostring, error
 
@@ -393,6 +396,8 @@ function DB.CreateQuery(sql) return function(...) return rowsIterator(Query(sql,
 
 -- Locale: installed by LocInstallLua (srv_loc.cpp) before this chunk runs.
 
+-- Vox Deorum: desktop saves and event listeners belong to the engine.
+if not SaveQuery then return end
 MapModData = {}
 Modding = {
 	OpenSaveData = function()
@@ -681,15 +686,20 @@ void LuaHideDebug()
 	LuaRunString("debug = nil", "=hide debug");
 }
 
-void LuaInstallEngineTables(Database::Connection* pDb)
+// Vox Deorum: Share the database, locale and deal API between mutually exclusive
+// server modes. Desktop adds native bindings in the DLL, without an engine gc_post.
+static void InstallEngineTables(Database::Connection* pDb, bool standalone)
 {
 	s_pDb = pDb;
 	lua_pushboolean(s_L, 0);
 	lua_pushcclosure(s_L, LuaQuery, 1);
 	lua_setglobal(s_L, "__SrvQuery");
-	lua_pushboolean(s_L, 1);
-	lua_pushcclosure(s_L, LuaQuery, 1);
-	lua_setglobal(s_L, "__SrvSaveQuery");
+	if(standalone)
+	{
+		lua_pushboolean(s_L, 1);
+		lua_pushcclosure(s_L, LuaQuery, 1);
+		lua_setglobal(s_L, "__SrvSaveQuery");
+	}
 	LocInstallLua(s_L);
 	LuaRunString(kEngineTablesLua, "=engine tables");
 	lua_newtable(s_L);
@@ -700,6 +710,77 @@ void LuaInstallEngineTables(Database::Connection* pDb)
 	lua_pushcfunction(s_L, LuaGetScratchDeal);
 	lua_setfield(s_L, -2, "GetScratchDeal");
 	lua_setglobal(s_L, "UI");
+}
+
+// Vox Deorum: The desktop scratch copy must never replace the player's pending deal.
+static unsigned int s_gameplayDeal;
+
+// Vox Deorum: Release wrappers and their temporary deal before the game is torn down.
+void LuaCloseGameplay(lua_State* L)
+{
+	lua_close(L);
+	s_L = NULL;
+	if(s_pScratch)
+		s_pScratch->Destroy();
+	if(s_pDeals)
+	{
+		s_pDeals->DestroyDeal(s_gameplayDeal);
+		s_pDeals->Destroy();
+	}
+	s_pDeals = NULL;
+	s_pScratch = NULL;
+	s_pUtility = NULL;
+	s_pDb = NULL;
+}
+
+// Vox Deorum: Only the remote host calls this. It never starts standalone Lua.
+lua_State* LuaOpenGameplay(Database::Connection* db, ICvGameContext1* context)
+{
+	if(s_L || !db || !context || !LocActive())
+	{
+		SrvLog("Gameplay Lua unavailable: existing VM=%p database=%p context=%p locale=%d",
+		       (void*)s_L, (void*)db, (void*)context, (int)LocActive());
+		return NULL;
+	}
+	s_L = luaL_newstate();
+	if(!s_L)
+	{
+		SrvLog("Gameplay Lua: luaL_newstate failed");
+		return NULL;
+	}
+	const long errors = LuaErrorCount();
+	luaL_openlibs(s_L);
+	lua_pushcfunction(s_L, LuaPrint);
+	lua_setglobal(s_L, "print");
+	LuaRunString("io, os, package, require, module, debug, loadfile, dofile = nil", "=desktop gameplay");
+	LuaRunString(kIpairsLua, "=ipairs");
+	InstallEngineTables(db, false);
+	s_pUtility = context->GetScriptSystemUtility();
+	ICvGame1* game = context->GetGame();
+	if(game)
+	{
+		s_pDeals = game->GetGameDeals();
+		game->Destroy();
+	}
+	if(s_pDeals)
+	{
+		s_gameplayDeal = s_pDeals->CreateDeal();
+		s_pScratch = s_pDeals->GetDeal(s_gameplayDeal);
+	}
+	if(!s_pScratch || !s_pUtility || errors != LuaErrorCount())
+	{
+		SrvLog("Gameplay Lua setup failed: scratch=%p utility=%p Lua errors=%ld",
+		       (void*)s_pScratch, (void*)s_pUtility, LuaErrorCount() - errors);
+		LuaCloseGameplay(s_L);
+		return NULL;
+	}
+	return s_L;
+}
+
+// Install the standalone host's libraries and event tables.
+void LuaInstallEngineTables(Database::Connection* pDb)
+{
+	InstallEngineTables(pDb, true);
 	// The DLL's libraries in the main state, as the engine registers them in its InGame state.
 	if(s_pUtility)
 	{

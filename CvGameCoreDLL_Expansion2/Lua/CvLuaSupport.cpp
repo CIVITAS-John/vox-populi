@@ -22,6 +22,9 @@
 //#include "!CvLuaApiExec.h"
 #include "!CvScriptingUID.h"
 #include "!VpScriptingSupport.h"
+// Vox Deorum: Local gameplay Lua owns its player and team arrays.
+#include "CvLuaPlayer.h"
+#include "CvLuaTeam.h"
 
 #include "../CvConnectionService.h"
 
@@ -464,6 +467,38 @@ namespace LuaSupport {
 
 	void LuaPCall(lua_State* L,lua_CFunction f) { luaVp_pcall(L,f); }
 	void LuaPCall(lua_State* L,lua_CVoidFunc f) { luaVp_pcall(L,f); }
+
+	// Vox Deorum: A local gameplay VM needs the DLL API without the engine's gc_post.
+	int RegisterGameplayData(lua_State* L)
+	{
+		lua_settop(L, 0); // Discard lua_cpcall user data before registration.
+		DoRegisterScriptDataNew(L);
+		// GamecorePostProcess.lua builds these arrays only in the engine's VM.
+		lua_createtable(L, MAX_PLAYERS, 0);
+		for (int i = 0; i < MAX_PLAYERS; ++i)
+		{
+			CvLuaPlayer::Push(L, &GET_PLAYER((PlayerTypes)i));
+			lua_rawseti(L, -2, i);
+		}
+		lua_setglobal(L, "Players");
+		lua_createtable(L, MAX_TEAMS, 0);
+		for (int i = 0; i < MAX_TEAMS; ++i)
+		{
+			CvLuaTeam::Push(L, &GET_TEAM((TeamTypes)i));
+			lua_rawseti(L, -2, i);
+		}
+		lua_setglobal(L, "Teams");
+
+		const char* required[] = { "Game", "Map", "GameInfo", "DB", "Locale", "UI" };
+		for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i)
+		{
+			lua_getglobal(L, required[i]);
+			if (!lua_istable(L, -1))
+				return luaL_error(L, "Missing gameplay table %s", required[i]);
+			lua_pop(L, 1);
+		}
+		return 0;
+	}
 
 	void RegisterScriptData( lua_State* L ) { if( !skipGamecoreCreation ) DoRegisterScriptData(L); }
 	void RunScript(lua_State* L, const char* script) { gDLL->GetScriptSystem()->LoadFile(L,script); }

@@ -28,6 +28,8 @@ namespace LuaSupport {
 
 	// Called to register all game script data into Lua.
 	void RegisterScriptData(lua_State* L);
+	// Vox Deorum: Register local bindings in a protected Lua call.
+	int RegisterGameplayData(lua_State* L);
 	
 	// Equivalent to what include(script) does in lua
 	void RunScript(lua_State* L, const char* script);
