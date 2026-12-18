@@ -96,6 +96,14 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   whether the server serves it (audit: `research/03-dll-engine-boundary/server-host.md` section 11).
 - Net loopback: every `send*` the DLL calls that has a `Response*` is queued and delivered after the current
   top-level call (section 11 of `server-host.md` has the list); a sender without a player argument is the active player.
+- Direct runs have no autosaves by default. Add `--autosave-dir saves --autosave-prefix Game42 --autosave-interval 2
+  --autosave-keep 2` to write `Game42-1.Civ5Save` at turn 2, `Game42-2.Civ5Save` at turn 4 and replace slot 1 at
+  turn 6. Loading a save continues the rotation by game turn. Reserve a unique prefix per game in a shared folder.
+  The server closes each temporary file before replacing the slot, writes no raw parts and never scans or deletes
+  other saves. Write failures produce a warning and play continues. The server writes `Game42-Victory.Civ5Save` separately when the game ends, unless given `--no-autosave-victory`.
+  In `server.cfg`, set `autosave_dir` to enable this. Defaults: `autosave_prefix=AutoSave`, `autosave_interval=1`
+  (0 for victory only), `autosave_keep=5`, `autosave_victory=1`. The parent directory must exist. Test with
+  `python -I server/tests/tools/test_autosaves.py` and `C5_SERVER_BIN` set to the server's bin folder.
 - The run folder gets `server.cfg`, `server.log`, `server-report.txt` (phases, result, every engine method the DLL
   called and whether the server or a generated zero stub answered), `turn-times.tsv`, `t000-summary.txt`,
   `final-summary.txt`, `cache\stats.db` (the DLL's own statistics), `Logs\` and, with `--save-out NAME`,

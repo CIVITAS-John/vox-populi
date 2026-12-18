@@ -249,6 +249,11 @@ def main():
                          "player's config.ini with LoggingEnabled = 0). Perf team 7004: the AI-logging paths cost "
                          "measurable turn time even when no log file is written")
     ap.add_argument('--idle-updates', type=int, default=10)
+    ap.add_argument('--autosave-dir', type=Path, help='direct mode: enable rotating .Civ5Save files in this folder')
+    ap.add_argument('--autosave-prefix', help='filename prefix reserved for this game (default AutoSave)')
+    ap.add_argument('--autosave-interval', type=int, help='save every N turns (default 1; 0 for victory only)')
+    ap.add_argument('--autosave-keep', type=int, help='number of rotating slots (default 5)')
+    ap.add_argument('--no-autosave-victory', action='store_true', help='skip the separate victory save')
     ap.add_argument('--max-updates', type=int, help='server.cfg max_updates_per_turn (the server default 2000): '
                     'updates without a new turn before the turn loop stops (a failure, or the end of a finished game, bug 0094)')
     ap.add_argument('--lua-probe', type=Path, action='append', default=[])
@@ -302,6 +307,17 @@ def main():
                     help='start although another team holds the quiet-machine lock (emergencies only, '
                          'logged; COMMON rule 16)')
     a = ap.parse_args()
+    if a.autosave_dir:
+        if a.remote_config:
+            ap.error('--autosave-dir applies to direct runs only')
+        if a.autosave_prefix is not None and (not a.autosave_prefix or any(c in a.autosave_prefix for c in '\\/:*?"<>|\r\n')):
+            ap.error('--autosave-prefix must be a filename prefix')
+        if a.autosave_interval is not None and a.autosave_interval < 0:
+            ap.error('--autosave-interval must be nonnegative')
+        if a.autosave_keep is not None and a.autosave_keep < 1:
+            ap.error('--autosave-keep must be positive')
+    elif a.no_autosave_victory or any(v is not None for v in (a.autosave_prefix, a.autosave_interval, a.autosave_keep)):
+        ap.error('autosave options require --autosave-dir')
     # COMMON rule 16 launch gate (perf/quietlock/gate.py, tracker 7006): refuse while another team holds the
     # quiet-machine lock; the holder's own runs pass (C5_QUIETLOCK_WHO); a gate error never blocks.
     if not a.remote_config:  # --remote-config only writes a config; the proxy starts that server
@@ -393,6 +409,12 @@ def main():
         cfg['dll_log_flags'] = a.dll_log_flags
     if a.max_updates is not None:
         cfg['max_updates_per_turn'] = a.max_updates
+    if a.autosave_dir:
+        cfg['autosave_dir'] = str(a.autosave_dir.resolve())
+        for key in ('autosave_prefix', 'autosave_interval', 'autosave_keep'):
+            if getattr(a, key) is not None:
+                cfg[key] = getattr(a, key)
+        cfg['autosave_victory'] = int(not a.no_autosave_victory)
     if a.options:
         cfg['options_file'] = str(a.options.resolve())
     lines = [f'# written by server/run_server.py from {a.spec}', f'# database {a.db} sha256 {sha256(a.db)}']

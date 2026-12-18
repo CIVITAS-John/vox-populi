@@ -298,10 +298,10 @@ Civ5SaveHeader SrvBuildSaveHeader(ICvGameContext1* pContext, const char* szGameD
 	return h;
 }
 
-// Writes <base>.pregame.bin and <base>.body.bin (the DLL-written parts, uncompressed) and, with szGameDir set,
-// <base>.Civ5Save (header + pregame + u32 2 + the deflated body).
+// Autosaves need only the .Civ5Save, published by Civ5WriteFile after closing the temporary file.
+// Explicit saves also write <base>.pregame.bin and <base>.body.bin for the comparison tools.
 bool SrvSaveCiv5Save(ICvGameContext1* pContext, const char* szBase, const char* szGameDir, const char* szDlcExclude,
-                     std::string& why)
+                     std::string& why, bool bWriteParts)
 {
 	FMemoryStream pre;
 	ICvPreGame1* pPre = pContext->GetPreGame();
@@ -330,7 +330,7 @@ bool SrvSaveCiv5Save(ICvGameContext1* pContext, const char* szBase, const char* 
 	pGame->Destroy();
 	const std::string base = szBase;
 	const std::string strPre = ToBytes(pre), strBody = ToBytes(body);
-	if(!WriteBytes(base + ".pregame.bin", strPre, why) || !WriteBytes(base + ".body.bin", strBody, why))
+	if(bWriteParts && (!WriteBytes(base + ".pregame.bin", strPre, why) || !WriteBytes(base + ".body.bin", strBody, why)))
 		return false;
 	char sz[256];
 	sprintf_s(sz, "pregame %zu bytes, body %zu bytes", strPre.size(), strBody.size());
@@ -341,7 +341,8 @@ bool SrvSaveCiv5Save(ICvGameContext1* pContext, const char* szBase, const char* 
 		std::string file;
 		if(!Civ5Pack(hb, strPre, strBody, file, why) || !WriteBytes(base + ".Civ5Save", file, why))
 			return false;
-		sprintf_s(sz, "; %s.Civ5Save %zu bytes (header %zu, zlib %s)", szBase, file.size(), hb.size(), Civ5ZlibVersion());
+		res += "; " + base;
+		sprintf_s(sz, ".Civ5Save %zu bytes (header %zu, zlib %s)", file.size(), hb.size(), Civ5ZlibVersion());
 		res += sz;
 	}
 	why = res;
@@ -350,7 +351,7 @@ bool SrvSaveCiv5Save(ICvGameContext1* pContext, const char* szBase, const char* 
 
 bool SrvSaveRaw(ICvGameContext1* pContext, const char* szBase, std::string& why)
 {
-	return SrvSaveCiv5Save(pContext, szBase, NULL, NULL, why);
+	return SrvSaveCiv5Save(pContext, szBase, NULL, NULL, why, true);
 }
 
 // Reads the pregame and the body files into the DLL. Returns false with the reason.

@@ -34,7 +34,7 @@
 bool SrvLoadCiv5Save(ICvGameContext1* pContext, ICvDLLDatabaseUtility1* pDbUtil, const char* szSave, const char* szLoadFileName,
                      std::string& why);
 bool SrvSaveCiv5Save(ICvGameContext1* pContext, const char* szBase, const char* szGameDir, const char* szDlcExclude,
-                     std::string& why);
+                     std::string& why, bool bWriteParts = true);
 
 // BEGIN 4253 PLAYER LIMITS (server/tests/limits/run_player_limits_test.py compiles this block on its own: keep it self-contained)
 // Issue 4253 (epic 0334, MC #1614 G1): one server.exe for the 22- and the 43-major DLL. The DLL writes its compiled
@@ -1014,8 +1014,58 @@ namespace
 		return t;
 	}
 
+	// Use the game turn for the slot so loading a checkpoint continues the same rotation.
+	struct Autosaves
+	{
+		std::string base;
+		int interval = 1, keep = 5;
+		bool victory = true;
+
+		// An omitted directory keeps the usual direct run free of autosaves.
+		bool Configure()
+		{
+			const std::string dir = Cfg("autosave_dir");
+			if(dir.empty())
+				return true;
+			const std::string prefix = Cfg("autosave_prefix", "AutoSave");
+			interval = CfgInt("autosave_interval", 1);
+			keep = CfgInt("autosave_keep", 5);
+			victory = CfgInt("autosave_victory", 1) != 0;
+			if(prefix.empty() || prefix.find_first_of("\\/:*?\"<>|") != std::string::npos)
+				return Fail("autosave_prefix must be a filename prefix");
+			if(interval < 0 || keep < 1)
+				return Fail("autosave_interval must be nonnegative and autosave_keep must be positive");
+			if(!CreateDirectoryA(dir.c_str(), NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+				return Fail(("cannot create autosave_dir: " + dir).c_str());
+			const DWORD attrs = GetFileAttributesA(dir.c_str());
+			if(attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+				return Fail(("invalid autosave_dir: " + dir).c_str());
+			base = dir + "\\" + prefix + "-";
+			return true;
+		}
+
+		// The core thread is waiting between Updates. Keep the last playable checkpoint on victory.
+		void Save(int turn, bool gameOver) const
+		{
+			if(base.empty() || (gameOver ? !victory : !interval || turn <= 0 || turn % interval != 0))
+				return;
+			const std::string path = base + (gameOver ? "Victory" : std::to_string((turn / interval - 1) % keep + 1));
+			std::string why;
+			if(!SrvSaveCiv5Save(s_pContext, path.c_str(), s_szGameDir, Cfg("save_dlc_exclude").c_str(), why, false))
+			{
+				// A locked slot must not terminate play or prevent the controller from collecting victory results.
+				Report("WARNING: autosave turn %d failed: %s", turn, why.c_str());
+				return;
+			}
+			Report("autosave turn %d: %s.Civ5Save", turn, path.c_str());
+		}
+	};
+
 	void PhaseTurnLoop(void*)
 	{
+		Autosaves autosaves;
+		if(!autosaves.Configure())
+			return;
 		s_hGo = CreateEventA(NULL, FALSE, FALSE, NULL);
 		s_hDone = CreateEventA(NULL, FALSE, FALSE, NULL);
 		HANDLE hThread = CreateThread(NULL, 64 * 1024 * 1024, CoreThread, NULL, 0, NULL);
@@ -1033,7 +1083,8 @@ namespace
 			}
 			++lTurnUpdates;
 			const int t = GameTurn();
-			if(t != iTurn)
+			const bool newTurn = t != iTurn;
+			if(newTurn)
 			{
 				const double now = NowS();
 				fprintf(s_pTurns, "%d\t%.3f\t%ld\n", iTurn, now - tTurn, lTurnUpdates);
@@ -1068,8 +1119,11 @@ namespace
 					Report("GAME OVER at turn %d: winner team %d, victory type %d, winning turn %d (elapsed), game state %d "
 					       "(1 over, 2 extended); the turn loop ends here after %ld updates of this turn", t,   // bug 0094
 					       iWinner, iVictory, iWinTurn, iState, lTurnUpdates);
+					autosaves.Save(t, true);
 					break;
 				}
+				if(newTurn)
+					autosaves.Save(t, false);
 			}
 			if(lTurnUpdates > lMaxUpdatesPerTurn)
 			{
