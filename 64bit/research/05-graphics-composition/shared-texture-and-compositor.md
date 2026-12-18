@@ -2414,7 +2414,13 @@ Stand-ins on Windows, Radeon RX 7900 XT system, master a545ce0fb, no save: ring_
 with matching --sync cpu or fence, consumer --no-present --frames 24 --bound-us 150000 (640x360, four slots).
 Without submission both modes delivered four exact frames then missed 20 waits. With RingSource::pollExact
 both delivered 24 exact frames and released 24 uses. The test omits readback because mapping can submit work.
-After 2 ms only the owner thread flushes, at most once per exact wait with pending queries and no free
-candidate. Bounded waits and recovery after a reported hang are unchanged. The lockstep line counts these
+After 2 ms the current insertion thread flushes, at most once per exact wait with pending queries and no free
+candidate. Bounded waits retain their quiet window. The lockstep line counts these
 submissions in ring_exact_flushes. The regression test allows 500000 us per frame for slow machines.
 The flush submits work; completion checks still govern reuse [C].
+
+Live follow-up (Steam 4390913): the shell opened the source and waited for frame 205 on different
+threads. The opener-only poll recorded zero releases and zero flushes [L]. With --no-present now opening
+on a separate thread, fence mode reproduced 4 exact and 20 missed waits. Polling on the serialized
+insertion thread delivered and released 24/24 in both modes [L]. Exact waits keep polling every 0.25 ms
+even after the bounded deadline; the server may still be waiting for a slot [C].

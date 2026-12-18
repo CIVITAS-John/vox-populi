@@ -15,6 +15,7 @@
 #include "../ring_source.h"
 #include <dxgi1_2.h>
 #include <vector>
+#include <thread>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -189,7 +190,15 @@ int wmain(int argc, wchar_t** argv)
 	uint32_t v3Gen = 0;
 	if (!v3)
 	{
-		if (!src.open(dev, ctx, base)) { log.line("source open refused"); return 4; }
+		// Civ V can open on the main thread, then serialize insertions on other threads.
+		bool opened = false;
+		if (noPresent)
+		{
+			std::thread opener([&] { opened = src.open(dev, ctx, base); });
+			opener.join();
+		}
+		else opened = src.open(dev, ctx, base);
+		if (!opened) { log.line("source open refused"); return 4; }
 		sec = const_cast<void*>(src.section());
 		src.setSamples(samples);   // ticket 0809 (before the first request: it goes with it)
 		src.request(w, h);
@@ -386,7 +395,7 @@ int wmain(int argc, wchar_t** argv)
 			}
 			else ++i;
 		}
-		if (!v3) src.poll(Qpc());
+		if (!v3) src.pollRender();
 		int64_t r1 = Qpc();
 		// 4. "present": flush, at most 2 frames in flight
 		double throttleUs = 0;
@@ -421,7 +430,7 @@ int wmain(int argc, wchar_t** argv)
 	{
 		ctx->ClearRenderTargetView(bb.rtv, bg0);   // a little work and a flush, as the EXE's next frames would bring
 		ctx->Flush();
-		src.poll(Qpc()); ++drainPolls; Sleep(1);
+		src.pollRender(); ++drainPolls; Sleep(1);
 	}
 	log.line("drain: pending %d after %d polls, %.1f ms", src.pending(), drainPolls, Ms(Qpc() - d0));
 	if (csv)

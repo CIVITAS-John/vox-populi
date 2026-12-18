@@ -132,7 +132,7 @@ def test_premise_fence_x64_to_x86(run, desk):
 
 @pytest.mark.parametrize("sync", ["fence", "cpu"])
 def test_exact_without_present(run, sync):
-    """Fill the ring without Present or readback, then require progress beyond its capacity."""
+    """Open on a different thread, then require progress without Present or readback."""
     base = run.base()
     pr = producer(run, base, "--sync", sync)
     co = consumer(run, base, "--sync", sync, "--frames", "24", "--no-present", "--bound-us", "500000")

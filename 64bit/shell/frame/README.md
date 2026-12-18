@@ -36,8 +36,8 @@ python -m pytest -q shell/frame/tests/test_ring.py
   `VPFramePublish::exePid` changes (a new composite numbers its frames from 1). The sink increments
   `skippedBusyTotal` on every Busy answer.
 - **Composite (3304)**: `open()` resets the slot claims and asks for a fresh generation; call `request()` before the
-  first publish; `poll()` from any thread is safe (only the owner thread touches the context); `close()` before
-  `ResizeBuffers`. `waitFor()` also completes earlier releases while it waits.
+  first publish; `poll()` from any thread is safe (only the opener polls GPU queries through this API); `close()` before
+  `ResizeBuffers`. Serialized insertions use `pollRender()` or `pollExact()` on the current context thread, which may differ from the opener. `waitFor()` also completes earlier releases while it waits.
 - **Since 3306 (2026-11-13)**: `camEvent()`, `freeSlots()`, `setState()` and `takeResized()` are optional members of
   `FrameSink` itself (defaults: none, 1, nothing, false), so a host uses them on any sink without a down-cast;
   `RingSource::waitFor` runs its slow checks (`serverOk`, the release poll) at most every 0.25 ms and never in the last
