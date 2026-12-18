@@ -64,3 +64,35 @@ jobs:
             ${{ runner.temp }}/vd/release/bin/*.dll
             ${{ runner.temp }}/vd/release/bin/*.exe
             ${{ runner.temp }}/vd/release/bin/*.pdb
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/vox-deorum-vp64' && github.repository == 'CIVITAS-John/vox-populi'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vd-x64-release
+      - name: Publish the x64 gamecore and matching symbols
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="vd-x64-$GITHUB_SHA"
+          # A rerun must never replace a binary that may already be pinned.
+          if ready=$(gh release view "$tag" --json isDraft,isPrerelease,assets --jq '
+            (.isDraft == false and .isPrerelease == false) and
+            ([.assets[] | select(.size > 0) | .name] |
+              contains(["CvGameCore_Expansion2.dll", "CvGameCore_Expansion2.pdb"]))'); then
+            if [[ "$ready" != true ]]; then
+              echo "::error::$tag exists but is incomplete or unpublished."
+              exit 1
+            fi
+            echo "$tag already exists; keeping the original assets."
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+            --notes "VD x64 Release from run $GITHUB_RUN_ID" \
+            CvGameCore_Expansion2.dll CvGameCore_Expansion2.pdb
