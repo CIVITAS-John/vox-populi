@@ -10549,14 +10549,12 @@ void CvPlayer::doTurnPostDiplomacy()
 
 			if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
 			{
+				// if a vassal, this forces the master's ideology
 				ChooseIdeology();
 			}
-			else
-			{
-				// Force an ideology update for human vassals, if applicable
-				GetPlayerPolicies()->DoMasterIdeology();
-			}
 		}
+		// check if human or AI will swap ideology (for AI only, this includes logic for swapping due to ideological pressure)
+		GetPlayerPolicies()->DoMasterIdeology();
 	}
 
 	// Science
