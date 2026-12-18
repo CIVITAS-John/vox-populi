@@ -4062,11 +4062,17 @@ static void CompositeSource(ID3D11RenderTargetView* rtv)
 		// machine loaded by two games, 2026-11-13 08:50 [L stand-in; that GetData is the cause is inferred])
 		const int64_t pollEvery = g_freq.QuadPart / 4000, quiet = g_lkUvDeadline - g_freq.QuadPart / 2000;
 		int64_t lastPoll = 0;
+		bool submitted = false;
 		auto ready = [&]() {
 			if (ring)
 			{
 				int64_t now = Qpc();
-				if (now < quiet && now - lastPoll >= pollEvery) { src->poll(now); lastPoll = now; }
+				if (now < quiet && now - lastPoll >= pollEvery)
+				{
+					if (g_cfg.lockstepExact) g_ring->pollExact(now, row.wait0, submitted);
+					else src->poll(now);
+					lastPoll = now;
+				}
 			}
 			if (src->newest() >= want) return true;
 			return (held = LkHeld(want)) != 0;   // ticket 0691
@@ -5691,12 +5697,12 @@ static void StatsTick(int64_t now)
 		double wM, wP, wX, uM, uP, uX;
 		MeanP99(g_lkWaitUs, g_nLkWait, wM, wP, wX);
 		MeanP99(g_lkUvUs, g_nLkUv, uM, uP, uX);
-		char ring[256] = "";
+		char ring[384] = "";
 		if (g_ring)
 		{
 			const vpframe::RingSourceStats& rs = g_ring->stats();
-			_snprintf_s(ring, _TRUNCATE, " ring_gen=%u ring_sync=%u ring_exact=%lld ring_older=%lld ring_none=%lld ring_released=%lld ring_fence_waits=%lld ring_claim_retries=%lld ring_pending=%d",
-				g_ring->generation(), g_ring->syncInForce(), rs.exact, rs.older, rs.none, rs.released, rs.fenceWaits, rs.claimRetries, g_ring->pending());
+			_snprintf_s(ring, _TRUNCATE, " ring_gen=%u ring_sync=%u ring_exact=%lld ring_older=%lld ring_none=%lld ring_released=%lld ring_fence_waits=%lld ring_claim_retries=%lld ring_pending=%d ring_exact_flushes=%lld",
+				g_ring->generation(), g_ring->syncInForce(), rs.exact, rs.older, rs.none, rs.released, rs.fenceWaits, rs.claimRetries, g_ring->pending(), rs.exactFlushes);
 		}
 		Log("lockstep 1s: lockstep=%d src=%s open=%d bound_us=%u giveup=%d hook=%s pub_uv=%d pub_present=%d exact=%d older=%d none=%d nopub=%d noins=%d "
 			"waits=%d wait_mean_us=%.1f wait_p99_us=%.1f wait_max_us=%.1f late_start=%d overrun=%d overrun_max_us=%.1f wait_off=%d giveups=%d recoveries=%d gave_up=%d "

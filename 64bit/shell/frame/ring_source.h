@@ -18,6 +18,7 @@ struct RingSourceStats
 {
 	int64_t exact = 0, older = 0, none = 0;   // acquire() results
 	int64_t claimRetries = 0;                // a slot claim lost the Dekker race (server took the slot) and fell back
+	int64_t exactFlushes = 0;                // submissions to unblock a full ring during exact waits
 	int64_t released = 0;                    // slot uses whose event query completed (slotReleased written)
 	int64_t generations = 0;                 // ring generations opened
 	int64_t serverChanges = 0;               // a new server pid (restart) or the server gone
@@ -45,6 +46,8 @@ public:
 	Take acquire(ID3D11DeviceContext* ctx, int64_t frameId, SourceFrame& out) override;
 	void release(ID3D11DeviceContext* ctx, const SourceFrame& f) override;
 	void poll(int64_t nowQpc) override;
+	// Poll during one exact wait; submitted starts false for each wait.
+	void pollExact(int64_t nowQpc, int64_t waitStart, bool& submitted);
 	void close() override;
 	const char* name() const override { return "ring"; }
 

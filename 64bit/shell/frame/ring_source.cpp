@@ -529,6 +529,22 @@ void RingSource::poll(int64_t nowQpc)
 	}
 }
 
+// Present may be suppressed. Submit pending reads once if the producer has no
+// candidate left. Only complete() can release a claim after the GPU finishes.
+void RingSource::pollExact(int64_t nowQpc, int64_t waitStart, bool& submitted)
+{
+	poll(nowQpc);
+	if (submitted || GetCurrentThreadId() != m_owner || !m_sec || !m_gen || !m_pendN) return;
+	// Give already submitted work 2 ms to finish before forcing another batch.
+	if (nowQpc - waitStart < ring::QpcFreq() / 500) return;
+	const int latest = VPFRAME_RING(m_sec)->latestSlot;
+	for (uint32_t s = 0; s < m_slotCount; ++s)
+		if ((int)s != latest && !m_out[s]) return;
+	m_ctx->Flush();
+	m_stats.exactFlushes++;
+	submitted = true;
+}
+
 void RingSource::close()
 {
 	if (m_sec && GetCurrentThreadId() == m_owner && m_ctx) complete();
