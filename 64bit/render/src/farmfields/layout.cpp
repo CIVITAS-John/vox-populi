@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "c5r/forest/crtrand.h"
+#include "c5r/liveterrain/coastlines.h"
 
 namespace c5r { namespace farmfields {
 
@@ -93,8 +94,8 @@ struct Seed {
 class Layouter {
 public:
     Layouter(uint32_t gameSeed, const FieldParams& f, int32_t bx, int32_t by, const double window[4], const double bounds[4],
-             const LayoutParams& params)
-        : f_(f), rng_(plotSeed(gameSeed ^ 0x5EED0B1Cu, bx, by)), p_(params)
+             const LayoutParams& params, const WallRuns* walls)
+        : f_(f), rng_(plotSeed(gameSeed ^ 0x5EED0B1Cu, bx, by)), p_(params), walls_(walls)
     {
         std::memcpy(w_, window, sizeof w_);
         std::memcpy(b_, bounds, sizeof b_);
@@ -111,6 +112,7 @@ private:
     FieldParams f_;
     forest::CrtRand rng_;
     LayoutParams p_;
+    const WallRuns* walls_ = nullptr;
     double w_[4], b_[4];
     int cols_ = 0, rows_ = 0;
     std::vector<std::vector<uint64_t>> cells_;
@@ -186,6 +188,8 @@ private:
     // Traces one half line; true when it stopped at the piece length (its end then dangles and may continue).
     bool traceHalf(uint32_t li, uint32_t partner, Pt p0, uint8_t family, double sign);
     void offsetSeeds(uint32_t li, std::deque<Seed>& q);
+    void insertWalls();
+    double coastSide(Pt p) const;
     void build(BlockGraph& g);
 };
 
@@ -268,8 +272,9 @@ bool Layouter::traceHalf(uint32_t li, uint32_t partner, Pt p0, uint8_t family, d
         for (const Hit& h : hits) {
             const uint32_t v = vertex(h.p);
             lines_[h.line].marks.push_back(Mark{h.seg, h.s, v});
-            if (isNear || lines_[h.line].family == family) {
-                // a line of the own family (or the line itself), or any hit once near: the line ends there (3.4)
+            if (isNear || lines_[h.line].family == family || lines_[h.line].family == 0) {
+                // a line of the own family (or the line itself), or any hit once near: the line ends there (3.4); a coast
+                // line ends every farm line that meets it (ticket 5660: the split leaves three handles, 3.4)
                 TLine& L = lines_[li];
                 L.pts.push_back(h.p);
                 L.vEnd = v;
@@ -312,8 +317,79 @@ void Layouter::offsetSeeds(uint32_t li, std::deque<Seed>& q)
     }
 }
 
+// Ticket 5660 (farm-fields-layout.md 20): the coast runs as lines of family 0, each with its own tag (above every farm
+// tag), in the grid before any seed, as the bake's lines are in stock's graph before the first farm.
+void Layouter::insertWalls()
+{
+    if (!walls_) return;
+    uint32_t tag = 0x80000000u;
+    for (const std::vector<double>& run : *walls_) {
+        const size_t n = run.size() / 2;
+        if (n < 2) continue;
+        const uint32_t li = static_cast<uint32_t>(lines_.size());
+        lines_.emplace_back();
+        TLine& L = lines_[li];
+        L.family = 0;
+        L.tag = tag++;
+        // the points as given (only exact repeats dropped): no collinear merge, whose drift over many dense points would move
+        // the junctions off the coast line (a farm edge then ends up to 0.2 L past it)
+        for (size_t k = 0; k < n; ++k) {
+            const Pt q{run[2 * k], run[2 * k + 1]};
+            if (L.pts.empty() || L.pts.back().x != q.x || L.pts.back().y != q.y) L.pts.push_back(q);
+        }
+        if (L.pts.size() < 2) {
+            lines_.pop_back();
+            continue;
+        }
+        L.vStart = vertex(L.pts.front());
+        const Pt& e = L.pts.back();
+        L.vEnd = (e.x == L.pts.front().x && e.y == L.pts.front().y) ? L.vStart : vertex(e);
+        for (uint32_t si = 0; si + 1 < static_cast<uint32_t>(L.pts.size()); ++si) addSeg(li, si);
+    }
+}
+
+// Ticket 5660 (farm-fields-layout.md 20.3): the signed distance of p from the nearest coast run within kCoastSideReach L,
+// > 0 on the land side (the left), < 0 on the water side, by the side of the nearest segment, or at a shared point by the
+// sum of the two segments' left normals (the polyline's pseudonormal). No coast run that near: +kCoastSideReach.
+double Layouter::coastSide(Pt p) const
+{
+    const double kCoastSideReach = 128.0;
+    double best = kCoastSideReach * kCoastSideReach;
+    double side = 1;
+    for (const TLine& L : lines_) {
+        if (L.family != 0) continue;
+        const size_t n = L.pts.size();
+        for (size_t i = 0; i + 1 < n; ++i) {
+            const Pt a = L.pts[i], b = L.pts[i + 1];
+            const double dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+            if (len2 <= 0) continue;
+            double t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+            t = t < 0 ? 0 : (t > 1 ? 1 : t);
+            const double qx = a.x + t * dx, qy = a.y + t * dy;
+            const double d2 = (p.x - qx) * (p.x - qx) + (p.y - qy) * (p.y - qy);
+            if (d2 >= best) continue;
+            best = d2;
+            const double len = std::sqrt(len2);
+            double nx = -dy / len, ny = dx / len;   // the left normal of this segment
+            // at a shared point the pseudonormal: add the left normal of the neighbouring segment there
+            const size_t j = t <= 0 ? (i > 0 ? i - 1 : n) : (t >= 1 ? (i + 2 < n ? i + 1 : n) : n);
+            if (j != n) {
+                const Pt c = L.pts[j], e = L.pts[j + 1];
+                const double ex = e.x - c.x, ey = e.y - c.y, el = std::sqrt(ex * ex + ey * ey);
+                if (el > 0) {
+                    nx += -ey / el;
+                    ny += ex / el;
+                }
+            }
+            side = nx * (p.x - qx) + ny * (p.y - qy);
+        }
+    }
+    return side < 0 ? -std::sqrt(best) : std::sqrt(best);
+}
+
 void Layouter::run(BlockGraph& g)
 {
+    insertWalls();
     // point seeds: every tile point strictly inside the window, each inserted at rand() % k (3.3)
     std::vector<Seed> points;
     const int i0 = static_cast<int>(std::floor(w_[0] / kSeedPeriod)), i1 = static_cast<int>(std::floor(w_[2] / kSeedPeriod));
@@ -496,6 +572,16 @@ void Layouter::build(BlockGraph& g)
             }
         }
         if (!ok || h != h0 || junctionEdges > kMaxFaceEdges) continue;
+        // ticket 5660 (farm-fields-layout.md 20.3): a coast line is one-sided. Its points lie 5 samples to the left of the
+        // shore, on the land, so a field face (walked with its inside on the left) walks a coast edge forward; a face that
+        // walks one backward lies on the water side and is no field (stock shows no field past its coast line [L])
+        bool waterSide = false;
+        for (uint32_t hh : cyc)
+            if (g.edges[hh >> 1].family == 0 && (hh & 1)) {
+                waterSide = true;
+                break;
+            }
+        if (waterSide) continue;
         std::vector<Pt> ring;
         for (uint32_t hh : cyc) {
             const GraphEdge& E = g.edges[hh >> 1];
@@ -522,6 +608,17 @@ void Layouter::build(BlockGraph& g)
         f.area = a2 * 0.5;
         f.cx = cx / (3.0 * a2);
         f.cy = cy / (3.0 * a2);
+        // ticket 5660: no field past the coast line: a face with its centroid, or any corner by more than kCoastSlack L, on
+        // the water side is dropped (faces that do not touch the line, and the rare face that leaves it along a farm edge)
+        bool past = false;
+        bool anyCoast = false;
+        for (const TLine& L : lines_) anyCoast = anyCoast || L.family == 0;
+        if (anyCoast) {
+            const double kCoastSlack = 0.5;
+            past = coastSide(Pt{f.cx, f.cy}) < 0;
+            for (size_t i = 0; !past && i < ring.size(); ++i) past = coastSide(ring[i]) < -kCoastSlack;
+        }
+        if (past) continue;
         for (const Pt& p : ring) {
             f.pts.push_back(p.x);
             f.pts.push_back(p.y);
@@ -692,7 +789,7 @@ bool blockWindow(int32_t bx, int32_t by, const double bounds[4], double out[4])
 }
 
 Status layoutBlock(uint32_t gameSeed, const FieldParams& f, int32_t bx, int32_t by, const double bounds[4], BlockGraph& out,
-                   const LayoutParams& params)
+                   const LayoutParams& params, const WallRuns* walls)
 {
     out = BlockGraph();
     if (!bounds || !std::isfinite(bounds[0]) || !std::isfinite(bounds[1]) || !std::isfinite(bounds[2]) || !std::isfinite(bounds[3]) ||
@@ -707,10 +804,122 @@ Status layoutBlock(uint32_t gameSeed, const FieldParams& f, int32_t bx, int32_t 
         out = std::move(g);
         return Status::Ok();
     }
-    Layouter l(gameSeed, f, bx, by, w, bounds, params);
+    Layouter l(gameSeed, f, bx, by, w, bounds, params, walls && !walls->empty() ? walls : nullptr);
     l.run(g);
     out = std::move(g);
     return Status::Ok();
+}
+
+// ---- the coast (ticket 5660) ----
+
+char coastClassOf(uint32_t f)
+{
+    if (f & 0xF3EF9FFFu) return (f & 0x400u) ? 'M' : 'L';   // live-terrain.md 8.10.1 step 1: land, the mountain mark
+    if (f & 0x0C102000u) return 'c';
+    return 'o';
+}
+
+uint32_t coastFlagsOf(char cls)
+{
+    switch (cls) {
+    case 'L': return 0x1u;      // grassland: land, no mountain mark
+    case 'M': return 0x400u;    // mountain
+    case 'c': return 0x2000u;   // coast
+    case 'o': return 0x4000u;   // ocean
+    default: return 0;
+    }
+}
+
+Status coastWallLines(const CoastInput& coast, uint32_t mapW, uint32_t mapH, std::vector<std::vector<double>>& out)
+{
+    out.clear();
+    if (!mapW || !mapH || coast.cls.size() != static_cast<size_t>(mapW) * mapH)
+        return Status::fail(Err::BadLayout, "coastWallLines: " + std::to_string(coast.cls.size()) + " class letters for a " +
+                                                std::to_string(mapW) + " x " + std::to_string(mapH) + " map");
+    std::vector<uint32_t> flags(coast.cls.size());
+    for (size_t i = 0; i < flags.size(); ++i) {
+        flags[i] = coastFlagsOf(coast.cls[i]);
+        if (!flags[i]) return Status::fail(Err::BadLayout, "coastWallLines: class letter '" + std::string(1, coast.cls[i]) + "' at plot " +
+                                                               std::to_string(i));
+    }
+    const liveterrain::MapFrame fr = liveterrain::standardFrame(static_cast<int>(mapW), static_cast<int>(mapH), coast.wrapX);
+    std::vector<liveterrain::CoastPolyline> polys, graph;
+    C5R_TRY(liveterrain::coastPolylines(fr, flags, coast.seed, polys));
+    C5R_TRY(liveterrain::farmGraphCoastLines(polys, graph));
+    const double widthS = 64.0 * mapW;
+    for (const liveterrain::CoastPolyline& L : graph) {
+        if (L.pts.size() < 2) continue;
+        std::vector<double> v;
+        v.reserve(2 * L.pts.size() + 2);
+        for (const liveterrain::CoastPoint& p : L.pts) {
+            v.push_back(p.x);
+            v.push_back(p.y / kLayoutYScale);
+        }
+        if (L.closed) {   // 0x59CB60: the last chunk ends on the first chunk's start junction (one map width over when it wrapped)
+            const double k = coast.wrapX ? std::floor((L.pts.back().x - L.pts.front().x) / widthS + 0.5) : 0.0;
+            v.push_back(L.pts.front().x + k * widthS);
+            v.push_back(L.pts.front().y / kLayoutYScale);
+        }
+        out.push_back(std::move(v));
+    }
+    return Status::Ok();
+}
+
+void wallRunsIn(const std::vector<std::vector<double>>& lines, bool wrapX, double mapWidthL, const double window[4], WallRuns& out,
+                uint64_t& key)
+{
+    out.clear();
+    const double x0 = window[0] - 1.0, y0 = window[1] - 1.0, x1 = window[2] + 1.0, y1 = window[3] + 1.0;
+    const int kmax = wrapX ? 1 : 0;
+    for (const std::vector<double>& L : lines) {
+        const size_t n = L.size() / 2;
+        if (n < 2) continue;
+        double lx0 = L[0], lx1 = L[0], ly0 = L[1], ly1 = L[1];
+        for (size_t i = 1; i < n; ++i) {
+            lx0 = (std::min)(lx0, L[2 * i]);
+            lx1 = (std::max)(lx1, L[2 * i]);
+            ly0 = (std::min)(ly0, L[2 * i + 1]);
+            ly1 = (std::max)(ly1, L[2 * i + 1]);
+        }
+        if (ly1 < y0 || ly0 > y1) continue;
+        for (int k = -kmax; k <= kmax; ++k) {
+            const double sh = k * mapWidthL;
+            if (lx1 + sh < x0 || lx0 + sh > x1) continue;
+            std::vector<double> run;
+            for (size_t i = 0; i + 1 < n; ++i) {
+                const double ax = L[2 * i] + sh, ay = L[2 * i + 1], bx = L[2 * i + 2] + sh, by = L[2 * i + 3];
+                const bool meets = !((std::max)(ax, bx) < x0 || (std::min)(ax, bx) > x1 || (std::max)(ay, by) < y0 || (std::min)(ay, by) > y1);
+                if (meets) {
+                    if (run.empty()) {
+                        run.push_back(ax);
+                        run.push_back(ay);
+                    }
+                    run.push_back(bx);
+                    run.push_back(by);
+                } else if (!run.empty()) {
+                    out.push_back(std::move(run));
+                    run.clear();
+                }
+            }
+            if (!run.empty()) out.push_back(std::move(run));
+        }
+    }
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) {
+        for (int b = 0; b < 8; ++b) {
+            h ^= (v >> (8 * b)) & 0xFF;
+            h *= 1099511628211ull;
+        }
+    };
+    for (const std::vector<double>& r : out) {
+        mix(r.size());
+        for (double d : r) {
+            uint64_t u;
+            std::memcpy(&u, &d, sizeof u);
+            mix(u);
+        }
+    }
+    key = out.empty() ? 0 : (h ? h : 1);
 }
 
 bool earClip(const double* xy, size_t n, std::vector<uint32_t>& tris) { return earClipT(xy, n, tris); }

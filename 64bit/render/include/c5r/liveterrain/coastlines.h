@@ -91,6 +91,27 @@ struct CoastCurves {
 Status buildCoastCurves(const MapFrame& frame, const PlotTable& plots, const CoastStyles& styles, uint32_t seed,
                         CoastCurves& out);
 
+// ---------------------------------------------------------------- the farm graph's coast lines (ticket 5660)
+// CreateTerrain also hands the coast to the farm layout's graph (0x566AA0 at 0x709F23, then 0x59CB60 per line;
+// farm-fields-layout.md section 20): every land/coast polyline after the jitter (step 6), so that the farm lines stop at
+// the shore. One polyline: its type (0 land/coast, 1 coast/ocean), whether it is closed, its points (samples).
+struct CoastPolyline {
+    int type = 0;
+    bool closed = false;
+    std::vector<CoastPoint> pts;
+};
+// Steps 1-6 alone (no coast styles): the extracted and jittered polylines in rand order, from one pattern-cell flag
+// word per plot (heightfield::patternCellFlags; W x H of the frame, y * W + x). Their points are the points
+// buildCoastCurves's step 7 starts from. Errors: BadLayout (sizes, a plot outside the grid), Unsupported (> 256 plots).
+Status coastPolylines(const MapFrame& frame, const std::vector<uint32_t>& plotFlags, uint32_t seed, std::vector<CoastPolyline>& out);
+// 0x566AA0: for every type-0 polyline of n points (in order), two Chaikin rounds (n -> 4n - 6 points), then 4n - 6
+// points of the 3-point quadratic B-spline through them at parameters spaced evenly over [0, 4n - 8], each moved 5
+// samples along the left normal (-t.y, t.x) / |t| of the 3-point derivative there. Type-1 lines give nothing.
+Status farmGraphCoastLines(const std::vector<CoastPolyline>& polys, std::vector<CoastPolyline>& out);
+// A frame with exact grid constants: hex (q, r) at sample (64 q + 32 r + 32, 64 r + 128), plot (x, y) at cell (x, y + 2)
+// (the EXE's own constants differ in the fourth digit, live-terrain.md 7.5; the farm layout's plot centres use these).
+MapFrame standardFrame(int w, int h, bool wrapX);
+
 // Step 8 alone: the point array and the boundary and fill ranges of a given list of lines (in that order), as
 // buildCoastCurves makes them. randDraws becomes the lines' sum; randStateAfter is left 0. (4913: a live curve set
 // made of load-time lines and changed lines.) Errors: BadLayout (a line whose waterline has fewer than 2 points).

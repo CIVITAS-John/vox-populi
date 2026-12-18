@@ -13,7 +13,9 @@ of its own (Next goes on, Cancel stops), the same paragraph on the finished page
 Fixture installers from tools/harness/tests/test_installer.py's synthetic work folders, with install_stub.iss (the
 checks only; it writes a stub record): "Vox Populi 5.5.1" (a fixture DLL that a fixture version table names
 Release-5.5.1, with fixture .modinfo hashes), and the same build from a 5-column table (no .modinfo hashes: not
-checked). Every install is silent, in test mode, on a hidden desktop; every tree is synthetic, under
+checked). Ticket 5682 (fork #99): the 6-column table is vp_releases.py's own output on a synthetic git repository
+with a Release-5.5.1 tag (the fixture DLL and .modinfo files, LF), so the installed files with Windows line endings
+(CR LF) are checked against what the generator writes. Every install is silent, in test mode, on a hidden desktop; every tree is synthetic, under
 C:/c5-64bit-work/2600/w2602/ (removed at the end). Nothing of the game or of Vox Populi is read.
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,6 +35,8 @@ INST = HERE.parent
 REPO = INST.parent.parent
 sys.path.insert(0, str(REPO / 'tools' / 'harness' / 'tests'))
 import test_installer as ti  # noqa: E402
+sys.path.insert(0, str(INST))
+import vp_releases  # noqa: E402
 
 CP, DLL, q = ti.CP, ti.DLL, ti.q
 VP = '(2) Vox Populi'
@@ -53,11 +58,36 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
+def crlf(b):
+    """Ticket 5682: the bytes with Windows line endings (every LF gets a CR before it)."""
+    return b.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+
+
+def git(repo, *args):
+    r = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise AssertionError('git %s: %s' % (' '.join(args), r.stderr))
+
+
 def version_table(path: Path, modinfo=True):
-    head = '# sha256\tsize\trelease\tmajor_civs\tlink' + ('\tmodinfo' if modinfo else '')
-    row = '%s\t%d\t%s\t22\t%s%s' % (sha(VP551), len(VP551), REL, ti.LINK, REL)
+    """modinfo: vp_releases.py's table of a synthetic repository whose Release-5.5.1 tag holds the fixture DLL and
+    .modinfo files (ticket 5682); otherwise a 5-column fixture table (no .modinfo hashes)."""
     if modinfo:
-        row += '\t' + ','.join(sorted([sha(REL_CP), sha(REL_VP)]))
+        repo = path.parent / (path.stem + '-repo')
+        for rel, b in ((CP + '/' + DLL, VP551), (CP + '/' + CP_MI_NAME, REL_CP), (VP + '/' + VP_MI_NAME, REL_VP)):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_bytes(b)
+        git(repo, 'init', '-q')
+        git(repo, 'config', 'user.email', 'fixture@example.invalid')
+        git(repo, 'config', 'user.name', 'fixture')
+        git(repo, 'config', 'core.autocrlf', 'false')
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', REL)
+        git(repo, 'tag', REL)
+        path.write_text(vp_releases.table(repo), encoding='utf-8', newline='\n')
+        return path
+    head = '# sha256\tsize\trelease\tmajor_civs\tlink'
+    row = '%s\t%d\t%s\t22\t%s%s' % (sha(VP551), len(VP551), REL, ti.LINK, REL)
     path.write_text('# fixture version table (ticket 5493 tests)\n' + head + '\n' + row + '\n', encoding='utf-8')
     return path
 
@@ -165,8 +195,9 @@ class DevDataInstallerTests(unittest.TestCase):
 
     def test_build_carries_the_modinfo_hashes(self):
         inc = (self.outs['six'] / 'payload.iss').read_text(encoding='utf-8')
-        self.assertIn("VerRows.Add('%s|%s|22|%s%s|%s');" % (sha(VP551), REL, ti.LINK, REL,
-                                                            ','.join(sorted([sha(REL_CP), sha(REL_VP)]))), inc)
+        # ticket 5682: each release file as committed (LF) and with CR LF line endings
+        want = sorted({sha(REL_CP), sha(REL_VP), sha(crlf(REL_CP)), sha(crlf(REL_VP))})
+        self.assertIn("VerRows.Add('%s|%s|22|%s%s|%s');" % (sha(VP551), REL, ti.LINK, REL, ','.join(want)), inc)
         inc5 = (self.outs['five'] / 'payload.iss').read_text(encoding='utf-8')
         self.assertIn("VerRows.Add('%s|%s|22|%s%s|-');" % (sha(VP551), REL, ti.LINK, REL), inc5)
 
@@ -180,6 +211,18 @@ class DevDataInstallerTests(unittest.TestCase):
 
     def test_community_patch_only_checks_its_one_file(self):
         self.not_warned(self.trees('mods', vp_mi=None))
+
+    # --- ticket 5682 (fork #99): the release's own files with Windows line endings (CR LF) are the release's
+
+    def test_release_data_with_crlf_pass_mods_form(self):
+        self.not_warned(self.trees('mods', cp_mi=crlf(REL_CP), vp_mi=crlf(REL_VP)))
+
+    def test_release_data_with_crlf_pass_modpack_form(self):
+        self.not_warned(self.trees('modpack', cp_mi=crlf(REL_CP), vp_mi=crlf(REL_VP)))
+
+    def test_development_data_with_crlf_still_warn(self):
+        t = self.trees('mods', cp_mi=crlf(REL_CP), vp_mi=crlf(DEV_VP))
+        self.warned(t, t.cp.parent / VP / VP_MI_NAME)
 
     # --- development data: named, never blocked
 

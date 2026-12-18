@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <utility>
 #include <vector>
 #include "c5r/farmfields/farmfields.h"
@@ -77,7 +78,7 @@ std::vector<double> seedTile(uint32_t gameSeed);
 // ---- one block's graph ----
 struct GraphEdge {
     uint32_t v0 = 0, v1 = 0;      // junctions
-    uint8_t family = 1;           // 1 the field's direction, 2 its perpendicular
+    uint8_t family = 1;           // 1 the field's direction, 2 its perpendicular; 0 a coast line (ticket 5660)
     std::vector<double> pts;      // x, y in L, from v0 to v1 (collinear points merged)
     bool live = true;
 };
@@ -89,6 +90,8 @@ struct GraphFace {
 };
 struct BlockGraph {
     int32_t bx = 0, by = 0;
+    uint64_t wallKey = 0;                // ticket 5660: the hash of the coast runs it was laid out with (0: none)
+    uint32_t wallRuns = 0;
     double window[4] = {0, 0, 0, 0};     // L: the traced rectangle (min x, min y, max x, max y)
     std::vector<double> vertices;        // x, y per junction
     std::vector<GraphEdge> edges;        // after pruning (3.5): every live edge lies on a cycle
@@ -120,14 +123,40 @@ struct LayoutParams {
 // distance stops (2.4 ends the trace and drops the piece since the last junction, 9.6 makes the line stop at its next
 // crossing), stops at a line of the own family, crossings of the other; pruning of dead ends; the faces. Deterministic
 // in (gameSeed, bx, by, bounds).
+// Ticket 5660: `walls` (may be null) are coast runs in L, each an open polyline of at least two points, inserted before
+// any seed as lines of family 0 (the bake's kind 0, farm-fields-layout.md 20): a farm line that meets one stops there (the
+// split leaves three handles), point seeds keep kSepPoint from them, the distance stops never test them, and their pieces
+// between the junctions take part in the faces as any edge does.
+typedef std::vector<std::vector<double>> WallRuns;
 Status layoutBlock(uint32_t gameSeed, const FieldParams& f, int32_t bx, int32_t by, const double bounds[4], BlockGraph& out,
-                   const LayoutParams& params = LayoutParams());
+                   const LayoutParams& params = LayoutParams(), const WallRuns* walls = nullptr);
+
+// ---- the coast (ticket 5660, farm-fields-layout.md 20) ----
+// The class of a plot for the coast lines, from its pattern-cell flag word (heightfield::patternCellFlags): 'L' land,
+// 'M' a land cell with the mountain bit 0x400 (step 4's push), 'c' the coast class (coast terrain, lakes, the reef),
+// 'o' the ocean class (live-terrain.md 8.10.1 step 1).
+char coastClassOf(uint32_t patternFlags);
+// The flag word coastPolylines takes for a class letter (one with the same class and mountain mark); 0 for another char.
+uint32_t coastFlagsOf(char cls);
+// The farm graph's coast lines of a map in L (sample y / kLayoutYScale): liveterrain::coastPolylines on the exact frame
+// (standardFrame) and liveterrain::farmGraphCoastLines; a closed line ends on its first point again (shifted by the
+// whole map widths it wrapped). Errors: BadLayout (cls not mapW x mapH letters of coastClassOf, sizes), Unsupported.
+Status coastWallLines(const CoastInput& coast, uint32_t mapW, uint32_t mapH, std::vector<std::vector<double>>& out);
+// The runs of `lines` (and of their copies one map width to either side when wrapX) inside `window` grown by 1 L: each
+// line cut into its longest pieces of consecutive segments whose box meets it. key: a hash of the runs (0 when none).
+void wallRunsIn(const std::vector<std::vector<double>>& lines, bool wrapX, double mapWidthL, const double window[4], WallRuns& out,
+                uint64_t& key);
 
 // The block graphs layoutFarms made, by (by, bx), for one game seed and world (cleared when either changes).
 struct BlockCache {
     uint32_t gameSeed = 0;
     double bounds[4] = {0, 0, 0, 0};
     bool valid = false;
+    // ticket 5660: the coast lines of the last coast input (coastWallLines), kept while the input is the same; a block graph
+    // whose wallKey differs from its runs' now is laid out again
+    bool coastValid = false;
+    CoastInput coast;
+    std::shared_ptr<const std::vector<std::vector<double>>> walls;
     std::map<std::pair<int32_t, int32_t>, BlockGraph> graphs;
     uint64_t hits = 0, misses = 0;
     unsigned threads = 0;   // threads that lay out the missing blocks (0: the hardware's less one, 1 to 8)

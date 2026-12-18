@@ -179,6 +179,11 @@ public:
 	// refresh() puts the result in force (setFarmTypes) or writes a LOUD line (no fields of the server's own then).
 	void loadFarmTypesFrom(const std::wstring& install, const std::vector<std::wstring>& looseRoots);
 	void setGameSeed(uint32_t seed);
+	// Ticket 5660 (farm-fields-layout.md 20): the coast lines' source for this load: the map seed (CvPreGame::mapRandomSeed,
+	// the coast jitter's) and the map's wrap. Called after setWorld of a load; have false (the seed could not be read: a tool
+	// or test without the hosted DLL) lays the fields out without the coast lines, with one line per load. The plots'
+	// land/water classes are taken from the load's first plot table (stock: CreateTerrain inserts the coast once per load).
+	void setCoastSource(bool have, uint32_t mapSeed, bool wrapX, uint32_t loadSeq, const std::string& why);
 	// The field of a load: its world rectangle and map size in plots (the plot table's). A new loadSeq is a new load: the
 	// farms, the marks, the pending change and the footprint are dropped and the table is read again.
 	void setWorld(const float worldRect[4], uint32_t loadSeq);
@@ -323,6 +328,12 @@ private:
 	// the seed: the field's mapSeed, else the load's static plot seed
 	uint32_t m_mapSeed = 0, m_staticSeed = 0;
 	bool m_haveStaticSeed = false;
+	// ticket 5660: the coast of this load (setCoastSource; the class letters from the load's first table)
+	bool m_coastSeedHave = false, m_coastWrap = false;
+	uint32_t m_coastSeed = 0, m_coastLoad = 0xFFFFFFFFu;
+	std::string m_coastCls;
+	bool m_haveCoastCls = false;
+	void takeCoastClasses();
 	bool m_frozen = false;   // restoreSpanInput: the recorded input, no table reads
 	double m_firstTableMs = -1;
 

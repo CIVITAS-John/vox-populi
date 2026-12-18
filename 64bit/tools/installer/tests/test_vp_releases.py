@@ -39,10 +39,24 @@ SHA_551_VP = '9afc97a9830f8fc3156deca751b62ed4640384f24c7e96893cb503a27862e436'
 SHA_MASTER_VP = 'f96f8b738402e2add530944ba97dcf09679284912bf4538637b03baffae34457'
 SHA_551_DLL22 = '68737006f15cc86f8a5f322f6ca0bbee999162a87837379d2d60d59228645d62'
 SHA_551_DLL43 = '892d0763de867d10809ff4682272c305103811880cfad9ba8c32a19b0ed528f9'
+# ticket 5682 (fork #99): the same two Release-5.5.1 blobs with every LF turned into CR LF (BOM kept), as a player's
+# installed files were; computed from the tag 2026-12-17, the player's Get-FileHash values
+SHA_551_CP_CRLF = 'df1686e951edf6b0c1cfef442009d717f03d4428d63085a02c2ac196d32370e2'
+SHA_551_VP_CRLF = '3d0feb0f70d150779462cf11dd455db16b8e1e08e73eba242d3621d26c237ac7'
 
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()
+
+
+def crlf(b):
+    """Ticket 5682: the bytes with Windows line endings (every LF that has no CR before it gets one)."""
+    return b.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+
+
+def both(*blobs):
+    """Ticket 5682: the hashes a row carries for these release blobs: each as committed and with CR LF."""
+    return {sha(x) for b in blobs for x in (b, crlf(b))}
 
 
 def git(repo, *args):
@@ -150,21 +164,54 @@ class GeneratorTests(unittest.TestCase):
         a = got[sha(DLL_A)]
         self.assertEqual(a[2], 'Release-1.0')   # the first tag names the row, as before
         # Release-1.0a has DLL A too: its (2) .modinfo is a release's for DLL A as well; sorted; no deeper .modinfo
-        self.assertEqual(a[5], ','.join(sorted([sha(MI['cp1']), sha(MI['vp1']), sha(MI['vp1b'])])))
+        # ticket 5682: each blob also with CR LF line endings
+        self.assertEqual(a[5], ','.join(sorted(both(MI['cp1'], MI['vp1'], MI['vp1b']))))
         b, b43 = got[sha(DLL_B)], got[sha(DLL_B43)]
         self.assertEqual((b[2], b[3], b43[2], b43[3]), ('Release-1.1', '22', 'Release-1.1', '43'))
-        want = ','.join(sorted([sha(MI['cp2']), sha(MI['vp2'])]))   # (3a)'s left out; the 43-civ row the same
+        want = ','.join(sorted(both(MI['cp2'], MI['vp2'])))   # (3a)'s left out; the 43-civ row the same
         self.assertEqual((b[5], b43[5]), (want, want))
 
     def test_development_data_is_in_no_row(self):
-        dev = sha(b'<Mod>development</Mod>\n')
-        self.assertNotIn(dev, self.text)
+        dev = b'<Mod>development</Mod>\n'
+        self.assertNotIn(sha(dev), self.text)
+        self.assertNotIn(sha(crlf(dev)), self.text)   # ticket 5682: not with CR LF either
+
+    def installed(self, cp_mi, vp_mi):
+        """Ticket 5682: a MODS tree with DLL B and these .modinfo bytes, checked against the generated table."""
+        mods = Path(tempfile.mkdtemp(prefix='mods-', dir=self.root)) / 'MODS'
+        write(mods, {CP + '/' + DLL: DLL_B, CP + '/(1) Community Patch (v 1).modinfo': cp_mi,
+                     VP + '/(2) Vox Populi (v 1).modinfo': vp_mi})
+        t = self.root / 'gen.tsv'
+        t.write_text(self.text, encoding='utf-8')
+        return vp_releases.installed_report(mods / CP, t)
+
+    def test_release_files_with_crlf_pass(self):
+        # ticket 5682 (fork #99): the release's own .modinfo files with Windows line endings are the release's
+        for cp_mi, vp_mi in ((crlf(MI['cp2']), crlf(MI['vp2'])), (MI['cp2'], crlf(MI['vp2'])),
+                             (MI['cp2'], MI['vp2'])):
+            rc, lines = self.installed(cp_mi, vp_mi)
+            self.assertEqual((rc, lines[-1]), (0, 'data: the files of Release-1.1'), lines)
+
+    def test_a_changed_file_with_crlf_still_warns(self):
+        # ticket 5682: line endings are allowed for, nothing else: another release's or changed bytes still fail
+        for vp_mi in (crlf(b'<Mod>development</Mod>\n'), crlf(MI['vp1']), crlf(MI['vp2']) + b' ',
+                      crlf(MI['vp2']).replace(b'two', b'tw0')):
+            rc, lines = self.installed(crlf(MI['cp2']), vp_mi)
+            self.assertEqual(rc, 1, lines)
+            self.assertIn('development data, not a release', lines[-1])
+            self.assertEqual(sum("NOT the release's" in ln for ln in lines), 1, lines)
+
+    def test_a_blob_committed_with_crlf_gets_its_lf_form(self):
+        # ticket 5682: line-ending neutral both ways (a release that commits CR LF, a checkout that writes LF)
+        blob = b'<Mod>\r\ncommitted with CR LF\r\n</Mod>\r\n'
+        self.assertEqual(vp_releases.modinfo_hashes(blob), {sha(blob), sha(blob.replace(b'\r\n', b'\n'))})
+        self.assertEqual(vp_releases.modinfo_hashes(MI['cp2']), both(MI['cp2']))
 
     def test_read_table_reads_six_and_five_columns(self):
         p = self.root / 'six.tsv'
         p.write_text(self.text, encoding='utf-8')
         t = vp_releases.read_table(p)
-        self.assertEqual(t[sha(DLL_B)]['modinfo'], {sha(MI['cp2']), sha(MI['vp2'])})
+        self.assertEqual(t[sha(DLL_B)]['modinfo'], both(MI['cp2'], MI['vp2']))
         old = self.root / 'five.tsv'
         old.write_text('# old\n' + '\t'.join([sha(DLL_A), '13', 'Release-1.0', '22', 'L']) + '\n', encoding='utf-8')
         self.assertIsNone(vp_releases.read_table(old)[sha(DLL_A)]['modinfo'])
@@ -248,7 +295,8 @@ class RealTagTests(unittest.TestCase):
         t = vp_releases.read_table()
         for h in (SHA_551_DLL22, SHA_551_DLL43):
             self.assertEqual(t[h]['release'], 'Release-5.5.1')
-            self.assertEqual(t[h]['modinfo'], {SHA_551_CP, SHA_551_VP})
+            # ticket 5682 (fork #99): with the CR LF form of each, the hashes of the player's installed files
+            self.assertEqual(t[h]['modinfo'], {SHA_551_CP, SHA_551_VP, SHA_551_CP_CRLF, SHA_551_VP_CRLF})
             self.assertNotIn(SHA_MASTER_VP, t[h]['modinfo'])
 
     def test_5_5_rows_differ_from_5_5_1(self):
@@ -256,8 +304,8 @@ class RealTagTests(unittest.TestCase):
         r55 = [r for r in t.values() if r['release'] == 'Release-5.5']
         self.assertEqual(len(r55), 2)
         for r in r55:
-            self.assertEqual(len(r['modinfo']), 2)
-            self.assertFalse(r['modinfo'] & {SHA_551_CP, SHA_551_VP})
+            self.assertEqual(len(r['modinfo']), 4)   # ticket 5682: two files, each as committed and with CR LF
+            self.assertFalse(r['modinfo'] & {SHA_551_CP, SHA_551_VP, SHA_551_CP_CRLF, SHA_551_VP_CRLF})
 
     def test_every_row_since_1_0_has_hashes_or_a_dash(self):
         for ln in (INST / 'vp_releases.tsv').read_text(encoding='utf-8').splitlines():
