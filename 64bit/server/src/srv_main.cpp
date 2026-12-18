@@ -721,6 +721,11 @@ namespace
 		p->setCivilizationDescription((PlayerTypes)0, CvString(""));
 		p->setCivilizationShortDescription((PlayerTypes)0, CvString(""));
 		p->setCivilizationAdjective((PlayerTypes)0, CvString(""));
+		// Vox Deorum: vd-1688: size the world before the per-seat picks. setWorldSize resets the slots, which gives
+		// newly opened computer seats a random civilization and clears every seat past the size's DefaultPlayers.
+		p->setRandomWorldSize(false);
+		p->setWorldSize((WorldSizeTypes)CfgInt("world_size", 1));
+		p->setNumMinorCivs(CfgInt("city_states", 8));
 		for(int i = 0; i < nMajorSlots; ++i)
 		{
 			char k[32];
@@ -729,9 +734,6 @@ namespace
 			sprintf_s(k, "slot%d_team", i);
 			p->setTeamType((PlayerTypes)i, (TeamTypes)CfgInt(k, i));
 		}
-		p->setRandomWorldSize(false);
-		p->setWorldSize((WorldSizeTypes)CfgInt("world_size", 1));
-		p->setNumMinorCivs(CfgInt("city_states", 8));
 		p->setLoadWBScenario(false);
 		p->setRandomMapScript(false);
 		p->setMapScriptName(CvString(Cfg("map_script").c_str()));
