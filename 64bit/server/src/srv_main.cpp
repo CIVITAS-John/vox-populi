@@ -740,15 +740,65 @@ namespace
 		p->setEra((EraTypes)CfgInt("era", 0));
 		p->setHandicap((PlayerTypes)0, (HandicapTypes)CfgInt("handicap", 5));
 		{
-			const std::string v = Cfg("victories", "0,1,2,3,4");
-			for(const char* s = v.c_str(); *s;)
+			// Vox Deorum: vd-1736: apply the victories list exactly. An absent key keeps every defined victory
+			// enabled (resetGame's default); a present key enables only the listed IDs, so an empty value
+			// disables all of them. Non-numeric and unknown IDs are ignored and logged.
+			const int nVictories = s_pContext->GetNumVictoryInfos();
+			std::vector<bool> aVictory((size_t)nVictories, false);
+			const std::map<std::string, std::string>::const_iterator itVictories = s_cfg.find("victories");
+			std::string strIgnored;
+			if(itVictories == s_cfg.end())
+				aVictory.assign((size_t)nVictories, true);
+			else
 			{
-				p->setVictory((VictoryTypes)atoi(s), true);
-				const char* c = strchr(s, ',');
-				if(!c)
-					break;
-				s = c + 1;
+				const char* s = itVictories->second.c_str();
+				while(*s)
+				{
+					const char* c = strchr(s, ',');
+					const char* e = c ? c : s + strlen(s);
+					while(s < e && (*s == ' ' || *s == '\t'))
+						++s;
+					while(e > s && (e[-1] == ' ' || e[-1] == '\t'))
+						--e;
+					if(s < e)
+					{
+						const std::string token(s, (size_t)(e - s));
+						char* pEnd = NULL;
+						const long lVictory = strtol(token.c_str(), &pEnd, 10);
+						if(pEnd && *pEnd == 0 && lVictory >= 0 && lVictory < nVictories)
+							aVictory[(size_t)lVictory] = true;
+						else
+						{
+							if(!strIgnored.empty())
+								strIgnored += ",";
+							strIgnored += token;
+						}
+					}
+					if(!c)
+						break;
+					s = c + 1;
+				}
 			}
+			std::string strEnabled;
+			int nEnabled = 0;
+			for(int i = 0; i < nVictories; ++i)
+			{
+				p->setVictory((VictoryTypes)i, aVictory[(size_t)i]);
+				if(aVictory[(size_t)i])
+				{
+					char sz[16];
+					sprintf_s(sz, "%d", i);
+					if(!strEnabled.empty())
+						strEnabled += ",";
+					strEnabled += sz;
+					++nEnabled;
+				}
+			}
+			Report("victories: %d of %d enabled: %s (%s)", nEnabled, nVictories,
+			       nEnabled ? strEnabled.c_str() : "none",
+			       itVictories == s_cfg.end() ? "key absent, default all" : "server.cfg list");
+			if(!strIgnored.empty())
+				Report("victories: ignored invalid entries: %s", strIgnored.c_str());
 		}
 		p->setMaxTurns(CfgInt("max_turns", 0));
 		p->ResetGameOptions();
