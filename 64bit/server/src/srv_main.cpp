@@ -31,6 +31,7 @@
 #include <delayimp.h>
 
 // Saves (srv_save.cpp, issue 2001): a .Civ5Save read natively; a save writes .pregame.bin, .body.bin and .Civ5Save.
+bool SrvAddSaveMod(const std::string& entry);
 bool SrvLoadCiv5Save(ICvGameContext1* pContext, ICvDLLDatabaseUtility1* pDbUtil, const char* szSave, const char* szLoadFileName,
                      std::string& why);
 bool SrvSaveCiv5Save(ICvGameContext1* pContext, const char* szBase, const char* szGameDir, const char* szDlcExclude,
@@ -226,6 +227,15 @@ namespace
 			*eq = 0;
 			if(!strcmp(line, "lua_probe"))
 				s_luaProbes.push_back(eq + 1);
+			else if(!strcmp(line, "save_mod"))
+			{
+				if(!SrvAddSaveMod(eq + 1))
+				{
+					fprintf(stderr, "invalid save_mod: expected GUID|version|name\n");
+					fclose(f);
+					return false;
+				}
+			}
 			else
 				s_cfg[line] = eq + 1;
 		}

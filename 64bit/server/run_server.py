@@ -13,8 +13,7 @@ and NAME.pregame.bin / NAME.body.bin (the DLL-written parts, uncompressed); a ne
 release descriptor's mods (issue 0303, --save-mods). --load SAVE.Civ5Save is read natively. Game data is read in place
 from --game-dir (never written). Exit code: the server's (0 played to the target turn); 3 with --fail-on-unserved when
 the DLL called an engine method the server leaves to a generated stub and server/unserved-allowlist.txt does not name it
-(issue 9007; the report lists them under "engine calls not served by the server"); 5 when a new game's save header
-could not be given the descriptor's mods (issue 0303). server.exe runs in a job object with a per-process memory cap
+(issue 9007; the report lists them under "engine calls not served by the server"). server.exe runs in a job object with a per-process memory cap
 (ticket 0488, tools/harness/jobcap.py: --mem-cap-gb, else C5_JOBCAP_GB, else 16 GB): at the cap its allocations fail;
 if it has not ended 10 s later it is ended with exit 0xC0000017.
 
@@ -34,7 +33,6 @@ import json
 import os
 import shutil
 import sqlite3
-import struct
 import subprocess
 import sys
 import time
@@ -81,10 +79,6 @@ VP_BLOCKED_DLC = '{3F49DF54-68B6-44d1-A930-A168628FAA59}'
 VP_MODPACK_DLC = '{b5932ae4-0f4f-498f-9333-e2d31b20e095}'
 DEFAULT_DLC_EXCLUDE = ','.join([VP_BLOCKED_DLC, VP_MODPACK_DLC])
 DEFAULT_LOC_DB = str(REL.loc_db) if REL else 'none'
-# Issue 0303 (from 0175, release-driver.md W5.11): the server writes a new game's header with an empty mod list
-# (srv_save.cpp); the real game, loading such a save while CP and VP are active, turns the mods off and aborts. A
-# direct-mode new game's saves therefore get the descriptor's mods after the server has written them.
-SAVE_MODS_RC = 5  # exit code when a new game's save header cannot be given its mods
 UNSERVED_ALLOW_DEFAULT = Path(__file__).resolve().parent / 'unserved-allowlist.txt'  # issue 9007
 
 
@@ -94,66 +88,6 @@ def descriptor_mods() -> list:
     ['d1b6328c-...', 151, '(1) Community Patch'] and ['8411a7a8-...', 17, '(2) Vox Populi'] (0175's refsave.py
     release_mods writes the same triples)."""
     return [[m.guid.lower(), int(m.version), m.folder] for m in REL.mods]
-
-
-def header_mods(b: bytes) -> tuple:
-    """(mods, start, end) of a .Civ5Save header's mod list: the list and the byte span of its block (u32 count, then
-    per mod: string id, u32 version, string name). The layout is server/tools/civ5save.py parse_header's."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
-    import civ5save
-    civ5save.parse_header(b)  # the whole header must parse (magic, constant GUID), not only up to the mods
-    r = civ5save.Reader(b)
-    r.raw(4)
-    r.u32()
-    r.s()
-    r.s()
-    r.u32()
-    r.u8()
-    for _ in range(7):
-        r.s()
-    for _ in range(r.u32()):
-        r.raw(16)
-        r.u32()
-        r.s()
-    start = r.p
-    mods = []
-    for _ in range(r.u32()):
-        mid = r.s()
-        ver = r.u32()
-        mods.append([mid, ver, r.s()])
-    return mods, start, r.p
-
-
-def mod_block(mods) -> bytes:
-    def s(x):
-        e = str(x).encode('utf-8')
-        return struct.pack('<I', len(e)) + e
-    return struct.pack('<I', len(mods)) + b''.join(s(m[0]) + struct.pack('<I', int(m[1])) + s(m[2]) for m in mods)
-
-
-def set_save_mods(save: Path, mods) -> str:
-    """Give a new game's save the mod list `mods` in its header (issue 0303). Only an empty list is filled: a header
-    that already lists mods is left as it is (a later server that writes them itself). The header is uncompressed and
-    nothing in the file points into it, so the new file is the old header with its mod block replaced, followed by
-    the old pregame and body bytes unchanged (no re-deflate: byte-exact by construction). Written through a temporary
-    file and os.replace. Returns 'set', 'same' or 'kept'; raises ValueError when the header cannot be read."""
-    b = save.read_bytes()
-    try:
-        have, a, z = header_mods(b)
-    except (ValueError, IndexError, struct.error) as e:
-        raise ValueError(f'{save}: the header cannot be read ({e})') from e
-    want = [[str(m[0]), int(m[1]), str(m[2])] for m in mods]
-    if have == want:
-        return 'same'
-    if have:
-        return 'kept'
-    nb = b[:a] + mod_block(want) + b[z:]
-    if header_mods(nb)[0] != want:
-        raise ValueError(f'{save}: the rewritten header does not read back the mods {want}')
-    tmp = save.with_name(save.name + '.tmp')
-    tmp.write_bytes(nb)
-    os.replace(tmp, save)
-    return 'set'
 
 
 def server_exe(b: Path) -> Path:
@@ -270,9 +204,7 @@ def main():
     ap.add_argument('--save-mods', choices=['descriptor', 'none'], default='descriptor' if REL else 'none',
                     help="new games: the mod list of the --save-out / --save-at-start saves' header. descriptor (the "
                          "default, issue 0303): the release descriptor's mods with their versions (5.4.8: CP v151, VP "
-                         "v17), filled in after the server wrote the save, so the real game with Vox Populi as mods "
-                         "loads it; none: the server's empty list (the form before 0303). A loaded game keeps its "
-                         f"header's list either way. Exit {SAVE_MODS_RC} when a save's header cannot be given the mods. "
+                         "v17), written by the server; none: an empty list. A native load keeps its header's list. "
                          "Without a descriptor the default is none")
     ap.add_argument('--fail-on-unserved', action='store_true',
                     help='exit 3 when the DLL called an engine method the server does not serve (a generated stub) that '
@@ -337,10 +269,8 @@ def main():
         ap.error(f'--save-mods descriptor needs a release descriptor (set {descriptor.ENV_TAG} to a descriptor file); '
                  'use --save-mods none')
     civ5save_py = Path(__file__).resolve().parent / 'tools' / 'civ5save.py'
-    if not civ5save_py.is_file() and not a.remote_config and (
-            a.load_python or (not a.load and a.save_mods == 'descriptor' and (a.save_out or a.save_at_start))):
-        ap.error(f'{civ5save_py} not found (it is not exported): --load-python and --save-mods descriptor need it; '
-                 'use --save-mods none')
+    if not civ5save_py.is_file() and not a.remote_config and a.load_python:
+        ap.error(f'{civ5save_py} not found: --load-python needs it')
     if a.remote_config:
         write_remote_config(a)
         return
@@ -399,6 +329,8 @@ def main():
     if loc_db:
         lines.append(f'# localization database {a.loc_db} sha256 {sha256(loc_db)}')
     lines += [f'{k}={v}' for k, v in cfg.items()]
+    if not a.load and a.save_mods == 'descriptor':
+        lines += [f'save_mod={guid}|{version}|{name}' for guid, version, name in descriptor_mods()]
     lines += [f'lua_probe={p.resolve()}' for p in a.lua_probe]
     (run / 'server.cfg').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     (run / 'spec.json').write_text(json.dumps(spec, indent=1), encoding='utf-8')
@@ -450,20 +382,6 @@ def main():
         print('run_server: FAILED (--fail-on-unserved): the DLL called engine methods the server does not serve and '
               'the allow-list does not cover')
         rc = 3
-    if not a.load and a.save_mods == 'descriptor':  # issue 0303: a new game's header gets the descriptor's mods
-        mods = descriptor_mods()
-        for name in (a.save_at_start, a.save_out):
-            save = run / f'{name}.Civ5Save' if name else None
-            if not save or not save.is_file():
-                continue
-            try:
-                how = set_save_mods(save, mods)
-            except ValueError as e:
-                print(f'run_server: FAILED: {e}; the save keeps the server\'s header')
-                rc = rc or SAVE_MODS_RC
-                continue
-            names = ', '.join(f'{m[2]} v{m[1]}' for m in (mods if how != 'kept' else header_mods(save.read_bytes())[0]))
-            print(f'run_server: {save.name} header mods: {how} ({names})')
     sys.exit(rc)
 
 

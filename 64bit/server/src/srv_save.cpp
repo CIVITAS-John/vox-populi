@@ -12,7 +12,7 @@
 // Header (saves.md 2.1; research/03-dll-engine-boundary/server-host.md section 9): the turn and game type of the
 // pregame; the type names of the active player's civilization and handicap, the pregame's start era, the active
 // player's current era, the speed, the world size and the map script; the DLC and mod lists (a loaded game: the
-// loaded header's lists; a new game: the DLC rule below, no mods); the active player's leader and civilization name
+// loaded header's lists; a new game: the DLC rule below and save_mod entries); the active player's leader and civilization name
 // keys (empty unless set) and player colour; the DLL's GUID and version string (ICvGameContext1).
 // New-game DLC list: every <game>\Assets\DLC\<folder>\*.Civ5Pkg with a <SteamApp> and without <Upgrade>, in folder
 // then file name order (case-insensitive), minus the GUIDs in `save_dlc_exclude`; each entry the package GUID, 1 and
@@ -27,6 +27,7 @@
 #include "srv_civ5save.h"
 #include "remote/srv_remote_savemods.h"
 #include <FireWorks/FMemoryStream.h>
+#include <limits.h>
 #include <stdio.h>
 #include <algorithm>
 
@@ -35,6 +36,7 @@ namespace
 	bool ReadBody(ICvGameContext1* pContext, const std::string& body, unsigned int uPreUsed, size_t preSize, std::string& why);
 	Civ5SaveHeader s_loadedHeader;	// the header of the loaded .Civ5Save (its DLC and mod lists are carried on)
 	bool s_bHaveLoadedHeader = false;
+	std::vector<Civ5SaveHeader::Mod> s_newGameMods;
 
 	std::string ToBytes(FMemoryStream& s)
 	{
@@ -260,6 +262,33 @@ namespace
 	}
 }
 
+// One save_mod=GUID|version|name per active mod, in load order. The name can contain separators.
+bool SrvAddSaveMod(const std::string& entry)
+{
+	const size_t a = entry.find('|');
+	if(a != 36)
+		return false;
+	for(size_t i = 0; i < a; ++i)
+	{
+		const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+		if(dash ? entry[i] != '-' : HexNibble(entry[i]) < 0)
+			return false;
+	}
+	const size_t b = entry.find('|', a + 1);
+	if(b == std::string::npos || b == a + 1 || b + 1 == entry.size())
+		return false;
+	unsigned int version = 0;
+	for(size_t i = a + 1; i < b; ++i)
+	{
+		const unsigned int digit = entry[i] - '0';
+		if(digit > 9 || version > (UINT_MAX - digit) / 10)
+			return false;
+		version = version * 10 + digit;
+	}
+	s_newGameMods.push_back({entry.substr(0, a), version, entry.substr(b + 1)});
+	return true;
+}
+
 // The header of a save of the current game (see the top of the file).
 Civ5SaveHeader SrvBuildSaveHeader(ICvGameContext1* pContext, const char* szGameDir, const char* szDlcExclude)
 {
@@ -283,7 +312,10 @@ Civ5SaveHeader SrvBuildSaveHeader(ICvGameContext1* pContext, const char* szGameD
 		h.mods = s_loadedHeader.mods;
 	}
 	else
+	{
 		h.dlc = NewGameDlc(szGameDir, szDlcExclude);
+		h.mods = s_newGameMods;
+	}
 	h.leaderName = pPre->leaderNameKey(eActive).c_str();
 	h.civName = pPre->civilizationDescriptionKey(eActive).c_str();
 	h.playerColor = TypeOf(pContext->GetPlayerColorInfo(pPlayer ? pPlayer->GetPlayerColor() : pPre->playerColor(eActive)));

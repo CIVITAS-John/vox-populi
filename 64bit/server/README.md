@@ -55,15 +55,14 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   from the game (types, turn, names, colour, the DLL's GUID and version; DLC and mods from the loaded save, or for a
   new game the `<game>\Assets\DLC` packages with a `<SteamApp>` and no `<Upgrade>`, minus `--dlc-exclude`, default
   DLC_SP_Maps and the toolkit's "VP Modpack" package `{b5932ae4-0f4f-498f-9333-e2d31b20e095}` (issue 0197: a real
-  game's front end refuses a save that lists it, `CanLoadSavedGame` 2; `--dlc-exclude ""` lists every package), no mods), the pregame, u32 2 and the body deflated as the game does; plus the uncompressed
+  game's front end refuses a save that lists it, `CanLoadSavedGame` 2; `--dlc-exclude ""` lists every package), and the mods below), the pregame, u32 2 and the body deflated as the game does; plus the uncompressed
   `NAME.pregame.bin` and `NAME.body.bin`. A load fails unless the pregame and the body are both used up exactly.
-  **New-game mods (issue 0303):** the server writes a new game's mod list empty, and the real game with Vox Populi as
-  mods cannot load such a save (it turns the mods off and aborts; `release-driver.md` W5.11). So after the server ends,
-  `run_server.py` fills the empty mod list of a new game's `NAME.Civ5Save` with the release descriptor's mods
-  (`--save-mods descriptor`, the default; 5.4.8: `(1) Community Patch` v151, `(2) Vox Populi` v17, as the 32-bit game
-  writes them): only the header's mod block changes, the pregame and body bytes are kept as written. A header that
-  already lists mods is kept; a loaded game keeps its header's list; `--save-mods none` keeps the empty list (the form
-  before 0303). Exit code 5 when a save's header cannot be read for it. `NAME.pregame.bin` / `.body.bin` are unchanged.
+  **New-game mods (issue 0303):** The desktop game turns off mods absent from a save's header and may abort loading.
+  The server writes the active mods directly into each new game's saves. In UTF-8 `server.cfg` repeat
+  `save_mod=GUID|version|name` in load order, for example `save_mod=12345678-1234-1234-1234-123456789abc|3|Example`.
+  Use a decimal version and a nonempty name. These entries describe the database; they do not activate mods.
+  With no entries the list is empty. A native load keeps the saved list, even if empty.
+  `run_server.py` supplies the release descriptor's mods by default when available; `--save-mods none` omits them.
   Test: `server/tests/tools/test_save_mods.py` (hermetic; live with `C5_SERVER_BIN`).
 
 - SPEC: the civ5-headless spec format (`map.script`, `map.size`, `speed`, `era`, `difficulty`, `majors`, `cityStates`,
