@@ -128,6 +128,15 @@ int CvLuaGame::lProcessConnectionMessages(lua_State* L)
 	return 0;  // No return values
 }
 
+// Vox Deorum: The standalone host calls this while the core thread is idle, including after victory.
+int CvLuaGame::lPollConnection(lua_State* L)
+{
+	CvConnectionService& service = CvConnectionService::GetInstance();
+	service.ProcessMessages();
+	lua_pushboolean(L, service.ShouldPauseGameCore());
+	return 1;
+}
+
 //------------------------------------------------------------------------------
 int CvLuaGame::lUnregisterFunction(lua_State* L)
 {
@@ -661,6 +670,8 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(RegisterFunction);
 	Method(UnregisterFunction);
 	Method(ProcessConnectionMessages);
+	// Vox Deorum: Standalone game host.
+	Method(PollConnection);
 	Method(CallExternal);
 	Method(IsExternalRegistered);
 	Method(GetCurrentTimeEpochMs);

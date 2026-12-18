@@ -412,6 +412,8 @@ protected:
 	static int lRegisterFunction(lua_State* L);
 	static int lUnregisterFunction(lua_State* L);
 	static int lProcessConnectionMessages(lua_State* L);
+	// Vox Deorum: Service a standalone controller between simulation updates.
+	static int lPollConnection(lua_State* L);
 
 	static int lCallExternal(lua_State* L);
 	static int lIsExternalRegistered(lua_State* L);

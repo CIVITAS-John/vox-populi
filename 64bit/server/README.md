@@ -55,16 +55,29 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   from the game (types, turn, names, colour, the DLL's GUID and version; DLC and mods from the loaded save, or for a
   new game the `<game>\Assets\DLC` packages with a `<SteamApp>` and no `<Upgrade>`, minus `--dlc-exclude`, default
   DLC_SP_Maps and the toolkit's "VP Modpack" package `{b5932ae4-0f4f-498f-9333-e2d31b20e095}` (issue 0197: a real
-  game's front end refuses a save that lists it, `CanLoadSavedGame` 2; `--dlc-exclude ""` lists every package), no mods), the pregame, u32 2 and the body deflated as the game does; plus the uncompressed
+  game's front end refuses a save that lists it, `CanLoadSavedGame` 2; `--dlc-exclude ""` lists every package), and the mods below), the pregame, u32 2 and the body deflated as the game does; plus the uncompressed
   `NAME.pregame.bin` and `NAME.body.bin`. A load fails unless the pregame and the body are both used up exactly.
-  **New-game mods (issue 0303):** the server writes a new game's mod list empty, and the real game with Vox Populi as
-  mods cannot load such a save (it turns the mods off and aborts; `release-driver.md` W5.11). So after the server ends,
-  `run_server.py` fills the empty mod list of a new game's `NAME.Civ5Save` with the release descriptor's mods
-  (`--save-mods descriptor`, the default; 5.4.8: `(1) Community Patch` v151, `(2) Vox Populi` v17, as the 32-bit game
-  writes them): only the header's mod block changes, the pregame and body bytes are kept as written. A header that
-  already lists mods is kept; a loaded game keeps its header's list; `--save-mods none` keeps the empty list (the form
-  before 0303). Exit code 5 when a save's header cannot be read for it. `NAME.pregame.bin` / `.body.bin` are unchanged.
+  **New-game mods (issue 0303):** The desktop game turns off mods absent from a save's header and may abort loading.
+  The server writes the active mods directly into each new game's saves. In UTF-8 `server.cfg` repeat
+  `save_mod=GUID|version|name` in load order, for example `save_mod=12345678-1234-1234-1234-123456789abc|3|Example`.
+  Use a decimal version and a nonempty name. These entries describe the database; they do not activate mods.
+  With no entries the list is empty. A native load keeps the saved list, even if empty.
+  `run_server.py` supplies the release descriptor's mods by default when available; `--save-mods none` omits them.
   Test: `server/tests/tools/test_save_mods.py` (hermetic; live with `C5_SERVER_BIN`).
+
+- For an externally controlled standalone game, set `managed_shutdown=1` in `server.cfg`.
+  Vox Deorum installs `Game.PollConnection` as the default poll to handle bridge requests and active player pauses.
+  A `lua_probe` can define `StandalonePoll(gameOver)`. It runs between updates and about every 10 ms
+  while paused or after victory. Return true to hold the simulation for this poll. Use
+  `Events.UserRequestClose()` to finish normally. Victory waits for this request without advancing the
+  game. Reaching the configured turn limit still exits, without idle updates.
+  `start_paused=1` enables managed mode and pauses after arming autoplay. Resume with
+  `Game.SetPausePlayer(-1)`. Supply a controller that can resume or close the game before using these options.
+  `turn_timeout_seconds` replaces the update count limit with a per-turn wall clock limit excluding
+  managed pauses (0 disables the limit, omitted uses `max_updates_per_turn`). It checks between updates.
+  The Python launcher's separate process timeout still applies. For a short controller check, add
+  `--start-paused --lua-probe server/tests/managed.lua --turns 3 --turn-timeout-seconds 60`
+  to a new game run. Expect a requested close on turn 1.
 
 - SPEC: the civ5-headless spec format (`map.script`, `map.size`, `speed`, `era`, `difficulty`, `majors`, `cityStates`,
   `slots`, `gameOptions`, `victories`, `maxTurns`, `seeds`); names are resolved against the database. Fixed seeds only.
@@ -96,6 +109,14 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   whether the server serves it (audit: `research/03-dll-engine-boundary/server-host.md` section 11).
 - Net loopback: every `send*` the DLL calls that has a `Response*` is queued and delivered after the current
   top-level call (section 11 of `server-host.md` has the list); a sender without a player argument is the active player.
+- Direct runs have no autosaves by default. Add `--autosave-dir saves --autosave-prefix Game42 --autosave-interval 2
+  --autosave-keep 2` to write `Game42-1.Civ5Save` at turn 2, `Game42-2.Civ5Save` at turn 4 and replace slot 1 at
+  turn 6. Loading a save continues the rotation by game turn. Reserve a unique prefix per game in a shared folder.
+  The server closes each temporary file before replacing the slot, writes no raw parts and never scans or deletes
+  other saves. Write failures produce a warning and play continues. The server writes `Game42-Victory.Civ5Save` separately when the game ends, unless given `--no-autosave-victory`.
+  In `server.cfg`, set `autosave_dir` to enable this. Defaults: `autosave_prefix=AutoSave`, `autosave_interval=1`
+  (0 for victory only), `autosave_keep=5`, `autosave_victory=1`. The parent directory must exist. Test with
+  `python -I server/tests/tools/test_autosaves.py` and `C5_SERVER_BIN` set to the server's bin folder.
 - The run folder gets `server.cfg`, `server.log`, `server-report.txt` (phases, result, every engine method the DLL
   called and whether the server or a generated zero stub answered), `turn-times.tsv`, `t000-summary.txt`,
   `final-summary.txt`, `cache\stats.db` (the DLL's own statistics), `Logs\` and, with `--save-out NAME`,
