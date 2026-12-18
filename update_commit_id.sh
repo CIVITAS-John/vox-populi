@@ -41,7 +41,7 @@ if [ -z "$HEADCOMMIT" ]; then
 fi
 
 # Try to get tag information using git describe
-DESCRIBE_OUTPUT=$(git describe --tags HEAD 2>/dev/null || true)
+DESCRIBE_OUTPUT=$(git describe --tags --match 'Release-*' HEAD 2>/dev/null || true)
 
 if [ -z "$DESCRIBE_OUTPUT" ]; then
     # No tags found at all - use commit hash only
