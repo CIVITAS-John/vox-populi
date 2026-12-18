@@ -68,6 +68,9 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
 
 - SPEC: the civ5-headless spec format (`map.script`, `map.size`, `speed`, `era`, `difficulty`, `majors`, `cityStates`,
   `slots`, `gameOptions`, `victories`, `maxTurns`, `seeds`); names are resolved against the database. Fixed seeds only.
+  For new games, omit `victories` to enable all victories, list only the ones to enable, or use `[]` to disable them
+  all. In `server.cfg`, the list uses comma-separated database IDs: `victories=2` enables only ID 2 and
+  `victories=` enables none. The server logs and ignores invalid IDs.
   The specs the server is tested with are kept in `server/specs/` (issue 2007): `continents-tiny-fixed-seed.json`
   (Tiny Continents, seeds 30017/40017) and `continents-standard-fixed-seed.json` (Standard Continents 80x52, seeds
   1001/2002); they carry the same fields as civ5-headless `examples\specs\` files of the same names, so the 32-bit

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <time.h>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <psapi.h>
@@ -677,6 +678,42 @@ namespace
 
 	// ---- pregame (contract 4.1, 4.2; the reference host's steps) ----
 
+	// resetGame enables every victory. A supplied list replaces that default, even when empty.
+	void ConfigureVictories(ICvPreGame1* p)
+	{
+		const int count = s_pContext->GetNumVictoryInfos();
+		const bool useDefaults = s_cfg.find("victories") == s_cfg.end();
+		std::vector<bool> enabled(count, useDefaults);
+		std::istringstream list(Cfg("victories"));
+		std::string token;
+		while(std::getline(list, token, ','))
+		{
+			if(token.find_first_not_of(" \t") == std::string::npos)
+				continue;
+			char* end = NULL;
+			const long id = strtol(token.c_str(), &end, 10);
+			while(*end == ' ' || *end == '\t')
+				++end;
+			if(*end == '\0' && id >= 0 && id < count)
+				enabled[id] = true;
+			else
+				Report("victories: ignored invalid entry: %s", token.c_str());
+		}
+
+		std::string selected;
+		for(int i = 0; i < count; ++i)
+		{
+			p->setVictory((VictoryTypes)i, enabled[i]);
+			if(enabled[i])
+			{
+				if(!selected.empty())
+					selected += ",";
+				selected += std::to_string(i);
+			}
+		}
+		Report("victories: %s", selected.empty() ? "none" : selected.c_str());
+	}
+
 	void PhasePregame(void*)
 	{
 		ICvPreGame1* p = PreGame();
@@ -726,17 +763,7 @@ namespace
 		p->setGameSpeed((GameSpeedTypes)CfgInt("speed", 2));
 		p->setEra((EraTypes)CfgInt("era", 0));
 		p->setHandicap((PlayerTypes)0, (HandicapTypes)CfgInt("handicap", 5));
-		{
-			const std::string v = Cfg("victories", "0,1,2,3,4");
-			for(const char* s = v.c_str(); *s;)
-			{
-				p->setVictory((VictoryTypes)atoi(s), true);
-				const char* c = strchr(s, ',');
-				if(!c)
-					break;
-				s = c + 1;
-			}
-		}
+		ConfigureVictories(p);
 		p->setMaxTurns(CfgInt("max_turns", 0));
 		p->ResetGameOptions();
 		p->ResetMapOptions();
