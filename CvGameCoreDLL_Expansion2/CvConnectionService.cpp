@@ -188,6 +188,25 @@ void CvConnectionService::DrainScope::PushDepth()
 	m_bCounted = true;
 }
 
+#if defined(VP_OUT_OF_PROCESS)
+// A direct UI call arrives outside DrainIncomingMessages. Never wait on another
+// drain while holding the engine Lua lock. The caller releases the section.
+lua_State* CvConnectionService::TryLockLua(CRITICAL_SECTION** lock)
+{
+	if (!TryEnterCriticalSection(&m_csProcessing))
+		return NULL;
+	// A held section with no state distinguishes a closed service from contention.
+	*lock = &m_csProcessing;
+	return m_bInitialized ? m_pLuaState : NULL;
+}
+
+// Optional desktop-server hook. Standalone and the x86 DLL do not need it.
+extern "C" __declspec(dllexport) lua_State* DllTryLockConnectionLua(CRITICAL_SECTION** lock)
+{
+	return CvConnectionService::GetInstance().TryLockLua(lock);
+}
+#endif
+
 // Initialize the connection service
 bool CvConnectionService::Setup()
 {
@@ -285,7 +304,9 @@ bool CvConnectionService::Setup()
 		Log(LOG_INFO, "ConnectionService::Setup() - Current thread priority set to THREAD_PRIORITY_ABOVE_NORMAL");
 	}
 
+	EnterCriticalSection(&m_csProcessing);
 	m_bInitialized = true;
+	LeaveCriticalSection(&m_csProcessing);
 	SetVoxDeorumMode();  // Enable dialog suppression for crash auto-retry
 	std::stringstream ss;
 	ss << "ConnectionService::Setup() - Successfully initialized with thread ID: " << m_dwThreadId;
@@ -354,14 +375,6 @@ void CvConnectionService::Shutdown()
 		m_hThread = NULL;
 	}
 
-	// Clean up Lua state
-	if (m_pkScriptSystem && m_pLuaState)
-	{
-		m_pkScriptSystem->FreeLuaThread(m_pLuaState);
-		m_pLuaState = NULL;
-		Log(LOG_INFO, "ConnectionService::Shutdown() - Lua state freed");
-	}
-
 	// Clear all registered Lua functions
 	EnterCriticalSection(&m_csFunctions);
 	m_registeredFunctions.clear();
@@ -372,6 +385,14 @@ void CvConnectionService::Shutdown()
 	m_pendingExternalCalls.clear();
 	m_syncCallResults.clear();
 	LeaveCriticalSection(&m_csPendingCalls);
+
+	// Clean up Lua state
+	if (m_pkScriptSystem && m_pLuaState)
+	{
+		m_pkScriptSystem->FreeLuaThread(m_pLuaState);
+		m_pLuaState = NULL;
+		Log(LOG_INFO, "ConnectionService::Shutdown() - Lua state freed");
+	}
 
 	// Clean up critical sections
 	DeleteCriticalSection(&m_csIncoming);
@@ -404,7 +425,6 @@ void CvConnectionService::Shutdown()
 		m_outgoingQueue.pop();
 	}
 
-	m_bInitialized = false;
 	m_bClientConnected = false;
 	Log(LOG_INFO, "ConnectionService::Shutdown() - Successfully shut down");
 }

@@ -37,6 +37,11 @@ public:
 	// Initialize the connection service
 	bool Setup();
 
+#if defined(VP_OUT_OF_PROCESS)
+	// Let VP64 register a UI callback only while the service owns a live Lua state.
+	lua_State* TryLockLua(CRITICAL_SECTION** lock);
+#endif
+
 	// Shutdown the connection service and cleanup resources
 	void Shutdown();
 

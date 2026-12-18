@@ -491,6 +491,9 @@ namespace
 		return false;
 	}
 
+	// Resolve once, including aliases, so normal gameplay calls need no name lookup.
+	volatile uint32_t s_registerFid = 0, s_unregisterFid = 0, s_externalFid = 0;
+
 	void NameFunc(uint32_t id, const std::string& name)
 	{
 		AcquireSRWLockExclusive(&s_lockF);
@@ -504,6 +507,9 @@ namespace
 		else if(s_funcNames[id] != name)
 			++s_funcAliases[id];
 		s_funcAllNames[name] = id;
+		if(name == "Game.RegisterFunction") s_registerFid = id;
+		if(name == "Game.UnregisterFunction") s_unregisterFid = id;
+		if(name == "Game.CallExternal") s_externalFid = id;
 		ReleaseSRWLockExclusive(&s_lockF);
 	}
 
@@ -1150,15 +1156,11 @@ namespace
 		}
 	}
 
-	LuaCtx* Ctx()
+	// Registry refs belong to this VM, even when its owner moves between service threads.
+	LuaCtx* NewCtx(uint32_t channel)
 	{
-		if(t_ctx)
-			return t_ctx;
 		LuaCtx* ctx = new LuaCtx();
-		const int iChan = SrvRemote::ThreadChannel();
-		if(iChan < 0)
-			SrvLog("remote: LOUD: a scratch Lua state for thread %lu, which serves no channel", GetCurrentThreadId());
-		ctx->chan = iChan < 0 ? 15u : (uint32_t)iChan;
+		ctx->chan = channel;
 		ctx->L = luaL_newstate();
 		luaL_openlibs(ctx->L);
 		lua_pushvalue(ctx->L, LUA_GLOBALSINDEX);
@@ -1167,9 +1169,21 @@ namespace
 		lua_pushcfunction(ctx->L, ERefGc);
 		lua_setfield(ctx->L, -2, "__gc");
 		lua_pop(ctx->L, 1);
-		t_ctx = ctx;
 		SrvLog("remote: scratch Lua state %p for channel %u", (void*)ctx->L, ctx->chan);
 		return ctx;
+	}
+
+	// Ordinary scratch states never leave their service thread.
+	LuaCtx* Ctx()
+	{
+		if(!t_ctx)
+		{
+			const int channel = SrvRemote::ThreadChannel();
+			if(channel < 0)
+				SrvLog("remote: LOUD: a scratch Lua state for thread %lu, which serves no channel", GetCurrentThreadId());
+			t_ctx = NewCtx(channel < 0 ? 15u : (uint32_t)channel);
+		}
+		return t_ctx;
 	}
 
 	// The number of keys of the scratch main state's globals table (raw iteration).
@@ -1199,9 +1213,8 @@ namespace
 	// kRt_LuaRegister (Game, Map, Players nil in every host state). So a call that added no global leaves the state
 	// unregistered and the next call registers again. At the pin every call registers (no such flag), so the first
 	// call marks the state as before. `registered` is set during the call so that a nested request returns at once.
-	LuaCtx* RegisteredCtx()
+	LuaCtx* RegisteredCtx(LuaCtx* ctx = Ctx())
 	{
-		LuaCtx* ctx = Ctx();
 		if(ctx->registered)
 			return ctx;
 		ctx->registered = true;
@@ -1247,6 +1260,77 @@ namespace
 			       ctx->postCalls[i].name.c_str(), ctx->postCalls[i].thread, ctx->postCalls[i].args.size(), ctx->chan);
 		return ctx;
 	}
+
+	// Vox Deorum: ConnectionService serializes its drains but the caller can change channels.
+	// Give it a private VM so neither a script nor a stored callback touches the UI channel's
+	// Lua stack/GC during a core drain. Keep its registry refs distinct from channel refs.
+	const uint32_t kConnectionOwner = 14;
+	SRWLOCK s_ownerLock = SRWLOCK_INIT;
+	std::map<lua_State*, LuaCtx*> s_owners;
+
+	// Publish both the callback stack and the script coroutine. Shutdown fences the drains
+	// before withdrawing them. The lock protects only the index, never Lua or an IPC call.
+	void SetConnectionOwner(lua_State* S, LuaCtx* ctx, bool publish)
+	{
+		AcquireSRWLockExclusive(&s_ownerLock);
+		if(publish)
+			s_owners[S] = s_owners[ctx->L] = ctx;
+		else
+		{
+			s_owners.erase(S);
+			s_owners.erase(ctx->L);
+		}
+		ReleaseSRWLockExclusive(&s_ownerLock);
+	}
+
+	// Resolve the VM without reading the mutable registry of an unrelated Lua state.
+	LuaCtx* Owner(lua_State* L)
+	{
+		AcquireSRWLockShared(&s_ownerLock);
+		const auto it = s_owners.find(L);
+		LuaCtx* owner = it == s_owners.end() ? NULL : it->second;
+		ReleaseSRWLockShared(&s_ownerLock);
+		return owner ? owner : Ctx();
+	}
+
+	// Withdraw the two handles before finalizers run and queue engine releases.
+	void CloseConnection(lua_State* S, LuaCtx* ctx)
+	{
+		SetConnectionOwner(S, ctx, false);
+		lua_close(ctx->L);
+		delete ctx;
+	}
+
+	// A UI script can register outside a forwarded chunk. Borrow the service's paired
+	// engine thread for both paths: the closure keeps its original Lua environment.
+	typedef lua_State* (*TryLockConnection)(CRITICAL_SECTION**);
+	TryLockConnection s_tryConnection = NULL;
+
+	struct CallbackScope
+	{
+		CRITICAL_SECTION* lock = NULL;
+		LuaCtx* ctx = NULL;
+		uint32_t thread = 0;
+
+		// Acquire before touching the Lua stack. Contention cannot wait on the UI thread.
+		bool Enter(uint32_t fid)
+		{
+			if(!s_tryConnection || !fid || (fid != s_registerFid && fid != s_unregisterFid && fid != s_externalFid))
+				return true;
+			lua_State* S = s_tryConnection(&lock);
+			if(!S)
+				return false;
+			ctx = Owner(S);
+			const auto it = ctx->threads.find(S);
+			if(ctx->chan != kConnectionOwner || it == ctx->threads.end())
+				return false;
+			thread = it->second.engineId;
+			return thread != 0;
+		}
+
+		// The DLL's drain section is recursive, so a nested call releases only its own entry.
+		~CallbackScope() { if(lock) LeaveCriticalSection(lock); }
+	};
 
 	// ---- encoding ----
 	struct Enc
@@ -1995,6 +2079,16 @@ namespace
 		}
 	}
 
+	// A saved engine closure needs its destination after this RPC has returned.
+	void DecodeCallArgs(lua_State* L, vpipc::Reader& args, LuaCtx* ctx, const CallbackScope& callback, uint32_t n)
+	{
+		for(uint32_t i = 0; i < n && args.ok(); ++i)
+		{
+			lua_checkstack(L, 8);
+			DecodeValue(L, args, ctx, callback.thread, 0);
+		}
+	}
+
 	// Ticket 5491 (srv_lua_callee.h): the callee of a kRt_LuaCall or kRt_LuaSweep. A DLL function's closure kept in this
 	// state's cache is pushed as it is (no FuncOf lock, no new closure); anything else is decoded as any value, and a
 	// DLL function's new closure is kept for its next call. An unknown id still decodes to nil with its LOUD line.
@@ -2023,7 +2117,7 @@ namespace
 	{
 		SrvDbFlush();	// the DLL's pending database writes reach the engine first (srv_remote_db.cpp)
 		const ERef* e = static_cast<const ERef*>(lua_touserdata(L, lua_upvalueindex(1)));
-		LuaCtx* ctx = Ctx();
+		LuaCtx* ctx = Owner(L);
 		const int nargs = lua_gettop(L);
 		vpipc::Channel& ch = SrvRt::Chan();
 		vpipc::Writer& w = SrvRt::Begin(ch, vpw::kRtE_LuaCall);
@@ -2125,7 +2219,7 @@ namespace
 		if(lua_type(L, 2) != LUA_TSTRING)
 			return 0;
 		const uint32_t uThread = (uint32_t)lua_tonumber(L, lua_upvalueindex(1));
-		LuaCtx* ctx = Ctx();
+		LuaCtx* ctx = Owner(L);
 		size_t len = 0;
 		const char* name = lua_tolstring(L, 2, &len);
 		vpipc::Channel& ch = SrvRt::Chan();
@@ -2157,7 +2251,7 @@ namespace
 
 	ScratchThread* FindThread(lua_State* S)
 	{
-		LuaCtx* ctx = Ctx();
+		LuaCtx* ctx = Owner(S);
 		std::map<lua_State*, ScratchThread>::iterator it = ctx->threads.find(S);
 		return it != ctx->threads.end() ? &it->second : NULL;
 	}
@@ -2191,7 +2285,7 @@ namespace
 			lua_pushstring(S, "kRtE_LuaRunChunk: not a scratch thread");
 			return -1;
 		}
-		LuaCtx* ctx = Ctx();
+		LuaCtx* ctx = Owner(S);
 		const uint32_t engineId = t->engineId;
 		const std::string threadName = t->name;
 		size_t len = 0;
@@ -2203,7 +2297,9 @@ namespace
 		lua_pushvalue(S, LUA_GLOBALSINDEX);
 		const int g = lua_gettop(S);
 		lua_pushnil(S);
-		while(lua_next(S, g))
+		// The engine already has the game libraries. Replaying RegisterScriptData's scratch
+		// copies would overwrite the native tables and the script's own globals on each request.
+		while(ctx->chan != kConnectionOwner && lua_next(S, g))
 		{
 			if(lua_type(S, -2) == LUA_TSTRING)
 				names.push_back(lua_tostring(S, -2));
@@ -2264,7 +2360,7 @@ namespace
 		return n;
 	}
 
-	// The DLL's luaL_loadstring (its import slot): a scratch thread of this service thread gets the stub; any other
+	// The DLL's luaL_loadstring (its import slot): a paired scratch thread gets the stub; any other
 	// state (none at the pin) loads as before.
 	int HookLoadString(lua_State* L, const char* s)
 	{
@@ -2699,7 +2795,8 @@ namespace
 				SrvLog("remote: CreateLuaThread(%s): the engine returned no thread", szName ? szName : "");
 				return NULL;
 			}
-			LuaCtx* ctx = RegisteredCtx();
+			const bool connection = s_tryConnection && szName && !strcmp(szName, "ConnectionService");
+			LuaCtx* ctx = connection ? RegisteredCtx(NewCtx(kConnectionOwner)) : RegisteredCtx();
 			lua_State* L = ctx->L;
 			lua_State* S = lua_newthread(L);
 			ScratchThread t;
@@ -2715,6 +2812,8 @@ namespace
 			lua_setmetatable(S, -2);
 			lua_replace(S, LUA_GLOBALSINDEX);
 			ctx->threads[S] = t;
+			if(connection)
+				SetConnectionOwner(S, ctx, true);
 			SrvLog("remote: CreateLuaThread(%s): engine thread %u, scratch thread %p (channel %u)", t.name.c_str(), id,
 			       (void*)S, ctx->chan);
 			return S;
@@ -2731,7 +2830,7 @@ namespace
 				return;
 			}
 			const ScratchThread copy = *t;
-			LuaCtx* ctx = Ctx();
+			LuaCtx* ctx = Owner(S);
 			ctx->threads.erase(S);
 			if(copy.name == "VP_LUAAPI")
 				SrvLog("remote: VP_LUAAPI freed; chunks run in the engine VM so far: %ld (%ld failed)", s_lChunks,
@@ -2744,6 +2843,8 @@ namespace
 			if(SrvRt::End(ch, kM_ICvEngineScriptSystem1_FreeLuaThread, r))
 				SrvRt::DecodeCheck(kM_ICvEngineScriptSystem1_FreeLuaThread, r);
 			luaL_unref(ctx->L, LUA_REGISTRYINDEX, copy.anchor);
+			if(ctx->chan == kConnectionOwner)
+				CloseConnection(S, ctx);
 			FlushReleases();
 		}
 
@@ -2964,6 +3065,8 @@ void SrvLuaInstall(HMODULE hDll)
 			s_dllHi = s_dllLo + nt->OptionalHeader.SizeOfImage;
 		}
 	}
+	s_tryConnection = hDll ? reinterpret_cast<TryLockConnection>(GetProcAddress(hDll, "DllTryLockConnectionLua")) : NULL;
+	SrvRemote::Report("lua: ConnectionService paired VM: %s", s_tryConnection ? "enabled" : "DLL hook absent");
 	o_loadstring = reinterpret_cast<PLoadString>(SrvPatchImport(hDll, "lua51_x64.dll", "luaL_loadstring", (void*)&HookLoadString));
 	SrvRemote::Report("lua: luaL_loadstring of the DLL %s: chunks it loads on its Lua threads run in the engine VM",
 	                  o_loadstring ? "hooked" : "NOT imported (nothing to redirect)");
@@ -3624,7 +3727,35 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 				calleeFid = peek.ok() ? fid : 0;
 			}
 		}
-		LuaCtx* ctx = RegisteredCtx();
+		// Keep a function passed by the engine in the registering VM. Its EStub needs the
+		// paired engine id even after this exchange returns and a different channel calls it.
+		CallbackScope callback;
+		if(!callback.Enter(calleeFid))
+		{
+			// A UI teardown after shutdown has nothing left to unregister.
+			const bool closed = callback.lock && !callback.ctx;
+			if(closed && calleeFid == s_unregisterFid)
+			{
+				ret.u32(0);
+				ret.u32(0);
+				return true;
+			}
+			const char* why = closed ? "ConnectionService is not initialized" : "ConnectionService is busy";
+			CountError("ConnectionService callback", why);
+			if(calleeFid == s_externalFid)
+			{
+				// Preserve CallExternal's nil, error contract for synchronous callers.
+				ret.u32(0);
+				ret.u32(2);
+				ret.u32(vpw::kLNil);
+				ret.u32(vpw::kLString);
+			}
+			else
+				ret.u32(1); // Registration failed: UI pcall handlers can retry.
+			ret.str(why);
+			return true;
+		}
+		LuaCtx* ctx = callback.ctx ? callback.ctx : RegisteredCtx();
 		lua_State* L = ctx->L;
 		const int top = lua_gettop(L);
 		lua_checkstack(L, 64);
@@ -3637,11 +3768,7 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 		const uint32_t n = nWord & 0x1FFFFFFFu;
 		const uint32_t phase = nWord >> 30;
 		const bool would = ((nWord >> 29) & 1u) != 0;
-		for(uint32_t i = 0; i < n && args.ok(); ++i)
-		{
-			lua_checkstack(L, 8);
-			DecodeValue(L, args, ctx, 0, 0);
-		}
+		DecodeCallArgs(L, args, ctx, callback, n);
 		if(!args.ok())
 		{
 			lua_settop(L, top);
