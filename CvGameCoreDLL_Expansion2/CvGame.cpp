@@ -6447,6 +6447,7 @@ void CvGame::setActivePlayer(PlayerTypes eNewValue, bool bForceHotSeat, bool bAu
 	PlayerTypes eOldActivePlayer = getActivePlayer();
 	if(eOldActivePlayer != eNewValue)
 	{
+		const TeamTypes eOldActiveTeam = getActiveTeam();
 		int iActiveNetId = ((NO_PLAYER != eOldActivePlayer) ? GET_PLAYER(eOldActivePlayer).getNetID() : -1);
 		CvPreGame::setActivePlayer(eNewValue);
 		gDLL->GameplayActivePlayerChanged(eNewValue);
@@ -6490,6 +6491,12 @@ void CvGame::setActivePlayer(PlayerTypes eNewValue, bool bForceHotSeat, bool bAu
 			// Messages will be sent out by the updating of the fog and they do not indicate
 			// the player the update is for, so listeners will want to get the player change message first
 			gDLL->PublishActivePlayer(eNewValue, eOldActivePlayer);
+
+			// the EXE holds one bridge flag and one bridge style, the active team's, and asks for them only when a game is loaded:
+			// tell it when another team becomes the active one, as CvTeam::changeBridgeBuildingCount does when the team learns it
+			const TeamTypes eActiveTeam = getActiveTeam();
+			if (eActiveTeam != NO_TEAM && eActiveTeam != eOldActiveTeam && GET_TEAM(eActiveTeam).isBridgeBuilding())
+				gDLL->GameplayBridgeChanged(true, (GET_TEAM(eActiveTeam).GetCurrentEra() >= GD_INT_GET(LAST_BRIDGE_ART_ERA)) ? 1 : 0);
 
 			// the EXE's trade route overlay holds only the active player's routes
 			if (m_pGameTrade != NULL)
