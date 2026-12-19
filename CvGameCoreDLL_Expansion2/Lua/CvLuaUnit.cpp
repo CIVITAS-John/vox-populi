@@ -1057,17 +1057,11 @@ int CvLuaUnit::lGetMeleeAttackFromPlot(lua_State* L)
 	CvPlot* pToPlot = CvLuaPlot::GetInstance(L, 2);
 	CvPlot* pFromPlot = pUnit->plot();
 
-	if (pUnit->GeneratePath(pToPlot))
-	{
-		CvPathNodeArray path = pUnit->GetLastPath();
-		if (path.size() >= 2)
-		{
-			CvPathNode secondLastNode = path.at(path.size() - 2);
-			CvPlot* pEnd = GC.getMap().plot(secondLastNode.m_iX, secondLastNode.m_iY);
-			if (pEnd)
-				pFromPlot = pEnd;
-		}
-	}
+	//no caching! this is only a question, the unit may have a queued move which needs its own path
+	SPathFinderUserData data(pUnit, 0);
+	SPath path = GC.GetPathFinder().GetPath(pFromPlot, pToPlot, data);
+	if (path.length() >= 2)
+		pFromPlot = path.get(path.length() - 2);
 
 	CvLuaPlot::Push(L, pFromPlot);
 	return 1;

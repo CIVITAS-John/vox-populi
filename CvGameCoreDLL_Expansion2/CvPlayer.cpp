@@ -49443,15 +49443,16 @@ CvPlot* CvPlayer::GetClosestGoodyPlot(bool bStopAfterFindingFirst)
 				continue;
 			}
 
-			int iReturnValue = INT_MAX;
-			bool bResult = pLoopUnit->GeneratePath(pPlot, CvUnit::MOVEFLAG_IGNORE_DANGER, iShortestPath, &iReturnValue);
+			//no caching! this is only a question, the unit may have a queued move which needs its own path
+			SPathFinderUserData data(pLoopUnit, CvUnit::MOVEFLAG_IGNORE_DANGER, iShortestPath);
+			SPath path = GC.GetPathFinder().GetPath(pLoopUnit->plot(), pPlot, data);
 
-			if(bResult)
+			if(!!path)
 			{
-				if(iReturnValue < iShortestPath)
+				if(path.vPlots.back().turns < iShortestPath)
 				{
 					pResultPlot = pPlot;
-					iShortestPath = iReturnValue;
+					iShortestPath = path.vPlots.back().turns;
 				}
 
 				if(bStopAfterFindingFirst)

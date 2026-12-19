@@ -13869,15 +13869,11 @@ CombatPredictionTypes CvGame::GetCombatPrediction(const CvUnit* pAttackingUnit, 
 	CvPlot* pFromPlot = pAttackingUnit->plot();
 	CvPlot* pToPlot = pDefendingUnit->plot();
 
-	CvUnit* pTest = GET_PLAYER(pAttackingUnit->getOwner()).getUnit(pAttackingUnit->GetID());
-
-	if (pTest->GeneratePath(pToPlot, CvUnit::MOVEFLAG_APPROX_TARGET_RING1))
-	{
-		//this  must be the same moveflags as above so we can reuse the path next turn
-		CvPlot* pEnd = pTest->GetPathLastPlot();
-		if (pEnd)
-			pFromPlot = pEnd;
-	}
+	//no caching! the UI asks this for any enemy under the mouse pointer, the unit may have a queued move which needs its own path
+	SPathFinderUserData data(pAttackingUnit, CvUnit::MOVEFLAG_APPROX_TARGET_RING1);
+	SPath path = GC.GetPathFinder().GetPath(pFromPlot, pToPlot, data);
+	if (!!path)
+		pFromPlot = path.get(path.length() - 1);
 
 	int iRangedSupportDamageInflicted = 0;
 	if (pAttackingUnit->isRangedSupportFire()) 
