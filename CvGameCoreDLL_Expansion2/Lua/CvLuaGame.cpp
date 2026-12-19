@@ -110,7 +110,9 @@ int CvLuaGame::lRegisterFunction(lua_State* L)
 	luaL_checktype(L, 2, LUA_TFUNCTION);
 
 	// Forward to ConnectionService with lua_State
-	CvConnectionService::GetInstance().RegisterLuaFunction(functionName, L, 2);
+	// Vox Deorum: Reserved event captures must belong to gameplay Lua.
+	if (!CvConnectionService::GetInstance().RegisterLuaFunction(functionName, L, 2))
+		return luaL_error(L, "Event captures must be registered in gameplay Lua");
 
 	return 0;  // No return values
 }

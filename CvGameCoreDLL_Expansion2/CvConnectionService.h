@@ -75,7 +75,7 @@ public:
 	int SendMessage(const DynamicJsonDocument& message);
 
 	// Register a Lua function for external calling
-	void RegisterLuaFunction(const char* name, lua_State* L, int stackIndex);
+	bool RegisterLuaFunction(const char* name, lua_State* L, int stackIndex);
 	
 	// Unregister a specific function
 	void UnregisterLuaFunction(const char* name);
@@ -155,17 +155,17 @@ private:
 
 	// Vox Deorum: One bridge connection on either transport. The pipe uses hPipe; TCP uses
 	// the sockets (held as UINT_PTR so this header needs no Winsock include). The framing
-	// buffer and the partly sent TCP frame belong to the connection, so nothing leaks
-	// into the next one.
+	// buffer and the partly sent frame belong to the connection, so nothing leaks into
+	// the next one.
 	struct ClientChannel
 	{
 		HANDLE hPipe;                 // Named pipe, or INVALID_HANDLE_VALUE on TCP
 		UINT_PTR uiSocket;            // TCP client socket, or ~0 on the pipe
 		UINT_PTR uiListener;          // TCP listener, polled to refuse extra clients
 		std::string strReceive;       // Received bytes not yet split into frames
-		std::string strPendingWrite;  // TCP: framed message being sent
-		size_t uiPendingOffset;       // TCP: bytes of strPendingWrite already sent
-		bool bMoreOutput;             // TCP: write budget ran out with output left to send
+		std::string strPendingWrite;  // Framed message being sent
+		size_t uiPendingOffset;       // Bytes of strPendingWrite already sent
+		bool bMoreOutput;             // Write budget ran out with output left to send
 
 		ClientChannel();
 	};
@@ -199,8 +199,10 @@ private:
 	bool PairTcpClient(UINT_PTR uiSocket, int iPort, const std::string& strInstance, std::string& strLeftover);
 
 	// Queue management methods
-	// Returns the length of the outgoing queue after adding the message
-	int QueueOutgoingMessage(const std::string& messageJson);
+	// Takes the frame's contents, which must already end with the frame delimiter. With a
+	// connection counter, queues only while that connection is current. Returns the length
+	// of the outgoing queue after adding the message, or 0 when it was dropped.
+	int QueueOutgoingMessage(std::string& messageJson, LONG lConnection);
 	bool DequeueOutgoingMessage(std::string& messageJson);
 	
 	// Message routing and handling. Returns false when bUiPolicy declined the message
@@ -335,6 +337,48 @@ private:
 	
 	// Map of function name to function info
 	std::map<std::string, LuaFunctionInfo> m_registeredFunctions;
+
+	// Vox Deorum: Hooks with a registered "!CaptureGameEvent.<hook>" function, guarded by
+	// m_csFunctions, with the pool capacity of each hook's last successful capture. A short
+	// list compared in place, so an unselected hook allocates nothing.
+	struct EventCapture
+	{
+		std::string strEvent;
+		size_t uiCapacity;
+	};
+	std::vector<EventCapture> m_eventCaptures;
+
+	// Vox Deorum: Test fault for the first capture after Setup, read from the
+	// VOX_DEORUM_CAPTURE_FAULT environment variable. Main thread only.
+	enum CaptureFault
+	{
+		CAPTURE_FAULT_NONE,
+		CAPTURE_FAULT_ALLOCATION,     // The first pool allocation fails
+		CAPTURE_FAULT_SERIALIZATION,  // Serialization throws before the frame is complete
+	};
+	CaptureFault m_eCaptureFault;
+
+	// Vox Deorum: Outcome, sizes and clock readings of one capture, for its log line.
+	struct CaptureStats
+	{
+		const char* szOutcome;
+		const char* szFault;  // Test fault that fired, or ""
+		size_t uiPoolUsed;
+		size_t uiPoolCapacity;
+		size_t uiEncodedBytes;
+		LONGLONG llLookup, llLua, llConvert, llSerialize, llEnqueue, llThrottle, llEnd;
+
+		CaptureStats();
+	};
+
+	// Vox Deorum: Add, reset or remove a hook's capture selection. Call with m_csFunctions held.
+	void SelectEventCapture(const char* eventName, bool bSelected);
+
+	// Vox Deorum: Run a selected capture in gameplay Lua and build the event's owned frame:
+	// the event with its snapshot, the event alone when the capture returns nil, or the
+	// event with a bounded snapshotError.
+	void CaptureEvent(const char* eventName, const JsonVariant& payload, const DynamicJsonDocument& message,
+		size_t capacity, std::string& frame, CaptureStats& stats);
 	
 	// Map of external function name to function info
 	std::map<std::string, ExternalFunctionInfo> m_externalFunctions;

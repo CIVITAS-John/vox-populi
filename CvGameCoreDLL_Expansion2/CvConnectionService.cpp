@@ -168,6 +168,7 @@ CvConnectionService::CvConnectionService()
 	, m_lConnectionCounter(0)
 	, m_bClientConnected(false)
 	, m_bShutdownRequested(false)
+	, m_eCaptureFault(CAPTURE_FAULT_NONE)  // Vox Deorum: armed by Setup
 	, m_uiNextCallId(1)
 	, m_iProcessingDepth(0)  // Vox Deorum: reentrancy guard for ProcessMessages
 	, m_outerPump(DRAIN_GAME_CORE)
@@ -321,6 +322,21 @@ bool CvConnectionService::Setup()
 		Log(LOG_ERROR, "ConnectionService::Setup() - Could not initialize Lua contexts");
 		ReleaseResources();
 		return false;
+	}
+
+	// Vox Deorum: Arm the capture probe's test fault for the first capture of this game
+	m_eCaptureFault = CAPTURE_FAULT_NONE;
+	char szFault[32];
+	const DWORD dwFault = GetEnvironmentVariableA("VOX_DEORUM_CAPTURE_FAULT", szFault, sizeof(szFault));
+	if (dwFault > 0 && dwFault < sizeof(szFault))
+	{
+		if (strcmp(szFault, "allocation") == 0)
+			m_eCaptureFault = CAPTURE_FAULT_ALLOCATION;
+		else if (strcmp(szFault, "serialization") == 0)
+			m_eCaptureFault = CAPTURE_FAULT_SERIALIZATION;
+		const std::string strFault = std::string("VOX_DEORUM_CAPTURE_FAULT=") + szFault
+			+ (m_eCaptureFault != CAPTURE_FAULT_NONE ? ": the first capture will fail" : " ignored: use allocation or serialization");
+		Log(LOG_WARNING, strFault.c_str());
 	}
 
 	// Reading counters
@@ -496,6 +512,7 @@ void CvConnectionService::ReleaseResources()
 	// Clear all registered Lua functions
 	EnterCriticalSection(&m_csFunctions);
 	m_registeredFunctions.clear();
+	m_eventCaptures.clear();  // Vox Deorum: No capture survives its Lua states
 	LeaveCriticalSection(&m_csFunctions);
 	
 	// Clear any pending external calls
@@ -689,6 +706,10 @@ FILogFile* CvConnectionService::GetPipeLogFile()
 // Vox Deorum: Frame delimiter shared by both transports
 static const char* const s_szFrameDelimiter = "!@#$%^!";
 static const size_t s_uiFrameDelimiterLength = 7;
+
+// Vox Deorum: Passed to QueueOutgoingMessage by paths that are not tied to one connection.
+// The connection counter starts at 0 and only increases.
+static const LONG s_lAnyConnection = -1;
 
 // Vox Deorum: Loopback TCP settings
 static const DWORD s_dwPairingTimeoutMs = 5000;     // A bridge must send its hello within this
@@ -937,8 +958,10 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 		}
 
 		// Advance the counter before publishing the new connection.
+		EnterCriticalSection(&pService->m_csOutgoing);
 		InterlockedIncrement(&pService->m_lConnectionCounter);
 		pService->m_bClientConnected = true;
+		LeaveCriticalSection(&pService->m_csOutgoing);
 		pService->Log(LOG_INFO, "NamedPipeServerThread - Bridge Service connected");
 
 		// Handle the client connection
@@ -971,7 +994,13 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 // crashed mid-turn must not leave players paused or production mode on.
 void CvConnectionService::EndClientConnection()
 {
+	// Vox Deorum: Retire the connection and its queued output together, so a frame built
+	// for this connection can neither reach the next one nor follow a partial frame.
+	EnterCriticalSection(&m_csOutgoing);
 	m_bClientConnected = false;
+	while (!m_outgoingQueue.empty())
+		m_outgoingQueue.pop();
+	LeaveCriticalSection(&m_csOutgoing);
 	Log(LOG_INFO, "NamedPipeServerThread - Bridge Service disconnected");
 
 	// Vox Deorum: Nothing the departed bridge sent may act after this point, on either
@@ -1092,8 +1121,10 @@ void CvConnectionService::RunTcpServer(int iPort, const std::string& strInstance
 		}
 
 		// Paired: connection_ready is already on its way, so game threads may now send
+		EnterCriticalSection(&m_csOutgoing);
 		InterlockedIncrement(&m_lConnectionCounter);
 		m_bClientConnected = true;
+		LeaveCriticalSection(&m_csOutgoing);
 		Log(LOG_INFO, "RunTcpServer - Bridge Service connected over TCP");
 
 		ClientChannel kChannel;
@@ -1379,142 +1410,74 @@ int CvConnectionService::ReadClient(ClientChannel& kChannel, char* pBuffer, int 
 	return (int)bytesRead;
 }
 
-// Vox Deorum: Send queued output. The pipe sends everything queued, as it always has.
-// TCP keeps the current frame and its offset across would-block, never dequeues another
-// frame until that one is fully sent, and stops after a bounded number of bytes per pass.
+// Vox Deorum: Send queued output on either transport. The current frame and its offset
+// survive short writes, would-block, a busy pipe and zero progress, and no other frame
+// starts until it is fully sent. Those cases return to the client loop, which reads and
+// checks for disconnect before the next attempt and idles briefly when nothing else is
+// waiting. Each pass stops after a bounded number of bytes. Returns false once the
+// connection has failed, and its teardown discards the partly sent frame.
 bool CvConnectionService::WriteClientOutput(ClientChannel& kChannel)
 {
-	if (kChannel.uiSocket != s_uiNoSocket)
+	size_t uiSentThisPass = 0;
+	kChannel.bMoreOutput = false;
+	while (m_bClientConnected && !m_bShutdownRequested)
 	{
-		SOCKET kSocket = (SOCKET)kChannel.uiSocket;
-		size_t uiSentThisPass = 0;
-		kChannel.bMoreOutput = false;
-
-		while (m_bClientConnected && !m_bShutdownRequested)
+		if (kChannel.strPendingWrite.empty())
 		{
-			if (kChannel.strPendingWrite.empty())
-			{
-				if (uiSentThisPass >= s_uiTcpWriteBudget || !DequeueOutgoingMessage(kChannel.strPendingWrite))
-				{
-					break;
-				}
-				kChannel.strPendingWrite += s_szFrameDelimiter;
-				kChannel.uiPendingOffset = 0;
-			}
-
-			size_t uiChunk = std::min(s_uiTcpChunkSize, kChannel.strPendingWrite.size() - kChannel.uiPendingOffset);
-			int iSent = send(kSocket, kChannel.strPendingWrite.c_str() + kChannel.uiPendingOffset, (int)uiChunk, 0);
+			if (!DequeueOutgoingMessage(kChannel.strPendingWrite))
+				break;
+			kChannel.uiPendingOffset = 0;
+		}
+		const char* data = kChannel.strPendingWrite.data() + kChannel.uiPendingOffset;
+		size_t uiChunk = std::min(s_uiTcpChunkSize, kChannel.strPendingWrite.size() - kChannel.uiPendingOffset);
+		size_t uiWritten = 0;
+		if (kChannel.uiSocket != s_uiNoSocket)
+		{
+			int iSent = send((SOCKET)kChannel.uiSocket, data, (int)uiChunk, 0);
 			if (iSent == SOCKET_ERROR)
 			{
 				int iError = WSAGetLastError();
 				if (iError == WSAEWOULDBLOCK)
-				{
-					return true; // Resume this frame once the socket is writable
-				}
+					return true;
 				std::stringstream ss;
 				ss << "HandleClientConnection - send failed, Winsock error: " << iError;
 				Log(LOG_ERROR, ss.str().c_str());
 				return false;
 			}
-
-			kChannel.uiPendingOffset += (size_t)iSent;
-			uiSentThisPass += (size_t)iSent;
-			if (kChannel.uiPendingOffset >= kChannel.strPendingWrite.size())
-			{
-				std::stringstream ss;
-				ss << "HandleClientConnection - Sent outgoing message: " << kChannel.strPendingWrite;
-				Log(LOG_DEBUG, ss.str().c_str());
-				kChannel.strPendingWrite.clear();
-				kChannel.uiPendingOffset = 0;
-			}
-			if (uiSentThisPass >= s_uiTcpWriteBudget)
-			{
-				kChannel.bMoreOutput = true;
-				break;
-			}
-		}
-		return true;
-	}
-
-	// Define chunk size for message splitting (32KB chunks)
-	const size_t OUTGOING_CHUNK_SIZE = 32768;
-	HANDLE hPipe = kChannel.hPipe;
-	DWORD bytesWritten;
-
-	// Send ALL queued outgoing messages
-	bool hasOutgoingMessages = true;
-	while (hasOutgoingMessages && m_bClientConnected && !m_bShutdownRequested)
-	{
-		std::string outgoingMessage;
-		if (DequeueOutgoingMessage(outgoingMessage))
-		{
-			// Add delimiter to the message
-			outgoingMessage += s_szFrameDelimiter;
-
-			// Send the message in chunks if it's too large
-			size_t messageLength = outgoingMessage.length();
-			size_t bytesSent = 0;
-			BOOL success = TRUE;
-
-			while (bytesSent < messageLength && success)
-			{
-				// Calculate chunk size (don't exceed CHUNK_SIZE)
-				size_t chunkSize = std::min(OUTGOING_CHUNK_SIZE, messageLength - bytesSent);
-
-				// Send the chunk
-				success = WriteFile(
-					hPipe,
-					outgoingMessage.c_str() + bytesSent,
-					(DWORD)chunkSize,
-					&bytesWritten,
-					NULL);
-
-				if (success)
-				{
-					bytesSent += bytesWritten;
-				}
-			}
-
-			if (!success)
-			{
-				DWORD error = GetLastError();
-
-				// If pipe is busy, put the message back and break inner loop
-				if (error == ERROR_PIPE_BUSY || error == ERROR_NO_DATA)
-				{
-					// Re-queue the message at the front (this is a limitation of std::queue)
-					// For now, we'll just log and skip
-					std::stringstream ss;
-					ss << "HandleClientConnection - Pipe busy, will retry later. Error: " << error;
-					Log(LOG_WARNING, ss.str().c_str());
-					hasOutgoingMessages = false;
-				}
-				else
-				{
-					std::stringstream ss;
-					ss << "HandleClientConnection - Failed to send outgoing message, error: " << error;
-					Log(LOG_ERROR, ss.str().c_str());
-					break; // Break from inner loop on serious error
-				}
-			}
-			else
-			{
-				std::stringstream ss;
-				ss << "HandleClientConnection - Sent outgoing message: " << outgoingMessage;
-				Log(LOG_DEBUG, ss.str().c_str());
-			}
+			uiWritten = (size_t)iSent;
 		}
 		else
 		{
-			// No more messages to send
-			hasOutgoingMessages = false;
+			DWORD written = 0;
+			if (!WriteFile(kChannel.hPipe, data, (DWORD)uiChunk, &written, NULL))
+			{
+				DWORD error = GetLastError();
+				if (error == ERROR_PIPE_BUSY || error == ERROR_NO_DATA)
+					return true;
+				std::stringstream ss;
+				ss << "HandleClientConnection - WriteFile failed, error: " << error;
+				Log(LOG_ERROR, ss.str().c_str());
+				return false;
+			}
+			uiWritten = written;
 		}
-	}
-
-	// Flush the pipe after sending all messages to ensure the client receives the data
-	if (m_bClientConnected && !m_bShutdownRequested)
-	{
-		FlushFileBuffers(hPipe);
+		if (uiWritten == 0)
+			return true;
+		kChannel.uiPendingOffset += uiWritten;
+		uiSentThisPass += uiWritten;
+		if (kChannel.uiPendingOffset == kChannel.strPendingWrite.size())
+		{
+			std::stringstream ss;
+			ss << "HandleClientConnection - Sent outgoing frame (" << kChannel.strPendingWrite.size() << " bytes)";
+			Log(LOG_DEBUG, ss.str().c_str());
+			std::string().swap(kChannel.strPendingWrite);
+			kChannel.uiPendingOffset = 0;
+		}
+		if (uiSentThisPass >= s_uiTcpWriteBudget)
+		{
+			kChannel.bMoreOutput = true;
+			break;
+		}
 	}
 	return true;
 }
@@ -1551,14 +1514,33 @@ void CvConnectionService::WaitForClient(ClientChannel& kChannel, DWORD dwMs)
 
 
 // Queue an outgoing message to send to the Bridge Service (called from game thread)
-// Returns the length of the outgoing queue after adding the message
-int CvConnectionService::QueueOutgoingMessage(const std::string& messageJson)
+// Returns the length of the outgoing queue after adding the message, or 0 if dropped.
+// Vox Deorum: messageJson is a complete frame that already ends with the delimiter, so
+// queueing it allocates nothing large. A forwarded hook passes the connection counter it
+// read on entry. Checking it under m_csOutgoing, which EndClientConnection and each new
+// connection also take, keeps a late frame from an ended connection out of the next one.
+int CvConnectionService::QueueOutgoingMessage(std::string& messageJson, LONG lConnection)
 {
 	// Lock the outgoing queue critical section
 	EnterCriticalSection(&m_csOutgoing);
-	
-	// Add the message to the queue
-	m_outgoingQueue.push(messageJson);
+
+	if (lConnection != s_lAnyConnection && !IsCurrentConnection(lConnection))
+	{
+		LeaveCriticalSection(&m_csOutgoing);
+		return 0;
+	}
+
+	// Allocate just the queue node under the lock and transfer frame ownership.
+	try
+	{
+		m_outgoingQueue.push(std::string());
+		m_outgoingQueue.back().swap(messageJson);
+	}
+	catch (...)
+	{
+		LeaveCriticalSection(&m_csOutgoing);
+		throw;
+	}
 	
 	// Get the queue size
 	int queueSize = static_cast<int>(m_outgoingQueue.size());
@@ -1581,7 +1563,7 @@ bool CvConnectionService::DequeueOutgoingMessage(std::string& messageJson)
 	if (!m_outgoingQueue.empty())
 	{
 		// Get the message from the front of the queue
-		messageJson = m_outgoingQueue.front();
+		messageJson.swap(m_outgoingQueue.front());
 		m_outgoingQueue.pop();
 		hasMessage = true;
 	}
@@ -1836,9 +1818,10 @@ int CvConnectionService::SendMessage(const DynamicJsonDocument& message)
 	// Serialize the message
 	std::string messageStr;
 	serializeJson(message, messageStr);
-	
+	messageStr += s_szFrameDelimiter;
+
 	// Queue the wrapped message and return the queue size
-	return QueueOutgoingMessage(messageStr);
+	return QueueOutgoingMessage(messageStr, s_lAnyConnection);
 }
 
 // Route incoming message to appropriate handler based on type
@@ -2739,11 +2722,89 @@ void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant&
 }
 
 //------------------------------------------------------------------------------
-// Register a Lua function for external calling
-void CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, int stackIndex)
+// Vox Deorum: Synchronous event capture. MCP registers "!CaptureGameEvent.<hook>" in
+// gameplay Lua, and ForwardGameEvent runs it at the hook and sends its result with the
+// event. See docs/developers/mcp-server/knowledge/events.md.
+static const char s_szCapturePrefix[] = "!CaptureGameEvent.";
+static const size_t s_uiCapturePrefixLength = sizeof(s_szCapturePrefix) - 1;
+static const size_t s_uiSnapshotBytes = 16 * 1024 * 1024;  // Escaped JSON bytes of one snapshot value
+static const size_t s_uiSnapshotPool = 32 * 1024 * 1024;   // Largest ArduinoJson pool for one capture
+static const size_t s_uiFirstCapturePool = 64 * 1024;      // Pool for a hook's first capture
+static const unsigned s_uiCaptureDepth = 32;               // Table levels allowed in a snapshot
+static const size_t s_uiCaptureErrorBytes = 256;           // UTF-8 bytes kept from an error message
+
+// Whether a registered function name is an event capture.
+static bool IsCaptureName(const char* name)
 {
+	return strncmp(name, s_szCapturePrefix, s_uiCapturePrefixLength) == 0;
+}
+
+// High-resolution clock reading for capture timing.
+static LONGLONG CaptureClock()
+{
+	LARGE_INTEGER kNow;
+	QueryPerformanceCounter(&kNow);
+	return kNow.QuadPart;
+}
+
+// Milliseconds between two capture clock readings, or 0 when either is missing.
+static double CaptureMs(LONGLONG llFrom, LONGLONG llTo)
+{
+	LARGE_INTEGER kFrequency;
+	if (!llFrom || llTo < llFrom || !QueryPerformanceFrequency(&kFrequency) || !kFrequency.QuadPart)
+		return 0;
+	return (double)(llTo - llFrom) * 1000.0 / (double)kFrequency.QuadPart;
+}
+
+CvConnectionService::CaptureStats::CaptureStats()
+	: szOutcome("CAPTURE_FAILED")
+	, szFault("")
+	, uiPoolUsed(0)
+	, uiPoolCapacity(0)
+	, uiEncodedBytes(0)
+	, llLookup(0), llLua(0), llConvert(0), llSerialize(0), llEnqueue(0), llThrottle(0), llEnd(0)
+{
+}
+
+// Add a capture selection or reset it to the first pool size, or remove it.
+void CvConnectionService::SelectEventCapture(const char* eventName, bool bSelected)
+{
+	for (size_t i = 0; i < m_eventCaptures.size(); ++i)
+	{
+		if (m_eventCaptures[i].strEvent == eventName)
+		{
+			if (bSelected)
+				m_eventCaptures[i].uiCapacity = s_uiFirstCapturePool;
+			else
+				m_eventCaptures.erase(m_eventCaptures.begin() + i);
+			return;
+		}
+	}
+	if (bSelected)
+	{
+		EventCapture kCapture;
+		kCapture.strEvent = eventName;
+		kCapture.uiCapacity = s_uiFirstCapturePool;
+		m_eventCaptures.push_back(kCapture);
+	}
+}
+
+// Register a Lua function for external calling. Vox Deorum: An event capture belongs to
+// gameplay Lua, where ForwardGameEvent runs it. On split VP64 a client state's attempt
+// returns false before it can replace or announce anything.
+bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, int stackIndex)
+{
+	const bool bCapture = IsCaptureName(name);
+	lua_State* pOwner = RegistrationOwner(L);
+	if (bCapture)
+	{
+		if (!m_pGameplayState || (m_pGameplayState != m_pLuaState && pOwner != m_pGameplayState))
+			return false;
+		// Single-state builds share one registry, so the gameplay state reaches the entry.
+		pOwner = m_pGameplayState;
+	}
 	EnterCriticalSection(&m_csFunctions);
-	
+
 	// Check for existing registration and clear it from the old state's table, in case it
 	// was registered from a state with a different registry
 	std::map<std::string, LuaFunctionInfo>::iterator it = m_registeredFunctions.find(name);
@@ -2762,22 +2823,25 @@ void CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 
 	// A gameplay coroutine shares the registry but can disappear after registration.
 	LuaFunctionInfo info;
-	info.pLuaState = RegistrationOwner(L);
+	info.pLuaState = pOwner;
 	info.strDescription = "Registered from Lua";  // Could be enhanced with optional description parameter
-	
+
 	m_registeredFunctions[name] = info;
+	if (bCapture)
+		SelectEventCapture(name + s_uiCapturePrefixLength, true);
 	LeaveCriticalSection(&m_csFunctions);
-	
+
 	// Send registration notification to Bridge
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_register";
 	message["function"] = name;
 	message["description"] = info.strDescription.c_str();
 	SendMessage(message);
-	
+
 	char buffer[512];
 	sprintf_s(buffer, sizeof(buffer), "Registered Lua function: %s (owner=%p)", name, info.pLuaState);
 	Log(LOG_INFO, buffer);
+	return true;
 }
 
 //------------------------------------------------------------------------------
@@ -2785,7 +2849,7 @@ void CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 void CvConnectionService::UnregisterLuaFunction(const char* name)
 {
 	EnterCriticalSection(&m_csFunctions);
-	
+
 	std::map<std::string, LuaFunctionInfo>::iterator it = m_registeredFunctions.find(name);
 	if (it != m_registeredFunctions.end())
 	{
@@ -2794,14 +2858,16 @@ void CvConnectionService::UnregisterLuaFunction(const char* name)
 
 		// Remove from map
 		m_registeredFunctions.erase(it);
-		
+		if (IsCaptureName(name))
+			SelectEventCapture(name + s_uiCapturePrefixLength, false);
+
 		char buffer[512];
 		sprintf_s(buffer, sizeof(buffer), "Unregistered Lua function: %s", name);
 		Log(LOG_INFO, buffer);
 	}
-	
+
 	LeaveCriticalSection(&m_csFunctions);
-	
+
 	// Send unregistration notification to Bridge
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_unregister";
@@ -2809,10 +2875,653 @@ void CvConnectionService::UnregisterLuaFunction(const char* name)
 	SendMessage(message);
 }\
 
+// Vox Deorum: Restores a Lua stack top on every exit from a capture step.
+class CaptureStack
+{
+	lua_State* m_pState;
+	int m_iTop;
+
+	CaptureStack(const CaptureStack&);
+	CaptureStack& operator=(const CaptureStack&);
+public:
+	explicit CaptureStack(lua_State* L) : m_pState(L), m_iTop(lua_gettop(L)) {}
+	~CaptureStack() { lua_settop(m_pState, m_iTop); }
+};
+
+// Vox Deorum: How a capture ended.
+enum CaptureResult
+{
+	CAPTURE_OK,          // Snapshot encoded
+	CAPTURE_SKIPPED,     // The function returned nil; send the event alone
+	CAPTURE_MISSING,     // Registered, but the function is gone from gameplay Lua
+	CAPTURE_LUA_ERROR,   // The function or its setup raised a Lua error
+	CAPTURE_INVALID,     // The result is not plain data
+	CAPTURE_ALLOCATION,  // Snapshot memory could not be allocated
+	CAPTURE_EXCEPTION,   // Encoding failed with a C++ exception
+	CAPTURE_POOL_FULL,   // The conversion pool filled up
+	CAPTURE_BYTES_FULL,  // The escaped JSON passed the byte limit
+};
+
+// Vox Deorum: Inputs and results of one protected capture call.
+struct CaptureCall
+{
+	CvConnectionService* pService;
+	const char* szFunction;        // Registered name, "!CaptureGameEvent.<hook>"
+	const char* szEvent;           // Hook name, the function's first argument
+	const JsonVariant* pPayload;   // Event payload, the function's second argument
+	const std::string* pBase;      // Escaped event JSON without its closing brace
+	size_t uiCapacity;             // Pool to try first; the last pool tried on return
+	CaptureResult eResult;
+	const char* szReason;          // Fixed explanation of an unusable result
+	std::string strFrame;          // Complete frame on success
+	size_t uiPoolUsed;
+	size_t uiEncodedBytes;
+	LONGLONG llLua, llConvert, llSerialize;
+	bool bFailAllocation;          // Test fault: report the first pool allocation as failed
+	bool bFailSerialization;       // Test fault: throw once the snapshot is serialized
+	bool bFaultFired;              // Set when a test fault took effect
+
+	CaptureCall()
+		: pService(NULL), szFunction(NULL), szEvent(NULL), pPayload(NULL), pBase(NULL), uiCapacity(0)
+		, eResult(CAPTURE_EXCEPTION), szReason(NULL), uiPoolUsed(0), uiEncodedBytes(0)
+		, llLua(0), llConvert(0), llSerialize(0), bFailAllocation(false), bFailSerialization(false)
+		, bFaultFired(false)
+	{
+	}
+};
+
+// Check a string for the snapshot and count it toward the byte limit. Its raw length is a
+// lower bound on its escaped size, and every reference to it counts.
+static CaptureResult CheckCaptureString(const char* text, size_t length, size_t& bytes, const char*& reason)
+{
+	if (length > s_uiSnapshotBytes - bytes)
+		return CAPTURE_BYTES_FULL;
+	if (memchr(text, 0, length) != NULL
+		|| (length > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, NULL, 0) == 0))
+	{
+		reason = "Snapshot contains a string that is not valid UTF-8 or holds a NUL byte";
+		return CAPTURE_INVALID;
+	}
+	bytes += length;
+	return CAPTURE_OK;
+}
+
+// Store a finite number so that a JSON reader gets the same double back. Whole numbers up
+// to 2^53 stay integers. Any other number is copied into the pool as raw JSON text with the
+// fewest of 15, 16 or 17 significant digits that reads back exactly. ArduinoJson's own
+// float output keeps nine decimals, which changes fractions and can round the largest
+// finite values up to infinity.
+static CaptureResult SetCaptureNumber(JsonVariant value, double number, const char*& reason)
+{
+	if (number == floor(number) && number >= -9007199254740992.0 && number <= 9007199254740992.0)
+		return value.set((long long)number) ? CAPTURE_OK : CAPTURE_POOL_FULL;
+	char text[40];
+	for (int digits = 15; digits <= 17; ++digits)
+	{
+		const int length = sprintf_s(text, sizeof(text), "%.*g", digits, number);
+		if (length > 0 && strtod(text, NULL) == number)
+			return value.set(serialized((char*)text, (size_t)length)) ? CAPTURE_OK : CAPTURE_POOL_FULL;
+	}
+	reason = "Snapshot contains a number that cannot be written exactly";
+	return CAPTURE_INVALID;
+}
+
+// Convert a capture result to JSON without coercion, metamethods or unbounded traversal.
+// Dense keys 1..N make an array and any other table, including an empty one, an object.
+// Each table's entries are allocated before any of their contents, so siblings stay in
+// adjacent slots and ArduinoJson's 16-bit slot offsets on Win32 cannot overflow. Uses no
+// Lua call that can raise an error. Strings are linked, not copied: the caller keeps the
+// result rooted and the Lua lock held until the document is serialized.
+static CaptureResult ConvertCapture(lua_State* L, int index, JsonVariant value, const void** ancestors,
+	unsigned depth, size_t& bytes, size_t maxEntries, const char*& reason)
+{
+	if (value.isUnbound())
+		return CAPTURE_POOL_FULL;
+	switch (lua_type(L, index))
+	{
+	case LUA_TBOOLEAN:
+		return value.set(lua_toboolean(L, index) != 0) ? CAPTURE_OK : CAPTURE_POOL_FULL;
+	case LUA_TNUMBER:
+	{
+		const double number = (double)lua_tonumber(L, index);
+		if (!_finite(number))
+		{
+			reason = "Snapshot contains a number that is not finite";
+			return CAPTURE_INVALID;
+		}
+		return SetCaptureNumber(value, number, reason);
+	}
+	case LUA_TSTRING:
+	{
+		size_t length = 0;
+		const char* text = lua_tolstring(L, index, &length);
+		const CaptureResult result = CheckCaptureString(text, length, bytes, reason);
+		if (result != CAPTURE_OK)
+			return result;
+		return value.set(text) ? CAPTURE_OK : CAPTURE_POOL_FULL;
+	}
+	case LUA_TTABLE:
+		break;
+	default:
+		reason = "Snapshot contains a value that is not a boolean, number, string or table";
+		return CAPTURE_INVALID;
+	}
+
+	if (depth >= s_uiCaptureDepth)
+	{
+		reason = "Snapshot nests more than 32 tables";
+		return CAPTURE_INVALID;
+	}
+	if (lua_getmetatable(L, index))
+	{
+		lua_pop(L, 1);
+		reason = "Snapshot contains a table with a metatable";
+		return CAPTURE_INVALID;
+	}
+	// Only the tables on the current path count, so a repeated subtree is allowed.
+	const void* identity = lua_topointer(L, index);
+	for (unsigned i = 0; i < depth; ++i)
+	{
+		if (ancestors[i] == identity)
+		{
+			reason = "Snapshot contains a table that contains itself";
+			return CAPTURE_INVALID;
+		}
+	}
+	ancestors[depth] = identity;
+	if (index < 0)
+		index = lua_gettop(L) + index + 1;
+	CaptureStack kStack(L);
+
+	// First pass: count the entries and check the keys. Never convert a key in place,
+	// which would break lua_next.
+	size_t count = 0;
+	bool dense = true;
+	lua_Number largest = 0;
+	lua_pushnil(L);
+	while (lua_next(L, index))
+	{
+		if (++count > maxEntries)
+			return CAPTURE_POOL_FULL;
+		const int keyType = lua_type(L, -2);
+		if (keyType == LUA_TNUMBER)
+		{
+			const lua_Number key = lua_tonumber(L, -2);
+			if (!_finite((double)key) || floor((double)key) != (double)key)
+			{
+				reason = "Snapshot contains a table key that is not a string or whole number";
+				return CAPTURE_INVALID;
+			}
+			if (key < 1)
+				dense = false;
+			else if (key > largest)
+				largest = key;
+		}
+		else if (keyType == LUA_TSTRING)
+			dense = false;
+		else
+		{
+			reason = "Snapshot contains a table key that is not a string or whole number";
+			return CAPTURE_INVALID;
+		}
+		lua_pop(L, 1);
+	}
+
+	// Distinct whole keys from 1 whose largest equals the count are exactly 1..N.
+	if (dense && count > 0 && largest == (lua_Number)count)
+	{
+		JsonArray array = value.to<JsonArray>();
+		if (array.isNull())
+			return CAPTURE_POOL_FULL;
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (array.add().isUnbound())
+				return CAPTURE_POOL_FULL;
+		}
+		JsonArray::iterator it = array.begin();
+		for (size_t i = 1; i <= count; ++i, ++it)
+		{
+			lua_rawgeti(L, index, (int)i);
+			const CaptureResult result = ConvertCapture(L, -1, *it, ancestors, depth + 1, bytes, maxEntries, reason);
+			if (result != CAPTURE_OK)
+				return result;
+			lua_pop(L, 1);
+		}
+		return CAPTURE_OK;
+	}
+
+	JsonObject object = value.to<JsonObject>();
+	if (object.isNull())
+		return CAPTURE_POOL_FULL;
+	lua_pushnil(L);
+	while (lua_next(L, index))
+	{
+		if (lua_type(L, -2) == LUA_TSTRING)
+		{
+			size_t length = 0;
+			const char* key = lua_tolstring(L, -2, &length);
+			const CaptureResult result = CheckCaptureString(key, length, bytes, reason);
+			if (result != CAPTURE_OK)
+				return result;
+			if (!object[key].set(false))
+				return CAPTURE_POOL_FULL;
+		}
+		else
+		{
+			// A char array is copied into the pool. Enough for any whole finite double.
+			char key[320];
+			const double number = (double)lua_tonumber(L, -2);
+			sprintf_s(key, sizeof(key), "%.0f", number == 0 ? 0.0 : number);
+			const CaptureResult result = CheckCaptureString(key, strlen(key), bytes, reason);
+			if (result != CAPTURE_OK)
+				return result;
+			if (!object[key].set(false))
+				return CAPTURE_POOL_FULL;
+		}
+		lua_pop(L, 1);
+	}
+	// Lua keys are unique, but a number and a string can name the same JSON key.
+	if (object.size() != count)
+	{
+		reason = "Snapshot contains table keys that are the same in JSON, such as 1 and \"1\"";
+		return CAPTURE_INVALID;
+	}
+	// The table is unchanged, so lua_next visits the keys in the order they were added.
+	JsonObject::iterator it = object.begin();
+	lua_pushnil(L);
+	while (lua_next(L, index))
+	{
+		const CaptureResult result = ConvertCapture(L, -1, it->value(), ancestors, depth + 1, bytes, maxEntries, reason);
+		if (result != CAPTURE_OK)
+			return result;
+		lua_pop(L, 1);
+		++it;
+	}
+	return CAPTURE_OK;
+}
+
+// Vox Deorum: Writes ArduinoJson output into a frame. It escapes the leading bang of every
+// literal frame delimiter as !, which is safe because the delimiter can only occur
+// inside a JSON string, and any raw control byte. Output stops at the byte limit.
+class CaptureWriter
+{
+	std::string& m_strFrame;
+	size_t m_uiStart;
+	size_t m_uiLimit;
+	size_t m_uiMatch;  // Delimiter bytes seen and held back
+	bool m_bFull;
+
+	CaptureWriter(const CaptureWriter&);
+	CaptureWriter& operator=(const CaptureWriter&);
+
+	// Append only when the bytes fit within the limit.
+	bool Append(const char* data, size_t count)
+	{
+		if (m_bFull || count > m_uiLimit - (m_strFrame.size() - m_uiStart))
+		{
+			m_bFull = true;
+			return false;
+		}
+		m_strFrame.append(data, count);
+		return true;
+	}
+
+public:
+	CaptureWriter(std::string& frame, size_t limit)
+		: m_strFrame(frame), m_uiStart(frame.size()), m_uiLimit(limit), m_uiMatch(0), m_bFull(false)
+	{
+	}
+
+	// Called by ArduinoJson for each output byte.
+	size_t write(uint8_t byte)
+	{
+		const char c = (char)byte;
+		if (c == s_szFrameDelimiter[m_uiMatch])
+		{
+			if (++m_uiMatch < s_uiFrameDelimiterLength)
+				return 1;
+			// The final bang can begin an overlapping delimiter, so hold it back.
+			m_uiMatch = 1;
+			return Append("\\u0021@#$%^", 11) ? 1 : 0;
+		}
+		if (m_uiMatch > 0)
+		{
+			if (!Append(s_szFrameDelimiter, m_uiMatch))
+				return 0;
+			m_uiMatch = 0;
+			if (c == s_szFrameDelimiter[0])
+			{
+				m_uiMatch = 1;
+				return 1;
+			}
+		}
+		if (byte < 0x20)
+		{
+			char escaped[8];
+			sprintf_s(escaped, sizeof(escaped), "\\u%04x", (unsigned int)byte);
+			return Append(escaped, 6) ? 1 : 0;
+		}
+		if (m_bFull || m_strFrame.size() - m_uiStart >= m_uiLimit)
+		{
+			m_bFull = true;
+			return 0;
+		}
+		m_strFrame.push_back(c);
+		return 1;
+	}
+
+	// Called by ArduinoJson for literal runs.
+	size_t write(const uint8_t* data, size_t length)
+	{
+		size_t i = 0;
+		while (i < length && write(data[i]))
+			++i;
+		return i;
+	}
+
+	// Write any held delimiter bytes. False when the output passed the limit.
+	bool Finish()
+	{
+		if (m_uiMatch > 0 && !Append(s_szFrameDelimiter, m_uiMatch))
+			return false;
+		m_uiMatch = 0;
+		return !m_bFull;
+	}
+
+	// Bytes written so far.
+	size_t Written() const
+	{
+		return m_strFrame.size() - m_uiStart;
+	}
+};
+
+// Serialize a converted snapshot after the escaped base event into kCall.strFrame, ending
+// with the frame delimiter so that queueing the frame needs no further allocation.
+static CaptureResult SerializeCapture(const DynamicJsonDocument& kDoc, CaptureCall& kCall)
+{
+	// The unescaped length is a lower bound, so an oversized result fails before copying.
+	const size_t uiPlain = measureJson(kDoc);
+	if (uiPlain > s_uiSnapshotBytes)
+		return CAPTURE_BYTES_FULL;
+	std::string strFrame;
+	strFrame.reserve(kCall.pBase->size() + uiPlain + uiPlain / 64 + 32 + s_uiFrameDelimiterLength);
+	strFrame.append(*kCall.pBase);
+	strFrame.append(",\"snapshot\":");
+	CaptureWriter kWriter(strFrame, s_uiSnapshotBytes);
+	serializeJson(kDoc, kWriter);
+	// The frame still lacks its closing brace, so the test fault leaves only partial output.
+	if (kCall.bFailSerialization)
+	{
+		kCall.bFaultFired = true;
+		throw std::exception();
+	}
+	if (!kWriter.Finish())
+		return CAPTURE_BYTES_FULL;
+	kCall.uiEncodedBytes = kWriter.Written();
+	strFrame.push_back('}');
+	strFrame.append(s_szFrameDelimiter, s_uiFrameDelimiterLength);
+	kCall.llSerialize = CaptureClock();
+	kCall.strFrame.swap(strFrame);
+	return CAPTURE_OK;
+}
+
+// Convert and serialize the result on top of L, doubling the pool each time it fills up
+// to the largest pool. Raises no Lua error and lets no C++ exception reach Lua.
+static void EncodeCapture(lua_State* L, CaptureCall& kCall)
+{
+	try
+	{
+		const int iResult = lua_gettop(L);
+		for (;;)
+		{
+			// Each attempt's pool is released before the next is allocated.
+			DynamicJsonDocument kDoc(kCall.uiCapacity);
+			if (kDoc.capacity() < kCall.uiCapacity || kCall.bFailAllocation)
+			{
+				kCall.bFaultFired = kCall.bFailAllocation;
+				kCall.eResult = CAPTURE_ALLOCATION;
+				return;
+			}
+			const void* ancestors[s_uiCaptureDepth];
+			size_t uiTextBytes = 0;
+			CaptureResult eResult = ConvertCapture(L, iResult, kDoc.to<JsonVariant>(), ancestors, 0, uiTextBytes,
+				kCall.uiCapacity / JSON_ARRAY_SIZE(1), kCall.szReason);
+			if (eResult == CAPTURE_OK && kDoc.overflowed())
+				eResult = CAPTURE_POOL_FULL;
+			kCall.uiPoolUsed = kDoc.memoryUsage();
+			kCall.llConvert = CaptureClock();
+			if (eResult == CAPTURE_POOL_FULL && kCall.uiCapacity < s_uiSnapshotPool)
+			{
+				kCall.uiCapacity = std::min(kCall.uiCapacity * 2, s_uiSnapshotPool);
+				continue;
+			}
+			if (eResult == CAPTURE_OK)
+				eResult = SerializeCapture(kDoc, kCall);
+			kCall.eResult = eResult;
+			return;
+		}
+	}
+	catch (std::bad_alloc&)
+	{
+		kCall.eResult = CAPTURE_ALLOCATION;
+	}
+	catch (...)
+	{
+		kCall.eResult = CAPTURE_EXCEPTION;
+	}
+}
+
+// Protected body of a capture, run by lua_cpcall on the gameplay state. A Lua error,
+// including one raised while pushing the arguments, ends it with the error on the stack.
+static int CaptureThunk(lua_State* L)
+{
+	CaptureCall& kCall = *static_cast<CaptureCall*>(lua_touserdata(L, 1));
+	lua_settop(L, 0);
+	// Two slots per table level for traversal, plus the call and its arguments.
+	luaL_checkstack(L, (int)(s_uiCaptureDepth * 3 + 16), "event capture");
+	if (!PushPrivateFunction(L, s_szFunctionsKey, kCall.szFunction))
+	{
+		kCall.eResult = CAPTURE_MISSING;
+		return 0;
+	}
+	lua_pushstring(L, kCall.szEvent);
+	kCall.pService->ConvertJsonToLuaValue(L, *kCall.pPayload);
+	lua_call(L, 2, 1);
+	kCall.llLua = CaptureClock();
+	if (lua_isnil(L, -1))
+	{
+		kCall.eResult = CAPTURE_SKIPPED;
+		return 0;
+	}
+	EncodeCapture(L, kCall);
+	return 0;
+}
+
+// Keep at most 256 bytes of an error message, cut at a character boundary. Text that is
+// empty, not valid UTF-8 or holds a NUL byte becomes the fixed reason.
+static std::string SanitizeCaptureError(const std::string& message, const char* fallback)
+{
+	size_t cut = std::min(message.size(), s_uiCaptureErrorBytes);
+	while (cut > 0 && cut < message.size() && ((unsigned char)message[cut] & 0xC0) == 0x80)
+		--cut;
+	if (cut == 0 || memchr(message.data(), 0, cut) != NULL
+		|| MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, message.data(), (int)cut, NULL, 0) == 0)
+		return fallback;
+	return message.substr(0, cut);
+}
+
+// Replace frame with the escaped base event plus a snapshotError, ending with the frame
+// delimiter. Leaves frame unchanged if the error cannot be built.
+static void SetCaptureError(const std::string& strBase, const char* code, const std::string& message,
+	const char* fallback, std::string& frame)
+{
+	const std::string strMessage = SanitizeCaptureError(message, fallback);
+	// Both strings are linked, not copied, and outlive the serialization below.
+	DynamicJsonDocument kError(256);
+	kError["code"] = code;
+	kError["message"] = strMessage.c_str();
+	if (kError.overflowed())
+		return;
+	std::string strFrame;
+	strFrame.reserve(strBase.size() + 64 + strMessage.size() * 2 + s_uiFrameDelimiterLength);
+	strFrame.append(strBase);
+	strFrame.append(",\"snapshotError\":");
+	CaptureWriter kWriter(strFrame, 4096);
+	serializeJson(kError, kWriter);
+	if (!kWriter.Finish())
+		return;
+	strFrame.push_back('}');
+	strFrame.append(s_szFrameDelimiter, s_uiFrameDelimiterLength);
+	frame.swap(strFrame);
+}
+
+// Vox Deorum: Run the selected capture and build the event's frame, ending with the frame
+// delimiter. The plain event and both fixed error frames are complete before Lua runs or
+// any large buffer is allocated, and frame always holds a complete one, so every failure
+// still delivers the original event. Called with the drain section held.
+void CvConnectionService::CaptureEvent(const char* eventName, const JsonVariant& payload,
+	const DynamicJsonDocument& message, size_t capacity, std::string& frame, CaptureStats& stats)
+{
+	static const char* const s_szFailed = "Capture failed";
+	static const char* const s_szTooLarge = "Snapshot exceeds the supported size";
+
+	std::string strPlain;
+	serializeJson(message, strPlain);
+	std::string strBase;
+	{
+		// An escape is at most six bytes per input byte.
+		CaptureWriter kBaseWriter(strBase, strPlain.size() * 6 + 16);
+		kBaseWriter.write((const uint8_t*)strPlain.data(), strPlain.size());
+		kBaseWriter.Finish();
+	}
+	strBase.resize(strBase.size() - 1);  // Drop the closing brace to append a field
+	strPlain += s_szFrameDelimiter;
+	frame = strBase + ",\"snapshotError\":{\"code\":\"CAPTURE_FAILED\",\"message\":\"Capture failed\"}}"
+		+ s_szFrameDelimiter;
+	std::string strTooLarge = strBase
+		+ ",\"snapshotError\":{\"code\":\"SNAPSHOT_TOO_LARGE\",\"message\":\"Snapshot exceeds the supported size\"}}"
+		+ s_szFrameDelimiter;
+
+	try
+	{
+		const std::string strFunction = std::string(s_szCapturePrefix) + eventName;
+		lua_State* L = m_pGameplayState;
+		EnterCriticalSection(&m_csFunctions);
+		std::map<std::string, LuaFunctionInfo>::const_iterator it = m_registeredFunctions.find(strFunction);
+		const bool bRegistered = it != m_registeredFunctions.end();
+		const bool bGameplay = bRegistered && L != NULL && it->second.pLuaState == L;
+		LeaveCriticalSection(&m_csFunctions);
+
+		// Unregistered since the hook looked it up: send the event as if never selected.
+		if (!bRegistered)
+		{
+			frame.swap(strPlain);
+			stats.szOutcome = "unregistered";
+			return;
+		}
+		if (!bGameplay)
+		{
+			SetCaptureError(strBase, "CAPTURE_FAILED", "Capture is not registered in gameplay Lua", s_szFailed, frame);
+			return;
+		}
+
+		CaptureCall kCall;
+		kCall.pService = this;
+		kCall.szFunction = strFunction.c_str();
+		kCall.szEvent = eventName;
+		kCall.pPayload = &payload;
+		kCall.pBase = &strBase;
+		kCall.uiCapacity = capacity;
+		// A test fault stays armed until a capture reaches the step it breaks.
+		kCall.bFailAllocation = m_eCaptureFault == CAPTURE_FAULT_ALLOCATION;
+		kCall.bFailSerialization = m_eCaptureFault == CAPTURE_FAULT_SERIALIZATION;
+		std::string strLuaError;
+		{
+			BridgeLuaLock kLock(IsLocalGameplay(L));
+			CaptureStack kStack(L);
+			if (lua_cpcall(L, CaptureThunk, &kCall) != 0)
+			{
+				kCall.eResult = CAPTURE_LUA_ERROR;
+				kCall.llLua = CaptureClock();
+				// Copy the message before the stack is restored.
+				if (lua_type(L, -1) == LUA_TSTRING)
+					strLuaError = CleanLuaErrorMessage(lua_tostring(L, -1));
+			}
+		}
+		if (kCall.bFaultFired)
+		{
+			m_eCaptureFault = CAPTURE_FAULT_NONE;
+			stats.szFault = kCall.bFailAllocation ? "allocation" : "serialization";
+		}
+		stats.llLua = kCall.llLua;
+		stats.llConvert = kCall.llConvert;
+		stats.llSerialize = kCall.llSerialize;
+		stats.uiPoolUsed = kCall.uiPoolUsed;
+		stats.uiPoolCapacity = kCall.uiCapacity;
+		stats.uiEncodedBytes = kCall.uiEncodedBytes;
+
+		switch (kCall.eResult)
+		{
+		case CAPTURE_OK:
+			frame.swap(kCall.strFrame);
+			stats.szOutcome = "snapshot";
+			// Start the next capture of this hook from the pool that worked.
+			EnterCriticalSection(&m_csFunctions);
+			for (size_t i = 0; i < m_eventCaptures.size(); ++i)
+			{
+				if (m_eventCaptures[i].strEvent == eventName)
+					m_eventCaptures[i].uiCapacity = kCall.uiCapacity;
+			}
+			LeaveCriticalSection(&m_csFunctions);
+			break;
+		case CAPTURE_SKIPPED:
+			frame.swap(strPlain);
+			stats.szOutcome = "skip";
+			break;
+		case CAPTURE_POOL_FULL:
+			frame.swap(strTooLarge);
+			stats.szOutcome = "SNAPSHOT_TOO_LARGE (pool)";
+			SetCaptureError(strBase, "SNAPSHOT_TOO_LARGE", "Snapshot exceeds the conversion pool", s_szTooLarge, frame);
+			break;
+		case CAPTURE_BYTES_FULL:
+			frame.swap(strTooLarge);
+			stats.szOutcome = "SNAPSHOT_TOO_LARGE (bytes)";
+			SetCaptureError(strBase, "SNAPSHOT_TOO_LARGE", "Snapshot exceeds the JSON byte limit", s_szTooLarge, frame);
+			break;
+		case CAPTURE_MISSING:
+			stats.szOutcome = "CAPTURE_FAILED (missing)";
+			SetCaptureError(strBase, "CAPTURE_FAILED", "Capture function is missing from gameplay Lua", s_szFailed, frame);
+			break;
+		case CAPTURE_LUA_ERROR:
+			stats.szOutcome = "CAPTURE_FAILED (Lua error)";
+			SetCaptureError(strBase, "CAPTURE_FAILED", strLuaError, s_szFailed, frame);
+			break;
+		case CAPTURE_INVALID:
+			stats.szOutcome = "CAPTURE_FAILED (invalid)";
+			SetCaptureError(strBase, "CAPTURE_FAILED", kCall.szReason ? kCall.szReason : "", s_szFailed, frame);
+			break;
+		case CAPTURE_ALLOCATION:
+			stats.szOutcome = "CAPTURE_FAILED (allocation)";
+			SetCaptureError(strBase, "CAPTURE_FAILED", "Snapshot memory could not be allocated", s_szFailed, frame);
+			break;
+		default:
+			stats.szOutcome = "CAPTURE_FAILED (exception)";
+			SetCaptureError(strBase, "CAPTURE_FAILED", "Snapshot encoding failed", s_szFailed, frame);
+			break;
+		}
+	}
+	catch (...)
+	{
+		// frame still holds a complete event: the fixed error, or a finished result.
+		stats.szOutcome = "CAPTURE_FAILED (exception)";
+	}
+}
+
 //------------------------------------------------------------------------------
 // Forward game events to the Bridge Service
 void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScriptSystemArgs1* args)
 {
+	const LONG connection = m_lConnectionCounter;
 	// Check if we're connected and ready to send
 	if (!m_bInitialized || !m_bClientConnected)
 	{
@@ -3142,6 +3851,18 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		EnterCriticalSection(&m_csFunctions);
 		std::map<std::string, LuaFunctionInfo>::iterator luaIt = m_registeredFunctions.find("!PostProcessGameEvent");
 		bool hasPostProcessor = (luaIt != m_registeredFunctions.end());
+		// Vox Deorum: A short in-place comparison, so an unselected hook allocates nothing.
+		size_t captureCapacity = 0;
+		LONGLONG llCaptureLookup = 0;
+		for (size_t i = 0; i < m_eventCaptures.size(); ++i)
+		{
+			if (m_eventCaptures[i].strEvent == eventName)
+			{
+				captureCapacity = m_eventCaptures[i].uiCapacity;
+				llCaptureLookup = CaptureClock();
+				break;
+			}
+		}
 		LuaFunctionInfo postProcessorInfo;
 		if (hasPostProcessor)
 		{
@@ -3221,19 +3942,72 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 			ss << "ForwardGameEvent - Forwarding event '" << eventName << "' with arguments " << argCount;
 			Log(LOG_DEBUG, ss.str().c_str());
 
-			// Send the message asynchronously via the queue
-			if (SendMessage(message) >= 5) {
-				// Vox Deorum: Release game core lock during throttle sleep to avoid
-				// blocking the UI thread for 20ms (which increases lock contention)
-				bool bHadLock = gDLL->HasGameCoreLock();
-				if (bHadLock)
+			// Vox Deorum: Send the event, or for a selected hook its captured frame, only on the
+			// connection that was current when the hook began.
+			std::string frame;
+			CaptureStats kStats;
+			bool bSend = true;
+			if (captureCapacity)
+			{
+				// The section keeps Shutdown from tearing down Lua during the capture.
+				DrainScope captureScope(m_csProcessing, m_iProcessingDepth);
+				captureScope.Acquire();
+				if (m_bInitialized && IsCurrentConnection(connection))
+					CaptureEvent(eventName, payload, message, captureCapacity, frame, kStats);
+				else
 				{
-					ReleaseBridgeGameCoreLock();
+					bSend = false;
+					std::stringstream kDropped;
+					kDropped << "Capture " << eventId << " " << eventName << " dropped: its connection ended";
+					Log(LOG_INFO, kDropped.str().c_str());
 				}
-				Sleep(20);
-				if (bHadLock)
+			}
+			else
+			{
+				serializeJson(message, frame);
+				frame += s_szFrameDelimiter;
+			}
+
+			if (bSend)
+			{
+				kStats.llEnqueue = captureCapacity ? CaptureClock() : 0;
+				const size_t uiFrameBytes = frame.size() - s_uiFrameDelimiterLength;
+				int queueSize = QueueOutgoingMessage(frame, connection);
+				kStats.llThrottle = captureCapacity ? CaptureClock() : 0;
+				if (queueSize >= 5) {
+					// Vox Deorum: Release game core lock during throttle sleep to avoid
+					// blocking the UI thread for 20ms (which increases lock contention)
+					bool bHadLock = gDLL->HasGameCoreLock();
+					if (bHadLock)
+					{
+						ReleaseBridgeGameCoreLock();
+					}
+					Sleep(20);
+					if (bHadLock)
+					{
+						gDLL->GetGameCoreLock();
+					}
+				}
+				if (captureCapacity)
 				{
-					gDLL->GetGameCoreLock();
+					// One line per capture: what the game waited for, from lookup to the end of
+					// any throttle and lock reacquisition.
+					kStats.llEnd = CaptureClock();
+					const LONGLONG llLua = kStats.llLua ? kStats.llLua : kStats.llEnqueue;
+					const LONGLONG llConvert = kStats.llConvert ? kStats.llConvert : llLua;
+					const LONGLONG llSerialize = kStats.llSerialize ? kStats.llSerialize : llConvert;
+					char szTiming[512];
+					sprintf_s(szTiming, sizeof(szTiming),
+						"Capture %llu %s %s%s%s queued=%d frame=%lu encoded=%lu pool=%lu/%lu "
+						"lua=%.3f ms convert=%.3f ms serialize=%.3f ms enqueue=%.3f ms throttle=%.3f ms total=%.3f ms",
+						eventId, eventName, kStats.szOutcome, kStats.szFault[0] ? " fault=" : "", kStats.szFault,
+						queueSize, (unsigned long)uiFrameBytes,
+						(unsigned long)kStats.uiEncodedBytes, (unsigned long)kStats.uiPoolUsed,
+						(unsigned long)kStats.uiPoolCapacity,
+						CaptureMs(llCaptureLookup, llLua), CaptureMs(llLua, llConvert), CaptureMs(llConvert, llSerialize),
+						CaptureMs(kStats.llEnqueue, kStats.llThrottle), CaptureMs(kStats.llThrottle, kStats.llEnd),
+						CaptureMs(llCaptureLookup, kStats.llEnd));
+					Log(LOG_INFO, szTiming);
 				}
 			}
 		}
