@@ -37,6 +37,7 @@
 #include "CvDllPlot.h"
 #include "CvDllUnit.h"
 #include "CvDllCity.h"
+#include "CvDllNetMessageExt.h"
 #include "CvGameQueries.h"
 #include "CvBarbarians.h"
 #if defined(VP64_RENDER_EVENTS)
@@ -155,6 +156,8 @@ CvUnit::CvUnit() :
 	, m_iSquadDestinationX()
 	, m_iSquadDestinationY()
 	, m_SquadEndMovementType()
+	, m_iSquadNumberChosen(-2)
+	, m_iSquadEndMovementTypeChosen(-1)
 	, m_iHotKeyNumber()
 	, m_iDeployFromOperationTurn()
 	, m_iLastMoveTurn()
@@ -1313,6 +1316,8 @@ void CvUnit::reset(int iID, UnitTypes eUnit, PlayerTypes eOwner, bool bConstruct
 	m_iSquadDestinationX = -1;
 	m_iSquadDestinationY = -1;
 	m_SquadEndMovementType = ALERT_ON_ARRIVAL;
+	m_iSquadNumberChosen = -2;
+	m_iSquadEndMovementTypeChosen = -1;
 	m_bImmobile = false;
 	m_iExperienceTimes100 = 0;
 	m_iStartingExperienceTimes100 = 0;
@@ -15341,13 +15346,28 @@ void CvUnit::AssignToSquad(int iNewSquadNumber)
 	VALIDATE_OBJECT();
 
 	m_iSquadNumber = iNewSquadNumber;
+
+	if (m_iSquadNumberChosen == iNewSquadNumber)
+		m_iSquadNumberChosen = -2;
 }
 //	--------------------------------------------------------------------------------
-void CvUnit::RemoveFromSquad()
+int CvUnit::GetSquadNumberShown() const
 {
 	VALIDATE_OBJECT();
 
-	m_iSquadNumber = -1;
+	return m_iSquadNumberChosen != -2 ? m_iSquadNumberChosen : m_iSquadNumber;
+}
+//	--------------------------------------------------------------------------------
+void CvUnit::ChooseSquad(int iNewSquadNumber)
+{
+	VALIDATE_OBJECT();
+
+	// Only the player at this machine orders their own units
+	if (getOwner() != GC.getGame().getActivePlayer() || iNewSquadNumber < -1 || iNewSquadNumber == GetSquadNumberShown())
+		return;
+
+	m_iSquadNumberChosen = iNewSquadNumber;
+	NetMessageExt::Send::AssignToSquad(getOwner(), GetID(), iNewSquadNumber);
 }
 //	--------------------------------------------------------------------------------
 struct ScoredUnit
@@ -15674,15 +15694,7 @@ std::map<CvUnit*, CvPlot*> CvUnit::DoSquadPlotAssignments(CvPlot* pDestPlot, boo
 	return unitToPlotMap;
 }
 
-// Orders squad move assignments by unit ID
-struct SquadMoveUnitIDLess
-{
-	bool operator()(const std::pair<CvUnit*, CvPlot*>& lhs, const std::pair<CvUnit*, CvPlot*>& rhs) const
-	{
-		return lhs.first->GetID() < rhs.first->GetID();
-	}
-};
-
+// Runs on every machine, for the player's network message
 void CvUnit::DoSquadMovement(CvPlot* pDestPlot, bool escort)
 {
 	VALIDATE_OBJECT();
@@ -15691,24 +15703,26 @@ void CvUnit::DoSquadMovement(CvPlot* pDestPlot, bool escort)
 
 	SetSquadDestination(pDestPlot);
 
-	// The map is ordered by unit address, which differs from run to run; send the missions in unit ID order instead
-	std::vector< std::pair<CvUnit*, CvPlot*> > unitMoves(unitToPlotMap.begin(), unitToPlotMap.end());
-	std::sort(unitMoves.begin(), unitMoves.end(), SquadMoveUnitIDLess());
-
-	// Now that we have all the units to move and tiles for them, send the move missions
-	for (std::vector< std::pair<CvUnit*, CvPlot*> >::iterator it = unitMoves.begin(); it != unitMoves.end(); ++it)
+	// The map is ordered by unit address, which differs from run to run; push the missions in unit ID order instead
+	std::map<int, CvPlot*> unitMoves;
+	for (std::map<CvUnit*, CvPlot*>::iterator it = unitToPlotMap.begin(); it != unitToPlotMap.end(); ++it)
 	{
-		CvUnit* pLoopUnit = it->first;
-		CvPlot* targetPlot = it->second;
+		if (!it->first->IsLinked() || it->first->IsLinkedLeader())
+			unitMoves[it->first->GetID()] = it->second;
+	}
 
-		if (!pLoopUnit->IsLinked() || pLoopUnit->IsLinkedLeader())
+	// Now that we have all the units to move and tiles for them, push the move missions. A move can end a unit, this one too, so look each one up
+	const PlayerTypes eOwner = getOwner();
+	for (std::map<int, CvPlot*>::iterator it = unitMoves.begin(); it != unitMoves.end(); ++it)
+	{
+		CvUnit* pLoopUnit = GET_PLAYER(eOwner).getUnit(it->first);
+		if (pLoopUnit)
 		{
-			gDLL->sendPushMission(pLoopUnit->GetID(),
-				CvTypes::getMISSION_MOVE_TO(),
-				targetPlot->getX(),
-				targetPlot->getY(),
+			pLoopUnit->PushMission(CvTypes::getMISSION_MOVE_TO(),
+				it->second->getX(),
+				it->second->getY(),
 				CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED | CvUnit::MOVEFLAG_CONTINUE_TO_CLOSEST_PLOT | CvUnit::MOVEFLAG_KEEP_LINK,
-				false);
+				false, true);
 		}
 	}
 }
@@ -15818,7 +15832,8 @@ void CvUnit::TryEndSquadMovement()
 	}
 	else if (!IsUnitInActiveMoveMission())
 	{
-		if (GetSquadEndMovementType() != WAKE_ON_EACH_UNIT_ARRIVED)
+		// Every machine gets here, but only the owner's may send their units a mission
+		if (GetSquadEndMovementType() != WAKE_ON_EACH_UNIT_ARRIVED && getOwner() == GC.getGame().getActivePlayer())
 		{
 			// Linked units don't get their own move missions that would trigger a call to this function
 			// so handle them alongside the leader
@@ -15913,6 +15928,47 @@ void CvUnit::SetSquadEndMovementType(SquadsEndMovementType endMovementType)
 	VALIDATE_OBJECT();
 
 	m_SquadEndMovementType = endMovementType;
+}
+
+//  --------------------------------------------------------------------------------
+void CvUnit::ChooseSquadEndMovementType(SquadsEndMovementType endMovementType)
+{
+	VALIDATE_OBJECT();
+
+	m_iSquadEndMovementTypeChosen = endMovementType;
+
+	// While a game is still loading nothing is sent; the next squad order sends it then
+	if (GC.getGame().isFinalInitialized())
+		SendSquadEndMovementType();
+}
+
+//  --------------------------------------------------------------------------------
+void CvUnit::SendSquadEndMovementType()
+{
+	VALIDATE_OBJECT();
+
+	if (m_iSquadEndMovementTypeChosen != -1 && m_iSquadEndMovementTypeChosen != m_SquadEndMovementType && getOwner() == GC.getGame().getActivePlayer())
+		NetMessageExt::Send::SetSquadEndMovementType(getOwner(), GetID(), m_iSquadEndMovementTypeChosen);
+}
+
+//  --------------------------------------------------------------------------------
+void CvUnit::ChooseSquadMovement(CvPlot* pDestPlot, bool escort)
+{
+	VALIDATE_OBJECT();
+
+	const int iSquadNumber = GetSquadNumberShown();
+	if (pDestPlot == NULL || iSquadNumber == -1 || getOwner() != GC.getGame().getActivePlayer())
+		return;
+
+	CvPlayer& kPlayer = GET_PLAYER(getOwner());
+	int iLoop = 0;
+	for (CvUnit* pLoopUnit = kPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = kPlayer.nextUnit(&iLoop))
+	{
+		if (pLoopUnit->GetSquadNumberShown() == iSquadNumber)
+			pLoopUnit->SendSquadEndMovementType();
+	}
+
+	NetMessageExt::Send::DoSquadMovement(getOwner(), iSquadNumber, pDestPlot->getX(), pDestPlot->getY(), escort);
 }
 
 //	--------------------------------------------------------------------------------

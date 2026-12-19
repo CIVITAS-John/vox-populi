@@ -2627,7 +2627,7 @@ int CvLuaUnit::lGetSquadNumber(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
 
-	const int iResult = pkUnit->GetSquadNumber();
+	const int iResult = pkUnit->GetSquadNumberShown();
 	lua_pushinteger(L, iResult);
 	return 1;
 }
@@ -2638,7 +2638,7 @@ int CvLuaUnit::lAssignToSquad(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	const int iNewValue = lua_tointeger(L, 2);
 
-	pkUnit->AssignToSquad(iNewValue);
+	pkUnit->ChooseSquad(iNewValue);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2647,7 +2647,7 @@ int CvLuaUnit::lRemoveFromSquad(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
 
-	pkUnit->RemoveFromSquad();
+	pkUnit->ChooseSquad(-1);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2658,7 +2658,7 @@ int CvLuaUnit::lDoSquadMovement(lua_State* L)
 	CvPlot* pkDestPlot = CvLuaPlot::GetInstance(L, 2);
 	const int bEscort = lua_toboolean(L, 3);
 
-	pkUnit->DoSquadMovement(pkDestPlot, bEscort);
+	pkUnit->ChooseSquadMovement(pkDestPlot, bEscort != 0);
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2668,7 +2668,7 @@ int CvLuaUnit::lSetSquadEndMovementType(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	const SquadsEndMovementType iNewValue = (SquadsEndMovementType)lua_tointeger(L, 2);
 
-	pkUnit->SetSquadEndMovementType(iNewValue);
+	pkUnit->ChooseSquadEndMovementType(iNewValue);
 	return 0;
 }
 //------------------------------------------------------------------------------

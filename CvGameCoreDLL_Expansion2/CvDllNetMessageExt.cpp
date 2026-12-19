@@ -119,6 +119,21 @@ namespace NetMessageExt
 					Response::SetWorkerPlanSetting(ePlayer, iArg1, iArg2 == 1);
 					break;
 				}
+				case 1012:
+				{
+					Response::AssignToSquad(ePlayer, iArg2, iArg1);
+					break;
+				}
+				case 1013:
+				{
+					Response::SetSquadEndMovementType(ePlayer, iArg2, iArg1);
+					break;
+				}
+				case 1014:
+				{
+					Response::DoSquadMovement(ePlayer, iArg1, iArg2, iArg3, iArg4 == 1);
+					break;
+				}
 			}
 			return true;
 		}
@@ -187,6 +202,18 @@ namespace NetMessageExt
 		void SetWorkerPlanSetting(PlayerTypes ePlayer, WorkerPlanSettingTypes eSetting, bool bValue)
 		{
 			gDLL->sendMoveGreatWorks(ePlayer, static_cast<int>(eSetting), bValue ? 1 : 0, -1, -1, -1, 1011);
+		}
+		void AssignToSquad(PlayerTypes ePlayer, int iUnitID, int iSquadNumber)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iSquadNumber, iUnitID, -1, -1, -1, 1012);
+		}
+		void SetSquadEndMovementType(PlayerTypes ePlayer, int iUnitID, int iEndMovementType)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iEndMovementType, iUnitID, -1, -1, -1, 1013);
+		}
+		void DoSquadMovement(PlayerTypes ePlayer, int iSquadNumber, int iX, int iY, bool bEscort)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iSquadNumber, iX, iY, bEscort ? 1 : 0, -1, 1014);
 		}
 	}
 
@@ -432,6 +459,46 @@ namespace NetMessageExt
 
 			GET_PLAYER(ePlayer).setOption(static_cast<PlayerOptionTypes>(iSetting), bValue);
 			GET_PLAYER(ePlayer).GetBuilderTaskingAI()->InvalidateWorkerPlanUI();
+		}
+
+		void AssignToSquad(PlayerTypes ePlayer, int iUnitID, int iSquadNumber)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "AssignToSquad: invalid ePlayer from network");
+			if (IsPlayerInvalid(ePlayer) || iSquadNumber < -1)
+				return;
+
+			// The unit may be gone by now
+			CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(iUnitID);
+			if (pUnit)
+				pUnit->AssignToSquad(iSquadNumber);
+		}
+
+		void SetSquadEndMovementType(PlayerTypes ePlayer, int iUnitID, int iEndMovementType)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "SetSquadEndMovementType: invalid ePlayer from network");
+			if (IsPlayerInvalid(ePlayer) || iEndMovementType < ALERT_ON_ARRIVAL || iEndMovementType > WAKE_ON_ALL_ARRIVED)
+				return;
+
+			CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(iUnitID);
+			if (pUnit)
+				pUnit->SetSquadEndMovementType(static_cast<SquadsEndMovementType>(iEndMovementType));
+		}
+
+		void DoSquadMovement(PlayerTypes ePlayer, int iSquadNumber, int iX, int iY, bool bEscort)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "DoSquadMovement: invalid ePlayer from network");
+			if (!MOD_SQUADS || IsPlayerInvalid(ePlayer) || !GET_PLAYER(ePlayer).isAlive() || iSquadNumber < 0)
+				return;
+
+			CvPlot* pPlot = GC.getMap().plot(iX, iY);
+			int iLoop = 0;
+			CvUnit* pUnit = GET_PLAYER(ePlayer).firstUnitInSquad(&iLoop, iSquadNumber);
+			if (!pPlot || !pUnit)
+				return;
+
+			CvUnit::dispatchingNetMessage(true);
+			pUnit->DoSquadMovement(pPlot, bEscort);
+			CvUnit::dispatchingNetMessage(false);
 		}
 	}
 }

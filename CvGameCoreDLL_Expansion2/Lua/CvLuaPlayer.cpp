@@ -11279,7 +11279,9 @@ int CvLuaPlayer::lUnitsInSquadAux(lua_State* L)
 	}
 	lua_pop(L, 1);
 
-	pkUnit = (i == -1) ? pkPlayer->firstUnitInSquad(&i, iSquadNumber) : pkPlayer->nextUnitInSquad(&i, iSquadNumber);
+	pkUnit = (i == -1) ? pkPlayer->firstUnit(&i) : pkPlayer->nextUnit(&i);
+	while (pkUnit && pkUnit->GetSquadNumberShown() != iSquadNumber)
+		pkUnit = pkPlayer->nextUnit(&i);
 
 	lua_pushinteger(L, i);
 	lua_rawseti(L, t, 1);
