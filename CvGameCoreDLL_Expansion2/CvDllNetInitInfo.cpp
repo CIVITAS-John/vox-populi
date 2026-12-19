@@ -180,12 +180,16 @@ bool CvDllNetInitInfo::Read(FDataStream& kStream)
 	unsigned int uiNumKnownPlayers = 0;
 	kStream >> uiNumKnownPlayers;
 	m_aiKnownPlayersTable.clear();
-	if (uiNumKnownPlayers <= MAX_PLAYERS)
+	if (uiNumKnownPlayers > MAX_PLAYERS)
 	{
-		m_aiKnownPlayersTable.resize(uiNumKnownPlayers);
-		for (unsigned int uiI = 0; uiI < uiNumKnownPlayers; uiI++)
-			kStream >> m_aiKnownPlayersTable[uiI];
+		// Such a host and this player would build two different games. The EXE does not look at this answer; VP64's
+		// proxy does, and tells the player.
+		CUSTOMLOG("The host of this game does not run this DLL: its settings end with %u known players (at most %d are possible)", uiNumKnownPlayers, static_cast<int>(MAX_PLAYERS));
+		return false;
 	}
+	m_aiKnownPlayersTable.resize(uiNumKnownPlayers);
+	for (unsigned int uiI = 0; uiI < uiNumKnownPlayers; uiI++)
+		kStream >> m_aiKnownPlayersTable[uiI];
 	return true;
 }
 //------------------------------------------------------------------------------
