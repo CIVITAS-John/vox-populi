@@ -286,6 +286,13 @@ const CvCityConnections::SingleCityConnectionStore& CvCityConnections::GetDirect
 	return dummy;
 }
 
+// Sort and remove duplicates, as binary_search and set_difference need
+static void SortPlotIndexStore(CvCityConnections::PlotIndexStore& plots)
+{
+	sort(plots.begin(), plots.end());
+	plots.erase(unique(plots.begin(), plots.end()), plots.end());
+}
+
 void CvCityConnections::UpdateRouteInfo(void)
 {
 	//allow mods to set connectivity as well - this is a bit strange, there is no check for industrial, and direct connection makes no sense
@@ -555,13 +562,11 @@ void CvCityConnections::UpdateRouteInfo(void)
 		{
 			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked( it->iPlotIndex );
 
-			//if it's one of our own cities, set the connection flag - also for the capital itself
+			//if it's one of our own cities, remember it - also the capital itself
+			//the connection flag is set further down, once the plot lists are complete
 			CvCity* pCity = pPlot->getPlotCity();
 			if (pCity && pCity->getOwner() == m_pPlayer->GetID())
-			{
-				pCity->SetRouteToCapitalConnected(true, prevState[pCity->GetID()]);
 				vConnectedCities.push_back(pCity);
-			}
 		}
 		
 		//Set industrial routes as needed.
@@ -622,6 +627,15 @@ void CvCityConnections::UpdateRouteInfo(void)
 						m_plotsWithIndustrialConnectionToCapital.push_back(pPlot->GetPlotIndex());
 				}
 			}
+		}
+
+		//setting the connection flag can update the city's plot yields, which look up the plot lists with binary_search
+		SortPlotIndexStore(m_plotsWithConnectionToCapital);
+		SortPlotIndexStore(m_plotsWithIndustrialConnectionToCapital);
+
+		for (size_t i = 0; i < vConnectedCities.size(); i++)
+		{
+			vConnectedCities[i]->SetRouteToCapitalConnected(true, prevState[vConnectedCities[i]->GetID()]);
 		}
 
 		int iCityLoop = 0;
@@ -690,8 +704,7 @@ std::vector<int> CvCityConnections::GetPlotsToConnect()
 void CvCityConnections::CheckPlotRouteStateChanges(PlotIndexStore& lastState, PlotIndexStore& newState)
 {
 	// Make sure the new state is sorted and unique
-	sort(newState.begin(), newState.end());
-	newState.erase(unique(newState.begin(), newState.end()), newState.end());
+	SortPlotIndexStore(newState);
 
 	// Find the differences between last state and new state
 	PlotIndexStore addedPlots;
