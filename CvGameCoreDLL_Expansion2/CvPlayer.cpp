@@ -46745,6 +46745,8 @@ void CvPlayer::Read(FDataStream& kStream)
 			for (CvCity* pCity = kLoopPlayer.firstCity(&iLoop); pCity != NULL; pCity = kLoopPlayer.nextCity(&iLoop))
 				pCity->UpdateClosestFriendlyNeighbors();
 		}
+		for (int iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
+			GET_PLAYER((PlayerTypes)iPlayerLoop).GetCulture()->RestoreBoredomCache();
 	}
 }
 

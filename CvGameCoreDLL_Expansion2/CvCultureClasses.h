@@ -242,6 +242,7 @@ public:
 
 	void SetBoredomCache(int iValue);
 	int GetBoredomCache() const;
+	void RestoreBoredomCache();
 
 	long long GetLastTurnLifetimeCultureTimes100() const;
 	void SetLastTurnLifetimeCultureTimes100(long long lValue);
@@ -311,7 +312,7 @@ public:
 	int m_iLastTurnCPT;
 	int m_aiCulturalInfluenceTimes100[MAX_MAJOR_CIVS];
 	int m_aiLastTurnCulturalInfluenceTimes100[MAX_MAJOR_CIVS];
-	int m_aiLastTurnCulturalIPTTimes100[MAX_MAJOR_CIVS];
+	int m_aiLastTurnCulturalIPTTimes100[MAX_MAJOR_CIVS]; // our own entry holds the boredom cache, see SetBoredomCache
 	bool m_bReportedTwoCivsAway;
 	bool m_bReportedOneCivAway;
 	PublicOpinionTypes m_eOpinion;
@@ -322,7 +323,6 @@ public:
 	int m_iOpinionUnhappiness;
 	int m_iLastUpdate;
 	int m_iLastThemUpdate;
-	int m_iBoredomCache;
 	int m_iBoredomCacheTurn;
 	CvString m_strOpinionTooltip;
 	CvString m_strOpinionUnhappinessTooltip;
