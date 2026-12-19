@@ -12,6 +12,8 @@
 #include <vector>
 #include <map>
 #include <set>
+// A 32 MiB event pool can have siblings more than 32767 slots apart on Win32.
+#define ARDUINOJSON_SLOT_OFFSET_SIZE 4
 #include "../../ThirdPartyLibs/ArduinoJSON.hpp"
 
 // Use ArduinoJson
@@ -377,7 +379,7 @@ private:
 	// Vox Deorum: Run a selected capture in gameplay Lua and build the event's owned frame:
 	// the event with its snapshot, the event alone when the capture returns nil, or the
 	// event with a bounded snapshotError.
-	void CaptureEvent(const char* eventName, const JsonVariant& payload, const DynamicJsonDocument& message,
+	void CaptureEvent(const char* eventName, const JsonVariant& payload,
 		size_t capacity, std::string& frame, CaptureStats& stats);
 	
 	// Map of external function name to function info
