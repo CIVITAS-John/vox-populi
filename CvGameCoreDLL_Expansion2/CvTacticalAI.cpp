@@ -6008,6 +6008,11 @@ static VP64P3RepeatTable s_kVP64P3Dg8;
 #  endif
 #endif
 #line 5757
+#if defined(VP64_SPEED_TARGETS)
+#include "VP64SpeedVerify.h"
+#include "VP64SpeedTargets.h"
+#endif
+#line 5757
 void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot)
 {
 	gDistanceToTargetPlots.clear();
@@ -6016,6 +6021,23 @@ void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* 
 	if (!GET_PLAYER(ePlayer).CanEmbark())
 		data.iFlags |= CvUnit::MOVEFLAG_NO_EMBARK;
 
+#if defined(VP64_SPEED_TARGETS) && VP64_SPEED_TARGETS_ON
+	// VP64SpeedTargets.h: every plot read once and two plain floods into P3's arrays; the map gets its two entries, empty
+	// (GetPlotDistanceToTarget then reads the arrays). The verify build runs the searches below too and uses theirs.
+#  if defined(VP64_SPEED_TARGETS_VERIFY)
+	std::vector<int> vTargetsLand, vTargetsSea;
+	const bool bTargets = VP64SpeedTargets::Fill(pTargetPlot, ePlayer, data, vTargetsLand, vTargetsSea);
+#  else
+	if (VP64SpeedTargets::Fill(pTargetPlot, ePlayer, data, s_vVP64P3Ta2Dist[0], s_vVP64P3Ta2Dist[1]))
+	{
+		gDistanceToTargetPlots[DOMAIN_LAND];
+		gDistanceToTargetPlots[DOMAIN_SEA];
+		gTargetPlot = pTargetPlot;
+		return;
+	}
+#  endif
+#endif
+#line 5765
 	//same result as GC.GetStepFinder().GetPlotsInReach(pTargetPlot, data), see GetPlotsInReachSimple
 	ReachablePlots eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
 	gDistanceToTargetPlots[DOMAIN_LAND] = eReachablePlots;
@@ -6029,6 +6051,14 @@ void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* 
 	gTargetPlot = pTargetPlot;
 #if defined(VP64_SPEED_P3)
 	VP64P3Ta2Fill();
+#endif
+#line 5776
+#if defined(VP64_SPEED_TARGETS) && VP64_SPEED_TARGETS_ON && defined(VP64_SPEED_TARGETS_VERIFY)
+	if (bTargets)
+	{
+		VP64SpeedTargets::Check(vTargetsLand, s_vVP64P3Ta2Dist[0], (int)DOMAIN_LAND);
+		VP64SpeedTargets::Check(vTargetsSea, s_vVP64P3Ta2Dist[1], (int)DOMAIN_SEA);
+	}
 #endif
 #line 5776
 }
