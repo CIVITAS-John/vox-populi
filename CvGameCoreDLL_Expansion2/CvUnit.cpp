@@ -5539,7 +5539,8 @@ int CvUnit::getMeleeCombatDamageCity(int iStrength, const CvCity* pCity, int& iS
 	// Will both the attacker die, and the city fall? If so, the unit wins
 	if (iCityDamage + pCity->getDamage() + iExtraCityDamage >= pCity->GetMaxHitPoints() && iSelfDamageInflicted + iExtraSelfDamage >= GetCurrHitPoints())
 	{
-		iSelfDamageInflicted = GetCurrHitPoints() - 1;
+		// Vox Deorum: leave the attacker 1 HP after the self damage its plan already took
+		iSelfDamageInflicted = GetCurrHitPoints() - iExtraSelfDamage - 1;
 	}
 
 	return iCityDamage;
