@@ -43149,7 +43149,7 @@ FDataStream& operator<<(FDataStream& saveTo, const CvReplayTurnData& readFrom)
 	if (count > 0 && VP64SaveBlocks::TryWrite(saveTo, &readFrom.m_entries[0].first, 2 * static_cast<size_t>(count)))
 		return saveTo;
 #endif
-#line 43136
+#line 43145
 	for (CvReplayTurnData::const_iterator it = readFrom.m_entries.begin(); it != readFrom.m_entries.end(); ++it)
 	{
 		saveTo << it->first;
