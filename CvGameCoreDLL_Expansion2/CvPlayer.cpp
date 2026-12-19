@@ -17299,6 +17299,11 @@ int CvPlayer::GetNumUnitsSupplied(bool bCheckWarWeariness) const
 
 	if (m_iNumUnitsSuppliedCached == -1 || (bCheckWarWeariness && m_iNumUnitsSuppliedCachedWarWeariness == -1))
 	{
+		// Only the game core's own update fills the cache. Screens (city banners, tooltips, Lua) read at a different moment on each
+		// computer, and a value stored then would be the one the game uses for the rest of the turn.
+		if (!CvGame::IsGameCoreUpdate())
+			return GetNumUnitsSuppliedForLog(bCheckWarWeariness);
+
 		// update m_iNumUnitsSuppliedCached and m_iNumUnitsSuppliedCachedWarWeariness
 		UnitSupplyBreakdown kBreakdown;
 		GetUnitSupplyBreakdown(kBreakdown);
@@ -17312,8 +17317,8 @@ int CvPlayer::GetNumUnitsSupplied(bool bCheckWarWeariness) const
 	return bCheckWarWeariness ? m_iNumUnitsSuppliedCachedWarWeariness : m_iNumUnitsSuppliedCached;
 }
 
-/// For log output only: the same value as GetNumUnitsSupplied(), but an empty cache is not filled. Filling it from a
-/// log line would fix the value at that moment of the turn for the game's own later reads, so logging would change the game.
+/// For log output and reads outside the game core's update: the same value as GetNumUnitsSupplied(), but an empty cache is not
+/// filled. Filling it from there would fix the value at that moment of the turn for the game's own later reads.
 int CvPlayer::GetNumUnitsSuppliedForLog(bool bCheckWarWeariness) const
 {
 	if (isBarbarian())
