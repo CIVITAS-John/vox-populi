@@ -1703,12 +1703,42 @@ void CvGame::assignStartingPlots()
 }
 
 #if defined(EXTERNAL_PAUSING)
+// Vox Deorum: Resolve the process's external pause mutex. Invalid explicit overrides
+// must never open the shared mutex, including an empty environment value.
+static std::string ResolveExternalPauseMutexName()
+{
+	char szName[129];
+	SetLastError(ERROR_SUCCESS);
+	DWORD dwLength = GetEnvironmentVariableA("VOX_DEORUM_PAUSE_MUTEX_NAME", szName, sizeof(szName));
+	if (dwLength == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND)
+		return "TurnByTurn";
+	if (dwLength == 0 || dwLength >= sizeof(szName) || _stricmp(szName, "TurnByTurn") == 0)
+		return "";
+	for (DWORD i = 0; i < dwLength; ++i)
+	{
+		char c = szName[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return "";
+	}
+	return szName;
+}
+
+// Vox Deorum: The TCP pairing reply and the pause loop use the same cached name.
+const char* GetExternalPauseMutexName()
+{
+	static const std::string strName = ResolveExternalPauseMutexName();
+	return strName.empty() ? NULL : strName.c_str();
+}
+
+// Poll the external pause mutex without blocking the game core.
 bool ExternalPause()
 {
 	bool bPause = false;
 
 	// wait for an external mutex if it exists to make it easier to see what the AI is doing
-	HANDLE hMutex = ::OpenMutex(SYNCHRONIZE, FALSE, "TurnByTurn");
+	// Vox Deorum: Open only the effective mutex for this game.
+	const char* szMutex = GetExternalPauseMutexName();
+	HANDLE hMutex = szMutex ? ::OpenMutexA(SYNCHRONIZE, FALSE, szMutex) : NULL;
 	if (hMutex != NULL)
 	{
 		if (::WaitForSingleObject(hMutex, 0) == WAIT_OBJECT_0)

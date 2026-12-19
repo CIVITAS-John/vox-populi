@@ -756,6 +756,12 @@ static std::string BuildPairingReply(const char* szType, const std::string& strI
 		kDoc["reason"] = szReason;
 	}
 	kDoc["instance"] = strInstance.c_str();
+#if defined(EXTERNAL_PAUSING)
+	// Report the actual private mutex used by ExternalPause, not just the environment value.
+	const char* szPauseMutex = GetExternalPauseMutexName();
+	if (szPauseMutex != NULL && strcmp(szPauseMutex, "TurnByTurn") != 0)
+		kDoc["pauseMutex"] = szPauseMutex;
+#endif
 	std::string strReply;
 	serializeJson(kDoc, strReply);
 	strReply += s_szFrameDelimiter;

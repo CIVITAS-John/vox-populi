@@ -37,6 +37,11 @@ class CvAdvisorRecommender;
 class CvGameCorporations;
 class CvGameContracts;
 
+// Vox Deorum: The effective external pause mutex, or NULL for an invalid override.
+#if defined(EXTERNAL_PAUSING)
+const char* GetExternalPauseMutexName();
+#endif
+
 class CvGameInitialItemsOverrides
 {
 public:
