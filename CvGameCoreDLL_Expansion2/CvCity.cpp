@@ -27946,6 +27946,11 @@ void CvCity::setDamage(int iValue, bool noMessage)
 			SHOW_PLOT_POPUP(plot(), NO_PLAYER, text);
 		}
 		m_iDamage = iValue;
+#if defined(VP64_SPEED_DANGER)
+		// A melee unit can enter an enemy city only while the city is at full damage (CvUnit::canMoveInto), so its reach may change here.
+		if ((iOldValue >= GetMaxHitPoints()) != (iValue >= GetMaxHitPoints()))
+			VP64Danger::PlotEvent(plot());
+#endif
 	}
 }
 
