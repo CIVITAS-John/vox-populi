@@ -443,12 +443,39 @@ bool CvDllDatabaseUtility::PrefetchGameData()
 }
 
 //------------------------------------------------------------------------------
+// Remapper.sql fills the table Remapper from "sqlite_sequence". If any mod has ever created a TEMP table with AUTOINCREMENT,
+// SQLite keeps a second, empty sqlite_sequence in the temp schema until the connection is closed, even after that table is
+// dropped, and the unqualified name means that one. The EXE never closes its connection, so from the next activation of mods
+// in the same session on, Remapper would stay empty, no ID gap would be closed and GC.getBuildingInfo(0) would be NULL.
+// Does nothing if Remapper has rows. The result is the list Remapper.sql makes: its exceptions are repeated here, and tables
+// created after the Community Patch was done (its indexes "idx_..." come after all of its tables) belong to other mods.
+void CvDllDatabaseUtility::FillEmptyRemapperTable()
+{
+	{
+		Database::Results kRows;
+		if (!DB.Execute(kRows, "SELECT EXISTS(SELECT 1 FROM Remapper)") || !kRows.Step() || kRows.GetInt(0) != 0)
+			return;
+	}
+
+	DB.Execute("INSERT INTO Remapper(name) SELECT s.name FROM main.sqlite_sequence AS s"
+		" JOIN main.sqlite_master AS m ON m.type = 'table' AND m.name = s.name"
+		" WHERE s.name NOT IN ('GreatWorkClasses', 'MultiplayerOptions', 'ReplayDataSets', 'HistoricRankings', 'FakeFeatures')"
+		" AND m.rowid < (SELECT IFNULL(MIN(rowid), 9223372036854775807) FROM main.sqlite_master WHERE type = 'index' AND name GLOB 'idx_*')"
+		" ORDER BY s.rowid");
+
+	Database::Results kCount;
+	if (DB.Execute(kCount, "SELECT COUNT(*) FROM Remapper") && kCount.Step())
+		LogMsg("Table Remapper was empty (a mod uses a TEMP table with AUTOINCREMENT): filled with %d tables", kCount.GetInt(0));
+}
+
+//------------------------------------------------------------------------------
 void CvDllDatabaseUtility::DatabaseRemapper()
 {
 	// This function changes the IDs in the database tables to make sure there are no gaps and the IDs start at 0
 
 	LogMsg("**** Remapping IDs in Game Database *****");
 	cvStopWatch kPerfTest("Remapper Game Database", "xml-perf.log");
+	FillEmptyRemapperTable();
 	{
 		Database::Results kTables("name");
 		if (DB.SelectAll(kTables, "Remapper"))

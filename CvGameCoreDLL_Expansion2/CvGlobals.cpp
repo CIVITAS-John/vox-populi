@@ -4985,6 +4985,10 @@ void CvGlobals::GameDataPostCache()
 	m_specialistToGreatPersonCache.clear();
 	m_unitClassToGreatPersonCache.clear();
 
+	// The loops below read every building: end with a message, not with a read through NULL, if an ID is missing
+	for (int iI = 0; iI < getNumBuildingInfos(); iI++)
+		PRECONDITION(m_pBuildings->GetBuildingEntries()[iI] != NULL, "The table Buildings has no row with ID %d: the IDs must start at 0 and have no gaps. A mod changed them after the Community Patch, or the Remapper table is empty.", iI);
+
 	for (int iI = 0; iI < getNumBuildingInfos(); iI++)
 	{
 		const BuildingTypes eOuter = static_cast<BuildingTypes>(iI);
