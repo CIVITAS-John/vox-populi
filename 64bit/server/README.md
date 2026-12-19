@@ -122,6 +122,42 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   `final-summary.txt`, `cache\stats.db` (the DLL's own statistics), `Logs\` and, with `--save-out NAME`,
   `NAME.Civ5Save` plus `NAME.pregame.bin` + `NAME.body.bin` (the DLL-written parts of a save, uncompressed).
 
+## Database-only build mode (vd-1832)
+
+```
+server.exe --build-database <run>\server.cfg
+```
+
+This mode runs boot, database post-processing and normal shutdown on the private writable database copy named by
+`db`, without pregame, map generation, gameplay, saves or the turn loop. The caller makes that copy; the server opens
+`db` read/write and does not copy it. It is exclusive: `--build-database` must be the only mode argument and needs
+exactly one config path. It rejects `--config`, `--remote`, `--section`, a missing value or extra arguments with a
+usage error and exit 1 before boot. The same invocation on an older server fails the missing `--config` check before
+boot.
+
+The config file uses the usual keys. `run_dir` (an existing folder), `game_dir`, `db`, `lua_dll`, `db_dll` and `dll`
+are required; `loc_db` needs `loc_dll`, and `loc_dll`, `icu_dat`, `language` and `loc_attach` work as in a normal run.
+`run_dir` resolves against the current working directory; the other relative paths resolve against `run_dir`. Invalid config
+values print an error on stderr and exit 1 without starting a phase, writing a marker or opening `server.log`. The
+server runs `boot` and `database` (`FlushGameDatabaseData`, `PerformDatabasePostProcessing`, player limits and
+`CacheGameDatabaseData`), optionally `map scripts`, then `shutdown`, and skips `turn-times.tsv` and the game summaries.
+When post-processing leaves every content table unchanged, the existing `sqlite_stat1` rows are kept, so an already
+post-processed database copy is left completely unchanged.
+
+With `map_scripts=<path>` (a UTF-8 list file, one game-relative `Assets\...lua` path per line in scan order), the
+server also runs the `map scripts` phase after `database`. Each script is read from the staged `game_dir` and runs in
+its own isolated Lua state using the server's VFS includes and engine tables. The server executes the script and calls
+`GetMapScriptInfo` without generating a map. Helpers without that function are skipped and logged. A missing list file
+or script, an invalid path, a script/include error, a non-table result, or a missing required field fails the phase.
+After all scripts scan, one transaction replaces `MapScripts`, `MapScriptOptions`, `MapScriptOptionPossibleValues` and
+`MapScriptRequiredDLC`, applying the defaults desktop uses; a script's `RequiredDLC` is a single PackageID string and
+any other shape fails the phase. An empty list replaces the tables with no rows. Without `map_scripts`, existing map
+rows stay unchanged.
+
+A successful run removes any stale `database-built-v1.ok` before boot, then writes `database-built-v1.ok` in `run_dir`
+after database writes and shutdown and exits 0. A failed phase exits 2 with the phase and `FAILED` line in `server.log`
+and no marker. Marker write or removal failure also exits 2.
+
 ## Remote mode (epic 2300, task 2303)
 
 ```

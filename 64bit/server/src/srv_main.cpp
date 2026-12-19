@@ -21,6 +21,7 @@
 #include "srv_power.h"	// bug 0118: power-throttling opt-out (header only)
 #include "srv_prefetch.h"	// ticket 0922: the server's own modules read ahead at start
 #include "srv_write_options.h"	// one-off 9081: the installer's build-time verbs
+#include "common/sqlite_api.h"	// Vox Deorum (vd-1832): build-database table comparison
 #include "remote/srv_dll_interface.h"	// ticket 4719: the interface version between the DLL and the server
 #include <stdio.h>
 #include <stdarg.h>
@@ -1331,6 +1332,485 @@ f:close()
 		s_pContext->Uninit();
 		LocShutdown();
 	}
+
+	// Vox Deorum (vd-1832): the completion marker and the build-database-only map scan phase.
+	const char* kBuildMarker = "database-built-v1.ok";
+
+	// Vox Deorum (vd-1832): true when path exists and is a directory.
+	bool IsDir(const std::string& path)
+	{
+		const DWORD attrs = GetFileAttributesA(path.c_str());
+		return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+	}
+
+	// Vox Deorum (vd-1832): true when path exists and is a file.
+	bool IsFile(const std::string& path)
+	{
+		const DWORD attrs = GetFileAttributesA(path.c_str());
+		return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+	}
+
+	// Vox Deorum (vd-1832): resolves a config path to an absolute path; relative paths resolve against baseDir (or the
+	// current directory when baseDir is empty), the way the server later reads them after changing into run_dir.
+	bool ResolvePath(const std::string& path, const std::string& baseDir, std::string& out, std::string& why)
+	{
+		const bool bAbsolute = (!path.empty() && (path[0] == '\\' || path[0] == '/')) ||
+		                       (path.size() >= 2 && path[1] == ':');
+		const std::string joined = bAbsolute || baseDir.empty() ? path : baseDir + "\\" + path;
+		const DWORD need = GetFullPathNameA(joined.c_str(), 0, NULL, NULL);
+		if(need == 0)
+		{
+			why = "cannot resolve path " + path;
+			return false;
+		}
+		std::vector<char> buf((size_t)need + 1, '\0');
+		const DWORD n = GetFullPathNameA(joined.c_str(), (DWORD)buf.size(), &buf[0], NULL);
+		if(n == 0 || n >= buf.size())
+		{
+			why = "cannot resolve path " + path;
+			return false;
+		}
+		out.assign(&buf[0], (size_t)n);
+		while(out.size() > 3 && (out.back() == '\\' || out.back() == '/'))
+			out.pop_back();
+		return true;
+	}
+
+	// Vox Deorum (vd-1832): validates and canonicalizes the paths --build-database needs before opening the log or database.
+	bool ValidateBuildConfig(std::string& why)
+	{
+		const char* const kRequired[] = {"run_dir", "game_dir", "db", "lua_dll", "db_dll", "dll"};
+		for(size_t i = 0; i < sizeof(kRequired) / sizeof(kRequired[0]); ++i)
+		{
+			if(Cfg(kRequired[i]).empty())
+			{
+				why = std::string("missing ") + kRequired[i];
+				return false;
+			}
+		}
+		std::string runDir;
+		if(!ResolvePath(Cfg("run_dir"), "", runDir, why))
+			return false;
+		if(runDir.size() + 8 >= MAX_PATH)
+		{
+			why = "run_dir is too long";
+			return false;
+		}
+		if(!IsDir(runDir))
+		{
+			why = "run_dir is not a directory: " + Cfg("run_dir");
+			return false;
+		}
+		s_cfg["run_dir"] = runDir;
+		const char* const kRunRelative[] = {"game_dir", "db", "lua_dll", "db_dll", "dll", "loc_db", "loc_dll", "icu_dat",
+		                                    "map_scripts"};
+		for(size_t i = 0; i < sizeof(kRunRelative) / sizeof(kRunRelative[0]); ++i)
+		{
+			const std::string raw = Cfg(kRunRelative[i]);
+			if(raw.empty())
+				continue;
+			std::string abs;
+			if(!ResolvePath(raw, runDir, abs, why))
+				return false;
+			s_cfg[kRunRelative[i]] = abs;
+		}
+		const std::string gameDir = Cfg("game_dir");
+		if(gameDir.size() >= MAX_PATH)
+		{
+			why = "game_dir is too long";
+			return false;
+		}
+		if(!IsDir(gameDir))
+		{
+			why = "game_dir is not a directory: " + Cfg("game_dir");
+			return false;
+		}
+		if(!IsFile(Cfg("db")))
+		{
+			why = "db is not a file: " + Cfg("db");
+			return false;
+		}
+		const char* const kFiles[] = {"lua_dll", "db_dll", "dll"};
+		for(size_t i = 0; i < sizeof(kFiles) / sizeof(kFiles[0]); ++i)
+		{
+			if(!IsFile(Cfg(kFiles[i])))
+			{
+				why = std::string(kFiles[i]) + " is not a file: " + Cfg(kFiles[i]);
+				return false;
+			}
+		}
+		if(!Cfg("loc_db").empty())
+		{
+			if(!IsFile(Cfg("loc_db")))
+			{
+				why = "loc_db is not a file: " + Cfg("loc_db");
+				return false;
+			}
+			if(Cfg("loc_dll").empty() || !IsFile(Cfg("loc_dll")))
+			{
+				why = "loc_dll is not a file: " + Cfg("loc_dll");
+				return false;
+			}
+		}
+		else if(!Cfg("loc_dll").empty() && !IsFile(Cfg("loc_dll")))
+		{
+			why = "loc_dll is not a file: " + Cfg("loc_dll");
+			return false;
+		}
+		return true;
+	}
+
+	// Vox Deorum (vd-1832): one content table's order-independent row hash and row count.
+	struct BuildTableHash
+	{
+		unsigned long long count;
+		unsigned long long xorSum;
+		unsigned long long sum;
+		bool SameAs(const BuildTableHash& o) const
+		{
+			return count == o.count && xorSum == o.xorSum && sum == o.sum;
+		}
+	};
+
+	// Vox Deorum (vd-1832): one sqlite_stat1 row captured before the database phase.
+	struct BuildStatRow
+	{
+		std::string tbl;
+		bool idxNull;
+		std::string idx;
+		std::string stat;
+	};
+
+	// Vox Deorum (vd-1832): content-table hashes and sqlite_stat1 rows read from the database file.
+	struct BuildDbSnapshot
+	{
+		std::map<std::string, BuildTableHash> tables;
+		bool hasStat1;
+		std::vector<BuildStatRow> stat1;
+		BuildDbSnapshot() : hasStat1(false) {}
+	};
+
+	// Vox Deorum (vd-1832): mixes bytes into a 64-bit FNV-1a hash.
+	void BuildHashBytes(unsigned long long& h, const void* p, size_t n)
+	{
+		const unsigned char* b = static_cast<const unsigned char*>(p);
+		for(size_t i = 0; i < n; ++i)
+		{
+			h ^= b[i];
+			h *= 1099511628211ULL;
+		}
+	}
+
+	// Vox Deorum (vd-1832): quotes a table name for a SELECT statement.
+	std::string BuildQuoteIdentifier(const std::string& name)
+	{
+		std::string out = "\"";
+		for(size_t i = 0; i < name.size(); ++i)
+		{
+			if(name[i] == '"')
+				out += '"';
+			out += name[i];
+		}
+		out += '"';
+		return out;
+	}
+
+	// Vox Deorum (vd-1832): reads one column's bytes from a row.
+	bool BuildReadColumn(const c5sqlite::Api& a, sqlite3_stmt* st, int col, std::string& out)
+	{
+		const unsigned char* p = a.column_text(st, col);
+		const int n = a.column_bytes(st, col);
+		if(n < 0 || (n > 0 && !p))
+			return false;
+		out.assign(p ? reinterpret_cast<const char*>(p) : "", (size_t)(n > 0 ? n : 0));
+		return true;
+	}
+
+	// Vox Deorum (vd-1832): snapshots every non-sqlite content table and sqlite_stat1 from a database file.
+	bool ReadBuildDbSnapshot(const std::string& path, BuildDbSnapshot& out, std::string& why)
+	{
+		out = BuildDbSnapshot();
+		const c5sqlite::Api& a = c5sqlite::Get();
+		if(!a.ok)
+		{
+			why = a.why;
+			return false;
+		}
+		sqlite3* db = NULL;
+		if(a.open_v2(path.c_str(), &db, c5sqlite::kOpenReadOnly, NULL) != c5sqlite::kOk || !db)
+		{
+			why = "cannot open database for comparison: " + path;
+			if(db)
+				a.close(db);
+			return false;
+		}
+		a.busy_timeout(db, 2000);
+		std::vector<std::string> names;
+		sqlite3_stmt* st = NULL;
+		if(a.prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+		                -1, &st, NULL) != c5sqlite::kOk || !st)
+		{
+			why = std::string("cannot list tables: ") + a.errmsg(db);
+			if(st)
+				a.finalize(st);
+			a.close(db);
+			return false;
+		}
+		bool ok = true;
+		for(;;)
+		{
+			const int rc = a.step(st);
+			if(rc == c5sqlite::kDone)
+				break;
+			if(rc != c5sqlite::kRow)
+			{
+				why = std::string("cannot read table list: ") + a.errmsg(db);
+				ok = false;
+				break;
+			}
+			std::string name;
+			if(!BuildReadColumn(a, st, 0, name))
+			{
+				why = "cannot read table name";
+				ok = false;
+				break;
+			}
+			names.push_back(name);
+		}
+		a.finalize(st);
+		st = NULL;
+		for(size_t i = 0; ok && i < names.size(); ++i)
+		{
+			const std::string sql = "SELECT * FROM " + BuildQuoteIdentifier(names[i]);
+			if(a.prepare_v2(db, sql.c_str(), -1, &st, NULL) != c5sqlite::kOk || !st)
+			{
+				why = "cannot read table " + names[i] + ": " + a.errmsg(db);
+				ok = false;
+				break;
+			}
+			BuildTableHash h = {0, 0, 0};
+			for(;;)
+			{
+				const int rc = a.step(st);
+				if(rc == c5sqlite::kDone)
+					break;
+				if(rc != c5sqlite::kRow)
+				{
+					why = "cannot read rows of " + names[i] + ": " + a.errmsg(db);
+					ok = false;
+					break;
+				}
+				unsigned long long rowHash = 1469598103934665603ULL;
+				const int nCols = a.column_count(st);
+				for(int c = 0; c < nCols; ++c)
+				{
+					const unsigned char type = (unsigned char)a.column_type(st, c);
+					BuildHashBytes(rowHash, &type, sizeof(type));
+					if(type != c5sqlite::kNull)
+					{
+						const unsigned char* p = a.column_text(st, c);
+						const int n = a.column_bytes(st, c);
+						if(n < 0 || (n > 0 && !p))
+						{
+							why = "cannot read column of " + names[i];
+							ok = false;
+							break;
+						}
+						const unsigned long long len = (unsigned long long)(n > 0 ? n : 0);
+						BuildHashBytes(rowHash, &len, sizeof(len));
+						if(n > 0)
+							BuildHashBytes(rowHash, p, (size_t)n);
+					}
+				}
+				if(!ok)
+					break;
+				++h.count;
+				h.xorSum ^= rowHash;
+				h.sum += rowHash;
+			}
+			a.finalize(st);
+			st = NULL;
+			if(!ok)
+				break;
+			out.tables[names[i]] = h;
+		}
+		if(ok)
+		{
+			if(a.prepare_v2(db, "SELECT tbl, idx, stat FROM sqlite_stat1", -1, &st, NULL) == c5sqlite::kOk && st)
+			{
+				out.hasStat1 = true;
+				for(;;)
+				{
+					const int rc = a.step(st);
+					if(rc == c5sqlite::kDone)
+						break;
+					if(rc != c5sqlite::kRow)
+					{
+						why = std::string("cannot read sqlite_stat1: ") + a.errmsg(db);
+						ok = false;
+						break;
+					}
+					BuildStatRow row;
+					row.idxNull = a.column_type(st, 1) == c5sqlite::kNull;
+					if(!BuildReadColumn(a, st, 0, row.tbl) || !BuildReadColumn(a, st, 2, row.stat) ||
+					   (!row.idxNull && !BuildReadColumn(a, st, 1, row.idx)))
+					{
+						why = "cannot read sqlite_stat1 values";
+						ok = false;
+						break;
+					}
+					out.stat1.push_back(row);
+				}
+				a.finalize(st);
+				st = NULL;
+			}
+			else
+			{
+				if(st)
+					a.finalize(st);
+				st = NULL;
+			}
+		}
+		a.close(db);
+		return ok;
+	}
+
+	// Vox Deorum (vd-1832): true when two snapshots hold the same content tables and rows.
+	bool SameBuildDbContent(const BuildDbSnapshot& a, const BuildDbSnapshot& b)
+	{
+		if(a.tables.size() != b.tables.size())
+			return false;
+		std::map<std::string, BuildTableHash>::const_iterator ia = a.tables.begin();
+		std::map<std::string, BuildTableHash>::const_iterator ib = b.tables.begin();
+		for(; ia != a.tables.end(); ++ia, ++ib)
+			if(ia->first != ib->first || !ia->second.SameAs(ib->second))
+				return false;
+		return true;
+	}
+
+	// Vox Deorum (vd-1832): restores the sqlite_stat1 rows captured before the database phase.
+	bool RestoreSqliteStat1(Database::Connection& db, const BuildDbSnapshot& before, std::string& why)
+	{
+		if(before.stat1.empty())
+			return true;
+		if(!db.Execute("BEGIN IMMEDIATE"))
+		{
+			why = std::string("cannot begin transaction: ") + (db.ErrorMessage() ? db.ErrorMessage() : "?");
+			return false;
+		}
+		bool ok = db.Execute("DELETE FROM sqlite_stat1");
+		if(!ok)
+			why = std::string("cannot clear sqlite_stat1: ") + (db.ErrorMessage() ? db.ErrorMessage() : "?");
+		for(size_t i = 0; ok && i < before.stat1.size(); ++i)
+		{
+			const BuildStatRow& row = before.stat1[i];
+			Database::Results r;
+			if(!db.Execute(r, "INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES(?,?,?)"))
+			{
+				why = std::string("cannot prepare sqlite_stat1 insert: ") + (db.ErrorMessage() ? db.ErrorMessage() : "?");
+				ok = false;
+				break;
+			}
+			bool bound = r.Bind(1, row.tbl.c_str(), (int)row.tbl.size(), true) &&
+			             (row.idxNull ? r.BindNULL(2) : r.Bind(2, row.idx.c_str(), (int)row.idx.size(), true)) &&
+			             r.Bind(3, row.stat.c_str(), (int)row.stat.size(), true);
+			if(!bound || !r.Execute())
+			{
+				why = "cannot insert sqlite_stat1: " + std::string(db.ErrorMessage() ? db.ErrorMessage() : "bind failed");
+				ok = false;
+				break;
+			}
+		}
+		if(ok && !db.Execute("COMMIT"))
+		{
+			why = std::string("cannot commit sqlite_stat1: ") + (db.ErrorMessage() ? db.ErrorMessage() : "?");
+			ok = false;
+		}
+		if(!ok)
+			db.Execute("ROLLBACK");
+		return ok;
+	}
+
+	// Vox Deorum (vd-1832): keeps a database that PhaseDatabase left unchanged (already post-processed) identical,
+	// restoring the existing sqlite_stat1 rows that CacheGameDatabaseData's ANALYZE refreshed.
+	bool PreserveBuildStatsIfUnchanged(const BuildDbSnapshot& before)
+	{
+		BuildDbSnapshot after;
+		std::string why;
+		if(!ReadBuildDbSnapshot(Cfg("db"), after, why))
+		{
+			Report("build database: content comparison skipped: %s", why.c_str());
+			return true;
+		}
+		if(!SameBuildDbContent(before, after))
+			return true;
+		if(before.hasStat1 && after.hasStat1 && before.stat1.size() == after.stat1.size())
+		{
+			bool same = true;
+			for(size_t i = 0; i < before.stat1.size() && same; ++i)
+				same = before.stat1[i].tbl == after.stat1[i].tbl && before.stat1[i].idxNull == after.stat1[i].idxNull &&
+				       before.stat1[i].idx == after.stat1[i].idx && before.stat1[i].stat == after.stat1[i].stat;
+			if(same)
+				return true;
+		}
+		if(!before.hasStat1 || !after.hasStat1)
+			return true;
+		if(!RestoreSqliteStat1(*s_pDb, before, why))
+		{
+			Fail(("restore sqlite_stat1: " + why).c_str());
+			return false;
+		}
+		Report("build database: no content tables changed; kept existing sqlite_stat1 rows");
+		return true;
+	}
+
+	// Vox Deorum (vd-1832): runs the map_scripts scan phase when a list is configured.
+	void PhaseMapScripts(void*)
+	{
+		std::string why;
+		if(!SrvScanMapScripts(*s_pDb, Cfg("map_scripts"), why))
+		{
+			Fail(("map scripts: " + why).c_str());
+			return;
+		}
+	}
+
+	// Vox Deorum (vd-1832): removes a marker left in a reused run folder before the build phases start.
+	bool ClearBuildMarker(std::string& why)
+	{
+		const std::string path = std::string(s_szRunDir) + "\\" + kBuildMarker;
+		if(GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+			return true;
+		if(!DeleteFileA(path.c_str()))
+		{
+			why = "cannot remove existing " + std::string(kBuildMarker) + " in " + s_szRunDir;
+			return false;
+		}
+		return true;
+	}
+
+	// Vox Deorum (vd-1832): writes the completion marker only after database writes and normal shutdown have succeeded.
+	bool WriteBuildMarker(std::string& why)
+	{
+		const std::string path = std::string(s_szRunDir) + "\\" + kBuildMarker;
+		FILE* f = NULL;
+		if(fopen_s(&f, path.c_str(), "wb") || !f)
+		{
+			why = "cannot write " + std::string(kBuildMarker) + " in " + s_szRunDir;
+			return false;
+		}
+		const char text[] = "database-built-v1\n";
+		const bool wrote = fwrite(text, 1, sizeof(text) - 1, f) == sizeof(text) - 1;
+		const bool flushed = fflush(f) == 0;
+		const bool closed = fclose(f) == 0;
+		if(!wrote || !flushed || !closed)
+		{
+			DeleteFileA(path.c_str());
+			why = "cannot write " + std::string(kBuildMarker) + " in " + s_szRunDir;
+			return false;
+		}
+		return true;
+	}
 }
 
 // Issue 2703: srv_guard writes its fail-closed line (a veto that failed on a later thread) here as well.
@@ -1376,17 +1856,55 @@ int main(int argc, char** argv)
 	SrvPowerOptOut(szPower, sizeof(szPower));
 	printf("server: %s\n", szPower);
 	// Remote mode (epic 2300): server.exe --remote --section <name> --config <cfg> [other arguments are ignored]
+	// Vox Deorum (vd-1832): build-database mode is server.exe --build-database <cfg>, exclusive and alone.
 	const char* szSection = NULL;
 	const char* szConfig = NULL;
 	bool bRemote = false;
+	bool bHasBuildDatabase = false;
 	for(int i = 1; i < argc; ++i)
 	{
+		if(!strcmp(argv[i], "--build-database"))
+			bHasBuildDatabase = true;
 		if(!strcmp(argv[i], "--remote"))
 			bRemote = true;
 		else if(!strcmp(argv[i], "--section") && i + 1 < argc)
 			szSection = argv[++i];
 		else if(!strcmp(argv[i], "--config") && i + 1 < argc)
 			szConfig = argv[++i];
+	}
+	bool bBuildDatabase = false;
+	std::string strBuildCfg;
+	std::string strBuildArgError;
+	if(bHasBuildDatabase)
+	{
+		bBuildDatabase = true;
+		int nBuildTokens = 0;
+		bool bExclusiveConflict = false;
+		for(int i = 1; i < argc; ++i)
+		{
+			if(!strcmp(argv[i], "--build-database"))
+				++nBuildTokens;
+			else if(!strcmp(argv[i], "--config") || !strcmp(argv[i], "--remote") || !strcmp(argv[i], "--section"))
+				bExclusiveConflict = true;
+		}
+		if(nBuildTokens > 1)
+			strBuildArgError = "duplicate --build-database";
+		else if(bExclusiveConflict)
+			strBuildArgError = "--build-database cannot be combined with --config, --remote or --section";
+		else if(argc == 2)
+			strBuildArgError = "missing value for --build-database";
+		else if(argc != 3 || strcmp(argv[1], "--build-database") != 0)
+			strBuildArgError = "usage: server.exe --build-database <run>\\server.cfg";
+		else if(!argv[2][0] || (argv[2][0] == '-' && argv[2][1] == '-'))
+			strBuildArgError = "missing value for --build-database";
+		else
+			strBuildCfg = argv[2];
+		if(!strBuildArgError.empty())
+		{
+			fprintf(stderr, "server: %s\n", strBuildArgError.c_str());
+			fprintf(stderr, "usage: server.exe --build-database <run>\\server.cfg\n");
+			return 1;
+		}
 	}
 #ifdef VP_STANDALONE_ONLY
 	if(bRemote)
@@ -1395,12 +1913,33 @@ int main(int argc, char** argv)
 		return 1;
 	}
 #endif
-	if(iGuard == SRV_GUARD_FAILED && (!szConfig || !LoadConfig(szConfig)))
-		TerminateProcess(GetCurrentProcess(), SrvGuardExitCode());
-	if(!szConfig || !LoadConfig(szConfig) || (bRemote && !szSection))
+	bool bConfigLoaded = false;
+	if(iGuard == SRV_GUARD_FAILED)
+	{
+		const char* szPath = bBuildDatabase ? strBuildCfg.c_str() : szConfig;
+		if(!szPath || !LoadConfig(szPath))
+			TerminateProcess(GetCurrentProcess(), SrvGuardExitCode());
+		bConfigLoaded = true;
+	}
+	if(bBuildDatabase)
+	{
+		if(!bConfigLoaded && !LoadConfig(strBuildCfg.c_str()))
+		{
+			fprintf(stderr, "server: cannot read build-database config %s\n", strBuildCfg.c_str());
+			return 1;
+		}
+		std::string why;
+		if(!ValidateBuildConfig(why))
+		{
+			fprintf(stderr, "server: invalid build-database config %s: %s\n", strBuildCfg.c_str(), why.c_str());
+			return 1;
+		}
+	}
+	else if((!bConfigLoaded && (!szConfig || !LoadConfig(szConfig))) || (bRemote && !szSection))
 	{
 		fprintf(stderr, "usage: server.exe --config <run>\\server.cfg\n"
-		                "       server.exe --remote --section <name> --config <remote server.cfg>\n");
+		                "       server.exe --remote --section <name> --config <remote server.cfg>\n"
+		                "       server.exe --build-database <run>\\server.cfg\n");
 		return 1;
 	}
 	strcpy_s(s_szRunDir, Cfg("run_dir").c_str());
@@ -1463,51 +2002,97 @@ int main(int argc, char** argv)
 		HostExportsInit();
 		return RemoteMain(szSection);
 	}
-	s_pTurns = _fsopen("turn-times.tsv", "w", _SH_DENYWR);
-	fprintf(s_pTurns, "turn\tseconds\tupdates\n");
-	SetEnvironmentVariableA("CV64_STUBLOG", (std::string(s_szRunDir) + "\\stubcalls.log").c_str());
-	SrvLockInit();
-	const int nSlotProblems = SrvResolveSlots();
-	Report("server: run %s, game dir %s, slot decode problems %d, target turn %d", s_szRunDir, s_szGameDir, nSlotProblems, s_iTargetTurn);
-	HostExportsInit();
-
-	const double tStart = NowS();
-	s_bLoad = !Cfg("load_body").empty() || !Cfg("load_save").empty();
-	bool ok = Phase("boot", PhaseBoot) && Phase("database", PhaseDatabase) && Phase("lua", PhaseLua);
-	if(s_bLoad)
-		ok = ok && Phase("load", PhaseLoad) && Phase("game started", PhaseGameStarted);
+	if(bBuildDatabase)
+	{
+		SetEnvironmentVariableA("CV64_STUBLOG", (std::string(s_szRunDir) + "\\stubcalls.log").c_str());
+		SrvLockInit();
+		const int nSlotProblems = SrvResolveSlots();
+		Report("server: build database run %s, game dir %s, slot decode problems %d", s_szRunDir, s_szGameDir, nSlotProblems);
+		HostExportsInit();
+		const double tBuildStart = NowS();
+		std::string why;
+		if(!ClearBuildMarker(why))
+			Fail(why.c_str());
+		bool ok = !s_bFailed && Phase("boot", PhaseBoot);
+		BuildDbSnapshot beforeDatabase;
+		bool bHaveBeforeDatabase = false;
+		if(ok && !s_bFailed)
+		{
+			std::string snapWhy;
+			if(ReadBuildDbSnapshot(Cfg("db"), beforeDatabase, snapWhy))
+				bHaveBeforeDatabase = true;
+			else
+				Report("build database: pre-database snapshot skipped: %s", snapWhy.c_str());
+		}
+		if(ok && !s_bFailed)
+			ok = Phase("database", PhaseDatabase);
+		if(ok && !s_bFailed && bHaveBeforeDatabase)
+			ok = PreserveBuildStatsIfUnchanged(beforeDatabase);
+		if(ok && !Cfg("map_scripts").empty())
+			ok = Phase("map scripts", PhaseMapScripts);
+		if(ok && !s_bFailed)
+			ok = Phase("shutdown", PhaseShutdown);
+		if(!s_bFailed)
+		{
+			std::string markerWhy;
+			if(!WriteBuildMarker(markerWhy))
+				Fail(markerWhy.c_str());
+			else
+				Report("database build marker: %s", kBuildMarker);
+		}
+		PROCESS_MEMORY_COUNTERS pmc;
+		GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+		Report("result: %s; database-only, total %.1f s; peak working set %.0f MB; Lua errors %ld",
+		       s_bFailed ? "FAILED" : "passed", NowS() - tBuildStart, pmc.PeakWorkingSetSize / 1048576.0, LuaErrorCount());
+	}
 	else
-		ok = ok && Phase("pregame", PhasePregame) && Phase("start", PhaseStart) && Phase("init2 (map generation)", PhaseInit2) &&
-		     Phase("game started", PhaseGameStarted);
-	if(ok)
-		Phase("t000 summary", PhaseSummary, (void*)"t000-summary.txt");
-	const std::string strSaveStart = Cfg("save_at_start");
-	if(ok && !strSaveStart.empty())
-		ok = Phase("save at start", PhaseSave, (void*)strSaveStart.c_str());
-	const double tAutoplay = NowS();
-	const int iStartTurn = s_pContext && !s_bFailed ? GameTurn() : 0;	// a loaded game starts at the save's turn (issue 2003)
-	if(ok && GameTurn() < s_iTargetTurn)
-		ok = Phase("arm autoplay", PhaseArm) && Phase("turn loop", PhaseTurnLoop);
-	const double tLoop = NowS() - tAutoplay;
-	if(s_pContext && !s_bFailed)
-		Phase("final summary", PhaseSummary, (void*)"final-summary.txt");
-	const std::string strSaveOut = Cfg("save_out");
-	if(s_pContext && !s_bFailed && !strSaveOut.empty())
-		Phase("final save", PhaseSave, (void*)strSaveOut.c_str());
-	if(s_pContext && !s_bFailed)
-		Phase("shutdown", PhaseShutdown);
+	{
+		s_pTurns = _fsopen("turn-times.tsv", "w", _SH_DENYWR);
+		fprintf(s_pTurns, "turn\tseconds\tupdates\n");
+		SetEnvironmentVariableA("CV64_STUBLOG", (std::string(s_szRunDir) + "\\stubcalls.log").c_str());
+		SrvLockInit();
+		const int nSlotProblems = SrvResolveSlots();
+		Report("server: run %s, game dir %s, slot decode problems %d, target turn %d", s_szRunDir, s_szGameDir, nSlotProblems, s_iTargetTurn);
+		HostExportsInit();
 
-	PROCESS_MEMORY_COUNTERS pmc;
-	GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+		const double tStart = NowS();
+		s_bLoad = !Cfg("load_body").empty() || !Cfg("load_save").empty();
+		bool ok = Phase("boot", PhaseBoot) && Phase("database", PhaseDatabase) && Phase("lua", PhaseLua);
+		if(s_bLoad)
+			ok = ok && Phase("load", PhaseLoad) && Phase("game started", PhaseGameStarted);
+		else
+			ok = ok && Phase("pregame", PhasePregame) && Phase("start", PhaseStart) && Phase("init2 (map generation)", PhaseInit2) &&
+			     Phase("game started", PhaseGameStarted);
+		if(ok)
+			Phase("t000 summary", PhaseSummary, (void*)"t000-summary.txt");
+		const std::string strSaveStart = Cfg("save_at_start");
+		if(ok && !strSaveStart.empty())
+			ok = Phase("save at start", PhaseSave, (void*)strSaveStart.c_str());
+		const double tAutoplay = NowS();
+		const int iStartTurn = s_pContext && !s_bFailed ? GameTurn() : 0;	// a loaded game starts at the save's turn (issue 2003)
+		if(ok && GameTurn() < s_iTargetTurn)
+			ok = Phase("arm autoplay", PhaseArm) && Phase("turn loop", PhaseTurnLoop);
+		const double tLoop = NowS() - tAutoplay;
+		if(s_pContext && !s_bFailed)
+			Phase("final summary", PhaseSummary, (void*)"final-summary.txt");
+		const std::string strSaveOut = Cfg("save_out");
+		if(s_pContext && !s_bFailed && !strSaveOut.empty())
+			Phase("final save", PhaseSave, (void*)strSaveOut.c_str());
+		if(s_pContext && !s_bFailed)
+			Phase("shutdown", PhaseShutdown);
+
+		PROCESS_MEMORY_COUNTERS pmc;
+		GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+		// Bug 0094: a game that ended before the target turn reports "game_over" and the turn it ended at (exit code 0;
+		// the runners say "game over at turn N" instead of a failure).
+		const int iEndTurn = (s_bGameOver || s_bClose) ? s_iEndTurn : s_iTargetTurn;
+		const int iPlayed = iEndTurn - iStartTurn;
+		Report("result: %s; turns %d -> %d (%d played), autoplay %.1f s (%.3f s/turn), total %.1f s; peak working set %.0f MB; Lua errors %ld",
+		       s_bFailed ? "FAILED" : (s_bGameOver ? "game_over" : s_bClose ? "closed" : "passed"), iStartTurn, iEndTurn, iPlayed, tLoop,
+		       iPlayed > 0 ? tLoop / iPlayed : 0.0,
+		       NowS() - tStart, pmc.PeakWorkingSetSize / 1048576.0, LuaErrorCount());
+	}
 	const SrvNetStats net = SrvNetGetStats();
-	// Bug 0094: a game that ended before the target turn reports "game_over" and the turn it ended at (exit code 0;
-	// the runners say "game over at turn N" instead of a failure).
-	const int iEndTurn = (s_bGameOver || s_bClose) ? s_iEndTurn : s_iTargetTurn;
-	const int iPlayed = iEndTurn - iStartTurn;
-	Report("result: %s; turns %d -> %d (%d played), autoplay %.1f s (%.3f s/turn), total %.1f s; peak working set %.0f MB; Lua errors %ld",
-	       s_bFailed ? "FAILED" : (s_bGameOver ? "game_over" : s_bClose ? "closed" : "passed"), iStartTurn, iEndTurn, iPlayed, tLoop,
-	       iPlayed > 0 ? tLoop / iPlayed : 0.0,
-	       NowS() - tStart, pmc.PeakWorkingSetSize / 1048576.0, LuaErrorCount());
 	Report("net loopback: queued %ld, delivered %ld, undelivered %ld (%s)", net.lQueued, net.lDelivered, net.lUndelivered,
 	       SrvNetSummary().c_str());
 	int nUnserved = 0;

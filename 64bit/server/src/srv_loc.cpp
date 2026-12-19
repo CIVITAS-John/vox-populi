@@ -369,5 +369,13 @@ void LocInstallLua(lua_State* L)
 		lua_setfield(L, -2, r->name);
 	}
 	lua_setglobal(L, "Locale");
-	LuaRunString(kLocaleLua, "=Locale");
+	// Vox Deorum (vd-1832): run on the state that received the table; isolated states are not the main state.
+	if(luaL_loadbuffer(L, kLocaleLua, strlen(kLocaleLua), "=Locale") != 0 || lua_pcall(L, 0, 0, 0) != 0)
+	{
+		const char* sz = lua_tostring(L, -1);
+		const char* szText = sz ? sz : "?";
+		LuaCountError("=Locale", szText);
+		SrvLog("Lua error: [ERROR] =Locale: %s", szText);
+		lua_pop(L, 1);
+	}
 }

@@ -210,6 +210,10 @@ void SrvSetLoadedGame(bool b);	// ICvUserInterface1::IsLoadedGame
 void SrvNoteUpdateIndex(long lUpdate);
 void SrvSetDone(bool b);
 
+// Vox Deorum (vd-1832): map script metadata scan (srv_map_scripts.cpp) reads a UTF-8 list file of game-relative Assets\
+// Lua paths, runs GetMapScriptInfo in isolated Lua states and replaces the map tables in one transaction.
+bool SrvScanMapScripts(Database::Connection& db, const std::string& strListPath, std::string& why);
+
 // ---------------------------------------------------------------------------------------------------------
 // Virtual file system (srv_vfs.cpp): read only, over the game directory.
 
@@ -218,6 +222,8 @@ bool VfsInit(const char* szGameDir, std::string& strWhy);
 // path is looked up by its file name first (the highest-priority package wins) and taken literally only when the index
 // has no such name; an absolute path that exists is taken as it is (bug 0100).
 bool VfsResolve(const char* szName, std::string& strFull, std::string& strVfsPath);
+// Vox Deorum (vd-1832): normalizes slashes to backslashes and rejects absolute, drive/colon and parent segments.
+bool SrvNormalizeGameTreePath(const std::string& strPath, std::string& strNormalized, std::string& strWhy);
 const std::vector<std::string>& VfsLuaFileList();	// winners of every .lua name (VFS paths), for IncludeFileList
 bool VfsReadFile(const std::string& strFull, std::string& strData);
 size_t VfsIndexSize();
@@ -237,6 +243,11 @@ void LuaHideDebug();								// after boot (engine-contract.md 10.5)
 // Vox Deorum: Desktop gameplay reuses the server bindings for one game at a time.
 lua_State* LuaOpenGameplay(Database::Connection* db, ICvGameContext1* context);
 void LuaCloseGameplay(lua_State* L);
+// Vox Deorum (vd-1832): isolated Lua states for the build-database map-script scan.
+lua_State* LuaNewMapScanState(Database::Connection* db, const char* szStateName);
+void LuaCloseMapScanState(lua_State* L);
+// Vox Deorum (vd-1832): reads a Lua file, strips a UTF-8 BOM and leaves the chunk named @<strVfs> on the stack.
+int LuaLoadFileChunk(lua_State* L, const std::string& strFull, const std::string& strVfs);
 void LuaInstallEngineTables(Database::Connection* pDb);	// GameInfo, GameDefines, DB, Locale, MapModData, Modding, Events
 bool LuaRunString(const char* szChunk, const char* szName, std::string* pstrErr = NULL);
 bool LuaRunFile(const char* szPath, std::string* pstrErr = NULL);
