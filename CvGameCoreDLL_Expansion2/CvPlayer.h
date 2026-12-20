@@ -2716,6 +2716,7 @@ public:
 	int GetSettlePlotQualityMeasure(CvPlot* pPlot);
 	int GetSettlePlotQualityMeasureNoUpdate(const CvPlot* pPlot) const;
 	int getPlotFoundValueNoUpdate(int iX, int iY) const;
+	int getPlotFoundValueNoStore(int iX, int iY);
 
 	// New Victory Stuff
 	int GetNumWonders() const;

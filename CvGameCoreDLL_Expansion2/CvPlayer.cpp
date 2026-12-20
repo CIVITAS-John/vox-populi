@@ -51764,6 +51764,13 @@ void CvPlayer::updatePlotFoundValues()
 	if (m_iPlotFoundValuesUpdateTurn==GC.getGame().getGameTurn())
 		return;
 
+	// Only the game's own update fills the store. A question of the UI (a selected settler's recommended plots, the found
+	// button's recommendation) would otherwise store the values of the moment it was asked for the rest of the turn, and
+	// leave this player's flavor multipliers in the shared settler evaluator, which the AI's exploration scoring reads.
+	// Outside the update getPlotFoundValue() works the value out alone (getPlotFoundValueNoStore).
+	if (!CvGame::IsGameCoreUpdate())
+		return;
+
 	//OutputDebugString(CvString::format("updating plot found values for player %d in turn %d\n",GetID(),GC.getGame().getGameTurn()).c_str());
 	m_viPlotFoundValues = std::vector<int>(GC.getMap().numPlots(), -1);
 
@@ -51815,6 +51822,9 @@ void CvPlayer::updatePlotFoundValues()
 
 int CvPlayer::getPlotFoundValue(int iX, int iY)
 {
+	if (m_iPlotFoundValuesUpdateTurn != GC.getGame().getGameTurn() && !CvGame::IsGameCoreUpdate())
+		return getPlotFoundValueNoStore(iX, iY);
+
 	//lazy update
 	updatePlotFoundValues();
 
@@ -51824,6 +51834,41 @@ int CvPlayer::getPlotFoundValue(int iX, int iY)
 		return m_viPlotFoundValues[iIndex];
 	else
 		return 0;
+}
+
+// The value updatePlotFoundValues() would store for this plot now, worked out alone: nothing is stored, and the flavor
+// multipliers are set in a copy of the settler evaluator, not in the shared one.
+int CvPlayer::getPlotFoundValueNoStore(int iX, int iY)
+{
+	CvPlot* pTarget = GC.getMap().plot(iX, iY);
+	if (!pTarget)
+		return 0;
+
+	if (isBarbarian() || (isMinorCiv() && GetNumUnitsWithUnitAI(UNITAI_SETTLE, false)==0) || !pTarget->isRevealed(getTeam()))
+		return -1;
+
+	vector<int> ignoreYieldPlots(GC.getMap().numPlots(), 0);
+	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
+	{
+		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iI);
+		if (pPlot->isOwned())
+		{
+			if (pPlot->getOwner() != m_eID)
+				ignoreYieldPlots[iI] = 1;
+		}
+		else if (pPlot->IsAdjacentOwnedByTeamOtherThan(getTeam()) && GC.getGame().GetClosestCityDistanceInPlots(pPlot) < /*3*/ GD_INT_GET(MIN_CITY_RANGE))
+		{
+			ignoreYieldPlots[iI] = 1;
+		}
+		else if (!pPlot->isRevealed(getTeam()))
+		{
+			ignoreYieldPlots[iI] = 1;
+		}
+	}
+
+	CvSiteEvaluatorForSettler kCalc(*GC.getGame().GetSettlerSiteEvaluator());
+	kCalc.ComputeFlavorMultipliers(this);
+	return kCalc.PlotFoundValue(pTarget, this, ignoreYieldPlots);
 }
 
 // For log output only: the cached value, or -1 when the cache was not filled in this turn. Never runs the lazy update,
