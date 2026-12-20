@@ -2546,7 +2546,7 @@ vector<OptionWithScore<BuilderDirective>> CvBuilderTaskingAI::GetImprovementDire
 	// HL7 + HL8: canBuild and the theft likelyhood kept per plot for the rest of this pass (VP64SpeedP7.h)
 	VP64P7::PassScope kP7Pass(this);
 #endif
-#line 2490
+#line 2540
 	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
 	{
 		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iI);
@@ -3758,7 +3758,7 @@ static Likelyhood VP64P7TheftLikelyhood(const void* pOwner, const CvPlayer* pPla
 }
 
 #endif
-#line 3668
+#line 3718
 PlotBuildScore CvBuilderTaskingAI::ScorePlotBuild(CvPlot* pPlot, ImprovementTypes eImprovement, BuildTypes eBuild, const SBuilderState& sState, RouteTypes eAssumedRoute)
 {
 	PlotBuildScore score = ScorePlotBuildBase(pPlot, eImprovement, eBuild, sState, NULL, eAssumedRoute);
@@ -3877,10 +3877,10 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 	// HL8: kept per plot for one worker pass (VP64SpeedP7.h)
 	Likelyhood plotTheftLikelyhood = VP64P7TheftLikelyhood(this, m_pPlayer, pPlot);
 #else
-#line 3782
+#line 3832
 	Likelyhood plotTheftLikelyhood = GetPlotTheftLikelyhood(m_pPlayer, pPlot);
 #endif
-#line 3783
+#line 3833
 	if (pkImprovementInfo && pkImprovementInfo->IsBlockTileSteal())
 	{
 		switch (plotTheftLikelyhood)
@@ -4012,7 +4012,7 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 #if defined(VP64_SPEED_P7)
 	long long nP7Stored = 0, nP7Read = 0;
 #endif
-#line 3911
+#line 3961
 	// Calculate the best potential adjacent improvements
 	if (MOD_BALANCE_VP && bIsWithinWorkRange && eImprovement != NO_IMPROVEMENT)
 	{
@@ -4045,7 +4045,7 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 			// HL7: this plot's canBuild answers, kept for the rest of the worker pass (-1: no pass open)
 			const int iP7Row = VP64P7::Row(this, pAdjacentPlot->GetPlotIndex());
 #endif
-#line 3939
+#line 3989
 			for (int iBuild = 0; iBuild < GC.getNumBuildInfos(); iBuild++)
 			{
 				BuildTypes eOtherBuild = (BuildTypes)iBuild;
@@ -4096,11 +4096,11 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 				if (!bP7CanBuild)
 					continue;
 #else
-#line 3959
+#line 4009
 				if (!m_pPlayer->canBuild(pAdjacentPlot, eOtherBuild, true))
 					continue;
 #endif
-#line 3961
+#line 4011
 
 				int iImprovementScore = 0;
 
@@ -4133,7 +4133,7 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 	VP64P7::Count("P7_HL7S", nP7Stored);
 	VP64P7::Count("P7_HL7H", nP7Read);
 #endif
-#line 3989
+#line 4039
 
 	for (uint ui = 0; ui < NUM_YIELD_TYPES; ui++)
 	{
