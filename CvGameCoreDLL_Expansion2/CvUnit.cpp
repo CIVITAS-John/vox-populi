@@ -15314,7 +15314,7 @@ void CvUnit::DoGroupMovement(CvPlot* pDestPlot)
 		pUnit->setMoves(iLowestCurrentMoves);
 		pUnit->SetLinkedMaxMoves(iLowestMaxMoves);
 		// first we try to move the unit and keep its relative position, if fails, we try to move the unit to ring1 and then ring2.
-		if (pUnit->canMoveInto(*pFirstTargetPlot, CvUnit::MOVEFLAG_DESTINATION)) {
+		if (pFirstTargetPlot != NULL && pUnit->canMoveInto(*pFirstTargetPlot, CvUnit::MOVEFLAG_DESTINATION)) {
 			pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), pFirstTargetPlot->getX(), pFirstTargetPlot->getY(), CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED);
 		}
 		else if (pUnit->canMoveInto(*pDestPlot, CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_APPROX_TARGET_RING1)) {
@@ -15332,6 +15332,39 @@ void CvUnit::DoGroupMovement(CvPlot* pDestPlot)
 	setMoves(iLowestCurrentMoves);	
 	SetLinkedMaxMoves(iLowestMaxMoves);
 	PushMission(CvTypes::getMISSION_MOVE_TO(), pDestPlot->getX(), pDestPlot->getY(), CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED); // the iterator doesn't include the current plot, so move the ordering unit & and its stack here
+}
+
+//	--------------------------------------------------------------------------------
+void CvUnit::ChooseLinkUnits()
+{
+	VALIDATE_OBJECT();
+
+	if (!GC.getGame().isNetworkMultiPlayer())
+		LinkUnits();
+	else if (getOwner() == GC.getGame().getActivePlayer()) // only the player at this machine orders their own units
+		NetMessageExt::Send::LinkUnits(getOwner(), GetID());
+}
+
+//	--------------------------------------------------------------------------------
+void CvUnit::ChooseUnlinkUnits()
+{
+	VALIDATE_OBJECT();
+
+	if (!GC.getGame().isNetworkMultiPlayer())
+		UnlinkUnits();
+	else if (getOwner() == GC.getGame().getActivePlayer())
+		NetMessageExt::Send::UnlinkUnits(getOwner(), GetID());
+}
+
+//	--------------------------------------------------------------------------------
+void CvUnit::ChooseGroupMovement(CvPlot* pDestPlot)
+{
+	VALIDATE_OBJECT();
+
+	if (!GC.getGame().isNetworkMultiPlayer())
+		DoGroupMovement(pDestPlot);
+	else if (pDestPlot != NULL && getOwner() == GC.getGame().getActivePlayer())
+		NetMessageExt::Send::DoGroupMovement(getOwner(), GetID(), pDestPlot->getX(), pDestPlot->getY());
 }
 
 int CvUnit::GetSquadNumber() const
@@ -15695,9 +15728,15 @@ std::map<CvUnit*, CvPlot*> CvUnit::DoSquadPlotAssignments(CvPlot* pDestPlot, boo
 }
 
 // Runs on every machine, for the player's network message
-void CvUnit::DoSquadMovement(CvPlot* pDestPlot, bool escort)
+void CvUnit::DoSquadMovement(CvPlot* pDestPlot, bool escort, SquadsEndMovementType endMovementType)
 {
 	VALIDATE_OBJECT();
+
+	// The whole squad ends this move in the same way
+	CvPlayer& kPlayer = GET_PLAYER(getOwner());
+	int iLoop = 0;
+	for (CvUnit* pLoopUnit = kPlayer.firstUnitInSquad(&iLoop, GetSquadNumber()); pLoopUnit != NULL; pLoopUnit = kPlayer.nextUnitInSquad(&iLoop, GetSquadNumber()))
+		pLoopUnit->SetSquadEndMovementType(endMovementType);
 
 	std::map<CvUnit*, CvPlot*> unitToPlotMap = DoSquadPlotAssignments(pDestPlot, escort, false);
 
@@ -15935,20 +15974,14 @@ void CvUnit::ChooseSquadEndMovementType(SquadsEndMovementType endMovementType)
 {
 	VALIDATE_OBJECT();
 
+	if (endMovementType < ALERT_ON_ARRIVAL || endMovementType > WAKE_ON_ALL_ARRIVED)
+		return;
+
 	m_iSquadEndMovementTypeChosen = endMovementType;
 
-	// While a game is still loading nothing is sent; the next squad order sends it then
-	if (GC.getGame().isFinalInitialized())
-		SendSquadEndMovementType();
-}
-
-//  --------------------------------------------------------------------------------
-void CvUnit::SendSquadEndMovementType()
-{
-	VALIDATE_OBJECT();
-
-	if (m_iSquadEndMovementTypeChosen != -1 && m_iSquadEndMovementTypeChosen != m_SquadEndMovementType && getOwner() == GC.getGame().getActivePlayer())
-		NetMessageExt::Send::SetSquadEndMovementType(getOwner(), GetID(), m_iSquadEndMovementTypeChosen);
+	// While a game is still loading nothing is sent; the next squad order takes it along then
+	if (GC.getGame().isFinalInitialized() && endMovementType != m_SquadEndMovementType && getOwner() == GC.getGame().getActivePlayer())
+		NetMessageExt::Send::SetSquadEndMovementType(getOwner(), GetID(), endMovementType);
 }
 
 //  --------------------------------------------------------------------------------
@@ -15960,15 +15993,17 @@ void CvUnit::ChooseSquadMovement(CvPlot* pDestPlot, bool escort)
 	if (pDestPlot == NULL || iSquadNumber == -1 || getOwner() != GC.getGame().getActivePlayer())
 		return;
 
+	// The squad's units end the move as chosen for the unit that gets the order
+	const int iEndMovementType = m_iSquadEndMovementTypeChosen != -1 ? m_iSquadEndMovementTypeChosen : m_SquadEndMovementType;
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
 	int iLoop = 0;
 	for (CvUnit* pLoopUnit = kPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = kPlayer.nextUnit(&iLoop))
 	{
 		if (pLoopUnit->GetSquadNumberShown() == iSquadNumber)
-			pLoopUnit->SendSquadEndMovementType();
+			pLoopUnit->m_iSquadEndMovementTypeChosen = iEndMovementType;
 	}
 
-	NetMessageExt::Send::DoSquadMovement(getOwner(), iSquadNumber, pDestPlot->getX(), pDestPlot->getY(), escort);
+	NetMessageExt::Send::DoSquadMovement(getOwner(), iSquadNumber, pDestPlot->getX(), pDestPlot->getY(), escort, iEndMovementType);
 }
 
 //	--------------------------------------------------------------------------------

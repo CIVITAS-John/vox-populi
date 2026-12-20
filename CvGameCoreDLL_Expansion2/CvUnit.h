@@ -876,6 +876,10 @@ public:
 	void UnlinkUnits();
 	void MoveLinkedLeader(CvPlot* pDestPlot);
 	void DoGroupMovement(CvPlot* pDestPlot);
+	// The Lua functions come here: in a network game the order is sent, so that every machine carries it out
+	void ChooseLinkUnits();
+	void ChooseUnlinkUnits();
+	void ChooseGroupMovement(CvPlot* pDestPlot);
 #endif
 
 	// VP - Squads control groups modmod
@@ -888,7 +892,7 @@ public:
 	CvPlot* GetSquadCenterOfMass();
 	void DoSquadPlotAssignmentsByDomain(std::vector<CvUnit*> eligibleUnits, CvPlot* pDestPlot, std::map<CvUnit*, CvPlot*>& unitToPlotMap);
 	std::map<CvUnit*, CvPlot*> DoSquadPlotAssignments(CvPlot* pDestPlot, bool escort, bool computeOnly);
-	void DoSquadMovement(CvPlot* pDestPlot, bool escort);
+	void DoSquadMovement(CvPlot* pDestPlot, bool escort, SquadsEndMovementType endMovementType);
 	void GetSquadMovementPreview(std::vector<CvPlot*>& pPlotList, CvPlot* pDestPlot);
 	bool IsUnitInActiveMoveMission();
 	bool IsSquadMoving();
@@ -900,7 +904,6 @@ public:
 	SquadsEndMovementType GetSquadEndMovementType() const;
 	void SetSquadEndMovementType(SquadsEndMovementType endMovementType);
 	void ChooseSquadEndMovementType(SquadsEndMovementType endMovementType);
-	void SendSquadEndMovementType();
 	void ChooseSquadMovement(CvPlot* pDestPlot, bool escort);
 
 	int GetRange() const;
@@ -2395,7 +2398,7 @@ protected:
 	int m_iSquadDestinationY;
 	int m_SquadEndMovementType;
 	int m_iSquadNumberChosen; // not serialized, interface only; -2 = no message on its way
-	int m_iSquadEndMovementTypeChosen; // not serialized, interface only; -1 = nothing to send
+	int m_iSquadEndMovementTypeChosen; // not serialized, interface only; -1 = nothing chosen
 
 	int m_iHotKeyNumber;
 	int m_iDeployFromOperationTurn;

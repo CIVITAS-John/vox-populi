@@ -2590,7 +2590,7 @@ int CvLuaUnit::lLinkUnits(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
 
-	pkUnit->LinkUnits();
+	pkUnit->ChooseLinkUnits();
 	return 0;
 }
 //------------------------------------------------------------------------------
@@ -2598,7 +2598,7 @@ int CvLuaUnit::lLinkUnits(lua_State* L)
 int CvLuaUnit::lUnlinkUnits(lua_State* L)
 {
 	CvUnit* pkUnit = GetInstance(L);
-	pkUnit->UnlinkUnits();
+	pkUnit->ChooseUnlinkUnits();
 
 	return 0;
 }
@@ -2618,7 +2618,7 @@ int CvLuaUnit::lDoGroupMovement(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	CvPlot* pkDestPlot = CvLuaPlot::GetInstance(L, 2);
 
-	pkUnit->DoGroupMovement(pkDestPlot);
+	pkUnit->ChooseGroupMovement(pkDestPlot);
 	return 0;
 }
 //------------------------------------------------------------------------------
