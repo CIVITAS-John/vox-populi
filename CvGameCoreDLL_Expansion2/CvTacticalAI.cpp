@@ -11,9 +11,9 @@
 #endif
 #include "CvTacticalAI.h"
 // Vox Deorum: the search internals the air search scorers in CvTacticalAirSearch.cpp share
-#include "CvTacticalSearchShared.h"
+#include "VoxTactical/CvTacticalSearchShared.h"
 // Vox Deorum: the operational loop, which takes over ProcessDominanceZones when its flag is on
-#include "CvTacticalOperationalLoop.h"
+#include "VoxTactical/CvTacticalOperationalLoop.h"
 #include "CvTacticalAnalysisMap.h"
 #include "CvDangerPlots.h"
 #include "CvGameCoreUtils.h"

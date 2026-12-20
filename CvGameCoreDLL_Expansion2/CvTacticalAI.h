@@ -19,7 +19,7 @@
 // Vox Deorum: operational movement, search intent and air combat.
 #include "CvAIOperation.h"
 #include "VoxDeorumRL/schema/SearchIntent.h"
-#include "CvTacticalAirSearch.h"
+#include "VoxTactical/CvTacticalAirSearch.h"
 
 class FDataStream;
 

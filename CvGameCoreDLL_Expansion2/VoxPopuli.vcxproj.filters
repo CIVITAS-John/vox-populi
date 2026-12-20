@@ -105,17 +105,17 @@
     <ClCompile Include="CvStartPositioner.cpp" />
     <ClCompile Include="cvStopWatch.cpp" />
     <ClCompile Include="CvTacticalAI.cpp" />
-    <ClCompile Include="CvTacticalAirSearch.cpp" />
+    <ClCompile Include="VoxTactical\CvTacticalAirSearch.cpp" />
     <ClCompile Include="CvConnectionSchema.cpp" />
     <ClCompile Include="CvConnectionService.cpp" />
     <ClCompile Include="SqliteLogger.cpp" />
     <ClCompile Include="VoxDeorumRL\VoxRlCaptureMilitaryEvents.cpp">
       <Filter>VoxDeorumRL</Filter>
     </ClCompile>
-    <ClCompile Include="CvTacticalTradeSearch.cpp" />
-    <ClCompile Include="CvTacticalOperationalLoop.cpp" />
-    <ClCompile Include="CvTacticalOperationalValue.cpp" />
-    <ClCompile Include="CvTacticalOperationalWeights.cpp" />
+    <ClCompile Include="VoxTactical\CvTacticalTradeSearch.cpp" />
+    <ClCompile Include="VoxTactical\CvTacticalOperationalLoop.cpp" />
+    <ClCompile Include="VoxTactical\CvTacticalOperationalValue.cpp" />
+    <ClCompile Include="VoxTactical\CvTacticalOperationalWeights.cpp" />
     <ClCompile Include="CvTacticalAnalysisMap.cpp" />
     <ClCompile Include="CvTargeting.cpp" />
     <ClCompile Include="CvTeam.cpp" />
@@ -489,7 +489,7 @@
     <ClInclude Include="CvStartPositioner.h" />
     <ClInclude Include="cvStopWatch.h" />
     <ClInclude Include="CvTacticalAI.h" />
-    <ClInclude Include="CvTacticalAirSearch.h" />
+    <ClInclude Include="VoxTactical\CvTacticalAirSearch.h" />
     <ClInclude Include="CvConnectionSchema.h" />
     <ClInclude Include="CvConnectionService.h" />
     <ClInclude Include="SqliteLogger.h" />
@@ -509,10 +509,10 @@
     <ClInclude Include="..\ThirdPartyLibs\ArduinoJson.hpp" />
     <ClInclude Include="..\ThirdPartyLibs\msinttypes\inttypes.h" />
     <ClInclude Include="..\ThirdPartyLibs\msinttypes\stdint.h" />
-    <ClInclude Include="CvTacticalSearchShared.h" />
-    <ClInclude Include="CvTacticalOperationalLoop.h" />
-    <ClInclude Include="CvTacticalOperationalValue.h" />
-    <ClInclude Include="CvTacticalOperationalWeights.h" />
+    <ClInclude Include="VoxTactical\CvTacticalSearchShared.h" />
+    <ClInclude Include="VoxTactical\CvTacticalOperationalLoop.h" />
+    <ClInclude Include="VoxTactical\CvTacticalOperationalValue.h" />
+    <ClInclude Include="VoxTactical\CvTacticalOperationalWeights.h" />
     <ClInclude Include="CvTacticalAnalysisMap.h" />
     <ClInclude Include="CvTargeting.h" />
     <ClInclude Include="CvTeam.h" />
