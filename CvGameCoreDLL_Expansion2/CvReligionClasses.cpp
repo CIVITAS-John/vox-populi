@@ -1308,7 +1308,7 @@ void CvGameReligions::FoundReligion(PlayerTypes ePlayer, ReligionTypes eReligion
 	strBeliefs += GetBeliefNotificationText(eBelief3);
 	strBeliefs += GetBeliefNotificationText(eBelief4);
 
-	if(szCustomName != NULL && strlen(szCustomName) <= sizeof(kReligion.m_szCustomName))
+	if(szCustomName != NULL && strlen(szCustomName) < sizeof(kReligion.m_szCustomName))
 	{
 		strcpy_s(kReligion.m_szCustomName, szCustomName);
 	}
@@ -1512,7 +1512,7 @@ CvGameReligions::FOUNDING_RESULT CvGameReligions::CanFoundReligion(PlayerTypes e
 		kReligion.m_Beliefs.AddBelief(eBelief4, ePlayer, false);
 	}
 
-	if(szCustomName != NULL && strlen(szCustomName) <= sizeof(kReligion.m_szCustomName))
+	if(szCustomName != NULL && strlen(szCustomName) < sizeof(kReligion.m_szCustomName))
 	{
 		strcpy_s(kReligion.m_szCustomName, szCustomName);
 	}
