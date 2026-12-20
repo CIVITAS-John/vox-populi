@@ -46585,6 +46585,8 @@ void CvPlayer::Serialize(Player& player, Visitor& visitor)
 			player.m_pFlavorManager->AddFlavorRecipient(player.m_pPlayerTechs, false /*bPropogateFlavors*/);
 			player.m_pFlavorManager->AddFlavorRecipient(player.m_pPlayerPolicies, false /*bPropogateFlavors*/);
 			player.m_pFlavorManager->AddFlavorRecipient(player.m_pWonderProductionAI, false /*bPropogateFlavors*/);
+			// The wonder AI does not save its flavor values. They are always the same as those of the techs, which do
+			player.m_pWonderProductionAI->CopyLatestFlavorValues(*player.m_pPlayerTechs);
 		}
 	}
 
