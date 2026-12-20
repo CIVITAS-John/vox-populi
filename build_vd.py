@@ -185,6 +185,10 @@ def deploy(dll, assets):
         package = live_pack(Path(stage), dll, cp / 'CvGameCore_Expansion2_x86.dll')
         if (cp / 'vpproxy.ini').is_file():
             (package / 'vpproxy.ini').unlink()  # Keep the mode selected by vp64helper.
+        # TEMP: Remove this block when the VP64 package includes the compositor fix.
+        for name in ('shell_composite.dll', 'shell_composite.sha256', 'shell_composite.ini'):
+            if (cp / name).is_file():
+                (package / name).unlink(missing_ok=True)
         shutil.copytree(package, cp, dirs_exist_ok=True)
     if assets:
         copy_assets(home, game, (mods / EUI).is_dir())
