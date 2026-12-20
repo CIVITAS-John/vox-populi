@@ -13982,6 +13982,13 @@ void CvGame::SetClosestCityMapDirty()
 	}
 }
 
+/// The owner of a plot has changed
+void CvGame::UpdateClosestCityByPlots(const CvPlot* pPlot)
+{
+	if (pPlot)
+		m_cityDistancePlots.UpdatePlot(pPlot->GetPlotIndex());
+}
+
 int CvGame::GetClosestCityDistancePathLength( const CvPlot* pPlot, PlayerTypes ePlayer )
 {
 	if (!pPlot)

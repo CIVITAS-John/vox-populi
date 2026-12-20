@@ -6917,6 +6917,7 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 		// ACTUALLY CHANGE OWNERSHIP HERE
 		setOwningCity(eNewValue, iAcquiringCityID);
 		m_eOwner = eNewValue;
+		GC.getGame().UpdateClosestCityByPlots(this);
 #if defined(VP64_SPEED_DANGER)
 		VP64Danger::PlotEvent(this);
 		if (isCity())
@@ -14093,7 +14094,7 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 	}
 	}
 #else
-#line 14048
+#line 14049
 	for (int i = 0; i < MAX_TEAMS; i++)
 	{
 		visitor(plot.m_aiPlayerCityRadiusCount[i]);
@@ -14108,7 +14109,7 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 		visitor(plot.m_aeHumanPlannedRouteState[i]);
 	}
 #endif
-#line 14061
+#line 14062
 
 	visitor(plot.m_bfRevealed);
 	visitor(plot.m_cRiverCrossing);
@@ -14196,7 +14197,7 @@ void CvPlot::write(FDataStream& kStream) const
 		return;
 	}
 #endif
-#line 14138
+#line 14139
 	// Perform shared serialize
 	CvStreamSaveVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
