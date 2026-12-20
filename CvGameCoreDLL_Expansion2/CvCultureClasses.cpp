@@ -947,6 +947,9 @@ void CvPlayerCulture::Init(CvPlayer* pPlayer)
 
 	m_iTurnIdeologySwitch		= -1;
 	m_iTurnIdeologyAdopted		= -1;
+
+	// a load or a new game sets the turn slice back, so an entry of the game before could pass for one of now
+	m_influenceTrendCache.clear();
 }
 
 // GREAT WORKS
@@ -3897,9 +3900,14 @@ InfluenceLevelTypes CvPlayerCulture::GetInfluenceLevel(PlayerTypes ePlayer) cons
 InfluenceLevelTrend CvPlayerCulture::GetInfluenceTrend(PlayerTypes ePlayer) const
 {
 	//looking up average yields is expensive, so we cache the last result
-	map<PlayerTypes, pair<int, InfluenceLevelTrend>>::const_iterator it = m_influenceTrendCache.find(ePlayer);
-	if (it != m_influenceTrendCache.end() && it->second.first == GC.getGame().getTurnSlice())
-		return it->second.second;
+	//only for the game's own update: a question of the interface is asked on one machine only and must not decide what the game reads later in the same turn slice
+	const bool bUseCache = CvGame::IsGameCoreUpdate();
+	if (bUseCache)
+	{
+		map<PlayerTypes, pair<int, InfluenceLevelTrend>>::const_iterator it = m_influenceTrendCache.find(ePlayer);
+		if (it != m_influenceTrendCache.end() && it->second.first == GC.getGame().getTurnSlice())
+			return it->second.second;
+	}
 
 	InfluenceLevelTrend eRtnValue = INFLUENCE_TREND_STATIC;
 	CvPlayer &kOtherPlayer = GET_PLAYER(ePlayer);
@@ -3932,7 +3940,8 @@ InfluenceLevelTrend CvPlayerCulture::GetInfluenceTrend(PlayerTypes ePlayer) cons
 	}
 
 	//update the cache
-	m_influenceTrendCache[ePlayer] = make_pair(GC.getGame().getTurnSlice(), eRtnValue);
+	if (bUseCache)
+		m_influenceTrendCache[ePlayer] = make_pair(GC.getGame().getTurnSlice(), eRtnValue);
 	return eRtnValue;
 }
 
