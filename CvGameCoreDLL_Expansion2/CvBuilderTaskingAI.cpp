@@ -95,6 +95,9 @@ void CvBuilderTaskingAI::Uninit(void)
 	m_eFalloutFeature = NO_FEATURE;
 	m_eFalloutRemove = NO_BUILD;
 
+	m_assignedDirectives.clear();
+	m_bRestoreAssignedDirectives = false;
+
 	m_uniqueImprovements.clear();
 	m_assumedImprovements.clear();
 	m_routeImprovementGains.clear();
@@ -123,6 +126,10 @@ void CvBuilderTaskingAI::Read(FDataStream& kStream)
 {
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+
+	//not in the savegame, and the units may not be loaded yet
+	m_assignedDirectives.clear();
+	m_bRestoreAssignedDirectives = true;
 }
 
 /// Serialization write
@@ -1403,8 +1410,48 @@ vector<BuilderDirective> CvBuilderTaskingAI::GetDirectives()
 	return m_directives;
 }
 
+/// The assigned directives are not in the savegame, but those of the builders at work are in their missions. Without them a loaded game
+/// would not finish routes at the beginning of the turn (CvUnit::DoFinishBuildIfSafe), and so play differently than the game that was saved
+void CvBuilderTaskingAI::RestoreAssignedDirectives()
+{
+	if (!m_bRestoreAssignedDirectives)
+		return;
+
+	m_bRestoreAssignedDirectives = false;
+
+	//all directives are assigned anew each turn, so only the missions of the last time count
+	vector<CvUnit*> builders;
+	int iLastTurn = GC.getGame().getGameTurn() - 1;
+	int iLoop = 0;
+	for (CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if (m_pPlayer->isHuman(ISHUMAN_AI_UNITS) && !pLoopUnit->IsAutomated())
+			continue;
+
+		//only ExecuteWorkerMove sets the second value
+		const MissionData* pMission = pLoopUnit->GetHeadMissionData();
+		if (!pMission || pMission->eMissionType != CvTypes::getMISSION_BUILD() || pMission->iData2 < 0 || pMission->iData2 >= BuilderDirective::NUM_DIRECTIVES)
+			continue;
+
+		builders.push_back(pLoopUnit);
+		iLastTurn = max(iLastTurn, pMission->iPushTurn);
+	}
+
+	for (vector<CvUnit*>::iterator it = builders.begin(); it != builders.end(); ++it)
+	{
+		const MissionData* pMission = (*it)->GetHeadMissionData();
+		if (pMission->iPushTurn != iLastTurn)
+			continue;
+
+		m_assignedDirectives[(*it)->GetID()] = BuilderDirective((BuilderDirective::BuilderDirectiveType)pMission->iData2, (BuildTypes)pMission->iData1,
+			NO_RESOURCE, false, true, (short)(*it)->getX(), (short)(*it)->getY(), PlotBuildScore());
+	}
+}
+
 BuilderDirective CvBuilderTaskingAI::GetAssignedDirective(CvUnit* pUnit)
 {
+	RestoreAssignedDirectives();
+
 	int iUnitID = pUnit->GetID();
 
 	if (m_assignedDirectives.find(iUnitID) != m_assignedDirectives.end())
@@ -1417,6 +1464,8 @@ BuilderDirective CvBuilderTaskingAI::GetAssignedDirective(CvUnit* pUnit)
 
 void CvBuilderTaskingAI::SetAssignedDirective(CvUnit* pUnit, BuilderDirective eDirective)
 {
+	RestoreAssignedDirectives();
+
 	m_assignedDirectives[pUnit->GetID()] = eDirective;
 }
 
@@ -1795,6 +1844,7 @@ void CvBuilderTaskingAI::UpdateImprovementPlots()
 
 	m_directives.clear();
 	m_assignedDirectives.clear();
+	m_bRestoreAssignedDirectives = false;
 	for (vector<OptionWithScore<BuilderDirective>>::iterator it = allDirectives.begin(); it != allDirectives.end(); ++it)
 		m_directives.push_back(it->option);
 
@@ -6628,6 +6678,7 @@ void CvBuilderTaskingAI::SetWorkerPlan(const CvPlot* pPlot, ImprovementTypes eIm
 /// they are normally only made at the start of the turn.
 void CvBuilderTaskingAI::RefreshPlans()
 {
+	RestoreAssignedDirectives();
 	map<int, BuilderDirective> oldAssignedDirectives = m_assignedDirectives;
 
 	Update();

@@ -405,6 +405,8 @@ protected:
 		map<int, ImprovementTypes>& assumedImprovements, const set<int>& fixedPlots, set<int>& worklist, set<int>& changedPlots, bool bLog) const;
 	void SetupExtraXAdjacentPlotsForBuild(BuildTypes eBuild, ImprovementTypes eImprovement, int iAdjacencyRequirement);
 
+	void RestoreAssignedDirectives();
+
 	void UpdateCanalPlots();
 
 	bool PlotHasSpecialImprovement(const CvPlot* pPlot) const;
@@ -436,7 +438,8 @@ protected:
 	map<int, PlannedRoute> m_bestRouteForPlot;
 	set<int> m_canalWantedPlots; //serialized
 	vector<BuilderDirective> m_directives;
-	map<int, BuilderDirective> m_assignedDirectives;
+	map<int, BuilderDirective> m_assignedDirectives; //not serialized, see RestoreAssignedDirectives
+	bool m_bRestoreAssignedDirectives; //true from loading a game until the assigned directives are first needed or made anew
 	map<const CvCity*, int> m_worstCityPlotValues;
 	std::tr1::unordered_map<ImprovementTypes, std::tr1::unordered_map<YieldTypes, int>> m_futureYieldBonuses;
 
