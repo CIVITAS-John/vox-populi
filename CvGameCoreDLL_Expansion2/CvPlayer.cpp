@@ -45896,6 +45896,29 @@ void CvPlayer::ConqueredByBoolField::write(FDataStream& kStream) const
 	}
 }
 
+/// What a loaded game needs to go on with the same unit supply: both cached values and the turn slice in one number, 0 if nothing is cached.
+/// The supply is counted once and then used until something empties the cache, but it can change meanwhile (war weariness, the era):
+/// a loaded game that counts it anew goes on with another number than the game that was saved
+int CvPlayer::GetUnitSupplyForSave() const
+{
+	const int iMax = 2046; //11 bits each, and a supply of 0 is not "nothing cached". with more than that a loaded game counts anew
+	if (m_iNumUnitsSuppliedCached < 0 || m_iNumUnitsSuppliedCached > iMax || m_iNumUnitsSuppliedCachedWarWeariness < 0 || m_iNumUnitsSuppliedCachedWarWeariness > iMax)
+		return 0;
+
+	return ((m_iNumUnitsSuppliedCached + 1) << 20) | ((m_iNumUnitsSuppliedCachedWarWeariness + 1) << 9) | (GC.getGame().getTurnSlice() & 511);
+}
+
+/// Older savegames have 0 here: nothing cached. An older version that loads a newer savegame writes the number back as it is, however long it
+/// has played on. So it counts only in the turn slice it was saved in (the game is read before the players)
+void CvPlayer::RestoreUnitSupply(int iSaved) const
+{
+	if (iSaved <= 0 || (iSaved & 511) != (GC.getGame().getTurnSlice() & 511))
+		return;
+
+	m_iNumUnitsSuppliedCached = (iSaved >> 20) - 1;
+	m_iNumUnitsSuppliedCachedWarWeariness = ((iSaved >> 9) & 2047) - 1;
+}
+
 template<typename Player, typename Visitor>
 void CvPlayer::Serialize(Player& player, Visitor& visitor)
 {
@@ -46144,7 +46167,14 @@ void CvPlayer::Serialize(Player& player, Visitor& visitor)
 	visitor(player.m_iSettlerProductionModifier);
 	visitor(player.m_iCapitalSettlerProductionModifier);
 	visitor(player.m_iUnitProductionMaintenanceMod);
-	visitor(player.m_iUnitGrowthMaintenanceMod);
+
+	//keep the format of the savegame: m_iUnitGrowthMaintenanceMod is always 0 (nobody calls UpdateUnitGrowthMaintenanceMod) and nobody reads it, so the
+	//unit supply has its place. the member stays 0, also after loading: it is a sync var. if it is ever used, the supply needs another place
+	int iUnitSupply = bLoading ? 0 : player.GetUnitSupplyForSave();
+	visitor(iUnitSupply);
+	if (bLoading)
+		player.RestoreUnitSupply(iUnitSupply);
+
 	visitor(player.m_iPolicyCostBuildingModifier);
 	visitor(player.m_iPolicyCostMinorCivModifier);
 	visitor(player.m_iInfluenceSpreadModifier);

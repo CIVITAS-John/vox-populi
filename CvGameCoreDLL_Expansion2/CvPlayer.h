@@ -504,6 +504,8 @@ public:
 
 	int GetNumUnitsSupplied(bool bCheckWarWeariness = true) const;
 	int GetNumUnitsSuppliedForLog(bool bCheckWarWeariness = true) const;
+	int GetUnitSupplyForSave() const;
+	void RestoreUnitSupply(int iSaved) const;
 	int GetNumUnitsOutOfSupplyForLog(bool bCheckWarWeariness = true) const;
 	void GetUnitSupplyBreakdown(UnitSupplyBreakdown& kBreakdown) const;
 	int GetNumUnitsSuppliedByHandicap(bool bIgnoreReduction = false) const;
@@ -3376,7 +3378,7 @@ protected:
 	int m_iSettlerProductionModifier;
 	int m_iCapitalSettlerProductionModifier;
 	int m_iUnitProductionMaintenanceMod;
-	int m_iUnitGrowthMaintenanceMod;
+	int m_iUnitGrowthMaintenanceMod; //always 0. its place in the savegame holds the unit supply, see Serialize()
 	int m_iPolicyCostBuildingModifier;
 	int m_iPolicyCostMinorCivModifier;
 	int m_iInfluenceSpreadModifier;
@@ -3910,8 +3912,8 @@ protected:
 	std::vector<PlayerTypes> m_playersAtWarWithInFuture;
 	std::vector<TeamTypes> m_teamsWeAreAtWarWith;
 
-	mutable int m_iNumUnitsSuppliedCached; //not serialized
-	mutable int m_iNumUnitsSuppliedCachedWarWeariness; //not serialized
+	mutable int m_iNumUnitsSuppliedCached; //see GetUnitSupplyForSave()
+	mutable int m_iNumUnitsSuppliedCachedWarWeariness; //see GetUnitSupplyForSave()
 
 	int m_iNumMilitarySeaUnits;
 	int m_iNumMilitaryAirUnits;
