@@ -68,3 +68,4 @@ clang-output/
 #do not ignore lua-language-server configuration (LuaCATS)
 !.luacheckrc
 !.luarc.json
+!/vd-upstreams.json
