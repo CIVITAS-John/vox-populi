@@ -880,6 +880,7 @@ public:
 	void ChooseLinkUnits();
 	void ChooseUnlinkUnits();
 	void ChooseGroupMovement(CvPlot* pDestPlot);
+	void ChooseLinkedLeaderMovement(CvPlot* pDestPlot);
 #endif
 
 	// VP - Squads control groups modmod

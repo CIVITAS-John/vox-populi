@@ -31,6 +31,7 @@ namespace NetMessageExt
 		void LinkUnits(PlayerTypes ePlayer, int iUnitID);
 		void UnlinkUnits(PlayerTypes ePlayer, int iUnitID);
 		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
 		//void RefreshTradeRouteCache(PlayerTypes ePlayer);
 	}
 
@@ -56,6 +57,7 @@ namespace NetMessageExt
 		void LinkUnits(PlayerTypes ePlayer, int iUnitID);
 		void UnlinkUnits(PlayerTypes ePlayer, int iUnitID);
 		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
 		//void RefreshTradeRouteCache(PlayerTypes ePlayer);
 	}
 }

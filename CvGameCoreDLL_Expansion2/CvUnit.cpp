@@ -15367,6 +15367,17 @@ void CvUnit::ChooseGroupMovement(CvPlot* pDestPlot)
 		NetMessageExt::Send::DoGroupMovement(getOwner(), GetID(), pDestPlot->getX(), pDestPlot->getY());
 }
 
+//	--------------------------------------------------------------------------------
+void CvUnit::ChooseLinkedLeaderMovement(CvPlot* pDestPlot)
+{
+	VALIDATE_OBJECT();
+
+	if (!GC.getGame().isNetworkMultiPlayer())
+		MoveLinkedLeader(pDestPlot);
+	else if (pDestPlot != NULL && getOwner() == GC.getGame().getActivePlayer())
+		NetMessageExt::Send::MoveLinkedLeader(getOwner(), GetID(), pDestPlot->getX(), pDestPlot->getY());
+}
+
 int CvUnit::GetSquadNumber() const
 {
 	VALIDATE_OBJECT();

@@ -159,6 +159,11 @@ namespace NetMessageExt
 					Response::DoGroupMovement(ePlayer, iArg1, iArg2, iArg3);
 					break;
 				}
+				case 1018:
+				{
+					Response::MoveLinkedLeader(ePlayer, iArg1, iArg2, iArg3);
+					break;
+				}
 			}
 			return true;
 		}
@@ -251,6 +256,10 @@ namespace NetMessageExt
 		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
 		{
 			gDLL->sendMoveGreatWorks(ePlayer, iUnitID, iX, iY, -1, -1, 1017);
+		}
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iUnitID, iX, iY, -1, -1, 1018);
 		}
 	}
 
@@ -571,6 +580,20 @@ namespace NetMessageExt
 
 			CvUnit::dispatchingNetMessage(true);
 			pUnit->DoGroupMovement(pPlot);
+			CvUnit::dispatchingNetMessage(false);
+		}
+
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "MoveLinkedLeader: invalid ePlayer from network");
+			CvUnit* pUnit = GetUnitToLink(ePlayer, iUnitID);
+			CvPlot* pPlot = GC.getMap().plot(iX, iY);
+			// The unit may no longer be linked by now
+			if (!pUnit || !pPlot || !GET_PLAYER(ePlayer).getUnit(pUnit->GetLinkedLeaderID()))
+				return;
+
+			CvUnit::dispatchingNetMessage(true);
+			pUnit->MoveLinkedLeader(pPlot);
 			CvUnit::dispatchingNetMessage(false);
 		}
 	}

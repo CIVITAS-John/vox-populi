@@ -2608,7 +2608,7 @@ int CvLuaUnit::lMoveLinkedLeader(lua_State* L)
 	CvUnit* pkUnit = GetInstance(L);
 	CvPlot* pkDestPlot = CvLuaPlot::GetInstance(L, 2);
 
-	pkUnit->MoveLinkedLeader(pkDestPlot);
+	pkUnit->ChooseLinkedLeaderMovement(pkDestPlot);
 	return 0;
 }
 //------------------------------------------------------------------------------
