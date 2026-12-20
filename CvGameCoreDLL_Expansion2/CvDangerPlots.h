@@ -200,6 +200,8 @@ protected:
 	void UpdateDangerInternal(const PlotIndexContainer& plotsToIgnoreForZOC, bool bTurnChange, bool bWarChange);
 	bool UpdateDangerSingleUnit(const CvUnit* pUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC);
 
+	int GetStateForSave() const;
+
 	bool ShouldIgnorePlayer(PlayerTypes ePlayer);
 	bool ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility = false);
 	bool ShouldIgnoreCity(const CvCity* pCity, bool bIgnoreVisibility = false);
@@ -211,6 +213,9 @@ protected:
 	PlayerTypes m_ePlayer;
 	bool m_bDirty;
 	int m_iTurnBuilt;
+	bool m_bVanishedUnitsPlaced; //do m_DangerPlots hold the vanished units? not if they were rebuilt later in the turn
+	int m_iStateFromSave; //GetStateForSave() of a loaded game until the plots are rebuilt, otherwise -1
+	int m_iTurnLoaded; //the turn this game was loaded in, otherwise -1
 	vector<CvDangerPlotContents> m_DangerPlots; //not serialized!
 	UnitSet m_knownUnits;
 	UnitSet m_vanishedUnits;
