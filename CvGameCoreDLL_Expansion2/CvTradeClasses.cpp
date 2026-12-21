@@ -5069,6 +5069,26 @@ bool CvPlayerTrade::ContainsEnemyTradeUnit(const CvPlot* pPlot)
 }
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: compute the route payout without clearing the route or awarding gold.
+int VoxPlunderTradeRouteGold(int iDomainModifier, int iPlundererEra, bool bHighSeaRaider)
+{
+	int iPlunderGoldValue = /*100*/ GD_INT_GET(TRADE_ROUTE_BASE_PLUNDER_GOLD);
+	iPlunderGoldValue *= 100 + iDomainModifier;
+	iPlunderGoldValue /= 100;
+
+	iPlunderGoldValue *= GC.getGame().getGameSpeedInfo().getInstantYieldPercent();
+	int iEra = iPlundererEra;
+	if (iEra <= 0)
+		iEra = 1;
+	iPlunderGoldValue *= iEra;
+	if(bHighSeaRaider)
+	{
+		iPlunderGoldValue *= 3;
+	}
+	iPlunderGoldValue /= 100;
+	return iPlunderGoldValue;
+}
+
 bool CvPlayerTrade::PlunderTradeRoute(int iTradeConnectionID, CvUnit* pUnit)
 {
 	CvGameTrade* pTrade = GC.getGame().GetGameTrade();
@@ -5109,20 +5129,8 @@ bool CvPlayerTrade::PlunderTradeRoute(int iTradeConnectionID, CvUnit* pUnit)
 		pDestCity->UpdateAllNonPlotYields(false);
 	}
 
-	int iPlunderGoldValue = /*100*/ GD_INT_GET(TRADE_ROUTE_BASE_PLUNDER_GOLD);
-	iPlunderGoldValue *= 100 + iDomainModifier;
-	iPlunderGoldValue /= 100;
-
-	iPlunderGoldValue *= GC.getGame().getGameSpeedInfo().getInstantYieldPercent();
-	int iEra = m_pPlayer->GetCurrentEra();
-	if (iEra <= 0)
-		iEra = 1;
-	iPlunderGoldValue *= iEra;
-	if(pUnit && pUnit->isHighSeaRaiderUnit())
-	{
-		iPlunderGoldValue *= 3;
-	}
-	iPlunderGoldValue /= 100;
+	// Vox Deorum: use the same payout for execution and forecasts.
+	int iPlunderGoldValue = VoxPlunderTradeRouteGold(iDomainModifier, m_pPlayer->GetCurrentEra(), pUnit && pUnit->isHighSeaRaiderUnit());
 	{
 		// Vox Deorum: branches simulate plunder gold, so capture books it as a reward, not external gold.
 		VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_PLUNDER);

@@ -31,6 +31,8 @@ struct LiveEngagement
     int reserve;
     const STacticalMovementGate* movement = nullptr;
     u32 families = POLICY_ACTION_ALL;
+    int operationId = -1;
+    int battlefieldZoneId = 0;
 
     // Read the acting player.
     PlayerTypes Player() const { return player; }

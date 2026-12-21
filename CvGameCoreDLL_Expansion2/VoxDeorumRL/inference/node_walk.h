@@ -67,6 +67,10 @@ public:
     bool RestartPending() const;
     // Answers whether the walk started and its arenas are still current.
     bool Valid() const;
+#ifndef VOX_SIMULATOR_GENERATED_HEADER
+    // Borrow the exact request and movement gate used to start this walk.
+    const LiveEngagement& Engagement() const { return engagement_; }
+#endif
 
 private:
     SimulatorNodeWalk(const SimulatorNodeWalk&);

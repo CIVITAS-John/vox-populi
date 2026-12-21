@@ -1751,7 +1751,8 @@ def main():
     cpps = read_cpp_list(src)
     # Vox Deorum: only VP64 compiles the C++14 policy walk.
     cpps.extend('CvGameCoreDLL_Expansion2\\VoxDeorumRL\\inference\\' + name
-                for name in ('command_adapter.cpp', 'command_support.cpp', 'node_walk.cpp'))
+                for name in ('command_adapter.cpp', 'command_support.cpp', 'node_walk.cpp',
+                             'local_tokens.cpp', 'local_values.cpp', 'local_combat.cpp', 'damage_rolls.cpp'))
     pchless = read_pchless(src)
     base = cl_args(src, a.config, a.shorten, overlay, major['define'], render_events=not a.no_render_events,
                    profile_use=profile_use)
