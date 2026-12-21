@@ -13,6 +13,17 @@ struct SimulatorWalkParticipant
 
 class VoxTacticalCommandAdapter;
 
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+using PolicySession = SimulatorDecisionSession;
+#else
+using PolicySession = const LiveEngagement;
+#endif
+
+// Replay a supplied plan after checking root sight, then check all assignments including support.
+DecisionStatus CheckSuppliedCommands(PolicySession& session, const PolicyCommandList& commands,
+    ExpansionResult* expansion, DecisionFailure* failure, const char** stageReason, u32* refusedCommand = nullptr,
+    uint64_t* expansionNs = nullptr, uint64_t* validationNs = nullptr);
+
 // Walks one decision's native search nodes on a simulator session or a live VP64 engagement.
 // Begin builds the native root exactly as ExpandCommands does; Apply runs the same validation
 // and transition as one ExpandCommands step; LegalCommands lists every command Apply would
@@ -34,6 +45,9 @@ public:
     // Keep the board and native arenas unchanged until this walk is destroyed.
     DecisionStatus Begin(const LiveEngagement& request, DecisionFailure* failure);
 #endif
+    // Build a fresh root and expand commands with native support under the caller's bindings.
+    DecisionStatus Expand(PolicySession& session, const PolicyCommandList& commands,
+        ExpansionResult* result, DecisionFailure* failure, u32* refusedCommand);
     // Validates one command at the current node and advances to its child. A rejected command
     // leaves the node unchanged; failure names the command's index in the walk.
     DecisionStatus Apply(const PolicyCommand& command, DecisionFailure* failure);

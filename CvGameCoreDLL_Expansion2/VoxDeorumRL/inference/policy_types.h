@@ -171,5 +171,45 @@ struct DecisionFailure
     const char* reason;
 };
 
+// One contiguous run of a command's assignments. Support can split a command into several runs.
+struct CommandProvenance
+{
+    // The command's index in the policy list.
+    u32 commandIndex;
+    // First combined-list assignment of this run.
+    u32 assignmentFirst;
+    // Number of consecutive assignments in this run.
+    u32 assignmentCount;
+};
+
+// Owned result of one command expansion with shared support placement integrated.
+struct ExpansionResult
+{
+    // The combined assignments in replay order, including initialization and control entries.
+    std::vector<STacticalAssignment> assignments;
+    // Owner-qualified unusable units; a successful policy expansion reports none.
+    std::vector<UnitRef> unusableUnits;
+    // True when the executable prefix ends with A_RESTART and the host must refresh.
+    bool restartRequired;
+    // Command-to-assignment provenance in host diagnostics.
+    std::vector<CommandProvenance> provenance;
+    // Actors removed by the combat forecast. Teacher replay omits their native closing rows.
+    std::vector<UnitRef> predictedDead;
+    // Support rows in replay order. Native can insert separate groups around combat actions.
+    std::vector<u32> supportAssignmentIndices;
+    // The units the walk handed back to native, filled once the walk began, even when a command
+    // then fails. Each ends the combined assignments with an A_BLOCKED row.
+    std::vector<UnitRef> handedBack;
+};
+// The ordered command prefixes excluded only on an unchanged repair root.
+using RepairExclusions = std::vector<std::vector<PolicyCommand>>;
+
+// Map a failed assignment to its supplied command, or UINT_MAX for native work.
+u32 RejectedCommandIndex(const ExpansionResult& expansion, u32 assignment);
+
+// Check actor membership and action families through the requested row limit.
+DecisionStatus ValidateAssignmentAuthority(const std::vector<STacticalAssignment>& assignments,
+    i8 owner, u32 families, const std::vector<UnitRef>& participants, DecisionFailure* failure, size_t rowLimit);
+
 // The exact-route verdict for each root mover and destination, with null for an accepted move.
 using RootMoveChecks = std::map<std::pair<i32, i32>, const char*>;

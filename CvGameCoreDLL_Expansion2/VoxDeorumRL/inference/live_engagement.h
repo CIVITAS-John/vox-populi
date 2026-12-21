@@ -62,6 +62,13 @@ struct LiveEngagement
 inline STacticalFlavors RequestSearchFlavors(const LiveEngagement& request) { return request.flavors; }
 
 namespace simulatorObservation {
+// Test sight before speculative replay touches the target.
+inline bool IsCurrentlyVisible(const LiveEngagement& request, int index)
+{
+    const CvPlot* plot = request.FindPlot(index);
+    return plot && plot->isVisible(GET_PLAYER(request.player).getTeam());
+}
+
 // Restrict attack operands to enemies visible to the acting team at the root.
 inline bool HasVisibleEnemy(const LiveEngagement& request, int index)
 {
