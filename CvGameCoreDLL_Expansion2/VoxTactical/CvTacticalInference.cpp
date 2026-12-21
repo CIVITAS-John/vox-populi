@@ -1,0 +1,459 @@
+#include "CvGameCoreDLLPCH.h"
+#include "CvTacticalInference.h"
+#include "VoxDeorumRL/inference/decoder_walk.h"
+#include "VoxDeorumRL/inference/recovery.h"
+#include "CvTacticalExecutionReport.h"
+#include "CvTacticalOperationalLoop.h"
+#include "VoxDeorumRL/inference/vox_scorer.h"
+#include <windows.h>
+
+namespace TacticalInference
+{
+namespace
+{
+	// Vox Deorum: the loader exclusively owns this state until its thread signals completion.
+	struct Scorer
+	{
+		HMODULE module;
+		VoxScorer* handle;
+		decltype(&VoxScorerScore) score;
+		decltype(&VoxScorerRelease) release;
+		VoxScorerInfo info;
+		char error[1024];
+	};
+	Scorer scorer = {};
+	HANDLE loader = NULL;
+
+	// Vox Deorum: keep the module loaded until its last owned session is gone.
+	void Release()
+	{
+		if (scorer.handle) scorer.release(scorer.handle);
+		if (scorer.module) FreeLibrary(scorer.module);
+		scorer = {};
+	}
+
+	// Vox Deorum: pass absolute paths to the scorer in its UTF-8 contract.
+	std::string Utf8(const std::wstring& path)
+	{
+		const int length = static_cast<int>(path.size());
+		int bytes = WideCharToMultiByte(CP_UTF8, 0, path.data(), length, NULL, 0, NULL, NULL);
+		std::string result(bytes, '\0');
+		if (bytes) WideCharToMultiByte(CP_UTF8, 0, path.data(), length, &result[0], bytes, NULL, NULL);
+		return result;
+	}
+
+	// Vox Deorum: locate both packages beside this DLL without touching game objects or logging.
+	DWORD WINAPI Load(void*)
+	{
+		HMODULE gamecore = NULL;
+		wchar_t path[32768];
+		if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(&scorer), &gamecore))
+			return 1;
+		const DWORD length = GetModuleFileNameW(gamecore, path, _countof(path));
+		if (!length || length >= _countof(path)) return 1;
+		std::wstring directory(path, length);
+		directory.resize(directory.find_last_of(L'\\') + 1);
+		directory += L"inference\\";
+		scorer.module = LoadLibraryExW((directory + L"vox_scorer.dll").c_str(), NULL,
+			LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+		if (!scorer.module)
+		{
+			sprintf_s(scorer.error, "vox_scorer.dll load error %lu", GetLastError());
+			return 1;
+		}
+		const auto load = reinterpret_cast<decltype(&VoxScorerLoad)>(GetProcAddress(scorer.module, "VoxScorerLoad"));
+		scorer.score = reinterpret_cast<decltype(scorer.score)>(GetProcAddress(scorer.module, "VoxScorerScore"));
+		scorer.release = reinterpret_cast<decltype(scorer.release)>(GetProcAddress(scorer.module, "VoxScorerRelease"));
+		if (!load || !scorer.score || !scorer.release)
+		{
+			strcpy_s(scorer.error, "missing scorer exports");
+			return 1;
+		}
+		return load(VOX_SCORER_VERSION, localTokens::kAdapterVersion, Utf8(directory + L"model").c_str(),
+			Utf8(directory + L"onnxruntime.dll").c_str(), &scorer.handle, &scorer.info,
+			scorer.error, sizeof(scorer.error)) == 0 ? 0 : 1;
+	}
+
+	// Vox Deorum: the tactical game option can enable the loop but never the policy by itself.
+	int Mode(const CvGame& game)
+	{
+		if (!MOD_VOX_TACTICAL_OPERATIONAL_LOOP || game.isNetworkMultiPlayer()) return 0;
+		const int mode = gCustomMods.getOption("VOX_TACTICAL_INFERENCE", 0);
+		return mode == 1 || mode == 2 ? mode : 0;
+	}
+
+	// Vox Deorum: poll once per engagement and immediately start a replacement after a failed load.
+	bool Ready(std::string& reason)
+	{
+		if (loader)
+		{
+			if (WaitForSingleObject(loader, 0) != WAIT_OBJECT_0)
+			{
+				reason = "loading";
+				return false;
+			}
+			CloseHandle(loader);
+			loader = NULL;
+			if (!scorer.handle)
+			{
+				reason = scorer.error[0] ? scorer.error : "gamecore path unavailable";
+				Release();
+			}
+			else
+			{
+				CvString line;
+				line.Format("Tactical scorer ready: %s (%d)", scorer.info.adapter, scorer.info.device);
+				if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
+					log->Msg("%s", line.c_str());
+			}
+		}
+		if (scorer.handle) return true;
+		Start(GC.getGame());
+		if (reason.empty()) reason = loader ? "loading" : "cannot start loader";
+		return false;
+	}
+
+	// Vox Deorum: borrow one packed table for the duration of a synchronous score.
+	template<class Row>
+	VoxRuntimeTable Table(const std::vector<Row>& rows)
+	{
+		return {rows.data(), static_cast<uint32_t>(rows.size()), sizeof(Row)};
+	}
+
+	// Vox Deorum: score the actor view in legal order and separate the optional row predictions.
+	bool Score(const ForwardExample& example, std::vector<double>* scores,
+		std::vector<RowPrediction>* predictions, std::string* reason)
+	{
+		const auto& s = example.state;
+		VoxForwardExample input = {
+			{&example.decision, 1, sizeof(example.decision)},
+			{Table(example.sides), Table(s.tiles), Table(s.units), Table(s.cities), Table(s.reach),
+			 Table(s.attackOptions), Table(s.exposure), Table(s.interceptors), Table(s.tradeSteps),
+			 Table(s.adjacencyModifiers), Table(s.legal)},
+			example.prefixKind.data(), example.prefixActor.data(), example.prefixOperand.data(),
+			static_cast<uint32_t>(example.prefixKind.size()), 0, 0, example.rows
+		};
+		const size_t stride = predictions ? FORWARD_ROW_STRIDE : 1;
+		std::vector<double> cells(s.legal.size() * stride);
+		scorer.error[0] = '\0';
+		if (scorer.score(scorer.handle, &input, cells.data(), static_cast<uint32_t>(cells.size()),
+			scorer.error, sizeof(scorer.error)))
+		{
+			*reason = scorer.error;
+			return false;
+		}
+		scores->resize(s.legal.size());
+		if (predictions) predictions->resize(s.legal.size());
+		for (size_t i = 0; i < s.legal.size(); ++i)
+		{
+			(*scores)[i] = cells[i * stride];
+			if (predictions)
+				std::copy_n(cells.data() + i * stride + 1, stride - 1, (*predictions)[i].begin());
+		}
+		return true;
+	}
+
+	using namespace policyRecovery;
+	int commandId = -1, operationId = -1, zoneId = 0, engagement = 0;
+
+	// Vox Deorum: record decisions without requiring RL capture.
+	void Log(const LiveEngagement& request, int attempt, const char* event, const std::string& reason)
+	{
+		CvString line;
+		line.Format("turn %d player %d target %d command %d engagement %d attempt %d %s %s",
+			GC.getGame().getGameTurn(), request.player, request.RequestTargetPlotIndex(),
+			commandId, engagement, attempt, event, reason.c_str());
+		if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
+			log->Msg("%s", line.c_str());
+	}
+
+	// Vox Deorum: match visible defenders to the actor's root without consulting hidden enemies.
+	bool SameTarget(const LiveEngagement& request, const localTokens::RootEncoding& root, CvPlot& plot)
+	{
+		const auto& player = GET_PLAYER(request.player);
+		if (!plot.isVisible(player.getTeam())) return false;
+		const int tile = root.map.TileOf(plot.GetPlotIndex());
+		if (tile < 0) return false;
+		if (plot.isCity() && player.IsAtWarWith(plot.getOwner()))
+		{
+			int index = root.map.CityOf({static_cast<i8>(plot.getOwner()), plot.getPlotCity()->GetID()});
+			return index >= 0 && root.state.cities[index].tile == tile;
+		}
+		bool found = false;
+		for (int i = 0; i < plot.getNumUnits(); ++i)
+		{
+			const CvUnit* enemy = plot.getUnitByIndex(i);
+			if (!enemy || enemy->isDelayedDeath() || enemy->IsDead() || !player.IsAtWarWith(enemy->getOwner()) ||
+				enemy->isInvisible(player.getTeam(), false, false) || !enemy->IsCanDefend()) continue;
+			int index = root.map.UnitOf({static_cast<i8>(enemy->getOwner()), enemy->GetID()});
+			if (index < 0 || root.state.units[index].tile != tile) return false;
+			found = true;
+		}
+		return found;
+	}
+
+	// Vox Deorum: check the combined stream before issuing even its first mission.
+	bool Preflight(const LiveEngagement& request, const localTokens::RootEncoding& root,
+		const vector<STacticalAssignment>& rows)
+	{
+		map<int, int> locations;
+		for (size_t i = 0; i < rows.size(); ++i)
+		{
+			const auto& row = rows[i];
+			const auto type = row.eAssignmentType;
+			if (type == A_RESTART) continue; // Handbacks may follow a restart.
+			CvUnit* unit = GET_PLAYER(request.player).getUnit(row.iUnitID);
+			if (!unit || unit->getOwner() != request.player || unit->isDelayedDeath() || unit->IsDead() ||
+				!unit->plot()) return false;
+			auto entry = locations.emplace(row.iUnitID, unit->plot()->GetPlotIndex());
+			int& plot = entry.first->second;
+			if (entry.second)
+			{
+				const int token = root.map.UnitOf({static_cast<i8>(request.player), row.iUnitID});
+				if (token >= 0 && (root.state.units[token].tile != root.map.TileOf(plot) ||
+					root.state.units[token].moves != unit->getMoves())) return false;
+			}
+			if (type == A_INITIAL) continue;
+			// Vox Deorum: aircraft start each action at their carrier's latest planned plot.
+			if (unit->getDomainType() == DOMAIN_AIR)
+			{
+				const CvUnit* carrier = unit->getTransportUnit();
+				if (carrier && carrier->getOwner() == request.player)
+				{
+					const auto base = locations.find(carrier->GetID());
+					if (base != locations.end()) plot = base->second;
+				}
+			}
+			const int to = row.iToPlotIndex;
+			CvPlot* destination = request.FindPlot(to);
+			if (plot != row.iFromPlotIndex || !destination) return false;
+			if (type == A_MOVE_SWAP)
+			{
+				size_t j = i + 1;
+				while (j < rows.size() && rows[j].eAssignmentType != A_MOVE_SWAP_REVERSE) ++j;
+				if (j == rows.size() || rows[j].iUnitID == row.iUnitID ||
+					rows[j].iFromPlotIndex != to || rows[j].iToPlotIndex != plot ||
+					(request.movement && j != i + 1)) return false;
+			}
+			if (type == A_RANGEATTACK || type == A_RANGEKILL || type == A_MELEEATTACK ||
+				type == A_MELEEKILL || type == A_MELEEKILL_NO_ADVANCE)
+			{
+				if (!SameTarget(request, root, *destination)) return false;
+			}
+			const bool moves = type == A_MOVE || type == A_MOVE_FORCED || type == A_CAPTURE ||
+				type == A_MOVE_SWAP || type == A_MOVE_SWAP_REVERSE || type == A_MELEEKILL;
+			if (request.movement && (!request.movement->AllowsSearchStop(row.iUnitID, plot) ||
+				((moves || type == A_MELEEATTACK || type == A_MELEEKILL_NO_ADVANCE) &&
+				!request.movement->AllowsSearchStop(row.iUnitID, to)))) return false;
+			if (moves) plot = to;
+		}
+		return true;
+	}
+
+	// Vox Deorum: only visible state and exact refused paths survive an unchanged repair.
+	struct Repair
+	{
+		RepairExclusions exclusions;
+		localTokens::RootEncoding root;
+		vector<UnitRef> participants;
+	};
+
+	// Vox Deorum: draw on a private stream and retain only the checked winner.
+	Outcome Propose(LiveEngagement& request, int number, Repair& repair, PolicyCommandList& commands,
+		ExpansionResult& expansion, u32& refused, std::string& reason)
+	{
+		ProviderNodeAccess nodes(request);
+		DecisionStatus status = DECISION_OK;
+		if (!nodes.Begin(&reason, &status))
+		{
+			if (status == DECISION_NO_ACTING_UNIT || status == DECISION_ALL_HANDED_BACK) return Outcome::NoActor;
+			if (status == DECISION_MISSING_SEARCH_CONTEXT) return Outcome::MissingContext;
+			return Outcome::ProviderFailure;
+		}
+		localTokens::RootEncoding root;
+		nodes.FillRoot(&root);
+		if (!repair.exclusions.empty() && !SameRepairRoot(repair.participants, repair.root, request.participants, root))
+			repair.exclusions.clear();
+		repair.root = std::move(root);
+		repair.participants = request.participants;
+		DecoderSettings settings;
+		settings.exclusions = repair.exclusions;
+		settings.kind = scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
+			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY;
+		settings.rows = settings.kind != DECODER_GREEDY;
+		settings.temperature = scorer.info.temperature;
+		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
+			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
+		auto draws = RunDecoderDraws(&nodes, settings, SynchronousScorer(Score),
+			CandidateSeeds(settings.seed, scorer.info.candidates));
+		for (const auto& draw : draws)
+			if (draw.outcome.inferenceFailed)
+			{
+				reason = draw.outcome.reason.empty() ? scorer.error : draw.outcome.reason;
+				Release();
+				Start(GC.getGame());
+				return Outcome::ProviderFailure;
+			}
+		size_t winner = SelectRanked(draws, nodes.Decision(), settings);
+		if (winner == draws.size())
+		{
+			reason = draws.empty() ? "no draw" : draws.front().outcome.reason;
+			return Outcome::ProviderFailure;
+		}
+		commands = draws[winner].commands;
+		if (!RestorePlan(&nodes, commands.commands, commands.grammarVersion, draws[winner].outcome.endsPlan, &reason))
+			return Outcome::Invalid;
+		nodes.Release();
+		if (!nodes.TakeFinalExpansion(commands, &expansion))
+		{
+			DecisionFailure failure;
+			const char* stage = NULL;
+			status = CheckSuppliedCommands(request, commands, &expansion, &failure, &stage, &refused);
+			if (status != DECISION_OK)
+			{
+				reason = failure.reason && *failure.reason ? failure.reason : stage;
+				return status == DECISION_CAPACITY ? Outcome::ProviderFailure : Outcome::Invalid;
+			}
+		}
+		if (!Preflight(request, repair.root, expansion.assignments))
+		{
+			reason = "stale assignment";
+			return Outcome::Stale;
+		}
+		return Outcome::Done;
+	}
+
+	// Vox Deorum: record native rows for the operational caller and use confirmed effects for recovery.
+	void Execute(LiveEngagement& request, STacticalMovementGate* gate, SOperationalEngagementReport& report,
+		const ExpansionResult& expansion, Attempt& result, u32& refused)
+	{
+		STacticalExecutionReport effects;
+		SOperationalAttempt attempt = {};
+		attempt.vRows = expansion.assignments;
+		attempt.bCompleted = TacticalAIHelpers::ExecuteUnitAssignments(request.player, attempt.vRows,
+			&attempt.nRowsRun, gate, &effects);
+		result.yielded = effects.eStop == TACTICAL_YIELDED || (gate && gate->HasYielded());
+		result.restart = effects.eStop == TACTICAL_RESTART;
+		result.rowFailure = effects.eStop == TACTICAL_FAILED || effects.eStop == TACTICAL_FORMATION_REFUSED;
+		if (result.restart || result.rowFailure) result.outcome = Outcome::Refused;
+		if (result.rowFailure) refused = RejectedCommandIndex(expansion, static_cast<u32>(effects.iStopRow));
+		std::set<int> finished(effects.processedUnits.begin(), effects.processedUnits.end());
+		for (const auto& action : effects.actions)
+		{
+			const auto& a = action.actor;
+			const auto& b = action.partner;
+			result.Confirm(attempt.vRows[action.iRow].eAssignmentType, a.iFromPlot != a.iToPlot,
+				a.iMovesSpent, b.iMovesSpent, result.restart, b.iFromPlot != b.iToPlot);
+			const auto& support = expansion.supportAssignmentIndices;
+			if (std::find(support.begin(), support.end(), action.iRow) != support.end())
+				finished.insert(a.iUnitID);
+		}
+		if (result.yielded) attempt.vRows.resize(attempt.nRowsRun);
+		report.bSuccess = attempt.bCompleted;
+		report.attempts.push_back(std::move(attempt));
+		// Resolve IDs again after missions that may delete units or change their owner.
+		auto& units = request.participants;
+		units.erase(std::remove_if(units.begin(), units.end(), [&](UnitRef ref)
+		{
+			CvUnit* unit = request.FindUnit(ref);
+			return !unit || unit->getOwner() != request.player || unit->isDelayedDeath() || unit->IsDead() ||
+				unit->TurnProcessed() || finished.count(ref.id);
+		}), units.end());
+	}
+}
+
+	// Vox Deorum: keep parentage and ordinals independent of capture and backend availability.
+	void Command(int command, int operation, int zone)
+	{
+		commandId = command;
+		operationId = operation;
+		zoneId = operation >= 0 || zone == -1 ? 0 : zone;
+		engagement = 0;
+	}
+
+	// Vox Deorum: return false only when native search should take the remaining participants.
+	bool Search(PlayerTypes player, vector<int>& ids, CvPlot* target, SearchIntent intent,
+		bool distance, SOperationalEngagementReport& report, STacticalMovementGate* gate)
+	{
+		int mode = Mode(GC.getGame());
+		if (!mode) return false;
+		const CvPlayer& actor = GET_PLAYER(player);
+		if (actor.isHuman() || actor.isBarbarian() || (actor.isMinorCiv() && mode != 2))
+			return false;
+		++engagement;
+		LiveEngagement request = {};
+		request.player = player;
+		request.target = target;
+		request.intent = intent;
+		request.aggression = report.eAggLvl;
+		request.flavors = report.flavors;
+		request.distanceRelevant = distance;
+		request.movement = gate;
+		request.operationId = operationId;
+		request.battlefieldZoneId = zoneId;
+		std::string reason;
+		if (!Ready(reason))
+		{
+			Log(request, 0, "native", reason);
+			return false;
+		}
+		for (int id : ids) request.participants.push_back({static_cast<i8>(player), id});
+
+		Budget budget;
+		Repair repair;
+		for (int number = 1; !request.participants.empty(); ++number)
+		{
+			++report.iAttempts;
+			Attempt result;
+			PolicyCommandList commands;
+			ExpansionResult expansion = {};
+			u32 refused = UINT_MAX;
+			reason.clear();
+			{
+				SOperationalTimer timer(report.bTiming ? &report.searchNs : NULL);
+				result.outcome = Propose(request, number, repair, commands, expansion, refused, reason);
+			}
+			if (result.outcome == Outcome::Done && !expansion.assignments.empty())
+				Execute(request, gate, report, expansion, result, refused);
+			result.failureReason = reason.c_str();
+			const auto decision = Decide(result, budget);
+			if (decision.charge) ++budget.failed;
+			UpdateExclusions(repair.exclusions, decision.next, result, commands, refused);
+			if (decision.next == Next::Fallback)
+			{
+				Log(request, number, "native", decision.reason ? decision.reason : reason);
+				ids.clear();
+				for (UnitRef unit : request.participants) ids.push_back(unit.id);
+				return ids.empty();
+			}
+			if (decision.next == Next::Repair || decision.next == Next::Continue)
+			{
+				Log(request, number, decision.charge ? "repair" : "continue", reason);
+				continue;
+			}
+			Log(request, number, decision.next == Next::Complete ? "policy" : "resolved", reason);
+			return true;
+		}
+		return true;
+	}
+
+	// Vox Deorum: begin warming DirectML without waiting for disk or GPU work.
+	void Start(const CvGame& game)
+	{
+		if (!loader && !scorer.handle && Mode(game) > 0)
+			loader = CreateThread(NULL, 0, Load, NULL, 0, NULL);
+	}
+
+	// Vox Deorum: join only at game teardown, before the module can be unloaded.
+	void Shutdown()
+	{
+		if (loader)
+		{
+			WaitForSingleObject(loader, INFINITE);
+			CloseHandle(loader);
+			loader = NULL;
+		}
+		Release();
+	}
+}

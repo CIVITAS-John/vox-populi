@@ -10,6 +10,9 @@
 #include "CvTacticalAirSearch.h"
 #include "CvTacticalAnalysisMap.h"
 #include "CvTacticalOperationalLoop.h"
+#ifdef _WIN64
+#include "CvTacticalInference.h"
+#endif
 #include "CvTacticalOperationalValue.h"
 // Declares the scoped expected damage roll.
 #include "CvUnitCombat.h"
@@ -5831,14 +5834,20 @@ double CvTacticalOperationalLoop::GroundPlotWeight(PlayerTypes ePlayer, const Cv
 		iUsage == RESOURCEUSAGE_STRATEGIC || iUsage == RESOURCEUSAGE_LUXURY, iUsage == RESOURCEUSAGE_BONUS);
 }
 
-// The game records no per-command work.
-void CvTacticalOperationalLoop::BeginCommand(CvTacticalAI& /*kTactical*/, const SOperationalCommandRecord& /*command*/, int /*iZoneID*/)
+// Vox Deorum: bind the command parent even with recording off.
+void CvTacticalOperationalLoop::BeginCommand(CvTacticalAI& /*kTactical*/, const SOperationalCommandRecord& command, int iZoneID)
 {
+#ifdef _WIN64
+	TacticalInference::Command(command.iCommand, command.iOperation, iZoneID);
+#endif
 }
 
-// The game records no per-command work.
+// Vox Deorum: release the command parent.
 void CvTacticalOperationalLoop::EndCommand(CvTacticalAI& /*kTactical*/)
 {
+#ifdef _WIN64
+	TacticalInference::Command(-1, -1, 0);
+#endif
 }
 
 // Gives each callback an identity before the host stamps its branch revision.
@@ -6238,6 +6247,16 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 	set<int> unuseableUnits;
 	vector<int> vCurrentIDs = GetUnitIDs(vUnits);
 	vector<CvUnit*> currentUnits = vUnits;
+#ifdef _WIN64
+	// Vox Deorum: policy attempts never spend the native retry allowance.
+	if (TacticalInference::Search(ePlayer, vCurrentIDs, pTarget, eSearchIntent, bTargetDistanceRelevant, report, pMovement))
+	{
+		gDistanceToTargetPlots.clear();
+		return report.bSuccess;
+	}
+	if (report.iAttempts)
+		GetUnitsByID(ePlayer, vCurrentIDs, currentUnits);
+#endif
 	TacticalAIHelpers::UpdatePlotDistanceToTarget(ePlayer, pTarget);
 	// Vox Deorum: use the same capture switch for the engagement and all of its attempts.
 	const bool bCapture = MOD_IPC_CHANNEL && gVoxRlCaptureEnabled;

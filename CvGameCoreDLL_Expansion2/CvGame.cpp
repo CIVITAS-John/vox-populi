@@ -7,6 +7,9 @@
 	------------------------------------------------------------------------------------------------------- */
 
 #include "CvGameCoreDLLPCH.h"
+#ifdef _WIN64
+#include "VoxTactical/CvTacticalInference.h" // Vox Deorum: load once game settings are known.
+#endif
 #include "CvGameCoreUtils.h"
 #include "CvInternalGameCoreUtils.h"
 #include "CvGame.h"
@@ -205,6 +208,9 @@ void CvGame::init(HandicapTypes eHandicap)
 
 	// Vox Deorum: save the selected option, including the default, and cache it for search.
 	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
+#ifdef _WIN64
+	TacticalInference::Start(*this); // Vox Deorum: warm the optional scorer.
+#endif
 
 	m_mapRand.init(CvPreGame::mapRandomSeed() % 73637381);
 	m_jonRand.init(CvPreGame::syncRandomSeed() % 52319761);
@@ -1198,6 +1204,9 @@ void CvGame::DoGameStarted()
 //	--------------------------------------------------------------------------------
 void CvGame::uninit()
 {
+#ifdef _WIN64
+	TacticalInference::Shutdown(); // Vox Deorum: stop loading before gamecore teardown.
+#endif
 #if defined(VP64_HIDDEN_EMBARK)
 	VP64HiddenEmbark::Clear();
 #endif
@@ -11351,6 +11360,9 @@ void CvGame::Read(FDataStream& kStream)
 
 	// Vox Deorum: the save's game options have already been loaded by CvPreGame.
 	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
+#ifdef _WIN64
+	TacticalInference::Start(*this); // Vox Deorum: use the restored game options.
+#endif
 
 	// Save header information
 	{

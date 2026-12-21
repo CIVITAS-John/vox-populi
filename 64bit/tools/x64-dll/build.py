@@ -1750,6 +1750,7 @@ def main():
 
     cpps = read_cpp_list(src)
     # Vox Deorum: only VP64 compiles the C++14 policy walk.
+    cpps.append(r'CvGameCoreDLL_Expansion2\VoxTactical\CvTacticalInference.cpp')
     cpps.extend('CvGameCoreDLL_Expansion2\\VoxDeorumRL\\inference\\' + name
                 for name in ('command_adapter.cpp', 'command_support.cpp', 'node_walk.cpp',
                              'decoder_walk.cpp', 'prediction.cpp',
