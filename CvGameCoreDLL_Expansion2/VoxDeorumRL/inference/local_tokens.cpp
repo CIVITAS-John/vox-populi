@@ -144,21 +144,6 @@ struct PreferenceGateScope
     ~PreferenceGateScope() { gVoxPolicyExpansion = previous; }
 };
 
-#define VOX_LT_COLUMN(type, name) { #name, #type, static_cast<u32>(sizeof(type)) },
-#define VOX_LT_SCHEMA(Row, table, COLUMNS) \
-    { TableSchema schema = { #table, { COLUMNS(VOX_LT_COLUMN) }, static_cast<u32>(sizeof(Row)) }; tables.push_back(schema); }
-
-// Builds the published table list once from the column macros.
-std::vector<TableSchema> BuildSchemas()
-{
-    std::vector<TableSchema> tables;
-    VOX_LT_TABLES(VOX_LT_SCHEMA)
-    return tables;
-}
-
-#undef VOX_LT_SCHEMA
-#undef VOX_LT_COLUMN
-
 // Clamps a native integer into an unsigned column of the given maximum.
 template <typename T> T ClampUnsigned(long long value, long long maximum)
 {
@@ -529,13 +514,6 @@ struct TileOrder
 };
 
 } // namespace
-
-// Returns the table schemas in CONTRACT order.
-const std::vector<TableSchema>& TableSchemas()
-{
-    static const std::vector<TableSchema> schemas = BuildSchemas();
-    return schemas;
-}
 
 // Answers whether the unit, ending its turn on the plot, plunders a route of the team when the caravan steps there. It
 // runs the DLL's CanPlunderTradeStep, so tokens and native search share one rule.

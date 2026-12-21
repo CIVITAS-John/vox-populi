@@ -1,0 +1,48 @@
+// Installed from simulator/include/clients/vox_scorer.h. Edit that source, then reinstall.
+
+#pragma once
+
+#include "forward_example.h"
+
+#ifdef VOX_SCORER_BUILD
+#define VOX_SCORER_API __declspec(dllexport)
+#else
+#define VOX_SCORER_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VOX_SCORER_VERSION 1
+#define VOX_GREEDY 0
+#define VOX_ROW_OUTCOME 1
+#define VOX_OUTCOME_RANKED 2
+
+typedef struct VoxScorer VoxScorer;
+
+typedef struct VoxScorerInfo
+{
+    uint32_t decoder;
+    uint32_t candidates;
+    double temperature;
+    int32_t device;
+    char adapter[512];
+} VoxScorerInfo;
+
+/* Load all graphs from a UTF-8 package directory. Load and Score return zero on success or
+   -1 with a terminated reason if errorBytes allows. Caller owns all buffers for the call. */
+VOX_SCORER_API int32_t VoxScorerLoad(uint32_t version, uint32_t adapterVersion, const char* package,
+    const char* runtime, VoxScorer** handle, VoxScorerInfo* info, char* error, uint32_t errorBytes);
+
+/* Score serially. Capacity counts doubles: 18 for outcome, otherwise 1 per legal row
+   (21 with rows: log probability then 20 predictions), in the original legal order. */
+VOX_SCORER_API int32_t VoxScorerScore(VoxScorer* handle, const VoxForwardExample* input,
+    double* output, uint32_t capacity, char* error, uint32_t errorBytes);
+
+/* Release after the last call. */
+VOX_SCORER_API void VoxScorerRelease(VoxScorer* handle);
+
+#ifdef __cplusplus
+}
+#endif
