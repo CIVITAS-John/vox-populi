@@ -2443,8 +2443,9 @@ function GetHelpTextForBuilding(eBuilding, bExcludeName, _, bNoMaintenance, pCit
 		AddTooltipGlobalNonZeroSigned(tGlobalAbilityLines, "TXT_KEY_PRODUCTION_BUILDING_BOREDOM_REDUCTION", kBuildingInfo.BoredomFlatReductionGlobal * -1);
 		AddTooltipGlobalNonZeroSigned(tGlobalAbilityLines, "TXT_KEY_PRODUCTION_BUILDING_RELIGIOUS_UNREST_REDUCTION", kBuildingInfo.ReligiousUnrestFlatReductionGlobal * -1);
 
-		if not OptionsManager.IsNoBasicHelp() then
-			if pCity then
+		-- Vox Deorum: check pCity first because general reference calls have no city and standalone has no OptionsManager.
+		if pCity then
+			if not OptionsManager.IsNoBasicHelp() then
 				local iBasicModifierTotal = kBuildingInfo.BasicNeedsMedianModifier + kBuildingInfo.BasicNeedsMedianModifierGlobal;
 				if iBasicModifierTotal ~= 0 then
 					local iNewMedian = pCity:GetTheoreticalNewBasicNeedsMedian(eBuilding) / 100;
