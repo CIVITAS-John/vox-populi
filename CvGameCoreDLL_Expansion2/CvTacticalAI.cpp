@@ -10,6 +10,7 @@
 #include "VP64SpeedVerify.h"
 #endif
 #include "CvTacticalAI.h"
+#include "VoxTactical/CvTacticalExecutionReport.h" // Vox Deorum: optional replay facts
 // Vox Deorum: the search internals the air search scorers in CvTacticalAirSearch.cpp share
 #include "VoxTactical/CvTacticalSearchShared.h"
 // Vox Deorum: the operational loop, which takes over ProcessDominanceZones when its flag is on
@@ -15306,11 +15307,87 @@ static bool ShouldProcessHeldUnit(const CvUnit& unit)
 	return !unit.shouldHeal(false) || unit.getMoves() == 0 || unit.isBarbarian();
 }
 
+// Vox Deorum: only scalar state survives a mission, which can delete a unit.
+struct STacticalUnitBefore
+{
+	PlayerTypes owner;
+	int id;
+	int plot;
+	int moves;
+	int attacks;
+};
+
+// Vox Deorum: sample actual counters rather than the assignment's predictions.
+static STacticalUnitBefore SampleTacticalUnit(const CvUnit& unit)
+{
+	STacticalUnitBefore before = { unit.getOwner(), unit.GetID(), unit.plot()->GetPlotIndex(),
+		unit.getMoves(), unit.getNumAttacksMadeThisTurn() };
+	return before;
+}
+
+// Vox Deorum: read any surviving counters, even for a unit awaiting removal.
+static bool ReadTacticalMovement(const STacticalUnitBefore& before, STacticalUnitEffect& result, int* attacks)
+{
+	const CvUnit* unit = GET_PLAYER(before.owner).getUnit(before.id);
+	result.iOwner = before.owner;
+	result.iUnitID = before.id;
+	result.iFromPlot = before.plot;
+	result.iToPlot = unit && !unit->isDelayedDeath() && !unit->IsDead() && unit->plot() ? unit->plot()->GetPlotIndex() : -1;
+	result.iMovesSpent = unit ? max(0, before.moves - unit->getMoves()) : -1;
+	if (attacks)
+		*attacks = unit ? max(0, unit->getNumAttacksMadeThisTurn() - before.attacks) : -1;
+	return result.iMovesSpent > 0 || (result.iToPlot >= 0 && result.iToPlot != before.plot);
+}
+
+// Vox Deorum: keep partial effects independently of the mission's expected outcome.
+static void RecordTacticalAction(STacticalExecutionReport& report, size_t row, eUnitAssignmentType type,
+	const STacticalUnitBefore& before, const STacticalUnitEffect& partner, bool pillaged)
+{
+	STacticalActionEffect action;
+	action.iRow = row;
+	action.partner = partner;
+	bool moved = ReadTacticalMovement(before, action.actor, &action.iAttacksSpent);
+	switch (type)
+	{
+	case A_MOVE:
+	case A_MOVE_FORCED:
+	case A_CAPTURE:
+	case A_MOVE_SWAP:
+		if (!moved && partner.iUnitID < 0)
+			return;
+		break;
+	case A_PILLAGE:
+		if (!pillaged && action.actor.iMovesSpent <= 0)
+			return;
+		break;
+	case A_USE_POWER:
+		if (action.actor.iToPlot >= 0 && action.actor.iMovesSpent <= 0)
+			return;
+		break;
+	case A_RANGEATTACK:
+	case A_RANGEKILL:
+	case A_MELEEATTACK:
+	case A_MELEEKILL:
+	case A_MELEEKILL_NO_ADVANCE:
+	case A_AIRSWEEP:
+		if (action.actor.iToPlot >= 0 && action.actor.iMovesSpent <= 0 && action.iAttacksSpent <= 0)
+			return;
+		break;
+	default:
+		return;
+	}
+	report.actions.push_back(action);
+}
+
 // Vox Deorum: marks units done after plan completion or a formation refusal.
-static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits)
+static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits, STacticalExecutionReport* pReport)
 {
 	for (vector<int>::const_iterator it = finishedUnits.begin(); it != finishedUnits.end(); ++it)
+	{
+		if (pReport)
+			pReport->processedUnits.push_back(*it);
 		GET_PLAYER(ePlayer).GetTacticalAI()->UnitProcessed(*it);
+	}
 }
 
 // Checks whether any later assignment targets the given plot.
@@ -15325,8 +15402,15 @@ static bool LaterRowsDependOnPlot(const vector<STacticalAssignment>& vAssignment
 }
 
 bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::vector<STacticalAssignment>& vAssignments, size_t* pnRowsRun,
-	STacticalMovementGate* pGate)
+	STacticalMovementGate* pGate, STacticalExecutionReport* pReport)
 {
+	if (pReport)
+	{
+		pReport->SetStop(TACTICAL_COMPLETED, size_t(-1));
+		pReport->actions.clear();
+		pReport->processedUnits.clear();
+	}
+
 	static const BuildTypes eCitadel = (BuildTypes)GC.getInfoTypeForString("BUILD_CITADEL");
 	static const BuildTypes eOrdo = MOD_BALANCE_VP ? (BuildTypes)GC.getInfoTypeForString("BUILD_ORDO") : NO_BUILD;
 	static const BuildTypes eIsibaya = MOD_BALANCE_VP ? (BuildTypes)GC.getInfoTypeForString("BUILD_ISIBAYA") : NO_BUILD;
@@ -15359,7 +15443,9 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		// Vox Deorum: check Gather stops against the current board.
 		if (pGate && !AllowsTacticalAssignment(ePlayer, vAssignments, i, *pUnit, *pToPlot, *pGate))
 		{
-			FinishTacticalAssignments(ePlayer, partialFinishes);
+			if (pReport)
+				pReport->SetStop(TACTICAL_FORMATION_REFUSED, i);
+			FinishTacticalAssignments(ePlayer, partialFinishes, pReport);
 			return false;
 		}
 
@@ -15374,7 +15460,22 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 
 		CvUnit* pEnemy = NULL;
 
-		switch (vAssignments[i].eAssignmentType)
+		// Vox Deorum: sample only potential actions. Holds can consume moves without making progress.
+		STacticalUnitBefore before;
+		STacticalUnitEffect partner;
+		bool pillaged = false;
+		const eUnitAssignmentType type = vAssignments[i].eAssignmentType;
+		const bool observe = pReport && type != A_INITIAL && type != A_FINISH_TEMP && type != A_MOVE_DOUBLE &&
+			type != A_WAIT && type != A_MOVE_SWAP_REVERSE && type != A_HEAL && type != A_FINISH &&
+			type != A_BLOCKED && type != A_RESTART;
+		if (observe)
+		{
+			before = SampleTacticalUnit(*pUnit);
+			const STacticalUnitEffect absent = { -1, -1, -1, -1, -1 };
+			partner = absent;
+		}
+
+		switch (type)
 		{
 		case A_INITIAL:
 		case A_FINISH_TEMP:
@@ -15415,7 +15516,29 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			pUnit->ClearPathCache(); //make sure there's no stale path which coincides with our target
 			bPrecondition = (pUnit->plot() == pFromPlot) && !(pToPlot->isEnemyUnit(ePlayer,true,true) || pToPlot->isEnemyCity(*pUnit)); //no enemy
 			if (bPrecondition)
+			{
+				// Vox Deorum: path checks can make the mission skip the first ready partner.
+				vector<STacticalUnitBefore> candidates;
+				if (observe)
+				{
+					for (int j = 0; j < pToPlot->getNumUnits(); ++j)
+					{
+						const CvUnit* candidate = pToPlot->getUnitByIndex(j);
+						if (candidate != pUnit && candidate->IsCombatUnit() && candidate->getDomainType() == pUnit->getDomainType())
+							candidates.push_back(SampleTacticalUnit(*candidate));
+					}
+				}
 				pUnit->PushMission(CvTypes::getMISSION_SWAP_UNITS(), pToPlot->getX(), pToPlot->getY(), iMoveflags, false, false, MISSIONAI_OPMOVE);
+				for (size_t j = 0; j < candidates.size(); ++j)
+				{
+					STacticalUnitEffect effect;
+					if (ReadTacticalMovement(candidates[j], effect, NULL))
+					{
+						partner = effect;
+						break;
+					}
+				}
+			}
 			bPostcondition = (pUnit->plot() == pToPlot); //plot changed
 			break;
 		case A_MOVE_SWAP_REVERSE:
@@ -15514,10 +15637,21 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 				pUnit->PushMission(CvTypes::getMISSION_AIR_SWEEP(), pToPlot->getX(), pToPlot->getY());
 			break;
 		case A_PILLAGE:
+		{
+			// Vox Deorum: a free pillage can damage or remove an improvement or route.
+			const CvPlot* tile = observe ? pUnit->plot() : NULL;
+			const ImprovementTypes improvement = tile ? tile->getImprovementType() : NO_IMPROVEMENT;
+			const RouteTypes route = tile ? tile->getRouteType() : NO_ROUTE;
+			const bool damaged = tile && tile->IsImprovementPillaged();
+			const bool broken = tile && tile->IsRoutePillaged();
 			pUnit->PushMission(CvTypes::getMISSION_PILLAGE());
+			const CvPlot* after = observe ? GC.getMap().plotByIndexUnchecked(before.plot) : NULL;
+			pillaged = after && (after->getImprovementType() != improvement || after->getRouteType() != route ||
+				after->IsImprovementPillaged() != damaged || after->IsRoutePillaged() != broken);
 			bPrecondition = true;
 			bPostcondition = true;
 			break;
+		}
 		case A_USE_POWER:
 			bPrecondition = true;
 			bPostcondition = true;
@@ -15566,9 +15700,15 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			bPostcondition = true;
 			break;
 		case A_RESTART:
+			if (pReport)
+				pReport->SetStop(TACTICAL_RESTART, i);
 			return false; //the previous move revealed a new enemy (which cause a danger update). restart the combat simulation with the remaining units.
 			break;
 		}
+
+		// Vox Deorum: a failed or yielding row may already have changed the board.
+		if (observe && bPrecondition)
+			RecordTacticalAction(*pReport, i, type, before, partner, pillaged);
 
 		// Vox Deorum: count the row for the operational loop once its precondition held
 		if (pnRowsRun && bPrecondition)
@@ -15577,6 +15717,8 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		// Vox Deorum: even a move whose postcondition failed may have revealed a new threat.
 		if (pGate && bPrecondition && vAssignments[i].eAssignmentType != A_MOVE_SWAP_REVERSE && pGate->AfterAction())
 		{
+			if (pReport)
+				pReport->SetStop(TACTICAL_YIELDED, i + (type == A_MOVE_SWAP && bPostcondition ? 2 : 1));
 			if (pnRowsRun && vAssignments[i].eAssignmentType == A_MOVE_SWAP && bPostcondition)
 				*pnRowsRun = i + 2;
 			if (!bPostcondition && (vAssignments[i].eAssignmentType == A_MOVE || vAssignments[i].eAssignmentType == A_MOVE_FORCED ||
@@ -15589,6 +15731,9 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		// A surprise ranged kill only removes danger. Keep going if no later row targets the plot.
 		if (bUnexpectedRangedKill && !LaterRowsDependOnPlot(vAssignments, i, vAssignments[i].iToPlotIndex))
 			bPostcondition = true;
+
+		if (pReport && (!bPrecondition || !bPostcondition))
+			pReport->SetStop(TACTICAL_FAILED, i);
 
 #ifdef TACTDEBUG
 		//this can happen sometimes because of randomness or splash damage etc
@@ -15635,7 +15780,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			finishedUnits.push_back(*it);
 	}
 
-	FinishTacticalAssignments(ePlayer, finishedUnits);
+	FinishTacticalAssignments(ePlayer, finishedUnits, pReport);
 
 	return true;
 }
