@@ -1642,6 +1642,12 @@ struct SCargoCountSnapshot
 
 class CvTacticalPosition : public CvBasePosition
 {
+	// Vox Deorum: the VDRL policy readers, which exist only in the simulator. The command adapter and the native plan
+	// checker build native child positions for the commands they try; the local token reader reads a node's reach,
+	// finished units and ranged targets.
+	friend class VoxTacticalCommandAdapter;
+	friend class VoxNativePlanChecker;
+	friend class VoxLocalTokenAccess;
 protected:
 	//the positions we can reach by adding more moves
 	vector<CvTacticalPosition*> childPositions;
@@ -1938,6 +1944,9 @@ private:
 
 class CvSupportPosition : public CvBasePosition
 {
+	// Vox Deorum: the VDRL native plan checker, which exists only in the simulator, builds support children while it
+	// checks support rows
+	friend class VoxNativePlanChecker;
 protected:
 	//the positions we can reach by adding more moves
 	vector<CvSupportPosition*> childPositions;

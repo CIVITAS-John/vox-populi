@@ -141,6 +141,9 @@ int gTacticalSearchWidth;
 SUnitIDValueContainer gEnemyDamageDealt;
 TUnitFlagLookup gSafePlotCount;
 tr1::unordered_map<int, int> gSafePlotTestBound; //per unit: plots offered to the safe plot count this sim (caps the count)
+// Vox Deorum: nonzero while the VDRL policy walk expands commands. It skips two search preferences, the melee city
+// "too early" check and the root safe plot count, so legal risky attacks keep their full effects. Nothing in the game sets it.
+int gVoxPolicyExpansion = 0;
 int gDefaultUnitLossThreshold;
 int gMedianUnitXP;
 int gMinHpForTactsim;
@@ -7489,7 +7492,8 @@ bool AttackEndsTurn(const CvUnit* pUnit, int iNumAttacksLeft)
 	return !pUnit->canMoveAfterAttacking() && !pUnit->isRangedSupportFire() && iNumAttacksLeft<2;
 }
 
-static int NumAttacksForUnit(int iMovesLeft, int iMaxAttacks, bool bFreeAttackMoves)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+int NumAttacksForUnit(int iMovesLeft, int iMaxAttacks, bool bFreeAttackMoves)
 {
 	return bFreeAttackMoves ? max(0, iMaxAttacks) : max(0, min( (iMovesLeft+GD_INT_GET(MOVE_DENOMINATOR)-1)/GD_INT_GET(MOVE_DENOMINATOR), iMaxAttacks ));
 }
@@ -8042,7 +8046,8 @@ void GetNextPosition(const CvTacticalPosition& previousPosition, const STactical
 }
 
 // what does the unit look like after this assignment
-static SUnitStats GetNextUnit(const SUnitStats& previousUnit, const STacticalAssignment* assignment)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+SUnitStats GetNextUnit(const SUnitStats& previousUnit, const STacticalAssignment* assignment)
 {
 	SUnitStats newUnit = previousUnit;
 
@@ -8374,7 +8379,8 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 				//no attack if it's too early yet
 				bool bGoodFirstAttack = pUnit->getDamage() < 13 && iCityDamageDealt + iGarrisonDamage > iDamageReceived && iDamageReceived < 23;
-				if (fRemainingTurnsOnAttacker < fRemainingTurnsOnCity && !bGoodFirstAttack)
+				// Vox Deorum: the policy walk skips this preference so it can list and forecast the attack
+				if (gVoxPolicyExpansion == 0 && fRemainingTurnsOnAttacker < fRemainingTurnsOnCity && !bGoodFirstAttack)
 				{
 					result->SetImpossible();
 					return false;
@@ -8975,7 +8981,8 @@ int GetPrevPlotScore(int iUnitID, const CvBasePosition& position)
 	return prevAssignment ? prevAssignment->GetPlotScore() : 0;
 }
 
-static STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
@@ -9751,7 +9758,8 @@ static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& un
 	return result;
 }
 
-static STacticalAssignment* ScorePlotForRangedAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+STacticalAssignment* ScorePlotForRangedAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition)
 {
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
 	result->init(unit.iPlotIndex, enemyPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_RANGEATTACK, GetPrevPlotScore(unit.iUnitID, assumedPosition));
@@ -9786,7 +9794,8 @@ static STacticalAssignment* ScorePlotForRangedAttack(const SUnitStats& unit, con
 	return result;
 }
 
-static STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition)
 {
 	//default action is invalid
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
@@ -10414,8 +10423,9 @@ bool IsCombatUnit(const SUnitStats& unit)
 	}
 }
 
-// Vox Deorum: dispatches a unit's move score, passing the optional cargo snapshot to the combat scorer
-static STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot = NULL)
+// Vox Deorum: dispatches a unit's move score, passing the optional cargo snapshot to the combat scorer. Not static, so
+// the VDRL policy readers can call it; CvTacticalSearchShared.h declares it with the snapshot's NULL default.
+STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot)
 {
 	if (unit.eMoveStrategy == MS_AIR)
 		return ScorePlotForAirUnitMove(unit, testPlot, assumedPosition, evalMode);
@@ -12343,7 +12353,9 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 
 		//try to save some memory here
 		ReachablePlots reachablePlotsPruned;
-		bool bCanStopCounting = !parentPosition && CanStopCountingSafePlots(unit.iUnitID, reachablePlots.size());
+		// Vox Deorum: the policy walk leaves the safe plot count empty, so later checks cannot reject a risky legal attack
+		const bool bCountSafePlots = !parentPosition && gVoxPolicyExpansion == 0;
+		bool bCanStopCounting = bCountSafePlots && CanStopCountingSafePlots(unit.iUnitID, reachablePlots.size());
 		bool bHaveSafePlot = false;
 		if (bCanStopCounting)
 		{
@@ -12358,7 +12370,7 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 			//all open positions share just one instance of gSafePlotCount
 			//we only update the count once at the start of the sim
 			//if there is no safe plot then, there will never be one!
-			if (!parentPosition && !bHaveSafePlot)
+			if (bCountSafePlots && !bHaveSafePlot)
 			{
 				bool bIsSafe = GET_PLAYER(ePlayer).GetPlotDanger(*pPlot, pUnit, GetUnitDamageDealt(), 0) < pUnit->GetCurrHitPoints();
 				if (bIsSafe && pUnit->canEndTurnAtPlot(pPlot))
@@ -13167,15 +13179,17 @@ bool CvTacticalPosition::addAvailableUnit(const CvUnit* pUnit)
 	return true;
 }
 
-static bool IsAttackMove(eUnitAssignmentType eAssignmentType)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+bool IsAttackMove(eUnitAssignmentType eAssignmentType)
 {
 	return eAssignmentType == A_MELEEATTACK || eAssignmentType == A_MELEEKILL || eAssignmentType == A_MELEEKILL_NO_ADVANCE
 		|| eAssignmentType == A_RANGEATTACK || eAssignmentType == A_RANGEKILL;
 }
 
 // Vox Deorum: answers whether support units should line up behind this attack. With the air search, air strikes are skipped,
-// since generals, admirals and siege towers give aircraft no bonus.
-static bool IsSupportCheckpointAttack(const STacticalAssignment& assignment, PlayerTypes ePlayer)
+// since generals, admirals and siege towers give aircraft no bonus. Not static, so the VDRL policy readers can call it
+// through CvTacticalSearchShared.h.
+bool IsSupportCheckpointAttack(const STacticalAssignment& assignment, PlayerTypes ePlayer)
 {
 	if (!IsAttackMove(assignment.eAssignmentType))
 		return false;
@@ -13198,7 +13212,8 @@ const STacticalAssignment* CvTacticalPosition::getSupportCheckpointAttack() cons
 	return NULL;
 }
 
-static STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlot* pPlot, int iAssumedMovesLeft, const CvSupportPosition& assumedPosition, eUnitMoveEvalMode evalMode, bool bLastPosition)
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
+STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlot* pPlot, int iAssumedMovesLeft, const CvSupportPosition& assumedPosition, eUnitMoveEvalMode evalMode, bool bLastPosition)
 {
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
 	result->init(unit.iPlotIndex, pPlot->GetPlotIndex(), unit.iUnitID, iAssumedMovesLeft, unit.eMoveStrategy, A_MOVE, GetPrevPlotScore(unit.iUnitID, assumedPosition));

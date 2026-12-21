@@ -1065,8 +1065,9 @@ static int GetAirRemainingMovesAfterAttack(const SUnitStats& unit)
 
 // Vox Deorum: an aircraft strike from its base, scored into the given row. ScoreAttackDamage weights the damage once by the
 // chance the strike lands past the interceptors the position has left. A strike an interceptor may stop stays A_RANGEATTACK,
-// even when it would kill, and scores its expected damage only.
-static void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result)
+// even when it would kill, and scores its expected damage only. Not static, so the VDRL policy readers can call it through
+// CvTacticalSearchShared.h.
+void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result)
 {
 	result.init(unit.iPlotIndex, enemyPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_RANGEATTACK, GetPrevPlotScore(unit.iUnitID, assumedPosition));
 
@@ -1301,8 +1302,9 @@ static int GetAirSweepRankBonus(const SUnitStats& sweeper, const CvUnit* pInterc
 // Vox Deorum: an air sweep against the best interceptor over the target plot, scored into the given row. The score is the
 // damage the sweep trades with that interceptor and nothing else, so a sweep followed by no strike earns only its fight.
 // Its ranking bonus is how much the remaining aircraft's strikes gain afterwards (GetAirSweepRankBonus). The bonus steers
-// exploration but never enters a plan score.
-static void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result)
+// exploration but never enters a plan score. Not static, so the VDRL policy readers can call it through
+// CvTacticalSearchShared.h.
+void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result)
 {
 	result.init(unit.iPlotIndex, targetPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_AIRSWEEP, GetPrevPlotScore(unit.iUnitID, assumedPosition));
 

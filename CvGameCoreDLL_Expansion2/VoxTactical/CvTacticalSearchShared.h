@@ -3,7 +3,8 @@
 	CvTacticalAirSearch.cpp (VOX_TACTICAL_AIR_SEARCH), the trade search in CvTacticalTradeSearch.cpp
 	(VOX_TACTICAL_TRADE_SEARCH) and the operational loop's search copies in CvTacticalOperationalLoop.cpp
 	(VOX_TACTICAL_OPERATIONAL_LOOP). Native keeps these file-local in CvTacticalAI.cpp. Only those four files
-	include this header, after CvTacticalAI.h.
+	include this header, after CvTacticalAI.h. The VDRL simulator also extracts declarations from this header for
+	its policy readers: the command adapter, the local token reader and the native plan checker.
 	------------------------------------------------------------------------------------------------------- */
 #pragma once
 
@@ -66,5 +67,36 @@ int GetTradeStepScore(const CvUnit* pUnit, const CvTacticalPlot* testPlot, const
 int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const CvTacticalPosition& position, int iFromTradeScore);
 // whether an assignment damages a unit whose death can change the search's trade score
 bool DamagesTradeScoreUnit(const SUnitIDValueContainer& unitDamage);
+
+// Vox Deorum: nonzero while the VDRL policy walk expands commands. It skips two search preferences, the melee city "too
+// early" check in ScoreAttackDamage and the root safe plot count, and changes no rule. Off by default; nothing in the
+// game sets it.
+extern int gVoxPolicyExpansion;
+
+// Vox Deorum: what the VDRL policy readers call to build a command's effects, one scorer per command kind. The air move
+// scorer, GetNextPosition and ScoreAttackDamage are declared above. The bodies stay where they are.
+STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot = NULL);
+STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition);
+STacticalAssignment* ScorePlotForRangedAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition);
+STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition);
+void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result);
+void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result);
+STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlot* pPlot, int iAssumedMovesLeft, const CvSupportPosition& assumedPosition, eUnitMoveEvalMode evalMode, bool bLastPosition);
+
+// Vox Deorum: the rule and unit helpers and the lookahead the VDRL policy readers share with candidate generation
+int NumAttacksForUnit(int iMovesLeft, int iMaxAttacks, bool bFreeAttackMoves);
+bool IsAttackMove(eUnitAssignmentType eAssignmentType);
+bool IsSupportCheckpointAttack(const STacticalAssignment& assignment, PlayerTypes ePlayer);
+bool IsCombatUnit(const SUnitStats& unit);
+CvTacticalPlot::eTactPlotDomain DomainForUnit(const CvUnit* pUnit);
+SUnitStats GetNextUnit(const SUnitStats& previousUnit, const STacticalAssignment* assignment);
+
+// Vox Deorum: the search's participant caps without and with the air search, its position pool shares and the assignment
+// pool size, so the VDRL policy readers use the native values. CvTacticalAI.cpp defines them after including this header.
+extern const int TACTSIM_MAX_UNITS;
+extern const int TACTSIM_MAX_UNITS_AIR_SEARCH;
+extern const int TACTSIM_POSITIONS;
+extern const int TACTSIM_POSITIONS_AIR_SEARCH;
+extern const int TACTSIM_ASSIGNMENTS;
 
 #endif //CIV5_TACTICAL_SEARCH_SHARED_H
