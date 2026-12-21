@@ -8022,7 +8022,8 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	//first try the cache
 	if (!gTactPosStorage.getDangerCache().findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), iDanger))
 	{
-		iDanger = pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, operationalExpectedRollPer200 == 100 ? &gTactPosStorage.getDangerCache() : NULL);
+		// Vox Deorum: a cached pair would hide damage calls from the forecast.
+		iDanger = pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, !gVoxDamageRolls && operationalExpectedRollPer200 == 100 ? &gTactPosStorage.getDangerCache() : NULL);
 		//can happen with garrisons, catch this case as it messes up the math
 		if (iDanger == INT_MAX)
 			iDanger = 10 * pUnit->GetMaxHitPoints();

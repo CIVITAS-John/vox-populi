@@ -55,7 +55,7 @@ static bool IsPlunderForbiddenAt(const CvPlot* pPlot)
 // Vox Deorum: whether the unit, ending its turn on the plot, plunders a trade route of the given team when the route's trade unit
 // steps there. CvGameTrade::StepUnit plunders through getVisibleEnemyDefender and canPlunderTradeRoute; the latter also needs the
 // trade unit on the plot already, so only its rules for the plunderer apply here.
-static bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
+bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
 {
 	if (!pUnit->IsCombatUnit() || !pUnit->IsCanDefend() || IsInvisibleAtPlot(pUnit, pPlot, eRouteTeam))
 		return false;
@@ -72,7 +72,7 @@ static bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTy
 
 // Vox Deorum: whether trade movement can meet the unit on the plot as the route's defender (CvPlot::getVisibleEnemyDefender):
 // a unit the route's team sees there that can defend and whose combat owner is at war with that team
-static bool IsTradeStepDefender(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
+bool IsTradeStepDefender(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam)
 {
 	if (pUnit->isDelayedDeath() || !pUnit->IsCanDefend() || IsInvisibleAtPlot(pUnit, pPlot, eRouteTeam))
 		return false;

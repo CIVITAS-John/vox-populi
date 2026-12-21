@@ -16,6 +16,30 @@
 // Vox Deorum: expected roll per 200 for operational projections, restored to the native average after each scope.
 extern int operationalExpectedRollPer200;
 
+// Vox Deorum: optional provider for combat forecasts. The caller owns it.
+struct SVoxDamageRolls
+{
+	// Observe the next call and return its listed roll capped at range - 1, or the scoped expected roll if unlisted.
+	virtual int Next(int iAttackerStrength100, int iDefenderStrength100, int iDefaultDamage100,
+		int iMaxRandomDamage100, int iModifierPercent, unsigned int uSeed) = 0;
+};
+
+extern SVoxDamageRolls* gVoxDamageRolls;
+
+// Vox Deorum: bind a provider for one forecast, including nested estimates.
+struct DamageRollScope
+{
+	// Install the provider.
+	explicit DamageRollScope(SVoxDamageRolls* rolls);
+	// Restore the enclosing provider.
+	~DamageRollScope();
+private:
+	// Only the original scope may restore the binding.
+	DamageRollScope(const DamageRollScope&);
+	DamageRollScope& operator=(const DamageRollScope&);
+	SVoxDamageRolls* previous_;
+};
+
 // Combat controller for CvUnits
 class CvUnitCombat
 {

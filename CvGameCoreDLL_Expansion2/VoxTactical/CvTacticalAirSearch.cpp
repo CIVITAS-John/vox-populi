@@ -1666,7 +1666,8 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 	{
 		// Importance also needs rejected ranks. Only reuse ordinary expansion scores.
 		SAirOptionCache::Slot* slot = NULL;
-		if (!piBestStrikeRank && gAirExpansion == this && operationalExpectedRollPer200 == 100)
+		// Vox Deorum: a forecast must see every roll even for previously scored options.
+		if (!gVoxDamageRolls && !piBestStrikeRank && gAirExpansion == this && operationalExpectedRollPer200 == 100)
 		{
 			if (gAirOptionCache.current == -1)
 			{

@@ -73,6 +73,11 @@ bool DamagesTradeScoreUnit(const SUnitIDValueContainer& unitDamage);
 // game sets it.
 extern int gVoxPolicyExpansion;
 
+// Vox Deorum: can this unit plunder the route at this step?
+bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam);
+// Vox Deorum: does the route team see this unit as an enemy defender at this step?
+bool IsTradeStepDefender(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam);
+
 // Vox Deorum: what the VDRL policy readers call to build a command's effects, one scorer per command kind. The air move
 // scorer, GetNextPosition and ScoreAttackDamage are declared above. The bodies stay where they are.
 STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot = NULL);
