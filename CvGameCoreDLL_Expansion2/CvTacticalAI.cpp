@@ -143,8 +143,10 @@ SUnitIDValueContainer gEnemyDamageDealt;
 TUnitFlagLookup gSafePlotCount;
 tr1::unordered_map<int, int> gSafePlotTestBound; //per unit: plots offered to the safe plot count this sim (caps the count)
 // Vox Deorum: nonzero while the VDRL policy walk expands commands. It skips two search preferences, the melee city
-// "too early" check and the root safe plot count, so legal risky attacks keep their full effects. Nothing in the game sets it.
+// "too early" check and the root safe plot count, so legal risky attacks keep their full effects. Ordinary search leaves it off.
 int gVoxPolicyExpansion = 0;
+// Vox Deorum: discarded command trials need sweep effects but ignore ranking.
+int gVoxSkipSweepRankBonus = 0;
 int gDefaultUnitLossThreshold;
 int gMedianUnitXP;
 int gMinHpForTactsim;
@@ -14813,6 +14815,33 @@ void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot
 	}
 }
 
+// Vox Deorum: start ordinary search and policy walks with the same clean pools and lookups.
+void ResetEngagementState(PlayerTypes ePlayer)
+{
+	//clean up from the last run, more if the player changed to limit memory usage
+	gTactPosStorage.reset(eLastTactSimPlayer!=ePlayer);
+	// Vox Deorum: the search can use a larger share of the pool when air search is on
+	gTactPosStorage.setUsableSize(MOD_VOX_TACTICAL_AIR_SEARCH ? TACTSIM_POSITIONS_AIR_SEARCH : TACTSIM_POSITIONS);
+	gSupportPosStorage.reset(eLastTactSimPlayer!=ePlayer);
+	gAssignmentStorage.reset(eLastTactSimPlayer != ePlayer);
+	eLastTactSimPlayer = ePlayer;
+
+	gReachablePlotsLookup.clear();
+	gRangeAttackPlotsLookup.clear();
+	gSafePlotCount.clear();
+	gSafePlotTestBound.clear();
+	gBadUnitsCount.clear();
+
+	gOpenPlotDanger.clear();
+	// Vox Deorum: rebuilds the trade steps only when a route changed since the last search. The search's own routes are set
+	// once the root is built.
+	TacticalAIHelpers::UpdateTradeSteps();
+	gSearchTradeRoutes.clear();
+	gTradeScoreUnits.clear();
+	gTradeStepThreats.clear();
+	TacticalAIHelpers::ResetAirSearchCaches();
+}
+
 //try to find a combination of unit actions (move, attack etc) which does maximal damage to the enemy while exposing us to minimal risk
 vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	const vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions, int iSaveMovement,
@@ -14880,30 +14909,9 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	}
 #endif
 
-	//clean up from the last run, more if the player changed to limit memory usage
-	gTactPosStorage.reset(eLastTactSimPlayer!=ePlayer);
-	// Vox Deorum: the search can use a larger share of the pool when air search is on
-	gTactPosStorage.setUsableSize(MOD_VOX_TACTICAL_AIR_SEARCH ? TACTSIM_POSITIONS_AIR_SEARCH : TACTSIM_POSITIONS);
-	gSupportPosStorage.reset(eLastTactSimPlayer!=ePlayer);
-	gAssignmentStorage.reset(eLastTactSimPlayer != ePlayer);
-	eLastTactSimPlayer = ePlayer;
-
-	gReachablePlotsLookup.clear();
-	gRangeAttackPlotsLookup.clear();
-	gSafePlotCount.clear();
-	gSafePlotTestBound.clear();
-	gBadUnitsCount.clear();
+	ResetEngagementState(ePlayer); // Vox Deorum: shared with policy walks
 	gTacticalSearchWidth = iMaxBranches;
 	unuseableUnits.clear();
-
-	gOpenPlotDanger.clear();
-	// Vox Deorum: rebuilds the trade steps only when a route changed since the last search. The search's own routes are set
-	// once the root is built.
-	TacticalAIHelpers::UpdateTradeSteps();
-	gSearchTradeRoutes.clear();
-	gTradeScoreUnits.clear();
-	gTradeStepThreats.clear();
-	TacticalAIHelpers::ResetAirSearchCaches();
 
 	// Vox Deorum: a caller that leaves the flavors unresolved gets the player's general flavors. RISK sets the
 	// accepted losses and the minimum HP.

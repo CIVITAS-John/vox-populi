@@ -2,8 +2,8 @@
 	Vox Deorum: tactical search internals that CvTacticalAI.cpp shares with the air search scorers in
 	CvTacticalAirSearch.cpp (VOX_TACTICAL_AIR_SEARCH), the trade search in CvTacticalTradeSearch.cpp
 	(VOX_TACTICAL_TRADE_SEARCH) and the operational loop's search copies in CvTacticalOperationalLoop.cpp
-	(VOX_TACTICAL_OPERATIONAL_LOOP). Native keeps these file-local in CvTacticalAI.cpp. Only those four files
-	include this header, after CvTacticalAI.h. The VDRL simulator also extracts declarations from this header for
+	(VOX_TACTICAL_OPERATIONAL_LOOP). Native keeps these file-local in CvTacticalAI.cpp. Those files and VP64 policy readers in
+	VoxDeorumRL/inference/ include this header, after CvTacticalAI.h. The VDRL simulator also extracts declarations from this header for
 	its policy readers: the command adapter, the local token reader and the native plan checker.
 	------------------------------------------------------------------------------------------------------- */
 #pragma once
@@ -69,9 +69,12 @@ int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const 
 bool DamagesTradeScoreUnit(const SUnitIDValueContainer& unitDamage);
 
 // Vox Deorum: nonzero while the VDRL policy walk expands commands. It skips two search preferences, the melee city "too
-// early" check in ScoreAttackDamage and the root safe plot count, and changes no rule. Off by default; nothing in the
-// game sets it.
+// early" check in ScoreAttackDamage and the root safe plot count, and changes no rule. Off by default.
 extern int gVoxPolicyExpansion;
+// Vox Deorum: skip the ranking bonus only for discarded sweep trials.
+extern int gVoxSkipSweepRankBonus;
+// Vox Deorum: reset the search pools and lookups for a new engagement.
+void ResetEngagementState(PlayerTypes ePlayer);
 
 // Vox Deorum: can this unit plunder the route at this step?
 bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam);

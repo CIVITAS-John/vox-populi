@@ -3034,6 +3034,9 @@ protected:
 	CvString m_strGreatName;
 	GreatWorkType m_eGreatWork;
 
+	// Vox Deorum: allow a speculative movement probe to restore the complete path cache.
+	friend struct SavedMovePath;
+
 	//this is always stored with the zero-counting convention
 	//ie every plot we can reach this turn has turn count 0, even if there are no moves left
 	mutable CvPathNodeArray m_kLastPath;

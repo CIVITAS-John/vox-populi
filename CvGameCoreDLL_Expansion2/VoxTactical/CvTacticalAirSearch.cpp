@@ -1328,7 +1328,8 @@ void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedU
 	result.iRemainingMoves = GetAirRemainingMovesAfterAttack(unit);
 	result.SetScore(0, 0, iDamageToInterceptor - iDamageToAttacker);
 
-	int iRankBonus = GetAirSweepRankBonus(unit, pInterceptor, &result, assumedPosition);
+	// Vox Deorum: a legal-command trial reads only the score, so it skips the ranking bonus
+	int iRankBonus = gVoxSkipSweepRankBonus ? 0 : GetAirSweepRankBonus(unit, pInterceptor, &result, assumedPosition);
 	if (iRankBonus > 0)
 		result.SetRankBonus(iRankBonus);
 }

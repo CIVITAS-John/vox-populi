@@ -1749,12 +1749,15 @@ def main():
         f'{commit_inc.read_text(errors="replace").strip() if commit_inc.exists() else "MISSING"}')
 
     cpps = read_cpp_list(src)
+    # Vox Deorum: only VP64 compiles the C++14 policy walk.
+    cpps.extend('CvGameCoreDLL_Expansion2\\VoxDeorumRL\\inference\\' + name
+                for name in ('command_adapter.cpp', 'command_support.cpp', 'node_walk.cpp'))
     pchless = read_pchless(src)
     base = cl_args(src, a.config, a.shorten, overlay, major['define'], render_events=not a.no_render_events,
                    profile_use=profile_use)
     summary['render_events'] = render_events_state(src, not a.no_render_events)   # ticket 4932
     log(f'render messages ({RENDER_EVENTS_DEFINE}, ticket 4932): {summary["render_events"]}')
-    log(f'Sources: 1 PCH ({PCH_CPP}) + {len(cpps)} from build_vp_clang.py = {len(cpps) + 1}')
+    log(f'Sources: 1 PCH ({PCH_CPP}) + {len(cpps)} including the VP64 policy walk = {len(cpps) + 1}')
     log(f'clang-cl args: {" ".join(base)}', echo=False)
     summary['sources'] = len(cpps) + 1
     summary.update(marker_record(src))   # ticket 0574: a hash traces to its marker defines
