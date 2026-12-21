@@ -637,3 +637,22 @@ bool ProviderNodeAccess::Replay(std::string* reason)
     *reason = "the walk could not replay its commands: " + FailureText(status, failure);
     return false;
 }
+
+// Replay a selected prefix and repeat its end check when it chose end.
+bool RestorePlan(ProviderNodeAccess* nodes, const std::vector<PolicyCommand>& commands,
+    u32 grammarVersion, bool endsPlan, std::string* reason)
+{
+    if (nodes == 0)
+    {
+        if (commands.empty() && !endsPlan) return true;
+        *reason = "the saved plan needs a walkable request";
+        return false;
+    }
+    if (grammarVersion != kPolicyCommandGrammarVersion)
+    {
+        *reason = "the saved plan uses a different command grammar";
+        return false;
+    }
+    return nodes->Goto(commands, reason) &&
+        (!endsPlan || nodes->Finalize(reason) == NODE_ACCESS_OK);
+}

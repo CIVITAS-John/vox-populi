@@ -265,4 +265,9 @@ private:
     NodeAccessCounters counters_;
 };
 
+
+// Replay a selected prefix and repeat its end check when it chose end.
+bool RestorePlan(ProviderNodeAccess* nodes, const std::vector<PolicyCommand>& commands,
+    u32 grammarVersion, bool endsPlan, std::string* reason);
+
 #endif
