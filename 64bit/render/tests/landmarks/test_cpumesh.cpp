@@ -162,13 +162,73 @@ C5R_TEST(resolve_cpu) {
     CHECK_OK(resolveCpu(s, index, ft, sc, &r));
     CHECK_EQ(r.textureUnnamed, 1u);
     CHECK(sc.cpuItems.empty());
-    // a range past the held index buffer: the tap is malformed, refused whole
-    TapFrame fr = frame(hi, h20, Material::Single, 10, 21);
-    CHECK_ERR(resolveCpu(s, index, fr, sc, &r), Err::BadLayout);
     // checkFrame first
     TapFrame bad = f;
     bad.draws[0].target = 5;
     CHECK_ERR(resolveCpu(s, index, bad, sc, &r), Err::BadLayout);
+}
+
+// Ticket 5857: one draw that does not fit its held buffers costs that draw, never the frame (was: refused whole, and after
+// 30 s of it the server ended the game). It is no item, so the server never gives its key to the identity set (the layer
+// enters only the keys of cpuItems) and the compositor, which drops only keys of the set, leaves it to the EXE.
+C5R_TEST(resolve_cpu_one_bad_draw) {
+    ModelLibrary lib;
+    gamefs::GameFiles files;
+    WireIndex index(lib, files);
+    CpuMeshStore s;
+    const std::vector<uint8_t> ix = indices(30), v20 = vertices(12, 20), v32 = vertices(12, 32);
+    const uint64_t hi = geometryHash(GeomKind::Index32, ix.data(), ix.size());
+    const uint64_t h20 = geometryHash(GeomKind::Vertex, v20.data(), v20.size());
+    const uint64_t h32 = geometryHash(GeomKind::Vertex, v32.data(), v32.size());
+    CHECK_OK(s.add(GeomKind::Index32, hi, 4, ix.data(), ix.size()));
+    CHECK_OK(s.add(GeomKind::Vertex, h20, 20, v20.data(), v20.size()));
+    CHECK_OK(s.add(GeomKind::Vertex, h32, 32, v32.data(), v32.size()));
+    // good, range one past the end, good, a wrong stride, no index at all, a start near 2^32, good
+    TapFrame f = frame(hi, h20, Material::Single, 0, 30);
+    const TapDraw good = f.draws[0];
+    auto add = [&](uint64_t vb, Material m, uint32_t start, uint32_t count) {
+        TapDraw d = good;
+        d.material = m;
+        d.key.vb = vb;
+        d.key.startIndex = start;
+        d.key.indexCount = count;
+        f.draws.push_back(d);
+    };
+    add(h20, Material::Single, 10, 21);
+    add(h32, Material::Blocks, 3, 27);
+    add(h32, Material::Single, 0, 30);
+    add(h20, Material::Single, 0, 0);
+    add(h20, Material::Single, 0xFFFFFFF0u, 30);
+    add(h20, Material::Single, 10, 20);
+    ModelScene sc;
+    ResolveReport rr;
+    CpuResolveReport r;
+    for (int tap = 0; tap < 3; ++tap) {   // the same at every tap: the key names the content and the range
+        CHECK_OK(resolve(index, lib, f, sc, &rr));
+        CHECK_OK(resolveCpu(s, index, f, sc, &r));
+        CHECK_EQ(rr.empty, 1u);   // counted there, not here: it draws nothing in the EXE either
+        CHECK_EQ(r.r32, 6u);
+        CHECK_EQ(r.resolved, 3u);
+        CHECK_EQ(r.badRange, 2u);
+        CHECK_EQ(r.badStride, 1u);
+        CHECK_EQ(r.firstBadRange, 1);
+        CHECK_EQ(r.firstBadStride, 3);
+        CHECK_EQ(sc.cpuItems.size(), 3u);
+        for (const CpuDrawItem& it : sc.cpuItems) {
+            CHECK(it.tapDraw == 0 || it.tapDraw == 2 || it.tapDraw == 6);
+            CHECK(uint64_t(it.key.startIndex) + it.key.indexCount <= 30 && it.key.indexCount != 0);
+        }
+        CHECK_EQ(sc.unknownDraws, 4u);   // left with the EXE
+        CHECK_EQ(sc.unknown.size(), 4u);
+    }
+    // a material-3 draw of two instances is drawn once: its matrix is one constant block, both lie on the same pixels
+    f.draws.resize(1);
+    f.draws[0].instanceCount = 2;
+    f.rows.resize(8);
+    CHECK_OK(resolve(index, lib, f, sc, &rr));
+    CHECK_OK(resolveCpu(s, index, f, sc, &r));
+    CHECK_EQ(sc.cpuItems.size(), 1u);
+    CHECK_EQ(sc.cpuItems[0].instanceCount, 1u);
 }
 
 C5R_TEST_MAIN

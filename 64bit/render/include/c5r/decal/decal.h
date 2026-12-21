@@ -297,6 +297,9 @@ public:
     // adopt(), then true when every name is in the cache or failed on the loader (a draw of it then fails as it did
     // before 0642). Without a loader: true only when every name is in the cache.
     bool ready(const std::vector<std::string>& names);
+    // Ticket 5858: true when the loader could not load `name` (looked up in lower case, as request queued it); *why = its
+    // status. Known from the adopt that took it, and for the pass's life (the loader reads a name once). A map lookup.
+    bool loadFailed(const std::string& name, Status* why = nullptr) const;
     // Names queued, in flight or finished and not adopted.
     size_t loaderPending() const;
     const DecalLoaderCounters& loaderCounters() const { return loaderCounters_; }

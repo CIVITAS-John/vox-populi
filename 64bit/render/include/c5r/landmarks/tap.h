@@ -117,7 +117,8 @@ struct TapFrame {
 
 // Consistency of a parsed frame [BadLayout]: counts within the header's bounds (draws, consts, targets); every draw's
 // target, rows and constant references in range; instance count 1 .. VPSHELL_MODELTAP_MAX_INSTANCES; instRows =
-// rowsPerInstance x instances; every constant inside the rows and at most VPSHELL_MODELTAP_CB_MAX_BYTES.
+// rowsPerInstance x instances; every constant inside the rows and at most VPSHELL_MODELTAP_CB_MAX_BYTES. Ticket 5857: a
+// draw of 0 indices and a material-3 draw of several instances are no fault of the frame: resolve() takes them singly.
 Status checkFrame(const TapFrame& f);
 
 // .mtap (the frame image): read, with magic [BadMagic], version [Unsupported], header and record sizes, counts and
@@ -209,6 +210,7 @@ struct ResolveReport {
     uint32_t draws = 0, resolved = 0, unknown = 0, ambiguous = 0;
     uint32_t textureMiss = 0;        // the geometry is held, the texture identity is not
     uint32_t materialMiss = 0;       // held, but by a part of another material
+    uint32_t empty = 0;              // ticket 5857: draws of 0 indices (in unknown too: no item)
 };
 // Source `exe`: every tap draw to the part its wire key names. Checks: checkFrame [BadLayout].
 Status resolve(const WireIndex& index, const ModelLibrary& lib, const TapFrame& f, ModelScene& out,

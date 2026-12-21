@@ -1280,7 +1280,7 @@ on c5h-55-a under MC-B's GO #26149, on main + 5205's fix (5.6 onward).
 
 ### 5.1 Set-up
 
-- Instance c5h-55-a (Goldberg on F:, EXE build 26577625, VP 5.5 as mods + EUI; the instance's VP 5.5 DLL sha256
+- Instance c5h-55-a (test copy on F:, EXE build 26577625, VP 5.5 as mods + EUI; the instance's VP 5.5 DLL sha256
   fd2fc01f... kept as the player DLL). 2554 x 1411 client; the panel 320 x 190 at 2225,1217 (drawn 1:1, so a panel pixel is
   a texel). Hidden (cloaked) window, the harness's 30 fps cap unless a row says otherwise.
 - Product layout: `VP64-Patch-0.1b6-for-VP5.5.exe` (sha256 845a18ed...) laid by `run_installer.py` with its defaults
@@ -1777,7 +1777,7 @@ the EXE's texture from the presentation.
 
 ### 6.4 Live window 1 (2026-12-02 21:19-22:xx EST, c5h-55-c, MC-B's GO #28243) [L]
 
-Set-up: c5h-55-c (Goldberg, EXE build 26577625 checked before each launch, VP 5.5 mods + EUI, the copy's VP DLL
+Set-up: c5h-55-c (test copy, EXE build 26577625 checked before each launch, VP 5.5 mods + EUI, the copy's VP DLL
 fd2fc01f...); the **0.1b6h1** installer (ff72a8aa..., pin d351d20b3 = the lock's) laid by `run_installer.py`, then swapped
 in by SHA-256 backup: this branch's `VP64/server.exe`, proxy `CvGameCore_Expansion2.dll`, `vp64helper.exe`,
 `shell_composite.dll` (built by `server/evidence/5207/build_5207.sh` against take 5087's read-only d351d20b3 source and

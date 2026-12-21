@@ -124,6 +124,7 @@ static struct
 	int cpuStop = -1;                // ticket 0597: --cpu-stop F (see g_cStopped)
 	int cpuLate = 0;                 // ticket 0597: --cpu-late F: cell 1 is drawn only from frame F
 	int cpuPad = 0;                  // ticket 0597: --cpu-pad N: cell 1's vertex buffer is 60 + N bytes (3 vertices used)
+	int cpuOver = 0;                 // ticket 5857: --cpu-over N: cell 0 draws 3 + N of its 6 indices (D3D reads 0 past the end)
 	int race = 0;                    // ticket 5221: --race N (with --models): see MRace
 	int bbWorker = 0;                // ticket 5246: --bb-worker N (with --models): see MBbWorker
 	bool cpuFrag = false;            // ticket 0597: --cpu-frag: cell 0's vertex buffer is 112 bytes, its last 16 chosen so that the
@@ -1053,7 +1054,7 @@ static void CKey(int c, VPModelKey& k)
 	k.ib = VPModelGeomHash(VPMGEOM_KIND_INDEX32, g_cIbBytes, 24);
 	k.vb = VPModelGeomHash(VPMGEOM_KIND_VERTEX, g_cVbBytes[c], g_cVbN[c]);
 	k.t0 = g_mTexId[0]; k.t1 = g_mTexId[2];
-	k.startIndex = 0; k.indexCount = 3; k.baseVertex = 0; k.flags = VPMKEY_INDEX32;
+	k.startIndex = 0; k.indexCount = 3 + (c == 0 ? (uint32_t)O.cpuOver : 0u); k.baseVertex = 0; k.flags = VPMKEY_INDEX32;
 }
 static int CCellOf(const VPModelKey& k)
 {
@@ -1092,7 +1093,7 @@ static void CDraw(int f)
 		{
 			const UINT stride1 = 64, off1 = 0;
 			c->IASetVertexBuffers(1, 1, &g_mInst, &stride1, &off1);
-			c->DrawIndexedInstanced(3, 1, 0, 0, 0);
+			c->DrawIndexedInstanced(3 + (UINT)O.cpuOver, 1, 0, 0, 0);
 		}
 		else
 		{
@@ -1133,7 +1134,7 @@ static void CPublish(int f)
 	VPModelSetKey* keys = (VPModelSetKey*)((uint8_t*)g_mset + 64);
 	uint32_t nk = g_mset->keyCount;
 	g_mset->seq++;
-	for (int c = 0; c < 2; ++c)
+	for (int c = O.cpuOver > 3 ? 1 : 0; c < 2; ++c)   // ticket 5857: a range past the buffer never becomes a key of the server's
 	{
 		VPModelSetKey& k = keys[nk++];
 		memset(&k, 0, sizeof(k));
@@ -2026,6 +2027,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--tailread")) { O.tailRead = _wtoi(v); ++i; if (O.tailRead < 1 || O.tailRead > 100000) return 2; }
 		else if (!wcscmp(a, L"--directread")) { O.directRead = _wtoi(v); ++i; if (O.directRead < 1 || O.directRead > 100000) return 2; }
 		else if (!wcscmp(a, L"--tr-adapter")) { O.trAdapter = _wtoi(v); ++i; if (O.trAdapter < 0 || O.trAdapter > 15) return 2; }
+		else if (!wcscmp(a, L"--cpu-over")) { O.cpuOver = _wtoi(v); ++i; if (O.cpuOver < 0 || O.cpuOver > 300) return 2; }
 		else if (!wcscmp(a, L"--cpu-pad")) { O.cpuPad = _wtoi(v); ++i; if (O.cpuPad < 0 || O.cpuPad > 4096 - 36) return 2; g_cVbN[1] = 60u + (UINT)O.cpuPad; }
 		else if (!wcscmp(a, L"--word"))
 		{

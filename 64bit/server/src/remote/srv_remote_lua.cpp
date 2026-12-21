@@ -2560,6 +2560,31 @@ namespace
 		return v == 1;
 	}
 
+	// Ticket 5787 (fork #116): while it lives this thread holds no level of the game-core lock (CoreLockLend says why).
+	// The first raise of each event that had levels left to give back is logged: the DLL gives back one level itself.
+	SRWLOCK s_lockLent = SRWLOCK_INIT;
+	std::set<std::string> s_lentNames;
+	struct CoreLockLent
+	{
+		int m_iBase;
+		explicit CoreLockLent(const char* szName)
+		{
+			const int n = SrvRemote::CoreLockLend(m_iBase);
+			if(n <= 0)
+				return;
+			AcquireSRWLockExclusive(&s_lockLent);
+			const bool bFirst = s_lentNames.insert(szName ? szName : "").second;
+			ReleaseSRWLockExclusive(&s_lockLent);
+			if(bFirst)
+				SrvLog("remote: GameEvents.%s raised on channel %d with %d more level(s) of the game-core lock held: given "
+				       "back for the raise (ticket 5787)", szName ? szName : "", SrvRemote::ThreadChannel(), n);
+		}
+		~CoreLockLent() { SrvRemote::CoreLockTake(m_iBase); }
+	private:
+		CoreLockLent(const CoreLockLent&);
+		CoreLockLent& operator=(const CoreLockLent&);
+	};
+
 	__declspec(noreturn) void RaiseFatal(const char* szFormat, ...)
 	{
 		char sz[512];
@@ -2959,6 +2984,7 @@ namespace
 				ICvEngineScriptSystemArgs1* ra = la ? la->Materialised() : args;
 				path = la ? 2 : 1;
 				InterlockedIncrement(&s_lRaiseOld);
+				const CoreLockLent lent(szName);   // ticket 5787
 				switch(kind)
 				{
 				case vplr::kHook: handled = RemoteGen_ICvEngineScriptSystem1::CallHook(szName, ra, *pb); break;
@@ -2995,6 +3021,7 @@ namespace
 					           "arguments, %u bytes)", vplr::KindName(kind), name, n,
 					           (unsigned long long)vplr::CallBytes(name, pv, n), vplr::kMaxArgs, vplr::kMaxBytes);
 				SrvDbFlush();	// the DLL's pending database writes reach the engine first (a listener may read them)
+				const CoreLockLent lent(szName);   // ticket 5787
 				vpipc::Channel& ch = SrvRt::Chan();
 				vpipc::Writer& w = SrvRt::Begin(ch, vpw::kRtE_LuaRaise);	// NoteEngineCall (D30 conditions 2 and 4)
 				vplr::Encode(w, kind, flags, reserve, name, before, pv, n);

@@ -770,7 +770,7 @@ vertex and the cb1 layout of 5.1 as 4790's drawing contract.
 
 ### 5.4 Live needs (4788a, a2 and a3)
 
-- **Instance** c5h-a (old build 4390913, Goldberg, workstation), where the effect player drew live (15.7.8) and path 2
+- **Instance** c5h-a (old build 4390913, test copy, workstation), where the effect player drew live (15.7.8) and path 2
   resolves today; nothing of 26577625 is needed for a recording. **Save**: a copy of `C5H-3000-TINY-T0018` (turn 18)
   under the ticket's own name `C5H-4788-TINY_0018`, as 4727's driver makes; the auto-only snapshot before the first
   game and its restore after (the saves rule).

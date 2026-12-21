@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ticket 5094 (fork PR #28): the live check of proxy_luamultret.h. A release installer laid on a claimed Goldberg VP 5.5
+# Ticket 5094 (fork PR #28): the live check of proxy_luamultret.h. A release installer laid on a claimed VP 5.5 test
 # instance (EXE 26577625, EnableLuaDebugLibrary = 1), then only the x86 proxy swapped for one built with the change
 # (the composite's manifest rewritten as drv_0860.sh swap does; every original kept with its SHA-256 and put back by
 # hash), and new games on a stock map script that does not wrap: the feed's snapshot names the grid that reached the DLL.

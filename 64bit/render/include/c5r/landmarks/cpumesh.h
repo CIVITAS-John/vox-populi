@@ -86,12 +86,16 @@ struct CpuResolveReport {
     uint32_t noGeometry = 0;         // ... whose index or vertex buffer is not held (stays with the EXE)
     uint32_t badStride = 0;          // ... held with a vertex stride the material does not take
     uint32_t textureUnnamed = 0;     // ... whose t0 or t1 identity names no file of the install
+    uint32_t badRange = 0;           // ticket 5857: ... whose range ends past its held index buffer
+    int32_t firstBadRange = -1, firstBadStride = -1;   // the first such draw's index in the tap, -1 = none
 };
 
 // Every tap draw of f with an R32 key and a CPU-built material whose index and vertex buffers the store holds and whose
 // t0 / t1 identities WireIndex::textureName names becomes a CpuDrawItem in out.cpuItems; out.unknown / unknownDraws lose
-// those draws (resolve() counted them unknown: no file holds them). Checks: checkFrame [BadLayout]; a key's range past
-// its held index buffer [BadLayout] (a malformed tap: refused whole).
+// those draws (resolve() counted them unknown: no file holds them). Every other one is skipped and counted, its key never an
+// item: so it never enters the identity set and the EXE draws it. Ticket 5857: a range past the held index buffer is such
+// a draw too (until then it refused the whole frame). A material-3 draw of several instances becomes an item of one (its
+// matrix is one constant block). Checks: checkFrame [BadLayout].
 Status resolveCpu(const CpuMeshStore& store, const WireIndex& index, const TapFrame& f, ModelScene& out,
                   CpuResolveReport* report);
 

@@ -927,7 +927,7 @@ Marks: `[C]` read by hand with llvm-objdump in the old build 4390913 (behaviour 
 
 ### 15.3 Live: stock against 0.1b8h1, the same save, Windows [L]
 
-c5h-551-a (VP 5.5.1 mods form, cp,vp,eui, EXE 26577625, Goldberg), a copy of the copy's own turn-18 save (Polynesia,
+test copy c5h-551-a (VP 5.5.1 mods form, cp,vp,eui, EXE 26577625), a copy of the copy's own turn-18 save (Polynesia,
 soundtrack tag `Aztec`, the war list's tracks are `SND_AMERICAREGIONS_WAR_<n>`), hidden, the game's audio session muted
 by the harness (the music still plays inside the EXE; `UserSettings.ini` `Music.Volume = 97` on this copy). Arms: S =
 stock (the copy's -ia DLL 5b131612); P = the published 0.1b8h1 installer for VP 5.5.1 (79552f28..., equal to the
@@ -1004,7 +1004,7 @@ anchor 0xC957A0 in 4390913) beside `shell.tsv`'s `cam_app` (the App pointer, for
   line) the test fails 25 checks (exit 1); against the real file it passes. The release proxy build at lock 623567bc1:
   `build_proxy: OK in 39 s` (the generated `Proxy_ICvTeam1::GetAtWarCount` calls the hook).
 - **Live on the product path [L, 2026-12-12 09:56-09:58 EST, SLOT 5525 #41673 on the MC's GO #41669].** c5h-551-a (VP
-  5.5.1 mods form, cp,vp,eui, EXE 26577625, Goldberg), the published 0.1b8h1 installer for VP 5.5.1 (79552f28...; its
+  5.5.1 mods form, cp,vp,eui, EXE 26577625, test copy), the published 0.1b8h1 installer for VP 5.5.1 (79552f28...; its
   manifest: tools 12730802c, fork 0364c5b38) over VP 5.5.1's own DLL 68737006, then a test proxy swapped in: the 0.1b8h1
   cut 12730802c + this change (`server/evidence/5525/build_cut5525.sh`; the composite's manifest rewritten by the cut's
   `shell_manifest.py`). A new copy of the copy's turn-18 save (Polynesia, tag `Aztec`), C5525-BASE. The EXE loaded
@@ -1037,7 +1037,7 @@ behaviour only, D83; the listing stays in the work folder).
 - **The player's save does not load on our VP 5.5.1 modpack `[L]`.** The fork #83 save (`AutoSave_Post_0205 AD-0475`,
   1,619,348 bytes; header `1.0.3.279 (403694)`, Indonesia, King, Epic, Huge, `Maps\VP_MODPACK\Continental_Drift.lua`, 22
   majors, written under Proton: its paths are in the Wine prefix's user folder) as a copy on c5h-551-mpk (VP 5.5.1 modpack form, EXE 26577625,
-  Goldberg), SLOT 5526 10:28-10:36 EST:
+  test copy), SLOT 5526 10:28-10:36 EST:
   - stock (the copy's -ia DLL 5b131612): the game crashed in the load, 0xE06D7363 (an unhandled C++ exception) at
     KERNELBASE.dll+0x16AEE4 in file, the DLL frame CvGameCore_Expansion2.dll+0x408F92, Sub2G largest free block
     3,328 KB;

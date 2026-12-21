@@ -2114,8 +2114,10 @@ static bool g_geomOff;                         // the section could not be made:
 static inline unsigned GeomSlot(uint64_t h, uint32_t kind) { return (unsigned)((h ^ (h >> 29) ^ kind) * 2654435761u) & (kGeoms - 1); }
 
 // draw threads: the record of (kind, hash), made WANTED (the buffer AddRef'd) at first sight; true when held in the section
-static bool GeomNote(ID3D11Resource* r, uint32_t kind, uint64_t hash, uint32_t stride)
+// (held, ticket 5857: then its bytes)
+static bool GeomNote(ID3D11Resource* r, uint32_t kind, uint64_t hash, uint32_t stride, uint32_t& held)
 {
+	held = 0;
 	if (!r || !hash || g_geomOff) return false;
 	const uint32_t now = g_presentNo;
 	AcquireSRWLockShared(&g_geomLock);
@@ -2131,6 +2133,7 @@ static bool GeomNote(ID3D11Resource* r, uint32_t kind, uint64_t hash, uint32_t s
 	{
 		hit->lastNamed = now;
 		const LONG st = hit->state;
+		if (st == GS_HELD) held = hit->bytes;
 		const bool again = st == GS_EVICTED || (st == GS_REFUSED && hit->why == GR_FULL && (int32_t)(now - hit->retryAt) >= 0);
 		ReleaseSRWLockShared(&g_geomLock);
 		if (!again) return st == GS_HELD;
@@ -2171,6 +2174,24 @@ static bool GeomNote(ID3D11Resource* r, uint32_t kind, uint64_t hash, uint32_t s
 	}
 	ReleaseSRWLockExclusive(&g_geomLock);
 	return false;
+}
+
+// Ticket 5857: a CPU-built draw that is not in the set and does not fit the content its key names: its range ends past the
+// held index buffer, or its stride is not its class's. The server leaves it to the EXE, and so do we (it is never in the
+// set). The first eight are named with the bound buffers' real sizes: a hash stands for a content of one size, so a real
+// size other than the held one means that our identity of that address is an earlier buffer's; the same size means that the
+// EXE drew past, or with, that very buffer.
+static void CpuMisfitNote(const MGot& g, const VPModelKey& key, uint8_t cls, uint32_t stride, uint32_t ibHeld, uint32_t vbHeld)
+{
+	static volatile LONG s_n;
+	if (s_n >= 8 || InterlockedIncrement(&s_n) > 8) return;
+	const uint32_t ib = BufBytes(g.ib), vb = BufBytes(g.vb[0]);
+	const bool stale = ib != ibHeld || vb != vbHeld;
+	ULOG("model_filter: LOUD: a city mesh draw (class %u) does not fit its buffers, the game draws it: indices %u + %u, vertex stride %u; "
+	     "index buffer %p %016llx: %u B by its hash, %u B bound; vertex buffer %p %016llx: %u B by its hash, %u B bound: %s", cls,
+	     key.startIndex, key.indexCount, stride, (void*)g.ib, (unsigned long long)key.ib, ibHeld, ib, (void*)g.vb[0],
+	     (unsigned long long)key.vb, vbHeld, vb,
+	     stale ? "OUR IDENTITY IS STALE (another buffer stands at the address)" : "the game's own draw (the bound buffers are the named ones by size)");
 }
 
 static bool GeomEnsureSection()
@@ -2657,8 +2678,11 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		if (!unhashed && i32 && (cls == VPMODEL_CLASS_BLOCK || cls == VPMODEL_CLASS_SINGLE) && ((tapBits | dropBits) & VPMODE_CITIES))
 		{
 			s->mc[MC_CPU_SEEN]++;
-			const bool hi = GeomNote(g.ib, VPMGEOM_KIND_INDEX32, key.ib, 4);
-			const bool hv = GeomNote(g.vb[0], VPMGEOM_KIND_VERTEX, key.vb, strides[0]);
+			uint32_t ibHeld, vbHeld;
+			const bool hi = GeomNote(g.ib, VPMGEOM_KIND_INDEX32, key.ib, 4, ibHeld);
+			const bool hv = GeomNote(g.vb[0], VPMGEOM_KIND_VERTEX, key.vb, strides[0], vbHeld);
+			if (hi && hv && !inSet && ((uint64_t)key.startIndex + key.indexCount > ibHeld / 4 || strides[0] != (cls == VPMODEL_CLASS_BLOCK ? 32u : 20u)))
+				CpuMisfitNote(g, key, cls, strides[0], ibHeld, vbHeld);
 			if (!(hi && hv)) { if (wantDrop) s->mc[MC_CPU_NOGEOM]++; wantDrop = false; }
 		}
 		if (latched && !inSet) s->mc[unhashed ? MC_UNHASHED : MC_NOTINSET]++;

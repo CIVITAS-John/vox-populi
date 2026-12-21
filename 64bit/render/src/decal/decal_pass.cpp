@@ -240,7 +240,7 @@ struct DecalPass::Impl {
     std::map<std::string, Loaded> done; // finished, not adopted
     std::atomic<size_t> doneCount{0};
     std::set<std::string> known;        // requested: queued, in flight, finished or failed (caller's thread)
-    std::set<std::string> failed;       // failed on the loader (caller's thread, after adopt)
+    std::map<std::string, Status> failed;   // failed on the loader, and why (caller's thread, after adopt)
 
     // The loader: one name at a time, read, parsed and created as DecalPass::draw does for a first use.
     static void run(Impl* p) {
@@ -369,7 +369,7 @@ size_t DecalPass::adopt() {
             if (st.ok()) ++loaderCounters_.createdAtAdopt;
         }
         if (!st.ok()) {
-            p.failed.insert(kv.first);
+            p.failed[kv.first] = st;
             ++loaderCounters_.failed;
             continue;
         }
@@ -393,6 +393,14 @@ bool DecalPass::ready(const std::vector<std::string>& names) {
         if (impl_->cache.count(key) || impl_->failed.count(key)) continue;
         return false;
     }
+    return true;
+}
+
+bool DecalPass::loadFailed(const std::string& name, Status* why) const {
+    if (!impl_) return false;
+    const auto it = impl_->failed.find(lower(name));
+    if (it == impl_->failed.end()) return false;
+    if (why) *why = it->second;
     return true;
 }
 

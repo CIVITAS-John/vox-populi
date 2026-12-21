@@ -73,6 +73,9 @@ bool riverOn(const MapIn& m, int x, int y, int d);
 // centre), no leaf curve. Only a city (1) also ends a city connection (ticket 5169: the DLL's connection set holds no city
 // plot, while a fort on a connection is in it with its own band), takes cityStop and is left alone by the clearance rule
 // (its blocks are kHullCity; a fort's or citadel's model is an improvement, kept clear of as before).
+// Ticket 5698 (fork #103): a fort or citadel on a city connection drawn in a look of its own (RoadConnectionLook /
+// RailConnectionLook not 0) keeps the hub rank but is drawn as any road plot (a through piece with its turn rounded, the
+// other edges spurs), so a connection's turn inside it is joined; a plain one, and every one at the defaults, as above.
 const uint8_t kHubNone = 0, kHubCity = 1, kHubFort = 2;
 
 struct MapIn {
@@ -100,18 +103,25 @@ struct Network {
     // statistics of the last build
     uint32_t routePlots = 0, candidateEdges = 0, edges0 = 0;   // edges in no triangle (always kept)
     uint32_t clusters = 0, maxClusterEdges = 0, rejected = 0;  // triangle clusters, the largest one's edges, edges left out
+    uint32_t reopened = 0;   // ticket 5759: edges the ring rule left out, drawn again for a city connection (not in rejected)
 };
 // Which of the candidate edges (every pair of adjacent route plots) the network keeps.
 enum class Connect : uint8_t {
-    Tidy = 0,   // the ring rule (roads.md 2): no ring around nothing; variant (e)'s network (FixRoadLayout 1)
+    Tidy = 0,   // the ring rule (roads.md 2): no ring around nothing; variant (e)'s network (FixRoadLayout 1).
+                // Ticket 5759 (fork #103): but a city connection never ends mid-way. Where the rule leaves a connection
+                // plot with one edge along its connection although the connection runs on (two equally long ways round,
+                // both in the DLL's set), the left-out edge is drawn again, ring or not (roads.md 2)
     All = 1,    // all connections (ticket 4940, Civilization III style): every candidate kept, nothing left to infer
 };
 const char* connectName(Connect c);
 bool connectFromName(const std::string& name, Connect& out);
-Status buildNetwork(const MapIn& m, Network& out, Connect connect = Connect::Tidy);
+// riverKinds (ticket 5763, fork #103; bit 0 roads, bit 1 railroads; riverEndKinds gives a layout's): the kinds whose
+// connection road is led on to the river where its connection goes on by river. Under Tidy such a plot then gets no link to
+// the connection plot beside it (5759's rule); 0: it does, as that rule stands.
+Status buildNetwork(const MapIn& m, Network& out, Connect connect = Connect::Tidy, uint8_t riverKinds = 0);
 
 // Every bounded face of the network encloses at least one plot without a route (the ring rule, roads.md 2). For tests:
-// returns the number of faces that break it (0 = ring free) and the first offending face's plots in `where`.
+// returns the number of faces that break it (0 = ring free) and the first offending face's plots in `where`. Under Tidy at most Network::reopened (ticket 5759).
 uint32_t countEmptyFaces(const MapIn& m, const Network& n, std::vector<uint32_t>* where = nullptr);
 
 // ---- the layout ----
@@ -191,6 +201,9 @@ struct LayoutOptions {
 };
 // Ticket 5241: two lanes ending at a river crossing are one track (both lane centres on the centre line) over the last
 // kLaneMergeHold iso samples before the cut, then open to kLaneCentre over the next kLaneMergeLength (a smoothstep).
+// Ticket 5698 (fork #103): the same close towards a piece's end on an edge's middle where the neighbour draws its half as
+// one strip (a plain road, a connection on unowned land, a pillaged route), the one track widening there to the
+// neighbour's drawn half width, so two lanes run into a one-lane road.
 const float kLaneMergeHold = 2.0f;
 const float kLaneMergeLength = 12.0f;
 
@@ -371,7 +384,11 @@ struct RoadDecals {
 // The pieces of every route plot as strip decals. `n` must be buildNetwork(m)'s. Plots whose band is kBandNone get none.
 Status layOut(const MapIn& m, const Network& n, const LayoutOptions& o, RoadDecals& out);
 
-// buildNetwork(m, net, o.connect) then layOut.
+// The kinds (bit 0 roads, bit 1 railroads) whose connections are drawn in a look of their own in a style that leads them on
+// to a river (Straight and Line): buildNetwork's riverKinds. 0 at looks 0 and in the splines.
+uint8_t riverEndKinds(const LayoutOptions& o);
+
+// buildNetwork(m, net, o.connect, riverEndKinds(o)) then layOut.
 Status produce(const MapIn& m, const LayoutOptions& o, Network& net, RoadDecals& out);
 
 // ---- the trees' cut mask (prepared for X3b, ticket 4934) ----

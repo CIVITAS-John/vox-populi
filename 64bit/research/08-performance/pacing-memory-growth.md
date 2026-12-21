@@ -92,7 +92,7 @@ resolved difference (+17 to +23 MB above its load level in the option-4 runs, bu
 MB between themselves; n = 2). So 0563's open question is closed: it is a bounded high-water level, not growth that
 goes on. No fix ticket.
 
-**Set-up as run** `[L]`: copy `c5h-551-a` (mods551, C:, EXE build 26577625, Goldberg), claimed 20:53-21:46 (SLOT
+**Set-up as run** `[L]`: test copy `c5h-551-a` (mods551, C:, EXE build 26577625), claimed 20:53-21:46 (SLOT
 START #39564, END on desk 0136); the 0.1b8 installer for VP 5.5.1 (`VP64-Patch-0.1b8-for-VP5.5.1.exe`, exit 0) over VP
 5.5.1's own release DLL `68737006...`; the installed layout's binaries in every run: proxy `38ddfd9a...`, x64 DLL
 `9dc38795...`, server `da4ba8db...`, composite `07ba3837...`; the installed `VP64Options.ini` gives `AiUpdateTickMs = 0`,

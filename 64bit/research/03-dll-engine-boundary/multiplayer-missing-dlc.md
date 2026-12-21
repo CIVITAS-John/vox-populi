@@ -143,7 +143,7 @@ d351d20b3, 48 s, `CvGameCore_Expansion2.dll` 48a6dabf...).
 c5h-55-mpk2 (F:), both modpack55 on EXE build 26577625, the 0.1b6h1 VP 5.5 installer laid on both; on the host only this
 branch's proxy (`48a6dabf...`, installed `70a90b22...` kept by hash, the composite's manifest rewritten) and #13706's
 `DiploCorner.lua` (`server/evidence/5125/diplo_13706.py`: byte-identical to upstream's 8cbddf877 on both copies; the
-modpack carries only the EUI copy, `dc5441ec...` -> `143c1da5...`); Goldberg networking on both (`gbe_lan.sh`, the
+modpack carries only the EUI copy, `dc5441ec...` -> `143c1da5...`); the test copies' networking on both (`gbe_lan.sh`, the
 joiner as steam id ...580). `server/evidence/5125/setup_5125.sh up`, then `server/evidence/0915/join_arm.sh` (INTERNET host,
 join, Ready, Fill with AI, Ready): both in game at 06:34; the host's fog installed after the joiner's load (57 s, 0915's
 rule). The host's `vpproxy.log` (run `20261202-062641-38364-1`, kept in `C:/c5-64bit-work/5125/run/logs-r1-host/`):
@@ -152,14 +152,14 @@ rule). The host's `vpproxy.log` (run `20261202-062641-38364-1`, kept in `C:/c5-6
 So on the product route the image check passes live on build 26577625 and the network host gets `true` (before 5125:
 `false, "not_implemented"`) [L]. Account B's usage limit stopped the agent at 06:27-ish; the two games stayed at turn 0
 until 12:34, when both were closed by the in-game exit through the Lua channel (`UI.ExitGame()`, no autosave being
-written: the newest 06:34) and the pair restored by hash (`setup_5125.sh down`: Goldberg files, DiploCorner, proxy and
+written: the newest 06:34) and the pair restored by hash (`setup_5125.sh down`: the copies' network files, DiploCorner, proxy and
 manifest by hash, installer removed, saves by hash, `provision.py verify --quick` ok on both). Pictures (DIAGNOSTIC,
 Visual Checks, issue 5125): the two staging-room shots of `join_arm.sh` (re-filed from 0915).
 
 **Run r2, the acceptance: PASSED [L, 2026-12-02 12:48-13:14 EST, workstation, MC-B GO #27474/#27478, impl-5125b]:** the
 same pair, set-up and payloads as r1 (`setup_5125.sh up` with `W5125=C:/c5-64bit-work/5125/run2`, the host's proxy
-`48a6dabf...`, #13706's DiploCorner `143c1da5...`), `join_arm.sh ... r2`: Continents, Small, Quick, Ancient, host "gse orca"
-(player 0) + joiner "gse joiner" (player 1) + 4 AI, both in game at 12:59:54, hidden, frame-capped
+`48a6dabf...`, #13706's DiploCorner `143c1da5...`), `join_arm.sh ... r2`: Continents, Small, Quick, Ancient, the host
+(player 0) + the joiner (player 1) + 4 AI, both in game at 12:59:54, hidden, frame-capped
 (`C5_FRAME_CAP_AFTER=shell_composite.dll`), one dialog watcher per launch. Host run `20261202-125233-48844-1`, joiner run
 `20261202-125255-55932-1`; logs kept in `C:/c5-64bit-work/5125/run2/logs-r2-<instance>/` (server.log, vpproxy.log, the
 EXE's net logs, Lua.log).
@@ -171,7 +171,7 @@ EXE's net logs, Lua.log).
    joiner (the 0.1b6h1 release proxy and VP 5.5's own DiploCorner) logged `CanScheduleResync: false, not_ui_thread`.
 2. **The press** (13:04:20, a harness click on the button, client fraction 0.9029 0.1566 of the 2554x1411 client): host
    `vpproxy.log` 707.49 s `resync: Exe.TryScheduleResync: Civ5NetMessage::s_wantForceResync set (was 0) on Steam build
-   26577625 ...`; the chat line "gse orca: I scheduled a forced resync. Next turn, the session will be reloaded." on both
+   26577625 ...`; the chat line "(host's name): I scheduled a forced resync. Next turn, the session will be reloaded." on both
    screens and in both `net_message_debug.log` (host SEND/RECV `NetChat`, joiner RECV); the button then disabled
    (`OnForceResyncButton`'s `SetDisabled(true)`).
 3. **The resync** (both humans ended turn 0 at 13:05:30): host `net_message_debug.log` `Net SEND (0, 1): NetForceResync`,

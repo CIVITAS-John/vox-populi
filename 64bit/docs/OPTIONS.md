@@ -1212,7 +1212,7 @@ the roads); while that is `0` this line does nothing.
 | Value | Meaning |
 |---|---|
 | `0` | As the game lays them out (the default for now). |
-| `1` | Tidy: straight from plot centre to plot centre, short curves where a road turns, branches merging into the road they join, cities as hubs, and no ring of road unless it goes around something that has no road (a lake, a mountain, a farm). |
+| `1` | Tidy: straight from plot centre to plot centre, short curves where a road turns, branches merging into the road they join, cities as hubs, and no ring of road unless it goes around something that has no road (a lake, a mountain, a farm) or a city connection would otherwise end mid-way (where two equally short routes both belong to a connection, both are drawn). |
 | `2` | All connections: every two neighbouring plots that both have a road or railroad are joined, as in Civilization III, so a missing link means there is no road there; laid out as `1` (straight runs, short curves, cities as hubs). `RoadJunction` and `RoadJitter` shape it. |
 
 Bridges follow the patch's roads with `1` and `2`. The game builds each road or railroad bridge itself, along the curve

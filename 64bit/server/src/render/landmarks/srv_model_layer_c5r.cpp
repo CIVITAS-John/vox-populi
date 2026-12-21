@@ -434,6 +434,12 @@ public:
 		_snprintf_s(b, sizeof(b), _TRUNCATE, " nogeom_frames=%llu nogeom_dropped_frames=%llu nogeom_dropped=%llu",
 		            (unsigned long long)m_noGeomTaps, (unsigned long long)m_noGeomDroppedTaps, (unsigned long long)m_noGeomDropped);
 		out += b;
+		if(m_badRange || m_badStride || m_badEmpty)   // ticket 5857: only once a draw did not fit (all taps)
+		{
+			_snprintf_s(b, sizeof(b), _TRUNCATE, " bad range=%llu stride=%llu empty=%llu", (unsigned long long)m_badRange,
+			            (unsigned long long)m_badStride, (unsigned long long)m_badEmpty);
+			out += b;
+		}
 		if(m_r5Cpu.skipped || m_r5Cpu.drawn || m_r5Cpu.holes)   // ticket 0845: only once R5 met such a record
 		{
 			_snprintf_s(b, sizeof(b), _TRUNCATE, " r5cpu skipped=%llu frames=%llu drawn=%llu holes=%llu",
@@ -560,6 +566,7 @@ public:
 		C5R_TRY(resolveCpu(m_cpu, *m_index, f, s, &crep));
 		lap.to(&m_acceptTimes.restMs);
 		m_cpuRep = crep;
+		noteBadDraws(f, rep, crep);   // ticket 5857
 		countNoGeometry(f, s, crep);   // ticket 0791
 		{
 			std::vector<CpuDrawItem> drawable;
@@ -1097,6 +1104,34 @@ private:
 	// passes follow) is turned and moved onto our road's crossing of its hex edge (new instance rows appended to the frame's
 	// rows), dropped where our layout draws no road across that edge, or kept as tapped; one bridge per edge and target.
 	// Without a placer nothing changes (RoadLayout 0: the frame as before, byte for byte).
+	// Ticket 5857: single draws that do not fit the buffers they name are left to the EXE (no item, so never a key of the
+	// identity set); counted over all taps, the first of each kind said once (D377). The compositor names the bound buffers'
+	// real sizes at its first such draw.
+	void noteBadDraws(const TapFrame& f, const ResolveReport& rep, const CpuResolveReport& crep)
+	{
+		m_badEmpty += rep.empty;
+		if(!crep.badRange && !crep.badStride)
+			return;
+		m_badRange += crep.badRange;
+		m_badStride += crep.badStride;
+		const int32_t at[2] = {crep.firstBadRange, crep.firstBadStride};
+		for(int k = 0; k < 2; ++k)
+		{
+			if(at[k] < 0 || m_badSaid[k] || (size_t)at[k] >= f.draws.size())
+				continue;
+			m_badSaid[k] = true;
+			const TapDraw& d = f.draws[(size_t)at[k]];
+			const CpuBuffer* ib = m_cpu.get(GeomKind::Index32, d.key.ib);
+			const CpuBuffer* vb = m_cpu.get(GeomKind::Vertex, d.key.vb);
+			RNote("LOUD: models: one city mesh draw (wall, Great Wall or bridge) does not fit its buffers and is left to the game, "
+			      "the rest of the frame is drawn: %s (frame %llu, draw %d of %zu, %s, indices %u + %u of %zu held, vertex stride %u "
+			      "held, buffers %016llx / %016llx); said once per kind, counted as ' bad range= stride= empty=' in the models line",
+			      k ? "a wrong vertex stride" : "its index range ends past its index buffer", (unsigned long long)f.frameSeq, (int)at[k],
+			      f.draws.size(), d.material == Material::Blocks ? "wall programs" : "single-model programs", d.key.startIndex,
+			      d.key.indexCount, ib ? ib->bytes.size() / 4 : (size_t)0, vb ? vb->stride : 0u, (unsigned long long)d.key.ib,
+			      (unsigned long long)d.key.vb);
+		}
+	}
 	// Ticket 0791: the accepted taps with a CPU-built draw whose buffers the store lacks (resolveCpu's noGeometry), and of
 	// those draws the ones the server must draw (the compositor DROPPED or HELD them): those are missing from both
 	// pictures. resolveCpu's rule for a CPU-built draw: an R32 key on the block or material-3 programs no file resolved.
@@ -1923,6 +1958,8 @@ private:
 	bool m_cpuChanged = false;
 	CpuResolveReport m_cpuRep;
 	uint32_t m_cpuNoTex = 0;
+	uint64_t m_badRange = 0, m_badStride = 0, m_badEmpty = 0;   // ticket 5857 (noteBadDraws)
+	bool m_badSaid[2] = {false, false};
 	uint64_t m_noGeomTaps = 0, m_noGeomDroppedTaps = 0, m_noGeomDropped = 0;   // ticket 0791 (countNoGeometry)
 	// ticket 0845 (drawsAtP, srv_model_r5.h): CPU-built records R5 left to the EXE (skipped, the taps with any) or, with the
 	// diagnostic C5_RENDER_MODELS_R5_CPU_PASSED=1, drew as before (drawn: the double); holes: of the keys left, the ones

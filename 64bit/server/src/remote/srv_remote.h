@@ -69,6 +69,8 @@ long UnservedCount();
 void LockInit();
 int CoreLockYield();                             // kRt_CoreLockYield: releases every level this thread holds
 void CoreLockResume(int iDepth);                 // kRt_CoreLockResume: takes the lock iDepth times again
+int CoreLockLend(int& iBase);                    // ticket 5787: every level is given back for the length of a raise
+void CoreLockTake(int iBase);                    // ... and taken again (srv_remote_lua.cpp, Raise)
 void ObjectsReport(FILE* f);
 // issue 2700 (local answers, proxy-design section 16)
 bool LockOpen(uint32_t uProxyPid);               // maps Local\VPProxyLock_<pid> (at kRt_Boot)

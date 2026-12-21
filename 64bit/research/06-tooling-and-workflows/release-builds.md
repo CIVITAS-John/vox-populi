@@ -2156,7 +2156,7 @@ removal 0.5-1; proofs of 2026-12-05 on a busy workstation), about +10 per varian
 liveterrain); no instance or no fixed save is a STOP (resumable), never a skip.
 
 **What it does** (tools/release/tiers/stages/liveterrain.py; its docstring is the full step list):
-- The take's TEST installer laid on a clean Goldberg instance of EXE build 26577625, mods form of the take's VP
+- The take's TEST installer laid on a clean test instance of EXE build 26577625, mods form of the take's VP
   release (`mods55` for a 5.5 tag, else `mods548`), as the modpack stage does (the tier hi_journey's helpers).
 - The fixed save: VP 5.5 `REL55-TINY_0008` (Tiny Continents, turn 8, SHA-256 6d1f3a10...; the instance stage's), the
   43-civ take `HI-0766-BASIC55-M43-T0` (19bbfd71...), both from `C:/c5-64bit-work/keep/vp55-saves`; a 5.4.8 take the
@@ -2729,7 +2729,7 @@ did every browser step; the agent read with `gh` as the handle, pushed as the ha
   (the default DLL clone in the clones folder; `upstream` untouched), `C:/c5-64bit-work/5381/fork` and
   `C:/c5-64bit-work/5381/vp548/fork`.
 - **The org-side settings after the release [L, 2026-12-10 02:3x-03:xx EST; the owner's screenshots, read back with
-  `gh` as the handle].** The owner (as VP-Vern, own browser; no agent drove that browser, the owner declined that on
+  `gh` as the handle].** The owner (signed in as the admin account, own browser; no agent drove that browser, the owner declined that on
   this session's advice) made the Architect's note's layout (section 3.2):
   - Kept from before the move: classic protection rules on `master` and `x64` (force push and deletion off, nothing
     else). Actions: "Allow all actions and reusable workflows"; default workflow token read-only, set by the org
@@ -2747,7 +2747,7 @@ did every browser step; the agent read with `gh` as the handle, pushed as the ha
   - **Consequence for the next release:** the handle can no longer push `master` (beta 8's `git push ... :master`
     form ends) nor create a release tag. A release becomes: push the export commit to a release branch (and `x64`,
     which only has classic protection), open a pull request into `master`, the owner merges it with a merge commit,
-    the owner publishes the draft as VP-Vern (publishing as the handle cannot create the tag). `sync_check.py after`
+    the owner publishes the draft as the admin account (publishing as the handle cannot create the tag). `sync_check.py after`
     expects `master` = the export commit, which a merge commit breaks; tag-on-branch still holds (the tag is an
     ancestor of `master`). Tools follow-up for the MC. (Done 2026-12-10 by ticket 5407, section 23.)
   - **The tag rule refuses the handle [L, 2026-12-10, on the owner's yes].** `git push vp64 f91c1d7c0:refs/tags/
@@ -3177,7 +3177,7 @@ body `release-body.md` (= `patch-notes-0.1b8h2.md` with the build-source line fi
   ours. Check that equality before using it.
 - **The privacy grep: whole words [L].** A pattern of the owner's first name as a substring matches the public handle
   in every no-reply address: use word boundaries. The 5.4.8 range shows the whole 64bit/ folder (the export adds it to a
-  pin without one), so a line public since 0.1b8's export showed up ("two of Vern's" in
+  pin without one), so a line public since 0.1b8's export showed up (the decal line's mod list in
   `research/05-graphics-composition/decal-names-and-mods.md`); `push.sh` allows that one exact line.
 - **A wrapper timeout around `package.py` [L].** `timeout 175` killed the 5.4.8 package after its stage step (it takes
   about 6 min); run it in the background. The killed run left no ledger lines and no tag.

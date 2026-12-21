@@ -190,13 +190,15 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 	// feed's own edges of each plot (riverEdges, only where it read them: known bit 2; a record without them, as in a scene
 	// bundle recorded before ticket 0631, gives none and the layout stays as before): bit 0 W of river = the east edge
 	// (direction 0), bit 1 NW of river = the south-east edge (5), bit 2 NE of river = the south-west edge (4); each set on
-	// both plots of the edge. Only between two route plots, the only edges the layout draws.
+	// both plots of the edge. Ticket 5763 (fork #103): on every route plot of the edge, also where the plot across has no
+	// route (until then only between two route plots, so the road of a connection that goes on by river was never led on to
+	// the river, riverDeadEnd). The crossings (riverCuts) read drawn edges only, both plots a route: unchanged.
 	for(uint32_t y = 0; y < height; ++y)
 		for(uint32_t x = 0; x < width; ++x)
 		{
 			const size_t i = (size_t)y * width + x;
 			const SrvFeed::PlotRecord& r = rec[i];
-			if(!(r.known & SrvFeed::kPlotKnownRiverEdges) || !(r.riverEdges & 7u) || out.plots[i].band == roadsx::kBandNone)
+			if(!(r.known & SrvFeed::kPlotKnownRiverEdges) || !(r.riverEdges & 7u))
 				continue;
 			static const int kDirOfBit[3] = {0, 5, 4};
 			for(int b = 0; b < 3; ++b)
@@ -206,10 +208,10 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 				if(!(r.riverEdges & (1u << b)) || !roadsx::neighbour(out, (int)x, (int)y, d, nx, ny))
 					continue;
 				roadsx::PlotIn& q = out.plots[(size_t)ny * width + nx];
-				if(q.band == roadsx::kBandNone)
-					continue;
-				out.plots[i].river = (uint8_t)(out.plots[i].river | (1u << d));
-				q.river = (uint8_t)(q.river | (1u << ((d + 3) % 6)));
+				if(out.plots[i].band != roadsx::kBandNone)
+					out.plots[i].river = (uint8_t)(out.plots[i].river | (1u << d));
+				if(q.band != roadsx::kBandNone)
+					q.river = (uint8_t)(q.river | (1u << ((d + 3) % 6)));
 			}
 		}
 	return true;
@@ -602,10 +604,10 @@ bool RoadLayoutProducer::readTable(const char* why)
 	char hubs[192] = "";   // ticket 5192: only when there is one (the line as before otherwise)
 	if(forts)
 		_snprintf_s(hubs, sizeof(hubs), _TRUNCATE, "; %u forts and citadels on roads as hubs (ticket 5192)", forts);
-	if(riverSides)   // ticket 5241: only when there is one
+	if(riverSides)   // ticket 5241: only when there is one. Ticket 5763: the marked sides, an edge with a route on both sides two
 	{
 		char rv[80];
-		_snprintf_s(rv, sizeof(rv), _TRUNCATE, "; %u river edges between route plots (ticket 5241)", riverSides / 2);
+		_snprintf_s(rv, sizeof(rv), _TRUNCATE, "; %u river sides of route plots (tickets 5241, 5763)", riverSides);
 		strncat_s(hubs, sizeof(hubs), rv, _TRUNCATE);
 	}
 	if(pillageHeld)

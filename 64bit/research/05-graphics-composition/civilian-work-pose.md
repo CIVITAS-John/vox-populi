@@ -68,7 +68,7 @@ both cases, and the server's AnimFeed / controller drop it [C code]. The live co
 
 ## 2. Live repro: stock against the patch (2026-12-10, c5h-551-a)
 
-Set-up `[L]`: c5h-551-a (C:, Goldberg, VP 5.5.1 in the mods form, EXE 26577625), claimed by impl-5461, the harness's
+Set-up `[L]`: test copy c5h-551-a (C:, VP 5.5.1 in the mods form, EXE 26577625), claimed by impl-5461, the harness's
 hidden launcher with a dialog watcher on every launch, on the MC's GO #39519 (SLOT on desk 0136). The driver is
 `server/evidence/5461/live5461.sh` with the in-game steps in `t5461.lua` and the contact sheets and frame differences
 from `sheet5461.py`. Save: a copy of `VP55-HUGE_0350-B` (87fbdfec..., Huge, turn 350, Egypt, 10 cities, Quick Movement

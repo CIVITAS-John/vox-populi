@@ -495,7 +495,7 @@ From `proxy/model/interfaces.json` for all 75 interfaces, into a build directory
   Rules [C, the diff read]: no EXE memory write, no EXE bytes, the engine's behaviour described in words only (D83).
   Cost [I]: one table allocation and one C call per `kRtE_LuaCall` that asks for every result; fixed-count calls
   unchanged. On an engine error the traceback now has one more C frame (the packer) below the callee [I].
-  Live [L, 2026-12-01 18:21-18:41 EST, Goldberg copy c5h-55-mpk, EXE 26577625, VP 5.5 modpack, the 0.1b6h1 installer
+  Live [L, 2026-12-01 18:21-18:41 EST, test copy c5h-55-mpk, EXE 26577625, VP 5.5 modpack, the 0.1b6h1 installer
   434ccf16... laid, which carries 5093's fog fix; new games on stock `Europe.lua`, Huge, 5 AIs, quick speed;
   `proxy/tests/luamultret/live/drv_5094.sh`]. Main's proxy does not fit a beta's server and composite
   (`proxy_ui_bridge*` and `shell/common/shell_shared.h` changed since), so the arms with the change used a proxy built

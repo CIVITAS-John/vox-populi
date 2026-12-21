@@ -11,6 +11,7 @@
 #include "feed/srv_feed.h"
 #include "render/srv_minimap.h"   // ticket 5207: the minimap's dot calls
 #include "srv_remote_sync.h"      // ticket 5438: the sync check sends
+#include "srv_active_team.h"      // ticket 5762: bridge building of the new active player's team
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include <map>
@@ -25,6 +26,9 @@ namespace
 	__declspec(thread) bool t_bSuppressLock = false;
 	__declspec(thread) int t_iExplicit = 0;
 	__declspec(thread) bool t_bYielded = false;
+	// Ticket 5787: the levels of s_csCore this thread has lent for the GameEvents raises it waits in, all of them together
+	// (a raise can be made inside a raise; CoreLockLend).
+	__declspec(thread) int t_iLent = 0;
 	volatile LONG* s_pWant = NULL;
 	// D30 conditions 2 and 4 (2026-11-10): per channel, the DLL -> engine calls this server thread made (crossing or
 	// answered here), published in want words 4..6 so the proxy can see that a read it wants to keep made none; and
@@ -394,6 +398,19 @@ namespace
 			SrvRemoteFeed::OnEraChanged((int)playerID, (int)newEra);
 			RemoteGen_ICvEngineUtility4::GameplayEraChanged(playerID, newEra);
 		}
+
+		// Ticket 5762 (fork #112): after a change of the active player the EXE also hears whether that player's team can
+		// build bridges (srv_active_team.h: what is sent, when, and why). To go again with ticket 5766, the DLL's own send.
+		void PublishActivePlayer(PlayerTypes ePlayer, PlayerTypes eOldPlayer) override
+		{
+			SrvRemote::ForwardActivePlayer(SrvRemote::Context(), ePlayer, eOldPlayer, t_bSuppressLock,
+				[this](PlayerTypes eNew, PlayerTypes eOld) { RemoteGen_ICvEngineUtility4::PublishActivePlayer(eNew, eOld); },
+				[this](bool bBridge, unsigned char uStyle)
+				{
+					SrvLog("bridges: the new active player's team can build them: sent to the game (style %u)", (unsigned)uStyle);
+					RemoteGen_ICvEngineUtility4::GameplayBridgeChanged(bBridge, uStyle);
+				});
+		}
 	};
 
 	// Local answers: none (proxy-design 11.2: everything crosses). The hand-written methods below carry what the
@@ -572,6 +589,33 @@ void CoreLockResume(int iDepth)
 	t_bYielded = false;
 }
 
+// Ticket 5787 (fork #116): a GameEvents raise waits for the EXE's Lua lock, and the EXE's main thread may hold that lock
+// while its interface Lua waits for s_csCore. So no thread waits in a raise with s_csCore held: every level is given back
+// here and taken again by CoreLockTake. The DLL gives back one level itself (LuaSupport::CallHook and its kin), which is
+// not enough while the EXE holds more than one game or player wrapper, as in an autosave. Unlike CoreLockYield the
+// want-word sync stays on: the listeners' own wrappers take and release their levels as they do at depth 1.
+int CoreLockLend(int& iBase)
+{
+	const int n = t_iLockDepth;
+	iBase = t_iLent;   // what the raises around this one lent: one running sum, so LockSync may lower any of it
+	t_iLent += n;
+	for(int i = 0; i < n; ++i)
+	{
+		--t_iLockDepth;
+		LeaveCriticalSection(&s_csCore);
+	}
+	return n;
+}
+
+void CoreLockTake(int iBase)
+{
+	for(; t_iLent > iBase; --t_iLent)
+	{
+		EnterCriticalSection(&s_csCore);
+		++t_iLockDepth;
+	}
+}
+
 // ---- issue 2700: the lock-want words and canonical objects (proxy-design section 16) --------------------------------
 bool LockOpen(uint32_t uProxyPid)
 {
@@ -642,6 +686,8 @@ void LockSync(uint32_t uChannel)
 			--t_iLockDepth;
 			LeaveCriticalSection(&s_csCore);
 		}
+		else if(t_iLent > 0)
+			--t_iLent;   // ticket 5787: the EXE dropped the wrapper of a lent level during the raise: not taken again
 		else if(InterlockedIncrement(&s_lReleaseUnderflow) <= 5)
 		{
 			// Issue 2801 (verification 2700 B2): the DLL's own releases (CallTestAll's one-level release around a Lua

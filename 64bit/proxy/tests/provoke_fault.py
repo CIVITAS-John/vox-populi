@@ -8,7 +8,7 @@ How: the target thread (default: the process's oldest thread, the EXE's main thr
 the frame) is suspended, its WOW64 context read, its eip set to 0x10 (an address in no module), and it is resumed. The
 thread then faults with "execution at 0x00000010" on its own, untouched stack: esp, ebp and every stack slot are the
 game's. No byte of the EXE or of any module is written (D228: no code write; only the thread's eip register changes),
-and nothing is injected. The fault ends the game like any crash: use it only on a Goldberg test instance that is not
+and nothing is injected. The fault ends the game like any crash: use it only on a test instance that is not
 autosaving, with the claim and the coordinator's GO; close a crash box as its owner (D155).
 
 --dry only names the thread it would pick (id, creation order); nothing is changed.

@@ -200,12 +200,10 @@ C5R_TEST(tap_negative_frame_checks) {
     bad([](TapFrame& f) { f.draws[0].target = 2; });
     bad([](TapFrame& f) { f.draws[0].instanceCount = 0; });
     bad([](TapFrame& f) { f.draws[0].instanceCount = VPSHELL_MODELTAP_MAX_INSTANCES + 1; });
-    bad([](TapFrame& f) { f.draws[1].instanceCount = 2; });   // a single model with two instances
     bad([](TapFrame& f) { f.draws[2].instRows = 4; });        // skinned: 96 per instance
     bad([](TapFrame& f) { f.draws[2].instRow = 100; });       // rows past the block
     bad([](TapFrame& f) { f.draws[0].vsCb1 = 1; });
     bad([](TapFrame& f) { f.draws[0].psCb1 = 7; });
-    bad([](TapFrame& f) { f.draws[0].key.indexCount = 0; });
     bad([](TapFrame& f) { f.consts[0].firstRow = 120; });     // past the rows
     bad([](TapFrame& f) { f.consts[0].rows = 0; });
     bad([](TapFrame& f) {
@@ -213,6 +211,33 @@ C5R_TEST(tap_negative_frame_checks) {
         f.consts[0].rows = 257;   // 4,112 bytes: above VPSHELL_MODELTAP_CB_MAX_BYTES
     });
     bad([](TapFrame& f) { f.targets.resize(VPSHELL_MODELTAP_MAX_TARGETS + 1); });
+}
+
+// Ticket 5857: what one odd draw of the EXE can bring does not refuse the frame: a draw of 0 indices (it draws nothing:
+// no item, left with the EXE) and a material-3 draw of two instances (one matrix for both: drawn once).
+C5R_TEST(tap_odd_draws_keep_the_frame) {
+    TapFrame f = sample();
+    f.draws[0].key.indexCount = 0;
+    f.draws[1].instanceCount = 2;   // rows 8..15, inside the block
+    CHECK_OK(checkFrame(f));
+    std::vector<uint8_t> b;
+    CHECK_OK(writeTap(f, b));
+    TapFrame g;
+    CHECK_OK(readTap(b.data(), b.size(), g));
+    CHECK_EQ(g.draws.size(), 3u);
+    CHECK_EQ(g.draws[0].key.indexCount, 0u);
+    CHECK_EQ(g.draws[1].instanceCount, 2u);
+    ModelLibrary lib;
+    gamefs::GameFiles files;
+    WireIndex index(lib, files);
+    ModelScene s;
+    ResolveReport r;
+    CHECK_OK(resolve(index, lib, g, s, &r));
+    CHECK_EQ(r.empty, 1u);
+    CHECK_EQ(r.unknown, 3u);
+    CHECK(s.items.empty());
+    f.draws[1].instRow = 130 - 4;   // the second instance's rows past the block: still refused
+    CHECK_ERR(checkFrame(f), Err::BadLayout);
 }
 
 C5R_TEST(wire_hashes) {

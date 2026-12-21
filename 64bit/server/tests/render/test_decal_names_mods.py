@@ -160,32 +160,35 @@ def test_the_active_mods_farm_types_and_textures_are_read(rig, tap):
 
 
 def test_an_inactive_mods_texture_is_not_found(rig, tap):
-    """A texture only the inactive mod's folder has: not in the view, so the set is refused (an install failure: LOUD,
-    the fatal hook once, no bake carries it); under 4105's rule it was found."""
+    """A texture only the inactive mod's folder has: not in the view, so the decal that uses it is left out (LOUD once, no
+    fatal: ticket 5858; before it the set was refused and the game ended); under 4105's rule it was found."""
     ia, ac = two_mods(rig)
     mods_db(rig.db, [("11111111-1111-1111-1111-111111111111", 1, 0, INACTIVE, ia),
                      ("22222222-2222-2222-2222-222222222222", 3, 1, ACTIVE, ac)], rig.docs)
     code, out, t = run_set(rig, tap, ["RoadsandRails_new_D.dds", "inactive_only.dds"])
     assert code == 0, out[-2000:]
-    assert fatal_calls(out) == 1, out[-2000:]          # the behaviour first: under 4105's rule the texture was found
+    lines = decal_loud(t)                              # the behaviour first: under 4105's rule the texture was found
+    assert len(lines) == 1 and "texture 'inactive_only.dds' is not in the install or the mods' folders" in lines[0], lines
+    assert "1 mod folders above it ((2) Active Mod)" in lines[0], lines
     assert mods_line(t).startswith("1 activated in "), mods_line(t)
-    why = re.search(r"result: fatal hook code 5: (.*)", out).group(1)
-    assert "texture 'inactive_only.dds' is not in the install or the mods' folders" in why, why
-    assert traced_bakes(t) == [] and decal_totals(t)["sets refused by names"] == 1
+    assert fatal_calls(out) == 0 and ", 1 decals left out (ticket 5858)" in t, out[-2000:]
+    assert decal_totals(t)["sets refused by names"] == 0
 
 
 def test_no_activated_mod_means_the_install_only(rig, tap):
     """Both mods inactive: no folder above the install; the reference resolves through the install's farm_types.xml (to
-    stock_only.dds, which the install lacks: refused, fatal once), the active mod's texture is not found."""
+    stock_only.dds, which the install lacks: its decal left out, LOUD once: ticket 5858), the active mod's texture is not
+    found."""
     ia, ac = two_mods(rig)
     mods_db(rig.db, [("11111111-1111-1111-1111-111111111111", 1, 0, INACTIVE, ia),
                      ("22222222-2222-2222-2222-222222222222", 3, 0, ACTIVE, ac)], rig.docs)
     code, out, t = run_set(rig, tap, ["RoadsandRails_new_D.dds", "@farm_types.xml/Crops_Africa/1/albedo"])
     assert code == 0, out[-2000:]
     assert re.match(r"0 activated in .*; 0 folders above the install: \(none\)$", mods_line(t)), mods_line(t)
-    assert fatal_calls(out) == 1, out[-2000:]
-    why = re.search(r"result: fatal hook code 5: (.*)", out).group(1)
-    assert "texture 'stock_only.dds' (from '@farm_types.xml/Crops_Africa/1/albedo') is not in the install" in why, why
+    lines = decal_loud(t)
+    assert fatal_calls(out) == 0 and len(lines) == 1, (lines, out[-2000:])
+    assert "texture 'stock_only.dds' (from '@farm_types.xml/Crops_Africa/1/albedo') is not in the install" in lines[0], lines
+    assert "0 mod folders above it (none)" in lines[0], lines
 
 
 def test_copied_database_paths_overflow_pages_and_missing_folders(rig, tap):
@@ -249,9 +252,11 @@ def test_an_unreadable_database_falls_back_to_every_folder(rig, tap, case):
 
 
 def test_no_mods_folder(rig, tap):
-    """No MODS folder at all: one line says so, the install's own files only (a mod's texture name is refused)."""
+    """No MODS folder at all: one line says so, the install's own files only (a mod's texture: its
+    decal left out, LOUD once: ticket 5858; before it the set was refused)."""
     rig.mods.rmdir()
     code, out, t = run_set(rig, tap, ["RoadsandRails_new_D.dds", "crops_maize_d.dds"])
     assert code == 0, out[-2000:]
     assert mods_line(t).startswith("no MODS folder at '"), mods_line(t)
-    assert fatal_calls(out) == 1, out[-2000:]
+    lines = decal_loud(t)
+    assert fatal_calls(out) == 0 and len(lines) == 1 and "texture 'crops_maize_d.dds' is not in the install" in lines[0], lines

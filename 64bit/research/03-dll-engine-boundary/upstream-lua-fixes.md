@@ -1456,7 +1456,7 @@ skips (`server/evidence/5287/live/suites.txt`). Tests changed: `test_vpfix_build
 list, a block per pull request) and `test_vp55.py` (the PR list, the row lists, the two word sentences);
 `install_stub.iss` needed nothing.
 
-### 18.6 Live on a Goldberg copy [L, 2026-12-07 08:12-09:00, c5h-55-d, VP 5.5 mods form with EUI, EXE 26577625]
+### 18.6 Live on a test copy [L, 2026-12-07 08:12-09:00, c5h-55-d, VP 5.5 mods form with EUI, EXE 26577625]
 
 MC's placement #34841 (plain GAP). `server/evidence/5287/drv_5287.sh`: 0.1b7h1's own installer (`b28b9ef0...a380`)
 laid (`run_installer.py`, exit 0; its own 8 of 10 VP Lua rows placed) and removed at the end; the three files of this
@@ -1824,7 +1824,7 @@ game should hold `bad argument #1 to 'ipairs' (table expected, got nil)` at `Tra
 
 ### 22.2 Live: stock against 0.1b8 on one state [L, 2026-12-10 20:32-20:55 EST, workstation, c5h-551-mpk2]
 
-Set-up: the Goldberg copy c5h-551-mpk2 (F:, VP 5.5.1 in the **modpack** form, EXE build 26577625), hidden through the
+Set-up: the test copy c5h-551-mpk2 (F:, VP 5.5.1 in the **modpack** form, EXE build 26577625), hidden through the
 harness launcher, a watcher per launch; MC GO 0136 #39524, MC-B #39527, SLOT #39542-#39570. The save copy
 `C5462-MPK-T0019` of `keep/vp55-saves/MPK55-STD-T0019` (SHA-256 `fefe04b7...`; Standard Continents, Aztecs, turn 20,
 no city yet). No large late VP 5.5.1 save exists on the workstation in the modpack form, so the row count was built

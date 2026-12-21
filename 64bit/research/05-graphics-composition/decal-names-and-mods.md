@@ -51,7 +51,7 @@ The file is read whole with `CreateFileW(GENERIC_READ, share read|write|delete)`
 file of non-zero size beside it means a write of the game is in progress or was cut off: the file is not used then.
 The workstation's database (copied, 2026-11-16): 1,545,216 bytes, page size 1,024, journal mode DELETE, schema version 14
 (`ModSystemSettings.Version`), 38 `Mods` rows, 8 activated (CP, VP, EUI compatibility, Squads, Quick Turns, two of
-Vern's, Wake All) [C].
+the owner's own, Wake All) [C].
 
 ## 3. Fallbacks and the log
 

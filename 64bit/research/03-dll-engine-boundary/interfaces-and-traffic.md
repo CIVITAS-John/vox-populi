@@ -464,7 +464,7 @@ per-situation windows.
 
 ### 12.3 Targeted situations
 
-Planned 2026-12-02 03:25 (S1-S8). Run so far (2026-12-02 12:45-13:52 EST, `[L]`): S3, S2 and S4 on the Goldberg copy
+Planned 2026-12-02 03:25 (S1-S8). Run so far (2026-12-02 12:45-13:52 EST, `[L]`): S3, S2 and S4 on the test copy
 c5h-55-c (VP 5.5 mods form cp,vp,eui, EXE 26577625) with the 0.1b6h1 installer as rebuilt in pass 4 laid
 (`VP64-Patch-0.1b6h1-for-VP5.5.exe`, SHA-256 ff72a8aa...; x64 DLL pin `d351d20b3`, release; proxy defaults
 `counters=1`, `local_answers=1`), driven by `tools/ifcat/live/drv_5303.sh`; removed after, saves back by hash.
@@ -514,7 +514,7 @@ Game ends in the session, each root-caused or recorded (D185):
 - On every stop the proxy's failure route worked (report, D33 "no play", exit 3), but `vp64helper.exe` did not start
   ("CreateProcessW error 1114") on these cloaked harness launches, so no popup showed `[L]`; not checked further.
 
-**Part 2 (2026-12-02 14:46-16:13 EST, wH-5300, GO #27596)** `[L]`: S5, S1, S6 and S7 on the same Goldberg copy
+**Part 2 (2026-12-02 14:46-16:13 EST, wH-5300, GO #27596)** `[L]`: S5, S1, S6 and S7 on the same test copy
 c5h-55-c with the same 0.1b6h1 pass-4 installer laid (VP 5.5 mods form cp,vp,eui, EXE 26577625, x64 DLL pin
 `d351d20b3`, release; proxy defaults); saves, `UserSettings.ini` and `GraphicsSettingsDX11.ini` back by hash after.
 Run outputs `C:/c5-64bit-work/5300/w2b/inst-c5h-55-c/logs-<run>/` (local).
@@ -561,9 +561,9 @@ tools/ifcat/live/lua/situations.lua other "Situation('{name}')" - <tag>` (the st
 `drv_5303.sh <inst> new "map=Americas;size=WORLDSIZE_SMALL;ais=5;..."` (a World Builder map). TRAP: never pipe a
 `drv_5303.sh` phase into `tail -0` (the pipe closes at once and the phase dies of SIGPIPE before it copies anything).
 
-**S8, multiplayer (2026-12-02 17:27-18:28 EST, wI-5300, MC-B GO #27796 / #27907)** `[L]`: the Goldberg pair
+**S8, multiplayer (2026-12-02 17:27-18:28 EST, wI-5300, MC-B GO #27796 / #27907)** `[L]`: the pair of test copies
 c5h-55-mpk (host, C:) and c5h-55-mpk2 (joiner, F:), both VP 5.5 modpack form (no mods), EXE 26577625, the same 0.1b6h1
-pass-4 installer laid on both (x64 DLL pin `d351d20b3`, release; proxy defaults), Goldberg networking on
+pass-4 installer laid on both (x64 DLL pin `d351d20b3`, release; proxy defaults), the test copies' networking on
 (`server/evidence/0864/gbe_lan.sh`, the joiner as a second account), hidden, `C5_FRAME_CAP_AFTER=shell_composite.dll`.
 Driver `tools/ifcat/live/s8_mp.sh` (phases up, menus, lobbyhost, lobbyjoin, start, orders, turns, exit, collect, down)
 with the order library `tools/ifcat/live/lua/mp.lua`. An INTERNET game on one machine (runbook 3.20a: LOCAL NETWORK

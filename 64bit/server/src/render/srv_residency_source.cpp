@@ -2606,7 +2606,99 @@ bool ResidencySource::loadFarmTypes(std::string& why)
 	return true;
 }
 
-bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet>& raw, std::string& why)
+// ---- ticket 5858: one decal without its texture is left out, the game goes on (srv_residency_source.h) ----
+
+// The set's names that cannot be had are so many that the install is broken (distinct names, DecalNamesBroken): why.
+bool ResidencySource::decalNamesBroken(const std::vector<std::string>& names, const std::vector<std::string>& bad, std::string& why)
+{
+	std::set<std::string> all, lost;
+	const std::string* first = nullptr;
+	for(size_t k = 0; k < names.size(); ++k)
+	{
+		all.insert(Lower(names[k]));
+		if(bad[k].empty())
+			continue;
+		lost.insert(Lower(names[k]));
+		first = first ? first : &bad[k];
+	}
+	if(!first || !DecalNamesBroken(lost.size(), all.size()))
+		return false;
+	why = *first + "; " + std::to_string(lost.size()) + " of the set's " + std::to_string(all.size()) + " names cannot be had";
+	return true;
+}
+
+// Marks the decals that use a bad name (no pass draws them; indices, grid and walk stay) and says each name once.
+void ResidencySource::leaveOutDecals(c5r::decal::DecalSet& set, const std::vector<std::string>& bad)
+{
+	std::vector<size_t> uses(bad.size(), 0);
+	for(c5r::decal::Decal& d : set.decals)
+	{
+		bool out = false;
+		for(int k = 0; k < 3; ++k)
+		{
+			const uint32_t t = d.texture[k];
+			if(t >= bad.size() || bad[t].empty() || (k > 0 && t == d.texture[0]) || (k > 1 && t == d.texture[1]))
+				continue;
+			uses[t]++;
+			out = true;
+		}
+		if(out)
+			d.pass = kDecalPassLeftOut;
+	}
+	for(size_t t = 0; t < bad.size(); ++t)
+	{
+		if(bad[t].empty() || !m_leftOutTold.insert(Lower(set.textures[t])).second)
+			continue;
+		m_dc.namesLeftOut++;
+		std::string mods;
+		for(const std::wstring& r : m_cfg.decalLooseRoots)
+		{
+			if(mods.size() > 400)
+			{
+				mods += "; ...";
+				break;
+			}
+			mods += (mods.empty() ? "" : "; ") + BareName(Utf8(r));
+		}
+		RNote("LOUD: decals: %s: looked for in '%s' and %zu mod folders above it (%s); the %zu decals of set generation %u that use "
+		      "it are left out (nothing is drawn there), every other decal is drawn; said once for this name (ticket 5858)",
+		      bad[t].c_str(), Utf8(m_cfg.install).c_str(), m_cfg.decalLooseRoots.size(), mods.empty() ? "none" : mods.c_str(), uses[t],
+		      set.generation);
+	}
+}
+
+// Once per set, when it is used and its names are in: the decals whose file is there but could not be read or decoded on the
+// decal pass's loader (which read it once, off this thread; nothing is read or decoded here). Not the device's failures
+// (removed, out of memory) and not a broken install: the set stays as it is then, and its bakes fail LOUD as before 5858.
+std::shared_ptr<const c5r::decal::DecalSet> ResidencySource::leaveOutUnloadable(const std::shared_ptr<const c5r::decal::DecalSet>& set)
+{
+	c5r::decal::DecalPass* dp = loaderPass();
+	if(!dp || dp->loaderCounters().failed == 0 || !m_dev || m_dev->GetDeviceRemovedReason() != S_OK)
+		return set;
+	std::vector<char> used(set->textures.size(), 0);   // by a decal a pass draws (a name left out already is not asked again)
+	for(const c5r::decal::Decal& d : set->decals)
+		for(int k = 0; k < 3 && d.pass != kDecalPassLeftOut; ++k)
+			if(d.texture[k] < used.size())
+				used[d.texture[k]] = 1;
+	std::vector<std::string> bad(set->textures.size());
+	bool any = false;
+	for(size_t t = 0; t < used.size(); ++t)
+	{
+		c5r::Status st;
+		if(!used[t] || !dp->loadFailed(set->textures[t], &st) || st.code == c5r::Err::OutOfMemory)
+			continue;
+		bad[t] = "texture '" + set->textures[t] + "' is there but cannot be read or decoded (" + st.str() + ")";
+		any = true;
+	}
+	std::string why;
+	if(!any || decalNamesBroken(set->textures, bad, why))
+		return set;
+	std::shared_ptr<c5r::decal::DecalSet> copy = std::make_shared<c5r::decal::DecalSet>(*set);
+	leaveOutDecals(*copy, bad);
+	return copy;
+}
+
+bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet>& raw, std::string& why, bool everyName)
 {
 	if(!raw)
 		return true;
@@ -2616,17 +2708,26 @@ bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet
 	for(const std::string& t : raw->textures)
 		refs = refs || (!t.empty() && t[0] == '@');
 	std::vector<std::string> names = raw->textures;
+	std::vector<std::string> bad(names.size());   // ticket 5858: why a name cannot be had ("": it can)
+	size_t nBad = 0;
+	auto refuse = [&]() {
+		m_dc.setsRefused++;
+		why = "decal set generation " + std::to_string(raw->generation) + ": " + why;
+		return false;
+	};
 	int64_t resolved = 0;
-	for(std::string& t : names)
+	for(size_t k = 0; k < names.size(); ++k)
 	{
+		std::string& t = names[k];
 		if(t.empty() || t[0] != '@')
 			continue;
+		if(!loadFarmTypes(why))
+			return refuse();   // the file itself, not an entry
 		std::string out;
-		if(!loadFarmTypes(why) || !ResolveDecalName(t, m_farm, out, why))
+		if(!ResolveDecalName(t, m_farm, out, bad[k]))
 		{
-			m_dc.setsRefused++;
-			why = "decal set generation " + std::to_string(raw->generation) + ": " + why;
-			return false;
+			nBad++;
+			continue;
 		}
 		t = out;
 		resolved++;
@@ -2637,19 +2738,26 @@ bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet
 		for(size_t k = 0; k < names.size(); ++k)
 		{
 			const std::string bare = Lower(BareName(names[k]));
-			if(bare.empty() || !fs->exists(bare))
-			{
-				m_dc.setsRefused++;
-				why = "decal set generation " + std::to_string(raw->generation) + ": texture '" + names[k] + "'" +
-				      (names[k] != raw->textures[k] ? " (from '" + raw->textures[k] + "')" : std::string()) +
-				      " is not in the install or the mods' folders";
-				return false;
-			}
+			if(!bad[k].empty() || (!bare.empty() && fs->exists(bare)))
+				continue;
+			bad[k] = "texture '" + names[k] + "'" +
+			         (names[k] != raw->textures[k] ? " (from '" + raw->textures[k] + "')" : std::string()) +
+			         " is not in the install or the mods' folders";
+			nBad++;
 		}
-	if(refs)
+	if(nBad && everyName)
+	{
+		why = *std::find_if(bad.begin(), bad.end(), [](const std::string& b) { return !b.empty(); });
+		return refuse();
+	}
+	if(nBad && decalNamesBroken(names, bad, why))
+		return refuse();
+	if(refs || nBad)
 	{
 		std::shared_ptr<c5r::decal::DecalSet> copy = std::make_shared<c5r::decal::DecalSet>(*raw);
 		copy->textures.swap(names);
+		if(nBad)
+			leaveOutDecals(*copy, bad);
 		use = copy;
 	}
 	// ticket 0642: every name of the set to the decal pass's loader; the set is used once they are all in (mode 2 holds
@@ -2726,8 +2834,9 @@ bool ResidencySource::pumpHeldDecals()
 	return true;
 }
 
-void ResidencySource::applyDecals(const std::shared_ptr<const c5r::decal::DecalSet>& use, int64_t resolved, int64_t q0)
+void ResidencySource::applyDecals(const std::shared_ptr<const c5r::decal::DecalSet>& set, int64_t resolved, int64_t q0)
 {
+	const std::shared_ptr<const c5r::decal::DecalSet> use = leaveOutUnloadable(set);   // ticket 5858
 	if(m_decals && use->generation < m_decals->generation)
 		m_decalGenAtField = 0;   // a new reader (a new EXE): its generations start again
 	// 0365: the set the bake-ahead waited for; with nothing resident yet every bake reads it (or a newer one), so its change
@@ -2745,8 +2854,15 @@ void ResidencySource::applyDecals(const std::shared_ptr<const c5r::decal::DecalS
 	m_decalsAppliedQpc = Qpc();
 	m_dc.sets++;
 	m_dc.namesResolved += resolved;
-	RNote("decals: set generation %u (load %u) in use: %zu decals, %zu names (%lld farm references resolved), %.1f ms", use->generation,
-	      use->loadSeq, use->decals.size(), use->textures.size(), (long long)resolved, QpcToMs(Qpc() - q0));
+	m_dc.decalsLeftOut = 0;   // ticket 5858
+	if(!m_leftOutTold.empty())
+		for(const c5r::decal::Decal& d : use->decals)
+			m_dc.decalsLeftOut += d.pass == kDecalPassLeftOut;
+	char left[64] = {};
+	if(m_dc.decalsLeftOut)
+		_snprintf_s(left, sizeof(left), _TRUNCATE, ", %lld decals left out (ticket 5858)", (long long)m_dc.decalsLeftOut);
+	RNote("decals: set generation %u (load %u) in use: %zu decals, %zu names (%lld farm references resolved), %.1f ms%s", use->generation,
+	      use->loadSeq, use->decals.size(), use->textures.size(), (long long)resolved, QpcToMs(Qpc() - q0), left);
 }
 
 void ResidencySource::decalChanges(const std::vector<DecalChange>& ch, double signalMs)

@@ -990,6 +990,10 @@ suite uses; `python -I server/evidence/5290/collect_counts.py <out>` collects ea
 (00:26-00:37); export-tests 292 passed, 2 failed and export-contributing 1 failed, all main's own at 032c2eb09 (the
 same failures on `origin/main`: `test_export_deps` FAIL (4), and the export's `tools/release/tests` misses
 `quietlock`/`take_tier`; `server/evidence/5290/suites/`).
+In two halves at once (0937, 2026-12-18 11:17-11:29, `[L]`, workstation, plain GAP): `test_package.py` + `test_import_patch.py`
+(96 tests, 713 s) beside the rest of `tools/export/tests` + `tools/tests` (216 tests, 123 s; `--ignore` the two files, the
+same `-k`); they share no folder. Trap: leave `TMP` alone or put it outside `C:/c5-64bit-work`:
+`test_terrainreplay_export_without_the_exporter` needs a temporary folder that is no work folder (exit 3 instead of 4).
 Trap (MC-B from 0630 step 0, 2026-11-22, `[C]`): main's `take_tier.py` refuses a TIER take as the base of a hotfix
 ("its report stage is missing": `base_unaccepted()` looks only for the validated plan's `report` stage), so a third
 candidate as a hotfix over `cand2/tier3` is refused; the second candidate's `--base-unaccepted` hid it. Fixed on the
@@ -5436,7 +5440,7 @@ workstation · 0971 (2026-11-30, c5h-55-c, EXE 26577625) · `[L]` · [unit-serve
 
 ### 3.20e I want the Force Resync pressed in a two-human multiplayer game with the patch, and turns after it (5125, 2026-12-02, `[L]`)
 ```
-W5125=<work> bash server/evidence/5125/setup_5125.sh up <proxy dll>   # saves snapped (incl. multi/auto), 0.1b6h1 on both, host proxy + #13706 DiploCorner by hash, Goldberg LAN
+W5125=<work> bash server/evidence/5125/setup_5125.sh up <proxy dll>   # saves snapped (incl. multi/auto), 0.1b6h1 on both, host proxy + #13706 DiploCorner by hash, the test copies' LAN settings
 W0864=<work> bash server/evidence/0915/join_arm.sh c5h-55-mpk c5h-55-mpk2 <tag> "<arm>"   # menus, INTERNET host + join, Ready, waitfog (3.20a)
 bash server/evidence/5125/drv_5125.sh <inst> button                      # ForceResyncButton hidden/disabled in the DiploCorner state
 python -I tools/harness/cli.py -i c5h-55-mpk click 0.9029 0.1566        # the host's button (2554x1411 client; take a picture first, it moves with the corner's buttons)
@@ -7278,7 +7282,7 @@ for a measurement on F: · 0615/4914, 0646 (2026-11-21) · `[L]` help · [tools/
 [d-drive-load.md](d-drive-load.md) 6, 12-13.
 
 ### 5.6a I want a save's load time (or a new game's) under an installed release, and where it goes
-A released installer on a claimed Goldberg copy (one game at a time, the MC's GO; `provision.py verify <inst> --quick`
+A released installer on a claimed test copy (one game at a time, the MC's GO; `provision.py verify <inst> --quick`
 must pass first: 5230's config.ini check), from the worktree root:
 ```
 I5209=<inst> bash server/evidence/5209/drv_5209.sh <inst> claim     # then snap take, install, putsave SRC NAME
@@ -7584,6 +7588,13 @@ to edit. History: [tracker-server.md](tracker-server.md) section 7.
   `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest -q -p no:cacheprovider tools/harness/tests/test_safety_static.py`
   (pytest only: `unittest discover` runs 0 tests and prints OK) · `[L]` export gate 2026-11-21 ·
   [upstream-export.md](upstream-export.md).
+  Rule `emulator-name` (0937, 2026-12-18, D356): the name of the test copies' Steam emulator in an exported file (notes,
+  code, data) fails the check; write "test copy" or "test instance". Evidence folders, the tracker and the decision log
+  are private and may name it; command names such as `--gbe-dir` are no finding.
+  **A hotfix cut from a commit before 0937** (0.1b9 and 0.1b9h1's line) fails the whole-tree check that `package.py` runs:
+  `check.py --rev 8bc96ff34` gives 40 such findings in 22 files `[L]`, all already public in that export. The cut takes
+  0937's commit of the exported files with it (notes and two comments of proxy tests, no product code; on `8bc96ff34` it
+  conflicts in `headless-and-parallel-testing.md` 3.8 and the cut has no `mt-ai-c12.md`), never a weaker check.
 
 ### 6.4 I want to check every commit of my branch for private details before pushing
 Grep every commit, not only the final diff; any hit means squash (the MC decides). Machine names are Windows default

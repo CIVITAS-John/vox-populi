@@ -3612,7 +3612,7 @@ Workstation, branch `task-5222-road-work-clip` with main cc7518ef0 merged (5219 
 
 ### 21.4 The live check (2026-12-05, account A successor impl-5222, MC #31060)
 
-- **Set-up.** c5h-55-a (F:, Goldberg VP 5.5 mods form + EUI, EXE 26577625), hidden, the harness's dialog watcher per
+- **Set-up.** c5h-55-a (F:, test copy, VP 5.5 mods form + EUI, EXE 26577625), hidden, the harness's dialog watcher per
   launch, autosave folders snapshotted and restored by SHA-256 around each game, config/graphics/user ini, VP64Options.ini
   and the CP DLL backed up first. Drivers `server/evidence/5222/run5222.sh stock|product|cleanup` over
   `live5222.sh`'s phases and `live_5222.py pick|route`. **The stock arm needs a Lua channel:** the instance's own DLL is

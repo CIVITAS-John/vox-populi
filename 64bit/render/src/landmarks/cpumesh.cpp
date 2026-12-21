@@ -96,6 +96,7 @@ Status resolveCpu(const CpuMeshStore& store, const WireIndex& index, const TapFr
         if (it.tapDraw < byFile.size()) byFile[it.tapDraw] = true;
     for (uint32_t i = 0; i < f.draws.size(); ++i) {
         const TapDraw& d = f.draws[i];
+        if (!d.key.indexCount) continue;   // ticket 5857: draws nothing; resolve() counted it (ResolveReport::empty)
         if (!(d.key.flags & kWireIndex32) || (d.material != Material::Blocks && d.material != Material::Single)) continue;
         if (byFile[i]) continue;
         ++rep.r32;
@@ -106,14 +107,14 @@ Status resolveCpu(const CpuMeshStore& store, const WireIndex& index, const TapFr
             continue;
         }
         if (!cpuMaterialFits(d.material, vb->stride)) {
-            ++rep.badStride;
+            if (!rep.badStride++) rep.firstBadStride = static_cast<int32_t>(i);
             continue;
         }
         const uint64_t end = static_cast<uint64_t>(d.key.startIndex) + d.key.indexCount;
-        if (!d.key.indexCount || end > ib->bytes.size() / 4)
-            return Status::fail(Err::BadLayout, "tap draw " + std::to_string(i) + ": its range ends at index " +
-                                                    std::to_string(end) + ", past its held index buffer of " +
-                                                    std::to_string(ib->bytes.size() / 4));
+        if (end > ib->bytes.size() / 4) {   // ticket 5857: this draw stays with the EXE, not the frame
+            if (!rep.badRange++) rep.firstBadRange = static_cast<int32_t>(i);
+            continue;
+        }
         CpuDrawItem it;
         it.t0 = index.textureName(d.key.t0);
         it.t1 = index.textureName(d.key.t1);
@@ -124,7 +125,7 @@ Status resolveCpu(const CpuMeshStore& store, const WireIndex& index, const TapFr
         it.key = d.key;
         it.material = d.material;
         it.target = d.target;
-        it.instanceCount = d.instanceCount;
+        it.instanceCount = d.material == Material::Single ? 1u : d.instanceCount;   // ticket 5857: one matrix (cb0) for all
         it.instRow = d.instRow;
         it.vsCb1 = d.vsCb1;
         it.psCb1 = d.psCb1;

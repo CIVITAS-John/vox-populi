@@ -3701,7 +3701,7 @@ changes leave what the game shows as it was (`changes_game` on the three fixes).
   another hash left with one line each, a missing text file not created, another `VPUI Text` row never written, a
   changed file left at removal, update keeps them, the box off gives them back, a fault at every step rolls back),
   `test_vpui` 13/13.
-- **Live** [L, 06:25-06:32 EST, c5h-551-a (C:, mods551, EXE 26577625, Goldberg), MC GO #40358, beside LTO 5480, GAPs
+- **Live** [L, 06:25-06:32 EST, c5h-551-a (test copy, C:, mods551, EXE 26577625), MC GO #40358, beside LTO 5480, GAPs
   5098 and 5470 and impl-5482's SLOT on c5h-551-mpk2]: 0.1b8 for VP 5.5.1 (`0c155d8b...`) installed by its installer
   over VP 5.5.1's release DLL, then the three fixed files laid by `evidence/5476/live5476.sh lay` from
   `stage5476.py`'s output (each only on VP's hash, hashes = the table's; the installer's own placing of the three rows

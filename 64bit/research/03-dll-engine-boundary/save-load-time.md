@@ -68,7 +68,7 @@ State 2026-12-05 11:10 (final; live part measured 2026-12-05 10:15-10:59 on the 
 - **Product:** the released 0.1b7 installer (`VP64-Patch-0.1b7-for-VP5.5.exe`, SHA-256 132c61b1...44cc; tools
   commit e626876d1, x64 DLL commit 35ed84e90; changed 2026-12-05 from the 0.1b6h2 installer the plan first named: the
   stream code of `srv_rt.cpp`, `proxy_rt.cpp`, `srv_remote_main.cpp` and `ipc/src` is identical in 0.1b6h2 bffaf9bd4,
-  0.1b7 e626876d1 and main 9743e98d6, `git diff --stat` empty) laid on the Goldberg VP 5.5 copy c5h-55-a (F:) by
+  0.1b7 e626876d1 and main 9743e98d6, `git diff --stat` empty) laid on the VP 5.5 test copy c5h-55-a (F:) by
   `server/evidence/0860/drv_0860.sh install` (player DLL = VP 5.5's release DLL, so the standard variant; for the 43-civ arm VP 5.5's release 43-civ DLL
   `vp-Release-5.5/extras/43civ`, so the installer lays its m43 variant), removed after. Its load path equals main's
   (section 2).
@@ -96,7 +96,7 @@ State 2026-12-05 11:10 (final; live part measured 2026-12-05 10:15-10:59 on the 
 
 ### 3.2 Results `[L]`
 
-2026-12-05 10:15-10:59 EST, workstation (i9-13900KS), Goldberg copy c5h-55-a on F: (EXE build 26577625), the released
+2026-12-05 10:15-10:59 EST, workstation (i9-13900KS), test copy c5h-55-a on F: (EXE build 26577625), the released
 0.1b7 installer (std variant, then m43 over VP 5.5's release 43-civ DLL), its default options, hidden game, one at a
 time. Rows from `server/evidence/5209/live/metrics.tsv` (`metrics_5209.py`) and `phases.tsv` (`phases_5209.py`: the
 proxy's boot taken from its run folder's name, so +/- 1 s); the call tables of L2 and M2 are beside them.

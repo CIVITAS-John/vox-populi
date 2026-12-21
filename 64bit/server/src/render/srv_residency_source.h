@@ -24,6 +24,7 @@
 #include "c5r/decal/decal.h"
 #include <map>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace c5r { namespace bake { class PipelineBaker; struct PipelineLoaderCounters; struct PrepCounters; } }   // 0371, 0698, 0712
@@ -42,10 +43,23 @@ namespace srvrender {
 // Names: the tap's farm-field references "@farm_types.xml/<category>/<child>/<attribute>" (terrain-decals.md 8.3) are
 // resolved through farm_types.xml as the game's file system gives it (the mods' folders above the install: Vox Populi
 // replaces the stock file), to the file name of the attribute; every name of a set is checked against that view before
-// the set is used, and a name that does not resolve refuses the set (an install failure, decision 6).
+// the set is used.
+// Ticket 5858 (terrain-decals.md 12.4.1; D377's rule for a unit clip): a name that does not resolve, or whose file
+// the decal pass's loader cannot read or decode, costs the decals that use it, not the game and not the tiles under them:
+// they are left out of the set (Decal::pass = kDecalPassLeftOut, which neither pass draws, so every index, the grid and the
+// walk stay as they are), one LOUD line per name. An install failure (decision 6, the set refused) stays: farm_types.xml
+// not readable, or DecalNamesBroken: so many of the set's names missing that it is the install.
+const uint32_t kDecalPassLeftOut = 0xFFFFFFFFu;
+const size_t kDecalNamesBrokenMin = 8;
+// bad of a set's all distinct names cannot be had: at least kDecalNamesBrokenMin and more than half. Names, not decals: one
+// wrong road texture is one wrong entry however many decals use it, and a small set (the first of a load, a mod's one
+// resource) is never an install failure by one entry's three names.
+inline bool DecalNamesBroken(size_t bad, size_t all) { return bad >= kDecalNamesBrokenMin && 2 * bad > all; }
 struct DecalBakeCounters
 {
-	int64_t sets = 0, setsRefused = 0;       // setDecals accepted / refused (a name that does not resolve)
+	int64_t sets = 0, setsRefused = 0;       // setDecals accepted / refused (an install failure: DecalNamesBroken, farm_types.xml)
+	int64_t namesLeftOut = 0;                // ticket 5858: names whose decals were left out (each once, one LOUD line each)
+	int64_t decalsLeftOut = 0;               // of the set in use: its decals left out
 	int64_t changes = 0, changesAll = 0;     // generations applied by decalChanges; those that raised every tile (overflow)
 	int64_t changesSkipped = 0;              // generations every bake of a new field already drew (the field came after the set)
 	int64_t raises = 0;                      // tiles raised by decal changes
@@ -396,9 +410,11 @@ public:
 			why = m_decalInitWhy;
 		return !m_decalInitWhy.empty();
 	}
-	// A set the reader applied: names resolved and checked, then the set every bake reads. False (why): a name that does
-	// not resolve from the install (the previous set stays; the caller takes the install-failure route).
-	bool setDecals(const std::shared_ptr<const c5r::decal::DecalSet>& raw, std::string& why);
+	// A set the reader applied: names resolved and checked, then the set every bake reads, without the decals whose texture
+	// cannot be had (ticket 5858, above). False (why): an install failure (the previous set stays; the caller takes the
+	// install-failure route). everyName: one name that does not resolve refuses the set (the offline player: a replay without
+	// a recorded decal would not be the recording).
+	bool setDecals(const std::shared_ptr<const c5r::decal::DecalSet>& raw, std::string& why, bool everyName = false);
 	// The changes of the generations applied since the last call, after setDecals of the newest: their tiles raised.
 	void decalChanges(const std::vector<DecalChange>& ch, double signalMs);
 	std::shared_ptr<const c5r::decal::DecalSet> decals() const { return m_decals; }
@@ -606,6 +622,11 @@ private:
 	std::map<std::string, std::string> m_farm;
 	int m_farmState = 0;                    // 0 not read, 1 read, -1 failed (m_farmWhy)
 	std::string m_farmWhy, m_decalInitWhy;
+	// ticket 5858: the decals without their texture. bad: per name of the set why it cannot be had ("": it can)
+	std::set<std::string> m_leftOutTold;     // the names said LOUD (lower case, resolved)
+	static bool decalNamesBroken(const std::vector<std::string>& names, const std::vector<std::string>& bad, std::string& why);
+	void leaveOutDecals(c5r::decal::DecalSet& set, const std::vector<std::string>& bad);
+	std::shared_ptr<const c5r::decal::DecalSet> leaveOutUnloadable(const std::shared_ptr<const c5r::decal::DecalSet>& set);
 	DecalBakeCounters m_dc;
 	int64_t m_decalsAppliedQpc = 0;
 	uint32_t m_decalGenAtField = 0;          // a new field (nothing resident) arrived with this set in force

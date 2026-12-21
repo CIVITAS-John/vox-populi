@@ -174,7 +174,7 @@ rule that no longer matches anything fails the build, and a topic naming a metho
 Workers D, F and J of team 5300, 2026-12-02 from 05:09 EST (offline pass 05:28; rerun with W2's table 14:20).
 **State, final (2026-12-02 18:35): reconciled with W2's final table (5303 at `9d09c28fc`: situations S2 setup
 screens, S3 net orders, S4 combat, S5 diplomacy, S1 the two release journeys, S6 strategic view and victory, S7 a
-World Builder map, S8 a two-human INTERNET game on a pair of Goldberg copies; 15 own runs on EXE build 26577625, plus
+World Builder map, S8 a two-human INTERNET game on a pair of test copies; 15 own runs on EXE build 26577625, plus
 506 runs it harvested from other tickets' local folders), W4's hand reviews and its sweep of the EXE's Lua
 registrations (worker J, 17:40-18:02, 9.3), and the tripwire of 18:32 (9.7). Earlier passes are in brackets where
 they differ: before S8 (17:56), W2 part 2 (16:2x), part 1 (14:20), offline (05:28).** Pin `d351d20b3`, model of 2026-12-01. Inputs (committed, or with the blob they have on W2's branch; listed
@@ -458,7 +458,7 @@ cannot tell the patch's calls from the EXE's while the pacing glue or the path m
   s3c,s3d,s2m,s2a,s2b,s2c}`), watching the 167 C methods of the verdicts before the hand review. 585 runs read: 577
   phase `stored` (W0's set; W2's 506 harvested runs are byte-equal copies of them) and **8 phase `tripwire`**, W2's own
   runs: EXE build 26577625, proxy and server `37be55edc` (clean), DLL pin `d351d20b3` release, proxy mode on with
-  local answers, `server.cfg` as the Goldberg copy `c5h-55-c` has it (`runs.tsv` of 5303); S3 net orders by Lua on a
+  local answers, `server.cfg` as the test copy `c5h-55-c` has it (`runs.tsv` of 5303); S3 net orders by Lua on a
   Large turn-200 save (s3a-s3d; s3a-s3c end in a server death, so only the proxy's file there), S2 setup screens and
   new games (s2a-s2c, s2m), S4 combat inside s2b. No C method counted; `patch_explained` only `ICvPreGame1::quickMovement`
   and the three `ICvUnit1` move-path checks. **SILENT** `[L]`. These 8 runs also fed the verdicts through W2's table,
@@ -487,7 +487,7 @@ cannot tell the patch's calls from the EXE's while the pacing glue or the path m
   folder walk, 11 s with a warm cache, 7.5 min cold), watching the 154 C methods after the sweep. S8's two runs:
   `C:/c5-64bit-work/5300/w2b/inst-c5h-55-mpk/logs-s8-host/run/20261202-173405-7388-1` (host) and
   `.../inst-c5h-55-mpk2/logs-s8-join/run/20261202-174303-37132-1` (joiner): EXE build 26577625, hotfix 0.1b6h1 laid
-  on both Goldberg copies, DLL pin `d351d20b3`, two-human INTERNET game, turns 0-3. 605 runs: 577 `stored`, **28
+  on both test copies, DLL pin `d351d20b3`, two-human INTERNET game, turns 0-3. 605 runs: 577 `stored`, **28
   `tripwire`** (W2's 15 own runs and the 13 independent ones of 17:16). No C method counted; `patch_explained` only
   the three `ICvUnit1` move-path checks (`quickMovement` is A since the sweep). **SILENT** `[L]`. Reconciled with
   `--tripwire`: `tripwire_runs` 28, `tripwire_silent` `yes` for 153 C rows (empty for `NextUnitNode` slot 50).

@@ -2686,7 +2686,7 @@ of B (two, F1 and F2 shown by the fix) and C (one, F3 drawn by the EXE itself), 
   and its touches go to the MC (STOP) before any phase 2 hunk.
 
 **The record's result: outcome (a), the shown aircraft cast the server's unit shadow in beta 7 [L, 2026-12-05
-20:56-21:36 EST, workstation, c5h-55-d].** Setup: c5h-55-d (VP 5.5 mods form, Goldberg copy, EXE build 26577625, stamp
+20:56-21:36 EST, workstation, c5h-55-d].** Setup: c5h-55-d (VP 5.5 mods form, test copy, EXE build 26577625, stamp
 0x6AF3837D, CP DLL at rest fd2fc01f = VP 5.5's release); beta 7's installer laid it at its defaults (exit 0, 20:56;
 `ServerRenderer = 1`, `ServerUnits = 1`, `ServerCities = 1`, FixAirBases not in the file = default 1). Installed (beta 7's
 `build-record.json`, variant std): proxy 94e52d70f0ddbf4b, x64 DLL b6246f42520cce94 (fork commit 35ed84e90, tag
@@ -3219,7 +3219,7 @@ at its default (AirInterceptPatrol 0)].** `allb_4986v.sh 3` under `tools/testrun
 HOLD (#35543) as the end of that slot and did not read its RESUME of 20:53, so 5350's plain steps ran beside rule A's
 first minutes (5350 held at 21:51; MC 21:5x: go on). Recorded in runbook 6.1a.
 
-**Live with the product DLL [L, impl-4986a, 2026-12-07, workstation, Goldberg VP 5.5 mods copy c5h-55-c, EXE build
+**Live with the product DLL [L, impl-4986a, 2026-12-07, workstation, VP 5.5 mods test copy c5h-55-c, EXE build
 26577625 (stamp 0x6AF3837D); desk LTO 20:13-20:44, GAME 20:53-21:43].**
 - *The test installer:* `take_4986v.sh take` at 6b6e34c88 (survey .. pack all ok in 30 min, the build stage 24 min with
   the release-pgo x64 DLL of b2690b0e1 and the lock's profile), `inst`: `VP64-Patch-4986-intercept-look-UNTESTED-for-VP5.5-TEST.exe`,
@@ -3892,7 +3892,7 @@ coincides with the last). The DLL's totals are the hook's own log lines (on arm)
 
 ### 5546 The owner's look: picture and video pairs, key 0 and 1 (impl-5546, account A, 2026-12-13 06:47-08:10 EST)
 
-**Set-up [L].** c5h-551-a (Goldberg VP 5.5.1, mods cp,vp,eui, EXE 26577625), the published 0.1b8h1 installer for VP 5.5.1
+**Set-up [L].** c5h-551-a (VP 5.5.1 test copy, mods cp,vp,eui, EXE 26577625), the published 0.1b8h1 installer for VP 5.5.1
 (`79552f28...1150`) over VP 5.5.1's release DLL, its release options (D375) plus `EnableVisualAdditions = 1` in both arms
 (A0 `ExperimentBriefMovement = 0`, A1 `= 1`; the installed file's only other visual addition, `AirInterceptPatrol = 4`,
 has no aircraft to act on at turn 8); save copy `C5546-TINY` of REL55-TINY_0008; Quick Movement and Quick Combat off;
@@ -3942,7 +3942,7 @@ owner are outside git (D112) in `C:/c5-64bit-work/5194/live/sheets/` and in Visu
 
 **System (D112).** 0.1b7h1, beta 7's hotfix (installer `VP64-Patch-0.1b7h1-for-VP5.5.exe`, SHA-256
 `b28b9ef01a432786c45813a5f07af6c3300edd0dbcc45fd7e3c99b908c27a380`; chosen over beta 7's `132c61b1...44cc` by MC-B #34403
-and MC #34429: no extras code differs, it is the build players run) laid by its own installer on Goldberg VP 5.5 copy
+and MC #34429: no extras code differs, it is the build players run) laid by its own installer on VP 5.5 test copy
 c5h-55-d (EXE build 26577625, stamp 0x6AF3837D), at its defaults (`ServerRenderer`, `ServerCombat`, `ServerUnits` = 1,
 FixAirBases default 1), each arm's keys in a second `[Extras]` block of `VP64Options.ini` with `EnableBugfixes = 1` and
 `EnableVisualAdditions = 1`; removed by its own installer at the end (0 tree differences outside logs, cache and saves;
@@ -4076,7 +4076,7 @@ phase 2b, the 17 bundles of the scene library synced 2026-12-05, asset root `mod
   offline. Its FAIL for those two bundles therefore means "differs, cause not shown by the log", and the A/B above
   supplies the cause.
 
-**Live pairs [L]** (GAME 5196 on MC #36178, 2026-12-08 08:52-09:28 EST; c5h-55-d, Goldberg VP 5.5 mods55 copy, EXE
+**Live pairs [L]** (GAME 5196 on MC #36178, 2026-12-08 08:52-09:28 EST; c5h-55-d, VP 5.5 mods55 test copy, EXE
 26577625 (stamp 0x6AF3837D); this branch's server.exe and proxy of `allb_5196.sh 1` (repo 06dfe2670, DLL pin b2690b0e1,
 the DLL sends render messages version 2) and main's composite, laid by lay.py; `[Renderer]` as 4987's live pair,
 EnableVisualAdditions = 1; RTX 4080; every picture DIAGNOSTIC, D112):

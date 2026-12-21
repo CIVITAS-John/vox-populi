@@ -17181,7 +17181,7 @@ claim, then `INSTANCE=<inst> sh server/evidence/5101/live/live5101.sh TAG [LAYOU
 
 (For unit-combat-server.md after 4779's section; section 17.8's "Results: none yet" points here. The MC adds it at the merge.)
 
-**Set-up.** Workstation, Goldberg instance c5h-c (VP 5.4.8 copy, EXE 4390913, stamp 0x546CD0A8 checked by the chain),
+**Set-up.** Workstation, test instance c5h-c (VP 5.4.8 copy, EXE 4390913, stamp 0x546CD0A8 checked by the chain),
 hidden, the D155 dialog watcher per launch (harness.log `dialog_watch_start` / `_end`, boxes_seen 0). Layout shared with
 4779 (W216): head 0d11e6cdb = main 96ca86ad8 (0987 merged) + evidence; server.exe 799aa290, x64 DLL b84aa3e9 (fork tree
 1b87dd185, `--unlocked --offline`, purity test skipped), proxy 20517566, composite 9230697d; quietlock, no LTO. Option set
@@ -17887,7 +17887,7 @@ or by clip is open".)
 
 **Live stock check: stock ends the Scout fight by itself and holds the Mobile SAM's city attack to 12 s (ticket 5156,
 impl-5156, account B, 2026-12-03)** `[L]`. Branch `task-5156-stock-scout-check` from main 6ae0b9208; MC-B's GO #28447.
-- Set-up: workstation, test copy c5h-55-c (VP 5.5 mods form, EXE build 26577625, Goldberg), stock: no patch layout
+- Set-up: workstation, test copy c5h-55-c (VP 5.5 mods form, EXE build 26577625), stock: no patch layout
   (no `VP64` or composite files in the install), the Community Patch DLL swapped by hash for the vp55-ia test DLL
   (63e997c1: VP 5.5's DLL with the Lua channel) and put back by hash at the end (fd2fc01f). Mods cp, vp, eui; a copy of
   REL55-TINY_0008 (turn 8, loads with both quick modes on); Quick Combat and Quick Movement sent off and read back false.

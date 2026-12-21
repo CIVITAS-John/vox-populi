@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "extras/srv_extra_roads.h"   // ticket 4940: RoadStyleFor, the producer's layout choice
@@ -997,9 +998,13 @@ float HalfPos(uint16_t h)   // a non-negative half float (the decal vertices' po
 	const int e = (h >> 10) & 31, man = h & 1023;
 	return e ? ldexpf(1.0f + man / 1024.0f, e - 15) : ldexpf(man / 1024.0f, -14);
 }
-// decal k's vertices: the largest and smallest distance (iso) from its own centre line
+// decal k's vertices: the largest and smallest distance (iso) from its own centre line. Ticket 5698: two lanes close into
+// one track over the last kLaneMergeHold + kLaneMergeLength of an end on a seam with a one-strip neighbour (fork #103), so
+// on a piece long enough (more than twice that and 5 more) only the vertices whose nearest point on the line lies farther
+// than that (and half a sample) from both ends count; a shorter piece counts all of them, as before.
 void PieceSpread(const c5r::extras::roads::RoadDecals& r, size_t k, float& lo, float& hi)
 {
+	namespace rx = c5r::extras::roads;
 	std::vector<float> p;
 	for(uint32_t j = r.lineStart[k]; j < r.lineStart[k + 1]; ++j)
 		if(r.lines[2 * j] == r.lines[2 * j])   // not the NaN pair
@@ -1007,22 +1012,35 @@ void PieceSpread(const c5r::extras::roads::RoadDecals& r, size_t k, float& lo, f
 			p.push_back(r.lines[2 * j]);
 			p.push_back(r.lines[2 * j + 1]);
 		}
+	float total = 0;
+	for(size_t i = 0; i + 3 < p.size(); i += 2)
+		total += sqrtf((p[i + 2] - p[i]) * (p[i + 2] - p[i]) + (p[i + 3] - p[i + 1]) * (p[i + 3] - p[i + 1]));
+	const float zone = rx::kLaneMergeHold + rx::kLaneMergeLength + 0.5f;
+	const bool skipEnds = total > 2 * zone + 5;
 	const c5r::decal::Decal& d = r.decals[k];
 	lo = 1e9f;
 	hi = 0;
 	for(uint32_t v = d.firstVertex; v < d.firstVertex + d.vertexCount; ++v)
 	{
 		const float x = d.rect[0] + HalfPos(r.vertices[v].px) * (d.rect[2] - d.rect[0]);
-		const float y = (d.rect[1] + HalfPos(r.vertices[v].py) * (d.rect[3] - d.rect[1])) * c5r::extras::roads::kIsoY;
-		float best = 1e9f;
+		const float y = (d.rect[1] + HalfPos(r.vertices[v].py) * (d.rect[3] - d.rect[1])) * rx::kIsoY;
+		float best = 1e9f, bestArc = 0, acc = 0;
 		for(size_t i = 0; i + 3 < p.size(); i += 2)
 		{
 			const float ex = p[i + 2] - p[i], ey = p[i + 3] - p[i + 1], l2 = ex * ex + ey * ey;
 			float t = l2 > 1e-12f ? ((x - p[i]) * ex + (y - p[i + 1]) * ey) / l2 : 0.0f;
 			t = t < 0 ? 0 : t > 1 ? 1 : t;
 			const float dx = x - (p[i] + ex * t), dy = y - (p[i + 1] + ey * t);
-			best = fminf(best, sqrtf(dx * dx + dy * dy));
+			const float dist = sqrtf(dx * dx + dy * dy);
+			if(dist < best)
+			{
+				best = dist;
+				bestArc = acc + t * sqrtf(l2);
+			}
+			acc += sqrtf(l2);
 		}
+		if(skipEnds && (bestArc <= zone || bestArc >= total - zone))
+			continue;
 		lo = fminf(lo, best);
 		hi = fmaxf(hi, best);
 	}
@@ -1354,17 +1372,20 @@ static void TestRiverEdges()
 	road(5, 3);                    // (5,4)'s south-east neighbour (row 4 even: SE = (x, y - 1))
 	at(4, 4).riverEdges = 1;       // W of river: the river on (4,4)'s east edge, to (5,4): both route plots
 	at(7, 4).riverEdges = 2 | 4;   // NW and NE of river: its south-east and south-west edges, to (7,3) / (6,3): no route
-	at(2, 6).riverEdges = 7;       // no route on or around it: nothing
+	                               // there, so (7,4) alone carries them (ticket 5763; nothing until then)
+	at(2, 5).riverEdges = 4;       // NE of river: its south-west edge, to the route plot (2,4) (row 5 odd): (2,4) carries it
+	at(2, 7).riverEdges = 7;       // no route on or around it: nothing
 	rx::MapIn m;
 	CHECK(RoadMapFromTable(t, W, H, false, m));
 	auto riv = [&](int x, int y) { return (unsigned)m.plots[(size_t)y * W + (size_t)x].river; };
 	CHECK(riv(4, 4) == (1u << 0) && riv(5, 4) == (1u << 3));   // both sides of the east edge
 	CHECK(rx::riverOn(m, 4, 4, 0) && rx::riverOn(m, 5, 4, 3) && !rx::riverOn(m, 5, 4, 0));
-	CHECK(riv(7, 4) == 0 && riv(2, 6) == 0);
+	CHECK(riv(7, 4) == ((1u << 5) | (1u << 4)) && riv(7, 3) == 0 && riv(6, 3) == 0);
+	CHECK(riv(2, 4) == (1u << 1) && riv(2, 5) == 0 && riv(2, 7) == 0);
 	int any = 0;
 	for(const rx::PlotIn& p : m.plots)
 		any += p.river ? 1 : 0;
-	CHECK(any == 2);
+	CHECK(any == 4);
 	// NW of river on (5,4): its south-east edge, to the route plot (5,3) (row 3 odd: its NW neighbour is (5,4))
 	at(5, 4).riverEdges = 2;
 	CHECK(RoadMapFromTable(t, W, H, false, m));
@@ -1392,6 +1413,72 @@ static void TestRiverEdges()
 	printf("ok   ticket 5241: river edges (%d checks so far)\n", g_pass);
 }
 
+// Ticket 5763 (fork #103): a connection that goes on by river is led on to the river on the product's path, from the feed's
+// records to the drawn pieces. The reporter's picture: a city, a road west of it, then two plots side by side, west and
+// north-west of that road, both at one river: both are in the DLL's set (two equally near ways to the river). Until 5763
+// RoadMapFromTable marked a river edge only between two route plots, so neither road reached the river; and the two ends
+// were joined to each other instead. Also a lone end (one road, one river edge) and, at looks 0, no road to the river.
+static void TestRiverEnds()
+{
+	namespace rx = c5r::extras::roads;
+	const uint32_t W = 12, H = 10;
+	for(int lone = 0; lone < 2; ++lone)
+		for(int look : {0, 1, 4, 6})
+		{
+			std::vector<SrvFeed::PlotRecord> t(W * H);
+			for(SrvFeed::PlotRecord& r : t)
+			{
+				memset(&r, 0, sizeof(r));
+				r.terrain = r.feature = r.route = r.owner = -1;
+				r.resource = r.improvement = -1;
+				r.improvementState = r.routeState = -1;
+				r.fow = 3;
+				r.known = 3 | SrvFeed::kPlotKnownRiverEdges;
+			}
+			auto at = [&](int x, int y) -> SrvFeed::PlotRecord& { return t[(size_t)y * W + (size_t)x]; };
+			auto road = [&](int x, int y, int state) {
+				at(x, y).route = 0;
+				at(x, y).routeState = (int8_t)state;
+			};
+			road(7, 4, 0);             // the city
+			at(7, 4).flags |= 16;
+			road(6, 4, 6);             // K
+			road(5, 4, 6);             // E1, west of K
+			if(!lone)
+				road(5, 5, 6);         // E2, north-west of K and north-east of E1 (row 4 even)
+			at(4, 4).riverEdges = 1;   // the plot west of E1 has the river on its east edge
+			at(4, 5).riverEdges = 1;   // and the one west of E2 (row 5 odd)
+			rx::MapIn m;
+			CHECK(RoadMapFromTable(t, W, H, false, m));
+			srvextras::RoadLayoutChoice ch;
+			ch.layout = 1;
+			ch.roadConn = look;
+			const rx::LayoutOptions o = RoadStyleFor(ch);
+			rx::Network n;
+			rx::RoadDecals d;
+			CHECK(rx::produce(m, o, n, d).ok());
+			auto idx = [&](int x, int y) { return (size_t)y * W + (size_t)x; };
+			const int k = n.edges[idx(6, 4)];   // K's edges west (E1) and north-west (E2), and E1 - E2
+			const int tri = ((k >> 3) & 1) + ((k >> 2) & 1) + ((n.edges[idx(5, 4)] >> 1) & 1);
+			CHECK(tri == (lone ? 1 : look == 0 ? 3 : 2));   // at looks 0 5759's rule closes the triangle
+			for(int e = 0; e < (lone ? 1 : 2); ++e)
+			{
+				const int x = 5, y = 4 + e;
+				float cx, cy, best = 1e9f;
+				rx::plotCentre(x, y, cx, cy);
+				for(size_t pc = 0; pc + 1 < d.lineStart.size(); ++pc)
+					for(uint32_t j = d.lineStart[pc]; d.owner[pc] == idx(x, y) && j < d.lineStart[pc + 1]; ++j)
+						if(!isnan(d.lines[2 * j]))   // the west edge's middle: 32 samples from the centre
+							best = (std::min)(best, hypotf(d.lines[2 * j] - (cx - 32.0f), d.lines[2 * j + 1] - cy * rx::kIsoY));
+				const bool reaches = fabsf(best - o.riverGap) < 0.1f;
+				if(reaches != (look != 0))
+					printf("  5763 %s look %d: plot (%d,%d)'s road ends %.2f from the river\n", lone ? "lone end" : "two ends", look, x, y, best);
+				CHECK(reaches == (look != 0));
+			}
+		}
+	printf("ok   ticket 5763: river ends on the product's path (%d checks so far)\n", g_pass);
+}
+
 int main()
 {
 	TestBuild();
@@ -1403,6 +1490,7 @@ int main()
 	TestConnectionRungs();
 	TestFortHubs();
 	TestRiverEdges();
+	TestRiverEnds();
 #if defined(EXTRAS_TEST_INJECT_FAIL)
 	CHECK(false);   // the runner's negative: this build must fail
 #endif

@@ -103,7 +103,7 @@ swap, as ticket 5466 did; a VP 5.4.8 branch only if the owner wants a 5.4.8 hotf
 
 ## 4. Live reproduction and check [L, 2026-12-11 01:29-01:52 EST, impl-5477, MC GO #40033]
 
-Copy `c5h-551-mpk` (F:, VP 5.5.1 modpack form, EXE build 26577625, Goldberg, hidden, a watcher per launch), driver
+Test copy `c5h-551-mpk` (F:, VP 5.5.1 modpack form, EXE build 26577625, hidden, a watcher per launch), driver
 `server/evidence/5477/drv5477.sh` (phases in its header), Lua `probe5477.lua` (MODE probe reads; MODE stim gives one
 recommended plot its build's result, then reads again), `setup5477.lua`, `prod5477.lua`. Raw output:
 `server/evidence/5477/live/` (`probe-*.txt`, `setup.txt`, `F-boot-line.txt`).

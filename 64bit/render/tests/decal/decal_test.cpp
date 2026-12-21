@@ -1725,6 +1725,15 @@ C5R_TEST(game_loader_fallbacks_and_negatives) {
     CHECK(waitReady(f.pass, missing));
     CHECK_EQ(f.pass.loaderCounters().failed, uint64_t(1));
     CHECK_EQ(f.pass.loaderPending(), size_t(0));
+    {   // ticket 5858: which name failed and why, in any case; a loaded name, one never requested and a pass before init: no
+        Status why;
+        CHECK(f.pass.loadFailed(missing[0], &why));
+        CHECK_ERR(why, Err::NotFound);
+        CHECK(f.pass.loadFailed("ASSETS/DECALS/NO_SUCH_0642.DDS"));
+        CHECK(!f.pass.loadFailed(names[0]) && !f.pass.loadFailed(names[2]) && !f.pass.loadFailed(""));
+        DecalPass p;
+        CHECK(!p.loadFailed(missing[0], &why));
+    }
     const std::vector<uint8_t> before = f.snapshot();
     DecalSet s;
     namesSet(s, missing);

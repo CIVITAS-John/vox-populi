@@ -85,6 +85,32 @@ def test_cpu_keys_never_in_set_pass(mf):
     records_ok(mf)
 
 
+def test_cpu_draw_past_its_buffer_is_the_games(mf):
+    """Ticket 5857: cell 0 draws 9 indices of a buffer of 6 (the server skips such a draw, so its key is never in the set): it
+    passes in every frame, the other cell is dropped as usual, and the compositor names the draw at once with the sizes by the
+    hash and bound (equal here: the game's own draw), at most eight times however long it goes on."""
+    mf.go("--cpu", "--cpu-set", "held", "--cpu-over", "6", "--frames", "30", "--word", "0:%d" % CITIES, "--want", "0x6")
+    c = cframes(mf)
+    assert len(c) == 30 and all(x["check"] == "ok" for x in c), c
+    assert all(x["cells"][0] == "P" for x in c), c
+    assert c[-1]["held"] == 3 and c[-1]["cells"] == "PD" and c[-1]["sgen"] == 2, c[-1]
+    said = [ln for ln in mf.lines() if "does not fit its buffers" in ln]
+    assert len(said) == 8, said
+    assert all("indices 0 + 9, vertex stride 32" in ln and ": 24 B by its hash, 24 B bound" in ln and "96 B by its hash, 96 B bound" in ln
+               and "the game's own draw" in ln and "STALE" not in ln for ln in said), said[0]
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["cpu_nogeom"] == 0, t
+    records_ok(mf)
+
+
+def test_cpu_draw_to_its_buffers_end_is_no_misfit(mf):
+    """Ticket 5857: exactly all 6 indices: nothing is said, both cells are dropped once held."""
+    mf.go("--cpu", "--cpu-set", "held", "--cpu-over", "3", "--frames", "16", "--word", "0:%d" % CITIES, "--want", "0x6")
+    assert cframes(mf)[-1]["cells"] == "DD", cframes(mf)
+    assert not [ln for ln in mf.lines() if "does not fit its buffers" in ln or "model_filter: LOUD" in ln]
+    records_ok(mf)
+
+
 def test_cpu_section_full_passes(mf):
     """In the set but the section never has room (model_geom_test=full): the draws pass and count cpu_nogeom; nothing held."""
     mf.go("--cpu", "--cpu-set", "always", "--frames", "10", "--word", "0:%d" % CITIES, "--want", "0x6",

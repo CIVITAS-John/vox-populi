@@ -552,7 +552,7 @@ without the fix). The live check: K71.6.
 
 ### K71.6 Live check (2026-12-10, 21:24-21:37 UTC, MC GO #39192) [L]
 
-Setup: Goldberg copy c5h-551-mpk (VP 5.5.1 modpack form, EXE 26577625, `FullScreen = 0`, windowed), the 0.1b8 release
+Setup: test copy c5h-551-mpk (VP 5.5.1 modpack form, EXE 26577625, `FullScreen = 0`, windowed), the 0.1b8 release
 installer laid (proxy 38ddfd9a), this branch's proxy swapped in by hash (a8809954, built at the lock 623567bc1, the same
 `kAppSchemaHash` as beta 8's take), a copy of the player's AutoSave_0043 under its own name (`K71-5455-T43`), turns ended
 by `turns.py`; driver `server/evidence/5455/drv5455.sh`; everything put back by hash after.

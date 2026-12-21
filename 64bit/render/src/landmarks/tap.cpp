@@ -124,15 +124,12 @@ Status checkFrame(const TapFrame& f) {
         if (d.target >= f.targets.size()) return Status::fail(Err::BadLayout, who() + ": target out of range");
         if (d.instanceCount == 0 || d.instanceCount > VPSHELL_MODELTAP_MAX_INSTANCES)
             return Status::fail(Err::BadLayout, who() + ": instance count 0 or above the bound");
-        if (d.material == Material::Single && d.instanceCount != 1)
-            return Status::fail(Err::BadLayout, who() + ": a single-model draw with more than one instance");
         if (d.instRows != rowsPerInstance(d.material))
             return Status::fail(Err::BadLayout, who() + ": rows per instance not those of its class");
         if (static_cast<uint64_t>(d.instRow) + static_cast<uint64_t>(d.instRows) * d.instanceCount > rows)
             return Status::fail(Err::BadLayout, who() + ": instance rows outside the row block");
         if ((d.vsCb1 != kNoConst && d.vsCb1 >= f.consts.size()) || (d.psCb1 != kNoConst && d.psCb1 >= f.consts.size()))
             return Status::fail(Err::BadLayout, who() + ": constant reference out of range");
-        if (d.key.indexCount == 0) return Status::fail(Err::BadLayout, who() + ": index count 0");
     }
     return Status::Ok();
 }
@@ -483,6 +480,7 @@ Status resolve(const WireIndex& index, const ModelLibrary& lib, const TapFrame& 
         ++rep.draws;
         // ticket 4884: the index's entries in place (was: two vectors per draw), the first that fits and their count
         size_t nHits = 0, nFit = 0;
+        if (!d.key.indexCount) ++rep.empty;   // ticket 5857: no part has 0 indices, so it stays unknown
         const WireIndex::Entry* hits = index.findRange(d.key, nHits);
         const ModelLibrary::Hit* first = nullptr;
         for (size_t k = 0; k < nHits; ++k) {
@@ -512,7 +510,7 @@ Status resolve(const WireIndex& index, const ModelLibrary& lib, const TapFrame& 
         it.part = first->part;
         it.material = d.material;
         it.target = d.target;
-        it.instanceCount = d.instanceCount;
+        it.instanceCount = d.material == Material::Single ? 1u : d.instanceCount;   // ticket 5857: one matrix (cb0) for all
         it.instRow = d.instRow;
         it.vsCb1 = d.vsCb1;
         it.psCb1 = d.psCb1;
