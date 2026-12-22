@@ -52,6 +52,7 @@ vector<pair<int, int>> gCitadels;
 vector<OptionWithScore<STacticalAssignment*>> gPossibleMoves, gPossibleRangedAttacks, gOverAllChoices;
 vector<SComboMove> gMovesToAdd;
 map<int, int> gBadUnitsCount;
+int gTacticalSearchWidth;
 SUnitIDValueContainer gEnemyDamageDealt;
 TUnitFlagLookup gSafePlotCount;
 tr1::unordered_map<int, int> gSafePlotTestBound; //per unit: plots offered to the safe plot count this sim (caps the count)
@@ -4879,6 +4880,77 @@ bool CvTacticalAI::FindParatroopersWithinStrikingDistance(CvPlot* pTarget, bool 
 	return m_CurrentMoveUnits.size()>0;
 }
 
+// Adapted from VP64 A5. Only reject units that must follow revealed land to the target.
+static bool NeedsLandPath(const CvUnit* pUnit, int iFlags)
+{
+	if (pUnit->getDomainType() != DOMAIN_LAND)
+		return false;
+	if (pUnit->canMoveAllTerrain() || pUnit->IsEmbarkDeepWater() || pUnit->isConvertUnit() || pUnit->isCargo() || pUnit->getUnitInfo().IsCanChangePort())
+		return false;
+	if (pUnit->isHuman(ISHUMAN_AI_UNITS) || pUnit->AI_getUnitAIType() == UNITAI_EXPLORE)
+		return false;
+	if (iFlags & CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED)
+		return false;
+	if (!(iFlags & CvUnit::MOVEFLAG_NO_EMBARK) && pUnit->CanEverEmbark())
+		return false;
+	if (!pUnit->plot()->isRevealed(pUnit->getTeam()) || pUnit->plot()->needsEmbarkation(NULL))
+		return false;
+	return true;
+}
+
+// Transfers can cross disconnected areas, including transfers allowed by Lua.
+static bool CanTransferBetweenAreas(TeamTypes eTeam)
+{
+	if (MOD_EVENTS_AIRLIFT || MOD_EVENTS_SEALIFT || MOD_EVENTS_CITY_AIRLIFT || MOD_EVENTS_CITY_SEALIFT)
+		return true;
+	for (int iI = 0; iI < GC.getNumImprovementInfos(); iI++)
+	{
+		CvImprovementEntry* pkEntry = GC.getImprovementInfo((ImprovementTypes)iI);
+		if (pkEntry && pkEntry->IsAllowsAirliftFrom())
+			return true;
+	}
+	for (int iP = 0; iP < MAX_PLAYERS; iP++)
+	{
+		CvPlayer& kLoopPlayer = GET_PLAYER((PlayerTypes)iP);
+		if (!kLoopPlayer.isAlive() || kLoopPlayer.getTeam() != eTeam)
+			continue;
+		int iLoop = 0;
+		for (CvCity* pCity = kLoopPlayer.firstCity(&iLoop); pCity != NULL; pCity = kLoopPlayer.nextCity(&iLoop))
+			if (pCity->CanAirlift() || pCity->CanSealift())
+				return true;
+	}
+	return false;
+}
+
+// Grow one reverse search as far as each candidate needs. Only a disconnected
+// candidate requires visiting the entire reachable area. Seed the ring for approximate paths.
+static bool HasHarassApproach(const CvPlot* target, TeamTypes team, int start, vector<char>& seen, vector<int>& queue, size_t& next)
+{
+	CvMap& world = GC.getMap();
+	if (seen.empty())
+	{
+		seen.assign(world.numPlots(), 0);
+		seen[target->GetPlotIndex()] = 1;
+		queue.push_back(target->GetPlotIndex());
+	}
+	while (!seen[start] && next < queue.size())
+	{
+		const bool seedRing = next == 0;
+		CvPlot** neighbors = world.getNeighborsUnchecked(queue[next++]);
+		for (int dir = 0; dir < NUM_DIRECTION_TYPES; ++dir)
+		{
+			CvPlot* plot = neighbors[dir];
+			if (!plot || seen[plot->GetPlotIndex()])
+				continue;
+			if (!seedRing && (!plot->isRevealed(team) || plot->needsEmbarkation(NULL)))
+				continue;
+			seen[plot->GetPlotIndex()] = 1;
+			queue.push_back(plot->GetPlotIndex());
+		}
+	}
+	return seen[start] != 0;
+}
+
 // Candidate for a harassment move. Its cost is measured in turns; lower is better.
 struct SHarassCandidate
 {
@@ -4988,6 +5060,11 @@ bool CvTacticalAI::FindUnitsForHarassing(CvPlot* pTarget, int iNumTurnsAway, int
 	// The estimate decides which units are worth a real path search.
 	std::sort(candidates.begin(), candidates.end(), SHarassCostOrder());
 
+	// Build at most one reachability mask for this target.
+	vector<char> reachable;
+	vector<int> frontier;
+	size_t next = 0;
+	bool checkLand = true;
 	vector<SHarassCandidate> accepted;
 	bool bEnemyAtTarget = pTarget->isEnemyUnit(m_pPlayer->GetID(), true, true);
 	for (size_t i = 0; i < candidates.size() && (int)accepted.size() < 2 * iMaxNumUnits; i++)
@@ -5004,6 +5081,21 @@ bool CvTacticalAI::FindUnitsForHarassing(CvPlot* pTarget, int iNumTurnsAway, int
 			iFlags |= CvUnit::MOVEFLAG_APPROX_TARGET_RING1 | CvUnit::MOVEFLAG_APPROX_TARGET_NATIVE_DOMAIN;
 		if (bMustHaveMovesLeft)
 			iFlags |= CvUnit::MOVEFLAG_TURN_END_IS_NEXT_TURN;
+
+		if (checkLand && NeedsLandPath(pLoopUnit, iFlags) &&
+			pLoopUnit->GetTurnsToReachTargetEstimate(pTarget, iFlags, iNumTurnsAway) < 0)
+		{
+			if (reachable.empty())
+				checkLand = !CanTransferBetweenAreas(m_pPlayer->getTeam());
+			if (checkLand && !HasHarassApproach(pTarget, m_pPlayer->getTeam(), pLoopUnit->plot()->GetPlotIndex(), reachable, frontier, next))
+			{
+#if defined(VPDEBUG)
+				ASSERT(pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway) > iNumTurnsAway,
+					"Skipped a reachable harassment target");
+#endif
+				continue;
+			}
+		}
 
 		int iTurnsCalculated = pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway);
 		if (iTurnsCalculated <= iNumTurnsAway)
@@ -5756,7 +5848,8 @@ vector<int> TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(const CvUnit* pUnit
 
 void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot)
 {
-	gDistanceToTargetPlots.clear();
+	// Store only the two path lengths used by move scoring. Unvisited plots stay unreachable.
+	gDistanceToTargetPlots.assign(GC.getMap().numPlots(), make_pair(INT_MAX, INT_MAX));
 
 	SPathFinderUserData data(ePlayer, PT_LAND_UNIT_SIMPLE);
 	if (!GET_PLAYER(ePlayer).CanEmbark())
@@ -5764,14 +5857,25 @@ void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* 
 
 	//same result as GC.GetStepFinder().GetPlotsInReach(pTargetPlot, data), see GetPlotsInReachSimple
 	ReachablePlots eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
-	gDistanceToTargetPlots[DOMAIN_LAND] = eReachablePlots;
+	// Fill both domains backwards so the first record wins, as in ReachablePlots::find.
+	for (ReachablePlots::const_iterator it = eReachablePlots.end(); it != eReachablePlots.begin(); )
+	{
+		--it;
+		if ((size_t)it->iPlotIndex < gDistanceToTargetPlots.size())
+			gDistanceToTargetPlots[it->iPlotIndex].first = it->iPathLength;
+	}
 
 	data.ePath = PT_NAVAL_UNIT_SIMPLE;
 	if (!GET_TEAM(GET_PLAYER(ePlayer).getTeam()).CanBuildOceanCrossingUnit())
 		data.iFlags |= CvUnit::MOVEFLAG_NO_OCEAN;
 
 	eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
-	gDistanceToTargetPlots[DOMAIN_SEA] = eReachablePlots;
+	for (ReachablePlots::const_iterator it = eReachablePlots.end(); it != eReachablePlots.begin(); )
+	{
+		--it;
+		if ((size_t)it->iPlotIndex < gDistanceToTargetPlots.size())
+			gDistanceToTargetPlots[it->iPlotIndex].second = it->iPathLength;
+	}
 	gTargetPlot = pTargetPlot;
 }
 
@@ -5780,14 +5884,14 @@ int TacticalAIHelpers::GetPlotDistanceToTarget(int iPlotIndex, DomainTypes eDoma
 	if (gDistanceToTargetPlots.empty())
 		return plotDistance(gTargetPlot->GetPlotIndex(), iPlotIndex);
 
-	if (eDomain == DOMAIN_HOVER)
-		eDomain = DOMAIN_LAND;
-
-	ReachablePlots::const_iterator it = gDistanceToTargetPlots[eDomain].find(iPlotIndex);
-	if (it == gDistanceToTargetPlots[eDomain].end())
+	if ((size_t)iPlotIndex >= gDistanceToTargetPlots.size())
 		return INT_MAX;
 
-	return it->iPathLength;
+	if (eDomain == DOMAIN_LAND || eDomain == DOMAIN_HOVER)
+		return gDistanceToTargetPlots[iPlotIndex].first;
+	if (eDomain == DOMAIN_SEA)
+		return gDistanceToTargetPlots[iPlotIndex].second;
+	return INT_MAX;
 }
 
 bool TacticalAIHelpers::IsAttackNetPositive(CvUnit* pUnit, const CvPlot* pTargetPlot, int iSelfDamage)
@@ -6888,9 +6992,67 @@ CvTacticalPlot::eTactPlotDomain DomainForUnit(const CvUnit* pUnit)
 	}
 }
 
+size_t CDangerCache::Probe(const DefendKey& key) const
+{
+	DefendKeyHash hash;
+	size_t iMask = slots.size() - 1;
+	size_t i = hash(key) & iMask;
+
+	//a stale slot is empty in the current generation, so the probe stops there
+	while (slots[i].iGeneration == iGeneration && !(slots[i].key == key))
+		i = (i + 1) & iMask;
+
+	return i;
+}
+
+void CDangerCache::Resize(size_t iNewSize)
+{
+	std::vector<Slot> oldSlots(iNewSize);
+	oldSlots.swap(slots);
+
+	for (size_t i = 0; i < oldSlots.size(); ++i)
+	{
+		if (oldSlots[i].iGeneration == iGeneration)
+			slots[Probe(oldSlots[i].key)] = oldSlots[i];
+	}
+}
+
 void CDangerCache::clear()
 {
-	dangerStats.clear();
+	//older generations become stale; only a wrap needs to visit the slots
+	++iGeneration;
+	if (iGeneration == 0)
+	{
+		for (size_t i = 0; i < slots.size(); ++i)
+			slots[i].iGeneration = 0;
+		attackDamage.clear();
+		iGeneration = 1;
+	}
+	iSize = 0;
+}
+
+// During a tactical search the board is fixed, so the attacker and target plot determine
+// range and origin. Compare the full key: a hash collision only evicts the old forecast.
+int CDangerCache::getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage)
+{
+	const unsigned int bits = 13;
+	if (attackDamage.empty())
+		attackDamage.resize(1u << bits, DamageEntry());
+
+	const unsigned int hash = pAttacker->GetID() * 2654435761u + pDefender->GetID() * 2246822519u
+		+ pPlot->GetPlotIndex() * 3266489917u + iAttackerDamage * 668265263u + iDefenderDamage * 374761393u;
+	DamageEntry& entry = attackDamage[hash >> (32 - bits)];
+	if (entry.iGeneration == iGeneration && entry.pAttacker == pAttacker && entry.pDefender == pDefender && entry.pPlot == pPlot
+		&& entry.iAttackerDamage == iAttackerDamage && entry.iDefenderDamage == iDefenderDamage)
+	{
+		iReceived = entry.iReceived;
+		return entry.iDealt;
+	}
+
+	const int iDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pDefender, pAttacker, pPlot, pFrom, iReceived, false, iAttackerDamage, iDefenderDamage, true);
+	DamageEntry fresh = { pAttacker, pDefender, pPlot, iAttackerDamage, iDefenderDamage, iDealt, iReceived, iGeneration };
+	entry = fresh;
+	return iDealt;
 }
 
 void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int iDanger)
@@ -6901,7 +7063,27 @@ void CDangerCache::storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDama
 	key.iPrevDamage = iPrevDamage;
 	key.iDamageHash = unitDamageDealt.GetHash();
 
-	dangerStats[key] = iDanger;
+	if (slots.empty())
+		Resize(64);
+
+	size_t i = Probe(key);
+	if (slots[i].iGeneration == iGeneration)
+	{
+		slots[i].iDanger = iDanger;
+		return;
+	}
+
+	//grow before the new entry reaches 75% load
+	if (iSize + 1 >= slots.size() - slots.size() / 4)
+	{
+		Resize(slots.size() * 2);
+		i = Probe(key);
+	}
+
+	slots[i].key = key;
+	slots[i].iDanger = iDanger;
+	slots[i].iGeneration = iGeneration;
+	++iSize;
 }
 
 bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int& iDanger) const
@@ -6912,14 +7094,15 @@ bool CDangerCache::findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamag
 	key.iPrevDamage = iPrevDamage;
 	key.iDamageHash = unitDamageDealt.GetHash();
 
-	std::tr1::unordered_map<DefendKey, int, DefendKeyHash>::const_iterator it =
-		dangerStats.find(key);
-
-	if (it != dangerStats.end())
+	if (!slots.empty())
 	{
-		iDanger = it->second;
-		gDangerCacheHit++;
-		return true;
+		size_t i = Probe(key);
+		if (slots[i].iGeneration == iGeneration)
+		{
+			iDanger = slots[i].iDanger;
+			gDangerCacheHit++;
+			return true;
+		}
 	}
 
 	iDanger = 0;
@@ -6998,8 +7181,7 @@ const ReachablePlots& CvBasePosition::getReachablePlotsForUnit(const SUnitStats&
 {
 	static ReachablePlots emptyResult;
 
-	SPathFinderStartPos key(unit, freedPlots.read());
-	TCachedMovePlots::const_iterator result = gReachablePlotsLookup.find(key);
+	TCachedMovePlots::const_iterator result = gReachablePlotsLookup.find(SPathFinderStartPos(unit, freedPlots.read(), SPathFinderStartPos::LookupOnly()));
 	if (result != gReachablePlotsLookup.end())
 		return result->second;
 
@@ -7301,15 +7483,12 @@ void CvBasePosition::UpdateScore(int iUnitId, int iPlotScore, int iOldPlotScore,
 	iBonusScore += iBonusScore_;
 	iTotalScore += (iDamageDelta_ + iBonusScore_) * 10;
 
-	const map<int, short>& plotScores_r = plotScores.read();
-
-	map<int, short>::const_iterator it = plotScores_r.find(iUnitId);
-	short sPreviousPlotScore = it != plotScores_r.end() ? it->second : 0;
+	const short sPreviousPlotScore = plotScores.read().get(iUnitId);
 	iScoreOverParent -= sPreviousPlotScore;
 	if (iPlotScore != sPreviousPlotScore)
 	{
 		short sNewPlotScore = static_cast<short>(iPlotScore);
-		plotScores.write()[iUnitId] = sNewPlotScore;
+		plotScores.write().set(iUnitId, sNewPlotScore);
 		iTotalScore += sNewPlotScore - sPreviousPlotScore;
 	}
 }
@@ -7321,7 +7500,7 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	//first try the cache
 	if (!gTactPosStorage.getDangerCache().findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), iDanger))
 	{
-		iDanger = pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage);
+		iDanger = pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, &gTactPosStorage.getDangerCache());
 		//can happen with garrisons, catch this case as it messes up the math
 		if (iDanger == INT_MAX)
 			iDanger = 10 * pUnit->GetMaxHitPoints();
@@ -8214,7 +8393,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	int iNumAdjFriendlies = (evalMode==EM_FINAL) ? testPlot->getNumAdjacentFriendliesEndTurn(eRelevantDomain) : testPlot->getNumAdjacentFriendlies(eRelevantDomain, -1);
 	if (bRelaxedCheck) //assume we have friends which might catch up to us later
 		iNumAdjFriendlies++;
-	bool bIsFrontlineCitadelOrCity = (TacticalAIHelpers::IsPlayerCitadel(pTestPlot, assumedPosition.getPlayer()) || pTestPlot->isCity()) && pUnit->getDomainType() == DOMAIN_LAND && testPlot->getEnemyDistance() < 3;
+	bool bIsFrontlineCitadelOrCity = (testPlot->isFriendlyCitadel() || pTestPlot->isCity()) && pUnit->getDomainType() == DOMAIN_LAND && testPlot->getEnemyDistance() < 3;
 
 	//don't do it if it's a death trap (unless there is no other choice ...)
 	int iNumAdjEnemies = testPlot->getNumAdjacentEnemies(CvTacticalPlot::TD_BOTH);
@@ -8305,11 +8484,11 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	if (testPlot->hasAirCover())
 		iResult+=3;
 	//when in doubt, hide from the enemy
-	if (!pTestPlot->IsKnownVisibleToEnemy(pUnit->getOwner()))
+	if (!testPlot->isVisibleToEnemy())
 		iResult++;
 
 	//try to occupy enemy citadels!
-	int iImprovementDamage = TacticalAIHelpers::GetOtherPlayerImprovementDamage(pTestPlot, assumedPosition.getPlayer(), true);
+	int iImprovementDamage = testPlot->getHostileImprovementDamage();
 	if (iImprovementDamage > 0)
 		iResult += iImprovementDamage / 3;
 
@@ -8335,11 +8514,12 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	return iResult;
 }
 
-static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode) 
+static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
+	int iPrevPlotScore, int* piMoveDanger = NULL)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
-	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, GetPrevPlotScore(unit.iUnitID, assumedPosition));
+	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, iPrevPlotScore);
 
 	//the plot we're checking right now
 	const CvPlot* pTestPlot = testPlot->getPlot();
@@ -8456,7 +8636,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	}
 
 	// empty barbarian camp
-	if (bMoving && pTestPlot->getRevealedImprovementType(pUnit->getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
+	if (bMoving && testPlot->isRevealedCamp())
 	{
 		if (!testPlot->isEnemyCombatUnit())
 		{
@@ -8575,7 +8755,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 		//give a bonus for occupying a citadel even if it's just intermediate for now
 		//but we want our units to take turns soaking damage, so we have to incentivise moving in.
 		//bonus should be larger than 60 to override the difference between firstline/secondline base score.
-		bool bIsFrontlineCitadelOrCity = (TacticalAIHelpers::IsPlayerCitadel(pTestPlot, assumedPosition.getPlayer()) || pTestPlot->isCity()) && pUnit->getDomainType() == DOMAIN_LAND && testPlot->getEnemyDistance() < 3;
+		bool bIsFrontlineCitadelOrCity = (testPlot->isFriendlyCitadel() || pTestPlot->isCity()) && pUnit->getDomainType() == DOMAIN_LAND && testPlot->getEnemyDistance() < 3;
 		if (bIsFrontlineCitadelOrCity)
 		{
 			if (pUnit->GetRange()>1 || testPlot->getNumAdjacentFriendlies(CvTacticalPlot::TD_LAND, unit.iPlotIndex) == 0 || testPlot->getNumAdjacentEnemies(CvTacticalPlot::TD_LAND) > 0)
@@ -8583,7 +8763,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 			else
 				iDangerScore += TACTICAL_COMBAT_CITADEL_BONUS/2;
 		}
-		else if (TacticalAIHelpers::GetOtherPlayerImprovementDamage(pTestPlot, assumedPosition.getPlayer(), true) >= 25)
+		else if (testPlot->getHostileImprovementDamage() >= 25)
 		{
 			if (unit.iMovesLeft > 0) //can pillage this turn
 				iDangerScore += TACTICAL_COMBAT_CITADEL_BONUS*2;
@@ -8603,10 +8783,12 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	//final score
 	//danger values (typically negative!) are mostly useful as tiebreaker
 	result->iSelfDamage = iSelfDamage;
+	// GetNextUnit applies exactly this damage before the immediate safety check.
+	if (piMoveDanger)
+		*piMoveDanger = iDanger;
 
 	//small bias for staying close to our cities, to have a way to retreat if necessary
-	int iCityDistanceScore = 10 - GET_PLAYER(assumedPosition.getPlayer()).GetCityDistanceInPlots(pTestPlot);
-	int iExtra = max(iCityDistanceScore, 0);
+	int iExtra = testPlot->getCityProximityBonus();
 
 	//often there are multiple identical units which could move into a plot (eg in naval battles)
 	//in that case we want to prefer the one which has more movement points left to make the movement animation look better
@@ -8618,11 +8800,12 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 }
 
 //stacking with combat units is allowed here!
-static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode)
+static STacticalAssignment* ScorePlotForNonFightingUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
+	int iPrevPlotScore)
 {
 	//default action is do nothing and invalid score (not -INT_MAX, to prevent overflows!)
 	STacticalAssignment* result = gAssignmentStorage.peekNext();
-	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, GetPrevPlotScore(unit.iUnitID, assumedPosition));
+	result->init(unit.iPlotIndex,testPlot->getPlotIndex(), unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_MOVE, iPrevPlotScore);
 	int iScore = 0;
 		
 	//the plot we're checking right now
@@ -8850,7 +9033,8 @@ CvTacticalPlot::CvTacticalPlot(const CvPlot* plot, PlayerTypes ePlayer, const ve
 
 	//minor players ignore barb camps and the units inside
 	CvPlayerAI& kPlayer = GET_PLAYER(ePlayer);
-	if (plot->getRevealedImprovementType(kPlayer.getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT) && kPlayer.isMinorCiv() && !kPlayer.isBarbarian())
+	bRevealedCamp = plot->getRevealedImprovementType(kPlayer.getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
+	if (bRevealedCamp && kPlayer.isMinorCiv() && !kPlayer.isBarbarian())
 		return;
 
 	//the most important thing
@@ -8860,6 +9044,10 @@ CvTacticalPlot::CvTacticalPlot(const CvPlot* plot, PlayerTypes ePlayer, const ve
 	bfBlockedByNonSimCombatUnit = 0;
 	bHasAirCover = pPlot->HasAirCover(ePlayer);
 	bIsVisibleToEnemy = pPlot->IsKnownVisibleToEnemy(kPlayer.GetID());
+	// Read the board once. Simulated pillages change adjacent damage separately.
+	bFriendlyCitadel = TacticalAIHelpers::IsPlayerCitadel(pPlot, ePlayer);
+	iHostileImprovementDamage = TacticalAIHelpers::GetOtherPlayerImprovementDamage(pPlot, ePlayer, true);
+	nCityProximityBonus = (unsigned char)max(10 - kPlayer.GetCityDistanceInPlots(pPlot), 0);
 
 	//updated once at the beginning
 	nVisiblePlotsNearEnemyRange2 = 0;
@@ -9333,10 +9521,10 @@ bool IsCombatUnit(const SUnitStats& unit)
 
 static STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode)
 {
+	const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, assumedPosition);
 	if (IsCombatUnit(unit))
-		return ScorePlotForCombatUnitMove(unit, testPlot, assumedPosition, evalMode);
-	else
-		return ScorePlotForNonFightingUnitMove(unit, testPlot, assumedPosition, evalMode);
+		return ScorePlotForCombatUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore);
+	return ScorePlotForNonFightingUnitMove(unit, testPlot, assumedPosition, evalMode, iPrevPlotScore);
 }
 
 void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount) const
@@ -9358,6 +9546,10 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	if (!pUnit || !assumedUnitPlot)
 		return;
 
+	// Alternative destinations start at the same score. Attacks and pillages score their own temporary positions.
+	const bool bCombatUnit = IsCombatUnit(unit);
+	const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, *this);
+
 	CvTacticalPosition tempPosition;
 	int iOldPlotDistanceToTarget = bTargetDistanceRelevant ? TacticalAIHelpers::GetPlotDistanceToTarget(unit.iPlotIndex, pUnit->getDomainType()) : 0;
 	if (iOldPlotDistanceToTarget < TACTICAL_COMBAT_MAX_TARGET_DISTANCE)
@@ -9376,7 +9568,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 		if (testPlot->isEnemy())
 		{
 			//ranged attacks are handled separately below
-			if (pUnit->IsCanAttackRanged() || !IsCombatUnit(unit))
+			if (pUnit->IsCanAttackRanged() || !bCombatUnit)
 				continue;
 
 			//for a melee attack we need to move to a defined adjacent plot first
@@ -9503,13 +9695,13 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 				continue;
 
 			//make sure we have a chance to execute this move ... so skip it if there is an unmoveable block
-			if (IsCombatUnit(unit) && testPlot->IsSimUnitBlocking(DomainForUnit(pUnit)))
+			if (bCombatUnit && testPlot->IsSimUnitBlocking(DomainForUnit(pUnit)))
 				continue;
 
 			bool bPreviousWasMove = unit.eLastAssignment == A_MOVE_SWAP || unit.eLastAssignment == A_MOVE_SWAP_REVERSE;
 
 			// Only combat units may ever do two moves in a row
-			if (bPreviousWasMove && !IsCombatUnit(unit))
+			if (bPreviousWasMove && !bCombatUnit)
 				continue;
 
 			int iMoveTowardsTargetScore = 0;
@@ -9528,7 +9720,10 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			SUnitStats tempUnit = unit;
 			tempUnit.iMovesLeft = it->iMovesLeft;
 
-			STacticalAssignment* moveToPlot = ScorePlotForMove(tempUnit, testPlot, *this, EM_INTERMEDIATE);
+			int iMoveDanger = -1;
+			STacticalAssignment* moveToPlot = bCombatUnit
+				? ScorePlotForCombatUnitMove(tempUnit, testPlot, *this, EM_INTERMEDIATE, iPrevPlotScore, &iMoveDanger)
+				: ScorePlotForNonFightingUnitMove(tempUnit, testPlot, *this, EM_INTERMEDIATE, iPrevPlotScore);
 			tempUnit = GetNextUnit(tempUnit, moveToPlot);
 
 			//if the last assignment was a move, we should only do another move if another unit wants to swap us out
@@ -9544,7 +9739,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			bool bCanStay = false;
 
 			if (!bMoveInForSkirmish && !bMoveInForFrontlineUnit)
-				bCanStay = canProbablyEndTurnAfterAssignment(tempUnit, testPlot, moveToPlot->eAssignmentType);
+				bCanStay = canProbablyEndTurnAfterAssignment(tempUnit, testPlot, moveToPlot->eAssignmentType, iMoveDanger);
 
 			if (bMoveInForSkirmish || bMoveInForFrontlineUnit || bCanStay)
 			{
@@ -9587,7 +9782,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	//also cannot check for the existamce of good moves here because we don't know yet if we can actually execute the good-looking moves
 	//could also sort the moves by a secondary criterion, but best solution seems to be the "bad unit' mechanism to restart the sim
 	STacticalAssignment* blocked = gAssignmentStorage.peekNext();
-	blocked->init(unit.iPlotIndex, unit.iPlotIndex, unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_BLOCKED, GetPrevPlotScore(unit.iUnitID, *this));
+	blocked->init(unit.iPlotIndex, unit.iPlotIndex, unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_BLOCKED, iPrevPlotScore);
 	blocked->SetScore(-10, 0, 0);
 	gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(blocked, blocked->Score()));
 	gAssignmentStorage.consumeOne();
@@ -9732,7 +9927,8 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 	const size_t iMaxCandidates = max(iMaxBranches * 5u, gOverAllChoices.size() / 2);
 	const size_t nChoices = gOverAllChoices.size();
 
-	for (size_t iI = 0; iI < min(nChoices, iMaxCandidates); iI++)
+	// If every shortlisted move is blocked, keep looking until we have a candidate.
+	for (size_t iI = 0; iI < nChoices && (iI < iMaxCandidates || gMovesToAdd.empty()); iI++)
 	{
 		const STacticalAssignment& assignment = *gOverAllChoices[iI].option;
 
@@ -9881,9 +10077,9 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 					giInvalidEndPos++;
 					removeChild(pNewChild);
 
-					//remember the id of the bad unit so if necessary we can try again without that unit
-					//there might be double-counting or omissions of bad units but we just need to produce a plausible candidate
-					if (iProblemUnit != -1)
+					// Count failures for the danger estimate and for retrying without problem units.
+					// Once a plan works, keep the same estimate while looking for alternatives.
+					if (iProblemUnit != -1 && completedPositions.empty())
 						gBadUnitsCount[iProblemUnit]++;
 				}
 			}
@@ -10677,18 +10873,23 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 		}
 
 		reachablePlotsPruned.createIndex();
-		gReachablePlotsLookup[SPathFinderStartPos(unit, freedPlots_r)] = reachablePlotsPruned;
+		//swap instead of copy, the pruned plots are not needed anymore
+		gReachablePlotsLookup[SPathFinderStartPos(unit, freedPlots_r)].swap(reachablePlotsPruned);
 	}
 
-	//simply ignore visibility here, later there's a check if there is a valid tactical plot for the targets
-	TCachedRangeAttackPlots::const_iterator itA = gRangeAttackPlotsLookup.find(make_pair(unit.iUnitID, unit.iPlotIndex));
-	if (itA != gRangeAttackPlotsLookup.end())
-		gAttackPlotsCacheHit++;
-	else
+	//only ranged units ever read the range attack cache
+	if (pUnit->IsCanAttackRanged())
 	{
-		gAttackPlotsCacheMiss++;
-		vector<int> rangeAttackPlots = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pUnit, pStartPlot, true, true);
-		gRangeAttackPlotsLookup[make_pair(unit.iUnitID, unit.iPlotIndex)] = rangeAttackPlots;
+		//simply ignore visibility here, later there's a check if there is a valid tactical plot for the targets
+		TCachedRangeAttackPlots::const_iterator itA = gRangeAttackPlotsLookup.find(make_pair(unit.iUnitID, unit.iPlotIndex));
+		if (itA != gRangeAttackPlotsLookup.end())
+			gAttackPlotsCacheHit++;
+		else
+		{
+			gAttackPlotsCacheMiss++;
+			vector<int> rangeAttackPlots = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pUnit, pStartPlot, true, true);
+			gRangeAttackPlotsLookup[make_pair(unit.iUnitID, unit.iPlotIndex)] = rangeAttackPlots;
+		}
 	}
 }
 
@@ -12048,6 +12249,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	finishedUnits.clear();
 	finalCombatPositionUnits.clear();
 	plotScores.clear();
+	plotScores.write().reserve(ourUnits.size());
 	supportGroupEnds.clear();
 
 	vector<SUnitStats>& finalCombatPositionUnits_w = finalCombatPositionUnits.write();
@@ -12186,10 +12388,9 @@ void CvSupportPosition::updateMovePlotsForUnit(SUnitStats unit)
 		{
 			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 
-			//note that if the unit is far away, it won't have any good plots and will be considered blocked
-			//this is just a rough check, we check the existance of a corresponding tact plot below
-			//+2 is due to the "maneuver space" around each enemy
-			if (TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pUnit->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2)
+			// Keep staying put as an option even outside the two-plot maneuver margin.
+			if (it->iPlotIndex != unit.iPlotIndex &&
+				TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pUnit->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2)
 				continue;
 
 			//this is a performance fix / logic simplification
@@ -12211,7 +12412,8 @@ void CvSupportPosition::updateMovePlotsForUnit(SUnitStats unit)
 		}
 
 		reachablePlotsPruned.createIndex();
-		gReachablePlotsLookup[SPathFinderStartPos(unit, freedPlots_r)] = reachablePlotsPruned;
+		//swap instead of copy, the pruned plots are not needed anymore
+		gReachablePlotsLookup[SPathFinderStartPos(unit, freedPlots_r)].swap(reachablePlotsPruned);
 	}
 }
 
@@ -12398,7 +12600,7 @@ float CvTacticalPosition::getAggressionBias() const
 
 //this is intended to filter out the no-chance-in-hell moves
 //it's not intended to be the final check, the situation can still change as the sim progresses
-bool CvTacticalPosition::canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, eUnitAssignmentType eAssignmentType) const
+bool CvTacticalPosition::canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, eUnitAssignmentType eAssignmentType, int iMoveDanger) const
 {
 	const CvUnit* pUnit = unit.pUnit;
 	if (!pUnit || !assumedUnitPlot)
@@ -12410,9 +12612,20 @@ bool CvTacticalPosition::canProbablyEndTurnAfterAssignment(const SUnitStats& uni
 		if (gSafePlotCount[unit.iUnitID] == 0)
 			return true;
 
-		int iDanger = GetUnitDangerForPlot(pUnit, assumedUnitPlot->getPlot(), unit.iSelfDamage, *this);
+		// Only a move scored in this position supplies danger. Recompute after attacks and pillaging.
+		int iDanger = iMoveDanger >= 0 ? iMoveDanger : GetUnitDangerForPlot(pUnit, assumedUnitPlot->getPlot(), unit.iSelfDamage, *this);
 
-		iDanger /= max(1, (int)getAggressionLevel());
+		int iDiscount = iDanger - iDanger / max(1, (int)getAggressionLevel());
+		// A later move may remove the threat, but repeated failures for this unit suggest otherwise.
+		// Halve the discount after one search width of failures. Less experienced units
+		// can still qualify for the loss allowance in addFinishMovesIfAcceptable.
+		if (iDiscount > 0 && !gBadUnitsCount.empty() && pUnit->getExperienceTimes100() >= gMedianUnitXP)
+		{
+			map<int, int>::const_iterator it = gBadUnitsCount.find(unit.iUnitID);
+			if (it != gBadUnitsCount.end())
+				iDiscount = int((long long)iDiscount * gTacticalSearchWidth / (gTacticalSearchWidth + it->second));
+		}
+		iDanger -= iDiscount;
 
 		return ScoreCombatUnitTurnEnd(pUnit, eAssignmentType, assumedUnitPlot, iDanger, CvTacticalPlot::TD_BOTH,
 			unit.iSelfDamage, *this, EM_FINAL, availableUnits.read().size() > 1, true) != INT_MAX;
@@ -12670,6 +12883,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	gSafePlotCount.clear();
 	gSafePlotTestBound.clear();
 	gBadUnitsCount.clear();
+	gTacticalSearchWidth = iMaxBranches;
 	unuseableUnits.clear();
 
 	//basic leader trait dependence
@@ -12688,7 +12902,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	//in the passes below; reserve up front so the setup never reallocates.
 	//under address-space exhaustion the reallocation copy is exactly what
 	//fails (see issue #13254). child positions inherit the same capacity.
-	initialPosition->reservePlotStorage();
+	initialPosition->reservePlotStorage(vUnits.size());
 
 	//first pass: make sure there are no duplicates and other invalid inputs
 	vector<const CvUnit*> ourUnits;

@@ -879,7 +879,8 @@ struct SIntPairHash
 typedef tr1::unordered_map<SPathFinderStartPos, ReachablePlots, SPathFinderStartPosHash> TCachedMovePlots;
 typedef tr1::unordered_map<pair<int, int>, vector<int>, SIntPairHash> TCachedRangeAttackPlots; // (unit:plot) -> plots
 typedef tr1::unordered_map<int, unsigned short> TUnitFlagLookup;
-typedef tr1::unordered_map<DomainTypes, ReachablePlots> TCachedDistanceToTargetPlots;
+// Distances by plot index (land, sea). An empty table means use straight-line distance.
+typedef vector<pair<int, int> > TCachedDistanceToTargetPlots;
 
 //forward
 class CvTacticalPosition;
@@ -910,6 +911,11 @@ public:
 	void SetAdjacentImprovementDamage(int iValue) { nAdjacentEnemyImprovementDamage = iValue; }
 	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
+	// These values describe the real plot for the searching player, independent of simulated moves.
+	bool isFriendlyCitadel() const { return bFriendlyCitadel; }
+	bool isRevealedCamp() const { return bRevealedCamp; }
+	int getHostileImprovementDamage() const { return iHostileImprovementDamage; }
+	int getCityProximityBonus() const { return nCityProximityBonus; }
 	void addNonSimFriendlyUnit(const CvUnit* pUnit);
 	bool isBlockedByNonSimUnit(eTactPlotDomain eDomain = TD_BOTH, bool bMustBeFriendly = false) const;
 	bool isNicePlotForCitadel() const { return bMightWantCitadel; }
@@ -973,11 +979,16 @@ protected:
 	bool bEdgeOfTheKnownWorldUnknown : 1;
 	//neighboring plot is not part of sim and invisible, updated after adding a newly visible plot
 	bool bEdgeOfTheKnownWorld : 1;
+	// Fixed when the plot joins the search.
+	bool bFriendlyCitadel : 1;
+	bool bRevealedCamp : 1;
+	unsigned char nCityProximityBonus;
 	//updated after pillage
 	unsigned char nAdjacentEnemyImprovementDamage;
 	//updated on turn end
 	bool bFriendlyDefenderEndTurn:1;
 	bool bSimUnitBlocking[3];
+	int iHostileImprovementDamage;
 };
 
 //forward
@@ -1099,12 +1110,48 @@ struct AttackKeyHash
 
 class CDangerCache {
 public:
+	int getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage);
+	CDangerCache() : iGeneration(1), iSize(0) {}
+
 	void clear();
 	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int iDanger);
 	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int& iDanger) const;
-protected:
+private:
+	struct Slot
+	{
+		DefendKey key;
+		int iDanger;
+		unsigned iGeneration;
+
+		Slot() : iDanger(0), iGeneration(0)
+		{
+			key.iDefenderId = 0;
+			key.iPlotId = 0;
+			key.iPrevDamage = 0;
+			key.iDamageHash = 0;
+		}
+	};
+
+	//returns the matching live slot or the first empty slot on its probe chain
+	size_t Probe(const DefendKey& key) const;
+	//rebuilds the table at a new power-of-two size, reinserting only live entries
+	void Resize(size_t iNewSize);
+
 	//key is defender id, plot, previous damage and a hash of unit damage dealt
-	std::tr1::unordered_map<DefendKey, int, DefendKeyHash> dangerStats;
+	std::vector<Slot> slots;
+
+	// use the same search generation for pairwise forecasts as for whole-plot danger.
+	struct DamageEntry
+	{
+		const CvUnit* pAttacker;
+		const CvUnit* pDefender;
+		const CvPlot* pPlot;
+		int iAttackerDamage, iDefenderDamage, iDealt, iReceived;
+		unsigned iGeneration;
+	};
+	std::vector<DamageEntry> attackDamage;
+	unsigned iGeneration; //slots carrying this stamp are live
+	size_t iSize; //number of live slots
 };
 
 class CAttackCache {
@@ -1171,16 +1218,61 @@ struct SCoWField {
 	}
 };
 
+// Adapted from VP64 VX4. A child copies all its scores in one allocation on its first write.
+class TacticalPlotScores
+{
+	typedef std::pair<int, short> Score;
+	std::vector<Score> scores;
+
+	struct ByUnit
+	{
+		// Compare only the unit ID, including when its score is negative.
+		bool operator()(const Score& a, const Score& b) const { return a.first < b.first; }
+	};
+
+public:
+	// Keep the root's allocation size when a child first changes its scores.
+	friend void CopyFromCoWParent(TacticalPlotScores& dst, const TacticalPlotScores& src)
+	{
+		CopyFromCoWParent(dst.scores, src.scores);
+	}
+
+	// Each unit can contribute at most one score.
+	void reserve(size_t units) { scores.reserve(units); }
+
+	// Count the allocated scores even after clear().
+	size_t retainedBytes() const { return scores.capacity() * sizeof(Score); }
+
+	// Missing units contribute zero without inserting into a shared parent.
+	short get(int id) const
+	{
+		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
+		return it != scores.end() && it->first == id ? it->second : 0;
+	}
+
+	// Replace an existing value or insert in unit order.
+	void set(int id, short value)
+	{
+		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
+		if (it != scores.end() && it->first == id)
+			it->second = value;
+		else
+			scores.insert(it, Score(id, value));
+	}
+
+	// Keep storage for the next position.
+	void clear() { scores.clear(); }
+	// Allow a hard pool reset to release storage.
+	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
+};
+
 class CvBasePosition
 {
 protected:
 	//for final sorting (does not include intermediate moves)
-	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
-	// Estimate the value, three links and padded color flags of each tree node.
-	size_t plotScoreBytes() const
-	{
-		return plotScores.localData.size() * (sizeof(map<int, short>::value_type) + 4 * sizeof(void*));
-	}
+	SCoWField<TacticalPlotScores> plotScores; // not additive (only the final plot value is included in the total evaluation)
+	// Only this position owns its local score buffer.
+	size_t plotScoreBytes() const { return plotScores.localData.retainedBytes(); }
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // sum of all above
@@ -1411,8 +1503,10 @@ public:
 	//fails under 32-bit address-space exhaustion (issue #13254). child
 	//positions inherit this capacity on first write (CopyFromCoWParent), so
 	//every plot copy has the same size and freed copies are reused.
-	void reservePlotStorage()
+	void reservePlotStorage(size_t units)
 	{
+		// Reserve scores once for this search.
+		plotScores.write().reserve(units);
 		tactPlots.write().reserve(MAX_TACT_PLOTS);
 		tactPlotLookup.write().reserve(MAX_TACT_PLOTS);
 	}
@@ -1434,7 +1528,7 @@ public:
 	bool addAvailableUnit(const CvUnit* pUnit);
 	int countChildren() const;
 	float getAggressionBias() const;
-	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType) const;
+	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType, int iMoveDanger = -1) const;
 	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain, int* piFirstBlockingUnitID = NULL) const;
 	pair<int,int> doVisibilityUpdate(const STacticalAssignment& newAssignment);
 	bool isAttackablePlot(int iPlotIndex) const;
