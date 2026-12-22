@@ -1816,6 +1816,37 @@ f:close()
 // Issue 2703: srv_guard writes its fail-closed line (a veto that failed on a later thread) here as well.
 static void GuardLogSink(const char* szLine) { SrvLog("%s", szLine); }
 
+// Vox Deorum: stop this private game if its launcher disappears without draining it.
+static DWORD WINAPI WaitForLauncher(void* parent)
+{
+	if(WaitForSingleObject(parent, INFINITE) == WAIT_OBJECT_0)
+		TerminateProcess(GetCurrentProcess(), 1);
+	CloseHandle(parent);
+	return 0;
+}
+
+// Vox Deorum: only managed Windows launches request a parent watch.
+static bool WatchLauncher()
+{
+	char pid[16] = {};
+	const DWORD length = GetEnvironmentVariableA("VD_PARENT_PID", pid, sizeof(pid));
+	if(!length)
+		return true;
+	if(length >= sizeof(pid))
+		return false;
+	HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, strtoul(pid, NULL, 10));
+	if(!parent)
+		return false;
+	HANDLE thread = CreateThread(NULL, 0, WaitForLauncher, parent, 0, NULL);
+	if(!thread)
+	{
+		CloseHandle(parent);
+		return false;
+	}
+	CloseHandle(thread);
+	return true;
+}
+
 int main(int argc, char** argv)
 {
 	// One-off 9081: the installer's build-time verbs (--write-options, --write-options-schema; srv_write_options.h) come
@@ -1824,6 +1855,12 @@ int main(int argc, char** argv)
 		const int iVerb = SrvWriteOptionsVerb(argc, argv);
 		if(iVerb >= 0)
 			return iVerb;
+	}
+	// Vox Deorum: the launcher may already have exited during process creation.
+	if(!WatchLauncher())
+	{
+		fprintf(stderr, "server: cannot monitor Vox Agents parent process\n");
+		return 1;
 	}
 	// Issue 2501: the window guard first, before anything is loaded (srv_guard.h). With CIVBG_GUARD=1 every top-level
 	// window of this process is cloaked at creation and never activated; if the guard cannot be installed, the server
