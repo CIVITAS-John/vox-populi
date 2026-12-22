@@ -18,6 +18,8 @@ namespace
 		HMODULE module;
 		VoxScorer* handle;
 		decltype(&VoxScorerScore) score;
+		decltype(&VoxScorerScoreBatch) scoreBatch;
+		bool loggedBatch;
 		decltype(&VoxScorerRelease) release;
 		VoxScorerInfo info;
 		int32_t scoreStatus;
@@ -66,6 +68,8 @@ namespace
 		}
 		const auto load = reinterpret_cast<decltype(&VoxScorerLoad)>(GetProcAddress(scorer.module, "VoxScorerLoad"));
 		scorer.score = reinterpret_cast<decltype(scorer.score)>(GetProcAddress(scorer.module, "VoxScorerScore"));
+		// Vox Deorum: either the native scorer or a proxy can offer this optional v1 export.
+		scorer.scoreBatch = reinterpret_cast<decltype(scorer.scoreBatch)>(GetProcAddress(scorer.module, "VoxScorerScoreBatch"));
 		scorer.release = reinterpret_cast<decltype(scorer.release)>(GetProcAddress(scorer.module, "VoxScorerRelease"));
 		if (!load || !scorer.score || !scorer.release)
 		{
@@ -140,9 +144,9 @@ namespace
 				const DecoderChoice decoder = GameDecoder();
 				CvString line;
 				if (decoder.kind == DECODER_OUTCOME_RANKED)
-					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g",
+					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
-						static_cast<unsigned>(decoder.candidates), decoder.temperature);
+						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr);
 				else
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s", scorer.info.adapter, scorer.info.device,
 						DecoderKindName(decoder.kind));
@@ -163,12 +167,11 @@ namespace
 		return {rows.data(), static_cast<uint32_t>(rows.size()), sizeof(Row)};
 	}
 
-	// Vox Deorum: score the actor view in legal order and separate the optional row predictions.
-	bool Score(const ForwardExample& example, std::vector<double>* scores,
-		std::vector<RowPrediction>* predictions, std::string* reason)
+	// Vox Deorum: borrow the actor view until the synchronous call returns.
+	VoxForwardExample Input(const ForwardExample& example)
 	{
 		const auto& s = example.state;
-		VoxForwardExample input = {
+		return {
 			{&example.decision, 1, sizeof(example.decision)},
 			{Table(example.sides), Table(s.tiles), Table(s.units), Table(s.cities), Table(s.reach),
 			 Table(s.attackOptions), Table(s.exposure), Table(s.interceptors), Table(s.tradeSteps),
@@ -176,27 +179,76 @@ namespace
 			example.prefixKind.data(), example.prefixActor.data(), example.prefixOperand.data(),
 			static_cast<uint32_t>(example.prefixKind.size()), 0, 0, example.rows
 		};
-		const size_t stride = predictions ? FORWARD_ROW_STRIDE : 1;
-		std::vector<double> cells(s.legal.size() * stride);
-		// Vox Deorum: keep the first failure across all draws of this proposal.
-		if (!scorer.scoreStatus)
+	}
+
+	// Vox Deorum: count the score and optional predictions for each legal row.
+	size_t CellCount(const ForwardExample& example)
+	{
+		return example.state.legal.size() * (example.rows ? FORWARD_ROW_STRIDE : 1);
+	}
+
+	// Vox Deorum: submit distinct states at one depth and keep the first failure across draws.
+	bool ScoreFrontier(const std::vector<ForwardExample>& examples, ForwardResult* result, std::string* reason)
+	{
+		std::vector<double> cells;
+		if (!scorer.scoreStatus && scorer.scoreBatch && examples.size() > 1)
 		{
+			std::vector<VoxForwardExample> inputs;
+			inputs.reserve(examples.size());
+			size_t count = 0;
+			for (const auto& example : examples)
+			{
+				inputs.push_back(Input(example));
+				count += CellCount(example);
+			}
+			cells.resize(count);
 			scorer.error[0] = '\0';
-			scorer.scoreStatus = scorer.score(scorer.handle, &input, cells.data(), static_cast<uint32_t>(cells.size()),
+			scorer.scoreStatus = scorer.scoreBatch(scorer.handle, inputs.data(),
+				static_cast<uint32_t>(inputs.size()), cells.data(), static_cast<uint32_t>(count),
 				scorer.error, sizeof(scorer.error));
+			if (!scorer.scoreStatus && !scorer.loggedBatch)
+			{
+				scorer.loggedBatch = true;
+				if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
+					log->Msg("Tactical scorer: first successful batch states=%u", static_cast<unsigned>(inputs.size()));
+			}
+		}
+		else if (!scorer.scoreStatus)
+		{
+			for (const auto& example : examples)
+			{
+				const auto input = Input(example);
+				const size_t offset = cells.size();
+				const size_t count = CellCount(example);
+				cells.resize(offset + count);
+				scorer.error[0] = '\0';
+				scorer.scoreStatus = scorer.score(scorer.handle, &input, cells.data() + offset,
+					static_cast<uint32_t>(count), scorer.error, sizeof(scorer.error));
+				if (scorer.scoreStatus) break;
+			}
 		}
 		if (scorer.scoreStatus)
 		{
 			*reason = scorer.error;
 			return false;
 		}
-		scores->resize(s.legal.size());
-		if (predictions) predictions->resize(s.legal.size());
-		for (size_t i = 0; i < s.legal.size(); ++i)
+		// Vox Deorum: both calls concatenate rows in input order, without padding.
+		size_t offset = 0;
+		for (const auto& example : examples)
 		{
-			(*scores)[i] = cells[i * stride];
-			if (predictions)
-				std::copy_n(cells.data() + i * stride + 1, stride - 1, (*predictions)[i].begin());
+			const size_t rows = example.state.legal.size();
+			result->scores.emplace_back(rows);
+			if (example.rows) result->rowPredictions.emplace_back(rows);
+			for (size_t i = 0; i < rows; ++i)
+			{
+				result->scores.back()[i] = cells[offset++];
+				if (example.rows)
+				{
+					auto& prediction = result->rowPredictions.back()[i];
+					std::copy_n(cells.data() + offset, prediction.size(), prediction.begin());
+					offset += prediction.size();
+				}
+			}
 		}
 		return true;
 	}
@@ -333,7 +385,7 @@ namespace
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
-		auto draws = RunDecoderDraws(&nodes, settings, SynchronousScorer(Score),
+		auto draws = RunDecoderDraws(&nodes, settings, ScoreFrontier,
 			CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? decoder.candidates : 1));
 		for (const auto& draw : draws)
 			if (draw.outcome.inferenceFailed)
