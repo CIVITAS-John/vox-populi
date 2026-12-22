@@ -2515,11 +2515,9 @@ void CvUnitCombat::GenerateNuclearCombatInfo(CvUnit& kAttacker, CvPlot& plot, Cv
 uint CvUnitCombat::ApplyNuclearExplosionDamage(CvPlot* pkTargetPlot, int iDamageLevel, CvUnit* /* pkAttacker = NULL*/)
 {
 	std::vector<CvCombatMemberEntry> vDamageMembers(CountNuclearExplosionVictims(pkTargetPlot));
-	if (vDamageMembers.empty())
-		return 0;
-
-	int iDamageMembers = GenerateNuclearExplosionDamage(pkTargetPlot, iDamageLevel, NULL, &vDamageMembers[0], (int)vDamageMembers.size());
-	return ApplyNuclearExplosionDamage(&vDamageMembers[0], iDamageMembers, NULL, pkTargetPlot, iDamageLevel);
+	CvCombatMemberEntry* pkDamageMembers = vDamageMembers.empty() ? NULL : &vDamageMembers[0];
+	int iDamageMembers = pkDamageMembers ? GenerateNuclearExplosionDamage(pkTargetPlot, iDamageLevel, NULL, pkDamageMembers, (int)vDamageMembers.size()) : 0;
+	return ApplyNuclearExplosionDamage(pkDamageMembers, iDamageMembers, NULL, pkTargetPlot, iDamageLevel);
 }
 
 //	-------------------------------------------------------------------------------------
@@ -2963,7 +2961,7 @@ void CvUnitCombat::ResolveNuclearCombat(const CvCombatInfo& kCombatInfo, uint ui
 			// The members the engine was shown, then the rest of the blast (GenerateNuclearCombatInfo)
 			std::vector<CvCombatMemberEntry> vDamageMembers(kCombatInfo.getDamageMembers(), kCombatInfo.getDamageMembers() + kCombatInfo.getDamageMemberCount());
 			vDamageMembers.insert(vDamageMembers.end(), kCombatInfo.getExtraDamageMembers().begin(), kCombatInfo.getExtraDamageMembers().end());
-			if(!vDamageMembers.empty() && ApplyNuclearExplosionDamage(&vDamageMembers[0], (int)vDamageMembers.size(), pkAttacker, pkTargetPlot, kCombatInfo.getAttackNuclearLevel() - 1) > 0)
+			if(ApplyNuclearExplosionDamage(vDamageMembers.empty() ? NULL : &vDamageMembers[0], (int)vDamageMembers.size(), pkAttacker, pkTargetPlot, kCombatInfo.getAttackNuclearLevel() - 1) > 0)
 			{
 				if (MOD_ENABLE_ACHIEVEMENTS && pkAttacker->getOwner() == GC.getGame().getActivePlayer())
 				{
@@ -3860,6 +3858,23 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackRanged(CvUnit& kAttacker, int iX
 }
 
 //	----------------------------------------------------------------------------
+// A plane that strikes or sweeps wakes the planes on Sleep on its carrier or in its city: the player is using that stack again.
+// Planes on Heal or Alert keep waiting, they wake by themselves.
+static void WakeSleepingPlanesHere(const CvUnit& kAttacker)
+{
+	CvPlot* pPlot = kAttacker.plot();
+	if (!pPlot || !kAttacker.isHuman(ISHUMAN_AI_UNITS))
+		return;
+
+	for (int iI = 0; iI < pPlot->getNumUnits(); iI++)
+	{
+		CvUnit* pLoopUnit = pPlot->getUnitByIndex(iI);
+		if (pLoopUnit && pLoopUnit != &kAttacker && pLoopUnit->getOwner() == kAttacker.getOwner() && pLoopUnit->getDomainType() == DOMAIN_AIR && pLoopUnit->GetActivityType() == ACTIVITY_SLEEP)
+			pLoopUnit->SetActivityType(ACTIVITY_AWAKE);
+	}
+}
+
+//	----------------------------------------------------------------------------
 CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackAir(CvUnit& kAttacker, CvPlot& targetPlot, ATTACK_OPTION /* eOption */)
 {
 	//VALIDATE_OBJECT();
@@ -3903,6 +3918,7 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackAir(CvUnit& kAttacker, CvPlot& t
 		CvUnitCombat::GenerateAirCombatInfo(kAttacker, pDefender, targetPlot, &kCombatInfo);
 		ASSERT(!kAttacker.isDelayedDeath() && !pDefender->isDelayedDeath(), "Trying to battle and one of the units is already dead!");
 		kAttacker.setMadeAttack(true);
+		WakeSleepingPlanesHere(kAttacker);
 
 		uint uiParentEventID = 0;
 		if(!bDoImmediate)
@@ -3940,6 +3956,7 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackAir(CvUnit& kAttacker, CvPlot& t
 		CvUnitCombat::GenerateAirCombatInfo(kAttacker, NULL, targetPlot, &kCombatInfo);
 		ASSERT(!kAttacker.isDelayedDeath(), "Trying to battle and the attacker is already dead!");
 		kAttacker.setMadeAttack(true);
+		WakeSleepingPlanesHere(kAttacker);
 
 		uint uiParentEventID = 0;
 		if(!bDoImmediate)
@@ -3987,6 +4004,8 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackAirSweep(CvUnit& kAttacker, CvPl
 	{
 		return eResult;
 	}
+
+	WakeSleepingPlanesHere(kAttacker);
 
 	CvUnit* pInterceptor = targetPlot.GetBestInterceptor(kAttacker.getOwner(), &kAttacker);
 	kAttacker.SetAutomateType(NO_AUTOMATE);

@@ -28,6 +28,15 @@ inline const char* GetLastMiniDumpPath() { return NULL; }
 
 void SetPreconditionFired();
 
+// MAX_MAJOR_CIVS is fixed when the DLL is built (the standard and the 43 Civ versions) and sets the size of many
+// saved arrays, so a build can neither read the saves of a build with another count nor play with it.
+// Saves store it as SAVE_MAJOR_CIVS_TAG | MAX_MAJOR_CIVS (MAX_MAJOR_CIVS < 256).
+const int SAVE_MAJOR_CIVS_TAG = 0x4D434300;
+// Writes the reason to CustomMods.log and shows it to the player, unless error popups are turned off. bSave: a save
+// being loaded, else the host's settings when joining a network game. iOtherMaxMajorCivs: the save's or host's
+// MAX_MAJOR_CIVS, -1 for a save from before saves stored it.
+void ReportMajorCivCountMismatch(bool bSave, int iOtherMaxMajorCivs);
+
 // The game saves through a stream that compresses every write it is given on its own, and the game core
 // writes one field (a few bytes) at a time, so a save spends most of its time on the compressor's per-call
 // work. CvBufferedWriteStream collects the writes of one save section and passes them on in larger blocks.
@@ -56,6 +65,62 @@ private:
 	FDataStream& m_kTarget;
 	char* m_pBuffer;
 	unsigned int m_uiUsed;
+};
+
+// The game loads through a stream that decompresses every read it is given on its own, and the game core
+// reads one field at a time. CvBufferedReadStream reads the stream in larger blocks. One reader serves the
+// whole load: the game's load passes the stream only to the game core (game, map, teams, players, then the
+// game's supporting data), so bytes read ahead are always read next by the game core and nothing else.
+// Begin() in CvDllGame::Read, Get() in the other section reads, End() after the supporting data.
+class CvBufferedReadStream : public FDataStream
+{
+public:
+	static FDataStream& Begin(FDataStream& kSource);
+	static FDataStream& Get(FDataStream& kSource);
+	static void End();
+
+	virtual ~CvBufferedReadStream();
+
+	virtual unsigned int ReadIt(unsigned int byteCount, void* buffer);
+	virtual unsigned int WriteIt(unsigned int byteCount, const void* buffer);
+	virtual void Skip(unsigned int deltaByteCount);
+	virtual void Rewind();
+	virtual bool AtEnd() const;
+	virtual void FastFwd();
+	// The library's string reads check a string's length against GetSizeLeft() and skip the string when it is
+	// larger, so these report the source's values (the save stream's do not depend on what was read), not the
+	// base class's own count.
+	virtual unsigned int GetEOF() const;
+	virtual unsigned int GetSizeLeft() const;
+	// The FireWorks library's own version cannot be linked into the DLL.
+	virtual void RaiseException(std::exception& kException) const;
+
+private:
+	explicit CvBufferedReadStream(FDataStream& kSource);
+	CvBufferedReadStream(const CvBufferedReadStream&);
+	CvBufferedReadStream& operator=(const CvBufferedReadStream&);
+
+	bool AttachToSaveStream();
+	unsigned int Inflate(char* pOut, unsigned int uiSize);
+
+	FDataStream& m_kSource;
+	// Set when the source is the game's save stream (CvZLibStream over an FMemoryStream): the reader then runs
+	// that stream's own read loop on its own state, but stops where the raw data ends. Without it, a block
+	// read ahead past the last byte makes the raw stream raise. Otherwise every read goes straight to the source.
+	bool m_bDirect;
+	void* m_pZStream;
+	FDataStream* m_pRaw;
+	unsigned char* m_pInBuffer;
+	unsigned char* m_pInflating;
+	unsigned char* m_pHashContext;
+	char* m_pBuffer;
+	unsigned int m_uiPos;
+	unsigned int m_uiEnd;
+	// Nothing more to read ahead: the save's data has ended, or the next record is one the stream itself
+	// refuses. Reads past the buffer then go to the source.
+	bool m_bSourceEnded;
+
+	static CvBufferedReadStream* s_pActive;
 };
 
 #ifdef WIN32
@@ -562,6 +627,32 @@ public:
 	friend FDataStream& operator<<(FDataStream& saveTo, const fraction& readFrom);
 	friend FDataStream& operator>>(FDataStream& loadFrom, fraction& writeTo);
 };
+
+//------------------------------------------------------------------------------
+
+struct GamecoreLockScope {
+	GamecoreLockScope() : actually_do_stuff(gDLL && !gDLL->HasGameCoreLock()) { if(actually_do_stuff) gDLL->GetGameCoreLock(); }
+	~GamecoreLockScope() { if(actually_do_stuff) gDLL->ReleaseGameCoreLock(); }
+private:
+	bool actually_do_stuff;
+	GamecoreLockScope(const GamecoreLockScope&);
+	GamecoreLockScope& operator=(const GamecoreLockScope&);
+};
+
+struct GamecoreUnlockScope {
+	GamecoreUnlockScope() : actually_do_stuff(gDLL && gDLL->HasGameCoreLock()) { if(actually_do_stuff) gDLL->ReleaseGameCoreLock(); }
+	~GamecoreUnlockScope() { if(actually_do_stuff) gDLL->GetGameCoreLock(); }
+private:
+	bool actually_do_stuff;
+	GamecoreUnlockScope(const GamecoreUnlockScope&);
+	GamecoreUnlockScope& operator=(const GamecoreUnlockScope&);
+};
+
+#define DLLLOCK_BEGIN() {GamecoreLockScope lock_obj;{((void)0)
+#define DLLLOCK_END() }}((void)0)
+
+#define DLLUNLOCK_BEGIN() {GamecoreUnlockScope unlock_obj;((void)0)
+#define DLLUNLOCK_END() }}((void)0)
 
 //------------------------------------------------------------------------------
 CvString FormatYieldTimes100(int iYieldTimes100);

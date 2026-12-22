@@ -70,6 +70,9 @@ void CvGameTrade::Reset (void)
 	m_aTradeConnections.clear();
 	m_lastTradePathUpdate = vector<int>(MAX_PLAYERS, -1);
 	m_lastTradePathUpdateUi = vector<int>(MAX_PLAYERS, -1);
+	m_iTradePathsClearRequests = 0;
+	m_iTradePathsClearedCore = 0;
+	m_iTradePathsClearedUi = 0;
 	m_routesPerPlayer = vector<vector<int>>(MAX_PLAYERS);
 	m_iNextID = 0;
 	m_CurrentTemporaryPopupRoute.iPlotX = 0;
@@ -89,8 +92,11 @@ void CvGameTrade::DoTurn (void)
 
 int CvGameTrade::GetLongestPotentialTradeRoute(int iCityIndex, DomainTypes eDomain)
 {
-	std::map<int, std::map<DomainTypes, int>>::const_iterator cityIt = m_aiLongestPotentialTradeRoute.find(iCityIndex);
-	if (cityIt == m_aiLongestPotentialTradeRoute.end())
+	//we have two sets of caches ...
+	const std::map<int, std::map<DomainTypes, int>>& longestRoutes = CvGame::IsGameCoreUpdate() ? m_aiLongestPotentialTradeRoute : m_aiLongestPotentialTradeRouteUi;
+
+	std::map<int, std::map<DomainTypes, int>>::const_iterator cityIt = longestRoutes.find(iCityIndex);
+	if (cityIt == longestRoutes.end())
 		return -1;
 
 	std::map<DomainTypes, int>::const_iterator domainIt = (cityIt->second).find(eDomain);
@@ -102,12 +108,38 @@ int CvGameTrade::GetLongestPotentialTradeRoute(int iCityIndex, DomainTypes eDoma
 
 void CvGameTrade::SetLongestPotentialTradeRoute(int iValue, int iCityIndex, DomainTypes eDomain)
 {
-	m_aiLongestPotentialTradeRoute[iCityIndex].insert(std::make_pair(eDomain, iValue));
+	//we have two sets of caches ...
+	std::map<int, std::map<DomainTypes, int>>& longestRoutes = CvGame::IsGameCoreUpdate() ? m_aiLongestPotentialTradeRoute : m_aiLongestPotentialTradeRouteUi;
+	longestRoutes[iCityIndex].insert(std::make_pair(eDomain, iValue));
+}
+
+//clear this thread's copies if InvalidateTradePathCache() asked for it since the last time
+//don't call this while a copy is being rebuilt: a request made in the meantime has to wait, so that the next update starts over
+void CvGameTrade::ClearTradePathsCacheIfRequested()
+{
+	const int iClearRequests = m_iTradePathsClearRequests;
+	if (CvGame::IsGameCoreUpdate())
+	{
+		if (m_iTradePathsClearedCore != iClearRequests)
+		{
+			m_aPotentialTradePathsWater.clear();
+			m_aPotentialTradePathsLand.clear();
+			std::fill(m_lastTradePathUpdate.begin(), m_lastTradePathUpdate.end(), -1);
+			m_iTradePathsClearedCore = iClearRequests;
+		}
+	}
+	else if (m_iTradePathsClearedUi != iClearRequests)
+	{
+		m_aPotentialTradePathsWaterUi.clear();
+		m_aPotentialTradePathsLandUi.clear();
+		std::fill(m_lastTradePathUpdateUi.begin(), m_lastTradePathUpdateUi.end(), -1);
+		m_iTradePathsClearedUi = iClearRequests;
+	}
 }
 
 TradePathLookup& CvGameTrade::GetTradePathsCache(bool bWater)
 {
-	if (gDLL->IsGameCoreThread())
+	if (CvGame::IsGameCoreUpdate())
 	{
 		if (bWater)
 			return m_aPotentialTradePathsWater;
@@ -124,13 +156,13 @@ TradePathLookup& CvGameTrade::GetTradePathsCache(bool bWater)
 int CvGameTrade::GetTradePathsCacheUpdateCounter(PlayerTypes ePlayer)
 {
 	//we have two sets of caches ...
-	return gDLL->IsGameCoreThread() ? m_lastTradePathUpdate[ePlayer] : m_lastTradePathUpdateUi[ePlayer];
+	return CvGame::IsGameCoreUpdate() ? m_lastTradePathUpdate[ePlayer] : m_lastTradePathUpdateUi[ePlayer];
 }
 
 void CvGameTrade::SetTradePathsCacheUpdateCounter(PlayerTypes ePlayer, int iValue)
 {
 	//we have two sets of caches ...
-	if (gDLL->IsGameCoreThread())
+	if (CvGame::IsGameCoreUpdate())
 		m_lastTradePathUpdate[ePlayer] = iValue;
 	else
 		m_lastTradePathUpdateUi[ePlayer] = iValue;
@@ -293,6 +325,8 @@ const STradePathInfo* CvGameTrade::GetCachedTradePathInfo(CvCity* pOriginCity, C
 	if (!pOriginCity || !pDestCity)
 		return NULL;
 
+	ClearTradePathsCacheIfRequested();
+
 	bool bWater = (eDomain == DOMAIN_SEA);
 	TradePathLookup& cache = GetTradePathsCache(bWater);
 
@@ -339,10 +373,9 @@ void CvGameTrade::InvalidateTradePathCache()
 		PlayerTypes ePlayer1 = (PlayerTypes)uiPlayer1;
 		InvalidateTradePathCache(ePlayer1);
 	}
-	m_aPotentialTradePathsWater.clear();
-	m_aPotentialTradePathsWaterUi.clear();
-	m_aPotentialTradePathsLand.clear();
-	m_aPotentialTradePathsLandUi.clear();
+	//don't clear the paths here: the game core and the UI keep separate copies (GetTradePathsCache), and the other
+	//thread may be using its copies right now; each thread clears its own (ClearTradePathsCacheIfRequested)
+	m_iTradePathsClearRequests++;
 }
 
 void CvGameTrade::InvalidateTradePathTeamCache(TeamTypes eTeam)
@@ -362,6 +395,8 @@ void CvGameTrade::InvalidateTradePathCache(PlayerTypes ePlayer)
 
 void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 {
+	ClearTradePathsCacheIfRequested();
+
 	CvPlayer& kPlayer1 = GET_PLAYER(ePlayer1);
 	if (!kPlayer1.isAlive() || kPlayer1.isBarbarian() || kPlayer1.isMinorCiv())
 		return;
@@ -506,7 +541,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		//get all paths
 		//paths from origin city to dest city
 		//map<index of dest's city plot, path to this city>
-		map<int, SPath> waterpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+		map<int, SPath> waterpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
 		for (map<int, SPath>::iterator it = waterpaths.begin(); it != waterpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -525,7 +560,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		data.ePath = PT_TRADE_LAND;
 
 		//get all paths
-		map<int, SPath> landpaths = GC.GetStepFinder().GetMultiplePaths(pCityPlot, vDestPlots, data);
+		map<int, SPath> landpaths = GC.GetStepFinder().GetTradePaths(pCityPlot, vDestPlots, data);
 		for (map<int, SPath>::iterator it = landpaths.begin(); it != landpaths.end(); ++it)
 		{
 			CvPlot* plot = GC.getMap().plotByIndex(it->first);
@@ -4672,7 +4707,7 @@ const TradeConnection* CvPlayerTrade::GetTradeConnection(CvCity* pOriginCity, Cv
 
 CvPlayerTrade::SPlayerTradeStats& CvPlayerTrade::UpdateTradeStats()
 {
-	bool bGameCoreThread = gDLL->IsGameCoreThread();
+	bool bGameCoreThread = CvGame::IsGameCoreUpdate();
 	SPlayerTradeStats& stats = bGameCoreThread ? m_tradeStats : m_tradeStatsUi;
 	if (stats.iTurnSliceBuilt == GC.getGame().getTurnSlice())
 		return stats;

@@ -65,167 +65,167 @@
 		</Row>
 
 		<!-- Map Options for Continental Drift -->
-		<Row Tag="TXT_KEY_MAP_OPTION_MAP_RATIO">
+		<Row Tag="TXT_KEY_MAP_OPTION_MAP_RATIO_VP">
 			<Text>Map Ratio</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_MODIFIER">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_MODIFIER_VP">
 			<Text>Size Modifier</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_MODIFIER_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_MODIFIER_HELP_VP">
 			<Text>Alters the map size. This also affects the total amount of land.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_OCEAN_RIFTS">
+		<Row Tag="TXT_KEY_MAP_OPTION_OCEAN_RIFTS_VP">
 			<Text>Ocean Rifts</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_OCEAN_RIFTS_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_OCEAN_RIFTS_HELP_VP">
 			<Text>If this option is enabled, the map will be divided into two parts separated by meridional ocean rifts.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_ARCTIC_OCEAN_WIDTH">
+		<Row Tag="TXT_KEY_MAP_OPTION_ARCTIC_OCEAN_WIDTH_VP">
 			<Text>Polar Ocean Size</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_ARCTIC_OCEAN_WIDTH_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_ARCTIC_OCEAN_WIDTH_HELP_VP">
 			<Text>Adjusts the size of the polar oceans at the northernmost and southernmost edge of the map.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_ISLANDS_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_ISLANDS_HELP_VP">
 			<Text>Affects how many small islands are generated.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_PLATE_MOTION">
+		<Row Tag="TXT_KEY_MAP_OPTION_PLATE_MOTION_VP">
 			<Text>Plate Motion</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_PLATE_MOTION_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_PLATE_MOTION_HELP_VP">
 			<Text>Affects the speed at which plates move. Faster speed will result in higher and more frequent mountain ranges and in deeper ocean rifts.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_CONTINENTS">
+		<Row Tag="TXT_KEY_MAP_OPTION_CONTINENTS_VP">
 			<Text>Land Cohesion</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_CONTINENTS_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_CONTINENTS_HELP_VP">
 			<Text>Affects how much land plates cluster. A high level of land cohesion will result in a map with few, large continents. A low level of land cohesion will lead to a map with a higher amount of smaller landmasses.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_LAND">
+		<Row Tag="TXT_KEY_MAP_OPTION_LAND_VP">
 			<Text>Land Amount</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_LAND_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_LAND_HELP_VP">
 			<Text>Changes the total amount of land on the map.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_PLATES">
+		<Row Tag="TXT_KEY_MAP_OPTION_PLATES_VP">
 			<Text>Number of Plates</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_PLATES_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_PLATES_HELP_VP">
 			<Text>Affects the number of tectonic plates that will be used in map generation. More plates will result in more intricate structures.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_COASTAL_START">
+		<Row Tag="TXT_KEY_MAP_OPTION_COASTAL_START_VP">
 			<Text>Force Coastal Start</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_COASTAL_START_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_COASTAL_START_HELP_VP">
 			<Text>Force every civilization to start on coast, if possible.</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_START_PLACEMENT">
+		<Row Tag="TXT_KEY_MAP_OPTION_START_PLACEMENT_VP">
 			<Text>Start Placement</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_START_PLACEMENT_HELP">
+		<Row Tag="TXT_KEY_MAP_OPTION_START_PLACEMENT_HELP_VP">
 			<Text>Choose the regional division method that affects the start placement for major civilizations.</Text>
 		</Row>
 
-		<Row Tag="TXT_KEY_MAP_OPTION_SQUARED">
+		<Row Tag="TXT_KEY_MAP_OPTION_SQUARED_VP">
 			<Text>Squared</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SQUARISH">
+		<Row Tag="TXT_KEY_MAP_OPTION_SQUARISH_VP">
 			<Text>Squarish</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_RECTANGULAR">
+		<Row Tag="TXT_KEY_MAP_OPTION_RECTANGULAR_VP">
 			<Text>Rectangular (Standard)</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_WIDE_RECTANGULAR">
+		<Row Tag="TXT_KEY_MAP_OPTION_WIDE_RECTANGULAR_VP">
 			<Text>Wide Rectangular</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_RECTILINEAR">
+		<Row Tag="TXT_KEY_MAP_OPTION_RECTILINEAR_VP">
 			<Text>Rectilinear</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_80">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_80_VP">
 			<Text>Compressed - 80%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_85">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_85_VP">
 			<Text>Squeezed - 85%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_90">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_90_VP">
 			<Text>Reduced - 90%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_95">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_95_VP">
 			<Text>Smaller - 95%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_100">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_100_VP">
 			<Text>Normal - 100%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_105">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_105_VP">
 			<Text>Plus - 105%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_110">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_110_VP">
 			<Text>Extra - 110%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_115">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_115_VP">
 			<Text>Super - 115%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_120">
+		<Row Tag="TXT_KEY_MAP_OPTION_SIZE_120_VP">
 			<Text>Gigantic - 120%</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_TIGHT">
+		<Row Tag="TXT_KEY_MAP_OPTION_TIGHT_VP">
 			<Text>Tight</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_NARROW">
+		<Row Tag="TXT_KEY_MAP_OPTION_NARROW_VP">
 			<Text>Narrow</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_WIDE">
+		<Row Tag="TXT_KEY_MAP_OPTION_WIDE_VP">
 			<Text>Wide</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_NONE">
+		<Row Tag="TXT_KEY_MAP_OPTION_NONE_VP">
 			<Text>None</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_FEW">
+		<Row Tag="TXT_KEY_MAP_OPTION_FEW_VP">
 			<Text>Few</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_LESS">
+		<Row Tag="TXT_KEY_MAP_OPTION_LESS_VP">
 			<Text>Less</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_MORE">
+		<Row Tag="TXT_KEY_MAP_OPTION_MORE_VP">
 			<Text>More</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_MUCH_MORE">
+		<Row Tag="TXT_KEY_MAP_OPTION_MUCH_MORE_VP">
 			<Text>Much More</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SHALLOW">
+		<Row Tag="TXT_KEY_MAP_OPTION_SHALLOW_VP">
 			<Text>Shallow</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_EXTREME">
+		<Row Tag="TXT_KEY_MAP_OPTION_EXTREME_VP">
 			<Text>Extreme</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_SLOW">
+		<Row Tag="TXT_KEY_MAP_OPTION_SLOW_VP">
 			<Text>Slow</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_AVERAGE">
+		<Row Tag="TXT_KEY_MAP_OPTION_AVERAGE_VP">
 			<Text>Average</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_FAST">
+		<Row Tag="TXT_KEY_MAP_OPTION_FAST_VP">
 			<Text>Fast</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_RAMMING_SPEED">
+		<Row Tag="TXT_KEY_MAP_OPTION_RAMMING_SPEED_VP">
 			<Text>Ramming Speed!</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_FRAGMENTED">
+		<Row Tag="TXT_KEY_MAP_OPTION_FRAGMENTED_VP">
 			<Text>Fragmented</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_BALANCED">
+		<Row Tag="TXT_KEY_MAP_OPTION_BALANCED_VP">
 			<Text>Balanced</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_CLUSTERED">
+		<Row Tag="TXT_KEY_MAP_OPTION_CLUSTERED_VP">
 			<Text>Clustered</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_CONTIGUOUS">
+		<Row Tag="TXT_KEY_MAP_OPTION_CONTIGUOUS_VP">
 			<Text>Contiguous</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_ANY_CONTINENTS">
+		<Row Tag="TXT_KEY_MAP_OPTION_ANY_CONTINENTS_VP">
 			<Text>Any Continents</Text>
 		</Row>
-		<Row Tag="TXT_KEY_MAP_OPTION_LARGEST_LANDMASS">
+		<Row Tag="TXT_KEY_MAP_OPTION_LARGEST_LANDMASS_VP">
 			<Text>Largest Landmass</Text>
 		</Row>
 

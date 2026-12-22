@@ -879,7 +879,8 @@ struct SIntPairHash
 typedef tr1::unordered_map<SPathFinderStartPos, ReachablePlots, SPathFinderStartPosHash> TCachedMovePlots;
 typedef tr1::unordered_map<pair<int, int>, vector<int>, SIntPairHash> TCachedRangeAttackPlots; // (unit:plot) -> plots
 typedef tr1::unordered_map<int, unsigned short> TUnitFlagLookup;
-typedef tr1::unordered_map<DomainTypes, ReachablePlots> TCachedDistanceToTargetPlots;
+// Distances by plot index (land, sea). An empty table means use straight-line distance.
+typedef vector<pair<int, int> > TCachedDistanceToTargetPlots;
 
 //forward
 class CvTacticalPosition;
@@ -910,6 +911,12 @@ public:
 	void SetAdjacentImprovementDamage(int iValue) { nAdjacentEnemyImprovementDamage = iValue; }
 	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
+	// These values describe the real plot for the searching player, independent of simulated moves.
+	bool isFriendlyCitadel() const { return bFriendlyCitadel; }
+	bool isRevealedCamp() const { return bRevealedCamp; }
+	int getHostileImprovementDamage() const { return iHostileImprovementDamage; }
+	int getCityProximityBonus() const { return nCityProximityBonus; }
+	void addNonSimFriendlyUnit(const CvUnit* pUnit);
 	bool isBlockedByNonSimUnit(eTactPlotDomain eDomain = TD_BOTH, bool bMustBeFriendly = false) const;
 	bool isNicePlotForCitadel() const { return bMightWantCitadel; }
 
@@ -920,7 +927,7 @@ public:
 	//update fictional state
 	void friendlyUnitMovingIn(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment);
 	void friendlyUnitMovingOut(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment);
-	bool removeEnemyUnitIfPresent();
+	bool removeEnemyUnitIfPresent(bool bMovingIn = false);
 
 	unsigned char getEnemyDistance(eTactPlotDomain eDomain = TD_BOTH) const;
 	void setEnemyDistance(eTactPlotDomain eDomain, int iDistance);
@@ -936,7 +943,7 @@ public:
 	void SetSimUnitBlocking(eTactPlotDomain tactDomain) { bSimUnitBlocking[tactDomain] = true; }
 
 	int getNumVisiblePlotsRange2() const { return (int)nVisiblePlotsNearEnemyRange2; }
-	int getNumVisiblePlotsRange3() const { return (int)nVisiblePlotsNearEnemyRange2; }
+	int getNumVisiblePlotsRange3() const { return (int)nVisiblePlotsNearEnemyRange3; }
 	void setNumVisiblePlotsRange2(int count) { nVisiblePlotsNearEnemyRange2 = (unsigned char)count; }
 	void setNumVisiblePlotsRange3(int count) { nVisiblePlotsNearEnemyRange3 = (unsigned char)count; }
 
@@ -972,11 +979,16 @@ protected:
 	bool bEdgeOfTheKnownWorldUnknown : 1;
 	//neighboring plot is not part of sim and invisible, updated after adding a newly visible plot
 	bool bEdgeOfTheKnownWorld : 1;
+	// Fixed when the plot joins the search.
+	bool bFriendlyCitadel : 1;
+	bool bRevealedCamp : 1;
+	unsigned char nCityProximityBonus;
 	//updated after pillage
 	unsigned char nAdjacentEnemyImprovementDamage;
 	//updated on turn end
 	bool bFriendlyDefenderEndTurn:1;
 	bool bSimUnitBlocking[3];
+	int iHostileImprovementDamage;
 };
 
 //forward
@@ -1062,6 +1074,8 @@ struct AttackKey
 	int iPrevSelfDamage;
 	int iPrevUnitDamage;
 	int iPrevCityDamage;
+	// the attack's neighborhood record, as the estimate depends on where other units stand
+	SCombatNeighborhood neighborhood;
 
 	bool operator==(const AttackKey& rhs) const
 	{
@@ -1071,7 +1085,8 @@ struct AttackKey
 			iGarrisonId == rhs.iGarrisonId &&
 			iPrevSelfDamage == rhs.iPrevSelfDamage &&
 			iPrevUnitDamage == rhs.iPrevUnitDamage &&
-			iPrevCityDamage == rhs.iPrevCityDamage;
+			iPrevCityDamage == rhs.iPrevCityDamage &&
+			neighborhood == rhs.neighborhood;
 	}
 };
 
@@ -1087,6 +1102,7 @@ struct AttackKeyHash
 		h ^= (size_t)k.iPrevSelfDamage + 0x9e3779b9 + (h << 6) + (h >> 2);
 		h ^= (size_t)k.iPrevUnitDamage + 0x9e3779b9 + (h << 6) + (h >> 2);
 		h ^= (size_t)k.iPrevCityDamage + 0x9e3779b9 + (h << 6) + (h >> 2);
+		h ^= k.neighborhood.hash() + 0x9e3779b9 + (h << 6) + (h >> 2);
 
 		return h;
 	}
@@ -1094,12 +1110,48 @@ struct AttackKeyHash
 
 class CDangerCache {
 public:
+	int getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage);
+	CDangerCache() : iGeneration(1), iSize(0) {}
+
 	void clear();
 	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int iDanger);
 	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, int& iDanger) const;
-protected:
+private:
+	struct Slot
+	{
+		DefendKey key;
+		int iDanger;
+		unsigned iGeneration;
+
+		Slot() : iDanger(0), iGeneration(0)
+		{
+			key.iDefenderId = 0;
+			key.iPlotId = 0;
+			key.iPrevDamage = 0;
+			key.iDamageHash = 0;
+		}
+	};
+
+	//returns the matching live slot or the first empty slot on its probe chain
+	size_t Probe(const DefendKey& key) const;
+	//rebuilds the table at a new power-of-two size, reinserting only live entries
+	void Resize(size_t iNewSize);
+
 	//key is defender id, plot, previous damage and a hash of unit damage dealt
-	std::tr1::unordered_map<DefendKey, int, DefendKeyHash> dangerStats;
+	std::vector<Slot> slots;
+
+	// use the same search generation for pairwise forecasts as for whole-plot danger.
+	struct DamageEntry
+	{
+		const CvUnit* pAttacker;
+		const CvUnit* pDefender;
+		const CvPlot* pPlot;
+		int iAttackerDamage, iDefenderDamage, iDealt, iReceived;
+		unsigned iGeneration;
+	};
+	std::vector<DamageEntry> attackDamage;
+	unsigned iGeneration; //slots carrying this stamp are live
+	size_t iSize; //number of live slots
 };
 
 //cached outcome of a simulated attack
@@ -1113,8 +1165,8 @@ struct AttackResult
 class CAttackCache {
 public:
 	void clear();
-	void storeAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, int iUnitDamageDealt, int iCityDamageDealt, int iDamageTaken);
-	bool findAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, int& iUnitDamageDealt, int& iCityDamageDealt, int& iDamageTaken) const;
+	void storeAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, const SCombatNeighborhood& neighborhood, int iUnitDamageDealt, int iCityDamageDealt, int iDamageTaken);
+	bool findAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, const SCombatNeighborhood& neighborhood, int& iUnitDamageDealt, int& iCityDamageDealt, int& iDamageTaken) const;
 protected:
 	//key is attacker id
 	std::tr1::unordered_map<AttackKey, AttackResult, AttackKeyHash> attackStats;
@@ -1174,11 +1226,56 @@ struct SCoWField {
 	}
 };
 
+// Adapted from VP64 VX4. A child copies all its scores in one allocation on its first write.
+class TacticalPlotScores
+{
+	typedef std::pair<int, short> Score;
+	std::vector<Score> scores;
+
+	struct ByUnit
+	{
+		// Compare only the unit ID, including when its score is negative.
+		bool operator()(const Score& a, const Score& b) const { return a.first < b.first; }
+	};
+
+public:
+	// Keep the root's allocation size when a child first changes its scores.
+	friend void CopyFromCoWParent(TacticalPlotScores& dst, const TacticalPlotScores& src)
+	{
+		CopyFromCoWParent(dst.scores, src.scores);
+	}
+
+	// Each unit can contribute at most one score.
+	void reserve(size_t units) { scores.reserve(units); }
+
+	// Missing units contribute zero without inserting into a shared parent.
+	short get(int id) const
+	{
+		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
+		return it != scores.end() && it->first == id ? it->second : 0;
+	}
+
+	// Replace an existing value or insert in unit order.
+	void set(int id, short value)
+	{
+		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
+		if (it != scores.end() && it->first == id)
+			it->second = value;
+		else
+			scores.insert(it, Score(id, value));
+	}
+
+	// Keep storage for the next position.
+	void clear() { scores.clear(); }
+	// Allow a hard pool reset to release storage.
+	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
+};
+
 class CvBasePosition
 {
 protected:
 	//for final sorting (does not include intermediate moves)
-	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
+	SCoWField<TacticalPlotScores> plotScores; // not additive (only the final plot value is included in the total evaluation)
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // sum of all above
@@ -1390,6 +1487,7 @@ protected:
 
 	// the pool releases expanded positions' state and recycles their buffers
 	friend class CvTactPosStorage;
+	friend class CvCombatPlacement;
 
 public:
 
@@ -1408,8 +1506,10 @@ public:
 	//fails under 32-bit address-space exhaustion (issue #13254). child
 	//positions inherit this capacity on first write (CopyFromCoWParent), so
 	//every plot copy has the same size and freed copies are reused.
-	void reservePlotStorage()
+	void reservePlotStorage(size_t units)
 	{
+		// Reserve scores once for this search.
+		plotScores.write().reserve(units);
 		tactPlots.write().reserve(MAX_TACT_PLOTS);
 		tactPlotLookup.write().reserve(MAX_TACT_PLOTS);
 	}
@@ -1431,9 +1531,8 @@ public:
 	bool addAvailableUnit(const CvUnit* pUnit);
 	int countChildren() const;
 	float getAggressionBias() const;
-	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType) const;
-	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain) const;
-	int getFirstBlockingUnitIDAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain) const;
+	bool canProbablyEndTurnAfterAssignment(const SUnitStats& unit, const CvTacticalPlot* endPlot, eUnitAssignmentType eAssignmentType, int iMoveDanger = -1) const;
+	int countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementStrategy moveType, DomainTypes eDomain, int* piFirstBlockingUnitID = NULL) const;
 	pair<int,int> doVisibilityUpdate(const STacticalAssignment& newAssignment);
 	bool isAttackablePlot(int iPlotIndex) const;
 	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment);
@@ -1442,6 +1541,7 @@ public:
 	const STacticalAssignment* getSupportCheckpointAttack() const;
 
 	const CvTacticalPlot* getTactPlot(int plotindex) const; //get a reference to a local tact plot or higher up in the tree if we didn't modify it
+	const CvTacticalPlot* getTactPlotForMove(int plotindex, const CvUnit* pUnit) const;
 	CvTacticalPlot* getTactPlotMutable(int plotindex); //this is dangerous! the reference returned by one call may become invalid when calling this a second time
 	const vector<CvTacticalPlot>& getTactPlots() const { return tactPlots.read(); };
 
@@ -1492,6 +1592,8 @@ protected:
 	int iLastToAttackPlotIndex;
 	DomainTypes eLastAttackerDomain;
 	int iWaitingUnits;
+	//the number of assignments when each support group ended, ie when the search moved on to the next attack
+	vector<size_t> supportGroupEnds;
 
 	//dummy to avoid returning temporaries
 	CvPlot dummyPlot;
@@ -1507,7 +1609,7 @@ protected:
 public:
 	CvSupportPosition();
 
-	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits);
+	void initFromTacticalPosition(const CvTacticalPosition& tactPos, const CvTacticalPosition& finalTactPos, const vector<const CvUnit*>& ourUnits, bool bFinalOnly = false);
 	void initFromParent(const CvSupportPosition& parent);
 
 	AddAssignmentResult addAssignment(const STacticalAssignment& newAssignment, const CvTacticalPosition* nextTacticalPosition);
@@ -1521,14 +1623,14 @@ public:
 	const CvSupportPosition* getParent() const { return parentPosition; }
 	const CvTacticalPosition* GetTacticalPosition() const { return tacticalPosition; }
 	const CvTacticalPosition* GetFinalTacticalPosition() const { return finalTacticalPosition; }
-	void UpdateTacticalPosition(const CvTacticalPosition& tactPos);
+	void UpdateTacticalPosition(const CvTacticalPosition& tactPos, bool bAfterAttack);
 	const vector<SUnitStats>& GetFinalCombatPositions() const { return finalCombatPositionUnits.read(); }
 	const vector<CvSupportPosition*>& getChildren() const { return childPositions; }
 
 	bool makeNextAssignments(int iMaxBranches, int iMaxChoicesPerUnit, CvSupportPosStorage& storage,
 		vector<CvSupportPosition*>& openPositionsHeap, vector<CvSupportPosition*>& completedPositions,
 		const PrPositionSortHeapGeneration& heapSort,
-		const map<const CvTacticalPosition*, const CvTacticalPosition*>& nextAttackPosition);
+		const vector<const CvTacticalPosition*>& checkpoints);
 	void getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount, bool bLastPosition) const;
 
 	bool HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const;
@@ -1539,6 +1641,7 @@ public:
 	int GetLastToAttackPlotIndex() const { return iLastToAttackPlotIndex; }
 	// NO_DOMAIN marks a checkpoint used only for final positioning.
 	DomainTypes GetLastAttackerDomain() const { return eLastAttackerDomain; }
+	const vector<size_t>& GetSupportGroupEnds() const { return supportGroupEnds; }
 	int GetNumWaitingUnits() const { return iWaitingUnits; }
 };
 
@@ -1548,7 +1651,7 @@ public:
 	// reserves the spare lists up front so they never reallocate. Every buffer sits in
 	// a slot or a spare list, and new ones are made only when the list is empty, so a list never
 	// holds more buffers than the slots have fields of its type: one plot table and three unit lists.
-	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache()
+	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(), pHeldPosition(NULL)
 	{
 		spareTactPlots.reserve(iPreallocationSize);
 		spareUnitLists.reserve(3 * iPreallocationSize);
@@ -1574,6 +1677,27 @@ public:
 	int consumeOne() { return iCount++; }
 	CAttackCache& getAttackCache() { return attackCache; }
 	CDangerCache& getDangerCache() { return dangerCache; }
+	// Returns the unit facts and aura providers shared by this search.
+	SNeighborhoodCache& getNeighborhoodCache() { return neighborhoodCache; }
+	// holds a position while its units are scored. Scoring never changes the position, so its records share
+	// one planned-board index and remembered attacker sides until the release.
+	void holdPlacement(const CvTacticalPosition& position)
+	{
+		pHeldPosition = &position;
+		heldPlacement.unbind();
+		neighborhoodCache.forgetHeldAttackerSides();
+	}
+	// ends the hold and forgets its index and attacker sides before the position can change.
+	void releasePlacement()
+	{
+		pHeldPosition = NULL;
+		heldPlacement.unbind();
+		neighborhoodCache.forgetHeldAttackerSides();
+	}
+	// whether records of a position may use the held placement
+	bool isHeld(const CvTacticalPosition& position) const { return pHeldPosition == &position; }
+	// the planned-board index of the held position, bound by its first record
+	CvCombatPlacement& getHeldPlacement() { return heldPlacement; }
 
 	//builds the shared lookup once the root has added its initial plots
 	void buildRootTactPlotSlots(CvTacticalPosition& root, int iMapPlots)
@@ -1615,6 +1739,11 @@ protected:
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
 	CDangerCache dangerCache; //performance optimization, unit strength calculation takes too long
+	// reused by every neighborhood record of a search; reset clears the cache
+	SNeighborhoodCache neighborhoodCache;
+	// the position whose units are being scored, and its planned-board index
+	const CvTacticalPosition* pHeldPosition;
+	CvCombatPlacement heldPlacement;
 	// buffers released by expanded positions, waiting for a new child to take them
 	vector<vector<CvTacticalPlot>> spareTactPlots;
 	vector<vector<SUnitStats>> spareUnitLists;
@@ -1735,11 +1864,17 @@ namespace TacticalAIHelpers
 	bool IsCloseToContestedBorder(CvPlayer* pPlayer, CvPlot* pPlot);
 
 	std::vector<CvPlot*> GetPlotsForRangedAttack(const CvPlot* pTarget, const CvUnit* pUnit, int iRange, bool bCheckOccupied);
+	// a neighborhood record, if given, supplies every term that depends on other units (see SCombatNeighborhood)
 	int GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pDefenderPlot, const CvPlot* pAttackerPlot, int& iAttackerDamage, 
-									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraDefenderDamage=0, bool bQuickAndDirty = false);
+									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraDefenderDamage=0, bool bQuickAndDirty = false,
+									const SCombatNeighborhood* pNeighborhood = NULL);
 	int GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, int& iAttackerDamage, int& iGarrisonDamage,
 									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraCityDamage=0, int iExtraGarrisonDamage=0, bool bQuickAndDirty = false,
-									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL);
+									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL, const SCombatNeighborhood* pNeighborhood = NULL);
+	// the neighborhood record of an attack in a search position, with our units at their planned plots and
+	// units the plan has killed left out. pDefender is NULL for a city target.
+	void BuildCombatNeighborhood(const CvTacticalPosition& position, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
+									const CvPlot* pTargetPlot, SCombatNeighborhood& neighborhood);
 	bool KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemyUnit);
 	bool IsSuicideMeleeAttack(const CvUnit* pAttacker, CvPlot* pTarget);
 	bool CanKillTarget(const CvUnit* pAttacker, CvPlot* pTarget);

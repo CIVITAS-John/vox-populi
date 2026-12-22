@@ -7,9 +7,9 @@
     <Guid>24923240-e4fb-4bf6-8f0e-6e5b6cf4d3c2</Guid>
     <ModVersion>1</ModVersion>
     <Stability>Stable</Stability>
-    <Teaser>(5.5.0) Vox Populi Compatibility and LUA (EUI Version)</Teaser>
+    <Teaser>(5.5.1) Vox Populi Compatibility and LUA (EUI Version)</Teaser>
     <Description>Contains LUA and mod compatibility files for Vox Populi if using EUI.</Description>
-    <Authors>Gazebo</Authors>
+    <Authors>Vox Populi Team</Authors>
     <SpecialThanks>
     </SpecialThanks>
     <Categories>$Categories$</Categories>
@@ -18,6 +18,7 @@
     <SupportsSinglePlayer>true</SupportsSinglePlayer>
     <SupportsMultiplayer>true</SupportsMultiplayer>
     <SupportsMac>true</SupportsMac>
+	<Homepage>https://forums.civfanatics.com/forums/vox-populi.497</Homepage>
     <AssemblyName>Mod Template</AssemblyName>
     <RootNamespace>Mod Template</RootNamespace>
     <ModActions>
@@ -37,8 +38,6 @@
         <FileName>ImprovedTopPanel/Text.xml</FileName>
       </Action>
     </ModActions>
-    <Homepage>
-    </Homepage>
     <ModReferences>
     </ModReferences>
     <ModDependencies>

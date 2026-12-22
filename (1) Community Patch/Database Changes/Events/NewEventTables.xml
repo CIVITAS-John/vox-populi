@@ -68,10 +68,18 @@
 			{2_InstantYield}
 			{3_CityYield}
 			{4_GPChange}
-			{5_Turns}
-			USE NEXT 2 ONLY IF AN ESPIONAGE EVENT!
+			{5_Turns} (includes the word: "for {5_Turns}" shows "for 10 Turns")
+			USE NEXT 3 ONLY IF AN ESPIONAGE EVENT!
 			{6_PlayerEventEffect}
 			{7_AmountToSteal}
+			{8_Num} (spy mission tooltip only: BlockBuildingTurns, else NoTourismTurns, else SapCityTurns, else StealFromTreasuryPercent)
+
+		Spy Mission Effect text (SpyMissionEffect: the notifications when a spy mission succeeds and when its effects end):
+			{1_TechName}
+			{2_GreatWorkName}
+			{3_AmountStolen}
+			{5_Duration} (a line of its own, "Lasts for: 10 Turns"; empty when the effects end, so put it at the end)
+			{8_Num} (as in the Help text)
 
 		EventChoiceNotifications (see two tables below) also have access to this:
 			Player Choices:

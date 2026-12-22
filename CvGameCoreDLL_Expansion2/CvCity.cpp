@@ -552,6 +552,8 @@ CvCity::CvCity() :
 //	--------------------------------------------------------------------------------
 CvCity::~CvCity()
 {
+	SCRIPTING_UID_INVALIDATE_NOW();
+	
 	CvCityManager::OnCityDestroyed(this);
 
 	//really shouldn't happen that it's not present, but there was a crash here
@@ -849,6 +851,8 @@ void CvCity::init(int iID, PlayerTypes eOwner, int iX, int iY, bool bBumpUnits, 
 	}
 
 	// Update Proximity between this Player and all others
+	// The closest city map does not have this city yet (initCity marks it dirty only after init), so mark it dirty first
+	GC.getGame().SetClosestCityMapDirty();
 	kOwner.DoUpdateProximityToPlayers();
 
 	UpdateYieldsFromExistingFriendsAndAllies(false);
@@ -5089,7 +5093,7 @@ CvString CvCity::GetScaledSpyEffectText(CityEventChoiceTypes eEventChoice, bool 
 	localizedCoreText << (iGWID != -1 ? GC.getGame().GetGameCulture()->GetGreatWorkName(iGWID) : "");
 	localizedCoreText << iAmountStolen;
 	localizedCoreText << "";
-	if (pkEventChoiceInfo->Expires() && !bSpyMissionEnd)
+	if (pkEventChoiceInfo->getEventDuration() > 0 && !bSpyMissionEnd)
 	{
 		int iDuration = pkEventChoiceInfo->getEventDuration();
 		if (pkEventChoiceInfo->isEventDurationScaling())
@@ -9660,6 +9664,33 @@ bool CvCity::IsHasFeatureLocal(FeatureTypes eFeature) const
 	return bFoundFeature;
 }
 //	--------------------------------------------------------------------------------
+/// Does this City own a plot with eImprovement? Pillaged improvements only count if bTestVisible
+bool CvCity::IsHasImprovementLocal(ImprovementTypes eImprovement, bool bTestVisible) const
+{
+	VALIDATE_OBJECT();
+	PRECONDITION(eImprovement > -1 && eImprovement < GC.getNumImprovementInfos(), "Invalid improvement index.");
+
+	for (std::set<int>::const_iterator it = m_siPlots.begin(); it != m_siPlots.end(); ++it)
+	{
+		const CvPlot* pLoopPlot = GC.getMap().plotByIndex(*it);
+		if (!pLoopPlot)
+			continue;
+
+		if (pLoopPlot->getImprovementType() != eImprovement)
+			continue;
+
+		if (pLoopPlot->getOwner() != getOwner() || pLoopPlot->getOwningCityID() != GetID())
+			continue;
+
+		if (!bTestVisible && pLoopPlot->IsImprovementPillaged())
+			continue;
+
+		return true;
+	}
+
+	return false;
+}
+//	--------------------------------------------------------------------------------
 /// Does this City have eResource nearby?
 bool CvCity::IsHasResourceLocal(ResourceTypes eResource, bool bTestVisible) const
 {
@@ -9910,6 +9941,26 @@ bool CvCity::IsBuildingLocalResourceValid(BuildingTypes eBuilding, bool bTestVis
 		// Otherwise, prepare the temp tooltip
 		CvResourceInfo* pOrResource = GC.getResourceInfo(eOrResource);
 		GC.getGame().BuildCannotPerformActionHelpText(&tempTooltip, "TXT_KEY_NO_ACTION_BUILDING_LOCAL_RESOURCE", pOrResource->GetTextKey(), pOrResource->GetIconString());
+	}
+
+	// Improvements share the OR requirement with the resources
+	for (uint uiPrereq = 0; uiPrereq < pBuildingInfo->GetLocalImprovementOrSize(); uiPrereq++)
+	{
+		ImprovementTypes eOrImprovement = static_cast<ImprovementTypes>(pBuildingInfo->GetLocalImprovementOr(uiPrereq));
+		bNeedAnyOr = true;
+
+		// City has improvement locally
+		if (IsHasImprovementLocal(eOrImprovement, bTestVisible))
+		{
+			bHasAnyOr = true;
+			continue;
+		}
+
+		if (!toolTipSink)
+			continue;
+
+		CvImprovementEntry* pOrImprovement = GC.getImprovementInfo(eOrImprovement);
+		GC.getGame().BuildCannotPerformActionHelpText(&tempTooltip, "TXT_KEY_NO_ACTION_BUILDING_LOCAL_IMPROVEMENT", pOrImprovement->GetTextKey());
 	}
 
 	if (!bHasAllAnd || (bNeedAnyOr && !bHasAnyOr))
@@ -13895,7 +13946,7 @@ void CvCity::processBuilding(BuildingTypes eBuilding, int iChange, bool bFirst, 
 					{
 						plot()->AddArchaeologicalRecord(CvTypes::getARTIFACT_ANCIENT_RUIN(), GET_PLAYER(getOwner()).GetCurrentEra(), getOwner(), NO_PLAYER, /*bIgnoreNormalRestrictions*/ true);
 					}
-					GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(plot());
+					GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(plot(), iI);
 					if (eGreatArtifact != NO_GREAT_WORK)
 					{
 						GreatWorkClass eClass = CultureHelpers::GetGreatWorkClass(eGreatArtifact);
@@ -29914,10 +29965,13 @@ void CvCity::produce(UnitTypes eTrainUnit, UnitAITypes eTrainAIUnit, bool bCanOv
 					{
 						CvUnit* pFreeUnit = CreateUnit(eFreeUnit, NO_UNITAI, REASON_TRAIN);
 						if (!pFreeUnit->jumpToNearestValidPlot())
+						{
 							pFreeUnit->kill(false); // Could not find a valid spot!
+							pFreeUnit = NULL;
+						}
 
 						CvNotifications* pNotifications = kOwner.GetNotifications();
-						if (pNotifications)
+						if (pNotifications && pFreeUnit)
 						{
 							Localization::String strText = Localization::Lookup("TXT_KEY_NOTIFICATION_CONQUEST_OF_WORLD_UNIT");
 							strText << pFreeUnit->getNameKey() << getNameKey();

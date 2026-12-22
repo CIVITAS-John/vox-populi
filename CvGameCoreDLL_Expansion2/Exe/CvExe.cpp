@@ -127,6 +127,61 @@ const int CITY_ART_DIRTY_PALACE = 13;
 // Buildings with this PreferredDisplayPosition go to the Palace position
 const int CITY_ART_PALACE_POSITION = 32;
 
+const ExeSymbol TERRAIN_RESERVE_SYMBOLS[] =
+{
+	EXE_g_cvTerrainSampler,
+	EXE_cvTerrainSampler_WordBlocks,
+	EXE_cvTerrainSampler_ByteBlocks,
+	EXE_TerrainBlockPool_Size,
+	EXE_TerrainBlockPool_Capacity,
+	EXE_TerrainBlockPool_ResizeWords,
+	EXE_TerrainBlockPool_ResizeBytes,
+};
+
+const ExeSymbol TERRAIN_COMPACT_SYMBOLS[] =
+{
+	EXE_g_cvTerrainSampler,
+	EXE_cvTerrainSampler_WordBlocks,
+	EXE_cvTerrainSampler_ByteBlocks,
+	EXE_TerrainBlockPool_Size,
+	EXE_TerrainBlockPool_Capacity,
+	EXE_TerrainBlockPool_ResizeWords,
+	EXE_TerrainBlockPool_ResizeBytes,
+	EXE_TerrainBlockGrid_BlocksW,
+	EXE_TerrainBlockGrid_BlocksH,
+	EXE_TerrainBlockGrid_Entries,
+	EXE_TerrainBlockGrid_FreeHead,
+	EXE_TerrainBlockGrid_Live,
+	EXE_TerrainBlockGrid_Blocks,
+	EXE_TerrainWordGrid_Init,
+	EXE_TerrainByteGrid_SetTexel,
+	EXE_cvMarshSimSystem_StampTexel,
+};
+
+// Terrain block grid entry: WORD state at 0, DWORD at 4
+const unsigned int TERRAIN_ENTRY_SIZE = 8;
+const WORD TERRAIN_BLOCK_IN_POOL = 0;
+const WORD TERRAIN_BLOCK_INLINE = 1;
+const DWORD TERRAIN_NO_FREE_BLOCK = 0x0FFFFFFF;
+const unsigned int TERRAIN_BLOCK_TEXELS = 16 * 16;
+
+// Keeps the pool size in bytes below 2 GB
+const DWORD TERRAIN_MAX_BLOCKS = 0x00400000;
+
+// Spare pool blocks left after compacting a grid. An inline block needs a
+// pool block again when the engine writes one of its texels; when no spare
+// block is left the engine doubles the pool, and if that allocation fails
+// it writes past the end of the old one. Without the compaction every block
+// has its pool block and the pool never grows during play, so it must not
+// grow with it either. Heights are not written during play: a small spare.
+// Terrain kinds are written only by the marsh stamp, where the height is
+// between the two limits (cvMarshSimSystem_StampTexel): the byte grid keeps
+// a spare block for every inline block that has such a height.
+const unsigned int TERRAIN_WORD_SPARE_PERCENT = 2;
+const unsigned int TERRAIN_WORD_MIN_SPARE_BLOCKS = 256;
+const WORD TERRAIN_MARSH_ABOVE_HEIGHT = 0x32C8;
+const WORD TERRAIN_MARSH_BELOW_HEIGHT = 0x4650;
+
 bool HasSymbols(const ExeSymbol* aSymbols, unsigned int uiCount)
 {
 	for (unsigned int i = 0; i < uiCount; ++i)
@@ -253,6 +308,279 @@ bool IsTunerListening(const BYTE* pListener)
 	);
 
 	return dwSocket != 0;
+}
+
+#ifdef VPDEBUG
+//! Every texel of a terrain block grid, read the way the engine reads it,
+//! hashed (FNV-1a over the texel values in entry order).
+DWORD HashTerrainGrid(const BYTE* pEntries, DWORD dwBlocks,
+	const BYTE* pPool, unsigned int uiTexelBytes)
+{
+	DWORD dwHash = 2166136261u;
+
+	for (DWORD i = 0; i < dwBlocks; ++i)
+	{
+		const BYTE* pEntry = pEntries + i * TERRAIN_ENTRY_SIZE;
+		const WORD wState = *reinterpret_cast<const WORD*>(pEntry);
+		const DWORD dwField = *reinterpret_cast<const DWORD*>(pEntry + 4);
+		const BYTE* pBlock = wState == TERRAIN_BLOCK_INLINE ? NULL
+			: pPool + dwField * TERRAIN_BLOCK_TEXELS * uiTexelBytes;
+
+		for (unsigned int j = 0; j < TERRAIN_BLOCK_TEXELS; ++j)
+		{
+			DWORD dwValue = 0;
+
+			if (pBlock == NULL)
+			{
+				dwValue = uiTexelBytes == 2 ? (dwField & 0xFFFF) : (dwField & 0xFF);
+			}
+			else if (uiTexelBytes == 2)
+			{
+				dwValue = reinterpret_cast<const WORD*>(pBlock)[j];
+			}
+			else
+			{
+				dwValue = pBlock[j];
+			}
+
+			dwHash = (dwHash ^ dwValue) * 16777619u;
+		}
+	}
+
+	return dwHash;
+}
+#endif
+
+//! Whether the marsh stamp can write a texel of the byte grid's block that
+//! has this entry in the word grid
+bool CanMarshWriteBlock(const BYTE* pHeightEntry, const BYTE* pHeightPool)
+{
+	const DWORD dwField = *reinterpret_cast<const DWORD*>(pHeightEntry + 4);
+
+	if (*reinterpret_cast<const WORD*>(pHeightEntry) == TERRAIN_BLOCK_INLINE)
+	{
+		const WORD wHeight = static_cast<WORD>(dwField);
+
+		return wHeight > TERRAIN_MARSH_ABOVE_HEIGHT
+			&& wHeight < TERRAIN_MARSH_BELOW_HEIGHT;
+	}
+
+	const WORD* pHeights =
+		reinterpret_cast<const WORD*>(pHeightPool) + dwField * TERRAIN_BLOCK_TEXELS;
+
+	for (unsigned int i = 0; i < TERRAIN_BLOCK_TEXELS; ++i)
+	{
+		if (
+			pHeights[i] > TERRAIN_MARSH_ABOVE_HEIGHT
+			&& pHeights[i] < TERRAIN_MARSH_BELOW_HEIGHT
+		)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+//! What CompactTerrainGrid did to one grid, in blocks
+struct TerrainGridCompaction
+{
+	DWORD dwBefore;
+	DWORD dwCapacityBefore;
+	DWORD dwKept;
+	DWORD dwCapacity;
+};
+
+//! Turns every pool block of a terrain block grid whose texels all hold one
+//! value back into an inline entry, moves the remaining blocks to the front
+//! of the pool in their order, and shrinks the pool with the engine's own
+//! resize, leaving the spare blocks play can need. Works only on a grid as
+//! StartupGame leaves it (every entry in the pool, one pool block each, none
+//! free) and changes nothing otherwise. Every texel reads the same before
+//! and after. dwHeightPool: 0 for the word grid; for the byte grid, the word
+//! grid's pool, already compacted.
+Exe::Reason CompactTerrainGrid(
+	DWORD dwPool,
+	unsigned int uiTexelBytes,
+	DWORD dwHeightPool,
+	TerrainGridCompaction& kResult
+)
+{
+	const DWORD dwGrid = dwPool - ExeApi::TerrainBlockGrid_Blocks();
+	const DWORD dwSizeField = dwPool + ExeApi::TerrainBlockPool_Size();
+	const DWORD dwBlocksW = ReadDword(dwGrid + ExeApi::TerrainBlockGrid_BlocksW());
+	const DWORD dwBlocksH = ReadDword(dwGrid + ExeApi::TerrainBlockGrid_BlocksH());
+	const DWORD dwSize = ReadDword(dwSizeField);
+
+	kResult.dwBefore = dwSize;
+	kResult.dwCapacityBefore =
+		ReadDword(dwPool + ExeApi::TerrainBlockPool_Capacity());
+	kResult.dwKept = dwSize;
+	kResult.dwCapacity = kResult.dwCapacityBefore;
+
+	// No map, or already compacted (the engine calls this again without
+	// building the map again)
+	if (
+		dwSize == 0
+		|| dwBlocksW == 0
+		|| dwBlocksH > TERRAIN_MAX_BLOCKS / dwBlocksW
+		|| dwSize != dwBlocksW * dwBlocksH
+		|| ReadDword(dwGrid + ExeApi::TerrainBlockGrid_FreeHead()) != TERRAIN_NO_FREE_BLOCK
+		|| ReadDword(dwGrid + ExeApi::TerrainBlockGrid_Live()) != dwSize
+		|| kResult.dwCapacityBefore < dwSize
+	)
+	{
+		return Exe::REASON_UNAVAILABLE;
+	}
+
+	const BYTE* pHeightEntries = NULL;
+	const BYTE* pHeightPool = NULL;
+
+	if (dwHeightPool != 0)
+	{
+		const DWORD dwHeightGrid =
+			dwHeightPool - ExeApi::TerrainBlockGrid_Blocks();
+
+		// Both grids must have the same blocks
+		if (
+			ReadDword(dwHeightGrid + ExeApi::TerrainBlockGrid_BlocksW()) != dwBlocksW
+			|| ReadDword(dwHeightGrid + ExeApi::TerrainBlockGrid_BlocksH()) != dwBlocksH
+		)
+		{
+			return Exe::REASON_UNAVAILABLE;
+		}
+
+		pHeightEntries = reinterpret_cast<const BYTE*>(
+			ReadDword(dwHeightGrid + ExeApi::TerrainBlockGrid_Entries()));
+		pHeightPool = reinterpret_cast<const BYTE*>(ReadDword(dwHeightPool));
+	}
+
+	BYTE* pEntries = reinterpret_cast<BYTE*>(
+		ReadDword(dwGrid + ExeApi::TerrainBlockGrid_Entries()));
+	BYTE* pPool = reinterpret_cast<BYTE*>(ReadDword(dwPool));
+	const unsigned int uiBlockBytes = TERRAIN_BLOCK_TEXELS * uiTexelBytes;
+
+	if (
+		!IsReadable(pEntries, dwSize * TERRAIN_ENTRY_SIZE)
+		|| !IsReadable(pPool, dwSize * uiBlockBytes)
+	)
+	{
+		return Exe::REASON_UNAVAILABLE;
+	}
+
+	// The entry that uses each pool block; every entry must use its own
+	const DWORD NO_ENTRY = 0xFFFFFFFF;
+	std::vector<DWORD> aEntryOfBlock(dwSize, NO_ENTRY);
+
+	for (DWORD i = 0; i < dwSize; ++i)
+	{
+		const BYTE* pEntry = pEntries + i * TERRAIN_ENTRY_SIZE;
+		const DWORD dwBlock = *reinterpret_cast<const DWORD*>(pEntry + 4);
+
+		if (
+			*reinterpret_cast<const WORD*>(pEntry) != TERRAIN_BLOCK_IN_POOL
+			|| dwBlock >= dwSize
+			|| aEntryOfBlock[dwBlock] != NO_ENTRY
+		)
+		{
+			return Exe::REASON_UNAVAILABLE;
+		}
+
+		aEntryOfBlock[dwBlock] = i;
+	}
+
+#ifdef VPDEBUG
+	const DWORD dwHashBefore =
+		HashTerrainGrid(pEntries, dwSize, pPool, uiTexelBytes);
+#endif
+
+	DWORD dwKept = 0;
+	DWORD dwMarshSpare = 0;
+
+	for (DWORD dwBlock = 0; dwBlock < dwSize; ++dwBlock)
+	{
+		const DWORD dwEntryOffset = aEntryOfBlock[dwBlock] * TERRAIN_ENTRY_SIZE;
+		BYTE* pBlock = pPool + dwBlock * uiBlockBytes;
+		BYTE* pEntry = pEntries + dwEntryOffset;
+
+		// All texels equal: each texel equals the next one
+		if (memcmp(pBlock, pBlock + uiTexelBytes, uiBlockBytes - uiTexelBytes) == 0)
+		{
+			const DWORD dwValue = uiTexelBytes == 2
+				? *reinterpret_cast<const WORD*>(pBlock)
+				: *pBlock;
+
+			*reinterpret_cast<DWORD*>(pEntry + 4) = dwValue;
+			*reinterpret_cast<WORD*>(pEntry) = TERRAIN_BLOCK_INLINE;
+
+			if (
+				pHeightEntries != NULL
+				&& CanMarshWriteBlock(pHeightEntries + dwEntryOffset, pHeightPool)
+			)
+			{
+				++dwMarshSpare;
+			}
+
+			continue;
+		}
+
+		// dwKept < dwBlock here, so the two blocks do not overlap
+		if (dwKept != dwBlock)
+		{
+			memcpy(pPool + dwKept * uiBlockBytes, pBlock, uiBlockBytes);
+		}
+
+		*reinterpret_cast<DWORD*>(pEntry + 4) = dwKept;
+		++dwKept;
+	}
+
+	*reinterpret_cast<DWORD*>(dwSizeField) = dwKept;
+	*reinterpret_cast<DWORD*>(dwGrid + ExeApi::TerrainBlockGrid_Live()) = dwKept;
+
+	const DWORD dwSpare = pHeightEntries != NULL
+		? dwMarshSpare
+		: std::max<DWORD>(
+			TERRAIN_WORD_MIN_SPARE_BLOCKS,
+			dwKept / 100 * TERRAIN_WORD_SPARE_PERCENT);
+	const DWORD dwCapacity = dwKept + dwSpare;
+
+	// The engine's resize moves the kept blocks to a new array of exactly
+	// that many blocks and frees the old one
+	if (dwCapacity < kResult.dwCapacityBefore)
+	{
+		if (uiTexelBytes == 2)
+		{
+			ExeApi::TerrainBlockPool_ResizeWords(
+				reinterpret_cast<void*>(dwPool), dwCapacity);
+		}
+		else
+		{
+			ExeApi::TerrainBlockPool_ResizeBytes(
+				reinterpret_cast<void*>(dwPool), dwCapacity);
+		}
+
+		// If it cannot allocate, it keeps the old array (still valid) but
+		// records the smaller capacity: give back the old array's capacity
+		if (ReadDword(dwPool) == reinterpret_cast<DWORD>(pPool))
+		{
+			*reinterpret_cast<DWORD*>(
+				dwPool + ExeApi::TerrainBlockPool_Capacity()) =
+				kResult.dwCapacityBefore;
+		}
+	}
+
+	kResult.dwKept = ReadDword(dwSizeField);
+	kResult.dwCapacity = ReadDword(dwPool + ExeApi::TerrainBlockPool_Capacity());
+
+#ifdef VPDEBUG
+	const DWORD dwHashAfter = HashTerrainGrid(pEntries, dwSize,
+		reinterpret_cast<const BYTE*>(ReadDword(dwPool)), uiTexelBytes);
+	ASSERT(dwHashAfter == dwHashBefore,
+		"CompactTerrainGrid changed the terrain (%08X -> %08X)",
+		dwHashBefore, dwHashAfter);
+#endif
+
+	return Exe::REASON_OK;
 }
 
 bool s_bTunerAnnouncePending = false;
@@ -516,6 +844,144 @@ Exe::Reason Exe::TryRepairCityArt(const CvCity& kCity)
 		iArtEntry, kCity.getName().c_str(), uiSlot);
 
 	return REASON_OK;
+}
+
+//------------------------------------------------------------------------------
+Exe::Reason Exe::CanReleaseTerrainReserve()
+{
+	if (!MOD_BIN_HOOKS)
+	{
+		return REASON_BIN_HOOKS_OFF;
+	}
+
+	if (
+		!HasSymbols(
+			TERRAIN_RESERVE_SYMBOLS,
+			_countof(TERRAIN_RESERVE_SYMBOLS)
+		)
+	)
+	{
+		return REASON_UNSUPPORTED_EXE;
+	}
+
+	return REASON_OK;
+}
+
+Exe::Reason Exe::TryReleaseTerrainReserve()
+{
+	const Reason eReason = CanReleaseTerrainReserve();
+
+	if (eReason != REASON_OK)
+	{
+		return Refuse("TryReleaseTerrainReserve", eReason);
+	}
+
+	const DWORD dwSampler =
+		reinterpret_cast<DWORD>(ExeApi::g_cvTerrainSampler());
+	const DWORD dwWordPool =
+		dwSampler + ExeApi::cvTerrainSampler_WordBlocks();
+	const DWORD dwBytePool =
+		dwSampler + ExeApi::cvTerrainSampler_ByteBlocks();
+
+	const DWORD dwSize = ExeApi::TerrainBlockPool_Size();
+	const DWORD dwCapacity = ExeApi::TerrainBlockPool_Capacity();
+
+	// A map still holds blocks: the engine has not shut the last game's
+	// terrain down yet
+	if (
+		ReadDword(dwWordPool + dwSize) != 0
+		|| ReadDword(dwBytePool + dwSize) != 0
+	)
+	{
+		return Refuse("TryReleaseTerrainReserve", REASON_BUSY);
+	}
+
+	const DWORD dwWords = ReadDword(dwWordPool + dwCapacity);
+	const DWORD dwBytes = ReadDword(dwBytePool + dwCapacity);
+
+	if (dwWords == 0 && dwBytes == 0)
+	{
+		return REASON_OK;
+	}
+
+	ExeApi::TerrainBlockPool_ResizeWords(
+		reinterpret_cast<void*>(dwWordPool), 0);
+	ExeApi::TerrainBlockPool_ResizeBytes(
+		reinterpret_cast<void*>(dwBytePool), 0);
+
+	// 16x16 texels per block, 2 bytes and 1 byte per texel
+	CUSTOMLOG("Exe: TryReleaseTerrainReserve: freed %u + %u blocks (%u KB), now %u + %u",
+		(unsigned int)dwWords, (unsigned int)dwBytes,
+		(unsigned int)((dwWords * 512 + dwBytes * 256) / 1024),
+		(unsigned int)ReadDword(dwWordPool + dwCapacity),
+		(unsigned int)ReadDword(dwBytePool + dwCapacity)
+	);
+
+	return REASON_OK;
+}
+
+//------------------------------------------------------------------------------
+Exe::Reason Exe::CanCompactTerrain()
+{
+	if (!MOD_BIN_HOOKS)
+	{
+		return REASON_BIN_HOOKS_OFF;
+	}
+
+	if (!HasSymbols(TERRAIN_COMPACT_SYMBOLS, _countof(TERRAIN_COMPACT_SYMBOLS)))
+	{
+		return REASON_UNSUPPORTED_EXE;
+	}
+
+	return REASON_OK;
+}
+
+Exe::Reason Exe::TryCompactTerrain()
+{
+	const Reason eReason = CanCompactTerrain();
+
+	if (eReason != REASON_OK)
+	{
+		return Refuse("TryCompactTerrain", eReason);
+	}
+
+	// The engine builds and reads the terrain on the main thread
+	if (gDLL->IsGameCoreThread())
+	{
+		return Refuse("TryCompactTerrain", REASON_NOT_UI_THREAD);
+	}
+
+	const DWORD dwSampler =
+		reinterpret_cast<DWORD>(ExeApi::g_cvTerrainSampler());
+	const DWORD dwStart = GetTickCount();
+
+	const DWORD dwWordPool = dwSampler + ExeApi::cvTerrainSampler_WordBlocks();
+	const DWORD dwBytePool = dwSampler + ExeApi::cvTerrainSampler_ByteBlocks();
+
+	TerrainGridCompaction kWords = {};
+	TerrainGridCompaction kBytes = {};
+	const Reason eWords = CompactTerrainGrid(dwWordPool, 2, 0, kWords);
+
+	// The byte grid's spare depends on the heights
+	const Reason eBytes = eWords == REASON_OK
+		? CompactTerrainGrid(dwBytePool, 1, dwWordPool, kBytes)
+		: eWords;
+
+	// 2 and 1 bytes per texel
+	const unsigned int uiFreedKB =
+		((kWords.dwCapacityBefore - kWords.dwCapacity) * TERRAIN_BLOCK_TEXELS * 2
+		+ (kBytes.dwCapacityBefore - kBytes.dwCapacity) * TERRAIN_BLOCK_TEXELS) / 1024;
+
+	CUSTOMLOG("Exe: TryCompactTerrain: words %s %u -> %u blocks (capacity %u -> %u), bytes %s %u -> %u blocks (capacity %u -> %u), %u KB freed in %u ms",
+		GetReasonName(eWords), (unsigned int)kWords.dwBefore,
+		(unsigned int)kWords.dwKept, (unsigned int)kWords.dwCapacityBefore,
+		(unsigned int)kWords.dwCapacity,
+		GetReasonName(eBytes), (unsigned int)kBytes.dwBefore,
+		(unsigned int)kBytes.dwKept, (unsigned int)kBytes.dwCapacityBefore,
+		(unsigned int)kBytes.dwCapacity,
+		uiFreedKB, (unsigned int)(GetTickCount() - dwStart));
+
+	return eWords;
 }
 
 //------------------------------------------------------------------------------

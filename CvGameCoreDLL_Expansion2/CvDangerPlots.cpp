@@ -381,12 +381,12 @@ int CvDangerPlots::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison
 }
 
 /// Return the maximum amount of damage a unit could take at this plot
-int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
+int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
 	if(m_DangerPlots.empty() || !pUnit)
 		return 0;
 
-	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction);
+	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pCache);
 }
 
 std::vector<CvUnit*> CvDangerPlots::GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const
@@ -479,7 +479,7 @@ bool CvDangerPlots::ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility
 	if (!GET_PLAYER(m_ePlayer).isHuman(ISHUMAN_AI_UNITS))
 	{
 		bIgnoreVisibility |= pUnit->plot()->isCity();
-		bIgnoreVisibility |= pUnit->plot()->getRevealedImprovementType(pUnit->getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
+		bIgnoreVisibility |= pUnit->plot()->getRevealedImprovementType(GET_PLAYER(m_ePlayer).getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
 	}
 
 	if(!pUnit->plot()->isVisible(GET_PLAYER(m_ePlayer).getTeam()) && !bIgnoreVisibility)
@@ -689,19 +689,11 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 			iAttackerStrength *= (100 + pAttacker->GetAirSweepCombatModifier());
 			iAttackerStrength /= 100;
 
-			int iDefenderStrength = pUnit->GetMaxRangedCombatStrength(pUnit, /*pCity*/ NULL, false);
-			int iReceiverDamage = 0;
-			iCurrentAirSweepDamage = pUnit->getMeleeCombatDamage(iDefenderStrength, iAttackerStrength, iReceiverDamage,
-				/*bIncludeRand*/ false, pAttacker);
+			int iDefenderStrength = pUnit->GetMaxRangedCombatStrength(pAttacker, /*pCity*/ NULL, false);
+			int iAttackerDamageTaken = 0;
+			iCurrentAirSweepDamage = pAttacker->getMeleeCombatDamage(iAttackerStrength, iDefenderStrength, iAttackerDamageTaken,
+				/*bIncludeRand*/ false, pUnit);
 
-			// It's a slower to have this in the unit loop instead of after the best damage has been calculated, but it's also more accurate
-			if (iCurrentAirSweepDamage >= pAttacker->GetCurrHitPoints() && iReceiverDamage >= pUnit->GetCurrHitPoints())
-			{
-				if (iReceiverDamage + pUnit->getDamage() > iCurrentAirSweepDamage + pAttacker->getDamage())
-				{
-					iCurrentAirSweepDamage = pUnit->GetCurrHitPoints() - 1;
-				}
-			}
 			if (iCurrentAirSweepDamage > iBestAirSweepDamage)
 			{
 				iBestAirSweepDamage = iCurrentAirSweepDamage;
@@ -752,7 +744,7 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 }
 
 // Get the maximum damage unit could receive at this plot in the next turn (update this with CvUnitCombat changes!)
-int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
+int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
 	if (!m_pPlot || !pUnit)
 		return 0;
@@ -873,7 +865,10 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 
 			//if the attacker is not out of range, assume they need to move for the attack, so we don't know their plot
 			//todo: consider whether the enemy units would block each other from attacking?
-			int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
+			const CvPlot* pFrom = bOutOfRange ? NULL : pAttacker->plot();
+			int iDamage = pCache
+				? pCache->getAttackDamage(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, iExtraAttackerDamage, iExtraDamage)
+				: TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
 
 			//assume units will do AoE damage on move once per turn
 			int iAoEDamage = pAttacker->getAoEDamageOnMove();

@@ -3514,7 +3514,7 @@ CivApproachTypes CvDiplomacyAI::GetSurfaceApproach(PlayerTypes ePlayer) const
 		int iCachedSurfaceApproach = GetCachedSurfaceApproach(ePlayer);
 		if (iCachedSurfaceApproach == -1)
 		{
-			ASSERT(!gDLL->IsGameCoreThread(), "GetSurfaceApproach() has invalid return value (-1) from gamecore thread");
+			ASSERT(!CvGame::IsGameCoreUpdate(), "GetSurfaceApproach() has invalid return value (-1) from gamecore thread");
 			return CIV_APPROACH_NEUTRAL;
 		}
 		return (CivApproachTypes) iCachedSurfaceApproach;
@@ -25519,7 +25519,7 @@ void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness(bool bMyTurn)
 		bool bCapturedAnyCityWeWantToLiberate = false;
 		bool bWeAreInAnyDanger = false;
 		bool bAnySeriousDangerUs = false;
-		bool bAllWarsArePhony = false;
+		bool bAllWarsArePhony = true;
 		bool bFailedAnyVassalagePrereq = false;
 		int iLowestWarScore = 0;
 		int iLowestTurnsSinceCityCapture = INT_MAX;
@@ -25672,7 +25672,7 @@ void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness(bool bMyTurn)
 			continue;
 		}
 		// If this is a phony war and they're not in danger, let's offer peace.
-		else if (bAllWarsArePhony && !bTheyAreInAnyDanger)
+		else if (bPopulatedWarAllies && bAllWarsArePhony && !bTheyAreInAnyDanger)
 		{
 			vMakePeaceTeams.push_back(*it);
 			if (bLog)
@@ -45727,12 +45727,17 @@ static void checkAndUpdateStackingOpinionModifier(
     {
         int iTurnDifference = iTurn - (pThis->*getTurn)(ePlayer);
         int iDuration = pThis->AdjustModifierDuration(baseTurns, modifier, bInvert, true);
-		while (iTurnDifference >= iDuration && iStacks > 0)
+		if (iTurnDifference >= iDuration)
 		{
-			iStacks /= 2;
-			iTurnDifference -= iDuration;
+			do
+			{
+				iStacks /= 2;
+				iTurnDifference -= iDuration;
+			}
+			while (iTurnDifference >= iDuration && iStacks > 0);
+
+			(pThis->*setStacks)(ePlayer, iStacks);
 		}
-		(pThis->*setStacks)(ePlayer, iStacks);
     }
 }
 
