@@ -21,6 +21,7 @@ render/build.py). Prints no address.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -43,12 +44,15 @@ def _cmd(sb):
     return table.gen_command(sb)
 
 
-def collect(tables=None, symbols_dir=None, environ=None):
+def collect(tables=None, symbols_dir=None, environ=None, *, anchor_only=False):
     """(symbols, {build id: table dict}) or EmitError naming the setting and the command."""
     syms = table.symbols(symbols_dir)
     chash = table.catalogue_hash(symbols_dir)
     out = {}
     for b in builds.KNOWN:
+        # Vox Deorum: desktop builds use only the installed Steam 4390913 EXE.
+        if anchor_only and b != builds.ANCHOR:
+            continue
         try:
             # Vox Deorum: prefer this ticket's generated table for each build.
             tdir = Path(tables) if tables else table.tables_dir(environ, b)
@@ -79,6 +83,8 @@ def collect(tables=None, symbols_dir=None, environ=None):
                 if s.anchor is not None and (not e or int(e['va'], 16) != s.anchor):
                     raise EmitError(f'the anchor build table disagrees with the catalogue at {s.name}; regenerate it '
                                     f'with `{_cmd(b.steam_build)}`')
+        if anchor_only and not t.get('complete'):
+            raise EmitError(f'Incomplete desktop table for Steam {b.steam_build}')
         out[b.id] = t
     return syms, out
 
@@ -119,16 +125,22 @@ def render(syms, tabs):
           _rows([s.anchor for s in single] + [0]), '};']
     L += ['static const uint32_t kVpExeSymVa[kVpExeBuildCount][kVpExeSymCount + 1] = {']
     for b in builds.KNOWN:
+        # Vox Deorum: keep the upstream build IDs but leave unsupported slots empty.
+        if b.id not in tabs:
+            L.append('\t{ 0 },')
+            continue
         t = tabs[b.id]['symbols']
         vals = [int(t[s.name]['va'], 16) if s.name in t else 0 for s in single] + [0]
         L += [f'\t{{ // {b.steam_build}', _rows(vals), '\t},']
     L += ['};']
     L += ['static const unsigned char kVpExeBuildComplete[kVpExeBuildCount] = { ' +
-          ', '.join('1' if tabs[b.id].get('complete') else '0' for b in builds.KNOWN) + ' };', '']
+          ', '.join('1' if tabs.get(b.id, {}).get('complete') else '0' for b in builds.KNOWN) + ' };', '']
     L += ['struct VpExeArrayInfo { const char* name; int rows; int cols; const uint32_t* cells[kVpExeBuildCount]; };']
     for s in arrs:
         rows = None
         for b in builds.KNOWN:
+            if b.id not in tabs:
+                continue
             a = tabs[b.id].get('arrays', {}).get(s.name)
             if a is None:
                 raise EmitError(f'the table of build {b.steam_build} has no array {s.name}; regenerate it')
@@ -141,14 +153,14 @@ def render(syms, tabs):
     L += ['static const VpExeArrayInfo kVpExeArrays[kVpExeArrCount + 1] = {']
     for s in arrs:
         L += [f'\t{{ "{s.name}", {len(tabs[builds.ANCHOR.id]["arrays"][s.name]["rows"])}, {len(s.array_cols)}, {{ ' +
-              ', '.join(f'kVpExeArr_{s.name}_{b.steam_build}' for b in builds.KNOWN) + ' } },']
+              ', '.join(f'kVpExeArr_{s.name}_{b.steam_build}' if b.id in tabs else '0' for b in builds.KNOWN) + ' } },']
     L += ['\t{ 0, 0, 0, { ' + ', '.join('0' for _ in builds.KNOWN) + ' } }', '};', '']
     return '\n'.join(L)
 
 
-def emit(out_dir, tables=None, symbols_dir=None, environ=None) -> Path:
+def emit(out_dir, tables=None, symbols_dir=None, environ=None, *, anchor_only=False) -> Path:
     """Write <out_dir>/vp_exe_tables.gen.h (only when its text changed). Returns its path; EmitError on failure."""
-    syms, tabs = collect(tables, symbols_dir, environ)
+    syms, tabs = collect(tables, symbols_dir, environ, anchor_only=anchor_only)
     text = render(syms, tabs)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -164,15 +176,17 @@ def main(argv=None):
     ap.add_argument('--tables', type=Path, help='table folder (default: the setting exe_tables / C5_EXE_TABLES)')
     ap.add_argument('--symbols', type=Path, help=argparse.SUPPRESS)   # tests: another catalogue folder
     a = ap.parse_args(argv)
+    # Vox Deorum: build_vd scopes this override to its desktop server and render subprocesses.
+    desktop = os.environ.get('VD_DESKTOP_TABLES') if not a.tables else None
     try:
-        p = emit(a.out, a.tables, a.symbols)
+        p = emit(a.out, desktop or a.tables, a.symbols, anchor_only=bool(desktop))
     except (EmitError, table.CatalogueError, table.TableError) as e:
         print(f'emit_header: FAILED: {e}')
         return 2
     syms = table.symbols(a.symbols)
     print(f'emit_header: {p}: {sum(s.kind != "array" for s in syms)} symbols, '
           f'{sum(s.kind == "array" for s in syms)} arrays, builds ' +
-          ', '.join(builds.KNOWN[i].steam_build for i in range(len(builds.KNOWN))))
+          (builds.ANCHOR.steam_build if desktop else ', '.join(b.steam_build for b in builds.KNOWN)))
     return 0
 
 

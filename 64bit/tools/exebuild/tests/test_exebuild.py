@@ -749,6 +749,27 @@ def fake_setup(tmp_path):
     return gen
 
 
+def test_vd_desktop_uses_only_the_installed_build(tmp_path):
+    """Vox Deorum: the workaround must leave other builds unsupported and the normal emitter strict."""
+    gen = fake_setup(tmp_path)
+    tables = tmp_path / 'tables'
+    (tables / NEW / 'table.json').unlink()
+    args = ['--out', gen, '--symbols', tmp_path / 'cat']
+    rc, out = run_py('emit_header.py', [*args, '--tables', tables])
+    assert rc == 2 and NEW in out, out
+    rc, out = run_py('emit_header.py', args, env={'VD_DESKTOP_TABLES': str(tables)})
+    assert rc == 0, out
+    src = tmp_path / 'desktop.cpp'
+    src.write_text('#include "vp_exe_symbols.h"\n'
+                   '// Check scalar and array access for the installed and absent builds.\n'
+                   'int main() { return !(VpExeBuildSupported(0) && !VpExeBuildSupported(1) && '
+                   'VpExeVa(0, VPX_tst_fn) && !VpExeVa(1, VPX_tst_fn) && '
+                   'VpExeArray(0, VPXA_tst_sites, 0, 0) && !VpExeArray(1, VPXA_tst_sites, 0, 0)); }\n',
+                   encoding='utf-8')
+    rc, out = compile_run('x64', src, gen, tmp_path / 'bin')
+    assert rc == 0, out
+
+
 def compile_run(arch, src, gen, out_dir, extra=()):
     out_dir.mkdir(parents=True, exist_ok=True)
     exe = out_dir / f'{Path(src).stem}_{arch}.exe'

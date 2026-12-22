@@ -1,4 +1,4 @@
-"""Build the Vox Deorum x64 DLL and standalone server. Deployment is opt-in."""
+"""Build the Vox Deorum x64 DLL and standalone or desktop server. Deployment is opt-in."""
 
 import argparse
 import hashlib
@@ -18,6 +18,7 @@ VERSION = '0.1b9'
 CACHE = OUT / 'cache' / VERSION
 RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
+SERVER = 'VP64Server.exe'
 
 
 def sha(path):
@@ -55,7 +56,7 @@ def profile():
 
 
 def build(args):
-    """Build the DLL once and share its libraries with the standalone server."""
+    """Build the DLL once and share its libraries with each requested server."""
     config = 'release' if args.release else 'debug'
     out = OUT / config
     deps = out / 'deps'
@@ -67,10 +68,26 @@ def build(args):
             print('C5_RELEASE_TEST_DB unset: skipping gameplay smoke test', flush=True)
             cmd.append('--skip-smoke')
         subprocess.run(cmd, check=True)
-    if not args.dll:
-        subprocess.run([sys.executable, '-B', VP / 'server/build_server.py', *common, '--config', config,
-                        '--standalone-only', '--out', out, '--deps', deps], check=True)
-    return deps / 'dll' / DLL
+    server = [sys.executable, '-B', VP / 'server/build_server.py', *common, '--config', config, '--deps', deps]
+    if not args.dll and not args.desktop:
+        subprocess.run([*server, '--standalone-only', '--out', out], check=True)
+    if args.desktop or args.deploy:
+        build_desktop(server, out / 'desktop')
+    return out
+
+
+def build_desktop(server, out):
+    """Build the live server against the local DX11 game, keeping the official x86 proxy."""
+    _, game = install_dirs()
+    if not game or not (game / 'CivilizationV_DX11.exe').is_file():
+        sys.exit('Set CIV5_GAME_DIR to the Steam 4390913 folder containing CivilizationV_DX11.exe')
+    # TEMP: upstream needs both EXEs and private review data for the newer build.
+    # Generate only the verified local table and share it with the server and renderer.
+    tables = out / 'exe-tables'
+    subprocess.run([sys.executable, '-I', VP / 'tools/exebuild/gen_table.py', '--identity',
+                    '--old', game / 'CivilizationV_DX11.exe', '--tables', tables], check=True)
+    subprocess.run([*server, '--no-proxy', '--out', out], check=True,
+                   env=dict(os.environ, VD_DESKTOP_TABLES=str(tables)))
 
 
 CP = '(1) Community Patch'
@@ -88,9 +105,7 @@ def install_dirs():
             folders[key] = value
     home = os.environ.get('CIV5_MY_GAMES') or folders.get('mygames')
     game = os.environ.get('CIV5_GAME_DIR') or folders.get('gamedir')
-    if not home:
-        sys.exit('Install VP64 first or set CIV5_MY_GAMES to the installed Civilization 5 user folder')
-    return Path(home), Path(game) if game else None
+    return Path(home) if home else None, Path(game) if game else None
 
 
 def extract_live(stage):
@@ -107,8 +122,8 @@ def extract_live(stage):
     return stage / 'tmp/payload/std'
 
 
-def live_pack(stage, dll, fallback):
-    '''Substitute only the x64 gamecore, invalidating the release's audited purity list.'''
+def live_pack(stage, out, fallback):
+    '''Pair the desktop server with its gamecore and invalidate the release's audited purity list.'''
     package = extract_live(stage)
     pack = package / 'VP64'
     manifest = pack / 'manifest.json'
@@ -116,7 +131,10 @@ def live_pack(stage, dll, fallback):
     if sha(fallback) not in {entry['sha256'] for entry in data['x86_dlls']}:
         sys.exit(f'{fallback} does not match standard VP 5.5.1')
     gamecore = pack / data['x64_dll']['file']
-    shutil.copyfile(dll, gamecore)
+    desktop = out / 'desktop/bin'
+    shutil.copyfile(desktop / SERVER, pack / SERVER)
+    data['files'][SERVER] = sha(pack / SERVER)
+    shutil.copyfile(desktop / DLL, gamecore)
     digest = sha(gamecore)
     data['x64_dll']['sha256'] = digest
     label = f'Vox Deorum {digest[:12]}'
@@ -213,9 +231,11 @@ def stage_inference(folder, inputs):
     print(f'Staged tactical inference in {target}')
 
 
-def deploy(dll, assets, inference):
-    '''Refresh an existing live VP64 installation with the official server and local DLL.'''
+def deploy(out, assets, inference):
+    '''Refresh an existing live VP64 installation with the local server and gamecore.'''
     home, game = install_dirs()
+    if not home:
+        sys.exit('Install VP64 first or set CIV5_MY_GAMES to the installed Civilization 5 user folder')
     mods = home / 'MODS'
     cp = mods / CP
     if not (cp / 'VP64/manifest.json').is_file():
@@ -227,7 +247,7 @@ def deploy(dll, assets, inference):
     if assets and (not game or not (game / 'Assets/DLC/Expansion2/Sounds/XML').is_dir()):
         sys.exit('Set CIV5_GAME_DIR to the game installation containing Assets/DLC')
     with tempfile.TemporaryDirectory(dir=OUT) as stage:
-        package = live_pack(Path(stage), dll, cp / 'CvGameCore_Expansion2_x86.dll')
+        package = live_pack(Path(stage), out, cp / 'CvGameCore_Expansion2_x86.dll')
         if (cp / 'vpproxy.ini').is_file():
             (package / 'vpproxy.ini').unlink()  # Keep the mode selected by vp64helper.
         # TEMP: Remove this block when the VP64 package includes the compositor fix.
@@ -246,8 +266,9 @@ def main():
     """Parse the shared command line and deploy only on request."""
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     targets = parser.add_mutually_exclusive_group()
-    targets.add_argument('--dll', action='store_true', help='build only the gamecore')
+    targets.add_argument('--dll', action='store_true', help='skip the standalone server; deployment still builds the desktop server')
     targets.add_argument('--server', action='store_true', help='reuse the matching DLL build')
+    parser.add_argument('--desktop', action='store_true', help='build the desktop server instead of standalone')
     parser.add_argument('--release', action='store_true', help='use Release and the pinned DLL profile')
     parser.add_argument('--deploy', action='store_true', help='refresh installed VP64 code')
     parser.add_argument('--assets', action='store_true', help='also refresh gameplay and UI files')
@@ -256,16 +277,18 @@ def main():
     args = parser.parse_args()
     if args.assets and not args.deploy:
         parser.error('--assets requires --deploy')
+    if args.desktop and args.dll:
+        parser.error('--desktop and --dll select different build targets')
     if args.server and args.deploy:
-        parser.error('the standalone server cannot be deployed to the live game')
+        parser.error('--deploy requires a fresh DLL build; omit --server')
     if args.inference and args.dll and not args.deploy:
-        parser.error('--inference needs a standalone build or --deploy')
+        parser.error('--inference needs a server build or --deploy')
     inference = inference_inputs(*args.inference) if args.inference else None
-    dll = build(args)
+    out = build(args)
     if inference and not args.dll:
-        stage_inference(OUT / ('release' if args.release else 'debug') / 'bin', inference)
+        stage_inference(out / ('desktop/bin' if args.desktop else 'bin'), inference)
     if args.deploy:
-        deploy(dll, args.assets, inference)
+        deploy(out, args.assets, inference)
 
 
 if __name__ == '__main__':

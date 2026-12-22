@@ -402,7 +402,9 @@ def main():
         fail(f'{summary} not found: --deps must be a build_all.py --out folder')
     s = json.loads(summary.read_text(encoding='utf-8'))
     steps = s.get('steps', [])
-    if a.standalone_only and steps and steps[-1].get('step') == 'smoke' and steps[-1].get('skipped'):
+    # Vox Deorum: both local targets allow build_vd's explicit --skip-smoke.
+    local_build = a.standalone_only or os.environ.get('VD_DESKTOP_TABLES')
+    if local_build and steps and steps[-1].get('step') == 'smoke' and steps[-1].get('skipped'):
         steps = steps[:-1]
     bad = [st.get('step') for st in steps if st.get('rc') != 0]
     if bad or len(steps) < 5:
