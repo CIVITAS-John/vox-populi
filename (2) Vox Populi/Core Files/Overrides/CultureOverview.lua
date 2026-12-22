@@ -1589,14 +1589,12 @@ function SelectOthersWork (iIndex)
 
 		Controls.SwapTheirsEra:SetText(Locale.Lookup(Game.GetGreatWorkEraShort(iIndex)));
 
-		local strTT = Game.GetGreatWorkTooltip(iIndex, g_iTradingPartner);
-		
 		Controls.SwapTheirIconStack:CalculateSize();
 		Controls.SwapTheirIconStack:ReprocessAnchoring();
 		
 		
 		-- Tooltips
-		local strTT = Game.GetGreatWorkTooltip(iIndex, activePlayerID)
+		local strTT = Game.GetGreatWorkTooltip(iIndex, g_iTradingPartner)
 		Controls.SwapTheirsIcon:SetToolTipString(strTT);
 		Controls.SwapTheirsCivIcon:SetToolTipString(strTT);
 		Controls.SwapTheirsCivIconBG:SetToolTipString(strTT);

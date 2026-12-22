@@ -711,7 +711,7 @@ function OnQuestInfoClicked()
 				Events.GameplayFX(hex.x, hex.y, -1);
 			end
 		end
-		if (pMinor:IsMinorCivDisplayedQuestForPlayer(activePlayerID, MinorCivQuestTypes.MINOR_CIV_QUEST_EXPLORE_AREA)) then
+		if (pMinor:IsMinorCivDisplayedQuestForPlayer(iActivePlayer, MinorCivQuestTypes.MINOR_CIV_QUEST_EXPLORE_AREA)) then
 			local iQuestData1 = pMinor:GetQuestData1(iActivePlayer, MinorCivQuestTypes.MINOR_CIV_QUEST_EXPLORE_AREA);
 			local iQuestData2 = pMinor:GetQuestData2(iActivePlayer, MinorCivQuestTypes.MINOR_CIV_QUEST_EXPLORE_AREA);
 			local pPlot = Map.GetPlot(iQuestData1, iQuestData2);
@@ -721,7 +721,7 @@ function OnQuestInfoClicked()
 				Events.GameplayFX(hex.x, hex.y, -1);
 			end
 		end
-		if (pMinor:IsMinorCivDisplayedQuestForPlayer(activePlayerID, MinorCivQuestTypes.MINOR_CIV_QUEST_ACQUIRE_CITY)) then
+		if (pMinor:IsMinorCivDisplayedQuestForPlayer(iActivePlayer, MinorCivQuestTypes.MINOR_CIV_QUEST_ACQUIRE_CITY)) then
 			local iQuestData1 = pMinor:GetQuestData1(iActivePlayer, MinorCivQuestTypes.MINOR_CIV_QUEST_ACQUIRE_CITY);
 			local iQuestData2 = pMinor:GetQuestData2(iActivePlayer, MinorCivQuestTypes.MINOR_CIV_QUEST_ACQUIRE_CITY);
 			local pPlot = Map.GetPlot(iQuestData1, iQuestData2);
@@ -1156,7 +1156,7 @@ function PopulateTakeChoices()
 		ttText = pPlayer:GetMajorBullyAnnexDetails(iActivePlayer);
 		buttonText = Locale.Lookup("TXT_KEY_POPUP_MINOR_BULLY_UNIT_AMOUNT_ANNEX");
 		Controls.BullyAnnexButton:SetHide(false);
-		if not pPlayer:CanMajorBullyUnit(activePlayerID) then
+		if not pPlayer:CanMajorBullyUnit(iActivePlayer) then
 			buttonText = "[COLOR_WARNING_TEXT]" .. buttonText .. "[ENDCOLOR]"
 			Controls.BullyAnnexAnim:SetHide(true)
 		else

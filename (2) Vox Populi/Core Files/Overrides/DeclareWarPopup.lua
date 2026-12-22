@@ -296,7 +296,7 @@ function GatherData(RivalId, Text)
 							table.insert(dealsFromThem, str);
 						end
 					elseif( TradeableItems.TRADE_ITEM_RESEARCH_AGREEMENT == itemType ) then
-			    		local iRACost = Game.GetResearchAgreementCost(g_iUs, g_iThem);
+			    		local iRACost = Game.GetResearchAgreementCost(data.LeaderId, RivalId);
 						local strRAString = Locale.ConvertTextKey("TXT_KEY_DIPLO_RESCH_AGREEMENT_US", iRACost);
 						if( bFromUs ) then
 							table.insert(dealsFromUs, strRAString);

@@ -911,6 +911,7 @@ function CompareSpaceRace(a, b)
 	local playerB = Players[b];
 	local pTeamA = Teams[ playerA:GetTeam() ];
 	local pTeamB = Teams[ playerB:GetTeam() ];
+	local apolloProj = GameInfoTypes["PROJECT_APOLLO_PROGRAM"];
 	local apolloA = pTeamA:GetProjectCount(apolloProj) == 1;
 	local apolloB = pTeamB:GetProjectCount(apolloProj) == 1;
 	
