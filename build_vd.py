@@ -192,19 +192,23 @@ def stage_inference(folder, inputs):
     scorer, libraries, model = inputs
     target = folder / 'inference'
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        package = Path(tmp) / 'inference'
-        shutil.copytree(model, package / 'model')
-        for library in libraries:
-            shutil.copy2(library, package)
-        shutil.copy2(scorer, package / 'vox_scorer.dll')
+        # Use shutil.move for its copy fallback when Windows refuses a directory rename.
         previous = Path(tmp) / 'previous'
         if target.exists():
-            target.rename(previous)
+            shutil.move(target, previous)
+        created = False
         try:
-            package.rename(target)
+            target.mkdir()
+            created = True
+            shutil.copytree(model, target / 'model')
+            for library in libraries:
+                shutil.copy2(library, target)
+            shutil.copy2(scorer, target / 'vox_scorer.dll')
         except OSError:
+            if created:
+                shutil.rmtree(target)
             if previous.exists():
-                previous.rename(target)
+                shutil.move(previous, target)
             raise
     print(f'Staged tactical inference in {target}')
 
