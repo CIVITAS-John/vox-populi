@@ -371,6 +371,7 @@ public:
 	void ExitPendingObserverMode(PlayerTypes ePlayer);
 
 	const CvHandicapInfo& getHandicapInfo() const;
+	const CvHandicapInfo& getTacticalSearchHandicap() const; // Vox Deorum: native limits only.
 	HandicapTypes getHandicapType() const;
 	void setHandicapType(HandicapTypes eHandicap);
 

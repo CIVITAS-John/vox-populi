@@ -21,6 +21,9 @@
 #include "CvLuaArgsHandle.h"
 
 #include "../CvGame.h"
+#ifdef _WIN64
+#include "../VoxTactical/CvTacticalInference.h" // Vox Deorum: warm the scorer on opt-in.
+#endif
 #include "../CvGameCoreUtils.h"
 #include "../CvInternalGameCoreUtils.h"
 #include "../CvGameTextMgr.h"
@@ -352,6 +355,7 @@ void CvLuaGame::Register(ScriptingApiCollection::Object& kType)
 	Method(SetActivePlayer);
 	Method(GetObserverUIOverridePlayer);
 	Method(SetObserverUIOverridePlayer);
+	Method(SetStrategistTactics); // Vox Deorum: apply before resume.
 	Method(GetPausePlayer);
 	Method(SetPausePlayer);
 	Method(IsPaused);
@@ -1620,6 +1624,54 @@ int CvLuaGame::lSetObserverUIOverridePlayer(lua_State* L)
 }
 //------------------------------------------------------------------------------
 //int getPausePlayer();
+// Vox Deorum: commit the complete request only while the bound single-player game is paused.
+int CvLuaGame::lSetStrategistTactics(lua_State* L)
+{
+	CvGame& game = GC.getGame();
+	if (game.isNetworkMultiPlayer() || !game.isPaused())
+		return luaL_error(L, "Strategist tactics require a paused single-player game");
+
+	CustomMods::TacticalSettings settings;
+	settings.mode = luaL_checkint(L, 1);
+	settings.mask = luaL_checkint(L, 2);
+	settings.decoder = luaL_checkint(L, 3);
+	settings.candidates = luaL_checkint(L, 4);
+	settings.temperature = luaL_checknumber(L, 5);
+	const char* handicap = luaL_optstring(L, 6, NULL);
+	if (settings.mode < -1 || settings.mode > 3 || settings.mask < 0 || settings.decoder < 0 || settings.decoder > 3 ||
+		(settings.decoder == 3 && (settings.candidates <= 0 || !(settings.temperature > 0 && settings.temperature <= DBL_MAX))))
+		return luaL_error(L, "Invalid Strategist tactical settings");
+#ifndef _WIN64
+	if (settings.mode > 0 || settings.decoder)
+		return luaL_error(L, "Tactical inference requires VP64");
+#endif
+	settings.forceLoop = settings.mode > 0 || lua_toboolean(L, 7);
+	if (handicap)
+	{
+		settings.handicap = GC.getInfoTypeForString(handicap, true);
+		if (settings.handicap < 0 || settings.handicap >= GC.getNumHandicapInfos() ||
+			!GC.getHandicapInfo((HandicapTypes)settings.handicap) ||
+			strcmp(GC.getHandicapInfo((HandicapTypes)settings.handicap)->GetType(), handicap) != 0)
+			return luaL_error(L, "game.tacticalSearchDifficulty: %s is not in the game data", handicap);
+	}
+	gCustomMods.tactics = settings;
+	// Vox Deorum: record the live rules and native budget even if the scorer never loads.
+	if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
+	{
+		const CvHandicapInfo& search = game.getTacticalSearchHandicap();
+		CvString line;
+		line.Format("game=%s search=%s branches=%d choices=%d completed=%d mode=%d mask=%d",
+			game.getHandicapInfo().GetType(), search.GetType(), search.getTacticalSimMaxBranches(),
+			search.getTacticalSimMaxChoicesPerUnit(), search.getTacticalSimMaxCompletedPositions(), settings.mode, settings.mask);
+		log->Msg("%s", line.c_str());
+	}
+#ifdef _WIN64
+	TacticalInference::Start(game);
+#endif
+	lua_pushboolean(L, true);
+	return 1;
+}
+
 int CvLuaGame::lGetPausePlayer(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvGame::getPausePlayer);

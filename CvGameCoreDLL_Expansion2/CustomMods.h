@@ -1117,7 +1117,7 @@
 // Vox Deorum: tactical search scores ending on the next steps of enemy trade units to plunder them, and on the endangered next steps of our own
 #define MOD_VOX_TACTICAL_TRADE_SEARCH	(gCustomMods.isVOX_TACTICAL_TRADE_SEARCH() || gCustomMods.isVoxTacticalSearch())
 // Vox Deorum: a global command loop of battlefields replaces the zone posture routines and the reinforcement sweep
-#define MOD_VOX_TACTICAL_OPERATIONAL_LOOP	(gCustomMods.isVOX_TACTICAL_OPERATIONAL_LOOP() || gCustomMods.isVoxTacticalSearch())
+#define MOD_VOX_TACTICAL_OPERATIONAL_LOOP	(gCustomMods.tactics.forceLoop || gCustomMods.isVOX_TACTICAL_OPERATIONAL_LOOP() || gCustomMods.isVoxTacticalSearch())
 
 //
 // NOTHING BELOW HERE SHOULD NEED CHANGING
@@ -1561,6 +1561,17 @@ public:
 	void reloadCache();
 
 	// Vox Deorum: read the cached game option in tactical search.
+	// Vox Deorum: transient Strategist choices. Negative values keep the active game data.
+	struct TacticalSettings
+	{
+		int mode, mask, decoder, candidates, handicap;
+		double temperature;
+		bool forceLoop;
+
+		// Vox Deorum: start with no overrides.
+		TacticalSettings() : mode(-1), mask(0), decoder(0), candidates(0), handicap(-1), temperature(0), forceLoop(false) {}
+	} tactics;
+
 	bool isVoxTacticalSearch() const { return m_bVoxTacticalSearch; }
 	// Vox Deorum: update or clear the cached game option.
 	void setVoxTacticalSearch(bool bEnabled) { m_bVoxTacticalSearch = bEnabled; }

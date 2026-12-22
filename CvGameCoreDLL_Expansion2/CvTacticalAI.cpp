@@ -14883,9 +14883,10 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 		return result;
 
 	//meta parameters depending on difficulty setting
-	int iMaxBranches = range(GC.getGame().getHandicapInfo().getTacticalSimMaxBranches(),2,9); //cannot do more, else our ID scheme doesn't work
-	int iMaxChoicesPerUnit = range(GC.getGame().getHandicapInfo().getTacticalSimMaxChoicesPerUnit(),2,9);
-	int iMaxCompletedPositions = range(GC.getGame().getHandicapInfo().getTacticalSimMaxCompletedPositions(), 1, 4000);
+	const CvHandicapInfo& search = GC.getGame().getTacticalSearchHandicap(); // Vox Deorum: native limits only.
+	int iMaxBranches = range(search.getTacticalSimMaxBranches(),2,9); //cannot do more, else our ID scheme doesn't work
+	int iMaxChoicesPerUnit = range(search.getTacticalSimMaxChoicesPerUnit(),2,9);
+	int iMaxCompletedPositions = range(search.getTacticalSimMaxCompletedPositions(), 1, 4000);
 	gCheckedPositions = 0;
 
 	PlayerTypes ePlayer = vUnits.front()->getOwner();
@@ -15804,9 +15805,10 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	static vector<CvSupportPosition*> completedPositions;
 	size_t iUsedPositions = 0;
 
-	int iMaxBranches = range(GC.getGame().getHandicapInfo().getTacticalSimMaxBranches(), 2, 9); //cannot do more, else our ID scheme doesn't work
-	int iMaxChoicesPerUnit = range(GC.getGame().getHandicapInfo().getTacticalSimMaxChoicesPerUnit(), 2, 9);
-	int iMaxCompletedPositions = range(GC.getGame().getHandicapInfo().getTacticalSimMaxCompletedPositions(), 1, 4000);
+	const CvHandicapInfo& search = GC.getGame().getTacticalSearchHandicap(); // Vox Deorum: native limits only.
+	int iMaxBranches = range(search.getTacticalSimMaxBranches(), 2, 9); //cannot do more, else our ID scheme doesn't work
+	int iMaxChoicesPerUnit = range(search.getTacticalSimMaxChoicesPerUnit(), 2, 9);
+	int iMaxCompletedPositions = range(search.getTacticalSimMaxCompletedPositions(), 1, 4000);
 
 	CvSupportPosition* initialPosition = gSupportPosStorage.peekNext(); gSupportPosStorage.consumeOne();
 	if (!initialPosition)

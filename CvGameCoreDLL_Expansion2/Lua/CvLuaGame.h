@@ -176,6 +176,7 @@ protected:
 	static int lGetDeferredLayoutProgress(lua_State* L);
 	static int lSetActivePlayer(lua_State* L);
 	static int lGetObserverUIOverridePlayer(lua_State* L);
+	static int lSetStrategistTactics(lua_State* L); // Vox Deorum: configure before play.
 	static int lSetObserverUIOverridePlayer(lua_State* L);
 	static int lGetPausePlayer(lua_State* L);
 	static int lSetPausePlayer(lua_State* L);

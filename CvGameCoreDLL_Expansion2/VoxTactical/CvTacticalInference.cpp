@@ -85,8 +85,8 @@ namespace
 	int Mode(const CvGame& game)
 	{
 		if (!MOD_VOX_TACTICAL_OPERATIONAL_LOOP || game.isNetworkMultiPlayer()) return 0;
-		const int mode = gCustomMods.getOption("VOX_TACTICAL_INFERENCE", 0);
-		// Vox Deorum: private headless mode 3 selects majors by actual player ID.
+		const int mode = gCustomMods.tactics.mode >= 0 ? gCustomMods.tactics.mode : gCustomMods.getOption("VOX_TACTICAL_INFERENCE", 0);
+		// Vox Deorum: selective mode 3 selects majors by actual player ID.
 		return mode == 1 || mode == 2 || mode == 3 ? mode : 0;
 	}
 
@@ -100,17 +100,18 @@ namespace
 		double temperature;
 	};
 
-	// Vox Deorum: the private launch database can override the shared scorer manifest.
+	// Vox Deorum: the current launch can override the shared scorer manifest.
 	DecoderChoice GameDecoder()
 	{
-		switch (gCustomMods.getOption("VOX_TACTICAL_DECODER", 0))
+		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
+		switch (settings.decoder ? settings.decoder : gCustomMods.getOption("VOX_TACTICAL_DECODER", 0))
 		{
 		case 1: return {DECODER_GREEDY, scorer.info.candidates, scorer.info.temperature};
 		case 2: return {DECODER_ROW_OUTCOME, scorer.info.candidates, scorer.info.temperature};
 		case 3:
 		{
-			const int candidates = gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
-			const double temperature = gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 0.0);
+			const int candidates = settings.decoder ? settings.candidates : gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
+			const double temperature = settings.decoder ? settings.temperature : gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 0.0);
 			return {DECODER_OUTCOME_RANKED,
 				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultRankedCandidates,
 				std::isfinite(temperature) && temperature > 0.0 ? temperature : kDefaultRankedTemperature};
@@ -486,7 +487,7 @@ namespace
 		if (actor.isHuman() || actor.isBarbarian() || (actor.isMinorCiv() && mode != 2))
 			return false;
 		// Vox Deorum: the host supports 22 majors, so one integer covers every seat.
-		if (mode == 3 && !(gCustomMods.getOption("VOX_TACTICAL_INFERENCE_MASK", 0) & (1u << player)))
+		if (mode == 3 && !((gCustomMods.tactics.mode == 3 ? gCustomMods.tactics.mask : gCustomMods.getOption("VOX_TACTICAL_INFERENCE_MASK", 0)) & (1u << player)))
 			return false;
 		++engagement;
 		LiveEngagement request = {};

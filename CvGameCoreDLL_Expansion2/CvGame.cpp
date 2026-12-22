@@ -1222,6 +1222,7 @@ void CvGame::uninit()
 
 	// Vox Deorum: clear the cached option before the next game starts or loads.
 	gCustomMods.setVoxTacticalSearch(false);
+	gCustomMods.tactics = CustomMods::TacticalSettings();
 
 	CvGoodyHuts::Uninit();
 	CvBarbarians::Uninit();
@@ -6694,6 +6695,13 @@ void CvGame::ExitPendingObserverMode(PlayerTypes ePlayer)
 }
 
 //	--------------------------------------------------------------------------------
+// Vox Deorum: only native combat and support limits use the optional search handicap.
+const CvHandicapInfo& CvGame::getTacticalSearchHandicap() const
+{
+	const int id = gCustomMods.tactics.handicap;
+	return id < 0 ? getHandicapInfo() : *GC.getHandicapInfo((HandicapTypes)id);
+}
+
 const CvHandicapInfo& CvGame::getHandicapInfo() const
 {
 	static CvHandicapInfo emptyResult;
