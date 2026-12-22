@@ -381,12 +381,12 @@ int CvDangerPlots::GetDanger(const CvCity* pCity, const CvUnit* pPretendGarrison
 }
 
 /// Return the maximum amount of damage a unit could take at this plot
-int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
+int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
 	if(m_DangerPlots.empty() || !pUnit)
 		return 0;
 
-	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction);
+	return m_DangerPlots[Plot.GetPlotIndex()].GetDanger(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pCache);
 }
 
 std::vector<CvUnit*> CvDangerPlots::GetPossibleAttackers(const CvPlot& Plot, TeamTypes eTeamForVisibilityCheck) const
@@ -744,7 +744,7 @@ int CvDangerPlotContents::GetAirUnitDamage(const CvUnit* pUnit, AirActionType iA
 }
 
 // Get the maximum damage unit could receive at this plot in the next turn (update this with CvUnitCombat changes!)
-int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction)
+int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
 	if (!m_pPlot || !pUnit)
 		return 0;
@@ -865,7 +865,10 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 
 			//if the attacker is not out of range, assume they need to move for the attack, so we don't know their plot
 			//todo: consider whether the enemy units would block each other from attacking?
-			int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
+			const CvPlot* pFrom = bOutOfRange ? NULL : pAttacker->plot();
+			int iDamage = pCache
+				? pCache->getAttackDamage(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, iExtraAttackerDamage, iExtraDamage)
+				: TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
 
 			//assume units will do AoE damage on move once per turn
 			int iAoEDamage = pAttacker->getAoEDamageOnMove();
