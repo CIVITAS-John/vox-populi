@@ -21,7 +21,7 @@
 #include "VP64SpeedVerify.h"
 #include "VP64SpeedP4.h"
 #endif
-#line 18
+#line 20
 
 bool g_bLogZones = false;
 
@@ -542,7 +542,6 @@ void CvTacticalDominanceZone::AddNeighboringZone(int iZoneID)
 		m_vNeighboringZones.push_back(iZoneID);
 }
 
-// Vox Deorum: upstreamed https://github.com/LoneGazebo/Community-Patch-DLL/pull/13519
 void CvTacticalAnalysisMap::EstablishZoneNeighborhood()
 {
 #if defined(VP64_SPEED_P4)
@@ -554,7 +553,7 @@ void CvTacticalAnalysisMap::EstablishZoneNeighborhood()
 	return;
 #endif
 #endif
-#line 540
+#line 542
 	//walk over the map and see which zones are adjacent
 	int iW = GC.getMap().getGridWidth();
 	int iH = GC.getMap().getGridHeight();
@@ -623,7 +622,7 @@ void CvTacticalAnalysisMap::EstablishZoneNeighborhood()
 #if defined(VP64_SPEED_P4) && defined(VP64_SPEED_P4_VERIFY)
 	VP64P4::CheckNeighbors(*this, vP4Fast);
 #endif
-#line 605
+#line 607
 }
 
 bool CvTacticalAnalysisMap::IsUpToDate()
@@ -700,7 +699,6 @@ int CvTacticalAnalysisMap::GetNumZones()
 };
 
 /// Add data for this cell into dominance zone information
-// Vox Deorum: upstreamed https://github.com/LoneGazebo/Community-Patch-DLL/pull/13519
 void CvTacticalAnalysisMap::CreateDominanceZones()
 {
 #if defined(VP64_SPEED_P4)
@@ -712,7 +710,7 @@ void CvTacticalAnalysisMap::CreateDominanceZones()
 	return;
 #endif
 #endif
-#line 670
+#line 685
 	int iMaxZoneRadius = GetMaxZoneRadius();
 
 	//important, set this first so that lookups don't get us into an infinite loop
@@ -860,11 +858,10 @@ void CvTacticalAnalysisMap::CreateDominanceZones()
 #if defined(VP64_SPEED_P4) && defined(VP64_SPEED_P4_VERIFY)
 	VP64P4::CheckZones(*this, kP4Fast);
 #endif
-#line 814
+#line 829
 }
 
 /// Calculate military presences in each owned dominance zone
-// Vox Deorum: upstreamed https://github.com/LoneGazebo/Community-Patch-DLL/pull/13519
 void CvTacticalAnalysisMap::CalculateMilitaryStrengths()
 {
 #if defined(VP64_SPEED_P4)
@@ -876,7 +873,7 @@ void CvTacticalAnalysisMap::CalculateMilitaryStrengths()
 	return;
 #endif
 #endif
-#line 819
+#line 834
 	CvPlayer& thisPlayer = GET_PLAYER(m_ePlayer);
 	TeamTypes eTeam = thisPlayer.getTeam();
 
@@ -1187,7 +1184,7 @@ void CvTacticalAnalysisMap::CalculateMilitaryStrengths()
 #if defined(VP64_SPEED_P4) && defined(VP64_SPEED_P4_VERIFY)
 	VP64P4::CheckStrengths(*this, vP4Fast);
 #endif
-#line 1126
+#line 1141
 }
 
 /// Establish order of zone processing for the turn

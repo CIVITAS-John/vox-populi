@@ -531,7 +531,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 	// the trade package (ticket 4808): the searches of this loop may reuse their last result (core thread only)
 	VP64Trade::Begin(ePlayer1);
 #endif
-#line 524
+#line 527
 	int iOriginCityLoop = 0;
 	for (CvCity* pOriginCity = kPlayer1.firstCity(&iOriginCityLoop); pOriginCity != NULL; pOriginCity = kPlayer1.nextCity(&iOriginCityLoop))
 	{
@@ -544,7 +544,6 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 		m_aLandPaths[iCityPlotIndex].clear();
 		m_aWaterPaths[iCityPlotIndex].clear();
 
-		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
 		//first see how far we can go from this city on water
 		int iMaxNormDistSea = kPlayer1.GetTrade()->GetTradeRouteRange(DOMAIN_SEA, pOriginCity);
 		SPathFinderUserData data(ePlayer1, PT_TRADE_WATER);
@@ -596,7 +595,7 @@ void CvGameTrade::UpdateTradePathCache(PlayerTypes ePlayer1)
 #if defined(VP64_SPEED_TRADE)
 	VP64Trade::End();
 #endif
-#line 576
+#line 587
 
 	SetTradePathsCacheUpdateCounter(ePlayer1, GC.getGame().getGameTurn());
 
@@ -5450,7 +5449,7 @@ void CvPlayerTrade::UpdateFurthestPossibleTradeRoute(DomainTypes eDomain, CvCity
 		VP64_SPEED_CHECK_K("TRADE_TR7", "UpdateFurthestPossibleTradeRoute", iVP64Tr7Longest, iLongestRoute, m_pPlayer->GetID(),
 			pOriginCity->GetID(), eDomain, iMaxRange);
 #endif
-#line 5362
+#line 5394
 	pOriginCity->SetLongestPotentialTradeRoute(iLongestRoute == 0 ? iMaxRange : iLongestRoute, eDomain);
 }
 //	--------------------------------------------------------------------------------
@@ -5600,7 +5599,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	return iVP64Tr8;
 #  endif
 #endif
-#line 5473
+#line 5505
 	int iTurnChange = 0;
 	int iLoop = 0;
 	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
@@ -5632,7 +5631,7 @@ int CvPlayerTrade::GetTradeRouteTurnMod(CvCity* pOriginCity) const
 	VP64_SPEED_CHECK_K("TRADE_TR8", "GetTradeRouteTurnMod", iVP64Tr8, iTurnChange, m_pPlayer->GetID(),
 		pOriginCity ? pOriginCity->GetID() : -1, 0, 0);
 #endif
-#line 5500
+#line 5532
 	return iTurnChange;
 }
 

@@ -3865,7 +3865,6 @@ const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
 		goodPlots.pop();
 
 		//give up if the rest is much worse than what we just had
-		// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13885
 		if (goodPlots.empty() || goodPlots.top().score < candidate.score * 0.7f)
 			break;
 	}
@@ -3926,7 +3925,7 @@ static CvPlot* VP64P3FirstCitadelCityRead(const CvPlayerAI& kPlayer, const UnitT
 	return NULL;
 }
 #endif
-#line 3770
+#line 3875
 
 bool CvPlayerAI::IsNicePlotForCitadel(const CvPlot* pPlot)
 {
@@ -3977,7 +3976,7 @@ bool CvPlayerAI::IsNicePlotForCitadel(const CvPlot* pPlot)
 	}
 #  endif
 #endif
-#line 3773
+#line 3878
 	const vector<CvPlot*>& choices = GetTopCitadelPlotsCached();
 	return std::find(choices.begin(), choices.end(), pPlot) != choices.end();
 }

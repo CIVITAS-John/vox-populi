@@ -151,7 +151,7 @@ public:
 	unsigned int m_iFirstChild;					// Nodes we could reach from this node - maybe be more than 6 because of "extrachildren"
 	unsigned int m_iNumChildren;				// stored contiguously in the pathfinder's child list, see CvAStar::LinkChild
 
-	CvPathNodeCacheData m_kCostCacheData;		// some things we want to calculate only once
+	mutable CvPathNodeCacheData m_kCostCacheData;		// some things we want to calculate only once
 };
 
 //-------------------------------------------------------------------------------------------------

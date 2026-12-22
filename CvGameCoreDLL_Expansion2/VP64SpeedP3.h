@@ -1,14 +1,14 @@
 // VP64SpeedP3.h: the tactical-AI package of the x64 speedup work (c5-64bit-patch, tickets 4809 and 5321, epics 0504/0562).
 // x64 fork only. Include it ONLY inside `#if defined(VP64_SPEED_P3)`: with the define off it must not be seen.
-// CvTacticalAI.h includes it for VX4's type; a .cpp that counts or checks includes VP64SpeedVerify.h before it.
+// A .cpp that counts or checks includes VP64SpeedVerify.h before it.
 //
 // Items (research/08-performance/speedup-p3-tactical.md): TA14 (the unread citadel scan skipped, its one side effect
 // replayed), MB2 (the simulation pools keep their buffers across a player change, under a cap), A5 (the camp search
 // skipped when no revealed, embark-free route joins the unit to the camp), and on VP 5.5 (section 7 of the note): MB1
 // (a wipe that does run wipes only the slots used since the last wipe), TA2 (the distance-to-target lookups read two
-// dense per-plot arrays), TA17 (no lock hand-over in the tactical searches on the headless host) and VX4 (a position's
-// plot scores in a sorted flat vector instead of a map), and TA11 (a unit's candidate moves reused inside one
-// simulation when every input of the earlier call repeats exactly; its own define).
+// dense per-plot arrays), TA17 (no lock hand-over in the tactical searches on the headless host), and TA11 (a unit's
+// candidate moves reused inside one simulation when every input of the earlier call repeats exactly; its own
+// define). VX4's plot score type (TacticalPlotScores) is now part of CvTacticalAI.h.
 //
 // Defines:
 //   VP64_SPEED_P3                the package (product form: no file, no lock)
@@ -28,10 +28,7 @@
 #ifndef VP64_SPEED_P3_H
 #define VP64_SPEED_P3_H
 
-#include <algorithm>
 #include <cstring>
-#include <utility>
-#include <vector>
 
 #if defined(VP64_SPEED_P3_STATS) || defined(VP64_SPEED_P3_VERIFY) || defined(VP64_SPEED_P3_SPOIL) || \
 	defined(VP64_SPEED_P3_SPOIL_EVERY) || defined(VP64_SPEED_P3_DIAG) || defined(VP64_SPEED_P3_TA14_FORCE_DIRTY) || \
@@ -59,52 +56,6 @@
 #else
 #  define VP64P3_MB2_CAP_MIB 16
 #endif
-
-// VX4: a position's plot scores (unit id -> the unit's last plot score). The game only looks a key up and sets a key's
-// value (CvBasePosition::UpdateScore); nothing iterates the scores. A vector sorted by key answers both as the map did:
-// find gives the key's value or end(), operator[] inserts the key with 0 when it is absent. A copy (the copy-on-write
-// field's first write in a child) is one allocation instead of one per entry, a wipe one free.
-class VP64P3PlotScores
-{
-public:
-	typedef std::pair<int, short> value_type;
-	typedef std::vector<value_type>::const_iterator const_iterator;
-
-	const_iterator begin() const { return m_v.begin(); }
-	const_iterator end() const { return m_v.end(); }
-	const_iterator find(int iKey) const
-	{
-		const_iterator it = std::lower_bound(m_v.begin(), m_v.end(), iKey, KeyLess());
-		return (it != m_v.end() && it->first == iKey) ? it : m_v.end();
-	}
-	short& operator[](int iKey)
-	{
-		std::vector<value_type>::iterator it = std::lower_bound(m_v.begin(), m_v.end(), iKey, KeyLess());
-		if (it == m_v.end() || it->first != iKey)
-			it = m_v.insert(it, value_type(iKey, 0));
-		return it->second;
-	}
-	// Vox Deorum: keep the parent's allocation size on the first write in a child.
-	friend void CopyFromCoWParent(VP64P3PlotScores& dst, const VP64P3PlotScores& src)
-	{
-		dst.m_v.reserve(src.m_v.capacity());
-		dst.m_v = src.m_v;
-	}
-	// Vox Deorum: reserve one score per unit at the root.
-	void reserve(size_t n) { m_v.reserve(n); }
-	void clear() { m_v.clear(); }
-	void swap(VP64P3PlotScores& other) { m_v.swap(other.m_v); }
-	size_t size() const { return m_v.size(); }
-	bool empty() const { return m_v.empty(); }
-	size_t capacity() const { return m_v.capacity(); }
-
-private:
-	struct KeyLess
-	{
-		bool operator()(const value_type& a, int b) const { return a.first < b; }
-	};
-	std::vector<value_type> m_v;
-};
 
 // TA17: true when the DLL runs in the server's headless mode, where no ui thread waits for the game-core lock: the
 // server process (server.exe) started without --remote (server/src/srv_main.cpp: remote mode, the one with the EXE's

@@ -4989,7 +4989,7 @@ void CvUnit::VP64CanEnterTerrainBoth(const CvPlot& enterPlot, int iMoveFlags, bo
 	}
 }
 #endif
-#line 4823
+#line 4864
 bool CvUnit::CanStayInOcean() const
 {
 	//this promotion overrides the exception ...
@@ -5539,7 +5539,6 @@ int CvUnit::getMeleeCombatDamageCity(int iStrength, const CvCity* pCity, int& iS
 	// Will both the attacker die, and the city fall? If so, the unit wins
 	if (iCityDamage + pCity->getDamage() + iExtraCityDamage >= pCity->GetMaxHitPoints() && iSelfDamageInflicted + iExtraSelfDamage >= GetCurrHitPoints())
 	{
-		// Vox Deorum: leave the attacker 1 HP after the self damage its plan already took
 		iSelfDamageInflicted = GetCurrHitPoints() - iExtraSelfDamage - 1;
 	}
 

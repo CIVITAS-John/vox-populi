@@ -19,9 +19,6 @@
 
 #include "CvAStarNode.h"
 #include <queue>
-#if defined(VP64_SPEED_P14_VERIFY)
-#include "VP64SpeedP14.h"
-#endif
 #if defined(VP64_SPEED_P5)
 // the P5 package (ticket 5322)
 #include "VP64SpeedP5.h"
@@ -464,11 +461,7 @@ public:
 	bool VP64MissionaryLastSearchExhausted() const { return m_pBest == NULL && !m_closedNodes.empty(); }
 	const std::vector<CvAStarNode*>& VP64MissionaryClosedNodes() const { return m_closedNodes; }
 #endif
-#if defined(VP64_SPEED_P14_VERIFY)
-	// Vox Deorum: keep verification data with its finder. VC9 cannot store a vector in TLS.
-	mutable std::vector<VP64P14::Shadow> m_vVP64P14Shadow;
-#endif
-#line 206
+#line 202
 #if defined(VP64_SPEED_P5)
 	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF14) and the
 	// destination table of GetMultiplePaths (PF15). Owned by the finder object; live only inside one search, which
@@ -494,7 +487,7 @@ public:
 	}
 	mutable VP64P5::FinderData m_kVP64P5;
 #endif
-#line 206
+#line 202
 #if defined(VP64_SPEED_P6)
 	// the P6 package (VP64SpeedP6.h, ticket 5325): this finder's kept unit inputs of one unit path search (PF1) and its
 	// per-plot end-turn terms (PF1). Owned by the finder object; live only inside one search, which neither lets go of
@@ -511,7 +504,7 @@ public:
 	bool VP64P6Active() const { return m_kVP64P6.bAllowed && m_kVP64P6.uKeepGen == m_iCurrentGenerationID; }
 	mutable VP64P6::FinderData m_kVP64P6;
 #endif
-#line 206
+#line 202
 
 	//--------------------------------------- PROTECTED FUNCTIONS -------------------------------------------
 protected:
@@ -577,7 +570,7 @@ protected:
 	// m_openNodes, which is played). Owned by the finder object; live only inside one search
 	VP64OpenHeap m_vp64Open;
 #endif
-#line 266
+#line 262
 
 	//children of all nodes in the current search, each node's children stored contiguously
 	//(one buffer per pathfinder instead of one heap block per node)
@@ -638,8 +631,8 @@ class CvStepFinder : public CvPathFinder
 {
 #if !defined(_WIN64) && !defined(__LP64__)
 public:
-	// Vox Deorum: upstreamed https://github.com/VoxPopuliTeam/Vox-Populi/pull/13879
-	// Vox Deorum: Reuse the last land or sea search for this city while its inputs still match.
+	// Reuse the last land or sea search for this city while its inputs still match.
+	// Vox Deorum: x64 builds skip this cache; VP64SpeedTrade.inl caches trade searches in GetMultiplePaths instead.
 	map<int, SPath> GetTradePaths(const CvPlot* origin, const vector<CvPlot*>& destinations, const SPathFinderUserData& data);
 	// Start with an empty search cache.
 	CvStepFinder() : m_tradeSearchBytes(0) {}

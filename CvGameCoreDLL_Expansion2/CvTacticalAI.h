@@ -11,9 +11,6 @@
 #define CIV5_TACTICAL_AI_H
 
 #include "CvAStar.h"
-#if defined(VP64_SPEED_P3)
-#include "VP64SpeedP3.h"
-#endif
 #line 14
 
 // Vox Deorum: operational movement, search intent and air combat.
@@ -1027,7 +1024,7 @@ struct SIntPairHash
 typedef tr1::unordered_map<SPathFinderStartPos, ReachablePlots, SPathFinderStartPosHash> TCachedMovePlots;
 typedef tr1::unordered_map<pair<int, int>, vector<int>, SIntPairHash> TCachedRangeAttackPlots; // (unit:plot) -> plots
 typedef tr1::unordered_map<int, unsigned short> TUnitFlagLookup;
-// Vox Deorum: Distances by plot index (land, sea). An empty table means use straight-line distance.
+// Distances by plot index (land, sea). An empty table means use straight-line distance.
 typedef vector<pair<int, int> > TCachedDistanceToTargetPlots;
 
 //forward
@@ -1060,7 +1057,7 @@ public:
 	void SetAdjacentImprovementDamage(int iValue) { nAdjacentEnemyImprovementDamage = iValue; }
 	bool hasAirCover() const { return bHasAirCover; }
 	bool isVisibleToEnemy() const { return bIsVisibleToEnemy; }
-	// Vox Deorum: These values describe the real plot for the searching player, independent of simulated moves.
+	// These values describe the real plot for the searching player, independent of simulated moves.
 	bool isFriendlyCitadel() const { return bFriendlyCitadel; }
 	bool isRevealedCamp() const { return bRevealedCamp; }
 	int getHostileImprovementDamage() const { return iHostileImprovementDamage; }
@@ -1133,7 +1130,7 @@ protected:
 	bool bEdgeOfTheKnownWorldUnknown : 1;
 	//neighboring plot is not part of sim and invisible, updated after adding a newly visible plot
 	bool bEdgeOfTheKnownWorld : 1;
-	// Vox Deorum: Fixed when the plot joins the search.
+	// Fixed when the plot joins the search.
 	bool bFriendlyCitadel : 1;
 	bool bRevealedCamp : 1;
 	bool bHasTradeStep : 1;
@@ -1303,7 +1300,7 @@ private:
 	//key is defender id, plot, previous damage and a hash of unit damage dealt
 	std::vector<Slot> slots;
 
-	// Vox Deorum: use the same search generation for pairwise forecasts as for whole-plot danger.
+	// use the same search generation for pairwise forecasts as for whole-plot danger.
 	struct DamageEntry
 	{
 		const CvUnit* pAttacker;
@@ -1343,7 +1340,7 @@ inline void WipeCoWData(T& data) { T().swap(data); }
 template<typename K, typename V, typename C, typename A>
 inline void WipeCoWData(std::map<K, V, C, A>& data) { data.clear(); }
 #endif
-#line 1122
+#line 1333
 
 //copy-on-write for often reused seldom updated fields in tactical positions
 template<typename T>
@@ -1378,12 +1375,12 @@ struct SCoWField {
 
 	void wipe() {
 #if !defined(VP64_SPEED_SMALLHEAP)
-#line 1155
+#line 1366
 		T().swap(localData);
 #else
 		WipeCoWData(localData);
 #endif
-#line 1156
+#line 1367
 		parentData = NULL;
 		dirty = false;
 	}
@@ -1397,17 +1394,61 @@ struct SCoWField {
 	}
 };
 
+// Adapted from VP64 VX4. A child copies all its scores in one allocation on its first write.
+class TacticalPlotScores
+{
+	typedef std::pair<int, short> Score;
+	std::vector<Score> scores;
+
+	struct ByUnit
+	{
+		// Compare only the unit ID, including when its score is negative.
+		bool operator()(const Score& a, const Score& b) const { return a.first < b.first; }
+	};
+
+public:
+	// Keep the root's allocation size when a child first changes its scores.
+	friend void CopyFromCoWParent(TacticalPlotScores& dst, const TacticalPlotScores& src)
+	{
+		CopyFromCoWParent(dst.scores, src.scores);
+	}
+
+	// Each unit can contribute at most one score.
+	void reserve(size_t units) { scores.reserve(units); }
+
+	// Count the allocated scores even after clear().
+	size_t retainedBytes() const { return scores.capacity() * sizeof(Score); }
+
+	// Missing units contribute zero without inserting into a shared parent.
+	short get(int id) const
+	{
+		std::vector<Score>::const_iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
+		return it != scores.end() && it->first == id ? it->second : 0;
+	}
+
+	// Replace an existing value or insert in unit order.
+	void set(int id, short value)
+	{
+		std::vector<Score>::iterator it = std::lower_bound(scores.begin(), scores.end(), Score(id, 0), ByUnit());
+		if (it != scores.end() && it->first == id)
+			it->second = value;
+		else
+			scores.insert(it, Score(id, value));
+	}
+
+	// Keep storage for the next position.
+	void clear() { scores.clear(); }
+	// Allow a hard pool reset to release storage.
+	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
+};
+
 class CvBasePosition
 {
 protected:
 	//for final sorting (does not include intermediate moves)
-#if defined(VP64_SPEED_P3)
-	SCoWField<VP64P3PlotScores> plotScores; // VX4 (ticket 5321): the same lookups in a sorted flat vector
-#else
-#line 1173
-	SCoWField<map<int, short>> plotScores; // not additive (only the final plot value is included in the total evaluation)
-#endif
-#line 1174
+	SCoWField<TacticalPlotScores> plotScores; // not additive (only the final plot value is included in the total evaluation)
+	// Only this position owns its local score buffer.
+	size_t plotScoreBytes() const { return plotScores.localData.retainedBytes(); }
 	int iDamageDelta; //damage dealt - damage received
 	int iBonusScore; // additive
 	int iTotalScore; // weighted damage and bonus plus the stored plot scores
@@ -1416,12 +1457,7 @@ protected:
 	// Vox Deorum: replace a unit's provisional value without copying the plot scores.
 	int getFinalPlotAdjustment(int iUnitID, int iNewPlotScore) const
 	{
-#if defined(VP64_SPEED_P3)
-		VP64P3PlotScores::const_iterator it = plotScores.read().find(iUnitID);
-#else
-		map<int, short>::const_iterator it = plotScores.read().find(iUnitID);
-#endif
-		return iNewPlotScore - (it != plotScores.read().end() ? it->second : 0);
+		return iNewPlotScore - plotScores.read().get(iUnitID);
 	}
 	//for heap sorting (included all moves made in the last generation)
 	int iScoreOverParent;
@@ -1763,10 +1799,8 @@ public:
 	//every plot copy has the same size and freed copies are reused.
 	void reservePlotStorage(size_t units)
 	{
-		// Vox Deorum: Reserve scores once for this search.
-#if defined(VP64_SPEED_P3)
+		// Reserve scores once for this search.
 		plotScores.write().reserve(units);
-#endif
 		tactPlots.write().reserve(MAX_TACT_PLOTS);
 		tactPlotLookup.write().reserve(MAX_TACT_PLOTS);
 	}
@@ -2029,7 +2063,7 @@ public:
 	// reserves the spare lists up front so they never reallocate. Every buffer sits in
 	// a slot or a spare list, and new ones are made only when the list is empty, so a list never
 	// holds more buffers than the slots have fields of its type: one plot table and three unit lists.
-	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), vp64Touched(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
+	CvTactPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvTacticalPosition[iPreallocationSize]), attackCache(),
 		iCapacity(iPreallocationSize), pHeldPosition(NULL)
 	{
 		spareTactPlots.reserve(iPreallocationSize);
@@ -2037,7 +2071,8 @@ public:
 	}
 	~CvTactPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
-	size_t vp64KeptBytes() const; // MB2 (ticket 4809): the pool's kept buffer bytes, for the cap
+	// Estimate the buffers kept across a player change.
+	size_t retainedBytes() const;
 	int getSizeLimit() const { return iCapacity; }
 	// Vox Deorum: a search takes at most this many positions of the pool, so the pool can be larger than the default search needs
 	void setUsableSize(int iLimit) { iSize = iLimit < iCapacity ? iLimit : iCapacity; }
@@ -2119,7 +2154,7 @@ public:
 protected:
 	int iSize; //how many the current search may use
 	int iCount; //how many are currently in use
-	int vp64Touched; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
+	int iTouched; // Slots used or peeked since the last wipe.
 	CvTacticalPosition* aPositions; //preallocated block of N positions
 	CAttackCache attackCache; //performance optimization, unit strength calculation takes too long
 	CDangerCache dangerCache; //performance optimization, unit strength calculation takes too long
@@ -2187,7 +2222,7 @@ private:
 class CvSupportPosStorage
 {
 public:
-	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), vp64Touched(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
+	CvSupportPosStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aPositions(new CvSupportPosition[iPreallocationSize]) {}
 	~CvSupportPosStorage() { delete[] aPositions; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -2199,7 +2234,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
-	int vp64Touched; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
+	int iTouched; // Slots used or peeked since the last wipe.
 	CvSupportPosition* aPositions; //preallocated block of N positions
 
 private:
@@ -2211,7 +2246,7 @@ private:
 class CvTactAssignmentStorage
 {
 public:
-	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), vp64Touched(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
+	CvTactAssignmentStorage(int iPreallocationSize) : iSize(iPreallocationSize), iCount(0), iTouched(0), aAssignments(new STacticalAssignment[iPreallocationSize]) {}
 	~CvTactAssignmentStorage() { delete[] aAssignments; }
 	void reset(bool bHard);
 	int getSizeLimit() const { return iSize; }
@@ -2223,7 +2258,7 @@ public:
 protected:
 	int iSize; //how many do we have
 	int iCount; //how many are currently in use
-	int vp64Touched; // MB1 (ticket 5321): slots handed out or peeked since the last wipe
+	int iTouched; // Slots used or peeked since the last wipe.
 	STacticalAssignment* aAssignments; //preallocated block of N assignments
 
 private:

@@ -429,7 +429,7 @@ int CvDangerPlots::GetDanger(const CvPlot& Plot, const CvUnit* pUnit, const SUni
 		if (pTrace != NULL)
 		{
 			const int iDanger = m_DangerPlots.empty() ? 0 :
-				m_DangerPlots[Plot.GetPlotIndex()].GetUnitDanger<true>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pTrace, NULL);
+				m_DangerPlots[Plot.GetPlotIndex()].GetUnitDanger<true>(pUnit, extraUnitDamage, iExtraDamage, iAirAction, pTrace, pCache);
 			pTrace->SetTotal(iDanger);
 			return iDanger;
 		}
