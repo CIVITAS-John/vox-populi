@@ -7,7 +7,7 @@ clang-cl -m64 + lld-link + Ninja against the MSVC 14.4x STL and the Windows 10 S
 toolchain (D15). C++14, /MD. render/ is its own CMake project (render/CMakeLists.txt) and depends on nothing else in
 the repository.
 
-Build tree: --build-dir, else C:/c5-64bit-work/render-build/<key>/<config> when C:/c5-64bit-work exists (COMMON rule
+Build tree: --build-dir, else SLOTH_SCRATCH/render-build/<key>/<config> in Sloth, else C:/c5-64bit-work/render-build/<key>/<config> when C:/c5-64bit-work exists (COMMON rule
 15; on D:/c5-64bit-work until ticket 0181, D133: D: is storage only), else <repo>/build/render-x64/<config>. <key> is the first 10 hex digits of the SHA-1 of this checkout's resolved,
 lower-cased path, so every checkout and worktree on the machine has its own tree (bug 0091 item 1: before 2026-11-11
 every checkout shared D:/c5-64bit-work/2900/build/<config>, whose CMake cache stopped any other checkout at configure).
@@ -84,8 +84,14 @@ def checkout_key(repo):
     return hashlib.sha1(str(pathlib.Path(repo).resolve()).lower().encode("utf-8")).hexdigest()[:10]
 
 
-def default_build_dir(repo, config, work_root=WORK_ROOT):
+def default_build_dir(repo, config, work_root=None):
     """The build tree used without --build-dir (bug 0091 item 1)."""
+    # Vox Deorum: the scratch folder need not exist yet.
+    if work_root is None:
+        scratch = os.environ.get("SLOTH_SCRATCH")
+        if scratch:
+            return pathlib.Path(scratch) / "render-build" / checkout_key(repo) / config
+        work_root = WORK_ROOT
     if pathlib.Path(work_root).exists():
         return pathlib.Path(work_root) / "render-build" / checkout_key(repo) / config
     return pathlib.Path(repo) / "build" / "render-x64" / config
@@ -242,6 +248,11 @@ def main():
             return 1
 
     env = capture_env()
+    # Vox Deorum: keep temporary files from CTest and its children in the ticket.
+    if os.environ.get("SLOTH_SCRATCH"):
+        temp = pathlib.Path(os.environ["SLOTH_SCRATCH"]) / "render-temp"
+        temp.mkdir(parents=True, exist_ok=True)
+        env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
     cfg = ["cmake", "-G", "Ninja", "-S", HERE, "-B", bdir, f"-DCMAKE_BUILD_TYPE={a.config}",
            f"-DCMAKE_MAKE_PROGRAM={NINJA.as_posix()}",
            f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file(a.asan).as_posix()}",

@@ -46,13 +46,14 @@ def _cmd(sb):
 def collect(tables=None, symbols_dir=None, environ=None):
     """(symbols, {build id: table dict}) or EmitError naming the setting and the command."""
     syms = table.symbols(symbols_dir)
-    try:
-        tdir = Path(tables) if tables else table.tables_dir(environ)
-    except table.TableError as e:
-        raise EmitError(str(e))
     chash = table.catalogue_hash(symbols_dir)
     out = {}
     for b in builds.KNOWN:
+        try:
+            # Vox Deorum: prefer this ticket's generated table for each build.
+            tdir = Path(tables) if tables else table.tables_dir(environ, b)
+        except table.TableError as e:
+            raise EmitError(str(e))
         try:
             # this catalogue's own table first (table-<hash16>.json), else table.json (the last one generated);
             # ticket 4960b: the exe_tables folder is shared by every checkout and branch on the machine

@@ -460,7 +460,8 @@ def test_hand_review_overrides_skips_other_catalogues_and_refuses_bad_names(tmp_
 def no_settings_env(tmp_path):
     empty = tmp_path / 'empty-settings.ini'
     empty.write_text('# no keys\n', encoding='utf-8')
-    return {'C5_SETTINGS_FILE': str(empty), 'C5_EXE_TABLES': ''}
+    # Vox Deorum: scratch would supply both a table source and a generator destination.
+    return {'C5_SETTINGS_FILE': str(empty), 'C5_EXE_TABLES': '', 'SLOTH_SCRATCH': ''}
 
 
 def test_emit_without_setting_fails_naming_it(tmp_path):
@@ -480,8 +481,10 @@ def test_emit_with_a_missing_table_fails(tmp_path):
     (tmp_path / 't' / '4390913' / 'table.json').write_text(json.dumps(t0), encoding='utf-8')
     rc, out = run_py('emit_header.py', ['--out', tmp_path / 'gen', '--tables', tmp_path / 't'])
     assert rc == 2 and f'no address table for build {NEW}' in out and 'gen_table.py' in out and 'exe_tables' in out
-    rc, out = run_py('emit_header.py', ['--out', tmp_path / 'gen'], env={'C5_EXE_TABLES': str(tmp_path / 't')})
-    assert rc == 2 and 'C5_EXE_TABLES' in out
+    # Vox Deorum: only the fixture's anchor should be visible to this emitter.
+    rc, out = run_py('emit_header.py', ['--out', tmp_path / 'gen'],
+                     env={'C5_EXE_TABLES': str(tmp_path / 't'), 'SLOTH_SCRATCH': ''})
+    assert rc == 2 and f'no address table for build {NEW}' in out and 'C5_EXE_TABLES' in out
 
 
 def test_emit_prefers_the_table_of_its_own_catalogue(tmp_path):
@@ -804,3 +807,22 @@ def test_real_generated_header_compiles(tmp_path, arch):
                    'VpExeVa(1, VPX_cam_app) != 0) ? 0 : 1; }\n', encoding='utf-8')
     rc, out = compile_run(arch, src, gen, tmp_path / 'bin')
     assert rc == 0 and f'supported {len(builds.KNOWN)} of {len(builds.KNOWN)}' in out, out
+
+
+def test_ticket_tables(tmp_path):
+    """Vox Deorum: a private table shadows only its own build, leaving shared inputs alone."""
+    source = tmp_path / 'source'
+    source.mkdir()
+    env = {'C5_EXE_TABLES': str(source)}
+    assert table.scratch_tables(env) is None
+    assert table.tables_dir(env, NEW) == source
+    env['SLOTH_SCRATCH'] = str(tmp_path)
+    private = table.scratch_tables(env)
+    assert private == tmp_path / 'exe-tables'
+    output = table.table_path(NEW, private)
+    output.parent.mkdir(parents=True)
+    output.touch()
+    assert table.table_path(NEW, environ=env) == output
+    assert table.table_path(NEW, source, env) == source / NEW / 'table.json'
+    assert table.tables_dir(env, builds.ANCHOR) == source
+    assert not list(source.iterdir())

@@ -21,6 +21,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import os
 import subprocess
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
@@ -250,14 +251,29 @@ def parse_array_file(path, ncols: int) -> List[List[int]]:
     return rows
 
 
-def tables_dir(environ=None) -> Path:
-    """The exe_tables setting (tools/release/settings.py): environment variable C5_EXE_TABLES, else the `exe_tables`
-    line of deps/local-settings.ini. TableError names both and the generator command when it is not set."""
+def scratch_tables(environ=None):
+    """Vox Deorum: private destination for generated tables, separate from the configured source."""
+    scratch = (os.environ if environ is None else environ).get('SLOTH_SCRATCH')
+    return Path(scratch) / 'exe-tables' if scratch else None
+
+
+def source_tables(environ=None):
+    """Vox Deorum: find the configured inputs even when a ticket has generated its own table."""
     st = _settings()
     try:
-        v = st.get(SETTING, environ)
+        return st.get(SETTING, environ)
     except st.SettingError as e:
         raise TableError(f'settings: {e}')
+
+
+def tables_dir(environ=None, build=None) -> Path:
+    """The exe_tables setting (tools/release/settings.py): environment variable C5_EXE_TABLES, else the `exe_tables`
+    line of deps/local-settings.ini. TableError names both and the generator command when it is not set."""
+    # Vox Deorum: a ticket may have generated only one of the known builds.
+    private = scratch_tables(environ)
+    if private and build is not None and table_path(build, private).is_file():
+        return private
+    v = source_tables(environ)
     if v is None:
         raise TableError(
             f'the setting `{SETTING}` is not set: set the environment variable {SETTING_ENV} or `{SETTING} = <folder>` '
@@ -278,14 +294,14 @@ def _steam_build(build) -> str:
 
 
 def table_path(build, tables: Optional[Path] = None, environ=None) -> Path:
-    return Path(tables or tables_dir(environ)) / _steam_build(build) / 'table.json'
+    return Path(tables or tables_dir(environ, build)) / _steam_build(build) / 'table.json'
 
 
 def catalogue_table_path(build, chash: str, tables: Optional[Path] = None, environ=None) -> Path:
     """The copy of a build's table made from the catalogue with hash chash: <build>/table-<first 16 hex>.json. gen_table
     writes it beside table.json, so worktrees whose catalogues differ (two carriers adding rows at once) each find the
     table of their own catalogue in the one shared exe_tables folder (ticket 4966)."""
-    return Path(tables or tables_dir(environ)) / _steam_build(build) / f'table-{chash[:16]}.json'
+    return Path(tables or tables_dir(environ, build)) / _steam_build(build) / f'table-{chash[:16]}.json'
 
 
 def load(build, tables: Optional[Path] = None, environ=None, chash: Optional[str] = None) -> dict:

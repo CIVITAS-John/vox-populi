@@ -45,9 +45,15 @@ cmd /c shell\build.cmd
 Epic 3200 (2026-11-11, decision D58 point 4): the build first runs `render/build.py --target c5render` into
 `<output>\render` (gated: exit 3 while another team holds the quiet-machine lock), and `shell_server.exe` links that
 static library and builds with the dynamic CRT `/MD`; the composite DLL (now with `composite/bake_tap.cpp`) and
-`test_host.exe` keep `/MT`. `C5_SHELL_BUILD` is required (MC order 2026-11-11 14:08, after a build overwrote the formerly
-shared default `D:\c5-64bit-work\3000\shell-build`, which is untrusted until rebuilt from main): without it the build
-refuses with exit 2, and the tests (`tests/shellrun.py`) refuse to guess a folder. The section layout
+`test_host.exe` keep `/MT`. In Sloth, run `shell\build.cmd` then `python -m pytest shell/tests` from `64bit`.
+They use `SLOTH_SCRATCH/shell-build` and `SLOTH_SCRATCH/test-temp`. Outside Sloth set `C5_SHELL_BUILD`
+to a private output folder. It overrides the Sloth default. Pytest still accepts `--basetemp`.
+
+In Sloth, `tools/exebuild/gen_table.py` writes to `SLOTH_SCRATCH/exe-tables` unless given `--tables`.
+Builds read each Steam build's table there first. The configured `C5_EXE_TABLES` or `exe_tables` folder
+supplies missing tables and hand reviews read-only.
+
+The section layout
 is version 3 (`common/shell_shared.h`: tap block at 2048, bake-tap block at 2560, depth block at 3072).
 
 Epic 3200 additions: `shell_server.exe --scene terrain --exe EXE` (the terrain with `c5r::terrain`; options `--tap-file`,
@@ -61,12 +67,10 @@ tap, `terrain-rendering-inventory.md` 5); tools `tools/terrain_live.py` (live dr
 `test_bake_tap.py`, `test_terrain_scene.py`, `test_build_cmd.py`.
 
 Builds `shell_server.exe` (x64), `shell_composite.dll` and `test_host.exe` (x86, static CRT `/MT`) with VS 2022
-Community (`VSDIR` overridable) and Windows SDK 10.0.26100.0 fxc (`SDKVER` overridable). Output folder (rule 15):
-`%C5_SHELL_BUILD%`, required since 2026-11-11 (it was: else `D:\c5-64bit-work\3000\shell-build` or `shell\build`);
-binaries in its `bin\`. Nothing built is committed.
+Community (`VSDIR` overridable) and Windows SDK 10.0.26100.0 fxc (`SDKVER` overridable). Binaries go in the output folder under `bin/`.
 
 `cmd /c shell\build.cmd asan` (issue 3013) builds the same programs and MinHook with MSVC `/fsanitize=address` into
-`D:\c5-64bit-work\3000\shell-build-asan` (or `%C5_SHELL_BUILD%`, or `shell\build-asan`): dynamic CRT (`/MD`; the host
+`SLOTH_SCRATCH/shell-build-asan` or `C5_SHELL_BUILD`: dynamic CRT (`/MD`; the host
 and the composite DLL share one ASan runtime, so both are instrumented), no `/SAFESEH`, and
 `clang_rt.asan_dynamic-i386.dll` / `-x86_64.dll` copied from the MSVC toolset into its `bin\`. A test variant only:
 never load it into the game. Run the suite against it with `C5_SHELL_BUILD` pointing at that folder,

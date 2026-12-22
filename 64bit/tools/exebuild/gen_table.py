@@ -22,7 +22,7 @@ person gave for what the matcher could not carry. Then every pattern template of
 (and --patterns) is checked on --new with the carried operands (E8/E9 rel32 free, `??` free).
 
 Writes DIR/<N>/table.json (and DIR/<N>/review.tsv: the unresolved and low-confidence symbols with candidates). DIR is
---tables, else the setting exe_tables (tools/release/settings.py; environment variable C5_EXE_TABLES). Stored locally
+--tables, else SLOTH_SCRATCH/exe-tables in Sloth, else the setting exe_tables (tools/release/settings.py; environment variable C5_EXE_TABLES). Stored locally
 only (D202): never committed, pushed or quoted. Prints names, counts and OK/BAD only: no EXE bytes and no VA of --new.
 
 --identity writes the anchor build's own table (every value = its anchor, method identity), after checking every anchor
@@ -506,7 +506,9 @@ def generate(a):
         if nb is not None and nb.id == builds.ANCHOR.id:
             raise GenError('--new is the anchor build: use --identity')
         new = am.Img(str(a.new))
-    tables = Path(a.tables) if a.tables else table.tables_dir()
+    # Vox Deorum: read shared hand reviews without writing back to the source.
+    private = None if a.tables else table.scratch_tables()
+    tables = Path(a.tables) if a.tables else private or table.tables_dir()
     outdir = tables / sb
     print(f'gen_table: build {sb}{" (identity)" if a.identity else ""}: {len(syms)} catalogue symbols '
           f'({", ".join("%s %d" % kv for kv in sorted(collections.Counter(s.kind for s in syms).items()))})')
@@ -517,7 +519,12 @@ def generate(a):
     so, sn = section_named(old.pe, '.shader'), section_named(new.pe, '.shader')
     shader_delta = (sn['rva'] - so['rva']) if so and sn else None
 
-    hand, hand_cells = read_hand_review(outdir / 'hand-review.tsv', names, arrays)
+    review = outdir / 'hand-review.tsv'
+    if private and not review.exists():
+        source = table.source_tables()
+        if source:
+            review = Path(source) / sb / 'hand-review.tsv'
+    hand, hand_cells = read_hand_review(review, names, arrays)
     entries, review, unresolved = {}, [], []
     single = [s for s in syms if s.kind != 'array']
     found = {}
@@ -674,7 +681,7 @@ def main(argv=None):
     ap.add_argument('--new', type=Path, help='DX11 EXE of the build to carry to (read only)')
     ap.add_argument('--steam-build', help='Steam build id of --new (the table folder name)')
     ap.add_argument('--identity', action='store_true', help="write the anchor build's own table")
-    ap.add_argument('--tables', type=Path, help='table folder (default: the setting exe_tables / C5_EXE_TABLES)')
+    ap.add_argument('--tables', type=Path, help='table folder (default: SLOTH_SCRATCH/exe-tables or exe_tables / C5_EXE_TABLES)')
     ap.add_argument('--patterns', action='append', help='another file with an X(...) pattern table (repeatable)')
     ap.add_argument('--allow-bad', action='append', metavar='NAME', help='write although this pattern is BAD')
     ap.add_argument('--symbols', type=Path, help=argparse.SUPPRESS)   # tests: another catalogue folder

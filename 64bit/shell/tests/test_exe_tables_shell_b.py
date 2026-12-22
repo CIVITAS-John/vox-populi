@@ -120,11 +120,13 @@ def test_missing_tables_fail_naming_the_setting(tmp_path):
     with pytest.raises(table.TableError) as e:
         table.load("26577625", tables=tmp_path)
     assert "exe_tables" in str(e.value) and "C5_EXE_TABLES" in str(e.value)
-    env = dict(os.environ, C5_EXE_TABLES=str(tmp_path))
+    # Vox Deorum: ignore tables a previous build generated in this ticket.
+    env = dict(os.environ, C5_EXE_TABLES=str(tmp_path), SLOTH_SCRATCH="")
     out = tmp_path / "gen"
     cp = subprocess.run([sys.executable, "-I", str(REPO / "tools" / "exebuild" / "emit_header.py"), "--out", str(out)],
                         capture_output=True, text=True, env=env, cwd=str(REPO))
     msg = cp.stdout + cp.stderr
     assert cp.returncode == 2, msg
+    assert "no address table for build" in msg, msg
     assert "exe_tables" in msg and "C5_EXE_TABLES" in msg, msg
     assert not (out / "vp_exe_tables.gen.h").exists()

@@ -10,6 +10,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True  # no render/__pycache__ in the checkout
 
@@ -32,6 +33,16 @@ class DefaultsKeyedByCheckout(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_ticket_build_tree(self):
+        """Vox Deorum: scratch takes precedence even before the ticket creates its directories."""
+        scratch = self.work / "ticket"
+        with patch.dict(self.b.os.environ, SLOTH_SCRATCH=str(scratch)):
+            tree = self.b.default_build_dir(self.b.REPO, "Release")
+            self.assertEqual(tree.parent.parent, scratch / "render-build")
+        with patch.dict(self.b.os.environ, SLOTH_SCRATCH=""):
+            self.assertEqual(self.b.default_build_dir(self.b.REPO, "Release"),
+                             self.b.default_build_dir(self.b.REPO, "Release", self.b.WORK_ROOT))
 
     def test_two_checkouts_get_two_build_trees(self):
         a = self.b.default_build_dir(pathlib.Path(self.tmp.name) / "clone-a", "Release", self.work)

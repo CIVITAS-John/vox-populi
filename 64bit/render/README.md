@@ -10,7 +10,8 @@ not include it yet.
     python render/build.py --test
 
 Toolchain: clang-cl -m64, lld-link, Ninja, MSVC 14.4x STL and the Windows 10 SDK through `vcvarsall x64` (the
-server's toolchain, D15), C++14, `/MD`. The build tree goes to `C:/c5-64bit-work/render-build/<key>/<config>` when
+server's toolchain, D15), C++14, `/MD`. In Sloth the build tree goes to `SLOTH_SCRATCH/render-build/<key>/<config>`.
+Outside Sloth it goes to `C:/c5-64bit-work/render-build/<key>/<config>` when
 `C:/c5-64bit-work` exists (`<key>` = 10 hex digits of the SHA-1 of the checkout's path, so each checkout and worktree
 has its own tree; bug 0091), else `build/render-x64/<config>` (*corrected 2026-11-21, one-off 9080: on C: since ticket
 0181, D133, as `render/build.py` says; the text said D:*); `--build-dir` overrides, `--target` builds one target

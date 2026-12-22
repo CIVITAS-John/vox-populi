@@ -1,4 +1,4 @@
-"""shell/build.cmd refuses to build without C5_SHELL_BUILD (MC order 2026-11-11 14:08, epic 3200).
+"""shell/build.cmd refuses to build without a private output folder (MC order 2026-11-11 14:08, epic 3200).
 
 A build without it once overwrote the shared folder D:/c5-64bit-work/3000/shell-build with another worker's unmerged
 binaries. The refusal happens before anything runs (no compiler, no render/ build), so this test is hermetic and fast.
@@ -16,7 +16,7 @@ def _run(env, *args):
 
 
 def test_build_refuses_without_c5_shell_build():
-    env = {k: v for k, v in os.environ.items() if k.upper() != "C5_SHELL_BUILD"}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("C5_SHELL_BUILD", "SLOTH_SCRATCH")}
     for variant in ([], ["asan"]):
         r = _run(env, *variant)
         assert r.returncode == 2, (variant, r.returncode, r.stdout, r.stderr)
@@ -27,6 +27,7 @@ def test_build_refuses_without_c5_shell_build():
 
 def test_build_refuses_empty_c5_shell_build():
     env = dict(os.environ)
+    env.pop("SLOTH_SCRATCH", None)
     env["C5_SHELL_BUILD"] = ""
     r = _run(env)
     assert r.returncode == 2 and "C5_SHELL_BUILD is not set" in r.stdout, (r.returncode, r.stdout)
@@ -38,3 +39,18 @@ def test_unknown_variant_still_refused_first():
     r = _run(env, "bogus")
     assert r.returncode == 2 and "unknown variant" in r.stdout, (r.returncode, r.stdout)
     assert not (SHELL / "build-never-used").exists()
+
+
+def test_ticket_build_dirs(tmp_path, monkeypatch):
+    """Vox Deorum: stop before compilation by hiding Python from the batch file."""
+    import shellrun
+
+    monkeypatch.setenv("SLOTH_SCRATCH", tmp_path.as_posix())
+    monkeypatch.delenv("C5_SHELL_BUILD", raising=False)
+    env = dict(os.environ, PATH=os.environ["SystemRoot"] + r"\System32")
+    assert shellrun.build_dir() == tmp_path / "shell-build"
+    for variant, name in (([], "shell-build"), (["asan"], "shell-build-asan")):
+        result = _run(env, *variant)
+        assert result.returncode == 1 and (tmp_path / name / "gen").is_dir(), result.stdout
+    env["C5_SHELL_BUILD"] = str(tmp_path / "custom")
+    assert _run(env).returncode == 1 and (tmp_path / "custom" / "gen").is_dir()

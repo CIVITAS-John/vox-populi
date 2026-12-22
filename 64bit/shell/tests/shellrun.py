@@ -83,11 +83,12 @@ _k.ReadProcessMemory.restype = wintypes.BOOL
 
 
 def build_dir() -> Path:
-    """Where shell/build.cmd put its output: C5_SHELL_BUILD, required like in build.cmd since 2026-11-11 (MC order
-    after a build overwrote the formerly shared default D:/c5-64bit-work/3000/shell-build)."""
+    """Vox Deorum: follow the plain shell build unless an output was selected explicitly."""
     env = os.environ.get("C5_SHELL_BUILD")
     if env:
         return Path(env)
+    if os.environ.get("SLOTH_SCRATCH"):
+        return Path(os.environ["SLOTH_SCRATCH"]) / "shell-build"
     raise RuntimeError("C5_SHELL_BUILD is not set: set it to the output folder of this checkout's shell\\build.cmd")
 
 

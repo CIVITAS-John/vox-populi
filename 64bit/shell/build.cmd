@@ -10,16 +10,14 @@ rem   bin\shell_composite.dll (x86)  composite DLL loaded into the EXE (or into 
 rem   bin\test_host.exe       (x86)  stand-in for CivilizationV_DX11.exe
 rem   bin\fakehook\RTSSHooks.dll (x86) ticket 0877: stand-in for another graphics hooker (test program only)
 rem   bin\shell_composite.ini        default config (copied once, never overwritten)
-rem Output folder: %C5_SHELL_BUILD%, required since 2026-11-11 (see below), on C: (rule 15, decision D133), e.g.
-rem C:\c5-64bit-work\<ticket>\shell-build, never on D:. Nothing built is committed.
+rem Vox Deorum: C5_SHELL_BUILD overrides SLOTH_SCRATCH\shell-build (shell-build-asan for asan).
 rem Needs VS 2022 (MSVC v143, VSDIR overridable) and Windows SDK 10.0.26100.0 (fxc, SDKVER overridable). No downloads.
 rem
 rem shell\build.cmd asan (issue 3013): the same three programs and MinHook with MSVC /fsanitize=address, a TEST VARIANT
 rem ONLY (never loaded into the game). Dynamic CRT (/MD: MSVC's ASan runtime is one DLL per process, so the host and the
 rem composite DLL it loads are both instrumented and share it), no /SAFESEH (the ASan libraries carry no SafeSEH
 rem table), and the runtime DLLs clang_rt.asan_dynamic-i386.dll / -x86_64.dll copied from the MSVC toolset into bin\
-rem beside the binaries (never into a game install). Output folder: %C5_SHELL_BUILD%, required as for the plain build
-rem (issue 3018 V8, 2026-11-11: no shared default; the old default D:\c5-64bit-work\3000\shell-build-asan is gone).
+rem beside the binaries (never into a game install).
 rem
 rem Epic 3200 (decision D58 point 4): shell_server.exe links render\'s static library c5render (the terrain draw,
 rem c5r::terrain) and therefore builds with the dynamic CRT /MD like render\ (clang-cl /MD, C++14, D15); the composite
@@ -27,7 +25,7 @@ rem DLL and test_host.exe stay /MT. c5render is built first by render\build.py i
 rem applies: exit 3 while another team holds the quiet-machine lock). The asan variant links the same non-instrumented
 rem c5render and turns off the STL's container annotations on the server side (_DISABLE_*_ANNOTATION), which would
 rem otherwise refuse to link instrumented and non-instrumented objects together.
-rem Several checkouts building at once: set C5_SHELL_BUILD per checkout (there is no default folder).
+rem Several checkouts building at once: set C5_SHELL_BUILD per checkout outside Sloth.
 rem -h or --help prints the usage and builds nothing (ticket 5413).
 if /i "%~1"=="-h" goto :usage
 if /i "%~1"=="--help" goto :usage
@@ -47,10 +45,10 @@ if not "%VARIANT%"=="" if /i not "%VARIANT%"=="asan" (echo unknown variant "%VAR
 if "%VSDIR%"=="" set "VSDIR=C:\Program Files\Microsoft Visual Studio\2022\Community"
 if "%SDKVER%"=="" set "SDKVER=10.0.26100.0"
 set "FXC=C:\Program Files (x86)\Windows Kits\10\bin\%SDKVER%\x64\fxc.exe"
-rem MC order 2026-11-11 14:08 (incident: a worker's build overwrote the shared default folder): no shared default any
-rem more. C5_SHELL_BUILD must name this checkout's own output folder; without it the build refuses with exit 2.
+rem Vox Deorum: only a ticket-local default is safe across concurrent checkouts.
 set "OUT=%C5_SHELL_BUILD%"
-if "%OUT%"=="" (echo shell\build.cmd: C5_SHELL_BUILD is not set: set it to this checkout's own output folder, e.g. C:\c5-64bit-work\^<epic^>\^<you^>\shell-build%SUFFIX% - refused, nothing built & exit /b 2)
+if not defined OUT if defined SLOTH_SCRATCH set "OUT=%SLOTH_SCRATCH:/=\%\shell-build%SUFFIX%"
+if not defined OUT (echo shell\build.cmd: C5_SHELL_BUILD is not set: choose this checkout's own output folder - refused, nothing built & exit /b 2)
 set "GEN=%OUT%\gen"
 set "BIN=%OUT%\bin"
 set "OBJ64=%OUT%\obj64"
@@ -106,9 +104,9 @@ echo BUILD FAILED
 exit /b 1
 
 :usage
-echo usage: set "C5_SHELL_BUILD=C:\c5-64bit-work\<ticket>\shell-build" ^& shell\build.cmd [asan]
-echo   Builds shell_composite.dll, shell_server.exe, test_host.exe and the shell test programs into %%C5_SHELL_BUILD%%\bin.
-echo   C5_SHELL_BUILD  this checkout's own output folder; required, no default
+echo usage: shell\build.cmd [asan]
+echo   Builds the shell programs into bin under C5_SHELL_BUILD.
+echo   C5_SHELL_BUILD  overrides SLOTH_SCRATCH\shell-build[-asan]; required outside Sloth
 echo   asan            the MSVC /fsanitize=address test variant (give it its own folder; never loaded into the game)
 echo   VSDIR, SDKVER   another Visual Studio 2022 folder or Windows SDK version
 echo   Exit: 0 built (last line BUILD OK), 1 failed, 2 usage, 3 refused by the launch gate. Details: the header of this file.
