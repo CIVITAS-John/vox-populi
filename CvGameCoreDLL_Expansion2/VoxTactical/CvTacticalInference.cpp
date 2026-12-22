@@ -19,6 +19,7 @@ namespace
 		decltype(&VoxScorerScore) score;
 		decltype(&VoxScorerRelease) release;
 		VoxScorerInfo info;
+		int32_t scoreStatus;
 		char error[1024];
 	};
 	Scorer scorer = {};
@@ -150,9 +151,14 @@ namespace
 		};
 		const size_t stride = predictions ? FORWARD_ROW_STRIDE : 1;
 		std::vector<double> cells(s.legal.size() * stride);
-		scorer.error[0] = '\0';
-		if (scorer.score(scorer.handle, &input, cells.data(), static_cast<uint32_t>(cells.size()),
-			scorer.error, sizeof(scorer.error)))
+		// Vox Deorum: keep the first failure across all draws of this proposal.
+		if (!scorer.scoreStatus)
+		{
+			scorer.error[0] = '\0';
+			scorer.scoreStatus = scorer.score(scorer.handle, &input, cells.data(), static_cast<uint32_t>(cells.size()),
+				scorer.error, sizeof(scorer.error));
+		}
+		if (scorer.scoreStatus)
 		{
 			*reason = scorer.error;
 			return false;
@@ -298,14 +304,19 @@ namespace
 		settings.temperature = scorer.info.temperature;
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
+		scorer.scoreStatus = 0;
 		auto draws = RunDecoderDraws(&nodes, settings, SynchronousScorer(Score),
 			CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? scorer.info.candidates : 1));
 		for (const auto& draw : draws)
 			if (draw.outcome.inferenceFailed)
 			{
 				reason = draw.outcome.reason.empty() ? scorer.error : draw.outcome.reason;
-				Release();
-				Start(GC.getGame());
+				// Vox Deorum: reloading the same graphs cannot make this node fit.
+				if (scorer.scoreStatus != VOX_SCORER_CAPACITY)
+				{
+					Release();
+					Start(GC.getGame());
+				}
 				return Outcome::ProviderFailure;
 			}
 		size_t winner = SelectRanked(draws, nodes.Decision(), settings);
