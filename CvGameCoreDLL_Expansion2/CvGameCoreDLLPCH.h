@@ -16,16 +16,6 @@
 #ifndef CVGAMECOREDLLPCH_H
 #define CVGAMECOREDLLPCH_H
 
-// enable the VP64 danger caches before the first indirect CvAStar.h include.
-#ifndef _WIN64
-#define VP64_SPEED_DANGER
-#define VP64_SPEED_DANGER_DG7
-#if defined(VPDEBUG)
-#define VP64_SPEED_DANGER_VERIFY
-#define VP64_SPEED_DANGER_DG7_VERIFY
-#endif
-#endif
-
 #include <assert.h>
 
 /// Displays a platform specific assertion related dialogue.
@@ -258,9 +248,6 @@ typedef wchar_t          wchar;
 #include "CvAchievementInfo.h"
 #include "CvCorporationClasses.h"
 #include "CvContractClasses.h"
-#if defined(VP64_SPEED_DANGER)
-#include "VP64SpeedDanger.h"
-#endif
 
 using namespace fastdelegate;
 
