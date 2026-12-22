@@ -354,7 +354,13 @@ bool CvAStar::FindPathWithCurrentConfiguration(int iXstart, int iYstart, int iXd
 	//this is the version number for the node cache
 	m_iCurrentGenerationID++;
 	if (m_iCurrentGenerationID==0xFFFF)
+	{
+		// Reset only clears queued nodes. Rejected candidates can still have an old generation tag.
+		for (int x = 0; x < m_iColumns; ++x)
+			for (int y = 0; y < m_iRows; ++y)
+				m_ppaaNodes[x][y].m_kCostCacheData.iGenerationID = 0;
 		m_iCurrentGenerationID = 1;
+	}
 
 	m_iXdest = iXdest;
 	m_iYdest = iYdest;
@@ -606,6 +612,12 @@ void LogNodeAction(CvAStarNode* node, int iRound, NodeState state)
 void CvAStar::CreateChildren(CvAStarNode* node)
 {
 	LogNodeAction(node, m_iRounds, NS_CURRENT);
+
+	// LinkChild rejects every move past the turn limit. Still enumerate transfers
+	// because they update the search's record of destinations already checked.
+	if (m_sData.ePath == PT_UNIT_MOVEMENT && node->m_iMoves == 0 &&
+		node->m_iTurns + 1 >= m_sData.iMaxTurns && !node->m_kCostCacheData.hasTransport())
+		return;
 
 	//one is enough, theoretically we could add one for every neighbor
 	bool bHaveStopNodeHere = false;
@@ -982,7 +994,7 @@ void UnitPathUninitialize(const SPathFinderUserData&, CvAStar*)
 //-------------------------------------------------------------------------------------
 // get all information which depends on a particular node. 
 // this is versioned, so we don't need to recalculate during the same pathfinding operation
-void UpdateNodeCacheData(CvAStarNode* node, const CvUnit* pUnit, const CvAStar* finder)
+void UpdateNodeCacheData(const CvAStarNode* node, const CvUnit* pUnit, const CvAStar* finder)
 {
 	if (!node || !pUnit)
 		return;
@@ -1608,11 +1620,13 @@ int PathValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFin
 	if (parent == NULL)
 		return TRUE;
 
-	// Cached values for this node that we will use
-	const CvPathNodeCacheData& kToNodeCacheData = node->m_kCostCacheData;
-	const CvPathNodeCacheData& kFromNodeCacheData = parent->m_kCostCacheData;
 	const UnitPathCacheData* pCacheData = reinterpret_cast<const UnitPathCacheData*>(finder->GetScratchBuffer());
 	CvUnit* pUnit = pCacheData->pUnit;
+
+	// Fill each candidate on first use, including transfers that only become available after a stop.
+	UpdateNodeCacheData(node, pUnit, finder);
+	const CvPathNodeCacheData& kToNodeCacheData = node->m_kCostCacheData;
+	const CvPathNodeCacheData& kFromNodeCacheData = parent->m_kCostCacheData;
 	TeamTypes eUnitTeam = pCacheData->getTeam();
 
 		if (!kToNodeCacheData.bIsRevealedToTeam && !pUnit->isHuman(ISHUMAN_AI_UNITS) && !finder->HaveFlag(CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED) && pUnit->AI_getUnitAIType()!=UNITAI_EXPLORE)
@@ -1745,7 +1759,6 @@ void CvTwoLayerPathFinder::NodeAddedToPath(CvAStarNode* parent, CvAStarNode* nod
 {
 	const UnitPathCacheData* pCacheData = reinterpret_cast<const UnitPathCacheData*>(GetScratchBuffer());
 	const CvUnit* pUnit = pCacheData->pUnit;
-	bool bUpdateCacheForNeighbors = false;
 
 	//failsafe
 	if (node == parent)
@@ -1774,8 +1787,8 @@ void CvTwoLayerPathFinder::NodeAddedToPath(CvAStarNode* parent, CvAStarNode* nod
 		node->m_iStartMovesForTurn = pCacheData->baseMoves( pPlot->needsEmbarkation(pUnit) );
 
 		AddToOpen(node);
-		UpdateNodeCacheData(node,pUnit,this);
-		bUpdateCacheForNeighbors = true;
+		// The starting tile is the only one that does not go through PathValid.
+		UpdateNodeCacheData(node, pUnit, this);
 	}
 	else
 	{
@@ -1795,40 +1808,8 @@ void CvTwoLayerPathFinder::NodeAddedToPath(CvAStarNode* parent, CvAStarNode* nod
 			node->m_iStartMovesForTurn = parent->m_iStartMovesForTurn;
 		}
 
-		//otherwise we don't need to update the cache, it has already been done in a previous call
 		if (operation == ASNC_NEWADD)
-		{
-			bUpdateCacheForNeighbors = true;
 			AddToOpen(node);
-		}
-	}
-
-	if (bUpdateCacheForNeighbors)
-	{
-		//update cache for also all possible children
-		for(int i = 0; i < NUM_DIRECTION_TYPES; i++)
-		{
-			CvAStarNode* neighbor = node->m_apNeighbors[i];
-			UpdateNodeCacheData(neighbor,pUnit,this);
-		}
-
-		//non local neighbors
-		if (udGetExtraChildrenFunc)
-		{
-			vector<pair<int, int>> extraChildren;
-			GetExtraChildren(node, extraChildren);
-			for (size_t i = 0; i < extraChildren.size(); i++)
-			{
-				int x = extraChildren[i].first;
-				int y = extraChildren[i].second;
-
-				if (isValid(x, y))
-				{
-					CvAStarNode* neighbor = GetNodeMutable(x, y);
-					UpdateNodeCacheData(neighbor, pUnit, this);
-				}
-			}
-		}
 	}
 }
 
@@ -2286,6 +2267,9 @@ int CityConnectionLandGetExtraChildren(const CvAStarNode* node, const CvAStar* f
 int UnitPathGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vector<pair<int, int>>& out)
 {
 	out.clear();
+
+	if (!node->m_kCostCacheData.hasTransport())
+		return 0;
 
 	CvPlot* pPlot = GC.getMap().plotCheckInvalid(node->m_iX, node->m_iY);
 	if (!pPlot)
@@ -3110,8 +3094,13 @@ bool CvTwoLayerPathFinder::CommonNeighborIsPassable(const CvAStarNode * a, const
 	{
 		CvAStarNode* check = a->m_apNeighbors[i];
 		if (check && plotDistance(check->m_iX, check->m_iY, b->m_iX, b->m_iY) == 1)
+		{
+			// PathCost can test a two-tile approach before we visit the intervening tile.
+			const UnitPathCacheData* pCacheData = reinterpret_cast<const UnitPathCacheData*>(GetScratchBuffer());
+			UpdateNodeCacheData(check, pCacheData->pUnit, this);
 			if (check->m_kCostCacheData.bCanEnterTerrainIntermediate && check->m_kCostCacheData.bCanEnterTerritoryIntermediate)
 				return true;
+		}
 	}
 
 	return false;
