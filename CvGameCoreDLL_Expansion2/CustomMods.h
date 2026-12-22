@@ -1566,6 +1566,8 @@ public:
 	void setVoxTacticalSearch(bool bEnabled) { m_bVoxTacticalSearch = bEnabled; }
 	int getOption(const char* szOption, int defValue = 0);
 	int getOption(const std::string& sOption, int defValue = 0);
+	// Vox Deorum: read a fractional private launch setting cached with the options.
+	double getOptionDouble(const char* szOption, double defValue = 0.0);
 	int getCivOption(const char* szCiv, const char* szName, int defValue = 0);
 	int enableAllEventOptions();
 
@@ -1897,6 +1899,7 @@ protected:
 	bool m_bInit;
 	bool m_bVoxTacticalSearch; // Vox Deorum: cached setting for the active game.
 	std::map<std::string, int> m_options;
+	std::map<std::string, double> m_optionDoubles; // Vox Deorum: fractional options keep their full value.
 };
 
 extern CustomMods gCustomMods;

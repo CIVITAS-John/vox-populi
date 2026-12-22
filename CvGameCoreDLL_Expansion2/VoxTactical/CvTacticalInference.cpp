@@ -5,6 +5,7 @@
 #include "CvTacticalExecutionReport.h"
 #include "CvTacticalOperationalLoop.h"
 #include "VoxDeorumRL/inference/vox_scorer.h"
+#include <cmath>
 #include <windows.h>
 
 namespace TacticalInference
@@ -85,15 +86,35 @@ namespace
 		return mode == 1 || mode == 2 || mode == 3 ? mode : 0;
 	}
 
+	constexpr uint32_t kDefaultRankedCandidates = 4;
+	constexpr double kDefaultRankedTemperature = 1.0;
+
+	struct DecoderChoice
+	{
+		DecoderKind kind;
+		uint32_t candidates;
+		double temperature;
+	};
+
 	// Vox Deorum: the private launch database can override the shared scorer manifest.
-	DecoderKind GameDecoder()
+	DecoderChoice GameDecoder()
 	{
 		switch (gCustomMods.getOption("VOX_TACTICAL_DECODER", 0))
 		{
-		case 1: return DECODER_GREEDY;
-		case 2: return DECODER_ROW_OUTCOME;
-		default: return scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
-			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY;
+		case 1: return {DECODER_GREEDY, scorer.info.candidates, scorer.info.temperature};
+		case 2: return {DECODER_ROW_OUTCOME, scorer.info.candidates, scorer.info.temperature};
+		case 3:
+		{
+			const int candidates = gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
+			const double temperature = gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 0.0);
+			return {DECODER_OUTCOME_RANKED,
+				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultRankedCandidates,
+				std::isfinite(temperature) && temperature > 0.0 ? temperature : kDefaultRankedTemperature};
+		}
+		default: return {
+			scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
+			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY,
+			scorer.info.candidates, scorer.info.temperature};
 		}
 	}
 
@@ -116,9 +137,15 @@ namespace
 			}
 			else
 			{
+				const DecoderChoice decoder = GameDecoder();
 				CvString line;
-				line.Format("Tactical scorer ready: %s (%d) decoder=%s", scorer.info.adapter, scorer.info.device,
-					DecoderKindName(GameDecoder()));
+				if (decoder.kind == DECODER_OUTCOME_RANKED)
+					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g",
+						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
+						static_cast<unsigned>(decoder.candidates), decoder.temperature);
+				else
+					line.Format("Tactical scorer ready: %s (%d) decoder=%s", scorer.info.adapter, scorer.info.device,
+						DecoderKindName(decoder.kind));
 				if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
 					log->Msg("%s", line.c_str());
 			}
@@ -297,16 +324,17 @@ namespace
 			repair.exclusions.clear();
 		repair.root = std::move(root);
 		repair.participants = request.participants;
+		const DecoderChoice decoder = GameDecoder();
 		DecoderSettings settings;
 		settings.exclusions = repair.exclusions;
-		settings.kind = GameDecoder();
+		settings.kind = decoder.kind;
 		settings.rows = settings.kind != DECODER_GREEDY;
-		settings.temperature = scorer.info.temperature;
+		settings.temperature = decoder.temperature;
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
 		auto draws = RunDecoderDraws(&nodes, settings, SynchronousScorer(Score),
-			CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? scorer.info.candidates : 1));
+			CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? decoder.candidates : 1));
 		for (const auto& draw : draws)
 			if (draw.outcome.inferenceFailed)
 			{

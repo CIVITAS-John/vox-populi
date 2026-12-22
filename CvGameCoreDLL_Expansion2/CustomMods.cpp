@@ -231,6 +231,7 @@ int CustomMods::getOption(const string& sOption, int defValue)
 			const char* szName = kResults.GetText(MOD_DB_COL_NAME);
 			const int iDbUpdates = kResults.GetInt(MOD_DB_COL_DBUPDATES);
 			int iValue = kResults.GetInt(MOD_DB_COL_VALUE);
+			double dValue = kResults.GetDouble(MOD_DB_COL_VALUE);
 
 			bool bPrefixError = (strncmp(szName, szBadPrefix, strlen(szBadPrefix)) == 0);
 
@@ -279,11 +280,13 @@ int CustomMods::getOption(const string& sOption, int defValue)
 				{
 					CUSTOMLOG("%s: %s has missing database updates!", (bPrefixError ? "PREFIX ERROR" : "Cache"), szName);
 					iValue = 0;
+					dValue = 0.0;
 				}
 			}
 
 			CUSTOMLOG("%s: %s = %d", (bPrefixError ? "PREFIX ERROR" : "Cache"), szName, iValue);
 			m_options[string(szName)] = iValue;
+			m_optionDoubles[string(szName)] = dValue;
 		}
 
 		// Keystone Options
@@ -617,6 +620,14 @@ int CustomMods::getOption(const string& sOption, int defValue)
 		return defValue;
 
 	return m_options[sOption];
+}
+
+// Vox Deorum: read a fractional private launch setting cached with the options.
+double CustomMods::getOptionDouble(const char* szOption, double defValue)
+{
+	getOption(szOption, 0);
+	const auto it = m_optionDoubles.find(szOption);
+	return it == m_optionDoubles.end() ? defValue : it->second;
 }
 
 int CustomMods::getCivOption(const char* szCiv, const char* szName, int defValue)
