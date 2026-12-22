@@ -84,6 +84,18 @@ namespace
 		return mode == 1 || mode == 2 || mode == 3 ? mode : 0;
 	}
 
+	// Vox Deorum: the private launch database can override the shared scorer manifest.
+	DecoderKind GameDecoder()
+	{
+		switch (gCustomMods.getOption("VOX_TACTICAL_DECODER", 0))
+		{
+		case 1: return DECODER_GREEDY;
+		case 2: return DECODER_ROW_OUTCOME;
+		default: return scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
+			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY;
+		}
+	}
+
 	// Vox Deorum: poll once per engagement and immediately start a replacement after a failed load.
 	bool Ready(std::string& reason)
 	{
@@ -104,7 +116,8 @@ namespace
 			else
 			{
 				CvString line;
-				line.Format("Tactical scorer ready: %s (%d)", scorer.info.adapter, scorer.info.device);
+				line.Format("Tactical scorer ready: %s (%d) decoder=%s", scorer.info.adapter, scorer.info.device,
+					DecoderKindName(GameDecoder()));
 				if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
 					log->Msg("%s", line.c_str());
 			}
@@ -280,14 +293,13 @@ namespace
 		repair.participants = request.participants;
 		DecoderSettings settings;
 		settings.exclusions = repair.exclusions;
-		settings.kind = scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
-			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY;
+		settings.kind = GameDecoder();
 		settings.rows = settings.kind != DECODER_GREEDY;
 		settings.temperature = scorer.info.temperature;
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		auto draws = RunDecoderDraws(&nodes, settings, SynchronousScorer(Score),
-			CandidateSeeds(settings.seed, scorer.info.candidates));
+			CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? scorer.info.candidates : 1));
 		for (const auto& draw : draws)
 			if (draw.outcome.inferenceFailed)
 			{
