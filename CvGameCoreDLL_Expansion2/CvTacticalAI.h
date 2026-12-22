@@ -1154,6 +1154,14 @@ private:
 	size_t iSize; //number of live slots
 };
 
+//cached outcome of a simulated attack
+struct AttackResult
+{
+	int iUnitDamageDealt;
+	int iCityDamageDealt;
+	int iDamageTaken;
+};
+
 class CAttackCache {
 public:
 	void clear();
@@ -1161,7 +1169,7 @@ public:
 	bool findAttack(int iAttackerId, int iAttackerPlot, int iDefenderId, int iGarrisonId, int iPrevSelfDamage, int iPrevUnitDamage, int iPrevCityDamage, const SCombatNeighborhood& neighborhood, int& iUnitDamageDealt, int& iCityDamageDealt, int& iDamageTaken) const;
 protected:
 	//key is attacker id
-	std::tr1::unordered_map<AttackKey, vector<int>, AttackKeyHash> attackStats;
+	std::tr1::unordered_map<AttackKey, AttackResult, AttackKeyHash> attackStats;
 };
 
 //copy a parent's field into a copy-on-write child. vectors keep the parent's
