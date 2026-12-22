@@ -3760,7 +3760,7 @@ const vector<CvPlot*>& CvPlayerAI::GetTopCitadelPlotsCached()
 		goodPlots.pop();
 
 		//give up if the rest is much worse than what we just had
-		if (goodPlots.top().score < candidate.score * 0.7f)
+		if (goodPlots.empty() || goodPlots.top().score < candidate.score * 0.7f)
 			break;
 	}
 
