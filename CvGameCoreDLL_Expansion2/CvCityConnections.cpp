@@ -80,7 +80,7 @@ void CvCityConnections::Serialize(CityConnections& cityConnections, Visitor& vis
 	visitor(cityConnections.m_plotsWithConnectionToCapital);
 	visitor(cityConnections.m_plotsWithIndustrialConnectionToCapital);
 	visitor(cityConnections.m_connectionState);
-	visitor(cityConnections.m_plotIdsToConnect);
+	//m_plotIdsToConnect: see Read() and Write()
 }
 
 /// Serialization read
@@ -88,6 +88,16 @@ void CvCityConnections::Read(FDataStream& kStream)
 {
 	CvStreamLoadVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+	kStream >> m_plotIdsToConnect;
+
+	//the last entry may be no plot but the note that the lists were counted when the game was saved, see Write(). older saves do not have it
+	//without it the lists are counted again at the first question, as before
+	m_bDirty = true;
+	if (!m_plotIdsToConnect.empty() && m_plotIdsToConnect.back() == SAVED_AS_COUNTED)
+	{
+		m_plotIdsToConnect.pop_back();
+		m_bDirty = false;
+	}
 }
 
 /// Serialization write
@@ -95,6 +105,15 @@ void CvCityConnections::Write(FDataStream& kStream) const
 {
 	CvStreamSaveVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);
+
+	//the lists are counted at the start of the player's turn and then only when something marks them dirty. keep that state over a save,
+	//so that a loaded game counts them when the game that was saved does, and not at its first question in the middle of the turn.
+	//keep the format of the savegame: the state goes into the plots to connect as an entry which is no plot (and which older versions
+	//never look at: they count the list anew before they read it). barbarians never count, so nothing is written for them
+	PlotIndexStore plotIdsToConnect = m_plotIdsToConnect;
+	if (!m_bDirty && m_pPlayer && !m_pPlayer->isBarbarian())
+		plotIdsToConnect.push_back(SAVED_AS_COUNTED);
+	kStream << plotIdsToConnect;
 }
 
 FDataStream& operator>>(FDataStream& loadFrom, CvCityConnections::CityConnectionTypes& writeTo)
