@@ -3247,7 +3247,40 @@ static bool IsBestDirectiveForPlot(BuilderDirective eDirective, vector<BuilderDi
 	return true;
 }
 
-int CvHomelandAI::GetBuilderNumTurnsAway(CvUnit* pUnit, BuilderDirective eDirective, const std::map<CvUnit*, ReachablePlots>& allWorkersReachablePlots) const
+// Returns the worker's reachable plots for this invocation, rebuilding the entry when its movement state changed.
+const ReachablePlots& CvHomelandAI::GetWorkerReachablePlots(CvUnit* pUnit, WorkerReachabilityCache& cache) const
+{
+	const int iUnitId = pUnit->GetID();
+	const CvPlot* pStartPlot = pUnit->plot();
+	const int iStartPlotIndex = pStartPlot->GetPlotIndex();
+	const int iMovesLeft = pUnit->getMoves();
+	const bool bEmbarked = pUnit->isEmbarked();
+
+	WorkerReachabilityCache::iterator itEntry = cache.find(iUnitId);
+	if (itEntry != cache.end()
+		&& itEntry->second.startPlotIndex == iStartPlotIndex
+		&& itEntry->second.movesLeft == iMovesLeft
+		&& itEntry->second.embarked == bEmbarked)
+	{
+		return itEntry->second.plots;
+	}
+
+	// Mission execution can change visibility, stacking, routes and features observed by later queries.
+	// Retaining those estimates until the next invocation is an accepted approximation; only this
+	// worker's own movement state forces a rebuild here.
+	WorkerReachabilityEntry& entry = cache[iUnitId];
+	entry.startPlotIndex = iStartPlotIndex;
+	entry.movesLeft = iMovesLeft;
+	entry.embarked = bEmbarked;
+
+	const int BUILDER_MAX_TURNS = 7;
+	SPathFinderUserData data(pUnit, CvUnit::MOVEFLAG_AI_ABORT_IN_DANGER | CvUnit::MOVEFLAG_VISIBLE_ONLY, BUILDER_MAX_TURNS);
+	entry.plots = GC.GetPathFinder().GetPlotsInReach(pStartPlot, data);
+
+	return entry.plots;
+}
+
+int CvHomelandAI::GetBuilderNumTurnsAway(CvUnit* pUnit, BuilderDirective eDirective, WorkerReachabilityCache& workerReachCache) const
 {
 	int iMoveTurns = INT_MAX;
 	CvPlot* pTarget = GC.getMap().plot(eDirective.m_sX, eDirective.m_sY);
@@ -3255,12 +3288,9 @@ int CvHomelandAI::GetBuilderNumTurnsAway(CvUnit* pUnit, BuilderDirective eDirect
 		iMoveTurns = 0;
 	else
 	{
-		std::map<CvUnit*, ReachablePlots>::const_iterator itPlots = allWorkersReachablePlots.find(pUnit);
-		if (itPlots == allWorkersReachablePlots.end())
-			return INT_MAX;
-
-		ReachablePlots::const_iterator itPlot = itPlots->second.find(pTarget->GetPlotIndex());
-		if (itPlot == itPlots->second.end())
+		const ReachablePlots& workerReachablePlots = GetWorkerReachablePlots(pUnit, workerReachCache);
+		ReachablePlots::const_iterator itPlot = workerReachablePlots.find(pTarget->GetPlotIndex());
+		if (itPlot == workerReachablePlots.end())
 			return INT_MAX;
 
 		iMoveTurns = itPlot->iPathLength + (itPlot->iMovesLeft == 0 ? 1 : 0);
@@ -3275,7 +3305,7 @@ vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> CvHomelandAI::GetWeight
 	const set<BuilderDirective> ignoredDirectives, 
 	const list<int> allWorkers, 
 	const set<int> ignoredWorkers, 
-	const std::map<CvUnit*, ReachablePlots>& allWorkersReachablePlots,
+	WorkerReachabilityCache& workerReachCache,
 	bool bConsiderRegions) const
 {
 	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aWeightedDirectives;
@@ -3375,7 +3405,7 @@ vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> CvHomelandAI::GetWeight
 			if (GetDirectiveWeight(eDirective, iBuilderImprovementTime, 0) <= max(iBestBuilderWeightedScore, iBestWeightedScore))
 				continue;
 
-			int iBuilderMoveTime = GetBuilderNumTurnsAway(pUnit, eDirective, allWorkersReachablePlots);
+			int iBuilderMoveTime = GetBuilderNumTurnsAway(pUnit, eDirective, workerReachCache);
 			if (iBuilderMoveTime == INT_MAX)
 				continue;
 
@@ -3402,7 +3432,7 @@ vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> CvHomelandAI::GetWeight
 // list and set parameters read in place. The private members it uses reach it from the caller (a member) as pointers.
 typedef bool (CvHomelandAI::*P7AtRegionFn)(const CvUnit*, const CvPlot*) const;
 typedef CvPlot* (CvHomelandAI::*P7RegionTargetFn)(const CvUnit*) const;
-typedef int (CvHomelandAI::*P7TurnsAwayFn)(CvUnit*, BuilderDirective, const std::map<CvUnit*, ReachablePlots>&) const;
+typedef int (CvHomelandAI::*P7TurnsAwayFn)(CvUnit*, BuilderDirective, WorkerReachabilityCache&) const;
 struct P7GwdAccess
 {
 	const CvHomelandAI* pThis;
@@ -3493,7 +3523,7 @@ static vector<P7WeightedDirective> P7GetWeightedDirectives(
 	const set<BuilderDirective>& ignoredDirectives,
 	const list<int>& allWorkers,
 	const set<int>& ignoredWorkers,
-	const std::map<CvUnit*, ReachablePlots>& allWorkersReachablePlots,
+	WorkerReachabilityCache& workerReachCache,
 	bool bConsiderRegions)
 {
 	vector<P7WeightedDirective> aWeightedDirectives;
@@ -3654,7 +3684,7 @@ static vector<P7WeightedDirective> P7GetWeightedDirectives(
 					continue;
 			}
 
-			int iBuilderMoveTime = (k.pThis->*k.pfnTurnsAway)(pUnit, eDirective, allWorkersReachablePlots);
+			int iBuilderMoveTime = (k.pThis->*k.pfnTurnsAway)(pUnit, eDirective, workerReachCache);
 			if (iBuilderMoveTime == INT_MAX)
 				continue;
 
@@ -3779,11 +3809,6 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 	list<int> allWorkers;
 	set<int> processedWorkers;
 
-	// For performance only do pathfinding once per worker
-	// Alternatively we could postpone this and use GetMultiplePaths() instead of GetPlotsInReach()
-	std::map<CvUnit*, ReachablePlots> allWorkersReachablePlots;
-	const int BUILDER_MAX_TURNS = 7;
-
 	// Automated and AI controlled workers
 	for (CHomelandUnitArray::iterator it = m_CurrentMoveUnits.begin(); it != m_CurrentMoveUnits.end(); ++it)
 	{
@@ -3792,8 +3817,6 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 			continue;
 
 		allWorkers.push_back(pUnit->GetID());
-		SPathFinderUserData data(pUnit, CvUnit::MOVEFLAG_AI_ABORT_IN_DANGER | CvUnit::MOVEFLAG_VISIBLE_ONLY, BUILDER_MAX_TURNS);
-		allWorkersReachablePlots[pUnit] = GC.GetPathFinder().GetPlotsInReach(pUnit->plot(), data);
 	}
 
 	// Humans also have non-automated workers. Pretend they are automated as well to avoid going where they are.
@@ -3810,8 +3833,6 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 			if (!pLoopUnit->TurnProcessed() && bIsBuilder && find(allWorkers.begin(), allWorkers.end(), pLoopUnit->GetID()) == allWorkers.end())
 			{
 				allWorkers.push_back(pLoopUnit->GetID());
-				SPathFinderUserData data(pLoopUnit, CvUnit::MOVEFLAG_AI_ABORT_IN_DANGER | CvUnit::MOVEFLAG_VISIBLE_ONLY, BUILDER_MAX_TURNS);
-				allWorkersReachablePlots[pLoopUnit] = GC.GetPathFinder().GetPlotsInReach(pLoopUnit->plot(), data);
 			}
 		}
 	}
@@ -3891,16 +3912,19 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 		}
 	}
 
+	// Reachability maps are built lazily for workers whose movement estimates survive the scoring filters.
+	WorkerReachabilityCache workerReachCache;
+
 	// This is the important part
 #if defined(VP64_SPEED_P7)
 	// the GetWeightedDirectives group (GWD-REF, HL1, HL3, HL4; VP64SpeedP7.h)
 	const P7GwdAccess kP7Gwd = { this, m_pPlayer, &m_workedPlots, &CvHomelandAI::IsWorkerAtAllocatedRegion, &CvHomelandAI::GetWorkerRegionTargetPlot, &CvHomelandAI::GetBuilderNumTurnsAway };
 	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aDistanceWeightedDirectives =
-		P7GetWeightedDirectives(kP7Gwd, topDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+		P7GetWeightedDirectives(kP7Gwd, topDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 #if defined(VP64_SPEED_P7_VERIFY)
 	{
 		vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aP7Orig =
-			GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+			GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 		VP64_SPEED_CHECK_K("P7", "GWD", P7FirstDifference(aDistanceWeightedDirectives, aP7Orig), -1, m_pPlayer->GetID(), aP7Orig.size(), 1, 0);
 		aDistanceWeightedDirectives.swap(aP7Orig);
 	}
@@ -3908,7 +3932,7 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 #else
 #line 3571
 	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aDistanceWeightedDirectives = 
-		GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+		GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 #endif
 #line 3573
 
@@ -4419,18 +4443,18 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 				aNewDirectives.push_back(it->option);
 
 #if defined(VP64_SPEED_P7)
-			aDistanceWeightedDirectives = P7GetWeightedDirectives(kP7Gwd, aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+			aDistanceWeightedDirectives = P7GetWeightedDirectives(kP7Gwd, aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 #if defined(VP64_SPEED_P7_VERIFY)
 			{
 				vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aP7Orig =
-					GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+					GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 				VP64_SPEED_CHECK_K("P7", "GWD", P7FirstDifference(aDistanceWeightedDirectives, aP7Orig), -1, m_pPlayer->GetID(), aP7Orig.size(), 2, 0);
 				aDistanceWeightedDirectives.swap(aP7Orig);
 			}
 #endif
 #else
 #line 4075
-			aDistanceWeightedDirectives = GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+			aDistanceWeightedDirectives = GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 #endif
 #line 4076
 		}
