@@ -4001,10 +4001,11 @@ PlotBuildScore CvBuilderTaskingAI::ScorePlotBuildBase(CvPlot* pPlot, Improvement
 		int iYieldModifier = GetYieldBaseModifierTimes100(eYield, m_pPlayer->GetID());
 		int iNewYieldTimes100 = 0;
 		int iFutureYieldTimes100 = 0;
-		int iProjectedNewYieldsTimes100 = bIsBuild ? 100 * m_aiProjectedPlotYields[ui] : 100 * m_aiCurrentPlotYields[ui];
 
 		if (bIsWithinWorkRange)
 		{
+			// The plot's yields are only filled in within the work range
+			int iProjectedNewYieldsTimes100 = bIsBuild ? 100 * m_aiProjectedPlotYields[ui] : 100 * m_aiCurrentPlotYields[ui];
 			iNewYieldTimes100 = iProjectedNewYieldsTimes100;
 
 			// Normalize Golden Age gold yields (assume active 40% of the time)
