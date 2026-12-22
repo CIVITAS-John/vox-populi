@@ -91,7 +91,6 @@ namespace
 	}
 
 	constexpr uint32_t kDefaultRankedCandidates = 4;
-	constexpr double kDefaultRankedTemperature = 1.0;
 
 	struct DecoderChoice
 	{
@@ -104,17 +103,21 @@ namespace
 	DecoderChoice GameDecoder()
 	{
 		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
-		switch (settings.decoder ? settings.decoder : gCustomMods.getOption("VOX_TACTICAL_DECODER", 0))
+		const int decoder = settings.decoder ? settings.decoder : gCustomMods.getOption("VOX_TACTICAL_DECODER", 0);
+		switch (decoder)
 		{
-		case 1: return {DECODER_GREEDY, scorer.info.candidates, scorer.info.temperature};
-		case 2: return {DECODER_ROW_OUTCOME, scorer.info.candidates, scorer.info.temperature};
+		case 1: return {DECODER_GREEDY, 1, 1.0};
+		case 2:
 		case 3:
+		case 4:
 		{
+			const double value = settings.decoder ? settings.temperature : gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 1.0);
+			const double temperature = std::isfinite(value) && value > 0.0 ? value : 1.0;
+			if (decoder == 2) return {DECODER_ROW_OUTCOME, 1, temperature};
+			if (decoder == 4) return {DECODER_SAMPLED, 1, temperature};
 			const int candidates = settings.decoder ? settings.candidates : gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
-			const double temperature = settings.decoder ? settings.temperature : gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 0.0);
 			return {DECODER_OUTCOME_RANKED,
-				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultRankedCandidates,
-				std::isfinite(temperature) && temperature > 0.0 ? temperature : kDefaultRankedTemperature};
+				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultRankedCandidates, temperature};
 		}
 		default: return {
 			scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
@@ -148,6 +151,9 @@ namespace
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
 						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr);
+				else if (decoder.kind == DECODER_ROW_OUTCOME || decoder.kind == DECODER_SAMPLED)
+					line.Format("Tactical scorer ready: %s (%d) decoder=%s temperature=%g",
+						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind), decoder.temperature);
 				else
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s", scorer.info.adapter, scorer.info.device,
 						DecoderKindName(decoder.kind));

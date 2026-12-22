@@ -201,7 +201,7 @@ double RowGrade(const RowPrediction& row, const DecisionRow& decision, const Dec
 
 // Takes the smallest descending-probability prefix covering the share. At the root also keep
 // the original ranks, since temperature can change which row a draw attempts first.
-std::vector<size_t> PlausibleRows(const std::vector<double>& scores, double share,
+std::vector<size_t> PlausibleRows(const std::vector<double>& scores, double share, double temperature,
     FirstDecision* first, std::vector<size_t>& ranks)
 {
     std::vector<size_t> order(scores.size());
@@ -209,19 +209,26 @@ std::vector<size_t> PlausibleRows(const std::vector<double>& scores, double shar
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return scores[a] > scores[b]; });
     if (share == 1.0 && !first) return order;
     const double maximum = scores[order.front()];
-    const auto mass = [&](size_t row) { return std::exp(scores[row] - maximum); };
+    const auto mass = [&](size_t row) { return std::exp((scores[row] - maximum) / temperature); };
     double total = 0.0;
     for (const size_t row : order) total += mass(row);
     if (first)
     {
         ranks.resize(order.size());
         first->legalRows = order.size();
-        first->topProbability = 1.0 / total;
+        // Report the model's confidence even when row-outcome changes the cutoff.
+        double rawTotal = total;
+        if (temperature != 1.0)
+        {
+            rawTotal = 0.0;
+            for (const size_t row : order) rawTotal += std::exp(scores[row] - maximum);
+        }
+        first->topProbability = 1.0 / rawTotal;
         first->entropy = 0.0;
         for (size_t i = 0; i < order.size(); ++i)
         {
             ranks[order[i]] = i + 1U;
-            const double p = mass(order[i]) / total;
+            const double p = std::exp(scores[order[i]] - maximum) / rawTotal;
             if (p > 0.0) first->entropy -= p * std::log(p);
         }
     }
@@ -414,7 +421,8 @@ public:
         size_t outcomePick = 0U;
         if (predictions != nullptr)
         {
-            plausible = PlausibleRows(scores, settings_.plausibleShare,
+            const double cutoffTemperature = settings_.kind == DECODER_ROW_OUTCOME ? settings_.temperature : 1.0;
+            plausible = PlausibleRows(scores, settings_.plausibleShare, cutoffTemperature,
                 step == 0U ? &outcome_.firstDecision.emplace() : nullptr, ranks);
             const size_t probabilityPick = plausible.front();
             outcomePick = BestOutcome(plausible, gradeRow);
@@ -434,10 +442,11 @@ public:
             }
             if (!picks.bestOutsidePlausible && picks.bestPlausibleGrade) picks.bestOutsidePlausible = false;
         }
-        // Plausibility uses the policy's distribution. Temperature only changes sampling.
+        // Deterministic picks retain the original policy log-probabilities.
         if (scores.empty())
             scores.assign(rows.size(), rows.size() == 1U ? 0.0 : -std::log(static_cast<double>(rows.size())));
-        else if (settings_.temperature != 1.0)
+        else if ((settings_.kind == DECODER_SAMPLED || settings_.kind == DECODER_OUTCOME_RANKED) &&
+            settings_.temperature != 1.0)
             scores = Tempered(scores, settings_.temperature);
         // Remove a skipped or refused row without changing the original plausible cutoff.
         const auto removeRow = [&](size_t row)
