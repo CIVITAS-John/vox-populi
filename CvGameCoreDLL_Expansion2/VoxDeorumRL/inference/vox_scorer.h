@@ -31,14 +31,14 @@ typedef struct VoxScorerInfo
     char adapter[512];
 } VoxScorerInfo;
 
-/* Load all graphs from a UTF-8 package directory. Load and Score return zero on success or
+/* Load eager graphs from a UTF-8 package directory. Load and Score return zero on success or
    a negative status with a terminated reason if errorBytes allows. Caller owns all buffers for the call. */
 VOX_SCORER_API int32_t VoxScorerLoad(uint32_t version, uint32_t adapterVersion, const char* package,
     const char* runtime, VoxScorer** handle, VoxScorerInfo* info, char* error, uint32_t errorBytes);
 
 /* Score serially. Capacity counts doubles: 18 for outcome, otherwise 1 per legal row
    (21 with rows: log probability then 20 predictions), in the original legal order.
-   VOX_SCORER_CAPACITY means no graph fits this node. Reuse the handle for the next engagement. */
+   VOX_SCORER_CAPACITY means no graph fits or a lazy load failed. Reuse the handle for the next engagement. */
 VOX_SCORER_API int32_t VoxScorerScore(VoxScorer* handle, const VoxForwardExample* input,
     double* output, uint32_t capacity, char* error, uint32_t errorBytes);
 
