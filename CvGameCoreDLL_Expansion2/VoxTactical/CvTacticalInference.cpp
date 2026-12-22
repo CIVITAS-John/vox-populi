@@ -80,7 +80,8 @@ namespace
 	{
 		if (!MOD_VOX_TACTICAL_OPERATIONAL_LOOP || game.isNetworkMultiPlayer()) return 0;
 		const int mode = gCustomMods.getOption("VOX_TACTICAL_INFERENCE", 0);
-		return mode == 1 || mode == 2 ? mode : 0;
+		// Vox Deorum: private headless mode 3 selects majors by actual player ID.
+		return mode == 1 || mode == 2 || mode == 3 ? mode : 0;
 	}
 
 	// Vox Deorum: poll once per engagement and immediately start a replacement after a failed load.
@@ -380,6 +381,9 @@ namespace
 		if (!mode) return false;
 		const CvPlayer& actor = GET_PLAYER(player);
 		if (actor.isHuman() || actor.isBarbarian() || (actor.isMinorCiv() && mode != 2))
+			return false;
+		// Vox Deorum: the host supports 22 majors, so one integer covers every seat.
+		if (mode == 3 && !(gCustomMods.getOption("VOX_TACTICAL_INFERENCE_MASK", 0) & (1u << player)))
 			return false;
 		++engagement;
 		LiveEngagement request = {};
