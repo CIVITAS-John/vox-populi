@@ -168,7 +168,48 @@ def copy_assets(home, game, eui):
         subprocess.run([sys.executable, mod / 'update_md5.py', '--mod-root', target], check=True)
 
 
-def deploy(dll, assets):
+def inference_inputs(scorer, runtime, model):
+    """Check requested files before starting a build or touching an installation."""
+    manifest = model / 'manifest.json'
+    for path in (scorer, runtime / 'onnxruntime.dll', runtime / 'DirectML.dll', manifest):
+        if not path.is_file():
+            sys.exit(f'Missing inference file: {path}')
+    try:
+        graphs = json.loads(manifest.read_text(encoding='utf-8'))['graphs']
+        files = [graph['file'] for graph in graphs]
+        if not files or not all(isinstance(name, str) and Path(name).name == name for name in files):
+            raise ValueError('expected graph filenames')
+    except (KeyError, TypeError, ValueError) as error:
+        sys.exit(f'Invalid inference manifest {manifest}: {error}')
+    for name in files:
+        if not (model / name).is_file():
+            sys.exit(f'Missing inference graph: {model / name}')
+    return scorer, list(runtime.glob('*.dll')), model
+
+
+def stage_inference(folder, inputs):
+    """Prepare a fresh package beside the gamecore so old graphs never carry over."""
+    scorer, libraries, model = inputs
+    target = folder / 'inference'
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        package = Path(tmp) / 'inference'
+        shutil.copytree(model, package / 'model')
+        for library in libraries:
+            shutil.copy2(library, package)
+        shutil.copy2(scorer, package / 'vox_scorer.dll')
+        previous = Path(tmp) / 'previous'
+        if target.exists():
+            target.rename(previous)
+        try:
+            package.rename(target)
+        except OSError:
+            if previous.exists():
+                previous.rename(target)
+            raise
+    print(f'Staged tactical inference in {target}')
+
+
+def deploy(dll, assets, inference):
     '''Refresh an existing live VP64 installation with the official server and local DLL.'''
     home, game = install_dirs()
     mods = home / 'MODS'
@@ -190,6 +231,8 @@ def deploy(dll, assets):
             if (cp / name).is_file():
                 (package / name).unlink(missing_ok=True)
         shutil.copytree(package, cp, dirs_exist_ok=True)
+    if inference:
+        stage_inference(cp / 'VP64', inference)
     if assets:
         copy_assets(home, game, (mods / EUI).is_dir())
     print(f'Deployed to {cp}. Check vpproxy.log for DLL build local after loading the game.')
@@ -204,14 +247,21 @@ def main():
     parser.add_argument('--release', action='store_true', help='use Release and the pinned DLL profile')
     parser.add_argument('--deploy', action='store_true', help='refresh installed VP64 code')
     parser.add_argument('--assets', action='store_true', help='also refresh gameplay and UI files')
+    parser.add_argument('--inference', nargs=3, type=Path, metavar=('SCORER', 'RUNTIME_DIR', 'MODEL_DIR'),
+                        help='stage the scorer DLL, DirectML runtime DLLs and exported model')
     args = parser.parse_args()
     if args.assets and not args.deploy:
         parser.error('--assets requires --deploy')
     if args.server and args.deploy:
         parser.error('the standalone server cannot be deployed to the live game')
+    if args.inference and args.dll and not args.deploy:
+        parser.error('--inference needs a standalone build or --deploy')
+    inference = inference_inputs(*args.inference) if args.inference else None
     dll = build(args)
+    if inference and not args.dll:
+        stage_inference(OUT / ('release' if args.release else 'debug') / 'bin', inference)
     if args.deploy:
-        deploy(dll, args.assets)
+        deploy(dll, args.assets, inference)
 
 
 if __name__ == '__main__':
