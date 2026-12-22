@@ -5939,7 +5939,7 @@ bool CollectRequestDeltaUnitRecord(RequestDeltaUnitRecord& out)
     // baseRangedCombatStrength has no generated assignment because its capture mode is builder.
     // Creation experience grant scaled by 100.
     // startingExperienceTimes100 has no generated assignment because its capture mode is builder.
-    // Stored general or admiral directive; -1 means none and -2 means unknown in converted recordings.
+    // Stored general or admiral directive; -1 means none.
     // greatPeopleDirective has no generated assignment because its capture mode is builder.
     // First observed owner in this unit lineage.
     // lineageOwner has no generated assignment because its capture mode is builder.
@@ -7571,7 +7571,7 @@ bool CollectRequestEventUnitRecord(RequestEventUnitRecord& out)
     // baseRangedCombatStrength has no generated assignment because its capture mode is builder.
     // Creation experience grant scaled by 100.
     // startingExperienceTimes100 has no generated assignment because its capture mode is builder.
-    // Stored general or admiral directive; -1 means none and -2 means unknown in converted recordings.
+    // Stored general or admiral directive; -1 means none.
     // greatPeopleDirective has no generated assignment because its capture mode is builder.
     // First observed owner in this unit lineage.
     // lineageOwner has no generated assignment because its capture mode is builder.
@@ -10056,7 +10056,7 @@ bool CollectUnitRecord(CvUnit& unit, TeamTypes capturingTeam, UnitRecord& out)
         if (clampedStrengthThisTurnFromPreviousSamePromotionAttacks > 32767) clampedStrengthThisTurnFromPreviousSamePromotionAttacks = 32767;
         out.strengthThisTurnFromPreviousSamePromotionAttacks = static_cast<i16>(clampedStrengthThisTurnFromPreviousSamePromotionAttacks);
     }
-    // Stored general or admiral directive; -1 means none and -2 means unknown in converted recordings.
+    // Stored general or admiral directive; -1 means none.
     // greatPeopleDirective has no generated assignment because its capture mode is builder.
     // First observed owner in this unit lineage.
     // lineageOwner has no generated assignment because its capture mode is builder.
