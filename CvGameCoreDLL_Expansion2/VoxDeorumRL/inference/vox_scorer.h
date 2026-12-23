@@ -19,6 +19,7 @@ extern "C" {
 #define VOX_GREEDY 0
 #define VOX_ROW_OUTCOME 1
 #define VOX_OUTCOME_RANKED 2
+#define VOX_OUTCOME_BEAM 3
 
 typedef struct VoxScorer VoxScorer;
 

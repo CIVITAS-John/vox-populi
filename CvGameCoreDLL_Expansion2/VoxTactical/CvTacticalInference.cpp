@@ -90,7 +90,7 @@ namespace
 		return mode == 1 || mode == 2 || mode == 3 ? mode : 0;
 	}
 
-	constexpr uint32_t kDefaultRankedCandidates = 4;
+	constexpr uint32_t kDefaultCandidates = 4;
 
 	struct DecoderChoice
 	{
@@ -110,16 +110,18 @@ namespace
 		case 2:
 		case 3:
 		case 4:
+		case 5:
 		{
 			const double value = settings.decoder ? settings.temperature : gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 1.0);
 			const double temperature = std::isfinite(value) && value > 0.0 ? value : 1.0;
 			if (decoder == 2) return {DECODER_ROW_OUTCOME, 1, temperature};
 			if (decoder == 4) return {DECODER_SAMPLED, 1, temperature};
 			const int candidates = settings.decoder ? settings.candidates : gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
-			return {DECODER_OUTCOME_RANKED,
-				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultRankedCandidates, temperature};
+			return {decoder == 5 ? DECODER_OUTCOME_BEAM : DECODER_OUTCOME_RANKED,
+				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultCandidates, temperature};
 		}
 		default: return {
+			scorer.info.decoder == VOX_OUTCOME_BEAM ? DECODER_OUTCOME_BEAM :
 			scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
 			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY,
 			scorer.info.candidates, scorer.info.temperature};
@@ -147,7 +149,7 @@ namespace
 			{
 				const DecoderChoice decoder = GameDecoder();
 				CvString line;
-				if (decoder.kind == DECODER_OUTCOME_RANKED)
+				if (decoder.kind == DECODER_OUTCOME_RANKED || decoder.kind == DECODER_OUTCOME_BEAM)
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
 						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr);
@@ -365,7 +367,7 @@ namespace
 		vector<UnitRef> participants;
 	};
 
-	// Vox Deorum: draw on a private stream and retain only the checked winner.
+	// Vox Deorum: retain only the checked winner.
 	Outcome Propose(LiveEngagement& request, int number, Repair& repair, PolicyCommandList& commands,
 		ExpansionResult& expansion, u32& refused, std::string& reason)
 	{
@@ -392,8 +394,12 @@ namespace
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
-		auto draws = RunDecoderDraws(&nodes, settings, ScoreFrontier,
-			CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? decoder.candidates : 1));
+		std::vector<DecoderDraw> draws;
+		if (settings.kind == DECODER_OUTCOME_BEAM)
+			draws.push_back(RunOutcomeBeam(&nodes, settings, ScoreFrontier, decoder.candidates));
+		else
+			draws = RunDecoderDraws(&nodes, settings, ScoreFrontier,
+				CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? decoder.candidates : 1));
 		for (const auto& draw : draws)
 			if (draw.outcome.inferenceFailed)
 			{
@@ -413,7 +419,9 @@ namespace
 			return Outcome::ProviderFailure;
 		}
 		commands = draws[winner].commands;
-		if (!RestorePlan(&nodes, commands.commands, commands.grammarVersion, draws[winner].outcome.endsPlan, &reason))
+		// Vox Deorum: beam already leaves the provider on its winning path.
+		if (settings.kind != DECODER_OUTCOME_BEAM &&
+			!RestorePlan(&nodes, commands.commands, commands.grammarVersion, draws[winner].outcome.endsPlan, &reason))
 			return Outcome::Invalid;
 		nodes.Release();
 		if (!nodes.TakeFinalExpansion(commands, &expansion))
