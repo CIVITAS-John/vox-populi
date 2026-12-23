@@ -205,6 +205,7 @@ void CvGame::init(HandicapTypes eHandicap)
 	//--------------------------------
 	// Init saved data
 	reset(eHandicap);
+	initAIDifficulty(false); // Vox Deorum: before initial grants.
 
 	// Vox Deorum: save the selected option, including the default, and cache it for search.
 	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));
@@ -1223,6 +1224,8 @@ void CvGame::uninit()
 	// Vox Deorum: clear the cached option before the next game starts or loads.
 	gCustomMods.setVoxTacticalSearch(false);
 	gCustomMods.tactics = CustomMods::TacticalSettings();
+	m_aiDifficulty.clear(); // Vox Deorum: no carryover between games.
+	m_startingAutoPlay = false; // Vox Deorum: only for fresh desktop comparisons.
 
 	CvGoodyHuts::Uninit();
 	CvBarbarians::Uninit();
@@ -1617,7 +1620,7 @@ void CvGame::initFreeState(CvGameInitialItemsOverrides& kOverrides) const
 						if(!bValid)
 						{
 							if((getHandicapInfo().isFreeTechs(iI)) ||
-							        (!kTeam.isHuman(ISHUMAN_HANDICAP) && getHandicapInfo().isAIFreeTechs(iI)) ||
+							        (!kTeam.isHuman(ISHUMAN_HANDICAP) && getAIHandicapInfo(kTeam.getLeaderID()).isAIFreeTechs(iI) /* Vox Deorum: team difficulty */) ||
 							        (pkTechInfo->GetEra() < getStartEra()))
 							{
 								bValid = true;
@@ -5774,6 +5777,7 @@ void CvGame::setAIAutoPlay(int iNewValue, PlayerTypes eReturnAsPlayer)
 			// Set current active player to a computer player
 			PlayerTypes eNewAIPlayer = CvPreGame::activePlayer();
 			CvPreGame::setSlotStatus(eNewAIPlayer, SS_COMPUTER);
+			m_startingAutoPlay = false; // Vox Deorum: normal AI slot rules now apply.
 			CvPreGame::VerifyHandicap(eNewAIPlayer);
 
 			// trigger some AI decisions for the new computer player
@@ -6695,9 +6699,67 @@ void CvGame::ExitPendingObserverMode(PlayerTypes ePlayer)
 }
 
 //	--------------------------------------------------------------------------------
-// Vox Deorum: only native combat and support limits use the optional search handicap.
-const CvHandicapInfo& CvGame::getTacticalSearchHandicap() const
+// Vox Deorum: flag 1 requests a new game, 2 belongs only to the saved game.
+// Consume each request once so a desktop restart cannot inherit the previous seating.
+void CvGame::initAIDifficulty(bool loading)
 {
+	if (isNetworkMultiPlayer())
+		return;
+	const std::vector<CvPreGame::CustomOption>& options = CvPreGame::GetGameOptions();
+	std::vector<CvPreGame::CustomOption> updated;
+	bool changed = false;
+	for (size_t i = 0; i < options.size(); ++i)
+	{
+		const char* key = options[i].GetName();
+		if (strncmp(key, "VD_AI_", 6) != 0)
+		{
+			if (!loading) updated.push_back(options[i]);
+			continue;
+		}
+		changed = true;
+		if (options[i].GetValue() != (loading ? 2 : 1))
+			continue;
+		// Vox Deorum: consume the desktop startup marker without saving it.
+		if (!loading && !strcmp(key, "VD_AI_AUTOPLAY_START"))
+		{
+			m_startingAutoPlay = true;
+			continue;
+		}
+		char* end = NULL;
+		long seat = strtol(key + 6, &end, 10);
+		if (seat < 0 || seat >= MAX_MAJOR_CIVS || end == key + 6 || *end != '_')
+			continue;
+		const char* type = end + 1;
+		int id = GC.getInfoTypeForString(type, true);
+		if (id < 0 || id >= GC.getNumHandicapInfos())
+			continue;
+		HandicapTypes difficulty = (HandicapTypes)id;
+		if (!GC.getHandicapInfo(difficulty) || strcmp(GC.getHandicapInfo(difficulty)->GetType(), type))
+			continue;
+		if (m_aiDifficulty.empty()) m_aiDifficulty.resize(MAX_MAJOR_CIVS, NO_HANDICAP);
+		m_aiDifficulty[seat] = difficulty;
+		if (!loading) updated.push_back(CvPreGame::CustomOption(key, 2));
+	}
+	if (!loading && changed)
+		CvPreGame::SetGameOptions(updated);
+}
+
+// Vox Deorum: replace only the world component of an AI's handicap.
+const CvHandicapInfo& CvGame::getAIHandicapInfo(PlayerTypes player) const
+{
+	if ((size_t)player < m_aiDifficulty.size() && m_aiDifficulty[player] != NO_HANDICAP &&
+		!GET_PLAYER(player).isHuman(ISHUMAN_HANDICAP))
+		return *GC.getHandicapInfo(m_aiDifficulty[player]);
+	return getHandicapInfo();
+}
+
+// Vox Deorum: only native combat and support limits use the optional search handicap.
+const CvHandicapInfo& CvGame::getTacticalSearchHandicap(PlayerTypes player) const
+{
+	const std::map<int, int>& seats = gCustomMods.tactics.seatSearch;
+	std::map<int, int>::const_iterator seat = seats.find(player);
+	if (seat != seats.end() && !GET_PLAYER(player).isHuman(ISHUMAN_HANDICAP))
+		return *GC.getHandicapInfo((HandicapTypes)seat->second);
 	const int id = gCustomMods.tactics.handicap;
 	return id < 0 ? getHandicapInfo() : *GC.getHandicapInfo((HandicapTypes)id);
 }
@@ -11365,6 +11427,7 @@ void CvGame::Read(FDataStream& kStream)
 	int iI = 0;
 
 	reset(NO_HANDICAP);
+	initAIDifficulty(true); // Vox Deorum: restore before loading players.
 
 	// Vox Deorum: the save's game options have already been loaded by CvPreGame.
 	setOption(GAMEOPTION_VOX_TACTICAL_SEARCH, isOption(GAMEOPTION_VOX_TACTICAL_SEARCH));

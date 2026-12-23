@@ -12183,7 +12183,7 @@ int CvCity::GetFaithPurchaseCost(UnitTypes eUnit, bool bIncludeBeliefDiscounts)
 
 		if (!GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP))
 		{
-			iCost *= GC.getGame().getHandicapInfo().getAIProphetPercent();
+			iCost *= GC.getGame().getAIHandicapInfo(getOwner()).getAIProphetPercent(); // Vox Deorum: use the AI seat difficulty.
 			iCost /= 100;
 		}
 	}
@@ -12200,10 +12200,10 @@ int CvCity::GetFaithPurchaseCost(UnitTypes eUnit, bool bIncludeBeliefDiscounts)
 
 			if (!isHuman(ISHUMAN_HANDICAP))
 			{
-				iCost *= GC.getGame().getHandicapInfo().getAITrainPercent();
+				iCost *= GC.getGame().getAIHandicapInfo(getOwner()).getAITrainPercent(); // Vox Deorum: use the AI seat difficulty.
 				iCost /= 100;
 
-				iCost *= std::max(0, GC.getGame().getHandicapInfo().getAITrainPerEraModifier() * GC.getGame().getCurrentEra() + 100);
+				iCost *= std::max(0, GC.getGame().getAIHandicapInfo(getOwner()).getAITrainPerEraModifier() * GC.getGame().getCurrentEra() + 100); // Vox Deorum: use the AI seat difficulty.
 				iCost /= 100;
 			}
 		}
@@ -12217,10 +12217,10 @@ int CvCity::GetFaithPurchaseCost(UnitTypes eUnit, bool bIncludeBeliefDiscounts)
 
 			if (!isHuman(ISHUMAN_HANDICAP))
 			{
-				iCost *= GC.getGame().getHandicapInfo().getAICivilianPercent();
+				iCost *= GC.getGame().getAIHandicapInfo(getOwner()).getAICivilianPercent(); // Vox Deorum: use the AI seat difficulty.
 				iCost /= 100;
 
-				iCost *= std::max(0, GC.getGame().getHandicapInfo().getAICivilianPerEraModifier() * GC.getGame().getCurrentEra() + 100);
+				iCost *= std::max(0, GC.getGame().getAIHandicapInfo(getOwner()).getAICivilianPerEraModifier() * GC.getGame().getCurrentEra() + 100); // Vox Deorum: use the AI seat difficulty.
 				iCost /= 100;
 			}
 		}
@@ -12404,7 +12404,7 @@ int CvCity::GetFaithPurchaseCost(BuildingTypes eBuilding, bool bIgnoreDifficulty
 
 		if (!isHuman(ISHUMAN_HANDICAP))
 		{
-			iCost *= GC.getGame().getHandicapInfo().getAIConstructPercent();
+			iCost *= GC.getGame().getAIHandicapInfo(getOwner()).getAIConstructPercent(); // Vox Deorum: use the AI seat difficulty.
 			iCost /= 100;
 		}
 	}
@@ -14969,8 +14969,8 @@ void CvCity::processProcess(ProcessTypes eProcess, int iChange)
 
 			int iDifficultyMod = GET_PLAYER(getOwner()).getHandicapInfo().getProcessBonus();
 			iDifficultyMod += GET_PLAYER(getOwner()).getHandicapInfo().getProcessPerEraModifier() * GC.getGame().getCurrentEra();
-			iDifficultyMod += GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIProcessBonus();
-			iDifficultyMod += GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIProcessPerEraModifier() * GC.getGame().getCurrentEra();
+			iDifficultyMod += GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIProcessBonus(); // Vox Deorum: use the AI seat difficulty.
+			iDifficultyMod += GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIProcessPerEraModifier() * GC.getGame().getCurrentEra(); // Vox Deorum: use the AI seat difficulty.
 
 			changeProductionToYieldModifier((YieldTypes)iI, (pkProcessInfo->getProductionToYieldModifier(iI) + GetYieldFromProcessModifier((YieldTypes)iI) + iDifficultyMod) * iChange);
 
@@ -20028,7 +20028,7 @@ int CvCity::GetLocalHappiness(int iPopMod, bool bExcludeEmpireContributions) con
 		else if (kPlayer.isHuman(ISHUMAN_HANDICAP))
 			iLocalHappiness += kPlayer.getHandicapInfo().getHappinessDefaultCapital();
 		else
-			iLocalHappiness += kPlayer.getHandicapInfo().getHappinessDefaultCapital() + GC.getGame().getHandicapInfo().getAIHappinessDefaultCapital();
+			iLocalHappiness += kPlayer.getHandicapInfo().getHappinessDefaultCapital() + GC.getGame().getAIHandicapInfo(getOwner()).getAIHappinessDefaultCapital(); // Vox Deorum: use the AI seat difficulty.
 	}
 
 	if (MOD_BALANCE_CORE_JFD)
@@ -20065,7 +20065,7 @@ CvString CvCity::GetCityHappinessBreakdown()
 		else if (kPlayer.isHuman(ISHUMAN_HANDICAP))
 			iHandicap += kPlayer.getHandicapInfo().getHappinessDefaultCapital();
 		else
-			iHandicap += kPlayer.getHandicapInfo().getHappinessDefaultCapital() + GC.getGame().getHandicapInfo().getAIHappinessDefaultCapital();
+			iHandicap += kPlayer.getHandicapInfo().getHappinessDefaultCapital() + GC.getGame().getAIHandicapInfo(getOwner()).getAIHappinessDefaultCapital(); // Vox Deorum: use the AI seat difficulty.
 	}
 
 	int iTotal = iEmpire + iBuildings + iPolicies + iReligion + iOther + iHandicap;
@@ -20483,7 +20483,7 @@ int CvCity::GetAllNeedsModifier(bool bForceRecalc) const
 	iModifier += GetReducedEmpireSizeModifier(bForceRecalc, false);
 
 	// Modifier from difficulty level
-	iModifier += kPlayer.isHuman(ISHUMAN_HANDICAP) ? kPlayer.getHandicapInfo().getPopulationUnhappinessMod() : kPlayer.getHandicapInfo().getPopulationUnhappinessMod() + GC.getGame().getHandicapInfo().getAIPopulationUnhappinessMod();
+	iModifier += kPlayer.isHuman(ISHUMAN_HANDICAP) ? kPlayer.getHandicapInfo().getPopulationUnhappinessMod() : kPlayer.getHandicapInfo().getPopulationUnhappinessMod() + GC.getGame().getAIHandicapInfo(getOwner()).getAIPopulationUnhappinessMod(); // Vox Deorum: use the AI seat difficulty.
 
 	// Decrease from Carnival (Brazil UA)
 	if (GetWeLoveTheKingDayCounter() > 0)
@@ -20533,7 +20533,7 @@ int CvCity::GetEmpireSizeModifier() const
 	iEmpireMod /= 100;
 
 	// Difficulty level can modify this
-	iEmpireMod *= GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? 100 + GET_PLAYER(getOwner()).getHandicapInfo().getEmpireSizeUnhappinessMod() : 100 + GET_PLAYER(getOwner()).getHandicapInfo().getEmpireSizeUnhappinessMod() + GC.getGame().getHandicapInfo().getAIEmpireSizeUnhappinessMod();
+	iEmpireMod *= GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? 100 + GET_PLAYER(getOwner()).getHandicapInfo().getEmpireSizeUnhappinessMod() : 100 + GET_PLAYER(getOwner()).getHandicapInfo().getEmpireSizeUnhappinessMod() + GC.getGame().getAIHandicapInfo(getOwner()).getAIEmpireSizeUnhappinessMod(); // Vox Deorum: use the AI seat difficulty.
 	iEmpireMod /= 100;
 
 	return range(iEmpireMod, 0, /*100000*/ GD_INT_GET(EMPIRE_SIZE_NEED_MODIFIER_CAP));
@@ -21116,7 +21116,7 @@ CvString CvCity::GetCityUnhappinessBreakdown(bool bIncludeMedian, bool bCityBann
 		int iTechMod = GetCachedTechNeedModifier();
 		int iCitySize = GetCitySizeModifier();
 		int iEmpireSize = GetReducedEmpireSizeModifier(false,false);
-		int iDifficultyMod = kPlayer.isHuman(ISHUMAN_HANDICAP) ? kPlayer.getHandicapInfo().getPopulationUnhappinessMod() : kPlayer.getHandicapInfo().getPopulationUnhappinessMod() + GC.getGame().getHandicapInfo().getAIPopulationUnhappinessMod();
+		int iDifficultyMod = kPlayer.isHuman(ISHUMAN_HANDICAP) ? kPlayer.getHandicapInfo().getPopulationUnhappinessMod() : kPlayer.getHandicapInfo().getPopulationUnhappinessMod() + GC.getGame().getAIHandicapInfo(getOwner()).getAIPopulationUnhappinessMod(); // Vox Deorum: use the AI seat difficulty.
 		int iCarnivalMod = GetWeLoveTheKingDayCounter() > 0 ? kPlayer.GetPlayerTraits()->GetWLTKDUnhappinessNeedsMod() : 0;
 		int iAirUnitsMod = kPlayer.GetNeedsModifierFromAirUnits() != 0 ? plot()->countNumAirUnits(getTeam(), true) * kPlayer.GetNeedsModifierFromAirUnits() * -1 : 0;
 		int iTotalMod = iCapitalMod + iTechMod + iCitySize + iEmpireSize + iDifficultyMod + iCarnivalMod + iAirUnitsMod;
@@ -26138,7 +26138,7 @@ int CvCity::CalculateCitySecurity(CvString* toolTipSink) const
 
 	// Difficulty Bonus
 	const CvHandicapInfo& playerHandicap = GET_PLAYER(getOwner()).getHandicapInfo();
-	const CvHandicapInfo& gameHandicap = GC.getGame().getHandicapInfo();
+	const CvHandicapInfo& gameHandicap = GC.getGame().getAIHandicapInfo(getOwner()); // Vox Deorum: use the AI seat difficulty.
 	iTempMod = playerHandicap.getSpySecurityModifier();
 	iTempMod += !GET_PLAYER(getOwner()).isHuman(ISHUMAN_HANDICAP) ? gameHandicap.getSpySecurityModifier() : 0;
 	GC.getGame().BuildProdModHelpText(toolTipSink, "TXT_KEY_EO_CITY_SECURITY_DIFFICULTY_TT", iTempMod);

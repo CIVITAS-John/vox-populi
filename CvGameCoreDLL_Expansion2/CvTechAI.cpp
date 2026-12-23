@@ -185,7 +185,7 @@ TechTypes CvTechAI::ChooseNextTech(CvPlayer *pPlayer, bool bFreeTech)
 	// Make and log our tech choice
 	if (!m_ResearchableTechs.empty())
 	{
-		rtnValue = (TechTypes)m_ResearchableTechs.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getTechChoiceCutoffThreshold(), CvSeeder::fromRaw(0xd0b45b02).mix(pPlayer->GetID()).mix(GET_TEAM(pPlayer->getTeam()).GetTeamTechs()->GetNumTechsKnown()));
+		rtnValue = (TechTypes)m_ResearchableTechs.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(pPlayer->GetID()).getTechChoiceCutoffThreshold(), CvSeeder::fromRaw(0xd0b45b02).mix(pPlayer->GetID()).mix(GET_TEAM(pPlayer->getTeam()).GetTeamTechs()->GetNumTechsKnown())); // Vox Deorum: use the AI seat difficulty.
 		LogResearchChoice(rtnValue);
 	}
 

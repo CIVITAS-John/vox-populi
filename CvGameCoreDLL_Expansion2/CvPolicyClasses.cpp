@@ -4861,14 +4861,14 @@ int CvPlayerPolicies::GetNextPolicyCost(bool bIgnoreCities, int iCityOffset, int
 
 		if (!GetPlayer()->isHuman(ISHUMAN_HANDICAP))
 		{
-			iCost *= GC.getGame().getHandicapInfo().getAIPolicyPercent();
+			iCost *= GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIPolicyPercent(); // Vox Deorum: use the AI seat difficulty.
 			iCost /= 100;
-			iCost *= std::max(0, ((GC.getGame().getHandicapInfo().getAIPolicyPerEraModifier() * GC.getGame().getCurrentEra()) + 100));
+			iCost *= std::max(0, ((GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIPolicyPerEraModifier() * GC.getGame().getCurrentEra()) + 100)); // Vox Deorum: use the AI seat difficulty.
 			iCost /= 100;			
 		}
 
 		int iExtraCatchUP = m_pPlayer->getHandicapInfo().getPolicyCatchUpMod();
-		iExtraCatchUP += m_pPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIPolicyCatchUpMod();
+		iExtraCatchUP += m_pPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIPolicyCatchUpMod(); // Vox Deorum: use the AI seat difficulty.
 
 		if (iExtraCatchUP > 0)
 		{

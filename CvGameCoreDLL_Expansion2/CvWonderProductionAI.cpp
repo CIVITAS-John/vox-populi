@@ -190,7 +190,7 @@ BuildingTypes CvWonderProductionAI::ChooseWonder(int& iWonderWeight)
 		if (m_Buildables.GetTotalWeight() > 0)
 		{
 			iWonderWeight = m_Buildables.GetTotalWeight();
-			BuildingTypes eSelection = (BuildingTypes)m_Buildables.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getCityProductionChoiceCutoffThreshold(), CvSeeder::fromRaw(0x97d85ba6).mix(m_pPlayer->GetID()).mix(m_pPlayer->GetNumWonders()));
+			BuildingTypes eSelection = (BuildingTypes)m_Buildables.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getCityProductionChoiceCutoffThreshold(), CvSeeder::fromRaw(0x97d85ba6).mix(m_pPlayer->GetID()).mix(m_pPlayer->GetNumWonders())); // Vox Deorum: use the AI seat difficulty.
 			return eSelection;
 		}
 		// Nothing with any weight

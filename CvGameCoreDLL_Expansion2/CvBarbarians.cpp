@@ -304,7 +304,7 @@ void CvBarbarians::DoBarbCampCleared(CvPlot* pPlot, PlayerTypes ePlayer, CvUnit*
 		if (pBestCity)
 		{
 			int iNumGold = kPlayer.getHandicapInfo().getBarbarianCampGold();
-			iNumGold += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIBarbarianCampGold();
+			iNumGold += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(kPlayer.GetID()).getAIBarbarianCampGold(); // Vox Deorum: use the AI seat difficulty.
 			{
 				// Vox Deorum: branches simulate camp gold, so capture books it as a reward, not external gold.
 				VoxRlMilitaryGoldScope captureGold(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_EVENT_CAMP);

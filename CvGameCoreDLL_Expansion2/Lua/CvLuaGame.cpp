@@ -1624,6 +1624,16 @@ int CvLuaGame::lSetObserverUIOverridePlayer(lua_State* L)
 }
 //------------------------------------------------------------------------------
 //int getPausePlayer();
+// Vox Deorum: resolve native limits against the active handicap table.
+static int searchHandicap(lua_State* L, const char* type)
+{
+	int id = GC.getInfoTypeForString(type, true);
+	if (id < 0 || id >= GC.getNumHandicapInfos() || !GC.getHandicapInfo((HandicapTypes)id) ||
+		strcmp(GC.getHandicapInfo((HandicapTypes)id)->GetType(), type))
+		return luaL_error(L, "Search difficulty %s is not in the game data", type);
+	return id;
+}
+
 // Vox Deorum: commit the complete request only while the bound single-player game is paused.
 int CvLuaGame::lSetStrategistTactics(lua_State* L)
 {
@@ -1650,12 +1660,30 @@ int CvLuaGame::lSetStrategistTactics(lua_State* L)
 #endif
 	settings.forceLoop = settings.mode > 0 || lua_toboolean(L, 7);
 	if (handicap)
+		settings.handicap = searchHandicap(L, handicap);
+
+	// Vox Deorum: rows are in physical order, with Lua index 1 for player 0.
+	const bool hasSeats = !lua_isnoneornil(L, 8);
+	if (hasSeats)
 	{
-		settings.handicap = GC.getInfoTypeForString(handicap, true);
-		if (settings.handicap < 0 || settings.handicap >= GC.getNumHandicapInfos() ||
-			!GC.getHandicapInfo((HandicapTypes)settings.handicap) ||
-			strcmp(GC.getHandicapInfo((HandicapTypes)settings.handicap)->GetType(), handicap) != 0)
-			return luaL_error(L, "game.tacticalSearchDifficulty: %s is not in the game data", handicap);
+		luaL_checktype(L, 8, LUA_TTABLE);
+		int count = (int)lua_objlen(L, 8);
+		if (count < 1 || count > MAX_MAJOR_CIVS)
+			return luaL_error(L, "Invalid difficulty seat count");
+		for (int seat = 0; seat < count; ++seat)
+		{
+			lua_rawgeti(L, 8, seat + 1);
+			luaL_checktype(L, -1, LUA_TTABLE);
+			lua_rawgeti(L, -1, 1);
+			const char* expected = luaL_optstring(L, -1, NULL);
+			if (expected && strcmp(game.getAIHandicapInfo((PlayerTypes)seat).GetType(), expected))
+				return luaL_error(L, "AI difficulty mismatch at seat %d: expected %s", seat, expected);
+			lua_pop(L, 1);
+			lua_rawgeti(L, -1, 2);
+			const char* search = luaL_optstring(L, -1, NULL);
+			if (search) settings.seatSearch[seat] = searchHandicap(L, search);
+			lua_pop(L, 2);
+		}
 	}
 	gCustomMods.tactics = settings;
 	// Vox Deorum: record the live rules and native budget even if the scorer never loads.
@@ -1667,11 +1695,23 @@ int CvLuaGame::lSetStrategistTactics(lua_State* L)
 			game.getHandicapInfo().GetType(), search.GetType(), search.getTacticalSimMaxBranches(),
 			search.getTacticalSimMaxChoicesPerUnit(), search.getTacticalSimMaxCompletedPositions(), settings.mode, settings.mask);
 		log->Msg("%s", line.c_str());
+		for (int i = 0; hasSeats && i < (int)lua_objlen(L, 8); ++i)
+		{
+			const CvHandicapInfo& row = game.getTacticalSearchHandicap((PlayerTypes)i);
+			line.Format("seat=%d difficulty=%s search=%s branches=%d choices=%d completed=%d", i,
+				game.getAIHandicapInfo((PlayerTypes)i).GetType(), row.GetType(), row.getTacticalSimMaxBranches(),
+				row.getTacticalSimMaxChoicesPerUnit(), row.getTacticalSimMaxCompletedPositions());
+			log->Msg("%s", line.c_str());
+		}
 	}
 #ifdef _WIN64
 	TacticalInference::Start(game);
 #endif
-	lua_pushboolean(L, true);
+	// Vox Deorum: acknowledge the new argument explicitly for version checking.
+	if (hasSeats)
+		lua_pushinteger(L, lua_objlen(L, 8));
+	else
+		lua_pushboolean(L, true);
 	return 1;
 }
 

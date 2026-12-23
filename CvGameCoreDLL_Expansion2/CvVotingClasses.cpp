@@ -4931,7 +4931,7 @@ int CvLeague::GetProjectProgress(LeagueProjectTypes eProject)
 
 						if (!GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP))
 						{
-							iMod = GC.getGame().getHandicapInfo().getAIWorldCreatePercent() - 100;
+							iMod = GC.getGame().getAIHandicapInfo(ePlayer).getAIWorldCreatePercent() - 100; // Vox Deorum: use the AI seat difficulty.
 							if (iCivProgress > INT_MAX / 100) {
 								// switch order of division and multiplication to avoid integer overflow
 								int iCivProgressRemainder = iCivProgress % std::max(100 + iMod, 1);
@@ -5006,7 +5006,7 @@ int CvLeague::GetMemberContribution(PlayerTypes ePlayer, LeagueProjectTypes eLea
 		}
 		if (!GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP))
 		{
-			iMod = GC.getGame().getHandicapInfo().getAIWorldCreatePercent() - 100;
+			iMod = GC.getGame().getAIHandicapInfo(ePlayer).getAIWorldCreatePercent() - 100; // Vox Deorum: use the AI seat difficulty.
 			if (iValue > INT_MAX / 100) {
 				// switch order of division and multiplication to avoid integer overflow
 				int iValueRemainder = iValue % std::max(100 + iMod, 1);

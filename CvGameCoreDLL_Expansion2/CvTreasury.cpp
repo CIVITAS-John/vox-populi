@@ -474,7 +474,7 @@ int CvTreasury::CalculateUnitCost(int iUnits, bool bIncludeVassalBonus) const
 	if (iPaidUnits == -1)
 	{
 		int iFreeUnits = playerHandicap.getMaintenanceFreeUnits() + m_pPlayer->GetNumMaintenanceFreeUnits() + m_pPlayer->getBaseFreeUnits();
-		iFreeUnits += m_pPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIMaintenanceFreeUnits();
+		iFreeUnits += m_pPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIMaintenanceFreeUnits(); // Vox Deorum: use the AI seat difficulty.
 
 		int iNumUnits = m_pPlayer->getNumUnits();
 
@@ -564,7 +564,7 @@ int CvTreasury::CalculateUnitCost(int iUnits, bool bIncludeVassalBonus) const
 		dDifference /= 100;
 		if (!m_pPlayer->isHuman(ISHUMAN_HANDICAP))
 		{
-			dDifference *= GC.getGame().getHandicapInfo().getAIInflationPercent();
+			dDifference *= GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIInflationPercent(); // Vox Deorum: use the AI seat difficulty.
 			dDifference /= 100;
 		}
 
@@ -588,7 +588,7 @@ int CvTreasury::CalculateUnitCost(int iUnits, bool bIncludeVassalBonus) const
 		dFinalCost /= 100;
 		if (!m_pPlayer->isHuman(ISHUMAN_HANDICAP))
 		{
-			dFinalCost *= GC.getGame().getHandicapInfo().getAIUnitCostPercent();
+			dFinalCost *= GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIUnitCostPercent(); // Vox Deorum: use the AI seat difficulty.
 			dFinalCost /= 100;
 		}
 	}
@@ -659,7 +659,7 @@ int CvTreasury::GetBuildingGoldMaintenance() const
 		iMaintenance /= 100;
 		if (!m_pPlayer->isHuman(ISHUMAN_HANDICAP))
 		{
-			iMaintenance *= GC.getGame().getHandicapInfo().getAIBuildingCostPercent();
+			iMaintenance *= GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIBuildingCostPercent(); // Vox Deorum: use the AI seat difficulty.
 			iMaintenance /= 100;
 		}
 	}
@@ -705,7 +705,7 @@ int CvTreasury::GetImprovementGoldMaintenance() const
 		iMaintenance /= 100;
 		if (!m_pPlayer->isHuman(ISHUMAN_HANDICAP))
 		{
-			iMaintenance *= GC.getGame().getHandicapInfo().getAIImprovementCostPercent();
+			iMaintenance *= GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIImprovementCostPercent(); // Vox Deorum: use the AI seat difficulty.
 			iMaintenance /= 100;
 		}
 	}

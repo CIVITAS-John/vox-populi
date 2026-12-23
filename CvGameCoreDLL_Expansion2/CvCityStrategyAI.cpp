@@ -1100,7 +1100,7 @@ void CvCityStrategyAI::ChooseProduction(BuildingTypes eIgnoreBldg, UnitTypes eIg
 			// otherwise, pick using weighted randomization from the top choices
 			else
 			{
-				selection = m_Buildables.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getCityProductionChoiceCutoffThreshold(), CvSeeder::fromRaw(0x0e36d18b).mix(m_pCity->GetID()));
+				selection = m_Buildables.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(m_pCity->getOwner()).getCityProductionChoiceCutoffThreshold(), CvSeeder::fromRaw(0x0e36d18b).mix(m_pCity->GetID())); // Vox Deorum: use the AI seat difficulty.
 			}
 		}
 
@@ -1412,7 +1412,7 @@ CvCityBuildable CvCityStrategyAI::ChooseHurry(bool bUnitOnly, bool bFaithPurchas
 
 	if (m_Buildables.GetTotalWeight() > 0)
 	{
-		selection = m_Buildables.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getCityProductionChoiceCutoffThreshold(), CvSeeder::fromRaw(0xe362f42a).mix(m_pCity->GetID()));
+		selection = m_Buildables.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(m_pCity->getOwner()).getCityProductionChoiceCutoffThreshold(), CvSeeder::fromRaw(0xe362f42a).mix(m_pCity->GetID())); // Vox Deorum: use the AI seat difficulty.
 		return selection;
 	}
 
@@ -2898,7 +2898,7 @@ bool CityStrategyAIHelpers::IsTestCityStrategy_IsPuppetAndAnnexable(const CvCity
 /// "Medium City" City Strategy: If a City is 5 or above and we are playing at a high difficulty level
 bool CityStrategyAIHelpers::IsTestCityStrategy_MediumCityHighDifficulty(CvCity* pCity)
 {
-	return pCity->getPopulation() >= 5 && GC.getGame().getHandicapInfo().GetID() > 4;
+	return pCity->getPopulation() >= 5 && GC.getGame().getAIHandicapInfo(pCity->getOwner()).GetID() > 4; // Vox Deorum: use the AI seat difficulty.
 }
 
 /// "Original Capital" City Strategy: If a City was the original capital for any team (or is our original capital)

@@ -1016,7 +1016,7 @@ int CvEconomicAI::GetSoftSupplyCap() const
 	const CvHandicapInfo& playerHandicap = m_pPlayer->getHandicapInfo();
 
 	int iMaintenanceFreeUnits = playerHandicap.getMaintenanceFreeUnits() + m_pPlayer->GetNumMaintenanceFreeUnits() + m_pPlayer->getBaseFreeUnits();
-	iMaintenanceFreeUnits += m_pPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIMaintenanceFreeUnits();
+	iMaintenanceFreeUnits += m_pPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIMaintenanceFreeUnits(); // Vox Deorum: use the AI seat difficulty.
 
 	int iOtherUnits = 0;
 

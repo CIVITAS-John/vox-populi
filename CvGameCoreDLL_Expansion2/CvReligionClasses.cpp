@@ -3598,7 +3598,7 @@ int CvPlayerReligions::GetCostNextProphet(bool bIncludeBeliefDiscounts, bool bAd
 
 			if (!m_pPlayer->isHuman(ISHUMAN_HANDICAP))
 			{
-				iCost *= GC.getGame().getHandicapInfo().getAIProphetPercent();
+				iCost *= GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIProphetPercent(); // Vox Deorum: use the AI seat difficulty.
 				iCost /= 100;
 			}
 		}
@@ -6212,7 +6212,7 @@ BeliefTypes CvReligionAI::ChoosePantheonBelief(PlayerTypes ePlayer)
 	BeliefTypes rtnValue = NO_BELIEF;
 	if (!beliefChoices.empty())
 	{
-		rtnValue = beliefChoices.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getBeliefChoiceCutoffThreshold(), CvSeeder::fromRaw(0x0af7fe29).mix(GET_PLAYER(ePlayer).GetID()).mix(availableBeliefs.size()));
+		rtnValue = beliefChoices.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(ePlayer).getBeliefChoiceCutoffThreshold(), CvSeeder::fromRaw(0x0af7fe29).mix(GET_PLAYER(ePlayer).GetID()).mix(availableBeliefs.size())); // Vox Deorum: use the AI seat difficulty.
 		LogBeliefChoices(beliefChoices, rtnValue);
 	}
 
@@ -6446,7 +6446,7 @@ vector<BeliefTypes> CvReligionAI::ChooseBeliefCombination(const vector<vector<Be
 	if (combinationChoices.empty())
 		return vResult;
 
-	int iChoice = combinationChoices.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getBeliefChoiceCutoffThreshold(), seed.mix(combinationChoices.size()));
+	int iChoice = combinationChoices.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getBeliefChoiceCutoffThreshold(), seed.mix(combinationChoices.size())); // Vox Deorum: use the AI seat difficulty.
 	LogBeliefCombinationChoices(combinationChoices, vvCombinations, iChoice);
 
 	for (size_t iSlot = 0; iSlot < viSlots.size(); iSlot++)
@@ -6481,7 +6481,7 @@ BeliefTypes CvReligionAI::ChooseReformationBelief(PlayerTypes ePlayer, ReligionT
 	BeliefTypes rtnValue = NO_BELIEF;
 	if (!beliefChoices.empty())
 	{
-		rtnValue = beliefChoices.ChooseAbovePercentThreshold(GC.getGame().getHandicapInfo().getBeliefChoiceCutoffThreshold(), CvSeeder::fromRaw(0x894eaafe).mix(GET_PLAYER(ePlayer).GetID()).mix(availableBeliefs.size()));
+		rtnValue = beliefChoices.ChooseAbovePercentThreshold(GC.getGame().getAIHandicapInfo(ePlayer).getBeliefChoiceCutoffThreshold(), CvSeeder::fromRaw(0x894eaafe).mix(GET_PLAYER(ePlayer).GetID()).mix(availableBeliefs.size())); // Vox Deorum: use the AI seat difficulty.
 		LogBeliefChoices(beliefChoices, rtnValue);
 	}
 

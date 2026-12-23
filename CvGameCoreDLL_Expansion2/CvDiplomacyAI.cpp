@@ -10200,7 +10200,7 @@ void CvDiplomacyAI::DoUpdateWonderSpammers()
 				}
 			}
 
-			int iWonderBlockMod = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockMod() : GC.getGame().getHandicapInfo().getWonderBlockMod(); // 0 or negative
+			int iWonderBlockMod = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockMod() : GC.getGame().getAIHandicapInfo(ePlayer).getWonderBlockMod(); // 0 or negative // Vox Deorum: use the AI seat difficulty.
 
 			// Must have built several more Wonders than the median player in this game
 			if (iNumWonders > (iMedianNumWonders + /*3*/ GD_INT_GET(WONDER_SPAMMER_THRESHOLD) - iWonderBlockMod))
@@ -10316,7 +10316,7 @@ void CvDiplomacyAI::DoUpdateTechBlockLevels()
 		if (iTechDifference > 0)
 		{
 			BlockLevelTypes eBlockLevel = BLOCK_LEVEL_NONE;
-			int DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getTechBlockMod() : GC.getGame().getHandicapInfo().getTechBlockMod();
+			int DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getTechBlockMod() : GC.getGame().getAIHandicapInfo(ePlayer).getTechBlockMod(); // Vox Deorum: use the AI seat difficulty.
 
 			// Multiply by DiploBalance flavor - we want to maintain a balance of power in the world...with us in the lead, of course
 			iTechDifference *= iDiploBalance;
@@ -10425,7 +10425,7 @@ void CvDiplomacyAI::DoUpdatePolicyBlockLevels()
 		if (iPolicyDifference > 0)
 		{
 			BlockLevelTypes eBlockLevel = BLOCK_LEVEL_NONE;
-			int DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getPolicyBlockMod() : GC.getGame().getHandicapInfo().getPolicyBlockMod();
+			int DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getPolicyBlockMod() : GC.getGame().getAIHandicapInfo(ePlayer).getPolicyBlockMod(); // Vox Deorum: use the AI seat difficulty.
 
 			// Multiply by DiploBalance flavor - we want to maintain a balance of power in the world...with us in the lead, of course
 			iPolicyDifference *= iDiploBalance;
@@ -10509,7 +10509,7 @@ void CvDiplomacyAI::DoUpdateVictoryDisputeLevels()
 
 			if (iVictoryDisputeWeight > 0)
 			{
-				int DifficultyModifier = GET_PLAYER(eLoopPlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(eLoopPlayer).getHandicapInfo().getVictoryDisputeMod() : GC.getGame().getHandicapInfo().getVictoryDisputeMod();
+				int DifficultyModifier = GET_PLAYER(eLoopPlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(eLoopPlayer).getHandicapInfo().getVictoryDisputeMod() : GC.getGame().getAIHandicapInfo(eLoopPlayer).getVictoryDisputeMod(); // Vox Deorum: use the AI seat difficulty.
 
 				// Add weight for Player's competitiveness (1 - 10)
 				iVictoryDisputeWeight *= GetVictoryCompetitiveness();
@@ -10685,7 +10685,7 @@ void CvDiplomacyAI::DoUpdateVictoryBlockLevels()
 			BlockLevelTypes eBlockLevel = BLOCK_LEVEL_NONE;
 			if (iVictoryBlockWeight > 0)
 			{
-				int DifficultyModifier = GET_PLAYER(eLoopPlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(eLoopPlayer).getHandicapInfo().getVictoryBlockMod() : GC.getGame().getHandicapInfo().getVictoryBlockMod();
+				int DifficultyModifier = GET_PLAYER(eLoopPlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(eLoopPlayer).getHandicapInfo().getVictoryBlockMod() : GC.getGame().getAIHandicapInfo(eLoopPlayer).getVictoryBlockMod(); // Vox Deorum: use the AI seat difficulty.
 
 				// Add weight for Player's victory competitiveness, meanness and diplobalance desires (1 - 10)
 				// Average of each is 5, and era goes up by one throughout game.
@@ -16901,7 +16901,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	if (GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP))
 		DifficultyModifier = max(GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent(), GET_PLAYER(ePlayer).getHandicapInfo().getVictoryBlockPercent());
 	else
-		DifficultyModifier = max(GC.getGame().getHandicapInfo().getVictoryDisputePercent(), GC.getGame().getHandicapInfo().getVictoryBlockPercent());
+		DifficultyModifier = max(GC.getGame().getAIHandicapInfo(ePlayer).getVictoryDisputePercent(), GC.getGame().getAIHandicapInfo(ePlayer).getVictoryBlockPercent()); // Vox Deorum: use the AI seat difficulty.
 
 	if (IsCompetingForVictory() && iGameTurn > 150)
 	{
@@ -16936,7 +16936,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	////////////////////////////////////
 
 	DisputeLevelTypes eDisputeLevel = GetLandDisputeLevel(ePlayer);
-	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getHandicapInfo().getLandDisputePercent();
+	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getLandDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 	int iMultiplier = 1;
 	int iModifier = 0;
 	bool bBonus = true; // territorial disputes should always play a major role ...
@@ -17034,7 +17034,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	////////////////////////////////////
 
 	eDisputeLevel = GetWonderDisputeLevel(ePlayer);
-	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderDisputePercent() : GC.getGame().getHandicapInfo().getWonderDisputePercent();
+	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getWonderDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 	iMultiplier = 1;
 	bBonus = false;
 	bVictoryCompetitor = false;
@@ -17148,7 +17148,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	if (bMetValidMinor)
 	{
 		eDisputeLevel = GetMinorCivDisputeLevel(ePlayer);
-		DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getMinorCivDisputePercent() : GC.getGame().getHandicapInfo().getMinorCivDisputePercent();
+		DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getMinorCivDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getMinorCivDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 		iMultiplier = 1;
 		bBonus = false;
 		bVictoryCompetitor = false;
@@ -17256,7 +17256,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 		////////////////////////////////////
 
 		BlockLevelTypes eBlockLevel = GetTechBlockLevel(ePlayer);
-		DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getTechBlockPercent() : GC.getGame().getHandicapInfo().getTechBlockPercent();
+		DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getTechBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getTechBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 		iMultiplier = 1;
 		bBonus = false;
 		bVictoryCompetitor = false;
@@ -17352,7 +17352,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 		////////////////////////////////////
 
 		eBlockLevel = GetPolicyBlockLevel(ePlayer);
-		DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getPolicyBlockPercent() : GC.getGame().getHandicapInfo().getPolicyBlockPercent();
+		DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getPolicyBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getPolicyBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 		iMultiplier = 1;
 		bBonus = false;
 		bVictoryCompetitor = false;
@@ -19646,7 +19646,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	// Is this player a reckless expander?
 	////////////////////////////////////
 
-	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getHandicapInfo().getLandDisputePercent();
+	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getLandDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 
 	if (IsRecklessExpander(ePlayer))
 	{
@@ -19675,7 +19675,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	// Is this player spamming World Wonders?
 	////////////////////////////////////
 
-	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockPercent() : GC.getGame().getHandicapInfo().getWonderBlockPercent();
+	DifficultyModifier = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getWonderBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 
 	if (IsWonderSpammer(ePlayer))
 	{
@@ -19729,7 +19729,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	// Difficulty Bonus
 	////////////////////////////////////
 
-	int iAggressionIncrease = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getAggressionIncrease() : GC.getGame().getHandicapInfo().getAggressionIncrease();
+	int iAggressionIncrease = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getAggressionIncrease() : GC.getGame().getAIHandicapInfo(ePlayer).getAggressionIncrease(); // Vox Deorum: use the AI seat difficulty.
 
 	// If we don't view them favorably, increase hostility based on game difficulty
 	if (eOpinion < CIV_OPINION_NEUTRAL)
@@ -19843,7 +19843,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	if (GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP))
 		DifficultyModifier = max(GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent(), GET_PLAYER(ePlayer).getHandicapInfo().getVictoryBlockPercent());
 	else
-		DifficultyModifier = max(GC.getGame().getHandicapInfo().getVictoryDisputePercent(), GC.getGame().getHandicapInfo().getVictoryBlockPercent());
+		DifficultyModifier = max(GC.getGame().getAIHandicapInfo(ePlayer).getVictoryDisputePercent(), GC.getGame().getAIHandicapInfo(ePlayer).getVictoryBlockPercent()); // Vox Deorum: use the AI seat difficulty.
 
 	iWarBonus *= (GetBoldness() + iMaxVictoryDispute) * DifficultyModifier;
 	iWarBonus /= 500;
@@ -20284,13 +20284,13 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	}
 	else
 	{
-		vApproachScores[CIV_APPROACH_NEUTRAL] += GC.getGame().getHandicapInfo().getAINeutralApproachChangeFlat();
-		vApproachScores[CIV_APPROACH_FRIENDLY] += GC.getGame().getHandicapInfo().getAIFriendlyApproachChangeFlat();
-		vApproachScores[CIV_APPROACH_AFRAID] += GC.getGame().getHandicapInfo().getAIAfraidApproachChangeFlat();
-		vApproachScores[CIV_APPROACH_GUARDED] += GC.getGame().getHandicapInfo().getAIGuardedApproachChangeFlat();
-		vApproachScores[CIV_APPROACH_DECEPTIVE] += GC.getGame().getHandicapInfo().getAIDeceptiveApproachChangeFlat();
-		vApproachScores[CIV_APPROACH_HOSTILE] += GC.getGame().getHandicapInfo().getAIHostileApproachChangeFlat();
-		vApproachScores[CIV_APPROACH_WAR] += GC.getGame().getHandicapInfo().getAIWarApproachChangeFlat();
+		vApproachScores[CIV_APPROACH_NEUTRAL] += GC.getGame().getAIHandicapInfo(ePlayer).getAINeutralApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_FRIENDLY] += GC.getGame().getAIHandicapInfo(ePlayer).getAIFriendlyApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_AFRAID] += GC.getGame().getAIHandicapInfo(ePlayer).getAIAfraidApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_GUARDED] += GC.getGame().getAIHandicapInfo(ePlayer).getAIGuardedApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_DECEPTIVE] += GC.getGame().getAIHandicapInfo(ePlayer).getAIDeceptiveApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_HOSTILE] += GC.getGame().getAIHandicapInfo(ePlayer).getAIHostileApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_WAR] += GC.getGame().getAIHandicapInfo(ePlayer).getAIWarApproachChangeFlat(); // Vox Deorum: use the AI seat difficulty.
 	}
 
 	//--------------------------------//
@@ -20666,13 +20666,13 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 	}
 	else
 	{
-		vApproachScores[CIV_APPROACH_NEUTRAL] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_NEUTRAL], max(0, 100 + GC.getGame().getHandicapInfo().getAINeutralApproachChangePercent()));
-		vApproachScores[CIV_APPROACH_FRIENDLY] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_FRIENDLY], max(0, 100 + GC.getGame().getHandicapInfo().getAIFriendlyApproachChangePercent()));
-		vApproachScores[CIV_APPROACH_AFRAID] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_AFRAID], max(0, 100 + GC.getGame().getHandicapInfo().getAIAfraidApproachChangePercent()));
-		vApproachScores[CIV_APPROACH_GUARDED] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_GUARDED], max(0, 100 + GC.getGame().getHandicapInfo().getAIGuardedApproachChangePercent()));
-		vApproachScores[CIV_APPROACH_DECEPTIVE] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_DECEPTIVE], max(0, 100 + GC.getGame().getHandicapInfo().getAIDeceptiveApproachChangePercent()));
-		vApproachScores[CIV_APPROACH_HOSTILE] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_HOSTILE], max(0, 100 + GC.getGame().getHandicapInfo().getAIHostileApproachChangePercent()));
-		vApproachScores[CIV_APPROACH_WAR] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_WAR], max(0, 100 + GC.getGame().getHandicapInfo().getAIWarApproachChangePercent()));
+		vApproachScores[CIV_APPROACH_NEUTRAL] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_NEUTRAL], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAINeutralApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_FRIENDLY] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_FRIENDLY], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAIFriendlyApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_AFRAID] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_AFRAID], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAIAfraidApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_GUARDED] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_GUARDED], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAIGuardedApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_DECEPTIVE] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_DECEPTIVE], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAIDeceptiveApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_HOSTILE] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_HOSTILE], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAIHostileApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
+		vApproachScores[CIV_APPROACH_WAR] = ApplyPercentageModifier(vApproachScores[CIV_APPROACH_WAR], max(0, 100 + GC.getGame().getAIHandicapInfo(ePlayer).getAIWarApproachChangePercent())); // Vox Deorum: use the AI seat difficulty.
 	}
 
 	////////////////////////////////////
@@ -20759,7 +20759,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMajorCiv(PlayerTypes ePlayer, bool 
 		if (iPeaceTreatyTurn > -1)
 		{
 			int iTurnsSincePeace = GC.getGame().getGameTurn() - iPeaceTreatyTurn;
-			int iPeaceDampenerTurns = GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns();
+			int iPeaceDampenerTurns = GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns(); // Vox Deorum: use the AI seat difficulty.
 
 			if (iTurnsSincePeace < iPeaceDampenerTurns)
 				bRecentPeaceTreaty = true;
@@ -23077,7 +23077,7 @@ bool CvDiplomacyAI::IsGoodChoiceForDoF(PlayerTypes ePlayer)
 		if (iPeaceTreatyTurn > -1)
 		{
 			int iTurnsSincePeace = GC.getGame().getGameTurn() - iPeaceTreatyTurn;
-			int iPeaceDampenerTurns = GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns();
+			int iPeaceDampenerTurns = GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns(); // Vox Deorum: use the AI seat difficulty.
 
 			if (iTurnsSincePeace < iPeaceDampenerTurns)
 				return false;
@@ -23150,7 +23150,7 @@ bool CvDiplomacyAI::IsGoodChoiceForDefensivePact(PlayerTypes ePlayer)
 		if (iPeaceTreatyTurn > -1)
 		{
 			int iTurnsSincePeace = GC.getGame().getGameTurn() - iPeaceTreatyTurn;
-			int iPeaceDampenerTurns = GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns();
+			int iPeaceDampenerTurns = GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns(); // Vox Deorum: use the AI seat difficulty.
 
 			if (iTurnsSincePeace < iPeaceDampenerTurns)
 				return false;
@@ -23607,7 +23607,7 @@ void CvDiplomacyAI::DoUpdateWarTargets()
 				if (iPeaceTreatyTurn > -1)
 				{
 					int iTurnsSincePeace = GC.getGame().getGameTurn() - iPeaceTreatyTurn;
-					int iPeaceDampenerTurns = GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns();
+					int iPeaceDampenerTurns = GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns(); // Vox Deorum: use the AI seat difficulty.
 
 					if (iTurnsSincePeace < iPeaceDampenerTurns)
 					{
@@ -23967,7 +23967,7 @@ void CvDiplomacyAI::DoUpdateWarTargets()
 				if (iPeaceTreatyTurn > -1)
 				{
 					int iTurnsSincePeace = GC.getGame().getGameTurn() - iPeaceTreatyTurn;
-					int iPeaceDampenerTurns = GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns();
+					int iPeaceDampenerTurns = GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns(); // Vox Deorum: use the AI seat difficulty.
 
 					if (iTurnsSincePeace < iPeaceDampenerTurns)
 					{
@@ -25117,7 +25117,7 @@ void CvDiplomacyAI::SelectBestApproachTowardsMinorCiv(PlayerTypes ePlayer)
 	if (iPeaceTreatyTurn > -1)
 	{
 		int iTurnsSincePeace = GC.getGame().getElapsedGameTurns() - iPeaceTreatyTurn;
-		if (iTurnsSincePeace < GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns())
+		if (iTurnsSincePeace < GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns()) // Vox Deorum: use the AI seat difficulty.
 		{
 			vApproachScores[CIV_APPROACH_HOSTILE] = 0;
 			vApproachScores[CIV_APPROACH_WAR] = 0;
@@ -31195,7 +31195,7 @@ void CvDiplomacyAI::DoHostileStatement(PlayerTypes ePlayer, DiploStatementTypes&
 	if (iPeaceTreatyTurn != -1)
 	{
 		int iTurnsSincePeace = GC.getGame().getElapsedGameTurns() - iPeaceTreatyTurn;
-		if (iTurnsSincePeace < GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns())
+		if (iTurnsSincePeace < GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns()) // Vox Deorum: use the AI seat difficulty.
 			return;
 	}
 
@@ -42279,7 +42279,7 @@ int CvDiplomacyAI::GetCoopWarDesireScore(PlayerTypes eAllyPlayer, PlayerTypes eT
 		if (iPeaceTreatyTurn > -1)
 		{
 			int iTurnsSincePeace = GC.getGame().getGameTurn() - iPeaceTreatyTurn;
-			int iPeaceDampenerTurns = GC.getGame().getHandicapInfo().getPeaceTreatyDampenerTurns();
+			int iPeaceDampenerTurns = GC.getGame().getAIHandicapInfo(GetPlayer()->GetID()).getPeaceTreatyDampenerTurns(); // Vox Deorum: use the AI seat difficulty.
 
 			if (iTurnsSincePeace < iPeaceDampenerTurns)
 			{
@@ -45043,7 +45043,7 @@ int CvDiplomacyAI::GetDenounceWeight(PlayerTypes ePlayer, bool bBias)
 		if (GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP))
 			iDifficultyMod += max(GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent(), GET_PLAYER(ePlayer).getHandicapInfo().getVictoryBlockPercent()) / 10;
 		else
-			iDifficultyMod += max(GC.getGame().getHandicapInfo().getVictoryDisputePercent(), GC.getGame().getHandicapInfo().getVictoryBlockPercent()) / 10;
+			iDifficultyMod += max(GC.getGame().getAIHandicapInfo(ePlayer).getVictoryDisputePercent(), GC.getGame().getAIHandicapInfo(ePlayer).getVictoryBlockPercent()) / 10; // Vox Deorum: use the AI seat difficulty.
 
 		iWeight += iDifficultyMod;
 	}
@@ -46384,7 +46384,7 @@ void CvDiplomacyAI::TestOpinionModifiers()
 
 int CvDiplomacyAI::GetBaseOpinionScore(PlayerTypes ePlayer)
 {
-	return GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getHumanOpinionChange() : GC.getGame().getHandicapInfo().getAIOpinionChange();
+	return GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getHumanOpinionChange() : GC.getGame().getAIHandicapInfo(ePlayer).getAIOpinionChange(); // Vox Deorum: use the AI seat difficulty.
 }
 
 //////////////////////////////////////
@@ -46434,7 +46434,7 @@ int CvDiplomacyAI::GetLandDisputeLevelScore(PlayerTypes ePlayer)
 	if (iOpinionWeight != 0)
 	{
 		iOpinionWeight *= GetBoldness();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getHandicapInfo().getLandDisputePercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getLandDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 
 		if (iOpinionWeight > 0)
 		{
@@ -46488,7 +46488,7 @@ int CvDiplomacyAI::GetWonderDisputeLevelScore(PlayerTypes ePlayer)
 	if (iOpinionWeight != 0)
 	{
 		iOpinionWeight *= GetWonderCompetitiveness();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderDisputePercent() : GC.getGame().getHandicapInfo().getWonderDisputePercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getWonderDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 
 		if (iOpinionWeight > 0)
 		{
@@ -46544,7 +46544,7 @@ int CvDiplomacyAI::GetMinorCivDisputeLevelScore(PlayerTypes ePlayer)
 		if (iOpinionWeight != 0)
 		{
 			iOpinionWeight *= GetMinorCivCompetitiveness();
-			iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getMinorCivDisputePercent() : GC.getGame().getHandicapInfo().getMinorCivDisputePercent();
+			iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getMinorCivDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getMinorCivDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 
 			if (iOpinionWeight > 0)
 			{
@@ -46595,7 +46595,7 @@ int CvDiplomacyAI::GetTechBlockLevelScore(PlayerTypes ePlayer)
 	if (iOpinionWeight != 0)
 	{
 		iOpinionWeight *= GetDiploBalance();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getTechBlockPercent() : GC.getGame().getHandicapInfo().getTechBlockPercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getTechBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getTechBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 
 		if (iOpinionWeight > 0)
 		{
@@ -46646,7 +46646,7 @@ int CvDiplomacyAI::GetPolicyBlockLevelScore(PlayerTypes ePlayer)
 	if (iOpinionWeight != 0)
 	{
 		iOpinionWeight *= GetDiploBalance();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getPolicyBlockPercent() : GC.getGame().getHandicapInfo().getPolicyBlockPercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getPolicyBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getPolicyBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 
 		if (iOpinionWeight > 0)
 		{
@@ -46692,14 +46692,14 @@ int CvDiplomacyAI::GetVictoryDisputeLevelScore(PlayerTypes ePlayer) const
 	{
 		iOpinionWeight += GET_PLAYER(ePlayer).GetCurrentEra() * /*4*/ GD_INT_GET(OPINION_WEIGHT_VICTORY_PER_ERA);
 		iOpinionWeight *= GetVictoryCompetitiveness();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent() : GC.getGame().getHandicapInfo().getVictoryDisputePercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getVictoryDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 		iOpinionWeight /= 500;
 	}
 	else if (!IsMajorCompetitor(ePlayer))
 	{
 		iOpinionWeight += GET_PLAYER(ePlayer).GetCurrentEra() * /*0*/ GD_INT_GET(OPINION_WEIGHT_VICTORY_NONE_PER_ERA);
 		iOpinionWeight *= GetVictoryCompetitiveness();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent() : GC.getGame().getHandicapInfo().getVictoryDisputePercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getVictoryDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getVictoryDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 		iOpinionWeight /= 500;
 	}
 
@@ -46736,7 +46736,7 @@ int CvDiplomacyAI::GetVictoryBlockLevelScore(PlayerTypes ePlayer) const
 	{
 		iOpinionWeight += GET_PLAYER(ePlayer).GetCurrentEra() * /*4*/ GD_INT_GET(OPINION_WEIGHT_VICTORY_BLOCK_PER_ERA);
 		iOpinionWeight *= GetVictoryCompetitiveness();
-		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getVictoryBlockPercent() : GC.getGame().getHandicapInfo().getVictoryBlockPercent();
+		iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getVictoryBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getVictoryBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 		iOpinionWeight /= 500;
 	}
 
@@ -46790,7 +46790,7 @@ int CvDiplomacyAI::GetRecklessExpanderScore(PlayerTypes ePlayer)
 		if (iOpinionWeight > 0)
 		{
 			iOpinionWeight *= GetBoldness();
-			iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getHandicapInfo().getLandDisputePercent();
+			iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getLandDisputePercent() : GC.getGame().getAIHandicapInfo(ePlayer).getLandDisputePercent(); // Vox Deorum: use the AI seat difficulty.
 			iOpinionWeight /= 500;
 		}
 	}
@@ -46811,7 +46811,7 @@ int CvDiplomacyAI::GetWonderSpammerScore(PlayerTypes ePlayer)
 
 		// For scaling, go with whichever value is smaller
 		int iWonderDifference = min(iCivDifference, iMedianDifference);
-		int iDifficultyMod = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockMod() : GC.getGame().getHandicapInfo().getWonderBlockMod();
+		int iDifficultyMod = GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockMod() : GC.getGame().getAIHandicapInfo(ePlayer).getWonderBlockMod(); // Vox Deorum: use the AI seat difficulty.
 
 		if (iWonderDifference > /*4*/ (GD_INT_GET(WONDER_SPAMMER_THRESHOLD) + 1 - iDifficultyMod))
 		{
@@ -46830,7 +46830,7 @@ int CvDiplomacyAI::GetWonderSpammerScore(PlayerTypes ePlayer)
 		if (iOpinionWeight > 0)
 		{
 			iOpinionWeight *= GetWonderCompetitiveness();
-			iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockPercent() : GC.getGame().getHandicapInfo().getWonderBlockPercent();
+			iOpinionWeight *= GET_PLAYER(ePlayer).isHuman(ISHUMAN_HANDICAP) ? GET_PLAYER(ePlayer).getHandicapInfo().getWonderBlockPercent() : GC.getGame().getAIHandicapInfo(ePlayer).getWonderBlockPercent(); // Vox Deorum: use the AI seat difficulty.
 			iOpinionWeight /= 750;
 		}
 	}

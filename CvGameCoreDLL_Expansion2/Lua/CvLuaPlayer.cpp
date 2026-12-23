@@ -2976,7 +2976,7 @@ int CvLuaPlayer::lGetBaseUnitMaintenance(lua_State* L)
 
 	const CvHandicapInfo& playerHandicap = pkPlayer->getHandicapInfo();
 	int iFreeUnits = playerHandicap.getMaintenanceFreeUnits();
-	iFreeUnits += pkPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIMaintenanceFreeUnits();
+	iFreeUnits += pkPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(pkPlayer->GetID()).getAIMaintenanceFreeUnits(); // Vox Deorum: use the AI seat difficulty.
 
 	// Defined in XML by unit info type
 	iFreeUnits += pkPlayer->GetNumMaintenanceFreeUnits();
@@ -3299,7 +3299,7 @@ int CvLuaPlayer::lGetResearchTechDiscountBreakdown(lua_State* L)
 			if (pkPlayer->isMajorCiv())
 			{
 				iExtraCatchUp = pkPlayer->getHandicapInfo().getTechCatchUpMod();
-				iExtraCatchUp += pkPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAITechCatchUpMod();
+				iExtraCatchUp += pkPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(pkPlayer->GetID()).getAITechCatchUpMod(); // Vox Deorum: use the AI seat difficulty.
 				iExtraCatchUp *= GC.getGame().getCurrentEra();
 			}
 			iCatchupModPct = (GD_INT_GET(TECH_COST_TOTAL_KNOWN_TEAM_MODIFIER) + iExtraCatchUp)
@@ -4930,7 +4930,7 @@ int CvLuaPlayer::lGetHandicapHappiness(lua_State* L)
 	CvPlayerAI* pkPlayer = GetInstance(L);
 
 	int iHappiness = pkPlayer->getHandicapInfo().getHappinessDefault() + GC.getGame().getGameSpeedInfo().GetStartingHappiness();
-	iHappiness += pkPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIHappinessDefault();
+	iHappiness += pkPlayer->isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(pkPlayer->GetID()).getAIHappinessDefault(); // Vox Deorum: use the AI seat difficulty.
 	
 	lua_pushinteger(L, iHappiness);
 	return 1;

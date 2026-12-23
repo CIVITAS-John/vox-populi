@@ -1565,6 +1565,7 @@ public:
 	struct TacticalSettings
 	{
 		int mode, mask, decoder, candidates, handicap;
+		std::map<int, int> seatSearch; // Vox Deorum: native search by physical seat.
 		double temperature;
 		bool forceLoop;
 

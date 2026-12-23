@@ -989,7 +989,7 @@ void CvUnit::initWithNameOffset(int iID, UnitTypes eUnit, int iNameOffset, UnitA
 		{
 			// free XP from handicap?
 			int iXP = kPlayer.getHandicapInfo().getFreeXP();
-			iXP += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIFreeXP();
+			iXP += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIFreeXP(); // Vox Deorum: use the AI seat difficulty.
 			if (iXP > 0)
 			{
 				changeExperienceTimes100(iXP * 100, -1, false, false, false, false, true);
@@ -997,7 +997,7 @@ void CvUnit::initWithNameOffset(int iID, UnitTypes eUnit, int iNameOffset, UnitA
 
 			// bonus xp in combat from handicap?
 			int iXPPercent = kPlayer.getHandicapInfo().getFreeXPPercent();
-			iXPPercent += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIFreeXPPercent();
+			iXPPercent += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIFreeXPPercent(); // Vox Deorum: use the AI seat difficulty.
 			if (iXPPercent > 0)
 			{
 				changeExperiencePercent(iXPPercent);
@@ -14929,7 +14929,7 @@ int CvUnit::visibilityRange() const
 		if (GET_PLAYER(m_eOwner).isMajorCiv())
 		{
 			iVisionRange += GET_PLAYER(m_eOwner).getHandicapInfo().getVisionBonus();
-			iVisionRange += isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIVisionBonus();
+			iVisionRange += isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIVisionBonus(); // Vox Deorum: use the AI seat difficulty.
 		}
 		else if (GET_PLAYER(m_eOwner).isMinorCiv())
 		{
@@ -16136,7 +16136,7 @@ int CvUnit::workRate(bool bMax, BuildTypes /*eBuild*/) const
 	if (kPlayer.isMajorCiv())
 	{
 		Modifiers += kPlayer.getHandicapInfo().getWorkRateModifier();
-		Modifiers += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIWorkRateModifier();
+		Modifiers += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIWorkRateModifier(); // Vox Deorum: use the AI seat difficulty.
 	}
 	else if (kPlayer.isMinorCiv())
 	{
@@ -22584,7 +22584,7 @@ void CvUnit::changeExperienceTimes100(int iChangeTimes100, int iMax, bool bFromC
 		if (bFromHuman && kPlayer.isMajorCiv())
 		{
 			iExperiencePercent += kPlayer.getHandicapInfo().getFreeXPPercentVSHuman();
-			iExperiencePercent += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAIFreeXPPercentVSHuman();
+			iExperiencePercent += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAIFreeXPPercentVSHuman(); // Vox Deorum: use the AI seat difficulty.
 		}
 
 		if (iExperiencePercent != 0)
@@ -23794,7 +23794,7 @@ int CvUnit::getExtraCombatPercent() const
 	if (kPlayer.isMajorCiv())
 	{
 		iRtnValue += kPlayer.getHandicapInfo().getCombatBonus();
-		iRtnValue += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getHandicapInfo().getAICombatBonus();
+		iRtnValue += kPlayer.isHuman(ISHUMAN_HANDICAP) ? 0 : GC.getGame().getAIHandicapInfo(getOwner()).getAICombatBonus(); // Vox Deorum: use the AI seat difficulty.
 	}
 	else if (kPlayer.isMinorCiv())
 	{

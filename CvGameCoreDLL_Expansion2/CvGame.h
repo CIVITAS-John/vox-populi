@@ -371,7 +371,11 @@ public:
 	void ExitPendingObserverMode(PlayerTypes ePlayer);
 
 	const CvHandicapInfo& getHandicapInfo() const;
-	const CvHandicapInfo& getTacticalSearchHandicap() const; // Vox Deorum: native limits only.
+	// Vox Deorum: resolve AI bonuses separately from native search.
+	const CvHandicapInfo& getAIHandicapInfo(PlayerTypes player) const;
+	// Vox Deorum: use AI grants until desktop autoplay takes over the local seat.
+	bool isStartingAutoPlay(PlayerTypes player) const { return m_startingAutoPlay && player == 0; }
+	const CvHandicapInfo& getTacticalSearchHandicap(PlayerTypes player = NO_PLAYER) const; // Vox Deorum: native limits only.
 	HandicapTypes getHandicapType() const;
 	void setHandicapType(HandicapTypes eHandicap);
 
@@ -933,6 +937,10 @@ protected:
 	// slewis - tutorial values
 
 	HandicapTypes m_eHandicap;
+	// Vox Deorum: rebuilt from pregame options on start and load.
+	std::vector<HandicapTypes> m_aiDifficulty;
+	bool m_startingAutoPlay;
+	void initAIDifficulty(bool loading);
 	PlayerTypes m_ePausePlayer;
 	PlayerTypes m_eAIAutoPlayReturnPlayer;
 	UnitTypes m_eBestLandUnit;

@@ -2016,7 +2016,7 @@ void CvPlayerTechs::AddFlavorAsStrategies(int iPropagatePercent)
 	}
 
 	// Now populate the AI with the current flavor information
-	int iDifficultyBonus = (200 - ((GC.getGame().getHandicapInfo().getAIConstructPercent() + GC.getGame().getHandicapInfo().getAITrainPercent()) / 2));
+	int iDifficultyBonus = (200 - ((GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAIConstructPercent() + GC.getGame().getAIHandicapInfo(m_pPlayer->GetID()).getAITrainPercent()) / 2)); // Vox Deorum: use the AI seat difficulty.
 	int estimatedTurnsWithDiff = (GC.getGame().getDefaultEstimateEndTurn() * 90) / iDifficultyBonus;
 	int iGameProgressFactor = (GC.getGame().getElapsedGameTurns() * 1000) / estimatedTurnsWithDiff;
 	iGameProgressFactor = min(900,max(100,iGameProgressFactor));
@@ -2532,9 +2532,9 @@ int CvTeamTechs::GetResearchCost(TechTypes eTech) const
 		iModifier /= 100;
 		if (!m_pTeam->isHuman(ISHUMAN_HANDICAP))
 		{
-			iModifier *= GC.getGame().getHandicapInfo().getAIResearchPercent();
+			iModifier *= GC.getGame().getAIHandicapInfo(m_pTeam->getLeaderID()).getAIResearchPercent(); // Vox Deorum: use the AI seat difficulty.
 			iModifier /= 100;
-			iModifier *= std::max(0, ((GC.getGame().getHandicapInfo().getAIResearchPerEraModifier() * GC.getGame().getCurrentEra()) + 100));
+			iModifier *= std::max(0, ((GC.getGame().getAIHandicapInfo(m_pTeam->getLeaderID()).getAIResearchPerEraModifier() * GC.getGame().getCurrentEra()) + 100)); // Vox Deorum: use the AI seat difficulty.
 			iModifier /= 100;
 		}
 	}

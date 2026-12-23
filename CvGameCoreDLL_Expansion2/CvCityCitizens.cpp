@@ -3596,7 +3596,7 @@ int CvCityCitizens::GetSpecialistUpgradeThreshold(UnitClassTypes eUnitClass, int
 
 		if (!kPlayer.isHuman(ISHUMAN_HANDICAP))
 		{
-			iThreshold *= GC.getGame().getHandicapInfo().getAIGreatPeoplePercent();
+			iThreshold *= GC.getGame().getAIHandicapInfo(kPlayer.GetID()).getAIGreatPeoplePercent(); // Vox Deorum: use the AI seat difficulty.
 			iThreshold /= 100;
 		}
 	}

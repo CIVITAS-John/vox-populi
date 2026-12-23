@@ -280,7 +280,7 @@ int CampBounty(const CvPlayer& kPlayer)
 		return 0;
 	int iGold = kPlayer.getHandicapInfo().getBarbarianCampGold();
 	if (!kPlayer.isHuman(ISHUMAN_HANDICAP))
-		iGold += GC.getGame().getHandicapInfo().getAIBarbarianCampGold();
+		iGold += GC.getGame().getAIHandicapInfo(kPlayer.GetID()).getAIBarbarianCampGold(); // Vox Deorum: use the AI seat difficulty.
 	iGold = iGold * (100 + kPlayer.GetPlayerTraits()->GetPlunderModifier()) / 100;
 	if (MOD_BALANCE_VP)
 		iGold *= std::max(1, static_cast<int>(kPlayer.GetCurrentEra()));
