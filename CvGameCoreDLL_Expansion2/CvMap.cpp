@@ -1189,7 +1189,7 @@ void CvMap::uninit()
 #if defined(VP64_SPEED_TRADE)
 	VP64Trade::GameReset(); // the trade package (ticket 4808): every new game, load and exit empties the store
 #endif
-#line 1182
+#line 1183
 	m_paiNumResource.uninit();
 	m_paiNumResourceOnLand.uninit();
 
