@@ -437,6 +437,9 @@ public:
         Choose(static_cast<u32>(prefix_.size()), row, score, false);
         if (prediction)
         {
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+            outcome_.scoredChoice = outcome_.choices.size() - 1;
+#endif
             outcome_.lastRow = *prediction;
             outcome_.rowGrade = grade;
             if (best && std::isfinite(grade)) outcome_.picks.back().chosenOutcomeGrade = grade;
@@ -535,6 +538,9 @@ public:
                 continue;
             }
             if (status != NODE_ACCESS_OK) throw WalkFailure(reason);
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+            outcome_.forcedEnd = end && rows.size() == 1;
+#endif
             Accept(rows[row], scores[row], predictions ? &(*predictions)[row] : nullptr,
                 predictions ? gradeRow(row) : 0.0, !plausible.empty() && row == outcomePick);
             return !end;
@@ -700,6 +706,14 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
     // prefix for repair when no terminal path succeeds.
     const auto settle = [&](PlanWalk& path, const PolicyCommandList& commands)
     {
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        if (settings.observation)
+        {
+            simulatorTiming::ElapsedSpan retention(&settings.observation->retentionNs);
+            auto copy = path;
+            settings.observation->paths.push_back({copy.Finish(), commands});
+        }
+#endif
         const auto& grade = path.Trace().rowGrade;
         const double value = grade && std::isfinite(*grade) ? *grade : lowest;
         if (path.Failed())
@@ -712,6 +726,10 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             finished = true;
             best = value;
         }
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        if (settings.observation && finished)
+            settings.observation->winner = settings.observation->paths.size() - 1;
+#endif
         winner = {path.Finish(), commands};
     };
     struct Prefix
@@ -923,8 +941,11 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
         winner.outcome.reason = inferenceError;
     }
     work.ApplyTo(&winner.outcome);
-    winner.outcome.pastDeadline = std::chrono::duration<double>(Clock::now() - started).count() >
-        settings.budgets.deadline * width;
+    double elapsed = std::chrono::duration<double>(Clock::now() - started).count();
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    if (settings.observation) elapsed -= settings.observation->retentionNs * 1e-9;
+#endif
+    winner.outcome.pastDeadline = elapsed > settings.budgets.deadline * width;
     return winner;
 }
 

@@ -113,6 +113,9 @@ private:
 
 // What one response asks of its decoder. With readOutcome, a frontier walk of a model decoder also
 // reads each finished plan's final state with the model's outcome head.
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+struct DecoderObservation;
+#endif
 struct DecoderSettings
 {
     DecoderKind kind = DECODER_GREEDY;
@@ -121,6 +124,7 @@ struct DecoderSettings
     DecoderBudgets budgets;
     std::uint64_t seed = 0U;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
+    DecoderObservation* observation = nullptr;
     bool readOutcome = false;
     NodeView outcomeView = NodeView::Actor;
 #endif
@@ -196,6 +200,9 @@ struct DecoderOutcome
     // Whether the walk failed because a forward failed, which fails the game rather than the response.
     bool inferenceFailed = false;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
+    // Index into accepted choices, unchanged by a subsequent unscored end.
+    DecoderValue<size_t> scoredChoice;
+    bool forcedEnd = false;
     std::uint64_t forwardNs = 0U;
     // Optional queue measurements, nested within forwardNs.
     std::uint64_t queueMutexWaitNs = 0U;
@@ -228,6 +235,18 @@ struct DecoderDraw
     DecoderOutcome outcome;
     PolicyCommandList commands;
 };
+
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+// Occurrences stay in draw or settlement order even when commands coincide.
+struct DecoderObservation
+{
+    std::vector<DecoderDraw> paths;
+    DecoderValue<size_t> winner;
+    std::vector<double> rankedGrades;
+    NodeAccessCounters work;
+    std::uint64_t retentionNs = 0;
+};
+#endif
 
 // Search plausible prefixes together and leave the provider at the winning plan.
 DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,

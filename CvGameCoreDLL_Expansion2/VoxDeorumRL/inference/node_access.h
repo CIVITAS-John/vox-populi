@@ -192,6 +192,8 @@ public:
     // Transfer once, only for this root and the complete checked response.
     bool TakeFinalExpansion(const PolicyCommandList& response, ExpansionResult* expansion);
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
+    // Check an open proposal through the host without accepting a stop row.
+    bool CheckOpenExpansion(ExpansionResult* expansion, std::string* reason);
     // Measures the accepted commands' current node on the fixed march cohort without capturing its states.
     double PlanEndProgress();
     // Returns the visited states as a demonstration record. It is admitted once Begin succeeds; its

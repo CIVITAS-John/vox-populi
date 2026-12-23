@@ -563,6 +563,19 @@ void ProviderNodeAccess::Invalidate()
 }
 
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
+// An open restart has no legal end row. Use the same host validation as a proposal.
+bool ProviderNodeAccess::CheckOpenExpansion(ExpansionResult* expansion, std::string* reason)
+{
+    if (!begun_ || !host_.finalize)
+    {
+        *reason = "open proposal has no expansion check";
+        return false;
+    }
+    ProviderIsolationGap gap(isolation_);
+    stale_ = true;
+    return host_.finalize(commands_, reason, expansion);
+}
+
 // Reads the current node's progress without copying the demonstration or its token tables.
 double ProviderNodeAccess::PlanEndProgress()
 {
