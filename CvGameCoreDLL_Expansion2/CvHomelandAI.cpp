@@ -3738,7 +3738,7 @@ static int P7FirstDifference(const vector<P7WeightedDirective>& a, const vector<
 }
 #endif
 #endif
-#line 3388
+#line 3418
 
 bool CvHomelandAI::IsWorkerAtAllocatedRegion(const CvUnit* pUnit, const CvPlot* pTargetPlot) const
 {
@@ -3930,11 +3930,11 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 	}
 #endif
 #else
-#line 3571
+#line 3595
 	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aDistanceWeightedDirectives = 
 		GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 #endif
-#line 3573
+#line 3597
 
 	// Loop through all the directives sorted by weighted score and distance (see GetDirectiveWeight)
 	while (!aDistanceWeightedDirectives.empty() && aDistanceWeightedDirectives.front().score != INT_MIN && allWorkers.size() > processedWorkers.size())
@@ -4252,7 +4252,7 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 			// HL7 + HL8: this rescoring is one worker pass (no plot changes until the next worker move; VP64SpeedP7.h)
 			VP64P7::PassScope kP7Pass(pBuilderTaskingAI);
 #endif
-#line 3886
+#line 3910
 			for (vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>>::iterator it = aDistanceWeightedDirectives.begin(); it != aDistanceWeightedDirectives.end(); ++it)
 			{
 				OptionWithScore<pair<CvUnit*, BuilderDirective>> eOtherDirectiveWithScore = *it;
@@ -4453,10 +4453,10 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 			}
 #endif
 #else
-#line 4075
+#line 4099
 			aDistanceWeightedDirectives = GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, workerReachCache, bConsiderRegions);
 #endif
-#line 4076
+#line 4100
 		}
 	}
 
