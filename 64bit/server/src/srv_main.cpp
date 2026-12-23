@@ -716,6 +716,8 @@ namespace
 		p->setGameName(CvString("My Game"));
 		p->setNickname((PlayerTypes)0, CvString("Player 1"));
 		p->clearDLCAllowed();
+		// Vox Deorum: vd-2757: keep slot 0 SS_TAKEN here so setHandicap records the configured difficulty
+		// as its human handicap; the final slot loop makes it a computer seat before the game starts.
 		p->setSlotStatus((PlayerTypes)0, SS_TAKEN);
 		p->setSlotClaim((PlayerTypes)0, SLOTCLAIM_ASSIGNED);
 		p->setLeaderName((PlayerTypes)0, CvString(""));
@@ -814,8 +816,10 @@ namespace
 			else if(it->first.compare(0, 10, "mapoption_") == 0)
 				p->SetMapOption(it->first.c_str() + 10, atoi(it->second.c_str()));
 		}
+		// Vox Deorum: vd-2757: standalone new games are AI-only, so slot 0 is an AI seat from the start
+		// and uses AI handicap rules and free AI XP like the other AI seats.
 		for(int i = 0; i < nMajorSlots; ++i)
-			p->setSlotStatus((PlayerTypes)i, i == 0 ? SS_TAKEN : i < nMajors ? SS_COMPUTER : SS_CLOSED);
+			p->setSlotStatus((PlayerTypes)i, i < nMajors ? SS_COMPUTER : SS_CLOSED);
 		p->Destroy();
 	}
 
