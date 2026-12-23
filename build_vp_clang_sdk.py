@@ -236,7 +236,6 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvInfosSerializationHelper.cpp',
     'CvGameCoreDLL_Expansion2\\CvInternalGameCoreUtils.cpp',
     'CvGameCoreDLL_Expansion2\\CvLoggerCSV.cpp',
-    'CvGameCoreDLL_Expansion2\\CvLandmarks.cpp',
     'CvGameCoreDLL_Expansion2\\CvMap.cpp',
     'CvGameCoreDLL_Expansion2\\CvMapGenerator.cpp',
     'CvGameCoreDLL_Expansion2\\CvMilitaryAI.cpp',
