@@ -3587,7 +3587,7 @@ static int SeaWorkerUnitSafeValid(const CvAStarNode* parent, const CvAStarNode* 
 	return TRUE;
 }
 
-//the plot test of LandUnitSimpleValid, shared with GetPlotsInReachSimple
+//the plot test of LandUnitSimpleValid, shared with FillSimplePlotDistances
 static int LandUnitSimplePlotValid(CvPlot* pToPlot, const SPathFinderUserData& data, bool bNoEmbark)
 {
 	//can't go into the dark
@@ -3629,7 +3629,7 @@ int LandUnitSimpleValid(const CvAStarNode* parent, const CvAStarNode* node, cons
 	return LandUnitSimplePlotValid(pToPlot, data, finder->HaveFlag(CvUnit::MOVEFLAG_NO_EMBARK));
 }
 
-//the plot test of NavalUnitSimpleValid, shared with GetPlotsInReachSimple
+//the plot test of NavalUnitSimpleValid, shared with FillSimplePlotDistances
 static int NavalUnitSimplePlotValid(CvPlot* pToPlot, const SPathFinderUserData& data, bool bNoOcean)
 {
 	//can't go into the dark
@@ -3670,47 +3670,39 @@ int NavalUnitSimpleValid(const CvAStarNode* parent, const CvAStarNode* node, con
 }
 
 //	--------------------------------------------------------------------------------
-/// The same plots and records as GC.GetStepFinder().GetPlotsInReach(pStartPlot, data) for PT_LAND_UNIT_SIMPLE and
-/// PT_NAVAL_UNIT_SIMPLE without limits, found by a breadth-first search instead of the A* machinery.
-/// In the step finder these searches have no destination, so the heuristic is 0; the step cost is the constant
-/// PATH_BASE_COST (no cost function); the validity test reads only the plot (the parent is only tested for NULL);
-/// there are no extra children and every node can end the turn. Nodes are therefore expanded in order of their step
-/// count, a node's first link is already its shortest one, and each reached node ends with m_iTurns = its step count
-/// from the start over plots that pass the test, m_iMoves = 0 and m_iKnownCost = steps * PATH_BASE_COST. Here each
-/// plot is tested once, the records are the ones GetPlotsInReach builds from those values. Only the storage order
-/// differs (breadth-first instead of the closed-list order); lookups go through the index.
-ReachablePlots GetPlotsInReachSimple(const CvPlot* pStartPlot, const SPathFinderUserData& data)
+/// Both simple paths have constant step cost, no extra edges and plot-only validity.
+/// BFS discovers each plot at its shortest distance. Write directly to the land or
+/// sea column of the caller's INT_MAX-initialized table, including the start at zero.
+void FillSimplePlotDistances(const CvPlot* pStartPlot, const SPathFinderUserData& data, int iMaxSteps, vector<pair<int, int> >& distances)
 {
 	if (!pStartPlot)
-		return ReachablePlots();
+		return;
 
-	//anything else is left to the step finder
-	if ((data.ePath != PT_LAND_UNIT_SIMPLE && data.ePath != PT_NAVAL_UNIT_SIMPLE) ||
-		data.iMaxTurns != INT_MAX || data.iMaxNormalizedDistance != INT_MAX || data.iMinMovesLeft > 0)
-		return GC.GetStepFinder().GetPlotsInReach(pStartPlot, data);
-
+	ASSERT(data.ePath == PT_LAND_UNIT_SIMPLE || data.ePath == PT_NAVAL_UNIT_SIMPLE);
 	bool bNaval = (data.ePath == PT_NAVAL_UNIT_SIMPLE);
 	int iFlag = bNaval ? CvUnit::MOVEFLAG_NO_OCEAN : CvUnit::MOVEFLAG_NO_EMBARK;
 	bool bFlag = ((data.iFlags & iFlag) == iFlag); //CvAStar::HaveFlag on the configured data
-	int iNormalizedDistanceBase = SPath::getNormalizedDistanceBase();
 
 	CvMap& kMap = GC.getMap();
 	int iNumPlots = kMap.numPlots();
 	vector<unsigned char> vTouched(iNumPlots, 0);
-	vector<int> vSteps(iNumPlots, 0);
 	vector<int> vQueue;
-	vQueue.reserve(iNumPlots);
+	if (iMaxSteps == INT_MAX)
+		vQueue.reserve(iNumPlots);
 
-	ReachablePlots plots;
 	int iStart = pStartPlot->GetPlotIndex();
+	if (bNaval)
+		distances[iStart].second = 0;
+	else
+		distances[iStart].first = 0;
 	vTouched[iStart] = 1;
 	vQueue.push_back(iStart);
 	for (size_t iHead = 0; iHead < vQueue.size(); iHead++)
 	{
 		int iPlot = vQueue[iHead];
-		int iSteps = vSteps[iPlot];
-		int iKnownCost = iSteps * PATH_BASE_COST;
-		plots.insertNoIndex(SMovePlot(iPlot, iSteps, 0, (iKnownCost * iNormalizedDistanceBase) / PATH_BASE_COST + 1));
+		int iSteps = bNaval ? distances[iPlot].second : distances[iPlot].first;
+		if (iSteps >= iMaxSteps)
+			break; // the rest of the queue is at least this far away
 
 		CvPlot** aNeighbors = kMap.getNeighborsUnchecked(iPlot);
 		for (int i = 0; i < NUM_DIRECTION_TYPES; i++)
@@ -3728,14 +3720,14 @@ ReachablePlots GetPlotsInReachSimple(const CvPlot* pStartPlot, const SPathFinder
 			int bValid = bNaval ? NavalUnitSimplePlotValid(pNeighbor, data, bFlag) : LandUnitSimplePlotValid(pNeighbor, data, bFlag);
 			if (bValid)
 			{
-				vSteps[iNeighbor] = iSteps + 1;
+				if (bNaval)
+					distances[iNeighbor].second = iSteps + 1;
+				else
+					distances[iNeighbor].first = iSteps + 1;
 				vQueue.push_back(iNeighbor);
 			}
 		}
 	}
-
-	plots.createIndex();
-	return plots;
 }
 
 //	--------------------------------------------------------------------------------

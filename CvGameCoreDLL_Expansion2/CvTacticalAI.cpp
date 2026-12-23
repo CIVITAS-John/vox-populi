@@ -3741,9 +3741,9 @@ bool CvTacticalAI::PositionUnitsAroundTarget(const vector<CvUnit*>& vUnitsIn, Cv
 	vector<CvUnit*> farout;
 	bool bHaveNavalEscort = false;
 
-	//the sim clears its distance map when it finishes, so rebuild it for the distance check below
+	// Only the radius check below uses this post-simulation map.
 	if (bTactSimSuccess)
-		TacticalAIHelpers::UpdatePlotDistanceToTarget(m_pPlayer->GetID(), pTarget);
+		TacticalAIHelpers::UpdatePlotDistanceToTarget(m_pPlayer->GetID(), pTarget, TACTICAL_COMBAT_MAX_TARGET_DISTANCE);
 
 	for (vector<CvUnit*>::const_iterator it = vUnits.begin(); it != vUnits.end(); ++it)
 	{
@@ -6278,7 +6278,7 @@ vector<int> TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(const CvUnit* pUnit
 	return resultSet;
 }
 
-void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot)
+void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot, int iMaxSteps)
 {
 #if defined(VP64_SPEED_P3)
 	VP64_P3_COUNT("P3_TA2U", "UpdatePlotDistanceToTarget dense fill");
@@ -6290,27 +6290,13 @@ void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* 
 	if (!GET_PLAYER(ePlayer).CanEmbark())
 		data.iFlags |= CvUnit::MOVEFLAG_NO_EMBARK;
 
-	//same result as GC.GetStepFinder().GetPlotsInReach(pTargetPlot, data), see GetPlotsInReachSimple
-	ReachablePlots eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
-	// Fill both domains backwards so the first record wins, as in ReachablePlots::find.
-	for (ReachablePlots::const_iterator it = eReachablePlots.end(); it != eReachablePlots.begin(); )
-	{
-		--it;
-		if ((size_t)it->iPlotIndex < gDistanceToTargetPlots.size())
-			gDistanceToTargetPlots[it->iPlotIndex].first = it->iPathLength;
-	}
+	FillSimplePlotDistances(pTargetPlot, data, iMaxSteps, gDistanceToTargetPlots);
 
 	data.ePath = PT_NAVAL_UNIT_SIMPLE;
 	if (!GET_TEAM(GET_PLAYER(ePlayer).getTeam()).CanBuildOceanCrossingUnit())
 		data.iFlags |= CvUnit::MOVEFLAG_NO_OCEAN;
 
-	eReachablePlots = GetPlotsInReachSimple(pTargetPlot, data);
-	for (ReachablePlots::const_iterator it = eReachablePlots.end(); it != eReachablePlots.begin(); )
-	{
-		--it;
-		if ((size_t)it->iPlotIndex < gDistanceToTargetPlots.size())
-			gDistanceToTargetPlots[it->iPlotIndex].second = it->iPathLength;
-	}
+	FillSimplePlotDistances(pTargetPlot, data, iMaxSteps, gDistanceToTargetPlots);
 	gTargetPlot = pTargetPlot;
 }
 
