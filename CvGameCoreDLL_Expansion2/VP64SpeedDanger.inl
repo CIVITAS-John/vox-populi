@@ -444,7 +444,7 @@ namespace
 
 	ReachablePlots Search(const CvUnit* pUnit, int iFlags, const PlotIndexContainer& zoc)
 	{
-		return TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pUnit->plot(), iFlags, 0, pUnit->maxMoves(), zoc);
+		return TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pUnit->plot(), iFlags, 0, pUnit->maxMoves(), zoc, false /*bCreateIndex*/);
 	}
 
 	inline unsigned int NextGeneration(unsigned int id)
@@ -912,7 +912,7 @@ ReachablePlots Reach(const CvUnit* pUnit, int iFlags, const PlotIndexContainer& 
 {
 	State* p = Get();
 	if (!pUnit || !pUnit->plot())
-		return TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pUnit ? pUnit->plot() : NULL, iFlags, 0, pUnit ? pUnit->maxMoves() : -1, zoc);
+		return TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pUnit ? pUnit->plot() : NULL, iFlags, 0, pUnit ? pUnit->maxMoves() : -1, zoc, false /*bCreateIndex*/);
 	// entries belong to the game-core thread and its path finder (two-thread rule): any other thread searches as stock
 	if (!p || !gDLL->IsGameCoreThread())
 		return Search(pUnit, iFlags, zoc);

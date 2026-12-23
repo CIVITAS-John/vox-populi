@@ -74,7 +74,7 @@ bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnore
 #if defined(VP64_SPEED_DANGER)
 	ReachablePlots reachablePlots = VP64Danger::Reach(pLoopUnit,iFlags,plotsToIgnoreForZOC);
 #else
-	ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit,pLoopUnit->plot(),iFlags,0,pLoopUnit->maxMoves(),plotsToIgnoreForZOC);
+	ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit,pLoopUnit->plot(),iFlags,0,pLoopUnit->maxMoves(),plotsToIgnoreForZOC, false /*bCreateIndex*/);
 #endif
 
 #if defined(VP64_SPEED_DANGER_DG7)

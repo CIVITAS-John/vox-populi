@@ -205,7 +205,7 @@ void CvDistanceMapByPathLength::Update()
 		{
 			//do not set a player - that way we can traverse unrevealed plots and foreign territory
 			SPathFinderUserData data(NO_PLAYER, ePathType, NO_PLAYER, iMaxTurns);
-			ReachablePlots turnsFromCity = GC.GetStepFinder().GetPlotsInReach(pLoopCity->plot(), data);
+			ReachablePlots turnsFromCity = GC.GetStepFinder().GetPlotsInReach(pLoopCity->plot(), data, false /*bCreateIndex*/);
 
 			for (ReachablePlots::iterator it = turnsFromCity.begin(); it != turnsFromCity.end(); ++it)
 			{

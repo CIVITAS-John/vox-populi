@@ -4583,7 +4583,7 @@ int CvPathFinder::GetPathLengthInTurns(const CvPlot * pStartPlot, const CvPlot *
 
 //	--------------------------------------------------------------------------------
 /// get all plots which can be reached in a certain amount of turns
-ReachablePlots CvPathFinder::GetPlotsInReach(int iXstart, int iYstart, const SPathFinderUserData& data)
+ReachablePlots CvPathFinder::GetPlotsInReach(int iXstart, int iYstart, const SPathFinderUserData& data, bool bCreateIndex)
 {
 	//make sure we don't call this from dll and lua at the same time
 	bool bHadLock = gDLL->HasGameCoreLock();
@@ -4628,16 +4628,17 @@ ReachablePlots CvPathFinder::GetPlotsInReach(int iXstart, int iYstart, const SPa
 	if(!bHadLock)
 		gDLL->ReleaseGameCoreLock();
 
-	plots.createIndex();
+	if (bCreateIndex)
+		plots.createIndex();
 	return plots;
 }
 
-ReachablePlots CvPathFinder::GetPlotsInReach(const CvPlot * pStartPlot, const SPathFinderUserData & data)
+ReachablePlots CvPathFinder::GetPlotsInReach(const CvPlot * pStartPlot, const SPathFinderUserData & data, bool bCreateIndex)
 {
 	if (!pStartPlot)
 		return ReachablePlots();
 
-	return GetPlotsInReach(pStartPlot->getX(),pStartPlot->getY(),data);
+	return GetPlotsInReach(pStartPlot->getX(),pStartPlot->getY(),data,bCreateIndex);
 }
 
 map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<CvPlot*> vDestPlots, const SPathFinderUserData& data)
