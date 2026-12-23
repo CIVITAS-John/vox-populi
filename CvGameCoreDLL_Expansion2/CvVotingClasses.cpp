@@ -8369,7 +8369,8 @@ void CvLeague::AssignProposalPrivileges()
 	}
 	vpPossibleProposers.StableSortItems();
 
-	int iPrivileges = GetNumProposersPerSession();
+	// City-states are members but never propose, so with fewer majors than privileges some privileges have no taker
+	int iPrivileges = MIN(GetNumProposersPerSession(), vpPossibleProposers.size());
 
 	// Host gets one
 	PlayerTypes eHost = GetHostMember();
