@@ -53,6 +53,12 @@ VOX_SCORER_API
 int32_t VoxScorerScoreBatch(VoxScorer* handle, const VoxForwardExample* inputs,
     uint32_t count, double* output, uint32_t capacity, char* error, uint32_t errorBytes);
 
+/* Optional v1 symbol. Only a positive answer allows merging different command orders. */
+#ifdef VOX_SCORER_BATCH_BUILD
+VOX_SCORER_API
+#endif
+int32_t VoxScorerPrefixIndependent(VoxScorer* handle);
+
 /* Release after the last call. */
 VOX_SCORER_API void VoxScorerRelease(VoxScorer* handle);
 

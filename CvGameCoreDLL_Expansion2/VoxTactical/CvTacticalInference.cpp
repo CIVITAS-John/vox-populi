@@ -20,6 +20,7 @@ namespace
 		decltype(&VoxScorerScore) score;
 		decltype(&VoxScorerScoreBatch) scoreBatch;
 		bool loggedBatch;
+		bool prefixIndependent;
 		decltype(&VoxScorerRelease) release;
 		VoxScorerInfo info;
 		int32_t scoreStatus;
@@ -76,9 +77,14 @@ namespace
 			strcpy_s(scorer.error, "missing scorer exports");
 			return 1;
 		}
-		return load(VOX_SCORER_VERSION, localTokens::kAdapterVersion, Utf8(directory + L"model").c_str(),
+		if (load(VOX_SCORER_VERSION, localTokens::kAdapterVersion, Utf8(directory + L"model").c_str(),
 			Utf8(directory + L"onnxruntime.dll").c_str(), &scorer.handle, &scorer.info,
-			scorer.error, sizeof(scorer.error)) == 0 ? 0 : 1;
+			scorer.error, sizeof(scorer.error)) != 0) return 1;
+		// Vox Deorum: older scorers keep ordered prefixes separate.
+		const auto independent = reinterpret_cast<decltype(&VoxScorerPrefixIndependent)>(
+			GetProcAddress(scorer.module, "VoxScorerPrefixIndependent"));
+		scorer.prefixIndependent = independent && independent(scorer.handle) > 0;
+		return 0;
 	}
 
 	// Vox Deorum: the tactical game option can enable the loop but never the policy by itself.
@@ -395,6 +401,7 @@ namespace
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
 		std::vector<DecoderDraw> draws;
+		settings.prefixIndependent = scorer.prefixIndependent;
 		if (settings.kind == DECODER_OUTCOME_BEAM)
 			draws.push_back(RunOutcomeBeam(&nodes, settings, ScoreFrontier, decoder.candidates));
 		else

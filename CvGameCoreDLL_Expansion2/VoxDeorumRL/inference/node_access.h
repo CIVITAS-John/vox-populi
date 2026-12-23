@@ -41,6 +41,10 @@ struct NativePlanDraw
     bool nativePlayable = true;
     // Units an empty native search marked unusable.
     std::vector<UnitRef> unusableUnits;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    // Checked command replay, when available for comparing native walk endpoints.
+    std::optional<ExpansionResult> replay;
+#endif
 };
 
 // What node access needs from the host that opened the decision: its checks for ending a plan, and

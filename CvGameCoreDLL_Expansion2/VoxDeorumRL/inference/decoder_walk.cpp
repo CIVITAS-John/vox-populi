@@ -3,8 +3,10 @@
 #include "CvGameCoreDLLPCH.h"
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
 #include "execution/policy/decoder_walk.h"
+#include "execution/policy/walk_state.h"
 #else
 #include "decoder_walk.h"
+#include "walk_state.h"
 #endif
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
 #include "timing.h"
@@ -727,6 +729,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
         bool retry = false;
     };
     std::vector<Prefix> frontier;
+    std::set<std::string> liveStates;
     std::vector<ForwardExample> inputs;
     // Save each input while the provider is at the accepted child. Terminal paths
     // and paths already over budget do not occupy slots in the next frontier.
@@ -754,6 +757,12 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             settle(path, walk.Commands());
             return;
         }
+        // The parent already accepted this row. Only the first live path in grade order
+        // claims a slot, so a duplicate neither triggers a retry nor widens the cutoff.
+        const auto& prefix = walk.Commands().commands;
+        if (settings.prefixIndependent && !prefix.empty() &&
+            !liveStates.insert(walkState::FrontierKey(walk.State(NodeView::Actor),
+                nodes->RestartPending(), prefix, settings.exclusions)).second) return;
         pending.push_back({std::move(path), walk.Commands(), std::move(rows), SkippedRows(walk, settings.exclusions), inputs.size()});
         inputs.push_back(pending.back().path.Example(walk, NodeView::Actor));
     };
@@ -895,6 +904,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             if (end) settle(child, node.commands);
             else enqueue(std::move(child), next);
         }
+        liveStates.clear();
         frontier.swap(next);
     }
 #ifdef VOX_SIMULATOR_GENERATED_HEADER

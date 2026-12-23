@@ -128,6 +128,7 @@ struct DecoderSettings
     double plausibleShare = kDefaultPlausibleShare;
     GradeCoefficients coefficients;
     std::vector<double> intervalWeights;
+    bool prefixIndependent = false;
 };
 
 
