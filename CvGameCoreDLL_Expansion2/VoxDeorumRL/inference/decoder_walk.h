@@ -33,7 +33,7 @@
 
 // The decoders a supplied variant can name.
 enum DecoderKind { DECODER_GREEDY, DECODER_SAMPLED, DECODER_NULL, DECODER_TEACHER, DECODER_OUTCOME_RANKED,
-    DECODER_ROW_OUTCOME };
+    DECODER_ROW_OUTCOME, DECODER_OUTCOME_BEAM };
 constexpr double kDefaultPlausibleShare = 0.9;
 
 // Returns the decoder a template names, or false for an unknown name.
@@ -227,6 +227,10 @@ struct DecoderDraw
     DecoderOutcome outcome;
     PolicyCommandList commands;
 };
+
+// Search plausible prefixes together and leave the provider at the winning plan.
+DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
+    const DecoderScorer& scorer, size_t width);
 
 // Walks draws side by side, sharing scores and row verdicts at each common node. With
 // settings.readOutcome, sends one state per distinct final node to outcomeScorer in the requested view.

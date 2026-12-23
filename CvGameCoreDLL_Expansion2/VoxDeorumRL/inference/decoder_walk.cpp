@@ -397,6 +397,68 @@ public:
         return std::move(outcome_);
     }
 
+    // Record the unmodified distribution before a draw or the beam filters any rows.
+    template <typename GradeRow>
+    size_t Evaluate(const std::vector<LegalRow>& rows, const std::vector<double>& scores,
+        std::vector<size_t>& plausible, std::vector<size_t>& ranks, GradeRow gradeRow)
+    {
+        const auto step = static_cast<std::uint32_t>(prefix_.size());
+        if (step == 0U && settings_.rows && rows.size() == 1U && rows.front().kind == kLegalEndOfPlan)
+            outcome_.firstDecision = FirstDecision{1U, 1U, 1U, 0.0, 1.0}; // A forced end needs no forward.
+        if (scores.empty()) return 0U;
+        const double cutoffTemperature = settings_.kind == DECODER_ROW_OUTCOME ? settings_.temperature : 1.0;
+        plausible = PlausibleRows(scores, settings_.plausibleShare, cutoffTemperature,
+            step == 0U ? &outcome_.firstDecision.emplace() : nullptr, ranks);
+        const size_t probabilityPick = plausible.front();
+        const size_t outcomePick = BestOutcome(plausible, gradeRow);
+        outcome_.picks.push_back({step, rows[probabilityPick], rows[outcomePick], probabilityPick != outcomePick});
+        RowPicks& picks = outcome_.picks.back();
+        const double best = gradeRow(outcomePick);
+        if (std::isfinite(best)) picks.bestPlausibleGrade = best;
+        // The plausible set is a probability prefix, so an outside row must strictly beat its best grade.
+        for (size_t row = 0; row < rows.size(); ++row)
+        {
+            const double grade = gradeRow(row);
+            if (std::isfinite(grade) && (!picks.bestPlausibleGrade || grade > best))
+            {
+                picks.bestOutsidePlausible = true;
+                break;
+            }
+        }
+        if (!picks.bestOutsidePlausible && picks.bestPlausibleGrade) picks.bestOutsidePlausible = false;
+        return outcomePick;
+    }
+
+    // Keep the prediction of the latest accepted row, including a scored stop.
+    void Accept(const LegalRow& row, double score, const RowPrediction* prediction, double grade, bool best)
+    {
+        Choose(static_cast<u32>(prefix_.size()), row, score, false);
+        if (prediction)
+        {
+            outcome_.lastRow = *prediction;
+            outcome_.rowGrade = grade;
+            if (best && std::isfinite(grade)) outcome_.picks.back().chosenOutcomeGrade = grade;
+        }
+        if (row.kind == kLegalEndOfPlan) outcome_.endsPlan = true;
+        else prefix_.push_back(row);
+    }
+
+    // Check the trial budget before submitting a command to the host.
+    bool Trial(const LegalRow& row, double score)
+    {
+        if (row.kind == kLegalEndOfPlan) return true;
+        if (outcome_.trials >= settings_.budgets.trials)
+        {
+            Choose(static_cast<u32>(prefix_.size()), row, score, true);
+            return Budget();
+        }
+        ++outcome_.trials;
+        return true;
+    }
+
+    // Access this prefix's diagnostics while branching the walk.
+    DecoderOutcome& Trace() { return outcome_; }
+
     // Picks and tries rows until this draw accepts one, reaches a budget, or runs out of rows.
     template <typename TryRow>
     bool Advance(const std::vector<LegalRow>& rows, std::vector<double> scores,
@@ -414,34 +476,10 @@ public:
             if (!grade) grade = RowGrade((*predictions)[row], decision, settings_);
             return *grade;
         };
-        std::vector<size_t> plausible;
-        std::vector<size_t> ranks;
-        if (step == 0U && settings_.rows && rows.size() == 1U && rows.front().kind == kLegalEndOfPlan)
-            outcome_.firstDecision = FirstDecision{1U, 1U, 1U, 0.0, 1.0}; // A forced end needs no forward.
+        std::vector<size_t> plausible, ranks;
         size_t outcomePick = 0U;
-        if (predictions != nullptr)
-        {
-            const double cutoffTemperature = settings_.kind == DECODER_ROW_OUTCOME ? settings_.temperature : 1.0;
-            plausible = PlausibleRows(scores, settings_.plausibleShare, cutoffTemperature,
-                step == 0U ? &outcome_.firstDecision.emplace() : nullptr, ranks);
-            const size_t probabilityPick = plausible.front();
-            outcomePick = BestOutcome(plausible, gradeRow);
-            outcome_.picks.push_back({step, rows[probabilityPick], rows[outcomePick], probabilityPick != outcomePick});
-            RowPicks& picks = outcome_.picks.back();
-            const double best = gradeRow(outcomePick);
-            if (std::isfinite(best)) picks.bestPlausibleGrade = best;
-            // The plausible set is a probability prefix, so an outside row must strictly beat its best grade.
-            for (const size_t row : left)
-            {
-                const double grade = gradeRow(row);
-                if (std::isfinite(grade) && (!picks.bestPlausibleGrade || grade > best))
-                {
-                    picks.bestOutsidePlausible = true;
-                    break;
-                }
-            }
-            if (!picks.bestOutsidePlausible && picks.bestPlausibleGrade) picks.bestOutsidePlausible = false;
-        }
+        if (predictions || (settings_.rows && scores.empty()))
+            outcomePick = Evaluate(rows, scores, plausible, ranks, gradeRow);
         // Deterministic picks retain the original policy log-probabilities.
         if (scores.empty())
             scores.assign(rows.size(), rows.size() == 1U ? 0.0 : -std::log(static_cast<double>(rows.size())));
@@ -485,12 +523,7 @@ public:
                 outcome_.picks.back().retryDiffered |= *mostProbable != outcomePick;
             }
             const bool end = rows[row].kind == kLegalEndOfPlan;
-            if (!end && outcome_.trials >= settings_.budgets.trials)
-            {
-                Choose(step, rows[row], scores[row], true);
-                return Budget();
-            }
-            if (!end) ++outcome_.trials;
+            if (!Trial(rows[row], scores[row])) return false;
             std::string reason;
             const NodeAccessStatus status = tryRow(row, &reason);
             if (status == NODE_ACCESS_REJECTED)
@@ -500,16 +533,8 @@ public:
                 continue;
             }
             if (status != NODE_ACCESS_OK) throw WalkFailure(reason);
-            Choose(step, rows[row], scores[row], false);
-            if (predictions != nullptr)
-            {
-                outcome_.lastRow = (*predictions)[row];
-                outcome_.rowGrade = gradeRow(row);
-                if (!plausible.empty() && row == outcomePick && std::isfinite(*outcome_.rowGrade))
-                    outcome_.picks.back().chosenOutcomeGrade = outcome_.rowGrade;
-            }
-            if (!end) prefix_.push_back(rows[row]);
-            else outcome_.endsPlan = true;
+            Accept(rows[row], scores[row], predictions ? &(*predictions)[row] : nullptr,
+                predictions ? gradeRow(row) : 0.0, !plausible.empty() && row == outcomePick);
             return !end;
         }
         return false;
@@ -587,7 +612,7 @@ bool ParseDecoderKind(const std::string& name, DecoderKind* kind)
 {
     static const std::pair<const char*, DecoderKind> names[] = {
         {"greedy", DECODER_GREEDY}, {"sampled", DECODER_SAMPLED}, {"outcome-ranked", DECODER_OUTCOME_RANKED},
-        {"null", DECODER_NULL}, {"teacher", DECODER_TEACHER}, {"row-outcome", DECODER_ROW_OUTCOME}};
+        {"outcome-beam", DECODER_OUTCOME_BEAM}, {"null", DECODER_NULL}, {"teacher", DECODER_TEACHER}, {"row-outcome", DECODER_ROW_OUTCOME}};
     for (const auto& entry : names)
         if (name == entry.first)
         {
@@ -604,6 +629,7 @@ const char* DecoderKindName(DecoderKind kind)
     {
     case DECODER_SAMPLED: return "sampled";
     case DECODER_OUTCOME_RANKED: return "outcome-ranked";
+    case DECODER_OUTCOME_BEAM: return "outcome-beam";
     case DECODER_ROW_OUTCOME: return "row-outcome";
     case DECODER_NULL: return "null";
     case DECODER_TEACHER: return "teacher";
@@ -635,6 +661,263 @@ DecoderOutcome RunDecoder(DecoderWalk* walk, const DecoderSettings& settings, co
     return outcome;
 }
 
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+// Only the selected path needs history. The caller restores that path once this scope ends.
+struct SpeculativeWalk
+{
+    ProviderNodeAccess* nodes;
+    bool capture;
+    // Saves the capture setting while the walk tries speculative paths.
+    explicit SpeculativeWalk(ProviderNodeAccess* access) : nodes(access), capture(nodes->SetCapture(false)) {}
+    // Reinstates capture before the caller settles on a plan.
+    ~SpeculativeWalk() { nodes->SetCapture(capture); }
+};
+#endif
+
+// Search all surviving prefixes at one depth in a single submission. The path owns its
+// budgets and trace, while ForwardWork counts the actual submissions for the response.
+DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
+    const DecoderScorer& scorer, size_t width)
+{
+    settings.kind = DECODER_ROW_OUTCOME;
+    settings.rows = true;
+    ProviderWalk walk(nodes);
+    if (width == 1U)
+    {
+        DecoderOutcome outcome = RunDecoder(&walk, settings, scorer);
+        return {std::move(outcome), walk.Commands()};
+    }
+    const auto started = Clock::now();
+    ForwardWork work;
+    DecoderDraw winner;
+    std::string inferenceError;
+    bool finished = false;
+    const double lowest = -std::numeric_limits<double>::infinity();
+    double best = lowest;
+    // A stop or exhausted path competes only on its latest prediction. Preserve a failed
+    // prefix for repair when no terminal path succeeds.
+    const auto settle = [&](PlanWalk& path, const PolicyCommandList& commands)
+    {
+        const auto& grade = path.Trace().rowGrade;
+        const double value = grade && std::isfinite(*grade) ? *grade : lowest;
+        if (path.Failed())
+        {
+            if (finished || (winner.outcome.failed && !path.Trace().inferenceFailed)) return;
+        }
+        else
+        {
+            if (finished && value <= best) return;
+            finished = true;
+            best = value;
+        }
+        winner = {path.Finish(), commands};
+    };
+    struct Prefix
+    {
+        PlanWalk path;
+        PolicyCommandList commands;
+        std::vector<LegalRow> rows;
+        std::vector<size_t> skipped;
+        size_t score = 0;
+        std::vector<size_t> choices, ranks;
+        std::vector<double> grades;
+        size_t cursor = 0;
+        size_t outcomePick = 0;
+        bool accepted = false;
+        bool retry = false;
+    };
+    std::vector<Prefix> frontier;
+    std::vector<ForwardExample> inputs;
+    // Save each input while the provider is at the accepted child. Terminal paths
+    // and paths already over budget do not occupy slots in the next frontier.
+    const auto enqueue = [&](PlanWalk path, std::vector<Prefix>& pending)
+    {
+        auto rows = walk.State(NodeView::Actor).legal;
+        bool needsModel;
+        if (!path.Prepare(rows, &needsModel))
+        {
+            settle(path, walk.Commands());
+            return;
+        }
+        if (!needsModel)
+        {
+            // Let the ordinary walk handle a forced stop, including a refused end.
+            try
+            {
+                path.Advance(rows, {}, nullptr, walk.Decision(), SkippedRows(walk, settings.exclusions),
+                    [&](size_t, std::string* reason) { return walk.Finalize(reason); });
+            }
+            catch (const WalkFailure& failure)
+            {
+                path.Fail(failure.what());
+            }
+            settle(path, walk.Commands());
+            return;
+        }
+        pending.push_back({std::move(path), walk.Commands(), std::move(rows), SkippedRows(walk, settings.exclusions), inputs.size()});
+        inputs.push_back(pending.back().path.Example(walk, NodeView::Actor));
+    };
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    {
+        SpeculativeWalk speculative(nodes);
+#endif
+    enqueue(PlanWalk(settings, settings.seed), frontier);
+    while (!frontier.empty())
+    {
+        const size_t count = inputs.size();
+        ForwardResult result;
+        std::string error;
+        const auto status = work.Score(scorer, std::move(inputs), &result, &error);
+        inputs.clear();
+        // Recompare the remaining plausible rows after exclusions or a refused outcome pick.
+        // Grade order differs from probability order, so restore legal order on score ties.
+        const auto compareRetry = [&](Prefix& node)
+        {
+            if (node.outcomePick == node.choices.size()) return;
+            const auto& scores = result.scores[node.score];
+            const auto first = node.choices.begin() + node.outcomePick;
+            const auto probable = std::max_element(first, node.choices.end(), [&](size_t a, size_t b)
+            {
+                return scores[a] == scores[b] ? a > b : scores[a] < scores[b];
+            });
+            node.path.Trace().picks.back().retryDiffered |= probable != first;
+        };
+        // Retry outside the cutoff only after every plausible row was removed or refused.
+        const auto retry = [&](Prefix& node)
+        {
+            if (node.accepted) return;
+            const auto& scores = result.scores[node.score];
+            node.retry = true;
+            node.cursor = node.choices.size();
+            std::vector<bool> tried(scores.size());
+            for (size_t row : node.skipped) tried[row] = true;
+            for (size_t row : node.choices) tried[row] = true;
+            for (size_t i = 0; i < scores.size(); ++i)
+                if (!tried[i]) node.choices.push_back(i);
+            std::stable_sort(node.choices.begin() + node.cursor, node.choices.end(),
+                [&](size_t a, size_t b) { return scores[a] > scores[b]; });
+            if (node.cursor == node.choices.size()) settle(node.path, node.commands);
+        };
+        for (auto& node : frontier)
+        {
+            if (status != FORWARD_SCORED || !HasScores(result, count, node.score, node.rows.size(), settings))
+            {
+                node.path.Fail(status == FORWARD_SCORED ? kMissingScoresReason : error, status != FORWARD_NO_MODEL);
+                if (node.path.Trace().inferenceFailed && inferenceError.empty())
+                    inferenceError = node.path.Trace().reason;
+                settle(node.path, node.commands);
+                continue;
+            }
+            node.path.ModelNode();
+            for (const auto& prediction : result.rowPredictions[node.score])
+            {
+                const double grade = RowGrade(prediction, nodes->Decision(), settings);
+                node.grades.push_back(std::isfinite(grade) ? grade : lowest);
+            }
+            node.path.Evaluate(node.rows, result.scores[node.score], node.choices, node.ranks,
+                [&](size_t row) { return node.grades[row]; });
+            for (size_t row : node.skipped)
+            {
+                node.path.Trace().skipped.push_back({static_cast<u32>(node.commands.commands.size()), node.rows[row]});
+                node.choices.erase(std::remove(node.choices.begin(), node.choices.end(), row), node.choices.end());
+            }
+            std::stable_sort(node.choices.begin(), node.choices.end(),
+                [&](size_t a, size_t b) { return node.grades[a] > node.grades[b]; });
+            if (!node.skipped.empty()) compareRetry(node);
+            if (node.choices.empty()) retry(node);
+        }
+        std::vector<Prefix> next;
+        // Merge the probability-stable lists by grade. Equal grades keep frontier order.
+        for (;;)
+        {
+            Prefix* parent = nullptr;
+            double highest = lowest;
+            for (auto& node : frontier)
+            {
+                while (next.size() >= width && node.cursor < node.choices.size() &&
+                    node.rows[node.choices[node.cursor]].kind != kLegalEndOfPlan)
+                {
+                    if (node.retry) node.cursor = node.choices.size();
+                    else ++node.cursor;
+                }
+                if (node.cursor == node.choices.size()) continue;
+                const double grade = node.grades[node.choices[node.cursor]];
+                if (!parent || grade > highest)
+                {
+                    parent = &node;
+                    highest = grade;
+                }
+            }
+            if (!parent) break;
+            auto& node = *parent;
+            // Passing over a sibling when the beam fills does not remove it from the outcome comparison.
+            const bool followsOutcome = !node.retry && node.cursor == node.outcomePick;
+            const size_t index = node.choices[node.cursor++];
+            const auto& row = node.rows[index];
+            const double score = result.scores[node.score][index];
+            const bool end = row.kind == kLegalEndOfPlan;
+            PlanWalk child = node.path;
+            if (!node.ranks.empty()) child.Trace().firstDecision->rank = node.ranks[index];
+            if (!child.Trial(row, score))
+            {
+                settle(child, node.commands);
+                continue;
+            }
+            std::string reason;
+            const auto verdict = !nodes->Goto(node.commands.commands, &reason) ? NODE_ACCESS_FAILED :
+                end ? walk.Finalize(&reason) : walk.Apply(index, &reason);
+            if (verdict == NODE_ACCESS_REJECTED)
+            {
+                auto& trace = node.path.Trace();
+                trace.trials = child.Trace().trials;
+                trace.rejections.push_back({static_cast<u32>(node.commands.commands.size()), row});
+                if (followsOutcome)
+                {
+                    ++node.outcomePick;
+                    compareRetry(node);
+                }
+                if (node.cursor == node.choices.size())
+                {
+                    if (!node.retry) retry(node);
+                    else settle(node.path, node.commands);
+                }
+                continue;
+            }
+            if (verdict != NODE_ACCESS_OK)
+            {
+                child.Fail(reason);
+                settle(child, node.commands);
+                continue;
+            }
+            node.accepted = true;
+            child.Accept(row, score, &result.rowPredictions[node.score][index], highest, followsOutcome);
+            if (node.retry) node.cursor = node.choices.size();
+            if (end) settle(child, node.commands);
+            else enqueue(std::move(child), next);
+        }
+        frontier.swap(next);
+    }
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    }
+#endif
+    std::string reason;
+    if (!RestorePlan(nodes, winner.commands.commands, winner.commands.grammarVersion, winner.outcome.endsPlan, &reason))
+    {
+        winner.outcome.failed = true;
+        winner.outcome.reason = reason;
+    }
+    // A completed plan can win even when a later frontier failed to score.
+    if (!inferenceError.empty())
+    {
+        winner.outcome.inferenceFailed = true;
+        winner.outcome.reason = inferenceError;
+    }
+    work.ApplyTo(&winner.outcome);
+    winner.outcome.pastDeadline = std::chrono::duration<double>(Clock::now() - started).count() >
+        settings.budgets.deadline * width;
+    return winner;
+}
+
 // Walks one frontier per command depth and shares every explored row's verdict at its node.
 std::vector<DecoderDraw> RunDecoderDraws(ProviderNodeAccess* nodes, const DecoderSettings& settings,
     const DecoderScorer& scorer,
@@ -650,16 +933,7 @@ std::vector<DecoderDraw> RunDecoderDraws(ProviderNodeAccess* nodes, const Decode
     // nothing to read, so its draws stay unrated like draws whose outcome reading failed.
     const bool readOutcome = settings.readOutcome && DecoderNeedsModel(settings.kind) &&
         (settings.outcomeView != NodeView::Reward || nodes->Decision().reward_view != 0);
-    // Only the selected path needs history. The caller restores that path once this scope ends.
-    struct SpeculativeWalk
-    {
-        ProviderNodeAccess* nodes;
-        bool capture;
-        // Saves the capture setting while the walk tries speculative paths.
-        explicit SpeculativeWalk(ProviderNodeAccess* access) : nodes(access), capture(nodes->SetCapture(false)) {}
-        // Reinstates capture before the caller settles on a plan.
-        ~SpeculativeWalk() { nodes->SetCapture(capture); }
-    } speculative(nodes);
+    SpeculativeWalk speculative(nodes);
 #endif
     constexpr size_t none = std::numeric_limits<size_t>::max();
     // One node of the shared frontier: its commands, the policy input its draws score, its legal rows,
