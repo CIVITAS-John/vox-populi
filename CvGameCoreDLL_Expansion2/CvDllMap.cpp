@@ -180,9 +180,39 @@ ICvPlot1* CvDllMap::GetPlot(int iX, int iY) const
 	return NULL;
 }
 //------------------------------------------------------------------------------
+// The kept yield sums of all cities, in a fixed order: read into the list, or written back from it
+static void KeptCityYields(std::vector<int>& viSums, bool bWriteBack)
+{
+	size_t uiNext = 0;
+	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; iPlayer++)
+	{
+		int iLoop = 0;
+		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iPlayer);
+		for (CvCity* pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
+		{
+			for (int iYield = 0; iYield < NUM_YIELD_TYPES; iYield++)
+			{
+				if (!bWriteBack)
+					viSums.push_back(pLoopCity->GetStaticYield((YieldTypes)iYield));
+				else if (uiNext < viSums.size())
+					pLoopCity->SetStaticYield((YieldTypes)iYield, viSums[uiNext++]);
+			}
+		}
+	}
+}
+//------------------------------------------------------------------------------
 void CvDllMap::RecalculateLandmasses()
 {
+	// The EXE calls this once per load, when all cities have been read. While the tiles are added one by one, a lake is another size for a moment, so
+	// cities that work a tile beside it have their yields counted anew. The saved sums can lag behind their parts until the city's next turn; the game
+	// that was not left keeps them so, and so must the loaded one (and, in a network game, the player who joins).
+	const bool bFromSave = m_pMap->takeFreshFromSave();
+	std::vector<int> viSums;
+	if (bFromSave)
+		KeptCityYields(viSums, false);
 	m_pMap->recalculateLandmasses();
+	if (bFromSave)
+		KeptCityYields(viSums, true);
 }
 //------------------------------------------------------------------------------
 void CvDllMap::Read(FDataStream& kStream)
