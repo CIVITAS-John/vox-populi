@@ -1976,6 +1976,10 @@ void CvGame::CheckPlayerTurnDeactivate()
 
 					if(bAutoMovesComplete)
 					{
+						// Vox Deorum: Resolve a paused ideology before the autosave and PlayerDoneTurn snapshot.
+						if (MOD_IPC_CHANNEL)
+							GET_PLAYER(kPlayer.GetID()).RetryDeferredIdeology();
+
 						kPlayer.setTurnActive(false);
 
 						// Vox Deorum: Start cooldown timer when an AI player's turn ends

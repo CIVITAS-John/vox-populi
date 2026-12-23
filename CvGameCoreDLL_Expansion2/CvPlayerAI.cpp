@@ -109,6 +109,7 @@ void CvPlayerAI::AI_reset()
 	for (int i = 0; i < NUM_STRATEGIST_CHOICES; ++i)
 		m_aiStrategistWaitTurns[i] = -1;
 	m_bIdeologyFallbackTenet = false;
+	m_bIdeologyDeferred = false; // Vox Deorum: A new game has no pending retry.
 	AI_uninit();
 }
 
@@ -151,11 +152,24 @@ bool CvPlayerAI::ShouldWaitForStrategist(StrategistChoice eChoice)
 	return iWaitTurn == iCurrentTurn;
 }
 
-// Vox Deorum: Both ideology entry points wait only if a marked player has no eligible first tenet.
+// Vox Deorum: Record the normal first-tenet wait even if this player is paused.
 bool CvPlayerAI::ShouldWaitForStrategistIdeology()
 {
-	return IsVoxStrategist() && !GetPlayerPolicies()->GetPolicyAI()->ValidateFirstTenet(this)
+	const bool bWait = IsVoxStrategist() && !GetPlayerPolicies()->GetPolicyAI()->ValidateFirstTenet(this)
 		&& ShouldWaitForStrategist(STRATEGIST_IDEOLOGY);
+	m_bIdeologyDeferred = MOD_IPC_CHANNEL && CvConnectionService::GetInstance().IsPlayerPaused(GetID());
+	return bWait || m_bIdeologyDeferred;
+}
+
+// Vox Deorum: Activation runs before the game loop holds the player. Retry only a choice held by that pause.
+void CvPlayerAI::RetryDeferredIdeology()
+{
+	if (!m_bIdeologyDeferred)
+		return;
+
+	m_bIdeologyDeferred = false;
+	if (isMajorCiv() && getNumCities() > 0 && !isHuman(ISHUMAN_AI_POLICY_CHOICE))
+		ChoosePolicies(true);
 }
 
 // Vox Deorum: Report an unresolved wait from this turn or the last one.
@@ -182,6 +196,7 @@ void CvPlayerAI::OnStrategistIdeologyPicked(bool bGrantsFreeTenet)
 	m_bIdeologyFallbackTenet = bGrantsFreeTenet && iWaitTurn != -1 && iWaitTurn < GC.getGame().getGameTurn() && IsVoxStrategist()
 		&& GetPlayerPolicies()->GetPolicyAI()->GetFirstTenet() == NO_POLICY;
 	m_aiStrategistWaitTurns[STRATEGIST_IDEOLOGY] = -1;
+	m_bIdeologyDeferred = false; // Vox Deorum: Adoption also cancels any pending retry.
 }
 
 void CvPlayerAI::AI_doTurnPre()
@@ -782,7 +797,14 @@ void CvPlayerAI::AI_chooseResearch()
 		m_aiStrategistWaitTurns[STRATEGIST_RESEARCH] = -1;
 }
 
+// Vox Deorum: Run the regular policy and ideology checks.
 void CvPlayerAI::AI_ChoosePolicy()
+{
+	ChoosePolicies(false);
+}
+
+// Vox Deorum: The turn-end retry shares the free technology award and the re-entrancy guard.
+void CvPlayerAI::ChoosePolicies(bool bIdeologyOnly)
 {
 	AI_PERF("AI-perf.csv", "AI_ChoosePolicy");
 
@@ -819,9 +841,18 @@ void CvPlayerAI::AI_ChoosePolicy()
 			}
 
 			GetPlayerPolicies()->DoChooseIdeology();
+
+			// Vox Deorum: Spend only the first free tenet from this adoption, preserving the normal queue.
+			if (bIdeologyOnly && GetNumFreeTenets() > 0)
+			{
+				const int iPick = GetPlayerPolicies()->GetPolicyAI()->ChooseNextPolicy(this, false, true);
+				if (iPick >= GC.getNumPolicyBranchInfos())
+					doAdoptPolicy((PolicyTypes)(iPick - GC.getNumPolicyBranchInfos()));
+			}
 		}
 
-		GetPlayerPolicies()->DoPolicyAI();
+		if (!bIdeologyOnly)
+			GetPlayerPolicies()->DoPolicyAI();
 	}
 	while (m_bPolicyChoicePending);
 

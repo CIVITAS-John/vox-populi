@@ -190,7 +190,7 @@ bool CvPolicyAI::ShouldKeepPolicyForLater(CvPlayer* pPlayer) const
 }
 
 /// Choose a player's next policy purchase (could be opening a branch)
-int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
+int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost, bool bFirstTenetOnly) // Vox Deorum: Preserve the normal queue on retry.
 {
 	if (!pPlayer->isMajorCiv())
 		return 0;
@@ -213,7 +213,7 @@ int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer, bool bIgnoreCost)
 	}
 
 	// Vox Deorum: Leave a queued branch or unaffordable normal policy in place while choosing a free tenet.
-	if (!bIgnoreCost && m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer))
+	if (!bIgnoreCost && !bFirstTenetOnly && m_iNextPolicy != NO_POLICY && !ShouldKeepPolicyForLater(pPlayer))
 	{
 		const int iForcedPolicy = m_iNextPolicy;
 		m_iNextPolicy = NO_POLICY;

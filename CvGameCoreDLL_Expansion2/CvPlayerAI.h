@@ -63,7 +63,8 @@ public:
 		NUM_STRATEGIST_CHOICES
 	};
 	bool ShouldWaitForStrategist(StrategistChoice eChoice); // Vox Deorum: Apply the one-turn rule to an empty or unusable queue. Records the wait, so evaluate it last.
-	bool ShouldWaitForStrategistIdeology(); // Vox Deorum: Wait only if no eligible first tenet is queued.
+	bool ShouldWaitForStrategistIdeology(); // Vox Deorum: Respect the first-tenet wait and the player's own pause.
+	void RetryDeferredIdeology(); // Vox Deorum: Retry a paused ideology once before ending this turn.
 	bool IsStrategistWaiting(StrategistChoice eChoice) const; // Vox Deorum: Report an unresolved wait from this turn or the last.
 	void OnStrategistPolicyPicked(bool bSpentFreeTenet); // Vox Deorum: Finish the policy wait and consume the first-tenet exception when spent.
 	void OnStrategistIdeologyPicked(bool bGrantsFreeTenet); // Vox Deorum: Finish the ideology wait and allow one fallback tenet.
@@ -126,6 +127,7 @@ public:
 
 protected:
 	void AI_doResearch();
+	void ChoosePolicies(bool bIdeologyOnly); // Vox Deorum: Share the guarded adoption path with the turn-end retry.
 
 	//cache these
 	vector<CvPlot*> m_vCurrentCitadelTargets;
@@ -143,6 +145,7 @@ protected:
 	// Vox Deorum: Neither the wait turns nor the first-tenet exception is saved.
 	int m_aiStrategistWaitTurns[NUM_STRATEGIST_CHOICES];
 	bool m_bIdeologyFallbackTenet;
+	bool m_bIdeologyDeferred; // Vox Deorum: Transient, set only by a player pause.
 };
 
 // helper for accessing static functions

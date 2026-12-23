@@ -5160,6 +5160,18 @@ void CvConnectionService::ClearPausedPlayers()
 	Log(LOG_DEBUG, "ClearPausedPlayers - All players removed from paused list");
 }
 
+// Check the player's own pause even when the game is processing another player's turn.
+bool CvConnectionService::IsPlayerPaused(int iPlayerID)
+{
+	if (!m_bInitialized || !m_bClientConnected)
+		return false;
+
+	EnterCriticalSection(&m_csPausedPlayers);
+	const bool bPaused = m_pausedPlayers.count(iPlayerID) != 0;
+	LeaveCriticalSection(&m_csPausedPlayers);
+	return bPaused;
+}
+
 // Check if game core should be paused
 bool CvConnectionService::ShouldPauseGameCore()
 {

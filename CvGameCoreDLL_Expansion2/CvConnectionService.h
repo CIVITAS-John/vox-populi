@@ -124,6 +124,8 @@ public:
 	void AddPausedPlayer(int iPlayerID);
 	void RemovePausedPlayer(int iPlayerID);
 	void ClearPausedPlayers();
+	// Check this player's explicit pause, independent of turn activity and cooldowns.
+	bool IsPlayerPaused(int iPlayerID);
 
 	// Check if the core thread should be paused
 	bool ShouldPauseGameCore();
