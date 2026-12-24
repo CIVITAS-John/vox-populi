@@ -6964,6 +6964,25 @@ const SUnitStats* CvBasePosition::GetUnitStats(int iUnitID) const
 	return NULL;
 }
 
+// Lists the search units this position has killed or moved off their live plots. A unit it doesn't list,
+// including one the search doesn't plan, stands where the live board shows it.
+void CvTacticalPosition::getRelocatedUnits(UnitRelocations& relocations) const
+{
+	relocations.clear();
+	const vector<SUnitStats>* lists[] = { &availableUnits.read(), &notQuiteFinishedUnits.read(), &finishedUnits.read() };
+	for (int iList = 0; iList < 3; iList++)
+	{
+		for (vector<SUnitStats>::const_iterator it = lists[iList]->begin(); it != lists[iList]->end(); ++it)
+		{
+			const CvUnit* pUnit = it->pUnit;
+			if (pUnit->isDelayedDeath() || it->iSelfDamage >= pUnit->GetCurrHitPoints())
+				relocations.push_back(std::make_pair(pUnit, static_cast<const CvPlot*>(NULL)));
+			else if (it->iPlotIndex != pUnit->plot()->GetPlotIndex())
+				relocations.push_back(std::make_pair(pUnit, static_cast<const CvPlot*>(GC.getMap().plotByIndexUnchecked(it->iPlotIndex))));
+		}
+	}
+}
+
 const STacticalAssignment* CvBasePosition::getInitialAssignment(int iUnitID) const
 {
 	const vector<STacticalAssignment>& assignedMoves_r = assignedMoves.read();
@@ -8338,7 +8357,10 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 		{
 			if (pUnit->getDamage() + unit.iSelfDamage > 0 && !pUnit->IsCannotHeal(/*bConsiderResourceShortage*/ false) && !pUnit->isEmbarked())
 			{
-				int iHealRate = pUnit->ActualHealRate(pTestPlot, false);
+				// Medics stand where this position has them.
+				UnitRelocations relocations;
+				assumedPosition.getRelocatedUnits(relocations);
+				int iHealRate = pUnit->ActualHealRate(pTestPlot, false, &relocations);
 
 				if (iHealRate > 0)
 				{
@@ -8367,7 +8389,10 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 			{
 				if (pUnit->isAlwaysHeal())
 				{
-					int iHealRate = pUnit->ActualHealRate(pTestPlot, false);
+					// Medics stand where this position has them.
+					UnitRelocations relocations;
+					assumedPosition.getRelocatedUnits(relocations);
+					int iHealRate = pUnit->ActualHealRate(pTestPlot, false, &relocations);
 					if (iHealRate > pUnit->getDamage() + unit.iSelfDamage)
 						iHealRate = pUnit->getDamage() + unit.iSelfDamage;
 

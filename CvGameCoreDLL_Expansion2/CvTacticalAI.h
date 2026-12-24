@@ -1547,6 +1547,8 @@ public:
 	const vector<CvTacticalPosition*>& getChildren() const { return childPositions; }
 	const SUnitIDValueContainer& GetUnitDamageDealt() const { return unitDamageDealt.read(); }
 	const PlotIndexContainer& getFreedPlots() const { return freedPlots.read(); }
+	// Lists the search units the position has killed or moved, for hypothetical healing.
+	void getRelocatedUnits(std::vector<std::pair<const CvUnit*, const CvPlot*> >& relocations) const;
 	int getNumEnemies() const { return (int)(nOriginalEnemies - nKilledEnemies); }
 	size_t getNumPlots() const { return (int)tactPlots.read().size(); }
 	int getTotalNumFriendlyUnits() const { return (int)nOurOriginalUnits; }
