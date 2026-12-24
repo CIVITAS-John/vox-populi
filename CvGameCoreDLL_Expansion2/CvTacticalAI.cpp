@@ -10420,6 +10420,11 @@ void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment
 
 	CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(assignment.iUnitID);
 	CvPlot* pNewPlot = GC.getMap().plotByIndexUnchecked(assignment.iToPlotIndex);
+	// The move can change whether the unit is embarked, which changes its sight range.
+	const bool bDestinationEmbarked = pNewPlot == pUnit->plot()
+		? pUnit->isEmbarked()
+		: pNewPlot->needsEmbarkation(pUnit) && (pUnit->isEmbarked() || pUnit->CanEverEmbark());
+	const int iSightRange = pUnit->visibilityRange(bDestinationEmbarked);
 
 	for (int i=1; i<RING3_PLOTS; i++)
 	{
@@ -10431,7 +10436,7 @@ void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment
 
 		if (pTestPlot->getVisibilityCount(pUnit->getTeam())==0)
 		{
-			if (pNewPlot->canSeePlot(pTestPlot, pUnit->getTeam(), pUnit->visibilityRange(), pUnit->getFacingDirection(true)))
+			if (pNewPlot->canSeePlot(pTestPlot, pUnit->getTeam(), iSightRange, pUnit->getFacingDirection(true)))
 				madeVisible.push_back(pTestPlot->GetPlotIndex());
 		}
 	}

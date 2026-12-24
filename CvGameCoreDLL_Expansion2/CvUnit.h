@@ -1053,6 +1053,7 @@ public:
 	bool isHuman(IsHumanReason eIsHumanReason = OTHER_ISHUMAN_REASON) const;
 
 	int visibilityRange() const;
+	int visibilityRange(bool bPretendEmbarked) const;
 	int reconRange() const;
 	bool canChangeVisibility() const;
 
