@@ -270,9 +270,6 @@ struct SMovePlot
 	//this ignores the turns/moves so std::find with just a plot index should work
 	bool operator==(const SMovePlot& rhs) const { return iPlotIndex==rhs.iPlotIndex; }
 	bool operator<(const SMovePlot& rhs) const { return iPlotIndex<rhs.iPlotIndex; }
-
-	//for the step finder normally turns==steps, but sometimes we want effective path length from cost
-	int effectivePathLength(int iMovesPerTurn) const;
 };
 
 struct ReachablePlots_EqualRangeComparison

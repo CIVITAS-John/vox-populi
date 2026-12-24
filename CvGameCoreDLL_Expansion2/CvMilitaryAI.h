@@ -126,7 +126,6 @@ struct CvAttackTarget
 	bool m_bPreferred;
 
 	PlayerTypes GetAttacker() const;
-	PlayerTypes GetDefender() const;
 	void SetWaypoints(const SPath&);
 	CvPlot* GetMusterPlot() const;
 	CvPlot* GetStagingPlot() const;
@@ -252,7 +251,6 @@ public:
 	// Public logging functions
 	void LogDeclarationOfWar(PlayerTypes eOpponent);
 	void LogCityCaptured(CvCity* pCity, PlayerTypes eOldOwner);
-	void LogCityRazed(CvCity* pCity, PlayerTypes eOldOwner);
 	void LogPeace(PlayerTypes eOpponent);
 	void LogPeace(TeamTypes eOpponentTeam);
 	void LogDeficitScrapUnit(CvUnit* pUnit, bool bGifted);
@@ -308,7 +306,6 @@ private:
 
 	// Logging functions
 	void LogStrategy(MilitaryAIStrategyTypes eStrategy, bool bValue);
-	void LogWarStateChange(PlayerTypes ePlayer, WarStateTypes eNewWarState, WarStateTypes eOldWarState);
 	void LogMilitaryStatus();
 	void LogAvailableForces();
 	void LogScrapUnit(CvUnit* pUnit, bool bDeficit, bool bSupply);

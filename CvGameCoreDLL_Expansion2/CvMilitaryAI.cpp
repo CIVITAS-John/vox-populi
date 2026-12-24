@@ -1475,36 +1475,6 @@ void CvMilitaryAI::LogCityCaptured(CvCity* pCity, PlayerTypes eOldOwner)
 	}
 }
 
-/// Log it if we raze a city
-void CvMilitaryAI::LogCityRazed(CvCity* pCity, PlayerTypes eOldOwner)
-{
-	if(GC.getLogging() && GC.getAILogging())
-	{
-		CvString strOutBuf;
-		CvString strBaseString;
-		CvString strPlayerName;
-		CvString strOldOwnerName;
-		CvString strCityName;
-		CvString strTemp;
-		FILogFile* pLog = NULL;
-
-		// Open the right file
-		strPlayerName = GetPlayer()->getCivilizationShortDescription();
-		strOldOwnerName = GET_PLAYER(eOldOwner).getCivilizationShortDescription();
-		strCityName = pCity->getName();
-		pLog = LOGFILEMGR.GetLog(GetLogFileName(strPlayerName), FILogFile::kDontTimeStamp);
-
-		// Get the leading info for this line
-		strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-		strBaseString += strPlayerName + ", ";
-
-		// Strategy Info
-		strTemp = "Razed: " + strCityName + ", ";
-		strTemp += "From: " + strOldOwnerName;
-		strOutBuf = strBaseString + strTemp;
-		pLog->Msg(strOutBuf);
-	}
-}
 
 /// Log it if we make peace
 void CvMilitaryAI::LogPeace(PlayerTypes eOpponent)
@@ -3181,83 +3151,6 @@ void CvMilitaryAI::LogAvailableForces()
 	}
 }
 
-/// Log some military status info each turn
-void CvMilitaryAI::LogWarStateChange(PlayerTypes ePlayer, WarStateTypes eNewWarState, WarStateTypes eOldWarState)
-{
-	if(GC.getLogging() && GC.getAILogging())
-	{
-		CvString strOutBuf;
-		CvString strBaseString;
-		CvString strTemp;
-		CvString playerName;
-		CvString opponentName;
-		FILogFile* pLog = NULL;
-
-		// Open the right file
-		playerName = GetPlayer()->getCivilizationShortDescription();
-		opponentName = GET_PLAYER(ePlayer).getCivilizationShortDescription();
-		pLog = LOGFILEMGR.GetLog(GetLogFileName(playerName), FILogFile::kDontTimeStamp);
-
-		// Get the leading info for this line
-		strBaseString.Format("%03d, ", GC.getGame().getElapsedGameTurns());
-		strBaseString += playerName + ", vs. " + opponentName + ", New War State: ";
-
-		// New War State
-		switch(eNewWarState)
-		{
-		case WAR_STATE_CALM:
-			strTemp.Format("Calm");
-			break;
-		case WAR_STATE_NEARLY_WON:
-			strTemp.Format("Nearly Won");
-			break;
-		case WAR_STATE_OFFENSIVE:
-			strTemp.Format("Offensive");
-			break;
-		case WAR_STATE_STALEMATE:
-			strTemp.Format("Stalemate");
-			break;
-		case WAR_STATE_DEFENSIVE:
-			strTemp.Format("Defensive");
-			break;
-		case WAR_STATE_NEARLY_DEFEATED:
-			strTemp.Format("Nearly Defeated");
-			break;
-		default:
-			strTemp.Format("XXX");
-			break;
-		}
-		strOutBuf = strBaseString + strTemp + ", Old War State: ";
-
-		// Old War State
-		switch(eOldWarState)
-		{
-		case WAR_STATE_CALM:
-			strTemp.Format("Calm");
-			break;
-		case WAR_STATE_NEARLY_WON:
-			strTemp.Format("Nearly Won");
-			break;
-		case WAR_STATE_OFFENSIVE:
-			strTemp.Format("Offensive");
-			break;
-		case WAR_STATE_STALEMATE:
-			strTemp.Format("Stalemate");
-			break;
-		case WAR_STATE_DEFENSIVE:
-			strTemp.Format("Defensive");
-			break;
-		case WAR_STATE_NEARLY_DEFEATED:
-			strTemp.Format("Nearly Defeated");
-			break;
-		default:
-			strTemp.Format("XXX");
-			break;
-		}
-		strOutBuf += strTemp;
-		pLog->Msg(strOutBuf);
-	}
-}
 
 /// Log that a unit is being scrapped
 void CvMilitaryAI::LogScrapUnit(CvUnit* pUnit, bool bDeficit, bool bSupply)
@@ -4430,10 +4323,6 @@ PlayerTypes CvAttackTarget::GetAttacker() const
 	return GC.getMap().plotByIndex(m_iMusterPlotIndex)->getOwner();
 }
 
-PlayerTypes CvAttackTarget::GetDefender() const
-{
-	return GC.getMap().plotByIndex(m_iTargetPlotIndex)->getOwner();
-}
 
 int CvAttackTarget::GetPathLength() const
 {
