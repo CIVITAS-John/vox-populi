@@ -17714,7 +17714,8 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			}
 		}
 
-		if (pOtherUnit != NULL && getDomainType() == DOMAIN_LAND && !bQuickAndDirty && !pNeighborhood)
+		// Vox Deorum: run the territory belief bonuses in full combat and neighborhood estimates
+		if (pOtherUnit != NULL && getDomainType() == DOMAIN_LAND && (pNeighborhood != NULL || !bQuickAndDirty))
 		{
 			if (!pOtherUnit->isBarbarian() && !GET_PLAYER(pOtherUnit->getOwner()).isMinorCiv() && pOtherUnit->getOwner() != NO_PLAYER)
 			{
