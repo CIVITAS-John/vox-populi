@@ -259,6 +259,8 @@ protected:
 	// Calculate only once, ideally
 	int m_iDistanceMusterToTarget;
 
+	short m_aiTacticalFlavorModifier[NUM_TACTICAL_FLAVOR_SLOTS];
+
 	// Abort if we're stalling
 	deque<int> m_progressToTarget;
 

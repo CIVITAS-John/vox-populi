@@ -360,6 +360,9 @@ void CvDiplomacyAI::Init(CvPlayer* pPlayer)
 			m_abVassalTaxLowered[iI] = false;
 			m_aiVassalGoldPerTurnTaxedSinceVassalStarted[iI] = 0;
 			m_aiVassalGoldPerTurnCollectedSinceVassalStarted[iI] = 0;
+			m_aiScenarioModifier1[iI] = 0;
+			m_aiScenarioModifier2[iI] = 0;
+			m_aiScenarioModifier3[iI] = 0;
 
 			m_aTradePriority[iI] = 0.0f;
 		}
@@ -698,6 +701,13 @@ void CvDiplomacyAI::Serialize(DiplomacyAI& diplomacyAI, Visitor& visitor)
 	visitor(diplomacyAI.m_abVassalTaxLowered);
 	visitor(diplomacyAI.m_aiVassalGoldPerTurnTaxedSinceVassalStarted);
 	visitor(diplomacyAI.m_aiVassalGoldPerTurnCollectedSinceVassalStarted);
+
+	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
+	{
+		visitor(diplomacyAI.m_aiScenarioModifier1);
+		visitor(diplomacyAI.m_aiScenarioModifier2);
+		visitor(diplomacyAI.m_aiScenarioModifier3);
+	}
 }
 
 /// Serialization read

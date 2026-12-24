@@ -71,6 +71,9 @@ private:
 	// First NUM_POLICY_BRANCH_TYPE entries are branches; policies start after that
 	CvWeightedVector<int> m_AdoptablePolicies;
 
+	int m_iNextPolicy; // Branch index or policy index offset by the branch count
+	int m_iFirstTenet; // Policy ID without the branch offset
+
 	// Locally cached GlobalAIDefines
 	int m_iPolicyWeightPropagationLevels;
 	int m_iPolicyWeightPercentDropNewBranch;
