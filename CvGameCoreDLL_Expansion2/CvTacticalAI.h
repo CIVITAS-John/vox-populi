@@ -1456,6 +1456,21 @@ public:
 	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
 };
 
+// Vox Deorum: the one general, admiral and sapper that support placement moves, each the first one offered that passes
+// its gate. The attack forecast counts these same units as able to reach an attack.
+struct SSupportSlots
+{
+	// Starts with every slot free.
+	SSupportSlots() : pGeneral(NULL), pAdmiral(NULL), pSapper(NULL) {}
+
+	// Takes the slots a support unit fills. Returns false for any other unit and when a slot it needs is taken.
+	bool Claim(const CvUnit* pUnit);
+
+	const CvUnit* pGeneral;
+	const CvUnit* pAdmiral;
+	const CvUnit* pSapper;
+};
+
 class CvBasePosition
 {
 protected:
@@ -1496,9 +1511,7 @@ protected:
 	PlayerTypes ePlayer;
 	unsigned char nFirstInterestingAssignment; //in case we want to skip INITIALs and BLOCKEDs
 
-	bool bHasGeneral;
-	bool bHasAdmiral;
-	bool bHasSiegetower;
+	SSupportSlots supportSlots; // Vox Deorum: the support units placement may move
 
 	//should be unique
 	size_t iGeneration;
@@ -1725,6 +1738,10 @@ protected:
 	unsigned char nOriginalEnemies; //enemy units and cities. ignoring garrisons. not updated after sim-kills!
 	unsigned char nKilledEnemies;
 	bool bHasEscape;
+	// Vox Deorum: support units of these AI types are in the search, so placement runs after it
+	bool bHasGeneral;
+	bool bHasAdmiral;
+	bool bHasSiegetower;
 	CvPlot* pTargetPlot;
 	bool bTargetDistanceRelevant;
 	// Vox Deorum: the intent selects the placement and progress rules for this search
@@ -1903,6 +1920,8 @@ public:
 	// Vox Deorum: with the air search, aircraft never get the general bonus
 	bool HasSupport(DomainTypes eDomain) const { return (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR) ? false : (eDomain == DOMAIN_SEA ? bHasAdmiral : bHasGeneral); }
 	bool HasCitySupport() const { return bHasSiegetower; }
+	// Vox Deorum: the support units offered to this search that placement may move
+	const SSupportSlots& getSupportSlots() const { return supportSlots; }
 
 	// Vox Deorum: air search state (VOX_TACTICAL_AIR_SEARCH)
 	const vector<SInterceptorState>& getInterceptorStates() const { return interceptorStates.read(); }

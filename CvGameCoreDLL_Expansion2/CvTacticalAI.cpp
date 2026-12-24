@@ -131,6 +131,8 @@ CvTactPosStorage gTactPosStorage(10000);
 CvSupportPosStorage gSupportPosStorage(60);
 CvTactAssignmentStorage gAssignmentStorage(TACTSIM_ASSIGNMENTS);
 TCachedMovePlots gReachablePlotsLookup;
+// Vox Deorum: support units' stops for the attack forecast, kept apart from the search units' pruned reach
+TCachedMovePlots gSupportReachLookup;
 TCachedRangeAttackPlots gRangeAttackPlotsLookup;
 TCachedDistanceToTargetPlots gDistanceToTargetPlots;
 CvPlot* gTargetPlot;
@@ -8059,6 +8061,14 @@ bool CvPlannedPlacement::isKilled(const CvUnit* pUnit) const
 	if (!GET_PLAYER(m_ePlayer).IsAtWarWith(pUnit->getOwner()))
 		return false;
 
+	// Vox Deorum: a friendly advance captures an enemy civilian without damaging it
+	if (!pUnit->IsCanDefend())
+	{
+		const CvTacticalPlot* pTactPlot = m_pPosition->getTactPlot(pUnit->plot()->GetPlotIndex());
+		if (pTactPlot && !pTactPlot->isEnemyCivilian())
+			return true;
+	}
+
 	// Vox Deorum: the defender and its escorts are alive but have no known placement.
 	if (m_pPosition->hasEscape())
 	{
@@ -8099,6 +8109,93 @@ bool CvPlannedPlacement::place(const SUnitStats& stats, SPlacedUnit& placed) con
 	return true;
 }
 
+// Vox Deorum: each slot takes the first unit offered that passes this gate
+bool SSupportSlots::Claim(const CvUnit* pUnit)
+{
+	if (!pUnit || !pUnit->canMove() || !pUnit->canEndTurnAtPlot(pUnit->plot()))
+		return false;
+
+	if (!pUnit->IsGreatGeneral() && !pUnit->IsGreatAdmiral() && !pUnit->IsSapper())
+		return false;
+
+	if (pUnit->IsGreatGeneral())
+	{
+		if (pGeneral)
+			return false;
+		pGeneral = pUnit;
+	}
+
+	if (pUnit->IsGreatAdmiral())
+	{
+		if (pAdmiral)
+			return false;
+		pAdmiral = pUnit;
+	}
+
+	if (pUnit->IsSapper())
+	{
+		if (pSapper)
+			return false;
+		pSapper = pUnit;
+	}
+
+	return true;
+}
+
+// Vox Deorum: the stops a support unit can reach on a position's board, cached for the search. The move flags are
+// those of CvSupportPosition::updateMovePlotsForUnit.
+static const ReachablePlots& GetSupportReach(const CvUnit* pSupport, const PlotIndexContainer& freedPlots)
+{
+	SUnitStats unit(pSupport, 0, MS_SUPPORT);
+	TCachedMovePlots::const_iterator itCached = gSupportReachLookup.find(SPathFinderStartPos(unit, freedPlots, SPathFinderStartPos::LookupOnly()));
+	if (itCached != gSupportReachLookup.end())
+		return itCached->second;
+
+	int iMoveFlags = CvUnit::MOVEFLAG_IGNORE_STACKING_SELF | CvUnit::MOVEFLAG_IGNORE_DANGER;
+	iMoveFlags |= STacticalStopScope::MoveFlags(*pSupport);
+	ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pSupport, pSupport->plot(), iMoveFlags, 0, unit.iMovesLeft, freedPlots, false /*bCreateIndex*/);
+
+	ReachablePlots& cached = gSupportReachLookup[SPathFinderStartPos(unit, freedPlots)];
+	cached.swap(reachablePlots);
+	return cached;
+}
+
+// Vox Deorum: raises a modifier to what a support unit can give an attack after moving this turn, over the stops
+// support placement may use
+static void RaiseReachableSupport(const CvTacticalPosition& position, const CvUnitPlacement& placement, const CvUnit* pSupport,
+	AreaEffectType eType, const CvPlot* pTestPlot, short& iModifier)
+{
+	const vector<SAreaEffectUnitInfo>& providers = GET_PLAYER(pSupport->getOwner()).GetAreaEffectUnits();
+	for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
+	{
+		if (itP->iUnitID != pSupport->GetID())
+			continue;
+
+		// no path search when no stop could raise the modifier, or the unit is gone
+		const int iBest = itP->GetModifierAt(eType, 0);
+		SPlacedUnit placed;
+		if (iBest <= iModifier || !placement.locate(pSupport, placed))
+			return;
+
+		const ReachablePlots& reachablePlots = GetSupportReach(pSupport, position.getFreedPlots());
+		for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
+		{
+			const CvPlot* pStop = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+			if (IsEmbarkedAtPlacement(pSupport, pStop) || !STacticalStopScope::Allows(pSupport->GetID(), it->iPlotIndex))
+				continue;
+			// support placement drops the same distant stops
+			if (pStop != pSupport->plot() &&
+				TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pSupport->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2)
+				continue;
+
+			iModifier = static_cast<short>(std::max<int>(iModifier, itP->GetModifierAt(eType, plotDistance(*pStop, *pTestPlot))));
+			if (iModifier == iBest)
+				return;
+		}
+		return;
+	}
+}
+
 // Vox Deorum: builds a record from the held position, reusing its planned-board index and neighborhood cache.
 void TacticalAIHelpers::BuildCombatNeighborhood(const CvTacticalPosition& position, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
 	const CvPlot* pTargetPlot, SCombatNeighborhood& neighborhood)
@@ -8109,6 +8206,24 @@ void TacticalAIHelpers::BuildCombatNeighborhood(const CvTacticalPosition& positi
 	if (!placement.isBound())
 		placement.bind(position, cache);
 	neighborhood.build(placement, pAttacker, pAttackerPlot, pDefender, pTargetPlot, &cache);
+
+	// Vox Deorum: support placement runs after the plan, and only for these positions, so count what it can move into range.
+	// It arranges nothing for aircraft.
+	if (pAttacker->getDomainType() == DOMAIN_AIR ||
+		(!position.HasSupport(DOMAIN_LAND) && !position.HasSupport(DOMAIN_SEA) && !position.HasCitySupport()))
+		return;
+
+	const SSupportSlots& slots = position.getSupportSlots();
+	if (!pAttacker->IsIgnoreGreatGeneralBenefit())
+	{
+		short& iLeadership = neighborhood.sides[SCombatNeighborhood::ATTACKER].iLeadership;
+		if (slots.pGeneral && slots.pGeneral->getDomainType() == pAttacker->getDomainType())
+			RaiseReachableSupport(position, placement, slots.pGeneral, AE_GREAT_GENERAL, pAttackerPlot, iLeadership);
+		if (slots.pAdmiral && slots.pAdmiral->getDomainType() == pAttacker->getDomainType())
+			RaiseReachableSupport(position, placement, slots.pAdmiral, AE_GREAT_GENERAL, pAttackerPlot, iLeadership);
+	}
+	if (slots.pSapper && pTargetPlot->isCity())
+		RaiseReachableSupport(position, placement, slots.pSapper, AE_SAPPER, pTargetPlot, neighborhood.iSapper);
 }
 
 //note that the score returned from this function is not multiplied by 10 yet
@@ -8290,8 +8405,8 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		int shot = -1;
 		if (withdrawal || !cache.findAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iCityDamageDealt, iDamageReceived))
 		{
-			//use the quick and dirty method ... and don't check for general bonus etc (their position isn't official yet - we handle that below)
-			// Vox Deorum: the neighborhood record supplies flanking, formations and auras of the planned board
+			//use the quick and dirty method
+			// Vox Deorum: the neighborhood record supplies flanking, formations, auras and support of the planned board
 			iUnitDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pUnit, pTestPlot, pUnitPlot, iDamageReceived, true, iSelfDamage, iPrevUnitDamage, true, pNeighborhood, NULL, withdrawal ? &shot : NULL);
 			if (withdrawal)
 			{
@@ -8364,25 +8479,6 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			prevUnitHitPoints.SetValue(pAdjacentUnit->GetID(), pAdjacentUnit->GetCurrHitPoints() - assumedPosition.GetUnitDamage(pAdjacentUnit->GetID()));
 			unitDamageDealt.ChangeValue(pAdjacentUnit->GetID(), iSplashDamage);
 		}
-	}
-
-	//fake general bonus
-	if (!supportOnly && assumedPosition.HasSupport(pUnit->getDomainType()))
-	{
-		if (pEnemyUnit)
-			unitDamageDealt.ChangeValue(pEnemyUnit->GetID(), unitDamageDealt.GetValue(pEnemyUnit->GetID()) / 10);
-		iCityDamageDealt += iCityDamageDealt / 10;
-		iDamageReceived -= iDamageReceived / 10;
-	}
-
-	//fake siege tower bonus
-	// Vox Deorum: no support is arranged for air strikes, so aircraft get no hypothetical tower bonus
-	if (assumedPosition.HasCitySupport() && tactPlot->isEnemyCity() && !bAir)
-	{
-		if (pEnemyUnit)
-			unitDamageDealt.ChangeValue(pEnemyUnit->GetID(), unitDamageDealt.GetValue(pEnemyUnit->GetID()) / 5);
-		iCityDamageDealt += iCityDamageDealt / 5;
-		iDamageReceived -= iDamageReceived / 5;
 	}
 
 	int iTotalUnitDamageDealt = 0;
@@ -11970,6 +12066,7 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 	bHasGeneral = false;
 	bHasAdmiral = false;
 	bHasSiegetower = false;
+	supportSlots = SSupportSlots();
 	nSaveMovement = iSaveMovement_;
 	eAggression = eAggLvl;
 	nOurOriginalUnits = 0;
@@ -12020,6 +12117,7 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	bHasGeneral = parent.bHasGeneral;
 	bHasAdmiral = parent.bHasAdmiral;
 	bHasSiegetower = parent.bHasSiegetower;
+	supportSlots = parent.supportSlots;
 	nSaveMovement = parent.nSaveMovement;
 	// Vox Deorum: children score with the root's flavor weights
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
@@ -12988,6 +13086,9 @@ bool CvTacticalPosition::addAvailableUnit(const CvUnit* pUnit)
 	if (!pUnit || !pUnit->canMove() || !pUnit->canEndTurnAtPlot(pUnit->plot()))
 		return false;
 
+	// Vox Deorum: units arrive in the order support placement gets them, so these slots name the ones it moves
+	supportSlots.Claim(pUnit);
+
 	eUnitMovementStrategy eStrategy = MS_NONE;
 
 	//ok this is a bit involved
@@ -13894,9 +13995,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	finalTacticalPosition = &finalTactPos;
 	iGeneration = 0;
 	iID = 1; //zero doesn't work here
-	bHasGeneral = false;
-	bHasAdmiral = false;
-	bHasSiegetower = false;
+	supportSlots = SSupportSlots();
 
 	childPositions.clear();
 	assignedMoves.clear();
@@ -13966,9 +14065,7 @@ void CvSupportPosition::initFromParent(const CvSupportPosition& parent)
 	finalTacticalPosition = parent.finalTacticalPosition;
 	movePlotUpdateFlagA = parent.movePlotUpdateFlagA;
 	movePlotUpdateFlagB = parent.movePlotUpdateFlagB;
-	bHasGeneral = parent.bHasGeneral;
-	bHasAdmiral = parent.bHasAdmiral;
-	bHasSiegetower = parent.bHasSiegetower;
+	supportSlots = parent.supportSlots;
 	iLastFromAttackPlotIndex = parent.iLastFromAttackPlotIndex;
 	iLastToAttackPlotIndex = parent.iLastToAttackPlotIndex;
 	eLastAttackerDomain = parent.eLastAttackerDomain;
@@ -14206,35 +14303,9 @@ CvSupportPosition::AddAssignmentResult CvSupportPosition::addAssignment(const ST
 
 bool CvSupportPosition::AddAvailableUnit(const CvUnit* pUnit)
 {
-	if (!pUnit || !pUnit->canMove() || !pUnit->canEndTurnAtPlot(pUnit->plot()))
+	// Vox Deorum: the attack forecast admits support by the same rule
+	if (!supportSlots.Claim(pUnit))
 		return false;
-
-	if (!pUnit->IsGreatGeneral() && !pUnit->IsGreatAdmiral() && !pUnit->IsSapper())
-		return false;
-
-	if (pUnit->IsGreatGeneral())
-	{
-		if (bHasGeneral)
-			return false;
-		else
-			bHasGeneral = true;
-	}
-
-	if (pUnit->IsGreatAdmiral())
-	{
-		if (bHasAdmiral)
-			return false;
-		else
-			bHasAdmiral = true;
-	}
-
-	if (pUnit->IsSapper())
-	{
-		if (bHasSiegetower)
-			return false;
-		else
-			bHasSiegetower = true;
-	}
 
 	availableUnits.write().push_back(SUnitStats(pUnit, 0, MS_SUPPORT));
 
@@ -14798,6 +14869,7 @@ void ResetEngagementState(PlayerTypes ePlayer)
 	eLastTactSimPlayer = ePlayer;
 
 	gReachablePlotsLookup.clear();
+	gSupportReachLookup.clear();
 	gRangeAttackPlotsLookup.clear();
 	gSafePlotCount.clear();
 	gSafePlotTestBound.clear();

@@ -21,6 +21,7 @@ extern vector<OptionWithScore<STacticalAssignment*> > gPossibleMoves;
 // not use, the RISK thresholds and the player the pools were last sized for
 extern CvSupportPosStorage gSupportPosStorage;
 extern TCachedMovePlots gReachablePlotsLookup;
+extern TCachedMovePlots gSupportReachLookup;
 extern TCachedRangeAttackPlots gRangeAttackPlotsLookup;
 extern TCachedDistanceToTargetPlots gDistanceToTargetPlots;
 extern CvPlot* gTargetPlot;

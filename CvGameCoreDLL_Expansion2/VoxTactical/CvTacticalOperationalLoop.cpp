@@ -6355,6 +6355,7 @@ void CvTacticalOperationalLoop::GatherSearchPlotZones(const vector<CvUnit*>& vUn
 	eLastTactSimPlayer = ePlayer;
 
 	gReachablePlotsLookup.clear();
+	gSupportReachLookup.clear();
 	gRangeAttackPlotsLookup.clear();
 	gSafePlotCount.clear();
 	gOpenPlotDanger.clear();

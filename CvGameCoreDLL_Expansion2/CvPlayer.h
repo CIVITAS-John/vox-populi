@@ -166,6 +166,10 @@ struct SAreaEffectUnitInfo
 		, iInterceptRange(0)
 	{
 	}
+
+	// Vox Deorum: this provider's leadership, sapper or heal value at a plot distance, or MIN_INT when the effect does
+	// not reach that far. The game and the tactical forecast share this comparison.
+	int GetModifierAt(AreaEffectType eType, int iPlotDistance) const;
 };
 
 // The history of one replay dataset: (turn, value) pairs sorted by turn, at most one per turn.
