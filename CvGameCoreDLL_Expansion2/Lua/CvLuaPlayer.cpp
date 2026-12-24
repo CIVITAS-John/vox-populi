@@ -17894,7 +17894,7 @@ int CvLuaPlayer::lSetPersona(lua_State* L)
 			GET_TABLE_VALUE("MinorCivCompetitiveness", pDiplo->m_iMinorCivCompetitiveness);
 			GET_TABLE_VALUE("Boldness", pDiplo->m_iBoldness);
 
-			GET_TABLE_VALUE("DiploBalance", pDiplo->m_iDiploBalance);
+			GET_TABLE_VALUE("DiplomaticBalance", pDiplo->m_iDiploBalance);
 			GET_TABLE_VALUE("WarmongerHate", pDiplo->m_iWarmongerHate);
 			GET_TABLE_VALUE("Friendliness", pDiplo->m_iDoFWillingness);
 			GET_TABLE_VALUE("DenounceWillingness", pDiplo->m_iDenounceWillingness);
