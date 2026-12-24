@@ -14919,6 +14919,13 @@ bool CvUnit::isHuman(IsHumanReason eIsHumanReason) const
 //	--------------------------------------------------------------------------------
 int CvUnit::visibilityRange() const
 {
+	return visibilityRange(isEmbarked());
+}
+
+//	--------------------------------------------------------------------------------
+// Vox Deorum: the sight range the unit has when embarked (true) or not (false), for forecasting a move.
+int CvUnit::visibilityRange(bool bPretendEmbarked) const
+{
 	VALIDATE_OBJECT();
 
 	//in general vision range needs to be at least one, otherwise there will be stacking issues
@@ -14937,7 +14944,7 @@ int CvUnit::visibilityRange() const
 		}
 	}
 
-	if (isEmbarked())
+	if (bPretendEmbarked)
 	{
 		iVisionRange += max(1, /*1*/ GD_INT_GET(EMBARKED_VISIBILITY_RANGE) + m_iEmbarkExtraVisibility);
 	}
