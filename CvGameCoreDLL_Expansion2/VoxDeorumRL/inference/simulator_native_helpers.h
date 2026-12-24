@@ -28,8 +28,6 @@ void ApplyRequestPersonalityGlobals(const PolicyContext& context, size_t request
     const std::vector<const CvUnit*>& participants);
 // Builds the flavors native search scores with from the request's military flavors.
 STacticalFlavors RequestSearchFlavors(const PolicyContext& context);
-// Prepares target distances and returns the caller's effective target.
-CvPlot* PrepareCallerTarget(i32 caller, PlayerTypes player, CvPlot* requestTarget, const CvUnit* singleParticipant);
 // Builds the shared native root from the reconstructed request.
 CvTacticalPosition* InitializeNativeRoot(PolicyContext& context, const std::vector<const CvUnit*>& participants,
     eAggressionLevel aggression, CvPlot* target, bool targetDistanceRelevant, bool returnToStart,

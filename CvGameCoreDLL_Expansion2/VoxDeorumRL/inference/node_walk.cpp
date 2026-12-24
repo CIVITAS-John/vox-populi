@@ -49,8 +49,6 @@ DecisionStatus SimulatorNodeWalk::Begin(const LiveEngagement& request, DecisionF
     commandCount_ = 0;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     session_ = 0;
-    // The walk floods the native distance map, so no earlier teacher preparation survives it.
-    session.TakeTeacherTargetPreparation();
     if (!session.begun_ || !session.staged_->HasDecisionRequest())
     {
         Fail(DECISION_MISSING_SEARCH_CONTEXT, 0, UnitRef(), kReasonNoSearchContext, failure);
@@ -103,7 +101,11 @@ DecisionStatus SimulatorNodeWalk::Begin(const LiveEngagement& request, DecisionF
     // floods the target distances, and every caller keeps the fallback target pointer set. A Withdraw
     // turns the target-distance rules off, yet its retreat scoring still reads the flooded distances.
     if (staged.RequestTargetDistanceRelevant() || staged.RequestSearchPurpose() == kSearchIntentWithdraw)
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        session.PrepareTargetDistances();
+#else
         TacticalAIHelpers::UpdatePlotDistanceToTarget(static_cast<PlayerTypes>(staged.Player()), target);
+#endif
     else
         gTargetPlot = target;
     ApplyRequestPersonalityGlobals(staged, participants.size(), participants);

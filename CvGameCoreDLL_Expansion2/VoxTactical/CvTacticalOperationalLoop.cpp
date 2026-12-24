@@ -6671,7 +6671,7 @@ eOperationalPositionResult CvTacticalOperationalLoop::PositionUnitsAroundTargetW
 	//the search clears its distance map when it finishes, so rebuild it for the distance check below.
 	// The Withdraw branch reads only danger, never this map.
 	if (bTactSimSuccess && !bWithdraw)
-		TacticalAIHelpers::UpdatePlotDistanceToTarget(ePlayer, pTarget);
+		TacticalAIHelpers::UpdatePlotDistanceToTarget(ePlayer, pTarget, TACTICAL_COMBAT_MAX_TARGET_DISTANCE);
 	for (vector<CvUnit*>::const_iterator it = vUnits.begin(); it != vUnits.end(); ++it)
 	{
 		CvUnit* pUnit = *it;
