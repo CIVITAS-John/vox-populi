@@ -19,6 +19,8 @@ CACHE = OUT / 'cache' / VERSION
 RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
 SERVER = 'VP64Server.exe'
+# The one Steam build the desktop server has an address table for (TEMP, see build_desktop).
+DESKTOP_BUILD = '4390913'
 
 
 def sha(path):
@@ -57,6 +59,8 @@ def profile():
 
 def build(args):
     """Build the DLL once and share its libraries with each requested server."""
+    if args.deploy:
+        require_desktop_game()  # Explain an unsupported game before spending a build on it.
     config = 'release' if args.release else 'debug'
     out = OUT / config
     deps = out / 'deps'
@@ -106,6 +110,20 @@ def install_dirs():
     home = os.environ.get('CIV5_MY_GAMES') or folders.get('mygames')
     game = os.environ.get('CIV5_GAME_DIR') or folders.get('gamedir')
     return Path(home) if home else None, Path(game) if game else None
+
+
+def require_desktop_game():
+    '''Allow desktop deployment only over the DX11 executable the VD server supports.'''
+    sys.path.insert(0, str(VP / 'tools/exebuild'))
+    from builds import of_file
+    _, game = install_dirs()
+    exe = game / 'CivilizationV_DX11.exe' if game else None
+    found = of_file(exe) if exe else None
+    if not found or found.steam_build != DESKTOP_BUILD:
+        seen = found.label if found else 'missing, unreadable or unrecognized'
+        sys.exit(f'Vox Deorum desktop deployment needs Civilization V Steam build {DESKTOP_BUILD}. '
+                 f'{exe or "CivilizationV_DX11.exe"} is {seen}. Set CIV5_GAME_DIR to a folder with '
+                 'the supported build. The installation was not changed.')
 
 
 def extract_live(stage):
@@ -246,6 +264,8 @@ def deploy(out, assets, inference):
         sys.exit(f'Install VP64 {VERSION} before deploying: check {record}')
     if assets and (not game or not (game / 'Assets/DLC/Expansion2/Sounds/XML').is_dir()):
         sys.exit('Set CIV5_GAME_DIR to the game installation containing Assets/DLC')
+    require_desktop_game()
+    OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as stage:
         package = live_pack(Path(stage), out, cp / 'CvGameCore_Expansion2_x86.dll')
         if (cp / 'vpproxy.ini').is_file():

@@ -1,11 +1,28 @@
 """Exercise desktop packaging without a game installation or native toolchain."""
 
 import json
+import struct
 import sys
 
 import pytest
 
 import build_vd as vd
+
+# PE timestamp and image size, as in 64bit/tools/exebuild/builds.py.
+DESKTOP_BUILD = (0x546CD0A8, 0x06519000)  # Steam 4390913
+NEWER_BUILD = (0x6AF3837D, 0x063A2000)  # Steam 26577625
+
+
+def write_dx11(path, stamp=DESKTOP_BUILD[0], size_of_image=DESKTOP_BUILD[1]):
+    """Write just enough of a 32-bit PE header to identify a game build."""
+    header = bytearray(0x200)
+    header[:2] = b'MZ'
+    struct.pack_into('<I', header, 0x3C, 0x80)
+    header[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<I', header, 0x80 + 8, stamp)
+    struct.pack_into('<H', header, 0x80 + 24, 0x10B)
+    struct.pack_into('<I', header, 0x80 + 24 + 56, size_of_image)
+    path.write_bytes(header)
 
 
 @pytest.mark.parametrize('flags', [[], ['--dll']])
@@ -19,7 +36,7 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags):
     record = tmp_path / 'VP64/install/record.txt'
     record.parent.mkdir(parents=True)
     record.write_text(f'release\t{vd.VERSION}\n')
-    (tmp_path / 'CivilizationV_DX11.exe').touch()
+    write_dx11(tmp_path / 'CivilizationV_DX11.exe')
 
     def installer(stage):
         """Supply the installer layout with a stock server and a renamed gamecore."""
