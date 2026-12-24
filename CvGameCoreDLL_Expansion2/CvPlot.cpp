@@ -5803,6 +5803,9 @@ bool CvPlot::hasSharedAdjacentArea(const CvPlot* pOther, bool bAllowLand, bool b
 	//fancy stl version works only under conditions
 	if (bAllowLand && bAllowWater)
 	{
+		//set_intersection needs sorted ranges, the lists are in direction order
+		std::sort(myAreas.begin(), myAreas.end());
+		std::sort(theirAreas.begin(), theirAreas.end());
 		std::vector<int> shared(MAX(myAreas.size(), theirAreas.size()));
 		std::vector<int>::iterator result = std::set_intersection(myAreas.begin(), myAreas.end(), theirAreas.begin(), theirAreas.end(), shared.begin());
 		return (result != shared.begin());
@@ -5995,6 +5998,9 @@ bool CvPlot::hasSharedAdjacentLandmass(const CvPlot* pOther, bool bAllowLand, bo
 	//fancy stl version works only under conditions
 	if (bAllowLand && bAllowWater)
 	{
+		//set_intersection needs sorted ranges, the lists are in direction order
+		std::sort(myLandmasses.begin(), myLandmasses.end());
+		std::sort(theirLandmasses.begin(), theirLandmasses.end());
 		std::vector<int> shared(MAX(myLandmasses.size(), theirLandmasses.size()));
 		std::vector<int>::iterator result = std::set_intersection(myLandmasses.begin(), myLandmasses.end(), theirLandmasses.begin(), theirLandmasses.end(), shared.begin());
 		return (result != shared.begin());

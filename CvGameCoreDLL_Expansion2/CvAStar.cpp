@@ -2862,6 +2862,9 @@ int StepDestValid(int iToX, int iToY, const SPathFinderUserData&, const CvAStar*
 		if (!bAllow && pFromPlot->isCity())
 		{
 			std::vector<int> cityLandmasses = pFromPlot->getAllAdjacentLandmasses();
+			//set_intersection needs sorted ranges, the lists are in direction order
+			std::sort(vLandmasses.begin(), vLandmasses.end());
+			std::sort(cityLandmasses.begin(), cityLandmasses.end());
 			std::vector<int> shared(MAX(vLandmasses.size(), cityLandmasses.size()));
 			std::vector<int>::iterator result = std::set_intersection(vLandmasses.begin(), vLandmasses.end(), cityLandmasses.begin(), cityLandmasses.end(), shared.begin());
 			bAllow = (result != shared.begin());
