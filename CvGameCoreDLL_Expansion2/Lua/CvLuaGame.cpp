@@ -1650,8 +1650,9 @@ int CvLuaGame::lSetStrategistTactics(lua_State* L)
 	const char* handicap = luaL_optstring(L, 6, NULL);
 	// Vox Deorum: older Strategist sessions sent zero for the default row-outcome temperature.
 	if (settings.decoder == 2 && settings.temperature == 0) settings.temperature = 1.0;
+	// Vox Deorum: decoder value 3 is retired and stays unused.
 	if (settings.mode < -1 || settings.mode > 3 || settings.mask < 0 || settings.decoder < 0 || settings.decoder > 5 ||
-		((settings.decoder == 3 || settings.decoder == 5) && settings.candidates <= 0) ||
+		settings.decoder == 3 || (settings.decoder == 5 && settings.candidates <= 0) ||
 		(settings.decoder >= 2 && !(settings.temperature > 0 && settings.temperature <= DBL_MAX)))
 		return luaL_error(L, "Invalid Strategist tactical settings");
 #ifndef _WIN64

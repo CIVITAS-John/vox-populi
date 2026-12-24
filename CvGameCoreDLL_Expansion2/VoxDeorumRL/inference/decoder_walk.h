@@ -31,9 +31,9 @@
 // draw still spends its own budgets as it would alone, so a draw past a budget ends by itself with
 // reason budget, and the first draw's plan does not depend on the others.
 
-// The decoders a supplied variant can name.
-enum DecoderKind { DECODER_GREEDY, DECODER_SAMPLED, DECODER_NULL, DECODER_TEACHER, DECODER_OUTCOME_RANKED,
-    DECODER_ROW_OUTCOME, DECODER_OUTCOME_BEAM };
+// The decoders a supplied variant can name. Value 4 is retired and stays unused.
+enum DecoderKind { DECODER_GREEDY, DECODER_SAMPLED, DECODER_NULL, DECODER_TEACHER,
+    DECODER_ROW_OUTCOME = 5, DECODER_OUTCOME_BEAM };
 constexpr double kDefaultPlausibleShare = 0.9;
 
 // Returns the decoder a template names, or false for an unknown name.
@@ -242,7 +242,6 @@ struct DecoderObservation
 {
     std::vector<DecoderDraw> paths;
     DecoderValue<size_t> winner;
-    std::vector<double> rankedGrades;
     NodeAccessCounters work;
     std::uint64_t retentionNs = 0;
 };
@@ -268,10 +267,6 @@ DecoderScorer SynchronousScorer(NodeScorer score);
 
 // Derive private draw streams, leaving the first seed unchanged.
 std::vector<std::uint64_t> CandidateSeeds(std::uint64_t seed, size_t count);
-
-// Return the winning index or draws.size() when every candidate failed.
-size_t SelectRanked(const std::vector<DecoderDraw>& draws, const localTokens::DecisionRow& decision,
-    const DecoderSettings& settings, std::vector<double>* grades = nullptr);
 
 // Mix one identifier into a response or candidate seed.
 std::uint64_t MixDecoderSeed(std::uint64_t seed, std::uint64_t value);

@@ -105,33 +105,56 @@ namespace
 		double temperature;
 	};
 
-	// Vox Deorum: the current launch can override the shared scorer manifest.
-	DecoderChoice GameDecoder()
+	// Vox Deorum: the current launch can override the shared scorer manifest. A decoder this gamecore
+	// cannot play, from a launch option or an older scorer, returns false with the reason.
+	bool GameDecoder(DecoderChoice& choice, std::string& reason)
 	{
 		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
 		const int decoder = settings.decoder ? settings.decoder : gCustomMods.getOption("VOX_TACTICAL_DECODER", 0);
+		CvString line;
+		// Vox Deorum: an override never makes a scorer package with an unsupported decoder usable.
+		switch (scorer.info.decoder)
+		{
+		case VOX_GREEDY: choice.kind = DECODER_GREEDY; break;
+		case VOX_ROW_OUTCOME: choice.kind = DECODER_ROW_OUTCOME; break;
+		case VOX_OUTCOME_BEAM: choice.kind = DECODER_OUTCOME_BEAM; break;
+		default:
+			line.Format("unsupported scorer decoder %u", static_cast<unsigned>(scorer.info.decoder));
+			reason = line.c_str();
+			return false;
+		}
 		switch (decoder)
 		{
-		case 1: return {DECODER_GREEDY, 1, 1.0};
+		case 0:
+			choice.candidates = scorer.info.candidates;
+			choice.temperature = scorer.info.temperature;
+			return true;
+		case 1:
+			choice.kind = DECODER_GREEDY;
+			choice.candidates = 1;
+			choice.temperature = 1.0;
+			return true;
 		case 2:
-		case 3:
 		case 4:
 		case 5:
 		{
 			const double value = settings.decoder ? settings.temperature : gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 1.0);
-			const double temperature = std::isfinite(value) && value > 0.0 ? value : 1.0;
-			if (decoder == 2) return {DECODER_ROW_OUTCOME, 1, temperature};
-			if (decoder == 4) return {DECODER_SAMPLED, 1, temperature};
-			const int candidates = settings.decoder ? settings.candidates : gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
-			return {decoder == 5 ? DECODER_OUTCOME_BEAM : DECODER_OUTCOME_RANKED,
-				candidates > 0 ? static_cast<uint32_t>(candidates) : kDefaultCandidates, temperature};
+			choice.temperature = std::isfinite(value) && value > 0.0 ? value : 1.0;
+			choice.kind = decoder == 2 ? DECODER_ROW_OUTCOME : decoder == 4 ? DECODER_SAMPLED : DECODER_OUTCOME_BEAM;
+			choice.candidates = 1;
+			if (decoder == 5)
+			{
+				const int width = settings.decoder ? settings.candidates : gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
+				choice.candidates = width > 0 ? static_cast<uint32_t>(width) : kDefaultCandidates;
+			}
+			return true;
 		}
-		default: return {
-			scorer.info.decoder == VOX_OUTCOME_BEAM ? DECODER_OUTCOME_BEAM :
-			scorer.info.decoder == VOX_ROW_OUTCOME ? DECODER_ROW_OUTCOME :
-			scorer.info.decoder == VOX_OUTCOME_RANKED ? DECODER_OUTCOME_RANKED : DECODER_GREEDY,
-			scorer.info.candidates, scorer.info.temperature};
+		default:
+			line.Format("unsupported tactical decoder %d", decoder);
+			break;
 		}
+		reason = line.c_str();
+		return false;
 	}
 
 	// Vox Deorum: poll once per engagement and immediately start a replacement after a failed load.
@@ -153,9 +176,12 @@ namespace
 			}
 			else
 			{
-				const DecoderChoice decoder = GameDecoder();
+				DecoderChoice decoder;
+				std::string invalid;
 				CvString line;
-				if (decoder.kind == DECODER_OUTCOME_RANKED || decoder.kind == DECODER_OUTCOME_BEAM)
+				if (!GameDecoder(decoder, invalid))
+					line.Format("Tactical scorer unusable: %s (%d) %s", scorer.info.adapter, scorer.info.device, invalid.c_str());
+				else if (decoder.kind == DECODER_OUTCOME_BEAM)
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
 						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr);
@@ -169,7 +195,12 @@ namespace
 					log->Msg("%s", line.c_str());
 			}
 		}
-		if (scorer.handle) return true;
+		if (scorer.handle)
+		{
+			// Vox Deorum: settings can change between searches, so check them before any inference.
+			DecoderChoice decoder;
+			return GameDecoder(decoder, reason);
+		}
 		Start(GC.getGame());
 		if (reason.empty()) reason = loader ? "loading" : "cannot start loader";
 		return false;
@@ -391,7 +422,8 @@ namespace
 			repair.exclusions.clear();
 		repair.root = std::move(root);
 		repair.participants = request.participants;
-		const DecoderChoice decoder = GameDecoder();
+		DecoderChoice decoder;
+		if (!GameDecoder(decoder, reason)) return Outcome::ProviderFailure;
 		DecoderSettings settings;
 		settings.exclusions = repair.exclusions;
 		settings.kind = decoder.kind;
@@ -400,35 +432,30 @@ namespace
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
-		std::vector<DecoderDraw> draws;
 		settings.prefixIndependent = scorer.prefixIndependent;
-		if (settings.kind == DECODER_OUTCOME_BEAM)
-			draws.push_back(RunOutcomeBeam(&nodes, settings, ScoreFrontier, decoder.candidates));
-		else
-			draws = RunDecoderDraws(&nodes, settings, ScoreFrontier,
-				CandidateSeeds(settings.seed, settings.kind == DECODER_OUTCOME_RANKED ? decoder.candidates : 1));
-		for (const auto& draw : draws)
-			if (draw.outcome.inferenceFailed)
-			{
-				reason = draw.outcome.reason.empty() ? scorer.error : draw.outcome.reason;
-				// Vox Deorum: reloading the same graphs cannot make this node fit.
-				if (scorer.scoreStatus != VOX_SCORER_CAPACITY)
-				{
-					Release();
-					Start(GC.getGame());
-				}
-				return Outcome::ProviderFailure;
-			}
-		size_t winner = SelectRanked(draws, nodes.Decision(), settings);
-		if (winner == draws.size())
+		const DecoderDraw draw = settings.kind == DECODER_OUTCOME_BEAM
+			? RunOutcomeBeam(&nodes, settings, ScoreFrontier, decoder.candidates)
+			: RunDecoderDraws(&nodes, settings, ScoreFrontier, std::vector<std::uint64_t>(1, settings.seed)).front();
+		if (draw.outcome.inferenceFailed)
 		{
-			reason = draws.empty() ? "no draw" : draws.front().outcome.reason;
+			reason = draw.outcome.reason.empty() ? scorer.error : draw.outcome.reason;
+			// Vox Deorum: reloading the same graphs cannot make this node fit.
+			if (scorer.scoreStatus != VOX_SCORER_CAPACITY)
+			{
+				Release();
+				Start(GC.getGame());
+			}
 			return Outcome::ProviderFailure;
 		}
-		commands = draws[winner].commands;
+		if (draw.outcome.failed)
+		{
+			reason = draw.outcome.reason;
+			return Outcome::ProviderFailure;
+		}
+		commands = draw.commands;
 		// Vox Deorum: beam already leaves the provider on its winning path.
 		if (settings.kind != DECODER_OUTCOME_BEAM &&
-			!RestorePlan(&nodes, commands.commands, commands.grammarVersion, draws[winner].outcome.endsPlan, &reason))
+			!RestorePlan(&nodes, commands.commands, commands.grammarVersion, draw.outcome.endsPlan, &reason))
 			return Outcome::Invalid;
 		nodes.Release();
 		if (!nodes.TakeFinalExpansion(commands, &expansion))

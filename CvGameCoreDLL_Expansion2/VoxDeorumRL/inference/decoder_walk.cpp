@@ -488,8 +488,7 @@ public:
         // Deterministic picks retain the original policy log-probabilities.
         if (scores.empty())
             scores.assign(rows.size(), rows.size() == 1U ? 0.0 : -std::log(static_cast<double>(rows.size())));
-        else if ((settings_.kind == DECODER_SAMPLED || settings_.kind == DECODER_OUTCOME_RANKED) &&
-            settings_.temperature != 1.0)
+        else if (settings_.kind == DECODER_SAMPLED && settings_.temperature != 1.0)
             scores = Tempered(scores, settings_.temperature);
         // Remove a skipped or refused row without changing the original plausible cutoff.
         const auto removeRow = [&](size_t row)
@@ -619,8 +618,8 @@ DecoderOutcome ReplayTeacherPlan(DecoderWalk* walk)
 bool ParseDecoderKind(const std::string& name, DecoderKind* kind)
 {
     static const std::pair<const char*, DecoderKind> names[] = {
-        {"greedy", DECODER_GREEDY}, {"sampled", DECODER_SAMPLED}, {"outcome-ranked", DECODER_OUTCOME_RANKED},
-        {"outcome-beam", DECODER_OUTCOME_BEAM}, {"null", DECODER_NULL}, {"teacher", DECODER_TEACHER}, {"row-outcome", DECODER_ROW_OUTCOME}};
+        {"greedy", DECODER_GREEDY}, {"sampled", DECODER_SAMPLED}, {"outcome-beam", DECODER_OUTCOME_BEAM},
+        {"null", DECODER_NULL}, {"teacher", DECODER_TEACHER}, {"row-outcome", DECODER_ROW_OUTCOME}};
     for (const auto& entry : names)
         if (name == entry.first)
         {
@@ -636,7 +635,6 @@ const char* DecoderKindName(DecoderKind kind)
     switch (kind)
     {
     case DECODER_SAMPLED: return "sampled";
-    case DECODER_OUTCOME_RANKED: return "outcome-ranked";
     case DECODER_OUTCOME_BEAM: return "outcome-beam";
     case DECODER_ROW_OUTCOME: return "row-outcome";
     case DECODER_NULL: return "null";
@@ -1018,11 +1016,6 @@ std::vector<DecoderDraw> RunDecoderDraws(ProviderNodeAccess* nodes, const Decode
     std::vector<Node> frontier(1U);
     frontier.front().skipped = SkippedRows(walk, settings.exclusions);
     frontier.front().rows = walk.State(NodeView::Actor).legal;
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
-    if (readOutcome && settings.kind == DECODER_OUTCOME_RANKED && frontier.front().rows.empty())
-        std::fill(finalOf.begin(), finalOf.end(), keepFinal(plans.front().Example(walk, settings.outcomeView),
-            false, nodes->PlanEndProgress()));
-#endif
     if (NeedsForward(frontier.front().rows, settings))
         frontier.front().input = plans.front().Example(walk, NodeView::Actor);
     frontier.front().draws.resize(plans.size());
@@ -1060,9 +1053,6 @@ std::vector<DecoderDraw> RunDecoderDraws(ProviderNodeAccess* nodes, const Decode
         for (const Node& node : frontier)
         {
             std::map<size_t, Verdict> tried;
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
-            size_t openFinal = none;
-#endif
             for (size_t draw : node.draws)
             {
                 const bool readsScore = node.score != none;
@@ -1140,21 +1130,7 @@ std::vector<DecoderDraw> RunDecoderDraws(ProviderNodeAccess* nodes, const Decode
 #endif
                     }
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
-                    else
-                    {
-                        // Exhausting the legal support returns the accepted prefix as an open plan.
-                        // Keep this reading for played ranking without changing the split shortlist.
-                        if (ended == none && !plans[draw].Failed() && readOutcome &&
-                            settings.kind == DECODER_OUTCOME_RANKED)
-                        {
-                            std::string reason;
-                            if (openFinal == none && (atKnownNode = moveTo(node.commands, &reason)))
-                                openFinal = keepFinal(plans[draw].Example(walk, settings.outcomeView), false,
-                                    nodes->PlanEndProgress());
-                            ended = openFinal;
-                        }
-                        finalOf[draw] = ended;
-                    }
+                    else finalOf[draw] = ended;
 #endif
                 }
                 catch (const WalkFailure& failure)
@@ -1235,38 +1211,3 @@ std::vector<std::uint64_t> CandidateSeeds(std::uint64_t seed, size_t count)
     return seeds;
 }
 
-// Prefer finite grades over unrated successes and keep candidate order on ties.
-size_t SelectRanked(const std::vector<DecoderDraw>& draws, const DecisionRow& decision,
-    const DecoderSettings& settings, std::vector<double>* grades)
-{
-    size_t chosen = draws.size();
-    double best = -std::numeric_limits<double>::infinity();
-    if (grades) grades->clear();
-    for (size_t index = 0; index < draws.size(); ++index)
-    {
-        const auto& outcome = draws[index].outcome;
-        double grade = std::numeric_limits<double>::quiet_NaN();
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
-        if (settings.readOutcome)
-        {
-            if (!outcome.failed && outcome.hasOutcome)
-            {
-                const std::vector<double> cells(outcome.outcome.begin(), outcome.outcome.end());
-                grade = PredictedGrade(decision, cells, outcome.receipts, outcome.planEndProgress,
-                    settings.coefficients, settings.intervalWeights);
-            }
-        }
-        else
-#endif
-        if (!outcome.failed && outcome.rowGrade) grade = *outcome.rowGrade;
-        if (grades) grades->push_back(grade);
-        if (outcome.failed) continue;
-        if (chosen == draws.size()) chosen = index;
-        if (std::isfinite(grade) && grade > best)
-        {
-            best = grade;
-            chosen = index;
-        }
-    }
-    return chosen;
-}
