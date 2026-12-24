@@ -20,6 +20,9 @@ extern "C" {
 #define VOX_ROW_OUTCOME 1
 /* Decoder value 2 is retired and stays unused. */
 #define VOX_OUTCOME_BEAM 3
+/* Added to VOX_OUTCOME_BEAM in VoxScorerInfo.decoder for a quality-diversity beam. A caller that
+   does not know the flag sees an unsupported decoder, so it never plays the package as quality. */
+#define VOX_BEAM_DIVERSITY 0x100
 
 typedef struct VoxScorer VoxScorer;
 

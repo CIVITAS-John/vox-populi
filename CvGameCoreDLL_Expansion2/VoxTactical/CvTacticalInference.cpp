@@ -103,6 +103,7 @@ namespace
 		DecoderKind kind;
 		uint32_t candidates;
 		double temperature;
+		candidateSelection::Mode beamSelection;
 	};
 
 	// Vox Deorum: the current launch can override the shared scorer manifest. A decoder this gamecore
@@ -112,12 +113,15 @@ namespace
 		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
 		const int decoder = settings.decoder ? settings.decoder : gCustomMods.getOption("VOX_TACTICAL_DECODER", 0);
 		CvString line;
+		// Vox Deorum: only the package selects a diverse beam. Every game or mod override plays quality.
+		choice.beamSelection = candidateSelection::Mode::Quality;
 		// Vox Deorum: an override never makes a scorer package with an unsupported decoder usable.
 		switch (scorer.info.decoder)
 		{
 		case VOX_GREEDY: choice.kind = DECODER_GREEDY; break;
 		case VOX_ROW_OUTCOME: choice.kind = DECODER_ROW_OUTCOME; break;
-		case VOX_OUTCOME_BEAM: choice.kind = DECODER_OUTCOME_BEAM; break;
+		case VOX_OUTCOME_BEAM:
+		case VOX_OUTCOME_BEAM | VOX_BEAM_DIVERSITY: choice.kind = DECODER_OUTCOME_BEAM; break;
 		default:
 			line.Format("unsupported scorer decoder %u", static_cast<unsigned>(scorer.info.decoder));
 			reason = line.c_str();
@@ -128,6 +132,8 @@ namespace
 		case 0:
 			choice.candidates = scorer.info.candidates;
 			choice.temperature = scorer.info.temperature;
+			if (scorer.info.decoder & VOX_BEAM_DIVERSITY)
+				choice.beamSelection = candidateSelection::Mode::QualityDiversity;
 			return true;
 		case 1:
 			choice.kind = DECODER_GREEDY;
@@ -182,9 +188,10 @@ namespace
 				if (!GameDecoder(decoder, invalid))
 					line.Format("Tactical scorer unusable: %s (%d) %s", scorer.info.adapter, scorer.info.device, invalid.c_str());
 				else if (decoder.kind == DECODER_OUTCOME_BEAM)
-					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d",
+					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d beamSelection=%s",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
-						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr);
+						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr,
+						decoder.beamSelection == candidateSelection::Mode::QualityDiversity ? "quality-diversity" : "quality");
 				else if (decoder.kind == DECODER_ROW_OUTCOME || decoder.kind == DECODER_SAMPLED)
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s temperature=%g",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind), decoder.temperature);
@@ -429,6 +436,7 @@ namespace
 		settings.kind = decoder.kind;
 		settings.rows = settings.kind != DECODER_GREEDY;
 		settings.temperature = decoder.temperature;
+		settings.beamSelection = decoder.beamSelection;
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
