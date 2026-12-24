@@ -3617,12 +3617,12 @@ const vector<CvPlot*>& CvMap::GetPlotsAtRangeX(const CvPlot* pPlot, int iRange, 
 
 				if (bFromPlot)
 				{
-					if (pPlot->canSeePlot(pCandidate, NO_TEAM, 2, NO_DIRECTION))
+					if (pPlot->canSeePlot(pCandidate, NO_TEAM, iRange, NO_DIRECTION))
 						m_vPlotsShared.push_back(pCandidate);
 				}
 				else
 				{
-					if (pCandidate->canSeePlot(pPlot, NO_TEAM, 2, NO_DIRECTION))
+					if (pCandidate->canSeePlot(pPlot, NO_TEAM, iRange, NO_DIRECTION))
 						m_vPlotsShared.push_back(pCandidate);
 				}
 			}
