@@ -10426,7 +10426,9 @@ void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment
 		: pNewPlot->needsEmbarkation(pUnit) && (pUnit->isEmbarked() || pUnit->CanEverEmbark());
 	const int iSightRange = pUnit->visibilityRange(bDestinationEmbarked);
 
-	for (int i=1; i<RING3_PLOTS; i++)
+	// Each ring r adds 6r plots. Index zero is the destination itself.
+	const int iSurroundingPlots = 3 * iSightRange * (iSightRange + 1);
+	for (int i = 1; i <= iSurroundingPlots; ++i)
 	{
 		CvPlot* pTestPlot = iterateRingPlots(pNewPlot,i); //iterate around the new plot, not the old plot
 		if (!pTestPlot)
