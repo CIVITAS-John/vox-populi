@@ -14780,12 +14780,12 @@ void CvCity::processBuilding(BuildingTypes eBuilding, int iChange, bool bFirst, 
 					fraction fYieldChange = pBuildingInfo->GetYieldPerXImprovementLocal(eImprovement, eYield);
 					if (fYieldChange != 0)
 					{
-						ChangeYieldPerXImprovementLocal(eImprovement, eYield, fYieldChange);
+						ChangeYieldPerXImprovementLocal(eImprovement, eYield, fYieldChange * iChange);
 					}
 					fYieldChange = pBuildingInfo->GetYieldPerXImprovementGlobal(eImprovement, eYield);
 					if (fYieldChange != 0)
 					{
-						ChangeYieldPerXImprovementGlobal(eImprovement, eYield, fYieldChange);
+						ChangeYieldPerXImprovementGlobal(eImprovement, eYield, fYieldChange * iChange);
 					}
 				}
 			}
