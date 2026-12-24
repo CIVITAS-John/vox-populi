@@ -18,7 +18,7 @@
 /// Constructor
 CvTechAI::CvTechAI(CvPlayerTechs* currentTechs):
 	m_pCurrentTechs(currentTechs),
-	m_iNextResearch(NO_TECH)  // Vox Deorum: Initialize forced next research
+	m_iNextResearch(NO_TECH)
 {
 }
 
@@ -51,7 +51,6 @@ void CvTechAI::Serialize(TechAI& techAI, Visitor& visitor)
 {
 	visitor(techAI.m_TechAIWeights);
 
-	// Vox Deorum: queued research
 	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
 		visitor(techAI.m_iNextResearch);
 }

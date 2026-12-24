@@ -20,8 +20,8 @@
 /// Constructor
 CvPolicyAI::CvPolicyAI(CvPlayerPolicies* currentPolicies):
 	m_pCurrentPolicies(currentPolicies),
-	m_iNextPolicy(NO_POLICY),  // Vox Deorum: Initialize forced next policy selection
-	m_iFirstTenet(NO_POLICY)  // Vox Deorum: Initialize forced first tenet selection
+	m_iNextPolicy(NO_POLICY),
+	m_iFirstTenet(NO_POLICY)
 {
 }
 
@@ -60,7 +60,6 @@ void CvPolicyAI::Serialize(PolicyAI& policyAI, Visitor& visitor)
 {
 	visitor(policyAI.m_PolicyAIWeights);
 
-	// Vox Deorum: queued policy and first tenet
 	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
 	{
 		visitor(policyAI.m_iNextPolicy);

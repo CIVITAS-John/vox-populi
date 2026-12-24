@@ -77,10 +77,9 @@ void CvAIOperation::Reset()
 	m_iLastTurnMoved = -1;
 	m_iTurnStarted = -1;
 	m_iDistanceMusterToTarget = -1;
-	m_progressToTarget.clear();
-	// Vox Deorum: no tactical flavor modifier until one is set
 	for (int iSlot = 0; iSlot < NUM_TACTICAL_FLAVOR_SLOTS; iSlot++)
 		m_aiTacticalFlavorModifier[iSlot] = 0;
+	m_progressToTarget.clear();
 }
 
 // Vox Deorum: sets one tactical flavor modifier for this operation's searches, clamped to the game scale.
@@ -1090,7 +1089,6 @@ void CvAIOperation::Serialize(AIOperation& aiOperation, Visitor& visitor)
 	visitor(aiOperation.m_viListOfUnitsCitiesHaveCommittedToBuild);
 	visitor(aiOperation.m_iDistanceMusterToTarget);
 
-	// Vox Deorum: tactical flavor modifiers for this operation
 	if (visitor.isSaving() || GC.getSaveVersion() >= CvGlobals::SAVE_VERSION_AI_OVERRIDES)
 		visitor(aiOperation.m_aiTacticalFlavorModifier);
 }

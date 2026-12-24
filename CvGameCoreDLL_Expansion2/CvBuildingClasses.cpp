@@ -6520,30 +6520,27 @@ int CvCityBuildings::GetNumFilledGreatWorkSlots(GreatWorkSlotType eSlotType) con
 /// Accessor: Is there a Great Work slot of this type somewhere in the city?
 bool CvCityBuildings::GetNextAvailableGreatWorkSlot(BuildingClassTypes& eBuildingClass, int& iSlot) const
 {
-	if (eBuildingClass && iSlot)
+	for (int iI = 0; iI < GC.getNumBuildingClassInfos(); iI++)
 	{
-		for (int iI = 0; iI < GC.getNumBuildingClassInfos(); iI++)
+		BuildingClassTypes eLoopBuildingClass = static_cast<BuildingClassTypes>(iI);
+		BuildingTypes eBuilding = m_pCity->GetBuildingTypeFromClass(eLoopBuildingClass);
+		if (eBuilding == NO_BUILDING)
+			continue;
+
+		CvBuildingEntry* pkBuildingInfo = GC.getBuildingInfo(eBuilding);
+		if (!pkBuildingInfo)
+			continue;
+
+		if (GetNumBuilding(eBuilding) > 0)
 		{
-			BuildingClassTypes eLoopBuildingClass = static_cast<BuildingClassTypes>(iI);
-			BuildingTypes eBuilding = m_pCity->GetBuildingTypeFromClass(eLoopBuildingClass);
-			if (eBuilding == NO_BUILDING)
-				continue;
-
-			CvBuildingEntry* pkBuildingInfo = GC.getBuildingInfo(eBuilding);
-			if (!pkBuildingInfo)
-				continue;
-
-			if (GetNumBuilding(eBuilding) > 0)
+			int iNumSlots = pkBuildingInfo->GetGreatWorkCount();
+			for (int iJ = 0; iJ < iNumSlots; iJ++)
 			{
-				int iNumSlots = pkBuildingInfo->GetGreatWorkCount();
-				for (int iJ = 0; iJ < iNumSlots; iJ++)
+				if (GetBuildingGreatWork(eLoopBuildingClass, iJ) == NO_GREAT_WORK)
 				{
-					if (GetBuildingGreatWork(eLoopBuildingClass, iJ) == NO_GREAT_WORK)
-					{
-						eBuildingClass = eLoopBuildingClass;
-						iSlot = iJ;
-						return true;
-					}
+					eBuildingClass = eLoopBuildingClass;
+					iSlot = iJ;
+					return true;
 				}
 			}
 		}
@@ -6555,32 +6552,29 @@ bool CvCityBuildings::GetNextAvailableGreatWorkSlot(BuildingClassTypes& eBuildin
 /// Accessor: Is there a Great Work slot of this type somewhere in the city?
 bool CvCityBuildings::GetNextAvailableGreatWorkSlot(GreatWorkSlotType eGreatWorkSlot, BuildingClassTypes& eBuildingClass, int& iSlot) const
 {
-	if (eBuildingClass && iSlot)
+	for (int iI = 0; iI < GC.getNumBuildingClassInfos(); iI++)
 	{
-		for (int iI = 0; iI < GC.getNumBuildingClassInfos(); iI++)
+		BuildingClassTypes eLoopBuildingClass = static_cast<BuildingClassTypes>(iI);
+		BuildingTypes eBuilding = m_pCity->GetBuildingTypeFromClass(eLoopBuildingClass);
+		if (eBuilding == NO_BUILDING)
+			continue;
+
+		CvBuildingEntry* pkBuildingInfo = GC.getBuildingInfo(eBuilding);
+		if (!pkBuildingInfo)
+			continue;
+
+		if (GetNumBuilding(eBuilding) > 0)
 		{
-			BuildingClassTypes eLoopBuildingClass = static_cast<BuildingClassTypes>(iI);
-			BuildingTypes eBuilding = m_pCity->GetBuildingTypeFromClass(eLoopBuildingClass);
-			if (eBuilding == NO_BUILDING)
-				continue;
-
-			CvBuildingEntry* pkBuildingInfo = GC.getBuildingInfo(eBuilding);
-			if (!pkBuildingInfo)
-				continue;
-
-			if (GetNumBuilding(eBuilding) > 0)
+			if (pkBuildingInfo->GetGreatWorkSlotType() == eGreatWorkSlot)
 			{
-				if (pkBuildingInfo->GetGreatWorkSlotType() == eGreatWorkSlot)
+				int iNumSlots = pkBuildingInfo->GetGreatWorkCount();
+				for (int iJ = 0; iJ < iNumSlots; iJ++)
 				{
-					int iNumSlots = pkBuildingInfo->GetGreatWorkCount();
-					for (int iJ = 0; iJ < iNumSlots; iJ++)
+					if (GetBuildingGreatWork(eLoopBuildingClass, iJ) == NO_GREAT_WORK)
 					{
-						if (GetBuildingGreatWork(eLoopBuildingClass, iJ) == NO_GREAT_WORK)
-						{
-							eBuildingClass = eLoopBuildingClass;
-							iSlot = iJ;
-							return true;
-						}
+						eBuildingClass = eLoopBuildingClass;
+						iSlot = iJ;
+						return true;
 					}
 				}
 			}
@@ -6850,6 +6844,7 @@ void CvCityBuildings::ChangeGreatWorksTourismModifier(int iChange)
 	{
 		m_iGreatWorksTourismModifier = (m_iGreatWorksTourismModifier + iChange);
 		ASSERT(m_iGreatWorksTourismModifier >= 0);
+		m_pCity->ResetGreatWorkYieldCache();
 	}
 }
 

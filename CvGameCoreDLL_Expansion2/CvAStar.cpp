@@ -198,10 +198,6 @@ void DumpNodeList(const std::vector<CvAStarNode*>& nodes)
 	}
 }
 
-int SMovePlot::effectivePathLength(int iMovesPerTurn) const
-{ 
-	return iNormalizedDistanceRaw / (SPath::getNormalizedDistanceBase() * max(1,iMovesPerTurn)); 
-}
 
 //	--------------------------------------------------------------------------------
 /// Constructor
@@ -1416,64 +1412,6 @@ SPath CvAStar::GetCurrentPath(TurnCountMode eMode) const
 	return ret;
 }
 
-//	--------------------------------------------------------------------------------
-/// check if a stored path is still viable
-bool CvAStar::VerifyPath(const SPath& path)
-{
-	bool bHadLock = gDLL->HasGameCoreLock();
-	if(!bHadLock)
-		gDLL->GetGameCoreLock();
-
-	//set the right config
-	if (!Configure(path.sConfig))
-	{
-		if(!bHadLock)
-			gDLL->ReleaseGameCoreLock();
-		return false;
-	}
-
-	//a single plot is always valid
-	if (path.vPlots.size()<2)
-	{
-		if(!bHadLock)
-			gDLL->ReleaseGameCoreLock();
-		return false;
-	}
-
-	m_sData = path.sConfig;
-	if (udInitializeFunc)
-		udInitializeFunc(m_sData,this);
-
-	bool bResult = true;
-	int iKnownCost = 0;
-	for (size_t i=1; i<path.vPlots.size(); i++)
-	{
-		CvAStarNode& current = m_ppaaNodes[ path.vPlots[i-1].x ][ path.vPlots[i-1].y ];
-		CvAStarNode& next = m_ppaaNodes[ path.vPlots[i].x ][ path.vPlots[i].y ];
-
-		if ( udFunc(udValid, &current, &next, m_sData) )
-		{
-			iKnownCost += udFunc(udCost, &current, &next, m_sData);
-			if (iKnownCost > path.iTotalCost)
-			{
-				bResult = false;
-				break;
-			}
-		}
-		else
-		{
-			bResult = false;
-			break;
-		}
-	}
-
-	if (udUninitializeFunc)
-		udUninitializeFunc(m_sData,this);
-
-	if(!bHadLock)
-		gDLL->ReleaseGameCoreLock();
-	return bResult;
-}
 
 //C-STYLE NON-MEMBER FUNCTIONS
 
@@ -4821,61 +4759,6 @@ map<int,SPath> CvPathFinder::GetMultiplePaths(const CvPlot* pStartPlot, vector<C
 	return result;
 }
 
-//	--------------------------------------------------------------------------------
-/// Get the plot X from the end of the step path
-CvPlot* PathHelpers::GetXPlotsFromEnd(const SPath& path, int iPlotsFromEnd, bool bLeaveEnemyTerritory)
-{
-	CvPlot* currentPlot = NULL;
-	PlayerTypes eEnemy = path.sConfig.eEnemy;
-
-	int iPathLen = path.vPlots.size();
-	int iIndex = iPathLen-iPlotsFromEnd;
-	while (iIndex>=0)
-	{
-		currentPlot = path.get(iIndex);
-	
-		// Was an enemy specified and we don't want this plot to be in enemy territory?
-		if (bLeaveEnemyTerritory && eEnemy != NO_PLAYER && currentPlot->getOwner() == eEnemy)
-			iIndex--;
-		else
-			break;
-	}
-
-	return currentPlot;
-}
-
-//	--------------------------------------------------------------------------------
-int PathHelpers::CountPlotsOwnedByXInPath(const SPath& path, PlayerTypes ePlayer)
-{
-	int iCount = 0;
-	for (int i=0; i<path.length(); i++)
-	{
-		CvPlot* currentPlot = path.get(i);
-
-		// Check and see if this plot has the right owner
-		if(currentPlot->getOwner() == ePlayer)
-			iCount++;
-	}
-
-	return iCount;
-}
-
-
-//	--------------------------------------------------------------------------------
-int PathHelpers::CountPlotsOwnedAnyoneInPath(const SPath& path, PlayerTypes eExceptPlayer)
-{
-	int iCount = 0;
-	for (int i=0; i<path.length(); i++)
-	{
-		CvPlot* currentPlot = path.get(i);
-
-		// Check and see if this plot has an owner that isn't us.
-		if(currentPlot->getOwner() != eExceptPlayer && currentPlot->getOwner() != NO_PLAYER)
-			iCount++;
-	}
-
-	return iCount;
-}
 
 //	--------------------------------------------------------------------------------
 /// Retrieve first node of path

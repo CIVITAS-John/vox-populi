@@ -122,14 +122,12 @@ private:
 
 	CvEnumMap<FlavorTypes, int> m_piPersonalityFlavor;
 	CvEnumMap<FlavorTypes, int> m_piActiveFlavor;
-	CvPlayer* m_pPlayer;
-	typedef vector<CvFlavorRecipient*> Flavor_List;
-	Flavor_List m_FlavorTargetList;
-
-	// Vox Deorum: Custom flavor fields
 	CvEnumMap<FlavorTypes, int> m_CustomFlavors;
 	int m_iCustomFlavorSetTurn;
 	bool m_bHasCustomFlavors;
+	CvPlayer* m_pPlayer;
+	typedef vector<CvFlavorRecipient*> Flavor_List;
+	Flavor_List m_FlavorTargetList;
 };
 
 FDataStream& operator>>(FDataStream&, CvFlavorManager&);

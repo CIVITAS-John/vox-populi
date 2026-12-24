@@ -3891,6 +3891,14 @@ bool CvPlayerReligions::SetStateReligion(ReligionTypes eNewStateReligion, bool b
 	}
 
 	m_eStateReligion = eNewStateReligion;
+
+	// Some beliefs only count for the state religion
+	int iLoop = 0;
+	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
+	{
+		pLoopCity->ResetGreatWorkYieldCache();
+	}
+
 	return true;
 }
 
@@ -5540,8 +5548,13 @@ void CvCityReligions::RecomputeFollowers(CvReligiousFollowChangeReason eReason, 
 	}
 
 	struct PrSortByPressureDesc {
-		//no religion should go last
-		bool operator()(const CvReligionInCity& lhs, const CvReligionInCity& rhs) const { return lhs.m_iPressure > rhs.m_iPressure && lhs.m_eReligion != NO_RELIGION; }
+		//no religion goes last, the others by pressure. This must be a strict order: the first religion with the largest remainder gets the next follower
+		bool operator()(const CvReligionInCity& lhs, const CvReligionInCity& rhs) const
+		{
+			if ((lhs.m_eReligion == NO_RELIGION) != (rhs.m_eReligion == NO_RELIGION))
+				return rhs.m_eReligion == NO_RELIGION;
+			return lhs.m_iPressure > rhs.m_iPressure;
+		}
 	};
 
 	//just for convenience, sort the local religions by accumulated pressure

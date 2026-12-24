@@ -3955,73 +3955,6 @@ void CvTacticalAI::ExecuteLandingOperation(CvPlot* pTargetPlot)
 	//note that it's possible some units were not moved because of conflicts
 }
 
-/// Execute moving units to a better location
-void CvTacticalAI::ExecuteRepositionMoves()
-{
-	//don't be too predictable
-	int shuffledIndex[RING4_PLOTS - RING1_PLOTS];
-	for (int i = RING1_PLOTS; i < RING4_PLOTS; i++)
-		shuffledIndex[i-RING1_PLOTS] = i;
-
-	int iNumPlots = RING4_PLOTS - RING1_PLOTS;
-	for (int i = 0; i < iNumPlots - 1; i++)
-	{
-		int iSwapIndex = GC.getGame().randRangeExclusive(0, iNumPlots - i, CvSeeder(m_CurrentMoveUnits.size()).mix(i));
-		std::swap<int>(shuffledIndex[i], shuffledIndex[iSwapIndex]);
-	}
-
-	for (unsigned int iI = 0; iI < m_CurrentMoveUnits.size(); iI++)
-	{
-		CvUnit* pUnit = m_pPlayer->getUnit(m_CurrentMoveUnits[iI].GetID());
-		if (!pUnit)
-			continue;
-
-		//any cities we can reinforce?
-		CvPlot* pTarget = FindNearbyTarget(pUnit, 12, false);
-		if (!pTarget)
-			continue;
-
-		//already close ...
-		if (plotDistance(*pTarget, *pUnit->plot()) < 5 && TacticalAIHelpers::IsGoodPlotForStaging(m_pPlayer, pUnit->plot(), pUnit->getDomainType()))
-		{
-			pUnit->PushMission(CvTypes::getMISSION_SKIP());
-			UnitProcessed(m_CurrentMoveUnits[iI].GetID());
-			continue;
-		}
-
-		//find a good spot
-		for (int i = 0; i<iNumPlots; i++)
-		{
-			CvPlot* pTestPlot = iterateRingPlots(pTarget, shuffledIndex[i]);
-			if (!pTestPlot)
-				continue;
-
-			if (pUnit->IsCanAttackRanged())
-				if (pTestPlot->IsAdjacentOwnedByTeamOtherThan(m_pPlayer->getTeam()))
-					continue;
-
-			//staging is not fighting ...
-			if (pUnit->GetDanger(pTestPlot) > pUnit->GetCurrHitPoints()/5)
-				continue;
-
-			if (TacticalAIHelpers::IsGoodPlotForStaging(m_pPlayer, pTestPlot, pUnit->getDomainType()))
-			{
-				if(GC.getLogging() && GC.getAILogging() && m_pPlayer->isMajorCiv())
-				{
-					CvString strTemp = pUnit->getUnitInfo().GetDescription();
-					CvString strLogString;
-					strLogString.Format("%s moving to reinforce city at, X: %d, Y: %d, Current X: %d, Current Y: %d", 
-						strTemp.GetCString(), pTestPlot->getX(), pTestPlot->getY(), pUnit->getX(), pUnit->getY());
-					LogTacticalMessage(strLogString);
-				}
-
-				ExecuteMoveToPlot(pUnit, pTestPlot);
-				UnitProcessed(m_CurrentMoveUnits[iI].GetID());
-				break;
-			}
-		}
-	}
-}
 
 /// Moves units to the hex with the lowest danger
 void CvTacticalAI::ExecuteMovesToSafestPlot(CvUnit* pUnit)
@@ -4470,59 +4403,6 @@ int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetPro
 	return iResult;
 }
 
-/// Find an adjacent hex to move a blocking unit to
-bool CvTacticalAI::ExecuteMoveOfBlockingUnit(CvUnit* pBlockingUnit, CvPlot* pPreferredDirection)
-{
-	if(!pBlockingUnit->canMove())
-	{
-		return false;
-	}
-
-	CvPlot* pOldPlot = pBlockingUnit->plot();
-
-	std::vector<SPlotWithScore> vCandidates;
-
-	for(int iI = 0; iI < NUM_DIRECTION_TYPES; iI++)
-	{
-		CvPlot* pPlot = plotDirection(pBlockingUnit->getX(), pBlockingUnit->getY(), ((DirectionTypes)iI));
-		if(pPlot != NULL)
-		{
-			if (pPreferredDirection)
-				vCandidates.push_back( SPlotWithScore(pPlot,plotDistance(pPreferredDirection->getX(),pPreferredDirection->getY(),pPlot->getX(),pPlot->getY())) );
-			else
-				vCandidates.push_back( SPlotWithScore(pPlot,0) );
-		}
-	}
-
-	std::stable_sort(vCandidates.begin(),vCandidates.end());
-
-	for (std::vector<SPlotWithScore>::const_iterator it=vCandidates.begin(); it!=vCandidates.end(); ++it)
-	{
-		CvPlot* pPlot = it->pPlot;
-
-		// Don't embark for one of these moves
-		if (!pOldPlot->isWater() && pPlot->isWater() && pBlockingUnit->getDomainType() == DOMAIN_LAND)
-		{
-			continue;
-		}
-
-		// Has to be somewhere we can move and be empty of other units/enemy cities
-		if(!pPlot->getVisibleEnemyDefender(m_pPlayer->GetID()) && !pPlot->isEnemyCity(*pBlockingUnit) && pBlockingUnit->GeneratePath(pPlot))
-		{
-			ExecuteMoveToPlot(pBlockingUnit, pPlot);
-			if(GC.getLogging() && GC.getAILogging())
-			{
-				CvString strTemp;
-				CvString strLogString;
-				strTemp = pBlockingUnit->getUnitInfo().GetDescription();
-				strLogString.Format("Moving blocking %s out of way, Leaving X: %d, Y: %d, Now At X: %d, Y: %d", strTemp.GetCString(), pOldPlot->getX(), pOldPlot->getY(), pBlockingUnit->getX(), pBlockingUnit->getY());
-				LogTacticalMessage(strLogString);
-			}
-			return true;
-		}
-	}
-	return false;
-}
 
 /// Move unit to protect a specific tile
 void CvTacticalAI::ExecuteNavalBlockadeMove(CvPlot* pTarget)
@@ -4596,27 +4476,6 @@ void CvTacticalAI::ExecuteAirPatrolMoves()
 	}
 }
 
-/// Set up fighters to air sweep to suppress enemy air units/AA
-void CvTacticalAI::ExecuteAirSweepMoves()
-{
-	for(unsigned int iI = 0; iI < m_CurrentMoveUnits.size(); iI++)
-	{
-		CvUnit* pUnit = m_pPlayer->getUnit(m_CurrentMoveUnits[iI].GetID());
-		if(pUnit)
-		{
-			if(pUnit->canAirSweep())
-			{
-				CvPlot *pTarget = m_pPlayer->GetMilitaryAI()->GetBestAirSweepTarget(pUnit);
-				if (pTarget)
-				{
-					pUnit->PushMission(CvTypes::getMISSION_AIR_SWEEP(), pTarget->getX(), pTarget->getY());
-					pUnit->finishMoves();
-					UnitProcessed(m_CurrentMoveUnits[iI].GetID());
-				}
-			}
-		}
-	}
-}
 
 /// Bombard enemy units from plots they can't reach (return true if some attack made)
 // Vox Deorum: retain the posture purpose if the target proceeds to tactical search.
@@ -4775,85 +4634,6 @@ void CvTacticalAI::ExecuteEscortEmbarkedMoves(std::vector<CvUnit*> vTargets)
 	}
 }
 
-// Get best plot of the array of possible plots, based on plot danger.
-CvPlot* CvTacticalAI::GetBestRepositionPlot(CvUnit* pUnit, CvPlot* plotTarget, int iAcceptableDanger)
-{
-	//safety: barbarians don't leave camp
-	if (pUnit->isBarbarian() && pUnit->plot()->getImprovementType() == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
-		return NULL;
-
-	//don't pull units out of cities for repositioning
-	if (pUnit->IsGarrisoned() && pUnit->getDomainType() != DOMAIN_SEA && pUnit->plot()->getPlotCity()->NeedsGarrison())
-		return NULL;
-
-	ReachablePlots reachablePlots = pUnit->GetAllPlotsInReachThisTurn(true, true, false);
-	if (reachablePlots.empty())
-		return NULL;
-
-	CvCity* pTargetCity = plotTarget->getPlotCity();
-	CvUnit* pTargetUnit = NULL;
-	if (!pTargetCity)
-		pTargetUnit = plotTarget->getBestDefender(NO_PLAYER, m_pPlayer->GetID());
-
-	//done with the preparation, now start for real
-	std::vector<SPlotWithTwoScoresL2> vStats;
-	int iHighestAttack = 0;
-	int iLowestDanger = INT_MAX;
-	bool bIsRanged = pUnit->IsCanAttackRanged();
-
-	for (ReachablePlots::iterator moveTile=reachablePlots.begin(); moveTile!=reachablePlots.end(); ++moveTile)
-	{
-		CvPlot* pMoveTile = GC.getMap().plotByIndexUnchecked(moveTile->iPlotIndex);
-
-		//already occupied?
-		if (!pUnit->canMoveInto(*pMoveTile,CvUnit::MOVEFLAG_DESTINATION ))
-			continue;
-
-		bool bBetterPass = false;
-		if (bIsRanged)
-		{
-			//don't fly too close to the sun ...
-			if ( pUnit->GetRange()>1 && plotDistance(*pMoveTile,*plotTarget)<2 )
-				bBetterPass = true;
-		}
-
-		int iCurrentDanger = pUnit->GetDanger(pMoveTile);
-
-		int iCurrentAttack = 0; //these methods take into account embarkation so we don't have to check for it
-		if (bIsRanged && pUnit->canEverRangeStrikeAt(plotTarget->getX(),plotTarget->getY(),pMoveTile,false))
-			iCurrentAttack = pUnit->GetMaxRangedCombatStrength(pTargetUnit, pTargetCity, true, pMoveTile, plotTarget);
-		else if (!bIsRanged && (pUnit->GetNumEnemyUnitsAdjacent()>0 || pMoveTile->IsFriendlyUnitAdjacent(pUnit->getTeam(),true)) )
-			iCurrentAttack = pUnit->GetMaxAttackStrength(pMoveTile, plotTarget, pTargetUnit);
-
-		if (bBetterPass)
-			iCurrentAttack /= 2;
-
-		if (iCurrentDanger<=iAcceptableDanger && iCurrentAttack>0)
-		{
-			vStats.push_back( SPlotWithTwoScoresL2(pMoveTile,iCurrentAttack,iCurrentDanger) );
-
-			iHighestAttack = max( iHighestAttack, iCurrentAttack );
-			iLowestDanger = min( iLowestDanger, iCurrentDanger );
-		}
-	}
-
-	//we want to find the best combination of attack potential and danger
-	float fBestScore = 0;
-	CvPlot* pBestRepositionPlot = NULL;
-	for (std::vector<SPlotWithTwoScoresL2>::const_iterator it=vStats.begin(); it!=vStats.end(); ++it)
-	{
-		//be conservative: danger counts twice as much as attack strength
-		float fScore = it->score1 / float(iHighestAttack) + 2 * float(iLowestDanger) / it->score2;
-
-		if (fScore > fBestScore)
-		{
-			pBestRepositionPlot = it->pPlot;
-			fBestScore = fScore;
-		}
-	}
-
-	return pBestRepositionPlot;
-}
 
 //AMS: Fills m_CurrentAirSweepUnits with all units able to sweep at target plot.
 void CvTacticalAI::FindAirUnitsToAirSweep(CvPlot* pTarget)
@@ -5661,34 +5441,6 @@ int CvTacticalAI::ComputeTotalExpectedDamage(const CvTacticalTarget& kTarget, in
 	return rtnValue;
 }
 
-/// Estimates the bombard damage we can apply to a target
-int CvTacticalAI::ComputeTotalExpectedCityBombardDamage(CvUnit* pTarget)
-{
-	int iExpectedDamage = 0;
-
-	// Now loop through all the cities that can bombard it
-	for(unsigned int iI = 0; iI < m_CurrentMoveCities.size(); iI++)
-	{
-		CvCity* pAttackingCity = m_pPlayer->getCity(m_CurrentMoveCities[iI].GetID());
-		
-		iExpectedDamage += pAttackingCity->rangeCombatDamage(pTarget);
-
-		if (pAttackingCity->HasGarrison())
-		{
-			CvUnit* pGarrison = pAttackingCity->GetGarrisonedUnit();
-			if (pGarrison->canRangeStrikeAt(pTarget->getX(), pTarget->getY()))
-			{
-				int iUnusedReferenceVariable = 0;
-				int iUnitDamage = pGarrison->GetRangeCombatDamage(pTarget, NULL, 0, iUnusedReferenceVariable, false, 0, 0, NULL, NULL, true, true);
-				//assume same damage for multiple attacks ...
-				iExpectedDamage += iUnitDamage * pGarrison->getNumAttacks();
-			}
-		}
-
-	}
-	
-	return iExpectedDamage;
-}
 
 bool CvTacticalAI::IsExpectedToDamageWithRangedAttack(CvUnit* pAttacker, CvPlot* pTargetPlot, int iMinDamage, const CvPlot* pSourcePlot)
 {
@@ -7826,18 +7578,6 @@ bool CvBasePosition::isExhausted() const
 	return availableUnits.read().empty();
 }
 
-bool CvBasePosition::unitHasAssignmentOfType(int iUnitID, eUnitAssignmentType assignmentType) const
-{
-	const vector<STacticalAssignment>& assignedMoves_r = assignedMoves.read();
-	for (size_t i = nFirstInterestingAssignment; i < assignedMoves_r.size(); i++)
-	{
-		const STacticalAssignment& a = assignedMoves_r[i];
-		if (a.iUnitID == iUnitID && a.eAssignmentType == assignmentType)
-			return true;
-	}
-
-	return false;
-}
 
 bool CvBasePosition::plotHasAssignmentOfType(int iToPlotIndex, eUnitAssignmentType assignmentType) const
 {
@@ -7852,25 +7592,6 @@ bool CvBasePosition::plotHasAssignmentOfType(int iToPlotIndex, eUnitAssignmentTy
 	return false;
 }
 
-bool CvBasePosition::lastAssignmentIsAfterRestart(int iUnitID) const
-{
-	bool bHaveRestart = false;
-	const vector<STacticalAssignment>& assignedMoves_r = assignedMoves.read();
-	for (size_t i = nFirstInterestingAssignment; i < assignedMoves_r.size(); i++)
-	{
-		const STacticalAssignment& a = assignedMoves_r[i];
-		if (a.eAssignmentType == A_RESTART)
-		{
-			bHaveRestart = true;
-			continue;
-		}
-
-		if (bHaveRestart && a.iUnitID == iUnitID && a.eAssignmentType != A_FINISH)
-			return true;
-	}
-
-	return false;
-}
 
 const SUnitStats* CvBasePosition::getAvailableUnitStats(int iUnitID) const
 {
@@ -7947,15 +7668,6 @@ const STacticalAssignment* CvBasePosition::getLatestAssignment(int iUnitID) cons
 	return NULL;
 }
 
-STacticalAssignment* CvBasePosition::getLatestAssignmentMutable(int iUnitID)
-{
-	vector<STacticalAssignment>& assignedMoves_w = assignedMoves.write();
-	for (vector<STacticalAssignment>::reverse_iterator it = assignedMoves_w.rbegin(); it != assignedMoves_w.rend(); ++it)
-		if (it->iUnitID == iUnitID)
-			return &(*it);
-
-	return NULL;
-}
 
 //try to detect simple permutations in the unit assigments which result in equivalent results
 static bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other)
@@ -10284,14 +9996,6 @@ bool CvTacticalPlot::hasFriendlyCombatUnit() const
 	return false;
 }
 
-bool CvTacticalPlot::hasFriendlyEmbarkedUnit() const
-{
-	for (size_t i = 0; i < vUnitsHere.size(); i++)
-		if (isEmbarkedUnit(vUnitsHere[i].eMoveType))
-			return true;
-
-	return false;
-}
 
 // Commits another defender on this tile and updates its neighbors.
 void CvTacticalPlot::addCombatUnitEndTurn(CvTacticalPosition& currentPosition, eTactPlotDomain unitDomain)
@@ -12472,7 +12176,7 @@ void CvTacticalPosition::getPlotsWithChangedVisibility(const STacticalAssignment
 
 	CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(assignment.iUnitID);
 	CvPlot* pNewPlot = GC.getMap().plotByIndexUnchecked(assignment.iToPlotIndex);
-	// Vox Deorum: the move can change whether the unit is embarked, which changes its sight range.
+	// The move can change whether the unit is embarked, which changes its sight range.
 	const bool bDestinationEmbarked = pNewPlot == pUnit->plot()
 		? pUnit->isEmbarked()
 		: pNewPlot->needsEmbarkation(pUnit) && (pUnit->isEmbarked() || pUnit->CanEverEmbark());
@@ -12635,11 +12339,6 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 	}
 }
 
-bool CvTacticalPosition::isAttackablePlot(int iPlotIndex) const
-{
-	const PlotIndexContainer& enemyPlots_r = enemyPlots.read();
-	return std::binary_search(enemyPlots_r.begin(), enemyPlots_r.end(), iPlotIndex );
-}
 
 pair<int,int> CvTacticalPosition::doVisibilityUpdate(const STacticalAssignment& newAssignment)
 {

@@ -163,7 +163,7 @@ class CvGlobals
 public:
 	enum SaveVersionTags
 	{
-		// Vox Deorum: Stock VP version 0 has no AI overrides. New saves always include them.
+		// Version 0 has no AI overrides. Preserve them on load and save even when unused.
 		SAVE_VERSION_AI_OVERRIDES = 1,
 		SAVE_VERSION_LATEST = SAVE_VERSION_AI_OVERRIDES,
 	};

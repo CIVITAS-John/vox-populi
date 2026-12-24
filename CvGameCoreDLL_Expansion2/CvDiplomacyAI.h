@@ -2167,14 +2167,12 @@ private:
 	bool m_abVassalTaxLowered[MAX_MAJOR_CIVS];
 	int m_aiVassalGoldPerTurnTaxedSinceVassalStarted[MAX_MAJOR_CIVS];
 	int m_aiVassalGoldPerTurnCollectedSinceVassalStarted[MAX_MAJOR_CIVS];
-
-	float m_aTradePriority[MAX_MAJOR_CIVS]; // current ai to human trade priority
-
-	// Vox Deorum: Persistent scenario modifiers
 	int m_aiScenarioModifier1[MAX_MAJOR_CIVS];
 	int m_aiScenarioModifier2[MAX_MAJOR_CIVS];
 	int m_aiScenarioModifier3[MAX_MAJOR_CIVS];
-	
+
+	float m_aTradePriority[MAX_MAJOR_CIVS]; // current ai to human trade priority
+
 	// Other
 	typedef std::vector<PlayerTypes> PlayerTypesArray;
 	PlayerTypesArray m_aGreetPlayers;

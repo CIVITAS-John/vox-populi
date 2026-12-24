@@ -14924,7 +14924,7 @@ int CvUnit::visibilityRange() const
 }
 
 //	--------------------------------------------------------------------------------
-// Vox Deorum: the sight range the unit has when embarked (true) or not (false), for forecasting a move.
+// The sight range the unit has when embarked (true) or not (false), for forecasting a move.
 int CvUnit::visibilityRange(bool bPretendEmbarked) const
 {
 	VALIDATE_OBJECT();

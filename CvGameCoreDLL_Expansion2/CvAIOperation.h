@@ -299,7 +299,6 @@ protected:
 	// Calculate only once, ideally
 	int m_iDistanceMusterToTarget;
 
-	// Vox Deorum: tactical flavor modifiers, saved for the operation's life
 	short m_aiTacticalFlavorModifier[NUM_TACTICAL_FLAVOR_SLOTS];
 
 	// Abort if we're stalling

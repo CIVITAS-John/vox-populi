@@ -320,9 +320,6 @@ public:
 	// Generates a path
 	bool FindPathWithCurrentConfiguration(int iXstart, int iYstart, int iXdest, int iYdest);
 
-	// Verifies if the given path is still valid
-	bool VerifyPath(const SPath& path);
-
 	// Get the result
 	SPath GetCurrentPath(TurnCountMode eMode) const;
 
@@ -752,9 +749,6 @@ bool IsPlotConnectedToPlot(PlayerTypes ePlayer, CvPlot* pFromPlot, CvPlot* pToPl
 
 namespace PathHelpers
 {
-	CvPlot* GetXPlotsFromEnd(const SPath& path, int iPlotsFromEnd, bool bLeaveEnemyTerritory);
-	int CountPlotsOwnedByXInPath(const SPath& path, PlayerTypes ePlayer);
-	int CountPlotsOwnedAnyoneInPath(const SPath& path, PlayerTypes eExceptPlayer);
 	CvPlot* GetPathFirstPlot(const SPath& path);
 	CvPlot* GetPathEndFirstTurnPlot(const SPath& path);
 	int GetUITurnNumber(const CvUnit* pUnit, const SPathNode& node);

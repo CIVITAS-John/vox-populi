@@ -21242,7 +21242,16 @@ int CvPlayer::GetGreatWorksTourismModifierGlobal() const
 /// Extra yield from building
 void CvPlayer::ChangeGreatWorksTourismModifierGlobal(int iChange)
 {
-	m_iGreatWorksTourismModifierGlobal += iChange;
+	if (iChange != 0)
+	{
+		m_iGreatWorksTourismModifierGlobal += iChange;
+
+		int iLoop = 0;
+		for (CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
+		{
+			pLoopCity->ResetGreatWorkYieldCache();
+		}
+	}
 }
 
 /// Are we in bad shape to start a war?

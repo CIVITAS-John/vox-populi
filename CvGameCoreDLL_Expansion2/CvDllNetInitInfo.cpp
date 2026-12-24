@@ -104,7 +104,7 @@ void* CvDllNetInitInfo::operator new(size_t bytes)
 //------------------------------------------------------------------------------
 const char* CvDllNetInitInfo::GetDebugString()
 {
-	sprintf(m_szDebugString, "NetInitInfo : m_szLoadFileName=\"%s\", "\
+	_snprintf_s(m_szDebugString, _countof(m_szDebugString), _TRUNCATE, "NetInitInfo : m_szLoadFileName=\"%s\", "\
 	        "m_szMapScriptName=\"%s\", "\
 	        "m_bWBMapNoPlayers=\"%s\", "\
 	        "m_eWorldSize=%d, "\

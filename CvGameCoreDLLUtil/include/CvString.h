@@ -189,41 +189,38 @@ inline int CvString::Replace( char chOld, char chNew )
 //
 inline bool CvString::formatv(std::string & out, const char * fmt, va_list args)
 {
-	char buf[2048];
-	char * pbuf = buf;
-	int len = 0;
-	int attempts = 0;
-	bool success = false;
-	const int kMaxAttempts = 40;
-
-	do
+	// Each formatting pass needs its own va_list; VC9 represents it as a pointer.
+#if defined(va_copy)
+	va_list argsCopy;
+	va_copy(argsCopy, args);
+#else
+	va_list argsCopy = args;
+#endif
+	int len = _vscprintf(fmt, argsCopy);
+	va_end(argsCopy);
+	if (len < 0)
 	{
-		int maxlen = 2047+2048*attempts;
-		len = _vsnprintf(pbuf,maxlen,fmt,args);
-		attempts++;
-		success = (len>=0 && len<=maxlen);
-		if (!success)
-		{
-			if (pbuf!=buf)
-				delete [] pbuf;
-			pbuf = new char[2048+2048*attempts];
-		}
-	}
-	while (!success && attempts<kMaxAttempts);
-
-	if ( attempts==kMaxAttempts )
-	{
-		// dxPrintNL( "CvString::formatv - Max reallocs occurred while formatting string. Result is likely truncated!", 0 );
+		out = "";
+		return false;
 	}
 
+	char* pbuf = new char[len + 1];
+#if defined(va_copy)
+	va_copy(argsCopy, args);
+#else
+	argsCopy = args;
+#endif
+	int written = _vsnprintf(pbuf, len + 1, fmt, argsCopy);
+	va_end(argsCopy);
+	pbuf[len] = '\0';
+
+	bool success = (written == len);
 	if (success)
-		out = pbuf;
+		out.assign(pbuf, len);
 	else
 		out = "";
 
-	if (pbuf!=buf)
-		delete [] pbuf;
-
+	delete [] pbuf;
 	return success;
 }
 

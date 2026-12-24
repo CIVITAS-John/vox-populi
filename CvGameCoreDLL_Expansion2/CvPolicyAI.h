@@ -91,14 +91,12 @@ private:
 	// First NUM_POLICY_BRANCH_TYPE entries are branches; policies start after that
 	CvWeightedVector<int> m_AdoptablePolicies;
 
+	int m_iNextPolicy; // Branch index or policy index offset by the branch count
+	int m_iFirstTenet; // Policy ID without the branch offset
+
 	// Locally cached GlobalAIDefines
 	int m_iPolicyWeightPropagationLevels;
 	int m_iPolicyWeightPercentDropNewBranch;
-
-	// Vox Deorum: Forced next policy selection
-	int m_iNextPolicy;
-	// Vox Deorum: Policy ID of the queued first tenet, or NO_POLICY
-	int m_iFirstTenet;
 };
 FDataStream& operator<<(FDataStream&, const CvPolicyAI&);
 FDataStream& operator>>(FDataStream&, CvPolicyAI&);
