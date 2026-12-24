@@ -6247,6 +6247,7 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 	set<int> unuseableUnits;
 	vector<int> vCurrentIDs = GetUnitIDs(vUnits);
 	vector<CvUnit*> currentUnits = vUnits;
+	set<pair<int, int> > escaped;
 #ifdef _WIN64
 	// Vox Deorum: policy attempts never spend the native retry allowance.
 	if (TacticalInference::Search(ePlayer, vCurrentIDs, pTarget, eSearchIntent, bTargetDistanceRelevant, report, pMovement))
@@ -6299,9 +6300,21 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 			SOperationalAttempt attempt;
 			attempt.vRows = vAssignments;
 			attempt.nRowsRun = 0;
+			const STacticalAssignment* escape = NULL;
 			bSuccess = TacticalAIHelpers::ExecuteUnitAssignments(ePlayer, vAssignments, &attempt.nRowsRun,
-				pMovement);
+				pMovement, NULL, &escape);
 			GetUnitsByID(ePlayer, vCurrentIDs, currentUnits);
+			// Vox Deorum: report the successful prefix and search the live board without spending a retry.
+			// The plan stopped short of its holds, so the attempt is not complete.
+			if (TacticalAIHelpers::ContinueAfterEscape(escape, escaped, ePlayer, currentUnits, bCapture, iCount))
+			{
+				attempt.bCompleted = false;
+				attempt.vRows.resize(attempt.nRowsRun);
+				report.attempts.push_back(attempt);
+				vCurrentIDs = GetUnitIDs(currentUnits);
+				bSuccess = currentUnits.empty();
+				continue;
+			}
 			attempt.bCompleted = bSuccess;
 			// A yielded attempt reports its committed prefix only.
 			if (pMovement && pMovement->HasYielded())

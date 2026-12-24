@@ -350,6 +350,8 @@ struct SNeighborhoodCache
 	/// Whether the live move check keeps a defender out of a plot, worked out on first use. Without unit checks the
 	/// check ignores stacking and enemies, so only terrain, territory and cities count.
 	bool isMoveBlocked(const CvUnit* pDefender, const CvPlot* pDestPlot, bool bUnitChecks);
+	// Vox Deorum: apply move rules to a proposed destination stack.
+	bool blocksRetreat(const CvUnit* unit, const CvPlot* dest, const std::vector<SPlacedUnit>& units, int flags);
 
 	/// The attacker side remembered for an attacker at a plot of the held position, or NULL when there is none.
 	const SCombatNeighborhood::Side* findHeldAttackerSide(const CvUnit* pAttacker, int iPlotIndex) const
@@ -846,7 +848,7 @@ public:
 	int GetCaptureChance(CvUnit *pEnemy);
 
 	void ChangeCannotBeCapturedCount(int iChange);
-	bool GetCannotBeCaptured();
+	bool GetCannotBeCaptured() const;
 	int getForcedDamageValue() const;
 	void ChangeForcedDamageValue(int iChange);
 
@@ -1791,6 +1793,8 @@ public:
 	void changeExtraEvasion(int iChange);
 
 	int getExtraWithdrawal() const;
+	// Vox Deorum: evaluate the live chance with the planned open directions.
+	int GetWithdrawChanceForExits(int iOpen, int iAttackerMoves) const;
 	void changeExtraWithdrawal(int iChange);
 
 	// Plague Stuff

@@ -7139,8 +7139,10 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, c
 //helper function for unit threat calculation
 int TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefender, const CvUnit* pAttacker, 
 				const CvPlot* pDefenderPlot, const CvPlot* pAttackerPlot, int& iAttackerDamage, 
-				bool bIgnoreUnitAdjacencyBoni, int iExtraSelfDamage, int iExtraDefenderDamage, bool bQuickAndDirty, const SCombatNeighborhood* pNeighborhood, int* piTileDamage)
+				bool bIgnoreUnitAdjacencyBoni, int iExtraSelfDamage, int iExtraDefenderDamage, bool bQuickAndDirty, const SCombatNeighborhood* pNeighborhood, int* piTileDamage, int* piSupport, bool bVacatedTarget)
 {
+	if (piSupport)
+		*piSupport = -1;
 	// Vox Deorum: report separately the damage that applies to the whole target tile.
 	if (piTileDamage)
 		*piTileDamage = 0;
@@ -7177,12 +7179,16 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefende
 	{
 		//for melee attack check whether the attacker can actually go where the defender is
 		//the defender might only be there hypothetically - so an empty plot is a valid target 
-		if (pDefenderPlot && !pAttacker->canMoveOrAttackInto(*pDefenderPlot))
+		if (!bVacatedTarget && pDefenderPlot && !pAttacker->canMoveOrAttackInto(*pDefenderPlot))
 			return 0;
 
 		if (pAttacker->isRangedSupportFire())
 			iDamage += pAttacker->GetRangeCombatDamage(pDefender, NULL, 0, iUnusedReferenceVariable, false, iExtraSelfDamage, iExtraDefenderDamage,
 							pDefenderPlot, pAttackerPlot, bIgnoreUnitAdjacencyBoni, bQuickAndDirty, pNeighborhood);
+
+		// Vox Deorum: preserve the exchange calls for damage probes, even on a withdrawal.
+		if (piSupport)
+			*piSupport = pDefender->IsCanDefend() ? iDamage : 0;
 
 		// no melee attack if the RangedSupportFire has killed the defender
 		if (pDefender->GetCurrHitPoints() > iDamage + iExtraDefenderDamage)
@@ -7216,6 +7222,111 @@ int TacticalAIHelpers::GetTactSimMaxUnits()
 	return MOD_VOX_TACTICAL_AIR_SEARCH ? TACTSIM_MAX_UNITS_AIR_SEARCH : TACTSIM_MAX_UNITS;
 }
 
+// Vox Deorum: remove support casualties before testing the stack that can retreat together.
+static void SupportCasualties(vector<SPlacedUnit>& units, const CvUnit* attacker, const CvUnit* defender,
+	int damage, bool splash, const CvTacticalPosition* position, SUnitIDValueContainer& hits, SUnitIDValueContainer& hp)
+{
+	if (damage <= 0)
+		return;
+	for (size_t i = units.size(); i-- > 0;)
+	{
+		const CvUnit* unit = units[i].pUnit;
+		if (unit == defender || !unit->isEnemy(attacker->getTeam()) || unit->isTrade() ||
+			(splash && units[i].pPlot->isFortification(unit->getTeam())))
+			continue;
+		const int left = unit->GetCurrHitPoints() - (position ? position->GetUnitDamage(unit->GetID()) : 0);
+		hits.SetValue(unit->GetID(), damage);
+		hp.SetValue(unit->GetID(), left);
+		if (damage >= left)
+			units.erase(units.begin() + i);
+	}
+}
+
+// Vox Deorum: count chance directions separately from legal destinations. The map edge counts only for chance.
+// Return the support-only outcome when withdrawal is certain, without picking a retreat plot or rolling capture.
+static bool ForecastWithdrawal(const CvUnit* attacker, const CvPlot* from, const CvUnit* defender, const CvPlot* target,
+	const CvTacticalPosition* position, int shot, int& hit, STacticalAssignment& row, SUnitIDValueContainer& hp)
+{
+	if (shot < 0 || (defender->isEmbarked() && defender->getDomainType() == DOMAIN_LAND))
+		return false;
+
+	SNeighborhoodCache cache;
+	CvBoardPlacement board;
+	CvPlannedPlacement planned;
+	if (position)
+		planned.bind(*position, cache);
+	const CvUnitPlacement& base = position ? static_cast<const CvUnitPlacement&>(planned) : board;
+	CvAttackerPlacement placement(base, attacker, from);
+	vector<SPlacedUnit> stack, units;
+	placement.getUnitsAt(target, stack);
+	const bool moved = attacker->hasMoved() || from != attacker->plot() ||
+		(position && shot > 0 && position->getLatestMoveAssignment(attacker->GetID()));
+	const int tile = moved ? 0 : min(shot, attacker->GetTileDamageIfNotMoved());
+	const int splash = min(shot, attacker->getSplashDamage());
+	SUnitIDValueContainer hits, remaining;
+	SupportCasualties(stack, attacker, defender, tile, false, position, hits, remaining);
+
+	int open = 0;
+	bool legal = false;
+	const int direction = directionXY(from, target);
+	for (int i = 0; i < NUM_DIRECTION_TYPES; ++i)
+	{
+		const bool away = i == direction || (i + 1) % NUM_DIRECTION_TYPES == direction || (direction + 1) % NUM_DIRECTION_TYPES == i;
+		if (!away && !splash)
+			continue;
+		const CvPlot* dest = plotDirection(target->getX(), target->getY(), (DirectionTypes)i);
+		if (!dest)
+		{
+			if (away)
+				++open;
+			continue;
+		}
+		placement.getUnitsAt(dest, units);
+		if (splash && attacker->canEverRangeStrikeAt(dest->getX(), dest->getY(), from, false))
+			SupportCasualties(units, attacker, defender, splash, true, position, hits, remaining);
+		if (!away || cache.blocksRetreat(defender, dest, units, CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_NO_EMBARK))
+			continue;
+		++open;
+		if (!defender->isNativeDomain(dest))
+			continue;
+		bool together = true;
+		if (MOD_CORE_CIVILIANS_RETREAT_WITH_MILITARY)
+			for (size_t j = 0; j < stack.size() && together; ++j)
+			{
+				const CvUnit* escort = stack[j].pUnit;
+				if (escort != defender)
+					together = !cache.blocksRetreat(escort, dest, units, CvUnit::MOVEFLAG_DESTINATION) &&
+						!(stack[j].bEmbarked ? escort->isNativeDomain(dest) : cache.blocksRetreat(escort, dest, units, CvUnit::MOVEFLAG_NO_EMBARK));
+			}
+		legal |= together;
+	}
+	if (!legal || defender->GetWithdrawChanceForExits(open, attacker->baseMoves(from->needsEmbarkation(attacker))) <= 90)
+		return false;
+
+	const int left = defender->GetCurrHitPoints() - (position ? position->GetUnitDamage(defender->GetID()) : 0);
+	const int support = shot + tile;
+	if (support < left)
+	{
+		row.escapeOwner = defender->getOwner();
+		row.escapeID = defender->GetID();
+		row.escape = STacticalAssignment::ADVANCE;
+		if (hit - shot >= left - support && attacker->IsCaptureDefeatedEnemy() &&
+			attacker->getDomainType() == defender->getDomainType() && !defender->GetCannotBeCaptured())
+			row.escape = STacticalAssignment::EITHER;
+		if (from->isFortification(attacker->getTeam()))
+			row.escape = STacticalAssignment::STAY;
+		for (size_t i = 0; i < stack.size(); ++i)
+			if (stack[i].pUnit != defender && stack[i].pUnit->IsCanDefend())
+				row.escape = STacticalAssignment::STAY;
+	}
+	hit = support;
+	row.unitDamage.swap(hits);
+	hp.swap(remaining);
+	hp.SetValue(defender->GetID(), left);
+	return true;
+}
+
+// Vox Deorum: only commit a wounded pursuer when the attack can finish the enemy.
 bool TacticalAIHelpers::KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemyUnit)
 {
 	if (!pOurUnit || !pEnemyUnit || pEnemyUnit->isDelayedDeath())
@@ -7228,7 +7339,26 @@ bool TacticalAIHelpers::KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemy
 	//see how the attack would go
 	int iDamageDealt = 0;
 	int iDamageReceived = 0;
-	iDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pOurUnit, pEnemyUnit->plot(), pOurUnit->plot(), iDamageReceived);
+	const CvPlot* from = pOurUnit->plot();
+	const bool withdrawal = !pOurUnit->IsCanAttackRanged() && pEnemyUnit->getExtraWithdrawal() > 0;
+	if (withdrawal && plotDistance(from->getX(), from->getY(), pEnemyUnit->getX(), pEnemyUnit->getY()) > 1)
+	{
+		SPathFinderUserData data(pOurUnit, 0, 1);
+		SPath path = GC.GetPathFinder().GetPath(from, pEnemyUnit->plot(), data);
+		if (path.length() < 2)
+			return false;
+		from = path.get(path.length() - 2);
+	}
+	int shot = -1;
+	iDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pOurUnit, pEnemyUnit->plot(), from,
+		iDamageReceived, false, 0, 0, false, NULL, NULL, &shot);
+	if (withdrawal)
+	{
+		STacticalAssignment row;
+		SUnitIDValueContainer hp;
+		if (ForecastWithdrawal(pOurUnit, from, pEnemyUnit, pEnemyUnit->plot(), NULL, shot, iDamageDealt, row, hp))
+			iDamageReceived = 0;
+	}
 
 	//is it worth it? (take into account some randomness ...)
 	if ( iDamageDealt-3 > pEnemyUnit->GetCurrHitPoints() && pOurUnit->GetCurrHitPoints()-iDamageReceived > 23 )
@@ -7795,12 +7925,12 @@ STacticalAssignment* CvBasePosition::getInitialAssignmentMutable(int iUnitID)
 const STacticalAssignment* CvBasePosition::getLatestMoveAssignment(int iUnitID) const
 {
 	const vector<STacticalAssignment>& assignedMoves_r = assignedMoves.read();
-	for (size_t i = assignedMoves_r.size() - 1; i >= nFirstInterestingAssignment; i--)
+	for (size_t i = assignedMoves_r.size(); i-- > nFirstInterestingAssignment;)
 		if (assignedMoves_r[i].iUnitID == iUnitID)
 		{
 			eUnitAssignmentType eAssignment = assignedMoves_r[i].eAssignmentType;
 			if (eAssignment == A_MOVE || eAssignment == A_MOVE_SWAP || eAssignment == A_CAPTURE || eAssignment == A_MOVE_FORCED
-				|| eAssignment == A_MOVE_SWAP_REVERSE || eAssignment == A_MOVE_DOUBLE || eAssignment == A_MELEEKILL)
+				|| eAssignment == A_MOVE_SWAP_REVERSE || eAssignment == A_MOVE_DOUBLE || assignedMoves_r[i].advances())
 				return &(assignedMoves_r[i]);
 		}
 
@@ -8011,6 +8141,25 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 		gTactPosStorage.getDangerCache().storeDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), iDanger);
 	}
 
+	// Vox Deorum: live danger skips a unit on its own plot. After withdrawal it can attack
+	// back from adjacent range. Keep this correction outside the shared cache.
+	if (assumedPosition.hasEscape())
+	{
+		const vector<STacticalAssignment>& rows = assumedPosition.getAssignments();
+		for (size_t i = 0; i < rows.size(); ++i)
+		{
+			const STacticalAssignment& row = rows[i];
+			if (!row.escape || row.iToPlotIndex != pPlot->GetPlotIndex())
+				continue;
+			const CvUnit* enemy = GET_PLAYER(row.escapeOwner).getUnit(row.escapeID);
+			if (enemy && enemy->IsCanAttack())
+			{
+				int reply = 0;
+				iDanger += TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, enemy, pPlot, NULL, reply,
+					false, assumedPosition.GetUnitDamage(row.escapeID), iSelfDamage, true, NULL, NULL, NULL, true);
+			}
+		}
+	}
 	return iDanger;
 }
 
@@ -8025,6 +8174,11 @@ void GetNextPosition(const CvTacticalPosition& previousPosition, const STactical
 		newPosition.applyAirInterception(*assignment);
 
 	newPosition.applyStrikeDamage(*assignment);
+	if (assignment->escape)
+	{
+		newPosition.markEscape();
+		newPosition.getAssignmentsMutable().push_back(*assignment);
+	}
 }
 
 // what does the unit look like after this assignment
@@ -8193,6 +8347,15 @@ bool CvPlannedPlacement::isKilled(const CvUnit* pUnit) const
 	if (!GET_PLAYER(m_ePlayer).IsAtWarWith(pUnit->getOwner()))
 		return false;
 
+	// Vox Deorum: the defender and its escorts are alive but have no known placement.
+	if (m_pPosition->hasEscape())
+	{
+		const vector<STacticalAssignment>& rows = m_pPosition->getAssignments();
+		for (size_t i = 0; i < rows.size(); ++i)
+			if (rows[i].escape && rows[i].iToPlotIndex == pUnit->plot()->GetPlotIndex() &&
+				(MOD_CORE_CIVILIANS_RETREAT_WITH_MILITARY || rows[i].escapeID == pUnit->GetID()))
+				return true;
+	}
 	int iDamage = m_pPosition->GetUnitDamage(pUnit->GetID());
 	return iDamage > 0 && iDamage >= pUnit->GetCurrHitPoints();
 }
@@ -8248,6 +8411,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	int iDamageReceived = 0; //always zero for ranged attack
 	int iBonusScore = 0; //splash damage and other bonuses
 	bool bRanged = pUnit->IsCanAttackRanged();
+	bool supportOnly = false;
 
 	// Vox Deorum: every attack has a landing chance (in 1/10000). It is below 10000 only for an air strike an interceptor may
 	// stop. The damage below is what the attack deals if it lands. The score credits that damage, capped at the HP expected
@@ -8408,14 +8572,26 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 				TacticalAIHelpers::BuildCombatNeighborhood(assumedPosition, pUnit, pUnitPlot, pEnemyUnit, pTestPlot, neighborhood);
 		}
 
-		//first use the cache
-		int iCityDamageDealt;
-		if (!cache.findAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iCityDamageDealt, iDamageReceived))
+		// Vox Deorum: the cache combines the shot and the blow, and excludes retreat occupancy.
+		int iCityDamageDealt = 0;
+		const bool withdrawal = !bRanged && !bAir && pEnemyUnit->getExtraWithdrawal() > 0;
+		int shot = -1;
+		if (withdrawal || !cache.findAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iCityDamageDealt, iDamageReceived))
 		{
 			//use the quick and dirty method ... and don't check for general bonus etc (their position isn't official yet - we handle that below)
 			// Vox Deorum: the neighborhood record supplies flanking, formations and auras of the planned board
-			iUnitDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pUnit, pTestPlot, pUnitPlot, iDamageReceived, true, iSelfDamage, iPrevUnitDamage, true, pNeighborhood);
-			cache.storeAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iCityDamageDealt, iDamageReceived);
+			iUnitDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pUnit, pTestPlot, pUnitPlot, iDamageReceived, true, iSelfDamage, iPrevUnitDamage, true, pNeighborhood, NULL, withdrawal ? &shot : NULL);
+			if (withdrawal)
+			{
+				supportOnly = ForecastWithdrawal(pUnit, pUnitPlot, pEnemyUnit, pTestPlot, &assumedPosition, shot, iUnitDamageDealt, *result, prevUnitHitPoints);
+				if (supportOnly)
+				{
+					unitDamageDealt.swap(result->unitDamage);
+					iDamageReceived = 0;
+				}
+			}
+			else
+				cache.storeAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iCityDamageDealt, iDamageReceived);
 		}
 
 		// Vox Deorum: an air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
@@ -8424,10 +8600,11 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		if (bAir)
 			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
 
-		iBonusScore += pUnit->EstimatePlagueDamage(pEnemyUnit);
+		if (!supportOnly || result->escape)
+			iBonusScore += pUnit->EstimatePlagueDamage(pEnemyUnit);
 
 		//repeat attacks may give extra bonus
-		if (iPrevUnitDamage > 0)
+		if (!supportOnly && iPrevUnitDamage > 0)
 		{
 			int iBonus = pUnit->getMultiAttackBonus() + GET_PLAYER(pUnit->getOwner()).GetPlayerTraits()->GetMultipleAttackBonus();
 			if (iBonus > 0) //the bonus affects attack strength, so the effect is hard to predict ...
@@ -8450,8 +8627,8 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	if (bAir && pUnit->isSuicide())
 		iDamageReceived = 0;
 
-	// Splash damage is always applied
-	int iSplashDamage = pUnit->getSplashDamage();
+	// Vox Deorum: support collateral was already applied before the retreat test.
+	int iSplashDamage = supportOnly ? 0 : pUnit->getSplashDamage();
 	if (iSplashDamage > 0)
 	{
 		CvPlot** aNeighbors = GC.getMap().getNeighborsUnchecked(pTestPlot);
@@ -8478,7 +8655,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	}
 
 	//fake general bonus
-	if (assumedPosition.HasSupport(pUnit->getDomainType()))
+	if (!supportOnly && assumedPosition.HasSupport(pUnit->getDomainType()))
 	{
 		if (pEnemyUnit)
 			unitDamageDealt.ChangeValue(pEnemyUnit->GetID(), unitDamageDealt.GetValue(pEnemyUnit->GetID()) / 10);
@@ -8684,7 +8861,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 		//need to consider danger as well
 		//if there are many enemies around we need our melee units as shields, don't waste hp on attacks
-		const CvPlot* pPlotAfterAttack = result->eAssignmentType == A_MELEEKILL ? pTestPlot : pUnitPlot;
+		const CvPlot* pPlotAfterAttack = result->advances() ? pTestPlot : pUnitPlot;
 
 		CvTacticalPosition pNewPosition;
 		GetNextPosition(assumedPosition, result, pNewPosition);
@@ -8755,10 +8932,12 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		int iDanger = 0;
 		if (!bAir)
 		{
-			const CvPlot* pPlotAfterAttack = result->eAssignmentType == A_MELEEKILL ? pTestPlot : pUnitPlot;
+			const CvPlot* pPlotAfterAttack = result->advances() ? pTestPlot : pUnitPlot;
 			CvTacticalPosition pNewPosition;
 			GetNextPosition(assumedPosition, result, pNewPosition);
 			iDanger = GetUnitDangerForPlot(pUnit, pPlotAfterAttack, iSelfDamage + iDamageReceived, pNewPosition);
+			if (result->escape == STacticalAssignment::EITHER)
+				iDanger = max(iDanger, GetUnitDangerForPlot(pUnit, pTestPlot, iSelfDamage + iDamageReceived, pNewPosition));
 		}
 
 		int iHitPointsAfterAttack = max(1, pUnit->GetCurrHitPoints() - iSelfDamage - iActualDamageTaken);
@@ -9809,7 +9988,13 @@ STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, const CvTac
 		return result;
 
 	//what happens next? capturing a city always ends the turn
-	if (AttackEndsTurn(pUnit, iMaxAttacks) ||
+	if (result->escape)
+	{
+		const bool zoc = CvUnitMovement::IsSlowedByZOC(pUnit, assumedUnitPlot->getPlot(), pEnemyPlot, assumedPosition.getFreedPlots());
+		const int cost = zoc ? unit.iMovesLeft : pEnemyPlot->MovementCostNoZOC(pUnit, assumedUnitPlot->getPlot(), unit.iMovesLeft);
+		result->iRemainingMoves = pUnit->IsFreeAttackMoves() ? unit.iMovesLeft : max(0, unit.iMovesLeft - cost);
+	}
+	else if (AttackEndsTurn(pUnit, iMaxAttacks) ||
 		CvUnitMovement::IsSlowedByZOC(pUnit,assumedUnitPlot->getPlot(),pEnemyPlot,assumedPosition.getFreedPlots()) ||
 		(enemyPlot->isEnemyCity() && result->eAssignmentType == A_MELEEKILL))
 		//end turn cost will be checked in time, no need to panic yet
@@ -9831,9 +10016,9 @@ STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, const CvTac
 
 	//a slight boost for attacking the "real" target or a citadel
 	int iImprovementDamage = TacticalAIHelpers::GetOtherPlayerImprovementDamage(pEnemyPlot, assumedPosition.getPlayer(), true);
-	if (pEnemyPlot == assumedPosition.getTarget())
+	if ((!result->escape || result->advances()) && pEnemyPlot == assumedPosition.getTarget())
 		iBonusScore += 3;
-	else if (iImprovementDamage > 0)
+	else if ((!result->escape || result->advances()) && iImprovementDamage > 0)
 		iBonusScore += iImprovementDamage / 10;
 
 	//combo bonus
@@ -10488,8 +10673,19 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			SUnitStats tempUnit = GetNextUnit(unit, attack);
 
 			//where would we end the turn? ie are we advancing or not
-			const CvTacticalPlot* newPlot = (attack->eAssignmentType == A_MELEEKILL) ? testPlot : assumedUnitPlot;
-			if (attack->iRemainingMoves == 0 && !tempPosition.canProbablyEndTurnAfterAssignment(tempUnit, newPlot, attack->eAssignmentType))
+			const CvTacticalPlot* newPlot = attack->advances() ? testPlot : assumedUnitPlot;
+			// Vox Deorum: an escort that retreats with the defender cannot be captured by the advance.
+			if (attack->advances() && attack->escape && MOD_CORE_CIVILIANS_RETREAT_WITH_MILITARY && testPlot->isEnemyCivilian())
+			{
+				CvTacticalPlot* vacated = tempPosition.getTactPlotMutable(attack->iToPlotIndex);
+				vacated->removeEscorts();
+				newPlot = vacated;
+			}
+			if (attack->escape == STacticalAssignment::EITHER &&
+				!tempPosition.canProbablyEndTurnAfterAssignment(tempUnit, testPlot, attack->eAssignmentType))
+				continue;
+			if ((attack->iRemainingMoves == 0 || attack->escape == STacticalAssignment::EITHER) &&
+				!tempPosition.canProbablyEndTurnAfterAssignment(tempUnit, newPlot, attack->eAssignmentType))
 				continue;
 
 			gAssignmentStorage.consumeOne();
@@ -10858,7 +11054,8 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 			move.addMove(assignment);
 
 			// Bundle a following block/finish move to reduce search depth
-			if (heapSort.bDepthFirst && iI + 1 < nChoices)
+			// Vox Deorum: except after an escape, whose restart marker must stay next to its row.
+			if (heapSort.bDepthFirst && !assignment.escape && iI + 1 < nChoices)
 			{
 				eUnitAssignmentType nextType = gOverAllChoices[iI + 1].option->eAssignmentType;
 				if (nextType == A_FINISH_TEMP || nextType == A_BLOCKED || nextType == A_HEAL)
@@ -11630,6 +11827,8 @@ bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 		const vector<STacticalAssignment>& withdrawMoves = assignedMoves.read();
 		for (size_t i = nFirstInterestingAssignment; i < withdrawMoves.size(); i++)
 		{
+			if (withdrawMoves[i].escape && withdrawMoves[i].unitDamage.GetValue(withdrawMoves[i].escapeID) <= 0)
+				continue;
 			const eUnitAssignmentType eType = withdrawMoves[i].eAssignmentType;
 			if (isKillAssignment(eType) || eType == A_RANGEATTACK || eType == A_MELEEATTACK || eType == A_HEAL)
 				return true;
@@ -11643,8 +11842,13 @@ bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 	//note that regular attacks are checked below!
 	//also a restart means we discovered new enemies so that is also okay
 	for (size_t i = nFirstInterestingAssignment; i < assignedMoves_r.size(); i++)
-		if (isKillAssignment(assignedMoves_r[i].eAssignmentType) || assignedMoves_r[i].eAssignmentType==A_RESTART)
+	{
+		const STacticalAssignment& row = assignedMoves_r[i];
+		if (isKillAssignment(row.eAssignmentType) ||
+			(row.escape && (row.advances() || row.unitDamage.GetValue(row.escapeID) > 0)) ||
+			(row.eAssignmentType == A_RESTART && (!i || !assignedMoves_r[i-1].escapeOnly())))
 			return true;
+	}
 
 	//find the original position to look up the unit move strategies
 	const CvTacticalPosition* root = this;
@@ -11736,7 +11940,7 @@ bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 				break;
 			}
 		}
-		else if (move.eAssignmentType == A_RANGEATTACK || move.eAssignmentType == A_MELEEATTACK || move.eAssignmentType == A_AIRSWEEP)
+		else if (move.eAssignmentType == A_RANGEATTACK || (move.eAssignmentType == A_MELEEATTACK && !move.escape) || move.eAssignmentType == A_AIRSWEEP)
 			//we already checked for kills!
 			iAttacksNoMove++;
 		else if (move.eAssignmentType == A_HEAL)
@@ -12067,6 +12271,7 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 	nOurOriginalUnits = 0;
 	nOriginalEnemies = 0;
 	nKilledEnemies = 0;
+	bHasEscape = false;
 	nFirstInterestingAssignment = 0;
 	iBonusScore = 0;
 	iDamageDelta = 0;
@@ -12121,6 +12326,7 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	nOurOriginalUnits = parent.nOurOriginalUnits;
 	nOriginalEnemies = parent.nOriginalEnemies;
 	nKilledEnemies = parent.nKilledEnemies;
+	bHasEscape = parent.bHasEscape;
 	nFirstInterestingAssignment = parent.nFirstInterestingAssignment;
 	iBonusScore = parent.iBonusScore;
 	iDamageDelta = parent.iDamageDelta;
@@ -12569,13 +12775,68 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	case A_MELEEATTACK:
 	{
 		itUnit->iMovesLeft = newAssignment.iRemainingMoves;
-		itUnit->iAttacksLeft--;
+		if (!newAssignment.escape)
+			itUnit->iAttacksLeft--;
 		itUnit->iSelfDamage += newAssignment.iSelfDamage;
 		// Vox Deorum: an air strike spends an interception, and damage from a strike an interceptor may stop goes into
 		// the uncertain record
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			applyAirInterception(newAssignment);
 		applyStrikeDamage(newAssignment);
+		// Vox Deorum: vacate the tile without removing a living threat or spending an attack.
+		if (newAssignment.escape)
+		{
+			markEscape();
+			const int target = newAssignment.iToPlotIndex;
+			if (newAssignment.advances())
+			{
+				itUnit->iPlotIndex = target;
+				if (MOD_VOX_TACTICAL_AIR_SEARCH)
+					moveCargoWithCarrier(itUnit->iUnitID, target);
+				visibilityResult = doVisibilityUpdate(newAssignment);
+				getTactPlotMutable(newAssignment.iFromPlotIndex)->friendlyUnitMovingOut(*this, newAssignment);
+				getTactPlotMutable(target)->friendlyUnitMovingIn(*this, newAssignment);
+			}
+			else
+			{
+				CvTacticalPlot* plot = getTactPlotMutable(target);
+				if (MOD_CORE_CIVILIANS_RETREAT_WITH_MILITARY)
+					plot->removeEscorts();
+				plot->removeEnemyUnitIfPresent();
+			}
+			// Vox Deorum: a support splash can have opened the retreat route. These
+			// casualties can no longer block a follow-up move or serve as targets.
+			if (itUnit->pUnit->getSplashDamage() > 0 && itUnit->pUnit->isRangedSupportFire())
+			{
+				const CvPlot* center = getTactPlot(target)->getPlot();
+				for (int i = 0; i < NUM_DIRECTION_TYPES; ++i)
+				{
+					const CvPlot* adj = plotDirection(center->getX(), center->getY(), (DirectionTypes)i);
+					const CvTacticalPlot* plot = adj ? getTactPlot(adj->GetPlotIndex()) : NULL;
+					const CvUnit* enemy = plot ? plot->getEnemyUnit() : NULL;
+					if (!enemy || newAssignment.unitDamage.GetValue(enemy->GetID()) <= 0 ||
+						GetUnitDamage(enemy->GetID()) < enemy->GetCurrHitPoints())
+						continue;
+					CvTacticalPlot* cleared = getTactPlotMutable(adj->GetPlotIndex());
+					cleared->removeEnemyUnitIfPresent();
+					if (!cleared->isEnemyCity() && !cleared->getEnemyUnit())
+					{
+						freedPlots.write().push_back(adj->GetPlotIndex());
+						PlotIndexContainer& enemies = enemyPlots.write();
+						enemies.erase(std::remove(enemies.begin(), enemies.end(), adj->GetPlotIndex()), enemies.end());
+						++nKilledEnemies;
+					}
+				}
+			}
+			if (!getTactPlot(target)->getEnemyUnit())
+			{
+				freedPlots.write().push_back(target);
+				PlotIndexContainer& enemies = enemyPlots.write();
+				enemies.erase(std::remove(enemies.begin(), enemies.end(), target), enemies.end());
+			}
+			refreshVolatilePlotProperties();
+			bRecomputeAllMoves = true;
+		}
 		break;
 	}
 	case A_AIRSWEEP:
@@ -12837,7 +13098,9 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 
 	//any new enemies in sight or borders changed?
 	bool bCityCapture = (newAssignment.eAssignmentType == A_MELEEKILL && GC.getMap().plotByIndexUnchecked(newAssignment.iToPlotIndex)->isCity());
-	bool bRestartRequired = (visibilityResult.second > 0) || bCityCapture;
+	if (newAssignment.escape)
+		assignedMoves.write().back().revealed = visibilityResult.second > 0;
+	bool bRestartRequired = newAssignment.escape || (visibilityResult.second > 0) || bCityCapture;
 	if (bRestartRequired)
 	{
 		if (!availableUnits_w.empty())
@@ -14465,6 +14728,25 @@ void CvTacticalPosition::HealFriendlyUnit(int iUnitID, int iChange)
 		it->iSelfDamage -= iChange;
 }
 
+// Vox Deorum: give each escaping defender one free continuation, with fresh capture metadata.
+bool TacticalAIHelpers::ContinueAfterEscape(const STacticalAssignment* row, set<pair<int, int> >& seen, PlayerTypes player,
+	vector<CvUnit*>& units, bool capture, int& attempts)
+{
+	if (!row || !seen.insert(make_pair((int)row->escapeOwner, row->escapeID)).second)
+		return false;
+	--attempts;
+	if (capture)
+	{
+		VoxRlCapture::GetInstance().NoteExecutionResult(true);
+		VoxRlCapture::GetInstance().EndEngagement();
+		VoxRlCapture::GetInstance().BeginEngagement(VOX_RL_CALLER_FULL, player);
+	}
+	for (size_t i = units.size(); i-- > 0;)
+		if (!units[i]->canMove() || units[i]->TurnProcessed() || units[i]->isDelayedDeath())
+			units.erase(units.begin() + i);
+	return true;
+}
+
 // Vox Deorum: executes one purpose-labeled search engagement without changing retry behavior.
 bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, SearchIntent eSearchIntent)
 {
@@ -14473,6 +14755,7 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 	set<int> unuseableUnits;
 	vector<int> vCurrentIDs = GetUnitIDs(vUnits);
 	vector<CvUnit*> currentUnits = vUnits;
+	set<pair<int, int> > escaped;
 	TacticalAIHelpers::UpdatePlotDistanceToTarget(ePlayer, pTarget);
 	// Vox Deorum: every retry searches with the same resolved flavors
 	STacticalFlavors flavors = TacticalAIHelpers::ResolveSearchFlavors(ePlayer, pTarget, eSearchIntent);
@@ -14521,8 +14804,15 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 		else
 		{
 			//restarts might happen when new enemies become visible
-			bSuccess = TacticalAIHelpers::ExecuteUnitAssignments(ePlayer, vAssignments);
+			const STacticalAssignment* escape = NULL;
+			bSuccess = TacticalAIHelpers::ExecuteUnitAssignments(ePlayer, vAssignments, NULL, NULL, NULL, &escape);
 			GetUnitsByID(ePlayer, vCurrentIDs, currentUnits);
+			if (ContinueAfterEscape(escape, escaped, ePlayer, currentUnits, MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, iCount))
+			{
+				vCurrentIDs = GetUnitIDs(currentUnits);
+				bSuccess = currentUnits.empty();
+				continue;
+			}
 			// Vox Deorum: the execution result feeds the next retry's
 			// outcome metadata.
 			if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
@@ -15333,7 +15623,7 @@ static bool ReadTacticalMovement(const STacticalUnitBefore& before, STacticalUni
 
 // Vox Deorum: keep partial effects independently of the mission's expected outcome.
 static void RecordTacticalAction(STacticalExecutionReport& report, size_t row, eUnitAssignmentType type,
-	const STacticalUnitBefore& before, const STacticalUnitEffect& partner, bool pillaged)
+	const STacticalUnitBefore& before, const STacticalUnitEffect& partner, bool pillaged, bool escaped)
 {
 	STacticalActionEffect action;
 	action.iRow = row;
@@ -15362,7 +15652,8 @@ static void RecordTacticalAction(STacticalExecutionReport& report, size_t row, e
 	case A_MELEEKILL:
 	case A_MELEEKILL_NO_ADVANCE:
 	case A_AIRSWEEP:
-		if (action.actor.iToPlot >= 0 && action.actor.iMovesSpent <= 0 && action.iAttacksSpent <= 0)
+		// Vox Deorum: a confirmed escape is an action even when it cost the attacker neither moves nor attacks.
+		if (!escaped && action.actor.iToPlot >= 0 && action.actor.iMovesSpent <= 0 && action.iAttacksSpent <= 0)
 			return;
 		break;
 	default:
@@ -15394,8 +15685,10 @@ static bool LaterRowsDependOnPlot(const vector<STacticalAssignment>& vAssignment
 }
 
 bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::vector<STacticalAssignment>& vAssignments, size_t* pnRowsRun,
-	STacticalMovementGate* pGate, STacticalExecutionReport* pReport)
+	STacticalMovementGate* pGate, STacticalExecutionReport* pReport, const STacticalAssignment** pEscaped)
 {
+	if (pEscaped)
+		*pEscaped = NULL;
 	if (pReport)
 	{
 		pReport->SetStop(TACTICAL_COMPLETED, size_t(-1));
@@ -15422,12 +15715,30 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	{
 		if (pnRowsRun)
 			*pnRowsRun = i;
+		// Vox Deorum: markers have no plots or mission. Only a verified escape reaches its marker.
+		if (vAssignments[i].eAssignmentType == A_RESTART)
+		{
+			if (pEscaped && i && vAssignments[i-1].escape)
+				*pEscaped = &vAssignments[i-1];
+			if (pReport)
+				pReport->SetStop(TACTICAL_RESTART, i);
+			return false;
+		}
 		CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(vAssignments[i].iUnitID);
 		//be extra careful with the unit here, if we capture cities and liberate them strange instakills can happen
 		//so we need to guess whether the pointer is still valid
 		// Vox Deorum: with the air search this also covers aircraft killed by an interception or a sweep earlier in the stream
 		if (!pUnit || pUnit->isDelayedDeath() || (MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->IsDead()) || pUnit->plot()==NULL)
+		{
+			// Vox Deorum: a skipped actor cannot confirm a withdrawal for the next restart.
+			if (vAssignments[i].escape)
+			{
+				if (pReport)
+					pReport->SetStop(TACTICAL_FAILED, i);
+				return false;
+			}
 			continue;
+		}
 
 		CvPlot* pFromPlot = GC.getMap().plotByIndexUnchecked(vAssignments[i].iFromPlotIndex);
 		CvPlot* pToPlot = GC.getMap().plotByIndexUnchecked(vAssignments[i].iToPlotIndex);
@@ -15563,6 +15874,23 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			bPostcondition = pEnemy && pEnemy->IsDead(); //defending unit is gone
 			break;
 		case A_MELEEATTACK:
+			// Vox Deorum: a withdrawal leaves the defender alive on another tile.
+			if (vAssignments[i].escape)
+			{
+				const STacticalAssignment& row = vAssignments[i];
+				const IDInfo id(row.escapeOwner, row.escapeID);
+				const CvUnit* enemy = ::GetPlayerUnit(id);
+				bPrecondition = pUnit->plot() == pFromPlot && enemy && enemy == pToPlot->getBestDefender(NO_PLAYER, ePlayer, pUnit);
+				if (bPrecondition)
+				{
+					pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), pToPlot->getX(), pToPlot->getY());
+					enemy = ::GetPlayerUnit(id);
+					bPostcondition = enemy && !enemy->IsDead() && !enemy->isDelayedDeath() && enemy->plot() && enemy->plot() != pToPlot &&
+						((row.escape != STacticalAssignment::STAY && pUnit->plot() == pToPlot) ||
+						 (row.escape != STacticalAssignment::ADVANCE && pUnit->plot() == pFromPlot));
+				}
+				break;
+			}
 			bPrecondition = (pUnit->plot() == pFromPlot) && (pToPlot->isEnemyUnit(ePlayer,true,true) || pToPlot->isEnemyCity(*pUnit)); //enemy present
 			if (bPrecondition)
 				pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), pToPlot->getX(), pToPlot->getY());
@@ -15692,15 +16020,12 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			bPostcondition = true;
 			break;
 		case A_RESTART:
-			if (pReport)
-				pReport->SetStop(TACTICAL_RESTART, i);
-			return false; //the previous move revealed a new enemy (which cause a danger update). restart the combat simulation with the remaining units.
-			break;
+			break; // handled before actor and plot lookup
 		}
 
 		// Vox Deorum: a failed or yielding row may already have changed the board.
 		if (observe && bPrecondition)
-			RecordTacticalAction(*pReport, i, type, before, partner, pillaged);
+			RecordTacticalAction(*pReport, i, type, before, partner, pillaged, vAssignments[i].escape && bPostcondition);
 
 		// Vox Deorum: count the row for the operational loop once its precondition held
 		if (pnRowsRun && bPrecondition)

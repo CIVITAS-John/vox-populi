@@ -598,12 +598,22 @@ public:
 	// Vox Deorum: only the air planner uses the extra margin for lethal interceptions.
 	enum { MIN_AIR_SURVIVAL_HP = 3 };
 	bool bUnsafeInterception;
+	// Vox Deorum: native replay expectations. A possible capture roll leaves either endpoint valid.
+	enum Escape { NONE, STAY, ADVANCE, EITHER };
+	Escape escape;
+	PlayerTypes escapeOwner;
+	int escapeID;
+	bool revealed;
+	// The guaranteed endpoint for placement and movement scoring.
+	bool advances() const { return escape == ADVANCE || eAssignmentType == A_MELEEKILL; }
+	// A separate reveal still makes the restart count as progress.
+	bool escapeOnly() const { return escape != NONE && !revealed; }
 	// Vox Deorum: for an uncertain strike that kills if it lands, the chance (in 1/10000) it adds that the target is dead
 	short iUncertainKillChance;
 
 	STacticalAssignment() : eAssignmentType(A_BLOCKED), iUnitID(-1), iTotalScore(0), iFromPlotIndex(0), iToPlotIndex(0),
 		iRemainingMoves(0), eMoveType(MS_NONE), unitDamage(SUnitIDValueContainer()), unitHealing(SUnitIDValueContainer()),
-		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeInterception(false), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
+		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeInterception(false), escape(NONE), escapeOwner(NO_PLAYER), escapeID(-1), revealed(false), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
 
 	STacticalAssignment(int iFromPlot, int iToPlot, int iUnitID_, int iRemainingMoves_, eUnitMovementStrategy eMoveType_, eUnitAssignmentType eType_, int iOldPlotScore_)
 	{
@@ -620,6 +630,10 @@ public:
 		iDamagedCityId = -1;
 		bUncertain = false;
 		bUnsafeInterception = false;
+		escape = NONE;
+		escapeOwner = NO_PLAYER;
+		escapeID = -1;
+		revealed = false;
 		iUncertainKillChance = 0;
 		iRankBonus = 0;
 
@@ -645,6 +659,10 @@ public:
 		iDamagedCityId = -1;
 		bUncertain = false;
 		bUnsafeInterception = false;
+		escape = NONE;
+		escapeOwner = NO_PLAYER;
+		escapeID = -1;
+		revealed = false;
 		iUncertainKillChance = 0;
 		iRankBonus = 0;
 
@@ -1050,6 +1068,8 @@ public:
 
 	bool isEnemy(eTactPlotDomain eDomain = TD_BOTH) const { return aiEnemyDistance[eDomain]==0; }
 	bool isEnemyCity() const { return isEnemy() && pPlot->isCity(); }
+	// Vox Deorum: escorts leave with the withdrawing defender.
+	void removeEscorts() { bEnemyCivilianPresent = false; pSecondEnemyCombatUnit = NULL; }
 	bool isEnemyCivilian() const { return bEnemyCivilianPresent; }
 
 	bool isEdgePlot() const { return bEdgeOfTheKnownWorld; }
@@ -1713,6 +1733,7 @@ protected:
 	unsigned char nOurOriginalUnits; //movable units included in sim (inherited from root)
 	unsigned char nOriginalEnemies; //enemy units and cities. ignoring garrisons. not updated after sim-kills!
 	unsigned char nKilledEnemies;
+	bool bHasEscape;
 	CvPlot* pTargetPlot;
 	bool bTargetDistanceRelevant;
 	// Vox Deorum: the intent selects the placement and progress rules for this search
@@ -1874,6 +1895,9 @@ public:
 	const SUnitIDValueContainer& GetUnitDamageDealt() const { return unitDamageDealt.read(); }
 	const PlotIndexContainer& getFreedPlots() const { return freedPlots.read(); }
 	const PlotIndexContainer& getEnemyPlots() const { return enemyPlots.read(); }
+	// Vox Deorum: only positions past a withdrawal need the live-tile danger correction.
+	bool hasEscape() const { return bHasEscape; }
+	void markEscape() { bHasEscape = true; }
 	int getNumEnemies() const { return (int)(nOriginalEnemies - nKilledEnemies); }
 	size_t getNumPlots() const { return (int)tactPlots.read().size(); }
 	int getTotalNumFriendlyUnits() const { return (int)nOurOriginalUnits; }
@@ -2319,7 +2343,7 @@ namespace TacticalAIHelpers
 	// is already included in the returned total.
 	int GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pDefenderPlot, const CvPlot* pAttackerPlot, int& iAttackerDamage, 
 									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraDefenderDamage=0, bool bQuickAndDirty = false,
-									const SCombatNeighborhood* pNeighborhood = NULL, int* piTileDamage = NULL);
+									const SCombatNeighborhood* pNeighborhood = NULL, int* piTileDamage = NULL, int* piSupport = NULL, bool bVacatedTarget = false);
 	int GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, int& iAttackerDamage, int& iGarrisonDamage,
 									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraCityDamage=0, int iExtraGarrisonDamage=0, bool bQuickAndDirty = false,
 									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL, const SCombatNeighborhood* pNeighborhood = NULL);
@@ -2365,7 +2389,10 @@ namespace TacticalAIHelpers
 	void UpdateTradeSteps();
 	// Vox Deorum: pnRowsRun, when given, receives how many leading rows ran before the stream stopped (the operational loop)
 	bool ExecuteUnitAssignments(PlayerTypes ePlayer, const vector<STacticalAssignment>& vAssignments, size_t* pnRowsRun = NULL, STacticalMovementGate* pGate = NULL,
-		STacticalExecutionReport* pReport = NULL);
+		STacticalExecutionReport* pReport = NULL, const STacticalAssignment** pEscaped = NULL);
+	// Vox Deorum: refresh the engagement after a confirmed withdrawal.
+	bool ContinueAfterEscape(const STacticalAssignment* row, std::set<std::pair<int, int> >& seen, PlayerTypes player,
+		std::vector<CvUnit*>& units, bool capture, int& attempts);
 	bool AddSupportMoves(CvTacticalPosition& positionAfterCombatMoves, const vector<const CvUnit*>& ourUnits, bool bEarlyExit = false);
 }
 

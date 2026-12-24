@@ -356,7 +356,7 @@ namespace
 				if (!SameTarget(request, root, *destination)) return false;
 			}
 			const bool moves = type == A_MOVE || type == A_MOVE_FORCED || type == A_CAPTURE ||
-				type == A_MOVE_SWAP || type == A_MOVE_SWAP_REVERSE || type == A_MELEEKILL;
+				type == A_MOVE_SWAP || type == A_MOVE_SWAP_REVERSE || row.advances();
 			if (request.movement && (!request.movement->AllowsSearchStop(row.iUnitID, plot) ||
 				((moves || type == A_MELEEATTACK || type == A_MELEEKILL_NO_ADVANCE) &&
 				!request.movement->AllowsSearchStop(row.iUnitID, to)))) return false;
