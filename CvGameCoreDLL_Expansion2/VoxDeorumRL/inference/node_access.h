@@ -35,8 +35,6 @@ struct NativePlanDraw
     i32 score = 0;
     PolicyCommandList commands;
     std::string reason;
-    // Digest of the original search rows, used to verify a saved rank before capture.
-    std::uint64_t assignmentDigest = 0U;
     // Whether there are original rows that can execute directly, even if conversion fails.
     bool nativePlayable = true;
     // Units an empty native search marked unusable.
@@ -44,6 +42,8 @@ struct NativePlanDraw
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     // Checked command replay, when available for comparing native walk endpoints.
     std::optional<ExpansionResult> replay;
+    // Direct native turn paths execute the original rows, even if conversion failed.
+    std::shared_ptr<const struct NativeTurnPlan> original;
 #endif
 };
 
