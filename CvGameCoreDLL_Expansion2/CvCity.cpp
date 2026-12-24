@@ -30882,10 +30882,10 @@ bool CvCity::IsCanPurchase(const std::vector<int>& vPreExistingBuildings, bool b
 				CvUnitEntry* pkUnitInfo = GC.getUnitInfo(eUnitType);
 				if (pkUnitInfo->GetCombat() <= 0 && pkUnitInfo->GetRangedCombat() <= 0)
 				{
-					if (GetUnitPurchaseCooldown(true) - GetUnitPurchaseCooldownMod(true) > 0)
+					if (GetUnitPurchaseCooldown(true) > 0)
 						return false;
 				}
-				else if (GetUnitPurchaseCooldown() - GetUnitPurchaseCooldownMod(false) > 0)
+				else if (GetUnitPurchaseCooldown() > 0)
 				{
 					return false;
 				}
