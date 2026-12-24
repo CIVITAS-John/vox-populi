@@ -327,14 +327,14 @@ bool EmbarkedAt(const CvUnit& unit, const CvPlot& plot)
 }
 
 // Returns the heal credit the teacher gives a unit for ending its turn on a plot (ScorePlotForMove's
-// A_FINISH_TEMP branch), without the cap at missing hit points.
-int HealCredit(const CvUnit& unit, const CvPlot& plot, int movesLeft, int maxMoves)
+// A_FINISH_TEMP branch), with medics where the node has them and without the cap at missing hit points.
+int HealCredit(const CvUnit& unit, const CvPlot& plot, int movesLeft, int maxMoves, const UnitRelocations& relocations)
 {
     if (EmbarkedAt(unit, plot)) return 0;
     if (movesLeft == maxMoves)
-        return unit.IsCannotHeal(false) ? 0 : std::max(0, unit.ActualHealRate(&plot, false));
+        return unit.IsCannotHeal(false) ? 0 : std::max(0, unit.ActualHealRate(&plot, false, &relocations));
     if (unit.IsCannotHeal(true)) return 0;
-    if (unit.isAlwaysHeal()) return std::max(0, unit.ActualHealRate(&plot, false));
+    if (unit.isAlwaysHeal()) return std::max(0, unit.ActualHealRate(&plot, false, &relocations));
     return std::max(0, unit.GetFlatHealRate());
 }
 
@@ -1818,48 +1818,49 @@ bool LocalTokenAdapter::EncodeReach(size_t participant, const CvTacticalPosition
                 reached[plot->iPlotIndex] = plot->iMovesLeft;
     }
     const std::set<i32> spentPlots = SpentPlots(player_, node);
+    UnitRelocations relocations;
+    node.getRelocatedUnits(relocations);
     for (std::map<i32, int>::const_iterator entry = reached.begin(); entry != reached.end(); ++entry)
     {
         const bool planned = node.plotHasAssignmentOfType(entry->first, A_PILLAGE);
         const bool spent = spentPlots.count(entry->first) != 0;
         const ReachKey key = {{ token, entry->first, entry->second, stats->iMaxMoves, (planned ? 1 : 0) | (spent ? 2 : 0) }};
-        const std::map<ReachKey, ReachRow>::const_iterator found = reachRows_.find(key);
-        if (found != reachRows_.end())
-        {
-            rows->push_back(found->second);
-            continue;
-        }
-        ReachRow row;
-        std::memset(&row, 0, sizeof(row));
-        row.unit = token;
-        row.tile = map_.TileOf(entry->first);
-        if (row.tile < 0)
-        {
-            if (reason != 0) *reason = "local-tokens-reach-outside-tiles";
-            return false;
-        }
         const CvPlot& plot = *GC.getMap().plotByIndex(entry->first);
-        row.moves_left = ClampUnsigned<u16>(entry->second, 65535);
-        row.heal = ClampUnsigned<u8>(HealCredit(unit, plot, entry->second, stats->iMaxMoves), 255);
-        u8 flags = EmbarkedAt(unit, plot) ? REACH_EMBARKED : 0;
-        // Pillage pays only for a visible improvement, which a planned pillage at this node has
-        // already taken; a fogged improvement's state is unknown.
-        const TileFacts& tile = tiles_[row.tile];
-        if (tile.visible || planned) flags |= REACH_PILLAGE_KNOWN;
-        const int improvement = plot.getImprovementType();
-        CvImprovementEntry* entryInfo = improvement == NO_IMPROVEMENT ? 0
-            : GC.getImprovementInfo(static_cast<ImprovementTypes>(improvement));
-        if (tile.visible && !planned && entryInfo != 0 && !plot.IsImprovementPillaged() && unit.canPillage(&plot))
+        std::map<ReachKey, ReachRow>::const_iterator found = reachRows_.find(key);
+        if (found == reachRows_.end())
         {
-            if (goldScale_ > 0.0) row.pillage_gold = static_cast<f32>(ExpectedPillageGold(unit, plot, *entryInfo) / goldScale_);
-            row.pillage_heal = ClampUnsigned<u8>(unit.getPillageHealAmount(&plot, true), 255);
+            ReachRow row;
+            std::memset(&row, 0, sizeof(row));
+            row.unit = token;
+            row.tile = map_.TileOf(entry->first);
+            if (row.tile < 0)
+            {
+                if (reason != 0) *reason = "local-tokens-reach-outside-tiles";
+                return false;
+            }
+            row.moves_left = ClampUnsigned<u16>(entry->second, 65535);
+            u8 flags = EmbarkedAt(unit, plot) ? REACH_EMBARKED : 0;
+            // Pillage pays only for a visible improvement, which a planned pillage at this node has
+            // already taken; a fogged improvement's state is unknown.
+            const TileFacts& tile = tiles_[row.tile];
+            if (tile.visible || planned) flags |= REACH_PILLAGE_KNOWN;
+            const int improvement = plot.getImprovementType();
+            CvImprovementEntry* entryInfo = improvement == NO_IMPROVEMENT ? 0
+                : GC.getImprovementInfo(static_cast<ImprovementTypes>(improvement));
+            if (tile.visible && !planned && entryInfo != 0 && !plot.IsImprovementPillaged() && unit.canPillage(&plot))
+            {
+                if (goldScale_ > 0.0) row.pillage_gold = static_cast<f32>(ExpectedPillageGold(unit, plot, *entryInfo) / goldScale_);
+                row.pillage_heal = ClampUnsigned<u8>(unit.getPillageHealAmount(&plot, true), 255);
+            }
+            // Ending a move on a revealed goody hut or barbarian camp pays once, so a plot whose reward the plan already
+            // took pays nothing more.
+            if (!spent && goldScale_ > 0.0) row.entry_gold = static_cast<f32>(EntryGold(unit, plot) / goldScale_);
+            row.flags = flags;
+            found = reachRows_.insert(std::make_pair(key, row)).first;
         }
-        // Ending a move on a revealed goody hut or barbarian camp pays once, so a plot whose reward the plan already
-        // took pays nothing more.
-        if (!spent && goldScale_ > 0.0) row.entry_gold = static_cast<f32>(EntryGold(unit, plot) / goldScale_);
-        row.flags = flags;
-        reachRows_[key] = row;
-        rows->push_back(row);
+        rows->push_back(found->second);
+        // Medics heal from where this node has them, so the cached row holds no heal.
+        rows->back().heal = ClampUnsigned<u8>(HealCredit(unit, plot, entry->second, stats->iMaxMoves, relocations), 255);
     }
     return true;
 }

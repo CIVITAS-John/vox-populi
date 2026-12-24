@@ -650,6 +650,10 @@ enum SquadsEndMovementType
 	WAKE_ON_ALL_ARRIVED = 2
 };
 
+// Vox Deorum: units a hypothetical board has moved or killed, as (unit, plot) pairs with a NULL plot for a killed one.
+// Every unit not listed stands where it is.
+typedef std::vector<std::pair<const CvUnit*, const CvPlot*> > UnitRelocations;
+
 class CvUnit : public UIDSystem::UIDObject<CvUnit>
 {
 	friend class CvUnitMission;
@@ -895,14 +899,14 @@ public:
 	bool canHeal(const CvPlot* pPlot, CvString* toolTipSink = NULL) const;
 	bool canSentry(const CvPlot* pPlot, bool bTestVisibility = false) const;
 
-	int healRate(const CvPlot* pPlot) const;
+	int healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations = NULL) const;
 	int healTurns(const CvPlot* pPlot) const;
 	void doHeal();
 	void DoAttrition();
 	int GetDanger(const CvPlot* pAtPlot=NULL) const;
 	int GetDanger(const CvPlot* pAtPlot, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, class CDangerCache* pCache = NULL) const;
 
-	int ActualHealRate(const CvPlot* pPlot, bool bCheckMovement = true) const;
+	int ActualHealRate(const CvPlot* pPlot, bool bCheckMovement = true, const UnitRelocations* pRelocations = NULL) const;
 
 	const CvPlot* getAirliftFromPlot(const CvPlot* pPlot, bool bIgnoreMoves = false) const;
 	const CvPlot* getAirliftToPlot(const CvPlot* pPlot, bool bIncludeCities) const;

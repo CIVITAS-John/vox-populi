@@ -1902,6 +1902,8 @@ public:
 	const SUnitIDValueContainer& GetUnitDamageDealt() const { return unitDamageDealt.read(); }
 	const PlotIndexContainer& getFreedPlots() const { return freedPlots.read(); }
 	const PlotIndexContainer& getEnemyPlots() const { return enemyPlots.read(); }
+	// Vox Deorum: lists the search units the position has killed or moved, for hypothetical healing
+	void getRelocatedUnits(UnitRelocations& relocations) const;
 	// Vox Deorum: only positions past a withdrawal need the live-tile danger correction.
 	bool hasEscape() const { return bHasEscape; }
 	void markEscape() { bHasEscape = true; }

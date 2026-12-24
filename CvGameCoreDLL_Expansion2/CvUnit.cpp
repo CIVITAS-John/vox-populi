@@ -8065,7 +8065,7 @@ bool CvUnit::canSentry(const CvPlot* pPlot, bool bTestVisibility) const
 }
 
 //	--------------------------------------------------------------------------------
-int CvUnit::ActualHealRate(const CvPlot* pPlot, bool bCheckMovement) const
+int CvUnit::ActualHealRate(const CvPlot* pPlot, bool bCheckMovement, const UnitRelocations* pRelocations) const
 {
 	ASSERT(!bCheckMovement || pPlot == plot(), "bCheckMovement should only be set when checking our current tile");
 
@@ -8082,7 +8082,7 @@ int CvUnit::ActualHealRate(const CvPlot* pPlot, bool bCheckMovement) const
 	{
 		// Normal heal only applies if unit hasn't moved, but cannot be negative
 		if (!bHasMoved)
-			iHeal += max(healRate(pPlot), 0);
+			iHeal += max(healRate(pPlot, pRelocations), 0);
 
 		// Flat heals apply regardless
 		iHeal += iFlat;
@@ -8114,8 +8114,21 @@ int CvUnit::ActualHealRate(const CvPlot* pPlot, bool bCheckMovement) const
 	return iHeal;
 }
 
+// Vox Deorum: whether a relocation list moves or removes a unit, so its live plot no longer shows where it is
+static bool IsRelocated(const CvUnit* pUnit, const UnitRelocations* pRelocations)
+{
+	if (!pRelocations)
+		return false;
+
+	for (UnitRelocations::const_iterator it = pRelocations->begin(); it != pRelocations->end(); ++it)
+		if (it->first == pUnit)
+			return true;
+
+	return false;
+}
+
 //	--------------------------------------------------------------------------------
-int CvUnit::healRate(const CvPlot* pPlot) const
+int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) const
 {
 	if (isDelayedDeath())
 		return 0;
@@ -8210,7 +8223,7 @@ int CvUnit::healRate(const CvPlot* pPlot) const
 		pLoopUnit = ::GetPlayerUnit(*pUnitNode);
 		pUnitNode = pPlot->nextUnitNode(pUnitNode);
 
-		if (pLoopUnit && pLoopUnit->getTeam() == getTeam() && pLoopUnit != this)
+		if (pLoopUnit && pLoopUnit->getTeam() == getTeam() && pLoopUnit != this && !IsRelocated(pLoopUnit, pRelocations))
 		{
 			int iHeal = pLoopUnit->getSameTileHeal();
 			if (iHeal > iBestHealFromUnits)
@@ -8229,13 +8242,30 @@ int CvUnit::healRate(const CvPlot* pPlot) const
 				pLoopUnit = ::GetPlayerUnit(*pUnitNode);
 				pUnitNode = pLoopPlot->nextUnitNode(pUnitNode);
 
-				if (pLoopUnit && pLoopUnit->getTeam() == getTeam() && pLoopUnit->getDomainType() == getDomainType() && pLoopUnit != this)
+				if (pLoopUnit && pLoopUnit->getTeam() == getTeam() && pLoopUnit->getDomainType() == getDomainType() && pLoopUnit != this &&
+					!IsRelocated(pLoopUnit, pRelocations))
 				{
 					int iHeal = pLoopUnit->getAdjacentTileHeal();
 					if (iHeal > iBestHealFromUnits)
 						iBestHealFromUnits = iHeal;
 				}
 			}
+		}
+	}
+	// Vox Deorum: a moved unit counts from where the list puts it, under the same rules
+	if (pRelocations)
+	{
+		for (UnitRelocations::const_iterator it = pRelocations->begin(); it != pRelocations->end(); ++it)
+		{
+			pLoopUnit = it->first;
+			if (!it->second || pLoopUnit == this || pLoopUnit->getTeam() != getTeam())
+				continue;
+
+			const int iDistance = plotDistance(*it->second, *pPlot);
+			if (iDistance == 0)
+				iBestHealFromUnits = max(iBestHealFromUnits, pLoopUnit->getSameTileHeal());
+			else if (iDistance == 1 && pLoopUnit->getDomainType() == getDomainType())
+				iBestHealFromUnits = max(iBestHealFromUnits, pLoopUnit->getAdjacentTileHeal());
 		}
 	}
 	iExtraHeal += iBestHealFromUnits;
