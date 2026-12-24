@@ -229,9 +229,9 @@ struct SGiveAuras
 	int iOutsideLands;
 };
 
-// Neighbor terms used to estimate one attack on the planned board. General support, sappers, blockade
-// and the ranged belief bonus against other religions remain outside this record. Unused terms keep their
-// defaults, and melee flank counts keep only their difference to let equivalent attacks share cache entries.
+// Neighbor terms used to estimate one attack on the planned board, including leadership and sappers.
+// Blockade and the ranged belief bonus against other religions remain outside this record. Unused terms
+// keep their defaults, and melee flank counts keep only their difference to let equivalent attacks share cache entries.
 struct SCombatNeighborhood
 {
 	static const int ATTACKER = 0;
@@ -250,10 +250,11 @@ struct SCombatNeighborhood
 		short iGiveDefense;
 		short iGiveOutsideLands;
 		short iReverseGeneral;    // the strongest enemy reverse-general aura that reaches this side's plot
+		short iLeadership;        // the strongest great general or admiral aura on this side's unit
 
 		/// Starts with no neighbors.
 		Side() : bFriendAdjacent(false), bNearbyClass(false), iFlankCount(0), iFlankSupport(0), iClassGeneric(0), iClassAttack(0), iClassDefense(0),
-			iGiveCombat(0), iGiveDefense(0), iGiveOutsideLands(0), iReverseGeneral(0) {}
+			iGiveCombat(0), iGiveDefense(0), iGiveOutsideLands(0), iReverseGeneral(0), iLeadership(0) {}
 
 		/// Compares two sides field by field.
 		bool operator==(const Side& rhs) const
@@ -261,20 +262,21 @@ struct SCombatNeighborhood
 			return bFriendAdjacent == rhs.bFriendAdjacent && bNearbyClass == rhs.bNearbyClass && iFlankCount == rhs.iFlankCount && iFlankSupport == rhs.iFlankSupport &&
 				iClassGeneric == rhs.iClassGeneric && iClassAttack == rhs.iClassAttack && iClassDefense == rhs.iClassDefense &&
 				iGiveCombat == rhs.iGiveCombat && iGiveDefense == rhs.iGiveDefense && iGiveOutsideLands == rhs.iGiveOutsideLands &&
-				iReverseGeneral == rhs.iReverseGeneral;
+				iReverseGeneral == rhs.iReverseGeneral && iLeadership == rhs.iLeadership;
 		}
 	};
 
 	Side sides[2];
 	bool bDefenderTrapped; // no retreat tile away from the attacker; filled only for attackers with heavy charge or morale break
+	short iSapper;         // the attacker's sapper modifier against the attacked city, zero for other targets
 
 	/// Starts with no neighbors and the defender free to retreat.
-	SCombatNeighborhood() : bDefenderTrapped(false) {}
+	SCombatNeighborhood() : bDefenderTrapped(false), iSapper(0) {}
 
 	/// Compares two records field by field.
 	bool operator==(const SCombatNeighborhood& rhs) const
 	{
-		return sides[0] == rhs.sides[0] && sides[1] == rhs.sides[1] && bDefenderTrapped == rhs.bDefenderTrapped;
+		return sides[0] == rhs.sides[0] && sides[1] == rhs.sides[1] && bDefenderTrapped == rhs.bDefenderTrapped && iSapper == rhs.iSapper;
 	}
 	// Whether any strength term differs.
 	bool operator!=(const SCombatNeighborhood& rhs) const { return !(*this == rhs); }
@@ -283,12 +285,13 @@ struct SCombatNeighborhood
 	size_t hash() const
 	{
 		size_t h = (size_t)bDefenderTrapped;
+		h ^= (size_t)iSapper + 0x9e3779b9 + (h << 6) + (h >> 2);
 		for (int i = 0; i < 2; i++)
 		{
 			const Side& s = sides[i];
-			int aValues[11] = { s.bFriendAdjacent, s.bNearbyClass, s.iFlankCount, s.iClassGeneric, s.iClassAttack, s.iClassDefense,
-				s.iGiveCombat, s.iGiveDefense, s.iGiveOutsideLands, s.iReverseGeneral, s.iFlankSupport };
-			for (int j = 0; j < 11; j++)
+			int aValues[12] = { s.bFriendAdjacent, s.bNearbyClass, s.iFlankCount, s.iClassGeneric, s.iClassAttack, s.iClassDefense,
+				s.iGiveCombat, s.iGiveDefense, s.iGiveOutsideLands, s.iReverseGeneral, s.iFlankSupport, s.iLeadership };
+			for (int j = 0; j < 12; j++)
 				h ^= (size_t)aValues[j] + 0x9e3779b9 + (h << 6) + (h >> 2);
 		}
 		return h;
