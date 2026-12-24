@@ -9,6 +9,7 @@
 #include "node_access.h"
 #include "prediction.h"
 #endif
+#include "candidate_selection.h"
 #include "forward.h"
 #include "plan_rows.h"
 
@@ -133,6 +134,7 @@ struct DecoderSettings
     GradeCoefficients coefficients;
     std::vector<double> intervalWeights;
     bool prefixIndependent = false;
+    candidateSelection::Mode beamSelection = candidateSelection::Mode::Quality;
 };
 
 

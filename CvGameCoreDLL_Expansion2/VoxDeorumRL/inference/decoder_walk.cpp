@@ -745,6 +745,10 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
         bool retry = false;
     };
     std::vector<Prefix> frontier;
+    const bool diverse = settings.beamSelection == candidateSelection::Mode::QualityDiversity;
+    TokenState root;
+    if (diverse) root = walk.State(NodeView::Actor);
+    std::vector<candidateSelection::Descriptor> descriptors;
     std::set<std::string> liveStates;
     std::vector<ForwardExample> inputs;
     // Save each input while the provider is at the accepted child. Terminal paths
@@ -781,6 +785,8 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
                 nodes->RestartPending(), prefix, settings.exclusions)).second) return;
         pending.push_back({std::move(path), walk.Commands(), std::move(rows), SkippedRows(walk, settings.exclusions), inputs.size()});
         inputs.push_back(pending.back().path.Example(walk, NodeView::Actor));
+        if (diverse && !prefix.empty())
+            descriptors.push_back(candidateSelection::Describe(root, walk.State(NodeView::Actor)));
     };
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     {
@@ -859,7 +865,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             double highest = lowest;
             for (auto& node : frontier)
             {
-                while (next.size() >= width && node.cursor < node.choices.size() &&
+                while (!diverse && next.size() >= width && node.cursor < node.choices.size() &&
                     node.rows[node.choices[node.cursor]].kind != kLegalEndOfPlan)
                 {
                     if (node.retry) node.cursor = node.choices.size();
@@ -921,7 +927,39 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             else enqueue(std::move(child), next);
         }
         liveStates.clear();
-        frontier.swap(next);
+        if (next.size() > width)
+        {
+            // Ungraded paths can fill spare slots but must not affect either half-life.
+            std::vector<candidateSelection::ScoredState> pool;
+            std::vector<size_t> graded, fallback;
+            for (size_t i = 0; i < next.size(); ++i)
+            {
+                const auto& grade = next[i].path.Trace().rowGrade;
+                (grade && std::isfinite(*grade) ? graded : fallback).push_back(i);
+            }
+            // The selector always keeps its first entry. Retry rows follow probability, so put the best grade first.
+            std::stable_sort(graded.begin(), graded.end(), [&](size_t a, size_t b)
+            {
+                return *next[a].path.Trace().rowGrade > *next[b].path.Trace().rowGrade;
+            });
+            for (size_t i : graded) pool.push_back({*next[i].path.Trace().rowGrade, descriptors[i]});
+            auto kept = candidateSelection::SelectDiverse(pool, width, candidateSelection::Score::Policy);
+            for (auto& index : kept) index = graded[index];
+            kept.insert(kept.end(), fallback.begin(), fallback.begin() + (width - kept.size()));
+            // Preserve merge order for ties at the next depth and compact inputs in lockstep.
+            std::sort(kept.begin(), kept.end());
+            frontier.clear();
+            for (size_t i : kept)
+            {
+                const size_t slot = frontier.size();
+                next[i].score = slot;
+                frontier.push_back(std::move(next[i]));
+                if (slot != i) inputs[slot] = std::move(inputs[i]);
+            }
+            inputs.resize(width);
+        }
+        else frontier.swap(next);
+        descriptors.clear();
     }
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     }
