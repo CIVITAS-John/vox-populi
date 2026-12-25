@@ -35849,7 +35849,7 @@ int SCombatNeighborhood::scanNeighbors(const CvUnitPlacement& placement, SNeighb
 // Vox Deorum: the strongest area effect one owner's providers put on a plot, with each provider where the placement
 // puts it. As in the area effect cache, leadership serves only the provider's own domain and stops while the provider
 // is embarked; a caller passes NO_DOMAIN for an effect that serves every domain.
-static int GetPlacedAreaEffect(const CvUnitPlacement& placement, PlayerTypes eOwner, AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot)
+int GetPlacedAreaEffect(const CvUnitPlacement& placement, PlayerTypes eOwner, AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot)
 {
 	const CvPlayer& kPlayer = GET_PLAYER(eOwner);
 	const vector<SAreaEffectUnitInfo>& providers = kPlayer.GetAreaEffectUnits();

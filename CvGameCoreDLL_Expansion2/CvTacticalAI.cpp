@@ -7692,7 +7692,7 @@ const STacticalAssignment* CvBasePosition::getLatestAssignment(int iUnitID) cons
 
 //try to detect simple permutations in the unit assigments which result in equivalent results
 //the caller knows that the first nShared assignments are the same in both positions, so they are not compared
-static bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other, size_t nShared)
+inline bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other, size_t nShared)
 {
 	const size_t nFirst = max(nShared, ref->getFirstInterestingAssignment());
 
@@ -7897,6 +7897,62 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 		}
 	}
 	return iDanger;
+}
+
+// Vox Deorum: the danger to a support unit ending its turn on a plot of a planned board, and the defender that covers
+// it there. Without a defender the danger is the unit's own. A city is only dangerous when it may fall.
+static int GetSupportDanger(const CvUnit* pUnit, const CvPlot* pPlot, const CvTacticalPosition& board,
+	const CvUnit*& pDefender, int& iDefenderDamage)
+{
+	if (pPlot->isCity())
+		return pPlot->getPlotCity()->isInDangerOfFalling() ? INT_MAX : 0;
+
+	const PlayerTypes ePlayer = board.getPlayer();
+	const CvTacticalPlot* pTactPlot = board.getTactPlot(pPlot->GetPlotIndex());
+
+	if (pTactPlot && pTactPlot->isCombatEndTurn())
+	{
+		if (pTactPlot->hasSimUnit())
+		{
+			// the position lists the units of all plots
+			const vector<STacticalUnit>& placedUnits = board.getPlacedUnits();
+			for (vector<STacticalUnit>::const_iterator it = placedUnits.begin(); it != placedUnits.end(); ++it)
+			{
+				if (it->iPlotIndex != pTactPlot->getPlotIndex())
+					continue;
+
+				int iCoveringUnitId = it->iUnitID;
+
+				const SUnitStats* pCoveringUnitStats = board.GetUnitStats(iCoveringUnitId);
+				if (!pCoveringUnitStats || !IsCombatUnit(*pCoveringUnitStats))
+					continue;
+
+				pDefender = GET_PLAYER(ePlayer).getUnit(iCoveringUnitId);
+				iDefenderDamage = pCoveringUnitStats->iSelfDamage;
+			}
+		}
+	}
+	if (!pDefender)
+	{
+		pDefender = pPlot->getBestDefender(ePlayer);
+		if (pDefender && !pDefender->TurnProcessed() && pDefender->getMoves() > 0)
+			pDefender = NULL;
+	}
+
+	if (pDefender)
+		return GetUnitDangerForPlot(pDefender, pPlot, iDefenderDamage, board);
+	else
+		return GetUnitDangerForPlot(pUnit, pPlot, 0, board);
+}
+
+// Vox Deorum: whether a support unit may end its turn somewhere. Under a defender, the defender's projected damage
+// stays within two thirds of its hit points. Without one there is no danger at all.
+static bool IsSupportFinishSafe(int iDanger, const CvUnit* pDefender, int iDefenderDamage)
+{
+	if (pDefender)
+		return (iDanger + pDefender->getDamage() + iDefenderDamage) * 3 <= pDefender->GetMaxHitPoints() * 2;
+
+	return iDanger == 0;
 }
 
 // what is the rough state looking like after this assignment
@@ -8131,7 +8187,7 @@ bool CvPlannedPlacement::place(const SUnitStats& stats, SPlacedUnit& placed) con
 	return true;
 }
 
-// Vox Deorum: each slot takes the first unit offered that passes this gate
+// Vox Deorum: takes a support unit that can move and may end its turn here, if every slot it needs is free
 bool SSupportSlots::Claim(const CvUnit* pUnit)
 {
 	if (!pUnit || !pUnit->canMove() || !pUnit->canEndTurnAtPlot(pUnit->plot()))
@@ -8182,39 +8238,310 @@ static const ReachablePlots& GetSupportReach(const CvUnit* pSupport, const PlotI
 	return cached;
 }
 
+// Vox Deorum: a support unit's area effects, or NULL when it gives none
+static const SAreaEffectUnitInfo* FindAreaEffectInfo(const CvUnit* pSupport)
+{
+	const vector<SAreaEffectUnitInfo>& providers = GET_PLAYER(pSupport->getOwner()).GetAreaEffectUnits();
+	for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
+		if (itP->iUnitID == pSupport->GetID())
+			return &*itP;
+
+	return NULL;
+}
+
+// Vox Deorum: whether support placement may end a unit's turn on a reachable plot. It drops forbidden and distant
+// stops, but always keeps the unit's own plot.
+static bool IsSupportPlacementStop(const CvUnit* pSupport, const CvPlot* pStop)
+{
+	if (!STacticalStopScope::Allows(pSupport->GetID(), pStop->GetPlotIndex()))
+		return false;
+
+	return pStop == pSupport->plot() ||
+		TacticalAIHelpers::GetPlotDistanceToTarget(pStop->GetPlotIndex(), pSupport->getDomainType()) <= TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2;
+}
+
 // Vox Deorum: raises a modifier to what a support unit can give an attack after moving this turn, over the stops
 // support placement may use
 static void RaiseReachableSupport(const CvTacticalPosition& position, const CvUnitPlacement& placement, const CvUnit* pSupport,
 	AreaEffectType eType, const CvPlot* pTestPlot, short& iModifier)
 {
-	const vector<SAreaEffectUnitInfo>& providers = GET_PLAYER(pSupport->getOwner()).GetAreaEffectUnits();
-	for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
+	// no path search when no stop could raise the modifier, or the unit is gone
+	const SAreaEffectUnitInfo* pInfo = FindAreaEffectInfo(pSupport);
+	if (!pInfo)
+		return;
+	const int iBest = pInfo->GetModifierAt(eType, 0);
+	SPlacedUnit placed;
+	if (iBest <= iModifier || !placement.locate(pSupport, placed))
+		return;
+
+	const ReachablePlots& reachablePlots = GetSupportReach(pSupport, position.getFreedPlots());
+	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
 	{
-		if (itP->iUnitID != pSupport->GetID())
+		// an embarked unit gives no aura
+		const CvPlot* pStop = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+		if (IsEmbarkedAtPlacement(pSupport, pStop) || !IsSupportPlacementStop(pSupport, pStop))
 			continue;
 
-		// no path search when no stop could raise the modifier, or the unit is gone
-		const int iBest = itP->GetModifierAt(eType, 0);
-		SPlacedUnit placed;
-		if (iBest <= iModifier || !placement.locate(pSupport, placed))
+		iModifier = static_cast<short>(std::max<int>(iModifier, pInfo->GetModifierAt(eType, plotDistance(*pStop, *pTestPlot))));
+		if (iModifier == iBest)
+			return;
+	}
+}
+
+// Vox Deorum: records an attackable enemy city once
+static void AddSupportCity(vector<SSupportAttack>& cities, const CvPlot* pCity)
+{
+	for (size_t i = 0; i < cities.size(); i++)
+		if (cities[i].origins.front() == pCity)
 			return;
 
-		const ReachablePlots& reachablePlots = GetSupportReach(pSupport, position.getFreedPlots());
-		for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
+	SSupportAttack city;
+	city.pAttacker = NULL;
+	city.origins.push_back(pCity);
+	cities.push_back(city);
+}
+
+// Vox Deorum: rates how much a support unit's move could add to the attacks found on the root, beyond what units already
+// give from where they stand. Leadership adds up over the attackers; a siege tower takes its best city.
+static void ScoreSupportCandidate(SSupportCandidate& candidate, AreaEffectType eType, const vector<SSupportAttack>& targets,
+	const PlotIndexContainer& freedPlots, map<pair<int, int>, int>& standing)
+{
+	const CvUnit* pSupport = candidate.pUnit;
+	const SAreaEffectUnitInfo* pInfo = FindAreaEffectInfo(pSupport);
+	if (!pInfo)
+		return;
+
+	const CvBoardPlacement board;
+	const bool bCity = eType == AE_SAPPER;
+	// a siege tower serves every domain and keeps working while embarked
+	const DomainTypes eDomain = bCity ? NO_DOMAIN : pSupport->getDomainType();
+	const int iBest = pInfo->GetModifierAt(eType, 0);
+	vector<const CvPlot*> stops;
+	bool bStopsFound = false;
+
+	for (vector<SSupportAttack>::const_iterator itTarget = targets.begin(); itTarget != targets.end(); ++itTarget)
+	{
+		if (!bCity && (itTarget->pAttacker->getDomainType() != eDomain || itTarget->pAttacker->IsIgnoreGreatGeneralBenefit()))
+			continue;
+
+		// the best bonus already on any plot of this attack
+		int iStanding = 0;
+		for (vector<const CvPlot*>::const_iterator it = itTarget->origins.begin(); it != itTarget->origins.end(); ++it)
 		{
-			const CvPlot* pStop = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
-			if (IsEmbarkedAtPlacement(pSupport, pStop) || !STacticalStopScope::Allows(pSupport->GetID(), it->iPlotIndex))
-				continue;
-			// support placement drops the same distant stops
-			if (pStop != pSupport->plot() &&
-				TacticalAIHelpers::GetPlotDistanceToTarget(it->iPlotIndex, pSupport->getDomainType()) > TACTICAL_COMBAT_MAX_TARGET_DISTANCE + 2)
+			const pair<int, int> key((*it)->GetPlotIndex(), eDomain);
+			map<pair<int, int>, int>::const_iterator itStanding = standing.find(key);
+			if (itStanding == standing.end())
+				itStanding = standing.insert(std::make_pair(key, GetPlacedAreaEffect(board, pSupport->getOwner(), eType, eDomain, *it))).first;
+			iStanding = std::max(iStanding, itStanding->second);
+
+			if ((bCity || !pSupport->isEmbarked()) && pInfo->GetModifierAt(eType, plotDistance(*pSupport->plot(), **it)) > 0)
+				candidate.bCovers = true;
+		}
+		if (iStanding >= iBest)
+			continue;
+
+		if (!bStopsFound)
+		{
+			const ReachablePlots& reachablePlots = GetSupportReach(pSupport, freedPlots);
+			for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
+			{
+				const CvPlot* pStop = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+				if (!IsEmbarkedAtPlacement(pSupport, pStop) && IsSupportPlacementStop(pSupport, pStop))
+					stops.push_back(pStop);
+			}
+			bStopsFound = true;
+		}
+
+		int iReach = 0;
+		for (size_t i = 0; i < stops.size() && iReach < iBest; i++)
+			for (vector<const CvPlot*>::const_iterator it = itTarget->origins.begin(); it != itTarget->origins.end(); ++it)
+				iReach = std::max(iReach, pInfo->GetModifierAt(eType, plotDistance(*stops[i], **it)));
+
+		const int iGain = std::max(0, iReach - iStanding);
+		candidate.iGain = bCity ? std::max(candidate.iGain, iGain) : candidate.iGain + iGain;
+	}
+}
+
+// Vox Deorum: finds the attacks a support unit could help this turn: each ground or naval unit with the plots it could
+// strike from, and each enemy city one of them could strike. Reads the root's reach without moving or scoring anything.
+void CvTacticalPosition::findSupportAttacks(vector<SSupportAttack>& attacks, vector<SSupportAttack>& cities) const
+{
+	const vector<SUnitStats>& availableUnits_r = availableUnits.read();
+	const PlotIndexContainer& enemyPlots_r = enemyPlots.read();
+	for (vector<SUnitStats>::const_iterator itUnit = availableUnits_r.begin(); itUnit != availableUnits_r.end(); ++itUnit)
+	{
+		if (!IsCombatUnit(*itUnit) || itUnit->eMoveStrategy == MS_AIR || itUnit->iAttacksLeft <= 0 || itUnit->iMovesLeft <= 0)
+			continue;
+
+		// the plot it stands on and every plot it reaches with moves left
+		const CvUnit* pUnit = itUnit->pUnit;
+		const ReachablePlots& reachablePlots = getReachablePlotsForUnit(*itUnit);
+		vector<int> origins(1, itUnit->iPlotIndex);
+		for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
+			if (it->iMovesLeft > 0 && it->iPlotIndex != itUnit->iPlotIndex)
+				origins.push_back(it->iPlotIndex);
+
+		SSupportAttack attack;
+		attack.pAttacker = pUnit;
+		for (vector<int>::const_iterator itOrigin = origins.begin(); itOrigin != origins.end(); ++itOrigin)
+		{
+			const CvTacticalPlot* pOrigin = getTactPlotForMove(*itOrigin, pUnit);
+			if (!pOrigin || pOrigin->isEnemy() || !pUnit->isNativeDomain(pOrigin->getPlot()) ||
+				!STacticalStopScope::Allows(itUnit->iUnitID, *itOrigin))
 				continue;
 
-			iModifier = static_cast<short>(std::max<int>(iModifier, itP->GetModifierAt(eType, plotDistance(*pStop, *pTestPlot))));
-			if (iModifier == iBest)
-				return;
+			bool bCanStrike = false;
+			if (pUnit->IsCanAttackRanged())
+			{
+				for (size_t i = 0; i < enemyPlots_r.size(); i++)
+				{
+					const CvTacticalPlot* pEnemy = getTactPlot(enemyPlots_r[i]);
+					if (!pEnemy || !pEnemy->isEnemy() ||
+						!pUnit->canEverRangeStrikeAt(pEnemy->getPlot()->getX(), pEnemy->getPlot()->getY(), pOrigin->getPlot(), false))
+						continue;
+
+					bCanStrike = true;
+					if (pEnemy->isEnemyCity())
+						AddSupportCity(cities, pEnemy->getPlot());
+				}
+			}
+			else
+			{
+				for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
+				{
+					const CvTacticalPlot* pEnemy = getTactPlotForMove(it->iPlotIndex, pUnit);
+					if (!pEnemy || !pEnemy->isEnemy() || !pOrigin->getPlot()->isAdjacent(pEnemy->getPlot()) ||
+						!STacticalStopScope::Allows(itUnit->iUnitID, it->iPlotIndex))
+						continue;
+
+					bCanStrike = true;
+					if (pEnemy->isEnemyCity())
+						AddSupportCity(cities, pEnemy->getPlot());
+				}
+			}
+
+			if (bCanStrike)
+				attack.origins.push_back(pOrigin->getPlot());
 		}
-		return;
+
+		if (!attack.origins.empty())
+			attacks.push_back(attack);
+	}
+}
+
+// Vox Deorum: whether a support unit may end its turn on a plot of the search root. A battle unit covers the plot it
+// stands on here, although it still has its moves.
+bool CvTacticalPosition::isSafeSupportStop(const CvUnit* pSupport, const CvPlot* pStop) const
+{
+	const CvTacticalPlot* pTactPlot = getTactPlot(pStop->GetPlotIndex());
+	if (pTactPlot && pTactPlot->getEnemyDistance() == 0)
+		return false;
+
+	const CvUnit* pDefender = NULL;
+	int iDefenderDamage = 0;
+	const int iDanger = GetSupportDanger(pSupport, pStop, *this, pDefender, iDefenderDamage);
+	if (IsSupportFinishSafe(iDanger, pDefender, iDefenderDamage))
+		return true;
+
+	if (pStop->isCity())
+		return false;
+
+	const vector<SUnitStats>* lists[3];
+	getTrackedUnitLists(lists);
+	for (int i = 0; i < 3; i++)
+	{
+		for (vector<SUnitStats>::const_iterator it = lists[i]->begin(); it != lists[i]->end(); ++it)
+		{
+			if (it->iPlotIndex != pStop->GetPlotIndex() || !IsCombatUnit(*it) || it->eMoveStrategy == MS_AIR || it->pUnit == pSupport)
+				continue;
+
+			if (IsSupportFinishSafe(GetUnitDangerForPlot(it->pUnit, pStop, it->iSelfDamage, *this), it->pUnit, it->iSelfDamage))
+				return true;
+		}
+	}
+	return false;
+}
+
+// Vox Deorum: whether any plot a support unit reaches on the search root is safe to end its turn on
+bool CvTacticalPosition::hasSafeSupportStop(const CvUnit* pSupport) const
+{
+	// staying put needs no path search
+	const CvPlot* pStart = pSupport->plot();
+	if (IsSupportPlacementStop(pSupport, pStart) && isSafeSupportStop(pSupport, pStart))
+		return true;
+
+	const ReachablePlots& reachablePlots = GetSupportReach(pSupport, getFreedPlots());
+	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
+	{
+		const CvPlot* pStop = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+		if (pStop != pStart && IsSupportPlacementStop(pSupport, pStop) && isSafeSupportStop(pSupport, pStop))
+			return true;
+	}
+	return false;
+}
+
+// Vox Deorum: chooses the general, admiral and sapper support placement moves, once on the search root and before any
+// attack is scored. Among several units of a kind, the one whose move could add the most bonus wins, unless no plot it
+// reaches is safe.
+void CvTacticalPosition::chooseSupportUnits(const vector<const CvUnit*>& ourUnits)
+{
+	// without a ground or naval force there is nothing to place support for
+	bool bHasForce = false;
+	const vector<SUnitStats>* lists[3];
+	getTrackedUnitLists(lists);
+	for (int i = 0; i < 3 && !bHasForce; i++)
+		for (vector<SUnitStats>::const_iterator it = lists[i]->begin(); it != lists[i]->end() && !bHasForce; ++it)
+			bHasForce = (IsCombatUnit(*it) && it->eMoveStrategy != MS_AIR) ||
+				(it->eMoveStrategy == MS_EMBARKED && it->pUnit && it->pUnit->IsCombatUnit());
+
+	vector<SSupportAttack> attacks;
+	vector<SSupportAttack> cities;
+	map<pair<int, int>, int> standing;
+	bool bAttacksFound = false;
+
+	const CvUnit* SSupportSlots::* const apSlots[] = { &SSupportSlots::pGeneral, &SSupportSlots::pAdmiral, &SSupportSlots::pSapper };
+	for (int iKind = 0; iKind < 3; iKind++)
+	{
+		if (supportSlots.*apSlots[iKind])
+			continue;
+
+		vector<SSupportCandidate> candidates;
+		for (vector<const CvUnit*>::const_iterator it = ourUnits.begin(); it != ourUnits.end(); ++it)
+		{
+			SSupportSlots trial = supportSlots;
+			if (trial.Claim(*it) && trial.*apSlots[iKind] == *it)
+				candidates.push_back(SSupportCandidate(*it));
+		}
+		if (candidates.empty())
+			continue;
+
+		// a lone candidate needs no comparison
+		if (candidates.size() > 1 && bHasForce)
+		{
+			if (!bAttacksFound)
+			{
+				updateMovePlotsIfRequired();
+				findSupportAttacks(attacks, cities);
+				bAttacksFound = true;
+			}
+
+			const AreaEffectType eType = apSlots[iKind] == &SSupportSlots::pSapper ? AE_SAPPER : AE_GREAT_GENERAL;
+			for (vector<SSupportCandidate>::iterator it = candidates.begin(); it != candidates.end(); ++it)
+				ScoreSupportCandidate(*it, eType, eType == AE_SAPPER ? cities : attacks, getFreedPlots(), standing);
+			std::stable_sort(candidates.begin(), candidates.end());
+
+			// a trapped unit is passed over, unless every candidate is trapped
+			for (size_t i = 0; i < candidates.size(); i++)
+			{
+				if (hasSafeSupportStop(candidates[i].pUnit))
+				{
+					std::swap(candidates.front(), candidates[i]);
+					break;
+				}
+			}
+		}
+
+		supportSlots.Claim(candidates.front().pUnit);
 	}
 }
 
@@ -13133,9 +13460,6 @@ bool CvTacticalPosition::addAvailableUnit(const CvUnit* pUnit)
 	if (!pUnit || !pUnit->canMove() || !pUnit->canEndTurnAtPlot(pUnit->plot()))
 		return false;
 
-	// Vox Deorum: units arrive in the order support placement gets them, so these slots name the ones it moves
-	supportSlots.Claim(pUnit);
-
 	eUnitMovementStrategy eStrategy = MS_NONE;
 
 	//ok this is a bit involved
@@ -13346,17 +13670,7 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 	const CvUnit* pDefender = NULL;
 	int iDefenderDamage = 0;
 	int iDanger = bLastPosition ? assumedPosition.GetUnitDanger(unit, pPlot, pDefender, iDefenderDamage) : 0;
-	bool bIsSafe = true;
-
-	if (pDefender)
-	{
-		int iProjectedDamage = iDanger + pDefender->getDamage() + iDefenderDamage;
-		bIsSafe = (iProjectedDamage * 3 <= pDefender->GetMaxHitPoints() * 2);
-	}
-	else
-	{
-		bIsSafe = (iDanger == 0);
-	}
+	const bool bIsSafe = IsSupportFinishSafe(iDanger, pDefender, iDefenderDamage);
 
 	if ((iAssumedMovesLeft == 0 || bLastPosition) && !bIsSafe)
 		return result;
@@ -13667,50 +13981,11 @@ int CvSupportPosition::GetUnitDanger(const SUnitStats& unit, const CvPlot* pPlot
 	if (!pPlot)
 		return INT_MAX;
 
-	if (pPlot->isCity())
-	{
-		return pPlot->getPlotCity()->isInDangerOfFalling() ? INT_MAX : 0;
-	}
-
 	CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(unit.iUnitID);
 	if (!pUnit)
 		return INT_MAX;
 
-	const CvTacticalPlot* pTactPlot = finalTacticalPosition->getTactPlot(pPlot->GetPlotIndex());
-
-	if (pTactPlot && pTactPlot->isCombatEndTurn())
-	{
-		if (pTactPlot->hasSimUnit())
-		{
-			// the position lists the units of all plots
-			const vector<STacticalUnit>& placedUnits = finalTacticalPosition->getPlacedUnits();
-			for (vector<STacticalUnit>::const_iterator it = placedUnits.begin(); it != placedUnits.end(); ++it)
-			{
-				if (it->iPlotIndex != pTactPlot->getPlotIndex())
-					continue;
-
-				int iCoveringUnitId = it->iUnitID;
-
-				const SUnitStats* pCoveringUnitStats = finalTacticalPosition->GetUnitStats(iCoveringUnitId);
-				if (!pCoveringUnitStats || !IsCombatUnit(*pCoveringUnitStats))
-					continue;
-
-				pDefender = GET_PLAYER(ePlayer).getUnit(iCoveringUnitId);
-				iDefenderDamage = pCoveringUnitStats->iSelfDamage;
-			}
-		}
-	}
-	if (!pDefender)
-	{
-		pDefender = pPlot->getBestDefender(ePlayer);
-		if (pDefender && !pDefender->TurnProcessed() && pDefender->getMoves() > 0)
-			pDefender = NULL;
-	}
-
-	if (pDefender)
-		return GetUnitDangerForPlot(pDefender, pPlot, iDefenderDamage, *finalTacticalPosition);
-	else
-		return GetUnitDangerForPlot(pUnit, pPlot, 0, *finalTacticalPosition);
+	return GetSupportDanger(pUnit, pPlot, *finalTacticalPosition, pDefender, iDefenderDamage);
 }
 
 void CvSupportPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount, bool bLastPosition) const
@@ -14094,7 +14369,8 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	finalTacticalPosition = &finalTactPos;
 	iGeneration = 0;
 	iID = 1; //zero doesn't work here
-	supportSlots = SSupportSlots();
+	// Vox Deorum: placement moves the units the root chose, and never a replacement for one the list lacks
+	supportSlots = tactPos.getSupportSlots();
 
 	childPositions.clear();
 	assignedMoves.clear();
@@ -14122,7 +14398,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 		}
 	}
 
-	// Vox Deorum: the support units the search does not claim stay where they stand, so they count for every attack.
+	// Vox Deorum: the support units the search does not move stay where they stand, so they count for every attack.
 	// Units outside ourUnits count too, which the battle's unit list would miss.
 	stationarySupportUnits.clear();
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
@@ -14132,7 +14408,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 		if (!pLoopUnit->IsGreatGeneral() && !pLoopUnit->IsGreatAdmiral() && !pLoopUnit->IsSapper())
 			continue;
 
-		if (pLoopUnit == supportSlots.pGeneral || pLoopUnit == supportSlots.pAdmiral || pLoopUnit == supportSlots.pSapper)
+		if (getAvailableUnitStats(pLoopUnit->GetID()))
 			continue;
 
 		// cargo sits on its carrier's plot, so it does not give its aura from there
@@ -14250,10 +14526,21 @@ void CvSupportPosition::updateMovePlotsForUnit(SUnitStats unit)
 	{
 		gMovePlotsCacheMiss++;
 
-		//note: we allow (intermediate) embarkation here but filter out the non-native plots later (useful for denmark and lategame)
-		int iMoveFlags = CvUnit::MOVEFLAG_IGNORE_STACKING_SELF | CvUnit::MOVEFLAG_IGNORE_DANGER;
-		iMoveFlags |= STacticalStopScope::MoveFlags(*pUnit);
-		ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pStartPlot, iMoveFlags, 0, unit.iMovesLeft, freedPlots_r, false /*bCreateIndex*/);
+		// Vox Deorum: a unit that has not moved yet shares the raw reach the root choice and the forecast read
+		ReachablePlots movedReachablePlots;
+		const ReachablePlots* pReachablePlots = &movedReachablePlots;
+		if (unit.iPlotIndex == pUnit->plot()->GetPlotIndex() && unit.iMovesLeft == pUnit->getMoves())
+		{
+			pReachablePlots = &GetSupportReach(pUnit, freedPlots_r);
+		}
+		else
+		{
+			//note: we allow (intermediate) embarkation here but filter out the non-native plots later (useful for denmark and lategame)
+			int iMoveFlags = CvUnit::MOVEFLAG_IGNORE_STACKING_SELF | CvUnit::MOVEFLAG_IGNORE_DANGER;
+			iMoveFlags |= STacticalStopScope::MoveFlags(*pUnit);
+			movedReachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pUnit, pStartPlot, iMoveFlags, 0, unit.iMovesLeft, freedPlots_r, false /*bCreateIndex*/);
+		}
+		const ReachablePlots& reachablePlots = *pReachablePlots;
 
 		//try to save some memory here
 		ReachablePlots reachablePlotsPruned;
@@ -14423,8 +14710,8 @@ CvSupportPosition::AddAssignmentResult CvSupportPosition::addAssignment(const ST
 
 bool CvSupportPosition::AddAvailableUnit(const CvUnit* pUnit)
 {
-	// Vox Deorum: the attack forecast admits support by the same rule
-	if (!supportSlots.Claim(pUnit))
+	// Vox Deorum: admits the units chosen on the search root, once each
+	if (!supportSlots.Holds(pUnit) || getAvailableUnitStats(pUnit->GetID()))
 		return false;
 
 	availableUnits.write().push_back(SUnitStats(pUnit, 0, MS_SUPPORT));
@@ -15241,6 +15528,9 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	// Vox Deorum: the routes this search can intercept or guard, and the root's trade score, before the unit cap ranks units by
 	// their best move. A dropped unit stays on its plot, so the drop leaves the root's trade score as it is.
 	TacticalAIHelpers::SetSearchTradeRoutes(initialPosition, ePlayer);
+
+	// Vox Deorum: choose the support movers while every unit is still admitted, before anything scores an attack
+	initialPosition->chooseSupportUnits(ourUnits);
 
 	//around 15 units everything becomes slow so don't use too many
 	// Vox Deorum: the cap is 19 with the air search, where each group of interchangeable aircraft counts once

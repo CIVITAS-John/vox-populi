@@ -643,6 +643,10 @@ enum AreaEffectType
 	AE_PASSIVE_HEAL
 };
 
+// Vox Deorum: the strongest area effect one owner's providers put on a plot, with each provider where the placement
+// puts it
+int GetPlacedAreaEffect(const CvUnitPlacement& placement, PlayerTypes eOwner, AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot);
+
 enum SquadsEndMovementType
 {
 	ALERT_ON_ARRIVAL = 0,

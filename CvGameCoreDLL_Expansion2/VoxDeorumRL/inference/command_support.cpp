@@ -229,6 +229,8 @@ CvTacticalPosition* InitializeNativeRoot(PolicyContext& context, const std::vect
     root->setFirstInterestingAssignment(root->getAssignments().size());
     // Prepare the route set and starting trade score after all initial assignments.
     TacticalAIHelpers::SetSearchTradeRoutes(root, static_cast<PlayerTypes>(context.Player()));
+    // Choose the support movers where native search does, before the cap and before any attack is scored.
+    root->chooseSupportUnits(participants);
     return root;
 }
 
