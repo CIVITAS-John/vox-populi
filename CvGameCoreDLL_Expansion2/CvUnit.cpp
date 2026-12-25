@@ -8150,9 +8150,10 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 
 	if (MOD_API_AREA_EFFECT_PROMOTIONS)
 	{
-		iExtraFriendlyHeal += GetHealFriendlyTerritoryFromNearbyUnit();
-		iExtraNeutralHeal += GetHealNeutralTerritoryFromNearbyUnit();
-		iExtraEnemyHeal += GetHealEnemyTerritoryFromNearbyUnit();
+		// Vox Deorum: forecast from the destination tile rather than the unit's current tile
+		iExtraFriendlyHeal += GetHealFriendlyTerritoryFromNearbyUnit(pPlot);
+		iExtraNeutralHeal += GetHealNeutralTerritoryFromNearbyUnit(pPlot);
+		iExtraEnemyHeal += GetHealEnemyTerritoryFromNearbyUnit(pPlot);
 	}
 
 	bool bReligionHealApplies = false;
@@ -8166,7 +8167,8 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 	{
 		if (kPlayer.getCapitalCity() != NULL)
 		{
-			bReligionHealApplies = plot()->getOwner() == getOwner();
+			// Vox Deorum: forecast friendly territory from the destination tile
+			bReligionHealApplies = pPlot->getOwner() == getOwner();
 			eApplicableReligion = kPlayer.GetReligions()->GetStateReligion();
 			eSecondaryPantheon = eApplicableReligion != NO_RELIGION ? kPlayer.getCapitalCity()->GetCityReligions()->GetSecondaryReligionPantheonBelief() : NO_BELIEF;
 		}
@@ -8350,7 +8352,8 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 	PRECONDITION(iBaseHeal >= 0, "Base healing rate not expected to be negative!");
 
 	int iTotalHeal = iBaseHeal + iExtraHeal;
-	TerrainTypes eTerrain = plot()->getTerrainType();
+	// Vox Deorum: forecast terrain and feature doubling from the destination tile
+	TerrainTypes eTerrain = pPlot->getTerrainType();
 	if(eTerrain != NO_TERRAIN)
 	{
 		if(isTerrainDoubleHeal(eTerrain))
@@ -8358,7 +8361,7 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 			iTotalHeal *= 2;
 		}
 	}
-	FeatureTypes eFeature = plot()->getFeatureType();
+	FeatureTypes eFeature = pPlot->getFeatureType();
 	if(eFeature != NO_FEATURE)
 	{
 		if(isFeatureDoubleHeal(eFeature))
@@ -24552,14 +24555,17 @@ int CvUnit::GetGiveDefenseModToUnit() const
 	ResolveGiveAuras(plot(), auras);
 	return auras.iDefense;
 }
-int CvUnit::GetHealEnemyTerritoryFromNearbyUnit() const
+int CvUnit::GetHealEnemyTerritoryFromNearbyUnit(const CvPlot* pAtPlot) const
 {
 	VALIDATE_OBJECT();
 	int iRange = 0;
 	int iHeal = 0;
-	if (plot() == NULL)
+	// Vox Deorum: check the aura against the destination tile when forecasting
+	if (pAtPlot == NULL)
 	{
-		return 0;
+		pAtPlot = plot();
+		if (pAtPlot == NULL)
+			return 0;
 	}
 
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
@@ -24568,14 +24574,14 @@ int CvUnit::GetHealEnemyTerritoryFromNearbyUnit() const
 	{
 		//first quick check with a large, fixed distance
 		CvPlot* pUnitPlot = GC.getMap().plotByIndexUnchecked(it->second);
-		if (plotDistance(pUnitPlot->getX(), pUnitPlot->getY(), getX(), getY()) > 4)
+		if (plotDistance(pUnitPlot->getX(), pUnitPlot->getY(), pAtPlot->getX(), pAtPlot->getY()) > 4)
 			continue;
 
 		CvUnit* pUnit = kPlayer.getUnit(it->first);
 		if (pUnit && pUnit->getNearbyHealEnemyTerritory() != 0 && pUnit != this)
 		{
 			iRange = pUnit->GetNearbyUnitPromotionsRange();
-			if (plotDistance(getX(), getY(), pUnit->getX(), pUnit->getY()) <= iRange)
+			if (plotDistance(pAtPlot->getX(), pAtPlot->getY(), pUnit->getX(), pUnit->getY()) <= iRange)
 			{
 				if (pUnit->getGiveDomain() != NO_DOMAIN && (pUnit->getGiveDomain() == getDomainType()))
 				{
@@ -24586,14 +24592,17 @@ int CvUnit::GetHealEnemyTerritoryFromNearbyUnit() const
 	}
 	return iHeal;
 }
-int CvUnit::GetHealNeutralTerritoryFromNearbyUnit() const
+int CvUnit::GetHealNeutralTerritoryFromNearbyUnit(const CvPlot* pAtPlot) const
 {
 	VALIDATE_OBJECT();
 		int iRange = 0;
 	int iHeal = 0;
-	if (plot() == NULL)
+	// Vox Deorum: check the aura against the destination tile when forecasting
+	if (pAtPlot == NULL)
 	{
-		return 0;
+		pAtPlot = plot();
+		if (pAtPlot == NULL)
+			return 0;
 	}
 
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
@@ -24602,14 +24611,14 @@ int CvUnit::GetHealNeutralTerritoryFromNearbyUnit() const
 	{
 		//first quick check with a large, fixed distance
 		CvPlot* pUnitPlot = GC.getMap().plotByIndexUnchecked(it->second);
-		if (plotDistance(pUnitPlot->getX(), pUnitPlot->getY(), getX(), getY()) > 4)
+		if (plotDistance(pUnitPlot->getX(), pUnitPlot->getY(), pAtPlot->getX(), pAtPlot->getY()) > 4)
 			continue;
 
 		CvUnit* pUnit = kPlayer.getUnit(it->first);
 		if (pUnit && pUnit->getNearbyHealNeutralTerritory() != 0 && pUnit != this)
 		{
 			iRange = pUnit->GetNearbyUnitPromotionsRange();
-			if (plotDistance(getX(), getY(), pUnit->getX(), pUnit->getY()) <= iRange)
+			if (plotDistance(pAtPlot->getX(), pAtPlot->getY(), pUnit->getX(), pUnit->getY()) <= iRange)
 			{
 				if (pUnit->getGiveDomain() != NO_DOMAIN && (pUnit->getGiveDomain() == getDomainType()))
 				{
@@ -24620,14 +24629,17 @@ int CvUnit::GetHealNeutralTerritoryFromNearbyUnit() const
 	}
 	return iHeal;
 }
-int CvUnit::GetHealFriendlyTerritoryFromNearbyUnit() const
+int CvUnit::GetHealFriendlyTerritoryFromNearbyUnit(const CvPlot* pAtPlot) const
 {
 	VALIDATE_OBJECT();
 	int iRange = 0;
 	int iHeal = 0;
-	if (plot() == NULL)
+	// Vox Deorum: check the aura against the destination tile when forecasting
+	if (pAtPlot == NULL)
 	{
-		return 0;
+		pAtPlot = plot();
+		if (pAtPlot == NULL)
+			return 0;
 	}
 
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
@@ -24636,14 +24648,14 @@ int CvUnit::GetHealFriendlyTerritoryFromNearbyUnit() const
 	{
 		//first quick check with a large, fixed distance
 		CvPlot* pUnitPlot = GC.getMap().plotByIndexUnchecked(it->second);
-		if (plotDistance(pUnitPlot->getX(), pUnitPlot->getY(), getX(), getY()) > 4)
+		if (plotDistance(pUnitPlot->getX(), pUnitPlot->getY(), pAtPlot->getX(), pAtPlot->getY()) > 4)
 			continue;
 
 		CvUnit* pUnit = kPlayer.getUnit(it->first);
 		if (pUnit && pUnit->getNearbyHealFriendlyTerritory() != 0 && pUnit != this)
 		{
 			iRange = pUnit->GetNearbyUnitPromotionsRange();
-			if (plotDistance(getX(), getY(), pUnit->getX(), pUnit->getY()) <= iRange)
+			if (plotDistance(pAtPlot->getX(), pAtPlot->getY(), pUnit->getX(), pUnit->getY()) <= iRange)
 			{
 				if (pUnit->getGiveDomain() != NO_DOMAIN && (pUnit->getGiveDomain() == getDomainType()))
 				{
