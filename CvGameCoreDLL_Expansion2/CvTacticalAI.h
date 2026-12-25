@@ -1268,8 +1268,8 @@ public:
 	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
 };
 
-// The one general, admiral and sapper that support placement moves, each the first one offered that passes its gate.
-// The attack forecast counts these same units as able to reach an attack.
+// The one general, admiral and sapper that support placement moves, chosen once on the search root. The attack
+// forecast counts these same units as able to reach an attack.
 struct SSupportSlots
 {
 	// Starts with every slot free.
@@ -1278,9 +1278,39 @@ struct SSupportSlots
 	// Takes the slots a support unit fills. Returns false for any other unit and when a slot it needs is taken.
 	bool Claim(const CvUnit* pUnit);
 
+	// Whether this unit fills a slot.
+	bool Holds(const CvUnit* pUnit) const { return pUnit && (pUnit == pGeneral || pUnit == pAdmiral || pUnit == pSapper); }
+
 	const CvUnit* pGeneral;
 	const CvUnit* pAdmiral;
 	const CvUnit* pSapper;
+};
+
+// An attack the search root offers, with the plots a bonus would count on: an attacker's firing positions, or an enemy
+// city with no attacker.
+struct SSupportAttack
+{
+	const CvUnit* pAttacker;
+	vector<const CvPlot*> origins;
+};
+
+// A unit that could fill one support slot, rated by the bonus its move could add.
+struct SSupportCandidate
+{
+	// Starts unrated.
+	explicit SSupportCandidate(const CvUnit* pCandidate) : pUnit(pCandidate), iGain(0), bCovers(false) {}
+
+	// A larger gain goes first. On equal gain, a unit that covers nothing where it stands goes first.
+	bool operator<(const SSupportCandidate& other) const
+	{
+		if (iGain != other.iGain)
+			return iGain > other.iGain;
+		return !bCovers && other.bCovers;
+	}
+
+	const CvUnit* pUnit;
+	int iGain;
+	bool bCovers; // it already covers an attack from where it stands
 };
 
 class CvBasePosition
@@ -1501,6 +1531,11 @@ protected:
 	friend class CvTactPosStorage;
 	friend class CvCombatPlacement;
 
+	// the root reads that chooseSupportUnits rates its candidates with
+	void findSupportAttacks(vector<SSupportAttack>& attacks, vector<SSupportAttack>& cities) const;
+	bool isSafeSupportStop(const CvUnit* pSupport, const CvPlot* pStop) const;
+	bool hasSafeSupportStop(const CvUnit* pSupport) const;
+
 public:
 
 	//hard cap on the number of tactical plots stored per position (see
@@ -1579,6 +1614,8 @@ public:
 	bool HasCitySupport() const { return bHasSiegetower; }
 	// The support units offered to this search that placement may move.
 	const SSupportSlots& getSupportSlots() const { return supportSlots; }
+	// Chooses the general, admiral and sapper support placement moves, once on the root.
+	void chooseSupportUnits(const vector<const CvUnit*>& ourUnits);
 
 	//debugging
 	void dumpPlotStatus(const char* fname) const;
