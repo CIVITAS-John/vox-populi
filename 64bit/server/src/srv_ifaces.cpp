@@ -12,6 +12,7 @@
 #include "remote/srv_remote_savemods.h"
 #include <FireWorks/FTempHeap.h>
 #include <stdio.h>
+#include <share.h>
 #include <stdarg.h>
 #include <deque>
 #include <functional>
@@ -1008,6 +1009,8 @@ public:
 	SrvLogFile(const char* szName, bool bWrite) : m_pFile(NULL), m_iOpenErr(0)
 	{
 		strncpy_s(m_szName, szName, _TRUNCATE);
+		// Vox Deorum: publish scorer startup diagnostics while the game is still running.
+		m_bScorerStarting = !_stricmp(m_szName, "TacticalInference.log");
 		MultiByteToWideChar(CP_ACP, 0, m_szName, -1, m_wszName, MAX_PATH);
 		if(bWrite)
 		{
@@ -1015,7 +1018,15 @@ public:
 			sprintf_s(szPath, "%s\\Logs\\%s", SrvRunDir(), m_szName);
 			// ticket 5126: a log stays open until the end (CloseAll), one C runtime stream each; the open's error is kept
 			// for the report (EMFILE was the cause when --dll-logs passed the runtime's 512 streams)
-			m_iOpenErr = fopen_s(&m_pFile, szPath, "w");
+			// Vox Deorum: allow the startup check to read the live log while keeping writes exclusive.
+			if(m_bScorerStarting)
+			{
+				m_pFile = _fsopen(szPath, "w", _SH_DENYWR);
+				if(!m_pFile)
+					m_iOpenErr = errno;
+			}
+			else
+				m_iOpenErr = fopen_s(&m_pFile, szPath, "w");
 			if(!m_pFile && !m_iOpenErr)
 				m_iOpenErr = -1;
 		}
@@ -1042,7 +1053,7 @@ private:
 			return;
 		const bool bWatch = !_stricmp(m_szName, "custommods.log");
 		char sz[2048];
-		if(bWatch)
+		if(bWatch || m_bScorerStarting)
 		{
 			va_list c;
 			va_copy(c, v);
@@ -1052,6 +1063,13 @@ private:
 		fputs(szPrefix, m_pFile);
 		vfprintf(m_pFile, szFormat, v);
 		fputc('\n', m_pFile);
+		// Vox Deorum: return to buffered logging for the high-volume decision trace.
+		if(m_bScorerStarting)
+		{
+			fflush(m_pFile);
+			if(strstr(sz, "Tactical scorer ready:"))
+				m_bScorerStarting = false;
+		}
 		// ticket 0681: the DLL's save data hash mismatch (CvGame::Read) is told to the player (srv_remote_savemods.h);
 		// ticket 0744: after the line is in the file, since its first "Deserialization Error" ends the server here
 		// (remote mode; the end closes this file)
@@ -1059,6 +1077,7 @@ private:
 			SrvSaveMods::OnDllLog(m_szName, sz);
 	}
 	FILE* m_pFile;
+	bool m_bScorerStarting;
 	int m_iOpenErr;
 	char m_szName[MAX_PATH];
 	wchar_t m_wszName[MAX_PATH];
