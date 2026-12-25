@@ -218,7 +218,7 @@ std::vector<size_t> PlausibleRows(const std::vector<double>& scores, double shar
     {
         ranks.resize(order.size());
         first->legalRows = order.size();
-        // Report the model's confidence even when row-outcome changes the cutoff.
+        // Report the model's confidence even when outcome changes the cutoff.
         double rawTotal = total;
         if (temperature != 1.0)
         {
@@ -613,41 +613,6 @@ DecoderOutcome ReplayTeacherPlan(DecoderWalk* walk)
 }
 
 } // namespace
-
-// Matches the decoder names templates use.
-bool ParseDecoderKind(const std::string& name, DecoderKind* kind)
-{
-    static const std::pair<const char*, DecoderKind> names[] = {
-        {"greedy", DECODER_GREEDY}, {"sampled", DECODER_SAMPLED}, {"outcome-beam", DECODER_OUTCOME_BEAM},
-        {"null", DECODER_NULL}, {"teacher", DECODER_TEACHER}, {"row-outcome", DECODER_ROW_OUTCOME}};
-    for (const auto& entry : names)
-        if (name == entry.first)
-        {
-            *kind = entry.second;
-            return true;
-        }
-    return false;
-}
-
-// Names a decoder as templates do.
-const char* DecoderKindName(DecoderKind kind)
-{
-    switch (kind)
-    {
-    case DECODER_SAMPLED: return "sampled";
-    case DECODER_OUTCOME_BEAM: return "outcome-beam";
-    case DECODER_ROW_OUTCOME: return "row-outcome";
-    case DECODER_NULL: return "null";
-    case DECODER_TEACHER: return "teacher";
-    default: return "greedy";
-    }
-}
-
-// All decoders except null and teacher score nodes with a model.
-bool DecoderNeedsModel(DecoderKind kind)
-{
-    return kind != DECODER_NULL && kind != DECODER_TEACHER;
-}
 
 // Mixes one more value into a seed.
 std::uint64_t MixDecoderSeed(std::uint64_t seed, std::uint64_t value)

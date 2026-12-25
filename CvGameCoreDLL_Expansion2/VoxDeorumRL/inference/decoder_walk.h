@@ -10,6 +10,7 @@
 #include "prediction.h"
 #endif
 #include "candidate_selection.h"
+#include "decoder_settings.h"
 #include "forward.h"
 #include "plan_rows.h"
 
@@ -31,18 +32,6 @@
 // depth's forwards go to the queue together, and the host is asked about a row at a node only once. Each
 // draw still spends its own budgets as it would alone, so a draw past a budget ends by itself with
 // reason budget, and the first draw's plan does not depend on the others.
-
-// The decoders a supplied variant can name. Value 4 is retired and stays unused.
-enum DecoderKind { DECODER_GREEDY, DECODER_SAMPLED, DECODER_NULL, DECODER_TEACHER,
-    DECODER_ROW_OUTCOME = 5, DECODER_OUTCOME_BEAM };
-constexpr double kDefaultPlausibleShare = 0.9;
-
-// Returns the decoder a template names, or false for an unknown name.
-bool ParseDecoderKind(const std::string& name, DecoderKind* kind);
-// Returns a decoder's template name.
-const char* DecoderKindName(DecoderKind kind);
-// Answers whether a decoder scores nodes with a model.
-bool DecoderNeedsModel(DecoderKind kind);
 
 // Limits on one draw: applied command trials, nodes visited, and model calls along its path. A trial
 // past its limit is kept as the draw's cut choice. Past `deadline` wall seconds a response is marked late;
@@ -121,7 +110,7 @@ struct DecoderSettings
 {
     DecoderKind kind = DECODER_GREEDY;
     RepairExclusions exclusions;
-    double temperature = 1.0;
+    double temperature = decoderLimits.temperature;
     DecoderBudgets budgets;
     std::uint64_t seed = 0U;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
