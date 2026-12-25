@@ -7691,8 +7691,11 @@ const STacticalAssignment* CvBasePosition::getLatestAssignment(int iUnitID) cons
 
 
 //try to detect simple permutations in the unit assigments which result in equivalent results
-static bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other)
+//the caller knows that the first nShared assignments are the same in both positions, so they are not compared
+static bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other, size_t nShared)
 {
+	const size_t nFirst = max(nShared, ref->getFirstInterestingAssignment());
+
 	//self comparison is false by definition!
 	if (ref == other)
 		return false;
@@ -7704,7 +7707,7 @@ static bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition
 	//now check the scores (ignoring any extra moves in other)
 	int iRefScore = 0;
 	int iOtherScore = 0;
-	for (size_t i = ref->getFirstInterestingAssignment(); i < ref->GetNumAssignments(); i++)
+	for (size_t i = nFirst; i < ref->GetNumAssignments(); i++)
 	{
 		iRefScore += ref->GetAssignment(i).Score();
 		iOtherScore += other->GetAssignment(i).Score();
@@ -7720,7 +7723,7 @@ static bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition
 	bool mismatch = false;
 	//the "other" may have more moves assigned but they should all be of type FINISH ...
 	//for performance do the iteration in reverse; we expect the differences at the end
-	for (size_t i = ref->GetNumAssignments() - 1; i >= ref->getFirstInterestingAssignment(); i--)
+	for (size_t i = ref->GetNumAssignments(); i-- > nFirst; )
 	{
 		//ignore matching elements
 		if (ref->GetAssignment(i) == other->GetAssignment(i))
@@ -10476,7 +10479,8 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, *this);
 	const int iFromTradeScore = bCombatUnit ? GetTradeStepScore(unit.pUnit, assumedUnitPlot, *this) : 0;
 
-	CvTacticalPosition tempPosition;
+	//GetNextPosition sets this up for each use, so all calls share one position and its buffers
+	static CvTacticalPosition tempPosition;
 	int iOldPlotDistanceToTarget = bTargetDistanceRelevant ? TacticalAIHelpers::GetPlotDistanceToTarget(unit.iPlotIndex, pUnit->getDomainType()) : 0;
 	if (iOldPlotDistanceToTarget < TACTICAL_COMBAT_MAX_TARGET_DISTANCE)
 		iOldPlotDistanceToTarget = TACTICAL_COMBAT_MAX_TARGET_DISTANCE;
@@ -12996,20 +13000,20 @@ bool SComboMove::addMove(const STacticalAssignment& move)
 }
 
 //try to detect whether this new position is equivalent to one we already have
-static bool tacticalPositionIsEquivalentToAnyChild(const CvTacticalPosition* ref, const CvTacticalPosition* current)
+static bool tacticalPositionIsEquivalentToAnyChild(const CvTacticalPosition* ref, const CvTacticalPosition* current, size_t nShared)
 {
 	//go depth first
 	const vector<CvTacticalPosition*>& children = current->getChildren();
 	for (size_t i = 0; i < children.size(); i++)
 	{
-		bool bMatch = tacticalPositionIsEquivalentToAnyChild(ref, children[i]);
+		bool bMatch = tacticalPositionIsEquivalentToAnyChild(ref, children[i], nShared);
 		if (bMatch)
 			return bMatch;
 	}
 
 	// Vox Deorum: sweeps over different tiles can engage different interceptors depending on their order,
 	// so equal assignment sets are only equivalent when the interceptor state and the damage records match too
-	return positionIsEquivalent(ref, current) && (!MOD_VOX_TACTICAL_AIR_SEARCH || ref->airStateEquals(*current));
+	return positionIsEquivalent(ref, current, nShared) && (!MOD_VOX_TACTICAL_AIR_SEARCH || ref->airStateEquals(*current));
 }
 
 bool CvTacticalPosition::isUnique(int levels) const
@@ -13023,7 +13027,8 @@ bool CvTacticalPosition::isUnique(int levels) const
 	}
 
 	//then recurse downwards to all leaves
-	return !tacticalPositionIsEquivalentToAnyChild(this, start);
+	//every position below start begins with start's assignments
+	return !tacticalPositionIsEquivalentToAnyChild(this, start, start->GetNumAssignments());
 }
 
 struct TacticalPosition_PairCompareFirst
@@ -14303,7 +14308,7 @@ static bool supportPositionIsEquivalentToAnyChild(const CvSupportPosition* ref, 
 			return bMatch;
 	}
 
-	return positionIsEquivalent(ref->GetTacticalPosition(), current->GetTacticalPosition()) && positionIsEquivalent(ref, current);
+	return positionIsEquivalent(ref->GetTacticalPosition(), current->GetTacticalPosition(), 0) && positionIsEquivalent(ref, current, 0);
 }
 
 bool CvSupportPosition::isUnique(int levels) const

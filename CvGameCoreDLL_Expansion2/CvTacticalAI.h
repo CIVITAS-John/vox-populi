@@ -1644,7 +1644,7 @@ public:
 	//debugging
 	unsigned long long getID() const { return iID; }
 
-	friend bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other);
+	friend bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other, size_t nShared);
 };
 
 // Vox Deorum: the military flavors that bend native tactical scoring, in the slot order the
