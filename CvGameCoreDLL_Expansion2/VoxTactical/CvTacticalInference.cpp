@@ -430,7 +430,7 @@ namespace
 		return std::to_string(world) + ":" + std::to_string(sequence);
 	}
 
-	// Vox Deorum: keep raw evidence in one CSV row per executed prediction, separate from the readable log.
+	// Vox Deorum: keep raw evidence in one CSV row per executed plan, separate from the readable log.
 	void LogPrediction(const LiveEngagement& request, int attempt, const Prediction& prediction,
 		const vector<UnitRef>& participants, const PolicyCommandList& commands,
 		const std::string& before, const std::string& after, const char* status)
@@ -452,9 +452,14 @@ namespace
 		line << GC.getGame().getGameTurn() << ',' << int(request.player) << ',' << commandId << ',' << engagement
 			<< ',' << attempt << ',' << status << ',' << prediction.decoder << ',' << SearchIntentName(request.intent)
 			<< ',' << request.RequestTargetPlotIndex() << ',' << request.operationId << ',' << request.battlefieldZoneId
-			<< ',' << before << ',' << after << ',' << (GC.getGame().getWinner() != NO_TEAM) << ',' << *prediction.grade;
+			<< ',' << before << ',' << after << ',' << (GC.getGame().getWinner() != NO_TEAM) << ',';
+		if (prediction.grade) line << *prediction.grade;
 		for (int flavor : prediction.flavors) line << ',' << flavor;
-		for (double value : prediction.row) line << ',' << value;
+		for (double value : prediction.row)
+		{
+			line << ',';
+			if (prediction.grade) line << value;
+		}
 		line << ',';
 		for (size_t i = 0; i < participants.size(); ++i)
 			line << (i ? ";" : "") << participants[i].id;
@@ -518,11 +523,13 @@ namespace
 			reason = draw.outcome.reason;
 			return Outcome::ProviderFailure;
 		}
+		const auto& d = nodes.Decision();
+		prediction = {{}, {}, DecoderKindName(decoder.kind),
+			{d.flavor_risk, d.flavor_occupation, d.flavor_attrition, d.flavor_hold_city, d.flavor_hold_ground, d.flavor_gold}};
 		if (draw.outcome.lastRow && draw.outcome.rowGrade && std::isfinite(*draw.outcome.rowGrade))
 		{
-			const auto& d = nodes.Decision();
-			prediction = {draw.outcome.rowGrade, *draw.outcome.lastRow, DecoderKindName(decoder.kind),
-				{d.flavor_risk, d.flavor_occupation, d.flavor_attrition, d.flavor_hold_city, d.flavor_hold_ground, d.flavor_gold}};
+			prediction.grade = draw.outcome.rowGrade;
+			prediction.row = *draw.outcome.lastRow;
 		}
 		commands = draw.commands;
 		// Vox Deorum: beam already leaves the provider on its winning path.
@@ -643,17 +650,18 @@ namespace
 				SOperationalTimer timer(report.bTiming ? &report.searchNs : NULL);
 				result.outcome = Propose(request, number, repair, commands, expansion, refused, reason, prediction);
 			}
-			const bool record = result.outcome == Outcome::Done && prediction.grade && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled;
+			const bool executed = result.outcome == Outcome::Done;
+			const bool record = executed && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled;
 			const std::string before = record ? Boundary(player) : "";
-			if (result.outcome == Outcome::Done && !expansion.assignments.empty())
+			if (executed && !expansion.assignments.empty())
 				Execute(request, gate, report, expansion, result, refused);
 			result.failureReason = reason.c_str();
 			const auto decision = Decide(result, budget);
-			if (record)
+			if (executed)
 			{
 				const char* status = decision.next == Next::Complete ? "policy" : decision.next == Next::Fallback ? "native" :
 					decision.next == Next::Repair ? "repair" : decision.next == Next::Continue ? "continue" : "resolved";
-				LogPrediction(request, number, prediction, repair.participants, commands, before, Boundary(player), status);
+				LogPrediction(request, number, prediction, repair.participants, commands, before, record ? Boundary(player) : "", status);
 			}
 			if (decision.charge) ++budget.failed;
 			UpdateExclusions(repair.exclusions, decision.next, result, commands, refused);
@@ -669,13 +677,8 @@ namespace
 				Log(request, number, decision.charge ? "repair" : "continue", reason);
 				continue;
 			}
-			if (decision.next == Next::Complete && prediction.grade)
-			{
-				CvString summary;
-				summary.Format("%s predicted=%+.4f", SearchIntentName(request.intent), *prediction.grade);
-				reason = summary.c_str();
-			}
-			Log(request, number, decision.next == Next::Complete ? "policy" : "resolved", reason);
+			if (decision.next != Next::Complete)
+				Log(request, number, "resolved", reason);
 			return true;
 		}
 		return true;
