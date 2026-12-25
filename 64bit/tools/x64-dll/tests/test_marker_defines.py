@@ -146,19 +146,19 @@ def test_the_speed_packages_of_5277(tmp_path, monkeypatch):
     assert [a for a in b.cl_args(full, "release", True, None, None) if "VP64_" in a] == []
 
 
-P5381 = ["VP64_SPEED_P3", "VP64_SPEED_P5", "VP64_SPEED_P6", "VP64_SPEED_P7", "VP64_SPEED_P11"]
+P5381 = ["VP64_SPEED_P3", "VP64_SPEED_P3_TA17", "VP64_SPEED_P5", "VP64_SPEED_P6", "VP64_SPEED_P7", "VP64_SPEED_P11"]
 
 
 def test_the_speed_packages_of_5381(tmp_path, monkeypatch):
     # ticket 5381 (beta 8's pin batch): epic 0562's P3, P5, P6, P7 and P11 go on with their marker headers after P4,
-    # in that order; PO1 rides the policy row (its code is in the policy package's files); P3's TA11 and TA17 stay off;
+    # in that order; PO1 rides the policy row (its code is in the policy package's files); P3's TA11 stays off;
     # the source of 5277's pin b2690b0e1 (eight markers) gains only PO1 (no PO1 code there) and none of the five;
     # the opt-out turns them off too
     old8 = ("VP64HiddenEmbark.h", "VP64SpeedDanger.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
             "VP64SpeedPolicy.h", "VP64SpeedMissionary.h", "VP64SpeedTrade.h", "VP64SpeedP4.h")
     new5 = ("VP64SpeedP3.h", "VP64SpeedP5.h", "VP64SpeedP6.h", "VP64SpeedP7.h", "VP64SpeedP11.h")
-    for h, d in zip(new5, P5381):
-        assert b.marker_defines(source(tmp_path / h, h)) == [d]
+    for h, ds in zip(new5, [P5381[:2]] + [[d] for d in P5381[2:]]):
+        assert b.marker_defines(source(tmp_path / h, h)) == ds
     allm = old8 + new5
     want = ["VP64_HIDDEN_EMBARK", "VP64_SPEED_DANGER", "VP64_SPEED_DANGER_DG7", "VP64_DEFER_AI_DIPLOMACY",
             "VP64_SPEED_SMALLHEAP", "VP64_SPEED_POLICY", "VP64_SPEED_PO1", "VP64_SPEED_MISSIONARY"] + TRADE + [
@@ -166,10 +166,10 @@ def test_the_speed_packages_of_5381(tmp_path, monkeypatch):
     assert b.marker_defines(source(tmp_path / "a", *reversed(allm))) == want
     got = b.cl_args(source(tmp_path / "a2", *allm), "release", True, None, None)
     at = got.index("/DVP64_SPEED_P4")
-    assert got[at + 1:at + 6] == ["/D" + d for d in P5381]
+    assert got[at + 1:at + 1 + len(P5381)] == ["/D" + d for d in P5381]
     old = b.cl_args(source(tmp_path / "o", *old8), "release", True, None, None)
     assert not any(a in old for a in ["/D" + d for d in P5381])
-    assert not any("TA11" in d or "TA17" in d for _, ds in b.MARKER_DEFINES for d in ds)
+    assert not any("TA11" in d for _, ds in b.MARKER_DEFINES for d in ds)
     full = source(tmp_path / "f", *allm)
     monkeypatch.setenv(b.MARKER_OPT_OUT_ENV, "0")
     assert b.marker_defines(full) == []

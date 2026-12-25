@@ -716,8 +716,9 @@ MARKER_DEFINES = (
     ('VP64SpeedTrade.h', ('VP64_SPEED_TRADE', 'VP64_SPEED_TRADE_TR4', 'VP64_SPEED_TRADE_TR7',
                           'VP64_SPEED_TRADE_TR8')),         # ticket 5320's trade package (epic 0562), shipped by 5277
     ('VP64SpeedP4.h', ('VP64_SPEED_P4',)),                  # ticket 5323's P4 package (epic 0562), shipped by 5277
-    # epic 0562's packages shipped by 5381 (beta 8); P3's TA11 and TA17 stay off (no row: VP64_SPEED_P3_TA11/_TA17)
-    ('VP64SpeedP3.h', ('VP64_SPEED_P3',)),                  # tickets 5321/5362's P3 (tactical AI)
+    # epic 0562's packages shipped by 5381 (beta 8); P3's TA11 stays off (no row: VP64_SPEED_P3_TA11)
+    # Vox Deorum: TA17 is on. Headless games skip the tactical search's Sleep(1); the desktop client keeps it.
+    ('VP64SpeedP3.h', ('VP64_SPEED_P3', 'VP64_SPEED_P3_TA17')),  # tickets 5321/5362's P3 (tactical AI)
     ('VP64SpeedP5.h', ('VP64_SPEED_P5',)),                  # ticket 5322's P5 (path finder quick items)
     ('VP64SpeedP6.h', ('VP64_SPEED_P6',)),                  # ticket 5325's P6 (path finder kept values, needs P5)
     ('VP64SpeedP7.h', ('VP64_SPEED_P7',)),                  # ticket 5324's P7 (homeland, builder tasking, military)

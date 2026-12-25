@@ -58,10 +58,10 @@
 #endif
 
 // TA17: true when the DLL runs in the server's headless mode, where no ui thread waits for the game-core lock: the
-// server process (server.exe) started without --remote (server/src/srv_main.cpp: remote mode, the one with the EXE's
-// ui thread, is chosen by that argument alone). Any other host, or a command line that cannot be read, counts as not
-// headless, so the hand-over stays. Read once; constant afterwards. Its own define: without it P3 keeps every
-// hand-over on every host, as the client does.
+// server process (VP64Server.exe, or server.exe in older builds) started without --remote (server/src/srv_main.cpp:
+// remote mode, the one with the EXE's ui thread, is chosen by that argument alone). Any other host, or a command
+// line that cannot be read, counts as not headless, so the hand-over stays. Read once; constant afterwards. Its own
+// define: without it P3 keeps every hand-over on every host, as the client does.
 #if defined(VP64_SPEED_P3_TA17)
 inline bool VP64P3ComputeHeadlessHost()
 {
@@ -71,7 +71,8 @@ inline bool VP64P3ComputeHeadlessHost()
 		return false;
 	const char* szName = strrchr(szPath, '\\');
 	szName = szName ? szName + 1 : szPath;
-	if (_stricmp(szName, "server.exe") != 0)
+	// Vox Deorum: the server program is VP64Server.exe since ticket 5135
+	if (_stricmp(szName, "VP64Server.exe") != 0 && _stricmp(szName, "server.exe") != 0)
 		return false;
 	const char* szCmd = GetCommandLineA();
 	if (szCmd == NULL)
