@@ -2042,6 +2042,10 @@ protected:
 
 	//the number of assignments when each support group ended, ie when the search moved on to the next attack
 	vector<size_t> supportGroupEnds;
+
+	// Vox Deorum: our great generals, admirals and siege towers that placement does not move, from their current tiles.
+	// The search never moves them, so the list is fixed for the whole search and includes units outside the battle.
+	vector<const CvUnit*> stationarySupportUnits;
 	size_t addChild(CvSupportPosition* pChild);
 	bool removeChild(CvSupportPosition* pChild);
 
@@ -2082,6 +2086,8 @@ public:
 
 	bool HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const;
 	int GetCityAttackBonus(int iPlotIndex) const;
+	// Vox Deorum: whether a stationary general (or admiral) already covers a unit of this domain on the plot
+	bool IsCoveredByStationary(bool bAdmiral, DomainTypes eDomain, int iPlotIndex) const;
 	int GetUnitDanger(const SUnitStats& unit, const CvPlot* pPlot, const CvUnit*& pDefender, int& iDefenderDamage) const;
 	const CvPlot* GetCenterOfMass() const { return pCenterOfMass; }
 	int GetLastFromAttackPlotIndex() const { return iLastFromAttackPlotIndex; }

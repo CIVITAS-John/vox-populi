@@ -13289,6 +13289,20 @@ const STacticalAssignment* CvTacticalPosition::getSupportCheckpointAttack() cons
 	return NULL;
 }
 
+// Vox Deorum: whether a stationary support unit's aura reaches a plot. As in the placed area effects, the aura serves
+// only the provider's own domain and stops while the provider is embarked. A NO_DOMAIN effect, such as a siege tower's
+// city attack bonus, serves every domain and keeps working while the tower is embarked.
+static bool StationarySupportReaches(const CvUnit* pSupport, DomainTypes eDomain, int iPlotIndex)
+{
+	if (!pSupport->plot())
+		return false;
+	if (eDomain != NO_DOMAIN && (pSupport->isEmbarked() || pSupport->getDomainType() != eDomain))
+		return false;
+
+	int iEffectRange = pSupport->GetAuraRangeChange() + /*2*/ GD_INT_GET(GREAT_GENERAL_RANGE);
+	return iEffectRange >= plotDistance(pSupport->plot()->GetPlotIndex(), iPlotIndex);
+}
+
 // Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h
 STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlot* pPlot, int iAssumedMovesLeft, const CvSupportPosition& assumedPosition, eUnitMoveEvalMode evalMode, bool bLastPosition)
 {
@@ -13405,6 +13419,10 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 							continue;
 
 						if (pUnit->IsGreatAdmiral() && pLoopUnit->getDomainType() != DOMAIN_SEA)
+							continue;
+
+						// Vox Deorum: a unit that a stationary general or admiral already covers earns nothing more here
+						if (assumedPosition.IsCoveredByStationary(pUnit->IsGreatAdmiral(), pLoopUnit->getDomainType(), it->iPlotIndex))
 							continue;
 
 						const CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
@@ -13548,6 +13566,22 @@ bool CvSupportPosition::HasCombatBonus(int iPlotIndex, DomainTypes eDomain) cons
 		return true;
 	}
 
+	// Vox Deorum: a general that placement does not move still gives its aura where it stands
+	return IsCoveredByStationary(eDomain == DOMAIN_SEA, eDomain, iPlotIndex);
+}
+
+bool CvSupportPosition::IsCoveredByStationary(bool bAdmiral, DomainTypes eDomain, int iPlotIndex) const
+{
+	for (vector<const CvUnit*>::const_iterator it = stationarySupportUnits.begin(); it != stationarySupportUnits.end(); ++it)
+	{
+		const CvUnit* pUnit = *it;
+		if (bAdmiral ? !pUnit->IsGreatAdmiral() : !pUnit->IsGreatGeneral())
+			continue;
+
+		if (StationarySupportReaches(pUnit, eDomain, iPlotIndex))
+			return true;
+	}
+
 	return false;
 }
 
@@ -13558,6 +13592,20 @@ int CvSupportPosition::GetCityAttackBonus(int iPlotIndex) const
 
 	const vector<SUnitStats>& availableUnits_r = availableUnits.read();
 	const vector<SUnitStats>& notQuiteFinishedUnits_r = notQuiteFinishedUnits.read();
+
+	// Vox Deorum: a siege tower that placement does not move counts at its current tile, at half strength at the edge
+	for (vector<const CvUnit*>::const_iterator it = stationarySupportUnits.begin(); it != stationarySupportUnits.end(); ++it)
+	{
+		const CvUnit* pUnit = *it;
+
+		if (!pUnit->IsSapper() || !StationarySupportReaches(pUnit, NO_DOMAIN, iPlotIndex))
+			continue;
+
+		int iEffectRange = pUnit->GetAuraRangeChange() + /*2*/ GD_INT_GET(GREAT_GENERAL_RANGE);
+		int iPlotDist = plotDistance(iPlotIndex, pUnit->plot()->GetPlotIndex());
+
+		iMaxBuff = max(iMaxBuff, iEffectRange == iPlotDist ? 1 : 2);
+	}
 
 	for (vector<SUnitStats>::const_iterator it = availableUnits_r.begin(); it != availableUnits_r.end(); ++it)
 	{
@@ -14050,6 +14098,26 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 		}
 	}
 
+	// Vox Deorum: the support units the search does not claim stay where they stand, so they count for every attack.
+	// Units outside ourUnits count too, which the battle's unit list would miss.
+	stationarySupportUnits.clear();
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	int iLoop = 0;
+	for (CvUnit* pLoopUnit = kPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = kPlayer.nextUnit(&iLoop))
+	{
+		if (!pLoopUnit->IsGreatGeneral() && !pLoopUnit->IsGreatAdmiral() && !pLoopUnit->IsSapper())
+			continue;
+
+		if (pLoopUnit == supportSlots.pGeneral || pLoopUnit == supportSlots.pAdmiral || pLoopUnit == supportSlots.pSapper)
+			continue;
+
+		// cargo sits on its carrier's plot, so it does not give its aura from there
+		if (pLoopUnit->isCargo() || !pLoopUnit->plot())
+			continue;
+
+		stationarySupportUnits.push_back(pLoopUnit);
+	}
+
 	pCenterOfMass = CalculateCenterOfMass(finalCombatPositionUnits_w);
 }
 
@@ -14093,6 +14161,7 @@ void CvSupportPosition::initFromParent(const CvSupportPosition& parent)
 	movePlotUpdateFlagA = parent.movePlotUpdateFlagA;
 	movePlotUpdateFlagB = parent.movePlotUpdateFlagB;
 	supportSlots = parent.supportSlots;
+	stationarySupportUnits = parent.stationarySupportUnits;
 	iLastFromAttackPlotIndex = parent.iLastFromAttackPlotIndex;
 	iLastToAttackPlotIndex = parent.iLastToAttackPlotIndex;
 	eLastAttackerDomain = parent.eLastAttackerDomain;
