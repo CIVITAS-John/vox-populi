@@ -225,13 +225,18 @@ int CustomMods::getOption(const string& sOption, int defValue)
 
 		Database::Results kResults;
 		DB.SelectAll(kResults, MOD_DB_TABLE);
+		m_optionNumbers.clear(); // Vox Deorum: a row removed before a reload is absent again.
 
 		while (kResults.Step())
 		{
 			const char* szName = kResults.GetText(MOD_DB_COL_NAME);
 			const int iDbUpdates = kResults.GetInt(MOD_DB_COL_DBUPDATES);
+			// Vox Deorum: read the type and number before integer coercion. Text and NULL stay apart from
+			// zero, so a strict reader can refuse them.
+			const Database::ColumnTypes eType = kResults.ColumnType(kResults.ColumnPosition(MOD_DB_COL_VALUE));
+			double dValue = eType == Database::COLTYPE_INT || eType == Database::COLTYPE_FLOAT ?
+				kResults.GetDouble(MOD_DB_COL_VALUE) : std::numeric_limits<double>::quiet_NaN();
 			int iValue = kResults.GetInt(MOD_DB_COL_VALUE);
-			double dValue = kResults.GetDouble(MOD_DB_COL_VALUE);
 
 			bool bPrefixError = (strncmp(szName, szBadPrefix, strlen(szBadPrefix)) == 0);
 
@@ -286,7 +291,7 @@ int CustomMods::getOption(const string& sOption, int defValue)
 
 			CUSTOMLOG("%s: %s = %d", (bPrefixError ? "PREFIX ERROR" : "Cache"), szName, iValue);
 			m_options[string(szName)] = iValue;
-			m_optionDoubles[string(szName)] = dValue;
+			m_optionNumbers[string(szName)] = dValue;
 		}
 
 		// Keystone Options
@@ -622,12 +627,12 @@ int CustomMods::getOption(const string& sOption, int defValue)
 	return m_options[sOption];
 }
 
-// Vox Deorum: read a fractional private launch setting cached with the options.
-double CustomMods::getOptionDouble(const char* szOption, double defValue)
+// Vox Deorum: a row's number before integer coercion, cached with the options.
+const double* CustomMods::findOptionNumber(const char* szOption)
 {
 	getOption(szOption, 0);
-	const auto it = m_optionDoubles.find(szOption);
-	return it == m_optionDoubles.end() ? defValue : it->second;
+	const auto it = m_optionNumbers.find(szOption);
+	return it == m_optionNumbers.end() ? NULL : &it->second;
 }
 
 int CustomMods::getCivOption(const char* szCiv, const char* szName, int defValue)

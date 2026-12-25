@@ -23,6 +23,7 @@
 #include "../CvGame.h"
 #ifdef _WIN64
 #include "../VoxTactical/CvTacticalInference.h" // Vox Deorum: warm the scorer on opt-in.
+#include "../VoxDeorumRL/inference/decoder_settings.h" // Vox Deorum: C++14 decoder rules.
 #endif
 #include "../CvGameCoreUtils.h"
 #include "../CvInternalGameCoreUtils.h"
@@ -1634,6 +1635,50 @@ static int searchHandicap(lua_State* L, const char* type)
 	return id;
 }
 
+// Vox Deorum: check the launch decoder override in arguments 3 to 5 without converting any type.
+// An absent field is nil. On refusal the named reason is pushed and the result is false.
+static bool readDecoderOverride(lua_State* L, CustomMods::TacticalSettings& settings)
+{
+	static const char* const fields[] = {"tacticalDecoder", "tacticalCandidates", "tacticalTemperature"};
+	for (int i = 0; i < 3; ++i)
+	{
+		if (lua_isnoneornil(L, 3 + i)) continue;
+		if (lua_type(L, 3 + i) != (i == 0 ? LUA_TSTRING : LUA_TNUMBER))
+		{
+			lua_pushfstring(L, "%s must be a %s", fields[i], i == 0 ? "string" : "number");
+			return false;
+		}
+		settings.hasDecoder = true;
+	}
+	if (!settings.hasDecoder) return true;
+#ifdef _WIN64
+	if (lua_isnoneornil(L, 3))
+	{
+		lua_pushliteral(L, "tacticalDecoder is required with tacticalCandidates or tacticalTemperature");
+		return false;
+	}
+	size_t length = 0;
+	const char* name = lua_tolstring(L, 3, &length);
+	const double width = lua_tonumber(L, 4), temperature = lua_tonumber(L, 5);
+	ResolvedDecoder resolved;
+	const DecoderError issue = ResolveGameDecoder(std::string(name, length),
+		lua_isnoneornil(L, 4) ? NULL : &width, lua_isnoneornil(L, 5) ? NULL : &temperature, resolved);
+	if (issue)
+	{
+		const char* field = fields[issue.field == "candidates" ? 1 : issue.field == "temperature" ? 2 : 0];
+		lua_pushfstring(L, "%s %s", field, issue.reason.c_str());
+		return false;
+	}
+	settings.decoderKind = resolved.kind;
+	settings.candidates = resolved.candidates;
+	settings.temperature = resolved.temperature;
+	return true;
+#else
+	lua_pushliteral(L, "Tactical inference requires VP64");
+	return false;
+#endif
+}
+
 // Vox Deorum: commit the complete request only while the bound single-player game is paused.
 int CvLuaGame::lSetStrategistTactics(lua_State* L)
 {
@@ -1644,19 +1689,13 @@ int CvLuaGame::lSetStrategistTactics(lua_State* L)
 	CustomMods::TacticalSettings settings;
 	settings.mode = luaL_checkint(L, 1);
 	settings.mask = luaL_checkint(L, 2);
-	settings.decoder = luaL_checkint(L, 3);
-	settings.candidates = luaL_checkint(L, 4);
-	settings.temperature = luaL_checknumber(L, 5);
 	const char* handicap = luaL_optstring(L, 6, NULL);
-	// Vox Deorum: older Strategist sessions sent zero for the default row-outcome temperature.
-	if (settings.decoder == 2 && settings.temperature == 0) settings.temperature = 1.0;
-	// Vox Deorum: decoder value 3 is retired and stays unused.
-	if (settings.mode < -1 || settings.mode > 3 || settings.mask < 0 || settings.decoder < 0 || settings.decoder > 5 ||
-		settings.decoder == 3 || (settings.decoder == 5 && settings.candidates <= 0) ||
-		(settings.decoder >= 2 && !(settings.temperature > 0 && settings.temperature <= DBL_MAX)))
+	if (settings.mode < -1 || settings.mode > 3 || settings.mask < 0)
 		return luaL_error(L, "Invalid Strategist tactical settings");
+	if (!readDecoderOverride(L, settings))
+		return lua_error(L);
 #ifndef _WIN64
-	if (settings.mode > 0 || settings.decoder)
+	if (settings.mode > 0)
 		return luaL_error(L, "Tactical inference requires VP64");
 #endif
 	settings.forceLoop = settings.mode > 0 || lua_toboolean(L, 7);

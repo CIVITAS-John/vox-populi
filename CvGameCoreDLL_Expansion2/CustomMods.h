@@ -1564,13 +1564,17 @@ public:
 	// Vox Deorum: transient Strategist choices. Negative values keep the active game data.
 	struct TacticalSettings
 	{
-		int mode, mask, decoder, candidates, handicap;
+		int mode, mask, handicap;
 		std::map<int, int> seatSearch; // Vox Deorum: native search by physical seat.
+		// Vox Deorum: one launch decoder override, already resolved by the shared VP64 rules.
+		bool hasDecoder;
+		int decoderKind; // DecoderKind, meaningful with hasDecoder.
+		unsigned int candidates;
 		double temperature;
 		bool forceLoop;
 
 		// Vox Deorum: start with no overrides.
-		TacticalSettings() : mode(-1), mask(0), decoder(0), candidates(0), handicap(-1), temperature(0), forceLoop(false) {}
+		TacticalSettings() : mode(-1), mask(0), handicap(-1), hasDecoder(false), decoderKind(0), candidates(1), temperature(1), forceLoop(false) {}
 	} tactics;
 
 	bool isVoxTacticalSearch() const { return m_bVoxTacticalSearch; }
@@ -1578,8 +1582,8 @@ public:
 	void setVoxTacticalSearch(bool bEnabled) { m_bVoxTacticalSearch = bEnabled; }
 	int getOption(const char* szOption, int defValue = 0);
 	int getOption(const std::string& sOption, int defValue = 0);
-	// Vox Deorum: read a fractional private launch setting cached with the options.
-	double getOptionDouble(const char* szOption, double defValue = 0.0);
+	// Vox Deorum: a row's number before integer coercion. NaN when it holds no number, NULL without the row.
+	const double* findOptionNumber(const char* szOption);
 	int getCivOption(const char* szCiv, const char* szName, int defValue = 0);
 	int enableAllEventOptions();
 
@@ -1911,7 +1915,7 @@ protected:
 	bool m_bInit;
 	bool m_bVoxTacticalSearch; // Vox Deorum: cached setting for the active game.
 	std::map<std::string, int> m_options;
-	std::map<std::string, double> m_optionDoubles; // Vox Deorum: fractional options keep their full value.
+	std::map<std::string, double> m_optionNumbers; // Vox Deorum: each row's number before integer coercion.
 };
 
 extern CustomMods gCustomMods;

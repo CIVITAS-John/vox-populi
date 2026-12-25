@@ -5,7 +5,6 @@
 #include "CvTacticalExecutionReport.h"
 #include "CvTacticalOperationalLoop.h"
 #include "VoxDeorumRL/inference/vox_scorer.h"
-#include <cmath>
 #include <windows.h>
 
 namespace TacticalInference
@@ -96,71 +95,71 @@ namespace
 		return mode == 1 || mode == 2 || mode == 3 ? mode : 0;
 	}
 
-	constexpr uint32_t kDefaultCandidates = 4;
-
-	struct DecoderChoice
+	// Vox Deorum: the shared package rules judge the scorer's own choice before any override can replace it.
+	bool PackageDecoder(ResolvedDecoder& choice, std::string& reason)
 	{
-		DecoderKind kind;
-		uint32_t candidates;
-		double temperature;
-		candidateSelection::Mode beamSelection;
-	};
-
-	// Vox Deorum: the current launch can override the shared scorer manifest. A decoder this gamecore
-	// cannot play, from a launch option or an older scorer, returns false with the reason.
-	bool GameDecoder(DecoderChoice& choice, std::string& reason)
-	{
-		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
-		const int decoder = settings.decoder ? settings.decoder : gCustomMods.getOption("VOX_TACTICAL_DECODER", 0);
-		CvString line;
-		// Vox Deorum: only the package selects a diverse beam. Every game or mod override plays quality.
-		choice.beamSelection = candidateSelection::Mode::Quality;
-		// Vox Deorum: an override never makes a scorer package with an unsupported decoder usable.
-		switch (scorer.info.decoder)
+		const VoxScorerInfo& info = scorer.info;
+		const bool diverse = info.decoder == (VOX_OUTCOME_BEAM | VOX_BEAM_DIVERSITY);
+		const bool beam = diverse || info.decoder == VOX_OUTCOME_BEAM;
+		const char* name = beam ? "outcome-beam" : info.decoder == VOX_ROW_OUTCOME ? "outcome" :
+			info.decoder == VOX_GREEDY ? "greedy" : NULL;
+		if (!name)
 		{
-		case VOX_GREEDY: choice.kind = DECODER_GREEDY; break;
-		case VOX_ROW_OUTCOME: choice.kind = DECODER_ROW_OUTCOME; break;
-		case VOX_OUTCOME_BEAM:
-		case VOX_OUTCOME_BEAM | VOX_BEAM_DIVERSITY: choice.kind = DECODER_OUTCOME_BEAM; break;
-		default:
-			line.Format("unsupported scorer decoder %u", static_cast<unsigned>(scorer.info.decoder));
+			CvString line;
+			line.Format("unsupported scorer decoder %u", static_cast<unsigned>(info.decoder));
 			reason = line.c_str();
 			return false;
 		}
-		switch (decoder)
+		const double width = info.candidates;
+		const std::string selection = beamModes[diverse ? 1 : 0];
+		const DecoderError issue = ResolveDecoder(DecoderSource::Package, name, beam ? &width : NULL,
+			beam ? &info.temperature : NULL, NULL, beam ? &selection : NULL, choice);
+		if (issue) reason = "invalid scorer " + issue.field + ", " + issue.reason;
+		return !issue;
+	}
+
+	// Vox Deorum: replace the choice with one whole override from the mod database, when it has one. Its
+	// codes belong to this reader: 0 is unset and 3 is retired.
+	bool ModDecoder(ResolvedDecoder& choice, std::string& reason)
+	{
+		const double* code = gCustomMods.findOptionNumber("VOX_TACTICAL_DECODER");
+		const double* width = gCustomMods.findOptionNumber("VOX_TACTICAL_CANDIDATES");
+		const double* temperature = gCustomMods.findOptionNumber("VOX_TACTICAL_TEMPERATURE");
+		if ((!code || *code == 0) && !width && !temperature) return true;
+		const double value = code ? *code : 0;
+		const char* name = value == 1 ? "greedy" : value == 2 ? "outcome" : value == 4 ? "sampled" :
+			value == 5 ? "outcome-beam" : NULL;
+		if (!name)
 		{
-		case 0:
-			choice.candidates = scorer.info.candidates;
-			choice.temperature = scorer.info.temperature;
-			if (scorer.info.decoder & VOX_BEAM_DIVERSITY)
-				choice.beamSelection = candidateSelection::Mode::QualityDiversity;
-			return true;
-		case 1:
-			choice.kind = DECODER_GREEDY;
-			choice.candidates = 1;
-			choice.temperature = 1.0;
-			return true;
-		case 2:
-		case 4:
-		case 5:
+			CvString line;
+			line.Format("invalid mod VOX_TACTICAL_DECODER %g, expected 1, 2, 4 or 5", value);
+			reason = line.c_str();
+			return false;
+		}
+		const DecoderError issue = ResolveGameDecoder(name, width, temperature, choice);
+		if (issue)
 		{
-			const double value = settings.decoder ? settings.temperature : gCustomMods.getOptionDouble("VOX_TACTICAL_TEMPERATURE", 1.0);
-			choice.temperature = std::isfinite(value) && value > 0.0 ? value : 1.0;
-			choice.kind = decoder == 2 ? DECODER_ROW_OUTCOME : decoder == 4 ? DECODER_SAMPLED : DECODER_OUTCOME_BEAM;
-			choice.candidates = 1;
-			if (decoder == 5)
-			{
-				const int width = settings.decoder ? settings.candidates : gCustomMods.getOption("VOX_TACTICAL_CANDIDATES", 0);
-				choice.candidates = width > 0 ? static_cast<uint32_t>(width) : kDefaultCandidates;
-			}
-			return true;
+			const char* row = issue.field == "candidates" ? "VOX_TACTICAL_CANDIDATES" :
+				issue.field == "temperature" ? "VOX_TACTICAL_TEMPERATURE" : "VOX_TACTICAL_DECODER";
+			reason = std::string("invalid mod ") + row + ", " + issue.reason;
 		}
-		default:
-			line.Format("unsupported tactical decoder %d", decoder);
-			break;
-		}
-		reason = line.c_str();
-		return false;
+		return !issue;
+	}
+
+	// Vox Deorum: play one whole launch override, else one whole mod override, else the scorer package.
+	// A choice this gamecore cannot play returns false with the reason.
+	bool GameDecoder(ResolvedDecoder& choice, std::string& reason)
+	{
+		// Vox Deorum: an override never makes an invalid scorer package usable.
+		if (!PackageDecoder(choice, reason)) return false;
+		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
+		if (!settings.hasDecoder) return ModDecoder(choice, reason);
+		// Vox Deorum: only the package selects a diverse beam, so an override starts from quality.
+		choice = ResolvedDecoder();
+		choice.kind = static_cast<DecoderKind>(settings.decoderKind);
+		choice.candidates = settings.candidates;
+		choice.temperature = settings.temperature;
+		return true;
 	}
 
 	// Vox Deorum: poll once per engagement and immediately start a replacement after a failed load.
@@ -182,7 +181,7 @@ namespace
 			}
 			else
 			{
-				DecoderChoice decoder;
+				ResolvedDecoder decoder;
 				std::string invalid;
 				CvString line;
 				if (!GameDecoder(decoder, invalid))
@@ -191,7 +190,7 @@ namespace
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s candidates=%u temperature=%g batchAPI=%d beamSelection=%s",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind),
 						static_cast<unsigned>(decoder.candidates), decoder.temperature, scorer.scoreBatch != nullptr,
-						decoder.beamSelection == candidateSelection::Mode::QualityDiversity ? "quality-diversity" : "quality");
+						beamModes[decoder.diverse ? 1 : 0]);
 				else if (decoder.kind == DECODER_ROW_OUTCOME || decoder.kind == DECODER_SAMPLED)
 					line.Format("Tactical scorer ready: %s (%d) decoder=%s temperature=%g",
 						scorer.info.adapter, scorer.info.device, DecoderKindName(decoder.kind), decoder.temperature);
@@ -205,7 +204,7 @@ namespace
 		if (scorer.handle)
 		{
 			// Vox Deorum: settings can change between searches, so check them before any inference.
-			DecoderChoice decoder;
+			ResolvedDecoder decoder;
 			return GameDecoder(decoder, reason);
 		}
 		Start(GC.getGame());
@@ -429,14 +428,15 @@ namespace
 			repair.exclusions.clear();
 		repair.root = std::move(root);
 		repair.participants = request.participants;
-		DecoderChoice decoder;
+		ResolvedDecoder decoder;
 		if (!GameDecoder(decoder, reason)) return Outcome::ProviderFailure;
 		DecoderSettings settings;
 		settings.exclusions = repair.exclusions;
 		settings.kind = decoder.kind;
 		settings.rows = settings.kind != DECODER_GREEDY;
 		settings.temperature = decoder.temperature;
-		settings.beamSelection = decoder.beamSelection;
+		settings.beamSelection = decoder.diverse ?
+			candidateSelection::Mode::QualityDiversity : candidateSelection::Mode::Quality;
 		settings.seed = GC.getGame().randCore(CvSeeder(0x5644504C).mix(request.player)
 			.mix(request.RequestTargetPlotIndex()).mix(request.intent).mix(commandId).mix(engagement).mix(number));
 		scorer.scoreStatus = 0;
