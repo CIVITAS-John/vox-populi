@@ -1897,9 +1897,9 @@ public:
 	int ResolveReverseGeneral(const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement = NULL, std::vector<std::pair<const CvUnit*, int> >* pProviders = NULL) const;
 	bool IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement = NULL) const;
 	int GetGiveDefenseModToUnit() const;
-	int GetHealEnemyTerritoryFromNearbyUnit() const;
-	int GetHealNeutralTerritoryFromNearbyUnit() const;
-	int GetHealFriendlyTerritoryFromNearbyUnit() const;
+	int GetHealEnemyTerritoryFromNearbyUnit(const CvPlot* pAtPlot = NULL) const;
+	int GetHealNeutralTerritoryFromNearbyUnit(const CvPlot* pAtPlot = NULL) const;
+	int GetHealFriendlyTerritoryFromNearbyUnit(const CvPlot* pAtPlot = NULL) const;
 	int GetGiveOutsideFriendlyLandsModifierToUnit() const;
 	int GetGiveExtraAttacksToUnit() const;
 	int GetGiveHPIfEnemyKilledToUnit() const;
