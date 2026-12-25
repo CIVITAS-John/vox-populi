@@ -1435,7 +1435,7 @@ public:
 	//debugging
 	unsigned long long getID() const { return iID; }
 
-	friend bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other);
+	friend bool positionIsEquivalent(const CvBasePosition* ref, const CvBasePosition* other, size_t nShared);
 };
 
 class CvTacticalPosition : public CvBasePosition
