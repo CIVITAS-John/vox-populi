@@ -165,6 +165,10 @@ struct SAreaEffectUnitInfo
 		, iInterceptRange(0)
 	{
 	}
+
+	// This provider's leadership, sapper or heal value at a plot distance, or MIN_INT when the effect does not reach
+	// that far. The game and the tactical forecast share this comparison.
+	int GetModifierAt(AreaEffectType eType, int iPlotDistance) const;
 };
 
 class CvPlayer : public UIDSystem::UIDObject<CvPlayerAI>

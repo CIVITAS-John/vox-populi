@@ -16317,10 +16317,11 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 	}
 
 	// a neighborhood record supplies every term that depends on other units, whatever the flags say, and
-	// the fixed board terms run as in full rules. The Great General is left to the caller.
+	// the fixed board terms run as in full rules.
 	if (pSide)
 	{
 		const CvPlot* pMyPlot = bAttacking ? pFromPlot : pBattlePlot;
+		iModifier += pSide->iLeadership;
 		iModifier += pSide->iReverseGeneral;
 		iModifier += GetNearbyImprovementModifier(pMyPlot);
 		if (pSide->bNearbyClass)
@@ -16662,12 +16663,15 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 			iModifier += cityAttackModifier();
 
 			// City is blockaded
-			// a caller with a neighborhood record applies blockade and sappers itself
+			// a caller with a neighborhood record applies blockade itself
 			if (!bQuickAndDirty && !pNeighborhood && pToPlot->getPlotCity()->IsBlockadedWaterAndLand())
 				iModifier += max(0, /*0 in CP, 20 in VP*/ GD_INT_GET(BLOCKADED_CITY_ATTACK_MODIFIER));
 
 			// Nearby unit sapping this city
-			iModifier += (bQuickAndDirty || pNeighborhood) ? 0 : kPlayer.GetAreaEffectModifier(AE_SAPPER, NO_DOMAIN, pToPlot);
+			if (pNeighborhood)
+				iModifier += pNeighborhood->iSapper;
+			else if (!bQuickAndDirty)
+				iModifier += kPlayer.GetAreaEffectModifier(AE_SAPPER, NO_DOMAIN, pToPlot);
 
 			//bonus for attacking same unit over and over in a turn?
 			int iTempModifier = getMultiAttackBonus() + kPlayer.GetPlayerTraits()->GetMultipleAttackBonus();
@@ -17120,13 +17124,14 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 	}
 
 	// a neighborhood record supplies every term that depends on other units, whatever the flags say, and
-	// the fixed board terms run as in full rules. The Great General is left to the caller.
+	// the fixed board terms run as in full rules.
 	if (pSide)
 	{
 		if (pSide->bFriendAdjacent)
 			iModifier += GetAdjacentModifier() + pSide->iClassGeneric + (bAttacking ? pSide->iClassAttack : pSide->iClassDefense);
 		else
 			iModifier += GetNoAdjacentUnitModifier();
+		iModifier += pSide->iLeadership;
 		iModifier += pSide->iReverseGeneral;
 		if (MOD_API_AREA_EFFECT_PROMOTIONS)
 			iModifier += pSide->iGiveCombat;
@@ -17612,12 +17617,14 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			iModifier += cityAttackModifier();
 
 			// City is blockaded?
-			// a caller with a neighborhood record applies blockade and sappers itself
+			// a caller with a neighborhood record applies blockade itself
 			if (!pNeighborhood && pCity->IsBlockadedWaterAndLand())
 				iModifier += max(0, /*0 in CP, 20 in VP*/ GD_INT_GET(BLOCKADED_CITY_ATTACK_MODIFIER));
 
 			// Nearby unit sapping this city
-			if (!pNeighborhood)
+			if (pNeighborhood)
+				iModifier += pNeighborhood->iSapper;
+			else
 				iModifier += kPlayer.GetAreaEffectModifier(AE_SAPPER, NO_DOMAIN, pOtherPlot);
 
 			//bonus for attacking same unit over and over in a turn?
@@ -35139,6 +35146,31 @@ int SCombatNeighborhood::scanNeighbors(const CvCombatPlacement& placement, SNeig
 	return iFlank;
 }
 
+// The strongest area effect one owner's providers put on a plot, with each provider where the placement puts it. As in
+// the area effect cache, leadership serves only the provider's own domain and stops while the provider is embarked; a
+// caller passes NO_DOMAIN for an effect that serves every domain.
+static int GetPlacedAreaEffect(const CvCombatPlacement& placement, PlayerTypes eOwner, AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot)
+{
+	const CvPlayer& kPlayer = GET_PLAYER(eOwner);
+	const vector<SAreaEffectUnitInfo>& providers = kPlayer.GetAreaEffectUnits();
+	int iResult = MIN_INT;
+	for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
+	{
+		if ((eType == AE_GREAT_GENERAL ? itP->iLeadershipModifier : itP->iSapperModifier) == 0)
+			continue;
+
+		const CvUnit* pProvider = kPlayer.getUnit(itP->iUnitID);
+		SPlacedUnit placed;
+		if (!pProvider || !placement.locate(pProvider, placed))
+			continue;
+		if (eDomain != NO_DOMAIN && (placed.bEmbarked || pProvider->getDomainType() != eDomain))
+			continue;
+
+		iResult = std::max(iResult, itP->GetModifierAt(eType, plotDistance(*placed.pPlot, *pTestPlot)));
+	}
+	return iResult == MIN_INT ? 0 : iResult;
+}
+
 // Fills a side's aura and nearby-class terms. The attacker's own auras come from the placement. The defender's reverse
 // general uses cached candidates with placement and range checked per record. The defender's own auras and the reverse
 // general on the attacker use cached providers the search doesn't move, with survival checked per record.
@@ -35147,6 +35179,9 @@ void SCombatNeighborhood::fillAuras(const CvCombatPlacement& placement, SNeighbo
 {
 	side.bNearbyClass = pUnit->getNearbyUnitClassBonus() != 0 &&
 		pUnit->IsNearbyUnitClassPresent(pUnit->getCombatBonusFromNearbyUnitClass(), pUnit->getNearbyUnitClassBonusRange(), pPlot, &placement);
+
+	side.iLeadership = pUnit->IsIgnoreGreatGeneralBenefit() ? 0 :
+		static_cast<short>(GetPlacedAreaEffect(placement, pUnit->getOwner(), AE_GREAT_GENERAL, pUnit->getDomainType(), pPlot));
 
 	if (bAttacking)
 	{
@@ -35268,6 +35303,9 @@ void SCombatNeighborhood::build(const CvCombatPlacement& placement, const CvUnit
 		fillAuras(placement, cache, pAttacker, pAttackerPlot, true, sides[ATTACKER]);
 		cache.rememberHeldAttackerSide(pAttacker, pAttackerPlot->GetPlotIndex(), sides[ATTACKER]);
 	}
+	// A sapper near an attacked city helps the attacker; a city attack needs no defender unit.
+	if (pDefenderPlot->isCity())
+		iSapper = static_cast<short>(GetPlacedAreaEffect(placement, pAttacker->getOwner(), AE_SAPPER, NO_DOMAIN, pDefenderPlot));
 	if (!pDefender)
 		return;
 

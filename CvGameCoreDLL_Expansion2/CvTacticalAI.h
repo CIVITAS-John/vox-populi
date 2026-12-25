@@ -1268,6 +1268,21 @@ public:
 	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
 };
 
+// The one general, admiral and sapper that support placement moves, each the first one offered that passes its gate.
+// The attack forecast counts these same units as able to reach an attack.
+struct SSupportSlots
+{
+	// Starts with every slot free.
+	SSupportSlots() : pGeneral(NULL), pAdmiral(NULL), pSapper(NULL) {}
+
+	// Takes the slots a support unit fills. Returns false for any other unit and when a slot it needs is taken.
+	bool Claim(const CvUnit* pUnit);
+
+	const CvUnit* pGeneral;
+	const CvUnit* pAdmiral;
+	const CvUnit* pSapper;
+};
+
 class CvBasePosition
 {
 protected:
@@ -1297,9 +1312,7 @@ protected:
 	PlayerTypes ePlayer;
 	unsigned char nFirstInterestingAssignment; //in case we want to skip INITIALs and BLOCKEDs
 
-	bool bHasGeneral;
-	bool bHasAdmiral;
-	bool bHasSiegetower;
+	SSupportSlots supportSlots; // the support units placement may move
 
 	//should be unique
 	size_t iGeneration;
@@ -1448,6 +1461,9 @@ protected:
 	unsigned char nOurOriginalUnits; //movable units included in sim (inherited from root)
 	unsigned char nOriginalEnemies; //enemy units and cities. ignoring garrisons. not updated after sim-kills!
 	unsigned char nKilledEnemies;
+	bool bHasGeneral;
+	bool bHasAdmiral;
+	bool bHasSiegetower;
 	CvPlot* pTargetPlot;
 	bool bTargetDistanceRelevant;
 	bool bReturnToStartPositions;
@@ -1559,6 +1575,8 @@ public:
 
 	bool HasSupport(DomainTypes eDomain) const { return eDomain == DOMAIN_SEA ? bHasAdmiral : bHasGeneral; }
 	bool HasCitySupport() const { return bHasSiegetower; }
+	// The support units offered to this search that placement may move.
+	const SSupportSlots& getSupportSlots() const { return supportSlots; }
 
 	//debugging
 	void dumpPlotStatus(const char* fname) const;
