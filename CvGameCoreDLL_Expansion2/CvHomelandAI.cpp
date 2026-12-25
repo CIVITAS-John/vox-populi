@@ -1895,10 +1895,8 @@ void CvHomelandAI::PlotUpgradeMoves()
 	// No units found, cancel request for money if we have one in
 	if(m_CurrentMoveUnits.size() == 0)
 	{
-		if(!m_pPlayer->GetEconomicAI()->IsSavingForThisPurchase(PURCHASE_TYPE_UNIT_UPGRADE))
-		{
-			m_pPlayer->GetEconomicAI()->CancelSaveForPurchase(PURCHASE_TYPE_UNIT_UPGRADE);
-		}
+		// Vox Deorum: always cancel, the inherited guard only cancelled an empty request
+		m_pPlayer->GetEconomicAI()->CancelSaveForPurchase(PURCHASE_TYPE_UNIT_UPGRADE);
 	}
 
 	else
@@ -1966,7 +1964,11 @@ void CvHomelandAI::PlotUpgradeMoves()
 
 		//return if there is nothing left to do
 		if (pFirstNonUpgradedUnit == NULL)
+		{
+			// Vox Deorum: release the gold saved for an earlier upgrade
+			m_pPlayer->GetEconomicAI()->CancelSaveForPurchase(PURCHASE_TYPE_UNIT_UPGRADE);
 			return;
+		}
 
 		// Couldn't do all upgrades this turn, get ready for highest priority unit to upgrade
 		int iAmountRequired = pFirstNonUpgradedUnit->upgradePrice(pFirstNonUpgradedUnit->GetUpgradeUnitType());
