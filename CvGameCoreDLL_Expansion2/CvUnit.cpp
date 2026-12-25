@@ -14071,7 +14071,11 @@ void CvUnit::promote(PromotionTypes ePromotion, int iLeaderUnitId)
 
 		//Insta-heal removed, gain health with each promotion not obtained from starting XP instead.
 		if (MOD_BALANCE_VP && !bFromStartingXP && !IsCannotHeal(true))
+		{
+			// Vox Deorum: log the promotion heal as a turn heal, so the outcome grade counts it.
+			VoxRlDamageScope captureHeal(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_TURN, NO_PLAYER, NO_PLAYER);
 			changeDamage(/*-10*/ -GD_INT_GET(INSTA_HEAL_RATE) / 5);
+		}
 
 		// Yields from level up aren't triggered by promotions obtained from the starting XP of units that gain XP from exploration
 		if (!bFromStartingXP || getUnitInfo().GetXPFromExploration() == 0)
