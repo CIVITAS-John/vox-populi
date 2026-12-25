@@ -7,6 +7,7 @@
 #include "VoxDeorumRL/VoxRlCapture.h"
 #include "CvMinorCivAI.h"
 #include <map>
+#include <sstream>
 #include <vector>
 
 namespace
@@ -85,14 +86,22 @@ namespace
         int id;
         RequestDamageRecord row;
     };
-    // One open damage scope: its cause, its two sides, and the subjects it changed, in
-    // first-change order.
+    // One open damage scope: its cause, its two sides, its combat row's facts, and the subjects it
+    // changed, in first-change order.
     struct OpenDamageScope
     {
         int cause;
         int attacker;
         int defender;
+        VoxRlCombatParties parties;
         std::vector<DamageSubject> subjects;
+    };
+    // The model plan running now; engagement zero means none.
+    struct CombatPlan
+    {
+        int command;
+        int engagement;
+        int attempt;
     };
     // One finished damage row and the admitted major whose segment carries it.
     struct DamageRow
@@ -126,6 +135,7 @@ namespace
     int goldCause = 0;
     unsigned int upgradeDepth = 0;
     bool captureFailed = false;
+    CombatPlan combatPlan = { -1, 0, 0 };
 
     // Starts a new bounded schedule only when this actor enters a different turn.
     ActorTurnSchedule* GetActorTurnSchedule(int actor, int turn)
@@ -326,6 +336,98 @@ namespace
         }
         return NULL;
     }
+
+    // Names a unit by its lineage, a city by its plot, or nobody.
+    VoxRlCombatant ReadCombatant(const CvUnit* unit, const CvCity* city)
+    {
+        VoxRlCombatant side = { "none", -1, -1, -1 };
+        if (unit != NULL)
+        {
+            side.kind = "unit";
+            VoxRlGetUnitLineage(*unit, side.lineageOwner, side.lineageUnitId);
+        }
+        else if (city != NULL && city->plot() != NULL)
+        {
+            side.kind = "city";
+            side.cityPlot = city->plot()->GetPlotIndex();
+        }
+        return side;
+    }
+
+    // Reads both sides and the attacked plot of one fight.
+    VoxRlCombatParties ReadParties(const char* source, const CvPlot* target, const CvUnit* attacker,
+        const CvCity* attackerCity, const CvUnit* defender, const CvCity* defenderCity)
+    {
+        VoxRlCombatParties parties;
+        parties.source = source;
+        parties.target = target != NULL ? target->GetPlotIndex() : -1;
+        parties.attacker = ReadCombatant(attacker, attackerCity);
+        parties.defender = ReadCombatant(defender, defenderCity);
+        return parties;
+    }
+
+    // Appends one CSV column, blank for a value that does not apply.
+    void WriteColumn(std::ostringstream& line, int value)
+    {
+        line << ',';
+        if (value >= 0) line << value;
+    }
+
+    // Writes one TacticalCombats.csv row under the occurrence its damage rows share. A fight that
+    // hurt nobody has no damage row and passes no order.
+    void LogCombat(const VoxRlCombatParties& parties, int cause, const unsigned int* order)
+    {
+        FILogFile* log = LOGFILEMGR.GetLog("TacticalCombats.csv", FILogFile::kDontTimeStamp);
+        if (log == NULL) return;
+        static bool headerWritten = false;
+        if (!headerWritten)
+        {
+            log->Msg("%s", "turn,actor,phase,order,command,engagement,attempt,cause,source,target,"
+                "attackerKind,attackerLineageOwner,attackerLineageUnitId,attackerCityPlot,"
+                "defenderKind,defenderLineageOwner,defenderLineageUnitId,defenderCityPlot");
+            headerWritten = true;
+        }
+        std::ostringstream line;
+        line.imbue(std::locale::classic());
+        line << GC.getGame().getGameTurn() << ',' << eventActor << ',' << eventPhase << ',';
+        if (order != NULL) line << *order;
+        // A standalone plan keeps the prediction's command of -1.
+        if (combatPlan.engagement != 0)
+            line << ',' << combatPlan.command << ',' << combatPlan.engagement << ',' << combatPlan.attempt;
+        else line << ",,,";
+        line << ',' << (cause == VOX_RL_DAMAGE_NUKE ? "nuke" : "fight") << ',' << parties.source;
+        WriteColumn(line, parties.target);
+        const VoxRlCombatant* sides[] = { &parties.attacker, &parties.defender };
+        for (int side = 0; side < 2; ++side)
+        {
+            line << ',' << sides[side]->kind;
+            WriteColumn(line, sides[side]->lineageOwner);
+            WriteColumn(line, sides[side]->lineageUnitId);
+            WriteColumn(line, sides[side]->cityPlot);
+        }
+        log->Msg("%s", line.str().c_str());
+    }
+}
+
+// Sets the plan whose numbers the following combat rows carry.
+VoxRlCombatPlanScope::VoxRlCombatPlanScope(int command, int engagement, int attempt)
+{
+    combatPlan.command = command;
+    combatPlan.engagement = engagement;
+    combatPlan.attempt = attempt;
+}
+
+// Leaves enemy replies and native attacks without a plan.
+VoxRlCombatPlanScope::~VoxRlCombatPlanScope()
+{
+    combatPlan.engagement = 0;
+}
+
+// Records an attack that no damage scope sees, under no occurrence order.
+void VoxRlNoteEscapedAttack(bool enabled, const CvUnit& attacker, const CvUnit& defender, const CvPlot& target)
+{
+    if (!enabled || !HasMajorCarrier()) return;
+    LogCombat(ReadParties("combat", &target, &attacker, NULL, &defender, NULL), VOX_RL_DAMAGE_FIGHT, NULL);
 }
 
 // Clears all evidence when the native attachment changes.
@@ -801,13 +903,32 @@ VoxRlDamageScope::VoxRlDamageScope(bool enabled, int cause, PlayerTypes attacker
     scope.cause = cause;
     scope.attacker = attacker;
     scope.defender = defender;
+    scope.parties = VoxRlCombatParties();
     openDamageScopes.push_back(scope);
+}
+
+// Reads a combat's sides from the record native resolves it from. A nested scope opens later, so
+// this scope is still the innermost one.
+void VoxRlDamageScope::NoteCombat(const CvCombatInfo& info)
+{
+    if (!m_open || openDamageScopes.empty()) return;
+    openDamageScopes.back().parties = ReadParties("combat", info.getPlot(),
+        info.getUnit(BATTLE_UNIT_ATTACKER), info.getCity(BATTLE_UNIT_ATTACKER),
+        info.getUnit(BATTLE_UNIT_DEFENDER), info.getCity(BATTLE_UNIT_DEFENDER));
+}
+
+// Keeps the two units of a paradrop interception.
+void VoxRlDamageScope::NoteParadrop(const CvUnit& paratrooper, const CvUnit& interceptor, const CvPlot& target)
+{
+    if (!m_open || openDamageScopes.empty()) return;
+    openDamageScopes.back().parties = ReadParties("paradrop", &target, &paratrooper, NULL, &interceptor, NULL);
 }
 
 // Reads each subject's final damage and queues one row per subject for every admitted major.
 // A unit that is gone or dying counts as removed, and so does a city whose plot no longer holds
 // a city of its owner. Every row of the scope shares one occurrence. In a nuke, each row the
 // attacker does not own names its own owner as the defender, so the struck side is a side.
+// A fight that changed nobody takes no order, so it does not renumber other events.
 VoxRlDamageScope::~VoxRlDamageScope()
 {
     if (!m_open || openDamageScopes.empty()) return;
@@ -815,9 +936,14 @@ VoxRlDamageScope::~VoxRlDamageScope()
     scope.cause = openDamageScopes.back().cause;
     scope.attacker = openDamageScopes.back().attacker;
     scope.defender = openDamageScopes.back().defender;
+    scope.parties = openDamageScopes.back().parties;
     scope.subjects.swap(openDamageScopes.back().subjects);
     openDamageScopes.pop_back();
-    if (scope.subjects.empty()) return;
+    if (scope.subjects.empty())
+    {
+        if (scope.parties.source != NULL) LogCombat(scope.parties, scope.cause, NULL);
+        return;
+    }
     RequestDamageRecord shared = RequestDamageRecord();
     SetOccurrence(shared);
     for (size_t i = 0; i < scope.subjects.size(); ++i)
@@ -851,18 +977,24 @@ VoxRlDamageScope::~VoxRlDamageScope()
             "RequestDamageRecord", "damageAfter", 0)) captureFailed = true;
         QueueDamageRow(row);
     }
+    if (scope.parties.source != NULL)
+    {
+        const unsigned int order = shared.occurrenceOrder;
+        LogCombat(scope.parties, scope.cause, &order);
+    }
 }
 
 // Saves the civilian before the placement's kill, with the actual mover as attacker.
-VoxRlCivilianOverrunScope::VoxRlCivilianOverrunScope(bool enabled, const CvUnit& victim, PlayerTypes mover)
+VoxRlCivilianOverrunScope::VoxRlCivilianOverrunScope(bool enabled, const CvUnit& victim, const CvUnit& mover)
     : m_unitId(-1)
 {
     if (!enabled || !victim.IsCivilianUnit() || victim.IsDead() || !HasMajorCarrier()) return;
     m_unitId = victim.GetID();
     m_row = CaptureUnitDamage(victim, victim.getDamage());
     m_row.cause = VOX_RL_DAMAGE_FIGHT;
-    m_row.attackerOwner = static_cast<i8>(mover);
+    m_row.attackerOwner = static_cast<i8>(mover.getOwner());
     m_row.defenderOwner = m_row.owner;
+    m_parties = ReadParties("overrun", victim.plot(), &mover, NULL, &victim, NULL);
 }
 
 // Logs one confirmed removal even during combat, when the enclosing scope may have noted it too.
@@ -883,6 +1015,8 @@ VoxRlCivilianOverrunScope::~VoxRlCivilianOverrunScope()
     m_row.damageAfter = m_row.maxHitPoints;
     m_row.removed = 1;
     QueueDamageRow(m_row);
+    const unsigned int order = m_row.occurrenceOrder;
+    LogCombat(m_parties, VOX_RL_DAMAGE_FIGHT, &order);
 }
 
 // Counts nested supported actions without duplicating their treasury changes.

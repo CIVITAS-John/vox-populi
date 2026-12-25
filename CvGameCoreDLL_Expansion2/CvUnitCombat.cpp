@@ -3102,6 +3102,7 @@ bool CvUnitCombat::ParadropIntercept(CvUnit& paraUnit, CvPlot& dropPlot)
 			int iEffectiveDamage = std::min(paraUnit.GetCurrHitPoints() - 1, iInterceptionDamage);
 			// Vox Deorum: log the interception damage as a fight for the grade's unit losses.
 			VoxRlDamageScope captureFight(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, VOX_RL_DAMAGE_FIGHT, paraUnit.getOwner(), pInterceptor->getOwner());
+			captureFight.NoteParadrop(paraUnit, *pInterceptor, dropPlot);
 			paraUnit.changeDamage(iEffectiveDamage, pInterceptor->getOwner());
 
 			if (GC.getGame().getActivePlayer() == paraUnit.getOwner()) 
@@ -3203,6 +3204,8 @@ void CvUnitCombat::ResolveCombat(const CvCombatInfo& kInfo, uint uiParentEventID
 	VoxRlDamageScope captureFight(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 		kInfo.getAttackIsNuclear() ? VOX_RL_DAMAGE_NUKE : VOX_RL_DAMAGE_FIGHT,
 		VoxRlCombatOwner(kInfo, BATTLE_UNIT_ATTACKER), VoxRlCombatOwner(kInfo, BATTLE_UNIT_DEFENDER));
+	// Vox Deorum: keep who fights whom before anyone can die, for TacticalCombats.csv.
+	captureFight.NoteCombat(kInfo);
 	PlayerTypes eAttackingPlayer = NO_PLAYER;
 	// Restore visibility
 	CvUnit* pAttacker = kInfo.getUnit(BATTLE_UNIT_ATTACKER);
@@ -3592,6 +3595,9 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::Attack(CvUnit& kAttacker, CvPlot& targ
 
 	if (pDefender->CheckWithdrawal(kAttacker) && pDefender->DoFallBack(kAttacker, true))
 	{
+		// Vox Deorum: an escaped attack resolves no combat, so record who attacked whom here.
+		VoxRlNoteEscapedAttack(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, kAttacker, *pDefender, targetPlot);
+
 		if (kAttacker.getOwner() == GC.getGame().getActivePlayer())
 		{
 			strBuffer = GetLocalizedText("TXT_KEY_MISC_ENEMY_UNIT_WITHDREW", pDefender->getNameKey());

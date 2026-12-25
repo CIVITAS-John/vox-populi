@@ -21043,7 +21043,7 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 											}
 
 											// Vox Deorum: record this hostile civilian loss even without combat.
-											VoxRlCivilianOverrunScope captureOverrun(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, *pLoopUnit, getOwner());
+											VoxRlCivilianOverrunScope captureOverrun(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, *pLoopUnit, *this);
 											pLoopUnit->kill(false, getOwner());
 										}
 									}

@@ -144,6 +144,9 @@ public:
     // Fills the root encoding: decision and side rows, state 0 as first encoded and as the provider sees
     // it, and the token map.
     void FillRoot(localTokens::RootEncoding* encoding) const;
+    // Returns the ids of the participants the search tracks at the current node, which at the root are the
+    // ones march progress can average. A participant outside the position, such as a Great General, is left out.
+    std::vector<i32> TrackedParticipants() const;
     // Returns the decision row, which is fixed throughout the walk.
     const localTokens::DecisionRow& Decision() const { return adapter_.Decision(); }
     // Returns the sides in the requested view. Reward requires a reward root.

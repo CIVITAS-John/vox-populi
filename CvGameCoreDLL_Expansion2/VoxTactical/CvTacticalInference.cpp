@@ -6,6 +6,8 @@
 #include "CvTacticalOperationalLoop.h"
 #include "VoxDeorumRL/inference/vox_scorer.h"
 #include "VoxDeorumRL/VoxRlCapture.h"
+#include "VoxDeorumRL/VoxRlCaptureMilitaryEvents.h"
+#include <algorithm>
 #include <sstream>
 #include <windows.h>
 
@@ -310,6 +312,14 @@ namespace
 
 	using namespace policyRecovery;
 	int commandId = -1, operationId = -1, zoneId = 0, engagement = 0;
+	// Vox Deorum: the player whose running command ran a recorded Reinforce request, or NO_PLAYER.
+	PlayerTypes reinforcing = NO_PLAYER;
+	// Vox Deorum: the TacticalPredictions.csv header. Every row has these columns.
+	const char* const kPredictionColumns =
+		"turn,player,command,engagement,attempt,status,decoder,purpose,target,operation,zone,before,after,victory,"
+		"grade,risk,occupation,attrition,holdCity,holdGround,gold,"
+		"t0Own,t0Enemy,t0Gain,t0Loss,t0Ground,t0Gold,t1Own,t1Enemy,t1Gain,t1Loss,t1Ground,t1Gold,"
+		"t2Own,t2Enemy,t2Gain,t2Loss,t2Ground,t2Gold,progress,receipts,participants,grammar,commands,area,tracked";
 
 	// Vox Deorum: record decisions without requiring RL capture.
 	void Log(const LiveEngagement& request, int attempt, const char* event, const std::string& reason)
@@ -420,6 +430,8 @@ namespace
 		RowPrediction row = {};
 		const char* decoder = NULL;
 		int flavors[kGradeFlavorCount] = {};
+		// Vox Deorum: the request area and tracked participants at the root, blank without RL capture.
+		std::string area, tracked;
 	};
 
 	// Vox Deorum: an empty key means capture could not establish this boundary.
@@ -430,22 +442,41 @@ namespace
 		return std::to_string(world) + ":" + std::to_string(sequence);
 	}
 
+	// Vox Deorum: open the prediction CSV, writing its header the first time.
+	FILogFile* PredictionLog()
+	{
+		FILogFile* log = LOGFILEMGR.GetLog("TacticalPredictions.csv", FILogFile::kDontTimeStamp);
+		static bool header = false;
+		if (log && !header)
+		{
+			log->Msg("%s", kPredictionColumns);
+			header = true;
+		}
+		return log;
+	}
+
+	// Vox Deorum: mark the board a Reinforce command leaves. Turn, player and command join it to the request.
+	void LogCommandEnd(PlayerTypes player)
+	{
+		const std::string after = Boundary(player);
+		FILogFile* log = PredictionLog();
+		if (!log) return;
+		std::ostringstream line;
+		line.imbue(std::locale::classic());
+		line << GC.getGame().getGameTurn() << ',' << int(player) << ',' << commandId << ",,,command-end,,,,,,," << after;
+		// The line holds twelve separators so far; the remaining columns stay blank.
+		const std::string columns(kPredictionColumns);
+		line << std::string(std::count(columns.begin(), columns.end(), ',') - 12, ',');
+		log->Msg("%s", line.str().c_str());
+	}
+
 	// Vox Deorum: keep raw evidence in one CSV row per executed plan, separate from the readable log.
 	void LogPrediction(const LiveEngagement& request, int attempt, const Prediction& prediction,
 		const vector<UnitRef>& participants, const PolicyCommandList& commands,
 		const std::string& before, const std::string& after, const char* status)
 	{
-		FILogFile* log = LOGFILEMGR.GetLog("TacticalPredictions.csv", FILogFile::kDontTimeStamp);
+		FILogFile* log = PredictionLog();
 		if (!log) return;
-		static bool header = false;
-		if (!header)
-		{
-			log->Msg("turn,player,command,engagement,attempt,status,decoder,purpose,target,operation,zone,before,after,victory,"
-				"grade,risk,occupation,attrition,holdCity,holdGround,gold,"
-				"t0Own,t0Enemy,t0Gain,t0Loss,t0Ground,t0Gold,t1Own,t1Enemy,t1Gain,t1Loss,t1Ground,t1Gold,"
-				"t2Own,t2Enemy,t2Gain,t2Loss,t2Ground,t2Gold,progress,receipts,participants,grammar,commands");
-			header = true;
-		}
 		std::ostringstream line;
 		line.imbue(std::locale::classic());
 		line.precision(9);
@@ -470,6 +501,7 @@ namespace
 			line << (i ? ";" : "") << int(c.kind) << ':' << c.actor.id << ':' << c.destinationPlot
 				<< ':' << c.swapPartner.id << ':' << c.swapPartnerDestination << ':' << c.targetPlot;
 		}
+		line << ',' << prediction.area << ',' << prediction.tracked;
 		log->Msg("%s", line.str().c_str());
 	}
 
@@ -487,6 +519,8 @@ namespace
 		}
 		localTokens::RootEncoding root;
 		nodes.FillRoot(&root);
+		// Vox Deorum: read the tracked participants while the walk still stands at the root.
+		const std::vector<i32> tracked = nodes.TrackedParticipants();
 		if (!repair.exclusions.empty() && !SameRepairRoot(repair.participants, repair.root, request.participants, root))
 			repair.exclusions.clear();
 		repair.root = std::move(root);
@@ -530,6 +564,12 @@ namespace
 		{
 			prediction.grade = draw.outcome.rowGrade;
 			prediction.row = *draw.outcome.lastRow;
+		}
+		// Vox Deorum: keep what a later grade reads from this root, before any mission changes the board.
+		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+		{
+			prediction.area = localTokens::RequestAreaField(repair.root);
+			prediction.tracked = localTokens::RecordedList(tracked);
 		}
 		commands = draw.commands;
 		// Vox Deorum: beam already leaves the provider on its winning path.
@@ -598,6 +638,9 @@ namespace
 	// Vox Deorum: keep parentage and ordinals independent of capture and backend availability.
 	void Command(int command, int operation, int zone)
 	{
+		// Vox Deorum: a command ends after native positioning, so its final board is captured here.
+		if (reinforcing != NO_PLAYER) LogCommandEnd(reinforcing);
+		reinforcing = NO_PLAYER;
 		commandId = command;
 		operationId = operation;
 		zoneId = operation >= 0 || zone == -1 ? 0 : zone;
@@ -654,7 +697,11 @@ namespace
 			const bool record = executed && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled;
 			const std::string before = record ? Boundary(player) : "";
 			if (executed && !expansion.assignments.empty())
+			{
+				// Vox Deorum: the fights these missions resolve belong to this plan in TacticalCombats.csv.
+				VoxRlCombatPlanScope plan(commandId, engagement, number);
 				Execute(request, gate, report, expansion, result, refused);
+			}
 			result.failureReason = reason.c_str();
 			const auto decision = Decide(result, budget);
 			if (executed)
@@ -662,6 +709,8 @@ namespace
 				const char* status = decision.next == Next::Complete ? "policy" : decision.next == Next::Fallback ? "native" :
 					decision.next == Next::Repair ? "repair" : decision.next == Next::Continue ? "continue" : "resolved";
 				LogPrediction(request, number, prediction, repair.participants, commands, before, record ? Boundary(player) : "", status);
+				// Vox Deorum: a standalone Reinforce ends with its plan, so only a command needs its own end row.
+				if (record && request.intent == kSearchIntentReinforce && commandId >= 0) reinforcing = player;
 			}
 			if (decision.charge) ++budget.failed;
 			UpdateExclusions(repair.exclusions, decision.next, result, commands, refused);

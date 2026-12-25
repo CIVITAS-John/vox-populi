@@ -170,6 +170,16 @@ void ProviderNodeAccess::FillRoot(localTokens::RootEncoding* encoding) const
 }
 #endif
 
+// Keeps the walk's participants that the search position holds.
+std::vector<i32> ProviderNodeAccess::TrackedParticipants() const
+{
+    std::vector<i32> tracked;
+    if (!begun_) return tracked;
+    for (const auto& participant : walk_->Participants())
+        if (walk_->Node().GetUnitStats(participant.unit.id)) tracked.push_back(participant.unit.id);
+    return tracked;
+}
+
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
 // Returns the actor's sides or the full sides of a reward root.
 const std::vector<SideRow>& ProviderNodeAccess::Sides(NodeView view) const

@@ -63,6 +63,8 @@ PlayerTypes VoxRlCombatOwner(const CvCombatInfo& info, BattleUnitTypes role);
 void VoxRlNoteUnitDamage(const CvUnit& unit, int oldDamage);
 // Notes one city's damage change, or its capture or destruction, for the innermost open damage scope.
 void VoxRlNoteCityDamage(const CvCity& city, int oldDamage);
+// Writes the TacticalCombats.csv row of a melee attack whose defender escaped, which opens no damage scope.
+void VoxRlNoteEscapedAttack(bool enabled, const CvUnit& attacker, const CvUnit& defender, const CvPlot& target);
 // Appends buffered evidence without changing the live WORLD replica.
 bool VoxRlCollectMilitaryEvents(PlayerTypes observer, VoxRlRequestData& data);
 // Consumes only the prefix accepted by the last successful collection.
@@ -83,16 +85,54 @@ private:
     VoxRlMilitaryGoldScope& operator=(const VoxRlMilitaryGoldScope&);
 };
 
+// One side of a fight as TacticalCombats.csv names it: a unit by its lineage, a city by its plot.
+struct VoxRlCombatant
+{
+    const char* kind; // "unit", "city" or "none"
+    int lineageOwner;
+    int lineageUnitId;
+    int cityPlot;
+};
+
+// What a fight keeps for its TacticalCombats.csv row from its opening, while both sides still exist.
+struct VoxRlCombatParties
+{
+    const char* source; // "combat", "paradrop" or "overrun"; NULL when there is no row to write
+    int target;
+    VoxRlCombatant attacker;
+    VoxRlCombatant defender;
+};
+
+// Marks the fights resolved while it lives as part of one model plan, with the numbers that plan has
+// in TacticalPredictions.csv. Engagement numbers start at one.
+class VoxRlCombatPlanScope
+{
+public:
+    // Sets the running plan.
+    VoxRlCombatPlanScope(int command, int engagement, int attempt);
+    // Leaves later fights without a plan.
+    ~VoxRlCombatPlanScope();
+private:
+    VoxRlCombatPlanScope(const VoxRlCombatPlanScope&);
+    VoxRlCombatPlanScope& operator=(const VoxRlCombatPlanScope&);
+};
+
 // Logs every unit and city whose hit points change in one fight, nuke, turn heal, or pillage
 // (VoxRlDamageCause), so the grade can count losses and heals exactly. Native combat resolution,
 // paradrop interception, unit reset, city turn healing, and pillage open one; a nested scope logs
 // its own rows. Rows go to every admitted major, and a scope does no work when none is admitted.
+// A fight or nuke that names its combatants also writes one TacticalCombats.csv row.
 class VoxRlDamageScope
 {
 public:
     // Opens a scope with its cause and sides; turn healing and pillage have no sides (NO_PLAYER).
     VoxRlDamageScope(bool enabled, int cause, PlayerTypes attacker, PlayerTypes defender);
-    // Writes one row per changed subject for every admitted major and restores the enclosing scope.
+    // Keeps a combat's units or cities and attacked plot. Call on opening, before anyone can die.
+    void NoteCombat(const CvCombatInfo& info);
+    // Keeps a paradrop interception's units and drop plot, with the paratrooper as attacker.
+    void NoteParadrop(const CvUnit& paratrooper, const CvUnit& interceptor, const CvPlot& target);
+    // Writes one row per changed subject for every admitted major, then the combat row, and restores
+    // the enclosing scope.
     ~VoxRlDamageScope();
 private:
     bool m_open;
@@ -105,12 +145,13 @@ class VoxRlCivilianOverrunScope
 {
 public:
     // Snapshots the victim before kill can retire it and replace it with another unit.
-    VoxRlCivilianOverrunScope(bool enabled, const CvUnit& victim, PlayerTypes mover);
-    // Writes the loss only if the original unit was removed.
+    VoxRlCivilianOverrunScope(bool enabled, const CvUnit& victim, const CvUnit& mover);
+    // Writes the loss and its combat row only if the original unit was removed.
     ~VoxRlCivilianOverrunScope();
 private:
     int m_unitId;
     RequestDamageRecord m_row;
+    VoxRlCombatParties m_parties;
     VoxRlCivilianOverrunScope(const VoxRlCivilianOverrunScope&);
     VoxRlCivilianOverrunScope& operator=(const VoxRlCivilianOverrunScope&);
 };

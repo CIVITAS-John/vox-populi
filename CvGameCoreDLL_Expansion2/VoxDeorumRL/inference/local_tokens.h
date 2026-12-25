@@ -232,6 +232,14 @@ struct RootEncoding
     TokenMap map;
 };
 
+// Formats one list column of the live prediction log: the values separated by semicolons, or "empty" for a
+// recorded list with no entries. A blank column means the list was not recorded.
+std::string RecordedList(const std::vector<i32>& values);
+
+// Returns the area column of an encoded root: the sorted plots of its region tiles, which are the request
+// area, or "" for a request without a parent, which has no tactical grade.
+std::string RequestAreaField(const RootEncoding& root);
+
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
 // Reduces one state of a reward view root to the actor's view: the token prefixes the decision row
 // names, the edges among them, carriers outside them cleared, and no truth rows. The reward view adds no tiles,

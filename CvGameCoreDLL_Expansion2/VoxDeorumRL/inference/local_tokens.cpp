@@ -22,6 +22,7 @@
 #include <climits>
 #include <cstring>
 #include <cstdlib>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -714,6 +715,30 @@ RootEncoding::RootEncoding()
     map.cropTileCount = 0;
     map.unplacedTiles = 0;
     map.anchorPlot = -1;
+}
+
+// Joins the values with semicolons, naming an empty list.
+std::string RecordedList(const std::vector<i32>& values)
+{
+    if (values.empty()) return "empty";
+    std::ostringstream list;
+    list.imbue(std::locale::classic());
+    for (size_t index = 0; index < values.size(); ++index)
+    {
+        if (index != 0) list << ';';
+        list << values[index];
+    }
+    return list.str();
+}
+
+// Reads the region bits in plot order, which the tile map already keeps.
+std::string RequestAreaField(const RootEncoding& root)
+{
+    if (root.decision.parent_kind == TOKEN_PARENT_NONE) return std::string();
+    std::vector<i32> plots;
+    for (std::map<i32, i16>::const_iterator tile = root.map.tileByPlot.begin(); tile != root.map.tileByPlot.end(); ++tile)
+        if (root.state.tiles[tile->second].flags & TILE_REGION) plots.push_back(tile->first);
+    return RecordedList(plots);
 }
 
 // Returns the tile token of a plot, or -1.
