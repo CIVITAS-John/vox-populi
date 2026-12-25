@@ -719,21 +719,17 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 			int iGoldCost = pCity->GetPurchaseCost(eType);
 			int iPriority = /*500*/ GD_INT_GET(AI_GOLD_PRIORITY_UNIT);
 			int iTempWeight = 100;
-			iTempWeight = pCity->GetCityStrategyAI()->GetUnitProductionAI()->CheckUnitBuildSanity(eType, false, iTempWeight, true);
-			if (iTempWeight > 0)
-			{
-				if (m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(PURCHASE_TYPE_UNIT, iGoldCost, iPriority))
-					//try with gold first
-					pUnit = pCity->PurchaseUnit(eType, YIELD_GOLD);
+			// Vox Deorum: each yield runs its own sanity check, so an unaffordable gold price cannot block faith.
+			CvUnitProductionAI* pProductionAI = pCity->GetCityStrategyAI()->GetUnitProductionAI();
+			//try with gold first
+			if (pProductionAI->CheckUnitBuildSanity(eType, false, iTempWeight, true) > 0 && m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(PURCHASE_TYPE_UNIT, iGoldCost, iPriority))
+				pUnit = pCity->PurchaseUnit(eType, YIELD_GOLD);
 
-				if (pUnit)
-					bGold = true;
-				else
-				{
-					//try again with Faith (only because this is any emergency)
-					pUnit = pCity->PurchaseUnit(eType, YIELD_FAITH);
-				}
-			}
+			if (pUnit)
+				bGold = true;
+			//try again with Faith (only because this is any emergency)
+			else if (pProductionAI->CheckUnitBuildSanity(eType, false, iTempWeight, true, false, YIELD_FAITH) > 0)
+				pUnit = pCity->PurchaseUnit(eType, YIELD_FAITH);
 		}
 	}
 

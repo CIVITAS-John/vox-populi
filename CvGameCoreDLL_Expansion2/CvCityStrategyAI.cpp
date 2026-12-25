@@ -1373,7 +1373,7 @@ CvCityBuildable CvCityStrategyAI::ChooseHurry(bool bUnitOnly, bool bFaithPurchas
 		case CITY_BUILDABLE_UNIT:
 			{
 				UnitTypes eUnitType = (UnitTypes) selection.m_iIndex;
-				int iNewWeight = GetUnitProductionAI()->CheckUnitBuildSanity(eUnitType, false, m_BuildablesPrecheck.GetWeight(iI), true);
+				int iNewWeight = GetUnitProductionAI()->CheckUnitBuildSanity(eUnitType, false, m_BuildablesPrecheck.GetWeight(iI), true, false, ePurchaseYield); // Vox Deorum: faith or gold pays.
 				if(iNewWeight > 0)
 				{
 					selection.m_iValue = iNewWeight;
