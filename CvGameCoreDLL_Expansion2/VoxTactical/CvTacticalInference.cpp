@@ -5,6 +5,8 @@
 #include "CvTacticalExecutionReport.h"
 #include "CvTacticalOperationalLoop.h"
 #include "VoxDeorumRL/inference/vox_scorer.h"
+#include "VoxDeorumRL/VoxRlCapture.h"
+#include <sstream>
 #include <windows.h>
 
 namespace TacticalInference
@@ -411,9 +413,64 @@ namespace
 		vector<UnitRef> participants;
 	};
 
+	// Vox Deorum: keep only the selected plan's final reading, never the other beam candidates.
+	struct Prediction
+	{
+		DecoderValue<double> grade;
+		RowPrediction row = {};
+		const char* decoder = NULL;
+		int flavors[kGradeFlavorCount] = {};
+	};
+
+	// Vox Deorum: an empty key means capture could not establish this boundary.
+	std::string Boundary(PlayerTypes player)
+	{
+		unsigned int world, sequence;
+		if (!VoxRlCapture::GetInstance().CapturePolicyBoundary(player, world, sequence)) return "";
+		return std::to_string(world) + ":" + std::to_string(sequence);
+	}
+
+	// Vox Deorum: keep raw evidence in one CSV row per executed prediction, separate from the readable log.
+	void LogPrediction(const LiveEngagement& request, int attempt, const Prediction& prediction,
+		const vector<UnitRef>& participants, const PolicyCommandList& commands,
+		const std::string& before, const std::string& after, const char* status)
+	{
+		FILogFile* log = LOGFILEMGR.GetLog("TacticalPredictions.csv", FILogFile::kDontTimeStamp);
+		if (!log) return;
+		static bool header = false;
+		if (!header)
+		{
+			log->Msg("turn,player,command,engagement,attempt,status,decoder,purpose,target,operation,zone,before,after,victory,"
+				"grade,risk,occupation,attrition,holdCity,holdGround,gold,"
+				"t0Own,t0Enemy,t0Gain,t0Loss,t0Ground,t0Gold,t1Own,t1Enemy,t1Gain,t1Loss,t1Ground,t1Gold,"
+				"t2Own,t2Enemy,t2Gain,t2Loss,t2Ground,t2Gold,progress,receipts,participants,grammar,commands");
+			header = true;
+		}
+		std::ostringstream line;
+		line.imbue(std::locale::classic());
+		line.precision(9);
+		line << GC.getGame().getGameTurn() << ',' << int(request.player) << ',' << commandId << ',' << engagement
+			<< ',' << attempt << ',' << status << ',' << prediction.decoder << ',' << SearchIntentName(request.intent)
+			<< ',' << request.RequestTargetPlotIndex() << ',' << request.operationId << ',' << request.battlefieldZoneId
+			<< ',' << before << ',' << after << ',' << (GC.getGame().getWinner() != NO_TEAM) << ',' << *prediction.grade;
+		for (int flavor : prediction.flavors) line << ',' << flavor;
+		for (double value : prediction.row) line << ',' << value;
+		line << ',';
+		for (size_t i = 0; i < participants.size(); ++i)
+			line << (i ? ";" : "") << participants[i].id;
+		line << ',' << commands.grammarVersion << ',';
+		for (size_t i = 0; i < commands.commands.size(); ++i)
+		{
+			const PolicyCommand& c = commands.commands[i];
+			line << (i ? ";" : "") << int(c.kind) << ':' << c.actor.id << ':' << c.destinationPlot
+				<< ':' << c.swapPartner.id << ':' << c.swapPartnerDestination << ':' << c.targetPlot;
+		}
+		log->Msg("%s", line.str().c_str());
+	}
+
 	// Vox Deorum: retain only the checked winner.
 	Outcome Propose(LiveEngagement& request, int number, Repair& repair, PolicyCommandList& commands,
-		ExpansionResult& expansion, u32& refused, std::string& reason)
+		ExpansionResult& expansion, u32& refused, std::string& reason, Prediction& prediction)
 	{
 		ProviderNodeAccess nodes(request);
 		DecisionStatus status = DECISION_OK;
@@ -460,6 +517,12 @@ namespace
 		{
 			reason = draw.outcome.reason;
 			return Outcome::ProviderFailure;
+		}
+		if (draw.outcome.lastRow && draw.outcome.rowGrade && std::isfinite(*draw.outcome.rowGrade))
+		{
+			const auto& d = nodes.Decision();
+			prediction = {draw.outcome.rowGrade, *draw.outcome.lastRow, DecoderKindName(decoder.kind),
+				{d.flavor_risk, d.flavor_occupation, d.flavor_attrition, d.flavor_hold_city, d.flavor_hold_ground, d.flavor_gold}};
 		}
 		commands = draw.commands;
 		// Vox Deorum: beam already leaves the provider on its winning path.
@@ -571,18 +634,27 @@ namespace
 		{
 			++report.iAttempts;
 			Attempt result;
+			Prediction prediction;
 			PolicyCommandList commands;
 			ExpansionResult expansion = {};
 			u32 refused = UINT_MAX;
 			reason.clear();
 			{
 				SOperationalTimer timer(report.bTiming ? &report.searchNs : NULL);
-				result.outcome = Propose(request, number, repair, commands, expansion, refused, reason);
+				result.outcome = Propose(request, number, repair, commands, expansion, refused, reason, prediction);
 			}
+			const bool record = result.outcome == Outcome::Done && prediction.grade && MOD_IPC_CHANNEL && gVoxRlCaptureEnabled;
+			const std::string before = record ? Boundary(player) : "";
 			if (result.outcome == Outcome::Done && !expansion.assignments.empty())
 				Execute(request, gate, report, expansion, result, refused);
 			result.failureReason = reason.c_str();
 			const auto decision = Decide(result, budget);
+			if (record)
+			{
+				const char* status = decision.next == Next::Complete ? "policy" : decision.next == Next::Fallback ? "native" :
+					decision.next == Next::Repair ? "repair" : decision.next == Next::Continue ? "continue" : "resolved";
+				LogPrediction(request, number, prediction, repair.participants, commands, before, Boundary(player), status);
+			}
 			if (decision.charge) ++budget.failed;
 			UpdateExclusions(repair.exclusions, decision.next, result, commands, refused);
 			if (decision.next == Next::Fallback)
@@ -596,6 +668,12 @@ namespace
 			{
 				Log(request, number, decision.charge ? "repair" : "continue", reason);
 				continue;
+			}
+			if (decision.next == Next::Complete && prediction.grade)
+			{
+				CvString summary;
+				summary.Format("%s predicted=%+.4f", SearchIntentName(request.intent), *prediction.grade);
+				reason = summary.c_str();
 			}
 			Log(request, number, decision.next == Next::Complete ? "policy" : "resolved", reason);
 			return true;

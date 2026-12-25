@@ -3879,6 +3879,17 @@ bool VoxRlCapture::EmitSynchronizationRequest()
 	return m_segment != NULL && !m_segment->failed;
 }
 
+// Give the inference log an exact synchronization frame on each side of execution.
+bool VoxRlCapture::CapturePolicyBoundary(PlayerTypes player, unsigned int& world, unsigned int& sequence)
+{
+	if (m_shuttingDown || m_concluded || !IsObserving(player) ||
+		!ReplacePendingWorld("policyBoundary") || !EmitSynchronizationRequest())
+		return false;
+	world = m_segment->worldGeneration;
+	sequence = m_segment->lastRequestSequence;
+	return true;
+}
+
 // Reports whether the current pre-Campaign segment holds the actor turn's
 // stance assessment bound to its WORLD.
 bool VoxRlCapture::HoldsPreCampaignAssessment(PlayerTypes ePlayer, int iTurn,

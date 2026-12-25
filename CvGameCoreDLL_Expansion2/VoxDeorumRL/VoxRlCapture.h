@@ -312,6 +312,8 @@ public:
 	void NoteFocusAreaChanged(PlayerTypes eOwner, int kind, int centerPlotIndex,
 		int radius, int expiryTurn);
 
+	// Snapshot a live policy boundary without claiming a native search or result.
+	bool CapturePolicyBoundary(PlayerTypes player, unsigned int& world, unsigned int& sequence);
 	// Opens a decision for this caller unless one is already active.
 	void BeginEngagement(int callerType, PlayerTypes ePlayer);
 	// Ends the decision and clears its staged command and trace identity.
