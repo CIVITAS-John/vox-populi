@@ -872,10 +872,11 @@ struct SComboMove
 struct STacticalUnit
 {
 	int iUnitID;
+	int iPlotIndex; // the plot the unit stands in
 	eUnitMovementStrategy eMoveType;
 
 	//convenience constructor
-	STacticalUnit(int iUnitID_ = 0, eUnitMovementStrategy eMoveType_ = MS_NONE) : iUnitID(iUnitID_), eMoveType(eMoveType_) {}
+	STacticalUnit(int iUnitID_ = 0, int iPlotIndex_ = -1, eUnitMovementStrategy eMoveType_ = MS_NONE) : iUnitID(iUnitID_), iPlotIndex(iPlotIndex_), eMoveType(eMoveType_) {}
 };
 
 struct SUnitStats
@@ -1059,7 +1060,8 @@ public:
 	void setNumAdjacentEnemies(eTactPlotDomain eDomain, int iValue) { aiEnemyCombatUnitsAdjacent[eDomain]=static_cast<unsigned char>(iValue); }
 	int getNumAdjacentFriendlies(eTactPlotDomain eDomain, int iIgnoreUnitPlot, const SPlacementNeighbors* pNeighbors = NULL) const;
 	int getNumAdjacentFriendliesEndTurn(eTactPlotDomain eDomain, const SPlacementNeighbors* pNeighbors = NULL) const;
-	const vector<STacticalUnit>& getUnitsAtPlot() const { return vUnitsHere; }
+	// whether CvTacticalPosition::getPlacedUnits has any unit in this plot
+	bool hasSimUnit() const { return nUnitsHere > 0; }
 
 	bool isEnemy(eTactPlotDomain eDomain = TD_BOTH) const { return aiEnemyDistance[eDomain]==0; }
 	bool isEnemyCity() const { return isEnemy() && pPlot->isCity(); }
@@ -1118,7 +1120,10 @@ protected:
 	const CvPlot* pPlot; //null if invalid
 	CvUnit* pFirstEnemyCombatUnit; //there may also be enemy cities without garrison!
 	CvUnit* pSecondEnemyCombatUnit; //there may also be enemy cities without garrison!
-	vector<STacticalUnit> vUnitsHere; //which (simulated) units are in this plot?
+	// how many simulated units are in this plot. The position lists the units themselves, so a plot owns no
+	// memory and copying the plot table is one block copy.
+	unsigned char nUnitsHere;
+	unsigned char nCombatUnitsHere;
 
 	unsigned char aiEnemyDistance[3]; //distance to attack targets, not civilians. recomputed every time an enemy is killed or discovered
 	unsigned char aiEnemyCombatUnitsAdjacent[3]; //recomputed every time an enemy is killed or discovered
@@ -1366,7 +1371,7 @@ struct SCoWField {
 	SCoWField() : parentData(NULL), dirty(false) {}
 
 	// leaves the old contents in place. Nothing reads them while the field is clean, and the
-	// first write assigns over them, reusing their buffers (including each plot's unit list).
+	// first write assigns over them, reusing their buffers.
 	void inheritFrom(const T& parent) {
 		parentData = &parent;
 		dirty = false;
@@ -1719,6 +1724,8 @@ protected:
 	typedef vector<pair<unsigned short, unsigned char>> TactPlotIndexByPlotIndex; //save some bits
 	SCoWField<TactPlotIndexByPlotIndex> tactPlotLookup; //map from plot index to storage index
 	SCoWField<vector<CvTacticalPlot>> tactPlots; //storage for tactical plots (complete, mostly redundant with parent)
+	// the simulated units standing in tactical plots, in order of arrival. Aircraft are not included.
+	SCoWField<vector<STacticalUnit>> placedUnits;
 	//root plots keep their storage slots in every child
 	const vector<unsigned char>* pRootTactPlotSlots;
 
@@ -1795,6 +1802,7 @@ protected:
 		vector<CvTacticalPosition*>().swap(childPositions);
 		tactPlotLookup.wipe();
 		tactPlots.wipe();
+		placedUnits.wipe();
 		pRootTactPlotSlots = NULL;
 		enemyPlots.wipe();
 		unitDamageDealt.wipe();
@@ -1805,6 +1813,8 @@ protected:
 
 	// the pool releases expanded positions' state and recycles their buffers
 	friend class CvTactPosStorage;
+	// a plot updates the placed units when a unit enters or leaves it
+	friend class CvTacticalPlot;
 
 public:
 
@@ -1893,6 +1903,8 @@ public:
 	// Vox Deorum: returns the storage slot for a map plot, or UCHAR_MAX if it is outside this position.
 	unsigned char findTactPlotSlot(int iPlotIndex) const;
 	const vector<CvTacticalPlot>& getTactPlots() const { return tactPlots.read(); };
+	// the simulated units of all plots; match iPlotIndex for the units of one plot
+	const vector<STacticalUnit>& getPlacedUnits() const { return placedUnits.read(); }
 
 	CvPlot* getTarget() const { return pTargetPlot; }
 	eAggressionLevel getAggressionLevel() const { return eAggression; }

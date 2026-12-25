@@ -86,15 +86,13 @@ static void KeepFirstTradeStepDefender(const CvUnit*& pDefender, const CvUnit* p
 		pDefender = pCandidate;
 }
 
-// Vox Deorum: whether the tactical plot lists the unit. A unit the unit cap dropped stays listed where it started, so loops over
+// Vox Deorum: whether the position lists the unit on the plot. A unit the unit cap dropped stays listed where it started, so loops over
 // the real plot's units skip listed units to count each unit once.
-static bool IsListedOnTactPlot(const CvTacticalPlot* pTactPlot, int iUnitID)
+static bool IsListedOnTactPlot(const CvTacticalPosition& assumedPosition, int iPlotIndex, int iUnitID)
 {
-	if (!pTactPlot)
-		return false;
-	const vector<STacticalUnit>& vUnits = pTactPlot->getUnitsAtPlot();
+	const vector<STacticalUnit>& vUnits = assumedPosition.getPlacedUnits();
 	for (size_t i = 0; i < vUnits.size(); i++)
-		if (vUnits[i].iUnitID == iUnitID)
+		if (vUnits[i].iUnitID == iUnitID && vUnits[i].iPlotIndex == iPlotIndex)
 			return true;
 	return false;
 }
@@ -113,21 +111,17 @@ static const CvUnit* GetTradeStepTaker(int iPlotIndex, TeamTypes eRouteTeam, con
 	if (bUnitHere)
 		KeepFirstTradeStepDefender(pDefender, pUnit, pPlot, eRouteTeam);
 
-	const CvTacticalPlot* pTactPlot = assumedPosition.getTactPlot(iPlotIndex);
-	if (pTactPlot)
-	{
-		const vector<STacticalUnit>& vUnits = pTactPlot->getUnitsAtPlot();
-		for (size_t i = 0; i < vUnits.size(); i++)
-			if (!pUnit || vUnits[i].iUnitID != pUnit->GetID())
-				KeepFirstTradeStepDefender(pDefender, kPlayer.getUnit(vUnits[i].iUnitID), pPlot, eRouteTeam);
-	}
+	const vector<STacticalUnit>& vUnits = assumedPosition.getPlacedUnits();
+	for (size_t i = 0; i < vUnits.size(); i++)
+		if (vUnits[i].iPlotIndex == iPlotIndex && (!pUnit || vUnits[i].iUnitID != pUnit->GetID()))
+			KeepFirstTradeStepDefender(pDefender, kPlayer.getUnit(vUnits[i].iUnitID), pPlot, eRouteTeam);
 
 	for (int i = 0; i < pPlot->getNumUnits(); i++)
 	{
 		const CvUnit* pOtherUnit = pPlot->getUnitByIndex(i);
 		if (!pOtherUnit || pOtherUnit == pUnit)
 			continue;
-		if (pOtherUnit->getOwner() == ePlayer && (assumedPosition.GetUnitStats(pOtherUnit->GetID()) || IsListedOnTactPlot(pTactPlot, pOtherUnit->GetID())))
+		if (pOtherUnit->getOwner() == ePlayer && (assumedPosition.GetUnitStats(pOtherUnit->GetID()) || IsListedOnTactPlot(assumedPosition, iPlotIndex, pOtherUnit->GetID())))
 			continue;
 		//other players' units count only where we can see them
 		if (pOtherUnit->getOwner() != ePlayer && (!pPlot->isVisible(kPlayer.getTeam()) || pOtherUnit->isInvisible(kPlayer.getTeam(), false)))
@@ -221,23 +215,21 @@ static int GetTradeStepGuardPermille(int iPlotIndex, const CvTacticalPosition& a
 	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	int iBest = 0;
 
-	const CvTacticalPlot* pTactPlot = assumedPosition.getTactPlot(iPlotIndex);
-	if (pTactPlot)
+	const vector<STacticalUnit>& vUnits = assumedPosition.getPlacedUnits();
+	for (size_t i = 0; i < vUnits.size(); i++)
 	{
-		const vector<STacticalUnit>& vUnits = pTactPlot->getUnitsAtPlot();
-		for (size_t i = 0; i < vUnits.size(); i++)
-		{
-			const CvUnit* pUnit = kPlayer.getUnit(vUnits[i].iUnitID);
-			if (pUnit && vUnits[i].eMoveType != MS_AIR && IsTradeStepGuard(pUnit, pPlot, assumedPosition))
-				iBest = max(iBest, GetTradeHealthPermille(pUnit, assumedPosition));
-		}
+		if (vUnits[i].iPlotIndex != iPlotIndex)
+			continue;
+		const CvUnit* pUnit = kPlayer.getUnit(vUnits[i].iUnitID);
+		if (pUnit && vUnits[i].eMoveType != MS_AIR && IsTradeStepGuard(pUnit, pPlot, assumedPosition))
+			iBest = max(iBest, GetTradeHealthPermille(pUnit, assumedPosition));
 	}
 
 	for (int i = 0; i < pPlot->getNumUnits(); i++)
 	{
 		const CvUnit* pOtherUnit = pPlot->getUnitByIndex(i);
 		if (pOtherUnit && pOtherUnit->getOwner() == ePlayer && !assumedPosition.GetUnitStats(pOtherUnit->GetID()) &&
-			!IsListedOnTactPlot(pTactPlot, pOtherUnit->GetID()) && IsTradeStepGuard(pOtherUnit, pPlot, assumedPosition))
+			!IsListedOnTactPlot(assumedPosition, iPlotIndex, pOtherUnit->GetID()) && IsTradeStepGuard(pOtherUnit, pPlot, assumedPosition))
 			iBest = max(iBest, GetTradeHealthPermille(pOtherUnit, assumedPosition));
 	}
 	return iBest;

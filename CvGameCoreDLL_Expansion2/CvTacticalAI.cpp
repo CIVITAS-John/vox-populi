@@ -8891,9 +8891,16 @@ static int HealUnitsInPlot(SUnitIDValueContainer& unitHealing, int& iDamageDelta
 	if (!tactPlot)
 		return 0;
 
-	const vector<STacticalUnit>& units = tactPlot->getUnitsAtPlot();
+	// an empty plot heals nothing, but the running total is still returned
+	if (!tactPlot->hasSimUnit())
+		return iDamageDelta;
+
+	const vector<STacticalUnit>& units = assumedPosition.getPlacedUnits();
 	for (vector<STacticalUnit>::const_iterator it = units.begin(); it != units.end(); ++it)
 	{
+		if (it->iPlotIndex != tactPlot->getPlotIndex())
+			continue;
+
 		CvUnit* pUnit = GET_PLAYER(assumedPosition.getPlayer()).getUnit(it->iUnitID);
 		if (!pUnit)
 			continue;
@@ -9915,7 +9922,8 @@ static STacticalAssignment* ScorePlotForAdmiralHeal(const SUnitStats& unit, cons
 }
 
 CvTacticalPlot::CvTacticalPlot(const CvPlot* plot, PlayerTypes ePlayer, const vector<const CvUnit*>& allOurUnits) :
-	pPlot(NULL) //important, invalid by default
+	pPlot(NULL), //important, invalid by default
+	nUnitsHere(0), nCombatUnitsHere(0) // no simulated units yet
 {
 	if (!plot || ePlayer == NO_PLAYER)
 		return;
@@ -10110,11 +10118,7 @@ bool CvTacticalPlot::isBlockedByNonSimUnit(eTactPlotDomain eDomain, bool bMustBe
 
 bool CvTacticalPlot::hasFriendlyCombatUnit() const
 {
-	for (size_t i = 0; i < vUnitsHere.size(); i++)
-		if (isCombatUnit(vUnitsHere[i].eMoveType))
-			return true;
-	
-	return false;
+	return nCombatUnitsHere > 0;
 }
 
 
@@ -10216,7 +10220,11 @@ void CvTacticalPlot::friendlyUnitMovingIn(CvTacticalPosition& currentPosition, c
 	CvUnit* pUnit = GET_PLAYER(currentPosition.getPlayer()).getUnit(assignment.iUnitID);
 	CvTacticalPlot::eTactPlotDomain unitDomain = DomainForUnit(pUnit);
 
-	vUnitsHere.push_back( STacticalUnit(assignment.iUnitID,assignment.eMoveType));
+	// the position lists the unit and the plot counts it
+	currentPosition.placedUnits.write().push_back(STacticalUnit(assignment.iUnitID, getPlotIndex(), assignment.eMoveType));
+	nUnitsHere++;
+	if (isCombatUnit(assignment.eMoveType))
+		nCombatUnitsHere++;
 	changeNeighboringUnitCount(currentPosition, assignment.eMoveType, unitDomain, +1);
 }
 
@@ -10226,14 +10234,19 @@ void CvTacticalPlot::friendlyUnitMovingOut(CvTacticalPosition& currentPosition, 
 	if (assignment.eMoveType == MS_AIR)
 		return;
 
-	for (vector<STacticalUnit>::iterator it = vUnitsHere.begin(); it != vUnitsHere.end(); it++)
+	// find the unit in the position's list and keep the plot's counters in step
+	vector<STacticalUnit>& units = currentPosition.placedUnits.write();
+	for (vector<STacticalUnit>::iterator it = units.begin(); it != units.end(); it++)
 	{
-		if (assignment.iUnitID == it->iUnitID)
+		if (assignment.iUnitID == it->iUnitID && it->iPlotIndex == getPlotIndex())
 		{
 			CvUnit* pUnit = GET_PLAYER(currentPosition.getPlayer()).getUnit(assignment.iUnitID);
 			CvTacticalPlot::eTactPlotDomain unitDomain = DomainForUnit(pUnit);
 
-			vUnitsHere.erase(it);
+			nUnitsHere--;
+			if (isCombatUnit(it->eMoveType))
+				nCombatUnitsHere--;
+			units.erase(it);
 			changeNeighboringUnitCount(currentPosition, assignment.eMoveType, unitDomain, -1);
 			return;
 		}
@@ -11077,17 +11090,21 @@ int CvTacticalPosition::countBlockingUnitsAtPlot(int iPlotIndex, eUnitMovementSt
 		*piFirstBlockingUnitID = -1;
 
 	const CvTacticalPlot* tactPlot = getTactPlot(iPlotIndex);
-	if (!tactPlot)
+	if (!tactPlot || !tactPlot->hasSimUnit())
 		return result;
 
-	const vector<STacticalUnit>& units = tactPlot->getUnitsAtPlot();
 	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	//units of different domains share a plot only on water and in a friendly coastal city, as in CvUnit::IsStackingConflict
 	//eg a ship in a fort outside friendly territory keeps a land unit out
 	const bool bDomainsMayMix = tactPlot->getPlot()->isWater() || tactPlot->getPlot()->isCoastalCityOrPassableImprovement(ePlayer, true, true);
 
+	// the position lists the units of all plots
+	const vector<STacticalUnit>& units = placedUnits.read();
 	for (size_t i = 0; i < units.size(); i++)
 	{
+		if (units[i].iPlotIndex != iPlotIndex)
+			continue;
+
 		DomainTypes eOtherDomain = kPlayer.getUnit(units[i].iUnitID)->getDomainType();
 		if (eOtherDomain != DOMAIN_SEA)
 			eOtherDomain = DOMAIN_LAND;
@@ -12114,6 +12131,7 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 	tactPlotLookup.clear();
 	pRootTactPlotSlots = NULL;
 	tactPlots.clear();
+	placedUnits.clear();
 	availableUnits.clear();
 	notQuiteFinishedUnits.clear();
 	finishedUnits.clear();
@@ -12182,6 +12200,7 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	tactPlotLookup.inheritFrom(parent.tactPlotLookup.read());
 	pRootTactPlotSlots = parent.pRootTactPlotSlots;
 	tactPlots.inheritFrom(parent.tactPlots.read());
+	placedUnits.inheritFrom(parent.placedUnits.read());
 	assignedMoves.inheritFrom(parent.assignedMoves.read());
 	availableUnits.inheritFrom(parent.availableUnits.read());
 	notQuiteFinishedUnits.inheritFrom(parent.notQuiteFinishedUnits.read());
@@ -12499,11 +12518,7 @@ pair<int,int> CvTacticalPosition::doVisibilityUpdate(const STacticalAssignment& 
 
 						const CvTacticalPlot* neighborPlot = getTactPlot(pNeighbor->GetPlotIndex());
 						if (neighborPlot)
-						{
-							const vector<STacticalUnit>& units = neighborPlot->getUnitsAtPlot();
-							for (size_t j = 0; j < units.size(); j++)
-								ASSERT(!isCombatUnit(units[j].eMoveType));
-						}
+							ASSERT(!neighborPlot->hasFriendlyCombatUnit());
 					}
 				}
 #endif
@@ -13660,11 +13675,15 @@ int CvSupportPosition::GetUnitDanger(const SUnitStats& unit, const CvPlot* pPlot
 
 	if (pTactPlot && pTactPlot->isCombatEndTurn())
 	{
-		const vector<STacticalUnit>& unitsAtPlot = pTactPlot->getUnitsAtPlot();
-		if (!unitsAtPlot.empty())
+		if (pTactPlot->hasSimUnit())
 		{
-			for (vector<STacticalUnit>::const_iterator it = unitsAtPlot.begin(); it != unitsAtPlot.end(); ++it)
+			// the position lists the units of all plots
+			const vector<STacticalUnit>& placedUnits = finalTacticalPosition->getPlacedUnits();
+			for (vector<STacticalUnit>::const_iterator it = placedUnits.begin(); it != placedUnits.end(); ++it)
 			{
+				if (it->iPlotIndex != pTactPlot->getPlotIndex())
+					continue;
+
 				int iCoveringUnitId = it->iUnitID;
 
 				const SUnitStats* pCoveringUnitStats = finalTacticalPosition->GetUnitStats(iCoveringUnitId);
@@ -16210,7 +16229,7 @@ size_t CvTactPosStorage::retainedBytes() const
 		n += TacticalBufferBytes(p.notQuiteFinishedUnits.localData) + TacticalBufferBytes(p.finishedUnits.localData);
 		n += TacticalBufferBytes(p.tactPlotLookup.localData) + TacticalBufferBytes(p.tactPlots.localData);
 		n += TacticalBufferBytes(p.enemyPlots.localData) + TacticalBufferBytes(p.unitDamageDealt.localData.m_aExtraStorage);
-		n += TacticalBufferBytes(p.childPositions);
+		n += TacticalBufferBytes(p.childPositions) + TacticalBufferBytes(p.placedUnits.localData);
 		// Vox Deorum: include the air search's damage and interception records.
 		n += TacticalBufferBytes(p.uncertainDamage.localData.m_aExtraStorage)
 			+ TacticalBufferBytes(p.uncertainKillChance.localData.m_aExtraStorage);
