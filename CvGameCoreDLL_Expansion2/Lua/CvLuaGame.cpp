@@ -1670,6 +1670,7 @@ static bool readDecoderOverride(lua_State* L, CustomMods::TacticalSettings& sett
 		return false;
 	}
 	settings.decoderKind = resolved.kind;
+	settings.diverse = resolved.diverse; // Vox Deorum: keep the resolved launch selection.
 	settings.candidates = resolved.candidates;
 	settings.temperature = resolved.temperature;
 	return true;

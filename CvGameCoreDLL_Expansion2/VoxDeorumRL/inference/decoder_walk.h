@@ -106,6 +106,9 @@ private:
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
 struct DecoderObservation;
 #endif
+constexpr auto defaultBeamSelection = defaultDiverse ?
+    candidateSelection::Mode::QualityDiversity : candidateSelection::Mode::Quality;
+
 struct DecoderSettings
 {
     DecoderKind kind = DECODER_GREEDY;
@@ -123,7 +126,7 @@ struct DecoderSettings
     GradeCoefficients coefficients;
     std::vector<double> intervalWeights;
     bool prefixIndependent = false;
-    candidateSelection::Mode beamSelection = candidateSelection::Mode::Quality;
+    candidateSelection::Mode beamSelection = defaultBeamSelection;
 };
 
 

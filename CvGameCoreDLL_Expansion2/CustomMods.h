@@ -1568,13 +1568,14 @@ public:
 		std::map<int, int> seatSearch; // Vox Deorum: native search by physical seat.
 		// Vox Deorum: one launch decoder override, already resolved by the shared VP64 rules.
 		bool hasDecoder;
+		bool diverse; // Vox Deorum: resolved beam selection for a launch override.
 		int decoderKind; // DecoderKind, meaningful with hasDecoder.
 		unsigned int candidates;
 		double temperature;
 		bool forceLoop;
 
 		// Vox Deorum: start with no overrides.
-		TacticalSettings() : mode(-1), mask(0), handicap(-1), hasDecoder(false), decoderKind(0), candidates(1), temperature(1), forceLoop(false) {}
+		TacticalSettings() : mode(-1), mask(0), handicap(-1), hasDecoder(false), diverse(false), decoderKind(0), candidates(1), temperature(1), forceLoop(false) {}
 	} tactics;
 
 	bool isVoxTacticalSearch() const { return m_bVoxTacticalSearch; }

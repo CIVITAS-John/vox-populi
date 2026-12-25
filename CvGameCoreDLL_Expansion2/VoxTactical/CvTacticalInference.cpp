@@ -154,8 +154,9 @@ namespace
 		if (!PackageDecoder(choice, reason)) return false;
 		const CustomMods::TacticalSettings& settings = gCustomMods.tactics;
 		if (!settings.hasDecoder) return ModDecoder(choice, reason);
-		// Vox Deorum: only the package selects a diverse beam, so an override starts from quality.
+		// Vox Deorum: use the complete launch choice resolved by Lua.
 		choice = ResolvedDecoder();
+		choice.diverse = settings.diverse;
 		choice.kind = static_cast<DecoderKind>(settings.decoderKind);
 		choice.candidates = settings.candidates;
 		choice.temperature = settings.temperature;

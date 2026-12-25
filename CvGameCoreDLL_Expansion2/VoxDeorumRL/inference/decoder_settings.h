@@ -33,6 +33,7 @@ constexpr DecoderRule decoderRules[] = {
     {"null", DECODER_NULL, false, false, false, false, false, false},
 };
 constexpr const char* beamModes[] = {"quality", "quality-diversity"};
+constexpr bool defaultDiverse = {true};
 constexpr DecoderLimits decoderLimits = {1, 4294967295, 4, 0.0, 1.0, 0.0, 1.0, 0.9};
 
 constexpr double kDefaultPlausibleShare = decoderLimits.share;
@@ -109,6 +110,7 @@ inline DecoderError ResolveDecoder(DecoderSource source, const std::string& name
         if (*selection == beamModes[1]) value.diverse = true;
         else if (*selection != beamModes[0]) return {"beamSelection", "unknown mode '" + *selection + "'"};
     }
+    else if (rule.beam) value.diverse = defaultDiverse;
     if (package && rule.beam && !temperature) return {"temperature", "is required for an exported beam"};
     if (temperature)
     {
