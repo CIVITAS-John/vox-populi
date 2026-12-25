@@ -8002,7 +8002,7 @@ static int GetTurnEndSafetyFactor(const CvUnit* pUnit, eUnitAssignmentType eLast
 }
 
 // Vox Deorum: the HP-squared safety margin HP^2 x w(RISK) - k0 x danger x 1000, so the effective factor is
-// k0 x 1000 / w(RISK). A negative margin fails the check. w(RISK) stays neutral unless RISK is explicitly set.
+// k0 x 1000 / w(RISK). A negative margin fails the check.
 static long long GetTurnEndSafetyMargin(int iHitPoints, int iDanger, int iSafetyFactor, const CvTacticalPosition& assumedPosition)
 {
 	long long iWeight = assumedPosition.getFlavorWeight(STacticalFlavors::RISK);
@@ -9530,7 +9530,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 			}
 
 			//if there is nothing we would cover or that covers us or we are low on health, don't do it
-			// Vox Deorum: an explicitly set RISK scales the safety factor
+			// Vox Deorum: RISK scales the safety factor
 			int iSafetyFactor = GetTurnEndSafetyFactor(pUnit, eLastAssignment, assumedPosition);
 			if (GetTurnEndSafetyMargin(iCurrHitPoints, iDanger, iSafetyFactor, assumedPosition) < 0)
 			{
@@ -9556,7 +9556,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 				iScaledDanger *= 1 + assumedPosition.countCargoAircraft(pUnit->GetID(), false, pCargoSnapshot);
 
 			//penalty for high danger plots (should this be personality dependent?)
-			// Vox Deorum: a set RISK divides the danger penalty, so a higher flavor tolerates more danger
+			// Vox Deorum: RISK divides the danger penalty, so a higher flavor tolerates more danger
 			const int iPenalty = assumedPosition.scaleByFlavor(STacticalFlavors::RISK, iScaledDanger, true);
 			if (piDangerPenalty)
 				*piDangerPenalty = max(0, iPenalty);
@@ -12401,7 +12401,7 @@ CvTacticalPosition::CvTacticalPosition()
 void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eAggLvl, CvPlot* pTarget, bool bTargetDistanceRelevant_, bool bReturnToStartPositions_, int iSaveMovement_,
 	const STacticalFlavors& flavors, SearchIntent eSearchIntent_)
 {
-	// Vox Deorum: use stock score weights when flavors are off. RISK weighs danger only when it is set.
+	// Vox Deorum: use stock score weights when flavors are off, or for a RISK an older recording left unset.
 	const bool bUseFlavors = MOD_VOX_TACTICAL_FLAVORS;
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
 	{
@@ -15093,8 +15093,8 @@ bool ReadCustomTacticalFlavors(const CvFlavorManager& flavorManager, int (&aiFla
 }
 
 // Vox Deorum: fills the player's general tactical flavors from custom values or native estimates.
-// Native RISK starts at 10 times the leader's FLAVOR_RISK with grand strategy, falling back to FLAVOR_OFFENSE.
-// The other slots start at 50. Native strategy rows shift each slot by its active value minus base personality.
+// RISK uses the same mapping from VP flavors as the operational loop, so it means the same in every search.
+// The other slots start at 50, and native strategy rows shift them by their active value minus base personality.
 void TacticalAIHelpers::GetGeneralTacticalFlavors(PlayerTypes ePlayer, STacticalFlavors& flavors)
 {
 	// Vox Deorum: skip all player flavor estimates when the switch is off.
@@ -15107,29 +15107,22 @@ void TacticalAIHelpers::GetGeneralTacticalFlavors(PlayerTypes ePlayer, STactical
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvFlavorManager* pFlavorManager = kPlayer.GetFlavorManager();
+	flavors.bRiskSet = true;
 	if (ReadCustomTacticalFlavors(*pFlavorManager, flavors.iFlavor))
-	{
-		flavors.bRiskSet = true;
 		return;
-	}
 
-	flavors.bRiskSet = false;
+	int aiMapped[STacticalFlavors::NUM_SLOTS];
+	MapPlayerMilitaryFlavors(kPlayer, aiMapped);
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
 	{
-		FlavorTypes eFlavor = (FlavorTypes)GC.getInfoTypeForString(TACTICAL_FLAVOR_TYPES[i], true);
-		int iBase = 50;
 		if (i == STacticalFlavors::RISK)
 		{
-			// The game never randomizes a zero base flavor, so it marks a leader without FLAVOR_RISK.
-			FlavorTypes eBaseFlavor = eFlavor;
-			if (eBaseFlavor == NO_FLAVOR || pFlavorManager->GetBasePersonalityFlavor(eBaseFlavor) == 0)
-				eBaseFlavor = (FlavorTypes)GC.getInfoTypeForString("FLAVOR_OFFENSE");
-			iBase = 10 * range(kPlayer.GetGrandStrategyAI()->GetPersonalityAndGrandStrategy(eBaseFlavor), 0, 10);
+			flavors.iFlavor[i] = aiMapped[i];
+			continue;
 		}
+		FlavorTypes eFlavor = (FlavorTypes)GC.getInfoTypeForString(TACTICAL_FLAVOR_TYPES[i], true);
 		int iDelta = eFlavor == NO_FLAVOR ? 0 : pFlavorManager->GetActiveFlavor(eFlavor) - pFlavorManager->GetBasePersonalityFlavor(eFlavor);
-		flavors.iFlavor[i] = CvFlavorManager::ShiftFlavor(iBase, iDelta);
-		if (i == STacticalFlavors::RISK && iDelta != 0)
-			flavors.bRiskSet = true;
+		flavors.iFlavor[i] = CvFlavorManager::ShiftFlavor(50, iDelta);
 	}
 }
 
@@ -15176,6 +15169,7 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 	// Vox Deorum: land and sea orders follow the city across zone rebuilds.
 	const short* pZoneModifier = military->GetZoneTacticalFlavorModifiers(pZone);
 
+	// The general RISK is already set, except in a replay of an older campaign that recorded a leader default as unset.
 	if (ApplyFlavorModifiers(flavors.iFlavor, pCivModifier, pOperationModifier, pZoneModifier, eSearchIntent, true))
 		flavors.bRiskSet = true;
 	return flavors;

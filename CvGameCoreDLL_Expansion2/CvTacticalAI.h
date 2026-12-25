@@ -1680,14 +1680,15 @@ public:
 // Vox Deorum: the military flavors that bend native tactical scoring, in the slot order the
 // Vox Deorum military flavor vector uses. Each scaled score term is multiplied by
 // 2^(strength * (flavor - 50) / 50), so 50 leaves every score unchanged. RISK also sets the
-// unit loss threshold and the minimum HP, and divides the danger penalty only when it is set.
+// unit loss threshold and the minimum HP, and divides the danger penalty.
 struct STacticalFlavors
 {
 	enum eSlot { RISK, OCCUPATION, ATTRITION, HOLD_CITY, HOLD_GROUND, NUM_SLOTS };
 	int iFlavor[NUM_SLOTS];
 	float fStrength[NUM_SLOTS];
-	// RISK was moved by a strategy, custom flavor, modifier, intent default, or variant pin,
-	// not just copied from the leader default
+	// RISK weighs danger. Always true once flavors are resolved with the switch on; older recordings
+	// saved it as false when RISK was only the leader default, and their replays keep stock danger
+	// unless a modifier or intent default changes RISK.
 	bool bRiskSet;
 	// the enemy whose civ modifier applied, or NO_PLAYER
 	int iCounterpart;
@@ -2441,7 +2442,8 @@ namespace TacticalAIHelpers
 	// default changes RISK
 	bool ApplyFlavorModifiers(int (&aiFlavor)[STacticalFlavors::NUM_SLOTS], const short* pCivModifier,
 		const short* pOperationModifier, const short* pZoneModifier, SearchIntent eSearchIntent, bool bIntentDefaults);
-	// Vox Deorum: the player's general tactical flavors: leader defaults shifted by strategy and custom flavors
+	// Vox Deorum: the player's general tactical flavors: RISK mapped from VP flavors, the others neutral plus strategy rows,
+	// or the custom flavors
 	void GetGeneralTacticalFlavors(PlayerTypes ePlayer, STacticalFlavors& flavors);
 	// Vox Deorum: one search's flavors: the general vector plus civ, operation, and zone modifiers and the intent default
 	STacticalFlavors ResolveSearchFlavors(PlayerTypes ePlayer, const CvPlot* pTarget, SearchIntent eSearchIntent);

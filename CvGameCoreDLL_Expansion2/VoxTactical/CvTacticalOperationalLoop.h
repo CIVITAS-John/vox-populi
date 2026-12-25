@@ -116,16 +116,17 @@ int MapVpFlavorRow(const SVpFlavorLayers& flavor, int iPersonalityMax);
 int ReadVpFlavorLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int iPersonalityMax);
 // Computes the military flavors from the terms: 50 plus each term's weight times its input's deviation from 50,
 // rounded and clamped to 0..100; slots without terms are -1. aTermFlavors holds each native term's flavor in term
-// order. A FLAVOR_RISK term reads offense instead when the player lacks it or its own personality has it at zero
-// without a custom value. A slot term reads its slot's unrounded value, so slots whose terms are all native go first.
+// order. A slot term reads its slot's unrounded value, so slots whose terms are all native go first.
 // Returns false with piMissingTerm set when a term's flavor is missing; aiTermInputs, when set, receives each native
 // term's input.
 bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const SVpFlavorLayers* aTermFlavors,
-	const SVpFlavorLayers& offense, int iPersonalityMax, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS],
-	int* piMissingTerm = NULL, int* aiTermInputs = NULL);
+	int iPersonalityMax, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS], int* piMissingTerm = NULL, int* aiTermInputs = NULL);
 // Reads one VP flavor of a player from its flavor manager.
 SVpFlavorLayers ReadVpFlavorLayers(CvPlayer& kPlayer, FlavorTypes eFlavor);
-// Computes a player's mapped military flavors with the shipped mapping; a slot that cannot be read is 50.
+// Maps a player's VP flavors to the military flavors with the shipped mapping; a slot that cannot be read is 50. The
+// operational loop reads every slot from it, and searches outside the loop read RISK from it.
+void MapPlayerMilitaryFlavors(CvPlayer& kPlayer, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS]);
+// Reads a player's military flavors for the loop: the custom values while active, otherwise the shipped mapping.
 void GetMappedMilitaryFlavors(PlayerTypes ePlayer, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS]);
 
 // One zone's part of a search's geometry: its plot count and its flavors after modifiers and posture row

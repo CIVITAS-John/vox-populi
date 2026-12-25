@@ -5533,9 +5533,9 @@ bool CollectCampaignHeaderRecord(CvPlayer& player, CampaignHeaderRecord& out)
         if (clampedUnitsSupplied > 65535) clampedUnitsSupplied = 65535;
         out.unitsSupplied = static_cast<u16>(clampedUnitsSupplied);
     }
-    // The player's general military flavor vector in shared semantic slot order, scaled from 0 to 100: leader defaults moved by strategy and custom flavors.
+    // The player's general military flavor vector in shared semantic slot order, scaled from 0 to 100: RISK mapped from VP flavors and the others neutral plus strategy rows, or the custom flavors.
     // militaryFlavors has no generated assignment because its capture mode is builder.
-    // Whether a strategy or custom flavor moved the general RISK away from the leader default.
+    // Whether the general RISK weighs danger. Always set while tactical flavors are on; older recordings leave it unset when RISK was only the leader default.
     // militaryRiskSet has no generated assignment because its capture mode is builder.
     return valid;
 }
@@ -8164,7 +8164,7 @@ bool CollectPlayerFlavorRecord(PlayerFlavorRecord& out)
     // personalityAndGrandStrategyValue has no generated assignment because its capture mode is builder.
     // The active flavor: the leader's personality plus every active strategy row's game-scale change. While a Vox Deorum custom flavor is active, setting it cleared the strategies its thresholds do not keep, and its own game-scale value is added instead. Without custom flavors, rollout vp variant slots convert it back to the 0 to 100 scale.
     // activeValue has no generated assignment because its capture mode is builder.
-    // The leader's own personality flavor as the game rolled it, which a custom flavor override does not replace. The active value is this plus the strategy and custom changes. Zero means the leader has no such flavor, which decides the RISK fallback to FLAVOR_OFFENSE.
+    // The leader's own personality flavor as the game rolled it, which a custom flavor override does not replace. The active value is this plus the strategy and custom changes. Zero means the leader has no such flavor.
     // basePersonalityValue has no generated assignment because its capture mode is builder.
     // The Vox Deorum custom flavor on the 0 to 100 scale while custom flavors are active, otherwise -1. Rollout vp variant slots read it in place of converting the active value back.
     // customValue has no generated assignment because its capture mode is builder.
@@ -8324,7 +8324,7 @@ bool CollectRequestPlayerFlavorRowRecord(RequestPlayerFlavorRowRecord& out)
     // personalityAndGrandStrategyValue has no generated assignment because its capture mode is builder.
     // The active flavor: the leader's personality plus every active strategy row's game-scale change. While a Vox Deorum custom flavor is active, setting it cleared the strategies its thresholds do not keep, and its own game-scale value is added instead. Without custom flavors, rollout vp variant slots convert it back to the 0 to 100 scale.
     // activeValue has no generated assignment because its capture mode is builder.
-    // The leader's own personality flavor as the game rolled it, which a custom flavor override does not replace. The active value is this plus the strategy and custom changes. Zero means the leader has no such flavor, which decides the RISK fallback to FLAVOR_OFFENSE.
+    // The leader's own personality flavor as the game rolled it, which a custom flavor override does not replace. The active value is this plus the strategy and custom changes. Zero means the leader has no such flavor.
     // basePersonalityValue has no generated assignment because its capture mode is builder.
     // The Vox Deorum custom flavor on the 0 to 100 scale while custom flavors are active, otherwise -1. Rollout vp variant slots read it in place of converting the active value back.
     // customValue has no generated assignment because its capture mode is builder.

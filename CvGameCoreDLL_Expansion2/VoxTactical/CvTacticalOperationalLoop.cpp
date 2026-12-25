@@ -147,7 +147,12 @@ typedef char OperationalKindIntentsMatchKinds[(sizeof(OPERATIONAL_KIND_SEARCH_IN
 const SOperationalVpTerm OPERATIONAL_VP_TERMS[] =
 {
 	//  slot                            flavor                   layer                         slot term  weight
-	{ STacticalFlavors::RISK,         "FLAVOR_RISK",          VP_FLAVOR_LAYER_PERSONALITY,  -1,   1.0 },
+	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.2 },
+	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.1 },
+	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
+	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,  -0.1 },
+	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0 },
+	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -1.0 },
 	{ STacticalFlavors::OCCUPATION,   "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
 	{ STacticalFlavors::OCCUPATION,   "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   0.9 },
 	{ STacticalFlavors::OCCUPATION,   "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.8 },
@@ -278,8 +283,7 @@ int ReadVpFlavorLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int 
 
 // Two passes: slots whose terms are all native flavors, then slots that read another slot.
 bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const SVpFlavorLayers* aTermFlavors,
-	const SVpFlavorLayers& offense, int iPersonalityMax, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS],
-	int* piMissingTerm, int* aiTermInputs)
+	int iPersonalityMax, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS], int* piMissingTerm, int* aiTermInputs)
 {
 	double afValues[STacticalFlavors::NUM_SLOTS];
 	bool abReadsSlot[STacticalFlavors::NUM_SLOTS];
@@ -314,18 +318,13 @@ bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const 
 					fInput = afValues[term.iSlotTerm];
 				else
 				{
-					const SVpFlavorLayers* pFlavor = &aTermFlavors[i];
-					// a leader without FLAVOR_RISK of its own reads RISK from offense, as the general RISK does; the game never
-					// randomizes a zero flavor. A custom RISK is the strategist's own number, so it is read as set.
-					if (strcmp(term.szFlavor, "FLAVOR_RISK") == 0 && (!pFlavor->bFound || (pFlavor->iBase == 0 && pFlavor->iCustom < 0)))
-						pFlavor = &offense;
-					if (!pFlavor->bFound)
+					if (!aTermFlavors[i].bFound)
 					{
 						if (piMissingTerm)
 							*piMissingTerm = i;
 						return false;
 					}
-					const int iInput = ReadVpFlavorLayer(*pFlavor, term.eLayer, iPersonalityMax);
+					const int iInput = ReadVpFlavorLayer(aTermFlavors[i], term.eLayer, iPersonalityMax);
 					if (aiTermInputs)
 						aiTermInputs[i] = iInput;
 					fInput = iInput;
@@ -354,7 +353,21 @@ SVpFlavorLayers ReadVpFlavorLayers(CvPlayer& kPlayer, FlavorTypes eFlavor)
 	return flavor;
 }
 
-// Reads each term's flavor from the player and maps them; slots that cannot be read stay neutral.
+// Reads each shipped term's flavor from the player and maps them; slots that cannot be read stay neutral.
+void MapPlayerMilitaryFlavors(CvPlayer& kPlayer, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS])
+{
+	vector<SVpFlavorLayers> termFlavors(NUM_OPERATIONAL_VP_TERMS);
+	for (int i = 0; i < NUM_OPERATIONAL_VP_TERMS; i++)
+		if (OPERATIONAL_VP_TERMS[i].szFlavor)
+			termFlavors[i] = ReadVpFlavorLayers(kPlayer, (FlavorTypes)GC.getInfoTypeForString(OPERATIONAL_VP_TERMS[i].szFlavor, true));
+	const bool bMapped = ComputeMilitaryFlavors(OPERATIONAL_VP_TERMS, NUM_OPERATIONAL_VP_TERMS, &termFlavors[0],
+		GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), aiFlavors);
+	for (int iSlot = 0; iSlot < STacticalFlavors::NUM_SLOTS; iSlot++)
+		if (!bMapped || aiFlavors[iSlot] < 0)
+			aiFlavors[iSlot] = 50;
+}
+
+// Reads the custom combat flavors while they are active, otherwise the shipped mapping.
 void GetMappedMilitaryFlavors(PlayerTypes ePlayer, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS])
 {
 	// Vox Deorum: skip the military flavor mapping when tactical flavors are off.
@@ -367,24 +380,8 @@ void GetMappedMilitaryFlavors(PlayerTypes ePlayer, int (&aiFlavors)[STacticalFla
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	// Vox Deorum: use custom combat values before applying engagement adjustments.
-	if (ReadCustomTacticalFlavors(*kPlayer.GetFlavorManager(), aiFlavors))
-		return;
-
-	vector<SVpFlavorLayers> termFlavors(NUM_OPERATIONAL_VP_TERMS);
-	for (int i = 0; i < NUM_OPERATIONAL_VP_TERMS; i++)
-		if (OPERATIONAL_VP_TERMS[i].szFlavor)
-			termFlavors[i] = ReadVpFlavorLayers(kPlayer, (FlavorTypes)GC.getInfoTypeForString(OPERATIONAL_VP_TERMS[i].szFlavor, true));
-	const SVpFlavorLayers offense = ReadVpFlavorLayers(kPlayer, (FlavorTypes)GC.getInfoTypeForString("FLAVOR_OFFENSE", true));
-	if (!ComputeMilitaryFlavors(OPERATIONAL_VP_TERMS, NUM_OPERATIONAL_VP_TERMS, &termFlavors[0], offense,
-		GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), aiFlavors))
-	{
-		for (int iSlot = 0; iSlot < STacticalFlavors::NUM_SLOTS; iSlot++)
-			aiFlavors[iSlot] = 50;
-		return;
-	}
-	for (int iSlot = 0; iSlot < STacticalFlavors::NUM_SLOTS; iSlot++)
-		if (aiFlavors[iSlot] < 0)
-			aiFlavors[iSlot] = 50;
+	if (!ReadCustomTacticalFlavors(*kPlayer.GetFlavorManager(), aiFlavors))
+		MapPlayerMilitaryFlavors(kPlayer, aiFlavors);
 }
 
 //------------------------------------------------------------------------------
