@@ -291,11 +291,15 @@ private:
 	std::queue<std::string> m_outgoingQueue;  // Game -> Bridge (stores wrapped JSON)
 	
 	// Critical sections for thread safety
+	// Vox Deorum: The pipe thread takes these three. Setup creates them and ReleaseResources
+	// deletes them, so a force-terminated pipe thread cannot leave one held for the next game.
 	CRITICAL_SECTION m_csIncoming;
 	CRITICAL_SECTION m_csOutgoing;
+	CRITICAL_SECTION m_csPausedPlayers;  // Vox Deorum: For thread-safe access to paused players list
+	// Vox Deorum: Only game and UI threads take these, and Lua can reach them without a
+	// running service, so they live from the constructor to the destructor.
 	CRITICAL_SECTION m_csFunctions;
 	CRITICAL_SECTION m_csExternalFunctions;
-	CRITICAL_SECTION m_csPausedPlayers;  // Vox Deorum: For thread-safe access to paused players list
 	
 	// Map of function name to the Lua state that registered it. The function itself lives
 	// in the "VoxDeorum.Functions" registry table under its name (see CvConnectionService.cpp).
@@ -351,7 +355,7 @@ private:
 	
 	// Map of pending external calls (call ID to pending call info)
 	std::map<std::string, PendingExternalCall> m_pendingExternalCalls;
-	CRITICAL_SECTION m_csPendingCalls;
+	CRITICAL_SECTION m_csPendingCalls;  // Vox Deorum: Constructor-owned, like m_csFunctions
 	
 	// Map to store results for synchronous calls (call ID to result)
 	std::map<std::string, ExternalCallResult> m_syncCallResults;
@@ -367,8 +371,8 @@ private:
 	// on the other. Recursive by nature, so same-thread nesting is still decided by
 	// m_iProcessingDepth below.
 	//
-	// Unlike the sections above, this one lives across Setup/Shutdown cycles — it is
-	// created in the constructor and destroyed in the destructor. Shutdown frees the very
+	// This one lives across Setup/Shutdown cycles — it is created in the constructor
+	// and destroyed in the destructor. Shutdown frees the very
 	// buffers a drain is using, so it has to be able to take this section to fence against
 	// an in-flight drain; a section that Shutdown itself destroys could not do that.
 	CRITICAL_SECTION m_csProcessing;

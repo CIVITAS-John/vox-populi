@@ -186,6 +186,12 @@ CvConnectionService::CvConnectionService()
 	// fence against an in-flight drain before freeing the buffers that drain is reading,
 	// which it could not do with a section of its own making.
 	InitializeCriticalSection(&m_csProcessing);
+
+	// Vox Deorum: Lua reaches these with IPC off, after a failed Setup and after Shutdown.
+	// The pipe thread never takes them, so force-terminating it cannot leave one held.
+	InitializeCriticalSection(&m_csFunctions);
+	InitializeCriticalSection(&m_csExternalFunctions);
+	InitializeCriticalSection(&m_csPendingCalls);
 }
 
 // Destructor
@@ -196,6 +202,9 @@ CvConnectionService::~CvConnectionService()
 	// Vox Deorum: Safe here and nowhere earlier — Shutdown above has already fenced out
 	// every drain, and the singleton is going away with the process.
 	DeleteCriticalSection(&m_csProcessing);
+	DeleteCriticalSection(&m_csFunctions);
+	DeleteCriticalSection(&m_csExternalFunctions);
+	DeleteCriticalSection(&m_csPendingCalls);
 }
 
 // Vox Deorum: Scope-bound drain section and depth counter.
@@ -295,12 +304,8 @@ bool CvConnectionService::Setup()
 	// Initialize critical sections for thread safety
 	InitializeCriticalSection(&m_csIncoming);
 	InitializeCriticalSection(&m_csOutgoing);
-	InitializeCriticalSection(&m_csFunctions);
-	InitializeCriticalSection(&m_csExternalFunctions);
-	InitializeCriticalSection(&m_csPendingCalls);
 	InitializeCriticalSection(&m_csPausedPlayers);  // Vox Deorum: For thread-safe access to paused players list
-	// Vox Deorum: m_csProcessing is deliberately absent — it is owned by the constructor
-	// so that Shutdown can fence drains out with it. See its declaration.
+	// Vox Deorum: The other sections are owned by the constructor. See their declarations.
 
 	m_bShutdownRequested = false;
 
@@ -353,7 +358,7 @@ bool CvConnectionService::Setup()
 
 	// Vox Deorum: Create our private registry tables now, on the game-core thread and before
 	// the pipe thread starts, so the UI and game-core threads never race to create them. A
-	// table that already exists (from an earlier load, or an early registration) is kept.
+	// table that already exists from an earlier load is kept.
 	PushPrivateTable(m_pLuaState, s_szFunctionsKey);
 	PushPrivateTable(m_pLuaState, s_szCallbacksKey);
 	lua_settop(m_pLuaState, 0);
@@ -521,11 +526,8 @@ void CvConnectionService::ReleaseResources()
 
 	DeleteCriticalSection(&m_csIncoming);
 	DeleteCriticalSection(&m_csOutgoing);
-	DeleteCriticalSection(&m_csFunctions);
-	DeleteCriticalSection(&m_csExternalFunctions);
-	DeleteCriticalSection(&m_csPendingCalls);
 	DeleteCriticalSection(&m_csPausedPlayers);  // Vox Deorum: Clean up paused players critical section
-	// Vox Deorum: m_csProcessing survives — the destructor owns it. See its declaration.
+	// Vox Deorum: The other sections survive — the destructor owns them.
 
 	// Free the JSON buffers
 	delete m_pMainThreadReadBuffer;
@@ -2659,6 +2661,15 @@ bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	}
 	EnterCriticalSection(&m_csFunctions);
 
+	// Vox Deorum: Without a running service nothing can call the function, and its state
+	// could outlive the game. Checked under the section, which ReleaseResources also takes.
+	if (!m_bInitialized)
+	{
+		LeaveCriticalSection(&m_csFunctions);
+		Log(LOG_WARNING, (std::string("RegisterLuaFunction - Service not initialized, ignoring: ") + name).c_str());
+		return true;
+	}
+
 	// Check for existing registration and clear it from the old state's table, in case it
 	// was registered from a state with a different registry
 	std::map<std::string, lua_State*>::iterator it = m_registeredFunctions.find(name);
@@ -2679,12 +2690,13 @@ bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	m_registeredFunctions[name] = pOwner;
 	if (bCapture)
 		SelectEventCapture(name + s_uiCapturePrefixLength, true);
-	LeaveCriticalSection(&m_csFunctions);
 
+	// Vox Deorum: Sent under the section, so Shutdown cannot delete the queue lock meanwhile.
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_register";
 	message["function"] = name;
 	SendMessage(message);
+	LeaveCriticalSection(&m_csFunctions);
 
 	char buffer[512];
 	sprintf_s(buffer, sizeof(buffer), "Registered Lua function: %s (owner=%p)", name, pOwner);
@@ -2713,12 +2725,12 @@ void CvConnectionService::UnregisterLuaFunction(const char* name)
 		Log(LOG_INFO, buffer);
 	}
 
-	LeaveCriticalSection(&m_csFunctions);
-
+	// Vox Deorum: Sent under the section, so Shutdown cannot delete the queue lock meanwhile.
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_unregister";
 	message["function"] = name;
 	SendMessage(message);
+	LeaveCriticalSection(&m_csFunctions);
 }
 
 // Vox Deorum: Inputs and results of one protected capture call.
@@ -4022,7 +4034,8 @@ void CvConnectionService::UnregisterExternalFunction(const char* name)
 // Check if an external function is registered
 bool CvConnectionService::IsExternalFunctionRegistered(const char* name) const
 {
-	if (!name || strlen(name) == 0)
+	// Vox Deorum: Names kept from an earlier game cannot be called without a running service.
+	if (!m_bInitialized || !name || strlen(name) == 0)
 	{
 		return false;
 	}
