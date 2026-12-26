@@ -331,6 +331,9 @@ bool CvConnectionService::Setup()
 		Log(LOG_WARNING, strFault.c_str());
 	}
 
+	// Vox Deorum: Built once per Setup so forwarding an event does not copy the whole map
+	m_eventSchemas = GetEventSchemas();
+
 	// Reading counters
 	m_uiCurrentTurn = GC.getGame().getGameTurn();
 	DeserializeEventSequence();
@@ -1785,28 +1788,9 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 			std::string functionName(rawFunctionName);
 			std::string id(rawId);
 
-			// Vox Deorum: Re-parse args into a function-scoped document so the
-			// JsonArray passed to HandleLuaCall does not alias m_pMainThreadReadBuffer.
-			// 256KB: structured Lua arguments use an ArduinoJson node pool rather
-			// than a wire-byte buffer. The human-control OptionsReport and nested
-			// diplomacy transcript batches need ample node overhead.
-			std::string argsStr;
-			serializeJson((*m_pMainThreadReadBuffer)["args"], argsStr);
-
-			DynamicJsonDocument argsDoc(262144);
-			DeserializationError argsError = deserializeJson(argsDoc, argsStr,
-				DeserializationOption::NestingLimit(s_iJsonNestingLimit));
-			if (argsError)
-			{
-				std::stringstream ss;
-				ss << "RouteMessage - Failed to isolate lua_call args: " << argsError.c_str();
-				Log(LOG_ERROR, ss.str().c_str());
-				SendLuaError(id.c_str(), "ARGS_ISOLATION_FAILED", "Could not isolate lua_call arguments");
-				return true;  // Answered with an error response, so it is handled
-			}
-
-			JsonArray stableArgs = argsDoc.as<JsonArray>();
-			HandleLuaCall(functionName.c_str(), stableArgs, id.c_str());
+			// Vox Deorum: args still aliases m_pMainThreadReadBuffer. HandleLuaCall pushes
+			// every argument before lua_pcall, which can re-enter and clear that buffer.
+			HandleLuaCall(functionName.c_str(), (*m_pMainThreadReadBuffer)["args"].as<JsonArray>(), id.c_str());
 		}
 	}
 	else if (messageType == "external_register")
@@ -2696,7 +2680,6 @@ bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_register";
 	message["function"] = name;
-	message["description"] = "Registered from Lua";
 	SendMessage(message);
 
 	char buffer[512];
@@ -3747,9 +3730,8 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		hasId = true;
 
 		// Retain the schema and caller-owned arguments throughout both growth stages.
-		std::map<std::string, const char**> eventSchemas = GetEventSchemas();
-		std::map<std::string, const char**>::iterator schemaIt = eventSchemas.find(eventName);
-		const bool hasSchema = schemaIt != eventSchemas.end();
+		std::map<std::string, const char**>::const_iterator schemaIt = m_eventSchemas.find(eventName);
+		const bool hasSchema = schemaIt != m_eventSchemas.end();
 		HookConversion conversion(*this, eventName, eventId, args, hasSchema ? schemaIt->second : NULL);
 		const unsigned int argCount = conversion.argCount;
 		size_t baseCapacity = s_uiFirstEventPool;

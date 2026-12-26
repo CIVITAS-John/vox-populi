@@ -310,6 +310,9 @@ private:
 	};
 	std::vector<EventCapture> m_eventCaptures;
 
+	// Vox Deorum: Event name to its NULL-terminated property names, filled by Setup
+	std::map<std::string, const char**> m_eventSchemas;
+
 	// Vox Deorum: Test fault for the first capture after Setup, read from the
 	// VOX_DEORUM_CAPTURE_FAULT environment variable. Main thread only.
 	enum CaptureFault
@@ -387,7 +390,8 @@ private:
 	// lua_call makes a synchronous Game.CallExternal, which is exactly the shape the
 	// diplomacy push handlers are one line away from. Nesting is safe there because
 	// RouteMessage copies every string out of m_pMainThreadReadBuffer before it can
-	// re-enter, and every writer of m_pMainThreadWriteBuffer fills and sends it in one
+	// re-enter, HandleLuaCall pushes its arguments from that buffer before calling Lua,
+	// and every writer of m_pMainThreadWriteBuffer fills and sends it in one
 	// uninterrupted stretch. Main-thread only — no atomics needed.
 	int m_iProcessingDepth;
 
