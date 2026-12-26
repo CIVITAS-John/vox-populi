@@ -38,6 +38,10 @@ static const char* const s_szCallbacksKey = "VoxDeorum.Callbacks";
 // rich-text payloads such as newspaper issues, whose link targets sit about 11 levels deep.
 static const uint8_t s_iJsonNestingLimit = 32;
 
+// ArduinoJson pool for one bridge message. External call arguments and results use the same
+// size, so a result always fits once its message has been parsed.
+static const size_t s_uiMessagePool = 524288;
+
 // Push one of our private registry tables onto L's stack, creating it if it is missing.
 // Setup creates both tables before any concurrent access. The create-if-missing check is
 // not thread safe, so it only serves registrations that run before Setup (on the
@@ -284,9 +288,9 @@ bool CvConnectionService::Setup()
 
 	Log(LOG_INFO, "ConnectionService::Setup() - Initializing connection service");
 
-	// Allocate the JSON buffers (512KB each)
-	m_pMainThreadReadBuffer = new DynamicJsonDocument(524288);
-	m_pMainThreadWriteBuffer = new DynamicJsonDocument(524288);
+	// Allocate the JSON buffers
+	m_pMainThreadReadBuffer = new DynamicJsonDocument(s_uiMessagePool);
+	m_pMainThreadWriteBuffer = new DynamicJsonDocument(s_uiMessagePool);
 
 	// Initialize critical sections for thread safety
 	InitializeCriticalSection(&m_csIncoming);
@@ -4054,6 +4058,12 @@ unsigned long long CvConnectionService::GenerateEventId()
 // Run a save-data script on the client state and leave its stack as it was
 bool CvConnectionService::RunSaveScript(const char* script, const char* szFailure, std::string* pValue)
 {
+	// A failed Setup leaves no Lua state, while the game still saves
+	if (m_pLuaState == NULL)
+	{
+		return false;
+	}
+
 	// Vox Deorum: Must release game core lock before Lua execution to prevent
 	// ABBA deadlock with the UI thread (which holds LuaLock and may need GameCoreLock)
 	BridgeLuaLock lock(false);
@@ -4096,10 +4106,6 @@ void CvConnectionService::SerializeEventSequence()
 bool CvConnectionService::TryReadGameUuid(std::string& uuidText)
 {
 	uuidText.clear();
-	if (m_pLuaState == NULL)
-	{
-		return false;
-	}
 	const char* script =
 		"local saveDB = Modding.OpenSaveData();\n"
 		"local gameId = nil;\n"
@@ -4215,7 +4221,39 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 	else if (!IsExternalFunctionRegistered(functionName))
 	{
 		szRejection = "INVALID_FUNCTION";
-		Log(LOG_WARNING, szRejection);
+		const std::string strMissing = std::string("CallExternalFunction - Function '") + functionName + "' is not registered";
+		Log(LOG_WARNING, strMissing.c_str());
+	}
+
+	// Thread ID, tick count and counter keep call IDs unique
+	std::stringstream callIdStream;
+	callIdStream << "call_" << GetCurrentThreadId() << "_" << GetTickCount() << "_" << m_uiNextCallId++;
+	const std::string callId = callIdStream.str();
+
+	// Encode the request before recording the call, so arguments that do not fit the pool
+	// refuse the call instead of being sent with values missing
+	DynamicJsonDocument request(szRejection ? 0 : s_uiMessagePool);
+	if (!szRejection)
+	{
+		request["type"] = "external_call";
+		request["id"] = callId;
+		request["function"] = functionName;
+		request["async"] = hasCallback;
+
+		// Important: numArgs was already decremented if there was a callback, so it doesn't include the callback
+		// Arguments start at index 2 (after function name at index 1)
+		const int actualArgCount = numArgs - 1;  // Exclude function name
+		if (actualArgCount > 0)
+		{
+			ConvertLuaValuesInDocument(L, 2, actualArgCount, request, "args");
+		}
+
+		if (request.overflowed())
+		{
+			szRejection = "SERIALIZATION_ERROR";
+			const std::string strTooLarge = std::string("CallExternalFunction - Arguments for '") + functionName + "' do not fit the request";
+			Log(LOG_ERROR, strTooLarge.c_str());
+		}
 	}
 
 	if (szRejection)
@@ -4225,8 +4263,8 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 		rejected.strError = szRejection;
 
 		// For async calls, call the callback with an error immediately, straight from the
-		// stack. Validation fails whenever the service is not initialized, so nothing touches
-		// the callback table before Setup has created it.
+		// stack. A refused call never touches the callback table, which may not exist when the
+		// service is not initialized.
 		if (hasCallback)
 		{
 			lua_pushvalue(L, callbackIndex);
@@ -4236,11 +4274,6 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 		ProcessExternalCallResult(L, rejected);
 		return 2;  // Pushed nil and error message
 	}
-
-	// Thread ID, tick count and counter keep call IDs unique
-	std::stringstream callIdStream;
-	callIdStream << "call_" << GetCurrentThreadId() << "_" << GetTickCount() << "_" << m_uiNextCallId++;
-	const std::string callId = callIdStream.str();
 
 	PendingExternalCall pendingCall;
 	pendingCall.strFunctionName = functionName;
@@ -4258,21 +4291,7 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 	EnterCriticalSection(&m_csPendingCalls);
 	m_pendingExternalCalls[callId] = pendingCall;
 	LeaveCriticalSection(&m_csPendingCalls);
-	
-	DynamicJsonDocument request(8192);
-	request["type"] = "external_call";
-	request["id"] = callId;
-	request["function"] = functionName;
-	request["async"] = hasCallback;
-	
-	// Important: numArgs was already decremented if there was a callback, so it doesn't include the callback
-	// Arguments start at index 2 (after function name at index 1)
-	int actualArgCount = numArgs - 1;  // Exclude function name
-	if (actualArgCount > 0)
-	{
-		ConvertLuaValuesInDocument(L, 2, actualArgCount, request, "args");
-	}
-	
+
 	SendMessage(request);
 	
 	std::stringstream logMsg;
@@ -4357,6 +4376,7 @@ void CvConnectionService::HandleExternalCallResponse(const char* callId, bool bS
 	result.bSuccess = bSuccess;
 	result.strError = error;
 	result.strData = data;
+	result.strFunctionName = pendingCall.strFunctionName;
 
 	std::stringstream logMsg;
 	logMsg << "HandleExternalCallResponse - Received response for '" << pendingCall.strFunctionName 
@@ -4405,10 +4425,10 @@ void CvConnectionService::ProcessExternalCallResult(lua_State* L, const External
 	{
 		if (!result.strData.empty())
 		{
-			DynamicJsonDocument doc(8192);
+			DynamicJsonDocument doc(s_uiMessagePool);
 			DeserializationError error = deserializeJson(doc, result.strData,
 				DeserializationOption::NestingLimit(s_iJsonNestingLimit));
-			
+
 			if (!error)
 			{
 				ConvertJsonToLuaValue(L, doc.as<JsonVariant>());
@@ -4416,6 +4436,11 @@ void CvConnectionService::ProcessExternalCallResult(lua_State* L, const External
 			}
 			else
 			{
+				std::stringstream ss;
+				ss << "ProcessExternalCallResult - Failed to parse the result of '" << result.strFunctionName
+				   << "' (" << result.strData.size() << " bytes): " << error.c_str();
+				Log(LOG_ERROR, ss.str().c_str());
+
 				lua_pushnil(L);
 				lua_pushstring(L, "SERIALIZATION_ERROR");
 			}

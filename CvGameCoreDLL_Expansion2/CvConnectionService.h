@@ -103,6 +103,7 @@ public:
 		bool bSuccess;           // Whether the call succeeded
 		std::string strError;    // Error message if failed
 		std::string strData;     // JSON response data as string
+		std::string strFunctionName;  // Named when the data cannot be parsed
 	};
 
 	// Call an external function (function name and callback extracted from Lua state)
