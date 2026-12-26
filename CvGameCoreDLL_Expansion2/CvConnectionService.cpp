@@ -38,6 +38,10 @@ static const char* const s_szCallbacksKey = "VoxDeorum.Callbacks";
 // rich-text payloads such as newspaper issues, whose link targets sit about 11 levels deep.
 static const uint8_t s_iJsonNestingLimit = 32;
 
+// Nesting allowed when rereading an unreadable external response. Skipped values count
+// towards the limit, and the read has to pass them to reach any field that follows.
+static const uint8_t s_iJsonRecoveryNestingLimit = 255;
+
 // ArduinoJson pool for one bridge message. External call arguments and results use the same
 // size, so a result always fits once its message has been parsed.
 static const size_t s_uiMessagePool = 524288;
@@ -1688,6 +1692,45 @@ int CvConnectionService::SendMessage(const DynamicJsonDocument& message)
 	return QueueOutgoingMessage(messageStr, s_lAnyConnection);
 }
 
+// Reread an unparseable message for an external_response's routing fields and leave it in
+// the read buffer as a failure, so the waiting call ends. Returns false for any other
+// message, including a response whose call ID cannot be read.
+bool CvConnectionService::RecoverExternalResponse(const std::string& messageJson)
+{
+	DynamicJsonDocument kFilter(512);
+	kFilter["type"] = true;
+	kFilter["id"] = true;
+	kFilter["success"] = true;
+	kFilter["error"]["code"] = true;
+
+	// The status is not checked: the buffer keeps whatever was read before a failure.
+	DynamicJsonDocument& kMessage = *m_pMainThreadReadBuffer;
+	deserializeJson(kMessage, messageJson, DeserializationOption::Filter(kFilter),
+		DeserializationOption::NestingLimit(s_iJsonRecoveryNestingLimit));
+
+	const char* szType = kMessage["type"];
+	const char* szCallId = kMessage["id"];
+	if (szType == NULL || szCallId == NULL || strcmp(szType, "external_response") != 0)
+	{
+		return false;
+	}
+
+	// A failure keeps its own code. A success whose result cannot be read becomes one.
+	const bool bSuccess = kMessage["success"];
+	const char* szCode = kMessage["error"]["code"];
+	if (bSuccess || szCode == NULL)
+	{
+		szCode = "SERIALIZATION_ERROR";
+		kMessage["error"]["code"] = szCode;
+	}
+	kMessage["success"] = false;
+
+	std::stringstream ss;
+	ss << "RecoverExternalResponse - Ending call " << szCallId << " with " << szCode;
+	Log(LOG_WARNING, ss.str().c_str());
+	return true;
+}
+
 // Route incoming message to appropriate handler based on type
 bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiPolicy, LONG lConnection)
 {
@@ -1701,7 +1744,12 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 		std::stringstream ss;
 		ss << "RouteMessage - Failed to parse JSON: " << error.c_str();
 		Log(LOG_ERROR, ss.str().c_str());
-		return true;  // Unparseable: dropping it is the handling, not a deferral
+
+		// An external_response still has a call waiting for it, so route it on as a failure.
+		if (!RecoverExternalResponse(messageJson))
+		{
+			return true;  // Unparseable: dropping it is the handling, not a deferral
+		}
 	}
 
 	// Vox Deorum: Every const char* returned by ArduinoJson aliases m_pMainThreadReadBuffer.
