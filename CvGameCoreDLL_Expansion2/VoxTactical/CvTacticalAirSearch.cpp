@@ -1127,12 +1127,35 @@ static int GetAirStrikeValueInExpansion(const SUnitStats& unit, const CvTactical
 	return iValue;
 }
 
+// Vox Deorum: appends defenders moved by earlier certain escapes to the root air target list when the aircraft can
+// reach them from `pBasePlot`. Returns `live` unchanged when no enemy has moved.
+static const vector<int>& GetPlannedAirTargetPlots(const CvUnit* pUnit, const CvPlot* pBasePlot,
+	const CvTacticalPosition& position, vector<int>& planned)
+{
+	const vector<int>& live = TacticalAIHelpers::GetAirTargetPlots(pUnit, pBasePlot, position);
+	const PlannedEnemyContainer& moved = position.getPlannedEnemies();
+	if (moved.empty())
+		return live;
+	planned = live;
+	for (size_t i = 0; i < moved.size(); ++i)
+	{
+		const int index = moved[i].iPlotIndex;
+		const CvPlot* plot = GC.getMap().plotByIndexUnchecked(index);
+		if (pUnit->canRangeStrike() && plotDistance(*pBasePlot, *plot) <= pUnit->GetRange() &&
+			pUnit->canEverRangeStrikeAt(plot->getX(), plot->getY(), pBasePlot, false) &&
+			std::find(planned.begin(), planned.end(), index) == planned.end())
+			planned.push_back(index);
+	}
+	return planned;
+}
+
 // Vox Deorum: the target plots where the swept interceptor is the one an aircraft's strike meets in the parent position,
 // each with the aircraft's strike value there. Only these strikes can change when the interceptor is swept.
 static void GetGuardedAirStrikes(const SUnitStats& before, const CvTacticalPlot* plotBefore, const CvUnit* pInterceptor,
 	const CvTacticalPosition& parent, vector<pair<const CvTacticalPlot*, int> >& result)
 {
-	const vector<int>& targets = TacticalAIHelpers::GetAirTargetPlots(before.pUnit, plotBefore->getPlot(), parent);
+	vector<int> planned;
+	const vector<int>& targets = GetPlannedAirTargetPlots(before.pUnit, plotBefore->getPlot(), parent, planned);
 	for (size_t j = 0; j < targets.size(); j++)
 	{
 		const CvTacticalPlot* targetPlot = parent.getTactPlot(targets[j]);
@@ -1458,7 +1481,9 @@ static size_t ScoreAirOptions(const SUnitStats& unit, const CvUnit* pUnit, const
 	//strikes
 	if (pUnit->IsCanAttackRanged())
 	{
-		const vector<int>& targets = TacticalAIHelpers::GetAirTargetPlots(pUnit, pBasePlot, position);
+		// Vox Deorum: the shared target list only knows defenders at their live locations.
+		vector<int> planned;
+		const vector<int>& targets = GetPlannedAirTargetPlots(pUnit, pBasePlot, position, planned);
 		for (size_t i = 0; i < targets.size(); i++)
 		{
 			const CvTacticalPlot* enemyPlot = position.getTactPlot(targets[i]);

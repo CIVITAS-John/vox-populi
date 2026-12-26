@@ -604,8 +604,10 @@ DecisionStatus VoxTacticalCommandAdapter::BuildMeleeAttack(const PolicyCommand& 
         return DECISION_ILLEGAL_COMMAND;
     }
     // The policy may attack only an enemy the acting team saw at the root, where the token set is
-    // fixed; native search also marks fogged plots and invisible units as enemies.
-    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot))
+    // fixed, or a defender the plan's certain escapes moved; native search also marks fogged plots
+    // and invisible units as enemies.
+    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot) &&
+        !position_->hasPlannedEnemyAt(command.targetPlot))
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonTargetHiddenAtRoot, failure);
         return DECISION_ILLEGAL_COMMAND;
@@ -692,12 +694,19 @@ DecisionStatus VoxTacticalCommandAdapter::BuildRangedAttack(const PolicyCommand&
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonNoEnemyAtTarget, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
-    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot))
+    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot) &&
+        !position_->hasPlannedEnemyAt(command.targetPlot))
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonTargetHiddenAtRoot, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
-    const std::vector<int>& rangePlots = position_->getRangeAttackPlotsForUnit(*stats);
+    // A plan that moved a defender by a certain escape invalidates the root-cached ranged target list.
+    std::vector<int> plannedTargets;
+    const bool hasPlanned = !position_->getPlannedEnemies().empty();
+    if (hasPlanned)
+        plannedTargets = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(unit,
+            GC.getMap().plotByIndex(stats->iPlotIndex), false, true);
+    const std::vector<int>& rangePlots = hasPlanned ? plannedTargets : position_->getRangeAttackPlotsForUnit(*stats);
     if (std::find(rangePlots.begin(), rangePlots.end(), command.targetPlot) == rangePlots.end())
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonNotUnderRangedAttack, failure);
@@ -760,13 +769,18 @@ DecisionStatus VoxTacticalCommandAdapter::BuildAirStrike(const PolicyCommand& co
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonNoEnemyAtTarget, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
-    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot))
+    if (!simulatorObservation::HasVisibleEnemy(context_, command.targetPlot) &&
+        !position_->hasPlannedEnemyAt(command.targetPlot))
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonTargetHiddenAtRoot, failure);
         return DECISION_ILLEGAL_COMMAND;
     }
     const std::vector<int> targets = TacticalAIHelpers::GetAirTargetPlots(&unit, base->getPlot(), *position_);
-    if (std::find(targets.begin(), targets.end(), command.targetPlot) == targets.end())
+    const bool plannedTarget = position_->hasPlannedEnemyAt(command.targetPlot) &&
+        unit.IsCanAttackRanged() && unit.canRangeStrike() &&
+        plotDistance(*base->getPlot(), *target->getPlot()) <= unit.GetRange() &&
+        unit.canEverRangeStrikeAt(target->getPlot()->getX(), target->getPlot()->getY(), base->getPlot(), false);
+    if (std::find(targets.begin(), targets.end(), command.targetPlot) == targets.end() && !plannedTarget)
     {
         Fail(DECISION_ILLEGAL_COMMAND, commandIndex, command.actor, kReasonNotAirTarget, failure);
         return DECISION_ILLEGAL_COMMAND;
@@ -1029,10 +1043,24 @@ void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, Policy
     std::vector<int> targets;
     if (stats.eMoveStrategy == MS_AIR)
     {
-        // An aircraft strikes its air targets and sweeps enemy plots, both from its base.
+        // An aircraft strikes its air targets (including defenders moved by certain escapes) and sweeps enemy plots,
+        // both from its base.
         command.kind = POLICY_COMMAND_RANGED_ATTACK;
         targets = TacticalAIHelpers::GetAirTargetPlots(stats.pUnit, plot, *position_);
+        const PlannedEnemyContainer& moved = position_->getPlannedEnemies();
+        if (!moved.empty() && stats.pUnit->IsCanAttackRanged() && stats.pUnit->canRangeStrike())
+        {
+            for (size_t index = 0; index < moved.size(); ++index)
+            {
+                const int destIndex = moved[index].iPlotIndex;
+                const CvPlot* dest = GC.getMap().plotByIndexUnchecked(destIndex);
+                if (dest != 0 && plotDistance(*plot, *dest) <= stats.pUnit->GetRange() &&
+                    stats.pUnit->canEverRangeStrikeAt(dest->getX(), dest->getY(), plot, false))
+                    targets.push_back(destIndex);
+            }
+        }
         std::sort(targets.begin(), targets.end());
+        targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
         for (size_t index = 0; index < targets.size(); ++index)
         {
             command.targetPlot = targets[index];
@@ -1074,7 +1102,21 @@ void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, Policy
     }
 
     command.kind = POLICY_COMMAND_RANGED_ATTACK;
-    targets = position_->getRangeAttackPlotsForUnit(stats);
+    if (!position_->getPlannedEnemies().empty())
+    {
+        targets.clear();
+        if (stats.pUnit->IsCanAttackRanged())
+        {
+            const std::vector<int> all = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(stats.pUnit, plot, false, true);
+            for (size_t index = 0; index < all.size(); ++index)
+            {
+                const CvTacticalPlot* tactical = position_->getTactPlot(all[index]);
+                if (tactical != 0 && tactical->isEnemy()) targets.push_back(all[index]);
+            }
+        }
+    }
+    else
+        targets = position_->getRangeAttackPlotsForUnit(stats);
     std::sort(targets.begin(), targets.end());
     for (size_t index = 0; index < targets.size(); ++index)
     {

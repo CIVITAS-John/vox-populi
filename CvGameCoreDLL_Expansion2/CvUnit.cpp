@@ -7210,7 +7210,7 @@ void CvUnit::SetNegatorPromotion(int iValue)
 	}
 }
 
-int CvUnit::getNegatorPromotion()
+int CvUnit::getNegatorPromotion() const
 {
 	return m_iNegatorPromotion;
 }
@@ -18264,7 +18264,22 @@ int CvUnit::EstimatePlagueDamage(const CvUnit* pEnemy) const
 
 
 
-int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, const CvPlot* /*pTargetPlot*/) const
+// Vox Deorum: how many values the random part of GetAirStrikeDefenseDamage takes, each equally likely
+int CvUnit::GetAirStrikeDefenseRolls(const CvUnit* pAttacker) const
+{
+	if (pAttacker && pAttacker->getForcedDamageValue() != 0)
+		return 1;
+	if (MOD_BALANCE_AIR_UNIT_CHANGES)
+		return 5;
+
+	int iVal = 10;
+	if (pAttacker != NULL && pAttacker->GetInterceptionDefenseDamageModifier() != 0)
+		iVal = iVal * (100 + pAttacker->GetInterceptionDefenseDamageModifier()) / 100;
+	return max(1, iVal / 2);
+}
+
+// Vox Deorum: a non-negative iRoll takes that value of the random part, so a forecast can count the lethal rolls
+int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, const CvPlot* /*pTargetPlot*/, int iRoll) const
 {
 	//base value
 
@@ -18291,9 +18306,11 @@ int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 			iBaseValue /= 100;
 		}
 
-		if (bIncludeRand)
+		if (iRoll >= 0)
+			iBaseValue += iRoll;
+		else if (bIncludeRand)
 			iBaseValue += GC.getGame().randRangeExclusive(0, iMaxRandom, CvSeeder(plot()->GetPseudoRandomSeed()));
-		
+
 		iBaseValue *= 100 + pAttacker->GetDamageTakenMod();
 		iBaseValue /= 100;
 		return max(0, iBaseValue + iExtraDamage);
@@ -18307,9 +18324,11 @@ int CvUnit::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 			iVal /= 100;
 		}
 
-		if (bIncludeRand)
+		if (iRoll >= 0)
+			iVal += iRoll;
+		else if (bIncludeRand)
 			iVal += GC.getGame().randRangeExclusive(0, iVal / 2, CvSeeder(plot()->GetPseudoRandomSeed()));
-		
+
 		iVal *= 100 + pAttacker->GetDamageTakenMod();
 		iVal /= 100;
 		return max(0, iVal + iExtraDamage);

@@ -19,26 +19,27 @@
 // row structs and the runtime schema both expand from these lists, so they cannot drift apart.
 #define VOX_LT_DECISION_COLUMNS(X) X(u8, flavor_risk) X(u8, flavor_occupation) X(u8, flavor_attrition) \
     X(u8, flavor_hold_city) X(u8, flavor_hold_ground) X(u8, flavor_gold) X(i16, target_tile) X(u8, march) X(u8, return_to_start) X(u8, parent_kind) \
-    X(f32, ground_base) X(u8, action_families) X(u8, actor_sides) X(u16, actor_tiles) X(u16, actor_units) \
-    X(u16, actor_cities) X(u8, reward_view)
+    X(f32, ground_base) X(u16, move_denominator) X(u8, action_families) X(u8, actor_sides) X(u16, actor_tiles) \
+    X(u16, actor_units) X(u16, actor_cities) X(u8, reward_view)
 #define VOX_LT_SIDE_COLUMNS(X) X(u8, rel)
-#define VOX_LT_TILE_MODEL_COLUMNS(X) X(i16, q) X(i16, r) X(u8, topology) X(u8, river_edges) X(i16, defense) \
-    X(u8, move_cost) X(u8, owner_rel) X(i16, fixed_damage) X(u16, flags) X(f32, ground_weight) X(f32, ground_stake) \
-    X(f32, pillage_loss)
+#define VOX_LT_TILE_MODEL_COLUMNS(X) X(i16, q) X(i16, r) X(u8, topology) X(u8, river_edges) X(u8, our_defense) \
+    X(u8, enemy_defense) X(u8, move_cost) X(u8, owner_rel) X(i16, fixed_damage) X(u16, flags) X(f32, ground_weight) \
+    X(f32, ground_stake) X(f32, pillage_loss)
 #define VOX_LT_TILE_COLUMNS(X) VOX_LT_TILE_MODEL_COLUMNS(X) X(u8, core)
 #define VOX_LT_UNIT_STATE_COLUMNS(X) X(i16, tile) X(i16, start_tile) X(i8, side) X(u8, combat_class) X(u8, domain) \
-    X(u16, hp) X(u16, max_hp) X(u8, range) X(u16, combat) X(u16, ranged_combat) X(u16, level) X(f32, value) \
-    X(u16, moves) X(u16, max_moves) X(u8, attacks) X(u8, max_attacks) X(i16, same_tile_heal) \
-    X(i16, adjacent_tile_heal) X(i16, heal_on_kill) X(u16, abilities) X(u32, flags) X(i16, carrier) X(u8, base_distance) \
+    X(u16, hp) X(u16, max_hp) X(u8, range) X(u8, sight_range) X(u8, sight_range_embarked) X(u8, combat) \
+    X(u8, ranged_combat) X(u8, level) X(f32, value) X(u16, moves) X(u16, max_moves) X(u8, pillage_cost) \
+    X(u8, attacks) X(u8, max_attacks) X(i8, same_tile_heal) X(i8, adjacent_tile_heal) X(i8, heal_on_kill) \
+    X(u16, abilities) X(u8, withdraw_prob) X(u8, unit_capture) X(u32, flags) X(i16, carrier) X(u8, base_distance) \
     X(u8, group_size) X(f32, plan_gold) X(f32, intercept_gold) \
     /* Flanking rate and contribution. */ \
-    X(i16, flank_modifier) X(u8, flank_power) \
+    X(i8, flank_modifier) X(u8, flank_power) \
     /* Strength modifiers with or without adjacent friends. */ \
-    X(i16, adjacent_modifier) X(i16, no_adjacent_modifier) \
+    X(i8, adjacent_modifier) X(i8, no_adjacent_modifier) \
     /* Active give auras and their receiving domain. */ \
-    X(i16, give_combat) X(i16, give_defense) X(i16, give_outside_lands) X(u8, aura_range) X(u8, aura_domain) \
+    X(i8, give_combat) X(i8, give_defense) X(i8, give_outside_lands) X(u8, aura_range) X(u8, aura_domain) \
     /* Active enemy reverse-general aura. */ \
-    X(i16, reverse_general) X(u8, reverse_general_range)
+    X(i8, reverse_general) X(u8, reverse_general_range)
 #define VOX_LT_CITY_STATE_COLUMNS(X) X(i16, tile) X(i8, side) X(u16, hp) X(u16, max_hp) X(u16, strength) \
     X(u16, ranged_strength) X(u8, range) X(f32, value) X(f32, capture_gold) X(u8, flags)
 // Root baselines stay fixed throughout a plan and are omitted from update rows.
@@ -47,17 +48,17 @@
 #define VOX_LT_REACH_COLUMNS(X) X(i16, unit) X(i16, tile) X(u16, moves_left) X(f32, pillage_gold) X(u8, pillage_heal) \
     X(f32, entry_gold) X(u8, heal) X(u8, flags)
 #define VOX_LT_ATTACK_OPTION_COLUMNS(X) X(i16, unit) X(i16, origin) X(i16, target) X(u16, damage_dealt) \
-    X(u16, damage_taken) X(f32, kill_prob) X(f32, death_prob) X(f32, intercept_prob) X(u16, interception) X(f32, gold) \
-    X(u8, flags)
+    X(i16, damage_taken) X(u16, kill_prob) X(u16, death_prob) X(u16, intercept_prob) X(u16, withdraw_prob) \
+    X(u16, interception) X(f32, gold) X(u8, flags)
 #define VOX_LT_EXPOSURE_COLUMNS(X) X(u8, entity_kind) X(i16, entity) X(i16, tile) X(u8, source_kind) \
-    X(i16, source) X(u16, damage) X(u8, mode) X(u8, flags)
+    X(i16, source) X(u16, damage) X(u8, flags)
 #define VOX_LT_INTERCEPTOR_COLUMNS(X) X(i16, interceptor) X(i16, tile) X(u16, hp) X(u8, interceptions_left) \
-    X(f32, chance) X(u8, range)
+    X(u8, chance) X(u8, range)
 // A trade_steps row's order is its step in the caravan's next trade movement; the update tables already name their
 // command step "step".
 #define VOX_LT_TRADE_STEP_COLUMNS(X) X(i16, trader) X(i16, tile) X(u8, order) X(f32, gold) X(u8, flags)
 // Fixed combat-class adjacency rates of root units whose stats the actor knows.
-#define VOX_LT_ADJACENCY_MODIFIER_COLUMNS(X) X(i16, unit) X(u8, combat_class) X(i16, generic) X(i16, attack) X(i16, defense)
+#define VOX_LT_ADJACENCY_MODIFIER_COLUMNS(X) X(i16, unit) X(u8, combat_class) X(i8, generic) X(i8, attack) X(i8, defense)
 #define VOX_LT_LEGAL_COLUMNS(X) X(u8, kind) X(i16, actor) X(i16, tile) X(i16, partner)
 #define VOX_LT_PLAN_COLUMNS(X) X(u8, producer) X(u16, multiplicity) X(u8, ends_plan)
 #define VOX_LT_COMMAND_COLUMNS(X) X(u16, plan) X(u16, step) X(u8, kind) X(i16, actor) X(i16, destination) X(i16, partner) \
@@ -156,11 +157,12 @@ enum UnitFlag
     UNIT_LEVEL_KNOWN = 1U << 12, UNIT_AIR_LEADER = 1U << 13, UNIT_BASE_OFF_BOARD = 1U << 14, UNIT_ARMY = 1U << 15,
     UNIT_ROSTER = 1U << 16, UNIT_TRADE = 1U << 17
 };
-// units.abilities bits: capabilities of one unit that change an outcome and no other column shows.
+// units.abilities bits: capabilities of one unit that change an outcome and no other column shows. Bits 0 and 3 are
+// reserved as zero; units.withdraw_prob and units.unit_capture show withdrawal and capture.
 enum AbilityBit
 {
-    ABILITY_WITHDRAWS_FROM_MELEE = 1U << 0, ABILITY_INFLICTS_PLAGUE = 1U << 1, ABILITY_PLUNDERS_CITIES = 1U << 2,
-    ABILITY_CAPTURES_DEFEATED = 1U << 3, ABILITY_DAMAGES_ADJACENT_ON_KILL = 1U << 4,
+    ABILITY_INFLICTS_PLAGUE = 1U << 1, ABILITY_PLUNDERS_CITIES = 1U << 2,
+    ABILITY_DAMAGES_ADJACENT_ON_KILL = 1U << 4,
     ABILITY_DESTROYS_FORTIFICATIONS_ON_KILL = 1U << 5, ABILITY_YIELDS_ON_KILL = 1U << 6,
     ABILITY_DAMAGES_ADJACENT_ON_PILLAGE = 1U << 7, ABILITY_DAMAGES_ADJACENT_WHILE_FORTIFIED = 1U << 8,
     ABILITY_RANGED_FLANK = 1U << 9

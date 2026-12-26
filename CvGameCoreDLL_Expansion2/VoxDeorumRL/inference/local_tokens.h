@@ -30,9 +30,10 @@ namespace localTokens {
 // Format the walk status and command index for diagnostics.
 std::string WalkFailureText(DecisionStatus status, const DecisionFailure& failure);
 
-// Covers the token selection rule and constants, coordinates, enums, legality mapping, and schemas. Version 31
-// checks moves against all current blockers, including units with movement left.
-const u32 kAdapterVersion = 31;
+// Covers the token selection rule and constants, coordinates, enums, legality mapping, and schemas. Version 32
+// adds pillage, sight, withdrawal and capture facts, splits tile defense by side, packs narrower columns and forecasts
+// retreats and signed damage taken.
+const u32 kAdapterVersion = 32;
 // Covers the reward view rules: its own tokens and the truth rows. A rollout template's collector.viewContract
 // must name it.
 const u32 kRewardViewVersion = 3;
@@ -500,7 +501,7 @@ private:
         TokenState* state) const;
     // Returns the expected tactical gold of one attack on a plot, as a share of the gold scale (local_combat.cpp).
     f32 AttackGold(const CvTacticalPosition& position, const CvUnit& attacker, const CvPlot& origin, const CvPlot& target,
-        const CvUnit* defender, int dealt, double kill) const;
+        const CvUnit* defender, int dealt, double kill, double advance) const;
     // Appends the interceptor the position expects over each aircraft option's target with the air search on.
     void EncodeInterceptors(const CvTacticalPosition& node, TokenState* state) const;
     // Returns the gold of the row the model saw at parent for one pillage or attack assignment of the child that
@@ -575,6 +576,9 @@ private:
     mutable std::map<ExposureKey, std::vector<ExposureRow> > exposureRows_;
     mutable std::vector<std::pair<int, int> > exposureDamage_;
     mutable std::set<i32> exposureCaptured_;
+    mutable PlannedEnemyContainer exposurePlanned_;
+    // Where retreated defenders can reach, for exposure rows after a predicted retreat.
+    mutable CDangerCache coverage_;
 };
 
 } // namespace localTokens

@@ -128,6 +128,7 @@ struct UnitDangerEstimate
 	int iWorstSingleAttack;
 };
 
+class CvTacticalPosition;
 struct CvDangerPlotContents
 {
 	CvDangerPlotContents()
@@ -180,11 +181,11 @@ private: // Vox Deorum: keeps the shared danger calculations internal.
 	// Vox Deorum: shares combat math with the traced calculation and compiles out the trace when unused.
 	template<bool Trace>
 	int GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage, int iExtraDamage,
-		AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache);
+		AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache, const CvTacticalPosition* plan = NULL);
 	// Vox Deorum: keeps attacker contributions from the city calculation used for a garrison.
 	template<bool Trace>
 	int GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& extraUnitDamage,
-		int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace);
+		int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace, const CvTacticalPosition* plan = NULL);
 	// Vox Deorum: identifies the one attacker that contributes interception or air sweep damage.
 	template<bool Trace>
 	int GetAirDanger(const CvUnit* pUnit, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace);
@@ -204,6 +205,14 @@ class CvDangerPlots
 public:
 	CvDangerPlots(void);
 	~CvDangerPlots(void);
+	// Vox Deorum: replace only relocated threats in a temporary plot.
+	int GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, const CvTacticalPosition& plan,
+		int damage, CDangerCache& cache, CDangerCache* attacks);
+	// Vox Deorum: a plot's threats with predicted retreats applied, and one source's damage on the plan
+	void GetPlannedContents(const CvPlot& plot, const CvTacticalPosition& plan, CDangerCache& cache,
+		CvDangerPlotContents& contents) const;
+	static int GetPlannedSourceDanger(CvDangerPlotContents& source, const CvUnit* unit, const CvCity* city,
+		const SUnitIDValueContainer& unitDamageDealt, int damage, const CvTacticalPosition& plan);
 
 	void Init(PlayerTypes ePlayer);
 	void Uninit();

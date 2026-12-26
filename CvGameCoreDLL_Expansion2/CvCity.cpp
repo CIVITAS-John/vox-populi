@@ -33522,7 +33522,8 @@ int CvCity::rangeCombatDamage(const CvUnit* pDefender, bool bIncludeRand, const 
 
 //	--------------------------------------------------------------------------------
 
-int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand) const
+// Vox Deorum: a non-negative iRoll takes that value of the random part, 0 to 9, so a forecast can count the lethal rolls
+int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand, int iRoll) const
 {
 	if (pAttacker && pAttacker->getForcedDamageValue() != 0)
 		return pAttacker->getForcedDamageValue();
@@ -33540,6 +33541,9 @@ int CvCity::GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand
 			iBaseValue /= 100;
 		}
 	}
+
+	if (iRoll >= 0)
+		return iBaseValue + iRoll;
 
 	if (bIncludeRand)
 	{

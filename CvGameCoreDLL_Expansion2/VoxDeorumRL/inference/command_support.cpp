@@ -173,6 +173,8 @@ CvTacticalPosition* InitializeNativeRoot(PolicyContext& context, const std::vect
     gTactPosStorage.consumeOne();
     root->initFromScratch(static_cast<PlayerTypes>(context.Player()), aggression, target, targetDistanceRelevant,
         returnToStart, saveMovement, RequestSearchFlavors(context), static_cast<SearchIntent>(context.RequestSearchPurpose()));
+    // The policy expansion and plan checks follow a certain escape to its predicted plot, as the native searches do.
+    root->setPredictEscapes(true);
     // The target rings and enemy maneuvering space follow the native setup order.
     const TeamTypes team = context.FindPlayer(static_cast<PlayerTypes>(context.Player())) != 0
         ? context.FindPlayer(static_cast<PlayerTypes>(context.Player()))->getTeam()

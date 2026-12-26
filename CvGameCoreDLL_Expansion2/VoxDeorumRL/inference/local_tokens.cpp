@@ -219,6 +219,21 @@ i16 ClampI16(long long value)
     return static_cast<i16>(std::max(static_cast<long long>(SHRT_MIN), std::min(static_cast<long long>(SHRT_MAX), value)));
 }
 
+// Clamps a native integer into a signed eight-bit column.
+i8 ClampI8(long long value)
+{
+    return static_cast<i8>(std::max(static_cast<long long>(SCHAR_MIN), std::min(static_cast<long long>(SCHAR_MAX), value)));
+}
+
+// Returns the chance in percent that a unit with the capture ability takes a unit it defeats: its fixed chance, or in
+// VP 100 for the surrounding rule, which the board decides. 0 without the ability.
+u8 CaptureChance(const CvUnit& unit)
+{
+    if (!unit.IsCaptureDefeatedEnemy()) return 0;
+    const int fixed = unit.GetCaptureDefeatedEnemyChance();
+    return ClampUnsigned<u8>(fixed > 0 ? fixed : (MOD_BALANCE_VP ? 100 : 0), 100);
+}
+
 // Returns the categorical code of a native id: 1 for none, 2 + id otherwise.
 u8 CategoryCode(int nativeId)
 {
@@ -405,10 +420,8 @@ int HealCredit(const CvUnit& unit, const CvPlot& plot, int movesLeft, int maxMov
 u16 AbilityBits(const CvUnit& unit)
 {
     u16 bits = 0;
-    if (unit.getExtraWithdrawal() > 0 && !unit.getHasWithdrawnThisTurn()) bits |= ABILITY_WITHDRAWS_FROM_MELEE;
     if (!unit.GetPlaguesToInflict().empty()) bits |= ABILITY_INFLICTS_PLAGUE;
     if (unit.GetCityAttackPlunderModifier() > 0) bits |= ABILITY_PLUNDERS_CITIES;
-    if (unit.IsCaptureDefeatedEnemy()) bits |= ABILITY_CAPTURES_DEFEATED;
     if (unit.getAOEDamageOnKill() > 0) bits |= ABILITY_DAMAGES_ADJACENT_ON_KILL;
     if (unit.IsPillageFortificationsOnKill()) bits |= ABILITY_DESTROYS_FORTIFICATIONS_ON_KILL;
     bool yields = unit.GetGoldenAgeValueFromKills() > 0;
@@ -863,9 +876,18 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
     exposureRows_.clear();
     exposureDamage_.clear();
     exposureCaptured_.clear();
+    exposurePlanned_.clear();
+    coverage_.clear();
     if (player_ < 0 || player_ >= MAX_PLAYERS)
     {
         why = "local-tokens-no-player";
+        return false;
+    }
+    // Every movement value of this decision divides by it, so a value the column cannot hold is refused.
+    const int denominator = GD_INT_GET(MOVE_DENOMINATOR);
+    if (denominator < 1 || denominator > 65535)
+    {
+        why = "local-tokens-move-denominator";
         return false;
     }
     team_ = static_cast<i8>(GET_PLAYER(static_cast<PlayerTypes>(player_)).getTeam());
@@ -1471,6 +1493,7 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
     decision_.actor_tiles = static_cast<u16>(tileOrder.size());
     decision_.actor_units = actorUnits;
     decision_.actor_cities = actorCities;
+    decision_.move_denominator = static_cast<u16>(denominator);
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     decision_.reward_view = request.markers != 0 && request.markers->rewardView ? 1 : 0;
 #else
@@ -1524,9 +1547,9 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
         {
             const UnitCombatTypes type = static_cast<UnitCombatTypes>(combat);
             AdjacencyModifierRow row = { static_cast<i16>(token), CategoryCode(type),
-                ClampI16(unit.getCombatModPerAdjacentUnitCombatModifier(type)),
-                ClampI16(unit.getCombatModPerAdjacentUnitCombatAttackMod(type)),
-                ClampI16(unit.getCombatModPerAdjacentUnitCombatDefenseMod(type)) };
+                ClampI8(unit.getCombatModPerAdjacentUnitCombatModifier(type)),
+                ClampI8(unit.getCombatModPerAdjacentUnitCombatAttackMod(type)),
+                ClampI8(unit.getCombatModPerAdjacentUnitCombatDefenseMod(type)) };
             if (row.generic != 0 || row.attack != 0 || row.defense != 0) adjacencyModifiers_.push_back(row);
         }
     }
@@ -1571,6 +1594,8 @@ TileRow LocalTokenAdapter::EncodeTile(size_t token, const CvTacticalPosition& no
     if (facts.region) flags |= TILE_REGION;
     if (!revealed)
     {
+        for (size_t i = 0; i < decision_.actor_cities && i < cities_.size(); ++i)
+            if (cities_[i].plot == facts.plot) row.our_defense = row.enemy_defense = 100;
         row.flags = flags;
         return row;
     }
@@ -1606,10 +1631,6 @@ TileRow LocalTokenAdapter::EncodeTile(size_t token, const CvTacticalPosition& no
     // A strategic or luxury resource the acting team has revealed, the plots ground weights higher.
     const bool resource = IsGroundResource(*context_, plot, team);
     if (resource) flags |= TILE_RESOURCE;
-    // The tactical grade's plot defense: 100 on a city plot, and an improvement's term counts for every team
-    // until it is pillaged, while native gives it only to the improvement owner's team or no team. The audit
-    // lists this approximation.
-    row.defense = ClampI16(PlotDefense(plot, improvement, improvementPillaged, plot.isCity()));
     double weight = 0.0;
     double stake = 0.0;
     RootGround(facts, truth, &weight, &stake);
@@ -1642,6 +1663,16 @@ TileRow LocalTokenAdapter::EncodeTile(size_t token, const CvTacticalPosition& no
         const int remembered = plot.getRevealedOwner(team, false);
         row.owner_rel = remembered == NO_PLAYER ? REL_UNKNOWN : RelationOf(player_, remembered, friends_, presumed_);
     }
+    // A city plot counts 100 for either side. Elsewhere an unpillaged improvement adds its defense for the side that
+    // can use it: ours, teammate or a known empty plot for us, a war enemy or a known empty plot for the enemy.
+    const bool unowned = row.owner_rel == REL_NONE;
+    const bool ours = unowned || row.owner_rel == REL_SELF || row.owner_rel == REL_TEAMMATE;
+    const bool enemys = unowned || row.owner_rel == REL_WAR_MAJOR || row.owner_rel == REL_WAR_MINOR ||
+        row.owner_rel == REL_BARBARIAN;
+    const int bare = PlotDefense(plot, NO_IMPROVEMENT, false, plot.isCity());
+    const int improved = PlotDefense(plot, improvement, improvementPillaged, plot.isCity());
+    row.our_defense = ClampUnsigned<u8>(ours ? improved : bare, 255);
+    row.enemy_defense = ClampUnsigned<u8>(enemys ? improved : bare, 255);
     const CvDangerPlotContents* contents = ActorDanger(*context_, static_cast<PlayerTypes>(player_), facts.plot);
     row.fixed_damage = contents != 0 ? ClampI16(const_cast<CvDangerPlotContents*>(contents)->GetDanger(true)) : 0;
     row.flags = flags;
@@ -1723,9 +1754,19 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     }
     else if (facts.participant)
         flags |= UNIT_FINISHED;
-    else if (!facts.owned)
+    // A planned escape spends an enemy's withdrawal; a predicted one also puts it on its retreat plot.
+    bool escaped = false;
+    if (!facts.owned && !facts.rootStats)
     {
-        hp = unit.GetCurrHitPoints() - UnitDamageAt(node, facts.ref.id, facts.rootPlot);
+        for (const STacticalAssignment& step : node.getAssignments())
+        {
+            if (step.escape == STacticalAssignment::NONE || step.escapeID != facts.ref.id ||
+                static_cast<i8>(step.escapeOwner) != facts.ref.owner) continue;
+            escaped = true;
+            if (step.iEscapePlotIndex >= 0) plot = step.iEscapePlotIndex;
+        }
+        hp = unit.GetCurrHitPoints() - (plot != facts.rootPlot ? node.GetUnitDamage(facts.ref.id)
+            : UnitDamageAt(node, facts.ref.id, facts.rootPlot));
         if (hp <= 0 || capturedCities.count(plot) != 0) flags |= UNIT_KILLED;
     }
     hp = std::max(0, std::min(unit.GetMaxHitPoints(), hp));
@@ -1770,33 +1811,39 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
         const CvPlot& at = *GC.getMap().plotByIndex(plot);
         flags |= UNIT_STATS_KNOWN;
         row->range = ClampUnsigned<u8>(unit.GetRange(), 255);
-        row->combat = ClampUnsigned<u16>(unit.GetBaseCombatStrength(), 65535);
-        row->ranged_combat = ClampUnsigned<u16>(unit.GetBaseRangedCombatStrength(), 65535);
+        row->sight_range = ClampUnsigned<u8>(unit.visibilityRange(false), 255);
+        row->sight_range_embarked = ClampUnsigned<u8>(unit.visibilityRange(true), 255);
+        row->combat = ClampUnsigned<u8>(unit.GetBaseCombatStrength(), 255);
+        row->ranged_combat = ClampUnsigned<u8>(unit.GetBaseRangedCombatStrength(), 255);
+        // The movement a pillage costs, as CvUnit::pillage charges it.
+        const int denominator = decision_.move_denominator;
+        row->pillage_cost = ClampUnsigned<u8>(unit.hasFreePillageMove() ? 0
+            : unit.HasHalfPillageMove() ? denominator / 2 : denominator, 255);
         row->max_attacks = ClampUnsigned<u8>(unit.getNumAttacks(), 255);
-        row->same_tile_heal = ClampI16(unit.getSameTileHeal());
-        row->adjacent_tile_heal = ClampI16(unit.getAdjacentTileHeal());
-        row->heal_on_kill = ClampI16(unit.getHPHealedIfDefeatEnemy());
+        row->same_tile_heal = ClampI8(unit.getSameTileHeal());
+        row->adjacent_tile_heal = ClampI8(unit.getAdjacentTileHeal());
+        row->heal_on_kill = ClampI8(unit.getHPHealedIfDefeatEnemy());
         // Native flanking multiplies this rate by the difference in flanker power.
-        row->flank_modifier = ClampI16(unit.GetFlankAttackModifier() + GD_INT_GET(BONUS_PER_ADJACENT_FRIEND));
+        row->flank_modifier = ClampI8(unit.GetFlankAttackModifier() + GD_INT_GET(BONUS_PER_ADJACENT_FRIEND));
         row->flank_power = ClampUnsigned<u8>(unit.GetFlankPower(), 255);
         // Strength modifiers with or without adjacent friendly units.
-        row->adjacent_modifier = ClampI16(unit.GetAdjacentModifier());
-        row->no_adjacent_modifier = ClampI16(unit.GetNoAdjacentUnitModifier());
+        row->adjacent_modifier = ClampI8(unit.GetAdjacentModifier());
+        row->no_adjacent_modifier = ClampI8(unit.GetNoAdjacentUnitModifier());
         // Give auras follow ResolveGiveAuras, using this node's movement budget.
         if (MOD_API_AREA_EFFECT_PROMOTIONS && unit.getGiveDomain() != NO_DOMAIN &&
             (!unit.isGiveOnlyOnStartingTurn() || moves >= unit.maxMoves()) &&
             (unit.getGiveCombatMod() != 0 || unit.getGiveDefenseMod() != 0 || unit.getGiveOutsideFriendlyLandsModifier() != 0))
         {
-            row->give_combat = ClampI16(unit.getGiveCombatMod());
-            row->give_defense = ClampI16(unit.getGiveDefenseMod());
-            row->give_outside_lands = ClampI16(unit.getGiveOutsideFriendlyLandsModifier());
+            row->give_combat = ClampI8(unit.getGiveCombatMod());
+            row->give_defense = ClampI8(unit.getGiveDefenseMod());
+            row->give_outside_lands = ClampI8(unit.getGiveOutsideFriendlyLandsModifier());
             row->aura_range = ClampUnsigned<u8>(unit.GetNearbyUnitPromotionsRange(), 255);
             row->aura_domain = CategoryCode(unit.getGiveDomain());
         }
         // ResolveReverseGeneral excludes land providers embarked at the row's plot.
         if (unit.getNearbyEnemyCombatMod() != 0 && !(unit.getDomainType() == DOMAIN_LAND && EmbarkedAt(unit, at)))
         {
-            row->reverse_general = ClampI16(unit.getNearbyEnemyCombatMod());
+            row->reverse_general = ClampI8(unit.getNearbyEnemyCombatMod());
             row->reverse_general_range = ClampUnsigned<u8>(unit.getNearbyEnemyCombatRange(), 255);
         }
         if (EmbarkedAt(unit, at)) flags |= UNIT_EMBARKED;
@@ -1812,8 +1859,12 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     // Level and abilities follow the boundary of a remembered unit's hit points and position: native
     // danger reads the real unit, so every token shows them.
     flags |= UNIT_LEVEL_KNOWN;
-    row->level = ClampUnsigned<u16>(unit.getLevel(), 65535);
+    row->level = ClampUnsigned<u8>(unit.getLevel(), 255);
     row->abilities = AbilityBits(unit);
+    // VP allows one withdrawal a turn, spent live or by an escape the plan has taken.
+    const bool spent = unit.getHasWithdrawnThisTurn() || (MOD_BALANCE_VP && escaped);
+    row->withdraw_prob = spent ? 0 : ClampUnsigned<u8>(unit.getExtraWithdrawal(), 100);
+    row->unit_capture = CaptureChance(unit);
     // With the air search, an aircraft shows its carrier's token, and a participating one the
     // distance from its base to the target, its group's size, whether it leads the group, and
     // whether its base lies outside the search area.

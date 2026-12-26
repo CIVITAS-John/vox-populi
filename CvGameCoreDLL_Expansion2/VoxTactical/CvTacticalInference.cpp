@@ -326,8 +326,14 @@ namespace
 			log->Msg("%s", line.c_str());
 	}
 
-	// Vox Deorum: match visible defenders to the actor's root without consulting hidden enemies.
-	bool SameTarget(const LiveEngagement& request, const localTokens::RootEncoding& root, CvPlot& plot)
+	// Vox Deorum: the plot each defender moved by an earlier certain escape of the plan is predicted to stand on,
+	// keyed by its owner and unit id.
+	typedef map<pair<int, int>, int> PlannedRetreats;
+
+	// Vox Deorum: match visible defenders, at their places after the plan's earlier rows, to the actor's root without
+	// consulting hidden enemies.
+	bool SameTarget(const LiveEngagement& request, const localTokens::RootEncoding& root, CvPlot& plot,
+		const PlannedRetreats& retreats)
 	{
 		const auto& player = GET_PLAYER(request.player);
 		if (!plot.isVisible(player.getTeam())) return false;
@@ -344,10 +350,13 @@ namespace
 			const CvUnit* enemy = plot.getUnitByIndex(i);
 			if (!enemy || enemy->isDelayedDeath() || enemy->IsDead() || !player.IsAtWarWith(enemy->getOwner()) ||
 				enemy->isInvisible(player.getTeam(), false, false) || !enemy->IsCanDefend()) continue;
+			if (retreats.count(make_pair(static_cast<int>(enemy->getOwner()), enemy->GetID()))) continue;
 			int index = root.map.UnitOf({static_cast<i8>(enemy->getOwner()), enemy->GetID()});
 			if (index < 0 || root.state.units[index].tile != tile) return false;
 			found = true;
 		}
+		for (PlannedRetreats::const_iterator it = retreats.begin(); it != retreats.end(); ++it)
+			if (it->second == plot.GetPlotIndex()) found = true;
 		return found;
 	}
 
@@ -356,6 +365,7 @@ namespace
 		const vector<STacticalAssignment>& rows)
 	{
 		map<int, int> locations;
+		PlannedRetreats retreats;
 		for (size_t i = 0; i < rows.size(); ++i)
 		{
 			const auto& row = rows[i];
@@ -397,7 +407,9 @@ namespace
 			if (type == A_RANGEATTACK || type == A_RANGEKILL || type == A_MELEEATTACK ||
 				type == A_MELEEKILL || type == A_MELEEKILL_NO_ADVANCE)
 			{
-				if (!SameTarget(request, root, *destination)) return false;
+				if (!SameTarget(request, root, *destination, retreats)) return false;
+				if (row.escape != STacticalAssignment::NONE && row.iEscapePlotIndex >= 0)
+					retreats[make_pair(static_cast<int>(row.escapeOwner), row.escapeID)] = row.iEscapePlotIndex;
 			}
 			const bool moves = type == A_MOVE || type == A_MOVE_FORCED || type == A_CAPTURE ||
 				type == A_MOVE_SWAP || type == A_MOVE_SWAP_REVERSE || row.advances();

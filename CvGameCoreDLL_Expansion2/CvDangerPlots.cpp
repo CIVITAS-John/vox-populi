@@ -58,11 +58,11 @@ void CvDangerPlots::Uninit()
 	m_vanishedUnits.clear();
 }
 
-bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC)
+// Vox Deorum: derive attack and capture tiles without changing the danger map.
+// Only live origins can use the retained reach and tile lists.
+static void CollectDangerTiles(const CvUnit* pLoopUnit, const CvPlot* origin,
+	const PlotIndexContainer& plotsToIgnoreForZOC, vector<int>& attack, vector<int>& capture)
 {
-	if(ShouldIgnoreUnit(pLoopUnit, bIgnoreVisibility))
-		return false;
-
 	//the IGNORE_DANGER flag is extremely important here, otherwise we can get into endless loops
 	//(when the pathfinder does a lazy danger update)
 	int iFlags = CvUnit::MOVEFLAG_IGNORE_STACKING_SELF | CvUnit::MOVEFLAG_IGNORE_STACKING_NEUTRAL | CvUnit::MOVEFLAG_IGNORE_ENEMIES | CvUnit::MOVEFLAG_IGNORE_DANGER;
@@ -72,60 +72,120 @@ bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnore
 		iFlags |= CvUnit::MOVEFLAG_IGNORE_ZOC;
 
 #if defined(VP64_SPEED_DANGER)
-	ReachablePlots reachablePlots = VP64Danger::Reach(pLoopUnit,iFlags,plotsToIgnoreForZOC);
+	ReachablePlots reachablePlots = origin == pLoopUnit->plot() ?
+		VP64Danger::Reach(pLoopUnit,iFlags,plotsToIgnoreForZOC) :
 #else
-	ReachablePlots reachablePlots = TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit,pLoopUnit->plot(),iFlags,0,pLoopUnit->maxMoves(),plotsToIgnoreForZOC, false /*bCreateIndex*/);
+	ReachablePlots reachablePlots =
 #endif
-
+		TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit, origin, iFlags, 0, pLoopUnit->maxMoves(), plotsToIgnoreForZOC, false);
 #if defined(VP64_SPEED_DANGER_DG7)
-	// DG7: the attack and capture tiles of this unit, kept beside its kept reach (false: derive as stock below)
-	{
-		std::vector<int> vAttack, vCapture;
-		if (VP64Danger::Tiles(pLoopUnit, reachablePlots, vAttack, vCapture))
-		{
-			for (std::vector<int>::const_iterator it = vAttack.begin(); it != vAttack.end(); ++it)
-				AssignUnitDangerValue(pLoopUnit, GC.getMap().plotByIndexUnchecked(*it));
-			for (std::vector<int>::const_iterator it = vCapture.begin(); it != vCapture.end(); ++it)
-				m_DangerPlots[*it].m_apCaptureUnits.push_back(make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
-			return true;
-		}
-	}
+	if (origin == pLoopUnit->plot() && VP64Danger::Tiles(pLoopUnit, reachablePlots, attack, capture))
+		return;
 #endif
-	if (pLoopUnit->IsCanAttackRanged())
+	const bool ranged = pLoopUnit->IsCanAttackRanged();
+	if (ranged)
+		attack = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pLoopUnit, reachablePlots, false, false);
+	for (ReachablePlots::iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
 	{
-		//for ranged every tile we can enter with movement left is a base for attack
-		const vector<int> attackableTiles = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pLoopUnit,reachablePlots,false,false);
-
-		for (vector<int>::const_iterator attackTile=attackableTiles.begin(); attackTile!=attackableTiles.end(); ++attackTile)
-		{
-			CvPlot* pAttackTile = GC.getMap().plotByIndexUnchecked(*attackTile);
-			AssignUnitDangerValue(pLoopUnit, pAttackTile);
-		}
-
-		//ranged units can capture as well
-		for (ReachablePlots::iterator moveTile = reachablePlots.begin(); moveTile != reachablePlots.end(); ++moveTile)
-		{
-			CvPlot* pMoveTile = GC.getMap().plotByIndexUnchecked(moveTile->iPlotIndex);
-			if (pLoopUnit->isNativeDomain(pMoveTile))
-				m_DangerPlots[moveTile->iPlotIndex].m_apCaptureUnits.push_back(make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
-		}
+		CvPlot* plot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+		if (!pLoopUnit->isNativeDomain(plot))
+			continue;
+		if (!ranged)
+			attack.push_back(it->iPlotIndex);
+		if (ranged || !plot->isEnemyCity(*pLoopUnit))
+			capture.push_back(it->iPlotIndex);
 	}
-	else
-	{
-		//for melee every tile we can move into can be attacked
-		for (ReachablePlots::iterator moveTile=reachablePlots.begin(); moveTile!=reachablePlots.end(); ++moveTile)
-		{
-			CvPlot* pMoveTile = GC.getMap().plotByIndexUnchecked(moveTile->iPlotIndex);
-			if (pLoopUnit->isNativeDomain(pMoveTile))
-			{
-				AssignUnitDangerValue(pLoopUnit, pMoveTile);
-				if (!pMoveTile->isEnemyCity(*pLoopUnit)) //only melee units can move into enemy cities
-					m_DangerPlots[moveTile->iPlotIndex].m_apCaptureUnits.push_back(make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
-			}
-		}
-	}
+}
 
+bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC)
+{
+	if(ShouldIgnoreUnit(pLoopUnit, bIgnoreVisibility))
+		return false;
+
+	vector<int> attack, capture;
+	CollectDangerTiles(pLoopUnit, pLoopUnit->plot(), plotsToIgnoreForZOC, attack, capture);
+	for (size_t i = 0; i < attack.size(); ++i)
+		AssignUnitDangerValue(pLoopUnit, GC.getMap().plotByIndexUnchecked(attack[i]));
+	for (size_t i = 0; i < capture.size(); ++i)
+		m_DangerPlots[capture[i]].m_apCaptureUnits.push_back(make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
 	return true;
+}
+
+// Vox Deorum: get an attacker's origin on the branch being scored.
+static CvPlot* DangerOrigin(const CvUnit* unit, const CvTacticalPosition* plan)
+{
+	if (plan)
+	{
+		const PlannedEnemyContainer& moved = plan->getPlannedEnemies();
+		for (size_t i = 0; i < moved.size(); ++i)
+			if (moved[i].pUnit == unit)
+				return GC.getMap().plotByIndexUnchecked(moved[i].iPlotIndex);
+	}
+	return unit->plot();
+}
+
+// Vox Deorum: copy threats other than the defenders whose reach changed.
+static void CopyUnmoved(DangerUnitVector& out, const DangerUnitVector& live, const CvTacticalPosition& plan)
+{
+	out.clear();
+	for (DangerUnitVector::const_iterator it = live.begin(); it != live.end(); ++it)
+	{
+		const CvUnit* unit = GET_PLAYER(it->first).getUnit(it->second);
+		if (unit && !plan.hasMovedDefender(unit))
+			out.push_back(*it);
+	}
+}
+
+// Vox Deorum: share the same retreat reach across danger and city capture checks.
+const CDangerCache::Coverage& CDangerCache::getCoverage(const SPlannedEnemy& moved)
+{
+	const pair<const CvUnit*, int> key(moved.pUnit, moved.iPlotIndex);
+	map<pair<const CvUnit*, int>, Coverage>::iterator it = coverage.find(key);
+	if (it != coverage.end())
+		return it->second;
+	Coverage& tiles = coverage[key];
+	CollectDangerTiles(moved.pUnit, GC.getMap().plotByIndexUnchecked(moved.iPlotIndex), PlotIndexContainer(), tiles.attack, tiles.capture);
+	return tiles;
+}
+
+// Vox Deorum: the plot's threats with each defender a predicted escape moved seen from its new tile
+void CvDangerPlots::GetPlannedContents(const CvPlot& plot, const CvTacticalPosition& plan, CDangerCache& cache,
+	CvDangerPlotContents& local) const
+{
+	const int index = plot.GetPlotIndex();
+	const CvDangerPlotContents& live = m_DangerPlots[index];
+	local = live;
+	CopyUnmoved(local.m_apUnits, live.m_apUnits, plan);
+	CopyUnmoved(local.m_apCaptureUnits, live.m_apCaptureUnits, plan);
+	const PlannedEnemyContainer& moved = plan.getPlannedEnemies();
+	for (size_t i = 0; i < moved.size(); ++i)
+	{
+		const CvUnit* enemy = moved[i].pUnit;
+		const CDangerCache::Coverage& tiles = cache.getCoverage(moved[i]);
+		if (find(tiles.attack.begin(), tiles.attack.end(), index) != tiles.attack.end())
+			local.m_apUnits.push_back(make_pair(enemy->getOwner(), enemy->GetID()));
+		if (find(tiles.capture.begin(), tiles.capture.end(), index) != tiles.capture.end())
+			local.m_apCaptureUnits.push_back(make_pair(enemy->getOwner(), enemy->GetID()));
+	}
+}
+
+// Vox Deorum: apply planned reach to one copy, keeping live danger and sibling branches intact.
+int CvDangerPlots::GetPlannedDanger(const CvPlot& plot, const CvUnit* unit, const CvTacticalPosition& plan,
+	int damage, CDangerCache& cache, CDangerCache* attacks)
+{
+	if (m_DangerPlots.empty())
+		return 0;
+	CvDangerPlotContents local;
+	GetPlannedContents(plot, plan, cache, local);
+	return local.GetUnitDanger<false>(unit, plan.GetUnitDamageDealt(), damage, AIR_ACTION_ATTACK, NULL, attacks, &plan);
+}
+
+// Vox Deorum: the planned damage of one source on a unit, or without a unit on a city, for observations
+int CvDangerPlots::GetPlannedSourceDanger(CvDangerPlotContents& source, const CvUnit* unit, const CvCity* city,
+	const SUnitIDValueContainer& unitDamageDealt, int damage, const CvTacticalPosition& plan)
+{
+	return unit ? source.GetUnitDanger<false>(unit, unitDamageDealt, damage, AIR_ACTION_ATTACK, NULL, NULL, &plan)
+		: source.GetCityDanger<false>(city, NULL, unitDamageDealt, damage, NULL, &plan);
 }
 
 /// Updates the danger plots values to reflect threats across the map
@@ -852,7 +912,7 @@ int CvDangerPlotContents::GetDanger(const CvUnit* pUnit, const SUnitIDValueConta
 // Vox Deorum: records shares at the point where the native unit forecast charges them.
 template<bool Trace>
 int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueContainer& extraUnitDamage,
-	int iExtraDamage, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache)
+	int iExtraDamage, AirActionType iAirAction, VoxRlStartingDangerTrace* pTrace, CDangerCache* pCache, const CvTacticalPosition* plan)
 {
 	if (!m_pPlot || !pUnit)
 		return 0;
@@ -870,7 +930,9 @@ int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueC
 	if (pUnit->IsCivilianUnit())
 	{
 		// If plot contains an enemy unit, mark it as max danger
-		if (m_pPlot->isEnemyUnit(pUnit->getOwner(),true,true))
+		// Vox Deorum: an escaped defender no longer occupies its live plot.
+		const CvTacticalPlot* planned = plan ? plan->getTactPlot(m_pPlot->GetPlotIndex()) : NULL;
+		if (planned ? planned->getEnemyUnit() != NULL : m_pPlot->isEnemyUnit(pUnit->getOwner(),true,true))
 		{
 			// Vox Deorum: identify the occupant behind the capture sentinel when tracing.
 			if (Trace)
@@ -915,7 +977,7 @@ int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueC
 			if ( pAttacker && !pAttacker->isDelayedDeath() && !pAttacker->IsDead() )
 			{
 				int iDummy = 0;
-				int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, pAttacker->plot(), iDummy, false, 0, 0, true);
+				int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, DangerOrigin(pAttacker, plan), iDummy, false, plan ? extraUnitDamage.GetValue(it->second) : 0, 0, true);
 				if (!m_pPlot->IsKnownVisibleToTeam(pAttacker->getTeam()))
 					iDamage = (iDamage * 80) / 100; //there's a chance they won't spot us
 				iPlotDamage += iDamage;
@@ -949,7 +1011,7 @@ int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueC
 	// Capturing a city with a garrisoned unit destroys the garrisoned unit
 	if (pFriendlyCity)
 	{
-		int iCityDanger = GetCityDanger<Trace>(pFriendlyCity, pUnit, extraUnitDamage, 0, pTrace);
+		int iCityDanger = GetCityDanger<Trace>(pFriendlyCity, pUnit, extraUnitDamage, 0, pTrace, plan);
 		if (iCityDanger + pFriendlyCity->getDamage() < pFriendlyCity->GetMaxHitPoints() + 50) //add a margin for error
 		{
 			if (pUnit->CanGarrison())
@@ -990,18 +1052,20 @@ int CvDangerPlotContents::GetUnitDanger(const CvUnit* pUnit, const SUnitIDValueC
 		//todo: if the attacker is an air unit and we have interceptors around, reduce the expected damage
 		//but interceptions are hard to keep track of and bad for performance ...
 
-		if (pAttacker->plot() != m_pPlot)
+		CvPlot* origin = DangerOrigin(pAttacker, plan);
+		if (origin != m_pPlot)
 		{
 			int iAttackerDamage = 0;
 			int iEnemyRange = pAttacker->IsCanAttackRanged() ? pAttacker->GetRange() : 1;
-			bool bOutOfRange = plotDistance(*m_pPlot, *pAttacker->plot()) > iEnemyRange;
+			bool bOutOfRange = plotDistance(*m_pPlot, *origin) > iEnemyRange;
 
 			//if the attacker is not out of range, assume they need to move for the attack, so we don't know their plot
 			//todo: consider whether the enemy units would block each other from attacking?
-			const CvPlot* pFrom = bOutOfRange ? NULL : pAttacker->plot();
-			int iDamage = pCache
+			const CvPlot* pFrom = bOutOfRange ? NULL : origin;
+			int iDamage = pCache && origin == pAttacker->plot()
 				? pCache->getAttackDamage(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, iExtraAttackerDamage, iExtraDamage)
-				: TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true);
+				: TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, m_pPlot, pFrom, iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true,
+					NULL, NULL, NULL, m_pPlot == pAttacker->plot()); // Vox Deorum: the defender has left this plot
 
 			//assume units will do AoE damage on move once per turn
 			int iAoEDamage = pAttacker->getAoEDamageOnMove();
@@ -1064,7 +1128,7 @@ int CvDangerPlotContents::GetDanger(const CvCity* pCity, const CvUnit* pPretendG
 // Vox Deorum: records the attacks that contribute to the native city forecast.
 template<bool Trace>
 int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPretendGarrison,
-	const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace)
+	const SUnitIDValueContainer& extraUnitDamage, int iExtraSelfDamage, VoxRlStartingDangerTrace* pTrace, const CvTacticalPosition* plan)
 {
 	if (!m_pPlot || !pCity)
 		return 0;
@@ -1112,7 +1176,7 @@ int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPret
 			}
 			else
 			{
-				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, m_pPlot);
+				int iDamage = pUnit->GetRangeCombatDamage(NULL, pCity, (iGarrisonHPLeft <= 0 ? 0 : iGarrisonMaxHP), iGarrisonDamage, false, iExtraAttackerDamage, iExtraSelfDamage, m_pPlot, plan ? DangerOrigin(pUnit, plan) : NULL);
 				iPlotDamage += iDamage;
 				if (Trace) pTrace->AddUnit(*pUnit, iDamage);
 				iExtraSelfDamage += iDamage;
@@ -1121,9 +1185,9 @@ int CvDangerPlotContents::GetCityDanger(const CvCity* pCity, const CvUnit* pPret
 		}
 		else
 		{
-			if (pCityPlot->isAdjacent(pUnit->plot()))
+			if (pCityPlot->isAdjacent(DangerOrigin(pUnit, plan)))
 			{
-				pAttackerPlot = pUnit->plot();
+				pAttackerPlot = DangerOrigin(pUnit, plan);
 			}
 			int iSelfDamageAttacker = 0;
 			// check if the garrison is dead

@@ -4172,7 +4172,7 @@ std::vector<STacticalAssignment> VoxRlCapture::RunNativeSearch(const std::vector
 {
 	return TacticalAIHelpers::FindBestUnitAssignments(vUnits, pTarget,
 		static_cast<eAggressionLevel>(eAggression), unuseableUnits, bTargetDistanceRelevant,
-		bReturnToStartPositions, iSaveMovement, flavors, eSearchIntent);
+		bReturnToStartPositions, iSaveMovement, flavors, eSearchIntent, NULL, 1, true);
 }
 
 // Records one eligible search attempt or runs the native search when capture is unavailable.

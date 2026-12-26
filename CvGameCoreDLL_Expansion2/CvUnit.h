@@ -879,7 +879,7 @@ public:
 	int getTurnPromotionGained(PromotionTypes eIndex) const;
 	void SetTurnPromotionGained(PromotionTypes eIndex, int iValue);
 
-	int getNegatorPromotion();
+	int getNegatorPromotion() const;
 	void SetNegatorPromotion(int iValue);
 
 	bool canEmbarkAtPlot(const CvPlot* pPlot) const;
@@ -1244,7 +1244,8 @@ public:
 	bool canSiege(TeamTypes eTeam) const;
 	bool canAirDefend(const CvPlot* pPlot = NULL) const;
 
-	int GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand = true, const CvPlot* pTargetPlot = NULL) const;
+	int GetAirStrikeDefenseDamage(const CvUnit* pAttacker, bool bIncludeRand = true, const CvPlot* pTargetPlot = NULL, int iRoll = -1) const;
+	int GetAirStrikeDefenseRolls(const CvUnit* pAttacker) const;
 	// Vox Deorum: the tactical simulation can assume extra damage on the interceptor and on the attacker
 	int GetInterceptionDamage(const CvUnit* pInterceptedAttacker, bool bIncludeRand = true, const CvPlot* pTargetPlot = NULL,
 									int iAssumeSelfDamage = 0, int iAssumeAttackerDamage = 0) const;

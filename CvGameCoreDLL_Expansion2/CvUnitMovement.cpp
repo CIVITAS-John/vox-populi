@@ -760,9 +760,10 @@ int CvUnitMovement::MovementCost(const CvUnit* pUnit, const CvPlot* pFromPlot, c
 }
 
 //	---------------------------------------------------------------------------
-int CvUnitMovement::MovementCostSelectiveZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, int iTerrainFeatureCostMultiplierFromPromotions, int iTerrainFeatureCostAdderFromPromotions, const PlotIndexContainer& plotsToIgnore)
+int CvUnitMovement::MovementCostSelectiveZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, int iTerrainFeatureCostMultiplierFromPromotions, int iTerrainFeatureCostAdderFromPromotions, const PlotIndexContainer& plotsToIgnore,
+											   const PlannedEnemyContainer* pPlannedEnemies)
 {
-	if (IsSlowedByZOC(pUnit, pFromPlot, pToPlot, plotsToIgnore))
+	if (IsSlowedByZOC(pUnit, pFromPlot, pToPlot, plotsToIgnore, pPlannedEnemies))
 		return iMovesRemaining;
 
 	return MovementCostNoZOC(pUnit, pFromPlot, pToPlot, iMovesRemaining, iMaxMoves, iTerrainFeatureCostMultiplierFromPromotions, iTerrainFeatureCostAdderFromPromotions);
@@ -786,7 +787,49 @@ int CvUnitMovement::MovementCostNoZOC(const CvUnit* pUnit, const CvPlot* pFromPl
 }
 
 //	--------------------------------------------------------------------------------
-bool CvUnitMovement::IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, const PlotIndexContainer& plotsToIgnore)
+// Vox Deorum: whether this unit, standing on a plot next to the step, holds pUnit in its zone of control
+static bool SlowsStep(const CvUnit* pUnit, const CvUnit* pLoopUnit, const CvPlot* pAdjPlot, const CvPlot* pFromPlot, const CvPlot* pToPlot)
+{
+	TeamTypes eUnitTeam = pUnit->getTeam();
+	DomainTypes eUnitDomain = pUnit->getDomainType();
+
+	if (!pLoopUnit || pLoopUnit->isDelayedDeath())
+		return false;
+
+	if (pLoopUnit->isInvisible(eUnitTeam, false))
+		return false;
+
+	// Combat unit?
+	if (!pLoopUnit->IsCombatUnit())
+		return false;
+
+	// Embarked units don't have ZOC
+	if (pLoopUnit->isEmbarked())
+		return false;
+
+	// At war with this unit's team?
+	TeamTypes eLoopUnitTeam = pLoopUnit->getTeam();
+	if (eLoopUnitTeam != BARBARIAN_TEAM && !GET_TEAM(eUnitTeam).isAtWar(eLoopUnitTeam) && !pLoopUnit->isAlwaysHostile(*pAdjPlot))
+		return false;
+
+	// Same Domain?
+	DomainTypes eLoopUnitDomain = pLoopUnit->getDomainType();
+	if (eLoopUnitDomain != eUnitDomain)
+	{
+		// hovering units always exert a ZOC
+		if (pLoopUnit->IsHoveringUnit())
+			return true;
+		// water unit can ZoC embarked land unit
+		return eLoopUnitDomain == DOMAIN_SEA && (pToPlot->needsEmbarkation(pUnit) || pFromPlot->needsEmbarkation(pUnit));
+	}
+
+	//land units don't ZoC embarked units (if they stay embarked)
+	return !(eLoopUnitDomain == DOMAIN_LAND && pToPlot->needsEmbarkation(pUnit) && pFromPlot->needsEmbarkation(pUnit));
+}
+
+//	--------------------------------------------------------------------------------
+bool CvUnitMovement::IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, const PlotIndexContainer& plotsToIgnore,
+								   const PlannedEnemyContainer* pPlannedEnemies)
 {
 	if (pUnit->IsIgnoreZOC())
 		return false;
@@ -794,10 +837,6 @@ bool CvUnitMovement::IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot,
 	// Zone of Control
 	if (/*1*/ GD_INT_GET(ZONE_OF_CONTROL_ENABLED) <= 0)
 		return false;
-
-	TeamTypes eUnitTeam = pUnit->getTeam();
-	DomainTypes eUnitDomain = pUnit->getDomainType();
-	CvTeam& kUnitTeam = GET_TEAM(eUnitTeam);
 
 	//there are only two plots we need to check
 	DirectionTypes moveDir = directionXY(pFromPlot, pToPlot);
@@ -811,6 +850,13 @@ bool CvUnitMovement::IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot,
 		CvPlot* pAdjPlot = aPlotsToCheck[iCount];
 		if (!pAdjPlot)
 			continue;
+
+		// Vox Deorum: a tactical plan can move an enemy here, including onto a plot it has freed before
+		if (pPlannedEnemies)
+			for (size_t i = 0; i < pPlannedEnemies->size(); ++i)
+				if ((*pPlannedEnemies)[i].iPlotIndex == pAdjPlot->GetPlotIndex() &&
+					SlowsStep(pUnit, (*pPlannedEnemies)[i].pUnit, pAdjPlot, pFromPlot, pToPlot))
+					return true;
 
 		//this is the only difference to the regular version below
 		if ( std::find(plotsToIgnore.begin(),plotsToIgnore.end(),pAdjPlot->GetPlotIndex()) != plotsToIgnore.end() )
@@ -834,56 +880,8 @@ bool CvUnitMovement::IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot,
 			CvUnit* pLoopUnit = (GET_PLAYER(pAdjUnitNode->eOwner).getUnit(pAdjUnitNode->iID));
 			pAdjUnitNode = pAdjPlot->nextUnitNode(pAdjUnitNode);
 
-			if (!pLoopUnit || pLoopUnit->isDelayedDeath())
-				continue;
-
-			if (pLoopUnit->isInvisible(eUnitTeam, false))
-				continue;
-
-			// Combat unit?
-			if (!pLoopUnit->IsCombatUnit())
-				continue;
-
-			// Embarked units don't have ZOC
-			if (pLoopUnit->isEmbarked())
-				continue;
-
-			// At war with this unit's team?
-			TeamTypes eLoopUnitTeam = pLoopUnit->getTeam();
-			if (eLoopUnitTeam == BARBARIAN_TEAM || kUnitTeam.isAtWar(eLoopUnitTeam) || pLoopUnit->isAlwaysHostile(*pAdjPlot))
-			{
-				// Same Domain?
-				DomainTypes eLoopUnitDomain = pLoopUnit->getDomainType();
-				if (eLoopUnitDomain != eUnitDomain)
-				{
-					// hovering units always exert a ZOC
-					if (pLoopUnit->IsHoveringUnit())
-					{
-						// continue on
-					}
-					// water unit can ZoC embarked land unit
-					else if (eLoopUnitDomain == DOMAIN_SEA && (pToPlot->needsEmbarkation(pUnit) || pFromPlot->needsEmbarkation(pUnit)))
-					{
-						// continue on
-					}
-					else
-					{
-						// ignore this unit
-						continue;
-					}
-				}
-				else
-				{
-					//land units don't ZoC embarked units (if they stay embarked)
-					if (eLoopUnitDomain == DOMAIN_LAND && pToPlot->needsEmbarkation(pUnit) && pFromPlot->needsEmbarkation(pUnit))
-					{
-						continue;
-					}
-				}
-
-				//ok, all conditions fulfilled
+			if (SlowsStep(pUnit, pLoopUnit, pAdjPlot, pFromPlot, pToPlot))
 				return true;
-			}
 		}
 	}
 

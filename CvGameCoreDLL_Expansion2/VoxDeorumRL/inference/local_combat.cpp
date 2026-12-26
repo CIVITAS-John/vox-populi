@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <map>
 
@@ -41,6 +42,22 @@ double KillGold(const CvUnit& attacker, const CvUnit& defender)
     return KillYield(attacker, defender, YIELD_GOLD);
 }
 
+// Returns the units standing on a plot of the planned board: the live units no predicted retreat has moved away, and
+// the defenders retreats have brought there.
+std::vector<const CvUnit*> PlannedUnits(const CvTacticalPosition& position, const CvPlot& plot)
+{
+    std::vector<const CvUnit*> units;
+    for (int index = 0; index < plot.getNumUnits(); ++index)
+    {
+        const CvUnit* unit = plot.getUnitByIndex(index);
+        if (unit != 0 && !(position.hasEscape() && position.hasMovedDefender(unit))) units.push_back(unit);
+    }
+    const PlannedEnemyContainer& moved = position.getPlannedEnemies();
+    for (size_t index = 0; index < moved.size(); ++index)
+        if (moved[index].iPlotIndex == plot.GetPlotIndex()) units.push_back(moved[index].pUnit);
+    return units;
+}
+
 // Returns the kill gold of the enemies one adjacent damage effect finishes, as native DoAdjacentPlotDamage pays it:
 // each visible enemy unit next to the target, outside a fortification, whose damage on the position plus value
 // reaches its hit points. Unless the attacker stands on the target, it reaches only plots it could strike from origin.
@@ -53,11 +70,10 @@ double CollateralGold(const CvTacticalPosition& position, const CvUnit& attacker
     {
         const CvPlot* plot = plotDirection(target.getX(), target.getY(), static_cast<DirectionTypes>(direction));
         if (plot == 0 || (!onTarget && !attacker.canEverRangeStrikeAt(plot->getX(), plot->getY(), &origin, false))) continue;
-        for (int index = 0; index < plot->getNumUnits(); ++index)
+        for (const CvUnit* victim : PlannedUnits(position, *plot))
         {
-            const CvUnit* victim = plot->getUnitByIndex(index);
-            if (victim == 0 || !victim->isEnemy(attacker.getTeam()) || victim->isTrade() ||
-                plot->isFortification(victim->getTeam()) || !VisibleUnit(*victim, attacker.getTeam())) continue;
+            if (!victim->isEnemy(attacker.getTeam()) || victim->isTrade() || plot->isFortification(victim->getTeam()) ||
+                !(position.hasMovedDefender(victim) || VisibleUnit(*victim, attacker.getTeam()))) continue;
             const int hp = victim->GetCurrHitPoints() - position.GetUnitDamage(victim->GetID());
             if (hp > 0 && value >= hp)
                 gold += KillGold(attacker, *victim);
@@ -72,10 +88,9 @@ double AdvanceAfterKillChance(const CvTacticalPosition& position, const CvUnit& 
     const CvPlot& target, const CvUnit& defender)
 {
     if (origin.isFortification(attacker.getTeam())) return 0.0;
-    for (int index = 0; index < target.getNumUnits(); ++index)
+    for (const CvUnit* unit : PlannedUnits(position, target))
     {
-        const CvUnit* unit = target.getUnitByIndex(index);
-        if (unit != 0 && unit != &defender && unit->isEnemy(attacker.getTeam()) && unit->IsCanDefend() &&
+        if (unit != &defender && unit->isEnemy(attacker.getTeam()) && unit->IsCanDefend() &&
             unit->GetCurrHitPoints() > position.GetUnitDamage(unit->GetID())) return 0.0;
     }
     // Native's chance reader has a non-const interface but changes neither unit.
@@ -134,6 +149,11 @@ struct AttackOutcome
     bool uncertain;
     // For an uncertain strike, the chance in 1/10000 that it kills the target.
     int uncertainKillChance;
+    // For a melee attack on a unit that survives support: the share of native withdrawal rolls that escape, the
+    // support damage an escape leaves dealt, and the chance the attacker then advances.
+    double withdraw;
+    int withdrawSupport;
+    double advance;
 };
 
 // Runs native ScoreAttackDamage for one attack, as ScorePlotForMeleeAttack and
@@ -151,7 +171,8 @@ AttackOutcome ScoreAttack(const AttackSetup& setup)
     const bool city = setup.target->isEnemyCity();
     const CvUnit* enemy = setup.target->getEnemyUnit();
     outcome.dealt = city ? result.iCityDamage : (enemy != 0 ? result.unitDamage.GetValue(enemy->GetID()) : 0);
-    outcome.taken = setup.TakesDamage() ? result.iSelfDamage : 0;
+    // A ranged attack takes no damage back but can still heal on a kill, which native records as negative damage.
+    outcome.taken = setup.TakesDamage() ? result.iSelfDamage : std::min(0, static_cast<int>(result.iSelfDamage));
     const eUnitAssignmentType type = result.eAssignmentType;
     outcome.kill = city ? type == A_MELEEKILL : (type == A_MELEEKILL || type == A_MELEEKILL_NO_ADVANCE || type == A_RANGEKILL);
     outcome.death = setup.TakesDamage() && setup.stats.iSelfDamage + result.iSelfDamage >= setup.unit->GetCurrHitPoints();
@@ -159,6 +180,10 @@ AttackOutcome ScoreAttack(const AttackSetup& setup)
     outcome.rejected = !result.IsAcceptable() && (type == A_MELEEATTACK || type == A_RANGEATTACK);
     outcome.uncertain = result.bUncertain;
     outcome.uncertainKillChance = result.iUncertainKillChance;
+    // The native die tests 0, 10, ..., 90 strictly below the withdrawal chance.
+    outcome.withdraw = std::min(10, (result.iWithdrawChance + 9) / 10) / 10.0;
+    outcome.withdrawSupport = result.iWithdrawSupport;
+    outcome.advance = result.iWithdrawAdvance / 100.0;
     return outcome;
 }
 
@@ -244,9 +269,16 @@ bool SharesRoll(const DamageProbe& probe, int first)
 // evaluates every merged class with one roll for both, weighted once. Ranged support fire before
 // the pair changes the strengths the pair compares, so when any support class leaves the pair
 // sharing, every support class is counted on its own instead of by bisection.
+//
+// A melee attack on a unit that can withdraw splits each roll vector between the escape, which neither kills nor costs
+// the attacker, and the ordinary exchange. The escape chance depends only on the support fire, whose blockers need not
+// die monotonically, so every support class is counted on its own too.
 class OutcomeCounter
 {
 public:
+    // The outcome one count weighs: a kill, the attacker's death, an escape, or an escape the attacker advances after.
+    enum Measure { SHARE_KILL, SHARE_DEATH, SHARE_WITHDRAW, SHARE_ADVANCE };
+
     // Records the helper's calls and their roll ranges with every roll at zero, the vector under
     // which a support fire least often kills, so every reachable call is seen. Damage classes go to
     // and come from the given memo.
@@ -256,13 +288,27 @@ public:
         const int calls = std::min(probe.nCalls, static_cast<int>(DamageProbe::MAX_CALLS));
         for (int index = 0; index < calls; ++index)
             sizes_.push_back(std::max(1, probe.aaiArgs[index][DamageProbe::ARG_RANGE]));
+        const CvUnit* defender = setup.target->getEnemyUnit();
+        withdraws_ = !setup.ranged && !setup.target->isEnemyCity() && defender != 0 && defender->getExtraWithdrawal() > 0;
+        const int pair = MeleePair(setup_, probe);
+        support_ = static_cast<size_t>(pair >= 0 ? pair : calls);
     }
 
-    // Returns the share of roll vectors under which the target is killed (death false) or the
-    // attacker dies (death true).
-    double Probability(bool death)
+    // Returns the share of roll vectors under which the measured outcome holds.
+    double Share(Measure measure)
     {
-        return CountFrom(0, std::vector<int>(sizes_.size(), 0), death) / Weight(0);
+        return CountFrom(0, std::vector<int>(sizes_.size(), 0), measure) / Weight(0);
+    }
+
+    // Gives the expected exchange of a withdrawal attack: each support fire branch splits between the escape, which
+    // deals the support damage and takes none, and the exchange native estimates for that branch.
+    void Exchange(int* dealt, int* taken)
+    {
+        double totalDealt = 0.0;
+        double totalTaken = 0.0;
+        SumBranches(0, std::vector<int>(support_, 0), 1.0, &totalDealt, &totalTaken);
+        *dealt = static_cast<int>(std::llround(totalDealt));
+        *taken = static_cast<int>(std::llround(totalTaken));
     }
 
 private:
@@ -307,42 +353,78 @@ private:
         return outcomes_[rolls] = outcome;
     }
 
-    // Answers whether the outcome holds for one roll vector.
-    bool Holds(const std::vector<int>& rolls, bool death)
+    // Returns how much of one roll vector counts toward the measure.
+    double Holds(const std::vector<int>& rolls, Measure measure)
     {
         const AttackOutcome& outcome = Evaluate(rolls);
-        return death ? outcome.death : outcome.kill;
+        switch (measure)
+        {
+        case SHARE_KILL: return outcome.kill ? 1.0 - outcome.withdraw : 0.0;
+        case SHARE_DEATH: return outcome.death ? 1.0 - outcome.withdraw : 0.0;
+        case SHARE_WITHDRAW: return outcome.withdraw;
+        default: return outcome.withdraw * outcome.advance;
+        }
+    }
+
+    // Adds the exchange of every support fire branch below the rolls fixed before one call, weighted by its share.
+    void SumBranches(size_t dimension, std::vector<int> rolls, double weight, double* dealt, double* taken)
+    {
+        std::vector<int> full(rolls);
+        full.resize(sizes_.size(), 0);
+        const DamageProbe& probe = Probe(full);
+        if (dimension < rolls.size() && probe.nCalls > static_cast<int>(dimension))
+        {
+            const std::vector<int> starts = Classes(probe.aaiArgs[dimension], sizes_[dimension]);
+            for (size_t index = 0; index + 1 < starts.size(); ++index)
+            {
+                rolls[dimension] = starts[index];
+                SumBranches(dimension + 1, rolls, weight * (starts[index + 1] - starts[index]) / sizes_[dimension],
+                    dealt, taken);
+            }
+            return;
+        }
+        // Only the support calls are overridden, so the melee calls keep their expected rolls.
+        DamageProbe scored = MakeDamageRolls(rolls,
+            std::min(rolls.size(), static_cast<size_t>(std::max(0, probe.nCalls))));
+        AttackOutcome outcome;
+        {
+            DamageRollScope scope(&scored);
+            outcome = ScoreAttack(setup_);
+        }
+        *dealt += weight * (outcome.withdraw * outcome.withdrawSupport + (1.0 - outcome.withdraw) * outcome.dealt);
+        *taken += weight * (1.0 - outcome.withdraw) * outcome.taken;
     }
 
     // Counts the vectors of the calls from one index on that agree with the rolls fixed before it.
-    double CountFrom(size_t dimension, std::vector<int> rolls, bool death)
+    double CountFrom(size_t dimension, std::vector<int> rolls, Measure measure)
     {
         for (size_t later = dimension; later < rolls.size(); ++later) rolls[later] = 0;
-        if (dimension == sizes_.size()) return Holds(rolls, death) ? 1.0 : 0.0;
+        if (dimension == sizes_.size()) return Holds(rolls, measure);
         const DamageProbe& probe = Probe(rolls);
         // This prefix never reaches the call, so the later rolls change nothing.
-        if (probe.nCalls <= static_cast<int>(dimension)) return (Holds(rolls, death) ? 1.0 : 0.0) * Weight(dimension);
+        if (probe.nCalls <= static_cast<int>(dimension)) return Holds(rolls, measure) * Weight(dimension);
         const int pair = MeleePair(setup_, probe);
         if (pair == static_cast<int>(dimension) && dimension + 1 < sizes_.size() && SharesRoll(probe, pair))
-            return CountShared(dimension, probe, rolls, death);
+            return CountShared(dimension, probe, rolls, measure);
         const std::vector<int>& starts = Classes(probe.aaiArgs[dimension], sizes_[dimension]);
         const int last = static_cast<int>(starts.size()) - 2;
-        if (pair > static_cast<int>(dimension) && SharedLater(dimension, starts, rolls))
+        if ((withdraws_ && dimension < support_) ||
+            (pair > static_cast<int>(dimension) && SharedLater(dimension, starts, rolls)))
         {
             double count = 0.0;
             for (int index = 0; index <= last; ++index)
-                count += Slice(dimension, starts, index, rolls, death) * (starts[index + 1] - starts[index]);
+                count += Slice(dimension, starts, index, rolls, measure) * (starts[index + 1] - starts[index]);
             return count;
         }
-        const double atFirst = Slice(dimension, starts, 0, rolls, death);
-        const double atLast = last == 0 ? atFirst : Slice(dimension, starts, last, rolls, death);
-        return Fill(dimension, starts, 0, last, atFirst, atLast, rolls, death);
+        const double atFirst = Slice(dimension, starts, 0, rolls, measure);
+        const double atLast = last == 0 ? atFirst : Slice(dimension, starts, last, rolls, measure);
+        return Fill(dimension, starts, 0, last, atFirst, atLast, rolls, measure);
     }
 
     // Counts the vectors of a melee pair that draws one roll, from its first call on: each merged
     // class of the two calls is evaluated with that roll for both and weighted once, then scaled by
     // the second call's range so the total matches the pair's vector count.
-    double CountShared(size_t first, const DamageProbe& probe, std::vector<int> rolls, bool death)
+    double CountShared(size_t first, const DamageProbe& probe, std::vector<int> rolls, Measure measure)
     {
         const std::vector<int> starts = MergeDamageClasses(Classes(probe.aaiArgs[first], sizes_[first]),
             Classes(probe.aaiArgs[first + 1], sizes_[first + 1]));
@@ -350,7 +432,7 @@ private:
         for (size_t index = 0; index + 1 < starts.size(); ++index)
         {
             rolls[first] = rolls[first + 1] = starts[index];
-            count += CountFrom(first + 2, rolls, death) * (starts[index + 1] - starts[index]);
+            count += CountFrom(first + 2, rolls, measure) * (starts[index + 1] - starts[index]);
         }
         return count * sizes_[first + 1];
     }
@@ -369,24 +451,24 @@ private:
     }
 
     // Counts the later calls with this call's roll at the first roll of one class.
-    double Slice(size_t dimension, const std::vector<int>& starts, int index, std::vector<int> rolls, bool death)
+    double Slice(size_t dimension, const std::vector<int>& starts, int index, std::vector<int> rolls, Measure measure)
     {
         rolls[dimension] = starts[index];
-        return CountFrom(dimension + 1, rolls, death);
+        return CountFrom(dimension + 1, rolls, measure);
     }
 
     // Sums class size times slice count over an inclusive class interval whose end counts are known.
     double Fill(size_t dimension, const std::vector<int>& starts, int low, int high, double atLow, double atHigh,
-        const std::vector<int>& rolls, bool death)
+        const std::vector<int>& rolls, Measure measure)
     {
         const double lowSize = starts[low + 1] - starts[low];
         if (low == high) return atLow * lowSize;
         if (atLow == atHigh) return atLow * (starts[high + 1] - starts[low]);
         if (high == low + 1) return atLow * lowSize + atHigh * (starts[high + 1] - starts[high]);
         const int middle = low + (high - low) / 2;
-        const double atMiddle = Slice(dimension, starts, middle, rolls, death);
-        return Fill(dimension, starts, low, middle, atLow, atMiddle, rolls, death) +
-            Fill(dimension, starts, middle, high, atMiddle, atHigh, rolls, death) -
+        const double atMiddle = Slice(dimension, starts, middle, rolls, measure);
+        return Fill(dimension, starts, low, middle, atLow, atMiddle, rolls, measure) +
+            Fill(dimension, starts, middle, high, atMiddle, atHigh, rolls, measure) -
             atMiddle * (starts[middle + 1] - starts[middle]);
     }
 
@@ -395,19 +477,22 @@ private:
     std::map<std::vector<int>, DamageProbe> probes_;
     DamageClassMemo& classes_;
     std::map<std::vector<int>, AttackOutcome> outcomes_;
+    // Whether the defender can withdraw, and how many support fire calls come before the melee calls.
+    bool withdraws_;
+    size_t support_;
 };
 
 
-// Sets the chance that the best visible interceptor stops an air strike and the damage it then deals,
+// Sets the chance in 1/10000 that the best visible interceptor stops an air strike and the damage it then deals,
 // as native AdjustAirAttackDamageForInterception weighs them: the interceptor's interceptions left at
 // the decision state, the damage capped at the attacker's remaining hit points, and no chance when the
 // interception would deal no damage, since execution then continues the strike. With the air search
 // both come from the position, as the search scores the strike: the interceptor it expects after the
 // plan's sweeps, strikes and spent interceptions, at the hit points the plan leaves it. Other attacks
 // get 0.
-void Interception(const AttackSetup& setup, f32* chance, int* damage)
+void Interception(const AttackSetup& setup, int* chance, int* damage)
 {
-    *chance = 0.0f;
+    *chance = 0;
     *damage = 0;
     if (setup.unit->getDomainType() != DOMAIN_AIR) return;
     const CvPlot* target = setup.target->getPlot();
@@ -422,7 +507,7 @@ void Interception(const AttackSetup& setup, f32* chance, int* damage)
         const int left = std::max(0, setup.unit->GetCurrHitPoints() - setup.stats.iSelfDamage);
         *damage = std::min(expected->GetInterceptionDamage(setup.unit, false, target,
             setup.position->GetUnitDamage(expected->GetID()), setup.stats.iSelfDamage), left);
-        *chance = static_cast<f32>((10000 - lands) / 10000.0);
+        if (*damage > 0) *chance = 10000 - std::max(0, lands);
         return;
     }
     const CvUnit* interceptor = target->GetBestInterceptor(setup.unit->getOwner(), setup.unit, false, true);
@@ -432,14 +517,55 @@ void Interception(const AttackSetup& setup, f32* chance, int* damage)
     if (dealt <= 0) return;
     const int stopped = std::max(0, std::min(100, interceptor->interceptionProbability())) *
         (100 - std::max(0, std::min(100, setup.unit->evasionProbability())));
-    *chance = static_cast<f32>(stopped / 10000.0);
+    *chance = stopped;
     *damage = dealt;
+}
+
+// Returns the chance an air strike kills its attacker: an interception that stops the strike kills when its damage
+// reaches the attacker's remaining hit points, and a strike that lands kills on the lethal share of the target's
+// defense rolls. A missile is spent either way.
+double AirDeath(const AttackSetup& setup, int stopped, int interception)
+{
+    const CvUnit& unit = *setup.unit;
+    if (unit.isSuicide()) return 0.0;
+    const int left = unit.GetCurrHitPoints() - setup.stats.iSelfDamage;
+    int rolls = 0;
+    int lethal = 0;
+    const CvCity* city = setup.target->isEnemyCity() ? setup.target->getPlot()->getPlotCity() : 0;
+    const CvUnit* enemy = setup.target->isEnemyCombatUnit() ? setup.target->getEnemyUnit() : 0;
+    if (city != 0)
+    {
+        rolls = 10;
+        for (int roll = 0; roll < rolls; ++roll)
+            if (city->GetAirStrikeDefenseDamage(&unit, true, roll) >= left) ++lethal;
+    }
+    else if (enemy != 0)
+    {
+        rolls = enemy->GetAirStrikeDefenseRolls(&unit);
+        for (int roll = 0; roll < rolls; ++roll)
+            if (enemy->GetAirStrikeDefenseDamage(&unit, true, 0, roll) >= left) ++lethal;
+    }
+    const double intercepted = stopped / 10000.0;
+    const double landed = rolls > 0 ? static_cast<double>(lethal) / rolls : 0.0;
+    return intercepted * (interception >= left ? 1.0 : 0.0) + (1.0 - intercepted) * landed;
 }
 
 // Clamps a native damage value into an unsigned sixteen-bit column; native MAX_INT danger becomes 65535.
 u16 ClampDamage(long long value)
 {
     return static_cast<u16>(std::max(0LL, std::min(65535LL, value)));
+}
+
+// Clamps a native damage value into a signed sixteen-bit column, where a negative value is a net heal.
+i16 ClampSigned(long long value)
+{
+    return static_cast<i16>(std::max(-32768LL, std::min(32767LL, value)));
+}
+
+// Packs a probability as hundredths of a percent, rounding half up.
+u16 Hundredths(double probability)
+{
+    return static_cast<u16>(std::floor(std::max(0.0, std::min(1.0, probability)) * 10000.0 + 0.5));
 }
 
 // Returns how a danger source unit attacks.
@@ -482,22 +608,37 @@ struct ExposureEntity
     int selfDamage;
 };
 
+// Returns an exposure row's flags byte: the capture flag, and how the source attacks in bits 2 to 4.
+u8 ExposureFlags(u8 mode, bool capture)
+{
+    return static_cast<u8>((capture ? EXPOSURE_CAPTURE : 0) | (mode << 2));
+}
+
 // Appends one entity's exposure rows on one plot: one row per native danger source of the plot that
 // native danger counts against this entity, evaluated alone through native GetDanger with the node's
-// damage to the sources. A killed target, when given, counts as killed.
+// damage to the sources. A killed target, when given, counts as killed. A defender a predicted retreat
+// has moved threatens from its new plot, as in the search's planned danger.
 bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player, const ExposureEntity& entity,
-    i32 plot, const CvTacticalPlot* killedTarget, const SUnitIDValueContainer& nodeDamage,
+    i32 plot, const CvTacticalPlot* killedTarget, const CvTacticalPosition& node, CDangerCache& coverage,
     const std::set<i32>& capturedCities, std::vector<ExposureRow>* rows, std::string* reason)
 {
     const CvDangerPlotContents* contents = ActorDanger(context, static_cast<PlayerTypes>(player), plot);
     if (contents == 0) return true;
+    const bool moved = !node.getPlannedEnemies().empty();
+    CvDangerPlotContents planned;
+    if (moved)
+    {
+        GET_PLAYER(static_cast<PlayerTypes>(player)).GetDangerPlots()->GetPlannedContents(
+            *GC.getMap().plotByIndex(plot), node, coverage, planned);
+        contents = &planned;
+    }
     const i16 tile = map.TileOf(plot);
     if (tile < 0)
     {
         if (reason != 0) *reason = "local-tokens-exposure-outside-tiles";
         return false;
     }
-    SUnitIDValueContainer extra = nodeDamage;
+    SUnitIDValueContainer extra = node.GetUnitDamageDealt();
     // The kill adds the target's remaining hit points to the node damage, as the native next position
     // adds an attack's damage; adding never lowers another entry that shares the key (native keys a
     // city by its negated id, so city 0 and unit 0 share one entry).
@@ -536,8 +677,9 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
         const bool capture = civilian && Lists(contents->m_apCaptureUnits, attacker);
         if (Lists(contents->m_apUnits, attacker)) single.m_apUnits.push_back(attacker);
         if (capture) single.m_apCaptureUnits.push_back(attacker);
-        const int damage = entity.kind == ENTITY_UNIT
-            ? single.GetDanger(entity.unit, extra, entity.selfDamage, AIR_ACTION_ATTACK)
+        const int damage = moved
+            ? CvDangerPlots::GetPlannedSourceDanger(single, entity.unit, entity.city, extra, entity.selfDamage, node)
+            : entity.kind == ENTITY_UNIT ? single.GetDanger(entity.unit, extra, entity.selfDamage, AIR_ACTION_ATTACK)
             : single.GetDanger(entity.city, 0, extra, entity.selfDamage);
         single.m_apUnits.clear();
         single.m_apCaptureUnits.clear();
@@ -549,8 +691,7 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
         row.source_kind = ENTITY_UNIT;
         row.source = token;
         row.damage = ClampDamage(damage);
-        row.mode = SourceMode(*source);
-        row.flags = capture ? EXPOSURE_CAPTURE : 0;
+        row.flags = ExposureFlags(SourceMode(*source), capture);
         rows->push_back(row);
     }
 
@@ -578,10 +719,11 @@ bool AppendExposure(const PolicyContext& context, const TokenMap& map, i8 player
         row.tile = tile;
         row.source_kind = ENTITY_CITY;
         row.source = token;
-        row.damage = ClampDamage(single.GetDanger(entity.unit, extra, entity.selfDamage, AIR_ACTION_ATTACK));
+        row.damage = ClampDamage(moved
+            ? CvDangerPlots::GetPlannedSourceDanger(single, entity.unit, 0, extra, entity.selfDamage, node)
+            : single.GetDanger(entity.unit, extra, entity.selfDamage, AIR_ACTION_ATTACK));
         single.m_apCities.clear();
-        row.mode = EXPOSURE_CITY_BOMBARD;
-        row.flags = 0;
+        row.flags = ExposureFlags(EXPOSURE_CITY_BOMBARD, false);
         rows->push_back(row);
     }
     return true;
@@ -654,7 +796,8 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
             if (ranged)
             {
                 if (!unit->isNativeDomain(originPlot)) continue;
-                candidates = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(unit, originPlot, true, true);
+                candidates = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(unit, originPlot,
+                    node.getPlannedEnemies().empty(), true);
             }
             else
             {
@@ -674,8 +817,9 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 const i16 tile = ActorTileOf(candidates[index]);
                 if (targetTact == 0 || !targetTact->isEnemy() || tile < 0) continue;
                 // The validator's target rule: an enemy the acting team saw at the root, which always
-                // has a visible token.
-                if (simulatorObservation::HasVisibleEnemy(*context_, candidates[index]))
+                // has a visible token, or a defender a certain escape of the plan moved here.
+                if (simulatorObservation::HasVisibleEnemy(*context_, candidates[index]) ||
+                    node.hasPlannedEnemyAt(candidates[index]))
                     targets.push_back(std::make_pair(static_cast<i32>(candidates[index]), tile));
             }
             if (targets.empty()) continue;
@@ -711,17 +855,27 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
                 row.unit = token;
                 row.origin = origin.tile;
                 row.target = targets[index].second;
-                row.damage_dealt = ClampDamage(expected.dealt);
-                row.damage_taken = ClampDamage(expected.taken);
-                row.kill_prob = static_cast<f32>(counter.Probability(false));
-                row.death_prob = setup.TakesDamage() ? static_cast<f32>(counter.Probability(true)) : 0.0f;
-                f32 interceptChance = 0.0f;
+                const double kill = counter.Share(OutcomeCounter::SHARE_KILL);
+                const double withdraw = counter.Share(OutcomeCounter::SHARE_WITHDRAW);
+                const double advance = withdraw > 0.0 ? counter.Share(OutcomeCounter::SHARE_ADVANCE) : 0.0;
+                int dealt = expected.dealt;
+                int taken = expected.taken;
+                if (withdraw > 0.0) counter.Exchange(&dealt, &taken);
+                int stopped = 0;
                 int interception = 0;
-                Interception(setup, &interceptChance, &interception);
-                row.intercept_prob = interceptChance;
+                Interception(setup, &stopped, &interception);
+                const bool air = unit->getDomainType() == DOMAIN_AIR;
+                const double death = air ? AirDeath(setup, stopped, interception)
+                    : setup.TakesDamage() ? counter.Share(OutcomeCounter::SHARE_DEATH) : 0.0;
+                row.damage_dealt = ClampDamage(dealt);
+                row.damage_taken = ClampSigned(taken);
+                row.kill_prob = Hundredths(kill);
+                row.death_prob = Hundredths(death);
+                row.intercept_prob = Hundredths(stopped / 10000.0);
+                row.withdraw_prob = Hundredths(withdraw);
                 row.interception = ClampDamage(interception);
                 row.gold = AttackGold(*position, *unit, *setup.origin->getPlot(), *setup.target->getPlot(),
-                    setup.target->getEnemyUnit(), expected.dealt, row.kill_prob);
+                    setup.target->getEnemyUnit(), dealt, kill, advance);
                 row.flags = ranged ? ATTACK_RANGED : 0;
                 state->attackOptions.push_back(row);
             }
@@ -739,10 +893,11 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
 // Prices one attack as the branch pays it, over the gold scale. Any hit on a city pays native's plunder at the
 // expected damage (ApplyPostCityCombatEffects), and a melee unit that can capture adds the city's capture gold at the
 // kill probability. A unit kill pays the A4 kill gold at the kill probability, and a melee kill that advances onto
-// a barbarian camp or a goody hut its attacker can claim pays that plot's entry gold. Adjacent enemies pay their kill gold when a land or sea ranged
+// a barbarian camp or a goody hut its attacker can claim pays that plot's entry gold, as does advancing after the
+// defender escapes. Adjacent enemies pay their kill gold when a land or sea ranged
 // attack's splash finishes them, or when a melee kill advances and its area damage does.
 f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUnit& attacker, const CvPlot& origin,
-    const CvPlot& target, const CvUnit* defender, int dealt, double kill) const
+    const CvPlot& target, const CvUnit* defender, int dealt, double kill, double advance) const
 {
     if (goldScale_ <= 0.0) return 0.0f;
     const bool air = attacker.getDomainType() == DOMAIN_AIR;
@@ -774,6 +929,7 @@ f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUn
                 ? CollateralGold(position, attacker, origin, target, attacker.getAOEDamageOnKill(), true) : 0.0;
             if (entry > 0.0 || collateral > 0.0)
                 gold += kill * AdvanceAfterKillChance(position, attacker, origin, target, *defender) * (entry + collateral);
+            gold += advance * entry;
         }
     }
     return static_cast<f32>(gold / goldScale_);
@@ -793,12 +949,26 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
     if (origin < 0 || base == 0) return;
     if (unit.IsCanAttackRanged())
     {
-        const std::vector<int> targets = TacticalAIHelpers::GetAirTargetPlots(&unit, base->getPlot(), node);
+        std::vector<int> targets = TacticalAIHelpers::GetAirTargetPlots(&unit, base->getPlot(), node);
+        const PlannedEnemyContainer& moved = node.getPlannedEnemies();
+        if (!moved.empty() && unit.canRangeStrike())
+        {
+            for (size_t index = 0; index < moved.size(); ++index)
+            {
+                const int destIndex = moved[index].iPlotIndex;
+                const CvPlot* dest = GC.getMap().plotByIndexUnchecked(destIndex);
+                if (dest != 0 && plotDistance(*base->getPlot(), *dest) <= unit.GetRange() &&
+                    unit.canEverRangeStrikeAt(dest->getX(), dest->getY(), base->getPlot(), false) &&
+                    std::find(targets.begin(), targets.end(), destIndex) == targets.end())
+                    targets.push_back(destIndex);
+            }
+        }
         for (size_t index = 0; index < targets.size(); ++index)
         {
             const CvTacticalPlot* target = node.getTactPlot(targets[index]);
             const i16 tile = ActorTileOf(targets[index]);
-            if (target == 0 || !target->isEnemy() || tile < 0 || !simulatorObservation::HasVisibleEnemy(*context_, targets[index]))
+            if (target == 0 || !target->isEnemy() || tile < 0 || (!simulatorObservation::HasVisibleEnemy(*context_, targets[index]) &&
+                !node.hasPlannedEnemyAt(targets[index])))
                 continue;
             // A missile needs a unit to hit, as the native strike scorer requires.
             if (unit.AI_getUnitAIType() == UNITAI_MISSILE_AIR && target->getEnemyUnit() == 0) continue;
@@ -817,16 +987,19 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
             row.unit = token;
             row.origin = origin;
             row.target = tile;
-            row.damage_dealt = ClampDamage(expected.dealt);
-            row.damage_taken = ClampDamage(expected.taken);
-            row.kill_prob = expected.uncertain ? static_cast<f32>(expected.uncertainKillChance / 10000.0)
-                : static_cast<f32>(counter.Probability(false));
-            row.death_prob = static_cast<f32>(counter.Probability(true));
+            const double kill = expected.uncertain ? expected.uncertainKillChance / 10000.0
+                : counter.Share(OutcomeCounter::SHARE_KILL);
+            int stopped = 0;
             int interception = 0;
-            Interception(setup, &row.intercept_prob, &interception);
+            Interception(setup, &stopped, &interception);
+            row.damage_dealt = ClampDamage(expected.dealt);
+            row.damage_taken = ClampSigned(expected.taken);
+            row.kill_prob = Hundredths(kill);
+            row.death_prob = Hundredths(AirDeath(setup, stopped, interception));
+            row.intercept_prob = Hundredths(stopped / 10000.0);
             row.interception = ClampDamage(interception);
             row.gold = AttackGold(node, unit, *base->getPlot(), *target->getPlot(), target->getEnemyUnit(), expected.dealt,
-                row.kill_prob);
+                kill, 0.0);
             row.flags = ATTACK_RANGED | (expected.uncertain ? ATTACK_UNCERTAIN : 0);
             state->attackOptions.push_back(row);
         }
@@ -849,11 +1022,12 @@ void LocalTokenAdapter::EncodeAirOptions(const CvTacticalPosition& node, i16 tok
         row.origin = origin;
         row.target = tile;
         row.damage_dealt = ClampDamage(toInterceptor);
-        row.damage_taken = ClampDamage(toAttacker);
-        row.kill_prob = toInterceptor > 0 && toInterceptor >= interceptor->GetCurrHitPoints() - interceptorDamage ? 1.0f : 0.0f;
-        row.death_prob = toAttacker > 0 && stats.iSelfDamage + toAttacker >= unit.GetCurrHitPoints() ? 1.0f : 0.0f;
+        row.damage_taken = ClampSigned(toAttacker);
+        const bool kill = toInterceptor > 0 && toInterceptor >= interceptor->GetCurrHitPoints() - interceptorDamage;
+        row.kill_prob = Hundredths(kill ? 1.0 : 0.0);
+        row.death_prob = Hundredths(toAttacker > 0 && stats.iSelfDamage + toAttacker >= unit.GetCurrHitPoints() ? 1.0 : 0.0);
         // A sweep fights only the interceptor, so it pays kill gold even over a city.
-        row.gold = goldScale_ > 0.0 ? static_cast<f32>(row.kill_prob * KillGold(unit, *interceptor) / goldScale_) : 0.0f;
+        row.gold = goldScale_ > 0.0 && kill ? static_cast<f32>(KillGold(unit, *interceptor) / goldScale_) : 0.0f;
         row.flags = ATTACK_SWEEP;
         state->attackOptions.push_back(row);
     }
@@ -888,7 +1062,7 @@ void LocalTokenAdapter::EncodeInterceptors(const CvTacticalPosition& node, Token
         row.tile = option.target;
         row.hp = ClampDamage(hp);
         row.interceptions_left = static_cast<u8>(std::max(0, std::min(255, left)));
-        row.chance = static_cast<f32>(chance / 100.0);
+        row.chance = static_cast<u8>(chance);
         row.range = static_cast<u8>(std::max(0, std::min(255, interceptor->GetAirInterceptRange())));
         rows[std::make_pair(row.interceptor, row.tile)] = row;
     }
@@ -900,8 +1074,8 @@ void LocalTokenAdapter::EncodeInterceptors(const CvTacticalPosition& node, Token
 // and at each melee attack option's target tile (target counted as killed), every other owned unit
 // and every owned city at its plot, and our caravans' plunder rows at their next trade steps. Air
 // units have no rows: their native danger is interception at the plot, not the plot's source lists.
-// The rows of one entity on one plot depend on the node only through its damage and captured cities,
-// so they come from the memo while both stay as the last encoding left them.
+// The rows of one entity on one plot depend on the node only through its damage, captured cities and
+// retreated defenders, so they come from the memo while all stay as the last encoding left them.
 bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std::set<i32>& capturedCities,
     const std::vector<ReachSpan>& reachSpans, TokenState* state, std::string* reason) const
 {
@@ -910,11 +1084,12 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
     for (SUnitIDValueContainer::const_iterator entry = nodeDamage.begin(); entry != nodeDamage.end(); ++entry)
         damage.push_back(*entry);
     std::sort(damage.begin(), damage.end());
-    if (damage != exposureDamage_ || capturedCities != exposureCaptured_)
+    if (damage != exposureDamage_ || capturedCities != exposureCaptured_ || !(node.getPlannedEnemies() == exposurePlanned_))
     {
         exposureRows_.clear();
         exposureDamage_.swap(damage);
         exposureCaptured_ = capturedCities;
+        exposurePlanned_ = node.getPlannedEnemies();
     }
     // Appends one entity's rows on one plot from the memo, computing them on a miss.
     const auto append = [&](const ExposureEntity& entity, i32 plot, const CvTacticalPlot* killed) -> bool
@@ -926,7 +1101,8 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
         if (found == exposureRows_.end())
         {
             std::vector<ExposureRow> rows;
-            if (!AppendExposure(*context_, map_, player_, entity, plot, killed, nodeDamage, capturedCities, &rows, reason))
+            if (!AppendExposure(*context_, map_, player_, entity, plot, killed, node, coverage_, capturedCities, &rows,
+                reason))
                 return false;
             found = exposureRows_.insert(std::make_pair(key, rows)).first;
         }
@@ -983,7 +1159,8 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
             if (found == exposureRows_.end())
             {
                 std::vector<ExposureRow> rows;
-                if (!AppendExposure(*context_, map_, player_, entity, plot, 0, nodeDamage, capturedCities, &rows, reason))
+                if (!AppendExposure(*context_, map_, player_, entity, plot, 0, node, coverage_, capturedCities, &rows,
+                    reason))
                     return false;
                 const CvPlot& at = *GC.getMap().plotByIndex(plot);
                 std::vector<ExposureRow> plunder;
@@ -1024,7 +1201,7 @@ bool LocalTokenAdapter::EncodeExposure(const CvTacticalPosition& node, const std
         const ExposureRow& row = state->exposure[index];
         ExposureRow* last = kept > 0 ? &state->exposure[kept - 1] : 0;
         if (last != 0 && last->entity_kind == row.entity_kind && last->entity == row.entity && last->tile == row.tile &&
-            last->source_kind == row.source_kind && last->source == row.source) last->flags |= row.flags;
+            last->source_kind == row.source_kind && last->source == row.source) last->flags |= (row.flags & 0x03);
         else state->exposure[kept++] = row;
     }
     state->exposure.resize(kept);
