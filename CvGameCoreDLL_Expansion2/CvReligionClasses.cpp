@@ -7259,7 +7259,7 @@ bool CvReligionAI::DoFaithPurchasesInCities(CvCity* pCity)
 				if (eUnit != NO_UNIT)
 				{
 					int iTempWeight = 100;
-					iTempWeight = pCity->GetCityStrategyAI()->GetUnitProductionAI()->CheckUnitBuildSanity(eUnit, false, iTempWeight, true);
+					iTempWeight = pCity->GetCityStrategyAI()->GetUnitProductionAI()->CheckUnitBuildSanity(eUnit, false, iTempWeight, true, false, YIELD_FAITH);
 					if (iTempWeight > 0)
 					{
 						CvUnitEntry* pUnitEntry = GC.getUnitInfo(eUnit);
