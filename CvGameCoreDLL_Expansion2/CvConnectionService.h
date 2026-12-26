@@ -196,9 +196,10 @@ private:
 	// rather than handling it, meaning the caller must hand it back to the queue.
 	// lConnection is the connection counter when the message left the queue.
 	bool RouteMessage(const std::string& messageJson, bool bUiPolicy, LONG lConnection);
-	// Fill the read buffer with a failure for an external_response that could not be parsed.
-	// Returns false when the message is not one, or its call ID cannot be read.
-	bool RecoverExternalResponse(const std::string& messageJson);
+	// Handle a message that could not be parsed: answer a Lua request with an error, or fill
+	// the read buffer with a failure for an external_response. Returns true only for the
+	// latter, which still has to be routed.
+	bool RecoverUnreadableMessage(const std::string& messageJson, const char* szReason);
 
 	// Vox Deorum: Which pump asked for a drain. The caller settles two separate questions:
 	// whether this drain may nest inside another, and which message types it may route.

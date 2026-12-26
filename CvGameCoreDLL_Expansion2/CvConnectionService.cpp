@@ -38,8 +38,8 @@ static const char* const s_szCallbacksKey = "VoxDeorum.Callbacks";
 // rich-text payloads such as newspaper issues, whose link targets sit about 11 levels deep.
 static const uint8_t s_iJsonNestingLimit = 32;
 
-// Nesting allowed when rereading an unreadable external response. Skipped values count
-// towards the limit, and the read has to pass them to reach any field that follows.
+// Nesting allowed when rereading an unreadable message. Skipped values count towards the
+// limit, and the read has to pass them to reach any field that follows.
 static const uint8_t s_iJsonRecoveryNestingLimit = 255;
 
 // ArduinoJson pool for one bridge message. External call arguments and results use the same
@@ -1710,10 +1710,11 @@ int CvConnectionService::SendMessage(const DynamicJsonDocument& message)
 	return QueueOutgoingMessage(messageStr, s_lAnyConnection);
 }
 
-// Reread an unparseable message for an external_response's routing fields and leave it in
-// the read buffer as a failure, so the waiting call ends. Returns false for any other
-// message, including a response whose call ID cannot be read.
-bool CvConnectionService::RecoverExternalResponse(const std::string& messageJson)
+// Reread an unparseable message for its routing fields, so whoever waits on it hears back.
+// A lua_call or lua_execute is answered with SERIALIZATION_ERROR here and runs nothing. An
+// external_response is left in the read buffer as a failure, so the waiting call ends.
+// Returns true only for that response, which the caller still has to route.
+bool CvConnectionService::RecoverUnreadableMessage(const std::string& messageJson, const char* szReason)
 {
 	DynamicJsonDocument kFilter(512);
 	kFilter["type"] = true;
@@ -1728,7 +1729,23 @@ bool CvConnectionService::RecoverExternalResponse(const std::string& messageJson
 
 	const char* szType = kMessage["type"];
 	const char* szCallId = kMessage["id"];
-	if (szType == NULL || szCallId == NULL || strcmp(szType, "external_response") != 0)
+	if (szType == NULL || szCallId == NULL)
+	{
+		return false;
+	}
+
+	if (strcmp(szType, "lua_call") == 0 || strcmp(szType, "lua_execute") == 0)
+	{
+		const std::string id(szCallId);
+		std::stringstream ss;
+		ss << "RecoverUnreadableMessage - Rejected " << szType << " for id " << id << ": " << szReason;
+		Log(LOG_WARNING, ss.str().c_str());
+		SendLuaError(id.c_str(), "SERIALIZATION_ERROR",
+			std::string("The game could not read the request: ") + szReason);
+		return false;
+	}
+
+	if (strcmp(szType, "external_response") != 0)
 	{
 		return false;
 	}
@@ -1744,7 +1761,7 @@ bool CvConnectionService::RecoverExternalResponse(const std::string& messageJson
 	kMessage["success"] = false;
 
 	std::stringstream ss;
-	ss << "RecoverExternalResponse - Ending call " << szCallId << " with " << szCode;
+	ss << "RecoverUnreadableMessage - Ending call " << szCallId << " with " << szCode;
 	Log(LOG_WARNING, ss.str().c_str());
 	return true;
 }
@@ -1763,10 +1780,11 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 		ss << "RouteMessage - Failed to parse JSON: " << error.c_str();
 		Log(LOG_ERROR, ss.str().c_str());
 
-		// An external_response still has a call waiting for it, so route it on as a failure.
-		if (!RecoverExternalResponse(messageJson))
+		// Someone may still be waiting: a Lua request is answered with an error, and an
+		// external_response is routed on as a failure.
+		if (!RecoverUnreadableMessage(messageJson, error.c_str()))
 		{
-			return true;  // Unparseable: dropping it is the handling, not a deferral
+			return true;  // Answered or dropped: either way it is handled, not deferred
 		}
 	}
 
