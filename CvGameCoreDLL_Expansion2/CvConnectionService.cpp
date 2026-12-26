@@ -4521,15 +4521,22 @@ bool CvConnectionService::ShouldPauseGameCore()
 		}
 		else
 		{
-			// Only block if there's an active non-human player
+			bool bAIActive = false;
 			for (int i = 0; i < MAX_MAJOR_CIVS; i++)
 			{
 				CvPlayer& player = GET_PLAYER((PlayerTypes)i);
-				if (player.isAlive() && player.isTurnActive() && !player.isHuman())
-					return true;  // Active AI during cooldown - pause
+				if (!player.isAlive() || !player.isTurnActive())
+					continue;
+				if (player.isHuman())
+				{
+					m_bAICooldownActive = false;  // A human's turn never waits
+					return false;
+				}
+				bAIActive = true;
 			}
-			// No active AI (e.g., last AI finished, human turn next) - cancel cooldown
-			m_bAICooldownActive = false;
+			// Pause only for an active AI. With no major civ active (city-states, barbarians,
+			// between game turns) play continues and the timer keeps running for the next AI.
+			return bAIActive;
 		}
 	}
 
