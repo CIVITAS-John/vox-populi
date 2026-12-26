@@ -29,9 +29,7 @@ inline void InitializeNeutralGradeFlavors(u8 (&flavors)[kGradeFlavorCount])
 // placeholders; calibrate and freeze them per training round.
 struct GradeCoefficients
 {
-    // Indexed by grading flavor index: RISK scales w_R, OCCUPATION w_O, ATTRITION w_A, HOLD_CITY
-    // w_C, HOLD_GROUND w_G, and GOLD w_T. At the GOLD beta of 0.5, gold worth a share of the army
-    // counts half as much as that share of the army itself.
+    // In flavor order: one neutral price per component and one slope per flavor.
     double beta[kGradeFlavorCount] = { gradeMilitaryBeta, gradeMilitaryBeta, gradeMilitaryBeta,
         gradeMilitaryBeta, gradeMilitaryBeta, gradeGoldBeta };
     double kappa[kGradeFlavorCount] = { gradeKappa, gradeKappa, gradeKappa, gradeKappa, gradeKappa, gradeKappa };

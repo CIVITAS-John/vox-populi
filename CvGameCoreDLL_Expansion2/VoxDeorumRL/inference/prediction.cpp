@@ -10,22 +10,27 @@
 #include <algorithm>
 #include <cmath>
 
-// Weights each component by its flavor, w_j = beta_j 2^(kappa_j (f_j - 50) / 50) at the prediction_tuning.h
-// defaults, and sums them. Higher
-// RISK accepts more losses, so the own-loss weight uses 50 - f_R instead. The weights are then rescaled
-// to sum to the sum of beta, so flavors set relative priorities and grades under different flavors share
-// one scale. The city terms already hold their siege parts. Destination progress keeps its fixed weight.
+// Price both sides of each objective together, then put the six terms on the common grade scale.
+// See docs/execution/grading/grade.md#grading-flavors.
 double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlavorCount],
     const GradeCoefficients& coefficients)
 {
     double weights[kGradeFlavorCount];
+    for (int slot = 0; slot < kGradeFlavorCount; ++slot)
+    {
+        const double offset = static_cast<double>(flavors[slot]) - kMilitaryFlavorNeutral;
+        weights[slot] = std::pow(gradeWeightBase,
+            coefficients.kappa[slot] * (slot == kMilitaryFlavorRisk ? -offset : offset) / gradeWeightScale);
+    }
+    weights[kMilitaryFlavorRisk] *= weights[kMilitaryFlavorAttrition];
+    weights[kMilitaryFlavorHoldCity] *= weights[kMilitaryFlavorOccupation];
+    weights[kMilitaryFlavorHoldGround] *= weights[kMilitaryFlavorOccupation];
+
     double betaSum = 0.0;
     double weightSum = 0.0;
     for (int slot = 0; slot < kGradeFlavorCount; ++slot)
     {
-        const double offset = static_cast<double>(flavors[slot]) - kMilitaryFlavorNeutral;
-        weights[slot] = coefficients.beta[slot] * std::pow(gradeWeightBase,
-            coefficients.kappa[slot] * (slot == kMilitaryFlavorRisk ? -offset : offset) / gradeWeightScale);
+        weights[slot] *= coefficients.beta[slot];
         betaSum += coefficients.beta[slot];
         weightSum += weights[slot];
     }
