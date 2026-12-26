@@ -3230,6 +3230,31 @@ static SOperationalAttackDamage RawUnitAttackDamage(const CvUnit& kTarget, const
 	return hit;
 }
 
+// Whether the target is certain to fall back from this melee attacker. The hit then holds the support fire alone, with
+// no retaliation.
+static bool ProjectWithdrawnAttackDamage(const CvUnit& kTarget, const CvUnit& kAttacker, int iRisk, SOperationalAttackDamage& hit)
+{
+	if (kAttacker.IsCanAttackRanged() || kTarget.getExtraWithdrawal() <= 0)
+		return false;
+
+	// An attacker with no path this turn is judged from where it stands.
+	const CvPlot* pFrom = TacticalAIHelpers::GetAttackOriginPlot(&kAttacker, kTarget.plot());
+	if (!pFrom)
+		pFrom = kAttacker.plot();
+
+	OperationalDamageRollScope roll(OurRollPer200(iRisk));
+	int iSelfDamage = 0;
+	int iShot = -1;
+	int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(&kTarget, &kAttacker, kTarget.plot(), pFrom,
+		iSelfDamage, true, 0, 0, true, NULL, NULL, &iShot);
+	if (!TacticalAIHelpers::ForecastLiveWithdrawal(&kAttacker, pFrom, &kTarget, iShot, iDamage))
+		return false;
+
+	const SOperationalAttackDamage withdrawn = { iDamage, 0, 0 };
+	hit = withdrawn;
+	return true;
+}
+
 // Applies the planned interceptor before testing whether the attack is worth making.
 static bool ApplyInterceptionAndTest(const CvPlot& kTarget, const CvUnit& kAttacker, const CvUnit* pInterceptor,
 	int iRisk, bool bCityTarget, SOperationalAttackDamage& hit)
@@ -4185,6 +4210,29 @@ int CvTacticalOperationalLoop::LocalUnitDamage(PlayerTypes ePlayer, const CvUnit
 	int iSpeculative = 0;
 	int iRealizableDamage = iDamage;
 	int iRealizableMelee = 0;
+	// A certain withdrawal leaves a melee attacker only its support fire. Vox Populi allows one a turn, so there only
+	// one attacker loses its blow: one that can strike this turn if any, then the one losing least.
+	map<size_t, SOperationalAttackDamage> withdrawn;
+	pair<bool, int> spentCost;
+	for (size_t i = 0; i < local.vDamage.size(); i++)
+	{
+		const CvUnit& kAttacker = *local.vDamage[i];
+		SOperationalAttackDamage escape;
+		if (!ProjectWithdrawnAttackDamage(kTarget, kAttacker, iRisk, escape))
+			continue;
+		if (MOD_BALANCE_VP)
+		{
+			SOperationalAttackDamage blow = RawUnitAttackDamage(kTarget, kAttacker, iRisk);
+			const int iBlow = ApplyInterceptionAndTest(*pTargetPlot, kAttacker, NULL, iRisk, false, blow) ? blow.iDamage : 0;
+			const bool bLate = !StrikeNow(kAttacker, *pTargetPlot) && !StrikeReachable(kAttacker, *pTargetPlot);
+			const pair<bool, int> cost(bLate, iBlow - escape.iDamage);
+			if (!withdrawn.empty() && !(cost < spentCost))
+				continue;
+			spentCost = cost;
+			withdrawn.clear();
+		}
+		withdrawn[i] = escape;
+	}
 	// The melee cap keeps the largest hits, so attackers are taken by damage, then by unit ID.
 	vector<pair<int, size_t> > vHits;
 	for (size_t i = 0; i < local.vDamage.size(); i++)
@@ -4192,8 +4240,9 @@ int CvTacticalOperationalLoop::LocalUnitDamage(PlayerTypes ePlayer, const CvUnit
 		if (vExchanges[i].bSweeps)
 			continue;
 		const CvUnit& kAttacker = *local.vDamage[i];
-		SOperationalAttackDamage hit = !vAirHits.empty() && kAttacker.getDomainType() == DOMAIN_AIR
-			? vAirHits[i] : RawUnitAttackDamage(kTarget, kAttacker, iRisk);
+		const map<size_t, SOperationalAttackDamage>::const_iterator escape = withdrawn.find(i);
+		SOperationalAttackDamage hit = escape != withdrawn.end() ? escape->second
+			: !vAirHits.empty() && kAttacker.getDomainType() == DOMAIN_AIR ? vAirHits[i] : RawUnitAttackDamage(kTarget, kAttacker, iRisk);
 		// The unsampled tally counts every hit that passes the native test; forecasts count positive hits.
 		if (ApplyInterceptionAndTest(*pTargetPlot, kAttacker, vExchanges[i].pInterceptor, iRisk, false, hit) && (!pForecast || hit.iDamage > 0))
 			vHits.push_back(make_pair(-hit.iDamage, i));

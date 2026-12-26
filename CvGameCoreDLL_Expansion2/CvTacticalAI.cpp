@@ -7495,6 +7495,26 @@ static bool ForecastWithdrawal(const CvUnit* attacker, const CvPlot* from, const
 	return true;
 }
 
+// Vox Deorum: a distant melee attacker strikes from the plot its path reaches just before the target.
+const CvPlot* TacticalAIHelpers::GetAttackOriginPlot(const CvUnit* pAttacker, const CvPlot* pTarget)
+{
+	const CvPlot* pFrom = pAttacker->plot();
+	if (plotDistance(pFrom->getX(), pFrom->getY(), pTarget->getX(), pTarget->getY()) <= 1)
+		return pFrom;
+
+	SPathFinderUserData data(pAttacker, 0, 1);
+	SPath path = GC.GetPathFinder().GetPath(pFrom, pTarget, data);
+	return path.length() < 2 ? NULL : path.get(path.length() - 2);
+}
+
+// Vox Deorum: the withdrawal forecast for callers that only score damage, without a search position.
+bool TacticalAIHelpers::ForecastLiveWithdrawal(const CvUnit* pAttacker, const CvPlot* pFrom, const CvUnit* pDefender, int iShot, int& iHit)
+{
+	STacticalAssignment row;
+	SUnitIDValueContainer hp;
+	return ForecastWithdrawal(pAttacker, pFrom, pDefender, pDefender->plot(), NULL, iShot, iHit, row, hp);
+}
+
 // Vox Deorum: only commit a wounded pursuer when the attack can finish the enemy.
 bool TacticalAIHelpers::KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemyUnit)
 {
@@ -7510,24 +7530,17 @@ bool TacticalAIHelpers::KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemy
 	int iDamageReceived = 0;
 	const CvPlot* from = pOurUnit->plot();
 	const bool withdrawal = !pOurUnit->IsCanAttackRanged() && pEnemyUnit->getExtraWithdrawal() > 0;
-	if (withdrawal && plotDistance(from->getX(), from->getY(), pEnemyUnit->getX(), pEnemyUnit->getY()) > 1)
+	if (withdrawal)
 	{
-		SPathFinderUserData data(pOurUnit, 0, 1);
-		SPath path = GC.GetPathFinder().GetPath(from, pEnemyUnit->plot(), data);
-		if (path.length() < 2)
+		from = TacticalAIHelpers::GetAttackOriginPlot(pOurUnit, pEnemyUnit->plot());
+		if (!from)
 			return false;
-		from = path.get(path.length() - 2);
 	}
 	int shot = -1;
 	iDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pOurUnit, pEnemyUnit->plot(), from,
 		iDamageReceived, false, 0, 0, false, NULL, NULL, &shot);
-	if (withdrawal)
-	{
-		STacticalAssignment row;
-		SUnitIDValueContainer hp;
-		if (ForecastWithdrawal(pOurUnit, from, pEnemyUnit, pEnemyUnit->plot(), NULL, shot, iDamageDealt, row, hp))
-			iDamageReceived = 0;
-	}
+	if (withdrawal && TacticalAIHelpers::ForecastLiveWithdrawal(pOurUnit, from, pEnemyUnit, shot, iDamageDealt))
+		iDamageReceived = 0;
 
 	//is it worth it? (take into account some randomness ...)
 	if ( iDamageDealt-3 > pEnemyUnit->GetCurrHitPoints() && pOurUnit->GetCurrHitPoints()-iDamageReceived > 23 )

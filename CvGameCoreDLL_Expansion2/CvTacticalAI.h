@@ -2486,6 +2486,12 @@ namespace TacticalAIHelpers
 	int GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, int& iAttackerDamage, int& iGarrisonDamage,
 									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraCityDamage=0, int iExtraGarrisonDamage=0, bool bQuickAndDirty = false,
 									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL, const SCombatNeighborhood* pNeighborhood = NULL);
+	// Vox Deorum: the plot a melee attacker strikes the target from this turn: its own when adjacent, otherwise the last
+	// plot of its path. NULL without such a path.
+	const CvPlot* GetAttackOriginPlot(const CvUnit* pAttacker, const CvPlot* pTarget);
+	// Vox Deorum: whether a melee attack from pFrom is certain to make the defender fall back on the live board. iShot is
+	// the support damage reported by GetSimulatedDamageFromAttackOnUnit; if certain, iHit becomes the damage still taken.
+	bool ForecastLiveWithdrawal(const CvUnit* pAttacker, const CvPlot* pFrom, const CvUnit* pDefender, int iShot, int& iHit);
 	// Vox Deorum: the neighborhood record of an attack in a search position, with our units at their planned plots and
 	// units the plan has killed left out. pDefender is NULL for a city target.
 	void BuildCombatNeighborhood(const CvTacticalPosition& position, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
