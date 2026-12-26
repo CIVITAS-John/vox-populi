@@ -13409,6 +13409,51 @@ pair<int,int> CvTacticalPosition::doVisibilityUpdate(const STacticalAssignment& 
 void CvTacticalPosition::applyEscape(const STacticalAssignment& row, bool bAttackerAdvanced)
 {
 	const int target = row.iToPlotIndex;
+	const CvPlot* center = getTactPlot(target)->getPlot();
+
+	// Support fire can kill units stacked with the defender and, with splash, units around it. These casualties can no
+	// longer block a follow-up move or serve as targets, and each counts once. Drop them before the defender and its
+	// escorts leave. Read the live plots and the moved defenders, as an advance has cleared the target already.
+	const TeamTypes eOurTeam = GET_PLAYER(ePlayer).getTeam();
+	vector<const CvUnit*> units;
+	for (int i = 0; i <= NUM_DIRECTION_TYPES; ++i)
+	{
+		const CvPlot* pPlot = i < NUM_DIRECTION_TYPES ? plotDirection(center->getX(), center->getY(), (DirectionTypes)i) : center;
+		if (!pPlot || !getTactPlot(pPlot->GetPlotIndex()))
+			continue;
+		const int plotIndex = pPlot->GetPlotIndex();
+
+		units.clear();
+		for (int j = 0; j < pPlot->getNumUnits(); ++j)
+		{
+			const CvUnit* unit = pPlot->getUnitByIndex(j);
+			if (unit && !hasMovedDefender(unit))
+				units.push_back(unit);
+		}
+		for (size_t j = 0; j < plannedEnemies.size(); ++j)
+			if (plannedEnemies[j].iPlotIndex == plotIndex)
+				units.push_back(plannedEnemies[j].pUnit);
+
+		bool bCleared = false;
+		for (size_t j = 0; j < units.size(); ++j)
+		{
+			const CvUnit* unit = units[j];
+			if (!unit->IsCombatUnit() || !unit->isEnemy(eOurTeam) || row.unitDamage.GetValue(unit->GetID()) <= 0 ||
+				GetUnitDamage(unit->GetID()) < unit->GetCurrHitPoints())
+				continue;
+			getTactPlotMutable(plotIndex)->removeEnemyUnit(unit);
+			++nKilledEnemies;
+			bCleared = true;
+		}
+		// The target is freed below, once the defender has left
+		if (bCleared && pPlot != center && !getTactPlot(plotIndex)->isEnemyCity() && !getTactPlot(plotIndex)->getEnemyUnit())
+		{
+			freedPlots.write().push_back(plotIndex);
+			PlotIndexContainer& enemies = enemyPlots.write();
+			enemies.erase(std::remove(enemies.begin(), enemies.end(), plotIndex), enemies.end());
+		}
+	}
+
 	// An advance has removed the defender already
 	if (!bAttackerAdvanced)
 	{
@@ -13416,41 +13461,6 @@ void CvTacticalPosition::applyEscape(const STacticalAssignment& row, bool bAttac
 		if (MOD_CORE_CIVILIANS_RETREAT_WITH_MILITARY)
 			plot->removeEscorts();
 		plot->removeEnemyUnitIfPresent();
-	}
-
-	// A support splash can have opened the retreat route. These casualties can no longer block a follow-up move
-	// or serve as targets.
-	const CvUnit* pAttacker = GET_PLAYER(ePlayer).getUnit(row.iUnitID);
-	if (pAttacker && pAttacker->getSplashDamage() > 0 && pAttacker->isRangedSupportFire())
-	{
-		const CvPlot* center = getTactPlot(target)->getPlot();
-		for (int i = 0; i < NUM_DIRECTION_TYPES; ++i)
-		{
-			const CvPlot* adj = plotDirection(center->getX(), center->getY(), (DirectionTypes)i);
-			const CvTacticalPlot* plot = adj ? getTactPlot(adj->GetPlotIndex()) : NULL;
-			if (!plot)
-				continue;
-			// Two enemies can share the tile, and either can survive the other
-			const CvUnit* stack[2] = { plot->getEnemyUnit(), plot->getStackedEnemyUnit() };
-			CvTacticalPlot* cleared = NULL;
-			for (int j = 0; j < 2; ++j)
-			{
-				const CvUnit* enemy = stack[j];
-				if (!enemy || row.unitDamage.GetValue(enemy->GetID()) <= 0 ||
-					GetUnitDamage(enemy->GetID()) < enemy->GetCurrHitPoints())
-					continue;
-				if (!cleared)
-					cleared = getTactPlotMutable(adj->GetPlotIndex());
-				cleared->removeEnemyUnit(enemy);
-			}
-			if (cleared && !cleared->isEnemyCity() && !cleared->getEnemyUnit())
-			{
-				freedPlots.write().push_back(adj->GetPlotIndex());
-				PlotIndexContainer& enemies = enemyPlots.write();
-				enemies.erase(std::remove(enemies.begin(), enemies.end(), adj->GetPlotIndex()), enemies.end());
-				++nKilledEnemies;
-			}
-		}
 	}
 	if (!getTactPlot(target)->getEnemyUnit())
 	{
@@ -13479,6 +13489,22 @@ void CvTacticalPosition::applyEscape(const STacticalAssignment& row, bool bAttac
 
 	updatePlannedEnemies();
 	refreshVolatilePlotProperties();
+}
+
+// Vox Deorum: whether an escape row's support fire killed this unit, which applyEscape has counted
+bool CvTacticalPosition::isSupportCasualty(const CvUnit* pUnit) const
+{
+	// Follow the damage in row order, as a later splash can finish a unit the support fire only wounded
+	int iHitPoints = pUnit->GetCurrHitPoints();
+	const vector<STacticalAssignment>& rows = assignedMoves.read();
+	for (size_t i = 0; i < rows.size(); ++i)
+	{
+		const int iHit = rows[i].bUncertain ? 0 : rows[i].unitDamage.GetValue(pUnit->GetID());
+		iHitPoints -= iHit;
+		if (iHit > 0 && iHitPoints <= 0)
+			return rows[i].escape != STacticalAssignment::NONE;
+	}
+	return false;
 }
 
 // Vox Deorum: rebuild the moved defenders from this branch's escape rows and planned damage
@@ -13718,8 +13744,8 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 			for (int iI = 0; iI < pFutureExEnemyPlot->getNumUnits(); iI++)
 			{
 				CvUnit* pEnemyUnit = pFutureExEnemyPlot->getUnitByIndex(iI);
-				// Vox Deorum: a defender the plan has moved away is no longer here
-				if (hasEscape() && hasMovedDefender(pEnemyUnit))
+				// Vox Deorum: a defender the plan has moved away is no longer here, and support fire casualties are counted
+				if (hasEscape() && (hasMovedDefender(pEnemyUnit) || isSupportCasualty(pEnemyUnit)))
 					continue;
 				if (pEnemyUnit->IsCombatUnit() && (!pFutureExEnemyPlot->isCity() || GetUnitDamage(pEnemyUnit->GetID()) < pEnemyUnit->GetCurrHitPoints()))
 					nKilledEnemies++;

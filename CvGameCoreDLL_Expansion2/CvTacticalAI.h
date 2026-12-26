@@ -2023,6 +2023,8 @@ public:
 	void updatePlannedEnemies();
 	// Takes the defender of an escape row off its tile and, with a predicted plot, puts it there
 	void applyEscape(const STacticalAssignment& row, bool bAttackerAdvanced);
+	// Whether an escape row's support fire killed this unit, which applyEscape has counted
+	bool isSupportCasualty(const CvUnit* pUnit) const;
 	int getNumEnemies() const { return (int)(nOriginalEnemies - nKilledEnemies); }
 	size_t getNumPlots() const { return (int)tactPlots.read().size(); }
 	int getTotalNumFriendlyUnits() const { return (int)nOurOriginalUnits; }
