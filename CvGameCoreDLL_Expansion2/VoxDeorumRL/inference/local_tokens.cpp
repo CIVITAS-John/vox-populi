@@ -1621,7 +1621,7 @@ void LocalTokenAdapter::RootGround(const TileFacts& facts, bool truth, double* w
 // Builds one unit row at a node. Participants read the node's stats; enemies read the node's damage;
 // every other unit keeps its root values. The truth row sees every unit with its stats and value.
 bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities,
-    bool truth, UnitRow* row, std::string* reason) const
+    bool truth, UnitRow* row, std::string* reason, bool project) const
 {
     const UnitFacts& facts = units_[token];
     const CvUnit& unit = *ActorUnit(facts.ref);
@@ -1674,11 +1674,23 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
         if (reason != 0) *reason = "local-tokens-unit-outside-tiles";
         return false;
     }
+    row->hp = ClampUnsigned<u16>(hp, 65535);
+    if (facts.owned)
+    {
+        flags |= UNIT_BUDGETS_KNOWN;
+        row->moves = ClampUnsigned<u16>(moves, 65535);
+        row->max_moves = ClampUnsigned<u16>(unit.maxMoves(), 65535);
+        row->attacks = ClampUnsigned<u8>(attacks, 255);
+    }
+    if (project)
+    {
+        row->flags = flags;
+        return true;
+    }
     row->start_tile = facts.startTile;
     row->side = facts.side;
     row->combat_class = CategoryCode(unit.getUnitCombatType());
     row->domain = CategoryCode(unit.getDomainType());
-    row->hp = ClampUnsigned<u16>(hp, 65535);
     int rootHp = unit.GetCurrHitPoints();
     if (facts.rootStats)
     {
@@ -1740,13 +1752,6 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     flags |= UNIT_LEVEL_KNOWN;
     row->level = ClampUnsigned<u16>(unit.getLevel(), 65535);
     row->abilities = AbilityBits(unit);
-    if (facts.owned)
-    {
-        flags |= UNIT_BUDGETS_KNOWN;
-        row->moves = ClampUnsigned<u16>(moves, 65535);
-        row->max_moves = ClampUnsigned<u16>(unit.maxMoves(), 65535);
-        row->attacks = ClampUnsigned<u8>(attacks, 255);
-    }
     // With the air search, an aircraft shows its carrier's token, and a participating one the
     // distance from its base to the target, its group's size, whether it leads the group, and
     // whether its base lies outside the search area.
@@ -2259,6 +2264,33 @@ std::vector<LocalTokenAdapter::ReachSpan> LocalTokenAdapter::BuildReachSpans(con
     return spans;
 }
 
+// A planned melee kill on a city changes ownership and removes the defending units.
+static std::set<i32> CapturedCities(const CvTacticalPosition& node)
+{
+    std::set<i32> capturedCities;
+    const std::vector<STacticalAssignment>& assignments = node.getAssignments();
+    for (size_t index = 0; index < assignments.size(); ++index)
+        if (assignments[index].eAssignmentType == A_MELEEKILL)
+        {
+            const CvPlot* plot = GC.getMap().plotByIndex(assignments[index].iToPlotIndex);
+            if (plot != 0 && plot->isCity()) capturedCities.insert(assignments[index].iToPlotIndex);
+        }
+    return capturedCities;
+}
+
+// Use the same damage, movement and visibility rules as the actor rows, even on a reward root.
+bool LocalTokenAdapter::ProjectActors(const CvTacticalPosition& node, TokenState* projection, std::string* reason) const
+{
+    const auto captured = CapturedCities(node);
+    projection->units.resize(decision_.actor_units);
+    for (size_t i = 0; i < projection->units.size(); ++i)
+        if (!EncodeUnit(i, node, captured, false, &projection->units[i], reason, true)) return false;
+    projection->cities.resize(decision_.actor_cities);
+    for (size_t i = 0; i < projection->cities.size(); ++i)
+        projection->cities[i] = EncodeCity(i, node, captured, false);
+    return true;
+}
+
 // Encodes one node with edge rows in loader key order. Legal order is also the node's row order.
 bool LocalTokenAdapter::Encode(const CvTacticalPosition& node, const std::vector<PolicyCommand>& legal, bool endOfPlanLegal,
     TokenState* out, std::string* reason, EncodeSections* sections) const
@@ -2279,14 +2311,7 @@ bool LocalTokenAdapter::Encode(const CvTacticalPosition& node, const std::vector
     PreferenceGateScope gates;
     const_cast<CvTacticalPosition&>(node).updateMovePlotsIfRequired();
     FillPlanGold(node);
-    std::set<i32> capturedCities;
-    const std::vector<STacticalAssignment>& assignments = node.getAssignments();
-    for (size_t index = 0; index < assignments.size(); ++index)
-        if (assignments[index].eAssignmentType == A_MELEEKILL)
-        {
-            const CvPlot* plot = GC.getMap().plotByIndex(assignments[index].iToPlotIndex);
-            if (plot != 0 && plot->isCity()) capturedCities.insert(assignments[index].iToPlotIndex);
-        }
+    const auto capturedCities = CapturedCities(node);
     // Trade claims come first: the unit rows carry the intercept gold they find.
     timer.Next(ENCODE_TRADE);
     EncodeTradeSteps(node, capturedCities, out);

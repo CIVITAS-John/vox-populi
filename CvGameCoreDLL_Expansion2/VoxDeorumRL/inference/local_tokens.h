@@ -313,6 +313,8 @@ public:
     // reach cache, which this fills if the node has pending updates.
     bool Encode(const CvTacticalPosition& node, const std::vector<PolicyCommand>& legal, bool endOfPlanLegal,
         TokenState* out, std::string* reason = 0, EncodeSections* sections = nullptr) const;
+    // Read actor unit outcomes and cities for beam comparison, omitting the rest of the model input.
+    bool ProjectActors(const CvTacticalPosition& node, TokenState* projection, std::string* reason) const;
     // Returns the host-only token mapping.
     const TokenMap& Map() const { return map_; }
     // Returns the decision row, with the actor token prefixes of a reward view root.
@@ -444,7 +446,7 @@ private:
     void RootGround(const TileFacts& facts, bool truth, double* weight, double* stake) const;
     // Builds one unit row at a node, as the actor knows it or, with truth, as the reward view shows it.
     bool EncodeUnit(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities, bool truth,
-        UnitRow* row, std::string* reason) const;
+        UnitRow* row, std::string* reason, bool project = false) const;
     // Builds one city row at a node, as the actor knows it or, with truth, as the reward view shows it.
     CityRow EncodeCity(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities, bool truth) const;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER

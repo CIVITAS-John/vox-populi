@@ -34,7 +34,8 @@ Descriptor Describe(const localTokens::TokenState& root, const localTokens::Toke
     {
         const auto& initial = root.units[i];
         const auto& unit = state.units[i];
-        const auto& tile = state.tiles.at(unit.tile);
+        // The walk's tile numbering and geometry are fixed, including for a projected child.
+        const auto& tile = root.tiles.at(unit.tile);
         const u16 maxMoves = (initial.flags & localTokens::UNIT_BUDGETS_KNOWN) ? initial.max_moves : 0;
         result.units.push_back({unit.hp, initial.hp, unit.moves, maxMoves, unit.tile, tile.q, tile.r,
             (tile.flags & localTokens::TILE_PLACED) != 0, (unit.flags & localTokens::UNIT_KILLED) != 0});

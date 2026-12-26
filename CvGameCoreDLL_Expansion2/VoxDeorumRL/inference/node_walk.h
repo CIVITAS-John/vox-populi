@@ -53,7 +53,9 @@ public:
     DecisionStatus Apply(const PolicyCommand& command, DecisionFailure* failure);
     // Lists every command Apply would accept at the current node, in participant order, and
     // whether the plan may end here. Fails only when the walk is invalid or an arena is full.
-    DecisionStatus LegalCommands(std::vector<PolicyCommand>* commands, bool* endOfPlanLegal, DecisionFailure* failure = 0);
+    // With firstOnly, stop after proving the node has a continuation.
+    DecisionStatus LegalCommands(std::vector<PolicyCommand>* commands, bool* endOfPlanLegal, DecisionFailure* failure = 0,
+        bool firstOnly = false);
     // Lists the commands of LegalCommands that one unit acts in, in the same order, trying only
     // that unit's candidates. Fails only when the walk is invalid or an arena is full.
     DecisionStatus LegalCommandsOf(const UnitRef& actor, std::vector<PolicyCommand>* commands, DecisionFailure* failure = 0);

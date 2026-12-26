@@ -1086,7 +1086,8 @@ void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, Policy
 // order. Each candidate runs the full command check with a removed trial child, so the parent
 // position, the arenas, and the shared lookups stay as they were. A trial sweep skips the native
 // ranking bonus, which orders search options but never decides legality.
-DecisionStatus VoxTacticalCommandAdapter::LegalCommands(std::vector<PolicyCommand>* commands, u32 commandIndex, DecisionFailure* failure)
+DecisionStatus VoxTacticalCommandAdapter::LegalCommands(std::vector<PolicyCommand>* commands, u32 commandIndex,
+    DecisionFailure* failure, bool firstOnly)
 {
     commands->clear();
     // A restart marker ends the executable prefix; no further command applies.
@@ -1096,8 +1097,8 @@ DecisionStatus VoxTacticalCommandAdapter::LegalCommands(std::vector<PolicyComman
     for (size_t participant = 0; participant < participants_.size(); ++participant)
     {
         if (handedBack_.count(participants_[participant]->GetID()) != 0) continue;
-        const DecisionStatus status = AppendLegalCommands(participants_[participant], commands, commandIndex, failure);
-        if (status != DECISION_OK) return status;
+        const DecisionStatus status = AppendLegalCommands(participants_[participant], commands, commandIndex, failure, firstOnly);
+        if (status != DECISION_OK || (firstOnly && !commands->empty())) return status;
     }
     return DECISION_OK;
 }
@@ -1120,7 +1121,7 @@ DecisionStatus VoxTacticalCommandAdapter::LegalCommandsOf(i32 unitId, std::vecto
 
 // Appends one participant's legal commands. On a full arena the list is emptied.
 DecisionStatus VoxTacticalCommandAdapter::AppendLegalCommands(const CvUnit* unit, std::vector<PolicyCommand>* commands,
-    u32 commandIndex, DecisionFailure* failure)
+    u32 commandIndex, DecisionFailure* failure, bool firstOnly)
 {
     std::vector<PolicyCommand> candidates;
     CandidateCommands(unit, &candidates);
@@ -1128,7 +1129,11 @@ DecisionStatus VoxTacticalCommandAdapter::AppendLegalCommands(const CvUnit* unit
     {
         DecisionFailure trial;
         const DecisionStatus status = RunCommand(candidates[index], commandIndex, false, &trial);
-        if (status == DECISION_OK) commands->push_back(candidates[index]);
+        if (status == DECISION_OK)
+        {
+            commands->push_back(candidates[index]);
+            if (firstOnly) return DECISION_OK;
+        }
         else if (status == DECISION_CAPACITY)
         {
             if (failure != 0) *failure = trial;

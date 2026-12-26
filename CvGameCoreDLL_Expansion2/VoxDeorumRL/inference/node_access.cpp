@@ -278,10 +278,18 @@ NodeAccessStatus ProviderNodeAccess::Apply(size_t row, std::string* reason)
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     ScopedNodeRead read(*walk_);
 #endif
-    ++counters_.trials;
-    const u16 step = static_cast<u16>(commands_.commands.size());
     PolicyCommand command;
     CommandRow commandRow;
+    const auto status = StepRow(legal, static_cast<u16>(Step()), command, commandRow, reason);
+    if (status != NODE_ACCESS_OK) return status;
+    return Accept(command, commandRow, reason) ? NODE_ACCESS_OK : NODE_ACCESS_FAILED;
+}
+
+// Resolve swaps at the actual parent and run the same native checks for shown and speculative rows.
+NodeAccessStatus ProviderNodeAccess::StepRow(const LegalRow& legal, u16 step, PolicyCommand& command,
+    CommandRow& commandRow, std::string* reason)
+{
+    ++counters_.trials;
     if (!adapter_.RowToCommand(walk_->Node(), legal, &command) || !adapter_.CommandToRow(command, step, &commandRow))
     {
         *reason = "the row maps to no command";
@@ -306,7 +314,96 @@ NodeAccessStatus ProviderNodeAccess::Apply(size_t row, std::string* reason)
         ++counters_.rejections;
         return NODE_ACCESS_REJECTED;
     }
-    return Accept(command, commandRow, reason) ? NODE_ACCESS_OK : NODE_ACCESS_FAILED;
+    return NODE_ACCESS_OK;
+}
+
+// Borrow the arenas for one trial. Keep the shown state and commands intact for the next refresh.
+NodeAccessStatus ProviderNodeAccess::Probe(PolicyCommandList* prefix, const LegalRow& row,
+    TokenState* projection, std::string* reason)
+{
+    if (!begun_ && !Rewind(reason)) return NODE_ACCESS_FAILED;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    ProviderIsolationGap gap(isolation_);
+#endif
+    stale_ = true;
+    {
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        simulatorTiming::ElapsedSpan span(&counters_.applyNs);
+#endif
+        if (!Replay(prefix->commands, reason)) return NODE_ACCESS_FAILED;
+    }
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    ScopedNodeRead read(*walk_);
+#else
+    STacticalStopScope stops(walk_->Engagement().movement);
+#endif
+    PolicyCommand command;
+    CommandRow commandRow;
+    const auto status = StepRow(row, static_cast<u16>(prefix->commands.size()), command, commandRow, reason);
+    if (status != NODE_ACCESS_OK) return status;
+    prefix->commands.push_back(command);
+    *projection = TokenState();
+    if (walk_->RestartPending()) return NODE_ACCESS_OK;
+
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    simulatorTiming::ElapsedSpan span(&counters_.encodeNs);
+#endif
+    // A forced end must compete before pruning. One actor-visible continuation proves the child is live.
+    std::vector<PolicyCommand> legal;
+    bool end;
+    DecisionFailure failure;
+    const auto check = walk_->LegalCommands(&legal, &end, &failure, true);
+    if (check != DECISION_OK)
+    {
+        *reason = "legal commands: " + WalkFailureText(check, failure);
+        return NODE_ACCESS_FAILED;
+    }
+    if (legal.empty())
+    {
+        if (end) projection->legal.push_back({kLegalEndOfPlan, -1, -1, -1});
+        return NODE_ACCESS_OK;
+    }
+    LegalRow first;
+    if (!adapter_.CommandToLegal(legal.front(), &first))
+    {
+        *reason = "local-tokens-legal-operand-outside-tokens";
+        return NODE_ACCESS_FAILED;
+    }
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    // ActorView can remove a reward-only operand. Resolve that uncommon mask in full.
+    if (RewardView() && (first.actor >= Decision().actor_units || first.partner >= Decision().actor_units ||
+        first.tile >= Decision().actor_tiles))
+    {
+        TokenState full;
+        if (!EncodeWalkState(*walk_, adapter_, &full, reason, &record_.timing)) return NODE_ACCESS_FAILED;
+        ++counters_.nodes;
+        ActorView(Decision(), &full);
+        projection->legal = std::move(full.legal);
+    }
+    else
+#endif
+        projection->legal.push_back(first);
+    return adapter_.ProjectActors(walk_->Node(), projection, reason) ? NODE_ACCESS_OK : NODE_ACCESS_FAILED;
+}
+
+// The host replays the whole plan itself. Only the eventual winner needs a kept expansion.
+NodeAccessStatus ProviderNodeAccess::ProbeEnd(const PolicyCommandList& prefix, std::string* reason)
+{
+    if (!host_.finalize)
+    {
+        *reason = "the host has no end-of-plan checks";
+        return NODE_ACCESS_FAILED;
+    }
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    ProviderIsolationGap gap(isolation_);
+    simulatorTiming::ElapsedSpan span(&counters_.finalizeNs);
+#endif
+    ++counters_.finalizations;
+    stale_ = true;
+    ExpansionResult expansion{};
+    if (host_.finalize(prefix, reason, &expansion)) return NODE_ACCESS_OK;
+    ++counters_.rejections;
+    return NODE_ACCESS_REJECTED;
 }
 
 // Encodes the node the walk just reached and makes it current; the caller has bound the walk.
@@ -360,7 +457,7 @@ NodeAccessStatus ProviderNodeAccess::Finalize(std::string* reason)
     simulatorTiming::ElapsedSpan span(&counters_.finalizeNs);
 #endif
     std::string why;
-    ExpansionResult expansion;
+    ExpansionResult expansion{};
     bool passed;
     {
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
@@ -536,7 +633,7 @@ bool ProviderNodeAccess::Goto(const std::vector<PolicyCommand>& commands, std::s
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
         simulatorTiming::ElapsedSpan span(&counters_.applyNs);
 #endif
-        if (!Replay(reason))
+        if (!Replay(commands_.commands, reason))
         {
             Invalidate();
             return false;
@@ -639,7 +736,7 @@ bool ProviderNodeAccess::TakeFinalExpansion(const PolicyCommandList& response, E
 bool ProviderNodeAccess::Refresh(std::string* reason)
 {
     if (!stale_) return true;
-    if (!Replay(reason))
+    if (!Replay(commands_.commands, reason))
     {
         Invalidate();
         return false;
@@ -649,13 +746,13 @@ bool ProviderNodeAccess::Refresh(std::string* reason)
 }
 
 // Begins the walk again and replays the accepted commands; the caller has bound the session.
-bool ProviderNodeAccess::Replay(std::string* reason)
+bool ProviderNodeAccess::Replay(const std::vector<PolicyCommand>& commands, std::string* reason)
 {
     walk_.reset(new SimulatorNodeWalk());
     DecisionFailure failure;
     DecisionStatus status = walk_->Begin(session_, &failure);
-    for (size_t index = 0; status == DECISION_OK && index < commands_.commands.size(); ++index)
-        status = walk_->Apply(commands_.commands[index], &failure);
+    for (size_t index = 0; status == DECISION_OK && index < commands.size(); ++index)
+        status = walk_->Apply(commands[index], &failure);
     if (status == DECISION_OK) return true;
     *reason = "the walk could not replay its commands: " + FailureText(status, failure);
     return false;

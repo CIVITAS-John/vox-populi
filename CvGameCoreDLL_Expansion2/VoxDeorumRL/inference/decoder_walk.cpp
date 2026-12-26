@@ -708,23 +708,27 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
         size_t outcomePick = 0;
         bool accepted = false;
         bool retry = false;
+        candidateSelection::Descriptor descriptor;
+        bool confirm = false;
+        std::unique_ptr<ForwardExample> prepared;
     };
     std::vector<Prefix> frontier;
     const bool diverse = settings.beamSelection == candidateSelection::Mode::QualityDiversity;
     TokenState root;
     if (diverse) root = walk.State(NodeView::Actor);
-    std::vector<candidateSelection::Descriptor> descriptors;
+    std::map<std::string, size_t> projected;
     std::set<std::string> liveStates;
     std::vector<ForwardExample> inputs;
-    // Save each input while the provider is at the accepted child. Terminal paths
-    // and paths already over budget do not occupy slots in the next frontier.
-    const auto enqueue = [&](PlanWalk path, std::vector<Prefix>& pending)
+    // A projected mask distinguishes a restart, a forced stop and a live node. Only a full
+    // mask can supply row indices to the scorer or repair exclusions.
+    const auto enqueue = [&](PlanWalk path, const PolicyCommandList& commands, TokenState* projection,
+        std::vector<Prefix>& pending)
     {
-        auto rows = walk.State(NodeView::Actor).legal;
+        const auto& rows = projection ? projection->legal : walk.State(NodeView::Actor).legal;
         bool needsModel;
         if (!path.Prepare(rows, &needsModel))
         {
-            settle(path, walk.Commands());
+            settle(path, commands);
             return;
         }
         if (!needsModel)
@@ -732,32 +736,45 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             // Let the ordinary walk handle a forced stop, including a refused end.
             try
             {
-                path.Advance(rows, {}, nullptr, walk.Decision(), SkippedRows(walk, settings.exclusions),
-                    [&](size_t, std::string* reason) { return walk.Finalize(reason); });
+                // Repair exclusions name commands, so they cannot remove a lone end row.
+                path.Advance(rows, {}, nullptr, walk.Decision(), {},
+                    [&](size_t, std::string* reason) { return nodes->ProbeEnd(commands, reason); });
             }
             catch (const WalkFailure& failure)
             {
                 path.Fail(failure.what());
             }
-            settle(path, walk.Commands());
+            settle(path, commands);
+            return;
+        }
+        if (projection)
+        {
+            pending.push_back({std::move(path), commands});
+            pending.back().descriptor = candidateSelection::Describe(root, *projection);
+            if (settings.prefixIndependent)
+            {
+                // The first native continuation is not the sorted mask. Only compare projected actor fields.
+                projection->legal.clear();
+                auto match = projected.emplace(walkState::FrontierKey(*projection, false, commands.commands,
+                    settings.exclusions), pending.size() - 1);
+                if (!match.second) pending[match.first->second].confirm = pending.back().confirm = true;
+            }
             return;
         }
         // The parent already accepted this row. Only the first live path in grade order
         // claims a slot, so a duplicate neither triggers a retry nor widens the cutoff.
-        const auto& prefix = walk.Commands().commands;
+        const auto& prefix = commands.commands;
         if (settings.prefixIndependent && !prefix.empty() &&
             !liveStates.insert(walkState::FrontierKey(walk.State(NodeView::Actor),
                 nodes->RestartPending(), prefix, settings.exclusions)).second) return;
-        pending.push_back({std::move(path), walk.Commands(), std::move(rows), SkippedRows(walk, settings.exclusions), inputs.size()});
+        pending.push_back({std::move(path), commands, rows, SkippedRows(walk, settings.exclusions), inputs.size()});
         inputs.push_back(pending.back().path.Example(walk, NodeView::Actor));
-        if (diverse && !prefix.empty())
-            descriptors.push_back(candidateSelection::Describe(root, walk.State(NodeView::Actor)));
     };
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     {
         SpeculativeWalk speculative(nodes);
 #endif
-    enqueue(PlanWalk(settings, settings.seed), frontier);
+    enqueue(PlanWalk(settings, settings.seed), walk.Commands(), nullptr, frontier);
     while (!frontier.empty())
     {
         const size_t count = inputs.size();
@@ -860,8 +877,16 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
                 continue;
             }
             std::string reason;
-            const auto verdict = !nodes->Goto(node.commands.commands, &reason) ? NODE_ACCESS_FAILED :
-                end ? walk.Finalize(&reason) : walk.Apply(index, &reason);
+            TokenState projection;
+            PolicyCommandList commands;
+            NodeAccessStatus verdict;
+            if (end) verdict = nodes->ProbeEnd(node.commands, &reason);
+            else if (diverse)
+            {
+                commands = node.commands;
+                verdict = nodes->Probe(&commands, row, &projection, &reason);
+            }
+            else verdict = nodes->Goto(node.commands.commands, &reason) ? walk.Apply(index, &reason) : NODE_ACCESS_FAILED;
             if (verdict == NODE_ACCESS_REJECTED)
             {
                 auto& trace = node.path.Trace();
@@ -889,15 +914,50 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             child.Accept(row, score, &result.rowPredictions[node.score][index], highest, followsOutcome);
             if (node.retry) node.cursor = node.choices.size();
             if (end) settle(child, node.commands);
-            else enqueue(std::move(child), next);
+            else if (diverse) enqueue(std::move(child), commands, &projection, next);
+            else enqueue(std::move(child), walk.Commands(), nullptr, next);
         }
-        liveStates.clear();
-        if (next.size() > width)
+        if (!diverse)
         {
+            liveStates.clear();
+            frontier.swap(next);
+            continue;
+        }
+        projected.clear();
+        // Projected matches only identify possible duplicates. Resolve them in merge order
+        // before computing the medians, and reuse any surviving inputs in the next batch.
+        const auto prepare = [&](Prefix& node)
+        {
+            if (node.prepared) return true;
+            std::string reason;
+            if (!nodes->Goto(node.commands.commands, &reason))
+            {
+                node.path.Fail(reason);
+                // As with a failed Apply, only the parent is known to be usable for repair.
+                node.commands.commands.pop_back();
+                settle(node.path, node.commands);
+                return false;
+            }
+            const auto& state = walk.State(NodeView::Actor);
+            if (node.confirm && !liveStates.insert(walkState::FrontierKey(state, nodes->RestartPending(),
+                node.commands.commands, settings.exclusions)).second) return false;
+            node.rows = state.legal;
+            node.skipped = SkippedRows(walk, settings.exclusions);
+            node.prepared.reset(new ForwardExample(node.path.Example(walk, NodeView::Actor)));
+            return true;
+        };
+        std::vector<size_t> eligible;
+        for (size_t i = 0; i < next.size(); ++i)
+            if (!next[i].confirm || prepare(next[i])) eligible.push_back(i);
+        liveStates.clear();
+        // Return surviving indices in merge order, even when novelty picked them out of order.
+        const auto select = [&]()
+        {
+            if (eligible.size() <= width) return eligible;
             // Ungraded paths can fill spare slots but must not affect either half-life.
             std::vector<candidateSelection::ScoredState> pool;
             std::vector<size_t> graded, fallback;
-            for (size_t i = 0; i < next.size(); ++i)
+            for (size_t i : eligible)
             {
                 const auto& grade = next[i].path.Trace().rowGrade;
                 (grade && std::isfinite(*grade) ? graded : fallback).push_back(i);
@@ -907,24 +967,32 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             {
                 return *next[a].path.Trace().rowGrade > *next[b].path.Trace().rowGrade;
             });
-            for (size_t i : graded) pool.push_back({*next[i].path.Trace().rowGrade, descriptors[i]});
+            for (size_t i : graded) pool.push_back({*next[i].path.Trace().rowGrade, next[i].descriptor});
             auto kept = candidateSelection::SelectDiverse(pool, width, candidateSelection::Score::Policy);
             for (auto& index : kept) index = graded[index];
             kept.insert(kept.end(), fallback.begin(), fallback.begin() + (width - kept.size()));
-            // Preserve merge order for ties at the next depth and compact inputs in lockstep.
             std::sort(kept.begin(), kept.end());
-            frontier.clear();
+            return kept;
+        };
+        frontier.clear();
+        for (;;)
+        {
+            const auto kept = select();
+            // A failed replay frees its slot. Recompute both scales over the remaining pool.
+            const auto failed = std::find_if(kept.begin(), kept.end(), [&](size_t i) { return !prepare(next[i]); });
+            if (failed != kept.end())
+            {
+                eligible.erase(std::find(eligible.begin(), eligible.end(), *failed));
+                continue;
+            }
             for (size_t i : kept)
             {
-                const size_t slot = frontier.size();
-                next[i].score = slot;
+                next[i].score = inputs.size();
+                inputs.push_back(std::move(*next[i].prepared));
                 frontier.push_back(std::move(next[i]));
-                if (slot != i) inputs[slot] = std::move(inputs[i]);
             }
-            inputs.resize(width);
+            break;
         }
-        else frontier.swap(next);
-        descriptors.clear();
     }
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     }

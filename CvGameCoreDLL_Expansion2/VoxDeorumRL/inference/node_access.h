@@ -161,6 +161,12 @@ public:
     bool RestartPending() const { return restartPending_; }
     // Applies legal row `row` of the current node and encodes the child.
     NodeAccessStatus Apply(size_t row, std::string* reason);
+    // Try an already scored row at its prefix without encoding either node. On success append the
+    // command and return actor outcomes with at most one legal continuation, or a terminal mask.
+    NodeAccessStatus Probe(PolicyCommandList* prefix, const localTokens::LegalRow& row,
+        localTokens::TokenState* projection, std::string* reason);
+    // Check a speculative prefix with a legal end row without retaining its expansion.
+    NodeAccessStatus ProbeEnd(const PolicyCommandList& prefix, std::string* reason);
     // Asks the host whether the plan may end at the current node. The node stays unchanged either
     // way, and the walk may go on after a pass.
     NodeAccessStatus Finalize(std::string* reason);
@@ -215,7 +221,10 @@ private:
     ProviderNodeAccess(const ProviderNodeAccess&);
     ProviderNodeAccess& operator=(const ProviderNodeAccess&);
     // Begins the walk again and replays the accepted commands, after host work reset the arenas.
-    bool Replay(std::string* reason);
+    bool Replay(const std::vector<PolicyCommand>& commands, std::string* reason);
+    // Resolve a legal row against the bound parent and advance the native walk.
+    NodeAccessStatus StepRow(const localTokens::LegalRow& legal, u16 step, PolicyCommand& command,
+        localTokens::CommandRow& commandRow, std::string* reason);
     // Replays a stale walk; on failure releases it and returns false.
     bool Refresh(std::string* reason);
     // Encodes the node a walk command just reached and makes it current, recording the step with
