@@ -2138,6 +2138,19 @@ void CvConnectionService::ProcessLuaResult(lua_State* L, int executionResult, co
 		// Restore the frame exactly as we found it, dropping only our own results
 		lua_settop(L, iStackBase);
 
+		// Vox Deorum: A full pool drops values without failing, so a partial result would
+		// otherwise pass for a whole one. The error reply replaces it.
+		if (m_pMainThreadWriteBuffer->overflowed())
+		{
+			std::stringstream logMsg;
+			logMsg << "ProcessLuaResult - Result too large for id: " << id << ", numResults: " << numResults;
+			Log(LOG_WARNING, logMsg.str().c_str());
+			SendLuaError(id, "RESULT_TOO_LARGE",
+				"Lua ran, but its result was too large to return. Retrying may repeat its side effects.");
+			lua_gc(L, LUA_GCCOLLECT, 0);
+			return;
+		}
+
 		std::stringstream logMsg;
 		logMsg << "ProcessLuaResult - Sent success response for id: " << id << ", numResults: " << numResults;
 		Log(LOG_DEBUG, logMsg.str().c_str());
