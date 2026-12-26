@@ -83,7 +83,7 @@ enum class NodeView { Actor, Reward };
 // legality and encoding times of the visited record.
 struct NodeAccessCounters
 {
-    // Rows tried with Apply, accepted or not.
+    // Command rows tried directly or read from the native mask trials, accepted or not.
     u32 trials = 0U;
     // Nodes encoded, the root included.
     u32 nodes = 0U;
@@ -161,10 +161,11 @@ public:
     bool RestartPending() const { return restartPending_; }
     // Applies legal row `row` of the current node and encodes the child.
     NodeAccessStatus Apply(size_t row, std::string* reason);
-    // Try an already scored row at its prefix without encoding either node. On success append the
-    // command and return actor outcomes with at most one legal continuation, or a terminal mask.
-    NodeAccessStatus Probe(PolicyCommandList* prefix, const localTokens::LegalRow& row,
-        localTokens::TokenState* projection, std::string* reason);
+    // The root was encoded before the decoder was chosen. Collect its trials once for a diverse beam.
+    bool CollectTrials(localTokens::CommandTrials* trials, std::string* reason);
+    // Charge a scored row and append the command saved by the parent's mask sweep.
+    NodeAccessStatus ReadTrial(const localTokens::CommandTrials& trials, PolicyCommandList* prefix,
+        const localTokens::LegalRow& row, localTokens::TokenState* projection, std::string* reason);
     // Check a speculative prefix with a legal end row without retaining its expansion.
     NodeAccessStatus ProbeEnd(const PolicyCommandList& prefix, std::string* reason);
     // Asks the host whether the plan may end at the current node. The node stays unchanged either
@@ -190,7 +191,8 @@ public:
     // capture it encodes every step, so the record holds each state. The commands must be ones the
     // walk accepted from this root, such as a kept leaf. Returns false with a reason, releasing the
     // walk, when they no longer replay.
-    bool Goto(const std::vector<PolicyCommand>& commands, std::string* reason);
+    // A speculative beam can collect the destination's trials during its ordinary mask sweep.
+    bool Goto(const std::vector<PolicyCommand>& commands, std::string* reason, localTokens::CommandTrials* trials = nullptr);
     // Ends the walk; later operations fail.
     void Release();
     // Returns the accepted commands, the response a provider gives for the current node.
@@ -222,9 +224,6 @@ private:
     ProviderNodeAccess& operator=(const ProviderNodeAccess&);
     // Begins the walk again and replays the accepted commands, after host work reset the arenas.
     bool Replay(const std::vector<PolicyCommand>& commands, std::string* reason);
-    // Resolve a legal row against the bound parent and advance the native walk.
-    NodeAccessStatus StepRow(const localTokens::LegalRow& legal, u16 step, PolicyCommand& command,
-        localTokens::CommandRow& commandRow, std::string* reason);
     // Replays a stale walk; on failure releases it and returns false.
     bool Refresh(std::string* reason);
     // Encodes the node a walk command just reached and makes it current, recording the step with
@@ -232,7 +231,7 @@ private:
     bool Accept(const PolicyCommand& command, const localTokens::CommandRow& commandRow, std::string* reason);
     // Encodes the walk's current node and makes it current, counting the node. A non-null before gets the
     // previous node as the record keeps it. On failure the current node stays and it returns false.
-    bool EncodeNode(std::string* reason, localTokens::TokenState* before = 0);
+    bool EncodeNode(std::string* reason, localTokens::TokenState* before = 0, localTokens::CommandTrials* trials = nullptr);
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     // Returns the current node as the visited record keeps it.
     const localTokens::TokenState& Kept() const { return RewardView() ? full_ : state_; }

@@ -202,13 +202,13 @@ const TokenState& ProviderNodeAccess::State(NodeView view) const
 }
 
 // Encodes the walk's current node, keeps its full encoding on a reward view root, and shows its actor view.
-bool ProviderNodeAccess::EncodeNode(std::string* reason, TokenState* before)
+bool ProviderNodeAccess::EncodeNode(std::string* reason, TokenState* before, CommandTrials* trials)
 {
     auto* profile = PlanAdvanceScope::Current();
     simulatorTiming::ElapsedSpan span(profile ? &profile->encodeNs : nullptr);
     TokenState next;
     if (!EncodeWalkState(*walk_, adapter_, &next, reason, &record_.timing,
-        profile ? &profile->sections : nullptr)) return false;
+        profile ? &profile->sections : nullptr, trials)) return false;
     reward_.reset();
     ++counters_.nodes;
     if (before != 0) *before = std::move(RewardView() ? full_ : state_);
@@ -230,10 +230,10 @@ const std::vector<SideRow>& ProviderNodeAccess::Sides(NodeView) const { return a
 const TokenState& ProviderNodeAccess::State(NodeView) const { return state_; }
 
 // Encode the shown node without simulator diagnostics.
-bool ProviderNodeAccess::EncodeNode(std::string* reason, TokenState*)
+bool ProviderNodeAccess::EncodeNode(std::string* reason, TokenState*, CommandTrials* trials)
 {
     ++counters_.nodes;
-    return adapter_.EncodeCurrent(*walk_, &state_, reason);
+    return adapter_.EncodeCurrent(*walk_, &state_, reason, nullptr, nullptr, nullptr, trials);
 }
 #endif
 
@@ -280,15 +280,7 @@ NodeAccessStatus ProviderNodeAccess::Apply(size_t row, std::string* reason)
 #endif
     PolicyCommand command;
     CommandRow commandRow;
-    const auto status = StepRow(legal, static_cast<u16>(Step()), command, commandRow, reason);
-    if (status != NODE_ACCESS_OK) return status;
-    return Accept(command, commandRow, reason) ? NODE_ACCESS_OK : NODE_ACCESS_FAILED;
-}
-
-// Resolve swaps at the actual parent and run the same native checks for shown and speculative rows.
-NodeAccessStatus ProviderNodeAccess::StepRow(const LegalRow& legal, u16 step, PolicyCommand& command,
-    CommandRow& commandRow, std::string* reason)
-{
+    const auto step = static_cast<u16>(Step());
     ++counters_.trials;
     if (!adapter_.RowToCommand(walk_->Node(), legal, &command) || !adapter_.CommandToRow(command, step, &commandRow))
     {
@@ -314,76 +306,35 @@ NodeAccessStatus ProviderNodeAccess::StepRow(const LegalRow& legal, u16 step, Po
         ++counters_.rejections;
         return NODE_ACCESS_REJECTED;
     }
-    return NODE_ACCESS_OK;
+    return Accept(command, commandRow, reason) ? NODE_ACCESS_OK : NODE_ACCESS_FAILED;
 }
 
-// Borrow the arenas for one trial. Keep the shown state and commands intact for the next refresh.
-NodeAccessStatus ProviderNodeAccess::Probe(PolicyCommandList* prefix, const LegalRow& row,
-    TokenState* projection, std::string* reason)
+// The initial mask predates the choice of decoder. Sweep it once without rebuilding the root.
+bool ProviderNodeAccess::CollectTrials(CommandTrials* trials, std::string* reason)
 {
-    if (!begun_ && !Rewind(reason)) return NODE_ACCESS_FAILED;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     ProviderIsolationGap gap(isolation_);
-#endif
-    stale_ = true;
-    {
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
-        simulatorTiming::ElapsedSpan span(&counters_.applyNs);
-#endif
-        if (!Replay(prefix->commands, reason)) return NODE_ACCESS_FAILED;
-    }
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
-    ScopedNodeRead read(*walk_);
-#else
-    STacticalStopScope stops(walk_->Engagement().movement);
-#endif
-    PolicyCommand command;
-    CommandRow commandRow;
-    const auto status = StepRow(row, static_cast<u16>(prefix->commands.size()), command, commandRow, reason);
-    if (status != NODE_ACCESS_OK) return status;
-    prefix->commands.push_back(command);
-    *projection = TokenState();
-    if (walk_->RestartPending()) return NODE_ACCESS_OK;
-
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
     simulatorTiming::ElapsedSpan span(&counters_.encodeNs);
 #endif
-    // A forced end must compete before pruning. One actor-visible continuation proves the child is live.
+    if (!Refresh(reason)) return false;
     std::vector<PolicyCommand> legal;
     bool end;
     DecisionFailure failure;
-    const auto check = walk_->LegalCommands(&legal, &end, &failure, true);
-    if (check != DECISION_OK)
-    {
-        *reason = "legal commands: " + WalkFailureText(check, failure);
-        return NODE_ACCESS_FAILED;
-    }
-    if (legal.empty())
-    {
-        if (end) projection->legal.push_back({kLegalEndOfPlan, -1, -1, -1});
-        return NODE_ACCESS_OK;
-    }
-    LegalRow first;
-    if (!adapter_.CommandToLegal(legal.front(), &first))
-    {
-        *reason = "local-tokens-legal-operand-outside-tokens";
-        return NODE_ACCESS_FAILED;
-    }
-#ifdef VOX_SIMULATOR_GENERATED_HEADER
-    // ActorView can remove a reward-only operand. Resolve that uncommon mask in full.
-    if (RewardView() && (first.actor >= Decision().actor_units || first.partner >= Decision().actor_units ||
-        first.tile >= Decision().actor_tiles))
-    {
-        TokenState full;
-        if (!EncodeWalkState(*walk_, adapter_, &full, reason, &record_.timing)) return NODE_ACCESS_FAILED;
-        ++counters_.nodes;
-        ActorView(Decision(), &full);
-        projection->legal = std::move(full.legal);
-    }
-    else
-#endif
-        projection->legal.push_back(first);
-    return adapter_.ProjectActors(walk_->Node(), projection, reason) ? NODE_ACCESS_OK : NODE_ACCESS_FAILED;
+    const auto status = trials->Collect(*walk_, adapter_, &legal, &end, &failure);
+    if (status == DECISION_OK) return true;
+    *reason = "legal commands: " + WalkFailureText(status, failure);
+    return false;
+}
+
+// Count the scored trial once, independently of the mask size or how often selection refills.
+NodeAccessStatus ProviderNodeAccess::ReadTrial(const CommandTrials& trials, PolicyCommandList* prefix,
+    const LegalRow& row, TokenState* projection, std::string* reason)
+{
+    ++counters_.trials;
+    PolicyCommand command;
+    if (!trials.Read(row, &command, projection, reason)) return NODE_ACCESS_FAILED;
+    prefix->commands.push_back(command);
+    return NODE_ACCESS_OK;
 }
 
 // The host replays the whole plan itself. Only the eventual winner needs a kept expansion.
@@ -582,7 +533,7 @@ bool ProviderNodeAccess::Rewind(std::string* reason)
 }
 
 // Moves the walk to the node the commands reach, encoding only that node, or every step with capture.
-bool ProviderNodeAccess::Goto(const std::vector<PolicyCommand>& commands, std::string* reason)
+bool ProviderNodeAccess::Goto(const std::vector<PolicyCommand>& commands, std::string* reason, CommandTrials* trials)
 {
     // The commands may be the accepted ones, which Rewind clears.
     const std::vector<PolicyCommand> kept = commands;
@@ -620,7 +571,7 @@ bool ProviderNodeAccess::Goto(const std::vector<PolicyCommand>& commands, std::s
             }
             if (!Accept(kept[index], commandRow, reason)) return false;
         }
-        return true;
+        return !trials || CollectTrials(trials, reason);
     }
     commands_.commands = kept;
     finalized_ = false;
@@ -643,7 +594,7 @@ bool ProviderNodeAccess::Goto(const std::vector<PolicyCommand>& commands, std::s
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     simulatorTiming::ElapsedSpan span(&counters_.encodeNs);
 #endif
-    if (!EncodeNode(reason))
+    if (!EncodeNode(reason, nullptr, trials))
     {
         Invalidate();
         return false;

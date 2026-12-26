@@ -709,27 +709,23 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
         bool accepted = false;
         bool retry = false;
         candidateSelection::Descriptor descriptor;
-        bool confirm = false;
+        CommandTrials trials;
         std::unique_ptr<ForwardExample> prepared;
     };
     std::vector<Prefix> frontier;
     const bool diverse = settings.beamSelection == candidateSelection::Mode::QualityDiversity;
     TokenState root;
     if (diverse) root = walk.State(NodeView::Actor);
-    std::map<std::string, size_t> projected;
     std::set<std::string> liveStates;
     std::vector<ForwardExample> inputs;
-    // A projected mask distinguishes a restart, a forced stop and a live node. Only a full
-    // mask can supply row indices to the scorer or repair exclusions.
-    const auto enqueue = [&](PlanWalk path, const PolicyCommandList& commands, TokenState* projection,
-        std::vector<Prefix>& pending)
+    // Only an expanded node has a mask. Settle restarts and forced ends without a forward.
+    const auto needsScore = [&](PlanWalk& path, const PolicyCommandList& commands, const std::vector<LegalRow>& rows)
     {
-        const auto& rows = projection ? projection->legal : walk.State(NodeView::Actor).legal;
         bool needsModel;
         if (!path.Prepare(rows, &needsModel))
         {
             settle(path, commands);
-            return;
+            return false;
         }
         if (!needsModel)
         {
@@ -745,22 +741,15 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
                 path.Fail(failure.what());
             }
             settle(path, commands);
-            return;
+            return false;
         }
-        if (projection)
-        {
-            pending.push_back({std::move(path), commands});
-            pending.back().descriptor = candidateSelection::Describe(root, *projection);
-            if (settings.prefixIndependent)
-            {
-                // The first native continuation is not the sorted mask. Only compare projected actor fields.
-                projection->legal.clear();
-                auto match = projected.emplace(walkState::FrontierKey(*projection, false, commands.commands,
-                    settings.exclusions), pending.size() - 1);
-                if (!match.second) pending[match.first->second].confirm = pending.back().confirm = true;
-            }
-            return;
-        }
+        return true;
+    };
+    // The root and quality-only children already have their full mask.
+    const auto enqueue = [&](PlanWalk path, const PolicyCommandList& commands, std::vector<Prefix>& pending)
+    {
+        const auto& rows = walk.State(NodeView::Actor).legal;
+        if (!needsScore(path, commands, rows)) return;
         // The parent already accepted this row. Only the first live path in grade order
         // claims a slot, so a duplicate neither triggers a retry nor widens the cutoff.
         const auto& prefix = commands.commands;
@@ -774,7 +763,17 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
     {
         SpeculativeWalk speculative(nodes);
 #endif
-    enqueue(PlanWalk(settings, settings.seed), walk.Commands(), nullptr, frontier);
+    enqueue(PlanWalk(settings, settings.seed), walk.Commands(), frontier);
+    if (diverse && !frontier.empty())
+    {
+        std::string reason;
+        if (!nodes->CollectTrials(&frontier.front().trials, &reason))
+        {
+            frontier.front().path.Fail(reason);
+            settle(frontier.front().path, frontier.front().commands);
+            frontier.clear();
+        }
+    }
     while (!frontier.empty())
     {
         const size_t count = inputs.size();
@@ -884,7 +883,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             else if (diverse)
             {
                 commands = node.commands;
-                verdict = nodes->Probe(&commands, row, &projection, &reason);
+                verdict = nodes->ReadTrial(node.trials, &commands, row, &projection, &reason);
             }
             else verdict = nodes->Goto(node.commands.commands, &reason) ? walk.Apply(index, &reason) : NODE_ACCESS_FAILED;
             if (verdict == NODE_ACCESS_REJECTED)
@@ -914,8 +913,12 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             child.Accept(row, score, &result.rowPredictions[node.score][index], highest, followsOutcome);
             if (node.retry) node.cursor = node.choices.size();
             if (end) settle(child, node.commands);
-            else if (diverse) enqueue(std::move(child), commands, &projection, next);
-            else enqueue(std::move(child), walk.Commands(), nullptr, next);
+            else if (diverse)
+            {
+                next.push_back({std::move(child), std::move(commands)});
+                next.back().descriptor = candidateSelection::Describe(root, projection);
+            }
+            else enqueue(std::move(child), walk.Commands(), next);
         }
         if (!diverse)
         {
@@ -923,14 +926,13 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             frontier.swap(next);
             continue;
         }
-        projected.clear();
-        // Projected matches only identify possible duplicates. Resolve them in merge order
-        // before computing the medians, and reuse any surviving inputs in the next batch.
+        frontier.clear();
+        // Expand a selected child at most once, even if another child frees a slot.
         const auto prepare = [&](Prefix& node)
         {
             if (node.prepared) return true;
             std::string reason;
-            if (!nodes->Goto(node.commands.commands, &reason))
+            if (!nodes->Goto(node.commands.commands, &reason, &node.trials))
             {
                 node.path.Fail(reason);
                 // As with a failed Apply, only the parent is known to be usable for repair.
@@ -939,17 +941,14 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
                 return false;
             }
             const auto& state = walk.State(NodeView::Actor);
-            if (node.confirm && !liveStates.insert(walkState::FrontierKey(state, nodes->RestartPending(),
-                node.commands.commands, settings.exclusions)).second) return false;
+            if (!needsScore(node.path, node.commands, state.legal)) return false;
             node.rows = state.legal;
             node.skipped = SkippedRows(walk, settings.exclusions);
             node.prepared.reset(new ForwardExample(node.path.Example(walk, NodeView::Actor)));
             return true;
         };
-        std::vector<size_t> eligible;
-        for (size_t i = 0; i < next.size(); ++i)
-            if (!next[i].confirm || prepare(next[i])) eligible.push_back(i);
-        liveStates.clear();
+        std::vector<size_t> eligible(next.size());
+        std::iota(eligible.begin(), eligible.end(), size_t{0});
         // Return surviving indices in merge order, even when novelty picked them out of order.
         const auto select = [&]()
         {
@@ -974,15 +973,27 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             std::sort(kept.begin(), kept.end());
             return kept;
         };
-        frontier.clear();
         for (;;)
         {
             const auto kept = select();
-            // A failed replay frees its slot. Recompute both scales over the remaining pool.
-            const auto failed = std::find_if(kept.begin(), kept.end(), [&](size_t i) { return !prepare(next[i]); });
-            if (failed != kept.end())
+            // Remove every selected stop, failure and exact repeat before recalculating novelty.
+            // Unselected commands never consume an expansion just to discover a forced end.
+            liveStates.clear();
+            std::vector<size_t> removed;
+            for (size_t i : kept)
             {
-                eligible.erase(std::find(eligible.begin(), eligible.end(), *failed));
+                auto& node = next[i];
+                if (!prepare(node) || (settings.prefixIndependent &&
+                    !liveStates.insert(walkState::FrontierKey(node.prepared->state, false,
+                        node.commands.commands, settings.exclusions)).second))
+                    removed.push_back(i);
+            }
+            if (!removed.empty())
+            {
+                eligible.erase(std::remove_if(eligible.begin(), eligible.end(), [&](size_t i)
+                {
+                    return std::binary_search(removed.begin(), removed.end(), i);
+                }), eligible.end());
                 continue;
             }
             for (size_t i : kept)

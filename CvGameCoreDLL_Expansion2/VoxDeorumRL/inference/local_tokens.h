@@ -284,6 +284,31 @@ enum EncodeSection
 };
 using EncodeSections = std::array<std::uint64_t, ENCODE_SECTION_COUNT>;
 
+class LocalTokenAdapter;
+
+// One beam parent's legal trials. Store only changed actor rows while the scorer chooses
+// plausible commands. Native child pointers expire as soon as the trial ends.
+class CommandTrials
+{
+public:
+    // Enumerate the mask and save the child projections under the same keys as the model rows.
+    DecisionStatus Collect(SimulatorNodeWalk& walk, const LocalTokenAdapter& adapter,
+        std::vector<PolicyCommand>* legal, bool* end, DecisionFailure* failure);
+    // Recover the resolved command (including swap destinations) and its projected actor state.
+    bool Read(const LegalRow& row, PolicyCommand* command, TokenState* projection, std::string* reason) const;
+
+private:
+    struct Change
+    {
+        PolicyCommand command;
+        std::vector<std::pair<size_t, UnitRow>> units;
+        std::vector<std::pair<size_t, CityRow>> cities;
+        std::string error;
+    };
+    TokenState parent_;
+    std::map<std::array<int, 4>, Change> changes_;
+};
+
 // Builds the knowledge boundary view and token set of one decision once, then encodes the root and
 // any native node of that decision. Values that depend only on the staged context and a few node
 // facts are remembered for the decision, so the walk's later encodings reuse them. The staged context must outlive the adapter's use, and native
@@ -304,7 +329,7 @@ public:
     // Encode the current node with this walk's legal commands and end permission.
     bool EncodeCurrent(SimulatorNodeWalk& walk, TokenState* state, std::string* reason,
         EncodeSections* sections = nullptr, std::uint64_t* legalTotal = nullptr,
-        std::uint64_t* adapterTotal = nullptr) const;
+        std::uint64_t* adapterTotal = nullptr, CommandTrials* trials = nullptr) const;
     // Selects the tokens of one decision from the staged context and its native root position. On a reward
     // view root, the reward view's tokens follow the actor's.
     bool Begin(const PolicyContext& staged, const CvTacticalPosition& root, const AdapterRequest& request,

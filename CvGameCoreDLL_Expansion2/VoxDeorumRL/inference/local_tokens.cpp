@@ -66,9 +66,70 @@ bool LocalTokenAdapter::BeginWalk(const SimulatorNodeWalk& walk, std::string* re
     return Begin(staged, walk.Node(), request, reason);
 }
 
+// Match the sorted mask by operands, independent of enumeration order and actor-view filtering.
+static std::array<int, 4> TrialKey(const LegalRow& row)
+{
+    return {{row.kind, row.actor, row.tile, row.partner}};
+}
+
+// Packed token rows have no padding. Keep changes to any actor, including cargo and splash damage.
+template<class Row>
+static void ChangedRows(const std::vector<Row>& parent, const std::vector<Row>& child,
+    std::vector<std::pair<size_t, Row>>& changes)
+{
+    for (size_t i = 0; i < parent.size(); ++i)
+        if (std::memcmp(&parent[i], &child[i], sizeof(Row)) != 0) changes.emplace_back(i, child[i]);
+}
+
+// The walk binds the native context for the callback. Reuse one scratch projection across siblings.
+DecisionStatus CommandTrials::Collect(SimulatorNodeWalk& walk, const LocalTokenAdapter& adapter,
+    std::vector<PolicyCommand>* legal, bool* end, DecisionFailure* failure)
+{
+    changes_.clear();
+    TokenState scratch;
+    std::string error;
+    // Capture the parent only once, inside the valid walk's binding.
+    const LegalTrial observe = [&](const PolicyCommand& command, const CvTacticalPosition& child)
+    {
+        LegalRow row;
+        if (!adapter.CommandToLegal(command, &row)) return; // Encode reports an unmappable row.
+        if (changes_.empty()) adapter.ProjectActors(walk.Node(), &parent_, &error);
+        auto inserted = changes_.emplace(TrialKey(row), Change{});
+        auto& change = inserted.first->second;
+        if (!inserted.second)
+        {
+            if (!(change.command == command)) change.error = "ambiguous legal command";
+            return;
+        }
+        change.command = command;
+        change.error = error;
+        if (!error.empty() || !adapter.ProjectActors(child, &scratch, &change.error)) return;
+        ChangedRows(parent_.units, scratch.units, change.units);
+        ChangedRows(parent_.cities, scratch.cities, change.cities);
+    };
+    return walk.LegalCommands(legal, end, failure, &observe);
+}
+
+// Reconstruct only a scored candidate. The child's legal mask belongs to its later expansion.
+bool CommandTrials::Read(const LegalRow& row, PolicyCommand* command, TokenState* projection, std::string* reason) const
+{
+    const auto found = changes_.find(TrialKey(row));
+    if (found == changes_.end() || !found->second.error.empty())
+    {
+        *reason = found == changes_.end() ? "missing legal trial" : found->second.error;
+        return false;
+    }
+    const auto& change = found->second;
+    *command = change.command;
+    *projection = parent_;
+    for (const auto& unit : change.units) projection->units[unit.first] = unit.second;
+    for (const auto& city : change.cities) projection->cities[city.first] = city.second;
+    return true;
+}
+
 // Ask the walk for legality before borrowing the node so a stale walk fails without reading it.
 bool LocalTokenAdapter::EncodeCurrent(SimulatorNodeWalk& walk, TokenState* state, std::string* reason,
-    EncodeSections* sections, std::uint64_t* legalTotal, std::uint64_t* adapterTotal) const
+    EncodeSections* sections, std::uint64_t* legalTotal, std::uint64_t* adapterTotal, CommandTrials* trials) const
 {
     std::vector<PolicyCommand> legal;
     bool endOfPlan = false;
@@ -77,7 +138,8 @@ bool LocalTokenAdapter::EncodeCurrent(SimulatorNodeWalk& walk, TokenState* state
     std::uint64_t legalOnly = 0;
     simulatorTiming::ElapsedSpan legalSpan(legalTotal ? legalTotal : sections != nullptr ? &legalOnly : nullptr);
 #endif
-    const DecisionStatus status = walk.LegalCommands(&legal, &endOfPlan, &failure);
+    const DecisionStatus status = trials ? trials->Collect(walk, *this, &legal, &endOfPlan, &failure)
+        : walk.LegalCommands(&legal, &endOfPlan, &failure);
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     const auto legalNs = legalSpan.Stop();
     if (sections != nullptr) (*sections)[ENCODE_LEGAL_COMMANDS] += legalNs;

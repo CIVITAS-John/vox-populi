@@ -32,7 +32,7 @@ public:
     // Lists every command ExpandCommand would accept at the current position, in participant
     // order. Fails only when an arena is exhausted.
     DecisionStatus LegalCommands(std::vector<PolicyCommand>* commands, u32 commandIndex, DecisionFailure* failure,
-        bool firstOnly);
+        const LegalTrial* observe);
 
     // Lists the commands one participant acts in, as LegalCommands lists them: the same commands
     // in the same order. A unit that is no participant, or is handed back, has none.
@@ -89,7 +89,8 @@ private:
     };
 
     // Runs one command's checks and native child trial, keeping the child only when commit is set.
-    DecisionStatus RunCommand(const PolicyCommand& command, u32 commandIndex, bool commit, DecisionFailure* failure);
+    DecisionStatus RunCommand(const PolicyCommand& command, u32 commandIndex, bool commit, DecisionFailure* failure,
+        const LegalTrial* observe = nullptr);
 
     // Builds the transition for one command from side-effect-free checks and native scoring.
     DecisionStatus BuildTransition(const PolicyCommand& command, u32 commandIndex,
@@ -173,7 +174,7 @@ private:
     // Appends one participant's legal commands, trying each candidate with a removed trial child.
     // The caller has refreshed the position's reach and opened a trial sweep scope.
     DecisionStatus AppendLegalCommands(const CvUnit* unit, std::vector<PolicyCommand>* commands, u32 commandIndex,
-        DecisionFailure* failure, bool firstOnly = false);
+        DecisionFailure* failure, const LegalTrial* observe = nullptr);
     // Collects the melee attack, ranged attack, and pillage candidates of one available participant,
     // which all act from its current plot.
     void ActionCandidates(const SUnitStats& stats, PolicyCommand command, std::vector<PolicyCommand>* candidates);

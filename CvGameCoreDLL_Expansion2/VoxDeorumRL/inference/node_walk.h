@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <functional>
+
 // One participant of a node walk: an admitted unit and the plot it starts the decision on.
 struct SimulatorWalkParticipant
 {
@@ -12,6 +14,9 @@ struct SimulatorWalkParticipant
 };
 
 class VoxTacticalCommandAdapter;
+
+// Read a successful legal trial before the next candidate reuses its native child slot.
+using LegalTrial = std::function<void(const PolicyCommand&, const CvTacticalPosition&)>;
 
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
 using PolicySession = SimulatorDecisionSession;
@@ -53,9 +58,9 @@ public:
     DecisionStatus Apply(const PolicyCommand& command, DecisionFailure* failure);
     // Lists every command Apply would accept at the current node, in participant order, and
     // whether the plan may end here. Fails only when the walk is invalid or an arena is full.
-    // With firstOnly, stop after proving the node has a continuation.
+    // An optional observer sees each legal command with its temporary child.
     DecisionStatus LegalCommands(std::vector<PolicyCommand>* commands, bool* endOfPlanLegal, DecisionFailure* failure = 0,
-        bool firstOnly = false);
+        const LegalTrial* observe = nullptr);
     // Lists the commands of LegalCommands that one unit acts in, in the same order, trying only
     // that unit's candidates. Fails only when the walk is invalid or an arena is full.
     DecisionStatus LegalCommandsOf(const UnitRef& actor, std::vector<PolicyCommand>* commands, DecisionFailure* failure = 0);

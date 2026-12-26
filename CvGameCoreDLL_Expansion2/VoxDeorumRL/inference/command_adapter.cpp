@@ -76,7 +76,8 @@ DecisionStatus VoxTacticalCommandAdapter::ExpandCommand(const PolicyCommand& com
 // Runs one command's checks and native child trial, keeping the child only when commit is set.
 // The caller first runs the native lazy reach refresh on the current position. A trial only
 // changes its own child, so the parent stays refreshed across the trials of one mask.
-DecisionStatus VoxTacticalCommandAdapter::RunCommand(const PolicyCommand& command, u32 commandIndex, bool commit, DecisionFailure* failure)
+DecisionStatus VoxTacticalCommandAdapter::RunCommand(const PolicyCommand& command, u32 commandIndex, bool commit,
+    DecisionFailure* failure, const LegalTrial* observe)
 {
     CvTacticalPosition* parent = position_;
     if (command.kind == POLICY_COMMAND_MOVE)
@@ -113,7 +114,11 @@ DecisionStatus VoxTacticalCommandAdapter::RunCommand(const PolicyCommand& comman
     if (status == DECISION_OK)
     {
         if (commit) status = Commit(transition, child, restart, deaths, commandIndex, failure);
-        else parent->removeChild(child);
+        else
+        {
+            if (observe) (*observe)(command, *child);
+            parent->removeChild(child);
+        }
     }
     if (fogAdded && (status != DECISION_OK || !commit))
     {
@@ -1087,7 +1092,7 @@ void VoxTacticalCommandAdapter::ActionCandidates(const SUnitStats& stats, Policy
 // position, the arenas, and the shared lookups stay as they were. A trial sweep skips the native
 // ranking bonus, which orders search options but never decides legality.
 DecisionStatus VoxTacticalCommandAdapter::LegalCommands(std::vector<PolicyCommand>* commands, u32 commandIndex,
-    DecisionFailure* failure, bool firstOnly)
+    DecisionFailure* failure, const LegalTrial* observe)
 {
     commands->clear();
     // A restart marker ends the executable prefix; no further command applies.
@@ -1097,8 +1102,8 @@ DecisionStatus VoxTacticalCommandAdapter::LegalCommands(std::vector<PolicyComman
     for (size_t participant = 0; participant < participants_.size(); ++participant)
     {
         if (handedBack_.count(participants_[participant]->GetID()) != 0) continue;
-        const DecisionStatus status = AppendLegalCommands(participants_[participant], commands, commandIndex, failure, firstOnly);
-        if (status != DECISION_OK || (firstOnly && !commands->empty())) return status;
+        const DecisionStatus status = AppendLegalCommands(participants_[participant], commands, commandIndex, failure, observe);
+        if (status != DECISION_OK) return status;
     }
     return DECISION_OK;
 }
@@ -1121,19 +1126,15 @@ DecisionStatus VoxTacticalCommandAdapter::LegalCommandsOf(i32 unitId, std::vecto
 
 // Appends one participant's legal commands. On a full arena the list is emptied.
 DecisionStatus VoxTacticalCommandAdapter::AppendLegalCommands(const CvUnit* unit, std::vector<PolicyCommand>* commands,
-    u32 commandIndex, DecisionFailure* failure, bool firstOnly)
+    u32 commandIndex, DecisionFailure* failure, const LegalTrial* observe)
 {
     std::vector<PolicyCommand> candidates;
     CandidateCommands(unit, &candidates);
     for (size_t index = 0; index < candidates.size(); ++index)
     {
         DecisionFailure trial;
-        const DecisionStatus status = RunCommand(candidates[index], commandIndex, false, &trial);
-        if (status == DECISION_OK)
-        {
-            commands->push_back(candidates[index]);
-            if (firstOnly) return DECISION_OK;
-        }
+        const DecisionStatus status = RunCommand(candidates[index], commandIndex, false, &trial, observe);
+        if (status == DECISION_OK) commands->push_back(candidates[index]);
         else if (status == DECISION_CAPACITY)
         {
             if (failure != 0) *failure = trial;

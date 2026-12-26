@@ -218,7 +218,7 @@ DecisionStatus SimulatorNodeWalk::Apply(const PolicyCommand& command, DecisionFa
 // Lists every command Apply would accept at the current node, and whether the plan may end here.
 // After a restart marker no command is legal and the plan may not end, so the plan stays open.
 DecisionStatus SimulatorNodeWalk::LegalCommands(std::vector<PolicyCommand>* commands, bool* endOfPlanLegal,
-    DecisionFailure* failure, bool firstOnly)
+    DecisionFailure* failure, const LegalTrial* observe)
 {
     ScopedNodeRead bind(*this);
     commands->clear();
@@ -229,7 +229,7 @@ DecisionStatus SimulatorNodeWalk::LegalCommands(std::vector<PolicyCommand>* comm
         return DECISION_MISSING_SEARCH_CONTEXT;
     }
     ScopedPolicyExpansion policy;
-    const DecisionStatus status = adapter_->LegalCommands(commands, commandCount_, failure, firstOnly);
+    const DecisionStatus status = adapter_->LegalCommands(commands, commandCount_, failure, observe);
     if (status != DECISION_OK) return status;
     *endOfPlanLegal = !adapter_->restartPending();
     return DECISION_OK;
