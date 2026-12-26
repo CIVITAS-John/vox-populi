@@ -642,6 +642,111 @@ void CvConnectionService::SafeLogMessage(FILogFile* pLog, const char* message)
 static const char* const s_szFrameDelimiter = "!@#$%^!";
 static const size_t s_uiFrameDelimiterLength = 7;
 
+// Vox Deorum: Writes ArduinoJson output into a frame. It escapes the leading bang of every
+// literal frame delimiter as \u0021, which is safe because the delimiter can only occur
+// inside a JSON string, and any raw control byte. Output stops at the byte limit.
+// Every outgoing message is serialized through it.
+class FrameWriter
+{
+	std::string& m_strFrame;
+	size_t m_uiStart;
+	size_t m_uiLimit;
+	size_t m_uiMatch;  // Delimiter bytes seen and held back
+	bool m_bFull;
+
+	FrameWriter(const FrameWriter&);
+	FrameWriter& operator=(const FrameWriter&);
+
+	// Append only when the bytes fit within the limit.
+	bool Append(const char* data, size_t count)
+	{
+		if (m_bFull || count > m_uiLimit - (m_strFrame.size() - m_uiStart))
+		{
+			m_bFull = true;
+			return false;
+		}
+		m_strFrame.append(data, count);
+		return true;
+	}
+
+public:
+	FrameWriter(std::string& frame, size_t limit)
+		: m_strFrame(frame), m_uiStart(frame.size()), m_uiLimit(limit), m_uiMatch(0), m_bFull(false)
+	{
+	}
+
+	// Called by ArduinoJson for each output byte.
+	size_t write(uint8_t byte)
+	{
+		const char c = (char)byte;
+		if (c == s_szFrameDelimiter[m_uiMatch])
+		{
+			if (++m_uiMatch < s_uiFrameDelimiterLength)
+				return 1;
+			// The final bang can begin an overlapping delimiter, so hold it back.
+			m_uiMatch = 1;
+			return Append("\\u0021@#$%^", 11) ? 1 : 0;
+		}
+		if (m_uiMatch > 0)
+		{
+			if (!Append(s_szFrameDelimiter, m_uiMatch))
+				return 0;
+			m_uiMatch = 0;
+			if (c == s_szFrameDelimiter[0])
+			{
+				m_uiMatch = 1;
+				return 1;
+			}
+		}
+		if (byte < 0x20)
+		{
+			char escaped[8];
+			sprintf_s(escaped, sizeof(escaped), "\\u%04x", (unsigned int)byte);
+			return Append(escaped, 6) ? 1 : 0;
+		}
+		if (m_bFull || m_strFrame.size() - m_uiStart >= m_uiLimit)
+		{
+			m_bFull = true;
+			return 0;
+		}
+		m_strFrame.push_back(c);
+		return 1;
+	}
+
+	// Called by ArduinoJson for literal runs.
+	size_t write(const uint8_t* data, size_t length)
+	{
+		size_t i = 0;
+		while (i < length && write(data[i]))
+			++i;
+		return i;
+	}
+
+	// Write any held delimiter bytes. False when the output passed the limit.
+	bool Finish()
+	{
+		if (m_uiMatch > 0 && !Append(s_szFrameDelimiter, m_uiMatch))
+			return false;
+		m_uiMatch = 0;
+		return !m_bFull;
+	}
+
+	// Bytes written so far.
+	size_t Written() const
+	{
+		return m_strFrame.size() - m_uiStart;
+	}
+};
+
+// Vox Deorum: Serialize a whole message into a framed string, with no byte limit.
+static void SerializeFrame(const DynamicJsonDocument& doc, std::string& frame)
+{
+	FrameWriter writer(frame, (size_t)-1);
+	serializeJson(doc, writer);
+	writer.Finish();
+	frame.append(s_szFrameDelimiter, s_uiFrameDelimiterLength);
+}
+
 // Vox Deorum: Passed to QueueOutgoingMessage by paths that are not tied to one connection.
 // The connection counter starts at 0 and only increases.
 static const LONG s_lAnyConnection = -1;
@@ -697,8 +802,7 @@ static std::string BuildPairingReply(const char* szType, const std::string& strI
 		kDoc["pauseMutex"] = szPauseMutex;
 #endif
 	std::string strReply;
-	serializeJson(kDoc, strReply);
-	strReply += s_szFrameDelimiter;
+	SerializeFrame(kDoc, strReply);
 	return strReply;
 }
 
@@ -1704,8 +1808,7 @@ int CvConnectionService::SendMessage(const DynamicJsonDocument& message)
 	}
 	
 	std::string messageStr;
-	serializeJson(message, messageStr);
-	messageStr += s_szFrameDelimiter;
+	SerializeFrame(message, messageStr);
 
 	return QueueOutgoingMessage(messageStr, s_lAnyConnection);
 }
@@ -3101,101 +3204,6 @@ static EventResult ConvertCapture(lua_State* L, int index, JsonVariant value, co
 	return CAPTURE_OK;
 }
 
-// Vox Deorum: Writes ArduinoJson output into a frame. It escapes the leading bang of every
-// literal frame delimiter as \u0021, which is safe because the delimiter can only occur
-// inside a JSON string, and any raw control byte. Output stops at the byte limit.
-class EventWriter
-{
-	std::string& m_strFrame;
-	size_t m_uiStart;
-	size_t m_uiLimit;
-	size_t m_uiMatch;  // Delimiter bytes seen and held back
-	bool m_bFull;
-
-	EventWriter(const EventWriter&);
-	EventWriter& operator=(const EventWriter&);
-
-	// Append only when the bytes fit within the limit.
-	bool Append(const char* data, size_t count)
-	{
-		if (m_bFull || count > m_uiLimit - (m_strFrame.size() - m_uiStart))
-		{
-			m_bFull = true;
-			return false;
-		}
-		m_strFrame.append(data, count);
-		return true;
-	}
-
-public:
-	EventWriter(std::string& frame, size_t limit)
-		: m_strFrame(frame), m_uiStart(frame.size()), m_uiLimit(limit), m_uiMatch(0), m_bFull(false)
-	{
-	}
-
-	// Called by ArduinoJson for each output byte.
-	size_t write(uint8_t byte)
-	{
-		const char c = (char)byte;
-		if (c == s_szFrameDelimiter[m_uiMatch])
-		{
-			if (++m_uiMatch < s_uiFrameDelimiterLength)
-				return 1;
-			// The final bang can begin an overlapping delimiter, so hold it back.
-			m_uiMatch = 1;
-			return Append("\\u0021@#$%^", 11) ? 1 : 0;
-		}
-		if (m_uiMatch > 0)
-		{
-			if (!Append(s_szFrameDelimiter, m_uiMatch))
-				return 0;
-			m_uiMatch = 0;
-			if (c == s_szFrameDelimiter[0])
-			{
-				m_uiMatch = 1;
-				return 1;
-			}
-		}
-		if (byte < 0x20)
-		{
-			char escaped[8];
-			sprintf_s(escaped, sizeof(escaped), "\\u%04x", (unsigned int)byte);
-			return Append(escaped, 6) ? 1 : 0;
-		}
-		if (m_bFull || m_strFrame.size() - m_uiStart >= m_uiLimit)
-		{
-			m_bFull = true;
-			return 0;
-		}
-		m_strFrame.push_back(c);
-		return 1;
-	}
-
-	// Called by ArduinoJson for literal runs.
-	size_t write(const uint8_t* data, size_t length)
-	{
-		size_t i = 0;
-		while (i < length && write(data[i]))
-			++i;
-		return i;
-	}
-
-	// Write any held delimiter bytes. False when the output passed the limit.
-	bool Finish()
-	{
-		if (m_uiMatch > 0 && !Append(s_szFrameDelimiter, m_uiMatch))
-			return false;
-		m_uiMatch = 0;
-		return !m_bFull;
-	}
-
-	// Bytes written so far.
-	size_t Written() const
-	{
-		return m_strFrame.size() - m_uiStart;
-	}
-};
-
 // Append escaped JSON to an owned frame, enforcing the independent part limit.
 static EventResult WriteEventJson(const DynamicJsonDocument& doc, std::string& frame, size_t& bytes)
 {
@@ -3203,7 +3211,7 @@ static EventResult WriteEventJson(const DynamicJsonDocument& doc, std::string& f
 	if (plain > s_uiEventBytes)
 		return CAPTURE_BYTES_FULL;
 	frame.reserve(frame.size() + plain + plain / 64 + 32 + s_uiFrameDelimiterLength);
-	EventWriter writer(frame, s_uiEventBytes);
+	FrameWriter writer(frame, s_uiEventBytes);
 	const size_t written = serializeJson(doc, writer);
 	if (!writer.Finish())
 		return CAPTURE_BYTES_FULL;
@@ -3362,7 +3370,7 @@ static void SetCaptureError(size_t prefix, const char* code, const std::string& 
 	if (kError.capacity() < 256 || kError.overflowed())
 		return;
 	std::string suffix(",\"snapshotError\":");
-	EventWriter writer(suffix, 4096);
+	FrameWriter writer(suffix, 4096);
 	serializeJson(kError, writer);
 	if (!writer.Finish())
 		return;
