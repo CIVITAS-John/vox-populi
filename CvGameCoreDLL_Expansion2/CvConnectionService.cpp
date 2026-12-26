@@ -4476,25 +4476,22 @@ bool CvConnectionService::ShouldPauseGameCore()
 	// Double-check we're still initialized and connected
 	if (!m_bInitialized || !m_bClientConnected) return false;
 	
-	// First check if there are any paused players
+	// First check if any active player is paused
 	EnterCriticalSection(const_cast<CRITICAL_SECTION*>(&m_csPausedPlayers));
-	if (m_pausedPlayers.empty())
+	if (!m_pausedPlayers.empty())
 	{
-		LeaveCriticalSection(const_cast<CRITICAL_SECTION*>(&m_csPausedPlayers));
-		return false;
-	}
-
-	// Check all players who are currently active (handles both regular and simultaneous turns)
-	for (int iPlayer = 0; iPlayer < MAX_MAJOR_CIVS; iPlayer++)
-	{
-		CvPlayer& player = GET_PLAYER((PlayerTypes)iPlayer);
-		if (player.isAlive() && player.isTurnActive())
+		// Check all players who are currently active (handles both regular and simultaneous turns)
+		for (int iPlayer = 0; iPlayer < MAX_MAJOR_CIVS; iPlayer++)
 		{
-			// Check if this active player is in the paused players list
-			if (m_pausedPlayers.find(iPlayer) != m_pausedPlayers.end())
+			CvPlayer& player = GET_PLAYER((PlayerTypes)iPlayer);
+			if (player.isAlive() && player.isTurnActive())
 			{
-				LeaveCriticalSection(const_cast<CRITICAL_SECTION*>(&m_csPausedPlayers));
-				return true;  // Should pause
+				// Check if this active player is in the paused players list
+				if (m_pausedPlayers.find(iPlayer) != m_pausedPlayers.end())
+				{
+					LeaveCriticalSection(const_cast<CRITICAL_SECTION*>(&m_csPausedPlayers));
+					return true;  // Should pause
+				}
 			}
 		}
 	}
