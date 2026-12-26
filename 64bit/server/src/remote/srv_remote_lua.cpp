@@ -208,7 +208,7 @@ namespace
 	std::vector<FuncDesc> s_funcs(1, FuncDesc());
 	std::unordered_map<void*, uint32_t> s_funcIds;		// plain C functions
 	std::unordered_map<void*, uint32_t> s_wrapIds;		// wrapped ones, by the wrapped function
-	std::unordered_map<void*, uint32_t> s_auxIds;		// ticket 5348: aux methods, by the method's C function
+	std::unordered_map<void*, uint32_t> s_auxIds;		// ticket 5348: aux methods, by the aux function (see FuncId)
 	void* volatile s_wrapper = NULL;					// learnt by LearnWrapper (once per process; NULL at the pin)
 	uintptr_t s_dllLo = 0, s_dllHi = 0;					// the DLL's image (SrvLuaInstall)
 	thread_local bool t_trustWrapShape = false;			// issue 0315: CFuncIdAt, while a DLL thread's globals go out
@@ -226,12 +226,15 @@ namespace
 	uint32_t FuncId(lua_CFunction f, lua_CFunction wrap = NULL, lua_CFunction aux = NULL)
 	{
 		std::unordered_map<void*, uint32_t>& ids = aux ? s_auxIds : wrap ? s_wrapIds : s_funcIds;
+		// The linker folds identical functions (/OPT:ICF): Player:Cities() and Player:Units() share one address and
+		// differ only in their aux function, so an aux method is found by its aux.
+		void* const key = aux ? (void*)aux : (void*)f;
 		AcquireSRWLockShared(&s_lockF);
-		std::unordered_map<void*, uint32_t>::const_iterator it = ids.find((void*)f);
+		std::unordered_map<void*, uint32_t>::const_iterator it = ids.find(key);
 		uint32_t id = it != ids.end() ? it->second : 0;
 		// Issue 0315: a wrapped function is one id per (function, wrapper); the same function in another wrapper has none.
 		// Ticket 5348: an aux method one id per (method, wrapper, aux) likewise.
-		if(id && (wrap || aux) && (s_funcs[id].wrap != wrap || s_funcs[id].aux != aux))
+		if(id && (wrap || aux) && (s_funcs[id].f != f || s_funcs[id].wrap != wrap || s_funcs[id].aux != aux))
 			id = UINT32_MAX;
 		ReleaseSRWLockShared(&s_lockF);
 		if(id == UINT32_MAX)
@@ -239,14 +242,14 @@ namespace
 		if(id)
 			return id;
 		AcquireSRWLockExclusive(&s_lockF);
-		it = ids.find((void*)f);
+		it = ids.find(key);
 		if(it != ids.end())
-			id = (wrap || aux) && (s_funcs[it->second].wrap != wrap || s_funcs[it->second].aux != aux) ? 0 : it->second;
+			id = (wrap || aux) && (s_funcs[it->second].f != f || s_funcs[it->second].wrap != wrap || s_funcs[it->second].aux != aux) ? 0 : it->second;
 		else
 		{
 			id = (uint32_t)s_funcs.size();
 			s_funcs.push_back(FuncDescOf(f, wrap, aux));
-			ids[(void*)f] = id;
+			ids[key] = id;
 		}
 		ReleaseSRWLockExclusive(&s_lockF);
 		return id;
