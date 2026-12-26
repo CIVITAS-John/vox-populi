@@ -3,9 +3,6 @@
 	------------------------------------------------------------------------------------------------------- */
 #pragma once
 
-#ifndef CIV5_CONNECTION_SERVICE_H
-#define CIV5_CONNECTION_SERVICE_H
-
 #include <windows.h>
 #include <string>
 #include <queue>
@@ -16,7 +13,6 @@
 #define ARDUINOJSON_SLOT_OFFSET_SIZE 4
 #include "../../ThirdPartyLibs/ArduinoJSON.hpp"
 
-// Use ArduinoJson
 using namespace ArduinoJson;
 
 // Forward declarations
@@ -68,8 +64,8 @@ public:
 	// a diplomacy conversation. A UI context that stays alive there pumps on our behalf.
 	//
 	// This is NOT the same drain as ProcessMessages: it runs off the game core's execution
-	// boundary, so it routes only the message types marked UI-safe by IsUiSafeMessageType
-	// and hands everything else back to the queue for the next game-core pump.
+	// boundary, so it hands the types named by IsGameCoreOnlyMessageType back to the queue
+	// for the next game-core pump.
 	void ProcessMessagesFromUI();
 	
 	// Send a message to the Bridge Service (called from game code)
@@ -93,12 +89,11 @@ public:
 	// the ID is absent, which leaves capture unarmed until the next retry.
 	bool TryReadGameUuid(std::string& uuidText);
 	
-	// Broadcast a custom event with JSON payload
-	void BroadcastEvent(const char* eventName, const DynamicJsonDocument& payload);
+	// Broadcast a custom event from Lua
 	int BroadcastEventFromLua(lua_State* L);
 
 	// External function registry management
-	void RegisterExternalFunction(const char* name, bool bAsync);
+	void RegisterExternalFunction(const char* name);
 	void UnregisterExternalFunction(const char* name);
 	bool IsExternalFunctionRegistered(const char* name) const;
 	
@@ -109,10 +104,7 @@ public:
 		std::string strError;    // Error message if failed
 		std::string strData;     // JSON response data as string
 	};
-	
-	// Callback type for external function calls
-	typedef void (*ExternalCallCallback)(const ExternalCallResult& result, void* userData);
-	
+
 	// Call an external function (function name and callback extracted from Lua state)
 	// Returns the number of values pushed onto the Lua stack
 	int CallExternalFunction(lua_State* L);
@@ -120,10 +112,6 @@ public:
 	// Convert JSON to Lua value (made public for use in Lua callbacks)
 	void ConvertJsonToLuaValue(lua_State* L, const JsonVariant& value);
 
-	// Manage paused players
-	void AddPausedPlayer(int iPlayerID);
-	void RemovePausedPlayer(int iPlayerID);
-	void ClearPausedPlayers();
 	// Check this player's explicit pause, independent of turn activity and cooldowns.
 	bool IsPlayerPaused(int iPlayerID);
 
@@ -132,7 +120,6 @@ public:
 
 	// Vox Deorum: AI turn cooldown — delays next AI turn in production mode
 	void OnAITurnDeactivated();
-	void SetProductionMode(bool bEnabled);
 	static const DWORD AI_TURN_COOLDOWN_MS = 5000;
 	
 private:
@@ -143,12 +130,6 @@ private:
 	// Prevent copying
 	CvConnectionService(const CvConnectionService&);
 	CvConnectionService& operator=(const CvConnectionService&);
-
-	// Get the log file for writing (main thread)
-	FILogFile* GetLogFile();
-
-	// Vox Deorum: Separate log file for the pipe thread to avoid FILogFile lock contention
-	FILogFile* GetPipeLogFile();
 
 	// Vox Deorum: Safe logging with SEH to avoid C2712 error
 	static void SafeLogMessage(FILogFile* pLog, const char* message);
@@ -260,18 +241,11 @@ private:
 		DrainScope& operator=(const DrainScope&);
 	};
 	
-	// Vox Deorum: Which Lua context a raw lua_execute request asked for. The message's
-	// optional target field is validated in RouteMessage and resolved to one of these
-	// before HandleLuaExecute selects the state to run on.
-	enum LuaExecutionContext
-	{
-		LUA_CONTEXT_GAMEPLAY,  // The default: omitted target, or target "gameplay"
-		LUA_CONTEXT_CLIENT,    // target "client"
-	};
-
-	// Lua execution handlers
-	void HandleLuaExecute(const char* script, const char* id, LuaExecutionContext eContext);
+	// Lua execution handlers. bClient is set for a lua_execute whose target is "client".
+	void HandleLuaExecute(const char* script, const char* id, bool bClient);
 	void HandleLuaCall(const char* functionName, const JsonArray& args, const char* id);
+	// Answer a Lua request with an error lua_response.
+	void SendLuaError(const char* id, const char* code, const std::string& message);
 
 	// Vox Deorum: iStackBase is lua_gettop as it stood before the call whose result this
 	// reports. Results are everything above it. Never re-derive that from lua_gettop
@@ -284,27 +258,10 @@ private:
 	// Shared function to convert Lua values to fill a key in a JsonDocument
 	void ConvertLuaValuesInDocument(lua_State* L, int firstIndex, int numValues, DynamicJsonDocument& parent, const char* key);
 	
-	// Structure to store registered Lua functions. The function itself lives in the
-	// "VoxDeorum.Functions" registry table under its name (see CvConnectionService.cpp).
-	struct LuaFunctionInfo {
-		lua_State* pLuaState;      // The Lua state that registered this function
-		std::string strDescription; // Optional description for documentation
-	};
-	
-	// Structure to store external function information
-	struct ExternalFunctionInfo {
-		std::string strName;       // Function name
-		bool bAsync;               // Whether the function is async
-		bool bRegistered;          // Registration status
-	};
-	
-	// Structure to store pending async external calls
+	// Structure to store pending external calls
 	struct PendingExternalCall {
-		std::string strCallId;              // Unique ID for this call
 		std::string strFunctionName;        // Function being called
-		ExternalCallCallback pCallback;     // Callback function
-		void* pUserData;                    // User data for callback
-		DWORD dwTimestamp;                   // When the call was made
+		lua_State* pCallbackState;          // State holding the async callback, NULL for a sync call
 	};
 	
 	// Internal state
@@ -339,8 +296,9 @@ private:
 	CRITICAL_SECTION m_csExternalFunctions;
 	CRITICAL_SECTION m_csPausedPlayers;  // Vox Deorum: For thread-safe access to paused players list
 	
-	// Map of function name to function info
-	std::map<std::string, LuaFunctionInfo> m_registeredFunctions;
+	// Map of function name to the Lua state that registered it. The function itself lives
+	// in the "VoxDeorum.Functions" registry table under its name (see CvConnectionService.cpp).
+	std::map<std::string, lua_State*> m_registeredFunctions;
 
 	// Vox Deorum: Hooks with a registered "!CaptureGameEvent.<hook>" function, guarded by
 	// m_csFunctions, with the pool capacity of each hook's last successful capture. A short
@@ -384,8 +342,8 @@ private:
 	void CaptureEvent(const char* eventName, const JsonVariant& payload,
 		size_t capacity, std::string& frame, CaptureStats& stats);
 	
-	// Map of external function name to function info
-	std::map<std::string, ExternalFunctionInfo> m_externalFunctions;
+	// Names of the registered external functions
+	std::set<std::string> m_externalFunctions;
 	
 	// Map of pending external calls (call ID to pending call info)
 	std::map<std::string, PendingExternalCall> m_pendingExternalCalls;
@@ -447,9 +405,6 @@ private:
 	unsigned int m_uiCurrentTurn;
 	unsigned int m_uiEventSequence;
 	
-	// Helper to generate unique call ID
-	std::string GenerateCallId();
-	
 	// Helper to generate event ID based on turn and sequence
 	unsigned long long GenerateEventId();
 	
@@ -458,6 +413,10 @@ private:
 
 	// Serialization methods for event sequence
 	void DeserializeEventSequence();
+
+	// Run a save-data script with the game core lock yielded. Stores a returned string
+	// in pValue when given, and logs a failure after szFailure.
+	bool RunSaveScript(const char* script, const char* szFailure, std::string* pValue);
 
 	// Track last Lua GC time (for periodic garbage collection)
 	DWORD m_dwLastGCTime;
@@ -469,16 +428,11 @@ private:
 	DynamicJsonDocument* m_pMainThreadWriteBuffer;  // For serializing outgoing messages
 	
 	// Helper to handle external call response
-	void HandleExternalCallResponse(const char* callId, bool bSuccess, const char* error, const char* data);
-	
-	// Helper functions for external call validation
-	bool ValidateExternalCall(const char* functionName, ExternalCallResult& result);
-	
+	void HandleExternalCallResponse(const char* callId, bool bSuccess, const std::string& error, const std::string& data);
+
 	// Shared post-processing function for external call results
 	void ProcessExternalCallResult(lua_State* L, const ExternalCallResult& result);
 
-	// Static callback handler for external function calls
-	static void HandleExternalCallCallback(const ExternalCallResult& result, void* userData);
+	// Run the callback on top of L's stack with an external call's result, and pop it
+	void InvokeExternalCallback(lua_State* L, const ExternalCallResult& result);
 };
-
-#endif // CIV5_CONNECTION_SERVICE_H

@@ -24,15 +24,11 @@ Opens an IPC channel that exposes the game's internal state to external services
 // Vox Deorum: Winsock for the optional loopback TCP transport (ws2_32 ships with Windows and Wine)
 #include <winsock2.h>
 
-// Note: Buffer allocation moved to Setup() to avoid unnecessary memory usage when IPC is disabled
-
 // Vox Deorum: Registry keys for the tables that hold our registered functions (by name)
-// and pending async callbacks (by call ID). We used to keep both in numbered registry
-// slots from luaL_ref, but luaL_ref and luaL_unref share one unlocked free list (headed at
-// registry[0]) with the engine and every UI context, and we call them from the UI thread
-// as well as the game-core thread. A lost race on that list handed one slot to two owners:
-// after a crash-recovery reload, getVictoryProgress and getMilitaryReport ended up at the
-// same ref and every victory call ran the military script. String keys in our own tables
+// and pending async callbacks (by call ID). Numbered luaL_ref slots are unsafe here:
+// luaL_ref and luaL_unref share one unlocked free list (headed at registry[0]) with the
+// engine and every UI context, and we call in from the UI thread as well as the game-core
+// thread, so a lost race can hand one slot to two owners. String keys in our own tables
 // never touch the free list, and an entry can only be replaced by registering the same
 // name again.
 static const char* const s_szFunctionsKey = "VoxDeorum.Functions";
@@ -191,10 +187,7 @@ CvConnectionService::CvConnectionService()
 // Destructor
 CvConnectionService::~CvConnectionService()
 {
-	if (m_bInitialized)
-	{
-		Shutdown();
-	}
+	Shutdown();
 
 	// Vox Deorum: Safe here and nowhere earlier — Shutdown above has already fenced out
 	// every drain, and the singleton is going away with the process.
@@ -305,9 +298,7 @@ bool CvConnectionService::Setup()
 	// Vox Deorum: m_csProcessing is deliberately absent — it is owned by the constructor
 	// so that Shutdown can fence drains out with it. See its declaration.
 
-	// Reset shutdown flag
 	m_bShutdownRequested = false;
-	m_bClientConnected = false;
 
 	// Cache the script system instance and create Lua thread
 	m_pkScriptSystem = gDLL->GetScriptSystem();
@@ -349,10 +340,8 @@ bool CvConnectionService::Setup()
 
 	// Vox Deorum: Clear leftover items from RegisterScriptData (e.g. PushTypeTable leaves
 	// type tables on the stack), so this state starts every script from an empty frame.
-	// ProcessLuaResult now measures results against a base recorded per call rather than
-	// against the whole frame, so leftovers are no longer mistaken for return values — but
-	// starting clean keeps the self-referential type tables (Type.__index = Type), which
-	// send ConvertLuaToJsonValue into infinite recursion, out of reach either way.
+	// That keeps the self-referential type tables (Type.__index = Type), which send
+	// ConvertLuaToJsonValue into infinite recursion, out of reach.
 	lua_settop(m_pLuaState, 0);
 
 	// Vox Deorum: Create our private registry tables now, on the game-core thread and before
@@ -382,7 +371,6 @@ bool CvConnectionService::Setup()
 	states << "ConnectionService::Setup() - gameplay=" << m_pGameplayState << ", client=" << m_pLuaState;
 	Log(LOG_INFO, states.str().c_str());
 	
-	// Create the Named Pipe server thread
 	m_hThread = CreateThread(
 		NULL,                   // default security attributes
 		0,                      // default stack size
@@ -455,10 +443,8 @@ void CvConnectionService::Shutdown()
 		m_bInitialized = false;
 	}
 
-	// Save event sequence before shutting down
 	SerializeEventSequence();
 
-	// Signal the thread to shutdown
 	m_bShutdownRequested = true;
 	
 	// Force disconnect any connected client first
@@ -500,33 +486,15 @@ void CvConnectionService::Shutdown()
 	Log(LOG_INFO, "ConnectionService::Shutdown() - Successfully shut down");
 }
 
-// Callback data structure for Lua external calls
-// The callback function lives in the "VoxDeorum.Callbacks" registry table under strCallId.
-struct LuaExternalCallbackData {
-	lua_State* L;
-	std::string strCallId;
-};
-
 // Shared by failed setup and shutdown after the pipe and drains have stopped.
 void CvConnectionService::ReleaseResources()
 {
-	// Clear all registered Lua functions
 	EnterCriticalSection(&m_csFunctions);
 	m_registeredFunctions.clear();
 	m_eventCaptures.clear();  // Vox Deorum: No capture survives its Lua states
 	LeaveCriticalSection(&m_csFunctions);
 	
-	// Clear any pending external calls
 	EnterCriticalSection(&m_csPendingCalls);
-	for (std::map<std::string, PendingExternalCall>::iterator it = m_pendingExternalCalls.begin();
-		it != m_pendingExternalCalls.end(); ++it)
-	{
-		if (it->second.pCallback == HandleExternalCallCallback)
-		{
-			LuaExternalCallbackData* data = static_cast<LuaExternalCallbackData*>(it->second.pUserData);
-			delete data;
-		}
-	}
 	m_pendingExternalCalls.clear();
 	m_syncCallResults.clear();
 	LeaveCriticalSection(&m_csPendingCalls);
@@ -537,7 +505,6 @@ void CvConnectionService::ReleaseResources()
 #endif
 	m_pGameplayState = NULL;
 
-	// Clean up Lua state
 	if (m_pkScriptSystem && m_pLuaState)
 	{
 		m_pkScriptSystem->FreeLuaThread(m_pLuaState);
@@ -545,7 +512,6 @@ void CvConnectionService::ReleaseResources()
 		Log(LOG_INFO, "ConnectionService::Shutdown() - Lua state freed");
 	}
 
-	// Clean up critical sections
 	DeleteCriticalSection(&m_csIncoming);
 	DeleteCriticalSection(&m_csOutgoing);
 	DeleteCriticalSection(&m_csFunctions);
@@ -555,26 +521,13 @@ void CvConnectionService::ReleaseResources()
 	// Vox Deorum: m_csProcessing survives — the destructor owns it. See its declaration.
 
 	// Free the JSON buffers
-	if (m_pMainThreadReadBuffer)
-	{
-		delete m_pMainThreadReadBuffer;
-		m_pMainThreadReadBuffer = NULL;
-	}
-	if (m_pMainThreadWriteBuffer)
-	{
-		delete m_pMainThreadWriteBuffer;
-		m_pMainThreadWriteBuffer = NULL;
-	}
+	delete m_pMainThreadReadBuffer;
+	m_pMainThreadReadBuffer = NULL;
+	delete m_pMainThreadWriteBuffer;
+	m_pMainThreadWriteBuffer = NULL;
 
-	// Clear any remaining messages in the queues
-	while (!m_incomingQueue.empty())
-	{
-		m_incomingQueue.pop();
-	}
-	while (!m_outgoingQueue.empty())
-	{
-		m_outgoingQueue.pop();
-	}
+	m_incomingQueue = std::queue<std::string>();
+	m_outgoingQueue = std::queue<std::string>();
 
 	m_bClientConnected = false;
 }
@@ -582,14 +535,6 @@ void CvConnectionService::ReleaseResources()
 // Log a message to the connection log file
 void CvConnectionService::Log(LogLevel level, const char* message)
 {
-	// Vox Deorum: Guard against NULL messages to prevent downstream pLog->Msg(NULL)
-	// which scans memory for a terminator and can walk past the end of mapped pages.
-	if (message == NULL)
-	{
-		return;
-	}
-
-	// Only log if logging is enabled in the game
 	if (!GC.getLogging())
 	{
 		return;
@@ -599,12 +544,11 @@ void CvConnectionService::Log(LogLevel level, const char* message)
 	// FILogFile::Msg holds an internal critical section during disk I/O; if both threads
 	// share one instance, the main thread can block waiting for the pipe thread's write.
 	bool bIsPipeThread = (GetCurrentThreadId() == m_dwThreadId);
-	FILogFile* pLog = bIsPipeThread ? GetPipeLogFile() : GetLogFile();
+	FILogFile* pLog = LOGFILEMGR.GetLog(bIsPipeThread ? "connection-pipe.log" : "connection.log", FILogFile::kDontTimeStamp);
 	if (pLog)
 	{
 		std::stringstream ss;
 
-		// Add timestamp
 		SYSTEMTIME st;
 		GetLocalTime(&st);
 		ss << "[" << std::setfill('0') << std::setw(2) << st.wHour << ":"
@@ -623,7 +567,6 @@ void CvConnectionService::Log(LogLevel level, const char* message)
 			ss << "[Turn " << GC.getGame().getElapsedGameTurns() << "] ";
 		}
 		
-		// Add log level prefix
 		switch (level)
 		{
 		case LOG_DEBUG:
@@ -637,9 +580,6 @@ void CvConnectionService::Log(LogLevel level, const char* message)
 			break;
 		case LOG_ERROR:
 			ss << "[ERROR] ";
-			break;
-		default:
-			ss << "[UNKNOWN] ";
 			break;
 		}
 		
@@ -657,7 +597,6 @@ void CvConnectionService::Log(LogLevel level, const char* message)
 			ss << msgStr;
 		}
 
-		// Write to log file
 		// Vox Deorum: Call separate function to handle SEH without object unwinding issues
 		SafeLogMessage(pLog, ss.str().c_str());
 	}
@@ -666,21 +605,11 @@ void CvConnectionService::Log(LogLevel level, const char* message)
 // Vox Deorum: Separate function to handle SEH without C2712 error
 void CvConnectionService::SafeLogMessage(FILogFile* pLog, const char* message)
 {
-	// Vox Deorum: Guard before entering the __try. pLog->Msg(NULL) will scan past the
-	// end of memory for a null terminator; SEH only catches the eventual AV, which
-	// can manifest as a "forever hang" from the caller's perspective.
-	if (pLog == NULL || message == NULL)
-	{
-		return;
-	}
-
 	__try
 	{
-		// Vox Deorum: Msg is printf-style and previously received the message AS the
-		// format string — proven by the pipe log, where the "!@#$%^!" delimiter came
-		// out as "!@#$^!" (the '%' consumed as a conversion intro). Any "%s" appearing
-		// in forwarded JSON or LLM-generated text would make the engine read a garbage
-		// varargs pointer. Pass a fixed format so content is never interpreted.
+		// Vox Deorum: Msg is printf-style. Forwarded JSON or LLM-generated text can
+		// hold "%s", which would make the engine read a garbage varargs pointer if the
+		// message were the format string. Pass a fixed format.
 		pLog->Msg("%s", message);
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER)
@@ -688,20 +617,6 @@ void CvConnectionService::SafeLogMessage(FILogFile* pLog, const char* message)
 		// Vox Deorum: If logging fails, try to log a simple failure message
 		pLog->Msg("[ERROR] Previous log message failed to write");
 	}
-}
-
-// Get the log file for writing (main thread)
-FILogFile* CvConnectionService::GetLogFile()
-{
-	return LOGFILEMGR.GetLog("connection.log", FILogFile::kDontTimeStamp);
-}
-
-// Vox Deorum: Separate log file for the pipe thread. FILogFile::Msg holds an internal
-// critical section for the duration of its disk write. If both threads share one FILogFile,
-// the main thread can block on the lock while the pipe thread is mid-write, causing hangs.
-FILogFile* CvConnectionService::GetPipeLogFile()
-{
-	return LOGFILEMGR.GetLog("connection-pipe.log", FILogFile::kDontTimeStamp);
 }
 
 // Vox Deorum: Frame delimiter shared by both transports
@@ -725,7 +640,7 @@ static const UINT_PTR s_uiNoSocket = (UINT_PTR)INVALID_SOCKET;
 // spaces or leading zero, is valid. The bridge's gamepipe_TCP_PORT follows the same rule.
 static bool ParseTcpPort(const char* szValue, int& iPort)
 {
-	if (szValue == NULL || *szValue == '0' || *szValue == '\0' || strlen(szValue) > 5)
+	if (*szValue == '0' || strlen(szValue) > 5)
 	{
 		return false;
 	}
@@ -738,7 +653,7 @@ static bool ParseTcpPort(const char* szValue, int& iPort)
 		}
 		iValue = iValue * 10 + (*p - '0');
 	}
-	if (iValue < 1 || iValue > 65535)
+	if (iValue > 65535)
 	{
 		return false;
 	}
@@ -866,7 +781,6 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 	const char* envPipeName = getenv("VOX_DEORUM_PIPE_NAME");
 	const char* basePipeName = envPipeName ? envPipeName : "vox-deorum-bridge";
 	sprintf_s(pipeNameBuffer, sizeof(pipeNameBuffer), "\\\\.\\pipe\\tmp-app.%s", basePipeName);
-	const char* pipeName = pipeNameBuffer;
 
 	// Vox Deorum: VOX_DEORUM_TCP_PORT switches to loopback TCP, with the pipe name as the
 	// instance name the bridge must present. A bad value opens no channel rather than
@@ -894,7 +808,7 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 	{
 		// Create the Named Pipe
 		HANDLE hPipe = CreateNamedPipeA(
-			pipeName,                  // pipe name
+			pipeNameBuffer,            // pipe name
 			PIPE_ACCESS_DUPLEX,        // read/write access
 			PIPE_TYPE_MESSAGE |        // message type pipe
 			PIPE_READMODE_MESSAGE |    // message-read mode
@@ -926,29 +840,20 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 
 			if (connected || error == ERROR_PIPE_CONNECTED)
 			{
-				// Client successfully connected
 				waitingForClient = false;
 			}
-			else if (error == ERROR_PIPE_LISTENING)
+			else if (error == ERROR_PIPE_LISTENING || error == ERROR_NO_DATA)
 			{
-				// Still waiting for client connection in non-blocking mode
-				Sleep(50); // Wait 50ms before checking again
-			}
-			else if (error == ERROR_NO_DATA)
-			{
-				// Pipe is in non-blocking mode and no client is ready
-				Sleep(50); // Wait 50ms before checking again
+				// Still waiting for a client in non-blocking mode
+				Sleep(50);
 			}
 			else
 			{
-				// Actual error occurred
 				std::stringstream ss;
 				ss << "NamedPipeServerThread - Failed to connect to client, error: " << error;
 				pService->Log(LOG_ERROR, ss.str().c_str());
 				CloseHandle(hPipe);
 				pService->m_hPipe = INVALID_HANDLE_VALUE;
-				waitingForClient = false;
-
 				break; // Exit the inner loop to create a new pipe
 			}
 		}
@@ -971,12 +876,10 @@ DWORD WINAPI CvConnectionService::NamedPipeServerThread(LPVOID lpParam)
 		LeaveCriticalSection(&pService->m_csOutgoing);
 		pService->Log(LOG_INFO, "NamedPipeServerThread - Bridge Service connected");
 
-		// Handle the client connection
 		ClientChannel kChannel;
 		kChannel.hPipe = hPipe;
 		pService->RunClientLoop(kChannel);
 
-		// Client disconnected
 		pService->EndClientConnection();
 
 		// Cleanup
@@ -1005,8 +908,7 @@ void CvConnectionService::EndClientConnection()
 	// for this connection can neither reach the next one nor follow a partial frame.
 	EnterCriticalSection(&m_csOutgoing);
 	m_bClientConnected = false;
-	while (!m_outgoingQueue.empty())
-		m_outgoingQueue.pop();
+	m_outgoingQueue = std::queue<std::string>();
 	LeaveCriticalSection(&m_csOutgoing);
 	Log(LOG_INFO, "NamedPipeServerThread - Bridge Service disconnected");
 
@@ -1016,10 +918,7 @@ void CvConnectionService::EndClientConnection()
 	// counted, so no frame from this bridge can be read as one from its successor.
 	EnterCriticalSection(&m_csIncoming);
 	size_t uiDropped = m_incomingQueue.size();
-	while (!m_incomingQueue.empty())
-	{
-		m_incomingQueue.pop();
-	}
+	m_incomingQueue = std::queue<std::string>();
 	LeaveCriticalSection(&m_csIncoming);
 	if (uiDropped > 0)
 	{
@@ -1254,7 +1153,6 @@ int CvConnectionService::QueueBufferedFrames(std::string& strBuffer, int iMaxFra
 	size_t pos = 0;
 	while (iQueued < iMaxFrames && (pos = strBuffer.find(s_szFrameDelimiter)) != std::string::npos)
 	{
-		// Extract the message
 		std::string singleMessage = strBuffer.substr(0, pos);
 
 		// Remove the processed message and delimiter from buffer
@@ -1263,12 +1161,10 @@ int CvConnectionService::QueueBufferedFrames(std::string& strBuffer, int iMaxFra
 		// Only queue non-empty messages
 		if (!singleMessage.empty())
 		{
-			// Lock the incoming queue critical section
 			EnterCriticalSection(&m_csIncoming);
 			m_incomingQueue.push(singleMessage);
 			LeaveCriticalSection(&m_csIncoming);
 
-			// Log the queuing action
 			std::stringstream ss;
 			ss << "HandleClientConnection - Queued message: " << singleMessage;
 			Log(LOG_DEBUG, ss.str().c_str());
@@ -1489,7 +1385,7 @@ bool CvConnectionService::WriteClientOutput(ClientChannel& kChannel)
 	return true;
 }
 
-// Vox Deorum: Idle briefly. The pipe sleeps as before. TCP waits on the socket instead,
+// Vox Deorum: Idle briefly. The pipe sleeps. TCP waits on the socket instead,
 // waking for input, for writability while a frame is half sent, or for an extra client
 // on the listener, which the next pass closes.
 void CvConnectionService::WaitForClient(ClientChannel& kChannel, DWORD dwMs)
@@ -1507,10 +1403,7 @@ void CvConnectionService::WaitForClient(ClientChannel& kChannel, DWORD dwMs)
 	FD_ZERO(&kRead);
 	FD_ZERO(&kWrite);
 	FD_SET(kSocket, &kRead);
-	if (kListener != INVALID_SOCKET)
-	{
-		FD_SET(kListener, &kRead);
-	}
+	FD_SET(kListener, &kRead);
 	if (!kChannel.strPendingWrite.empty())
 	{
 		FD_SET(kSocket, &kWrite);
@@ -1528,7 +1421,6 @@ void CvConnectionService::WaitForClient(ClientChannel& kChannel, DWORD dwMs)
 // connection also take, keeps a late frame from an ended connection out of the next one.
 int CvConnectionService::QueueOutgoingMessage(std::string& messageJson, LONG lConnection)
 {
-	// Lock the outgoing queue critical section
 	EnterCriticalSection(&m_csOutgoing);
 
 	if (lConnection != s_lAnyConnection && !IsCurrentConnection(lConnection))
@@ -1549,10 +1441,8 @@ int CvConnectionService::QueueOutgoingMessage(std::string& messageJson, LONG lCo
 		throw;
 	}
 	
-	// Get the queue size
 	int queueSize = static_cast<int>(m_outgoingQueue.size());
-	
-	// Release the critical section
+
 	LeaveCriticalSection(&m_csOutgoing);
 	
 	return queueSize;
@@ -1563,19 +1453,15 @@ bool CvConnectionService::DequeueOutgoingMessage(std::string& messageJson)
 {
 	bool hasMessage = false;
 	
-	// Lock the outgoing queue critical section
 	EnterCriticalSection(&m_csOutgoing);
-	
-	// Check if there are messages to send
+
 	if (!m_outgoingQueue.empty())
 	{
-		// Get the message from the front of the queue
 		messageJson.swap(m_outgoingQueue.front());
 		m_outgoingQueue.pop();
 		hasMessage = true;
 	}
-	
-	// Release the critical section
+
 	LeaveCriticalSection(&m_csOutgoing);
 	
 	return hasMessage;
@@ -1664,131 +1550,95 @@ void CvConnectionService::DrainIncomingMessages(DrainCaller eCaller)
 	std::vector<std::string> deferredMessages;
 	std::vector<LONG> deferredConnections;
 
-	// Vox Deorum: Drain all queued messages in a single pass. Pause logic
-	// is now handled by the caller (CvGame::update) so the engine's UI/render
-	// loop keeps running during pauses, allowing camera ops like UI.LookAt.
+	// Vox Deorum: Drain all queued messages in a single pass. Pausing is left to the
+	// caller (CvGame::update), so the engine's UI/render loop keeps running during
+	// pauses and camera ops like UI.LookAt work.
+	bool bFailed = false;
+	try
 	{
-		// Track whether m_csIncoming is held so the exception handler
-		// can release it if needed, preventing permanent deadlock of the pipe thread
-		bool bCsHeld = false;
-		try {
-			// Lock the incoming queue critical section
-			EnterCriticalSection(&m_csIncoming);
-			bCsHeld = true;
-
-			// Process all queued messages
-			while (!m_incomingQueue.empty())
-			{
-				// Get the message from the front of the queue
-				std::string msgJson = m_incomingQueue.front();
-				m_incomingQueue.pop();
-
-				// Vox Deorum: Read under m_csIncoming. Teardown empties the queue under
-				// the same section before the next client is counted, so this names the
-				// connection the message arrived on.
-				LONG lConnection = m_lConnectionCounter;
-
-				// Temporarily release the lock to process the message
-				LeaveCriticalSection(&m_csIncoming);
-				bCsHeld = false;
-
-				// Route the message to the appropriate handler
-				if (RouteMessage(msgJson, bUiPolicy, lConnection))
-				{
-					processedCount++;
-				}
-				else
-				{
-					// Not this drain's to run. Hold it aside rather than pushing it back
-					// now, which would hand it straight back to this same loop.
-					deferredMessages.push_back(msgJson);
-					deferredConnections.push_back(lConnection);
-				}
-
-				// Re-acquire the lock for the next iteration
-				EnterCriticalSection(&m_csIncoming);
-				bCsHeld = true;
-			}
-
-			// Hand back everything this drain declined, in arrival order, for the next
-			// game-core pump. The queue is empty at this point, so they return to the
-			// front unless the pipe thread has since added more. One from a connection
-			// that has since closed is dropped, as teardown did with the rest.
-			for (size_t i = 0; i < deferredMessages.size(); i++)
-			{
-				if (IsCurrentConnection(deferredConnections[i]))
-				{
-					m_incomingQueue.push(deferredMessages[i]);
-				}
-			}
-			if (!deferredMessages.empty())
-			{
-				std::stringstream ss;
-				ss << "DrainIncomingMessages - Deferred " << deferredMessages.size()
-					<< " game-core-only message(s) to the next game-core pump";
-				Log(LOG_DEBUG, ss.str().c_str());
-			}
-
-			// Release the critical section
-			LeaveCriticalSection(&m_csIncoming);
-			bCsHeld = false;
-		}
-		catch (...)
+		for (;;)
 		{
-			// Give back anything set aside before the throw. A message this drain was not
-			// allowed to route is not a message it is allowed to lose, and the queue is
-			// the only copy — the pipe thread has long since moved on.
-			if (!deferredMessages.empty())
+			std::string msgJson;
+			EnterCriticalSection(&m_csIncoming);
+			if (m_incomingQueue.empty())
 			{
-				if (!bCsHeld)
-				{
-					EnterCriticalSection(&m_csIncoming);
-					bCsHeld = true;
-				}
-				for (size_t i = 0; i < deferredMessages.size(); i++)
-				{
-					if (IsCurrentConnection(deferredConnections[i]))
-					{
-						m_incomingQueue.push(deferredMessages[i]);
-					}
-				}
+				break;  // Keep the section for the hand-back below
 			}
+			msgJson.swap(m_incomingQueue.front());
+			m_incomingQueue.pop();
 
-			if (bCsHeld)
+			// Vox Deorum: Read under m_csIncoming. Teardown empties the queue under
+			// the same section before the next client is counted, so this names the
+			// connection the message arrived on.
+			const LONG lConnection = m_lConnectionCounter;
+			LeaveCriticalSection(&m_csIncoming);
+
+			if (RouteMessage(msgJson, bUiPolicy, lConnection))
 			{
-				LeaveCriticalSection(&m_csIncoming);
+				processedCount++;
 			}
-			std::stringstream ss;
-			ss << "DrainIncomingMessages - Unknown exception processing messages";
-			Log(LOG_ERROR, ss.str().c_str());
+			else
+			{
+				// Not this drain's to run. Hold it aside rather than pushing it back
+				// now, which would hand it straight back to this same loop.
+				deferredMessages.push_back(msgJson);
+				deferredConnections.push_back(lConnection);
+			}
 		}
+	}
+	catch (...)
+	{
+		// Nothing above throws while holding m_csIncoming, so take it again.
+		bFailed = true;
+		EnterCriticalSection(&m_csIncoming);
+	}
+
+	// Hand back everything this drain declined, in arrival order, for the next
+	// game-core pump. A message this drain may not route must not be lost, even
+	// after a failure. The queue was empty at the last check, so they return to
+	// the front unless the pipe thread has since added more. One from a connection
+	// that has since closed is dropped, as teardown did with the rest.
+	try
+	{
+		for (size_t i = 0; i < deferredMessages.size(); i++)
+		{
+			if (IsCurrentConnection(deferredConnections[i]))
+			{
+				m_incomingQueue.push(deferredMessages[i]);
+			}
+		}
+		if (!bFailed && !deferredMessages.empty())
+		{
+			std::stringstream ss;
+			ss << "DrainIncomingMessages - Deferred " << deferredMessages.size()
+				<< " game-core-only message(s) to the next game-core pump";
+			Log(LOG_DEBUG, ss.str().c_str());
+		}
+	}
+	catch (...)
+	{
+		bFailed = true;
+	}
+	LeaveCriticalSection(&m_csIncoming);
+
+	if (bFailed)
+	{
+		Log(LOG_ERROR, "DrainIncomingMessages - Unknown exception processing messages");
 	}
 
 	// Check memory usage every 60 seconds (debug)
 	if (processedCount > 0 && m_pLuaState)
 	{
 		DWORD currentTime = GetTickCount();
-		DWORD timeSinceLastGC = (currentTime >= m_dwLastGCTime) ?
-			(currentTime - m_dwLastGCTime) :
-			(UINT_MAX - m_dwLastGCTime + currentTime + 1); // Handle tick count wrap-around
-
-		if (timeSinceLastGC >= 60000) // 60 seconds
+		if (currentTime - m_dwLastGCTime >= 60000) // 60 seconds, across tick wrap-around
 		{
-			// Handle thread locks for safe Lua GC
-			bool bHadLock = gDLL->HasGameCoreLock();
-			if (bHadLock)
+			int result = 0;
 			{
-				ReleaseBridgeGameCoreLock();
-			}
-
-			int result = lua_gc(m_pLuaState, LUA_GCCOUNT, 0);
-			if (m_pGameplayState != m_pLuaState)
-				result += lua_gc(m_pGameplayState, LUA_GCCOUNT, 0);
-
-			// Restore game core lock if we had it
-			if (bHadLock)
-			{
-				gDLL->GetGameCoreLock();
+				// Handle thread locks for safe Lua GC
+				BridgeLuaLock yieldCore(false);
+				result = lua_gc(m_pLuaState, LUA_GCCOUNT, 0);
+				if (m_pGameplayState != m_pLuaState)
+					result += lua_gc(m_pGameplayState, LUA_GCCOUNT, 0);
 			}
 
 			// Get process memory statistics after GC
@@ -1822,12 +1672,10 @@ int CvConnectionService::SendMessage(const DynamicJsonDocument& message)
 		return 0;
 	}
 	
-	// Serialize the message
 	std::string messageStr;
 	serializeJson(message, messageStr);
 	messageStr += s_szFrameDelimiter;
 
-	// Queue the wrapped message and return the queue size
 	return QueueOutgoingMessage(messageStr, s_lAnyConnection);
 }
 
@@ -1868,10 +1716,9 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 		return false;
 	}
 
-	// Route to appropriate handler based on message type
 	if (messageType == "lua_execute")
 	{
-		// Extract parameters from JSON message and copy into stable locals
+		// Copy the parameters into stable locals
 		const char* rawScript = (*m_pMainThreadReadBuffer)["script"];
 		const char* rawId = (*m_pMainThreadReadBuffer)["id"];
 
@@ -1884,7 +1731,7 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 			// checked before any string conversion so an explicit null or a non-string
 			// value is refused instead of reading as an absent field and defaulting to
 			// gameplay. Only the exact lowercase strings "gameplay" and "client" pass.
-			LuaExecutionContext eContext = LUA_CONTEXT_GAMEPLAY;
+			bool bClient = false;
 			bool bTargetValid = true;
 			const char* rawTarget = NULL;
 			std::string target;
@@ -1897,7 +1744,7 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 				}
 				if (target == "client")
 				{
-					eContext = LUA_CONTEXT_CLIENT;
+					bClient = true;
 				}
 				else if (target != "gameplay")
 				{
@@ -1907,13 +1754,7 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 
 			if (!bTargetValid)
 			{
-				m_pMainThreadWriteBuffer->clear();
-				(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
-				(*m_pMainThreadWriteBuffer)["id"] = id;
-				(*m_pMainThreadWriteBuffer)["success"] = false;
-				(*m_pMainThreadWriteBuffer)["error"]["code"] = "INVALID_TARGET";
-				(*m_pMainThreadWriteBuffer)["error"]["message"] = "lua_execute target must be \"gameplay\" or \"client\"";
-				SendMessage(*m_pMainThreadWriteBuffer);
+				SendLuaError(id.c_str(), "INVALID_TARGET", "lua_execute target must be \"gameplay\" or \"client\"");
 
 				std::stringstream ss;
 				ss << "RouteMessage - Rejected lua_execute for id " << id
@@ -1930,12 +1771,12 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 				return true;  // Answered with an error response, so it is handled
 			}
 
-			HandleLuaExecute(script.c_str(), id.c_str(), eContext);
+			HandleLuaExecute(script.c_str(), id.c_str(), bClient);
 		}
 	}
 	else if (messageType == "lua_call")
 	{
-		// Extract parameters from JSON message and copy into stable locals
+		// Copy the parameters into stable locals
 		const char* rawFunctionName = (*m_pMainThreadReadBuffer)["function"];
 		const char* rawId = (*m_pMainThreadReadBuffer)["id"];
 
@@ -1950,18 +1791,7 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 			// than a wire-byte buffer. The human-control OptionsReport and nested
 			// diplomacy transcript batches need ample node overhead.
 			std::string argsStr;
-			if (serializeJson((*m_pMainThreadReadBuffer)["args"], argsStr) == 0)
-			{
-				m_pMainThreadWriteBuffer->clear();
-				(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
-				(*m_pMainThreadWriteBuffer)["id"] = id;
-				(*m_pMainThreadWriteBuffer)["success"] = false;
-				(*m_pMainThreadWriteBuffer)["error"]["code"] = "ARGS_SERIALIZATION_FAILED";
-				(*m_pMainThreadWriteBuffer)["error"]["message"] = "Could not serialize lua_call arguments";
-				SendMessage(*m_pMainThreadWriteBuffer);
-				Log(LOG_ERROR, "RouteMessage - Could not serialize lua_call arguments");
-				return true;  // Answered with an error response, so it is handled
-			}
+			serializeJson((*m_pMainThreadReadBuffer)["args"], argsStr);
 
 			DynamicJsonDocument argsDoc(262144);
 			DeserializationError argsError = deserializeJson(argsDoc, argsStr,
@@ -1971,13 +1801,7 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 				std::stringstream ss;
 				ss << "RouteMessage - Failed to isolate lua_call args: " << argsError.c_str();
 				Log(LOG_ERROR, ss.str().c_str());
-				m_pMainThreadWriteBuffer->clear();
-				(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
-				(*m_pMainThreadWriteBuffer)["id"] = id;
-				(*m_pMainThreadWriteBuffer)["success"] = false;
-				(*m_pMainThreadWriteBuffer)["error"]["code"] = "ARGS_ISOLATION_FAILED";
-				(*m_pMainThreadWriteBuffer)["error"]["message"] = "Could not isolate lua_call arguments";
-				SendMessage(*m_pMainThreadWriteBuffer);
+				SendLuaError(id.c_str(), "ARGS_ISOLATION_FAILED", "Could not isolate lua_call arguments");
 				return true;  // Answered with an error response, so it is handled
 			}
 
@@ -1987,19 +1811,16 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 	}
 	else if (messageType == "external_register")
 	{
-		// Extract parameters for external function registration
 		const char* rawFunctionName = (*m_pMainThreadReadBuffer)["name"];
-		bool bAsync = (*m_pMainThreadReadBuffer)["async"];
 
 		if (rawFunctionName)
 		{
 			std::string functionName(rawFunctionName);
-			RegisterExternalFunction(functionName.c_str(), bAsync);
+			RegisterExternalFunction(functionName.c_str());
 		}
 	}
 	else if (messageType == "external_unregister")
 	{
-		// Extract function name for unregistration
 		const char* rawFunctionName = (*m_pMainThreadReadBuffer)["name"];
 
 		if (rawFunctionName)
@@ -2010,7 +1831,6 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 	}
 	else if (messageType == "external_response")
 	{
-		// Extract parameters for external call response
 		const char* rawCallId = (*m_pMainThreadReadBuffer)["id"];
 		bool bSuccess = (*m_pMainThreadReadBuffer)["success"];
 
@@ -2023,31 +1843,23 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 
 		// Parse error code from error object if present
 		std::string errorStr;
-		bool bHasError = false;
 		if (m_pMainThreadReadBuffer->containsKey("error") && (*m_pMainThreadReadBuffer)["error"].containsKey("code"))
 		{
 			const char* rawErr = (*m_pMainThreadReadBuffer)["error"]["code"];
 			if (rawErr)
 			{
 				errorStr = rawErr;
-				bHasError = true;
 			}
 		}
 
 		// Convert result to string if present (protocol uses "result" field)
 		std::string dataStr;
-		bool bHasData = false;
 		if (m_pMainThreadReadBuffer->containsKey("result"))
 		{
 			serializeJson((*m_pMainThreadReadBuffer)["result"], dataStr);
-			bHasData = true;
 		}
 
-		// Handle the response
-		HandleExternalCallResponse(callId.c_str(),
-			bSuccess,
-			bHasError ? errorStr.c_str() : (const char*)0,
-			bHasData ? dataStr.c_str() : (const char*)0);
+		HandleExternalCallResponse(callId.c_str(), bSuccess, errorStr, dataStr);
 	}
 	else if (messageType == "pause_player" || messageType == "unpause_player"
 		|| messageType == "clear_paused_players" || messageType == "set_production_mode")
@@ -2066,35 +1878,42 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 			Log(LOG_INFO, ss.str().c_str());
 			return true;
 		}
+		std::stringstream ss;
 		if (messageType == "pause_player")
 		{
-			AddPausedPlayer(iPlayerID);
+			m_pausedPlayers.insert(iPlayerID);
+			ss << "AddPausedPlayer - Player " << iPlayerID << " added to paused list";
+			Log(LOG_DEBUG, ss.str().c_str());
 		}
 		else if (messageType == "unpause_player")
 		{
-			RemovePausedPlayer(iPlayerID);
+			m_pausedPlayers.erase(iPlayerID);
+			ss << "RemovePausedPlayer - Player " << iPlayerID << " removed from paused list";
+			Log(LOG_DEBUG, ss.str().c_str());
 		}
 		else if (messageType == "clear_paused_players")
 		{
-			ClearPausedPlayers();
+			m_pausedPlayers.clear();
+			Log(LOG_DEBUG, "ClearPausedPlayers - All players removed from paused list");
 		}
 		else
 		{
-			SetProductionMode(bEnabled);
+			m_bProductionMode = bEnabled;
+			if (!bEnabled)
+				m_bAICooldownActive = false;  // Cancel active cooldown when leaving production mode
+			Log(LOG_INFO, bEnabled ? "SetProductionMode - Production mode enabled" : "SetProductionMode - Production mode disabled");
 		}
 		LeaveCriticalSection(&m_csPausedPlayers);
 	}
 	else
 	{
-		// Otherwise, create echo response with original message
-		// Use the write buffer for the response
+		// Any other type is answered with an echo response
 		m_pMainThreadWriteBuffer->clear();
 		(*m_pMainThreadWriteBuffer)["type"] = "echo_response";
 		(*m_pMainThreadWriteBuffer)["original"] = messageType;  // std::string - safe copy
 		(*m_pMainThreadWriteBuffer)["timestamp"] = GetTickCount();
 		(*m_pMainThreadWriteBuffer)["turn"] = GC.getGame().getElapsedGameTurns();
 
-		// Send the response back to the Bridge Service
 		SendMessage(*m_pMainThreadWriteBuffer);
 	}
 
@@ -2102,14 +1921,14 @@ bool CvConnectionService::RouteMessage(const std::string& messageJson, bool bUiP
 }
 
 // Handle Lua execute command from Bridge Service
-void CvConnectionService::HandleLuaExecute(const char* script, const char* id, LuaExecutionContext eContext)
+void CvConnectionService::HandleLuaExecute(const char* script, const char* id, bool bClient)
 {
 	std::stringstream logMsg;
 	logMsg << "HandleLuaExecute - Executing script for id: " << id
-		<< ", pump=" << PumpName() << ", target: " << (eContext == LUA_CONTEXT_CLIENT ? "client" : "gameplay");
+		<< ", pump=" << PumpName() << ", target: " << (bClient ? "client" : "gameplay");
 	Log(LOG_DEBUG, logMsg.str().c_str());
 
-	lua_State* pLuaState = eContext == LUA_CONTEXT_CLIENT ? m_pLuaState : m_pGameplayState;
+	lua_State* pLuaState = bClient ? m_pLuaState : m_pGameplayState;
 	BridgeLuaLock lock(IsLocalGameplay(pLuaState));
 
 	// Vox Deorum: Anything already on this state belongs to a caller further out, not to
@@ -2120,7 +1939,6 @@ void CvConnectionService::HandleLuaExecute(const char* script, const char* id, L
 	// Execute the Lua script using luaL_dostring (which is luaL_loadstring + lua_pcall)
 	int result = luaL_dostring(pLuaState, script);
 
-	// Process the Lua execution result
 	ProcessLuaResult(pLuaState, result, id, iStackBase);
 }
 
@@ -2138,110 +1956,90 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 	std::stringstream logMsg;
 	logMsg << "HandleLuaCall - Calling function '" << functionName << "' for id: " << id;
 
-	// Look up the registered function
 	EnterCriticalSection(&m_csFunctions);
 	
-	std::map<std::string, LuaFunctionInfo>::iterator it = m_registeredFunctions.find(functionName);
+	std::map<std::string, lua_State*>::iterator it = m_registeredFunctions.find(functionName);
 	if (it == m_registeredFunctions.end())
 	{
 		// Function not found
 		LeaveCriticalSection(&m_csFunctions);
-		
-		// Send error response using write buffer
-		m_pMainThreadWriteBuffer->clear();
-		(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
-		(*m_pMainThreadWriteBuffer)["id"] = id;
-		(*m_pMainThreadWriteBuffer)["success"] = false;
-		
+
 		std::stringstream errorMsg;
 		errorMsg << "Function '" << functionName << "' not found";
-		(*m_pMainThreadWriteBuffer)["error"]["code"] = "INVALID_FUNCTION";
-		(*m_pMainThreadWriteBuffer)["error"]["message"] = errorMsg.str();
-		
-		SendMessage(*m_pMainThreadWriteBuffer);
-		
+		SendLuaError(id, "INVALID_FUNCTION", errorMsg.str());
+
 		logMsg.str("");
 		logMsg << "HandleLuaCall - Function '" << functionName << "' not found";
 		Log(LOG_WARNING, logMsg.str().c_str());
 		return;
 	}
-	
-	// Get the function info
-	LuaFunctionInfo funcInfo = it->second;
+
+	lua_State* const pState = it->second;
 	LeaveCriticalSection(&m_csFunctions);
-	logMsg << ", owner=" << funcInfo.pLuaState << ", pump="
+	logMsg << ", owner=" << pState << ", pump="
 		<< PumpName();
 	Log(LOG_DEBUG, logMsg.str().c_str());
-	
-	BridgeLuaLock lock(IsLocalGameplay(funcInfo.pLuaState));
+
+	BridgeLuaLock lock(IsLocalGameplay(pState));
 
 	// Vox Deorum: Record the frame as it stands before we push anything. This state can
 	// already be mid-call — a Lua function reached through an earlier lua_call may be
 	// sitting inside Game.CallExternal, whose wait loop is what drained us — and its
 	// arguments are on this same frame. See ProcessLuaResult's declaration.
-	const int iStackBase = lua_gettop(funcInfo.pLuaState);
+	const int iStackBase = lua_gettop(pState);
 
 	// Push the function from our private registry table. If the entry is gone, answer
 	// INVALID_FUNCTION so the MCP server registers it again and retries.
-	if (!PushPrivateFunction(funcInfo.pLuaState, s_szFunctionsKey, functionName))
+	if (!PushPrivateFunction(pState, s_szFunctionsKey, functionName))
 	{
-		m_pMainThreadWriteBuffer->clear();
-		(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
-		(*m_pMainThreadWriteBuffer)["id"] = id;
-		(*m_pMainThreadWriteBuffer)["success"] = false;
-
 		std::stringstream errorMsg;
 		errorMsg << "Function '" << functionName << "' is registered but missing from the Lua registry";
-		(*m_pMainThreadWriteBuffer)["error"]["code"] = "INVALID_FUNCTION";
-		(*m_pMainThreadWriteBuffer)["error"]["message"] = errorMsg.str();
-
-		SendMessage(*m_pMainThreadWriteBuffer);
+		SendLuaError(id, "INVALID_FUNCTION", errorMsg.str());
 		Log(LOG_WARNING, ("HandleLuaCall - " + errorMsg.str()).c_str());
 		return;
 	}
 
-	// Push arguments onto the Lua stack
 	int argCount = 0;
 	for (JsonArray::iterator argIt = args.begin(); argIt != args.end(); ++argIt)
 	{
-		ConvertJsonToLuaValue(funcInfo.pLuaState, *argIt);
+		ConvertJsonToLuaValue(pState, *argIt);
 		argCount++;
 	}
 
-	// Call the function (argCount args, LUA_MULTRET results)
-	int result = lua_pcall(funcInfo.pLuaState, argCount, LUA_MULTRET, 0);
+	int result = lua_pcall(pState, argCount, LUA_MULTRET, 0);
 
-	// Process the result
-	ProcessLuaResult(funcInfo.pLuaState, result, id, iStackBase);
+	ProcessLuaResult(pState, result, id, iStackBase);
+}
+
+// Answer a Lua request with an error lua_response
+void CvConnectionService::SendLuaError(const char* id, const char* code, const std::string& message)
+{
+	m_pMainThreadWriteBuffer->clear();
+	(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
+	(*m_pMainThreadWriteBuffer)["id"] = id;
+	(*m_pMainThreadWriteBuffer)["success"] = false;
+	(*m_pMainThreadWriteBuffer)["error"]["code"] = code;
+	(*m_pMainThreadWriteBuffer)["error"]["message"] = message;
+	SendMessage(*m_pMainThreadWriteBuffer);
 }
 
 // Process the result of a Lua script execution
 void CvConnectionService::ProcessLuaResult(lua_State* L, int executionResult, const char* id, int iStackBase)
 {
-	// Build the response JSON using the write buffer
 	m_pMainThreadWriteBuffer->clear();
 	(*m_pMainThreadWriteBuffer)["type"] = "lua_response";
 	(*m_pMainThreadWriteBuffer)["id"] = id;
 
 	if (executionResult == 0)
 	{
-		// Script executed successfully
 		(*m_pMainThreadWriteBuffer)["success"] = true;
 
 		// Vox Deorum: Results are what this call left above iStackBase, never the whole
-		// frame. lua_gettop is relative to the innermost C function, so on a state already
-		// suspended inside Game.CallExternal the old whole-frame read counted that call's
-		// own arguments as results, serialized them, and then popped them out from under
-		// it — corrupting the frame it resumes into.
-		int numResults = lua_gettop(L) - iStackBase;
-		if (numResults < 0)
-		{
-			numResults = 0;
-		}
-
+		// frame. lua_gettop is relative to the innermost C function, so a state suspended
+		// inside Game.CallExternal still holds that call's own arguments below the base.
+		const int numResults = lua_gettop(L) - iStackBase;
 		if (numResults > 0)
 		{
-			// Use the shared conversion function (starting just above the saved base)
 			ConvertLuaValuesInDocument(L, iStackBase + 1, numResults, *m_pMainThreadWriteBuffer, "result");
 		}
 
@@ -2254,7 +2052,6 @@ void CvConnectionService::ProcessLuaResult(lua_State* L, int executionResult, co
 	}
 	else
 	{
-		// Script execution failed
 		(*m_pMainThreadWriteBuffer)["success"] = false;
 
 		const char* errorMsg = lua_tostring(L, -1);
@@ -2271,22 +2068,15 @@ void CvConnectionService::ProcessLuaResult(lua_State* L, int executionResult, co
 		lua_settop(L, iStackBase);
 	}
 
-	// Send the response
 	SendMessage(*m_pMainThreadWriteBuffer);
 
-	// Garbage collect
 	lua_gc(L, LUA_GCCOLLECT, 0);
 }
 
 // Shared function to convert Lua values to fill a key in a JsonDocument
 void CvConnectionService::ConvertLuaValuesInDocument(lua_State* L, int firstIndex, int numValues, DynamicJsonDocument& parent, const char* key)
 {
-	if (numValues <= 0)
-	{
-		// No values - set to null
-		parent[key] = (char*)0;
-	}
-	else if (numValues == 1)
+	if (numValues == 1)
 	{
 		// Single value - convert directly
 		ConvertLuaToJsonValue(L, firstIndex, parent.as<JsonObject>(), key);
@@ -2412,6 +2202,24 @@ static void PrepareEventReplay(lua_State* L, EventLuaConversion& retry)
 	retry.iLookupFunction = lua_gettop(L);
 }
 
+// Store a value under key in an object, append it to an array, or set it on the parent.
+template <typename T>
+static void SetJsonValue(JsonVariant parent, const char* key, T value)
+{
+	if (key && parent.is<JsonObject>())
+	{
+		parent[key] = value;
+	}
+	else if (parent.is<JsonArray>())
+	{
+		parent.add(value);
+	}
+	else
+	{
+		parent.set(value);
+	}
+}
+
 // Convert a Lua value at the given stack index to a JsonVariant
 // parent: The parent JsonVariant (object or array) that will contain this value
 // key: The key/index to use when adding to parent ((char*)0 for direct assignment)
@@ -2430,94 +2238,33 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 	switch (type)
 	{
 	case LUA_TNIL:
-		if (key && parent.is<JsonObject>())
-		{
-			parent[key] = (char*)0;
-		}
-		else if (parent.is<JsonArray>())
-		{
-			parent.add((char*)0);
-		}
-		else
-		{
-			parent.set((char*)0);
-		}
+	default:
+		SetJsonValue(parent, key, (char*)0);
 		break;
-		
+
 	case LUA_TBOOLEAN:
-		{
-			bool bValue = lua_toboolean(L, index) != 0;
-			if (key && parent.is<JsonObject>())
-			{
-				parent[key] = bValue;
-			}
-			else if (parent.is<JsonArray>())
-			{
-				parent.add(bValue);
-			}
-			else
-			{
-				parent.set(bValue);
-			}
-		}
+		SetJsonValue(parent, key, lua_toboolean(L, index) != 0);
 		break;
-		
+
 	case LUA_TNUMBER:
 		{
 			double num = lua_tonumber(L, index);
 			// Check if it's an integer
 			if (num == floor(num) && num >= INT_MIN && num <= INT_MAX)
 			{
-				int intNum = static_cast<int>(num);
-				if (key && parent.is<JsonObject>())
-				{
-					parent[key] = intNum;
-				}
-				else if (parent.is<JsonArray>())
-				{
-					parent.add(intNum);
-				}
-				else
-				{
-					parent.set(intNum);
-				}
+				SetJsonValue(parent, key, static_cast<int>(num));
 			}
 			else
 			{
-				if (key && parent.is<JsonObject>())
-				{
-					parent[key] = num;
-				}
-				else if (parent.is<JsonArray>())
-				{
-					parent.add(num);
-				}
-				else
-				{
-					parent.set(num);
-				}
+				SetJsonValue(parent, key, num);
 			}
 		}
 		break;
-		
+
 	case LUA_TSTRING:
-		{
-			const char* str = lua_tostring(L, index);
-			if (key && parent.is<JsonObject>())
-			{
-				parent[key] = (str ? str : "");
-			}
-			else if (parent.is<JsonArray>())
-			{
-				parent.add(str ? str : "");
-			}
-			else
-			{
-				parent.set(str ? str : "");
-			}
-		}
+		SetJsonValue(parent, key, lua_tostring(L, index));
 		break;
-		
+
 	case LUA_TTABLE:
 		{
 			// Check if it's an array or object
@@ -2596,7 +2343,7 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 				}
 			}
 			
-			if (isArray && maxIndex > 0)
+			if (isArray)
 			{
 				// Create JSON array
 				JsonArray arr;
@@ -2618,18 +2365,7 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 					if (retry)
 						throw CAPTURE_POOL_FULL;
 					service.Log(CvConnectionService::LOG_ERROR, "ConvertLuaToJsonValue - Failed to create JSON array!");
-					if (key && parent.is<JsonObject>())
-					{
-						parent[key] = (char*)0;
-					}
-					else if (parent.is<JsonArray>())
-					{
-						parent.add((char*)0);
-					}
-					else
-					{
-						parent.set((char*)0);
-					}
+					SetJsonValue(parent, key, (char*)0);
 					break;
 				}
 				
@@ -2666,22 +2402,9 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 					if (retry)
 						throw CAPTURE_POOL_FULL;
 					service.Log(CvConnectionService::LOG_ERROR, "ConvertLuaToJsonValue - Failed to create JSON object!");
-					if (key && parent.is<JsonObject>())
-					{
-						parent[key] = (char*)0;
-					}
-					else if (parent.is<JsonArray>())
-					{
-						parent.add((char*)0);
-					}
-					else
-					{
-						parent.set((char*)0);
-					}
+					SetJsonValue(parent, key, (char*)0);
 					break;
 				}
-				
-				int objectKeyCount = 0;
 
 				lua_pushnil(L);
 				while (lua_next(L, index) != 0)
@@ -2728,30 +2451,21 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 						key = keyStorage.c_str();
 					}
 					
-					if (key)
+					// Add key-value pair to object
+					// For dynamic keys, we need to store them in the JSON object first
+					// to ensure the string remains valid during recursive calls
+					if (!keyStorage.empty())
 					{
-						objectKeyCount++;
-						// Add key-value pair to object
-						// For dynamic keys, we need to store them in the JSON object first
-						// to ensure the string remains valid during recursive calls
-						if (!keyStorage.empty())
-						{
-							// Use the string directly with ArduinoJson to ensure it makes a copy
-							obj[keyStorage] = JsonVariant();
-							ConvertLuaValue(service, L, valueIndex, obj[keyStorage], (char*)0, retry);
-						}
-						else
-						{
-							// For string literals and lua strings, use the key directly
-							ConvertLuaValue(service, L, valueIndex, obj, key, retry);
-						}
+						// Use the string directly with ArduinoJson to ensure it makes a copy
+						obj[keyStorage] = JsonVariant();
+						ConvertLuaValue(service, L, valueIndex, obj[keyStorage], (char*)0, retry);
 					}
 					else
 					{
-						// Log warning about skipped key
-						service.Log(CvConnectionService::LOG_WARNING, "ConvertLuaToJsonValue - Skipped table entry with null key");
+						// For string literals and lua strings, use the key directly
+						ConvertLuaValue(service, L, valueIndex, obj, key, retry);
 					}
-					
+
 					lua_pop(L, 1); // Pop value, keep key for next iteration
 				}
 			}
@@ -2766,33 +2480,7 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 			// These types cannot be serialized to JSON - store as string description
 			std::stringstream ss;
 			ss << "<" << lua_typename(L, type) << ">";
-			if (key && parent.is<JsonObject>())
-			{
-				parent[key] = ss.str();
-			}
-			else if (parent.is<JsonArray>())
-			{
-				parent.add(ss.str());
-			}
-			else
-			{
-				parent.set(ss.str());
-			}
-		}
-		break;
-		
-	default:
-		if (key && parent.is<JsonObject>())
-		{
-			parent[key] = (char*)0;
-		}
-		else if (parent.is<JsonArray>())
-		{
-			parent.add((char*)0);
-		}
-		else
-		{
-			parent.set((char*)0);
+			SetJsonValue(parent, key, ss.str());
 		}
 		break;
 	}
@@ -2800,7 +2488,7 @@ static void ConvertLuaValue(CvConnectionService& service, lua_State* L, int inde
 		retry->Check(L);
 }
 
-// Non-event messages retain the existing general conversion behavior.
+// Non-event messages use the general conversion, without replay.
 void CvConnectionService::ConvertLuaToJsonValue(lua_State* L, int index, JsonVariant parent, const char* key)
 {
 	ConvertLuaValue(*this, L, index, parent, key, NULL);
@@ -2810,17 +2498,9 @@ void CvConnectionService::ConvertLuaToJsonValue(lua_State* L, int index, JsonVar
 // Convert a JSON value to Lua and push it onto the stack
 void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant& value)
 {
-	if (value.isNull())
-	{
-		lua_pushnil(L);
-	}
-	else if (value.is<bool>())
+	if (value.is<bool>())
 	{
 		lua_pushboolean(L, value.as<bool>() ? 1 : 0);
-	}
-	else if (value.is<int>())
-	{
-		lua_pushnumber(L, value.as<int>());
 	}
 	else if (value.is<double>())
 	{
@@ -2864,7 +2544,7 @@ void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant&
 	}
 	else
 	{
-		// Unknown type, push nil
+		// Null or unknown type, push nil
 		lua_pushnil(L);
 	}
 }
@@ -2993,10 +2673,10 @@ bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 
 	// Check for existing registration and clear it from the old state's table, in case it
 	// was registered from a state with a different registry
-	std::map<std::string, LuaFunctionInfo>::iterator it = m_registeredFunctions.find(name);
+	std::map<std::string, lua_State*>::iterator it = m_registeredFunctions.find(name);
 	if (it != m_registeredFunctions.end())
 	{
-		ClearPrivateEntry(it->second.pLuaState, s_szFunctionsKey, name);
+		ClearPrivateEntry(it->second, s_szFunctionsKey, name);
 
 		char buffer[512];
 		sprintf_s(buffer, sizeof(buffer), "Overwriting existing registration for function: %s", name);
@@ -3008,24 +2688,19 @@ bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	SetPrivateEntry(L, s_szFunctionsKey, name);
 
 	// A gameplay coroutine shares the registry but can disappear after registration.
-	LuaFunctionInfo info;
-	info.pLuaState = pOwner;
-	info.strDescription = "Registered from Lua";  // Could be enhanced with optional description parameter
-
-	m_registeredFunctions[name] = info;
+	m_registeredFunctions[name] = pOwner;
 	if (bCapture)
 		SelectEventCapture(name + s_uiCapturePrefixLength, true);
 	LeaveCriticalSection(&m_csFunctions);
 
-	// Send registration notification to Bridge
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_register";
 	message["function"] = name;
-	message["description"] = info.strDescription.c_str();
+	message["description"] = "Registered from Lua";
 	SendMessage(message);
 
 	char buffer[512];
-	sprintf_s(buffer, sizeof(buffer), "Registered Lua function: %s (owner=%p)", name, info.pLuaState);
+	sprintf_s(buffer, sizeof(buffer), "Registered Lua function: %s (owner=%p)", name, pOwner);
 	Log(LOG_INFO, buffer);
 	return true;
 }
@@ -3036,13 +2711,12 @@ void CvConnectionService::UnregisterLuaFunction(const char* name)
 {
 	EnterCriticalSection(&m_csFunctions);
 
-	std::map<std::string, LuaFunctionInfo>::iterator it = m_registeredFunctions.find(name);
+	std::map<std::string, lua_State*>::iterator it = m_registeredFunctions.find(name);
 	if (it != m_registeredFunctions.end())
 	{
 		// Clear the function from our private registry table
-		ClearPrivateEntry(it->second.pLuaState, s_szFunctionsKey, name);
+		ClearPrivateEntry(it->second, s_szFunctionsKey, name);
 
-		// Remove from map
 		m_registeredFunctions.erase(it);
 		if (IsCaptureName(name))
 			SelectEventCapture(name + s_uiCapturePrefixLength, false);
@@ -3054,12 +2728,11 @@ void CvConnectionService::UnregisterLuaFunction(const char* name)
 
 	LeaveCriticalSection(&m_csFunctions);
 
-	// Send unregistration notification to Bridge
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_unregister";
 	message["function"] = name;
 	SendMessage(message);
-}\
+}
 
 // Vox Deorum: Inputs and results of one protected capture call.
 struct CaptureCall
@@ -3585,9 +3258,9 @@ void CvConnectionService::CaptureEvent(const char* eventName, const JsonVariant&
 		const std::string strFunction = std::string(s_szCapturePrefix) + eventName;
 		lua_State* L = m_pGameplayState;
 		EnterCriticalSection(&m_csFunctions);
-		std::map<std::string, LuaFunctionInfo>::const_iterator it = m_registeredFunctions.find(strFunction);
+		std::map<std::string, lua_State*>::const_iterator it = m_registeredFunctions.find(strFunction);
 		const bool bRegistered = it != m_registeredFunctions.end();
-		const bool bGameplay = bRegistered && L != NULL && it->second.pLuaState == L;
+		const bool bGameplay = bRegistered && L != NULL && it->second == L;
 		LeaveCriticalSection(&m_csFunctions);
 
 		// Unregistered since the hook looked it up: send the event as if never selected.
@@ -3696,9 +3369,78 @@ void CvConnectionService::CaptureEvent(const char* eventName, const JsonVariant&
 	}
 }
 
+// Destination of one event argument: a named member of a payload object.
+struct EventMemberSink
+{
+	JsonObject object;
+	const char* name;
+
+	EventMemberSink(const JsonObject& target, const char* memberName) : object(target), name(memberName) {}
+
+	// Store the value as the named member.
+	template <typename T> void Add(T value) { object[name] = value; }
+};
+
+// Destination of one event argument: the next element of a payload array.
+struct EventElementSink
+{
+	JsonArray array;
+
+	explicit EventElementSink(const JsonArray& target) : array(target) {}
+
+	// Append the value.
+	template <typename T> void Add(T value) { array.add(value); }
+};
+
+// Read one event argument of any type into a sink. A failed read adds nothing. With
+// bAsBool, an integer is stored as a boolean.
+template <typename TSink>
+static void ReadEventArg(ICvEngineScriptSystemArgs1* args, unsigned int argIndex, bool bAsBool, TSink sink)
+{
+	switch (args->GetType(argIndex))
+	{
+	case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
+		{
+			bool bValue;
+			if (args->GetBool(argIndex, bValue))
+				sink.Add(bValue);
+		}
+		break;
+	case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
+		{
+			int iValue;
+			if (args->GetInt(argIndex, iValue))
+			{
+				if (bAsBool)
+					sink.Add(iValue != 0);
+				else
+					sink.Add(iValue);
+			}
+		}
+		break;
+	case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
+		{
+			float fValue;
+			if (args->GetFloat(argIndex, fValue))
+				sink.Add(fValue);
+		}
+		break;
+	case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
+		{
+			char* szValue;
+			if (args->GetString(argIndex, szValue))
+				sink.Add(szValue);
+		}
+		break;
+	case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
+		sink.Add((char*)0);
+		break;
+	}
+}
+
 // Held hook inputs are valid for the synchronous forwarding call. Build the
-// schema payload exactly as before, and add held Lua results only after the
-// callback has run on a complete payload.
+// schema payload, and add held Lua results only after the callback has run on a
+// complete payload.
 struct HookConversion
 {
 	CvConnectionService& service;
@@ -3718,7 +3460,7 @@ struct HookConversion
 		  argCount(arguments ? arguments->Count() : 0), processed(0), L(NULL),
 		  extra(0), visibility(0), reuse(false) {}
 
-	// Rebuild the original schema fields on a larger document.
+	// Build the schema fields, again on each larger document.
 	void BuildPayload(DynamicJsonDocument& message)
 	{
 		message["id"] = eventId;
@@ -3727,7 +3469,7 @@ struct HookConversion
 		JsonObject payload = message.createNestedObject("payload");
 		if (args != NULL)
 		{
-			if (propertyNames && argCount > 0)
+			if (propertyNames)
 			{
 				// We have a schema - parse arguments directly into named properties
 				unsigned int propIndex = 0;
@@ -3771,7 +3513,6 @@ struct HookConversion
 								{
 									JsonObject obj = arr.createNestedObject();
 
-									// For each property in the object schema
 									for (int objProp = 0; !message.overflowed() && objProp < objectPropCount && argIndex < argCount; objProp++)
 									{
 										const char* objPropName = propertyNames[propIndex + objProp];
@@ -3779,51 +3520,8 @@ struct HookConversion
 										// Skip type prefixes when creating JSON keys
 										if (*objPropName == '!' || *objPropName == '*') objPropName++;
 
-										// Check if this is a boolean property
 										bool isBoolProp = (propertyNames[propIndex + objProp][0] == '!');
-
-										ICvEngineScriptSystemArgs1::ArgType argType = args->GetType(argIndex);
-
-										switch (argType)
-										{
-										case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
-											{
-												bool bValue;
-												if (args->GetBool(argIndex, bValue))
-													obj[objPropName] = bValue;
-											}
-											break;
-										case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
-											{
-												int iValue;
-												if (args->GetInt(argIndex, iValue))
-												{
-													// If schema marks this as boolean but we got int, convert
-													if (isBoolProp)
-														obj[objPropName] = (iValue != 0);
-													else
-														obj[objPropName] = iValue;
-												}
-											}
-											break;
-										case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
-											{
-												float fValue;
-												if (args->GetFloat(argIndex, fValue))
-													obj[objPropName] = fValue;
-											}
-											break;
-										case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
-											{
-												char* szValue;
-												if (args->GetString(argIndex, szValue))
-													obj[objPropName] = szValue;
-											}
-											break;
-										case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
-											obj[objPropName] = (char*)NULL;
-											break;
-										}
+										ReadEventArg(args, argIndex, isBoolProp, EventMemberSink(obj, objPropName));
 										argIndex++;
 									}
 								}
@@ -3836,43 +3534,7 @@ struct HookConversion
 								// No object schema - read as simple array of values
 								for (int i = 0; !message.overflowed() && i < itemCount && argIndex < argCount; i++)
 								{
-									// Add values based on their type
-									ICvEngineScriptSystemArgs1::ArgType argType = args->GetType(argIndex);
-
-									switch (argType)
-									{
-									case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
-										{
-											bool bValue;
-											if (args->GetBool(argIndex, bValue))
-												arr.add(bValue);
-										}
-										break;
-									case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
-										{
-											int iValue;
-											if (args->GetInt(argIndex, iValue))
-												arr.add(iValue);
-										}
-										break;
-									case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
-										{
-											float fValue;
-											if (args->GetFloat(argIndex, fValue))
-												arr.add(fValue);
-										}
-										break;
-									case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
-										{
-											char* szValue;
-											if (args->GetString(argIndex, szValue))
-												arr.add(szValue);
-										}
-										break;
-									case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
-										arr.add((char*)NULL);
-										break;
-									}
+									ReadEventArg(args, argIndex, false, EventElementSink(arr));
 									argIndex++;
 								}
 							}
@@ -3883,52 +3545,7 @@ struct HookConversion
 						// Check if this is a boolean property (! prefix in schema)
 						bool isBooleanProperty = (propertyNames[propIndex][0] == '!');
 
-						ICvEngineScriptSystemArgs1::ArgType argType = args->GetType(argIndex);
-
-						switch (argType)
-						{
-						case ICvEngineScriptSystemArgs1::ARGTYPE_BOOL:
-							{
-								bool bValue;
-								if (args->GetBool(argIndex, bValue))
-									payload[propName] = bValue;
-							}
-							break;
-						case ICvEngineScriptSystemArgs1::ARGTYPE_INT:
-							{
-								int iValue;
-								if (args->GetInt(argIndex, iValue))
-								{
-									// Convert integer to boolean if schema indicates boolean property
-									if (isBooleanProperty)
-									{
-										payload[propName] = (iValue != 0);
-									}
-									else
-									{
-										payload[propName] = iValue;
-									}
-								}
-							}
-							break;
-						case ICvEngineScriptSystemArgs1::ARGTYPE_FLOAT:
-							{
-								float fValue;
-								if (args->GetFloat(argIndex, fValue))
-									payload[propName] = fValue;
-							}
-							break;
-						case ICvEngineScriptSystemArgs1::ARGTYPE_STRING:
-							{
-								char* szValue;
-								if (args->GetString(argIndex, szValue))
-									payload[propName] = szValue;
-							}
-							break;
-						case ICvEngineScriptSystemArgs1::ARGTYPE_NULL:
-							payload[propName] = (char*)NULL;
-							break;
-						}
+						ReadEventArg(args, argIndex, isBooleanProperty, EventMemberSink(payload, propName));
 						argIndex++;
 					}
 
@@ -4067,7 +3684,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		"BattleStarted",
 		"BattleJoined",
 		"BattleFinished",
-		"GameCoreTestVictory",
 		"PlayerEndTurnInitiated",
 		"PlayerEndTurnCompleted",
 		"UnitPrekill",
@@ -4088,7 +3704,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		NULL  // Null terminator
 	};
 
-	// Check if this event is blacklisted
 	for (int i = 0; eventBlacklist[i] != NULL; i++)
 	{
 		if (strcmp(eventName, eventBlacklist[i]) == 0)
@@ -4096,7 +3711,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 			// Process messages from the Connection Service
 			ProcessMessages();
 
-			// Skip blacklisted events
 			return;
 		}
 	}
@@ -4129,7 +3743,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 				return;
 		}
 
-		// Generate event ID based on turn and sequence
 		eventId = GenerateEventId();
 		hasId = true;
 
@@ -4152,7 +3765,7 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 		}
 
 		EnterCriticalSection(&m_csFunctions);
-		std::map<std::string, LuaFunctionInfo>::iterator luaIt = m_registeredFunctions.find("!PostProcessGameEvent");
+		std::map<std::string, lua_State*>::iterator luaIt = m_registeredFunctions.find("!PostProcessGameEvent");
 		bool hasPostProcessor = (luaIt != m_registeredFunctions.end());
 		// Vox Deorum: A short in-place comparison, so an unselected hook allocates nothing.
 		size_t captureCapacity = 0;
@@ -4166,17 +3779,13 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 				break;
 			}
 		}
-		LuaFunctionInfo postProcessorInfo;
-		if (hasPostProcessor)
-		{
-			postProcessorInfo = luaIt->second;
-		}
+		lua_State* const pPostProcessorState = hasPostProcessor ? luaIt->second : NULL;
 		LeaveCriticalSection(&m_csFunctions);
 
 		std::string frame;
 		if (baseResult == CAPTURE_OK && hasPostProcessor)
 		{
-			lua_State* L = postProcessorInfo.pLuaState;
+			lua_State* L = pPostProcessorState;
 			BridgeLuaLock lock(IsLocalGameplay(L));
 			EventStack stack(L);
 			PostProcessCall call(conversion, message, baseCapacity, frame, captureCapacity != 0);
@@ -4241,16 +3850,8 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 				if (queueSize >= 5) {
 					// Vox Deorum: Release game core lock during throttle sleep to avoid
 					// blocking the UI thread for 20ms (which increases lock contention)
-					bool bHadLock = gDLL->HasGameCoreLock();
-					if (bHadLock)
-					{
-						ReleaseBridgeGameCoreLock();
-					}
+					BridgeLuaLock yieldCore(false);
 					Sleep(20);
-					if (bHadLock)
-					{
-						gDLL->GetGameCoreLock();
-					}
 				}
 				if (captureCapacity)
 				{
@@ -4294,44 +3895,6 @@ void CvConnectionService::ForwardGameEvent(const char* eventName, ICvEngineScrip
 
 	// Process messages from the Connection Service
 	ProcessMessages();
-}
-
-// Convert the caller-owned C++ payload into a new event envelope.
-struct CppBroadcastConversion
-{
-	const char* event;
-	const DynamicJsonDocument& payload;
-
-	CppBroadcastConversion(const char* name, const DynamicJsonDocument& data)
-		: event(name), payload(data) {}
-
-	EventResult operator()(DynamicJsonDocument& doc)
-	{
-		doc["type"] = "game_event";
-		doc["event"] = event;
-		doc["payload"] = payload.as<JsonVariantConst>();
-		return CAPTURE_OK;
-	}
-};
-
-// Broadcast a custom event from C++ through the common event frame writer.
-void CvConnectionService::BroadcastEvent(const char* eventName, const DynamicJsonDocument& payload)
-{
-	CppBroadcastConversion conversion(eventName, payload);
-	std::auto_ptr<DynamicJsonDocument> doc;
-	size_t capacity = s_uiFirstEventPool;
-	EventResult result = GrowEventDocument(doc, capacity, conversion);
-	std::string frame;
-	if (result == CAPTURE_OK)
-		result = SerializeBase(*doc, false, frame);
-	LogBaseResult(*this, "BroadcastEvent", eventName, false, 0, result, capacity);
-	if (result == CAPTURE_OK)
-	{
-		if (m_bInitialized)
-			QueueOutgoingMessage(frame, s_lAnyConnection);
-		else
-			Log(LOG_WARNING, "SendMessage - Cannot send message, service not initialized");
-	}
 }
 
 // Hold the ID and all native buffer owners outside the protected Lua frame.
@@ -4425,7 +3988,7 @@ int CvConnectionService::BroadcastEventFromLua(lua_State* L)
 }
 
 // Register an external function that can be called from Lua
-void CvConnectionService::RegisterExternalFunction(const char* name, bool bAsync)
+void CvConnectionService::RegisterExternalFunction(const char* name)
 {
 	if (!name || strlen(name) == 0)
 	{
@@ -4434,34 +3997,13 @@ void CvConnectionService::RegisterExternalFunction(const char* name, bool bAsync
 	}
 
 	EnterCriticalSection(&m_csExternalFunctions);
-	
-	// Check if already registered
-	std::map<std::string, ExternalFunctionInfo>::iterator it = m_externalFunctions.find(name);
-	if (it != m_externalFunctions.end())
-	{
-		// Update existing registration
-		it->second.bAsync = bAsync;
-		it->second.bRegistered = true;
-		
-		std::stringstream ss;
-		ss << "RegisterExternalFunction - Updated existing registration for '" << name << "'";
-		Log(LOG_DEBUG, ss.str().c_str());
-	}
-	else
-	{
-		// Add new registration
-		ExternalFunctionInfo info;
-		info.strName = name;
-		info.bAsync = bAsync;
-		info.bRegistered = true;
-		
-		m_externalFunctions[name] = info;
-		
-		std::stringstream ss;
-		ss << "RegisterExternalFunction - Added new registration for '" << name << "'";
-		Log(LOG_DEBUG, ss.str().c_str());
-	}
-	
+
+	const bool bAdded = m_externalFunctions.insert(name).second;
+	std::stringstream ss;
+	ss << "RegisterExternalFunction - " << (bAdded ? "Added new" : "Updated existing")
+		<< " registration for '" << name << "'";
+	Log(LOG_DEBUG, ss.str().c_str());
+
 	LeaveCriticalSection(&m_csExternalFunctions);
 }
 
@@ -4475,12 +4017,8 @@ void CvConnectionService::UnregisterExternalFunction(const char* name)
 	}
 	EnterCriticalSection(&m_csExternalFunctions);
 	
-	std::map<std::string, ExternalFunctionInfo>::iterator it = m_externalFunctions.find(name);
-	if (it != m_externalFunctions.end())
+	if (m_externalFunctions.erase(name) != 0)
 	{
-		// Remove the registration
-		m_externalFunctions.erase(it);
-		
 		std::stringstream ss;
 		ss << "UnregisterExternalFunction - Successfully unregistered '" << name << "'";
 		Log(LOG_DEBUG, ss.str().c_str());
@@ -4505,48 +4043,52 @@ bool CvConnectionService::IsExternalFunctionRegistered(const char* name) const
 
 	EnterCriticalSection(const_cast<CRITICAL_SECTION*>(&m_csExternalFunctions));
 	
-	bool bRegistered = false;
-	std::map<std::string, ExternalFunctionInfo>::const_iterator it = m_externalFunctions.find(name);
-	if (it != m_externalFunctions.end())
-	{
-		bRegistered = it->second.bRegistered;
-	}
-	
+	const bool bRegistered = m_externalFunctions.count(name) != 0;
+
 	LeaveCriticalSection(const_cast<CRITICAL_SECTION*>(&m_csExternalFunctions));
 	
 	return bRegistered;
 }
 
-// Generate a unique call ID for async external function calls
-std::string CvConnectionService::GenerateCallId()
-{
-	// Use a combination of thread ID, tick count, and counter to ensure uniqueness
-	std::stringstream ss;
-	ss << "call_" << GetCurrentThreadId() << "_" << GetTickCount() << "_" << m_uiNextCallId++;
-	return ss.str();
-}
-
 // Generate event ID based on turn and sequence
 unsigned long long CvConnectionService::GenerateEventId()
 {
-	// Get current turn from the game
-	unsigned int currentTurn = 0;
-	currentTurn = GC.getGame().getGameTurn();
-	
+	const unsigned int currentTurn = GC.getGame().getGameTurn();
+
 	// If turn has changed, reset event sequence
 	if (currentTurn != m_uiCurrentTurn)
 	{
 		m_uiCurrentTurn = currentTurn;
 		m_uiEventSequence = 1;
 	}
-	
+
 	// Generate event ID: (turn * 1000000) + eventSequence
 	unsigned long long eventId = (unsigned long long)m_uiCurrentTurn * 1000000ULL + m_uiEventSequence;
-	
-	// Increment sequence for next event
 	m_uiEventSequence++;
-	
+
 	return eventId;
+}
+
+// Run a save-data script on the client state and leave its stack as it was
+bool CvConnectionService::RunSaveScript(const char* script, const char* szFailure, std::string* pValue)
+{
+	// Vox Deorum: Must release game core lock before Lua execution to prevent
+	// ABBA deadlock with the UI thread (which holds LuaLock and may need GameCoreLock)
+	BridgeLuaLock lock(false);
+	const int iTop = lua_gettop(m_pLuaState);
+	const bool bSucceeded = luaL_dostring(m_pLuaState, script) == 0;
+	if (!bSucceeded)
+	{
+		std::stringstream ss;
+		ss << szFailure << CleanLuaErrorMessage(lua_tostring(m_pLuaState, -1));
+		Log(LOG_ERROR, ss.str().c_str());
+	}
+	else if (pValue && lua_isstring(m_pLuaState, -1))
+	{
+		*pValue = lua_tostring(m_pLuaState, -1);
+	}
+	lua_settop(m_pLuaState, iTop);
+	return bSucceeded;
 }
 
 // Serialize m_uiEventSequence to database
@@ -4555,49 +4097,20 @@ void CvConnectionService::SerializeEventSequence()
 	// Build Lua script to save event sequence
 	std::stringstream script;
 	script << "local saveDB = Modding.OpenSaveData();\n";
-	script << "-- Create table if not exists\n";
 	script << "for row in saveDB.Query('CREATE TABLE IF NOT EXISTS Deorum(\"ID\" INTEGER NOT NULL PRIMARY KEY, \"Key\" TEXT, \"Value\" TEXT)') do end\n";
-	script << "-- Update or insert EventSequence value\n";
 	script << "for row in saveDB.Query(\"DELETE FROM Deorum WHERE Key == 'EventSequence'\") do end\n";
 	script << "for row in saveDB.Query(\"INSERT INTO Deorum (Key, Value) VALUES ('EventSequence', ?)\", tostring(" << m_uiEventSequence << ")) do end\n";
 
-	// Vox Deorum: Must release game core lock before Lua execution to prevent
-	// ABBA deadlock with the UI thread (which holds LuaLock and may need GameCoreLock)
-	bool bHadLock = gDLL->HasGameCoreLock();
-	if (bHadLock)
-	{
-		ReleaseBridgeGameCoreLock();
-	}
-
-	// Execute the script
-	int result = luaL_dostring(m_pLuaState, script.str().c_str());
-
-	if (result != 0)
-	{
-		const char* errorMsg = lua_tostring(m_pLuaState, -1);
-		std::string cleanedError = CleanLuaErrorMessage(errorMsg);
-		std::stringstream ss;
-		ss << "SerializeEventSequence - Failed to save: " << cleanedError;
-		Log(LOG_ERROR, ss.str().c_str());
-		lua_pop(m_pLuaState, 1);
-	}
-	else
+	if (RunSaveScript(script.str().c_str(), "SerializeEventSequence - Failed to save: ", NULL))
 	{
 		std::stringstream ss;
 		ss << "SerializeEventSequence - Saved event sequence: " << m_uiEventSequence;
 		Log(LOG_DEBUG, ss.str().c_str());
 	}
-
-	// Restore game core lock if we had it
-	if (bHadLock)
-	{
-		gDLL->GetGameCoreLock();
-	}
 }
 
 // Read the persisted game UUID from the Deorum save-data table for
-// recording capture identity. Follows the same lock ordering as the event
-// sequence helpers: the game core lock is released around Lua execution.
+// recording capture identity.
 bool CvConnectionService::TryReadGameUuid(std::string& uuidText)
 {
 	uuidText.clear();
@@ -4614,44 +4127,8 @@ bool CvConnectionService::TryReadGameUuid(std::string& uuidText)
 		"end\n"
 		"return gameId;\n";
 
-	// Vox Deorum: Must release game core lock before Lua execution to prevent
-	// ABBA deadlock with the UI thread (which holds LuaLock and may need GameCoreLock)
-	bool bHadLock = gDLL->HasGameCoreLock();
-	if (bHadLock)
-	{
-		ReleaseBridgeGameCoreLock();
-	}
-
-	int result = luaL_dostring(m_pLuaState, script);
-	bool found = false;
-	if (result != 0)
-	{
-		const char* errorMsg = lua_tostring(m_pLuaState, -1);
-		std::string cleanedError = CleanLuaErrorMessage(errorMsg);
-		std::stringstream ss;
-		ss << "TryReadGameUuid - Failed to load: " << cleanedError;
-		Log(LOG_ERROR, ss.str().c_str());
-		lua_pop(m_pLuaState, 1);
-	}
-	else
-	{
-		if (lua_isstring(m_pLuaState, -1))
-		{
-			const char* valueStr = lua_tostring(m_pLuaState, -1);
-			if (valueStr != NULL && valueStr[0] != '\0')
-			{
-				uuidText = valueStr;
-				found = true;
-			}
-		}
-		lua_pop(m_pLuaState, 1);
-	}
-
-	if (bHadLock)
-	{
-		gDLL->GetGameCoreLock();
-	}
-	return found;
+	RunSaveScript(script, "TryReadGameUuid - Failed to load: ", &uuidText);
+	return !uuidText.empty();
 }
 
 // Deserialize m_uiEventSequence from database
@@ -4660,9 +4137,7 @@ void CvConnectionService::DeserializeEventSequence()
 	// Build Lua script to load event sequence
 	const char* script =
 		"local saveDB = Modding.OpenSaveData();\n"
-		"-- Create table if not exists\n"
 		"for row in saveDB.Query('CREATE TABLE IF NOT EXISTS Deorum(\"ID\" INTEGER NOT NULL PRIMARY KEY, \"Key\" TEXT, \"Value\" TEXT)') do end\n"
-		"-- Try to get existing EventSequence\n"
 		"local eventSequence = nil;\n"
 		"for row in saveDB.Query(\"SELECT Value FROM Deorum WHERE Key == 'EventSequence'\") do\n"
 		"  eventSequence = row.Value;\n"
@@ -4670,48 +4145,12 @@ void CvConnectionService::DeserializeEventSequence()
 		"end\n"
 		"return eventSequence;\n";
 
-	// Vox Deorum: Must release game core lock before Lua execution to prevent
-	// ABBA deadlock with the UI thread (which holds LuaLock and may need GameCoreLock)
-	bool bHadLock = gDLL->HasGameCoreLock();
-	if (bHadLock)
+	std::string value;
+	RunSaveScript(script, "DeserializeEventSequence - Failed to load: ", &value);
+	const unsigned int loadedValue = (unsigned int)atoi(value.c_str());
+	if (loadedValue > 0)
 	{
-		ReleaseBridgeGameCoreLock();
-	}
-
-	// Execute the script
-	int result = luaL_dostring(m_pLuaState, script);
-
-	if (result != 0)
-	{
-		const char* errorMsg = lua_tostring(m_pLuaState, -1);
-		std::string cleanedError = CleanLuaErrorMessage(errorMsg);
-		std::stringstream ss;
-		ss << "DeserializeEventSequence - Failed to load: " << cleanedError;
-		Log(LOG_ERROR, ss.str().c_str());
-		lua_pop(m_pLuaState, 1);
-	}
-	else
-	{
-		// Check if we got a result
-		if (lua_isstring(m_pLuaState, -1))
-		{
-			const char* valueStr = lua_tostring(m_pLuaState, -1);
-			if (valueStr)
-			{
-				unsigned int loadedValue = (unsigned int)atoi(valueStr);
-				if (loadedValue > 0)
-				{
-					m_uiEventSequence = loadedValue;
-				}
-			}
-		}
-		lua_pop(m_pLuaState, 1);
-	}
-
-	// Restore game core lock if we had it
-	if (bHadLock)
-	{
-		gDLL->GetGameCoreLock();
+		m_uiEventSequence = loadedValue;
 	}
 
 	std::stringstream ss;
@@ -4745,60 +4184,24 @@ std::string CvConnectionService::CleanLuaErrorMessage(const char* errorMsg)
 	return cleanedError;
 }
 
-// Static callback function for external calls
-void CvConnectionService::HandleExternalCallCallback(const ExternalCallResult& result, void* userData)
+// Run the callback on top of L's stack with (result, error), and pop it. A callback
+// error is logged and not propagated.
+void CvConnectionService::InvokeExternalCallback(lua_State* L, const ExternalCallResult& result)
 {
-	LuaExternalCallbackData* pData = (LuaExternalCallbackData*)userData;
-	if (pData && pData->L)
+	ProcessExternalCallResult(L, result);
+	if (lua_pcall(L, 2, 0, 0) != 0)
 	{
-		BridgeLuaLock lock(CvConnectionService::GetInstance().IsLocalGameplay(pData->L));
-
-		// Get the callback function from our private registry table
-		if (PushPrivateFunction(pData->L, s_szCallbacksKey, pData->strCallId.c_str()))
-		{
-			// Use shared post-processing
-			CvConnectionService::GetInstance().ProcessExternalCallResult(pData->L, result);
-
-			// Call the callback with 2 arguments (result/nil, error)
-			if (lua_pcall(pData->L, 2, 0, 0) != 0)
-			{
-				// Log error but don't propagate
-				const char* error = lua_tostring(pData->L, -1);
-				std::stringstream logMsg;
-				logMsg << "Error in external call callback: " << (error ? error : "unknown");
-				CvConnectionService::GetInstance().Log(CvConnectionService::LOG_ERROR, logMsg.str().c_str());
-				lua_pop(pData->L, 1);  // Remove error from stack
-			}
-		}
-		else
-		{
-			std::stringstream logMsg;
-			logMsg << "External call callback for " << pData->strCallId << " is missing from the Lua registry";
-			CvConnectionService::GetInstance().Log(CvConnectionService::LOG_WARNING, logMsg.str().c_str());
-		}
-
-		// Clean up the callback entry
-		ClearPrivateEntry(pData->L, s_szCallbacksKey, pData->strCallId.c_str());
-
-
-		// Clean up the callback data
-		delete pData;
+		const char* error = lua_tostring(L, -1);
+		std::stringstream logMsg;
+		logMsg << "Error in external call callback: " << (error ? error : "unknown");
+		Log(LOG_ERROR, logMsg.str().c_str());
+		lua_pop(L, 1);  // Remove error from stack
 	}
 }
 
 // Call an external function (callback extracted from Lua state if present)
 int CvConnectionService::CallExternalFunction(lua_State* L)
 {
-	ExternalCallResult result;
-	result.bSuccess = false;
-	
-	// Validate Lua state
-	if (!L)
-	{
-		Log(LOG_ERROR, "CallExternalFunction - Invalid Lua state provided");
-		return 0;
-	}
-	
 	// Get function name from first argument
 	if (!lua_isstring(L, 1))
 	{
@@ -4813,8 +4216,6 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 	int numArgs = lua_gettop(L);
 	const int callbackIndex = numArgs;
 	bool hasCallback = (numArgs >= 2 && lua_isfunction(L, numArgs));
-	ExternalCallCallback callback = NULL;
-	void* userData = NULL;
 
 	if (hasCallback)
 	{
@@ -4823,84 +4224,73 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 	}
 
 	// Validate the call
-	if (!ValidateExternalCall(functionName, result))
+	const char* szRejection = NULL;
+	if (!m_bInitialized || !m_bClientConnected)
 	{
+		szRejection = "DLL_DISCONNECTED";
+		Log(LOG_WARNING, "ValidateExternalCall - Service not connected");
+	}
+	else if (!IsExternalFunctionRegistered(functionName))
+	{
+		szRejection = "INVALID_FUNCTION";
+		Log(LOG_WARNING, szRejection);
+	}
+
+	if (szRejection)
+	{
+		ExternalCallResult rejected;
+		rejected.bSuccess = false;
+		rejected.strError = szRejection;
+
 		// For async calls, call the callback with an error immediately, straight from the
 		// stack. Validation fails whenever the service is not initialized, so nothing touches
 		// the callback table before Setup has created it.
 		if (hasCallback)
 		{
 			lua_pushvalue(L, callbackIndex);
-			ProcessExternalCallResult(L, result);
-			if (lua_pcall(L, 2, 0, 0) != 0)
-			{
-				const char* error = lua_tostring(L, -1);
-				std::stringstream logMsg;
-				logMsg << "Error in external call callback: " << (error ? error : "unknown");
-				Log(LOG_ERROR, logMsg.str().c_str());
-				lua_pop(L, 1);  // Remove error from stack
-			}
+			InvokeExternalCallback(L, rejected);
 			return 0;
 		}
-		// For sync calls, push error to Lua stack
-		else
-		{
-			lua_pushnil(L);
-			lua_pushstring(L, result.strError.c_str());
-			return 2;  // Pushed nil and error message
-		}
+		ProcessExternalCallResult(L, rejected);
+		return 2;  // Pushed nil and error message
 	}
 
-	// Generate unique call ID (async callbacks are stored under it)
-	std::string callId = GenerateCallId();
+	// Thread ID, tick count and counter keep call IDs unique
+	std::stringstream callIdStream;
+	callIdStream << "call_" << GetCurrentThreadId() << "_" << GetTickCount() << "_" << m_uiNextCallId++;
+	const std::string callId = callIdStream.str();
+
+	PendingExternalCall pendingCall;
+	pendingCall.strFunctionName = functionName;
+	pendingCall.pCallbackState = NULL;
 
 	if (hasCallback)
 	{
-		// Create callback data
-		LuaExternalCallbackData* pCallbackData = new LuaExternalCallbackData;
-		pCallbackData->L = RegistrationOwner(L);
-		pCallbackData->strCallId = callId;
+		pendingCall.pCallbackState = RegistrationOwner(L);
 
 		// Store the callback function in our private registry table under the call ID
 		lua_pushvalue(L, callbackIndex);
 		SetPrivateEntry(L, s_szCallbacksKey, callId.c_str());
-
-		// Set the callback function pointer
-		callback = HandleExternalCallCallback;
-		userData = pCallbackData;
 	}
 
-	// Create a pending call entry
-	PendingExternalCall pendingCall;
-	pendingCall.strCallId = callId;
-	pendingCall.strFunctionName = functionName;
-	pendingCall.pCallback = callback;
-	pendingCall.pUserData = userData;
-	pendingCall.dwTimestamp = GetTickCount();
-	
-	// Add to pending calls map
 	EnterCriticalSection(&m_csPendingCalls);
 	m_pendingExternalCalls[callId] = pendingCall;
 	LeaveCriticalSection(&m_csPendingCalls);
 	
-	// Create the call request message
 	DynamicJsonDocument request(8192);
 	request["type"] = "external_call";
 	request["id"] = callId;
 	request["function"] = functionName;
 	request["async"] = hasCallback;
 	
-	// Convert Lua arguments directly to JSON without intermediate string serialization
 	// Important: numArgs was already decremented if there was a callback, so it doesn't include the callback
 	// Arguments start at index 2 (after function name at index 1)
 	int actualArgCount = numArgs - 1;  // Exclude function name
 	if (actualArgCount > 0)
 	{
-		// Use the shared conversion function to convert Lua values directly to JsonVariant
 		ConvertLuaValuesInDocument(L, 2, actualArgCount, request, "args");
 	}
 	
-	// Send the request
 	SendMessage(request);
 	
 	std::stringstream logMsg;
@@ -4910,7 +4300,6 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 	// For synchronous calls, wait for the result
 	if (!hasCallback)
 	{
-		// Wait for the result to be available in m_syncCallResults
 		const DWORD maxWaitTime = 1000; // 1 second timeout
 		const DWORD startTime = GetTickCount();
 		ExternalCallResult syncResult;
@@ -4937,39 +4326,19 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 			LeaveCriticalSection(&m_csPendingCalls);
 		}
 		
-		// Push result to Lua stack
 		if (resultFound)
 		{
-			// Use shared post-processing which always pushes 2 values (result, error)
+			// Pushes 2 values: result and error
 			ProcessExternalCallResult(L, syncResult);
-			
-			// Always return 2 (result and error/nil)
 			return 2;
 		}
 		else
 		{
-			// Timeout occurred
 			lua_pushnil(L);
 			lua_pushstring(L, "CALL_TIMEOUT");
-			
-			// Clean up the pending call since it timed out
+
 			EnterCriticalSection(&m_csPendingCalls);
-			std::map<std::string, PendingExternalCall>::iterator pendingIt = m_pendingExternalCalls.find(callId);
-			if (pendingIt != m_pendingExternalCalls.end())
-			{
-				// Clean up callback data if present (should not happen for sync calls, but be safe)
-				if (pendingIt->second.pUserData && pendingIt->second.pCallback)
-				{
-					LuaExternalCallbackData* pCallbackData =
-						static_cast<LuaExternalCallbackData*>(pendingIt->second.pUserData);
-					if (pCallbackData && pCallbackData->L)
-					{
-						ClearPrivateEntry(pCallbackData->L, s_szCallbacksKey, pCallbackData->strCallId.c_str());
-						delete pCallbackData;
-					}
-				}
-				m_pendingExternalCalls.erase(pendingIt);
-			}
+			m_pendingExternalCalls.erase(callId);
 			LeaveCriticalSection(&m_csPendingCalls);
 			
 			std::stringstream timeoutMsg;
@@ -4979,30 +4348,14 @@ int CvConnectionService::CallExternalFunction(lua_State* L)
 			return 2;  // Pushed nil and error message
 		}
 	}
-	else
-	{
-		// Async call - callback will handle the result later
-		// IMPORTANT: We must clean up the Lua stack since we're returning 0
-		// The original arguments are still on the stack and need to be removed
-		// We have: function_name, arg1, arg2, ..., argN (callback was already removed from count)
-		// Total items to pop: numArgs (which includes function name but excludes callback)
-		lua_pop(L, numArgs);
-	}
-	
+
 	// Async call - no values pushed (callback will handle the result)
 	return 0;
 }
 
 // Handle external call response from the Bridge Service
-void CvConnectionService::HandleExternalCallResponse(const char* callId, bool bSuccess, const char* error, const char* data)
+void CvConnectionService::HandleExternalCallResponse(const char* callId, bool bSuccess, const std::string& error, const std::string& data)
 {
-	if (!callId)
-	{
-		Log(LOG_ERROR, "HandleExternalCallResponse - Invalid call ID");
-		return;
-	}
-	
-	// Look up the pending call
 	EnterCriticalSection(&m_csPendingCalls);
 	
 	std::map<std::string, PendingExternalCall>::iterator it = m_pendingExternalCalls.find(callId);
@@ -5016,30 +4369,40 @@ void CvConnectionService::HandleExternalCallResponse(const char* callId, bool bS
 		return;
 	}
 	
-	// Get the pending call info
 	PendingExternalCall pendingCall = it->second;
-	
-	// Prepare the result
+
 	ExternalCallResult result;
 	result.bSuccess = bSuccess;
-	result.strError = error ? error : "";
-	result.strData = data ? data : "";
-	
-	// Log the response
+	result.strError = error;
+	result.strData = data;
+
 	std::stringstream logMsg;
 	logMsg << "HandleExternalCallResponse - Received response for '" << pendingCall.strFunctionName 
 	       << "' (ID: " << callId << ", Success: " << (bSuccess ? "true" : "false") << ", Error: " << result.strError << ")";
 	Log(LOG_DEBUG, logMsg.str().c_str());
 	
-	// Check if this is a sync or async call
-	if (pendingCall.pCallback)
+	if (pendingCall.pCallbackState)
 	{
 		// Async call - remove from pending and invoke callback
 		m_pendingExternalCalls.erase(it);
 		LeaveCriticalSection(&m_csPendingCalls);
-		
+
 		// Call the callback outside of critical section
-		pendingCall.pCallback(result, pendingCall.pUserData);
+		lua_State* L = pendingCall.pCallbackState;
+		BridgeLuaLock lock(IsLocalGameplay(L));
+
+		if (PushPrivateFunction(L, s_szCallbacksKey, callId))
+		{
+			InvokeExternalCallback(L, result);
+		}
+		else
+		{
+			std::stringstream missing;
+			missing << "External call callback for " << callId << " is missing from the Lua registry";
+			Log(LOG_WARNING, missing.str().c_str());
+		}
+
+		ClearPrivateEntry(L, s_szCallbacksKey, callId);
 	}
 	else
 	{
@@ -5050,37 +4413,6 @@ void CvConnectionService::HandleExternalCallResponse(const char* callId, bool bS
 	}
 }
 
-// Helper function to validate external call parameters and state
-bool CvConnectionService::ValidateExternalCall(const char* functionName, ExternalCallResult& result)
-{
-	// Check if service is initialized and connected
-	if (!m_bInitialized || !m_bClientConnected)
-	{
-		result.bSuccess = false;
-		result.strError = "DLL_DISCONNECTED";
-		Log(LOG_WARNING, "ValidateExternalCall - Service not connected");
-		return false;
-	}
-	
-	// Check if function is registered
-	EnterCriticalSection(&m_csExternalFunctions);
-	std::map<std::string, ExternalFunctionInfo>::iterator it = m_externalFunctions.find(functionName);
-	bool bRegistered = (it != m_externalFunctions.end() && it->second.bRegistered);
-	LeaveCriticalSection(&m_csExternalFunctions);
-	
-	if (!bRegistered)
-	{
-		std::stringstream ss;
-		result.bSuccess = false;
-		result.strError = "INVALID_FUNCTION";
-		ss << "External function '" << functionName << "' is not registered";
-		Log(LOG_WARNING, result.strError.c_str());
-		return false;
-	}
-	
-	return true;
-}
-
 // Shared post-processing function for external call results
 // IMPORTANT: This function ALWAYS pushes exactly 2 values to the Lua stack:
 // 1. Result value (or nil on error)
@@ -5089,7 +4421,6 @@ void CvConnectionService::ProcessExternalCallResult(lua_State* L, const External
 {
 	if (result.bSuccess)
 	{
-		// Parse JSON result and push to Lua
 		if (!result.strData.empty())
 		{
 			DynamicJsonDocument doc(8192);
@@ -5098,66 +4429,26 @@ void CvConnectionService::ProcessExternalCallResult(lua_State* L, const External
 			
 			if (!error)
 			{
-				// Convert JSON to Lua value - push result and nil (no error)
 				ConvertJsonToLuaValue(L, doc.as<JsonVariant>());
 				lua_pushnil(L);  // No error
 			}
 			else
 			{
-				// JSON parsing failed - push nil and error message
 				lua_pushnil(L);
 				lua_pushstring(L, "SERIALIZATION_ERROR");
-				std::stringstream errorMsg;
-				errorMsg << "Failed to parse JSON result: " << error.c_str();
 			}
 		}
 		else
 		{
-			// No data, push nil result and nil error
 			lua_pushnil(L);
 			lua_pushnil(L);  // No error
 		}
 	}
 	else
 	{
-		// Call failed, push nil and error message
 		lua_pushnil(L);
 		lua_pushstring(L, result.strError.c_str());
 	}
-}
-
-// Vox Deorum: Add a player to the paused players list
-void CvConnectionService::AddPausedPlayer(int iPlayerID)
-{
-	EnterCriticalSection(&m_csPausedPlayers);
-	m_pausedPlayers.insert(iPlayerID);
-	LeaveCriticalSection(&m_csPausedPlayers);
-
-	std::stringstream ss;
-	ss << "AddPausedPlayer - Player " << iPlayerID << " added to paused list";
-	Log(LOG_DEBUG, ss.str().c_str());
-}
-
-// Vox Deorum: Remove a player from the paused players list
-void CvConnectionService::RemovePausedPlayer(int iPlayerID)
-{
-	EnterCriticalSection(&m_csPausedPlayers);
-	m_pausedPlayers.erase(iPlayerID);
-	LeaveCriticalSection(&m_csPausedPlayers);
-
-	std::stringstream ss;
-	ss << "RemovePausedPlayer - Player " << iPlayerID << " removed from paused list";
-	Log(LOG_DEBUG, ss.str().c_str());
-}
-
-// Vox Deorum: Clear all paused players
-void CvConnectionService::ClearPausedPlayers()
-{
-	EnterCriticalSection(&m_csPausedPlayers);
-	m_pausedPlayers.clear();
-	LeaveCriticalSection(&m_csPausedPlayers);
-
-	Log(LOG_DEBUG, "ClearPausedPlayers - All players removed from paused list");
 }
 
 // Check the player's own pause even when the game is processing another player's turn.
@@ -5236,14 +4527,4 @@ void CvConnectionService::OnAITurnDeactivated()
 	m_dwLastAITurnDeactivatedTime = GetTickCount();
 	m_bAICooldownActive = true;
 	Log(LOG_DEBUG, "OnAITurnDeactivated - AI turn cooldown started (5s)");
-}
-
-// Vox Deorum: Set production mode (called via IPC from bridge service)
-void CvConnectionService::SetProductionMode(bool bEnabled)
-{
-	m_bProductionMode = bEnabled;
-	if (!bEnabled)
-		m_bAICooldownActive = false;  // Cancel active cooldown when leaving production mode
-
-	Log(LOG_INFO, bEnabled ? "SetProductionMode - Production mode enabled" : "SetProductionMode - Production mode disabled");
 }
