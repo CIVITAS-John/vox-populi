@@ -110,8 +110,9 @@ public:
 	// Returns the number of values pushed onto the Lua stack
 	int CallExternalFunction(lua_State* L);
 	
-	// Convert JSON to Lua value (made public for use in Lua callbacks)
-	void ConvertJsonToLuaValue(lua_State* L, const JsonVariant& value);
+	// Convert JSON to Lua value (made public for use in Lua callbacks). The caller reserves
+	// one stack slot; returns false when the stack cannot hold the value's nesting.
+	bool ConvertJsonToLuaValue(lua_State* L, const JsonVariant& value);
 
 	// Check this player's explicit pause, independent of turn activity and cooldowns.
 	bool IsPlayerPaused(int iPlayerID);
@@ -453,4 +454,7 @@ private:
 
 	// Run the callback on top of L's stack with an external call's result, and pop it
 	void InvokeExternalCallback(lua_State* L, const ExternalCallResult& result);
+
+	// Vox Deorum: Run a queued callback in a protected frame of its own
+	static int ExternalCallbackThunk(lua_State* L);
 };

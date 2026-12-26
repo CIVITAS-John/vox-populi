@@ -2062,9 +2062,13 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 	// arguments are on this same frame. See ProcessLuaResult's declaration.
 	const int iStackBase = lua_gettop(pState);
 
+	// Vox Deorum: Lua guarantees only a few free slots, so make room before pushing. Three
+	// cover the registry lookup.
+	bool bRoom = lua_checkstack(pState, 3) != 0;
+
 	// Push the function from our private registry table. If the entry is gone, answer
 	// INVALID_FUNCTION so the MCP server registers it again and retries.
-	if (!PushPrivateFunction(pState, s_szFunctionsKey, functionName))
+	if (bRoom && !PushPrivateFunction(pState, s_szFunctionsKey, functionName))
 	{
 		std::stringstream errorMsg;
 		errorMsg << "Function '" << functionName << "' is registered but missing from the Lua registry";
@@ -2073,11 +2077,25 @@ void CvConnectionService::HandleLuaCall(const char* functionName, const JsonArra
 		return;
 	}
 
-	int argCount = 0;
-	for (JsonArray::iterator argIt = args.begin(); argIt != args.end(); ++argIt)
+	// One slot per argument; nested values reserve their own as they are built
+	const int argCount = static_cast<int>(args.size());
+	bRoom = bRoom && lua_checkstack(pState, argCount) != 0;
+	for (JsonArray::iterator argIt = args.begin(); bRoom && argIt != args.end(); ++argIt)
 	{
-		ConvertJsonToLuaValue(pState, *argIt);
-		argCount++;
+		bRoom = ConvertJsonToLuaValue(pState, *argIt);
+	}
+
+	if (!bRoom)
+	{
+		// Drop the function and whatever was built, then answer without running anything
+		lua_settop(pState, iStackBase);
+
+		std::stringstream errorMsg;
+		errorMsg << "Function '" << functionName << "' was not run: too many arguments, or too much argument "
+			<< "nesting, for the room left on the Lua stack (" << argCount << " arguments)";
+		SendLuaError(id, "SERIALIZATION_ERROR", errorMsg.str());
+		Log(LOG_WARNING, ("HandleLuaCall - " + errorMsg.str()).c_str());
+		return;
 	}
 
 	int result = lua_pcall(pState, argCount, LUA_MULTRET, 0);
@@ -2569,8 +2587,10 @@ void CvConnectionService::ConvertLuaToJsonValue(lua_State* L, int index, JsonVar
 }
 
 
-// Convert a JSON value to Lua and push it onto the stack
-void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant& value)
+// Convert a JSON value to Lua and push it onto the stack. The caller has reserved the one
+// slot the value takes; each table level reserves its own as it goes. Returns false when the
+// stack cannot hold the nesting, leaving partial tables for the caller to drop.
+bool CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant& value)
 {
 	if (value.is<bool>())
 	{
@@ -2590,13 +2610,18 @@ void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant&
 		
 		// Create a new table
 		lua_newtable(L);
-		
+
+		// An entry under construction takes two more slots: its key and its value
+		if (arr.begin() != arr.end() && !lua_checkstack(L, 2))
+			return false;
+
 		// Add array elements
 		int index = 1;
 		for (JsonArray::iterator it = arr.begin(); it != arr.end(); ++it)
 		{
 			lua_pushnumber(L, index);
-			ConvertJsonToLuaValue(L, *it);
+			if (!ConvertJsonToLuaValue(L, *it))
+				return false;
 			lua_settable(L, -3);
 			index++;
 		}
@@ -2607,12 +2632,17 @@ void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant&
 		
 		// Create a new table
 		lua_newtable(L);
-		
+
+		// An entry under construction takes two more slots: its key and its value
+		if (obj.begin() != obj.end() && !lua_checkstack(L, 2))
+			return false;
+
 		// Add object properties
 		for (JsonObject::iterator it = obj.begin(); it != obj.end(); ++it)
 		{
 			lua_pushstring(L, it->key().c_str());
-			ConvertJsonToLuaValue(L, it->value());
+			if (!ConvertJsonToLuaValue(L, it->value()))
+				return false;
 			lua_settable(L, -3);
 		}
 	}
@@ -2621,6 +2651,7 @@ void CvConnectionService::ConvertJsonToLuaValue(lua_State* L, const JsonVariant&
 		// Null or unknown type, push nil
 		lua_pushnil(L);
 	}
+	return true;
 }
 
 //------------------------------------------------------------------------------
@@ -3272,7 +3303,8 @@ static int CaptureThunk(lua_State* L)
 		return 0;
 	}
 	lua_pushstring(L, kCall.szEvent);
-	kCall.pService->ConvertJsonToLuaValue(L, *kCall.pPayload);
+	if (!kCall.pService->ConvertJsonToLuaValue(L, *kCall.pPayload))
+		return luaL_error(L, "the event payload does not fit the Lua stack");
 	lua_call(L, 2, 1);
 	kCall.llLua = CaptureClock();
 	if (lua_isnil(L, -1))
@@ -3696,7 +3728,8 @@ static int PostProcessThunk(lua_State* L)
 		return 0;
 	}
 	lua_pushstring(L, conversion.eventName);
-	conversion.service.ConvertJsonToLuaValue(L, (*call.doc)["payload"].as<JsonVariant>());
+	if (!conversion.service.ConvertJsonToLuaValue(L, (*call.doc)["payload"].as<JsonVariant>()))
+		return luaL_error(L, "the event payload does not fit the Lua stack");
 	lua_call(L, 2, 2);
 	call.returned = true;
 	conversion.L = L;
@@ -4279,6 +4312,34 @@ void CvConnectionService::InvokeExternalCallback(lua_State* L, const ExternalCal
 	}
 }
 
+// Vox Deorum: The inputs of one queued external callback.
+struct ExternalCallbackCall
+{
+	CvConnectionService* pService;
+	const char* szCallId;
+	const CvConnectionService::ExternalCallResult* pResult;
+};
+
+// Vox Deorum: Protected body of a queued external callback, run by lua_cpcall. Its frame is
+// its own, so the answer has room whatever the frame that drained the message already holds.
+int CvConnectionService::ExternalCallbackThunk(lua_State* L)
+{
+	const ExternalCallbackCall& call = *static_cast<ExternalCallbackCall*>(lua_touserdata(L, 1));
+	if (PushPrivateFunction(L, s_szCallbacksKey, call.szCallId))
+	{
+		call.pService->InvokeExternalCallback(L, *call.pResult);
+	}
+	else
+	{
+		std::stringstream missing;
+		missing << "External call callback for " << call.szCallId << " is missing from the Lua registry";
+		call.pService->Log(LOG_WARNING, missing.str().c_str());
+	}
+
+	ClearPrivateEntry(L, s_szCallbacksKey, call.szCallId);
+	return 0;
+}
+
 // Call an external function (callback extracted from Lua state if present)
 int CvConnectionService::CallExternalFunction(lua_State* L)
 {
@@ -4485,18 +4546,15 @@ void CvConnectionService::HandleExternalCallResponse(const char* callId, bool bS
 		lua_State* L = pendingCall.pCallbackState;
 		BridgeLuaLock lock(IsLocalGameplay(L));
 
-		if (PushPrivateFunction(L, s_szCallbacksKey, callId))
+		ExternalCallbackCall call = { this, callId, &result };
+		if (lua_cpcall(L, ExternalCallbackThunk, &call) != 0)
 		{
-			InvokeExternalCallback(L, result);
+			const char* szError = lua_tostring(L, -1);
+			std::stringstream failed;
+			failed << "External call callback for " << callId << " could not be run: " << (szError ? szError : "unknown");
+			Log(LOG_ERROR, failed.str().c_str());
+			lua_pop(L, 1);  // Remove error from stack
 		}
-		else
-		{
-			std::stringstream missing;
-			missing << "External call callback for " << callId << " is missing from the Lua registry";
-			Log(LOG_WARNING, missing.str().c_str());
-		}
-
-		ClearPrivateEntry(L, s_szCallbacksKey, callId);
 	}
 	else
 	{
@@ -4523,8 +4581,24 @@ void CvConnectionService::ProcessExternalCallResult(lua_State* L, const External
 
 			if (!error)
 			{
-				ConvertJsonToLuaValue(L, doc.as<JsonVariant>());
-				lua_pushnil(L);  // No error
+				// Vox Deorum: Room for the result and error pair before the result grows
+				const int iTop = lua_gettop(L);
+				if (lua_checkstack(L, 2) && ConvertJsonToLuaValue(L, doc.as<JsonVariant>()))
+				{
+					lua_pushnil(L);  // No error
+				}
+				else
+				{
+					// The fixed pair fits in the slots Lua gives every C function on entry
+					lua_settop(L, iTop);
+					std::stringstream ss;
+					ss << "ProcessExternalCallResult - The result of '" << result.strFunctionName
+					   << "' (" << result.strData.size() << " bytes) does not fit the Lua stack";
+					Log(LOG_ERROR, ss.str().c_str());
+
+					lua_pushnil(L);
+					lua_pushstring(L, "SERIALIZATION_ERROR");
+				}
 			}
 			else
 			{
