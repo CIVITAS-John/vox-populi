@@ -4063,9 +4063,13 @@ int CvTacticalOperationalLoop::ExpectedCityHeal(const CvCity& kCity)
 	if (kCity.getProductionProcess() != NO_PROCESS)
 	{
 		CvProcessInfo* pkProcessInfo = GC.getProcessInfo(kCity.getProductionProcess());
-		if (pkProcessInfo && pkProcessInfo->getDefenseValue() != 0)
+		if (pkProcessInfo && (pkProcessInfo->getDefenseValue() != 0 || pkProcessInfo->getDefenseValuePerTurn() != 0))
 		{
-			int iPile = kCity.getYieldRateTimes100(YIELD_PRODUCTION) * pkProcessInfo->getDefenseValue();
+			int iDefenseValue = pkProcessInfo->getDefenseValue() + kCity.GetDefenseProcessTurns() * pkProcessInfo->getDefenseValuePerTurn();
+			if (pkProcessInfo->getDefenseValueCap() > 0)
+				iDefenseValue = std::min(iDefenseValue, pkProcessInfo->getDefenseValueCap());
+
+			int iPile = kCity.getYieldRateTimes100(YIELD_PRODUCTION) * iDefenseValue;
 			iHitsHealed += iPile / 10000;
 		}
 	}
