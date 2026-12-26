@@ -196,6 +196,7 @@ CvConnectionService::CvConnectionService()
 	InitializeCriticalSection(&m_csFunctions);
 	InitializeCriticalSection(&m_csExternalFunctions);
 	InitializeCriticalSection(&m_csPendingCalls);
+	InitializeCriticalSection(&m_csSend);
 }
 
 // Destructor
@@ -209,6 +210,7 @@ CvConnectionService::~CvConnectionService()
 	DeleteCriticalSection(&m_csFunctions);
 	DeleteCriticalSection(&m_csExternalFunctions);
 	DeleteCriticalSection(&m_csPendingCalls);
+	DeleteCriticalSection(&m_csSend);
 }
 
 // Vox Deorum: Scope-bound drain section and depth counter.
@@ -453,10 +455,14 @@ void CvConnectionService::Shutdown()
 	// the next drain — including one already on its way in from a UI update, which is not
 	// on this thread and does not stop when the game core does — halts at the initialized
 	// check rather than reaching the critical sections and JSON buffers freed below.
+	// Lua sends do not drain, so also wait out any sender already in the outgoing queue.
+	// Both waits end before the pipe thread can be force-terminated below.
 	{
 		DrainScope fence(m_csProcessing, m_iProcessingDepth);
 		fence.Acquire();
+		EnterCriticalSection(&m_csSend);
 		m_bInitialized = false;
+		LeaveCriticalSection(&m_csSend);
 	}
 
 	SerializeEventSequence();
@@ -1434,11 +1440,21 @@ void CvConnectionService::WaitForClient(ClientChannel& kChannel, DWORD dwMs)
 // connection also take, keeps a late frame from an ended connection out of the next one.
 int CvConnectionService::QueueOutgoingMessage(std::string& messageJson, LONG lConnection)
 {
+	// Vox Deorum: UI Lua sends run while Shutdown may be tearing down. m_csOutgoing exists
+	// for as long as m_bInitialized stays set under m_csSend.
+	EnterCriticalSection(&m_csSend);
+	if (!m_bInitialized)
+	{
+		LeaveCriticalSection(&m_csSend);
+		Log(LOG_WARNING, "SendMessage - Cannot send message, service not initialized");
+		return 0;
+	}
 	EnterCriticalSection(&m_csOutgoing);
 
 	if (lConnection != s_lAnyConnection && !IsCurrentConnection(lConnection))
 	{
 		LeaveCriticalSection(&m_csOutgoing);
+		LeaveCriticalSection(&m_csSend);
 		return 0;
 	}
 
@@ -1451,13 +1467,15 @@ int CvConnectionService::QueueOutgoingMessage(std::string& messageJson, LONG lCo
 	catch (...)
 	{
 		LeaveCriticalSection(&m_csOutgoing);
+		LeaveCriticalSection(&m_csSend);
 		throw;
 	}
-	
+
 	int queueSize = static_cast<int>(m_outgoingQueue.size());
 
 	LeaveCriticalSection(&m_csOutgoing);
-	
+	LeaveCriticalSection(&m_csSend);
+
 	return queueSize;
 }
 
@@ -2739,7 +2757,7 @@ bool CvConnectionService::RegisterLuaFunction(const char* name, lua_State* L, in
 	if (bCapture)
 		SelectEventCapture(name + s_uiCapturePrefixLength, true);
 
-	// Vox Deorum: Sent under the section, so Shutdown cannot delete the queue lock meanwhile.
+	// Vox Deorum: Sent under the section, so messages leave in the order the registry changed.
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_register";
 	message["function"] = name;
@@ -2773,7 +2791,7 @@ void CvConnectionService::UnregisterLuaFunction(const char* name)
 		Log(LOG_INFO, buffer);
 	}
 
-	// Vox Deorum: Sent under the section, so Shutdown cannot delete the queue lock meanwhile.
+	// Vox Deorum: Sent under the section, as in RegisterLuaFunction.
 	DynamicJsonDocument message(512);
 	message["type"] = "lua_unregister";
 	message["function"] = name;
@@ -4020,12 +4038,7 @@ int CvConnectionService::BroadcastEventFromLua(lua_State* L)
 		result = status == 0 ? call.result : (status == LUA_ERRMEM ? CAPTURE_ALLOCATION : CAPTURE_LUA_ERROR);
 		LogBaseResult(*this, "BroadcastEventFromLua", eventName, hasId, id, result, call.capacity);
 		if (result == CAPTURE_OK)
-		{
-			if (m_bInitialized)
-				QueueOutgoingMessage(call.frame, s_lAnyConnection);
-			else
-				Log(LOG_WARNING, "SendMessage - Cannot send message, service not initialized");
-		}
+			QueueOutgoingMessage(call.frame, s_lAnyConnection);
 	}
 	// luaL_error can longjmp, so all native buffers have been destroyed here.
 	if (result != CAPTURE_OK)

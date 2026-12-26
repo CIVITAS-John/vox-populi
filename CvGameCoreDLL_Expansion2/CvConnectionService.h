@@ -187,7 +187,8 @@ private:
 	// Queue management methods
 	// Takes the frame's contents, which must already end with the frame delimiter. With a
 	// connection counter, queues only while that connection is current. Returns the length
-	// of the outgoing queue after adding the message, or 0 when it was dropped.
+	// of the outgoing queue after adding the message, or 0 when it was dropped. Safe to call
+	// while Shutdown runs on another thread, after which every frame is dropped.
 	int QueueOutgoingMessage(std::string& messageJson, LONG lConnection);
 	bool DequeueOutgoingMessage(std::string& messageJson);
 	
@@ -303,7 +304,11 @@ private:
 	// running service, so they live from the constructor to the destructor.
 	CRITICAL_SECTION m_csFunctions;
 	CRITICAL_SECTION m_csExternalFunctions;
-	
+	// Vox Deorum: A sender holds this from its m_bInitialized check until it has left
+	// m_csOutgoing, and Shutdown clears the flag under it, so a UI Lua send cannot enter a
+	// deleted queue lock. Constructor-owned, and the pipe thread never takes it.
+	CRITICAL_SECTION m_csSend;
+
 	// Map of function name to the Lua state that registered it. The function itself lives
 	// in the "VoxDeorum.Functions" registry table under its name (see CvConnectionService.cpp).
 	std::map<std::string, lua_State*> m_registeredFunctions;
