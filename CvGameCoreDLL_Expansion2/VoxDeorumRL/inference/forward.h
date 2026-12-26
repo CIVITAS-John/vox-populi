@@ -21,8 +21,7 @@ const std::uint32_t FORWARD_OUTCOME_CELLS = 18U;
 using RowPrediction = std::array<double, FORWARD_OUTCOME_CELLS + 2U>;
 constexpr std::uint32_t FORWARD_ROW_STRIDE = 1U + FORWARD_OUTCOME_CELLS + 2U;
 
-// One state to score: its decision row, its side rows, its node tables, and the accepted commands
-// before it as token kind, actor and operand. An outcome query asks for the outcome head's cells
+// One state to score: its decision row, side rows and node tables. An outcome query asks for cells
 // instead of command scores. A rows query asks for both command scores and per-row predictions.
 // planComplete is the model's plan-complete input for that state.
 struct ForwardExample
@@ -30,12 +29,11 @@ struct ForwardExample
     localTokens::DecisionRow decision;
     std::vector<localTokens::SideRow> sides;
     localTokens::TokenState state;
-    std::vector<std::int64_t> prefixKind;
-    std::vector<std::int64_t> prefixActor;
-    std::vector<std::int64_t> prefixOperand;
     bool outcome = false;
     bool rows = false;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
+    // Decoder depth for local diagnostics. Never forwarded to the model.
+    std::uint32_t step = 0;
     bool planComplete = false;
     // True for a command request from a sequential plan walk.
     bool serialAdvance = false;

@@ -17,16 +17,11 @@ typedef struct VoxRuntimeTable
 #define VOX_FORWARD_TABLES 11
 
 /* One state to submit directly, with its tables in node order: one decision row, the state tables in
-   VOX_FORWARD_TABLES order, and its prefix. A nonzero outcome submits it as an outcome query with
-   planComplete as its plan-complete input. */
+   VOX_FORWARD_TABLES order. A nonzero outcome requests an outcome with planComplete as input. */
 typedef struct VoxForwardExample
 {
     VoxRuntimeTable decision;
     VoxRuntimeTable tables[VOX_FORWARD_TABLES];
-    const int64_t* prefixKind;
-    const int64_t* prefixActor;
-    const int64_t* prefixOperand;
-    uint32_t prefixLength;
     uint8_t outcome;
     uint8_t planComplete;
     uint8_t rows; /* Requests per-row predictions with the same layout as VoxForwardBatch. */

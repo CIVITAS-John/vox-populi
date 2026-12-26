@@ -125,23 +125,6 @@ double Uniform(std::uint64_t* stream)
     return static_cast<double>(NextSplitMix(stream) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-// Returns the command row's token operand, or -1 when it has none.
-std::int64_t RowOperand(const LegalRow& row)
-{
-    switch (row.kind)
-    {
-    case POLICY_COMMAND_MOVE:
-    case POLICY_COMMAND_MELEE_ATTACK:
-    case POLICY_COMMAND_RANGED_ATTACK:
-    case POLICY_COMMAND_AIR_SWEEP:
-        return row.tile;
-    case POLICY_COMMAND_SWAP:
-        return row.partner;
-    default:
-        return -1;
-    }
-}
-
 // Returns the log-probabilities of scores divided by temperature, with a stable log-sum-exp.
 std::vector<double> Tempered(const std::vector<double>& scores, double temperature)
 {
@@ -354,23 +337,17 @@ public:
         return true;
     }
 
-    // Copies the requested model input and the token rows of the accepted command prefix.
-    ForwardExample Example(const DecoderWalk& walk, NodeView view, const LegalRow* next = 0) const
+    // Copy the reconstructed node for the scorer.
+    ForwardExample Example(const DecoderWalk& walk, NodeView view, bool advanced = false) const
     {
         ForwardExample example;
         example.decision = walk.Decision();
         example.sides = walk.Sides(view);
         example.state = walk.State(view);
         example.rows = settings_.rows;
-        // Appends one accepted row to the model's command prefix.
-        const auto append = [&example](const LegalRow& row)
-        {
-            example.prefixKind.push_back(row.kind);
-            example.prefixActor.push_back(row.actor);
-            example.prefixOperand.push_back(RowOperand(row));
-        };
-        for (const LegalRow& row : prefix_) append(row);
-        if (next != 0) append(*next);
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        example.step = step_ + (advanced ? 1U : 0U);
+#endif
         return example;
     }
 
@@ -404,7 +381,7 @@ public:
     size_t Evaluate(const std::vector<LegalRow>& rows, const std::vector<double>& scores,
         std::vector<size_t>& plausible, std::vector<size_t>& ranks, GradeRow gradeRow)
     {
-        const auto step = static_cast<std::uint32_t>(prefix_.size());
+        const auto step = step_;
         if (step == 0U && settings_.rows && rows.size() == 1U && rows.front().kind == kLegalEndOfPlan)
             outcome_.firstDecision = FirstDecision{1U, 1U, 1U, 0.0, 1.0}; // A forced end needs no forward.
         if (scores.empty()) return 0U;
@@ -434,7 +411,7 @@ public:
     // Keep the prediction of the latest accepted row, including a scored stop.
     void Accept(const LegalRow& row, double score, const RowPrediction* prediction, double grade, bool best)
     {
-        Choose(static_cast<u32>(prefix_.size()), row, score, false);
+        Choose(step_, row, score, false);
         if (prediction)
         {
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
@@ -445,7 +422,7 @@ public:
             if (best && std::isfinite(grade)) outcome_.picks.back().chosenOutcomeGrade = grade;
         }
         if (row.kind == kLegalEndOfPlan) outcome_.endsPlan = true;
-        else prefix_.push_back(row);
+        else ++step_;
     }
 
     // Check the trial budget before submitting a command to the host.
@@ -454,7 +431,7 @@ public:
         if (row.kind == kLegalEndOfPlan) return true;
         if (outcome_.trials >= settings_.budgets.trials)
         {
-            Choose(static_cast<u32>(prefix_.size()), row, score, true);
+            Choose(step_, row, score, true);
             return Budget();
         }
         ++outcome_.trials;
@@ -472,7 +449,7 @@ public:
     {
         std::vector<size_t> left(rows.size());
         std::iota(left.begin(), left.end(), 0U);
-        const auto step = static_cast<std::uint32_t>(prefix_.size());
+        const auto step = step_;
         std::vector<DecoderValue<double>> grades(predictions != nullptr ? rows.size() : 0U);
         // Grade each row at most once, for the plausible pick and the unrestricted diagnostic.
         const auto gradeRow = [&](size_t row)
@@ -571,7 +548,7 @@ private:
     const DecoderSettings& settings_;
     bool broken_ = false;
     std::uint64_t stream_;
-    std::vector<LegalRow> prefix_;
+    std::uint32_t step_ = 0;
     ForwardWork work_;
     DecoderOutcome outcome_;
 };
@@ -1184,11 +1161,11 @@ std::vector<DecoderDraw> RunDecoderDraws(ProviderNodeAccess* nodes, const Decode
                                     reached.skipped = SkippedRows(walk, settings.exclusions);
                                     reached.rows = walk.State(NodeView::Actor).legal;
                                     if (NeedsForward(reached.rows, settings))
-                                        reached.input = plans[draw].Example(walk, NodeView::Actor, &node.rows[row]);
+                                        reached.input = plans[draw].Example(walk, NodeView::Actor, true);
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
                                     // A restart leaves no legal row, so its state is the plan's last one.
                                     if (readOutcome && reached.rows.empty())
-                                        reached.final = keepFinal(plans[draw].Example(walk, settings.outcomeView, &node.rows[row]),
+                                        reached.final = keepFinal(plans[draw].Example(walk, settings.outcomeView, true),
                                             false, nodes->PlanEndProgress());
 #endif
                                     next.push_back(std::move(reached));
