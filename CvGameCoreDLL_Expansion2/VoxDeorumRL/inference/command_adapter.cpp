@@ -94,7 +94,7 @@ DecisionStatus VoxTacticalCommandAdapter::RunCommand(const PolicyCommand& comman
     // Policy movement may deliberately enter explored fog beyond the native participant ring. The
     // named destination joins the position's tactical plots for the check, and stays only when
     // the move commits; the saved storage puts the parent back otherwise.
-    const bool fog = command.kind == POLICY_COMMAND_MOVE && IsFogDestination(command);
+    const bool fog = ChangesParent(command);
     SCoWField<std::vector<std::pair<unsigned short, unsigned char> > > savedLookup;
     SCoWField<std::vector<CvTacticalPlot> > savedPlots;
     bool fogAdded = false;

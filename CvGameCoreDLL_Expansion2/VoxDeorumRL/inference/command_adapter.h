@@ -41,6 +41,12 @@ public:
     // Adds native finishes for exhausted actors at a normal plan end, before support placement.
     DecisionStatus FinishExhausted(u32 commandIndex, DecisionFailure* failure);
 
+    // A committed fog move extends its parent's tactical plots.
+    bool ChangesParent(const PolicyCommand& command) const
+    {
+        return command.kind == POLICY_COMMAND_MOVE && IsFogDestination(command);
+    }
+
     // Returns the current chain position.
     CvTacticalPosition* position() const { return position_; }
 

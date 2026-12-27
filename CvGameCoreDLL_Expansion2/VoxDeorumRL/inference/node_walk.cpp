@@ -4,6 +4,8 @@
 #include "command_adapter.h"
 #include "command_internal.h"
 
+#include <algorithm>
+
 using namespace simulatorCommands;
 
 namespace {
@@ -41,6 +43,7 @@ DecisionStatus SimulatorNodeWalk::Begin(const LiveEngagement& request, DecisionF
     rootMoveChecks_.clear();
     STacticalStopScope bind(request.movement);
 #endif
+    prefixes_.clear();
     adapter_.reset();
     nativeEligibleUnits_.clear();
     participants_.clear();
@@ -187,6 +190,38 @@ bool SimulatorNodeWalk::Valid() const
 #endif
 }
 
+// The native arena keeps every committed child. Save the adapter too, since it owns the
+// assignment history, dead actors and restart flag for that particular command order.
+bool SimulatorNodeWalk::TryReplay(const std::vector<PolicyCommand>& commands, u32* reused)
+{
+    if (!HasReplayRoot()) return false;
+    ScopedNodeRead bind(*this);
+    if (prefixes_.empty())
+        prefixes_.push_back({{}, std::make_unique<VoxTacticalCommandAdapter>(*adapter_)});
+    const Prefix* best = &prefixes_.front();
+    for (const auto& prefix : prefixes_)
+        if (prefix.commands.size() > best->commands.size() && prefix.commands.size() <= commands.size() &&
+            std::equal(prefix.commands.begin(), prefix.commands.end(), commands.begin()))
+            best = &prefix;
+
+    // Bound history copies and leave arena space for subsequent legal trials and direct steps.
+    const size_t maxPrefixes = 256;
+    if (prefixes_.size() + (commands.size() - best->commands.size()) > maxPrefixes) return false;
+    adapter_ = std::make_unique<VoxTacticalCommandAdapter>(*best->cursor);
+    commandCount_ = static_cast<u32>(best->commands.size());
+    *reused = commandCount_;
+    DecisionFailure failure;
+    while (commandCount_ < commands.size())
+    {
+        if (Apply(commands[commandCount_], &failure) != DECISION_OK) return false;
+        // A fog commit invalidates the saved parent, but its child is still valid.
+        if (prefixes_.empty()) continue;
+        prefixes_.push_back({std::vector<PolicyCommand>(commands.begin(), commands.begin() + commandCount_),
+            std::make_unique<VoxTacticalCommandAdapter>(*adapter_)});
+    }
+    return gTactPosStorage.peekNext() && gAssignmentStorage.getSize() < gAssignmentStorage.getSizeLimit() / 2;
+}
+
 // Validates one command at the current node and advances to its child.
 DecisionStatus SimulatorNodeWalk::Apply(const PolicyCommand& command, DecisionFailure* failure)
 {
@@ -210,6 +245,7 @@ DecisionStatus SimulatorNodeWalk::Apply(const PolicyCommand& command, DecisionFa
         return DECISION_MISSING_PARTICIPANT;
     }
     ScopedPolicyExpansion policy;
+    if (!prefixes_.empty() && adapter_->ChangesParent(command)) prefixes_.clear();
     const DecisionStatus status = adapter_->ExpandCommand(command, commandCount_, failure);
     if (status == DECISION_OK) ++commandCount_;
     return status;

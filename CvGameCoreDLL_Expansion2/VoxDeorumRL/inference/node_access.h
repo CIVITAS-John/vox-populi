@@ -87,6 +87,8 @@ struct NodeAccessCounters
     u32 trials = 0U;
     // Nodes encoded, the root included.
     u32 nodes = 0U;
+    // Ordered commands skipped by restoring a saved native prefix.
+    u32 reusedCommands = 0U;
     u32 finalizations = 0U;
     u32 teacherQueries = 0U;
     // Rows the host rejected, end-of-plan included.
@@ -222,7 +224,7 @@ private:
     void Invalidate();
     ProviderNodeAccess(const ProviderNodeAccess&);
     ProviderNodeAccess& operator=(const ProviderNodeAccess&);
-    // Begins the walk again and replays the accepted commands, after host work reset the arenas.
+    // Restore a saved prefix if possible or replay from a fresh root after host work.
     bool Replay(const std::vector<PolicyCommand>& commands, std::string* reason);
     // Replays a stale walk; on failure releases it and returns false.
     bool Refresh(std::string* reason);

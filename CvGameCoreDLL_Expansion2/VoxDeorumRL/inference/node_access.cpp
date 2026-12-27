@@ -696,9 +696,29 @@ bool ProviderNodeAccess::Refresh(std::string* reason)
     return true;
 }
 
-// Begins the walk again and replays the accepted commands; the caller has bound the session.
+// Host checks may reset the native arenas. Only reuse cursors between checks in the same walk.
 bool ProviderNodeAccess::Replay(const std::vector<PolicyCommand>& commands, std::string* reason)
 {
+    if (!capture_ && !commands.empty())
+    {
+        if (stale_ || !walk_ || !walk_->HasReplayRoot())
+        {
+            walk_.reset(new SimulatorNodeWalk());
+            DecisionFailure failure;
+            const auto status = walk_->Begin(session_, &failure);
+            if (status != DECISION_OK)
+            {
+                *reason = "the walk could not replay its commands: " + FailureText(status, failure);
+                return false;
+            }
+        }
+        u32 reused = 0;
+        if (walk_->TryReplay(commands, &reused))
+        {
+            counters_.reusedCommands += reused;
+            return true;
+        }
+    }
     walk_.reset(new SimulatorNodeWalk());
     DecisionFailure failure;
     DecisionStatus status = walk_->Begin(session_, &failure);

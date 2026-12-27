@@ -40,6 +40,10 @@ class SimulatorNodeWalk
 public:
     // Creates an unstarted walk.
     SimulatorNodeWalk();
+    // Direct steps and fog moves can leave a valid walk without a reusable root.
+    bool HasReplayRoot() const { return Valid() && (commandCount_ == 0 || !prefixes_.empty()); }
+    // Restore the longest saved ancestor and apply the suffix. On failure start a fresh walk.
+    bool TryReplay(const std::vector<PolicyCommand>& commands, u32* reused);
     // Releases the walk; the native globals are already restored after every call.
     ~SimulatorNodeWalk();
     // Resolves and admits the request's participants, resets the engagement, prepares target
@@ -129,4 +133,11 @@ private:
     std::unique_ptr<VoxTacticalCommandAdapter> adapter_;
     // The number of applied commands.
     u32 commandCount_;
+    // Cursor copies share native positions and the request's route checks until the next Begin.
+    struct Prefix
+    {
+        std::vector<PolicyCommand> commands;
+        std::unique_ptr<VoxTacticalCommandAdapter> cursor;
+    };
+    std::vector<Prefix> prefixes_;
 };
