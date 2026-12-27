@@ -14491,39 +14491,34 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 					}
 				}
 
-				int iSameTileHeal = pUnit->getSameTileHeal();
-				int iAdjacentTileHeal = pUnit->getAdjacentTileHeal();
-
-				if (iSameTileHeal > 0 || iAdjacentTileHeal > 0)
+				if (pUnit->getSameTileHeal() > 0 || pUnit->getAdjacentTileHeal() > 0)
 				{
+					// Vox Deorum: compare each unit's own heal rate without this medic and with it on this plot, so only healing it adds counts
+					UnitRelocations relocations;
+					assumedPosition.GetFinalTacticalPosition()->getRelocatedUnits(relocations);
+					relocations.push_back(std::make_pair(static_cast<const CvUnit*>(pUnit), static_cast<const CvPlot*>(NULL)));
+
 					for (vector<SUnitStats>::const_iterator it = finalCombatPositionUnits.begin(); it != finalCombatPositionUnits.end(); ++it)
 					{
 						const CvUnit* pLoopUnit = kPlayer.getUnit(it->iUnitID);
 						const CvPlot* pLoopPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 
-						int iPlotDistance = plotDistance(*pPlot, *pLoopPlot);
-						int iBonusHeal = iPlotDistance == 0 ? iSameTileHeal : (iPlotDistance == 1 ? iAdjacentTileHeal : 0);
-
-						if (iBonusHeal == 0)
+						if (plotDistance(*pPlot, *pLoopPlot) > 1)
 							continue;
 
 						int iDamage = pLoopUnit->getDamage() + it->iSelfDamage;
 						bool bHealing = it->iMovesLeft == pLoopUnit->maxMoves() || pLoopUnit->isAlwaysHeal();
 
 						// Vox Deorum: a unit the combat plan kills has nothing left to heal
-						if (!bHealing || iDamage <= 5 || it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
+						if (!bHealing || iDamage <= 0 || it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 							continue;
 
-						TeamTypes ePlotTeam = pLoopPlot->getTeam();
-						if (ePlotTeam == kPlayer.getTeam())
-							iBonusHeal += pUnit->getExtraFriendlyHeal();
-						else if (kPlayer.IsAtWarWith(pLoopPlot->getOwner()))
-							iBonusHeal += pUnit->getExtraEnemyHeal();
-						else
-							iBonusHeal += pUnit->getExtraNeutralHeal();
+						relocations.back().second = NULL;
+						const int iHealWithout = pLoopUnit->ActualHealRate(pLoopPlot, false, &relocations);
+						relocations.back().second = pPlot;
+						const int iHealWith = pLoopUnit->ActualHealRate(pLoopPlot, false, &relocations);
 
-						// TODO real healing numbers?
-						iPlotScore += min(iBonusHeal, iDamage - 5) * 4;
+						iPlotScore += (min(iHealWith, iDamage) - min(iHealWithout, iDamage)) * 4;
 					}
 				}
 			}
