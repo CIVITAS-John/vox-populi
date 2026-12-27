@@ -135,7 +135,7 @@ namespace
 			reason = line.c_str();
 			return false;
 		}
-		const DecoderError issue = ResolveGameDecoder(name, width, temperature, choice);
+		const DecoderError issue = ResolveGameDecoder(name, width, temperature, NULL, choice);
 		if (issue)
 		{
 			const char* row = issue.field == "candidates" ? "VOX_TACTICAL_CANDIDATES" :

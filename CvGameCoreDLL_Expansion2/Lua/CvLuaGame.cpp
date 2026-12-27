@@ -1635,17 +1635,21 @@ static int searchHandicap(lua_State* L, const char* type)
 	return id;
 }
 
-// Vox Deorum: check the launch decoder override in arguments 3 to 5 without converting any type.
+// Vox Deorum: check the launch decoder override in arguments 3 to 5 and 9 without converting any type.
 // An absent field is nil. On refusal the named reason is pushed and the result is false.
-static bool readDecoderOverride(lua_State* L, CustomMods::TacticalSettings& settings)
+// Kept out of line: /EHsc assumes lua_error never throws, so strings inlined into its caller would be
+// destroyed again, or before they were built, while the error unwinds.
+static __declspec(noinline) bool readDecoderOverride(lua_State* L, CustomMods::TacticalSettings& settings)
 {
-	static const char* const fields[] = {"tacticalDecoder", "tacticalCandidates", "tacticalTemperature"};
-	for (int i = 0; i < 3; ++i)
+	static const char* const fields[] = {"tacticalDecoder", "tacticalCandidates", "tacticalTemperature", "tacticalBeamSelection"};
+	static const int arguments[] = {3, 4, 5, 9};
+	for (int i = 0; i < 4; ++i)
 	{
-		if (lua_isnoneornil(L, 3 + i)) continue;
-		if (lua_type(L, 3 + i) != (i == 0 ? LUA_TSTRING : LUA_TNUMBER))
+		if (lua_isnoneornil(L, arguments[i])) continue;
+		const bool text = i == 0 || i == 3;
+		if (lua_type(L, arguments[i]) != (text ? LUA_TSTRING : LUA_TNUMBER))
 		{
-			lua_pushfstring(L, "%s must be a %s", fields[i], i == 0 ? "string" : "number");
+			lua_pushfstring(L, "%s must be a %s", fields[i], text ? "string" : "number");
 			return false;
 		}
 		settings.hasDecoder = true;
@@ -1654,18 +1658,28 @@ static bool readDecoderOverride(lua_State* L, CustomMods::TacticalSettings& sett
 #ifdef _WIN64
 	if (lua_isnoneornil(L, 3))
 	{
-		lua_pushliteral(L, "tacticalDecoder is required with tacticalCandidates or tacticalTemperature");
+		lua_pushliteral(L, "tacticalDecoder is required with tacticalCandidates, tacticalTemperature or tacticalBeamSelection");
 		return false;
 	}
 	size_t length = 0;
 	const char* name = lua_tolstring(L, 3, &length);
 	const double width = lua_tonumber(L, 4), temperature = lua_tonumber(L, 5);
+	std::string selection;
+	const bool hasSelection = !lua_isnoneornil(L, 9);
+	if (hasSelection)
+	{
+		size_t size = 0;
+		const char* text = lua_tolstring(L, 9, &size);
+		selection.assign(text, size);
+	}
 	ResolvedDecoder resolved;
 	const DecoderError issue = ResolveGameDecoder(std::string(name, length),
-		lua_isnoneornil(L, 4) ? NULL : &width, lua_isnoneornil(L, 5) ? NULL : &temperature, resolved);
+		lua_isnoneornil(L, 4) ? NULL : &width, lua_isnoneornil(L, 5) ? NULL : &temperature,
+		hasSelection ? &selection : NULL, resolved);
 	if (issue)
 	{
-		const char* field = fields[issue.field == "candidates" ? 1 : issue.field == "temperature" ? 2 : 0];
+		const char* field = fields[issue.field == "candidates" ? 1 : issue.field == "temperature" ? 2 :
+			issue.field == "beamSelection" ? 3 : 0];
 		lua_pushfstring(L, "%s %s", field, issue.reason.c_str());
 		return false;
 	}
@@ -1749,10 +1763,21 @@ int CvLuaGame::lSetStrategistTactics(lua_State* L)
 	TacticalInference::Start(game);
 #endif
 	// Vox Deorum: acknowledge the new argument explicitly for version checking.
+#ifdef _WIN64
+	const bool hasSelection = !lua_isnoneornil(L, 9); // Read before the results grow the stack.
+#endif
 	if (hasSeats)
 		lua_pushinteger(L, lua_objlen(L, 8));
 	else
 		lua_pushboolean(L, true);
+#ifdef _WIN64
+	// Vox Deorum: also name the resolved selection. A gamecore that ignores argument 9 returns one result.
+	if (hasSelection)
+	{
+		lua_pushstring(L, beamModes[settings.diverse ? 1 : 0]);
+		return 2;
+	}
+#endif
 	return 1;
 }
 

@@ -106,7 +106,7 @@ inline DecoderError ResolveDecoder(DecoderSource source, const std::string& name
     }
     if (selection)
     {
-        if (!rule.beam || game) return {"beamSelection", "is unavailable for this decoder or source"};
+        if (!rule.beam) return {"beamSelection", "is only for outcome-beam"};
         if (*selection == beamModes[1]) value.diverse = true;
         else if (*selection != beamModes[0]) return {"beamSelection", "unknown mode '" + *selection + "'"};
     }
@@ -130,11 +130,12 @@ inline DecoderError ResolveDecoder(DecoderSource source, const std::string& name
     return {};
 }
 
-// Resolve one whole game override after Lua or the mod reader has checked types.
+// Resolve one whole game override after Lua or the mod reader has checked types. Only Lua can name a
+// beam selection; the mod reader passes null, which leaves a beam on the default.
 inline DecoderError ResolveGameDecoder(const std::string& name, const double* width,
-    const double* temperature, ResolvedDecoder& result)
+    const double* temperature, const std::string* selection, ResolvedDecoder& result)
 {
-    return ResolveDecoder(DecoderSource::Game, name, width, temperature, nullptr, nullptr, result);
+    return ResolveDecoder(DecoderSource::Game, name, width, temperature, nullptr, selection, result);
 }
 
 // Validate outcome model facts as they become available, including a sampled opening's continuation.
