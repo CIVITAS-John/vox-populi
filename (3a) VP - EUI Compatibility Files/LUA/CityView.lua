@@ -417,7 +417,7 @@ function( uiMsg, wParam )--, lParam )
 		elseif wParam == Keys.VK_RIGHT then
 			GotoNextCity()
 			return true
-		elseif wParam == Keys.H and g_HoverBuildingID > 0 then
+		elseif wParam == Keys.H and g_HoverBuildingID >= 0 then
 			DoHideHoveredBuilding()
 			return true
 		end
@@ -2640,7 +2640,7 @@ local g_callBacks = {
 	YesButton = {
 		[Mouse.eLClick] = function( cityID, buildingID )
 			Controls.SellBuildingConfirm:SetHide( true )
-			if cityID and buildingID and buildingID > 0 and GetSelectedModifiableCity() then
+			if cityID and buildingID and buildingID >= 0 and GetSelectedModifiableCity() then
 				Network.SendSellBuilding( cityID, buildingID )
 				Network.SendUpdateCityCitizens( cityID )
 			end

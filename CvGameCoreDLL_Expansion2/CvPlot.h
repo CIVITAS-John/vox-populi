@@ -865,8 +865,7 @@ public:
 	bool IsEnemyCityAdjacent(TeamTypes eMyTeam, const CvCity* pSpecifyCity) const;
 	bool IsEnemyUnitAdjacent(TeamTypes eMyTeam) const;
 	int GetNumThisTeamUnitsAdjacent(TeamTypes eMyTeam, TeamTypes eSpecificTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude = NULL, bool bConsiderFlanking = false, bool bIncludeEmbarked = false) const;
-	// Vox Deorum: common predicate for adjacent enemies on live and planned plots.
-	static bool CountsAsAdjacentEnemy(const CvUnit* unit, const class CvTeam& team, DomainTypes domain, bool embarked, TeamTypes specificTeam = NO_TEAM);
+	static bool CountsAsAdjacentEnemy(const CvUnit* pUnit, const class CvTeam& kTeam, DomainTypes eDomain, bool bEmbarked, TeamTypes eSpecificTeam = NO_TEAM);
 	int GetNumEnemyUnitsAdjacent(TeamTypes eMyTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude = NULL, bool bConsiderFlanking = false, TeamTypes eSpecificTeam = NO_TEAM, bool bIncludeEmbarked = false, int* piExtraFlankModifier = NULL) const;
 	vector<CvUnit*> GetAdjacentFriendlyCombatUnits(TeamTypes eMyTeam, int iRange, DomainTypes eDomain) const;
 	pair<int, int> GetLocalUnitPower(PlayerTypes ePlayer, int iRange, bool bSameDomain) const;

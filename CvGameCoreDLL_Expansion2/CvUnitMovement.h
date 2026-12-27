@@ -9,9 +9,9 @@ class CvUnitMovement
 public:
 
 	static int MovementCost(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, int iTerrainFeatureCostMultiplierFromPromotions = INT_MAX, int iTerrainFeatureCostAdderFromPromotions = INT_MAX);
-	static int MovementCostSelectiveZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves,
+	static int MovementCostSelectiveZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, 
 										int iTerrainFeatureCostMultiplierFromPromotions = -1, int iTerrainFeatureCostAdderFromPromotions = -1, const PlotIndexContainer& plotsToIgnore = PlotIndexContainer(),
-										const PlannedEnemyContainer* pPlannedEnemies = NULL); // Vox Deorum: enemies a tactical plan has moved
+										const PlannedEnemyContainer* pPlannedEnemies = NULL); //enemies a tactical plan has moved
 	static int MovementCostNoZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iMovesRemaining, int iMaxMoves, int iTerrainFeatureCostMultiplierFromPromotions = INT_MAX, int iTerrainFeatureCostAdderFromPromotions = INT_MAX);
 	static int GetMovementCostMultiplierFromPromotions(const CvUnit* pUnit, const CvPlot* pPlot);
 	static int GetMovementCostAdderFromPromotions(const CvUnit* pUnit, const CvPlot* pPlot);
@@ -22,7 +22,7 @@ public:
 	static int GetCostsForMove(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, int iTerrainFeatureCostMultiplierFromPromotions = INT_MAX, int iTerrainFeatureCostAdderFromPromotions = INT_MAX);
 	static bool IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot);
 	static bool IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot, const CvPlot* pToPlot, const PlotIndexContainer& plotsToIgnore,
-							  const PlannedEnemyContainer* pPlannedEnemies = NULL); // Vox Deorum: enemies a tactical plan has moved
+							  const PlannedEnemyContainer* pPlannedEnemies = NULL); //enemies a tactical plan has moved
 };
 
 #endif // CVUNITMOVEMENT_H

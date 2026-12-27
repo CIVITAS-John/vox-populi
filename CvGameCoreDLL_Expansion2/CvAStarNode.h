@@ -35,14 +35,11 @@ enum CvAStarNodeAddOp
 class CvUnit;
 class CvPlot;
 
-// Vox Deorum: an enemy combat unit that a tactical plan has moved to a plot it does not hold on the live map
+// An enemy combat unit that a tactical plan has moved to a plot it does not hold on the live map
 struct SPlannedEnemy
 {
-	// Value initialization for containers
 	SPlannedEnemy() : iPlotIndex(-1), pUnit(0) {}
-	// The unit and where the plan puts it
 	SPlannedEnemy(int iPlot, const CvUnit* unit) : iPlotIndex(iPlot), pUnit(unit) {}
-	// Compares both, for cache keys
 	bool operator==(const SPlannedEnemy& rhs) const { return iPlotIndex == rhs.iPlotIndex && pUnit == rhs.pUnit; }
 
 	int iPlotIndex;
@@ -214,8 +211,7 @@ struct SPathFinderUserData
 	int					iMinMovesLeft;
 	int					iStartMoves;
 	PlotIndexContainer	plotsToIgnoreForZOC;
-	// Vox Deorum: enemies a tactical plan has moved, read with MOVEFLAG_SELECTIVE_ZOC
-	PlannedEnemyContainer	plannedEnemies;
+	PlannedEnemyContainer	plannedEnemies;		//enemies a tactical plan has moved, read with MOVEFLAG_SELECTIVE_ZOC
 };
 
 //-------------------------------------------------------------------------------------------------

@@ -365,10 +365,10 @@ private:
 	const ReachablePlots& GetWorkerReachablePlots(CvUnit* pUnit, WorkerReachabilityCache& cache) const;
 
 	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> GetWeightedDirectives(
-		const vector<BuilderDirective> aDirectives, 
-		const set<BuilderDirective> ignoredDirectives, 
-		const list<int> allWorkers, 
-		const set<int> ignoredWorkers, 
+		const vector<BuilderDirective>& aDirectives, 
+		const set<BuilderDirective>& ignoredDirectives, 
+		const list<int>& allWorkers, 
+		const set<int>& ignoredWorkers, 
 		WorkerReachabilityCache& workerReachCache,
 		bool bConsiderRegions) const;
 	int GetBuilderNumTurnsAway(

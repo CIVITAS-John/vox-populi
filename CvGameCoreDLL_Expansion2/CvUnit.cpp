@@ -7065,7 +7065,6 @@ void CvUnit::ChangeCannotBeCapturedCount(int iChange)
 	}
 }
 //	--------------------------------------------------------------------------------
-// Vox Deorum: also queried during read-only attack planning.
 bool CvUnit::GetCannotBeCaptured() const
 {
 	VALIDATE_OBJECT();
@@ -8114,7 +8113,7 @@ int CvUnit::ActualHealRate(const CvPlot* pPlot, bool bCheckMovement, const UnitR
 	return iHeal;
 }
 
-// Vox Deorum: whether a relocation list moves or removes a unit, so its live plot no longer shows where it is
+// Whether a relocation list moves or removes a unit, so its live plot no longer shows where it is.
 static bool IsRelocated(const CvUnit* pUnit, const UnitRelocations* pRelocations)
 {
 	if (!pRelocations)
@@ -8150,7 +8149,6 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 
 	if (MOD_API_AREA_EFFECT_PROMOTIONS)
 	{
-		// Vox Deorum: forecast from the destination tile rather than the unit's current tile
 		iExtraFriendlyHeal += GetHealFriendlyTerritoryFromNearbyUnit(pPlot);
 		iExtraNeutralHeal += GetHealNeutralTerritoryFromNearbyUnit(pPlot);
 		iExtraEnemyHeal += GetHealEnemyTerritoryFromNearbyUnit(pPlot);
@@ -8167,7 +8165,6 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 	{
 		if (kPlayer.getCapitalCity() != NULL)
 		{
-			// Vox Deorum: forecast friendly territory from the destination tile
 			bReligionHealApplies = pPlot->getOwner() == getOwner();
 			eApplicableReligion = kPlayer.GetReligions()->GetStateReligion();
 			eSecondaryPantheon = eApplicableReligion != NO_RELIGION ? kPlayer.getCapitalCity()->GetCityReligions()->GetSecondaryReligionPantheonBelief() : NO_BELIEF;
@@ -8254,7 +8251,7 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 			}
 		}
 	}
-	// Vox Deorum: a moved unit counts from where the list puts it, under the same rules
+	// A moved unit counts from where the list puts it, under the same rules.
 	if (pRelocations)
 	{
 		for (UnitRelocations::const_iterator it = pRelocations->begin(); it != pRelocations->end(); ++it)
@@ -8352,7 +8349,6 @@ int CvUnit::healRate(const CvPlot* pPlot, const UnitRelocations* pRelocations) c
 	PRECONDITION(iBaseHeal >= 0, "Base healing rate not expected to be negative!");
 
 	int iTotalHeal = iBaseHeal + iExtraHeal;
-	// Vox Deorum: forecast terrain and feature doubling from the destination tile
 	TerrainTypes eTerrain = pPlot->getTerrainType();
 	if(eTerrain != NO_TERRAIN)
 	{
@@ -15590,12 +15586,12 @@ CvPlot* CvUnit::GetSquadCenterOfMass()
 	return pCOM;
 }
 
-void CvUnit::DoSquadPlotAssignmentsByDomain(std::vector<CvUnit*> eligibleUnits, CvPlot* pDestPlot, std::map<CvUnit*, CvPlot*> &unitToPlotMap)
+void CvUnit::DoSquadPlotAssignmentsByDomain(const std::vector<CvUnit*>& eligibleUnits, CvPlot* pDestPlot, std::map<CvUnit*, CvPlot*> &unitToPlotMap)
 {
 	bool isDestWater = pDestPlot->isWater();
 
 	std::vector<ScoredUnit> unitsToMoveByDistance;
-	for (std::vector<CvUnit*>::iterator it = eligibleUnits.begin(); it != eligibleUnits.end(); ++it)
+	for (std::vector<CvUnit*>::const_iterator it = eligibleUnits.begin(); it != eligibleUnits.end(); ++it)
 	{
 		CvUnit* pLoopUnit = *it;
 		int dist = plotDistance(*pLoopUnit->plot(), *pDestPlot);
@@ -16638,7 +16634,7 @@ int CvUnit::GetGenericMeleeStrengthModifier(const CvUnit* pOtherUnit, const CvPl
 	if (pSide)
 	{
 		const CvPlot* pMyPlot = bAttacking ? pFromPlot : pBattlePlot;
-		iModifier += pSide->iLeadership; // Vox Deorum: great general or admiral from the record
+		iModifier += pSide->iLeadership;
 		iModifier += pSide->iReverseGeneral;
 		iModifier += GetNearbyImprovementModifier(pMyPlot);
 		if (pSide->bNearbyClass)
@@ -16986,7 +16982,7 @@ int CvUnit::GetMaxAttackStrength(const CvPlot* pFromPlot, const CvPlot* pToPlot,
 
 			// Nearby unit sapping this city
 			if (pNeighborhood)
-				iModifier += pNeighborhood->iSapper; // Vox Deorum: sapper from the record
+				iModifier += pNeighborhood->iSapper;
 			else if (!bQuickAndDirty)
 				iModifier += kPlayer.GetAreaEffectModifier(AE_SAPPER, NO_DOMAIN, pToPlot);
 
@@ -17454,7 +17450,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			iModifier += GetAdjacentModifier() + pSide->iClassGeneric + (bAttacking ? pSide->iClassAttack : pSide->iClassDefense);
 		else
 			iModifier += GetNoAdjacentUnitModifier();
-		iModifier += pSide->iLeadership; // Vox Deorum: great general or admiral from the record
+		iModifier += pSide->iLeadership;
 		iModifier += pSide->iReverseGeneral;
 		if (MOD_API_AREA_EFFECT_PROMOTIONS)
 			iModifier += pSide->iGiveCombat;
@@ -17721,7 +17717,6 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 			}
 		}
 
-		// Vox Deorum: run the territory belief bonuses in full combat and neighborhood estimates
 		if (pOtherUnit != NULL && getDomainType() == DOMAIN_LAND && (pNeighborhood != NULL || !bQuickAndDirty))
 		{
 			if (!pOtherUnit->isBarbarian() && !GET_PLAYER(pOtherUnit->getOwner()).isMinorCiv() && pOtherUnit->getOwner() != NO_PLAYER)
@@ -17947,7 +17942,7 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 
 			// Nearby unit sapping this city
 			if (pNeighborhood)
-				iModifier += pNeighborhood->iSapper; // Vox Deorum: sapper from the record
+				iModifier += pNeighborhood->iSapper;
 			else
 				iModifier += kPlayer.GetAreaEffectModifier(AE_SAPPER, NO_DOMAIN, pOtherPlot);
 
@@ -24520,11 +24515,11 @@ void SGiveAuras::add(const CvUnit* pProvider)
 		iOutsideLands = pProvider->getGiveOutsideFriendlyLandsModifier();
 }
 
-void CvUnit::ResolveGiveAuras(const CvPlot* pAtPlot, SGiveAuras& auras, const CvUnitPlacement* pPlacement, std::vector<const CvUnit*>* pProviders) const
+void CvUnit::ResolveGiveAuras(const CvPlot* pAtPlot, SGiveAuras& auras, const CvCombatPlacement* pPlacement, std::vector<const CvUnit*>* pProviders) const
 {
 	VALIDATE_OBJECT();
-	CvBoardPlacement board;
-	const CvUnitPlacement& placement = pPlacement ? *pPlacement : board;
+	CvCombatPlacement board;
+	const CvCombatPlacement& placement = pPlacement ? *pPlacement : board;
 
 	auras = SGiveAuras();
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
@@ -24583,7 +24578,6 @@ int CvUnit::GetHealEnemyTerritoryFromNearbyUnit(const CvPlot* pAtPlot) const
 	VALIDATE_OBJECT();
 	int iRange = 0;
 	int iHeal = 0;
-	// Vox Deorum: check the aura against the destination tile when forecasting
 	if (pAtPlot == NULL)
 	{
 		pAtPlot = plot();
@@ -24620,7 +24614,6 @@ int CvUnit::GetHealNeutralTerritoryFromNearbyUnit(const CvPlot* pAtPlot) const
 	VALIDATE_OBJECT();
 		int iRange = 0;
 	int iHeal = 0;
-	// Vox Deorum: check the aura against the destination tile when forecasting
 	if (pAtPlot == NULL)
 	{
 		pAtPlot = plot();
@@ -24657,7 +24650,6 @@ int CvUnit::GetHealFriendlyTerritoryFromNearbyUnit(const CvPlot* pAtPlot) const
 	VALIDATE_OBJECT();
 	int iRange = 0;
 	int iHeal = 0;
-	// Vox Deorum: check the aura against the destination tile when forecasting
 	if (pAtPlot == NULL)
 	{
 		pAtPlot = plot();
@@ -24912,65 +24904,81 @@ int CvUnit::GetGreatGeneralStackMovement(const CvPlot* pLoopPlot) const
 	return iRtnValue;
 }
 
-// Returns the strongest active enemy aura at the plot.
 int CvUnit::GetReverseGreatGeneralModifier(const CvPlot* pAtPlot) const
 {
-	return ResolveReverseGeneral(pAtPlot ? pAtPlot : plot());
-}
-
-// Vox Deorum: checks whether an enemy aura reaches the plot under the placement.
-static bool IsReverseGeneralInRange(const CvUnit* pProvider, DomainTypes eDomain, int iRange,
-	const CvUnitPlacement& placement, const CvPlot* pPlot)
-{
-	SPlacedUnit placed;
-	return placement.locate(pProvider, placed) && !(eDomain == DOMAIN_LAND && placed.bEmbarked) &&
-		plotDistance(*pPlot, *placed.pPlot) <= iRange;
-}
-
-// Vox Deorum: reads enemy aura strength and range from the area effect cache. A planned provider can move,
-// embark or die, so its position and eligibility come from the supplied board when there is one.
-int CvUnit::ResolveReverseGeneral(const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement, std::vector<std::pair<const CvUnit*, int> >* pProviders) const
-{
 	VALIDATE_OBJECT();
-	DomainTypes eDomain = getDomainType();
-	if (!pAtPlot || (eDomain != DOMAIN_LAND && eDomain != DOMAIN_SEA))
+
+	const CvPlot* pPlot = pAtPlot ? pAtPlot : plot();
+	if (!pPlot)
 		return 0;
 
-	int iMinModifier = 0;
+	int iX = pPlot->getX();
+	int iY = pPlot->getY();
+	DomainTypes eDomain = getDomainType();
+	int iMinModifier = MAX_SHORT; // positive values are possible
 	const vector<PlayerTypes>& vEnemies = GET_PLAYER(getOwner()).GetPlayersAtWarWith();
 	for (vector<PlayerTypes>::const_iterator it = vEnemies.begin(); it != vEnemies.end(); ++it)
 	{
-		const CvPlayer& kEnemy = GET_PLAYER(*it);
-		const vector<SAreaEffectUnitInfo>& effects = kEnemy.GetAreaEffectUnits();
-		for (vector<SAreaEffectUnitInfo>::const_iterator itEffect = effects.begin(); itEffect != effects.end(); ++itEffect)
+		CvPlayer& kLoopPlayer = GET_PLAYER(*it);
+		const vector<SAreaEffectUnitInfo>& vAreaEffectUnits = kLoopPlayer.GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator it2 = vAreaEffectUnits.begin(); it2 != vAreaEffectUnits.end(); ++it2)
 		{
-			int iModifier = itEffect->iNegativeModifier;
-			if (iModifier == 0)
+			int iPlotDistance = plotDistance(iX, iY, it2->iX, it2->iY);
+			if (iPlotDistance > it2->iNegativeRange)
 				continue;
 
-			const CvUnit* pProvider = NULL;
-			if (pPlacement || pProviders)
-			{
-				pProvider = kEnemy.getUnit(itEffect->iUnitID);
-				if (!pProvider || pProvider->isDelayedDeath() || pProvider->getDomainType() != eDomain)
-					continue;
-			}
-			if (pPlacement)
-			{
-				if (!IsReverseGeneralInRange(pProvider, eDomain, itEffect->iNegativeRange, *pPlacement, pAtPlot))
-					continue;
-			}
-			else if (itEffect->eDomain != eDomain ||
-				plotDistance(pAtPlot->getX(), pAtPlot->getY(), itEffect->iX, itEffect->iY) > itEffect->iNegativeRange)
+			// The cached domain already accounted for the embarked case (= NO_DOMAIN)
+			if (it2->eDomain != eDomain)
 				continue;
 
-			if (pProviders)
-				pProviders->push_back(std::make_pair(pProvider, iModifier));
-			// Zero marks an empty result. A positive modifier can win.
-			iMinModifier = iMinModifier == 0 ? iModifier : min(iMinModifier, iModifier);
+			iMinModifier = min<int>(iMinModifier, it2->iNegativeModifier);
 		}
 	}
-	return iMinModifier;
+
+	return (iMinModifier == MAX_SHORT ? 0 : iMinModifier);
+}
+
+// Checks whether an enemy aura reaches the plot under the placement.
+static bool IsReverseGeneralInRange(const CvUnit* pProvider, DomainTypes eDomain, int iModifier, int iRange,
+	const CvCombatPlacement& placement, const CvPlot* pPlot)
+{
+	DomainTypes eProviderDomain = pProvider->getDomainType();
+	if (iModifier == 0 || (eDomain != NO_DOMAIN && eProviderDomain != eDomain))
+		return false;
+	SPlacedUnit placed;
+	return placement.locate(pProvider, placed) && (placed.bEmbarked ? NO_DOMAIN : eProviderDomain) == eDomain &&
+		plotDistance(*pPlot, *placed.pPlot) <= iRange;
+}
+
+// Finds the strongest nonzero enemy aura using upstream's cached area-effect values.
+int CvUnit::ResolveReverseGeneral(const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement, std::vector<std::pair<const CvUnit*, int> >* pProviders) const
+{
+	if (!pPlacement)
+		return GetReverseGreatGeneralModifier(pAtPlot);
+	const CvCombatPlacement& placement = *pPlacement;
+	int iMinModifier = MAX_SHORT;
+	DomainTypes eDomain = getDomainType();
+	const vector<PlayerTypes>& enemies = GET_PLAYER(getOwner()).GetPlayersAtWarWith();
+	for (vector<PlayerTypes>::const_iterator it = enemies.begin(); it != enemies.end(); ++it)
+	{
+		const CvPlayer& player = GET_PLAYER(*it);
+		const vector<SAreaEffectUnitInfo>& providers = player.GetAreaEffectUnits();
+		for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
+		{
+			if (itP->iNegativeModifier == 0)
+				continue;
+
+			const CvUnit* pProvider = player.getUnit(itP->iUnitID);
+			if (!pProvider)
+				continue;
+			if (!IsReverseGeneralInRange(pProvider, eDomain, itP->iNegativeModifier, itP->iNegativeRange, placement, pAtPlot))
+				continue;
+			if (pProviders)
+				pProviders->push_back(std::make_pair(pProvider, itP->iNegativeModifier));
+			iMinModifier = min<int>(iMinModifier, itP->iNegativeModifier);
+		}
+	}
+	return iMinModifier == MAX_SHORT ? 0 : iMinModifier;
 }
 
 //	--------------------------------------------------------------------------------
@@ -25080,7 +25088,7 @@ int CvUnit::GetNearbyUnitClassModifier(UnitClassTypes eUnitClass, int iUnitClass
 
 // Vox Deorum: whether a same-team unit of eUnitClass stands within iUnitClassRange of pAtPlot. Without a placement the
 // units stand on the real board; a neighborhood record passes its placement.
-bool CvUnit::IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvUnitPlacement* pPlacement) const
+bool CvUnit::IsNearbyUnitClassPresent(UnitClassTypes eUnitClass, int iUnitClassRange, const CvPlot* pAtPlot, const CvCombatPlacement* pPlacement) const
 {
 	CvPlayer& kPlayer = GET_PLAYER(getOwner());
 	CvPlot* pLoopPlot = NULL;
@@ -32701,13 +32709,13 @@ int CvUnit::GetWithdrawChance(const CvUnit& attacker, int iAttackerMoves) const
 		iAttackerMoves >= 0 ? iAttackerMoves : attacker.baseMoves(attacker.isEmbarked()));
 }
 
-// Vox Deorum: use the same chance for live and planned retreat directions.
+// The withdrawal chance for a number of open retreat directions, shared by live and planned boards
 int CvUnit::GetWithdrawChanceForExits(int iNumFallBackPlotsAvailable, int iAttackerMovementRange) const
 {
 	int iWithdrawChance = getExtraWithdrawal();
 
 	if (iNumFallBackPlotsAvailable == 0)
-		return 0;	
+		return 0;
 
 	if (MOD_BALANCE_VP)
 	{
@@ -35544,94 +35552,9 @@ void CvUnit::UpdatePillageCombatStrength(bool bPillaged)
 	}
 }
 
-// Vox Deorum: neighborhood records for combat estimates. See SCombatNeighborhood in CvUnit.h.
+// neighborhood records for combat estimates. See SCombatNeighborhood in CvUnit.h.
 
-// Lists the units on a plot as they stand now.
-void CvBoardPlacement::getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const
-{
-	units.clear();
-	if (!pPlot)
-		return;
-
-	for (int i = 0; i < pPlot->getNumUnits(); i++)
-	{
-		const CvUnit* pLoopUnit = pPlot->getUnitByIndex(i);
-		if (pLoopUnit)
-			units.push_back(SPlacedUnit(pLoopUnit, pPlot, pLoopUnit->getMoves(), pLoopUnit->isEmbarked()));
-	}
-}
-
-// Vox Deorum: checks a plot's units without copying them, skipping the reference and excluded units.
-bool CvBoardPlacement::hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded) const
-{
-	if (!pPlot)
-		return false;
-
-	TeamTypes eTeam = pReference->getTeam();
-	for (int i = 0; i < pPlot->getNumUnits(); i++)
-	{
-		const CvUnit* pUnit = pPlot->getUnitByIndex(i);
-		if (!pUnit || pUnit == pReference || pUnit == pExcluded || pUnit->getUnitClassType() != eUnitClass || pUnit->getTeam() != eTeam)
-			continue;
-		return true;
-	}
-	return false;
-}
-
-// Finds where a unit stands now.
-bool CvBoardPlacement::locate(const CvUnit* pUnit, SPlacedUnit& placed) const
-{
-	if (!pUnit || !pUnit->plot())
-		return false;
-
-	placed = SPlacedUnit(pUnit, pUnit->plot(), pUnit->getMoves(), pUnit->isEmbarked());
-	return true;
-}
-
-// Lists the units on a plot, with the attacker only on its attack plot.
-void CvAttackerPlacement::getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const
-{
-	m_base.getUnitsAt(pPlot, units);
-	for (size_t i = 0; i < units.size(); i++)
-	{
-		if (units[i].pUnit == m_pAttacker)
-		{
-			units.erase(units.begin() + i);
-			break;
-		}
-	}
-
-	SPlacedUnit attacker;
-	if (pPlot == m_pAttackerPlot && locate(m_pAttacker, attacker))
-		units.push_back(attacker);
-}
-
-// Vox Deorum: checks the attacker at its attack plot, then the base with the attacker excluded.
-bool CvAttackerPlacement::hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded) const
-{
-	if (!pPlot)
-		return false;
-	if (m_pAttacker && m_pAttacker != pReference && m_pAttacker != pExcluded && pPlot == m_pAttackerPlot &&
-		m_pAttacker->getUnitClassType() == eUnitClass && m_pAttacker->getTeam() == pReference->getTeam())
-	{
-		SPlacedUnit placed;
-		if (locate(m_pAttacker, placed) && placed.pPlot == pPlot)
-			return true;
-	}
-	return m_base.hasUnitClassAt(pPlot, eUnitClass, pReference, m_pAttacker);
-}
-
-// Finds a unit, with the attacker on its attack plot.
-bool CvAttackerPlacement::locate(const CvUnit* pUnit, SPlacedUnit& placed) const
-{
-	if (!m_base.locate(pUnit, placed))
-		return false;
-	if (pUnit == m_pAttacker)
-		placed.pPlot = m_pAttackerPlot;
-	return true;
-}
-
-// Vox Deorum: forgets all search facts and held attacker sides for a new search.
+// Forgets all search facts and held attacker sides for a new search.
 void SNeighborhoodCache::clear()
 {
 	m_classMods.clear();
@@ -35651,7 +35574,7 @@ const std::vector<SPlacedUnit>& SNeighborhoodCache::getBoardUnits(const CvPlot* 
 	if (it == m_boardUnits.end())
 	{
 		it = m_boardUnits.insert(std::make_pair(pPlot->GetPlotIndex(), std::vector<SPlacedUnit>())).first;
-		CvBoardPlacement().getUnitsAt(pPlot, it->second);
+		CvCombatPlacement().getUnitsAt(pPlot, it->second);
 	}
 	return it->second;
 }
@@ -35699,13 +35622,13 @@ const std::vector<SNeighborhoodCache::SClassMod>& SNeighborhoodCache::getClassMo
 // The give auras a defender's own side lends it at a plot. The search never moves those providers, so the ones that
 // reach the plot on the real board are listed once per search; the placement then drops the ones the plan has killed,
 // and the last surviving provider with a nonzero value wins each aura, as in CvUnit::ResolveGiveAuras.
-void SNeighborhoodCache::getDefenderGiveAuras(const CvUnitPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot, SGiveAuras& auras)
+void SNeighborhoodCache::getDefenderGiveAuras(const CvCombatPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot, SGiveAuras& auras)
 {
 	std::pair<const CvUnit*, int> key(pDefender, pPlot->GetPlotIndex());
 	std::map<std::pair<const CvUnit*, int>, Providers>::iterator it = m_defenderGiveAuras.find(key);
 	if (it == m_defenderGiveAuras.end())
 	{
-		CvBoardPlacement board;
+		CvCombatPlacement board;
 		SGiveAuras ignored;
 		it = m_defenderGiveAuras.insert(std::make_pair(key, Providers())).first;
 		pDefender->ResolveGiveAuras(pPlot, ignored, &board, &it->second);
@@ -35720,53 +35643,52 @@ void SNeighborhoodCache::getDefenderGiveAuras(const CvUnitPlacement& placement, 
 	}
 }
 
-// Vox Deorum: the reverse-general aura the attacker's enemies put on it at a plot. The search never moves those providers, so the
+// The reverse-general aura the attacker's enemies put on it at a plot. The search never moves those providers, so the
 // ones that reach the plot on the real board are listed once per search for each plot, owner and domain; the placement
 // then drops the ones the plan has killed, and the lowest cached modifier wins, as in CvUnit::ResolveReverseGeneral.
-int SNeighborhoodCache::getAttackerReverseGeneral(const CvUnitPlacement& placement, const CvUnit* pAttacker, const CvPlot* pPlot)
+int SNeighborhoodCache::getAttackerReverseGeneral(const CvCombatPlacement& placement, const CvUnit* pAttacker, const CvPlot* pPlot)
 {
 	long long iKey = ((long long)pPlot->GetPlotIndex() << 16) | ((long long)pAttacker->getOwner() << 8) | (long long)(pAttacker->getDomainType() & 0xff);
-	// Vox Deorum: retain each provider's resolved modifier instead of reading it again for every record.
 	std::map<long long, ReverseGeneralProviders>::iterator it = m_attackerReverseGeneral.find(iKey);
 	if (it == m_attackerReverseGeneral.end())
 	{
+		CvCombatPlacement board;
 		it = m_attackerReverseGeneral.insert(std::make_pair(iKey, ReverseGeneralProviders())).first;
-		pAttacker->ResolveReverseGeneral(pPlot, NULL, &it->second);
+		pAttacker->ResolveReverseGeneral(pPlot, &board, &it->second);
 	}
 
-	int iMinModifier = 0;
+	int iMinModifier = MAX_SHORT;
 	for (ReverseGeneralProviders::const_iterator itP = it->second.begin(); itP != it->second.end(); ++itP)
 	{
 		SPlacedUnit placed;
 		if (placement.locate(itP->first, placed))
-			iMinModifier = iMinModifier == 0 ? itP->second : std::min(iMinModifier, itP->second);
+			iMinModifier = min<int>(iMinModifier, itP->second);
 	}
-	return iMinModifier;
+	return iMinModifier == MAX_SHORT ? 0 : iMinModifier;
 }
 
-// Vox Deorum: lists the defender's enemy providers once per search, owner and domain. Each record checks
-// placement, survival, embarkation and range because the attacker can provide an aura from a different attack plot.
-int SNeighborhoodCache::getDefenderReverseGeneral(const CvUnitPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot)
+// Lists the defender's enemy providers once per search, owner and domain. No placement or range filter is
+// cached: the attacker can be a provider at a different origin in each record. Each record checks survival,
+// embarkation and range, then takes the lowest cached modifier, as in CvUnit::ResolveReverseGeneral.
+int SNeighborhoodCache::getDefenderReverseGeneral(const CvCombatPlacement& placement, const CvUnit* pDefender, const CvPlot* pPlot)
 {
 	DomainTypes eDomain = pDefender->getDomainType();
-	if (eDomain != DOMAIN_LAND && eDomain != DOMAIN_SEA)
-		return 0;
 	std::pair<PlayerTypes, DomainTypes> key(pDefender->getOwner(), eDomain);
 	std::map<std::pair<PlayerTypes, DomainTypes>, ReverseGeneralCandidates>::iterator it = m_defenderReverseGeneral.find(key);
 	if (it == m_defenderReverseGeneral.end())
 	{
 		it = m_defenderReverseGeneral.insert(std::make_pair(key, ReverseGeneralCandidates())).first;
-		const std::vector<PlayerTypes>& enemies = GET_PLAYER(pDefender->getOwner()).GetPlayersAtWarWith();
-		for (std::vector<PlayerTypes>::const_iterator itEnemy = enemies.begin(); itEnemy != enemies.end(); ++itEnemy)
+		const vector<PlayerTypes>& enemies = GET_PLAYER(pDefender->getOwner()).GetPlayersAtWarWith();
+		for (vector<PlayerTypes>::const_iterator itEnemy = enemies.begin(); itEnemy != enemies.end(); ++itEnemy)
 		{
-			CvPlayer& player = GET_PLAYER(*itEnemy);
+			const CvPlayer& player = GET_PLAYER(*itEnemy);
 			const vector<SAreaEffectUnitInfo>& providers = player.GetAreaEffectUnits();
 			for (vector<SAreaEffectUnitInfo>::const_iterator itP = providers.begin(); itP != providers.end(); ++itP)
 			{
 				if (itP->iNegativeModifier == 0)
 					continue;
 				const CvUnit* pProvider = player.getUnit(itP->iUnitID);
-				if (!pProvider || pProvider->getDomainType() != eDomain)
+				if (!pProvider || (eDomain != NO_DOMAIN && pProvider->getDomainType() != eDomain))
 					continue;
 				SReverseGeneralCandidate candidate;
 				candidate.pUnit = pProvider;
@@ -35777,24 +35699,24 @@ int SNeighborhoodCache::getDefenderReverseGeneral(const CvUnitPlacement& placeme
 		}
 	}
 
-	int iMinModifier = 0;
+	int iMinModifier = MAX_SHORT;
 	for (ReverseGeneralCandidates::const_iterator itP = it->second.begin(); itP != it->second.end(); ++itP)
 	{
-		if (itP->pUnit->isDelayedDeath() ||
-			!IsReverseGeneralInRange(itP->pUnit, eDomain, itP->iRange, placement, pPlot))
+		if (!IsReverseGeneralInRange(itP->pUnit, eDomain, itP->iModifier, itP->iRange, placement, pPlot))
 			continue;
-		iMinModifier = iMinModifier == 0 ? itP->iModifier : std::min(iMinModifier, itP->iModifier);
+		iMinModifier = min<int>(iMinModifier, itP->iModifier);
 	}
-	return iMinModifier;
+	return iMinModifier == MAX_SHORT ? 0 : iMinModifier;
 }
 
 // One pass over the units next to a combatant's plot. It fills the combatant's adjacency terms (as
 // CvPlot::IsFriendlyUnitAdjacent, and CvPlot::GetNumSpecificFriendlyUnitCombatsAdjacent times its per-class modifiers)
 // when its unit has any adjacency modifier. With bFlank it returns the flank power of units at war with the combatant,
 // which is the other side's flank count (as CvPlot::GetNumEnemyUnitsAdjacent, pOther excluded).
-int SCombatNeighborhood::scanNeighbors(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot,
+int SCombatNeighborhood::scanNeighbors(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot,
 	const CvUnit* pOther, bool bAttacking, bool bFlank, Side& side, int& iFlankSupport)
 {
+	iFlankSupport = 0;
 	const std::vector<SNeighborhoodCache::SClassMod>& mods = cache.getClassMods(pUnit);
 	bool bAdjacentMods = pUnit->GetAdjacentModifier() != 0 || pUnit->GetNoAdjacentUnitModifier() != 0;
 	bool bAdjacency = bAdjacentMods || !mods.empty();
@@ -35805,7 +35727,6 @@ int SCombatNeighborhood::scanNeighbors(const CvUnitPlacement& placement, SNeighb
 	TeamTypes eTeam = pUnit->getTeam();
 	DomainTypes eDomain = pUnit->getDomainType();
 	bool bFriend = false;
-	TeamTypes eSpecificTeam = pOther ? pOther->getTeam() : NO_TEAM;
 	int iFlank = 0, iGeneric = 0, iClass = 0;
 	CvPlot** aNeighbors = GC.getMap().getNeighborsUnchecked(pPlot);
 	for (int iDir = 0; iDir < NUM_DIRECTION_TYPES; iDir++)
@@ -35845,13 +35766,13 @@ int SCombatNeighborhood::scanNeighbors(const CvUnitPlacement& placement, SNeighb
 					}
 				}
 			}
-			else if (bCountFlank && pLoopUnit != pOther && !units[i].bEmbarked && (GET_TEAM(eTeam).isAtWar(eLoopTeam) || eLoopTeam == eSpecificTeam))
+			else if (bCountFlank && pLoopUnit != pOther && !units[i].bEmbarked && (GET_TEAM(eLoopTeam).isAtWar(eTeam) || (pOther && eLoopTeam == pOther->getTeam())))
 			{
 				DomainTypes eLoopDomain = pLoopUnit->getDomainType();
 				if (eLoopDomain == eDomain || eLoopDomain == DOMAIN_HOVER || eDomain == NO_DOMAIN)
 				{
 					iFlank += pLoopUnit->GetFlankPower();
-					if (eLoopTeam == eSpecificTeam)
+					if (pOther && eLoopTeam == pOther->getTeam())
 						iFlankSupport += pLoopUnit->GetFlankSupportModifier();
 				}
 			}
@@ -35869,10 +35790,10 @@ int SCombatNeighborhood::scanNeighbors(const CvUnitPlacement& placement, SNeighb
 	return iFlank;
 }
 
-// Vox Deorum: the strongest area effect one owner's providers put on a plot, with each provider where the placement
-// puts it. As in the area effect cache, leadership serves only the provider's own domain and stops while the provider
-// is embarked; a caller passes NO_DOMAIN for an effect that serves every domain.
-int GetPlacedAreaEffect(const CvUnitPlacement& placement, PlayerTypes eOwner, AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot)
+// The strongest area effect one owner's providers put on a plot, with each provider where the placement puts it. As in
+// the area effect cache, leadership serves only the provider's own domain and stops while the provider is embarked; a
+// caller passes NO_DOMAIN for an effect that serves every domain.
+int GetPlacedAreaEffect(const CvCombatPlacement& placement, PlayerTypes eOwner, AreaEffectType eType, DomainTypes eDomain, const CvPlot* pTestPlot)
 {
 	const CvPlayer& kPlayer = GET_PLAYER(eOwner);
 	const vector<SAreaEffectUnitInfo>& providers = kPlayer.GetAreaEffectUnits();
@@ -35894,10 +35815,10 @@ int GetPlacedAreaEffect(const CvUnitPlacement& placement, PlayerTypes eOwner, Ar
 	return iResult == MIN_INT ? 0 : iResult;
 }
 
-// Fills a side's aura and nearby-class terms. The attacker's own auras and the defender's reverse general come from the
-// placement. The defender's own auras and the reverse general on the attacker come from units the search doesn't move,
-// so the cache lists their providers and the placement only says which are still alive.
-void SCombatNeighborhood::fillAuras(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking,
+// Fills a side's aura and nearby-class terms. The attacker's own auras come from the placement. The defender's reverse
+// general uses cached candidates with placement and range checked per record. The defender's own auras and the reverse
+// general on the attacker use cached providers the search doesn't move, with survival checked per record.
+void SCombatNeighborhood::fillAuras(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pUnit, const CvPlot* pPlot, bool bAttacking,
 	Side& side)
 {
 	side.bNearbyClass = pUnit->getNearbyUnitClassBonus() != 0 &&
@@ -35922,12 +35843,11 @@ void SCombatNeighborhood::fillAuras(const CvUnitPlacement& placement, SNeighborh
 		side.iGiveCombat = static_cast<short>(auras.iCombat);
 		side.iGiveDefense = static_cast<short>(auras.iDefense);
 		side.iGiveOutsideLands = static_cast<short>(auras.iOutsideLands);
-		// Vox Deorum: reuse the held position's candidates, then check this record's placement and range.
 		side.iReverseGeneral = static_cast<short>(cache.getDefenderReverseGeneral(placement, pUnit, pPlot));
 	}
 }
 
-// Vox Deorum: keep terrain and territory checks on the board, replacing only the destination stack.
+// Whether a unit cannot move onto a tile holding the given units. Terrain and territory come from the real board.
 bool SNeighborhoodCache::blocksRetreat(const CvUnit* unit, const CvPlot* dest, const std::vector<SPlacedUnit>& units, int flags)
 {
 	const bool standard = flags == (CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_NO_EMBARK);
@@ -35946,6 +35866,9 @@ bool SNeighborhoodCache::blocksRetreat(const CvUnit* unit, const CvPlot* dest, c
 		if (same)
 			return isMoveBlocked(unit, dest, true);
 	}
+
+	// terrain, territory and cities come from the live check with unit checks off; the planned units on the
+	// tile then go through the live per-unit rules for stacking and for enemies the unit can see
 	if (standard ? isMoveBlocked(unit, dest, false) :
 		!unit->canMoveInto(*dest, flags | CvUnit::MOVEFLAG_IGNORE_STACKING_SELF | CvUnit::MOVEFLAG_IGNORE_ENEMIES))
 		return true;
@@ -35955,11 +35878,12 @@ bool SNeighborhoodCache::blocksRetreat(const CvUnit* unit, const CvPlot* dest, c
 	const bool checkEnemies = visible || !unit->isHuman(ISHUMAN_AI_UNITS) || unit->isEmbarked();
 	if (checkEnemies && dest->isEnemyCity(*unit))
 		return true;
+
 	int stacked = 0;
 	for (size_t i = 0; i < units.size(); ++i)
 	{
 		const CvUnit* other = units[i].pUnit;
-		if (visible && CvPlot::IsEnemyUnitFor(other, team, true))
+		if (visible && CvPlot::IsEnemyUnitFor(other, team, /*bCombatOnly*/ true))
 			return true;
 		if (checkEnemies && (unit->isEmbarked() || dest->needsEmbarkation(unit)) && GET_TEAM(team).isAtWar(other->getTeam()))
 			return true;
@@ -35971,7 +35895,7 @@ bool SNeighborhoodCache::blocksRetreat(const CvUnit* unit, const CvPlot* dest, c
 
 // Whether the defender has no retreat tile away from the attacker, as CvUnit::GetNumFallBackPlotsAvailable returning 0,
 // with the units on each tile taken from the placement. Terrain and territory still come from the real board.
-bool SCombatNeighborhood::isDefenderTrapped(const CvUnitPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
+bool SCombatNeighborhood::isDefenderTrapped(const CvCombatPlacement& placement, SNeighborhoodCache& cache, const CvUnit* pDefender, const CvPlot* pDefenderPlot,
 	const CvPlot* pAttackerPlot)
 {
 	SPlacedUnit defender;
@@ -35996,25 +35920,15 @@ bool SCombatNeighborhood::isDefenderTrapped(const CvUnitPlacement& placement, SN
 	return true;
 }
 
-// Vox Deorum: fills the record for an attack under a placement. The attacker stands on its attack plot whatever the placement says.
+// Fills the record for an attack under a placement. The attacker stands on its attack plot whatever the placement says.
 // Only the terms the strength functions read for this pair of units are worked out (see the struct comment). The
 // attacker's side doesn't depend on the target, apart from the melee flank count, so the supplied cache reuses it.
-void SCombatNeighborhood::build(const CvUnitPlacement& placement, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
-	const CvPlot* pDefenderPlot, SNeighborhoodCache* pCache)
+void SCombatNeighborhood::build(const CvCombatPlacement& placement, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
+	const CvPlot* pDefenderPlot, SNeighborhoodCache& cache)
 {
 	*this = SCombatNeighborhood();
 	if (!pAttacker || !pAttackerPlot || !pDefenderPlot)
 		return;
-
-	if (!pCache)
-	{
-		SNeighborhoodCache localCache;
-		build(placement, pAttacker, pAttackerPlot, pDefender, pDefenderPlot, &localCache);
-		return;
-	}
-
-	SNeighborhoodCache& cache = *pCache;
-	CvAttackerPlacement attackerPlacement(placement, pAttacker, pAttackerPlot);
 
 	// a melee attack weighs both flank counts; a ranged attack reads the attacker's count only with the ranged-flank
 	// promotion, and the defender's count never, since a target can't flank back against a ranged attack
@@ -36024,29 +35938,29 @@ void SCombatNeighborhood::build(const CvUnitPlacement& placement, const CvUnit* 
 	bool bDefenderFlank = pDefender && !bRanged;
 
 	// a remembered side already has the adjacency and aura terms; the scan runs again only for the defender's flank count
-	int iDefenderFlank = 0, iDefenderFlankSupport = 0;
+	int iDefenderFlank = 0;
+	int iDefenderSupport = 0, iAttackerSupport = 0;
 	const Side* pHeldSide = cache.findHeldAttackerSide(pAttacker, pAttackerPlot->GetPlotIndex());
 	if (pHeldSide)
 	{
 		sides[ATTACKER] = *pHeldSide;
 		if (bDefenderFlank)
-			iDefenderFlank = scanNeighbors(attackerPlacement, cache, pAttacker, pAttackerPlot, pDefender, true, true, sides[ATTACKER], iDefenderFlankSupport);
+			iDefenderFlank = scanNeighbors(placement, cache, pAttacker, pAttackerPlot, pDefender, true, true, sides[ATTACKER], iDefenderSupport);
 	}
 	else
 	{
-		iDefenderFlank = scanNeighbors(attackerPlacement, cache, pAttacker, pAttackerPlot, pDefender, true, bDefenderFlank, sides[ATTACKER], iDefenderFlankSupport);
-		fillAuras(attackerPlacement, cache, pAttacker, pAttackerPlot, true, sides[ATTACKER]);
+		iDefenderFlank = scanNeighbors(placement, cache, pAttacker, pAttackerPlot, pDefender, true, bDefenderFlank, sides[ATTACKER], iDefenderSupport);
+		fillAuras(placement, cache, pAttacker, pAttackerPlot, true, sides[ATTACKER]);
 		cache.rememberHeldAttackerSide(pAttacker, pAttackerPlot->GetPlotIndex(), sides[ATTACKER]);
 	}
-	// Vox Deorum: a sapper near an attacked city helps the attacker; a city attack needs no defender unit
+	// A sapper near an attacked city helps the attacker; a city attack needs no defender unit.
 	if (pDefenderPlot->isCity())
-		iSapper = static_cast<short>(GetPlacedAreaEffect(attackerPlacement, pAttacker->getOwner(), AE_SAPPER, NO_DOMAIN, pDefenderPlot));
+		iSapper = static_cast<short>(GetPlacedAreaEffect(placement, pAttacker->getOwner(), AE_SAPPER, NO_DOMAIN, pDefenderPlot));
 	if (!pDefender)
 		return;
 
-	int iAttackerFlankSupport = 0;
-	int iAttackerFlank = scanNeighbors(attackerPlacement, cache, pDefender, pDefenderPlot, pAttacker, false, bAttackerFlank, sides[DEFENDER], iAttackerFlankSupport);
-	fillAuras(attackerPlacement, cache, pDefender, pDefenderPlot, false, sides[DEFENDER]);
+	int iAttackerFlank = scanNeighbors(placement, cache, pDefender, pDefenderPlot, pAttacker, false, bAttackerFlank, sides[DEFENDER], iAttackerSupport);
+	fillAuras(placement, cache, pDefender, pDefenderPlot, false, sides[DEFENDER]);
 
 	// the melee bonus goes to the side with more flank power, by the difference, so only the difference is kept. Ranged
 	// support fire with the ranged-flank promotion also reads the attacker's count alone, so that case keeps both.
@@ -36058,19 +35972,21 @@ void SCombatNeighborhood::build(const CvUnitPlacement& placement, const CvUnit* 
 	}
 	sides[ATTACKER].iFlankCount = static_cast<short>(iAttackerFlank);
 	sides[DEFENDER].iFlankCount = static_cast<short>(iDefenderFlank);
-	sides[ATTACKER].iFlankSupport = iAttackerFlankSupport;
-	sides[DEFENDER].iFlankSupport = iDefenderFlankSupport;
+	sides[ATTACKER].iFlankSupport = static_cast<short>(iAttackerSupport);
+	sides[DEFENDER].iFlankSupport = static_cast<short>(iDefenderSupport);
 
 	// only heavy charge and morale break read the retreat tiles
 	if (pAttacker->IsCanHeavyCharge() || pAttacker->GetMoraleBreakChance() != 0)
-		bDefenderTrapped = isDefenderTrapped(attackerPlacement, cache, pDefender, pDefenderPlot, pAttackerPlot);
+		bDefenderTrapped = isDefenderTrapped(placement, cache, pDefender, pDefenderPlot, pAttackerPlot);
 }
 
 // Fills the record from the real board. With both units where they stand, retreat tiles use the game's own check.
 void SCombatNeighborhood::buildFromBoard(const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender, const CvPlot* pDefenderPlot)
 {
-	CvBoardPlacement board;
-	build(board, pAttacker, pAttackerPlot, pDefender, pDefenderPlot);
+	SNeighborhoodCache cache;
+	CvCombatPlacement board;
+	board.setAttacker(pAttacker, pAttackerPlot);
+	build(board, pAttacker, pAttackerPlot, pDefender, pDefenderPlot, cache);
 	if (pAttacker && pDefender && (pAttacker->IsCanHeavyCharge() || pAttacker->GetMoraleBreakChance() != 0) &&
 		pAttackerPlot == pAttacker->plot() && pDefenderPlot == pDefender->plot())
 		bDefenderTrapped = pDefender->GetNumFallBackPlotsAvailable(*pAttacker) == 0;

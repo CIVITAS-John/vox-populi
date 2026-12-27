@@ -47871,7 +47871,14 @@ int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUni
 	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction, pCache);
 }
 
-int CvPlayer::GetPlotDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& unitDamageDealt)
+int CvPlayer::GetPlannedPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const CvTacticalPosition& plan, int iExtraDamage, CDangerCache& cache, bool bCacheAttacks)
+{
+	UpdateDangerPlotsIfDirty();
+
+	return m_pDangerPlots->GetPlannedDanger(pPlot, pUnit, plan, iExtraDamage, cache, bCacheAttacks ? &cache : NULL);
+}
+
+int CvPlayer::GetPlotDanger(const CvCity* pCity,const CvUnit* pPretendGarrison, const SUnitIDValueContainer& unitDamageDealt)
 {
 	UpdateDangerPlotsIfDirty();
 
@@ -48197,7 +48204,7 @@ void CvPlayer::RemoveAreaEffectUnit(int iIndex)
 	m_areaEffectUnitInfos.pop_back();
 }
 
-// Vox Deorum: one provider's value at a plot distance; a sapper gives half at the edge of its range
+// One provider's value at a plot distance; a sapper gives half at the edge of its range.
 int SAreaEffectUnitInfo::GetModifierAt(AreaEffectType eType, int iPlotDistance) const
 {
 	switch (eType)
@@ -48238,7 +48245,7 @@ int CvPlayer::GetAreaEffectModifier(AreaEffectType eType, DomainTypes eDomain, c
 		if (iIgnoredID == it->iUnitID)
 			continue;
 
-		// Vox Deorum: an effect out of range returns MIN_INT, so the maximum leaves it out
+		// An effect out of range returns MIN_INT, so the maximum leaves it out.
 		iResult = max<int>(iResult, it->GetModifierAt(eType, plotDistance(iX, iY, it->iX, it->iY)));
 	}
 

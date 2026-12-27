@@ -3208,7 +3208,7 @@ static int GetDirectiveWeight(BuilderDirective eDirective, int iBuildTurns, int 
 		return -(iScore * iScore) * (1 + iBuildTime);
 }
 
-static bool IsBestDirectiveForPlot(BuilderDirective eDirective, vector<BuilderDirective> aDirectives)
+static bool IsBestDirectiveForPlot(const BuilderDirective& eDirective, const vector<BuilderDirective>& aDirectives)
 {
 	if (eDirective.m_eBuild == NO_BUILD)
 		return false;
@@ -3216,9 +3216,9 @@ static bool IsBestDirectiveForPlot(BuilderDirective eDirective, vector<BuilderDi
 	CvBuildInfo* pkBuildInfo = GC.getBuildInfo(eDirective.m_eBuild);
 
 	int iDirectiveScore = eDirective.m_plotBuildScore.GetMaxScore();
-	for (vector<BuilderDirective>::iterator it = aDirectives.begin(); it != aDirectives.end(); ++it)
+	for (vector<BuilderDirective>::const_iterator it = aDirectives.begin(); it != aDirectives.end(); ++it)
 	{
-		BuilderDirective eOtherDirective = *it;
+		const BuilderDirective& eOtherDirective = *it;
 		if (eDirective.m_eBuild == eOtherDirective.m_eBuild)
 			continue;
 
@@ -3304,10 +3304,10 @@ int CvHomelandAI::GetBuilderNumTurnsAway(CvUnit* pUnit, BuilderDirective eDirect
 
 // Rescale all directive weights depending on nearest usable worker
 vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> CvHomelandAI::GetWeightedDirectives(
-	const vector<BuilderDirective> aDirectives, 
-	const set<BuilderDirective> ignoredDirectives, 
-	const list<int> allWorkers, 
-	const set<int> ignoredWorkers, 
+	const vector<BuilderDirective>& aDirectives, 
+	const set<BuilderDirective>& ignoredDirectives, 
+	const list<int>& allWorkers, 
+	const set<int>& ignoredWorkers, 
 	WorkerReachabilityCache& workerReachCache,
 	bool bConsiderRegions) const
 {

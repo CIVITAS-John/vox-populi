@@ -491,7 +491,7 @@ eTacticalPosture CvTacticalDominanceZone::SelectPostureSingleZone(int iDominance
 }
 
 //overwrite the posture based on specific conditions in neighbor zones
-eTacticalPosture CvTacticalDominanceZone::SelectPostureMultiZone(vector<CvTacticalDominanceZone*> vNeighbors)
+eTacticalPosture CvTacticalDominanceZone::SelectPostureMultiZone(const vector<CvTacticalDominanceZone*>& vNeighbors)
 {
 	//do nothing for no-mans land, these zones are typically large with many neighbors
 	if (GetOwner()==NO_PLAYER)

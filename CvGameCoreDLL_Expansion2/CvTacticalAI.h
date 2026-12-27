@@ -499,7 +499,7 @@ private:
 	void ExecuteAirPatrolMoves();
 	bool ExecuteDestroyEnemyUnits(CvTacticalTarget& kTarget, eAggressionLevel aggLvl, SearchIntent eSearchIntent);
 	void ExecuteWithdrawMoves();
-	void ExecuteEscortEmbarkedMoves(std::vector<CvUnit*> vTargets);
+	void ExecuteEscortEmbarkedMoves(const std::vector<CvUnit*>& vTargets);
 
 	// Internal low-level utility routines
 	CvUnit* FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTargetPlot, int iNumTurnsAway=0);
@@ -593,23 +593,23 @@ public:
 	// Vox Deorum: only the air planner uses the extra margin for lethal interceptions.
 	enum { MIN_AIR_SURVIVAL_HP = 3 };
 	bool bUnsafeInterception;
-	// Vox Deorum: native replay expectations. A possible capture roll leaves either endpoint valid.
+	//a melee attack on a defender that will certainly withdraw: where the attacker ends up.
+	//a possible capture roll leaves either tile valid
 	enum Escape { NONE, STAY, ADVANCE, EITHER };
 	Escape escape;
-	PlayerTypes escapeOwner;
+	PlayerTypes escapeOwner; //the withdrawing defender
 	int escapeID;
-	// Vox Deorum: the only plot the defender can retreat to, or -1 when the plan does not predict one
-	short iEscapePlotIndex;
-	bool revealed;
+	short iEscapePlotIndex; //the only plot the defender can retreat to, or -1 when the plan does not predict one
+	bool revealed; //the escape also brought new enemies into view
 	// Vox Deorum: for observations of a melee attack on a unit that survives support and has a legal retreat: the
 	// withdrawal chance in percent, the support damage a retreat leaves dealt, and the chance in percent that the
 	// attacker then advances
 	short iWithdrawChance;
 	short iWithdrawSupport;
 	short iWithdrawAdvance;
-	// The guaranteed endpoint for placement and movement scoring.
+	//the guaranteed endpoint for placement and movement scoring
 	bool advances() const { return escape == ADVANCE || eAssignmentType == A_MELEEKILL; }
-	// A separate reveal still makes the restart count as progress.
+	//a separate reveal still makes a restart count as progress
 	bool escapeOnly() const { return escape != NONE && !revealed; }
 	// Vox Deorum: for an uncertain strike that kills if it lands, the chance (in 1/10000) it adds that the target is dead
 	short iUncertainKillChance;
@@ -937,8 +937,7 @@ struct SPathFinderStartPos
 	int iPlotIndex;
 	int iMovesLeft;
 	PlotIndexContainer freedPlots;
-	// Vox Deorum: enemies the plan has moved; reach differs with them
-	PlannedEnemyContainer plannedEnemies;
+	PlannedEnemyContainer plannedEnemies; //enemies the plan has moved; reach differs with them
 	// Borrow only for a synchronous lookup. Container copies always own the
 	// complete ordered list, independent of the position's CoW storage.
 	struct LookupOnly {};
@@ -1008,7 +1007,7 @@ struct SPathFinderStartPos
 			if (leftPlots[i] > rightPlots[i])
 				return false;
 		}
-		// Vox Deorum: then the moved enemies
+		//then the moved enemies
 		if (plannedEnemies.size() != rhs.plannedEnemies.size())
 			return plannedEnemies.size() < rhs.plannedEnemies.size();
 		for (size_t i = 0; i < plannedEnemies.size(); i++)
@@ -1045,7 +1044,6 @@ struct SPathFinderStartPosHash
 
 		for(vector<int>::const_iterator i = plots.begin(); i!=plots.end(); ++i)
 			hash_combine(h0, tr1::hash<int>()(*i));
-		// Vox Deorum: moved enemies
 		for (size_t i = 0; i < key.plannedEnemies.size(); ++i)
 			hash_combine(h0, tr1::hash<int>()(key.plannedEnemies[i].iPlotIndex));
 
@@ -1098,14 +1096,14 @@ public:
 
 	bool isEnemy(eTactPlotDomain eDomain = TD_BOTH) const { return aiEnemyDistance[eDomain]==0; }
 	bool isEnemyCity() const { return isEnemy() && pPlot->isCity(); }
-	// Vox Deorum: escorts leave with the withdrawing defender.
-	void removeEscorts() { bEnemyCivilianPresent = false; pSecondEnemyCombatUnit = NULL; }
 	bool isEnemyCivilian() const { return bEnemyCivilianPresent; }
-	// Vox Deorum: an enemy combat unit that a predicted escape moves onto this plot
+	//escorts leave with a withdrawing defender
+	void removeEscorts() { bEnemyCivilianPresent = false; pSecondEnemyCombatUnit = NULL; }
+	//an enemy combat unit that a predicted withdrawal moves onto this plot
 	void addEnemyDefender(CvUnit* pUnit);
-	// Vox Deorum: a stacked enemy combat unit that died without its neighbor on this plot
+	//a stacked enemy combat unit that died without its neighbor on this plot
 	void removeEnemyUnit(const CvUnit* pUnit);
-	// Vox Deorum: the enemy combat unit stacked under getEnemyUnit, or NULL
+	//the enemy combat unit stacked under getEnemyUnit, or NULL
 	CvUnit* getStackedEnemyUnit() const { return pFirstEnemyCombatUnit != NULL ? pSecondEnemyCombatUnit : NULL; }
 
 	bool isEdgePlot() const { return bEdgeOfTheKnownWorld; }
@@ -1251,14 +1249,15 @@ struct DefendKey
 	int iPlotId;
 	int iPrevDamage;
 	size_t iDamageHash;
-	PlannedEnemyContainer moved; // Vox Deorum: danger follows these defenders
+	PlannedEnemyContainer moved; //danger follows these defenders
 
 	bool operator==(const DefendKey& rhs) const
 	{
 		return iDefenderId == rhs.iDefenderId &&
 			iPlotId == rhs.iPlotId &&
 			iPrevDamage == rhs.iPrevDamage &&
-			iDamageHash == rhs.iDamageHash && moved == rhs.moved;
+			iDamageHash == rhs.iDamageHash &&
+			moved == rhs.moved;
 	}
 };
 
@@ -1271,6 +1270,12 @@ struct DefendKeyHash
 		h ^= (size_t)k.iPlotId + 0x9e3779b9 + (h << 6) + (h >> 2);
 		h ^= (size_t)k.iPrevDamage + 0x9e3779b9 + (h << 6) + (h >> 2);
 		h ^= k.iDamageHash + 0x9e3779b9 + (h << 6) + (h >> 2);
+		h ^= (size_t)k.moved.size() + 0x9e3779b9 + (h << 6) + (h >> 2);
+		for (size_t i = 0; i < k.moved.size(); ++i)
+		{
+			h ^= (size_t)k.moved[i].pUnit + 0x9e3779b9 + (h << 6) + (h >> 2);
+			h ^= (size_t)k.moved[i].iPlotIndex + 0x9e3779b9 + (h << 6) + (h >> 2);
+		}
 
 		return h;
 	}
@@ -1330,18 +1335,18 @@ struct AttackResult
 class CDangerCache {
 public:
 	int getAttackDamage(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pPlot, const CvPlot* pFrom, int& iReceived, int iAttackerDamage, int iDefenderDamage);
-	// Vox Deorum: attack and capture coverage from each retreat tile in this search.
+	CDangerCache() : iGeneration(1), iSize(0) {}
+
+	//the plots a unit moved by a predicted withdrawal can attack and capture from its new tile
 	struct Coverage { vector<int> attack, capture; };
 	const Coverage& getCoverage(const SPlannedEnemy& moved);
-private:
-	map<pair<const CvUnit*, int>, Coverage> coverage;
-public:
-	CDangerCache() : iGeneration(1), iSize(0) {}
 
 	void clear();
 	void storeDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int iDanger);
 	bool findDanger(int iDefenderId, int iDefenderPlot, int iPrevDamage, const SUnitIDValueContainer& unitDamageDealt, const PlannedEnemyContainer& moved, int& iDanger) const;
 private:
+	map<pair<const CvUnit*, int>, Coverage> coverage;
+
 	struct Slot
 	{
 		DefendKey key;
@@ -1507,8 +1512,8 @@ public:
 	void swap(TacticalPlotScores& other) { scores.swap(other.scores); }
 };
 
-// Vox Deorum: the one general, admiral and sapper that support placement moves, chosen once on the search root. The
-// attack forecast counts these same units as able to reach an attack.
+// The one general, admiral and sapper that support placement moves, chosen once on the search root. The attack
+// forecast counts these same units as able to reach an attack.
 struct SSupportSlots
 {
 	// Starts with every slot free.
@@ -1517,7 +1522,7 @@ struct SSupportSlots
 	// Takes the slots a support unit fills. Returns false for any other unit and when a slot it needs is taken.
 	bool Claim(const CvUnit* pUnit);
 
-	// Whether this unit fills a slot
+	// Whether this unit fills a slot.
 	bool Holds(const CvUnit* pUnit) const { return pUnit && (pUnit == pGeneral || pUnit == pAdmiral || pUnit == pSapper); }
 
 	const CvUnit* pGeneral;
@@ -1525,15 +1530,15 @@ struct SSupportSlots
 	const CvUnit* pSapper;
 };
 
-// Vox Deorum: an attack the search root offers, with the plots a bonus would count on: an attacker's firing positions,
-// or an enemy city with no attacker
+// An attack the search root offers, with the plots a bonus would count on: an attacker's firing positions, or an enemy
+// city with no attacker.
 struct SSupportAttack
 {
 	const CvUnit* pAttacker;
 	vector<const CvPlot*> origins;
 };
 
-// Vox Deorum: a unit that could fill one support slot, rated by the bonus its move could add
+// A unit that could fill one support slot, rated by the bonus its move could add.
 struct SSupportCandidate
 {
 	// Starts unrated.
@@ -1583,7 +1588,7 @@ protected:
 	int movePlotUpdateFlagB; //zero for nothing to do, unit id for a specific unit, -1 for all units
 
 	SCoWField<PlotIndexContainer> freedPlots; //plot indices for killed enemy units, to be ignored for ZOC
-	// Vox Deorum: living defenders that predicted escapes moved, one entry each, from this branch's escape rows
+	//living defenders that predicted withdrawals moved, one entry each, from this branch's escape rows
 	PlannedEnemyContainer plannedEnemies;
 
 	SCoWField<vector<SUnitStats>> availableUnits; //units which still need an assignment
@@ -1594,7 +1599,7 @@ protected:
 	PlayerTypes ePlayer;
 	unsigned char nFirstInterestingAssignment; //in case we want to skip INITIALs and BLOCKEDs
 
-	SSupportSlots supportSlots; // Vox Deorum: the support units placement may move
+	SSupportSlots supportSlots; // the support units placement may move
 
 	//should be unique
 	size_t iGeneration;
@@ -1695,7 +1700,7 @@ public:
 	const STacticalAssignment* getLatestAssignment(int iUnitID) const;
 	const STacticalAssignment* getLatestMoveAssignment(int iUnitID) const;
 	bool plotHasAssignmentOfType(int iToPlotIndex, eUnitAssignmentType assignmentType) const;
-	// Vox Deorum: whether a predicted escape has moved this unit off its live plot, alive or since killed
+	//whether a predicted withdrawal has moved this unit off its live plot, alive or since killed
 	bool hasMovedDefender(const CvUnit* pUnit) const;
 	void setFirstInterestingAssignment(size_t i);
 	size_t getFirstInterestingAssignment() const;
@@ -1805,7 +1810,7 @@ protected:
 	typedef vector<pair<unsigned short, unsigned char>> TactPlotIndexByPlotIndex; //save some bits
 	SCoWField<TactPlotIndexByPlotIndex> tactPlotLookup; //map from plot index to storage index
 	SCoWField<vector<CvTacticalPlot>> tactPlots; //storage for tactical plots (complete, mostly redundant with parent)
-	// the simulated units standing in tactical plots, in order of arrival. Aircraft are not included.
+	// the simulated units standing in tactical plots, in order of arrival
 	SCoWField<vector<STacticalUnit>> placedUnits;
 	//root plots keep their storage slots in every child
 	const vector<unsigned char>* pRootTactPlotSlots;
@@ -1825,12 +1830,9 @@ protected:
 	unsigned char nOurOriginalUnits; //movable units included in sim (inherited from root)
 	unsigned char nOriginalEnemies; //enemy units and cities. ignoring garrisons. not updated after sim-kills!
 	unsigned char nKilledEnemies;
-	// Vox Deorum: one past the latest row that removeCasualties took an enemy for, 0 for none
-	unsigned char nLastCasualtyRow;
-	bool bHasEscape;
-	// Vox Deorum: whether this search follows a certain escape to its retreat plot; set on the root, inherited
-	bool bPredictEscapes;
-	// Vox Deorum: support units of these AI types are in the search, so placement runs after it
+	unsigned char nLastCasualtyRow; //one past the latest row that removeCasualties took an enemy for, 0 for none
+	bool bHasEscape; //the plan contains a certain withdrawal
+	bool bPredictEscapes; //whether to follow a certain withdrawal to its retreat plot; set on the root, inherited
 	bool bHasGeneral;
 	bool bHasAdmiral;
 	bool bHasSiegetower;
@@ -1871,13 +1873,6 @@ protected:
 		lists[1] = &notQuiteFinishedUnits.read();
 		lists[2] = &finishedUnits.read();
 	}
-	// Vox Deorum: the planned board reads the unit lists
-	friend class CvPlannedPlacement;
-
-	// Vox Deorum: the root reads that chooseSupportUnits rates its candidates with
-	void findSupportAttacks(vector<SSupportAttack>& attacks, vector<SSupportAttack>& cities) const;
-	bool isSafeSupportStop(const CvUnit* pSupport, const CvPlot* pStop) const;
-	bool hasSafeSupportStop(const CvUnit* pSupport) const;
 
 	//returns the root's storage slot for a plot, or UCHAR_MAX if the root has no slot for it
 	unsigned char findRootTactPlotSlot(int iPlotIndex) const
@@ -1903,8 +1898,14 @@ protected:
 
 	// the pool releases expanded positions' state and recycles their buffers
 	friend class CvTactPosStorage;
+	friend class CvCombatPlacement;
 	// a plot updates the placed units when a unit enters or leaves it
 	friend class CvTacticalPlot;
+
+	// the root reads that chooseSupportUnits rates its candidates with
+	void findSupportAttacks(vector<SSupportAttack>& attacks, vector<SSupportAttack>& cities) const;
+	bool isSafeSupportStop(const CvUnit* pSupport, const CvPlot* pStop) const;
+	bool hasSafeSupportStop(const CvUnit* pSupport) const;
 
 public:
 
@@ -2004,16 +2005,16 @@ public:
 	const SUnitIDValueContainer& GetUnitDamageDealt() const { return unitDamageDealt.read(); }
 	const PlotIndexContainer& getFreedPlots() const { return freedPlots.read(); }
 	const PlotIndexContainer& getEnemyPlots() const { return enemyPlots.read(); }
-	// Vox Deorum: lists the search units the position has killed or moved, for hypothetical healing
+	// Lists the search units the position has killed or moved, for hypothetical healing.
 	void getRelocatedUnits(UnitRelocations& relocations) const;
-	// Vox Deorum: only positions past a withdrawal need the live-tile danger correction.
+	//only positions past a withdrawal need the corrections for it
 	bool hasEscape() const { return bHasEscape; }
 	void markEscape() { bHasEscape = true; }
-	// Vox Deorum: predicted retreats. The list holds each living defender the plan's escapes have moved.
 	bool predictsEscapes() const { return bPredictEscapes; }
 	void setPredictEscapes(bool bPredict) { bPredictEscapes = bPredict; }
+	//the living defenders the plan's withdrawals have moved
 	const PlannedEnemyContainer& getPlannedEnemies() const { return plannedEnemies; }
-	// Whether a predicted retreat has brought a defender to this plot, where it was not visible as an enemy at the root
+	// Vox Deorum: whether a predicted retreat has brought a defender to this plot, where it was not visible as an enemy at the root
 	bool hasPlannedEnemyAt(int iPlot) const
 	{
 		for (size_t i = 0; i < plannedEnemies.size(); ++i)
@@ -2021,12 +2022,12 @@ public:
 				return true;
 		return false;
 	}
-	// Rebuilds that list from the escape rows and the planned damage
+	//rebuilds that list from the escape rows and the planned damage
 	void updatePlannedEnemies();
-	// Takes the defender of an escape row off its tile and, with a predicted plot, puts it there
-	void applyEscape(const STacticalAssignment& row, bool bAttackerAdvanced);
-	// Takes the enemies this row's splash, area damage or support fire killed off the board and counts them
+	//takes the enemies this row's splash, area damage or support fire killed off the board and counts them
 	bool removeCasualties(const STacticalAssignment& row, bool bIncludeTarget);
+	//takes the defender of an escape row off its tile and, with a predicted plot, puts it there
+	void applyEscape(const STacticalAssignment& row, bool bAttackerAdvanced);
 	int getNumEnemies() const { return (int)(nOriginalEnemies - nKilledEnemies); }
 	size_t getNumPlots() const { return (int)tactPlots.read().size(); }
 	int getTotalNumFriendlyUnits() const { return (int)nOurOriginalUnits; }
@@ -2042,9 +2043,9 @@ public:
 	// Vox Deorum: with the air search, aircraft never get the general bonus
 	bool HasSupport(DomainTypes eDomain) const { return (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR) ? false : (eDomain == DOMAIN_SEA ? bHasAdmiral : bHasGeneral); }
 	bool HasCitySupport() const { return bHasSiegetower; }
-	// Vox Deorum: the support units offered to this search that placement may move
+	// The support units offered to this search that placement may move.
 	const SSupportSlots& getSupportSlots() const { return supportSlots; }
-	// Vox Deorum: chooses the general, admiral and sapper support placement moves, once on the root
+	// Chooses the general, admiral and sapper support placement moves, once on the root.
 	void chooseSupportUnits(const vector<const CvUnit*>& ourUnits);
 
 	// Vox Deorum: air search state (VOX_TACTICAL_AIR_SEARCH)
@@ -2098,45 +2099,6 @@ public:
 	void dumpChildren(ofstream& out) const;
 };
 
-// Vox Deorum: the planned board of a search position as a unit placement. Our search units stand at their planned plots
-// with their planned moves, every other unit stands where it is, and units the plan has killed are gone. bind indexes the
-// position's search units by plot and by ID once, so the queries of a record read short sorted lists. The real units on a
-// plot come from the search's neighborhood cache.
-class CvPlannedPlacement : public CvUnitPlacement
-{
-public:
-	CvPlannedPlacement() : m_pPosition(NULL), m_ePlayer(NO_PLAYER), m_pCache(NULL) {}
-	/// Indexes a position's search units. The placement reads that position and the cache until the next bind.
-	void bind(const CvTacticalPosition& position, SNeighborhoodCache& cache);
-	/// Forgets the bound position, so the next record binds again.
-	void unbind() { m_pPosition = NULL; }
-	/// Whether a position is bound.
-	bool isBound() const { return m_pPosition != NULL; }
-	/// Lists the units on a plot in the planned position.
-	virtual void getUnitsAt(const CvPlot* pPlot, std::vector<SPlacedUnit>& units) const;
-	/// Vox Deorum: checks live and planned units without a list, skipping the reference and excluded units.
-	virtual bool hasUnitClassAt(const CvPlot* pPlot, UnitClassTypes eUnitClass, const CvUnit* pReference, const CvUnit* pExcluded = NULL) const;
-	/// Finds where a unit stands in the planned position.
-	virtual bool locate(const CvUnit* pUnit, SPlacedUnit& placed) const;
-
-private:
-	/// A search unit's entry: its index in m_placed, -1 when its own planned damage killed it, -2 when the search doesn't plan it.
-	int findPlanned(const CvUnit* pUnit) const;
-	/// Whether a unit the search doesn't plan is dead in the planned position.
-	bool isKilled(const CvUnit* pUnit) const;
-	/// Places a search unit at its planned plot, unless its own planned damage has killed it.
-	bool place(const SUnitStats& stats, SPlacedUnit& placed) const;
-	/// Vox Deorum: a defender that a predicted escape moved, at its planned plot, or NULL
-	const SPlacedUnit* findMoved(const CvUnit* pUnit) const;
-
-	const CvTacticalPosition* m_pPosition;
-	PlayerTypes m_ePlayer;
-	SNeighborhoodCache* m_pCache;
-	vector<SPlacedUnit> m_moved;          // Vox Deorum: living defenders on their retreat plots
-	vector<SPlacedUnit> m_placed;         // living search units at their planned plots, sorted by plot index
-	vector<pair<int, int> > m_plannedIDs;  // (unit ID, index in m_placed or -1), sorted
-};
-
 class CvSupportPosition : public CvBasePosition
 {
 	// Vox Deorum: the VDRL native plan checker, which exists only in the simulator, builds support children while it
@@ -2162,15 +2124,15 @@ protected:
 	DomainTypes eLastAttackerDomain;
 	int iWaitingUnits;
 
+	// our great generals, admirals and siege towers that placement does not move, from their current tiles.
+	// the search never moves them, so the list is fixed for the whole search and includes units outside the battle.
+	vector<const CvUnit*> stationarySupportUnits;
 	//dummy to avoid returning temporaries
 	CvPlot dummyPlot;
 
 	//the number of assignments when each support group ended, ie when the search moved on to the next attack
 	vector<size_t> supportGroupEnds;
 
-	// Vox Deorum: our great generals, admirals and siege towers that placement does not move, from their current tiles.
-	// The search never moves them, so the list is fixed for the whole search and includes units outside the battle.
-	vector<const CvUnit*> stationarySupportUnits;
 	size_t addChild(CvSupportPosition* pChild);
 	bool removeChild(CvSupportPosition* pChild);
 
@@ -2211,7 +2173,7 @@ public:
 
 	bool HasCombatBonus(int iPlotIndex, DomainTypes eDomain) const;
 	int GetCityAttackBonus(int iPlotIndex) const;
-	// Vox Deorum: whether a stationary general (or admiral) already covers a unit of this domain on the plot
+	// whether a stationary general (or admiral) already covers a unit of this domain on the plot
 	bool IsCoveredByStationary(bool bAdmiral, DomainTypes eDomain, int iPlotIndex) const;
 	int GetUnitDanger(const SUnitStats& unit, const CvPlot* pPlot, const CvUnit*& pDefender, int& iDefenderDamage) const;
 	const CvPlot* GetCenterOfMass() const { return pCenterOfMass; }
@@ -2280,7 +2242,7 @@ public:
 	// Vox Deorum: whether records of a position may use the held placement
 	bool isHeld(const CvTacticalPosition& position) const { return pHeldPosition == &position; }
 	// Vox Deorum: the planned-board index of the held position, bound by its first record
-	CvPlannedPlacement& getHeldPlacement() { return heldPlacement; }
+	CvCombatPlacement& getHeldPlacement() { return heldPlacement; }
 
 	//builds the shared lookup once the root has added its initial plots
 	void buildRootTactPlotSlots(CvTacticalPosition& root, int iMapPlots)
@@ -2382,7 +2344,7 @@ private:
 	SNeighborhoodCache neighborhoodCache;
 	// Vox Deorum: the position whose units are being scored, and its planned-board index
 	const CvTacticalPosition* pHeldPosition;
-	CvPlannedPlacement heldPlacement;
+	CvCombatPlacement heldPlacement;
 };
 
 class CvSupportPosStorage
@@ -2462,7 +2424,7 @@ namespace TacticalAIHelpers
 	bool SortByExpectedTargetDamageDescending(const CvTacticalUnit& obj1, const CvTacticalUnit& obj2);
 
 	ReachablePlots GetAllPlotsInReachThisTurn(const CvUnit* pUnit, const CvPlot* pStartPlot, int iFlags, int iMinMovesLeft=0, int iStartMoves=-1, const PlotIndexContainer& plotsToIgnoreForZOC=PlotIndexContainer(), bool bCreateIndex=true,
-		const PlannedEnemyContainer* pPlannedEnemies=NULL); // Vox Deorum: enemies a tactical plan has moved
+		const PlannedEnemyContainer* pPlannedEnemies=NULL); //enemies a tactical plan has moved
 	vector<int> GetPlotsUnderRangedAttackFrom(const CvUnit* pUnit, const CvPlot* pBasePlot, bool bOnlyWithEnemy, bool bIgnoreVisibility);
 	vector<int> GetPlotsUnderRangedAttackFrom(const CvUnit* pUnit, ReachablePlots& basePlots, bool bOnlyWithEnemy,  bool bIgnoreVisibility); //sorted, unique
 	void UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot, int iMaxSteps = INT_MAX);
@@ -2486,7 +2448,10 @@ namespace TacticalAIHelpers
 	// is already included in the returned total.
 	int GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefender, const CvUnit* pAttacker, const CvPlot* pDefenderPlot, const CvPlot* pAttackerPlot, int& iAttackerDamage, 
 									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraDefenderDamage=0, bool bQuickAndDirty = false,
-									const SCombatNeighborhood* pNeighborhood = NULL, int* piTileDamage = NULL, int* piSupport = NULL, bool bVacatedTarget = false);
+									const SCombatNeighborhood* pNeighborhood = NULL,
+									int* piSupport = NULL, //receives the ranged support damage of a melee attack
+									bool bVacatedTarget = false, //the defender plot is empty on the board being forecast
+									int* piTileDamage = NULL); // Vox Deorum: receives the damage that applies to the whole target tile
 	int GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, int& iAttackerDamage, int& iGarrisonDamage,
 									bool bIgnoreUnitAdjacencyBoni=false, int iExtraSelfDamage=0, int iExtraCityDamage=0, int iExtraGarrisonDamage=0, bool bQuickAndDirty = false,
 									bool bOverrideGarrison = false, const CvUnit* pGarrisonOverride = NULL, const SCombatNeighborhood* pNeighborhood = NULL);
@@ -2515,7 +2480,7 @@ namespace TacticalAIHelpers
 		set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions = false, int iSaveMovement = 0,
 		const STacticalFlavors& flavors = STacticalFlavors(), SearchIntent eSearchIntent = kSearchIntentUnknown,
 		vector<STacticalSearchCandidate>* pCandidates = NULL, int iMaxCandidates = 1, // Vox Deorum: neutral flavors keep native scoring, the withdraw flag defaults off, and the candidate list is an optional output seam
-		bool bPredictEscapes = false); // Vox Deorum: keep planning after a certain escape to a known plot
+		bool bPredictEscapes = false); //keep planning after a certain withdrawal to a known plot
 	// Vox Deorum: adds an intent's default points to a resolved vector, skipping slots the operation or zone
 	// modifier sets; true when it changes RISK
 	bool ApplyIntentFlavorDefaults(SearchIntent eSearchIntent, int (&aiFlavor)[STacticalFlavors::NUM_SLOTS],
@@ -2539,6 +2504,7 @@ namespace TacticalAIHelpers
 	// Vox Deorum: refreshes the next trade steps the search's turn-end score reads when the trade connections changed
 	void UpdateTradeSteps();
 	// Vox Deorum: pnRowsRun, when given, receives how many leading rows ran before the stream stopped (the operational loop)
+	//pEscaped receives the attack of a confirmed withdrawal that stopped the stream
 	bool ExecuteUnitAssignments(PlayerTypes ePlayer, const vector<STacticalAssignment>& vAssignments, size_t* pnRowsRun = NULL, STacticalMovementGate* pGate = NULL,
 		STacticalExecutionReport* pReport = NULL, const STacticalAssignment** pEscaped = NULL);
 	// Vox Deorum: refresh the engagement after a confirmed withdrawal.

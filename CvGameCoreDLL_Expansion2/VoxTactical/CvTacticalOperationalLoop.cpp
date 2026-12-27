@@ -1836,7 +1836,7 @@ static void BuildOccupiedExposure(SOperationalTurn& turn, OperationalThreatMap& 
 	bool bFight = false, SOperationalSharedExposurePlots* pShared = NULL)
 {
 	CvPlayer& kPlayer = GET_PLAYER(turn.ePlayer);
-	CvBoardPlacement board;
+	CvCombatPlacement board;
 	vector<SPlacedUnit> occupants;
 	set<int> plots;
 	int iLoop = 0;
@@ -3246,7 +3246,7 @@ static bool ProjectWithdrawnAttackDamage(const CvUnit& kTarget, const CvUnit& kA
 	int iSelfDamage = 0;
 	int iShot = -1;
 	int iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(&kTarget, &kAttacker, kTarget.plot(), pFrom,
-		iSelfDamage, true, 0, 0, true, NULL, NULL, &iShot);
+		iSelfDamage, true, 0, 0, true, NULL, &iShot);
 	if (!TacticalAIHelpers::ForecastLiveWithdrawal(&kAttacker, pFrom, &kTarget, iShot, iDamage))
 		return false;
 
@@ -3733,7 +3733,7 @@ double CvTacticalOperationalLoop::ExposureSaved(const SOperationalTurn& turn, co
 			incoming.push_back(SPlacedUnit(pUnit, pStop, 0, bEmbarked));
 		}
 
-		CvBoardPlacement board;
+		CvCombatPlacement board;
 		vector<SPlacedUnit> live, projected;
 		for (set<int>::const_iterator it = changedPlots.begin(); it != changedPlots.end(); ++it)
 		{
@@ -6957,7 +6957,7 @@ int CvTacticalOperationalLoop::GetDangerByThreat(CvDangerPlotContents& kContents
 			int iAreaDamage = 0;
 			{
 				OperationalDamageRollScope roll(EnemyRollPer200(iRisk));
-				iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true, NULL, &iAreaDamage);
+				iDamage = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, pPlot, bOutOfRange ? NULL : pAttacker->plot(), iAttackerDamage, false, iExtraAttackerDamage, iExtraDamage, true, NULL, NULL, false, &iAreaDamage);
 			}
 			// Native non-air ranged attacks have no retaliation.
 			if (!pAttacker->IsCanAttackRanged() || pAttacker->getDomainType() == DOMAIN_AIR)

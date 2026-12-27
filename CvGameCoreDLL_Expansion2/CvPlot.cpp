@@ -16446,14 +16446,20 @@ int CvPlot::GetNumThisTeamUnitsAdjacent(TeamTypes eMyTeam, TeamTypes eSpecificTe
 	return iNumThisTeamUnitsAdjacent;
 }
 
-// Vox Deorum: count each combat unit once, using the embarkation state at the location being evaluated.
-bool CvPlot::CountsAsAdjacentEnemy(const CvUnit* unit, const CvTeam& team, DomainTypes domain, bool embarked, TeamTypes specificTeam)
+// Whether a unit counts as an enemy next to a plot, given its embarkation state at the location being evaluated
+bool CvPlot::CountsAsAdjacentEnemy(const CvUnit* pUnit, const CvTeam& kTeam, DomainTypes eDomain, bool bEmbarked, TeamTypes eSpecificTeam)
 {
-	if (!unit || unit->isDelayedDeath() || !unit->IsCombatUnit() || embarked)
+	// Must be combat units; planes/missiles/nukes don't count
+	if (!pUnit || pUnit->isDelayedDeath() || !pUnit->IsCombatUnit() || bEmbarked)
 		return false;
-	const DomainTypes theirDomain = unit->getDomainType();
-	return (domain == NO_DOMAIN || theirDomain == domain || theirDomain == DOMAIN_HOVER) &&
-		(team.isAtWar(unit->getTeam()) || unit->getTeam() == specificTeam);
+
+	// Must be the provided domain or DOMAIN_HOVER
+	DomainTypes eTheirDomain = pUnit->getDomainType();
+	if (eDomain != NO_DOMAIN && eTheirDomain != eDomain && eTheirDomain != DOMAIN_HOVER)
+		return false;
+
+	// This team which this unit belongs to must be at war with us
+	return kTeam.isAtWar(pUnit->getTeam()) || pUnit->getTeam() == eSpecificTeam;
 }
 
 int CvPlot::GetNumEnemyUnitsAdjacent(TeamTypes eMyTeam, DomainTypes eDomain, const CvUnit* pUnitToExclude, bool bConsiderFlanking, TeamTypes eSpecificTeam, bool bIncludeEmbarked, int* piExtraFlankModifier) const

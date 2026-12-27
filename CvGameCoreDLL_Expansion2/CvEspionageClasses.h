@@ -569,7 +569,7 @@ public:
 	int GetCounterspyEffectsMissionScore(CvCity* pCity, PlayerTypes eOwner, CvModEventCityChoiceInfo* pkMissionInfo, CvDiplomacyAI* pDiplomacyAI);
 	int GetMissionScoreOffensiveBenefits(CvCity* pCity, PlayerTypes eOwner, CvModEventCityChoiceInfo* pkMissionInfo, CvDiplomacyAI* pDiplomacyAI, int iSpyIndex);
 	int GetMissionScore(CvCity* pCity, CityEventChoiceTypes eMission, int iSpyIndex = -1, bool bLogAllChoices = false);
-	CityEventChoiceTypes GetBestMissionInCity(CvCity* pCity, int& iScore, std::vector<int> aMissionList, int iSpyIndex = -1, bool bLogAllChoices = false);
+	CityEventChoiceTypes GetBestMissionInCity(CvCity* pCity, int& iScore, const std::vector<int>& aMissionList, int iSpyIndex = -1, bool bLogAllChoices = false);
 
 	std::vector<ScoreCityEntry> BuildDiplomatCityList(bool bLogAllChoices = false);
 	std::vector<ScoreCityEntry> BuildOffenseCityList(bool bLogAllChoices = false);

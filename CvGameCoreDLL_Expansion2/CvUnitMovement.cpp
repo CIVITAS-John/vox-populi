@@ -787,7 +787,7 @@ int CvUnitMovement::MovementCostNoZOC(const CvUnit* pUnit, const CvPlot* pFromPl
 }
 
 //	--------------------------------------------------------------------------------
-// Vox Deorum: whether this unit, standing on a plot next to the step, holds pUnit in its zone of control
+// whether this unit, standing on a plot next to the step, holds pUnit in its zone of control
 static bool SlowsStep(const CvUnit* pUnit, const CvUnit* pLoopUnit, const CvPlot* pAdjPlot, const CvPlot* pFromPlot, const CvPlot* pToPlot)
 {
 	TeamTypes eUnitTeam = pUnit->getTeam();
@@ -819,6 +819,7 @@ static bool SlowsStep(const CvUnit* pUnit, const CvUnit* pLoopUnit, const CvPlot
 		// hovering units always exert a ZOC
 		if (pLoopUnit->IsHoveringUnit())
 			return true;
+
 		// water unit can ZoC embarked land unit
 		return eLoopUnitDomain == DOMAIN_SEA && (pToPlot->needsEmbarkation(pUnit) || pFromPlot->needsEmbarkation(pUnit));
 	}
@@ -851,7 +852,7 @@ bool CvUnitMovement::IsSlowedByZOC(const CvUnit* pUnit, const CvPlot* pFromPlot,
 		if (!pAdjPlot)
 			continue;
 
-		// Vox Deorum: a tactical plan can move an enemy here, including onto a plot it has freed before
+		//a tactical plan can move an enemy here, including onto a plot it has freed before
 		if (pPlannedEnemies)
 			for (size_t i = 0; i < pPlannedEnemies->size(); ++i)
 				if ((*pPlannedEnemies)[i].iPlotIndex == pAdjPlot->GetPlotIndex() &&

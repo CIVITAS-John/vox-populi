@@ -9418,7 +9418,7 @@ int CvEspionageAI::GetMissionScore(CvCity* pCity, CityEventChoiceTypes eMission,
 }
 
 /// VP only. Evaluates which mission to select in a city. iScore (passed by reference) returns the score of the mission. 
-CityEventChoiceTypes CvEspionageAI::GetBestMissionInCity(CvCity* pCity, int& iScore, std::vector<int> aMissionList, int iSpyIndex, bool bLogAllChoices)
+CityEventChoiceTypes CvEspionageAI::GetBestMissionInCity(CvCity* pCity, int& iScore, const std::vector<int>& aMissionList, int iSpyIndex, bool bLogAllChoices)
 {
 	iScore = -1;
 	int iMissionScore = -1;

@@ -1603,7 +1603,7 @@ void UnitPathUninitialize(const SPathFinderUserData&, CvAStar*)
 
 }
 
-// Vox Deorum: whether a tactical plan has moved an enemy combat unit onto this plot
+// whether a tactical plan has moved an enemy combat unit onto this plot
 static bool PlannedEnemyOnPlot(const SPathFinderUserData& data, const CvPlot* pPlot)
 {
 	for (size_t i = 0; i < data.plannedEnemies.size(); ++i)
@@ -1678,7 +1678,7 @@ void UpdateNodeCacheData(const CvAStarNode* node, const CvUnit* pUnit, const CvA
 			kToNodeCacheData.bIsVisibleEnemyCombatUnit = pPlot->isVisibleEnemyDefender(pUnit);
 		}
 
-		// Vox Deorum: a tactical plan can move an enemy combat unit here
+		//a tactical plan can move an enemy combat unit here
 		if (finder->HaveFlag(CvUnit::MOVEFLAG_SELECTIVE_ZOC) && PlannedEnemyOnPlot(finder->GetData(), pPlot))
 		{
 			kToNodeCacheData.bIsVisibleEnemyUnit = true;
@@ -2637,7 +2637,7 @@ int PathValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFin
 		}
 		else if (finder->HaveFlag(CvUnit::MOVEFLAG_SELECTIVE_ZOC) && PlannedEnemyOnPlot(finder->GetData(), pToPlot))
 		{
-			// Vox Deorum: the live plot is empty, so canMoveInto would refuse the attack. Only a melee attack can end here.
+			//the live plot is empty, so canMoveInto would refuse the attack. only a melee attack can end here
 			if (!(kToNodeCacheData.iMoveFlags & CvUnit::MOVEFLAG_ATTACK) || pUnit->isOutOfAttacks() || pUnit->IsCityAttackOnly() ||
 				!pUnit->isNativeDomain(pToPlot) || !canEnterTerritoryAndTerrain(pUnit, pToPlot, kToNodeCacheData.iMoveFlags))
 				return FALSE;

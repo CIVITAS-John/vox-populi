@@ -3141,13 +3141,7 @@ bool CvDeal::ContainsItemType(TradeableItems eItemType, PlayerTypes eFrom /* = N
 	return false;
 }
 
-#if !defined(VP64_SPEED_SMALLHEAP)
-#line 3112
-bool CvDeal::ContainsItemTypes(vector<TradeableItems> vItemTypes, PlayerTypes eFrom /* = NO_PLAYER */)
-#else
-bool CvDeal::ContainsItemTypes(const vector<TradeableItems>& vItemTypes, PlayerTypes eFrom /* = NO_PLAYER */) // VP64 (ticket 5181): no copy; only read
-#endif
-#line 3113
+bool CvDeal::ContainsItemTypes(const vector<TradeableItems>& vItemTypes, PlayerTypes eFrom /* = NO_PLAYER */)
 {
 	TradedItemList::iterator it;
 	for (it = m_TradedItems.begin(); it != m_TradedItems.end(); ++it)
