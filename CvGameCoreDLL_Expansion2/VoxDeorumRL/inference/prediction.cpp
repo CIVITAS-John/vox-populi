@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cmath>
 
-// Price both sides of each objective together, then put the six terms on the common grade scale.
+// Apply each objective to both sides of its exchange and each loss modifier to its own term.
 // See docs/execution/grading/grade.md#grading-flavors.
 double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlavorCount],
     const GradeCoefficients& coefficients)
@@ -26,16 +26,8 @@ double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlav
     weights[kMilitaryFlavorHoldCity] *= weights[kMilitaryFlavorOccupation];
     weights[kMilitaryFlavorHoldGround] *= weights[kMilitaryFlavorOccupation];
 
-    double betaSum = 0.0;
-    double weightSum = 0.0;
     for (int slot = 0; slot < kGradeFlavorCount; ++slot)
-    {
         weights[slot] *= coefficients.beta[slot];
-        betaSum += coefficients.beta[slot];
-        weightSum += weights[slot];
-    }
-    if (weightSum > 0.0)
-        for (int slot = 0; slot < kGradeFlavorCount; ++slot) weights[slot] *= betaSum / weightSum;
     return weights[kMilitaryFlavorOccupation] * components.cityGain +
         weights[kMilitaryFlavorAttrition] * components.enemyLoss -
         weights[kMilitaryFlavorRisk] * components.ownLoss -
