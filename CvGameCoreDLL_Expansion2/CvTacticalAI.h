@@ -1825,6 +1825,8 @@ protected:
 	unsigned char nOurOriginalUnits; //movable units included in sim (inherited from root)
 	unsigned char nOriginalEnemies; //enemy units and cities. ignoring garrisons. not updated after sim-kills!
 	unsigned char nKilledEnemies;
+	// Vox Deorum: one past the latest row that removeCasualties took an enemy for, 0 for none
+	unsigned char nLastCasualtyRow;
 	bool bHasEscape;
 	// Vox Deorum: whether this search follows a certain escape to its retreat plot; set on the root, inherited
 	bool bPredictEscapes;
@@ -2023,8 +2025,8 @@ public:
 	void updatePlannedEnemies();
 	// Takes the defender of an escape row off its tile and, with a predicted plot, puts it there
 	void applyEscape(const STacticalAssignment& row, bool bAttackerAdvanced);
-	// Whether an escape row's support fire killed this unit, which applyEscape has counted
-	bool isSupportCasualty(const CvUnit* pUnit) const;
+	// Takes the enemies this row's splash, area damage or support fire killed off the board and counts them
+	bool removeCasualties(const STacticalAssignment& row, bool bIncludeTarget);
 	int getNumEnemies() const { return (int)(nOriginalEnemies - nKilledEnemies); }
 	size_t getNumPlots() const { return (int)tactPlots.read().size(); }
 	int getTotalNumFriendlyUnits() const { return (int)nOurOriginalUnits; }
