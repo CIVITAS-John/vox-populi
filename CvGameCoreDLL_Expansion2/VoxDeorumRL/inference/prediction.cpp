@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cmath>
 
-// Apply each objective to both sides of its exchange and each loss modifier to its own term.
+// Each flavor prices its own component independently.
 // See docs/execution/grading/grade.md#grading-flavors.
 double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlavorCount],
     const GradeCoefficients& coefficients)
@@ -22,9 +22,6 @@ double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlav
         weights[slot] = std::pow(gradeWeightBase,
             coefficients.kappa[slot] * (slot == kMilitaryFlavorRisk ? -offset : offset) / gradeWeightScale);
     }
-    weights[kMilitaryFlavorRisk] *= weights[kMilitaryFlavorAttrition];
-    weights[kMilitaryFlavorHoldCity] *= weights[kMilitaryFlavorOccupation];
-    weights[kMilitaryFlavorHoldGround] *= weights[kMilitaryFlavorOccupation];
 
     for (int slot = 0; slot < kGradeFlavorCount; ++slot)
         weights[slot] *= coefficients.beta[slot];

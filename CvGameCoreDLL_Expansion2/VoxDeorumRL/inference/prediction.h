@@ -30,7 +30,7 @@ inline void InitializeNeutralGradeFlavors(u8 (&flavors)[kGradeFlavorCount])
 struct GradeCoefficients
 {
     // In flavor order: one neutral price per component and one slope per flavor.
-    double beta[kGradeFlavorCount] = { gradeMilitaryBeta, gradeMilitaryBeta, gradeMilitaryBeta,
+    double beta[kGradeFlavorCount] = { gradeOwnLossBeta, gradeMilitaryBeta, gradeMilitaryBeta,
         gradeMilitaryBeta, gradeMilitaryBeta, gradeGoldBeta };
     double kappa[kGradeFlavorCount] = { gradeKappa, gradeKappa, gradeKappa, gradeKappa, gradeKappa, gradeKappa };
 };

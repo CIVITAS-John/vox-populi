@@ -2,7 +2,8 @@
 
 #pragma once
 
-// beta for the five military grading slots and for GOLD.
+// Neutral cost of own unit losses, followed by the other military weights and GOLD.
+const double gradeOwnLossBeta = 1.5;
 const double gradeMilitaryBeta = 1.0;
 const double gradeGoldBeta = 0.5;
 // kappa for every grading slot.
