@@ -27,27 +27,27 @@ struct UnitPriceFacts
     bool spaceshipPart;
     bool greatPerson;
     bool founder;
-    // The payer's extra cost for the unit class when its class rules make the class eligible, else 0.
+    // The acting player's extra cost for the unit class when its class rules make the class eligible, else 0.
     double founderExtraCost;
 };
 
-// Reports whether the payer can affect this type's price.
-bool IsFoundingType(const CvUnitEntry& type);
+// Classifies a native unit entry by the same rules as the frozen grade.
+bool IsPricedCivilian(const CvUnitEntry& type);
 
 // Reports whether a type is an ordinary civilian: no combat, ranged combat, nuclear damage, or positive power.
 bool IsPricedCivilian(const UnitPriceFacts& facts);
 
 // Returns a civilian's full worth, or 0 for a military type. Trade units and spaceship parts are zero. Great People
 // are gradeGreatPersonValueMultiple typical military units, or that many Workers without one. Founders use the
-// payer's extra cost, then the raw cost, then the Worker. Other civilians use their positive raw cost.
+// acting player's extra cost, then the raw cost, then the Worker. Other civilians use their positive raw cost.
 double CivilianWorth(const UnitPriceFacts& facts, double typicalWorth, double workerCost);
 
 // Returns a type's base worth for valuation, which prices the Atomic Bomb at its revised power.
 double ValuationBaseWorth(int power, int productionCost, int nukeDamageLevel);
 
 // Returns a unit's full price from current values, without a scoring reference. The acting player decides the
-// upgrade premium of its own ready units, and the founder payer decides a founding unit's extra cost.
-double CurrentUnitWorth(const CvUnit& unit, i8 actingPlayer, i8 founderPayer, double typicalWorth, double workerCost);
+// upgrade premium of its own ready units, and the extra cost for all founders.
+double CurrentUnitWorth(const CvUnit& unit, i8 actingPlayer, double typicalWorth, double workerCost);
 
 // Returns the raw cost of one Worker from the current class defaults, or 0 when none provides one.
 double CurrentWorkerCost();

@@ -26,16 +26,16 @@ UnitPriceFacts EntryPriceFacts(const CvUnitEntry& type)
     facts.trade = type.IsTrade();
     facts.spaceshipPart = type.GetSpaceshipProject() >= 0;
     facts.greatPerson = false;
-    facts.founder = IsFoundingType(type);
+    facts.founder = type.IsFound() || type.IsFoundAbroad() || type.IsFoundMid() || type.IsFoundLate();
     facts.founderExtraCost = 0.0;
     return facts;
 }
 }
 
-// Only founding types can have a different price for another payer.
-bool IsFoundingType(const CvUnitEntry& type)
+// Use the same classifier for live protection and pricing.
+bool IsPricedCivilian(const CvUnitEntry& type)
 {
-    return type.IsFound() || type.IsFoundAbroad() || type.IsFoundMid() || type.IsFoundLate();
+    return IsPricedCivilian(EntryPriceFacts(type));
 }
 
 // Combat, ranged, nuclear, and powered types keep the military formula.
@@ -65,7 +65,7 @@ double ValuationBaseWorth(int power, int productionCost, int nukeDamageLevel)
 }
 
 // Prices a civilian by its facts, and a military unit by its level and current upgrade readiness.
-double CurrentUnitWorth(const CvUnit& unit, i8 actingPlayer, i8 founderPayer, double typicalWorth, double workerCost)
+double CurrentUnitWorth(const CvUnit& unit, i8 actingPlayer, double typicalWorth, double workerCost)
 {
     const CvUnitEntry& type = unit.getUnitInfo();
     UnitPriceFacts facts = EntryPriceFacts(type);
@@ -73,7 +73,7 @@ double CurrentUnitWorth(const CvUnit& unit, i8 actingPlayer, i8 founderPayer, do
     {
         facts.greatPerson = unit.IsGreatPerson();
         if (facts.founder)
-            facts.founderExtraCost = GET_PLAYER(static_cast<PlayerTypes>(founderPayer)).getUnitExtraCost(
+            facts.founderExtraCost = GET_PLAYER(static_cast<PlayerTypes>(actingPlayer)).getUnitExtraCost(
                 static_cast<UnitClassTypes>(type.GetUnitClassType()));
         return CivilianWorth(facts, typicalWorth, workerCost);
     }
@@ -100,7 +100,7 @@ double CurrentWorkerCost()
         const CvUnitClassInfo* info = GC.getUnitClassInfo(static_cast<UnitClassTypes>(unitClass));
         const int unitType = info != 0 ? info->getDefaultUnitIndex() : -1;
         const CvUnitEntry* type = unitType < 0 ? 0 : GC.getUnitInfo(static_cast<UnitTypes>(unitType));
-        if (type == 0 || !IsPricedCivilian(EntryPriceFacts(*type))) continue;
+        if (type == 0 || !IsPricedCivilian(*type)) continue;
         if (type->GetDomainType() != DOMAIN_LAND || type->GetDefaultUnitAIType() != UNITAI_WORKER ||
             type->GetProductionCost() <= 0) continue;
         if (cost == 0.0 || type->GetProductionCost() < cost) cost = type->GetProductionCost();
@@ -117,8 +117,8 @@ double CurrentUnitBase(i8 player, const std::set<UnitRef>& roster, std::map<Unit
     {
         if (ref.owner != player) continue;
         const CvUnit* unit = acting.getUnit(ref.id);
-        if (!unit || unit->isDelayedDeath() || IsPricedCivilian(EntryPriceFacts(unit->getUnitInfo()))) continue;
-        const double worth = CurrentUnitWorth(*unit, player, player, 0.0, 0.0);
+        if (!unit || unit->isDelayedDeath() || IsPricedCivilian(unit->getUnitInfo())) continue;
+        const double worth = CurrentUnitWorth(*unit, player, 0.0, 0.0);
         if (prices) (*prices)[ref] = worth;
         total += ValueAtDamage(worth, unit->getDamage(), unit->GetMaxHitPoints());
     }

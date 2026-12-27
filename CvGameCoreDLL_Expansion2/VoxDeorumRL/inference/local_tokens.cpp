@@ -1371,25 +1371,29 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
 #endif
             facts.army = facts.owned && unit->getArmyID() != -1;
             facts.trade = false;
-            // Returns the unit's price over the typical worth with a founding unit's cost read from one player.
-            const auto price = [&](i8 founderPayer) -> f32
-            {
-                if (typicalWorth_ <= 0.0) return 0.0f;
+            facts.enemyCivilian = !facts.owned && acting.IsAtWarWith(unit->getOwner()) &&
+                unit->IsCivilianUnit() && !unit->isTrade();
+            // Both views price founders with our rules, just as the grade does.
+            double worth;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
-                if (scoringReference) return static_cast<f32>(
-                    UnitFullWorth(staged, *unit->BoundRecord(), *scoringReference, founderPayer) / typicalWorth_);
+            if (scoringReference) worth = UnitFullWorth(staged, *unit->BoundRecord(), *scoringReference);
+            else
 #endif
+            {
                 const auto cached = rosterPrices.find(ref);
-                if (cached != rosterPrices.end()) return static_cast<f32>(cached->second / typicalWorth_);
-                return static_cast<f32>(
-                    CurrentUnitWorth(*unit, player_, founderPayer, typicalWorth_, workerCost) / typicalWorth_);
-            };
+                worth = cached != rosterPrices.end() ? cached->second :
+                    CurrentUnitWorth(*unit, player_, typicalWorth_, workerCost);
+            }
             facts.valueKnown = typicalWorth_ > 0.0;
-            facts.truthValue = price(ref.owner);
-            // A foreign owner's founding cost is hidden, so the actor's tokens use our own. Our units' two prices
-            // match, and reward-only tokens get no truth row and keep the owner's.
-            facts.value = pass == 0 && !facts.owned && IsFoundingType(unit->getUnitInfo())
-                ? price(player_) : facts.truthValue;
+            facts.value = facts.valueKnown ? static_cast<f32>(worth / typicalWorth_) : 0.0f;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+            if (labeled)
+                facts.protectedCivilian = facts.owned &&
+                    request.markers->civilianLineages.count(UnitLineageKey(*unit->BoundRecord())) != 0;
+            else
+#endif
+                facts.protectedCivilian = facts.owned && worth > 0.0 && region.count(facts.rootPlot) &&
+                    IsPricedCivilian(unit->getUnitInfo());
             map_.unitByRef[ref] = static_cast<i16>(units_.size());
             map_.units.push_back(ref);
             units_.push_back(facts);
@@ -1748,6 +1752,7 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     bool moved = false;
     if (facts.participant) flags |= UNIT_PARTICIPANT;
     if (facts.roster) flags |= UNIT_ROSTER;
+    if (facts.protectedCivilian) flags |= UNIT_PROTECTED_CIVILIAN;
     if (facts.trade) flags |= UNIT_TRADE;
     if (facts.army) flags |= UNIT_ARMY;
     if (facts.rootStats)
@@ -1778,6 +1783,9 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     {
         for (const STacticalAssignment& step : node.getAssignments())
         {
+            // Entry removes an enemy civilian even if the captor later leaves the plot.
+            if (facts.enemyCivilian && step.iToPlotIndex == facts.rootPlot && EntersPlot(step.eAssignmentType))
+                flags |= UNIT_KILLED;
             if (step.escape == STacticalAssignment::NONE || step.escapeID != facts.ref.id ||
                 static_cast<i8>(step.escapeOwner) != facts.ref.owner) continue;
             escaped = true;
@@ -1875,7 +1883,7 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     if (facts.valueKnown)
     {
         flags |= UNIT_VALUE_KNOWN;
-        row->value = truth ? facts.truthValue : facts.value;
+        row->value = facts.value;
     }
     // Level and abilities follow the boundary of a remembered unit's hit points and position: native
     // danger reads the real unit, so every token shows them.
@@ -2254,9 +2262,7 @@ void LocalTokenAdapter::FillPlanGold(const CvTacticalPosition& node) const
     }
 }
 
-// Mirrors EncodeUnit: a participant with node stats stands where the node puts it and dies with its hit points, and
-// one without stats is dead on its last assigned plot; an enemy dies with the node's damage or a captured city; every
-// other unit stays on its root plot.
+// Locates potential trade defenders. Civilian captures do not affect who can defend a trade step.
 bool LocalTokenAdapter::NodeUnitPlot(size_t token, const CvTacticalPosition& node, const std::set<i32>& capturedCities,
     i32* plot) const
 {

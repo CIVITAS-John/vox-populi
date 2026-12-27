@@ -155,7 +155,7 @@ enum UnitFlag
     UNIT_EMBARKED = 1U << 4, UNIT_GARRISONED = 1U << 5, UNIT_SET_UP_RANGED = 1U << 6, UNIT_PARTICIPANT = 1U << 7,
     UNIT_FINISHED = 1U << 8, UNIT_KILLED = 1U << 9, UNIT_FORTIFIED = 1U << 10, UNIT_VALUE_KNOWN = 1U << 11,
     UNIT_LEVEL_KNOWN = 1U << 12, UNIT_AIR_LEADER = 1U << 13, UNIT_BASE_OFF_BOARD = 1U << 14, UNIT_ARMY = 1U << 15,
-    UNIT_ROSTER = 1U << 16, UNIT_TRADE = 1U << 17
+    UNIT_ROSTER = 1U << 16, UNIT_TRADE = 1U << 17, UNIT_PROTECTED_CIVILIAN = 1U << 18
 };
 // units.abilities bits: capabilities of one unit that change an outcome and no other column shows. Bits 0 and 3 are
 // reserved as zero; units.withdraw_prob and units.unit_capture show withdrawal and capture.

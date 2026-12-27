@@ -83,6 +83,7 @@ struct RequestMarkers
     // The admitted label's roster, gold divisor, army value, GradeGroundBase, and each area plot's ground stake by
     // plot index, shared by all roots of its engagement. labelGoldScale marks a labeled request.
     std::set<UnitRef> rosterLineages;
+    std::set<UnitRef> civilianLineages;
     std::optional<double> labelGoldScale;
     double labelUnitBase = 0.0;
     double labelGroundBase = 0.0;
@@ -410,14 +411,14 @@ private:
         i16 startTile;
         // Immutable roster membership and native army membership at this root.
         bool roster;
+        bool protectedCivilian;
+        bool enemyCivilian;
         bool army;
         // The caravan of a route with trade_steps rows.
         bool trade;
-        // Full price over the typical unit worth, with the actor's founding cost and, for the reward view,
-        // the owner's.
+        // Full price over the typical unit worth, with the acting player's founding cost in both views.
         bool valueKnown;
         f32 value;
-        f32 truthValue;
     };
     // Root facts of one trade route the tokens show: its caravan token, owner, domain, the plots of the cities whose
     // capture cancels it, and the plot of every step its next trade movement takes, with the tile token of the steps
