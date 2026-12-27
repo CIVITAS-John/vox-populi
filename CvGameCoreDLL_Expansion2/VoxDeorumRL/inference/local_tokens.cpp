@@ -456,32 +456,19 @@ bool EntersPlot(eUnitAssignmentType type)
         type == A_MOVE_DOUBLE || type == A_MELEEKILL || type == A_CAPTURE;
 }
 
-// Returns the plots whose goody hut or camp the node's plan has already taken. Native setXY clears a camp for any
-// unit of a player that is not a barbarian, but a goody hut stays until a unit that can claim it ends a move there.
-std::set<i32> SpentPlots(i8 owner, const CvTacticalPosition& node)
+// A plan can earn a barbarian camp's entry gold only once.
+std::set<i32> SpentPlots(const CvTacticalPosition& node)
 {
     std::set<i32> spent;
     for (const STacticalAssignment& assignment : node.getAssignments())
-    {
-        if (!EntersPlot(assignment.eAssignmentType)) continue;
-        const CvUnit* unit = ActorUnit(UnitRef{ owner, assignment.iUnitID });
-        const CvPlot* plot = GC.getMap().plotByIndex(assignment.iToPlotIndex);
-        if (unit != 0 && plot != 0 && (!plot->isRevealedGoody(unit->getTeam()) || CanClaimGoody(*unit)))
-            spent.insert(assignment.iToPlotIndex);
-    }
+        if (EntersPlot(assignment.eAssignmentType)) spent.insert(assignment.iToPlotIndex);
     return spent;
 }
 
-// Returns the gold a unit expects from ending a move on a plot: its revealed goody hut or barbarian camp.
-double EntryGold(const CvUnit& unit, const CvPlot& plot)
-{
-    return ExpectedGoodyGold(unit, plot) + ExpectedCampGold(unit, plot);
-}
-
-// Answers whether a team knows of a goody hut or a barbarian camp on a plot, the plots whose entry can pay.
+// Only revealed camps pay combat gold on entry.
 bool EntryRewardPlot(const CvPlot& plot, TeamTypes team)
 {
-    return plot.isRevealedGoody(team) || plot.getRevealedImprovementType(team) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
+    return plot.getRevealedImprovementType(team) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT);
 }
 
 // Returns the speculative damage the node's plan dealt to one enemy unit. The node keys damage by unit ID alone,
@@ -1989,7 +1976,7 @@ bool LocalTokenAdapter::EncodeReach(size_t participant, const CvTacticalPosition
             if (plot->iPlotIndex != stats->iPlotIndex && node.getTactPlotForMove(plot->iPlotIndex, &unit))
                 reached[plot->iPlotIndex] = plot->iMovesLeft;
     }
-    const std::set<i32> spentPlots = SpentPlots(player_, node);
+    const std::set<i32> spentPlots = SpentPlots(node);
     UnitRelocations relocations;
     node.getRelocatedUnits(relocations);
     for (std::map<i32, int>::const_iterator entry = reached.begin(); entry != reached.end(); ++entry)
@@ -2024,9 +2011,9 @@ bool LocalTokenAdapter::EncodeReach(size_t participant, const CvTacticalPosition
                 if (goldScale_ > 0.0) row.pillage_gold = static_cast<f32>(ExpectedPillageGold(unit, plot, *entryInfo) / goldScale_);
                 row.pillage_heal = ClampUnsigned<u8>(unit.getPillageHealAmount(&plot, true), 255);
             }
-            // Ending a move on a revealed goody hut or barbarian camp pays once, so a plot whose reward the plan already
+            // Ending a move on a revealed barbarian camp pays once, so a plot whose reward the plan already
             // took pays nothing more.
-            if (!spent && goldScale_ > 0.0) row.entry_gold = static_cast<f32>(EntryGold(unit, plot) / goldScale_);
+            if (!spent && goldScale_ > 0.0) row.entry_gold = static_cast<f32>(ExpectedCampGold(unit, plot) / goldScale_);
             row.flags = flags;
             found = reachRows_.insert(std::make_pair(key, row)).first;
         }
@@ -2176,7 +2163,7 @@ void ActorMap(const DecisionRow& decision, TokenMap* map)
 
 // Re-encodes the actor's reach, and for an attack its attack options, at the parent and returns the gold of the
 // row the command took. A sweep matches only a sweep row, so it never reads a strike's city plunder; a city capture
-// is a melee kill whose row already holds the capture gold, as a melee kill onto a camp or a claimable hut holds its
+// is a melee kill whose row already holds the capture gold, as a melee kill onto a camp holds its
 // entry gold. A move takes its destination's entry gold unless the plan already took that reward.
 f32 LocalTokenAdapter::StepGold(const CvTacticalPosition& parent, const STacticalAssignment& assignment) const
 {
@@ -2193,9 +2180,9 @@ f32 LocalTokenAdapter::StepGold(const CvTacticalPosition& parent, const STactica
     if (move)
     {
         const CvPlot* plot = GC.getMap().plotByIndex(assignment.iToPlotIndex);
-        if (plot == 0 || goldScale_ <= 0.0 || SpentPlots(player_, parent).count(assignment.iToPlotIndex) != 0)
+        if (plot == 0 || goldScale_ <= 0.0 || SpentPlots(parent).count(assignment.iToPlotIndex) != 0)
             return 0.0f;
-        return static_cast<f32>(EntryGold(*ActorUnit(units_[token].ref), *plot) / goldScale_);
+        return static_cast<f32>(ExpectedCampGold(*ActorUnit(units_[token].ref), *plot) / goldScale_);
     }
     const_cast<CvTacticalPosition&>(parent).updateMovePlotsIfRequired();
     TokenState scratch;
@@ -2227,7 +2214,7 @@ void LocalTokenAdapter::FillPlanGold(const CvTacticalPosition& node) const
 {
     planGold_.clear();
     const TeamTypes team = GET_PLAYER(static_cast<PlayerTypes>(player_)).getTeam();
-    // Answers whether an assignment can earn gold: a pillage, an attack or sweep, or an entry onto a known hut or camp.
+    // Answers whether an assignment can earn gold: a pillage, an attack or sweep, or an entry onto a known camp.
     const auto earning = [&](const STacticalAssignment& assignment)
     {
         const eUnitAssignmentType type = assignment.eAssignmentType;

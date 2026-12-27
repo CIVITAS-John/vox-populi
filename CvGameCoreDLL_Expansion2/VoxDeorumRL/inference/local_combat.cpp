@@ -893,7 +893,7 @@ void LocalTokenAdapter::EncodeAttackOptions(const CvTacticalPosition& node, cons
 // Prices one attack as the branch pays it, over the gold scale. Any hit on a city pays native's plunder at the
 // expected damage (ApplyPostCityCombatEffects), and a melee unit that can capture adds the city's capture gold at the
 // kill probability. A unit kill pays the A4 kill gold at the kill probability, and a melee kill that advances onto
-// a barbarian camp or a goody hut its attacker can claim pays that plot's entry gold, as does advancing after the
+// a barbarian camp pays that plot's entry gold, as does advancing after the
 // defender escapes. Adjacent enemies pay their kill gold when a land or sea ranged
 // attack's splash finishes them, or when a melee kill advances and its area damage does.
 f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUnit& attacker, const CvPlot& origin,
@@ -924,7 +924,7 @@ f32 LocalTokenAdapter::AttackGold(const CvTacticalPosition& position, const CvUn
         gold += kill * KillGold(attacker, *defender);
         if (!ranged && !air)
         {
-            const double entry = ExpectedGoodyGold(attacker, target) + ExpectedCampGold(attacker, target);
+            const double entry = ExpectedCampGold(attacker, target);
             const double collateral = attacker.getAOEDamageOnKill() > 0
                 ? CollateralGold(position, attacker, origin, target, attacker.getAOEDamageOnKill(), true) : 0.0;
             if (entry > 0.0 || collateral > 0.0)

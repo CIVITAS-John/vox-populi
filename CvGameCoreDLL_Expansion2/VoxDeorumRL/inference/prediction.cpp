@@ -46,9 +46,13 @@ double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlav
 }
 
 // Discounts progress toward the destination while keeping the full penalty for moving away.
-double DiscountDestinationProgress(double progress, double openingOwnLoss)
+double DiscountDestinationProgress(double progress, double openingOwnLoss, u8 risk)
 {
-    return progress > 0.0 ? progress * std::min(std::max(1.0 - openingOwnLoss, 0.0), 1.0) : progress;
+    if (progress <= 0.0) return progress;
+    const double surviving = std::min(std::max(1.0 - openingOwnLoss, 0.0), 1.0);
+    // RISK changes the exponent so a wiped-out force never earns progress.
+    const double exponent = 2.0 * std::pow(gradeWeightBase, (kMilitaryFlavorNeutral - risk) / gradeWeightScale);
+    return progress * std::pow(surviving, exponent);
 }
 
 // Blends the cells with receipts and progress at T0, then weights the intervals.
@@ -74,7 +78,7 @@ double PredictedGrade(const std::vector<double>& cells, double receipts, double 
         {
             components.treasuryChange += receipts;
             components.destinationProgress = progressDiscounted ? planEndProgress :
-                DiscountDestinationProgress(planEndProgress, components.ownLoss);
+                DiscountDestinationProgress(planEndProgress, components.ownLoss, flavors[kMilitaryFlavorRisk]);
         }
         total += weight * CombineTerms(components, flavors, coefficients);
     }

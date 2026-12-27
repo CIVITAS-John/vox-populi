@@ -47,7 +47,7 @@ double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlav
     const GradeCoefficients& coefficients);
 
 // Discounts positive plan-end progress by the surviving share of the opening roster.
-double DiscountDestinationProgress(double progress, double openingOwnLoss);
+double DiscountDestinationProgress(double progress, double openingOwnLoss, u8 risk);
 
 // The outcome head's layout: three intervals, each with six components in the order ownLoss,
 // enemyLoss, cityGain, cityLoss, groundLoss, treasuryChange (COMPONENT_NAMES in
