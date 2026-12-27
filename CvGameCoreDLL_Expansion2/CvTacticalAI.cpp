@@ -9717,6 +9717,7 @@ int TacticalAIHelpers::SentryScore(const CvPlot * pPlot, PlayerTypes ePlayer)
 	return iScore;
 }
 
+// Vox Deorum: heals our simulated units on the plot, each by no more than the health it is missing
 static int HealUnitsInPlot(SUnitIDValueContainer& unitHealing, int& iDamageDelta, const CvTacticalPlot* tactPlot, int iHealAmount, const CvTacticalPosition& assumedPosition)
 {
 	if (!tactPlot)
@@ -9733,12 +9734,15 @@ static int HealUnitsInPlot(SUnitIDValueContainer& unitHealing, int& iDamageDelta
 			continue;
 
 		CvUnit* pUnit = GET_PLAYER(assumedPosition.getPlayer()).getUnit(it->iUnitID);
-		if (!pUnit)
+		if (!pUnit || pUnit->IsCannotHeal(true))
 			continue;
 
 		const SUnitStats* unit = assumedPosition.GetUnitStats(it->iUnitID);
 
-		int iActualHealAmount = min(iHealAmount, pUnit->GetCurrHitPoints() - (unit ? unit->iSelfDamage : 0));
+		int iActualHealAmount = min(iHealAmount, pUnit->getDamage() + (unit ? unit->iSelfDamage : 0));
+		if (iActualHealAmount <= 0)
+			continue;
+
 		unitHealing.ChangeValue(pUnit->GetID(), iActualHealAmount);
 		iDamageDelta += iActualHealAmount;
 	}
@@ -9841,28 +9845,25 @@ STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTac
 			iBonusScore += 10;
 		}
 		
-		int iHealAmount = pUnit->getPillageHealAmount(pTestPlot);
+		// Vox Deorum: take the potential heal, since damage planned earlier in the search can be healed too
+		int iPotentialHeal = pUnit->getPillageHealAmount(pTestPlot, true);
+		int iHealAmount = min(iPotentialHeal, pUnit->getDamage() + unit.iSelfDamage);
 		if (iHealAmount > 0)
 		{
-			if (iHealAmount > pUnit->getDamage() + unit.iSelfDamage)
-				iHealAmount = pUnit->getDamage() + unit.iSelfDamage;
-
-			if (iHealAmount > 0)
-			{
-				iSelfDamage -= iHealAmount;
-				iDamageDelta += iHealAmount;
-			}
+			iSelfDamage -= iHealAmount;
+			iDamageDelta += iHealAmount;
 		}
 
 		if (pTestPlot->getImprovementType() != NO_IMPROVEMENT && !pTestPlot->IsImprovementPillaged())
 		{
 			iBonusScore += pUnit->GetXPFromPillaging();
 
-			int iAOEHeal = pUnit->getAOEHealOnPillage() > 0;
-			if (iAOEHeal > 0)
+			// Vox Deorum: as in CvUnit::pillage, neighbors only heal if the pillage can heal the pillager
+			int iAOEHeal = pUnit->getAOEHealOnPillage();
+			if (iAOEHeal > 0 && iPotentialHeal > 0)
 				HealAdjacentUnits(result->unitHealing, iDamageDelta, pTestPlot, iAOEHeal, assumedPosition);
 
-			int iAOEDamage = pUnit->getAOEDamageOnPillage() > 0;
+			int iAOEDamage = pUnit->getAOEDamageOnPillage();
 			if (iAOEDamage > 0)
 				DamageAdjacentUnits(result->unitDamage, iDamageDelta, pTestPlot, iAOEDamage, assumedPosition);
 		}
