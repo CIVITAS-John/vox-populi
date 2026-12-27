@@ -5,12 +5,16 @@
 assert(not pcall(UI.GetNumCurrentDeals, -1))
 assert(not pcall(UI.GetNumCurrentDeals, GameDefines.MAX_PLAYERS))
 assert(not pcall(UI.GetNumCurrentDeals, 1.5))
-local scratch = UI.GetScratchDeal()
+assert(not pcall(UI.LoadCurrentDeal, -1, 0))
+assert(not pcall(UI.LoadCurrentDeal, GameDefines.MAX_PLAYERS, 0))
+assert(not pcall(UI.LoadCurrentDeal, 1.5, 0))
+local scratch = assert(UI.GetScratchDeal())
 local inspected = 0
 for player = 0, GameDefines.MAX_MAJOR_CIVS - 1 do
 	local count = UI.GetNumCurrentDeals(player)
 	assert(not pcall(UI.LoadCurrentDeal, player, count))
 	if count > 0 then
+		assert(not pcall(UI.LoadCurrentDeal, player, -1))
 		assert(not pcall(UI.LoadCurrentDeal, player, 0.5))
 	end
 	for index = 0, count - 1 do
