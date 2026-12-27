@@ -1307,15 +1307,34 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
 #endif
     }
     const int actingPlunderModifier = acting.GetPlayerTraits()->GetPlunderModifier();
-    double actingCityTotal = 0.0;
-    int actingCityCount = 0;
-    int cityIndex = 0;
-    for (CvCity* city = acting.firstCity(&cityIndex); city; city = acting.nextCity(&cityIndex))
+    // Scored decisions use the checkpoint values even after an ownership change. Live decisions
+    // and opponents use the same population floor with the current game era.
+    const int cityEra = std::max(1, static_cast<int>(GC.getGame().getCurrentEra()) + 1);
+    const auto cityWorth = [&](CvCity& city)
     {
-        actingCityTotal += CityValue(*city, acting.GetID());
-        ++actingCityCount;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        if (scoringReference)
+        {
+            const auto found = scoringReference->cities.find(city.plot()->GetPlotIndex());
+            if (found != scoringReference->cities.end()) return found->second.value;
+        }
+#endif
+        return GradeCityValue(city.getEconomicValue(acting.GetID()), city.getPopulation(), cityEra);
+    };
+    double actingCityMean = 0.0;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    if (scoringReference) actingCityMean = scoringReference->typicalCityValue;
+    else
+#endif
+    {
+        int cityIndex = 0, count = 0;
+        for (CvCity* city = acting.firstCity(&cityIndex); city; city = acting.nextCity(&cityIndex))
+        {
+            actingCityMean += cityWorth(*city);
+            ++count;
+        }
+        if (count > 0) actingCityMean /= count;
     }
-    const double actingCityMean = actingCityCount > 0 ? actingCityTotal / actingCityCount : 0.0;
 
     // Units by tile token, side, and native id: the actor's first, then the reward view's.
     typedef std::pair<std::pair<i32, i32>, std::pair<i32, UnitRef> > UnitKey;
@@ -1453,7 +1472,7 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
             facts.statsKnown = facts.owned || facts.visible || sourceSeen.count(std::make_pair(static_cast<u8>(ENTITY_CITY),
                 std::make_pair(static_cast<i32>(ref.owner), ref.id))) != 0;
             facts.truthValueKnown = actingCityMean > 0.0;
-            facts.truthValue = facts.truthValueKnown ? static_cast<f32>(CityValue(*city, acting.GetID()) / actingCityMean) : 0.0f;
+            facts.truthValue = facts.truthValueKnown ? static_cast<f32>(cityWorth(*city) / actingCityMean) : 0.0f;
             facts.valueKnown = (facts.owned || facts.visible) && facts.truthValueKnown;
             facts.value = facts.valueKnown ? facts.truthValue : 0.0f;
             // Only a major civilization receives capture gold, and only a city at war can be taken.

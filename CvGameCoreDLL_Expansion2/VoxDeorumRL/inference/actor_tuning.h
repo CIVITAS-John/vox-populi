@@ -9,3 +9,7 @@ const int gradePersonalityFlavorMaximum = 10;
 // A removed Great Person is worth this many typical reference military units, or this many Workers
 // when the reference has no typical military unit value.
 const double gradeGreatPersonValueMultiple = 2.0;
+// A reference city's value is at least its population times this weight times the one-based era
+// raised to gradeCityEraExponent, so a city keeps its share of city value as eras advance.
+const double gradeCityPopulationWeight = 1000.0;
+const double gradeCityEraExponent = 1.1;

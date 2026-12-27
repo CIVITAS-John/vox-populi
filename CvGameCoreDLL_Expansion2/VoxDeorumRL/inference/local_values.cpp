@@ -11,7 +11,15 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <set>
+
+// Protects both grades and the city token against temporarily depressed native economic values.
+double GradeCityValue(int economicValue, int population, int oneBasedEra)
+{
+    return std::max(static_cast<double>(economicValue),
+        population * gradeCityPopulationWeight * std::pow(static_cast<double>(oneBasedEra), gradeCityEraExponent));
+}
 
 namespace {
 // Reads a unit entry's civilian facts, leaving the Great Person and founder cost facts to the caller.

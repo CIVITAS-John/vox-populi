@@ -7,6 +7,9 @@
 #include <map>
 #include <set>
 
+// Protects both grades and the city token against temporarily depressed native economic values.
+double GradeCityValue(int economicValue, int population, int oneBasedEra);
+
 // Capture needs the old city's terms even after ownership changes.
 struct CaptureTerms
 {
