@@ -1564,6 +1564,7 @@ protected:
 	unsigned char nOurOriginalUnits; //movable units included in sim (inherited from root)
 	unsigned char nOriginalEnemies; //enemy units and cities. ignoring garrisons. not updated after sim-kills!
 	unsigned char nKilledEnemies;
+	unsigned char nLastCasualtyRow; //one past the latest row that removeCasualties took an enemy for, 0 for none
 	bool bHasEscape; //the plan contains a certain withdrawal
 	bool bPredictEscapes; //whether to follow a certain withdrawal to its retreat plot; set on the root, inherited
 	bool bHasGeneral;
@@ -1689,8 +1690,8 @@ public:
 	const PlannedEnemyContainer& getPlannedEnemies() const { return plannedEnemies; }
 	//rebuilds that list from the escape rows and the planned damage
 	void updatePlannedEnemies();
-	//counts the support-fire casualties on an escape row's target plot before the plot is cleared
-	void removeEscapeTargetCasualties(const STacticalAssignment& row);
+	//takes the enemies this row's splash, area damage or support fire killed off the board and counts them
+	bool removeCasualties(const STacticalAssignment& row, bool bIncludeTarget);
 	//takes the defender of an escape row off its tile and, with a predicted plot, puts it there
 	void applyEscape(const STacticalAssignment& row, bool bAttackerAdvanced);
 	int getNumEnemies() const { return (int)(nOriginalEnemies - nKilledEnemies); }
