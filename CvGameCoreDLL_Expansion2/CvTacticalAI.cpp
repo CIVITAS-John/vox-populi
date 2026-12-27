@@ -10736,17 +10736,21 @@ static STacticalAssignment* ScorePlotForAdmiralHeal(const SUnitStats& unit, cons
 		for (vector<SUnitStats>::const_iterator it = units.begin(); it != units.end(); ++it)
 		{
 			const CvUnit* pLoopUnit = it->pUnit;
-			if (!pLoopUnit->IsCombatUnit() || (pLoopUnit->getDomainType() != DOMAIN_SEA && it->eMoveStrategy != MS_EMBARKED) || pLoopUnit->IsCannotHeal(true))
+			if (plotDistance(it->iPlotIndex, assumedUnitPlot->getPlotIndex()) > 1 || pLoopUnit->IsCannotHeal(true))
 				continue;
 
-			if (plotDistance(it->iPlotIndex, assumedUnitPlot->getPlotIndex()) > 1)
+			// Vox Deorum: as in CvUnit::repairFleet, only ships and embarked units are repaired, judged at their planned plot
+			const CvPlot* pPlannedPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
+			if (pLoopUnit->getDomainType() != DOMAIN_SEA && !IsEmbarkedAtPlacement(pLoopUnit, pPlannedPlot))
 				continue;
 
-			const CvTacticalPlot* adjacentTactPlot = assumedPosition.getTactPlot(pLoopUnit->plot()->GetPlotIndex());
-			if (!adjacentTactPlot)
+			// Vox Deorum: each unit counts once, for the health it is missing in the plan
+			int iHealAmount = pLoopUnit->getDamage() + it->iSelfDamage;
+			if (iHealAmount <= 0)
 				continue;
 
-			HealUnitsInPlot(result->unitHealing, iDamageDelta, adjacentTactPlot, 1000, assumedPosition);
+			result->unitHealing.ChangeValue(pLoopUnit->GetID(), iHealAmount);
+			iDamageDelta += iHealAmount;
 		}
 	}
 
