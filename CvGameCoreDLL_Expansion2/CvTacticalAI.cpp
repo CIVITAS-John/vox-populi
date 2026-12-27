@@ -14471,6 +14471,10 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 						if (pUnit->IsGreatAdmiral() && pLoopUnit->getDomainType() != DOMAIN_SEA)
 							continue;
 
+						// Vox Deorum: a unit the combat plan kills needs no leader
+						if (it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
+							continue;
+
 						// Vox Deorum: a unit that a stationary general or admiral already covers earns nothing more here
 						if (assumedPosition.IsCoveredByStationary(pUnit->IsGreatAdmiral(), pLoopUnit->getDomainType(), it->iPlotIndex))
 							continue;
@@ -14506,12 +14510,8 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 						int iDamage = pLoopUnit->getDamage() + it->iSelfDamage;
 						bool bHealing = it->iMovesLeft == pLoopUnit->maxMoves() || pLoopUnit->isAlwaysHeal();
 
-						if (!bHealing || iDamage <= 5)
-							continue;
-
-						// Vox Deorum: these copies of the units carry no planned damage, so ask the combat plan who dies
-						const SUnitStats* pPlanned = assumedPosition.GetFinalTacticalPosition()->GetUnitStats(it->iUnitID);
-						if (pPlanned && pPlanned->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
+						// Vox Deorum: a unit the combat plan kills has nothing left to heal
+						if (!bHealing || iDamage <= 5 || it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 							continue;
 
 						TeamTypes ePlotTeam = pLoopPlot->getTeam();
@@ -15111,12 +15111,12 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	{
 		const CvUnit* pUnit = *it;
 
-		const STacticalAssignment* lastAssignment = finalTacticalPosition->getLatestMoveAssignment(pUnit->GetID());
 		// Vox Deorum: with the air search, aircraft act from their bases and do not take part in the support search
 		if (!AddAvailableUnit(pUnit) && pUnit->IsCombatUnit() && !(MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_AIR))
 		{
-			int iPlotIndex = lastAssignment ? lastAssignment->iToPlotIndex : pUnit->plot()->GetPlotIndex();
-			finalCombatPositionUnits_w.push_back(SUnitStats(pUnit, pUnit->GetID(), iPlotIndex, 0, 0, 0, MS_NONE));
+			// Vox Deorum: take the tile, moves and damage the combat plan leaves the unit with. One it does not list stays as it is.
+			const SUnitStats* pPlanned = finalTacticalPosition->GetUnitStats(pUnit->GetID());
+			finalCombatPositionUnits_w.push_back(pPlanned ? *pPlanned : SUnitStats(pUnit, 0, MS_NONE));
 		}
 	}
 
