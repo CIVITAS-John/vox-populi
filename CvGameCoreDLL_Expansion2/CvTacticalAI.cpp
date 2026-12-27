@@ -9738,6 +9738,9 @@ static int HealUnitsInPlot(SUnitIDValueContainer& unitHealing, int& iDamageDelta
 			continue;
 
 		const SUnitStats* unit = assumedPosition.GetUnitStats(it->iUnitID);
+		// Vox Deorum: a unit whose planned damage kills it has nothing left to heal
+		if (unit && unit->iSelfDamage >= pUnit->GetCurrHitPoints())
+			continue;
 
 		int iActualHealAmount = min(iHealAmount, pUnit->getDamage() + (unit ? unit->iSelfDamage : 0));
 		if (iActualHealAmount <= 0)
@@ -9847,7 +9850,8 @@ STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTac
 		
 		// Vox Deorum: take the potential heal, since damage planned earlier in the search can be healed too
 		int iPotentialHeal = pUnit->getPillageHealAmount(pTestPlot, true);
-		int iHealAmount = min(iPotentialHeal, pUnit->getDamage() + unit.iSelfDamage);
+		// Vox Deorum: but a unit whose planned damage kills it has nothing left to heal
+		int iHealAmount = unit.iSelfDamage >= pUnit->GetCurrHitPoints() ? 0 : min(iPotentialHeal, pUnit->getDamage() + unit.iSelfDamage);
 		if (iHealAmount > 0)
 		{
 			iSelfDamage -= iHealAmount;
@@ -10742,6 +10746,10 @@ static STacticalAssignment* ScorePlotForAdmiralHeal(const SUnitStats& unit, cons
 			// Vox Deorum: as in CvUnit::repairFleet, only ships and embarked units are repaired, judged at their planned plot
 			const CvPlot* pPlannedPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 			if (pLoopUnit->getDomainType() != DOMAIN_SEA && !IsEmbarkedAtPlacement(pLoopUnit, pPlannedPlot))
+				continue;
+
+			// Vox Deorum: a unit whose planned damage kills it is not repaired
+			if (it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 				continue;
 
 			// Vox Deorum: each unit counts once, for the health it is missing in the plan
@@ -14499,6 +14507,11 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 						bool bHealing = it->iMovesLeft == pLoopUnit->maxMoves() || pLoopUnit->isAlwaysHeal();
 
 						if (!bHealing || iDamage <= 5)
+							continue;
+
+						// Vox Deorum: these copies of the units carry no planned damage, so ask the combat plan who dies
+						const SUnitStats* pPlanned = assumedPosition.GetFinalTacticalPosition()->GetUnitStats(it->iUnitID);
+						if (pPlanned && pPlanned->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 							continue;
 
 						TeamTypes ePlotTeam = pLoopPlot->getTeam();
