@@ -10,6 +10,9 @@
 // Protects both grades and the city token against temporarily depressed native economic values.
 double GradeCityValue(int economicValue, int population, int oneBasedEra);
 
+// Converts the empire's military value into typical units per city.
+double TacticalCityUnits(double armyValue, double typicalWorth, int cityCount);
+
 // Capture needs the old city's terms even after ownership changes.
 struct CaptureTerms
 {

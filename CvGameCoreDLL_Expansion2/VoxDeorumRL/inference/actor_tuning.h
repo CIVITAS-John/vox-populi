@@ -13,3 +13,5 @@ const double gradeGreatPersonValueMultiple = 2.0;
 // raised to gradeCityEraExponent, so a city keeps its share of city value as eras advance.
 const double gradeCityPopulationWeight = 1000.0;
 const double gradeCityEraExponent = 1.1;
+// Minimum tactical price of an average city, in typical military units.
+const double tacticalCityFloorUnits = 5.0;

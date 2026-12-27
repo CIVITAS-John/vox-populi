@@ -21,6 +21,13 @@ double GradeCityValue(int economicValue, int population, int oneBasedEra)
         population * gradeCityPopulationWeight * std::pow(static_cast<double>(oneBasedEra), gradeCityEraExponent));
 }
 
+// Use actual city count here. The three-city floor belongs to whole-turn normalization.
+double TacticalCityUnits(double armyValue, double typicalWorth, int cityCount)
+{
+    return typicalWorth > 0.0 ? std::max(tacticalCityFloorUnits, armyValue / typicalWorth / std::max(1, cityCount))
+        : tacticalCityFloorUnits;
+}
+
 namespace {
 // Reads a unit entry's civilian facts, leaving the Great Person and founder cost facts to the caller.
 UnitPriceFacts EntryPriceFacts(const CvUnitEntry& type)

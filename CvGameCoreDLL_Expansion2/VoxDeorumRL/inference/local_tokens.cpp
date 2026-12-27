@@ -1322,8 +1322,13 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
         return GradeCityValue(city.getEconomicValue(acting.GetID()), city.getPopulation(), cityEra);
     };
     double actingCityMean = 0.0;
+    double cityUnits = 1.0;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
-    if (scoringReference) actingCityMean = scoringReference->typicalCityValue;
+    if (scoringReference)
+    {
+        actingCityMean = scoringReference->typicalCityValue;
+        cityUnits = scoringReference->cityUnits;
+    }
     else
 #endif
     {
@@ -1334,6 +1339,15 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
             ++count;
         }
         if (count > 0) actingCityMean /= count;
+        // Live requests have no campaign reference. Price the entire army at the request root.
+        if (unitBase > 0.0 && typicalWorth_ > 0.0)
+        {
+            std::set<UnitRef> army;
+            int index = 0;
+            for (const CvUnit* unit = acting.firstUnit(&index); unit; unit = acting.nextUnit(&index))
+                army.insert(UnitRef{ player_, unit->GetID() });
+            cityUnits = TacticalCityUnits(CurrentUnitBase(player_, army), typicalWorth_, count);
+        }
     }
 
     // Units by tile token, side, and native id: the actor's first, then the reward view's.
@@ -1562,6 +1576,7 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
         decision_.ground_base = static_cast<f32>(GradeGroundBase(static_cast<u32>(rosterLineages.size()), land));
     // The army total the label's unit losses divide by, in typical units like every unit value.
     if (typicalWorth_ > 0.0) decision_.unit_base = static_cast<f32>(unitBase / typicalWorth_);
+    decision_.city_units = decision_.unit_base > 0.0f ? static_cast<f32>(cityUnits) : 1.0f;
     // Root knowledge fixes these rates for the plan, including when a later node kills the unit.
     // Emit by unit token and combat class code. The codes must fit the contract's fixed range.
     if (GC.getNumUnitCombatClassInfos() + 2 > kCombatClassCodes)

@@ -84,5 +84,9 @@ double PredictedGrade(const localTokens::DecisionRow& decision, const std::vecto
 {
     const u8 flavors[kGradeFlavorCount] = { decision.flavor_risk, decision.flavor_occupation, decision.flavor_attrition,
         decision.flavor_hold_city, decision.flavor_hold_ground, decision.flavor_gold };
-    return PredictedGrade(cells, receipts, planEndProgress, flavors, coefficients, intervalWeights, progressDiscounted);
+    // The heads predict relative city value per local unit. Price only the city terms, leaving ground alone.
+    GradeCoefficients priced = coefficients;
+    priced.beta[kMilitaryFlavorOccupation] *= decision.city_units;
+    priced.beta[kMilitaryFlavorHoldCity] *= decision.city_units;
+    return PredictedGrade(cells, receipts, planEndProgress, flavors, priced, intervalWeights, progressDiscounted);
 }
