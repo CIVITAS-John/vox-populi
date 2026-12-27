@@ -12,9 +12,9 @@
 #endif
 #include "CvTacticalAI.h"
 #include "VoxTactical/CvTacticalExecutionReport.h" // Vox Deorum: optional replay facts
-// Vox Deorum: the search internals the air search scorers in CvTacticalAirSearch.cpp share
+// Search internals shared with the files in VoxTactical
 #include "VoxTactical/CvTacticalSearchShared.h"
-// Vox Deorum: the operational loop, which takes over ProcessDominanceZones when its flag is on
+// The operational loop, which replaces ProcessDominanceZones when its option is on
 #include "VoxTactical/CvTacticalOperationalLoop.h"
 #include "CvTacticalAnalysisMap.h"
 #include "CvDangerPlots.h"
@@ -49,41 +49,38 @@ const short TACTICAL_COMBAT_IMPOSSIBLE_SCORE = (short) -1000;
 const int TACTSIM_UNIQUENESS_CHECK_GENERATIONS = 3; //higher means check more siblings for permutations
 const int TACTSIM_BREADTH_FIRST_GENERATIONS = 3; //switch to depth-first later
 const int TACTSIM_MAX_UNITS = 13; //we have limited storage and time ...
-// Vox Deorum: with VOX_TACTICAL_AIR_SEARCH land, sea and air participants share one cap, where each group of
-// interchangeable aircraft counts once, and a search may use a larger share of the position pool
+// With the air search, land, sea and air units share one cap. A group of interchangeable aircraft counts once,
+// and a search may use more of the position pool.
 const int TACTSIM_MAX_UNITS_AIR_SEARCH = 19;
 const int TACTSIM_POSITIONS = 6000;
 const int TACTSIM_POSITIONS_AIR_SEARCH = 10000;
-// Vox Deorum: assignment rows for one round of scoring; VP's 2000 for 13 units, scaled to the air search cap of 19
+// Assignment rows for one round of scoring: 2000 for 13 units, scaled to the air search cap of 19
 const int TACTSIM_ASSIGNMENTS = 3000;
 
-// Vox Deorum: a Withdraw search scores the plain distance from the enemy in plot points, one table for land and
-// sea, indexed by enemy distance 0 to 4. Distance 0 reads as 1. The first line gains most from breaking contact
-// and nothing beyond three plots; every other line, which the search already treats as third line, keeps gaining
-// out to four plots.
+// Withdraw searches score the plain distance to the enemy in plot points, the same on land and at sea. The index is the
+// distance from 0 to 4, and 0 reads as 1. The first line gains most from breaking contact and nothing beyond three plots.
+// Every other unit uses the second table, which keeps rising to four plots.
 const int TACTICAL_WITHDRAW_ENEMY_DISTANCE_FIRSTLINE[5] = { 0, 0, 80, 120, 120 };
 const int TACTICAL_WITHDRAW_ENEMY_DISTANCE_OTHER[5] = { 0, 0, 30, 80, 120 };
-// Vox Deorum: a Withdraw search scores a friendly city as the sanctuary, as native does
+// Withdraw searches score a friendly city as the safest place to go
 const int TACTICAL_WITHDRAW_ENEMY_DISTANCE_CITY = 120;
-// Vox Deorum: a Withdraw search pulls a unit toward the target by these plot points per step beyond the free
-// steps. The first line trails the other lines, which keeps it between the enemy and the retreat.
+// Withdraw searches subtract these plot points for each step from the target beyond the free ones. The first line has the
+// weaker pull, which keeps it between the enemy and the retreating units.
 const int TACTICAL_WITHDRAW_DESTINATION_FIRSTLINE = 30;
 const int TACTICAL_WITHDRAW_DESTINATION_OTHER = 40;
-// Vox Deorum: steps toward the target that a Withdraw search does not penalize, matching the ring-2 arrival of the
-// march path, and the most steps the destination term counts; an unreachable or invalid distance counts as the cap
+// Steps from the target that cost nothing, which matches how close a march path ends to its goal, and the most steps
+// counted. An unreachable or invalid distance counts as the most steps.
 const int TACTICAL_WITHDRAW_DESTINATION_FREE_STEPS = 2;
 const int TACTICAL_WITHDRAW_DESTINATION_MAX_STEPS = 12;
-// Vox Deorum: a Withdraw attack that neither kills nor captures keeps this fraction of its damage and bonus score
+// A Withdraw attack that neither kills nor captures keeps this fraction of its damage and bonus score
 // (3 of 10 points per HP), while damage taken stays in full
 const int TACTICAL_WITHDRAW_ATTACK_SCALE = 3;
 const int TACTICAL_WITHDRAW_ATTACK_SCALE_BASE = 10;
-// Vox Deorum: a Withdraw heal credit on a plot with danger is divided by this, so the full credit needs a safe plot
+// A Withdraw heal credit on a plot with danger is divided by this, so the full credit needs a safe plot
 const int TACTICAL_WITHDRAW_HEAL_DIVISOR = 2;
 
-// Vox Deorum: default flavor adjustment for each search intent, in 0..100 points.
-// Applied last, after the game-scale civ, operation, and zone modifiers, and only when
-// VOX_TACTICAL_FLAVORS is on. One row per SearchIntent, in enum order; one
-// column per flavor slot. Edit the numbers here.
+// Default flavor adjustment for each search intent, in 0..100 points. Applied last, after the civ, operation and zone
+// modifiers, and only when VOX_TACTICAL_FLAVORS is on. One row per SearchIntent in enum order, one column per flavor slot.
 const signed char TACTICAL_INTENT_FLAVOR_DEFAULTS[][STacticalFlavors::NUM_SLOTS] =
 {
 	//                            RISK  OCCUP  ATTRIT  H_CITY  H_GROUND
@@ -101,7 +98,7 @@ const signed char TACTICAL_INTENT_FLAVOR_DEFAULTS[][STacticalFlavors::NUM_SLOTS]
 	/* ArmyContact           */ {  -10,   -10,    +15,      0,      +10 },
 	/* RangedOpportunity     */ {  -10,   -10,      0,      0,      -10 },
 	/* BarbarianAttack       */ {    0,     0,      0,      0,        0 },
-	// Vox Deorum: operational searches resolve their own posture and kind flavor rows.
+	// The operational loop resolves the flavors for these intents itself
 	/* BattleFriendly        */ {    0,     0,      0,      0,        0 },
 	/* CityAttack            */ {    0,     0,      0,      0,        0 },
 	/* CityDefense           */ {    0,     0,      0,      0,        0 },
@@ -110,23 +107,23 @@ const signed char TACTICAL_INTENT_FLAVOR_DEFAULTS[][STacticalFlavors::NUM_SLOTS]
 	/* Withdraw              */ {    0,     0,      0,      0,        0 },
 };
 
-// Vox Deorum: fails to compile when a SearchIntent is added or removed without a matching row
+// Fails to compile when a SearchIntent is added or removed without a matching row
 typedef char TacticalIntentFlavorRowsMatchIntents[
 	(sizeof(TACTICAL_INTENT_FLAVOR_DEFAULTS) / sizeof(TACTICAL_INTENT_FLAVOR_DEFAULTS[0]) == kSearchIntentCount) ? 1 : -1];
 
-// Vox Deorum: the most an attack term may change through its flavor (before the x10 score scale), so a
+// The most an attack term may change through its flavor (before the x10 score scale), so a
 // large hit at a high flavor and strength can't saturate the 16-bit assignment score
 const int TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT = 500;
 
-// Vox Deorum: fails to compile when the slot count used by the modifier storage drifts from the slot enum
+// Fails to compile when the slot count used by the modifier storage drifts from the slot enum
 typedef char TacticalFlavorSlotCountMatches[(NUM_TACTICAL_FLAVOR_SLOTS == STacticalFlavors::NUM_SLOTS) ? 1 : -1];
 
-// Vox Deorum: the flavor type name behind each slot, in slot order
+// The flavor type name behind each slot, in slot order
 const char* const TACTICAL_FLAVOR_TYPES[STacticalFlavors::NUM_SLOTS] =
 	{ "FLAVOR_RISK", "FLAVOR_OCCUPATION", "FLAVOR_ATTRITION", "FLAVOR_HOLD_CITY", "FLAVOR_HOLD_GROUND" };
 
 //global memory for tactical simulation
-// Vox Deorum: sized for the air search; a search without it stops at TACTSIM_POSITIONS (see FindBestUnitAssignments)
+// Sized for the air search; a search without it stops at TACTSIM_POSITIONS (see ResetEngagementState)
 CvTactPosStorage gTactPosStorage(10000);
 CvSupportPosStorage gSupportPosStorage(60);
 CvTactAssignmentStorage gAssignmentStorage(TACTSIM_ASSIGNMENTS);
@@ -153,10 +150,10 @@ int gVoxSkipSweepRankBonus = 0;
 int gDefaultUnitLossThreshold;
 int gMedianUnitXP;
 int gMinHpForTactsim;
-// Vox Deorum: unit ID -> lowest danger on a plot outside a city where the unit can end the turn, or -1 without one. Only for
+// Unit ID -> lowest danger on a plot outside a city where the unit can end the turn, or -1 without one. Only for
 // land units that can reach one of their own cities, filled once per search at the root position.
 tr1::unordered_map<int, int> gOpenPlotDanger;
-// Vox Deorum: enemy ID -> city-threat budget for this search. Empty turns the HOLD_CITY attack bonus off.
+// Enemy ID -> city-threat budget for this search. Empty turns the HOLD_CITY attack bonus off.
 map<int, SCityThreatCredit> gTacticalCityThreats;
 PlayerTypes eLastTactSimPlayer = NO_PLAYER;
 
@@ -388,9 +385,9 @@ void CvTacticalAI::CleanUp()
 {
 	m_AllTargets.clear();
 	m_ZoneTargets.clear();
-	// Vox Deorum: the operational loop's snapshot ends with the targets it copies.
+	// The operational loop keeps its own copy of the targets, so clear that too.
 	m_OperationalTargets.clear();
-	// Vox Deorum: discard any unfinished army work with this tactical pass.
+	// Discard any army work left over from this turn.
 	m_PreparedArmies.clear();
 }
 
@@ -548,8 +545,8 @@ void CvTacticalAI::UpdateVisibilityFromBorders(CvPlot* pPlot)
 
 // PRIVATE METHODS
 
-// Vox Deorum: classify a hostile city or combat unit. The opening pass can use native memory;
-// loop discoveries require sight of the city or the defender.
+// Classify a hostile city or combat unit. The opening scan can use what the player remembers. The operational loop sets
+// bObservedOnly, which requires sight of the city or the defender.
 bool CvTacticalAI::ClassifyEnemyTarget(const CvPlot& kPlot, CvTacticalTarget& target, bool bObservedOnly, bool* pHasDefender) const
 {
 	const TeamTypes eTeam = m_pPlayer->getTeam();
@@ -636,7 +633,7 @@ void CvTacticalAI::FindTacticalTargets()
 			}
 			else
 			{
-				// Vox Deorum: a defender ignored by a minor still prevents a civilian target.
+				// A defender ignored by a minor still prevents a civilian target.
 				bool bHasDefender = false;
 				if (ClassifyEnemyTarget(*pLoopPlot, newTarget, false, &bHasDefender))
 					m_AllTargets.push_back(newTarget);
@@ -812,8 +809,8 @@ void CvTacticalAI::FindTacticalTargets()
 	//Let's clean up our naval target list.
 	PrioritizeNavalTargetsAndAddToMainList();
 
-	// Vox Deorum: keep enemy and camp targets before native target suppression. Store enemy identities
-	// now, since the high priority passes can replace a defender or change city ownership.
+	// Keep enemy and camp targets for the operational loop before some are suppressed. Store enemy identities now, since
+	// the high priority passes can replace a defender or change city ownership.
 	m_OperationalTargets.clear();
 	if (MOD_VOX_TACTICAL_OPERATIONAL_LOOP && !m_pPlayer->isBarbarian())
 	{
@@ -869,7 +866,7 @@ void CvTacticalAI::PrioritizeNavalTargetsAndAddToMainList()
 
 void CvTacticalAI::ProcessDominanceZones()
 {
-	// Vox Deorum: with the operational loop, a non-barbarian turn runs the loop's copy instead
+	// With the operational loop on, every civ except the barbarians uses its version of this function
 	if (MOD_VOX_TACTICAL_OPERATIONAL_LOOP && !m_pPlayer->isBarbarian())
 	{
 		CvTacticalOperationalLoop::ProcessDominanceZones(*this);
@@ -948,7 +945,7 @@ void CvTacticalAI::ProcessDominanceZones()
 		// Vox Deorum: label the second zone loop independently from posture work.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 			VoxRlCapture::GetInstance().SetMilitaryPhase(m_pPlayer->GetID(), VOX_RL_MILITARY_PHASE_ZONE_REINFORCEMENT);
-		// Vox Deorum: garrisons the zone searches did not use hold their city before reinforcements can pull them away
+		// Garrisons the zone searches did not use hold their city before reinforcements can pull them away
 		PlotDeferredGarrisonMoves();
 		for (int iI = 0; iI < GetTacticalAnalysisMap()->GetNumZones(); iI++)
 			PlotReinforcementMoves(GetTacticalAnalysisMap()->GetZoneByIndex(iI));
@@ -1175,7 +1172,7 @@ void CvTacticalAI::ExecuteCaptureCityMoves()
 				}
 
 				//finally do the attack. be a bit more careful if we have few melee units
-				// Vox Deorum: city capture keeps its resolved aggression while overriding the surrounding posture intent.
+				// Capturing a city keeps its own aggression level and uses the city assault intent.
 				ExecuteAttackWithUnits(pPlot, iMeleeCount>2 ? AL_HIGH : AL_MEDIUM, kSearchIntentCityAssault);
 
 				// Did it work?  If so, don't need a temporary dominance zone if had one here
@@ -1223,7 +1220,7 @@ void CvTacticalAI::PlotGrabGoodyMoves()
 		}
 	}
 
-	// Vox Deorum: the command loop handles camps; ruins still use this pass.
+	// The operational loop handles camps; ruins still use this pass.
 	if (MOD_VOX_TACTICAL_OPERATIONAL_LOOP && !m_pPlayer->isBarbarian())
 		return;
 
@@ -1390,7 +1387,7 @@ void CvTacticalAI::PlotOperationalArmyMoves()
 	//just so that UnitProcessed() sets the right flags
 	ClearCurrentMoveUnits(AI_TACTICAL_OPERATION);
 
-	// Vox Deorum: prepare combat armies for the loop at the same point as native operation moves.
+	// With marches on, combat armies are prepared here and moved later by the operational loop.
 	m_PreparedArmies.clear();
 	const bool bMarchEnabled = CvTacticalOperationalLoop::IsMarchEnabled(*m_pPlayer);
 
@@ -1751,7 +1748,7 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 			}
 		}
 
-		// Vox Deorum: garrisons are recruited into m_CurrentTurnUnits like any other unit
+		// Garrisons are recruited into m_CurrentTurnUnits like any other unit
 		CvUnit* pGarrison = pCity->GetGarrisonedUnit();
 
 		// Allow valid land or naval garrisons, but don't use recon units as garrisons
@@ -1798,7 +1795,7 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 				}
 			}
 
-			// Vox Deorum: a land garrison facing 2 or more enemies, or in a city that falls even with it inside, stays
+			// A land garrison facing 2 or more enemies, or in a city that falls even with it inside, stays
 			// unprocessed, so the zone searches can fit it into the zone's plan; PlotDeferredGarrisonMoves takes the rest
 			if (pGarrison->getDomainType() == DOMAIN_LAND && (iEnemyCount >= 2 || TacticalAIHelpers::IsCityFallingWithGarrison(pGarrison)))
 			{
@@ -1891,7 +1888,7 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 	}
 }
 
-/// Vox Deorum: holds the land garrisons that PlotGarrisonMoves left to the zone searches and the searches did not finish.
+/// Holds the land garrisons that PlotGarrisonMoves left to the zone searches and the searches did not finish.
 /// A search that leaves a garrison without a shot has its reasons (healing, for example), so the garrison only skips its turn.
 void CvTacticalAI::PlotDeferredGarrisonMoves()
 {
@@ -2236,7 +2233,7 @@ void CvTacticalAI::PlotWithdrawMoves(CvTacticalDominanceZone* pZone)
 			if (pUnitZone != pZone)
 				continue;
 
-			// Vox Deorum: a garrison the garrison pass left to zone work keeps holding its city, unless the city falls anyway
+			// A garrison the garrison pass left to zone work keeps holding its city, unless the city falls anyway
 			if (TacticalAIHelpers::IsHeldGarrison(pUnit) && !TacticalAIHelpers::IsCityFallingWithGarrison(pUnit))
 				continue;
 
@@ -2854,7 +2851,7 @@ void CvTacticalAI::PlotArmyMovesCombat(CvArmyAI* pThisArmy)
 	// MOVING TO TARGET
 	else if(pThisArmy->GetArmyAIState() == ARMYAISTATE_MOVING_TO_DESTINATION)
 	{
-		// Vox Deorum: use the same unsafe route check when the command loop holds the army.
+		// Use the same unsafe route check when the operational loop holds the army.
 		if (pOperation->IsWaypointTooDangerous(pThisTurnTarget))
 			pOperation->SetToAbort(AI_ABORT_TOO_DANGEROUS);
 
@@ -3384,7 +3381,7 @@ void CvTacticalAI::ExecuteAirAttack(CvPlot* pTargetPlot)
 // Weight an air strike and its retaliation by the chance that a visible interceptor aborts it.
 static void AdjustAirAttackDamageForInterception(const CvUnit* pAttacker, const CvPlot* pTargetPlot, int& iDamage, int& iAttackerDamage, int& iGarrisonDamage, int iExtraSelfDamage = 0)
 {
-	// Vox Deorum: the chance is shared with the tactical simulation (GetAirStrikeChanceInPosition)
+	// The chance is shared with the tactical simulation (GetAirStrikeChanceInPosition)
 	CvUnit* pInterceptor = pTargetPlot->GetBestInterceptor(pAttacker->getOwner(), pAttacker, false, true);
 	int iStrikeChance = TacticalAIHelpers::GetAirStrikeChance(pAttacker, pInterceptor, pTargetPlot, 0, iExtraSelfDamage, iAttackerDamage);
 	iDamage = (iDamage * iStrikeChance) / 10000;
@@ -3543,7 +3540,7 @@ void GetUnitsByID(PlayerTypes ePlayer, const vector<int>& vIDs, vector<CvUnit*>&
 	}
 }
 
-// Vox Deorum: tries to reveal the target within the command's movement limits.
+// Tries to reveal the target within the command's movement limits.
 bool CvTacticalAI::ExecuteSpotterMove(const vector<CvUnit*>& vUnits, CvPlot* pTargetPlot, STacticalMovementGate* pGate)
 {
 	if (pTargetPlot->isVisible(m_pPlayer->getTeam()))
@@ -3579,7 +3576,7 @@ bool CvTacticalAI::ExecuteSpotterMove(const vector<CvUnit*>& vUnits, CvPlot* pTa
 	for (size_t i = 0; i < vCandidates.size(); i++)
 	{
 		CvUnit* pUnit = vCandidates[i];
-		// Vox Deorum: a spotter must follow the army's sea route limits, if any.
+		// A spotter must follow the army's sea route limits, if any.
 		int iFlags = CvUnit::MOVEFLAG_NO_EMBARK | (pGate ? pGate->MoveFlags(*pUnit) : 0);
 
 		//move into ring 2 unless we are already there and still can't see the target
@@ -3613,7 +3610,7 @@ bool CvTacticalAI::ExecuteSpotterMove(const vector<CvUnit*>& vUnits, CvPlot* pTa
 	}
 
 	//last resort. use an air sweep to an adjacent plot for recon
-	// Vox Deorum: this stays with the air search too, because without it the attack is abandoned. The fighter that sweeps
+	// This stays with the air search too, because without it the attack is abandoned. The fighter that sweeps
 	// is then out of attacks and does not join the search.
 	CvPlot** aPlotsToCheck = GC.getMap().getNeighborsUnchecked(pTargetPlot);
 	for (unsigned int iI = 0; iI < m_CurrentAirSweepUnits.size(); iI++)
@@ -3662,7 +3659,7 @@ bool CvTacticalAI::ExecuteAttackWithCities(CvUnit* pDefender)
 
 //evaluate many possible unit assignments around the target plot and choose the best one
 //will not necessarily attack only the target plot when other targets are present!
-// Vox Deorum: carry the requesting posture or city purpose into every retry.
+// Carries the caller's search intent into every retry.
 bool CvTacticalAI::ExecuteAttackWithUnits(CvPlot* pTargetPlot, eAggressionLevel eAggLvl, SearchIntent eSearchIntent)
 {
 	vector<CvUnit*> vUnits;
@@ -3680,7 +3677,7 @@ bool CvTacticalAI::ExecuteAttackWithUnits(CvPlot* pTargetPlot, eAggressionLevel 
 	{
 		GetUnitsByID(m_pPlayer->GetID(), vUnitIDs, vUnits);
 
-		// Vox Deorum: aircraft and missiles are planned together with the ground and naval units, so the greedy air passes
+		// Aircraft and missiles are planned together with the ground and naval units, so the greedy air passes
 		// and the early return are skipped. Fighters recruited for sweeps join the search, and so do the ships
 		// carrying aircraft, because a carrier may move before it launches.
 		for (size_t i = 0; i < m_CurrentAirSweepUnits.size(); i++)
@@ -3720,7 +3717,7 @@ bool CvTacticalAI::ExecuteAttackWithUnits(CvPlot* pTargetPlot, eAggressionLevel 
 }
 
 //target can be friendly, neutral or hostile
-// Vox Deorum: preserve the caller's reinforcement, gathering, or camp purpose.
+// Passes the caller's search intent (reinforcement, gathering or a camp) to the search.
 bool CvTacticalAI::PositionUnitsAroundTarget(const vector<CvUnit*>& vUnitsIn, CvPlot* pTarget, SearchIntent eSearchIntent)
 {
 	const vector<int> vUnitIDs = GetUnitIDs(vUnitsIn);
@@ -4272,7 +4269,7 @@ void CvTacticalAI::ExecuteBarbarianRoaming()
 	}
 }
 
-// Vox Deorum: validate the whole route and retain only the first turn for a later contact check.
+// Validate the whole route and retain only the first turn for a later contact check.
 bool STacticalMovementGate::CommitTacticalPath(const CvUnit& unit)
 {
 	vector<int>* pRoute = RouteForContactCheck();
@@ -4295,17 +4292,17 @@ bool STacticalMovementGate::CommitTacticalPath(const CvUnit& unit)
 }
 
 /// Move unit to a specific tile, return turns remaining
-// Vox Deorum: bWithdraw lets army units use the FindSafestPlotInReach fallback.
+// bWithdraw lets army units use the FindSafestPlotInReach fallback.
 int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetProcessed, int iFlags,
 	STacticalMovementGate* pGate, bool bWithdraw)
 {
 	int iResult = INT_MAX; //impossible
 
-	// Vox Deorum: validate the order before any mission can move this unit.
+	// Validate the order before any mission can move this unit.
 	if (!pUnit || !pTarget || (pGate && !pGate->Allows(*pUnit, *pTarget)))
 		return iResult;
 
-	// Vox Deorum: apply the unit's own corridor limits to the path, including intermediate tiles.
+	// Apply the unit's own corridor limits to the path, including intermediate tiles.
 	if (pGate)
 		iFlags |= pGate->MoveFlags(*pUnit);
 
@@ -4343,7 +4340,7 @@ int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetPro
 
 			pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), pTarget->getX(), pTarget->getY(), iFlags, false, false, MISSIONAI_TACTMOVE, pTarget);
 			iResult = iTurns - 1;
-			// Vox Deorum: return to the queue before an opportunity attack or any further path order.
+			// Stop here if the gate wants control back, before an opportunity attack or more movement.
 			if (pGate && pGate->AfterAction())
 			{
 				if (pUnit->plot() != pTarget)
@@ -4362,7 +4359,7 @@ int CvTacticalAI::ExecuteMoveToPlot(CvUnit* pUnit, CvPlot* pTarget, bool bSetPro
 				bAlreadyThere = pUnit->at(pTarget->getX(), pTarget->getY());
 
 			//typically because of MOVEFLAG_ABORT_IN_DANGER and newly revealed enemies ...
-			// Vox Deorum: Withdraw uses the same safety fallback for army and independent units.
+			// Withdraw uses the same safety fallback for army and independent units.
 			if (!pGate && bSetProcessed && !bAlreadyThere && pUnit->canMove() && (bWithdraw || pUnit->getArmyID()==-1))
 			{
 				//try to go to a better place if we're sure the unit will not be moved again this turn
@@ -4480,7 +4477,7 @@ void CvTacticalAI::ExecuteAirPatrolMoves()
 
 
 /// Bombard enemy units from plots they can't reach (return true if some attack made)
-// Vox Deorum: retain the posture purpose if the target proceeds to tactical search.
+// Keeps the caller's search intent if the target goes to the tactical search.
 bool CvTacticalAI::ExecuteDestroyEnemyUnits(CvTacticalTarget& kTarget, eAggressionLevel aggLvl, SearchIntent eSearchIntent)
 {
 	//mark the target no matter if the attack succeeds
@@ -4642,7 +4639,7 @@ void CvTacticalAI::FindAirUnitsToAirSweep(CvPlot* pTarget)
 {
 	// Always use one if available in case we need it for recon
 	int interceptionsOnPlot = max(1, pTarget->GetInterceptorCount(m_pPlayer->GetID(), NULL, false, true));
-	// Vox Deorum: with air search every fighter that can sweep is recruited; the search and its cap choose among them
+	// With air search every fighter that can sweep is recruited; the search and its cap choose among them
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 		interceptionsOnPlot = INT_MAX;
 
@@ -4657,7 +4654,7 @@ void CvTacticalAI::FindAirUnitsToAirSweep(CvPlot* pTarget)
 			if (pLoopUnit->getDomainType() == DOMAIN_AIR && pLoopUnit->canMove())
 			{
 				// Is able to sweep at target
-				// Vox Deorum: a carried fighter also qualifies when its carrier could sail into range first
+				// A carried fighter also qualifies when its carrier could sail into range first
 				bool bCanSweep = pLoopUnit->canAirSweepAt(pTarget->getX(), pTarget->getY());
 				if (!bCanSweep && MOD_VOX_TACTICAL_AIR_SEARCH)
 					bCanSweep = TacticalAIHelpers::GetFirstAirLaunchPlot(pLoopUnit, pTarget, false, true) != NULL;
@@ -4718,7 +4715,7 @@ CvUnit* CvTacticalAI::FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTarget,
 				if (TacticalAIHelpers::IsPlayerCitadel(pUnitPlot, m_pPlayer->GetID()) && pUnitPlot->IsBorderLand(m_pPlayer->GetID()) && pLoopUnit->getDomainType() == DOMAIN_LAND)
 					continue;
 
-				// Vox Deorum: nor garrisons out of cities that need them
+				// Nor pull garrisons out of cities that need them
 				if (TacticalAIHelpers::IsHeldGarrison(pLoopUnit))
 					continue;
 
@@ -4815,7 +4812,7 @@ CvUnit* CvTacticalAI::FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTarget,
 	}
 }
 
-// Vox Deorum: keeps native roster order and appends each additional Fight recruit once.
+// Keeps the roster order and appends each extra unit once.
 static const list<int>& MergeRecruitRoster(const list<int>& roster, const vector<int>* pExtraUnits, list<int>& merged)
 {
 	if (!pExtraUnits || pExtraUnits->empty())
@@ -4827,7 +4824,7 @@ static const list<int>& MergeRecruitRoster(const list<int>& roster, const vector
 	return merged;
 }
 
-// Vox Deorum: when Fight supplies an army roster, excludes army units outside it.
+// When extra units are given, excludes army units that are not among them.
 static bool IsExcludedArmyUnit(const CvUnit& unit, const vector<int>* pExtraUnits)
 {
 	return pExtraUnits && unit.getArmyID() != -1 &&
@@ -4838,7 +4835,7 @@ static bool IsExcludedArmyUnit(const CvUnit& unit, const vector<int>* pExtraUnit
 bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector<int>* pExtraUnits)
 {
 	m_CurrentMoveUnits.clear();
-	// Vox Deorum: the air caches, carrier reach among them, are rebuilt for every recruitment, as earlier combat may have
+	// The air caches, carrier reach among them, are rebuilt for every recruitment, as earlier combat may have
 	// opened or closed routes and moved interceptors
 	TacticalAIHelpers::ResetAirSearchCaches();
 
@@ -4866,12 +4863,12 @@ bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector
 			continue;
 
 		// Don't bother with pathfinding if we're very far away
-		// Vox Deorum: aircraft are checked against their air range from every plot they can launch from below
+		// Aircraft are checked against their air range from every plot they can launch from below
 		if (!(MOD_VOX_TACTICAL_AIR_SEARCH && pLoopUnit->getDomainType() == DOMAIN_AIR) &&
 			plotDistance(*pLoopUnit->plot(), *pTarget) > pLoopUnit->baseMoves(false) * 4 && !pLoopUnit->getUnitInfo().IsCanChangePort())
 			continue;
 
-		// Vox Deorum: with air search on, fighters count as strike recruits and the search chooses between strike and sweep.
+		// With air search on, fighters count as strike recruits and the search chooses between strike and sweep.
 		// With it off, keep fighters for interceptions and sweeps.
 		if (!MOD_VOX_TACTICAL_AIR_SEARCH &&
 			pLoopUnit->getUnitInfo().GetDefaultUnitAIType() == UNITAI_DEFENSE_AIR)
@@ -4880,11 +4877,11 @@ bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector
 		if (pLoopUnit->IsCoveringFriendlyCivilian())
 			continue;
 
-		// Vox Deorum: garrisons are recruited too, but the garrison pass processes them unless the city is under real threat
+		// Garrisons are recruited too, but the garrison pass processes them unless the city is under real threat
 		//note that units in cities and citadels are recruited, but the combat sim knows about their importance
 
 		bool bCanReach = false;
-		// Vox Deorum: for an aircraft out of range from where it stands, the first plot its carrying ship could launch it from
+		// For an aircraft out of range from where it stands, the first plot its carrying ship could launch it from
 		const CvPlot* pDamageSourcePlot = NULL;
 		if ( pLoopUnit->IsCanAttackRanged() )
 		{
@@ -4893,7 +4890,7 @@ bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector
 				bCanReach = true;
 			else if (MOD_VOX_TACTICAL_AIR_SEARCH && pLoopUnit->getDomainType() == DOMAIN_AIR)
 			{
-				// Vox Deorum: an aircraft in range from its base, or from any plot its carrying ship can reach this turn
+				// An aircraft in range from its base, or from any plot its carrying ship can reach this turn
 				pDamageSourcePlot = TacticalAIHelpers::GetFirstAirLaunchPlot(pLoopUnit, pTarget, true, false);
 				bCanReach = pDamageSourcePlot != NULL;
 			}
@@ -4933,7 +4930,7 @@ bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector
 		{
 			// Will we do a significant amount of damage
 			int iTargetHitpoints = pDefender ? pDefender->GetCurrHitPoints() : 0;
-			// Vox Deorum: an aircraft that needs its carrier to move is judged from the plot found above
+			// An aircraft that needs its carrier to move is judged from the plot found above
 			if(IsExpectedToDamageWithRangedAttack(pLoopUnit, pTarget, MIN(iTargetHitpoints/20, 3), pDamageSourcePlot))
 			{
 				//first-line ranged and air
@@ -4972,7 +4969,7 @@ bool CvTacticalAI::FindUnitsWithinStrikingDistance(CvPlot* pTarget, const vector
 	}
 
 	// As we have air units on the attack targets we should also check possible air sweeps
-	// Vox Deorum: with the air search, fighters strike and sweep in the search on their own, so they are recruited even
+	// With the air search, fighters strike and sweep in the search on their own, so they are recruited even
 	// when no bomber or missile is. Whether to attack still depends on the other recruits, as before.
 	if (bAirUnitsAdded || MOD_VOX_TACTICAL_AIR_SEARCH)
 		FindAirUnitsToAirSweep(pTarget);
@@ -5013,7 +5010,7 @@ bool CvTacticalAI::FindCitiesWithinStrikingDistance(CvPlot* pTargetPlot)
 }
 
 
-// Vox Deorum: collects live independent and eligible claimed landers for the city follow-up.
+// Finds embarked combat units near the target that could land there. With extra units given, other army units are left out.
 bool CvTacticalAI::FindEmbarkedUnitsAroundTarget(CvPlot* pTarget, int iMaxDistance, const vector<int>* pExtraUnits)
 {
 	m_CurrentMoveUnits.clear();
@@ -5342,7 +5339,7 @@ int CvTacticalAI::GetRecruitRange() const
 }
 
 /// Estimates the damage we can apply to a target
-// Vox Deorum: piGarrisonDamage sums the garrison damage of the counted attacks in its own total, which unlike
+// piGarrisonDamage sums the garrison damage of the counted attacks in its own total, which unlike
 // iTotalGarrisonDamage is kept when a garrison dies.
 int CvTacticalAI::ComputeTotalExpectedDamage(const CvTacticalTarget& kTarget, int* piGarrisonDamage)
 {
@@ -5417,7 +5414,7 @@ int CvTacticalAI::ComputeTotalExpectedDamage(const CvTacticalTarget& kTarget, in
 				}
 				if (iDamage + iGarrisonDamage > iSelfDamage || ((iDamage + iGarrisonDamage) * 2 > iSelfDamage && pAttacker->GetCurrHitPoints() - iSelfDamage > pAttacker->GetMaxHitPoints() / 2)) //exclude suicidal melee attacks
 				{
-					// Vox Deorum: count the garrison damage before the recalculation below overwrites it
+					// Count the garrison damage before the recalculation below overwrites it
 					if (piGarrisonDamage)
 						*piGarrisonDamage += iGarrisonDamage;
 
@@ -6060,7 +6057,7 @@ void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* 
 
 int TacticalAIHelpers::GetPlotDistanceToTarget(int iPlotIndex, DomainTypes eDomain)
 {
-	// Vox Deorum: with the air search, aircraft ignore terrain and the plain plot distance applies
+	// With the air search, aircraft ignore terrain and the plain plot distance applies
 	if (gDistanceToTargetPlots.empty() || (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR))
 		return plotDistance(gTargetPlot->GetPlotIndex(), iPlotIndex);
 
@@ -6250,9 +6247,8 @@ bool TacticalAIHelpers::PerformRangedOpportunityAttack(CvUnit* pUnit, bool bAllo
 	if (bIsAirUnit || (pUnit->IsGarrisoned() && pUnit->getDomainType() == DOMAIN_LAND && pUnit->plot()->getPlotCity()->NeedsGarrison()))
 		bAllowMovement = false;
 
-	// Vox Deorum: with the air search, aircraft always take the stationary branch. Only an aircraft that can move after attacking
-	// would reach the one-unit search, and that search only looks about 4 tiles around the unit, short of air range.
-	// Stock data gives no aircraft that ability, so aircraft opportunity attacks never reach the search or the learned policy.
+	// With the air search, aircraft always take the stationary branch. Only an aircraft that can move after attacking would
+	// reach the one-unit search, which only looks about 4 tiles around the unit, short of air range. No stock aircraft can.
 	if ((bAllowMovement || pUnit->canMoveAfterAttacking()) && !(MOD_VOX_TACTICAL_AIR_SEARCH && bIsAirUnit))
 	{
 		//no loop needed, there is only one unit anyway
@@ -6270,7 +6266,7 @@ bool TacticalAIHelpers::PerformRangedOpportunityAttack(CvUnit* pUnit, bool bAllo
 		}
 		else
 		{
-			// Vox Deorum: the native search follows a certain escape to its retreat plot
+			// Follow a certain withdrawal to its retreat plot
 			vAssignments = TacticalAIHelpers::FindBestUnitAssignments(vector<CvUnit*>(1, pUnit), pUnit->plot(), AL_LOW, dummy, false, !bAllowMovement, bSaveMovement, flavors,
 				kSearchIntentUnknown, NULL, 1, true);
 		}
@@ -6350,7 +6346,7 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 
 	//special behavior for cities and citadels - don't run even if there is a "safe" plot somewhere else
 	CvPlot* pCurrentPlot = pUnit->plot();
-	// Vox Deorum: nor stay in a city that takes lethal damage and can be captured, even with this unit inside
+	// A city that takes lethal damage and can be captured, even with this unit inside, is no shelter
 	bool bIsInCityOrCitadelNow = (pCurrentPlot->isFriendlyCity(*pUnit) && !pCurrentPlot->getPlotCity()->isInDangerOfFalling() &&
 									!(pUnit->GetDanger(pCurrentPlot) == INT_MAX && CanEnemyCaptureCity(pUnit->getOwner(), pCurrentPlot, SUnitIDValueContainer()))) ||
 								(pUnit->IsCombatUnit() && TacticalAIHelpers::IsPlayerCitadel(pCurrentPlot, pUnit->getOwner()) && pUnit->getDomainType() == DOMAIN_LAND);
@@ -6404,7 +6400,7 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 		bool bIsZeroDanger = (iDanger <= 0);
 		bool bIsInTerritory = (pPlot->getTeam() == kPlayer.getTeam());
 		// citadels have low danger but not zero. so we need to make sure we're not abandoning them too easily
-		// Vox Deorum: a city that takes lethal damage and can be captured, even with this unit inside, is no shelter
+		// A city that takes lethal damage and can be captured, even with this unit inside, is no shelter
 		bool bIsInCityOrCitadel = (pPlot->isFriendlyCity(*pUnit) && !pPlot->getPlotCity()->isInDangerOfFalling() &&
 			!(iDanger == INT_MAX && CanEnemyCaptureCity(pUnit->getOwner(), pPlot, SUnitIDValueContainer()))) ||
 			(pUnit->IsCombatUnit() && TacticalAIHelpers::IsPlayerCitadel(pPlot, pUnit->getOwner()) && pUnit->getDomainType() == DOMAIN_LAND);
@@ -6537,11 +6533,11 @@ pair<CvPlot*, int> TacticalAIHelpers::FindSafestPlotInReach(const CvUnit* pUnit,
 	return make_pair(static_cast<CvPlot*>(NULL), 0);
 }
 
-/// Vox Deorum: whether a known enemy that can attack the city on this plot next turn could also take it: a melee unit that
+/// Whether a known enemy that can attack the city on this plot next turn could also take it: a melee unit that
 /// captures, and that the given damage does not kill. Ranged and air units can only bring the city down to zero.
 bool TacticalAIHelpers::CanEnemyCaptureCity(PlayerTypes ePlayer, const CvPlot* pCityPlot, const SUnitIDValueContainer& unitDamageDealt, const CvTacticalPosition* plan)
 {
-	// Vox Deorum: a melee unit that withdrew may have gained or lost reach to the city.
+	// A melee unit that withdrew may have gained or lost reach to the city.
 	if (plan)
 	{
 		const PlannedEnemyContainer& moved = plan->getPlannedEnemies();
@@ -6568,7 +6564,7 @@ bool TacticalAIHelpers::CanEnemyCaptureCity(PlayerTypes ePlayer, const CvPlot* p
 	return false;
 }
 
-/// Vox Deorum: whether a land unit in its owner's city stands in a city that falls even with it inside
+/// Whether a land unit in its owner's city stands in a city that falls even with it inside
 bool TacticalAIHelpers::IsCityFallingWithGarrison(const CvUnit* pUnit)
 {
 	if (!pUnit || pUnit->getDomainType() != DOMAIN_LAND || !pUnit->plot()->isCity() || pUnit->plot()->getOwner() != pUnit->getOwner())
@@ -6579,7 +6575,7 @@ bool TacticalAIHelpers::IsCityFallingWithGarrison(const CvUnit* pUnit)
 	return pUnit->GetDanger() == INT_MAX && CanEnemyCaptureCity(pUnit->getOwner(), pUnit->plot(), SUnitIDValueContainer());
 }
 
-/// Vox Deorum: whether a land unit is the garrison of one of its owner's cities that needs a garrison
+/// Whether a land unit is the garrison of one of its owner's cities that needs a garrison
 bool TacticalAIHelpers::IsHeldGarrison(const CvUnit* pUnit)
 {
 	if (!pUnit || pUnit->getDomainType() != DOMAIN_LAND)
@@ -6589,7 +6585,7 @@ bool TacticalAIHelpers::IsHeldGarrison(const CvUnit* pUnit)
 	return pCity && pCity->getOwner() == pUnit->getOwner() && pCity->GetGarrisonedUnit() == pUnit && pCity->NeedsGarrison();
 }
 
-/// Vox Deorum: what a unit adds to a city's strength as its garrison, relative to the city's strength without a garrison
+/// What a unit adds to a city's strength as its garrison, relative to the city's strength without a garrison
 int TacticalAIHelpers::GetGarrisonStrengthScore(const CvUnit* pUnit, const CvCity* pCity)
 {
 	int iCityStrengthNoGarrison = pCity->getStrengthValue();
@@ -6888,7 +6884,7 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnCity(const CvCity* pCity, c
 	{
 		if (pAttacker->getDomainType() == DOMAIN_AIR)
 		{
-			// Vox Deorum: strike from the given plot, which is the launch plot after a simulated carrier move
+			// Strike from the given plot, which is the launch plot after a simulated carrier move
 			iDamage = pAttacker->GetAirCombatDamage(NULL, pCity, iGarrisonMaxHP, iGarrisonDamage, false, iExtraSelfDamage, iExtraCityDamage, pCity->plot(), pAttackerPlot);
 			iAttackerDamage = pCity->GetAirStrikeDefenseDamage(pAttacker, false);
 			if (!bQuickAndDirty)
@@ -6920,7 +6916,7 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefende
 {
 	if (piSupport)
 		*piSupport = -1;
-	// Vox Deorum: report separately the damage that applies to the whole target tile.
+	// Report separately the damage that applies to the whole target tile.
 	if (piTileDamage)
 		*piTileDamage = 0;
 	if (!pAttacker || !pDefender || pDefender->isDelayedDeath() || pDefender->IsDead() || pAttacker->isDelayedDeath() || pAttacker->IsDead())
@@ -6970,7 +6966,7 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefende
 		if (pDefender->GetCurrHitPoints() > iDamage + iExtraDefenderDamage)
 		{
 			int iAttackerStrength = pAttacker->GetMaxAttackStrength(pAttackerPlot, pDefenderPlot, pDefender, bIgnoreUnitAdjacencyBoni, bQuickAndDirty, iExtraSelfDamage, iExtraDefenderDamage + iDamage, pNeighborhood);
-			// Vox Deorum: with a record, defense reads its neighbor terms; without one, it follows the live-board rules.
+			// With a neighborhood record, the defense reads its neighbor terms from it; without one, it uses the live board.
 			int iDefenderStrength = pDefender->GetMaxDefenseStrength(pDefenderPlot, pAttacker, pAttackerPlot, false, bQuickAndDirty, iExtraDefenderDamage + iDamage, pNeighborhood);
 
 			//just assume the unit can attack from its current location - modifiers might be different, but thats acceptable
@@ -6991,7 +6987,7 @@ int TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(const CvUnit* pDefende
 	return iDamage + iTileDamage;
 }
 
-// Vox Deorum: the cap on search participants. With the air search land, sea and air participants share one cap,
+// The cap on search participants. With the air search land, sea and air participants share one cap,
 // where each group of interchangeable aircraft counts once.
 int TacticalAIHelpers::GetTactSimMaxUnits()
 {
@@ -7070,7 +7066,7 @@ static void KeepKnownUnits(vector<SPlacedUnit>& units, TeamTypes eTeam)
 			units.erase(units.begin() + (i - 1));
 }
 
-// Vox Deorum: -1 when the unit is alive in the plan, 0 when an uncertain strike may have killed it, 1 when it is dead.
+// -1 when the unit is alive in the plan, 0 when an uncertain strike may have killed it, 1 when it is dead.
 // The hits are the support shot's, which the position has not recorded yet.
 static int GetPlannedDeath(const CvUnit* pUnit, const CvTacticalPosition& position, const SUnitIDValueContainer& hits, TeamTypes eOurTeam)
 {
@@ -7083,7 +7079,7 @@ static int GetPlannedDeath(const CvUnit* pUnit, const CvTacticalPosition& positi
 	return iLeft <= position.GetUncertainUnitDamage(pUnit->GetID()) ? 0 : -1;
 }
 
-// Vox Deorum: the known living units the plan leaves on a plot. The sure list omits those an uncertain strike may have killed.
+// The known living units the plan leaves on a plot. The sure list omits those an uncertain strike may have killed.
 static void GetKnownUnitsAt(const CvCombatPlacement& placement, const CvPlot* pPlot, const CvTacticalPosition& position,
 	const SUnitIDValueContainer& hits, TeamTypes eOurTeam, vector<SPlacedUnit>& known, vector<SPlacedUnit>* pSure = NULL)
 {
@@ -7547,12 +7543,12 @@ static bool ForecastWithdrawal(const CvUnit* attacker, const CvPlot* from, const
 	for (size_t i = 0; i < stack.size(); ++i)
 		if (stack[i].pUnit != defender && stack[i].pUnit->IsCanDefend())
 			escape = STacticalAssignment::STAY;
-	// Observations weigh an uncertain retreat by its chance; the plan only follows a certain one
+	// Vox Deorum: observations weigh an uncertain retreat by its chance; the plan only follows a certain one
 	if (chance > 0 && support < left)
 	{
 		row.iWithdrawChance = (short)min(chance, 100);
 		row.iWithdrawSupport = (short)support;
-		// Native's chance reader has a non-const interface but changes neither unit
+		// GetCaptureChance takes non-const units but changes neither
 		row.iWithdrawAdvance = escape == STacticalAssignment::STAY ? 0 : escape == STacticalAssignment::ADVANCE ? 100 :
 			(short)(100 - range(const_cast<CvUnit*>(attacker)->GetCaptureChance(const_cast<CvUnit*>(defender)), 0, 100));
 	}
@@ -7574,7 +7570,7 @@ static bool ForecastWithdrawal(const CvUnit* attacker, const CvPlot* from, const
 	return true;
 }
 
-// Vox Deorum: a distant melee attacker strikes from the plot its path reaches just before the target.
+// A distant melee attacker strikes from the plot its path reaches just before the target.
 const CvPlot* TacticalAIHelpers::GetAttackOriginPlot(const CvUnit* pAttacker, const CvPlot* pTarget)
 {
 	const CvPlot* pFrom = pAttacker->plot();
@@ -7586,7 +7582,7 @@ const CvPlot* TacticalAIHelpers::GetAttackOriginPlot(const CvUnit* pAttacker, co
 	return path.length() < 2 ? NULL : path.get(path.length() - 2);
 }
 
-// Vox Deorum: the withdrawal forecast for callers that only score damage, without a search position.
+// The withdrawal forecast for callers that only score damage, without a search position.
 bool TacticalAIHelpers::ForecastLiveWithdrawal(const CvUnit* pAttacker, const CvPlot* pFrom, const CvUnit* pDefender, int iShot, int& iHit)
 {
 	STacticalAssignment row;
@@ -7594,7 +7590,7 @@ bool TacticalAIHelpers::ForecastLiveWithdrawal(const CvUnit* pAttacker, const Cv
 	return ForecastWithdrawal(pAttacker, pFrom, pDefender, pDefender->plot(), NULL, iShot, iHit, row, hp);
 }
 
-// Vox Deorum: only commit a wounded pursuer when the attack can finish the enemy.
+// Only commit a wounded pursuer when the attack can finish the enemy.
 bool TacticalAIHelpers::KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemyUnit)
 {
 	if (!pOurUnit || !pEnemyUnit || pEnemyUnit->isDelayedDeath())
@@ -8488,12 +8484,12 @@ static bool IsSupportFinishSafe(int iDanger, const CvUnit* pDefender, int iDefen
 }
 
 // what is the rough state looking like after this assignment
-// Vox Deorum: shared with the air search scorers (CvTacticalSearchShared.h)
+// Shared with the air search (CvTacticalSearchShared.h)
 void GetNextPosition(const CvTacticalPosition& previousPosition, const STacticalAssignment* assignment, CvTacticalPosition& newPosition)
 {
 	newPosition.initFromParent(previousPosition);
 
-	// Vox Deorum: an air sweep or strike uses up an interception, and an uncertain strike damages the uncertain record only
+	// An air sweep or strike uses up an interception, and an uncertain strike damages the uncertain record only
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 		newPosition.applyAirInterception(*assignment);
 
@@ -8502,7 +8498,7 @@ void GetNextPosition(const CvTacticalPosition& previousPosition, const STactical
 	{
 		newPosition.markEscape();
 		newPosition.getAssignmentsMutable().push_back(*assignment);
-		// Vox Deorum: score the rest of the plan with the defender on its retreat plot, as addAssignment does
+		// Score the rest of the plan with the defender on its retreat plot, as addAssignment does
 		if (assignment->iEscapePlotIndex >= 0)
 			newPosition.applyEscape(*assignment, false);
 	}
@@ -8522,8 +8518,8 @@ SUnitStats GetNextUnit(const SUnitStats& previousUnit, const STacticalAssignment
 	return newUnit;
 }
 
-// Vox Deorum: the native factor k0 of the HP-squared safety check after an assignment: 42 when the unit could
-// flee, 23 after a kill or without a safe plot, and 12 for a kill while only one enemy is counted
+// The factor k0 of the HP-squared safety check after an assignment: 42 when the unit could flee, 23 after a kill or
+// without a safe plot, and 12 for a kill while only one enemy is counted
 static int GetTurnEndSafetyFactor(const CvUnit* pUnit, eUnitAssignmentType eLastAssignment, const CvTacticalPosition& assumedPosition)
 {
 	//the minimum amount of hitpoint we want a standalone unit to have for the expected counterattacks
@@ -8538,7 +8534,7 @@ static int GetTurnEndSafetyFactor(const CvUnit* pUnit, eUnitAssignmentType eLast
 	return iMagicNumber;
 }
 
-// Vox Deorum: the HP-squared safety margin HP^2 x w(RISK) - k0 x danger x 1000, so the effective factor is
+// The HP-squared safety margin HP^2 x w(RISK) - k0 x danger x 1000, so the effective factor is
 // k0 x 1000 / w(RISK). A negative margin fails the check.
 static long long GetTurnEndSafetyMargin(int iHitPoints, int iDanger, int iSafetyFactor, const CvTacticalPosition& assumedPosition)
 {
@@ -8820,7 +8816,7 @@ static bool IsEmbarkedAtPlacement(const CvUnit* pUnit, const CvPlot* pPlot)
 	return pPlot == pUnit->plot() ? pUnit->isEmbarked() : pPlot->needsEmbarkation(pUnit);
 }
 
-// Vox Deorum: checks whether a land or sea unit can provide cover from this placement.
+// Checks whether a land or sea unit can provide cover from this placement.
 static bool CanDefendPlacement(const CvUnit* pUnit, const CvPlot* pPlot, const SUnitStats* pStats = NULL)
 {
 	const bool bDefends = pStats && pStats->eMoveStrategy != MS_EMBARKED
@@ -8858,7 +8854,7 @@ static const SAreaEffectUnitInfo* FindAreaEffectInfo(const CvUnit* pSupport)
 	return NULL;
 }
 
-// Vox Deorum: whether support placement may end a unit's turn on a reachable plot. It drops forbidden and distant
+// Whether support placement may end a unit's turn on a reachable plot. It drops forbidden and distant
 // stops, but always keeps the unit's own plot.
 static bool IsSupportPlacementStop(const CvUnit* pSupport, const CvPlot* pStop)
 {
@@ -9070,7 +9066,7 @@ bool CvTacticalPosition::isSafeSupportStop(const CvUnit* pSupport, const CvPlot*
 	return false;
 }
 
-// Vox Deorum: whether any plot a support unit reaches on the search root is safe to end its turn on
+// Whether any plot a support unit reaches on the search root is safe to end its turn on
 bool CvTacticalPosition::hasSafeSupportStop(const CvUnit* pSupport) const
 {
 	// staying put needs no path search
@@ -9088,7 +9084,7 @@ bool CvTacticalPosition::hasSafeSupportStop(const CvUnit* pSupport) const
 	return false;
 }
 
-// Vox Deorum: chooses the general, admiral and sapper support placement moves, once on the search root and before any
+// Chooses the general, admiral and sapper support placement moves, once on the search root and before any
 // attack is scored. Among several units of a kind, the one whose move could add the most bonus wins, unless no plot it
 // reaches is safe.
 void CvTacticalPosition::chooseSupportUnits(const vector<const CvUnit*>& ourUnits)
@@ -9199,15 +9195,15 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	bool bRanged = pUnit->IsCanAttackRanged();
 	bool supportOnly = false; //the defender withdraws from a melee attack, so only its support fire lands
 
-	// Vox Deorum: every attack has a landing chance (in 1/10000). It is below 10000 only for an air strike an interceptor may
-	// stop. The damage below is what the attack deals if it lands. The score credits that damage, capped at the HP expected
-	// to be left after earlier uncertain strikes, times the landing chance. Kills need a sure landing and enough damage for
-	// the certain HP, and every kill bonus is weighted by the landing chance and the chance the target is still alive.
-	// Without uncertain strikes this is exactly the old scoring.
+	// Every attack has a landing chance (in 1/10000). It is below 10000 only for an air strike an interceptor may stop.
+	// The damage below is what the attack deals if it lands. The score credits that damage, capped at the HP expected to be
+	// left after earlier uncertain strikes, times the landing chance. Kills need a sure landing and enough damage for the
+	// certain HP, and every kill bonus is weighted by the landing chance and the chance the target is still alive.
+	// Without uncertain strikes, all these weights are 1.
 	bool bAir = MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_AIR;
 	int iStrikeChance = 10000;
 
-	// Vox Deorum: the damage calculation reads flanking, formations and auras from a neighborhood record of the planned
+	// The damage calculation reads flanking, formations and auras from a neighborhood record of the planned
 	// board (see SCombatNeighborhood). Air strikes use full modifiers on the current board, as for city strikes.
 	SCombatNeighborhood neighborhood;
 	const SCombatNeighborhood* pNeighborhood = bAir ? NULL : &neighborhood;
@@ -9254,7 +9250,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 		int iGarrisonDamage = 0;
 
-		// Vox Deorum: the city is the defender, so only the attacker's side of the record is filled
+		// The city is the defender, so only the attacker's side of the record is filled
 		if (pNeighborhood)
 		{
 			if (pPrebuiltNeighborhood)
@@ -9270,7 +9266,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			cache.storeAttack(pUnit->GetID(),pUnitPlot->GetPlotIndex(), pEnemyCity->GetID(), pEnemyUnit ? pEnemyUnit->GetID() : -1, iSelfDamage, iPrevUnitDamage, iPrevCityDamage, neighborhood, iGarrisonDamage, iCityDamageDealt, iDamageReceived);
 		}
 
-		// Vox Deorum: an air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
+		// An air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
 		// against the interceptors the position has left is worked out on every call, after the damage.
 		if (bAir)
 			iStrikeChance = TacticalAIHelpers::GetAirStrikeChanceInPosition(pUnit, pTestPlot, assumedPosition, iDamageReceived, iSelfDamage, &result->bUnsafeInterception);
@@ -9349,7 +9345,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 		int iUnitDamageDealt = 0;
 
-		// Vox Deorum: neighbors of both sides as the plan has placed them
+		// Neighbors of both sides as the plan has placed them
 		if (pNeighborhood)
 		{
 			if (pPrebuiltNeighborhood)
@@ -9367,7 +9363,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		if (withdrawal || bMovedDefender || !cache.findAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iUnusedCityDamage, iDamageReceived))
 		{
 			//use the quick and dirty method
-			// Vox Deorum: the neighborhood record supplies flanking, formations, auras and support of the planned board
+			// The neighborhood record supplies flanking, formations, auras and support of the planned board
 			iUnitDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pEnemyUnit, pUnit, pTestPlot, pUnitPlot, iDamageReceived, true, iSelfDamage, iPrevUnitDamage, true, pNeighborhood,
 				withdrawal ? &shot : NULL, bMovedDefender);
 			if (withdrawal)
@@ -9383,7 +9379,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 				cache.storeAttack(pUnit->GetID(), pUnitPlot->GetPlotIndex(), pEnemyUnit->GetID(), -1, iSelfDamage, iPrevUnitDamage, 0, neighborhood, iUnitDamageDealt, iUnusedCityDamage, iDamageReceived);
 		}
 
-		// Vox Deorum: an air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
+		// An air strike's damage is cached like any attack's, as it never looks at interceptors. The landing chance
 		// against the interceptors the position has left is worked out on every call, after the damage, and applied once in
 		// the scoring below.
 		if (bAir)
@@ -9405,20 +9401,20 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			fAggBias /= 2;
 
 		//don't be distracted by attacks on barbarians or melee units in other domain when there are real enemies around
-		// Vox Deorum: aircraft attack every domain, so the domain comparison does not apply to them
+		// Aircraft attack every domain, so the domain comparison does not apply to them
 		if ((pEnemyUnit->getOwner() == BARBARIAN_PLAYER || (!bAir && !pEnemyUnit->IsCanAttackRanged() && pEnemyUnit->getDomainType() != pUnit->getDomainType())) && !tactPlot->isEnemyCity())
 			bScoreReduction = true;
 
 		unitDamageDealt.ChangeValue(pEnemyUnit->GetID(), iUnitDamageDealt);
 	}
 
-	// Vox Deorum: a missile is expended anyway, so its own loss does not count against the strike
+	// A missile is expended anyway, so its own loss does not count against the strike
 	if (bAir && pUnit->isSuicide())
 		iDamageReceived = 0;
 
-	// Vox Deorum: support collateral was already applied before the retreat test. As in native combat, only a shot
-	// splashes, only onto plots the attacker could strike, and by no more than the hit it lands. Aircraft do not
-	// splash, and support fire only shoots a unit that can defend. A phantom hit would take a living enemy off the board.
+	// Support collateral was already applied before the retreat test. As in real combat, only a shot splashes, only
+	// onto plots the attacker could strike, and by no more than the hit it lands. Aircraft do not splash, and support fire
+	// only shoots a unit that can defend. A phantom hit would take a living enemy off the board.
 	const bool bShot = !bAir && (bRanged || (pUnit->isRangedSupportFire() && !pEnemyCity && pEnemyUnit && pEnemyUnit->IsCanDefend()));
 	int iSplashDamage = supportOnly || !bShot ? 0 : pUnit->getSplashDamage();
 	if (iSplashDamage > 0)
@@ -9461,7 +9457,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	int iTotalActualUnitDamageDealt = 0;
 	bool bCityKill = false;
 	bool bUnitKill = false;
-	// Vox Deorum: landing chance model, see the top of the function
+	// Landing chance model, see the top of the function
 	bool bUncertainStrike = iStrikeChance < 10000;
 	bool bLethalToTarget = false; //the direct target dies if the attack lands
 	int iTargetKillWeight = 0; //in 1/10000: the landing chance times the chance the target is still alive
@@ -9474,7 +9470,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	{
 		bScoreReduction = false;
 
-		// Vox Deorum: weighted by the landing chance
+		// Weighted by the landing chance
 		iBonusScore += (pUnit->GetExtraXPOnKill() * iStrikeChance) / 10000;
 
 		//only melee can capture/kill a city!
@@ -9489,7 +9485,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	}
 	for (SUnitIDValueContainer::const_iterator it = unitDamageDealt.begin(); it != unitDamageDealt.end(); ++it)
 	{
-		// Vox Deorum: kills read the certain HP; the damage credit reads the HP expected after earlier uncertain strikes
+		// Kills read the certain HP; the damage credit reads the HP expected after earlier uncertain strikes
 		int iPrevUnitHitPoints = prevUnitHitPoints.GetValue((*it).first);
 		int iExpectedUnitHitPoints = max(0, iPrevUnitHitPoints - assumedPosition.GetUncertainUnitDamage((*it).first));
 		int iUnitDamageDealt = (*it).second;
@@ -9504,10 +9500,10 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		iTotalUnitDamageDealt += iUnitDamageDealt;
 		iTotalActualUnitDamageDealt += iUnitDamageCredit;
 
-		// Vox Deorum: an uncertain strike on a city cannot kill the garrison
+		// An uncertain strike on a city cannot kill the garrison
 		if (iPrevUnitHitPoints > 0 && iUnitDamageDealt >= iPrevUnitHitPoints && !(bUncertainStrike && bDirectTarget && tactPlot->isEnemyCity()))
 		{
-			// Vox Deorum: only a sure landing kills in the plan. Every kill bonus counts only the kill chance this attack adds.
+			// Only a sure landing kills in the plan. Every kill bonus counts only the kill chance this attack adds.
 			int iKillWeight = ((10000 - range(assumedPosition.GetUncertainKillChance((*it).first), 0, 10000)) * iStrikeChance) / 10000;
 			int iKillBonus = 0;
 			if (bDirectTarget)
@@ -9522,7 +9518,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 			iKillBonus += pUnit->GetExtraXPOnKill();
 
-			// Vox Deorum: sinking a ship also destroys the aircraft it carries, which we can see
+			// Sinking a ship also destroys the aircraft it carries, which we can see
 			if (MOD_VOX_TACTICAL_AIR_SEARCH && bDirectTarget && pEnemyUnit->getDomainType() == DOMAIN_SEA)
 				iKillBonus += 15 * TacticalAIHelpers::CountVisibleAircraftCargo(pEnemyUnit, pUnit->getTeam());
 
@@ -9531,7 +9527,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 				bScoreReduction = false;
 
 				if (pUnit->getHPHealedIfDefeatEnemy() > 0)
-					// Vox Deorum: the missing HP includes damage and heals planned earlier
+					// The missing HP includes damage and heals planned earlier
 					iDamageReceived = max(iDamageReceived - pUnit->getHPHealedIfDefeatEnemy(), -(pUnit->getDamage() + iSelfDamage)); //may turn negative, but can't heal more than current damage
 			}
 
@@ -9584,7 +9580,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		}
 	}
 
-	// Vox Deorum: the city damage credit, like the unit credit, reads the HP expected after earlier uncertain strikes and is
+	// The city damage credit, like the unit credit, reads the HP expected after earlier uncertain strikes and is
 	// weighted by the landing chance
 	int iExpectedCityHitPoints = iPrevCityHitPoints;
 	if (pEnemyCity && assumedPosition.GetUncertainCityDamage(pEnemyCity->GetID()) > 0)
@@ -9614,14 +9610,14 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	else
 		result->eAssignmentType = bRanged ? A_RANGEATTACK : A_MELEEATTACK;
 
-	// Vox Deorum: a sure attack records the damage it deals (certain record); an uncertain strike records its expected
+	// A sure attack records the damage it deals (certain record); an uncertain strike records its expected
 	// credit (uncertain record, see applyStrikeDamage)
 	result->iSelfDamage = iDamageReceived;
 	result->unitDamage = bUncertainStrike ? actualDamageDealt : unitDamageDealt;
 	result->iCityDamage = bUncertainStrike ? iActualCityDamageDealt : iCityDamageDealt;
 
 	//for melee units we check if the damage received is worth it ...
-	// Vox Deorum: aircraft return to their base, the turn end danger does not apply to them
+	// Aircraft return to their base, the turn end danger does not apply to them
 	if (iDamageReceived > 0 && !bAir && gSafePlotCount[pUnit->GetID()] > 0)
 	{
 		float fAggFactor = /*100*/ GD_INT_GET(COMBAT_AI_OFFENSE_DAMAGEWEIGHT) / 100.f;
@@ -9677,7 +9673,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	//add previous damage again and again to make concentrated fire attractive
 	//todo: consider pEnemy->getUnitInfo().GetProductionCost() and pEnemy->GetBaseCombatStrength()
 	//todo: normalize damage done by max hp to balance between city attacks and unit attacks?
-	//(Vox Deorum: iActualCityDamageDealt is computed above, with the landing chance)
+	// iActualCityDamageDealt is computed above, with the landing chance
 
 	int iActualDamageTaken = min(iDamageReceived, pUnit->GetCurrHitPoints() - iSelfDamage);
 	if (iActualDamageTaken < 0)
@@ -9688,7 +9684,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	int iTotalActualDamageDealt = iActualCityDamageDealt + iTotalActualUnitDamageDealt;
 	if (iTotalActualDamageDealt > 0)
 	{
-		// Vox Deorum: against the HP expected after earlier uncertain strikes, like the damage credit
+		// Against the HP expected after earlier uncertain strikes, like the damage credit
 		int iPrevUnitHitPoints = pEnemyUnit ? prevUnitHitPoints.GetValue(pEnemyUnit->GetID()) : 0;
 		if (pEnemyUnit && iPrevUnitHitPoints > 0)
 			iPrevUnitHitPoints = max(1, iPrevUnitHitPoints - assumedPosition.GetUncertainUnitDamage(pEnemyUnit->GetID()));
@@ -9702,7 +9698,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	if (bScoreReduction)
 		iBonusScore -= 10;
 
-	// Vox Deorum: OCCUPATION scales city damage and the capture bonus, ATTRITION unit damage and the kill bonus.
+	// OCCUPATION scales city damage and the capture bonus, ATTRITION unit damage and the kill bonus.
 	// A hit on an enemy land unit standing on our land reads ATTRITION as max(ATTRITION, 50 + (HOLD_GROUND - 50) / 2).
 	int iUnitDamageWeight = assumedPosition.getFlavorWeight(STacticalFlavors::ATTRITION);
 	if (pEnemyUnit && pEnemyUnit->getDomainType() == DOMAIN_LAND && pTestPlot->getTeam() == pUnit->getTeam())
@@ -9711,13 +9707,13 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 	int iUnitDamageShift = CvTacticalPosition::scaleAttackByWeight(iUnitDamageWeight, iTotalActualUnitDamageDealt) - iTotalActualUnitDamageDealt;
 	int iKillBonusShift = (bLethalToTarget && !bCityKill) ? CvTacticalPosition::scaleAttackByWeight(iUnitDamageWeight, 15) - 15 : 0;
 
-	// Vox Deorum: fade each positive damage shift by trade quality t x safety s, and the kill bonus shift by s.
+	// Fade each positive damage shift by trade quality t x safety s, and the kill bonus shift by s.
 	// t = (dealt - max(0, taken)) / dealt and s = 1 - k x danger / HP^2 after the attack, both within [0, 1],
 	// with k the turn-end safety factor. Integer math keeps the result exact; negative shifts stay as they are.
 	// The capture bonus keeps its full shift.
 	if (iCityDamageShift > 0 || iUnitDamageShift > 0 || iKillBonusShift > 0)
 	{
-		// Vox Deorum: an aircraft returns to its base, so it has no turn end danger to fade the shifts by
+		// An aircraft returns to its base, so it has no turn end danger to fade the shifts by
 		int iDanger = 0;
 		if (!bAir)
 		{
@@ -9744,13 +9740,13 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			iKillBonusShift = (int)(iKillBonusShift * iSafety / iSafetyScale);
 	}
 
-	// Vox Deorum: the kill bonus counts only the kill chance this attack adds (all of it for a sure kill of an untouched target)
+	// The kill bonus counts only the kill chance this attack adds (all of it for a sure kill of an untouched target)
 	if (bCityKill)
 		iBonusScore += assumedPosition.scaleAttackByFlavor(STacticalFlavors::OCCUPATION, 100);
 	else if (bLethalToTarget)
 		iBonusScore += ((15 + iKillBonusShift) * iTargetKillWeight) / 10000;
 
-	// Vox Deorum: divide each enemy's fixed city-threat credit across the HP this search removes.
+	// Divide each enemy's fixed city-threat credit across the HP this search removes.
 	// Difference cumulative credit so split hits and overkill cannot earn the same protection twice.
 	if (!gTacticalCityThreats.empty())
 	{
@@ -9761,16 +9757,16 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			if (threat == gTacticalCityThreats.end() || (*it).second <= 0)
 				continue;
 			const SCityThreatCredit& budget = threat->second;
-			// Vox Deorum: earlier uncertain strikes' expected damage already earned its share
+			// Earlier uncertain strikes' expected damage already earned its share
 			int iDamageBefore = range(assumedPosition.GetUnitDamage((*it).first) + assumedPosition.GetUncertainUnitDamage((*it).first), 0, budget.iRootHP);
 			int iDamageAfter = min(budget.iRootHP, iDamageBefore + (*it).second);
 			iCityThreatBonus += budget.iCredit * iDamageAfter / budget.iRootHP - budget.iCredit * iDamageBefore / budget.iRootHP;
 		}
-		// Vox Deorum: splash can hit several threats, but the extra attack term keeps the usual score cap.
+		// Splash can hit several threats, but the extra attack term keeps the usual score cap.
 		iBonusScore += min(iCityThreatBonus, TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT);
 	}
 
-	// Vox Deorum: a Withdraw attack that neither kills nor captures keeps three tenths of the damage dealt and its
+	// A Withdraw attack that neither kills nor captures keeps three tenths of the damage dealt and its
 	// bonus, while the damage taken stays in full. A kill or a capture keeps the full score.
 	int iDealtScore = iActualCityDamageDealt + iCityDamageShift + iTotalActualUnitDamageDealt + iUnitDamageShift;
 	int iDealtBonus = iBonusScore;
@@ -9848,7 +9844,7 @@ int TacticalAIHelpers::SentryScore(const CvPlot * pPlot, PlayerTypes ePlayer)
 	return iScore;
 }
 
-// Vox Deorum: heals our simulated units on the plot, each by no more than the health it is missing
+// Heals our simulated units on the plot, each by no more than the health it is missing
 static int HealUnitsInPlot(SUnitIDValueContainer& unitHealing, int& iDamageDelta, const CvTacticalPlot* tactPlot, int iHealAmount, const CvTacticalPosition& assumedPosition)
 {
 	if (!tactPlot)
@@ -9869,7 +9865,7 @@ static int HealUnitsInPlot(SUnitIDValueContainer& unitHealing, int& iDamageDelta
 			continue;
 
 		const SUnitStats* unit = assumedPosition.GetUnitStats(it->iUnitID);
-		// Vox Deorum: a unit whose planned damage kills it has nothing left to heal
+		// A unit whose planned damage kills it has nothing left to heal
 		if (unit && unit->iSelfDamage >= pUnit->GetCurrHitPoints())
 			continue;
 
@@ -9938,7 +9934,7 @@ static int DamageAdjacentUnits(SUnitIDValueContainer& unitDamage, int& iDamageDe
 }
 
 // the plot score of the unit's latest assignment in the position, or 0
-// Vox Deorum: shared with the air search scorers (CvTacticalSearchShared.h)
+// shared with the air search (CvTacticalSearchShared.h)
 int GetPrevPlotScore(int iUnitID, const CvBasePosition& position)
 {
 	const STacticalAssignment* prevAssignment = position.getLatestAssignment(iUnitID);
@@ -9979,9 +9975,9 @@ STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTac
 			iBonusScore += 10;
 		}
 		
-		// Vox Deorum: take the potential heal, since damage planned earlier in the search can be healed too
+		// Take the potential heal, since damage planned earlier in the search can be healed too
 		int iPotentialHeal = pUnit->getPillageHealAmount(pTestPlot, true);
-		// Vox Deorum: but a unit whose planned damage kills it has nothing left to heal
+		// But a unit whose planned damage kills it has nothing left to heal
 		int iHealAmount = unit.iSelfDamage >= pUnit->GetCurrHitPoints() ? 0 : min(iPotentialHeal, pUnit->getDamage() + unit.iSelfDamage);
 		if (iHealAmount > 0)
 		{
@@ -9993,7 +9989,7 @@ STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTac
 		{
 			iBonusScore += pUnit->GetXPFromPillaging();
 
-			// Vox Deorum: as in CvUnit::pillage, neighbors only heal if the pillage can heal the pillager
+			// As in CvUnit::pillage, neighbors only heal if the pillage can heal the pillager
 			int iAOEHeal = pUnit->getAOEHealOnPillage();
 			if (iAOEHeal > 0 && iPotentialHeal > 0)
 				HealAdjacentUnits(result->unitHealing, iDamageDelta, pTestPlot, iAOEHeal, assumedPosition);
@@ -10018,7 +10014,7 @@ bool isKillAssignment(eUnitAssignmentType eAssignmentType)
 		eAssignmentType == A_RANGEKILL;
 }
 
-// Vox Deorum: the turn end danger penalty before its adjustments: danger relative to current hit points, flattened above 225
+// The turn end danger penalty before its adjustments: danger relative to current hit points, flattened above 225
 static int ScaleTurnEndDanger(int iDanger, int iCurrHitPoints)
 {
 	//make it relative to current hitpoints
@@ -10032,7 +10028,7 @@ static int ScaleTurnEndDanger(int iDanger, int iCurrHitPoints)
 	return iScaledDanger;
 }
 
-// Vox Deorum: whether a land unit on a plot of its own team's city would see the city fall even with it inside. The city then
+// Whether a land unit on a plot of its own team's city would see the city fall even with it inside. The city then
 // takes lethal damage, and an enemy the search has not killed can capture it. Lethal damage makes the danger INT_MAX, which
 // GetUnitDangerForPlot maps to 10 times max hit points; a survivable share of city damage stays far below.
 static bool IsCityFallingInSearch(const CvUnit* pUnit, const CvPlot* pPlot, int iSelfDamage, const CvTacticalPosition& assumedPosition)
@@ -10095,7 +10091,7 @@ struct SPlacementProtection
 	int iDanger;
 };
 
-// Vox Deorum: score the end position. A caller requesting the score for an unsafe plot receives its safety result separately.
+// Score the end position. A caller requesting the score for an unsafe plot receives its safety result separately.
 int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignment, const CvTacticalPlot* testPlot, int iDanger,
 							CvTacticalPlot::eTactPlotDomain eRelevantDomain, int iSelfDamage,
 							const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, bool bRelaxedCheck, bool bOnlyCheckImpossible,
@@ -10103,7 +10099,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 {
 	int iResult = 0;
 	const CvPlot* pTestPlot = testPlot->getPlot();
-	// Vox Deorum: the danger before cover, for the danger a city spares the unit
+	// The danger before cover, for the danger a city spares the unit
 	const int iPlotDanger = iDanger;
 
 	//the danger value reflects any defensive terrain bonuses
@@ -10116,7 +10112,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	if (bRelaxedCheck) //assume we have friends which might catch up to us later
 		iNumAdjFriendlies++;
 	bool bIsFrontlineCitadelOrCity = (testPlot->isFriendlyCitadel() || pTestPlot->isCity()) && pUnit->getDomainType() == DOMAIN_LAND && testPlot->getEnemyDistance() < 3;
-	// Vox Deorum: a city that falls even with this unit inside gets neither the bonus nor the exemptions
+	// A city that falls even with this unit inside gets neither the bonus nor the exemptions
 	if (bIsFrontlineCitadelOrCity && IsCityFallingInSearch(pUnit, pTestPlot, iSelfDamage, assumedPosition))
 		bIsFrontlineCitadelOrCity = false;
 
@@ -10167,7 +10163,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 			}
 
 			//if there is nothing we would cover or that covers us or we are low on health, don't do it
-			// Vox Deorum: RISK scales the safety factor
+			// RISK scales the safety factor
 			int iSafetyFactor = GetTurnEndSafetyFactor(pUnit, eLastAssignment, assumedPosition);
 			if (GetTurnEndSafetyMargin(iCurrHitPoints, iDanger, iSafetyFactor, assumedPosition) < 0)
 			{
@@ -10188,12 +10184,12 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 			if (iNumAdjFriendlies == 0)
 				iScaledDanger *= 2;
 
-			// Vox Deorum: a ship counts the aircraft it carries as lost with it
+			// A ship counts the aircraft it carries as lost with it
 			if (MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_SEA)
 				iScaledDanger *= 1 + assumedPosition.countCargoAircraft(pUnit->GetID(), false, pCargoSnapshot);
 
 			//penalty for high danger plots (should this be personality dependent?)
-			// Vox Deorum: RISK divides the danger penalty, so a higher flavor tolerates more danger
+			// RISK divides the danger penalty, so a higher flavor tolerates more danger
 			const int iPenalty = assumedPosition.scaleByFlavor(STacticalFlavors::RISK, iScaledDanger, true);
 			if (piDangerPenalty)
 				*piDangerPenalty = max(0, iPenalty);
@@ -10231,8 +10227,8 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	//also occupy our own citadels
 	if (bIsFrontlineCitadelOrCity)
 	{
-		// Vox Deorum: the city hold weight scales the bonus in our own city, HOLD_GROUND in a citadel.
-		// A city captured during the search keeps the native bonus.
+		// The city hold weight scales the bonus in our own city, HOLD_GROUND in a citadel.
+		// A city captured during the search keeps the unscaled bonus.
 		int iHoldWeight = assumedPosition.getFlavorWeight(STacticalFlavors::HOLD_GROUND);
 		bool bOwnCity = pTestPlot->isCity() && pTestPlot->getTeam() == pUnit->getTeam();
 		if (pTestPlot->isCity())
@@ -10241,7 +10237,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 		if (pUnit->GetRange() <= 1 && testPlot->getNumAdjacentFriendlies(CvTacticalPlot::TD_LAND, -1, pNeighbors) > 0 && testPlot->getNumAdjacentEnemies(CvTacticalPlot::TD_LAND) == 0)
 			iHoldBonus = TACTICAL_COMBAT_CITADEL_BONUS/2;
 
-		// Vox Deorum: in our own city the bonus also counts what the unit adds to the city's strength,
+		// In our own city the bonus also counts what the unit adds to the city's strength,
 		// and the danger the city spares it compared with its safest plot outside a city
 		if (bOwnCity)
 		{
@@ -10261,7 +10257,7 @@ int ScoreCombatUnitTurnEnd(const CvUnit* pUnit, eUnitAssignmentType eLastAssignm
 	int iDefense = pTestPlot->defenseModifier(pUnit->getTeam(),false,false);
 	iResult += iDefense / 5;
 
-	// Vox Deorum: HOLD_GROUND holds ground in friendly territory, more so on good defensive terrain.
+	// HOLD_GROUND holds ground in friendly territory, more so on good defensive terrain.
 	// Below 50 only the flat part applies, so a low flavor never makes cover look worse.
 	int iHoldGroundWeight = assumedPosition.getFlavorWeight(STacticalFlavors::HOLD_GROUND);
 	if (iHoldGroundWeight != 1000 && pUnit->getDomainType() == DOMAIN_LAND && pTestPlot->getTeam() == pUnit->getTeam())
@@ -10279,7 +10275,7 @@ static int CivilianCaptureValue(const CvUnit* pCivilian)
 	return pCivilian->AI_getUnitAIType() == UNITAI_WORKER ? 20 : 150;
 }
 
-// Vox Deorum: both starting scores must come from this unit in assumedPosition. Only intermediate moves use the trade score.
+// Both starting scores must come from this unit in assumedPosition. Only intermediate moves use the trade score.
 static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode,
 	int iPrevPlotScore, int iFromTradeScore, int* piMoveDanger = NULL, SCargoCountSnapshot* pCargoSnapshot = NULL,
 	int* piPlacementScore = NULL, int* piDangerPenalty = NULL, const SPlacementNeighbors* pNeighbors = NULL)
@@ -10295,18 +10291,18 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	//different contributions
 	int iDangerScore = 0;
 	int iPlotScore = 0;
-	// Vox Deorum: a Withdraw search's enemy distance and pull home, in the same plot points as danger
+	// A Withdraw search's enemy distance and pull home, in the same plot points as danger
 	int iWithdrawScore = 0;
 	int iBonusScore = 0;
 	int iDamageDelta = 0;
 	int iSelfDamage = 0;
-	// Vox Deorum: the heal credit kept aside until the plot's danger is known
+	// The heal credit kept aside until the plot's danger is known
 	int iHealCredit = 0;
 	bool bUnsafeFinalPlot = false;
 
 	int iCurrentHealth = pUnit->GetCurrHitPoints() - unit.iSelfDamage;
 
-	// Vox Deorum: compare locations without simulating another move, heal, or attack.
+	// Compare locations without simulating another move, heal, or attack.
 	const bool bPlacementOnly = piPlacementScore != NULL;
 	bool bMoving = !bPlacementOnly && unit.iPlotIndex != pTestPlot->GetPlotIndex();
 
@@ -10349,7 +10345,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	//even for intermediate plots, so as not to bias against them
 	if (assumedPosition.haveEnemies())
 	{
-		// Vox Deorum: a Withdraw search reads the plain enemy distance for every unit, without the line-of-sight
+		// A Withdraw search reads the plain enemy distance for every unit, without the line-of-sight
 		// filter, and scores it from its own rows.
 		if (assumedPosition.isWithdraw())
 		{
@@ -10377,7 +10373,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 				? iPlotScoreForEnemyDistanceLandAttack[eMoveStrategy][iEnemyDistance]
 				: iPlotScoreForEnemyDistanceSeaAttack[eMoveStrategy][iEnemyDistance];
 
-			// Vox Deorum: HOLD_GROUND above 50 weakens the pull toward the enemy outside friendly territory
+			// HOLD_GROUND above 50 weakens the pull toward the enemy outside friendly territory
 			if (iPlotScore > 0 && assumedPosition.getFlavorWeight(STacticalFlavors::HOLD_GROUND) > 1000
 				&& pUnit->getDomainType() == DOMAIN_LAND && pTestPlot->getTeam() != pUnit->getTeam())
 				iPlotScore = assumedPosition.scaleByFlavor(STacticalFlavors::HOLD_GROUND, iPlotScore, true);
@@ -10418,7 +10414,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 		iPlotScore += iPlotScoreForTargetDistanceEscort[eMoveStrategy][iTargetDistance];
 	}
 
-	// Vox Deorum: a Withdraw search pulls each unit toward the target by the steps beyond the free ones, capped,
+	// A Withdraw search pulls each unit toward the target by the steps beyond the free ones, capped,
 	// and treats an unreachable or invalid distance as the cap. The first line trails so that it stays between the
 	// enemy and the retreating units.
 	if (assumedPosition.isWithdraw())
@@ -10486,7 +10482,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 						iHealRate = pUnit->getDamage() + unit.iSelfDamage;
 
 					iDamageDelta += iHealRate;
-					// Vox Deorum: the credit a Withdraw search may halve once the plot's danger is known
+					// The credit a Withdraw search may halve once the plot's danger is known
 					iHealCredit = iHealRate;
 					iSelfDamage -= iHealRate;
 
@@ -10549,7 +10545,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	// assume difference in danger from AoE damage on move is negligible (it's definitely not worth the CPU time)
 	int iDanger = GetUnitDangerForPlot(pUnit, pTestPlot, unit.iSelfDamage + iSelfDamage, assumedPosition);
 
-	// Vox Deorum: a Withdraw heal credit is full on a plot with zero danger and halved on a plot with danger
+	// A Withdraw heal credit is full on a plot with zero danger and halved on a plot with danger
 	if (iHealCredit > 0 && assumedPosition.isWithdraw() && iDanger > 0)
 		iDamageDelta -= iHealCredit - iHealCredit / TACTICAL_WITHDRAW_HEAL_DIVISOR;
 
@@ -10590,7 +10586,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 		//but we want our units to take turns soaking damage, so we have to incentivise moving in.
 		//bonus should be larger than 60 to override the difference between firstline/secondline base score.
 		bool bIsFrontlineCitadelOrCity = (testPlot->isFriendlyCitadel() || pTestPlot->isCity()) && pUnit->getDomainType() == DOMAIN_LAND && testPlot->getEnemyDistance() < 3;
-		// Vox Deorum: but not into a city that falls even with this unit inside
+		// But not into a city that falls even with this unit inside
 		if (bIsFrontlineCitadelOrCity && IsCityFallingInSearch(pUnit, pTestPlot, unit.iSelfDamage + iSelfDamage, assumedPosition))
 			bIsFrontlineCitadelOrCity = false;
 		if (bIsFrontlineCitadelOrCity)
@@ -10608,7 +10604,7 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 				iDangerScore += TACTICAL_COMBAT_CITADEL_BONUS;
 		}
 
-		// Vox Deorum: plans keep the position's trade score (CvTacticalPosition::computeTradeScore), which addAssignment updates.
+		// Plans keep the position's trade score (CvTacticalPosition::computeTradeScore), which addAssignment updates.
 		// The trade score this unit gains by the move only picks and orders the search's moves, through the rank bonus.
 		result->SetRankBonus(GetTradeRankBonus(pUnit, testPlot, assumedPosition, iFromTradeScore));
 	}
@@ -10635,11 +10631,11 @@ static STacticalAssignment* ScorePlotForCombatUnitMove(const SUnitStats& unit, c
 	//in that case we want to prefer the one which has more movement points left to make the movement animation look better
 	iExtra += result->iRemainingMoves / GD_INT_GET(MOVE_DENOMINATOR);
 
-	// Vox Deorum: keep a numeric positioning score even when the safety check rejects this tile.
+	// Keep a numeric positioning score even when the safety check rejects this tile.
 	// Finish validation can still allow some unsafe positions, or a unit may have no safe tile.
 	if (bUnsafeFinalPlot && gSafePlotCount[unit.iUnitID] > 0)
 		iDamageDelta = TACTICAL_COMBAT_IMPOSSIBLE_SCORE;
-	// Vox Deorum: a Withdraw search adds its enemy and destination distances at the danger scale
+	// A Withdraw search adds its enemy and destination distances at the danger scale
 	const int iPlotValue = iPlotScore * 10 + iDangerScore + iExtra + iWithdrawScore;
 	if (piPlacementScore)
 		*piPlacementScore = iPlotValue;
@@ -10876,16 +10872,16 @@ static STacticalAssignment* ScorePlotForAdmiralHeal(const SUnitStats& unit, cons
 			if (plotDistance(it->iPlotIndex, assumedUnitPlot->getPlotIndex()) > 1 || pLoopUnit->IsCannotHeal(true))
 				continue;
 
-			// Vox Deorum: as in CvUnit::repairFleet, only ships and embarked units are repaired, judged at their planned plot
+			// As in CvUnit::repairFleet, only ships and embarked units are repaired, judged at their planned plot
 			const CvPlot* pPlannedPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
 			if (pLoopUnit->getDomainType() != DOMAIN_SEA && !IsEmbarkedAtPlacement(pLoopUnit, pPlannedPlot))
 				continue;
 
-			// Vox Deorum: a unit whose planned damage kills it is not repaired
+			// A unit whose planned damage kills it is not repaired
 			if (it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 				continue;
 
-			// Vox Deorum: each unit counts once, for the health it is missing in the plan
+			// Each unit counts once, for the health it is missing in the plan
 			int iHealAmount = pLoopUnit->getDamage() + it->iSelfDamage;
 			if (iHealAmount <= 0)
 				continue;
@@ -11141,7 +11137,7 @@ bool CvTacticalPlot::hasCoverFromOtherUnits(const CvTacticalPosition& currentPos
 	eTactPlotDomain eDomain = getPlot()->isWater() ? TD_SEA : TD_LAND;
 	int iMyEnemyDist = getEnemyDistance(eDomain);
 
-	// Vox Deorum: check only adjacent approaches, using planned coverage when available.
+	// Check only adjacent approaches, using planned coverage when available.
 	CvPlot** aNeighbors = GC.getMap().getNeighborsUnchecked(getPlot());
 	for (int i = 0; i < NUM_DIRECTION_TYPES; ++i)
 	{
@@ -11187,7 +11183,7 @@ void CvTacticalPlot::changeNeighboringUnitCount(CvTacticalPosition& currentPosit
 
 void CvTacticalPlot::friendlyUnitMovingIn(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment)
 {
-	// Vox Deorum: aircraft act from their base without occupying it
+	// Aircraft act from their base without occupying it
 	if (assignment.eMoveType == MS_AIR)
 		return;
 
@@ -11209,7 +11205,7 @@ void CvTacticalPlot::friendlyUnitMovingIn(CvTacticalPosition& currentPosition, c
 
 void CvTacticalPlot::friendlyUnitMovingOut(CvTacticalPosition& currentPosition, const STacticalAssignment& assignment)
 {
-	// Vox Deorum: aircraft act from their base without occupying it
+	// Aircraft act from their base without occupying it
 	if (assignment.eMoveType == MS_AIR)
 		return;
 
@@ -11303,7 +11299,7 @@ bool CvTacticalPlot::removeEnemyUnitIfPresent(bool bMovingIn)
 	else
 		pSecondEnemyCombatUnit = NULL;
 
-	// Vox Deorum: Killing the garrison leaves the city hostile until an attacker moves in.
+	// Killing the garrison leaves the city hostile until an attacker moves in.
 	if (!bMovingIn && isEnemyCity())
 		return true;
 
@@ -11447,8 +11443,8 @@ bool IsCombatUnit(const SUnitStats& unit)
 	}
 }
 
-// Vox Deorum: dispatches a unit's move score, passing the optional cargo snapshot to the combat scorer. Not static, so
-// the VDRL policy readers can call it; CvTacticalSearchShared.h declares it with the snapshot's NULL default.
+// Dispatches a unit's move score, passing the optional cargo snapshot to the combat scorer.
+// Vox Deorum: not static, so the VDRL policy readers can call it. CvTacticalSearchShared.h declares it with the snapshot's NULL default.
 STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot)
 {
 	if (unit.eMoveStrategy == MS_AIR)
@@ -11466,7 +11462,7 @@ STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPl
 
 void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, int nMaxCount) const
 {
-	// Vox Deorum: aircraft strike, sweep or stand down from their base
+	// Aircraft strike, sweep or stand down from their base
 	if (unit.eMoveStrategy == MS_AIR)
 	{
 		getPreferredAssignmentsForAirUnit(unit, nMaxCount);
@@ -11490,7 +11486,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	if (!pUnit || !assumedUnitPlot)
 		return;
 
-	// Vox Deorum: reuse starting scores across alternative destinations. Attacks and pillages score their own temporary positions.
+	// Reuse starting scores across alternative destinations. Attacks and pillages score their own temporary positions.
 	const bool bCombatUnit = IsCombatUnit(unit);
 	const int iPrevPlotScore = GetPrevPlotScore(unit.iUnitID, *this);
 	const int iFromTradeScore = bCombatUnit ? GetTradeStepScore(unit.pUnit, assumedUnitPlot, *this) : 0;
@@ -11507,7 +11503,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	{
 		//the plot we're checking right now
 		const CvTacticalPlot* testPlot = getTactPlotForMove(it->iPlotIndex, pUnit);
-		// Vox Deorum: a move or an advancing melee attack must use a permitted stop.
+		// A move or an advancing melee attack must use a permitted stop.
 		if (!testPlot || !STacticalStopScope::Allows(unit.iUnitID, it->iPlotIndex))
 			continue;
 
@@ -11552,7 +11548,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			//also consider which plot we end up in
 			STacticalAssignment* moveToPlot = ScorePlotForMove(tempUnit, newPlot, tempPosition, EM_INTERMEDIATE);
 			attack->AddScore(moveToPlot);
-			// Vox Deorum: the trade gain of the plot the attack leaves the unit on, for the candidate cuts (moveToPlot starts there).
+			// The trade gain of the plot the attack leaves the unit on, for the candidate cuts (moveToPlot starts there).
 			// Both plots are judged after the attack, so a kill that removes a threat is not counted as a lost guard.
 			const int iTradeAfterAttack = GetTradeStepScore(unit.pUnit, assumedUnitPlot, tempPosition);
 			attack->SetRankBonus(GetTradeRankBonus(unit.pUnit, newPlot, tempPosition, iTradeAfterAttack));
@@ -11601,7 +11597,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 					if (enemyPlot && enemyPlot->isEnemy())
 					{
 						STacticalAssignment* rangedAttack = ScorePlotForRangedAttack(unit, assumedUnitPlot, enemyPlot, *this);
-						// Vox Deorum: a Withdraw search tests the shot on its damage and bonus alone. The total also
+						// A Withdraw search tests the shot on its damage and bonus alone. The total also
 						// gives up the current plot score, which the stay or move after the shot returns.
 						const int iShotScore = isWithdraw() ? rangedAttack->GetBonusScore() + rangedAttack->GetDamageDelta() : rangedAttack->Score();
 						if (iShotScore <= 0 || !rangedAttack->IsAcceptable())
@@ -11642,7 +11638,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 				}
 			}
 
-			// Vox Deorum: in a Withdraw, staying or healing competes with a parting shot
+			// In a Withdraw, staying or healing competes with a parting shot
 			if (gPossibleRangedAttacks.empty() || isWithdraw())
 			{
 				//what is the score for simply staying put and not attacking anybody?
@@ -11656,7 +11652,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 				//doesn't matter if we have movement left in this case
 				if (tempPosition.canProbablyEndTurnAfterAssignment(tempUnit, testPlot, moveToPlot->eAssignmentType))
 				{
-					gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(moveToPlot, moveToPlot->RankScore())); // Vox Deorum: RankScore adds the trade gain (ScorePlotForCombatUnitMove)
+					gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(moveToPlot, moveToPlot->RankScore())); // RankScore adds the trade gain (ScorePlotForCombatUnitMove)
 					gAssignmentStorage.consumeOne();
 				}
 			}
@@ -11717,7 +11713,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 			{
 				moveToPlot->AddScore(iMoveTowardsTargetScore, 0, 0);
 
-				gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(moveToPlot, moveToPlot->RankScore())); // Vox Deorum: RankScore adds the trade gain (ScorePlotForCombatUnitMove)
+				gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(moveToPlot, moveToPlot->RankScore())); // RankScore adds the trade gain (ScorePlotForCombatUnitMove)
 				gAssignmentStorage.consumeOne();
 			}
 		}
@@ -11755,7 +11751,7 @@ void CvTacticalPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, 
 	//could also sort the moves by a secondary criterion, but best solution seems to be the "bad unit' mechanism to restart the sim
 	STacticalAssignment* blocked = gAssignmentStorage.peekNext();
 	blocked->init(unit.iPlotIndex, unit.iPlotIndex, unit.iUnitID, unit.iMovesLeft, unit.eMoveStrategy, A_BLOCKED, iPrevPlotScore);
-	// Vox Deorum: a Withdraw plot score is often negative, so its block stays 10 points below the current plot
+	// A Withdraw plot score is often negative, so its block stays 10 points below the current plot
 	// score. A plain -10 would rank the block above every retreat from a plot worth less than that.
 	blocked->SetScore(isWithdraw() ? blocked->GetOldPlotScore() - 10 : -10, 0, 0);
 	gPossibleMoves.push_back(OptionWithScore<STacticalAssignment*>(blocked, blocked->Score()));
@@ -11780,7 +11776,7 @@ void CvTacticalPosition::dropSuperfluousUnits(int iMaxUnitsToKeep)
 	vector<SUnitStats>& availableUnits_w = availableUnits.write();
 
 	//get the best move for each unit
-	// Vox Deorum: ranking changes only importance scores, so all units share one placement index.
+	// Ranking changes only importance scores, so all units share one placement index.
 	map<int, int> bestStrikeRanks;
 	gTactPosStorage.holdPlacement(*this);
 	rankUnitGroups(availableUnits_w, iMaxUnitsToKeep, bestStrikeRanks);
@@ -11793,7 +11789,7 @@ void CvTacticalPosition::dropSuperfluousUnits(int iMaxUnitsToKeep)
 
 	//simply consider those extra units as blocked.
 	//since addAssignment will modify availableUnits, we copy the relevant units first
-	// Vox Deorum: the air search picks the units over its cap by group and carrier
+	// The air search picks the units over its cap by group and carrier
 	vector<SUnitStats> unitsToDrop = MOD_VOX_TACTICAL_AIR_SEARCH ? getUnitsToDropWithAircraft(iMaxUnitsToKeep, bestStrikeRanks) :
 		vector<SUnitStats>(availableUnits_w.begin()+iMaxUnitsToKeep, availableUnits_w.end() );
 	if (!unitsToDrop.empty())
@@ -11879,10 +11875,10 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 	gAssignmentStorage.reset(false);
 	const vector<SUnitStats>& availableUnits_r = availableUnits.read();
 
-	// Vox Deorum: while this position is expanded, the air scorers remember interceptions and strike values
+	// While this position is expanded, the air scorers remember interceptions and strike values
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 		TacticalAIHelpers::BeginAirExpansion(*this);
-	// Vox Deorum: scoring doesn't change this position, so its neighborhood records share one planned-board index
+	// Scoring doesn't change this position, so its neighborhood records share one planned-board index
 	gTactPosStorage.holdPlacement(*this);
 
 	for (size_t i=0; i< availableUnits_r.size(); i++)
@@ -12012,7 +12008,7 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 
 		const STacticalAssignment& aRef = gMovesToAdd[i].getA();
 
-		// Vox Deorum: adds A and the optional B, and an aircraft group leader's stand-down among them stands the rest of its
+		// Adds A and the optional B, and an aircraft group leader's stand-down among them stands the rest of its
 		// group down too
 		AddAssignmentResult a, b;
 		pNewChild->addAssignmentsWithAirGroups(aRef, gMovesToAdd[i].hasB() ? &gMovesToAdd[i].getB() : NULL, a, b);
@@ -12157,7 +12153,7 @@ bool CvTacticalPosition::isEarlyFinish(bool bExtraKill) const
 	return nOriginalEnemies > 0 && nOriginalEnemies == nKilledEnemies + (bExtraKill ? 1 : 0);
 }
 
-// Vox Deorum: give remaining movement credit only for the added danger it could avoid.
+// Give remaining movement credit only for the added danger it could avoid.
 static int RelativePlacementScore(int iEndScore, int iStartScore, int iEndDanger, int iStartDanger, int iMovesLeft)
 {
 	const int iAddedDanger = max(0, iEndDanger - iStartDanger);
@@ -12165,7 +12161,7 @@ static int RelativePlacementScore(int iEndScore, int iStartScore, int iEndDanger
 		static_cast<long long>(iAddedDanger) * iMovesLeft / (GD_INT_GET(MOVE_DENOMINATOR) + iMovesLeft));
 }
 
-// Vox Deorum: reusable storage for the two friendly layouts around a plan's changed tiles.
+// Reusable storage for the two friendly layouts around a plan's changed tiles.
 class SPlacementLayout
 {
 public:
@@ -12472,7 +12468,7 @@ private:
 
 static SPlacementLayout gPlacementLayout;
 
-// Vox Deorum: returns the reusable scratch storage for final placement scoring.
+// Returns the reusable scratch storage for final placement scoring.
 static SPlacementLayout& GetPlacementLayoutScratch()
 {
 	return gPlacementLayout;
@@ -12560,7 +12556,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 	int iUnitLossThreshold = gDefaultUnitLossThreshold + nKilledEnemies;
 	int iPotentialUnitLossCounter = 0;
 
-	// Vox Deorum: one tracked-cargo scan serves every carrier whose loss this pass scores
+	// One tracked-cargo scan serves every carrier whose loss this pass scores
 	SCargoCountSnapshot cargoSnapshot;
 
 	const vector<SUnitStats>& notQuiteFinishedUnits_r = notQuiteFinishedUnits.read();
@@ -12581,7 +12577,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 		const CvTacticalPlot* tactPlot = getTactPlot(unit.iPlotIndex);
 		STacticalAssignment* nextAssignment = ScorePlotForMove(unit, tactPlot, *this, EM_FINAL, &cargoSnapshot);
 
-		// Vox Deorum: aircraft act from their base and may sail along with their carrier, so neither rule applies to them
+		// Aircraft act from their base and may sail along with their carrier, so neither rule applies to them
 		if (unit.eMoveStrategy != MS_AIR && bReturnToStartPositions && unit.pUnit->plot()->GetPlotIndex() != tactPlot->getPlotIndex())
 			return false;
 
@@ -12659,7 +12655,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 
 	// Rank the completed plan and the no-progress floor on the same positioning values.
 	iFinalPlotAdjustment = iPlotAdjustment;
-	// Vox Deorum: the gains a Withdraw search tests for progress
+	// The gains a Withdraw search tests for progress
 	iWithdrawPlacementGain = iPlacementGain;
 	//scores look good and target was killed, we're done
 	//second chance: did we kill anything (offensive), heal a unit, or at least improve the arrangement of our units (defensive)?
@@ -12682,7 +12678,7 @@ bool CvTacticalPosition::addFinishMovesIfAcceptable(bool bEarlyFinish, int& iBad
 //although we try to pick "positive" moves only sometimes there are only bad choices
 bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 {
-	// Vox Deorum: a city defense can shelter units from threats outside the search area.
+	// A city defense can shelter units from threats outside the search area.
 	// Count the net drop in danger penalties, including nearby friendlies that lose cover.
 	if (eSearchIntent == kSearchIntentCityDefense && iDangerReduction > 0)
 		return true;
@@ -12691,7 +12687,7 @@ bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 	if (nLastCasualtyRow > nFirstInterestingAssignment)
 		return true;
 
-	// Vox Deorum: a Withdraw search makes progress with a kill, a ranged or melee attack, a heal, or a positive
+	// A Withdraw search makes progress with a kill, a ranged or melee attack, a heal, or a positive
 	// sum of the units' placement gains. The gains hold danger, enemy distance and the pull home, so a real retreat
 	// counts even when its ranking value stays negative.
 	if (isWithdraw())
@@ -12754,7 +12750,7 @@ bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 			if (!unit)
 				continue;
 
-			// Vox Deorum: aircraft do not take a position
+			// Aircraft do not take a position
 			if (unit->eMoveStrategy == MS_AIR)
 				continue;
 
@@ -12827,7 +12823,7 @@ bool CvTacticalPosition::isKillOrImprovedPosition(int iDangerReduction) const
 	}
 
 	bool bMovingTowardsTarget = (bTargetDistanceRelevant && iAfter < iBefore);
-	// Vox Deorum: a plan that raises the trade score (an interception or a guard) makes progress too
+	// A plan that raises the trade score (an interception or a guard) makes progress too
 	bool bTradeGain = iTradeScore > root->iTradeScore;
 	if (bTradeGain)
 		iPositive++;
@@ -12856,7 +12852,7 @@ void CvTacticalPosition::countEnemiesAndCheckVisibility()
 	vector<CvTacticalPlot>& tactPlots_w = tactPlots.write();
 
 	//will add non-sim friendly units later
-	// Vox Deorum: aircraft do not count, they do not change how many ground and naval units face the enemy
+	// Aircraft do not count, they do not change how many ground and naval units face the enemy
 	nOurOriginalUnits = 0;
 	for (size_t i = 0; i < availableUnits_r.size(); i++)
 		if (availableUnits_r[i].eMoveStrategy != MS_AIR)
@@ -13082,7 +13078,7 @@ void CvTacticalPosition::refreshVolatilePlotProperties(bool bInitial)
 			if (it->isBlockedByNonSimUnit(CvTacticalPlot::TD_SEA) && !it->getPlot()->isCity())
 				it->changeNeighboringUnitCount(*this, MS_FIRSTLINE, CvTacticalPlot::TD_SEA, +1);
 
-			// Vox Deorum: committed counts come from real units, including ships in cities.
+			// Committed counts come from real units, including ships in cities.
 			for (int iDomain = CvTacticalPlot::TD_LAND; iDomain <= CvTacticalPlot::TD_SEA; ++iDomain)
 			{
 				const CvTacticalPlot::eTactPlotDomain eDomain = static_cast<CvTacticalPlot::eTactPlotDomain>(iDomain);
@@ -13103,7 +13099,8 @@ CvTacticalPosition::CvTacticalPosition()
 void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eAggLvl, CvPlot* pTarget, bool bTargetDistanceRelevant_, bool bReturnToStartPositions_, int iSaveMovement_,
 	const STacticalFlavors& flavors, SearchIntent eSearchIntent_)
 {
-	// Vox Deorum: use stock score weights when flavors are off, or for a RISK an older recording left unset.
+	// Use the stock score weights when flavors are off.
+	// Vox Deorum: also for a RISK that an older recording left unset.
 	const bool bUseFlavors = MOD_VOX_TACTICAL_FLAVORS;
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
 	{
@@ -13116,11 +13113,11 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 		}
 	}
 
-	// Vox Deorum: below 50 the in-city bonus fades linearly to nothing at HOLD_CITY 0, rather than halving
+	// Below 50 the in-city bonus fades linearly to nothing at HOLD_CITY 0, rather than halving
 	int iHoldCity = bUseFlavors ? flavors.iFlavor[STacticalFlavors::HOLD_CITY] : 50;
 	nCityHoldWeight = iHoldCity < 50 ? (unsigned short)(20 * max(iHoldCity, 0)) : aFlavorWeight[STacticalFlavors::HOLD_CITY];
 
-	// Vox Deorum: hits on enemy land units on our land read ATTRITION as max(ATTRITION, 50 + (HOLD_GROUND - 50) / 2),
+	// Hits on enemy land units on our land read ATTRITION as max(ATTRITION, 50 + (HOLD_GROUND - 50) / 2),
 	// with ATTRITION's strength, so the two never stack
 	double dGroundAttrition = 50.0 + (flavors.iFlavor[STacticalFlavors::HOLD_GROUND] - 50) / 2.0;
 	if (!bUseFlavors || dGroundAttrition <= flavors.iFlavor[STacticalFlavors::ATTRITION])
@@ -13134,7 +13131,7 @@ void CvTacticalPosition::initFromScratch(PlayerTypes player, eAggressionLevel eA
 	ePlayer = player;
 	pTargetPlot = pTarget;
 	bTargetDistanceRelevant = bTargetDistanceRelevant_;
-	// Vox Deorum: the retreat objective follows the root into every child
+	// Every child inherits the search intent
 	eSearchIntent = eSearchIntent_;
 	iWithdrawPlacementGain = 0;
 	bReturnToStartPositions = bReturnToStartPositions_;
@@ -13189,7 +13186,7 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	ePlayer = parent.ePlayer;
 	pTargetPlot = parent.pTargetPlot;
 	bTargetDistanceRelevant = parent.bTargetDistanceRelevant;
-	// Vox Deorum: children keep the root's Withdraw scoring
+	// Children keep the root's search intent
 	eSearchIntent = parent.eSearchIntent;
 	iWithdrawPlacementGain = parent.iWithdrawPlacementGain;
 	bReturnToStartPositions = parent.bReturnToStartPositions;
@@ -13198,7 +13195,7 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	bHasSiegetower = parent.bHasSiegetower;
 	supportSlots = parent.supportSlots;
 	nSaveMovement = parent.nSaveMovement;
-	// Vox Deorum: children score with the root's flavor weights
+	// Children score with the root's flavor weights
 	for (int i = 0; i < STacticalFlavors::NUM_SLOTS; i++)
 		aFlavorWeight[i] = parent.aFlavorWeight[i];
 	nCityHoldWeight = parent.nCityHoldWeight;
@@ -13253,14 +13250,14 @@ void CvTacticalPosition::initFromParent(const CvTacticalPosition& parent)
 	plotScores.inheritFrom(parent.plotScores.read());
 }
 
-// Vox Deorum: scales a score term by one flavor slot's weight, rounding half away from zero.
+// Scales a score term by one flavor slot's weight, rounding half away from zero.
 // Inverse divides by the weight instead. A neutral weight returns the term unchanged.
 int CvTacticalPosition::scaleByFlavor(STacticalFlavors::eSlot eSlot, int iValue, bool bInverse) const
 {
 	return scaleByWeight(aFlavorWeight[eSlot], iValue, bInverse);
 }
 
-// Vox Deorum: scales a score term by a weight in thousandths, rounding half away from zero.
+// Scales a score term by a weight in thousandths, rounding half away from zero.
 // Inverse divides by the weight instead. A neutral weight returns the term unchanged.
 int CvTacticalPosition::scaleByWeight(int iWeight, int iValue, bool bInverse)
 {
@@ -13272,14 +13269,14 @@ int CvTacticalPosition::scaleByWeight(int iWeight, int iValue, bool bInverse)
 	return (iNumerator >= 0 ? iNumerator + iDenominator / 2 : iNumerator - iDenominator / 2) / iDenominator;
 }
 
-// Vox Deorum: scales an attack term by one flavor slot's weight, limiting the change to
+// Scales an attack term by one flavor slot's weight, limiting the change to
 // TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT so large hits at high weights keep their order without saturating.
 int CvTacticalPosition::scaleAttackByFlavor(STacticalFlavors::eSlot eSlot, int iValue) const
 {
 	return scaleAttackByWeight(aFlavorWeight[eSlot], iValue);
 }
 
-// Vox Deorum: scales an attack term by a weight in thousandths, limiting the change to
+// Scales an attack term by a weight in thousandths, limiting the change to
 // TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT.
 int CvTacticalPosition::scaleAttackByWeight(int iWeight, int iValue)
 {
@@ -13288,7 +13285,7 @@ int CvTacticalPosition::scaleAttackByWeight(int iWeight, int iValue)
 	return iValue + range(scaleByWeight(iWeight, iValue) - iValue, -TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT, TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT);
 }
 
-// Vox Deorum: the extra score a flavor adds to a base value, (weight - 1) x value, rounding half away from
+// The extra score a flavor adds to a base value, (weight - 1) x value, rounding half away from
 // zero. It is negative below 50 and zero at a neutral weight.
 int CvTacticalPosition::flavorBonus(STacticalFlavors::eSlot eSlot, int iValue) const
 {
@@ -13320,7 +13317,7 @@ size_t CvTacticalPosition::addChild(CvTacticalPosition* pChild)
 	}
 	return childPositions.size();
 }
-// Vox Deorum: records in gOpenPlotDanger, once per search, the lowest danger a land unit can end its turn with outside a city,
+// Records in gOpenPlotDanger, once per search, the lowest danger a land unit can end its turn with outside a city,
 // when it can also reach one of its own cities. The hold bonus credits that city with the danger it spares the unit.
 static void UpdateOpenPlotDanger(const CvUnit* pUnit, const ReachablePlots& reachablePlots, const SUnitIDValueContainer& unitDamageDealt)
 {
@@ -13400,7 +13397,7 @@ static bool CanStopCountingSafePlots(int iUnitID, size_t nPlotsOffered)
 
 void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 {
-	// Vox Deorum: aircraft reach only their base plot, and their targets come from the position's enemy plots (GetAirTargetPlots),
+	// Aircraft reach only their base plot, and their targets come from the position's enemy plots (GetAirTargetPlots),
 	// so there is no movement or range table to build for them
 	if (unit.eMoveStrategy == MS_AIR)
 		return;
@@ -13427,7 +13424,7 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 		bool bTargetIsEnemy = pTargetPlot->isEnemyUnit(ePlayer, true, true) || pTargetPlot->isEnemyCity(*pUnit);
 		CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 
-		// Vox Deorum: the danger outside a city, for the hold bonus
+		// The danger outside a city, for the hold bonus
 		if (!parentPosition)
 			UpdateOpenPlotDanger(pUnit, reachablePlots, GetUnitDamageDealt());
 
@@ -13571,7 +13568,7 @@ pair<int,int> CvTacticalPosition::doVisibilityUpdate(const STacticalAssignment& 
 	return make_pair( (int)gNewlyVisiblePlots.size(), nNewEnemies);
 }
 
-// Vox Deorum: take the enemies this row's splash, area damage or support fire killed off the board, around its target
+// Take the enemies this row's splash, area damage or support fire killed off the board, around its target
 // and, with bIncludeTarget, on it. They no longer block a move or serve as targets, and each counts once. The direct
 // target of a kill row is the caller's. Reads the live plots and the moved defenders, as an advance has cleared the
 // target already. Returns whether there were any; call refreshVolatilePlotProperties then.
@@ -13775,7 +13772,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		itUnit->iMovesLeft = newAssignment.iRemainingMoves;
 		itUnit->iPlotIndex = newAssignment.iToPlotIndex;
 
-		// Vox Deorum: the aircraft carried by this ship sail along, so their later rows start from the new plot
+		// The aircraft carried by this ship sail along, so their later rows start from the new plot
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			moveCargoWithCarrier(itUnit->iUnitID, newAssignment.iToPlotIndex);
 
@@ -13813,12 +13810,12 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		if (!newAssignment.escape)
 			itUnit->iAttacksLeft--;
 		itUnit->iSelfDamage += newAssignment.iSelfDamage;
-		// Vox Deorum: an air strike spends an interception, and damage from a strike an interceptor may stop goes into
+		// An air strike spends an interception, and damage from a strike an interceptor may stop goes into
 		// the uncertain record
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			applyAirInterception(newAssignment);
 		applyStrikeDamage(newAssignment);
-		// Vox Deorum: vacate the tile without removing a living threat or spending an attack.
+		// Vacate the tile without removing a living threat or spending an attack.
 		if (newAssignment.escape)
 		{
 			markEscape();
@@ -13839,7 +13836,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	}
 	case A_AIRSWEEP:
 	{
-		// Vox Deorum: the sweeper spends an attack and a move, takes the interceptor's reply, and the interceptor
+		// The sweeper spends an attack and a move, takes the interceptor's reply, and the interceptor
 		// spends an interception and takes the sweep damage
 		itUnit->iMovesLeft = newAssignment.iRemainingMoves;
 		itUnit->iAttacksLeft--;
@@ -13853,13 +13850,13 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 	{
 		itUnit->iMovesLeft = newAssignment.iRemainingMoves;
 		itUnit->iAttacksLeft--;
-		// Vox Deorum: an aircraft that kills still takes the retaliation damage, like one that does not
+		// An aircraft that kills still takes the retaliation damage, like one that does not
 		if (itUnit->eMoveStrategy == MS_AIR)
 			itUnit->iSelfDamage += newAssignment.iSelfDamage;
-		// Vox Deorum: an air strike spends the interception it faces, even one with no chance to stop it
+		// An air strike spends the interception it faces, even one with no chance to stop it
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			applyAirInterception(newAssignment);
-		// Vox Deorum: sinking a ship destroys the aircraft it carries, so they no longer intercept
+		// Sinking a ship destroys the aircraft it carries, so they no longer intercept
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			markBasesLostForKill(newAssignment.iToPlotIndex, false);
 		CvTacticalPlot* pKillPlot = getTactPlotMutable(newAssignment.iToPlotIndex);
@@ -13871,7 +13868,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 			ChangeUnitDamage((*it).first, (*it).second);
 		if (newAssignment.iDamagedCityId != -1)
 			ChangeCityDamage(newAssignment.iDamagedCityId, newAssignment.iCityDamage);
-		// Vox Deorum: a kept city still exerts its zone of control, so pathfinding must not ignore its plot
+		// A kept city still exerts its zone of control, so pathfinding must not ignore its plot
 		if (!bKeepCity)
 			freedPlots.write().push_back(newAssignment.iToPlotIndex);
 		nKilledEnemies++;
@@ -13889,7 +13886,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		itUnit->iAttacksLeft--;
 		itUnit->iSelfDamage += newAssignment.iSelfDamage;
 
-		// Vox Deorum: a captured city loses its aircraft and a sunk ship its cargo; checked before the enemy leaves the plot
+		// A captured city loses its aircraft and a sunk ship its cargo; checked before the enemy leaves the plot
 		if (MOD_VOX_TACTICAL_AIR_SEARCH)
 			markBasesLostForKill(newAssignment.iToPlotIndex, newAssignment.eAssignmentType == A_MELEEKILL);
 
@@ -13913,7 +13910,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		const CvTacticalPlot* pTarget = getTactPlot(newAssignment.iToPlotIndex);
 		if (pTarget->isEnemyCity())
 		{
-			// Vox Deorum: A melee kill without advancing took only the garrison.
+			// A melee kill without advancing took only the garrison.
 			nKilledEnemies++;
 		}
 		else
@@ -14035,7 +14032,7 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		}
 	}
 
-	// Vox Deorum: any assignment can move the position's trade score: a unit takes or leaves a step, takes a route from a unit
+	// Any assignment can move the position's trade score: a unit takes or leaves a step, takes a route from a unit
 	// on a later step, kills a threat or captures a city on a route. A row that affects the score adds the change to the plan's
 	// trade gain, which getScoreTotal includes in the total.
 	// Only a row that touches a trade step, kills, heals, or damages a unit whose death matters to the trade score (splash and
@@ -14067,14 +14064,14 @@ CvTacticalPosition::AddAssignmentResult CvTacticalPosition::addAssignment(const 
 		iScoreOverParent += iTradeChange;
 		UpdateScore(modifiedAssignment);
 
-		// Vox Deorum: the ranking value of an air sweep orders the heap but never enters the plan score. It is in damage
+		// The ranking value of an air sweep orders the heap but never enters the plan score. It is in damage
 		// points, the same unit as the damage delta in iScoreOverParent. Any other row's rank bonus is its trade gain, which
 		// the measured trade change above replaces.
 		if (itUnit->eMoveStrategy == MS_AIR)
 			addRankBonusLastRound(newAssignment.GetRankBonus());
 	}
 
-	// Vox Deorum: an aircraft that has acted leaves its group of interchangeable aircraft. A fired missile, or an aircraft whose
+	// An aircraft that has acted leaves its group of interchangeable aircraft. A fired missile, or an aircraft whose
 	// predicted self damage kills it, is spent and gets no later strike, sweep or finish row. A ship that is predicted to die
 	// takes its cargo with it.
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
@@ -14219,7 +14216,7 @@ static bool tacticalPositionIsEquivalentToAnyChild(const CvTacticalPosition* ref
 		SameDamage(ref->GetUnitDamageDealt(), current->GetUnitDamageDealt()))))
 		return false;
 
-	// Vox Deorum: sweeps over different tiles can engage different interceptors depending on their order,
+	// Sweeps over different tiles can engage different interceptors depending on their order,
 	// so equal assignment sets are only equivalent when the interceptor state and the damage records match too
 	return positionIsEquivalent(ref, current, nShared) && ((!MOD_VOX_TACTICAL_AIR_SEARCH && !ref->hasEscape()) || ref->airStateEquals(*current));
 }
@@ -14286,7 +14283,7 @@ const CvTacticalPlot* CvTacticalPosition::findTactPlot(int iPlotIndex) const
 	return NULL;
 }
 
-// Vox Deorum: use the regular lookup to get a slot before any copy on write.
+// Use the regular lookup to get a slot before any copy on write.
 unsigned char CvTacticalPosition::findTactPlotSlot(int iPlotIndex) const
 {
 	const CvTacticalPlot* pTactPlot = findTactPlot(iPlotIndex);
@@ -14416,7 +14413,7 @@ bool CvTacticalPosition::addAvailableUnit(const CvUnit* pUnit)
 			eStrategy = MS_SUPPORT;
 			break;
 
-		// Vox Deorum: with the air search, bombers, fighters and missiles take part in the search
+		// With the air search, bombers, fighters and missiles take part in the search
 		case UNITAI_ATTACK_AIR:
 		case UNITAI_DEFENSE_AIR:
 		case UNITAI_MISSILE_AIR:
@@ -14452,7 +14449,7 @@ bool CvTacticalPosition::addAvailableUnit(const CvUnit* pUnit)
 
 	//we will update the importance later, use 0 for now
 	SUnitStats newUnit(pUnit, 0, eStrategy);
-	// Vox Deorum: the carrying ship, the carrier-move need, an endangered base and the group of an aircraft
+	// The carrying ship, the carrier-move need, an endangered base and the group of an aircraft
 	if (eStrategy == MS_AIR)
 		initAircraftStats(newUnit);
 	availableUnits.write().push_back(newUnit);
@@ -14488,9 +14485,9 @@ bool IsAttackMove(eUnitAssignmentType eAssignmentType)
 		|| eAssignmentType == A_RANGEATTACK || eAssignmentType == A_RANGEKILL;
 }
 
-// Vox Deorum: answers whether support units should line up behind this attack. With the air search, air strikes are skipped,
-// since generals, admirals and siege towers give aircraft no bonus. Not static, so the VDRL policy readers can call it
-// through CvTacticalSearchShared.h.
+// Whether support units should line up behind this attack. With the air search, air strikes are skipped, since generals,
+// admirals and siege towers give aircraft no bonus.
+// Vox Deorum: not static, so the VDRL policy readers can call it through CvTacticalSearchShared.h.
 bool IsSupportCheckpointAttack(const STacticalAssignment& assignment, PlayerTypes ePlayer)
 {
 	if (!IsAttackMove(assignment.eAssignmentType))
@@ -14507,7 +14504,7 @@ const STacticalAssignment* CvTacticalPosition::getSupportCheckpointAttack() cons
 	const vector<STacticalAssignment>& assignments = getAssignments();
 	size_t iFirstNewAssignment = getParent() ? getParent()->getAssignments().size() : 0;
 	for (size_t i = assignments.size(); i > iFirstNewAssignment; --i)
-		// Vox Deorum: the merge in AddSupportMoves uses the same rule
+		// The merge in AddSupportMoves uses the same rule
 		if (IsSupportCheckpointAttack(assignments[i - 1], getPlayer()))
 			return &assignments[i - 1];
 
@@ -14615,7 +14612,7 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 
 	}
 
-	// Vox Deorum: use the same placement terms at the last checkpoint and for final ranking.
+	// Use the same placement terms at the last checkpoint and for final ranking.
 	if (evalMode == EM_INTERMEDIATE || evalMode == EM_FINAL)
 	{
 		if (bLastPosition)
@@ -14636,11 +14633,11 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 						if (pUnit->IsGreatAdmiral() && pLoopUnit->getDomainType() != DOMAIN_SEA)
 							continue;
 
-						// Vox Deorum: a unit the combat plan kills needs no leader
+						// A unit the combat plan kills needs no leader
 						if (it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 							continue;
 
-						// Vox Deorum: a unit that a stationary general or admiral already covers earns nothing more here
+						// A unit that a stationary general or admiral already covers earns nothing more here
 						if (assumedPosition.IsCoveredByStationary(pUnit->IsGreatAdmiral(), pLoopUnit->getDomainType(), it->iPlotIndex))
 							continue;
 
@@ -14658,7 +14655,7 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 
 				if (pUnit->getSameTileHeal() > 0 || pUnit->getAdjacentTileHeal() > 0)
 				{
-					// Vox Deorum: compare each unit's own heal rate without this medic and with it on this plot, so only healing it adds counts
+					// Compare each unit's own heal rate without this medic and with it on this plot, so only healing it adds counts
 					UnitRelocations relocations;
 					assumedPosition.GetFinalTacticalPosition()->getRelocatedUnits(relocations);
 					relocations.push_back(std::make_pair(static_cast<const CvUnit*>(pUnit), static_cast<const CvPlot*>(NULL)));
@@ -14674,7 +14671,7 @@ STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlo
 						int iDamage = pLoopUnit->getDamage() + it->iSelfDamage;
 						bool bHealing = it->iMovesLeft == pLoopUnit->maxMoves() || pLoopUnit->isAlwaysHeal();
 
-						// Vox Deorum: a unit the combat plan kills has nothing left to heal
+						// A unit the combat plan kills has nothing left to heal
 						if (!bHealing || iDamage <= 0 || it->iSelfDamage >= pLoopUnit->GetCurrHitPoints())
 							continue;
 
@@ -14885,7 +14882,7 @@ void CvSupportPosition::getPreferredAssignmentsForUnit(const SUnitStats& unit, i
 	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
 	{
 		//the plot we're checking right now
-		// Vox Deorum: support moves follow the same stop limits as combat moves.
+		// Support moves follow the same stop limits as combat moves.
 		if (!STacticalStopScope::Allows(unit.iUnitID, it->iPlotIndex))
 			continue;
 		const CvPlot* pTestPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
@@ -14938,7 +14935,7 @@ bool CvSupportPosition::hasAcceptableMoveForUnit(const SUnitStats& unit, bool bL
 	const ReachablePlots& reachablePlots = getReachablePlotsForUnit(unit);
 	for (ReachablePlots::const_iterator it = reachablePlots.begin(); it != reachablePlots.end(); ++it)
 	{
-		// Vox Deorum: support moves follow the same stop limits as combat moves.
+		// Support moves follow the same stop limits as combat moves.
 		if (!STacticalStopScope::Allows(unit.iUnitID, it->iPlotIndex))
 			continue;
 		const CvPlot* pTestPlot = GC.getMap().plotByIndexUnchecked(it->iPlotIndex);
@@ -14985,7 +14982,7 @@ bool CvSupportPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPer
 	//very important, lazy update
 	updateMovePlotsIfRequired();
 
-	// Vox Deorum: each completed support group advances one checkpoint, even on the same board.
+	// Each completed support group advances one checkpoint, even on the same board.
 	const size_t iNext = supportGroupEnds.size() + 1;
 	const bool bLastPosition = iNext == checkpoints.size();
 	const CvTacticalPosition* nextPosition = bLastPosition ? NULL : checkpoints[iNext];
@@ -15271,10 +15268,10 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 	{
 		const CvUnit* pUnit = *it;
 
-		// Vox Deorum: with the air search, aircraft act from their bases and do not take part in the support search
+		// With the air search, aircraft act from their bases and do not take part in the support search
 		if (!AddAvailableUnit(pUnit) && pUnit->IsCombatUnit() && !(MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_AIR))
 		{
-			// Vox Deorum: take the tile, moves and damage the combat plan leaves the unit with. One it does not list stays as it is.
+			// Take the tile, moves and damage the combat plan leaves the unit with. One it does not list stays as it is.
 			const SUnitStats* pPlanned = finalTacticalPosition->GetUnitStats(pUnit->GetID());
 			finalCombatPositionUnits_w.push_back(pPlanned ? *pPlanned : SUnitStats(pUnit, 0, MS_NONE));
 		}
@@ -15307,7 +15304,7 @@ void CvSupportPosition::initFromTacticalPosition(const CvTacticalPosition& tactP
 void CvSupportPosition::UpdateTacticalPosition(const CvTacticalPosition& tactPos, bool bAfterAttack)
 {
 	tacticalPosition = &tactPos;
-	// Vox Deorum: the final checkpoint can reuse the attack node, but the attack has already happened.
+	// The final checkpoint can reuse the attack node, but the attack has already happened.
 	const STacticalAssignment* attack = bAfterAttack ? NULL : tactPos.getSupportCheckpointAttack();
 	iLastFromAttackPlotIndex = attack ? attack->iFromPlotIndex : -1;
 	iLastToAttackPlotIndex = attack ? attack->iToPlotIndex : -1;
@@ -15594,7 +15591,7 @@ CvSupportPosition::AddAssignmentResult CvSupportPosition::addAssignment(const ST
 
 bool CvSupportPosition::AddAvailableUnit(const CvUnit* pUnit)
 {
-	// Vox Deorum: admits the units chosen on the search root, once each
+	// Admits the units chosen on the search root, once each
 	if (!supportSlots.Holds(pUnit) || getAvailableUnitStats(pUnit->GetID()))
 		return false;
 
@@ -15631,7 +15628,7 @@ bool CvTacticalPosition::canProbablyEndTurnAfterAssignment(const SUnitStats& uni
 	if (!pUnit || !assumedUnitPlot)
 		return false;
 
-	// Vox Deorum: aircraft return to their base, there is no turn end plot to check
+	// Aircraft return to their base, there is no turn end plot to check
 	if (unit.eMoveStrategy == MS_AIR)
 		return true;
 
@@ -15656,7 +15653,7 @@ bool CvTacticalPosition::canProbablyEndTurnAfterAssignment(const SUnitStats& uni
 		}
 		iDanger -= iDiscount;
 
-		// Vox Deorum: this filter counts carrier cargo directly, without a scoring-pass snapshot
+		// This filter counts carrier cargo directly, without a scoring-pass snapshot
 		return ScoreCombatUnitTurnEnd(pUnit, eAssignmentType, assumedUnitPlot, iDanger, CvTacticalPlot::TD_BOTH,
 			unit.iSelfDamage, *this, EM_FINAL, availableUnits.read().size() > 1, true, NULL, NULL) != INT_MAX;
 	}
@@ -15791,14 +15788,15 @@ void CvTacticalPosition::HealFriendlyUnit(int iUnitID, int iChange)
 		return;
 	}
 
-	// Vox Deorum: a unit that is out of moves still stands on its plot and can be healed there
+	// A unit that is out of moves still stands on its plot and can be healed there
 	vector<SUnitStats>& notQuiteFinishedUnits_w = notQuiteFinishedUnits.write();
 	it = find_if(notQuiteFinishedUnits_w.begin(), notQuiteFinishedUnits_w.end(), PrMatchingUnit(iUnitID));
 	if (it != notQuiteFinishedUnits_w.end())
 		it->iSelfDamage -= iChange;
 }
 
-// Vox Deorum: give each escaping defender one free continuation, with fresh capture metadata.
+// Gives each withdrawing defender one free replan. Returns false if this one already had it.
+// Vox Deorum: a capture also starts a new engagement.
 bool TacticalAIHelpers::ContinueAfterEscape(const STacticalAssignment* row, set<pair<int, int> >& seen, PlayerTypes player,
 	vector<CvUnit*>& units, bool capture, int& attempts)
 {
@@ -15817,7 +15815,7 @@ bool TacticalAIHelpers::ContinueAfterEscape(const STacticalAssignment* row, set<
 	return true;
 }
 
-// Vox Deorum: executes one purpose-labeled search engagement without changing retry behavior.
+// Searches for the best plan for one intent and executes it, planning again when the board turns out differently.
 bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, SearchIntent eSearchIntent)
 {
 	int iCount = 0;
@@ -15827,7 +15825,7 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 	vector<CvUnit*> currentUnits = vUnits;
 	set<pair<int, int> > escaped;
 	TacticalAIHelpers::UpdatePlotDistanceToTarget(ePlayer, pTarget);
-	// Vox Deorum: every retry searches with the same resolved flavors
+	// Every retry searches with the same resolved flavors
 	STacticalFlavors flavors = TacticalAIHelpers::ResolveSearchFlavors(ePlayer, pTarget, eSearchIntent);
 	// Vox Deorum: open the capture engagement scope for this caller; every
 	// retry attempt inside the loop joins the same decision id.
@@ -15850,7 +15848,7 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 		}
 		else
 		{
-			// Vox Deorum: a Withdraw purpose turns on the retreat scoring
+			// The Withdraw intent turns on the retreat scoring
 			vAssignments = TacticalAIHelpers::FindBestUnitAssignments(currentUnits, pTarget, eAggLvl, unuseableUnits, true, false, 0, flavors,
 				eSearchIntent, NULL, 1, true);
 		}
@@ -15910,7 +15908,7 @@ struct PrSortPairBySecondAsc
 	bool operator()(const pair<T, T>& lhs, const pair<T, T>& rhs) const { return lhs.second < rhs.second; }
 };
 
-// Vox Deorum: adds an intent's default points to a resolved vector, clamping each slot to 0..100. A slot that
+// Adds an intent's default points to a resolved vector, clamping each slot to 0..100. A slot that
 // the operation or zone modifier sets (nonzero) keeps that modifier instead, since the intent default only
 // stands in for them. Either modifier may be NULL. Returns true when the applied row changes RISK.
 bool TacticalAIHelpers::ApplyIntentFlavorDefaults(SearchIntent eSearchIntent, int (&aiFlavor)[STacticalFlavors::NUM_SLOTS],
@@ -15932,7 +15930,7 @@ bool TacticalAIHelpers::ApplyIntentFlavorDefaults(SearchIntent eSearchIntent, in
 	return bRiskApplied;
 }
 
-// Vox Deorum: moves a general vector by the civ, operation, and zone modifiers, which add up in game scale,
+// Moves a general vector by the civ, operation, and zone modifiers, which add up in game scale,
 // then adds the intent default in 0..100 points when enabled, except in slots the operation or zone modifier
 // sets. Any modifier may be NULL. Returns true when a modifier or the intent default changes RISK.
 bool TacticalAIHelpers::ApplyFlavorModifiers(int (&aiFlavor)[STacticalFlavors::NUM_SLOTS], const short* pCivModifier,
@@ -15957,9 +15955,9 @@ bool TacticalAIHelpers::ApplyFlavorModifiers(int (&aiFlavor)[STacticalFlavors::N
 	return bRiskModified;
 }
 
-// Vox Deorum: the start value and the game-scale strategy change of one general flavor: iDefault, or the custom value while Vox
-// Deorum custom flavors are active, and the active flavor less the base personality, less the custom value's own change so it
-// is not counted twice. CvFlavorManager::ShiftFlavor(iBase, iDelta) gives the 0 to 100 value.
+// The start value and the game-scale strategy change of one general flavor. The start value is iDefault, or the custom value
+// while custom flavors are active. The change is the active flavor less the base personality, and less the custom
+// value's own change so it is not counted twice. CvFlavorManager::ShiftFlavor(iBase, iDelta) gives the 0 to 100 value.
 void GetGeneralFlavorTerms(const CvFlavorManager* pFlavorManager, FlavorTypes eFlavor, int iDefault, int& iBase, int& iDelta)
 {
 	iBase = iDefault;
@@ -15971,7 +15969,7 @@ void GetGeneralFlavorTerms(const CvFlavorManager* pFlavorManager, FlavorTypes eF
 	}
 }
 
-// Vox Deorum: read all five raw custom combat flavors. The manager stores omitted values as 50.
+// Reads all five custom combat flavors. The manager stores omitted values as 50.
 bool ReadCustomTacticalFlavors(const CvFlavorManager& flavorManager, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS])
 {
 	if (!flavorManager.HasCustomFlavors())
@@ -15985,12 +15983,12 @@ bool ReadCustomTacticalFlavors(const CvFlavorManager& flavorManager, int (&aiFla
 	return true;
 }
 
-// Vox Deorum: fills the player's general tactical flavors from custom values or native estimates.
-// RISK uses the same mapping from VP flavors as the operational loop, so it means the same in every search.
-// The other slots start at 50, and native strategy rows shift them by their active value minus base personality.
+// Fills the player's general tactical flavors, from custom values if there are any. Otherwise RISK uses the operational
+// loop's mapping from VP flavors, so it means the same in every search, and the other slots start at 50 and shift by the
+// active value less the base personality, which strategies change.
 void TacticalAIHelpers::GetGeneralTacticalFlavors(PlayerTypes ePlayer, STacticalFlavors& flavors)
 {
-	// Vox Deorum: skip all player flavor estimates when the switch is off.
+	// Skip all player flavor estimates when the switch is off.
 	if (!MOD_VOX_TACTICAL_FLAVORS)
 	{
 		flavors = STacticalFlavors();
@@ -16019,7 +16017,7 @@ void TacticalAIHelpers::GetGeneralTacticalFlavors(PlayerTypes ePlayer, STactical
 	}
 }
 
-// Vox Deorum: resolves one search's flavors: the player's general vector, moved by the modifiers against the
+// Resolves one search's flavors: the player's general vector, moved by the modifiers against the
 // counterpart civ, the running operation, and the target's zone, plus the default for the search purpose.
 STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, const CvPlot* pTarget, SearchIntent eSearchIntent)
 {
@@ -16030,7 +16028,7 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 
 	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 	CvTacticalAnalysisMap* pZoneMap = kPlayer.GetTacticalAI()->GetTacticalAnalysisMap();
-	// Vox Deorum: use one snapshot for both the counterpart and city order.
+	// Use one snapshot for both the counterpart and city order.
 	const CvMilitaryAI* military = kPlayer.GetMilitaryAI();
 	const CvTacticalDominanceZone* pZone = NULL;
 	if (pTarget && (military->HasTacticalFlavorModifiers() || military->HasCityTacticalFlavorModifiers()))
@@ -16059,16 +16057,16 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 			pOperationModifier = pOperation->GetTacticalFlavorModifiers();
 	}
 
-	// Vox Deorum: land and sea orders follow the city across zone rebuilds.
+	// Land and sea orders follow the city across zone rebuilds.
 	const short* pZoneModifier = military->GetZoneTacticalFlavorModifiers(pZone);
 
-	// The general RISK is already set, except in a replay of an older campaign that recorded a leader default as unset.
+	// Vox Deorum: the general RISK is already set, except in a replay of an older campaign that recorded a leader default as unset.
 	if (ApplyFlavorModifiers(flavors.iFlavor, pCivModifier, pOperationModifier, pZoneModifier, eSearchIntent, true))
 		flavors.bRiskSet = true;
 	return flavors;
 }
 
-// Vox Deorum: set accepted losses and minimum HP from RISK, or use the stock offense rules when flavors are off.
+// Set accepted losses and minimum HP from RISK, or use the stock offense rules when flavors are off.
 void TacticalAIHelpers::SetSearchRiskThresholds(PlayerTypes ePlayer, int iRisk, size_t nUnits)
 {
 	if (!MOD_VOX_TACTICAL_FLAVORS)
@@ -16083,7 +16081,7 @@ void TacticalAIHelpers::SetSearchRiskThresholds(PlayerTypes ePlayer, int iRisk, 
 	gMinHpForTactsim = 50 - iRisk / 5;
 }
 
-// Vox Deorum: cache one city-threat credit budget per visible enemy in the root's tactical plots.
+// Cache one city-threat credit budget per visible enemy in the root's tactical plots.
 // Reuse the danger map's possible attackers, then estimate each relevant unit/city pair once.
 // Every root clears the cache; neutral HOLD_CITY does no danger queries or damage forecasts.
 void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot, PlayerTypes ePlayer)
@@ -16101,7 +16099,7 @@ void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot
 		if (pCity && pCity->getTeam() == kPlayer.getTeam())
 			friendlyCities.push_back(pCity);
 	}
-	// Vox Deorum: an engagement without a friendly city in its tactical area has no city-threat work.
+	// An engagement without a friendly city in its tactical area has no city-threat work.
 	if (friendlyCities.empty())
 		return;
 
@@ -16110,7 +16108,7 @@ void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot
 		if (!plots[i].isEnemyCombatUnit())
 			continue;
 		const CvPlot* pPlot = plots[i].getPlot();
-		// Vox Deorum: stacked defenders can become targets after the first defender dies.
+		// Stacked defenders can become targets after the first defender dies.
 		for (int unit = 0; unit < pPlot->getNumUnits(); ++unit)
 		{
 			const CvUnit* pEnemy = pPlot->getUnitByIndex(unit);
@@ -16140,7 +16138,7 @@ void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot
 			threat->second.iCredit = max(threat->second.iCredit, iCredit);
 		}
 	}
-	// Vox Deorum: keep only enemies with credit, so a search without a threatened city leaves the map
+	// Keep only enemies with credit, so a search without a threatened city leaves the map
 	// empty and every attack skips the bonus.
 	for (map<int, SCityThreatCredit>::iterator it = gTacticalCityThreats.begin(); it != gTacticalCityThreats.end(); )
 	{
@@ -16151,13 +16149,14 @@ void TacticalAIHelpers::SetSearchCityFlavorTerms(const CvTacticalPosition* pRoot
 	}
 }
 
-// Vox Deorum: start ordinary search and policy walks with the same clean pools and lookups.
+// Resets the pools and lookups every search starts from.
+// Vox Deorum: not static, so policy walks can start from the same state.
 void ResetEngagementState(PlayerTypes ePlayer)
 {
-	gCanConcealNearby = -1; // Vox Deorum
+	gCanConcealNearby = -1;
 	//clean up from the last run, more if the player changed to limit memory usage
 	gTactPosStorage.reset(eLastTactSimPlayer!=ePlayer);
-	// Vox Deorum: the search can use a larger share of the pool when air search is on
+	// The search can use a larger share of the pool when air search is on
 	gTactPosStorage.setUsableSize(MOD_VOX_TACTICAL_AIR_SEARCH ? TACTSIM_POSITIONS_AIR_SEARCH : TACTSIM_POSITIONS);
 	gSupportPosStorage.reset(eLastTactSimPlayer!=ePlayer);
 	gAssignmentStorage.reset(eLastTactSimPlayer != ePlayer);
@@ -16171,7 +16170,7 @@ void ResetEngagementState(PlayerTypes ePlayer)
 	gBadUnitsCount.clear();
 
 	gOpenPlotDanger.clear();
-	// Vox Deorum: rebuilds the trade steps only when a route changed since the last search. The search's own routes are set
+	// Rebuilds the trade steps only when a route changed since the last search. The search's own routes are set
 	// once the root is built.
 	TacticalAIHelpers::UpdateTradeSteps();
 	gSearchTradeRoutes.clear();
@@ -16252,12 +16251,12 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	gTacticalSearchWidth = iMaxBranches;
 	unuseableUnits.clear();
 
-	// Vox Deorum: a caller that leaves the flavors unresolved gets the player's general flavors. RISK sets the
+	// A caller that leaves the flavors unresolved gets the player's general flavors. RISK sets the
 	// accepted losses and the minimum HP.
 	STacticalFlavors searchFlavors = flavors;
 	if (searchFlavors.iFlavor[STacticalFlavors::RISK] < 0)
 		TacticalAIHelpers::GetGeneralTacticalFlavors(ePlayer, searchFlavors);
-	// Vox Deorum: with the air search the thresholds are sized by the ground and naval participants only
+	// With the air search the thresholds are sized by the ground and naval participants only
 	size_t nRiskUnits = vUnits.size();
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 	{
@@ -16273,9 +16272,9 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	if (!initialPosition)
 		return result;
 
-	// Vox Deorum: the root carries the flavor weights its children score with, and the withdraw flag
+	// The root carries the flavor weights and the search intent for its children
 	initialPosition->initFromScratch(ePlayer, eAggLvl, pTarget, bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, searchFlavors, eSearchIntent);
-	initialPosition->setPredictEscapes(bPredictEscapes); // Vox Deorum
+	initialPosition->setPredictEscapes(bPredictEscapes);
 
 	//the initial position absorbs all the tactical plots (up to the hard cap)
 	//in the passes below; reserve up front so the setup never reallocates.
@@ -16357,7 +16356,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	{
 		const CvUnit* pUnit = *it;
 
-		// Vox Deorum: an aircraft acts from its base plot, which needs a tactical plot of its own but no ring around it.
+		// An aircraft acts from its base plot, which needs a tactical plot of its own but no ring around it.
 		// Without that plot it cannot take part.
 		if (MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->getDomainType() == DOMAIN_AIR)
 		{
@@ -16393,12 +16392,12 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 
 	gTactPosStorage.buildRootTactPlotSlots(*initialPosition, GC.getMap().numPlots());
 
-	// Vox Deorum: a loaded ship's danger counts all its cargo, including aircraft that already acted or were not
+	// A loaded ship's danger counts all its cargo, including aircraft that already acted or were not
 	// recruited. Recorded before any scoring, and again once the cap has dropped units.
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 		initialPosition->recordCarrierCargo();
 
-	// Vox Deorum: prepare city-threat credit after all root enemies are known, before any scoring.
+	// Prepare city-threat credit after all root enemies are known, before any scoring.
 	TacticalAIHelpers::SetSearchCityFlavorTerms(initialPosition, ePlayer);
 
 	//find out which plot is frontline, second line etc
@@ -16414,18 +16413,18 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	//small performance optimization
 	initialPosition->setFirstInterestingAssignment(initialPosition->getAssignments().size());
 
-	// Vox Deorum: the routes this search can intercept or guard, and the root's trade score, before the unit cap ranks units by
+	// The routes this search can intercept or guard, and the root's trade score, before the unit cap ranks units by
 	// their best move. A dropped unit stays on its plot, so the drop leaves the root's trade score as it is.
 	TacticalAIHelpers::SetSearchTradeRoutes(initialPosition, ePlayer);
 
-	// Vox Deorum: choose the support movers while every unit is still admitted, before anything scores an attack
+	// Choose the support movers while every unit is still admitted, before anything scores an attack
 	initialPosition->chooseSupportUnits(ourUnits);
 
 	//around 15 units everything becomes slow so don't use too many
-	// Vox Deorum: the cap is 19 with the air search, where each group of interchangeable aircraft counts once
+	// The cap is 19 with the air search, where each group of interchangeable aircraft counts once
 	initialPosition->dropSuperfluousUnits(TacticalAIHelpers::GetTactSimMaxUnits());
 
-	// Vox Deorum: aircraft the cap dropped are now untracked cargo
+	// Aircraft the cap dropped are now untracked cargo
 	if (MOD_VOX_TACTICAL_AIR_SEARCH)
 		initialPosition->recordCarrierCargo();
 
@@ -16613,7 +16612,7 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	return result;
 }
 
-// Vox Deorum: validates every unit an assignment could move, including a swap partner.
+// Validates every unit an assignment could move, including a swap partner.
 static bool AllowsTacticalAssignment(PlayerTypes ePlayer, const vector<STacticalAssignment>& assignments, size_t i,
 	const CvUnit& unit, const CvPlot& destination, const STacticalMovementGate& gate)
 {
@@ -16631,7 +16630,7 @@ static bool AllowsTacticalAssignment(PlayerTypes ePlayer, const vector<STactical
 		// so the two end plots are the only stops to check, at any distance.
 		if (!pOther || pOther->plot() != &destination || !gate.Allows(*pOther, *unit.plot()))
 			return false;
-		// Native chooses the swap partner from the destination's stack.
+		// The swap mission picks its partner from the destination's stack.
 		for (int j = 0; j < destination.getNumUnits(); j++)
 		{
 			const CvUnit* pCandidate = destination.getUnitByIndex(j);
@@ -16653,7 +16652,7 @@ static bool AllowsTacticalAssignment(PlayerTypes ePlayer, const vector<STactical
 	}
 }
 
-// Vox Deorum: a wounded unit may still need to move to a healing tile.
+// A wounded unit may still need to move to a healing tile.
 static bool ShouldProcessHeldUnit(const CvUnit& unit)
 {
 	return !unit.shouldHeal(false) || unit.getMoves() == 0 || unit.isBarbarian();
@@ -16732,7 +16731,7 @@ static void RecordTacticalAction(STacticalExecutionReport& report, size_t row, e
 	report.actions.push_back(action);
 }
 
-// Vox Deorum: marks units done after plan completion or a formation refusal.
+// Marks units done after plan completion or a formation refusal.
 static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits, STacticalExecutionReport* pReport)
 {
 	for (vector<int>::const_iterator it = finishedUnits.begin(); it != finishedUnits.end(); ++it)
@@ -16770,7 +16769,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	static const BuildTypes eOrdo = MOD_BALANCE_VP ? (BuildTypes)GC.getInfoTypeForString("BUILD_ORDO") : NO_BUILD;
 	static const BuildTypes eIsibaya = MOD_BALANCE_VP ? (BuildTypes)GC.getInfoTypeForString("BUILD_ISIBAYA") : NO_BUILD;
 
-	// Vox Deorum: a skipped row counts as run, a row whose precondition held counts even if its outcome failed
+	// A skipped row counts as run, and so does a row whose precondition held, even if its outcome failed
 	if (pnRowsRun)
 		*pnRowsRun = 0;
 
@@ -16779,13 +16778,13 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 
 	vector<int> heldUnits; // A later attack can delete a unit, so keep IDs.
 	vector<int> finishedUnits;
-	vector<int> partialFinishes; // Vox Deorum: only a formation refusal commits earlier finishes.
+	vector<int> partialFinishes; // only a formation refusal commits earlier finishes
 
 	for (size_t i = 0; i < vAssignments.size(); i++)
 	{
 		if (pnRowsRun)
 			*pnRowsRun = i;
-		// Vox Deorum: markers have no plots or mission. Only a verified escape reaches its marker.
+		// Restart markers have no plots or mission. Only a confirmed withdrawal reaches its marker.
 		if (vAssignments[i].eAssignmentType == A_RESTART)
 		{
 			if (pEscaped && i && vAssignments[i-1].escape && vAssignments[i-1].iEscapePlotIndex < 0)
@@ -16797,10 +16796,10 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(vAssignments[i].iUnitID);
 		//be extra careful with the unit here, if we capture cities and liberate them strange instakills can happen
 		//so we need to guess whether the pointer is still valid
-		// Vox Deorum: with the air search this also covers aircraft killed by an interception or a sweep earlier in the stream
+		// With the air search this also covers aircraft killed by an interception or a sweep earlier in the stream
 		if (!pUnit || pUnit->isDelayedDeath() || (MOD_VOX_TACTICAL_AIR_SEARCH && pUnit->IsDead()) || pUnit->plot()==NULL)
 		{
-			// Vox Deorum: a skipped actor cannot confirm a withdrawal for the next restart.
+			// A skipped actor cannot confirm a withdrawal for the next restart.
 			if (vAssignments[i].escape)
 			{
 				if (pReport)
@@ -16813,7 +16812,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		CvPlot* pFromPlot = GC.getMap().plotByIndexUnchecked(vAssignments[i].iFromPlotIndex);
 		CvPlot* pToPlot = GC.getMap().plotByIndexUnchecked(vAssignments[i].iToPlotIndex);
 
-		// Vox Deorum: check Gather stops against the current board.
+		// Check Gather stops against the current board.
 		if (pGate && !AllowsTacticalAssignment(ePlayer, vAssignments, i, *pUnit, *pToPlot, *pGate))
 		{
 			if (pReport)
@@ -16824,7 +16823,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 
 		//abort movement and retry if we find eg an enemy submarine
 		int iMoveflags = CvUnit::MOVEFLAG_IGNORE_DANGER | CvUnit::MOVEFLAG_NO_STOPNODES | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED;
-		// Vox Deorum: Gather adds the army's corridor limits.
+		// Gather adds the army's corridor limits.
 		if (pGate)
 			iMoveflags |= pGate->MoveFlags(*pUnit);
 		bool bPrecondition = false;
@@ -16934,7 +16933,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			const bool bCitySurvived = !bCityBefore || pToPlot->isEnemyCity(*pUnit);
 			const CvUnit* pEnemyAfter = bUnitBefore && !kEnemy.isInvalid() ? ::GetPlayerUnit(kEnemy) : NULL;
 			bPostcondition = bCitySurvived && (!bUnitBefore || (pEnemyAfter && !pEnemyAfter->IsDead())); //enemy should survive
-			// Vox Deorum: air strikes share this row type and keep their strict outcome check.
+			// Air strikes share this row type and keep their strict outcome check.
 			bUnexpectedRangedKill = bPrecondition && bSurfaceAttack && bCitySurvived && bUnitBefore && !kEnemy.isInvalid() && !bPostcondition;
 			break;
 		}
@@ -17026,7 +17025,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			break;
 		}
 		case A_AIRSWEEP:
-			// Vox Deorum: a sweep needs an interceptor over the target when it flies. Without one the row is skipped, so the
+			// A sweep needs an interceptor over the target when it flies. Without one the row is skipped, so the
 			// sweep's ground attack fallback never fires, and its outcome never fails the plan.
 			bPrecondition = true;
 			bPostcondition = true;
@@ -17067,7 +17066,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		case A_FINISH:
 			if (vAssignments[i].eMoveType == MS_AIR)
 			{
-				// Vox Deorum: an aircraft that did not act pushes no mission and stays available, for example for patrols.
+				// An aircraft that did not act pushes no mission and stays available, for example for patrols.
 				// One that has used up its attacks is done for the turn.
 				if (pUnit->getNumAttacksMadeThisTurn() > 0 && pUnit->isOutOfAttacks())
 				{
@@ -17082,14 +17081,14 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			// A unit can have both a heal and a finish order.
 			if (std::find(heldUnits.begin(), heldUnits.end(), pUnit->GetID()) == heldUnits.end())
 				heldUnits.push_back(pUnit->GetID());
-			// Vox Deorum: keep this decision in case the formation refuses a later row.
+			// Keep this decision in case the formation refuses a later row.
 			if (pGate && ShouldProcessHeldUnit(*pUnit))
 				partialFinishes.push_back(pUnit->GetID());
 			bPrecondition = true;
 			bPostcondition = true;
 			break;
 		case A_BLOCKED:
-			// Vox Deorum: a blocked aircraft is left alone
+			// A blocked aircraft is left alone
 			if (vAssignments[i].eMoveType != MS_AIR)
 				pUnit->PushMission(CvTypes::getMISSION_SKIP());
 			//do not mark the unit as processed, it can be reused for other tasks!
@@ -17104,11 +17103,11 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		if (observe && bPrecondition)
 			RecordTacticalAction(*pReport, i, type, before, partner, pillaged, bWithdrew);
 
-		// Vox Deorum: count the row for the operational loop once its precondition held
+		// Count the row for the operational loop once its precondition held
 		if (pnRowsRun && bPrecondition)
 			*pnRowsRun = i + 1;
 
-		// Vox Deorum: even a move whose postcondition failed may have revealed a new threat.
+		// Even a move whose postcondition failed may have revealed a new threat.
 		if (pGate && bPrecondition && vAssignments[i].eAssignmentType != A_MOVE_SWAP_REVERSE && pGate->AfterAction())
 		{
 			if (pReport)
@@ -17118,7 +17117,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			if (!bPostcondition && (vAssignments[i].eAssignmentType == A_MOVE || vAssignments[i].eAssignmentType == A_MOVE_FORCED ||
 				vAssignments[i].eAssignmentType == A_CAPTURE))
 				pUnit->ClearMissionQueue();
-			// Vox Deorum: keep the moves, but let the next fight recruit units held before contact.
+			// Keep the moves, but let the next fight recruit units held before contact.
 			return false;
 		}
 
@@ -17167,7 +17166,7 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			return false;
 #endif
 	}
-	// Vox Deorum: every row ran
+	// Every row ran
 	if (pnRowsRun)
 		*pnRowsRun = vAssignments.size();
 
@@ -17215,9 +17214,9 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 
 	if (bEarlyExit)
 	{
-		// Vox Deorum: check final reach with any plots freed by the last attack.
+		// Check final reach with any plots freed by the last attack.
 		initialPosition->initFromTacticalPosition(positionAfterCombatMoves, positionAfterCombatMoves, ourUnits, true);
-		// Vox Deorum: with the air search a force of aircraft alone leaves nothing on the map to support, so support units sit out
+		// With the air search a force of aircraft alone leaves nothing on the map to support, so support units sit out
 		if (initialPosition->GetFinalCombatPositions().empty())
 			return true;
 		initialPosition->addInitialAssignments();
@@ -17234,7 +17233,7 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 		return true;
 	}
 
-	// Vox Deorum: give support a chance to reposition after the last attack even if no
+	// Give support a chance to reposition after the last attack even if no
 	// combat unit acts after it. In that case the same node supplies both checkpoints.
 	// Moving support before a withdrawal can block or change its destination, so support moves only come after the
 	// last one, and never at a restart marker.
@@ -17257,7 +17256,7 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	std::reverse(checkpoints.begin(), checkpoints.end());
 	checkpoints.push_back(&positionAfterCombatMoves);
 	initialPosition->initFromTacticalPosition(*checkpoints.front(), positionAfterCombatMoves, ourUnits, checkpoints.size() == 1);
-	// Vox Deorum: as in the feasibility check, support units sit out when there is nothing on the map to support
+	// As in the feasibility check, support units sit out when there is nothing on the map to support
 	if (initialPosition->GetFinalCombatPositions().empty())
 		return true;
 	initialPosition->addInitialAssignments();
@@ -17336,7 +17335,7 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 		size_t iSupportMove = 0;
 		size_t iSupportGroup = 0;
 
-		// Vox Deorum: keep the final group before the closing row as usual. If the
+		// Keep the final group before the closing row as usual. If the
 		// attack itself is the last row, the final group belongs after it.
 		const PlayerTypes ePlayer = positionAfterCombatMoves.getPlayer();
 		const size_t iFinal = combatMoves.empty() || IsSupportCheckpointAttack(combatMoves.back(), ePlayer)
@@ -17434,7 +17433,7 @@ static void VP64P3Mb2Row(int iPlayer, size_t nBytes, bool bKept)
 size_t CvTactPosStorage::retainedBytes() const
 {
 	size_t n = 0;
-	// Vox Deorum: the search limit can shrink while slots above it still retain buffers.
+	// The search limit can shrink while slots above it still retain buffers.
 	for (int i = 0; i < iCapacity; i++)
 	{
 		const CvTacticalPosition& p = aPositions[i];
@@ -17444,7 +17443,7 @@ size_t CvTactPosStorage::retainedBytes() const
 		n += TacticalBufferBytes(p.tactPlotLookup.localData) + TacticalBufferBytes(p.tactPlots.localData);
 		n += TacticalBufferBytes(p.enemyPlots.localData) + TacticalBufferBytes(p.unitDamageDealt.localData.m_aExtraStorage);
 		n += TacticalBufferBytes(p.childPositions) + TacticalBufferBytes(p.placedUnits.localData);
-		// Vox Deorum: include the air search's damage and interception records.
+		// Include the air search's damage and interception records.
 		n += TacticalBufferBytes(p.uncertainDamage.localData.m_aExtraStorage)
 			+ TacticalBufferBytes(p.uncertainKillChance.localData.m_aExtraStorage);
 		n += TacticalBufferBytes(p.interceptorStates.localData);
@@ -17463,7 +17462,7 @@ void CvTactPosStorage::reset(bool bHard)
 	iCount = 0;
 	attackCache.clear();
 	dangerCache.clear();
-	// Vox Deorum: release all per-search state even when reusing pool buffers.
+	// Release all per-search state even when reusing pool buffers.
 	neighborhoodCache.clear();
 	releasePlacement();
 
