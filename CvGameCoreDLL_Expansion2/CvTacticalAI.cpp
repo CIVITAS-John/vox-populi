@@ -15614,6 +15614,15 @@ void CvTacticalPosition::HealFriendlyUnit(int iUnitID, int iChange)
 	vector<SUnitStats>& availableUnits_w = availableUnits.write();
 	vector<SUnitStats>::iterator it = find_if(availableUnits_w.begin(), availableUnits_w.end(), PrMatchingUnit(iUnitID));
 	if (it != availableUnits_w.end())
+	{
+		it->iSelfDamage -= iChange;
+		return;
+	}
+
+	// Vox Deorum: a unit that is out of moves still stands on its plot and can be healed there
+	vector<SUnitStats>& notQuiteFinishedUnits_w = notQuiteFinishedUnits.write();
+	it = find_if(notQuiteFinishedUnits_w.begin(), notQuiteFinishedUnits_w.end(), PrMatchingUnit(iUnitID));
+	if (it != notQuiteFinishedUnits_w.end())
 		it->iSelfDamage -= iChange;
 }
 
