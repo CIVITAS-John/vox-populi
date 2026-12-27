@@ -32,10 +32,10 @@ double UnitBaseWorth(const CvUnitEntry& kUnitEntry)
 	return UnitBaseWorth(kUnitEntry.GetPower(), kUnitEntry.GetProductionCost());
 }
 
-// Adds the level premium to the base worth.
+// Compounds the level premium on the base worth, one factor per level above the first.
 double UnitWorth(double fBaseWorth, int iLevel, double fSeniorityPerLevel)
 {
-	return fBaseWorth + fSeniorityPerLevel * fBaseWorth * std::max(0, iLevel - 1);
+	return fBaseWorth * pow(1.0 + fSeniorityPerLevel, static_cast<double>(std::max(0, iLevel - 1)));
 }
 
 // Scales the worth by the value floor plus the rest in proportion to the health share.

@@ -376,27 +376,6 @@ bool CityRevealed(TeamTypes team, const CvPlot& plot)
     return false;
 }
 
-// Returns a unit type's rule production cost (the value file's UnitRuleCost) at the given player era, or 0 for an
-// unknown type.
-double RuleProductionCost(int unitType, int era)
-{
-    const CvUnitEntry* entry = unitType < 0 ? 0 : GC.getUnitInfo(static_cast<UnitTypes>(unitType));
-    return entry == 0 ? 0.0 : UnitRuleCost(*entry, era);
-}
-
-// Returns the mean rule cost of the acting civilization's reference military types (the value file's
-// ReferenceUnitTypes, which the grade's typical unit also reads), or 0 when there are none.
-double ComputeUnitCostReference(i8 player)
-{
-    const CvPlayerAI& owner = GET_PLAYER(static_cast<PlayerTypes>(player));
-    std::vector<UnitTypes> types;
-    ReferenceUnitTypes(owner, types);
-    if (types.empty()) return 0.0;
-    double total = 0.0;
-    for (UnitTypes type : types) total += RuleProductionCost(type, owner.GetCurrentEra());
-    return total / static_cast<double>(types.size());
-}
-
 // Answers whether a unit standing on a plot would be embarked there.
 bool EmbarkedAt(const CvUnit& unit, const CvPlot& plot)
 {
@@ -838,7 +817,7 @@ i16 TokenMap::CityOf(const CityRef& city) const
 }
 
 // Creates an adapter with no decision.
-LocalTokenAdapter::LocalTokenAdapter() : context_(0), player_(-1), team_(-1), unitCostReference_(0.0), goldScale_(0.0),
+LocalTokenAdapter::LocalTokenAdapter() : context_(0), player_(-1), team_(-1), typicalWorth_(0.0), goldScale_(0.0),
     root_(0)
 {
     std::memset(&decision_, 0, sizeof(decision_));
@@ -1305,18 +1284,42 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
     // Economic references, frozen at the root. Every city value divides by the acting player's mean
     // city value, so all owners' cities share one scale. Every gold column divides by the gold scale, the
     // divisor of the tactical grade's treasury term, so gold reads in the target's unit. A scored request takes
-    // the label's frozen scale.
-    unitCostReference_ = ComputeUnitCostReference(player_);
+    // the label's frozen scale. Unit prices and the unit base divide by the typical unit worth: the scoring
+    // reference's frozen one for the evaluated player, else the current one.
+    double workerCost = 0.0, unitBase = 0.0, goldPerValue = 0.0;
+    std::map<UnitRef, double> rosterPrices;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
-    if (labeled) goldScale_ = *request.markers->labelGoldScale;
-    else if (request.markers && request.markers->reference)
-        goldScale_ = RequestGoldScale(staged, player_, std::vector<UnitRef>(roster.begin(), roster.end()),
-            request.markers->reference);
+    if (scoringReference) typicalWorth_ = scoringReference->typicalUnitValue;
     else
 #endif
-        goldScale_ = CurrentGoldScale(player_, roster);
+    {
+        ReferenceUnitScales(acting, typicalWorth_, goldPerValue);
+        workerCost = CurrentWorkerCost();
+    }
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+    if (labeled)
+    {
+        unitBase = request.markers->labelUnitBase;
+        goldScale_ = *request.markers->labelGoldScale;
+    }
+    else if (scoringReference)
+    {
+        unitBase = RequestUnitBase(staged, player_, std::vector<UnitRef>(roster.begin(), roster.end()), scoringReference);
+        goldScale_ = unitBase * scoringReference->goldPerValue;
+    }
+    else
+#endif
+    {
+        unitBase = CurrentUnitBase(player_, roster, &rosterPrices);
+        goldScale_ = unitBase * goldPerValue;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+        // Opponents use current unit prices but the evaluated player's frozen gold terms.
+        if (request.markers && request.markers->reference)
+            goldScale_ = RequestGoldScale(staged, player_, std::vector<UnitRef>(roster.begin(), roster.end()),
+                request.markers->reference);
+#endif
+    }
     const int actingPlunderModifier = acting.GetPlayerTraits()->GetPlunderModifier();
-    const int actingEra = GET_PLAYER(static_cast<PlayerTypes>(player_)).GetCurrentEra();
     double actingCityTotal = 0.0;
     int actingCityCount = 0;
     int cityIndex = 0;
@@ -1368,11 +1371,25 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
 #endif
             facts.army = facts.owned && unit->getArmyID() != -1;
             facts.trade = false;
-            const double cost = RuleProductionCost(unit->getUnitType(), actingEra);
-            facts.truthValueKnown = unitCostReference_ > 0.0 && cost > 0.0;
-            facts.truthValue = facts.truthValueKnown ? static_cast<f32>(cost / unitCostReference_) : 0.0f;
-            facts.valueKnown = facts.visible && facts.truthValueKnown;
-            facts.value = facts.valueKnown ? facts.truthValue : 0.0f;
+            // Returns the unit's price over the typical worth with a founding unit's cost read from one player.
+            const auto price = [&](i8 founderPayer) -> f32
+            {
+                if (typicalWorth_ <= 0.0) return 0.0f;
+#ifdef VOX_SIMULATOR_GENERATED_HEADER
+                if (scoringReference) return static_cast<f32>(
+                    UnitFullWorth(staged, *unit->BoundRecord(), *scoringReference, founderPayer) / typicalWorth_);
+#endif
+                const auto cached = rosterPrices.find(ref);
+                if (cached != rosterPrices.end()) return static_cast<f32>(cached->second / typicalWorth_);
+                return static_cast<f32>(
+                    CurrentUnitWorth(*unit, player_, founderPayer, typicalWorth_, workerCost) / typicalWorth_);
+            };
+            facts.valueKnown = typicalWorth_ > 0.0;
+            facts.truthValue = price(ref.owner);
+            // A foreign owner's founding cost is hidden, so the actor's tokens use our own. Our units' two prices
+            // match, and reward-only tokens get no truth row and keep the owner's.
+            facts.value = pass == 0 && !facts.owned && IsFoundingType(unit->getUnitInfo())
+                ? price(player_) : facts.truthValue;
             map_.unitByRef[ref] = static_cast<i16>(units_.size());
             map_.units.push_back(ref);
             units_.push_back(facts);
@@ -1533,6 +1550,8 @@ bool LocalTokenAdapter::Begin(const PolicyContext& staged, const CvTacticalPosit
     else
 #endif
         decision_.ground_base = static_cast<f32>(GradeGroundBase(static_cast<u32>(rosterLineages.size()), land));
+    // The army total the label's unit losses divide by, in typical units like every unit value.
+    if (typicalWorth_ > 0.0) decision_.unit_base = static_cast<f32>(unitBase / typicalWorth_);
     // Root knowledge fixes these rates for the plan, including when a later node kills the unit.
     // Emit by unit token and combat class code. The codes must fit the contract's fixed range.
     if (GC.getNumUnitCombatClassInfos() + 2 > kCombatClassCodes)
@@ -1720,7 +1739,6 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     const CvUnit& unit = *ActorUnit(facts.ref);
     const bool visible = truth || facts.visible;
     const bool remembered = !truth && facts.remembered;
-    const bool valueKnown = truth ? facts.truthValueKnown : facts.valueKnown;
     std::memset(row, 0, sizeof(*row));
     u32 flags = 0;
     i32 plot = facts.rootPlot;
@@ -1778,11 +1796,12 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
         return false;
     }
     row->hp = ClampUnsigned<u16>(hp, 65535);
+    // The full movement allowance is public for every unit.
+    row->max_moves = ClampUnsigned<u16>(unit.maxMoves(), 65535);
     if (facts.owned)
     {
         flags |= UNIT_BUDGETS_KNOWN;
         row->moves = ClampUnsigned<u16>(moves, 65535);
-        row->max_moves = ClampUnsigned<u16>(unit.maxMoves(), 65535);
         row->attacks = ClampUnsigned<u8>(attacks, 255);
     }
     if (project)
@@ -1806,20 +1825,22 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
     row->max_hp = ClampUnsigned<u16>(unit.GetMaxHitPoints(), 65535);
     if (facts.owned || visible) flags |= UNIT_VISIBLE;
     if (remembered) flags |= UNIT_REMEMBERED;
+    // Strength, range and attacks follow the same boundary as level and abilities: native danger reads the real unit,
+    // so remembered units show them too.
+    row->range = ClampUnsigned<u8>(unit.GetRange(), 255);
+    row->combat = ClampUnsigned<u8>(unit.GetBaseCombatStrength(), 255);
+    row->ranged_combat = ClampUnsigned<u8>(unit.GetBaseRangedCombatStrength(), 255);
+    row->max_attacks = ClampUnsigned<u8>(unit.getNumAttacks(), 255);
     if (facts.owned || visible)
     {
         const CvPlot& at = *GC.getMap().plotByIndex(plot);
         flags |= UNIT_STATS_KNOWN;
-        row->range = ClampUnsigned<u8>(unit.GetRange(), 255);
         row->sight_range = ClampUnsigned<u8>(unit.visibilityRange(false), 255);
         row->sight_range_embarked = ClampUnsigned<u8>(unit.visibilityRange(true), 255);
-        row->combat = ClampUnsigned<u8>(unit.GetBaseCombatStrength(), 255);
-        row->ranged_combat = ClampUnsigned<u8>(unit.GetBaseRangedCombatStrength(), 255);
         // The movement a pillage costs, as CvUnit::pillage charges it.
         const int denominator = decision_.move_denominator;
         row->pillage_cost = ClampUnsigned<u8>(unit.hasFreePillageMove() ? 0
             : unit.HasHalfPillageMove() ? denominator / 2 : denominator, 255);
-        row->max_attacks = ClampUnsigned<u8>(unit.getNumAttacks(), 255);
         row->same_tile_heal = ClampI8(unit.getSameTileHeal());
         row->adjacent_tile_heal = ClampI8(unit.getAdjacentTileHeal());
         row->heal_on_kill = ClampI8(unit.getHPHealedIfDefeatEnemy());
@@ -1851,7 +1872,7 @@ bool LocalTokenAdapter::EncodeUnit(size_t token, const CvTacticalPosition& node,
         if (unit.isSetUpForRangedAttack() && !moved) flags |= UNIT_SET_UP_RANGED;
         if (unit.IsFortified() && !moved) flags |= UNIT_FORTIFIED;
     }
-    if (valueKnown)
+    if (facts.valueKnown)
     {
         flags |= UNIT_VALUE_KNOWN;
         row->value = truth ? facts.truthValue : facts.value;

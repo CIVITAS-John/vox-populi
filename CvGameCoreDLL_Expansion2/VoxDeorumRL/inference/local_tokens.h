@@ -32,8 +32,9 @@ std::string WalkFailureText(DecisionStatus status, const DecisionFailure& failur
 
 // Covers the token selection rule and constants, coordinates, enums, legality mapping, and schemas. Version 32
 // adds pillage, sight, withdrawal and capture facts, splits tile defense by side, packs narrower columns and forecasts
-// retreats and signed damage taken.
-const u32 kAdapterVersion = 32;
+// retreats and signed damage taken. Version 33 prices every unit as the grade does, adds the unit base, and shows
+// maximum movement for every unit and the strength, range and attacks of remembered ones.
+const u32 kAdapterVersion = 33;
 // Covers the reward view rules: its own tokens and the truth rows. A rollout template's collector.viewContract
 // must name it.
 const u32 kRewardViewVersion = 3;
@@ -79,10 +80,11 @@ struct RequestMarkers
     const GradeReference* reference = 0;
     std::optional<u8> goldOverride;
     bool rewardView = false;
-    // The admitted label's roster, gold divisor, GradeGroundBase, and each area plot's ground stake by plot index, shared
-    // by all roots of its engagement. labelGoldScale marks a labeled request.
+    // The admitted label's roster, gold divisor, army value, GradeGroundBase, and each area plot's ground stake by
+    // plot index, shared by all roots of its engagement. labelGoldScale marks a labeled request.
     std::set<UnitRef> rosterLineages;
     std::optional<double> labelGoldScale;
+    double labelUnitBase = 0.0;
     double labelGroundBase = 0.0;
     std::map<i32, double> labelGroundStakes;
 };
@@ -363,8 +365,8 @@ public:
     bool CommandToLegal(const PolicyCommand& command, LegalRow* row) const;
     // Maps one mask row back to the command it names at a node.
     bool RowToCommand(const CvTacticalPosition& node, const LegalRow& row, PolicyCommand* command) const;
-    // Returns the root unit replacement-cost reference C, or 0 when unknown.
-    double UnitCostReference() const { return unitCostReference_; }
+    // Returns the root typical unit worth, the divisor of every unit value and the unit base, or 0 when unknown.
+    double TypicalWorth() const { return typicalWorth_; }
     // Returns the root gold scale G, the divisor of every gold column, or 0 when unknown.
     double GoldScale() const { return goldScale_; }
     // Returns the staged context the decision was selected from.
@@ -411,10 +413,10 @@ private:
         bool army;
         // The caravan of a route with trade_steps rows.
         bool trade;
+        // Full price over the typical unit worth, with the actor's founding cost and, for the reward view,
+        // the owner's.
         bool valueKnown;
         f32 value;
-        // The value the reward view shows.
-        bool truthValueKnown;
         f32 truthValue;
     };
     // Root facts of one trade route the tokens show: its caravan token, owner, domain, the plots of the cities whose
@@ -538,7 +540,7 @@ private:
     std::vector<TileFacts> tiles_;
     std::vector<UnitFacts> units_;
     std::vector<CityFacts> cities_;
-    double unitCostReference_;
+    double typicalWorth_;
     double goldScale_;
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     // A labeled request's frozen ground stakes by plot (RequestMarkers::labelGroundStakes), which RootGround reads in

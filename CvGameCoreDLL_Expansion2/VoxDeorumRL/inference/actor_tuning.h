@@ -6,3 +6,6 @@
 const double groundUnitWeight = 1.0;
 // The native personality flavor maximum, which maps onto the 0 to 100 grading scale.
 const int gradePersonalityFlavorMaximum = 10;
+// A removed Great Person is worth this many typical reference military units, or this many Workers
+// when the reference has no typical military unit value.
+const double gradeGreatPersonValueMultiple = 2.0;

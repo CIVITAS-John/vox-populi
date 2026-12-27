@@ -13,27 +13,124 @@
 #include <algorithm>
 #include <set>
 
-// Use current upgrade readiness and health, in stable roster order.
-double CurrentGoldScale(i8 player, const std::set<UnitRef>& roster)
+namespace {
+// Reads a unit entry's civilian facts, leaving the Great Person and founder cost facts to the caller.
+UnitPriceFacts EntryPriceFacts(const CvUnitEntry& type)
+{
+    UnitPriceFacts facts;
+    facts.combat = type.GetCombat();
+    facts.rangedCombat = type.GetRangedCombat();
+    facts.nukeDamageLevel = type.GetNukeDamageLevel();
+    facts.power = type.GetPower();
+    facts.productionCost = type.GetProductionCost();
+    facts.trade = type.IsTrade();
+    facts.spaceshipPart = type.GetSpaceshipProject() >= 0;
+    facts.greatPerson = false;
+    facts.founder = IsFoundingType(type);
+    facts.founderExtraCost = 0.0;
+    return facts;
+}
+}
+
+// Only founding types can have a different price for another payer.
+bool IsFoundingType(const CvUnitEntry& type)
+{
+    return type.IsFound() || type.IsFoundAbroad() || type.IsFoundMid() || type.IsFoundLate();
+}
+
+// Combat, ranged, nuclear, and powered types keep the military formula.
+bool IsPricedCivilian(const UnitPriceFacts& facts)
+{
+    return facts.combat <= 0 && facts.rangedCombat <= 0 && facts.nukeDamageLevel <= 0 && facts.power <= 0;
+}
+
+// Applies the civilian rows of the pricing rule in order: nothing, Great Person, founder, then raw cost.
+double CivilianWorth(const UnitPriceFacts& facts, double typicalWorth, double workerCost)
+{
+    if (!IsPricedCivilian(facts) || facts.trade || facts.spaceshipPart) return 0.0;
+    if (facts.greatPerson) return gradeGreatPersonValueMultiple * (typicalWorth > 0.0 ? typicalWorth : workerCost);
+    if (facts.founder)
+    {
+        if (facts.founderExtraCost > 0.0) return facts.founderExtraCost;
+        if (facts.productionCost > 0) return facts.productionCost;
+        return workerCost;
+    }
+    return facts.productionCost > 0 ? facts.productionCost : 0.0;
+}
+
+// Uses the Atomic Bomb's revised power for valuation while preserving captured power for every other unit.
+double ValuationBaseWorth(int power, int productionCost, int nukeDamageLevel)
+{
+    return UnitBaseWorth(nukeDamageLevel == 1 ? 3000 : power, productionCost);
+}
+
+// Prices a civilian by its facts, and a military unit by its level and current upgrade readiness.
+double CurrentUnitWorth(const CvUnit& unit, i8 actingPlayer, i8 founderPayer, double typicalWorth, double workerCost)
+{
+    const CvUnitEntry& type = unit.getUnitInfo();
+    UnitPriceFacts facts = EntryPriceFacts(type);
+    if (IsPricedCivilian(facts))
+    {
+        facts.greatPerson = unit.IsGreatPerson();
+        if (facts.founder)
+            facts.founderExtraCost = GET_PLAYER(static_cast<PlayerTypes>(founderPayer)).getUnitExtraCost(
+                static_cast<UnitClassTypes>(type.GetUnitClassType()));
+        return CivilianWorth(facts, typicalWorth, workerCost);
+    }
+    const double base = ValuationBaseWorth(facts.power, facts.productionCost, facts.nukeDamageLevel);
+    double worth = UnitWorth(base, unit.getLevel(), gradeSeniorityPerLevel);
+    if (unit.getOwner() != actingPlayer) return worth;
+    const UnitTypes target = unit.GetUpgradeUnitType();
+    if (target != NO_UNIT && unit.CanUpgradeRightNow(true))
+    {
+        const CvUnitEntry& next = *GC.getUnitInfo(target);
+        worth += UpgradePremium(base,
+            ValuationBaseWorth(next.GetPower(), next.GetProductionCost(), next.GetNukeDamageLevel()),
+            gradeUpgradeDiscount);
+    }
+    return worth;
+}
+
+// Takes the cheapest positive raw cost among class defaults that name a land civilian with the Worker AI role.
+double CurrentWorkerCost()
+{
+    double cost = 0.0;
+    for (int unitClass = 0; unitClass < GC.getNumUnitClassInfos(); ++unitClass)
+    {
+        const CvUnitClassInfo* info = GC.getUnitClassInfo(static_cast<UnitClassTypes>(unitClass));
+        const int unitType = info != 0 ? info->getDefaultUnitIndex() : -1;
+        const CvUnitEntry* type = unitType < 0 ? 0 : GC.getUnitInfo(static_cast<UnitTypes>(unitType));
+        if (type == 0 || !IsPricedCivilian(EntryPriceFacts(*type))) continue;
+        if (type->GetDomainType() != DOMAIN_LAND || type->GetDefaultUnitAIType() != UNITAI_WORKER ||
+            type->GetProductionCost() <= 0) continue;
+        if (cost == 0.0 || type->GetProductionCost() < cost) cost = type->GetProductionCost();
+    }
+    return cost;
+}
+
+// Sums current value at health in stable roster order, leaving civilians out.
+double CurrentUnitBase(i8 player, const std::set<UnitRef>& roster, std::map<UnitRef, double>* prices)
 {
     const CvPlayerAI& acting = GET_PLAYER(static_cast<PlayerTypes>(player));
-    double typical = 0.0, goldPerValue = 0.0;
-    ReferenceUnitScales(acting, typical, goldPerValue);
-    if (goldPerValue <= 0.0) return 0.0;
     double total = 0.0;
     for (const UnitRef& ref : roster)
     {
         if (ref.owner != player) continue;
         const CvUnit* unit = acting.getUnit(ref.id);
-        if (!unit || unit->isDelayedDeath()) continue;
-        const double base = UnitBaseWorth(unit->getUnitInfo());
-        double worth = UnitWorth(base, unit->getLevel(), gradeSeniorityPerLevel);
-        const UnitTypes target = unit->GetUpgradeUnitType();
-        if (target != NO_UNIT && unit->CanUpgradeRightNow(true))
-            worth += UpgradePremium(base, UnitBaseWorth(*GC.getUnitInfo(target)), gradeUpgradeDiscount);
+        if (!unit || unit->isDelayedDeath() || IsPricedCivilian(EntryPriceFacts(unit->getUnitInfo()))) continue;
+        const double worth = CurrentUnitWorth(*unit, player, player, 0.0, 0.0);
+        if (prices) (*prices)[ref] = worth;
         total += ValueAtDamage(worth, unit->getDamage(), unit->GetMaxHitPoints());
     }
-    return total * goldPerValue;
+    return total;
+}
+
+// Prices the current army at the current exchange rate.
+double CurrentGoldScale(i8 player, const std::set<UnitRef>& roster)
+{
+    double typical = 0.0, goldPerValue = 0.0;
+    ReferenceUnitScales(GET_PLAYER(static_cast<PlayerTypes>(player)), typical, goldPerValue);
+    return goldPerValue <= 0.0 ? 0.0 : CurrentUnitBase(player, roster) * goldPerValue;
 }
 
 // Maps a native personality flavor onto the 0 to 100 grading scale, clamped to 0 to 10 like the

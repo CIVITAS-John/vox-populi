@@ -19,7 +19,7 @@
 // row structs and the runtime schema both expand from these lists, so they cannot drift apart.
 #define VOX_LT_DECISION_COLUMNS(X) X(u8, flavor_risk) X(u8, flavor_occupation) X(u8, flavor_attrition) \
     X(u8, flavor_hold_city) X(u8, flavor_hold_ground) X(u8, flavor_gold) X(i16, target_tile) X(u8, march) X(u8, return_to_start) X(u8, parent_kind) \
-    X(f32, ground_base) X(u16, move_denominator) X(u8, action_families) X(u8, actor_sides) X(u16, actor_tiles) \
+    X(f32, ground_base) X(f32, unit_base) X(u16, move_denominator) X(u8, action_families) X(u8, actor_sides) X(u16, actor_tiles) \
     X(u16, actor_units) X(u16, actor_cities) X(u8, reward_view)
 #define VOX_LT_SIDE_COLUMNS(X) X(u8, rel)
 #define VOX_LT_TILE_MODEL_COLUMNS(X) X(i16, q) X(i16, r) X(u8, topology) X(u8, river_edges) X(u8, our_defense) \

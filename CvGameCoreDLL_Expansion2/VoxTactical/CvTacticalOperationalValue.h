@@ -24,7 +24,7 @@ int EnemyRollPer200(int iRisk);
 // The value floor k: the share of its worth a unit keeps at 0 HP, so it is lost only when the unit dies or is captured.
 // Damage loses the rest in proportion to the health lost. Changing it changes the grade and bumps its version.
 const double unitKillShare = 0.6;
-// The level premium per level above the first, as a share of the unit's base worth.
+// The growth of a unit's worth per level above the first: each level multiplies it by 1 plus this share.
 const double gradeSeniorityPerLevel = 0.1;
 // The ground weight parts GroundWeight adds to 1 and the plot defense share. Changing one changes the grade and the
 // local token's ground_weight.
@@ -51,7 +51,7 @@ const unsigned int groundHoldsNeutral = 4U;
 double UnitBaseWorth(int iPower, int iProductionCost);
 // Returns base worth for the unit entry.
 double UnitBaseWorth(const CvUnitEntry& kUnitEntry);
-// Returns a unit's worth F = B + S, where the level premium S adds fSeniorityPerLevel x B per level above the first.
+// Returns a unit's worth F = B x (1 + fSeniorityPerLevel)^(level - 1), with levels below the first counting as the first.
 double UnitWorth(double fBaseWorth, int iLevel, double fSeniorityPerLevel);
 // Returns a living unit's value: its worth times k + (1 - k) x its health share, with health clamped to 0..1.
 double ValueAtDamage(double fWorth, int iDamage, int iMaxHitPoints);
