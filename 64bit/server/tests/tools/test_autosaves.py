@@ -30,7 +30,7 @@ class Autosaves(unittest.TestCase):
             self.assertEqual(civ5save.parse_header(first.read_bytes())[0]['turn'], 2)
             self.assertEqual(civ5save.parse_header(second.read_bytes())[0]['turn'], 4)
             second.unlink()
-            subprocess.run(cmd + ['--load', str(first), '--run', str(Path(tmp) / 'continued'), '--turns', '6'],
+            subprocess.run(cmd + ['--load', str(first), '--run', str(Path(tmp) / 'continued'), '--turns', '7'],
                            check=True, timeout=300)
             self.assertEqual(civ5save.parse_header(first.read_bytes())[0]['turn'], 6)
             self.assertEqual(civ5save.parse_header(second.read_bytes())[0]['turn'], 4)
