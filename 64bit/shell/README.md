@@ -238,6 +238,37 @@ fake image, called once per frame; `--fake-uv-every N`, `--uv-work-us N`, `--fak
 `fault_test=uv`, and `bin\lockstep_server.exe`. Tests: `tests/test_lockstep.py` (needs `C5_FRAME_BUILD` = an output of
 `frame\build.cmd` for the ring cases).
 
+### Slow camera frames
+
+For a drag test, use the instrumented x86 proxy and compositor together with their
+`shell_composite.sha256`. The normal VD desktop bundle uses the stock proxy. In
+`shell_composite.ini` set `[composite]` → `lockstep_probe=1` before starting the game.
+Keep the same cap and lockstep settings. Check `vpproxy.log` for `plot timing for lockstep_probe available`
+and `shell_composite.log` for `lsprobe: hook ENABLED`. On Steam 26577625, check the
+`lsprobe: EXE timers on` line for each timer's status. Build 4390913 skips both EXE timers.
+
+Each `lsprobe slow:` line describes one target Present interval of at least 50 ms.
+Use `frame` to find the corresponding row in `shell_composite.lsprobe.csv`.
+Times are wall milliseconds. A missing boundary gives -1. A zero call count means no samples.
+
+* `ft_ms` uses the same boundaries as the stats line. It equals `prev_hook_ms` (previous
+  Present hook work) + `cap_ms` + `present_ms` (the previous Present or Present1 call)
+  + `game_ms` (return to the next Present entry).
+* For the default tagged insertion, `game_ms` splits into `pre_comp_ms`, `comp_ms`
+  (including `wait_ms`) and `post_comp_ms`. `exec_ms` and `exec_max_ms` measure the
+  total and longest immediate ExecuteCommandList calls on this thread.
+* `camera_ms` measures the controller inside the time before UpdateViews (`pre_view_ms`).
+  `view_ms` includes camera publication and view listeners. `view_to_comp_ms` starts at
+  the last UpdateViews return. With one update these three phases (pre-view, view and
+  view-to-composition) add up to `pre_comp_ms`.
+* `get_ms` covers GetPlot, and `getter_ms` covers the plot block's six render getters.
+  Both include local answers and forwarding. `plot_nonbatch_ms` subtracts batch IPC
+  from their combined time. `plot_rpc_ms` counts non-batch IPC for GetPlot, GetPlotByIndex
+  and ICvPlot1, including forwarded getters. `plot_rpc_method` identifies the longest call
+  in the build's `vp_ids.gen.h`. Plot and execution times overlap the phases above.
+
+Return `lockstep_probe` to 0 after the comparison. Timing every plot adds clock reads.
+
 ## Error paths and their tests
 
 Issue 3013 (2026-11-11). Every validation and failure path of the native code and the Python tools in `shell/`, and the

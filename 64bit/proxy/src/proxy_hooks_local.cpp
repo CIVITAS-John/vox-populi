@@ -4,6 +4,7 @@
 // research/03-dll-engine-boundary/proxy-design.md section 16; the purity of every mirrored getter:
 // proxy/model/pure-methods.tsv (issue 2701, [C] from the DLL source at the pin).
 #include "proxy_local.h"
+#include "proxy_plot_probe.h"  // Vox Deorum: lockstep_probe
 #include "proxy_rt_internal.h"
 #include "vp_ids.gen.h"
 #include "proxy_ifaces.gen.h"
@@ -370,6 +371,7 @@ bool ProxyHook_ICvPlayer3_HasTurnTimerExpired(Proxy_ICvPlayer3& self)
 // the server as well and compares).
 ICvPlot1* ProxyHook_ICvMap1_GetPlot(const Proxy_ICvMap1& self, int iX, int iY)
 {
+	ProxyPlotTimer timer(true);  // Vox Deorum: include local answers and fallbacks
 	void* p_ = ProxyLocal::PlotAnswer(kM_ICvMap1_GetPlot, self.ProxyHandle(), iX, iY);
 	if (p_ != ProxyLocal::kCross) return static_cast<ICvPlot1*>(p_);
 	return ProxyFwd_ICvMap1_GetPlot(self, iX, iY);
@@ -377,6 +379,7 @@ ICvPlot1* ProxyHook_ICvMap1_GetPlot(const Proxy_ICvMap1& self, int iX, int iY)
 
 TerrainTypes ProxyHook_ICvPlot1_GetTerrainType(const Proxy_ICvPlot1& self)
 {
+	ProxyPlotTimer timer;  // Vox Deorum: include local answers and fallbacks
 	struct F
 	{
 		const Proxy_ICvPlot1& s;
@@ -393,6 +396,7 @@ TerrainTypes ProxyHook_ICvPlot1_GetTerrainType(const Proxy_ICvPlot1& self)
 
 FeatureTypes ProxyHook_ICvPlot1_GetFeatureType(const Proxy_ICvPlot1& self)
 {
+	ProxyPlotTimer timer;  // Vox Deorum: include local answers and fallbacks
 	struct F
 	{
 		const Proxy_ICvPlot1& s;
@@ -409,6 +413,7 @@ FeatureTypes ProxyHook_ICvPlot1_GetFeatureType(const Proxy_ICvPlot1& self)
 
 ImprovementTypes ProxyHook_ICvPlot1_GetImprovementType(const Proxy_ICvPlot1& self)
 {
+	ProxyPlotTimer timer;  // Vox Deorum: include local answers and fallbacks
 	struct F
 	{
 		const Proxy_ICvPlot1& s;
@@ -425,6 +430,7 @@ ImprovementTypes ProxyHook_ICvPlot1_GetImprovementType(const Proxy_ICvPlot1& sel
 
 FogOfWarModeTypes ProxyHook_ICvPlot1_GetActiveFogOfWarMode(const Proxy_ICvPlot1& self)
 {
+	ProxyPlotTimer timer;  // Vox Deorum: include local answers and fallbacks
 	struct F
 	{
 		const Proxy_ICvPlot1& s;
@@ -441,6 +447,7 @@ FogOfWarModeTypes ProxyHook_ICvPlot1_GetActiveFogOfWarMode(const Proxy_ICvPlot1&
 
 bool ProxyHook_ICvPlot1_IsRiver(const Proxy_ICvPlot1& self)
 {
+	ProxyPlotTimer timer;  // Vox Deorum: include local answers and fallbacks
 	struct F
 	{
 		const Proxy_ICvPlot1& s;
@@ -457,6 +464,7 @@ bool ProxyHook_ICvPlot1_IsRiver(const Proxy_ICvPlot1& self)
 
 bool ProxyHook_ICvPlot1_IsRevealed(const Proxy_ICvPlot1& self, TeamTypes eTeam, bool bDebug)
 {
+	ProxyPlotTimer timer;  // Vox Deorum: include local answers and fallbacks
 	struct F
 	{
 		const Proxy_ICvPlot1& s;

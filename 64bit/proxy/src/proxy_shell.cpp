@@ -32,6 +32,7 @@
 // Test switches: the 9040 markers (crashlogs\shell.helper, crashlogs\viewmask.enabled with keep= / clear=), their logs
 // and the once-a-minute read-back. Toolchain: clang-cl -m32, VC9 headers. x86 only (pointers are DWORDs).
 #include "proxy_shell.h"
+#include "proxy_plot_probe.h"
 #include "proxy_queue_guard.h"  // ticket 0492
 #include "proxy_kbhook.h"       // ticket 0720
 #include "proxy_thread_stop.h"  // ticket 0812
@@ -42,6 +43,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// Vox Deorum: resolved once per boot. Stock compositors have no plot probe.
+VPPlotProbeFn g_plotProbe = NULL;
 
 namespace ProxyRtInt  // proxy_rt_internal.h (declared here so that the offline unit test needs no generated header)
 {
@@ -2456,6 +2460,9 @@ void OnBoot()
 		{
 			// ticket 0697: the composite's last pacing lines at a Fatal (FlushCompositeTotals); known before the sink is passed,
 			// so a hung report that comes at once still finds it
+			// Vox Deorum: the compositor owns the thread-local storage and the live enable switch.
+			g_plotProbe = (VPPlotProbeFn)GetProcAddress(h, "VPShell_PlotProbe");
+			ProxyRtInt::Log("shell: plot timing for lockstep_probe %s", g_plotProbe ? "available" : "unavailable");
 			g_flushTotals = (FlushTotalsFn)GetProcAddress(h, "VPShell_FlushTotals");
 			InterlockedExchange(&g_flushLoaded, 1);
 			ProxyRtInt::Log(g_flushTotals ? "shell: the composite has VPShell_FlushTotals: a fatal end writes its pacing totals (ticket 0697)"

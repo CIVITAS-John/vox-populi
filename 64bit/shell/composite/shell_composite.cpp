@@ -54,6 +54,7 @@
 #include <new>
 #include "shell_shared.h"
 #include "exe_camera.h"
+#include "vp_plot_probe.h"  // Vox Deorum: lockstep_probe
 #include "bake_tap.h"
 #include "water_tap.h"       // epic 3600, issue 3603: the water mesh tap
 #include "overlay_tap.h"     // epic 0167, issue 3703: the Terrain Overlay target tap
@@ -1555,6 +1556,122 @@ static int g_lsNoUv, g_lsNoSc, g_lsUvMulti;
 // Issue 3304: the hook is also the lockstep publish point. g_lsOn = the hook is enabled (lockstep_probe=1 or lockstep=1);
 // the probe's rows are recorded only with lockstep_probe=1 (LsRows).
 static inline bool LsRows() { return g_lsOn && g_cfg.lockstepProbe; }
+// Vox Deorum: one interval is exactly the ft sample: entry of target Present N-1 to entry of N.
+// Thread-local so calls on recording workers cannot inflate the main thread's costs.
+struct DragFrame
+{
+	int64_t start, cap, present, returned;
+	int64_t camera, views, viewStart, viewEnd, compStart, compEnd, exec, execMax;
+	uint32_t cameras, updates;
+	VPPlotProbe plots;
+};
+static __declspec(thread) DragFrame t_drag;
+
+// Vox Deorum: the proxy sees only the timer of a thread which presented the target.
+extern "C" __declspec(dllexport) VPPlotProbe* __cdecl VPShell_PlotProbe()
+{
+	return t_drag.start && LsRows() ? &t_drag.plots : nullptr;
+}
+
+// Vox Deorum: GameViewState::UpdateViews and the controller's Update(float) are x86 thiscall.
+typedef void (__thiscall *ViewUpdate)(void*);
+typedef void (__thiscall *CameraUpdate)(void*, float);
+static ViewUpdate g_viewUpdate;
+static CameraUpdate g_cameraUpdate;
+
+// Vox Deorum: include the inverse loop, camera publication and the views listeners.
+static void __fastcall TimeViews(void* self, void*)
+{
+	const int64_t start = Qpc();
+	g_viewUpdate(self);
+	const int64_t end = Qpc();
+	if (!t_drag.updates++) t_drag.viewStart = start;
+	t_drag.viewEnd = end;
+	t_drag.views += end - start;
+}
+
+// Vox Deorum: time the controller, including pan, zoom and wrap, before UpdateViews.
+static void __fastcall TimeCamera(void* self, void*, float dt)
+{
+	const int64_t start = Qpc();
+	g_cameraUpdate(self, dt);
+	t_drag.camera += Qpc() - start;
+	++t_drag.cameras;
+}
+
+// Vox Deorum: find the controller call immediately before the known UpdateViews call in
+// UpdateWorldCamera (camera-and-picking.md). Bound the search by its forest update site.
+// Require the float argument load at the callee and the exact pair of calls on the same GVS.
+static void* CameraController(const unsigned char* views)
+{
+	__try
+	{
+		const auto forest = (const unsigned char*)VpExeAddr(VPCamBuild(), VPX_forest_update_call, g_exeBase);
+		for (auto p = forest - 1024; p + 12 <= forest; ++p)
+		{
+			if (p[0] != 0xe8 || p[5] != 0x8b || p[6] != 0xce || p[7] != 0xe8) continue;
+			if (p + 12 + *(const int32_t*)(p + 8) != views) continue;
+			const auto target = p + 5 + *(const int32_t*)(p + 1);
+			if (!memcmp(target, "\xf3\x0f\x10\x44\x24\x04", 6)) return (void*)target;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
+	return nullptr;
+}
+
+// Vox Deorum: use only the validated Steam 26577625 image. 4390913 cannot accept EXE code hooks.
+// The original DX helper probe and lockstep publish run independently of either optional timer.
+static void DragHooks(bool want)
+{
+	if (g_camValidated != 1 || VPCamBuild() != kVpExeBuild26577625 || g_exeBase != (uintptr_t)GetModuleHandleW(nullptr)) return;
+	static bool tried, enabled;
+	static void* views;
+	static void* controller;
+	if (want && !tried)
+	{
+		tried = true;
+		views = (void*)VpExeAddr(VPCamBuild(), VPX_cam_fn_updateviews, g_exeBase);
+		controller = CameraController((const unsigned char*)views);
+		if (MH_CreateHook(views, (void*)TimeViews, (LPVOID*)&g_viewUpdate) != MH_OK) views = nullptr;
+		if (controller && MH_CreateHook(controller, (void*)TimeCamera, (LPVOID*)&g_cameraUpdate) != MH_OK) controller = nullptr;
+	}
+	if (want == enabled) return;
+	enabled = want;
+	auto change = want ? MH_EnableHook : MH_DisableHook;
+	Log("lsprobe: EXE timers %s: controller=%s views=%s", want ? "on" : "off",
+		controller ? MH_StatusToString(change(controller)) : "unavailable",
+		views ? MH_StatusToString(change(views)) : "unavailable");
+}
+
+// Vox Deorum: queued log only for slow frames. Attribute the previous hook, cap and DXGI call
+// to this interval. Missing milestones are -1; query and command-list times overlap the phases.
+static void DragPresent(int64_t now, int64_t wait)
+{
+	DragFrame& d = t_drag;
+	if (d.start && d.start == g_prevPresentQpc && d.returned && QpcToMs(now - d.start) >= 50)
+	{
+		const VPPlotProbe& p = d.plots;
+		const bool comp = d.compStart >= d.returned && d.compEnd >= d.compStart;
+		const bool view = d.viewStart >= d.returned && d.viewEnd <= now;
+		Log("lsprobe slow: frame=%lld ft_ms=%.3f prev_hook_ms=%.3f cap_ms=%.3f present_ms=%.3f game_ms=%.3f "
+			"pre_view_ms=%.3f camera_n=%u camera_ms=%.3f view_n=%u view_ms=%.3f view_to_comp_ms=%.3f "
+			"pre_comp_ms=%.3f comp_ms=%.3f post_comp_ms=%.3f wait_ms=%.3f exec_ms=%.3f exec_max_ms=%.3f "
+			"get_n=%u get_ms=%.3f getter_n=%u getter_ms=%.3f batch_n=%u batch_ms=%.3f plot_nonbatch_ms=%.3f "
+			"plot_rpc_n=%u plot_rpc_ms=%.3f plot_rpc_max_ms=%.3f plot_rpc_method=0x%08X",
+			g_frameIndex, QpcToMs(now - d.start), QpcToMs(d.cap - d.start), QpcToMs(d.present - d.cap),
+			QpcToMs(d.returned - d.present), QpcToMs(now - d.returned),
+			view ? QpcToMs(d.viewStart - d.returned) : -1., d.cameras, QpcToMs(d.camera), d.updates, QpcToMs(d.views),
+			view && comp && d.compStart >= d.viewEnd ? QpcToMs(d.compStart - d.viewEnd) : -1.,
+			comp ? QpcToMs(d.compStart - d.returned) : -1., comp ? QpcToMs(d.compEnd - d.compStart) : -1.,
+			comp ? QpcToMs(now - d.compEnd) : -1., QpcToMs(wait), QpcToMs(d.exec), QpcToMs(d.execMax),
+			p.gets, QpcToMs(p.getTicks), p.getters, QpcToMs(p.getterTicks), p.batches, QpcToMs(p.batchTicks),
+			QpcToMs(p.getTicks + p.getterTicks - p.batchTicks), p.calls, QpcToMs(p.callTicks),
+			QpcToMs(p.longestTicks), p.longestMethod);
+	}
+	d = {};
+	d.start = now;
+}
+
 static volatile LONG g_lkWant;           // the render thread's verdict at its last Present: publish at UpdateViews
 static void SafeLkPublishAtUv();         // below (lockstep section)
 
@@ -1641,6 +1758,7 @@ static void LsApply(const Config& c, bool mhOk)
 			g_lsDll, target, b[0], b[1], b[2], b[3], b[4], (uint32_t)g_lsRetUv, (uint32_t)g_lsInvView0);
 	}
 	if (g_lsState != 1) return;
+	DragHooks(want && c.lockstepProbe);  // Vox Deorum: optional EXE timing only
 	bool on = g_lsOn != 0;
 	if (want == on) return;
 	MH_STATUS st = want ? MH_EnableHook(g_lsTarget) : MH_DisableHook(g_lsTarget);
@@ -1652,6 +1770,9 @@ static void LsApply(const Config& c, bool mhOk)
 // handling (the insertion, if this list is the one).
 static void LsOnExec(uint32_t bits, int64_t t0, int64_t t1, int64_t t2)
 {
+	// Vox Deorum: driver time in immediate command-list submissions, outside insertion.
+	t_drag.exec += t1 - t0;
+	t_drag.execMax = std::max(t_drag.execMax, t1 - t0);
 	if (!g_lsFirstExec) g_lsFirstExec = t0;
 	if ((bits & (TAG_CLEAR_BB | TAG_CLEAR_DSV)) == (TAG_CLEAR_BB | TAG_CLEAR_DSV) && !g_lsScBefore)
 	{
@@ -4201,6 +4322,9 @@ static void Composite(ID3D11RenderTargetView* rtv)
 
 static void SafeComposite(ID3D11RenderTargetView* rtv)
 {
+	// Vox Deorum: the real insertion, including the lockstep wait, independent of the clear tag.
+	const bool probe = LsRows();
+	if (probe) t_drag.compStart = Qpc();
 	t_inComposite = 1;
 	__try { Composite(rtv); }
 	__except (EXCEPTION_EXECUTE_HANDLER)
@@ -4210,6 +4334,7 @@ static void SafeComposite(ID3D11RenderTargetView* rtv)
 		Log("EXCEPTION 0x%08X inside composite - composite disabled, hooks pass through", GetExceptionCode());
 	}
 	t_inComposite = 0;
+	if (probe) t_drag.compEnd = Qpc();  // Vox Deorum: close even on a refused insertion
 }
 
 // inlist: the immediate-context part (poll, acquire + copy into the local texture) before the list that samples it runs
@@ -5870,6 +5995,9 @@ static void OnPresent(IDXGISwapChain* sc)
 	}
 	if (!g_target && !AdoptTarget(sc, g_frameIndex ? "after the old target fell silent" : "first presenting swap chain")) return;
 	g_lastTargetPresent = now;
+	// Vox Deorum: finish the interval before the Present taps, which belong to the next one.
+	if (LsRows()) DragPresent(now, g_lkCur.wait1 - g_lkCur.wait0);
+	else if (t_drag.start) t_drag = {};
 	g_presentTid = GetCurrentThreadId();   // issue 3304: the UpdateViews publish must run on this thread
 	MaybeFault(2);
 	SafeCamOnPresent();
@@ -6164,9 +6292,13 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags);
 	t_inPresent = 1;
 	SafeOnPresent(sc);
+	// Vox Deorum: separate the cap from time inside the real Present.
+	const bool probe = LsRows() && sc == g_target;
+	if (probe) t_drag.cap = Qpc();
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
+	if (probe) t_drag.present = Qpc();
 	HRESULT hr = tr(sc, sync, flags);
-	if (LsRows() && sc == g_target) g_lsPrevRet = Qpc();
+	if (probe) g_lsPrevRet = t_drag.returned = Qpc();
 	t_inPresent = 0;
 	return hr;
 }
@@ -6177,9 +6309,13 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags, pp);
 	t_inPresent = 1;
 	SafeOnPresent((IDXGISwapChain*)sc);
+	// Vox Deorum: separate the cap from time inside the real Present1.
+	const bool probe = LsRows() && (IDXGISwapChain*)sc == g_target;
+	if (probe) t_drag.cap = Qpc();
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
+	if (probe) t_drag.present = Qpc();
 	HRESULT hr = tr(sc, sync, flags, pp);
-	if (LsRows() && (IDXGISwapChain*)sc == g_target) g_lsPrevRet = Qpc();
+	if (probe) g_lsPrevRet = t_drag.returned = Qpc();
 	t_inPresent = 0;
 	return hr;
 }

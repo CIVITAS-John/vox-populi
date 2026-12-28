@@ -304,6 +304,33 @@ def decode_shot(run, x, y):
 # ---------------------------------------------------------------------------------------------------------------
 # publish -> wait -> exact
 
+def test_slow_frame_before_composition(lrun):
+    """Vox Deorum: 70 ms after the camera publish belongs before insertion in that same Present interval."""
+    lrun.set_ini(**INI_EXACT, lockstep_probe="1")
+    lrun.start_lockstep_server(seconds=SERVER_S)
+    lrun.start_host(*HOST, "--fake-exe-build", "26577625", "--uv-work-us", "70000", seconds=4)
+    lines = lrun.finish()
+    path = lrun.dir / "shell_composite.lsprobe.csv"
+    rows = csv.DictReader(path.read_text().splitlines()[1:])
+    present = {int(r["frame"]): int(r["t_present"]) for r in rows if r.get("t_present")}
+    freq = qpc_freq(lrun)
+    checked = 0
+    for line in lines:
+        if "lsprobe slow:" not in line:
+            continue
+        d = {k: float(v) for k, v in re.findall(r"(\w+)=(-?[\d.]+)", line)}
+        frame = int(d["frame"])
+        if frame not in present or frame - 1 not in present or d["comp_ms"] < 0:
+            continue
+        ft = (present[frame] - present[frame - 1]) * 1000 / freq
+        assert d["ft_ms"] == pytest.approx(ft, abs=0.001)
+        assert d["game_ms"] == pytest.approx(d["pre_comp_ms"] + d["comp_ms"] + d["post_comp_ms"], abs=0.003)
+        assert ft == pytest.approx(d["prev_hook_ms"] + d["cap_ms"] + d["present_ms"] + d["game_ms"], abs=0.003)
+        if d["pre_comp_ms"] >= 69:
+            checked += 1
+    assert checked > 0, "no frame captured the simulated delay before composition"
+
+
 @pytest.mark.parametrize("build,dll", [("4390913", "d3dx9_42.dll"), ("26577625", "d3dx9_43.dll")])
 def test_publish_at_updateviews_exact(lrun, build, dll):
     """lockstep=1, a fast server woken by <base>.Cam: the camera is published at the fake UpdateViews (hook on), the

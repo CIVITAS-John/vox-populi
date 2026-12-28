@@ -20,6 +20,7 @@
 #include "proxy_guard.h"
 #include "proxy_local.h"
 #include "proxy_shell.h"
+#include "proxy_plot_probe.h"  // Vox Deorum: lockstep_probe
 #include "proxy_pack.h"
 #include "proxy_purity.h"
 #include "proxy_session.h"  // issue 3521 (D119, D124): the masks for the report, the popup helper
@@ -1042,7 +1043,8 @@ void MixedLobbyRoute(const char* key, const char* what, vpipc::Handle h)
 	for (;;) Sleep(INFINITE);  // Fatal ends the process; nothing returns to the EXE's compare
 }
 
-void Count(Ctr& c, uint32_t out, uint32_t in, const LARGE_INTEGER& t0)
+// Vox Deorum: reuse the crossing timer for the optional frame probe.
+int64_t Count(Ctr& c, uint32_t out, uint32_t in, const LARGE_INTEGER& t0)
 {
 	LARGE_INTEGER t1;
 	QueryPerformanceCounter(&t1);
@@ -1050,6 +1052,7 @@ void Count(Ctr& c, uint32_t out, uint32_t in, const LARGE_INTEGER& t0)
 	c.bytesOut += out;
 	c.bytesIn += in;
 	c.ticks += (uint64_t)(t1.QuadPart - t0.QuadPart);
+	return t1.QuadPart - t0.QuadPart;
 }
 
 // The RETURN payload lives in the channel's data area until this side's next send; decoding it may make a nested
@@ -1079,7 +1082,20 @@ bool Finish(vpipc::Channel& ch, uint32_t method, uint32_t bytesOut, const LARGE_
 {
 	const vpipc::Status st = ch.end_call(r);
 	Ctr& c = CtrFor(method).out;
-	Count(c, bytesOut, st == vpipc::Status::Ok ? r.remaining() : 0, t0);
+	// Vox Deorum: all plot crossings, including methods outside the six local render getters.
+	const int64_t ticks = Count(c, bytesOut, st == vpipc::Status::Ok ? r.remaining() : 0, t0);
+	if (g_plotProbe && (method == vpw::kRt_PlotBatch || method == kM_ICvMap1_GetPlot ||
+	                    method == kM_ICvMap1_GetPlotByIndex || (method >> 16) == kT_ICvPlot1))
+	{
+		VPPlotProbe* p = g_plotProbe();
+		if (p && method == vpw::kRt_PlotBatch) { ++p->batches; p->batchTicks += ticks; }
+		else if (p)
+		{
+			++p->calls;
+			p->callTicks += ticks;
+			if (ticks > p->longestTicks) { p->longestTicks = ticks; p->longestMethod = method; }
+		}
+	}
 	if (st == vpipc::Status::Ok) { KeepReturn(r); return true; }
 	return CallFailed(ch, method, st, r, c);
 }
