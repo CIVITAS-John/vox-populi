@@ -1766,14 +1766,14 @@ struct STacticalFlavors
 	}
 };
 
-// One enemy's HOLD_CITY city-threat budget for a search. Attacks earn the credit in
+// One enemy's HOLD_CITY city-threat credit for a search. Attacks earn the credit in
 // proportion to the root HP they remove, so killing the enemy earns all of it exactly once.
 struct SCityThreatCredit
 {
 	int iCredit;
 	int iRootHP;
 
-	// Creates a budget with no credit yet for an enemy at the given root HP.
+	// Starts with no credit for an enemy at the given root HP.
 	SCityThreatCredit(int iRootHP_ = 0) : iCredit(0), iRootHP(iRootHP_) {}
 };
 
@@ -1848,7 +1848,7 @@ protected:
 	// Per-slot score weights in thousandths, 1000 at a neutral flavor
 	unsigned short aFlavorWeight[STacticalFlavors::NUM_SLOTS];
 	// The in-city bonus weight, HOLD_CITY's weight above 50 and linear to zero below it
-	unsigned short nCityHoldWeight;
+	unsigned short nHoldCityWeight;
 	// The ATTRITION weight for hits on enemy land units on our land, at max(ATTRITION, 50 + (HOLD_GROUND - 50) / 2)
 	unsigned short nGroundAttritionWeight;
 	// The position's trade score (computeTradeScore), kept so each assignment adds only its change to iTradeGain
@@ -1954,11 +1954,11 @@ public:
 	// Scales an attack term by a weight and limits the change to TACTICAL_FLAVOR_ATTACK_SHIFT_LIMIT
 	static int scaleAttackByWeight(int iWeight, int iValue);
 	// The extra score a flavor adds to a base value, (weight - 1) x value; negative below 50
-	int flavorBonus(STacticalFlavors::eSlot eSlot, int iValue) const;
+	int getFlavorBonus(STacticalFlavors::eSlot eSlot, int iValue) const;
 	// One slot's weight in thousandths, 1000 at neutral
 	int getFlavorWeight(STacticalFlavors::eSlot eSlot) const { return aFlavorWeight[eSlot]; }
 	// The in-city bonus weight in thousandths, zero at HOLD_CITY 0
-	int getCityHoldWeight() const { return nCityHoldWeight; }
+	int getHoldCityWeight() const { return nHoldCityWeight; }
 	// The ATTRITION weight for hits on enemy land units on our land, in thousandths
 	int getGroundAttritionWeight() const { return nGroundAttritionWeight; }
 
@@ -2460,9 +2460,9 @@ namespace TacticalAIHelpers
 	// The plot a melee attacker strikes the target from this turn: its own when adjacent, otherwise the last
 	// plot of its path. NULL without such a path.
 	const CvPlot* GetAttackOriginPlot(const CvUnit* pAttacker, const CvPlot* pTarget);
-	// Whether a melee attack from pFrom is certain to make the defender fall back on the live board. iShot is
-	// the support damage reported by GetSimulatedDamageFromAttackOnUnit; if certain, iHit becomes the damage still taken.
-	bool ForecastLiveWithdrawal(const CvUnit* pAttacker, const CvPlot* pFrom, const CvUnit* pDefender, int iShot, int& iHit);
+	// Whether a melee attack from pFrom is certain to make the defender fall back on the live board. iSupportShotDamage
+	// is the support damage reported by GetSimulatedDamageFromAttackOnUnit; if certain, iTotalDamage becomes the damage still taken.
+	bool ForecastLiveWithdrawal(const CvUnit* pAttacker, const CvPlot* pFrom, const CvUnit* pDefender, int iSupportShotDamage, int& iTotalDamage);
 	// The neighborhood record of an attack in a search position, with our units at their planned plots and
 	// units the plan has killed left out. pDefender is NULL for a city target. Support the attack's forecast counts
 	// is marked in the record; iSelfDamage is the attacker's planned damage.
@@ -2506,13 +2506,13 @@ namespace TacticalAIHelpers
 	void SetSearchTradeRoutes(CvTacticalPosition* pRoot, PlayerTypes ePlayer);
 	// Refreshes the next trade steps the search's turn-end score reads when the trade connections changed
 	void UpdateTradeSteps();
-	// pnRowsRun, when given, receives how many leading rows ran before the stream stopped (the operational loop)
+	// pnAssignmentsConsumed, when given, receives how many leading rows ran before the stream stopped (the operational loop)
 	//pEscaped receives the attack of a confirmed withdrawal that stopped the stream
-	bool ExecuteUnitAssignments(PlayerTypes ePlayer, const vector<STacticalAssignment>& vAssignments, size_t* pnRowsRun = NULL, STacticalMovementGate* pGate = NULL,
+	bool ExecuteUnitAssignments(PlayerTypes ePlayer, const vector<STacticalAssignment>& vAssignments, size_t* pnAssignmentsConsumed = NULL, STacticalMovementGate* pGate = NULL,
 		STacticalExecutionReport* pReport = NULL, const STacticalAssignment** pEscaped = NULL);
 	// Prepares a free replan after a confirmed withdrawal. False if this defender already had one.
-	bool ContinueAfterEscape(const STacticalAssignment* row, std::set<std::pair<int, int> >& seen, PlayerTypes player,
-		std::vector<CvUnit*>& units, bool capture, int& attempts);
+	bool ContinueAfterEscape(const STacticalAssignment* pEscape, std::set<std::pair<int, int> >& handledDefenders, PlayerTypes ePlayer,
+		std::vector<CvUnit*>& vUnits, bool bCapture, int& iAttemptCount);
 	// Vox Deorum: whether support placement can still make every move these rows' forecasts count. Optionally gives the
 	// first row support may move before, and whether a restart after a withdrawal stops all support moves.
 	bool CheckSupportTiming(const vector<STacticalAssignment>& rows, size_t* piAfterEscape = NULL, bool* pbStopped = NULL);
