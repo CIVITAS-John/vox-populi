@@ -722,35 +722,50 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
         }
         return true;
     };
-    // The root and quality-only children already have their full mask.
-    const auto enqueue = [&](PlanWalk path, const PolicyCommandList& commands, std::vector<Prefix>& pending)
+    // Expand once across diversity refills. Only the root already has a mask.
+    const auto prepare = [&](Prefix& node, bool atRoot = false)
     {
-        const auto& rows = walk.State(NodeView::Actor).legal;
-        if (!needsScore(path, commands, rows)) return;
-        // The parent already accepted this row. Only the first live path in grade order
-        // claims a slot, so a duplicate neither triggers a retry nor widens the cutoff.
-        const auto& prefix = commands.commands;
-        if (settings.prefixIndependent && !prefix.empty() &&
-            !liveStates.insert(walkState::FrontierKey(walk.State(NodeView::Actor),
-                nodes->RestartPending(), prefix, settings.exclusions)).second) return;
-        pending.push_back({std::move(path), commands, rows, SkippedRows(walk, settings.exclusions), inputs.size()});
-        inputs.push_back(pending.back().path.Example(walk, NodeView::Actor));
+        if (!node.prepared)
+        {
+            std::string reason;
+            if (!atRoot && !nodes->Goto(node.commands.commands, &reason, &node.trials))
+            {
+                node.path.Fail(reason);
+                // Only the parent is known to be usable for repair.
+                node.commands.commands.pop_back();
+                settle(node.path, node.commands);
+                return false;
+            }
+            const auto& state = walk.State(NodeView::Actor);
+            if (!needsScore(node.path, node.commands, state.legal)) return false;
+            if (atRoot && !nodes->CollectTrials(&node.trials, &reason))
+            {
+                node.path.Fail(reason);
+                settle(node.path, node.commands);
+                return false;
+            }
+            node.rows = state.legal;
+            node.skipped = SkippedRows(walk, settings.exclusions);
+            node.prepared.reset(new ForwardExample(node.path.Example(walk, NodeView::Actor)));
+        }
+        return atRoot || !settings.prefixIndependent ||
+            liveStates.insert(walkState::FrontierKey(node.prepared->state, false,
+                node.commands.commands, settings.exclusions)).second;
+    };
+    // Keep scorer indices in frontier order.
+    const auto enqueue = [&](Prefix& node)
+    {
+        node.score = inputs.size();
+        inputs.push_back(std::move(*node.prepared));
+        node.prepared.reset();
+        frontier.push_back(std::move(node));
     };
 #ifdef VOX_SIMULATOR_GENERATED_HEADER
     {
         SpeculativeWalk speculative(nodes);
 #endif
-    enqueue(PlanWalk(settings, settings.seed), walk.Commands(), frontier);
-    if (diverse && !frontier.empty())
-    {
-        std::string reason;
-        if (!nodes->CollectTrials(&frontier.front().trials, &reason))
-        {
-            frontier.front().path.Fail(reason);
-            settle(frontier.front().path, frontier.front().commands);
-            frontier.clear();
-        }
-    }
+    Prefix initial{PlanWalk(settings, settings.seed), walk.Commands()};
+    if (prepare(initial, true)) enqueue(initial);
     while (!frontier.empty())
     {
         const size_t count = inputs.size();
@@ -815,6 +830,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             if (!node.skipped.empty()) compareRetry(node);
             if (node.choices.empty()) retry(node);
         }
+        liveStates.clear();
         std::vector<Prefix> next;
         // Merge the probability-stable lists by grade. Equal grades keep frontier order.
         for (;;)
@@ -857,12 +873,11 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             PolicyCommandList commands;
             NodeAccessStatus verdict;
             if (end) verdict = nodes->ProbeEnd(node.commands, &reason);
-            else if (diverse)
+            else
             {
                 commands = node.commands;
                 verdict = nodes->ReadTrial(node.trials, &commands, row, &projection, &reason);
             }
-            else verdict = nodes->Goto(node.commands.commands, &reason) ? walk.Apply(index, &reason) : NODE_ACCESS_FAILED;
             if (verdict == NODE_ACCESS_REJECTED)
             {
                 auto& trace = node.path.Trace();
@@ -890,40 +905,20 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             child.Accept(row, score, &result.rowPredictions[node.score][index], highest, followsOutcome);
             if (node.retry) node.cursor = node.choices.size();
             if (end) settle(child, node.commands);
-            else if (diverse)
+            else
             {
                 next.push_back({std::move(child), std::move(commands)});
-                next.back().descriptor = candidateSelection::Describe(root, projection);
+                // Quality takes each live slot immediately so the merge can skip later siblings.
+                if (diverse) next.back().descriptor = candidateSelection::Describe(root, projection);
+                else if (!prepare(next.back())) next.pop_back();
             }
-            else enqueue(std::move(child), walk.Commands(), next);
-        }
-        if (!diverse)
-        {
-            liveStates.clear();
-            frontier.swap(next);
-            continue;
         }
         frontier.clear();
-        // Expand a selected child at most once, even if another child frees a slot.
-        const auto prepare = [&](Prefix& node)
+        if (!diverse)
         {
-            if (node.prepared) return true;
-            std::string reason;
-            if (!nodes->Goto(node.commands.commands, &reason, &node.trials))
-            {
-                node.path.Fail(reason);
-                // As with a failed Apply, only the parent is known to be usable for repair.
-                node.commands.commands.pop_back();
-                settle(node.path, node.commands);
-                return false;
-            }
-            const auto& state = walk.State(NodeView::Actor);
-            if (!needsScore(node.path, node.commands, state.legal)) return false;
-            node.rows = state.legal;
-            node.skipped = SkippedRows(walk, settings.exclusions);
-            node.prepared.reset(new ForwardExample(node.path.Example(walk, NodeView::Actor)));
-            return true;
-        };
+            for (auto& node : next) enqueue(node);
+            continue;
+        }
         std::vector<size_t> eligible(next.size());
         std::iota(eligible.begin(), eligible.end(), size_t{0});
         // Return surviving indices in merge order, even when novelty picked them out of order.
@@ -958,13 +953,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
             liveStates.clear();
             std::vector<size_t> removed;
             for (size_t i : kept)
-            {
-                auto& node = next[i];
-                if (!prepare(node) || (settings.prefixIndependent &&
-                    !liveStates.insert(walkState::FrontierKey(node.prepared->state, false,
-                        node.commands.commands, settings.exclusions)).second))
-                    removed.push_back(i);
-            }
+                if (!prepare(next[i])) removed.push_back(i);
             if (!removed.empty())
             {
                 eligible.erase(std::remove_if(eligible.begin(), eligible.end(), [&](size_t i)
@@ -973,12 +962,7 @@ DecoderDraw RunOutcomeBeam(ProviderNodeAccess* nodes, DecoderSettings settings,
                 }), eligible.end());
                 continue;
             }
-            for (size_t i : kept)
-            {
-                next[i].score = inputs.size();
-                inputs.push_back(std::move(*next[i].prepared));
-                frontier.push_back(std::move(next[i]));
-            }
+            for (size_t i : kept) enqueue(next[i]);
             break;
         }
     }

@@ -163,7 +163,7 @@ public:
     bool RestartPending() const { return restartPending_; }
     // Applies legal row `row` of the current node and encodes the child.
     NodeAccessStatus Apply(size_t row, std::string* reason);
-    // The root was encoded before the decoder was chosen. Collect its trials once for a diverse beam.
+    // The root was encoded before the decoder was chosen. Collect its trials once for the beam.
     bool CollectTrials(localTokens::CommandTrials* trials, std::string* reason);
     // Charge a scored row and append the command saved by the parent's mask sweep.
     NodeAccessStatus ReadTrial(const localTokens::CommandTrials& trials, PolicyCommandList* prefix,

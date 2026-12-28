@@ -578,10 +578,6 @@ namespace
 			prediction.tracked = localTokens::RecordedList(tracked);
 		}
 		commands = draw.commands;
-		// Vox Deorum: beam already leaves the provider on its winning path.
-		if (settings.kind != DECODER_OUTCOME_BEAM &&
-			!RestorePlan(&nodes, commands.commands, commands.grammarVersion, draw.outcome.endsPlan, &reason))
-			return Outcome::Invalid;
 		nodes.Release();
 		if (!nodes.TakeFinalExpansion(commands, &expansion))
 		{
