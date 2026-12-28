@@ -2284,12 +2284,34 @@ void CvTacticalAI::PlotReinforcementMoves(CvTacticalDominanceZone* pTargetZone)
 
 	//sometimes we do not need further reinforcement - should we check whether we still need siege units specifically?
 	bool bNeedMeleeOnly = false;
-	if (pTargetZone->GetOverallDominanceFlag() == TACTICAL_DOMINANCE_FRIENDLY && pTargetZone->GetRangedDominanceFlag(100) == TACTICAL_DOMINANCE_FRIENDLY)
+	eTacticalDominanceFlags eRangedDominance = pTargetZone->IsWater() ? pTargetZone->GetNavalRangedDominanceFlag(100) : pTargetZone->GetRangedDominanceFlag(100);
+	if (pTargetZone->GetOverallDominanceFlag() == TACTICAL_DOMINANCE_FRIENDLY && eRangedDominance == TACTICAL_DOMINANCE_FRIENDLY)
 	{
-		if (pTargetZone->GetFriendlyMeleeStrength() == 0) //get in melee units to capture a city!
-			bNeedMeleeOnly = true;
+		bool bHaveMeleeUnit = false;
+		if (pTargetZone->IsWater())
+		{
+			//naval strength counts every ship, so look for a ship in the zone that can capture a city by attacking on the move
+			int iUnitLoop = 0;
+			for (CvUnit* pUnit = m_pPlayer->firstUnit(&iUnitLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iUnitLoop))
+			{
+				if (pUnit->isDelayedDeath() || !pUnit->plot())
+					continue;
+				if (pUnit->getDomainType() == DOMAIN_SEA && pUnit->IsCanAttackWithMove() &&
+					GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot()) == pTargetZone)
+				{
+					bHaveMeleeUnit = true;
+					break;
+				}
+			}
+		}
 		else
+		{
+			bHaveMeleeUnit = pTargetZone->GetFriendlyMeleeStrength() > 0;
+		}
+
+		if (bHaveMeleeUnit)
 			return;
+		bNeedMeleeOnly = true; //get in melee units to capture a city!
 	}
 
 	//sometimes it's pointless, too far out
