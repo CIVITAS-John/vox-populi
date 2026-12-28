@@ -19,7 +19,7 @@ CACHE = OUT / 'cache' / VERSION
 RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
 SERVER = 'VP64Server.exe'
-# The one Steam build the desktop server has an address table for (TEMP, see build_desktop).
+# Vox Deorum: the desktop catalogue covers this Steam build only.
 DESKTOP_BUILD = '4390913'
 
 
@@ -76,20 +76,18 @@ def build(args):
     if not args.dll and not args.desktop:
         subprocess.run([*server, '--standalone-only', '--out', out], check=True)
     if args.desktop or args.deploy:
-        build_desktop(server, out / 'desktop')
+        build_desktop(server, out / 'desktop', verify_game=args.deploy)
     return out
 
 
-def build_desktop(server, out):
-    """Build the live server against the local DX11 game, keeping the official x86 proxy."""
-    _, game = install_dirs()
-    if not game or not (game / 'CivilizationV_DX11.exe').is_file():
-        sys.exit('Set CIV5_GAME_DIR to the Steam 4390913 folder containing CivilizationV_DX11.exe')
-    # TEMP: upstream needs both EXEs and private review data for the newer build.
-    # Generate only the verified local table and share it with the server and renderer.
-    tables = out / 'exe-tables'
-    subprocess.run([sys.executable, '-I', VP / 'tools/exebuild/gen_table.py', '--identity',
-                    '--old', game / 'CivilizationV_DX11.exe', '--tables', tables], check=True)
+def build_desktop(server, out, *, verify_game):
+    """Vox Deorum: use the verified catalogue for builds and check the installed EXE before deployment."""
+    tables = ':catalogue:'
+    if verify_game:
+        _, game = install_dirs()
+        tables = out / 'exe-tables'
+        subprocess.run([sys.executable, '-I', VP / 'tools/exebuild/gen_table.py', '--identity',
+                        '--old', game / 'CivilizationV_DX11.exe', '--tables', tables], check=True)
     subprocess.run([*server, '--no-proxy', '--out', out], check=True,
                    env=dict(os.environ, VD_DESKTOP_TABLES=str(tables)))
 

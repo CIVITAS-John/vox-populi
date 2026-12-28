@@ -749,6 +749,20 @@ def fake_setup(tmp_path):
     return gen
 
 
+def test_vd_desktop_catalogue(tmp_path):
+    """Vox Deorum: build without game files and refuse a different catalogue before writing output."""
+    gen = tmp_path / 'gen'
+    env = {'VD_DESKTOP_TABLES': ':catalogue:'}
+    rc, out = run_py('emit_header.py', ['--out', gen], env=env)
+    assert rc == 0, out
+    assert (gen / emit_header.GEN_NAME).is_file()
+    cat = write_cat(tmp_path / 'cat', FAKE_ROWS)
+    other = tmp_path / 'other'
+    rc, out = run_py('emit_header.py', ['--out', other, '--symbols', cat], env=env)
+    assert rc == 2 and 'VD_HEADER_SHA256' in out, out
+    assert not (other / emit_header.GEN_NAME).exists()
+
+
 def test_vd_desktop_uses_only_the_installed_build(tmp_path):
     """Vox Deorum: the workaround must leave other builds unsupported and the normal emitter strict."""
     gen = fake_setup(tmp_path)

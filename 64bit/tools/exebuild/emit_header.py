@@ -21,6 +21,7 @@ render/build.py). Prints no address.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -50,7 +51,7 @@ def collect(tables=None, symbols_dir=None, environ=None, *, anchor_only=False):
     chash = table.catalogue_hash(symbols_dir)
     out = {}
     for b in builds.KNOWN:
-        # Vox Deorum: desktop builds use only the installed Steam 4390913 EXE.
+        # Vox Deorum: desktop builds support only Steam 4390913.
         if anchor_only and b != builds.ANCHOR:
             continue
         try:
@@ -158,10 +159,31 @@ def render(syms, tabs):
     return '\n'.join(L)
 
 
+# Vox Deorum: SHA-256 of the header emitted from gen_table.py --identity on Steam 4390913.
+VD_HEADER_SHA256 = '510b2ed72697c4b5e16fd2947f09504ab4be147a6203e32cf2422621523beb1d'
+
+
+def desktop_header(symbols_dir=None):
+    """Vox Deorum: reproduce only the game-verified anchor header from the committed catalogue."""
+    syms = table.symbols(symbols_dir)
+    symbols = {s.name: {'va': hex(s.anchor)} for s in syms if s.anchor is not None}
+    arrays = {s.name: {'rows': table.parse_array_file(table.REPO / s.array_file, len(s.array_cols))}
+              for s in syms if s.kind == 'array'}
+    text = render(syms, {builds.ANCHOR.id: {'symbols': symbols, 'arrays': arrays, 'complete': True}})
+    if hashlib.sha256(text.encode('utf-8')).hexdigest() != VD_HEADER_SHA256:
+        raise EmitError('Desktop header changed. Verify against Steam 4390913 with gen_table.py --identity '
+                        'before updating VD_HEADER_SHA256.')
+    return text
+
+
 def emit(out_dir, tables=None, symbols_dir=None, environ=None, *, anchor_only=False) -> Path:
     """Write <out_dir>/vp_exe_tables.gen.h (only when its text changed). Returns its path; EmitError on failure."""
-    syms, tabs = collect(tables, symbols_dir, environ, anchor_only=anchor_only)
-    text = render(syms, tabs)
+    # Vox Deorum: only the desktop build may request the catalogue in place of local tables.
+    if anchor_only and tables == ':catalogue:':
+        text = desktop_header(symbols_dir)
+    else:
+        syms, tabs = collect(tables, symbols_dir, environ, anchor_only=anchor_only)
+        text = render(syms, tabs)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     p = out / GEN_NAME
