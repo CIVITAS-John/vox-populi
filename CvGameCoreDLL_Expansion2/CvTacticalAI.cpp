@@ -2287,30 +2287,17 @@ void CvTacticalAI::PlotReinforcementMoves(CvTacticalDominanceZone* pTargetZone)
 	eTacticalDominanceFlags eRangedDominance = pTargetZone->IsWater() ? pTargetZone->GetNavalRangedDominanceFlag(100) : pTargetZone->GetRangedDominanceFlag(100);
 	if (pTargetZone->GetOverallDominanceFlag() == TACTICAL_DOMINANCE_FRIENDLY && eRangedDominance == TACTICAL_DOMINANCE_FRIENDLY)
 	{
-		bool bHaveMeleeUnit = false;
-		if (pTargetZone->IsWater())
+		// Vox Deorum: the zone strength figures also count ranged units, so look for a unit in the zone that can attack by moving
+		DomainTypes eZoneDomain = pTargetZone->IsWater() ? DOMAIN_SEA : DOMAIN_LAND;
+		int iUnitLoop = 0;
+		for (CvUnit* pUnit = m_pPlayer->firstUnit(&iUnitLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iUnitLoop))
 		{
-			//naval strength counts every ship, so look for a ship in the zone that can capture a city by attacking on the move
-			int iUnitLoop = 0;
-			for (CvUnit* pUnit = m_pPlayer->firstUnit(&iUnitLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iUnitLoop))
-			{
-				if (pUnit->isDelayedDeath() || !pUnit->plot())
-					continue;
-				if (pUnit->getDomainType() == DOMAIN_SEA && pUnit->IsCanAttackWithMove() &&
-					GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot()) == pTargetZone)
-				{
-					bHaveMeleeUnit = true;
-					break;
-				}
-			}
+			if (pUnit->isDelayedDeath() || !pUnit->plot())
+				continue;
+			if (pUnit->getDomainType() == eZoneDomain && pUnit->IsCanAttackWithMove() &&
+				GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot()) == pTargetZone)
+				return;
 		}
-		else
-		{
-			bHaveMeleeUnit = pTargetZone->GetFriendlyMeleeStrength() > 0;
-		}
-
-		if (bHaveMeleeUnit)
-			return;
 		bNeedMeleeOnly = true; //get in melee units to capture a city!
 	}
 
