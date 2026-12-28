@@ -6,10 +6,6 @@
 	All rights reserved. 
 	------------------------------------------------------------------------------------------------------- */
 #include "CvGameCoreDLLPCH.h"
-#if defined(VP64_SPEED_P3)
-#include "VP64SpeedVerify.h"
-#include "VP64SpeedP3.h"
-#endif
 #include "CvTacticalAI.h"
 #include "VoxTactical/CvTacticalExecutionReport.h" // Vox Deorum: optional replay facts
 // Search internals shared with the files in VoxTactical
@@ -35,6 +31,9 @@
 #include <sstream>
 #include <cmath>
 #include "VoxDeorumRL/VoxRlCapture.h"
+#ifdef _WIN64
+#include "VP64HeadlessHost.h"
+#endif
 #include "LintFree.h"
 
 //for easier debugging
@@ -5077,7 +5076,7 @@ bool CvTacticalAI::FindParatroopersWithinStrikingDistance(CvPlot* pTarget, bool 
 	return m_CurrentMoveUnits.size()>0;
 }
 
-// Adapted from VP64 A5. Only reject units that must follow revealed land to the target.
+// True if the unit can only reach a distant target by following revealed land.
 static bool NeedsLandPath(const CvUnit* pUnit, int iFlags)
 {
 	if (pUnit->getDomainType() != DOMAIN_LAND)
@@ -5285,27 +5284,15 @@ bool CvTacticalAI::FindUnitsForHarassing(CvPlot* pTarget, int iNumTurnsAway, int
 		if (checkLand && NeedsLandPath(pLoopUnit, iFlags) &&
 			pLoopUnit->GetTurnsToReachTargetEstimate(pTarget, iFlags, iNumTurnsAway) < 0)
 		{
-#if defined(VP64_SPEED_P3)
-			VP64_P3_COUNT("P3_A5T", "FindUnitsForHarassing A5 test");
-#endif
 			if (reachable.empty())
 				checkLand = !CanTransferBetweenAreas(m_pPlayer->getTeam());
 			if (checkLand && !HasHarassApproach(pTarget, m_pPlayer->getTeam(), pLoopUnit->plot()->GetPlotIndex(), reachable, frontier, next))
 			{
-#if defined(VP64_SPEED_P3)
-				VP64_P3_COUNT("P3_A5", "FindUnitsForHarassing A5 skip");
-#endif
 #if defined(VPDEBUG)
 				ASSERT(pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway) > iNumTurnsAway,
 					"Skipped a reachable harassment target");
 #endif
-#if defined(VP64_SPEED_P3_VERIFY)
-				const int iCheck = pLoopUnit->TurnsToReachTarget(pTarget, iFlags, iNumTurnsAway);
-				VP64_SPEED_CHECK_K("P3_A5", "FindUnitsForHarassing skipped reach", 0, iCheck <= iNumTurnsAway ? 1 : 0,
-					pLoopUnit->GetID(), pTarget->GetPlotIndex(), iFlags, iNumTurnsAway);
-				if (iCheck > iNumTurnsAway)
-#endif
-					continue;
+				continue;
 			}
 		}
 
@@ -6044,9 +6031,6 @@ vector<int> TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(const CvUnit* pUnit
 
 void TacticalAIHelpers::UpdatePlotDistanceToTarget(PlayerTypes ePlayer, CvPlot* pTargetPlot, int iMaxSteps)
 {
-#if defined(VP64_SPEED_P3)
-	VP64_P3_COUNT("P3_TA2U", "UpdatePlotDistanceToTarget dense fill");
-#endif
 	// Store only the two path lengths used by move scoring. Unvisited plots stay unreachable.
 	gDistanceToTargetPlots.assign(GC.getMap().numPlots(), make_pair(INT_MAX, INT_MAX));
 
@@ -6070,9 +6054,6 @@ int TacticalAIHelpers::GetPlotDistanceToTarget(int iPlotIndex, DomainTypes eDoma
 	if (gDistanceToTargetPlots.empty() || (MOD_VOX_TACTICAL_AIR_SEARCH && eDomain == DOMAIN_AIR))
 		return plotDistance(gTargetPlot->GetPlotIndex(), iPlotIndex);
 
-#if defined(VP64_SPEED_P3)
-	VP64_P3_COUNT("P3_TA2", "GetPlotDistanceToTarget dense read");
-#endif
 	if ((size_t)iPlotIndex >= gDistanceToTargetPlots.size())
 		return INT_MAX;
 
@@ -10969,8 +10950,6 @@ CvTacticalPlot::CvTacticalPlot(const CvPlot* plot, PlayerTypes ePlayer, const ve
 	//updated once at the beginning
 	nVisiblePlotsNearEnemyRange2 = 0;
 	nVisiblePlotsNearEnemyRange3 = 0;
-	//maybe only plant citadels if we're not winning anyhow or if we have many generals? kPlayer.GetDiplomacyAI()->GetStateAllWars()
-	bMightWantCitadel = kPlayer.IsNicePlotForCitadel(pPlot);
 
 	//updated if necessary
 	bEdgeOfTheKnownWorldUnknown = true;
@@ -16242,6 +16221,24 @@ void ResetEngagementState(PlayerTypes ePlayer)
 	TacticalAIHelpers::ResetAirSearchCaches();
 }
 
+// Let the UI thread run between search steps. The caller decides how often.
+static void YieldGameCoreLock()
+{
+#ifdef _WIN64
+	// Headless games have no UI thread waiting for the lock.
+	if (VP64HeadlessHost())
+		return;
+#endif
+	if (!gDLL->HasGameCoreLock())
+		return;
+#if defined(_WIN64) && defined(VP64_SPEED_TRADE)
+	VP64Trade::LockYield(); // the UI thread may change game state here, so the trade caches must know
+#endif
+	gDLL->ReleaseGameCoreLock();
+	Sleep(1);
+	gDLL->GetGameCoreLock();
+}
+
 //try to find a combination of unit actions (move, attack etc) which does maximal damage to the enemy while exposing us to minimal risk
 vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	const vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions, int iSaveMovement,
@@ -16539,26 +16536,8 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 			break;
 
 		//be a good citizen and let the UI run in between ... stupid design
-#if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA17)
-		// TA17 (ticket 5321): on the headless host no ui thread waits for the lock: no hand-over (and so no
-		// LockYield either: the lock is never let go, so no other thread can change the game here)
-		if (iOldPauseCount != iNewPauseCount && VP64P3HeadlessHost())
-		{
-			VP64_P3_COUNT("P3_TA17", "FindBestUnitAssignments hand-over skipped");
-			iOldPauseCount = iNewPauseCount;
-		}
-#endif
-#line 15104
-		if (iOldPauseCount!=iNewPauseCount && gDLL->HasGameCoreLock())
-		{
-#if defined(VP64_SPEED_TRADE)
-			VP64Trade::LockYield(); // the trade package (ticket 4808): the ui thread may change game state here
-#endif
-#line 15106
-			gDLL->ReleaseGameCoreLock();
-			Sleep(1);
-			gDLL->GetGameCoreLock();
-		}
+		if (iOldPauseCount != iNewPauseCount)
+			YieldGameCoreLock();
 
 		//did we run out of resources?
 		//this typically happens if there are only invalid positions to be found ...
@@ -17390,25 +17369,8 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 			break;
 
 		//be a good citizen and let the UI run in between ... stupid design
-#if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA17)
-		// TA17 (ticket 5321): as in FindBestUnitAssignments
-		if (iOldPauseCount != iNewPauseCount && VP64P3HeadlessHost())
-		{
-			VP64_P3_COUNT("P3_TA17", "AddSupportMoves hand-over skipped");
-			iOldPauseCount = iNewPauseCount;
-		}
-#endif
-#line 15850
-		if (iOldPauseCount != iNewPauseCount && gDLL->HasGameCoreLock())
-		{
-#if defined(VP64_SPEED_TRADE)
-			VP64Trade::LockYield(); // the trade package (ticket 4808): the ui thread may change game state here
-#endif
-#line 15852
-			gDLL->ReleaseGameCoreLock();
-			Sleep(1);
-			gDLL->GetGameCoreLock();
-		}
+		if (iOldPauseCount != iNewPauseCount)
+			YieldGameCoreLock();
 	}
 
 	if (!completedPositions.empty())
@@ -17476,48 +17438,7 @@ template<typename T> static size_t TacticalBufferBytes(const vector<T>& v)
 	return v.capacity() * sizeof(T);
 }
 
-#if defined(VP64_SPEED_P3)
-// MB2 (c5-64bit-patch ticket 4809, research/08-performance/speedup-p3-tactical.md section 2): a hard reset (the
-// simulating player changed) keeps the pools' buffers as a soft reset does, unless the tactical pool's kept capacity
-// passes the cap; then it wipes as the pin does. Exact: every slot is re-initialised before it is read (initFromScratch
-// clears, initFromParent inherits, STacticalAssignment::init clears), so only capacity is kept, never contents read.
-// Two threads: the decision flag and the row file are written only here, inside FindBestUnitAssignments (game core).
-// The cap, VP64_SPEED_P3_MB2_CAP_MB (MiB, default 16), is read in VP64SpeedP3.h; the row file VP64P3Mb2.csv and
-// the counters only in a statistics build (VP64_SPEED_P3_STATS_ON there).
-// MB1 (ticket 5321, the note's section 7): when a hard reset does wipe (MB2 at its cap), each pool wipes only the slots
-// handed out or peeked since its last wipe (iTouched, raised at every reset, soft or hard, to the slot count in use
-// plus the one peekNext may have given buffers to). A slot above that mark has not been touched since a wipe, so it is
-// already in the wiped state and wipe() would change nothing in it; slots are only read after an init.
-#if VP64_SPEED_P3_STATS_ON
-static void VP64P3Mb2Row(int iPlayer, size_t nBytes, bool bKept)
-{
-	static FILE* s_pFile = NULL;
-	static bool s_bTried = false;
-	if (!s_bTried)
-	{
-		s_bTried = true;
-		char szPath[1024];
-		const char* szDir = getenv("VP64_SPEED_DIR");
-		if (szDir && szDir[0])
-			_snprintf_s(szPath, sizeof(szPath), _TRUNCATE, "%s\\VP64P3Mb2.csv", szDir);
-		else
-			_snprintf_s(szPath, sizeof(szPath), _TRUNCATE, "VP64P3Mb2.csv");
-		if (fopen_s(&s_pFile, szPath, "w") == 0 && s_pFile)
-			fprintf(s_pFile, "turn,prev_player,kept_bytes,action\n");
-		else
-			s_pFile = NULL;
-	}
-	if (s_pFile)
-	{
-		fprintf(s_pFile, "%d,%d,%llu,%s\n", ::vp64speed::Turn(), iPlayer, (unsigned long long)nBytes, bKept ? "kept" : "wiped");
-		fflush(s_pFile);
-	}
-}
-#endif
-#endif
-#line 15923
-
-// Use the tactical pool as the estimate for all three pools, as in VP64.
+// Use the tactical pool as the estimate for all three pools.
 // Borrowed fields belong to another slot, so count only local storage.
 size_t CvTactPosStorage::retainedBytes() const
 {
@@ -17558,27 +17479,12 @@ void CvTactPosStorage::reset(bool bHard)
 	if (!bHard)
 		return;
 
-#if defined(VP64_SPEED_P3)
-	const size_t nKept = retainedBytes();
-	s_bKeepTacticalBuffers = nKept <= (size_t)(VP64P3_MB2_CAP_MIB) * 1024u * 1024u;
-#  if VP64_SPEED_P3_STATS_ON
-	VP64P3Mb2Row((int)eLastTactSimPlayer, nKept, s_bKeepTacticalBuffers);
-	VP64_P3_COUNT(s_bKeepTacticalBuffers ? "P3_MB2" : "P3_MB2W", "CvTactPosStorage::reset");
-#  endif
-#else
 	s_bKeepTacticalBuffers = retainedBytes() <= 16u * 1024u * 1024u;
-#endif
-#line 15966
 	if (s_bKeepTacticalBuffers)
 		return;
 
 	for (int i = 0; i < iTouched; i++)
 		aPositions[i].wipe();
-#if defined(VP64_SPEED_P3) && VP64_SPEED_P3_STATS_ON
-	for (int i = iTouched; i < iSize; i++)
-		VP64_P3_COUNT("P3_MB1", "CvTactPosStorage::reset slot wipe saved");
-#endif
-#line 15971
 	iTouched = 0;
 	spareTactPlots.clear();
 	spareUnitLists.clear();

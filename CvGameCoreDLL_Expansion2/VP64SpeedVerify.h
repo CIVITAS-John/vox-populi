@@ -258,44 +258,6 @@ namespace vp64speed
 			fprintf(f, "define VP64_SPEED_TRADE_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_TRADE_SPOIL_EVERY));
 #  endif
 #endif
-#if defined(VP64_SPEED_P3)
-			fprintf(f, "define VP64_SPEED_P3\n");
-#  if defined(VP64_SPEED_P3_MB2_CAP_MB)
-			fprintf(f, "define VP64_SPEED_P3_MB2_CAP_MB=%d (-D)\n", (int)(VP64_SPEED_P3_MB2_CAP_MB));
-#  else
-			fprintf(f, "define VP64_SPEED_P3_MB2_CAP_MB (source default, VP64SpeedP3.h)\n");
-#  endif
-#  if defined(VP64_SPEED_P3_STATS)
-			fprintf(f, "define VP64_SPEED_P3_STATS\n");
-#  endif
-#  if defined(VP64_SPEED_P3_DIAG)
-			fprintf(f, "define VP64_SPEED_P3_DIAG\n");
-#  endif
-#  if defined(VP64_SPEED_P3_VERIFY)
-			fprintf(f, "define VP64_SPEED_P3_VERIFY\n");
-#  endif
-#  if defined(VP64_SPEED_P3_SPOIL)
-			fprintf(f, "define VP64_SPEED_P3_SPOIL=%d\n", (int)(VP64_SPEED_P3_SPOIL));
-#  endif
-#  if defined(VP64_SPEED_P3_SPOIL_EVERY)
-			fprintf(f, "define VP64_SPEED_P3_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_P3_SPOIL_EVERY));
-#  endif
-#  if defined(VP64_SPEED_P3_TA14_FORCE_DIRTY)
-			fprintf(f, "define VP64_SPEED_P3_TA14_FORCE_DIRTY=%d\n", (int)(VP64_SPEED_P3_TA14_FORCE_DIRTY));
-#  endif
-#  if defined(VP64_SPEED_P3_COUNT)
-			fprintf(f, "define VP64_SPEED_P3_COUNT\n");
-#  endif
-#  if defined(VP64_SPEED_P3_TA11)
-			fprintf(f, "define VP64_SPEED_P3_TA11\n");
-#  endif
-#  if defined(VP64_SPEED_P3_TA17)
-			fprintf(f, "define VP64_SPEED_P3_TA17\n");
-#  endif
-#endif
-#line 261
-#line 235
-#line 211
 			// A package adds its own three lines here, in its own #if blocks.
 #if defined(VP64_SPEED_P11)
 			fprintf(f, "define VP64_SPEED_P11\n");
@@ -309,7 +271,6 @@ namespace vp64speed
 			fprintf(f, "define VP64_SPEED_P11_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_P11_SPOIL_EVERY));
 #  endif
 #endif
-#line 212
 #if defined(VP64_SPEED_PO1)
 			fprintf(f, "define VP64_SPEED_PO1\n");
 #  if defined(VP64_SPEED_PO1_VERIFY)
@@ -322,7 +283,6 @@ namespace vp64speed
 			fprintf(f, "define VP64_SPEED_PO1_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_PO1_SPOIL_EVERY));
 #  endif
 #endif
-#line 212
 			fclose(f);
 		}
 

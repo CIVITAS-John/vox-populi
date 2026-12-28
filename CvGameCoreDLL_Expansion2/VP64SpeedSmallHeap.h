@@ -10,7 +10,6 @@
 //   CvPathFinder::GetMultiplePaths    a path's node vector reserved once at its exact length; the path moved, not copied,
 //                                     into the result
 //   AddCityConnectionRiverConnections the river's plot list read in place (CvRiver::GetPlots returns a reference)
-//   SCoWField<std::map>::wipe         clear() instead of a swap with a new empty map (whose head node was a new block)
 //   CvCity::getYieldRateTimes100      the tooltip divider is a literal, not a CvString built on every call
 //   CvCity::HasAccessToArea           CvPlot::getAllAdjacentAreas' list read in place
 //   CvDiplomacyAI (GetWarAllies, AvoidExchangesWithPlayer, IsUntrustworthy, IsCapitalCapturedBy,

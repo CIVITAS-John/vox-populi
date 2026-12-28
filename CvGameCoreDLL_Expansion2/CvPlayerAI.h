@@ -105,8 +105,6 @@ public:
 	CvPlot* ChooseMessengerTargetPlot(CvUnit* pUnit, vector<int>* pvIgnoreCities = NULL);
 
 	priority_queue<SPlotWithScore> GetBestCultureBombPlots(const UnitTypes eUnit, const vector<CvPlot*>& vPlotsToAvoid, bool bCheckDanger);
-	const vector<CvPlot*>& GetTopCitadelPlotsCached();
-	bool IsNicePlotForCitadel(const CvPlot* pPlot);
 	CvPlot* FindBestCultureBombPlot(CvUnit* pUnit, const vector<CvPlot*>& vPlotsToAvoid);
 	CvPlot* FindBestMusicianTargetPlot(CvUnit* pMusician, PlayerTypes& eTargetPlayer);
 
@@ -128,10 +126,6 @@ public:
 protected:
 	void AI_doResearch();
 	void ChoosePolicies(bool bIdeologyOnly); // Vox Deorum: Share the guarded adoption path with the turn-end retry.
-
-	//cache these
-	vector<CvPlot*> m_vCurrentCitadelTargets;
-	int m_iCurrentCitadelTargetsTurn;
 
 	// Re-entrancy guard for AI_ChoosePolicy(). Adopting a policy can grant instant yields which loop back
 	// into the policy chooser (culture directly, or science -> tech -> culture) while the adoption is still
