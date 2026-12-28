@@ -40,6 +40,13 @@ void GetUnitsByID(PlayerTypes ePlayer, const vector<int>& vIDs, vector<CvUnit*>&
 bool AttackEndsTurn(const CvUnit* pUnit, int iNumAttacksLeft);
 // the rough state of the position after the assignment
 void GetNextPosition(const CvTacticalPosition& previousPosition, const STacticalAssignment* assignment, CvTacticalPosition& newPosition);
+// the effects and score of an air strike or an air sweep on one plot
+void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result);
+void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result);
+// the effects and score of a move that ends on the plot
+STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot = NULL);
+// whether the search treats the unit as a fighter
+bool IsCombatUnit(const SUnitStats& unit);
 // scores the damage of an attack on the plot into the result, with the search's own damage adjustments
 // Vox Deorum: a caller that already has the attack's neighborhood record may pass it, otherwise it is built here
 bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, const CvTacticalPlot* assumedPlot, const CvTacticalPosition& assumedPosition, CAttackCache& cache, STacticalAssignment* result, int iSelfDamage,
@@ -69,11 +76,6 @@ int GetTradeRankBonus(const CvUnit* pUnit, const CvTacticalPlot* pToPlot, const 
 // whether an assignment damages a unit whose death can change the search's trade score
 bool DamagesTradeScoreUnit(const SUnitIDValueContainer& unitDamage);
 
-// Vox Deorum: nonzero while the VDRL policy walk expands commands. It skips two search preferences, the melee city "too
-// early" check in ScoreAttackDamage and the root safe plot count, and changes no rule. Off by default.
-extern int gVoxPolicyExpansion;
-// Vox Deorum: skip the ranking bonus only for discarded sweep trials.
-extern int gVoxSkipSweepRankBonus;
 // Vox Deorum: reset the search pools and lookups for a new engagement.
 void ResetEngagementState(PlayerTypes ePlayer);
 
@@ -82,21 +84,24 @@ bool CanPlunderTradeStep(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRo
 // Vox Deorum: does the route team see this unit as an enemy defender at this step?
 bool IsTradeStepDefender(const CvUnit* pUnit, const CvPlot* pPlot, TeamTypes eRouteTeam);
 
-// Vox Deorum: what the VDRL policy readers call to build a command's effects, one scorer per command kind. The air move
-// scorer, GetNextPosition and ScoreAttackDamage are declared above. The bodies stay where they are.
-STacticalAssignment* ScorePlotForMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, const CvTacticalPosition& assumedPosition, eUnitMoveEvalMode evalMode, SCargoCountSnapshot* pCargoSnapshot = NULL);
+#if defined(MOD_IPC_CHANNEL)
+// Vox Deorum: nonzero while the VDRL policy walk expands commands. It skips two search preferences, the melee city "too
+// early" check in ScoreAttackDamage and the root safe plot count, and changes no rule. Off by default.
+extern int gVoxPolicyExpansion;
+// Vox Deorum: skip the ranking bonus only for discarded sweep trials.
+extern int gVoxSkipSweepRankBonus;
+
+// Vox Deorum: what the VDRL policy readers call to build a command's effects, one scorer per command kind. The air
+// scorers, GetNextPosition and ScoreAttackDamage are declared above. The bodies stay where they are.
 STacticalAssignment* ScorePlotForPillageMove(const SUnitStats& unit, const CvTacticalPlot* testPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition);
 STacticalAssignment* ScorePlotForRangedAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition);
 STacticalAssignment* ScorePlotForMeleeAttack(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, int iAssumedMovesLeft, const CvTacticalPosition& assumedPosition);
-void ScorePlotForAirStrike(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* enemyPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result);
-void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedUnitPlot, const CvTacticalPlot* targetPlot, const CvTacticalPosition& assumedPosition, STacticalAssignment& result);
 STacticalAssignment* ScorePlotForSupportMove(const SUnitStats& unit, const CvPlot* pPlot, int iAssumedMovesLeft, const CvSupportPosition& assumedPosition, eUnitMoveEvalMode evalMode, bool bLastPosition);
 
 // Vox Deorum: the rule and unit helpers and the lookahead the VDRL policy readers share with candidate generation
 int NumAttacksForUnit(int iMovesLeft, int iMaxAttacks, bool bFreeAttackMoves);
 bool IsAttackMove(eUnitAssignmentType eAssignmentType);
 bool IsSupportCheckpointAttack(const STacticalAssignment& assignment, PlayerTypes ePlayer);
-bool IsCombatUnit(const SUnitStats& unit);
 CvTacticalPlot::eTactPlotDomain DomainForUnit(const CvUnit* pUnit);
 SUnitStats GetNextUnit(const SUnitStats& previousUnit, const STacticalAssignment* assignment);
 
@@ -107,5 +112,6 @@ extern const int TACTSIM_MAX_UNITS_AIR_SEARCH;
 extern const int TACTSIM_POSITIONS;
 extern const int TACTSIM_POSITIONS_AIR_SEARCH;
 extern const int TACTSIM_ASSIGNMENTS;
+#endif
 
 #endif //CIV5_TACTICAL_SEARCH_SHARED_H

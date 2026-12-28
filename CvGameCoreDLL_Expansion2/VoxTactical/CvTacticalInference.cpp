@@ -610,7 +610,7 @@ namespace
 		SOperationalAttempt attempt = {};
 		attempt.vRows = expansion.assignments;
 		attempt.bCompleted = TacticalAIHelpers::ExecuteUnitAssignments(request.player, attempt.vRows,
-			&attempt.nRowsRun, gate, &effects);
+			&attempt.nRowsRun, gate, NULL, &effects);
 		result.yielded = effects.eStop == TACTICAL_YIELDED || (gate && gate->HasYielded());
 		result.restart = effects.eStop == TACTICAL_RESTART;
 		result.rowFailure = effects.eStop == TACTICAL_FAILED || effects.eStop == TACTICAL_FORMATION_REFUSED;

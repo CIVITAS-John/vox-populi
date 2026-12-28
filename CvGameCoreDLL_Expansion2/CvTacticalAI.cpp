@@ -1399,6 +1399,7 @@ void CvTacticalAI::PlotOperationalArmyMoves()
 		const bool alreadyMoved = pOp->GetLastTurnMoved() == GC.getGame().getGameTurn();
 		bool progressed = false;
 		{
+			CvCurrentOperationScope operationScope(m_pPlayer->GetID(), operationId);
 			// Vox Deorum: operation execution supplies request parent context and restores any enclosing label.
 			VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 				m_pPlayer->GetID(), m_pPlayer->GetID(), VOX_RL_OPERATION_CHANGE_EXECUTION, operationId);
@@ -6244,10 +6245,11 @@ bool TacticalAIHelpers::PerformRangedOpportunityAttack(CvUnit* pUnit, bool bAllo
 		//no loop needed, there is only one unit anyway
 		set<int> dummy;
 		gTargetPlot = pUnit->plot();
-		// Vox Deorum: the capture adapter runs the same single-unit search
-		// with its exact caller flags and movement restrictions.
 		vector<STacticalAssignment> vAssignments;
 		STacticalFlavors flavors = TacticalAIHelpers::ResolveSearchFlavors(pUnit->getOwner(), pUnit->plot(), kSearchIntentRangedOpportunity);
+#if defined(MOD_IPC_CHANNEL)
+		// Vox Deorum: the capture adapter runs the same single-unit search
+		// with its exact caller flags and movement restrictions.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		{
 			vAssignments = VoxRlCapture::GetInstance().SearchAssignments(VOX_RL_CALLER_OPPORTUNITY, kSearchIntentRangedOpportunity,
@@ -6255,10 +6257,9 @@ bool TacticalAIHelpers::PerformRangedOpportunityAttack(CvUnit* pUnit, bool bAllo
 				dummy, false, !bAllowMovement, bSaveMovement, flavors);
 		}
 		else
+#endif
 		{
-			// Follow a certain withdrawal to its retreat plot
-			vAssignments = TacticalAIHelpers::FindBestUnitAssignments(vector<CvUnit*>(1, pUnit), pUnit->plot(), AL_LOW, dummy, false, !bAllowMovement, bSaveMovement, flavors,
-				kSearchIntentUnknown, NULL, 1, true);
+			vAssignments = TacticalAIHelpers::FindBestUnitAssignments(vector<CvUnit*>(1, pUnit), pUnit->plot(), AL_LOW, dummy, false, !bAllowMovement, bSaveMovement, flavors);
 		}
 		if (vAssignments.empty())
 			return false;
@@ -8380,8 +8381,10 @@ static int GetUnitDangerForPlot(const CvUnit* pUnit, const CvPlot* pPlot, int iS
 	CDangerCache& cache = gTactPosStorage.getDangerCache();
 	if (!bCache || !cache.findDanger(pUnit->GetID(), pPlot->GetPlotIndex(), iSelfDamage, assumedPosition.GetUnitDamageDealt(), assumedPosition.getPlannedEnemies(), iDanger))
 	{
+		bool bCacheAttacks = operationalExpectedRollPer200 == 100;
 		// Vox Deorum: a cached pair would hide damage calls from the forecast.
-		const bool bCacheAttacks = !gVoxDamageRolls && operationalExpectedRollPer200 == 100;
+		if (gVoxDamageRolls)
+			bCacheAttacks = false;
 		//predicted retreats change where the threats come from, and can vacate the plot a civilian would stand on
 		iDanger = assumedPosition.getPlannedEnemies().empty() && !(assumedPosition.hasEscape() && pUnit->IsCivilianUnit())
 			? pUnit->GetDanger(pPlot, assumedPosition.GetUnitDamageDealt(), iSelfDamage, bCacheAttacks ? &cache : NULL)
@@ -9330,7 +9333,9 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 				//no attack if it's too early yet
 				bool bGoodFirstAttack = pUnit->getDamage() < 13 && iCityDamageDealt + iGarrisonDamage > iDamageReceived && iDamageReceived < 23;
 				// Vox Deorum: the policy walk skips this preference so it can list and forecast the attack
-				if (gVoxPolicyExpansion == 0 && fRemainingTurnsOnAttacker < fRemainingTurnsOnCity && !bGoodFirstAttack)
+				if (gVoxPolicyExpansion != 0)
+					bGoodFirstAttack = true;
+				if (fRemainingTurnsOnAttacker < fRemainingTurnsOnCity && !bGoodFirstAttack)
 				{
 					result->SetImpossible();
 					return false;
@@ -13455,8 +13460,10 @@ void CvTacticalPosition::updateMoveAndAttackPlotsForUnit(SUnitStats unit)
 
 		//try to save some memory here
 		ReachablePlots reachablePlotsPruned;
+		bool bCountSafePlots = !parentPosition;
 		// Vox Deorum: the policy walk leaves the safe plot count empty, so later checks cannot reject a risky legal attack
-		const bool bCountSafePlots = !parentPosition && gVoxPolicyExpansion == 0;
+		if (gVoxPolicyExpansion != 0)
+			bCountSafePlots = false;
 		bool bCanStopCounting = bCountSafePlots && CanStopCountingSafePlots(unit.iUnitID, reachablePlots.size());
 		bool bHaveSafePlot = false;
 		if (bCanStopCounting)
@@ -15838,19 +15845,12 @@ void CvTacticalPosition::HealFriendlyUnit(int iUnitID, int iChange)
 }
 
 // Gives each withdrawing defender one free replan. Returns false if this one already had it.
-// Vox Deorum: a capture also starts a new engagement.
-bool TacticalAIHelpers::ContinueAfterEscape(const STacticalAssignment* pEscape, set<pair<int, int> >& handledDefenders, PlayerTypes ePlayer,
-	vector<CvUnit*>& vUnits, bool bCapture, int& iAttemptCount)
+bool TacticalAIHelpers::ContinueAfterEscape(const STacticalAssignment* pEscape, set<pair<int, int> >& handledDefenders,
+	vector<CvUnit*>& vUnits, int& iAttemptCount)
 {
 	if (!pEscape || !handledDefenders.insert(make_pair((int)pEscape->escapeOwner, pEscape->escapeID)).second)
 		return false;
 	--iAttemptCount;
-	if (bCapture)
-	{
-		VoxRlCapture::GetInstance().NoteExecutionResult(true);
-		VoxRlCapture::GetInstance().EndEngagement();
-		VoxRlCapture::GetInstance().BeginEngagement(VOX_RL_CALLER_FULL, ePlayer);
-	}
 	for (size_t i = vUnits.size(); i-- > 0;)
 		if (!vUnits[i]->canMove() || vUnits[i]->TurnProcessed() || vUnits[i]->isDelayedDeath())
 			vUnits.erase(vUnits.begin() + i);
@@ -15879,20 +15879,22 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 	{
 		iCount++;
 
+		vector<STacticalAssignment> vAssignments;
+#if defined(MOD_IPC_CHANNEL)
 		// Vox Deorum: the capture adapter flushes synchronization inputs,
 		// builds the decision request, invokes the same native search once,
 		// and snapshots the result before execution.
-		vector<STacticalAssignment> vAssignments;
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		{
 			vAssignments = VoxRlCapture::GetInstance().SearchAssignments(VOX_RL_CALLER_FULL, eSearchIntent, ePlayer,
 				currentUnits, pTarget, static_cast<int>(eAggLvl), unuseableUnits, true, false, 0, flavors);
 		}
 		else
+#endif
 		{
 			// The Withdraw intent turns on the retreat scoring
 			vAssignments = TacticalAIHelpers::FindBestUnitAssignments(currentUnits, pTarget, eAggLvl, unuseableUnits, true, false, 0, flavors,
-				eSearchIntent, NULL, 1, true);
+				eSearchIntent, true);
 		}
 		if (vAssignments.empty())
 		{
@@ -15915,10 +15917,13 @@ bool TacticalAIHelpers::FindAndExecuteBestUnitAssignments(PlayerTypes ePlayer, v
 		{
 			//restarts might happen when new enemies become visible
 			const STacticalAssignment* escape = NULL;
-			bSuccess = TacticalAIHelpers::ExecuteUnitAssignments(ePlayer, vAssignments, NULL, NULL, NULL, &escape);
+			bSuccess = TacticalAIHelpers::ExecuteUnitAssignments(ePlayer, vAssignments, NULL, NULL, &escape);
 			GetUnitsByID(ePlayer, vCurrentIDs, currentUnits);
-			if (ContinueAfterEscape(escape, escaped, ePlayer, currentUnits, MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, iCount))
+			if (ContinueAfterEscape(escape, escaped, currentUnits, iCount))
 			{
+				// Vox Deorum: the free replan is recorded as a new engagement.
+				if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
+					VoxRlCapture::GetInstance().RestartEngagement(VOX_RL_CALLER_FULL, ePlayer);
 				vCurrentIDs = GetUnitIDs(currentUnits);
 				bSuccess = currentUnits.empty();
 				continue;
@@ -16091,7 +16096,7 @@ STacticalFlavors TacticalAIHelpers::ResolveSearchFlavors(PlayerTypes ePlayer, co
 
 	// operation: the innermost operation this player is running
 	const short* pOperationModifier = NULL;
-	int iOperationID = VoxRlCurrentOperationId(ePlayer);
+	int iOperationID = CvCurrentOperationScope::GetOperationID(ePlayer);
 	if (iOperationID >= 0)
 	{
 		CvAIOperation* pOperation = kPlayer.getAIOperation(iOperationID);
@@ -16239,14 +16244,55 @@ static void YieldGameCoreLock()
 	gDLL->GetGameCoreLock();
 }
 
+// No progress rejection leaves no floor, and otherwise the plan must reach 80% of the highest rejected score.
+static bool ReachesNoProgressFloor(int iScore, int iBestNoProgressScore)
+{
+	return iBestNoProgressScore == INT_MIN || iScore >= (iBestNoProgressScore < 0 ? iBestNoProgressScore : 0.8 * iBestNoProgressScore);
+}
+
+// Adds the support moves to a finished plan that has any support unit or city support.
+static void PlaceSupport(CvTacticalPosition& position, const vector<const CvUnit*>& ourUnits)
+{
+	if (position.HasSupport(DOMAIN_LAND) || position.HasSupport(DOMAIN_SEA) || position.HasCitySupport())
+		TacticalAIHelpers::AddSupportMoves(position, ourUnits);
+}
+
+#if defined(MOD_IPC_CHANNEL)
+// Vox Deorum: reports the winner, whose support is already placed, and then the next accepted plans in rank order.
+static void CollectSearchCandidates(const vector<CvTacticalPosition*>& rankedPositions, int iMaxCandidates, int iBestNoProgressScore,
+	const vector<const CvUnit*>& ourUnits, const CvTacticalPosition& winner, int iWinnerScore, vector<STacticalSearchCandidate>& candidates)
+{
+	for (int i = 0; i == 0 || (i < iMaxCandidates && i < (int)rankedPositions.size()); i++)
+	{
+		const int iScore = i == 0 ? iWinnerScore : rankedPositions[i]->getScoreTotal();
+		if (i > 0)
+		{
+			if (!ReachesNoProgressFloor(iScore, iBestNoProgressScore))
+				break;
+			PlaceSupport(*rankedPositions[i], ourUnits);
+		}
+		candidates.push_back(STacticalSearchCandidate());
+		candidates.back().iRank = i + 1;
+		candidates.back().iScore = iScore;
+		candidates.back().vAssignments = (i == 0 ? winner : *rankedPositions[i]).getAssignments();
+	}
+}
+#endif
+
 //try to find a combination of unit actions (move, attack etc) which does maximal damage to the enemy while exposing us to minimal risk
 vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	const vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl, set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions, int iSaveMovement,
-	const STacticalFlavors& flavors, SearchIntent eSearchIntent, vector<STacticalSearchCandidate>* pCandidates, int iMaxCandidates, bool bPredictEscapes)
+	const STacticalFlavors& flavors, SearchIntent eSearchIntent, bool bPredictEscapes
+#if defined(MOD_IPC_CHANNEL)
+	, vector<STacticalSearchCandidate>* pCandidates, int iMaxCandidates
+#endif
+	)
 {
+#if defined(MOD_IPC_CHANNEL)
 	// Vox Deorum: every search replaces the caller's ranked result, including when nothing is accepted.
 	if (pCandidates != NULL)
 		pCandidates->clear();
+#endif
 
 	/*
 	abstract:
@@ -16280,7 +16326,11 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 		return result;
 
 	//meta parameters depending on difficulty setting
-	const CvHandicapInfo& search = GC.getGame().getTacticalSearchHandicap(vUnits.front()->getOwner()); // Vox Deorum: native limits only.
+#if defined(MOD_IPC_CHANNEL)
+	const CvHandicapInfo& search = GC.getGame().getTacticalSearchHandicap(vUnits.front()->getOwner()); // Vox Deorum: launch settings can replace these limits
+#else
+	const CvHandicapInfo& search = GC.getGame().getHandicapInfo();
+#endif
 	int iMaxBranches = range(search.getTacticalSimMaxBranches(),2,9); //cannot do more, else our ID scheme doesn't work
 	int iMaxChoicesPerUnit = range(search.getTacticalSimMaxChoicesPerUnit(),2,9);
 	int iMaxCompletedPositions = range(search.getTacticalSimMaxCompletedPositions(), 1, 4000);
@@ -16565,9 +16615,6 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 	timer.EndPerfTest();
 	int durationMs = int(timer.GetDeltaInSeconds() * 1000);
 
-	// Vox Deorum: rank only when alternatives are requested. Both paths keep the first equal score.
-	size_t iNumPlans = 0;
-	vector<CvTacticalPosition*>::iterator first = completedPositions.begin();
 	if (completedPositions.empty())
 	{
 		//bad but maybe we can recover ... we should have picked BLOCKED moves for impossible units but that doesn't always happen
@@ -16576,43 +16623,29 @@ vector<STacticalAssignment> TacticalAIHelpers::FindBestUnitAssignments(
 		for (map<int,int>::const_iterator i = gBadUnitsCount.begin(); i != gBadUnitsCount.end(); ++i)
 			unuseableUnits.insert(i->first);
 	}
-	else if (pCandidates && iMaxCandidates > 1)
-	{
-		//good case, pick the best one
-		//need the predicate, else we sort the pointers by address!
-		std::stable_sort(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
-		iNumPlans = min(completedPositions.size(), (size_t)iMaxCandidates);
-	}
 	else
 	{
-		first = std::min_element(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
-		iNumPlans = 1;
-	}
-
-	for (size_t i = 0; i < iNumPlans; i++)
-	{
-		CvTacticalPosition* pBestPosition = first[i];
-		const int iScore = pBestPosition->getScoreTotal();
+#if defined(MOD_IPC_CHANNEL)
+		// Vox Deorum: rank the plans when alternatives are requested. Equivalent positions keep their order, so the winner is the same.
+		if (pCandidates && iMaxCandidates > 1)
+			std::stable_sort(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
+#endif
+		//good case, pick the best one
+		//need the predicate, else we compare the pointers by address!
+		CvTacticalPosition* pBestPosition = *std::min_element(completedPositions.begin(), completedPositions.end(), CvTacticalPosition::PrPositionSortArrayTotalScore());
+		const int iBestScore = pBestPosition->getScoreTotal();
 
 		// Compare before support placement; a declined search leaves its participants available.
-		// No progress rejection leaves no floor, and otherwise the plan must reach 80% of the highest rejected score.
-		if (iBestNoProgressScore == INT_MIN || pBestPosition->getScoreTotal() >= (iBestNoProgressScore < 0 ? iBestNoProgressScore : 0.8 * iBestNoProgressScore))
+		if (ReachesNoProgressFloor(iBestScore, iBestNoProgressScore))
 		{
-			if (pBestPosition->HasSupport(DOMAIN_LAND) || pBestPosition->HasSupport(DOMAIN_SEA) || pBestPosition->HasCitySupport())
-				TacticalAIHelpers::AddSupportMoves(*pBestPosition, ourUnits);
-			if (i == 0)
-				result = pBestPosition->getAssignments();
-			if (pCandidates != NULL)
-			{
-				pCandidates->push_back(STacticalSearchCandidate());
-				STacticalSearchCandidate& candidate = pCandidates->back();
-				candidate.iRank = (int)i + 1;
-				candidate.iScore = iScore;
-				candidate.vAssignments = pBestPosition->getAssignments();
-			}
+			PlaceSupport(*pBestPosition, ourUnits);
+			result = pBestPosition->getAssignments();
+#if defined(MOD_IPC_CHANNEL)
+			// Vox Deorum: a teacher search also reports the plans behind the winner.
+			if (pCandidates)
+				CollectSearchCandidates(completedPositions, iMaxCandidates, iBestNoProgressScore, ourUnits, *pBestPosition, iBestScore, *pCandidates);
+#endif
 		}
-		else
-			break;
 	}
 
 	if(GC.getLogging() && GC.getAILogging())
@@ -16718,6 +16751,29 @@ static STacticalUnitBefore GetUnitSnapshot(const CvUnit& unit)
 	return before;
 }
 
+// Vox Deorum: what a pillage can change on a tile.
+struct STacticalTileBefore
+{
+	ImprovementTypes improvement;
+	RouteTypes route;
+	bool improvementPillaged;
+	bool routePillaged;
+};
+
+// Vox Deorum: sample the tile a unit is about to pillage.
+static STacticalTileBefore GetTileSnapshot(const CvPlot& plot)
+{
+	STacticalTileBefore before = { plot.getImprovementType(), plot.getRouteType(), plot.IsImprovementPillaged(), plot.IsRoutePillaged() };
+	return before;
+}
+
+// Vox Deorum: did a pillage change the tile?
+static bool HasTileChanged(const STacticalTileBefore& before, const CvPlot& plot)
+{
+	return plot.getImprovementType() != before.improvement || plot.getRouteType() != before.route ||
+		plot.IsImprovementPillaged() != before.improvementPillaged || plot.IsRoutePillaged() != before.routePillaged;
+}
+
 // Vox Deorum: read any surviving counters, even for a unit awaiting removal.
 static bool MeasureUnitMovement(const STacticalUnitBefore& before, STacticalUnitEffect& result, int* attacks)
 {
@@ -16774,14 +16830,10 @@ static void RecordTacticalAction(STacticalExecutionReport& report, size_t row, e
 }
 
 // Marks units done after plan completion or a formation refusal.
-static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits, STacticalExecutionReport* pReport)
+static void FinishTacticalAssignments(PlayerTypes ePlayer, const vector<int>& finishedUnits)
 {
 	for (vector<int>::const_iterator it = finishedUnits.begin(); it != finishedUnits.end(); ++it)
-	{
-		if (pReport)
-			pReport->processedUnits.push_back(*it);
 		GET_PLAYER(ePlayer).GetTacticalAI()->UnitProcessed(*it);
-	}
 }
 
 // Checks whether any later assignment targets the given plot.
@@ -16796,7 +16848,11 @@ static bool LaterRowsDependOnPlot(const vector<STacticalAssignment>& vAssignment
 }
 
 bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::vector<STacticalAssignment>& vAssignments, size_t* pnAssignmentsConsumed,
-	STacticalMovementGate* pGate, STacticalExecutionReport* pReport, const STacticalAssignment** pEscaped)
+	STacticalMovementGate* pGate, const STacticalAssignment** pEscaped
+#if defined(MOD_IPC_CHANNEL)
+	, STacticalExecutionReport* pReport // Vox Deorum: optional replay facts
+#endif
+	)
 {
 	if (pEscaped)
 		*pEscaped = NULL;
@@ -16858,8 +16914,11 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		if (pGate && !AllowsTacticalAssignment(ePlayer, vAssignments, i, *pUnit, *pToPlot, *pGate))
 		{
 			if (pReport)
+			{
 				pReport->SetStop(TACTICAL_FORMATION_REFUSED, i);
-			FinishTacticalAssignments(ePlayer, partialFinishes, pReport);
+				pReport->processedUnits = partialFinishes;
+			}
+			FinishTacticalAssignments(ePlayer, partialFinishes);
 			return false;
 		}
 
@@ -17077,15 +17136,12 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		case A_PILLAGE:
 		{
 			// Vox Deorum: a free pillage can damage or remove an improvement or route.
-			const CvPlot* tile = observe ? pUnit->plot() : NULL;
-			const ImprovementTypes improvement = tile ? tile->getImprovementType() : NO_IMPROVEMENT;
-			const RouteTypes route = tile ? tile->getRouteType() : NO_ROUTE;
-			const bool bWasImprovementPillaged = tile && tile->IsImprovementPillaged();
-			const bool bWasRoutePillaged = tile && tile->IsRoutePillaged();
+			STacticalTileBefore tile;
+			if (observe)
+				tile = GetTileSnapshot(*pUnit->plot());
 			pUnit->PushMission(CvTypes::getMISSION_PILLAGE());
-			const CvPlot* after = observe ? GC.getMap().plotByIndexUnchecked(before.plot) : NULL;
-			pillaged = after && (after->getImprovementType() != improvement || after->getRouteType() != route ||
-				after->IsImprovementPillaged() != bWasImprovementPillaged || after->IsRoutePillaged() != bWasRoutePillaged);
+			if (observe)
+				pillaged = HasTileChanged(tile, *GC.getMap().plotByIndexUnchecked(before.plot));
 			bPrecondition = true;
 			bPostcondition = true;
 			break;
@@ -17225,7 +17281,9 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 			finishedUnits.push_back(*it);
 	}
 
-	FinishTacticalAssignments(ePlayer, finishedUnits, pReport);
+	if (pReport)
+		pReport->processedUnits = finishedUnits;
+	FinishTacticalAssignments(ePlayer, finishedUnits);
 
 	return true;
 }
@@ -17269,7 +17327,11 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 	static vector<CvSupportPosition*> completedPositions;
 	size_t iUsedPositions = 0;
 
-	const CvHandicapInfo& search = GC.getGame().getTacticalSearchHandicap(positionAfterCombatMoves.getPlayer()); // Vox Deorum: native limits only.
+#if defined(MOD_IPC_CHANNEL)
+	const CvHandicapInfo& search = GC.getGame().getTacticalSearchHandicap(positionAfterCombatMoves.getPlayer()); // Vox Deorum: launch settings can replace these limits
+#else
+	const CvHandicapInfo& search = GC.getGame().getHandicapInfo();
+#endif
 	int iMaxBranches = range(search.getTacticalSimMaxBranches(), 2, 9); //cannot do more, else our ID scheme doesn't work
 	int iMaxChoicesPerUnit = range(search.getTacticalSimMaxChoicesPerUnit(), 2, 9);
 	int iMaxCompletedPositions = range(search.getTacticalSimMaxCompletedPositions(), 1, 4000);

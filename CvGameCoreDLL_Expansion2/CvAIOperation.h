@@ -20,6 +20,25 @@ class CvArmyAI;
 struct CvAttackTarget;
 struct SPath; // Vox Deorum: the native army step path.
 
+// Marks the operation a player is running, so a tactical search started inside it can use its flavor modifiers.
+// Scopes nest, and leaving one restores the enclosing operation. Game thread only.
+class CvCurrentOperationScope
+{
+public:
+	CvCurrentOperationScope(PlayerTypes eOwner, int iOperationID);
+	~CvCurrentOperationScope();
+	// The innermost operation this player is running, or -1
+	static int GetOperationID(PlayerTypes eOwner);
+
+private:
+	const CvCurrentOperationScope* m_pEnclosing;
+	PlayerTypes m_eOwner;
+	int m_iOperationID;
+
+	CvCurrentOperationScope(const CvCurrentOperationScope&);
+	CvCurrentOperationScope& operator=(const CvCurrentOperationScope&);
+};
+
 FDataStream& operator<<(FDataStream&, const ArmyType&);
 FDataStream& operator>>(FDataStream&, ArmyType&);
 

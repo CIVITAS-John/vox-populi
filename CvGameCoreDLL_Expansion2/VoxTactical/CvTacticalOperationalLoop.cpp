@@ -856,6 +856,8 @@ vector<SOperationalPreparedArmy>::iterator CvTacticalOperationalLoop::RemovePrep
 {
 	if (pArmy)
 	{
+		CvCurrentOperationScope operationScope(order->eOwner, order->iOperation);
+		// Vox Deorum: names the operation behind recorded changes.
 		VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 			order->eOwner, order->eOwner, VOX_RL_OPERATION_CHANGE_EXECUTION, order->iOperation);
 		pArmy->ReleaseAllUnits();
@@ -880,6 +882,8 @@ void CvTacticalOperationalLoop::RefreshPreparedArmies(CvTacticalAI& kTactical)
 
 		CvArmyAI* pArmy = GET_PLAYER(it->eOwner).getArmyAI(it->iArmy);
 		{
+			CvCurrentOperationScope operationScope(it->eOwner, it->iOperation);
+			// Vox Deorum: names the operation behind recorded changes.
 			VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 				it->eOwner, it->eOwner, VOX_RL_OPERATION_CHANGE_EXECUTION, it->iOperation);
 			// A casualty has already gone through RemoveUnit and UnitWasRemoved by this point.
@@ -915,6 +919,8 @@ void CvTacticalOperationalLoop::FinishPreparedArmies(CvTacticalAI& kTactical)
 		CvArmyAI* pArmy = GET_PLAYER(prepared.eOwner).getArmyAI(prepared.iArmy);
 		bool bProgressed = false;
 		{
+			CvCurrentOperationScope operationScope(prepared.eOwner, prepared.iOperation);
+			// Vox Deorum: names the operation behind recorded changes.
 			VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 				prepared.eOwner, prepared.eOwner, VOX_RL_OPERATION_CHANGE_EXECUTION, prepared.iOperation);
 			if (pArmy)
@@ -1395,7 +1401,9 @@ void CvTacticalOperationalLoop::RunCommandLoop(CvTacticalAI& kTactical, SOperati
 					if (bArmyMarch)
 					{
 						// Gather and path orders retain their operation alongside the command.
-						VoxRlOperationCaptureScope operationScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
+						CvCurrentOperationScope operationScope(turn.ePlayer, command.iOperation);
+						// Vox Deorum: names the operation behind recorded changes.
+						VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled,
 							turn.ePlayer, turn.ePlayer, VOX_RL_OPERATION_CHANGE_EXECUTION, command.iOperation);
 						ExecuteMarch(kTactical, turn, field, withdraw, command, bArmyMarchOrderChanged);
 					}
@@ -2782,6 +2790,7 @@ struct SOperationalMarchGate : STacticalMovementGate
 		return pArmy ? ArmyMarchRouteFlags(*pArmy, &searchFlagsByArmy) : 0;
 	}
 
+#if defined(MOD_IPC_CHANNEL)
 	// Vox Deorum: records the prepared army limits that Gather uses for routes and stops.
 	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits) const
 	{
@@ -2794,6 +2803,7 @@ struct SOperationalMarchGate : STacticalMovementGate
 		}
 		return VOX_RL_SEARCH_COMMAND_GATHER;
 	}
+#endif
 
 	// Checks an endpoint chosen by Gather against the live movement rules.
 	virtual bool AllowsSearchStop(int iUnit, int iPlot) const
@@ -6192,7 +6202,7 @@ bool CvTacticalOperationalLoop::ExecuteEngagement(PlayerTypes ePlayer, vector<Cv
 	report.bTiming = pTurn ? pTurn->bTiming : (GC.getLogging() && GC.getAILogging());
 	// Vox Deorum: match Gather's extra admission for embarked units in the search.
 	GatherSearchPlotZones(vUnits, pTarget, bTargetDistanceRelevant, report.zonePlots, pMovement != NULL);
-	const int iOperation = eKind == OPERATIONAL_KIND_ARMY_MARCH && pCommand ? pCommand->iOperation : VoxRlCurrentOperationId(ePlayer);
+	const int iOperation = eKind == OPERATIONAL_KIND_ARMY_MARCH && pCommand ? pCommand->iOperation : CvCurrentOperationScope::GetOperationID(ePlayer);
 	// The command offset is the kind's base row plus, for a fight or Reinforce, the offsets from its situation.
 	SOperationalSituation& situation = report.situation;
 	situation = SOperationalSituation();
@@ -6265,11 +6275,12 @@ static vector<STacticalAssignment> SearchEngagementAttempt(PlayerTypes ePlayer, 
 	set<int>& unusableUnits, SOperationalEngagementReport& report)
 {
 	SOperationalTimer searchTimer(report.bTiming ? &report.searchNs : NULL);
+	// Vox Deorum: the capture adapter runs the same search and records it.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		return VoxRlCapture::GetInstance().SearchAssignments(VOX_RL_CALLER_FULL, eSearchIntent, ePlayer,
 			units, pTarget, static_cast<int>(eAggLvl), unusableUnits, bTargetDistanceRelevant, false, 0, flavors);
 	return TacticalAIHelpers::FindBestUnitAssignments(units, pTarget, eAggLvl, unusableUnits, bTargetDistanceRelevant,
-		false, 0, flavors, eSearchIntent, NULL, 1, true);
+		false, 0, flavors, eSearchIntent, true);
 }
 
 // Vox Deorum: records Gather limits or labels an unrestricted Withdraw with empty rules.
@@ -6352,12 +6363,15 @@ bool CvTacticalOperationalLoop::SearchAndExecute(PlayerTypes ePlayer, vector<CvU
 			attempt.nRowsRun = 0;
 			const STacticalAssignment* escape = NULL;
 			bSuccess = TacticalAIHelpers::ExecuteUnitAssignments(ePlayer, vAssignments, &attempt.nRowsRun,
-				pMovement, NULL, &escape);
+				pMovement, &escape);
 			GetUnitsByID(ePlayer, vCurrentIDs, currentUnits);
 			// Vox Deorum: report the successful prefix and search the live board without spending a retry.
 			// The plan stopped short of its holds, so the attempt is not complete.
-			if (TacticalAIHelpers::ContinueAfterEscape(escape, escaped, ePlayer, currentUnits, bCapture, iCount))
+			if (TacticalAIHelpers::ContinueAfterEscape(escape, escaped, currentUnits, iCount))
 			{
+				// Vox Deorum: the free replan is recorded as a new engagement.
+				if (bCapture)
+					VoxRlCapture::GetInstance().RestartEngagement(VOX_RL_CALLER_FULL, ePlayer);
 				attempt.bCompleted = false;
 				attempt.vRows.resize(attempt.nRowsRun);
 				report.attempts.push_back(attempt);

@@ -1007,6 +1007,7 @@
     <ClInclude Include="cvStopWatch.h" />
     <ClInclude Include="CvTacticalAI.h" />
     <ClInclude Include="VoxTactical\CvTacticalAirSearch.h" />
+    <ClInclude Include="VoxTactical\CvTacticalSearchIntent.h" />
     <ClInclude Include="VoxTactical\CvTacticalSearchShared.h" />
     <ClInclude Include="VoxTactical\CvTacticalOperationalLoop.h" />
     <ClInclude Include="VoxTactical\CvTacticalOperationalValue.h" />

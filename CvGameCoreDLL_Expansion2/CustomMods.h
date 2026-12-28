@@ -1111,13 +1111,24 @@
 // Vox Deorum modmod - opening IPC channel
 #define MOD_IPC_CHANNEL					gCustomMods.isIPC_CHANNEL()
 // Vox Deorum: use combat flavors and default modifiers for each search purpose.
-#define MOD_VOX_TACTICAL_FLAVORS	(gCustomMods.isVOX_TACTICAL_FLAVORS() || gCustomMods.isVoxTacticalSearch())
+#define MOD_VOX_TACTICAL_FLAVORS	gCustomMods.isVOX_TACTICAL_FLAVORS()
 // Vox Deorum: tactical search plans air strikes, air sweeps and carrier launches together with ground and naval moves
-#define MOD_VOX_TACTICAL_AIR_SEARCH	(gCustomMods.isVOX_TACTICAL_AIR_SEARCH() || gCustomMods.isVoxTacticalSearch())
+#define MOD_VOX_TACTICAL_AIR_SEARCH	gCustomMods.isVOX_TACTICAL_AIR_SEARCH()
 // Vox Deorum: tactical search scores ending on the next steps of enemy trade units to plunder them, and on the endangered next steps of our own
-#define MOD_VOX_TACTICAL_TRADE_SEARCH	(gCustomMods.isVOX_TACTICAL_TRADE_SEARCH() || gCustomMods.isVoxTacticalSearch())
+#define MOD_VOX_TACTICAL_TRADE_SEARCH	gCustomMods.isVOX_TACTICAL_TRADE_SEARCH()
 // Vox Deorum: a global command loop of battlefields replaces the zone posture routines and the reinforcement sweep
+#define MOD_VOX_TACTICAL_OPERATIONAL_LOOP	gCustomMods.isVOX_TACTICAL_OPERATIONAL_LOOP()
+#if defined(MOD_IPC_CHANNEL)
+// Vox Deorum: the game setup option turns on all four, and launch settings can force the loop
+#undef MOD_VOX_TACTICAL_FLAVORS
+#undef MOD_VOX_TACTICAL_AIR_SEARCH
+#undef MOD_VOX_TACTICAL_TRADE_SEARCH
+#undef MOD_VOX_TACTICAL_OPERATIONAL_LOOP
+#define MOD_VOX_TACTICAL_FLAVORS	(gCustomMods.isVOX_TACTICAL_FLAVORS() || gCustomMods.isVoxTacticalSearch())
+#define MOD_VOX_TACTICAL_AIR_SEARCH	(gCustomMods.isVOX_TACTICAL_AIR_SEARCH() || gCustomMods.isVoxTacticalSearch())
+#define MOD_VOX_TACTICAL_TRADE_SEARCH	(gCustomMods.isVOX_TACTICAL_TRADE_SEARCH() || gCustomMods.isVoxTacticalSearch())
 #define MOD_VOX_TACTICAL_OPERATIONAL_LOOP	(gCustomMods.tactics.forceLoop || gCustomMods.isVOX_TACTICAL_OPERATIONAL_LOOP() || gCustomMods.isVoxTacticalSearch())
+#endif
 
 //
 // NOTHING BELOW HERE SHOULD NEED CHANGING

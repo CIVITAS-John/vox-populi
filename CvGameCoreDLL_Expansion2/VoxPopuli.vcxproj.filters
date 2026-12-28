@@ -511,6 +511,7 @@
     <ClInclude Include="..\ThirdPartyLibs\ArduinoJson.hpp" />
     <ClInclude Include="..\ThirdPartyLibs\msinttypes\inttypes.h" />
     <ClInclude Include="..\ThirdPartyLibs\msinttypes\stdint.h" />
+    <ClInclude Include="VoxTactical\CvTacticalSearchIntent.h" />
     <ClInclude Include="VoxTactical\CvTacticalSearchShared.h" />
     <ClInclude Include="VoxTactical\CvTacticalOperationalLoop.h" />
     <ClInclude Include="VoxTactical\CvTacticalOperationalValue.h" />

@@ -1352,7 +1352,9 @@ void ScorePlotForAirSweep(const SUnitStats& unit, const CvTacticalPlot* assumedU
 	result.SetScore(0, 0, iDamageToInterceptor - iDamageToAttacker);
 
 	// Vox Deorum: a legal-command trial reads only the score, so it skips the ranking bonus
-	int iRankBonus = gVoxSkipSweepRankBonus ? 0 : GetAirSweepRankBonus(unit, pInterceptor, &result, assumedPosition);
+	if (gVoxSkipSweepRankBonus)
+		return;
+	int iRankBonus = GetAirSweepRankBonus(unit, pInterceptor, &result, assumedPosition);
 	if (iRankBonus > 0)
 		result.SetRankBonus(iRankBonus);
 }
@@ -1692,8 +1694,11 @@ void CvTacticalPosition::getPreferredAssignmentsForAirUnit(const SUnitStats& uni
 	{
 		// Importance also needs rejected ranks. Only reuse ordinary expansion scores.
 		SAirOptionCache::Slot* slot = NULL;
+		bool bReuseScores = !piBestStrikeRank && gAirExpansion == this && operationalExpectedRollPer200 == 100;
 		// Vox Deorum: a forecast must see every roll even for previously scored options.
-		if (!gVoxDamageRolls && !piBestStrikeRank && gAirExpansion == this && operationalExpectedRollPer200 == 100)
+		if (gVoxDamageRolls)
+			bReuseScores = false;
+		if (bReuseScores)
 		{
 			if (gAirOptionCache.current == -1)
 			{

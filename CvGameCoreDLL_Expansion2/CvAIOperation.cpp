@@ -31,6 +31,31 @@
 
 #define LINT_WARNINGS_ONLY
 #include "LintFree.h"
+
+// The innermost operation scope, or NULL outside every operation
+static const CvCurrentOperationScope* g_pCurrentOperation = NULL;
+
+CvCurrentOperationScope::CvCurrentOperationScope(PlayerTypes eOwner, int iOperationID)
+	: m_pEnclosing(g_pCurrentOperation), m_eOwner(eOwner), m_iOperationID(iOperationID)
+{
+	g_pCurrentOperation = this;
+}
+
+CvCurrentOperationScope::~CvCurrentOperationScope()
+{
+	g_pCurrentOperation = m_pEnclosing;
+}
+
+int CvCurrentOperationScope::GetOperationID(PlayerTypes eOwner)
+{
+	for (const CvCurrentOperationScope* pScope = g_pCurrentOperation; pScope; pScope = pScope->m_pEnclosing)
+	{
+		if (pScope->m_eOwner == eOwner && pScope->m_iOperationID >= 0)
+			return pScope->m_iOperationID;
+	}
+	return -1;
+}
+
 // PUBLIC FUNCTIONS
 
 /// Constructor
@@ -418,6 +443,7 @@ bool CvAIOperation::FinishedBuildingUnit(OperationSlot thisOperationSlot)
 bool CvAIOperation::RecruitUnit(CvUnit* pUnit)
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_UNIT_ASSIGNMENT, GetID());
 	if(!pUnit)
 		return false;
@@ -493,6 +519,7 @@ bool CvAIOperation::RecruitUnit(CvUnit* pUnit)
 int CvAIOperation::GrabUnitsFromTheReserves(CvPlot* pMusterPlot, CvPlot* pTargetPlot, CvArmyAI* pArmy)
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_UNIT_ASSIGNMENT, GetID());
 	if (!pMusterPlot || !pTargetPlot || pArmy == NULL)
 		return -1;
@@ -694,6 +721,7 @@ int CvAIOperation::PercentFromMusterPointToTarget() const
 bool CvAIOperation::ShouldAbort()
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_MAINTENANCE, GetID());
 	//failsafe in case we're stuck somehow
 	int iTurns = GC.getGame().getGameTurn() - GetTurnStarted();
@@ -810,6 +838,7 @@ CvArmyAI* CvAIOperation::PrepareMove(SAIOperationMoveStart& start)
 bool CvAIOperation::Move()
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_EXECUTION, GetID());
 	SAIOperationMoveStart start;
 	CvArmyAI* pThisArmy = PrepareMove(start);
@@ -874,6 +903,7 @@ void CvAIOperation::FinishTurn()
 bool CvAIOperation::DoTurn()
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_EXECUTION, GetID());
 	if (GetLastTurnMoved()==GC.getGame().getGameTurn())
 		return true;
@@ -1034,6 +1064,7 @@ bool CvAIOperation::IsWaypointTooDangerous(const CvPlot* pWaypoint) const
 bool CvAIOperation::BuyFinalUnit()
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_UNIT_ASSIGNMENT, GetID());
 	if(m_viListOfUnitsWeStillNeedToBuild.size() != 1 || m_eCurrentState != AI_OPERATION_STATE_RECRUITING_UNITS)
 		return false;

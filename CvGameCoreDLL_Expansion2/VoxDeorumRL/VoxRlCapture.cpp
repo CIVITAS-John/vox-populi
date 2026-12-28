@@ -543,7 +543,8 @@ struct VoxRlCapture::PlayerMapCache
 };
 
 // One caller engagement: all attempts of one FindAndExecuteBestUnitAssignments
-// or PerformRangedOpportunityAttack invocation share its decision id.
+// or PerformRangedOpportunityAttack invocation share its decision id, except that the free
+// replan after a confirmed withdrawal starts a new one.
 struct VoxRlCapture::Engagement
 {
 	bool active;
@@ -1493,6 +1494,7 @@ void VoxRlCapture::RefreshTeamPlayerMaps(PlayerTypes ePlayer)
 void VoxRlCapture::OnOperationInvocationComplete(PlayerTypes ePlayer, int operationId, int result)
 {
 	if (!IsObserving(ePlayer)) return;
+	// Names the operation for the recorded rows only. No search runs here, so the AI's own scope is not needed.
 	VoxRlOperationCaptureScope captureScope(true, ePlayer, ePlayer,
 		VOX_RL_OPERATION_CHANGE_EXECUTION, operationId);
 	if (!ReconcileOperations(ePlayer, VOX_RL_OPERATION_RECORD_INVOCATION_RESULT,
@@ -1644,32 +1646,10 @@ void VoxRlCapture::NoteFocusAreaChanged(PlayerTypes eOwner, int kind,
 	m_operationState->pendingRowsByOwner[static_cast<int>(eOwner)].requestFocusAreas.push_back(row);
 }
 
-namespace
-{
-// One operation scope entry kept for tactical flavor lookups, with or without capture.
-struct VoxRlTrackedOperation
-{
-	PlayerTypes owner;
-	int operationId;
-};
-
-// Scopes nest only a few levels deep; deeper entries are not tracked.
-const int kVoxRlTrackedOperationLimit = 16;
-VoxRlTrackedOperation gVoxRlTrackedOperations[kVoxRlTrackedOperationLimit];
-int gVoxRlTrackedOperationCount = 0;
-}
-
 VoxRlOperationCaptureScope::VoxRlOperationCaptureScope(bool enabled, PlayerTypes eOwner,
 	PlayerTypes eInitiatingPlayer, int cause, int operationId)
-	: m_enabled(enabled), m_tracked(false)
+	: m_enabled(enabled)
 {
-	if (gVoxRlTrackedOperationCount < kVoxRlTrackedOperationLimit)
-	{
-		gVoxRlTrackedOperations[gVoxRlTrackedOperationCount].owner = eOwner;
-		gVoxRlTrackedOperations[gVoxRlTrackedOperationCount].operationId = operationId;
-		gVoxRlTrackedOperationCount += 1;
-		m_tracked = true;
-	}
 	if (m_enabled)
 	{
 		VoxRlCapture::GetInstance().PushOperationChangeCause(eOwner,
@@ -1679,26 +1659,10 @@ VoxRlOperationCaptureScope::VoxRlOperationCaptureScope(bool enabled, PlayerTypes
 
 VoxRlOperationCaptureScope::~VoxRlOperationCaptureScope()
 {
-	if (m_tracked)
-	{
-		gVoxRlTrackedOperationCount -= 1;
-	}
 	if (m_enabled)
 	{
 		VoxRlCapture::GetInstance().PopOperationChangeCause();
 	}
-}
-
-int VoxRlCurrentOperationId(PlayerTypes eOwner)
-{
-	for (int index = gVoxRlTrackedOperationCount - 1; index >= 0; --index)
-	{
-		if (gVoxRlTrackedOperations[index].owner == eOwner && gVoxRlTrackedOperations[index].operationId >= 0)
-		{
-			return gVoxRlTrackedOperations[index].operationId;
-		}
-	}
-	return -1;
 }
 
 void VoxRlCapture::Shutdown()
@@ -4081,6 +4045,13 @@ void VoxRlCapture::SetSearchCommandRules(VoxRlSearchCommandKind kind,
 	m_engagement->commandUnits = units;
 }
 
+void VoxRlCapture::RestartEngagement(int callerType, PlayerTypes ePlayer)
+{
+	NoteExecutionResult(true);
+	EndEngagement();
+	BeginEngagement(callerType, ePlayer);
+}
+
 void VoxRlCapture::NoteExecutionResult(bool bSuccess)
 {
 	if (m_engagement == NULL || !m_engagement->active)
@@ -4100,7 +4071,7 @@ std::vector<STacticalAssignment> VoxRlCapture::RunNativeSearch(const std::vector
 {
 	return TacticalAIHelpers::FindBestUnitAssignments(vUnits, pTarget,
 		static_cast<eAggressionLevel>(eAggression), unuseableUnits, bTargetDistanceRelevant,
-		bReturnToStartPositions, iSaveMovement, flavors, eSearchIntent, NULL, 1, true);
+		bReturnToStartPositions, iSaveMovement, flavors, eSearchIntent, true);
 }
 
 // Records one eligible search attempt or runs the native search when capture is unavailable.

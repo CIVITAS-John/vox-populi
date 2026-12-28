@@ -318,6 +318,8 @@ public:
 	// Ends the decision and clears its staged command and trace identity.
 	void EndEngagement();
 	void NoteExecutionResult(bool bSuccess);
+	// Ends the decision after a successful execution and opens a new one for the same caller.
+	void RestartEngagement(int callerType, PlayerTypes ePlayer);
 	// Stages the command kind and Gather's prepared army limits for the next search attempt.
 	// Pass an empty unit list for None or Withdraw.
 	void SetSearchCommandRules(VoxRlSearchCommandKind kind,
@@ -566,9 +568,7 @@ private:
 	bool m_concluded;
 };
 
-// Restores an enclosing operation cause automatically on every return path. The scope also
-// tracks the running operation when capture is off, so tactical flavors can find the same
-// operation that a captured request names.
+// Restores an enclosing operation cause automatically on every return path.
 class VoxRlOperationCaptureScope
 {
 public:
@@ -577,13 +577,8 @@ public:
 	~VoxRlOperationCaptureScope();
 private:
 	bool m_enabled;
-	bool m_tracked;
 	VoxRlOperationCaptureScope(const VoxRlOperationCaptureScope&);
 	VoxRlOperationCaptureScope& operator=(const VoxRlOperationCaptureScope&);
 };
-
-// Returns the innermost operation the owner is running inside an operation scope, or -1.
-// Mirrors the request header's operation, and works whether or not capture is on.
-int VoxRlCurrentOperationId(PlayerTypes eOwner);
 
 #endif

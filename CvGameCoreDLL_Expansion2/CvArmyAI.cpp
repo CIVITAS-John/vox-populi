@@ -376,6 +376,7 @@ size_t CvArmyAI::GetNumSlotsFilled() const
 void CvArmyAI::UpdateCheckpointTurnsAndRemoveBadUnits()
 {
 	// Vox Deorum: retain the cause through nested native calls and early returns.
+	CvCurrentOperationScope operationScope(GetOwner(), GetOperationID());
 	VoxRlOperationCaptureScope captureScope(MOD_IPC_CHANNEL && gVoxRlCaptureEnabled, GetOwner(), GetOwner(), VOX_RL_OPERATION_CHANGE_MAINTENANCE, GetOperationID());
 	CvAIOperation* pOperation = GET_PLAYER(GetOwner()).getAIOperation(GetOperationID());
 	if (!pOperation)

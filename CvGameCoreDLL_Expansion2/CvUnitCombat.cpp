@@ -3157,12 +3157,13 @@ int CvUnitCombat::DoDamageMath(int iAttackerStrength100, int iDefenderStrength10
 	}
 	else
 	{
-		// Vox Deorum: a forecast can supply separate attack and retaliation rolls.
 		// Vox Deorum: rolls are 0..200; iMaxRandomDamage100 <= INT_MAX / 200 (10,737,418) keeps the product in int.
 		// Vox Deorum: native random damage ranges are far below that bound; 100 preserves native integer division by 2.
-		iDamage += gVoxDamageRolls
-			? gVoxDamageRolls->Next(iAttackerStrength100, iDefenderStrength100, iDefaultDamage100, iMaxRandomDamage100, iModifierPercent, randomSeed.value)
-			: iMaxRandomDamage100 * operationalExpectedRollPer200 / 200;
+		int iRoll = iMaxRandomDamage100 * operationalExpectedRollPer200 / 200;
+		// Vox Deorum: a forecast can supply separate attack and retaliation rolls.
+		if (gVoxDamageRolls)
+			iRoll = gVoxDamageRolls->Next(iAttackerStrength100, iDefenderStrength100, iDefaultDamage100, iMaxRandomDamage100, iModifierPercent, randomSeed.value);
+		iDamage += iRoll;
 	}
 
 	// Calculations performed to dampen amount of damage by units that are close in strength

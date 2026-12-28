@@ -14,7 +14,7 @@
 
 #include "CvTacticalOperationalWeights.h"
 // The purpose carried by each operational search and capture.
-#include "VoxDeorumRL/schema/SearchIntent.h"
+#include "CvTacticalSearchIntent.h"
 
 struct CvDangerPlotContents;
 // Damage dealt and taken before interception.

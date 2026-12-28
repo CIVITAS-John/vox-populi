@@ -14,7 +14,10 @@
 
 // For army movement, search intents and air combat
 #include "CvAIOperation.h"
-#include "VoxDeorumRL/schema/SearchIntent.h"
+#include "VoxTactical/CvTacticalSearchIntent.h"
+#if defined(MOD_IPC_CHANNEL)
+#include "VoxDeorumRL/schema/SearchIntent.h" // Vox Deorum: command kinds of recorded searches
+#endif
 #include "VoxTactical/CvTacticalAirSearch.h"
 
 class FDataStream;
@@ -788,8 +791,10 @@ struct STacticalMovementGate
 	virtual bool Allows(const CvUnit& unit, const CvPlot& plot, bool bEndpoint = true) const = 0;
 	// Returns the corridor limits for this participant.
 	virtual int MoveFlags(const CvUnit& unit) const = 0;
+#if defined(MOD_IPC_CHANNEL)
 	// Vox Deorum: reports the army limits behind Gather stops.
 	virtual VoxRlSearchCommandKind GetCommandRules(const vector<CvUnit*>& units, vector<RequestCommandUnitRecord>& commandUnits) const = 0;
+#endif
 	// A retry can use the same gate after the army has changed.
 	virtual void BeginSearch() const {}
 	// Applies live destination rules when search chooses the stops.
@@ -808,6 +813,7 @@ private:
 	virtual vector<int>* RouteForContactCheck() { return NULL; }
 };
 
+#if defined(MOD_IPC_CHANNEL)
 // Vox Deorum: one accepted plan a teacher search reports beside its winner. The rank is one-based
 // and the score is the completed position's total before support placement.
 struct STacticalSearchCandidate
@@ -816,6 +822,7 @@ struct STacticalSearchCandidate
 	int iRank;
 	int iScore;
 };
+#endif
 
 struct SComboMove
 {
@@ -2462,8 +2469,11 @@ namespace TacticalAIHelpers
 	vector<STacticalAssignment> FindBestUnitAssignments(const vector<CvUnit*>& vUnits, CvPlot* pTarget, eAggressionLevel eAggLvl,
 		set<int>& unuseableUnits, bool bTargetDistanceRelevant, bool bReturnToStartPositions = false, int iSaveMovement = 0,
 		const STacticalFlavors& flavors = STacticalFlavors(), SearchIntent eSearchIntent = kSearchIntentUnknown,
-		vector<STacticalSearchCandidate>* pCandidates = NULL, int iMaxCandidates = 1, // Vox Deorum: pCandidates optionally receives the ranked alternative plans
-		bool bPredictEscapes = false); //keep planning after a certain withdrawal to a known plot
+		bool bPredictEscapes = false //keep planning after a certain withdrawal to a known plot
+#if defined(MOD_IPC_CHANNEL)
+		, vector<STacticalSearchCandidate>* pCandidates = NULL, int iMaxCandidates = 1 // Vox Deorum: optionally receives the ranked alternative plans
+#endif
+		);
 	// Adds an intent's default points to a resolved vector, skipping slots the operation or zone
 	// modifier sets; true when it changes RISK
 	bool ApplyIntentFlavorDefaults(SearchIntent eSearchIntent, int (&aiFlavor)[STacticalFlavors::NUM_SLOTS],
@@ -2489,10 +2499,14 @@ namespace TacticalAIHelpers
 	// pnAssignmentsConsumed, when given, receives how many leading rows ran before the stream stopped (the operational loop)
 	//pEscaped receives the attack of a confirmed withdrawal that stopped the stream
 	bool ExecuteUnitAssignments(PlayerTypes ePlayer, const vector<STacticalAssignment>& vAssignments, size_t* pnAssignmentsConsumed = NULL, STacticalMovementGate* pGate = NULL,
-		STacticalExecutionReport* pReport = NULL, const STacticalAssignment** pEscaped = NULL);
+		const STacticalAssignment** pEscaped = NULL
+#if defined(MOD_IPC_CHANNEL)
+		, STacticalExecutionReport* pReport = NULL // Vox Deorum: optional replay facts
+#endif
+		);
 	// Prepares a free replan after a confirmed withdrawal. False if this defender already had one.
-	bool ContinueAfterEscape(const STacticalAssignment* pEscape, std::set<std::pair<int, int> >& handledDefenders, PlayerTypes ePlayer,
-		std::vector<CvUnit*>& vUnits, bool bCapture, int& iAttemptCount);
+	bool ContinueAfterEscape(const STacticalAssignment* pEscape, std::set<std::pair<int, int> >& handledDefenders,
+		std::vector<CvUnit*>& vUnits, int& iAttemptCount);
 	// Vox Deorum: whether support placement can still make every move these rows' forecasts count. Optionally gives the
 	// first row support may move before, and whether a restart after a withdrawal stops all support moves.
 	bool CheckSupportTiming(const vector<STacticalAssignment>& rows, size_t* piAfterEscape = NULL, bool* pbStopped = NULL);
