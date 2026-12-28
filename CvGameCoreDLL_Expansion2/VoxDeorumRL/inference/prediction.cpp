@@ -40,7 +40,7 @@ double DiscountDestinationProgress(double progress, double openingOwnLoss, u8 ri
     if (progress <= 0.0) return progress;
     const double surviving = std::min(std::max(1.0 - openingOwnLoss, 0.0), 1.0);
     // RISK changes the exponent so a wiped-out force never earns progress.
-    const double exponent = 2.0 * std::pow(gradeWeightBase, (kMilitaryFlavorNeutral - risk) / gradeWeightScale);
+    const double exponent = gradeProgressExponent * std::pow(gradeWeightBase, (kMilitaryFlavorNeutral - risk) / gradeWeightScale);
     return progress * std::pow(surviving, exponent);
 }
 
