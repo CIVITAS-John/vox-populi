@@ -206,7 +206,7 @@ def main(argv=None):
     ap.add_argument('--tables', type=Path, help='table folder (default: the setting exe_tables / C5_EXE_TABLES)')
     ap.add_argument('--symbols', type=Path, help=argparse.SUPPRESS)   # tests: another catalogue folder
     a = ap.parse_args(argv)
-    # Vox Deorum: build_vd scopes this override to its desktop server and render subprocesses.
+    # Vox Deorum: build_vd scopes this override to the desktop server, renderer and compositor.
     desktop = os.environ.get('VD_DESKTOP_TABLES') if not a.tables else None
     try:
         p = emit(a.out, a.tables, a.symbols, desktop=desktop)

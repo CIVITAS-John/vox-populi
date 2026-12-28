@@ -19,6 +19,7 @@ CACHE = OUT / 'cache' / VERSION
 RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
 SERVER = 'VP64Server.exe'
+COMPOSITE = 'shell_composite.dll'
 
 
 def sha(path):
@@ -74,8 +75,12 @@ def build(args, package):
     if package:
         # Use the same verified VP64 release for CI and local desktop deployments.
         stock = package / 'VP64' / SERVER
-        subprocess.run([*server, '--no-proxy', '--out', out / 'desktop'], check=True,
-                       env=dict(os.environ, VD_DESKTOP_TABLES=str(stock)))
+        desktop = out / 'desktop'
+        shell = desktop / 'shell'
+        env = dict(os.environ, VD_DESKTOP_TABLES=str(stock), C5_SHELL_BUILD=str(shell))
+        subprocess.run([*server, '--no-proxy', '--out', desktop], check=True, env=env)
+        subprocess.run([VP / 'shell/build.cmd', 'composite'], check=True, env=env)
+        shutil.copyfile(shell / 'bin' / COMPOSITE, desktop / 'bin' / COMPOSITE)
     return out
 
 
@@ -126,7 +131,9 @@ def extract_live(stage):
 
 
 def live_pack(package, out, fallback):
-    '''Pair the desktop server with its gamecore and invalidate the release's audited purity list.'''
+    '''Install the desktop binaries and refresh both the proxy and server manifests.'''
+    sys.path.insert(0, str(VP / 'proxy/tools'))
+    import shell_manifest
     pack = package / 'VP64'
     manifest = pack / 'manifest.json'
     data = json.loads(manifest.read_text())
@@ -134,6 +141,8 @@ def live_pack(package, out, fallback):
         sys.exit(f'{fallback} does not match standard VP 5.5.1')
     gamecore = pack / data['x64_dll']['file']
     desktop = out / 'desktop/bin'
+    shutil.copyfile(desktop / COMPOSITE, package / COMPOSITE)
+    shell_manifest.write(package / DLL, package / COMPOSITE)
     shutil.copyfile(desktop / SERVER, pack / SERVER)
     data['files'][SERVER] = sha(pack / SERVER)
     shutil.copyfile(desktop / DLL, gamecore)
@@ -251,10 +260,6 @@ def deploy(package, out, assets, inference):
     live_pack(package, out, cp / 'CvGameCore_Expansion2_x86.dll')
     if (cp / 'vpproxy.ini').is_file():
         (package / 'vpproxy.ini').unlink()  # Keep the mode selected by vp64helper.
-    # TEMP: Remove this block when the VP64 package includes the compositor fix.
-    for name in ('shell_composite.dll', 'shell_composite.sha256', 'shell_composite.ini'):
-        if (cp / name).is_file():
-            (package / name).unlink(missing_ok=True)
     shutil.copytree(package, cp, dirs_exist_ok=True)
     if inference:
         stage_inference(cp / 'VP64', inference)
@@ -269,7 +274,7 @@ def main():
     targets = parser.add_mutually_exclusive_group()
     targets.add_argument('--dll', action='store_true', help='skip the standalone server; deployment still builds the desktop server')
     targets.add_argument('--server', action='store_true', help='reuse the matching DLL build')
-    parser.add_argument('--desktop', action='store_true', help='build the desktop server instead of standalone')
+    parser.add_argument('--desktop', action='store_true', help='build the desktop server and compositor instead of standalone')
     parser.add_argument('--release', action='store_true', help='use Release and the pinned DLL profile')
     parser.add_argument('--deploy', action='store_true', help='refresh installed VP64 code')
     parser.add_argument('--assets', action='store_true', help='also refresh gameplay and UI files')

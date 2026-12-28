@@ -41,8 +41,12 @@ set "SAN64DEF="
 set "SAFESEH=/SAFESEH"
 set "SUFFIX="
 if /i "%VARIANT%"=="asan" (set "CRT=/MD" & set "SAN=/fsanitize=address" & set "SAN64DEF=/D_DISABLE_VECTOR_ANNOTATION /D_DISABLE_STRING_ANNOTATION" & set "SAFESEH=" & set "SUFFIX=-asan")
-if not "%VARIANT%"=="" if /i not "%VARIANT%"=="asan" (echo unknown variant "%VARIANT%": no argument or asan & exit /b 2)
+rem Vox Deorum: skip the test server, standalone renderer and test hosts for desktop packaging.
+if not "%VARIANT%"=="" if /i not "%VARIANT%"=="asan" if /i not "%VARIANT%"=="composite" (echo unknown variant "%VARIANT%": no argument, composite or asan & exit /b 2)
 if "%VSDIR%"=="" set "VSDIR=C:\Program Files\Microsoft Visual Studio\2022\Community"
+if not defined SDKVER if /i "%VARIANT%"=="composite" (
+    for /d %%d in ("C:\Program Files (x86)\Windows Kits\10\bin\10.*") do if exist "%%d\x64\fxc.exe" set "SDKVER=%%~nxd"
+)
 if "%SDKVER%"=="" set "SDKVER=10.0.26100.0"
 set "FXC=C:\Program Files (x86)\Windows Kits\10\bin\%SDKVER%\x64\fxc.exe"
 rem Vox Deorum: only a ticket-local default is safe across concurrent checkouts.
@@ -67,12 +71,14 @@ python -I "%ROOT%..\tools\exebuild\emit_header.py" --out "%GEN%"
 if errorlevel 1 goto :fail
 set EXEINC=/I "%ROOT%..\exebuild\include" /I "%GEN%"
 
+if /i "%VARIANT%"=="composite" goto :shaders
 echo [0/5] c5render (x64 static library, render\build.py --target c5render)
 python "%ROOT%..\render\build.py" --build-dir "%RBUILD%" --target c5render
 if errorlevel 3 if not errorlevel 4 (echo render\build.py: refused by the launch gate - exit 3 & exit /b 3)
 if errorlevel 1 goto :fail
 if not exist "%RBUILD%\c5render.lib" (echo c5render.lib missing in %RBUILD% & goto :fail)
 
+:shaders
 echo [1/5] shaders (fxc, shader model 4.0)
 call :fxc vs_4_0 VSFullscreen || goto :fail
 call :fxc ps_4_0 PSComposite || goto :fail
@@ -87,11 +93,13 @@ rem loads d3dcompiler_47 nor compiles on the EXE's render thread; /O1 is D3DComp
 call :fxcf vs_4_0 VS FowRsVS "%ROOT%composite\fow_models_resample.hlsl" || goto :fail
 call :fxcf ps_4_0 PS FowRsPS "%ROOT%composite\fow_models_resample.hlsl" || goto :fail
 
+if /i "%VARIANT%"=="composite" goto :compositor
 echo [2/5] shell_server.exe (x64)
 call :build64 || goto :fail
+:compositor
 echo [3/5] MinHook (x86, static, from source in third_party\minhook)
 call :minhook86 || goto :fail
-echo [4/5] shell_composite.dll + test_host.exe (x86)
+echo [4/5] shell_composite.dll (x86)
 call :build86 || goto :fail
 echo [5/5] default config
 if not exist "%BIN%\shell_composite.ini" copy /y "%ROOT%composite\shell_composite.ini" "%BIN%\shell_composite.ini" >nul
@@ -104,9 +112,10 @@ echo BUILD FAILED
 exit /b 1
 
 :usage
-echo usage: shell\build.cmd [asan]
+echo usage: shell\build.cmd [asan^|composite]
 echo   Builds the shell programs into bin under C5_SHELL_BUILD.
 echo   C5_SHELL_BUILD  overrides SLOTH_SCRATCH\shell-build[-asan]; required outside Sloth
+echo   composite       build only the x86 compositor for Vox Deorum
 echo   asan            the MSVC /fsanitize=address test variant (give it its own folder; never loaded into the game)
 echo   VSDIR, SDKVER   another Visual Studio 2022 folder or Windows SDK version
 echo   Exit: 0 built (last line BUILD OK), 1 failed, 2 usage, 3 refused by the launch gate. Details: the header of this file.
@@ -158,6 +167,7 @@ rem only shell_composite.pdb, not the build folder's absolute path; %% doubled b
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%GEN%" /I "%ROOT%common" /I "%ROOT%frame" %MHDEF% /LD ^
    "%ROOT%composite\shell_composite.cpp" "%ROOT%composite\bake_tap.cpp" "%ROOT%composite\water_tap.cpp" "%ROOT%composite\overlay_tap.cpp" "%ROOT%composite\decal_tap.cpp" "%ROOT%composite\shadow_tap.cpp" "%ROOT%composite\ice_tap.cpp" "%ROOT%composite\forest_tap.cpp" "%ROOT%composite\cut_tap.cpp" "%ROOT%composite\fow_models.cpp" "%ROOT%composite\unit_filter.cpp" "%ROOT%composite\particle_tap.cpp" "%ROOT%composite\farm_guard.cpp" "%ROOT%composite\landmark_box.cpp" "%ROOT%composite\minimap_copy.cpp" "%ROOT%composite\vtable_index.c" "%ROOT%frame\ring_source.cpp" ^
    /Fo"%OBJ86%\\" /Fd"%OBJ86%\\" /Fe"%BIN%\shell_composite.dll" /link /DEBUG /OPT:REF /PDBALTPATH:%%_PDB%% %SAFESEH% %MHLIB% || exit /b 1
+if /i "%VARIANT%"=="composite" exit /b 0
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%GEN%" /I "%ROOT%common" "%ROOT%standin\test_host.cpp" ^
    /Fo"%OBJ86%\\" /Fd"%OBJ86%\\" /Fe"%BIN%\test_host.exe" /link /DEBUG /OPT:REF /SUBSYSTEM:WINDOWS user32.lib shell32.lib || exit /b 1
 rem ticket 0877: the stand-in graphics hooker (shell\tests\fake_hooker.cpp, its own MinHook copy), named as RTSS's hook module

@@ -69,7 +69,7 @@ jobs:
             ${{ runner.temp }}/vd/release/bin/*.dll
             ${{ runner.temp }}/vd/release/bin/*.exe
             ${{ runner.temp }}/vd/release/bin/*.pdb
-      - name: Build and check the desktop server with the Release gamecore
+      - name: Build the desktop server and compositor for both Steam builds
         if: matrix.config == 'release'
         shell: pwsh
         run: |
@@ -77,6 +77,7 @@ jobs:
           .\build_vd.cmd --release --server --desktop
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bin = Join-Path $env:VD_BUILD_DIR release\desktop\bin
+          if (!(Test-Path "$bin\shell_composite.dll" -PathType Leaf)) { throw 'Missing desktop compositor' }
           & "$bin\VP64Server.exe" --remote 2>&1 | Tee-Object -Variable result
           if ($LASTEXITCODE -ne 1 -or !($result -match '--remote --section')) {
             throw 'Expected the desktop server to request a remote section and config'
@@ -91,6 +92,7 @@ jobs:
             ${{ runner.temp }}/vd/release/desktop/bin/CvGameCore_Expansion2.dll
             ${{ runner.temp }}/vd/release/desktop/bin/CvGameCore_Expansion2.pdb
             ${{ runner.temp }}/vd/release/desktop/bin/VP64Server.exe
+            ${{ runner.temp }}/vd/release/desktop/bin/shell_composite.dll
 
   publish:
     needs: build
@@ -102,14 +104,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: vd-x64-desktop-release
-      - name: Publish the desktop pair and gamecore symbols
+      - name: Publish the desktop bundle and gamecore symbols
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           tag="vd-x64-$GITHUB_SHA"
-          files=(CvGameCore_Expansion2.dll CvGameCore_Expansion2.pdb VP64Server.exe)
+          files=(CvGameCore_Expansion2.dll CvGameCore_Expansion2.pdb VP64Server.exe shell_composite.dll)
           for file in "${files[@]}"; do
             test -s "$file" || { echo "::error::Missing or empty $file"; exit 1; }
           done
@@ -120,8 +122,8 @@ jobs:
             gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
               --title "$tag" --notes "VD x64 desktop Release from run $GITHUB_RUN_ID" "${files[@]}"
           fi
-          gh api "repos/$GH_REPO/releases/tags/$tag" | jq -e --arg sha "$GITHUB_SHA" '
+          gh api "repos/$GH_REPO/releases/tags/$tag" | jq -e --arg sha "$GITHUB_SHA" --args '
             (.target_commitish == $sha and .draft == false and .prerelease == false) and
             ([.assets[] | select(.size > 0 and (.digest | test("^sha256:[0-9a-f]{64}$"))) | .name] |
-              contains(["CvGameCore_Expansion2.dll", "CvGameCore_Expansion2.pdb", "VP64Server.exe"]))' \
+              contains($ARGS.positional))' "${files[@]}" \
             || { echo "::error::$tag is missing, incomplete or targets another commit."; exit 1; }

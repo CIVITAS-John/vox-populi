@@ -32,6 +32,8 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags, 
     cp = tmp_path / 'MODS' / vd.CP
     (cp / 'VP64').mkdir(parents=True)
     (cp / 'VP64/manifest.json').write_text('{}')
+    (cp / vd.COMPOSITE).write_bytes(b'old compositor')
+    (cp / 'shell_composite.sha256').write_bytes(b'old hashes')
     fallback = cp / 'CvGameCore_Expansion2_x86.dll'
     fallback.write_bytes(b'original')
     record = tmp_path / 'VP64/install/record.txt'
@@ -43,6 +45,8 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags, 
         """Supply the installer layout with a stock server and a renamed gamecore."""
         pack = stage / 'VP64'
         pack.mkdir()
+        (stage / vd.DLL).write_bytes(b'proxy')
+        (stage / vd.COMPOSITE).write_bytes(b'stock compositor')
         (pack / vd.SERVER).write_bytes(b'stock')
         (pack / 'manifest.json').write_text(json.dumps({
             'x86_dlls': [{'sha256': vd.sha(fallback)}], 'x64_dll': {'file': 'gamecore.dll'},
@@ -52,6 +56,12 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags, 
 
     def compile_target(cmd, **kwargs):
         """Model the two server builders with distinguishable bundles."""
+        if vd.VP / 'shell/build.cmd' in cmd:
+            env = kwargs['env']
+            assert vd.Path(env['VD_DESKTOP_TABLES']).read_bytes() == b'stock'
+            folder = vd.Path(env['C5_SHELL_BUILD']) / 'bin'
+            folder.mkdir(parents=True)
+            (folder / vd.COMPOSITE).write_bytes(b'new compositor')
         if vd.VP / 'server/build_server.py' in cmd:
             if '--standalone-only' not in cmd:
                 stock = vd.Path(kwargs['env']['VD_DESKTOP_TABLES'])
@@ -70,6 +80,9 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags, 
     vd.main()
     pack = cp / 'VP64'
     manifest = json.loads((pack / 'manifest.json').read_text())
+    import shell_manifest
+    assert (cp / vd.COMPOSITE).read_bytes() == b'new compositor'
+    assert not shell_manifest.check(cp)
     assert (pack / vd.SERVER).read_bytes() == b'desktop'
     assert (pack / 'gamecore.dll').read_bytes() == b'desktop DLL'
     assert manifest['files'][vd.SERVER] == vd.sha(pack / vd.SERVER)
