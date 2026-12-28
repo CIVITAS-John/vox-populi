@@ -19,8 +19,6 @@ CACHE = OUT / 'cache' / VERSION
 RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
 SERVER = 'VP64Server.exe'
-# Vox Deorum: the desktop catalogue covers this Steam build only.
-DESKTOP_BUILD = '4390913'
 
 
 def sha(path):
@@ -57,10 +55,8 @@ def profile():
     return cached(f"{RELEASE}/{pin['name']}", pin['sha256'])
 
 
-def build(args):
+def build(args, package):
     """Build the DLL once and share its libraries with each requested server."""
-    if args.deploy:
-        require_desktop_game()  # Explain an unsupported game before spending a build on it.
     config = 'release' if args.release else 'debug'
     out = OUT / config
     deps = out / 'deps'
@@ -75,21 +71,12 @@ def build(args):
     server = [sys.executable, '-B', VP / 'server/build_server.py', *common, '--config', config, '--deps', deps]
     if not args.dll and not args.desktop:
         subprocess.run([*server, '--standalone-only', '--out', out], check=True)
-    if args.desktop or args.deploy:
-        build_desktop(server, out / 'desktop', verify_game=args.deploy)
+    if package:
+        # Use the same verified VP64 release for CI and local desktop deployments.
+        stock = package / 'VP64' / SERVER
+        subprocess.run([*server, '--no-proxy', '--out', out / 'desktop'], check=True,
+                       env=dict(os.environ, VD_DESKTOP_TABLES=str(stock)))
     return out
-
-
-def build_desktop(server, out, *, verify_game):
-    """Vox Deorum: use the verified catalogue for builds and check the installed EXE before deployment."""
-    tables = ':catalogue:'
-    if verify_game:
-        _, game = install_dirs()
-        tables = out / 'exe-tables'
-        subprocess.run([sys.executable, '-I', VP / 'tools/exebuild/gen_table.py', '--identity',
-                        '--old', game / 'CivilizationV_DX11.exe', '--tables', tables], check=True)
-    subprocess.run([*server, '--no-proxy', '--out', out], check=True,
-                   env=dict(os.environ, VD_DESKTOP_TABLES=str(tables)))
 
 
 CP = '(1) Community Patch'
@@ -113,13 +100,13 @@ def install_dirs():
 def require_desktop_game():
     '''Allow desktop deployment only over the DX11 executable the VD server supports.'''
     sys.path.insert(0, str(VP / 'tools/exebuild'))
-    from builds import of_file
+    from builds import PRODUCT_READY, of_file
     _, game = install_dirs()
     exe = game / 'CivilizationV_DX11.exe' if game else None
     found = of_file(exe) if exe else None
-    if not found or found.steam_build != DESKTOP_BUILD:
+    if not found or found.steam_build not in PRODUCT_READY:
         seen = found.label if found else 'missing, unreadable or unrecognized'
-        sys.exit(f'Vox Deorum desktop deployment needs Civilization V Steam build {DESKTOP_BUILD}. '
+        sys.exit(f"Vox Deorum desktop deployment needs Civilization V Steam build {' or '.join(PRODUCT_READY)}. "
                  f'{exe or "CivilizationV_DX11.exe"} is {seen}. Set CIV5_GAME_DIR to a folder with '
                  'the supported build. The installation was not changed.')
 
@@ -138,9 +125,8 @@ def extract_live(stage):
     return stage / 'tmp/payload/std'
 
 
-def live_pack(stage, out, fallback):
+def live_pack(package, out, fallback):
     '''Pair the desktop server with its gamecore and invalidate the release's audited purity list.'''
-    package = extract_live(stage)
     pack = package / 'VP64'
     manifest = pack / 'manifest.json'
     data = json.loads(manifest.read_text())
@@ -160,7 +146,6 @@ def live_pack(stage, out, fallback):
     data['purity']['sha256'] = sha(purity)
     data['built']['origin'] = f'local: {label}'
     manifest.write_text(json.dumps(data, indent=1) + '\n', encoding='utf-8')
-    return package
 
 
 def copy_assets(home, game, eui):
@@ -247,7 +232,7 @@ def stage_inference(folder, inputs):
     print(f'Staged tactical inference in {target}')
 
 
-def deploy(out, assets, inference):
+def deploy(package, out, assets, inference):
     '''Refresh an existing live VP64 installation with the local server and gamecore.'''
     home, game = install_dirs()
     if not home:
@@ -263,16 +248,14 @@ def deploy(out, assets, inference):
     if assets and (not game or not (game / 'Assets/DLC/Expansion2/Sounds/XML').is_dir()):
         sys.exit('Set CIV5_GAME_DIR to the game installation containing Assets/DLC')
     require_desktop_game()
-    OUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=OUT) as stage:
-        package = live_pack(Path(stage), out, cp / 'CvGameCore_Expansion2_x86.dll')
-        if (cp / 'vpproxy.ini').is_file():
-            (package / 'vpproxy.ini').unlink()  # Keep the mode selected by vp64helper.
-        # TEMP: Remove this block when the VP64 package includes the compositor fix.
-        for name in ('shell_composite.dll', 'shell_composite.sha256', 'shell_composite.ini'):
-            if (cp / name).is_file():
-                (package / name).unlink(missing_ok=True)
-        shutil.copytree(package, cp, dirs_exist_ok=True)
+    live_pack(package, out, cp / 'CvGameCore_Expansion2_x86.dll')
+    if (cp / 'vpproxy.ini').is_file():
+        (package / 'vpproxy.ini').unlink()  # Keep the mode selected by vp64helper.
+    # TEMP: Remove this block when the VP64 package includes the compositor fix.
+    for name in ('shell_composite.dll', 'shell_composite.sha256', 'shell_composite.ini'):
+        if (cp / name).is_file():
+            (package / name).unlink(missing_ok=True)
+    shutil.copytree(package, cp, dirs_exist_ok=True)
     if inference:
         stage_inference(cp / 'VP64', inference)
     if assets:
@@ -302,11 +285,15 @@ def main():
     if args.inference and args.dll and not args.deploy:
         parser.error('--inference needs a server build or --deploy')
     inference = inference_inputs(*args.inference) if args.inference else None
-    out = build(args)
-    if inference and not args.dll:
-        stage_inference(out / ('desktop/bin' if args.desktop else 'bin'), inference)
     if args.deploy:
-        deploy(out, args.assets, inference)
+        require_desktop_game()
+    with tempfile.TemporaryDirectory() as stage:
+        package = extract_live(Path(stage)) if args.desktop or args.deploy else None
+        out = build(args, package)
+        if inference and not args.dll:
+            stage_inference(out / ('desktop/bin' if args.desktop else 'bin'), inference)
+        if args.deploy:
+            deploy(package, out, args.assets, inference)
 
 
 if __name__ == '__main__':

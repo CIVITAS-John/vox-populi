@@ -25,8 +25,9 @@ def write_dx11(path, stamp=DESKTOP_BUILD[0], size_of_image=DESKTOP_BUILD[1]):
     path.write_bytes(header)
 
 
+@pytest.mark.parametrize('game', [DESKTOP_BUILD, NEWER_BUILD])
 @pytest.mark.parametrize('flags', [[], ['--dll']])
-def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags):
+def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags, game):
     """Both deployment commands must replace the stock server, even with a standalone build nearby."""
     cp = tmp_path / 'MODS' / vd.CP
     (cp / 'VP64').mkdir(parents=True)
@@ -36,7 +37,7 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags):
     record = tmp_path / 'VP64/install/record.txt'
     record.parent.mkdir(parents=True)
     record.write_text(f'release\t{vd.VERSION}\n')
-    write_dx11(tmp_path / 'CivilizationV_DX11.exe')
+    write_dx11(tmp_path / 'CivilizationV_DX11.exe', *game)
 
     def installer(stage):
         """Supply the installer layout with a stock server and a renamed gamecore."""
@@ -52,6 +53,9 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags):
     def compile_target(cmd, **kwargs):
         """Model the two server builders with distinguishable bundles."""
         if vd.VP / 'server/build_server.py' in cmd:
+            if '--standalone-only' not in cmd:
+                stock = vd.Path(kwargs['env']['VD_DESKTOP_TABLES'])
+                assert stock.read_bytes() == b'stock'
             folder = cmd[cmd.index('--out') + 1] / 'bin'
             folder.mkdir(parents=True)
             target = b'standalone' if '--standalone-only' in cmd else b'desktop'
