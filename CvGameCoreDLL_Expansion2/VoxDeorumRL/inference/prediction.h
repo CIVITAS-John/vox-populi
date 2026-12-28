@@ -29,7 +29,7 @@ inline void InitializeNeutralGradeFlavors(u8 (&flavors)[kGradeFlavorCount])
 // placeholders; calibrate and freeze them per training round.
 struct GradeCoefficients
 {
-    // In flavor order: one neutral price per component and one slope per flavor.
+    // In flavor order: one neutral multiplier and one slope per flavor.
     double beta[kGradeFlavorCount] = { gradeOwnLossBeta, gradeMilitaryBeta, gradeMilitaryBeta,
         gradeMilitaryBeta, gradeMilitaryBeta, gradeGoldBeta };
     double kappa[kGradeFlavorCount] = { gradeKappa, gradeKappa, gradeKappa, gradeKappa, gradeKappa, gradeKappa };
@@ -42,9 +42,9 @@ struct GradeTerms
     double destinationProgress = 0.0;
 };
 
-// Weight the normalized components with the request's flavors.
+// Grade the horizon's two exchanges, ground, treasury and progress. Measured cities are already priced.
 double CombineTerms(const GradeTerms& components, const u8 (&flavors)[kGradeFlavorCount],
-    const GradeCoefficients& coefficients);
+    const GradeCoefficients& coefficients, double cityUnits = 1.0);
 
 // Discounts positive plan-end progress by the surviving share of the opening roster.
 double DiscountDestinationProgress(double progress, double openingOwnLoss, u8 risk);
@@ -57,12 +57,13 @@ const int kPredictedComponents = 6;
 
 // Returns one grade from the outcome head's cells, interval-major, as the offline reading assembles it
 // (scalar_reward in learning/data/examples/targets.py): the plan's receipts join the opening interval's
-// treasury change, each interval is graded under the flavors and coefficients, and the intervals are
-// summed with intervalWeights. Row predictions supply already-discounted progress. Empty weights count
+// treasury change, and the intervals are summed with intervalWeights before grading the balances.
+// Row predictions supply already-discounted progress. Empty weights count
 // every interval once, and a missing weight counts zero.
 double PredictedGrade(const std::vector<double>& cells, double receipts, double planEndProgress,
     const u8 (&flavors)[kGradeFlavorCount],
-    const GradeCoefficients& coefficients, const std::vector<double>& intervalWeights, bool progressDiscounted = false);
+    const GradeCoefficients& coefficients, const std::vector<double>& intervalWeights, bool progressDiscounted = false,
+    double cityUnits = 1.0);
 
 // Grades an outcome reading using the flavors frozen on its tactical request.
 double PredictedGrade(const localTokens::DecisionRow& decision, const std::vector<double>& cells, double receipts,

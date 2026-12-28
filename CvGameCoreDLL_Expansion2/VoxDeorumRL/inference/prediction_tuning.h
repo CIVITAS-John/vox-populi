@@ -2,8 +2,10 @@
 
 #pragma once
 
-// Neutral cost of own unit losses, followed by the other military weights and GOLD.
-const double gradeOwnLossBeta = 1.5;
+// Identifies paired exchanges separately from the version of the measured components.
+const int gradeFormula = 2;
+// Neutral cost of own unit losses, followed by the other military factors and GOLD.
+const double gradeOwnLossBeta = 1.0;
 const double gradeMilitaryBeta = 1.0;
 const double gradeGoldBeta = 0.5;
 // kappa for every grading slot.

@@ -313,7 +313,7 @@ namespace
 		"turn,player,command,engagement,attempt,status,decoder,purpose,target,operation,zone,before,after,victory,"
 		"grade,risk,occupation,attrition,holdCity,holdGround,gold,"
 		"t0Own,t0Enemy,t0Gain,t0Loss,t0Ground,t0Gold,t1Own,t1Enemy,t1Gain,t1Loss,t1Ground,t1Gold,"
-		"t2Own,t2Enemy,t2Gain,t2Loss,t2Ground,t2Gold,progress,receipts,participants,grammar,commands,area,tracked";
+		"t2Own,t2Enemy,t2Gain,t2Loss,t2Ground,t2Gold,progress,receipts,participants,grammar,commands,area,tracked,cityUnits";
 
 	// Vox Deorum: record decisions without requiring RL capture.
 	void Log(const LiveEngagement& request, int attempt, const char* event, const std::string& reason)
@@ -438,6 +438,8 @@ namespace
 		int flavors[kGradeFlavorCount] = {};
 		// Vox Deorum: the request area and tracked participants at the root, blank without RL capture.
 		std::string area, tracked;
+		// Vox Deorum: preserve the decoder price even if the army or city count changed since turn start.
+		float cityUnits = 0;
 	};
 
 	// Vox Deorum: an empty key means capture could not establish this boundary.
@@ -507,7 +509,8 @@ namespace
 			line << (i ? ";" : "") << int(c.kind) << ':' << c.actor.id << ':' << c.destinationPlot
 				<< ':' << c.swapPartner.id << ':' << c.swapPartnerDestination << ':' << c.targetPlot;
 		}
-		line << ',' << prediction.area << ',' << prediction.tracked;
+		line << ',' << prediction.area << ',' << prediction.tracked << ',';
+		if (prediction.grade) line << prediction.cityUnits;
 		log->Msg("%s", line.str().c_str());
 	}
 
@@ -568,6 +571,7 @@ namespace
 			{d.flavor_risk, d.flavor_occupation, d.flavor_attrition, d.flavor_hold_city, d.flavor_hold_ground, d.flavor_gold}};
 		if (draw.outcome.lastRow && draw.outcome.rowGrade && std::isfinite(*draw.outcome.rowGrade))
 		{
+			prediction.cityUnits = d.city_units;
 			prediction.grade = draw.outcome.rowGrade;
 			prediction.row = *draw.outcome.lastRow;
 		}
