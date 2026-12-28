@@ -14,7 +14,6 @@ enum {
 enum {
     kVoxRlAbsentTurn = -1,        // STATIC carries no turn; WORLD establishes the active turn.
     kVoxRlAbsentPlayer = -1,      // STATIC carries no player; WORLD establishes the active player.
-    kVoxRlAbsentPlotIndex = -1,   // Optional plot arguments use this sentinel.
     kVoxRlAbsentGeneration = 0,   // Generations start at one, so zero marks an absent generation.
     kVoxRlSyncOnlyDecisionId = 0  // Zero marks a synchronization-only request with no decision.
 };
