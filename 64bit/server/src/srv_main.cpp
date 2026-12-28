@@ -28,6 +28,7 @@
 #include <time.h>
 #include <string>
 #include <vector>
+#include <sstream>
 #include <psapi.h>
 #include <delayimp.h>
 
@@ -749,39 +750,30 @@ namespace
 			// enabled (resetGame's default); a present key enables only the listed IDs, so an empty value
 			// disables all of them. Non-numeric and unknown IDs are ignored and logged.
 			const int nVictories = s_pContext->GetNumVictoryInfos();
-			std::vector<bool> aVictory((size_t)nVictories, false);
 			const std::map<std::string, std::string>::const_iterator itVictories = s_cfg.find("victories");
+			std::vector<bool> aVictory((size_t)nVictories, itVictories == s_cfg.end());
 			std::string strIgnored;
-			if(itVictories == s_cfg.end())
-				aVictory.assign((size_t)nVictories, true);
-			else
+			if(itVictories != s_cfg.end())
 			{
-				const char* s = itVictories->second.c_str();
-				while(*s)
+				std::istringstream ss(itVictories->second);
+				std::string token;
+				while(std::getline(ss, token, ','))
 				{
-					const char* c = strchr(s, ',');
-					const char* e = c ? c : s + strlen(s);
-					while(s < e && (*s == ' ' || *s == '\t'))
-						++s;
-					while(e > s && (e[-1] == ' ' || e[-1] == '\t'))
-						--e;
-					if(s < e)
+					const size_t first = token.find_first_not_of(" \t");
+					const size_t last = token.find_last_not_of(" \t");
+					if(first == std::string::npos)
+						continue;
+					token = token.substr(first, last - first + 1);
+					char* pEnd = NULL;
+					const long lVictory = strtol(token.c_str(), &pEnd, 10);
+					if(*pEnd == 0 && lVictory >= 0 && lVictory < nVictories)
+						aVictory[(size_t)lVictory] = true;
+					else
 					{
-						const std::string token(s, (size_t)(e - s));
-						char* pEnd = NULL;
-						const long lVictory = strtol(token.c_str(), &pEnd, 10);
-						if(pEnd && *pEnd == 0 && lVictory >= 0 && lVictory < nVictories)
-							aVictory[(size_t)lVictory] = true;
-						else
-						{
-							if(!strIgnored.empty())
-								strIgnored += ",";
-							strIgnored += token;
-						}
+						if(!strIgnored.empty())
+							strIgnored += ",";
+						strIgnored += token;
 					}
-					if(!c)
-						break;
-					s = c + 1;
 				}
 			}
 			std::string strEnabled;
@@ -1361,13 +1353,7 @@ f:close()
 		const bool bAbsolute = (!path.empty() && (path[0] == '\\' || path[0] == '/')) ||
 		                       (path.size() >= 2 && path[1] == ':');
 		const std::string joined = bAbsolute || baseDir.empty() ? path : baseDir + "\\" + path;
-		const DWORD need = GetFullPathNameA(joined.c_str(), 0, NULL, NULL);
-		if(need == 0)
-		{
-			why = "cannot resolve path " + path;
-			return false;
-		}
-		std::vector<char> buf((size_t)need + 1, '\0');
+		std::vector<char> buf(32768, '\0');
 		const DWORD n = GetFullPathNameA(joined.c_str(), (DWORD)buf.size(), &buf[0], NULL);
 		if(n == 0 || n >= buf.size())
 		{
@@ -1375,7 +1361,7 @@ f:close()
 			return false;
 		}
 		out.assign(&buf[0], (size_t)n);
-		while(out.size() > 3 && (out.back() == '\\' || out.back() == '/'))
+		while(out.size() > 3 && out.back() == '\\')
 			out.pop_back();
 		return true;
 	}
@@ -1429,12 +1415,7 @@ f:close()
 			why = "game_dir is not a directory: " + Cfg("game_dir");
 			return false;
 		}
-		if(!IsFile(Cfg("db")))
-		{
-			why = "db is not a file: " + Cfg("db");
-			return false;
-		}
-		const char* const kFiles[] = {"lua_dll", "db_dll", "dll"};
+		const char* const kFiles[] = {"db", "lua_dll", "db_dll", "dll"};
 		for(size_t i = 0; i < sizeof(kFiles) / sizeof(kFiles[0]); ++i)
 		{
 			if(!IsFile(Cfg(kFiles[i])))
@@ -1443,20 +1424,12 @@ f:close()
 				return false;
 			}
 		}
-		if(!Cfg("loc_db").empty())
+		if(!Cfg("loc_db").empty() && !IsFile(Cfg("loc_db")))
 		{
-			if(!IsFile(Cfg("loc_db")))
-			{
-				why = "loc_db is not a file: " + Cfg("loc_db");
-				return false;
-			}
-			if(Cfg("loc_dll").empty() || !IsFile(Cfg("loc_dll")))
-			{
-				why = "loc_dll is not a file: " + Cfg("loc_dll");
-				return false;
-			}
+			why = "loc_db is not a file: " + Cfg("loc_db");
+			return false;
 		}
-		else if(!Cfg("loc_dll").empty() && !IsFile(Cfg("loc_dll")))
+		if((!Cfg("loc_db").empty() || !Cfg("loc_dll").empty()) && !IsFile(Cfg("loc_dll")))
 		{
 			why = "loc_dll is not a file: " + Cfg("loc_dll");
 			return false;
@@ -1470,7 +1443,7 @@ f:close()
 		unsigned long long count;
 		unsigned long long xorSum;
 		unsigned long long sum;
-		bool SameAs(const BuildTableHash& o) const
+		bool operator==(const BuildTableHash& o) const
 		{
 			return count == o.count && xorSum == o.xorSum && sum == o.sum;
 		}
@@ -1483,6 +1456,10 @@ f:close()
 		bool idxNull;
 		std::string idx;
 		std::string stat;
+		bool operator==(const BuildStatRow& o) const
+		{
+			return tbl == o.tbl && idxNull == o.idxNull && idx == o.idx && stat == o.stat;
+		}
 	};
 
 	// Vox Deorum (vd-1832): content-table hashes and sqlite_stat1 rows read from the database file.
@@ -1533,7 +1510,6 @@ f:close()
 	// Vox Deorum (vd-1832): snapshots every non-sqlite content table and sqlite_stat1 from a database file.
 	bool ReadBuildDbSnapshot(const std::string& path, BuildDbSnapshot& out, std::string& why)
 	{
-		out = BuildDbSnapshot();
 		const c5sqlite::Api& a = c5sqlite::Get();
 		if(!a.ok)
 		{
@@ -1555,8 +1531,6 @@ f:close()
 		                -1, &st, NULL) != c5sqlite::kOk || !st)
 		{
 			why = std::string("cannot list tables: ") + a.errmsg(db);
-			if(st)
-				a.finalize(st);
 			a.close(db);
 			return false;
 		}
@@ -1582,7 +1556,6 @@ f:close()
 			names.push_back(name);
 		}
 		a.finalize(st);
-		st = NULL;
 		for(size_t i = 0; ok && i < names.size(); ++i)
 		{
 			const std::string sql = "SELECT * FROM " + BuildQuoteIdentifier(names[i]);
@@ -1633,7 +1606,6 @@ f:close()
 				h.sum += rowHash;
 			}
 			a.finalize(st);
-			st = NULL;
 			if(!ok)
 				break;
 			out.tables[names[i]] = h;
@@ -1666,30 +1638,10 @@ f:close()
 					out.stat1.push_back(row);
 				}
 				a.finalize(st);
-				st = NULL;
-			}
-			else
-			{
-				if(st)
-					a.finalize(st);
-				st = NULL;
 			}
 		}
 		a.close(db);
 		return ok;
-	}
-
-	// Vox Deorum (vd-1832): true when two snapshots hold the same content tables and rows.
-	bool SameBuildDbContent(const BuildDbSnapshot& a, const BuildDbSnapshot& b)
-	{
-		if(a.tables.size() != b.tables.size())
-			return false;
-		std::map<std::string, BuildTableHash>::const_iterator ia = a.tables.begin();
-		std::map<std::string, BuildTableHash>::const_iterator ib = b.tables.begin();
-		for(; ia != a.tables.end(); ++ia, ++ib)
-			if(ia->first != ib->first || !ia->second.SameAs(ib->second))
-				return false;
-		return true;
 	}
 
 	// Vox Deorum (vd-1832): restores the sqlite_stat1 rows captured before the database phase.
@@ -1746,18 +1698,7 @@ f:close()
 			Report("build database: content comparison skipped: %s", why.c_str());
 			return true;
 		}
-		if(!SameBuildDbContent(before, after))
-			return true;
-		if(before.hasStat1 && after.hasStat1 && before.stat1.size() == after.stat1.size())
-		{
-			bool same = true;
-			for(size_t i = 0; i < before.stat1.size() && same; ++i)
-				same = before.stat1[i].tbl == after.stat1[i].tbl && before.stat1[i].idxNull == after.stat1[i].idxNull &&
-				       before.stat1[i].idx == after.stat1[i].idx && before.stat1[i].stat == after.stat1[i].stat;
-			if(same)
-				return true;
-		}
-		if(!before.hasStat1 || !after.hasStat1)
+		if(before.tables != after.tables || !before.hasStat1 || !after.hasStat1 || before.stat1 == after.stat1)
 			return true;
 		if(!RestoreSqliteStat1(*s_pDb, before, why))
 		{
@@ -1773,19 +1714,14 @@ f:close()
 	{
 		std::string why;
 		if(!SrvScanMapScripts(*s_pDb, Cfg("map_scripts"), why))
-		{
 			Fail(("map scripts: " + why).c_str());
-			return;
-		}
 	}
 
 	// Vox Deorum (vd-1832): removes a marker left in a reused run folder before the build phases start.
 	bool ClearBuildMarker(std::string& why)
 	{
 		const std::string path = std::string(s_szRunDir) + "\\" + kBuildMarker;
-		if(GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-			return true;
-		if(!DeleteFileA(path.c_str()))
+		if(!DeleteFileA(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
 		{
 			why = "cannot remove existing " + std::string(kBuildMarker) + " in " + s_szRunDir;
 			return false;
@@ -1805,9 +1741,8 @@ f:close()
 		}
 		const char text[] = "database-built-v1\n";
 		const bool wrote = fwrite(text, 1, sizeof(text) - 1, f) == sizeof(text) - 1;
-		const bool flushed = fflush(f) == 0;
 		const bool closed = fclose(f) == 0;
-		if(!wrote || !flushed || !closed)
+		if(!wrote || !closed)
 		{
 			DeleteFileA(path.c_str());
 			why = "cannot write " + std::string(kBuildMarker) + " in " + s_szRunDir;
@@ -1901,11 +1836,11 @@ int main(int argc, char** argv)
 	const char* szSection = NULL;
 	const char* szConfig = NULL;
 	bool bRemote = false;
-	bool bHasBuildDatabase = false;
+	bool bBuildDatabase = false;
 	for(int i = 1; i < argc; ++i)
 	{
 		if(!strcmp(argv[i], "--build-database"))
-			bHasBuildDatabase = true;
+			bBuildDatabase = true;
 		if(!strcmp(argv[i], "--remote"))
 			bRemote = true;
 		else if(!strcmp(argv[i], "--section") && i + 1 < argc)
@@ -1913,12 +1848,10 @@ int main(int argc, char** argv)
 		else if(!strcmp(argv[i], "--config") && i + 1 < argc)
 			szConfig = argv[++i];
 	}
-	bool bBuildDatabase = false;
 	std::string strBuildCfg;
 	std::string strBuildArgError;
-	if(bHasBuildDatabase)
+	if(bBuildDatabase)
 	{
-		bBuildDatabase = true;
 		int nBuildTokens = 0;
 		bool bExclusiveConflict = false;
 		for(int i = 1; i < argc; ++i)
@@ -2056,22 +1989,17 @@ int main(int argc, char** argv)
 			Fail(why.c_str());
 		bool ok = !s_bFailed && Phase("boot", PhaseBoot);
 		BuildDbSnapshot beforeDatabase;
-		bool bHaveBeforeDatabase = false;
-		if(ok && !s_bFailed)
-		{
-			std::string snapWhy;
-			if(ReadBuildDbSnapshot(Cfg("db"), beforeDatabase, snapWhy))
-				bHaveBeforeDatabase = true;
-			else
-				Report("build database: pre-database snapshot skipped: %s", snapWhy.c_str());
-		}
-		if(ok && !s_bFailed)
+		std::string snapWhy;
+		const bool bSnapshot = ok && ReadBuildDbSnapshot(Cfg("db"), beforeDatabase, snapWhy);
+		if(ok && !bSnapshot)
+			Report("build database: pre-database snapshot skipped: %s", snapWhy.c_str());
+		if(ok)
 			ok = Phase("database", PhaseDatabase);
-		if(ok && !s_bFailed && bHaveBeforeDatabase)
+		if(ok && bSnapshot)
 			ok = PreserveBuildStatsIfUnchanged(beforeDatabase);
 		if(ok && !Cfg("map_scripts").empty())
 			ok = Phase("map scripts", PhaseMapScripts);
-		if(ok && !s_bFailed)
+		if(ok)
 			ok = Phase("shutdown", PhaseShutdown);
 		if(!s_bFailed)
 		{
