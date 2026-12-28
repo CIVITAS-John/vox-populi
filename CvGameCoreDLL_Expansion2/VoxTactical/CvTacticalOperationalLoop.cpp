@@ -148,7 +148,7 @@ const SOperationalVpTerm OPERATIONAL_VP_TERMS[] =
 {
 	//  slot                            flavor                   layer                         slot term  weight
 	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.2 },
-	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.1 },
+	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.5 },
 	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
 	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,  -0.1 },
 	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0 },
@@ -158,9 +158,9 @@ const SOperationalVpTerm OPERATIONAL_VP_TERMS[] =
 	{ STacticalFlavors::OCCUPATION,   "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.8 },
 	{ STacticalFlavors::OCCUPATION,   "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.2 },
 	{ STacticalFlavors::ATTRITION,    "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
+	{ STacticalFlavors::ATTRITION,    "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.4 },
 	{ STacticalFlavors::ATTRITION,    "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   0.4 },
 	{ STacticalFlavors::ATTRITION,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,   0.2 },
-	{ STacticalFlavors::ATTRITION,    "FLAVOR_MILITARY_TRAINING", VP_FLAVOR_LAYER_STRATEGY,     -1,   0.1 },
 	{ STacticalFlavors::ATTRITION,    "FLAVOR_RANGED",        VP_FLAVOR_LAYER_STRATEGY,     -1,   0.3 },
 	{ STacticalFlavors::HOLD_CITY,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0 },
 	{ STacticalFlavors::HOLD_GROUND,  "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
