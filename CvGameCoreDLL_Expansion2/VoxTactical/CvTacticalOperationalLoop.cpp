@@ -4063,6 +4063,9 @@ void CvTacticalOperationalLoop::GatherLocalSet(CvTacticalAI& kTactical, PlayerTy
 			if (!MOD_VOX_TACTICAL_AIR_SEARCH)
 				continue;
 		}
+		// Range alone does not make an air strike legal: the target may be unseen, immune or have no unit to hit.
+		if (pUnit->getDomainType() == DOMAIN_AIR && !TacticalAIHelpers::CanAirUnitStrikeFrom(pUnit, pUnit->plot(), &kPlot))
+			continue;
 		if (!pCity || CanStrikeCity(kTactical, *pUnit, *pCity))
 		{
 			local.vDamage.push_back(pUnit);

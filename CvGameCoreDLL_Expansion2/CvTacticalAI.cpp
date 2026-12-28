@@ -306,6 +306,7 @@ void CvTacticalAI::RecruitUnits()
 {
 	int iLoop = 0;
 	m_CurrentTurnUnits.clear();
+	m_DeferredGarrisons.clear();
 
 	// Loop through our units
 	for(CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
@@ -1799,6 +1800,8 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 			// unprocessed, so the zone searches can fit it into the zone's plan; PlotDeferredGarrisonMoves takes the rest
 			if (pGarrison->getDomainType() == DOMAIN_LAND && (iEnemyCount >= 2 || TacticalAIHelpers::IsCityFallingWithGarrison(pGarrison)))
 			{
+				m_DeferredGarrisons[pGarrison->GetID()] = false;
+
 				if (GC.getLogging() && GC.getAILogging())
 				{
 					CvString strLogString;
@@ -1888,8 +1891,9 @@ void CvTacticalAI::PlotGarrisonMoves(int iNumTurnsAway)
 	}
 }
 
-/// Holds the land garrisons that PlotGarrisonMoves left to the zone searches and the searches did not finish.
-/// A search that leaves a garrison without a shot has its reasons (healing, for example), so the garrison only skips its turn.
+/// Finishes the land garrisons that PlotGarrisonMoves left to the zone searches and the searches did not finish.
+/// A garrison that a finished plan told to hold only skips its turn. One that no plan used, or that a plan left free,
+/// still gets the opportunity attack that PlotGarrisonMoves did not make.
 void CvTacticalAI::PlotDeferredGarrisonMoves()
 {
 	ClearCurrentMoveUnits(AI_TACTICAL_GARRISON);
@@ -1913,6 +1917,15 @@ void CvTacticalAI::PlotDeferredGarrisonMoves()
 		if (!pCity->isBorderCity() && !pCity->GetCityCitizens()->AnyPlotBlockaded() && !m_pPlayer->GetMilitaryAI()->IsExposedToEnemy(pCity,NO_PLAYER))
 			continue;
 
+		std::map<int, bool>::const_iterator itDeferred = m_DeferredGarrisons.find(pGarrison->GetID());
+		if (itDeferred != m_DeferredGarrisons.end() && !itDeferred->second)
+		{
+			TacticalAIHelpers::PerformOpportunityAttack(pGarrison, false);
+			//a garrison that can move after attacking runs a plan, which may already have finished or upgraded it
+			if (pGarrison->isDelayedDeath() || pGarrison->TurnProcessed())
+				continue;
+		}
+
 		//do not call finishMoves() else the garrison will not heal!
 		pGarrison->PushMission(CvTypes::getMISSION_SKIP());
 		UnitProcessed(pGarrison->GetID());
@@ -1920,7 +1933,7 @@ void CvTacticalAI::PlotDeferredGarrisonMoves()
 		if (GC.getLogging() && GC.getAILogging())
 		{
 			CvString strLogString;
-			strLogString.Format("Garrison %d in %s unused by zone work, holds", pGarrison->GetID(), pCity->getNameNoSpace().c_str());
+			strLogString.Format("Garrison %d in %s unused by zone work", pGarrison->GetID(), pCity->getNameNoSpace().c_str());
 			LogTacticalMessage(strLogString);
 		}
 	}
@@ -2324,6 +2337,10 @@ void CvTacticalAI::PlotReinforcementMoves(CvTacticalDominanceZone* pTargetZone)
 				CvTacticalDominanceZone* pUnitZone = GetTacticalAnalysisMap()->GetZoneByPlot(pUnit->plot());
 				if (pUnitZone && pUnitZone != pTargetZone)
 				{
+					//a garrison left to its own zone's searches is not available elsewhere
+					if (m_DeferredGarrisons.find(pUnit->GetID()) != m_DeferredGarrisons.end())
+						continue;
+
 					//we should not pull units from zones which need them
 					if (pUnitZone->GetOverallDominanceFlag() != TACTICAL_DOMINANCE_FRIENDLY && pUnitZone->GetPosture() != TACTICAL_POSTURE_WITHDRAW)
 						if (!pPlot->isCity() || pPlot->getPlotCity()->isInDangerOfFalling() || pUnit->getDomainType() == DOMAIN_SEA)
@@ -3763,6 +3780,10 @@ bool CvTacticalAI::PositionUnitsAroundTarget(const vector<CvUnit*>& vUnitsIn, Cv
 
 		if (pUnit->TurnProcessed())
 			continue;
+
+		//already in place, and PlotDeferredGarrisonMoves still has to finish it
+		if (pUnit->IsGarrisoned() && m_DeferredGarrisons.find(pUnit->GetID()) != m_DeferredGarrisons.end())
+			continue;
 		
 		if (bTactSimSuccess && TacticalAIHelpers::GetPlotDistanceToTarget(pUnit->plot()->GetPlotIndex(), pUnit->getDomainType()) <= TACTICAL_COMBAT_MAX_TARGET_DISTANCE)
 			continue; //do not end the turn ... we may want to shuffle them around later
@@ -4724,8 +4745,8 @@ CvUnit* CvTacticalAI::FindUnitForThisMove(AITacticalMove eMove, CvPlot* pTarget,
 				if (TacticalAIHelpers::IsPlayerCitadel(pUnitPlot, m_pPlayer->GetID()) && pUnitPlot->IsBorderLand(m_pPlayer->GetID()) && pLoopUnit->getDomainType() == DOMAIN_LAND)
 					continue;
 
-				// Nor pull garrisons out of cities that need them
-				if (TacticalAIHelpers::IsHeldGarrison(pLoopUnit))
+				// Nor pull garrisons out of cities that need them, or that were left to their own zone's searches
+				if (TacticalAIHelpers::IsHeldGarrison(pLoopUnit) || m_DeferredGarrisons.find(pLoopUnit->GetID()) != m_DeferredGarrisons.end())
 					continue;
 
 				CvCity* pTargetCity = pTarget->getPlotCity();
@@ -5832,6 +5853,14 @@ CvPlot* CvTacticalAI::FindNearbyTarget(CvUnit* pUnit, int iMaxTurns, bool bOffen
 	}
 
 	return NULL;
+}
+
+/// Records that a finished plan told a garrison to hold. Units that PlotGarrisonMoves did not defer are ignored.
+void CvTacticalAI::MarkDeferredGarrisonHeld(int iID)
+{
+	std::map<int, bool>::iterator it = m_DeferredGarrisons.find(iID);
+	if (it != m_DeferredGarrisons.end())
+		it->second = true;
 }
 
 /// Remove a unit that we've allocated from list of units to move this turn
@@ -9344,7 +9373,8 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 		}
 
 		//city blockaded? not 100% accurate, but anyway TODO actual figure out if it's blockaded
-		if (bBlockaded)
+		//air damage already includes a real blockade, and missiles hit the garrison without the bonus
+		if (bBlockaded && !(bAir && (pUnit->AI_getUnitAIType() == UNITAI_MISSILE_AIR || pEnemyCity->IsBlockadedWaterAndLand())))
 		{
 			iCityDamageDealt *= max(100 + /*0 in CP, 20 in VP*/ GD_INT_GET(BLOCKADED_CITY_ATTACK_MODIFIER), 0);
 			iCityDamageDealt /= 100;
@@ -17279,6 +17309,8 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 		// Leave units that need healing and can still move available for another assignment.
 		if (ShouldProcessHeldUnit(*pUnit))
 			finishedUnits.push_back(*it);
+		else
+			GET_PLAYER(ePlayer).GetTacticalAI()->MarkDeferredGarrisonHeld(*it);
 	}
 
 	if (pReport)

@@ -405,6 +405,8 @@ public:
 	void AddCurrentTurnUnit(CvUnit* pUnit);
 
 	void UnitProcessed(int iID);
+	// Records that a finished plan told a deferred garrison to hold, so it gets no opportunity attack later
+	void MarkDeferredGarrisonHeld(int iID);
 private:
 
 	void RecruitUnits();
@@ -441,7 +443,7 @@ private:
 //	unify these?
 ///------------------------------
 	void PlotGarrisonMoves(int iNumTurnsAway);
-	// Holds the garrisons that PlotGarrisonMoves left to the zone searches and the searches did not finish
+	// Finishes the garrisons that PlotGarrisonMoves left to the zone searches and the searches did not finish
 	void PlotDeferredGarrisonMoves();
 	void PlotBastionMoves(int iNumTurnsAway);
 	void PlotGuardImprovementMoves(int iNumTurnsAway);
@@ -537,6 +539,8 @@ private:
 
 	CvTacticalAnalysisMap m_tacticalMap;
 	std::list<int> m_CurrentTurnUnits;
+	// Garrisons PlotGarrisonMoves left to the zone searches this turn, and whether a finished plan told them to hold
+	std::map<int, bool> m_DeferredGarrisons;
 	std::vector<CvTacticalUnit> m_CurrentAirSweepUnits;
 	CTacticalUnitArray m_CurrentMoveUnits;
 	std::vector<CvTacticalCity> m_CurrentMoveCities;
