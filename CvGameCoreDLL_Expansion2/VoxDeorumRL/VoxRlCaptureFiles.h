@@ -47,8 +47,6 @@ public:
 	bool Flush();
 	void Close();
 
-	bool IsOpen() const;
-
 private:
 	VoxRlOutputFile(const VoxRlOutputFile&);
 	VoxRlOutputFile& operator=(const VoxRlOutputFile&);

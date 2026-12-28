@@ -5518,7 +5518,7 @@ void CvDiplomacyAI::ChangeOtherPlayerNumMinorsAttacked(PlayerTypes ePlayer, int 
 
 	// Vox Deorum: capture player resistance change marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
-		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID(), ePlayer);
+		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID());
 
 	int iWarmongerValueTimes100 = CvDiplomacyAIHelpers::GetWarmongerTriggerPenalty(ePlayer, eAttackedTeam, GetID(), WARMONGER_MINOR_ATTACKED);
 	ChangeOtherPlayerWarmongerAmountTimes100(ePlayer, iWarmongerValueTimes100);
@@ -5598,7 +5598,7 @@ void CvDiplomacyAI::ChangeOtherPlayerNumMajorsAttacked(PlayerTypes ePlayer, int 
 
 	// Vox Deorum: capture player resistance change marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
-		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID(), ePlayer);
+		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID());
 
 	int iWarmongerValueTimes100 = CvDiplomacyAIHelpers::GetWarmongerTriggerPenalty(ePlayer, eAttackedTeam, GetID(), WARMONGER_MAJOR_ATTACKED);
 	ChangeOtherPlayerWarmongerAmountTimes100(ePlayer, iWarmongerValueTimes100);
@@ -8236,7 +8236,7 @@ void CvDiplomacyAI::ChangeNumTimesNuked(PlayerTypes ePlayer, int iChange)
 {
 	// Vox Deorum: capture player resistance change marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
-		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID(), ePlayer);
+		VoxRlCapture::GetInstance().NotePlayerResistanceChanged(GetID());
 
 	SetNumTimesNuked(ePlayer, GetNumTimesNuked(ePlayer) + iChange);
 

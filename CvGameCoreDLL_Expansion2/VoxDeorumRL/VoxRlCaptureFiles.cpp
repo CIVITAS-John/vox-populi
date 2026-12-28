@@ -40,10 +40,6 @@ namespace
 		{
 			return false;
 		}
-		if (widePath.size() == 0)
-		{
-			return false;
-		}
 		if (GetFileAttributesW(widePath.c_str()) != INVALID_FILE_ATTRIBUTES)
 		{
 			return true;
@@ -243,9 +239,4 @@ void VoxRlOutputFile::Close()
 		CloseHandle(m_hFile);
 		m_hFile = INVALID_HANDLE_VALUE;
 	}
-}
-
-bool VoxRlOutputFile::IsOpen() const
-{
-	return m_hFile != INVALID_HANDLE_VALUE;
 }

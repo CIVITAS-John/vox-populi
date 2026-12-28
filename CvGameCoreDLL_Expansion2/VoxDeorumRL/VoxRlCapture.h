@@ -242,7 +242,6 @@ struct VoxRlCaptureConfig
 	std::string rootOverride;    // VOX_RL_CAPTURE_ROOT
 	bool filterPlayers;
 	std::set<int> players;       // VOX_RL_CAPTURE_PLAYERS
-	bool filterTurns;
 	bool timings;                // VOX_RL_CAPTURE_TIMINGS
 	VoxRlCaptureConfig();
 };
@@ -365,7 +364,7 @@ public:
 	void NoteWarStateChanged(TeamTypes eTeam, TeamTypes eOtherTeam);
 	void NoteUnitAttackCountChanged(PlayerTypes eOwner, int iUnitId);
 	void NoteCityAttackCountChanged(PlayerTypes eOwner, int iCityId);
-	void NotePlayerResistanceChanged(PlayerTypes ePlayer, PlayerTypes eOpponent);
+	void NotePlayerResistanceChanged(PlayerTypes ePlayer);
 	// Refreshes this player's resource rows after its native used counter changes.
 	void NotePlayerResourceChanged(PlayerTypes ePlayer);
 	void NoteTopologyInvalidated();
@@ -457,8 +456,8 @@ private:
 	bool AppendIndexLine(const char* line);
 	void AddCoverageOmission(const char* reason);
 	// Writes one segment's accumulated timing summary to VoxRlCapture.csv when
-	// the opt-in timing configuration is active.
-	void WriteTimingSummary(const char* closureReason);
+	// the opt-in timing configuration is active. failed marks a failed segment.
+	void WriteTimingSummary(const char* closureReason, bool failed);
 	// Publishes every frame appended since the previous commit as one
 	// batch. A closure-only batch commits without new binary frames.
 	void CommitBatch(bool closureOnly, const char* closureReason);
@@ -477,6 +476,13 @@ private:
 	bool EmitStagedRequest();
 	// Emits one synchronization request from all pending producer state.
 	bool EmitSynchronizationRequest();
+	// Builds the block identity of the segment's next request.
+	VoxRlBlockIdentity RequestIdentity(unsigned int decisionId) const;
+	// Commits the producer state that an enqueued request carried.
+	void AcceptRequest();
+	// Queues one campaign boundary row for the player's next request.
+	void QueueCampaignBoundary(PlayerTypes ePlayer, int kind, unsigned int worldGeneration,
+		unsigned int deltaSequence);
 	// Builds one REQUEST block from staged rows, enqueues it, and commits the
 	// accepted producer state shared by both emitters. recordTimings selects
 	// the staged path's build timing and request counters.

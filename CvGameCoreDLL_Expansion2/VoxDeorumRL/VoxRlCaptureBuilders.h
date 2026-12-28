@@ -309,12 +309,6 @@ void VoxRlCollectPlayerMapOverrides(const std::map<int, VoxRlPlayerMapRows>& sta
 bool VoxRlAppendEspionageSightReplacement(PlayerTypes spyOwner,
 	std::vector<CityEspionageSightRecord>& baseline, VoxRlRequestData& data);
 
-// Collects the espionage sight rows of one spying player.
-bool VoxRlCollectSpyOwnerEspionageRows(PlayerTypes spyOwner, std::vector<CityEspionageSightRecord>& rows);
-
-// Collects one player's positive cached found values without refreshing the native cache.
-bool VoxRlCollectPlayerFoundValueRows(PlayerTypes player, std::vector<PlayerFoundValueRecord>& rows);
-
 // Appends one player's found-value replacement when its rows differ from the baseline.
 bool VoxRlAppendFoundValueReplacement(PlayerTypes player,
 	std::vector<PlayerFoundValueRecord>& baseline, VoxRlRequestData& data);
@@ -404,15 +398,6 @@ bool VoxRlCollectTeamPassabilityRows(std::vector<TeamPassabilityRecord>& rows);
 // each team identifier in the supplied checkpoint roster.
 bool VoxRlCollectTeamResourceRows(const std::set<int>& teams,
 	std::vector<TeamResourceRecord>& rows);
-
-void VoxRlCollectAllUnitPlagueRows(std::vector<UnitPlagueRecord>& plagues,
-	std::vector<UnitBlockedPromotionRecord>& blockedPromotions);
-// Collects turn-state children for every live unit in WORLD.
-bool VoxRlCollectAllUnitTurnRows(std::vector<UnitMissionRecord>& missions,
-	std::vector<UnitPromotionTurnRecord>& promotionTurns);
-void VoxRlCollectAllUnitAttackCountRows(std::vector<UnitAttackCountRecord>& rows);
-void VoxRlCollectAllCityAttackCountRows(std::vector<CityAttackCountRecord>& rows);
-void VoxRlCollectAllPlayerResistanceRows(std::vector<PlayerResistanceRecord>& rows);
 
 struct STacticalAssignment;
 

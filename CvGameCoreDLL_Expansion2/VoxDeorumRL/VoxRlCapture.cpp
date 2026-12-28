@@ -366,8 +366,6 @@ struct VoxRlCapture::Segment
 
 	unsigned int nextDeltaSequence;
 	bool published;
-	bool failed;
-	bool closed;
 	bool campaignSeamReached;
 	bool worldReplacement;
 	// True once a decision request frame has been enqueued. Publication
@@ -524,7 +522,7 @@ struct VoxRlCapture::Segment
 	Segment()
 		: player(NO_PLAYER), turn(-1), staticGeneration(0), worldGeneration(0), campaignGeneration(0),
 		staticFramedLength(0), campaignFramedLength(0), worldFramedLength(0),
-		nextDeltaSequence(0), published(false), failed(false), closed(false), campaignSeamReached(false),
+		nextDeltaSequence(0), published(false), campaignSeamReached(false),
 		worldReplacement(false), hasDecision(false), collectLateTurnState(false),
 		committedFrameCount(0), committedDecisionCount(0), committedCoverageCount(0),
 		commitId(0), firstRequestSequence(0), lastRequestSequence(0), hasRequests(false),
@@ -778,7 +776,7 @@ struct VoxRlCapture::OperationCaptureState
 };
 
 VoxRlCaptureConfig::VoxRlCaptureConfig()
-	: enabled(false), filterPlayers(false), filterTurns(false), timings(false)
+	: enabled(false), filterPlayers(false), timings(false)
 {
 }
 
@@ -1004,8 +1002,7 @@ VoxRlCapture::~VoxRlCapture()
 
 bool VoxRlCapture::IsObserving(PlayerTypes ePlayer) const
 {
-	return m_segment != NULL && !m_segment->failed && !m_segment->closed &&
-		m_segment->player == ePlayer && m_gameUuidKnown;
+	return m_segment != NULL && m_segment->player == ePlayer && m_gameUuidKnown;
 }
 
 bool VoxRlCapture::DiscoverGameUuid()
@@ -1026,25 +1023,17 @@ bool VoxRlCapture::DiscoverGameUuid()
 	{
 		return false;
 	}
-	for (size_t index = 0; index < uuidText.size(); ++index)
-	{
-		const char c = uuidText[index];
-		const bool digit = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-		if (!digit && c != '-')
-		{
-			return false;
-		}
-	}
 	unsigned int word = 0;
 	int digitsInWord = 0;
 	int wordIndex = 0;
 	for (size_t index = 0; index < uuidText.size(); ++index)
 	{
-		if (uuidText[index] == '-') continue;
 		const char c = uuidText[index];
+		if (c == '-') continue;
 		unsigned int digit = 0;
 		if (c >= '0' && c <= '9') digit = static_cast<unsigned int>(c - '0');
-		else digit = static_cast<unsigned int>(c - 'a' + 10);
+		else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned int>(c - 'a' + 10);
+		else return false;
 		word = (word << 4) | digit;
 		if (++digitsInWord == 8)
 		{
@@ -1136,12 +1125,10 @@ bool VoxRlCapture::ResolveCaptureRoot()
 
 bool VoxRlCapture::AdmitsPlayer(PlayerTypes ePlayer) const
 {
-	// The barbarian slot can be included in the explicit environment filter,
-	// but it never reaches the campaign seam and therefore cannot publish.
-	if (ePlayer == BARBARIAN_PLAYER) return false;
 	// Campaign capture is driven by CvMilitaryAI::UpdateOperations, which
-	// only runs for major civilizations. Keep minor observers out of the
-	// recording lifecycle while WORLD data still includes their entities.
+	// only runs for major civilizations. Keep minor and barbarian observers
+	// out of the recording lifecycle, even when the environment filter names
+	// them, while WORLD data still includes their entities.
 	if (!GET_PLAYER(ePlayer).isMajorCiv()) return false;
 	if (!m_config.filterPlayers) return true;
 	return m_config.players.count(static_cast<int>(ePlayer)) != 0;
@@ -1289,7 +1276,7 @@ void VoxRlCapture::NoteOperationCreated(PlayerTypes eOwner, int operationId)
 
 void VoxRlCapture::NoteOperationChangedInternal(PlayerTypes eOwner, int operationId, bool allowNew)
 {
-	if (!AdmitsMilitaryEvents(eOwner) || m_operationState == NULL) return;
+	if (!AdmitsMilitaryEvents(eOwner)) return;
 	CvAIOperation* operation = GET_PLAYER(eOwner).getAIOperation(operationId);
 	if (operation == NULL) return;
 	PlayerTypes initiatingPlayer = eOwner;
@@ -1336,7 +1323,7 @@ void VoxRlCapture::NoteOperationChangedInternal(PlayerTypes eOwner, int operatio
 
 void VoxRlCapture::NoteOperationRemoved(PlayerTypes eOwner, int operationId, int abortReason)
 {
-	if (!AdmitsMilitaryEvents(eOwner) || m_operationState == NULL) return;
+	if (!AdmitsMilitaryEvents(eOwner)) return;
 	const VoxRlEntityKey key(static_cast<int>(eOwner), operationId);
 	if (m_operationState->operationFingerprints.count(key) == 0) return;
 	PlayerTypes initiatingPlayer = eOwner;
@@ -1451,16 +1438,24 @@ void VoxRlCapture::OnOperationSelectionComplete(PlayerTypes ePlayer)
 		FailSegment("operationSelectionCollect");
 		return;
 	}
+	QueueCampaignBoundary(ePlayer, VOX_RL_CAMPAIGN_BOUNDARY_OPERATION_SELECTION,
+		m_segment->worldGeneration, m_segment->nextDeltaSequence);
+	EmitSynchronizationRequest();
+}
+
+// Queues one campaign boundary row for the player's next request.
+void VoxRlCapture::QueueCampaignBoundary(PlayerTypes ePlayer, int kind,
+	unsigned int worldGeneration, unsigned int deltaSequence)
+{
 	RequestCampaignBoundaryRecord boundary;
 	std::memset(&boundary, 0, sizeof(boundary));
-	boundary.kind = static_cast<u8>(VOX_RL_CAMPAIGN_BOUNDARY_OPERATION_SELECTION);
+	boundary.kind = static_cast<u8>(kind);
 	boundary.operationOwner = static_cast<i8>(NO_PLAYER);
 	boundary.operationId = -1;
 	boundary.zoneId = -1;
-	boundary.observationWorldGeneration = m_segment->worldGeneration;
-	boundary.observationDeltaSequence = m_segment->nextDeltaSequence;
+	boundary.observationWorldGeneration = worldGeneration;
+	boundary.observationDeltaSequence = deltaSequence;
 	m_operationState->pendingRowsByOwner[static_cast<int>(ePlayer)].requestCampaignBoundaries.push_back(boundary);
-	EmitSynchronizationRequest();
 }
 
 void VoxRlCapture::OnPreTacticalReconciliation(PlayerTypes ePlayer)
@@ -1518,15 +1513,8 @@ void VoxRlCapture::OnOperationalMovesComplete(PlayerTypes ePlayer)
 		FailSegment("operationCleanupCollect");
 		return;
 	}
-	RequestCampaignBoundaryRecord boundary;
-	std::memset(&boundary, 0, sizeof(boundary));
-	boundary.kind = static_cast<u8>(VOX_RL_CAMPAIGN_BOUNDARY_OPERATIONAL_ARMY_MOVES);
-	boundary.operationOwner = static_cast<i8>(NO_PLAYER);
-	boundary.operationId = -1;
-	boundary.zoneId = -1;
-	boundary.observationWorldGeneration = m_segment->worldGeneration;
-	boundary.observationDeltaSequence = m_segment->nextDeltaSequence;
-	m_operationState->pendingRowsByOwner[static_cast<int>(ePlayer)].requestCampaignBoundaries.push_back(boundary);
+	QueueCampaignBoundary(ePlayer, VOX_RL_CAMPAIGN_BOUNDARY_OPERATIONAL_ARMY_MOVES,
+		m_segment->worldGeneration, m_segment->nextDeltaSequence);
 	EmitSynchronizationRequest();
 }
 
@@ -1588,17 +1576,10 @@ void VoxRlCapture::OnFirstZoneDispatch(PlayerTypes ePlayer)
 		m_operationState->assessmentPlayer == ePlayer &&
 		m_operationState->assessmentTurn == m_segment->turn)
 	{
-		VoxRlRequestData& pending = m_operationState->pendingRowsByOwner[static_cast<int>(ePlayer)];
-		pending.requestZoneChoices = m_operationState->pendingZoneChoices;
-		RequestCampaignBoundaryRecord boundary;
-		std::memset(&boundary, 0, sizeof(boundary));
-		boundary.kind = static_cast<u8>(VOX_RL_CAMPAIGN_BOUNDARY_ZONE_WORK);
-		boundary.operationOwner = static_cast<i8>(NO_PLAYER);
-		boundary.operationId = -1;
-		boundary.zoneId = -1;
-		boundary.observationWorldGeneration = m_operationState->assessmentWorldGeneration;
-		boundary.observationDeltaSequence = m_operationState->assessmentDeltaSequence;
-		pending.requestCampaignBoundaries.push_back(boundary);
+		m_operationState->pendingRowsByOwner[static_cast<int>(ePlayer)].requestZoneChoices =
+			m_operationState->pendingZoneChoices;
+		QueueCampaignBoundary(ePlayer, VOX_RL_CAMPAIGN_BOUNDARY_ZONE_WORK,
+			m_operationState->assessmentWorldGeneration, m_operationState->assessmentDeltaSequence);
 		if (!EmitSynchronizationRequest()) return;
 	}
 	m_operationState->stanceBatchPublished = true;
@@ -1607,15 +1588,8 @@ void VoxRlCapture::OnFirstZoneDispatch(PlayerTypes ePlayer)
 void VoxRlCapture::OnZoneReinforcementComplete(PlayerTypes ePlayer)
 {
 	if (!IsObserving(ePlayer)) return;
-	RequestCampaignBoundaryRecord boundary;
-	std::memset(&boundary, 0, sizeof(boundary));
-	boundary.kind = static_cast<u8>(VOX_RL_CAMPAIGN_BOUNDARY_ZONE_REINFORCEMENT);
-	boundary.operationOwner = static_cast<i8>(NO_PLAYER);
-	boundary.operationId = -1;
-	boundary.zoneId = -1;
-	boundary.observationWorldGeneration = m_segment->worldGeneration;
-	boundary.observationDeltaSequence = m_segment->nextDeltaSequence;
-	m_operationState->pendingRowsByOwner[static_cast<int>(ePlayer)].requestCampaignBoundaries.push_back(boundary);
+	QueueCampaignBoundary(ePlayer, VOX_RL_CAMPAIGN_BOUNDARY_ZONE_REINFORCEMENT,
+		m_segment->worldGeneration, m_segment->nextDeltaSequence);
 	EmitSynchronizationRequest();
 }
 
@@ -1657,7 +1631,7 @@ void VoxRlCapture::OnWorkerMovesComplete(PlayerTypes ePlayer)
 void VoxRlCapture::NoteFocusAreaChanged(PlayerTypes eOwner, int kind,
 	int centerPlotIndex, int radius, int expiryTurn)
 {
-	if (!AdmitsMilitaryEvents(eOwner) || m_operationState == NULL) return;
+	if (!AdmitsMilitaryEvents(eOwner)) return;
 	if (centerPlotIndex < 0 || centerPlotIndex > 32767) return;
 	if (radius < 0 || radius > 255) return;
 	if (kind != VOX_RL_FOCUS_AREA_REMOVE && (expiryTurn < -32768 || expiryTurn > 32767)) return;
@@ -1794,15 +1768,15 @@ void VoxRlCapture::CloseSegment(const char* closureReason)
 	// A segment that reached the campaign seam is a complete operational
 	// example even when no tactical search ran. Publish its empty or
 	// synchronization-only batches before closing it.
-	if (!m_segment->failed && !m_segment->published && m_segment->campaignSeamReached)
+	if (!m_segment->published && m_segment->campaignSeamReached)
 	{
 		PublishPendingFrames(true);
-		if (m_segment == NULL || m_segment->failed)
+		if (m_segment == NULL)
 		{
 			return;
 		}
 	}
-	if (!m_segment->failed && m_segment->published)
+	if (m_segment->published)
 	{
 		// Closure owns the durability sequence: the stream becomes durable
 		// before the closing index commit is appended, and the index becomes
@@ -1821,7 +1795,7 @@ void VoxRlCapture::CloseSegment(const char* closureReason)
 		}
 		// A closure-only batch commits without adding binary frames.
 		CommitBatch(true, closureReason);
-		if (m_segment == NULL || m_segment->failed)
+		if (m_segment == NULL)
 		{
 			return;
 		}
@@ -1836,7 +1810,7 @@ void VoxRlCapture::CloseSegment(const char* closureReason)
 			return;
 		}
 	}
-	else if (!m_segment->failed && !m_segment->published && m_segment->hasDecision)
+	else if (m_segment->hasDecision)
 	{
 		// A decision was made but the segment closed before it could publish
 		// (its CAMPAIGN was never bound in time). Suppression is reserved for
@@ -1845,14 +1819,14 @@ void VoxRlCapture::CloseSegment(const char* closureReason)
 		FailSegment("unpublishedDecision");
 		return;
 	}
-	else if (!m_segment->failed && !m_segment->published)
+	else
 	{
 		// A segment that never reached the operational entry point leaves no
 		// files behind. Its true lifecycle flags and coverage omissions travel
 		// to suppressed.jsonl so they still reach disk.
 		AppendSuppressedLine(closureReason);
 	}
-	WriteTimingSummary(closureReason);
+	WriteTimingSummary(closureReason, false);
 	delete m_segment;
 	m_segment = NULL;
 	m_segmentStream.Close();
@@ -1861,18 +1835,17 @@ void VoxRlCapture::CloseSegment(const char* closureReason)
 
 void VoxRlCapture::FailSegment(const char* closureReason)
 {
-	if (m_segment == NULL || m_segment->failed)
+	if (m_segment == NULL)
 	{
 		return;
 	}
-	m_segment->failed = true;
 	FILogFile* log = VoxRlCaptureLog();
 	if (log != NULL)
 	{
 		log->Msg("Capture segment failed: stage=%s player=%d turn=%d.\n", closureReason,
 			static_cast<int>(m_segment->player), m_segment->turn);
 	}
-	WriteTimingSummary(closureReason);
+	WriteTimingSummary(closureReason, true);
 	// Retain the prior committed prefix exactly as it is on disk. No
 	// further index lines are appended after a damaged tail; capture
 	// restarts at a fresh supported checkpoint.
@@ -1884,26 +1857,18 @@ void VoxRlCapture::FailSegment(const char* closureReason)
 
 bool VoxRlCapture::AppendIndexLine(const char* line)
 {
-	if (!m_segmentIndex.IsOpen())
-	{
-		return false;
-	}
 	return m_segmentIndex.Write(line, static_cast<unsigned int>(std::strlen(line)));
 }
 
 void VoxRlCapture::AddCoverageOmission(const char* reason)
 {
-	if (m_segment == NULL)
-	{
-		return;
-	}
 	m_segment->coverageReasons.push_back(reason);
 }
 
 // Writes one segment's accumulated timing summary to VoxRlCapture.csv. The
 // timings are opt-in, accumulate in memory, and publish only at this segment
 // boundary, so ordinary events never pay a log write.
-void VoxRlCapture::WriteTimingSummary(const char* closureReason)
+void VoxRlCapture::WriteTimingSummary(const char* closureReason, bool failed)
 {
 	if (m_segment == NULL || !m_config.timings)
 	{
@@ -1937,7 +1902,7 @@ void VoxRlCapture::WriteTimingSummary(const char* closureReason)
 		"%I64u,%I64u,%I64u,%u,%I64u,%I64u,%u,%I64u,%I64u,%u,%I64u,%I64u,%I64u,%I64u,%I64u,"
 		"%I64u,%I64u,%I64u,%I64u,%I64u,%I64u,%I64u\n",
 		m_gameUuidText, static_cast<int>(m_segment->player), m_segment->turn, m_segment->worldGeneration,
-		closureReason != NULL ? closureReason : "unknown", m_segment->failed ? 1 : 0,
+		closureReason != NULL ? closureReason : "unknown", failed ? 1 : 0,
 		m_segment->published ? 1 : 0, static_cast<unsigned int>(m_segment->frameTable.size()), t.commitCount,
 		t.worldPhases.plotCount, t.worldPhases.unitCount, t.worldPhases.cityCount,
 		t.worldPhases.alivePlayerCount, t.worldPhases.aliveTeamCount,
@@ -2009,6 +1974,20 @@ static bool WorldBaselineFailure(PlayerTypes player, int turn, const char* check
 	return false;
 }
 
+// Copies one WORLD section into rows. An absent section leaves them empty, and false means
+// the section's bytes cannot be read.
+template <typename Record>
+static bool ReadWorldSection(const VoxRlBlockView& view, u16 section, std::vector<Record>& rows)
+{
+	const VoxRlSectionDirectoryEntry* entry = view.FindSection(section);
+	rows.resize(entry == NULL ? 0U : entry->count);
+	if (rows.empty()) return true;
+	const u8* bytes = view.SectionBytes(section);
+	if (bytes == NULL) return false;
+	std::memcpy(&rows[0], bytes, rows.size() * sizeof(Record));
+	return true;
+}
+
 // Builds the WORLD checkpoint and seeds the request builder from its serialized rows.
 bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 {
@@ -2065,15 +2044,13 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 			std::memcpy(&segment.lastTradeConnections[0], worldView.SectionBytes(VOX_RL_SECTION_WORLD_TRADE_CONNECTIONS), tradeRoutes->count * sizeof(TradeConnectionRecord));
 		if (tradePaths->count != 0U)
 			std::memcpy(&segment.lastTradePathPlots[0], worldView.SectionBytes(VOX_RL_SECTION_WORLD_TRADE_PATH_PLOTS), tradePaths->count * sizeof(TradePathPlotRecord));
-		const VoxRlSectionDirectoryEntry* players = worldView.FindSection(VOX_RL_SECTION_WORLD_PLAYERS);
-		const u32 playerCount = players == NULL ? 0U : players->count;
-		const u8* playerBytes = playerCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLAYERS);
-		if (playerCount != 0U && playerBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldPlayers bytes");
+		std::vector<PlayerRecord> playerRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_PLAYERS, playerRows))
+			return WorldBaselineFailure(ePlayer, iTurn, "worldPlayers bytes");
 		segment.lastPlayerRows.clear();
-		for (u32 index = 0; index < playerCount; ++index)
+		for (size_t index = 0; index < playerRows.size(); ++index)
 		{
-			PlayerRecord row;
-			std::memcpy(&row, playerBytes + index * sizeof(PlayerRecord), sizeof(row));
+			const PlayerRecord& row = playerRows[index];
 			if (!segment.lastPlayerRows.insert(std::make_pair(static_cast<int>(row.id), row)).second)
 				return WorldBaselineFailure(ePlayer, iTurn, "duplicate worldPlayers id");
 			std::vector<RequestPlayerResourceRecord>& resources = segment.lastPlayerResourceRows[row.id];
@@ -2085,53 +2062,45 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 				resources[resource].resourceType = static_cast<i16>(resource);
 			}
 		}
-		const VoxRlSectionDirectoryEntry* resources = worldView.FindSection(VOX_RL_SECTION_WORLD_PLAYER_RESOURCES);
-		const u32 resourceCount = resources == NULL ? 0U : resources->count;
-		const u8* resourceBytes = resourceCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLAYER_RESOURCES);
-		if (resourceCount != 0U && resourceBytes == NULL)
+		// The request record mirrors the WORLD player resource record.
+		std::vector<RequestPlayerResourceRecord> resourceRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_PLAYER_RESOURCES, resourceRows))
 			return WorldBaselineFailure(ePlayer, iTurn, "worldPlayerResources bytes");
-		for (u32 index = 0; index < resourceCount; ++index)
+		for (size_t index = 0; index < resourceRows.size(); ++index)
 		{
-			RequestPlayerResourceRecord row;
-			std::memcpy(&row, resourceBytes + index * sizeof(PlayerResourceRecord), sizeof(row));
+			const RequestPlayerResourceRecord& row = resourceRows[index];
 			std::map<int, std::vector<RequestPlayerResourceRecord> >::iterator owner = segment.lastPlayerResourceRows.find(row.player);
 			if (owner == segment.lastPlayerResourceRows.end() || row.resourceType < 0 ||
 				static_cast<size_t>(row.resourceType) >= owner->second.size())
 				return WorldBaselineFailure(ePlayer, iTurn, "invalid worldPlayerResources key");
 			owner->second[row.resourceType] = row;
 		}
-		const VoxRlSectionDirectoryEntry* espionage = worldView.FindSection(VOX_RL_SECTION_WORLD_CITY_ESPIONAGE_SIGHTS);
-		const u32 espionageCount = espionage == NULL ? 0U : espionage->count;
-		const u8* espionageBytes = espionageCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_CITY_ESPIONAGE_SIGHTS);
-		if (espionageCount != 0U && espionageBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldCityEspionageSights bytes");
+		std::vector<CityEspionageSightRecord> espionageRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_CITY_ESPIONAGE_SIGHTS, espionageRows))
+			return WorldBaselineFailure(ePlayer, iTurn, "worldCityEspionageSights bytes");
 		segment.lastEspionageRows.clear();
-		for (u32 index = 0; index < espionageCount; ++index)
+		for (size_t index = 0; index < espionageRows.size(); ++index)
 		{
-			CityEspionageSightRecord row;
-			std::memcpy(&row, espionageBytes + index * sizeof(CityEspionageSightRecord), sizeof(row));
-			if (row.spyOwner == static_cast<i8>(ePlayer)) segment.lastEspionageRows.push_back(row);
+			if (espionageRows[index].spyOwner == static_cast<i8>(ePlayer))
+				segment.lastEspionageRows.push_back(espionageRows[index]);
 		}
-		const VoxRlSectionDirectoryEntry* foundValues = worldView.FindSection(VOX_RL_SECTION_WORLD_PLAYER_FOUND_VALUES);
-		const u32 foundValueCount = foundValues == NULL ? 0U : foundValues->count;
-		const u8* foundValueBytes = foundValueCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLAYER_FOUND_VALUES);
-		if (foundValueCount != 0U && foundValueBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldPlayerFoundValues bytes");
+		std::vector<PlayerFoundValueRecord> foundValueRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_PLAYER_FOUND_VALUES, foundValueRows))
+			return WorldBaselineFailure(ePlayer, iTurn, "worldPlayerFoundValues bytes");
 		segment.lastFoundValueRows.clear();
-		for (u32 index = 0; index < foundValueCount; ++index)
+		for (size_t index = 0; index < foundValueRows.size(); ++index)
 		{
-			PlayerFoundValueRecord row;
-			std::memcpy(&row, foundValueBytes + index * sizeof(PlayerFoundValueRecord), sizeof(row));
-			if (row.player == static_cast<i8>(ePlayer)) segment.lastFoundValueRows.push_back(row);
+			if (foundValueRows[index].player == static_cast<i8>(ePlayer))
+				segment.lastFoundValueRows.push_back(foundValueRows[index]);
 		}
-		const VoxRlSectionDirectoryEntry* cities = worldView.FindSection(VOX_RL_SECTION_WORLD_CITIES);
-		const u32 cityCount = cities == NULL ? 0U : cities->count;
-		const u8* cityBytes = cityCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_CITIES);
-		if (cityCount != 0U && cityBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldCities bytes");
+		std::vector<CityRecord> cityRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_CITIES, cityRows))
+			return WorldBaselineFailure(ePlayer, iTurn, "worldCities bytes");
 		segment.lastCityNeedsGarrison.clear();
 		segment.lastCityCheckpointScalars.clear();
-		for (u32 index = 0; index < cityCount; ++index)
+		for (size_t index = 0; index < cityRows.size(); ++index)
 		{
-			CityRecord row;
-			std::memcpy(&row, cityBytes + index * sizeof(CityRecord), sizeof(row));
+			const CityRecord& row = cityRows[index];
 			const VoxRlEntityKey key(static_cast<int>(row.owner), row.id);
 			if (!segment.lastCityNeedsGarrison.insert(
 				std::make_pair(key, static_cast<unsigned char>(row.needsGarrison))).second)
@@ -2141,26 +2110,20 @@ bool VoxRlCapture::BuildWorldBaseline(PlayerTypes ePlayer, int iTurn)
 		// Keep the baseline's visibility domain even if a team dies later in the segment.
 		segment.capturedTeams.clear();
 		segment.capturedRelationTeams.clear();
-		const VoxRlSectionDirectoryEntry* relations = worldView.FindSection(VOX_RL_SECTION_WORLD_TEAM_RELATIONS);
-		const u32 relationCount = relations == NULL ? 0U : relations->count;
-		const u8* relationBytes = relationCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_TEAM_RELATIONS);
-		if (relationCount != 0U && relationBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldTeamRelations bytes");
-		for (u32 index = 0; index < relationCount; ++index)
+		std::vector<TeamRelationRecord> relationRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_TEAM_RELATIONS, relationRows))
+			return WorldBaselineFailure(ePlayer, iTurn, "worldTeamRelations bytes");
+		for (size_t index = 0; index < relationRows.size(); ++index)
 		{
-			TeamRelationRecord row;
-			std::memcpy(&row, relationBytes + index * sizeof(TeamRelationRecord), sizeof(row));
-			segment.capturedRelationTeams.insert(static_cast<int>(row.team));
-			segment.capturedRelationTeams.insert(static_cast<int>(row.otherTeam));
+			segment.capturedRelationTeams.insert(static_cast<int>(relationRows[index].team));
+			segment.capturedRelationTeams.insert(static_cast<int>(relationRows[index].otherTeam));
 		}
-		const VoxRlSectionDirectoryEntry* teams = worldView.FindSection(VOX_RL_SECTION_WORLD_PLOT_TEAMS);
-		const u32 teamCount = teams == NULL ? 0U : teams->count;
-		const u8* teamBytes = teamCount == 0U ? NULL : worldView.SectionBytes(VOX_RL_SECTION_WORLD_PLOT_TEAMS);
-		if (teamCount != 0U && teamBytes == NULL) return WorldBaselineFailure(ePlayer, iTurn, "worldPlotTeams bytes");
-		for (u32 index = 0; index < teamCount; ++index)
+		std::vector<PlotTeamRecord> teamRows;
+		if (!ReadWorldSection(worldView, VOX_RL_SECTION_WORLD_PLOT_TEAMS, teamRows))
+			return WorldBaselineFailure(ePlayer, iTurn, "worldPlotTeams bytes");
+		for (size_t index = 0; index < teamRows.size(); ++index)
 		{
-			PlotTeamRecord row;
-			std::memcpy(&row, teamBytes + index * sizeof(PlotTeamRecord), sizeof(row));
-			if (!segment.capturedTeams.insert(static_cast<int>(row.team)).second)
+			if (!segment.capturedTeams.insert(static_cast<int>(teamRows[index].team)).second)
 				return WorldBaselineFailure(ePlayer, iTurn, "duplicate worldPlotTeams team");
 		}
 	}
@@ -2360,24 +2323,20 @@ void VoxRlCapture::OnPreDangerCheckpoint(PlayerTypes ePlayer)
 		return;
 	}
 	const int iTurn = GC.getGame().getGameTurn();
-	if (m_segment != NULL && !m_segment->closed &&
+	if (m_segment != NULL &&
 		(m_segment->player != ePlayer || m_segment->turn != iTurn))
 	{
 		// The previous segment's turn ended: another player's checkpoint or
 		// a repeated checkpoint for the same turn starts a fresh segment.
 		ClosePlayerTurn("turnComplete");
 	}
-	if (m_segment != NULL && !m_segment->closed)
+	if (m_segment != NULL)
 	{
 		// The checkpoint is idempotent within one player turn.
 		return;
 	}
 	if (!AdmitsPlayer(ePlayer))
 	{
-		if (m_segment != NULL && !m_segment->closed)
-		{
-			CloseSegment("filterBoundary");
-		}
 		return;
 	}
 	if (!DiscoverGameUuid())
@@ -2468,17 +2427,14 @@ void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 		m_operationState->collectTurnEntryEconomics = true;
 		if (!EmitSynchronizationRequest())
 		{
-			if (m_segment != NULL && !m_segment->failed)
-			{
-				FailSegment("campaignEntryRequest");
-			}
+			FailSegment("campaignEntryRequest");
 			return;
 		}
 		if (!pending.published)
 		{
 			PublishPendingFrames(true);
 		}
-		if (m_segment == NULL || m_segment->failed)
+		if (m_segment == NULL)
 		{
 			return;
 		}
@@ -2500,10 +2456,7 @@ void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 	m_operationState->collectTurnEntryEconomics = true;
 	if (!EmitSynchronizationRequest())
 	{
-		if (m_segment != NULL && !m_segment->failed)
-		{
-			FailSegment("campaignEntryRequest");
-		}
+		FailSegment("campaignEntryRequest");
 		return;
 	}
 	if (!segment.published)
@@ -2574,7 +2527,7 @@ void VoxRlCapture::AppendSuppressedLine(const char* closureReason)
 void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 {
 	Segment& segment = *m_segment;
-	if (segment.published || segment.failed)
+	if (segment.published)
 	{
 		return;
 	}
@@ -2636,11 +2589,7 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	}
 	const std::string streamRelPath = segment.relativeSegmentDir + "/stream.bin";
 	std::string line = "{\"type\":\"segment\",\"recordingVersion\":0,\"schemaVersion\":";
-	{
-		char number[32];
-		sprintf_s(number, 32, "%u", static_cast<unsigned int>(VoxRlSchemaVersion));
-		line += number;
-	}
+	line += NumberText(static_cast<unsigned int>(VoxRlSchemaVersion));
 	line += ",\"manifestHash\":\"" + ManifestHashText() + "\"";
 	line += ",\"producer\":{\"buildIdentifier\":";
 	AppendJsonString(line, CURRENT_GAMECORE_VERSION);
@@ -2657,19 +2606,13 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	line += ",\"VOX_TACTICAL_FLAVORS\":";
 	line += MOD_VOX_TACTICAL_FLAVORS ? "true}" : "false}";
 	line += ",\"gameId\":\"" + std::string(m_gameUuidText) + "\"";
-	{
-		char number[32];
-		sprintf_s(number, 32, "%d", static_cast<int>(segment.player));
-		line += ",\"player\":" + std::string(number);
-		sprintf_s(number, 32, "%d", segment.turn);
-		line += ",\"turn\":" + std::string(number);
-		sprintf_s(number, 32, "%u", segment.worldGeneration);
-		line += ",\"worldGeneration\":" + std::string(number);
-		sprintf_s(number, 32, "%u", segment.staticGeneration);
-		line += ",\"staticGeneration\":" + std::string(number);
-		sprintf_s(number, 32, "%u", segment.campaignGeneration);
-		line += ",\"campaignGeneration\":" + std::string(number);
-	}
+	line += ",\"player\":";
+	AppendInt(line, static_cast<int>(segment.player));
+	line += ",\"turn\":";
+	AppendInt(line, segment.turn);
+	line += ",\"worldGeneration\":" + NumberText(segment.worldGeneration);
+	line += ",\"staticGeneration\":" + NumberText(segment.staticGeneration);
+	line += ",\"campaignGeneration\":" + NumberText(segment.campaignGeneration);
 	line += ",\"dependencies\":{";
 	line += "\"static\":{\"path\":\"" + segment.staticRelPath + "\",\"blockKind\":1,\"generation\":" +
 		NumberText(segment.staticGeneration) + ",\"framedLength\":\"" + NumberText(segment.staticFramedLength) + "\"}";
@@ -2680,9 +2623,7 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	line += "},\"stream\":{\"path\":\"" + streamRelPath + "\"}";
 	line += ",\"filter\":{\"enabled\":true,\"players\":";
 	line += m_config.filterPlayers ? "\"filtered\"" : "\"all\"";
-	line += ",\"turns\":";
-	line += m_config.filterTurns ? "\"filtered\"" : "\"all\"";
-	line += "}";
+	line += ",\"turns\":\"all\"}";
 	line += ",\"checkpoint\":{\"kind\":\"postDiplomacy\",\"warReplacement\":";
 	line += segment.worldReplacement ? "true" : "false";
 	line += "}}\n";
@@ -2722,7 +2663,7 @@ std::string VoxRlCapture::NumberText(unsigned __int64 value)
 void VoxRlCapture::CommitBatch(bool closureOnly, const char* closureReason)
 {
 	Segment& segment = *m_segment;
-	if (!segment.published || segment.failed)
+	if (!segment.published)
 	{
 		return;
 	}
@@ -2841,20 +2782,12 @@ void VoxRlCapture::CommitBatch(bool closureOnly, const char* closureReason)
 	segment.committedFrameCount = static_cast<unsigned int>(segment.frameTable.size());
 	segment.committedDecisionCount = static_cast<unsigned int>(segment.decisions.size());
 	segment.committedCoverageCount = coverageCount;
-	if (closureOnly)
-	{
-		segment.closed = true;
-	}
 }
 
 bool VoxRlCapture::EnqueueFrame(const void* bytes, unsigned int length, int blockKind,
 	unsigned int requestSequence, unsigned int decisionId, int attemptIndex)
 {
 	Segment& segment = *m_segment;
-	if (segment.failed)
-	{
-		return false;
-	}
 	if (segment.published)
 	{
 		VoxRlFrameEntry entry;
@@ -2886,7 +2819,7 @@ bool VoxRlCapture::EnqueueFrame(const void* bytes, unsigned int length, int bloc
 	if (segment.pendingBytes.size() + length > kVoxRlPendingBudgetBytes)
 	{
 		PublishPendingFrames(true);
-		if (m_segment == NULL || m_segment->failed || !m_segment->published)
+		if (m_segment == NULL || !m_segment->published)
 		{
 			FailSegment("budgetExceeded");
 			return false;
@@ -2934,7 +2867,7 @@ void VoxRlCapture::ClearDirtyState()
 
 void VoxRlCapture::CommitBufferedRelations()
 {
-	if (m_operationState == NULL || m_operationState->stagedRelationCount == 0)
+	if (m_operationState->stagedRelationCount == 0)
 	{
 		return;
 	}
@@ -2946,7 +2879,6 @@ void VoxRlCapture::CommitBufferedRelations()
 
 void VoxRlCapture::CommitOperationalRows()
 {
-	if (m_operationState == NULL || m_segment == NULL) return;
 	m_operationState->pendingRowsByOwner.erase(static_cast<int>(m_segment->player));
 	m_operationState->collectTurnEntryEconomics = false;
 }
@@ -3098,10 +3030,9 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 	}
 	if (m_operationState->collectTurnEntryEconomics)
 	{
-		CvPlayerAI& entryPlayer = GET_PLAYER(segment.player);
 		resourceRefreshPlayers.insert(static_cast<int>(segment.player));
 		RequestPlayerEconomicsRecord economics;
-		if (!VoxRlCollectPlayerEconomicsRecord(entryPlayer, economics)) valid = false;
+		if (!VoxRlCollectPlayerEconomicsRecord(capturing, economics)) valid = false;
 		else data.requestPlayerEconomics.push_back(economics);
 	}
 	for (std::set<int>::const_iterator player = resourceRefreshPlayers.begin(); player != resourceRefreshPlayers.end(); ++player)
@@ -3145,11 +3076,10 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 		// research, and espionage, so the pre-tactical REQUEST compares them once. Research
 		// also reinitializes every teammate's traits, so living teammates' maps are compared
 		// too. The cached map is the one this segment's WORLD and earlier REQUESTs gave the reader.
-		const TeamTypes captureTeam = GET_PLAYER(capturingPlayer).getTeam();
 		for (int playerIndex = 0; playerIndex < MAX_PLAYERS; ++playerIndex)
 		{
 			const PlayerTypes member = static_cast<PlayerTypes>(playerIndex);
-			if (member != capturingPlayer && (!GET_PLAYER(member).isAlive() || GET_PLAYER(member).getTeam() != captureTeam)) continue;
+			if (member != capturingPlayer && (!GET_PLAYER(member).isAlive() || GET_PLAYER(member).getTeam() != capturingTeam)) continue;
 			if (!VoxRlAppendChangedPlayerMap(member, m_playerMaps->currentMaps, data)) valid = false;
 		}
 		if (!VoxRlAppendEspionageSightReplacement(capturingPlayer, segment.lastEspionageRows, data)) valid = false;
@@ -3308,9 +3238,7 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 		// mirrored entries follow delta-row order and an empty range clears both tables.
 		std::vector<RequestUnitSparseFieldRecord> requestSparseRows;
 		VoxRlMirrorSparseRows(sparseRows, requestSparseRows);
-		bool unitValid = true;
-		if (!AppendRequestDeltaUnitRecordSparseFieldRange(&delta, &data, requestSparseRows)) unitValid = false;
-		if (!unitValid)
+		if (!AppendRequestDeltaUnitRecordSparseFieldRange(&delta, &data, requestSparseRows))
 		{
 			valid = false;
 			continue;
@@ -3382,11 +3310,9 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 	}
 	// The request carries its own city reference table, built only from the changed
 	// plots it carries, so the tokens never reference another block's numbering.
-	std::vector<RequestCityReferenceRecord> requestCityReferences;
 	std::map<VoxRlCityKey, unsigned int> requestTokenByCity;
-	const bool cityReferencesValid = VoxRlBuildCityReferenceTable(changedPlots, &requestCityReferences, &requestTokenByCity);
+	const bool cityReferencesValid = VoxRlBuildCityReferenceTable(changedPlots, &data.requestCityReferences, &requestTokenByCity);
 	if (!cityReferencesValid) valid = false;
-	data.requestCityReferences = requestCityReferences;
 	// A changed plot can name a city the replica has never received, because a city founded
 	// while no segment was open is never marked changed while its plots are. Marking those
 	// cities now emits them in this same request, below, so every plot token resolves.
@@ -3580,7 +3506,6 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 
 	// Interceptor replacements carry each named player's complete cache in
 	// native vector order.
-	unsigned int entryCursor = 0;
 	for (std::set<int>::const_iterator player = segment.dirtyInterceptors.begin();
 		player != segment.dirtyInterceptors.end(); ++player)
 	{
@@ -3599,7 +3524,6 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 			row.plotIndex = static_cast<i32>(interceptors[index].second);
 			data.requestInterceptorEntries.push_back(row);
 		}
-		entryCursor += static_cast<unsigned int>(interceptors.size());
 	}
 
 	// Gap-buffered relation snapshots preserve occurrence order. The one
@@ -3618,11 +3542,8 @@ bool VoxRlCapture::CollectDelta(VoxRlRequestData& data)
 
 	// Plagues and blocked promotions come from one native pass per unit, so the two
 	// families share a union walk and each emits only the replacements it marked.
-	std::set<VoxRlEntityKey> plagueOrBlocked;
-	for (std::set<VoxRlEntityKey>::const_iterator key = segment.dirtyUnitPlagues.begin();
-		key != segment.dirtyUnitPlagues.end(); ++key) plagueOrBlocked.insert(*key);
-	for (std::set<VoxRlEntityKey>::const_iterator key = segment.dirtyUnitBlockedPromotions.begin();
-		key != segment.dirtyUnitBlockedPromotions.end(); ++key) plagueOrBlocked.insert(*key);
+	std::set<VoxRlEntityKey> plagueOrBlocked = segment.dirtyUnitPlagues;
+	plagueOrBlocked.insert(segment.dirtyUnitBlockedPromotions.begin(), segment.dirtyUnitBlockedPromotions.end());
 	for (std::set<VoxRlEntityKey>::const_iterator key = plagueOrBlocked.begin();
 		key != plagueOrBlocked.end(); ++key)
 	{
@@ -3751,26 +3672,13 @@ bool VoxRlCapture::EnqueueRequestBlock(VoxRlRequestData& data, const char* build
 {
 	Segment& segment = *m_segment;
 	InitializeRequestHeader(data);
-	VoxRlBlockIdentity identity;
-	identity.session = m_gameUuid;
-	identity.turn = segment.turn;
-	identity.player = static_cast<int>(segment.player);
-	identity.staticGeneration = segment.staticGeneration;
-	identity.worldGeneration = segment.worldGeneration;
-	identity.campaignGeneration = segment.campaignGeneration;
-	identity.deltaSequence = segment.nextDeltaSequence;
-	identity.decisionId = kVoxRlSyncOnlyDecisionId;
+	const VoxRlBlockIdentity identity = RequestIdentity(kVoxRlSyncOnlyDecisionId);
 
 	VoxRlOwnedBlockStorage storage;
 	unsigned int length = 0;
 	bool built = false;
-	if (recordTimings)
 	{
-		ScopedTiming timing(m_config.timings, segment.timings.requestBuildNs);
-		built = VoxRlBuildRequestBlock(identity, data, storage, length);
-	}
-	else
-	{
+		ScopedTiming timing(recordTimings && m_config.timings, segment.timings.requestBuildNs);
 		built = VoxRlBuildRequestBlock(identity, data, storage, length);
 	}
 	if (!built)
@@ -3788,6 +3696,31 @@ bool VoxRlCapture::EnqueueRequestBlock(VoxRlRequestData& data, const char* build
 	{
 		return false;
 	}
+	AcceptRequest();
+	return true;
+}
+
+// Builds the block identity of the segment's next request.
+VoxRlBlockIdentity VoxRlCapture::RequestIdentity(unsigned int decisionId) const
+{
+	const Segment& segment = *m_segment;
+	VoxRlBlockIdentity identity;
+	identity.session = m_gameUuid;
+	identity.turn = segment.turn;
+	identity.player = static_cast<int>(segment.player);
+	identity.staticGeneration = segment.staticGeneration;
+	identity.worldGeneration = segment.worldGeneration;
+	identity.campaignGeneration = segment.campaignGeneration;
+	identity.deltaSequence = segment.nextDeltaSequence;
+	identity.decisionId = decisionId;
+	return identity;
+}
+
+// Advances the request sequence and consumes the producer state that the enqueued
+// request carried.
+void VoxRlCapture::AcceptRequest()
+{
+	Segment& segment = *m_segment;
 	if (!segment.hasRequests)
 	{
 		segment.hasRequests = true;
@@ -3799,16 +3732,11 @@ bool VoxRlCapture::EnqueueRequestBlock(VoxRlRequestData& data, const char* build
 	CommitBufferedRelations();
 	CommitOperationalRows();
 	ClearDirtyState();
-	return true;
 }
 
 bool VoxRlCapture::EmitStagedRequest()
 {
 	Segment& segment = *m_segment;
-	if (segment.failed)
-	{
-		return false;
-	}
 	if (!EnqueueRequestBlock(segment.staged, "stagedRequestBuild", true))
 	{
 		return false;
@@ -3853,7 +3781,7 @@ void VoxRlCapture::InitializeRequestHeader(VoxRlRequestData& data)
 
 bool VoxRlCapture::EmitSynchronizationRequest()
 {
-	if (m_segment == NULL || m_segment->failed || m_segment->stagingRequest)
+	if (m_segment == NULL || m_segment->stagingRequest)
 	{
 		return false;
 	}
@@ -3876,7 +3804,7 @@ bool VoxRlCapture::EmitSynchronizationRequest()
 	{
 		CommitBatch(false, NULL);
 	}
-	return m_segment != NULL && !m_segment->failed;
+	return m_segment != NULL;
 }
 
 // Give the inference log an exact synchronization frame on each side of execution.
@@ -3895,7 +3823,7 @@ bool VoxRlCapture::CapturePolicyBoundary(PlayerTypes player, unsigned int& world
 bool VoxRlCapture::HoldsPreCampaignAssessment(PlayerTypes ePlayer, int iTurn,
 	unsigned int worldGeneration) const
 {
-	return m_segment != NULL && m_segment->campaignGeneration == 0 &&
+	return m_segment->campaignGeneration == 0 &&
 		m_operationState != NULL &&
 		m_operationState->stanceAssessmentValid &&
 		m_operationState->assessmentPlayer == ePlayer &&
@@ -3928,7 +3856,7 @@ bool VoxRlCapture::ReplacePendingWorld(const char* omissionStage)
 	{
 		CloseSegment("worldReplacement");
 		StartSegment(player, turn, true);
-		if (m_segment != NULL && !m_segment->failed)
+		if (m_segment != NULL)
 		{
 			AddCoverageOmission("warReplacement");
 			return true;
@@ -3957,7 +3885,7 @@ void VoxRlCapture::OnDangerRefreshBegin(const CvDangerPlots& danger)
 		// synchronization request or replace the segment here.
 		return;
 	}
-	if (m_segment == NULL || m_segment->failed)
+	if (m_segment == NULL)
 	{
 		return;
 	}
@@ -4008,7 +3936,7 @@ void VoxRlCapture::OnDangerRefreshComplete(const CvDangerPlots& danger)
 	{
 		return;
 	}
-	if (m_segment == NULL || m_segment->failed || !m_segment->stagingRequest)
+	if (m_segment == NULL || !m_segment->stagingRequest)
 	{
 		return;
 	}
@@ -4028,7 +3956,7 @@ void VoxRlCapture::OnDangerRefreshComplete(const CvDangerPlots& danger)
 bool VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvUnit* pUnit)
 {
 	if (m_collectingState) return false;
-	if (m_segment == NULL || m_segment->failed)
+	if (m_segment == NULL)
 	{
 		return false;
 	}
@@ -4067,7 +3995,7 @@ bool VoxRlCapture::OnDangerDiscoveryBegin(const CvDangerPlots& danger, const CvU
 void VoxRlCapture::OnDangerDiscoveryEnd(const CvDangerPlots& danger)
 {
 	if (m_collectingState) return;
-	if (m_segment == NULL || m_segment->failed || !m_segment->stagingRequest)
+	if (m_segment == NULL || !m_segment->stagingRequest)
 	{
 		return;
 	}
@@ -4269,12 +4197,12 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	}
 	data.requestHeader.previousAttemptWorldGeneration = engagement.attemptIndex == 0
 		? kVoxRlAbsentGeneration : engagement.lastAttemptWorldGeneration;
-	data.requestHeader.targetPlotIndex = pTarget != NULL ? static_cast<i16>(pTarget->GetPlotIndex()) : static_cast<i16>(kVoxRlAbsentPlotIndex);
+	data.requestHeader.targetPlotIndex = static_cast<i16>(pTarget->GetPlotIndex());
 	VoxRlAssignClamped(data.requestHeader.saveMovement, iSaveMovement);
 	data.requestHeader.aggressionLevel = static_cast<u8>(eAggression);
 	data.requestHeader.targetDistanceRelevant = bTargetDistanceRelevant ? 1 : 0;
 	data.requestHeader.returnToStartPositions = bReturnToStartPositions ? 1 : 0;
-	if (pTarget != NULL && m_operationState->stanceAssessmentValid &&
+	if (m_operationState->stanceAssessmentValid &&
 		m_operationState->assessmentPlayer == ePlayer &&
 		m_operationState->assessmentTurn == segment.turn)
 	{
@@ -4305,15 +4233,7 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 		data.requestDroppedUnits.push_back(row);
 	}
 
-	VoxRlBlockIdentity identity;
-	identity.session = m_gameUuid;
-	identity.turn = segment.turn;
-	identity.player = static_cast<int>(segment.player);
-	identity.staticGeneration = segment.staticGeneration;
-	identity.worldGeneration = segment.worldGeneration;
-	identity.campaignGeneration = segment.campaignGeneration;
-	identity.deltaSequence = segment.nextDeltaSequence;
-	identity.decisionId = engagement.decisionId;
+	const VoxRlBlockIdentity identity = RequestIdentity(engagement.decisionId);
 
 	VoxRlOwnedBlockStorage requestStorage;
 	unsigned int requestLength = 0;
@@ -4344,7 +4264,7 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	if (!segment.published)
 	{
 		PublishPendingFrames();
-		if (m_segment == NULL || m_segment->failed)
+		if (m_segment == NULL)
 		{
 			results = RunNativeSearch(vUnits, pTarget, eAggression, unuseableUnits,
 				bTargetDistanceRelevant, bReturnToStartPositions, iSaveMovement, flavors, eSearchIntent);
@@ -4359,17 +4279,7 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 		return;
 	}
 	const unsigned int requestFrameIndex = static_cast<unsigned int>(segment.frameTable.size() - 1);
-	if (!segment.hasRequests)
-	{
-		segment.hasRequests = true;
-		segment.firstRequestSequence = segment.nextDeltaSequence;
-	}
-	segment.lastRequestSequence = segment.nextDeltaSequence;
-	segment.nextDeltaSequence += 1;
-	VoxRlCommitMilitaryEvents(segment.player);
-	CommitBufferedRelations();
-	CommitOperationalRows();
-	ClearDirtyState();
+	AcceptRequest();
 
 	// Retain the request identity while the attempt is open. SearchAssignments ends the
 	// opportunity engagement before the caller executes assignments, so those rows have attemptIndex=-1.
@@ -4442,7 +4352,7 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 	if (segment.published)
 	{
 		CommitBatch(false, NULL);
-		if (m_segment == NULL || m_segment->failed)
+		if (m_segment == NULL)
 		{
 			return;
 		}
@@ -4462,7 +4372,7 @@ void VoxRlCapture::RunCapturedSearch(int callerType, SearchIntent eSearchIntent,
 
 void VoxRlCapture::NoteUnitChanged(PlayerTypes eOwner, int iUnitId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	// A pending removal outlives ordinary change marks: native deletion still moves
 	// the unit off its plot after the removal mark, and a delayed death may be touched
 	// again before it is deleted. Only a creation mark revives the key.
@@ -4473,7 +4383,7 @@ void VoxRlCapture::NoteUnitChanged(PlayerTypes eOwner, int iUnitId)
 
 void VoxRlCapture::NoteUnitPromotionsChanged(PlayerTypes eOwner, int iUnitId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	NoteUnitChanged(eOwner, iUnitId);
 	// Promotions change the sparse plague and blocked-promotion rows of this unit.
 	const VoxRlEntityKey key(static_cast<int>(eOwner), iUnitId);
@@ -4491,7 +4401,7 @@ void VoxRlCapture::NoteUnitCreated(PlayerTypes eOwner, int iUnitId, int creation
 		// and other creations can occur during another actor's turn.
 		VoxRlNoteMilitaryUnitCreated(*pUnit, creationReason, pSourceUnit);
 	}
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	const VoxRlEntityKey key(static_cast<int>(eOwner), iUnitId);
 	m_segment->removedUnits.erase(key);
 	NoteUnitChanged(eOwner, iUnitId);
@@ -4502,7 +4412,7 @@ void VoxRlCapture::NoteUnitCreated(PlayerTypes eOwner, int iUnitId, int creation
 
 void VoxRlCapture::NoteUnitRemoved(PlayerTypes eOwner, int iUnitId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	const VoxRlEntityKey key(static_cast<int>(eOwner), iUnitId);
 	// Refresh retained cities that last named this owner-qualified unit, even after native
 	// state has already removed the unit or cleared the reverse garrison link.
@@ -4532,21 +4442,21 @@ void VoxRlCapture::NoteUnitRemoved(PlayerTypes eOwner, int iUnitId)
 
 void VoxRlCapture::NoteCityChanged(PlayerTypes eOwner, int iCityId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_segment->dirtyCities.insert(VoxRlEntityKey(static_cast<int>(eOwner), iCityId));
 	m_segment->removedCities.erase(VoxRlEntityKey(static_cast<int>(eOwner), iCityId));
 }
 
 void VoxRlCapture::NoteCityCreated(PlayerTypes eOwner, int iCityId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	NoteCityChanged(eOwner, iCityId);
 	m_segment->dirtyCityAttackCounts.insert(VoxRlEntityKey(static_cast<int>(eOwner), iCityId));
 }
 
 void VoxRlCapture::NoteCityRemoved(PlayerTypes eOwner, int iCityId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	const VoxRlEntityKey key(static_cast<int>(eOwner), iCityId);
 	// Removing a city also invalidates plot references whose native getters now
 	// resolve to another city or NULL, even without a plot ownership change.
@@ -4577,13 +4487,13 @@ void VoxRlCapture::NoteCityRemoved(PlayerTypes eOwner, int iCityId)
 
 void VoxRlCapture::NotePlotChanged(int iPlotIndex)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_segment->dirtyPlots.insert(iPlotIndex);
 }
 
 void VoxRlCapture::NoteVisibilityChanged(TeamTypes eTeam, int iPlotIndex, int iBitsetKind, bool bValue)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	if (eTeam == NO_TEAM) return;
 	const VoxRlVisibilityKey key(static_cast<int>(eTeam), iPlotIndex, iBitsetKind);
 	m_segment->visibilityFlips[key] = bValue ? 1 : 0;
@@ -4591,7 +4501,7 @@ void VoxRlCapture::NoteVisibilityChanged(TeamTypes eTeam, int iPlotIndex, int iB
 
 void VoxRlCapture::NoteKnownVisibilityReset(TeamTypes eTeam)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	if (eTeam == NO_TEAM) return;
 	Segment& segment = *m_segment;
 	segment.visibilityResets.insert(static_cast<int>(eTeam));
@@ -4629,7 +4539,7 @@ void VoxRlCapture::NoteTeamTechsChanged()
 
 void VoxRlCapture::NoteRevealedOverrideChanged(TeamTypes eTeam, int iPlotIndex, bool bRemoved)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	if (eTeam == NO_TEAM) return;
 	const VoxRlEntityKey key(static_cast<int>(eTeam), iPlotIndex);
 	if (bRemoved)
@@ -4646,7 +4556,7 @@ void VoxRlCapture::NoteRevealedOverrideChanged(TeamTypes eTeam, int iPlotIndex, 
 
 void VoxRlCapture::NoteInterceptorCacheChanged(PlayerTypes ePlayer)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_segment->dirtyInterceptors.insert(static_cast<int>(ePlayer));
 }
 
@@ -4655,7 +4565,7 @@ void VoxRlCapture::NoteTeamRelationChanged(TeamTypes eTeam, TeamTypes eOtherTeam
 	if (eTeam == NO_TEAM || eOtherTeam == NO_TEAM) return;
 	// The first admitted WORLD already seeds relations. After recording starts,
 	// keep skipped-player changes while any configured major can still receive them.
-	if (m_operationState == NULL || !m_operationState->relationsSeeded || m_concluded) return;
+	if (!m_operationState->relationsSeeded || m_concluded) return;
 	bool hasReceiver = false;
 	for (int player = 0; player < MAX_MAJOR_CIVS; ++player)
 	{
@@ -4682,7 +4592,7 @@ void VoxRlCapture::NoteWarStateChanged(TeamTypes eTeam, TeamTypes eOtherTeam)
 {
 	NoteTeamRelationChanged(eTeam, eOtherTeam);
 	NoteTeamRelationChanged(eOtherTeam, eTeam);
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	// Native dirties every player's cache. Record dirty markers for observed participants and
 	// queue a WORLD even when the war change does not involve the observer.
 	const int teamA = static_cast<int>(eTeam);
@@ -4704,31 +4614,31 @@ void VoxRlCapture::NoteWarStateChanged(TeamTypes eTeam, TeamTypes eOtherTeam)
 
 void VoxRlCapture::NoteUnitAttackCountChanged(PlayerTypes eOwner, int iUnitId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_segment->dirtyUnitAttackCounts.insert(VoxRlEntityKey(static_cast<int>(eOwner), iUnitId));
 }
 
 void VoxRlCapture::NoteCityAttackCountChanged(PlayerTypes eOwner, int iCityId)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_segment->dirtyCityAttackCounts.insert(VoxRlEntityKey(static_cast<int>(eOwner), iCityId));
 }
 
 void VoxRlCapture::NotePlayerResourceChanged(PlayerTypes ePlayer)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	if (m_segment->lastPlayerRows.count(static_cast<int>(ePlayer)) != 0)
 		m_segment->dirtyPlayerResources.insert(static_cast<int>(ePlayer));
 }
 
-void VoxRlCapture::NotePlayerResistanceChanged(PlayerTypes ePlayer, PlayerTypes eOpponent)
+void VoxRlCapture::NotePlayerResistanceChanged(PlayerTypes ePlayer)
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_segment->dirtyPlayerResistances.insert(static_cast<int>(ePlayer));
 }
 
 void VoxRlCapture::NoteTopologyInvalidated()
 {
-	if (m_segment == NULL || m_segment->failed) return;
+	if (m_segment == NULL) return;
 	m_topologyInvalidated = true;
 }

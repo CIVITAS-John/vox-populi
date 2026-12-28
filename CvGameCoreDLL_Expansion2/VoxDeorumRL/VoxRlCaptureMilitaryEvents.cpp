@@ -73,9 +73,8 @@ namespace
         int turn;
         int phase;
         unsigned int nextOrder;
-        bool initialized;
         // Starts without a captured actor-turn context.
-        ActorTurnSchedule() : turn(-1), phase(0), nextOrder(0), initialized(false) {}
+        ActorTurnSchedule() : turn(-1), phase(0), nextOrder(0) {}
     };
     // One unit or city an open damage scope changed: its native identity (unit ID, or plot index
     // for a city, so a capture that replaces the city object stays one subject) and the row its
@@ -142,22 +141,13 @@ namespace
     {
         if (actor < 0 || actor >= MAX_PLAYERS) return NULL;
         ActorTurnSchedule& schedule = actorTurnSchedules[actor];
-        if (!schedule.initialized || schedule.turn != turn)
+        if (schedule.turn != turn)
         {
             schedule.turn = turn;
             schedule.phase = 0;
             schedule.nextOrder = 0;
-            schedule.initialized = true;
         }
         return &schedule;
-    }
-
-    // Reads an actor-turn schedule without changing the active event context.
-    const ActorTurnSchedule* FindActorTurnSchedule(int actor, int turn)
-    {
-        if (actor < 0 || actor >= MAX_PLAYERS) return NULL;
-        const ActorTurnSchedule& schedule = actorTurnSchedules[actor];
-        return schedule.initialized && schedule.turn == turn ? &schedule : NULL;
     }
 
     // Checks whether any configured major can carry shared barbarian evidence.
@@ -174,10 +164,18 @@ namespace
     {
         const PlayerTypes owner = unit.getOwner();
         if (VoxRlCapture::GetInstance().AdmitsMilitaryEvents(owner)) { receiver = owner; return true; }
-        if (owner < MAX_MAJOR_CIVS || owner >= MAX_CIV_PLAYERS || owner == BARBARIAN_PLAYER) return false;
+        if (owner < MAX_MAJOR_CIVS || owner >= MAX_CIV_PLAYERS) return false;
         if (!GET_PLAYER(owner).isMinorCiv() || !HasMajorCarrier()) return false;
         receiver = -1;
         return true;
+    }
+
+    // Gives a unit the original identity of the unit it came from.
+    void CopyLineage(const CvUnit& source, const CvUnit& unit)
+    {
+        int owner, id;
+        VoxRlGetUnitLineage(source, owner, id);
+        lineage[UnitKey(unit.getOwner(), unit.GetID())] = UnitKey(owner, id);
     }
 
     // Finds the latest provisional arrival that caller completion may still update.
@@ -459,8 +457,10 @@ void VoxRlSetMilitaryEventContext(PlayerTypes actor, int phase, int turn)
 // Returns the stored phase for an actor-turn without switching event ownership.
 int VoxRlGetMilitaryEventPhase(PlayerTypes actor, int turn)
 {
-    const ActorTurnSchedule* schedule = FindActorTurnSchedule(static_cast<int>(actor), turn);
-    return schedule == NULL ? 0 : schedule->phase;
+    const int index = static_cast<int>(actor);
+    if (index < 0 || index >= MAX_PLAYERS) return 0;
+    const ActorTurnSchedule& schedule = actorTurnSchedules[index];
+    return schedule.turn == turn ? schedule.phase : 0;
 }
 
 // Allocates an order for a request without changing active event ownership.
@@ -473,18 +473,13 @@ unsigned int VoxRlTakeMilitaryEventOrderFor(PlayerTypes actor, int turn)
 // Returns a unique occurrence position within the active actor and turn.
 unsigned int VoxRlTakeMilitaryEventOrder()
 {
-    ActorTurnSchedule* schedule = GetActorTurnSchedule(eventActor, eventTurn);
-    return schedule == NULL ? 0 : schedule->nextOrder++;
+    return VoxRlTakeMilitaryEventOrderFor(static_cast<PlayerTypes>(eventActor), eventTurn);
 }
 
 // Buffers creation evidence and propagates the original identity before collection.
 void VoxRlNoteMilitaryUnitCreated(CvUnit& unit, int reason, const CvUnit* source)
 {
-    if (source != NULL)
-    {
-        int owner, id; VoxRlGetUnitLineage(*source, owner, id);
-        lineage[UnitKey(unit.getOwner(), unit.GetID())] = UnitKey(owner, id);
-    }
+    if (source != NULL) CopyLineage(*source, unit);
     else lineage[UnitKey(unit.getOwner(), unit.GetID())] = UnitKey(unit.getOwner(), unit.GetID());
     if (reason == REASON_UPGRADE || upgradeDepth != 0) return;
     if (unit.getOwner() == BARBARIAN_PLAYER) return;
@@ -529,12 +524,8 @@ void VoxRlNoteBarbarianUnitCreated(CvUnit& unit, CvPlot& source, bool fromCamp)
 // Updates only the pending initialization for this unit, preserving its occurrence.
 void VoxRlCompleteMilitaryUnit(CvUnit& unit, const CvUnit* source)
 {
+    if (source != NULL) CopyLineage(*source, unit);
     int owner, id;
-    if (source != NULL)
-    {
-        VoxRlGetUnitLineage(*source, owner, id);
-        lineage[UnitKey(unit.getOwner(), unit.GetID())] = UnitKey(owner, id);
-    }
     VoxRlGetUnitLineage(unit, owner, id);
     MilitaryEvent* pending = PendingArrival(unit);
     if (pending != NULL)
@@ -835,13 +826,12 @@ bool VoxRlCollectMilitaryEvents(PlayerTypes observer, VoxRlRequestData& data)
         if (!AppendSnapshot(event, data, row.eventUnitIndex)) return false;
         if (event.kind == 0)
         {
-            RequestMilitaryArrivalRecord arrival = row;
-            if (!AppendRequestMilitaryArrivalRecordPlagueRange(&arrival, &data, event.snapshot.requestEventUnitPlagues) ||
-                !AppendRequestMilitaryArrivalRecordBlockedPromotionRange(&arrival, &data, event.snapshot.requestEventUnitBlockedPromotions) ||
-                !AppendRequestMilitaryArrivalRecordAttackCountRange(&arrival, &data, event.snapshot.requestEventUnitAttackCounts) ||
-                !AppendRequestMilitaryArrivalRecordMissionRange(&arrival, &data, event.snapshot.requestEventUnitMissions) ||
-                !AppendRequestMilitaryArrivalRecordPromotionTurnRange(&arrival, &data, event.snapshot.requestEventUnitPromotionTurns)) return false;
-            data.requestMilitaryArrivals.push_back(arrival);
+            if (!AppendRequestMilitaryArrivalRecordPlagueRange(&row, &data, event.snapshot.requestEventUnitPlagues) ||
+                !AppendRequestMilitaryArrivalRecordBlockedPromotionRange(&row, &data, event.snapshot.requestEventUnitBlockedPromotions) ||
+                !AppendRequestMilitaryArrivalRecordAttackCountRange(&row, &data, event.snapshot.requestEventUnitAttackCounts) ||
+                !AppendRequestMilitaryArrivalRecordMissionRange(&row, &data, event.snapshot.requestEventUnitMissions) ||
+                !AppendRequestMilitaryArrivalRecordPromotionTurnRange(&row, &data, event.snapshot.requestEventUnitPromotionTurns)) return false;
+            data.requestMilitaryArrivals.push_back(row);
         }
         else if (event.kind == 1)
         {
@@ -911,7 +901,7 @@ VoxRlDamageScope::VoxRlDamageScope(bool enabled, int cause, PlayerTypes attacker
 // this scope is still the innermost one.
 void VoxRlDamageScope::NoteCombat(const CvCombatInfo& info)
 {
-    if (!m_open || openDamageScopes.empty()) return;
+    if (!m_open) return;
     openDamageScopes.back().parties = ReadParties("combat", info.getPlot(),
         info.getUnit(BATTLE_UNIT_ATTACKER), info.getCity(BATTLE_UNIT_ATTACKER),
         info.getUnit(BATTLE_UNIT_DEFENDER), info.getCity(BATTLE_UNIT_DEFENDER));
@@ -920,7 +910,7 @@ void VoxRlDamageScope::NoteCombat(const CvCombatInfo& info)
 // Keeps the two units of a paradrop interception.
 void VoxRlDamageScope::NoteParadrop(const CvUnit& paratrooper, const CvUnit& interceptor, const CvPlot& target)
 {
-    if (!m_open || openDamageScopes.empty()) return;
+    if (!m_open) return;
     openDamageScopes.back().parties = ReadParties("paradrop", &target, &paratrooper, NULL, &interceptor, NULL);
 }
 
@@ -931,7 +921,7 @@ void VoxRlDamageScope::NoteParadrop(const CvUnit& paratrooper, const CvUnit& int
 // A fight that changed nobody takes no order, so it does not renumber other events.
 VoxRlDamageScope::~VoxRlDamageScope()
 {
-    if (!m_open || openDamageScopes.empty()) return;
+    if (!m_open) return;
     OpenDamageScope scope;
     scope.cause = openDamageScopes.back().cause;
     scope.attacker = openDamageScopes.back().attacker;
@@ -977,11 +967,7 @@ VoxRlDamageScope::~VoxRlDamageScope()
             "RequestDamageRecord", "damageAfter", 0)) captureFailed = true;
         QueueDamageRow(row);
     }
-    if (scope.parties.source != NULL)
-    {
-        const unsigned int order = shared.occurrenceOrder;
-        LogCombat(scope.parties, scope.cause, &order);
-    }
+    if (scope.parties.source != NULL) LogCombat(scope.parties, scope.cause, &shared.occurrenceOrder);
 }
 
 // Saves the civilian before the placement's kill, with the actual mover as attacker.
@@ -1015,8 +1001,7 @@ VoxRlCivilianOverrunScope::~VoxRlCivilianOverrunScope()
     m_row.damageAfter = m_row.maxHitPoints;
     m_row.removed = 1;
     QueueDamageRow(m_row);
-    const unsigned int order = m_row.occurrenceOrder;
-    LogCombat(m_parties, VOX_RL_DAMAGE_FIGHT, &order);
+    LogCombat(m_parties, VOX_RL_DAMAGE_FIGHT, &m_row.occurrenceOrder);
 }
 
 // Counts nested supported actions without duplicating their treasury changes.

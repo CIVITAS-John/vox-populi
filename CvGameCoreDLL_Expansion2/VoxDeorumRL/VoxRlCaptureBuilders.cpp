@@ -124,7 +124,6 @@ bool VoxRlCollectWorldTrade(VoxRlWorldData& data)
 // Captures a complete trade roster replacement for a REQUEST checkpoint.
 bool VoxRlCollectRequestTrade(VoxRlRequestData& data)
 {
-	if (!data.requestTradeRoster.empty()) return true;
 	CvGameTrade* trade = GC.getGame().GetGameTrade();
 	if (trade == NULL) return false;
 	std::vector<RequestTradeConnectionRecord> routes;
@@ -355,9 +354,6 @@ namespace
 		bool valid = true;
 		const int resourceCount = GC.getNumResourceInfos();
 		std::vector<int> contribution(resourceCount, 0);
-		if (ordinarySupply != NULL && ordinarySupply->size() != static_cast<size_t>(resourceCount)) return false;
-		if (wonderConsumption != NULL && wonderConsumption->size() != static_cast<size_t>(resourceCount)) return false;
-		if (buildingUse != NULL && buildingUse->size() != static_cast<size_t>(resourceCount)) return false;
 		for (int buildingType = 0; buildingType < GC.getNumBuildingInfos(); ++buildingType)
 		{
 			CvBuildingEntry* building = GC.getBuildingInfo(static_cast<BuildingTypes>(buildingType));
@@ -393,6 +389,19 @@ namespace
 			rows.push_back(row);
 		}
 		return valid;
+	}
+
+	// Fills campaign rows that name each listed city, with -1 for a missing entry.
+	template <typename CityRow>
+	void FillThreatenedCityRows(const std::vector<CvCity*>& cities, std::vector<CityRow>& rows)
+	{
+		rows.resize(cities.size());
+		for (size_t index = 0; index < cities.size(); ++index)
+		{
+			ZeroRecord(rows[index]);
+			rows[index].cityOwner = cities[index] != NULL ? static_cast<i8>(cities[index]->getOwner()) : static_cast<i8>(-1);
+			rows[index].cityId = cities[index] != NULL ? static_cast<i32>(cities[index]->GetID()) : -1;
+		}
 	}
 
 	// Returns whether the owning team can ordinarily use this plot's resource.
@@ -471,12 +480,6 @@ namespace
 	{
 		bool valid = true;
 		const int resourceCount = GC.getNumResourceInfos();
-		if (tileSupply.size() != static_cast<size_t>(resourceCount) ||
-			ordinarySupply.size() != static_cast<size_t>(resourceCount) ||
-			wonderConsumption.size() != static_cast<size_t>(resourceCount) ||
-			buildingUse.size() != static_cast<size_t>(resourceCount) ||
-			unitUse.size() != static_cast<size_t>(resourceCount) ||
-			reservations.size() != static_cast<size_t>(resourceCount)) return false;
 		for (int resourceType = 0; resourceType < resourceCount; ++resourceType)
 		{
 			const ResourceTypes type = static_cast<ResourceTypes>(resourceType);
@@ -721,7 +724,6 @@ bool VoxRlCollectAssignmentRows(PlayerTypes actingPlayer,
 void VoxRlCollectUnitPlagueRows(PlayerTypes eOwner, int iUnitId, CvUnit* pUnit,
 	std::vector<UnitPlagueRecord>& plagues, std::vector<UnitBlockedPromotionRecord>& blockedPromotions)
 {
-	if (pUnit == NULL) return;
 	const std::vector<PlagueInfo>& toInflict = pUnit->GetPlaguesToInflict();
 	for (size_t index = 0; index < toInflict.size(); ++index)
 	{
@@ -799,7 +801,6 @@ bool VoxRlCollectUnitTurnRows(CvUnit& unit, std::vector<UnitMissionRecord>& miss
 void VoxRlCollectUnitAttackCountRows(PlayerTypes eOwner, int iUnitId, CvUnit* pUnit,
 	std::vector<UnitAttackCountRecord>& rows)
 {
-	if (pUnit == NULL) return;
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
 		// The ledger is read only through acting units of live owners, so counts for
@@ -819,7 +820,6 @@ void VoxRlCollectUnitAttackCountRows(PlayerTypes eOwner, int iUnitId, CvUnit* pU
 
 void VoxRlCollectCityAttackCountRows(CvCity* pCity, std::vector<CityAttackCountRecord>& rows)
 {
-	if (pCity == NULL) return;
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
 		// The ledger is read only through acting units of live owners, so counts for
@@ -839,7 +839,6 @@ void VoxRlCollectCityAttackCountRows(CvCity* pCity, std::vector<CityAttackCountR
 
 void VoxRlCollectPlayerResistanceRows(CvPlayer* pPlayer, std::vector<PlayerResistanceRecord>& rows)
 {
-	if (pPlayer == NULL) return;
 	for (int opponent = 0; opponent < MAX_PLAYERS; ++opponent)
 	{
 		if (opponent == static_cast<int>(pPlayer->GetID())) continue;
@@ -1118,14 +1117,13 @@ bool VoxRlCollectTeamResourceRows(const std::set<int>& teams,
 }
 
 // Collects all live units' plague and blocked-promotion rows for sparse capture.
-void VoxRlCollectAllUnitPlagueRows(std::vector<UnitPlagueRecord>& plagues,
+static void VoxRlCollectAllUnitPlagueRows(std::vector<UnitPlagueRecord>& plagues,
 	std::vector<UnitBlockedPromotionRecord>& blockedPromotions)
 {
-	int loop = 0;
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
 		CvPlayerAI& owner = GET_PLAYER(static_cast<PlayerTypes>(player));
-		loop = 0;
+		int loop = 0;
 		for (CvUnit* pUnit = owner.firstUnit(&loop); pUnit != NULL; pUnit = owner.nextUnit(&loop))
 		{
 			if (pUnit->isDelayedDeath()) continue;
@@ -1135,7 +1133,7 @@ void VoxRlCollectAllUnitPlagueRows(std::vector<UnitPlagueRecord>& plagues,
 }
 
 // Collects complete turn-state children for each live unit at a WORLD checkpoint.
-bool VoxRlCollectAllUnitTurnRows(std::vector<UnitMissionRecord>& missions,
+static bool VoxRlCollectAllUnitTurnRows(std::vector<UnitMissionRecord>& missions,
 	std::vector<UnitPromotionTurnRecord>& promotionTurns)
 {
 	bool valid = true;
@@ -1153,13 +1151,12 @@ bool VoxRlCollectAllUnitTurnRows(std::vector<UnitMissionRecord>& missions,
 }
 
 // Collects all live units' per-attacking-player counts for sparse capture rows.
-void VoxRlCollectAllUnitAttackCountRows(std::vector<UnitAttackCountRecord>& rows)
+static void VoxRlCollectAllUnitAttackCountRows(std::vector<UnitAttackCountRecord>& rows)
 {
-	int loop = 0;
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
 		CvPlayerAI& owner = GET_PLAYER(static_cast<PlayerTypes>(player));
-		loop = 0;
+		int loop = 0;
 		for (CvUnit* pUnit = owner.firstUnit(&loop); pUnit != NULL; pUnit = owner.nextUnit(&loop))
 		{
 			if (pUnit->isDelayedDeath()) continue;
@@ -1168,13 +1165,13 @@ void VoxRlCollectAllUnitAttackCountRows(std::vector<UnitAttackCountRecord>& rows
 	}
 }
 
-void VoxRlCollectAllCityAttackCountRows(std::vector<CityAttackCountRecord>& rows)
+// Collects all live cities' per-attacking-player counts for sparse capture rows.
+static void VoxRlCollectAllCityAttackCountRows(std::vector<CityAttackCountRecord>& rows)
 {
-	int loop = 0;
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
 		CvPlayerAI& owner = GET_PLAYER(static_cast<PlayerTypes>(player));
-		loop = 0;
+		int loop = 0;
 		for (CvCity* pCity = owner.firstCity(&loop); pCity != NULL; pCity = owner.nextCity(&loop))
 		{
 			VoxRlCollectCityAttackCountRows(pCity, rows);
@@ -1182,7 +1179,8 @@ void VoxRlCollectAllCityAttackCountRows(std::vector<CityAttackCountRecord>& rows
 	}
 }
 
-void VoxRlCollectAllPlayerResistanceRows(std::vector<PlayerResistanceRecord>& rows)
+// Collects all live players' nonzero domination resistance rows.
+static void VoxRlCollectAllPlayerResistanceRows(std::vector<PlayerResistanceRecord>& rows)
 {
 	for (int player = 0; player < MAX_PLAYERS; ++player)
 	{
@@ -2341,7 +2339,7 @@ static bool VoxRlCollectCityEspionageSightRows(std::vector<CityEspionageSightRec
 }
 
 // Collects the espionage sight rows of one spying player. Only major civilizations run spies.
-bool VoxRlCollectSpyOwnerEspionageRows(PlayerTypes spyOwner, std::vector<CityEspionageSightRecord>& rows)
+static bool VoxRlCollectSpyOwnerEspionageRows(PlayerTypes spyOwner, std::vector<CityEspionageSightRecord>& rows)
 {
 	rows.clear();
 	if (spyOwner < 0 || spyOwner >= MAX_MAJOR_CIVS) return true;
@@ -2361,7 +2359,7 @@ bool VoxRlAppendEspionageSightReplacement(PlayerTypes spyOwner,
 
 // Collects one player's positive cached found values in plot order. The read never refreshes the
 // native lazy cache, because an early refresh would change which values native later reads.
-bool VoxRlCollectPlayerFoundValueRows(PlayerTypes player, std::vector<PlayerFoundValueRecord>& rows)
+static bool VoxRlCollectPlayerFoundValueRows(PlayerTypes player, std::vector<PlayerFoundValueRecord>& rows)
 {
 	rows.clear();
 	if (player < 0 || player >= MAX_PLAYERS) return true;
@@ -2648,7 +2646,6 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 	}
 	// The city reference table covers every non-null owning and effective owning city in
 	// the block, then each plot's core row and optional counter row encode against it.
-	std::vector<CityReferenceRecord> cityReferences;
 	std::map<VoxRlCityKey, unsigned int> tokenByCity;
 	// Invalid plot records keep their indices but never enter the plot codecs.
 	std::vector<PlotCaptureRecord> validPlotCaptures;
@@ -2658,9 +2655,8 @@ bool VoxRlBuildWorldBlock(const VoxRlBlockIdentity& identity, PlayerTypes captur
 			if (validPlots[plotIndex]) validPlotCaptures.push_back(plotCaptures[plotIndex]);
 	}
 	const bool cityReferencesValid = VoxRlBuildCityReferenceTable(
-		allPlotsValid ? plotCaptures : validPlotCaptures, &cityReferences, &tokenByCity);
+		allPlotsValid ? plotCaptures : validPlotCaptures, &data.worldCityReferences, &tokenByCity);
 	if (!cityReferencesValid) valid = worldBlockFailure("VoxRlBuildCityReferenceTable");
-	data.worldCityReferences = cityReferences;
 	for (int plotIndex = 0; plotIndex < plotCount; ++plotIndex)
 	{
 		if (!validPlots[plotIndex] || !cityReferencesValid) continue;
@@ -3024,27 +3020,11 @@ bool VoxRlBuildCampaignBlock(const VoxRlBlockIdentity& identity, PlayerTypes cap
 		preferences.exposedCityRangeCount = static_cast<u32>(data.campaignExposedCities.size()) - preferences.exposedCityRangeFirst;
 		data.campaignPlayerPreferences.push_back(preferences);
 	}
-	std::vector<CvCity*> threatened = capturing.GetThreatenedCities(false);
 	std::vector<CampaignThreatenedCityRecord> threatenedRows;
-	for (size_t index = 0; index < threatened.size(); ++index)
-	{
-		CampaignThreatenedCityRecord row;
-		ZeroRecord(row);
-		row.cityOwner = threatened[index] != NULL ? static_cast<i8>(threatened[index]->getOwner()) : static_cast<i8>(-1);
-		row.cityId = threatened[index] != NULL ? static_cast<i32>(threatened[index]->GetID()) : -1;
-		threatenedRows.push_back(row);
-	}
+	FillThreatenedCityRows(capturing.GetThreatenedCities(false), threatenedRows);
 	if (!AppendCampaignHeaderRecordThreatenedCityRange(&data, threatenedRows)) valid = false;
-	std::vector<CvCity*> coastal = capturing.GetThreatenedCities(true);
 	std::vector<CampaignCoastalThreatenedCityRecord> coastalRows;
-	for (size_t index = 0; index < coastal.size(); ++index)
-	{
-		CampaignCoastalThreatenedCityRecord row;
-		ZeroRecord(row);
-		row.cityOwner = coastal[index] != NULL ? static_cast<i8>(coastal[index]->getOwner()) : static_cast<i8>(-1);
-		row.cityId = coastal[index] != NULL ? static_cast<i32>(coastal[index]->GetID()) : -1;
-		coastalRows.push_back(row);
-	}
+	FillThreatenedCityRows(capturing.GetThreatenedCities(true), coastalRows);
 	if (!AppendCampaignHeaderRecordCoastalThreatenedCityRange(&data, coastalRows)) valid = false;
 	for (size_t index = 0; index < capturing.getNumAIOperations(); ++index)
 	{
