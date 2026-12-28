@@ -1,6 +1,6 @@
 """Ticket 0574 (MC #6806/#6824/#6827, with lead-0504): tools/x64-dll/build.py's marker defines. A DLL source that carries
 a product feature's marker header in CvGameCoreDLL_Expansion2 gets that feature's defines on the compile line, in
-MARKER_DEFINES order (hidden embarks, then 0504's danger package); a source without markers keeps its compile line
+MARKER_DEFINES order; a source without markers keeps its compile line
 byte for byte; VP64_MARKER_DEFINES=0 turns every marker define off; build-summary.json names them; the speed kit's
 define-off and as-pin builds always build with the opt-out.
 
@@ -34,7 +34,7 @@ def _load(name, path):
 
 b = _load("x64build_0574", X64 / "build.py")
 HE = "/DVP64_HIDDEN_EMBARK"
-DANGER = ["/DVP64_SPEED_DANGER", "/DVP64_SPEED_DANGER_DG7"]
+POLICY = ["/DVP64_SPEED_POLICY", "/DVP64_SPEED_PO1"]
 
 
 def source(tmp_path, *markers):
@@ -53,12 +53,12 @@ def no_opt_out(monkeypatch):
 @pytest.mark.parametrize("config", ["release", "debug", "fast"])
 @pytest.mark.parametrize("major", [None, "/DMOD_GLOBAL_MAX_MAJOR_CIVS=43"])
 def test_each_marker_both_and_none(tmp_path, config, major):
-    cases = {("VP64HiddenEmbark.h",): [HE], ("VP64SpeedDanger.h",): DANGER,
-             ("VP64SpeedDanger.h", "VP64HiddenEmbark.h"): [HE] + DANGER}
+    cases = {("VP64HiddenEmbark.h",): [HE], ("VP64SpeedPolicy.h",): POLICY,
+             ("VP64SpeedPolicy.h", "VP64HiddenEmbark.h"): [HE] + POLICY}
     for i, (markers, want) in enumerate(cases.items()):
         src = source(tmp_path / str(i))
         plain = b.cl_args(src, config, True, None, major)   # the same folder without markers (paths are in the line)
-        assert not any(d in plain for d in [HE] + DANGER)
+        assert not any(d in plain for d in [HE] + POLICY)
         for m in markers:
             (src / "CvGameCoreDLL_Expansion2" / m).write_text("#pragma once\n", encoding="ascii")
         got = b.cl_args(src, config, True, None, major)
@@ -80,40 +80,40 @@ def test_no_marker_line_is_byte_for_byte_the_old_one(tmp_path):
 def test_the_opt_out(tmp_path, monkeypatch):
     src = source(tmp_path)
     plain = b.cl_args(src, "release", True)
-    for m in ("VP64HiddenEmbark.h", "VP64SpeedDanger.h"):
+    for m in ("VP64HiddenEmbark.h", "VP64SpeedPolicy.h"):
         (src / "CvGameCoreDLL_Expansion2" / m).write_text("#pragma once\n", encoding="ascii")
     monkeypatch.setenv(b.MARKER_OPT_OUT_ENV, "0")
     assert b.cl_args(src, "release", True) == plain
     rec = b.marker_record(src)
-    assert rec == {"marker_defines": [], "markers_found": ["VP64HiddenEmbark.h", "VP64SpeedDanger.h"],
+    assert rec == {"marker_defines": [], "markers_found": ["VP64HiddenEmbark.h", "VP64SpeedPolicy.h"],
                    "marker_defines_opt_out": True}
     for other in ("1", "", "no", "00"):                                  # only exactly 0 opts out
         monkeypatch.setenv(b.MARKER_OPT_OUT_ENV, other)
-        assert b.marker_defines(src) == ["VP64_HIDDEN_EMBARK", "VP64_SPEED_DANGER", "VP64_SPEED_DANGER_DG7"]
+        assert b.marker_defines(src) == ["VP64_HIDDEN_EMBARK", "VP64_SPEED_POLICY", "VP64_SPEED_PO1"]
 
 
 def test_the_summary_record(tmp_path):
     assert b.marker_record(source(tmp_path / "a")) == {"marker_defines": [], "markers_found": [],
                                                        "marker_defines_opt_out": False}
-    assert b.marker_record(source(tmp_path / "b", "VP64SpeedDanger.h")) == {
-        "marker_defines": ["VP64_SPEED_DANGER", "VP64_SPEED_DANGER_DG7"], "markers_found": ["VP64SpeedDanger.h"],
+    assert b.marker_record(source(tmp_path / "b", "VP64SpeedPolicy.h")) == {
+        "marker_defines": ["VP64_SPEED_POLICY", "VP64_SPEED_PO1"], "markers_found": ["VP64SpeedPolicy.h"],
         "marker_defines_opt_out": False}
 
 
 def test_the_speed_packages_of_0960(tmp_path):
     # ticket 0960: the small heap (5181), policy (0964) and missionary (0965/0976) packages go on with their marker
     # headers, after the earlier markers and in MARKER_DEFINES order; a pin source with every marker gets all of them
-    allm = ("VP64HiddenEmbark.h", "VP64SpeedDanger.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
+    allm = ("VP64HiddenEmbark.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
             "VP64SpeedPolicy.h", "VP64SpeedMissionary.h")
     assert b.marker_defines(source(tmp_path / "s", "VP64SpeedSmallHeap.h")) == ["VP64_SPEED_SMALLHEAP"]
     # (since 5381 the policy row also gives VP64_SPEED_PO1, which lives in the policy package's files)
     assert b.marker_defines(source(tmp_path / "p", "VP64SpeedPolicy.h")) == ["VP64_SPEED_POLICY", "VP64_SPEED_PO1"]
     assert b.marker_defines(source(tmp_path / "m", "VP64SpeedMissionary.h")) == ["VP64_SPEED_MISSIONARY"]
     assert b.marker_defines(source(tmp_path / "a", *reversed(allm))) == [
-        "VP64_HIDDEN_EMBARK", "VP64_SPEED_DANGER", "VP64_SPEED_DANGER_DG7", "VP64_DEFER_AI_DIPLOMACY",
+        "VP64_HIDDEN_EMBARK", "VP64_DEFER_AI_DIPLOMACY",
         "VP64_SPEED_SMALLHEAP", "VP64_SPEED_POLICY", "VP64_SPEED_PO1", "VP64_SPEED_MISSIONARY"]
-    # the line of a source with the first three markers only (today's pin d351d20b3) is unchanged by the new rows
-    old = source(tmp_path / "o", *allm[:3])
+    # the line of a source with the first two markers only (today's pin d351d20b3) is unchanged by the new rows
+    old = source(tmp_path / "o", *allm[:2])
     got = b.cl_args(old, "release", True, None, None)
     assert "/DVP64_SPEED_POLICY" not in got and "/DVP64_SPEED_MISSIONARY" not in got
 
@@ -123,14 +123,14 @@ TRADE = ["VP64_SPEED_TRADE", "VP64_SPEED_TRADE_TR4", "VP64_SPEED_TRADE_TR7", "VP
 
 def test_the_speed_packages_of_5277(tmp_path, monkeypatch):
     # ticket 5277: epic 0562's trade package (5320) goes on with its marker header, after the missionary line and in
-    # MARKER_DEFINES order; the source of the pin before 5277 (bc9f5dde3: the six markers of 0960) keeps its compile
+    # MARKER_DEFINES order; the source of the pin before 5277 (bc9f5dde3: the markers of 0960) keeps its compile
     # line; the opt-out turns it off too
-    old6 = ("VP64HiddenEmbark.h", "VP64SpeedDanger.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
+    old6 = ("VP64HiddenEmbark.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
             "VP64SpeedPolicy.h", "VP64SpeedMissionary.h")
     assert b.marker_defines(source(tmp_path / "t", "VP64SpeedTrade.h")) == TRADE
     allm = old6 + ("VP64SpeedTrade.h",)
     assert b.marker_defines(source(tmp_path / "a", *reversed(allm))) == [
-        "VP64_HIDDEN_EMBARK", "VP64_SPEED_DANGER", "VP64_SPEED_DANGER_DG7", "VP64_DEFER_AI_DIPLOMACY",
+        "VP64_HIDDEN_EMBARK", "VP64_DEFER_AI_DIPLOMACY",
         "VP64_SPEED_SMALLHEAP", "VP64_SPEED_POLICY", "VP64_SPEED_PO1", "VP64_SPEED_MISSIONARY"] + TRADE
     got = b.cl_args(source(tmp_path / "a2", *allm), "release", True, None, None)
     at = got.index("/DVP64_SPEED_MISSIONARY")
@@ -150,14 +150,14 @@ P5381 = ["VP64_SPEED_P5", "VP64_SPEED_P6", "VP64_SPEED_P7", "VP64_SPEED_P11"]
 def test_the_speed_packages_of_5381(tmp_path, monkeypatch):
     # ticket 5381 (beta 8's pin batch): epic 0562's P5, P6, P7 and P11 go on with their marker headers after the trade
     # package, in that order; PO1 rides the policy row (its code is in the policy package's files); a source with only
-    # the seven older markers gains none of the four; the opt-out turns them off too
-    old7 = ("VP64HiddenEmbark.h", "VP64SpeedDanger.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
+    # the older markers gains none of the four; the opt-out turns them off too
+    old7 = ("VP64HiddenEmbark.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
             "VP64SpeedPolicy.h", "VP64SpeedMissionary.h", "VP64SpeedTrade.h")
     new4 = ("VP64SpeedP5.h", "VP64SpeedP6.h", "VP64SpeedP7.h", "VP64SpeedP11.h")
     for h, ds in zip(new4, [[d] for d in P5381]):
         assert b.marker_defines(source(tmp_path / h, h)) == ds
     allm = old7 + new4
-    want = ["VP64_HIDDEN_EMBARK", "VP64_SPEED_DANGER", "VP64_SPEED_DANGER_DG7", "VP64_DEFER_AI_DIPLOMACY",
+    want = ["VP64_HIDDEN_EMBARK", "VP64_DEFER_AI_DIPLOMACY",
             "VP64_SPEED_SMALLHEAP", "VP64_SPEED_POLICY", "VP64_SPEED_PO1", "VP64_SPEED_MISSIONARY"] + TRADE + P5381
     assert b.marker_defines(source(tmp_path / "a", *reversed(allm))) == want
     got = b.cl_args(source(tmp_path / "a2", *allm), "release", True, None, None)
@@ -197,8 +197,8 @@ def test_openlist_row(tmp_path, monkeypatch):
 
 def test_markers_elsewhere_do_not_count(tmp_path):
     src = source(tmp_path)
-    (src / "VP64SpeedDanger.h").write_text("x", encoding="ascii")
-    (src / "CvGameCoreDLL_Expansion2" / "VP64SpeedDanger.h.txt").write_text("x", encoding="ascii")
+    (src / "VP64SpeedPolicy.h").write_text("x", encoding="ascii")
+    (src / "CvGameCoreDLL_Expansion2" / "VP64SpeedPolicy.h.txt").write_text("x", encoding="ascii")
     assert b.marker_defines(src) == []
 
 

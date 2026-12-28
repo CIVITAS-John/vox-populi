@@ -143,6 +143,7 @@ CPP = [
     'CvGameCoreDLL_Expansion2\\CvCorporationClasses.cpp',
     'CvGameCoreDLL_Expansion2\\CvCultureClasses.cpp',
     'CvGameCoreDLL_Expansion2\\CvDangerPlots.cpp',
+    'CvGameCoreDLL_Expansion2\\CvDangerReachCache.cpp',
     'CvGameCoreDLL_Expansion2\\CvDatabaseUtility.cpp',
     'CvGameCoreDLL_Expansion2\\CvDealAI.cpp',
     'CvGameCoreDLL_Expansion2\\CvDealClasses.cpp',

@@ -2146,10 +2146,8 @@ void CvUnit::kill(bool bDelay, PlayerTypes ePlayer /*= NO_PLAYER*/)
 	//nothing to do
 	if (bDelay && isDelayedDeath())
 		return;
-#if defined(VP64_SPEED_DANGER)
 	// the unit's plot at the start and at every exit (the guard keeps the plot index, never this: kill can delete it)
-	VP64Danger::PlotScope kVP64DangerScope(plot());
-#endif
+	CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 
 	VALIDATE_OBJECT();
 #if defined(VP64_HIDDEN_EMBARK)
@@ -7370,9 +7368,7 @@ void CvUnit::setEmbarked(bool bValue)
 		m_bEmbarked = bValue;
 		UpdateAreaEffect(false); // the domain may have changed
 	}
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::UnitEvent(this);
-#endif
+	CvDangerReachCache::OnUnitChanged(this);
 }
 
 //	--------------------------------------------------------------------------------
@@ -16483,7 +16479,11 @@ void CvUnit::SetBaseCombatStrength(int iCombat)
 	// Vox Deorum: retain engine and Lua strength changes in the next capture update.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && m_iBaseCombat != iCombat)
 		VoxRlCapture::GetInstance().NoteUnitChanged(getOwner(), GetID());
-	m_iBaseCombat = iCombat;
+	if (m_iBaseCombat != iCombat)
+	{
+		m_iBaseCombat = iCombat;
+		CvDangerReachCache::OnUnitChanged(this);
+	}
 }
 
 //	--------------------------------------------------------------------------------
@@ -17383,7 +17383,11 @@ void CvUnit::SetBaseRangedCombatStrength(int iStrength)
 {
 	VALIDATE_OBJECT();
 
-	m_iBaseRangedCombat = iStrength;
+	if (m_iBaseRangedCombat != iStrength)
+	{
+		m_iBaseRangedCombat = iStrength;
+		CvDangerReachCache::OnUnitChanged(this);
+	}
 }
 
 
@@ -21129,9 +21133,7 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 	}
 
 	ASSERT(plot() == pNewPlot, "plot is expected to equal pNewPlot");
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::UnitMove(pOldPlot, pNewPlot);
-#endif
+	CvDangerReachCache::OnUnitMoved(pOldPlot, pNewPlot);
 
 	if(pNewPlot != NULL)
 	{
@@ -22383,10 +22385,8 @@ void CvUnit::updateConditionalPromotions()
 		bool bNowActive = arePromotionConditionsFulfilled(ePromotion);
 		if (isPromotionActive(ePromotion) != bNowActive)
 		{
-#if defined(VP64_SPEED_DANGER)
 			// Conditional promotions bypass setHasPromotion and can change movement without changing maxMoves.
-			VP64Danger::PlotScope kVP64DangerScope(plot());
-#endif
+			CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 			setPromotionActive(ePromotion, bNowActive);
 			// for promotions that give additional movement
 			restoreFullMoves();
@@ -22427,6 +22427,7 @@ void CvUnit::SetImmobile(bool bValue)
 	if(IsImmobile() != bValue)
 	{
 		m_bImmobile = bValue;
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 }
 
@@ -22810,6 +22811,7 @@ void CvUnit::setAttackPlot(const CvPlot* pNewValue, bool bAirCombat)
 			m_iAttackPlotX = INVALID_PLOT_COORD;
 			m_iAttackPlotY = INVALID_PLOT_COORD;
 		}
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 
 	m_bAirCombat = bAirCombat;
@@ -26692,6 +26694,7 @@ void CvUnit::setCombatUnit(CvUnit* pCombatUnit, bool bAttacking)
 			)
 		);
 		m_combatUnit = pCombatUnit->GetIDInfo();
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 	else
 	{
@@ -26735,6 +26738,7 @@ void CvUnit::setCombatCity(CvCity* pCombatCity)
 		ASSERT(getCombatUnit() == NULL && getCombatCity() == NULL, "Combat Unit or City is not expected to be assigned");
 		m_bCombatFocus = (!(DLLUI->isFocusedWidget()) && ((getOwner() == GC.getGame().getActivePlayer()) || ((pCombatCity->getOwner() == GC.getGame().getActivePlayer()) && !(GET_PLAYER(GC.getGame().getActivePlayer()).isSimultaneousTurns()))));
 		m_combatCity = pCombatCity->GetIDInfo();
+		CvDangerReachCache::OnUnitChanged(this);
 	}
 	else
 	{
@@ -26765,6 +26769,7 @@ void CvUnit::clearCombat()
 		PRECONDITION(plot()->isUnitFighting(), "plot()->isUnitFighting is expected to be true");
 		m_combatCity.reset();
 		m_combatUnit.reset();
+		CvDangerReachCache::OnUnitChanged(this);
 
 		if(IsSelected())
 		{
@@ -26822,9 +26827,7 @@ void CvUnit::setTransportUnit(CvUnit* pTransportUnit)
 
 	if(pOldTransportUnit != pTransportUnit)
 	{
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(plot());
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 		if(pOldTransportUnit != NULL)
 		{
 			pOldTransportUnit->changeCargo(-1);
@@ -28643,9 +28646,7 @@ void CvUnit::setHasPromotion(PromotionTypes eIndex, bool bNewValue)
 	CvPromotionEntry& thisPromotion = *GC.getPromotionInfo(eIndex);
 	if (isHasPromotion(eIndex) != bNewValue)
 	{
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(plot());
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(plot());
 		if (bNewValue && getUnitInfo().CannotEmbark())
 		{
 			if (thisPromotion.IsAllowsEmbarkation() || thisPromotion.IsEmbarkedAllWater())

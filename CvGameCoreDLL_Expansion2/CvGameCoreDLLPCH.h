@@ -18,8 +18,6 @@
 
 // Vox Deorum: enable VP64 AI and pathfinding caches before the first indirect CvAStar.h include.
 #ifndef _WIN64
-#define VP64_SPEED_DANGER
-#define VP64_SPEED_DANGER_DG7
 #define VP64_SPEED_P5
 #define VP64_SPEED_P6
 #define VP64_SPEED_P7
@@ -29,8 +27,6 @@
 #define VP64_SPEED_TRADE_TR7
 #define VP64_SPEED_TRADE_TR8
 #if defined(VPDEBUG)
-#define VP64_SPEED_DANGER_VERIFY
-#define VP64_SPEED_DANGER_DG7_VERIFY
 #define VP64_SPEED_P5_VERIFY
 #define VP64_SPEED_P6_VERIFY
 #define VP64_SPEED_P7_VERIFY
@@ -265,9 +261,7 @@ typedef wchar_t          wchar;
 #include "CvAchievementInfo.h"
 #include "CvCorporationClasses.h"
 #include "CvContractClasses.h"
-#if defined(VP64_SPEED_DANGER)
-#include "VP64SpeedDanger.h"
-#endif
+#include "CvDangerReachCache.h"
 #if defined(VP64_HIDDEN_EMBARK)
 #include "VP64HiddenEmbark.h"
 #endif

@@ -2311,6 +2311,7 @@ void CvTeamTechs::SetHasTech(TechTypes eIndex, bool bNewValue)
 	if(m_pabHasTech[eIndex] != bNewValue)
 	{
 		m_pabHasTech[eIndex] = bNewValue;
+		CvDangerReachCache::OnTeamChanged(m_pTeam->GetID());
 
 		// Vox Deorum: technology ownership is the single write point that can
 		// flip terrain and feature passability, so it marks the captured team

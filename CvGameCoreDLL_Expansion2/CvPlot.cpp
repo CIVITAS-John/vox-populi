@@ -1238,6 +1238,10 @@ bool CvPlot::isAdjacentToWater() const
 
 void CvPlot::updateWaterFlags() const
 {
+	const bool bWasLake = m_bIsLake;
+	const bool bWasAdjacentToWater = m_bIsAdjacentToWater;
+	const bool bWasAdjacentToLand = m_bIsAdjacentToLand;
+
 	//------- first check lakes and coasts
 	if (isWater())
 	{
@@ -1274,6 +1278,10 @@ void CvPlot::updateWaterFlags() const
 			}
 		}
 	}
+
+	// ships and embarking units read these
+	if (m_bIsLake != bWasLake || m_bIsAdjacentToWater != bWasAdjacentToWater || m_bIsAdjacentToLand != bWasAdjacentToLand)
+		CvDangerReachCache::OnPlotChanged(this);
 
 	//------ finally freshwater
 	
@@ -6440,10 +6448,8 @@ void CvPlot::setNEOfRiver(bool bNewValue, FlowDirectionTypes eRiverDir)
 	}
 
 	m_eRiverSWFlowDirection = eRiverDir;
-#if defined(VP64_SPEED_DANGER)
-	// hand-over 4.6 item 5: a river crossing is read from this plot and its neighbours
-	VP64Danger::PlotAndAdjacentEvent(this);
-#endif
+	// a river crossing is read from this plot and its neighbours
+	CvDangerReachCache::OnRiverChanged(this);
 }
 
 
@@ -6496,9 +6502,7 @@ void CvPlot::setWOfRiver(bool bNewValue, FlowDirectionTypes eRiverDir)
 	}
 
 	m_eRiverEFlowDirection = eRiverDir;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotAndAdjacentEvent(this);
-#endif
+	CvDangerReachCache::OnRiverChanged(this);
 }
 
 
@@ -6551,9 +6555,7 @@ void CvPlot::setNWOfRiver(bool bNewValue, FlowDirectionTypes eRiverDir)
 	}
 
 	m_eRiverSEFlowDirection = eRiverDir;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotAndAdjacentEvent(this);
-#endif
+	CvDangerReachCache::OnRiverChanged(this);
 }
 
 
@@ -6747,9 +6749,7 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 	// Remove effects for old owner before changing the member
 	if(getOwner() != eNewValue)
 	{
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(this);
 		PlayerTypes eOldOwner = getOwner();
 		TeamTypes eOldTeam = getTeam();
 		PlayerTypes eBuilder = GetPlayerThatBuiltImprovement();
@@ -6999,15 +6999,13 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 		// ACTUALLY CHANGE OWNERSHIP HERE
 		setOwningCity(eNewValue, iAcquiringCityID);
 		m_eOwner = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotEvent(this);
+		CvDangerReachCache::OnPlotChanged(this);
 		if (isCity())
 		{
 			// airlift targets are the owner's cities
-			VP64Danger::PlayerEvent(eOldOwner);
-			VP64Danger::PlayerEvent(eNewValue);
+			CvDangerReachCache::OnPlayerChanged(eOldOwner);
+			CvDangerReachCache::OnPlayerChanged(eNewValue);
 		}
-#endif
 
 		if (MOD_EVENTS_TILE_IMPROVEMENTS) {
 			GAMEEVENTINVOKE_HOOK(GAMEEVENT_TileOwnershipChanged, getX(), getY(), getOwner(), eOldOwner);
@@ -7422,9 +7420,7 @@ void CvPlot::setPlotType(PlotTypes eNewValue, bool bRecalculate, bool bRebuildGr
 	}
 
 	m_ePlotType = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+	CvDangerReachCache::PlotChangeScope kDangerScope(this);
 
 	eTerrain = isHills() ? TERRAIN_HILL : (isMountain() ? TERRAIN_MOUNTAIN : NO_TERRAIN);
 	if (eTerrain != NO_TERRAIN)
@@ -7675,9 +7671,7 @@ void CvPlot::setTerrainType(TerrainTypes eNewValue, bool bRecalculate, bool bReb
 			GAMEEVENTINVOKE_HOOK(GAMEEVENT_TerraformingPlot, TERRAFORMINGEVENT_TERRAIN, m_iX, m_iY, 0, eNewValue, m_eTerrainType, -1, -1);
 
 		m_eTerrainType = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(this);
 
 		updateYield();
 		updateImpassable();
@@ -7814,9 +7808,7 @@ void CvPlot::setFeatureType(FeatureTypes eNewValue)
 		}
 
 		m_eFeatureType = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(this);
 		CvCity* pOwningCity = getEffectiveOwningCity();
 		if(pOwningCity != NULL)
 		{
@@ -8397,10 +8389,8 @@ void CvPlot::setIsCity(bool bValue, int iCityID, int iWorkRange)
 	}
 
 	m_bIsCity = bValue;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotScope kVP64DangerScope(this);
-	VP64Danger::PlayerEvent(getOwner());
-#endif
+	CvDangerReachCache::PlotChangeScope kDangerScope(this);
+	CvDangerReachCache::OnPlayerChanged(getOwner());
 	updateYield();
 }
 
@@ -8441,9 +8431,7 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue, PlayerTypes eBuilder
 
 	if (eOldImprovement != eNewValue)
 	{
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(this);
 		// Vox Deorum: capture plot and passability change marking.
 	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 	{
@@ -8742,9 +8730,7 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue, PlayerTypes eBuilder
 		}
 
 		m_eImprovementType = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotEvent(this);
-#endif
+		CvDangerReachCache::OnPlotChanged(this);
 		if (MOD_GLOBAL_STACKING_RULES)
 		{
 			calculateAdditionalUnitsFromImprovement();
@@ -9390,9 +9376,7 @@ void CvPlot::SetImprovementPillaged(bool bPillaged, bool bEvents)
 			VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
 
 		m_bImprovementPillaged = bPillaged;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(this);
 
 		calculateAdditionalUnitsFromImprovement();
 
@@ -9642,9 +9626,7 @@ void CvPlot::setRouteType(RouteTypes eNewValue, PlayerTypes eBuilder)
 
 		// Route switch here!
 		m_eRouteType = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+		CvDangerReachCache::PlotChangeScope kDangerScope(this);
 
 		// Apply new effects (maintenance and resource usage)
 		if(eNewValue != NO_ROUTE && !isCity())
@@ -9716,9 +9698,7 @@ void CvPlot::SetRoutePillaged(bool bPillaged, bool bEvents)
 
 	//city connections will be recalculated on turn start for each player!
 	m_bRoutePillaged = bPillaged;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+	CvDangerReachCache::PlotChangeScope kDangerScope(this);
 
 	if (bEvents && MOD_EVENTS_TILE_IMPROVEMENTS)
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_TileRouteChanged, getX(), getY(), getOwner(), getRouteType(), getRouteType(), IsRoutePillaged());
@@ -10079,9 +10059,7 @@ void CvPlot::setOwningCity(PlayerTypes ePlayer, int iCityID)
 	CvCity* pNewCity = ::GetPlayerCity(IDInfo(ePlayer, iCityID));
 
 	m_owningCity = IDInfo(ePlayer, iCityID);
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+	CvDangerReachCache::PlotChangeScope kDangerScope(this);
 	
 	// change improvement ownership
 	ImprovementTypes eImprovement = getImprovementType();
@@ -10286,10 +10264,8 @@ void CvPlot::changeReconCount(int iChange)
 		VoxRlCapture::GetInstance().NotePlotChanged(GetPlotIndex());
 
 	m_iReconCount = (m_iReconCount + iChange);
-#if defined(VP64_SPEED_DANGER_DG7)
-	// seeFromLevel reads the recon count: the kept DG7 tiles' line of sight
-	VP64Danger::PlotEvent(this);
-#endif
+	// seeFromLevel reads the recon count: the kept attack tiles' line of sight
+	CvDangerReachCache::OnPlotChanged(this);
 	ASSERT(getReconCount() >= 0);
 }
 
@@ -11841,15 +11817,11 @@ void CvPlot::flipVisibility(TeamTypes eTeam)
 		// Vox Deorum: capture effective visibility when delayed sight expires.
 		const bool voxVisibleBefore = isVisible(eTeam);
 		uint uiOldHash = GetVisibilityHash(eTeam);
-#if defined(VP64_SPEED_DANGER)
 		// with MOD_CORE_DELAYED_VISIBILITY isVisible() reads this maximum: a plot seen earlier this turn goes dark here
-		const bool bVP64WasVisible = (m_aiVisibilityCountThisTurnMax[eTeam] > 0);
+		const bool bWasVisible = (m_aiVisibilityCountThisTurnMax[eTeam] > 0);
 		m_aiVisibilityCountThisTurnMax[eTeam] = m_aiVisibilityCount[eTeam];
-		if (bVP64WasVisible != (m_aiVisibilityCount[eTeam] > 0))
-			VP64Danger::TeamPlotEvent(this, eTeam);
-#else
-		m_aiVisibilityCountThisTurnMax[eTeam] = m_aiVisibilityCount[eTeam];
-#endif
+		if (bWasVisible != (m_aiVisibilityCount[eTeam] > 0))
+			CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
 		{
 			const bool voxVisibleAfter = isVisible(eTeam);
@@ -11949,11 +11921,9 @@ PlotVisibilityChangeResult CvPlot::changeVisibilityCount(TeamTypes eTeam, int iC
 	}
 
 	GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
-#if defined(VP64_SPEED_DANGER)
 	// isVisible() reads the turn's maximum when MOD_CORE_DELAYED_VISIBILITY is on (VP), the count otherwise: both
 	if (bOldVisibility != (m_aiVisibilityCount[eTeam] > 0) || bOldMaxVisibility != (getVisibilityCount(eTeam) > 0))
-		VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+		CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 
 	if (eSeeInvisible != NO_INVISIBLE)
 	{
@@ -12199,9 +12169,7 @@ bool CvPlot::setRevealedOwner(TeamTypes eTeam, PlayerTypes eNewValue)
 	if(getRevealedOwner(eTeam, false) != eNewValue)
 	{
 		m_aiRevealedOwner[eTeam] = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+		CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 
 		// Let the team know we've found someone (if eNewValue IS someone)
 		if(eNewValue != NO_PLAYER)
@@ -12513,9 +12481,7 @@ bool CvPlot::setRevealed(TeamTypes eTeam, bool bNewValue, CvUnit* pUnit, bool bT
 		uint uiOldHash = GetVisibilityHash(eTeam);
 		m_bfRevealed.ToggleBit(eTeam);
 		GET_TEAM(eTeam).ChangeVisibilityHash(GetVisibilityHash(eTeam) - uiOldHash);
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+		CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 		bool bEligibleForAchievement = MOD_ENABLE_ACHIEVEMENTS ? GET_PLAYER(GC.getGame().getActivePlayer()).isHuman(ISHUMAN_ACHIEVEMENTS) && !GC.getGame().isGameMultiPlayer() : false;
 
 		kTeam.ChangeNumRevealedPlots(bNewValue ? 1 : -1);
@@ -13027,9 +12993,7 @@ bool CvPlot::setRevealedImprovementType(TeamTypes eTeam, ImprovementTypes eNewVa
 	if(eOldImprovementType != eNewValue)
 	{
 		m_aeRevealedImprovementType[eTeam] = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+		CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 		if(eTeam == GC.getGame().getActiveTeam())
 		{
 			updateSymbols();
@@ -13098,9 +13062,7 @@ bool CvPlot::setRevealedRouteType(TeamTypes eTeam, RouteTypes eNewValue)
 			setLayoutDirty(true);
 		}
 		m_aeRevealedRouteType[eTeam] = eNewValue;
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+		CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 		return true;
 	}
 	return false;
@@ -13557,10 +13519,8 @@ void CvPlot::changeInvisibleVisibilityCountUnit(TeamTypes eTeam, int iChange)
 		//--------
 
 		bNewInvisibleVisible = isInvisibleVisibleUnit(eTeam);
-#if defined(VP64_SPEED_DANGER)
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
-			VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+			CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 
 		// Vox Deorum: capture the detection bit and refresh units hidden by nearby units.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bOldInvisibleVisible != bNewInvisibleVisible)
@@ -13664,10 +13624,8 @@ void CvPlot::changeInvisibleVisibilityCount(TeamTypes eTeam, InvisibleTypes eInv
 		//--------
 
 		bNewInvisibleVisible = isInvisibleVisible(eTeam, eInvisible);
-#if defined(VP64_SPEED_DANGER)
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
-			VP64Danger::TeamPlotEvent(this, eTeam);
-#endif
+			CvDangerReachCache::OnTeamPlotChanged(this, eTeam);
 
 		if (bOldInvisibleVisible != bNewInvisibleVisible)
 		{
@@ -13908,10 +13866,8 @@ void CvPlot::addUnit(CvUnit* pUnit, bool bUpdate)
 	PRECONDITION(pUnit, "pUnit is expected to be non-NULL");
 	if(pUnit == NULL)
 		return;
-#if defined(VP64_SPEED_DANGER)
-	// every change of the plot's unit list (setXY, the EXE's plot interface, Validate's repair): hand-over 4.6 item 4
-	VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+	// every change of the plot's unit list (setXY, the EXE's plot interface, Validate's repair)
+	CvDangerReachCache::PlotChangeScope kDangerScope(this);
 
 	PRECONDITION(pUnit->at(getX(), getY()), "pUnit is expected to be at getX_INLINE and getY_INLINE");
 
@@ -13961,9 +13917,7 @@ void CvPlot::addUnit(CvUnit* pUnit, bool bUpdate)
 // bExpectAtPlot false: the unit may already have other coordinates (see CvDllPlot::RemoveUnit)
 void CvPlot::removeUnit(CvUnit* pUnit, bool bUpdate, bool bExpectAtPlot)
 {
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::PlotScope kVP64DangerScope(this);
-#endif
+	CvDangerReachCache::PlotChangeScope kDangerScope(this);
 	IDInfo* pUnitNode = headUnitNode();
 	bool bFound = false;
 
@@ -15155,10 +15109,8 @@ int CvPlot::Validate(CvMap& kParentMap)
 				pUnitNode = nextUnitNode(pUnitNode);
 		}
 	}
-#if defined(VP64_SPEED_DANGER)
 	if (iError != 0)
-		VP64Danger::PlotEvent(this);
-#endif
+		CvDangerReachCache::OnPlotChanged(this);
 
 	return iError;
 }

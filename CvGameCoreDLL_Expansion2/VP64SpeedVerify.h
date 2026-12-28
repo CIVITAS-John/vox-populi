@@ -181,33 +181,6 @@ namespace vp64speed
 #if defined(VP64_SPEED_KITDEMO_SPOIL_EVERY)
 			fprintf(f, "define VP64_SPEED_KITDEMO_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_KITDEMO_SPOIL_EVERY));
 #endif
-#if defined(VP64_SPEED_DANGER)
-			fprintf(f, "define VP64_SPEED_DANGER\n");
-#endif
-#if defined(VP64_SPEED_DANGER_VERIFY)
-			fprintf(f, "define VP64_SPEED_DANGER_VERIFY\n");
-#endif
-#if defined(VP64_SPEED_DANGER_STATS)
-			fprintf(f, "define VP64_SPEED_DANGER_STATS\n");
-#endif
-#if defined(VP64_SPEED_DANGER_SPOIL)
-			fprintf(f, "define VP64_SPEED_DANGER_SPOIL=%d\n", (int)(VP64_SPEED_DANGER_SPOIL));
-#endif
-#if defined(VP64_SPEED_DANGER_SPOIL_EVERY)
-			fprintf(f, "define VP64_SPEED_DANGER_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_DANGER_SPOIL_EVERY));
-#endif
-#if defined(VP64_SPEED_DANGER_DG7)
-			fprintf(f, "define VP64_SPEED_DANGER_DG7\n");
-#endif
-#if defined(VP64_SPEED_DANGER_DG7_VERIFY)
-			fprintf(f, "define VP64_SPEED_DANGER_DG7_VERIFY\n");
-#endif
-#if defined(VP64_SPEED_DANGER_DG7_SPOIL)
-			fprintf(f, "define VP64_SPEED_DANGER_DG7_SPOIL=%d\n", (int)(VP64_SPEED_DANGER_DG7_SPOIL));
-#endif
-#if defined(VP64_SPEED_DANGER_DG7_SPOIL_EVERY)
-			fprintf(f, "define VP64_SPEED_DANGER_DG7_SPOIL_EVERY=%d\n", (int)(VP64_SPEED_DANGER_DG7_SPOIL_EVERY));
-#endif
 #if defined(VP64_SPEED_POLICY)
 			fprintf(f, "define VP64_SPEED_POLICY\n");
 #endif

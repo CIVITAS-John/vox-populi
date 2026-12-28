@@ -446,10 +446,8 @@ public:
 	virtual bool AddStopNodeIfRequired(const CvAStarNode* current, const CvAStarNode* next) = 0;
 	virtual bool DestinationReached(int iToX, int iToY) const = 0;
 	virtual void NodeAddedToPath(CvAStarNode* parent, CvAStarNode* node, int iKnownCost, CvAStarNodeAddOp operation) = 0;
-#if defined(VP64_SPEED_DANGER)
-	// the enemy-reach cache (VP64SpeedDanger.h): the nodes the last search closed, read for an entry's region
-	const std::vector<CvAStarNode*>& VP64ClosedNodes() const { return m_closedNodes; }
-#endif
+	// the enemy-reach cache (CvDangerReachCache.h): the nodes the last search closed, read for an entry's region
+	const std::vector<CvAStarNode*>& GetClosedNodes() const { return m_closedNodes; }
 #if defined(VP64_SPEED_MISSIONARY)
 	// ticket 0965 (c5-64bit-patch): the missionary target choice reads the plots its failed searches closed. True when
 	// the last search ran and ended with its open list empty (FindPathWithCurrentConfiguration's "search exhausted"):

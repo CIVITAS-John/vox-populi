@@ -48,6 +48,7 @@
     <ClCompile Include="CvCorporationClasses.cpp" />
     <ClCompile Include="CvCultureClasses.cpp" />
     <ClCompile Include="CvDangerPlots.cpp" />
+    <ClCompile Include="CvDangerReachCache.cpp" />
     <ClCompile Include="CvDatabaseUtility.cpp" />
     <ClCompile Include="CvDealAI.cpp" />
     <ClCompile Include="CvDealClasses.cpp" />
@@ -422,6 +423,7 @@
     <ClInclude Include="CvCorporationClasses.h" />
     <ClInclude Include="CvCultureClasses.h" />
     <ClInclude Include="CvDangerPlots.h" />
+    <ClInclude Include="CvDangerReachCache.h" />
     <ClInclude Include="CvDatabaseUtility.h" />
     <ClInclude Include="CvDealAI.h" />
     <ClInclude Include="CvDealClasses.h" />

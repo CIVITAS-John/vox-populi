@@ -1182,9 +1182,7 @@ CvPlot** CvMap::getNeighborsShuffled(const CvPlot* pPlot)
 //	--------------------------------------------------------------------------------
 void CvMap::uninit()
 {
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::GameReset();
-#endif
+	CvDangerReachCache::Reset();
 #if defined(VP64_SPEED_TRADE)
 	VP64Trade::GameReset(); // the trade package (ticket 4808): every new game, load and exit empties the store
 #endif
@@ -2325,6 +2323,8 @@ void CvMap::calculateAreas()
 			pLoopPlot->updateImpassable();
 		}
 	}
+	// the plots each team can pass may have changed
+	CvDangerReachCache::OnAllTeamsChanged();
 
 	//second pass: wide areas
 	for(int iI = 0; iI < numPlots(); iI++)
@@ -3050,10 +3050,8 @@ void CvMap::recalculateLandmasses()
 		if (pPlot->getArea() >= 0 && pPlot->getLandmass() >= 0)
 			pPlot->landmass()->addArea(pPlot->getArea());
 	}
-#if defined(VP64_SPEED_DANGER_DG7)
-	// every landmass id and water flag may have changed: the kept DG7 tiles read them
-	VP64Danger::LandmassEvent();
-#endif
+	// every landmass id and water flag may have changed: the kept attack tiles read them
+	CvDangerReachCache::OnLandmassesChanged();
 }
 
 //	--------------------------------------------------------------------------------

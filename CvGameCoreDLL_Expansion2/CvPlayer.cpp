@@ -25884,6 +25884,9 @@ void CvPlayer::incrementGreatGeneralsCreated(bool bIsFree)
 	m_iGreatGeneralsCreated++;
 	if (bIsFree)
 		m_iFreeGreatGeneralsCreated++;
+
+	// some traits let units cross mountains after the first Great General
+	CvDangerReachCache::OnPlayerChanged(GetID());
 }
 
 int CvPlayer::getGreatAdmiralsCreated(bool bExcludeFree) const
@@ -33850,9 +33853,7 @@ void CvPlayer::changeBorderObstacleCount(int iChange)
 	if(iChange != 0)
 	{
 		m_iBorderObstacleCount = (m_iBorderObstacleCount + iChange);
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::PlayerPlotsEvent(GetID());
-#endif
+		CvDangerReachCache::OnPlayerTerritoryChanged(GetID());
 		ASSERT(getBorderObstacleCount() >= 0);
 	}
 }
@@ -34007,6 +34008,8 @@ void CvPlayer::setAlive(bool bNewValue, bool bNotify)
 
 	// Update memory values
 	m_bAlive = bNewValue;
+	// the team may have a new leader, whose city-state allies may enter its territory
+	CvDangerReachCache::OnAllTeamsChanged();
 	if (bNewValue)
 	{
 		GET_TEAM(getTeam()).changeAliveCount(1);
@@ -35375,6 +35378,9 @@ void CvPlayer::setTeam(TeamTypes eTeam)
 	GET_TEAM(getTeam()).changeNumCities(getNumCities());
 	GET_TEAM(getTeam()).changeTotalPopulation(getTotalPopulation());
 	GET_TEAM(getTeam()).changeTotalLand(getTotalLand());
+
+	// wars, borders and visibility of this player's units and land may change for everyone
+	CvDangerReachCache::OnAllTeamsChanged();
 
 	if (isMajorCiv())
 		GetDiplomacyAI()->SetTeam(eTeam);
@@ -44701,10 +44707,8 @@ void CvPlayer::processPolicies(PolicyTypes ePolicy, int iChange)
 
 	if (iChange == 0)
 		return;
-#if defined(VP64_SPEED_DANGER)
-	// hand-over 4.6 item 2a: a policy's effects come and go here (setHasPolicy and SetPolicyBranchBlocked)
-	VP64Danger::PlayerScope kVP64DangerScope(GetID());
-#endif
+	// a policy's effects come and go here (setHasPolicy and SetPolicyBranchBlocked)
+	CvDangerReachCache::PlayerChangeScope kDangerScope(GetID());
 
 	CvPolicyEntry* pkPolicyInfo = GC.getPolicyInfo(ePolicy);
 	ASSERT(pkPolicyInfo);

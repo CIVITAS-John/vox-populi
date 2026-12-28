@@ -706,7 +706,6 @@ def link_path(p, cwd) -> str:
 # builds: perf/speedkit/defineoff.py and build_as_pin.py set it). The defines given are named in build-summary.json.
 MARKER_DEFINES = (
     ('VP64HiddenEmbark.h', ('VP64_HIDDEN_EMBARK',)),                          # ticket 0573 (hidden embarks)
-    ('VP64SpeedDanger.h', ('VP64_SPEED_DANGER', 'VP64_SPEED_DANGER_DG7')),    # epic 0504's danger package
     ('VP64DeferAIDiplomacy.h', ('VP64_DEFER_AI_DIPLOMACY',)),                 # tickets 0786/0835 (deferred AI
     # diplomacy: the export VP64DeferAIDiplomacyControl; the feature stays off unless the server tells it on, 0787)
     ('VP64SpeedSmallHeap.h', ('VP64_SPEED_SMALLHEAP',)),    # ticket 5181's small heap package, shipped by 0960

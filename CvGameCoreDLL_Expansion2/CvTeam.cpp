@@ -3502,6 +3502,7 @@ void CvTeam::changeExtraWaterSeeFromCount(int iChange)
 		GC.getMap().updateSight(false);
 
 		m_iExtraWaterSeeFromCount = (m_iExtraWaterSeeFromCount + iChange);
+		CvDangerReachCache::OnTeamChanged(GetID());
 		ASSERT(getExtraWaterSeeFromCount() >= 0);
 
 		GC.getMap().updateSight(true);
@@ -3841,6 +3842,7 @@ void CvTeam::changeBridgeBuildingCount(int iChange)
 	if(iChange != 0)
 	{
 		m_iBridgeBuildingCount = (m_iBridgeBuildingCount + iChange);
+		CvDangerReachCache::OnTeamChanged(GetID());
 		ASSERT(getBridgeBuildingCount() >= 0);
 
 		if(m_eID == GC.getGame().getActiveTeam())
@@ -3939,9 +3941,7 @@ void CvTeam::changeBorderObstacleCount(int iChange)
 	if(iChange != 0)
 	{
 		m_iBorderObstacleCount = (m_iBorderObstacleCount + iChange);
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::TeamPlotsEvent(GetID());
-#endif
+		CvDangerReachCache::OnTeamTerritoryChanged(GetID());
 		ASSERT(getBorderObstacleCount() >= 0);
 	}
 }
@@ -4298,10 +4298,8 @@ void CvTeam::makeHasMet(TeamTypes eIndex, bool bSuppressMessages)
 	if (!GET_TEAM(eIndex).isHasMet(GetID()))
 		LogDiplomacyEventTeams(GetID(), eIndex, "MET");
 
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::TeamScope kVP64DangerA(GetID());
-	VP64Danger::TeamScope kVP64DangerB(eIndex);
-#endif
+	CvDangerReachCache::TeamChangeScope kDangerScopeA(GetID());
+	CvDangerReachCache::TeamChangeScope kDangerScopeB(eIndex);
 	SetTurnTeamMet(eIndex, GC.getGame().getGameTurn());
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
@@ -4587,15 +4585,13 @@ void CvTeam::setAtWar(TeamTypes eIndex, bool bNewValue, bool bAggressorPacifier)
 	}
 
 	m_abAggressorPacifier[eIndex] = bAggressorPacifier;
-	const bool bVP64WarChange = (m_abAtWar[eIndex] != bNewValue);
+	const bool bWarChanged = (m_abAtWar[eIndex] != bNewValue);
 	m_abAtWar[eIndex] = bNewValue;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::TeamScope kVP64DangerA(bVP64WarChange ? (int)GetID() : -1);
-	VP64Danger::TeamScope kVP64DangerB(bVP64WarChange ? (int)eIndex : -1);
-#endif
+	CvDangerReachCache::TeamChangeScope kDangerScopeA(bWarChanged ? (int)GetID() : -1);
+	CvDangerReachCache::TeamChangeScope kDangerScopeB(bWarChanged ? (int)eIndex : -1);
 
 	// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
-	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bVP64WarChange)
+	if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled && bWarChanged)
 		VoxRlCapture::GetInstance().NoteWarStateChanged(GetID(), eIndex);
 
 	if (bNewValue)
@@ -4834,7 +4830,11 @@ void CvTeam::SetLiberatedByTeam(TeamTypes eIndex)
 {
 	if (GetLiberatedByTeam() != eIndex)
 	{
+		const TeamTypes eOldLiberator = m_eLiberatedByTeam;
 		m_eLiberatedByTeam = eIndex;
+		// the liberator has open borders
+		CvDangerReachCache::OnTeamChanged(eOldLiberator);
+		CvDangerReachCache::OnTeamChanged(eIndex);
 
 		// Remove the diplo penalty for previously capturing the capital or Holy City.
 		// The AI will normally hate anyone who captured their teammate's key cities, so it's necessary to remove it from the entire team when any resurrection occurs.
@@ -5096,10 +5096,8 @@ void CvTeam::SetAllowsOpenBordersToTeam(TeamTypes eIndex, bool bNewValue)
 	{
 		m_abOpenBorders[eIndex] = bNewValue;
 		LogDiplomacyEventTeams(GetID(), eIndex, bNewValue ? "OPENED_BORDERS" : "CLOSED_BORDERS");
-#if defined(VP64_SPEED_DANGER)
-		VP64Danger::TeamScope kVP64DangerA(GetID());
-		VP64Danger::TeamScope kVP64DangerB(eIndex);
-#endif
+		CvDangerReachCache::TeamChangeScope kDangerScopeA(GetID());
+		CvDangerReachCache::TeamChangeScope kDangerScopeB(eIndex);
 
 		// Vox Deorum: capture reads the relation when marked, so the hook follows the write.
 		if (MOD_IPC_CHANNEL && gVoxRlCaptureEnabled)
@@ -5366,6 +5364,7 @@ void CvTeam::changeRouteChange(RouteTypes eIndex, int iChange)
 	PRECONDITION(eIndex >= 0, "eIndex is expected to be non-negative (invalid Index)");
 	PRECONDITION(eIndex < GC.getNumRouteInfos(), "eIndex is expected to be within maximum bounds (invalid Index)");
 	m_paiRouteChange[eIndex] = (m_paiRouteChange[eIndex] + iChange);
+	CvDangerReachCache::OnTeamChanged(GetID());
 }
 
 //	--------------------------------------------------------------------------------
@@ -6436,10 +6435,8 @@ void CvTeam::setHasTech(TechTypes eIndex, bool bNewValue, PlayerTypes ePlayer, b
 	int iChange = (bNewValue) ? 1 : -1;
 	if(GetTeamTechs()->HasTech(eIndex) != bNewValue)
 	{
-#if defined(VP64_SPEED_DANGER)
 		// processTech changes the team's movement counters, impassability and traits: at the start and every exit
-		VP64Danger::TeamScope kVP64DangerScope(GetID());
-#endif
+		CvDangerReachCache::TeamChangeScope kDangerScope(GetID());
 		if (MOD_ENABLE_ACHIEVEMENTS)
 		{
 			CvPlayerAI& kResearchingPlayer = GET_PLAYER(ePlayer);
@@ -9714,10 +9711,8 @@ void CvTeam::setVassal(TeamTypes eIndex, bool bNewValue, bool bVoluntary)
 
 	m_eMaster = bNewValue ? eIndex : NO_TEAM;
 	m_bIsVoluntaryVassal = bNewValue ? bVoluntary : false;
-#if defined(VP64_SPEED_DANGER)
-	VP64Danger::TeamEvent(GetID());
-	VP64Danger::TeamEvent(eIndex);
-#endif
+	CvDangerReachCache::OnTeamChanged(GetID());
+	CvDangerReachCache::OnTeamChanged(eIndex);
 }
 
 //	-----------------------------------------------------------------------------------------------

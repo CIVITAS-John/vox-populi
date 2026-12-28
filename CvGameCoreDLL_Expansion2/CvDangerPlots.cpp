@@ -70,35 +70,12 @@ static void CollectDangerTiles(const CvUnit* pLoopUnit, const CvPlot* origin, co
 	else
 		iFlags |= CvUnit::MOVEFLAG_IGNORE_ZOC;
 
-#if defined(VP64_SPEED_DANGER)
 	// Only live origins can use the retained reach and tile lists.
 	ReachablePlots reachablePlots = origin == pLoopUnit->plot() ?
-		VP64Danger::Reach(pLoopUnit,iFlags,plotsToIgnoreForZOC) :
-#else
-	ReachablePlots reachablePlots =
-#endif
+		CvDangerReachCache::GetReach(pLoopUnit,iFlags,plotsToIgnoreForZOC) :
 		TacticalAIHelpers::GetAllPlotsInReachThisTurn(pLoopUnit,origin,iFlags,0,pLoopUnit->maxMoves(),plotsToIgnoreForZOC, false /*bCreateIndex*/);
-#if defined(VP64_SPEED_DANGER_DG7)
-	if (origin == pLoopUnit->plot() && VP64Danger::Tiles(pLoopUnit, reachablePlots, attack, capture))
-		return;
-#endif
-
-	//for ranged every tile we can enter with movement left is a base for attack
-	const bool bRanged = pLoopUnit->IsCanAttackRanged();
-	if (bRanged)
-		attack = TacticalAIHelpers::GetPlotsUnderRangedAttackFrom(pLoopUnit,reachablePlots,false,false);
-
-	//ranged units can capture as well, and for melee every tile we can move into can be attacked
-	for (ReachablePlots::iterator moveTile=reachablePlots.begin(); moveTile!=reachablePlots.end(); ++moveTile)
-	{
-		CvPlot* pMoveTile = GC.getMap().plotByIndexUnchecked(moveTile->iPlotIndex);
-		if (!pLoopUnit->isNativeDomain(pMoveTile))
-			continue;
-		if (!bRanged)
-			attack.push_back(moveTile->iPlotIndex);
-		if (bRanged || !pMoveTile->isEnemyCity(*pLoopUnit)) //only melee units can move into enemy cities
-			capture.push_back(moveTile->iPlotIndex);
-	}
+	if (origin != pLoopUnit->plot() || !CvDangerReachCache::GetAttackTiles(pLoopUnit, reachablePlots, attack, capture))
+		CvDangerReachCache::CollectAttackTiles(pLoopUnit, reachablePlots, attack, capture);
 }
 
 bool CvDangerPlots::UpdateDangerSingleUnit(const CvUnit* pLoopUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC)
@@ -1228,7 +1205,3 @@ std::vector<CvUnit*> CvDangerPlotContents::GetPossibleAttackers(TeamTypes eTeamF
 
 	return vResult;
 }
-#if defined(VP64_SPEED_DANGER)
-// the enemy-reach cache of the danger maps: VP64SpeedDanger.h
-#include "VP64SpeedDanger.inl"
-#endif
