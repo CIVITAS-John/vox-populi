@@ -190,33 +190,23 @@ bool SrvNormalizeGameTreePath(const std::string& raw, std::string& normalized, s
 	for(size_t i = 0; i < normalized.size(); ++i)
 		if(normalized[i] == '/')
 			normalized[i] = '\\';
-	if(normalized.empty())
-		return true;
 	if(normalized[0] == '\\' || (normalized.size() >= 2 && normalized[1] == ':'))
 	{
 		why = "must be a game-relative path";
 		return false;
 	}
-	size_t start = 0;
-	while(start <= normalized.size())
+	// The first offending part wins: a ':' ahead of the first ".." part, else that ".." part.
+	const std::string parts = "\\" + normalized + "\\";
+	const size_t dots = parts.find("\\..\\");
+	if(parts.find(':') < dots)
 	{
-		size_t end = normalized.find('\\', start);
-		if(end == std::string::npos)
-			end = normalized.size();
-		const std::string part = normalized.substr(start, end - start);
-		if(part == "..")
-		{
-			why = "must be a plain game-relative path";
-			return false;
-		}
-		if(part.find(':') != std::string::npos)
-		{
-			why = "contains an invalid ':'";
-			return false;
-		}
-		if(end == normalized.size())
-			break;
-		start = end + 1;
+		why = "contains an invalid ':'";
+		return false;
+	}
+	if(dots != std::string::npos)
+	{
+		why = "must be a plain game-relative path";
+		return false;
 	}
 	return true;
 }

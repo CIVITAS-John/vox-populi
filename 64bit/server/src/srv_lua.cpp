@@ -191,12 +191,6 @@ namespace
 	// Vox Deorum (vd-1832): runs a chunk on a given state; records an error and pops it as LuaRunString does.
 	bool RunChunkOn(lua_State* L, const char* szChunk, const char* szName, std::string* pstrErr)
 	{
-		if(!L)
-		{
-			if(pstrErr)
-				*pstrErr = "no Lua state";
-			return false;
-		}
 		if(luaL_loadbuffer(L, szChunk, strlen(szChunk), szName) != 0 || lua_pcall(L, 0, 0, 0) != 0)
 		{
 			if(pstrErr)
@@ -737,8 +731,6 @@ void LuaHideDebug()
 // server modes. Desktop adds native bindings in the DLL, without an engine gc_post.
 static bool InstallEngineTablesOn(lua_State* L, Database::Connection* pDb, bool standalone)
 {
-	if(!L)
-		return false;
 	s_pDb = pDb;
 	lua_pushboolean(L, 0);
 	lua_pushcclosure(L, LuaQuery, 1);
@@ -762,12 +754,6 @@ static bool InstallEngineTablesOn(lua_State* L, Database::Connection* pDb, bool 
 	return ok;
 }
 
-// Vox Deorum (vd-1832): installs the engine tables on the main Lua state.
-static void InstallEngineTables(Database::Connection* pDb, bool standalone)
-{
-	InstallEngineTablesOn(s_L, pDb, standalone);
-}
-
 // Vox Deorum: The desktop scratch copy must never replace the player's pending deal.
 static unsigned int s_gameplayDeal;
 
@@ -776,15 +762,9 @@ void LuaCloseGameplay(lua_State* L)
 {
 	lua_close(L);
 	s_L = NULL;
-	if(s_pScratch)
-		s_pScratch->Destroy();
 	if(s_pDeals)
-	{
 		s_pDeals->DestroyDeal(s_gameplayDeal);
-		s_pDeals->Destroy();
-	}
-	s_pDeals = NULL;
-	s_pScratch = NULL;
+	LuaSetDeals(NULL, NULL);
 	s_pUtility = NULL;
 	s_pDb = NULL;
 }
@@ -810,7 +790,7 @@ lua_State* LuaOpenGameplay(Database::Connection* db, ICvGameContext1* context)
 	lua_setglobal(s_L, "print");
 	LuaRunString("io, os, package, require, module, debug, loadfile, dofile = nil", "=desktop gameplay");
 	LuaRunString(kIpairsLua, "=ipairs");
-	InstallEngineTables(db, false);
+	InstallEngineTablesOn(s_L, db, false);
 	s_pUtility = context->GetScriptSystemUtility();
 	ICvGame1* game = context->GetGame();
 	if(game)
@@ -836,7 +816,7 @@ lua_State* LuaOpenGameplay(Database::Connection* db, ICvGameContext1* context)
 // Install the standalone host's libraries and event tables.
 void LuaInstallEngineTables(Database::Connection* pDb)
 {
-	InstallEngineTables(pDb, true);
+	InstallEngineTablesOn(s_L, pDb, true);
 	// The DLL's libraries in the main state, as the engine registers them in its InGame state.
 	if(s_pUtility)
 	{
@@ -852,15 +832,13 @@ void LuaInstallEngineTables(Database::Connection* pDb)
 // Vox Deorum (vd-1832): fresh isolated state for one map script's GetMapScriptInfo metadata scan.
 lua_State* LuaNewMapScanState(Database::Connection* db, const char* szStateName)
 {
-	if(!s_hLua)
-		return NULL;
 	lua_State* L = luaL_newstate();
 	if(!L)
 		return NULL;
 	luaL_openlibs(L);
 	lua_pushcfunction(L, LuaPrint);
 	lua_setglobal(L, "print");
-	lua_pushstring(L, szStateName ? szStateName : "");
+	lua_pushstring(L, szStateName);
 	lua_setglobal(L, "StateName");
 	lua_newtable(L);
 	const std::vector<std::string>& list = VfsLuaFileList();
@@ -880,13 +858,6 @@ lua_State* LuaNewMapScanState(Database::Connection* db, const char* szStateName)
 		return NULL;
 	}
 	return L;
-}
-
-// Vox Deorum (vd-1832): closes an isolated map-script scan state.
-void LuaCloseMapScanState(lua_State* L)
-{
-	if(L)
-		lua_close(L);
 }
 
 // Vox Deorum (vd-1832): reads a Lua file, strips a UTF-8 BOM and leaves the chunk named @<strVfs> on the stack.

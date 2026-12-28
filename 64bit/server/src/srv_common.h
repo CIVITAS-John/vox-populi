@@ -245,7 +245,6 @@ lua_State* LuaOpenGameplay(Database::Connection* db, ICvGameContext1* context);
 void LuaCloseGameplay(lua_State* L);
 // Vox Deorum (vd-1832): isolated Lua states for the build-database map-script scan.
 lua_State* LuaNewMapScanState(Database::Connection* db, const char* szStateName);
-void LuaCloseMapScanState(lua_State* L);
 // Vox Deorum (vd-1832): reads a Lua file, strips a UTF-8 BOM and leaves the chunk named @<strVfs> on the stack.
 int LuaLoadFileChunk(lua_State* L, const std::string& strFull, const std::string& strVfs);
 void LuaInstallEngineTables(Database::Connection* pDb);	// GameInfo, GameDefines, DB, Locale, MapModData, Modding, Events
