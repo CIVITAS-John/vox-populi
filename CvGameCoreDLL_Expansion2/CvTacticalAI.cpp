@@ -9171,9 +9171,25 @@ void CvTacticalPosition::chooseSupportUnits(const vector<const CvUnit*>& ourUnit
 	}
 }
 
+// Vox Deorum: whether the scorer would predict a withdrawal from this melee attack with these support terms. Only
+// scratch results are filled.
+static bool PredictsEscape(const CvTacticalPosition& position, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
+	const CvPlot* pTargetPlot, const SCombatNeighborhood& neighborhood, int iSelfDamage)
+{
+	const int iPrevDamage = position.GetUnitDamage(pDefender->GetID());
+	int iDamageReceived = 0;
+	int iShot = -1;
+	int iDamageDealt = TacticalAIHelpers::GetSimulatedDamageFromAttackOnUnit(pDefender, pAttacker, pTargetPlot, pAttackerPlot, iDamageReceived,
+		true, iSelfDamage, iPrevDamage, true, &neighborhood, &iShot, position.hasEscape() && position.hasMovedDefender(pDefender));
+	STacticalAssignment row;
+	SUnitIDValueContainer hp;
+	ForecastWithdrawal(pAttacker, pAttackerPlot, pDefender, pTargetPlot, &position, iShot, iDamageDealt, row, hp);
+	return row.escape != STacticalAssignment::NONE;
+}
+
 // Builds a record from the held position, reusing its planned-board index.
 void TacticalAIHelpers::BuildCombatNeighborhood(const CvTacticalPosition& position, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
-	const CvPlot* pTargetPlot, SCombatNeighborhood& neighborhood)
+	const CvPlot* pTargetPlot, SCombatNeighborhood& neighborhood, int iSelfDamage)
 {
 	SNeighborhoodCache& cache = gTactPosStorage.getNeighborhoodCache();
 	ASSERT(gTactPosStorage.isHeld(position));
@@ -9189,9 +9205,11 @@ void TacticalAIHelpers::BuildCombatNeighborhood(const CvTacticalPosition& positi
 		(position.HasSupport(DOMAIN_LAND) || position.HasSupport(DOMAIN_SEA) || position.HasCitySupport()))
 	{
 		const SSupportSlots& slots = position.getSupportSlots();
+		short& iLeadership = neighborhood.sides[SCombatNeighborhood::ATTACKER].iLeadership;
+		const short iStandingLeadership = iLeadership;
+		const short iStandingSapper = neighborhood.iSapper;
 		if (!pAttacker->IsIgnoreGreatGeneralBenefit())
 		{
-			short& iLeadership = neighborhood.sides[SCombatNeighborhood::ATTACKER].iLeadership;
 			if (slots.pGeneral && slots.pGeneral->getDomainType() == pAttacker->getDomainType())
 				RaiseReachableSupport(position, placement, slots.pGeneral, AE_GREAT_GENERAL, pAttackerPlot, iLeadership);
 			if (slots.pAdmiral && slots.pAdmiral->getDomainType() == pAttacker->getDomainType())
@@ -9199,6 +9217,20 @@ void TacticalAIHelpers::BuildCombatNeighborhood(const CvTacticalPosition& positi
 		}
 		if (slots.pSapper && pTargetPlot->isCity())
 			RaiseReachableSupport(position, placement, slots.pSapper, AE_SAPPER, pTargetPlot, neighborhood.iSapper);
+
+		// Vox Deorum: mark a forecast that needs placement to move support (see CheckSupportTiming)
+		if (iLeadership > iStandingLeadership || neighborhood.iSapper > iStandingSapper)
+			neighborhood.eSupportTiming = SCombatNeighborhood::SUPPORT_MOVES;
+
+		// Vox Deorum: a predicted withdrawal keeps support back until after this attack, so forecast it with the support
+		// already standing there
+		if (iLeadership > iStandingLeadership && pDefender && !pAttacker->IsCanAttackRanged() && pDefender->getExtraWithdrawal() > 0 &&
+			PredictsEscape(position, pAttacker, pAttackerPlot, pDefender, pTargetPlot, neighborhood, iSelfDamage))
+		{
+			iLeadership = iStandingLeadership;
+			neighborhood.eSupportTiming = PredictsEscape(position, pAttacker, pAttackerPlot, pDefender, pTargetPlot, neighborhood, iSelfDamage) ?
+				SCombatNeighborhood::SUPPORT_STANDING : SCombatNeighborhood::SUPPORT_CONFLICT;
+		}
 	}
 	placement.setAttacker(NULL, NULL);
 }
@@ -9278,7 +9310,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			if (pPrebuiltNeighborhood)
 				neighborhood = *pPrebuiltNeighborhood;
 			else
-				TacticalAIHelpers::BuildCombatNeighborhood(assumedPosition, pUnit, pUnitPlot, NULL, pTestPlot, neighborhood);
+				TacticalAIHelpers::BuildCombatNeighborhood(assumedPosition, pUnit, pUnitPlot, NULL, pTestPlot, neighborhood, iSelfDamage);
 		}
 
 		//first try the cache
@@ -9373,7 +9405,7 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 			if (pPrebuiltNeighborhood)
 				neighborhood = *pPrebuiltNeighborhood;
 			else
-				TacticalAIHelpers::BuildCombatNeighborhood(assumedPosition, pUnit, pUnitPlot, pEnemyUnit, pTestPlot, neighborhood);
+				TacticalAIHelpers::BuildCombatNeighborhood(assumedPosition, pUnit, pUnitPlot, pEnemyUnit, pTestPlot, neighborhood, iSelfDamage);
 		}
 
 		//the cache combines the support shot with the blow and knows nothing about retreat plots
@@ -9429,6 +9461,9 @@ bool ScoreAttackDamage(const CvTacticalPlot* tactPlot, const CvUnit* pUnit, cons
 
 		unitDamageDealt.ChangeValue(pEnemyUnit->GetID(), iUnitDamageDealt);
 	}
+
+	// Vox Deorum: the record says whether this forecast counts a support move, whether or not the damage was cached
+	result->eSupportTiming = neighborhood.eSupportTiming;
 
 	// A missile is expended anyway, so its own loss does not count against the strike
 	if (bAir && pUnit->isSuicide())
@@ -12045,7 +12080,9 @@ bool CvTacticalPosition::makeNextAssignments(int iMaxBranches, int iMaxChoicesPe
 		}
 
 		//try to detect duplicates ...
-		bool isConsistent = (a != RESULT_NOT_ADDED && b != RESULT_NOT_ADDED);
+		// Vox Deorum: a withdrawal or restart added here can take away a support move an earlier forecast counted
+		bool isConsistent = (a != RESULT_NOT_ADDED && b != RESULT_NOT_ADDED) &&
+			TacticalAIHelpers::CheckSupportTiming(pNewChild->getAssignments());
 		if (isConsistent && pNewChild->isUnique(TACTSIM_UNIQUENESS_CHECK_GENERATIONS))
 		{
 			//do we need to keep working on this one?
@@ -14238,9 +14275,26 @@ static bool tacticalPositionIsEquivalentToAnyChild(const CvTacticalPosition* ref
 		SameDamage(ref->GetUnitDamageDealt(), current->GetUnitDamageDealt()))))
 		return false;
 
+	if (!positionIsEquivalent(ref, current, nShared))
+		return false;
+
+	// Vox Deorum: rows compare equal whether or not their forecast counts a support move, but a later withdrawal
+	// rejects only the ones that do, so such positions are not interchangeable
+	const int iFirst = static_cast<int>(nShared);
+	const int iCount = static_cast<int>(ref->GetNumAssignments());
+	for (int i = iFirst; i < iCount; i++)
+	{
+		const STacticalAssignment& row = ref->GetAssignment(i);
+		bool bFound = false;
+		for (int j = iFirst; j < iCount && !bFound; j++)
+			bFound = row == current->GetAssignment(j) && row.eSupportTiming == current->GetAssignment(j).eSupportTiming;
+		if (!bFound)
+			return false;
+	}
+
 	// Sweeps over different tiles can engage different interceptors depending on their order,
 	// so equal assignment sets are only equivalent when the interceptor state and the damage records match too
-	return positionIsEquivalent(ref, current, nShared) && ((!MOD_VOX_TACTICAL_AIR_SEARCH && !ref->hasEscape()) || ref->airStateEquals(*current));
+	return (!MOD_VOX_TACTICAL_AIR_SEARCH && !ref->hasEscape()) || ref->airStateEquals(*current);
 }
 
 bool CvTacticalPosition::isUnique(int levels) const
@@ -17210,6 +17264,35 @@ bool TacticalAIHelpers::ExecuteUnitAssignments(PlayerTypes ePlayer, const std::v
 	return true;
 }
 
+// Vox Deorum: moving support before a predicted withdrawal could block or change the retreat, so support moves only come
+// after the last one, and never once a restart marker follows a withdrawal. The rows are inconsistent when an earlier
+// forecast counted a move that placement can then no longer make, or when a forecast fits no order.
+bool TacticalAIHelpers::CheckSupportTiming(const vector<STacticalAssignment>& rows, size_t* piAfterEscape, bool* pbStopped)
+{
+	size_t afterEscape = 0;
+	size_t firstMove = rows.size();
+	bool bStopped = false;
+	bool bConflict = false;
+	for (size_t i = 0; i < rows.size(); ++i)
+	{
+		if (rows[i].eSupportTiming == SCombatNeighborhood::SUPPORT_CONFLICT)
+			bConflict = true;
+		else if (rows[i].eSupportTiming == SCombatNeighborhood::SUPPORT_MOVES)
+			firstMove = std::min(firstMove, i);
+
+		if (rows[i].escape)
+			afterEscape = i + 1;
+		else if (afterEscape && rows[i].eAssignmentType == A_RESTART)
+			bStopped = true;
+	}
+
+	if (piAfterEscape)
+		*piAfterEscape = afterEscape;
+	if (pbStopped)
+		*pbStopped = bStopped;
+	return !bConflict && (firstMove == rows.size() || (!bStopped && firstMove >= afterEscape));
+}
+
 bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatMoves, const vector<const CvUnit*>& ourUnits, bool bEarlyExit)
 {
 	vector<STacticalAssignment> result;
@@ -17257,15 +17340,12 @@ bool TacticalAIHelpers::AddSupportMoves(CvTacticalPosition& positionAfterCombatM
 
 	// Give support a chance to reposition after the last attack even if no
 	// combat unit acts after it. In that case the same node supplies both checkpoints.
-	// Moving support before a withdrawal can block or change its destination, so support moves only come after the
-	// last one, and never at a restart marker.
+	// Support moves only come after the last withdrawal (see CheckSupportTiming).
 	size_t afterEscape = 0;
-	const vector<STacticalAssignment>& rows = positionAfterCombatMoves.getAssignments();
-	for (size_t i = 0; i < rows.size(); ++i)
-		if (rows[i].escape)
-			afterEscape = i + 1;
-		else if (afterEscape && rows[i].eAssignmentType == A_RESTART)
-			return true;
+	bool bStopped = false;
+	CheckSupportTiming(positionAfterCombatMoves.getAssignments(), &afterEscape, &bStopped);
+	if (bStopped)
+		return true;
 
 	vector<const CvTacticalPosition*> checkpoints;
 	for (const CvTacticalPosition* pos = &positionAfterCombatMoves; pos; pos = pos->getParent())

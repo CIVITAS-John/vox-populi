@@ -101,6 +101,13 @@ DecisionStatus SimulatorNodeWalk::Expand(PolicySession& session, const PolicyCom
     if (status != DECISION_OK) return status;
     result->predictedDead = adapter.deadActors();
     CvTacticalPosition* finalPosition = adapter.position();
+    // An attack can count a support move that a later command leaves no time for. Placement cannot
+    // repair that, so the whole list fails, without blaming a command.
+    if (!TacticalAIHelpers::CheckSupportTiming(finalPosition->getAssignments()))
+    {
+        Fail(DECISION_SUPPORT_FAILURE, static_cast<u32>(commands.commands.size()), UnitRef(), kReasonSupportTiming, failure);
+        return DECISION_SUPPORT_FAILURE;
+    }
     // Shared support placement runs on the complete speculative history like the native
     // teacher's closing step, interleaving support assignments around attacks. As in native, a
     // placement that finds no sequence leaves the plan without support moves.

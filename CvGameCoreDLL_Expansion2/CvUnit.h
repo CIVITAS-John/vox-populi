@@ -270,12 +270,21 @@ struct SCombatNeighborhood
 		}
 	};
 
+	// Vox Deorum: how the leadership and sapper terms depend on support placement moving a unit into range
+	enum SupportTiming
+	{
+		SUPPORT_STANDING, // the terms need no support move
+		SUPPORT_MOVES,    // a term counts a move that placement still has to make
+		SUPPORT_CONFLICT  // only the moved support predicts a withdrawal, so no order of attacks fits placement
+	};
+
 	Side sides[2];
 	bool bDefenderTrapped; // no retreat tile away from the attacker; filled only for attackers with heavy charge or morale break
 	short iSapper;         // the attacker's sapper modifier against the attacked city, zero for other targets
+	SupportTiming eSupportTiming; // Vox Deorum: not a strength term, so comparisons and attack caches ignore it
 
 	/// Starts with no neighbors and the defender free to retreat.
-	SCombatNeighborhood() : bDefenderTrapped(false), iSapper(0) {}
+	SCombatNeighborhood() : bDefenderTrapped(false), iSapper(0), eSupportTiming(SUPPORT_STANDING) {}
 
 	/// Compares two records field by field.
 	bool operator==(const SCombatNeighborhood& rhs) const

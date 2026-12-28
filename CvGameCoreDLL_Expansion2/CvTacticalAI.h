@@ -601,6 +601,8 @@ public:
 	int escapeID;
 	short iEscapePlotIndex; //the only plot the defender can retreat to, or -1 when the plan does not predict one
 	bool revealed; //the escape also brought new enemies into view
+	// Vox Deorum: what this attack's forecast asks of support placement, read by CheckSupportTiming
+	SCombatNeighborhood::SupportTiming eSupportTiming;
 	// Vox Deorum: for observations of a melee attack on a unit that survives support and has a legal retreat: the
 	// withdrawal chance in percent, the support damage a retreat leaves dealt, and the chance in percent that the
 	// attacker then advances
@@ -616,7 +618,7 @@ public:
 
 	STacticalAssignment() : eAssignmentType(A_BLOCKED), iUnitID(-1), iTotalScore(0), iFromPlotIndex(0), iToPlotIndex(0),
 		iRemainingMoves(0), eMoveType(MS_NONE), unitDamage(SUnitIDValueContainer()), unitHealing(SUnitIDValueContainer()),
-		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeInterception(false), escape(NONE), escapeOwner(NO_PLAYER), escapeID(-1), iEscapePlotIndex(-1), revealed(false), iWithdrawChance(0), iWithdrawSupport(0), iWithdrawAdvance(0), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
+		iCityDamage(0), iSelfDamage(0), iDamagedCityId(0), bUncertain(false), bUnsafeInterception(false), escape(NONE), escapeOwner(NO_PLAYER), escapeID(-1), iEscapePlotIndex(-1), revealed(false), eSupportTiming(SCombatNeighborhood::SUPPORT_STANDING), iWithdrawChance(0), iWithdrawSupport(0), iWithdrawAdvance(0), iUncertainKillChance(0), iPlotScore(0), iBonusScore(0), iDamageDelta(0), iOldPlotScore(0), iRankBonus(0) {}
 
 	STacticalAssignment(int iFromPlot, int iToPlot, int iUnitID_, int iRemainingMoves_, eUnitMovementStrategy eMoveType_, eUnitAssignmentType eType_, int iOldPlotScore_)
 	{
@@ -638,6 +640,7 @@ public:
 		escapeID = -1;
 		iEscapePlotIndex = -1;
 		revealed = false;
+		eSupportTiming = SCombatNeighborhood::SUPPORT_STANDING;
 		iWithdrawChance = 0;
 		iWithdrawSupport = 0;
 		iWithdrawAdvance = 0;
@@ -671,6 +674,7 @@ public:
 		escapeID = -1;
 		iEscapePlotIndex = -1;
 		revealed = false;
+		eSupportTiming = SCombatNeighborhood::SUPPORT_STANDING;
 		iWithdrawChance = 0;
 		iWithdrawSupport = 0;
 		iWithdrawAdvance = 0;
@@ -2460,9 +2464,10 @@ namespace TacticalAIHelpers
 	// the support damage reported by GetSimulatedDamageFromAttackOnUnit; if certain, iHit becomes the damage still taken.
 	bool ForecastLiveWithdrawal(const CvUnit* pAttacker, const CvPlot* pFrom, const CvUnit* pDefender, int iShot, int& iHit);
 	// The neighborhood record of an attack in a search position, with our units at their planned plots and
-	// units the plan has killed left out. pDefender is NULL for a city target.
+	// units the plan has killed left out. pDefender is NULL for a city target. Support the attack's forecast counts
+	// is marked in the record; iSelfDamage is the attacker's planned damage.
 	void BuildCombatNeighborhood(const CvTacticalPosition& position, const CvUnit* pAttacker, const CvPlot* pAttackerPlot, const CvUnit* pDefender,
-									const CvPlot* pTargetPlot, SCombatNeighborhood& neighborhood);
+									const CvPlot* pTargetPlot, SCombatNeighborhood& neighborhood, int iSelfDamage = 0);
 	bool KillLoneEnemyIfPossible(CvUnit* pOurUnit, CvUnit* pEnemyUnit);
 	bool IsSuicideMeleeAttack(const CvUnit* pAttacker, CvPlot* pTarget);
 	bool CanKillTarget(const CvUnit* pAttacker, CvPlot* pTarget);
@@ -2508,6 +2513,9 @@ namespace TacticalAIHelpers
 	// Prepares a free replan after a confirmed withdrawal. False if this defender already had one.
 	bool ContinueAfterEscape(const STacticalAssignment* row, std::set<std::pair<int, int> >& seen, PlayerTypes player,
 		std::vector<CvUnit*>& units, bool capture, int& attempts);
+	// Vox Deorum: whether support placement can still make every move these rows' forecasts count. Optionally gives the
+	// first row support may move before, and whether a restart after a withdrawal stops all support moves.
+	bool CheckSupportTiming(const vector<STacticalAssignment>& rows, size_t* piAfterEscape = NULL, bool* pbStopped = NULL);
 	bool AddSupportMoves(CvTacticalPosition& positionAfterCombatMoves, const vector<const CvUnit*>& ourUnits, bool bEarlyExit = false);
 }
 

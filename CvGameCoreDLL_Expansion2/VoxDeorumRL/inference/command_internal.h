@@ -64,6 +64,7 @@ extern const char* const kReasonReserveViolation;
 extern const char* const kReasonFinalizedAwayFromStart;
 extern const char* const kReasonFamilyUnsupported;
 extern const char* const kReasonSupportOrder;
+extern const char* const kReasonSupportTiming;
 extern const char* const kReasonPositionArena;
 extern const char* const kReasonAssignmentArena;
 extern const char* const kReasonAirGroupLeader;

@@ -130,8 +130,9 @@ struct AttackSetup
         if (Neighborhood() == 0) return;
         const CvUnit* defender = target->isEnemyCity() || !target->isEnemyCombatUnit() ? 0 : target->getEnemyUnit();
         ScopedPlacementHold hold(*position);
+        // The planned self-damage goes along, so the record forecasts a withdrawal as the scorer does.
         TacticalAIHelpers::BuildCombatNeighborhood(*position, unit, origin->getPlot(), defender, target->getPlot(),
-            neighborhood);
+            neighborhood, stats.iSelfDamage);
     }
 };
 

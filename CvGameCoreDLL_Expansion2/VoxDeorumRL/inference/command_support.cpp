@@ -53,6 +53,7 @@ const char* const kReasonReserveViolation = "the command finalizes a unit below 
 const char* const kReasonFinalizedAwayFromStart = "the command finalizes a unit away from its start plot";
 const char* const kReasonFamilyUnsupported = "the runtime caller does not support this command family";
 const char* const kReasonSupportOrder = "support placement changed the policy actions' order";
+const char* const kReasonSupportTiming = "an attack counts a support move that placement cannot make";
 const char* const kReasonPositionArena = "the position arena is exhausted";
 const char* const kReasonAssignmentArena = "the assignment arena is exhausted";
 const char* const kReasonAirGroupLeader = "only the leader of a group of interchangeable aircraft acts for the group";
