@@ -3644,7 +3644,6 @@ inline bool VoxRlValidateRequestData(const VoxRlRequestData& data, VoxRlBuilderV
     if (!VoxRlBuilderSizeFitsU32(data.requestTeamResources.size())) return VoxRlBuilderValidationFail(failure, "requestTeamResources", "size", static_cast<size_t>(-1));
     for (size_t rowIndex = 0; rowIndex < data.requestTeamResources.size(); ++rowIndex) if (!VoxRlIsValidRequestTeamResourceRecord(data.requestTeamResources[rowIndex])) return VoxRlBuilderValidationFail(failure, "requestTeamResources", "record", rowIndex);
     if (!data.requestTeamResources.empty() && !VoxRlAreValidRequestTeamResourceRecordRows(&data.requestTeamResources[0], static_cast<u32>(data.requestTeamResources.size()))) return VoxRlBuilderValidationFail(failure, "requestTeamResources", "unique", static_cast<size_t>(-1));
-    if (data.hasRequestGameState && !VoxRlBuilderSizeFitsU32(1)) return VoxRlBuilderValidationFail(failure, "requestGameState", "size", static_cast<size_t>(-1));
     if (data.hasRequestGameState && !VoxRlIsValidRequestGameStateRecord(data.requestGameState)) return VoxRlBuilderValidationFail(failure, "requestGameState", "record", static_cast<size_t>(-1));
     if (!VoxRlBuilderSizeFitsU32(data.requestUnitMissionReplacements.size())) return VoxRlBuilderValidationFail(failure, "requestUnitMissionReplacements", "size", static_cast<size_t>(-1));
     for (size_t index = 0; index < data.requestUnitMissionReplacements.size(); ++index) {

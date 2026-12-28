@@ -68,13 +68,6 @@ static const VoxRlSectionDirectoryEntry* VoxRlFindDirectoryEntry(
     return 0;
 }
 
-// Checks that one byte range stays inside an image without wrapping its offset.
-static bool VoxRlIsImageRange(u32 offset, u32 length, u32 imageSize)
-{
-    u32 end = 0;
-    return VoxRlAddU32(offset, length, end) && end <= imageSize;
-}
-
 // Checks all required generated sections for the selected block kind.
 static bool VoxRlHasRequiredSections(
     const VoxRlSectionDirectoryEntry* directory,
@@ -122,22 +115,10 @@ static bool VoxRlValidatePortableBools(
         }
         for (u32 recordIndex = 0; recordIndex < section->count; ++recordIndex)
         {
-            u32 recordOffset = 0;
-            if (!VoxRlMultiplyU32(recordIndex, sectionDefinition->recordSize, recordOffset))
-            {
-                return false;
-            }
+            const u8* field = image + section->offset + recordIndex * sectionDefinition->recordSize + definition.offset;
             for (u16 elementIndex = 0; elementIndex < definition.elementCount; ++elementIndex)
             {
-                u32 elementOffset = 0;
-                u32 fieldOffset = 0;
-                if (!VoxRlMultiplyU32(static_cast<u32>(elementIndex), static_cast<u32>(definition.stride), elementOffset) ||
-                    !VoxRlAddU32(recordOffset, static_cast<u32>(definition.offset), fieldOffset) ||
-                    !VoxRlAddU32(fieldOffset, elementOffset, elementOffset))
-                {
-                    return false;
-                }
-                if (image[section->offset + elementOffset] > 1)
+                if (field[elementIndex * definition.stride] > 1)
                 {
                     return false;
                 }
@@ -173,12 +154,7 @@ static bool VoxRlValidateRanges(
         }
         for (u32 recordIndex = 0; recordIndex < parent->count; ++recordIndex)
         {
-            u32 recordOffset = 0;
-            if (!VoxRlMultiplyU32(recordIndex, parentDefinition->recordSize, recordOffset))
-            {
-                return false;
-            }
-            const u8* record = image + parent->offset + recordOffset;
+            const u8* record = image + parent->offset + recordIndex * parentDefinition->recordSize;
             const u32 first = VoxRlReadU32(record + definition.firstOffset);
             const u32 count = VoxRlReadU32(record + definition.countOffset);
             u32 rangeEnd = 0;
@@ -219,12 +195,8 @@ static bool VoxRlValidateStableIds(
             values.reserve(section->count);
             for (u32 recordIndex = 0; recordIndex < section->count; ++recordIndex)
             {
-                u32 recordOffset = 0;
-                if (!VoxRlMultiplyU32(recordIndex, sectionDefinition->recordSize, recordOffset))
-                {
-                    return false;
-                }
-                const u32 value = VoxRlReadU32(image + section->offset + recordOffset + definition.offset);
+                const u32 value = VoxRlReadU32(
+                    image + section->offset + recordIndex * sectionDefinition->recordSize + definition.offset);
                 if (definition.allowZero == 0 && value == 0)
                 {
                     return false;
@@ -272,9 +244,8 @@ static bool VoxRlValidateDecisionIds(
         }
         for (u32 recordIndex = 0; recordIndex < section->count; ++recordIndex)
         {
-            u32 recordOffset = 0;
-            if (!VoxRlMultiplyU32(recordIndex, sectionDefinition->recordSize, recordOffset) ||
-                VoxRlReadU32(image + section->offset + recordOffset + definition.offset) != frame.decisionId)
+            if (VoxRlReadU32(image + section->offset + recordIndex * sectionDefinition->recordSize + definition.offset) !=
+                frame.decisionId)
             {
                 return false;
             }
@@ -401,7 +372,6 @@ bool VoxRlBlockView::OpenInternal(
     }
     const VoxRlSectionDirectoryEntry* directory = reinterpret_cast<const VoxRlSectionDirectoryEntry*>(image + sizeof(VoxRlImageHeader));
     u16 lastKind = 0;
-    u16 lastOrder = 0;
     u32 lastEnd = directoryEnd;
     for (u16 index = 0; index < imageHeader->sectionCount; ++index)
     {
@@ -414,7 +384,9 @@ bool VoxRlBlockView::OpenInternal(
         {
             return Fail(VOX_RL_BLOCK_SECTION_ALIGNMENT);
         }
-        if (!VoxRlIsImageRange(entry.offset, entry.byteLength, imageHeader->imageSize) || entry.offset < lastEnd)
+        u32 entryEnd = 0;
+        if (!VoxRlAddU32(entry.offset, entry.byteLength, entryEnd) || entryEnd > imageHeader->imageSize ||
+            entry.offset < lastEnd)
         {
             return Fail(VOX_RL_BLOCK_SECTION_LENGTH);
         }
@@ -435,10 +407,6 @@ bool VoxRlBlockView::OpenInternal(
         {
             return Fail(VOX_RL_BLOCK_SECTION_KIND_MISMATCH);
         }
-        if (definition->canonicalOrder <= lastOrder)
-        {
-            return Fail(VOX_RL_BLOCK_SECTION_ORDER);
-        }
         if (!VoxRlHasValidSectionCount(*definition, entry, options))
         {
             return Fail(VOX_RL_BLOCK_SECTION_COUNT);
@@ -450,12 +418,6 @@ bool VoxRlBlockView::OpenInternal(
             {
                 return Fail(VOX_RL_BLOCK_SECTION_LENGTH);
             }
-        }
-        lastOrder = definition->canonicalOrder;
-        u32 entryEnd = 0;
-        if (!VoxRlAddU32(entry.offset, entry.byteLength, entryEnd))
-        {
-            return Fail(VOX_RL_BLOCK_SECTION_LENGTH);
         }
         lastEnd = entryEnd;
         lastKind = entry.kind;
