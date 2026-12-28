@@ -749,39 +749,24 @@ def fake_setup(tmp_path):
     return gen
 
 
-def test_vd_desktop_catalogue(tmp_path):
-    """Vox Deorum: build without game files and refuse a different catalogue before writing output."""
+def test_vd_desktop_rejects_wrong_release(tmp_path):
+    """Never write a header from an incompatible release, even when the file is large enough."""
+    stock = tmp_path / 'VP64Server.exe'
     gen = tmp_path / 'gen'
-    env = {'VD_DESKTOP_TABLES': ':catalogue:'}
-    rc, out = run_py('emit_header.py', ['--out', gen], env=env)
-    assert rc == 0, out
-    assert (gen / emit_header.GEN_NAME).is_file()
-    cat = write_cat(tmp_path / 'cat', FAKE_ROWS)
-    other = tmp_path / 'other'
-    rc, out = run_py('emit_header.py', ['--out', other, '--symbols', cat], env=env)
+    with stock.open('wb') as f:
+        f.truncate(14_000_000)
+    rc, out = run_py('emit_header.py', ['--out', gen], env={'VD_DESKTOP_TABLES': str(stock)})
     assert rc == 2 and 'VD_HEADER_SHA256' in out, out
-    assert not (other / emit_header.GEN_NAME).exists()
+    assert not (gen / emit_header.GEN_NAME).exists()
 
 
-def test_vd_desktop_uses_only_the_installed_build(tmp_path):
-    """Vox Deorum: the workaround must leave other builds unsupported and the normal emitter strict."""
+def test_vd_desktop_explicit_tables_still_require_both_builds(tmp_path):
     gen = fake_setup(tmp_path)
     tables = tmp_path / 'tables'
     (tables / NEW / 'table.json').unlink()
-    args = ['--out', gen, '--symbols', tmp_path / 'cat']
-    rc, out = run_py('emit_header.py', [*args, '--tables', tables])
+    args = ['--out', gen, '--symbols', tmp_path / 'cat', '--tables', tables]
+    rc, out = run_py('emit_header.py', args, env={'VD_DESKTOP_TABLES': 'unused.exe'})
     assert rc == 2 and NEW in out, out
-    rc, out = run_py('emit_header.py', args, env={'VD_DESKTOP_TABLES': str(tables)})
-    assert rc == 0, out
-    src = tmp_path / 'desktop.cpp'
-    src.write_text('#include "vp_exe_symbols.h"\n'
-                   '// Check scalar and array access for the installed and absent builds.\n'
-                   'int main() { return !(VpExeBuildSupported(0) && !VpExeBuildSupported(1) && '
-                   'VpExeVa(0, VPX_tst_fn) && !VpExeVa(1, VPX_tst_fn) && '
-                   'VpExeArray(0, VPXA_tst_sites, 0, 0) && !VpExeArray(1, VPXA_tst_sites, 0, 0)); }\n',
-                   encoding='utf-8')
-    rc, out = compile_run('x64', src, gen, tmp_path / 'bin')
-    assert rc == 0, out
 
 
 def compile_run(arch, src, gen, out_dir, extra=()):

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import struct
 import sys
 from pathlib import Path
 
@@ -45,15 +46,12 @@ def _cmd(sb):
     return table.gen_command(sb)
 
 
-def collect(tables=None, symbols_dir=None, environ=None, *, anchor_only=False):
+def collect(tables=None, symbols_dir=None, environ=None):
     """(symbols, {build id: table dict}) or EmitError naming the setting and the command."""
     syms = table.symbols(symbols_dir)
     chash = table.catalogue_hash(symbols_dir)
     out = {}
     for b in builds.KNOWN:
-        # Vox Deorum: desktop builds support only Steam 4390913.
-        if anchor_only and b != builds.ANCHOR:
-            continue
         try:
             # Vox Deorum: prefer this ticket's generated table for each build.
             tdir = Path(tables) if tables else table.tables_dir(environ, b)
@@ -84,8 +82,6 @@ def collect(tables=None, symbols_dir=None, environ=None, *, anchor_only=False):
                 if s.anchor is not None and (not e or int(e['va'], 16) != s.anchor):
                     raise EmitError(f'the anchor build table disagrees with the catalogue at {s.name}; regenerate it '
                                     f'with `{_cmd(b.steam_build)}`')
-        if anchor_only and not t.get('complete'):
-            raise EmitError(f'Incomplete desktop table for Steam {b.steam_build}')
         out[b.id] = t
     return syms, out
 
@@ -159,31 +155,43 @@ def render(syms, tabs):
     return '\n'.join(L)
 
 
-# Vox Deorum: SHA-256 of the header emitted from gen_table.py --identity on Steam 4390913.
-VD_HEADER_SHA256 = '510b2ed72697c4b5e16fd2947f09504ab4be147a6203e32cf2422621523beb1d'
+# Vox Deorum: verified two-build header. Keep the carried addresses local (D202).
+VD_HEADER_SHA256 = 'baa05038af4293c1d8c6c69af1c058e52a1dc8a96cc13cf4774ccaefe1a9f97e'
 
 
-def desktop_header(symbols_dir=None):
-    """Vox Deorum: reproduce only the game-verified anchor header from the committed catalogue."""
+def desktop_header(server, symbols_dir=None):
+    """Read the stock 0.1b9 standard server as data. Offsets are file positions in that release."""
+    data = Path(server).read_bytes()
     syms = table.symbols(symbols_dir)
-    symbols = {s.name: {'va': hex(s.anchor)} for s in syms if s.anchor is not None}
-    arrays = {s.name: {'rows': table.parse_array_file(table.REPO / s.array_file, len(s.array_cols))}
-              for s in syms if s.kind == 'array'}
-    text = render(syms, {builds.ANCHOR.id: {'symbols': symbols, 'arrays': arrays, 'complete': True}})
+    single = [s for s in syms if s.kind != 'array']
+    sites = next(s for s in syms if s.name == 'render_shader_create_sites')
+    cols = len(sites.array_cols)
+    anchor_rows = table.parse_array_file(table.REPO / sites.array_file, cols)
+    # 26577625: kVpExeSymVa[1] and kVpExeArr_render_shader_create_sites_26577625.
+    try:
+        values = struct.unpack_from(f'<{len(single)}I', data, 12610204)
+        cells = struct.unpack_from(f'<{len(anchor_rows) * cols}I', data, 13340320)
+    except struct.error as e:
+        raise EmitError('Incomplete VP64 0.1b9 desktop tables') from e
+    rows = [cells[i:i + cols] for i in range(0, len(cells), cols)]
+
+    def entry(addresses, sites_rows):
+        return {'symbols': {s.name: {'va': hex(v)} for s, v in zip(single, addresses)},
+                'arrays': {sites.name: {'rows': sites_rows}}, 'complete': True}
+
+    text = render(syms, {builds.ANCHOR.id: entry([s.anchor for s in single], anchor_rows),
+                         builds.by_steam_build('26577625').id: entry(values, rows)})
     if hashlib.sha256(text.encode('utf-8')).hexdigest() != VD_HEADER_SHA256:
-        raise EmitError('Desktop header changed. Verify against Steam 4390913 with gen_table.py --identity '
-                        'before updating VD_HEADER_SHA256.')
+        raise EmitError('Desktop tables changed. Verify both Steam builds before updating VD_HEADER_SHA256.')
     return text
 
 
-def emit(out_dir, tables=None, symbols_dir=None, environ=None, *, anchor_only=False) -> Path:
+def emit(out_dir, tables=None, symbols_dir=None, environ=None, *, desktop=None) -> Path:
     """Write <out_dir>/vp_exe_tables.gen.h (only when its text changed). Returns its path; EmitError on failure."""
-    # Vox Deorum: only the desktop build may request the catalogue in place of local tables.
-    if anchor_only and tables == ':catalogue:':
-        text = desktop_header(symbols_dir)
+    if desktop:
+        text = desktop_header(desktop, symbols_dir)
     else:
-        syms, tabs = collect(tables, symbols_dir, environ, anchor_only=anchor_only)
-        text = render(syms, tabs)
+        text = render(*collect(tables, symbols_dir, environ))
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     p = out / GEN_NAME
@@ -201,14 +209,14 @@ def main(argv=None):
     # Vox Deorum: build_vd scopes this override to its desktop server and render subprocesses.
     desktop = os.environ.get('VD_DESKTOP_TABLES') if not a.tables else None
     try:
-        p = emit(a.out, desktop or a.tables, a.symbols, anchor_only=bool(desktop))
+        p = emit(a.out, a.tables, a.symbols, desktop=desktop)
     except (EmitError, table.CatalogueError, table.TableError) as e:
         print(f'emit_header: FAILED: {e}')
         return 2
     syms = table.symbols(a.symbols)
     print(f'emit_header: {p}: {sum(s.kind != "array" for s in syms)} symbols, '
           f'{sum(s.kind == "array" for s in syms)} arrays, builds ' +
-          (builds.ANCHOR.steam_build if desktop else ', '.join(b.steam_build for b in builds.KNOWN)))
+          ', '.join(b.steam_build for b in builds.KNOWN))
     return 0
 
 
