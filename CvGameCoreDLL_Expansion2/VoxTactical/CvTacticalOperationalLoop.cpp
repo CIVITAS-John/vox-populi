@@ -146,7 +146,7 @@ typedef char OperationalKindIntentsMatchKinds[(sizeof(OPERATIONAL_KIND_SEARCH_IN
 // The shipped mapping from VP flavors to the military flavors, one row per term.
 const SOperationalVpTerm OPERATIONAL_VP_TERMS[] =
 {
-	//  slot                            flavor                   layer                         slot term  weight
+	//  slot                            flavor                   layer                         slot term  weight  [subtract]
 	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.2 },
 	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.5 },
 	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
@@ -254,35 +254,38 @@ int MapVpFlavorRow(const SVpFlavorLayers& flavor, int iPersonalityMax)
 	return CvFlavorManager::ShiftFlavor(flavor.iCustom, flavor.iActive - flavor.iBase - CvFlavorManager::FlavorToGameScale(flavor.iCustom));
 }
 
-// Reads the layer: a custom value stands in for both the personality and the grand strategy.
-int ReadVpFlavorLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int iPersonalityMax)
+// Keep the strategy change in game units and the other layers in hundredths of a personality unit.
+// This lets a difference cancel common changes before rounding, clamping or using the game scale.
+static int RawVpLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int iMaximum)
 {
-	const int iMaximum = std::min(100, std::max(1, iPersonalityMax));
-	const bool bCustom = flavor.iCustom >= 0;
-	switch (eLayer)
-	{
-	case VP_FLAVOR_LAYER_PERSONALITY:
-		if (bCustom)
-			return flavor.iCustom;
-		return std::min(100, std::max(0, (flavor.iBase * 100 + iMaximum / 2) / iMaximum));
-	case VP_FLAVOR_LAYER_INTENT:
-	{
-		if (bCustom)
-			return flavor.iCustom;
-		// round the scaled mod half away from zero, so a mod of -2 reads 30 just as +2 reads 70
-		const int iScaled = (flavor.iGrand - flavor.iBase) * 100;
-		const int iMod = iScaled >= 0 ? (iScaled + iMaximum / 2) / iMaximum : -((-iScaled + iMaximum / 2) / iMaximum);
-		return std::min(100, std::max(0, 50 + iMod));
-	}
-	case VP_FLAVOR_LAYER_STRATEGY:
-		return CvFlavorManager::FlavorFromGameScale(flavor.iActive - flavor.iBase - (bCustom ? CvFlavorManager::FlavorToGameScale(flavor.iCustom) : 0));
-	default:
+	if (eLayer == VP_FLAVOR_LAYER_STRATEGY)
+		return flavor.iActive - flavor.iBase - (flavor.iCustom >= 0 ? CvFlavorManager::FlavorToGameScale(flavor.iCustom) : 0);
+	if (eLayer == VP_FLAVOR_LAYER_PERSONALITY)
+		return flavor.iCustom >= 0 ? flavor.iCustom * iMaximum : flavor.iBase * 100;
+	return flavor.iCustom >= 0 ? (flavor.iCustom - 50) * iMaximum : (flavor.iGrand - flavor.iBase) * 100;
+}
+
+// Convert once. Equal operands read 50, as does an unchanged strategy or intent.
+int ReadVpFlavorLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int iPersonalityMax,
+	const SVpFlavorLayers* pSubtract)
+{
+	if (eLayer == VP_FLAVOR_LAYER_ACTIVE)
 		return MapVpFlavorRow(flavor, iPersonalityMax);
-	}
+	const int iMaximum = std::min(100, std::max(1, iPersonalityMax));
+	int iRaw = RawVpLayer(flavor, eLayer, iMaximum);
+	if (pSubtract)
+		iRaw -= RawVpLayer(*pSubtract, eLayer, iMaximum);
+	if (eLayer == VP_FLAVOR_LAYER_STRATEGY)
+		return CvFlavorManager::FlavorFromGameScale(iRaw);
+
+	// Round the signed change half away from zero before adding the neutral point.
+	const int iScaled = (abs(iRaw) + iMaximum / 2) / iMaximum;
+	const int iCenter = eLayer == VP_FLAVOR_LAYER_PERSONALITY && !pSubtract ? 0 : 50;
+	return std::min(100, std::max(0, iCenter + (iRaw < 0 ? -iScaled : iScaled)));
 }
 
 // Two passes: slots whose terms are all native flavors, then slots that read another slot.
-bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const SVpFlavorLayers* aTermFlavors,
+bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const SOperationalVpInput* aTermFlavors,
 	int iPersonalityMax, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS], int* piMissingTerm, int* aiTermInputs)
 {
 	double afValues[STacticalFlavors::NUM_SLOTS];
@@ -318,13 +321,15 @@ bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const 
 					fInput = afValues[term.iSlotTerm];
 				else
 				{
-					if (!aTermFlavors[i].bFound)
+					const SOperationalVpInput& input = aTermFlavors[i];
+					if (!input.flavor.bFound || (term.szSubtract && !input.subtract.bFound))
 					{
 						if (piMissingTerm)
 							*piMissingTerm = i;
 						return false;
 					}
-					const int iInput = ReadVpFlavorLayer(aTermFlavors[i], term.eLayer, iPersonalityMax);
+					const int iInput = ReadVpFlavorLayer(input.flavor, term.eLayer, iPersonalityMax,
+						term.szSubtract ? &input.subtract : NULL);
 					if (aiTermInputs)
 						aiTermInputs[i] = iInput;
 					fInput = iInput;
@@ -356,10 +361,15 @@ SVpFlavorLayers ReadVpFlavorLayers(CvPlayer& kPlayer, FlavorTypes eFlavor)
 // Reads each shipped term's flavor from the player and maps them; slots that cannot be read stay neutral.
 void MapPlayerMilitaryFlavors(CvPlayer& kPlayer, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS])
 {
-	vector<SVpFlavorLayers> termFlavors(NUM_OPERATIONAL_VP_TERMS);
+	vector<SOperationalVpInput> termFlavors(NUM_OPERATIONAL_VP_TERMS);
 	for (int i = 0; i < NUM_OPERATIONAL_VP_TERMS; i++)
-		if (OPERATIONAL_VP_TERMS[i].szFlavor)
-			termFlavors[i] = ReadVpFlavorLayers(kPlayer, (FlavorTypes)GC.getInfoTypeForString(OPERATIONAL_VP_TERMS[i].szFlavor, true));
+	{
+		const SOperationalVpTerm& term = OPERATIONAL_VP_TERMS[i];
+		if (term.szFlavor)
+			termFlavors[i].flavor = ReadVpFlavorLayers(kPlayer, (FlavorTypes)GC.getInfoTypeForString(term.szFlavor, true));
+		if (term.szSubtract)
+			termFlavors[i].subtract = ReadVpFlavorLayers(kPlayer, (FlavorTypes)GC.getInfoTypeForString(term.szSubtract, true));
+	}
 	const bool bMapped = ComputeMilitaryFlavors(OPERATIONAL_VP_TERMS, NUM_OPERATIONAL_VP_TERMS, &termFlavors[0],
 		GD_INT_GET(PERSONALITY_FLAVOR_MAX_VALUE), aiFlavors);
 	for (int iSlot = 0; iSlot < STacticalFlavors::NUM_SLOTS; iSlot++)
@@ -3535,9 +3545,14 @@ bool CvTacticalOperationalLoop::EstimateFight(CvTacticalAI& kTactical, const SOp
 			pForecast->iRejectedGarrison = damage.iRemovedGarrison;
 		}
 		stake.fFallShare = AttackFallShare(damage.iCityDamage, damage.iHeal, damage.iRemaining, bCanCapture, damage.iRemoved);
-		stake.afValue[4] = turn.fCityUnit * stake.fFallShare;
+		// fraction of remaining squared damage closed this turn. Factoring out
+		// (1 - damage level) keeps the value defined even at zero HP.
+		const double fDamageLevel = DamageShare(pCity->getDamage(), pCity->GetMaxHitPoints());
+		const double fProjected = fDamageLevel + (1.0 - fDamageLevel) * stake.fFallShare;
+		const double fProgress = stake.fFallShare * ((fProjected + fDamageLevel) / (1.0 + fDamageLevel));
+		stake.afValue[4] = turn.fCityUnit * fProgress;
 		stake.afFull[4] = turn.fCityUnit;
-		stake.fCityProgress = afWeight[OPERATIONAL_WEIGHT_OCCUPATION] * turn.fCityUnit * stake.fFallShare;
+		stake.fCityProgress = afWeight[OPERATIONAL_WEIGHT_OCCUPATION] * stake.afValue[4];
 		const double fFullProgress = afWeight[OPERATIONAL_WEIGHT_OCCUPATION] * turn.fCityUnit;
 
 		CvUnit* pGarrison = pCity->GetGarrisonedUnit();
@@ -5545,7 +5560,7 @@ bool CvTacticalOperationalLoop::CoversFight(const SOperationalBattlefield& execu
 	return pExecuted && pCandidate && plotDistance(*pExecuted, *pCandidate) <= 2;
 }
 
-// V_O counts city progress only when the city falls this turn. V_C is city danger at our city and the target's relief
+// V_O uses the same unweighted siege progress as the fight. V_C is city danger at our city and the target's relief
 // at a unit fight. Covered fights add only their largest destruction, and their exposure stays with their own fights.
 bool CvTacticalOperationalLoop::GatherSituation(const SOperationalTurn& turn, const SOperationalCommandRecord& command,
 	SOperationalSituation& situation)
@@ -5555,7 +5570,7 @@ bool CvTacticalOperationalLoop::GatherSituation(const SOperationalTurn& turn, co
 	const SOperationalBattlefield& field = turn.battlefields[command.iBattlefield];
 	const SOperationalStake& stake = command.stake;
 	const bool bOurCity = field.eCenter == OPERATIONAL_CENTER_OUR_CITY;
-	situation.fCapture = field.eCenter == OPERATIONAL_CENTER_ENEMY_CITY && stake.fFallShare >= 1.0 ? stake.afValue[4] : 0.0;
+	situation.fCapture = field.eCenter == OPERATIONAL_CENTER_ENEMY_CITY ? stake.afValue[4] : 0.0;
 	situation.fSiege = bOurCity ? stake.afValue[4] : stake.afValue[3];
 	double fCovered = 0.0;
 	for (size_t i = 0; i < turn.battlefields.size(); i++)

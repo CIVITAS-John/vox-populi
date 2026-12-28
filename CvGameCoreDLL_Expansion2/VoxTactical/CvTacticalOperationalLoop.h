@@ -92,6 +92,13 @@ struct SVpFlavorLayers
 	SVpFlavorLayers() : bFound(false), iActive(0), iBase(0), iGrand(0), iCustom(-1) {}
 };
 
+// Both operands of one VP term. Single-flavor terms only read the first row.
+struct SOperationalVpInput
+{
+	SVpFlavorLayers flavor;
+	SVpFlavorLayers subtract;
+};
+
 // One term of a military flavor's mapping: one layer of a native VP flavor, or another military slot (iSlotTerm >= 0,
 // szFlavor NULL), with the weight its deviation from 50 carries
 struct SOperationalVpTerm
@@ -101,6 +108,7 @@ struct SOperationalVpTerm
 	eVpFlavorLayer eLayer;
 	int iSlotTerm;
 	double fWeight;
+	const char* szSubtract; // optional second VP flavor, subtracted in the same layer before conversion
 };
 
 // The shipped mapping from VP flavors to the military flavors
@@ -113,13 +121,14 @@ int MapVpFlavor(int iActive, int iPersonalityMax);
 // Reads one VP flavor on the 0 to 100 scale: from the custom value while one is active, otherwise MapVpFlavor.
 int MapVpFlavorRow(const SVpFlavorLayers& flavor, int iPersonalityMax);
 // Reads one layer of a VP flavor on the 0 to 100 scale with 50 neutral.
-int ReadVpFlavorLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int iPersonalityMax);
+int ReadVpFlavorLayer(const SVpFlavorLayers& flavor, eVpFlavorLayer eLayer, int iPersonalityMax,
+	const SVpFlavorLayers* pSubtract = NULL);
 // Computes the military flavors from the terms: 50 plus each term's weight times its input's deviation from 50,
-// rounded and clamped to 0..100; slots without terms are -1. aTermFlavors holds each native term's flavor in term
+// rounded and clamped to 0..100; slots without terms are -1. aTermFlavors holds each native term's inputs in term
 // order. A slot term reads its slot's unrounded value, so slots whose terms are all native go first.
 // Returns false with piMissingTerm set when a term's flavor is missing; aiTermInputs, when set, receives each native
 // term's input.
-bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const SVpFlavorLayers* aTermFlavors,
+bool ComputeMilitaryFlavors(const SOperationalVpTerm* aTerms, int nTerms, const SOperationalVpInput* aTermFlavors,
 	int iPersonalityMax, int (&aiFlavors)[STacticalFlavors::NUM_SLOTS], int* piMissingTerm = NULL, int* aiTermInputs = NULL);
 // Reads one VP flavor of a player from its flavor manager.
 SVpFlavorLayers ReadVpFlavorLayers(CvPlayer& kPlayer, FlavorTypes eFlavor);
@@ -146,7 +155,7 @@ void BlendZoneFlavors(const vector<SOperationalZoneFlavors>& zones, const int (&
 struct SOperationalSituation
 {
 	bool bApplied;      // a fight or Reinforce computed the offsets; Withdraw and Army March use their base row alone
-	double fCapture;    // V_O: enemy city value we can take this turn, 0 unless the city falls
+	double fCapture;    // V_O: unweighted enemy city progress after healing, full value on capture
 	double fKill;       // V_A: enemy unit value we can destroy, plus the largest destruction among covered fights
 	double fSiege;      // V_C: our city value the enemies here can take
 	double fUncovered;  // X_u: exposure our strength share cannot answer
