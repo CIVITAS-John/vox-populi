@@ -250,6 +250,9 @@ protected:
 	void UpdateDangerInternal(const PlotIndexContainer& plotsToIgnoreForZOC, bool bTurnChange, bool bWarChange);
 	bool UpdateDangerSingleUnit(const CvUnit* pUnit, bool bIgnoreVisibility, const PlotIndexContainer& plotsToIgnoreForZOC);
 
+	// the build turn and flags of the plots as one number for the savegame, or -1 if they were never built
+	int GetStateForSave() const;
+
 	bool ShouldIgnorePlayer(PlayerTypes ePlayer);
 	bool ShouldIgnoreUnit(const CvUnit* pUnit, bool bIgnoreVisibility = false);
 	bool ShouldIgnoreCity(const CvCity* pCity, bool bIgnoreVisibility = false);
@@ -261,6 +264,13 @@ protected:
 	PlayerTypes m_ePlayer;
 	bool m_bDirty;
 	int m_iTurnBuilt;
+
+	// parts of the saved state: the flags, and the factor of the build turn. VP64 savegames use the same numbers
+	enum { SAVED_DIRTY = 1, SAVED_VANISHED_UNITS = 2, SAVED_TURN = 4 };
+	bool m_bVanishedUnitsPlaced; //whether the last rebuild put the vanished units on the plots
+	int m_iStateFromSave; //the loaded state until the first rebuild uses it, otherwise -1
+	int m_iTurnLoaded; //the game turn of the last load, otherwise -1
+
 	vector<CvDangerPlotContents> m_DangerPlots; //not serialized!
 	UnitSet m_knownUnits;
 	UnitSet m_vanishedUnits;

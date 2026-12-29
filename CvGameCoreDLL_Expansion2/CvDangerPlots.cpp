@@ -29,6 +29,9 @@ CvDangerPlots::CvDangerPlots(void)
 	: m_ePlayer(NO_PLAYER)
 	, m_bDirty(false)
 	, m_iTurnBuilt(-1)
+	, m_bVanishedUnitsPlaced(false)
+	, m_iStateFromSave(-1)
+	, m_iTurnLoaded(-1)
 	, m_DangerPlots()
 {
 }
@@ -53,6 +56,9 @@ void CvDangerPlots::Uninit()
 	m_ePlayer = NO_PLAYER;
 	m_bDirty = false;
 	m_iTurnBuilt = -1;
+	m_bVanishedUnitsPlaced = false;
+	m_iStateFromSave = -1;
+	m_iTurnLoaded = -1;
 	vector<CvDangerPlotContents>().swap(m_DangerPlots);
 	m_knownUnits.clear();
 	m_vanishedUnits.clear();
@@ -182,9 +188,17 @@ void CvDangerPlots::UpdateDanger()
 	// * new turn (enemy units moved). update both both m_knownUnits / m_vanishedUnits
 	// * dirty flag (war state change, new enemies). update m_knownUnits, keep m_vanishedUnits
 
+	//a player who was dead when the game was loaded can return in a later turn. that is a normal turn change
+	if (m_iTurnBuilt == -1 && m_iStateFromSave != -1 && m_iTurnLoaded != GC.getGame().getGameTurn())
+	{
+		m_iTurnBuilt = m_iStateFromSave / SAVED_TURN;
+		m_iStateFromSave = -1;
+	}
+
 	bool bReload = (m_iTurnBuilt == -1);
 	bool bTurnChange = !bReload && (m_iTurnBuilt != GC.getGame().getGameTurn());
 	bool bWarChange = !bReload && !bTurnChange;
+	bool bRestore = bReload && m_iStateFromSave != -1; //older savegames have no state
 
 	//note: we do not do a dirty check here, that is done in GetDanger()
 
@@ -225,13 +239,21 @@ void CvDangerPlots::UpdateDanger()
 		//second pass
 		if (!plotsWithOwnedUnitsLikelyToBeKilled.empty())
 		{
-			UpdateDangerInternal(plotsWithOwnedUnitsLikelyToBeKilled, false, true); //turn change already processed
+			UpdateDangerInternal(plotsWithOwnedUnitsLikelyToBeKilled, false, !bRestore); //turn change already processed
 		}
 	}
 	else
 	{
 		PlotIndexContainer dummy;
 		UpdateDangerInternal(dummy, bTurnChange, bWarChange);
+	}
+
+	//keep the saved build turn. with the current turn, a player who has yet to move would skip the turn change and its vanished units
+	if (bRestore)
+	{
+		m_iTurnBuilt = m_iStateFromSave / SAVED_TURN;
+		m_bDirty = (m_iStateFromSave & SAVED_DIRTY) != 0;
+		m_iStateFromSave = -1;
 	}
 
 	// Vox Deorum: the complete refresh publishes its staged request.
@@ -287,6 +309,9 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 		m_DangerPlots[i].reset();
 
 	//it's fair to call this function with both turnChange and warChange false! this would be the reload case
+	//with a saved state, use the saved units and not the ones that are visible by now
+	bool bRestore = !bTurnChange && !bWarChange && m_iStateFromSave != -1;
+	m_bVanishedUnitsPlaced = bTurnChange || (bRestore && (m_iStateFromSave & SAVED_VANISHED_UNITS) != 0);
 	UnitSet knownUnitsPrevUpdate = m_knownUnits;
 	if (bTurnChange)
 		m_vanishedUnits.clear();
@@ -319,7 +344,10 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 		int iLoop = 0;
 		for (CvUnit* pLoopUnit = loopPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = loopPlayer.nextUnit(&iLoop))
 		{
-			if (UpdateDangerSingleUnit(pLoopUnit, false, plotsToIgnoreForZOC))
+			if (bRestore && m_knownUnits.find(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID())) == m_knownUnits.end())
+				continue;
+
+			if (UpdateDangerSingleUnit(pLoopUnit, bRestore, plotsToIgnoreForZOC))
 			{
 				if (bTurnChange || bWarChange)
 					m_knownUnits.insert(std::make_pair(pLoopUnit->getOwner(), pLoopUnit->GetID()));
@@ -373,6 +401,18 @@ void CvDangerPlots::UpdateDangerInternal(const PlotIndexContainer& plotsToIgnore
 						m_vanishedUnits.insert(*it);
 				}
 			}
+		}
+	}
+	else if (bRestore && m_bVanishedUnitsPlaced)
+	{
+		for (UnitSet::iterator it = m_vanishedUnits.begin(); it != m_vanishedUnits.end(); ++it)
+		{
+			if (ShouldIgnorePlayer(it->first))
+				continue;
+
+			CvUnit* pVanishedUnit = GET_PLAYER(it->first).getUnit(it->second);
+			if (pVanishedUnit)
+				UpdateDangerSingleUnit(pVanishedUnit, true, plotsToIgnoreForZOC);
 		}
 	}
 
@@ -690,7 +730,17 @@ void CvDangerPlots::Serialize(DangerPlots& dangerPlots, Visitor& visitor)
 {
 	visitor(dangerPlots.m_ePlayer);
 	visitor(dangerPlots.m_knownUnits);
-	visitor(dangerPlots.m_vanishedUnits);
+	//Read and Write handle m_vanishedUnits, which also carries the saved state
+}
+
+/// the build turn and flags of the plots as one number, or -1 if they were never built
+int CvDangerPlots::GetStateForSave() const
+{
+	//a loaded state that was not used yet stays valid
+	if (m_iTurnBuilt == -1)
+		return m_iStateFromSave;
+
+	return m_iTurnBuilt * SAVED_TURN + (m_bVanishedUnitsPlaced ? SAVED_VANISHED_UNITS : 0) + (m_bDirty ? SAVED_DIRTY : 0);
 }
 
 /// reads in danger plots info
@@ -698,6 +748,16 @@ void CvDangerPlots::Read(FDataStream& kStream)
 {
 	CvStreamLoadVisitor serialVisitor(kStream);
 	CvDangerPlots::Serialize(*this, serialVisitor);
+	kStream >> m_vanishedUnits;
+
+	//take the state out of the units again, see Write. NO_PLAYER sorts first
+	m_iStateFromSave = -1;
+	if (!m_vanishedUnits.empty() && m_vanishedUnits.begin()->first == NO_PLAYER)
+	{
+		m_iStateFromSave = m_vanishedUnits.begin()->second;
+		m_vanishedUnits.erase(m_vanishedUnits.begin());
+	}
+	m_iTurnLoaded = GC.getGame().getGameTurn();
 
 	//need to update, after all only the known units were serialized
 	m_bDirty = true;
@@ -710,6 +770,13 @@ void CvDangerPlots::Write(FDataStream& kStream) const
 {
 	CvStreamSaveVisitor serialVisitor(kStream);
 	CvDangerPlots::Serialize(*this, serialVisitor);
+
+	//store the state as a vanished unit of NO_PLAYER, which no real unit can be. this keeps the savegame format
+	UnitSet vanishedUnits = m_vanishedUnits;
+	int iState = GetStateForSave();
+	if (iState != -1)
+		vanishedUnits.insert(std::make_pair(NO_PLAYER, iState));
+	kStream << vanishedUnits;
 }
 
 FDataStream& operator>>(FDataStream& stream, CvDangerPlots& dangerPlots)
