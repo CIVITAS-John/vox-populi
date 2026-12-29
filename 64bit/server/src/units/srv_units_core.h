@@ -230,6 +230,11 @@ const double kWalkQuietDtCapMs = 100.0;
 // shows) counts game turns, not frames: a hold ends once a unit event of turn kHoldTeleportTurns or more after its newest
 // teleport is taken (the unit then at its plot, as before 0971).
 const int32_t kHoldTeleportTurns = 2;
+// Ticket 5802 (UnitsCore::setLateWalks): how long after a switch to mode exe a candidate's first position still opens its
+// walk. A walk under way posts a position every EXE frame; the bridge's listeners go in at the first Lua call after a start
+// with ServerUnits = 0 (the EUI flags call at each plot step), so the first position comes within a plot step [I]; a walk of
+// 20 plots takes about 10 s [I].
+const double kLateWalkWindowMs = 10000.0;
 // Ticket 0973 (unit-server-scene.md 17.7): in mode exe the unit's visual events wait behind its teleport hold, as the EXE's
 // queue B holds them behind the teleport records (under AiSkipVisualDrain for a whole AI phase). While a unit is held, a hide
 // or show (kind 24), an embark or disembark (21), a death in combat (15) or a removal (14) is queued, and so is every later
@@ -378,6 +383,10 @@ struct PosCounters
 	uint64_t rootStops = 0;       // open walks whose root stood (kRootStillPositions still positions after it moved)
 	uint64_t rootStopsLeg = 0;    // of them, stops before a later leg (the walk's current facing, not the end facing)
 	uint64_t rootResumes = 0;     // stood walks whose root moved again before their end (the next leg, a pause's end)
+	// ticket 5802: walks under way at a switch of ServerUnits to 1 (setLateWalks)
+	uint64_t lateCands = 0;       // units whose newest place event at the switches on so far was a kind 12 (could walk on)
+	uint64_t lateWalks = 0;       // of them, walks opened at their first position after the switch (no kind 12 since)
+	uint64_t lateExpired = 0;     // candidates dropped by kLateWalkWindowMs without a position
 	uint64_t stopFramesMax = 0;   // the most drawn frames from a stop to the arrival record that ended its walk or leg
 	uint64_t stopFramesSum = 0;   // their sum (with stopArrivals: the mean)
 	uint64_t stopArrivals = 0;    // arrival records (walk or leg ends) of a stood walk
@@ -489,6 +498,17 @@ public:
 	// batch. The rule: kRootStillUnits above.
 	void setWalkStops(bool on) { m_walkStops = on; }
 	bool walkStops() const { return m_walkStops; }
+	// Ticket 5802 (live-options.md 6.8.3, 6.4): a walk under way when the position source turns exe (ServerUnits switched to 1
+	// in a running game: UnitsHost::unpark). While parked the core takes the feed in mode own and keeps no walk, so a unit
+	// whose walk the EXE still plays had no open walk at the switch: its figures stood and slid along the EXE's root. The
+	// core keeps, in every mode, the units whose newest place event (11, 12, 13, 14, 30; 32 clears all) is a kind 12 and has
+	// had no arrival record since. At the switch to exe those of them within kHoldTeleportTurns game turns of the newest turn
+	// taken are the candidates; a candidate's first position record (not an arrival) within kLateWalkWindowMs of the switch's
+	// first batch, with no place event of the unit since the switch, opens its walk as a kind 12 would (the controller's
+	// `move`, AnimFeed::lateMove; its arrival or F9 ends it). On by default; off: main's rule (the tests' off row). A fault
+	// fix (D255: no key).
+	void setLateWalks(bool on) { m_lateWalks = on; }
+	bool lateWalks() const { return m_lateWalks; }
 	// Ticket 5502 (fork #60 again; unit-server-scene.md 24): a walking unit's drawn heading follows the root the frame draws.
 	// buildList notes, per listed unit and frame, (1) the root an extra gave without a heading while the scene has the EXE's
 	// root for the unit (a walk under way: ShipsMoored's fade out of and into a port), and (2) the yaw of an extra's heading.
@@ -697,6 +717,14 @@ private:
 	// F9's end of a walk (ticket 0974: one function for the frame bound and the turn bound): arrive, the unit at its plot
 	void quietEnd(int64_t key, PosState& s);
 	uint64_t m_holdLineAt = 0;        // ticket 0971: the hold counters' sum at the last turn line
+	// ticket 5802 (setLateWalks)
+	void notePlace(const SrvFeed::Event& e);
+	void openLateWalk(int64_t key, PosState& s, const SrvFeed::UnitRecord& r, uint32_t seq);
+	bool m_lateWalks = true;
+	std::map<int64_t, int32_t> m_lastWalked;   // units whose newest place event is a kind 12 with no arrival since: its turn
+	std::set<int64_t> m_lateCand;     // the candidates of the last switch to exe
+	double m_lateT0 = -1;             // the clock of the first batch after that switch (-1: none yet)
+	int32_t m_anyTurn = -1;           // the newest game turn of a unit event taken (any mode)
 	bool m_posExe = false;
 	std::map<int64_t, PosState> m_pos;
 	PosCounters m_pc;
@@ -747,6 +775,9 @@ struct Env
 	c5r::gamefs::GameFiles gf;
 	std::unique_ptr<c5m::TableSource> db;
 	std::wstring exe, install;
+	// Ticket 5801: a second connection of its own to the same database, for a thread that reads while another uses `db`; may
+	// be empty (a test's environment: the opener then makes a whole second one). Any thread.
+	std::function<std::unique_ptr<c5m::TableSource>(std::string& why)> dbAgain;
 };
 // Opens an environment over the unit database `dbPath` (called on the render thread and on the pre-check's worker: each
 // call makes its own objects). False: why names the input.

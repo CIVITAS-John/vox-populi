@@ -38,6 +38,7 @@
 //     drop ... (<reason>) ...: units drawn twice (D118)". 0 (not reported: no compositor, an older one) and 1 (can drop)
 //     never act, nor does any state while the bit is 0 or not latched.
 #pragma once
+#include "../render/srv_latch_ring.h"   // ticket 5730
 #include "shell_shared.h"
 #include <cstddef>
 #include <cstdint>
@@ -107,8 +108,14 @@ public:
 	// both bits: it could not drop the EXE's mask draws, and the shadows would be cast twice. Kept over configure().
 	virtual void setUnitShadow(bool wanted, int64_t qpc);   // virtual: srv_render_scene.cpp calls it (the class comment below)
 	bool unitShadowBit() const { return m_shadowBit; }
+	// Ticket 5730 (UnitHandOver below): ServerUnits switched in the running game while the writer is on. off: both bits
+	// cleared at once and nothing more written, whatever the calls below say (no loss: nothing is counted or LOUD); on: the
+	// start-up rule from the next drawn frame. The counters are kept. The same value again: nothing.
+	virtual void setLive(bool on, int64_t qpc);
+	bool live() const { return !m_liveOff; }
 	// The section's mode block (VPSHELL_MODE(header)); null: detached, the state is kept but nothing is written.
 	void attach(VPShellMode* block) { m_block = block; }
+	const VPShellMode* block() const { return m_block; }   // ticket 5730: the units' hand-over samples its latch
 
 	virtual void onLoadBegin(int64_t qpc);             // the feed's kLoadBegin (Scene::unitFeed)
 	virtual void onFrame(bool ready, int64_t qpc);     // after each drawn frame (Scene::draw, after the units' scene pass)
@@ -172,7 +179,178 @@ private:
 	bool m_shadowBit = false;        // bit 4 as written
 	uint32_t m_maskPassedAtSet = 0;  // passedSetUnitMask when bit 4 was last latched with both bits
 	bool m_maskBaseKnown = false;
+	bool m_liveOff = false;          // ticket 5730: switched off in the running game
 	ModeCounters m_c;
+};
+
+// ---- ticket 5730: the hand-over of the units, ServerUnits switched in a running game ----
+// research/06-tooling-and-workflows/live-options.md 6.4. Header only, so that every program with the scene links it.
+//
+// The compositor drops every unit draw of the EXE in frame P exactly when the latch of Present P - 1 has VPMODE_UNITS: at
+// once in the first such frame, with no hold per key as for the models (srv_model_r5.h). So in a hand-over the server
+// draws the units in a frame exactly when the newest latch older than the frame (srv_latch_ring.h) has the bit. The
+// shadow mask follows each shadow-tap slot's own flag (Scene::unitShadowStep) and needs no rule here.
+//
+// Without a switch serverDraws() is true and nothing is sampled: the scene draws as before.
+//
+// It checks itself over every frame of a hand-over and kWatchFrames frames after it: the sample of Present P's latch says
+// that frame P has ended and, when the one before it is Present P - 1's, which word the EXE's draws of P obeyed.
+class UnitHandOver
+{
+public:
+	static const int kWatchFrames = 4000;   // over a minute at 60 frames a second
+	struct Counters
+	{
+		int64_t checked = 0, both = 0, neither = 0;   // frames: compared, drawn by the EXE and the server, by neither
+		int64_t unchecked = 0;                        // frames with a latch not sampled, or not drawn by the server's loop
+		// frames with a shadow map bound: compared, the units' mask cast by both, by neither
+		int64_t shadowChecked = 0, shadowBoth = 0, shadowNeither = 0;
+	};
+
+	// Switched on (from: the EXE draws) or off (from: the server draws). Again while a hand-over runs: it turns round.
+	void begin(bool on)
+	{
+		m_state = on ? kToServer : kToExe;
+		m_unlatched = m_bitSeen = false;
+		m_haveCleared = !m_latches.empty();
+		m_clearedAt = m_latches.empty() ? 0u : m_latches.newest().present;
+		m_watch = kWatchFrames;
+		m_used = true;
+	}
+	// No compositor answers (no section, or none that ever latched): nobody to hand over to, the switch is at once
+	void atOnce(bool on)
+	{
+		m_state = on ? kServer : kExe;
+		m_watch = 0;
+		m_used = true;
+	}
+	bool active() const { return m_state == kToServer || m_state == kToExe || m_watch > 0; }   // samples are wanted
+	bool toServer() const { return m_state == kToServer; }
+	bool toExe() const { return m_state == kToExe; }
+	bool atExe() const { return m_state == kExe; }
+	bool used() const { return m_used; }
+
+	// A sample of the compositor's latch (any time; the same Present twice is one latch). both / neither: frame `present`
+	// was drawn so (present - 1's latch ruled it).
+	void latch(uint32_t present, uint32_t word, bool& both, bool& neither)
+	{
+		both = neither = false;
+		const bool pair = !m_latches.empty() && m_latches.newest().present + 1u == present;
+		const bool exe = !m_latches.empty() && !(m_latches.newest().word & VPMODE_UNITS);
+		if(!m_latches.add(present, word))
+			return;
+		if(active())
+		{
+			if(m_state == kServer || m_state == kExe)
+				--m_watch;   // the frames after the hand-over: its own are all checked, however long the opening takes
+			const Frame& f = m_frame[present % kFrames];
+			if(!pair || !f.set || f.present != present)
+				m_c.unchecked++;
+			else
+			{
+				both = f.drew && exe;
+				neither = !f.drew && !exe;
+				m_c.checked++;
+				m_c.both += both ? 1 : 0;
+				m_c.neither += neither ? 1 : 0;
+			}
+		}
+		if(m_state != kToExe || (m_haveCleared && present == m_clearedAt))
+			return;
+		if(word & VPMODE_UNITS)
+			m_unlatched = false;   // the compositor read the word before the bit was cleared
+		else if(!m_unlatched)
+		{
+			m_unlatched = true;
+			m_unlatchedAt = present;
+		}
+	}
+
+	// Whether the server draws the units in the frame with the id `frame` (the camera block's frameStamp)
+	bool serverDraws(uint32_t frame)
+	{
+		const srvrender::LatchRing::Latch* l = m_latches.before(frame);
+		bool r = m_state == kServer;
+		if(m_state == kToServer || m_state == kToExe)
+			r = l ? (l->word & VPMODE_UNITS) != 0 : m_state == kToExe;   // no older latch sampled: as before the switch
+		if(active())
+		{
+			m_now = l ? l->present + 1u : frame;   // the Present that ends the frame, whatever its id is (srv_model_r5.h)
+			Frame& f = m_frame[m_now % kFrames];
+			f.present = m_now;
+			f.drew = r;
+			f.set = true;
+		}
+		return r;
+	}
+	// After that frame's draw. ready: the unit scene drew or could have drawn it; modeBit: the writer's unit bit now. A
+	// switch on is over, and the rules of before decide again, once the server drew a frame whose latch is newer than the
+	// bit by two Presents: the one before it may have read the word before the bit (off and on again within a frame).
+	void frameDone(bool ready, bool modeBit)
+	{
+		if(!active())
+			return;
+		Frame& f = m_frame[m_now % kFrames];
+		f.drew = f.drew && ready;
+		if(m_state != kToServer || !modeBit || m_latches.empty())
+		{
+			m_bitSeen = false;
+			return;
+		}
+		const uint32_t newest = m_latches.newest().present;
+		if(!m_bitSeen)
+		{
+			m_bitSeen = true;
+			m_bitAt = newest;
+		}
+		else if(f.drew && newest - m_bitAt >= 2u)
+		{
+			m_state = kServer;
+			m_watch = kWatchFrames;
+		}
+	}
+	// The frame's shadow map: slotDropped = its slot says the EXE's unit mask was dropped; cast = the server added its own
+	void shadow(bool slotDropped, bool cast)
+	{
+		if(!active())
+			return;
+		m_c.shadowChecked++;
+		m_c.shadowBoth += (!slotDropped && cast) ? 1 : 0;
+		m_c.shadowNeither += (slotDropped && !cast) ? 1 : 0;
+	}
+	// Switched off, and the latch has lacked the bit for two Presents: the EXE draws the units and no frame of the server
+	// with them is on its way. The caller still waits for the last shadow slot with the flag.
+	bool left() const { return m_state == kToExe && m_unlatched && m_latches.newest().present - m_unlatchedAt >= 2u; }
+	void ended() { m_state = kExe; }
+	// A load clears the bit by its own rule: the frames after a finished hand-over are no longer a switch's
+	void loadBegins()
+	{
+		if(m_state == kServer || m_state == kExe)
+			m_watch = 0;
+	}
+	const Counters& counters() const { return m_c; }
+	const char* name() const
+	{
+		static const char* const k[] = {"server", "to-server", "to-exe", "exe"};
+		return k[(int)m_state];
+	}
+
+private:
+	enum State { kServer = 0, kToServer, kToExe, kExe };   // who draws the units
+	struct Frame
+	{
+		uint32_t present = 0;
+		bool drew = false, set = false;
+	};
+	static const uint32_t kFrames = 16;
+	State m_state = kServer;
+	srvrender::LatchRing m_latches;
+	Frame m_frame[kFrames];
+	uint32_t m_now = 0;
+	bool m_haveCleared = false, m_unlatched = false, m_used = false, m_bitSeen = false;
+	uint32_t m_clearedAt = 0, m_unlatchedAt = 0, m_bitAt = 0;
+	int m_watch = 0;
+	Counters m_c;
 };
 
 // The factory: srv_units_mode.cpp registers it at static initialisation; RegisterModeWriterFactory and MakeModeWriter are

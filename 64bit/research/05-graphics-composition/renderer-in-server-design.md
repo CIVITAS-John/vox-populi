@@ -674,7 +674,7 @@ The fix of the load deadlock above (lead-0673's option (a), MC #11169; worker-06
   (both modes). Held: no wait (or the wait ends), nothing acquired, no server world in that frame (never an older one),
   CSV kind 5 `held` (`taken_f` 0), one `LOUD: lockstep: held_skip: the server holds frame F for EXE inputs (reasons
   0x... names): not waited for (X ms until the hold was seen), no server world in this frame (held run: n frames, t ms)`
-  line per held frame, `held_skip` in the 1 s line, `heldSkips` in the publish block. A lockstep frame not held ends the
+  line per held frame *(until ticket 5947, 2026-12-22; now see 3.2.1a)*, `held_skip` in the 1 s line, `heldSkips` in the publish block. A lockstep frame not held ends the
   run ("held run ended at frame F: n frames held, t ms"). A run longer than `lockstep_hung_ms` (the EXE presenting
   meanwhile) is a fault. **Corrected 2026-11-28 (ticket 0880):** the run's time is counted over its lockstep frames only.
   A frame without a lockstep UpdateViews (the strategic view, a leader screen) pauses the clock, and the next held frame
@@ -727,6 +727,20 @@ asked for: lead-0673's call.
 **Not verified.** One load of one save at 30 fps (uncapped, other saves, a map change in play and the laptop not run).
 The number of held_skip lines in a bigger load is not measured (one per EXE frame while the fog holds); a stuck hold
 logs every frame until its fault (`lockstep_hung_ms`, 30 s), seen only on the stand-in. *(A map change in play: 3.2.2.)*
+
+#### 3.2.1a Which held frame is LOUD (ticket 5947, 2026-12-22) [C code; the numbers from 1521 kept logs]
+
+Every load holds its first frames, so the LOUD line stood at every start and every load and said nothing. Now (`shell/composite/lk_quiet.h`,
+`lkquiet::Hold`, all bounds at its head):
+- **A map load's hold** (the camera block's `gridSeq` is not the one of the last frame drawn exactly) is quiet up to its bound of COUNTED time (the
+  run's clock, 0880/0997), then LOUD once a second: **10 s** while the reasons name the missing field (`VPHOLD_NO_FIELD`), **3 s** for every other reason.
+  A second load during the hold begins its own time. Measured: field holds Tiny at most 2.6 s (42 loads), 128x80 4.5 s (6), 180x94 5.6 s (113, oldpc);
+  fog holds at most 0.7 s in over 400 starts, while the four known faults lasted 9.1, 9.7, 10.2 and 10.5 s: 7, 7, 8 and 8 LOUD lines under the rule.
+- **A hold in play**, or one while no load is known (`gridSeq` 0): LOUD at the first frame, then once a second. No kept product log has one.
+- The run's end line is always written and ends `; reasons ...; a map load's ordinary hold (ticket 5947)` or `; reported above (ticket 5947)`.
+  A quiet line never holds the word LOUD: the acceptance's readers look for the bare word.
+- At most 60 LOUD lines a process as they come, then one a minute (`lkquiet::Lines`; a hold of ten hours: 660). `held_skip` in the 1 s line, the STUCK
+  fault at `lockstep_hung_ms` and the CSV are unchanged.
 
 #### 3.2.2 The reload deadlock: the terrain's field gate (beta 3 / cand4, 2026-11-23) [C code; L live, both sides]
 

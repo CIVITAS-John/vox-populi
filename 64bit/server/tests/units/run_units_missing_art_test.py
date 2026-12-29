@@ -6,9 +6,10 @@
     python -I server/tests/units/run_units_missing_art_test.py --bin DIR/bin      (or DIR/bin-asan)
 
 A unit type whose database has no art (NoArtRow, NoMembers) does not end the game at load (LOUD, listed, not drawn); a
-row the database has that fails (ModelNotFound) keeps D125's route (research/06-tooling-and-workflows/
-fork23-crash-at-game-start.md section 8). Checks:
-1. every case passes (exit 0, "N of N cases passed", N >= 6, no FAIL);
+row the database has that fails (ModelNotFound) is left out with one LOUD line since ticket 5859 (2026-12-20, D377), and
+keeps D125's route only for at least 8 such rows that are more than half of the rows with art, or every row with art
+(research/06-tooling-and-workflows/fork23-crash-at-game-start.md sections 8 and 9). Checks:
+1. every case passes (exit 0, "N of N cases passed", N >= 9, no FAIL);
 2. negative: an unknown case name exits 2 ("no case matches");
 3. negative: without C5R_GAME_DIR / C5R_EXE the program exits 99 (never a skip).
 Exit 0 every check passed, 1 a check failed, 2 usage (no binary, no install named).
@@ -52,7 +53,7 @@ def main():
     cp = run(exe, [], env)
     out = cp.stdout + cp.stderr
     m = re.search(r'^test_units_missing_art: (\d+) of (\d+) cases passed$', cp.stdout, re.M)
-    ok = cp.returncode == 0 and m is not None and m.group(1) == m.group(2) and int(m.group(2)) >= 6 and 'FAIL' not in cp.stdout
+    ok = cp.returncode == 0 and m is not None and m.group(1) == m.group(2) and int(m.group(2)) >= 9 and 'FAIL' not in cp.stdout
     ok = ok and len(re.findall(r'^CASE \S+ PASS$', cp.stdout, re.M)) == int(m.group(2))
     check('every_case_passes', ok, out)
     if ok:

@@ -148,6 +148,27 @@ bool g_installedMinimap = false;      // the current generation's install has th
 bool g_minimapTried = false;          // the current generation's install was asked for the minimap (not retried in it)
 UiBridge::MinimapStats g_mmStats;
 
+// ---- ticket 5729: the arc's and the path's showing, and which of their records go to the server (main thread only) -------
+struct OvlInit : UiBridge::OverlaySeen
+{
+	OvlInit() { shown = -1; events = notPosted = skipped = 0; }
+};
+OvlInit g_ovlSeen[UiBridge::kOvlCount];
+bool g_ovlHeld[UiBridge::kOvlCount];           // true: the EXE draws it, its records are not posted
+bool g_pathKeep = true;                        // with the path held: the newest path is kept
+Record g_pathKept[kPathMaxNodes];              // its records (one of count 0 for an empty path)
+int g_pathKeptCount = 0;
+
+// An event of overlay o: shown 1, 0, or -2 = the showing stays as it was. True when its record is posted.
+bool OvlEvent(int o, int shown)
+{
+	UiBridge::OverlaySeen& s = g_ovlSeen[o];
+	++s.events;
+	if (shown != -2) s.shown = shown;
+	if (g_ovlHeld[o]) ++s.notPosted;
+	return !g_ovlHeld[o];
+}
+
 // The units' last positions, for the arrival record: (player, unit) -> x, y, z bits. Open addressing, linear probing;
 // cleared at a new InGame environment and when three quarters full (counted).
 enum { kLastCap = 8192 };             // a power of two
@@ -308,6 +329,9 @@ int Listener(lua_State* L)
 	const int n = lua_gettop(L);
 	for (int i = 0; i < n && i < 4; ++i) PackArg(L, i + 1, i, r);
 	if (n > 4) r.flags |= kFlagMoreArgs;
+	// ticket 5729: the arc's and the path's hide and show (the whole bridge's listeners, or the path install's)
+	if (r.kind == kKindRemoveAllArrows && !OvlEvent(UiBridge::kOvlArc, 0)) return 0;
+	if (r.kind == kKindDisplayMovement && !OvlEvent(UiBridge::kOvlPath, r.a[0] != 0 ? 1 : 0)) return 0;
 	Emit(r);
 	return 0;
 }
@@ -478,6 +502,7 @@ int ArrowWrapperCall(lua_State* L)
 	else
 	{
 		if (++g_arrowCalls <= (uint32_t)kArgLogLines) LogArgs(L, kArrowEvent, g_arrowCalls);
+		const bool post = OvlEvent(UiBridge::kOvlArc, 1);   // ticket 5729: the original shows the arc below, whatever the arguments
 		Record r;
 		memset(&r, 0, sizeof(r));
 		bool ok = nargs == 4;
@@ -485,7 +510,7 @@ int ArrowWrapperCall(lua_State* L)
 			ok = WholeArg(L, i + 2, -2147483648.0, 2147483647.0, &r.a[i]);
 		if (!ok)
 			++g_astats.badArgs;
-		else
+		else if (post)
 		{
 			r.kind = kKindSpawnArrow;
 			++g_astats.spawns;
@@ -538,6 +563,7 @@ int RemoveArrowsListener(lua_State* L)
 		InterlockedIncrement((volatile LONG*)&g_stats.wrongThread);
 		return 0;
 	}
+	if (!OvlEvent(UiBridge::kOvlArc, 0)) return 0;   // ticket 5729
 	Record r;
 	memset(&r, 0, sizeof(r));
 	r.kind = kKindRemoveAllArrows;
@@ -649,6 +675,18 @@ int PathReadBody(lua_State* L)
 
 int PathListenerBody(lua_State* L);
 
+// Ticket 5729: one record of a path update (first: the update's first): posted, or kept in the place of the kept path
+void PathEmit(Record& r, bool first, bool post)
+{
+	if (post)
+	{
+		Emit(r);
+		return;
+	}
+	if (first) g_pathKeptCount = 0;
+	if (g_pathKeptCount < kPathMaxNodes) g_pathKept[g_pathKeptCount++] = r;
+}
+
 // UIPathFinderUpdate(path): the path's records (kKindPathNode), the tests' answers in their bits. Timed (the cost of the
 // listener inside the EXE's raise: the MC's condition, 2026-11-18).
 int PathListener(lua_State* L)
@@ -674,6 +712,12 @@ int PathListenerBody(lua_State* L)
 	if (!OnMainThread())
 	{
 		InterlockedIncrement((volatile LONG*)&g_stats.wrongThread);
+		return 0;
+	}
+	const bool post = OvlEvent(UiBridge::kOvlPath, -2);   // ticket 5729
+	if (!post && !g_pathKeep)
+	{
+		++g_ovlSeen[UiBridge::kOvlPath].skipped;
 		return 0;
 	}
 	PathRead rd;
@@ -728,7 +772,7 @@ int PathListenerBody(lua_State* L)
 		if (an.tested && an.cursorAttack) ++g_pathStats.attacks;
 		if (an.tested && an.cursorSwap) ++g_pathStats.swaps;
 		++g_pathStats.empty;
-		Emit(r);
+		PathEmit(r, true, post);
 		return 0;
 	}
 	for (int i = 0; i < n; ++i)
@@ -751,7 +795,7 @@ int PathListenerBody(lua_State* L)
 		r.a[2] = (int32_t)bits;
 		r.a[3] = (int32_t)g_pathUpdate;
 		++g_pathStats.nodes;
-		Emit(r);
+		PathEmit(r, i == 0, post);
 	}
 	return 0;
 }
@@ -1510,11 +1554,14 @@ bool WriteMinimapBlock(void* mainSection, const MinimapBroadcast& m, uint32_t wr
 }
 
 // ---- ticket 5206 (a): the loaded map's plots from the camera block's grid (proxy_ui_bridge.h) ---------------------------
-bool MapSizeFromGrid(uint32_t gridValid, uint32_t samplesX, uint32_t samplesY, int* w, int* h)
+bool MapSizeFromGrid(uint32_t gridValid, int32_t wrapX, uint32_t samplesX, uint32_t samplesY, int* w, int* h)
 {
 	*w = *h = 0;
 	if (gridValid != 1 || samplesX < 64 || samplesY < 5 * 64 || samplesX % 64 != 0 || samplesY % 64 != 0) return false;
-	const uint32_t cols = samplesX / 64, rows = samplesY / 64 - 4;   // 2 margin rows north and south (4.11)
+	// 2 margin rows north and south (4.11); on a map that does not wrap 2 margin columns left and right too (ticket 5922)
+	const uint32_t margin = wrapX == 1 ? 0 : 4;
+	if (samplesX / 64 <= margin) return false;
+	const uint32_t cols = samplesX / 64 - margin, rows = samplesY / 64 - 4;
 	if (cols > 256 || rows > 256) return false;
 	*w = (int)cols;
 	*h = (int)rows;
@@ -1618,6 +1665,152 @@ MinimapRouteOut MinimapRoute::Step(const MinimapRouteIn& in)
 	return out;
 }
 
+// ---- ticket 5729: the owner of an overlay (proxy_ui_bridge.h) ------------------------------------------------------------
+OverlayOwner::OverlayOwner() { Start(false); }
+
+void OverlayOwner::Start(bool serverDraws)
+{
+	m_server = serverDraws;
+	m_changed = m_option = m_haveOption = m_seenReady = m_ready = false;
+	m_lost = m_lostSaid = m_notReadySaid = m_holding = m_holdSaid = m_holdLongSaid = false;
+	m_lostAt = m_optionAt = m_holdAt = 0;
+	m_events = m_quiet = m_changes = m_startWait = 0;
+}
+
+OverlayOwnerSay OverlayOwner::Step(const OverlayOwnerIn& in)
+{
+	OverlayOwnerSay say = kOwnQuiet;
+	m_changed = false;
+	m_ready = in.ready;
+	if (in.events != m_events)
+	{
+		m_events = in.events;
+		m_quiet = 0;
+	}
+	else if (m_quiet < (uint32_t)kOwnQuietFrames)
+		m_quiet++;
+	if (!m_haveOption || in.option != m_option)
+	{
+		m_haveOption = true;
+		m_option = in.option;
+		m_optionAt = in.now;
+		m_seenReady = m_lost = m_lostSaid = m_notReadySaid = false;
+	}
+	if (in.ready)
+	{
+		m_seenReady = true;
+		m_lost = m_lostSaid = false;
+	}
+	bool want = false;
+	if (in.option && m_server)
+	{
+		want = true;
+		if (!in.ready && !m_seenReady)
+		{
+			// ticket 5732: a start with the option on whose pass never came. Nobody has drawn the overlay since the start, so
+			// the game gets it at once, shown or not: no frame can have it twice. The server takes it when its pass comes.
+			if (m_startWait < (uint32_t)kOwnStartFrames) m_startWait++;
+			if (m_startWait >= (uint32_t)kOwnStartFrames && in.now - m_optionAt >= (uint32_t)kOwnNotReadyMs)
+			{
+				m_server = false;
+				m_changed = true;
+				m_changes++;
+				m_notReadySaid = true;   // this line says it
+				m_holding = m_holdSaid = m_holdLongSaid = false;
+				return kOwnStartNotReady;
+			}
+		}
+		else if (!in.ready)
+		{
+			if (!m_lost)
+			{
+				m_lost = true;
+				m_lostAt = in.now;
+			}
+			want = in.now - m_lostAt < (uint32_t)kOwnLostMs;
+			if (!want && !m_lostSaid)
+			{
+				m_lostSaid = true;
+				say = kOwnReadyLost;
+			}
+		}
+	}
+	else if (in.option)
+	{
+		want = in.ready;
+		if (!want && !m_lostSaid && !m_notReadySaid && in.now - m_optionAt >= (uint32_t)kOwnNotReadyMs)
+		{
+			m_notReadySaid = true;
+			say = kOwnNotReady;
+		}
+	}
+	if (want == m_server)
+	{
+		m_holding = m_holdSaid = m_holdLongSaid = false;
+		return say;
+	}
+	if (in.shown == 0 && m_quiet >= (uint32_t)kOwnQuietFrames)
+	{
+		m_server = want;
+		m_changed = true;
+		m_changes++;
+		m_holding = m_holdSaid = m_holdLongSaid = false;
+		return want ? kOwnToServer : kOwnToExe;
+	}
+	if (!m_holding)
+	{
+		m_holding = true;
+		m_holdAt = in.now;
+	}
+	if (say != kOwnQuiet) return say;
+	if (!m_holdSaid && in.now - m_holdAt >= 1000)   // not for the few frames every change takes
+	{
+		m_holdSaid = true;
+		return kOwnHeld;
+	}
+	if (!m_holdLongSaid && in.now - m_holdAt >= (uint32_t)kOwnHeldMs)
+	{
+		m_holdLongSaid = true;
+		return kOwnHeldLong;
+	}
+	return kOwnQuiet;
+}
+
+OverlaySeen GetOverlaySeen(Overlay o) { return g_ovlSeen[o]; }
+
+bool OverlayPosting(Overlay o) { return !g_ovlHeld[o]; }
+
+void SetPathKeep(bool on)
+{
+	g_pathKeep = on;
+	if (!on) g_pathKeptCount = 0;
+}
+
+void SetOverlayPosting(Overlay o, bool on)
+{
+	if (on == !g_ovlHeld[o]) return;
+	Record r;
+	memset(&r, 0, sizeof(r));
+	r.kind = o == kOvlArc ? kKindRemoveAllArrows : kKindDisplayMovement;   // a[0] 0: hidden
+	Emit(r);
+	g_ovlHeld[o] = !on;
+	if (o != kOvlPath) return;
+	if (on && g_pathKeptCount == 0)
+	{
+		// no path since the listener began to keep them: an empty one, so that no path of an earlier time is shown
+		r.kind = kKindPathNode;
+		r.a[0] = -1;                       // the mouse plot: not known (-1, -1)
+		r.a[3] = (int32_t)++g_pathUpdate;
+		Emit(r);
+	}
+	for (int i = 0; on && i < g_pathKeptCount; ++i)
+	{
+		Record k = g_pathKept[i];
+		Emit(k);
+	}
+	g_pathKeptCount = 0;
+}
+
 void SetFrameHook(void (*onFrame)())
 {
 	g_frameHook = onFrame;
@@ -1691,6 +1884,11 @@ bool OnLuaEntry(lua_State* L)
 	// environment (a new game or load) forgets the units' last positions.
 	FlushPositions(g_stats.drains + 1, false);
 	if (otherEnv) LastClear();
+	if (otherEnv || silent)   // ticket 5729: what this environment showed before, or while nobody listened, is not known
+	{
+		g_ovlSeen[kOvlArc].shown = g_ovlSeen[kOvlPath].shown = -1;
+		g_pathKeptCount = 0;
+	}
 	InstallCtx c;
 	memset(&c, 0, sizeof(c));
 	c.full = g_enabled != 0;
@@ -1958,6 +2156,13 @@ void ResetForTest()
 	g_installedMinimap = false;
 	g_minimapTried = false;
 	memset(&g_mmStats, 0, sizeof(g_mmStats));
+	for (int o = 0; o < kOvlCount; ++o)   // ticket 5729
+	{
+		g_ovlSeen[o] = OvlInit();
+		g_ovlHeld[o] = false;
+	}
+	g_pathKeep = true;
+	g_pathKeptCount = 0;
 	LastClear();
 }
 }  // namespace UiBridge

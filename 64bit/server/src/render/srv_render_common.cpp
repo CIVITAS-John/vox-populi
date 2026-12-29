@@ -540,7 +540,13 @@ bool LogSync(DWORD ms)
 	if(s_mode != kModeWriter || GetCurrentThreadId() == GetThreadId(s_thread))
 		return true;
 	const ULONGLONG end = GetTickCount64() + ms;
-	AcquireSRWLockExclusive(&s_qLock);
+	// ticket 6034: the limit holds for the lock too (a thread that failed while it held it never gives it back)
+	while(!TryAcquireSRWLockExclusive(&s_qLock))
+	{
+		if(GetTickCount64() >= end)
+			return false;
+		Sleep(1);
+	}
 	const unsigned long long target = s_seqQueued;
 	bool ok = true;
 	SetEvent(s_wake);

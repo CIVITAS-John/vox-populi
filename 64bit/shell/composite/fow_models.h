@@ -26,7 +26,8 @@
 // named reason, never a silent skip): a pattern refusal, no usable white view, the proxy's base-layer refusal, a write
 // whose old value does not match, a slot texture that cannot be opened or a local texture that cannot be made, an
 // access violation, no mask within fow_models_wait_ms of map frames (ticket 0491: and at least 60 map frames presented, else
-// within the slow-load bound fow_models_wait_ms x 6, for an EXE still loading): the view and FOWAnim are put back, consumerState
+// within the slow-load bound fow_models_wait_ms x 6, for an EXE still loading; ticket 5784: the time between two map frames
+// counts at most 1000 ms, so a standstill of the main thread is not the server's delay): the view and FOWAnim are put back, consumerState
 // FAILED with failReason and failText in the section (the server's fog fails its install: the report, the popup, the
 // end of the game), one LOUD line. Without the white mask (VP64SHELL_WHITE not set: WhiteFogMask = 0) the model fog is
 // OFF (today's dark-red models), not a failure. The server stopping (STOPPED) puts the white view back (counted, LOUD once
@@ -40,6 +41,7 @@
 // switch to load the cloud base), fow_models_wait_ms (30000), fow_models_stale_ms (2000), fow_models_late_loud_ms (30000;
 // 0 = never LOUD; ticket 0415), fow_models_trace (0: 1 = one
 // CSV row per map frame into shell_composite.fowmodels.csv), fow_models_test (test only: a synthetic EXE in this DLL),
+// fow_models_test_lines (test only, 0 = off, needs fow_models_test: so many ordinary log lines at the install; ticket 5949),
 // fow_models_section (test only: another section name); ticket 0394: fow_models_shift (1; 0 = the mask's own window, the
 // comparison arm), fow_models_fill (edge | zero | unseen | seen: the strip's value; edge = the nearest known texel past
 // the server's rim), fow_models_verify (0; 1 = diagnostic: the moved mask read back against the mask built for that

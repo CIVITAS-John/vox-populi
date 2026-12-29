@@ -39,6 +39,8 @@
 //                                          (z 0.6) and an orange unit (z 0.3) overlapping
 //                                ui      : back buffer without depth, the usual alpha-blended UI
 //                                misc    : 64x64 offscreen target, cleared (stand-in for shadow/reflection lists)
+//   --draw-thread              (ticket 5712, with --game) every frame's lists are recorded and run by a thread of their
+//                              own, joined before Present: the immediate context has one user at a time, not one thread
 //   --order LIST               comma list of clear,terrain,units,ui (default terrain,clear,units,ui)
 //   --vary 0|1                 1 = per frame: terrain before or after the clear, and 0-3 misc lists at random
 //                              positions, so list indices change frame to frame (default 0)
@@ -60,6 +62,9 @@
 //                              Present, Present1 and ResizeBuffers, as RTSS does; ends with exit 1 when it cannot
 //   --fake-hooker-retake S     at S seconds the stand-in takes those functions back over the composite's jumps (fork #14)
 //   --fake-hooker-restore S    at S seconds (after the retake) it writes back what the retake overwrote
+//   --set-live KEY=VALUE@S     (ticket 5670, up to 4) at S seconds the host calls the composite's VPShell_SetLive(KEY,
+//                              VALUE) from its render thread, as the proxy's live apply does from the game's thread;
+//                              logs "set-live: KEY=VALUE at S s returned R"
 //   --occluded-sleep MS        sleep after an occluded Present (default 16; 0 on a hidden desktop, where every
 //                              Present reports DXGI_STATUS_OCCLUDED, to run at full rate)
 // Issue 3007 (a fake EXE camera for shell_composite.dll's camera read; see FakeExeInit):
@@ -76,7 +81,7 @@
 //   --fake-exe-bad tds|sig|mz|pe|soi  a TimeDateStamp of no known build, one wrong pattern byte, no MZ, e_lfanew past 4 KB,
 //                              or (4964) the build's stamp with another SizeOfImage (the DLL must refuse; mz and pe: 3013)
 //   --fake-cam-bad KIND        issue 3013: one broken piece of camera state (null-app: g_Civ5App 0; bad-vptr: GVS+0x48 is
-//                              not the FCamera vtable; unmapped-app: g_Civ5App = 0x10, the read faults; views0 / views9:
+//                              not the FCamera vtable; unmapped-app: g_Civ5App in reserved memory, the read faults; views0 / views9:
 //                              g_NumViews out of range; wrap: a wrap view that is not a +-period copy; grid-not-ready)
 //   --format rgb10a2           (issue 3013) a back-buffer format the .shot dump does not support
 // Issue 3304 (lockstep; with --fake-exe):
@@ -120,6 +125,7 @@
 #include <math.h>
 #include <vector>
 #include <algorithm>
+#include <thread>
 #include "VSHostUi.h"
 #include "PSHostUi.h"
 #include "exe_camera.h"
@@ -171,6 +177,7 @@ struct Opts
 	double churn = 0;
 	bool deferred = false;
 	bool game = false;
+	bool drawThread = false;   // ticket 5712: each game frame's D3D11 calls on a thread of their own
 	wchar_t order[128] = L"terrain,clear,units,ui";
 	int vary = 0;
 	int mt = 1;
@@ -184,6 +191,8 @@ struct Opts
 	wchar_t fakeHooker[MAX_PATH] = L"";   // ticket 0877: --fake-hooker PATH (shell\tests\fake_hooker.cpp, built as RTSSHooks.dll)
 	double fakeHookerRetake = 0;          // --fake-hooker-retake S
 	double fakeHookerRestore = 0;         // --fake-hooker-restore S
+	struct SetLive { char key[48]; int value; double at; bool done; } setLive[4];   // ticket 5670: --set-live KEY=VALUE@S
+	int setLiveN = 0;
 	char label[64] = "run";
 	wchar_t summary[MAX_PATH] = L"";
 	wchar_t logPath[MAX_PATH] = L"";
@@ -346,6 +355,20 @@ static void FakeHookerFrame(double el)
 		restored = true;
 		StepFn f = (StepFn)GetProcAddress(g_fakeHooker, "FakeHook_Restore");
 		Log("fake hooker: restore at %.2f s: %d functions given back (its Present detour ran %ld times)", el, f ? f() : -1, calls ? calls(0) : -1);
+	}
+}
+
+// Ticket 5670: each --set-live at its time (render thread, between two Presents): the composite's live entry point.
+static void SetLiveFrame(double el)
+{
+	typedef int(__cdecl * SetLiveFn)(const char*, int);
+	for (int i = 0; i < O.setLiveN; ++i)
+	{
+		auto& e = O.setLive[i];
+		if (e.done || el < e.at) continue;
+		e.done = true;
+		SetLiveFn f = g_dllModule ? (SetLiveFn)GetProcAddress(g_dllModule, "VPShell_SetLive") : nullptr;
+		Log("set-live: %s=%d at %.2f s returned %d", e.key, e.value, el, f ? f(e.key, e.value) : -99);
 	}
 }
 
@@ -816,7 +839,14 @@ static bool FakeExeInit()
 	*(uint32_t*)(g_fakeGvs + VPCAM_GVS_VIEWMODE) = 1;
 	// issue 3013: broken camera state the DLL must report (never read as OK)
 	if (FO.camBad == CB_NULL_APP) *(uint32_t*)FA(VPCAM_VA_APP) = 0;                         // NO_GVS
-	if (FO.camBad == CB_UNMAPPED_APP) *(uint32_t*)FA(VPCAM_VA_APP) = 0x10;                  // app+0xC0 = 0xD0: access violation
+	if (FO.camBad == CB_UNMAPPED_APP)
+	{
+		// Reserved, never committed: the read is an access violation. Not a small number (0x10 until ticket 5973): MSVC's x86 ASan
+		// registers a DLL's thread variables as globals at their TLS offsets, so it calls addresses near 0 poisoned and reports first.
+		void* gone = VirtualAlloc(nullptr, 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+		if (!gone) { Log("fake EXE: reserving the unmapped g_Civ5App failed %u", GetLastError()); return false; }
+		*(uint32_t*)FA(VPCAM_VA_APP) = (uint32_t)(uintptr_t)gone;
+	}
 	if (FO.camBad == CB_BAD_VPTR) *(uint32_t*)(g_fakeGvs + VPCAM_GVS_FCAMERA) = (uint32_t)(uintptr_t)FA(VPCAM_VA_PROJ); // BAD_GVS
 	// grid constants of the Tiny ground-truth map (56 x 36 plots, wraps)
 	static const float h2w[16] = { 63.9986f, 0.000938416f, 0, 0,  32.0f, 64.0019f, 0, 0,  0, 0, 0, 0,  32.0007f, 128.0033f, 0, 1 };
@@ -984,6 +1014,18 @@ static int ParseArgs()
 		else if (!wcscmp(a, L"--fake-hooker")) wcsncpy_s(O.fakeHooker, v, _TRUNCATE);   // ticket 0877
 		else if (!wcscmp(a, L"--fake-hooker-retake")) O.fakeHookerRetake = _wtof(v);
 		else if (!wcscmp(a, L"--fake-hooker-restore")) O.fakeHookerRestore = _wtof(v);
+		else if (!wcscmp(a, L"--set-live") && O.setLiveN < 4)   // ticket 5670: KEY=VALUE@S
+		{
+			auto& e = O.setLive[O.setLiveN];
+			wchar_t k[48] = L"";
+			if (swscanf_s(v, L"%47[^=]=%d@%lf", k, (unsigned)_countof(k), &e.value, &e.at) == 3)
+			{
+				size_t c;
+				wcstombs_s(&c, e.key, k, _TRUNCATE);
+				e.done = false;
+				++O.setLiveN;
+			}
+		}
 		else if (!wcscmp(a, L"--size")) swscanf_s(v, L"%ux%u", &O.w, &O.h);
 		else if (!wcscmp(a, L"--pos")) swscanf_s(v, L"%d,%d", &O.x, &O.y);
 		else if (!wcscmp(a, L"--bb")) swscanf_s(v, L"%ux%u", &O.bbW, &O.bbH);
@@ -1043,6 +1085,7 @@ static int ParseArgs()
 			else if (!wcscmp(a, L"--allow-fullscreen")) O.allowFullscreen = true;
 			else if (!wcscmp(a, L"--deferred")) O.deferred = true;
 			else if (!wcscmp(a, L"--game")) O.game = true;
+			else if (!wcscmp(a, L"--draw-thread")) O.drawThread = true;
 			else if (!wcscmp(a, L"--fake-exe")) FO.on = true;
 			else if (!wcscmp(a, L"--fake-uv")) FO.uv = true;
 			else if (!wcscmp(a, L"--fake-cam-move-after-uv")) FO.moveAfterUv = true;
@@ -1275,6 +1318,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 		if (O.seconds > 0 && el > O.seconds) break;
 		if (O.load == 1 && frame == O.loadFrames) LoadCompositeDll("after device creation (frame N)");
 		FakeHookerFrame(el);   // ticket 0877: --fake-hooker-retake / --fake-hooker-restore (nothing otherwise)
+		SetLiveFrame(el);      // ticket 5670: --set-live (nothing otherwise)
 
 		if (O.scenario)
 		{
@@ -1326,7 +1370,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 		FakeUvFrame(frame);   // issue 3304: --fake-uv (nothing otherwise)
 		if (g_rtv && O.game)
 		{
-			GameFrame((float)el, frame);
+			// ticket 5712: one caller at a time (joined), but not the thread of UpdateViews and Present
+			if (O.drawThread) std::thread([&] { GameFrame((float)el, frame); }).join();
+			else GameFrame((float)el, frame);
 			if (FO.depthDump[0] && !g_depthDumped)
 			{
 				static double nextLook = 0;

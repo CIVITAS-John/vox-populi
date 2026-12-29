@@ -247,6 +247,8 @@ void SectionSink::init()
 	VPTrigInit(m_section, gen, (uint32_t)GetCurrentProcessId());
 	m_taken = VPTRIG_TAKEN_UNDECIDED;   // R9: every generation is decided anew (the shell answers as it decided once)
 	m_seenState = VPTRIG_ROUTES_NONE;
+	m_fightUs = m_standUs = 0;   // tickets 5798, 5819: VPTrigInit has cleared the words
+	m_givenUpSeen = VPTRIG_READER(m_section)->givenUpCount;   // ticket 5794: what was given up before is an older game's
 	if(m_requireRouteS)
 		VPTrigAskRouteS(m_section);
 }
@@ -302,6 +304,41 @@ void SectionSink::pollRouteS()
 	if(m_taken == VPTRIG_TAKEN_YES && (st == VPTRIG_ROUTES_DISARMED || st == VPTRIG_ROUTES_NOT_ARMED))
 		decide(VPTRIG_TAKEN_REFUSED, "LOUD: units: " + head + ": DISARMED by the shell (its watchdog, a part's fault or its "
 		                                                       "unload): no further trigger record is sent");
+}
+
+void SectionSink::fightTime(double step)
+{
+	if(!m_section || !std::isfinite(step) || step < 0)
+		return;
+	m_fightUs += step * 1e6;
+	VPTrigPublishFightTime(m_section, static_cast<int64_t>(m_fightUs));
+}
+
+void SectionSink::standTime(double ms)
+{
+	if(!m_section || !std::isfinite(ms) || ms <= 0)
+		return;
+	m_standUs += ms * 1e3;
+	VPTrigPublishStand(m_section, static_cast<int64_t>(m_standUs));
+}
+
+void SectionSink::unseenFrame(int64_t frameId)
+{
+	if(m_section)
+		VPTrigPublishUnseen(m_section, frameId);
+}
+
+void SectionSink::takeGivenUp(std::vector<uint32_t>& ids)
+{
+	if(!m_section || !m_requireRouteS)
+		return;
+	uint32_t got[VPTRIG_GIVEN_UP_RING];
+	uint32_t lost = 0;
+	const uint32_t n = VPTrigTakeGivenUp(m_section, m_gen, m_givenUpSeen, got, lost);
+	ids.insert(ids.end(), got, got + n);
+	if(lost)
+		m_lines.push_back("LOUD: units: route S (R10, generation " + std::to_string(m_gen) + "): " + std::to_string(lost) +
+		                  " fight(s) the shell let go were overwritten before this frame read them: they are drawn to their own end");
 }
 
 bool SectionSink::takeLine(std::string& line)

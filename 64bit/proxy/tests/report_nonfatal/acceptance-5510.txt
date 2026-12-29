@@ -1,0 +1,26 @@
+Ticket 5510: the other callers of the shared non-fatal report tail (5414's follow-up)
+Branch task-5510-nonfatal-callers; account B; 2026-12-22/23. No game, no live run. Pin 90095357a.
+
+1. Changed: proxy_combat_hold.cpp, proxy_effect_player.cpp, proxy_sound_exec.cpp, proxy_route_s.cpp: ReportThread's inline tail
+   is a call of ProxyReport::ReportNonFatal with the caller's own prefix, failure text, log and flush. proxy_report.h/.cpp:
+   NonFatalSink's last field noBoxLine; with Input::noBox (route S after the server's end, 5928) the function logs that line after
+   the report's lines, flushes and returns false without a popup, as route S's own tail did. The other callers never set noBox.
+2. Failing first: the new source checks on main 7bcb6df51's sources: 18 of 31 pass; the 13 red ones are 3 in each of the four files
+   and route S's 5928 check, which now asks for the shared tail. On the branch 31/31.
+3. Desk place START #56408, 2026-12-23 00:33-00:40 EST, at 737c6bd51 (gap5510.sh):
+     route     test_route_s 9/9 (16 s)              combat    test_combat_hold 15/15 (18 s)
+     effect    test_effect_player 12/12 (12 s)      sound     test_sound_exec 12/12 (13 s)
+     nonfatal  test_report_nonfatal 39/39 (43 s): unit 118/118 clang-cl -m32, 115/115 MSVC x86 ASan
+     proxy     build_proxy.py OK (77 s)
+     rt        test_proxy_rt 265/265 (125 s), beside a server built from 22af921ca (same pin, the same wire and shared files)
+     faults    red: the script's source copy lacked render/src/shaders, so nothing was built and no fault was tried
+4. Planted faults in proxy_report.cpp, desk place START #56428, 2026-12-23 00:45 EST, at d26e1774e, unit plain only (63 s):
+     popup-without-a-box  the no-box branch never taken       found, 12 red checks
+     no-line              the no-box line not logged          found, 9 red checks
+     no-flush             no flush after the no-box line      found, 6 red checks
+   Every red check is one of the unit's "legacy route-s no box" cases.
+5. What "the same lines" means: the unit runs its own verbatim copies of the old tails and the shared function on the same Input
+   and stub helper and compares the lines byte for byte but for the report folder's path, which differs in every run.
+   Of report.txt only that it exists is compared; popup-summary.txt whole.
+6. Not verified: no live run; no report of a real refusal or of a server's end was provoked in the game. main, merged after the
+   place, changed one line of options/src/vp64_options.cpp and tests under the proxy: not built again together.

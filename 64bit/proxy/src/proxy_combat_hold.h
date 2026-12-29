@@ -41,6 +41,7 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "proxy_fight_bounds.h"   // 5798
 #include "vp_exe_build.h"  // the builds' identities (no address)
 
 namespace ProxyCombatHold
@@ -68,6 +69,9 @@ const DWORD kHalfMax = 64u << 20;
 const DWORD kLimitMs = 12000;     // the EXE's fight limit
 const DWORD kLimitAirMs = 20000;  // ... when an air figure takes part
 const DWORD kGraceMs = 2000;      // the watchdog drops a hold at the limit plus this
+// Ticket 5798: every bound counts on the three clocks of proxy_fight_bounds.h (the server's fight time, the running time of
+// 5778, and how long the server's fight clock stands), which say when a fight is lost and why the numbers are what they are.
+using ProxyFightBounds::kStandstillMs;
 const int kMaxHolds = 64;         // holds at once (one per visualised fight still playing; stock plays one per unit)
 
 enum State
@@ -88,19 +92,33 @@ void SetSinks(LogFn log, ReportFn report);
 // Ticket 4783 (route S arms as one, proxy_route_s.h): the report alone (the common state takes the hold's reason into
 // its one report), and the watchdog's sink: called on the main thread for each hold the watchdog drops.
 void SetReportSink(ReportFn report);
-// afterMs: since the take; started: the server had started the fight (its per-fight bound fired), else the outer bound.
+// afterMs: since the take in running time (5783: without the standstills of 5778, which the hold's own line names apart);
+// started: the server had started the fight (its per-fight bound fired), else the outer bound.
 typedef void (*WatchdogFn)(uint32_t eventId, DWORD afterMs, bool started);
 void SetWatchdogSink(WatchdogFn watchdog);
 // Ticket 5257: the same sink with the bound that fired named (route S's line names it). When set, it is called INSTEAD of
 // the plain sink above. stalledMs: for kBoundStalled, the time since the last start or end of any hold (else 0).
 enum WatchdogBound
 {
+	// each on the clocks of proxy_fight_bounds.h (5798)
 	kBoundOuter = 0,    // never started by the server: the outer bound (limit + grace) x (1 + queue position) from the take
 	kBoundStarted = 1,  // started by the server: its own bound, limit + grace from the start
 	kBoundStalled = 2   // never started: the stalled-queue bound (5257), limit + grace after the last start or end of any hold
 };
 typedef void (*WatchdogBoundFn)(uint32_t eventId, DWORD afterMs, int bound, DWORD stalledMs);
 void SetWatchdogBoundSink(WatchdogBoundFn watchdog);
+// Ticket 5778: called on the main thread, in the frame where a bound is due and before it is judged: reads the server's
+// waiting messages (the sound executor's step: OwnerEnd, FightStarted), which the frame's chain reads only after OnFrame.
+// A fight whose end waits is then dropped by that end, not by the watchdog. NULL = none.
+typedef void (*EndsReaderFn)();
+void SetEndsReader(EndsReaderFn reader);
+// Ticket 5798: the server's fight clock in microseconds (VPTrigFightTime of the trigger section), -1 = not told. Called once
+// per frame on the main thread. NULL = not told.
+typedef int64_t (*FightTimeFn)();
+void SetFightTime(FightTimeFn fightTime);
+// Ticket 5819: the time in microseconds that the server's fights stood behind a leader's screen (VPTrigStandTime), 0 = never or
+// not told. Called as the fight clock's. NULL = not told.
+void SetStandTime(FightTimeFn standTime);
 
 // ---- arming ---------------------------------------------------------------------------------------------------------
 // What the hold needs of the running EXE, resolved by the binding (TargetOf, through the build table) or given by a
@@ -144,6 +162,9 @@ void SetTestEndMs(DWORD endMs);
 // The watchdog's limit for every hold, in ms before the grace (kLimitAirMs: see the .cpp, "the watchdog's limit").
 void SetLimitMs(DWORD limitMs);
 State CurrentState();
+// Ticket 5783: the held fights the server played to their end (the drops by an OwnerEnd with played = true) in this proxy
+// load. Route S lets a later lost fight go only when one has ended since the last (proxy_route_s.h). Any thread.
+long FightsPlayed();
 
 // ---- the take, the end, the drop -------------------------------------------------------------------------------------
 // After the EXE served a carried combat call (the thread that served it): eventId = the event id the EXE returned.
@@ -208,6 +229,7 @@ long UnknownStarts();           // FightStarted for an id without a hold
 long DropsOuter();              // watchdog drops by the outer bound (never started); counted in DropsWatchdog too
 long DropsStalled();            // 5257: watchdog drops by the stalled-queue bound; in DropsWatchdog too, not in DropsOuter
 long NotTaken();                // 5238: carried combat calls while the take gate was closed (no hold taken)
+long Standstills();             // 5778: standstills moved past while a hold was held
 long ReleasedNotTaken();        // 5238: holds released because the gate closed or reopened after their take
 int Held();                     // holds in the table now
 }  // namespace Test

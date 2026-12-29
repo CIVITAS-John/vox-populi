@@ -40,6 +40,10 @@ void SetHooks(const Hooks& h);
 // The drain's frame Lua hook (main thread).
 void OnFrame(lua_State* L);
 enum { kOpenEveryFrames = 60 };
+// Ticket 5734: one more frame function behind this one, on every call of OnFrame whatever the reload did (the in-game
+// options menu, proxy_vp64_menu.cpp, which sets it while the DLL loads; before any frame, so no lock). NULL = none. It gets
+// the same state and keeps the hook's rules (every Lua call in protected mode).
+void SetNextFrame(void (*onFrame)(lua_State* L));
 
 struct Stats
 {

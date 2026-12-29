@@ -41,6 +41,10 @@ exists"). Run with the same `--mods-dir`/`--mod` pair.
 Parallelism: headless runs already run in parallel (each has its own run dir), so DLL-only questions need no GUI
 instances at all. More on the host and why the 64-bit server is modelled on it: `../03-dll-engine-boundary/headless-host.md`.
 
+**Allowed victories, both hosts (5771, 2026-12-18):** a spec's `"victories"` list names the only victories allowed, `[]` allows none, a spec without the
+field allows all. `c5h` always did this [C: its `HHNewGame.cpp` sets every type true or false]; the x64 server (`server/run_server.py`) does since ticket
+5771 [L, `server/evidence/5771/`], and before it ignored the list and allowed all five. Check a run: the server log's `victories:` line, or `Game.IsVictoryValid(id)` in a Lua probe.
+
 ### Setup note: antivirus exclusions for the harness (2026-11-10)
 
 [L] On 2026-11-10, between 02:26 and 02:28, Windows Defender quarantined the harness stand-in
@@ -347,12 +351,43 @@ snapshot event), `research/sources/memory-notes/n5-run-plan.md`.
 Tool: `tools/instances/provision.py` (usage in `tools/instances/README.md`). It applies the 3.7 checklist; nothing
 was launched, no EXE from a copy was run. Evidence: `tools/harness/evidence/1106/`.
 
-**Which `steam_api.dll` (2026-12-13, ticket 5545).** Every instance on the workstation and every testbed copy still
-runs on the test copies' own `steam_api.dll`. A copy on oldpc or the laptop can be put on Valve's own file
-(`provision.py set-steam NAME --api valve`, D334; never on the workstation, where `instance.py` refuses it). Moving the
-D162 journey and the multiplayer smoke to such copies, the testbed's new modpack profile `modpack551` for network games,
-and what still waits (the owner's Steam sign-in on oldpc, the owner's choice for the workstation's game places) are in
-[multi-client-on-one-machine.md](multi-client-on-one-machine.md) section 13.
+**Which `steam_api.dll` (2026-12-18, ticket 0937; replaces the paragraph of 2026-12-13, ticket 5545).** Every instance on
+the workstation (all 21 read by hash on 2026-12-18 `[C]`), the release journeys that run on them, and every testbed copy
+outside a granted job (by 5545's records) run on the test copies' own `steam_api.dll`, which is not Valve's file. A copy
+on oldpc or the laptop can be put on Valve's own file (`provision.py set-steam NAME --api valve`, D334; never on the
+workstation, where `instance.py` refuses it). Two runs have passed that way `[L]`: one whole D162 journey on oldpc
+(2026-12-13) and a two-client LOCAL NETWORK game up to turn 1 between oldpc and the laptop (2026-12-18). Each copy was
+put back afterwards. The workstation has no such route yet; that choice is the owner's. Details, and the testbed's
+modpack profile `modpack551` for network games: [multi-client-on-one-machine.md](multi-client-on-one-machine.md)
+section 13.
+
+**Valve's file as a test machine's normal state (ticket 5752, 2026-12-18; tried on oldpc `tb2-551`
+2026-12-19, there and back; no copy stands on it yet).** Until oldpc's copies move, the paragraph above describes every copy.
+- **Which copies.** The host file's key `steam_api` (`valve` or `gbe`, the old library; both hosts say `gbe` today) decides
+  what `commission.py create-instances` makes. `steam_api_old_copies` names one copy on each machine that stays on the old
+  library for RenderDoc: `tb2-55` on oldpc, `tb1-55` on the laptop. RenderDoc gets into the game through our wrapper on
+  steam_api.dll, and nothing of ours may stand between the EXE and Valve's library (D334). `[C]`
+- **Moving an existing copy.** `commission.py set-steam NAME --api valve` verifies every file, converts, verifies again and
+  seals; the record holds the SHA-256 of `instance.json`, the install manifest and steam_api.dll before and after. The seal
+  matters: after a reboot the runner repairs a copy from its sealed store, and a converted copy that was not sealed has no
+  source there for Valve's file. `--api gbe` is the way back. `[C]`
+- **Normal state against one job's conversion.** `instance.json` records `steam.standing`. On such a copy a job's
+  `provision.py set-steam --api valve` succeeds and changes nothing, and its `--api gbe` is refused. A copy that one job
+  converted for itself keeps the old rules. **A branch without this change does not know the record: its way back would
+  undo the normal state**, so a branch that converts copies merges `main` first. `[C]`
+- **What needs Steam.** Only jobs that start the game EXE. No headless program or DLL of ours names steam_api.dll, so the
+  headless series run without a Steam client `[C]`.
+- **The trial `[L]`** (oldpc `tb2-551`, VP 5.5.1, EXE 4390913, 2026-12-19): converted, verified and sealed in about 2 min; a headless job and the D162
+  journey release-basic (64 of 64 steps) passed on it with a signed-in Steam client; then back on the old library, the whole copy equal by hash.
+  After a journey `set-steam --api gbe` alone does not give back the same bytes (`instance.json` carries the `set-dll` history, `.pre` files stay in
+  `gbe-off`): a list taken before and put back by hash does. Not proven: the repair after a reboot, a real refusal, the overlay's effect on times.
+  Results: [trial.md](../../server/evidence/5752/trial.md).
+- **Timing.** Valve's file brings Steam's overlay into the game, and its effect on turn times was not measured (the MC's
+  decision, 2026-12-18). New baselines for windowed runs start the day a copy moves, every record names the library, and
+  no windowed time is compared across that day.
+A claim with `--ticket` (run_pair's) is refused inside a testbed job, which has neither the queue store nor git's `main`
+(2026-12-16, `[L]` oldpc and laptop); jobs there claim copies without a ticket under their own owner (job0934's journey,
+job5545's mp side; section 13.11).
 
 What a copy is (profile `mods548`) [C, files]:
 - `install\` = pure_vp minus the old run logs, `CvMiniDump_*.dmp`, the three `.lnk`, `CvAssert.log`, `Callstack.log`,
@@ -1117,6 +1152,77 @@ release driver's `-ia` step on master (`release-driver.md` W7.2 row 11). Evidenc
     fixed input of `tools/d10/tests/test_savecmp.py`, and changing a byte would change what the test compares. Not code, so not in 5509 (child (b) of 5419, the scripted batch): the Markdown files
     under `tools/` and `tools/harness/assets/dialogs/templates.json` (its `source` fields name the screenshots the
     templates were cut from), `tools/release/releases/Release-5.4.8.json`, `tools/testbed/bases.json`.
+    (Updated 2026-12-15, ticket 5419: the Markdown files and `templates.json` now carry the placeholder; `bases.json` and
+    `Release-5.4.8.json` keep the literal for the reasons in 6.2b.)
+- **6.2b The user folder path in research and the tools' documents (ticket 5419, 2026-12-15) [C: git grep counts].**
+  Ticket 5419 (account B, branch of impl-5419) replaced the user folder path in its touches, research/ without
+  `sources/` and the tools' documents and defaults, in three commits, each with the export check (PASS) and the
+  privacy greps of runbook 6.4 (0 added hits):
+  - Placeholder: `%USERPROFILE%` (the runbook's notation); `$env:USERPROFILE` in PowerShell fences and `PS>` lines;
+    in bash scripts (`.sh`) outside single quotes `$USERPROFILE` for drive forms and `$HOME` for `/c/...` forms; the
+    Claude projects folder name becomes `C--Users-<user>-...`. Evidence scripts are records: most name worktrees
+    that are gone, and a Python one with `%USERPROFILE%` in a string does not run unchanged.
+  - Kept verbatim, with the reason per file in `evidence/5419/kept.tsv` (273 files): machine-written logs and run
+    records in research evidence (`.log`, `.txt`, `.json`, `.jsonl`, `.out`, `.csv`, `.tsv`, the runs' `server.cfg`,
+    the release driver's `validated-report.md`; 268 files; MC-B #44277 on 0136, the ticket's condition 3); two quoted
+    passages in notes (a `pool.py list` output in `d-drive-load.md` 10.2, an owner message quoted in
+    `07-architecture-decisions/architect-2026-11-15-metrics-ledger-epic.md`); one example shim log line in
+    `tools/harness/native/README.md`; `tools/testbed/bases.json` (MC-B #44277: some of its `src` paths are used on
+    the testbed machines, where `%USERPROFILE%` names another folder; a change needs `commission.py` to expand each
+    item on its own machine, with tests); `tools/release/releases/Release-5.4.8.json` (its path fields need
+    `tools/release/descriptor.py` `_path` to expand the variable, which refuses a path that is not absolute today; the
+    ticket's last batch, after the beta 9 take). The two d10 test saves of 6.2a are binary and untouched.
+  - Counts (git grep `-I -i`, drive, `/c/` and projects-folder forms), main 0f0f7d01b before, the branch after
+    batch 3: whole repository 3004 files / 27,277 lines -> 2,871 / 27,008; research outside `sources/` 388 / 1,903
+    -> 270 / 1,719 (notes 12 / 45 -> 2 / 4; evidence 376 / 1,858 -> 268 / 1,715); tools outside evidence 18 / 99 ->
+    3 / 14. Replaced: 11 notes (49 places), 108 evidence scripts (76 `.sh`, 31 `.py`, 1 `.ps1`; 144 places), 15
+    Markdown files under `tools/` (83 places), `templates.json` (7).
+  - Outside 5419's touches, left for a follow-up ticket (counts on the branch after batch 3): server 1,218 files,
+    tools evidence 537, perf 310, shell 258, render 111, ipc 81, ops 23, docs 19 (ticket 5616), tracker 10, models 7,
+    deps 5, proxy 4, the root `STATUS.md` and `evidence/` 1 each. Most of these are evidence logs and run records
+    too. `research/sources/` (13 files) stays verbatim by AGENTS.md section 1.
+  - Method: `evidence/5419/sweep.py` (`count`, `list --class`, `apply --dry-run`, `--skip FILE:LINE`); runbook 6.4c.
+  - 2026-12-17, ticket 5618 part 1 (account B, merged by the MC): the path replaced 1:1 in 715 machine-written
+    evidence and log files outside research/ (perf/evidence 261, shell/evidence 255, render/evidence 111, ipc/results 81,
+    models/evidence 6, ops/exports 1), by `C:/c5-64bit-work/5618/apply5618.py` (sweep.py apply skips machine-written logs);
+    export check PASS. Left: server/evidence/, proxy/, tools/ evidence, Release-5.4.8.json with descriptor.py's `_path`,
+    and 26 non-evidence files (list in tracker/issues/5618-*.md): ticket 5697 [C].
+  - 2026-12-21, ticket 5616 (account A, branch task-5616-user-path-sweep-docs): docs/ done. At main 05dabc21e docs/ held
+    the path in 19 files (all Markdown: handoffs, setup steps, briefs; none a verbatim source quote, none machine-written)
+    and 62 lines of the export check's `user-path` rule (`check.py --rev <rev> --repo-paths`); `sweep.py apply -- docs`
+    made 69 replacements; after it 0 files and 0 `user-path` findings under docs/ [C]. Trap: `sweep.py` puts
+    `$env:USERPROFILE` only in fences tagged `powershell`/`pwsh`/`ps1`/`ps` and on `PS>` lines; an untagged fence under a
+    "PowerShell:" label and a ```` ```bash ```` fence inside a `.md` get `%USERPROFILE%`, which neither shell expands.
+    Two such lines (WORKER-ACCOUNT-SETUP.md section 2) were fixed by hand: read the dry-run's PowerShell and bash
+    lines in Markdown before applying. docs/OPTIONS.md and epic-0042's brief, held by open claims and left out of the
+    touches, held no path at that commit.
+  - 2026-12-21, ticket 5697 (account B): the rest except `server/evidence/`. 7 evidence and note files in `proxy/proof/`,
+    `tools/instances/evidence/0396/` and `tools/harness/native/README.md` (27 places), the 26 files (test data keeps the
+    shape of a path and names the neutral account `someone`; tools take the user folder from `Path.home()` or
+    `os.path.expanduser`), and `Release-5.4.8.json`: `descriptor.py` reads a leading `%USERPROFILE%/` as the user folder,
+    `raw` keeps the file's text, `--field` prints the path expanded [C]. Every default is the same path as before on the
+    workstation (old and new module values compared) [L]. 5618's driver was gone with its scratch folder; the new one is
+    committed: `evidence/5697/apply5697.py` (`apply`, `check` = proof that only the path text differs). Left:
+    `server/evidence/` (1,217 files in 37 ticket folders, part 3), `proxy/tools/run_proxy_game.py` line 112 (a live
+    default in a code file, outside 5697's evidence-only touch), and folders no part names: `tools/d10`, `tools/harness/evidence`,
+    `tools/x64-dll`, `tools/i0b`, `tools/drift`, `perf/` outside `perf/evidence/`, `tracker/`, `evidence/0304`.
+  - 2026-12-21, ticket 5910 (account B, part 3): `server/evidence/` (1,218 files in 37 folders), `tools/d10/evidence`,
+    `tools/harness/evidence`, `tools/i0b`, `tools/drift` and `tools/x64-dll/evidence`: 1,747 files, 24,463 places, by
+    `apply5697.py`; `run_proxy_game.py`'s default is `Path.home() / "Documents" / "civ5-headless"`, the same folder [C].
+    The export check's `user-path` findings there fell from 24,372 to 6, all left on purpose: four files whose SHA-256
+    is recorded in other evidence files, and 6.2a's two binary saves (list in
+    `tracker/issues/5910-user-path-sweep-part3.md`). Of the "Left" list above, `perf/`, `tracker/` and `evidence/0304` remain.
+    Trap, closed by ticket 5915 (2026-12-21): a path glued to a compiler switch (`/IC:\Users\...`, 96 places in 8 build logs)
+    was missed by `sweep.py` and the export check's `user-path` rule. Both now match a drive or `/c/` path behind a one-letter
+    switch, `/F?`, `-isystem`, `-imsvc`, `-iquote`, `/external:I` and `/LIBPATH:` [C: `tools/export/tests/test_check_glued_switch.py`].
+    Before, the check saw the forward-slash form only through its macOS rule (`/Users/<name>` behind the colon).
+    Two more forms closed by ticket 5932 (2026-12-22): a user path directly behind a line break or tab written out in a JSON or
+    Python string (`\n`, `\r`, `\t` as text), and `/home/<name>` directly behind a switch (`-L/home/...`, `/I/home/...`; of the
+    one-letter switches with a slash only `/I`, because `/d/home/<name>` is a folder on a drive). `sweep.py` had no `/home/`
+    form at all; it now finds it and writes `/home/<user>` (`$HOME` in a bash script) [C: `tools/export/tests/test_check_escaped_newline.py`].
+    Not matched on purpose: a users-folder path with neither a drive nor a leading slash (`"Users\\<name>\\..."`, two
+    result.json files of `research/sources/probe-logs/`): it reads like any relative folder. Not matched either: macOS's
+    `/Users/<name>` behind a switch (`-I/Users/...`; no place in the tree).
 - `pool.py`: one claim file per instance under `<default root>/_pool/claims/` (`C5_POOL_DIR`), created with
   O_CREAT|O_EXCL (with 8 concurrent claimers of one instance exactly one wins, test). No claim is made on an instance
   with a live process (the state file's pid with its create time, or any process whose image lies in the instance
@@ -1583,3 +1689,75 @@ a script reads `running` from its JSON, not the exit code.
 **Snapshots without the owner's folder:** `C5_GAME_USER_DIR=<a kept folder> provision.py snapshot OUT` lists pure_vp and
 the top of the Steam install and never opens the owner's My Games tree (D380); before and after the copy: no differences.
 Without that variable the command lists that tree and hashes three files in it.
+
+**c5h-551-old, VP 5.5.1 on EXE build 4390913, for the tier's oldexe stage** (ticket 5626, impl-5626, 2026-12-20; in the C:
+instances root since 20:37 EST, first made on `F:/c5-instances`). Why: the oldexe stage (`tools/release/tiers/stages/oldexe.py`, release-basic, product route, D202) had
+no instance in beta 9 [L, 5569 item 61, 2026-12-16 05:51-06:06]: every build-4390913 instance in the pool was VP 5.4.8
+(c5h-a..i `mods548`, c5h-mpk `modpack548`), the stage took the pool's default profile `mods548`, and the original stage then
+skipped "instance c5h-a lacks the release's mods ['(1) Community Patch (v 152)']" (`stages/instance.py` `mods_check`).
+Made by `tools/instances/evidence/5626/make551old.sh` (every path explicit; `dry` prints the plan, 14 s): `provision.py
+--root F:/c5-instances create c5h-551-old --profile mods551 --exe-build 4390913 --source-install <pure_vp install> --vp-tree
+<vp-Release-5.5.1> --dll <keep/vp-release/dlls/vp551-ia> (5b131612...) --user-src F:/c5-64bit-work/5626/user --gbe-dir
+<_tools/gbe-release-x32> --import-wrapper --min-free-gb 60` through `quietlock.py run`, then `verify --full`, `collisions` and
+the snapshot pair with `C5_GAME_USER_DIR` on the kept user source. The EXE is pure_vp's own (stamp `0x546CD0A8`, SizeOfImage
+`0x06519000`, 16,982,584 B; no build overlay, no copy of 26577625; D200/D202/D218). 13,109 install files (202 of pure_vp's
+replaced by the 5.5.1 tree's) and 2,166 mod files, 8,228,078,869 B, port 47606.
+Made [L, 2026-12-20 08:42-08:58 EST, 994 s; five builds and test runs shared F:, which made its 730 first folders in 7 min;
+without them the 8.2 GB go in about 5 min]: `verify --full` ok (13,312 install and 2,170 user files, 15,485 hashed, 8,224,674,490
+B, 40 s, no error, no warning), `collisions` none, snapshots before and after equal. Manifest: profile mods551, EXE 4390913, VP
+Release-5.5.1, DLL `5b131612...`. `pool.py claim --exe-build 4390913 --profile mods551` takes it [L].
+**Trap:** the three ini files of `--user-src` come from a VP 5.5.1 test instance through `prep_user.py` (it points
+`LastMapScript` at the source folder, so `create`'s own rewrite lands it in the new instance), never from the owner's My Games.
+**Picking it:** since 5626 the stage asks the pool for the take's VP release itself (`--exe-build 4390913 --profile mods551` for
+a `Release-5.5.1` take, by `instance.py` `vp_of_tag`), so nothing has to be named; `C5_RELEASE_OLDEXE_INSTANCE` still wins. When
+no instance of that kind is in the pool the stage ends at once instead of waiting 90 min (`hi_journey.no_wait_cures`; so do the
+other stages that claim through it). hi_journey itself still takes the pool's default (mods548) when `C5_RELEASE_HI_INSTANCE` is
+unset: name it, or set `C5_RELEASE_HI_PROFILE=mods551`.
+**The stage without a take (no server or DLL build):** `mktake.py SRC PLAYER_DLL OUT` copies a finished test product in a take's
+form (5737's `take-5669`) by hash into a folder of one's own, and `oldexe_dry.sh check|noplay|play` runs `take_tier.py --only
+oldexe` on it (both in `tools/instances/evidence/5626/`).
+**The stage on it, first run: RED, on a slow F: [L, 2026-12-20 09:30-09:56 EST, tools fa623c51d].** The pool gave c5h-551-old
+with nothing named; installer built (133 s), installed (34 s), EXE 4390913 started with the VP 5.5.1 mods; the first activation of
+the mods took 7.5 min on the empty cache (limit 10 min). release-basic then stopped at step 13 of 64, exit 6: "control
+.../EndTurnButton not found on this client after 6 tries", with the button on the checkpoint's picture. shell_composite.log of
+that time: the render thread and the log thread stop together where they write a file, longest frame 13.3 s (09:50:04-17), further
+frames of 1.5 to 4.5 s until 09:53 [L]; that the button search gave up because the frozen game did not answer is [I]. F: was not recorded during the run (F: as the cause: [I] until 20:53, confirmed by the third run below, corrected 2026-12-20); at 09:57:40-09:58:36 it was 0 % idle with 597 ms a read and
+474 ms a write under two sceneshot runs and another game ([d-drive-load.md](d-drive-load.md) 13 is the same fault).
+Since then hi_journey and oldexe record the instance's drive while the game runs (`tools/release/tiers/diskload.py`; outputs
+`disk`, `<stage folder>/disk.jsonl`) and a red stage says "F: WAS TOO SLOW" (25 % of the 5 s records over 50 ms a request); it
+never changes a verdict.
+**Trap, a new instance's first run:** the removal check called four folders a leftover (`ADDED Maps\, Replays\, ScreenShots\,
+TransferredMaps\`): the game makes these empty folders at its first launch ever, so a copy that never ran is red once and the claim
+is kept. They stay; release the claim after `verify --quick`.
+**Second run: RED again [L, 11:07-12:08 EST, tools 3e2ea40db].** F: had a quiet minute before the start (median 0 ms, longest 96 ms),
+then not: 80 % of the 660 records over 50 ms, median 409 ms, longest 1,346 ms, at 0.3 to 13 MB/s in most minutes. First pass: the
+journey's known flake at step 10 (the city screen did not open by itself; human-input-testing.md 8.5). The stage's own rerun:
+53 of 64 steps in 1,728 s, checkpoints founded, research, turn5 and turn10 ok, then exit 6 at step 54, "control
+.../SaveMenu/SaveButton not found on this client after 6 tries", the button on the picture: the stop of the first run again. Both
+runs: no box, the game ended through the launcher, settings and DLL back by hash, `verify --quick` ok; in this one the removal
+check was green.
+**Moved to C: [L, 20:35-20:38 EST, GAP #53811]** as ticket 0646 moved three copies (capacity-series.md 10), by `move_c.sh`: the F:
+folder renamed to `F:/c5-instances-retired/c5h-551-old.retired-20261220` and retired (kept: nothing deleted), the copy made again in
+the C: instances root by `make551old.sh` (create and `verify --full` 127 s; the same manifest: EXE 4390913, VP Release-5.5.1, DLL
+`5b131612...`, port 47606), the take made again on C: by `mktake.py` (a copied take would still write to F:: its state.json holds
+absolute paths). C: had 78.5 GiB free before, 70.0 after.
+**Third run, on C: the JOURNEY PASSED; the stage is NOT green [L, 20:53-21:08 EST, SLOT #53818, tools a4927bc57].** release-basic
+64 of 64 steps in 620 s, all six checkpoints ok (founded, research, turn5, turn10, loaded, menu), no known flake, no crash, no
+leftovers; verdict `passed`. C: while the game ran: 0 % of 156 records over 50 ms, median 0.2 ms, longest 2.7 ms. So the two F:
+stops were the drive's: confirmed by this pair, F: slow and red against C: fast and passed, same product, tools and journey.
+
+| | F:, run 2 (11:07) | C:, run 3 (20:53) |
+|---|---|---|
+| mods active after launch | 4 min (7.5 on run 1, empty cache) | under 2 min (empty cache) |
+| product step (launch to game stopped) | 3,283 s | 765 s |
+| release-basic | stopped at step 54 (rerun) | 64 of 64 in 620 s |
+| drive, 5 s records over 50 ms | 80 %, median 409 ms | 0 %, median 0.2 ms |
+
+The stage's status was still `failed` by its rule: "REMOVAL ON c5h-551-old FAILED: the removal left 4 difference(s) outside the
+game's run outputs: ADDED Maps\, Replays\, ScreenShots\, TransferredMaps\", the claim kept. Cause: the copy was new on C:, so
+the first launch made these four empty folders during the stage (the trap above). Restore ok, DLL back to `5b131612...`, `verify
+--quick` ok, the claim released by hand after that check. Since then `make551old.sh` makes the four folders right after `create`
+(`firstlaunch.py`; `test_firstlaunch.py` fails without it), so a copy made again is not red once. The copy in the pool has them.
+**Not proven by these runs:** a green stage end to end (the removal check after a first launch, explained above), and the
+current x64 pin e90b3913f. The product was 5737's finished test product (x64 pin b44ba16e5,
+server and proxy of 9b6e75e0c).

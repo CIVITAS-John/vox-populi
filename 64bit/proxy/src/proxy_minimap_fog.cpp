@@ -11,6 +11,7 @@
 #ifndef VP_MINIMAP_FOG_OFFLINE
 #include "proxy_rt_internal.h"  // first: the fork's headers set up <windows.h> their way
 #include "vp64_options.h"
+#include "proxy_local.h"  // ticket 5670: ProxyLocal::PlotGeneration (the off notes' map)
 #endif
 #include "proxy_minimap_fog.h"
 #if !defined(VP_MINIMAP_FOG_OFFLINE) || defined(VP_MINIMAP_FOG_BINDING)
@@ -51,6 +52,13 @@ int g_build = kVpExeBuildUnknown;
 unsigned char g_pending[kCells];  // frames left to apply each noted plot (0 = not noted); under g_cs
 volatile LONG g_pendingCount = 0;
 unsigned short g_work[kCells];    // the main thread's list of this frame's plots (OnFrame only)
+// Ticket 5670 (a live switch-on): while the fix is off (not refused), the plots the game set back to unexplored since the
+// map's plot generation began (the load that built the minimap's blocks) and not revealed again; under g_cs. A switch-on
+// hands them to the apply, so the minimap then equals a load with the fix on (live-options.md 5.2).
+unsigned char g_offNoted[kCells];
+volatile LONG g_offCount = 0;
+long g_offGen = -1;               // the plot generation the off notes belong to (-1 = none yet)
+volatile LONG g_offNotes = 0, g_carried = 0;
 volatile LONG g_noted = 0, g_outOfRange = 0, g_forgotten = 0, g_frames = 0, g_deferred = 0, g_noBlock = 0, g_applied = 0,
               g_marked = 0, g_already = 0, g_outside = 0, g_boxes = 0, g_emptyBoxes = 0, g_logged = 0;
 void (*g_chained)() = NULL;
@@ -570,8 +578,71 @@ bool EnableReader()
 #endif
 
 // ---- the note ------------------------------------------------------------------------------------------------------------
+// Ticket 5670: the note while the fix is off (the off notes).
+void OffNote(int x, int y, bool unexplored, bool setAll)
+{
+	EnterCriticalSection(&g_cs);
+	if (setAll)
+	{
+		memset(g_offNoted, unexplored ? 1 : 0, sizeof(g_offNoted));
+		g_offCount = unexplored ? kCells : 0;
+	}
+	else if (x >= 0 && y >= 0 && x < kCellsPerRow && y < kMaxRows)
+	{
+		unsigned char& p = g_offNoted[y * kCellsPerRow + x];
+		if (unexplored && !p) ++g_offCount;
+		if (!unexplored && p) --g_offCount;
+		p = unexplored ? 1 : 0;
+	}
+	LeaveCriticalSection(&g_cs);
+	if (unexplored) InterlockedIncrement(&g_offNotes);
+}
+
+void NoteGeneration(long generation)
+{
+	EnsureInit();
+	EnterCriticalSection(&g_cs);
+	if (generation != g_offGen)
+	{
+		memset(g_offNoted, 0, sizeof(g_offNoted));
+		g_offCount = 0;
+		g_offGen = generation;
+	}
+	LeaveCriticalSection(&g_cs);
+}
+
+long OffNoted() { return g_offCount; }
+
+int ArmLive(const Target& t)
+{
+	if (g_state == kActive) return 0;
+	if (g_state == kRefused) return -1;
+	if (!Arm(t)) return -1;
+	// The off notes become pending plots: the next frames mark them, as the notes of an active fix would have
+	int n = 0;
+	EnterCriticalSection(&g_cs);
+	for (int i = 0; i < kCells; ++i)
+	{
+		if (!g_offNoted[i]) continue;
+		g_offNoted[i] = 0;
+		if (!g_pending[i]) ++g_pendingCount;
+		g_pending[i] = (unsigned char)kApplyFrames;
+		++n;
+	}
+	g_offCount = 0;
+	LeaveCriticalSection(&g_cs);
+	InterlockedExchangeAdd(&g_carried, n);
+	return n;
+}
+
 void OnFowChanged(int x, int y, int dllMode, bool setAll)
 {
+	if (g_state == kOff)
+	{
+		EnsureInit();
+		OffNote(x, y, dllMode == kDllModeUnexplored, setAll);  // ticket 5670
+		return;
+	}
 	if (g_state != kActive) return;
 	EnsureInit();
 	const bool unexplored = dllMode == kDllModeUnexplored;
@@ -709,7 +780,13 @@ void Reset()
 	g_rState = kOff;   // ticket 5203: the box reader
 	g_rSlot = g_rBlocks = g_rWrap = 0;
 	g_rReads = g_rNoBlock = g_rNotMap = 0;
+	memset(g_offNoted, 0, sizeof(g_offNoted));   // ticket 5670
+	g_offCount = 0;
+	g_offGen = -1;
+	g_offNotes = g_carried = 0;
 }
+long OffNotes() { return g_offNotes; }
+long Carried() { return g_carried; }
 long Noted() { return g_noted; }
 long Pending() { return g_pendingCount; }
 long Marked() { return g_marked; }
@@ -748,7 +825,7 @@ volatile LONG g_badArgs = 0;
 
 void AfterServed(uint32_t method, const uint8_t* args, uint32_t argsSize)
 {
-	if (g_state != kActive) return;  // the option off, or refused: nothing at all
+	if (g_state == kRefused) return;  // refused: nothing at all (off: the off notes of ticket 5670)
 	if (method != kM_ICvEngineUtility1_GameplayFOWChanged && method != kM_ICvEngineUtility2_GameplayFOWChanged &&
 	    method != kM_ICvEngineUtility3_GameplayFOWChanged && method != kM_ICvEngineUtility4_GameplayFOWChanged)
 		return;
@@ -768,7 +845,44 @@ void AfterServed(uint32_t method, const uint8_t* args, uint32_t argsSize)
 			                         (unsigned long)method, (unsigned long)argsSize);
 		return;
 	}
+	if (g_state == kOff) NoteGeneration(ProxyLocal::PlotGeneration());  // ticket 5670: notes of this map only
 	OnFowChanged(x, y, mode, all);
+}
+
+// Ticket 5670 (proxy_minimap_fog.h): [Extras] FixMinimapUnexplored changed live.
+int SetLive(bool on, char* text, size_t cap)
+{
+	if (!on)
+	{
+		const bool was = g_state == kActive;
+		Disarm();
+		NoteGeneration(ProxyLocal::PlotGeneration());
+		_snprintf_s(text, cap, _TRUNCATE, "%s; cells marked so far stay unexplored (a load with the fix off shows those plots "
+		            "unexplored too), later re-hidden plots keep their cell, as stock",
+		            was ? "the fix is off: nothing more is applied" : "the fix was not on");
+		return 1;
+	}
+	if (g_state == kActive)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the fix already runs");
+		return 1;
+	}
+	if (g_state == kRefused)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the fix was refused in this proxy load (its LOUD line above): the minimap keeps "
+		            "re-hidden plots until the next start");
+		return 0;
+	}
+	NoteGeneration(ProxyLocal::PlotGeneration());   // notes of an older map are dropped first
+	const int n = ArmLive(TargetOf(reinterpret_cast<ULONG_PTR>(GetModuleHandleA(NULL))));
+	if (n < 0)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the fix's checks refused this EXE (the LOUD \"minimap fog\" line above)");
+		return 0;
+	}
+	_snprintf_s(text, cap, _TRUNCATE, "the fix is on; the %d plot(s) the game set back to unexplored since the map was "
+	            "loaded (and not revealed again) are marked at the next frames, as a load with the fix on shows them", n);
+	return 1;
 }
 
 void Init(void (*existingFrameHook)())

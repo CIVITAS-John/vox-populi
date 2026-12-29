@@ -760,6 +760,7 @@ Python twin of the rule, `C:/c5-64bit-work/0191/scripts/lodcheck.py` (not kept; 
   L = 0 (2,130,664 px against 2,142,865): the lower surface leaves a little more water visible; the test allows 0.015).
 - Not reproduced: the last column / row's d4 = 64 in the patch grid (every module tile has P + 1 vertices; d4 = 64 enters
   only the rule's box and n); tile+0x1C0's own meaning; TriSize / Subdiv other than Options' (the server keeps 4 / 2).
+  *Updated 2026-12-17 (ticket 5676, section 17): the server takes Subdiv from the player's settings file; TriSize stays 4.*
 
 **Live, the product path against stock at 9055's cameras [L, oldpc, 2026-11-14 20:39-20:49 EST].** Stock arm: job
 `20261114-203537-79a7` above. Product arm: job `20261114-204449-616f` (`render/evidence/0191/live_pp_0191.py`:
@@ -2609,3 +2610,433 @@ pass, under the pass's `forest` mark) runs the same loop a second time per frame
 - Rule A on the landing branch [L, 2026-11-24 00:58-01:47]: offline-equals-live 17/17 over the C: library (every bundle
   byte-equal or within the library tolerance), render-host 199/199, scenebundle 4/4 + 28/28; builders: render ctest 109/109,
   ASan terrain/units/unitanim 0 reports, U6 and every render test builder linked (server/evidence/0707/acceptance.txt).
+
+## 16. The factor-2 shared grid: the main passes without hull and domain stages (ticket 5677, 2026-12-17)
+
+Ticket 5677 (account B, impl-5677, branch `task-5677`), from VoxPopuliTeam/VP64 issue #102 by CIVITAS-John (trusted,
+D358): his idea and his isolated prototype (an M1 Pro under Wine with DXMT 0.80, which translates the tessellation stages
+to a mesh pipeline; 304 of 304 one-second terrain reports of one session at TessFactor 2; draw-to-completion 54-95 % lower;
+2,119 of 19,021,824 pixels different). The module's version is our own code, written from 16.1 below; his code was not
+shared and nothing of it is used. Code: `render/include/c5r/terrain/factor2grid.h`, `render/src/terrain/factor2grid.cpp`,
+`render/src/terrain/terrain.cpp` (`Options::factor2Grid`); tests `render/tests/terrain/factor2grid_test.cpp`; bench
+`render/tests/terrain/factor2grid_bench.cpp`.
+
+### 16.1 What the EXE's terrain VS and DS compute, in the order they compute it [C, the SM5 disassembly of VS 0x067d6490 and DS 0x067fa080 under `D:/c5-64bit-work/2900/2902/dump/asm/`, read 2026-12-17]
+
+This completes P11 (section 1) with the order of the operations, which decides the rounding. Registers are the members of
+asset-pipeline.md 3.3 (TerrainTile cb0: TileWorld rows 0-3, TileOffset 4, InvGridSize 5, LodStep 6.xy, LodMip 6.z;
+TerrainFrame cb1: ViewProj 0-3, OverlayProj 4-7, FOWAnim 9, BicubicBasis 10-13, HexScale 16, HeightTexelScale 22).
+
+- (a) **VS, per control point** with vertex ID `i + 256 j`: `l = float(i) + (-3)` (and j); `t = l * LodStep + TileOffset.xy`
+  (one multiply-add), `t = t + TileOffset.zw`, `t = t + 0.5`, `t = t * HeightTexelScale`; `h = SampleLevel(t0, s0, t,
+  LodMip).w`, then `h * HexScale.z`, then `* 255`. It also passes `l * LodStep` (the local position); the HS hands the DS
+  the 16 heights and control point 5's local position.
+- (b) **DS, the height** at domain `d = (u, v)`, control points `cp[4r + c]` (row r along v, column c along u):
+  `d2 = d * d`, `d3 = d2 * d`; weights `w = d2.u * B1`, `w = B0 * d3.u + w`, `w = B2 * d.u + w`, `w = w + B3` (B0..B3 the
+  rows of BicubicBasis); `row_r = dot4(w, cp[4r..4r+3])` for r = 0..3; `coef_k = dot4(B_k, row)` for k = 0..3; `z =
+  dot4(coef, (d3.v, d2.v, d.v, 1))`. So u enters through exact weights (at 0, 1/2, 1 every weight is dyadic), v through
+  the coefficients of the polynomial: the two axes do not round alike.
+- (c) **DS, the rest**: `p = d * LodStep + local5` (multiply-add); cache uv `TEXCOORD0.xy = (p + 2) * InvGridSize`; `xy =
+  (p + TileOffset.xy) * HexScale.xy`; `world = y * TileWorld[1]`, `+= x * TileWorld[0]`, `+= z * TileWorld[2]`, `+=
+  TileWorld[3]`; `clip = world.y * ViewProj[1]`, then x, z, w rows by multiply-add (SV_POSITION); `TEXCOORD3 = clip.xy /
+  clip.w`; `NORMAL = 0`; `TEXCOORD0.zw = (world.xy + FOWAnim.zw) * FOWAnim.xy`; `ov = world * OverlayProj` in the same
+  y, x, z, w order and `TEXCOORD1 = ov * (0.5, -0.5, 1, 1) + (0.5, 0.5, 0, 0)`; `TEXCOORD2 = world.xyz`. Output signature:
+  SV_POSITION o0, NORMAL o1.xyz, TEXCOORD0 o2, TEXCOORD1 o3, TEXCOORD2 o4.xyz, TEXCOORD3 o5.xy.
+
+### 16.2 The tessellator at factor 2 [L, stream output of the EXE's HS / DS, RTX 4080, 2026-12-17]
+
+Quad domain, integer partitioning, triangle_ccw, every factor 2: per patch the 3 x 3 domain points 0, 1/2, 1 in 8
+triangles, every one with the centre (1/2, 1/2) first, then two neighbouring points of the ring, the ring walked from the
+origin along +v, then +u, -v, -u: in half steps (1,1)(0,0)(0,1), (1,1)(0,1)(0,2), (1,1)(0,2)(1,2), (1,1)(1,2)(2,2),
+(1,1)(2,2)(2,1), (1,1)(2,1)(2,0), (1,1)(2,0)(1,0), (1,1)(1,0)(0,0). Read by `stream_tessellator_triangles_are_the_fan_table`
+(a pass-through geometry shader with stream output bound through the test-only `Options::testGs`; the cache uv gives each
+vertex's local position exactly). Patches come out in the patch list's order.
+
+**The order inside a patch is the implementation's own** [L, WARP (Microsoft Basic Render Driver) on the workstation,
+2026-12-17, `C5R_FACTOR2GRID_WARP=1`]: WARP gives the same 8 triangles with the same winding, but starts the ring at
+(0,2), walks it the other way and puts the centre second: (0,2)(1,1)(0,1), (0,1)(1,1)(0,0), (0,0)(1,1)(1,0), ... D3D11
+fixes the patch order and the triangles, not their order inside a patch or each triangle's first vertex. The grid draws
+the RTX 4080's order everywhere; on WARP its pictures are still bit-equal to WARP's tessellated draw (16.5). The order
+could change a picture only where triangles of one patch overlap on screen and the pass blends or two fragments tie in
+depth [I]; no such case was seen. The tests compare the streams by domain point and by the set of triangles, never by
+position in the stream (before 2026-12-17 14:0x they compared by position and failed on WARP for that reason alone).
+
+### 16.3 Stock's patch rows meet one rounding apart; the grid keeps that [L, the same stream, 2026-12-17]
+
+A point two neighbouring patches share is evaluated by both. Along u (patch a at u = 1, patch a + 1 at u = 0) the two
+values were bit-equal at every shared point measured; along v (patch b at v = 1, patch b + 1 at v = 0) **about 25 % of the
+shared points get two heights** one or two roundings apart (hills, level 0: 89,435 of 362,880 shared points of both kinds;
+the tiny and huge zoomed views: 230,788-428,718 of 1.04-1.19 M), because v enters through `dot4(coef, (v^3, v^2, v, 1))`
+(16.1 b): at v = 1 that is the sum of four rounded dot products, at v = 0 one. The tessellated surface thus has hairline
+steps (up to 1.2e-4 in clip space, 7.6e-6 world units measured) between patch rows. A grid that shares the point across
+patch rows gives it one of the two values and moves a few hundred pixels a frame (first build of this ticket: 268-521 of
+3,603,694 colour pixels and 11-19 % of the world-position pixels per frame on the recorded views; the prototype of #102
+reported the same order, 2,119 of 19 M). So the module's grid shares vertices only along a patch row (u) and gives every
+patch row its own three rows of points (v): (2n + 1) x 3n vertices per tile of n x n patches, against 9 n^2 domain points
+tessellated (level 0, n = 64: 24,768 against 36,864; the prototype's fully shared grid had 16,641).
+
+### 16.4 As built (`Options::factor2Grid`, off by default, D255)
+
+- **When**: `drawPass` uses the grid when `Options::factor2Grid` is set, the pass is not the Screen Overlay pass and the
+  frame's TessFactor is exactly 2.0 (the EXE's value at LOD >= 0, or `Options::tessFactor` 2). Other factors (LOD < 0
+  gives 4, 8, ...) and the Screen Overlay pass (TessFactorOne) keep the HS / DS; the off path is the old code
+  unchanged (`grid_off_other_factors_and_screen_overlay_unchanged`). `FrameStats::factor2Grid` says which path drew.
+- **Draw**: the level's triangle list (`factor2GridIndices`, 24 indices a patch in the 16.2 order, patch rows b outer,
+  columns a inner), `TRIANGLELIST`, the grid VS, no HS or DS; everything else of the draw (the EXE's pixel shader per
+  tile and pass, constant buffers, samplers, the height page as VS t0, every PS input, states, cull, tile order, wrap
+  copies) is the tessellated draw's. Indices per tile: 24 n^2 (level 0: 98,304, 393 KB as R32_UINT; levels 1-4 a quarter
+  each), made at the first grid draw of each level after `setHeightField`; the VS is compiled at the first grid draw
+  (D3DCompile, vs_5_0, O3). A draw without the option creates neither. The first grid draw of a renderer pays for both
+  and the driver's first use of the shader: 49.5 ms to completion (10.3 ms on the GPU) against 2.4 ms for the tessellated
+  draw of the same view, in a one-draw functional smoke of the bench on the workstation (2026-12-17 13:2x EST, tiny
+  default view; an indication, not a timing result). The server's wiring should make one grid draw before the first
+  frame it shows, or accept one slow frame when the key is switched on.
+- **Vertex ID** (`factor2GridVertexId`): x code `(a << 2) | k` with `a = min(hx >> 1, n - 1)`, `k = hx - 2a` (a point
+  shared along a row is the right-hand patch's u = 0; the tile's last column the last patch's u = 1); y code `(b << 2) |
+  dv`, the patch row's own; `id = x | (y << 10)`.
+- **The grid VS** (`factor2GridHlsl`, entry `gridVs`): decodes (a, b, d), samples the patch's 16 control heights by
+  16.1 (a) (16 `SampleLevel` per vertex: at LodMip > 0 the EXE's coordinates fall between texels, so the bilinear sample
+  is part of the result and cannot become a `Load`), then 16.1 (b) and (c) in their order, and writes the DS's output
+  signature, so the EXE's own pixel shaders read it unchanged.
+
+### 16.5 Results: bit-equal to the tessellated draw [L, `c5r_terrain_factor2grid_test`, RTX 4080, 2026-12-17]
+
+- **The primitive stream** (stream output of what reaches the rasteriser, every attribute bit for bit, both paths): 0
+  vertices of 1,474,560 / 368,640 / 92,160 / 23,040 / 5,760 differ on a wrapped synthetic hill field at levels 0-4 and at
+  the EXE rule across the wrap seam; 0 of 4.2-4.8 M at the recorded tiny and huge fields' two zoomed cameras (level 0,
+  43-49 tiles). The patch rows' own two heights (16.3) are reproduced: the same counts in both streams.
+- **The pictures** (colour of the EXE's pass-0 and pass-1 PSs with every input bound: noise caches t0 and, on every third
+  tile, t8; a noise overlay; the fog of war on with noise mask and cloud base; a noise shadow map at strength 0.8; the
+  install's fog ramp and spec map; and the world position per pixel): **0 pixels differ** in colour or world position, of
+  3,603,694 per frame (2554 x 1411), on tiny and huge at the three recorded cameras by the EXE's LOD rule (levels 0 and
+  1), a camera move of six frames from the default view to the zoomed one, and levels 0, 1 and 2 fixed at the default
+  view: 24 frames, 86.5 M pixels.
+- **The tests fail on the faults they guard** [L, during the build of the ticket]: with the triangle order of a first guess
+  (the ring from (0,0) along +u, centre last) every streamed vertex differed and the tessellator-order test failed; with
+  vertices shared across patch rows the stream differed in 12 % of the vertices, all at v = 1 (16.3). Suite: full render
+  ctest 127 / 127 on `task-5677` (2026-12-17 13:26 EST); `c5r_terrain_factor2grid_test` under MSVC ASan 0 reports (with
+  `CL=-wd4456` for main's unrelated C4456 in `bakeresidency/residency.cpp`, the runbook's known trap).
+- **WARP too** [L, 2026-12-17 14:0x EST, `C5R_FACTOR2GRID_WARP=1`, the same binary and fields]: on the Microsoft Basic
+  Render Driver (another HLSL back end, another tessellator, another rasteriser) the whole test passes, 9 / 9: every
+  domain point of 757,760 recorded and 82,800 synthetic patches bit-equal, the same triangles, both streams with the same
+  one-rounding steps between patch rows, and all 24 pictures bit-equal in colour and world position. The triangles come
+  in WARP's own order (16.2), which the pictures show does not matter on these scenes.
+- **Scope of the equality**: two implementations, the RTX 4080 (the workstation's driver of 2026-12-17) and WARP. The
+  grid VS repeats the DS's operations in its order, so a compiler that treats both alike rounds both alike; one that
+  contracts or reorders them differently (another vendor, DXMT on Apple GPUs, the Wine and Proton translators) can move
+  single roundings, as 16.3's steps show the size of. The same test run on such a machine says so (it prints per domain
+  point which points differ). [I until run there.]
+
+### 16.6 Performance on native D3D11: the grid is faster at every recorded camera [L, RTX 4080, 2026-12-17 14:58 EST]
+
+**Setup.** `c5r_terrain_factor2grid_bench` (build target of the render tree, branch `task-5677` at 2f9a0b86c, a plain
+release build) in desk SLOT 5677 (0136 #46160 to #46164) under `quietlock.py run --take`, the workstation (RTX 4080, the
+driver of 2026-12-17), offline: no game, no instance, no other timed job (quietlock: "disturbance: no load samples",
+one idle job of another owner). The recorded tiny and huge fields at the three recorded cameras at their own size
+(3.6 M pixels), the EXE's TerrainShader programs from the render settings' EXE copy (`render_exe`), every PS
+input bound from the render settings' test install (`C5R_GAME_DIR`; Vibrant Textures present: the asset set does not
+enter, both arms draw the same textures and the pictures are bit-equal, 16.5). 8 rounds, the arm order turned every
+round, 3 warm-up draws then 20 timed draws an arm a round (n = 160 a camera and arm), the LOD state reset before each
+draw. GPU = the draw's timestamp pair; done = submit to an event query's completion. grid - tess = the median of the
+8 per-round differences of medians, with a bootstrap 95 % interval. Log and every draw:
+`C:/c5-64bit-work/5677/series1.log`, `series1.csv`.
+
+| field, camera | level, tiles | GPU tess | GPU grid | GPU grid - tess [95 %] | done grid - tess [95 %] |
+|---|---|---|---|---|---|
+| tiny v1 default | L1, 106 | 0.326 ms | 0.295 ms | -0.030 ms [-0.457, -0.027] (-9 %) | -0.062 [-0.555, -0.023] |
+| tiny v2 zoom-in | L0, 48 | 0.408 | 0.287 | -0.120 [-0.121, -0.099] (-30 %) | -0.112 [-0.129, -0.101] |
+| tiny v3 zoom-in | L0, 49 | 0.337 | 0.239 | -0.098 [-0.098, -0.098] (-29 %) | -0.108 [-0.118, -0.096] |
+| huge v1 default | L1, 104 | 0.262 | 0.231 | -0.031 [-0.031, -0.031] (-12 %) | -0.037 [-0.047, -0.023] |
+| huge v2 zoom-in | L0, 43 | 0.294 | 0.219 | -0.075 [-0.075, -0.074] (-25 %) | -0.083 [-0.091, -0.072] |
+| huge v3 zoom-in | L0, 45 | 0.310 | 0.221 | -0.089 [-0.090, -0.089] (-29 %) | -0.095 [-0.107, -0.086] |
+
+Every interval lies below zero. The per-round differences are flat (huge: within 0.001 ms over the 8 rounds); tiny v1
+has two rounds (3 and 4) at -0.49 and -0.46 ms, where the tessellated arm ran slow, which widens its interval but not
+its median; tiny v2 shows two plateaus (-0.120 and -0.099 ms, rounds 0-4 and 5-7), a GPU clock step. CPU submit time is
+the same in both arms (medians 0.07 to 0.17 ms, differences within 0.005 ms).
+
+**Why the numbers moved** [L, `pipeline_statistics_recorded` in `c5r_terrain_factor2grid_test`, the same fields and
+cameras, 2026-12-17 15:0x EST]: the pixel work is identical (pixel shader invocations and primitives equal at all six
+cameras, e.g. tiny v2: 942,909 primitives, 3,603,722 PS invocations in both), so the whole gain is in the geometry
+stages. Per patch the tessellated draw runs 10 VS invocations (one height sample each; the 16 control points of
+neighbouring patches are partly reused), 1 HS and 9 DS invocations (each the bicubic of 16 control points) and the
+fixed-function tessellator; the grid runs 6.75 VS invocations (each 16 height samples and the bicubic) and nothing else
+(24 indices a patch, 6.05 unique vertices a patch at level 0; the post-transform cache re-shades the rest). So the grid
+evaluates the bicubic 25 % less often (6.75 against 9), drops the HS and the tessellator, and pays with more texture
+samples (108 against 10 a patch), which the RTX 4080 serves from cache (neighbouring vertices sample the same texels).
+The gain is largest at level 0 (-25 to -30 %), where a tile has 4,096 patches and geometry is a larger share of the
+draw; at level 1 (1,024 patches a tile) -9 to -12 %.
+
+**Adopt decision (MC brief: adopt only if real scenes match and native D3D11 also gains or is unchanged).** Both hold on
+this machine: bit-equal pictures (16.5) and a gain at every camera. Not measured: other native GPUs (the testbed's, an
+AMD or Intel part), Wine / Proton / DXMT (no machine in the project; the author of #102 measured his own prototype
+there), and the live product (the key is not wired into the server yet, 16.7). The key stays off by default (D255) until
+those runs and the owner's OK. Earlier version of this section (before 14:58): "not measured yet", with the expectation
+that the grid runs "at most about 6.05 VS invocations a patch"; measured 6.75, see above.
+If another GPU loses, two cuts keep the arithmetic the same [I, not built]: (1) skip the samples whose weight is exactly
+zero (column 3 at u = 0, column 0 at u = 1, row 3 at v = 0), if the result stays bit-equal (a zero weight times a finite
+height adds +0, so it should); (2) the 4 x 4 control heights per tile in a buffer filled once per bake, so each grid
+vertex reads 16 floats instead of sampling. Each is re-checked by `c5r_terrain_factor2grid_test` on the RTX 4080 and
+WARP.
+
+### 16.7 The player's key, the server's wiring and the warm-up (ticket 5701, 2026-12-21) [C, the code at branch `task-5701-factor2-grid-key`]
+
+Ticket 5701 (account A, impl-5701). Before it this section read: "Open: the player's key (outside 5677's touches); live
+captured scenes against stock; 16.6's timings on other GPUs and under Wine / Proton / DXMT." 16.8 holds the results.
+
+- **The key**: `[Renderer] TerrainFactor2Grid` (`Vp64Opt::kTerrainFactor2Grid`, id 68), 0 (default, D255, until the owner's
+  word) or 1; group A (a live change acts from the next frame), network: picture only; title "Terrain without tessellation
+  stages"; docs/OPTIONS.md. It acts only with `ServerRenderer = 1` (the server draws the terrain).
+- **The path**: `ParseHostConfig` (`server/src/render/srv_render_host.cpp`) sets `g_factor2Grid` from `ParseOpts()` (the start
+  read, or the live values in a live re-parse); a `server.cfg` line `render_factor2_grid=0|1` overrides it (a test key; any
+  other value refuses the start, `test_config_refused`). `SceneOpts` -> `SceneOptions::factor2Grid` -> per frame
+  `c5r::terrain::Options::factor2Grid` (`Scene::draw`; the record ahead's terrain list copies the same `Options`). The scene
+  recorder writes `render_factor2_grid=1` into `render_config` only when on; sceneshot reads it (`--set
+  render_factor2_grid=0|1` replaces it for a diagnosis).
+- **The warm-up** (`Scene::warmFactor2Grid`): 16.4's first grid draw costs about 50 ms once (the VS's `D3DCompile`, each
+  level's triangle list, the driver's first use). The scene pays it before the first frame shown: right after each field is
+  applied (`applyField`, on the render thread's immediate context; a load's field comes while the load screen is up) and,
+  for a live switch on, in `applyLiveOptions` before the frame that takes the revision. It draws each LOD level 0..4 once at
+  TessFactor 2 with the grid into a 64 x 64 target and depth buffer of its own, with the module's constant colour (no tile
+  cache or EXE pixel-shader input needed), a camera 400 world units above the field's middle, a fixed level (the renderer's
+  LOD state does not move), no GPU timing query; then unbinds its target. Lines: `terrain: factor-2 grid on|off ...` at each
+  scene init, `terrain: factor-2 grid: warmed after <the field | a live switch on> in N ms (5 of 5 levels drawn with the grid,
+  T tiles; ticket 5701)`, a failure LOUD (the grid then makes what is missing at its first frame, one slow frame).
+- **Live switch**: `TerrainFactor2Grid` is in `kRenderLiveIds`; `SceneLiveChange::grid` (A) sets `m_opt.factor2Grid` and, when
+  switched on, joins any recorded-ahead list and warms. Off needs nothing (the tessellated path's objects stay made).
+- **Tests** (`server/tests/render/test_render_host.py`): start key on (warm-up after the field, 5 of 5 levels, tiles > 0),
+  default off (no warm-up), live on (the revision's line, one warm-up after the switch, no terrain re-init), live off (no
+  warm-up), a `server.cfg` 0 wins over a live 1 (negative), `render_factor2_grid=2` and `=on` refused.
+
+### 16.8 Results of 5701 (2026-12-21)
+
+- **Host tests** `[C]`: `server/tests/render/test_render_host.py -k "factor2 or live_options or config_refused"` 120 passed
+  (render host tests built from the branch, 2026-12-21 12:55, F:/c5-64bit-work/5701/b). test_options x86 and x64 2025 passed,
+  0 failed; the installer's `test_options_schema.py` 43 tests OK.
+- **Other GPUs** `[L]` (`perf/evidence/5701/bench5701-oldpc.txt`): oldpc's **RTX 2080**, testbed job 20261221-132558-bfd7
+  (quiet, alone; one 26 s window over the bound by the System process, 0.13 cores; the metric is GPU timestamps), 4
+  processes x 8 rounds x 20 draws, grid minus tess per camera, the median of the processes and its range:
+
+  | field / camera | tess ms | grid ms | grid - tess | |
+  |---|---|---|---|---|
+  | huge v1 (city, default zoom, LOD 1) | 0.679 | 0.637 | -0.042 [-0.042, -0.040] | -6.1 % |
+  | huge v2 (zoom in, LOD 0) | 0.645 | 0.541 | -0.104 [-0.104, -0.102] | -16.0 % |
+  | huge v3 (zoom in, LOD 0) | 0.663 | 0.547 | -0.116 [-0.117, -0.115] | -17.5 % |
+  | tiny v1 | 0.712 | 0.674 | -0.040 [-0.047, -0.039] | -5.6 % |
+  | tiny v2 | 0.707 | 0.588 | -0.120 [-0.121, -0.117] | -16.9 % |
+  | tiny v3 | 0.713 | 0.587 | -0.125 [-0.126, -0.124] | -17.5 % |
+
+  Every camera has the same sign in all 4 processes. Why: the same cause as 16.6 on the RTX 4080 (no hull or domain stage
+  launches and no tessellator work per patch; the same triangles, 16.5). The gain is smaller at the default zoom (LOD 1,
+  4x fewer patches at the same factor) than zoomed in. 5677's equality test ran on the RTX 2080 after the series: 11 run, 0
+  failed, so the grid's pictures and depth are bit-equal to the tessellated draw on a second NVIDIA generation too.
+- The laptop's **Quadro P3000** (Pascal) `[L]` (`perf/evidence/5701/bench5701-laptop.txt`, job 20261221-135246-e147, the same
+  bench and settings; quiet, alone, two windows over the bound by System, 0.11 and 0.19 cores): tess 2.34-2.73 ms, grid
+  minus tess huge v1 -0.040 ms (-1.5 %), v2 -0.170 (-7.3 %), v3 -0.204 (-8.5 %); tiny v1 -0.035 (-1.3 %), v2 -0.206 (-8.2 %),
+  v3 -0.221 (-8.7 %); every camera the same sign in all 4 processes, the ranges within 0.02 ms. The equality test: 11 run,
+  0 failed. The absolute saving zoomed in (0.17-0.22 ms) is larger than on the RTX 2080 (0.10-0.13 ms) and the share smaller,
+  because the P3000's draw is about 3.5 times slower overall (its pixel work dominates). Summary over three NVIDIA cards: the
+  grid is never slower; 1-6 % at the default zoom (LOD 1), 7-30 % zoomed in (LOD 0). AMD, Intel and Wine / DXMT are not
+  measured (the request to fork #102's author is a draft in ticket 5701's log).
+- **Scene replays** `[L]` (`perf/evidence/5701/ss5701-replays.tsv`): 3 of the scene library's 18 recorded live bundles
+  (C5H-0301 FOG_0008, HUGE_0350, SCNB_0009; 8 frames each) replayed by sceneshot with `--set render_factor2_grid=0` and `=1`,
+  `--dumped --compare --tolerance 0:0`: both arms' 24 frames byte-equal to the live game's own dumps (the tessellated draw
+  of the recording session), and to each other in colour and depth. The warm-up after the field took 42-82 ms there (5 of
+  5 levels, 80 tiles; the workstation busy with builds), above 16.4's 47 ms on a quiet run. These sceneshot runs predate
+  the frames' own line (below), so they show the key on and the warm-up but not that each frame took the grid; 5677's
+  `pictures_grid_equals_tessellated_recorded` checks the grid draw itself.
+- **The frames' own line** (added 2026-12-21 after the replays): with the key on, the scene logs `terrain: factor-2 grid:
+  frame N drawn with the grid (TessFactor 2.00, LOD level L, T tiles; ticket 5701)` at the first frame on each field and at
+  each change to or from `tessellated (the grid takes TessFactor 2 only)` (a TessFactor other than 2).
+- **Live captures** `[L]` (`perf/evidence/5701/live5701-cmp.tsv`, 2026-12-21 14:25-14:42, c5h-551-a, VP 5.5.1 mods form
+  + EUI, EXE 26577625, RTX 4080): arms S stock (no patch), O and G this branch's whole product laid by `lay.py` (server and
+  proxy at the lock 90095357a, its release-pgo DLL, the compositor) with `TerrainFactor2Grid` 0 and 1; each picture from
+  its own EXE session, at the load's camera (z0) and 4 wheel steps in (z4); saves: the copy's own turn-18 standard game
+  (all three arms) and 5630's huge turn-200 `H551-T200` (S and O; G's launch was held by the desk for another SLOT).
+  - G's log, as judged before the run: `factor-2 grid on`, `warmed after the field in 40.5 ms (5 of 5 levels drawn with the
+    grid, 80 tiles)` 0.04 s after the field, then `frame 27 drawn with the grid (TessFactor 2.00, LOD level 1, 90 tiles)`
+    0.3 s later: the warm-up comes before the first frame drawn. No LOUD line, no draw failure. O's logs: `off`, no
+    warm-up and no frame line.
+  - G against O: 74 % (z0) and 56 % (z4) of the pixels differ by at least 1, median 2 and 1, 95th percentile 27 and 72.
+    The difference images at 20 times show bare terrain (desert, plains, grassland, hills, the river's banks) equal;
+    every differing pixel lies on something that moves between two sessions: the fog's clouds, water and coast foam,
+    the river's water, the trees' sway, units, the city, the selection ring with its light beam, a resource's glints,
+    and at z4 a hover tooltip of another height. **No difference comes from the grid**, as 16.5 expects.
+  - Against stock (G or O against S): 77-87 % differ, 18-25 % by more than 16, the same size for G and O; these are the
+    product's own known differences from stock (the server's cities, farms and water among them), not this key's.
+- What stays open: G on a large late-game map in a live game; a live switch of the key in a running game (covered by the
+  host tests only); other GPU vendors and Wine / DXMT; the owner's word on the default (off until then, D255).
+
+## 17. The player's BicubicTerrainTessSubdiv (ticket 5676, 2026-12-17)
+
+Ticket 5676 (account B, impl-5676, branch `task-5676`), from VoxPopuliTeam/VP64 issue #101 by CIVITAS-John (trusted,
+D358): the server took `Options::lodSubdiv` = 2 always; he asked that it read the player's `BicubicTerrainTessSubdiv`, keep 2
+for a missing or invalid value and keep `render_tess` as it is. His numbers (an M1 Pro under Wine with DXMT 0.80, 2752 x
+1152, an isolated bench of VP64 at a545ce0f with synthetic heights, 96 timed draws per arm and LOD; not reproduced here):
+draw-to-completion at a fixed LOD 0 / 1 / 2, factor 2: 30.34 / 27.20 / 20.79 ms, factor 1: 15.08 / 14.14 / 12.67 ms. He
+noted himself that Subdiv also moves the LOD rule, so the in-game effect may differ; 17.3 shows how.
+
+### 17.1 What the EXE does with the setting [C, the objdump listing `D:/c5-64bit-work/2900/2903/dx11.asm` and the `.rdata` / `.data` of the EXE copy `%USERPROFILE%/tools/ghidra-projects/bin/CivilizationV_DX11.exe`, read 2026-12-17]
+
+- **Registration** 0x5D9380: the settings object 0xCCF068's unsigned-integer entry (vtable + 8, the same as
+  `BicubicTerrainTessTriSize` at 0x5D9355) with the variable 0xD90F14, the name 0xA1BFB8 `BicubicTerrainTessSubdiv`, the
+  comment 0xA1BF94 "Default level of patch subdivision" and the section 0xA1BFD4 `GraphicsDetailSettings`.
+  `BicubicTerrainTessellation` (0x5D932A) is a vtable + 0xC entry [I: the boolean kind].
+- **Default 2**: 0xD90F14 is 0 in the file's `.data`; 0x5D8753 stores ebx there, and ebx = 2 from 0x5D843A (TriSize 4 at
+  0x5D8749, both before the registration reads the file).
+- **Start-up rule** 0x45411D..0x454138: v = [0xD90F14]; when v & (v - 1) == 0 (a power of two, or 0) it stays; else 1 is
+  doubled while it is below v and then halved: the largest power of two below v (3 -> 2, 5..7 -> 4, 33 -> 32). Unsigned
+  compares, no upper bound. P17's "rounds Subdiv down to a power of two" is this.
+- **Readers** (every reference to 0xD90F14 in the listing): 0x4241E0 the frame update (TessFactor = Subdiv at M >= 0,
+  0x424438; (1 << int(M * -0.75)) * Subdiv at M < 0, 0x424463; section 7); 0x6497C0 the tile LOD value (q = p * 0.5 /
+  TriSize / Subdiv, `fild` at 0x6497F3); 0x678C53 terrain creation (TR+0x2428 = Subdiv, the LOD state's start, section
+  7); 0x457DC2 the debug panel's label `DebugMenu/Terrain_Panel/TessLOD_Label` ("%d"); 0x502AB0 a debug command that halves
+  (argument -1) or doubles it, clamped to 1..16, then refreshes the panel (0x457C30 [I]). Nothing else reads it.
+- At 0 the EXE keeps 0: the tile value's q is a division by 0 (+inf, so M = -2 after the clamp) and TessFactor =
+  (1 << 1) * 0 = 0, which culls every patch [I: not run; no stock frame at 0 was taken].
+- How the EXE parses the value text (a sign, a fraction, a comment after the number) was not read [I].
+
+### 17.2 As built [C: code and tests, 2026-12-17]
+
+- `c5r::terrain::tessSubdivFromIni(text)` (`terrain.h`, `terrain.cpp`): the first `BicubicTerrainTessSubdiv` of
+  `[GraphicsDetailSettings]` (names case-insensitive, `;` comment lines, CRLF or LF); a plain decimal integer by 17.1's
+  rule; missing, empty, anything but digits (`-1`, `+1`, `1.5`, `2 ; two`) or 0: 2; above 64: 64 (the hull shader's factor
+  limit and `Options::lodSubdiv`'s range; the EXE has no bound there, so 128 and up differ from stock [I]). It returns the
+  value, whether the key was found, the text read and why.
+- The server (`server/src/render/`): `PlayerTessSubdiv()` (`srv_render_scene.cpp`) reads the player's
+  `GraphicsSettingsDX11.ini` read-only (Documents from `C5_DOCUMENTS`, else `SHGetFolderPathW(CSIDL_PERSONAL)`, as the
+  fog's `ReadFowLevel`) once per process and logs one line, `terrain: BicubicTerrainTessSubdiv N (read 'T', WHY; 'PATH')`;
+  `SceneOpts` (`srv_render_host.cpp`) puts it in `SceneOptions::lodSubdiv` (default 2: tools and scene tests keep their
+  picture), and the terrain draw sets `Options::lodSubdiv` from it. The EXE reads the file once at its start too, and the
+  key is in no in-game menu, so the once-per-process read matches it. `render_tess` (`Options::tessFactor`) still fixes
+  the factor; Subdiv still enters the LOD rule then. Nothing new in VP64Options.ini.
+- **The LOD state's start** (`terrain.cpp` drawPass): `LodState` starts at TessFactor 2, the EXE's TR+0x2428 at Subdiv (17.1,
+  0x678C53). A state no frame has accepted yet (value, hysteresis and LodMip all 0; an accepted M = 0 also has TessFactor
+  = Subdiv) now draws at TessFactor = `lodSubdiv`. Before, a frame with no listed tile in view (open sea) after a load drew
+  at 2 whatever Subdiv was. At Subdiv 2 nothing changes.
+- **A scene recording carries the value** (2026-12-20): the recorder writes `render_lod_subdiv` into the bundle's
+  `render_config` (`RecorderRenderConfig`), and sceneshot replays it (absent: 2, every bundle recorded before; not a whole
+  number 1..64: exit 13). Before that a bundle recorded at another value would have replayed at 2. `--set
+  render_lod_subdiv=1` draws a recorded scene at 1 offline (a diagnosis, not P1).
+- Not changed: `bakeresidency/residency.cpp` calls `exeFrameLod(..., 4, 2, ...)` for the visible list only, which does not
+  depend on Subdiv (the test below checks the list).
+- Not read (outside the ticket): `BicubicTerrainTessTriSize` (4 at every install measured; the same rule's other divisor)
+  and `BicubicTerrainTessellation` = 0 (stock then draws the untessellated passes 4 / 6, P17).
+
+### 17.3 Subdiv 1 against 2 at the recorded cameras [L, `pipeline_statistics_subdiv_recorded` in `c5r_terrain_factor2grid_test`, RTX 4080, 2026-12-17 20:3x EST]
+
+The recorded tiny and huge fields at their three recorded cameras (2554 x 1411), tessellated, the EXE's rule from a reset
+state, every PS input bound (16.5's set-up); D3D11 pipeline statistics of one draw per arm. The rule's value falls by
+exactly 1 at Subdiv 1 (q doubles), the visible list is the same.
+
+| field, camera | Subdiv 2: M, L, factor | Subdiv 1: M, L, factor | HS (patches) 2 -> 1 | DS 2 -> 1 | triangles 2 -> 1 |
+|---|---|---|---|---|---|
+| tiny v1 default (106 tiles) | 1.588, L1, 2 | 0.588, L0, 1 | 108,544 -> 434,176 | 976,896 -> 1,736,704 | 868,352 -> 868,352 |
+| tiny v2 zoom-in (48) | 0.745, L0, 2 | -0.255, L0, 1 | 196,608 -> 196,608 | 1,769,472 -> 786,432 | 1,572,864 -> 393,216 |
+| tiny v3 zoom-in (49) | 0.745, L0, 2 | -0.255, L0, 1 | 200,704 -> 200,704 | 1,806,336 -> 802,816 | 1,605,632 -> 401,408 |
+| huge v1 default (104) | 1.585, L1, 2 | 0.585, L0, 1 | 106,496 -> 425,984 | 958,464 -> 1,703,936 | 851,968 -> 851,968 |
+| huge v2 zoom-in (43) | 0.747, L0, 2 | -0.253, L0, 1 | 176,128 -> 176,128 | 1,585,152 -> 704,512 | 1,409,024 -> 352,256 |
+| huge v3 zoom-in (45) | 0.743, L0, 2 | -0.257, L0, 1 | 184,320 -> 184,320 | 1,658,880 -> 737,280 | 1,474,560 -> 368,640 |
+
+So **at the default zoom Subdiv 1 does not draw less**: the level drops from 1 to 0 (four times the patches, LodStep 1, the
+mip-0 heights) at factor 1 (2 triangles a patch against 8): the same triangles, 4 x the VS and HS invocations and 1.78 x the
+DS invocations. **Zoomed in** (level 0 already, M in [0, 1) at Subdiv 2, so M - 1 in [-1, 0) gives LodMip 0 and factor
+(1 << 0) * 1 = 1): the same patches at a quarter of the triangles. His fixed-LOD comparison is the zoomed-in case; the
+default view is the other one. Pixel shader invocations are within 0.002 % (3,603,693-3,603,760), the surfaces differ.
+**On WARP** [L, the same test with `C5R_FACTOR2GRID_WARP=1`, 2026-12-17 20:5x EST] the levels, factors, HS invocations and
+triangles are the same as above and the test passes; WARP counts its own VS and DS invocations (DS 24 a patch at factor
+2 and 6 at factor 1, one per triangle corner; VS about 4.4 a patch), so at the default views DS is equal at both values
+there, not 1.78 x. Invocation counts are the implementation's own; the RTX 4080's are the ones that bear on its timing.
+
+**An indication, not a result** (COMMON 23; the bench's `--subdiv 2,1`, tiny only, 2 rounds x 5 draws, the workstation
+busy with two other owners' heavy jobs, 2026-12-17 20:3x EST, RTX 4080): GPU time at the default view 0.268 -> 1.295 ms
+(+1.02 ms), at the two zoomed views -0.010 and -0.003 ms. On native D3D11 Subdiv 1 looks slower at the default zoom and
+about equal zoomed in; the live check is 17.5, the GPU time 17.6.
+
+### 17.4 The picture at 2 and at 1, offline [L, 2026-12-20, branch 21acfdd88, RULE A #53021, C5_P1_TOLERANCE=0:0]
+
+- **At 2 the picture is the one before, byte for byte**: offline-equals-live 18 of 18 (17 recorded scenes against their live
+  dumps, colour and depth), and sceneshot on TINY_0009 and HUGE_0350 with the key absent and with `render_lod_subdiv=2`:
+  0 of 3,603,694 pixels differ in each of the 8 + 8 frames.
+- **At 1 the value reaches the draw** (the recorded scene drawn at 1 against the live dump at 2, so a difference is right):
+  TINY 23 % of the pixels differ (p95 over all pixels 6 of 255), HUGE 28 % (p95 8); depth in 58 % and 45 %. This says
+  nothing about equality with the stock picture at 1: that is the live check. 0, 65 and 1.5 are refused (exit 13).
+- render-host 417 passed / 1 failed (`test_fit_cuts_the_slice_to_the_camera_gap`, one slice 114 ms against 50; alone on the
+  same build 6 of 6 passed). scenebundle-programs 5 / 0. scenebundle-py 41 / 1 (`test_bundle_from_the_host`, next line).
+- **`test_bundle_from_the_host` fails when its folder is on a slow disk, with or without this change**: the recorder writes
+  synchronously in the render loop (offline-scene-harness.md 45) and the case gives the host 5 s. `ctl5676.py`, the merge
+  base d1a9d9606 and the branch in turns: folder on C: 12 of 12 passed on both; on F: while F: was saturated 2 of 4 failed
+  on both. The suite's own failure had its folder on C: and the programs on F:; that it was load is inferred `[I]`.
+  psutil's per-disk times read 0.0 ms for F: all the while, also in runs of 45 s: do not use them for F:.
+
+### 17.5 Live: the server's level against the stock EXE's [L, 2026-12-20 11:26-11:48 EST, c5h-551-a, EXE build 26577625, VP 5.5.1, 0.1b9h2 with this branch's server, one saved turn-0 position, window 1914 x 1051]
+
+The stock arms read from outside out of the EXE (`lodread5676.py`), the product arms from the server's 1 s `lod L=` line:
+
+| camera | Subdiv | stock EXE: level, factor, value, tiles, triangles | server: the same |
+|---|---|---|---|
+| default, capital | 1 | 0, 1, 0.9961, 98, 802,816 | 0, 1, 0.9961, 98, 802,816 |
+| default, ridge | 1 | 1, 1, 1.0295, 112, 229,376 | 1, 1, 1.0267, 112, 229,376 |
+| zoomed in | 1 | 0, 1, 0.1283, 58, 475,136 | 0, 1, 0.1288, 58, 475,136 |
+| default, capital | 2 | 1, 2, 1.9961, 98, 802,816 | 1, 2, 1.9961, 98, 802,816 |
+| default, ridge | 2 | 2, 2, 2.0295, 112, 229,376 | 2, 2, 2.0266, 112, 229,376 |
+| zoomed in | 2 | 1, 2, 1.1283, 58, 475,136 | 1, 2, 1.1283, 58, 475,136 |
+
+- **The server's triangle density is the stock EXE's at 1 and at 2.** Both values give the same number of triangles at these
+  three cameras, 1 with four times the patches (17.3); a camera close enough for a level below 0 (a quarter of the
+  triangles) was not visited. In the product the EXE itself draws 0 tiles.
+- The server's line is written once a launch (and once into the start log): `terrain: BicubicTerrainTessSubdiv 1 (read '1',
+  as set; '<the player's file>')`.
+- **"Absent" cannot be shown live this way:** with the key deleted before the launch the server still read '2', as set. The
+  EXE has then written its settings file again before the server reads it `[I]`. Absent, bad and 0 are covered by
+  `tess_subdiv_from_ini` only.
+- **The pictures do not prove equality at 1** (largest channel difference per pixel in the middle of the window, median /
+  p95): product against stock at 1: 3 / 57, 5 / 37, 7 / 45 (three cameras); at 2: 1 / 58, 4 / 34, 7 / 43. But stock at 2
+  against stock at 1 is 2 / 59, 5 / 39, 8 / 43, and two launches of the product at 2 differ by 3 / 70 and 2 / 35: ruins and
+  trees differ per launch and water and light move. So the measure sees no gross fault at 1 and cannot tell 1 from 2. The
+  ridge and zoom cameras lay 0.17 and 0.24 px beside stock's (a difference up to 0.083 in g_View; the script's first limit
+  was 0.001).
+- Trap: the pictures were taken by PrintWindow, which on the product path is often not the player's frame
+  (human-input-testing.md): one of nine was flat grey (84, 84, 84; left out), two lacked part of the interface. A picture
+  comparison of the product needs the composite's dump.
+
+### 17.6 The terrain draw's GPU time, 1 against 2 [L, 2026-12-20 14:29 EST, oldpc, RTX 2080, testbed job 20261220-142812-4522, `bench5676.py` at a03df4b4c, EXE d2ccb491...]
+
+The terrain draw alone, offline on 5677's recorded fields and cameras: **not the game's frame time**. Four processes, arm
+order swapped in every second one, 8 rounds of 20 draws each (640 draws a cell); median ms, and 1 minus 2 as the median of
+the four processes with their range:
+
+| field, camera | at 2 | at 1 | 1 minus 2 |
+|---|---|---|---|
+| tiny, default view | 0.669 | 1.106 | +0.437 [+0.434, +0.496] (+65 %) |
+| huge, default view | 0.647 | 1.084 | +0.437 [+0.433, +0.440] (+67 %) |
+| tiny, zoomed in / second zoom | 0.668 / 0.677 | 0.655 / 0.665 | -0.015 / -0.012 (-2 %) |
+| huge, zoomed in / second zoom | 0.614 / 0.636 | 0.600 / 0.613 | -0.014 / -0.023 (-2 to -4 %) |
+
+- **At the default view 1 costs about 0.44 ms more GPU time per terrain draw on this card; zoomed in it is 0.01 to 0.02 ms
+  cheaper.** All four processes give every camera the same sign (the reading fixed before the run). Why: 17.3, at the default
+  view the same triangles in four times the patches, zoomed in a quarter of the triangles.
+- Limits: the quiet proof did NOT pass (`alone` yes, `undisturbed` no: 0.157 foreign cores against 0.10, the antivirus'
+  MsMpEng 1.95 CPU s in the 14 s the whole series took); four processes, where PERFORMANCE.md asks for six runs an arm. The
+  differences are GPU timestamps and repeat within 0.01 ms except tiny's default view in the first process (+0.496).
+
+**The formal series, six processes** [L, 2026-12-20 16:08:50-16:09:09 EST, oldpc, job 20261220-160747-0185, the same
+scenes, cameras and EXE, `--procs 6`, grant #53590]: 1 minus 2, the median of the six processes with their range:
+tiny default view +0.440 ms [+0.434, +0.498] (+65 %; 0.680 -> 1.119 ms), huge default view +0.438 ms [+0.434, +0.443]
+(+67 %; 0.650 -> 1.088 ms); zoomed in tiny -0.016 / -0.013 ms, huge -0.013 / -0.022 ms (-2 to -4 %). Every camera has
+the same sign in all six; the four-process series above is within 0.003 ms of it at every camera. The quiet proof failed
+again the same way (alone yes, undisturbed no: 0.133 foreign cores against 0.10, MsMpEng 2.09 of the 2.7 foreign CPU s in
+20 s). It seems inherent to so short a job: the antivirus scans the files the job has just received `[I]`. Output:
+`server/evidence/5676/bench5676-oldpc.txt`.
+
+### 17.7 Open
+
+- The game's frame time at 1 against 2 (a run with the game).
+- The picture at 1 against stock at 1 pixel by pixel (17.5), and a camera with a level below 0, live.
+- DXMT / Wine / Proton: no project machine; the author's own measurement.
+- 5677's `pipeline_statistics_recorded` (16.6) **fails on WARP** [L, 2026-12-17 20:5x EST, `C5R_FACTOR2GRID_WARP=1`, branch
+  `task-5676`, the test unchanged from main]: its `grid VS < tess VS` check, at all six cameras, because WARP's tessellated
+  draw counts about 4.4 VS invocations a patch (tiny v2: 892,992 for 196,608 patches) against the grid's 6.23-6.27; the
+  primitives and PS invocations are equal in both paths there too, so 16.6's explanation (fewer bicubic evaluations, no HS)
+  holds for the RTX 4080 and the check is the RTX 4080's. Left to the factor-2 follow-up (5701); the other ten tests of
+  the file pass on WARP, `pipeline_statistics_subdiv_recorded` included.

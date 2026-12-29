@@ -145,7 +145,8 @@ struct Fx
 	uint32_t owner, fightSeq;
 	int32_t player, unit, figure;
 	uint64_t instance;
-	DWORD bornMs, lastMs;
+	DWORD lastMs;
+	ProxyFightBounds::Mark born, heard;   // 5798: its start and its last record on the watchdogs' clocks
 	bool movePending;
 	float m[16];          // the newest pose (the start's, then each move's)
 };
@@ -158,10 +159,19 @@ struct Fight
 	bool ended;
 	uint32_t owner, fightSeq;
 	DWORD lastMs;         // the newest record of this fight (live), or its end (ended)
+	ProxyFightBounds::Mark heard;   // 5798: ... on the watchdog's clocks (live)
 };
 Fight g_fights[kMaxFights];
 
 const void* g_section = NULL;
+ProxyFightBounds::Clocks g_clocks = {false, 0, 0, 0, 0, false, 0, 0};   // 5798: one tick per Step
+
+void Heard(Fight& f, DWORD now)
+{
+	if (f.ended) return;
+	f.lastMs = now;
+	f.heard = g_clocks.At(now);
+}
 volatile LONG g_propsOn = 0;   // ticket 0795: VPTrigPropsOn of the attached section at the last Step (PropsOn)
 Poster g_poster;
 VPTrigCursor g_cursor;
@@ -205,7 +215,7 @@ Fight* TouchFight(uint32_t owner, uint32_t fightSeq, DWORD now)
 		f->owner = owner;
 		f->fightSeq = fightSeq;
 	}
-	if (!f->ended) f->lastMs = now;
+	Heard(*f, now);
 	return f;
 }
 
@@ -359,8 +369,8 @@ void DoStart(const VPTrigRecord& r, int64_t frameShown, DWORD now)
 	e->unit = r.unit;
 	e->figure = r.figure;
 	e->instance = r.instance;
-	e->bornMs = now;
 	e->lastMs = now;
+	e->born = e->heard = g_clocks.At(now);
 	e->movePending = false;
 	MatrixOf(r.pos, r.orient, e->m);
 	PostPose(*e);
@@ -377,9 +387,10 @@ void DoMove(const VPTrigRecord& r, DWORD now)
 		return;
 	}
 	if (Fight* f = FindFight(e->owner, e->fightSeq))
-		if (!f->ended) f->lastMs = now;
+		Heard(*f, now);
 	MatrixOf(r.pos, r.orient, e->m);
 	e->lastMs = now;
+	e->heard = g_clocks.At(now);
 	e->movePending = true;   // posted once at the end of the step, with the newest pose
 }
 
@@ -387,7 +398,7 @@ void DoStop(const VPTrigRecord& r, DWORD now)
 {
 	++g_n.stops;
 	if (Fight* f = FindFight(r.owner, r.fightSeq))
-		if (!f->ended) f->lastMs = now;
+		Heard(*f, now);
 	Fx* e = FindFx(r.handle);
 	if (!e)
 	{
@@ -440,7 +451,7 @@ void DoOwnerEnd(const VPTrigRecord& r, DWORD now)
 	if (r.reason == VPTRIG_END_CLIP_ENDED)
 	{
 		if (Fight* f = FindFight(r.owner, r.fightSeq))
-			if (!f->ended) f->lastMs = now;
+			Heard(*f, now);
 		EndOwned(r, true);
 		return;
 	}
@@ -463,7 +474,7 @@ void Housekeep(DWORD now)
 	for (int i = 0; i < kMaxFights; ++i)
 	{
 		Fight& f = g_fights[i];
-		if (!f.used || f.ended || !Elapsed(f.lastMs, now, kSilentMs)) continue;
+		if (!f.used || f.ended || !g_clocks.Past(f.heard)) continue;
 		const long before = g_n.watchdogStops;
 		for (int k = 0; k < kMaxEffects; ++k)
 			if (g_fx[k].used && SameFight(g_fx[k].owner, g_fx[k].fightSeq, f.owner, f.fightSeq))
@@ -471,7 +482,7 @@ void Housekeep(DWORD now)
 		f.ended = true;
 		f.lastMs = now;
 		Log(true, "LOUD: effect player: fight %lu (seq %lu) sent nothing for %lu ms: its lasting effects are stopped (%ld) "
-		    "by the watchdog", (unsigned long)f.owner, (unsigned long)f.fightSeq, (unsigned long)kSilentMs,
+		    "by the watchdog", (unsigned long)f.owner, (unsigned long)f.fightSeq, (unsigned long)g_clocks.RunSince(f.heard),
 		    g_n.watchdogStops - before);
 	}
 	for (int i = 0; i < kMaxEffects; ++i)
@@ -480,11 +491,11 @@ void Housekeep(DWORD now)
 		if (!e.used) continue;
 		// 0795: a unit-owned lasting effect (the server's props) is capped from its last record, any other from its start
 		const bool unitOwned = e.owner == 0 && e.fightSeq == 0;
-		if (e.kind == kPostLasting && Elapsed(unitOwned ? e.lastMs : e.bornMs, now, kLastingCapMs))
+		if (e.kind == kPostLasting && g_clocks.Past(unitOwned ? e.heard : e.born, 1, ProxyFightBounds::kLastingFightMs, ProxyFightBounds::kLastingRunMs))
 		{
 			if (g_n.capStops++ == 0)
 				Log(true, "LOUD: effect player: a lasting effect (handle %lu) lived %lu ms without a stop: stopped (counted "
-				    "from now on)", (unsigned long)e.handle, (unsigned long)kLastingCapMs);
+				    "from now on)", (unsigned long)e.handle, (unsigned long)g_clocks.RunSince(unitOwned ? e.heard : e.born));
 			StopNow(e, NULL);
 		}
 		else if (e.kind == kPostOneShot && Elapsed(e.lastMs, now, kOneShotForgetMs))
@@ -494,7 +505,7 @@ void Housekeep(DWORD now)
 	for (int i = 0; i < kMaxFights; ++i)
 	{
 		Fight& f = g_fights[i];
-		if (!f.used || !f.ended || !Elapsed(f.lastMs, now, kSilentMs)) continue;
+		if (!f.used || !f.ended || !Elapsed(f.lastMs, now, kEndedForgetMs)) continue;
 		bool any = false;
 		for (int k = 0; k < kMaxEffects && !any; ++k)
 			any = g_fx[k].used && SameFight(g_fx[k].owner, g_fx[k].fightSeq, f.owner, f.fightSeq);
@@ -522,6 +533,7 @@ bool Attach(const void* section, const Poster& poster)
 	g_cursor.next = 1;
 	g_cursor.generation = 0;
 	g_cursor.lost = 0;
+	g_clocks.Reset();
 	memset(g_hashState, 0, sizeof(g_hashState));
 	Log(false, "effect player: attached");
 	return true;
@@ -553,6 +565,7 @@ void Step(int64_t frameShown)
 	if (!g_section) return;
 	InterlockedExchange(&g_propsOn, VPTrigPropsOn(g_section) ? 1 : 0);   // 0795: the server's prop route, for the tread filter
 	const DWORD now = Now();
+	g_clocks.Tick(now, VPTrigFightTime(g_section), VPTrigStandTime(g_section));   // 5798, 5819
 	int done = 0;
 	VPTrigRecord r;
 	while (frameShown >= 0 && done < kMaxRecordsPerStep)
@@ -586,6 +599,18 @@ void Step(int64_t frameShown)
 		}
 	}
 	Housekeep(now);
+}
+
+void EndLostFight(uint32_t eventId)
+{
+	if (!g_section || eventId == 0) return;   // 0 names no fight (R7)
+	Fight* f = FindFight(eventId, 0);         // a known event id names the fight alone (SameFight)
+	if (!f || f->ended) return;
+	for (int i = 0; i < kMaxEffects; ++i)
+		if (g_fx[i].used && SameFight(g_fx[i].owner, g_fx[i].fightSeq, f->owner, f->fightSeq))
+			StopNow(g_fx[i], &g_n.watchdogStops);
+	f->ended = true;
+	f->lastMs = Now();
 }
 
 void CountersLine(char* out, size_t cap)
@@ -794,6 +819,9 @@ HMODULE SelfModule()
 	return self;
 }
 
+// One line of the report's tail in vpproxy.log (the sink of ProxyReport::ReportNonFatal).
+void ReportLog(const char* line) { ProxyRtInt::Log("%s", line); }
+
 // The D118 report of the non-fatal stage "effect-player" and the helper's popup, on a thread of its own (4723's form).
 DWORD WINAPI ReportThread(LPVOID)
 {
@@ -820,21 +848,9 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.hashes.push_back(h);
 	if (!s.logPath.empty()) in.tails.push_back(s.logPath);
 	if (s.iniFound) in.copies.push_back(s.iniPath);
-	std::wstring root, dir;
-	std::vector<std::string> lines;
-	if (!ProxyReport::Root(&root))
-		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
-	else
-		ProxyReport::Write(in, root, &dir, &lines);
-	for (size_t i = 0; i < lines.size(); ++i) ProxyRtInt::Log("effect player: %s", lines[i].c_str());
-	if (dir.empty()) dir = root;
-	std::string helperLine;
-	const bool started = ProxySession::StartHelper(ProxySession::Widen(s.proxyDir), L"popup", dir,
-	                                               s.iniFound ? ProxySession::Widen(s.iniPath) : std::wstring(),
-	                                               &helperLine);
-	ProxyRtInt::Log("effect player: %s%s; the game goes on (non-fatal)", started ? "" : "the popup FAILED to start: ",
-	                ProxyReport::Scrub(helperLine).c_str());
-	ProxyRtInt::LogFlush();
+	// Ticket 5510: the shared tail (proxy_report.h ReportNonFatal, ticket 5414); the inline form's lines, order and flush.
+	const ProxyReport::NonFatalSink sink = {"effect player", "the popup FAILED to start: ", ReportLog, ProxyRtInt::LogFlush, NULL};
+	ProxyReport::ReportNonFatal(in, s.proxyDir, s.iniFound ? s.iniPath : std::string(), sink);
 	return 0;
 }
 
@@ -933,8 +949,7 @@ int64_t FrameShown()
 		if ((s1 & 1) == 0 && s1 != 0 && pb->seq == s1) published = f;
 	}
 	const int64_t latest = VPTrigLoad64(&VPFRAME_RING(g_frameView)->latestFrameId);
-	if (published < 0) return latest > 0 ? latest : -1;
-	return latest < published ? latest : published;
+	return VPTrigFrameShown(g_trigView, published, latest);   // 5806: or a frame closed without a picture (R12)
 }
 }  // namespace
 

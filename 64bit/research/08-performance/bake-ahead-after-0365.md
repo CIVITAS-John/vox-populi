@@ -404,7 +404,9 @@ leaves it running. The thread writes the totals line (terrain, residency, decal 
 `render_host_test.exe` exited before that. From `stop:` to the totals line in 104 stops: median 0.15 s, p90 1.5 s, the
 longest that finished 4.7 s, and 2 over 5 s. The thread was running at the stop (a `host 1s:` line 60-150 ms before it
 in both ASan cases). The same holds for server.exe's own shutdown beside heavy load; a ticket for the product's bound
-is the MC's call. The fix is in the test host only: when `HostStop` logged that line, `render_host_test.exe` waits up to
+is the MC's call (5969, 2026-12-22: probably the driver's turn at the device's last release, fog-of-war.md 5.4 [I]; since 5975, the same day,
+the release runs at normal priority: 0 of 60 stops over 2 s on busy processors, 34 of 60 without it [L]).
+The fix is in the test host only: when `HostStop` logged that line, `render_host_test.exe` waits up to
 60 s for the totals line from the thread it left running, and prints `result: HostStop left the render thread running;
 its totals line came N ms after HostStop returned`. `Rig.finish` / `Rig.stop` wait 90 s (was 60). (Corrected
 2026-11-17 17:54: this paragraph first read the plain case as a stall that began before the stop; that came from

@@ -5,6 +5,7 @@
 #include "proxy_ifaces.gen.h"
 #include "proxy_rt_logic.h"
 #include "proxy_purity.h"
+#include "proxy_plotwrap.h"  // ticket 5873
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,7 +58,9 @@ struct LocalWrapper
 	bool lockKind;
 	DWORD tid;
 };
-std::map<const void*, LocalWrapper> g_local;  // every local wrapper ever made (they are pooled, never freed)
+// every local wrapper ever made (they are pooled, never freed; ticket 5873: except the plot block's, given back after
+// their plot generation ended, PlotAnswer)
+std::map<const void*, LocalWrapper> g_local;
 
 // Per EXE thread (2026-11-10, after the first live series: 575 local answers per idle frame made the proxy's own
 // bookkeeping the cost): a free list of this thread's released local wrappers per handle (reused, so a local
@@ -363,7 +366,7 @@ bool InitShared()
 		ProxyRtInt::Log("local: cannot create %s (error %lu): GetGame/GetPlayer keep crossing", name, GetLastError());
 		return false;
 	}
-	g_want = static_cast<volatile LONG*>(MapViewOfFile(g_wantMap, FILE_MAP_ALL_ACCESS, 0, 0, 64));
+	g_want = static_cast<volatile LONG*>(MapViewOfFile(g_wantMap, FILE_MAP_ALL_ACCESS, 0, 0, vpwn::kPageBytes));
 	if (!g_want)
 	{
 		ProxyRtInt::Log("local: cannot map %s (error %lu): GetGame/GetPlayer keep crossing", name, GetLastError());
@@ -375,6 +378,13 @@ bool InitShared()
 	g_want[3] = 1 | (g_verify ? 2 : 0);  // the server's local answers (GetScriptSystem) follow these bits
 	ProxyRtInt::Log("local: lock-want memory %s", name);
 	return true;
+}
+
+const vpwn::Page* WaitNote()
+{
+	return g_want ? reinterpret_cast<const vpwn::Page*>(reinterpret_cast<const char*>(const_cast<LONG*>(g_want)) +
+	                                                    vpwn::kPageOffset)
+	              : NULL;
 }
 
 bool On() { return g_on && g_ready; }
@@ -467,6 +477,42 @@ void AfterCall(bool genChange)
 		                "%ld still in flight)", g_canonGen, g_genInflight);
 }
 
+// Ticket 5906: the canonical objects' thread pool. Its free wrappers belong to one canonical generation's handles, which a
+// load replaces and never hands out again; before 5906 every generation's pool stayed for good (Proxy_ICvPlayer3 +177 a
+// load, Proxy_ICvTeam1 +129, ...: upstream-13810-terrain-memory.md 9.5.2). At a thread's first canonical answer in a new
+// generation its free non-plot wrappers (the plot ones are 5873's, PlotAnswer) leave g_local under the lock and are
+// deleted after it, each by its own kind, as the generated Destroy deletes one (out of ProxyRt's table first, no
+// crossing). The EXE's held ones are not in the free lists: they come back at their release and go at the next sweep.
+__declspec(thread) long t_canonPoolGen = 0;
+volatile LONG g_nCanonPoolFreed = 0, g_nCanonPoolSweeps = 0;
+struct IsNotPlotType
+{
+	bool operator()(uint32_t type) const { return vpw::Kind(type) != kT_ICvPlot1; }
+};
+
+void CanonPoolSweep(ThreadLocal& tl)
+{
+	std::vector<std::pair<uint32_t, void*> > freeMe;
+	ProxyPlotWrap::TakeThreadFreeTyped(tl.freeByHandle, IsNotPlotType(), freeMe);
+	if (freeMe.empty()) return;
+	{
+		CsLock l(g_cs);
+		for (size_t i = 0; i < freeMe.size(); ++i) g_local.erase(freeMe[i].second);
+	}
+	LONG kept = 0;
+	for (size_t i = 0; i < freeMe.size(); ++i)
+	{
+		ProxyRt::ForgetWrapper(freeMe[i].second);
+		if (!VpProxyDeleteWrapper(freeMe[i].first, freeMe[i].second)) ++kept;  // no class for the kind: never made by Wrap
+	}
+	const LONG total = InterlockedExchangeAdd(&g_nCanonPoolFreed, (LONG)freeMe.size() - kept) + (LONG)freeMe.size() - kept;
+	const LONG n = InterlockedIncrement(&g_nCanonPoolSweeps);
+	if (n <= 20 || kept)
+		ProxyRtInt::Log("local: canonical pool (ticket 5906): generation %ld, thread %lu: %ld given back%s (%ld since the start)",
+		                (long)g_canonGen, GetCurrentThreadId(), (long)freeMe.size() - kept,
+		                kept ? ", LOUD: some of no known kind were only forgotten" : "", (long)total);
+}
+
 void* Answer(uint32_t method, uint32_t code, int32_t index)
 {
 	if (!On()) return kCross;
@@ -482,6 +528,7 @@ void* Answer(uint32_t method, uint32_t code, int32_t index)
 	if (h.type == 0 && h.id == 0) return NULL;  // the DLL answers NULL for this index (made no wrapper, took no lock)
 	if (lockKind) LockEnter();
 	ThreadLocal& tl = TL();
+	if (ProxyPlotWrap::CanonPoolDue(t_canonPoolGen, g_canonGen)) CanonPoolSweep(tl);  // ticket 5906
 	std::vector<void*>& fl = tl.freeByHandle[std::make_pair(h.type, h.id)];
 	if (!fl.empty())
 	{
@@ -521,7 +568,8 @@ bool IsCanonHandle(vpipc::Handle h)
 	return g_canonHandles.count(std::make_pair(h.type, h.id)) != 0;
 }
 
-bool PlotWrapReleaseLocked(const void* p);  // ticket 5111, in the plot block's section below
+bool PlotWrapReleaseLocked(const void* p, void** freeMe);  // ticket 5111, in the plot block's section below
+void FreePlotWrapper(void* p);                             // ticket 5873, in the plot block's section below
 
 int Release(const void* pInterface, uint32_t destroyMethod)
 {
@@ -541,9 +589,10 @@ int Release(const void* pInterface, uint32_t destroyMethod)
 	}
 	LocalWrapper lw;
 	bool plotWrap;
+	void* plotFree = NULL;  // ticket 5873: a plot wrapper whose generation has ended, deleted after the lock
 	{
 		CsLock l(g_cs);
-		plotWrap = PlotWrapReleaseLocked(pInterface);  // ticket 5111: a plot's own wrapper back to its record
+		plotWrap = PlotWrapReleaseLocked(pInterface, &plotFree);  // ticket 5111: a plot's own wrapper back to its record
 		if (!plotWrap)
 		{
 			std::map<const void*, LocalWrapper>::iterator g = g_local.find(pInterface);
@@ -554,6 +603,10 @@ int Release(const void* pInterface, uint32_t destroyMethod)
 	if (plotWrap)
 	{
 		ProxyRtInt::NoteLocal(destroyMethod);
+		// Ticket 5873: called from the wrapper's own Destroy, which returns at once when this returns non-zero and
+		// touches nothing of the object after it (generated Destroy, gen_runtime.py proxy_method): deleting it here is
+		// what the in-process DLL's Destroy does with its last reference.
+		if (plotFree) FreePlotWrapper(plotFree);
 		return 2;
 	}
 	// A local wrapper released on another thread than the one that made it: the lock it stands for belongs to the
@@ -839,13 +892,11 @@ namespace ProxyLocal
 {
 namespace
 {
-// Ticket 5111: a plot's pooled wrapper (out = lent to the EXE). Never freed, as every wrapper; found by its address at
-// the release (g_plotWraps), and by its plot's record (PlotRec::pw) while that record lives.
-struct PlotWrap
-{
-	void* p;
-	bool out;
-};
+// Ticket 5111: a plot's pooled wrapper (out = lent to the EXE), found by its address at the release (g_plotLedger) and
+// by its plot's record (PlotRec::pw) while that record lives. Ticket 5873: given back when its plot generation has
+// ended and nobody holds it (proxy_plotwrap.h); before 5873 it was never freed.
+typedef ProxyPlotWrap::Wrap PlotWrap;
+using ProxyPlotWrap::U64Map;  // ticket 5873: the table moved to proxy_plotwrap.h (and has an erase)
 struct PlotRec
 {
 	vpipc::Handle h;
@@ -857,49 +908,14 @@ struct PlotRec
 	bool river, revealed;
 	PlotWrap* pw;   // ticket 5111: the wrapper over h (NULL until the first local GetPlot of the plot)
 };
-template <typename V>
-struct U64Map  // open addressing, no deletion; key 0 is unused (callers add 1)
-{
-	struct Slot { uint64_t k; V* v; };
-	std::vector<Slot> t;
-	size_t n;
-	U64Map() : n(0) {}
-	void clear() { t.clear(); n = 0; }
-	static size_t Home(uint64_t k, size_t m) { return (size_t)((k * 0x9E3779B97F4A7C15ULL) >> 32) & m; }
-	V* find(uint64_t k) const
-	{
-		if (t.empty()) return NULL;
-		const size_t m = t.size() - 1;
-		for (size_t i = Home(k, m);; i = (i + 1) & m)
-		{
-			if (t[i].k == k) return t[i].v;
-			if (t[i].k == 0) return NULL;
-		}
-	}
-	void put(uint64_t k, V* v)
-	{
-		if ((n + 1) * 2 > t.size())
-		{
-			std::vector<Slot> old;
-			old.swap(t);
-			Slot z = {0, NULL};
-			t.assign(old.empty() ? 1024 : old.size() * 2, z);
-			n = 0;
-			for (size_t i = 0; i < old.size(); ++i)
-				if (old[i].k) put(old[i].k, old[i].v);
-		}
-		const size_t m = t.size() - 1;
-		for (size_t i = Home(k, m);; i = (i + 1) & m)
-		{
-			if (t[i].k == k) { t[i].v = v; return; }
-			if (t[i].k == 0) { t[i].k = k; t[i].v = v; ++n; return; }
-		}
-	}
-};
 volatile LONG g_plotGen = 1, g_plotInflight = 0;
 U64Map<PlotRec> g_plotXY, g_plotById;  // under g_cs
-U64Map<PlotWrap> g_plotWraps;          // under g_cs; ticket 5111: every plot wrapper by its address, never cleared
+ProxyPlotWrap::Ledger g_plotLedger;    // under g_cs; ticket 5111: every live plot wrapper by its address (5873: given back)
 std::vector<PlotRec*> g_plotRecs;    // owned, under g_cs
+// Ticket 5873: the thread pool's plot wrappers (made while the plot's pooled one was lent): made, and given back after
+// their generation ended (by the thread that owns the list, at its next GetPlot that takes the pool path).
+volatile LONG g_nPlotThreadMade = 0, g_nPlotThreadFreed = 0;
+__declspec(thread) LONG t_plotPoolGen = 0;  // the plot generation this thread's pool was last cleaned in
 volatile LONG g_lastRevArg = 0;      // the IsRevealed(team, debug) arg the EXE used last: what a batch prefetches
 volatile LONG g_nPlotBatch = 0, g_nPlotBatchPlots = 0, g_nPlotBatchFail = 0, g_nPlotDropped = 0, g_nPlotHits = 0,
               g_nPlotGetPlot = 0, g_nPlotRefused = 0;
@@ -1013,15 +1029,43 @@ void PlotSecondOnGetPlot()
 
 inline uint64_t PlotKeyXY(int x, int y) { return (((uint64_t)(uint32_t)y << 32) | (uint32_t)x) + 1; }
 inline uint64_t PlotKeyH(vpipc::Handle h) { return (((uint64_t)h.type << 32) | (uint32_t)h.id) + 1; }
-inline uint64_t PlotKeyP(const void* p) { return (uint64_t)(uintptr_t)p + 1; }
 
-// Under g_cs.
-void PlotClearLocked()
+// Under g_cs, after g_plotGen moved. Ticket 5873: the plot wrappers of ended generations that nobody holds go into
+// freeMe (the caller deletes them after the lock, FreePlotWrappers), and the plot handles of ended generations leave
+// g_canonHandles (a wrapper the EXE still holds then crosses, as any other object's; before 5873 the set kept one entry
+// per plot and load).
+void PlotClearLocked(std::vector<void*>& freeMe)
 {
 	g_plotXY.clear();
 	g_plotById.clear();
 	for (size_t i = 0; i < g_plotRecs.size(); ++i) delete g_plotRecs[i];
 	g_plotRecs.clear();
+	std::vector<std::pair<uint32_t, int32_t> > forget;
+	g_plotLedger.TakeEnded(g_plotGen, freeMe, forget);
+	for (size_t i = 0; i < forget.size(); ++i) g_canonHandles.erase(forget[i]);
+}
+
+// Ticket 5873: outside g_cs (ProxyRt::ForgetWrapper takes ProxyRt's own lock).
+void FreePlotWrappers(const std::vector<void*>& v)
+{
+	for (size_t i = 0; i < v.size(); ++i) FreePlotWrapper(v[i]);
+}
+
+// Ticket 5873: which handles of a thread pool are plots (ProxyPlotWrap::TakeThreadFree).
+struct IsPlotType
+{
+	bool operator()(uint32_t type) const { return vpw::Kind(type) == kT_ICvPlot1; }
+};
+
+// Ticket 5873: one line for each call that ended a plot generation with wrappers in it (before and after the call).
+void PlotEndLine(const char* when, LONG gen, size_t freed, const ProxyPlotWrap::Counts& c, size_t live)
+{
+	if (!freed && !c.lastHeldAtEnd) return;
+	ProxyRtInt::Log("local: plot wrappers (ticket 5873): generation %ld (%s): %ld given back at the end, %ld still held "
+	                "(given back at their release); since the start: made %ld, given back at ends %ld, at late releases "
+	                "%ld, held at ends %ld, thread pool made %ld and given back %ld; live %ld",
+	                gen, when, (long)freed, c.lastHeldAtEnd, c.made, c.freedAtEnd, c.freedLate, c.heldAtEnd,
+	                g_nPlotThreadMade, g_nPlotThreadFreed, (long)live);
 }
 
 bool PlotUsable() { return ProxyLocal::On() && g_plotInflight == 0 && g_genInflight == 0; }
@@ -1128,7 +1172,8 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 			rec->vals = false;
 			rec->pw = NULL;  // ticket 5111: a wrapper over the old handle is never lent for the new one
 			g_plotById.put(PlotKeyH(a[i].h), rec);
-			g_canonHandles.insert(std::make_pair(a[i].h.type, a[i].h.id));
+			if (g_canonHandles.insert(std::make_pair(a[i].h.type, a[i].h.id)).second)
+				g_plotLedger.NoteHandle(a[i].h.type, a[i].h.id);  // ticket 5873: leaves the set at the generation's end
 		}
 		rec->gen = gen0;
 		if (keep)
@@ -1151,9 +1196,14 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 }
 }  // namespace
 
+// Ticket 5670: the map's generation for readers outside this file (the minimap fix's off notes): counted at every such
+// call whether local answers are on or not (g_plotGen moves only with them).
+volatile LONG g_mapGeneration = 0;
+
+long PlotGeneration() { return g_mapGeneration; }
+
 bool PlotGenBefore(uint32_t method)
 {
-	if (!g_ready) return false;
 	if (method != kM_ICvGame1_Init && method != kM_ICvGame1_Uninit && method != kM_ICvGame1_Read &&
 	    method != kM_ICvGame2_Init && method != kM_ICvGame2_Uninit && method != kM_ICvGame2_Read &&
 	    method != kM_ICvMap1_Init && method != kM_ICvMap1_Uninit && method != kM_ICvMap1_Read &&
@@ -1161,30 +1211,62 @@ bool PlotGenBefore(uint32_t method)
 	    method != kM_ICvDLLDatabaseUtility1_CacheGameDatabaseData &&
 	    method != kM_ICvDLLDatabaseUtility1_FlushGameDatabaseData)
 		return false;
-	CsLock l(g_cs);
-	InterlockedIncrement(&g_plotInflight);
-	InterlockedIncrement(&g_plotGen);
-	PlotClearLocked();
+	InterlockedIncrement(&g_mapGeneration);  // ticket 5670 (before and after the call: PlotGenAfter)
+	if (!g_ready) return false;
+	std::vector<void*> freeMe;  // ticket 5873
+	ProxyPlotWrap::Counts c;
+	size_t live = 0;
+	LONG gen = 0;
+	{
+		CsLock l(g_cs);
+		InterlockedIncrement(&g_plotInflight);
+		gen = InterlockedIncrement(&g_plotGen);
+		PlotClearLocked(freeMe);
+		c = g_plotLedger.c;
+		live = g_plotLedger.Live();
+	}
+	FreePlotWrappers(freeMe);
+	PlotEndLine("before", gen, freeMe.size(), c, live);
 	return true;
 }
 
 // Ticket 5111: under g_cs. A plot wrapper of PlotAnswer's own pool goes back to its record (or, if its record was
-// dropped by a plot generation, stays unused). false: not a plot wrapper of that pool.
-bool PlotWrapReleaseLocked(const void* p)
+// dropped by a plot generation, stays unused). false: not a plot wrapper of that pool. Ticket 5873: a wrapper whose
+// generation has ended is handed back in *freeMe instead (the caller deletes it after the lock).
+bool PlotWrapReleaseLocked(const void* p, void** freeMe)
 {
-	PlotWrap* pw = g_plotWraps.find(PlotKeyP(p));
-	if (!pw) return false;
-	pw->out = false;
-	return true;
+	return g_plotLedger.Release(p, g_plotGen, freeMe);  // ticket 5913: g_plotGen moves under g_cs only
+}
+
+// Ticket 5873: one plot wrapper of the plot block, deleted without a crossing (the server's plot object is permanent and
+// a release of these wrappers never crossed, 0951/5111); out of ProxyRt's table first, as the generated Destroy does.
+// Plot wrappers are made by ProxyRt::Wrap as static_cast<void*>(static_cast<ICvPlot1*>(new Proxy_ICvPlot1(h))).
+void FreePlotWrapper(void* p)
+{
+	ICvPlot1* i = static_cast<ICvPlot1*>(p);
+	ProxyRt::ForgetWrapper(i);
+	delete static_cast<Proxy_ICvPlot1*>(i);
 }
 
 void PlotGenAfter(bool changed)
 {
+	if (changed) InterlockedIncrement(&g_mapGeneration);  // ticket 5670
 	if (!changed) return;
-	CsLock l(g_cs);
-	InterlockedIncrement(&g_plotGen);
-	PlotClearLocked();
-	InterlockedDecrement(&g_plotInflight);
+	std::vector<void*> freeMe;  // ticket 5873
+	ProxyPlotWrap::Counts c;
+	size_t live = 0;
+	LONG gen = 0;
+	{
+		CsLock l(g_cs);
+		gen = InterlockedIncrement(&g_plotGen);
+		PlotClearLocked(freeMe);
+		InterlockedDecrement(&g_plotInflight);
+		c = g_plotLedger.c;
+		live = g_plotLedger.Live();
+	}
+	FreePlotWrappers(freeMe);
+	PlotEndLine("after", gen, freeMe.size(), c, live);
+	ProxyRtInt::LuaTokenIndexDrop(gen);  // ticket 5906: outside g_cs (it takes the Lua lock)
 }
 
 void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
@@ -1230,6 +1312,7 @@ void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
 	vpipc::Handle h = {0, 0};
 	void* lent = NULL;  // ticket 5111: the plot's own pooled wrapper, lent out by this call
 	bool attach = false;  // ticket 5111: the plot has no pooled wrapper yet: the one made below becomes it
+	LONG hGen = 0;        // ticket 5873: the plot generation h was read in
 	for (int pass = 0; pass < 2; ++pass)
 	{
 		{
@@ -1238,6 +1321,7 @@ void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
 			if (rec && rec->gen == g_plotGen && (rec->h.type || rec->h.id))
 			{
 				h = rec->h;
+				hGen = g_plotGen;
 				if (!rec->pw) attach = true;
 				else if (!rec->pw->out)
 				{
@@ -1257,23 +1341,42 @@ void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
 	}
 	if (attach)
 	{
-		// Ticket 5111: the plot's own wrapper, kept on its record (PlotRec::pw) and known by its address in g_plotWraps,
+		// Ticket 5111: the plot's own wrapper, kept on its record (PlotRec::pw) and known by its address in g_plotLedger,
 		// so the next GetPlot of the plot and its release each cost one lock and one hash lookup, no std::map insert or
-		// erase. Never freed (as every wrapper); a record dropped by a plot generation leaves it to be released only.
+		// erase. Ticket 5873: given back when its generation has ended and nobody holds it (before: never freed); one
+		// made for a generation that ended meanwhile goes at its release.
 		void* p = ProxyRt::Wrap(h);
 		if (!p) return kCross;
-		PlotWrap* pw = new PlotWrap();
-		pw->p = p;
-		pw->out = true;
 		CsLock l(g_cs);
-		g_plotWraps.put(PlotKeyP(p), pw);
+		PlotWrap* pw = g_plotLedger.Make(p, hGen);
 		PlotRec* rec = g_plotXY.find(PlotKeyXY(x, y));
-		if (rec && rec->gen == g_plotGen && !rec->pw && rec->h.type == h.type && rec->h.id == h.id) rec->pw = pw;
+		if (rec && rec->gen == g_plotGen && !rec->pw && rec->h.type == h.type && rec->h.id == h.id &&
+		    ProxyPlotWrap::MayAttach(hGen, g_plotGen))  // ticket 5913: never a wrapper of an ended generation
+			rec->pw = pw;
 		InterlockedIncrement(&g_nLocalWrappers);
 		return p;
 	}
 	// The plot's wrapper is out (the EXE holds it, or another thread does): this thread's pool, as before.
 	ThreadLocal& tl = TL();
+	if (t_plotPoolGen != hGen)
+	{
+		// Ticket 5873: the first pool use of this thread after a plot generation ended: its free plot wrappers belong to
+		// handles the server will not hand out again (a plot generation never reuses one), so they are given back now:
+		// out of g_local under the lock, deleted after it. The ones this thread still lends come back to the list at
+		// their release and go at the next such use. Before 5873 they stayed for good.
+		std::vector<void*> freeMe;
+		ProxyPlotWrap::TakeThreadFree(tl.freeByHandle, IsPlotType(), freeMe);
+		if (!freeMe.empty())
+		{
+			{
+				CsLock l(g_cs);
+				for (size_t i = 0; i < freeMe.size(); ++i) g_local.erase(freeMe[i]);
+			}
+			FreePlotWrappers(freeMe);
+			InterlockedExchangeAdd(&g_nPlotThreadFreed, (LONG)freeMe.size());
+		}
+		t_plotPoolGen = hGen;
+	}
 	std::vector<void*>& fl = tl.freeByHandle[std::make_pair(h.type, h.id)];
 	if (!fl.empty())
 	{
@@ -1292,6 +1395,7 @@ void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
 	}
 	tl.mine[p] = false;
 	InterlockedIncrement(&g_nLocalWrappers);
+	InterlockedIncrement(&g_nPlotThreadMade);  // ticket 5873
 	return p;
 }
 
@@ -1355,6 +1459,18 @@ void PlotReport()
 	                "by the bracket %ld, failed %ld, refused %ld), plot generation %ld",
 	                g_nPlotGetPlot, g_nPlotHits, g_nPlotBatch, g_nPlotBatchPlots, g_nPlotDropped, g_nPlotBatchFail,
 	                g_nPlotRefused, g_plotGen);
+	ProxyPlotWrap::Counts c;
+	size_t live = 0, lent = 0;
+	{
+		CsLock l(g_cs);
+		c = g_plotLedger.c;
+		live = g_plotLedger.Live();
+		lent = g_plotLedger.Lent();
+	}
+	ProxyRtInt::Log("local: plot wrappers (ticket 5873): made %ld, given back at ends %ld, at late releases %ld, held at "
+	                "ends %ld; thread pool made %ld, given back %ld; live %ld (lent %ld)",
+	                c.made, c.freedAtEnd, c.freedLate, c.heldAtEnd, g_nPlotThreadMade, g_nPlotThreadFreed, (long)live,
+	                (long)lent);
 }
 }  // namespace ProxyLocal
 

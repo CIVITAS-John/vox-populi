@@ -89,10 +89,10 @@ class FakeDecalTap:
         self.seq = (self.seq | 1) + 1
         ctypes.memmove(self.ctl.p, struct.pack("<I", self.seq), 4)
 
-    def publish(self, generation, img, fnv=None):
+    def publish(self, generation, img, fnv=None, load_seq=1):
         sec = fx.TapSection("Local\\VPShellDecal.%d.%d" % (self.pid, generation), img, (len(img) + 0xFFFF) & ~0xFFFF)
         self.images.append(sec)
-        self.block(READY, generation, img=img, fnv=fnv)
+        self.block(READY, generation, img=img, fnv=fnv, load_seq=load_seq)
         return fx.qpc()
 
     def ack(self):
@@ -755,6 +755,216 @@ def test_no_farm_types_is_an_install_failure(rig, tap):
     assert "farm_types.xml cannot be read" in why, why
     assert traced_bakes(t) == [], traced_bakes(t)        # no bake ever carried the refused set
     assert decal_totals(t)["sets refused by names"] == 1
+
+
+# ---- ticket 5732: ServerFarmFields changed at a load, and the load's decal set (live-options.md 6.5) ----
+FARM_CATS = ["Crops_Half_Built", "Crops_Africa", "Crops_America", "Crops_Asia", "Crops_Europe", "Crops_Wheat", "Crops_Wheat_HB",
+             "Crops_Damage"]
+FARM_ALL_XML = ("<FarmTypes>%s</FarmTypes>" % "".join(
+    "<%s>%s</%s>" % (c, "".join('<Crop_%02d albedo="crop_d.dds" heightmap="crop_h.dds" priority="0.5"/>' % k for k in (1, 2)), c)
+    for c in FARM_CATS)).encode()
+FARM_NAMES = NAMES + ["@farm_types.xml/Crops_Africa/0/albedo", "@farm_types.xml/Crops_Africa/0/heightmap", "blank_texture.dds"]
+GAME_FARM = ((205.0, 205.0, 235.0, 235.0), 0.5, 0, (2, 3, 4), 2)   # a field as the game lays it out: tile (3, 3) only
+ACTS = r"ServerFarmFields = %d acts from this load on"
+REJOIN = r"farmfields: the producer went with load (\d+): decal set generation (\d+) joined again"
+
+
+class FarmLoads:
+    """render_host_test with 12 farms in the feed and the fake decal tap. One load after another of the same field, so every
+    tile whose heights are the same keeps its bake. An option change is announced by the host's test_live_set."""
+
+    def __init__(self, rig, tap, start, sets):
+        self.rig, self.tap, self.seq, self.frame, self.n = rig, tap, 1, 1, 0
+        opt = rig.tmp / "VP64Options.ini"
+        opt.write_text("[Renderer]\nServerFarmFields = %d\n" % start, encoding="utf-8")
+        inst = _install(rig.tmp, {"Assets/Gameplay/farm_types.xml": FARM_ALL_XML, **{"Assets/Decals/" + n: b"x" for n in
+                                  NAMES + ["crop_d.dds", "crop_h.dds", "blank_texture.dds"]}})
+        rig.sec.write_camera(fx.synth_camera(frame=1))
+        rig.sec.write(OVERLAY_OFFSET, struct.pack("<IIII", 2, 0, 0, os.getpid()))
+        keys = {"render_farmfields": "1"} if start else {}
+        self.p = rig.start_until(extra=["--feed-farm", "7", "--feed-art", "3", "--feed-table", "6x2", "--feed-rounds", "0"], feed_plots=12,
+                                 options_file=opt, render_tiles="bake", render_baker="standin", render_decals=1, render_fow=0,
+                                 render_overlay=0, render_ice=0, render_shadow=0, render_test_decal_trace=4000,
+                                 render_idle_bake_after_load_ms=0, render_bake_install=str(inst), test_live_at_ms="6000",
+                                 test_live_every_ms="6000", test_live_set=sets, **keys)
+
+    def until(self, pattern, read=None, after=0, seconds=60):   # cameras of the load on the screen until the pattern is there
+        read = read or self.rig.text
+        t_end = time.time() + seconds
+        while True:
+            m = re.compile(pattern).search(read(), after)
+            if m:
+                return m
+            assert time.time() < t_end and self.p.alive(), (pattern, read()[-3000:], self.rig.stdout()[-800:])
+            self.frame += 1
+            self.rig.sec.write_camera(fx.synth_camera(frame=self.frame, pan=float(self.frame % 7), grid_seq=self.seq))
+            time.sleep(0.03)
+
+    def announced(self, n):
+        self.until(r"(?s)(live load announced.*?){%d}" % n, self.rig.stdout)
+
+    def decals(self, gen, decs, load):   # a set of the load, taken by the reader while the screen still shows the load before
+        self.tap.publish(gen, image(gen, decs, FARM_NAMES, [d[0] for d in decs], load_seq=load), load_seq=load)
+        self.until(r"decals: generation %d applied by the reader" % gen)
+
+    def field(self, seq):
+        at = len(self.rig.text())
+        self.seq = seq
+        self.rig.sec.write_camera(fx.synth_camera(frame=self.frame, grid_seq=seq))
+        self.rig.tap(load_seq=seq)
+        self.until(r"tap load seq %d read" % seq)
+        return at
+
+    def settled(self):   # three more seconds of the render thread, the bake-ahead done
+        self.until(r"(?s)(terrain 1s:[^\n]*\n.*?){3}ahead_done=1", after=len(self.rig.text()))
+
+    def end(self):
+        assert self.rig.stop(self.p) == 0, self.rig.stdout()[-2000:]
+        t = self.rig.text()
+        assert fatal_calls_ok(self.rig.stdout()) and "LOUD: farmfields" not in t and decal_loud(t) == [], t[-3000:]
+        return t
+
+
+def fatal_calls_ok(stdout):
+    return "result: fatal hook code" not in stdout
+
+
+def last_set(text):
+    """(generation, load, decals) of the set the residency uses."""
+    return tuple(int(v) for v in re.findall(r"decals: set generation (\d+) \(load (\d+)\) in use: (\d+) decals", text)[-1])
+
+
+def last_bakes(text):
+    """{tile: (decals, set generation)} of each tile's last bake with decals."""
+    return {(x, y): (n, g) for x, y, n, g, _ in traced_bakes(text)}
+
+
+def server_fields(text, gen):
+    """Farm decals the producer joined to the tap's set of this generation, the last time."""
+    return int(re.findall(r"farmfields: tap set generation %d: \d+ decals, \d+ farm records dropped, (\d+) farm decals added" % gen, text)[-1])
+
+
+@pytest.mark.parametrize("when", ["set_first", "field_first"])
+def test_farm_fields_off_at_a_load_leave_the_picture(rig, tap, when):
+    """ServerFarmFields 1 to 0 at a load of the same map. set_first is the game's order (#50787): the new set is joined while
+    the producer is still there. Afterwards the set in use is the game's own and no tile keeps a bake with the server's."""
+    h = FarmLoads(rig, tap, 1, "ServerFarmFields=0;LOAD")
+    h.field(1)
+    h.decals(1, [DEC_A], 1)
+    h.until(r"farmfields: tap set generation 1: 1 decals, 0 farm records dropped, [1-9]\d* farm decals added")
+    h.until(r"residency: bake-ahead complete")
+    h.settled()
+    with_server = set(last_bakes(rig.text()))
+    assert len(with_server) > 2, with_server   # the server's fields lie on more tiles than the game's two decals
+    h.announced(1)
+    if when == "set_first":
+        h.decals(2, [DEC_A, GAME_FARM], 2)
+        at = h.field(2)
+    else:
+        at = h.field(2)
+        h.decals(2, [DEC_A, GAME_FARM], 2)
+    h.until(ACTS % 0)
+    h.settled()
+    t = h.end()
+    new = t[at:]
+    assert last_set(t) == (2, 2, 2), last_set(t)   # the tap's two records, its farm record among them, nothing else
+    assert len(re.findall(REJOIN, t)) == 1 and re.search(REJOIN, new).groups() == ("2", "2"), re.findall(REJOIN, t)
+    # every tile was baked again after it: 36, and the last bake of each that has decals holds the game's only
+    raised = re.search(r"raised 36 tiles \(36 land\)", new)
+    assert raised and raised.start() > re.search(ACTS % 0, new).start(), new[:3000]
+    tail = new[raised.start():]
+    assert re.search(r"decals: generation 2: its 36 land tiles re-baked", tail), tail[:3000]
+    assert last_bakes(tail) == {(1, 1): (1, 2), (3, 3): (1, 2)}, last_bakes(tail)
+
+
+def test_farm_fields_off_survive_a_load_without_a_set(rig, tap):
+    """1 to 0 at load 2, which ends before its decal set comes (broken off, or back to the menu): nothing is joined with the
+    old map's set. The tiles still hold the server's fields, so the next load pays, once; the one after it does nothing."""
+    h = FarmLoads(rig, tap, 1, "ServerFarmFields=0;LOAD;LOAD;LOAD")
+    h.field(1)
+    h.decals(1, [DEC_A], 1)
+    h.until(r"farmfields: tap set generation 1: 1 decals, 0 farm records dropped, [1-9]\d* farm decals added")
+    h.until(r"residency: bake-ahead complete")
+    h.announced(1)
+    h.field(2)
+    h.until(ACTS % 0)
+    h.settled()
+    assert not re.search(REJOIN, rig.text())
+    h.announced(2)
+    h.decals(2, [DEC_A, GAME_FARM], 3)
+    h.field(3)
+    h.until(REJOIN)
+    h.announced(3)
+    h.decals(3, [DEC_A, GAME_FARM], 4)
+    at = h.field(4)
+    h.settled()
+    t = h.end()
+    assert re.findall(REJOIN, t) == [("3", "2")], re.findall(REJOIN, t)
+    assert last_set(t) == (3, 4, 2) and not re.search(REJOIN, t[at:]), last_set(t)
+    assert last_bakes(t[re.search(REJOIN, t).start():]) == {(1, 1): (1, 3), (3, 3): (1, 3)}   # set 3 raised its two
+
+
+def test_farm_fields_off_and_on_again_before_the_set(rig, tap):
+    """1 to 0 at load 2, which gets no set, back to 1 at load 3: the server's fields, the game's record dropped."""
+    h = FarmLoads(rig, tap, 1, "ServerFarmFields=0;LOAD;ServerFarmFields=1;LOAD")
+    h.field(1)
+    h.decals(1, [DEC_A], 1)
+    h.until(r"farmfields: tap set generation 1: 1 decals, 0 farm records dropped, [1-9]\d* farm decals added")
+    h.announced(1)
+    h.field(2)
+    h.until(ACTS % 0)
+    h.announced(2)
+    h.decals(2, [DEC_A, GAME_FARM], 3)
+    h.field(3)
+    h.until(ACTS % 1)
+    h.until(r"farmfields: tap set generation 2: 2 decals, 1 farm records dropped, [1-9]\d* farm decals added")
+    h.settled()
+    t = h.end()
+    assert last_set(t) == (2, 3, 1 + server_fields(t, 2)), last_set(t)
+    assert len(re.findall(REJOIN, t)) == 1, re.findall(REJOIN, t)
+
+
+def test_farm_fields_on_at_a_load(rig, tap):
+    """The mirror, 0 to 1 at a load in the game's order: the producer made at the field hands over its own set; no tile is
+    raised for nothing."""
+    h = FarmLoads(rig, tap, 0, "ServerFarmFields=1;LOAD")
+    h.field(1)
+    h.decals(1, [DEC_A, GAME_FARM], 1)
+    h.until(r"residency: bake-ahead complete")
+    h.settled()
+    h.announced(1)
+    h.decals(2, [DEC_A], 2)   # at 1 the game lays out no fields
+    h.field(2)
+    h.until(r"farmfields: tap set generation 2: 1 decals, 0 farm records dropped, [1-9]\d* farm decals added")
+    h.settled()
+    t = h.end()
+    assert last_set(t) == (2, 2, 1 + server_fields(t, 2)), last_set(t)
+    assert not re.search(REJOIN, t) and not re.search(r"raised 36 tiles", t[t.index("acts from this load on"):])
+
+
+def test_fields_under_roads_switched_in_play_reaches_the_set(rig, tap):
+    """[Extras] FixFieldsOverRoads 0 to 1 in the running game (ticket 5670 makes the terrain's device objects again): the
+    set the new residency takes is already joined with the new value; no set of the game follows."""
+    opt = rig.tmp / "VP64Options.ini"
+    opt.write_text("[Extras]\nFixFieldsOverRoads = 0\n", encoding="utf-8")
+    inst = _install(rig.tmp, {"Assets/Gameplay/farm_types.xml": FARM_ALL_XML, **{"Assets/Decals/" + n: b"x" for n in
+                              NAMES + ["crop_d.dds", "crop_h.dds", "blank_texture.dds"]}})
+    p = start(rig, render_bake_install=str(inst), options_file=opt, test_live_at_ms="5000", test_live_set="FixFieldsOverRoads=1")
+    cams = Cameras(rig)
+    high = (GAME_FARM[0], 0.75, 0, (2, 3, 4), 2)   # over the routes' priority 0.7
+    try:
+        tap.publish(1, image(1, [DEC_A, high], FARM_NAMES, [DEC_A[0], high[0]]))
+        assert tap.wait_ack(1) == 0
+        rig.wait_log(r"decals: set generation 1 \(load 1\) in use: 2 decals", p=p)
+        rig.wait_log(r"the terrain's device objects made again", p=p)
+        rig.wait_next_second(p, 2)
+    finally:
+        cams.close()
+    assert rig.stop(p) == 0
+    t = rig.text()
+    m = re.search(r"field cap totals: sets=(\d+) sets_capped=(\d+) fields_capped=(\d+)", t)
+    assert m and m.groups() == ("1", "1", "1"), (m and m.group(0), t[-3000:])
+    assert fatal_calls(rig.stdout()) == 0 and decal_loud(t) == [], decal_loud(t)
 
 
 def test_decal_trace_and_loud_are_quiet_without_decals(rig, tap):

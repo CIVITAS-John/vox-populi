@@ -4,6 +4,7 @@
 // from the host's scene, and the tap the unit runner calls (epic 0042, ticket 4722; unit-combat-server.md 11.5).
 // Hand-written for this repository. SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -125,6 +126,44 @@ struct NameCounters
 using UnitRootFn = std::function<bool(int32_t player, int32_t unit, float out[3])>;
 using UnitTerrainFn = std::function<bool(int32_t player, int32_t unit, std::string& effectTypeTag)>;
 
+// Ticket 5801: the rows of a database, read beforehand: each query asked of keepFrom() is kept with its answer (a failure
+// too) and given again without the database. A query that was not kept goes to `from` and is counted.
+class RowsKept : public c5m::TableSource
+{
+public:
+	void keepFrom(c5m::TableSource* db) { keep_ = db; }   // null: from now on answers only
+	void elseFrom(c5m::TableSource* db) { else_ = db; }
+	bool rows(const std::string& table, const std::vector<std::string>& columns, std::vector<c5m::DbRow>& out, c5m::Error* err) override;
+	size_t missed() const { return missed_; }
+
+private:
+	struct Answer
+	{
+		bool ok = false;
+		std::vector<c5m::DbRow> rows;
+		c5m::Error err;
+	};
+	std::map<std::string, Answer> kept_;
+	c5m::TableSource* keep_ = nullptr;
+	c5m::TableSource* else_ = nullptr;
+	size_t missed_ = 0;
+};
+
+// Ticket 5801 (live-options.md 6.16): what TriggerStream::open reads from the install and the database, read beforehand on
+// another thread, for a switch of ServerCombat in the running game. Read once, then only read from; the scripts and the
+// effect library are shared with every stream opened with it.
+struct TriggerStreamData
+{
+	std::shared_ptr<const ScriptTable> scripts;
+	std::shared_ptr<const c5m::EffectLibrary> effects;   // null: not read (effectsWhy; "" = not asked for)
+	std::string effectsWhy;
+	RowsKept rows;
+	double scriptsMs = 0, rowsMs = 0, effectsMs = 0;
+};
+// cfg's install, plotTerrain, effects, files and provider count. False: cancelled, or no script was found (why).
+bool readTriggerStreamData(const TriggerStreamConfig& cfg, c5m::TableSource& db, const std::atomic<bool>* cancel, TriggerStreamData& out,
+                           std::string& why);
+
 class SrvParticleScene;   // 4790 (srv_particle_scene.h)
 class ModelDivert;         // 4791 (srv_model_divert.h; 5376: moved there out of TriggerStream)
 
@@ -136,7 +175,8 @@ public:
 	TriggerStream(const TriggerStream&) = delete;
 	TriggerStream& operator=(const TriggerStream&) = delete;
 	// Reads the loop flags and the weapon and combat tables, opens the sinks. False with why (nothing is sent then).
-	bool open(const TriggerStreamConfig& cfg, c5m::TableSource& db, std::string& why);
+	// Ticket 5801: with data (readTriggerStreamData, of the same install and database) nothing is read here.
+	bool open(const TriggerStreamConfig& cfg, c5m::TableSource& db, std::string& why, TriggerStreamData* data = nullptr);
 	void setUnitRoot(UnitRootFn f) { root_ = std::move(f); }
 	// The server's own roots: a unit's newest position (mode exe, UnitsCore::rootOf), else its plot's centre on the
 	// frame's height grid (z = the grid's height there). Replaces setUnitRoot. The core outlives the stream; the grid is
@@ -155,7 +195,7 @@ public:
 	TriggerEmitter* emitter() { return em_.get(); }
 	// The orderly stop: the section's magic cleared (R6), the log closed. False with why when the log could not be closed.
 	bool close(std::string& why);
-	size_t scripts() const { return scripts_.size(); }
+	size_t scripts() const { return scripts_ ? scripts_->size() : 0; }
 	uint64_t terrainStandIn() const;
 	// Ticket 5052 (T): a plot's $(TERRAIN) by stock's rule (PlotTags::tagOf on the tags read at open with
 	// cfg.plotTerrain; counted in nameCounters()). Always true (DIRT when no tag; no tags read: DIRT).
@@ -170,6 +210,13 @@ public:
 	const SectionSink* section() const { return sec_.get(); }
 	// R9 (ticket 4783): once per frame: the shell's answer read, the decision taken; the lines for the host's log.
 	void pollRouteS(std::vector<std::string>& lines);
+	// Ticket 5794 (R10): the EXE event ids of the fights the shell let go since the last call (SectionSink::takeGivenUp).
+	void takeGivenUp(std::vector<uint32_t>& ids, std::vector<std::string>& lines);
+	// Ticket 5798 (R11): once per drawn frame: the seconds the fight clock took of it (SectionSink::fightTime).
+	void fightTime(double step);
+	// Ticket 5819 (R13): milliseconds of this frame in which the fights stood (SectionSink::standTime).
+	void standTime(double ms);
+	void unseenFrame(int64_t frameId);   // ticket 5806 (R12; SectionSink::unseenFrame)
 	// 4728: the effect routes (null: none; effectsWhy() says why when they were asked for), the geometry (always).
 	EffectRoutes* routes() { return routes_.get(); }
 	const std::string& effectsWhy() const { return effectsWhy_; }
@@ -195,7 +242,7 @@ public:
 	// tick (age += the frame's dt, ended instances dropped; nowMs the frame's clock).
 	const c5r::effects::ModelEffectSet* modelEffects() const;
 	const std::string& modelEffectsWhy() const { return modelEffectsWhy_; }
-	const c5m::EffectLibrary& effectLibrary() const { return fxlib_; }
+	const c5m::EffectLibrary& effectLibrary() const { return *fxlib_; }
 	void modelEffectsFrame(double nowMs);
 	uint64_t modelEffectsDiverted() const;   // EffectStart records taken from the section so far
 
@@ -210,11 +257,14 @@ public:
 	// Stage 4 (the live look's pass words): with lines given, one 'units particles (4790): ...' line of the divert's and
 	// the scene's counters, at most every 10 s and only when one of them changed (0795's props line pattern).
 	void particlesFrame(double nowMs, std::vector<std::string>* lines = nullptr);
-	// Ticket 4989: the unit extras' particle scene (null unless cfg.extraParticleEffect was named, the effect routes opened
+	// Ticket 4989: the unit extras' particle scene (null unless cfg.extraParticleEffect or openExtraParticles named one, the effect routes opened
 	// and that effect resolves as a particle-only VisEffect of the install; extraParticlesWhy() says why when it was
 	// named), and its tick by the frame's clock (nothing without the scene).
 	SrvParticleScene* extraParticles() { return xscene_.get(); }
 	const std::string& extraParticlesWhy() const { return xparticlesWhy_; }
+	// Ticket 5980: that scene made anew in an open stream ("": none), as open() makes it; for an extra switched on in the
+	// running game. No fight, record, tap or route S answer is touched. Not while a frame job runs.
+	void openExtraParticles(const std::string& effect);
 	void extraParticlesFrame(double nowMs);
 
 	class Subs;
@@ -230,17 +280,17 @@ private:
 	std::unique_ptr<AnimTriggerTap> tap_;
 	std::unique_ptr<Subs> subs_;
 	std::unique_ptr<FightGeometry> geo_;          // 4728: the positions (figures, bones) and the flight planner
-	c5m::EffectLibrary fxlib_;                    // 4728
+	std::shared_ptr<const c5m::EffectLibrary> fxlib_{std::make_shared<c5m::EffectLibrary>()};   // 4728; never null
 	std::unique_ptr<SrvParticleScene> xscene_;    // 4989: the unit extras' particles (after fxlib_: destroyed before it)
 	std::string xparticlesWhy_;
-	double xparticleLastMs_ = -1;
+	srvunits::EffectClock xparticleClock_;
 	std::unique_ptr<c5r::effects::EffectNames> names_;
 	std::unique_ptr<EffectRoutes> routes_;
 	std::string effectsWhy_;
 	std::set<std::string> speedDone_;             // members whose speeds were applied
 	c5r::unitanim::Controller* ctl_ = nullptr;    // the runner's controller (its trigger files), from the first fight
 	const srvunits::UnitsCore* core_ = nullptr;
-	ScriptTable scripts_;
+	std::shared_ptr<const ScriptTable> scripts_;
 	UnitRootFn root_;
 	UnitTerrainFn terrain_;
 	const c5r::heightfield::HeightGrid* grid_ = nullptr;
@@ -254,14 +304,15 @@ private:
 	std::unique_ptr<WalkEffects> props_;
 	std::string propsWhy_;
 	std::vector<PropFigure> propFigs_;
-	double propsLastMs_ = -1, propsLineMs_ = -1;
+	srvunits::EffectClock propsClock_;
+	double propsLineMs_ = -1;
 	bool propsTaken_ = false;
 	// 4791: why the model effects are off when asked for, their frame clock (the diverter is declared before em_)
 	std::string modelEffectsWhy_;
-	double modelLastMs_ = -1;
+	srvunits::EffectClock modelClock_;
 	// 4790: why the particles are off when asked for, their frame clock, the host's fog table (grid_ gives its plots)
 	std::string particlesWhy_;
-	double particleLastMs_ = -1;
+	srvunits::EffectClock particleClock_;
 	double particleLineMs_ = -1;   // stage 4: the counters line's last time and the sum it carried
 	uint64_t particleLineSum_ = 0;
 	const uint8_t* pfog_ = nullptr;
@@ -272,6 +323,7 @@ private:
 
 // The loop flags of every *3DScripts.xml under <install>\Assets (Assets\Sounds first, then the rest in path order), then
 // the database's Audio_3DSounds rows (ScriptID, Looping). Returns the rows read.
-size_t loadScriptTable(const std::wstring& install, c5m::TableSource* db, ScriptTable& out);
+// cancel (may be null): looked at before each file.
+size_t loadScriptTable(const std::wstring& install, c5m::TableSource* db, ScriptTable& out, const std::atomic<bool>* cancel = nullptr);
 
 }  // namespace srveffects

@@ -62,6 +62,22 @@ void OnBootOff();
 // From ProxyRtInt::BeforeUpdate (the game-core thread, top of each ICvGame1::Update): the re-check, and the white mask's
 // pool pass at most once a second. Cheap.
 void OnUpdate();
+// Ticket 5670 (live-options.md 5.2): an option the composite reads at its load changed live (the proxy's apply step; any
+// thread). key "max_fps" ([Performance] MaxFrameRate) or "model_capture_staging" ([Performance] ModelCaptureStaging).
+// The EXE's environment variable is set to the value (the composite re-reads it at a config reload), then the loaded
+// composite's export VPShell_SetLive takes it from its next Present. 1 = applied (no composite loaded: nothing to change,
+// as a start without one), 0 = refused (a test's value was in the environment at the boot, an older composite, the
+// composite refused it). One clause in text.
+int CompositeLive(const char* key, int value, char* text, size_t cap);
+// Ticket 5732 ([Renderer] ServerFarmFields at the next load, live-options.md 6.5): who lays out the farm fields of the game
+// that is about to be started or loaded. serverDraws: the EXE's farm builder is not called (the server's fields); else it is
+// called again. Sets or takes back VPSHELL_FARM_BUILDER and has the farm guard read its keys at once. The EXE's main thread,
+// before ICvGame1::Init or ::Read is forwarded (the EXE's builder runs later in the load). 1 = done, or nothing to change
+// in a session whose picture is the game's own; 0 = refused, nothing changed. One clause in text.
+int FarmBeforeLoad(bool serverDraws, char* text, size_t cap);
+// Ticket 5732: the farm guard's tread filter key (VPSHELL_TREAD_FILTER) in the EXE's environment, marked as the proxy's own,
+// so that a later boot of this process with ServerUnits = 0 takes it back. False: it could not be set.
+bool SetTreadFilter(bool on);
 // Ticket 0812 (proxy_thread_stop.h): from Shutdown (SetDLLIFace(NULL), before the loader lock): the view-mask watcher and
 // the keyboard-hook helper end in order (joined, 2 s each; one that does not end pins the image with a LOUD line). One
 // line for the log into `line`.

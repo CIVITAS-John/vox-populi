@@ -108,6 +108,7 @@ through `setOwningCity`, which is hooked) plus:
 | **11 (new)**, event counter wrap | a 32-bit counter; at a turn start (cache empty) above `0xF0000000` the arrays are zeroed and the counter restarts, so a stamp never wraps under a live entry |
 | **12 (new)**, a ui-thread danger update | uncached (section 2) |
 | **13 (new, found 2026-11-18 by the long verify window, section 8.2a)**, delayed visibility: with `CORE_DELAYED_VISIBILITY` (on in VP) `isVisible()` reads the turn's maximum, which `flipVisibility()` lowers when a team's visibility expires | team-plot stamp in `changeVisibilityCount` when the count's or the maximum's visible state changes, and in `flipVisibility` when the maximum's does (fork `64fd4c7cc`) |
+| **14 (new, 2026-12-19, ticket 5620, from the fork's pull request #95)**, a conditional promotion switched by `CvUnit::updateConditionalPromotions` at its owner's turn start, with the maximum moves unchanged: the old reach stayed (36 wrong answers in a scripted 200-turn game, none in Vox Populi's own) | `PlotScope` around the switch, verdict take; two rarer places without a clearing (a city at full damage, the first great general of a mod's trait): `research/03-dll-engine-boundary/upstream-dll-takes.md` 47.7 |
 
 ## 4. A10 and the stale reads of P0.2 (HO 4.6 item 7)
 

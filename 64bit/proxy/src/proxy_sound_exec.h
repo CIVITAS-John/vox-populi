@@ -16,7 +16,8 @@
 //     themselves (only one still live kRingOutMs later is stopped, 4734);
 //     a ClipEnded OwnerEnd does the same for that clip instance's sounds; a SoundStop stops its handle;
 //   - no sound of an ended fight starts later (the fight stays in the ended list);
-//   - the watchdog: everything of a fight from which no record has come for kSilentMs is stopped (LOUD, counted);
+//   - the watchdog: everything of a fight from which no record has come within the bounds of proxy_fight_bounds.h (5798)
+//     is stopped (LOUD, counted);
 //   - R7's unit-owned form (owner 0 and fightSeq 0: the server's victory tail) is no fight (ticket 4732): its one-shots
 //     play without a fight entry, so no watchdog and no after-end applies to them; a loop or a fight OwnerEnd in that
 //     form is a bad record (the server sends neither);
@@ -39,6 +40,7 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "proxy_fight_bounds.h"   // 5798
 
 namespace ProxySoundExec
 {
@@ -50,8 +52,7 @@ const DWORD kRingOutMs = 30000;    // a one-shot of an ended owner plays to its 
                                    // (note 1.5 rule 3's placeholder), which cut 19 of 748 played one-shots live where
                                    // stock lets every one end by itself (unit-combat-server.md 10.8). Loops are still
                                    // stopped at once at their owner's end.
-const DWORD kSilentMs = 22000;     // a fight with no record for this long is ended by the watchdog (the 20 s limit
-                                   // with an air figure plus 2 s, the combat hold's watchdog, combat-choreography 3.5.7)
+const DWORD kEndedForgetMs = 22000;   // an ended fight is forgotten this long after its end (the clock on the wall)
 const int64_t kStaleFrames = 3;    // a SoundStart more than this many frames before the frame shown is dropped (0.1 s
                                    // at the 30-fps cap: the server's own catch-up limit, note 1.5 rule 1)
 const int kMaxRecordsPerStep = 1024;   // records executed per frame at most; the rest wait for the next frame (their
@@ -113,6 +114,10 @@ bool Attached();
 // Main thread, once per frame: frameShown = the frame id G being shown (vp_frame.h), < 0 = none yet (only the
 // watchdog and the ring-outs then).
 void Step(int64_t frameShown);
+// Ticket 5783, main thread: the hold gave the fight of this event id up (its end was lost) while route S goes on: what the
+// fight still sounds ends as at its OwnerEnd (loops now, one-shots ring out), and no later sound of it starts. An end that
+// comes late is still passed to the hold (which no longer knows the fight). Nothing when the fight is not known or ended.
+void EndLostFight(uint32_t eventId);
 
 // "sound exec: records N (sound starts N, stops N, owner ends N, effects ignored N), played N, refused N, unknown
 //  script N, stale N, after end N, full N, stopped N (owner end N, ring-out N, clip N, stop record N, watchdog N, reset

@@ -599,6 +599,7 @@ void TestProduct()
 	ProxyWheel::Install(false, "FixSmoothWheel = 0");
 	CHECK(LogCount("wheel: off (FixSmoothWheel = 0): every wheel message stays one step, as stock (ticket 0755)") == 1);
 	CHECK(!WT::Installed() && *PeekSlot() == reinterpret_cast<DWORD>(&FakePeek));
+	CHECK(!ProxyWheel::RefusedAtStart());   // ticket 5936: off by the options file is no refusal
 	char line[600];
 	ProxyWheel::StatusLine(line, sizeof(line));
 	CHECK(strstr(line, "smooth wheel: off by the options file") == line);
@@ -611,6 +612,67 @@ void TestProduct()
 	ProxyWheel::Install(true, NULL);
 	CHECK(!WT::Installed() && strstr(WT::Status(), "off: an EXE build the patch does not know") == WT::Status() &&
 	      !LogHas("LOUD"));
+	CHECK(ProxyWheel::RefusedAtStart());   // ticket 5936
+	WT::Reset();
+	CHECK(!ProxyWheel::RefusedAtStart());
+}
+
+// Ticket 5670: [Extras] FixSmoothWheel changed live.
+void TestLive()
+{
+	char t[400];
+	MSG m;
+	// installed -> off: the slot given back (the EXE's own calls, as a start with the fix off), a wheel message passes as it is
+	CHECK(InstallFresh(0));
+	QueueWheel(40);   // a partial notch held in the remainder
+	CHECK(Drain() == "N" && WT::State().remainder == 40);
+	CHECK(!ProxyWheel::RefusedAtStart());   // ticket 5936: it runs; then off by a live change
+	CHECK(ProxyWheel::SetLive(false, t, sizeof(t)) == 1 && strstr(t, "given back") != NULL);
+	CHECK(!ProxyWheel::RefusedAtStart());
+	CHECK(*PeekSlot() == reinterpret_cast<DWORD>(&FakePeek));
+	QueueWheel(40);
+	CHECK(Drain() == "40");
+	// off -> on: the thunk again, the old remainder dropped (a start begins with none): 40 + 40 is not a notch yet
+	CHECK(ProxyWheel::SetLive(true, t, sizeof(t)) == 1 && strstr(t, "points at the thunk again") != NULL);
+	CHECK(*PeekSlot() == reinterpret_cast<DWORD>(WT::Thunk()));
+	QueueWheel(40);
+	CHECK(Drain() == "N" && WT::State().remainder == 40);
+	QueueWheel(80);
+	CHECK(Drain() == "120");
+	// a caller that read the slot before the switch-off and calls the thunk: passed on unchanged
+	const PeekFnT thunk = reinterpret_cast<PeekFnT>(const_cast<void*>(WT::Thunk()));
+	CHECK(ProxyWheel::SetLive(false, t, sizeof(t)) == 1);
+	Queue(Wheel(30));
+	memset(&m, 0, sizeof(m));
+	CHECK(thunk(&m, NULL, 0, 0, PM_REMOVE) && m.message == WM_MOUSEWHEEL && DeltaOf(m) == 30);
+	// negative: switched off while another module hooked the slot on top: the thunk passes on, the slot left alone; on
+	// again refused while the slot is not what it held before
+	CHECK(InstallFresh(1));
+	*PeekSlot() = 0x33333333;
+	CHECK(ProxyWheel::SetLive(false, t, sizeof(t)) == 1 && strstr(t, "another module's hook on top") != NULL &&
+	      *PeekSlot() == 0x33333333);
+	CHECK(ProxyWheel::SetLive(true, t, sizeof(t)) == 1 && *PeekSlot() == 0x33333333);  // the slot is still ours to them
+	*PeekSlot() = reinterpret_cast<DWORD>(&FakePeek);
+	// installed, given back, then hooked by another module: on is refused, nothing written
+	CHECK(InstallFresh(0));
+	CHECK(ProxyWheel::SetLive(false, t, sizeof(t)) == 1 && *PeekSlot() == reinterpret_cast<DWORD>(&FakePeek));
+	*PeekSlot() = 0x44444444;
+	CHECK(ProxyWheel::SetLive(true, t, sizeof(t)) == 0 && strstr(t, "another module hooked it") != NULL &&
+	      *PeekSlot() == 0x44444444);
+	*PeekSlot() = reinterpret_cast<DWORD>(&FakePeek);
+	// never installed (off at the start): off is nothing; on installs as a start would, here against this program's own
+	// image, which is no EXE build the patch knows: refused with that reason, nothing written
+	Fresh(0);
+	ProxyWheel::Install(false, "FixSmoothWheel = 0");
+	CHECK(ProxyWheel::SetLive(false, t, sizeof(t)) == 1 && strstr(t, "never written") != NULL);
+	CHECK(ProxyWheel::SetLive(true, t, sizeof(t)) == 0 && strstr(t, "an EXE build the patch does not know") != NULL &&
+	      !WT::Installed() && *PeekSlot() == reinterpret_cast<DWORD>(&FakePeek));
+	// refused at the start (not by the option): not tried again
+	Fresh(0);
+	*PeekSlot() = 0;
+	WT::InstallAt(g_base, g_mainTid, FakeApi());
+	*PeekSlot() = reinterpret_cast<DWORD>(&FakePeek);
+	CHECK(ProxyWheel::SetLive(true, t, sizeof(t)) == 0 && strstr(t, "refused at the start") != NULL && !WT::Installed());
 	WT::Reset();
 }
 }  // namespace
@@ -642,6 +704,7 @@ int main(int argc, char** argv)
 	TestUnload();
 	TestRefusals();
 	TestProduct();
+	TestLive();  // ticket 5670
 	WT::Reset();
 	if (expectFail) CHECK(!"--expect-fail: this check fails on purpose");
 	VirtualFree(g_base, 0, MEM_RELEASE);

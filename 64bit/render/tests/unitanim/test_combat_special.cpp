@@ -959,6 +959,12 @@ double reformArrival(const CombatResult& r) {
     }
     return t;
 }
+// 5971 apart (CombatParams::reform_stock_slots, on by default): the reform to the nearest slots, as the cases below were written;
+// what the default does in the same scenes is s1's
+CombatParams nearestSlots(CombatParams p = CombatParams()) {
+    p.reform_stock_slots = false;
+    return p;
+}
 bool sameResult(const CombatResult& a, const CombatResult& b) {
     if (a.end != b.end || a.at_limit != b.at_limit || a.steps.size() != b.steps.size() || a.hits.size() != b.hits.size() ||
         a.moves.size() != b.moves.size() || a.events.size() != b.events.size())
@@ -980,7 +986,7 @@ bool sameResult(const CombatResult& a, const CombatResult& b) {
 // strikes or lands a hit before the last one has arrived. Fails on the code before 4745 (no Reform step).
 C5R_TEST(r1_a_reforming_attacker_re_lays_before_anyone_strikes) {
     Clips clips;
-    CombatParams p;
+    CombatParams p = nearestSlots();
     // 0886 W202: as written (the GWI ran up to the machine gun after its reform); with answerer_holds (on by default) it
     // stands after the reform and takes the phase-2 hold (Turn), checked at the end
     p.answerer_holds = false;
@@ -1015,7 +1021,7 @@ C5R_TEST(r1_a_reforming_attacker_re_lays_before_anyone_strikes) {
     // the arrival: the run stops and the figure stands (1000) until the phase ends
     CHECK_EQ(countSteps(r, 0, FigState::Look, 1000), 2u);
     // off: the rule before 4745, no Reform step; the fight is shorter by the reform
-    CombatParams q;
+    CombatParams q = nearestSlots();
     q.reform_first = false;
     q.answerer_holds = false;   // 0886 W202: as p
     const CombatResult r0 = choreograph(in, A, D, clips, q);
@@ -1034,7 +1040,7 @@ C5R_TEST(r1_a_reforming_attacker_re_lays_before_anyone_strikes) {
     // 0886 (answerer_holds, the default): the same reform, then the GWI stands on its re-laid slots (stock's type 1:
     // phase 5 strikes from where it stands) and takes the phase-2 hold; no move of either side after the reform
     {
-        const CombatResult d = choreograph(in, A, D, clips, CombatParams());
+        const CombatResult d = choreograph(in, A, D, clips, nearestSlots());
         CHECK(d.status.ok() && !d.at_limit);
         CHECK_EQ(countSteps(d, 0, FigState::Reform, 1400), 2u);
         CHECK_NEAR(reformArrival(d), 16.0 / 50.0, 1e-4);
@@ -1104,7 +1110,7 @@ C5R_TEST(r3_r4_no_reform_column_or_knob_off_is_todays_fight_to_the_frame) {
 // turn; a city's volley waits for its reforming target
 C5R_TEST(a_ranged_attacker_reforms_instead_of_turning_and_a_city_volley_waits) {
     Clips clips;
-    CombatParams p = before5050();   // 5050 apart: its stance is a Turn too (P1 / P2 check it)
+    CombatParams p = nearestSlots(before5050());   // 5050 apart: its stance is a Turn too (P1 / P2 check it)
     const CombatInput in = record(0, 40, kCombatRanged);
     const CombatUnitFigures A = facingWay(placed(unit(0, 1, {reformer(rifle("C", 3), 1)}), 0, 0), -1, 0);
     const CombatUnitFigures D = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), -1, 0);
@@ -1116,7 +1122,7 @@ C5R_TEST(a_ranged_attacker_reforms_instead_of_turning_and_a_city_volley_waits) {
     const double arrive = reformArrival(r);
     CHECK(arrive > 0);
     CHECK(firstStep(r, 0, FigState::Strike) >= arrive);
-    CombatParams q = before5050();
+    CombatParams q = nearestSlots(before5050());
     q.reform_first = false;
     const CombatResult r0 = choreograph(in, A, D, clips, q);
     CHECK_EQ(countSteps(r0, 0, FigState::Turn, 1400), 3u);   // off: 4735's turn as before
@@ -1285,11 +1291,11 @@ C5R_TEST(h3_melee_survivors_walk_home_inside_the_fight) {
 }
 
 // H1 (ranged, an Archer whose ReformBeforeCombat names its side, standing turned away): its figures re-lay facing the
-// target (4745), shoot, and walk back from the re-laid slots to their start slots inside the fight; the defender, which
-// never moved, does not walk
+// target (4745), shoot, and by the rule before 5591 walk back from the re-laid slots to their start slots inside the fight;
+// the defender, which never moved, does not walk. 5591 (walk_home_relaid, the default): the Archer stays where it shot from
 C5R_TEST(h1_a_reformed_ranged_attacker_walks_back_from_its_re_laid_slots) {
     Clips clips;
-    CombatParams p;
+    CombatParams p = nearestSlots();
     p.walk_home_nearest = false;   // 5069 W177: as written (4742's rank order); the default arm at the end takes it
     const CombatInput in = record(0, 40, kCombatRanged);
     const CombatUnitFigures A = facingWay(placed(unit(0, 1, {reformer(rifle("A", 3), 1)}), 0, 0), -1, 0);
@@ -1304,7 +1310,7 @@ C5R_TEST(h1_a_reformed_ranged_attacker_walks_back_from_its_re_laid_slots) {
     CHECK_NEAR(w.arrive - w.start, 16.0 / 50.0, 1e-4);
     CHECK_EQ(walksOf(r, 63, D, p.step).walkers, 0u);
     // the fight ends at the later of the walk's last arrival and the rule before 4742's end (the defender's falls)
-    CombatParams q;
+    CombatParams q = nearestSlots();
     q.walk_home = false;
     const CombatResult r0 = choreograph(in, A, D, clips, q);
     CHECK(sameHits(r, r0));
@@ -1313,19 +1319,26 @@ C5R_TEST(h1_a_reformed_ranged_attacker_walks_back_from_its_re_laid_slots) {
     CHECK(r.end <= std::max(w.arrive, r0.end) + p.step + 1e-9);
     // 5069 (walk_home_nearest, the default): the re-laid figures (x 0, -4, -8) take the nearest places (x 8, 4, 0: 8
     // units each, the least longest walk) instead of their own (0, 16 units): three walkers, the walk half as long
-    const CombatResult rn = choreograph(in, A, D, clips, CombatParams());
+    CombatParams back = nearestSlots();
+    back.walk_home_relaid = false;
+    const CombatResult rn = choreograph(in, A, D, clips, back);
     const Walk wn = walksOf(rn, 0, A, p.step);
     CHECK_EQ(wn.walkers, 3u);
     CHECK(wn.homes_ok && wn.refaces_ok);
     CHECK_NEAR(wn.arrive - wn.start, 8.0 / 50.0, 1e-4);
     CHECK(sameHits(rn, r0));
+    // 5591 (the default): nobody fell, nobody walks
+    const CombatResult rs = choreograph(in, A, D, clips, nearestSlots());
+    CHECK_EQ(walksOf(rs, 0, A, p.step).walkers, 0u);
+    CHECK(sameHits(rs, r0));
+    CHECK(rs.end <= rn.end + 1e-9);
 }
 
 // H2 (siege, a two-figure gun crew that shuffles: its walk home lies inside ShortMoveRadius): the walk is a 1450 shuffle
-// move at ShortMoveRate, the step still requests the run (1400; the machine has no 1450 request)
+// move at ShortMoveRate, the step still requests the run (1400; the machine has no 1450 request). 5591 (the default): none
 C5R_TEST(h2_a_siege_crew_shuffles_home_inside_short_move_radius) {
     Clips clips;
-    CombatParams p;
+    CombatParams p = nearestSlots();
     p.walk_home_nearest = false;   // 5069 W177: as written (4742's rank order: slot 1 walks back 8 units)
     const CombatInput in = record(0, 30, kCombatRanged);
     CombatMemberArt gun = reformer(rifle("C", 2), 1);
@@ -1347,7 +1360,10 @@ C5R_TEST(h2_a_siege_crew_shuffles_home_inside_short_move_radius) {
         }
     CHECK_EQ(shuffles, 1u);
     // 5069 (walk_home_nearest, the default): figures at x 0 and -4 take the places x 4 and 0 (4 units each), both shuffle
-    const CombatResult rn = choreograph(in, A, D, clips, CombatParams());
+    CombatParams back = nearestSlots();
+    back.walk_home_relaid = false;
+    CHECK_EQ(walksOf(choreograph(in, A, D, clips, nearestSlots()), 0, A, p.step).walkers, 0u);
+    const CombatResult rn = choreograph(in, A, D, clips, back);
     const Walk wn = walksOf(rn, 0, A, p.step);
     CHECK_EQ(wn.walkers, 2u);
     CHECK(wn.homes_ok && wn.refaces_ok);
@@ -1454,6 +1470,11 @@ C5R_TEST(n1_survivors_walk_home_to_the_nearest_places_of_their_formation) {
         CombatParams on, off;
         on.seed = off.seed = seed;
         on.melee_stock_waves = off.melee_stock_waves = false;   // 5190-knob: n1's fixture is the fight before 5190 (its deaths off the rank order)
+        // 5528-knob: this case holds 5069's rule, the least longest walk, which since 5528 only the switch's off arm (and a
+        // side stock does not pair) takes. Stock does not keep it [L]: in 103 of 208 recorded sides (tickets 5591, 5681, 5183
+        // and W357b; render/evidence/0042/5528/longest5528.txt) its longest walk is over the least one, by up to 8.5 units,
+        // and of 1666 foot survivors 1131 stand on the place this rule names, 1664 on the one pairByShape names.
+        on.walk_home_by_shape = false;
         off.walk_home_nearest = false;
         const CombatResult r = choreograph(in, A, D, clips, on), r0 = choreograph(in, A, D, clips, off);
         CHECK(r.status.ok() && r0.status.ok() && !r.at_limit && !r0.at_limit);
@@ -1698,9 +1719,9 @@ C5R_TEST(w1_survivors_walk_home_to_their_slots_turned_with_the_unit) {
     std::printf("w1: the turned side's longest walk shorter than off's in %zu of %zu fights with walkers\n", shorter, walked);
 }
 
-// 5508 (walk_home_turned): no turn where stock's turned layout is not recorded or the slots already face: a defender
-// without a heading, a ranged fight, and a defender that re-laid its formation in phase 1 (ReformBeforeCombat) give the
-// result of the knob off byte for byte (no turns, the same moves).
+// 5508 (walk_home_turned): a defender without a heading, a ranged fight, and a defender that re-laid its formation in phase 1
+// (ReformBeforeCombat) give the result of the knob off byte for byte (no turns, the same moves); the last two with 5591's
+// walk_home_turned_ranged and walk_home_relaid off: on, the default, each has a turn.
 C5R_TEST(w2_no_turned_homes_without_a_heading_in_a_ranged_fight_or_after_a_relay) {
     Clips clips;
     const CombatUnitFigures A = ranks12(0, 1, 0, 0, 1, 0);
@@ -1718,12 +1739,20 @@ C5R_TEST(w2_no_turned_homes_without_a_heading_in_a_ranged_fight_or_after_a_relay
                  {"re-laid", &relay, kCombatDefenderRetaliates}};
     for (const Case& k : cases)
         for (uint64_t seed = 1; seed <= 2; ++seed) {
-            const CombatInput in = record(35, 45, k.flags);
+            // a ranged attack costs its attacker nothing: with a loss planned there nobody plays it, and the fight stands to the
+            // 12 s limit without a walk home
+            const CombatInput in = record(k.flags == kCombatRanged ? 0 : 35, 45, k.flags);
             CombatParams on, off;
             on.seed = off.seed = seed;
             off.walk_home_turned = false;   // 5508-knob
+            if (k.d != &noHeading) {   // 5591
+                const CombatResult rd = choreograph(in, A, *k.d, clips, on);
+                CHECK(rd.turns.size() == 1 && rd.turns[0].player == 63);
+                on.walk_home_relaid = on.walk_home_turned_ranged = false;
+            }
             const CombatResult r = choreograph(in, A, *k.d, clips, on), r0 = choreograph(in, A, *k.d, clips, off);
             CHECK(r.status.ok() && r0.status.ok());
+            CHECK(!r.at_limit);
             CHECK(r.turns.empty());   // 5508-knob
             CHECK(sameResult(r, r0));
             std::printf("w2 %s seed %llu: moves %zu\n", k.name, static_cast<unsigned long long>(seed), r.moves.size());
@@ -2106,7 +2135,7 @@ double arrivalOf(const CombatResult& r, int32_t player, int32_t figure, double t
 C5R_TEST(a_reformed_attacker_strikes_a_city_at_the_stances_end) {
     Clips clips;
     clips.t[1450] = Clips::timing(0.8f, {});   // Walk with a shuffle clip: 5050 (b)'s stance with 1450
-    CombatParams p;
+    CombatParams p = nearestSlots();
     p.city_effect = "TEST_CITY_IMPACT";
     const CombatInput in = onCity(25);
     const double step = p.step;
@@ -2196,7 +2225,7 @@ C5R_TEST(p1_phase_1_ends_at_the_last_arrival_not_after_the_run_stop) {
     const CombatInput in = record(0, 40, kCombatRanged);
     const CombatUnitFigures A = facingWay(placed(unit(0, 1, {reformer(rifle("C", 3), 1)}), 0, 0), -1, 0);
     const CombatUnitFigures D = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), -1, 0);
-    CombatParams off, on;
+    CombatParams off = nearestSlots(), on = nearestSlots();
     off.reform_ends_at_arrival = false;   // the rule before 5050 (explicit since the default is on, W74)
     off.attack_from_stance = false;       // (b) apart: this case measures (a) alone
     on.attack_from_stance = false;
@@ -2218,7 +2247,7 @@ C5R_TEST(p1_phase_1_ends_at_the_last_arrival_not_after_the_run_stop) {
     // (b) then adds its phase 2 (the reformed figure has not moved since: the hold, no 1450 clip here), so the fight is
     // shorter than off but not by the whole stop
     {
-        const CombatResult rd = choreograph(in, A, D, clips, CombatParams());
+        const CombatResult rd = choreograph(in, A, D, clips, nearestSlots());
         CHECK(rd.status.ok() && !rd.at_limit);
         CHECK(firstActionStep(rd, 0) >= arrive - 1e-9 && firstActionStep(rd, 0) < arrive + h + 1e-6);
         CHECK(rd.end < r0.end);
@@ -2226,6 +2255,88 @@ C5R_TEST(p1_phase_1_ends_at_the_last_arrival_not_after_the_run_stop) {
     // no reform (facing its target already): the same fight to the frame
     const CombatUnitFigures AF = facingWay(placed(unit(0, 1, {reformer(rifle("C", 3), 1)}), 0, 0), 1, 0);
     CHECK(sameResult(choreograph(in, AF, D, clips, off), choreograph(in, AF, D, clips, on)));
+}
+
+// S1. 5971 (unit-combat-server.md 18.151), the default, in the scenes of r1, the 4747 case, h1, h2, the reformed attacker on a city and
+// p1: figures in a row at x 0, 4, 8 .. from their root, turned by 180 degrees, pair by the shape of the row (figure i with the
+// slot that lies as far on the same side), so all of them run the same way, where the nearest slot left the first at the root.
+C5R_TEST(s1_a_row_that_reforms_to_stocks_slots_runs_as_one) {
+    Clips clips;
+    const CombatUnitFigures D = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), -1, 0);
+    const double step = CombatParams().step;
+    {   // r1, the 4747 case and h1: three figures, 8 units each, to x -8, -4, 0
+        const CombatUnitFigures A = facingWay(placed(unit(0, 1, {reformer(rifle("A", 3), 1)}), 0, 0), -1, 0);
+        const CombatUnitFigures M = facingWay(placed(unit(63, 2, {rifle("M", 3)}), 128, 0), -1, 0);
+        const CombatInput volley = record(0, 40, kCombatRanged), answered = record(20, 45, kCombatDefenderRetaliates);
+        for (int melee = 0; melee <= 1; ++melee) {
+            const CombatInput& in = melee ? answered : volley;
+            const CombatUnitFigures& foe = melee ? M : D;
+            const CombatResult r = choreograph(in, A, foe, clips, CombatParams()), was = choreograph(in, A, foe, clips, nearestSlots());
+            CHECK(r.status.ok() && !r.at_limit);
+            CHECK_EQ(countSteps(r, 0, FigState::Reform, 1400), 3u);
+            CHECK_NEAR(reformArrival(r), 8.0 / 50.0, 1e-4);
+            for (auto& m : r.moves)
+                if (m.player == 0 && m.t0 == 0) CHECK_NEAR(m.x1, m.x0 - 8.0f, 1e-3);
+            CHECK(firstStep(r, 0, FigState::Strike) >= reformArrival(r));
+            CHECK(firstHit(r) >= reformArrival(r));
+            CHECK_EQ(r.defender.died, was.defender.died);
+            CHECK_EQ(r.attacker.died, was.attacker.died);
+            if (!melee) CHECK_EQ(walksOf(r, 0, A, step).walkers, 0u);   // 5591: nobody fell, nobody walks
+        }
+        CombatParams back;   // h1 by the rule before 5591: three walkers of 8 units
+        back.walk_home_relaid = false;
+        const Walk w = walksOf(choreograph(volley, A, D, clips, back), 0, A, step);
+        CHECK_EQ(w.walkers, 3u);
+        CHECK(w.homes_ok && w.refaces_ok);
+        CHECK_NEAR(w.arrive - w.start, 8.0 / 50.0, 1e-4);
+    }
+    {   // h2: a crew of two, 4 units each, both ways a shuffle
+        CombatMemberArt gun = reformer(rifle("C", 2), 1);
+        gun.motion.short_move_radius = 24.0f;
+        gun.motion.short_move_rate = 0.35f;
+        const CombatUnitFigures A = facingWay(placed(unit(0, 1, {gun}), 0, 0), -1, 0);
+        CombatParams back;
+        back.walk_home_relaid = false;
+        const CombatResult r = choreograph(record(0, 30, kCombatRanged), A, D, clips, back);
+        size_t shuffles = 0;
+        for (auto& m : r.moves)
+            if (m.player == 0 && m.code == 1450) {
+                ++shuffles;
+                CHECK_NEAR(m.t1 - m.t0, 4.0 / 22.4, 1e-4);
+            }
+        CHECK_EQ(shuffles, 4u);   // two out, two home
+    }
+    {   // the city: all six run 20 units, so none is ready early; each strikes attack_ready_s after its own stand (0985), and the
+        // city's answer leaves at the stance's end as before
+        Clips walk;
+        walk.t[1450] = Clips::timing(0.8f, {});
+        CombatParams p, q = nearestSlots();
+        p.city_effect = q.city_effect = "TEST_CITY_IMPACT";
+        CombatMemberArt spear = soldier("P", 6);
+        spear.motion.reform = 1;
+        const CombatUnitFigures A = facingWay(placed(unit(0, 1, {spear}), 0, 0), -1, 0);
+        const CombatResult r = choreograph(onCity(25), A, centre(128, 0), walk, p), was = choreograph(onCity(25), A, centre(128, 0), walk, q);
+        CHECK(r.status.ok() && !r.at_limit);
+        CHECK_EQ(countSteps(r, 0, FigState::Reform, 1400), 6u);
+        const double strike = firstStrikeStep(r, 0);
+        double arrive = -1;   // on a city the runs start reform_start_s after their steps
+        for (int32_t f = 0; f < 6; ++f) arrive = std::max(arrive, arrivalOf(r, 0, f, strike));
+        CHECK(arrive > 0);
+        std::printf("5971 s1: city arrival %.4f strike %.4f stand %.3f ready %.3f\n", arrive, strike, p.city_reform_stand_s, p.attack_ready_s);
+        CHECK(strike >= arrive + p.city_reform_stand_s + p.attack_ready_s - 1e-9);
+        CHECK(strike < arrive + p.city_reform_stand_s + p.attack_ready_s + 2 * step + 1e-6);
+        CHECK_EQ(r.attacker.died, was.attacker.died);
+        CHECK(!r.launches.empty() && !was.launches.empty());
+    }
+    {   // p1: phase 1 ends at the arrival, not after the run stop: nobody acts before it, and soon after it somebody does
+        Clips stop;
+        stop.t[1440] = Clips::timing(0.9f, {});
+        const CombatUnitFigures A = facingWay(placed(unit(0, 1, {reformer(rifle("C", 3), 1)}), 0, 0), -1, 0);
+        const CombatResult r = choreograph(record(0, 40, kCombatRanged), A, D, stop, CombatParams());
+        const double arrive = reformArrival(r), first = firstActionStep(r, 0);
+        std::printf("5971 s1: arrival %.4f, first action %.4f\n", arrive, first);
+        CHECK(first >= arrive - 1e-9 && first < arrive + 0.9);
+    }
 }
 
 // P2 (b): an attacker that strikes from where it stands (a ranged attack) takes stock's phase-2 stance: 1450 (Turn, a

@@ -17,6 +17,20 @@ Status combatPositions(const units::FormationTable& table, const heightfield::He
     C5R_TRY(units::placeUnit(table, g, all, p));
     figs.x.clear();
     figs.y.clear();
+    // 5528: the whole layout, figure i in slot i (all or nothing)
+    figs.layout_x.assign(in.zOffset.size(), 0.f);
+    figs.layout_y.assign(in.zOffset.size(), 0.f);
+    size_t laid = 0;
+    for (auto& q : p.placed)
+        if (static_cast<size_t>(q.figure) < figs.layout_x.size()) {
+            figs.layout_x[q.figure] = q.x;
+            figs.layout_y[q.figure] = q.y;
+            ++laid;
+        }
+    if (laid != figs.layout_x.size()) {
+        figs.layout_x.clear();
+        figs.layout_y.clear();
+    }
     for (uint16_t s : figs.standing) {
         const units::FigurePlacement* f = nullptr;
         for (auto& q : p.placed)

@@ -1308,7 +1308,7 @@ void CvGameReligions::FoundReligion(PlayerTypes ePlayer, ReligionTypes eReligion
 	strBeliefs += GetBeliefNotificationText(eBelief3);
 	strBeliefs += GetBeliefNotificationText(eBelief4);
 
-	if(szCustomName != NULL && strlen(szCustomName) <= sizeof(kReligion.m_szCustomName))
+	if(szCustomName != NULL && strlen(szCustomName) < sizeof(kReligion.m_szCustomName))
 	{
 		strcpy_s(kReligion.m_szCustomName, szCustomName);
 	}
@@ -1512,7 +1512,7 @@ CvGameReligions::FOUNDING_RESULT CvGameReligions::CanFoundReligion(PlayerTypes e
 		kReligion.m_Beliefs.AddBelief(eBelief4, ePlayer, false);
 	}
 
-	if(szCustomName != NULL && strlen(szCustomName) <= sizeof(kReligion.m_szCustomName))
+	if(szCustomName != NULL && strlen(szCustomName) < sizeof(kReligion.m_szCustomName))
 	{
 		strcpy_s(kReligion.m_szCustomName, szCustomName);
 	}
@@ -3891,6 +3891,14 @@ bool CvPlayerReligions::SetStateReligion(ReligionTypes eNewStateReligion, bool b
 	}
 
 	m_eStateReligion = eNewStateReligion;
+
+	// Some beliefs only count for the state religion
+	int iLoop = 0;
+	for (CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
+	{
+		pLoopCity->ResetGreatWorkYieldCache();
+	}
+
 	return true;
 }
 
@@ -5540,8 +5548,13 @@ void CvCityReligions::RecomputeFollowers(CvReligiousFollowChangeReason eReason, 
 	}
 
 	struct PrSortByPressureDesc {
-		//no religion should go last
-		bool operator()(const CvReligionInCity& lhs, const CvReligionInCity& rhs) const { return lhs.m_iPressure > rhs.m_iPressure && lhs.m_eReligion != NO_RELIGION; }
+		//no religion goes last, the others by pressure. This must be a strict order: the first religion with the largest remainder gets the next follower
+		bool operator()(const CvReligionInCity& lhs, const CvReligionInCity& rhs) const
+		{
+			if ((lhs.m_eReligion == NO_RELIGION) != (rhs.m_eReligion == NO_RELIGION))
+				return rhs.m_eReligion == NO_RELIGION;
+			return lhs.m_iPressure > rhs.m_iPressure;
+		}
 	};
 
 	//just for convenience, sort the local religions by accumulated pressure
@@ -6679,7 +6692,7 @@ namespace VP64Missionary
 	}
 }
 #endif
-#line 6640
+#line 6653
 /// Find the city where a missionary should next spread his religion
 CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pair<int,int>>& vIgnoreTargets, int* piTurns) const
 {
@@ -6740,7 +6753,7 @@ CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pai
 	std::vector<bool> vVP64Closed; //the plots this call's failed searches closed
 	bool bVP64Failed = false;
 #endif
-#line 6696
+#line 6709
 	for (std::vector<SPlotWithScore>::iterator it=vTargets.begin(); it!=vTargets.end(); ++it)
 	{
 		//cache the path, we're about to reuse it
@@ -6767,14 +6780,14 @@ CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pai
 		}
 		unsigned int uVP64Generation = GC.GetPathFinder().GetCurrentGenerationID();
 #endif
-#line 6700
+#line 6713
 		if (pUnit->GeneratePath(it->pPlot,iFlags,INT_MAX,piTurns) )
 			return it->pPlot->getPlotCity();
 #if defined(VP64_SPEED_MISSIONARY)
 		if (VP64Missionary::MarkExhaustedSearch(uVP64Generation, vVP64Closed))
 			bVP64Failed = true;
 #endif
-#line 6702
+#line 6715
 	}
 
 	return NULL;

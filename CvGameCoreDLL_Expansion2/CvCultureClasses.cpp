@@ -928,7 +928,6 @@ void CvPlayerCulture::Init(CvPlayer* pPlayer)
 	m_eOpinionBiggestInfluence = NO_PLAYER;
 	m_iLastUpdate = 0;
 	m_iLastThemUpdate = 0;
-	m_iBoredomCache = 0;
 	m_iBoredomCacheTurn = 0;
 
 	for (int iI = 0; iI < MAX_MAJOR_CIVS; iI++)
@@ -948,6 +947,9 @@ void CvPlayerCulture::Init(CvPlayer* pPlayer)
 
 	m_iTurnIdeologySwitch		= -1;
 	m_iTurnIdeologyAdopted		= -1;
+
+	// a load or a new game sets the turn slice back, so an entry of the game before could pass for one of now
+	m_influenceTrendCache.clear();
 }
 
 // GREAT WORKS
@@ -3181,8 +3183,9 @@ void CvPlayerCulture::DoTurn()
 			ChangeInfluenceOnTimes100(eLoopPlayer, GetInfluencePerTurnTimes100(eLoopPlayer));
 		}
 
-		//and store off our delta
-		SetLastTurnInfluenceIPTTimes100(eLoopPlayer, GetInfluenceOnTimes100(eLoopPlayer) - GetLastTurnInfluenceOnTimes100(eLoopPlayer));
+		//and store off our delta (not for ourselves, that entry holds the boredom cache)
+		if (iLoopPlayer != m_pPlayer->GetID())
+			SetLastTurnInfluenceIPTTimes100(eLoopPlayer, GetInfluenceOnTimes100(eLoopPlayer) - GetLastTurnInfluenceOnTimes100(eLoopPlayer));
 	}
 
 	SetBoredomCache(m_pPlayer->GetUnhappinessFromBoredom());
@@ -3649,17 +3652,38 @@ void CvPlayerCulture::SetLastThemUpdate(int iValue)
 	m_iLastThemUpdate = iValue;
 }
 
+/// Unhappiness from boredom at the end of last turn, part of the tourism modifiers until the end of this one.
+/// It can't be worked out again later (yields, medians and population have changed), so it has to be in the savegame.
+/// No room of its own there: it's kept in our own entry of m_aiLastTurnCulturalIPTTimes100 (we have no influence on ourselves, so that one was always
+/// zero and nobody reads it). This way the save format stays as it is. If that entry ever gets a meaning of its own, the value has to move.
+/// The entry is the value plus one, zero means not set (a savegame from before).
 void CvPlayerCulture::SetBoredomCache(int iValue)
 {
+	if (!m_pPlayer->isMajorCiv())
+		return;
+
 	if (GC.getGame().getGameTurn() != m_iBoredomCacheTurn)
 	{
 		m_iBoredomCacheTurn = GC.getGame().getGameTurn();
-		m_iBoredomCache = iValue;
+		m_aiLastTurnCulturalIPTTimes100[m_pPlayer->GetID()] = iValue + 1;
 	}
 }
 int CvPlayerCulture::GetBoredomCache() const
 {
-	return m_iBoredomCache;
+	if (!m_pPlayer->isMajorCiv())
+		return 0;
+
+	return max(0, m_aiLastTurnCulturalIPTTimes100[m_pPlayer->GetID()] - 1);
+}
+/// After loading, when all players are there: a savegame from before the value was saved has no entry. The value of now is the closest there is.
+/// Before the first end of turn, and at that of turn 0, nothing was set yet.
+void CvPlayerCulture::RestoreBoredomCache()
+{
+	if (!m_pPlayer->isAlive() || !m_pPlayer->isMajorCiv() || GC.getGame().getElapsedGameTurns() <= 0 || GC.getGame().getGameTurn() <= 1)
+		return;
+
+	if (m_aiLastTurnCulturalIPTTimes100[m_pPlayer->GetID()] == 0)
+		m_aiLastTurnCulturalIPTTimes100[m_pPlayer->GetID()] = m_pPlayer->GetUnhappinessFromBoredom() + 1;
 }
 
 /// What was our total culture generated throughout the game last turn?
@@ -3783,6 +3807,10 @@ int CvPlayerCulture::GetLastTurnInfluenceIPTTimes100(PlayerTypes ePlayer) const
 	PRECONDITION(ePlayer >= 0, "Invalid player index");
 	PRECONDITION(ePlayer < MAX_MAJOR_CIVS, "Invalid player index");
 
+	// our own entry is the boredom cache
+	if (ePlayer == m_pPlayer->GetID())
+		return 0;
+
 	int iIndex = (int)ePlayer;
 	return m_aiLastTurnCulturalIPTTimes100[iIndex];
 }
@@ -3872,9 +3900,14 @@ InfluenceLevelTypes CvPlayerCulture::GetInfluenceLevel(PlayerTypes ePlayer) cons
 InfluenceLevelTrend CvPlayerCulture::GetInfluenceTrend(PlayerTypes ePlayer) const
 {
 	//looking up average yields is expensive, so we cache the last result
-	map<PlayerTypes, pair<int, InfluenceLevelTrend>>::const_iterator it = m_influenceTrendCache.find(ePlayer);
-	if (it != m_influenceTrendCache.end() && it->second.first == GC.getGame().getTurnSlice())
-		return it->second.second;
+	//only for the game's own update: a question of the interface is asked on one machine only and must not decide what the game reads later in the same turn slice
+	const bool bUseCache = CvGame::IsGameCoreUpdate();
+	if (bUseCache)
+	{
+		map<PlayerTypes, pair<int, InfluenceLevelTrend>>::const_iterator it = m_influenceTrendCache.find(ePlayer);
+		if (it != m_influenceTrendCache.end() && it->second.first == GC.getGame().getTurnSlice())
+			return it->second.second;
+	}
 
 	InfluenceLevelTrend eRtnValue = INFLUENCE_TREND_STATIC;
 	CvPlayer &kOtherPlayer = GET_PLAYER(ePlayer);
@@ -3907,7 +3940,8 @@ InfluenceLevelTrend CvPlayerCulture::GetInfluenceTrend(PlayerTypes ePlayer) cons
 	}
 
 	//update the cache
-	m_influenceTrendCache[ePlayer] = make_pair(GC.getGame().getTurnSlice(), eRtnValue);
+	if (bUseCache)
+		m_influenceTrendCache[ePlayer] = make_pair(GC.getGame().getTurnSlice(), eRtnValue);
 	return eRtnValue;
 }
 

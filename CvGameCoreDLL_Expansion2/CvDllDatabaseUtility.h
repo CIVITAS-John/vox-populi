@@ -55,6 +55,7 @@ private:
 	//! Prefetch the game data into local arrays.
 	bool PrefetchGameData();
 
+	void FillEmptyRemapperTable();
 	void DatabaseRemapper();
 
 	//! Validation routines

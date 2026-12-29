@@ -19,7 +19,7 @@ rule for the rest): the shipped file differs from 5.5.1's by exactly the pull re
 
 The shipped files are made by build_installer.stage_vpfix from the committed table and the clone. No Lua runtime is
 needed (the behaviour under Lua 5.1 is test_vp_upstream_13759_551_lupa.py), so this runs under `python -I` with the
-installer suite. The clone (C5_VP_CLONE, default ~/Documents/GitHub/Community-Patch-DLL), read only, must hold
+installer suite. The clone (C5_VP_CLONE, no default since ticket 5625), read only, must hold
 refs/remotes/upstream/pr/13759 at f30d8c82e (installer-notes.md section 33); a missing clone or commit is a failure.
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ import vp_lua_fixes  # noqa: E402
 import build_installer  # noqa: E402
 import notices  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 REL = 'Release-5.5.1'
 PR = 13759
 HEAD = 'f30d8c82e1ce555f812c56b09b47f609636e3e6b'   # #13759's head since 2026-12-11 (was abba5fd55)

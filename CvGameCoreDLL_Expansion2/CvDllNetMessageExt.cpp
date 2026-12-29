@@ -16,6 +16,16 @@ namespace NetMessageExt
 		{
 			return eTeam < 0 || eTeam >= MAX_CIV_TEAMS;
 		}
+
+		// The unit a linked movement message names. NULL if it is not a living unit of the sending human player (it may be gone by now), or if no linked movement is in this game
+		CvUnit* GetUnitToLink(PlayerTypes ePlayer, int iUnitID)
+		{
+			if ((!MOD_LINKED_MOVEMENT && !MOD_SQUADS) || IsPlayerInvalid(ePlayer) || !GET_PLAYER(ePlayer).isAlive())
+				return NULL;
+
+			CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(iUnitID);
+			return (pUnit && !pUnit->isDelayedDeath() && pUnit->isHuman(ISHUMAN_AI_UNITS)) ? pUnit : NULL;
+		}
 	}
 
 	namespace Process
@@ -119,6 +129,41 @@ namespace NetMessageExt
 					Response::SetWorkerPlanSetting(ePlayer, iArg1, iArg2 == 1);
 					break;
 				}
+				case 1012:
+				{
+					Response::AssignToSquad(ePlayer, iArg2, iArg1);
+					break;
+				}
+				case 1013:
+				{
+					Response::SetSquadEndMovementType(ePlayer, iArg2, iArg1);
+					break;
+				}
+				case 1014:
+				{
+					Response::DoSquadMovement(ePlayer, iArg1, iArg2, iArg3, iArg4 == 1, iArg5);
+					break;
+				}
+				case 1015:
+				{
+					Response::LinkUnits(ePlayer, iArg1);
+					break;
+				}
+				case 1016:
+				{
+					Response::UnlinkUnits(ePlayer, iArg1);
+					break;
+				}
+				case 1017:
+				{
+					Response::DoGroupMovement(ePlayer, iArg1, iArg2, iArg3);
+					break;
+				}
+				case 1018:
+				{
+					Response::MoveLinkedLeader(ePlayer, iArg1, iArg2, iArg3);
+					break;
+				}
 			}
 			return true;
 		}
@@ -187,6 +232,34 @@ namespace NetMessageExt
 		void SetWorkerPlanSetting(PlayerTypes ePlayer, WorkerPlanSettingTypes eSetting, bool bValue)
 		{
 			gDLL->sendMoveGreatWorks(ePlayer, static_cast<int>(eSetting), bValue ? 1 : 0, -1, -1, -1, 1011);
+		}
+		void AssignToSquad(PlayerTypes ePlayer, int iUnitID, int iSquadNumber)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iSquadNumber, iUnitID, -1, -1, -1, 1012);
+		}
+		void SetSquadEndMovementType(PlayerTypes ePlayer, int iUnitID, int iEndMovementType)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iEndMovementType, iUnitID, -1, -1, -1, 1013);
+		}
+		void DoSquadMovement(PlayerTypes ePlayer, int iSquadNumber, int iX, int iY, bool bEscort, int iEndMovementType)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iSquadNumber, iX, iY, bEscort ? 1 : 0, iEndMovementType, 1014);
+		}
+		void LinkUnits(PlayerTypes ePlayer, int iUnitID)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iUnitID, -1, -1, -1, -1, 1015);
+		}
+		void UnlinkUnits(PlayerTypes ePlayer, int iUnitID)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iUnitID, -1, -1, -1, -1, 1016);
+		}
+		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iUnitID, iX, iY, -1, -1, 1017);
+		}
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
+		{
+			gDLL->sendMoveGreatWorks(ePlayer, iUnitID, iX, iY, -1, -1, 1018);
 		}
 	}
 
@@ -432,6 +505,96 @@ namespace NetMessageExt
 
 			GET_PLAYER(ePlayer).setOption(static_cast<PlayerOptionTypes>(iSetting), bValue);
 			GET_PLAYER(ePlayer).GetBuilderTaskingAI()->InvalidateWorkerPlanUI();
+		}
+
+		void AssignToSquad(PlayerTypes ePlayer, int iUnitID, int iSquadNumber)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "AssignToSquad: invalid ePlayer from network");
+			if (IsPlayerInvalid(ePlayer) || iSquadNumber < -1)
+				return;
+
+			// The unit may be gone by now
+			CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(iUnitID);
+			if (pUnit)
+				pUnit->AssignToSquad(iSquadNumber);
+		}
+
+		void SetSquadEndMovementType(PlayerTypes ePlayer, int iUnitID, int iEndMovementType)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "SetSquadEndMovementType: invalid ePlayer from network");
+			if (IsPlayerInvalid(ePlayer) || iEndMovementType < ALERT_ON_ARRIVAL || iEndMovementType > WAKE_ON_ALL_ARRIVED)
+				return;
+
+			CvUnit* pUnit = GET_PLAYER(ePlayer).getUnit(iUnitID);
+			if (pUnit)
+				pUnit->SetSquadEndMovementType(static_cast<SquadsEndMovementType>(iEndMovementType));
+		}
+
+		void DoSquadMovement(PlayerTypes ePlayer, int iSquadNumber, int iX, int iY, bool bEscort, int iEndMovementType)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "DoSquadMovement: invalid ePlayer from network");
+			if (!MOD_SQUADS || IsPlayerInvalid(ePlayer) || !GET_PLAYER(ePlayer).isAlive() || iSquadNumber < 0)
+				return;
+
+			if (iEndMovementType < ALERT_ON_ARRIVAL || iEndMovementType > WAKE_ON_ALL_ARRIVED)
+				return;
+
+			CvPlot* pPlot = GC.getMap().plot(iX, iY);
+			int iLoop = 0;
+			CvUnit* pUnit = GET_PLAYER(ePlayer).firstUnitInSquad(&iLoop, iSquadNumber);
+			if (!pPlot || !pUnit)
+				return;
+
+			CvUnit::dispatchingNetMessage(true);
+			pUnit->DoSquadMovement(pPlot, bEscort, static_cast<SquadsEndMovementType>(iEndMovementType));
+			CvUnit::dispatchingNetMessage(false);
+		}
+
+		void LinkUnits(PlayerTypes ePlayer, int iUnitID)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "LinkUnits: invalid ePlayer from network");
+			CvUnit* pUnit = GetUnitToLink(ePlayer, iUnitID);
+			if (!pUnit)
+				return;
+
+			CvUnit::dispatchingNetMessage(true);
+			pUnit->LinkUnits();
+			CvUnit::dispatchingNetMessage(false);
+		}
+
+		void UnlinkUnits(PlayerTypes ePlayer, int iUnitID)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "UnlinkUnits: invalid ePlayer from network");
+			CvUnit* pUnit = GetUnitToLink(ePlayer, iUnitID);
+			if (pUnit)
+				pUnit->UnlinkUnits();
+		}
+
+		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "DoGroupMovement: invalid ePlayer from network");
+			CvUnit* pUnit = GetUnitToLink(ePlayer, iUnitID);
+			CvPlot* pPlot = GC.getMap().plot(iX, iY);
+			if (!pUnit || !pPlot)
+				return;
+
+			CvUnit::dispatchingNetMessage(true);
+			pUnit->DoGroupMovement(pPlot);
+			CvUnit::dispatchingNetMessage(false);
+		}
+
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY)
+		{
+			ASSERT(!IsPlayerInvalid(ePlayer), "MoveLinkedLeader: invalid ePlayer from network");
+			CvUnit* pUnit = GetUnitToLink(ePlayer, iUnitID);
+			CvPlot* pPlot = GC.getMap().plot(iX, iY);
+			// The unit may no longer be linked by now
+			if (!pUnit || !pPlot || !GET_PLAYER(ePlayer).getUnit(pUnit->GetLinkedLeaderID()))
+				return;
+
+			CvUnit::dispatchingNetMessage(true);
+			pUnit->MoveLinkedLeader(pPlot);
+			CvUnit::dispatchingNetMessage(false);
 		}
 	}
 }

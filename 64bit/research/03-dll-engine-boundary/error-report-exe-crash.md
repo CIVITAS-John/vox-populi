@@ -561,6 +561,29 @@ The harness's side (1c) is in `06-tooling-and-workflows/run-and-drive-the-game.m
    new lines `stack:`, `return:`, `frame:` before `written by:`, whose text changed; the record is up to 6 KB (was
    "under 2 KB"; the static buffer is 6,144 bytes). Replaced: "no read of the process's memory at all". Format, tests
    and the live smoke: `../06-tooling-and-workflows/fork26-worker-planner-crash.md` 6.10.
+8. *Corrected 2026-12-17 by ticket 5683 (point 7 above) [C, L offline]:* the record now also names the code of every
+   other module. Up to 96 `foreign: at esp+0x<slot>: <module>+0x<offset>` lines list code addresses of modules other
+   than the EXE, the proxy, `shell_composite.dll` and `d3d11.dll`, found in the same 256 slots. They come after the
+   `return:` lines; the `stack:` line says "(named on the foreign lines[, the first 96])". A `frame:` line in another
+   module now reads `a code address of another module: <module>+0x<offset>`, where it was "(not listed)". A new
+   `overlays: loaded: ...; not loaded: ...` line comes after `address space:`. It reports which of
+   `gameoverlayrenderer.dll`, `RTSSHooks.dll`, `DiscordHook.dll` and `graphics-hook32.dll` are mapped, by the mapped file's
+   name from one VirtualQuery walk (the 64-bit names on x64). The `written by:` line now ends "of its stack only
+   addresses inside the code of a module, as module + offset (D83)". Still no bytes and no other memory content. The
+   static buffer is 16,384 bytes (was 6,144); the worst case (24 return, 96 foreign and 16 named frames) is 8,585 bytes.
+   Why: the 5545-P1c J3 stack overflow (`../06-tooling-and-workflows/known-crash-causes.md`, ticket 5683) had 65-69
+   foreign code addresses and 16 foreign frames that the record could not name. Test: `test_crash_filter.py` 280/280
+   with ASan (2026-12-17). The new case `stack-overlay` recurses EXE -> `overlay\gameoverlayrenderer.dll` (a renamed
+   copy of the stand-in DLL) -> EXE until the stack overflows. Its record names `gameoverlayrenderer.dll` as loaded and
+   names one return site in it on every foreign line. Trap found on the way: the stand-in's `main` had a frame over
+   0x400 bytes (the unit mode was inlined into it), so its return was outside the 256 slots, and the "a return line
+   names the stand-in" checks had passed only on stale values. `Unit` is now `noinline` and main's buffers are
+   static.
+
+   Ticket 5781 (2026-12-18): under Wine/Proton only, the `address space:` line ends with a mark that its free figures can be far
+   too low, and a line `address space left: the game had about N MB of address space left, at most M MB of it in one piece, S s
+   ago, ...` follows. It is the newest sample of a thread of the proxy, never counted in the filter
+   (`../04-memory-investigation/ownership-and-ceiling.md` 9.2). On Windows the record is unchanged.
 
 ### 10.2 Findings and limits [L stand-in, 2026-11-16, workstation]
 
@@ -753,3 +776,279 @@ the lock b2690b0e1 (fingerprint "matches deps/dll.lock").
 > attach `shell_composite.log.tail.txt` (the last 64 KB of the session's compositor log, scrubbed), and the processor
 > line of the server's, the proxy's and the helper's reports adds the native machine from `IsWow64Process2` (e.g.
 > `native machine ARM64 (0xAA64)`).
+
+## 12. The system's commit charge and limit, and the page file setting (ticket 5662, 2026-12-17, account A)
+
+From 5659 (fork #99, `../06-tooling-and-workflows/known-crash-causes.md` K80): the model tap's `MapViewOfFile` met error
+1455 (`ERROR_COMMITMENT_LIMIT`), and neither the proxy's error report nor the helper's bug report recorded the system's
+commit charge or limit, so who held the commit stayed `[I]`.
+
+### 12.1 What changed (as built) [C: the source]
+
+- New header `shell/common/vp_commit.h` (header only, included by path like `vp_native_machine.h`). One line, written
+  right after the `memory: physical` line, inside the same `GlobalMemoryStatusEx` success, by the proxy's report
+  (`proxy/src/proxy_report.cpp` `SystemText`) and the helper's (`proxy/helper/vp64helper.cpp`, `vp64helper report`):
+  `commit: charge X MB of limit Y MB (page file: <setting>)`. The server's report already printed
+  `page file (commit) N MB, available M MB` (`srv_exe_crash.cpp`) and is unchanged.
+- X = `ullTotalPageFile - ullAvailPageFile`, Y = `ullTotalPageFile` (bytes >> 20, rounded down; a charge below zero would
+  print 0). In the 32-bit EXE (WOW64) these are the system's numbers, not capped at 4 GB `[L]`: the proxy's real report
+  in 12.3 shows a limit of 119,446 MB. Where a job object sets a smaller limit, `GlobalMemoryStatusEx` reports that one
+  `[I: Microsoft's documentation]`.
+- `<setting>` from the registry value `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management`
+  `PagingFiles` (REG_MULTI_SZ, one `<path> [initial MB] [maximum MB]` per page file; read only, `KEY_QUERY_VALUE`;
+  advapi32 resolved by name, so the helper's imports stay gdi32, kernel32, shell32, user32). Each entry, joined with
+  `, `: `?:\pagefile.sys` = `system managed` (all drives); `C:\pagefile.sys` or `... 0 0` = `system managed on C:`;
+  equal sizes = `fixed N MB on C:`; different sizes = `N to M MB on C:`; an empty value = `none`; an entry of another
+  form = `not understood`; more than 8 entries = `... and N more`. A value that cannot be read: `not readable (error N)`
+  or `not readable (type N)`. Only the drive letter is printed, never a folder or file name (privacy). Win32_PageFileSetting
+  (WMI) was not used: no C++ code here uses WMI, and that class describes the same `PagingFiles` setting `[I]`.
+
+### 12.2 Tests
+
+`proxy/tests/report_commit/test_report_commit.py --scratch <dir>` (new; `report_commit_unit.cpp`): source checks (both
+callers include the header and call `VpCommit::Line(ms)` once, right after the physical memory line), builds in the
+proxy's toolchain (clang-cl -m32, VC9 headers, /W3) and the server's (clang-cl -m64, /W3 /WX) with no warning, 24 page
+file cases, 5 line cases, 9 registry-read cases with stubs (the key and value asked for, read only, the key closed; the
+negatives: no advapi32, the key missing, access denied, the value missing, a DWORD, a value over 2 KB), this machine's
+line against Python's own `GlobalMemoryStatusEx` and `winreg` reading, and the same unit under MSVC x64
+`/fsanitize=address` with a canary.
+
+### 12.3 Results [L offline, 2026-12-17 00:48-00:53 EST, workstation, desk GAP #45383/#45384]
+
+- `test_report_commit.py`: rc 0, **144/144** at the first run.
+- `build_proxy.py --src <copy of the lock 1ce8dcba5>`: `build_proxy: OK in 45 s` (purity test cached), proxy e6af8b0b...;
+  no warning in `vp_commit.h`, `proxy_report.cpp` or `vp64helper.cpp`; `vp64helper.exe` imports unchanged.
+- `proxy/tools/test_vp64helper.py`: **508/508**; its `report.txt` files carry, after the physical memory line,
+  `commit: charge 56466 MB of limit 119446 MB (page file: system managed on C:, 32768 to 65536 MB on D:)` (the
+  workstation: `PagingFiles` = `c:\pagefile.sys 0 0`, `d:\pagefile.sys 32768 65536`).
+- `test_report_nonfatal.py` 14/14 (its unit 55/55 under MSVC x86 ASan writes real proxy reports through
+  `proxy_report.cpp`: `memory: physical 65174 MB, ...` then `commit: charge 56662 MB of limit 119446 MB (page file:
+  system managed on C:, 32768 to 65536 MB on D:)` then `address space: ...`); `test_report_processor.py` 55/55.
+
+### 12.4 Not verified
+
+- A machine with a system-managed page file on every drive (`?:\pagefile.sys`) or no page file: the stub cases only.
+- A player's report: the next commit-limit report (K80's class) is the first one read with the line.
+
+## 13. A server that lives and does not answer: stage `server-no-answer` (ticket 5792, 2026-12-18, account B)
+
+Until 2026-12-18 such an end was stage `server-death`. Since then `report.txt` `[failure]` names the state of the server, the GameEvents raise it
+waits in, whether a save was being written and each channel's last messages: `proxy-design.md` 45. A report of an older build with stage
+`server-death` and code `Timeout` is this case.
+
+## 14. The box names only the part that stopped (ticket 5869, 2026-12-20, account B)
+
+Until 2026-12-20 the popup opened with "The 64-bit part of the patch could not run. This game goes on as the normal (32-bit) game." for every
+stage without a first line of its own, so also when one part gave up and the 64-bit server went on drawing the world
+(`server/evidence/5834/box.txt` `[L]`). Now such a box opens with **"One part of the 64-bit patch stopped: \<part\>. The rest of the patch and your
+game go on."** The whole fallback keeps the old line, and no other line of any box changed.
+
+### 14.1 The fact the report carries [C]
+
+`report.txt`, section `[failure]`, after `code:`: `stopped part: <the part in the player's words>`. Written by `ProxyReport::Write` from
+`Input::stoppedPart`, never for a session that the report ends (`d33`, `bootEnded`). The helper (`ReportStoppedPart`) shows it only when the
+stage has no first line of its own, the server named no reason for its end (`server's reason:`), and the text is at most 120 characters.
+It reads no word of the summary. A report without the line (an older one, or not a part) keeps the old first line.
+
+**Who may write it:** only a caller that has just seen the 64-bit server run. Route S asks in the report's thread, right before the writing:
+no call failed (`ProxyRtInt::ServerAnswers`), the trigger section not stopped, the server's process not ended (`ServerRuns`,
+`proxy_route_s.cpp`). The other two write inside `ICvGame1::Update`'s wrapper, which the fallback DLL never reaches, and ask `ServerAnswers`.
+
+### 14.2 Every report and its first line [C, read in the sources at 6e130e7df; the box's lines tested, 14.3]
+
+| stage (cause) | who | what is off | first line |
+|---|---|---|---|
+| `route-s`: `route-s-combat-hold`, `-sound-exec`, `-effect-player`, `-parts`, `-combat-bit` (`kGivenPartRefused`) | proxy | one part | One part ... stopped: its own way of showing the fights. ... |
+| `route-s`: `-sound-exec-no-answer`, `-effect-player-no-answer` (`kGivenNoAnswer`) | proxy | one part | the same |
+| `route-s`: `-not-taken` (`kGivenNotTaken`) | proxy | one part | the same |
+| `route-s`: `-watchdog` (`kGivenFightsLost`) | proxy | one part | the same |
+| `route-s`: `-combat-hold-fault`, `-sound-exec-fault`, `-effect-player-fault` (`kGivenPartStopped`) | proxy | one part | the same |
+| `route-s`: `-server-died` (`kGivenPartStopped`), or any cause above when the server does not run at the writing | proxy | the server | no box of its own: report.txt only, carried into the folder of the box of the server's end (14.6; corrected 2026-12-21, ticket 5928; was "the old line (14.4)") |
+| `uidraw` | proxy | one part | One part ... stopped: the larger drawing buffers for the game's interface. ... |
+| `pacing`, at the install (during play: a report without a box) | proxy | one part | One part ... stopped: its faster AI turns. ... |
+| `live-refused` | proxy | one part | no box: the options menu says it |
+| `hidden-embark` | server | one part | One part ... stopped: its skipping of AI embarks that no one can see. ... (ticket 5870; the old line until then, as for the next two) |
+| `defer-ai-diplomacy` | server | one part | One part ... stopped: its holding of AI diplomacy until your turn. ... (5870) |
+| `live-terrain-seed` | server | one part | One part ... stopped: its drawing of land that turns to water, or back, during play. ... (5870) |
+| `pack`, `server-start`, `handshake`, `exe-build` in a session with the game's own config.ini | proxy | the whole 64-bit side | the old line: it is right there |
+| `server-death`, `server-no-answer`, `server-hung`, `save-variant`, `save-mods`, `save-incomplete`, `exe-crash`, `dll-fatal` | proxy, server | the game had to end | each its own, unchanged |
+| `exe-not-dx11`, `multiplayer`, `multiplayer-host` | proxy | not a failure of the patch | each its own, unchanged |
+| every stage of a session with the patch's config.ini that ends the game, `off-switch`, `fallback-dll` | proxy | the game was ended | the verb `failed`: its own lines, unchanged |
+
+`combat-hold`, `sound-exec` and `effect-player` have report code of their own that the product never reaches: route S takes their reports
+(`SetReportSink` in `ProxyRouteS::Init`) and gives the one above.
+
+**A part first, the whole later:** two reports, two boxes. A part's report is written once and is never changed; the later failure has its own
+folder and stage (`server-death` and so on), so its box says that the game had to end. The first box may still be open then, with its old text.
+
+### 14.3 Tests
+
+`server/evidence/5869/gap5869.sh` runs all of it (steps and counts: `gap.txt` beside it). `[L offline, 2026-12-20 06:06 to 06:22 EST, workstation, commit 662e17bad]`
+
+- **Failing first:** main's helper (6e130e7df) with the new cases: 245 of 260; the 15 red ones are the first line of each of the 14 causes
+  (12 of route S, `uidraw`, `pacing`) and the text of 120 characters. With the change 260 of 260.
+- **The helper's suite** (`test_vp64helper.py --asan --all`): 1179/1179, left out 0, 457 s; this is the floor in `proxytests.py` now (1067 in `test-health-on-main.md` 12.1.2 was before it). For each cause: the new first line; every other line and
+  the buttons equal to the box of the same report without the fact; and the same report without the fact keeps the old line. Kept as before:
+  the whole fallback, a server's death after a part stopped, a stage with its own line, an empty or too long text, the line outside
+  `[failure]`, a `server's reason:` beside it. `--only part` runs the new cases alone (37 s).
+- **The proxy:** `test_route_s.py` 9/9 (which check names a part, per give-up cause), `test_report_nonfatal.py` 17/17 (who writes the line; not for an ended
+  session), `test_report_commit.py` 144/144, `test_report_processor.py` 55/55, `test_proxy_session.py --only unit` 9/9, `test_vp64_menu.py` 22/22.
+- **Six planted faults**, each found: the server not asked; its death taken for a part; the glue not looking; the line not written; the line in an
+  ended session's report; the helper without its limits.
+- **Build:** proxy and helper at pin e90b3913f, purity test passed; the DLL holds the three parts' words, the helper both first lines.
+- **The player texts check** reads what is given to a name with `stoppedPart` in any source (`player_texts.py`): 0 findings; its new test fails on the old check.
+- **Trap:** `--outside` of the helper's suite must not lie under C:/c5-64bit-work: the suite counts every folder there as a test copy and 25 checks go red.
+
+### 14.4 Not proven, and limits
+
+- Not seen in a game: the new line is tested offline, and the glue's `ServerRuns` is only compiled and read (`[C]`). A test proxy with one part
+  refused (5834's `gap5834.sh testproxy`, `drv5834.py`) shows the box in a game.
+- A server that ends in the milliseconds after the look is still reported as running; the box of `server-death` then follows.
+- Corrected 2026-12-21 (ticket 5928, 14.6): `route-s-server-died`, and any route S cause written once the server has ended, opens no box any
+  more; the box of `server-death` (or `dll-fatal`, `exe-crash`) is the only one, and its folder holds route S's report.txt. Was: "keeps the old
+  line, which is wrong there too (the game is about to end); the box of `server-death` follows at the next call".
+
+### 14.5 The server's own running reports (ticket 5870, 2026-12-20, account B)
+
+Three reports that the 64-bit server writes while it runs on now carry the line too. Each puts it first into `ServerFailure::failure`, which
+`WriteReport` (`srv_exe_crash.cpp`) copies into `[failure]` after `code:`; the helper, the proxy and `srv_exe_crash` are unchanged, and so is every
+other line of the reports, of the boxes and of `server.log` `[C]`. The first two name the option as the options menu does ("Skip AI embarks no one can see",
+"AI diplomacy waits for your turn").
+
+**Every place where the server writes a report or an end** `[C, every caller of ReportServerFailure, WriteReport and CreateProcess in server/src, render/src and shell at 87abd7f81]`:
+
+| writer | runs on? | gets the line |
+|---|---|---|
+| `srv_hidden_embark.cpp` (`hidden-embark`: the DLL lacks the feature) | yes | yes |
+| `srv_defer_ai_diplomacy.cpp` (`defer-ai-diplomacy`: the same) | yes | yes |
+| `srv_liveterrain_seed.cpp` (`live-terrain-seed`: the map's seed not readable) | yes | yes |
+| `remote/srv_dll_fatal.cpp` (`dll-fatal`) | no, the game had to end | no, a first line of its own |
+| `remote/srv_exe_crash.cpp`, `OnPeerGone` (`exe-crash`) | no, the game itself crashed | no, a first line of its own |
+| `remote/srv_exe_crash.cpp`, `server-fatal.txt` (a deliberate end; the save refusals among them) | no | no: it opens no box, the proxy writes that report |
+| `remote/srv_remote_main.cpp`, `WriteReport` (`server-report.txt`) | either | no: a record file, no box |
+
+A fourth running report cannot be added unseen: a part case of `test_vp64helper.py` compares the callers of `ReportServerFailure` with its list.
+
+**Tests** (`server/evidence/5870/gap5870.sh`; steps and counts in `gap.txt` beside it): `[L offline, 2026-12-20 07:38 EST on, workstation, commit a327495db]`
+
+- **Failing first:** with main's three server files each stage's test fails by its one new check, and the helper's part cases by the three that
+  read the words in the sources (270 of 273). With the change all pass.
+- **The stages:** `run_hidden_embark_test.py --asan` 36 checks in each build, `run_defer_ai_diplomacy_test.py --asan` 38, and the new
+  `run_liveterrain_seed_test.py` 7 (the seed report had no test; clang-cl only). Each compares the whole `failure` text: the new line, then the old one.
+- **The box:** `test_vp64helper.py --asan --all` 1205/1205, left out 0 (532 s; the floor in `proxytests.py` now). For each of the three stages: the new first
+  line; every other line and the buttons as without it; a report without the line keeps the old one.
+- **Build:** `build_server.py --config release --no-proxy` against the source at pin e90b3913f, a compile and link check with the libraries of pin b44ba16e5
+  (219 s); the built VP64Server.exe holds the three lines.
+- **The player texts check:** 0 findings; a new test shows that the words of all three files are read and that an id in them is found.
+
+**Not proven:** not seen in a game. The boxes come only with a game DLL of another build, or one that does not give the seed. The tests check
+the text each stage hands over, and the box made from a report of that form; no test starts the built server to write one. The first two are written at the server's
+start: should the whole 64-bit side fail after that, its own box follows (14.2, "a part first").
+
+### 14.6 Route S after the server's end: no box of its own (ticket 5928, 2026-12-21, account A)
+
+Until 2026-12-21 a route S report written when the server no longer ran (`route-s-server-died`, or any cause when `ServerRuns` was false) opened
+the helper's popup with the old first line ("The 64-bit part of the patch could not run. This game goes on as the normal (32-bit) game."), false
+there: the game is about to end, and the box of the server's end followed. The MC chose route (b) of the ticket on #54915 (2026-12-21): no box
+of its own, the box that follows is the player's one (D118: one popup and a report), on the condition that its collection holds route S's
+report.txt. Route (a), a first line of its own, would have said what the next box says.
+
+**What the proxy does** `[C: the source at af47c57ed]`:
+
+- `ProxyRouteS::ServerAtNow` (the glue, the report's thread): `kServerNotSeen` while the trigger section was never open; `kServerEnded` when a
+  call to the server failed or the proxy shuts down (`ProxyRtInt::ServerAnswers` false: `g_dead`, `g_shutdown`), the section's magic is gone
+  (an orderly stop), or the server's process has ended; else `kServerRuns`. `ServerRuns()` is `ServerAtNow() == kServerRuns` (5869's line is unchanged).
+- `ProxyRouteS::OwnBox(check, server)` (offline logic): false for `route-s-server-died` whatever the look says, and false for every check when
+  `kServerEnded`; true otherwise, so a report written before the section ever opened (a part armed alone by its TEST switch) keeps its box and
+  its line as before.
+- `ReportThread` looks a second time after the `stopped part` look: a server that ends between the two looks loses route S's box, never the other
+  way round. Without a box it sets `Input::noBox`, adds the `[failure]` line "no box of its own: the 64-bit server does not run at this writing;
+  ...", writes report.txt, logs `route S: no box of its own: ... (ticket 5928)` and starts no helper.
+- `ProxyReport::Write` keeps, per process, the folders of reports with `noBox` (the first four) and the newest folder with a box. A later
+  report with a box copies each kept report.txt in as `earlier-report-<folder>.txt`, listed under `[attachments]`; a `noBox` report written
+  after a box copies its report.txt into that box's folder as `later-report-<folder>.txt` (one Write line says so). The two orders matter
+  because route S's report thread and the failed call's thread race. Writes are serialised by a spin lock (the toolchain's VC9 headers have
+  no SRWLOCK); since 2026-12-22 the wait has a limit (14.7). The helper is unchanged: its bug report zip packs every `.txt` of the box's folder (`CmdBundle`, `error-report/<folder>/`), and
+  "Open folder" opens that folder.
+
+**Which box follows** `[C, proxy_rt.cpp CallFailed and ReportFailure at 00e1ba418]`: the next call to a dead server fails at once: with
+`pack=1` the proxy writes `server-death` (or `save-variant`, `save-mods`, `save-incomplete` from `server-fatal.txt`) and starts the helper
+(`popup`, or `failed` in a D33 session); when the server's DLL stopped first (`dll-fatal.txt`), the server's own box was already shown. In an
+orderly end (`g_shutdown`, the section's magic cleared) no box follows, and none is wanted: the game is closing on purpose.
+
+**Limits** `[I]`: a box of `dll-fatal` or `exe-crash` is written by the server, not by `ProxyReport::Write`, so route S's report.txt is not copied
+into it (it stays in its own folder under `VP64\reports`). With `on_server_death=exit` the proxy's `Fatal` may end the process before route S's
+report thread has written; then there is no route S report at all (vpproxy.log, tailed into the box's report, still has route S's LOUD line).
+Reports that open no box for other reasons (`pacing` during play, `live-refused`) count as "with a box" for the carrying: a route S report after
+one of them is copied into that folder too, which is harmless. Not seen in a game: offline tests only.
+
+**Tests** (`server/evidence/5928/gap5928.sh`; counts in `acceptance-5928.txt` beside it):
+
+- **Failing first** `[L offline, 2026-12-21 22:38 EST, workstation, commit 7baf48317]`: with main's behaviour planted (`OwnBox` always true:
+  every route S report opens a box) route_s_test is 392/408, and the 16 red checks are exactly the new case's. With the change 408/408.
+- **The carrying** (`report_nonfatal_unit` case `carry`, 9 checks; 74/74 plain on 2026-12-21): route S first, then `server-death`: the
+  later folder holds the report byte for byte and lists it; a second box gets it too; the box first, then route S: `later-report-`; never
+  between two boxes, never into another report without a box. A source check of `test_report_nonfatal.py` holds the glue's order
+  (the second look after `stopped part`, `noBox`, no popup).
+- **The zip:** a case of `test_vp64helper.py`'s popup bundle puts `earlier-report-<folder>.txt` in a server-death folder and finds it in the
+  zip of "Make bug report zip", byte for byte (the helper is unchanged; it packs every `.txt` of the folder).
+- Ten planted faults (three of `OwnBox`, two of the glue, four of the carrying, the helper's `.txt` filter): each found by its suite.
+- **The GAP** `[L offline, 2026-12-22 02:50 to 03:12 EST, workstation, commits d21f7889e and 5f6f46158]`: route_s_test 408/408 and
+  report_nonfatal_unit 74/74 in clang-cl and under MSVC x86 ASan; 10 of 10 faults found; `build_proxy.py` at the lock 90095357a OK (47 s), the
+  built DLL holds the new lines; report_commit 144/144, report_processor 55/55, proxy_session unit 9/9, vp64_menu 22/22;
+  `test_vp64helper.py --asan --all` 1231/1231, left out 0 (the floor in `proxytests.py` now; report_nonfatal's 18). TRAP: the helper suite's
+  `--scratch` on F: leaves out its two 8.3 short-path cases (F: makes no short names), and `--all` counts that as a failure: keep it on C:.
+
+### 14.7 A report whose writing never ends (ticket 5945, 2026-12-22, account B)
+
+5928's lock (14.6) had no limit and was freed only on Write's normal way out. A Write that never returned kept it, and the next report of the
+same process waited for ever: no report.txt, no box.
+
+**Who can stop with the lock held** `[C: read in the sources at 20ba418ad; each case but the process exit itself made in the unit test]`:
+
+- **A fault inside Write** (route S's report thread, say). The proxy's crash filter and then the EXE's own run on that thread, before anything is
+  unwound, and the other threads go on meanwhile: a failed server call on the game's thread then writes `server-death` and met the lock.
+  The proxy's crash filter writes `exe-crash.txt` itself and never calls Write; a second report on the faulting thread itself needs code that
+  runs inside the EXE's filter (a message box that dispatches messages) `[I]`.
+- **A C++ exception leaving Write** (`std::bad_alloc`: the 32-bit address space is used up). Where a caller catches it, the game goes on with the
+  lock taken; `proxy_rt.cpp`'s dispatcher of the server's calls into the EXE catches `std::bad_alloc` and everything else.
+- **A thread ended by the system**: `ExitProcess` ends every other thread before the DLLs' detach. Nothing the proxy does at its detach writes a
+  report today; the case is covered all the same.
+- **A Write that is only slow** (a hash or a log on a slow disk). It must not be disturbed.
+
+**What the second report does now** (`WriteTurn` in `proxy_report.cpp`): it waits at most 5 s (`kWriteWaitMs`; whole reports took 0.11 to 0.41 s in
+the logged runs of 2026-11 and 12), or not at all when its own thread holds the turn (the lock holds the thread's id). Then it is written
+**beside** the other one: in a folder of its own (`CreateDirectory` gives each report its own), without the turn, reading and writing neither the list of
+folders to carry nor the newest box's folder. It says so in one log line ("report: another report of this game was not finished: ...") and one line
+under `[attachments]`. The turn is not taken over: the holder may be alive, and its files, its carrying and its release stay as they are. The
+turn is freed by a destructor, so an exception that leaves Write frees it too.
+
+**Memory**: the wait itself is one interlocked variable, `GetTickCount` and `Sleep`: nothing from the heap. Writing a report has always used the heap
+(strings), before and after this change; the two new lines are small strings of the same kind. A second report after a fault
+that damaged the heap can therefore still fail; this ticket does not cover that.
+
+**What the 5 s do not cover: Windows' own locks.** They bound a wait on Write's turn only. A report also needs the heap (strings) and at times the
+loader (`bcrypt.dll` for the hashes), so a thread that dies holding one of those locks is met there and not at the turn:
+
+- **At the process's exit there is no wait without end**: Microsoft's page on `EnterCriticalSection` says that while a process is exiting, a call that
+  would block ends the process at once (learn.microsoft.com, read 2026-12-22; not tried here). The second report is then missing or cut short, and the
+  game does not stand still. The heap itself can be half changed by an ended thread (R. Chen, "The Old New Thing", 2007-05-03, on Windows XP).
+- **`TerminateThread` in a running game** has no such rule: the second report can stand still for ever `[I]`. The proxy, the compositor and the server
+  never call it `[C: search of proxy/src, shell and server/src, 2026-12-22]`; the EXE, the driver and other programs were not looked at. The unit test does
+  call it for its ended holder, and stood still twice in the place of 2026-12-22 05:2x until the holder was first let out of `CreateFile`
+  (the lock it held is inferred, not dumped).
+- **A worker suspended for good at the DLL's unload** (`proxy_thread_stop.h`, `kParked`) can hold a process lock too; that file's LOUD line says so.
+
+**Limits**: a report written beside a stuck one carries no earlier report without a box and is not remembered as the newest box, so route S's
+report.txt can be missing from its folder (it is in its own folder). While a Write is stuck for good, every further report of the process waits
+its 5 s. Not seen in a game.
+
+**Tests** (`report_nonfatal_unit` case `stuck`; the holder is held by a pipe nobody writes to, so main's code runs unchanged; every step has a
+15 s limit, so a wait without end is a FAIL and the test ends by itself). Results `[L offline, 2026-12-22, workstation, account B]`
+(`server/evidence/5945/gap5945.sh`; lines in `acceptance-5945.txt` beside it):
+
+- **Failing first**, main's writer under the new test: 80/88, all 8 red checks in the stuck cases (`failing-first-5945.txt`); the test ended by itself.
+- **With the change**: report_nonfatal_unit 94/94 in clang-cl, 91/91 under MSVC x86 ASan (without `bad_alloc`) and no ASan report; 5 of 5 planted faults
+  found; route_s 9/9, report_commit 144/144, report_processor 55/55, session unit 9/9, vp64_menu 22/22, vp64helper `--asan --all` 1231/1231;
+  `build_proxy.py` at the lock 90095357a OK. Not seen in a game.
+- In case `alive` the first report is finished after the second one, whole and without a word of it, and the next report carries it byte for byte.

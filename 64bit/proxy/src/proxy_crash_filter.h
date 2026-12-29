@@ -3,8 +3,9 @@
 // The proxy runs inside the EXE. When the EXE (or anything else in its process) faults and nothing handles it, the
 // filter installed here writes <run folder>\exe-crash.txt: the exception code, the faulting module and RVA (and, in the
 // EXE, the VA at the EXE file's ImageBase), the access address of an access violation, the thread id and (ticket 5142)
-// the code addresses found on the faulting thread's stack as module + offset. Nothing else: no code bytes, no other
-// stack value, no memory content of the process (D83, D119's privacy rule). The 64-bit server reads that file after the EXE
+// the code addresses found on the faulting thread's stack as module + offset (ticket 5683: of every module, and which
+// known overlay or hook modules are mapped, by file name). Nothing else: no code bytes, no other stack value, no memory
+// content of the process (D83, D119's privacy rule). The 64-bit server reads that file after the EXE
 // has ended and quotes its first line in its D119 report (stage exe-crash, ticket 0418,
 // research/03-dll-engine-boundary/error-report-exe-crash.md section 4 and 10).
 //
@@ -27,6 +28,12 @@ namespace ProxyCrashFilter
 // *line receives one line for the boot log: what was installed and which filter it chains to.
 bool Install(const char* recordPath, HANDLE log, DWORD bootThread, double (*now)(), char* line, size_t lineCap);
 
+// Ticket 5785: who writes the filter's one log line (n bytes, with its '\n') into `log`: the log's queue, its own lines
+// first (proxy_log_queue.h, Crash). It runs in the filter: no lock, no heap, no CRT. NULL (the start, and after
+// Uninstall): the filter writes the line itself.
+typedef void (*LogSink)(const char* line, DWORD n);
+void SetLogSink(LogSink sink);
+
 // Before the proxy's image is unloaded (FreeLibrary at a mod change; DllMain's detach): drops the log handle and puts
 // the previous filter back when this one is still the process's top-level filter. When a later filter replaced it,
 // that one is left in place (a later filter that chains to this one would call into the unloaded image: the line says
@@ -37,8 +44,11 @@ bool Uninstall(char* line, size_t lineCap);
 // is the one the server quotes. Returns the length written (always NUL-terminated; cut at cap - 1).
 // ctx (ticket 5142): the faulting thread's context. With it the record adds "stack: " (how many slots were read upward
 // from its stack pointer, how many hold code addresses), "return: at esp+0x<slot>: <module>+0x<offset>" for the first
-// 24 values that are addresses inside the code of the EXE, the proxy, shell_composite.dll or d3d11.dll, and "frame: "
-// lines for the frame-pointer chain while it stays inside the stack. No other value of the stack is written; reads are
+// 24 values that are addresses inside the code of the EXE, the proxy, shell_composite.dll or d3d11.dll, (ticket 5683)
+// "foreign: at esp+0x<slot>: <module>+0x<offset>" for the first 96 that are addresses inside the code of any other
+// module, and "frame: " lines for the frame-pointer chain while it stays inside the stack (a frame in another module
+// named too). With or without ctx, "overlays: " says which of gameoverlayrenderer.dll, RTSSHooks.dll, DiscordHook.dll
+// and graphics-hook32.dll (the 64-bit names on x64) are mapped. No other value of the stack is written; reads are
 // bounded by VirtualQuery and done under SEH, so a bad stack pointer gives one "stack: ... not in readable memory" line.
 // NULL: one "stack: no context record" line.
 size_t FormatRecord(const EXCEPTION_RECORD* er, DWORD threadId, DWORD bootThread, char* out, size_t cap,

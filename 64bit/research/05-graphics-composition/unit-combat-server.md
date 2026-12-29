@@ -463,7 +463,9 @@ Starts from `combat-choreography.md` 11, which listed the simulation's per-frame
 - **M4 Run or shuffle.** When a figure gets a new waypoint, 0x6902C0 picks 1450 (shuffle) if the waypoint is within
   `ShortMoveRadius` of it, else 1400 (run); without a 1450 clip it sets flag 0x1000.
 - **M5 Turning.** 0x4ACAD0 turns a figure's heading (figure + 0x4C) towards the wanted one by (`TurnRateMin` +
-  (`TurnRateMax` - `TurnRateMin`) x a fraction) x 2 pi x frame time: 0.5 to 1.0 turns per second by default.
+  (`TurnRateMax` - `TurnRateMin`) x a fraction) x 2 pi x frame time: 0.5 to 1.0 turns per second by default. *(2026-12-21, 5592,
+  18.134 `[L]`: the fraction is the angle still left / 360 degrees, so a turn slows as it closes: a half turn takes 0.81 s at 0.5 / 1.0 and
+  0.89 s at the Knight's 0.5 / 0.75, not the 0.67 and 0.80 s of the mid rate.)*
 - **M6 For `combat-choreography.md`'s owner:** its 5.3 reads "the weapon record has the byte at + 0x4E set" as a one-shot
   weapon. The pointer at figure + 0x5C is the member's combat record (M1), whose + 0x4E is `HasCollisionAttack` (3
   rows in VP: collision attackers); 0x41F5F0 also picks fight type 5 or 6 by it. The one-shot reading stands in effect,
@@ -926,6 +928,23 @@ server -> proxy runtime method of `proxy/include/vp_wire.h`):
 
 Costs: one more named section (1 MB), and the shell's watchdogs must cover a broken stream (they do anyway: note 1.5
 item 3; the hold's own watchdog, 4773).
+
+The server block has one word outside the rules' first list: **offset 88, `fightTimeUs`** (64-bit, one store per drawn frame, R11,
+ticket 5798): 1 + the microseconds the server's fight clock has taken since the section's init (at most 0.2 s a frame); 0 = not told. The
+init of a new generation clears it. Read by the shell's bounds (`route-s-outer-bound.md` 13.2). Offsets 96..127 are reserved, 0.
+
+The reader block, written by the shell only (128 bytes at section offset 128; offsets from the block's start; table added
+2026-12-18 with ticket 5794) `[C: shell/common/vp_trigger.h, asserted there and in test_trigger_record.cpp]`:
+
+| Offset | Field | Rule |
+|---|---|---|
+| 0, 8, 16, 24 | `readSeq`, `lostTotal`, `executedTotal`, `droppedStale` (64-bit) | R2, R3 |
+| 32, 36 | `readerPid`, `generationSeen` | R3 |
+| 40, 44, 48, 52 | `routeSGen` (written last), `routeSState`, `routeSParts`, `routeSBuild` | R9 |
+| 56 | `givenUpCount`: fights let go so far (entry n is at `givenUp[n % 4]`) | R10 (5794) |
+| 60 | padding | |
+| 64..95 | `givenUp[4]`, 64-bit each: generation << 32 + the fight's EXE event id, one store | R10 (5794) |
+| 96..127 | reserved, 0 | |
 
 ### 7.4 The rules (the header's R1-R8, in short)
 
@@ -2896,6 +2915,10 @@ to its limit for another reason. Neither is a race of a new air unit's first fra
   for both) was weighed and left: on r2's frame clock it slows the run to about half (7.3 s of 0.2-s-capped time in 14.2 s
   of wall time) and the 20 s wall-time limit (the EXE's, and the proxy's watchdog at take + 22 s) would then cut fights that
   end by themselves today [C: the sums over the records' frames] [I: the effect].
+  *Corrected 2026-12-18 by 5786 [C]: the EXE's 20 s limit is not wall time. The EXE gives its fight at most 0.2 s a frame too, so in
+  stock the fight and its limit slow down together (`../02-exe-internals/frame-time.md`, with a recommendation in 4).*
+  *Changed 2026-12-19 by 5798: the fight's clock takes at most 0.2 s a frame now, and the proxy's bound counts that time
+  (`route-s-outer-bound.md` 13).*
 - On r1's whole frame clock the fixed nuke still needs more than r1's 21 s: the strike plays (the record replay above) but
   the effect wait follows it; whether it ends by itself or at the limit with its hit paid is the regression's `nuker1` case
   (below). A server drawing 54 frames in 21 s is the loaded workstation's, not a fight fault.
@@ -4733,7 +4756,10 @@ Scripts outside git (`C:/c5-64bit-work/0042/w30/allb30*.sh`, logs in `.../w30/lo
   within the fight's bound) after N ms (the server started it M ms after the take; queue position k)` or `by the outer
   bound (never started by the server) after N ms (queue position k)`), the watchdog sink passes `started`, route S's
   line names it (`fight event id 609 after 110000 ms (never started, the outer bound)`), every held fight is released
-  and route S disarmed as one (16.1). Counters `started by the server N (without a hold N), outer-bound drops N`.
+  and route S disarmed as one (16.1). **Corrected 2026-12-18 (ticket 5778, `route-s-outer-bound.md` 9):** the bounds
+  count time in which frames pass: of a step between two frames at most 1 s counts (was: the plain wall clock), and waiting
+  messages are read before a bound is judged. **Corrected 2026-12-18 (ticket 5783, the same file, 11):** the first drop by the
+  started or the outer bound lets only that fight go; the second soon after disarms. Counters `started by the server N (without a hold N), outer-bound drops N`.
 - **Tests** (2026-11-20 20:15 EST): `combat_hold_test` CaseBurst (9 takes in one frame, started and ended one after
   another 4.5 s apart: 9 OwnerEnd drops, 0 watchdog; the 5th never started: dropped by its outer bound at exactly
   5 x 22 s = 110 s, named; a started fight whose OwnerEnd is lost: dropped 22 s after its start, 32 s after its take;
@@ -6552,6 +6578,8 @@ reform_first` / `reform_min_move`, `FigState::Reform` = 13, the EXE's 0xD):
   centroid of the opponent's standing figures, a city's centre): stock's reform re-lays in place [L 18.15.1].
   `[I]`: stock lays out "the formation for its figure count"; the core turns the slots the figures stand in (the layout
   for the living count is not re-derived, so a damaged unit does not close ranks).
+- (Changed 2026-12-23, 5971, 18.151: the direction is the one to the opponent's ROOT, and the figures take the slots by 18.136's pairing;
+  the two rules written here are `CombatParams::reform_stock_slots` off.)
 - Living figures take slots by nearest (greedy: the nearest free figure-slot pair first). A figure farther than
   `reform_min_move` (1.0 world unit) from its slot moves there at the 4776 motion (a run at MoveRate x 64, or the 1450
   shuffle at ShortMoveRate within ShortMoveRadius; the `FigureMove`'s code says which), requesting 1400 (Run) at 0
@@ -6626,6 +6654,8 @@ test_recorder_host.py 7 passed, sceneshot_test 234 passed (plain); sceneshot `--
 overlay scene, scene shadow, shell builds OK. No library or rule A run (offline only; lead-0042 10:38: none planned).
 
 ### 18.18 The survivors' walk home inside the fight: `CombatParams::walk_home` (W54, ticket 4742)
+
+*2026-12-23, 18.143 (5591): a side that re-laid itself before the fight no longer walks back to its start slots (`walk_home_relaid`); H1 and H2 ask for that now.*
 
 Written 2026-11-22 from 10:32 EST by w54-0042 (team-0042, account B), branch `w54-4742` from `origin/w53-reform`
 336ae2ed2 (18.17's head), moved at 11:40 to `w54-4742b` from main c781bf309 (reform_first merged; the same code). Offline only (no instance, no game). Proposal #10243, lead-0042's yes #10244 (rank as the
@@ -6715,7 +6745,8 @@ combat (18.17), so no library frame changes. **Live default frames change**: sur
   copy, seed 1; `trigger_scene --no-walk-home` and its new `walk:` line), with `--exe-base` (W53's `trigger_scene.exe`
   built at e2300a54e, without 4742): `RESULT PASS 10/10`; again at 11:52 on `w54-4742b` 5e6e3259b against a base built
   from main c781bf309: `RESULT PASS 10/10`. `--before-only`: FAIL 1/5, by design (h1-h3 fail on the rule
-  before 4742; h4 passes). Evidence: `server/evidence/0042/4742/walk54.csv`.
+  before 4742; h4 passes). Evidence: `server/evidence/0042/4742/walk54.csv`. (2026-12-23, 5971: h3a and h3b hold the end against the run's own last body, not against
+  the end without the walk, which main misses at seed 2; 18.151.)
 
 | Case | Off end s | On end s | On OwnerEnd s | Walkers att / def | Walk s | Refaces | Run loops in the walk | Loops after the OwnerEnd / never ended | Off == base |
 |---|---|---|---|---|---|---|---|---|---|
@@ -12116,6 +12147,14 @@ this repository's code and offline runs; `[L]` W91's live stock sampler lines (1
   (squared distance, with the projection on the opponent's direction as a second test); a figure beyond its
   `AttackRadius` whose straight path is blocked (0x421A90) is kept only as a fallback. 0x5EFC50 asks again when the
   path test fails. So a stock melee figure runs at the figure in front of it and stops 16 units short.
+  **Corrected 2026-12-15 (W357, ticket 5596, 18.125) `[L]`:** the live record does not show "the nearest" for every
+  figure. In 5183's record (6 Swordsman x Spearman fights, kD 0-5, `server/evidence/0042/5596/choose-stock.txt`) an
+  attacking figure's FIRST phase-3 target is the nearest standing figure in 11 of 70 first picks and the nearest not
+  claimed in an earlier frame in 16 of 70; the first striker of each fight takes the nearest in 6 of 6; nine
+  straight-path-blocked variants (own figures, the defender's other figures or both, 3 / 5 / 8 units) explain at most 20
+  of 70. What holds without exception is the reach: every phase-3 strike stands within the two AttackRadius values of
+  its OWN target (27 of 27, 7.5-17.2 units), and the struck figure dies (26 of 27). (Was: "a stock melee figure runs at
+  the figure in front of it", read as the nearest for every figure.)
 - **Route S before this ticket** `[C code]`: `Sim::pickTarget` drew the target at random among the least-struck
   candidates, and with `DeathPick::LastFirst` (the default) the candidates are the doomed figures, the last by index =
   the rear ranks of the defender's formation; `Sim::moveTo` ran each figure to `MoveRadius` (3.5) of that figure. Its
@@ -12145,7 +12184,7 @@ candidates as its target instead of a random one, and (b) stops where its straig
 standing opponent figure; a figure already within that reach does not move. Riders, ships, aircraft, ranged attacks and
 city targets are unchanged. (2026-12-14, W354, 18.123: (b) is narrowed by `CombatParams::reach_cut_unclaimed`, on by
 default: an attacker's strike approach is no longer cut by a figure another striker claims, as stock's striker stops at
-its own target's reach and runs past a claimed figure `[L 5183]`; with it off, (b) as written here. The cut at an unclaimed non-target figure is ticket 5596.) **Named difference** `[I]`: under `LastFirst` the struck figure is still a doomed one, which
+its own target's reach and runs past a claimed figure `[L 5183]`; with it off, (b) as written here. The cut at an unclaimed non-target figure is ticket 5596.) (2026-12-15, W357, 18.125: `CombatParams::striker_own_target`, on by default, takes (a)'s nearest among every standing figure, not only the doomed, cuts the run only at that target's reach and moves the doom to the struck figure; GAP results pending in 18.125.) **Named difference** `[I]`: under `LastFirst` the struck figure is still a doomed one, which
 may stand behind the figure the attacker stopped at; stock kills the figure it struck. Changing that needs the death
 rule `Targeted` and the server's figure identity after the fight (5.2), not this ticket.
 
@@ -13274,7 +13313,8 @@ lengths, the walk window and the end distance to the nearest place.
 | mounted defender (8, 56) | 20.7 | 68 %, 20.7, 99 % | 46 %, 24.8, 90 % | 45 %, 27.7, 92 % | 50 %, 27.6, 99 % | 41 %, 24.2, 106 % |
 
 ("same target": survivors a rule sends to stock's own target; "total": the rule's total distance against stock's.) No
-rule gives stock's pairing exactly (whole sides equal: 0-4 of 8-10), so stock's rule is not read here `[I: open]`. The
+rule gives stock's pairing exactly (whole sides equal: 0-4 of 8-10), so stock's rule is not read here (read since, 2026-12-21: 18.136, which replaces this
+pairing by default). The
 least longest walk is nearest to stock in what the fight's length depends on, the longest walk (within 2.5 units in
 every group), with a total within 2 % of stock's; it is the rule built.
 
@@ -14645,7 +14685,7 @@ judged per figure (MC, lead-0042 #21377).
   (0x5ED1E0) and, with no `HasShortRangedAttack` member, chooser kind 4 (0x5CAD30: the nearest slot of the own table that
   is the figure's target or unclaimed, path free). A 0xC run at a slot (charge pass 0x6902C0 case 0xC) stops within the
   member's `MoveRadius` (`AttackRadius` in phase 3 with flag 0x8000) or when the slot lies behind along the participant's
-  direction (+0x2B78), then 3 in phase 3. Not read `[I]`: which function writes the two-wing table, and why most live runs
+  direction (+0x2B78), then 3 in phase 3. Read since (18.136 (1)): 0x76A650 / 0x5C89E0 write the two-wing table. Not read `[I]`: why most live runs
   stop after 0.37-0.74 s, 12.8-14.3 units short of the slot (a re-choice by the per-frame pass 0x5EFC50 is the likely
   reading). Who runs is not settled by the sampler `[I]`: no predicate tried on stock's starts (own slot ahead and longer
   than the stop, ahead > 0/2/5, distance > 14.5/16/20, side of the lane, path clearance) names the 30 runners without 40
@@ -16914,7 +16954,8 @@ did what it does in a fight without a hitch.
 frame.) S0988p has 31 frames over 0.2 s in 17,975 (the verdict's `stall 4`); only ut_gatling's fell between a 1600 and
 its first shot.
 
-- **Stock under the same hitch** `[I]`: stock's figures advance at most 0.2 s per presented frame (unit-controller.md 7.2
+- **Stock under the same hitch** `[I]` (*2026-12-18, 5786: the 0.2 s is now read in the code and holds for stock's fight clock as well
+  `[C]`, `../02-exe-internals/frame-time.md`*): stock's figures advance at most 0.2 s per presented frame (unit-controller.md 7.2
   `[L]`) and its simulation waits for the model's animation (0321 4.2, slots 3-4), so the same frame would make its shot
   as late. A like-with-like live comparison needs both arms free of long frames between the 1600 and the first shot;
   `clock5085.py` lists them per fight.
@@ -18360,7 +18401,8 @@ six pairs x attacker turns 0-3 x seeds 1-2, 48 runs; ties-A.txt]`:
 0886's stepping defenders, 5068's `attackerStep`), after the cut is computed, a travel under `kReachTie` = 0.01 world
 units (combat.cpp; 0.085 px at 18.32's 8.5 px per unit) returns false: within reach, no move. That covers both ties,
 `d - reach` (the travel's first value) and the cut at any figure (the loop's minimum), with one test. `kReachTie` sits 93x
-above the largest tie measured and 60x below the shortest real charge. MoveRadius approaches, aircraft, ships and city
+above the largest tie measured and 60x below the shortest real charge of these 48 runs (not in general: see the note of
+2026-12-22 below). MoveRadius approaches, aircraft, ships and city
 targets are untouched. What the figure does then is look()'s within-reach branch of 0743 (lead-0042's pick, not 0989 F3's
 strike at once): `f.engaged`, `ready(Ready)`, and its strike is a 1100 (its last request is 1600 or 1140). A figure that
 charged straight into its first strike is not combat ready, so it takes main's own first-Ready path, the same as a
@@ -18381,6 +18423,12 @@ rule) the scan shows 35 ties at the target's reach and 27 at another figure's (a
 right after a tie, the longest tie 9e-6 units, the shortest real charge 0.44 units; on: none, every fight ends by itself
 with its planned deaths, and a run without a tie is the same on and off (55 of 96). Failing first: with the fix line
 disabled (main's rule in both arms) the case fails 4 checks. The case prints its counts (`5157 scan: ...`).
+
+**Corrected 2026-12-22 (impl-5609, ticket 5609; lead-0042's reading): a real charge can be that short.** `[C, test_combat at
+9398af56f]` With the look order 5609 tried and did not land (18.127), layout A of the scan has, with the switch off, a charge of
+0.017847 units and one of 0.007086: gaps by geometry, not float ties (a figure stands at one target's reach and its next target lies
+just outside 16 units `[I]`). So "60x below the shortest real charge" holds for these 48 runs only; `kReachTie` stays 0.01, and a real
+gap under it counts as within reach (under 0.1 px).
 
 **Acceptance (4): the gap to stock's Scout fight** `[C offline; L for stock from 5156]`. Stock (18.79, 5156): VP's Scout
 on a Spearman ends by itself in 4.33-6.10 s (14 of 14, six directions). Route S on main (and on B: 5121's fight has no
@@ -19167,6 +19215,17 @@ runner's own result the same on both (PASS). The baselines need no change.
 (`srv_units_scene.h` now reaches `build_trigger_scene.py`). **Not verified** `[I]`: a live pair at `--product` beyond 5184's
 Swordsman cases; the walk reads source text, so a server refactor that keeps the values but changes the code's shape makes
 it FAIL (by design, loudly) until the walk is taught the new shape.
+
+**A switch with no host key (ticket 5655, impl-5655, 2026-12-16)** `[C]`: 5596 (8021a6d47, lead-0042's line, W357c) set
+`params.striker_own_target = r_.m_strikerOwnTarget` with no host key, bundle key or env var by design (18.125), and gave it
+no `UnitsOptions` field, no `->setStrikerOwnTarget(m_opt.F)` and no trigger_scene line, so main failed this test from
+2026-12-15 18:08 (static: 2 problems; every runtime arm `striker_own_target not printed`; found by W358d on 5600, #45073;
+the merge did not run the test). 5655 adds `UnitsOptions::strikerOwnTarget` (true) and its setter call, trigger_scene's
+local, `--product` line, `fillSwitches` line, `--print-switches` line and `--[no-]striker-own-target`; the test gets
+`NO_HOST`, a list of `UnitsOptions` fields with no host key by design: such a field's chain ends at its `UnitsOptions`
+default, and the test FAILs if `srv_render_host.cpp` mentions `unitsOpt.F` after all. A new switch with no host key goes
+into `NO_HOST` with its reason; any other switch still needs the host line. **Merge check:** a change that adds a
+`params.X = r_.m_Y` line runs `test_product_switches.py` (static, seconds) before the merge.
 
 ### 18.92 Stock's two kill waves: which strikes kill, why the first wave is partial and what starts the second (W243, ticket 5188, 2026-12-04)
 
@@ -20358,6 +20417,8 @@ front rider starting 0.43-0.47 s after the release. kn_kill (no kill): the defen
 F4's path pick. 1-3 and more than 5 riders, kills of other rush members (Horseman, Lancer) against stock: no record.
 
 ### 18.103 Type 2 foot melee in stock's two waves: no reservation, the front figures only, a striker strikes again at its clip's end, a struck striker finishes its clip: `CombatParams::melee_stock_waves` and `melee_waves_front4` (impl-5190, ticket 5190, folds 5189, 2026-12-08)
+
+*2026-12-23, 18.143 (5964): the front test now asks whether the own figure in front is nearer to the enemy (`wave_front_nearer`); before, two figures could wait for each other up to the 12 s limit.*
 
 Written 2026-12-08 by impl-5190 (epic 0042, account B), branch `task-5190-melee-stock-waves` from main d82c948d8. PLAN
 #36247 accepted by lead-0042 #36251. From 5188's core-change draft (18.92) and 18.90 E (5189's case, folded). Marks: `[C]`
@@ -21981,6 +22042,7 @@ every run" and "Why ... is not read here".*
 non-kill Knight fights (stock 1.70-2.03 s, route S 2.133), the remaining part of wh_knight's and kn_kill's End gap.
 *Done 2026-12-14 as ticket 5521, closed as a finding (18.122): wh_knight's tail at stock's since 5508 (2.033), kn_kill's
 0.167 s the stand (5592); wh_knight's End misses are the phase-4 removal (5593).*
+*Corrected 2026-12-20, see 18.130 (5593): wh_knight's phase-4 removal is late, not early (the riders reach their lines 2 steps late); phase 4 itself is stock's.*
 Ticket 5507 (foot survivors' home places, walk home 0.184 s longer than stock's) has the same sign but other units and
 another rule (5069's places of foot survivors).
 
@@ -22038,7 +22100,9 @@ the defender's plot, facing the attack, and each rider runs at its own place the
 B over the standing riders) gives 10 of the 12 W91 records; the two misses are W91-1 wh_knight_b (stock A B E D C) and
 W91-1 wh_knight_pike_b (A B E C D). None of eight geometric pairings tried (nearest free slot in figure or layout order,
 least summed or squared distance, the riders' offsets from their own root against the slots' from the defender's) names
-more than 6 of 12. Not this ticket's (lead-0042 #41575 (4)): a follow-up draft.
+more than 6 of 12. Not this ticket's (lead-0042 #41575 (4)): a follow-up draft. **Answered in 18.136 (2026-12-22)**: stock
+centres both shapes on their boxes and pairs from the outermost point; 5088's rank order holds at the 60-degree attack only (5591: 2 of 12
+fights), and the riders still use it (ticket 5967).
 
 **(6) The gate** `[L, C]` (`rules5517.py` -> `rules5517.txt`; `rows5517.py` -> `rules5398-perfight.txt`: 5398's own
 `rules5398.py` with its "5088's slot table" target replaced by the per-fight table, lead-0042 #41575 (1)):
@@ -22171,8 +22235,11 @@ when 0x5EFC50 sets and clears the claim bits, and who writes the defender partic
 rider = the shortest ride, whose lengths are whole steps of 50 / 30 units; it is stock's first arrival in 10 of 12 wh):
 the first rider's chooser target chosen from the defender's START places names 4 of 12; chosen from where the figures
 stand at the phase-4 entry (after their phase-3 make-way runs) **8 of 12**, kn 8 of 8. **The four misses** `[L]`:
-w91-2 wh_knight and w91-2 wh_knight_pike (stock's C rider arrives one step before / with the B rider; the product's
-ride gives B a 1-2 step shorter ride: ride timing, follow-up toward 5520 / 5528); w91-1 wh_knight_pike_b (the E rider
+w91-2 wh_knight and w91-2 wh_knight_pike (stock's C rider arrives one step before / with the B rider; route S's
+riders all stood 0.634 s, so B, with the shorter ride, arrived first: the stand, fixed by 5576, 18.131; *corrected
+2026-12-21 by impl-5576 from 5540's finding (`render/evidence/0042/5540/followup-draft.txt`): the rides are stock's to
+0.1 unit, B stands 2 steps longer by its larger turn. Was: "the product's ride gives B a 1-2 step shorter ride: ride
+timing, follow-up toward 5520 / 5528"*); w91-1 wh_knight_pike_b (the E rider
 arrives first in both; stock killed 3, which the B rider stood nearest) and w91-2 wh_knight_pike_b (B's nearest is 11
 at 8.4, stock killed 3 at 11.5: (3)'s blocked-path fallback explains this one, but folding (3) in loses another).
 
@@ -22258,6 +22325,12 @@ without quote parsing, so `--kind 'RULE A'` inside it becomes two words; spell t
 accepts it).
 
 *[2026-12-13, 5540, `[L]` on 88 of 91 riders, mechanism `[I]`: the phase-4 count of 18.117 cannot be reached by a re-count. Stock stands each rider 10 + ceil((turn - 2.74)/6.69) steps by its turn to the ride heading before the ride, where route S stands every rider 0.634 s; with that stand rule `first_cl@p4` names w91-2 wh_knight 6 and keeps the other 8 (kn 8/8, wh 9 of 12). w91-2 wh_knight_pike is a stock non-determinism (its 1100-to-hit delay differs by 7-10 steps between w208u and w212u), not a route S miss. Ride lengths match the product's. The fix is ticket 5576 (G1); evidence `render/evidence/0042/5540/`.]*
+
+*[2026-12-21, 5576 (18.131), `[C]`: (4)'s miss of W91-2 wh_knight is closed on the product code: with
+`CombatParams::rider_stand_by_turn` each rider stands n - 1 steps by its turn (18.130's correction of 5540's n), rides
+on in time, and 5519's first striker is the first rider at its line; W91-2 wh_knight's phase-4 death is 6 in 4 of 4
+seeds of the unit test, the other three stock shapes kept. (4)'s cause, "the product's ride gives B a 1-2 step shorter
+ride", was corrected by 5540 to the stand (the rides are stock's).]*
 
 ### 18.118 Route S's live-facing defender starts lay off stock's only by the formation seed; the corridor for a damaged defender too, `CombatParams::rider_corridor_damaged`; trigger_scene and the runners lay each record's seeds (W342, ticket 5520, 2026-12-12)
 
@@ -22555,6 +22628,8 @@ cannon 1.87 at offline stop 0.400 and strike 1.667, both angles); a shorter stan
 
 ### 18.121 The survivors walk home to their start slots turned with the unit, and the unit keeps that heading after the fight: `CombatParams::walk_home_turned` (W352, tickets 5508 + 5507, 2026-12-14)
 
+*2026-12-23, 18.143 (5591): the server keeps any yaw after a fight, not only one of the six facings; ranged fights and re-laid sides turn too.*
+
 Written 2026-12-14 from 12:13 EST by w352-0042 (epic 0042, account B), branch `task-5508-walk-home-turned` from main
 a3fc65522 (main 078f862e3 merged in). Marks: `[L]` recorded live, `[C]` code or an offline run, `[I]` reading. Scripts and
 tables: `server/evidence/0042/5508/` (phase 2 section of its README). Phase 1 (W344, the cause) and part (a) (W348, the
@@ -22583,7 +22658,8 @@ figure + 0xB8 holds a place written during the fight (a target), not the drawn p
   bearing of the opponent's centre (its root, else the centroid of its start slots) from its own centre (its root, else
   the centroid of its start slots), **rounded to a whole facing** (k x 60 degrees): adjacent plots are a whole facing
   apart, so an adjacent melee is unchanged by the rounding, and the server can draw the same turn as a facing `[I: a
-  non-adjacent case]`. No turn (main's slots): a ranged fight (`kCombatRanged`: stock's ranged layout is not recorded `[I: open]`; a follow-up is drafted in the READY),
+  non-adjacent case]`. No turn (main's slots): a ranged fight (`kCombatRanged`; *2026-12-18, 5591, 18.133 `[L]`: stock's ranged DEFENDER does take the turned slots, 10 of 10 kept
+  fights, its attacker never walks; 2026-12-21: at every facing, deaths or not, and off the line by the exact bearing, 18.133 (4); was "stock's ranged layout is not recorded"*),
   a participant other than the attacker or the defender, without figures, positions or a heading, one that re-laid its
   formation in phase 1 (`reformFirst` now marks `Part::relaid` for both roles beside 5186's `def_relaid_`), an opponent
   without a position, or k = 0.
@@ -22656,13 +22732,17 @@ nine frames. The recording is not taken again on this branch; the merge request 
   attacker walker now ends at -13.0 (pooled median, main -17.3; stock 5183 -11.4, W91 -0.3): in the pooled runs the
   attacker is the turned side, and its places were the start-facing slots. What stays is inside the stock spread of the
   two records `[I]`.
-- (a) Stock's places are not always slots 0..m-1 `[L, frame5508.py's survivor -> slot lists, re-read 2026-12-14]`. The
-  attacker of 5183's six fights takes slots 0..m-1 except one slot k < m in 4 of 6, and slot m instead (m 9: k 3, 6, 6;
-  m 8: k 2). W91's ten attacker fights: one slot skipped for slot m in 4 (k 2, 8, 2, 3), two or four skipped for slots
-  above m in 2, two fits unclear (slots unused below m, none above). Defenders: 5183 1 of 6 (k 0), W91 3 of 8. The skipped
-  slot is not a dead figure's slot, and one survivor count gives different k, so no rule was read. Not fitted: route S
-  keeps 5069's places 0..m-1 (turned). A follow-up is drafted in the READY: read stock's fresh survivor layout per count
-  (18.50) at the release for m 6-10 from the three records against the formation's own slot order.
+- (a) **Corrected 2026-12-17 (impl-5590, ticket 5590, 18.129) `[L]`:** stock's survivors DO take exactly slots 0..m-1
+  of the turned layout (60 of 62 sides with m 7-10 in the four raw records; the two others are one knight defender
+  recorded twice, no turned-slot frame fits it). The skip below came from the reader: frame5508.py took a survivor's
+  target only at its entry into state 7, so a survivor still walking in state 11 at stock's End (18.122 (5)) was not
+  counted, m read one or two low ("m 9" above is m 10, "m 8" is m 9) and the slot that walker goes to looked skipped.
+  Route S's 5069 places 0..m-1 (turned) are stock's; no rule to fit. Replaced: "Stock's places are not always slots
+  0..m-1", with the skip counts per record below, kept as the trace of the old reading: the attacker of 5183's six fights
+  takes slots 0..m-1 except one slot k < m in 4 of 6, and slot m instead (m 9: k 3, 6, 6; m 8: k 2). W91's ten attacker
+  fights: one slot skipped for slot m in 4 (k 2, 8, 2, 3), two or four skipped for slots above m in 2, two fits unclear
+  (slots unused below m, none above). Defenders: 5183 1 of 6 (k 0), W91 3 of 8 `[L, frame5508.py's survivor -> slot
+  lists, re-read 2026-12-14; m there = survivors with a state-7 target]`.
 
 **Not verified** `[I]`: no live row against stock with the product (D137); one matchup (Swordsman x Spearman) for the
 gate counts; a non-adjacent melee and the ranged fights (not turned); how long stock keeps the heading beyond 15 s and
@@ -22731,7 +22811,8 @@ implied turn rates (angle / 360 / stand, stands above the 0.30 floor) are 0.58-0
 their turn home was shorter than the charge's reverse). A heading towards the nearest standing defender figure (implied
 0.01-0.65) or towards the standing defenders' centroid (0.01-0.77) explains neither group. The records hold no figure
 heading (+0x4C, M5), so no stand rule is built; ticket 5592 (p3, after 5518) reads the riders' heading through phase 4
-live and then builds a stand rule or closes.
+live and then builds a stand rule or closes. *2026-12-21, read: the heading at the release IS the charge direction, and the stand is not a turn; closed, 18.134.* *2026-12-18, 5592: one more record shows the same stands, none a heading; decision rules
+and the SLOT's design in 18.134.*
 
 **(5) Stock's End is the frame its last rider arrives, and that arrival carries no mark** `[L]` (`stock5521.py` over
 `walks-stock.txt`; the 14 non-kill Knight records: w208u wh_knight, wh_knight_pike, kn_kill; w212u wh_knight,
@@ -22741,7 +22822,7 @@ but never leaves state 11 before the End, and its End position is at home: 15 ri
 start + (line -> End position) / the median speed lies 0.004-0.131 s before the End (median 0.031, one sample). 5088's
 "End at or up to 0.3 s after the last arrival" was the last MARKED arrival. Route S's End rule needs no change for it:
 its End is the step of its last arrival (End lag 0.007-0.011 s on main), and its last walker refaces in that step
-(`homeWaitsReface`), where stock's fight ends before its state leaves 11 `[I: whether the reface request reaches stock's
+(`homeWaitsReface`), where stock's fight ends before its state leaves 11 (2026-12-21, 18.133 (4): at the End stock's figures face the opponent at once, walkers too) `[I: whether the reface request reaches stock's
 machine at the teardown]`.
 
 **(6) wh_knight's End misses are the last removal, not the tail** `[C]`: on main its End is last removal + 2.033; its
@@ -22749,6 +22830,7 @@ last removals 4.267 / 4.367 / 4.800 / 4.867 give 6.300 / 6.400 / 6.833 / 6.900, 
 phase-4 removal (route S's phase-4 rider dies 0.03-0.07 s before stock's and is removed one step after its clip against
 stock's 1-4). kn_kill: with stock's stands its tail would be 1.80 and its End 6.13-6.73, under its two-record range by
 the same removal. Ticket 5593 (p3, after 5518) takes the phase-4 removal timing (fit stock's rule or close).
+*Corrected 2026-12-20, see 18.130 (5593, closed): wh_knight's removal is late, not early (the riders reach their lines 2 steps late, ticket 5576); phase 4 itself is stock's.*
 
 **Not verified** `[I]`: no live run (D137); the stand group above TurnRateMax and its cause; W91's records for (2)-(4)
 (the derived table only); VP 5.5.1 and the newer EXE build not read (D202, D407).
@@ -23035,3 +23117,2081 @@ attacker death main's any-distance fill stays, where stock has no fall-back at a
 known difference.
 
 2026-12-15 [L] ticket 5601: run_rider_marks_scenes.py confirms (3) on trigger_scene: rm_kn_sc main before 5518 and switch off 4 marks / 1 phase-4 death, switch on 5 / 0, End 0.4-0.8 s earlier; rm_kn_sp 5 / 1 vs 6 / 0; controls byte-equal (render/evidence/0042/5601/gap/).
+
+### 18.125 Stock's striker reaches its own target and the struck figure dies; its target is the nearest only for the first striker: `CombatParams::striker_own_target` (W357, ticket 5596, 2026-12-15; complete 2026-12-15, W357c)
+
+Written 2026-12-15 from 02:45 EST by w357-0042 (epic 0042, account B), branch `task-5596-striker-reach-own-target` from
+main 3be1bd9ea. From 5561's follow-up (18.123 "Open"). Marks: `[L]` a recorded stock sampler record re-read, `[C]` code or
+an offline trigger_scene run, `[I]` reading. Files: `server/evidence/0042/5596/` (README). Stock: 5183's record (6
+Swordsman x Spearman fights of 12 x 12, kD 0-5, EXE build 4390913, VP 5.4.8). Route S: W352's 24 stock-geometry
+trigger_scene runs of main's library (5186's geometry; main's 5561 and 5518 change nothing at kD 0 / 1 / 5 there).
+
+**Stock, per phase-3 striker** `[L]` (`acc5596.py`, `choose5596.py`; `acc-stock.txt`, `choose-stock.txt`):
+- Every phase-3 strike stands within the two AttackRadius values of its OWN target: 27 of 27, 7.5-17.2 units (median
+  14.5-15.8 per kD). 9 of 27 stand nearer to another standing figure than to their target.
+- The struck target dies in the fight in 26 of 27.
+- The first target of an attacking figure is NOT the nearest figure in general: the nearest standing figure in 11 of 70
+  first picks, the nearest not claimed in an earlier frame in 16 of 70; the first striker of each fight takes the
+  nearest in 6 of 6. Stock enters the charge state 0xC with no target and has one a frame later; several figures take
+  the same target in one frame (claims are not seen within a frame). Nine straight-path-blocked variants (the
+  attacker's other figures, the defender's other figures or both within 3 / 5 / 8 units of the path) explain at most
+  20 of 70. So 18.44's "the nearest" `[C]` holds for the first striker only; how stock picks the later ones is not
+  read (a known difference, below). 18.44 is corrected in place.
+
+**Route S on main against stock** `[C rs, L stock]` (`acc-main-geo.txt`; strikers = phase-3 strike approaches):
+
+| kD | strikers stock / rs | within own target's reach, stock / rs | another figure nearer than its target, stock / rs | stop fwd median, stock / rs |
+|---|---|---|---|---|
+| 0 | 4 / 24 | 4 / 0 | 0 / 24 | 25.6 / 27.2 |
+| 1 | 6 / 16 | 6 / 0 | 3 / 16 | 26.3 / 35.4 |
+| 2 | 5 / 16 | 5 / 8 | 2 / 12 | 29.6 / 35.7 |
+| 3 | 3 / 24 | 3 / 16 | 0 / 8 | 26.2 / 28.1 |
+| 4 | 4 / 12 | 4 / 4 | 1 / 8 | 28.8 / 34.9 |
+| 5 | 5 / 8 | 5 / 0 | 3 / 8 | 24.8 / 34.2 |
+
+**The rule as built** `[C]` (code on the branch; written 2026-12-15 03:00 by W357, first compiled and run by W357b
+05:35: test_combat, its unitanim siblings and units test_fight_motion pass, one core, `bt5596.sh`):
+- `render/include/c5r/unitanim/combat.h`: `CombatParams::striker_own_target` (default on; library only, no host or
+  player key: a D255 parity fix; lead-0042 #43831, the MC #43835).
+- `render/src/unitanim/combat.cpp` (`Sim::ownTarget`: an attacking figure melee_reach runs up, both sides placed):
+  (a) `pickTarget` takes candidates among every standing figure, not only the doomed (the protected survivor and a
+  rider-marked figure aside), the nearest among the least claimed; (b) `moveTo`'s strike approach (`claimed`, no 5068
+  rank) is cut only by its own target's reach; (c) `land`: under LastFirst a hit on an undoomed figure (not rider-marked,
+  not LastToDie, not spared) takes the doom of the last doomed figure by index that no striker aims at, no rider marked
+  and that is no LastToDie figure, so the struck figure dies and each side's death count is unchanged; without such a
+  figure nothing moves. Off: main byte for byte.
+- (d) Path clearance (W357c, 2026-12-15 09:4x EST; lead-0042 #44010, the MC #44015), added after GAP part 1's first
+  run failed the walk-through gate (below): under ownTarget a candidate is BLOCKED when the straight approach from the
+  striker to the candidate's two-AttackRadius reach passes another standing figure of the target side closer than
+  `kStrikerPathClearance` (7 units = two MoveRadius values at the default 3.5; a named constant in combat.cpp, no key),
+  more than 7 units before that stop. The striker takes the nearest of the least-claimed UNBLOCKED candidates (an
+  unblocked claimed figure before a blocked unclaimed one); only when every candidate is blocked, the nearest of the
+  least-claimed (the fallback, the choice before (d)). Ground: 18.44's stock chooser `[C]` goes over the unclaimed, then
+  the claimed figures and keeps a candidate whose straight path is blocked (path test 0x421A90) only as a fallback; the
+  clearance value and the test along the path are route S's own `[I]`. A claims-first order (the nearest unblocked of
+  the least-claimed level, else the nearest least-claimed) was built first and left 2 walk-throughs a fight in the
+  failing-first case (every unclaimed candidate stood behind the front rank) `[C]`, 2026-12-15 09:46 EST. `path5596.py`
+  counts the fallbacks per run. Test: `a_striker_s_approach_does_not_walk_through_the_defender_s_formation` (route S's
+  Warrior kD 0 shape, the two kD 0 cases' damages, seeds 1-6): on 1212aade6's code (before (d)) 2 walk-throughs a fight
+  at 2.60 units, the only failing case (`ff-walk-1212aade6.txt`).
+- Scope narrowed by the first compile (W357b, 2026-12-15 05:3x EST, `[C]`, `bt5596.sh`): the rule runs only in a fight
+  of 5190's stock waves (`Sim::waves_`: type 2, both sides placed, foot, no rush member). Without the waves' restrikes a
+  doom that could not move to an undoomed struck figure is never struck: 5183's scan
+  (`a_strike_after_a_charge_attack_takes_no_stance_and_no_combat_ready_entry`, `melee_stock_waves` off) ran to the
+  limit in 48 of 144 fights, and a type 1 answer fight (`test_combat_special.cpp`,
+  `a_answering_attacker_strikes_from_where_it_stands_and_type_4_defenders_come`) moved figures that stand in main.
+  The gate's fights (Swordsman / Warrior x Spearman) are type 2 foot fights, inside the scope.
+- Test: `render/tests/unitanim/test_combat.cpp` `a_striker_reaches_its_own_target_the_nearest_figure` (twelve attackers
+  on a defender of twelve with an undoomed corner figure 14 units out in front, seeds 1-6; first run: own-target
+  distance 16.00 in every approach on, off max 39.20) passes; 5561's test sets the new knob off in both arms. Cases
+  that measure an older rule in a fight the new rule changes pin `striker_own_target = false` (lines ending
+  `5596-knob`, stripped for main's failing-first build): `a_type_2_defender_steps_in_at_the_first_landing` (5061 (b): with
+  the rule every stepping defender figure of that layout strikes), `a_back_figure_comes_to_the_front_when_its_front_figure_falls`
+  (5190: both arms strike front 36 times with the rule, blocked on 0 / off 60) and, in
+  `render/tests/units/test_fight_motion.cpp` (touches v3), `melee_reach_stops_at_the_two_attack_radii_of_the_nearest_figure`
+  (0743's cut at the NEAREST figure).
+
+**The second stock matchup** `[L]` (SLOT 5596, W357b, 2026-12-15 06:05-06:13 EST, desk 0136 #43903 / #43911): c5h-a
+(mods548, EXE build 4390913, VP 5.4.8, patch off, the -ia Lua-channel pin), save copy C5H-5596-TINY_0008, 12 Warrior x
+Spearman fights of 12 x 12 (f5596.sh: plot direction d 0-5 twice, kD = (5 - d) mod 6), simfig5188.py's record read by
+`acc5596.py stock SIM 543210543210`, `choose5596.py --order=543210543210` and `deaths5596.py` (`acc-ws-stock.txt`,
+`choose-ws-stock.txt`, `deaths-ws-stock.txt`; damages in `cases-ws.txt`):
+- Every phase-3 strike stands within the two AttackRadius values of its OWN target: 52 of 52 (median 11.6-15.5 per kD,
+  max 17.3); 19 of 52 stand nearer to another standing figure than to their target. The reach rule holds as in 5183's
+  record (27 of 27).
+- The first striker of every fight (its first strike in the record) aims at the nearest standing figure: 12 of 12, its
+  target dies 12 of 12. Over all strikers the target at the charge start is the nearest in 26 of 52 (nearest unclaimed
+  26 of 52): later strikers' choice is not the nearest, as in 5183's record (the named difference above).
+- The struck target dies in 42 of 52 strikes (51 distinct targets, 41 die). In 5 fights the distinct targets exceed the
+  defender's deaths (excess 6), so 6 struck figures live as the rule expects (nothing moves when no free doom is
+  left); in 4 fights (one strike each) a struck figure lives while an unstruck figure dies with deaths to spare: 41 of
+  45 where the deaths sufficed (fights ws-1-0, ws-1-1, ws-2-3, ws-2-4): a KNOWN STOCK FACT `[L]` (lead-0042 #43916).
+  Whether those 4 doomed figures were aimed at by a phase-4 striker (the rule's "no striker aims at it") is not read
+  `[I]`.
+- Verdict (condition (5)): the 12 fights do not contradict the rule; the 4 struck-but-living figures are reported.
+
+**GAP part 1, first run** `[C]` (W357c, 2026-12-15 09:13-09:31 EST, desk 0136 #43996 / #44003; head a3736dff3 = the
+rule (a)-(c) without (d), main 880dd058d; `gap1_5596.sh`, outputs `server/evidence/0042/5596/p1/`):
+- Failing-first: test_combat on main with the branch's test file less its `5596-knob` lines fails in
+  `a_striker_reaches_its_own_target_the_nearest_figure` only (own-target distance 29.6-39.2, 12 failed checks); the
+  branch's test_combat passes. `waves5596.py`: the rule ran in 24 of 24 Swordsman and 24 of 24 Warrior runs.
+- Condition (1): each side's distinct dying figures per run, main = branch in all 48 runs (`struck5596.py`).
+- The gate rows (Swordsman, stock geometry, 24 runs; main -> branch, stock): within its own target's reach kD 1 0/16 ->
+  16/16 (6/6), kD 5 0/8 -> 8/8 (5/5); own-target distance median kD 1 32.9 -> 16.0 (15.8), kD 5 27.1 -> 16.0 (14.5);
+  stop fwd median kD 1 35.4 -> 26.3 (26.3), kD 5 34.2 -> 32.5 (24.8); another figure nearer than its target kD 1 16 ->
+  10 (3/6), kD 5 8 -> 4 (3/5). All kD: 46/100 -> 100/100. Warrior (24 runs of the SLOT's 12 cases): 62/156 -> 156/156
+  (stock 52/52).
+- WALK-THROUGH, the gate FAILED (`path5596.py`: a strike approach that passes a standing non-target defender figure
+  closer than 7 units more than 7 units before its stop): Swordsman main 0/136, branch 0/164; Warrior main 0/158,
+  branch 8/192, all at kD 0: attacker 10 runs from (206, 145) to (252, 148) for back-rank target 10 at (268, 149) and
+  passes front figure 2 at (245, 150) at 2.1 units (attacker 11 past figure 1 at 5.4). The defender's slots are the
+  same to 0.01 units over the six kD (the slot table is exact). This is 0743's walk-through; (d) was added for it.
+- NAMED DIFFERENCE, not this ticket's gate (lead-0042 #44010 (5)) `[C rs, L stock]`: the struck target (each first
+  phase-3 charge's target) dies in 88 of 156 Warrior and 80 of 100 Swordsman approaches on the branch (main 156/156 and
+  100/100: main's targets are doomed figures), against stock's 42 of 52 and 26 of 27 strikes. Cause: route S makes 5-9
+  first phase-3 charges per Warrior fight (78 in 12, stock about 4.3 strikes a fight) and each takes a distinct target, so
+  the distinct targets exceed the 3-4 deaths in all 24 Warrior runs (`struck-ws-br.txt`); in the Swordsman runs 44 of
+  52 die where the deaths sufficed (6 runs with a struck-but-living figure and deaths to spare). Follow-up ticket 5609
+  (route S's phase-3 charge count against stock).
+  *Corrected 2026-12-15 (W360, 5609, 18.127) `[C]`: the 5-9 are route S's phase-3 front set (`Sim::waveFront`'s cone
+  test, 5190), on main before 5596 as well (main 6.33 a Warrior fight, 5596 6.50); 5596 did not raise the count, it gave
+  each striker a distinct target. Stock's 4.33 (Warrior) and 4.50 (Swordsman) are its nearest 4-5 figures. The front of
+  the nearest figures was tried and is not in the product (2026-12-22, 18.127).*
+
+**GAP part 1 again, with (d)** `[C rs, L stock]` (W357c, 2026-12-15 10:10-10:27 EST, desk 0136 #44029 / #44042; code of
+82ba93d86, main 880dd058d; outputs `server/evidence/0042/5596/p1b/`, the table `p1b/tab.md` by `tab5596.py`):
+- The gate PASSES: walk-throughs 0 in all 48 runs (Swordsman branch 0 of 164 approaches, smallest clearance 9.5;
+  Warrior branch 0 of 190, 7.9; main 0 of 136 / 0 of 158). The kD 1 and kD 5 rows are those of the first run above
+  (16/16 and 8/8 within own reach; own-target median 16.0; stop fwd median 26.3 / 32.5; another figure nearer 10 / 4).
+  Every phase-3 strike stands within its own target's reach: Swordsman 96 of 96, Warrior 156 of 156 (main 46 of 96,
+  62 of 152). Condition (1): main = branch in all 48 runs. `waves5596.py` 24 + 24 of 24.
+- Phase-3 strikes per fight (first phase-3 charges whose next step strikes that target): Swordsman main 4.00, branch
+  4.00, stock 4.50 (27 in 6 fights); Warrior main 6.33, branch 6.50, stock 4.33 (52 in 12). Holders (a first charge that
+  does not strike: it took a claimed target and holds a rank): Swordsman main 4, branch 4 (kD 3); Warrior main 4,
+  branch 0. Fallbacks (the target's straight path blocked at the move's start, `path5596.py`'s estimate): Swordsman
+  branch 18 (kD 1 14, kD 4 4), Warrior branch 12 (kD 1).
+- The struck target dies (the named difference above): Warrior 96 of 156, Swordsman 82 of 100 (first run 88, 80).
+- First striker (the figure of player 0's first Strike step, `acc5596.py`'s FIRST lines) on the nearest standing
+  figure at its charge's start: (d) moves none off it and 4 onto it (Warrior 4 -> 8 of 24, Swordsman 4 -> 4 of 24); main
+  4 and 4 of 24; stock 12 of 12 and 6 of 6. The condition "first strikers on the nearest" is a no-regression condition
+  and is met (lead-0042 #44050, the MC #44056). OLDER KNOWN DIFFERENCE `[C rs]` (was `[C rs; I cause]` until 2026-12-15), not caused by 5596: route S's
+  attacking figures pick their targets at the same moment in index order, so the figure that strikes first often finds
+  its nearest figure already claimed by an earlier index (the unit test's first approach in time does take the nearest).
+  Follow-up 5609 (widened by the MC #44056 to the first striker's choice).
+  *Cause read 2026-12-15 (W360, 5609, 18.127) `[C rs]`: route S's first striker is the attacking figure nearest the
+  defender (Swordsman 20 of 24 runs, the other 4 the second nearest), as stock's (12 of 12, 6 of 6); its t3 target is
+  not its nearest because a lower-index figure looked first and took that figure (Warrior kD 5: figure 0 at 50.3 units
+  took figure 3, the nearest of figure 10 at the front; `p1b/acc-ws-br.txt`). On main before 5596 the candidates were
+  the doomed figures only (`server/evidence/5609/p3-rs-sw.txt`, Swordsman: of the 20 misses, the nearest was claimed at
+  t3 by a lower index in 8 and was not a doomed candidate in 12). Still so in the product (2026-12-22, 18.127).*
+
+**Two server scene cases and the runner switch** `[L]` (W357c, 2026-12-15; GAP part 2, desk 0136 #44047; lead-0042
+#44063 / #44069, the MC #44066 / #44075, touches v4 and v5). `test_scene_units` on the branch: 236 of 238; the same two
+cases built from main 880dd058d pass, so 5596 causes both:
+- `fightend_dead_entry` (5102's dead-entry repair): after fight A (no retaliation, 2001 takes 20) the case waited for
+  2001's figure list entry 1 in its fidget. With the struck figure taking the death, A's two deaths are figures it
+  struck, and entry 1 is a figure A never struck: its fortify loop (22) never fidgets (states after 18000 frames
+  `1 22 22 1 1 1 1 1 1 1`). The first entry in its fidget (8, wait frame 475) runs to meet the attackers in B (3 -> 4), so
+  it cannot carry the repair. The case now takes entry 7 (fidget at wait frame 617; B asks it 1600 from 3 with P3 = 5:
+  the repair line as on main). Like main's entry 1, it holds only for the fixed seed.
+- `fogattack_root_s_off` / `_late_off` (5137's hold-end-off arm, a test-only shape: the attacker fights from the held
+  root S, about 190 units out): main's fight takes 340 frames, just under the 12 s limit. With 5596 the strikers close
+  to their own target's reach first, the fight reaches the limit (360 frames, LOUD AnimFailed: attackers 1 to 10 still
+  walking home), and the after-end numbers move (173.7 from W against the pinned 62.7). The shipped arm
+  (`fogattack_root_s`, hold end on, from M) passes in 167 frames. `AnimRunner::setStrikerOwnTarget` (default true; no
+  host key, bundle key or env var) carries the bool to `CombatParams` beside `charge_any`. Only these two off arms set it
+  false, so they keep main's rule and numbers (340 frames, 62.7 / 129.3 and 189.1 / 3.4).
+- Every fight's End on the branch against main (lead-0042 #44063 (3), D211): `end5596.py` pairs the fight-end records
+  (`triggers.log`, `OwnerEnd` with player -1, frame / 30) of two run folders and names each new non-Natural end, each
+  new AnimFailed / LOUD line and each fight more than 0.5 s later.
+
+**GAP part 2** `[L]` (W357c, 2026-12-15 10:30-12:42 EST, desk 0136 #44047 / #44097; `server/evidence/0042/5596/p2/`):
+- `test_scene_units` 238 of 238 in release (12:42, the post phase) and under ASan (11:53, 0 reports), both on the fixed
+  cases and the runner switch. test_combat under ASan: 0 reports. The one other failing step is the runbook's known
+  `trigscene_asan_env` C4456 trap (the rebuild right after it passes).
+- A-OFF: 0 files differ in all 17 runners, in hitless and walk, and in the product's pooled and geo runs.
+- Fight ends (`end5596.py`, main's trigger_scene and the OFF build each against the branch; `p2/ends/`): no new
+  non-Natural end and no new AnimFailed / LOUD line in any runner or product set. Product pooled: 144 fights, none more
+  than 0.5 s later (mean -0.255 s, range -1.200 to +0.333). Fights more than 0.5 s later on the branch: names `on/mc`,
+  `on/ms`, `off/mc`, `no5055/ms` +0.567; ready and trigger `s-s1` and `s-w1` +0.600; type2 `wh_warrior-s1-off` +1.100;
+  walk_home `after/h3a` +0.800; product geo `sw-1-0-k5-s1` +0.567 and `sw-2-3-k2-s2` +0.833.
+- The cause is the same in each of them `[C triggers.log]`. The attacker's charge records (1120) run on to frames 53-154
+  (main 17-132): strikers charge on to their own target's reach, and holders wait behind them. So the last strike or
+  death comes later, and the walk home (1400) starts 8-25 frames later. For example, `s-s1`: charges to frame 79
+  (main 24), walk home from 95 (87), end 128 (110). This is the time 5596's rule costs (D211); it is not a limit hit.
+  Lead-0042 accepted the later ends as the rule's price (#44102): the extra time is movement, not idle time.
+  Per fight (end, main -> branch, frames at 30 per s):
+  - `names on/mc`, `on/ms`, `off/mc`, `no5055/ms`: 4.233 -> 4.800 s (+0.567). Charges run to frame 100 (main 17).
+  - `ready s-s1` and `trigger s-s1`: 3.667 -> 4.267 s (+0.600). Charges to 79 (24); walk home from 95 (87).
+  - `ready s-w1` and `trigger s-w1`: 3.800 -> 4.400 s (+0.600). Charges to 53 (24); walk home from 102 (88).
+  - `type2 wh_warrior-s1-off`: 3.933 -> 5.033 s (+1.100). Charges to 79 (33); walk home from 122 (97). The `-off` arm
+    is `--no-type2-phase2` (`CombatParams::type2_phase2` off, the rule before 5067). The product runs it on: host key
+    `render_units_type2_phase2`, default 1, written into every bundle. No player options key sets it, so players do not
+    reach this arm. The `-on` arm: +0.400.
+  - `walk_home after/h3a`: 3.567 -> 4.367 s (+0.800). Charges to 86 (33); walk home from 96 (86).
+  - Product geo `sw-1-0-k5-s1`: +0.567. Charges to 128 (106); walk home from 140 (124).
+  - Product geo `sw-2-3-k2-s2`: +0.833. Charges to 154 (132); walk home from 156 (133).
+  - Product pooled (5184's 144 runs): none later by more than 0.5 s; mean -0.255 s.
+  - Follow-up 5609 (the first striker's choice, widened by the MC #44056) also carries the charge count and these ends.
+
+**RULE A** `[L]` (W357c, 2026-12-15 12:44-13:30 EST, desk 0136 #44101 / #44145; code as fe95ce68b, the rebuilt server;
+`server/evidence/0042/5596/p2/rulea-*.txt`):
+- render-host 378 of 378, scenebundle-programs 5 of 5, scenebundle-py 42 of 42, offline-equals-live 17 of 18.
+- The miss is `C5H-0742-OVERTAKE_0009_20261215-031616` (5602's recording on main 3be1bd9ea). Frames 1407-1757 differ
+  (60-82 k pixels, colour and depth); frame 1357 is equal.
+- A sceneshot built from the OFF tree (striker_own_target false, otherwise the branch) replays the same bundle with 9 of
+  9 frames EQUAL at 0 px. So 5596's rule moves a fight in that bundle, as 5561's move did before 5602.
+- The bundle has no key for this bool, so only a re-record on main after the merge (5602's route) clears it. MC-B asked
+  the MC to accept that as a follow-up.
+- RULE A has no OFF arm and keeps no per-fight end record. Its suites compare against references recorded on main. The
+  fight ends against main are therefore the runner and product numbers above.
+
+D211 (MC #44105): the later ends are the price of the rule; they are movement, not idle time. Follow-up 5609 carries
+the first striker's choice, the charge count and these ends.
+
+### 18.126 In a kill without an attacker planned death the riders mark every planned death up to their corridors' cap, and each spare dies to its own rider at the gate: `CombatParams::rider_marks_all_in_kill_without_attacker_deaths` (W358 and W358c, ticket 5600, 2026-12-15)
+
+Written 2026-12-15 by w358-0042 (epic 0042, account B), branch `task-5600-kills-marks-without-attacker-death` (reading
+phase from main 6484297a9, code phase on main 0f0f7d01b). From 5518's follow-up K1 (18.124 "Not verified",
+`render/evidence/0042/5518/followup-kills.txt`). Marks: `[L]` W348's stock record re-read, `[C]` code or the offline
+library, `[I]` reading. Files: `render/evidence/0042/5600/` (README, STATE.md).
+
+**(1) Stock** `[L]` (W348's record, c5h-a, EXE 4390913, VP 5.4.8; `render/evidence/0042/5518/marks-w348.txt`, 18.114
+(2)): 13 mounted kills whose attacker (Knight or Horseman, 5 figures) has no planned death. Marks / phase-4 deaths:
+kn-w0-0, kn-w0-3 9 / 4 of 12; kn-ar0-0, kn-ar0-1, kn-ar0-3, kn-ar0-4, hs-ar0-0, hs-ar0-1 10 / 2; kn-ar0-2, kn-ar0-5 8 / 4;
+kn-sc0-1 5 / 1 of 6; kn-sc0-0, kn-sc0-4 6 / none of 6 (held to the 12 s limit, 18.114 (2)'s hold, not copied: D211
+(A)). So in a kill too stock marks every planned death up to the cap of the riders' corridor lists, with no fall-back.
+Its phase-4 deaths come within 0.9 s of its phase-4 entry in 12 of 13 kills (kn-ar0-2: +0.70, +0.73, +1.86 s;
+`p4stock` reading in `acc-kills-lib.txt`'s code-phase part).
+
+**(2) Route S on main** `[C]` (`Sim::decideSlots`; 5518's `mark_all` needs `D.planned < D.standing`, so a kill kept
+main's path): `want = open - 1` (11 of 12, 5 of 6) with the any-distance fill, and one spare that 5356 S2
+(`Sim::spareMakesWay`) runs to rider_kill_spare_fwd / _left. Stock's mark count in 1 of 13 kills (kn-sc0-1).
+
+**(3) The rule** `[C]`: a second bool beside 5518's (lead-0042 #43840 (1), MC-B #43858 (1); D255, default on, library
+only, no host key; off = main byte for byte, and 5518's off stays 5518's). On, in a fight rider_line_slots laid out whose
+attacker has no planned deaths and whose defender is killed: 5518's rule (every open planned death a mark, under
+rider_picks_by_corridor no fall-back; the planned deaths left are the spares; every death marked: `Sim::keepsLast` is
+not applied). In a kill every standing figure is doomed already, so the spares are the figures outside every corridor
+and all of them die in phase 4. The End (MC-B #43858 (4), D211: no kill may end later than main's): with two or more
+spares, decideSlots gives each spare one striker, the rider and spare nearest each other first (slot to spare, each
+rider and each spare once; spares beyond the riders' count stand; in the product's geometry this alone was not enough:
+the guard of (7), 2026-12-16); at the riders' charge start a spare beyond the two
+AttackRadius values of its rider's slot runs toward it to within that reach less 1 unit (`Sim::killSparesStepIn`,
+5073's mover; 5356 S2's single run is not made then); after the gate `Sim::pickTarget` gives a rider its own spare
+while that spare stands. With one spare 5356 S2 runs as on main. The step-in and the one striker per spare are a
+means `[I]` to meet D211 (lead-0042 #44324 (2)), not a stock reading; stock's phase-4 deaths within 0.9 s in 12 of 13
+kills stay `[L]`. The step-in uses 5073's mover with its makes-way min and max (rush_defender_makes_way_min / _max)
+and `makeWayMover`, so only a figure 5073 could move steps in.
+
+**(4) The library, the numbers the code is judged on** `[C]` (2026-12-15 18:3x-18:45 EST; `acc5600.cpp` built against
+the branch's c5render, seeds 1-4 equal; `acc-kills-lib.txt`, raw `acc-lib-branch.tsv` and `acc-lib-off.tsv`):
+
+| fight | stock marks / phase-4 | main (switch off): marks / phase-4, End s | branch: marks / phase-4, End s | stock's count |
+|---|---|---|---|---|
+| kn-w0-0 | 9 / 4 | 11 / 1, 5.967 | 8 / 4, 5.967 | no |
+| kn-w0-3 | 9 / 4 | 11 / 1, 6.133 | 9 / 3, 6.133 | yes |
+| kn-sc0-0 | 6 / 0 | 5 / 1, 5.933 | 6 / 0, 5.333 | yes |
+| kn-ar0-0 | 10 / 2 | 11 / 1, 5.967 | 10 / 2, 5.967 | yes |
+| kn-ar0-1 | 10 / 2 | 11 / 1, 5.833 | 10 / 2, 5.833 | yes |
+| kn-ar0-2 | 8 / 4 | 11 / 1, 6.100 | 8 / 4, 6.100 | yes |
+| kn-ar0-3 | 10 / 2 | 11 / 1, 6.133 | 9 / 3, 6.133 | no |
+| kn-ar0-4 | 10 / 2 | 11 / 1, 6.200 | 9 / 3, 6.200 | no |
+| kn-ar0-5 | 8 / 4 | 11 / 1, 6.167 | 7 / 5, 6.133 | no |
+| kn-sc0-1 | 5 / 1 | 5 / 1, 5.833 | 6 / 0, 5.067 | no |
+| kn-sc0-4 | 6 / 0 | 5 / 1, 6.133 | 6 / 0, 5.367 | yes |
+| hs-ar0-0 | 10 / 2 | 11 / 1, 5.967 | 10 / 2, 5.967 | yes |
+| hs-ar0-1 | 10 / 2 | 11 / 1, 5.833 | 10 / 2, 5.833 | yes |
+
+**Stock's mark count in 8 of 13 kills** (main 1 of 13). **No kill ends later than main's** (0 of 13; three Scout kills
+0.60-0.77 s earlier, every death marked; kn-ar0-5 0.03 s earlier); none at the limit (52 runs); each End is the last
+removal. The five misses, each a known difference with its cause:
+- kn-w0-0 (8, stock 9) and kn-sc0-1 (6, stock 5): route S's slot-table geometry `[C]`: 5398's reader gives stock's
+  count on the record's own ride lines and the library's on 5088's slot table (5518's slot-table class, not the rule).
+- kn-ar0-3 (9, stock 10): a figure at a corridor's end `[C]`: the reader gives 9 with the corridor ending at the line, 10
+  with 2.25 beyond it; the library's corridor end leaves it out.
+- kn-ar0-4 (9, stock 10): a figure at a corridor's end `[L]` (the 20-minute re-read of decision (2), 2026-12-15
+  18:23-18:25, `reread-ar04.txt`): stock's 10th mark is figure 9, 0.75 units beyond rider 3's corridor end (the
+  record's line + 2.25 + MoveRadius 3.5). A corridor end of line + 3.5 holds stock's exact set (figures 5 and 11 stay
+  out up to + 6) but adds kn-sc0-1's figure 2 (stock 5 -> 6), so no one corridor end fits both; why stock's end lies
+  further for that rider stays `[I]`. The library marks figure 9 and leaves figure 10 (another figure at an end).
+- kn-ar0-5 (7, stock 8): library only `[I]`: the reader gives 8 in every variant; the library's own rider-to-slot order
+  and phase-3 positions are the likely cause (not read).
+Stock's 32-entry buffer cuts nothing here (at most 17 entries; `cap-kills.txt`). Stock behaviour named, not copied
+(lead-0042 #43840 (3)): in kn-w0-0 and kn-w0-3 stock's phase-4 deaths include a figure it had marked (figure 2) that the
+ride did not pay; route S does not copy an unpaid mark.
+
+**(5) Why the first version ended later** `[C]` (`acc5600.exe --trace`, 2026-12-15): with 5518's spares alone (the
+reading phase's prototype) kills with 2-5 spares ended up to 2.63 s later than main in 24 of 52 runs: the riders that
+reached the spares from their slots struck them one per 1.0 s attack cycle, and a spare out of every rider's reach
+waited for a 5350 re-charge (kn-ar0-2 seed 1: three phase-4 deaths at 3.59-3.62 s, figure 11 by a re-charge at 4.13
+and a 1140 at 5.03, End 8.73 after the re-charger's walk home). Variants, kills later than main of 52 runs: without
+5356 S2's run 12; with the step-in 4 (kn-w0-0: a rider took a stepped-in spare that was nearer to it than its own); with
+the rider's own spare 0. On the branch kn-ar0-2 seed 1 has all four phase-4 deaths at 3.589 s (ride end 3.038; figures
+11 and 10 step in, 1450 shuffles of 2.8 units at 0.667 s).
+
+**(6) Tests** `[C]`: test_combat `the_ride_marks_every_planned_death_in_a_kill_when_the_attacker_has_none` (knob tag
+`5600-knob`): the 13 shapes x 4 seeds; stock's count in at least 8 of 13, each miss one of the five named; marks = ride
+deaths; marks + phase-4 deaths = planned; no End later than off; off = main's rule (planned - 1 marks, one phase-4
+death); rider_line_slots off and 5518's fight (hs-ar0-3 at 71, not a kill) unchanged. Failing first (2026-12-15 18:4x,
+the branch with the switch's default false and the test file less its knob lines): only this case fails (2 checks;
+stock's count 1 of 13; `ff-test_combat.txt`); on the branch test_combat 73 run, 0 failed. Runner coverage (decision
+(1)): `run_rider_marks_scenes.py` rm_kill is the kill case (differs from the base, not later than it, under 12 s; since
+2026-12-16 the Warrior at 50 damage with two phase-4 deaths, see (7); it was the full Scout with every death marked,
+which changed nothing in trigger_scene's geometry).
+
+**Not verified** `[I]`: no live run (offline, D137); trigger_scene and the product (GAP 2); whether stock's spare
+step-in matches 5073's mover (stock's phase-4 motion of several spares is not read: the step-in is route S's, chosen for
+D211's End). (Corrected 2026-12-16 by W358e: GAP 2 ran trigger_scene and the product; the End rule of (3) alone did
+not meet D211 there, see (7).)
+
+**(7) The product's geometry and D211's guard** (W358e, 2026-12-16 15:36-16:5x EST, branch task-5600-kills-marks-without-attacker-death; MC
+#45085, lead-0042 #45096). The End rule now reads (replaces #44329's condition (2), MC #45085 (2)): **no kill under the
+switch ends later than main's rule for the same fight, in the library and in the product's geometry.**
+- The finding `[C]` (W358d's GAP 2, 2026-12-16, `gap2.txt`; trigger_scene of the branch, seeds 1-3, tool and product):
+  in trigger_scene's geometry (attacker turn 1, defender turn 4, formation seed 0) the rule of (3) changed only the
+  Knight's kill of a full-strength Warrior (`0:6017:UNIT_KNIGHT:10:10:0:5:100` against
+  `63:6018:UNIT_WARRIOR:11:10:0:100:100`), and that kill ended 0.30 s LATER than main's in 6 of 6 runs: 8 marks, 4
+  phase-4 deaths at 3.233-3.633 s, End 4.633 s; main 11 marks, 1 phase-4 death at 3.333 s, End 4.333 s. The old rm_kill
+  (Knight kills full Scout) gave B = A byte for byte there.
+- The cause `[C]` offline (acc5600 `pr-kn-wa`, test_combat): in the product each rider strikes after its OWN stand
+  shuffle (rider_stand_by_shuffle, a 1450 clip), so phase-4 strikes are staggered by the riders' ride ends: hits at
+  3.204, 3.237, 3.304 and 3.537 s for riders 1-4 (acc, product-shaped clips; the product 3.204-3.604 s); main's single
+  spare falls to the second rider at 3.237 s. With four spares, one strike per rider, the fourth striker is one of the
+  latest two riders whatever the assignment. The library's 13 kills never showed it: with test_combat's clips (no 1450)
+  every rider strikes at the F1 gate together. The strike times are the run's, not decideSlots' geometry, so no
+  geometric form of the rule keeps D211 in every product geometry (negative result).
+- The guard `[C]` (`CombatRun::start`, so `choreograph` too): a kill whose attacker has no planned death, the switch on,
+  runs self-timed without feedback first with the rule; when decideSlots laid it out under the rule it runs with main's
+  rule too; when the rule's End is later it caps the kill's spares one fewer at a time (main's any-distance fill marks
+  the rest; `Sim::killSpareCap`, decideSlots' fill loop) and plays the first cap whose End is not later; with none it
+  plays main's rule (the switch off for that fight). `CombatResult::kill_spare_cap` names the choice (-1 no guard step,
+  k >= 1 cap k, 0 main's rule); `CombatParams::rider_kill_spare_cap_fixed` is a test hook (a fixed cap, no probes; no
+  host key). The probes are pure `[C]`: each is its own Sim with its own CombatResult and its own generators seeded from
+  the params (no draw from the played fight's), no feedback, no events or notes reach the played result; they call only
+  `CombatClips::timing` for codes the fight itself reads (the server's clip durations are read once per clip and kept,
+  so a probe can only fill that cache earlier `[I]`). test_combat proves the guarded start equal to a direct run at the
+  chosen cap and two starts of one fight byte-equal. Off is never guarded (main byte for byte).
+- Where it runs and what it costs `[C]`: `CombatRun::start` runs on the server's render thread (srv_units_anim.h: the
+  fight player on the runner's controller). Probes run only for kills without an attacker planned death: one with the
+  rule, one with main's when the rule ran, and up to spares - 1 caps. Cost per fight start (`acc5600.exe --time 300`,
+  three runs, test clips, 2026-12-16): switch on median 76-272 us, max 516 us (the guarded full Warrior: rule, main and
+  caps 3, 2, 1); switch off (no probes) median 3.7-4.9 us. With the server's clips the cost per timing call may be
+  higher `[I]` (`acc-kills-lib.txt`, guard part; `acc-time.tsv`).
+- Results `[C]` offline (acc5600 with product-shaped clips for the `pr-` shapes; test_combat
+  `no_kill_ends_later_than_main_by_the_guard_in_trigger_scenes_geometry`, seeds 1-4): library 13 kills unchanged (no
+  guard step in any: stock's count 8 of 13 with the five misses of (4), 0 of 13 later); trigger_scene's Warrior full
+  strength: cap 1, 11 marks + 1, End 4.267 s = main's (the played fight equals main's); at 25 damage (9 standing; old
+  rule 6 + 3, 0.30 s later in trigger_scene, `cand-e.txt`): cap 2, 7 marks + 2 phase-4 deaths against main's 8 + 1, End
+  equal; at 50 damage (6 standing): no guard step, 4 marks + 2 (figures 2 and 3) against main's 5 + 1, End equal.
+- rm_kill retargeted (MC #45085 (3)): the Knight kills a Warrior at 50 damage. trigger_scene with the existing builds
+  (`cand-e.txt`, 2026-12-16, seeds 1-3, tool and product): B 4 marks, phase-4 deaths figure 3 at 3.233 s and figure 2 at
+  3.333 s, End 4.333 s; A 5 marks, figure 2 at 3.333 s, End 4.333 s: what differs is one figure (3) moved from a ride mark
+  at 2.267 s to its own rider's phase-4 strike at 3.233 s, the End equal. The runner's draft gave B vs A PASS 6/6, OFF
+  --expect-fail 6/6, main --expect-fail 6/6. GAP 0 (2026-12-16 16:56-17:03 EST, `gap0.txt`) `[C]`: trigger_scene with the guard: rm_kill B vs A 6/6, OFF --expect-fail 6/6; the full Warrior kill (Knight) and the Horseman's full Warrior kill byte-equal to main (End 4.333 and 4.467 s; old rule 4.633 and 4.767 s), the Warrior at 25 7 + 2 against 8 + 1 and at 50 4 + 2 against 5 + 1 with End equal: none of 24 runs later than main, as acc5600 predicted.
+- Live exactness `[L]` since 2026-12-20 (ticket 5678, C5H-5678-RIDERKILL_0009_20261220-113010; c5h-a, VP 5.4.8, EXE
+  4390913, main 340b6e67a's server): a Knight killed a Warrior at 50 damage (6 standing) with no planned death, where the
+  rule plays. The server's 30 dumped frames are byte-equal to the offline replay; the player with the switch off differs
+  in 13 of them, so the rule was drawn live. End 4.608 s live and with the switch off: not later (D211). A Horseman's
+  kill with one planned death: 5.748 s in all three. Limits: the switch-off End is a replay of the recorded feed, not a
+  second live game; one fight each. Numbers: `server/evidence/5678/results.txt`. The text below is the state before it.
+- Before 5678 `[I]`: with the controller's feedback a strike's clock starts when its attack clip plays; the guard
+  chooses on the self-timed runs, so live the played kill and main's could differ by the clip waits (both rules wait
+  alike). (2026-12-17, W358f: this stays `[I]`.) RULE A was to check it by its End per kill against main, but it
+  cannot: no bundle of the scene library holds a rider kill. Only `C5H-0742-OVERTAKE` has fights, two Swordsmen on
+  two Warriors with no rider and no kill (18.43.3). The kill evidence is offline: trigger_scene's runners, 5187's
+  product counts and rm_kill 6/6 (GAP 2 below). Whether a live kill capture is needed before the merge is the MC's
+  decision. (2026-12-17, ticket 5678, impl-5678: the library's rider-kill bundle `C5H-5678-RIDERKILL_0009` is prepared,
+  not yet recorded: a Knight's kill of a barbarian Warrior without an attacker planned death and a Horseman's kill with
+  one, both at the span's start, the start damages chosen with the DLL's own damage function; the End per kill is
+  read live from render.log's `units: fight end (5117)` lines and compared with the same bundle replayed by a sceneshot
+  built with this switch's default false. Route, stimulus and commands: `server/evidence/5678/README.md`;
+  offline-scene-harness.md 47. Recorded 2026-12-20, the first lines of this item.)
+  (2026-12-20, impl-5678, the guard case live `[L]`: c5h-a, VP 5.4.8, EXE 4390913, main 340b6e67a's server, take
+  C5H-5678-RIDERKILL_0009_20261220-111040, bundle not kept. A Knight at 0 damage killed a full-strength Warrior (12
+  standing) with no planned death, End 4.593 s; a Horseman killed a Spearman at 70 damage with one, End 6.402 s. The
+  player with this switch's default false gives the same Ends and all 14 dumped frames byte-equal, as main's does: live
+  too the guard plays main's result for the full Warrior, and no kill ended later. So a full-strength Warrior cannot
+  show whether the rule works; the library's recording uses a Warrior at 50 damage, rm_kill's shape.)
+- Failing first (2026-12-16 15:4x, `ff-warrior.txt`): test_combat on the branch before the guard with the new case
+  `a_kill_in_trigger_scenes_geometry_ends_no_later_than_main`: 74 run, only it fails (End 4.567 against 4.267 s, seeds
+  1-4). With the guard test_combat 75 run, 0 failed.
+- GAP 1 with the guard `[C]` (W358f, 2026-12-16 18:05-18:18 EST, head 53322c74b = 292a1f833 + main 8df1d1878,
+  `gap1f.txt`): test_combat 75/0, _special 37/0, _controller 8/0, _kinds 4/0, _live 5/0; test_scene_units 238/238.
+  Failing first on main's code: the 13-kill case and the guard case fail, the trigger_scene Warrior case passes there
+  (it failed only on the branch before the guard). The guard case's member lines needed the `5600-knob` tag to build
+  on main (comments only). acc5600 on and off byte-equal to the recorded tables. Condition (1): 16 fights differ switch
+  on against off, all 5600 kills (the 13 library kills and the three product Warrior shapes); 0 of 64 runs later than
+  main; the guard's cap -1 (no step) in the library, 1 in the full Warrior kill, 2 at 25 damage, -1 at 50.
+- GAP 2 with the guard `[C]` (W358f, 2026-12-16 18:47-21:26 and 22:10-22:49 EST, paused for another ticket's GAPs;
+  `gap2f.txt`): every builder and suite green except main's own test_product_switches (ticket 5655) and the runbook
+  2.10 first ASan build of trigger_scene (the retry built; walk under ASan 24 of 24, 0 ASan lines); test_scene_units
+  238/238 Release and ASan. trigger_scene A (main 8df1d1878), B (the branch) and OFF (the bool false): every runner
+  and 5187's product counts (pooled 144 runs, geometry 24) give A-OFF 0 files; A-B differs only in rider_marks'
+  rm_kill (6 runs, tool and product, seeds 1-3), all 5600 kills (B 4 marks + 2 phase-4 deaths, main 5 + 1); every
+  fight's End B against A: 0 differ, 0 later (end5600.py). rm_kill B vs A 6/6, OFF --expect-fail 6/6.
+- RULE A with the guard `[C]` (W358f, 2026-12-17 01:57-02:50 EST, head 433f92241 = the branch + main 8fe42bfcb,
+  `rulea-f.txt`): render-host 378/378, scenebundle-programs 5/5, scenebundle-py 42/42, offline-equals-live 18/18 (every
+  library bundle equal to its main recording, OVERTAKE included). So 5600 changes no recorded live fight. It shows no
+  live 5600 kill, because the library holds none (live exactness above). On the merged head, test_product_switches
+  passes (5655's wiring on main).
+
+### 18.127 Phase 3 started with the 4 attacking figures nearest the defender: tried, nearer to stock in strikers, NOT in the product (W360, W360b, impl-5609; tickets 5609 and 5880, 2026-12-15 to 2026-12-22)
+
+**Result, 2026-12-22.** A finding: no product code. Route S's phase-3 front is still 5190's cone test (`Sim::waveFront`) and its figures
+still look in index order. The rule below was built, measured and taken out again; its code, its cases and the two measuring cases
+(the grid, stock's fights) are at commit 9398ce833 of branch `task-5609-route-s-phase3-charge-count`.
+
+**What was tried** `[C]`. In a foot melee fight (`waves_`), before the attacker's first landing: (a) the front is the 4 standing attacking
+figures nearest the nearest standing defender figure, read once at phase 3's start, whatever the planned deaths; (b) the attacker's
+figures look nearest first, so the nearest takes the figure nearest it. Why 4 `[L 18.128]`: over the 54 stock fights with 0-2 deaths the 4
+nearest miss stock's count by 0.41 a fight, the 5 nearest by 0.78, min(planned + 1, 5) by 2.30, the cone front by 1.30.
+Last form: only with 4 or more defender figures standing at phase 3's start (the MC, #55861), else main's front.
+
+**Against stock's own 74 recorded fights** `[L stock, C route S]` (12 on 12, 0-5 planned defender deaths, no kill: W357b 12, 5183 6, 5681 56;
+their positions, planned deaths and hit moments in test_combat's fixture, seed 1; START #55882; `server/evidence/5609/stock74.py`,
+`stock74.csv`, `stock74-summary.txt`). Distance = |route S - stock| per fight, times from phase 3's start:
+
+| | stock, mean | main, mean | front of 4, mean | distance main | distance front of 4 | fights nearer: main / 4 / equal |
+|---|---|---|---|---|---|---|
+| strikers before the first landing | 3.31 | 3.30 | 2.81 | 1.311 | **0.689** | 4 / 35 / 35 |
+| strikers in all | 6.72 | 5.19 | 4.76 | **2.122** | 2.311 | 29 / 28 / 17 |
+| length, s | 3.775 | 5.371 | 5.052 | 1.597 (median 1.620) | **1.277** (median 1.233) | 17 / 51 / 6 |
+| last death, s | 1.791 | 1.572 | 1.404 | **0.318** | 0.406 | 50 / 19 / 5 |
+
+**Why it is not in the product.** The rule was fixed before the run (MC-B; `STATE.md`): land it if (1) it is nearer in strikers before the
+landing, (2) its median length is not farther, (3) no fight is more than 0.5 s farther from stock in length than main. (1) and (2) hold, (3)
+fails in two Swordsman fights with 5 planned defender deaths: stock 4.667 / main 4.633 / front of 4 5.700 s (0.999 s farther) and 4.266 /
+5.167 / 5.700 s (0.533 s). With at most 4 planned defender deaths (70 fights) the largest is 0.367 s, but that cut was seen in the numbers and
+so is not landed (MC-B).
+
+**The fixture's weakness.** It has no facing, starts in phase 3 and is not calibrated in length: under main it ends 1.62 s (median) after
+stock, later than stock in 73 of 74 fights, so "nearer in length" mostly means "shorter". With a constant c taken off both arms (tried after
+the numbers) the front of 4 loses the smaller median at c = 1.5 s, and from c = 1 s on other fights fail (3). The striker counts do not
+depend on it.
+
+**What would settle it.** Fresh stock fights, 12 on 12, with 1 to 4 planned defender deaths, judged by the same rule with that cut fixed
+before the recording (ticket 5963); better in a fixture whose length under main is first brought to stock's.
+
+**Against main** `[C]` (a print-only grid, START #55874; `grid.csv`, `grid-summary.txt`): 3136 cells (formation, clips, attackers, standing defenders,
+deaths): 1895 end earlier than main, 1009 later (largest +6.367 s), mean -0.143 s; in the 112 cells of stock's kind (12 on 12, 1-5 deaths, no
+kill) 83 earlier, 26 later (largest +0.866 s), mean -0.159 s. No scope is free of later ends.
+- Kills (all defenders die), 4-12 standing (`kills.txt`): later at 4 (+0.567 s), 11 (+1.133) and 12 (+0.400), earlier at 5-10 (0.900-3.900).
+- Fewer than 4 standing, damage 100, and stock's own kill (`bound.txt`, code dc397a473). End in s / strikers before the landing / in all:
+
+  | defender | main's front | 4, bounded by the defender | 4, no bound |
+  |---|---|---|---|
+  | 3 standing | 10.133 / 6 / 7 | 10.667 / 3 / 6 | 10.667 / 4 / 6 |
+  | 2 standing | 10.100 / 6 / 8 | 10.533 / 2 / 4 | 10.533 / 4 / 6 |
+  | 1 standing | 10.233 / 5 / 9 | 10.567 / 1 / 3 | 10.600 / 4 / 6 |
+  | stock's kill, 2 standing (stock 3.93-4.03 / 1 / 2) | 5.933 / 1 / 1 | 6.533 / 1 / 2 | 6.533 / 2 / 4 |
+
+  The last planned attacker dies at the same time in every arm; the hit that kills the spared last defender lands about 0.47 s later.
+- **Four grid cells never pay a planned death** with the front of 4 (12 s limit): formation kD 0, 12 attackers with 1 planned death, a defender
+  of 10 with 9 or of 12 with 11 planned deaths, default and stock clips each; one planned defender figure never dies. Main ends them at
+  5.633-6.100 s with every death paid, and leaves no death unpaid in the grid or in the 74 fights. The front of 4 is read only before the first
+  landing; what follows is main's own code, so main may be able to reach the same stall `[I]`. The step at which it stalls is not found: ticket 5964.
+
+**Not run:** the server's unit suite, the product runs, ASan and the live client with the front of 4. Not measured: 4 to 11 standing defenders
+against stock (every stock record of that kind has 12), other seeds than 1 against stock.
+
+**The reading (W360, 2026-12-15): stock's phase-3 strikers are its nearest 4-5 attacking figures; route S's are its phase-3 front
+set of 2-9 figures, and its first striker looks after lower indices**
+
+Written 2026-12-15 from 18:20 EST by w360-0042 (epic 0042, account B), branch `task-5609-route-s-phase3-charge-count`
+from main 0f0f7d01b. Reading phase only: no code, no game. Marks: `[L]` a stock sampler record re-read, `[C]` code read
+or an offline run folder re-read, `[I]` reading. Files: `server/evidence/5609/` (README). Stock: W357b's Warrior x
+Spearman record (12 fights of 12 x 12, kD 0-5 twice) and 5183's Swordsman x Spearman record (6 fights), both EXE build
+4390913, VP 5.4.8, patch off (18.125). Route S: W352's 24 Swordsman stock-geometry runs of main before 5596 (= main with
+`striker_own_target` off: 5596's A-OFF 0 files differ) and 5596's reader outputs on the Warrior runs
+(`server/evidence/0042/5596/p1b/`; their run folders were removed).
+
+**Stock's phase-3 charge start** `[L]` (`p3stock5609.py`; `p3-ws.txt`, `p3-sw.txt`):
+- Every one of the 12 attacking figures enters the charge (0xC) at phase 3's line and has an enemy target one sample
+  (0.03 s) later; 5-8 a fight (Warrior; Swordsman 2-8) take a friendly target (the 0x0100xxxx form, 18.92) in phase 3 and stop on it, almost
+  never a striker (Warrior 4 of 52 strikers, Swordsman 3 of 27).
+- Strikers (a first charge span that ends in a strike): Warrior 52 in 12 fights, 4-5 a fight (4.33; kD 0-5: 4.0,
+  5.0, 4.0, 4.0, 5.0, 4.0), 43 of them before the first landing; Swordsman 27 in 6, 3-6 a fight (4.50), 16 before it.
+  The count does not follow the kD and barely the defender's planned deaths (planned 3: 4-5; 4: 4-5; 5: 3-6).
+- They are the figures nearest the defender at phase 3's start: by distance to the nearest defender figure the first
+  striker is the nearest figure in 12 of 12 and 6 of 6 fights (its first target the nearest defender figure, 12 and
+  6), and 42 of 52 (Warrior) and 21 of 27 (Swordsman) strikers are among the k nearest of their fight (k = the fight's
+  strikers). Route S's front test, applied to stock's own positions, picks 34 of 52 and 14 of 27 of them.
+- The first landing does not cut the charges at once (`cut5609.py`): of the figures still charging at it, Warrior 9
+  struck 0.03-0.23 s later (from 17.2-35.1 units) and 19 stood 0.07-0.57 s later (27.5-60.4 units); Swordsman 12 struck
+  0.07-0.37 s later (17.9-46.1), 17 stood 0.10-0.70 s later (30.2-72.2). Charges also stop and restart all through
+  phase 3 (18.49's short stops; `gate5609.py` lists every strike and stand against the defender's counters).
+
+**Route S's phase-3 strikers** `[C]` (`render/src/unitanim/combat.cpp` at main 0f0f7d01b; `p3rs5609.py`, `p3-rs-sw.txt`;
+5596's `p1b/tab.md`):
+- In a wave fight (5190) an attacking figure takes a target before the first landing only when `Sim::waveFront` calls
+  it a front figure: no standing own figure within `attacker_step_hold_ahead` (14 units) and `attacker_step_hold_cone`
+  (60 degrees) of its way to the nearest standing defender figure, read once on the positions at phase 3's start.
+  Recomputed on each run's start positions the test equals the set of figures with a target at t3 in 24 of 24 runs;
+  the phase-3 strikers are that set less the holders (main 4 a run in Swordsman kD 0 / 3). Per kD the count is the same
+  in every seed: Swordsman 5.5, 4, 4, 5.5, 3, 2 (kD 0-5; stock 4, 6, 5, 3, 4, 5), Warrior 9, 5, 5, 9, 6, 5 (5596; main
+  9, 4.5, 5, 9, 5.5, 5; stock 4, 5, 4, 4, 5, 4).
+- So the count is the formation's shape seen from the defender, not stock's rule: the cone test lets far figures of a
+  diagonal formation through (Swordsman strikers of rank 7, 8, 10 and 12 by distance; 28 of 96 Swordsman phase-3
+  strikes end after the first landing), and it is sensitive at its edges: route S lays the attacker as
+  stock does (each stock figure within 0.93 units of a route S figure after turning the plot direction, `ana5609.py`
+  LAYOUT), yet the front set differs by 1-2 figures at kD 1, 2, 4 and 5.
+- With 5596 each striker takes a distinct target (the nearest least-claimed), so with 5-9 strikers on 3-4 deaths the
+  distinct targets exceed the deaths in every Warrior run: the struck target dies in 96 of 156 (stock 42 of 52).
+- **The first striker** `[C rs]`: route S's is the nearest figure too (Swordsman 20 of 24, else the second nearest), but
+  the attacking figures look in index order in the step phase 3 starts (`Sim::tick`'s figure loop), so a lower-index
+  front figure takes the nearest defender figure of the nearest attacker first (Warrior kD 5: figure 0, 50.3 units out,
+  took figure 3; figure 10, the first striker, took 5): on the nearest in 4 of 24 (Swordsman) and 8 of 24 (Warrior),
+  stock 6 of 6 and 12 of 12.
+
+**Candidate rules against both records** `[L stock, C rs]` (`ana5609.py`; `ana-ws.txt`, `ana-sw.txt`; per fight the
+predicted count, the absolute error, and how many of stock's strikers the predicted set holds):
+
+| rule | Warrior, stock positions: mean (per fight), error, found | Swordsman, stock: mean, error, found | Swordsman, route S runs: mean (per run) |
+|---|---|---|---|
+| actual | 4.33 (4-5) | 4.50 (3-6) | 4.00 (2-6) |
+| R0 route S's front test | 4.83 (3-6), 1.17, 34 of 52 | 4.33, 1.83, 14 of 27 | 4.17 (2-6) |
+| R3 the K nearest, K = planned deaths | 3.67 (3-4), 0.67, 37 | 4.67, 0.83, 21 | 4.75 (4-6) |
+| R4 K = the need (planned + 1) | 4.67 (4-5), 0.67, 43 | 5.67, 1.17, 22 | 5.75 (5-7) |
+| **R5 K = min(need, 5)** | **4.67 (4-5), 0.67, 43** | **5.00, 0.83, 22** | **5.00 (5)** |
+| R5 with 4 | 4.00 (4), 0.33, 40 | 4.00, 0.83, 20 | 4.00 (4) |
+| R6 R5 with front figures first | 4.67, 0.67, 37 | 5.00, 0.83, 20 | 5.00 |
+
+R5 keeps every fight inside stock's spread in both matchups and finds stock's strikers best; with 5596's distinct
+targets it predicts the struck target dying in 88 of 112 Warrior strikes (78.6 %; stock 80.8 %, route S now 61.5 %)
+and 112 of 120 Swordsman (93.3 %; stock 96.3 %, now 82 %) `[I: from route S's deaths per run, 3-4 Warrior, 4-6
+Swordsman, and one strike per striker]`. The cap 5 is a calibration on these 18 fights, not a read stock constant `[I]`.
+
+**Per kD, R5 with caps 4, 5 and 6** (`pred5609.py`, `pred.txt`; lead-0042 #44307 (b), (c)). Predicted K per run =
+min(route S's defender deaths in that run + 1, cap): route S's need at phase 3's start, planned + 1 owed hit `[I: stock's
+counters show ow 1 at phase 3 in all 18 fights, gate5609.py; route S's need() formula, combat.cpp]`; deaths per run from
+5596's `p1b/struck-*.txt` (main = 5596 in all 48 runs). Dies = the predicted struck-target death share (one first strike
+per striker, distinct targets). "Spread" = every predicted run inside the matchup's stock per-fight range (the
+acceptance's spread: Warrior 4-5 over 12 fights, Swordsman 3-6 over 6); kD rows hold only 2 (Warrior) or 1 (Swordsman)
+stock fights, so a per-kD range is not a spread. "Set by": cap where deaths + 1 > cap in a run, need otherwise.
+
+Warrior (stock spread 4-5):
+
+| kD | stock count, dies | main / 5596 | rs deaths per run | cap 4: K, dies | **cap 5: K (mean), dies, spread, set by** | cap 6 |
+|---|---|---|---|---|---|---|
+| 0 | 4, 4; 7 of 8 | 9 / 9 | 3, 3, 4, 4 | 4; 87.5 % | **4-5 (4.5); 77.8 %; YES; need** | as cap 5 |
+| 1 | 5, 5; 6 of 10 | 4.5 / 5 | 3, 3, 4, 4 | 4; 87.5 % | **4-5 (4.5); 77.8 %; YES; need** | as cap 5 |
+| 2 | 4, 4; 7 of 8 | 5 / 5 | 4, 4, 4, 4 | 4; 100 % | **5 (5.0); 80.0 %; YES; need** | as cap 5 |
+| 3 | 4, 4; 7 of 8 | 9 / 9 | 3, 3, 4, 4 | 4; 87.5 % | **4-5 (4.5); 77.8 %; YES; need** | as cap 5 |
+| 4 | 5, 5; 8 of 10 | 5.5 / 6 | 3, 3, 4, 4 | 4; 87.5 % | **4-5 (4.5); 77.8 %; YES; need** | as cap 5 |
+| 5 | 4, 4; 7 of 8 | 5 / 5 | 4, 4, 4, 4 | 4; 100 % | **5 (5.0); 80.0 %; YES; need** | as cap 5 |
+| all | 4.33 (4-5); 42 of 52 = 80.8 % | 6.33 / 6.50; 96 of 156 = 61.5 % (5596) | 3-4 | 4.00; 91.7 % | **4.67 (4-5); 88 of 112 = 78.6 %; YES** | 4.67; 78.6 % |
+
+Swordsman (stock spread 3-6):
+
+| kD | stock count, dies | main / 5596 | rs deaths per run | cap 4: K, dies | **cap 5: K, dies, spread, set by** | cap 6: K (mean), dies |
+|---|---|---|---|---|---|---|
+| 0 | 4; 4 of 4 | 5.5 / 6 | 4, 4, 5, 5 | 4; 100 % | **5; 90.0 %; YES; need (4) and cap (5)** | 5-6 (5.5); 81.8 % |
+| 1 | 6; 6 of 6 | 4 / 4 | 4, 4, 5, 5 | 4; 100 % | **5; 90.0 %; YES; need and cap** | 5-6 (5.5); 81.8 % |
+| 2 | 5; 5 of 5 | 4 / 4 | 5, 5, 6, 6 | 4; 100 % | **5; 100 %; YES; cap** | 6; 91.7 % |
+| 3 | 3; 3 of 3 | 5.5 / 5 | 4, 4, 5, 5 | 4; 100 % | **5; 90.0 %; YES; need and cap** | 5-6 (5.5); 81.8 % |
+| 4 | 4; 3 of 4 | 3 / 3 | 5, 5, 5, 5 | 4; 100 % | **5; 100 %; YES; cap** | 6; 83.3 % |
+| 5 | 5; 5 of 5 | 2 / 2 | 4, 4, 5, 5 | 4; 100 % | **5; 90.0 %; YES; need and cap** | 5-6 (5.5); 81.8 % |
+| all | 4.50 (3-6); 26 of 27 = 96.3 % | 4.00 / 4.00; 82 of 100 = 82 % (5596) | 4-6 | 4.00; 100 % | **5.00; 112 of 120 = 93.3 %; YES** | 5.67 (5-6); 83.8 % |
+
+So in the Warrior every row is set by need() (deaths 3-4, need 4-5, under every cap from 5 on) and cap 4 cuts the need-5
+runs to 4 (death share 91.7 % against stock's 80.8 %). In the Swordsman route S's deaths (4-6 a run) exceed stock's
+planned deaths in these fights (4-5), so the cap sets every run with 5 or 6 deaths (kD 2 and 4 wholly); cap 6 lets need 7
+through nowhere but moves the death share to 83.8 % (stock 96.3 %). Cap 5 is the one value inside both spreads with
+death shares within 2.2 and 3.0 points of stock's. It is a calibration `[I]` on 18 stock fights; stock's own source of
+its 4-5 (a time window, the formation's front rank, or both) is not read.
+
+**The first striker per fight under H3** `[I from positions; C for the chooser]` (`pred5609.py` (a); lead-0042 #44307
+(a)): the nearest attacking figure r1 looks first with nothing claimed, so it takes its nearest defender figure (5596's
+chooser: the nearest least-claimed unblocked figure; the nearest figure is never blocked, since a figure within the
+clearance of its path, more than the clearance before the stop, would be nearer still). Every attacking figure starts its
+charge in the same step at its unit's run speed, so r1 arrives first unless a figure DISPLACED off its own nearest (by
+an earlier pick) has a target as near as r1's. Over the K (at most 5) nearest, the nearest displaced figure's target lies
+farther than r1's by: Warrior (stock positions, route S's within 0.93 units) 2.4 units or more (smallest at kD 3); Swordsman route S runs 0.7 units at kD 0 (att 11 -> figure 3, all 4 runs), 5.9 or more elsewhere; so r1 strikes
+first, on its nearest: **predicted 24 of 24 Warrior and 24 of 24 Swordsman runs** (stock 12 of 12, 6 of 6). The one
+close case is Swordsman kD 0 (sw-1-5 and sw-2-5, both seeds): att 11 arrives about 0.02 s after r1 (0.7 units at about
+35 units/s), in r1's step or the next; in r1's step H3's loop order logs r1's strike first. If the code phase finds a
+kD 0 run off the nearest, that is its cause.
+
+**5600's overlap** `[C]` (lead-0042 #44307 (d); 5600's branch task-5600-kills-marks-without-attacker-death at the time
+of reading): 5600 changes `Sim::decideSlots` only (the riders' slot table: `mark_all` in a kill with no attacker
+planned death, `rider_marks_all_in_kill_without_attacker_deaths`), reached only in fights whose rider slots are laid
+out (`RushAttackFormation` members). The 18 foot fights and route S's wave fights (`Sim::waves_`: no rush member on
+either side) never reach it, and its tests are new rider cases plus `run_rider_marks_scenes.py`; none of the cases in
+part 3 is a rider fight. No re-measure is needed for 5600; the overlap is textual (combat.h's parameter block,
+test_combat.cpp) and the section number (above).
+
+**5596's later ends** (18.125 GAP part 2; lead-0042 #44307 (e)): the direction predicted per end `[I]`. Warrior
+attackers: the geo front sets are 5-9 at every kD, so K = 4-5 can only keep or lower the phase-3 count and removes the
+far runs. Swordsman and Spearman attackers: the count rises where the front set is under K.
+
+| end (main -> 5596) | fight | predicted |
+|---|---|---|
+| names on/mc, on/ms, off/mc, no5055/ms (4.233 -> 4.800 s) | Spearman x Warrior, adjacent plots | growth not ruled out (no Spearman layout read) |
+| ready s-s1, trigger s-s1 (3.667 -> 4.267) | Swordsman x Spearman, diagonal plots | growth not ruled out |
+| ready s-w1, trigger s-w1 (3.800 -> 4.400) | Warrior x Warrior | same or fewer |
+| type2 wh_warrior-s1-off (3.933 -> 5.033) | Warrior x Warrior | same or fewer |
+| walk_home after/h3a (3.567 -> 4.367) | Swordsman x Warrior | growth not ruled out |
+| product geo sw-1-0-k5-s1 (+0.567) | Swordsman kD 5: 2 strikers -> 5 (ranks 1, 3 -> 1-5) | growth not ruled out (3 more strikers, the nearest) |
+| product geo sw-2-3-k2-s2 (+0.833) | Swordsman kD 2: ranks 1, 3, 5, 10 -> 1-5 | fewer: the rank-10 run, which ended 0.91 s after t3 past the first landing (0.48), goes |
+
+18.125 names 12 fight ends (the review says 11); all are listed. The GAP re-measures all 12 with `end5596.py` against main; gate: none later than on main now.
+
+**The change proposed then** (not in the product, see the head of this section; 5609's PLAN on its thread): a
+`CombatParams` bool, default on, library only (D255), off = main byte for byte: in a wave fight before the attacker's
+first landing (a) the phase-3 front set is the K attacking figures nearest the defender at phase 3's start, K =
+min(the defender's need, 5); (b) in the steps before the first landing the attacker's figures look nearest first.
+Phase 4 (`melee_waves_front4`) is unchanged.
+
+**Not verified** `[I]`: why stock's figures behind take a friendly target and where its count of about 4-5 comes from
+(a time window, the formation's front rank, or both); fights other than Warrior / Swordsman x Spearman 12 x 12; a
+defender with fewer than 3 planned deaths (read since, 18.128); VP 5.5 and the newer EXE build (no record there, D202).
+
+**The first code phase** (W360b, 2026-12-17, on main 9a8cfd6d1; never merged, replaced by the rule at the head of this section, which is not in the product either):
+K = min(need, 5), scoped to fights with 3 or more planned defender deaths (W360b #45492, the MC #45500) because no stock record
+had fewer; ticket 5681 made that record (18.128) and it speaks against both. Two facts from it still hold `[C]`: with K = 1 (0
+planned deaths, unscoped) no entry of `test_scene_units` `fightend_dead_entry` was asked combat ready, and test_combat's
+`a_back_figure_comes_to_the_front_when_its_front_figure_falls` pins the switch off, because a back-row figure among the nearest
+restrikes beside the front row, which that case's +x cone counts as blocked.
+
+### 18.128 Stock's phase-3 strikers do not depend on the defender's planned deaths: with 0, 1 and 2 deaths the same 3-6 figures strike first as with 3-5 (impl-5681, ticket 5681; method 2026-12-17, record 2026-12-20)
+
+Written 2026-12-17 from 21:20 EST by impl-5681 (account B), branch `task-5681` from main ed012da08. Why: the stock
+fights that calibrate 5609's phase-3 rule (`phase3_nearest_front`, its own section 18.127 on 5609's branch; 5183's and
+W357b's 18 fights, 18.125) all have 3-6 planned defender deaths, so the rule applies only from 3 deaths on and route S
+keeps main's cone front below (`[I]` scope, MC #45500). This section is the stock reading below 3 deaths. Marks: `[C]`
+DLL source read, `[L]` a stock sampler record re-read, `[I]` inference. Files: `server/evidence/5681/` (README, STATE.md).
+Numbering: 18.127 is 5609's section (MC-B #46486); this section touches nothing of it.
+
+**Choosing the planned deaths** `[C]` (DLL source read in the Community-Patch-DLL instance-aware clone at 440878983:
+`CvUnit::getMeleeCombatDamage`, `CvUnitCombat::DoDamageMath`, the unit-against-unit branch of the melee combat info,
+`CvGame::randCore`, `CvPlot::GetPseudoRandomSeed`; that the -ia pin e96457fd used for stock records has the same code is
+`[I]`, the live probe checks it): VP's melee damage is 2400 plus a roll in [0, 1200), scaled by the strength ratio
+(((r + 3) / 4)^4 + 1) / 2 (inverted for the weaker side), divided by 100, plus the victim's flat `ChangeDamageValue`,
+at least 0. The roll is `randRangeExclusive` with a seed mixed from the map seed, the game turn, the attacker's plot
+(x * 17 + y * 23), the attacker's id and both strengths: nothing advances, so the same call gives the same number. The
+combat calls it with the attacker's `GetMaxAttackStrength(its plot, the target plot, the defender)` and the defender's
+`GetMaxDefenseStrength(its plot, the attacker, the attacker's plot)`; the Lua `Unit:GetMeleeCombatDamage(as, ds, true,
+defender)` makes the same call and returns both damages. So a driver can predict a fight's damage exactly and pick the
+defender's base strength (`Unit:SetBaseCombatStrength`) for a wanted death count: with 12 figures the EXE plans
+round(12 x damage / 100) deaths (combat-choreography.md 13.4), so the defender's damage bands are 0-4 (0 deaths), 5-12
+(1), 13-20 (2), 21-29 (3). Without a flat reduction a 0-death fight needs a ratio that kills the attacker (a defender
+damage of 4 at most means an attacker damage of about 170 or more); VP's PROMOTION_DAUNTLESS (-5), PROMOTION_HARDENED (-3)
+and PROMOTION_INVULNERABIILITY (-2, VP's spelling) lower the damage a unit takes by 10 in all (`ChangeDamageValue`,
+`(2) Vox Populi/Database Changes/UnitPromotions/PromotionChanges.sql`), which lets the attacker live. The EXE's fight
+reads only the combat record (damages, figures) and the units' art, so strength and promotions change nothing it draws
+but the unit flag `[I]`. `melee5681.lua` searches the strength and the reductions per fight for attacker damage nearest
+38 (5609's scope case `melee(38, d)`), at most 70.
+
+**The reader** `[L]` (`sum5681.py` with 5609's `p3stock5609.py` unchanged; W357b's Warrior x Spearman record re-read,
+`selfcheck-w357b.txt`, 2026-12-17): per kD 0-5 the first-span strikers are 4, 5, 4, 4, 5, 4 (52 in 12 fights) and the
+first striker is the nearest figure in 12 of 12, as 5609 read them; all 12 attacking figures enter the charge (state 12)
+between phase 3's and phase 4's lines in all 12 fights; the defender's planned deaths are 3 (4 fights) or 4 (8 fights)
+with one owed hit at phase 3's line in all 12.
+
+**The kept stock records hold one 2-death fight and none with 0 or 1** `[L]` (2026-12-20, impl-5681; `scan` of every stock
+sampler record still on disk, read only: W248, W357b, w206u, w208u, w210, w213u, w214u, w209u, r1u, S5060u-L2u, w212u; W91's,
+W348's and W52's raw lines are gone; `kept-records.txt`). Every other type 2 foot fight has 3-5 planned defender deaths (the
+Knight fights 4-10; type 0 and 1 fights have no phase 3). The one is run_4779's `kill` (Swordsman on a Swordsman at 90
+damage: 2 of 12 figures stand, both planned to die; recorded three times on the same dice, w206u, w208u, w212u, the
+same in all three to a step): all 12 attackers charge at phase 3's line, **one strikes** before the first landing
+(0.60 s after the line, the nearest figure, on the nearer defender figure), the other eleven stop at 0.10-0.70 s without a
+strike, the second strike comes 0.73 s after the landing, on the last figure standing. It cannot decide the rule alone: two
+figures stand, so it mixes few deaths with few targets. The same records' `melee` (Swordsman x Swordsman, 3 planned
+deaths) has 4, 4 and 5 first-span strikers, ranks 1-4 in two of three: planned + 1, as 5609's rule predicts in a third pair.
+
+**The live record** `[L]` (2026-12-20 12:11-12:23 EST, desk 0136 START #53378, override #53377; c5h-a on C:, mods548, EXE 4390913,
+VP 5.4.8 with the -ia DLL e96457fd, patch off, hidden; save copy of REL548-TINY_0008; `place5681.sh`, all 19 steps exit 0, the copy back
+by hash; raw record outside git, `C:/c5-64bit-work/5681/live/`). 56 fights of 12 x 12 figures at full health: Warrior x Spearman twice
+and Swordsman x Spearman once per death count 0, 1, 2 and plot direction 0-5, and 2 Warrior controls at 3 deaths. In 56 of 56 the planned
+deaths are the number asked for (so the damage prediction above is `[L]` now, on the -ia pin too), all were done, and one owed hit
+stood at phase 3's line. The attacker's damage was 36-45 (4-5 planned deaths). Tables: `server/evidence/5681/stock-low.txt`.
+
+| pair, planned defender deaths | fights | wave 1: charge / strike (range) | wave 2: charge / strike | End, s (range) |
+|---|---|---|---|---|
+| Warrior, 0 | 12 | 12 / 4.33 (4-5) | 6.5 / 5.0 | 4.544 (4.100-5.332) |
+| Warrior, 1 | 12 | 12 / 4.33 (4-5) | 5.9 / 4.1 | 4.436 (3.967-5.166) |
+| Warrior, 2 | 12 | 12 / 4.33 (4-5) | 6.6 / 4.8 | 4.603 (3.867-5.666) |
+| Warrior, 3 (2 controls at kD 0; W357b's 4) | 6 | 12 / 4.33 (4-5) | 5.8 / 4.8 | 4.309 (3.887-4.900) |
+| Warrior, 4 (W357b) | 8 | 12 / 4.25 (4-5) | 7.9 / 5.4 | 4.921 (4.534-5.533) |
+| Swordsman, 0 | 6 | 12 / 4.00 (3-5) | 6.3 / 4.0 | 3.880 (3.133-4.942) |
+| Swordsman, 1 | 6 | 12 / 4.33 (3-6) | 4.7 / 2.8 | 3.795 (3.334-4.170) |
+| Swordsman, 2 | 6 | 12 / 4.33 (3-6) | 6.2 / 4.2 | 3.872 (3.500-4.634) |
+| Swordsman, 4-5 (5183) | 6 | 12 / 4.50 (3-6) | 5.7 / 3.3 | not read here |
+
+(Wave 1: figures entering the charge between phase 3's and phase 4's lines, and those whose first charge ends in a strike. Wave 2:
+figures that start a charge or a strike from phase 4's line to the End.)
+
+- **The strikers are the same figures at every death count.** Warrior: for each plot direction one set of figures
+  in all its fights, 0 to 4 planned deaths, this record and W357b's alike (50 of 50 fights; kD 0: 8, 9, 10, 11 on 0, 1, 2, 3;
+  kD 1: 3, 7, 8, 9, 11; kD 2: 1, 3, 4, 7; kD 3: 0, 1, 3, 4; kD 4: 0, 1, 2, 4, 6; kD 5: 2, 6, 8, 10). Swordsman: the same as 5183's
+  sets at 4-5 deaths in 14 of 18; the other 4 lack one or two of its figures (kD 1 at 0 deaths: 1 and 4; kD 2 at 1 and at 2 deaths: 11;
+  kD 5 at 0 deaths: 4), so a few figures stand on the edge. The targets of those first strikes are the same too, but for one figure each at Warrior
+  kD 2 (figure 4) and kD 5 (2) and Swordsman kD 2 (7) and kD 4 (6).
+- The first striker is the nearest figure, on its nearest defender figure, in 56 of 56.
+- So stock's count of 4-5 comes from where the figures stand, not from the deaths left to deal: 18.127's open question of its source
+  narrows to the geometry (and the time to the first landing, which is the same within 0.07 s per pair and direction) `[I]`.
+
+**What it says about 5609's rule** `[L stock; I for the rule]`. Below 3 planned deaths (54 fights, 232 strikers; stock's own positions):
+
+| front set | mean count error | stock's strikers in it |
+|---|---|---|
+| K = min(planned + 1, 5), 5609's rule without its scope | 2.30 | 101 |
+| main's cone front (5609's scope today) | 1.30 | 144 |
+| the 4 nearest | **0.41** | 179 |
+| the 5 nearest | 0.78 | **195** |
+
+The scope of 18.127 is right to keep min(need, 5) out of these fights, and is not the end state: the cone front is worse than a fixed
+count. The rule's range can be widened to every death count if K no longer follows the need: K = 4 or 5 whatever is planned. Over all
+74 stock fights of both records the 4 nearest miss 72 and add 49 figures, the 5 nearest miss 50 and add 101, the cone front misses 119 and
+adds 148 (`geo-74.txt`). **Follow-up: a fixed K in `phase3_nearest_front`, scope removed: filed as ticket 5880, built with 5609 as K = 4 and measured on 2026-12-22, not in the product (18.127); fresh stock fights: ticket 5963.** One bound is known
+`[L]`, on one fight only: with 2 defender figures standing (the `kill` above) one figure strikes, so K must not exceed
+what the standing defenders give room for.
+
+**Negative result** `[L]` (`geo5681.py`): no simple rule on the positions at phase 3's start gives stock's set. Best exact hits: the 4
+nearest 15 of 74; mutual nearest pairs 4; route S's cone test with any reach 14-60 units and half angle 15-60 degrees at most 14.
+
+**Not verified** `[I]`: other pairs than Warrior / Swordsman x Spearman at 0-2 deaths; attacker deaths other than 4-5; damaged defenders
+beyond the one `kill` fight; the rule that picks the figures; VP 5.5.1 and the newer EXE build (D202).
+
+### 18.129 Stock's survivors walking home take exactly slots 0..m-1 of the formation turned with the unit; 18.121's slot skip (5507 (a)) was its reader's, so no `CombatParams` bool (impl-5590, ticket 5590, 2026-12-17)
+
+Written 2026-12-17 from 22:27 EST by impl-5590 (epic 0042, account B), branch `task-5590` from main ac80b5202; the
+reading was done earlier the same day by the ticket's previous holder (desk 0136 post #46554; reader run 22:20 EST, a
+seconds-long `quietlock.py run --light`). A finding: no product code, no switch, `render/src/unitanim/combat.cpp`
+unchanged. Section numbers 18.127 (5609) and 18.128 (5681) are held by their branches. Marks: `[L]` the stock sampler
+records (simfig5188's `new`, `fig` and `gone` lines; VP 5.4.8, EXE build 4390913; read only, kept outside git): **5183**
+(W248's `C:/c5-64bit-work/0042/w248/live/sim-c5h-a.jsonl`, c5h-a, 24 simulations: 18 with a 6-figure attacker, and the
+six Swordsman x Spearman fights of 12 x 12 that 18.121 and 18.125 read), **W357** (`C:/c5-64bit-work/0042/w357/live/sim-c5h-a.jsonl`,
+c5h-a, 12 simulations of 12 x 12), **w208u** and **w212u** (18.122's paths, c5h-b; their foot sides and one Knight
+defender), and the derived tables of W91 and W348 (their raw lines are gone); `[C]` an offline run of this repository's
+reader; `[I]` reading. Files: `server/evidence/0042/5590/` (`slots5590.py` -> `out-5590.txt`, copied unchanged from the
+previous holder's work folder, SHA-256 e078be9f... and 14980576...).
+
+**Command** (from the repository root, the raw records at the paths above):
+`python -I -X utf8 server/evidence/0042/5590/slots5590.py --sim 5183=<w248 sim-c5h-a.jsonl> --sim w357=<w357
+sim-c5h-a.jsonl> --sim w208u=<sim-w208u.jsonl> --sim w212u=<sim-w212u.jsonl> --frame w91-1-att=server/evidence/0042/5508/frame-w91-1-att.txt`
+(and `w91-1-def`, `w91-2-att`, `w91-2-def`, `w348-att`, `w348-def` the same way) `--assign
+server/evidence/0042/5069/w177/assign_w177.txt --fights server/evidence/0042/5060/w91/fights_w91.csv --detail`.
+The reader, per simulation and side of at least 6 figures: start positions from `new` (figure i stands in slot i);
+survivors = figures never in death (state 8); each survivor's target = its position at entry into state 7 (reface; 18.50:
+a survivor that reaches 7 stands on its target), else its position on the `gone` line (printed `E11`: a walker still
+in state 11 at the End, 18.122 (5)); the turn = the 2-degree rotation of the start positions about their centroid, no
+translation (18.121's frame), fitted on the state-7 targets; each survivor's slot = the nearest turned start position.
+
+**The result** `[L]`: in every side a turned-slot frame fits (all but the two exceptions below), the survivors take
+exactly slots 0..m-1 of the turned layout, as route S's 5069 places with 5508's turn already lay them `[C, 18.121]`:
+
+| survivor count m | sides | all survivors on 0..m-1 | state-7 targets alone on 0..m7-1 (18.121's reading) |
+|---|---|---|---|
+| 4 (6-figure sides) | 15 | 15 | 5 |
+| 5 (6-figure side) | 1 | 1 | 1 |
+| 7 | 5 | 5 | 4 |
+| 8 | 27 | 27 | 18 |
+| 9 | 25 | 23 | 14 |
+| 10 | 5 | 5 | 2 |
+| 11 | 2 | 0 | 0 |
+
+Every "skip k for slot m" of the old reading disappears once the E11 walkers are counted: the walker that never reached
+state 7 goes to exactly the slot that looked skipped. Outside the exceptions, each E11 walker's End position is 1.6-9.1 units from its free slot
+(still walking, or one sample short of it); every other survivor stands 0.0-2.8 units from its slot on the 12-figure
+sides (up to 4.1 on the 6-figure ones). So 18.121's "m 9: k 3, 6, 6; m 8: k 2" for 5183's attacker are m 10 and m 9
+with one walker each (serials ...98, ...99, ...102, ...103), and its defender's k 0 is m 8 with one walker (serial ...101).
+The skipped slot was never a dead figure's slot because it is a live walker's.
+
+**The exceptions, outside 5590** `[L; I for the cause, open]`:
+- m 9 (2 of 25): one Knight-fight defender recorded twice (w208u and w212u, serial 4278190080, side 1): best rotation
+  280 degrees (not a whole facing), rms 3.7, two survivors nearest one slot. No turned-slot frame fits that defender at
+  all: a re-laid or pushed defender, not a slot skip. Not taken further.
+- m 11 (2 of 2): the attacker of serial 4278190081 in the same two records is the advance after a kill (targets 25-55
+  units off, in the other plot): out of scope.
+
+**W91 and W348, derived tables only** (raw `sim-w91-1/-2.jsonl` and W348's lines are gone):
+- W91 `[L derived tables; I that the free slots are the walkers']`: frame5508.py's state-7 slot lists against
+  assign_w177.txt's survivor count from the `gone` slot table (which holds every survivor). In all 6 sides with a
+  whole-facing fit and a free slot, the state-7 slots lie inside 0..m-1 and the free slots number exactly m - m7
+  (run 1: sp_warrior attacker free 2, wh_sword_warrior attacker free 8, wh_warrior defender free 2; run 2:
+  wh_sword_warrior attacker free 2, sp_warrior attacker free 2 and 5, melee attacker free 3); 6 more sides have no free
+  slot (m7 = m). Not decidable from the kept tables: kill r1 and r2 attacker (the advance into the plot), melee r1 and r2
+  defender (two targets nearest one slot), wh_warrior r2 attacker and wh_sword_warrior r2 defender (frame5508's free
+  rotation chose 236 and 336 degrees, not a whole facing).
+- W348 `[I]` (c5h-a, 2026-12-14, `frame-w348-*.txt` only, no survivor count): every listed skip is a gap inside 0..(the
+  highest used slot) (e.g. "skip 8 for 9" with m7 9), consistent with m = m7 + the number of gaps.
+
+**For the ticket**: the acceptance's second branch, a dated KB close with the reason. No `CombatParams` bool, no test, no
+builder, no RULE A: route S's places are already stock's. 18.121's 5507 (a) is corrected in place.
+
+**Not verified** `[I]`: no new live run (the four raw records are the only source; D137); the 280-degree Knight defender
+above; ranged fights (not turned, 18.121); VP 5.5.1 and the newer EXE build not read (D202, D407).
+
+### 18.130 Stock removes the phase-4 rider at its phase-4 entry + its death clip + 13-14 steps (Spearman defender), and route S does the same from its own entry (13 steps, both fights): wh_knight's rider is late, not early, because route S's riders reach their lines 2 steps late (ticket 5576's stand, and the ride's cut legs); closed, no switch (impl-5593, ticket 5593, 2026-12-17; decided 2026-12-20)
+
+Written 2026-12-17 from 22:53 EST by impl-5593 (epic 0042, account B), branch `task-5593` from main 775244030. Points (1)
+to (3) are that day's reading; (4) to (6) and the outcome were written 2026-12-20 (from 11:43 EST, main 70aaec7f6 merged).
+No build, no run of the product, `render/src/unitanim/combat.cpp` read, not changed. Marks: `[L]` the stock sampler records, through the raw w208u and w212u lines
+(`F:/c5-64bit-work/5077/w208/live/raw/sim-w208u.jsonl`, `F:/c5-64bit-work/0989/w212/live/raw/sim-w212u.jsonl`; c5h-b,
+VP 5.4.8, EXE 4390913; read only, outside git) and, for all 20 Knight fights, the kept derived tables (the W91 raw lines
+are gone from F:): `render/evidence/0042/5519/look-stock.txt` (each fight's phase-4 entry E), `server/evidence/0042/
+5377/removal-stock.txt` (dying and removed per figure), `server/evidence/0042/5399/stock-5399.txt` (Ends),
+`render/evidence/0042/5541/rec-stock.txt`, `render/evidence/0042/5540/time-stock.txt`; `[C]` this repository's code and
+route S's kept acceptance tables (`render/evidence/0042/5521/acc-w5399-main.txt`, main 7151354d1, walk5130.sh seeds
+1-20, 80 runs a fight; `server/evidence/0042/5399/acc-main.txt`, main f81cc2977); `[I]` reading. Files:
+`server/evidence/0042/5593/` (`rider5593.py` -> `rider-5593.txt`; `decide5593.py` -> `decide-5593.txt`).
+
+**Command** (from the repository root; seconds of one core, through `perf/quietlock/quietlock.py run --light`):
+`python -I -X utf8 server/evidence/0042/5593/rider5593.py --raw w208u=<sim-w208u.jsonl> --raw w212u=<sim-w212u.jsonl>` Points (4)-(6):
+`python -I -X utf8 server/evidence/0042/5593/decide5593.py --walk <walk5130.sh's out dir> --raw w208u=... --raw w212u=... --raw w206u=...`
+(w206u: `F:/c5-64bit-work/5077/w206/raw/sim-w206u.jsonl`).
+
+**(1) Stock's rule** `[L]` (`rider-5593.txt` parts 1 and 2; one step = 1/30 s; E = the fight's phase-4 entry, the
+step after the last rider reached its line):
+- The doomed rider's death request comes **11-12 steps after E** against a Spearman (fitted on w208u / w212u: 11, 11,
+  11, 12, 12, 12; held out, the 8 W91 Spearman fights: 7 of 8 inside, one 13), 14-16 against a Pikeman. In the raw pair
+  5 of 8 fights name a defender figure whose flags gain 0x40 (its hit) in the rider's death step (the 11-step Spearman
+  deaths and both Pikeman fights; the 12-step deaths name none in their step): that figure asks 1100 at E + 1 step
+  (state 1 -> 10; its played action is 1600 already at E), plays it from E + 2 (flag 0x2), and hits 9 steps later
+  against a Spearman, 12 against a Pikeman. The rider's own 1100 plays to the same step or is never played (5541's t2
+  None).
+- It is **removed 1-3 steps after its death clip has played** from the request (fitted 1, 2, 2, 2, 3, 3, 3, 3; held out
+  14 of 14 inside 1-3; 2-3 in 20 of 22). In the raw pair the dying figure's played action (+0x78) leaves its last action
+  1 step after the request in 36 of 42 deaths (2-3 steps for a figure caught playing its 1100), and the removal comes 0-1
+  steps after that action change + the clip: the extra steps of the phase-4 riders are their strike clip's cut.
+- Together, the one number that matters for the End: **removed - E - clip = 13-14 steps** against a Spearman (fitted 13,
+  13, 14, 14, 14, 14; held out 8 of 8 inside), so removed - E is 1.966-2.001 s with DeathA (7 fights, both shapes) and
+  1.366-1.402 s with DeathB (7 fights). Pikeman 17-18 steps (2.099-2.100 / 1.500-1.531). The rider is the fight's last
+  removal in 2 of 4 wh_knight and 3 of 4 kn_kill records.
+
+**(2) Route S** `[C]`. Code (main 775244030): the doomed rider dies when a defender's strike lands on it (`Sim::land` ->
+`die`; a struck 1100 is cut at the hit and asks 1200 there, 18.106 / 18.111); after the F1 gate (`att_landed_`, set in
+the tick before the figure loop, so the gate is the step after the last rider stops charging, as stock's E) a defender
+held by `defenderHeld` looks (`look`), goes Ready (`ready`: a 1600 request and `ready_at` after its entry clip unless it
+is already combat ready), and starts its 1100 in a later step's Ready case once `ready_at` has passed or, with the
+controller's feedback (trigger_scene, live), once its machine takes the attack (`startStrike`); the hit lands at the
+strike's start + the member's 1100 hit moment (`progress`, `land`); the steps that takes are in (4). The removal: `dieNow` sets `until` = request + the clip the machine drew (5053's
+`death_by_variant`), and the Dying case removes it in the first step at or after it; the kept tables show **request ->
+removed = clip + 1 step** in every run (Knight 1.567 / 0.967). Measured on main 7151354d1 (part 3; walk5130.sh lays both
+fights with w208u's formation seeds since 5520, so stock's E of the shape is w208u's: wh_knight 2.833, kn_kill 3.033):
+
+| fight | route S request / removed (A; B) | request - stock's E | removed - stock's E - clip | stock (13-14) |
+|---|---|---|---|---|
+| kn_kill | 3.433 / 5.000; 4.400 | 12 steps | **13 steps** | inside |
+| wh_knight | 3.300 / 4.867; 4.267 | 14 steps | **15 steps** | one step over |
+
+So kn_kill's phase-4 removal is at stock's (5.000 against w208u's 5.000 with DeathA); its End misses are the tail (18.122
+(3), ticket 5592). **wh_knight's rider is removed LATE** (15 steps against stock's 13-14), not 0.07-0.10 s early as the
+ticket title and 18.115 (4) read (those figures are main f81cc2977's kn_kill, 3.367 / 4.933, before 5520's formation seeds).
+
+**(3) Why the gate misses 40 of 80** `[C, I]`: the 40 misses are exactly the runs where the rider draws DeathA (4.867 +
+the tail 2.033 = 6.900; `acc-w5399-main.txt`). The 4-record gate 6.17-6.83 holds one DeathA rider only (w91-1, on a
+shape whose E is 2.766); on the walks' shape stock's rule gives a DeathA rider's removal 2.833 + 1.966-2.001 =
+4.799-4.834 and, with stock's tail 2.000-2.067, an End 6.799-6.901 `[I: the tail taken shape-free]`. Route S's 6.900
+lies inside that, but its removal (4.867) is one step past stock's on that count. So the gate is narrower than stock's own
+DeathA End on this shape, and route S is one step late besides; the gap is one step, not two to three.
+
+**(4) It is the arrival: route S's chain from its own entry is stock's** `[C]` (2026-12-20; `decide-5593.txt` part 4).
+The runs that decide it were kept, so no GAP was needed: walk5130.sh's 12 runs a fight of ticket 5600's GAP 2
+(`F:/c5-64bit-work/0042/w358/f1/runners/walk-B`, seeds 1-3, trigger_scene of head e26ca724f, 2026-12-16 22:30, `--dump-core`).
+That head's rider code is today's main's: `combat.cpp` / `combat.h` have since changed only by 5798 (a playback rate, 1.0
+here). G = route S's phase-4 entry, the step after its last rider stops (`att_landed_`), the same count as stock's E:
+
+| fight | last rider's arrival | G | stock's E | G - E | striker's 1100 request | hit | rider's request | removed - G - clip |
+|---|---|---|---|---|---|---|---|---|
+| kn_kill (4 DeathA, 8 DeathB) | 3.000 | 3.033 | 3.033 | **0** | G | G + 0.396 s | G + 12 steps | **13 steps** |
+| wh_knight (12 DeathB) | 2.867 | 2.900 | 2.833 | **+2 steps** | G | G + 0.396 s | G + 12 steps | **13 steps** |
+
+Every run of a fight gives the same row. Counted from its own entry route S is inside stock's 11-12 and 13-14 in both
+fights, so reading (a) holds and the phase-4 chain needs no rule. *(Replaces this point's text of 2026-12-17, "not decidable
+from the kept records", whose reading (b), a late striker, is excluded.)*
+
+**(5) Why the riders arrive late** `[L, C]` (parts 5 and 6; steps after phase 3's start):
+- **Stock's ride begins one step before its move flag.** In the raw records w206u, w208u and w212u the rider is already 1.6-1.7
+  units (one step at 50 units per second) off its start place in the flag's step (54 of 54 riders), and at its start one step before it (32 of 32
+  with a sample in that step, 22 have none); from that last step at the start to the line is the straight way at 50 units per second
+  exactly (32 of 32). 5540's table says the same: line - flag = the product's ride steps - 1 in 87 of 91 riders (the four
+  others are three riders of w91-1 wh_knight_b and one of w212u kn_kill_b). So a stand of n steps by the flag (5540's 10 + ceil((turn - 2.74) / 6.69),
+  0989 F2's median 0.634 s) is a stand of **n - 1 steps** before a ride that starts at once, as route S's move does.
+- **0.634 s is 19.02 steps**, so every ride of a whole number of steps (stock's step rule makes them so) ends 0.02 step past a
+  step and counts one more.
+- **The ride's legs lose time** `[C]`: `Sim::slotNext` starts a leg at the step that lands the pick before it (`mv.t0 = t`), not when the
+  rider passed it, so each marked figure on the way costs up to one step. kn_kill's rider 0 (four legs) arrives at 61 instead of 59.
+
+Arrivals of the walks' riders (stock's w208u; route S as run; the last four columns are arithmetic on the run's own legs, `[I]`; the
+same arithmetic with 0.634 s gives the run's arrivals 9 of 9):
+
+| rider | stock | route S | 5576 as drafted (n steps) | n steps, one ride | n - 1 steps, legs as now | n - 1 steps, one ride |
+|---|---|---|---|---|---|---|
+| wh_knight 0 / 1 / 2 / 3 | 57 / 52 / 53 / 53 | 59 / 53 / 55 / 55 | 59 / 53 / 55 / 54 | 58 / 53 / 54 / 54 | 58 / 52 / 54 / 53 | 57 / 52 / 53 / 53 |
+| **wh_knight 4 (last)** | **63** | **65** | **65** | 64 | 64 | **63** |
+| kn_kill 0 / 2 / 3 | 57 / 54 / 53 | 61 / 54 / 57 | 61 / 55 / 54 | 58 / 55 / 54 | 60 / 54 / 53 | 57 / 54 / 53 |
+| **kn_kill 1 (last)** | **69** | **69** | 70 | 70 | 69 | **69** |
+
+Only "n - 1 steps and the legs as one ride" gives stock's arrival for all 9 riders. **5576's rule as drafted (n steps) would leave
+wh_knight's entry 2 steps late and make kn_kill's 1 step late.**
+
+**(6) What it means for the End gate** `[I, arithmetic]`: wh_knight's DeathA End today is 4.867 + 2.033 = 6.900 (out); with the arrival
+one step late 6.867 (out), with stock's arrival 4.800 + 2.033 = 6.833, the range's top edge (6.166-6.833). So the 40 of 80 misses are the two
+steps of arrival, and they go only with both parts of (5). Nothing in phase 4 is to be fitted for it.
+
+**Outcome** (2026-12-20): **5593 closes as a finding: no `CombatParams` bool, no code change.** The fix belongs to ticket 5576 (G1), whose rule needs
+three corrections: (i) the stand is n - 1 steps, 9 + ceil((turn - 2.74) / 6.69), when the move starts at once after it; (ii) a leg of the
+ride starts at the time the rider passed its pick, not at the step that landed it (its own switch or the same one); (iii) the arrival test
+needs a tolerance above `kEps` (1e-9 s) `[I]`: the places are floats, and a ride of exactly k steps that comes out a hair longer counts k + 1.
+Its acceptance can take the table of (5) (9 of 9 arrivals) and this gate (wh_knight 80 of 80 inside 6.166-6.833, DeathA removals
+4.799-4.834). The stand moves every rider fight's timing, as 5576 says.
+
+**Not verified** `[I]`: no live run; the columns of (5) and (6) marked arithmetic are not runs; the kept walks are seeds 1-3 (their wh_knight
+draws are all DeathB; DeathA's request and removal at seeds 4-20 are (2)'s, the same 3.300 and clip + 1); kn_kill_b is not read; stock's E against its
+last line step is 1 in 19 of 20 records (w91-1 wh_knight_pike_b has one of its five riders missing in 5540's table); the W91
+records through derived tables only; the Pikeman fights are not walked by route S; VP 5.5.1 and the newer EXE build not read (D202, D407).
+
+*[2026-12-21, 5576: the outcome's three corrections are built as `CombatParams::rider_stand_by_turn` (18.131); the walks' 9 of 9 arrivals and the wh_knight End gate are measured there.]*
+
+### 18.131 Route S's riders stand by their turn and ride on in time: each stands at its line in stock's step, and the first at its line names the phase-4 death; `CombatParams::rider_stand_by_turn` (impl-5576, ticket 5576, 2026-12-21)
+
+Written 2026-12-21 from 12:36 EST by impl-5576 (account A), branch `task-5576-rider-stand-by-turn` from main eeab00745
+(c0826698d merged). From 5540's G1 (18.117 (4)'s trace, `render/evidence/0042/5540/followup-draft.txt`) with 18.130's
+three corrections (MC #54266 accepted that reading). Marks: `[L]` the stock sampler records through 5540's and 5593's
+tables (w208u, w212u, W91 runs 1 and 2; EXE 4390913, VP 5.4.8; the W91 raw lines are gone from F:); `[C]` this
+repository's code, its unit test and the GAP runs below. Files: `render/evidence/0042/5576/` (README).
+
+**(1) The rule** (`render/include/c5r/unitanim/combat.h`, `render/src/unitanim/combat.cpp`; on by default, library only,
+no server key, `trigger_scene --product` takes the default; with `rider_run_stand` off it is not read; off = main):
+for a rider whose first ride 0989 F2 (a) stands, in a fight `decideSlots` laid out on 5517's table (`slots_form_`: the
+attacker's root, the defender's root and the attacker's facing known):
+- (a) `Sim::turnStand`: its move starts `rider_stand_by_turn_base_steps` (9) + ceil((turn -
+  `rider_stand_by_turn_offset_deg` (2.74)) / `rider_stand_by_turn_deg_per_step` (6.69)) steps of `CombatParams::step`
+  after its 1120 request, turn = |the angle| in degrees from the attacker's `facing_yaw` to its ride (its start -> its
+  slot, placement.h's yaw (sin, -cos)). That is stock's n - 1 (18.130 (5): stock's ride begins one step before its move
+  flag, 54 of 54 riders). Stock's turns are 46-76 degrees, all one sign `[L]`; the absolute value is `[I]`.
+- (b) `Sim::slotArrive`: each later leg of the ride starts where the leg before it ended in time (`f.until`, the time
+  the rider passed its pick), not at the step that landed the pick; a leg that ends within the step that landed it is
+  over in that step (its pick lands, or the rider stands, then). The landing stays at the step. Found on the way `[C]`:
+  without the second half w208u wh_knight's E rider (two legs, 62.78 + 0.22 steps) stood one step late (64 against
+  stock's 63), because its second leg, begun at step 63 and ending at 63.0, was only seen at step 64.
+- (c) the arrival test (`Sim::tick`, Approach / Charge) takes `rider_stand_by_turn_arrive_tol_s` (5e-4 s, 0.015 step)
+  on such a leg (`Sim::arriveTol`), kEps (1e-9 s) elsewhere.
+- 5519's first striker (`Sim::spareFirstStrike`): when every rider's ride stood by its turn and reached its line
+  (`Fig::line_at`), the first is the rider that stood at its line in the earliest step (ties the lower index), no longer
+  the shortest ride (riders no longer start their rides in one step).
+
+**(2) Failing first and the unit test** `[C]` (`render/tests/unitanim/test_combat.cpp`
+`riders_stand_by_their_turn_and_reach_their_lines_in_stock_s_step`; 5517's four stock shapes, phase 2 on, seeds 1-4):
+on the branch every rider's first move starts stock's n - 1 steps after its 1120 (76 of 76 rider-runs), every rider
+stands at its line in stock's step from phase 3's start (time-stock.txt: 76 of 76; 19 riders x 4 seeds), and the
+phase-4 death is stock's in 16 of 16 fights, W91-2 wh_knight's 6 among them (its C rider stands at its line in step 52,
+the B rider, whose ride is the shorter, in 53). Off: every first move 0.634 s after its 1120, W91-2 wh_knight's
+phase-4 death not 6 in 4 of 4. Not read without the attacker's facing, nor with `rider_run_stand` off.
+Failing first (GAP, 2026-12-21 13:03-13:07 EST, `gap/ff-test_combat.txt`): the branch with the default false and the
+test file less its `5576-knob` lines: 77 cases, only the new one fails (stands n - 1 in 0 of 76, at stock's line step
+12 of 76, stock's phase-4 death 12 of 16: W91-2 wh_knight names 5, 4 of 4 seeds); 5517's and 5519's cases pass. Main's
+arrivals there are 18.130 (5)'s "route S as run" (w208u wh_knight 59 / 53 / 55 / 55 / 65 against 57 / 52 / 53 / 53 /
+63).
+
+**(3) The count on the records** `[C offline, I]`: 5540's re-count (`render/evidence/0042/5540/recount-stock.txt`, rows
+"turn") names wh 9 of 12 with first_cl (W91-2 wh_knight 6 added, the other 8 kept) and kn 8 of 8. Its stand was n
+steps; this rule stands n - 1 and rides on in time, which moves every rider's arrival by the same one step on a ride
+without picks, so the first arrival, and with it the count, is unchanged `[I: the W91 raw lines are gone, so
+recount5540.py was not rerun]`. The four records the unit test carries are run on the product code in (2).
+
+**(4) The GAP** `[C]` (impl-5576, 2026-12-21 13:03-19:13 EST, GAP START #54289 on 0136 under DESK OVERRIDE #54287; A =
+main c0826698d, B = the branch, OFF = the branch with the default false; `render/evidence/0042/5576/dev5576.sh` phases
+ff fb dev ab 2 x a r, outputs `gap/`; it paused 13:46-14:41 behind RULE A 5885 and stopped twice at the C: line):
+- Builders: test_combat 77/77, _special, _controller, _kinds, _live pass; render ctest whole, units fights, units
+  268/268, units extras, unitfeed 25/25, routes, emitter, walk effects, trigger_scene, `test_product_switches` PASS, the
+  other c5render consumers (farm, shadows, forest, fow, overlay, ice, water, derived, live terrain, scene bundle tests,
+  sceneshot `--smoke`, render tests, units queue and missing-art) all rc 0.
+- ASan: test_combat and test_combat_special pass with 0 ASan reports; units 268/268 (82 min); walk5130.sh on the ASan
+  trigger_scene: 0 AddressSanitizer lines and 156 of 156 riders at stock's line step. (`trigscene_asan_env` rc 1 is the
+  runbook's first pass that writes the vcvars file; the build with `CL=-wd4456` after it is OK.)
+- **A-OFF: 0 files differ on every trigger_scene runner and the walks** (trigger, city, names, ready, phase, charge,
+  reform, turn, defend, walk_home, end, entry, type2, gun_strike, child_scale, end_one, rider_marks, hitless, walk5130.sh).
+  (`run_embark_scenes.py` takes other arguments and did not run on any arm: my runner list's slip.)
+- A-B, where the rule acts (rider fights on 5517's table): trigger 2, ready 2, walk_home 2, type2 8, charge 60 of 75
+  fights, rider_marks 120 files (24 fights), the walks 180; every other runner equal. Every runner PASSes on B.
+- **The walks** (walk5130.sh, w208u's formation seeds, seeds 1-3, 36 fights; `gap/w5576-*.txt`): on B every rider stands
+  at its line in stock's step, **156 of 156** (A and OFF 48 of 156): wh_knight 57 / 52 / 53 / 53 / 63, kn_kill 57 / 69 /
+  54 / 53, kn_kill_b 59 / 68 / 54 / 53, and the phase-4 entry G = stock's E (G - E 0; A: wh_knight +2). wh_knight's
+  dying rider asks its death at 3.233 s (A 3.300), removed at 4.200 with DeathB (A 4.267); kn_kill and kn_kill_b keep
+  A's chain (their last arrival was stock's on A). walk5377.py: stock's picks 24 of 24 on every arm.
+- **D211, every fight's End B against A** (`gap/end-B-vs-A.txt`, end5600.py): no fight ends later on any runner but
+  charge (14 of 75: knb-kill +0.167-0.433 s, ln-kill +0.400 s in 6, hmsp-kill s1 / s3 and kn-kill-s3 +0.100) and type2
+  (kn_kill-s1-off +0.233). These riders stand longer than 0.634 s by their turn; no stock record holds those shapes.
+
+**(5) Side effects named** `[C, I]`:
+- Outside the fitted turns. Stock's 91 riders turn 46-76 degrees (every record's attacker faces 60 degrees off the attack,
+  `--attacker-turn 1`); the rule is extrapolated beyond that `[I: the turn-in-place reading of 5540 (2)]`. The charge
+  runner's riders, laid without a turn, stand about 9-10 steps (0.30-0.33 s) and reach their lines up to 0.37 s earlier
+  than on A (hmsp-kill s1: 1.53-1.60 s against 1.90-1.93 s). In hmsp-kill (a Horseman on a Spearman, 4 of 5 standing) that
+  moves the defender's phase-3 step-in (5061) against the riders: one rider re-charges after the gate and lands a 1140
+  (charge runner: 1140 instances A 0, B 12, all in hmsp-kill s1-s3 and their tail-off variants; re-charge clips 264 ->
+  277; kn-sp-h15 / h18 lose one re-charge each). Stock's 1140 in phase 4 is absent in every record (0989 F3), but no
+  stock record of hmsp-kill exists. Follow-up proposed: a stock SLOT with the attacker laid at `--attacker-turn 0, 2, 3`
+  (turns near 0, 120, 180 degrees) to read the stand outside 46-76 degrees.
+- 5519's "struck by the first arrival" (p4walk5519.py over every runner, `gap/p4all-*.txt`): A 50 of 50, B 26 of 50.
+  The phase-4 death is unchanged in count (one in 50 of 80 rider fights on every arm) and stock's in the walks (above);
+  the misses are kills (kn_kill, kn_kill_b and the runners' kills), where `spareFirstStrike` does not act and the first
+  rider at its line (stock's: kn_kill's rider 3, step 53) stands about 36 units from the figure that dies. On A the
+  first arrival by the shortest ride coincided with the striker; stock's striker in its kills is not read.
+
+**(6) 18.130's acceptance on the walks, seeds 1-20** `[C]` (phase acc, B only, 19:16-19:33 EST, walk5130.sh with
+`SEEDS="1 ... 20"`, 80 runs a fight; `gap/acc-w5576-B.txt`, `gap/acc-w5399-B.txt`): every rider at stock's line step,
+**1040 of 1040** (wh_knight 400, kn_kill 320, kn_kill_b 320), G - E 0 in every fight; **wh_knight's End inside stock's
+6.166-6.833 s in 80 of 80** (walk5399.py's gate; main 40 of 80, 18.130 (3)): Ends 6.233 / 6.367 (DeathB riders) and
+6.800 / 6.833 (DeathA); the DeathA rider is removed at **4.800 s**, inside stock's 4.799-4.834 for the walks' shape
+(18.130 (3)), its death request at 3.233 s. kn_kill's End is unchanged (0 of 80 inside 6.800-6.833: the tail after the
+last removal, 18.122 (3), ticket 5592); kn_kill_b 80 of 80 inside 5.900-8.398 as on main. The End is a step time: a
+gate written in seconds takes its edges as 6.1666-6.8334 (`walk5576.py --gate`).
+
+**(7) RULE A** `[C]` (2026-12-22 07:13-08:42 EST, RULE A START #55440 under DESK OVERRIDE #55439, branch at 133eafd42 with
+main 207bd3a1e; `run_all.py --only render-host scenebundle-programs scenebundle-py offline-equals-live --no-window`;
+`gap/rulea-runall.txt`, `gap/rulea-offline-equals-live.txt`; a first run on 2026-12-21 stopped at 20:00 for the owner's
+hold, `gap/rulea-stopped-2000.txt`): builds c5render, rt, bi, sb, sceneshot OK; render-host 441 passed; scenebundle-programs
+6 passed; scenebundle-py 42 passed; **offline-equals-live 18 passed, 1 failed: `C5H-5678-RIDERKILL_0009_20261220-113010_workstation`**
+(a rider kill recorded live with main's route S on 2026-12-20): frames 1484-1504 byte-equal (5 of 30 dumped), every
+dumped frame from **1509** to 1629 differs (25; colour 13909-55441 of 3603694 pixels, depth max 0.0058). Frame 1509 is
+0.83 s after the bundle's first frame, where main's riders still stand (0.634 s) and this rule's ride on after about
+0.30-0.33 s for riders laid without a turn ((5)). **Proof with the switch off** `[C]` (2026-12-22 08:50-09:00 EST, GAP
+#55682 under DESK OVERRIDE #55679; the branch at ac4fc0010 with `rider_stand_by_turn = false`, c5render and sceneshot
+built on F:; `gap/rulea-switch-off.txt`): sceneshot `--compare --tolerance 0:0` on this bundle is **byte-equal in 30 of
+30 dumped frames (1484-1629)**, so the difference is this switch's own. On the MC's decision (2026-12-22) the bundle has
+a KNOWN_GAPS entry in `server/tests/render/scenebundle/test_offline_equals_live.py` (`from_frame` 1509, ticket 5576; the
+5391 / 5505 form): on the branch it reports xfailed, 25 frames from 1509 differ, 5 before it equal. A re-record of the
+bundle after the merge removes the entry.
+
+**Not verified** `[I]`: no live run (the walks and runners are trigger_scene's offline fights); stock's stand is read
+only at turns of 46-76 degrees, the rule is extrapolated outside them ((5)); the W91 records are not run again (their
+raw lines are gone; the unit test carries W91-1 and W91-2 wh_knight from 5517's shapes); VP 5.5.1 and the newer EXE build
+not read (D202, D407). Built beside 5609 (in review, it names `combat.cpp` too, not merged at this writing); 5591 and
+5592 merged on 2026-12-21 as readings without product code (18.133, 18.134), and main up to 2ecdb179a changes no combat file.
+
+### 18.133 Stock's ranged defender walks home to its start slots turned to the exact bearing of its attacker, at every facing, with or without deaths; an attacker without a reform stays in the fight and stands turned after it; survivors keep their walk heading until the End and then face the opponent at once (impl-5591, ticket 5591, reading 2026-12-18, stock record 2026-12-21)
+
+*2026-12-23: the proposal's points 1 and 2 are code, 18.143; point 3 is so only for a side that re-laid itself (a turned attacker without a reform is not turned after a volley), point 4 (the reface at the End) is not done.*
+
+Written 2026-12-18 from 04:55 EST by impl-5591 (epic 0042, account B), branch `task-5591-5592-headings` from main
+9ff0651c9. Offline, from kept records only; no product code. Section numbers 18.127, 18.128 and 18.130 are held by other
+branches. Marks: `[L]` the stock sampler records **w209u** (`F:/c5-64bit-work/5078/w209/live/raw/sim-w209u.jsonl`, W209, 2026-11-30) and
+**w213u** (`F:/c5-64bit-work/0988/w213/live/raw/sim-w213u.jsonl`, W213, 2026-12-01), both c5h-b, VP 5.4.8, EXE 4390913, read
+only, outside git; `[L W52]` the kept per-fight table `server/evidence/0042/4745/w52-run/phases52.csv` (174 AI-turn fights,
+its raw lines are gone); `[C]` this repository's code; `[I]` reading. Files: `server/evidence/0042/5591/` (README,
+`ranged5591.py` -> `ranged-5591.txt`, and the SLOT's kit).
+
+**Which records can show it.** Of the kept raw stock records only these two hold ranged fights of units with more than
+one figure: 10 fights (Gatling Gun on Rifleman 7, adjacent; Catapult on Spearman 2 and Archer on Spearman 1, two plots
+in line). w215u's type 1 fights are melee orders of gun units, w212u's, w208u's and 0987's type 1 fights have one figure.
+No sampler so far read a figure's HEADING (figure + 0x4C, M5 `[C]`), so "which heading" is answered for the LAYOUT (the
+places) and not for the way the figures look.
+
+**Result in short: (4) below, the record of 2026-12-21. (1) to (3) are the reading of 2026-12-18 from kept records.**
+
+**(1) The defender: the turned slots, 10 of 10** `[L]` (`ranged5591.py`; k = whole facings between the start facing and
+the bearing to the opponent; the turn is 18.121's theta = bearing + 60 for these SE-facing units). The rule was not
+fitted here: it is melee's (18.121), and all 10 fights test it.
+
+| | fights | arrived figures' rms to the nearest slot turned by k x 60 | to the unturned slots | all survivors one to one on slots 0..m-1 turned by k x 60, largest distance | on 0..m-1 unturned |
+|---|---|---|---|---|---|
+| adjacent, k 4 | 1 (w209u 0) | 0.19 | 9.05 | 0.2 | 17.0 |
+| adjacent, k 3 | 6 (w209u 1, 2, 4; w213u 0, 1, 4) | 0.05-0.42 (no arrival in w213u 4) | 2.91-3.45 | 0.1-0.4; w213u 4: 3.4 | 10.9-16.2 |
+| two plots, k 3 | 3 (w209u 3; w213u 2, 3) | 0.34-1.06 | 1.95-2.19 | 0.3-1.1 | 11.7-12.1 |
+
+The best rotation in 2-degree steps is exactly k x 60 in the 9 fights with arrivals. Every defender had 3-5 deaths, its
+survivors took slots 0..m-1 (18.129's rule), and no other facing fits (8.3 units or more). w213u 3 and 4 end in a host
+hitch (0.6 and 1.5 s of wall time between the last sample and the removal, 0.03 s in the other eight): their walkers are
+cut in the record, not by stock, and are read as rays (last steps).
+
+**(2) The attacker: it never walks** `[L]` (*2026-12-21: only one WITHOUT a reform; 12 Archers walk to turned slots before they shoot, (4)*). In all 10 fights the attacker has no death and no figure leaves its start
+slot (0.0 units), although its figures pass state 11 for a frame or more. That says something about the layout only where the attacker started
+turned away: **one fight** (w209u 0, 3 Gatling figures, k 1: the turned slots lie up to 20.2 units off, and it stayed). `[L W52]`: 74 of 74
+land ranged attackers did not move after their strikes, 42 of them without a reform; their start facings are not in the
+table, so how many were turned is not known (that none was is unlikely `[I]`).
+
+**(3) Not in the records**: an attacker without a reform at k 2-5; a defender without a death (does it re-lay its
+places too?); a target two plots off the line, whose bearing lies 30 degrees between two facings (route S's
+`Sim::homeTurn` rounds to a whole facing, a tie there); k 0, 1, 2, 5 of the defender; the way the survivors look at the
+End; whether the next fight starts from the turned layout.
+
+**What route S does today** `[C]`: `Sim::homeTurn` refuses every ranged fight, so a ranged defender turned away from its
+attacker walks to the start-facing slots, which is not stock's (1). The attacker stays, as stock's (2).
+
+**Decision rules, written before the SLOT** (one SLOT for 5591 and 5592, `server/evidence/0042/5591/README.md`; sets
+g1, a1, z1 decide, g2 and a2 are held out):
+
+| reading | then |
+|---|---|
+| A. defender with deaths, in line (g1, a1's six): rms to the turned slots <= 1.5 and the best rotation within 4 degrees of k x 60 in every fight with 3 or more arrivals | code phase: `CombatParams::walk_home_turned_ranged` (D255, default on, library only): `Sim::homeTurn` takes the DEFENDER of a ranged fight as it takes a melee side; places, pairing, reface and the server's `keepTurned` as 18.121. (1) already carries this for k 3 and 4; a failing k is left out of the bool and named |
+| B. defender off the line (a1's other six, then a2): best rotation within 5 degrees of the exact bearing + 60 in 5 of 6, and again in a2 | the turn is the exact bearing for such a fight (the server's kept facing then cannot hold it: the keep needs a yaw, named in the merge request). If instead a whole facing fits in 5 of 6 on one and the same side of the tie, that side. Neither: off-line fights stay as main's, dated close for them |
+| C. attacker without a reform, k not 0 (g1, g2): no figure moves more than 1 unit | the attacker keeps main's slots. It moves to turned slots instead: it joins A's rule |
+| D. the survivors' heading on the last sample, both sides: within 10 degrees of the opponent in 90 % of the sides, and the second shot starts with it (g1 `again`) | the turned defender refaces to the turned heading (A's reface), and the attacker's reface keeps the heading towards the target without a new layout (same bool; the server must not lay its slots turned). Back at the start heading: main's reface is stock's for that side, close for it |
+| E. defender without a death (z1): it walks to the turned slots | A without a condition. It stays: A only for a side with a planned death, and 18.121's melee rule gets the same question as a new ticket |
+
+**(4) The SLOT's record and the rules' answers** `[L]` (2026-12-21 17:24-17:36 EST, desk 0136 START #54531, override #54528; c5h-a, mods548, EXE
+4390913, VP 5.4.8 with the -ia DLL e96457fd, patch off, hidden; a copy of REL548-TINY_0008; `place5591.sh`, every step exit 0, the copy back by
+hash; raw record outside git, `C:/c5-64bit-work/5591/live/`). 54 of 54 fights, 0 failed, all with the planned damage. The rules above are
+unchanged; `layout5591.py` and `head5591.py`, which count them, were committed before the SLOT (807a8df0d). Tables: `layout-5591.txt`,
+`head-5591.txt`. The heading's check gave a median residual of 4.0 degrees on set g1 (limit 5: passed) and 2.3 on the whole record. The
+fitted offset (-87.9) is pulled by steps in which figures move while they still turn (90 % residual 121); units that start facing SE hold exactly
+30.0 degrees, so the drawn heading is the float - 90 degrees.
+
+| rule | numbers | answer |
+|---|---|---|
+| A in line | g1 + a1: 12 of 12 fit k x 60 (rms 0.00-0.82, best rotation exact), k 0-5 all seen; held out g2: 6 of 6 | **the turned slots, every facing** |
+| B off the line | a1: the exact bearing in 6 of 6, a whole facing in 0; held out a2: 6 of 6, 0 | **the exact bearing** (30 degrees between two facings), not a whole facing |
+| C attacker without a reform | g1 + g2: 10 turned attackers (k 1-5), 0 with a figure that moved | it stays on its slots during the fight |
+| D last sample | attackers 36 of 36 face the opponent; defenders 2 of 24, held out 0 of 12 | **neither branch as written**: the last sample is too early for the defender, see below |
+| E no planned death | 5 of 5 turned defenders walk, all to k x 60 | **A without a condition** |
+
+What the rules did not foresee (read after the numbers, descriptive; `after5591.py`, `reface5591.py`):
+- **A survivor that has walked home does not turn in state 7.** It keeps the direction it walked in until the End: 233 ranged defenders, and in the Knight
+  fights 94 defenders and 32 riders, had no heading change after entering state 7. (31 and 8 defenders already faced the opponent, 5 were ending a turn.)
+- **At the End every figure faces the opponent at once**, without a turn: in two fights the sampler caught the step after the last one (30 figures,
+  turns up to 138 degrees in one step). In all six second shots both units' standing figures start facing the opponent, 1.4 degrees off at most, although 59
+  ranged defenders were still on their way at the End.
+- **The next fight starts from the turned layout, for both sides.** The defender's 9 survivors stand on slots 0..m-1 turned by k x 60 (0.0-0.7 units; unturned
+  11-15). The attacker, which never moved in the first fight, stands on ITS turned slots too: 0.0-3.5 units off, unturned 14-22. So the attacker is laid turned
+  between the End and the next order (2 s later); whether in the End's step or after it is not in the record.
+- **An attacker WITH a reform** (12 Archers) walks to its slots turned to the exact bearing at 0.10-0.87 s, before its first strike clip (1.0-1.6 s), in line and
+  off the line (17 of 17 turned fights, rms 0.4-1.7), and does not walk after the strikes. "A ranged attacker never walks" ((2)) holds for units without a reform.
+- **Melee has rule E too**, from 5681's record (18.128; `layout5591.py --type 2`, `melee-5681.txt`): melee defenders with no planned death walk to the turned slots in
+  15 of 15 turned fights, those with deaths in 30 of 30, attackers in 47 of 47. 18.121's rule needs no condition; no new ticket.
+
+**Proposal for the code phase** (nothing is changed here; `combat.cpp` last in its order, MC-B #54455):
+1. `CombatParams::walk_home_turned_ranged` (D255, default on, library only): `Sim::homeTurn` takes a ranged fight's defender, with or without a death.
+2. In a fight whose bearing is not a whole facing the turn is the exact bearing. The server's `keepTurned` holds one of six facings, so it needs a yaw, or
+   the figures jump by 30 degrees after the End. A reforming attacker's `reformFirst` should be checked for the same rounding.
+3. A ranged attacker without a reform keeps its slots during the fight, and the server keeps the unit turned after it (`keepTurned` for it too).
+4. The reface: the walk's heading is held until the End, then the turned heading at once. Route S turns the figure on arrival (18.121). This
+   concerns melee as well as ranged fights, so it is its own switch.
+
+**Not verified** `[I]`: what an off-line fight leaves behind (no second shot there: whether the unit keeps the exact bearing or a whole facing); when the attacker is
+laid turned; ranged units with other figure counts; the units' own moves after such a fight; EXE 26577625 and VP 5.5.1 (D202, D407).
+
+### 18.134 A rider's heading at its release is its charge direction (48 of 48); its turn home starts 0.27-0.30 s later at TurnRateMin + (Max - Min) x angle left / 360, but the way home does not wait for the turn, so no stand rule follows: closed (impl-5591, ticket 5592, reading 2026-12-18, stock record 2026-12-21)
+
+Written 2026-12-18 by impl-5591, same branch and marks as 18.133. Records `[L]`: w208u and w212u (18.122's), and one
+that 18.122 did not use: **w206u** (`F:/c5-64bit-work/5077/w206/raw/sim-w206u.jsonl`), all c5h-b, the same Knight cases on
+the same plots. (w215u, c5h-a, holds one Horseman fight with the same pattern, one rider of four short; its TurnRate row was
+not looked up, so it is not counted.) Files:
+`server/evidence/0042/5592/` (`budget5592.py` -> `budget-5592.txt`); 18.122's `turn5521.py` was run on the new
+record as it is.
+
+**What the records cannot show** `[C: the samplers' code]`: simfig5184, simfig5188, simreq206 and simphase52 read a
+figure's position, requests, flags, state and (5188) target, never figure + 0x4C. The Knight fights were all sampled by
+simreq206, so their targets are missing too. W91's raw lines are gone. No candidate heading can be tested against a
+recorded one.
+
+**What they do show** `[L]`:
+- The pattern of 18.122 (3) holds in the new record: kn_kill r0 / r2 / r3 stand 0.633 / 0.567 / 0.734 s in w206u
+  (w208u 0.600 / 0.533 / 0.700), wh_knight r1 0.600 (0.599).
+- 35 riders walk home more than 20 units. For 21 of them the reversed charge direction fits the stand at or below the Knight's
+  TurnRateMax (0.75 turns per second). For **14** it does not: their heading at the release must lie at least 6-31
+  degrees off the charge direction, or they turn faster than the table says.
+- The turn flag (0x2000) is off, so the figure may be turning, for 0.16-0.57 s between a rider's last charge step and
+  its release: most of it in the strike state (10), the rest in single frames of the looks. At TurnRateMax that allows 44-153
+  degrees: in **14 of 14** cases more than is needed. So "the rider turned aside while it struck or looked" is possible
+  in every case, and "it still looks along its charge" is excluded for these 14 unless the rate is wrong.
+- **A fixed part of every stand is the machine's switch:** after the release the figure's played action goes to 10000 and the run
+  (1400) plays 0.266-0.300 s after it, the same in all 35, whatever the angle. The stands of 0.30 s (22-24 degrees) are that
+  switch alone: 0989 F2's floor is the switch, not a short turn. What differs between riders is the run's part: 0.23-0.47 s.
+- Turning only while a movement action plays (the reading of the rush members' `OnlyTurnInMovementActions` 1 `[I]`, 18.64.2)
+  at no more than TurnRateMax is **excluded** for a heading that starts at the charge direction and turns at that rate throughout: in 33
+  of 35 walks the turn left for the run's part (35-103 degrees) is above what the shuffle before it allows (18 degrees).
+  So either the turn home begins during the switch, or the figures turn while they strike, or the rate is higher.
+  Route S's "max(0.30, angle at 0.625 turns per second)" fits by counting the switch as turning `[I]`; the SLOT's reading says
+  which.
+- It is not the strike alone: of the 8 walkers that did not strike again after the charge 3 are short (kn_kill r0 in all three
+  records), of the 27 that did, 11. No rule is fitted from this (the ticket's condition).
+
+**Decision rules, written before the SLOT** (12 Knight on Spearman fights with 3-4 planned deaths and about one rider
+lost: n1 decides, n2 is held out; about 3-4 walkers a fight):
+
+| reading (`head5591.py`) | then |
+|---|---|
+| the float at + 0x4C does not follow the run direction (median residual above 5 degrees over the run steps of set g1's walks home) | stop the SLOT: not the heading; the raw record dwords kept with it are searched offline |
+| F. the heading at the release is within 5 degrees of the charge direction in 90 % of n1's walkers | main's start heading is right and the rate is not: if the turn begins at one time after the release and runs at one rate (spreads 0.034 s and 0.03 turns per second) in n1 and n2, `CombatParams::rider_stand_measured_rate` uses both (stand = begin + angle / rate); else dated close, with the numbers |
+| G. it is off the charge direction, and within 10 degrees of the rider's target figure in 90 % of n1's walkers, the same in n2 | `CombatParams::rider_stand_from_target` (D255, default on, library only): `Sim::walkStand` turns from the direction of the rider's last target instead of its last move, with the begin and the rate of F. Gate: the stand's mean error on n2 below that of main's rule on the same walks, and kn_kill's offline tail within 0.04 s of stock's 1.80 |
+| H. off both | the state and clock at which the heading leaves the charge direction name what the figure looked at; a rule only if one direction (unit bearing, next target, struck figure) fits 90 % of n1 and of n2; else dated close: route S's tail stays 0.167 s over stock's in kn_kill |
+
+**The record's answer** `[L]` (SLOT 5591, 2026-12-21, 18.133 (4); 12 Knight on Spearman fights, plot directions 0-5 twice, one rider lost in each, 24 + 24
+riders walk home; `head-5591.txt`, and read after the numbers `turn-5592.txt`, `rate-5592.txt`, `stand-5592.txt`):
+- **F's first half holds: the heading at the release is the charge direction in 24 of 24 riders of n1 and 24 of 24 of n2**, 0 degrees off; no rider turns while it
+  strikes or looks. G is out (within 10 degrees of the target figure in 0 of 24 and 4 of 24), H does not arise. So main's start heading is right, and this
+  section's inference from the stands (14 of 35 riders turned aside before the release) was wrong: its premise was that the stand is a turn.
+- **The turn itself is one law.** It begins when the run clip starts, 8-9 steps (0.267-0.301 s) after the release (spread 0.013 s and 0.016 s), and its rate is
+  TurnRateMin + (TurnRateMax - TurnRateMin) x the angle left / 360: fitted on the even simulations a 0.502, b 0.245 for the Knight (table: 0.5 and 0.25), a 0.500,
+  b 0.500 for the Gatling Gun (defaults 0.5 / 1.0); on the odd ones the median error is 0.002 and 0.001 turns per second. Other sides 0.002-0.011. This is M5's open fraction.
+- **F's second half fails: the stand is not begin + angle / rate.** `head5591.py`, which stops at the first run step, gives rates spread by 1.3 turns per second (limit
+  0.03), because riders run while they still turn: they slide home sideways or backwards. Over the whole turn the rate is one, but the rule's formula is still wrong: the
+  time a way home costs beyond its distance at 50 units per second is 0.01-1.09 s (n1 mean 0.560, n2 0.512), for turns that are all 160-180 degrees. Mean absolute
+  error on the held-out n2: main's `max(0.30, turn / 0.625)` 0.322 s, F's formula 0.626 s. **No `CombatParams` bool.**
+- What stock does instead, as far as the record shows: in directions 0-2 the riders move 2-3 steps after the release, then stop for 3-25 steps in 22 of 24 ways
+  home and run on about 2 steps after the turn is complete; in directions 3-5 they start at step 11-32, most of them before the turn is complete (step 32-35). What releases them is
+  not read. It is not the angle; the values come in groups inside one fight (n1-3: 11, 29, 11, 32 steps) `[I: a wait for each other or for free ground]`.
+
+**Outcome** (2026-12-21): **5592 closes as a finding.** Route S's kn_kill tail stays 0.167 s over stock's; main's rule is late by 0.20 and 0.26 s on average in n1 and n2.
+Two proposals, not filed: (i) M5's law for every turn route S computes at the mid rate (`Sim::walkStand` and the phase 2 turns): a half turn is 0.81 s instead of 0.67 s
+for default rows. It must be measured per use, since a fitted constant beside it may have taken up the difference; (ii) a reading of what lets a rider start home
+(the move flag 0x8 against the other riders' places), from this record first.
+
+**Not verified** `[I]`: riders other than the Knight; the cause of the start; ships (18.120 reads the bare TurnRateMin there, which this law gives only near
+the end of a turn); EXE 26577625 and VP 5.5.1.
+
+### 18.135 Stock's riders may move while they still turn, if the dot product of their facing and their own place on the map is above 0: so 5576's stand is right in one half of the cases, and neither recorded group is special (impl-5965, ticket 5965, 2026-12-22)
+
+Written 2026-12-22 by impl-5965 (account B), branch `task-5965-rider-stand-steps`; reading only. Question: 18.131's riders stand 17-21 steps, 5591's 60 riders start
+after one. Records `[L]`, all EXE 4390913, Knights except w215u (one Horseman fight): w206u, w208u, w212u, w215u ("west", 59 riders, 13 fights, x -1000 to -1310, all
+attacking east) and 5591 ("east", 60 riders, x 1370 to 1680, six layouts recorded twice). W91's raw lines are gone (5540's table keeps its stands). 5681, W357 and W248 hold
+foot attackers only. No EXE code was read. Files, rules written before the reading and commands: `render/evidence/0042/5965/`.
+
+**(1) Both groups measure the same thing** `[L]`: phase 3's line, the 1120 one step later, the played action leaving 1000 at step 2 and the run clip at step 8, 50.0 units
+a second, simulation clock = wall clock, and at the same 60 degrees the same turn (flag 0x2000 at step 18-20). The one difference: the west's riders wait for the turn flag
+(0 of 59 move before it), the east's move from step 2 while they turn (50 of 50 with a turn to make), sliding sideways or backwards. In plot directions 3-5 they stop again
+at step 13-31 and go on when they have turned.
+
+**(2) The gate** `[L]`: until its turn is complete a rider moves in a step only if **dot(facing, own place in world units) > 0**, origin at the map's centre; afterwards always.
+| data | rule names | "facing x > 0" | "faces its way" | "never before the flag" |
+|---|---|---|---|---|
+| 5591's charges (the rule was formed on them) | 1146 of 1148 steps | 1109 | 537 | 267 |
+| **5591's ways home (test, predicted first)** | **1544 of 1550 steps, 48 of 48 riders** | 1506 | 758 | 758 |
+| the four west records' ways home, first moving step (post hoc) | 39 of 40 within 1 step, 35 exact | 0 | - | 2 (turn complete) |
+
+The test asked for 10 points over every rival; over "facing x > 0" it is 3, because the two differ in 42 steps only: there the gate is right in 40. The west decides that
+rival: its riders leave at step 17 to 24 as their place tilts the line. `[I]`: that the EXE computes this product (probably a direction test fed with a place instead of a
+difference); why was not read. The unit kind, turn, distance, sleep order, camera, recorder and time since creation are not needed: the gate explains both groups with no
+exception, and inside each group riders both wait and slide.
+
+**(3) Which group is ordinary: both** `[L, I]`. It depends on where on the map the fight stands and which way the attacker faces. **5576's rule is right only where the
+product stays at or below 0 through the whole turn** (its fit was made there). With 18.134's turn law and the gate, nothing fitted (`model-stock.txt`):
+| record | riders | gate: exact / within 1 step | 5576's stand: exact / within 1 | 5576 late by |
+|---|---|---|---|---|
+| west, 4 records | 59 | 54 / 59 | 59 / 59 | 0 |
+| east, 5591 | 60 | 52 / 60 | **0 / 0** | 8-30 steps (0.27-1.0 s) |
+
+A rider that already faces its way starts at once on either side: 5576 stands it 9 steps. Over random places and directions `[I, model]` 5576 is more than one step late for every
+ride without a turn (8 steps), 66 % at 60 degrees, 83 % at 120, all at 180. It is never early by more than a step, and in the west it is better than the fixed 0.634 s before it: keep it on until
+the gate is built (`followup-draft.txt`).
+
+**(4) For 5542 and 5541.** The records they count on (w208u, w212u, W91) are western fights in which every rider waited, so 5576's arrival times are stock's there and their gates on those
+records stand. The times do not carry over to a fight elsewhere: a new record must be read with its place, and "who arrives first" re-counted with the gate (in 5591 5576 names stock's first rider, or a tie
+that holds it, in all 12 fights; its times are 8-30 steps late). 5541's possible pike_b record should use W91's plots.
+
+**(5) Two older statements.** 18.131 (5)'s extrapolation beyond 46-76 degrees is answered: no stand by turn alone holds. 18.134's open question (what lets a rider start home: not
+the angle, values in groups) is answered by the gate for the start.
+
+**Not verified**: total times of the ways home (the model is within 1 step in 15 of 57 only: riders are pushed, and half turns go either way round); other rush members than the
+Knight and one Horseman; places near the map's middle column; units whose `OnlyTurnInMovementActions` is 0 (foot figures start at once everywhere `[L]`); EXE 26577625, VP 5.5.1.
+
+### 18.136 How stock pairs figures with the slots of a layout (riders in phase 3, the phase-1 reform, the walk home): both shapes centred on their boxes, the outermost point of either side takes the nearest free one of the other ; the survivors walk home by it: `CombatParams::walk_home_by_shape` (impl-5528, ticket 5528, read 2026-12-21, code 2026-12-22)
+
+Written 2026-12-21 by impl-5528 (account B), branch `task-5528-slot-read`. Marks: `[C]` a read-only headless Ghidra pass over EXE build
+4390913 (own words, D83; nothing of build 26577625, D202) or this repository's code and offline runs; `[L]` stock sampler records re-read;
+`[I]` a reading. Files: `render/evidence/0042/5528/` (`static-read.txt`; `run-static5528.sh` -> `static-rule.txt`, `static-lines.txt`,
+`static-share.txt`). The rule was committed (b65a60eee) before it was run on a record.
+
+**(1) The writers** `[C]`. The phase entry 0x493300 gives each participant a table through 0x76C440 (kind by 0x6F71A0). A rush attacker in
+fight type 2, phase 3 gets 0x553790: its `RushAttackFormation`, or the unit's own formation when that is empty, laid out by 0x4A3560 on the
+opponent's position, turned by its fight direction (+ 0x2B78). The defender's two wings of 18.55 are 0x76A650 / 0x5C89E0. The same 0x4A3560 lays
+the phase-1 reform (0x5ACA80) and the walk home (0x7A7500, once per fight).
+
+**(2) The slots** `[C]`. The formation is laid for all the side's figures, dead and absent ones counted; the m living figures, in figure order, at
+the positions they have then, share slots 0 .. m-1.
+
+**(3) The pairing** `[C]` (0x56E700), in world coordinates:
+- the m positions and the m slots are each moved so that the centre of their own bounding box (along the world's x and y axes) is the origin;
+- all 2m points stand in one list by their squared distance from the origin, and are taken from the farthest to the nearest;
+- a point not yet paired takes the nearest free point of the other set, in those centred frames (of equals the lower index).
+
+So neither the ride's length nor its direction counts, only the two shapes; and because the box lies along the world's axes, the same unit can
+pair otherwise in another map direction.
+
+Not settled: the order of two points at equal distance from the origin. The case is not rare `[I]`: centring on the box puts two points that
+are its opposite corners at the same distance, always so with two survivors. With two it changes the pairing only when the two shapes stand at
+right angles (else each point has its own nearest); with three or more it can when both corner points have the same nearest point.
+`pairByShape` takes figures before slots, then the lower index `[I]`; `static-rule5528.pair` takes slots first and the higher index. Both give the
+same answer in all 396 sets checked (196 recorded foot sides), so these cannot tell. What would decide it: a recorded side of two survivors whose
+shape stands at right angles to the slots', or the static read of the list's sort. (5971, 2026-12-23: none of 34 recorded reforms depends on it
+either; route S's reform settles it by a tolerance, 18.151; this section's walk home does not.)
+
+**(4) The records** (no fitted value in the rule):
+
+| records | named |
+|---|---|
+| W91, 12 phase-3 rider tables, positions to 0.1 unit (`geom-stock.txt`) `[L]` | 11 of 12 |
+| the same, starts from the side's own layout, unrounded `[L, C]` | **12 of 12** |
+| W91, 8 phase-4 re-writes of the riders and 2 of the defending cavalry `[L]` | 10 of 10 |
+| W91, 2 phase-1 reforms of the defending cavalry `[L]` | 2 of 2 |
+| W215, its phase-3 table and phase-4 re-write, raw lines `[L]` | 2 of 2 |
+| w208u, w212u: 8 rider fights without a table, each rider's recorded line `[L]` | 8 of 8, 36 of 36 riders |
+| W91, 4 kill re-writes, survivors' positions rebuilt from the ride ends `[I]` | 4 of 4 |
+
+The one miss, W91-2 wh_knight_pike in phase 3, is the rounding of the committed positions: two choices lie within 0.2 there, and 672 of 2000 draws
+of the rounding give stock's answer; the raw lines are gone. W52's one clean reform keeps no positions (one of the 6 facings gives stock's
+pairing: no test). 5681's 56 fights hold no riders and no tables.
+
+**(5) 5088's rank order holds for the recorded geometry only** `[C, offline]` (`static-share.txt`; seeds 0-255, 6 facings). In every record the attack
+runs 60 degrees from the unit's facing. There the rank order equals the rule in 76 % of 5-rider layouts and 33 % of 4-rider ones (figure 4 absent). At
+the other five angles it is right in 0 % (5 riders; 4 riders with figure 4 absent also 33 % at 300 degrees; with figure 0 absent 0 % at every angle). A unit that already faces its target keeps every figure in its own slot. How
+often players see each angle is not known `[I]`.
+
+**(6) The walk home** `[C]`: the target of every survivor's walk home comes from the same pairing, on the unit's own plot at its stored facing, or
+on the opponent's plot along the attack when the opponent's planned deaths equal its figure count. This answers 18.50's "stock's rule is not read here
+`[I: open]`"; 5069's least-longest pairing is an approximation of it. Checked on the 10 cavalry re-writes and 4 kills above, and since 2026-12-22 on foot units ((7)).
+Exception: a side that can answer at range (+ 0x2D3E), has played no death and is not an air side is not paired; its figures keep their places.
+
+**(7) More records, 2026-12-22** `[L]` (`stock5591.txt`, `foothome.txt`, `longest5528.txt`), none used to find the rule:
+
+| records | the rule | main before 5528 |
+|---|---|---|
+| 5591, 12 Knight fights at all six attack turns: riders on stock's slot | 60 of 60, 12 of 12 fights | 16 of 60, 2 of 12 fights (rank order) |
+| 5681, W357b, 5183, 5591: foot survivors on stock's place at the walk home | **1664 of 1666** | 1131 (5069's least longest walk) |
+
+So 5088's rank order fails in the game at the other attack turns too, as (5) computed. Stock does not keep the least longest walk home: in 103 of
+208 recorded sides its longest walk is over the least possible one, by up to 8.5 units.
+
+A shooter's side without a death `[L]`: no record has one that pairs again or walks home. 42 ranged attackers (5591), 10 (w209u, w213u), and one
+melee: w215u's gun unit (sim 2, the attacker). It had re-laid itself before the fight (by up to 26.2 units, 18.137 (2)) and then stayed on the
+re-laid slots: its figures go from state 10 to 16 with a slot table not written again. So it is no record of a side that did not re-lay itself, and
+such a side in a melee without a death is recorded nowhere; for it stands the read in (6) only. No record has a shooting DEFENDER in a melee without a death.
+
+**(8) The code: `CombatParams::walk_home_by_shape`** `[C]` (D255: a parity fix, on by default, library only, no key). `pairByShape` is (3), own code.
+`Sim::homeTable` pairs the survivors, where they stand at the participant's first walk home, with places 0 .. m-1 (18.121's turn included). An absent
+figure's place comes from the layout (`CombatUnitFigures::layout_x`, `layout_y`, filled by `combatPositions`); with a place not known, or for a shooter's
+side without a death, the pairing is the one before (5069's). It pairs across members, as stock does; the penalty that kept a mixed unit's members
+apart when the unit had not turned no longer applies. Off, every file of the 17 `trigger_scene` runners, the
+hitless fights and the walks is byte for byte main's (2026-12-22, 0 files differ in each set).
+
+**(9) Numbers** `[C, offline]` (`rule-early.txt`, pushed before the run; `early-summary.txt`, first at 29555392b8, then the landed code b20e56d97e, START #56033, 2026-12-22: the same line for line).
+Against stock's 74 recorded foot fights the median distance from stock's End is 1.665 s (main 1.620), with the units turned as in the product 1.500
+(main 1.433); the limit was 0.10 s more. It makes 18 of the 74 fights later (30 when turned) and none earlier, by at most 0.200 s, each with a longer
+longest walk: route S is already later than stock there, and this rule does not help that. Whole field, 12000 cells (4 formation seeds, 6 attack
+turns, 1-5 riders, 1-12 defenders, 0 to all deaths): no cell newly unpaid or at the 12 s limit, latest End +0.200 s, mean -0.044 s.
+
+The switched build against main (2026-12-22, main daa3dee68, `trigger_scene` on the game copy's art, no game): `render/` ctest 131 of 131, `test_scene_units` 268 of 268, no pinned
+value moved; ASan on `test_combat`, `_special`, `_shape`, `_shape_units`: 0 reports. 17 runners and the hitless fights pass in all three arms. 147 fights differ from main, each with a land
+unit of more than one figure in it; 55 of them end later (one frame, 0.033 s, or two; at most 0.167 s, a melee at a city), all Natural (`ends-gap2.txt`). Since the build with the switch off equals main,
+the switch is the cause of all of them. The recorded Knight walks keep stock's step for 156 of 156 riders, the picks 24 of 24 and wh_knight's End inside stock's gate 12 of 12.
+RULE A (START #56188, 2026-12-22, on the merge with main a4bd05720): render-host 441, scenebundle programs 6, scenebundle-py 42, all passed; offline equals live 17 passed, RIDERKILL_0009 xfailed as on main, and
+OVERTAKE_0009 (two foot melees, Swordsman on Warrior) red as expected: with the switch off all 9 frames are the recording byte for byte, with it on the picture differs from frame 1562 on (at most 31883 of 3603694
+pixels), only at the four units of the two fights `[C, pictures of 1562, 1712 and 1862]`. The number of figures and their places look the same, so other survivors stand on the same places `[I: by eye, not traced figure
+by figure]`. The switch has no `render_config` key, so a bundle recorded before it replays with it on: OVERTAKE has a dated `KNOWN_GAPS` entry until ticket 5960 records it again. RIDERKILL_0009's 30 pictures are the
+same with the switch on and off (`rulea-switch-off.txt`).
+
+**(10) The riders' slots by the same rule: tried, not taken** (switch S1, `rider_slots_by_shape`; code at 29555392b8, run 2026-12-22). It named stock's
+slot for 60 of 60 riders in 12 of 12 Knight fights, re-charges and 1140 strikes fell from 4891 to 2920 and crossing ride lines from 18788 to 6730.
+Against it: **14 of the 12000 cells newly reach the 12 s limit** (12 others leave it), which its rule forbade. All 14 are one or two riders that must
+kill 7 of 8 or 11 of 12 defenders and lose nobody; every death is paid and the walk home is cut. 1311 cells end over 0.5 s later, 801 of them without
+a named cause. Ticket 5967 tries it again after 5966 (18.135: riders who move while turning), with the cause of the 801 read first. Until then the
+riders ride to 5088's rank order, right only at the 60-degree turn.
+
+**(11) Found on the way** `[C, read only]`: main walks a shooter's side without a death home to turned slots in a melee where the unit turned; stock's
+stays by the read in (6). The more common case is a unit that re-laid itself before the fight: main walks it back to its old places, stock's stays on the
+re-laid ones (18.137). Ticket 5968; the re-laid sides go with 5591's work, not with this ticket.
+Two units cannot both die in one melee: `CvUnit::getMeleeCombatDamage` (VP 5.4.8) leaves one of them 1 HP; a ranged attack does no damage to its
+attacker. So the 480 cells of the field in which no arm pays every death (both sides wiped out) are not sent by a melee.
+
+**Not proven** `[I]`: riders' walks and foot fights at attack directions no record has; other formations than DefaultCavalry; that the product's world axes are the EXE's.
+
+
+### 18.137 A side that can shoot stays where it stands when it has lost nobody; route S walks it, and the common case is another one than the ticket's: every unit that re-lays itself before the fight (archers, gun infantry, tanks) runs back to its old places afterwards (impl-5968, ticket 5968, reading, 2026-12-22)
+
+*2026-12-23: phase 2 is code, 18.143: both switches of (5) and 5591's yaw.*
+
+Written 2026-12-22 by impl-5968 (account B), branch `task-5968-shooter-walk-home`; reading and small counts only, no fight run. (18.136 is ticket
+5528's.) Records `[L]`, EXE 4390913: w215u, 5591, w209u, w213u, w208u, w212u, 5681, W357, W248, and W52's committed table (its raw lines are gone). Files, commands:
+`render/evidence/0042/5968/`. "Turned" = the unit does not face its opponent when the fight starts.
+
+**(1) What main does** `[C]` (main 077f1d5c4, `render/src/unitanim/combat.cpp`). `Sim::finish` (4181) sends every survivor to `walkHome` (4224), which asks
+neither whether the side can shoot nor whether it lost anybody; `Part::can_answer` (787) is not read there. The places come from `homeTable` (4519):
+| side | condition | places | what is seen |
+|---|---|---|---|
+| (a) the ticket's: did not re-lay itself, melee, turned by a whole facing or more | `homeTurn` (4483) true | start slots 0..m-1 **turned** to the opponent | it walks although nobody fell |
+| (b) re-laid itself in phase 1 (`Part::relaid`, set at 1547) | `homeTurn` refuses it (4488) | the **start** slots: `Fig::hx, hy` are written only at 780-781, `reformFirst` does not move them | it runs back to where it stood before the reform, then looks the old way (no `HomeTurn`, so no `keepTurned`) |
+| (c) a ranged fight | `homeTurn` refuses it (4484) | the start slots | an attacker that re-laid itself runs back as in (b); one that did not stays |
+
+(a) is true by reading, as the ticket says. (b) and (c) are the larger part, are not limited to shooters, and hold with deaths too. They have been run: 5576's
+`run_walk_home_scenes.py` on main of 2026-12-21, h1, an Archer two facings away against a Warrior: **12 of 12 archers walk back, 3.033-3.542 s**, end 4.000 s. The unit test
+H1 (`test_combat_special.cpp` 1290) and h1, h2 ask for that walk: 18.18 built it on 2026-11-22 from the handler's "own home position".
+
+**(2) What stock does** `[L]` (`stock-5968.txt`, one line a side):
+| record | sides that can shoot | deaths | after the last strike |
+|---|---|---|---|
+| w215u sim 2 (Tank on Artillery, melee), attacker, 3 figures | **the one melee side without a death** | 0 | re-laid itself (up to 26.2 units, slot table written at 0.03 s and never again), then 0.0 units; states 10, 16 to the end |
+| w215u sims 0, 1, 3, 4 (Rifleman, Infantry x2, Mechanized Infantry), attackers | 4 | 1 or 3 | on the slots of the **re-laid** layout: rms 1.9-2.8 to the turned slots (best rotation 56-62 degrees), 5.7-11.9 to the start slots |
+| w215u sims 0, 1, 3, 4, defenders, 3 or 14 figures, no reform | 4 | 1-4 | walk up to 13.6-23.2 units; rms to turned / start slots 4.1 / 10.3, 4.0 / 3.4, 3.9 / 10.9, 2.9 / 5.3 (cut by the End while walking) |
+| w215u sim 2, defender, 2 figures | 1 | 1 | the survivor does not move |
+| 5591, 24 Gatling Guns; w209u, w213u, 9 crews: ranged attackers, no reform | 33 | 0 | 0.0 units in 33 of 33 (states 11, 7) |
+| 5591, 18 Archers; w213u, 1: ranged attackers with a reform | 19 | 0 | up to 21.7 units before the first strike, **0.0 after it in 19 of 19**; end places 0.0-1.7 from the turned slots |
+| W52, ranged attackers of an AI game | 74, 32 with a reform | 0 | 0 of 74 moved after the strikes; 18 of the 32 had run in the reform |
+| W52, melee, attackers with a reform | 23 | not in the table | 21 of 23 moved after the strikes, so most had lost somebody `[I]` |
+| w208u, w212u: one melee each, one figure a side | 2 fights | 0 | a kill's advance: no question of slots |
+| 5681 (56), W357 (12), W248 (24), 5591's 12 Knight fights | none | - | fight type 2: neither side can shoot |
+
+Limits: **no record holds the ticket's own case (a)**, a shooting side in a melee that did not re-lay itself and lost nobody. w215u's gun unit is a case (b). For (a) stand the EXE read
+(18.136's rule: a side that can answer, without a played death, not air, is not paired and keeps its places `[C]`) and the 33 ranged attackers. The (b) result rests on 19 volleys and one melee without a death, and
+on 4 melees with deaths; units facing SE, one figure size a class.
+
+**(3) Which units** `[C]` (0327's database; the list is the game's own data and not in git: `shooter5968.py units <your Civ5DebugDatabase.db> > <a file outside the repository>`). `ReformBeforeCombat` 1 (as attacker): 43 of the 53 land units that attack at range and 28 of the 31 land units that shoot but attack in melee
+(Rifleman, Infantry, Tank and so on), and the 10 of the Spearman and Pikeman kind, which do not shoot. No shooting unit re-lays itself as a DEFENDER. So (a) is left with a shooting defender in melee, and as
+attackers Mobile SAM, Anti-Aircraft Gun and the Forest Elephant only.
+
+**(4) Does a player see it.**
+| | (a) | (b), (c) |
+|---|---|---|
+| distance, one longest walk by `walk-5968.txt` (computed) | 3 figures 11-21 units, 12 or 14 figures 5-20; a plot is 64 wide | the same lengths, run back after the volley; 26.2 and 21.7 recorded as stock's own reform runs |
+| time | 0.1-0.4 s | 0.1-0.5 s, then the unit looks the old way again |
+| how often, W90's 83 rebuilt session fights | 7 of 38 melees: 6 a Machine Gun already at 59-66 damage (S4 and S11 hold the same three fights), 1 a Great War Infantry at 4 damage; all 7 turned, 60-180 degrees | 30 of 45 ranged attacks have an attacker that re-lays itself, **27 of them turned**; 8 of 8 melee attackers of the kind turned |
+| W52, stock AI turns | not in the table | 18 of 32 volleys and 18 of 23 melee attacks had a reform run |
+A side loses nobody when round(figures x damage %) does not change: under 17 % for 3 figures, under 4 % for 14. So (a) is rare and short: crews of 2 or 3 figures. (b) and (c) are ordinary: most volleys of
+archers, cannon and field guns at a target they do not already face, seen as "run into line, shoot, run back, look away", where stock's unit stays in line.
+
+**(5) Recommendation: phase 2, with 5591's code, by one worker, and (b) in it.** 5591's text covers the ranged defender and the attacker without a reform; the attacker WITH one is missing there. All of it is `homeTurn`,
+`homeTable` and `keepTurned`. (a) alone would not be worth its gates. Two switches (D255, library only, default on, off = main byte for byte), each accepted alone:
+- `walk_home_relaid`: the home places of a side that re-laid itself are its re-laid slots (the start slots turned by the reform's own angle about the reform's centre), in every fight kind, with or without deaths; survivors take 0..m-1
+  of them by 5528's pairing. Its turn goes into `CombatResult::turns`, so that it stays turned; off the line that is the exact bearing, which needs 5591's yaw in `keepTurned`.
+- `walk_home_shooter_stays`: a side with `can_answer`, no played death and no air side does not walk inside the fight, re-laid or not. A turned one still gets its `HomeTurn`, and the walk after the end must not carry it over: stock lays
+  such an attacker turned between the End and the next order (18.133), the moment is not recorded.
+
+Failing first: h1 (12 walkers on main, 0 wanted, end unchanged); w215u sim 2's Tank (0 walkers; main sends it back `[C, by reading]`); a Rifleman with 3 deaths on the re-laid slots; a turned Machine Gun, 59 -> 63 damage, in melee (0 walkers).
+Must not move: any fight whose sides face each other; sides that neither re-lay themselves nor shoot (5681's, W357's, W248's kinds, riders as attackers); hits, deaths and every time before the first finished figure; air; ships (no
+record of a turned one: leave them out by name). Tests that change by design: H1, H2 and w2 of `test_combat_special.cpp`, h1, h2 and h3b of `run_walk_home_scenes.py`.
+Touches: `combat.cpp`, `combat.h`, `motion.cpp`, `srv_units_anim.{h,cpp}` (with 5591's yaw), the two test files and that runner. No new stock record is needed for (b); (a) would gain from one fight (a turned Machine Gun hit for 4).
+
+**Not verified** `[I]`: what stock's Archer does between the End and its next order (only Gatling Guns shot twice in 5591); a Spearman attacker's way home (no record; the EXE read has one rule for all); attacks on cities; EXE 26577625, VP 5.5.1.
+
+### 18.138 A fight across the east-west seam of a wrapping map: route S runs the attackers the long way round and nobody lands; the cure belongs to the caller (ticket 5970, impl-5970, 2026-12-22)
+
+*2026-12-23: cured by ticket 5978, section 18.146; its point 2 below ("Out") is replaced there. The numbers held again after 5591.*
+
+Main bb651cdcff. `[C]` = read in our code; `[M]` = run offline with the units library (`render/evidence/0042/5970/`, synthetic members and clips, self-timed, no server, no game). Nothing here was seen live.
+
+**Are the places brought into one period first? No** `[C]`. `positions()` (`server/src/units/srv_units_anim.cpp` 3892) takes each side's placement input (`m_placeIn` 3955, else `tableInput` 3293) straight into `combatPositions` (4006; the other
+participants 4038), a city's plot straight from `plotCentre` (3917, 3940). `combatPositions` (`motion.cpp` 10) and `plotCentre` (`placement.cpp` 173) know no period: columns 0 and 55 of a Tiny map give x = -1760 and +1760. No code in `render/src/unitanim`
+and none of the fight's in the server reads the wrap. The rule exists beside it: `UnitsCore::nearTablePlot`, `rootStep` and `embDistance` take `dx -= m_wrap * round(dx / m_wrap)`.
+
+**What happens** `[M]` (near = the defender's root at +1824; seam = the same plot as the game names it, -1760; cured = the defender moved by one period before the core):
+| fight | near | seam | cured |
+|---|---|---|---|
+| 12 foot on 12 | 12 hits, first 1.19 s, end 5.07 s, longest run 39 | **0 hits, 12.00 s limit, run of 3494 units, 561 units away when cut** | as near |
+| the same, a kill | 20 hits, 12 dead, end 6.53 s | **0 hits, 0 dead, limit** | as near |
+| 5 riders on 12 | 6 hits, first 2.59 s, end 7.60 s | **0 hits, limit, 3512 units** | as near (0.03 s) |
+| 12 ranged on 12 | first landing 1.62 s, end 4.60 s | **first landing 7.16 s, end 10.13 s** (the flight at its 5 s clamp) | as near |
+| foot on a city | end 3.83 s | the same times; the figures turn away from the city and shift up to 9 units | as near |
+After the limit the attackers walk back 550 units, 11 s; the server cuts that walk at 10 s (`kReturnLimit`).
+
+**What a player would see** `[I]` from the above: the attackers turn their backs on the enemy, run off into their own land for 12 s, nobody falls; then the losses are taken at once and the men run back. A volley flies away from the target.
+
+**The walk.** A unit that walks over the seam is moved by the EXE: the server draws it at the EXE's position (`sceneRoot`, `srv_units_core.cpp`) `[C]`; the walk's heading skips the jump (`WalkFacings::track`: a step over 256 units is no heading) `[C]`.
+Whether the EXE's position jumps at the edge or runs past it first is not recorded `[I]`. The fight cannot borrow that way, only the `round` rule above.
+
+**The picture at the edge** `[C]`: each wrap copy draws the unit's figures relative to its root, so a figure that passes the edge is drawn in the copy that holds its root. No change is needed there. But the renderer draws the defender from its OWN root:
+a defender moved by one period in the fight and not moved back would be drawn one period off, that is not seen. So a cure has two halves.
+
+**The cure** (not written; `srv_units_anim.cpp`, and `srv_fight_geometry.cpp` for cities, about 35 lines, only when `m_grid->wrapX`; the EXE's wrap period can be non-zero on a map that does not wrap, so the period alone is no test):
+1. In: at the end of `positions()`, every participant other than the attacker (figures and centre; a city's centre; the interceptor and the members) moves by the whole period that brings its centre nearest the attacker's. The same for the two centres of
+   a fight without start positions (the function before it, 3839) and for `attacker_end_x` (3529, ships after a kill).
+2. Out: in `MotionPlacement::place`, after `m_fightPlace->place`, each figure's x moves by the whole period that brings it nearest the unit's root (`out.rootX`).
+3. City: the effects take a figure's place from the fight's poses (`srv_fight_geometry.cpp` 218: right once 1 is done), but a city's from `plotCentre` again (`cityCentre`, 305, read for a volley at a city, 416): it needs the same shift `[C]`, not run. The Sim stays free of map widths. Period: 64 x width matches the plots exactly, the EXE's is 1 less;
+the difference is 1 unit. The attacker is not moved, so 5966's rule (a rider's own place from the map's centre) reads what it reads today.
+Left over with the cure `[M]`: a survivor whose root goes over the seam right after the end (a kill's advance) would walk 3518 units in the return walk of `FightMotion::offsets`. In position mode exe the attacker's move ends that walk first (`stopReturn`, 1686) `[C]`;
+in mode own it does not: there `offsets` needs the period too.
+
+**How often.** Share of plot pairs that cross the seam, computed for even land over the whole map: adjacent 1.2 % on Tiny (56 x 36), 0.8 % on Standard (80 x 52), 0.5 % on Huge (128 x 80); range 2: 2.1, 1.5, 0.9 %; range 3: 3.2, 2.2, 1.4 %. So about 1 fight in 80 to 200 `[I]`.
+Scripts that keep the seam in the ocean have fewer land fights there; no recorded game was counted. The DLL wraps in x unless the map script sets `WrapX = false` (`CvMap.cpp` 1269, `CvMapGenerator.cpp` 129) `[C]`.
+
+### 18.139 How long stock takes to kill 10 to 12 foot figures in one attack, against the 12 s limit: 5.6 to 8.1 s, never at the limit; route S needs 7.4 to 12.0 s, lost between the first and the last death (impl-5981, ticket 5981, 2026-12-22 and 2026-12-23)
+
+Files: `server/evidence/5981/` (`RULE.txt`, `stock-long-kills.csv`, `kills5981.py`). Marks: `[L]` stock's records, `[C]` this repository's code or an earlier static read, `[I]` a reading.
+
+**The question.** In 5591's second early run route S's fights reach the 12 s limit in 333 of the 2,700 cells in which a foot unit that cannot shoot kills 12 of 12 foot (all switches off). They are long fights that are cut, not
+standstills: with 30 s all end by 15.467 s, the longest stretch without an event is 1.03 s. Does stock do the same?
+
+**(1) No kept stock record answers it** `[L]`. 13 raw sampler records were read (W248, W357b, 5681, 5591, w206u, w208u, w209u, w210, w212u, w213u, w214u, r1u, S5060u-L2u): the most deaths on one side in a melee of foot is 5.
+Fights with 10 or more foot deaths, from the raw records and the committed tables (times on the simulation's own clock, on which the limit is tested):
+
+| fight | attacker | deaths | end | last death | at 12 s |
+|---|---|---|---|---|---|
+| 5188's ww-1-2 | Swordsman, 12 foot, on a Warrior | 10 of 12 | 6.10 s | 4.23 s | no |
+| w215u-5 | Horseman, 5 riders, on a Warrior | 10 of 12 | 7.13 s | 3.63 s, longest quiet stretch 1.60 s | no |
+| W348, 10 kills | Knight or Horseman on a Warrior or Archer | 12 of 12 | 4.97 to 6.63 s | not in the table | none |
+| W348, 7 others | Knight or Horseman on an Archer or Composite Bowman | 10 or 11 of 12 | 6.53 to 7.50 s | not in the table | none |
+| W348's hs-ar0b-0 | Horseman on an Archer | 10 of 12 | 12.00 s | - | stands still after the last death, 18.114 (2) |
+
+So there is **one** foot fight, it kills 10 and not 12, its attacker does not re-lay itself, and its raw record is gone. The riders are another kind of fight (they mark most deaths on the ride). W52's 174 AI fights (Huge, turn 350)
+last at most 8.50 s, but their table has no deaths; W24's 151 shown AI fights have one at 12 s, its kind not recorded (18.2).
+
+**(2) Which route S fights reach the limit** `[C, 5591's early2_run.log, arm OFF]`. Only attackers that cannot shoot (Spearman kind); the shooting ones 0 of 1,800 cells with 12 deaths. All of these attackers are turned away and
+re-lay themselves first. With 12 standing 29 of 450 cells, with 7 standing 90 of 450. It depends on how both sides stand: by the defender's turn 0 of 450 (turn 3) to 110 of 450 (turn 4), in one pair of turns 39 of 90. The median length is 8.8 to 10.2 s.
+**These lengths come from test_combat's stand-in clips** (attack 1.0 s, death 2.5 s for every unit), not from the units' own; what the product does in these fights has not been run. On 5609's 74 recorded fights with 0 to 5
+deaths, the same kind of clips put main's End a median 1.5 s (Warrior, 50) and 1.9 s (Swordsman, 24) after stock's, while the last death falls about 0.1 s before stock's: that offset lies after the last death.
+
+**(3) The limit itself** `[C, combat-choreography.md 4.2, 5.3, 13.4]`, nothing new read. 12.0 s on the simulation's own clock; 20.0 s as soon as one figure of any participant is an air figure; nothing else changes the number.
+- At the limit a dying figure is removed at once, every other figure is forced to its end state and refaced, and the simulation ends; a planned death not yet played is then not shown as a fall `[I]` (the DLL has already taken it).
+- Longer: only in wall time. The clock adds at most 0.2 s a frame, so frames over 0.2 s stretch it. Within the limit the fight cannot end while the attacker or the defender has a planned death or an owed hit open.
+- Shorter: the fight ends by itself when nothing is left to do, or at once when the attacker's or the defender's model is gone.
+- No rule was found that speeds the fight up as the limit comes near.
+
+**(4) Stock kills a full foot unit in 5.6 to 8.1 s and does not reach the limit** `[L]` (2026-12-23 00:52-00:55 EST, the last 12 fights of ticket 5963's session: copy c5h-a, EXE build 4390913, patch off, VP 5.4.8; `stock-setl.csv`).
+An undamaged barbarian Spearman, killed by one attack (12 of 12), the attacker losing nobody; the units, directions and rules were fixed beforehand. The 12 fights stand on **7 sets of places**, not 12.
+*Corrected 2026-12-23 (impl-5994, recount by sets of places, 18.142): replaced "No two fights of one attacker stand alike at phase 3 (`same5981.py`): 12 independent cases", which compared figure 1 with figure 1; under other numbers the same places are taken.*
+
+| attacker | fights | end, s | last death, s | re-lays itself |
+|---|---|---|---|---|
+| Spearman, 12 standing, turned away | 5 | 6.43, 6.50, 6.83, 6.93, 8.13 | 4.13 to 5.77 | yes, all |
+| Spearman, 8 standing, turned away | 4 | 5.87, 6.33, 6.60, 7.13 | 4.00 to 4.63 | yes, all |
+| Spearman, 12 standing (control: route S never at the limit there) | 1 | 6.07 | 3.80 | yes |
+| Swordsman, 12 standing (control) | 2 | 5.63, 6.27 | 3.80, 4.10 | no |
+
+Fewer attackers do not make stock slower. The last death is followed by 1.6 to 2.5 s. In every one of these fights 4 to 12 figures still move in the last 0.2 s: also an ordinary stock fight ends while survivors are on their way.
+In the same shapes the stand-in cells of (2) have medians of 9.0 to 10.0 s (12 standing) and 11.2 to 12.0 s (8 standing); not comparable, see (2).
+
+**(5) Where stock does stand still to the limit** `[L]`: two other fights of that session, against 3 and 1 standing defenders. No strike begins, no planned death is played (5 / 2 and 4 / 1 planned), phase 4 never starts, nobody moves
+after 2.3 and 3.2 s, and the fight ends at 12.00 s. After 2.4 s no attacker takes an enemy target again; why is not known. A known behaviour of stock, not of ours (the MC, 2026-12-23). Facts for ticket 5964: `server/evidence/5981/stalls-for-5964.md`. The session's fights were chosen for few defenders, so 2 of 148 is no rate.
+Of the stock foot, rider and city-attack fights at 12 s whose course was recorded (these two, W348's six, 5156's Mobile SAM) none is a long kill that is cut; the one of W24's 151 (18.2) has no record of its course.
+
+**(6) Route S with the product's clips is too slow here, by the killing** (2026-12-23, 18.142: only where the defender stands askew to the attack) `[C]` (2026-12-23 01:07 EST, GAP START #56477; `trigger_scene --product`, the same units, damages and headings, formation seeds 1-3, 36 runs a build, all OK;
+main at a33da6605d, exe SHA-256 78380647...; `verdict-main.txt`, `runs-main.csv`, `phases.csv`, `killspan.txt`). **By the rule written before the fights: NOT DECIDED**: it needs 3 cases with 12 and 3 with 8 standing, and there are 2 and 2 sets of places. The numbers point one way: route S ends later in 4 of 4 sets, median 3.87 s, last death 4.18 s.
+*Corrected 2026-12-23 (impl-5994, recount by sets of places, 18.142): replaced "question 1 (stock at the limit) NO, question 2 (pace) TOO SLOW, outcome a fix ticket", which counted 5 and 4 cases. Asked anew on fresh sets: 18.142.*
+
+| case | stock's end, s | route S's end, s (median of 3) | stock's last death, s | route S's last death, s |
+|---|---|---|---|---|
+| Spearman 12: L01, L02, L03, L04, L09 | 8.13, 6.93, 6.83, 6.50, 6.43 | 9.07, 12.00, 7.67, 12.00, 9.50 | 5.77, 4.50, 4.57, 4.13, 4.23 | 6.67, 11.33, 5.27, 11.40, 6.93 |
+| Spearman 8: L05 to L08 | 5.87, 6.33, 7.13, 6.60 | 9.53, 9.77, 11.60, 10.73 | 4.27, 4.00, 4.63, 4.23 | 6.87, 7.93, 9.07, 9.03 |
+| controls: L10, L11, L12 | 6.07, 5.63, 6.27 | 5.93, 7.10, 8.57 | 3.80, 3.80, 4.10 | 3.43, 4.97, 5.77 |
+
+- The nine turned fights (4 sets of places): route S's end is a median 3.67 s later (0.83 to 5.50), later in 9 of 9; none of the 27 runs is as quick as its stock fight. 6 of the 27 reach the 12 s limit, 5 of them with one death not shown. So the 333 cells of (2) are no artefact of the stand-in clips.
+- Where the time goes (medians, stock / route S): way to the first strike 1.20 / 1.03 s, first strike to first death 0.37 / 0.40 s, **first to last death 2.73 / 6.47 s**, last death to the end 2.37 / 2.40 s. The walk home and the general offset of (2) have no part in it.
+- About the same number of strikes (13 / 12), but fewer at a time: between the first and the last death 38 % of stock's standing attackers are in a strike and 50 % stand; in route S 20 % and 77 %.
+- First place to look `[I]`: `CombatParams::melee_waves_front4` (5190): after the first landing only attackers without an own figure in front take a target. Its own comment marks it as inferred ("stock's phase-4 front not read per figure"). Not tried.
+- 5591's branch (d87bf761ca, with 5964's fix; exe 354e1a3b...; `verdict-b5591.txt`) changes nothing here: the killing takes the same 6.47 s, the end comes 0 to 0.3 s earlier, 5 of 27 runs at the limit. It is not the cure.
+
+**(7) Not shown by any record:** what a player sees in stock when a walk home is cut (the recorded stock fights at the limit stand still). Also open: other defenders, other maps, attackers that lose figures, and how often a full unit dies in one
+attack. The text for the fix ticket: `server/evidence/5981/fix-ticket.md`.
+
+### 18.140 Stock against 1-3 standing defenders: 1 to 4 figures strike before the first landing, whatever main's front says (it lets 3-6 go), but no simple rule gives the count; the front of 4 on 12 on 12 fights with 1 to 4 deaths is NOT DECIDED (corrected 2026-12-23: 8 sets of places, not 24); stock itself stalls to the 12 s limit in 2 of 84 small melees (impl-5963, ticket 5963, 2026-12-23)
+
+Recording and reading only, no combat code. Plan, reading rule and limits were written and pushed before the first fight (`server/evidence/5963/PASS.txt`,
+last change 2026-12-22 20:54 EST); reader `read5963.py`, tables `fights.txt`, `fights.csv`. Marks as in 18.128.
+
+**The record** `[L]` (2026-12-23 00:15-00:56 EST, desk 0136 START #56402; c5h-a, mods548, EXE 4390913, VP 5.4.8 with the -ia DLL e96457fd, patch off,
+hidden; save copy of REL548-TINY_0008; every step exit 0, the copy back by hash; raw record outside git, `C:/c5-64bit-work/5963/live/`). 136 fights of
+its own, 134 of them usable or described below, and 12 for ticket 5981 (its own section). The defender was damaged by script to 3, 2 or 1 standing figures of 12
+(damage 77 / 85 / 95), its strength searched for the wanted deaths as in 18.128. Many attackers first walked one or more plots, because fights of one unit
+and direction stand 0.00 units apart at phase 3's start (121 comparisons in 5681's record) and Warrior and Swordsman stand on the same places (0.64 units rms):
+**5681's 56 fights are only 12 cases on 6 sets of places.** 102 of 102 walked attackers were drawn turned, so walking them in gives new geometries, but only 9 sets of places for one pair of formations (18.142).
+
+**Small groups, foot melee** (12 attackers at full health against a Spearman; F = Warrior, H = Swordsman on other places, held out):
+
+| set, standing | fights | strikers before the first landing, mean (values: count) | main's cone front, mean | strikers in all | first landing, s | length, s (median) |
+|---|---|---|---|---|---|---|
+| F, 3 | 17 | 2.47 (1: 3, 2: 5, 3: 7, 4: 2) | 4.65 | 6.18 | 1.07 | 7.67 |
+| F, 2 | 12 | 2.08 (1: 1, 2: 9, 3: 2) | 4.58 | 6.33 | 1.15 | 8.38 |
+| F, 1 | 12 | 1.25 (1: 9, 2: 3) | 4.58 | 6.00 | 1.13 | 8.25 |
+| H, 3 | 18 | 1.67 (1: 9, 2: 6, 3: 3) | 3.72 | 5.11 | 0.73 | 6.42 |
+| H, 2 | 12 | 1.42 (1: 7, 2: 5) | 3.83 | 5.33 | 0.85 | 6.62 |
+| H, 1 | 11 | 1.00 (1: 11) | 3.64 | 5.18 | 0.97 | 6.80 |
+
+(landing: median from phase 3's start, as is the length. The kill known before, 2 standing, 1 striker, 2 in all, 3.93-4.03 s, is at the low end of all three.)
+
+**Verdict (a), by PASS.txt: NO RULE CAN BE DERIVED.** 41 + 41 fights, 41 + 35 distinct cases (30 + 27 needed), no place shared. Mean |rule - stock| per case,
+in brackets with 3 / 2 / 1 standing; the limits were 0.50 in the mean and 0.75 in each bracket, on F and unchanged on H:
+
+| rule | F | H |
+|---|---|---|
+| main's cone front (18.127) | 2.66 (2.29 / 2.50 / 3.33) | 2.37 (2.08 / 2.42 / 2.64) |
+| **min(4, standing): the best on F** | 0.46 (**0.76** / 0.25 / 0.25) | **0.66** (**1.33** / 0.58 / 0.00) |
+| always 1 | 1.00 (1.47 / 1.08 / 0.25) | 0.37 (0.67 / 0.42 / 0.00) |
+| standing - 1, at least 1 | 0.73 (0.82 / 1.08 / 0.25) | 0.37 (0.67 / 0.42 / 0.00) |
+| planned deaths, 1 to 4 | 0.68 (1.06 / 0.58 / 0.25) | 0.43 (0.83 / 0.42 / 0.00) |
+| standing in a kill, else standing - 1 | 0.59 (0.82 / 0.58 / 0.25) | 0.43 (0.83 / 0.42 / 0.00) |
+| defenders that are the nearest of some attacker | 0.61 (0.76 / 0.75 / 0.25) | 0.31 (0.67 / 0.25 / 0.00) |
+| the smaller of main's front and standing | 0.46 (0.76 / 0.25 / 0.25) | 0.66 (1.33 / 0.58 / 0.00) |
+| always 4 | 2.00 (1.53 / 1.92 / 2.75) | 2.63 (2.33 / 2.58 / 3.00) |
+
+- min(4, standing) misses on F by 0.01 with 3 standing, and clearly on H (0.66 against 0.50; 1.33 against 0.75). The limits stay as written; no ticket follows.
+- Every rule but "always 4" is far nearer to stock than main's front, which lets 2 to 3 figures too many strike. So a bound by the standing defenders would
+  bring route S nearer in this count `[I]`; it is not derived, because a rule picked now would be picked by these numbers.
+- Strikers in all: planned + 1, planned, 2 x planned and standing all miss (best 3.05 on F against a limit of 1.00): stock lets 4-8 figures strike even one figure, planned to die or not.
+- `[I]`, seen after the numbers: the Swordsman lands sooner (0.73-0.97 s against 1.07-1.15 s) and has fewer strikers before that. The count is probably not a front
+  size but "who gets there before the first blow lands"; a next try should model arrival times, on fresh fights.
+
+**Stock stalls** `[L]`. Two small fights never reach phase 4 and end at the 12 s limit (12.00 s): F-3-2-0 (Warrior, 3 standing, planned deaths 5 / 2) and
+H-1-1-1 (Swordsman, 1 standing, 4 / 1); the 6th and 56th of the record, found by impl-5981 too. Nobody strikes (state 10 never entered), no planned death is done, every attacker
+stops, and the last lines are one or two attackers without a target switching between states 1 and 2 four times a second until the end. The DLL's
+damage was right in both. None of 5681's 56 fights and none of set B does this. PASS.txt leaves both out (no landing, so no count). **With them counted as 0 strikers**
+(`read5963.py stalls`) min(4, standing) is 0.52 (0.89 / 0.25 / 0.25) on F and 0.67 (1.33 / 0.58 / 0.08) on H, main's front 2.74 and 2.44:
+**the same verdict either way.** Verdict (b) does not contain them. Why stock stalls is not read. Route S must not copy it.
+
+**Verdict (b), by PASS.txt: NOT DECIDED**: the 36 fights stand on 8 sets of places, 18 were needed; 6 of the 8 are new against 5681 and W248.
+*Corrected 2026-12-23 (impl-5994, recount by sets of places, 18.142): replaced "THE FRONT OF 4 (18.127) IS WORTH LANDING IN THE RECORDED SCOPE ... on 36 fresh fights = 36 cases on 24 sets of places (27 and 18 needed; each 12.9-26.2 units rms from its nearest older fight, 3.0 needed)", which compared places figure by figure.*
+The numbers still point the same way: with one vote a set the distance in strikers falls from 1.110 to 0.644 and in length from 1.592 to 1.371 s (median), 5609's three conditions hold, on the 6 new sets alone too. But "always 3" (0.696) and
+"always 4" (0.738) do nearly as well in strikers. The scope: 12 on 12, foot melee, 1-4 planned defender deaths, no kill. 5609's three conditions word for word, the cut fixed before the fights `[L stock, C route S]`. Route S's side: test_combat's fixture at commit 9398ce833, seed 1, both fronts in one build (desk GAP
+START #56466; `judge5963.sh`, `setB.csv`). Distance = |route S - stock| per fight; the last column is 5609's older 70 fights with at most 4 deaths, seen before:
+
+| | stock, mean | main, mean | front of 4, mean | distance main | distance front of 4 | fights nearer: main / 4 / equal | older 70: main / 4 |
+|---|---|---|---|---|---|---|---|
+| strikers before the first landing | 3.25 | 2.61 | 2.97 | 1.083 | **0.611** | 4 / 17 / 15 | 1.343 / 0.671 |
+| strikers in all | 7.08 | 5.06 | 4.67 | 2.472 | 2.472 | 14 / 12 / 10 | 2.186 / 2.343 |
+| length, s | 3.824 | 5.473 | 5.124 | 1.649 (median 1.750) | **1.300** (median 1.267) | 8 / 25 / 3 | 1.618 / 1.270 |
+| last death, s | 1.865 | 1.533 | 1.362 | **0.397** | 0.517 | 27 / 6 / 3 | 0.305 / 0.424 |
+
+(1) nearer in strikers before the landing: yes. (2) median length not farther: yes. (3) no fight over 0.5 s farther in length: yes, the largest is 0.300 s. (These three are over the 36 fights.) What a reader must know beside them:
+- **The length half leans on the fixture.** Under main it ends after stock in 36 of 36 fights, so "nearer" means "shorter" (18.127's weakness). With a constant c taken off both arms
+  (after the numbers) all three conditions still hold at c = 0.5 and 1.0 s; at 1.25 s (3) fails in 4 fights, at 1.5 s (2) fails too. The striker half does not depend on it.
+- The last death moves away from stock (0.397 to 0.517 s), strikers in all do not improve, and 8 of 36 fights end later than under main (at most 0.300 s).
+- Both fronts are of 9398ce833, before 5528's walk home (18.136); current main was not measured.
+- test_combat itself exits 1 there, by two of 5609's own cases (345 checks: the made kills and the grid that ask for no later end anywhere; 18.127's
+  "no scope is free of later ends"). They do not touch the 72 lines read here, but the tests must be settled with the scope when it lands.
+
+**Follow-up**: 5989 waits for 18.142, which asks how many and who apart, on another pair.
+*Corrected 2026-12-23 (impl-5994, recount by sets of places, 18.142): replaced "land the front of 4 in exactly this scope, as its own ticket, with the length measured again on current main before it is switched on".*
+
+**Other kinds** (description, 2-6 fights each) `[L]`:
+- Knight x Spearman (5 riders, 3 / 2 / 1 standing, killed; 6 fights): no striker before the landing, 2-3 in all, first landing 1.67-1.73 s, length 4.13-6.67 s.
+- Swordsman x Archer (3 / 2 / 1 standing, killed; 6) and Warrior x Catapult (4): **type 4, no phase 3 at all**; phase 4 at 1.63-1.87 s (Archer) and 3.13-3.43 s (Catapult) of
+  the fight, 1-3 different attackers strike, one after the other (one Swordsman strikes five times against one Archer), end at 5.70-9.30 s. The phase-3 front does not touch them.
+
+**The kept records** hold 16 older fights with 1-3 standing defenders (`scan5963.py`, 14 records): 13 ranged or gun (type 1), and the one kill three times on the same dice.
+
+**Not proven** `[I]`: other defenders and formations, fewer than 12 attackers, damaged attackers (all by plan); that a scripted damage leaves the same figures standing as
+fought damage does; the cause of the stalls and of the count; VP 5.5.1 and the newer EXE build (D202).
+
+### 18.141 Who takes a target after the first landing: no rule can be derived from the kept records; route S's own front test is the best of 16 candidates in the long kills and worse than no test elsewhere; with `melee_waves_front4` off route S kills too fast instead of too slowly; lead: in the long kills stock's strikers go on past an own figure in front (impl-5991, ticket 5991, 2026-12-23)
+
+Reading only, no code; the fix is 5992. Files: `server/evidence/5991/` (`RULE.txt`, pushed before any figure was read; reader `targets5991.py`; README). Marks: `[L]` stock's records (EXE build 4390913, patch off), `[C]` this
+repository's code or an offline run, `[I]` a reading. The question comes from 18.139 (6): is `melee_waves_front4` (5190) stock's rule from the first landing on?
+
+**Words.** A figure *takes a target* when its target field changes from none or an own figure to an enemy figure and keeps one for 0.10 s or strikes. It is *free* when it stands without one. *In front* (F1) is route S's own test: a standing own
+figure within 14 units and 60 degrees of the way to the nearest standing defender figure. A rule's error is the mean of (share of stock's takes it forbids) and (share of moments it allows in which the figure takes nothing for 0.30 s), per
+case. Derived on 5681 and W248 (62 fights, 3 sets of places); judged on set L of 5963's session (12 fights, 7 sets, 12 of 12 killed, the attacker loses nobody); set B (36 fights, 8 sets, 1 to 4 deaths) could only withdraw a verdict.
+*Corrected 2026-12-23 (impl-5994, recount by sets of places, 18.142): replaced "12 cases", "12 fights = 12 cases" and "36 cases". By sets both verdicts stay: (a) best error 0.271 against 0.20, (b) UNDECIDED. The errors below are the old means over 12, 12 and 36; by sets F1 has 0.456 / 0.188 / 0.626 and "always" 0.272 / 0.474 / 0.292.*
+
+**A correction to a common reading** `[L]`: stock's attackers go on taking targets and striking after the defender's planned deaths are done, as long as their OWN planned deaths are open: in 5681 and W248 most strikes after the landing (219 of 254) fall there. Route
+S's gate is the opponent's need alone (18.103 (1)). The window read is therefore "either side's deaths open". It was changed so after a first look at the derive half, before the held-out halves (`RULE.txt`, addition 2).
+
+**(a) No rule can be derived.** The best candidate on the derive half has 0.267; the limit was 0.20.
+
+| rule: a free figure may take a target ... | derive | set L | set B |
+|---|---|---|---|
+| always | 0.268 | 0.472 | 0.293 |
+| **only without an own figure in front, route S's test (F1)** | 0.461 | **0.207** | 0.622 |
+| the same with 30 degrees | 0.357 | 0.360 | 0.430 |
+| only with a free lane 8 units to each side | 0.910 | 0.210 | 0.819 |
+| only if a defender figure is still unclaimed | **0.267** | 0.531 | 0.293 |
+| only within 16 units of a defender figure | 0.841 | 0.314 | 0.736 |
+| only the 4 nearest, on current places | 0.730 | 0.458 | 0.647 |
+
+(The other nine are in `derive.txt`, `held-L.txt`, `held-B.txt`.)
+
+**(b) Route S's front test after the landing: UNDECIDED** by the rule's words. In set L it is the best candidate and nearer to stock than "always" in 12 of 12 fights (7 of 7 sets of places), yet 36 % of stock's takes there happen with an own figure in front (0.25 would refute it, if such
+figures also took targets at half the rate of the others: they do not, 0.38 against 11.71 a free second, one fight with enough time). On the derive half and set B it is worse than "always".
+
+**Leads, seen after the numbers; not results:**
+- **In the long kills those who have struck go on, the others do not join** `[L]`. Set L: 99 of 101 free takes by a figure that had struck lead to a strike within 1.5 s, 27 of them with an own figure in front; 0 of 37 takes by a figure that had not. The strikes after
+  the landing are 99 repeats and 18 first ones, and 17 of those 18 had their target since before it.
+- **Where the attacker loses figures this does not hold** `[L]`: in 5681 / W248 196 of 254 strikes after the landing are first strikes, in set B 135 of 183.
+- **Route S loses its strikers** `[C]`. Nine turned cases: as many strikers (4.8 in stock, 4.4 in route S) and strikes (12.9, 12.0), but the busiest strikes 3.1 times in stock and 6.5 times in route S; the time from one strike to the same figure's next is alike (median 1.20 and
+  1.10 s). 88 % of stock's strikes are followed by another of the same figure within 1.6 s, 70 % of route S's; in 38 of the 75 that are not, the figure waits until the fight ends.
+- **The proposal** "F1, but a figure that has struck is exempt" scores WORSE than F1 on set L (0.301 against 0.207): it misses fewer takes (16 % against 36 %), but also frees struck figures that stock leaves standing, mostly late in the fight. A lead for 5992, not a rule. (2026-12-23, 18.142: with a reach of 16 units it passes on fresh fights.)
+
+**(c) The switch off, one offline run: PART OF THE CAUSE, and no fix by itself** `[C]` (2026-12-23 01:49 to 01:53 EST, START #56538; `spoil.txt`). A test copy of trigger_scene of main a33da6605d with the block of `switch5991.txt`, 9 turned cases x 3 seeds; with the variable
+unset all 135 files equal 5981's runs byte for byte. Medians over the 9 cases:
+
+| | stock | main | switch off |
+|---|---|---|---|
+| first to last death, s | 2.73 | 6.47 | **1.27** |
+| end, s | 6.60 | 9.77 | 5.30 |
+| attackers striking at a time | 4.1 | 1.9 | 6.8 |
+| strikes | 13 | 12 | 13 |
+| different strikers | 5 | 4 | **12** |
+| strikes of the busiest | 3 | 6 | 2 |
+| waves (0.5 s apart) | 3 | 8 | 2 |
+| strikes after the landing with an own figure in front (F1) | 22 % | 0 % | 33 % |
+| the same, an own figure in the lane to the defender | 11 % | 0 % | **64 %** |
+| runs that pass within 4 units of an own figure | 0 % | 78 % | 92 % |
+| of 27 runs: at the 12 s limit / with a death open | - | 6 / 5 | 0 / 0 |
+
+- The distance of the killing span to stock falls from 4.00 to 1.40 s (65 % of the gap; 1.0 s was asked for "the cause"), and it changes sign: route S then kills too fast. With 12 standing it needs 0.97 to 1.27 s (stock 2.57 to 4.00), with 8 standing 2.20 to 2.33 s (stock 2.47 to 2.97).
+- What it spoils, against stock: every one of the 12 figures strikes, and two strikes in three go through a lane in which an own figure stands. In runs close past own figures main is already far from stock (78 % against 0 %); the reason was not looked at.
+- **The front test does stop figures that have struck.** On main 281 strikes end with deaths open: 175 go on at once, 31 run on at once to a new target, 75 are stopped with an own figure in front by combat.cpp's own test (62 stand, 13 run without a target). *Corrected 2026-12-23 (impl-5992): replaced "106 are held, 75 of these (71 %) with an own figure in front"; the reader counted only a strike within 0.2 s as going on, and these 31 charge in the step their strike ends.* Of the 1,728 s in which the test holds a standing attacker back, 321 s (19 %) fall on figures that
+  have struck, the rest on figures that never have.
+- So main is too slow because too few go on, and the switch off is too fast because everybody joins. The exemption of figures that have struck lies between the two `[I]`; it was not run.
+
+**What 5190 introduced the test for** `[C, 18.103]`: not for a picture fault. No note names figures striking through their own men. It makes the second wave: without it the attackers struck 11.49 times a fight in one wave (5188's Swordsmen; stock 7.42, with it 5.54),
+and the melee phase was main's of that day again.
+
+**5989 and 5992 as one rule** `[I]`. They do not contradict each other: 5989 chooses once, on the places at phase 3's start, who strikes before the first landing; 5992 says who strikes after it. "Those chosen before the landing go on; another comes up when nobody stands in front
+of it" would be one rule with two phases and fits set L. But no fight lies in both scopes (5989: 1 to 4 deaths, no kill; set L: 12 deaths), and in fights like 5989's most strikes after the landing are first strikes, so the second phase must not shut the others out there. The
+front of 4 must not be carried past the landing: on current places it does little better than "always" in set L (0.458 against 0.472) and far worse in the other two halves.
+
+**No kept record can test the proposal fresh:** of all records still on disk only set L has a type 2 attacker that loses nobody. A plan of 18 fights with 5963's tools, about 10 min: `server/evidence/5991/plan-5992.txt`, `plan5991.py` (not fought).
+
+**Not proven** `[I]`: why stock's back figures take a target and do not strike in set L; other pairs than Warrior, Swordsman and Spearman on a Spearman; VP 5.5.1 and the newer EXE build (D202); nothing was looked at in a live route S game.
+
+### 18.142 34 fresh stock fights: the front test's exemption that passes (a figure that has struck goes on while a defender figure is within 16 units); nearness says who strikes before the landing on a second pair too, a fixed 4 is not settled; route S is slow in long kills only where the defender stands askew to the attack; case counts of 18.139 to 18.141 corrected (impl-5994, ticket 5994, 2026-12-23)
+
+Recording and reading only, no code. Files: `server/evidence/5994/` (`RULE.txt` and the 34 fights pushed at 5020696c9 before the first fight, `judged.txt`, `RECOUNT.txt`, `recounted.txt`). Marks: `[L]` stock's records, `[C]` this repository's code or an offline
+run, `[I]` a reading. The record: 2026-12-23 02:51-03:02 EST, START #56606, c5h-a, EXE build 4390913, VP 5.4.8, patch off, hidden; all 34 fights played, every step exit 0, the copy back by hash; raw record outside git, `C:/c5-64bit-work/5994/live/`.
+
+**(1) What counts as a different case** `[L]`. 5963, 5981 and 5991 compared figure 1 with figure 1. Two fights can take the same places under other figure numbers, so cases are counted as **sets of places** here: the same numbers standing, each side within 3.0 units rms
+under the best pairing. A set is fixed by the units' formations, how many stand, and two headings against the attack direction, each modulo 3 (half a turn moves the formations met here by 2 to 3 units only; the Pikeman's by 7, so it would have more).
+- One pair of formations has **9 sets**. All 9 of Warrior or Swordsman on Spearman are on record (98 fights); more fights of that pair, or turning the defender, add none. A Spearman attacker re-lays itself: 3 sets for each number standing.
+- 5681 and W248: 62 fights, 3 sets. 5963's set B: 36 fights, 8 sets, 6 of them new. Set L: 12 fights, 7 sets. Inside a set at most 2.66 units, between sets at least 6.74.
+- By their own rules 5963's verdict (b) (18 sets asked) and 5981's (3 and 3 asked, 2 and 2 there) are therefore NOT DECIDED; 5991's two stay as they were. Corrected in 18.139 to 18.141. The questions were asked anew, with new limits, on fresh fights:
+
+**(2) Who strikes again after the first landing: X2 PASSES** `[L]` (12 fights, 11 sets that set L does not have; 8 to 12 deaths, the attacker losing nobody). W = share of the strikes' ends (108, of which 14 are followed by standing) that a rule gets wrong; E = 18.141's error over all free figures.
+
+| rule: after the landing an attacker may take a target ... | W | E |
+|---|---|---|
+| only with no own figure in front (F1, main) | 0.222 | 0.216 |
+| always | 0.104 | 0.468 |
+| X1: F1, but a figure that has struck in this fight is exempt | 0.104 | 0.244 |
+| **X2: F1, but a figure that has struck is exempt while a standing defender figure is within 16 units** | **0.127** | **0.215** |
+
+- X2 meets every limit set before: W at most 0.18, 0.096 below F1 (0.08 asked), better in 8 of 11 sets and worse in 1, E no worse than F1's. It passes with any one set left out too. The margin over F1 is small.
+- X1 is UNDECIDED: better in 7 sets, 8 were needed, worse in 3. Its W is lower than X2's; it fails on the count of sets.
+- The others do not join: 3 of 111 strikes after the landing are first strikes with a target taken after it.
+- **Input for 5992: X2, for foot fights with 8 or more planned defender deaths and no loss of the attacker.** Elsewhere it is not shown. It was not run in route S. (2026-12-23: run in route S, it changes nothing there and was not accepted: 18.145.)
+
+**(3) Is route S too slow in long kills? By the rule neither "too slow" nor "as stock"; it depends on how the defender stands** `[L stock, C route S]`. Ten fresh Spearman kills (12, 10, 8, 7 standing) against `trigger_scene --product`, main a33da6605d (exe SHA-256 78380647...), seeds 1-3, median (30 runs,
+START #56610). Stock never reaches the limit (6.33 to 7.77 s). On the 7 sets that no fight of 5981 stands on route S's end is a median 1.40 s later, its last death 1.20 s, but later in only 4 of 7 (three quarters asked): OTHERWISE.
+- **The split, seen after the numbers.** Route S's last death minus stock's, all 22 fights that have a route S run (5981's 12 and these 10; units made by script face south-east):
+
+| attack direction (0 to 5) | the defender stands | fights | median, s | range, s |
+|---|---|---|---|---|
+| 2, 5 | square to the attack (facing or back) | 7 | -0.27 | -0.73 to +0.67 |
+| 0, 3 | 60 degrees askew | 5 | +1.67 | +0.70 to +4.43 |
+| 1, 4 | 60 degrees askew, the other way | 10 | +2.71 | +0.90 to +7.27 |
+
+- It holds for each number standing (12, 10, 8, 7). So **18.139 (6)'s "route S is too slow here" is true for the askew defender only.** 5981 could not see it: its one square fight with a Spearman (L10) had been set apart as a control beforehand, because route S did not reach the limit there.
+- `[I]` The front test fits as a cause: its W in the Spearman kills is 0.10 on the three square sets and 0.34 on the four askew ones. Not tested by a run. A fix for 5992 has to speed up the askew fights **and leave the square ones alone**.
+- Not known: whether it is the defender's heading alone. The Spearman attacker re-lays itself, so only the defender's heading differs there; the two Swordsman fights (askew, +1.17 and +1.67 s) agree.
+
+**(4) Who strikes before the first landing, and how many: a second pair** `[L]`. Samurai on Spearman, 12 on 12, 1 to 4 planned deaths, all 9 sets of the pair, two fights each, none of them on record before (the Samurai's formation stands 8 to 10 units from the others).
+
+| | Warrior, Swordsman on Spearman (set B, seen before) | Samurai on Spearman (fresh) | by the rule |
+|---|---|---|---|
+| WHO: of stock's N strikers, share among the N figures nearest the defender (chance) | 0.83 (0.27) | **0.85** (0.31) | **NEARNESS HOLDS**, in 9 of 9 sets |
+| HOW MANY: stock's mean | 3.26 | 3.72 | |
+| "always 4" is off by | 0.738 | 0.389 | UNDECIDED: 0.222 better than main's cone, 0.25 asked |
+| "always 3" is off by | 0.696 | 0.722 | FAILS |
+| main's cone count is off by | 1.127 | 0.611 | |
+| both together, common / all: 3 nearest, 4 nearest, main's cone | 0.66, 0.63, 0.41 | 0.76, 0.71, 0.43 | BETTER than the cone |
+
+- **Who is settled for two pairs, how many is not.** The count goes with the unit: Warrior 3.66, Samurai 3.72, Swordsman 2.56 (98 and 18 fights). "Always 4" beats the cone's count on the new pair only through one set of nine; without it they are level.
+- **Input for 5989: the strikers are the attackers nearest a standing defender figure; the number is open.** (2026-12-23: 18.144 tried two rules for the number on two more units; neither passed.) A fixed 4 fits Warrior and Samurai and is too many for the Swordsman. Lengths were not judged here; 18.140's caveat stays.
+
+**(5) Stock's attackers go on while only their OWN deaths are open: HOLDS** `[L]` (18.141's statement, now on fights made to test it). In the 16 Samurai fights where, after the landing, the defender's deaths are done and the attacker's stay open for 0.30 s or more (0.43 to 1.10 s), attackers begin strikes or take targets in 15 (0.94 by set, 9
+sets). No attacker begins a strike once both sides' deaths are done. Route S's gate is the opponent's need alone (18.103 (1)).
+
+**Not proven:** other defenders than the Spearman; the count's cause; VP 5.5.1 and the newer EXE build (D202); X2's effect in route S; nothing was looked at in a live route S game.
+
+### 18.143 Route S's units end a fight in their stock places: a unit that re-laid itself stays on its line, the target of a volley turns to the shooter, and two figures no longer wait for each other: `CombatParams::walk_home_relaid`, `walk_home_turned_ranged`, `walk_home_shooter_stays`, `wave_front_nearer` (impl-5591, tickets 5591, 5968, 5964, code and offline runs 2026-12-22 and 2026-12-23)
+
+The code phase of 18.133 and 18.137. Four switches (D255: library only, on by default, each off = the rule before it), each can go alone. Marks: `[L]` stock
+records named in 18.133 and 18.137, EXE 4390913; `[C]` read in code or the EXE; `[M]` run offline on this branch. **Nothing here was seen live in the game with the patch.**
+Evidence, limits written before the runs, and scripts: `render/evidence/0042/5591/` (`rule-early.txt`, `early*-summary.txt`, `p1-`, `p2-`, `p3-`, `p4p5-summary.txt`).
+
+| switch | on | off (main before) | rests on |
+|---|---|---|---|
+| `walk_home_relaid` (A) | a side that re-laid itself in phase 1 has its home places on the RE-LAID line and keeps that heading; it stands when nobody fell | it ran back to its start slots and looked the old way | 19 of 19 volleys, 1 melee without a death, 24 of 24 survivors of three melees with deaths `[L]` |
+| `walk_home_turned_ranged` (D) | the target of a ranged attack walks to its slots turned by the exact bearing to the shooter, deaths or not | it kept its start slots | 18 of 18 in line, 12 of 12 off the line `[L]` |
+| `walk_home_shooter_stays` (S) | a side that can shoot, did not re-lay itself and lost nobody stays where it fought | in melee it walked to turned slots | **the EXE read alone `[C]`: no stock record holds a case in which this switch changes anything** |
+| `wave_front_nearer` (5964) | an own figure holds another back only when it is nearer to that enemy | two figures on either side of the last defender each waited for the other, and the fight stood to its 12 s limit | the rule is ours, a fix; no live report of the stall is known, and no claim that players met it |
+
+A, D and S leave out fights with a city, a ship or an aircraft (no record). Without a switch: `WalkFacings::keepTurned` holds any yaw, not only the six facings (K), the kept heading is laid at once also while the
+unit's view is held (`applyKept`), and a unit not drawn in the frame before starts its next fight from the kept heading (`tableInput`). By reading, a unit held after a melee was laid at its old facing until its figures arrived; the red copy "view"
+(that line taken out) shows a run of 3.17 units a frame after the End, 10.00 from the end place, and the branch 0.00 `[M]`.
+
+**What the runs show** `[M]`
+| question | result |
+|---|---|
+| hits, deaths and every time before a side's first finished figure, switches on against off | 0 of 24,243 fights differ (and 0 of 49,500 fresh ones, A) |
+| A: 20 recorded re-laid sides without a death | 0 walkers in 20 (main: walkers in 18) |
+| A: three recorded melees with deaths, off stock's places | 0.46, 0.55, 0.60 units (main 22.0, 19.1, 20.4) |
+| A: fresh layouts, a re-laid side with nobody dead or with the last figures dead | it ends on its re-laid places in 9,756 sides without a cut walk, farthest 0.987; the 221 fights whose walk the 12 s limit cut end there too with 30 s |
+| D: 46 recorded targets | 46 on the turned places (main 4) |
+| S: 9,288 shooting sides without a reform or a death | 0 with a walker (main 1,980) |
+| 5964: two starts with 10 and 11 of 12 defenders to die | End 6.3 to 7.4 s, nothing open (off: 12 s limit, 1 or 2 deaths open); in the sweep of 96 fights 6 stalls go, 9 others change |
+| 5964: stock's 74 recorded starts | nothing changes |
+| trigger_scene's 18 runners, OFF against main | 0 files differ in 18 runners (340 programs) and in the 36 fights of the walks |
+| the same, the branch against main | 40 of 340 fights move: 37 by A alone, 3 by D alone, same hits and deaths; S and 5964 move none of them |
+
+The End moves: A's side stands instead of running (earlier) or walks another way; the target of a volley, which stood on main when it already stood on its slots, now walks, so such a fight ends up to 0.57 s later (first field), 0.03 and 0.40 s in the runners. There 8 of 340 fights end later (0.03 to 0.40 s) and 11 earlier (up to 0.37 s).
+
+**Which places: 0..m-1.** Stock's survivors take the first m places of the layout: on the re-laid sides w215u sims 1 and 4 and W210 sim 4 27 of 30 survivors stand on one of them at the End, the other 3 still walk, and none of the 10 survivors numbered m or higher is on its own place `[L]`. Route S
+had that choice before (5069, 5528). In almost every fight tested here the last figures fall, so the runs above cannot tell it from "each its own place"; two unit tests do (T3b, an input the game does not make; T3c, riders on riders that re-lay, where a middle
+figure falls in 27 of 30 fights). T3c proves our code, not stock: no cavalry on cavalry is among the records counted. Records of the Spearman kind's way home: W91 sp_warrior (derived tables, twice) and W210 sim 4 (raw, against a city).
+
+**The old test of 5151's off arm** (`fogwalk_out_off5151`, both sides on one plot): with 5964 the fight ends at frame 212 / 249 instead of 232 / 269, a shorter wait. The shipped rule (5151 on) does not move there: 205 / 240. Not claimed to be nearer to stock: no record has two sides on one plot.
+
+**The recorded pictures (RULE A, 2026-12-23, code of fe992e0d7d): counted as passed by the MC's decision (#56883) on two conditions fixed before their run and held (N0, N3 below). Two naming rules FAILED on the way** `[M]`. run_all: 4 of 4 suites.
+Every recorded frame of `C5H-0742-OVERTAKE` (450) and `C5H-5678-RIDERKILL` (150), main, the branch with its four switches off (OFF), the branch (B): OFF against B 0 of 600 differ, so these pictures say nothing about the four
+switches; RIDERKILL main against OFF 0 of 150; OVERTAKE main against OFF **20 of 450**: 1525-1535 and 1544-1552. In the server main and OFF differ by the kept heading alone (K, no switch).
+| rule (`render/evidence/0042/5591/`) | condition | result |
+|---|---|---|
+| `rule-name.txt`, pushed before its run | N0: OFF with main's two server files, so without K, is main | held, 450 of 450 |
+| | N3: K left out for the three units the program lists is main | held, 450 of 450 |
+| | N1, N5 | held; N5 says little, the list had one frame a unit |
+| | **N2, N4, N6: the listed frames are the 20** | **FAILED**: the rule took a unit's frames from the call that sets its heading, and that call changes it once; the held view then remembers it |
+| `rule-pixels.txt`, in force by a commit of 08:17:00 EST, first picture written 08:19:42 | X1, X2, X4, X5 | held; X2 in its second form, the first had failed by geometry before any picture |
+| | **X3: every differing pixel at the body or shadow of the unit named** | **FAILED**: 301 of 41,379 pixels of 1525 and 582 of 13,622 of 1544 lie outside |
+
+*Read AFTER the numbers, no rule held:* left out alone, Swordsman 1041 changes 1525-1531, Warrior 1042 1525-1535, Warrior 1040 1544-1552, Swordsman 1039 no frame; together exactly the 20 (`rulea-summary.txt`). On main the survivors walk back to
+the old layout after the End and then jump to the turned places (longest step 12.5, 25.6, 36.2 units); with K they stand, facing the opponent's centre (`after5591.py`). Of the pixels outside, all 582 of 1544 lie in 1040's
+mirror image in the sea and 214 of the 301 of 1525 in 1041's; **87 faint pixels of 1525 (x 1089-1119, y 793-814) are not explained** (`mirror5591.py`, `pixels-summary.txt`). No pixel differs in 1039's region in either frame.
+Stock: W348's record (18.121) has both units on their turned places at the removal and nothing moving from 0.2 to 12 s after; the kept layout matches that. No stock record shows these 20 frames, and nothing is claimed about them beyond that.
+How to write such a rule: `offline-scene-harness.md` 48.
+
+(5971, 2026-12-23: a re-laid side now turns by the exact bearing from plot to plot, so its kept heading is exact too; 18.151.)
+
+**Left** A ranged attacker that did not re-lay itself stays unturned after its volley; stock lays it turned some time between the End and its next order (18.133 (4)): not done. The figures still turn on arrival, stock's hold their walk heading until the End (18.133 (4)): not done, its own switch. Some long fights still run into the 12 s limit: 15 of 24,243 of the first field, on main and here; of 49,500 fresh ones 333 with A off and 283 with it on. With 30 s the 15 end by 14.8 s. Not verified: attacks on cities, ships, aircraft; the EXE build of 2026-11-19
+and VP 5.5.1; a live game.
+
+### 18.144 How many attackers strike before the first landing: neither a number by formation nor "the order of choosing" beats "always the 4 nearest" on two more units; 5989 ends without code (impl-5992, ticket 5989, reading and 30 fresh stock fights, 2026-12-23)
+
+Marks: `[L]` stock record (EXE 4390913, VP 5.4.8, patch off, hidden, one Spearman defender of 12); `[I]` inferred. Rules, limits and rivals were pushed before the fights (`task-5992-struck-figure-goes-on`, bb0bf546ed), and so was the stop: if neither
+candidate beats "always 4" by its margin, no code. Evidence: `render/evidence/0042/5989/` (`count5989/` the reading, `step5989/` RULE.txt, judged.txt, known.txt). One vote per set of places.
+
+**The reading (step 1).** The count does not go with the formation, its front rank or its spacing: Warrior and Swordsman stand on the same places, and the Warrior has at least 0.5 strikers more on 8 of 9 shared sets `[L]`. "Who arrives before the first
+blow lands", with each unit's median time from first strike to landing, failed its limits (off by 1.16; always 4 by 0.73).
+
+**The candidates (step 2).** (a) the N nearest, N by formation (Swordsman's and Spearman's 3). (b) no number: figures choose in the order of their distance, each takes the nearest defender nobody has taken, and those that arrive within the charge
+strike's own hit moment + 0.05 s after the first one strike. Rivals: always the 4 nearest, and main's cone. The Longswordsman was chosen because its charge strike lands late (0.830 s in the clip), so (b) expects about 7 there.
+
+| `[L]` | sets | stock's strikers | (a) off by | (b) off by | always 4 off by | main's cone off by | figures right, common / all: (a), (b), 4 nearest, cone |
+|---|---|---|---|---|---|---|---|
+| Longswordsman, 18 fights | 9 | 4.0 to 5.0 | 1.56 | 2.67 | 0.56 | 1.11 | 0.65, 0.61, 0.70, 0.37 |
+| Hoplite, 12 fights, 12 to 7 standing | 12 | 4 to 6 | 1.50 | 2.08 | 0.50 | 1.67 | 0.65, 0.63, 0.84, 0.62 |
+
+**Verdict: NEITHER.** (b) lets 2.7 and 1.8 too many go: a late landing does not let more figures strike, so the time to the landing is not what limits the count `[I]`. (a) lets too few go: units on the Swordsman's and the Spearman's formations do not share their number.
+
+**Seen beside it, not a verdict and not judged as a rule for code.** Over all six recorded units "always the 4 nearest" is off by 0.37 to 0.72 for five (Warrior, Samurai, Spearman, Longswordsman, Hoplite), and by 1.43 for the Swordsman, exactly as far as main's cone there; for the Spearman the cone's number is
+closer (0.59 against 0.72). By which figures strike, the 4 nearest are nearer to stock than the cone for all six. Whoever takes this up needs a ticket and limits of its own: the numbers above are now seen.
+
+**Not proven:** what sets the count; defenders other than the Spearman; mounted and ranged units; VP 5.5.1 and the newer EXE build (D202); lengths were not judged. The Longswordsman's earliest landing came 0.70 s after the first strike, before its
+clip's 0.830 s; why was not looked into.
+
+**For a reader of trigger times:** a model's trigger file is the one its `.fxsxml` names, not one called after the model; `count5989/clips5989.py` reads them from the player's own install into a work folder (no table is committed, D83).
+
+### 18.145 Letting a figure that has struck go on past its front figure does nothing in route S: 80 of 81 long kills keep every step; route S's lag goes with too few strikers BEFORE the first landing (impl-5992, ticket 5992, offline runs 2026-12-23)
+
+Marks: `[M]` offline runs of `trigger_scene --product` on main 5591 (3d3cef4521) and later; `[L]` stock records of 18.139 and 18.142 (EXE 4390913, VP 5.4.8, Spearman defending); `[I]` inferred. Rule and limits pushed before any build. Evidence:
+`render/evidence/0042/5992/` (`RULE.txt`, `judged.txt`, `why.txt`). The code is not on main; it stays on the branch `task-5992-struck-goes-on-b`.
+
+**What was tried:** 18.142's X2, the rule that passed on stock's records: from the first landing on, an attacking figure that has struck may take a target although an own figure stands in front of it, while a standing defender is within 16 units; only with 8 or
+more planned defender deaths and no loss of the attacker. 27 fights in scope on 18 sets of places, 3 outside it, 3 seeds each.
+
+**Verdict: NOT ACCEPTED** `[M]`
+
+| limit | result |
+|---|---|
+| off = main, byte for byte | holds: 450 of 450 files (90 runs) |
+| outside the scope unchanged | holds: 45 of 45 files |
+| askew sets at least half nearer to stock, 9 of 13 | fails: median distance of the last death 1.67 s off, 1.67 s on; 1 of 13 |
+| the three askew sets route S had never fought, 2 of 3 | fails: 0 of 3 |
+| square sets move at most 0.5 s | holds: 0.00 s |
+| strikes through an own figure's lane, at most 16 % | holds: 0 % |
+| each planted fault turns its test red | fails for one of six: "a figure that has not struck is exempt too" stayed green |
+
+**Why (read after the verdict, no limits)** `[M]`. At the end of 783 strikes with deaths still open, 480 figures strike again at once, 108 stop with nobody in front and 195 stop behind an own figure. Of those 195, all still standing, the nearest standing defender is
+within 16 units for 2, at 16 to 24 for 117 and farther for 76. So the exemption's condition is almost never met: route S's struck figures stand out of reach, where stock's stand in reach. A rule read from stock's places does not carry over when the places differ.
+
+**Where the lag sits** `[M, L]`, a lead and not a proof. On the 10 sets where route S lets at least one figure fewer strike before the first landing than stock (mostly 2 against 3), its last death comes 2.50 s later (median); on the other 8 sets 0.12 s earlier. 9 of those 10
+sets are askew. So the slow askew kills look like a question of the first strikers (ticket 6002, the 4 nearest) and not of the target rule after the landing `[I]`. The same fights were used to see it, so it needs a rule of its own. (2026-12-23: tried, 18.147: with the 4 nearest striking first 5 of the 18 sets end farther from stock; not accepted.)
+
+**5964 mended the stalls, not the lag:** with it on main the askew median is still 1.67 s.
+
+**Not proven:** other defenders than the Spearman; whether more first strikers shorten the kill in route S; nothing was looked at in a live game.
+
+### 18.146 A fight across the seam runs in the attacker's copy of the map, and each unit is taken back whole to its own root: server key `render_units_fight_across_seam`, default 1 (impl-5978, ticket 5978, code and offline runs 2026-12-23)
+
+Marks: `[C]` read in this repository's code; `[M]` run offline. Evidence and the recipe of a live proof: `render/evidence/0042/5978/`. Follows 18.138. The switch off is main bit for bit in 40 of 40 fights; the units suite 288 of 288; ten seam cases, plain and the five kinds under ASan; RULE A: 444, 6, 43 and 17 passed, no failure, no skip (render-host, scenebundle-programs, scenebundle-py, offline-equals-live; #57380, eb2de0507, 11:44-12:57).
+
+**The rule** `[C]`. `server/src/units/srv_fight_seam.h`: the period is `mapW * hexToWorld[0] * sx` (64 x the columns; the EXE's is 1 less); a place moves by `round((ref - x) / period)` periods, `ref` = the attacker's centre, only when the grid's `wrapX`
+is set (the EXE's wrap period can be above 0 on a map that does not wrap). In `positions()` the root of every participant but the attacker moves BEFORE its places are computed (`SeamBringInput`), a city's centre at the end; in `answerAim` the city; `attacker_end_x` (ships after a kill)
+the same way; `FightGeometry::cityCentre` to the copy nearest the volley's launch.
+
+**Taken back: not as 18.138 had it.** "After the placement each figure moves by the period that brings it nearest its root" is right while the fight runs, and wrong after it: `FightMotion::offsets` walks each survivor from its end pose (attacker's copy) to its slot
+(own copy), so a surviving defender would walk a period home `[C]`. So `placeInFight` places the unit at its root's copy near the attacker, then moves the whole unit back: root exact, heights read again at its own places (`heightAtWorld` cuts a
+sample towards zero, so two copies can lie one sample apart). This also ends 18.138's left-over, the walk of a winner whose own root goes over the seam.
+
+**Why the root first** `[M]`. Places computed in the own copy and moved afterwards differ in the last digit from the slots of the walk home, which are computed in the attacker's copy (589.023254 - 640 = -50.9767456, the slot -50.9767227), whenever the two
+copies lie at different distances from x = 0: a figure then came home one frame later and showed its walk's heading in that frame. The first build did this and failed its own limit (GAP #57064). On a centred map (Tiny: 1760 and 1824) no place differed.
+
+**Measured** `[M]` (`test_units_seam.cpp`: the function that makes the places, the fight's core, both ways over the seam):
+| fight | side by side | over the seam, switch on | switch off |
+|---|---|---|---|
+| foot, a kill, riders | hits | the same, every event and pose | 0 hits, the 12 s limit, longest run 3494 (riders 3512) |
+| ranged | first landing 1.62 s, end 4.60 s | the same | 7.16 s, 9.87 s |
+| foot on a city | | the same | the core's times are the same, figures up to 9.0 units off; in the unit scene the fight lasts 239 frames for 112 |
+
+**The switch** is made as 0883's: server.cfg key, 0 or 1, in the bundle's `render_config`, absent there = 0 (older bundles replay as they ran). No key in the player's options file (a parity fix, D255), no `CombatParams` bool.
+
+**Other places that take a position without the wrap** (`[C]`, not mended):
+- `FightGeometry::plan` for a target that has no figure takes that unit's root as it is: such a volley still flies the long way.
+- Sounds and effect records that go to the EXE (`TriggerEmitter`) carry the fight's places, so for a camera on the defender's side they lie a period off; before, the attacker's sounds did, now the defender's. Whether the EXE's audio wraps is not known.
+- `srv_unit_rebase.cpp` (the extra air rebase flight): a rebase over the seam flies the long way.
+- Right already: particles and model effects (drawn in every copy), `PlotAtWorld` of the particle divert (modulo), the walk's heading (`WalkFacings`, no jump over 256), `UnitsCore`'s `nearTablePlot`, `rootStep`, `embDistance`.
+
+**Not proven:** a live game; a picture of such a fight (the test compares the figure places from which body, shadow and reflection are all drawn); a volley between units with real projectiles in the unit scene. *(2026-12-23: the live game and its pictures are 18.148: key 1 holds, key 0 shows 18.138's fault; the sounds of a seam fight are not heard either way.)*
+
+### 18.147 "The 4 attackers nearest a standing defender strike first" brings route S's first strikers to stock's, but not its long kills: 5 of 18 sets of places end more than 0.5 s farther from stock; 6002 ends without code (impl-6002, ticket 6002, offline runs 2026-12-23)
+
+Marks: `[M]` offline runs of `trigger_scene --product` (main's `combat.cpp` with the trial rule written into a copy outside the repository); `[L]` stock records of 18.139, 18.140 and 18.142 (EXE 4390913, VP 5.4.8, the Spearman defending). Rule and limits were pushed before
+the count and before the build. Evidence: `render/evidence/0042/6002/` (`RULE.txt`, `RULE1.txt`, `step0.txt`, `judged.txt`, `five6002.txt`).
+
+**What was tried:** when the charge begins, the first strikers are the 4 attackers nearest to a standing defender figure in place of main's cone (`Sim::waveFront`); all else is main's. Scope 7 or more attackers, 12 defenders standing. 53 fights in scope, 3 seeds each, one vote per set of places.
+
+**Step 0** `[M]`: the cone leaves out one of the 4 nearest that would have been in reach in time in 14 of 18 sets, in all 10 of 18.145's lead. So the rule can act.
+
+**Step 1, verdict: FAILS on one of nine limits** `[M, L]`
+
+| limit | result |
+|---|---|
+| a off = main; b outside the scope unchanged | hold: 30 of 30 and 4 of 4 runs byte for byte |
+| c the 4 nearest are chosen | holds: 159 of 159 runs; 3.86 of the 4 strike by the first landing (2.85 of the cone's) |
+| d WHO, 10 sets not used for the lead: common / all against stock better by 0.10, in 7 of 10 | holds: 0.52 to 0.71, better in 8 |
+| e HOW MANY, the same sets | holds: off by 1.18 without the rule, 0.42 with it |
+| f last death, the same sets (1 to 4 deaths) | holds: median distance 0.33 to 0.12 s, no set farther by over 0.5 s |
+| **g none of 5992's 18 sets (8 to 12 deaths) farther from stock by over 0.5 s** | **fails: 5 sets** |
+| h strikes through an own figure's lane, at most 16 %; no new run at the limit | holds: 0 %, none |
+| i each of five planted faults seen | holds |
+
+The five sets (last death minus stock's, median of 3 seeds, without and with the rule): L11 +1.17 to +3.10 s, K04 +1.20 to +2.77, K13 -0.77 to +1.73, K14 +0.87 to +1.97, K15 +0.50 to +1.47.
+
+**What it says about 18.145's lead** `[M]`: more first strikers do not reliably shorten a long kill. In all five sets more figures strike first than before (L11: 4 in place of 1, stock 2), and the last death still comes later. The other sets of the lead came nearer (L01's set +4.77 to +0.88 s) and the
+lead's median went from 2.50 to 1.85 s; those sets made the lead, so this is no evidence for the rule. The four square sets do not change: there the cone already picks the 4 nearest.
+
+**Seen after the verdict, no limits** `[M]`: route S's long askew kills scatter with the formation seed alone: the same fight's last death differs between 3 seeds by a median 3.0 s (up to 6.67 s) with main's cone and 1.1 s (up to 2.2 s) with the rule (20 fights). By runs 26 came nearer to stock by over 0.5 s
+and 11 went farther. The five sets hold one fight each, so 3 runs each. A next rule for long kills needs more seeds per fight before its limits are set.
+
+**A fault of the readers, mended after the first reading:** the printed start places include figures that were dead before the fight. In the 8 fights with 7 to 10 attackers standing of 12 used here (K02 to K08, K10) and L05 to L08 they were counted as standing. First reading: c 141 of 159, i with 3 of 3 for two faults (now 1 of 3 each),
+step 0 with 15 of 18 sets; d to h were the same. The runs were not made again: none of them depends on the reader. 5991's numbers do not change; of 5992's only one line of `why.txt` does, which 18.145 does not quote.
+
+**Not proven:** whether any choice of first strikers shortens long kills towards stock (step 2's fresh record was not made); other defenders than the Spearman; 9 of the 10 unused sets are one pair of units; nothing was looked at in a live game.
+
+### 18.148 The live proof of 18.146: fights across the seam on a wrapping Tiny map, the camera on the attacker's and on the defender's side (impl-6044, ticket 6044, 2026-12-23)
+
+Marks: `[C]` read in this repository's code or a map dump; `[L]` seen live; `[I]` inferred. Evidence, scripts and the rule (committed before the first launch): `render/evidence/0042/6044/`. Follows 18.146 and its recipe (`render/evidence/0042/5978/README.md` "The live proof").
+
+**The map** `[C]`. The recipe's save `C5H-0301-CAT2_0009` (SHA-256 b2ceb663...dcc29163, Tiny 56 x 36, turn 9, Polynesia, capital Honolulu 51,14) has no land pair across the seam: column 0 is coast at every row, column 55 land only at rows 15-19 (0455/4980's map dump `F:/c5-64bit-work/0455/4980/map/map.json`, the same save's bytes). A ranged fight over the one-plot strait would work, a melee would not.
+So a staging launch (session S6044st) makes the block x in {54, 55, 0, 1, 2}, y 9..25 flat grassland without feature or resource (no river touches those columns), founds two cities of the minor civ nearest them at (2,22) and (0,24), and saves the game by `UI.SaveGame` on the main thread (`Events.LocalMachineAppUpdate`, as `perf/profilekit/stocklive.py`) as `C5H-6044-SEAM_0009`; every fight launch loads a copy of that save (plot changes reach the server's height field only through a load, 18.146's recipe step 3).
+
+**The cases**, in one order in every launch (the same order, the same DLL dice): c_melee (1,10)->(2,10), s_melee_e (55,12)->(0,12), s_melee_w (0,14)->(55,14) (Swordsman on a barbarian Swordsman); c_ranged (0,16)->(2,16), s_ranged_e (54,18)->(0,18), s_ranged_w (1,20)->(55,20) (Archer on a barbarian Warrior, range 2); c_city (1,22)->(2,22), s_city (55,24)->(0,24) (Swordsman on the minor's city, kept from capture as run_4779's city_case). The c_ cases are the same fight on the same staged grass without the seam. `run6044.py layout` checks the plots offline (distances on the wrapping grid, no case next to another).
+
+**The launches** (c5h-b, EXE 4390913, mods548, a server set built from main after 5978 by build886.sh's recipe): S6044a key `render_units_fight_across_seam` at its default 1, camera (`UI.LookAt`) on the attacker's plot; S6044o the same with the key at 0 (`C5_4779_EXTRA_CFG`), the arm that must be wrong; S6044d key 1, camera on the defender's plot. All with the Miles logger and the TEST ONLY unit dump.
+
+**The rule** (`rule.txt`, read by `an6044.py` from check_4779's listener lengths, the server's "ran to its limit" lines, the after answers and the dump's clips; A6 by eye): A1 the fight under 11.9 s; A2 no limit line; A3 a seam fight within 2.5 s of its control; A4 blows land (defender damage, an attack clip, the first landing no later than the control's + 2 s); A5 survivors on their own plots, no figure still running; A6 pictures at order + 1.5 s, + 3.5 s and End + 2 s as the control's. Key 0 must show the fault on both seam melees, or the session is void.
+
+**Run** `[L]` 2026-12-23, SLOT 6044 on desk 0136 (the build in run 1, START #57834, 15:01-15:12; the four launches in run 3, START #57865, 15:21-15:56). Server set from this repository at 6cb5e4037 (main after 5978, with 5978's code; VP64Server.exe 5462752f..., x64 DLL from fork 1b87dd185 b84aa3e9..., proxy 97b1dad3..., composite c69afeba...), build886.sh's recipe in 9 min, which is also 5978's link proof. c5h-b, EXE 4390913, mods548, hidden; every restore checked by hash (backup_restore_ok, provision verify 0).
+Staging: `Map.IsWrapX()` true, 56 x 36, the 85 plots flat grass, cities Ponta Delgada (2,22) and Sintra (0,24) of M'banza-Kongo (player 25); save `C5H-6044-SEAM_0009` SHA-256 2427d645...49ba9, 226,632 B. (The stage answer printed one city: the Lua channel's answer splits on ';'. Sintra was found by s_city's set-up in every launch.)
+
+| case | S6044a key 1, camera on the attacker | S6044o key 0 | S6044d key 1, camera first on the defender |
+|---|---|---|---|
+| c_melee | 4.00 s | 3.97 s | 4.00 s |
+| s_melee_e | 4.27 s, landing 0.70 s (control 0.70) | **12.13 s, limit, 0 hits** | 4.27 s |
+| s_melee_w | 3.93 s, landing 0.80 s | **12.13 s, limit, 0 hits** | 3.97 s |
+| c_ranged | 4.70 s | 4.70 s | 4.73 s |
+| s_ranged_e | 4.73 s | 8.50 s | 4.73 s |
+| s_ranged_w | 4.70 s | 8.63 s | 4.77 s |
+| c_city | 2.90 s | 2.90 s | 2.87 s |
+| s_city | 2.83 s | 7.27 s | 2.83 s |
+
+(Lengths are RunCombatSim to EndCombatSim from the EXE's listener; landing = a defender figure's first hit or death clip after the attacker's first active clip, from the TEST ONLY dump.)
+
+- **Key 1 works on the product path** `[L]`. No seam fight ran to the limit; every one ended within 0.3 s of its control. The DLL's damage landed (defender 32-45, city 81 against the control's 93). Both units stayed on their set-up plots, as in the controls. The pictures show the same fight as the controls (attackers close the short way, figures fall, survivors stand on their own plots): `render/evidence/0042/6044/sheet6044.py` marked frames; 72 Visual Checks entries, issue 6044.
+- **Key 0 shows the old fault** `[L]`: both seam melees log "ran to its limit (12 s) ... 0 hits, 60 figure steps", and the attackers run off the long way in the pictures. The seam volleys come 3.8 s late, the seam city fight 4.4 s. These are 18.138's offline numbers (7.16 s first landing, 12 s limit).
+- **rule.txt verdicts.**
+  - S6044a: A1-A4 and A6 pass on every case. A5's dump clause fails on s_city and on its control c_city alike, so it is no seam effect; c_city passes A5 in S6044d. In the dump, 2-5 attacker figures of a city fight keep the clip Swordsman_Run or Stop_Run until the session ends. *(Corrected 2026-12-23 by 18.149, which replaces "while the pictures show them standing. This was not followed further.": the Run figures run in place in the pictures too, a product fault; s_city's Stop_Run clips are the dump losing the seam attacker.)*
+  - S6044o: the fault shows, as required (the control c_city has the same A5 clause).
+  - S6044d: A1-A3 and A5 pass on the units' plots and lengths. **A4 is not judged** (the MC's ruling, 2026-12-23): the instrument, the TEST ONLY unit dump, has no line for the seam attacker during its fight (unit 1043 first appears 36 s after its fight; s_city's attacker never appears), so no attack clip can be read. The pictures of the same frames show those attackers striking `[I]`. It is neither a pass nor a fault of 5978; why the dump drops a unit the picture shows is not known. *(2026-12-23, 18.150: the dump wrote the wrap copy 0 alone, and the seam attacker was drawn in copy -1 or +1; mended in 6050. The controller's timeline shows its attack requests.)*
+  - **Verdict:** 5978 holds on the attacker's side (A1-A6). With key 0 the old fault shows, as required. On the defender's side it holds on length, damage, plots and pictures, with A4 not judged.
+- **The defender's side is not the camera's copy** `[L]`/`[I]`. S6044d put the camera on the defender's plot by `UI.LookAt` before the order; the order's `UI.SelectUnit` moved it by about one plot towards the attacker (the plots are neighbours). Which copy of the map the EXE's camera stood in is decided by where it came from (below), not by the plot looked at.
+
+**LOOK AT (6024's faults; recorded, not mended)**
+- **L1 sounds** `[L]` (Miles log, `sndline_5057.py`; counts in `render/evidence/0042/6044/results.txt`): with key 1, no one-shot of any of the five seam fights was heard, with the camera put on either side, while every control was (c_melee 17-18 one-shots, c_ranged 15, c_city 6-7). With key 0 the seam melees were silent. The defender's half of the seam volleys and of the city fight was heard, at the defender's own copy (s_ranged_e 14 one-shots at x -1752..-1782, s_ranged_w 20 at +1735..+1771, s_city 2 at -1760); the attacker's own sounds (the arrow fire) were not. The proxy's sound executor counted 454 starts, 56 played and 398 refused (refused = the EXE's play returned nothing: no voice, a script rule or too far).
+  Model `[I]` (*2026-12-23: S6044d's dump contradicts it for s_melee_w, see 18.150*), consistent with every case of both keys: `UI.LookAt` takes the EXE's camera to the copy of the plot nearest its previous place, so after a case on the west side a camera sent to column 55 stands near x -1824, not +1760. With key 1, route S sends a seam fight's sounds at the attacker's unwrapped place, a period from such a listener whichever side the camera is on. With key 0, each unit's sounds are at its own unwrapped root, and only the side whose root lies in the camera's copy is heard.
+  So 6024's fault (2) is wider than 5978's reading had it (not only the defender's side). Its mend (the copy nearest the camera) is the one that fits. The confirming measurement, the EXE camera's world x per case (gt_reader), was not taken.
+- **L2 EXE effects** `[L]`: the city's fire and smoke (EXE effects) show in s_city from both sessions, as in c_city. Sparks and blood are not readable at this zoom.
+- **L3** a volley at a target without figures: not exercised (every volley target had figures); no volley flew away from its target in the pictures.
+- **L4** the air-rebase extra: not exercised (no air unit).
+
+**Traps met** `[L]`:
+- run_4757's prep (under every run_4779 chain) checks `<layout>/bin/server.exe`, while main's server has been VP64Server.exe since 5135. provision.py refuses a bin holding both names, so the layout must hold the server as server.exe alone (runbook 3.13 TRAP; `live6044.sh layoutfix`).
+- PrintWindow's flat 84,84,84 shots (3 of 24 marked frames in S6044a) are skipped by `sheet6044.py`.
+
+**Not proven:**
+- the camera in the defender's copy during a fight (not established, see above; *2026-12-23: answered for S6044d by its dump, 18.150: yes in every case, `[I]`, which also disagrees with L1's model for s_melee_w*);
+- sounds with a camera in the attacker's unwrapped copy;
+- ~~why the dump leaves out a seam attacker in S6044d~~ (2026-12-23: found and mended, 18.150: the dump wrote the wrap copy 0's list alone);
+- whether the held Run clips of the city fights are visible in motion *(answered 2026-12-23 by 18.149: they are; a figure runs in place to the session's end, a product fault)*;
+- other unit kinds, ships and air units over the seam.
+
+### 18.149 The city attackers' held Run clips are real: a figure whose idle request comes before or in the frame its run loop begins runs in place for good; the dump is right off the seam and loses the seam attacker (impl-6051, ticket 6051, reading 2026-12-23)
+
+Marks: `[C]` read in this repository's code or in 6044's recorded files (the TEST ONLY unit dump, the controller's timeline `server.c5anim`, the server logs); `[L]` seen in 6044's live pictures; `[I]` inferred. Sessions S6044a-a1 (key 1), S6044o-o1 (key 0), S6044d-d1 (key 1) of 18.148
+(c5h-b, EXE 4390913, mods548, server set 6cb5e4037). Reading only, no game and no build. Scripts and their outputs: `render/evidence/0042/6051/` (`trace6051.py`, `idle6051.py`, `crops6051.py`, `run6051.sh`, `readings/`).
+
+**Verdict: a product fault, in both city fights; the dump adds a fault of its own only on the seam.** 18.148 said "2-5 attacker figures keep Swordsman_Run or Stop_Run until the session ends, while the pictures show them standing". Corrected: the pictures do not show them standing.
+
+- **The dump says what the drawing plays** `[C]`. `UnitsHost::dump` writes `m_built.copies[1]` after `AnimRunner::fillFigures`, whose figure lines are the controller's single-sample programs, the same programs that go to the drawing through ControllerPose (a figure in a blend is left out of the frame's lines). Not a cut-off: `render_test_units_dump_max` was 30000 (the cfg's later line; 11,787-12,321 files written), no "files written, no more" and no "files not written" line in any session.
+- **The run loops** `[C]`. S6044a c_city, unit 0/1053, figures 1 and 10: Swordsman_Run from drawn frame 7475 to the dump's last, 12271 (159.4 s, 4,722 dumped frames), t climbing and wrapping every 0.667 s (`readings/trace-a1-1053.txt`); the other nine went Run -> Stop_Run(_IdleB) -> idle within 1.4 s.
+- **The pictures show it** `[L]` (Visual Checks, issue 6051): S6044a c_city bursts 016-027 (0.5 s apart), the attacker cropped: two figures in a running stride whose pose repeats every 4 pictures (2.0 s = 3 loops of 0.667 s) while nine stand still; `c_city_burst_027` is one of them. At the full-screen zoom the stride reads as a standing figure. S6044d c_city, the same crop: all eleven stand. S6044a s_city: one figure runs in place; S6044o s_city: three.
+- **Which figures** `[C]` (`idle6051.py`: each figure's last `action run` and `action idle` in the timeline, applied in the next frame line, against the dump): a figure sticks exactly when its idle request is applied before or in the frame its run loop begins (the first frame the dump shows Swordsman_Run as a single clip, after 4-5 frames of the start-run blend, state 4 of `1_omni_state_01`, left on T >= 0.15). 8 of 8 such figures end in Run: S6044a c_city 1, 10 (idle in the loop's first frame); S6044a s_city 10; S6044o c_city 1, 10; S6044o s_city 1, 3, 9 (3 and 9 two and three frames inside the start run). Every figure whose idle came one frame or more after its loop began went into its stop (Stop_Run or Stop_Run_IdleB) within 2-3 frames, and stood where the dump goes on. Among them are S6044d c_city's figures 1 and 10, idle in the loop's second frame: hence "not in S6044d's control". It is the frame clock of one session against another, not the seam: no figure of a melee or ranged case got its idle that early.
+- **Why the machine does not stop them is not read** `[I]`. In `1_omni_state_01` the start run 4 goes to the run loop 17 on the state time alone and writes nothing; 17 leaves for the stop run 9 on path 4 = 1000 with path 1 != 2 (`[C]`, the machine file of a game copy). A 1000 written in state 4 should therefore survive into 17 and stop the figure one frame later. 5160's hold (`hold_stranding_request`) does not hold it: state 4 leaves by time on any value `[C]`, controller.cpp `leavesOn`. So something between the request and 17's first read replaces path 4, or the figure is not in 17. A traced offline replay of the recorded timeline answers it (the follow-up ticket). Stock `[I]`: the same writes into the EXE's machine would stop the figure; not measured.
+- **The dump's own fault, on the seam only** `[C]`. It writes copy 1 only. The seam attacker leaves copy 1 after its fight: 0/1054 is last listed at frame 8371 (S6044a) and 8567 (S6044o) while the dump runs to 12271 and 12791; in S6044d it is never listed (18.148's A4 "not judged"). So s_city's "until the session ends" was until it left copy 1, and its Stop_Run and Stop_Run_IdleB clips there are mid-stop frames, not held clips. Ticket 6050 has this. Also an6044's `kind()` counts Stop_Run_IdleB as idle (the name holds "idle") and Stop_Run as run, so its "moving at the end 2-7" mixes the two. That was 6044's reader, which is not changed here.
+
+**Not proven:** the controller's mechanism (above); other unit kinds (only the Swordsman's omni machine was seen); whether a moving walk home can meet the same early idle (no case here); the figures' identity in the pictures (that the two runners are figures 1 and 10 is `[I]`, by count and timing).
+
+### 18.150 The TEST ONLY unit dump wrote the wrap copy 0's units alone, so a unit seen only across the seam had no line; it now lists every copy's units (impl-6050, ticket 6050, code and offline runs 2026-12-23)
+
+Marks: `[C]` read in this repository's code or in 6044's recorded files; `[M]` run offline; `[I]` inferred. Evidence, the rule (committed before any build) and the GAP script: `render/evidence/0042/6050/`. Follows 18.148 (A4 of S6044d not judged) and 18.149 (6051, which found the same copy-1-only fault from the city fights' side).
+
+**Why** `[C]`. `UnitsCore::buildList` (`srv_units_core.cpp`) lists each unit in every wrap copy k (-1, 0, +1) whose place x + k W is in the camera's view: `BuiltFrame::copies[k + 1]`. All three copies are drawn, and all three get the controller's figure lines (`fillFigures`). The dump (`UnitsHost::drawScene` -> `dump`, key `render_test_units_dump`) wrote `m_built.copies[1]` alone, the wrap copy 0. With the camera on the defender's side of a seam fight the attacker's own root is a map's width away, so it is listed in copy -1 or +1 only, and had no line. Nothing drawn was missing: only the TEST file.
+
+**6044's recording fits** `[C]` (`C:/c5-64bit-work/6044/live/big/dump-S6044d-d1`, 12,092 files, read only): the units on columns 54-55 appear in exactly two stretches, frames 2963-4168 (1043 at (55,12) and 1046 at (55,14), s_melee_w's set-up with the camera on (55,14)) and 6231-7435 (1049, 1052, s_ranged_w's), and in those stretches no unit of columns 0-2 is listed; outside them the reverse. So in every case of S6044d the camera stood in the defender's own copy, and the seam attacker was in copies[0] or copies[2]: s_melee_e's attacker 1043 and s_city's had no line in their fights, s_melee_w's attacker 1045 (column 0) none in its own.
+- *Correction to 18.148, 2026-12-23* `[I]`: the cull camera is the EXE's view 0 as tapped (`UnitsCameraOf`, `srv_render_scene.cpp`: `f.cam.view[0]`), so the dump says where the EXE's view 0 stood: in the defender's own copy in every case of S6044d. That disagrees with 18.148 L1's model for s_melee_w (L1: a camera sent to column 55 after a case on the west side stands near x -1824; the dump: near +1760, column 0's units out of view). Whether the EXE's audio listener follows view 0, or the EXE keeps view 0 in the middle copy and wraps something else, is not known; why no seam sound was heard stays 6024's.
+
+**The mend** (TEST ONLY; nothing drawn and nothing the EXE sees changes) `[C]`: `DumpSceneOf(const BuiltFrame&)` in `srv_units_scene.cpp`: copy 1's list first, as before (the same text whenever every unit is in copy 0), then copy 0's and copy 2's units not yet listed, each once, with their players. A unit in several copies keeps copy 1's record (else the first copy's), `HoldView::remember`'s rule. The `.c5units` format has no copy field and refuses a unit twice, so a line does not say its copy: its plot and root are its own, as the drawing renderer is given them. A reader wanting the copy compares the unit's root with the defender's (a period apart: another copy).
+
+**The case** `seam_dump` (`server/tests/units/test_scene_units_seamdump.inc`, in `test_scene_units.exe`): a wrapping 10 x 8 grid, the attacker on column 9, the defender on column 0, the camera on the defender, the dump on; fight_controller's fight over the seam. Checks: before the fight the attacker is in copies[0] only; the fight ends by itself; in every held frame the attacker is in copies[0] and not copies[1]; every dump of a held frame holds both units' lines, the attacker's with figure lines and an attack clip.
+
+**Measured** `[M]` (desk 0136; `render/evidence/0042/6050/results-gap1.txt`, `results-gap2.txt`; test_scene_units built by `build_units_tests.py`, clang-cl x64 Release, c5render from this branch's render/, game files from the render_game_dir test copy):
+| | red: main's `srv_units_scene.cpp` | green: the branch |
+|---|---|---|
+| GAP 1 (START #58024, HEAD bc39dd51c7) seam_dump | FAIL at A: the attacker in 0 of 130 dumps of the fight | A holds: 130 of 130; FAIL at C's first form (below) |
+| GAP 1 dump (4454's case, no wrap) | PASS | PASS |
+| GAP 1 the whole units suite | | 288 of 289 (only seam_dump, C) |
+| GAP 2 (START #58047, phase re, HEAD 855808de7c) seam_dump, C amended | FAIL at A: 0 of 130 | PASS: 130 of 130, figure lines in 126, Warrior_AttackA/B among the clips |
+| GAP 2 dump | PASS | PASS |
+
+In both arms: the fight held 130 frames (4.33 s) and ended by itself, and in every held frame the attacker was listed in copies[0] only. **Check C was moved after its number was seen** (my own extra check, not the ticket's): its first form, "every attacker line of the fight has figure lines", gave 126 of 130. The dump writes a figure line only for a single-node program (`fillFigures`), and in 4 frames all the attacker's figures were blending. The amended form is "figure lines in at least one, an attack clip among them" (Warrior_AttackA and B were). Check A, the ticket's own, was not changed (`rule.txt` AMENDMENT).
+
+**S6044d's A4.** The recorded dump cannot be judged again: the attacker's lines were never written. Two ways remain: (1) a live run of S6044d's launch with a server built after this mend (one SLOT of about 15 min with 6044's `live6044.sh` chain; the MC's call); (2) without a run, the controller's timeline of the same session (`anim-S6044d-d1/server.c5anim`, `server/evidence/0042/5057/figline_5057.py <c5anim> <attacker> <defender>`) holds the seam attacker's requests `[C]`: s_melee_e 1043 on 1044, charge 0.70 s, its first attack_charge 0.90 s, the defender's first kill 1.20 s; s_melee_w 1045 on 1046, charge 0.43 s, attack_charge 0.73 s, first kill 1.03 s (seconds from the first request of either unit). These are the controller's requests, not the clips drawn; A4 is written for the dump's clips, so this says the attacker was ordered to strike and the defender's figures fell, not that A4 passes.
+
+**Not proven:** a live dump with the mend; whether any reader of the dump assumed one copy (an6044.py and dumpseq_w70.py look units up by id and need no change `[C]`).
+
+### 18.151 Before a fight route S's side re-lays itself as stock's does: it turns from its plot to the opponent's plot, and its figures take the new slots by 18.136's pairing (365 of 365 recorded figures; the nearest slot first named 120) (impl-5971, ticket 5971, records, code and offline runs 2026-12-23)
+
+Marks: `[L]` stock's records, EXE 4390913; `[C]` this repository's code; `[M]` run offline; `[I]` inferred. Evidence, limits and scripts: `render/evidence/0042/5971/`. Changes 18.17's two rules.
+
+**What stock does** `[L]` (`stock5971.py`, every raw record still there: 34 re-laid sides, 25 different situations, 7 to 14 figures and gun crews of 3, hurt units among them)
+| | stock | rule before 5971 |
+|---|---|---|
+| which slot | 18.136's pairing names 365 of 365 figures, all 34 sides | the nearest slot first: 120 of 365; of the 25 situations 2 whole |
+| the turn | from the own plot's centre to the opponent's: within 0.30 degrees in 34 of 34 (hurt units; 0.1 in the 22 of 5591 and w215u) | to the centre of the opponent's figures: up to 1.65 degrees off |
+| longest run, mean per side | 15.3 units | 25.4 |
+
+A hurt unit's m living figures share slots 0 .. m-1; route S's placement lays them so already. Records that are gone: w91-1, w91-2, w241, w243, w348.
+
+**The switch** `[C]`: `CombatParams::reform_stock_slots`, on by default, only in the library: no host key and no `render_config` key, as 5528's and 5591's. So a scene bundle recorded before 5971 replays with the NEW rule. `Sim::reformFirst`
+aims at `Part::cx, cy` when the opponent has a root (else, and for off, as before; a city's centre is its root) and calls `pairByShape`. The kept heading and the walk home of a re-laid side (18.143) follow the exact turn. Over the map's seam the roots are
+in one copy already (18.146).
+
+**Points equally far out** `[M]`. 18.136 leaves stock's order of them open; no recorded side depends on it, so stock's own order is NOT known. In route S rounding must not decide: of 96 layouts and turns (8 recorded layouts, steps of 30 degrees) 2 paired
+differently at another place of the map (90 degrees: a ranged attack off the line). `pairByShape` has a tolerance now, `kPairTie` = 0.002 units, for the reform only: distances that close are equal, then figures before slots, then the lower index. The walk home
+passes 0 and is bit for bit as before (20,000 of 20,000 layouts). **Do not widen it to 0.01:** 5591's riders at a turn of 240 degrees have two distances 0.010 apart, and stock tells them apart `[L]`. Float places on a Huge map move such a distance by up to about 0.0015 `[I]`.
+
+**What it does to route S's fights** `[M]` (`p1-summary.txt`; 45,144 fights of the field plus stock's 34 sides, main against off and on)
+- Off is main in 45,178 of 45,178. A fight in which no side re-lays itself is the same with on and off (7,776 of 7,776).
+- On the 34 recorded sides: 365 of 365 slots (off 86), the turn exact (off up to 1.65 degrees), longest run 15.3 units per side (off 25.4).
+- The fight's end moves by a median of -0.13 s (5 to 95 %: -0.53 to +0.20; extremes -4.6 and +4.2), the first hit by -0.13 s. Every planned death is paid (off leaves 3 fights unpaid).
+- **The 12 s limit:** 51 fights newly reach it and 63 no longer do. All are long foot melees on land: a re-laid Spearman kind of 7, 9 or 12 standing figures kills 11 or 12 of 12 foot. In all 51 every planned death falls before the limit (the last at 8.9 to
+  11.8 s); what is cut is the wait for the last body and the walk back to the places, which goes on after the fight's end `[C]`. With a limit of 30 s they end at 12.1 to 14.8 s; off ends them at 7.8 to 11.2 s.
+- Over all 432 long foot kills of the field (11 or 12 of 12 dead) the last death comes at 5.47 s on, 5.65 s off (means); the median difference is 0.00 s, earlier in 215 and later in 123. The switch reshuffles them, it does not slow them. The slow long kill itself: 18.139, 18.145.
+
+**The other runs** `[M]` (`p1-`, `p2-`, `p3-`, `walk-summary.txt`)
+- Main's code fails the new tests for the slots, the riders and the aim; four planted faults (aim, pair, tie, walk) each fail the tests they should. The seam test has the kinds "reform" and "stood" (304 checks): the same fight over the seam and beside it.
+- All render tests, the ASan build of the four combat tests, test_scene_units (288 of 288, no pinned value moved), and a server.exe build (it also links 18.146's code).
+- trigger_scene's 18 runners on main, off and on: off is main in every file; 298 fights without a re-laid side are equal; of the 42 with one none loses a death or reaches the limit, the End moves by -0.50 to +0.57 s, median 0.
+- Tests that changed, each keeps its old statement with the switch off: test_combat_special (r1, the 4747 case, h1, h2, a re-laid attacker on a city, p1), test_combat_shooter_home (T1, T3, T3b: now exactly 120, 60, 60 degrees).
+
+- RULE A (2026-12-23 18:16 to 19:28 EST, 5e65411e46, `rulea-summary.txt`): run_all's render-host, scenebundle-programs, scenebundle-py and offline-equals-live pass (444, 6, 43, 17; none skipped). Every recorded frame of `C5H-0742-OVERTAKE` (450) and `C5H-5678-RIDERKILL` (150)
+  is the same on main and on the branch, colour and depth. Neither bundle holds a re-laid side: this says that other fights keep their pictures, nothing about the picture of a re-laid one.
+
+**A test rule changed AFTER a red result** `[M]`: P3 stays recorded as red for `run_walk_home_scenes.py` on the branch, case h3b (a Great War Infantry re-lays itself against a Machine Gun). Old rule: the fight ends at most a step after the later of the last arrival
+and the end of the SAME fight run without the walk home. The numbers at seed 1, without the walk and with it: main 4.433 / 4.433, off 4.433 / 4.433, on 4.500 / 4.700 s, so red. But main itself is red at seed 2: 4.267 / 4.633. In both runs the last death falls at the same
+time; which of two death clips a body plays (1.0 or 1.367 s) differs, and with `death_by_variant` off the two ends are equal (4.333 on, seed 1; 4.267 main, seed 2). Why the walk changes the draw is inferred, not traced: its clip changes use the same dice `[I]`. The old rule
+measured the dice. New rule: the run's own last body and last arrival plus a step, and the last death at the same time in both runs. `--self-test` holds seven faults, one of which the old rule let through (an end after the last body but not after the end without the walk).
+The difference to the end without the walk is printed as `gap`, a note. Nine runs (main, off, on; seeds 1 to 3): 45 of 45 cases pass. For the player that fight ends 0.27 s later than on main at seed 1 and 0.10 s earlier at seed 3; all survivors are home at 3.86 s.
+
+**Not proven:** stock's order of points equally far out; a live game; a picture of a re-laid fight.

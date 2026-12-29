@@ -6,7 +6,11 @@ TS0438-M-T150 played 150 -> 160 (both with 0438's statistics-on client database)
 database. All headless through server/run_server.py (gated), AI logging off (--dll-log-flags 0, D49).
 On the VP 5.5 pins (ticket 0774) the windows are G (huge 350 -> 355), L (Large 200 -> 210) and S, with C5_RELEASE set to
 the pin's release so run_server.py plays them on that descriptor's game folder and test database (DEFAULT_SETS).
-research/08-performance/speedup-p1-pgo.md section 1.3.
+Training only, since ticket 5747 (TRAIN_SETS): W loads G's save, plays no turn and writes it twice, so the functions that
+write a save have counts; until then none had (no window saved) and every release-pgo build compiled them as code that never runs.
+K (ticket 5817, Release-5.5.1) is W once more with VP64_SAVE_WRITE_BLOCKS=1, so the faster save of ticket 5758 has counts too: its
+numbers (mt-ai-c8.md 9) were measured on a profile trained with the key off and on. A DLL without that code plays K as W.
+research/08-performance/speedup-p1-pgo.md sections 1.3 and 17.
 """
 from __future__ import annotations
 
@@ -46,11 +50,24 @@ SETS = {
     'L': {'load': 'HI-0771-LC21B55-T200.Civ5Save',
           'sha256': '3a660ea8d34b4e5808df2e5c9b0c2d6b9f10abb50bdf4051bf4e5400d6539825', 'from': 200, 'turns': 210,
           'stats_db': False, 'release': 'Release-5.5'},
+    # Ticket 5747: the save window, for training only. G's save loaded, no turn, the server's own save right after the load and
+    # again at the end ('saves': the two names of run_cmd); the same DLL entry points as a player's autosave.
+    'W': {'load': 'VP55-HUGE_0350-B.Civ5Save',
+          'sha256': '87fbdfecc920f89d8e7c6be8be6ee0b6ae3bb404c124e0c5f95d56fd6f8af1a8', 'from': 350, 'turns': 350,
+          'stats_db': False, 'release': 'Release-5.5', 'saves': ('start', 'end')},
 }
+# Ticket 5817: W with the save key on ('env': set for this window only; W and the others run with it unset).
+SAVE_KEY = 'VP64_SAVE_WRITE_BLOCKS'
+SETS['K'] = dict(SETS['W'], env={SAVE_KEY: '1'})
 for _k in ('H', 'M'):
     SETS[_k]['release'] = 'Release-5.4.8'
-# the training and identity windows of a pin, by its VP release (deps/dll.lock `base`)
-DEFAULT_SETS = {'Release-5.4.8': 'H,M,S', 'Release-5.5': 'G,L,S'}
+# the identity windows of a pin, by its VP release (deps/dll.lock `base`)
+DEFAULT_SETS = {'Release-5.4.8': 'H,M,S', 'Release-5.5': 'G,L,S', 'Release-5.5.1': 'G,L,S'}
+# the training windows: the same and the save window (5747; the 5.4.8 line is built without a profile and has none)
+TRAIN_SETS = {'Release-5.4.8': 'H,M,S', 'Release-5.5': 'G,L,S,W', 'Release-5.5.1': 'G,L,S,W,K'}
+# 5.5's saves load and play on 5.5.1's data: every training since beta 8 (5562, 5595, 5652) did so from a copy of train.py
+# without the release check (5747)
+ALSO_ON = {'Release-5.5': ('Release-5.5.1',)}
 
 
 def lock_release() -> str:
@@ -64,7 +81,9 @@ def lock_release() -> str:
 def check_release(release: str, names) -> list:
     """Sets bound to another VP release than the run's (their saves do not load there)."""
     return [f'{n}: a {SETS[n]["release"]} save, the run is on {release} (--release)' for n in names
-            if SETS[n].get('release') and SETS[n]['release'] != release]
+            if SETS[n].get('release') and release not in (SETS[n]['release'], *ALSO_ON.get(SETS[n]['release'], ()))]
+
+
 STATS_ON_DB_SHA256 = '9335186b14eb63a4644e7782263a34d41a3c4588ab4eae1ddc07b788700ed480'  # 0438's clientdb/stats-on
 
 
@@ -125,7 +144,15 @@ def run_cmd(name: str, bin_dir: Path, run: Path, saves: Path, db: Path, timeout:
             '--timeout', str(timeout)]
     if s['stats_db']:
         cmd += ['--db', str(db)]
+    if s.get('saves'):
+        cmd += ['--save-at-start', s['saves'][0], '--save-out', s['saves'][1]]
     return cmd
+
+
+def check_saves(name: str, run: Path) -> list:
+    """Problems with the saves a window has to write (none asked for: [])."""
+    return [f'{name}: {run / (b + ".Civ5Save")} missing or empty' for b in SETS[name].get('saves', ())
+            if not (run / (b + '.Civ5Save')).is_file() or (run / (b + '.Civ5Save')).stat().st_size == 0]
 
 
 def run_one(name: str, bin_dir: Path, run: Path, saves: Path, db: Path, extra_env: dict, log, release=None) -> dict:
@@ -135,6 +162,8 @@ def run_one(name: str, bin_dir: Path, run: Path, saves: Path, db: Path, extra_en
     run.parent.mkdir(parents=True, exist_ok=True)
     cmd = run_cmd(name, bin_dir, run, saves, db)
     env = dict(os.environ, **extra_env)
+    env.pop(SAVE_KEY, None)
+    env.update(SETS[name].get('env', {}))
     env.setdefault('C5_JOB_OWNER', 'impl-4801')
     if release:   # ticket 0774: server/run_server.py takes its game folder and test database from this descriptor
         env['C5_RELEASE'] = release

@@ -1012,6 +1012,11 @@ function OnChangeNameOK()
 		Controls.ChangeNameError:LocalizeAndSetText("TXT_KEY_LEAGUE_OVERVIEW_ERROR_NAME_EMPTY");
 		Controls.ChangeNameError:SetHide(false);
 	else
+		-- The game can send a name of at most 127 bytes, but the box counts characters: 43 Chinese, Japanese or Korean
+		-- characters are already more (3 bytes each). Drop whole characters from the end until the name fits.
+		while(#name > 127) do
+			name = Locale.Substring(name, 1, Locale.Length(name) - 1);
+		end
 		Network.SendLeagueEditName(m_iCurrentLeague, Game.GetActivePlayer(), name);
 		Controls.ChangeNameError:SetHide(true);
 		Controls.TitleLabel:SetText(name);

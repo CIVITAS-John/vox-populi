@@ -7,7 +7,7 @@
 //
 //   ring_consumer.exe --base NAME [--mode ring|v3] [--sync fence|cpu] [--slots N] [--width W --height H] [--frames N]
 //                     [--seconds S] [--bound-us B] [--passes N] [--iters N] [--verify] [--hold-every N --hold-frames M]
-//                     [--resize-at F:WxH] [--warmup N] [--csv PATH] [--log PATH] [--publish-only]
+//                     [--resize-at F:WxH] [--warmup N] [--csv PATH] [--log PATH] [--publish-only] [--exact-wait] [--no-present]
 //                     [--samples N] [--edge-check | --edge-colour]
 // Exit: 0 done (the checks are in the last line, "result: ..."), 2 arguments, 3 device, 4 source open refused,
 //       6 a verification failed (wrong picture, frame order), 7 v3 setup failed.
@@ -15,6 +15,7 @@
 #include "../ring_source.h"
 #include <dxgi1_2.h>
 #include <vector>
+#include <thread>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -114,7 +115,7 @@ int wmain(int argc, wchar_t** argv)
 {
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 	const wchar_t* base = nullptr; const wchar_t* logPath = nullptr; const wchar_t* csvPath = nullptr;
-	bool v3 = false, verify = false, publishOnly = false;
+	bool exactWait = false, noPresent = false, v3 = false, verify = false, publishOnly = false;
 	uint32_t sync = VPSYNC_FENCE, slots = VPFRAME_DEFAULT_SLOTS, w = 640, h = 360, iters = 0, boundUs = 50000;
 	int passes = 0, holdEvery = 0, holdFrames = 0, warmup = 0;
 	int64_t frames = 0, resizeAt = 0, reopenAt = 0, cpuUs = 0; uint32_t rw = 0, rh = 0;
@@ -126,6 +127,8 @@ int wmain(int argc, wchar_t** argv)
 	for (int i = 1; i < argc; ++i)
 	{
 		const wchar_t* a = argv[i]; const wchar_t* v = i + 1 < argc ? argv[i + 1] : nullptr;
+		if (ArgIs(a, L"--exact-wait")) { exactWait = true; continue; }
+		if (ArgIs(a, L"--no-present")) { exactWait = noPresent = true; continue; }
 		if (ArgIs(a, L"--verify")) { verify = true; continue; }
 		if (ArgIs(a, L"--edge-check")) { edgeCheck = true; continue; }
 		if (ArgIs(a, L"--edge-colour")) { edgeCheck = true; edgeColour = true; continue; }   // ticket 5153
@@ -158,6 +161,11 @@ int wmain(int argc, wchar_t** argv)
 		}
 		else { fwprintf(stderr, L"ring_consumer: unknown argument %ls\n", a); return 2; }
 	}
+	if (exactWait && (v3 || !boundUs || (noPresent && (verify || edgeCheck || holdEvery))))
+	{
+		fwprintf(stderr, L"exact waits need a ring and a test deadline; --no-present excludes readback and holding\n");
+		return 2;
+	}
 	if (!base || !*base) { fwprintf(stderr, L"ring_consumer: --base is required\n"); return 2; }
 	if (!frames && seconds <= 0) { fwprintf(stderr, L"ring_consumer: --frames or --seconds is required\n"); return 2; }
 	if (!w || !h || w > 16384 || h > 16384) { fwprintf(stderr, L"ring_consumer: size out of range\n"); return 2; }
@@ -182,7 +190,15 @@ int wmain(int argc, wchar_t** argv)
 	uint32_t v3Gen = 0;
 	if (!v3)
 	{
-		if (!src.open(dev, ctx, base)) { log.line("source open refused"); return 4; }
+		// Civ V can open on the main thread, then serialize insertions on other threads.
+		bool opened = false;
+		if (noPresent)
+		{
+			std::thread opener([&] { opened = src.open(dev, ctx, base); });
+			opener.join();
+		}
+		else opened = src.open(dev, ctx, base);
+		if (!opened) { log.line("source open refused"); return 4; }
 		sec = const_cast<void*>(src.section());
 		src.setSamples(samples);   // ticket 0809 (before the first request: it goes with it)
 		src.request(w, h);
@@ -261,14 +277,25 @@ int wmain(int argc, wchar_t** argv)
 		float bg[4] = { 0.1f, 0.2f, 0.3f, 1.0f };
 		ctx->ClearRenderTargetView(bb.rtv, bg);
 		gpu.load(ctx, bb.rtv, w, h, bg, iters, passes);
-		ctx->Flush();
+		if (!noPresent) ctx->Flush();
 		// the EXE's CPU work between UpdateViews and the insertion (lockstep-probe.md: 1.0-1.8 ms sparse)
 		if (cpuUs) { int64_t c0 = Qpc(); while ((Qpc() - c0) * 1000000 / freq < cpuUs) YieldProcessor(); }
 		// 3. wait for F up to the bound, then take it
 		int64_t deadline = pq + (int64_t)boundUs * freq / 1000000;
 		int64_t w0 = Qpc();
 		bool ready;
-		if (!v3) ready = src.waitFor(F, deadline);
+		if (exactWait)
+		{
+			// Model the compositor's exact wait, with a deadline so a stalled test finishes.
+			bool submitted = false;
+			while (src.newest() < F && Qpc() < deadline)
+			{
+				src.pollExact(Qpc(), w0, submitted);
+				Sleep(1);
+			}
+			ready = src.newest() >= F;
+		}
+		else if (!v3) ready = src.waitFor(F, deadline);
 		else
 		{
 			for (;;)
@@ -368,15 +395,19 @@ int wmain(int argc, wchar_t** argv)
 			}
 			else ++i;
 		}
-		if (!v3) src.poll(Qpc());
+		if (!v3) src.pollRender();
 		int64_t r1 = Qpc();
 		// 4. "present": flush, at most 2 frames in flight
-		ctx->End(frameQ[F % 3]);
-		ctx->Flush();
-		ID3D11Query* old = frameQ[(F + 1) % 3];
-		int64_t th0 = Qpc();
-		if (F >= 3) while (ctx->GetData(old, nullptr, 0, 0) == S_FALSE) YieldProcessor();
-		double throttleUs = (double)(Qpc() - th0) * 1e6 / freq;
+		double throttleUs = 0;
+		if (!noPresent)
+		{
+			ctx->End(frameQ[F % 3]);
+			ctx->Flush();
+			ID3D11Query* old = frameQ[(F + 1) % 3];
+			int64_t th0 = Qpc();
+			if (F >= 3) while (ctx->GetData(old, nullptr, 0, 0) == S_FALSE) YieldProcessor();
+			throttleUs = (double)(Qpc() - th0) * 1e6 / freq;
+		}
 		int64_t frameUs = prevStart ? (start - prevStart) * 1000000 / freq : 0;
 		prevStart = start;
 		double waitUs = (double)(w1 - w0) * 1e6 / freq, hoUs = (double)((h1 - h0) + (r1 - r0)) * 1e6 / freq;
@@ -399,7 +430,7 @@ int wmain(int argc, wchar_t** argv)
 	{
 		ctx->ClearRenderTargetView(bb.rtv, bg0);   // a little work and a flush, as the EXE's next frames would bring
 		ctx->Flush();
-		src.poll(Qpc()); ++drainPolls; Sleep(1);
+		src.pollRender(); ++drainPolls; Sleep(1);
 	}
 	log.line("drain: pending %d after %d polls, %.1f ms", src.pending(), drainPolls, Ms(Qpc() - d0));
 	if (csv)
@@ -414,12 +445,12 @@ int wmain(int argc, wchar_t** argv)
 		"waits_ok %lld waits_missed %lld late_wait_ends %lld max_late_us %lld max_frame_us %lld mean_frame_us %.1f mean_wait_us %.1f mean_handover_cpu_us %.2f "
 		"mean_gpu_us %.2f gpu_n %zu claim_retries %lld released %lld generations %lld server_changes %lld open_failures %lld refused %lld "
 		"fence_waits %lld pending_max %lld fence_done_at_acquire %lld fence_completed_max %lld fence_poisoned %lld sync %u gen %u "
-		"cpu_fallbacks %lld sync_why %u sync_why_code %u draw_samples %u edge_frames %lld edge_partial %lld edge_bad %lld",
+		"cpu_fallbacks %lld sync_why %u sync_why_code %u draw_samples %u edge_frames %lld edge_partial %lld edge_bad %lld exact_flushes %lld",
 		F, exact, older, none, orderFail, dup, verifyFail, heldVerified, waitsOk, waitsMissed, lateWaitEnds, maxLate * 1000000 / freq, maxFrameUs,
 		nMeasured ? sumFrame / nMeasured : 0.0, nMeasured ? sumWait / nMeasured : 0.0, nMeasured ? sumHo / nMeasured : 0.0, gpuMean, gpuUs.size(),
 		st.claimRetries, st.released, st.generations, st.serverChanges, st.openFailures, st.refusedSection, st.fenceWaits, st.pendingMax, st.fenceDoneAtAcquire, st.fenceCompletedMax, st.fencePoisoned,
 		src.syncInForce(), src.generation(), st.cpuFallbacks, src.syncWhy(), src.syncWhyCode(), src.drawSamples(), edgeFrames, edgePartial,
-		edgeBad);
+		edgeBad, st.exactFlushes);
 	src.close();
 	SafeRelease(localSrv); SafeRelease(local); SafeRelease(km); SafeRelease(v3Shared); SafeRelease(dev1);
 	return (verifyFail || orderFail) ? 6 : 0;

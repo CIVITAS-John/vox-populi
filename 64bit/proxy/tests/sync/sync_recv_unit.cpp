@@ -130,12 +130,15 @@ struct FakeServer
 {
 	bool on;
 	bool failInfo, failCall;
+	bool skip;         // ticket 5440: the server passes every check over (kSkip)
+	bool refuse;       // ticket 6046: the server answers kOff to a compare and an ask (R2's stop)
 	int lie;   // 0 none; 1 wrong total; 2 a consumed past the payload; 3 a wrong first index
 	std::string types;                  // per variable: 'i', 'v' or 'b'
 	std::vector<std::string> values;    // the server's (local) value bytes per variable
-	long infos, compares, applies;
+	long infos, compares, applies, asks;
 	vpipc::Handle lastHandle;
-	FakeServer() : on(true), failInfo(false), failCall(false), lie(0), infos(0), compares(0), applies(0)
+	FakeServer()
+	    : on(true), failInfo(false), failCall(false), skip(false), refuse(false), lie(0), infos(0), compares(0), applies(0), asks(0)
 	{
 		lastHandle.type = 0;
 		lastHandle.id = 0;
@@ -182,8 +185,20 @@ bool BCall(Kind, vpipc::Handle h, Op op, uint32_t first, const char* p, uint32_t
 	g_srv.lastHandle = h;
 	if (op == kOpCompare) ++g_srv.compares;
 	if (op == kOpApply) ++g_srv.applies;
+	if (op == kOpAsk) ++g_srv.asks;
 	if (g_srv.failCall) return false;
 	out = Reply();
+	if (g_srv.skip && op != kOpApply)
+	{
+		out.status = kSkip;
+		return true;
+	}
+	if (g_srv.refuse && op != kOpApply)
+	{
+		out.status = kOff;
+		return true;
+	}
+	if (op == kOpAsk) return true;
 	const uint32_t nv = (uint32_t)g_srv.types.size();
 	uint32_t pos = 0, idx = first;
 	for (;;)
@@ -862,6 +877,109 @@ void TestThreadsAndSlots()
 	EQ((long)z.reads + z.skips, 0, "slots: the stream untouched by them");
 	EQ(g_srv.compares + g_srv.applies, 0, "slots: no round trip for them");
 }
+
+// ---- 8. a check that is passed over (ticket 5440) -------------------------------------------------------------------
+void TestSkip()
+{
+	Fresh("ivbivi");
+	const std::vector<std::string> before = g_srv.values;
+	g_srv.skip = true;
+	Archive* a = Open(kCity, H(0x10007, 1));
+	const uint32_t sub[] = {4, 1, 3};
+	std::vector<std::string> over(3);
+	const uint32_t w = 77;
+	over[0].assign(4, '\0');   // variable 4 ('v'): an empty vector
+	over[2].assign((const char*)&w, 4);
+	ExeStream s;
+	s.data = Payload(std::vector<uint32_t>(sub, sub + 3), &over);
+	std::vector<const Element*> mm = ExeCompare(a, s);
+	EQ((long)mm.size(), 0, "skip: a message with differing values has no mismatched variable");
+	EQ(g_srv.compares, 1, "skip: one compare round trip for the message");
+	EQ(g_srv.applies, 0, "skip: no apply round trip");
+	Check(g_srv.values == before, "skip: the server's values are as before");
+	EQ(GetStats().skipped, 1, "skip: one message counted");
+	EQ(GetStats().broken, 0, "skip: no broken prediction");
+	EQ(LogCount("prediction broke"), 0, "skip: no line of a broken prediction");
+	EQ((long)s.pos, 4, "skip: the stream stands before the first index, never past its end");
+	// an index of a longer list in the first entry: the sentinel asks the server and passes over too
+	Open(kCity, H(0x10007, 2));
+	ExeStream p;
+	const uint32_t past[] = {6 + 40, 2, 6 + 41};
+	p.data = Payload(std::vector<uint32_t>(past, past + 3));
+	EQ(Run(a, p), 0, "skip: an index past N in the first entry does not stop the game");
+	EQ(g_srv.asks, 1, "skip: the sentinel asked the server once for the message");
+	EQ(g_srv.compares, 1, "skip: the sentinel sends no payload");
+	// a payload this build could not read (cut short, other types) is not read
+	Open(kCity, H(0x10007, 3));
+	ExeStream c;
+	c.data = Payload(std::vector<uint32_t>(sub, sub + 3));
+	c.data.resize(9);
+	EQ(Run(a, c), 0, "skip: a payload that cannot be read is passed over, no read past the end");
+	// the next message is compared again once the server no longer passes over
+	g_srv.skip = false;
+	Open(kCity, H(0x10007, 1));
+	c = ExeStream();   // at the address of the stream before: the EXE's copy may lie where the last message's was
+	c.data = Payload(std::vector<uint32_t>(sub, sub + 3), &over);
+	mm = ExeCompare(a, c);
+	Check(mm.size() >= 1, "skip: the next message is compared again (the skip ends with its message)");
+	EQ(GetStats().skipped, 3, "skip: three messages counted in all");
+	// (negative) the sentinel without the skip: the server is asked, then R2's stop as before
+	Open(kCity, H(0x10007, 2));
+	p.pos = 0;
+	std::string why;
+	EQ(Run(a, p, &why), 2, "(negative) no skip: the sentinel ends the game with R2's message");
+	Check(why.find("46") != std::string::npos && why.find("6 variables") != std::string::npos,
+	      "(negative) no skip: the reason names the index and this build's count");
+	// (negative) the ask fails: the same stop, never a game that goes on
+	g_srv.failCall = true;
+	Open(kCity, H(0x10007, 2));
+	p.pos = 0;
+	EQ(Run(a, p, &why), 2, "(negative) the ask did not come back: R2's stop");
+	// ticket 6046: the sender does not run this build: R2's stop of the switch off, from a compare and from the sentinel
+	g_srv.failCall = false;
+	g_srv.refuse = true;
+	Open(kCity, H(0x10007, 1));
+	c = ExeStream();
+	c.data = Payload(std::vector<uint32_t>(sub, sub + 3));
+	EQ(Run(a, c), 1, "refused: a compare answered kOff ends the game as the switch off does (stopOff)");
+	Open(kCity, H(0x10007, 2));
+	p.pos = 0;
+	EQ(Run(a, p), 1, "refused: the sentinel's ask answered kOff: the same stop");
+	// the wire
+	std::vector<uint8_t> scratch(256);
+	vpipc::Writer wr;
+	vpipc::Reader r;
+	Reply rep;
+	wr.reset(&scratch[0], (uint32_t)scratch.size(), true);
+	EncodeRequest(wr, kOpAsk, 0, NULL, 0);
+	EQ((long)wr.size(), 8, "wire: the ask is the magic word and the op alone");
+	wr.reset(&scratch[0], (uint32_t)scratch.size(), true);
+	wr.u32(kSkip);
+	r.reset(wr.data(), wr.size());
+	Check(DecodeReply(kOpCompare, r, rep) && rep.status == kSkip && rep.entries.empty(), "wire: a compare answered kSkip");
+	{
+		uint8_t off[16];
+		vpipc::Writer wo;
+		wo.reset(off, sizeof(off), true);
+		wo.u32(kOff);
+		vpipc::Reader ro;
+		ro.reset(wo.data(), wo.size());
+		Check(DecodeReply(kOpCompare, ro, rep) && rep.status == kOff, "wire: a compare answered kOff (ticket 6046)");
+		ro.reset(wo.data(), wo.size());
+		Check(!DecodeReply(kOpApply, ro, rep), "(negative) wire: an apply cannot be answered kOff");
+	}
+	wr.u32(1);
+	r.reset(wr.data(), wr.size());
+	Check(!DecodeReply(kOpCompare, r, rep), "(negative) wire: bytes behind kSkip are refused");
+	wr.reset(&scratch[0], (uint32_t)scratch.size(), true);
+	wr.u32(kSkip);
+	r.reset(wr.data(), wr.size());
+	Check(!DecodeReply(kOpApply, r, rep), "(negative) wire: an apply cannot be answered kSkip");
+	wr.reset(&scratch[0], (uint32_t)scratch.size(), true);
+	wr.u32(kOk);
+	r.reset(wr.data(), wr.size());
+	Check(DecodeReply(kOpAsk, r, rep) && rep.status == kOk, "wire: an ask answered kOk (no skip)");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -880,6 +998,7 @@ int main(int argc, char** argv)
 	TestStops();
 	TestBroken();
 	TestThreadsAndSlots();
+	TestSkip();
 	if (expectFail) EQ(kPadding, 4095, "expect-fail: a deliberately wrong expectation");
 	ResetForTest();
 	printf("sync_recv_unit: %d/%d checks passed\n", g_checks - g_failed, g_checks);

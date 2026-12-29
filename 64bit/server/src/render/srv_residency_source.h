@@ -117,6 +117,7 @@ std::vector<std::wstring> ModFolders(std::wstring* modsRoot = nullptr, ActiveMod
 const double kBakeFitHoldMs = 300;       // mode 1: the fit applies this long after the last moving frame
 const double kBakeFitMaxDeferMs = 250;   // one bake is admitted at the latest this long after the last admitted slice
 const double kBakeFitMarginMs = 0.3;     // the window ends this much before the expected camera
+const bool kFitGapEveryDefault = true;   // ticket 5831
 const int kBakeFitMinSamples = 4;        // fewer gap or bake samples: no fit (the slice as before)
 // One idle() call's decision (pure; the .cpp's tests drive it through the host). nowMs: the call's time; readyMs: the end
 // of the last drawn frame's pass; gapMs / bakeMs: the estimates above; sinceAdmitMs: since the last admitted slice (< 0:
@@ -273,6 +274,12 @@ struct ResidencySourceConfig
 	// the pipeline baker (the stand-in has none: mode 1 runs the fit only there).
 	int postLoadFit = -1;
 
+	// ticket 5604 (ipc-design-and-measurements.md 8.6): the post-load period pauses while Lua calls are dense (1) or not (0;
+	// srv_bake_idle.h). A frame's picture does not change, only when a background bake runs. -1 = the environment variable
+	// C5_RENDER_BAKE_LUA_YIELD (TEST ONLY), else kLuaYieldDefault. No server.cfg or options key. The count of Lua calls:
+	// srv_crossings.h (none: no pause).
+	int luaYield = -1;
+
 	// ticket 0712 (research/05-graphics-composition/terrain-bake-residency.md 9): prep ahead. The pipeline's worker computes
 	// a bake's CPU products (layer list, slope classes, blend vertices and indices, grid normals: about 2.1 of a 3-4 ms bake)
 	// for the tiles the residency expects to bake next (Residency::nextBakes: the near pairs' next up-res beyond this frame's
@@ -283,6 +290,14 @@ struct ResidencySourceConfig
 	// offline players' residency path) requests nothing; a bake there takes a product only when one is cached.
 	// C5_RENDER_PREP_VERIFY=1 (TEST ONLY): every hit is computed inline too and compared (PipelineConfig::prepVerify).
 	int prepAhead = -1;
+
+	// ticket 5884 (auto-cycle-pan-cost.md 25; srv_bake_idle.h PrepLanes): 0712's near lane also after the post-load period.
+	// 1: after every live beforeDraw the worker is asked for the near pairs' next up-res (lane 0) whether or not the period
+	// is open, so a near bake after the load takes its CPU products made ahead; the bake stays in its frame and the bytes
+	// are the same (prepCpu is the one code path). 0: lane 0 only inside the period (the rule before 5884). -1 = the
+	// environment variable C5_RENDER_PREP_NEAR_AFTER_LOAD (0 or 1; TEST ONLY), else kPrepNearAfterLoadDefault. No server.cfg
+	// or options key (MC #53619, D255). The stand-in baker has no pipeline: nothing asked.
+	int prepNearAfterLoad = -1;
 
 	// issue 4305: a plot's continent art type that changes in play (VP's farm, CvPlot::setImprovementType) changes the
 	// tile style the bake and the terrain draw use. The EXE keeps the style it took at the load (terrain-surface.md 12.6
@@ -544,6 +559,11 @@ private:
 	FitRing m_idleBakeTimes;                  // ticket 0882: the idle bakes alone (the post-load period's estimate)
 	int64_t m_bc1Bakes = 0;                   // bakes through DecalBaker (every BC1 bake: idle, before the draw, held)
 	double m_fitReadyMs = -1;                 // the pass's end of the last drawn frame (-1: no draw yet)
+	// ticket 5831 (terrain-bake-residency.md 10.2): the gap's sample in every gap, baked or not: from the ready to the next
+	// camera's readQpc (the composite's read, which a bake in the gap does not move). C5_RENDER_FIT_GAP_EVERY (TEST ONLY): 1
+	// so, 0 only in a gap without a bake, to the next beforeDraw (before 5831). A camera without readQpc: as 0
+	bool m_fitGapEvery = kFitGapEveryDefault, m_fitGapEveryBadEnv = false;
+	int64_t m_fitReadQpc = 0;                 // the last drawn camera's readQpc (the same camera drawn again gives no sample)
 	bool m_fitGapOpen = false, m_fitGapDeferred = false;
 	int64_t m_fitGapBakes0 = 0;               // m_bc1Bakes when the gap opened (the gap is clean while it is unchanged)
 	double m_fitMovingMs = -1e18;             // the last moving frame's beforeDraw
@@ -568,6 +588,17 @@ private:
 	} m_plfAt;
 	double m_firstDrawMs = 0;     // the last field's first drawn frame (QPC ms)
 	void plfNote(PostLoadBakeAhead::Event e, double nowMs);
+	// ticket 5604: the period gives way to Lua calls (ResidencySourceConfig::luaYield)
+	bool m_luaYield = false;
+	bool m_luaYieldBadEnv = false;
+	LuaDense m_luaDense;
+	bool m_luaForced = false;     // the slice being made is the fit's bound: its first check does not ask for Lua calls
+	int64_t m_luaPaused = 0, m_luaStops = 0;   // in the period: idle() calls without a bake as calls were dense; slices ended by them
+	long m_luaCallsAt = 0;        // the count at the period's start
+	c5r::bake::ResidencyYield m_hostYield = nullptr;
+	void* m_hostYieldCtx = nullptr;
+	bool luaBusy();                          // dense now (false outside the period or with the pause off)
+	static bool YieldOrLua(void* self);      // Residency's yield check: dense Lua calls, else the host's
 	// ticket 0749: the window (its settings read at construction) and the log lines of its events
 	IdleAfterLoadWindow m_ial;
 	char m_ialSource[96] = {};                // what set the window (for init's line)
@@ -579,6 +610,10 @@ private:
 	// step times per kind (the second's and since init), the "pipeline steps 1s:" line
 	int m_prepMode = 0;
 	bool m_prepVerify = false, m_prepBadEnv = false;
+	int m_prepNear = kPrepNearAfterLoadDefault;   // ticket 5884: ResidencySourceConfig::prepNearAfterLoad as read
+	bool m_prepNearBadEnv = false;
+	bool m_prepAheadAsked = false;   // ticket 5884: the last requestPrep asked lane 1
+	bool m_prepNearEmpty = false;    // ticket 5884: the last lane 0 request was empty (so is the lane)
 	int m_bakeKind = kKindIdle;
 	std::vector<c5r::bake::Residency::Hint> m_hintNear, m_hintAhead;
 	StepAgg m_stepSec[kKinds], m_stepTot[kKinds];
@@ -591,6 +626,8 @@ private:
 	// pumpHeldDecals; head = the checks, the fit's gap, the held camera's drop; fwd = forwardDraw without the residency's
 	// call (the camera compare, the view's copy, takeVisibleChanged); res = Residency::beforeDraw, split by its DrawLaps
 	// (cull, rings, upres, scan, bake, copies, caches, count; resrest = res minus those: the call and its early lines);
+	// ticket 5680: upres split again as upres_lod (the EXE's visible list), upres_near (the near machine's frame) and
+	// upres_bake (the up-res bakes), DrawLaps::upresLod / upresNear / upresBake, printed after upres;
 	// prep = requestPrep (nextBakes and the prep requests); steps = stepsLine; line = the last frame's own lines;
 	// rest = total minus every part. The "predraw split 1s:" line each second (the second's means per class and the
 	// sums since the start), a "predraw frame:" line for a frame whose predraw took >= 8 ms (at most 5 a second).
@@ -599,6 +636,7 @@ private:
 		int64_t n = 0;
 		double total = 0, totalMax = 0, decals = 0, head = 0, fwd = 0, res = 0, prep = 0, steps = 0, line = 0;
 		double cull = 0, rings = 0, upres = 0, scan = 0, bake = 0, copies = 0, caches = 0, count = 0;
+		double upresLod = 0, upresNear = 0, upresBake = 0;   // ticket 5680: the parts of upres
 		int64_t changed = 0, handed = 0, drawCopies = 0, bakes = 0, visible = 0;
 	};
 	struct PredrawLap
@@ -679,6 +717,12 @@ private:
 	// issue 4305: the art types (artTypes()), their table generation, the tiles' styles by the rule
 	std::vector<uint8_t> m_art, m_tileStyle;
 	uint32_t m_artX = 0, m_artY = 0, m_tilesX = 0, m_tilesY = 0, m_artGen = 0;
+	// ticket 5850: m_art is in the grid's columns (m_artX = the grid's width, the frame tileStyle and setTileStyles read):
+	// on a map that does not wrap 2 margin columns each side (c5r::heightfield::marginLeft), which hold 0xFF (no plot);
+	// the DLL's plot (x, y) is m_art[y * m_artX + x + m_artML]
+	uint32_t m_artML = 0;
+	bool artTableFits() const { return m_recW + 2 * m_artML == m_artX && m_recH == m_artY && m_rec.size() == (size_t)m_recW * m_recH; }
+	size_t artIndex(size_t plot) const { return m_recW ? (plot / m_recW) * m_artX + plot % m_recW + m_artML : plot; }
 	bool m_artWrap = false, m_artFromTable = false, m_stylesChanged = false;
 	// the field's load seq the art types were taken for; stale: a new load's field found only the previous load's table
 	// (no snapshot since), so the next table generation is taken whatever followArtChanges says
@@ -702,5 +746,17 @@ private:
 
 // [Renderer] BakedTileCameraRadius as the server read it (SrvOptions(), srv_render_options.cpp); -1 = whole map.
 int RenderOptionBakedTileCameraRadius();
+
+// Ticket 5643 (epic 5628 C11, row R8; srv_render_options.cpp): the terrain bake order of c5r::bake::ResidencyOptions::
+// freshFirst / balancedBake. render_bake_fresh_first (server.cfg, a bundle's render_config): 0 = off (the default: the
+// ring order of every release before), 1 = fresh first with the balanced visible re-bakes (the author's default), 2 =
+// fresh first alone (the author's C5_RENDER_BETA_BALANCED_BAKE=0). Absent: the environment variable
+// C5_RENDER_BAKE_FRESH_FIRST (0, 1 or 2; a test and measurement switch, read where the residency's options are made),
+// else [Performance] BakeFreshFirst of the options file (ticket 5645: 1 = value 1; the server's start read), else 0.
+// ParseRenderBakeFreshFirst refuses any other value (why set).
+bool ParseRenderBakeFreshFirst(const std::string& value, std::string& why);
+// The value in force (0..2) and where it came from ("render_bake_fresh_first", "C5_RENDER_BAKE_FRESH_FIRST",
+// "[Performance] BakeFreshFirst" or "the default"); a variable that holds another value is named in *bad (else null) and 0 is used.
+int RenderBakeFreshFirst(const char** source = nullptr, const char** bad = nullptr);
 
 }  // namespace srvrender

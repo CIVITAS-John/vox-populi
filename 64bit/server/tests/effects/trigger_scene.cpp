@@ -145,6 +145,12 @@
 //       walks' total, the core's pairing entries, two walkers of one unit aiming at one point, and walks that do not
 //       end on a start position of their unit (both 0 by the rule)); the environment variable C5_TRIGGER_SCENE_NO_5069=1
 //       starts it off, for a runner's byte identity with a main build)
+//       [--no-walk-home-relaid] (5591, CombatParams::walk_home_relaid, on by default: a side that re-laid itself before the
+//       fight stays on that line; off: it walks back to its start slots, the rule before 5591)
+//       [--no-walk-home-turned-ranged] (5591, CombatParams::walk_home_turned_ranged, on by default: the target of a ranged
+//       attack turns to the shooter on its way home; off: the start slots as they are, the rule before 5591)
+//       [--no-walk-home-shooter-stays] (5968, CombatParams::walk_home_shooter_stays, on by default: a side that can shoot and
+//       lost nobody does not walk home; off: it walks to its turned slots, the rule before 5968)
 //       [--attacker-step | --no-attacker-step] (5068, CombatParams::attacker_step, on by default: in fight type 2 every
 //       attacking land figure charges in phase 3, those without a strike to a rank behind the strikers until the first
 //       landing; off: only the figures holding a strike move, the rule before 5068; a line `attstep: attackerStep=
@@ -157,6 +163,8 @@
 //       answer, stock's types 1 and 4, strikes from where it stands and a type 4 defender's figures come to it; off: it
 //       runs up under melee_reach, the rule before 0886; the environment variable C5_TRIGGER_SCENE_NO_0886=1 starts it
 //       off, for a runner's byte identity with a main build)
+//       [--striker-own-target | --no-striker-own-target] (5596, wired by 5655: CombatParams::striker_own_target, on by
+//       default: a striker reaches its own target and the struck figure dies; off: the rule before 5596)
 //       [--striker-weapon | --no-striker-weapon] (5052 (W), the product's TriggerStreamConfig::strikerWeapon, default
 //       ON since MC #10847: a defender that does not strike back (srv_trigger_emitter.h DefenderStrikes) takes the
 //       attacker's figure-0 weapon for $(WEAPON); --no-striker-weapon: its own, the rule before 5052)
@@ -737,6 +745,9 @@ int main(int argc, char** argv)
 	bool type2Phase2 = CombatParams().type2_phase2;                          // 5067 S1: --[no-]type2-phase2
 	bool defenderStep = CombatParams().defender_step;                        // 5061: --[no-]defender-step
 	bool walkHomeNearest = CombatParams().walk_home_nearest;                 // 5069: --no-walk-home-nearest
+	bool walkHomeRelaid = CombatParams().walk_home_relaid;                   // 5591: --no-walk-home-relaid
+	bool walkHomeTurnedRanged = CombatParams().walk_home_turned_ranged;      // 5591: --no-walk-home-turned-ranged
+	bool walkHomeShooterStays = CombatParams().walk_home_shooter_stays;      // 5968: --no-walk-home-shooter-stays
 	// 5069 (W177): C5_TRIGGER_SCENE_NO_5069=1 starts the knob off (rank i -> place i), so every runner's arm can be
 	// compared with a main build byte for byte without a flag of its own (5053's pattern); the flag above still wins
 	if(const char* no5069 = std::getenv("C5_TRIGGER_SCENE_NO_5069"))
@@ -750,6 +761,7 @@ int main(int argc, char** argv)
 		if(no0883[0] == '1')
 			attackerStepHold = false;
 	bool answererHolds = CombatParams().answerer_holds;                      // 0886: --[no-]answerer-holds
+	bool strikerOwnTarget = CombatParams().striker_own_target;               // 5596 (5655): --[no-]striker-own-target
 	bool meleeReach = CombatParams().melee_reach;                          // 0743: --product only (5185; unset before 5185)
 	// 0886 (W202): C5_TRIGGER_SCENE_NO_0886=1 starts the knob off (5053's pattern, for a runner's byte identity with a
 	// main build); the flag still wins
@@ -830,6 +842,7 @@ int main(int argc, char** argv)
 		attackerStep = prod.attackerStep;
 		attackerStepHold = prod.attackerStepHold;
 		answererHolds = prod.answererHolds;
+		strikerOwnTarget = prod.strikerOwnTarget;
 	}
 	for(int i = 1; i < argc; ++i)
 	{
@@ -1110,6 +1123,21 @@ int main(int argc, char** argv)
 			walkHomeNearest = false;
 			continue;
 		}
+		if(a == "--no-walk-home-relaid")   // 5591: a re-laid side walks back to its start slots
+		{
+			walkHomeRelaid = false;
+			continue;
+		}
+		if(a == "--no-walk-home-turned-ranged")   // 5591: the target of a ranged attack keeps its start slots
+		{
+			walkHomeTurnedRanged = false;
+			continue;
+		}
+		if(a == "--no-walk-home-shooter-stays")   // 5968: a shooting side without a death walks to its turned slots
+		{
+			walkHomeShooterStays = false;
+			continue;
+		}
 		if(a == "--attacker-step" || a == "--no-attacker-step")   // 5068: every type 2 attacking figure charges / strikers only
 		{
 			attackerStep = a == "--attacker-step";
@@ -1123,6 +1151,11 @@ int main(int argc, char** argv)
 		if(a == "--answerer-holds" || a == "--no-answerer-holds")   // 0886: an answering attacker holds / runs up
 		{
 			answererHolds = a == "--answerer-holds";
+			continue;
+		}
+		if(a == "--striker-own-target" || a == "--no-striker-own-target")   // 5596 (5655): own target / the rule before
+		{
+			strikerOwnTarget = a == "--striker-own-target";
 			continue;
 		}
 		if(a == "--no-attack-from-stance")   // 5050 (b): Ready requests 1600 at once (the rule before 5050)
@@ -1328,9 +1361,13 @@ int main(int argc, char** argv)
 		sw.type2_phase2 = type2Phase2;                         // 5067 S1
 		sw.defender_step = defenderStep;                       // 5061
 		sw.walk_home_nearest = walkHomeNearest;                // 5069
+		sw.walk_home_relaid = walkHomeRelaid;                  // 5591
+		sw.walk_home_turned_ranged = walkHomeTurnedRanged;     // 5591
+		sw.walk_home_shooter_stays = walkHomeShooterStays;     // 5968
 		sw.attacker_step = attackerStep;                       // 5068
 		sw.attacker_step_hold = attackerStepHold;              // 0883
 		sw.answerer_holds = answererHolds;                     // 0886
+		sw.striker_own_target = strikerOwnTarget;              // 5596 (5655)
 		sw.melee_reach = meleeReach;                                    // 0743 (5185: the library's value unless --product)
 		sw.city_answer = cityAnswerOn;                                  // 5063 (it stood after city_effect before 5185)
 	};
@@ -1371,9 +1408,13 @@ int main(int argc, char** argv)
 		C5_TS_SWITCH(type2_phase2);
 		C5_TS_SWITCH(defender_step);
 		C5_TS_SWITCH(walk_home_nearest);
+		C5_TS_SWITCH(walk_home_relaid);
+		C5_TS_SWITCH(walk_home_turned_ranged);
+		C5_TS_SWITCH(walk_home_shooter_stays);
 		C5_TS_SWITCH(attacker_step);
 		C5_TS_SWITCH(attacker_step_hold);
 		C5_TS_SWITCH(answerer_holds);
+		C5_TS_SWITCH(striker_own_target);
 		C5_TS_SWITCH(melee_reach);
 		C5_TS_SWITCH(city_answer);
 #undef C5_TS_SWITCH

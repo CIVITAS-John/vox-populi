@@ -52,6 +52,7 @@
 #include "server_hooks.gen.h"
 #include "srv_exe_crash.h"
 #include "srv_remote_savemods.h"
+#include "srv_remote_feed.h"   // ticket 5891: OnNewGame (the feed's stale mark at a load)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -299,6 +300,9 @@ bool ServerHook_ICvGame2_Read(ICvGame2* self, vpipc::Reader& args, vpipc::Writer
 		return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "ICvGame1::Read(FDataStream &): bad arguments");
 	}
 	SrvExeCrash::NoteLoad();  // ticket 0418: the EXE-crash report's "time since the save load began" (and test_exe_kill=load)
+	// Ticket 5891 (server-host.md 22.7): the save is another game (of any size); the feed's table stays the previous game's
+	// until the load's snapshot, so plot writes before it (layout, fog) wait for that snapshot instead of reaching it
+	SrvRemoteFeed::OnNewGame("ICvGame1::Read");
 	// Ticket 5252: the load's read-ahead opens before ScanSave's reads (srv_save_readahead.h; exact pulls until the save
 	// file is found, and always with [Performance] SaveStreamReadAhead = 0)
 	SrvRemote::BeginLoadReadAhead(s);

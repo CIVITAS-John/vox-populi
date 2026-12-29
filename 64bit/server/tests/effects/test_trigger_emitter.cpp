@@ -540,6 +540,165 @@ static void testRouteSGate()
 	CHECK(s->routeSAsk == 0 && d.record(FightEndRec(93, 8, 10)) && VPTrigLoad64(&s->writeSeq) == 1);
 }
 
+// Ticket 5798 (R11): the fight clock's time in the section, as the shell's bounds read it.
+static void testFightTime()
+{
+	std::vector<uint64_t> buf(VPTRIG_SECTION_BYTES / 8, 0);
+	void* p = buf.data();
+	SectionSink none;
+	none.fightTime(0.1);   // no section: nothing
+	CHECK(VPTrigFightTime(p) == -1);
+	SectionSink a;
+	a.attach(p);
+	CHECK(VPTrigFightTime(p) == -1);   // not told before the first drawn frame (what an older server's section reads)
+	a.fightTime(0);
+	CHECK(VPTrigFightTime(p) == 0);
+	for(int i = 0; i < 600; ++i)
+		a.fightTime(1.0 / 60.0);
+	CHECK(VPTrigFightTime(p) >= 9999999 && VPTrigFightTime(p) <= 10000001);   // parts of a microsecond add up
+	a.fightTime(-1);
+	a.fightTime(std::numeric_limits<double>::quiet_NaN());
+	a.fightTime(0.2);
+	CHECK(VPTrigFightTime(p) >= 10199999 && VPTrigFightTime(p) <= 10200001);
+	a.attach(p);   // a load: from the start again
+	CHECK(a.generation() == 2 && VPTrigFightTime(p) == -1);
+	a.fightTime(0.1);
+	CHECK(VPTrigFightTime(p) == 100000);
+	SectionSink b;   // a new server
+	b.attach(p);
+	CHECK(b.generation() == 3 && VPTrigFightTime(p) == -1);
+}
+
+// Ticket 5806 (R12): the frames closed without a picture, as the shell reads them.
+static void testUnseenFrame()
+{
+	std::vector<uint64_t> buf(VPTRIG_SECTION_BYTES / 8, 0);
+	void* p = buf.data();
+	SectionSink none;
+	none.unseenFrame(9);   // no section: nothing
+	CHECK(VPTrigFrameShown(p, 50, 40) == 40);
+	SectionSink a;
+	a.attach(p);
+	CHECK(VPTrigFrameShown(p, 50, 40) == 40);   // none yet, or an older server: the picture alone
+	a.unseenFrame(47);
+	CHECK(VPTrigFrameShown(p, 50, 40) == 47);
+	CHECK(VPTrigFrameShown(p, 46, 40) == 46);   // never past the frame the shell published
+	CHECK(VPTrigFrameShown(p, 60, 55) == 55);   // the picture is the newer one again
+	a.attach(p);   // a load
+	CHECK(VPTrigFrameShown(p, 50, 40) == 40);
+}
+
+// Ticket 5819 (R13): the time the fights stood behind a leader's screen, as the shell's bounds read it.
+static void testStandTime()
+{
+	std::vector<uint64_t> buf(VPTRIG_SECTION_BYTES / 8, 0);
+	void* p = buf.data();
+	SectionSink none;
+	none.standTime(5);   // no section: nothing
+	CHECK(VPTrigStandTime(p) == 0);
+	SectionSink a;
+	a.attach(p);
+	CHECK(VPTrigStandTime(p) == 0);   // never, or an older server
+	a.standTime(0);
+	a.standTime(-3);
+	a.standTime(std::numeric_limits<double>::quiet_NaN());
+	CHECK(VPTrigStandTime(p) == 0);
+	for(int i = 0; i < 600; ++i)
+		a.standTime(1000.0 / 60.0);
+	CHECK(VPTrigStandTime(p) >= 9999999 && VPTrigStandTime(p) <= 10000001);
+	CHECK(VPTrigFightTime(p) == -1 && VPTrigFrameShown(p, 50, 40) == 40);   // its neighbours are not touched
+	a.attach(p);   // a load
+	CHECK(VPTrigStandTime(p) == 0);
+	a.standTime(2);
+	CHECK(VPTrigStandTime(p) == 2000);
+	VPTRIG_SERVER(p)->magic = 0;   // stopped
+	CHECK(VPTrigStandTime(p) == 0);
+}
+
+// Ticket 5794 (R10): the fights the shell let go, as the sink takes them.
+static void testGivenUp()
+{
+#ifndef VPTRIG_GIVEN_UP_RING
+	CHECK(!"the section has no given-up ring (ticket 5794)");
+#else
+	std::vector<uint64_t> buf(VPTRIG_SECTION_BYTES / 8, 0);
+	void* p = buf.data();
+	VPTrigReader* rd = VPTRIG_READER(p);
+	std::vector<uint32_t> ids;
+	std::string line;
+	SectionSink a;
+	a.setRequireRouteS(true);
+	a.attach(p);   // generation 1
+	a.takeGivenUp(ids);   // an older shell: the words stay 0
+	CHECK(ids.empty() && !a.takeLine(line));
+	VPTrigGiveUp(p, 1, 501);
+	VPTrigGiveUp(p, 1, 502);
+	VPTrigGiveUp(p, 1, 0);   // no id, no generation: nothing written
+	VPTrigGiveUp(p, 0, 503);
+	CHECK(rd->givenUpCount == 2);
+	a.takeGivenUp(ids);
+	CHECK(ids == (std::vector<uint32_t>{501, 502}));
+	a.takeGivenUp(ids);   // once
+	CHECK(ids.size() == 2 && !a.takeLine(line));
+	// a standstill of the reader: six written, the newest four taken, one LOUD line with the number lost
+	ids.clear();
+	for(uint32_t id = 511; id <= 516; ++id)
+		VPTrigGiveUp(p, 1, id);
+	a.takeGivenUp(ids);
+	CHECK(ids == (std::vector<uint32_t>{513, 514, 515, 516}));
+	CHECK(a.takeLine(line) && line.find("LOUD: units: route S (R10, generation 1): 2 fight(s) the shell let go") == 0 &&
+	      !a.takeLine(line));
+	// exactly the ring: nothing lost
+	ids.clear();
+	for(uint32_t id = 521; id <= 524; ++id)
+		VPTrigGiveUp(p, 1, id);
+	a.takeGivenUp(ids);
+	CHECK(ids.size() == 4 && !a.takeLine(line));
+	// an entry that is already overwritten while the count is not raised yet is the newer entry, whole: never a mixed one
+	ids.clear();
+	VPTrigGiveUp(p, 1, 531);
+	VPTrigStore64(&rd->givenUp[rd->givenUpCount & 3], (int64_t)((1ull << 32) | 532));   // the writer's store before its count
+	a.takeGivenUp(ids);
+	CHECK(ids == std::vector<uint32_t>{531});
+	// the next generation (a load): what the old one wrote and was not read is not taken, nor a late entry of the old one
+	ids.clear();
+	VPTrigGiveUp(p, 1, 541);
+	SectionSink b;
+	b.setRequireRouteS(true);
+	b.attach(p);
+	CHECK(b.generation() == 2);
+	b.takeGivenUp(ids);
+	VPTrigGiveUp(p, 1, 542);
+	VPTrigGiveUp(p, 2, 543);
+	b.takeGivenUp(ids);
+	CHECK(ids == std::vector<uint32_t>{543} && !b.takeLine(line));
+	// a new server process on the section (its cursor starts at the count): no LOUD line for what was before
+	for(uint32_t id = 551; id <= 559; ++id)
+		VPTrigGiveUp(p, 2, id);
+	SectionSink c;
+	c.setRequireRouteS(true);
+	c.attach(p);
+	ids.clear();
+	c.takeGivenUp(ids);
+	CHECK(ids.empty() && !c.takeLine(line));
+	// nonsense: a huge count over entries of no generation; the count goes round at 2^32
+	rd->givenUpCount = 0xfffffffeu;
+	c.takeGivenUp(ids);
+	CHECK(ids.empty() && c.takeLine(line));
+	for(uint32_t id = 561; id <= 563; ++id)
+		VPTrigGiveUp(p, c.generation(), id);
+	c.takeGivenUp(ids);
+	CHECK(ids == (std::vector<uint32_t>{561, 562, 563}) && rd->givenUpCount == 1 && !c.takeLine(line));
+	// route S not asked for (tests, offline tools): nothing is read
+	SectionSink d;
+	d.attach(p);
+	VPTrigGiveUp(p, d.generation(), 571);
+	ids.clear();
+	d.takeGivenUp(ids);
+	CHECK(ids.empty());
+#endif
+}
+
 static void testLoopsHeartbeatAndRenew()
 {
 	Rig r;
@@ -1927,6 +2086,10 @@ int main(int argc, char** argv)
 	testOneShotAndOwnership();
 	testTierGate();   // 4737
 	testLateDropsAndSection();
+	testGivenUp();   // ticket 5794
+	testFightTime();   // ticket 5798
+	testUnseenFrame();   // ticket 5806
+	testStandTime();   // ticket 5819
 	testRouteSGate();
 	testLoopsHeartbeatAndRenew();
 	testOwnerEnds();

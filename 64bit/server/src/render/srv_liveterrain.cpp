@@ -1184,7 +1184,8 @@ bool DecodeSpanText(const std::string& text, Journal& j, std::vector<FrameGen>& 
 		uint8_t d[32];
 		r.get(d, 32);
 		g.sha = ToHex(d, 32);
-		if(g.gen != k + 1 || g.x0 >= g.x1 || g.y0 >= g.y1 || g.x1 > j.W * 64 || g.y1 > (j.H + 4) * 64)
+		// ticket 5850: a map that does not wrap has 4 margin columns in the field (the journal does not carry the wrap here)
+		if(g.gen != k + 1 || g.x0 >= g.x1 || g.y0 >= g.y1 || g.x1 > (j.W + 4) * 64 || g.y1 > (j.H + 4) * 64)
 		{
 			why = "journal generation " + std::to_string(k) + ": not the next generation or its box outside the field";
 			return false;
@@ -1351,9 +1352,11 @@ c5r::Status Replay::init(const ProducerFactory& factory, const Journal& j, const
 	m_tab = j.baseline;
 	m_nextJob = m_nextGen = 0;
 	m_gen = 0;
-	if(loadField.mapW != j.W || loadField.mapH != j.H + 4 || loadField.h.size() != (size_t)loadField.samplesX * loadField.samplesY)
+	// ticket 5850: the field is the map plus its margin (+4 columns too on a map that does not wrap)
+	if(!c5r::heightfield::gridFitsMap(loadField, j.W, j.H) || loadField.h.size() != (size_t)loadField.samplesX * loadField.samplesY)
 		return c5r::Status::fail(c5r::Err::BadLayout, "live terrain replay: the load's field is " + std::to_string(loadField.mapW) + " x " +
-		                                                  std::to_string(loadField.mapH) + " plots, the journal's map " +
+		                                                  std::to_string(loadField.mapH) + " plots (" +
+		                                                  (loadField.wrapX ? "wrapping" : "not wrapping") + "), the journal's map " +
 		                                                  std::to_string(j.W) + " x " + std::to_string(j.H) + " (+4)");
 	LoadIn in;
 	in.loadSeq = j.loadSeq;

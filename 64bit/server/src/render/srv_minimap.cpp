@@ -3,10 +3,16 @@
 // (GPL-3.0-or-later). Render thread only. Own code; the EXE's behaviour from the knowledge base's description (D83).
 #include "srv_render_common.h"
 #include "srv_minimap.h"
+#include "srv_live_worker.h"   // ticket 5801
 #include "srv_water_tap.h"
+#include "srv_liveterrain.h"            // ticket 5946: the live terrain's journal (the load's table and seed)
+#include "srv_liveterrain_features.h"   // ticket 5946: the natural wonders' Types
 #include "feed/srv_feed.h"
 #include "c5r/minimap/minimap.h"
+#include "c5r/heightfield/heightfield.h"   // ticket 5922: the grid's margin columns (marginCols, marginLeft)
 #include "c5r/ice/ice.h"
+#include "c5r/heightfield/heightfield.h"
+#include "c5r/liveterrain/coastlines.h"   // ticket 5946: coastEdgePoints
 #include "c5r/gamefs/gamefiles.h"
 #include "c5models/art.h"
 #include <d3d11_1.h>
@@ -121,30 +127,195 @@ bool MinimapRiverTriangles(const std::vector<WaterTapRecordCopy>& recs, std::vec
 	return true;
 }
 
-// Ticket 5207: the DLL's two minimap calls (srv_remote_objects.cpp, on the DLL's thread) to the pass's dot list (render
-// thread). Off (no pass configured on): nothing is kept.
+bool MinimapShoreline(const liveterrain::Journal& j, std::vector<mm::ShoreEdge>* out, std::string* why)
+{
+	out->clear();
+	auto bad = [&](const std::string& w) {
+		out->clear();
+		if(why)
+			*why = w;
+		return false;
+	};
+	if(!j.open)
+		return bad("the live terrain has no producer in this load");
+	if(!j.haveMapSeed || !j.mapSeed)
+		return bad("no map seed");
+	if(!j.W || !j.H || j.baseline.size() != (size_t)j.W * j.H)
+		return bad("a plot table of " + std::to_string(j.baseline.size()) + " records for " + std::to_string(j.W) + "x" + std::to_string(j.H));
+	c5r::liveterrain::MapFrame fr;
+	c5r::Status st = c5r::liveterrain::MapFrame::fromConstantsBlock(j.constants.data(), j.constants.size(), fr);
+	if(!st.ok())
+		return bad("the grid constants: " + st.str());
+	if((uint32_t)fr.plotsW != j.W || (uint32_t)fr.plotsH != j.H)
+		return bad("the grid constants are of a " + std::to_string(fr.plotsW) + "x" + std::to_string(fr.plotsH) + " map, the table of " +
+		           std::to_string(j.W) + "x" + std::to_string(j.H));
+	std::vector<uint32_t> flags(j.baseline.size());
+	for(size_t i = 0; i < flags.size(); ++i)
+	{
+		const SrvFeed::PlotRecord& r = j.baseline[i];
+		c5r::heightfield::PlotInfo b;
+		b.terrain = r.terrain;
+		b.hills = r.plotType == 1;
+		b.mountain = r.plotType == 0;
+		b.feature = r.feature;
+		b.naturalWonder = (r.flags & 0x8) != 0;   // the feed's natural-wonder bit (srv_liveterrain.cpp kFlagNaturalWonder)
+		if(b.naturalWonder && r.feature >= 0)
+			b.featureType = LiveTerrainFeatureType(r.feature);
+		flags[i] = c5r::heightfield::patternCellFlags(b);
+	}
+	std::vector<c5r::liveterrain::CoastEdge> e;
+	st = c5r::liveterrain::coastEdgePoints(fr, flags, j.mapSeed, e);
+	if(!st.ok())
+		return bad(st.str());
+	const float sy = 0.8660254f;   // samples to world, as the plot centres (4.11)
+	out->reserve(e.size());
+	for(const c5r::liveterrain::CoastEdge& c : e)
+	{
+		mm::ShoreEdge s;
+		s.plot = c.y * (int)j.W + c.x;
+		s.d = c.d;
+		for(int k = 0; k < 2; ++k)
+		{
+			s.p[k].x = c.p[k].x;
+			s.p[k].y = c.p[k].y * sy;
+		}
+		out->push_back(s);
+	}
+	return true;
+}
+
+MinimapShore::MinimapShore() {}
+MinimapShore::~MinimapShore() {}
+
 namespace {
+// The same land, coast and ocean plots: the coast lines are then the same for the same seed.
+bool SameWater(const std::vector<SrvFeed::PlotRecord>& a, const std::vector<SrvFeed::PlotRecord>& b)
+{
+	if(a.size() != b.size())
+		return false;
+	auto cls = [](const SrvFeed::PlotRecord& r) { return r.terrain == 5 || r.terrain == 6 ? (int)r.terrain : 0; };
+	for(size_t i = 0; i < a.size(); ++i)
+		if(cls(a[i]) != cls(b[i]))
+			return false;
+	return true;
+}
+const double kShoreWaitMs = 10000.0;   // a load whose terrain gives nothing for this long gets its line
+}
+
+bool MinimapShore::step(const liveterrain::Journal* j, const std::vector<SrvFeed::PlotRecord>& plots, uint32_t W, uint32_t H,
+                        double nowMs, std::string* line)
+{
+	line->clear();
+	char b[400];
+	if(j && j->loadSeq && j->loadSeq == m_seq && W == m_w && H == m_h)
+		return false;   // the load in play: every tick but the first ones
+	const char* wait = !j || !j->loadSeq ? "the live terrain has no load" : nullptr;
+	if(!wait && j->open && (j->W != W || j->H != H))
+		wait = "the live terrain's table is of another map";
+	if(!wait && j->loadSeq == m_old && !(j->open && SameWater(j->baseline, plots)))
+		wait = "the live terrain still has the load before";
+	const bool had = !m_edges.empty();
+	if(wait)
+	{
+		if(m_since < 0)
+			m_since = nowMs;
+		if(!m_noted && nowMs - m_since >= kShoreWaitMs)
+		{
+			m_noted = true;
+			_snprintf_s(b, sizeof(b), _TRUNCATE, "minimap: no shoreline for the coast (%s): the hex edges' quarter points are drawn "
+			            "(ticket 5946)", wait);
+			*line = b;
+		}
+		m_edges.clear();   // of another map: never drawn on this one
+		m_seq = 0;
+		return had;
+	}
+	const int64_t q0 = Qpc();
+	std::string why;
+	const bool ok = MinimapShoreline(*j, &m_edges, &why);
+	m_seq = j->loadSeq;
+	m_old = 0;
+	m_w = W;
+	m_h = H;
+	m_since = -1;
+	if(ok)
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "minimap: load seq %u: the coast from the live terrain's shoreline: %zu edges, map seed "
+		            "%u, %.1f ms (ticket 5946)", m_seq, m_edges.size(), j->mapSeed, QpcToMs(Qpc() - q0));
+	else
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "minimap: load seq %u: no shoreline for the coast (%s): the hex edges' quarter points "
+		            "are drawn (ticket 5946)", m_seq, why.c_str());
+	if(ok || !m_noted)
+		*line = b;
+	m_noted = true;
+	return had || !m_edges.empty();
+}
+
+bool MinimapShore::loadBegin()
+{
+	const bool had = !m_edges.empty();
+	if(m_seq)
+		m_old = m_seq;
+	m_seq = 0;
+	m_edges.clear();
+	m_since = -1;
+	m_noted = false;
+	return had;
+}
+
+bool MinimapShore::off()
+{
+	const bool had = loadBegin();
+	m_old = 0;   // switched on again: the journal is of the load in play
+	std::vector<mm::ShoreEdge>().swap(m_edges);
+	return had;
+}
+
+// Ticket 5207: the DLL's two minimap calls (srv_remote_objects.cpp, on the DLL's thread) to the pass's dot list (render
+// thread). Ticket 5729: off, the newest unit selection and the pings that still blink are kept, so that a pass switched
+// on in a running game shows the dots a pass that was on all the time shows.
+namespace {
+const double kPingMs = 5000.0;   // a ping's life (c5r::minimap::DotList::ping, the EXE's dot clock: minimap-server.md 2.5)
+
 struct DotCall
 {
 	int kind, x, y, id;
+	int64_t qpc;
 };
 std::mutex g_dotLock;
 std::vector<DotCall> g_dotCalls;
 volatile LONG g_dotsOn = 0;
 uint64_t g_dotDropped = 0;
+uint64_t g_dotOffCalls = 0;   // ticket 5729: calls that came while the pass was off (under g_dotLock; D255)
+
+// Ticket 5729: a call that came while the pass is off replaces what it makes void: an older call of the same dot, and the
+// pings that ended. The list then holds one unit selection and the pings of the last seconds.
+void DotCallOff(std::vector<DotCall>& calls, const DotCall& c)
+{
+	size_t n = 0;
+	for(const DotCall& o : calls)
+		if(!(o.kind == c.kind && o.id == c.id) && !(o.kind == kMinimapDotPing && QpcToMs(c.qpc - o.qpc) >= kPingMs))
+			calls[n++] = o;
+	calls.resize(n);
+	calls.push_back(c);
+}
 }
 
 void MinimapDotCall(int kind, int x, int y, int id)
 {
-	if(!g_dotsOn)
-		return;
+	const DotCall c = {kind, x, y, kind == kMinimapDotPing ? id : 0, Qpc()};
 	std::lock_guard<std::mutex> l(g_dotLock);
+	if(!g_dotsOn)
+	{
+		g_dotOffCalls++;
+		DotCallOff(g_dotCalls, c);
+		return;
+	}
 	if(g_dotCalls.size() >= 4096)
 	{
 		g_dotDropped++;   // nobody drains (the render thread stopped): keep the newest by dropping this one
 		return;
 	}
-	g_dotCalls.push_back(DotCall{kind, x, y, id});
+	g_dotCalls.push_back(c);
 }
 
 void MinimapFillPlots(const std::vector<SrvFeed::PlotRecord>& t, int w, int h, mm::Inputs* in, const MinimapFogOverride* over)
@@ -185,8 +356,16 @@ void MinimapFillMap(const VPShellCamera* cam, int w, int h, mm::MapInfo* m)
 	// hex-to-world translation (32.0007, 128.0033): y = 55.4256 r + 128.0033 x sy - oy, so c5r::minimap's plot-centre offset
 	// (55.4256 r - oy') is oy' = oy - 128.0033 x sy = H x 27.71 (5203 passed the grid's oy itself: every plot 2 rows south of
 	// the world, the camera frame 2 rows north of the land; minimap-server.md 4.11).
+	// Ticket 5922: on a map that does not wrap the grid also has 2 margin columns left and right (heightfield.h marginCols,
+	// marginLeft, as ticket 5850's modules): 64 (W + 4) samples a row, its ox 32 (W + 4) x sx. Stock's minimap takes the grid
+	// record's world size as it is, margins included (4.11 [C, L]), so the world size stays the grid's. The hex-to-world x
+	// translation is 128 there (127.9986 logged), not 32 + the margin's 128: a plot's centre is 64 q + 32 r + 128 - ox, and
+	// c5r::minimap's plotCentre adds a 32 of its own, so the plot-centre offset is ox - (128 - 32) x sx = 32 W + 32. (Until
+	// 2026-12-22 32 W was taken here: camera frame and rivers half a plot left of stock's.) A map that wraps: ox as it is.
+	const uint32_t cols = (uint32_t)(w > 0 ? w : 0) + c5r::heightfield::marginCols(m->wrapX);
+	const float tx0 = 64.0f * (float)c5r::heightfield::marginLeft(false);   // the x translation without wrap: 128
 	if(cam && cam->gridValid == 1 && w > 0 && h > 0 && cam->sx > 0.5f && cam->sx < 2.0f && cam->sy > 0.5f && cam->sy < 1.0f &&
-	   cam->samplesX == 64u * (uint32_t)w && cam->samplesY % 64u == 0 && cam->samplesY >= 64u * (uint32_t)h &&
+	   cam->samplesX == 64u * cols && cam->samplesY % 64u == 0 && cam->samplesY >= 64u * (uint32_t)h &&
 	   isfinite(cam->ox) && isfinite(cam->oy))
 	{
 		const float marginRows = (float)(cam->samplesY / 64u - (uint32_t)h) * 0.5f;   // 2 on every map seen
@@ -194,9 +373,21 @@ void MinimapFillMap(const VPShellCamera* cam, int w, int h, mm::MapInfo* m)
 		if(!(isfinite(ty) && fabsf(ty - 64.0f * marginRows) < 1.0f))
 			ty = 64.0f * marginRows;
 		m->ox = cam->ox;
+		if(!m->wrapX)
+		{
+			float tx = cam->h2w[12];                                                   // 127.9986 [L]
+			if(!(isfinite(tx) && fabsf(tx - tx0) < 1.0f))
+				tx = tx0;
+			m->ox = cam->ox - (tx - 32.0f) * cam->sx;
+		}
 		m->oy = cam->oy - ty * cam->sy;
 		m->gridWorldW = (float)cam->samplesX * cam->sx;
 		m->gridWorldH = (float)cam->samplesY * cam->sy;
+	}
+	else if(!m->wrapX)
+	{
+		m->gridWorldW = 64.0f * (float)cols;   // setDefaults knows the margin rows only
+		m->ox = 0.5f * m->gridWorldW - (tx0 - 32.0f);
 	}
 	m->setDefaults();
 }
@@ -235,6 +426,31 @@ struct CityEntry
 	int x, y, owner;
 };
 
+c5r::Status readTextures(const std::wstring& install, mm::Textures& out)
+{
+	c5r::gamefs::GameFiles fs;
+	const c5r::Status st = fs.open(install);
+	return st.ok() ? out.load(fs) : st;
+}
+
+// Ticket 5801: the same on the live worker, for a switch in the running game (no device object: the pass draws on the CPU)
+struct TexturesJob : LiveWorker::Job
+{
+	std::wstring install;
+	mm::Textures tex;
+	c5r::Status st;
+	double ms = 0;
+	void run() override
+	{
+		const int64_t q0 = Qpc();
+		if(LiveReadTestHook())
+			LiveReadTestHook()("minimap");
+		if(!cancelled())
+			st = readTextures(install, tex);
+		ms = QpcToMs(Qpc() - q0);
+	}
+};
+
 }  // namespace
 
 struct MinimapPass::Impl
@@ -248,6 +464,9 @@ struct MinimapPass::Impl
 	bool havePlayer[mm::kMaxPlayers] = {};
 	std::vector<CityEntry> cities;
 	uint64_t cityEvents = 0, cityNoXY = 0;
+	// ticket 5729: what feed() kept while the pass was off, and its time (D255)
+	uint64_t offFeeds = 0, offCityEvents = 0, offPlayerRows = 0, offLogged = 0;
+	int64_t offFeedQpc = 0, offLogQpc = 0;
 	// ticket 5472: the fog scene's EXE-side whole-map override at the last tick (0 none, 1 taken, 2 unexplored: not taken,
 	// 3 another table size: not taken) and the lines written at its changes (at most 40)
 	int overLast = 0;
@@ -260,6 +479,10 @@ struct MinimapPass::Impl
 	std::map<std::string, float> colourR, colourG, colourB;
 	// the pass
 	bool texTried = false;
+	bool texLive = false;                        // ticket 5801: the pass was switched on in the running game
+	std::shared_ptr<TexturesJob> texJob;         // ... its textures are being read, or are read and not taken
+	std::shared_ptr<LiveWorker> worker;
+	uint64_t waitTextures = 0;
 	bool failed = false;
 	std::string failWhy;
 	mm::Textures tex;
@@ -276,6 +499,9 @@ struct MinimapPass::Impl
 	bool riverMesh = false;
 	uint64_t meshKey = 1;
 	uint64_t iceTris = 0, riverTris = 0, meshFailures = 0;
+	MinimapShore shore;                                    // ticket 5946
+	const liveterrain::LiveTerrain* shoreFrom = nullptr;   // for the next tick only
+	std::string shoreNote;                                 // the pass's last refusal, logged once
 	mm::DotList dots;
 	int64_t dotQpc = 0;
 	uint64_t unitSelects = 0, pings = 0, dotsOffMap = 0;
@@ -512,15 +738,78 @@ void MinimapPass::configure(bool on, const std::wstring& install)
 {
 	m_on = on;
 	m->install = install;
-	InterlockedExchange(&g_dotsOn, on ? 1 : 0);   // ticket 5207: the DLL's dot calls are kept only while on
+	InterlockedExchange(&g_dotsOn, on ? 1 : 0);   // ticket 5207; ticket 5729: off, only the newest calls are kept
 	if(on)
 		RNote("minimap: render_minimap=1: the server draws the minimap (ticket 5203; the install %ls)", install.c_str());
 }
 
+void MinimapPass::setLive(bool on, const std::wstring& install, VPShellHeader* hdr, std::shared_ptr<LiveWorker> worker)
+{
+	if(on == m_on)
+		return;
+	Impl& s = *m;
+	s.texLive = true;
+	s.worker = std::move(worker);
+	if(on)
+	{
+		// as a start: a failure of an earlier pass is tried again, and the first picture is a whole one
+		s.failed = false;
+		s.failWhy.clear();
+		s.texTried = s.passReady;   // the textures stay loaded over an off time
+		s.plotsDirty = true;
+		s.drawnSeq = 0;
+		s.haveLastInputs = false;
+		s.lastWaitLogged = 0;
+		if(s.passReady)
+			s.pass.invalidate();
+		configure(true, install);
+		uint64_t dotCalls = 0;
+		{
+			std::lock_guard<std::mutex> l(g_dotLock);
+			dotCalls = g_dotOffCalls;
+		}
+		RNote("minimap: switched on in the running game: %zu cities known; kept up to date while off: %llu city events, %llu "
+		      "player rows and %llu dot calls, %.2f ms in all", s.cities.size(), (unsigned long long)s.offCityEvents,
+		      (unsigned long long)s.offPlayerRows, (unsigned long long)dotCalls, QpcToMs(s.offFeedQpc));
+		return;
+	}
+	configure(false, install);
+	s.closeSlots();
+	s.shoreFrom = nullptr;   // ticket 5946
+	if(s.shore.off())
+		s.meshKey++;
+	std::vector<mm::ShoreEdge>().swap(s.in.shoreline);
+	s.picSeq = 0;      // no picture: the proxy's route and the compositor take the server's part as not there
+	if(hdr)
+		s.publishServer(hdr, VPMMS_WAITING);
+	RNote("minimap: switched off in the running game: the game draws its own minimap; %llu pictures were published",
+	      (unsigned long long)s.published);
+}
+
 void MinimapPass::feed(const SrvFeed::Batch& b, bool live)
 {
+	// Ticket 5729: the cities, the players and the plots' state are kept up to date with the pass off too, so that it can be
+	// switched on in a running game (the events come once). Counted and timed while off (D255).
+	const int64_t q0 = m_on ? 0 : Qpc();
+	feedState(b, live);
 	if(!m_on)
-		return;
+	{
+		m->offFeedQpc += Qpc() - q0;
+		m->offFeeds++;
+		const int64_t now = Qpc();
+		if(m->offPlayerRows + m->offCityEvents != m->offLogged && (!m->offLogQpc || QpcToMs(now - m->offLogQpc) >= (double)kStatsEveryMs))
+		{
+			m->offLogQpc = now;
+			m->offLogged = m->offPlayerRows + m->offCityEvents;
+			RLog("minimap: off: the cities and players kept up to date: %llu drains, %llu city events, %llu player rows, %.2f ms in "
+			     "all", (unsigned long long)m->offFeeds, (unsigned long long)m->offCityEvents,
+			     (unsigned long long)m->offPlayerRows, QpcToMs(m->offFeedQpc));
+		}
+	}
+}
+
+void MinimapPass::feedState(const SrvFeed::Batch& b, bool live)
+{
 	if(live && (b.snapshotGen != m->plotGen || !b.changedPlots.empty()))
 		m->plotsDirty = true;
 	for(const SrvFeed::PlayerRecord& p : b.players)
@@ -528,12 +817,16 @@ void MinimapPass::feed(const SrvFeed::Batch& b, bool live)
 		{
 			m->players[p.player] = p;
 			m->havePlayer[p.player] = true;
+			if(!m_on)
+				m->offPlayerRows++;
 		}
 	for(const SrvFeed::Event& e : b.events)
 	{
 		if(e.kind == SrvFeed::kLoadBegin)
 		{
 			m->cities.clear();
+			if(m_on && m->shore.loadBegin())   // ticket 5946: the coast is the new load's
+				m->meshKey++;
 			m->dots = mm::DotList();   // ticket 5207: a new load starts with no dot (the EXE's block is new)
 			{
 				std::lock_guard<std::mutex> l(g_dotLock);   // calls queued before this drain are of the old game [I: a
@@ -544,6 +837,8 @@ void MinimapPass::feed(const SrvFeed::Batch& b, bool live)
 		if(e.kind != SrvFeed::kCityCreated && e.kind != SrvFeed::kCityCaptured && e.kind != SrvFeed::kCityDestroyed)
 			continue;
 		m->cityEvents++;
+		if(!m_on)
+			m->offCityEvents++;
 		int x = 0, y = 0;
 		if(!SrvFeed::UnpackCityXY(e.a[3], x, y))
 		{
@@ -622,6 +917,17 @@ void MinimapPass::meshes(const std::shared_ptr<const c5r::ice::Mesh>& ice, uint3
 	}
 }
 
+void MinimapPass::shoreline(const liveterrain::LiveTerrain* lt)
+{
+	if(m_on)
+		m->shoreFrom = lt;
+}
+
+bool MinimapPass::shorelinePending() const
+{
+	return m->shoreFrom != nullptr;
+}
+
 void MinimapPass::releaseDevice()
 {
 	if(m->slot[0])
@@ -642,13 +948,44 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 			s.publishServer(hdr, VPMMS_FAILED);
 		return;
 	}
+	// what waits (counted; the compositor sees WAITING and the proxy keeps the EXE's own minimap)
+	auto wait = [&](uint64_t& counter, uint32_t code) {
+		counter++;
+		if(s.lastWaitLogged != code)
+		{
+			static const char* const kWhy[] = {"", "no broadcast of the EXE's minimap texture yet", "no explored box from the proxy yet",
+			                                  "no plot table yet", "the box, the broadcast and the plots are of different loads",
+			                                  "the seven Minimap textures are read on the live worker"};   // ticket 5801
+			RLog("minimap: waiting: %s", code < 6 ? kWhy[code] : "?");
+			s.lastWaitLogged = code;
+		}
+		if(s.slot[0] && L->state != VPMMS_PUBLISHING)
+			s.publishServer(hdr, VPMMS_PUBLISHING);
+		else if(!s.slot[0] && L->state != VPMMS_WAITING)
+			s.publishServer(hdr, VPMMS_WAITING);
+	};
 	if(!s.texTried)
 	{
+		c5r::Status st;
+		if(s.texLive && s.worker)   // ticket 5801 (live-options.md 6.16): switched on in the running game: no frame waits for the files
+		{
+			if(!s.texJob)
+			{
+				s.texJob = std::make_shared<TexturesJob>();
+				s.texJob->install = s.install;
+				s.worker->post(this, s.texJob);
+			}
+			if(!s.texJob->done())
+				return wait(s.waitTextures, 5);
+			const std::shared_ptr<TexturesJob> j = std::move(s.texJob);
+			s.texJob.reset();
+			st = j->threw().empty() ? j->st : c5r::Status::fail(c5r::Err::Io, j->threw());
+			s.tex = std::move(j->tex);
+			RNote("minimap: the Minimap textures were read on the live worker in %.0f ms (ticket 5801)", j->ms);
+		}
+		else
+			st = readTextures(s.install, s.tex);
 		s.texTried = true;
-		c5r::gamefs::GameFiles fs;
-		c5r::Status st = fs.open(s.install);
-		if(st.ok())
-			st = s.tex.load(fs);
 		if(st.ok())
 			st = s.pass.init(s.tex);
 		if(!st.ok())
@@ -659,21 +996,6 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 		s.passReady = true;
 		RNote("minimap: the seven Minimap textures loaded from the install");
 	}
-	// what waits (counted; the compositor sees WAITING and the proxy keeps the EXE's own minimap)
-	auto wait = [&](uint64_t& counter, uint32_t code) {
-		counter++;
-		if(s.lastWaitLogged != code)
-		{
-			static const char* const kWhy[] = {"", "no broadcast of the EXE's minimap texture yet", "no explored box from the proxy yet",
-			                                  "no plot table yet", "the box, the broadcast and the plots are of different loads"};
-			RLog("minimap: waiting: %s", code < 5 ? kWhy[code] : "?");
-			s.lastWaitLogged = code;
-		}
-		if(s.slot[0] && L->state != VPMMS_PUBLISHING)
-			s.publishServer(hdr, VPMMS_PUBLISHING);
-		else if(!s.slot[0] && L->state != VPMMS_WAITING)
-			s.publishServer(hdr, VPMMS_WAITING);
-	};
 	VPShellMinimap b;
 	if(!SnapBlock(VPSHELL_MINIMAP(hdr), b) || b.version != VPSHELL_MINIMAP_VERSION || b.width == 0 || b.height == 0 ||
 	   b.width > 4096 || b.height > 4096)
@@ -726,7 +1048,8 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 	// the grid's plot-centre offsets and world size from the camera block's grid constants (4.11; 4.2 before it took the
 	// grid's oy itself, 2 rows off)
 	// (a torn camera read keeps the last values of this map: no full redraw from a default that differs in the last digit)
-	if(haveCam || in.map.gridWorldW != 64.0f * (float)s.plotW)
+	// (ticket 5922: the width MinimapFillMap gives this map, margin columns included when it does not wrap)
+	if(haveCam || in.map.gridWorldW != 64.0f * (float)(s.plotW + c5r::heightfield::marginCols(in.map.wrapX)))
 		MinimapFillMap(haveCam ? &cam : nullptr, (int)s.plotW, (int)s.plotH, &in.map);
 	in.panel.drawnWidth = MinimapDrawnWidth(in.panel.width, in.panel.height, in.panel.paddingX, in.map);
 	in.box.lowCol = pl.lowCol;
@@ -748,6 +1071,8 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 		}
 		for(const DotCall& c : calls)
 		{
+			if(c.kind == kMinimapDotPing && QpcToMs(Qpc() - c.qpc) >= kPingMs)
+				continue;   // ticket 5729: it ended before this tick (it came while the pass was off)
 			if(c.x < 0 || c.y < 0 || (uint32_t)c.x >= s.plotW || (uint32_t)c.y >= s.plotH)
 			{
 				s.dotsOffMap++;
@@ -771,12 +1096,22 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 		s.dotQpc = now;
 		s.dots.fill(in.dots);
 	}
+	// ticket 5946: the coast's points, once per load from the live terrain's journal
+	{
+		std::string line;
+		if(s.shore.step(s.shoreFrom ? &s.shoreFrom->journal() : nullptr, s.plots, s.plotW, s.plotH, QpcToMs(Qpc()), &line))
+			s.meshKey++;
+		s.shoreFrom = nullptr;
+		if(!line.empty())
+			RNote("%s", line.c_str());
+	}
 	// ticket 5207: the meshes (meshes(); moved only when their generation moved, so update() compares the key)
 	if(in.meshKey != s.meshKey)
 	{
 		in.iceTriangles = s.ice;
 		in.riverMesh = s.riverMesh;
 		in.riverTriangles = s.river;
+		in.shoreline = s.shore.edges();
 		in.meshKey = s.meshKey;
 	}
 	if(haveCam && cam.status == VPCAM_OK && cam.numViews >= 1 && cam.numViews <= (uint32_t)mm::kMaxViews)
@@ -802,6 +1137,12 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 		if(++s_bad <= 5)
 			RNote("LOUD: minimap: the inputs were refused (%s): no new picture", st.str().c_str());
 		return;
+	}
+	if(s.pass.shoreNote() != s.shoreNote)   // ticket 5946: a list the pass refused (not expected: made from a checked table)
+	{
+		s.shoreNote = s.pass.shoreNote();
+		if(!s.shoreNote.empty())
+			RNote("minimap: the shoreline is not drawn (%s): the hex edges' quarter points are (ticket 5946)", s.shoreNote.c_str());
 	}
 	if(changed)
 	{

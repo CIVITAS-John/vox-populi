@@ -22,6 +22,7 @@
 #include "srv_liveterrain_derived.h"   // ticket 4904: the trees on the new ground
 #include "srv_liveterrain_icewaves.h"  // ticket 0586: the EXE's ice and coast waves
 #include "srv_liveterrain_pages.h"     // ticket 0587: the worker's pages with the windows over the field
+#include "srv_liveterrain_scene.h"     // ticket 5895: the steps per poll and the load snapshot's hold
 #include "c5r/bake/layers.h"                 // ticket 4914 (1): the land/water step's inputs (MakeInstallLandWaterEnabler)
 #include "c5r/gamefs/gamefiles.h"
 #include "c5r/liveterrain/coastlines.h"
@@ -157,6 +158,12 @@ std::map<const void*, std::unique_ptr<IceWavesHold>>& IceWavesHolds()
 	static std::map<const void*, std::unique_ptr<IceWavesHold>> m;
 	return m;
 }
+// Ticket 5895 (srv_liveterrain_scene.h): the load snapshot's hold per scene, kept here for the same reason
+std::map<const void*, liveterrain::LoadSnapshotHold>& LoadSnapshotHolds()
+{
+	static std::map<const void*, liveterrain::LoadSnapshotHold> m;
+	return m;
+}
 IceWavesHold* IceWavesFor(const void* scene, bool make)
 {
 	auto& m = IceWavesHolds();
@@ -175,7 +182,7 @@ const double kIceWavesAnswerMs = 10000.0;   // no answer after this: one LOUD li
 // landWater (MC #9538 item 4): the load's land/water step is wanted; without it a live window owes no Ice_Reload (the
 // refresh of 4914 is that step's), so height-only changes behave as before epic 0615.
 void IceWavesLoad(const void* scene, uint32_t exePid, uint32_t loadSeq, uint32_t W, uint32_t H,
-                  const std::vector<SrvFeed::PlotRecord>& recs, bool landWater)
+                  const std::vector<SrvFeed::PlotRecord>& recs, bool landWater, uint32_t marginLeft)
 {
 	IceWavesHold* h = IceWavesFor(scene, false);
 	if(!h || !h->on)
@@ -192,7 +199,7 @@ void IceWavesLoad(const void* scene, uint32_t exePid, uint32_t loadSeq, uint32_t
 		}
 		RNote("live ice/waves: section Local\\VP64LiveReload.%u made (ticket 0586)", exePid);
 	}
-	h->iw.onLoad(loadSeq, W, H, recs);
+	h->iw.onLoad(loadSeq, W, H, recs, marginLeft);   // ticket 5850: the field's margin columns
 	h->dirty = true;
 	h->postedQpc = 0;
 	h->timeoutNoted = false;
@@ -346,20 +353,26 @@ const std::vector<std::string>& TestUnknownWonders()
 	}
 	return s_list;
 }
-// Ticket 0613: [Extras] FixUnknownWonderBase's effective state (EnableBugfixes and its own flag), taken once per process
-// with one log line (the options are read once at the server's start; render thread only)
+// Ticket 0613: [Extras] FixUnknownWonderBase's effective state (EnableBugfixes and its own flag), with one log line when it
+// is taken first and when it changes. Ticket 5670 (group D): from the renderer's values in force (SrvLiveOptions::Render,
+// the start read until a live revision), read at each load's hand-over, so a change acts from the next load (render
+// thread only)
 bool LiveNeutralWonders()
 {
 	static int s_on = -1;
-	if(s_on < 0)
+	const Vp64Opt::Options& lo = SrvLiveOptions::Render(nullptr, nullptr);
+	const int now = Vp64Opt::Extra(lo, Vp64Opt::kFixUnknownWonderBase).on ? 1 : 0;
+	if(s_on != now)
 	{
-		const Vp64Opt::ExtraState e = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixUnknownWonderBase);
-		s_on = e.on ? 1 : 0;
+		const bool first = s_on < 0;
+		const Vp64Opt::ExtraState e = Vp64Opt::Extra(lo, Vp64Opt::kFixUnknownWonderBase);
+		s_on = now;
 		char d[256];
-		Vp64Opt::DescribeExtra(SrvOptions(), Vp64Opt::kFixUnknownWonderBase, d, sizeof(d));
-		RNote("live terrain: %s: natural wonders unknown to the EXE %s (ticket 0613)", d,
-		      e.on ? "on their own ground, with a load-time pass per load" : "on the EXE's Mount Fuji ground");
-		if(!TestUnknownWonders().empty())
+		Vp64Opt::DescribeExtra(lo, Vp64Opt::kFixUnknownWonderBase, d, sizeof(d));
+		RNote("live terrain: %s: natural wonders unknown to the EXE %s (ticket 0613%s)", d,
+		      e.on ? "on their own ground, with a load-time pass per load" : "on the EXE's Mount Fuji ground",
+		      first ? "" : "; a live change, from this load on: ticket 5670");
+		if(first && !TestUnknownWonders().empty())
 		{
 			std::string names;
 			for(const std::string& w : TestUnknownWonders())
@@ -423,21 +436,57 @@ void Scene::liveTerrainStep()
 		return;
 	uint32_t gen = 0, w = 0, h = 0;
 	const std::vector<SrvFeed::PlotRecord>& recs = m_res->plotRecords(gen, w, h);
-	const bool tableFits = m_grid.mapH > 4 && w == m_grid.mapW && h == m_grid.mapH - 4 && recs.size() == (size_t)w * h;
+	// ticket 5850: the field is the DLL's map plus its margin (2 rows above and below; on a map that does not wrap 2 columns
+	// each side too, fog-of-war.md 15.2): before it, this compared the width with the grid's and waited for the whole load
+	// on such a map (no live change, no load-time wonder pass)
+	const bool tableFits = c5r::heightfield::gridFitsMap(m_grid, w, h) && recs.size() == (size_t)w * h;
+	// ticket 5895: which steps run in this poll (srv_liveterrain_scene.h). The load snapshot generation is read after the
+	// table, so a table of a newer load snapshot is never taken without its generation.
+	liveterrain::LiveStepIn si;
+	si.haveLoad = m_liveHaveLoad;
+	si.liveLoad = m_liveLoad;
+	si.fieldLoadSeq = m_fieldLoadSeq;
+	si.tableFits = tableFits;
+	si.tableGen = gen;
+	si.liveTableGen = m_liveTableGen;
+	si.plotsChanged = m_res->plotsChanged;
+	si.livePlotsSeen = m_livePlotsSeen;
+	si.loadSnapshotGen = SrvFeed::LoadSnapshotGen();
+	si.nowMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(   // ticket 5898: the hold's bound
+	               std::chrono::steady_clock::now().time_since_epoch()).count();
+	liveterrain::LoadSnapshotHold& lh = LoadSnapshotHolds()[this];
+	const bool wasHolding = lh.holding();
+	const uint64_t heldBefore = lh.heldPolls();
+	const uint32_t baseBefore = lh.baseline();
+	const liveterrain::LiveStepPlan plan = liveterrain::PlanLiveStep(si, lh);
+	// ticket 5898: a hold that met its bound (srv_liveterrain_scene.h): the load snapshot had no field of its own; this
+	// poll takes it as this field's, step 3 follows it again
+	if(plan.holdBoundEnded)
+		RNote("LOUD: live terrain: load seq %u: the load snapshot the scene held for (generation %u, table generation %u, %ux%u; "
+		      "the field's %u) had no field of its own after %llu ms (%llu polls held; the bound %llu ms): taken as this "
+		      "field's own (a load snapshot after its field?); live changes and the ice/waves requests follow it again "
+		      "(ticket 5898)", m_fieldLoadSeq, si.loadSnapshotGen, gen, w, h, baseBefore, (unsigned long long)lh.waitedMs(),
+		      (unsigned long long)lh.pollsThisHold(), (unsigned long long)liveterrain::kLoadSnapshotHoldBoundMs);
 	// 2. a new load
-	if(m_liveLoad != m_fieldLoadSeq || !m_liveHaveLoad)
+	if(plan.newLoad || plan.waitTable)
 	{
-		if(!tableFits)
+		if(plan.waitTable)
 		{
 			if(!m_liveTableWaitNoted)
 			{
 				m_liveTableWaitNoted = true;
-				RNote("live terrain: load seq %u: waiting for the bake's plot table of the field's size (%ux%u plots; table %ux%u)",
-				      m_fieldLoadSeq, m_grid.mapW, m_grid.mapH > 4 ? m_grid.mapH - 4 : 0, w, h);
+				const uint32_t mc = c5r::heightfield::marginCols(m_grid.wrapX);
+				RNote("live terrain: load seq %u: waiting for the bake's plot table of the field's size (%ux%u plots; table %ux%u; "
+				      "grid %ux%u, %s)", m_fieldLoadSeq, m_grid.mapW > mc ? m_grid.mapW - mc : 0, m_grid.mapH > 4 ? m_grid.mapH - 4 : 0,
+				      w, h, m_grid.mapW, m_grid.mapH, m_grid.wrapX ? "wrapping" : "not wrapping");
 			}
 			return;
 		}
 		m_liveTableWaitNoted = false;
+		if(wasHolding)
+			RNote("live terrain: load seq %u: the field of the load snapshot the scene waited for (generation %u; the previous "
+			      "field's %u): live changes and the ice/waves requests follow this load again, %llu polls held (ticket 5895)",
+			      m_fieldLoadSeq, si.loadSnapshotGen, baseBefore, (unsigned long long)heldBefore);
 		m_liveHaveLoad = true;
 		m_liveLoad = m_fieldLoadSeq;
 		m_liveTableGen = gen;
@@ -501,17 +550,28 @@ void Scene::liveTerrainStep()
 			}
 		}
 		m_live->onField(std::move(in), recs);
-		IceWavesLoad(this, exePid(), m_fieldLoadSeq, w, h, recs, landWaterWanted);   // ticket 0586; MC #9538 item 4
+		IceWavesLoad(this, exePid(), m_fieldLoadSeq, w, h, recs, landWaterWanted,   // ticket 0586; MC #9538 item 4
+		             c5r::heightfield::marginLeft(m_grid.wrapX));                    // ticket 5850
+	}
+	// ticket 5895: a load snapshot newer than this field's baseline: the table is a new game's or another save's, made under
+	// the load screen before the EXE hands that load's field over. Not a change of this load: step 3 and the ice/waves
+	// request wait for the next field load (an answer to an earlier request is still taken)
+	else if(plan.held)
+	{
+		if(plan.holdBegan)
+			RNote("live terrain: load seq %u: the feed published a load snapshot (generation %u, table generation %u, %ux%u) newer "
+			      "than this field's (%u): a new game's or another save's table under the load screen; live changes and the "
+			      "ice/waves requests wait for its field (ticket 5895)", m_fieldLoadSeq, si.loadSnapshotGen, gen, w, h, lh.baseline());
 	}
 	// 3. the table the residency compared last
-	else if(tableFits && (gen != m_liveTableGen || m_res->plotsChanged != m_livePlotsSeen))
+	else if(plan.takeTable)
 	{
 		m_liveTableGen = gen;
 		m_livePlotsSeen = m_res->plotsChanged;
 		m_live->onTable(recs, w, h, LiveTerrainProducerFeatureType);
 	}
 	// ticket 0586: the EXE's ice and coast waves (an answer, then the next request when the table or the field moved)
-	IceWavesPoll(this, m_hdr, m_fieldLoadSeq, recs, tableFits, gen, m_res->plotsChanged);
+	IceWavesPoll(this, m_hdr, m_fieldLoadSeq, recs, plan.iceTableFits, gen, m_res->plotsChanged);   // ticket 5895: not while held
 	// 4. finished changes. Ticket 4909: while a change's pages are being built (step 1 done), the next results wait in
 	// LiveTerrain's queue (a newer table merges into them); the job's step 2 runs once its pages are there.
 	if(m_liveJob)

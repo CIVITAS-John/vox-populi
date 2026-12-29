@@ -2,16 +2,18 @@
 # Written by tools/x64-dll/pgo/train.py. The profile file is NOT committed (MC #4429 (2)); it is kept by
 # its SHA-256. The build input is deps/dll.lock's `profile` line (ticket 0513); this file is the training
 # record of the last train.py run (<work>/dll-lock-profile.txt has the lock lines).
-pin          = cd49e5a203c4021648fe344084e3f0b0740e802e
-profile      = vp64-cd49e5a20.profdata
-sha256       = 175a98555a5985574714b1294d168afcbca87117dc9849b95091c4ccb38aea3e
-bytes        = 7434752
-trained      = 2026-12-15 18:55 -0500
-instrumented = sha256 eb28be02b05d5f239e93c78ae51bb4b18240b5dff2a0c1bac93f3f95dd727101
-training     = G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 7632152 B sha256 34fd892132a42923982839036c2b1c65ac682ac098548c315400cf65d63f2993, wall 26.9 s
-training     = L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 7628856 B sha256 e6023167052aa5229e197689950d7325906c608cc7853a2ea5f7b3ee4675a942, wall 31.9 s
-training     = S: examples/specs/continents-standard-fixed-seed.json turns 0->50, raw 7598328 B sha256 fdf5127ce106e710ec8416c6a7cac91536c16a706286ac871dc7d10876ad4059, wall 14.2 s
+pin          = a269947cacfa598daeb1d9372e83e6631add97e6
+profile      = vp64-a269947ca.profdata
+sha256       = 4a64b7659466bec5f8eace75a8f5827202bdb6bd332402a1bfe43ccf8d4fe17e
+bytes        = 7452288
+trained      = 2026-12-23 17:05 -0500
+instrumented = sha256 354a0dc1e9aaf4fcace26d36cbcb2523aa53223d8778b7f9faf3f4b7172a6dc7
+training     = G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 7650848 B sha256 0bd850e5ba9e3287f3b2982d73d9a582ae0702ef4cf1f5728d4cdeb0e73266cc, wall 30.3 s
+training     = L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 7647296 B sha256 8716492d9021f1cfda1038883494ec5464fb5b61d524c65e4233320fd8867d27, wall 31.5 s
+training     = S: examples/specs/continents-standard-fixed-seed.json turns 0->50, raw 7617040 B sha256 51a238d537b113c50856826e5f663775eb86e7db751570d72fb28fafb9e75548, wall 12.7 s
+training     = W: VP55-HUGE_0350-B.Civ5Save turns 350->350, raw 7581760 B sha256 3843e34b11477f4753c1504dae4192e5d0f402c24e79b03e2fe112a492a62104, wall 4.8 s
+training     = K: VP55-HUGE_0350-B.Civ5Save turns 350->350, raw 7581904 B sha256 67aceed827ca42a4cf9b4c8063e54df1e5b5ef44155f6235b172c8b701b01ca3, wall 4.8 s
 tool         = llvm-profdata: LLVM version 19.1.7
 tool         = clang-cl: clang version 19.1.7
 tool         = profile runtime: clang_rt.profile-x86_64.lib sha256 d9f409687af3dd21d13b68187fa2d5430de5c5f05cf348e1e0377334463b7f92
-summary      = Total functions: 30175; Maximum function count: 1193545743
+summary      = Total functions: 30266; Maximum function count: 1174911677

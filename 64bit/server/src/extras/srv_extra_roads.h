@@ -38,8 +38,11 @@ roadsx::LayoutOptions ProductRoadStyle();
 roadsx::LayoutOptions RoadStyleFor(const RoadLayoutChoice& c);
 // Ticket 0807 (MC #19459): a city connection's look (RoadLayoutChoice::roadConn / railConn, RoadConnectionLook /
 // RailConnectionLook): 0 1x (stock's connection band), 1 1.25x, 2 1.5x, 3 1.75x, 4 two lanes at 1x, 5 two lanes at 1.5x,
-// 6 two lanes at 1.75x; a value outside 0..6 clamped. RoadStyleFor puts it into LayoutOptions::connectionWidth /
-// connectionLanes under either layout.
+// 6 two lanes at 1.75x; ticket 5853 (fork #119): 7 two lanes each as wide as 5's with 4's gap (outer edges at 1.4x, each
+// lane's half width 3/7 and its centre 4/7 of that); a value outside 0..7 clamped. RoadStyleFor puts it into
+// LayoutOptions::connectionWidth / connectionLanes / connectionLaneHalf / connectionLaneCentre under either layout; the
+// three-value form leaves out the lanes' shape.
+void ConnectionLookOf(int value, float& width, bool& lanes, float& laneHalf, float& laneCentre);
 void ConnectionLookOf(int value, float& width, bool& lanes);
 // "layout 2 (all connections), junction cross, jitter 3" / "layout 1 (tidy, variant (e))": the producer's start line.
 std::string RoadLayoutChoiceText(const RoadLayoutChoice& c);
@@ -52,6 +55,11 @@ std::string RoadLayoutChoiceText(const RoadLayoutChoice& c);
 // a table whose size is not width x height, or a size above kMaxPlotsPerAxis.
 bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t width, uint32_t height, bool wrapX,
                       roadsx::MapIn& out);
+// Ticket 5851 (fork #103): RoadMapFromTable's last step: PlotIn::lake on the route plots of `out` (made from `rec`, the same
+// size): bit d where the neighbour in direction d lies in a lake, a body of water plots (plotType 3, joined over hex edges,
+// fog not read) of fewer than kMinWaterSizeForOcean plots, as the DLL's CvLandmass::isLake.
+void MarkLakeShores(const std::vector<SrvFeed::PlotRecord>& rec, roadsx::MapIn& out);
+const int kMinWaterSizeForOcean = 10;   // Defines MIN_WATER_SIZE_FOR_OCEAN (GlobalDefines.xml; VP 5.5.1 keeps it)
 
 // render_roadlayout_state: "rl1 W H WRAP N i:band:city ..." (the N route plots, ascending index). Parse refuses another
 // form, a size out of range, an index outside the map or out of order, a band outside 0 .. 6.
@@ -66,8 +74,9 @@ class StockRouteClear : public c5r::forest::CutSource
 {
 public:
 	// plots: the table the band rule uses (improvement < 0 and no city bit = bare); the world rectangle of the tap's set.
+	// marginLeft (ticket 5850): the field's margin columns left of the map (c5r::heightfield::marginLeft of its wrap).
 	c5r::Status build(const c5r::decal::DecalSet& tap, const std::vector<SrvFeed::PlotRecord>& plots, uint32_t mapW, uint32_t mapH,
-	                  float band);
+	                  float band, uint32_t marginLeft = 0);
 	void setFrame(float ox, float oy) { m_ox = ox; m_oy = oy; }
 	uint8_t bitsAt(float worldX, float worldY) const override;
 	bool cell(int32_t col, int32_t row) const;
@@ -88,7 +97,13 @@ private:
 };
 
 // The plot whose hexagon holds a sample point (the nearest plot centre in the iso frame), -1 off the map. Exposed for tests.
-int32_t PlotAtSample(float sx, float sy, uint32_t mapW, uint32_t mapH);
+// marginLeft (ticket 5850): the field's margin columns left of the map (2 on a map that does not wrap, 0 on one that wraps):
+// plot x lies in field column x + marginLeft.
+int32_t PlotAtSample(float sx, float sy, uint32_t mapW, uint32_t mapH, uint32_t marginLeft = 0);
+// Ticket 5850: the margin columns left of a mapW-wide map in a field whose world rectangle is worldRect (0, 0, samples - 1):
+// 2 when the map does not wrap and the field is 64 (mapW + 4) samples wide (the EXE's grid rule, fog-of-war.md 15.2),
+// else 0 (a map that wraps; no field yet; a field of another width, as the unit tests' synthetic worlds).
+uint32_t FieldMarginLeft(const float worldRect[4], bool haveWorld, bool wrapX, uint32_t mapW);
 
 // Ticket 0808: the bridge placer of one production (BridgePlacer, srv_extras.h): roadsx::fitBridgeMesh of the draw's vertex
 // buffer, then roadsx::placeBridge on the production's map, network and style in the field's frame (ox, oy).
@@ -196,8 +211,9 @@ public:
 
 	// Ticket 4936: one post's ground hull (iso = world + (ox, oy)) and the plot of its anchor (the nearest plot centre; x
 	// wrapped on a wrapped map, the hull moved with it). False for a post that is not well formed or off the map. Tests.
+	// marginLeft (ticket 5850): the field's margin columns left of the map (FieldMarginLeft)
 	static bool FootprintOfPost(const ClearancePost& p, uint32_t w, uint32_t h, bool wrap, float ox, float oy, uint32_t& plot,
-	                            float anchor[2], std::vector<float>& hull);
+	                            float anchor[2], std::vector<float>& hull, uint32_t marginLeft = 0);
 
 private:
 	void say(const char* fmt, ...) const;
@@ -237,6 +253,7 @@ private:
 		std::vector<SrvFeed::PlotRecord> plots;
 		uint32_t w = 0, h = 0, loadSeq = 0;
 		float band = 0, ox = 0, oy = 0;
+		uint32_t marginLeft = 0;   // ticket 5850: the field's margin columns left of the map
 	};
 	struct ClearResult
 	{
@@ -267,6 +284,7 @@ private:
 		std::vector<uint32_t> drops;   // plots whose footprints go (their improvement or resource changed in the feed)
 		uint32_t loadSeq = 0, w = 0, h = 0;
 		bool wrap = false;
+		uint32_t marginLeft = 0;   // ticket 5850: the field's margin columns left of the map
 		float ox = 0, oy = 0;
 	};
 	struct FootprintResult

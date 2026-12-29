@@ -60,7 +60,7 @@ def values_blocks(run):
 
 
 def start(run, seconds=4):
-    run.start_host(*HOST, seconds=seconds)
+    run.start_host(*HOST, seconds=seconds, env={"VPSHELL_STATS_LOG_MS": ""})   # ticket 5961: the ini's value, not the tests' own
     run.wait_log(r"\bconfig: values used \d+/\d+ .*\bmodel_fow=", timeout_s=15)
 
 
@@ -129,7 +129,7 @@ def test_without_ini_the_values_are_the_shipped_ini_values(plain, tmp_path, hidd
     try:
         bare.ini.unlink()
         bare.section = plain.section          # the same VPSHELL_SECTION as the first run (it is in the values)
-        bare.start_host(*HOST, seconds=4)
+        bare.start_host(*HOST, seconds=4, env={"VPSHELL_STATS_LOG_MS": ""})
         bare.wait_log(r"\bconfig: values used \d+/\d+ .*\bmodel_fow=", timeout_s=15)
         finish(bare)
         lines = bare.log_lines()

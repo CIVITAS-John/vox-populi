@@ -1,6 +1,7 @@
 // srv_extra_roads.cpp - FixRoadLayout's producer (ticket 4934). See srv_extra_roads.h.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "srv_extra_roads.h"
+#include "c5r/heightfield/heightfield.h"   // ticket 5850: the field's margin columns (marginLeft)
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -94,21 +95,31 @@ roadsx::LayoutOptions ProductRoadStyle()
 	return o;   // every other parameter at the generator's default (leafCurve 14, subStep 2.5, stubLength 16, priority 0.7)
 }
 
-void ConnectionLookOf(int value, float& width, bool& lanes)
+void ConnectionLookOf(int value, float& width, bool& lanes, float& laneHalf, float& laneCentre)
 {
-	// the owner's three widths beside stock's, and two lanes at 1x, 1.5x and 1.75x (ticket 0807, MC #19459)
-	static const float kWidth[7] = {1.0f, 1.25f, 1.5f, 1.75f, 1.0f, 1.5f, 1.75f};
-	const int v = (std::min)(6, (std::max)(0, value));
+	// the owner's three widths beside stock's, and two lanes at 1x, 1.5x and 1.75x (ticket 0807, MC #19459); ticket 5853
+	// (fork #119): 7, two lanes each as wide as 5's (half width 0.6 x the band's) with 4's gap (0.4 x the band's half
+	// width): outer edges at 1.4x, each lane's half width 3/7 and its centre 4/7 of that
+	static const float kWidth[8] = {1.0f, 1.25f, 1.5f, 1.75f, 1.0f, 1.5f, 1.75f, 1.4f};
+	const int v = (std::min)(7, (std::max)(0, value));
 	width = kWidth[v];
 	lanes = v >= 4;
+	laneHalf = v == 7 ? 3.0f / 7.0f : roadsx::kLaneHalf;
+	laneCentre = v == 7 ? 4.0f / 7.0f : roadsx::kLaneCentre;
+}
+
+void ConnectionLookOf(int value, float& width, bool& lanes)
+{
+	float laneHalf, laneCentre;
+	ConnectionLookOf(value, width, lanes, laneHalf, laneCentre);
 }
 
 roadsx::LayoutOptions RoadStyleFor(const RoadLayoutChoice& c)
 {
 	roadsx::LayoutOptions o = ProductRoadStyle();
-	// ticket 0807: the city connections' look, under either layout
-	ConnectionLookOf(c.roadConn, o.connectionWidth[0], o.connectionLanes[0]);
-	ConnectionLookOf(c.railConn, o.connectionWidth[1], o.connectionLanes[1]);
+	// ticket 0807: the city connections' look, under either layout (5853: with the lanes' shape)
+	ConnectionLookOf(c.roadConn, o.connectionWidth[0], o.connectionLanes[0], o.connectionLaneHalf[0], o.connectionLaneCentre[0]);
+	ConnectionLookOf(c.railConn, o.connectionWidth[1], o.connectionLanes[1], o.connectionLaneHalf[1], o.connectionLaneCentre[1]);
 	if(c.layout != 2)
 		return o;   // layout 1 (and anything else: the tidy layout)
 	o.connect = roadsx::Connect::All;   // part 1 (c7c6738a1): every pair of neighbouring route plots joined
@@ -163,7 +174,7 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 	}
 	out.width = width;
 	out.height = height;
-	out.wrapX = wrapX;
+	out.wrapX = wrapX;   // marginLeft: 0 here; the producer sets the field's (ticket 5850, FieldMarginLeft)
 	out.plots.resize(rec.size());
 	for(size_t i = 0; i < rec.size(); ++i)
 	{
@@ -214,7 +225,75 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 					q.river = (uint8_t)(q.river | (1u << ((d + 3) % 6)));
 			}
 		}
+	MarkLakeShores(rec, out);
 	return true;
+}
+
+// Ticket 5851 (fork #103; research/05 extras.md X3.27): the DLL's river network takes every lake in as a node
+// (CvMap::CalculateRivers / CreateRiverFrom: all six sides of a lake plot, and the shore side of each land plot next to it,
+// get one river id, shared with every river that runs into the lake), so its connection search steps from a route plot on
+// a lake's shore to another route plot on that network two or more plots away (CvAStar.cpp
+// AddCityConnectionRiverConnections). The feed has no lake bit, so the lakes are found here as the DLL finds them: a body of
+// water plots (plot type 3, ocean, joined over hex edges: CvMap::calculateLandmasses' PT_LANDMASS_CONNECTION) of fewer than
+// MIN_WATER_SIZE_FOR_OCEAN plots (CvLandmass::isLake; 10 in the game's GlobalDefines.xml, a row Vox Populi 5.5.1 leaves
+// alone). Fog is not read: the bodies are the map's, as the DLL's are. Each route plot gets bit d where its neighbour in
+// direction d is such a lake. A plot whose type the feed has not read counts as land.
+void MarkLakeShores(const std::vector<SrvFeed::PlotRecord>& rec, roadsx::MapIn& out)
+{
+	const size_t n = out.plots.size();
+	if(rec.size() != n || !n)
+		return;
+	bool anyRoute = false;
+	for(const roadsx::PlotIn& p : out.plots)
+		anyRoute = anyRoute || p.band != roadsx::kBandNone;
+	if(!anyRoute)
+		return;
+	const int kPlotOcean = 3;   // PlotTypes PLOT_OCEAN (lakes are water plots of that type)
+	std::vector<int32_t> body(n, -1);   // per water plot: its body's id (its first plot); -1 land
+	std::vector<uint8_t> lake(n, 0);
+	std::vector<uint32_t> stack, members;
+	for(size_t s = 0; s < n; ++s)
+	{
+		if(rec[s].plotType != kPlotOcean || body[s] >= 0)
+			continue;
+		members.clear();
+		stack.assign(1, (uint32_t)s);
+		body[s] = (int32_t)s;
+		while(!stack.empty())
+		{
+			const uint32_t i = stack.back();
+			stack.pop_back();
+			members.push_back(i);
+			for(int d = 0; d < roadsx::kDirs; ++d)
+			{
+				int nx, ny;
+				if(!roadsx::neighbour(out, (int)(i % out.width), (int)(i / out.width), d, nx, ny))
+					continue;
+				const size_t j = (size_t)ny * out.width + nx;
+				if(rec[j].plotType == kPlotOcean && body[j] < 0)
+				{
+					body[j] = (int32_t)s;
+					stack.push_back((uint32_t)j);
+				}
+			}
+		}
+		if(members.size() < (size_t)kMinWaterSizeForOcean)
+			for(uint32_t i : members)
+				lake[i] = 1;
+	}
+	for(size_t i = 0; i < n; ++i)
+	{
+		roadsx::PlotIn& p = out.plots[i];
+		if(p.band == roadsx::kBandNone)
+			continue;
+		for(int d = 0; d < roadsx::kDirs; ++d)
+		{
+			int nx, ny;
+			if(roadsx::neighbour(out, (int)(i % out.width), (int)(i / out.width), d, nx, ny) &&
+			   lake[(size_t)ny * out.width + nx])
+				p.lake = (uint8_t)(p.lake | (1u << d));
+		}
+	}
 }
 
 std::string RoadSpanText(const roadsx::MapIn& m)
@@ -231,8 +310,11 @@ std::string RoadSpanText(const roadsx::MapIn& m)
 		const roadsx::PlotIn& p = m.plots[i];
 		if(p.band == roadsx::kBandNone && !p.city)
 			continue;
-		char b[48];
-		if(p.river)   // ticket 5241: the river edges as a fourth field, only where there are any (older texts unchanged)
+		char b[64];
+		if(p.lake)   // ticket 5851: the lake shores as a fifth field, only where there are any (the river field may be 0)
+			_snprintf_s(b, sizeof(b), _TRUNCATE, " %zu:%u:%u:%u:%u", i, (unsigned)p.band, (unsigned)p.city, (unsigned)p.river,
+			            (unsigned)p.lake);
+		else if(p.river)   // ticket 5241: the river edges as a fourth field, only where there are any (older texts unchanged)
 			_snprintf_s(b, sizeof(b), _TRUNCATE, " %zu:%u:%u:%u", i, (unsigned)p.band, (unsigned)p.city, (unsigned)p.river);
 		else
 			_snprintf_s(b, sizeof(b), _TRUNCATE, " %zu:%u:%u", i, (unsigned)p.band, (unsigned)p.city);
@@ -263,22 +345,28 @@ bool ParseRoadSpanText(const std::string& text, roadsx::MapIn& out, std::string&
 		if(!(in >> tok))
 			return why = "fewer plots than N", false;
 		long long i = -1;
-		unsigned band = 99, city = 99, river = 0;
-		char c1 = 0, c2 = 0, c3 = 0, extra = 0;
-		// ticket 5241: i:band:city or i:band:city:river (the river edges, 1 .. 63; texts before it have three fields)
-		const int got = sscanf_s(tok.c_str(), "%lld%c%u%c%u%c%u%c", &i, &c1, 1, &band, &c2, 1, &city, &c3, 1, &river, &extra, 1);
-		if(!((got == 5 && c1 == ':' && c2 == ':') || (got == 7 && c1 == ':' && c2 == ':' && c3 == ':')))
-			return why = "a plot entry is not i:band:city[:river]: '" + tok + "'", false;
+		unsigned band = 99, city = 99, river = 0, lake = 0;
+		char c1 = 0, c2 = 0, c3 = 0, c4 = 0, extra = 0;
+		// ticket 5241: i:band:city or i:band:city:river (the river edges, 1 .. 63; texts before it have three fields);
+		// ticket 5851: i:band:city:river:lake (the lake shores, 1 .. 63; the river field 0 .. 63 then)
+		const int got = sscanf_s(tok.c_str(), "%lld%c%u%c%u%c%u%c%u%c", &i, &c1, 1, &band, &c2, 1, &city, &c3, 1, &river, &c4, 1,
+		                         &lake, &extra, 1);
+		if(!((got == 5 && c1 == ':' && c2 == ':') || (got == 7 && c1 == ':' && c2 == ':' && c3 == ':') ||
+		     (got == 9 && c1 == ':' && c2 == ':' && c3 == ':' && c4 == ':')))
+			return why = "a plot entry is not i:band:city[:river[:lake]]: '" + tok + "'", false;
 		if(i <= last || i >= w * h)
 			return why = "a plot index is outside the map or out of order: '" + tok + "'", false;
 		if(band >= roadsx::kBandCount || city > roadsx::kHubFort)   // ticket 5192: 2 a fort or citadel (bundles before it: 0 / 1)
 			return why = "a band or city mark is out of range: '" + tok + "'", false;
-		if(got == 7 && (river == 0 || river > 63))
+		if((got == 7 && (river == 0 || river > 63)) || (got == 9 && river > 63))
 			return why = "a river mark is out of range: '" + tok + "'", false;
+		if(got == 9 && (lake == 0 || lake > 63))
+			return why = "a lake mark is out of range: '" + tok + "'", false;
 		last = i;
 		m.plots[(size_t)i].band = (uint8_t)band;
 		m.plots[(size_t)i].city = (uint8_t)city;
 		m.plots[(size_t)i].river = (uint8_t)river;
+		m.plots[(size_t)i].lake = (uint8_t)lake;
 	}
 	std::string rest;
 	if(in >> rest)
@@ -287,8 +375,18 @@ bool ParseRoadSpanText(const std::string& text, roadsx::MapIn& out, std::string&
 	return true;
 }
 
-int32_t PlotAtSample(float sx, float sy, uint32_t mapW, uint32_t mapH)
+uint32_t FieldMarginLeft(const float worldRect[4], bool haveWorld, bool wrapX, uint32_t mapW)
 {
+	if(!haveWorld || wrapX || !mapW || !worldRect || !(worldRect[2] >= 0.0f))
+		return 0;
+	const double cols = ((double)worldRect[2] + 1.0) / 64.0;
+	const double want = (double)mapW + c5r::heightfield::marginCols(false);
+	return std::fabs(cols - want) < 0.01 ? c5r::heightfield::marginLeft(false) : 0u;
+}
+
+int32_t PlotAtSample(float sx, float sy, uint32_t mapW, uint32_t mapH, uint32_t marginLeft)
+{
+	sx -= 64.0f * (float)marginLeft;   // ticket 5850: into the frame of plot column 0 (the centres of roadsx::plotCentre(x, y))
 	const int y0 = (int)std::floor((sy - 128.0f) / 64.0f + 0.5f);
 	int32_t best = -1;
 	float bd = 1e30f;
@@ -316,7 +414,7 @@ int32_t PlotAtSample(float sx, float sy, uint32_t mapW, uint32_t mapH)
 }
 
 c5r::Status StockRouteClear::build(const c5r::decal::DecalSet& tap, const std::vector<SrvFeed::PlotRecord>& plots, uint32_t mapW,
-                                   uint32_t mapH, float band)
+                                   uint32_t mapH, float band, uint32_t marginLeft)
 {
 	m_w = m_h = m_wpr = 0;
 	m_bits.clear();
@@ -373,7 +471,7 @@ c5r::Status StockRouteClear::build(const c5r::decal::DecalSet& tap, const std::v
 					const uint64_t bit = uint64_t(1) << (col & 63);
 					if((bits[wi] | kept[wi]) & bit)
 						continue;
-					const int32_t pi = PlotAtSample(2.0f * col, 2.0f * row, mapW, mapH);
+					const int32_t pi = PlotAtSample(2.0f * col, 2.0f * row, mapW, mapH, marginLeft);
 					const bool bare = pi >= 0 && plots[(size_t)pi].improvement < 0 && !(plots[(size_t)pi].flags & 16);
 					if(bare)
 					{
@@ -537,11 +635,16 @@ void RoadLayoutProducer::setWorld(const float worldRect[4], uint32_t loadSeq, bo
 	m_wrap = wrapX;   // a restored input keeps its recorded wrap (m_in is not read from a table then)
 	m_haveWorld = true;
 	m_dirty = true;
+	if(m_frozen)   // ticket 5850: a restored input on this field (its table is the recorded one)
+		m_in.marginLeft = FieldMarginLeft(m_worldRect, true, m_in.wrapX, m_in.width);
 	if(newLoad)
 	{
 		say("roadlayout: field of load %u (%.0f x %.0f samples, wrap %d)%s; %s", loadSeq, worldRect[2] + 1.0f, worldRect[3] + 1.0f,
 		    wrapX ? 1 : 0, m_frozen ? ": the restored input" : "", RoadLayoutChoiceText(m_choice).c_str());   // 4940: the layout
 		readTable("a new load");
+		if(m_in.marginLeft)
+			say("roadlayout: load %u: the map does not wrap: its plots lie %u columns into the field (ticket 5850)", loadSeq,
+			    m_in.marginLeft);
 	}
 }
 
@@ -553,7 +656,10 @@ bool RoadLayoutProducer::readTable(const char* why)
 	m_table(m_rec, m_tableGen, m_w, m_h);
 	m_haveTable = m_w && m_h && m_rec.size() == (size_t)m_w * m_h;
 	roadsx::MapIn now;
-	if(!m_haveTable || !RoadMapFromTable(m_rec, m_w, m_h, m_wrap, now))
+	const bool mapOk = m_haveTable && RoadMapFromTable(m_rec, m_w, m_h, m_wrap, now);
+	if(mapOk)
+		now.marginLeft = FieldMarginLeft(m_worldRect, m_haveWorld, m_wrap, m_w);   // ticket 5850
+	if(!mapOk)
 	{
 		if(!m_rec.empty())
 		{
@@ -582,10 +688,13 @@ bool RoadLayoutProducer::readTable(const char* why)
 		m_fpFeed.swap(feed);
 	}
 	latchPillage(now);
-	bool same = now.width == m_in.width && now.height == m_in.height && now.wrapX == m_in.wrapX && now.plots.size() == m_in.plots.size();
+	bool same = now.width == m_in.width && now.height == m_in.height && now.wrapX == m_in.wrapX && now.marginLeft == m_in.marginLeft &&
+	            now.plots.size() == m_in.plots.size();
 	for(size_t i = 0; same && i < now.plots.size(); ++i)
 		same = now.plots[i].band == m_in.plots[i].band && now.plots[i].city == m_in.plots[i].city &&
 		       now.plots[i].river == m_in.plots[i].river;   // ticket 5241: river edges read after the first table
+	for(size_t i = 0; same && i < now.plots.size(); ++i)
+		same = now.plots[i].lake == m_in.plots[i].lake;   // ticket 5851: a lake's shore changes with a new route plot on it
 	if(same)
 		return false;
 	uint32_t n = 0, forts = 0, riverSides = 0;
@@ -599,6 +708,7 @@ bool RoadLayoutProducer::readTable(const char* why)
 	m_in.width = now.width;
 	m_in.height = now.height;
 	m_in.wrapX = now.wrapX;
+	m_in.marginLeft = now.marginLeft;   // ticket 5850
 	m_in.plots.swap(now.plots);
 	m_dirty = true;
 	char hubs[192] = "";   // ticket 5192: only when there is one (the line as before otherwise)
@@ -769,7 +879,7 @@ void RoadLayoutProducer::takeRubble(std::unique_ptr<RubbleResult> r)
 // ---- ticket 4936: RoadClearance's footprints ----
 
 bool RoadLayoutProducer::FootprintOfPost(const ClearancePost& p, uint32_t w, uint32_t h, bool wrap, float ox, float oy, uint32_t& plot,
-                                         float anchor[2], std::vector<float>& hull)
+                                         float anchor[2], std::vector<float>& hull, uint32_t marginLeft)
 {
 	hull.clear();
 	if(!p.pts || !w || !h)
@@ -819,7 +929,8 @@ bool RoadLayoutProducer::FootprintOfPost(const ClearancePost& p, uint32_t w, uin
 			wx += period;
 		shift = wx - ax;
 	}
-	const int32_t pl = PlotAtSample(ax + shift, ay / roadsx::kIsoY, w, h);
+	// ticket 5850: a map that does not wrap has the field's 2 margin columns west of plot column 0
+	const int32_t pl = PlotAtSample(ax + shift, ay / roadsx::kIsoY, w, h, marginLeft);
 	if(pl < 0)
 		return false;
 	if(shift != 0.0f)
@@ -865,7 +976,7 @@ void RoadLayoutProducer::runFootprints(FootprintJob& j, FootprintResult& r)
 	{
 		uint32_t plot = 0;
 		float anchor[2];
-		if(!FootprintOfPost(p, j.w, j.h, j.wrap, j.ox, j.oy, plot, anchor, hull))
+		if(!FootprintOfPost(p, j.w, j.h, j.wrap, j.ox, j.oy, plot, anchor, hull, j.marginLeft))
 		{
 			r.bad++;
 			continue;
@@ -978,6 +1089,7 @@ void RoadLayoutProducer::queueFootprints()
 	j->w = m_in.width;
 	j->h = m_in.height;
 	j->wrap = m_in.wrapX;
+	j->marginLeft = m_in.marginLeft;   // ticket 5850
 	j->ox = m_ox;
 	j->oy = m_oy;
 	if(!m_opt.threaded)
@@ -1349,7 +1461,7 @@ void RoadLayoutProducer::BuildClear(const ClearJob& j, ClearResult& r)
 	const double t0 = NowMs();
 	r.mask.reset(new StockRouteClear());
 	r.mask->setFrame(j.ox, j.oy);
-	r.st = r.mask->build(*j.tap, j.plots, j.w, j.h, j.band);
+	r.st = r.mask->build(*j.tap, j.plots, j.w, j.h, j.band, j.marginLeft);
 	r.ms = NowMs() - t0;
 	r.tapGen = j.tap->generation;
 	r.loadSeq = j.loadSeq;
@@ -1649,6 +1761,7 @@ void RoadLayoutProducer::requestClear(const std::shared_ptr<const c5r::decal::De
 		j->band = m_opt.stockBand;
 		j->ox = m_ox;
 		j->oy = m_oy;
+		j->marginLeft = FieldMarginLeft(m_worldRect, m_haveWorld, m_wrap, m_w);   // ticket 5850
 		j->loadSeq = m_loadSeq;
 		m_clearTap = tap.get();
 		m_clearTapGen = tap->generation;
@@ -1727,6 +1840,7 @@ bool RoadLayoutProducer::restoreSpanInput(const std::string& text, std::string& 
 	if(!ParseRoadSpanText(text, in, why))
 		return false;
 	m_in = std::move(in);
+	m_in.marginLeft = FieldMarginLeft(m_worldRect, m_haveWorld, m_in.wrapX, m_in.width);   // ticket 5850
 	m_frozen = true;
 	m_haveTable = false;
 	m_dirty = true;

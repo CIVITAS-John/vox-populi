@@ -8,7 +8,8 @@
 // after DllGetGameContext and before any game starts or loads, with the state of VP64Options.ini [Extras]
 // DeferAIDiplomacy (Vp64Opt::Extra: in effect only with EnableGameplayChanges = 1 as well). The DLL reads the switch
 // whenever an AI turn runs, and the server's options are read once per process (srv_options.h), so the value holds for
-// every game started or loaded in that process; it is not saved ("read at load", spec 1). The call is made with 0 too,
+// every game started or loaded in that process; it is not saved ("read at load", spec 1). Ticket 5670: a live change
+// calls the export again (ApplyLive, at the first safe point of the next game turn, srv_live_apply.h). The call is made with 0 too,
 // so that the export (source 1) always wins over the DLL's environment variable.
 // A DLL without the export (or of another feature version) and the extra in effect: one LOUD line and, in remote mode,
 // the D118 report (vp64helper's popup, not blocking); the game goes on with the leader screens as in stock (the
@@ -52,6 +53,12 @@ Decision Decide(bool extraOn, const std::string& extraLine, bool hasExport, int 
 
 // Right after DllGetGameContext (srv_main.cpp direct mode, srv_remote_main.cpp kRt_Boot). Returns the log line.
 std::string Apply(HMODULE hDll, bool remote);
+// Ticket 5670 (live options, part S; srv_live_apply.h): the extra's state changed in a running game (DeferAIDiplomacy or
+// EnableGameplayChanges). The DLL's thread at the safe point before ICvGame1::Update: the export is called again with the
+// state (the DLL asks its switch whenever an AI turn runs). Contacts already queued stay queued and open at the human's
+// next turn start either way (the drain runs whatever the switch, spec 7.2 item 7, as after a load of a save holding
+// them). Returns 0 applied, 1 not possible (on, and the DLL has no export of this version). extraLine: DescribeExtra's.
+int ApplyLive(int value, const std::string& extraLine, std::string* what);
 // The counters as one line, for the shutdown report; "" without the export.
 std::string Summary();
 // The line of a Stats block (exposed for the tests).

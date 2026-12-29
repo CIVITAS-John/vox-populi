@@ -53,7 +53,11 @@ section 13.
 
 Third-party sources come from `deps/third-party.lock` through `thirdparty.py`, offline first: `--lua-tarball PATH`
 (and `--sqlite-zip PATH` for the database library), else the cache root `$CV64_DEPS_CACHE` (default
-`%LOCALAPPDATA%\Temp\claude\cv64-deps`, outside the tree), else a download from the lock's URL unless
+`C:/c5-64bit-work/cv64-deps` where `C:/c5-64bit-work` exists, else `%LOCALAPPDATA%/c5-64bit-patch/cv64-deps`; outside the
+tree and never under `%TEMP%`, which Storage Sense clears: ticket 5907, 2026-12-21; the old default
+`%LOCALAPPDATA%\Temp\claude\cv64-deps` is read only when the default lacks a file and `$CV64_DEPS_CACHE` is not set, and
+a copy there that matches the lock is copied in with no download; `python thirdparty.py` names the root it uses on its
+first stderr line), else a download from the lock's URL unless
 `--offline` / `CV64_OFFLINE=1`. The SHA-256 from the lock is checked every time; a missing or wrong file fails with
 one line naming the URL, the hash and where to put the file.
 
@@ -173,6 +177,23 @@ free place with too little memory also waits, naming the three largest processes
 Measured on the pin 04b1211b8, 2026-11-13/14 on C: (`research/06-tooling-and-workflows/x64-dll-build-configurations.md`
 section 2): release link 470.7 s, 13,340 MB peak private; fast 1.9 s, 466 MB; debug 1.9 s, 531 MB. The release build
 at this tool commit is byte-equal to the pin's DLL (74588135...).
+
+## Training the PGO profile (tickets 4801, 0774, 5747)
+
+`pgo/train.py` plays the training windows headless with a `pgo-instr` DLL and merges their raw profiles; `release-pgo` compiles with
+the result. The steps are in the runbook, 1.8 "Retraining"; the windows are `SETS` and `TRAIN_SETS` of `pgo/runs.py`:
+
+| Window | Game | What it trains |
+|---|---|---|
+| G | huge, 350 to 355 | late turns, loading |
+| L | Large, 200 to 210 | middle turns |
+| S | new Standard game, 0 to 50 | early turns |
+| W (5747, 2026-12-18) | G's save loaded, no turn, written twice | writing a save |
+
+Without W no function that writes a save has a count, and the compiler treats all of them as code that never runs. `train.py` stops
+when W leaves no save or no counts, and prints a LOUD line when `--sets` names no window that saves. A pin ticket runs `train.py`
+itself, also on Release-5.5.1; a copy of an older training script leaves W out. `identity.py` plays G, L and S only. Why, what it changes
+and how that was measured: `research/08-performance/speedup-p1-pgo.md` 17.
 
 ## Narrowing gate (issue 1405)
 

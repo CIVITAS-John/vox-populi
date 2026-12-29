@@ -10,12 +10,12 @@ stand-ins and tests. Design and measurements: `research/05-graphics-composition/
 |---|---|
 | `ring_common.h` | header-only helpers of both sides: names, section mapping, seqlock reads, the log callback type |
 | `ring_sink.h/.cpp` | `vpframe::RingSink : FrameSink` (x64): the ring of shared textures (colour B8G8R8A8 + depth R32F per slot, named NT handles whose values the ring block publishes, no keyed mutex), the slot rule, a **new shared fence per generation** (Signal + Flush, READY at submit) or CPU sync (READY after the GPU finished), the resize request, the slot records |
-| `ring_source.h/.cpp` | `vpframe::RingSource : FrameSource` (x86; also compiles x64): opens a generation by the server's handle values (`vp_shared_tex.h`; by name when none are published), CPU sync under Wine (Wine cannot open another process's fence), the slot claim, `ID3D11DeviceContext4::Wait` on the server's fence, event-query release (polled, never waited on), `waitFor` with a high-resolution timer and a 0.5 ms spin, generation changes, server restarts |
+| `ring_source.h/.cpp` | `vpframe::RingSource : FrameSource` (x86; also compiles x64): opens a generation by the server's handle values (`vp_shared_tex.h`; by name when none are published), CPU sync under Wine (Wine cannot open another process's fence), the slot claim, `ID3D11DeviceContext4::Wait` on the server's fence, event-query release (polled, never waited on), `pollExact` to submit reads if a full ring stalls, `waitFor` with a high-resolution timer and a 0.5 ms spin, generation changes, server restarts |
 | `standin/ring_producer.cpp` | x64 stand-in of the render host: waits on `<base>.Cam`, draws frame F's picture (an exact colour and depth per frame id), publishes through `RingSink` or through a keyed-mutex texture with copy (`--mode v3`, the version-3 path, for the cost series) |
-| `standin/ring_consumer.cpp` | x86 stand-in of the composite: publishes F, does the "EXE's" GPU and CPU work, waits for F up to the bound, takes, draws (no copy), releases; `--verify` reads one colour and one depth texel back per frame; holding, resize, reopen, per-frame CSV |
+| `standin/ring_consumer.cpp` | x86 stand-in of the composite: publishes F, does the "EXE's" GPU and CPU work, waits for F up to the bound, takes, draws (no copy), releases; `--verify` reads one colour and one depth texel back per frame; holding, resize, reopen, per-frame CSV; `--exact-wait` polls like the compositor with a test deadline, `--no-present` also omits explicit submission and throttling |
 | `standin/standin_util.h` | the stand-ins' shared parts (log, picture encoding, the v3 mini-section, a load shader) |
 | `build.cmd <outdir> [asan]` | builds both stand-ins (and compile-checks each side on the other bitness, C++14, /W4) plus the premise programs; `asan` = MSVC `/fsanitize=address` |
-| `tests/test_ring.py` | 34 tests (pytest; `C5_FRAME_BUILD=<outdir>`), every process on a hidden desktop |
+| `tests/test_ring.py` | Ring tests including suppressed presentation (pytest; `C5_FRAME_BUILD=<outdir>`), every process on a hidden desktop |
 | `tests/cost_series.py` | the cost series v3 / ring+fence / ring+CPU, interleaved, PERFORMANCE.md statistics (run it under `quietlock.py run --take`) |
 | `tests/premise/` | premise 1: a shared fence from an x64 device opened and waited on in a 32-bit process |
 
@@ -36,8 +36,8 @@ python -m pytest -q shell/frame/tests/test_ring.py
   `VPFramePublish::exePid` changes (a new composite numbers its frames from 1). The sink increments
   `skippedBusyTotal` on every Busy answer.
 - **Composite (3304)**: `open()` resets the slot claims and asks for a fresh generation; call `request()` before the
-  first publish; `poll()` from any thread is safe (only the owner thread touches the context); `close()` before
-  `ResizeBuffers`. `waitFor()` also completes earlier releases while it waits.
+  first publish; `poll()` from any thread is safe (only the opener polls GPU queries through this API); `close()` before
+  `ResizeBuffers`. Serialized insertions use `pollRender()` or `pollExact()` on the current context thread, which may differ from the opener. `waitFor()` also completes earlier releases while it waits.
 - **Since 3306 (2026-11-13)**: `camEvent()`, `freeSlots()`, `setState()` and `takeResized()` are optional members of
   `FrameSink` itself (defaults: none, 1, nothing, false), so a host uses them on any sink without a down-cast;
   `RingSource::waitFor` runs its slow checks (`serverOk`, the release poll) at most every 0.25 ms and never in the last

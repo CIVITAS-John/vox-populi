@@ -56,14 +56,13 @@ ModelLibrary::ModelLibrary() = default;
 ModelLibrary::~ModelLibrary() = default;
 
 Status ModelLibrary::readFile(const std::string& gr2, c5m::FileInfo& fi, std::string* origin,
-                              std::vector<uint8_t>* keep) const {
+                              c5m::RawFile* keep) const {
     if (!gf_->exists(gr2)) return Status::fail(Err::NotFound, gr2 + ": not in the game's files");
     std::vector<uint8_t> bytes;
     C5R_TRY(gf_->read(gr2, bytes, origin));
     c5m::Error e;
-    if (!c5m::read_gr2(bytes.data(), bytes.size(), strings_.get(), fi, &e))
+    if (!c5m::read_gr2(bytes.data(), bytes.size(), strings_.get(), fi, &e, keep))
         return Status::fail(Err::BadLayout, gr2 + ": " + c5m::err_name(e.code) + " " + e.what);
-    if (keep) keep->swap(bytes);
     return Status::Ok();
 }
 
@@ -106,7 +105,8 @@ const Model* ModelLibrary::model(const std::string& name) const {
     return it == modelIndex_.end() ? nullptr : &models_[it->second];
 }
 
-Status ModelLibrary::load(const gamefs::GameFiles& files, c5m::TableSource& db, const cities::ArtCatalogue& art) {
+Status ModelLibrary::load(const gamefs::GameFiles& files, c5m::TableSource& db, const cities::ArtCatalogue& art,
+                          bool keepBuffers, const std::function<bool()>& stop) {
     const auto t0 = std::chrono::steady_clock::now();
     evictAll();
     loaded_ = false;
@@ -258,18 +258,26 @@ Status ModelLibrary::load(const gamefs::GameFiles& files, c5m::TableSource& db, 
 
     // 5. Every file read once and laid out; the keys of its parts.
     std::map<MeshKey, std::vector<uint32_t>> owners;   // key -> files holding it
+    resident_.resize(files_.size());
     for (uint32_t fi = 0; fi < files_.size(); ++fi) {
+        if (stop && stop()) {
+            evictAll();
+            return Status::fail(Err::Io, "stopped before model file " + std::to_string(fi) + " of " +
+                                             std::to_string(files_.size()));
+        }
         ModelFile& f = files_[fi];
         c5m::FileInfo info;
-        std::vector<uint8_t> raw;
+        c5m::RawFile raw;   // the one load of this file, for the geometry and the parameters (ticket 5948)
         Status s = readFile(f.gr2, info, &f.origin, &raw);
         if (s.ok()) s = layoutFile(info, f.cls == ModelClass::CityBlock, f.scale, f.layout);
         if (s.ok()) {
             std::vector<std::vector<MaterialParam>> params;
-            if (materialParams(raw.data(), raw.size(), strings_.get(), params).ok()) parameterTextures(params, f.layout);
+            if (materialParams(raw, params).ok()) parameterTextures(params, f.layout);
             else ++counts_.paramsUnread;
         }
-        FileBuffers fb;
+        raw = c5m::RawFile();
+        std::unique_ptr<Buffers> kept(new Buffers());
+        FileBuffers& fb = *kept;
         if (s.ok()) s = repackFile(info, f.layout, fb);
         if (s.ok())
             for (Part& p : f.layout.parts) {
@@ -288,6 +296,7 @@ Status ModelLibrary::load(const gamefs::GameFiles& files, c5m::TableSource& db, 
         }
         f.ok = true;
         ++counts_.filesOk;
+        if (keepBuffers) setResident(fi, std::move(kept));   // the same bytes resident() would make (the repack is deterministic)
         for (const c5m::ModelEntry& me : info.models) {
             f.models.push_back(me.name);
             std::vector<uint32_t> parts;
@@ -334,7 +343,6 @@ Status ModelLibrary::load(const gamefs::GameFiles& files, c5m::TableSource& db, 
     for (const Model& m : models_) bytes += sizeof(Model) + m.name.size() + m.rows.size() * 4;
     bytes += rows_.size() * sizeof(LandmarkRow) + keys_.size() * (sizeof(MeshKey) + sizeof(Hit) + 16);
     counts_.catalogueBytes = bytes;
-    resident_.resize(files_.size());
     loaded_ = true;
     counts_.loadSeconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -445,12 +453,16 @@ Status ModelLibrary::resident(uint32_t file, const Buffers** out) {
         C5R_TRY(readFile(f.gr2, info, nullptr));
         std::unique_ptr<Buffers> b(new Buffers());
         C5R_TRY(repackFile(info, f.layout, *b));
-        residentBytes_ += b->vertices.size() + b->skinnedVertices.size() + b->indices.size();
-        ++residentFiles_;
-        resident_[file] = std::move(b);
+        setResident(file, std::move(b));
     }
     if (out) *out = resident_[file].get();
     return Status::Ok();
+}
+
+void ModelLibrary::setResident(uint32_t file, std::unique_ptr<Buffers> b) {
+    residentBytes_ += b->vertices.size() + b->skinnedVertices.size() + b->indices.size();
+    ++residentFiles_;
+    resident_[file] = std::move(b);
 }
 
 bool ModelLibrary::isResident(uint32_t file) const { return file < resident_.size() && resident_[file] != nullptr; }

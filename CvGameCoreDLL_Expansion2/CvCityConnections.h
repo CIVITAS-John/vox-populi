@@ -80,6 +80,8 @@ protected:
 	std::vector<BuildingTypes> m_aBuildingsAllowAirRoutes;
 	CvPlayer* m_pPlayer;
 	bool m_bDirty;
+	//saved as the last entry of m_plotIdsToConnect when the lists were counted (no plot has a negative index)
+	static const int SAVED_AS_COUNTED = -1;
 	SingleCityConnectionStore dummy;
 };
 

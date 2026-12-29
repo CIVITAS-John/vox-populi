@@ -830,8 +830,101 @@ static void testResumedInOrderEmptyQueue()
 }
 }  // namespace resumed5557
 
+#ifdef VPFIGHTS_GIVE_UP
+// Ticket 5794: the shell let a fight go: it ends at once, playing or queued, and only it.
+static void testGiveUp()
+{
+	typedef FightClock::GivenUp G;
+	Run r;
+	r.player.plans[10].length = -1;
+	r.player.plans[20].length = 1.0;
+	r.player.plans[30].length = 1.0;
+	r.add(R(10, 1, 101, 2, 201, true, 1010));   // an AI turn: three barriers
+	r.add(R(20, 1, 102, 2, 202, true, 1020));
+	r.add(R(30, 1, 103, 2, 203, true));         // its event id is not known
+	r.frames(10);
+	CHECK(r.clock.playing() == 1 && r.clock.queued() == 2);
+	CHECK(r.clock.inPlayingFight(1, 101) && r.clock.inPlayingFight(2, 201) && !r.clock.inPlayingFight(1, 102));
+	CHECK(r.clock.giveUp(1030, r.out) == G::None && r.clock.giveUp(0, r.out) == G::None && r.out.empty());
+	Fight was;
+	CHECK(r.clock.giveUp(1020, r.out, &was) == G::Queued && was.seq == 20 && was.givenUp && !was.started);   // queued
+	CHECK(r.out.size() == 1 && r.out[0].why == FightEnd::Gone && r.out[0].owner == 1020 && r.out[0].seq == 20 &&
+	      r.out[0].figure == -1 && r.player.endedSeq.empty());
+	CHECK(r.clock.giveUp(1020, r.out) == G::None && r.out.size() == 1);   // twice
+	CHECK(r.clock.giveUp(1010, r.out, &was) == G::Playing && was.seq == 10 && was.elapsed > 0.25);   // playing
+	CHECK(r.player.endedSeq == std::vector<uint32_t>{10} && r.player.endedWhy[0] == FightEnd::Gone);
+	CHECK(r.clock.playing() == 0 && r.clock.queued() == 1 && !r.clock.inFight(1, 101) && r.clock.inFight(1, 103));
+	r.frames(1);
+	CHECK(r.player.startedSeq == (std::vector<uint32_t>{10, 30}));   // the next one starts in the next frame, 20 never
+	CHECK(r.clock.setOwner(30, 1030) == FightClock::OwnerSet::Applied && r.clock.giveUp(1030, r.out) == G::Playing);
+	CHECK(r.clock.counters().gone == 3 && r.clock.counters().ownerZeroEnds == 0);
+}
+#endif
+
+// Ticket 5798 (route-s-outer-bound.md 13): a frame gives a fight at most 0.2 s (the EXE's world timer), before the playback
+// rate; the air cap, a promise in real seconds, counts at most 1 s of one frame.
+static void testFrameStepMax()
+{
+	const double gaps[] = {0.2, 0.5, 2.0, 20.0, 3600.0};
+	const double rates[] = {1.0, 4.0};
+	for(double rate : rates)
+		for(double gap : gaps)
+		{
+			Run r;
+			r.player.plans[1] = Plan{10.0, false, false};
+			r.player.rates[1] = rate;
+			r.add(R(1, 0, 1, 63, 2, false, 801));
+			std::string why;
+			r.frames(31);   // the start, then 1 s
+			const double before = r.player.advanced[1];
+			CHECK(r.clock.frame(++r.frame, gap, nullptr, r.out, why));
+			CHECK(fabs(r.player.advanced[1] - before - 0.2 * rate) < 1e-9);   // also at 4x: the cap before the rate
+			CHECK(r.clock.playing() == 1 && r.out.empty());   // also after 20 s: it goes on where it stood
+			r.frames(600);
+			const OwnerEnd* e = r.endOf(1);
+			CHECK(e && e->why == FightEnd::Natural && fabs(e->elapsed - 10.0) < 4 * kDt + 1e-6);
+		}
+	// an effect's clock: the same step, from its first frame on; never back
+	EffectClock e;
+	CHECK(e.take(5000) == 0 && fabs(e.take(5016) - 0.016) < 1e-12 && e.take(5216) == 0.2 && e.take(25216) == 0.2);
+	CHECK(e.take(25000) == 0 && fabs(e.take(25100) - 0.1) < 1e-12);
+	// 1 frame a second: a 5 s fight ends by itself after 25 frames; the 12 s limit comes after 60, the 20 s one after 100
+	for(int k = 0; k < 3; ++k)
+	{
+		Run r;
+		r.player.plans[1] = k == 0 ? Plan{5.0, false, false} : Plan{-1, k == 2, false};
+		r.add(R(1, 0, 1, 63, 2, false, 802));
+		std::string why;
+		int n = -1;   // the frame of the start gives it no time
+		while(r.out.empty() && n < 1000)
+		{
+			CHECK(r.clock.frame(++r.frame, 1.0, nullptr, r.out, why));
+			++n;
+		}
+		CHECK(n == (k == 0 ? 25 : k == 1 ? 60 : 100));
+		CHECK(r.out.size() == 1 && r.out[0].why == (k == 0 ? FightEnd::Natural : FightEnd::Limit));
+	}
+	// the air cap at 6 s: real seconds, whatever the rate; a pause of 20 s counts as 1 s
+	for(double rate : rates)
+	{
+		Run r;
+		CHECK(r.clock.setAirCap(6.0));
+		r.player.plans[1] = Plan{-1, true, false};
+		r.player.rates[1] = rate;
+		r.add(R(1, 0, 1, 63, 2, false, 803));
+		std::string why;
+		r.frames(1);
+		CHECK(r.clock.frame(++r.frame, 20.0, nullptr, r.out, why) && r.out.empty());
+		for(int i = 0; i < 4; ++i)
+			CHECK(r.clock.frame(++r.frame, 1.0, nullptr, r.out, why) && r.out.empty());
+		CHECK(r.clock.frame(++r.frame, 1.0, nullptr, r.out, why) && r.out.size() == 1);
+		CHECK(r.clock.counters().airCapped == 1);
+	}
+}
+
 int main()
 {
+	testFrameStepMax();   // ticket 5798
 	resumed5557::testResumedInOrderFork85Burst();   // ticket 5557
 	resumed5557::testResumedInOrderBarrierQueue();
 	resumed5557::testResumedInOrderSharesQueued();
@@ -840,6 +933,11 @@ int main()
 	resumed5557::testResumedInOrderEmptyQueue();
 	testAirCap();         // ticket 4988
 	testPlaybackRate();   // ticket 0796
+#ifdef VPFIGHTS_GIVE_UP
+	testGiveUp();   // ticket 5794
+#else
+	CHECK(!"the fight clock has no giveUp (ticket 5794)");
+#endif
 	testLateOwner();   // issue 4783
 	testRecordedAiTurnStock();
 	testRecordedAiTurnFixed();

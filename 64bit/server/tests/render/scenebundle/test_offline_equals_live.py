@@ -45,6 +45,17 @@ KNOWN_GAPS = {
     # bundle was recorded again on main c7c177b65 (C5H-0301-HUGE_0350_20261211-122643_workstation, 8/8 byte-equal).
     # 5391's C5H-0742-OVERTAKE_0009_20261211-123354_workstation entry (from frame 1466) was removed by 5505 (2026-12-12):
     # the bundle was recorded again on main 9a06e41b6 (C5H-0742-OVERTAKE_0009_20261212-045153_workstation).
+    "C5H-5678-RIDERKILL_0009_20261220-113010_workstation": {
+        "from_frame": 1509, "ticket": "5576", "date": "2026-12-22",
+        "why": "CombatParams::rider_stand_by_turn: each rider stands by its turn and rides on in time (KB 18.131)",
+        "proof": "render/evidence/0042/5576/gap/rulea-switch-off.txt: switch off byte-equal 30 of 30 frames, on differs from frame 1509",
+        "remove": "a re-record of the bundle with the merged server removes this entry"},
+    "C5H-0742-OVERTAKE_0009_20261216-123929_workstation": {
+        "from_frame": 1562, "ticket": "5528", "date": "2026-12-22",
+        "why": "CombatParams::walk_home_by_shape (library only, no render_config key, so on here too): the survivors of its two melees walk "
+               "home to stock's places (KB 18.136)",
+        "proof": "render/evidence/0042/5528/rulea-switch-off.txt: switch off byte-equal 9 of 9 frames, on differs from frame 1562",
+        "remove": "a re-record of the bundle with the merged server (ticket 5960) removes this entry"},
 }
 
 

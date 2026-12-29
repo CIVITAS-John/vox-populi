@@ -1681,6 +1681,48 @@ changes VP's database files.
   in the mods form that the changed text shows after the install (a fresh mod activation), and one that removal restores
   it.
 
+### 20.1 The out-of-sync chat line (`TXT_KEY_VP_MP_WARNING_DESYNC`): a row on VP's text file would not reach a multiplayer game (ticket 6047, 2026-12-23 13:49)
+
+Asked: VP's own out-of-sync chat line names VP's issue page; in VP64 installs it shall name VP64's (D337). Read only,
+nothing built or run.
+
+- **Where the text lives** [C]: `(1) Community Patch/Database Changes/Text/en_US/CoreNewChatMessageText.xml`, loaded by an
+  `<UpdateDatabase>` of the `.modinfo`; database XML, not in the DLL, English only (no other file of the release has the
+  key). Release-5.5.1, installed form (CRLF, 1,848 B) SHA-256 `0729fb02...a2ad`, equal on c5h-551-mpk. The DLL sends it with
+  `sendChat` to everyone at the turn's end (`CvGame.cpp`, `isDesynced()`). No placeholder. The link is
+  `https://github.com/VoxPopuliTeam/Vox-Populi/issues` in 5.5.1, `.../LoneGazebo/Community-Patch-DLL/issues` in 5.4.8, 5.5
+  and the source at the x64 pin 197833007.
+- **Siblings with the same link** [C]: `TXT_KEY_VP_EVENT_STREAM_NEAR_FULL` and `..._OVERFLOW` (placeholders `{1_Num}`,
+  `{2_Num}`). VP64 never sends them: in the server build (`VP_OUT_OF_PROCESS`) `Exe::TryReadLocalMachineEventStreamStats`
+  answers `REASON_UNSUPPORTED_EXE` or `REASON_BIN_HOOKS_OFF`. The two other `TXT_KEY_VP_MP_WARNING_*` lines have no link.
+- **The generator refuses the file today** [C]: an own fix takes `.lua` in the mod folders and the names in `GAME_FILES` and
+  `MYGAMES_FILES`; an upstream row also `UPSTREAM_UI_XML`. Letting this one name through would be small.
+- **But it would serve the mods form only, and supported multiplayer is the modpack form (D398).** There the text comes from
+  the Modpack Maker's dump: `Override/CIV5Units_Mongol.xml` of c5h-551-mpk and -mpk2 (7,316,706 B) holds the key as a
+  `<Replace>` row with VP's link [C, the files]. That a modpack game does not read the mod folder's database XML: seen live
+  for `NewCustomModOptions.xml` (`mp-oracles.md` 3.9, ticket 5750) [L]; for this text file [I]. The dump is made on the
+  player's machine, so it has no hash to be exact about; the installer cannot patch it under the exact-file rule.
+- **Not a way out:** a row in `My Games/.../Text/VPUI_tips_en_us.xml` (5476's file). Its order against the modpack's
+  `Override` is not known, and in the mods form VP's plain `<Row>` insert would meet a tag that already exists [I].
+- **The way taken (MC #57667; written 2026-12-23 13:59, built and unit-tested the same day):** `EngHook_ICvEngineUtility4_sendChat` in
+  `proxy/src/proxy_desync_line.cpp`, found by the generator by its name. *Replaces "proposed, not built", same day.*
+  - It compares the WHOLE text with VP's sentence as Release-5.5.1, 5.5 and 5.4.8 have it (three constants), white space
+    around it left out: the Modpack Maker's dump has line ends and tabs around the text; whether the EXE trims them is not
+    known. Equal: VP64's words go to the generated call with the same target and player. Everything else goes on with the
+    argument bytes as they came: no copy, no lock, no log line. One line in vpproxy.log at the first replacement.
+  - Languages [C]: only `Language_en_US` has the key in all three releases. A translated or changed sentence does not match
+    and stays VP's.
+  - A player's typed chat, quoting the sentence or not, is the EXE's own and does not come through the DLL's `sendChat` [C:
+    the hook sits on the server-to-EXE call only].
+  - **Who sees which text:** the text itself travels. The EXE's log of the receiving machine has it in the line
+    `NetChat : Player N said "<text>"` [L, 5303 S8, `multi-client-on-one-machine.md`]. So every player sees the words of the
+    machine that found the difference: VP64's words also on a machine without the hook, and VP's words on a machine with the
+    hook when the sender has none (an older build; such lobbies are not supported, D398).
+  - The words (188 bytes; the EXE cuts at 255, markup included [C, the comment at `SendChatLines` in the DLL's `CvMap.cpp`]):
+    `My game is out of sync. If this line comes back, the host can press Force Resync. Please report it with a bug report zip: [COLOR_CYAN]https://github.com/VoxPopuliTeam/VP64/issues[ENDCOLOR]`
+  - `tools/mp/oracles/gamesigns.py` names both wordings `desync warning` (`VP64_CHAT`; a test holds it equal to the proxy's).
+  - Tests: `proxy/tests/desync_line/test_desync_line.py` (14 of 14 with planted faults and ASan, `server/evidence/6047/README.md`). Not shown live yet: ticket 5441.
+
 ## 21. An own fix of Community Patch's research panel: no refresh while it is hidden (ticket 5415, 2026-12-10)
 
 The cut that ticket 5034 measured and ticket 0750 proved equal live on VP 5.4.8
@@ -2003,3 +2045,180 @@ grow-fix.txt, tro.txt, logs-*), not committed.
   from main (main's server code moved since: the MP sync work), against the beta's x64 pin; the wire files are checked
   equal to the cut's first (`git diff --stat <cut> HEAD -- <test_wire_pin's WIRE_FILES>` empty) `[C]`. Take the cut from
   the installed server's own `build: repo` line in server.log, not from a take's notes (the 56543afab slip above).
+
+## 23. After a change of the player at the screen: the resource icons and EUI's grid of unit types (ticket 5767, 2026-12-18)
+
+Until this fix a change of the active player (VP's observer key, the AI takeover key, the next-player key, a hot-seat
+hand-over) left two parts of the interface wrong until a save was loaded: the new player's resource icons were missing
+from the map, and EUI's grid of unit types (lower left) kept the old player's units and counts. Seen live in ticket 5762
+(X4d.2 of [extras.md](../05-graphics-composition/extras.md)). Shipped by section 9's route for **Release-5.5.1 only** (MC
+#48095); VP64 only, nothing upstream (D344).
+
+### 23.1 The causes [C: the files of Release-5.5.1 and of the game install, by reading]
+
+- **The icons: the base game's own file, not Vox Populi's.** `ResourceIconManager.lua` is in `Assets/UI/InGame/` of the
+  game (SHA-256 `9ff43e25...`); no Vox Populi release and no EUI folder has one (corrects ticket 5767's title and 5762's
+  note, which call it VP's). It keeps a list of resources per player. The list is filled by the game's event
+  `SerialEventRawResourceIconCreated`, which the EXE raises as plots become known while a player is seated, and on
+  `GameplaySetActivePlayer` the file drops every icon and draws the new player's list. A player never seated in this
+  process has an empty list.
+- **The same list is wrong the other way in hot seat:** an entry is stored for every human player whose team has revealed
+  the plot, without asking whether that team's technology shows the resource.
+- **The grid:** EUI's `UnitPanel.lua` `SetActivePlayer` calls `UpdateOptions`, which builds the grid of unit types only
+  when the option to hide it has another value than the last time.
+
+### 23.2 The change
+
+- `seat-resource-icons`: the base game's file cannot be edited or shipped (D83). Vox Populi's
+  `(1) Community Patch/Core Files/Overrides/YieldIconManager.lua` is loaded beside it in every form (mods folder and
+  `VP_MODPACK/Mods/`, with and without EUI; the same file, SHA-256 `dcff222a...33ae`). It gains one handler of
+  `GameplaySetActivePlayer`: for each plot, the event `SerialEventRawResourceIconCreated` when the new player's **team** has
+  revealed the plot, `GetResourceType(team)` names a resource (the DLL's own test of technology, and of a camp that hides
+  it) and the plot has no city (as `CvPlot::updateLayout`); else `SerialEventRawResourceIconDestroyed` when the plot had
+  an icon in this session. The game's file draws and stores them as for its own events. Fixed file `212ef4f2...6dba`,
+  16,693 B.
+- **The order does not matter.** The contexts are loaded in the order of `InGame.xml` (base game and both expansions:
+  `YieldIconManager` before `ResourceIconManager`; neither the mods nor the modpack bring another one) `[C]`, so the new
+  handler is presumably called first `[I]`. The game's file stores a created event under `Game.GetActivePlayer()` of that
+  moment, and the DLL sets the active player before it publishes the change (`CvGame.cpp` 6307), so the events reach the
+  new player's list in either order `[C]`; besides, an event raised by Lua was seen to reach its listeners in a later
+  frame ([ui-lua-lock-holds.md](ui-lua-lock-holds.md) 7.6, with another event). What a team has revealed is game state,
+  not the fog that `CvGame::setActivePlayer` refreshes after it publishes the change.
+- **At a start or a load** the DLL publishes a change only when the player differs and the graphics are up, so normally
+  not while icons exist `[C by reading, not seen live]`; if it does, nothing is drawn twice: the game's file releases a
+  plot's icon before it draws a new one there `[C]`. Plots
+  discovered afterwards come by the EXE's own event.
+- `seat-unit-grid`: `SetActivePlayer` sets `g_isHideUnitTypes` to nil before it calls `UpdateOptions`, so the grid is built
+  for the new player, or stays hidden when the option says so. A player without units (the observer) now gets an empty
+  grid; the file's column count would be 0 / 0 there and is at least 1. It joins the two older own fixes of that file in
+  one table row (`own:unitpanel-sort+unitpanel-actions+seat-unit-grid`).
+- **Observer mode:** the observer's team has everything revealed and sees every resource, so the map shows the icons of
+  all resources. Without the fix it showed none (the list of the observer is empty too) `[C by reading]`.
+- **Multiplayer:** getters and interface events only; no game state, no synchronized random number, no network message.
+- **Cost:** nothing without a change of the player, except one table entry per icon event. A change makes 2 to 4 getter
+  calls per plot and about 5 more per icon shown: 27,980 calls on a 128x80 map with 1,500 icons `[L, offline count]`.
+  Hot seat pays it at each hand-over; autoplay without a change of the player never.
+- **VP 5.4.8 has both faults** (its `UnitPanel.lua` is the same blob be65315f9, and the icon list is the base game's) and
+  stays as it is: that line takes crash fixes only (D410).
+
+### 23.3 Tests
+
+- Offline `[L, 2026-12-18 15:48-16:00 EST, workstation, one plain GAP, 0136 #48254, head dd2a2a2ec]`,
+  `server/evidence/5767/gap5767.sh`: `tools/installer/tests/test_vp_own_fixes_seat.py` 20 of 20. The whole
+  `YieldIconManager.lua` runs under Lua 5.1 beside a stand-in of the game's icon file (our own words), in both orders of
+  the two files; the yardstick is a new session that gets only the state at the end, as a load does. Cases: a player never
+  seated; back after the first one's explorer found a resource, or learned its technology; observer; from the observer to
+  a player; a city on the resource; a site dug up meanwhile; hot seat; no change of the player (same events, same number
+  of getter calls as the release's file). 60 random games with 371 changes of the player: the fixed file equals a load
+  after every one, the release's file is wrong after 63. Broken variants of the edits are caught, 6 for the icons and 3
+  for the grid. The whole `UnitPanel.lua`: the new player's units, the hide option, the observer's empty grid, 40 random
+  games.
+- **The same 12 icon tests with the game's own `ResourceIconManager.lua`** of a test copy in place of the stand-in
+  (`with_game_file.py`, reads it, copies nothing): 12 of 12, the same 63 `[L, same GAP]`.
+- The suites in the same GAP: table check up to date (49 files); own_fixes 7, actions 7, techpanel 8, eui 6, highlight
+  13, vpfix_build 34, vp551 9, vp55 11, vpfix 77, vpui 13, lineage_tests 21: all passed. A first GAP (#48232) was red: the
+  grid test's own stand-ins lacked a function, and the bound on how often the release's file must be wrong had been a
+  guess (a quarter of the changes); both corrected in the test, the fix itself is unchanged since.
+- **All of these again with main of 2026-12-19 merged in** (5775 had changed the installer's readers of VP's files) `[L, workstation,
+  GAPs #50211 05:56-06:22 and #50274 06:25-06:28 EST, installer code of d63a89dda]`: seat 22, with the game's file 14, the table check
+  (49 files) and the same eleven suites with the same numbers, all passed. 29 minutes beside other jobs, against 12 the day before.
+- **The modpack form** `[C, hashes on c5h-551-mpk and c5h-551-mpk2]`: both files are the same text there (`dcff222a...33ae`,
+  `fbf8cab0...7e51`), once each under `VP_MODPACK/Mods/`; the Modpack Maker's `UI\` folder has no copy of either, so the
+  table's one path per file reaches them.
+- The order `[L, GAP #48298, 2026-12-18 16:09, tests of 616386814]`: the test file again, now 22 of 22, and 14 of 14 with the
+  game's own icon file. New: either file's handler first, raised events run later or at once, with and without hot seat;
+  two changes before the interface hears of the first; a change to the same player.
+- **Live `[L, 2026-12-19 05:31-05:48 EST, workstation, SLOT #50149, head ce83bf5d3]`**, `server/evidence/5767/live5767.sh`: test copy
+  c5h-551-a (VP 5.5.1 mods form with EUI, EXE build 26577625), the 0.1b9h1 installer laid and the two fixed files over it
+  by hash, a copy of 5762's save B (from the HUGE_0350 reference save, 128 x 80 plots, turn 350). Shown = the icons the
+  game's file has drawn; expected = the plots by 23.2's rule:
+
+  | state | icons shown / expected | missing, extra, wrong | grid / unit types owned | the new handler, whole map |
+  |---|---|---|---|---|
+  | Egypt, loaded | 824 / 824, the same plots | 0, 0, 0 | 15 / 15 | - |
+  | observer mode | 859 / 858 | 0, **1**, 0 | 0 / 0 | 84 ms |
+  | America, never seated (turn 352) | 811 / 811 | 0, 0, 0 | 21 / 21 | 72 ms |
+  | next-player key: Persia | 821 / 821 | 0, 0, 0 | 20 / 20 | 97 ms |
+  | back to Egypt, one resource found meanwhile (turn 363) | 815 / 815, the found plot among them | 0, 0, 0 | 20 / 20 | 85 ms |
+  | 30 s later, no change | 815 / 815, nothing drawn or dropped | 0, 0, 0 | 20 / 20 | - |
+
+  While this game loaded (05:34 to 05:35:30) another worker's dry run took five window pictures of it, without a click or a key
+  (#50164); every reading and picture here was taken after 05:37:30, and no load time is given.
+  The one extra icon in observer mode was read at most 12 s after the change, while the AI turn ran; most likely a resource
+  went (or a city came) in between and the game's own event for it had not come yet `[I]`. The run did not name the plot;
+  it should be 1739, 4070, 4702 or 4814 `[I]`: drawn in this reading, and in none of the later ones nor in the first run's
+  observer reading; all four were on Egypt's list at turn 350 and off it at turn 363. The first run (SLOT
+  #49919, 03:38, cut short by an AI's peace offer that silenced the Lua channel) read the observer at 856 / 856 two turns
+  later, and America at 808 / 808, grid 17 / 17.
+- **Cost, against a limit of 100 ms on this map set before the run:** 72 to 97 ms (first run 60 and 79), beside other jobs
+  on the workstation. Worked out for 140 x 88 plots with as many icons: 84 to **113 ms**. Once per change of the player. The
+  game's own drawing is apart from it: 89 to 104 ms for the changes to America, Persia and the observer.
+  Left as it is (MC-B, #50205). The next step if a player meets it on the largest map: a list of the resource plots kept once
+  per game, so that only those are asked.
+- **"Invalid instance!" lines in Lua.log** (no stack): 381 in the run. They come with the AI turns: 177 of them during 72 s of
+  observer mode without any change of the player (turns 352 to 359), none in the 44 s at the end without a turn, and 31 in
+  the first observer turn, as many as 5762's run without these fixes. Not settled: 8 lines within 10 s after the
+  next-player key, with no new turn.
+- **Pictures** (outside git, `C:/c5-64bit-work/5767/pairs/`): America from the same two places, window and save, without the
+  fix (5762's b1-1, b1-3, turn 351) and with it (s2-p1, s2-p3, turn 352). The roads look different in the two
+  because 5762's run had the patch's own road options on (`EnableVisualAdditions`, `RoadLayout`, `RoadConnectionLook` and
+  `RailConnectionLook`, `live5762.sh`) and this one the installed defaults `[C]`; it is not these fixes.
+- **Trap:** an AI's leader screen after a change of the player silences the channel, and the harness then refuses to stop the
+  game. Arm `tools/harness/diplo.py` before the first change.
+
+## 24. The Courthouse in EUI's city screen: upstream #13932 (JohnsterID), joined to the row of `CityView.lua` (ticket 6022, 2026-12-23)
+
+Upstream pull request #13932, open on 2026-12-23, head `9b440e8fc3`, reviewed by ticket 6011
+([upstream-open-pr-review.md](upstream-open-pr-review.md)), taken for **Release-5.5.1 only** (D410: no crash fix, so not for
+5.4.8). VP64 players get it before upstream's release; nothing was sent upstream.
+
+### 24.1 The fault and the change [C: `gh api` of the pull request; Release-5.5.1's file]
+
+- EUI's city screen (`(3a) VP - EUI Compatibility Files/LUA/CityView.lua`) takes building 0 for "no building" in two places,
+  and in Vox Populi building 0 is the Courthouse. Its sell button opens the question with the refund, Yes closes it and sends
+  nothing; the H key, which hides the building under the mouse from the production list, does nothing.
+- The change is two characters: `g_HoverBuildingID > 0` and `buildingID > 0` become `>= 0`. "No building" is -1 in both places
+  (line 210 and 1168; the Yes button's values after No, Escape, Yes or a change of the city).
+- "Hidden" means only that: the player's H key leaves the building out of the production list until "show hidden buildings"
+  is pressed. The change does not hide the Courthouse by itself.
+- The file at #13932's base is Release-5.5.1's (same SHA-256 of the LF form, `3c03e28e...849a`), and the two edits alone give the
+  file at its head (`f05bec29...c85d`), so nothing else of the pull request is left out.
+
+### 24.2 The route
+
+- One file has one row, and `CityView.lua` already carried 5476's Highlight Building Bonuses. The generator refuses an upstream
+  row and an own fix on one file (`own_row`), so the change is the own fix `eui-courthouse` with `'author': 'JohnsterID'`; the
+  row is `own:highlight-bonuses-cityview+eui-courthouse`, with the modpack's own copy `UI\CityView.lua` as before. The first own fix
+  shipped of another author's code: the notice (`VP64-NOTICE.txt`) prints a fix's `what`, which names the pull request and
+  JohnsterID.
+- Installed forms: Vox Populi's `87d8108d...5624`; 0.1b9h3 lays `05faef12...823f`; now `6c14cb06...de6c`, 117,346 B. The number of
+  files the installer names stays the same.
+- **When a Vox Populi release holds #13932:** a new `RELEASES` entry gets its own copy of the own fixes; `eui-courthouse` is left out
+  there (its old text no longer occurs, so a copy would be refused, not doubled).
+
+### 24.3 Tests
+
+- `tools/installer/tests/test_vp_own_fixes_courthouse.py` `[L, 2026-12-23]`, 15 cases, under a second: the whole `CityView.lua`
+  under Lua 5.1 on stand-ins, its own callbacks pressed (sell button, Yes, No, Escape, mouse on a row, H). The release's file and
+  0.1b9h3's show the fault, the new one sells and hides building 0 and does the same as the release for others; a second Yes, a
+  puppet, H with no building under the mouse and H over unit 0 do nothing; Highlight Building Bonuses on, off and by default.
+- `tools/installer/tests/test_vpfix_courthouse.py`: the real texts through the installer's routines on fake game folders, for the 22
+  and the 43 civilization variant, mods and modpack form (both copies): install, the same installer again, Vox Populi's file put back
+  by hand and repaired, update from 0.1b9h3's file, removal byte for byte, another file left; without EUI nothing is made or changed.
+- Red before the change: `server/evidence/6022/red.txt`.
+- Suites on the finished branch (15:00 to 15:25 EST): the two new ones and the eleven neighbours that read the own fixes, the table
+  or the installer's Lua route, and the release's lineage tests, all exit 0, no skip: `server/evidence/6022/suites.txt`.
+
+### 24.4 Live look [L, 2026-12-23, c5h-551-a: Vox Populi 5.5.1 with EUI, 0.1b9h3 with the new `CityView.lua` laid over its own, turn 350]
+
+The rule (six points) was fixed before the game started; all six held. Mouse and H key as a player; Lua only for the situation and
+for reading. Text: `server/evidence/6022/live.txt`; the pictures are in the Visual Checks feed.
+
+- **Hide:** in Asyut (made an occupied city by Lua, so that its list offers a Courthouse) H with the mouse on the Courthouse:
+  hidden false to true, gone from the list; H on the Factory: likewise, two hidden.
+- **Sell:** the Courthouse (given by Lua) by its button and Yes: gold 2794.50 to 2886.50, the 92 of the question; buildings 29 to 28.
+  In Dakyanus the Library: 2886.50 to 2920.50, its 34; 23 to 22. The turn stayed 350.
+- **Highlight Building Bonuses:** the Seaport's outline (27 plots) is drawn with the mouse on its row, before and after the sale.
+- `Lua.log`: no runtime error; no box; the instance was put back by hash (caches and logs aside).
+- **Not shown live:** the installer carrying the new row (the file was laid by hand over 0.1b9h3; the row itself is tested on fake
+  game folders), the modpack form, the 43 civilization variant, a network game.

@@ -123,7 +123,9 @@
 //         server wrote the report and started the popup): the game crashed, not the server; the DLL in the server stopped on a failed check (dll-fatal, ticket 0422: the
 //         server wrote the report and started the popup): the game stopped on an internal check in the game's DLL; the
 //         game was started in its DirectX 9 or Touch version (exe-not-dx11, ticket 0863): the patch runs only in the
-//         DirectX 11 version and stays on. Exit 0, 1 report folder missing, 2 usage.
+//         DirectX 11 version and stays on; one part of the patch stopped and the 64-bit server runs on (report.txt's
+//         [failure] line "stopped part: <words>", ticket 5869): the line names that part alone. Exit 0, 1 report folder
+//         missing, 2 usage.
 //
 // The popup: (ticket 0511) first the server's own reason when report.txt's [failure] names one ("server's reason: ",
 // proxy_report.cpp ServerReason), what happened, what the report holds (the first line of <report>\popup-summary.txt
@@ -147,6 +149,7 @@
 #include "../../shell/common/vp_adapters.h"  // header only, by path (ticket 0942: the DXGI adapters; dxgi.dll by name)
 #include "../../shell/common/vp_build_origin.h"  // header only, by path (ticket 0953: the DLL build's origin)
 #include "../../shell/common/vp_native_machine.h"  // header only, by path (ticket 5365: the native machine, IsWow64Process2)
+#include "../../shell/common/vp_release_name.h"  // header only, by path (ticket 5829: the VP64 release in VP64-NOTICE.txt)
 #include "../../shell/common/vp_commit.h"  // header only, by path (ticket 5662: the commit charge and limit, the page file)
 
 #include <stdarg.h>
@@ -155,6 +158,7 @@
 #include <wchar.h>
 
 #include <algorithm>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -195,6 +199,23 @@ const char* const kStageSaveIncomplete = "save-incomplete";
 const wchar_t* const kSaveIncompleteHead =
 	L"This save file is incomplete, so the game could not load it: the game stopped while it was writing this save. The "
 	L"64-bit patch stays on.";
+// Ticket 5997: the game's DLL refused the loaded save (upstream #13690; the server's codes of the same names): it holds no
+// count of civilizations (an older version made it), or another count. NULL for any other stage.
+const wchar_t* SaveRefusedHead(const std::string& stage)
+{
+	if (stage == "save-refused")
+		return L"This save was made with an older version of Vox Populi, and the installed version cannot load it. The game "
+		       L"has closed; the 64-bit patch stays on.";
+	if (stage == "save-refused-count")
+		return L"This save was made for a different number of civilizations (for example the 43-civ version), and the "
+		       L"installed version cannot load it. The game has closed; the 64-bit patch stays on.";
+	return NULL;
+}
+// Ticket 5792 (fork #116): the 64-bit server was alive and gave no answer (proxy_rt.cpp: a call reached its limit; or,
+// stage server-hung, it drew no frame for the composite). The proxy's summary says how long and which save to load.
+const char* const kStageNoAnswer = "server-no-answer";
+const char* const kStageServerHung = "server-hung";
+const wchar_t* const kNoAnswerHead = L"The 64-bit part of the patch was still running but did not answer, so the game was ended.";
 // Ticket 5371 (from 5367, fork #68): stage multiplayer, code mixed-lobby (proxy_rt.cpp MixedLobbyRoute): another machine
 // of a network game is not running the 64-bit patch, so the proxy ended the game before the EXE's sync compare could
 // crash. Not a failure of the patch on this computer: its own first line, and the D240 choice worded for this case
@@ -204,6 +225,17 @@ const wchar_t* const kMixedLobbyHead =
 	L"A player in this multiplayer game is not running the 64-bit patch, so the game was ended before it could crash. "
 	L"Games that mix players with and without the patch are not supported yet: play with the 64-bit patch on every "
 	L"machine or on none. This is not a failure of the patch on this machine.";
+// Ticket 5836 (K83): stage multiplayer-host (proxy_rt.cpp JoinHostRoute): the host of the network game this player joined
+// does not run this DLL (a host on the base game). One plain sentence, nothing to send in, no Remove button (switching
+// the patch off would not help): while the player is in the host's room (the popup verb, the game goes on), or when the
+// host started the game and the proxy ended it (failed).
+const char* const kStageJoinHost = "multiplayer-host";
+const wchar_t* const kJoinHostRoomHead =
+	L"The host of this multiplayer game does not run the same patch and modpack as you: please leave this game, because "
+	L"you and the host would play two different games.";
+const wchar_t* const kJoinHostStartHead =
+	L"The host of this multiplayer game does not run the same patch and modpack as you, so the game was ended before you "
+	L"and the host could play two different games.";
 const wchar_t* const kRemoveLabel = L"Remove 64bit patch";   // D240 (ticket 0682): the failed popup's opt-in off switch
 // D240 (ticket 0682, MC #10736): the exe-build stage keeps the switch-off, and its popup says why.
 const wchar_t* const kExeBuildHead =
@@ -448,11 +480,12 @@ std::string ReportStage(const std::wstring& dir)
 // "server's reason: " line of report.txt's [failure] section; empty when there is none (no reason from the server, an
 // older proxy's folder, no report.txt). Clipped to kReasonShown characters.
 const size_t kReasonShown = 700;
-std::wstring ReportServerReason(const std::wstring& dir)
+
+// The text after `key` on the first line of report.txt's [failure] section that begins with it; empty when none does.
+std::wstring FailureValue(const std::wstring& dir, const char* key)
 {
 	std::string t;
 	if (!ReadSmallFile(dir + L"\\report.txt", &t)) return std::wstring();
-	static const char kKey[] = "server's reason:";
 	bool failure = false;
 	size_t pos = 0;
 	while (pos < t.size())
@@ -462,14 +495,66 @@ std::wstring ReportServerReason(const std::wstring& dir)
 		std::string line = Trim(t.substr(pos, e - pos));
 		pos = e + 1;
 		if (!line.empty() && line[0] == '[') failure = line == "[failure]";
-		else if (failure && line.compare(0, sizeof(kKey) - 1, kKey) == 0)
-		{
-			std::wstring why = Widen(Trim(line.substr(sizeof(kKey) - 1)));
-			if (why.size() > kReasonShown) why = why.substr(0, kReasonShown) + L" [...]";
-			return why;
-		}
+		else if (failure && line.compare(0, strlen(key), key) == 0) return Widen(Trim(line.substr(strlen(key))));
 	}
 	return std::wstring();
+}
+
+std::wstring ReportServerReason(const std::wstring& dir)
+{
+	std::wstring why = FailureValue(dir, "server's reason:");
+	if (why.size() > kReasonShown) why = why.substr(0, kReasonShown) + L" [...]";
+	return why;
+}
+
+// Ticket 5869: the part of the patch that stopped while the 64-bit server runs on, in the player's words: the "stopped part: "
+// line of report.txt's [failure] section. Its writer (proxy_report.cpp; the server may write the same line into its own
+// reports) writes it only after it has seen the server run. Empty when there is none (the whole 64-bit side is off, or an
+// older report), when the server named a reason for its own end, or when the text is too long to be a part's name.
+const size_t kPartShown = 120;
+std::wstring ReportStoppedPart(const std::wstring& dir)
+{
+	const std::wstring part = FailureValue(dir, "stopped part:");
+	return part.size() > kPartShown || !ReportServerReason(dir).empty() ? std::wstring() : part;
+}
+
+// Ticket 5494 (5493's rule; fork #81): report.txt's "Vox Populi data: " line under [mods] (proxy_report.cpp VpDataLine:
+// whether the .modinfo files beside Vox Populi's DLL are those of the release the DLL belongs to). On "development data,
+// not a release" the save-mods popup's sentence, in the player's words, naming the release as the line names it ("the Vox
+// Populi <x> release"); "" for any other line, no line, or the line in another section.
+std::wstring VpDataSentence(const std::wstring& dir)
+{
+	std::string t, v;
+	if (!ReadSmallFile(dir + L"\\report.txt", &t)) return std::wstring();
+	static const char kKey[] = "Vox Populi data: ";
+	bool mods = false;
+	size_t pos = 0;
+	while (pos < t.size() && v.empty())
+	{
+		size_t e = t.find('\n', pos);
+		if (e == std::string::npos) e = t.size();
+		const std::string line = Trim(t.substr(pos, e - pos));
+		pos = e + 1;
+		if (!line.empty() && line[0] == '[') mods = line.compare(0, 6, "[mods]") == 0;
+		else if (mods && line.compare(0, sizeof(kKey) - 1, kKey) == 0) v = line.substr(sizeof(kKey) - 1);
+	}
+	static const char kDev[] = "development data, not a release";
+	if (v.compare(0, sizeof(kDev) - 1, kDev) != 0) return std::wstring();
+	std::string release = "the Vox Populi release its DLL belongs to", install = "that Vox Populi release";
+	static const char kThe[] = "the Vox Populi ";
+	const size_t a = v.find(kThe), from = a == std::string::npos ? a : a + sizeof(kThe) - 1;
+	const size_t b = a == std::string::npos ? a : v.find(" release", from);
+	if (b != std::string::npos && b > from && b - from <= 40)
+	{
+		const std::string ver = v.substr(from, b - from);
+		release = "the Vox Populi " + ver + " release";
+		install = "Vox Populi " + ver;
+	}
+	return Widen("The Vox Populi files installed here are not those of " + release + ": they are development data, not a "
+	             "release (for example Vox Populi's files taken from its source repository between two releases), or files "
+	             "changed by hand. A game saved with the release's files may not load with these files, and a game saved "
+	             "with these files may not load with the release's, with or without this patch. To play the release, "
+	             "install " + install + " with its own installer, then this patch again.");
 }
 
 bool HasDump(const std::wstring& dir)
@@ -543,7 +628,7 @@ struct Log
 		wchar_t ts[40];
 		_snwprintf_s(ts, 40, _TRUNCATE, L"%04u-%02u-%02u %02u:%02u:%02u ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
 		             st.wSecond);
-		std::string s = ToUtf8(ts) + ScrubText(ToUtf8(line)) + "\r\n";
+		std::string s = ToUtf8(ts) + HelperBundle::CleanPersonal(ScrubText(ToUtf8(line)), false) + "\r\n";   // ticket 6042
 		HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 		if (h == INVALID_HANDLE_VALUE) return;
 		DWORD put = 0;
@@ -1088,7 +1173,7 @@ void ReportLines(Popup& p, const std::wstring& reportArg, const std::wstring& op
 		// Ticket 0681: a save made with other mods keeps its plain first line; the server's reason follows the summary
 		// (ticket 5245: a cut save file, likewise)
 		const std::string st = ReportStage(p.report);
-		const bool saveMods = st == kStageSaveMods || st == kStageSaveIncomplete;
+		const bool saveMods = st == kStageSaveMods || st == kStageSaveIncomplete || SaveRefusedHead(st) != NULL;
 		if (!why.empty() && !saveMods)
 		{
 			p.lines.insert(p.lines.begin(), std::wstring(kReasonHead) + why);
@@ -1098,7 +1183,17 @@ void ReportLines(Popup& p, const std::wstring& reportArg, const std::wstring& op
 		// nearly the same words; the popup does not say it twice (the file stays in the report folder). Without the file
 		// the default summary (what the report holds) is shown as for every stage.
 		const bool headSaysIt = st == kStageMultiplayer && why.empty() && !sum.empty();
+		if (st == kStageJoinHost)   // ticket 5836: the head says it all; nothing to send in, no zip
+		{
+			p.lines.push_back(L"Report: " + p.report);
+			return;
+		}
 		if (!headSaysIt) p.lines.push_back(sum.empty() ? std::wstring(kDefaultSummary) : sum);
+		if (st == kStageSaveMods)   // ticket 5494: development Vox Populi data, a likely cause of the mods mismatch
+		{
+			const std::wstring vd = VpDataSentence(p.report);
+			if (!vd.empty()) p.lines.push_back(vd);
+		}
 		if (!why.empty() && saveMods) p.lines.push_back(L"Details: " + why);
 		if (HasDump(p.report)) p.lines.push_back(kDump);
 		p.lines.push_back(L"Report: " + p.report);
@@ -1366,7 +1461,8 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 	const bool switchOff = offSwitch || stage == kStageExeBuild;
 	const bool notDx11 = stage == kStageNotDx11;  // ticket 0863: nothing restored or set, no Remove button
 	const bool mixedLobby = stage == kStageMultiplayer;  // ticket 5371: stays on, Remove offered, its own words
-	if (stage != kStageFallbackDll && !notDx11)  // ticket 0721: that stage says its own line below (0863: this one too)
+	const bool joinHost = stage == kStageJoinHost;  // ticket 5836: nothing restored or set, no Remove button
+	if (stage != kStageFallbackDll && !notDx11 && !joinHost)  // ticket 0721: that stage says its own line below (0863: this one too)
 	log(switchOff ? L"stage " + Widen(stage) + L": the patch is switched off after the EXE's end (no Remove button)"
 	              : L"stage " + (stage.empty() ? std::wstring(L"(none named)") : Widen(stage)) +
 	                    L": the patch stays on (D240); the popup offers \"" + kRemoveLabel + L"\"");
@@ -1401,6 +1497,9 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 		if (notDx11)
 			p.lines.push_back(std::wstring(kNotDx11Head) + L" The game did not close within " + Num(deadlineS) +
 			                  L" seconds; close it, then start the DirectX 11 version.");
+		else if (joinHost)
+			p.lines.push_back(std::wstring(kJoinHostStartHead) + L" The game did not close within " + Num(deadlineS) +
+			                  L" seconds; close it, then start it again.");
 		else if (switchOff)
 			p.lines.push_back((offSwitch ? offHead + L" But the game did not close within "
 			                             : L"The 64-bit part of the patch failed, and the game did not close within ") +
@@ -1424,6 +1523,12 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 		log(L"stage exe-not-dx11: the game was started in its DirectX 9 or Touch version; nothing restored, nothing set, "
 		    L"no Remove button: the patch stays on for the next start of the DirectX 11 version");
 		p.lines.push_back(std::wstring(kNotDx11Head) + L" The game was ended before the map appeared.");
+	}
+	else if (joinHost)
+	{
+		log(L"stage multiplayer-host: the host of the joined game does not run the same patch and modpack; nothing restored, "
+		    L"nothing set, no Remove button: the patch stays on");
+		p.lines.push_back(kJoinHostStartHead);
 	}
 	else if (stage == kStageFallbackDll)
 	{
@@ -1454,12 +1559,15 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 			                  L"back, so that the next start is the normal 32-bit game, for a game with players who do not "
 			                  L"run the patch (vp64helper.exe on switches it on again later).");
 		else
-			p.lines.push_back(std::wstring(stage == kStageSaveMods || cutSave
+			p.lines.push_back(std::wstring(SaveRefusedHead(stage)  // ticket 5997
+			                                   ? std::wstring(SaveRefusedHead(stage)) + L" \""
+			                                   : stage == kStageSaveMods || cutSave
 			                                   ? std::wstring(cutSave ? kSaveIncompleteHead : kSaveModsHead) +
 			                                         L" The game was ended; the next start uses the 64-bit patch again. \""
-			                                   : std::wstring(L"The 64-bit part of the patch failed, so the game was ended. "
-			                                                  L"The patch stays on: the next start uses the 64-bit patch "
-			                                                  L"again. \"")) +
+			                                   : std::wstring(stage == kStageNoAnswer  // ticket 5792
+			                                                      ? kNoAnswerHead
+			                                                      : L"The 64-bit part of the patch failed, so the game was ended.") +
+			                                         L" The patch stays on: the next start uses the 64-bit patch again. \"") +
 			                  kRemoveLabel + L"\" switches the patch off and puts your own game settings back, so that the "
 			                  L"next start is the normal 32-bit game (vp64helper.exe on switches it on again later). \"Close\" "
 			                  L"keeps the patch on.");
@@ -1644,7 +1752,7 @@ std::string ScrubText(const std::string& text)
 // --report), and with no character a Windows folder cannot hold (< > : " | ? *, from the scrub's <user> marks) left in it.
 std::string EntryName(const std::string& name)
 {
-	std::string s = ScrubText(name);
+	std::string s = HelperBundle::CleanPersonal(ScrubText(name), false);
 	for (size_t i = 0; i < s.size(); ++i)
 		if (strchr("<>:\"|?*", s[i]) && s[i] != 0) s[i] = '_';
 	return s;
@@ -2137,6 +2245,7 @@ std::string DiagSections(const std::wstring& cfg, const std::wstring& ini, const
 	std::string r;
 	r += "\n[patch]\n";
 	r += "helper: " + ToUtf8(w.self) + "\\vp64helper.exe\n";
+	r += ScrubText(VpReleaseName::FolderLine(w.self));  // ticket 5829: the VP64 release; no line without a notice to read
 	r += "proxy (the newest run's vpproxy.log, first line): " +
 	     (w.proxyBuild.empty() ? std::string("(no run folder or no vpproxy.log in it)") : ToUtf8(w.proxyBuild)) + "\n";
 	r += "x64 folder: " + ToUtf8(w.x64Dir) + "\n";
@@ -2276,7 +2385,7 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 			const std::wstring base = name;
 			for (int n = 1; GetFileAttributesW((dir + L"\\" + name).c_str()) != INVALID_FILE_ATTRIBUTES && n < 100; ++n)
 				name = Num((unsigned long)n) + L"-" + base;
-			const std::string bytes = ScrubText(text);
+			const std::string bytes = HelperBundle::CleanPersonal(ScrubText(text), HelperBundle::NetworkLogName(ToUtf8(name)));   // ticket 6029
 			DWORD werr = 0;
 			if (!WriteNewFile(dir + L"\\" + name, bytes, &werr))
 			{
@@ -2363,8 +2472,11 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	r += "\n[left out]\n"
 	     "Your Steam id, computer name and Windows user name (every path is written relative to %USERPROFILE%), your\n"
 	     "saves, config.ini (its patch keys are summed up under [switch]), any dump of a process, and the run folder's\n"
-	     "databases.\n";
-	const std::string rep = CrlfA(ScrubText(r));
+	     "databases.\n"
+	     "Steam ids, e-mail addresses (<email>) and IP addresses (<ip>) are replaced too, where the helper recognises them\n"
+	     "(an address that looks like a version number may stay). Not cleaned: Steam names, yours and other players', and\n"
+	     "other computers' names. So look through these files before you post them.\n";
+	const std::string rep = CrlfA(HelperBundle::CleanPersonal(ScrubText(r), false));
 	DWORD err = 0;
 	if (!WriteNewFile(dir + L"\\report.txt", rep, &err))
 	{
@@ -2390,6 +2502,8 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	else
 		say.push_back(L"The zip file " + zip + L" could not be written (Windows error " + Num(err) +
 		              L"); attach the folder's files instead.");
+	say.push_back(L"In these files your user name, computer name, Steam ids, e-mail addresses and IP addresses are replaced where the "
+	              L"helper recognises them. Steam names stay: look through the files before you post them.");
 	std::string h;
 	say.push_back(IniGet(ini, "handin", &h) && !h.empty() ? Widen(h) : std::wstring(kDefaultHandin));
 	say.push_back(kPublic);
@@ -2424,7 +2538,7 @@ const size_t kBunHardTail = 960u << 10;
 const unsigned long long kBunCapDefault = 24000000ull;   // GitHub takes a .zip of up to 25 MB on an issue
 const unsigned long long kBunReserve = 1u << 20;          // kept free for report.txt and the zip's directory
 const unsigned long long kBunSaveMax = 256ull << 20;      // a save larger than this is not read (none comes near)
-const unsigned long long kBunDumpMax = 64ull << 20;       // a dump larger than this is named, not packed
+const unsigned long long kBunDumpMax = 256ull << 20;      // a dump larger than this is named, not packed
 const unsigned long long kBunWritingMs = 10000;           // a save written in the last 10 s may still be being written
 const char* const kBunLabel = "vp64helper bundle";
 
@@ -2632,6 +2746,183 @@ struct BundleItem
 	unsigned long long size;
 };
 
+// Ticket 6030: the save that was being loaded when the load failed. Only the error report that goes into the zip is read:
+// its report.txt ([failure]: the code and the server's reason) and its server.log.tail.txt (the save stream's line; the
+// "save file:" line of a server with ticket 6030). The name found there is compared with the names of the saves on the
+// disk, never opened as a path, so nothing outside the game's save folders can be reached by it.
+struct FailedSave
+{
+	bool load;            // the report comes from a load that failed
+	std::wstring path;    // the save, when exactly one fits; else empty and why says it
+	std::wstring name;    // its file name
+	std::string rel;      // its folder below the game's documents folder, '/' form, with the last '/'
+	unsigned long long size, writeMs;
+	std::string why;
+	FailedSave() : load(false), size(0), writeMs(0) {}
+};
+
+struct SaveOnDisk
+{
+	FoundFile f;
+	std::string rel;
+};
+
+void ListSavesBelow(const std::wstring& dir, const std::string& rel, int depth, std::vector<SaveOnDisk>* v)
+{
+	std::vector<FoundFile> here = ListFiles(dir, L";.civ5save;");
+	for (size_t i = 0; i < here.size(); ++i)
+	{
+		SaveOnDisk s;
+		s.f = here[i];
+		s.rel = rel;
+		v->push_back(s);
+	}
+	if (depth >= 4) return;
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do
+	{
+		const std::wstring n = fd.cFileName;
+		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+		    n == L"." || n == L"..")
+			continue;   // no link is followed
+		ListSavesBelow(dir + L"\\" + n, rel + ToUtf8(n) + "/", depth + 1, v);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+}
+
+// The form in which a report shows a name: names from the disk and names from the report are compared in it.
+std::string AsReported(const std::string& s) { return HelperBundle::CleanPersonal(ScrubText(s), false); }
+
+// The .Civ5Save name between key and the closing quote, from pos on, within the line. "" when there is none.
+std::string QuotedSave(const std::string& t, const char* key, size_t pos, size_t* end)
+{
+	const size_t k = t.find(key, pos);
+	if (k == std::string::npos) return std::string();
+	const size_t a = k + strlen(key);
+	size_t eol = t.find('\n', a);
+	if (eol == std::string::npos) eol = t.size();
+	const size_t q = t.find('\'', a);
+	if (q == std::string::npos || t.compare(a, 15, "(no file name)'") == 0) return std::string();
+	const char ext[] = ".civ5save'";
+	const size_t n = sizeof(ext) - 1;
+	for (size_t i = a; i + n <= eol && i < a + 600; ++i)
+		if (_strnicmp(t.c_str() + i, ext, n) == 0)
+		{
+			*end = i + n;   // behind the quote
+			return t.substr(a, i + n - 1 - a);
+		}
+	return std::string();
+}
+
+// "<n> bytes)" of the bracket that begins at pos; 0 when it has none.
+unsigned long long BytesInBracket(const std::string& t, size_t pos)
+{
+	const size_t close = t.compare(pos, 2, " (") == 0 ? t.find(" bytes)", pos) : std::string::npos;
+	if (close == std::string::npos || close > pos + 200 || t.find(')', pos) < close || t.find('\n', pos) < close) return 0;
+	size_t b = close;
+	while (b > 0 && t[b - 1] >= '0' && t[b - 1] <= '9') --b;
+	return _strtoui64(t.substr(b, close - b).c_str(), NULL, 10);
+}
+
+FailedSave FindFailedSave(const std::wstring& errDir, const std::wstring& cfgDir)
+{
+	FailedSave r;
+	if (errDir.empty()) return r;
+	std::string rep, tail;
+	bool cut = false;
+	unsigned long long size = 0;
+	DWORD err = 0;
+	HelperBundle::ReadCut(errDir + L"\\report.txt", kBunWholeMax, kBunHead, kBunTail, kBunLabel, &rep, &cut, &size, &err);
+	HelperBundle::ReadCut(errDir + L"\\server.log.tail.txt", kBunWholeMax, kBunHead, kBunTail, kBunLabel, &tail, &cut, &size, &err);
+	size_t a = rep.find("[failure]");
+	if (a == std::string::npos) return r;
+	const size_t z = rep.find("\n[", a);
+	const std::string fail = rep.substr(a, z == std::string::npos ? z : z - a);
+	std::string code;
+	const size_t c = fail.find("\ncode: ");
+	if (c != std::string::npos) code = fail.substr(c + 7, fail.find_first_of("\r\n", c + 7) - (c + 7));
+
+	// the name: the reason of a failed load's code; else the save stream that was still open when the server ended
+	std::string name;
+	unsigned long long want = 0;
+	size_t end = 0;
+	if (code == "save-refused" || code == "save-refused-count" || code == "save-incomplete" || code == "save-mod-mismatch")
+	{
+		r.load = true;
+		name = QuotedSave(fail, "save '", 0, &end);
+		if (!name.empty()) want = BytesInBracket(fail, end);
+	}
+	const size_t s = tail.rfind("save stream: '");
+	if (name.empty() && s != std::string::npos)
+	{
+		size_t eol = tail.find('\n', s);
+		if (eol == std::string::npos) eol = tail.size();
+		if (tail.substr(s, eol - s).find("(at the server's end)") != std::string::npos)
+		{
+			r.load = true;
+			name = QuotedSave(tail, "save stream: '", s, &end);
+		}
+	}
+	if (!r.load) return r;
+	if (name.empty())
+	{
+		r.why = "the error report does not name it";
+		return r;
+	}
+	name = AsReported(name);
+	// a server with ticket 6030 also says the folder and the size of the save it found; the last such line, when it is of
+	// the same name
+	std::string folder;
+	const size_t l = tail.rfind("save file: '");
+	if (l != std::string::npos)
+	{
+		std::string rel = QuotedSave(tail, "save file: '", l, &end);
+		for (size_t i = 0; i < rel.size(); ++i)
+			if (rel[i] == '\\') rel[i] = '/';
+		const size_t slash = rel.find_last_of('/');
+		if (slash != std::string::npos && AsReported(rel.substr(slash + 1)) == name)
+		{
+			folder = AsReported(rel.substr(0, slash + 1));
+			want = BytesInBracket(tail, end);
+		}
+	}
+
+	std::vector<SaveOnDisk> all, fit;
+	ListSavesBelow(cfgDir + L"\\ModdedSaves", "ModdedSaves/", 0, &all);
+	ListSavesBelow(cfgDir + L"\\Saves", "Saves/", 0, &all);
+	for (size_t i = 0; i < all.size(); ++i)
+		if (AsReported(ToUtf8(all[i].f.name)) == name && (!want || all[i].f.size == want) &&
+		    (folder.empty() || AsReported(all[i].rel) == folder))
+			fit.push_back(all[i]);
+	const std::string called = "\"" + name + "\": ";
+	if (fit.empty())
+	{
+		r.why = called + "no save of that name" + (want ? " and size" : "") + " is in the game's save folders";
+		return r;
+	}
+	if (fit.size() > 1)
+	{
+		r.why = called + FmtA("%u saves have the name:", (unsigned)fit.size());
+		for (size_t i = 0; i < fit.size() && i < 8; ++i) r.why += (i ? ", " : " ") + fit[i].rel + ToUtf8(fit[i].f.name);
+		return r;
+	}
+	WIN32_FILE_ATTRIBUTE_DATA ra;
+	if (GetFileAttributesExW((errDir + L"\\report.txt").c_str(), GetFileExInfoStandard, &ra) &&
+	    fit[0].f.writeMs > FileTimeMs(ra.ftLastWriteTime) + 2000)
+	{
+		r.why = called + "the save was written again after the failed load, so it is not the file that failed";
+		return r;
+	}
+	r.path = fit[0].f.path;
+	r.name = fit[0].f.name;
+	r.rel = fit[0].rel;
+	r.size = fit[0].f.size;
+	r.writeMs = fit[0].f.writeMs;
+	return r;
+}
+
 int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 {
 	zipOut->clear();
@@ -2676,6 +2967,9 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 		if (!best.empty() && runStartMs) errDir = root + L"\\" + best;
 	}
 
+	const FailedSave failed = FindFailedSave(errDir, cfgDir);   // ticket 6030
+	const bool failedTooLarge = !failed.path.empty() && failed.size + kBunReserve > cap;   // stored whole: it cannot fit
+
 	// crash dumps of the last game (opt-in)
 	std::vector<FoundFile> dumpFiles;
 	{
@@ -2695,10 +2989,17 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 		std::wstring q =
 			L"Make a bug report zip of the Vox Populi 64-bit patch?\r\n\r\nIt packs into one zip file, ready to attach to an "
 			L"issue: the patch's logs of the last game and its settings, the last game's error report, the two newest "
-			L"autosaves and the quicksave, the game's own logs (the Logs folder) and the game's crash logs. Text files are "
-			L"cleaned of your Windows user name, computer name and Steam id. Saves cannot be cleaned: they hold your game "
-			L"and may hold your Steam name. Nothing is sent anywhere: the zip is written to My Games\\Sid Meier's "
-			L"Civilization 5\\VP64\\reports, and you decide what you attach.";
+			L"autosaves and the quicksave, the game's own logs (the Logs folder) and the game's crash logs.\r\n\r\nIn the text files "
+			L"your Windows user name, your computer name, Steam ids, e-mail addresses and IP addresses are replaced where the "
+			L"helper recognises them. Not cleaned: Steam names, yours and other players', and the saves, which hold your game."
+			L"\r\n\r\nNothing is sent anywhere: the zip is written to My Games\\Sid Meier's Civilization 5\\VP64\\reports, and you "
+			L"decide what you attach. Issues are public: open the zip and look through it before you post it.";
+		if (failed.load && !failed.path.empty() && !failedTooLarge)   // ticket 6030
+			q += L"\r\n\r\nThe save that would not load goes in too: \"" + failed.name + L"\".";
+		else if (failed.load)
+			q += L"\r\n\r\nThe save that would not load cannot be put in (" +
+			     (failedTooLarge ? L"\"" + failed.name + L"\" is too large" : Widen(failed.why)) +
+			     L"). Please attach that save yourself.";
 		if (!running.empty())
 			q += L"\r\n\r\nThe game is still running. Close it first for the complete logs; Yes makes the zip now anyway.";
 		if (!ask.Ask(q, true))
@@ -2773,6 +3074,8 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 		for (size_t i = 0; i < ef.size(); ++i)
 			push(ef[i].path, en + ToUtf8(ef[i].name), "the last game's error report", 0);
 	}
+	if (!failed.path.empty())   // ticket 6030: before the logs, so that it is the last thing the size cap takes
+		push(failed.path, "saves/" + failed.rel + ToUtf8(failed.name), "the save that would not load", 1, failed.size);
 	size_t runFiles = 0, runSkipped = 0;
 	if (!w.runDir.empty())
 	{
@@ -2809,6 +3112,7 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 	// the saves: the two newest autosaves (single, multi or hot seat; Saves or ModdedSaves) and the newest quicksave when
 	// it is newer than the older of them
 	std::vector<std::string> leftOut, notAttached;
+	if (failed.load && failed.path.empty()) leftOut.push_back("the save that would not load: " + failed.why);
 	{
 		std::vector<std::pair<FoundFile, std::string> > autos, quicks;
 		const wchar_t* bases[2] = {L"Saves", L"ModdedSaves"};
@@ -2839,6 +3143,7 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 		for (size_t i = 0; i < picked.size(); ++i)
 		{
 			const FoundFile& f = picked[i].first;
+			if (!failed.path.empty() && _wcsicmp(f.path.c_str(), failed.path.c_str()) == 0) continue;   // in the list already
 			const std::string name = "saves/" + picked[i].second + ToUtf8(f.name);
 			if (f.writeMs + kBunWritingMs > now)
 				leftOut.push_back(name + ": written less than 10 seconds ago (the game may still be writing it)");
@@ -2880,7 +3185,7 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 	std::vector<std::string> names;
 	size_t nameBytes = 0;
 	size_t capped = 0;
-	bool writeFailed = false;
+	bool writeFailed = false, failedPacked = false;
 	for (size_t i = 0; i < items.size() && !writeFailed; ++i)
 	{
 		const BundleItem& it = items[i];
@@ -2901,45 +3206,55 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 			unsigned long long size = 0;
 			DWORD rerr = 0;
 			bool ok;
-			if (it.kind == 0)
-				ok = pass == 0 ? HelperBundle::ReadCut(it.src, kBunWholeMax, kBunHead, kBunTail, kBunLabel, &bytes, &cut, &size, &rerr)
-				               : HelperBundle::ReadCut(it.src, kBunHardWhole, kBunHardHead, kBunHardTail, kBunLabel, &bytes, &cut,
-				                                       &size, &rerr);
-			else
+			try   // ticket 6042: a 32-bit program, and a dump of up to 256 MB: no memory for it is no reason for no zip
 			{
-				if (pass == 1) break;   // a save or a dump is whole or not at all
-				ok = HelperBundle::ReadWhole(it.src, it.kind == 1 ? kBunSaveMax : kBunDumpMax, &bytes, &rerr);
-				size = bytes.size();
-			}
-			if (!ok)
-			{
-				if (rerr == ERROR_FILE_NOT_FOUND || rerr == ERROR_PATH_NOT_FOUND)
-					notAttached.push_back(ScrubText(FmtA("%s: %s does not exist", it.what.c_str(), ToUtf8(it.src).c_str())));
-				else if (rerr == ERROR_FILE_TOO_LARGE)
-					leftOut.push_back(name + FmtA(": %I64u bytes, too large to pack", (unsigned __int64)it.size));
+				if (it.kind == 0)
+					ok = pass == 0 ? HelperBundle::ReadCut(it.src, kBunWholeMax, kBunHead, kBunTail, kBunLabel, &bytes, &cut, &size, &rerr)
+					               : HelperBundle::ReadCut(it.src, kBunHardWhole, kBunHardHead, kBunHardTail, kBunLabel, &bytes, &cut,
+					                                       &size, &rerr);
 				else
-					notAttached.push_back(ScrubText(FmtA("%s: %s cannot be read (Windows error %lu)", it.what.c_str(),
-					                                     ToUtf8(it.src).c_str(), rerr)));
-				p.name.clear();
-				break;
+				{
+					if (pass == 1) break;   // a save or a dump is whole or not at all
+					ok = HelperBundle::ReadWhole(it.src, it.kind == 1 ? kBunSaveMax : kBunDumpMax, &bytes, &rerr);
+					size = bytes.size();
+				}
+				if (!ok)
+				{
+					if (rerr == ERROR_FILE_NOT_FOUND || rerr == ERROR_PATH_NOT_FOUND)
+						notAttached.push_back(ScrubText(FmtA("%s: %s does not exist", it.what.c_str(), ToUtf8(it.src).c_str())));
+					else if (rerr == ERROR_FILE_TOO_LARGE)
+						leftOut.push_back(name + FmtA(": %I64u bytes, too large to pack", (unsigned __int64)it.size));
+					else
+						notAttached.push_back(ScrubText(FmtA("%s: %s cannot be read (Windows error %lu)", it.what.c_str(),
+						                                     ToUtf8(it.src).c_str(), rerr)));
+					p.name.clear();
+					break;
+				}
+				seen = size;
+				if (pass == 1 && !cut) break;   // already whole at 1 MB or less: no smaller form
+				if (it.kind == 0) bytes = HelperBundle::CleanPersonal(ScrubText(bytes), HelperBundle::NetworkLogName(name));   // ticket 6029
+				if (!HelperBundle::Pack(name, bytes, it.kind != 1, &p))
+				{
+					notAttached.push_back(ScrubText(FmtA("%s: %s could not be compressed", it.what.c_str(), ToUtf8(it.src).c_str())));
+					p.name.clear();   // not "left out for the size cap"
+					break;
+				}
+				const unsigned long long after = zw.Size() + 30 + name.size() + p.data.size() +
+				                                 HelperBundle::ZipWriter::DirectoryBytes(names.size() + 2, nameBytes + name.size() + 16) +
+				                                 kBunReserve;
+				if (after <= cap)
+				{
+					fits = true;
+					how = (cut ? (pass == 0 ? "the start and the end of" : "the start and the end (cut harder for the size cap) of")
+					           : "a copy of");
+				}
 			}
-			seen = size;
-			if (pass == 1 && !cut) break;   // already whole at 1 MB or less: no smaller form
-			if (it.kind == 0) bytes = ScrubText(bytes);
-			if (!HelperBundle::Pack(name, bytes, it.kind != 1, &p))
+			catch (const std::exception&)
 			{
-				notAttached.push_back(ScrubText(FmtA("%s: %s could not be compressed", it.what.c_str(), ToUtf8(it.src).c_str())));
-				p.name.clear();   // not "left out for the size cap"
+				leftOut.push_back(name + FmtA(": %I64u bytes, not enough memory to pack it", (unsigned __int64)it.size));
+				p = HelperBundle::Packed();   // its name empty: not "left out for the size cap"
+				fits = false;
 				break;
-			}
-			const unsigned long long after = zw.Size() + 30 + name.size() + p.data.size() +
-			                                 HelperBundle::ZipWriter::DirectoryBytes(names.size() + 2, nameBytes + name.size() + 16) +
-			                                 kBunReserve;
-			if (after <= cap)
-			{
-				fits = true;
-				how = (cut ? (pass == 0 ? "the start and the end of" : "the start and the end (cut harder for the size cap) of")
-				           : "a copy of");
 			}
 		}
 		if (!fits)
@@ -2959,6 +3274,7 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 		}
 		names.push_back(name);
 		nameBytes += name.size();
+		if (!failed.path.empty() && it.kind == 1 && it.src == failed.path) failedPacked = true;
 		packedLines.push_back(ScrubText(FmtA("%s: %s, %s %s (%lu bytes, %s)", name.c_str(), it.what.c_str(), how.c_str(),
 		                                     ToUtf8(it.src).c_str(), p.rawSize, p.method == 8 ? "deflated" : "stored")));
 	}
@@ -2992,10 +3308,12 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 	     "subfolders, older compositor logs and older error reports.\n";
 	r += "\n[privacy]\n"
 	     "Every text file in this zip, this one too, was cleaned: your Windows user name and computer name became <user>\n"
-	     "and <computer>, your profile folder %USERPROFILE%, a Steam id <steamid>. The saves cannot be cleaned: they hold\n"
-	     "your game and may hold your Steam name. A crash dump, when you chose to pack one, holds the game's memory and\n"
-	     "cannot be cleaned either. In the logs of a network game, other players' and your own Steam names may appear.\n";
-	const std::string rep = CrlfA(ScrubText(r));
+	     "and <computer>, your profile folder %USERPROFILE%, a Steam id <steamid>, an e-mail address <email>, an IP address\n"
+	     "<ip>, where the helper recognises them (an address that looks like a version number may stay).\n"
+	     "Not cleaned: Steam names, yours and other players' (the logs of a network game may hold them), and other computers'\n"
+	     "names. The saves cannot be cleaned: they hold your game and may hold your Steam name. A crash dump, when you chose\n"
+	     "to pack one, holds the game's memory and cannot be cleaned either. So look through the zip before you post it.\n";
+	const std::string rep = CrlfA(HelperBundle::CleanPersonal(ScrubText(r), false));
 	HelperBundle::Packed rp;
 	bool ok = !writeFailed && HelperBundle::Pack("report.txt", rep, true, &rp) && zw.Add(rp, &err);
 	std::vector<std::string> first(1, "report.txt");
@@ -3027,11 +3345,14 @@ int CmdBundle(const BundleArgs& a, std::wstring* zipOut)
 		say.push_back(L"WARNING: the game is still running (" + running + L"): the logs may not be complete.");
 	say.push_back(L"A bug report zip was written: " + zip + L" (" + Num((unsigned long)(names.size() + 1)) + L" files, " +
 	              Widen(FmtA("%I64u", (unsigned __int64)zsize)) + L" bytes).");
+	if (failed.load && !failedPacked)   // ticket 6030
+		say.push_back(L"The save that would not load is not in the zip. Please attach that save yourself; report.txt says why.");
 	if (capped)
 		say.push_back(Num((unsigned long)capped) + L" file(s) were left out to keep the zip under the size limit; report.txt "
 		              L"names them.");
-	say.push_back(L"Text files in it are cleaned of your user name, computer name and Steam id; the saves cannot be "
-	              L"cleaned. Open the zip and delete anything you do not want to share.");
+	say.push_back(L"In its text files your user name, computer name, Steam ids, e-mail addresses and IP addresses are replaced "
+	              L"where the helper recognises them. Steam names stay, and the saves cannot be cleaned. Open the zip, look "
+	              L"through it and delete anything you do not want to share.");
 	std::string h;
 	say.push_back(IniGet(a.ini, "handin", &h) && !h.empty() ? Widen(h) : std::wstring(kDefaultHandin));
 	say.push_back(kPublic);
@@ -3340,12 +3661,16 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 		const std::string stage = ReportStage(FullPath(report));
 		if (stage == "server-death")
 			p.lines.push_back(L"The 64-bit part of the patch stopped during the game, so the game had to end.");
+		else if (stage == kStageNoAnswer || stage == kStageServerHung)  // ticket 5792
+			p.lines.push_back(kNoAnswerHead);
 		// Ticket 0681: a save made with other mods (the server's code save-mod-mismatch); the server's summary follows
 		else if (stage == kStageSaveMods)
 			p.lines.push_back(kSaveModsHead);
 		// Ticket 5245: a cut save file (the server's code save-incomplete); the server's summary follows
 		else if (stage == kStageSaveIncomplete)
 			p.lines.push_back(kSaveIncompleteHead);
+		else if (SaveRefusedHead(stage))  // ticket 5997
+			p.lines.push_back(SaveRefusedHead(stage));
 		// Ticket 0354: the server refused a save of the other DLL variant (22 / 43 civilizations); the summary line under
 		// this one names both versions.
 		else if (stage == "save-variant")
@@ -3364,6 +3689,11 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 		// the popup verb shows the same first line if it ever gets the report)
 		else if (stage == kStageMultiplayer)
 			p.lines.push_back(kMixedLobbyHead);
+		else if (stage == kStageJoinHost)  // ticket 5836: the player is in the host's room; the game goes on
+			p.lines.push_back(kJoinHostRoomHead);
+		else if (!ReportStoppedPart(FullPath(report)).empty())  // ticket 5869
+			p.lines.push_back(L"One part of the 64-bit patch stopped: " + ReportStoppedPart(FullPath(report)) +
+			                  L". The rest of the patch and your game go on.");
 		else
 			p.lines.push_back(L"The 64-bit part of the patch could not run. This game goes on as the normal (32-bit) game.");
 		ReportLines(p, report, options);

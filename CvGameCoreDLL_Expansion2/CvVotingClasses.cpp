@@ -2295,8 +2295,8 @@ void CvLeague::DoChangeCustomName(PlayerTypes ePlayer, const char* szCustomName)
 	ASSERT(CanChangeCustomName(ePlayer), "Player is not allowed to edit league name.");
 	if (CanChangeCustomName(ePlayer))
 	{
-		ASSERT(strlen(szCustomName) <= sizeof(m_szCustomName), "Custom name for league is too long.");
-		if(szCustomName != NULL && strlen(szCustomName) <= sizeof(m_szCustomName))
+		ASSERT(strlen(szCustomName) < sizeof(m_szCustomName), "Custom name for league is too long.");
+		if(szCustomName != NULL && strlen(szCustomName) < sizeof(m_szCustomName))
 		{
 			strcpy_s(m_szCustomName, szCustomName);
 		}
@@ -4371,9 +4371,14 @@ int CvLeague::CalculateStartingVotesForMember(PlayerTypes ePlayer, bool bFakeUN,
 	}
 
 	// update cache
-	thisMember->m_startingVotesCacheTime = GC.getGame().GetCacheStamp();
-	thisMember->m_startingVotesCached = iVotes + iTotalBaseVotes;
-	thisMember->m_startingVotesCachedIfUN = iVotes + iTotalBaseVotesIfUN;
+	// Only the game core's own update fills the cache. Screens (the World Congress and victory screens, tooltips) read at their own
+	// moments on each computer, and a value stored then would be the one the game uses in its next update.
+	if (CvGame::IsGameCoreUpdate())
+	{
+		thisMember->m_startingVotesCacheTime = GC.getGame().GetCacheStamp();
+		thisMember->m_startingVotesCached = iVotes + iTotalBaseVotes;
+		thisMember->m_startingVotesCachedIfUN = iVotes + iTotalBaseVotesIfUN;
+	}
 
 	// If pretending this is the UN (for diplo victory evaluation), return the vote total if we were in the UN "era"
 	if (bFakeUN)
@@ -8368,7 +8373,8 @@ void CvLeague::AssignProposalPrivileges()
 	}
 	vpPossibleProposers.StableSortItems();
 
-	int iPrivileges = GetNumProposersPerSession();
+	// City-states are members but never propose, so with fewer majors than privileges some privileges have no taker
+	int iPrivileges = MIN(GetNumProposersPerSession(), vpPossibleProposers.size());
 
 	// Host gets one
 	PlayerTypes eHost = GetHostMember();

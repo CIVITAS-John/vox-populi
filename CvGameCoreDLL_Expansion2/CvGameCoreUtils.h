@@ -40,6 +40,25 @@ public:
 
 	virtual unsigned int WriteIt(unsigned int byteCount, const void* buffer);
 	virtual void Flush();
+#if defined(VP64_MT_AI_C8)
+	// ticket 5640 (VP64SaveBlocks): count values of width bytes each, written with the flushes the element loop makes
+	void WriteScalarSpan(const void* values, unsigned int width, size_t count);
+	// ticket 5640: count plot team rows of VP64SaveBlocks::PLOT_TEAM_ROW_BYTES each (CvPlot::Serialize), the same way
+	void WritePlotTeamRows(const unsigned char* rows, unsigned int count);
+	// ticket 5758: one value appended in place when it fits whole; otherwise nothing is done and the caller writes it
+	// the stock way, whose WriteIt flushes first (CvBlockSaveVisitor, VP64MtAiC8Visitor.h)
+	enum { APPEND_BUFFER_SIZE = 64 * 1024 };	// BUFFERED_WRITE_STREAM_SIZE, checked in VP64MtAiC8.inl
+	template<typename T>
+	inline bool Append(const T& value)
+	{
+		if (m_uiUsed + sizeof(T) > APPEND_BUFFER_SIZE)
+			return false;
+		memcpy(m_pBuffer + m_uiUsed, &value, sizeof(T));
+		m_uiUsed += static_cast<unsigned int>(sizeof(T));
+		return true;
+	}
+#endif
+#line 43
 
 	virtual unsigned int ReadIt(unsigned int byteCount, void* buffer);
 	virtual void Skip(unsigned int deltaByteCount);
@@ -57,6 +76,10 @@ private:
 	char* m_pBuffer;
 	unsigned int m_uiUsed;
 };
+#if defined(VP64_MT_AI_C8)
+#include "VP64MtAiC8.h"
+#endif
+#line 60
 
 #ifdef WIN32
 // Runtime opt-outs via marker files (crashlogs\nodumps.please and

@@ -130,8 +130,8 @@ uint32_t MinimapProbe_PatternTexel(uint32_t x, uint32_t y, uint32_t w, uint32_t 
 // pulse frame (the EXE's own render wrote the texture in it) or the target was resolved anew. The copy state goes into the
 // block's compositor part (LIVE with a fresh liveQpc at every Present while: the target resolved for the block's load
 // generation, the server publishing with a heartbeat younger than kMmsHeartbeatMs, a copy of this load done and the last
-// copy succeeded); the proxy clears the EXE's minimap view bit only while it reads LIVE. Any failure: one LOUD line (at
-// most kMmsLoudMax), the state FAILED until another server epoch or load generation; the EXE then draws its own minimap.
+// copy succeeded); the proxy clears the EXE's minimap view bit only while it reads LIVE. Any failure: one LOUD line (their
+// bound: log_lines.h), the state FAILED until another server epoch or load generation; the EXE then draws its own minimap.
 // The probe (part 2) and this part never run together: with minimap_probe not 0 this part does nothing.
 struct MinimapServerEnv
 {
@@ -144,7 +144,7 @@ struct MinimapServerEnv
 	int enabled;                  // composite key minimap_server (default 1; 0 = this part never runs: a kill switch)
 	void (*log)(const char* fmt, ...);
 };
-enum { kMmsHeartbeatMs = 2000, kMmsLoudMax = 40 };
+enum { kMmsHeartbeatMs = 2000 };
 void MinimapServer_OnPresent(const MinimapServerEnv& env);
 // The composite releases its device resources (resize, retarget, unload): the opened textures and the target are dropped;
 // the next Present opens and resolves again.

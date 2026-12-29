@@ -153,6 +153,7 @@ const uint32_t kMHang = 4;         // the handler never returns (sleeps 60 s); t
 const uint32_t kMSlowQuiet = 5;    // u32 ms: sleeps that long without any message, then returns
 const uint32_t kMSlowNested = 6;   // u32 ms, u32 every: calls kMClientTick back on the client every `every` ms
 const uint32_t kMClientTick = 7;   // served by the client: -> u32 1 (the "engine" side of a nested call)
+const uint32_t kMWork = 8;         // u32 n: n naps of 50 ms without any message (running time: a suspension adds to it)
 
 void server_on_call(void* ctx, Channel& ch, uint32_t method, Reader& args, Writer& ret) {
     Endpoint* ep = (Endpoint*)ctx;
@@ -162,6 +163,10 @@ void server_on_call(void* ctx, Channel& ch, uint32_t method, Reader& args, Write
     case kMGen: ret.u32(ep->generation()); break;
     case kMHang: Sleep(60000); break;
     case kMSlowQuiet: Sleep(args.u32()); ret.u32(1); break;
+    case kMWork:
+        for (uint32_t n = args.u32(); n; --n) Sleep(50);
+        ret.u32(1);
+        break;
     case kMSlowNested: {
         const uint32_t ms = args.u32(), every = args.u32();
         const double end = tu::qpc_us() + ms * 1000.0;
@@ -285,6 +290,12 @@ int child_client(int argc, char** argv) {
     cfg.wait.tickMs = 50;
     const std::string then = opt(argc, argv, 5, "then", "hold");
     const DWORD holdMs = (DWORD)atoi(opt(argc, argv, 5, "holdms", "20000").c_str());
+    Rec rec = {};
+    if (then == "onecall") {
+        cfg.wait.clientCallTimeoutMs = (uint32_t)atoi(opt(argc, argv, 5, "limit", "0").c_str());
+        cfg.onPeerEvent = &on_peer_event;
+        cfg.hookCtx = &rec;
+    }
     Status s;
     Endpoint* ep = make_client(cfg, &s);
     tu::append_kv(out, "status", status_name(s));
@@ -305,6 +316,24 @@ int child_client(int argc, char** argv) {
         ep->close();
         tu::append_kv(out, "closed", "1");
         Sleep(500);
+    } else if (then == "onecall") {  // one call of `method` (u32 `arg`), bounded by `limit` (ticket 5789)
+        Status w = ep->wait_for_server(10000);
+        tu::append_kv(out, "attached", status_name(w));
+        ep->bind_current_thread(kChannelUi);
+        Channel& ch = ep->current_channel();
+        tu::append_kv(out, "calling", "1");
+        const double t0 = tu::qpc_us();
+        ch.begin_call((uint32_t)atoi(opt(argc, argv, 5, "method", "0").c_str()))
+            .u32((uint32_t)atoi(opt(argc, argv, 5, "arg", "0").c_str()));
+        Reader r;
+        const Status cs = ch.end_call(r);
+        const double t1 = tu::qpc_us();
+        Sleep(400);  // the monitor's verdicts after a resume
+        tu::append_kv(out, "returnedus", fmtd(t1));
+        tu::append_kv(out, "callms", fmtd((t1 - t0) / 1000.0));
+        tu::append_kv(out, "hung", fmtu((unsigned)nev(rec, PeerEvent::Hung)));
+        tu::append_kv(out, "hungus", fmtd(rec.atUs[(int)PeerEvent::Hung]));
+        tu::append_kv(out, "result", status_name(cs));
     } else {
         Sleep(holdMs);
     }
@@ -610,6 +639,18 @@ TEST(hung_server_call_is_bounded_slow_calls_are_not) {
     CHECK(sh == Status::Timeout);
     CHECK(hangMs >= 1450.0 && hangMs < 3000.0);
     CHECK(WaitForSingleObject(srv.process, 0) == WAIT_TIMEOUT);  // the server is still alive: hung, not dead
+    {
+        // Ticket 5792: what the section says about it: the heartbeat runs on, no message after the call to kMHang
+        PeerState a, b;
+        CHECK(ep->peer_state(&a));
+        Sleep(500);
+        CHECK(ep->peer_state(&b));
+        CHECK_EQ(a.pid, (uint32_t)GetProcessId(srv.process));
+        CHECK(b.heartbeats > a.heartbeats);
+        CHECK_EQ(b.mine[kChannelUi].kind, (uint32_t)kMsgCall);
+        CHECK_EQ(b.mine[kChannelUi].method, (uint32_t)kMHang);
+        CHECK_EQ(b.peer[kChannelUi].kind, (uint32_t)kMsgReturn);
+    }
     t0 = tu::qpc_us();
     ch.begin_call(kMEcho).i32(1);
     CHECK(ch.end_call(r) == Status::Timeout);               // the channel stays broken (bug 1207): fails at once
@@ -643,6 +684,128 @@ TEST(hung_server_without_bound_waits_until_killed) {
     tu::join(srv, 3000);
     delete ep;
     DeleteFileA(out.c_str());
+}
+
+// ---- ticket 5789: both processes suspended inside a call, as a computer's sleep does ----
+namespace {
+typedef LONG(NTAPI* NtProcessFn)(HANDLE);
+bool nt_process(const char* fn, tu::Child& c) {  // this test's own child, by its process handle
+    NtProcessFn f = (NtProcessFn)GetProcAddress(GetModuleHandleA("ntdll.dll"), fn);
+    return f && c.process && f(c.process) >= 0;
+}
+bool suspend(tu::Child& c) { return nt_process("NtSuspendProcess", c); }
+bool resume(tu::Child& c) { return nt_process("NtResumeProcess", c); }
+
+struct CallPair {  // a client child inside one call and the server child that handles it
+    tu::Child cli, srv;
+    std::string cout, sout;
+    bool start(const char* tag, const char* callOpts) {
+        cout = tu::temp_file("cpc");
+        sout = tu::temp_file("cps");
+        cli = tu::spawn_self(std::string("--child client ") + tag + " " + cout + " then=onecall " + callOpts);
+        std::string section;
+        if (!tu::wait_until([&] { return !(section = tu::kv(tu::read_file(cout), "section")).empty(); }, 10000)) return false;
+        srv = tu::spawn_self(server_args(section, sout, "then=serve"));
+        if (!tu::wait_until([&] { return !tu::kv(tu::read_file(cout), "calling").empty(); }, 10000)) return false;
+        Sleep(300);  // well inside the call
+        return true;
+    }
+    // The server first: the client's monitor has then seen its last beat, and the first look after the resume finds no new
+    // one (the other way round a beat after the client's last look hides the age of the silence).
+    bool suspend_both() {
+        if (!suspend(srv)) return false;
+        Sleep(150);  // three ticks of the client
+        return suspend(cli);
+    }
+    // The client's lines once its call has returned.
+    std::string finish(DWORD ms) {
+        tu::wait_until([&] { return !tu::kv(tu::read_file(cout), "result").empty(); }, ms);
+        return tu::read_file(cout);
+    }
+    ~CallPair() {
+        tu::kill(cli);
+        tu::join(cli, 3000);
+        tu::kill(srv);
+        tu::join(srv, 3000);
+        DeleteFileA(cout.c_str());
+        DeleteFileA(sout.c_str());
+    }
+};
+}  // namespace
+
+TEST(suspended_inside_a_call_then_answered) {
+    CallPair p;
+    REQUIRE(p.start("sa", "method=8 arg=20 limit=5000"));  // about 1.2 s of work, limit 5 s
+    REQUIRE(p.suspend_both());
+    Sleep(7000);                                            // longer than the limit and than hungAfterMs (5000)
+    REQUIRE(resume(p.cli));
+    Sleep(300);                                             // the client looks first: the server has not beaten yet
+    REQUIRE(resume(p.srv));
+    const std::string r = p.finish(15000);
+    printf("  both suspended for 7 s, limit 5 s: %s after %s ms, %s Hung event(s)\n", tu::kv(r, "result").c_str(),
+           tu::kv(r, "callms").c_str(), tu::kv(r, "hung").c_str());
+    CHECK(tu::kv(r, "result") == "Ok");
+    CHECK(atof(tu::kv(r, "callms").c_str()) >= 7000.0);
+    CHECK(tu::kv(r, "hung") == "0");
+}
+
+TEST(suspended_inside_a_call_never_answered) {
+    CallPair p;
+    REQUIRE(p.start("sn", "method=4 limit=3000"));          // the handler does not return
+    REQUIRE(suspend(p.cli) && suspend(p.srv));
+    Sleep(5000);
+    REQUIRE(resume(p.srv) && resume(p.cli));
+    const std::string r = p.finish(15000);
+    const double ms = atof(tu::kv(r, "callms").c_str());
+    printf("  both suspended for 5 s, hung server, limit 3 s: %s after %.0f ms\n", tu::kv(r, "result").c_str(), ms);
+    CHECK(tu::kv(r, "result") == "Timeout");
+    CHECK(ms >= 6900.0 && ms < 9000.0);                     // 3 s of running time, 1 s of it for the suspension
+}
+
+TEST(server_hung_at_the_waking_is_noticed) {
+    // The monitor's verdict: not at its first look after its own standstill, but after hungAfterMs (5000) of its running
+    // time, of which the standstill counts 1 s.
+    CallPair p;
+    REQUIRE(p.start("sw", "method=8 arg=20 limit=30000"));
+    REQUIRE(p.suspend_both());
+    Sleep(7000);
+    const double t0 = tu::qpc_us();
+    REQUIRE(resume(p.cli));
+    Sleep(6500);                                             // the server stays suspended past the verdict
+    REQUIRE(resume(p.srv));
+    const std::string r = p.finish(15000);
+    const double ms = (atof(tu::kv(r, "hungus").c_str()) - t0) / 1000.0;
+    printf("  the server still suspended after the waking: %s Hung event(s), %.0f ms after the resume; the call: %s\n",
+           tu::kv(r, "hung").c_str(), ms, tu::kv(r, "result").c_str());
+    CHECK(tu::kv(r, "hung") == "1");
+    CHECK(ms >= 3500.0 && ms < 6400.0);
+    CHECK(tu::kv(r, "result") == "Ok");                      // Hung is a log line only (failOnHung false)
+}
+
+TEST(server_suspended_alone_is_given_up) {
+    CallPair p;
+    REQUIRE(p.start("ss", "method=8 arg=40 limit=3000"));
+    REQUIRE(suspend(p.srv));                                 // and never resumed
+    const std::string r = p.finish(15000);
+    const double ms = atof(tu::kv(r, "callms").c_str());
+    printf("  the server alone suspended, limit 3 s: %s after %.0f ms\n", tu::kv(r, "result").c_str(), ms);
+    CHECK(tu::kv(r, "result") == "Timeout");
+    CHECK(ms >= 2950.0 && ms < 4500.0);
+}
+
+TEST(server_dead_after_a_suspension_is_noticed_at_once) {
+    CallPair p;
+    REQUIRE(p.start("sd", "method=4 limit=3000"));
+    REQUIRE(suspend(p.cli) && suspend(p.srv));
+    Sleep(4000);
+    tu::kill(p.srv);
+    const double t0 = tu::qpc_us();
+    REQUIRE(resume(p.cli));
+    const std::string r = p.finish(15000);
+    const double ms = (atof(tu::kv(r, "returnedus").c_str()) - t0) / 1000.0;
+    printf("  the server killed while both were suspended: %s %.1f ms after the resume\n", tu::kv(r, "result").c_str(), ms);
+    CHECK(tu::kv(r, "result") == "PeerDied");
+    CHECK(ms < 500.0);
 }
 
 TEST(attach_then_client_close) {

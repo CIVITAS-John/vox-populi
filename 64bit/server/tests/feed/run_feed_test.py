@@ -20,6 +20,8 @@
    with both (the copier must then be unavailable, naming winsqlite3.dll: exit 1 with the db-copy FAIL lines).
    --dbcopy-src FILE builds with another srv_feed_dbcopy.cpp, for the failing-first check (main's file before 5172 fails
    the --no-winsqlite3 run).
+5. Failing-first arm of ticket 5891 (the stale mark, server-host.md 22.7): the same build with -DFEED_STALE_TODAY
+   (MarkTableStale does nothing, as before the ticket) must exit 1 with FAIL lines only in the checks named [5891].
 Exit 0 when every part passes, 1 when one fails, 2 when a build fails. Python standard library.
 """
 import argparse
@@ -180,6 +182,18 @@ def main():
     if not neg:
         print('run_feed_test: a failing check did not fail the binary')
         print(cp.stdout[-2000:])
+    fails += not neg
+    # ticket 5891, failing-first: without the stale mark exactly the [5891] checks fail, and nothing else
+    if not clang_build(x64build, env, out, 'test_feed_today5891.exe', ['/DFEED_STALE_TODAY'], sobjs):
+        print('run_feed_test: BUILD FAILED (FEED_STALE_TODAY)')
+        return 2
+    cp = run([str(out / 'test_feed_today5891.exe')])
+    flines = [ln for ln in cp.stdout.splitlines() if ln.startswith('FAIL ')]
+    neg = cp.returncode == 1 and len(flines) > 0 and all('[5891]' in ln for ln in flines)
+    print(f'test_feed_today5891.exe (FEED_STALE_TODAY, failing-first): exit {cp.returncode}, {len(flines)} FAIL lines, '
+          f'{sum("[5891]" not in ln for ln in flines)} outside [5891] -> {"PASS" if neg else "FAIL"}')
+    for ln in flines:
+        print('  ' + ln)
     fails += not neg
     if a.asan:
         r = asan(out)

@@ -303,21 +303,83 @@
 # standard PASS against the i0 release of fb63ac22c (server/evidence/5599/acceptance.txt; research/03 upstream-dll-takes.md
 # section 36).
 # (Replaced: ee1082679, Release-5.5-167-gee10826795, fingerprint ffdac6a2...36a3 508 files, branch x64-0.1b9b-pins.)
-# Re-pinned by ticket 5569 (impl-5569p, beta 9's DLL pin batch 0.1b9d, MC #44260, D223), 2026-12-15: x64 cd49e5a20 (VP64
-# x64-0.1b9d-pins) = 0ad1ec653 (above) + K76's fix (ticket 5504; fork branch x64-5504-greatwork-index-guard 95864b4b7 and
-# a39048dbb, picked as da71ecc2b and cd49e5a20, authors kept): the 11 Game.GetGreatWork* Lua bindings refuse an index
-# outside [0, N) and log the first negative ones to CustomMods.log. Patch ids = the source commits'; one file
-# (Lua/CvLuaGame.cpp, no #line); its text = a39048dbb's byte for byte. Fingerprint from git and from a git archive copy,
-# equal (server/evidence/5569/pins/srccopy.log; research/03 upstream-dll-takes.md section 39).
+# Re-pinned by ticket 5603 (impl-5603, beta 10's DLL pin batch 1), 2026-12-15: x64 1ce8dcba5 (VP64 x64-0.1b10a-pins) =
+# 0ad1ec653 (above) + 5598's take/upstream-13875-x64-551 commits picked in order (upstream #13875, a support unit keeps
+# its own tile outside the tactical search radius: 6f03f36e7, patch id f46f088d = upstream's, changed lines = upstream's;
+# and its `#line` numbers commit 067cc33c3, CvTacticalAI.cpp 32 #line lines OK). Tree = git merge-tree of 0ad1ec653 and
+# 81cbe3793. Then (MC, scope v2, 10:5x EST) 5397's Wine-only click fix (upstream #13825, inside #13828, Alpakinator;
+# research/03 upstream-dll-takes.md section 20) on top: take/upstream-13828-click-x64's two commits picked in order (the
+# take 212cd1f41, patch id f1b6cf06 = 5397's take, = the -x64-u branch's; its SMALLHEAP `#line` commit 1ce8dcba5).
+# CvGlobals.cpp is unchanged from 22a12e2bc to 067cc33c3, so it is the take branch's file byte for byte;
+# smallheap_line_check.py and line_check_0986.py OK (server/evidence/5603/pick-click.log).
+# Fingerprint from git and from a git archive copy, equal (server/evidence/5603/srccopy.log).
+# Profile trained on the workstation (0136 SLOT #44156); release-pgo 6cf1a5de... (unmatched 0 of 30,178); D24 tiny +
+# standard PASS against the i0 release of 99c9aad42 (server/evidence/5603/acceptance.txt; research/03
+# upstream-dll-takes.md 34.11).
 # (Replaced: 0ad1ec653, Release-5.5-168-g0ad1ec6539, fingerprint 7685889d...d56c 508 files, branch x64-0.1b9c-pins.)
+# Re-pinned by ticket 5652 (impl-5652, beta 10's DLL pin batch 2), 2026-12-18: x64 5e3ed4743 (VP64 x64-0.1b10b-pins) =
+# 1ce8dcba5 (above) + these commits picked in order without -x (authors and author dates kept): cc21aa973 and 178481d19
+# (crash row K76, ticket 5504's 95864b4b7 and a39048dbb: the eleven Game.GetGreatWork* Lua bindings refuse an index
+# outside [0, N); patch ids de3b5516, 08639ce6; CvLuaGame.cpp = a39048dbb's file byte for byte), 9c6bd40ea (upstream
+# #13885, no read of an empty citadel queue; ticket 5631's ef985271d, patch id 54e4d403) and 5e3ed4743 (ticket 5627: TA11,
+# the P3 tactical candidate reuse that was off in every build, removed).
+# line_check_0986.py OK on every touched file (server/evidence/5652/pick.log). Fingerprint from git and from a git
+# archive copy, equal (srccopy.log). Nothing in the batch changes play on x64.
+# (Replaced: 1ce8dcba5, Release-5.5-172-g1ce8dcba57, fingerprint 0a1fd845...f059 508 files, branch x64-0.1b10a-pins.)
+# Re-pinned by ticket 5757 (impl-5757, beta 10's DLL pin batch 3), 2026-12-18: x64 f3ecf56a4 (VP64 x64-0.1b10c-pins) =
+# 5e3ed4743 (above) + three commits of ours: e0dc5eefd (ticket 5754: CvGameTrade::Reset and Notification::Clear set the
+# fields they left out, so a save no longer holds uninitialised memory there; patch id e681c80f), 6c1b7f88c (the `#line`
+# numbers of CvTradeClasses.cpp after it) and f3ecf56a4 (ticket 5748's a9c8a448f: the fork's own version scripts ask for
+# `Release-*` tags only; patch id 87c06c05). No pick conflicted; line_check_0986.py OK (server/evidence/5757/pick.log).
+# Fingerprint from git and from a git archive copy, equal (srccopy.log). No change of rules or of the save's layout.
+# (Replaced: 5e3ed4743, Release-5.5-176-g5e3ed47435, fingerprint b10af178...e1ad 508 files, branch x64-0.1b10b-pins.)
+# Re-pinned by ticket 5817 (impl-5817, beta 10's DLL pin batch 4), 2026-12-19: x64 b44ba16e5 (VP64 x64-0.1b10d-pins) =
+# f3ecf56a4 (above) + fourteen commits: 7f9a17a52 (JohnsterID, the length guard of upstream's #13894; tickets 5705, 5779;
+# patch id 0da20c04), 9e9e9bf01 (ticket 5812, K87: an empty Remapper table is filled; 69bfcb64) with its `#line` numbers
+# 845005e1a, 4dd638aff (ticket 5766: the EXE is told about bridge building when the active team changes; 23e5dfe8),
+# 63445ae2b (JohnsterID, upstream's #13914, a city's religions sorted by a strict order; ticket 5813; 60b976e2) with its
+# numbers 82f890563, 312df11c6 (JohnsterID, upstream's #13915, the stored yields of Great Works kept up to date; ticket 5820;
+# 88d25a80) with its numbers 0bf2ddf37, and the save writer in blocks bfb1cb99b, 696ded3ba (OberjarlMagnus), bb4692951,
+# b79b2c97a, 43c370d9d with its number b44ba16e5 (tickets 5640, 5646, 5758; key SaveWriteBlocks, off). No pick conflicted;
+# the numbers of every touched file checked (server/evidence/5817/pick-with13915.log). Fingerprint from git and from a git
+# archive copy, equal. #13914 and #13915 CHANGE GAMES (upstream-dll-takes.md 44.5 and 45); the save's layout is unchanged.
+# (Replaced: f3ecf56a4, Release-5.5-179-gf3ecf56a4c, fingerprint f82d5f03...986f 508 files, branch x64-0.1b10c-pins.)
+# Re-pinned by ticket 5845 (impl-5845, beta 10's DLL pin batch 5), 2026-12-19: x64 e90b3913f (VP64 x64-0.1b10e-pins) =
+# b44ba16e5 (above) + seven commits, each replayed from its source's patch file with its own author (git am, D429):
+# 5c1b4eeb4 (JohnsterID, upstream's #13917: a player's unit supply stored only by the game's own update; ticket 5826;
+# patch id 660d332d) with its `#line` number 0de102628, c597b610a (ticket 5825: questions of the interface no longer replace a
+# unit's stored path; 0199f953), 41e8c69c9 (ticket 5828: the boredom part of the tourism modifiers kept over a save and load),
+# f77e3a18e (CIVITAS-John, the fork's pull request #95: the danger cache cleared when a conditional promotion switches; ticket
+# 5620; 34e88721) and c3127d8e0 (ours, the same for a city at full damage; 5620), e90b3913f (ticket 5836: the join data says
+# so when the host does not run this DLL). No pick conflicted; the numbers of every touched file checked
+# (server/evidence/5845/pick.log). Fingerprint from git and from a git archive copy, equal. 5828 CHANGES a game's first turn
+# after a load (upstream-dll-takes.md 49); the save's layout is unchanged.
+# (Replaced: b44ba16e5, Release-5.5-193-gb44ba16e55, fingerprint 9336e4e2...13a9 511 files, branch x64-0.1b10d-pins.)
+# Re-pinned by ticket 5876 (impl-5876, beta 10's DLL pin batch 6), 2026-12-20: x64 90095357a (VP64 x64-0.1b10f-pins) =
+# e90b3913f (above) + 17 commits, each replayed with its own author, date and patch id (D429), in this order: 5848 (JohnsterID, upstream's #13918),
+# 5847, 5855 (JohnsterID, #13927), 5843, 5841 (3), 5867, 5868, 5871 (2), 5832 (2), 5866 (2), 5854 (JohnsterID, #13925), 5835 (OberjarlMagnus,
+# VP64_SPEED_TARGETS). No pick conflicted; patch ids, #line numbers and both lines' equality: server/evidence/5876/check.log.
+# 5841, 5867, 5868 and 5871 CHANGE games after a load, 5871 also a game without one (save-determinism.md 2f to 2k); the save's layout is unchanged.
+# (Replaced: e90b3913f, Release-5.5-200-ge90b3913fd, fingerprint 73c31f7c...e97d 511 files, branch x64-0.1b10e-pins.)
+# Re-pinned by ticket 5998 (impl-5998, beta 10's DLL pin batch 7), 2026-12-23: x64 197833007 (VP64 x64-0.1b10g-pins) = 90095357a (above) + 4 commits: the revert of
+# #13925's first form, its second form (5900, JohnsterID), #13933 (5902, JohnsterID; one token by hand: the pin's cache key), the city connections after a load (5917).
+# No pick conflicted; patch ids, the narrowing sites of the changed files and the equality with 5900's other route: server/evidence/5998/README.md.
+# 5917 CHANGES a game after a load (save-determinism.md 2j); the save's layout is unchanged, an older DLL reads the new saves and the other way round.
+# (Replaced: 90095357a, Release-5.5-217-g90095357a7, fingerprint a4ac36c3...dba3 512 files, branch x64-0.1b10f-pins.)
+# Re-pinned by ticket 6045 (impl-6045, beta 10's DLL pin batch 8), 2026-12-23: x64 a269947ca (VP64 x64-0.1b10h-pins) = 197833007 (above) + 18 commits:
+# 6010 (#13922 CIVITAS-John, #13919 JohnsterID), 6018 (#13903 Hokath), 6019 (#13931, #13936, #13912, #13937, #13938, #13921 JohnsterID),
+# 6021 (#13902, #13910 JohnsterID), 5875 (ours: a load keeps the cities' yield sums), 6009 (#13886 CIVITAS-John); ours for the #line numbers.
+# No pick conflicted; patch ids, #line numbers and the takes' tested trees: server/evidence/6045/README.md.
+# The batch CHANGES GAMES: ideology (6018), workers (6009), a siege (6010), yields after a load (5875): upstream-dll-takes.md 55 to 60; the save's layout is unchanged.
+# (Replaced: 197833007, Release-5.5-221-g1978330079, fingerprint 541339ad...ffbb1 512 files, branch x64-0.1b10g-pins.)
 repository  = https://github.com/VoxPopuliTeam/VP64.git
-branch      = x64-0.1b9d-pins
-commit      = cd49e5a203c4021648fe344084e3f0b0740e802e
-describe    = Release-5.5-170-gcd49e5a203
+branch      = x64-0.1b10h-pins
+commit      = a269947cacfa598daeb1d9372e83e6631add97e6
+describe    = Release-5.5-239-ga269947cac
 base        = Release-5.5 (b0bce8c2f)
-fingerprint = v1 965bd0bac9cbf75b4870ceb9168e7abc6d4763748c462f1a926a1d0ba2900548 508 files
-source      = either: git -C <fork clone> worktree add --detach <dir> cd49e5a20
-              or:     git -C <fork clone> archive -o <tmp>\src.tar cd49e5a20  then  tar -x -f <tmp>\src.tar -C <dir>
+fingerprint = v1 0e16d68c1993c2898552750a3ecc95a5eb13036dae4b68a60a1df92ac5f8cdff 512 files
+source      = either: git -C <fork clone> worktree add --detach <dir> a269947ca
+              or:     git -C <fork clone> archive -o <tmp>\src.tar a269947ca  then  tar -x -f <tmp>\src.tar -C <dir>
 build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--config debug|release]
               (its steps are listed by name in <out>/build_all.json and in tools/x64-dll/README.md; not repeated here)
 # The PGO profile of the configuration release-pgo (ticket 0513, decision D184): a build input like the source.
@@ -340,40 +402,55 @@ build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--confi
 # 9aef3841... of a2627c8ac, kept for the 0.1b5h1 hotfix; 0513's 718d3e58... of 1b87dd185, 5.4.8, H and M saves.)
 # `release-config = release-pgo` (ticket 0774, D184): the release take builds the x64 DLL as release-pgo with this
 # profile (tools/release/stages/build.py x64_config); `release-config = release` takes a release without PGO.
-profile      = sha256 175a98555a5985574714b1294d168afcbca87117dc9849b95091c4ccb38aea3e bytes 7434752 pin cd49e5a203c4021648fe344084e3f0b0740e802e name vp64-cd49e5a20.profdata
-             trained 2026-12-15 18:55 -0500 by server/evidence/5569/pins/train_5569p.py (tools/x64-dll/pgo/train.py's runs on the workstation, the MC's desk order on 0136, VP 5.5.1 data) on the pgo-instr build sha256 eb28be02b05d5f239e93c78ae51bb4b18240b5dff2a0c1bac93f3f95dd727101
-             training G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 7632152 B sha256 34fd892132a42923982839036c2b1c65ac682ac098548c315400cf65d63f2993
-             training L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 7628856 B sha256 e6023167052aa5229e197689950d7325906c608cc7853a2ea5f7b3ee4675a942
-             training S: continents-standard-fixed-seed.json turns 0->50, raw 7598328 B sha256 fdf5127ce106e710ec8416c6a7cac91536c16a706286ac871dc7d10876ad4059
+# Retrained by ticket 5876 (beta 10's pin batch 6, 2026-12-20): two trainings, one of the batch with 5879's layer (fdab511bc) and one of this pin (90095357a), merged, so that
+# both lines keep the profile of their own form of the functions the layer changes (release-builds.md 36.2); this pin's release-pgo link: 0 functions without profile.
+# (Replaced: 5845's 3459fa09... of e90b3913f, vp64-e90b3913f.profdata, kept in its folder.)
+# Retrained by ticket 5998 (beta 10's pin batch 7, 2026-12-23) on this pin alone, the same windows and saves.
+# (Replaced: 5876's 281bbbbd... of 90095357a, the merge of two trainings, vp64-90095357a.profdata, kept in its folder.)
+# Retrained by ticket 6045 (beta 10's pin batch 8, 2026-12-23) on this pin alone, the same windows and saves.
+# (Replaced: 5998's df76a6a3... of 197833007, vp64-197833007.profdata, kept in its folder.)
+profile      = sha256 4a64b7659466bec5f8eace75a8f5827202bdb6bd332402a1bfe43ccf8d4fe17e bytes 7452288 pin a269947cacfa598daeb1d9372e83e6631add97e6 name vp64-a269947ca.profdata
+             trained 2026-12-23 17:05 -0500 by tools/x64-dll/pgo/train.py on the pgo-instr build sha256 354a0dc1e9aaf4fcace26d36cbcb2523aa53223d8778b7f9faf3f4b7172a6dc7
+             training G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 7650848 B sha256 0bd850e5ba9e3287f3b2982d73d9a582ae0702ef4cf1f5728d4cdeb0e73266cc
+             training L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 7647296 B sha256 8716492d9021f1cfda1038883494ec5464fb5b61d524c65e4233320fd8867d27
+             training S: continents-standard-fixed-seed.json turns 0->50, raw 7617040 B sha256 51a238d537b113c50856826e5f663775eb86e7db751570d72fb28fafb9e75548
+             training W: VP55-HUGE_0350-B.Civ5Save turns 350->350, raw 7581760 B sha256 3843e34b11477f4753c1504dae4192e5d0f402c24e79b03e2fe112a492a62104
+             training K: VP55-HUGE_0350-B.Civ5Save turns 350->350, raw 7581904 B sha256 67aceed827ca42a4cf9b4c8063e54df1e5b5ef44155f6235b172c8b701b01ca3
              tools: llvm-profdata LLVM version 19.1.7; clang-cl clang version 19.1.7; profile runtime clang_rt.profile-x86_64.lib sha256 d9f409687af3dd21d13b68187fa2d5430de5c5f05cf348e1e0377334463b7f92
-             Total functions: 30175; Maximum function count: 1193545743
-profile-file = <pgo_dir>/vp64-cd49e5a20.profdata
+             Total functions: 30266; Maximum function count: 1174911677
+profile-file = <pgo_dir>/vp64-a269947ca.profdata
 release-config = release-pgo
 # `verified` is written by hand after a build_all.py (or build_server.py) run at this commit: the run's date and clock
 # times, config, source form, "every step in build_all.json rc 0" (the step NAMES as that file lists them, never a
 # count, so the line cannot go stale when a step is added), the unresolved count, the narrowing gate, the smoke step
 # result, and where the evidence is. A reader compares the date with today. (Issue 2007, 2026-11-10: the earlier line
 # said "all 5 steps" after build_all.py had grown a sixth, cvlocalization.)
-tools       = c5-64bit-patch 957531e59 (ticket 0765's branch task-0765-vp55-patch-side with main 8ee426878; repo_dirty=0):
-              server.exe and the proxy of the release hashes below; the DLL and its libraries come from the build_all.py
-              run at 80ed86dd8 (the same branch, 18:48, no tools/x64-dll change in between).
+# Ticket 5838 (2026-12-19): `tools`, `epoch`, `verified` and `release` describe ONE build of this lock's `commit` and move
+# with it at every pin move, in the same commit; `release` names a folder laid out under <pins_dir>/dlls as
+# x64-<commit8>-p<tools7>[-pgo]. `python -I -X utf8 tools/release/lockbuild.py --folder` checks them (rules in its
+# docstring; tools/release/tests/test_lockbuild.py fails while they lag); the steps are in the runbook's pin-move section.
+# (Replaced: the four lines of ticket 0765's build of a2627c8ac, 2026-11-25, tools 957531e59, release
+# x64-a2627c8a-p957531e, DLL 05F9B101..., a folder never laid out; they stayed through twenty later pins until 5838.)
+tools       = c5-64bit-patch 11cdf64c1 (ticket 6045's branch task-6045-dll-pin-batch-8: the pin move to batch 8; repo_dirty=0):
+              the DLL, its libraries, the server, civ5save and the proxy of `release` were all built at it.
 epoch       = SOURCE_DATE_EPOCH unset = the commit time of `tools`.
-verified    = 2026-11-25 18:48-18:57 EST (ticket 0765), release, offline, plain source copy (the build folders only) of the
-              fork at a2627c8ac whose fingerprint matches, `server/build_server.py --config release --offline` with
-              C5_RELEASE_TEST_DB = the Release-5.5 test database: build_all steps stubs, cvgamedatabase, cvlocalization, dll,
-              host, smoke rc 0 (429 s; dll 332 s with the LTO link), narrowing 799 against 808 (0 new, 9 gone), smoke on the
-              5.5 database ("Release-5.5-28-ga2627c8ac1 Copy", 22 majors); server.exe and the proxy again at `tools` with
-              --deps of that build 20:03-20:09 (369 s; proxy step 7 test_purity 66/66). test_proxy_rt 240/240 on the same DLL
-              (proxy of 19:19). Candidate tier steps not run here (savetest, drift, fixchecks: the 5.5 reference saves are
-              tickets 0766/0771; 0764's drift identity pass used 0764's own build of the same tree). Evidence:
-              research/03-dll-engine-boundary/vp55-patch-side.md section 8.
-release     = <pins_dir>/dlls/x64-a2627c8a-p957531e (to be laid out by the MC from
-              F:/c5-64bit-work/0765/layouts/x64-a2627c8a-p957531e, its SHA256.txt): bin/CvGameCore_Expansion2.dll SHA-256
-              05F9B101D88DF8A512018855B2241C7306742C0B2636895C83B0222919D410E1 (16,672,256 B, version string
-              "Release-5.5-28-ga2627c8ac1 Copy"); bin/server.exe 8CBA59D6C17F4923A1975827DCAD0049A6D61393C30810943FDE325208211555
-              (11,924,480 B); proxy/bin/CvGameCore_Expansion2.dll 966A85B3FA5ED14F3355CB6A729CD0C448A5113A713610A28B8D0527C085D1AC
-              (1,675,264 B); lua51_x64.dll 30724D6D...0F1A, CvGameDatabase_x64.dll 9C37B39E...466E, CvLocalization_x64.dll
-              35863EDE...7D8A, civ5save.exe 409422EF...5B6C (= the batch-5 layout's). Not repeatable (epoch unset, LTO).
+verified    = 2026-12-23 17:11 EST (ticket 6045, 0136 LTO place #58042), release-pgo with the locked profile vp64-a269947ca.profdata, offline, the fork's
+              worktree of a269947ca (clean; its fingerprint = the lock's), C5_RELEASE = Release-5.5.1: every step in build_all.json rc 0
+              (stubs, cvgamedatabase, cvlocalization, dll, host, smoke), Unresolved symbols: 0;
+              Narrowing gate (release): 796 unique -Wshorten-64-to-32 sites, baseline 809, 0 new, 13 gone;
+              PGO retrain rule (ticket 0513): 0 of 30266 functions unmatched (0.000 %, threshold 1 %); the profile is current; then `server/build_server.py --config release --deps <that build> --offline`. D24 and the other
+              games on this layout itself: server/evidence/6045/README.md. Evidence: server/evidence/6045/run_6045.sh.
+release     = <pins_dir>/dlls/x64-a269947c-p11cdf64-pgo (laid out by ticket 6045 from its build folder, with SHA256.txt and
+              README.txt; sha256sum checked there; no other folder is named on these lines): bin/CvGameCore_Expansion2.dll SHA-256
+              2E917F85DF29689BAD87A8F3433926932340AB4B564B1FF97B4D9D9154CFF925 (17,248,768 B, version string
+              "Release-5.5-239-ga269947cac Clean"); bin/VP64Server.exe 3049AB6308130183F9CF9B15A477A81F10AB4872FD7D0E91CA518D1CEB0D6D7A
+              (16,243,712 B); proxy/bin/CvGameCore_Expansion2.dll 14C50CB2F7597FE75D5A52BA219CA910C0E0129A72C3B380C3E662E954F92377
+              (2,569,728 B); proxy/bin/vp64helper.exe A7B403708F0F5FE79C04D4B76FF3A2AE8AD85DE3D5DE8973E9A16561663EFCDC;
+              bin/lua51_x64.dll 30724D6D35CA337826FC514202A4E0534F6B1704DA07BDF8FB2677767D4B0F1A;
+              bin/CvGameDatabase_x64.dll 0E2592B9140A517E4318EBD8EDA737A32F4181A689A4F93C26A79B2F164D99BA;
+              bin/CvLocalization_x64.dll 946173C37AE82A70DECF5E31064C7B1DB44273361D4B00C12E963473EB330A70;
+              bin/civ5save.exe EEAAF5B61A5A79242C36E74FF1D9B79C9BF3E53FADA98D5E45DB101FE7C6A89F. Not repeatable (epoch unset, LTO).
+              (Replaced: 5998's build of 197833007, tools 6a15bb9fd, x64-19783300-p6a15bb9-pgo, DLL 7B751BF3...; that folder stays.)
 tools-b5    = c5-64bit-patch 1e09fc7c2 (ticket 0551's branch: main of 2026-11-18 14658067a with pin batch 5's locks, carry rows
               and descriptor counts; repo_dirty=0). The release hashes below belong to the build made at this tool commit.
 epoch-b5    = SOURCE_DATE_EPOCH unset = the commit time of `tools-b5` (2026-11-18T22:39:18-05:00).

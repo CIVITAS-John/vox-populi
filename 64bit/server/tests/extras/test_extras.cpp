@@ -73,11 +73,12 @@ struct Log
 };
 
 // A w x h map's grid with the textbook placement (c5r::fow::nominalPlacement's values: M_h2w rows (64, 0), (32, 64), 0,
-// (32, 128); sx 1, sy 0.866; ox 32 w, oy 32 (h + 4) 0.866), every height `height`.
+// (32, 128); sx 1, sy 0.866; ox 32 w, oy 32 (h + 4) 0.866), every height `height`. Ticket 5850: a map that does not wrap
+// has 2 margin columns each side as well (fog-of-war.md 15.2): its grid is w + 4 wide and M_h2w moves the map 128 east.
 static HeightGrid Grid(uint32_t w, uint32_t h, bool wrap, uint16_t height = 255)
 {
 	HeightGrid g;
-	g.mapW = w;
+	g.mapW = w + c5r::heightfield::marginCols(wrap);
 	g.mapH = h + 4;
 	g.samplesX = g.mapW * 64;
 	g.samplesY = g.mapH * 64;
@@ -85,14 +86,14 @@ static HeightGrid Grid(uint32_t w, uint32_t h, bool wrap, uint16_t height = 255)
 	g.sx = 1.0f;
 	g.sy = 0.866f;
 	g.sz = 0.2f;
-	g.ox = 32.0f * (float)w;
+	g.ox = 32.0f * (float)g.mapW;
 	g.oy = 32.0f * (float)(h + 4) * 0.866f;
 	memset(g.hexToWorld, 0, sizeof(g.hexToWorld));
 	g.hexToWorld[0] = 64;
 	g.hexToWorld[4] = 32;
 	g.hexToWorld[5] = 64;
 	g.hexToWorld[10] = 1;
-	g.hexToWorld[12] = 32;
+	g.hexToWorld[12] = 32.0f + 64.0f * (float)c5r::heightfield::marginLeft(wrap);
 	g.hexToWorld[13] = 128;
 	g.hexToWorld[15] = 1;
 	g.h.assign((size_t)g.samplesX * g.samplesY, height);
@@ -243,7 +244,7 @@ static void TestBuild()
 	{
 		HeightGrid g = Grid(6, 4, false, 0);
 		for(uint32_t y = 0; y < g.samplesY; ++y)
-			for(uint32_t x = 0; x < 200; ++x)   // the plot (3, 2) reaches x 192 (its west corners): 200 covers them
+			for(uint32_t x = 0; x < 328; ++x)   // the plot (3, 2) reaches x 320 (its west corners, 2 margin columns in): 328 covers them
 				g.h[g.index(x, y)] = 1000;
 		std::vector<PlotState> s = States(6, 4, PlotState::Seen);
 		s[2 * 6 + 3] = PlotState::Visible;
@@ -268,6 +269,15 @@ static void TestBuild()
 		CHECK(!r.ok() && r.code == c5r::Err::BadLayout);
 		r = BuildOutline(g, s.data(), 6, 5, p, v, &st);   // the table one row taller than the grid's
 		CHECK(!r.ok() && r.str().find("6x5") != std::string::npos);
+		// ticket 5850: a grid as wide as the table on a map that does not wrap (the EXE's is 4 columns wider) is refused,
+		// and so is the wider grid when the map wraps
+		HeightGrid narrow = Grid(6, 4, true);
+		narrow.wrapX = false;
+		r = BuildOutline(narrow, s.data(), 6, 4, p, v, &st);
+		CHECK(!r.ok() && r.str().find("expected 10x8") != std::string::npos && v.empty());
+		HeightGrid wide = g;
+		wide.wrapX = true;
+		CHECK(!BuildOutline(wide, s.data(), 6, 4, p, v, &st).ok());
 		HeightGrid bad = g;
 		bad.hexToWorld[0] = NAN;
 		r = BuildOutline(bad, s.data(), 6, 4, p, v, &st);
@@ -399,7 +409,7 @@ static void Ortho(const HeightGrid& g, float vp[16])
 {
 	float a[2], b[2];
 	PlotCentre(g, 0, 0, a);
-	PlotCentre(g, (int)g.mapW - 1, (int)g.mapH - 5, b);
+	PlotCentre(g, (int)(g.mapW - c5r::heightfield::marginCols(g.wrapX)) - 1, (int)g.mapH - 5, b);   // the map's last plot
 	const float x0 = a[0] - 64, x1 = b[0] + 64, y0 = a[1] - 64, y1 = b[1] + 64;
 	memset(vp, 0, 16 * sizeof(float));
 	vp[0] = 2.0f / (x1 - x0);
@@ -788,22 +798,34 @@ static void TestRoadLayoutChoice()
 		CHECK(def.roadConn == 0 && def.railConn == 0);
 		CHECK(tidy.connectionWidth[0] == 1.0f && tidy.connectionWidth[1] == 1.0f && !tidy.connectionLanes[0] &&
 		      !tidy.connectionLanes[1]);
-		const float wantC[7] = {1.0f, 1.25f, 1.5f, 1.75f, 1.0f, 1.5f, 1.75f};
+		// ticket 5853 (fork #119): 7, two lanes as wide as 5's with 4's gap; 0..6 keep 0807's lanes (kLaneHalf, kLaneCentre)
+		const float wantC[8] = {1.0f, 1.25f, 1.5f, 1.75f, 1.0f, 1.5f, 1.75f, 1.4f};
 		for(int layout = 1; layout <= 2; ++layout)
-			for(int vc = 0; vc <= 6; ++vc)
+			for(int vc = 0; vc <= 7; ++vc)
 			{
 				RoadLayoutChoice x;
 				x.layout = layout;
 				x.roadConn = vc;
-				x.railConn = 6 - vc;   // the two kinds separate
+				x.railConn = 7 - vc;   // the two kinds separate
 				std::string whyc;
 				CHECK(ValidRoadLayoutChoice(x, whyc));
 				const rx::LayoutOptions a = RoadStyleFor(x);
-				float w = 0;
+				float w = 0, lh = 0, lc = 0;
 				bool l = false;
 				ConnectionLookOf(vc, w, l);
-				CHECK(a.connectionWidth[0] == wantC[vc] && a.connectionWidth[1] == wantC[6 - vc] && a.connectionLanes[0] == (vc >= 4) &&
-				      a.connectionLanes[1] == (6 - vc >= 4) && w == wantC[vc] && l == (vc >= 4));
+				CHECK(a.connectionWidth[0] == wantC[vc] && a.connectionWidth[1] == wantC[7 - vc] && a.connectionLanes[0] == (vc >= 4) &&
+				      a.connectionLanes[1] == (7 - vc >= 4) && w == wantC[vc] && l == (vc >= 4));
+				ConnectionLookOf(vc, w, l, lh, lc);
+				CHECK(w == wantC[vc] && l == (vc >= 4) && a.connectionLaneHalf[0] == lh && a.connectionLaneCentre[0] == lc);
+				if(vc < 7)
+					CHECK(lh == rx::kLaneHalf && lc == rx::kLaneCentre);
+				else
+				{   // each lane 0.6 x the band's half width (5's: 1.5 x 0.4), the gap's half 0.2 x it (4's: 1 x (0.6 - 0.4))
+					CHECK(std::fabs(w * lh - 0.6f) < 1e-5f && std::fabs(w * (lc - lh) - 0.2f) < 1e-5f && std::fabs(lh + lc - 1.0f) < 1e-5f);
+				}
+				const int vr = 7 - vc;
+				CHECK(a.connectionLaneHalf[1] == (vr == 7 ? 3.0f / 7.0f : rx::kLaneHalf) &&
+				      a.connectionLaneCentre[1] == (vr == 7 ? 4.0f / 7.0f : rx::kLaneCentre));
 			}
 		{   // clamped (the parsers refuse these first)
 			float w = 0;
@@ -811,14 +833,14 @@ static void TestRoadLayoutChoice()
 			ConnectionLookOf(-1, w, l);
 			CHECK(w == 1.0f && !l);
 			ConnectionLookOf(9, w, l);
-			CHECK(w == 1.75f && l);
+			CHECK(w == 1.4f && l);   // 7 since ticket 5853
 		}
 		const struct
 		{
 			int road, rail;
 			const char* why;
-		} badc[] = {{7, 0, "road connection look 7 is not 0..6"}, {-1, 0, "road connection look -1"},
-		            {0, 7, "railroad connection look 7 is not 0..6"}, {0, -1, "railroad connection look -1"}};
+		} badc[] = {{8, 0, "road connection look 8 is not 0..7"}, {-1, 0, "road connection look -1"},
+		            {0, 8, "railroad connection look 8 is not 0..7"}, {0, -1, "railroad connection look -1"}};
 		for(const auto& b : badc)
 		{
 			RoadLayoutChoice x;
@@ -1099,7 +1121,7 @@ static void TestConnectionBranch()
 	CHECK(RoadMapFromTable(BranchTable(0), kBW, kBH, false, off));
 	CHECK(RoadMapFromTable(BranchTable(1), kBW, kBH, false, on));
 	CHECK(RoadMapFromTable(BranchTable(2), kBW, kBH, false, ref));
-	for(int look = 0; look <= 6; ++look)
+	for(int look = 0; look <= 7; ++look)   // 7: ticket 5853
 	{
 		RoadLayoutChoice c;
 		c.roadConn = look;
@@ -1128,7 +1150,8 @@ static void TestConnectionBranch()
 					continue;
 				float lo, hi;
 				PieceSpread(d, k, lo, hi);
-				const bool inLook = lanes ? lo > 0.5f * (rx::kLaneCentre - rx::kLaneHalf) * w : hi > 0.5f * (w + plainW);
+				const bool inLook = lanes ? lo > 0.5f * (rx::drawnLaneCentre(rx::kBandRoadTrade, o) - rx::drawnLaneHalf(rx::kBandRoadTrade, o)) * w
+				                          : hi > 0.5f * (w + plainW);
 				(inLook ? lookPieces : plainPieces)++;
 			}
 			// off: (4,4) and (5,4) are plain plots, so (3,4) and (6,4) end the connection there (their pieces stay in the
@@ -1171,7 +1194,7 @@ static void TestConnectionRungs()
 	rx::MapIn m;
 	CHECK(RoadMapFromTable(t, kBW, kBH, false, m));
 	for(int layout = 1; layout <= 2; ++layout)
-		for(int look = 1; look <= 6; ++look)
+		for(int look = 1; look <= 7; ++look)   // 7: ticket 5853
 		{
 			RoadLayoutChoice c;
 			c.layout = layout;
@@ -1215,7 +1238,8 @@ static void TestConnectionRungs()
 				++rungPieces;
 				float lo, hi;
 				PieceSpread(d, k, lo, hi);
-				if(lanes ? lo > 0.5f * (rx::kLaneCentre - rx::kLaneHalf) * w : hi > 0.5f * (w + plainW))
+				if(lanes ? lo > 0.5f * (rx::drawnLaneCentre(rx::kBandRoadTrade, o) - rx::drawnLaneHalf(rx::kBandRoadTrade, o)) * w
+				         : hi > 0.5f * (w + plainW))
 					++rungInLook;
 			}
 			if(rungInLook)
@@ -1479,6 +1503,104 @@ static void TestRiverEnds()
 	printf("ok   ticket 5763: river ends on the product's path (%d checks so far)\n", g_pass);
 }
 
+// Ticket 5851 (fork #103): a connection that goes on along a lake. TestRiverEnds' shapes with water west of E1 and E2 in
+// place of the river: a lake of 5 plots (under MIN_WATER_SIZE_FOR_OCEAN) marks the west shore of both ends, and under a
+// connection look their roads run on to it; the sea (the five western columns, 50 plots) marks nothing and the roads end
+// as before; at looks 0 nothing changes. The marks go through the span text and back.
+static void TestLakeShores()
+{
+	namespace rx = c5r::extras::roads;
+	const uint32_t W = 12, H = 10;
+	for(int sea = 0; sea < 2; ++sea)
+		for(int fog = 0; fog < 2; ++fog)
+			for(int look : {0, 1, 4, 6})
+			{
+				std::vector<SrvFeed::PlotRecord> t(W * H);
+				for(SrvFeed::PlotRecord& r : t)
+				{
+					memset(&r, 0, sizeof(r));
+					r.terrain = r.feature = r.route = r.owner = -1;
+					r.resource = r.improvement = -1;
+					r.improvementState = r.routeState = -1;
+					r.plotType = 2;   // land
+					r.fow = 3;
+					r.known = 3 | SrvFeed::kPlotKnownRiverEdges;
+				}
+				auto at = [&](int x, int y) -> SrvFeed::PlotRecord& { return t[(size_t)y * W + (size_t)x]; };
+				auto road = [&](int x, int y, int state) {
+					at(x, y).route = 0;
+					at(x, y).routeState = (int8_t)state;
+				};
+				road(7, 4, 0);   // the city
+				at(7, 4).flags |= 16;
+				road(6, 4, 6);   // K
+				road(5, 4, 6);   // E1
+				road(5, 5, 6);   // E2
+				if(sea)
+				{
+					for(int y = 0; y < (int)H; ++y)
+						for(int x = 0; x < 5; ++x)
+							at(x, y).plotType = 3;
+				}
+				else
+				{
+					const int lake[5][2] = {{4, 4}, {4, 5}, {3, 4}, {3, 5}, {4, 3}};
+					for(const auto& p : lake)
+						at(p[0], p[1]).plotType = 3;
+				}
+				if(fog)
+					at(3, 4).fow = 0;   // a lake plot not revealed: the body is the map's, as the DLL's
+				rx::MapIn m;
+				CHECK(RoadMapFromTable(t, W, H, false, m));
+				auto idx = [&](int x, int y) { return (size_t)y * W + (size_t)x; };
+				CHECK(((m.plots[idx(5, 4)].lake >> 3) & 1) == (sea ? 0 : 1));   // E1's west neighbour (4,4)
+				CHECK(((m.plots[idx(5, 5)].lake >> 3) & 1) == (sea ? 0 : 1));   // E2's west neighbour (4,5)
+				CHECK(m.plots[idx(6, 4)].lake == 0 && m.plots[idx(4, 4)].lake == 0);   // K is no shore; a lake plot has no mark
+				{   // the span text carries the marks
+					rx::MapIn back;
+					std::string why;
+					CHECK(ParseRoadSpanText(RoadSpanText(m), back, why));
+					bool same = back.plots.size() == m.plots.size();
+					for(size_t i = 0; same && i < m.plots.size(); ++i)
+						same = back.plots[i].lake == m.plots[i].lake && back.plots[i].river == m.plots[i].river &&
+						       back.plots[i].band == m.plots[i].band;
+					CHECK(same);
+				}
+				srvextras::RoadLayoutChoice ch;
+				ch.layout = 1;
+				ch.roadConn = look;
+				const rx::LayoutOptions o = RoadStyleFor(ch);
+				rx::Network n;
+				rx::RoadDecals d;
+				CHECK(rx::produce(m, o, n, d).ok());
+				for(int e = 0; e < 2; ++e)
+				{
+					const int x = 5, y = 4 + e;
+					float cx, cy, best = 1e9f;
+					rx::plotCentre(x, y, cx, cy);
+					for(size_t pc = 0; pc + 1 < d.lineStart.size(); ++pc)
+						for(uint32_t j = d.lineStart[pc]; d.owner[pc] == idx(x, y) && j < d.lineStart[pc + 1]; ++j)
+							if(!isnan(d.lines[2 * j]))   // the west edge's middle: 32 samples from the centre
+								best = (std::min)(best, hypotf(d.lines[2 * j] - (cx - 32.0f), d.lines[2 * j + 1] - cy * rx::kIsoY));
+					const bool want = !sea && look != 0;
+					const bool reaches = fabsf(best - o.riverGap) < 0.1f;
+					if(reaches != want)
+						printf("  5851 %s fog %d look %d: plot (%d,%d)'s road ends %.2f from the west edge\n", sea ? "sea" : "lake",
+						       fog, look, x, y, best);
+					CHECK(reaches == want);
+				}
+			}
+	{   // the span text's refusals
+		rx::MapIn m;
+		std::string why;
+		CHECK(ParseRoadSpanText("rl1 4 4 0 1 5:1:0:0:8", m, why) && m.plots[5].lake == 8 && m.plots[5].river == 0);
+		CHECK(!ParseRoadSpanText("rl1 4 4 0 1 5:1:0:0:0", m, why));    // a lake field of 0
+		CHECK(!ParseRoadSpanText("rl1 4 4 0 1 5:1:0:0:64", m, why));   // a seventh edge
+		CHECK(!ParseRoadSpanText("rl1 4 4 0 1 5:1:0:0", m, why));      // a river field of 0 without a lake field
+	}
+	printf("ok   ticket 5851: lake shores on the product's path (%d checks so far)\n", g_pass);
+}
+
 int main()
 {
 	TestBuild();
@@ -1491,6 +1613,7 @@ int main()
 	TestFortHubs();
 	TestRiverEdges();
 	TestRiverEnds();
+	TestLakeShores();
 #if defined(EXTRAS_TEST_INJECT_FAIL)
 	CHECK(false);   // the runner's negative: this build must fail
 #endif

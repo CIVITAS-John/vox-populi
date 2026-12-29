@@ -175,6 +175,9 @@ and per view writes 0xDA1AD0/0xDA1AD4 + 0xC*i, 0xDA1B00.., 0xDA1B30.., 0xDA1B60.
 0xDA1C00.. (rectangles and offsets from 0x57C0B0); it does **not** write g_View (0xDA1310) or g_Proj (0xDA12D0) in
 that path, so in Strategic View those keep the last 3D frame's values (stale) while g_NumViews means something else.
 A reader must test GVS+0x758 == 1 before using either. Other modes (not 1, not 2) skip both paths.*
+*Added 2026-12-19 (5806) [C]: the mode is switched by 0x5FBFF0 (called by 0x6ADAB0; from ToggleStrategicView 0x467BA0, 0x784640 and
+0x6A30C0). It also turns Quick Combat on for as long as the view is open (`ICvPreGame1::quickCombat`, `setQuickCombat`) and puts the old value
+back on leaving. The world update 0x6FBA80 and the fight loop 0x774FE0 run on in mode 2: `route-s-outer-bound.md` 14.1.*
 
 ## 5. Conversions and picking
 

@@ -270,6 +270,7 @@ class TestSuites(Base):
 STEP2 = HERE.parent / 'evidence' / '5381' / 'vp548' / 'step2'
 
 
+@unittest.skipUnless(STEP2.is_dir(), "an export: the 5.4.8 line's model scripts (tools/release/evidence/5381): not exported")
 class TestModelScripts(unittest.TestCase):
     """The 5.4.8 line's model scripts call the tool in the right place (a static check: they need a real cut)."""
 

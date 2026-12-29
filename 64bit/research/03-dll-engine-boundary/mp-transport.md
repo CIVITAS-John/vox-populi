@@ -163,8 +163,181 @@ a mid-game save.
 What this means for netshape's profiles [I]: `blackout` (20 s) lies on the limit, so it can end either way; 5 s should
 pass, and 90 s should drop the player. The live pauses decide it.
 
-## 6. Not verified
+## 6. The LOCAL NETWORK route against the INTERNET route (2026-12-18)
 
+Read by lead-5393 in the front-end scripts of a VP 5.5.1 modpack test copy (`c5h-551-mpk`: `MultiplayerSelect.lua`,
+`Lobby.lua`, `MPGameSetupScreen.lua`, `JoiningRoom.lua`, the modpack's `StagingRoom.lua` and `.xml`) [C, the scripts]. What the EXE does
+below these calls was not read.
+
+| | INTERNET | LOCAL NETWORK |
+|---|---|---|
+| menu button | greyed while `Network.IsConnectedToSteam()` is false | never greyed by a script |
+| game type, defaults | network multiplayer, `ResetMultiplayerOptions()` | the same two calls |
+| lobby, list | `InitInternetLobby`, `RefreshInternetGameList` | `InitLanLobby`, `RefreshLANGameList` |
+| host | `HostInternetGame` | `HostLANGame` |
+| join | `JoinMultiplayerGame(serverID)` | the same call |
+| "Private Game" box, Invite button | shown | hidden |
+| content and version refusals | `JoiningRoom.lua`: missing DLC or mods, `PlayerVersionMismatchEvent` | the same handlers, no branch by route |
+
+- **The checks a player sees are the same** [C, the scripts]; that the EXE raises them alike on both routes is [I]. Neither route
+  compares a hash of the mods or of VP64's build in these scripts: that is the setup fingerprint's work (T6a).
+- **LOCAL NETWORK does not need the menu's Steam connection** [C]. Whether the EXE can host and join there while the Steam client
+  is offline is not known [I]; by its imports its LAN games use Steam's game-server interfaces
+  (`multi-client-on-one-machine.md` 5.3), so a running client stays a premise. **Seen 2026-12-18** [L, 6.2]: the laptop's game
+  said it was not connected to Steam and its LOCAL NETWORK staging room still opened; whether others can see such a game is open.
+  **A joiner does not need it** [L, 6.3]: the same laptop, again `connected to Steam false`, found oldpc's game, joined and played turn 1.
+- **Not on the public list** [I]: the host calls `HostLANGame` and the joiner `RefreshLANGameList`. Not measured. For a standard
+  LAN game `Lobby.lua` still calls `SetMultiplayerGameListType(LIST_LOBBIES, SEARCH_INTERNET)`, so the name of the call does not prove it.
+- **It works between two machines with oldpc as the host** [L, 6.3, 2026-12-18] (corrected; this line read "It has never worked here").
+  With the laptop as the host the joiner did not see the game (6.2); two tries between two copies on one machine ended in `JoinRoomFailed ... Error Code: 0`
+  (`mp-fault-causes.md` MP6, ticket 5446), not on Valve's `steam_api.dll`.
+- **Between oldpc and the laptop** the firewall blocks neither copy on the active profile and oldpc reaches the laptop over the
+  home network [L, `multi-client-on-one-machine.md` 13.14 and `quiet-testbed.md`]; that the game's LAN search passes their
+  Wi-Fi is [I].
+- **Click points** [L at 2554x1411, 0864 and 0915; C, the layout files, 5741]: both follow the window height. LOCAL NETWORK: the
+  panel hangs 32 px under the centre, its 45 px buttons start 54 px under its top. The install has two such screens: the
+  base game's panel is 480 px high (the button's middle 86 px above the centre), the first expansion's 504 px (98 px). The
+  game showed the 480 px one on a VP 5.5.1 modpack copy [L, the picture of job `20261218-060513-93ca`]; run_pair clicks 92 px
+  above, inside both, and the click opened LOCAL NETWORK on both machines [L]. Fill with AI is the third
+  button of the bottom row, 50 px left of the centre and 32 px above the bottom edge; on INTERNET the Invite button stands
+  before it and it is 107 px right.
+- A LOCAL NETWORK pair proves nothing about Steam's lobby list, its peer-to-peer link or NAT.
+
+### 6.1 A two-machine pair on LOCAL NETWORK: what run_pair waits for (ticket 5741, 2026-12-18; run live as a whole in 6.3)
+
+`run_pair.py --role host|join --route lan` (the default stays `internet`). No step waits for a line of `net_connection_debug.log`:
+on LAN the host's holds only the list's `GAMELISTUPDATE_CLEAR` and `_COMPLETE`, no `I am also the host` [L, 6.2].
+
+| Step | Sign | Where it comes from | Seen live? |
+|---|---|---|---|
+| the MULTIPLAYER screen is open | `vp64 run_pair: steam connected true or false` in `Lua.log` | our print in the copy's `MultiplayerSelect.lua` | yes, both answers (6.2, 6.3) |
+| the host's game is named | `vp64 run_pair: game name N` | our print in `MPGameSetupScreen.lua`, the line before `HostLANGame` | on both routes |
+| the host's lobby is up | the host's own `Net RECV (0) :NetRegister` in `net_message_debug.log` | the EXE | on INTERNET (5545, 12-17, 0.17 s before `I am also the host`) and on LAN (6.2) |
+| the joiner sees the game | `vp64 run_pair: listing N 1 of M` | our print in `Lobby.lua` | on LAN `1 of 1` (6.3), `0 of 0` (6.2); on INTERNET not between two machines |
+| a joiner is in the room, on the host | `Net RECV (1) :NetRegister` (any id but 0) | the EXE | on INTERNET with a stranger (5545, 12-17); on LAN (6.3) |
+| the joiner is in the room, on the joiner | `Net RECV (0) :NetRegister` after Join Game | the EXE | on LAN, 0.08 s after the joining screen opened (6.3) |
+| the joiner's staging screen | `vp64 run_pair: join connection complete`, waited for 30 s at most, then Ready anyway | our print in `JoiningRoom.lua` | yes, 1.4 s after the joining screen opened (6.3) |
+| both are in the game, the turn | the Lua channel: network game, active turn, turn number | as on INTERNET | one machine (5429); between two (6.3) |
+| the joiner has left | the host's game counts 0 other connected humans (`Network.IsPlayerConnected`), or `Connection closed with` | the game's Lua | yes, 18 s after turn 1 (6.3) |
+
+- **A missing NetRegister fails the step and is no proof that the lobby or the join failed** (lead-5393's decision): the picture and
+  both logs decide. The INTERNET lines are counted if they come (pair.json `lan.signs`), so the first run shows the LAN form.
+- **Who entered** [C]: a connection request with a readable account that is not the expected one ends the host, as on INTERNET.
+  More peers than expected end it too. One that cannot be read is counted (`lan.peer_requests`), its form kept without its content
+  (`lan.unreadable_forms`), and the run goes on; the peer counts as the joiner only when the
+  joiner's own run was in the staging room, which `twomachine.py` checks (exit 43 otherwise, and when the two routes differ).
+- **The Steam answer** is recorded on both sides and ends only an INTERNET run.
+
+**What a failed join leaves** (for ticket 5446). The game has four ways to end a join, and three of them show the same popup
+text, "Error joining multiplayer session." [C, `JoiningRoom.lua`]: the room could not be joined (with an error number; only
+"missing resources" and "room full" have texts of their own), the connection to the host failed, the game was abandoned (kicked
+and full have their own texts), a version mismatch (own text). So the popup alone cannot tell which it was. On `--route lan` the copy's `JoiningRoom.lua` prints each event
+(pair/lantrace.py, changed and put back by hash); the side ends about 2 s after the first bad one, with nothing more pressed,
+and pair.json holds `lan.join_error` (event, popup, the `JoinRoomFailed` line, seconds since the joining screen
+opened on Join Game's click: `Lua.log` and the network logs share one clock [L, 5545's host logs]), `lan.join_events`, and
+`lan.net_state`: the game's open ports and the adapters' kind and speed at the main menu, with the lobby up or before Join Game, and at the
+failure. `inst-<copy>/endpoints.jsonl` has every port of the game that opened or closed, twice a second. No address, account or
+name is written into these; the logs themselves hold names and stay in the job folders.
+
+### 6.2 The first LOCAL NETWORK pair between two machines: the joiner saw no game (2026-12-18)
+
+TB_GRANT 5741-L1, one try, the 0.1b8h2 product on VP 5.5.1 (modpack copies), Valve's `steam_api.dll`, both windows visible. Host:
+laptop `tb1-551mpk`, job `20261218-060048-574c`; joiner: oldpc `tb2-551mpk`, job `20261218-060513-93ca`.
+
+- **The host was up** [L]: its game was named, its own NetRegister came 0.016 s later, and its picture shows the staging room with
+  that name. From then to the end, 15 min, its game held UDP ports **62056 and 62900** and 27 ports of the ephemeral range open.
+- **The joiner asked and got nothing** [L]: LOCAL NETWORK GAMES was open and its list empty, `0 of 0`, on all 18 requests over 7 min.
+  For each request the game opens one ephemeral UDP port, keeps it about 2 s and writes `GAMELISTUPDATE_COMPLETE` 2.0 s after `_CLEAR`.
+  Between requests it has no UDP port.
+- **So nobody joined**: the host counted no peer and logged no connection request; oldpc was never in a room, by its own log [L].
+  MP6's `JoinRoomFailed` was not reached, so this run says nothing about it.
+- The host's game said `connected to Steam false`, the joiner's `true` [L]. The firewall is no candidate by the read of 2026-12-17
+  (`multi-client-on-one-machine.md` 13.14); it was not read again.
+
+**The cause is not proven; the first suspect is oldpc's adapter choice** (UDP test below; corrected 2026-12-18, this read "none
+tested"). The candidates: (a) the search does not reach the laptop, because it leaves oldpc by another adapter than the Wi-Fi: likely
+[I]; that the access point does not pass broadcasts is out [L]; (b) the search arrives and the host does not answer, because its game is
+not connected to Steam: not tested; (c) the search goes to other ports than the host's two: **out** [L, 6.3: a host holding the same two
+ports was found]. On one machine the list did show the game (0864), but with another `steam_api.dll`.
+
+**UDP test without a game** (ticket 5744, TB_GRANT 5744-U1, 2026-12-18 06:52-07:00 EST; our own program, 50 packets per kind and port;
+`server/evidence/5744/`, the meaning of each outcome committed before the first packet).
+
+| sent as | oldpc to laptop, five ports, two runs of 250 | laptop to oldpc, one port, one run of 50 |
+|---|---|---|
+| limited broadcast, unbound socket | **0 and 0** | 39 |
+| limited broadcast, bound to the Wi-Fi's address | 247 and 238 | 32 |
+| limited broadcast, bound to either of oldpc's other two adapters | 0 and 0 each | (the laptop has only its Wi-Fi) |
+| the Wi-Fi subnet's broadcast | 246 and 246 | 41 |
+| the other machine's address (the control) | 246 and 244 | 50 |
+
+- **Why the plain broadcast is lost on oldpc** [L]: three adapters are up: the Wi-Fi, one with a link-local address and one in another
+  private /24 without a gateway. `route print -4` has a line for 255.255.255.255 on each, the two others at metric 281, the Wi-Fi at 311;
+  the lower wins. Windows gave the unbound socket the address of the private /24 one, and the Wi-Fi counted no broadcast byte out.
+- **The home network passes broadcasts both ways** [L], with about a quarter lost from the laptop to oldpc (112 of 150 arrived; not explained).
+- **62056 and 62900 are as open as the other ports** (47440, 27015, 27031) [L]; the laptop's answers came back to oldpc's sending port.
+- **The game's 18 searches each used a UDP socket on 0.0.0.0** [L, 5741's `endpoints.jsonl`], the form of the unbound kind.
+- **Not shown**: where the game sends. A socket on 0.0.0.0 can also send to the Wi-Fi subnet's broadcast, and that arrives. Nor
+  anything on (b), on the port the search asks, or on the join after the list.
+
+**The next pair: swap the roles**, oldpc hosts and the laptop joins (run the same day and passed: 6.3). The laptop has one adapter, and its plain broadcast reaches
+oldpc [L]; oldpc's game was the one connected to Steam (above), and its firewall allows `tb2-551mpk` inbound on the active
+profile [L, read again 2026-12-18]. That takes (a) and (b) out with no setting changed. Beside it, `lanudp.py listen` on oldpc
+records the Wi-Fi's incoming broadcast bytes per second: a burst at the joiner's requests means the search arrived, and an empty list then
+points at the host's answer or at (c). The laptop's Steam client (5742) is not needed for the list by this reasoning (nor for the
+join: 6.3).
+
+Commands, under a grant, from the worktree root, about 1 min a direction (the listener ends itself):
+`GRANT=.. HOST=oldpc|laptop bash server/evidence/5744/submit5744.sh survey` (read only), then `... HOST=laptop ... listen 47440,62056,62900`
+and, once its log says `listening`, `... HOST=oldpc ... send 47440,62056,62900`. To listen on oldpc use port 27031 only: an existing rule
+lets any program receive there, and none names the testbed's Python.
+
+### 6.3 The roles swapped: oldpc hosts, the laptop joins, both play turn 1 (2026-12-18)
+
+TB_GRANT 5545-S1, one try, the product, copies and library of 6.2, both windows visible. Host: oldpc `tb2-551mpk`, job
+`20261218-073720-8084`; joiner: laptop `tb1-551mpk`, job `20261218-074018-0997`. Both exit 0, `twomachine.py` PASS on `gamesigns`.
+The meaning of each outcome was committed before the host started (`server/evidence/5545/acceptance.txt`, S2: outcome A).
+
+| Step [L] | Host (oldpc) | Joiner (laptop) |
+|---|---|---|
+| the game's Steam connection | true | **false** |
+| the list | - | 3 searches: 1 of 1 after 0.16 s, 0 of 0, 1 of 1 after 0.11 s |
+| the join | its log has the joiner's NetRegister, no request line | joining screen, host connected 0.09 s later, complete 1.4 s later |
+| Ready, start | Fill with AI and Ready pressed, countdown seen | Ready pressed, countdown seen |
+| in the game, then turn 1 | 25 s after Ready, then 70 s | 26 s, then 68 s (both sent the end of turn twice) |
+| the end | saw the joiner leave after 18 s, left by the game's own exit | left first by the game's own exit |
+
+- **Ports** [L]: the host held UDP **62056 and 62900** from its lobby to its exit and no other; each search of the joiner used one ephemeral UDP
+  port for 2 s; from Join Game on the joiner held 62056. The host names itself `0.0.0.0:62056` in its introduction to the joiner.
+- **What a search is on the wire** [L, the adapters' counters four times a second, `server/evidence/5545/swap/`]: the laptop sent exactly 100
+  broadcast packets of 50 bytes within a quarter second at each of the 3 searches, and broadcast in no other reading but one of the 10 min.
+  oldpc's Wi-Fi counted 98, about 93 and 98 of them, and its UDP counter "no such port" rose by 96, 92 and 96 in the same seconds.
+  So two of the packets found an open port in the first and third search, one or two in the second, which stayed empty. That the
+  hundred are 100 different ports, the host's two among them, is [I].
+- **So the game's search is a broadcast** [L], which fits candidate (a) of 6.2: oldpc's plain broadcasts leave by another adapter. It does
+  not prove it: oldpc's own searches were not counted. Candidate (c) is out [L]. Candidate (b), a host not connected to Steam that
+  does not answer, is still open: here the host was connected.
+- **One of three searches found nothing** although about 93 of its 100 packets arrived: one empty list is no proof that a game is not
+  there. Refresh again. Whether the question or the answer was lost is not known.
+- **`JoinRoomFailed` (MP6, ticket 5446) did not occur** in this one join between two machines on Valve's library.
+- **Who entered** [L]: on LAN the host logs no connection request, so the account check had nothing to compare. The game's name, the
+  joiner's own log and the count of one peer agree.
+- **Firewall** [L, read before the pair]: oldpc's active profile is Private, on; an inbound rule "Sid Meier's Civilization V" (Allow, Private, UDP
+  and TCP, any port) names `tb2-551mpk`'s EXE. Nothing was changed, and no prompt shows in the pictures of the game's window.
+- **The two turn-1 autosaves are not byte-equal** [L], read for information only: the pregame part has 14,233 and 13,950 bytes; the body has the same
+  length and 13,347 differing bytes in 5,057 runs outside `savediff`'s masks, most of 1 to 4 bytes. The game itself reported no
+  out-of-sync and no random-number mismatch. This is `savediff`'s first use between two machines; every one is
+  named since 5749: local or never-set fields, no sign of a desync ([mp-oracles.md](mp-oracles.md) 2.9). `stats.db` was not collected, so nothing is said about it.
+
+**For players** [I, from 6.2 and 6.3]: on a computer with several network adapters (VPN, virtual machines, a second cable) a LOCAL NETWORK list can stay empty
+because the search leaves by the wrong one; let that computer host and the other one join.
+
+**For a two-machine test**: oldpc hosts, the laptop joins. Commands: runbook 3.20g. If the joiner fails, `submit5545.sh stop-pair` ends
+the waiting host through run_pair's own stop file (not needed and so not run live).
+
+## 7. Not verified
+
+- 6.3 is one game of one turn: nothing about a longer game, a third player, INTERNET, or oldpc as the LAN joiner.
 - Anything in section 1, every stock number, and the pauses of 5, 20 and 90 s.
 - That an unlogged slice costs one message in each direction (section 2).
 - That VP 5.5.1 and 0.1b8 behave like 0.1b6h1 on VP 5.5.

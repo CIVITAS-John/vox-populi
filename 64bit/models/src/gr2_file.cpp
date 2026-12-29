@@ -4,6 +4,7 @@
 // as reference only by 9012) and as 9012's gr2read.py.
 #include "c5models/gr2.h"
 
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -69,16 +70,18 @@ static bool known_type(uint32_t t) { return t >= 1 && t <= 22 && t != 6; }
 
 // ------------------------------------------------------------------------------------------------ CRC-32 (zlib)
 uint32_t crc32(const uint8_t* p, size_t n, uint32_t crc) {
-    static uint32_t table[256];
-    static bool init = false;
-    if (!init) {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
+    struct Table {
+        uint32_t v[256];
+        Table() {
+            for (uint32_t i = 0; i < 256; ++i) {
+                uint32_t c = i;
+                for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                v[i] = c;
+            }
         }
-        init = true;
-    }
+    };
+    static const Table t;  // filled once, by whichever thread reads a model first (ticket 5801: several threads read models)
+    const uint32_t* const table = t.v;
     crc = ~crc;
     for (size_t i = 0; i < n; ++i) crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
     return ~crc;
@@ -220,7 +223,20 @@ bool StringDatabase::add_gsd(const uint8_t* data, size_t size, Error* err) {
 // ------------------------------------------------------------------------------------------------ RawFile
 static uint64_t key(Addr a) { return ((uint64_t)a.sec << 32) | a.off; }
 
+static std::atomic<uint64_t> g_loads(0);
+uint64_t RawFile::loads() { return g_loads.load(); }
+
+void RawFile::as_loaded() {
+    types_.clear();
+    unresolved_.clear();
+    visited_.clear();
+    visited_n_ = 0;
+    type_depth_ = 0;
+    stats_.built_bytes = stats_.read_steps = 0;
+}
+
 bool RawFile::load(const uint8_t* data, size_t size, const StringDatabase* strings, Error* err) {
+    ++g_loads;
     *this = RawFile();
     strings_ = strings;
     if (!parse_header(data, size, h_, err)) return false;

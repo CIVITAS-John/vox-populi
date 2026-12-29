@@ -143,8 +143,8 @@ Its fifth window shot came 7.35 s after the fourth (+6.99 -> +14.34 s after the 
 same eight shots, ran 5.67-6.84 s (the stock route's m1: 6.37 s). A PrintWindow call that waits behind the game's
 window thread for seconds holds that thread's frames back; the combat's clock is advanced by the frame time (combat-
 choreography.md 4.2), and 11.84 s is about the case's normal 5-6 s plus the 7.35 s gap, which fits a clock that does
-not credit such a long frame in full. That the step is clamped was not read in the code [I]; what would confirm it:
-one combat with a deliberate multi-second stall of the window thread and its End - Run. Shots on the product route
+not credit such a long frame in full. *The clamp was read 2026-12-18 by 5786 [C]: at most 0.2 s a frame
+([frame-time.md](frame-time.md)).* Not made live: one combat with a deliberate multi-second stall of the window thread and its End - Run. Shots on the product route
 often took 1-7 s instead of 0.5 s (p-k1, p-r1, p-c1, p-w2 too, without a long combat); the order -> Run latency was
 also higher there (up to 3.29 s, p-k1). A player whose game hitches during a combat would see the same: the combat
 pauses with the frame and finishes afterwards.

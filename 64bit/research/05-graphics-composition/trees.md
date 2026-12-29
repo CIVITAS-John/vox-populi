@@ -1264,6 +1264,44 @@ generation the residency does not skip (or raise the tiles another way); this mo
   marks its tiles at the load, 12.4); 9.6's "4552 shadows" line (done, 12.3-12.4); terrain-decals.md 1.2's "/ width"
   (12.1); terrain-decals.md 14.6's "Named follow-up, no id yet" for the tree shadows (this ticket).
 
+### 12.7 A new load's plot table before its field (ticket 5837, impl-5837, 2026-12-19)
+
+**The report.** live-options.md 6.13: a Huge save loaded after a Tiny one in one game process wrote 192 lines `LOUD:
+forest: plot X,Y: no Tree_Shadow decal made ahead: BadLayout: shadowDecal: plot (X, Y) lies outside the world rectangle`
+(and one `LOUD: forest: 53 plots gave no decal for the load's tile marks`), under the load's screen, before the field.
+
+**Only the log was loud** `[L]`, 6.13's render.log (`C:/c5-64bit-work/5732r/slot/inst-c5h-551-b/logs-repair/VP64/run/
+20261219-104943-48708-1/render.log`, outside git): the Huge table at 10:57:20.348 (`584 records from the plot table
+(128x80, generation 4) after a new snapshot`), the lines from 10:57:20.356 to 10:57:29.496, the Huge field at
+10:57:36.543; at 10:57:37.127 `584 plots with drawn trees, 1667 tiles marked` and 584 decals made ahead. The next load of
+the same Huge save (Huge after Huge) has 584 plots and 1668 marks (the layouts are random per load). No forest LOUD line
+after the field; `shadow_err` stays at 245 = 192 + 53 to the end of the run. `[C]` `makeLayouts` at a new load's field
+clears the marks, drops every decal and applies every record on the new grid, so nothing of the early apply survives it.
+
+**The cause** `[C]`. The DLL's plot table of a load comes some seconds before the EXE's field (16 s on Tiny -> Huge, about
+4-5 s at a reload of the same map in the same run). `readTable` applied it at once on the last load's grid: `loadMarks`
+built every record there, and every refresh pass of the decals made ahead (5243; the new load's cut tap moves several
+times before the field, `aheadRestart("a cut change")`) built them again. A plot past the old map lies outside the old
+world rectangle: one LOUD line per plot (the text differs per plot, so `loudDue` lets each through). A plot inside it got a
+decal of the old heights, merged into the decal sets of the load's screen and thrown away at the field. The farm decals'
+form of the same order (the other way round) is live-options.md 6.12 and 5732's `farmRejoinStep`.
+
+**The fix** `[C, tests]`. `ForestScene::applyAll` and `applyPlot` apply a table only when it fits the scene's field
+(`heightfield::gridFitsMap`: the DLL's plots plus the EXE's margin, 5093 / 5850; the rule the fog, the wonders and the
+visible outline already wait on). A table that does not fit waits: the last load's trees are dropped (as before), no record
+of the new one is made, built, marked or made ahead, and one plain line per table and field says so: `forest: the plot
+table (WxH, generation G) is not of the field's map (grid ..., load N): a new load's table ahead of its field; its records
+wait for that field (ticket 5837)`. The field's `makeLayouts` applies it then. A decal that fails while the table fits its
+field stays LOUD: the one line that matters. A reload of a map of the same size is not held (the table fits the old field)
+and behaves as before; the work it does on the old field before the field is wasted, as before, and harmless.
+Counter: `ForestScene::tablesHeld` (tests; not in the 1 s line).
+
+**Proof** `[C]`: `server/tests/render/forest/test_forest_scene.cpp` case `bigger_table_before_field` (8x6, then a 16x10
+table, a record's add past the old width and a refresh pass before its 16x14 field, then the field: every record, decal and
+mark of the bigger map, the same counts as a scene that only had it; then back to 8x6 the same way; no LOUD line). On main
+e50591112's sources it FAILS with 48 LOUD lines of the live form; with the fix 36 of 36 cases pass
+(`server/evidence/5837/acceptance.txt`, 2026-12-19). Not verified live with the fix (no game run).
+
 ## 13. The scene as built (ticket 4554)
 
 Worker W4 of epic 0431, 2026-11-16 15:12-16:00 EST and (item 2, the shadow seam and the header clash) 16:00-16:13 EST, branch `task-4554-forest-scene` (from `epic-0431-trees` 56a5823d).

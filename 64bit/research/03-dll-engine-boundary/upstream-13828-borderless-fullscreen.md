@@ -309,8 +309,9 @@ With B each of these needs the new size; with A they stay valid:
 
 5400 saw the EXE's own window-mode set (from the PR's Lua re-apply at the first main menu) move the window from the
 park (`winapi.park`: left of every monitor) to (0,0) of the primary monitor. In `--mode cloak` (default) the window
-stays DWM-cloaked, so nothing shows and no focus is taken; in `--mode offscreen` (uncloaked on purpose) it would
-appear on the owner's screen.
+stays DWM-cloaked, so nothing shows and no focus is taken; in `--mode offscreen` it was uncloaked on purpose and would
+appear on the owner's screen (correction, MC 2026-12-17: since 5689 offscreen on the workstation stays cloaked from
+creation to exit; only off the workstation is the window uncloaked, after the park; run-and-drive-the-game.md 7.2 item 5).
 - `tools/harness/launch.py` `keep_parked(inst, settle_s)` re-parks only for `--settle` seconds after the launch; the
   re-apply comes at the first main menu, usually later. **Change:** `check_launchable` refuses `--mode offscreen` for a
   "ticked" modpack instance on the workstation ("use cloak"), like the `FullScreen` refusal of 0915 (3 lines, with

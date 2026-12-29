@@ -10,8 +10,10 @@ STATIC (always): for every `params.X = r_.m_Y;` at the server's one CombatParams
 chain the product's value takes: AnimRunner::m_Y's default (srv_units_anim.h) <- its setter <- the UnitsOptions field F
 srv_units_scene.cpp passes (`->setZ(m_opt.F)`) <- F's default (srv_units_scene.h) <- the host's `o.unitsOpt.F = g_W != 0`
 and g_W's initial value and resets (srv_render_host.cpp), or the [Extras] row's default (options/src/vp64_options.cpp)
-when the host reads g_W from an extra. FAIL when the layers disagree (the product's value is then not one value), when a
-link of the chain cannot be parsed (named), when a CombatParams bool the server sets is not in the `r_.m_Y` form, when the
+when the host reads g_W from an extra; a field in NO_HOST (a switch with no host key by design) ends the chain at its
+UnitsOptions default and FAILs if the host sets it after all (ticket 5655). FAIL when the layers disagree (the
+product's value is then not one value), when a link of the chain cannot be parsed (named), when a CombatParams bool
+the server sets is not in the `r_.m_Y` form, when the
 server has a second CombatParams site, or when trigger_scene.cpp lacks `player.params.X = L;` (or `sw.X = L;` in
 its fillSwitches) with a --product line
 `L = prod.F;` (the field the server uses). The switches whose trigger_scene default arm (the library's, combat.h) differs
@@ -38,6 +40,11 @@ OPTS = 'options/src/vp64_options.cpp'
 LIB = 'render/include/c5r/unitanim/combat.h'
 TS = 'server/tests/effects/trigger_scene.cpp'
 B = {'true': True, 'false': False}
+# Ticket 5655 (2026-12-16): UnitsOptions fields with no host key by design; the product's value is the field's default.
+# A field listed here that srv_render_host.cpp sets after all is a FAIL (take it out of the list; the full walk applies).
+NO_HOST = {
+    'strikerOwnTarget': '5596: no host key, bundle key or env var (srv_units_anim.h setStrikerOwnTarget)',
+}
 
 
 def read(rel):
@@ -99,6 +106,11 @@ def walk():
                     % (SCENE_H, field), problems)
             if d is not None:
                 vals['UnitsOptions::%s' % field] = B[d]
+        if field in NO_HOST:
+            if re.search(r'\bunitsOpt\.%s\b' % re.escape(field), host):
+                problems.append('%s: UnitsOptions::%s is in NO_HOST (%s) but the host sets it: take it out of NO_HOST'
+                                % (HOST, field, NO_HOST[field]))
+        elif field:
             g = one(r'\bo\.unitsOpt\.%s\s*=\s*(g_[A-Za-z0-9_]+)\s*!=\s*0\s*;' % re.escape(field), host,
                     '%s o.unitsOpt.%s = g_W != 0' % (HOST, field), problems)
             if g:

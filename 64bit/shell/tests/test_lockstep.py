@@ -600,6 +600,15 @@ def exact_counts(lrun):
     return ls, {k: int(sum(d[k] for d in ls)) for k in ("hung_ends", "dead_ends", "giveups", "older", "exact")}
 
 
+def wait_served(log, timeout_s=30):
+    """Wait until ring_producer.exe serves the section. Under ASan it can need longer to start than the host, and every exact
+    frame before it counts as a dead end ("frame section magic 0 (not started or stopped)"; 5 to 145 of them, 2026-12-20)."""
+    t0 = time.time()
+    while not (log.exists() and "ring sink: open on" in log.read_text(errors="replace")):
+        assert time.time() - t0 < timeout_s, "the stand-in server did not open the section in %d s" % timeout_s
+        time.sleep(0.05)
+
+
 def hung_lines(lines):
     return [ln for ln in lines if "LOUD: lockstep: the server is HUNG" in ln]
 
@@ -950,8 +959,8 @@ def hold_start(rows):
 def test_exact_held_frames_are_not_waited_for(lrun):
     """Ticket 0691 (MC #11169), the REGRESSION test of the live load deadlock (design 3.2): the server holds a frame until
     the EXE has presented 40 more frames and reports the hold (vp_frame.h heldFrameId / holdReasons). The composite does
-    not wait for a held frame: each one is a held_skip (one LOUD line with the reason bits, kind held, no frame taken: no
-    server world, never an older one), the EXE presents on, the server draws again and the frames after it are exact; no
+    not wait for a held frame: each one is a held_skip (counted, kind held, no frame taken: no server world, never an older
+    one; ticket 5947: in play, so LOUD at the first held frame, with the reason bits, and then once a second), the EXE presents on, the server draws again and the frames after it are exact; no
     hung end, no proxy call, no fault. On the head before the fix (2026-11-23, 4b1936ea9) the first held frame waited for
     lockstep_hung_ms (3000 here) and took the hung route (hung_ends 1), as the live load did after 30 s."""
     lrun.set_ini(**dict(INI_EXACT, lockstep_hung_ms="3000", hung_sink_test="1"))
@@ -977,10 +986,12 @@ def test_exact_held_frames_are_not_waited_for(lrun):
     timing_record("held frame wait ms", sorted(waits), held=len(held))
     assert not waits or max(waits) < LATE_FAR_MS, sorted(waits)[-3:]   # no wait until the hung limit
     loud = held_lines(lines)
-    assert len(loud) == len(held), (len(loud), len(held))
-    assert all("reasons 0x80000001 fog-no-table test" in ln for ln in loud), loud[:2]
+    ended = [ln for ln in lines if "lockstep: held run ended at frame" in ln]
+    assert len(ended) == 1, ended
+    assert "(held run: 1 frames, 0 ms counted" in loud[0] and len(loud) <= 2 + held_end_numbers(ended[0])[1] // 1000, (loud, ended)
+    assert all("reasons 0x80000001 fog-no-table test" in ln and "; in play (ticket 5947)" in ln for ln in loud), loud[:2]
+    assert "reasons 0x80000001 fog-no-table test; reported above" in ended[0], ended
     assert int(sum(d["held_skip"] for d in ls)) == len(held) and int(sum(d["held_faults"] for d in ls)) == 0
-    assert any("lockstep: held run ended at frame" in ln for ln in lines)
     after = uv[i1 + 1:]
     assert len(after) > 50 and all(x["kind"] == EXACT and x["taken_f"] == x["pub_f"] for x in after), (len(after), [x for x in after if x["kind"] != EXACT][:2])
     before = uv[10:i0]
@@ -1025,7 +1036,75 @@ def test_exact_stuck_hold_takes_the_failure_route_once(lrun):
     assert i0 is not None
     rest = uv[i0:]
     assert len(rest) > 100 and all(x["kind"] == HELD and x["taken_f"] == 0 for x in rest), (len(rest), [x for x in rest if x["kind"] != HELD][:2])
-    assert held_lines(lines)
+    assert 5 <= len(held_lines(lines)) <= 10, len(held_lines(lines))   # ticket 5947: once a second, not once a frame
+
+
+# Ticket 5947: the hold before a load's first server frame. The stand-in holds its first camera, so no frame of this load was
+# drawn from the server yet; its reasons are the fog's, whose bound is 3 s (lk_quiet.h kFogHoldMs).
+def load_hold_run(lrun, *server_extra, seconds, **ini):
+    lrun.set_ini(**dict(INI_EXACT, **ini))
+    until = lrun.dir / "hold.until"
+    lrun.start_lockstep_server("--hold-for-exe", "1,-1", "--hold-until", str(until), *server_extra, seconds=SERVER_S)
+    lrun.start_host(*HOST, "--fake-cam-pan", "400", seconds=seconds)
+    lrun.wait_log(r"lsprobe: hook ENABLED", timeout_s=HOOK_COMMIT_WAIT_S)
+    return until
+
+
+def test_load_hold_within_its_bound_is_one_quiet_line(lrun):
+    """Ticket 5947: the hold of a load's first frames ends within its bound: no LOUD line, one line at its end with its length
+    and reasons; every held frame still counted. Before the ticket: one LOUD line for each held frame."""
+    until = load_hold_run(lrun, seconds=5)
+    time.sleep(1.2)
+    until.write_text("clear")
+    lrun.wait_log(r"lockstep: held run ended at frame", timeout_s=10)
+    lines = lrun.finish()
+    assert not [ln for ln in lines if "LOUD" in ln and "lockstep" in ln], held_lines(lines)[:3]
+    ended = [ln for ln in lines if "lockstep: held run ended at frame" in ln]
+    assert len(ended) == 1 and "reasons 0x80000001 fog-no-table test; a map load's ordinary hold (ticket 5947)" in ended[0], ended
+    frames, counted, _, _ = held_end_numbers(ended[0])
+    assert frames > 10 and 500 < counted < 3000, ended[0]
+    ls, _ = exact_counts(lrun)
+    assert int(sum(d["held_skip"] for d in ls)) >= frames, ended[0]
+
+
+def test_load_without_its_first_server_frame_is_loud(lrun):
+    """Ticket 5947: the same hold for 5.5 s: quiet up to 3 s, then LOUD, once a second."""
+    until = load_hold_run(lrun, seconds=10)
+    time.sleep(5.5)
+    until.write_text("clear")
+    lrun.wait_log(r"lockstep: held run ended at frame", timeout_s=10)
+    lines = lrun.finish()
+    loud = held_lines(lines)
+    assert 2 <= len(loud) <= 6 and all("without its first server frame, longer than such a hold lasts" in ln for ln in loud), loud
+    m = re.search(r"\(held run: \d+ frames, (\d+) ms counted", loud[0])
+    # LOUD past 3000.0 ms, but the line prints whole milliseconds: just past the bound reads "3000 ms" (the plain GAP of 2026-12-22)
+    assert m and 3000 <= int(m.group(1)) <= 4100, loud[0]
+    ended = [ln for ln in lines if "lockstep: held run ended at frame" in ln]
+    assert len(ended) == 1 and "; reported above (ticket 5947)" in ended[0], ended
+
+
+def test_second_load_while_held_is_quiet_too(lrun):
+    """Ticket 5947: a second load 2 s into the hold (tap_test_load: the camera block's grid seq moves), another 2 s, then the
+    end: over 3 s held in all, but no load held longer than its bound: quiet. The ini change that makes the load also begins
+    a new held run (the composite's config reset), so the case of both loads in ONE run is lk_quiet_test.cpp's."""
+    until = load_hold_run(lrun, seconds=8, tap="1", tap_test="synth")   # tap_test_load acts only with the tap on (conftest.py: tap=0)
+    lrun.wait_log(r"camera: grid constants read", timeout_s=5)
+    time.sleep(1.8)
+    assert not held_lines(lrun.log_lines()), held_lines(lrun.log_lines())[:2]   # before the ticket: one LOUD line for each held frame, from here on
+    lrun.set_ini(tap_test_load="1")
+    lrun.wait_log(r"tap: tap_test_load=1: simulated new load, grid seq \d+", timeout_s=3)
+    time.sleep(1.8)
+    until.write_text("clear")
+    lrun.wait_log(r"lockstep: held run ended at frame", timeout_s=10)
+    lines = lrun.finish()
+    assert not held_lines(lines), held_lines(lines)
+    ended = [ln for ln in lines if "lockstep: held run ended at frame" in ln]
+    assert len(ended) == 1 and "a map load's ordinary hold" in ended[0], ended
+    frames, counted, _, _ = held_end_numbers(ended[0])
+    assert 1500 < counted < 3000, ended[0]
+    ls, _ = exact_counts(lrun)
+    assert int(sum(d["held_skip"] for d in ls)) > 1.5 * frames, (frames, [d["held_skip"] for d in ls])   # the first load's held frames too
+
 
 
 # Ticket 0880 (fork issue #12's reload path, impl-0874 [L] 2026-11-28): a reload straight into the strategic view before the
@@ -1408,6 +1487,39 @@ def test_ring_handover_lockstep(lrun, frame_bin, sync):
         sec.close()
 
 
+@pytest.mark.parametrize("sync", ["fence", "cpu"])
+@pytest.mark.parametrize("skip,thread", [(1, False), (1, True), (0, True)], ids=["no_present", "no_present_draw_thread", "draw_thread"])
+def test_ring_exact_wait_gets_its_slots_back(lrun, frame_bin, sync, skip, thread):
+    """Ticket 5712 (fork PR #110): the ring's slots come back inside an exact wait when no Present reaches DXGI
+    (present_skip_test: the release queries stay in the command buffer until the wait's own flush) and when the source was
+    opened on another thread than the one that draws (--draw-thread: the poll belongs to the insertion's thread). Every
+    lockstep frame still takes the frame of its own camera (D242) and no wait ends as hung (D118)."""
+    sec = camblock.Section(lrun.section)
+    try:
+        lrun.set_ini(**dict(INI_EXACT, handover="ring", ring_sync=sync, lockstep_hung_ms="3000", hung_sink_test="1",
+                            present_skip_test=str(skip)))
+        lrun.server = shellrun.launch([str(frame_bin / "ring_producer.exe"), "--base", lrun.section, "--sync", sync, "--seconds",
+                                       str(SERVER_S), "--log", str(lrun.dir / "producer.log")], lrun.desktop, console=True)
+        wait_served(lrun.dir / "producer.log")
+        lrun.start_host(*HOST, *(["--draw-thread"] if thread else []), "--fake-cam-pan", "400", seconds=6)
+        lines = lrun.finish()
+        ls, n = exact_counts(lrun)
+        print("5712 %s skip=%d thread=%d: %s flushes=%d released=%d ring_exact=%d" % (
+            sync, skip, thread, n, ls[-1]["ring_exact_flushes"], ls[-1]["ring_released"], ls[-1]["ring_exact"]))
+        assert any("lockstep: the insertion runs on thread" in ln for ln in lines) == thread   # the case is what it says
+        assert not hung_lines(lines) and n["hung_ends"] == 0 and n["dead_ends"] == 0, (n, hung_lines(lines)[:1])
+        uv = uv_rows(lrun.rows(), skip=10)
+        assert len(uv) > 100, len(uv)
+        bad = [x for x in uv if x["kind"] != EXACT or x["taken_f"] != x["pub_f"]]
+        assert not bad, (len(bad), len(uv), bad[:2])
+        assert ls[-1]["ring_released"] >= ls[-1]["ring_exact"] - 4, ls[-1]   # at most the ring's own slots still in use
+        # the pace: without the wait's own flush, CPU sync with no Present gave 153 frames in these 6 s, with it 2,178 and 2,417
+        # (RTX 4080, 2026-12-20); no hung end shows that, for something else flushes the context every so often
+        assert n["exact"] > 400, n
+    finally:
+        sec.close()
+
+
 def test_ring_refused_fence_is_loud_in_the_composite(lrun, frame_bin):
     """Ticket 0875 (epic 0686 F1): the server refuses the shared fence (ring_producer's test switch: CreateFence answers
     DXGI_ERROR_UNSUPPORTED): the composite's frames still come (CPU sync), its log has ONE "LOUD: ring sync:" line with
@@ -1516,6 +1628,7 @@ def test_shipped_ini_runs_the_ring_with_lockstep_and_depth(lrun, frame_bin):
         log = lrun.dir / "producer.log"
         lrun.server = shellrun.launch([str(frame_bin / "ring_producer.exe"), "--base", lrun.section, "--sync", "fence",
                                        "--seconds", str(SERVER_S), "--log", str(log)], lrun.desktop, console=True)
+        wait_served(log)
         lrun.start_host(*HOST, seconds=6)
         lines = lrun.finish()
         uv = uv_rows(lrun.rows())

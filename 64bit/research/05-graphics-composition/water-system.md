@@ -574,6 +574,8 @@ pointers (as for textures, `terrain-rendering-inventory.md` 5.1).
 | draw record handle -> record | 0x313DE88 + 0x80h | 128 bytes, zeroed by 0x8C69B0, +0 u16 = material id | 0x8C69B0 |
 
 Pools: VB and IB handles are below 0x1800 (6,144; the allocators 0x8C5B50 refuse beyond), draw records below 0x20000.
+Over reloads in one session the EXE keeps one VB and one IB handle of every walled city: 246 more a load on one late Huge save, with and without VP64, full in load 16; a refused
+handle is 0 and is used unchecked [C, L, 2026-12-20, `../02-exe-internals/renderer-handle-pools.md`].
 Draw record fields seen written by the river and wave builders: +0x04 IB handle, +0x08 VB handle, +0x0C primitive
 count (indices / 3), +0x18 + 2k = texture handle of slot tk (u16), +0x4C + 2k = a per-slot state word (u16), +0x7C and
 +0x7E bytes. The tap checks a buffer pointer by its vtable against D3D11 buffers it created itself (vertex, index and

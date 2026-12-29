@@ -165,6 +165,11 @@ void UnitFilter_OnExecuteList(ID3D11DeviceContext* c, ID3D11CommandList* cl);
 // Render thread, every Present of the target (after the camera block was published): path 2 once, the liveness check, the
 // latch of the mode word for the draws until the next Present, the consumer fields of VPShellMode.
 void UnitFilter_OnPresent(const UnitFilterEnv& env);
+// Ticket 5670: model_capture_staging changed live (VP64Options.ini [Performance] ModelCaptureStaging through the export
+// VPShell_SetLive): any thread; taken at the next UnitFilter_OnPresent (one ULOG line), so a frame's maps keep one value.
+// UnitFilter_CaptureStaging: the value the maps use now.
+void UnitFilter_SetCaptureStaging(int on);
+int UnitFilter_CaptureStaging(void);
 // Ticket 0876, optional key model_publish_async (not in shell_composite.ini; [composite] or VPSHELL_MODEL_PUBLISH_ASYNC): 1 (the
 // default) = UnitFilter_OnPresent hands the model publication (the slot's map, copies, hash, unmap and the control block) to a
 // worker thread; 0 = the main thread writes it in the Present hook (the path before 0876). Render thread, right after
@@ -174,10 +179,36 @@ void UnitFilter_TapsDone(void (*done)(int64_t presents), int64_t presents);
 // Ticket 0876: wait until the publication of the last hand-off is written (no wait when none is pending). The composite calls it
 // before it publishes a camera (UpdateViews or Present) and before it closes what done() uses. Any thread but the worker.
 void UnitFilter_PublishJoin(void);
-// Control thread, every 500 ms: a latch older than 1 s (no Present of the target meanwhile: the Present hook switched off,
-// the target gone) is cleared, so drops never outlive the Present that checked the server. Also hands the log function
-// over early (a creation before the first Present logs too).
-void UnitFilter_ControlTick(void (*log)(const char* fmt, ...));
+// Control thread, every 500 ms. Ticket 5889 (5886's design A, research/05-graphics-composition/shared-texture-and-compositor.md
+// section 19): a latch older than 1 s (no Present of the target meanwhile) is cleared only when what it relies on has ended,
+// so drops never outlive the premises of the Present that checked the server:
+//   1. draws without a Present: the filter's draw counters moved in each of the last three ticks with no latch between
+//      (the Present hook lost or switched off, frames presented elsewhere; a frozen EXE draws nothing);
+//   2. the target changed: UnitFilter_PremiseEnded since the latch (the composite dropped its target, a swap chain was
+//      created through the factory, another swap chain presented, a section was closed);
+//   3. switched off: compositeOn, unit_filter, model_filter or the hook switches differ from the latch's (the tick reads the
+//      control thread's newest config and the switches ApplySwitches wrote);
+//   4. the server not live by the latch's own rule (the one liveness function of UnitFilter_OnPresent), the heartbeat's age
+//      counted from the later of the heartbeat and the control thread's own thaw (lk_hung.h Thaw over the ticks), so a dead
+//      or hung server still clears and gets the popup (D118).
+// Otherwise the latch is kept (one line per kept latch, at most 20 per process; kept_by_tick / cleared_by_tick and the last
+// clear's reason in the "unitfilter" lines). Before 5889 every latch older than 1 s was cleared: after a freeze of the EXE
+// the one frame after it was drawn by both sides (5886). No wait is added (D242). Also hands the log function over early (a
+// creation before the first Present logs too).
+struct UnitFilterTick
+{
+	void (*log)(const char* fmt, ...);
+	int compositeOn;              // the newest config's mode is composite and the composite is not disabled
+	int mode;                     // the newest config's UF_MODE_* (unit_filter)
+	int modelMode;                // the newest config's UF_MODE_* (model_filter)
+	int hookModels;               // the hook switches as ApplySwitches wrote them (the latch's env has the same two)
+	int hookUnits;
+};
+void UnitFilter_ControlTick(const UnitFilterTick& t);
+// Ticket 5889: a premise of the latch ended (condition 2 above): the composite dropped its target, a swap chain was created
+// through the factory, another swap chain presented, the main or the frame section is about to be closed. Any thread; a
+// static reason text. The next control tick clears a latch older than 1 s taken before this call.
+void UnitFilter_PremiseEnded(const char* why);
 // Render thread, from the composite's stats tick: "unitfilter 1s:" (this interval) and "unitfilter totals:" lines.
 void UnitFilter_StatsLine(void (*log)(const char* fmt, ...), double elapsedMs);
 // Ticket 4785 (unit-combat-server.md 13): 1 while the latch drops the EXE's unit shadow-mask pairs (kVPUnitMaskPairs: the

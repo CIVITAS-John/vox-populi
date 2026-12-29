@@ -55,28 +55,52 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   from the game (types, turn, names, colour, the DLL's GUID and version; DLC and mods from the loaded save, or for a
   new game the `<game>\Assets\DLC` packages with a `<SteamApp>` and no `<Upgrade>`, minus `--dlc-exclude`, default
   DLC_SP_Maps and the toolkit's "VP Modpack" package `{b5932ae4-0f4f-498f-9333-e2d31b20e095}` (issue 0197: a real
-  game's front end refuses a save that lists it, `CanLoadSavedGame` 2; `--dlc-exclude ""` lists every package), no mods), the pregame, u32 2 and the body deflated as the game does; plus the uncompressed
+  game's front end refuses a save that lists it, `CanLoadSavedGame` 2; `--dlc-exclude ""` lists every package), and the mods below), the pregame, u32 2 and the body deflated as the game does; plus the uncompressed
   `NAME.pregame.bin` and `NAME.body.bin`. A load fails unless the pregame and the body are both used up exactly.
-  **New-game mods (issue 0303):** the server writes a new game's mod list empty, and the real game with Vox Populi as
-  mods cannot load such a save (it turns the mods off and aborts; `release-driver.md` W5.11). So after the server ends,
-  `run_server.py` fills the empty mod list of a new game's `NAME.Civ5Save` with the release descriptor's mods
-  (`--save-mods descriptor`, the default; 5.4.8: `(1) Community Patch` v151, `(2) Vox Populi` v17, as the 32-bit game
-  writes them): only the header's mod block changes, the pregame and body bytes are kept as written. A header that
-  already lists mods is kept; a loaded game keeps its header's list; `--save-mods none` keeps the empty list (the form
-  before 0303). Exit code 5 when a save's header cannot be read for it. `NAME.pregame.bin` / `.body.bin` are unchanged.
+  **New-game mods (issue 0303):** The desktop game turns off mods absent from a save's header and may abort loading.
+  The server writes the active mods directly into each new game's saves. In UTF-8 `server.cfg` repeat
+  `save_mod=GUID|version|name` in load order, for example `save_mod=12345678-1234-1234-1234-123456789abc|3|Example`.
+  Use a decimal version and a nonempty name. These entries describe the database; they do not activate mods.
+  With no entries the list is empty. A native load keeps the saved list, even if empty.
+  `run_server.py` supplies the release descriptor's mods by default when available; `--save-mods none` omits them.
+  A bad `save_mod` line ends the server at its configuration (exit 1, `invalid save_mod: expected GUID|version|name`).
+  A server built before ticket 5709 ignores `save_mod` and writes an empty list: when `server/tools/civ5save.py` is
+  present (it is not exported), `run_server.py` still fills an empty list of a new game's `--save-at-start` /
+  `--save-out` save after the run (0303's fill, only the header's mod block changes), and prints `header mods: same`
+  for a server that wrote them itself; exit code 5 when such a header cannot be read.
   Test: `server/tests/tools/test_save_mods.py` (hermetic; live with `C5_SERVER_BIN`).
+
+- For an externally controlled standalone game, set `managed_shutdown=1` in `server.cfg`.
+  A `lua_probe` can define `StandalonePoll(gameOver)`. It runs between updates and about every 10 ms
+  while paused or after victory. Return true to hold the simulation for this poll. Use
+  `Events.UserRequestClose()` to finish normally. Victory waits for this request without advancing the
+  game. Reaching the configured turn limit still exits, without idle updates.
+  `start_paused=1` enables managed mode and pauses after arming autoplay. Resume with
+  `Game.SetPausePlayer(-1)`. Supply a controller that can resume or close the game before using these options.
+  `turn_timeout_seconds` replaces the update count limit with a per-turn wall clock limit excluding
+  managed pauses (0 disables the limit, omitted uses `max_updates_per_turn`). It checks between updates.
+  The Python launcher's separate process timeout still applies. For a short controller check, add
+  `--start-paused --lua-probe server/tests/managed.lua --turns 3 --turn-timeout-seconds 60`
+  to a new game run. Expect a requested close on turn 1.
+  An error in `StandalonePoll` ends the run as failed (exit 2, no final save). A paused game without a `StandalonePoll`
+  (a probe file with an error, for example) also fails at once; without one, a victory ends the run as usual. A requested
+  close reports `result: closed` with exit 0 and still writes `--save-out`. `turn-times.tsv` includes the held time.
+  Test: `server/tests/tools/test_managed.py` (hermetic; live with `C5_SERVER_BIN`).
 
 - SPEC: the civ5-headless spec format (`map.script`, `map.size`, `speed`, `era`, `difficulty`, `majors`, `cityStates`,
   `slots`, `gameOptions`, `victories`, `maxTurns`, `seeds`); names are resolved against the database. Fixed seeds only.
+  For new games, omit `victories` to enable all victories, list only the ones to enable, or use `[]` to disable them
+  all. In `server.cfg`, the list uses comma-separated database IDs: `victories=2` enables only ID 2 and
+  `victories=` enables none. The server logs and ignores invalid IDs.
   The specs the server is tested with are kept in `server/specs/` (issue 2007): `continents-tiny-fixed-seed.json`
   (Tiny Continents, seeds 30017/40017) and `continents-standard-fixed-seed.json` (Standard Continents 80x52, seeds
   1001/2002); they carry the same fields as civ5-headless `examples\specs\` files of the same names, so the 32-bit
   reference runs use the same game. Example: `python server/run_server.py server/specs/continents-tiny-fixed-seed.json
   --turns 50 --run <run dir> --bin <dir>/bin`.
-- Defaults: the game folder is the toolkit copy (`...\headless_data\game\VP_MODPACK_5_4_8_NEUTRALS\Sid Meier's
-  Civilization V`), read in place and never written; the database is
-  `%TEMP%\claude\cv64-deps\testdb\vp548-cdrift-Civ5DebugDatabase.db` (VP 5.4.8, `SQLITE_LOGGING` = 1), copied into the
-  run folder.
+- Defaults (issue 3501): the game folder and the database are the release descriptor's (`tools/release/releases/<tag>.json`,
+  `game_dir` and `test_db`); the game folder is read in place and never written, the database is copied into the run
+  folder. (Corrected 2026-12-21, ticket 5907; replaced: the toolkit copy `VP_MODPACK_5_4_8_NEUTRALS` and the database copy
+  `%TEMP%\claude\cv64-deps\testdb\vp548-cdrift-Civ5DebugDatabase.db`, which no longer exists.)
 - Localization (issue 1704): at boot, before the DLL's `Init` (as the EXE), the server opens a read-only run copy
   (`db\Localization-Merged.db`) of `--loc-db` (default: civ5-headless
   `pinned\vp-modpack-5.4.8-cdrift\Localization-Merged.db`, the set the 32-bit reference runs used) and calls
@@ -96,6 +120,23 @@ python server/run_server.py --load SAVE.Civ5Save --turns N --run <run dir> --bin
   whether the server serves it (audit: `research/03-dll-engine-boundary/server-host.md` section 11).
 - Net loopback: every `send*` the DLL calls that has a `Response*` is queued and delivered after the current
   top-level call (section 11 of `server-host.md` has the list); a sender without a player argument is the active player.
+- A save of the run's last turn (`--save-out`, or a rotating autosave of it) is made after the autoplay has ended: player 0
+  is a human again, and played on it can part from the game that ran through. `--save-continuable` (`save_continuable=1` in
+  `server.cfg`) keeps the autoplay on through the last turn and runs no idle updates, so the save plays on as the game
+  would have. Pass it whenever the save is to be played on. Without it
+  everything stays as it was (the end state is the 32-bit host's) and `run_server.py` prints a note after `--save-out`; with it
+  the end state of the run changes, so compare such a run only with runs that have it too.
+- Direct runs have no autosaves by default. Add `--autosave-dir saves --autosave-prefix Game42 --autosave-interval 2
+  --autosave-keep 2` to write `Game42-1.Civ5Save` at turn 2, `Game42-2.Civ5Save` at turn 4 and replace slot 1 at
+  turn 6. Loading a save continues the rotation by game turn. Reserve a unique prefix per game in a shared folder.
+  The server closes each temporary file before replacing the slot, writes no raw parts and never scans or deletes
+  other saves. Write failures produce a warning and play continues. The server writes `Game42-Victory.Civ5Save` separately when the game ends, unless given `--no-autosave-victory`.
+  In `server.cfg`, set `autosave_dir` to enable this. Defaults: `autosave_prefix=AutoSave`, `autosave_interval=1`
+  (0 for victory only), `autosave_keep=5`, `autosave_victory=1`. The parent directory must exist. `run_server.py` refuses an `--autosave-dir` inside `--run`,
+  which it empties at every start. A slot that is read-only or open in another program keeps its old save, and the new
+  one stays beside it as `NAME.Civ5Save.tmp` until the next save of that slot; a killed server can leave such a file too.
+  The time a save takes counts for the next turn in `turn-times.tsv`. Test with
+  `python -I server/tests/tools/test_autosaves.py` and `C5_SERVER_BIN` set to the server's bin folder.
 - The run folder gets `server.cfg`, `server.log`, `server-report.txt` (phases, result, every engine method the DLL
   called and whether the server or a generated zero stub answered), `turn-times.tsv`, `t000-summary.txt`,
   `final-summary.txt`, `cache\stats.db` (the DLL's own statistics), `Logs\` and, with `--save-out NAME`,
@@ -172,6 +213,10 @@ exception code (0xC0000005 and kin) on the pack=1 layout it writes the D119 erro
 player's `VP64\reports` and starts `vp64helper.exe popup` (`src/remote/srv_exe_crash.h`; server.cfg keys
 `exe_crash_report`, `proxy_dir`, `report_root`, TEST ONLY `test_exe_kill`, `exe_crash_helper_args`;
 `research/03-dll-engine-boundary/error-report-exe-crash.md`).
+
+For headless simulations, add `--standalone-only` to the build command and use a separate output directory.
+This skips the proxy and both live EXE table generators. The resulting server refuses `--remote`.
+Use `--no-proxy` instead if you need a live server without rebuilding its proxy.
 
 Build: `build_server.py` runs `proxy/gen/gen_runtime.py` into `<out>/gen` (hooks scanned in `proxy/src` and
 `server/src/remote`), compiles the generated server and common code, `src/remote/*.cpp` and `ipc/src/*.cpp` into

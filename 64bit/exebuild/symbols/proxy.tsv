@@ -88,6 +88,10 @@ mmf_wrap	data	0x1A0C568	proxy/src/proxy_minimap_fog.cpp	the byte the fog handler
 # Multiplayer Force Resync (proxy_resync.h, ticket 5125; research/03-dll-engine-boundary/multiplayer-missing-dlc.md 4). Anchors: VP 5.4.8's CvDllGame::InitExeStuff (DX11 flag) and upstream #13379's CvExeAddresses.h signature, both checked on the golden copy.
 pxr_want_force_resync	data	0x2DD2F68	proxy/src/proxy_resync.h	Civ5NetMessage::s_wantForceResync: the host's force-resync byte (polled and cleared by the sync check; the next 3 bytes are not ours); Exe.TryScheduleResync writes 1
 pxr_netreset_clear_resync	code	0x525BD3	proxy/src/proxy_resync.h	the net-reset function's clear of s_wantForceResync (mid-function; its abs32 at +0x13 is pxr_want_force_resync; the pattern anchor)
+# How many leaders' scenes the EXE keeps (proxy_scenes_kept.h, ticket 5822; research/04-memory-investigation/ownership-and-ceiling.md 9.6 and 9.7)
+lsk_limit	data	0xD90F08	proxy/src/proxy_scenes_kept.h	[LeaderheadSettings] MaxResidentScenes as the start-up reader took it from GraphicsSettingsDX11.ini (-1 = no limit, shipped; compared unsigned)
+lsk_start_check	code	0x430EC0	proxy/src/proxy_scenes_kept.h	the settings check at start-up: a limit of 0 becomes -1 (the pattern ties lsk_limit)
+lsk_load_check	code	0x543B60	proxy/src/proxy_scenes_kept.h	a leader's scene was loaded: the resident count + 1 compared with lsk_limit (the pattern ties lsk_limit)
 # The EXE's terrain pool reserve (proxy_terrainpool.h, ticket 5297; research/03-dll-engine-boundary/upstream-13810-terrain-memory.md 8). Object: shell.tsv's cam_grid (GridHeightmap); allocator and free: uid_malloc_aligned, uid_free_aligned.
 tpr_startup_site	code	0x476018	proxy/src/proxy_terrainpool.h	app start-up: mov ecx, GridHeightmap; call tpr_reserve with the largest map's block count (mid-function; the pattern ties cam_grid to tpr_reserve)
 tpr_reserve	code	0x64C620	proxy/src/proxy_terrainpool.h	GridHeightmap reserve: thiscall (object, count), ret 4: count -> +0x9C; each pool (+0x28, +0x68) below the count is resized to it
@@ -99,3 +103,62 @@ lbg_stralloc	code	0x4D3E60	proxy/src/proxy_label_guard.h	the UI manager's size-b
 lbg_iat_strnlen	iat	0x9D67D8	proxy/src/proxy_label_guard.h	MSVCR90.dll!strnlen
 # The EXE's in-game music state, read only (proxy_music_state.cpp, ticket 5525, fork #83; research/02-exe-internals/exe-audio.md 15). No write: a vpproxy.log line per change and once a minute.
 pxa_audio_system	data	0xC957A0	proxy/src/proxy_music_state.cpp	the audio system's static object: +0x18 the in-game music object (+0x10 list in use, +0x14 playlist block, +0x28 poll gate, +0x38 leader-screen player); its update is called by the frame function
+# [Extras] WarSongsOnly (proxy_music_state.cpp, ticket 5548, fork #83 idea; exe-audio.md 15.8): data writes into the war playlist's heap vector, no write to the EXE image (D228).
+pxa_audio_manager	data	0x606BAF0	proxy/src/proxy_music_state.cpp	the FAudioManager object pointer (.data, uninitialised part): +0x4014 the script map (id -> handle), +0x3FC4/+0x3FC8 the object slots; a script's +0x30 its id, +0x08 its sound handle
+# [Extras] LeaderWarThemeAtWar (proxy_music_state.h, ticket 5549; exe-audio.md 15.8.8): read only, the guard before its two writes into the music object (.data); no write to code (D228).
+pxa_theme_byte	code	0x5657E3	proxy/src/proxy_music_state.h	the track choice: +0x40 (the leader's theme next) tested and cleared, the block's at-war byte +0x78 read (mid-function)
+pxa_track_start	code	0x6D4E86	proxy/src/proxy_music_state.h	the track start: the id playing (+0x1C) compared with the new one, +0x48, the list in use +0x10 (mid-function)
+pxa_audio_update	code	0x580E7C	proxy/src/proxy_music_state.h	the frame function's call of the audio system's update: mov ecx, pxa_audio_system (mid-function)
+# [Extras] FixMusicKeptSound (proxy_music_state.h, ticket 5874; exe-audio.md 15.8.9): the music player's orphaned kept sound (+0x10 set, +0x14 = -1) forgotten under the player's own lock (TryEnterCriticalSection); data writes into the player's heap object only (D228). Since 2026-12-20 (second design) the pool is not read: pxa_sound_pool, pxa_pool_take and pxa_take_call were removed.
+pxa_music_player	data	0x606BB2C	proxy/src/proxy_music_state.h	the music player's pointer (.data): player +0x04 the sound playing, +0x0C its script index, +0x10 the kept sound, +0x14 its script index, +0x18 the player's CRITICAL_SECTION
+pxa_player_stop	code	0x90E3D0	proxy/src/proxy_music_state.h	the player's full stop: thiscall (player, ...): under the lock at +0x18 it ends the kept sound (+0x10), writes +0x10 = 0 and +0x14 = -1
+pxa_stop_call	code	0x6352FC	proxy/src/proxy_music_state.h	the music's call of the full stop with this = [pxa_music_player], then the player's start and the compare of +0x0C (mid-function)
+# The EXE renderer's draw lists left behind at a mod change (proxy_drawlists.h, ticket 5791, K85; research/04-memory-investigation/ownership-and-ceiling.md 9.3 and 9.4). 5824: they are given back by the EXE's own release; nothing of the table is written. The Landmark system's object is shell.tsv's lb_vis_obj; the two frees are uid_delete_array and uid_free_aligned.
+dl_create	code	0x8C6B00	proxy/src/proxy_drawlists.h	a new draw list: (items, data bytes), ret 8: a number from dl_manager, the entry of dl_table, dl_list_init
+dl_manager	data	0x4D0AA00	proxy/src/proxy_drawlists.h	the object that owns dl_table: +0x00 its lock, +0x40 the next new number (at most 1,023), +0x44 + 4n the holders of list n, +0x11288 how many given-back numbers wait to be given out again
+dl_table	data	0x4D0BB58	proxy/src/proxy_drawlists.h	the draw list table: 1,024 entries of 64 bytes, 0 not used
+dl_last_number	code	0x8C5F44	proxy/src/proxy_drawlists.h	the number's source: mov edi,[esi+40h], the limit 0x400 (mid-function)
+dl_number_free	code	0x8C5EDC	proxy/src/proxy_drawlists.h	a number is given out: a given-back one first ([esi+11288h] of them), else the next new one, 0 when none is left (mid-function)
+dl_number_count	code	0x8C5F5B	proxy/src/proxy_drawlists.h	its end: [esi+40h] = the next, inc [esi+edi*4+44h] (mid-function)
+dl_release	code	0x8C4060	proxy/src/proxy_drawlists.h	a list's release: stdcall (entry): one holder less; at 0 the number is put down for the end of a frame; returns the holders left
+dl_release_number	code	0x8C3700	proxy/src/proxy_drawlists.h	the same by number: thiscall (the manager, number), under the manager's lock
+dl_end_released	code	0x8C58BB	proxy/src/proxy_drawlists.h	the end of a frame ends every released list with dl_list_end, then gives the numbers back (mid-function)
+dl_numbers_back	code	0x8C4A3E	proxy/src/proxy_drawlists.h	the ended lists' numbers go to the free ones at +0x11268 (mid-function)
+dl_list_init	code	0x8CDDF0	proxy/src/proxy_drawlists.h	a list's start: thiscall (entry, items, data bytes, number): one item block and one data block of two halves
+dl_list_end	code	0x8CD4B0	proxy/src/proxy_drawlists.h	a list's end: thiscall (entry): the lower item pointer to operator delete[], the lower data pointer to the aligned free, +0x10 and +0x14 = 0
+dl_list_swap	code	0x8CDEB0	proxy/src/proxy_drawlists.h	the swap of a list's two halves at a frame's submission
+dl_swap_frame	code	0x8BD9B5	proxy/src/proxy_drawlists.h	the loop that swaps every list of the submitted frame (mid-function)
+dl_frame_count	data	0x3011214	proxy/src/proxy_drawlists.h	how many lists the last submitted frame named
+dl_frame_lists	data	0x2FE5E40	proxy/src/proxy_drawlists.h	their entries' addresses, each once
+dl_frame_end	code	0x8C5A70	proxy/src/proxy_drawlists.h	the renderer's end of a frame, after every submission: thiscall (the renderer, pxw_renderer)
+dl_frame_number	code	0x8C5B1F	proxy/src/proxy_drawlists.h	its last call and inc dword [renderer+0x33F74], the frame number (mid-function)
+dl_frame_end_call	code	0x6282D3	proxy/src/proxy_drawlists.h	its call at the app's render: mov ecx,[pxw_renderer]; call dl_frame_end (mid-function)
+dl_unit_system	data	0xD02200	proxy/src/proxy_drawlists.h	the Unit system (a static object); its list pool at +0xCA0
+dl_unit_restart	code	0x6B9A21	proxy/src/proxy_drawlists.h	the mod change's restart of the Unit system: end, then start (mid-function)
+dl_unit_pool	code	0x405DB9	proxy/src/proxy_drawlists.h	the Unit start: the pool's shape (8,192 items, 65,536 data bytes) and its offset (mid-function)
+dl_unit_begin	code	0x440250	proxy/src/proxy_drawlists.h	the Unit pool's frame start: every slot's lists in front of the free chain, then one list per slot dealt from the front
+dl_unit_slots	code	0x4402AE	proxy/src/proxy_drawlists.h	the two slots of a step stored, 0x20 apart (mid-function)
+dl_landmark_restart	code	0x6B9A5F	proxy/src/proxy_drawlists.h	the mod change's restart of the Landmark system (mid-function)
+dl_landmark_pool	code	0x6366C3	proxy/src/proxy_drawlists.h	the Landmark start: the pool's shape (4,096 items, 65,536 data bytes) and its offset (mid-function)
+dl_landmark_begin	code	0x5BA950	proxy/src/proxy_drawlists.h	the Landmark pool's frame start
+dl_landmark_step	code	0x5BA9AB	proxy/src/proxy_drawlists.h	its slots' step, 0x10 (mid-function)
+dl_city_system	data	0xCD0D98	proxy/src/proxy_drawlists.h	the City system (a static object); its pool of 2T lists of 8,192 items at +0x10E4, laid out as the Landmark pool
+dl_city_object	code	0x7494EA	proxy/src/proxy_drawlists.h	a scene pass hands the City and the Landmark system on (mid-function)
+dl_city_pool	code	0x5640AE	proxy/src/proxy_drawlists.h	the City start: the pool's shape (8,192 items, 65,536 data bytes) and its offset (mid-function)
+dl_city_begin	code	0x4725D5	proxy/src/proxy_drawlists.h	the City pool's frame start through dl_landmark_begin (mid-function)
+dl_threads	data	0x6196D54	proxy/src/proxy_drawlists.h	the number of job threads T (MaxSimultaneousThreads)
+dl_threads_read	code	0x81D870	proxy/src/proxy_drawlists.h	its reader: mov eax,[dl_threads]; ret
+# The move-order path's marker models (proxy_path_markers.h, ticket 5803; research/02-exe-internals/arrows-and-movement-path.md 2.5): their draw-group counts are 0 while the server draws the markers (D228 data writes).
+pxp_path_system	data	0xDAB490	proxy/src/proxy_path_markers.h	the MovementPath system's static object: 18 marker models of 0x60 bytes from +0x940 (+0x00 the model, +0x30 its groups, +0x38 how many); the column of light's own lists lie at +0x5EA0
+pxp_marker_object	code	0x70BFA4	proxy/src/proxy_path_markers.h	the markers' pre-pass: an instance's model object = system + 0x940 + index * 0x60 (mid-function)
+pxp_marker_draw	code	0x70C021	proxy/src/proxy_path_markers.h	the same: the five fields handed to the draw recorder, +0x38 the group count (mid-function)
+pxp_path_entry	code	0x74948B	proxy/src/proxy_path_markers.h	the frame's test [esi+1B4h],800000h; jz; mov ecx,pxp_path_system; call (mid-function; ties the object's address)
+# The city walls' numbers the EXE forgets at the end of a game (proxy_wall_release.h, proxy_pool_guard.h; ticket 5872, K89; research/02-exe-internals/renderer-handle-pools.md section 6). Already in the catalogue: dl_city_system, pxw_renderer, pxw_drawobj_alloc; shell.tsv's water_vbpool, water_ibpool, water_vbtab, water_ibtab, water_pool_cap, cam_app.
+wr_release	code	0x51FEE0	proxy/src/proxy_wall_release.h	takes a city's walls away: thiscall (the City system, the address of a slot number, not used), ret 8: both buffers and the draw record given back, the three fields 0
+wr_release_end	code	0x51FF62	proxy/src/proxy_wall_release.h	its second half: the vertex buffer, the record, the three fields (mid-function)
+wr_release_call	code	0x7387AA	proxy/src/proxy_wall_release.h	the EXE's call of it before a wall is built again (mid-function)
+wr_buffer_release	code	0x4C5F60	proxy/src/proxy_wall_release.h	a buffer pool's release: thiscall (the pool, number): one holder less; at 0 the number waits for the end of a frame; no test for a count of 0
+wr_record_release	code	0x8C4040	proxy/src/proxy_wall_release.h	a draw record's release by number: hands pxw_drawobj_alloc to wr_record_number
+wr_record_number	code	0x8C3280	proxy/src/proxy_wall_release.h	the same: thiscall (the record pool, number)
+wr_end_call	code	0x580CE5	proxy/src/proxy_wall_release.h	the scene's end calls setGameStarted(false) (slot +0x210) of the DLL; the call returns to +0x0D (mid-function)
+wr_end_order	code	0x580EB0	proxy/src/proxy_wall_release.h	after that: the City system loses its cities (mid-function)

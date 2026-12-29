@@ -43,9 +43,14 @@
 #ifdef SRV_MODELS_HAVE_C5R
 #include "srv_models_scene.h"
 #include "srv_model_r5.h"   // ticket 0845
+#include "srv_model_left_out.h"   // ticket 5862
+#include "srv_model_store_note.h"   // ticket 5976
+#include "srv_model_tables.h"   // ticket 5948
 #include "srv_model_tap.h"
 #include "srv_wonder_place.h"   // ticket 5512
 #include "srv_wonder_shadow.h"  // ticket 5529
+#include "srv_wonder_ground.h"  // ticket 5885
+#include "srv_wonder_cut.h"     // ticket 5887
 #include "c5r/landmarks/cpumesh.h"
 #include "c5r/landmarks/draw.h"
 #include "c5r/landmarks/inputs.h"
@@ -60,7 +65,9 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <map>
 #include <mutex>
 #include <set>
@@ -247,12 +254,15 @@ public:
 			return c5r::Status::fail(c5r::Err::Io, "the database copy '" + c5r::gamefs::toUtf8(dbPath) + "': " + e.what);
 		c5r::gamefs::GameFiles::Options fo;
 		fo.extraLooseRoots = o.looseRoots;
+		m_tables.bind(&m_db);   // ticket 5948: what this open asks of the database is kept for tablesAt()
 		C5R_TRY(m_files.open(o.install, fo));
-		C5R_TRY(m_art.load(m_files, m_db));
-		C5R_TRY(m_lib.load(m_files, m_db, m_art));
+		C5R_TRY(watched());
+		C5R_TRY(m_art.load(m_files, m_tables));
+		C5R_TRY(m_lib.load(m_files, m_tables, m_art, true, m_watch));   // ticket 5948: the buffers stay for the wire index (released after the upload)
 		m_index.reset(new WireIndex(m_lib, m_files));
 		C5R_TRY(m_index->build());
 		addCpuTextureNames(*m_index);   // ticket 4879: the bridge's maps (no library file names them)
+		C5R_TRY(watched());
 		C5R_TRY(m_programs.open(o.exe));
 		m_wsExe = o.exe;   // ticket 5529: the wonder shadow finds its programs in the same install EXE
 		// ticket 4882: the PS inputs the EXE supplies itself (t2-t6, t9), from the same install. Ticket 5341: and from the
@@ -265,6 +275,7 @@ public:
 			if(!ls.ok())
 				RNote("LOUD: models: the install with its Texture Quality Low packs did not open (%s): at Texture Quality Low "
 				      "the models whose light cube is a Low copy draw black", ls.str().c_str());
+			C5R_TRY(watched());
 			C5R_TRY(m_inputs.open(m_files, ls.ok() ? &m_lowFiles : nullptr));
 		}
 		// the sources that use each file (a skinned part's bit comes from it)
@@ -273,7 +284,7 @@ public:
 			if(m.file >= 0 && (size_t)m.file < m_fileSources.size())
 				m_fileSources[(size_t)m.file].insert(SourceOf(m.source));
 		m_prepared.assign(m_lib.files().size(), false);
-		buildWonderTables();   // ticket 5512: each wonder file's DisplayPosition class, the wooded features
+		buildWonderTables(m_tables);   // ticket 5512: each wonder file's DisplayPosition class, the wooded features
 		{
 			// ticket 0845: DIAGNOSTIC only (no config or options key): "1" restores R5's old rule for CPU-built records
 			char v[8] = {};
@@ -285,6 +296,43 @@ public:
 		}
 		m_openMs = QpcToMs(Qpc() - q0);
 		return c5r::Status::Ok();
+	}
+	// ---- ticket 5948: the early open ----
+	void setWatch(std::function<bool()> watch) override { m_watch = std::move(watch); }
+	c5r::Status watched() const
+	{
+		return m_watch && m_watch() ? c5r::Status::fail(c5r::Err::Io, "stopped") : c5r::Status::Ok();
+	}
+	size_t tablesAsked() const override { return m_tables.queries().size(); }
+	bool tablesDiffer(const std::wstring& dbPath, std::string& what) const override
+	{
+		c5m::SqliteTables now;
+		c5m::Error e;
+		if(!now.open(c5r::gamefs::toUtf8(dbPath), &e))
+			return false;
+		const std::vector<const RecordedTables::Query*> d = m_tables.differing(now);
+		what = RecordedTables::names(d);
+		return !d.empty();
+	}
+	Tables tablesAt(const std::wstring& dbPath, std::string& what) override
+	{
+		c5m::SqliteTables now;
+		c5m::Error e;
+		if(!now.open(c5r::gamefs::toUtf8(dbPath), &e))
+		{
+			what = "the database copy '" + c5r::gamefs::toUtf8(dbPath) + "': " + e.what;
+			return kOther;
+		}
+		const std::vector<const RecordedTables::Query*> d = m_tables.differing(now);
+		what = RecordedTables::names(d);
+		if(d.empty())
+			return kSame;
+		for(const RecordedTables::Query* q : d)
+			if(q->table != "Features" || q->columns != FeatureColumns())
+				return kOther;
+		m_wonderWoodsWhy.clear();
+		buildWonderTables(now);   // the only reader of Features: nothing else of the library depends on the ids
+		return kRefreshed;
 	}
 	c5r::Status setDevice(ID3D11Device* dev) override
 	{
@@ -315,14 +363,14 @@ public:
 			const uint32_t f = (uint32_t)m_next++;
 			if(!m_lib.files()[f].ok)
 				continue;
-			const c5r::Status st = PrepareFile(m_renderer, f, HasPrepare<ModelRenderer>());
-			if(st.ok())
+			// ticket 5862 (D377): a file left out is named once, LOUD, with prepare's reason (the texture); the count is as before
+			if(PrepareModelFile(
+			       f, m_lib.files()[f].gr2, [this](uint32_t x) { return PrepareFile(m_renderer, x, HasPrepare<ModelRenderer>()); },
+			       m_prepareFailed, m_leftOut, [](const std::string& l) { RNote("%s", l.c_str()); }))
 			{
 				m_prepared[f] = true;
 				changed = true;
 			}
-			else
-				m_prepareFailed++;
 			if(QpcToMs(Qpc() - q0) >= budgetMs)
 				break;
 		}
@@ -471,9 +519,10 @@ public:
 			{
 				const srvwonders::WonderShadow* ws = m_ws.get();
 				_snprintf_s(b, sizeof(b), _TRUNCATE,
-				            " wshadow jobs=%zu added=%llu pruned=%llu applied=%llu q1=%llu refused=%llu notwanted=%llu parts_missing=%llu "
+				            " wshadow jobs=%zu added=%llu pruned=%llu gone=%llu applied=%llu q1=%llu refused=%llu notwanted=%llu parts_missing=%llu "
 				            "water_default=%llu water_other=%llu off=%d max_ms=%.2f",
 				            m_wsJobs.size(), (unsigned long long)m_wsAdded, (unsigned long long)m_wsPruned,
+				            (unsigned long long)m_wsGone,
 				            (unsigned long long)(ws ? ws->applied : 0), (unsigned long long)(ws ? ws->appliedQ1 : 0),
 				            (unsigned long long)(ws ? ws->refused : 0), (unsigned long long)m_wsNotWanted,
 				            (unsigned long long)(ws ? ws->partsMissing : 0), (unsigned long long)m_wsWaterDefault,
@@ -558,7 +607,7 @@ public:
 		ModelScene s;
 		ResolveReport rep;
 		C5R_TRY(resolve(*m_index, m_lib, f, s, &rep));
-		postClearance(s);   // ticket 4936: RoadClearance's footprints (every record, before the drawn ones are picked)
+		postClearance(s, f);   // ticket 4936: RoadClearance's footprints (every record, before the drawn ones are picked)
 		lap.to(&m_acceptTimes.cpuMs);
 		// ticket 4879: the CPU-built draws whose buffers the store holds; a new key whose textures are drawable joins the
 		// identity set (the compositor drops it only then: until the set has it, it is tapped and passed)
@@ -616,6 +665,8 @@ public:
 		m_tap.complete = f.truncated == 0;
 		m_tap.tappedBits = f.wantBits | f.latchedBits | droppedBits;
 		KeepTapBox(m_tap, f.boxFlags, f.boxCalls, f.box);   // ticket 0792: the landmark cull box (the scene pass uses it)
+		endWonderTap(f, s);   // ticket 5547: the shadows of wonders the game took away
+		publishWonderMoves();   // ticket 5885: the moves the scene's decal stage follows (nothing before a first job)
 		m_offlineBits = f.latchedBits | droppedBits;
 		// ticket 0709 / 0789: per pass (0 scene, 1 reflection with the store), every instance the tap holds on the pass's
 		// target (any flag) and its main camera
@@ -633,6 +684,20 @@ public:
 			ps.haveVp = mainCamera(f, s, (uint32_t)ps.target, ps.tapVp);
 		}
 		m_tapHandRecs = m_tapHandInst = 0;
+		// ticket 5774: the keys the tap names as the server's in the next frame, for the store (buildKept)
+		m_tapWord = (f.boxFlags & VPMTAP_RULE_NEXT) != 0;
+		m_tapNext = m_nextFrame;
+		m_tapRule = TapRule(f.boxFlags, m_nextFrame) && !m_drawAll;
+		m_nextParts.clear();
+		if(m_tapRule)
+		{
+			for(const DrawItem& it : s.items)
+				if(it.tapDraw < f.draws.size() && ServerDrawsNext(f.draws[it.tapDraw].flags))
+					m_nextParts.insert(PartOf(it));
+			for(const CpuDrawItem& it : s.cpuItems)
+				if(it.tapDraw < f.draws.size() && ServerDrawsNext(f.draws[it.tapDraw].flags))
+					m_nextParts.insert(CpuKeyHash(it.key));
+		}
 		if(!m_drawAll)
 		{
 			// the records the compositor DROPPED; ticket 0788: a HELD record (drawn by the EXE in the tap's own frame, dropped
@@ -717,7 +782,8 @@ public:
 		PassStore& ps = m_ps[pass ? 1 : 0];
 		const bool active = storeActive(pass) && target >= 0 && target == ps.target;
 		KeepTap tap = m_tap;
-		tap.ownedBits = m_own.live ? m_own.bits : m_offlineBits;
+		// ticket 5774: under the compositor's word the latch of P has spoken already (buildKept asks key by key)
+		tap.ownedBits = m_tapRule ? ~m_own.exe : m_own.live ? m_own.bits : m_offlineBits;
 		if(pass)
 			tap.boxExact = false;   // ticket 0792: the exact box is the scene walk's (the reflection's store keeps the rebuilt box)
 		if(active)
@@ -762,6 +828,8 @@ public:
 			st->keepEntries = (uint32_t)ps.keep.size();
 			st->keptReentry = kst.reentry;
 			st->keptAbsent = kst.absent;
+			st->keptLeft = kst.leftToExe;   // ticket 5774
+			st->recsLeft = m_nextLeft;
 			st->keptCut = kst.cut;
 			st->sameCamera = kst.sameCamera;
 			st->tapCut = !tap.complete;
@@ -786,7 +854,7 @@ public:
 			st->indexSelectVisited = is.visited;
 			st->indexSelectEntries = is.entries;
 			st->indexFull = ic.full + is.full;
-			noteStore(pass, kst, ps.keep.evicted(), !tap.complete);
+			noteStore(pass, kst, ps.keep.evicted());
 		}
 		if((m_scene.items.empty() && m_scene.cpuItems.empty() && !kept) || target < 0)
 			return c5r::Status::Ok();
@@ -907,6 +975,8 @@ public:
 		}
 		m_seenDropped.keys.clear();
 		m_r5Left.clear();   // ticket 0845
+		m_tapWord = m_tapRule = false;   // ticket 5774
+		m_nextParts.clear();
 		m_haveFrame = false;
 		m_frameTapIds.clear();
 		m_frameKeptIds.clear();
@@ -914,6 +984,7 @@ public:
 		m_poolBytes = 0;
 		m_tap = KeepTap();
 		m_wsJobs.clear();   // ticket 5529: a load forgets the moved wonders' shadows (the placer's decisions go with its loadSeq)
+		publishWonderMoves();   // ticket 5885: and their grounds go back (nothing when none was published)
 	}
 	void setDrawAll(bool all) override { m_drawAll = all; }
 	void setPaletteOwn(bool own) override   // ticket 5234
@@ -929,6 +1000,16 @@ public:
 		m_ps[1].keep.configure(r);
 	}
 	void setOwnership(const ModelOwnership& o) override { m_own = o; }   // ticket 0789
+	bool setNextFrame(bool next) override   // ticket 5774
+	{
+		m_nextFrame = next;
+		return m_tapWord && m_tapNext != next;
+	}
+	void forgetClasses(uint32_t bits) override   // ticket 5728
+	{
+		for(PassStore& ps : m_ps)
+			ps.keep.forgetClasses(bits);
+	}
 	std::string describe() const override
 	{
 		char b[768];
@@ -1305,7 +1386,8 @@ private:
 		std::lock_guard<std::mutex> lk(m_wonderMx);
 		m_wonderWorldIn = std::move(w);
 	}
-	void buildWonderTables()
+	static std::vector<std::string> FeatureColumns() { return {"ID", "Type"}; }
+	void buildWonderTables(c5m::TableSource& db)
 	{
 		m_fileClass.assign(m_lib.files().size(), 0);
 		std::map<std::string, int> typeClass;   // WonderArtInfo Type -> DisplayPosition (-1: two buildings disagree)
@@ -1338,7 +1420,7 @@ private:
 		std::set<int> wooded;
 		std::vector<c5m::DbRow> rows;
 		c5m::Error e;
-		if(m_db.rows("Features", {"ID", "Type"}, rows, &e))
+		if(db.rows("Features", FeatureColumns(), rows, &e))
 		{
 			for(const c5m::DbRow& r : rows)
 				if(r.size() >= 2 && !r[0].null && !r[1].null && (r[1].text == "FEATURE_FOREST" || r[1].text == "FEATURE_JUNGLE"))
@@ -1396,6 +1478,11 @@ private:
 			}
 		}
 		m_placer.setWorld(m_wonderWorld.get());
+		if(m_wonderWorld->ready())   // ticket 5547: without the plot table the placer moves nothing: no evidence of an absence
+		{
+			m_wsJobs.beginTap();
+			m_wsTapRead = true;
+		}
 		// the records to place: a wonder file of class 2 or 4 (one placement per record; its instances each)
 		bool any = false;
 		for(const DrawItem& it : s.items)
@@ -1440,6 +1527,8 @@ private:
 				float r[16];
 				memcpy(r, &rows[4 * i], sizeof(r));
 				const float before[3] = {r[12], r[13], r[14]};
+				float before16[16];   // ticket 5547
+				memcpy(before16, r, sizeof(before16));
 				const srvwonders::PlaceResult pr = m_placer.place(cls, r);
 				if(pr.moved)
 				{
@@ -1456,9 +1545,13 @@ private:
 						j.waterZ = waterZOf(s, it);
 						j.cityX = m_wonderWorld->cities[(size_t)pr.city].x;
 						j.cityY = m_wonderWorld->cities[(size_t)pr.city].y;
+						const uint32_t bit = it.tapDraw < f.draws.size() ? DrawBit(f.draws[it.tapDraw]) : 0u;   // ticket 5547
+						j.bit = bit ? bit : (uint32_t)VPMODE_CITIES;
 						if(m_wsJobs.add(j))
 							m_wsAdded++;
 					}
+					else
+						m_wsJobs.see(it.file, it.part, before16);   // ticket 5547: the EXE drew it: there all the same
 					memcpy(&rows[4 * i], r, sizeof(r));
 					movedAny = true;
 				}
@@ -1482,6 +1575,108 @@ private:
 			it.instRow = (uint32_t)s.rows.size();
 			s.rows.insert(s.rows.end(), rows.begin(), rows.end());
 		}
+	}
+	// Ticket 5547: after placeWonders read a tap (its records marked the jobs they hold), the jobs whose part the game took
+	// away go (ShadowJobs::endTap); once per Present (a tap accepted again says nothing new). m_tap is this tap's already.
+	void endWonderTap(const TapFrame& f, const ModelScene& s)
+	{
+		const bool read = m_wsTapRead;
+		m_wsTapRead = false;
+		if(!read || m_wsJobs.empty() || (int64_t)f.presentCount == m_wsTapPresent)
+			return;
+		m_wsTapPresent = (int64_t)f.presentCount;
+		srvwonders::JobTap t;
+		t.evidence = m_tap.complete && m_tap.evidence;
+		t.tappedBits = m_tap.tappedBits;
+		const int target = TargetOf(s, 0);
+		t.haveVp = target >= 0 && mainCamera(f, s, (uint32_t)target, t.vp);
+		t.period = m_wonderWorld->wrapX ? srvwonders::kPlotPitch * (float)m_wonderWorld->width : 0.0f;
+		m_wsGone += m_wsJobs.endTap(t);
+	}
+	// ---- ticket 5885 (5878's design A, the decals; wonder-placement.md 7.10.12) ----
+	// After a tap was read (and at a load): the session's jobs as one move per (file, stock origin), each with its file's
+	// ground names, published as a new snapshot when the list changed. With the extra off no job is ever made, so nothing
+	// is read and nothing is published (wonderMoves() stays null).
+	void publishWonderMoves()
+	{
+		std::vector<srvwonders::WonderMove> mv;
+		if(!m_wsJobs.empty() && !m_groundStarted)
+		{   // once per layer, at the first moved wonder: the ground names of every file of class 2 or 4, read on a thread of
+			// its own (about 0.45 s on the workstation, 2026-12-21: on this poll it held one frame that long). Until it ends the
+			// moves go out without names (the ground stays at the game's spot); the snapshot after it carries them.
+			m_groundStarted = true;
+			std::vector<std::string> names(m_fileClass.size());
+			std::vector<float> scales(m_fileClass.size(), 1.0f);   // ticket 5887: the tree cut in the library's frame
+			for(size_t f = 0; f < m_fileClass.size() && f < m_lib.files().size(); ++f)
+				if((m_fileClass[f] == 2 || m_fileClass[f] == 4) && m_lib.files()[f].ok)
+				{
+					names[f] = m_lib.files()[f].gr2;
+					scales[f] = m_lib.files()[f].scale;
+				}
+			const c5r::gamefs::GameFiles* files = &m_files;   // const reads of mapped packs and loose files; m_files outlives the read
+			m_groundFuture = std::async(std::launch::async, [files, names, scales]() {
+				GroundRead r;
+				r.st = srvwonders::ReadWonderGroundNames(*files, names, r.ground, &r.rep, &scales, &r.stencil);
+				return r;
+			});
+		}
+		if(m_groundStarted && !m_groundRead && m_groundFuture.valid() &&
+		   m_groundFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+		{
+			m_groundRead = true;
+			GroundRead r = m_groundFuture.get();
+			if(!r.st.ok())
+				RNote("LOUD: models: wonder ground (ticket 5885): the files' ground names could not be read, the moved wonders' painted "
+				      "ground stays where the game puts it: %s", r.st.str().c_str());
+			else
+			{
+				m_fileGround = std::move(r.ground);
+				m_fileStencil = std::move(r.stencil);
+				RNote("models: wonder ground (ticket 5885): ground names of %u wonder files read (%u with a painted ground, %u names; %u "
+				      "with a tree cut, %u triangles (ticket 5887); %u unreadable%s%s) in %.0f ms, off the model poll",
+				      r.rep.read, r.rep.withGround, r.rep.names, r.rep.withStencil, r.rep.stencilTriangles, r.rep.unreadable,
+				      r.rep.firstProblem.empty() ? "" : ", first problem: ", r.rep.firstProblem.c_str(), r.rep.ms);
+			}
+		}
+		for(const srvwonders::ShadowJob& j : m_wsJobs.jobs())
+		{
+			srvwonders::WonderMove m;
+			m.file = j.file;
+			m.stock[0] = j.stock[12];
+			m.stock[1] = j.stock[13];
+			m.moved[0] = j.moved[12];
+			m.moved[1] = j.moved[13];
+			m.cityX = j.cityX;
+			m.cityY = j.cityY;
+			bool dup = false;   // one per (file, stock origin): the parts of one wonder move alike
+			for(const srvwonders::WonderMove& o : mv)
+				dup = dup || (o.file == m.file && std::fabs(o.stock[0] - m.stock[0]) < 0.0625f && std::fabs(o.stock[1] - m.stock[1]) < 0.0625f);
+			if(dup)
+				continue;
+			if(j.file < m_fileGround.size())
+				m.ground = m_fileGround[j.file];
+			if(j.file < m_fileStencil.size() && !m_fileStencil[j.file].empty())
+			{   // ticket 5887: the tree cut at the stock rows (the EXE's clearing) and at the moved rows
+				srvwonders::StencilToWorld(m_fileStencil[j.file], j.stock, m.cutStock);
+				srvwonders::StencilToWorld(m_fileStencil[j.file], j.moved, m.cutMoved);
+			}
+			mv.push_back(m);
+		}
+		if(mv == m_wmLast && (m_wmVersion || mv.empty()))
+			return;
+		m_wmLast = mv;
+		std::shared_ptr<srvwonders::WonderMoves> out = std::make_shared<srvwonders::WonderMoves>();
+		out->version = ++m_wmVersion;
+		out->loadSeq = m_wonderWorld ? m_wonderWorld->loadSeq : 0;
+		out->moves = std::move(mv);
+		m_wmPublished++;
+		std::lock_guard<std::mutex> lk(m_wonderMx);
+		m_wmOut = std::move(out);
+	}
+	std::shared_ptr<const srvwonders::WonderMoves> wonderMoves() const override
+	{
+		std::lock_guard<std::mutex> lk(m_wonderMx);
+		return m_wmOut;
 	}
 	// ---- ticket 5529: the moved wonders' shadow (srv_wonder_shadow.h; wonder-placement.md 7.10) ----
 	// The mask PS's cb1[20].x: the record's tapped colour-pass PS cb1 row 20.x, equal to the mask pass's (7.10.1, 64 of 64
@@ -1636,6 +1831,24 @@ private:
 	// `skipped`; C5_RENDER_MODELS_R5_CPU_PASSED=1 (diagnostic) draws it as before, counted `drawn` (the double).
 	bool drawsAtP(const TapDraw& d, const TapFrame& f, uint32_t instances, bool cpuBuilt)
 	{
+		// ticket 5728: in the frames of a live switch the EXE draws the whole class at P (the latch decides, not tap C's flags:
+		// srv_model_r5.h ModelHandOver); m_own.exe is 0 otherwise
+		if(m_own.exe & DrawBit(d))
+			return false;
+		if(TapRule(f.boxFlags, m_nextFrame))   // ticket 5774: the compositor says who draws the key at P (srv_model_r5.h)
+		{
+			if(!ServerDrawsNext(d.flags))
+			{
+				m_nextLeft++;
+				return false;
+			}
+			if(!ServerDrawsRecord(d.flags))
+			{
+				m_tapHandRecs++;
+				m_tapHandInst += instances;
+			}
+			return true;
+		}
 		if(ServerDrawsRecord(d.flags))   // DROPPED, or HELD (ticket 0788: passed this frame, dropped from the next on)
 			return true;
 		if(!m_keepOpt.on || !m_keepOpt.store || (d.flags & VPMTAP_DRAW_UNHASHED))
@@ -1683,6 +1896,8 @@ private:
 		m_tapHandInst += instances;
 		return true;
 	}
+	// Ticket 5774: the part a library record resolved to, in place of its key (a key resolves to one part)
+	static uint64_t PartOf(const DrawItem& it) { return ((uint64_t)it.file << 32) | ((uint64_t)it.part << 8) | (uint64_t)it.material; }
 	// Ticket 0845: a CPU-built record's key, hashed as the identity set hashes it
 	static uint64_t CpuKeyHash(const WireKey& w)
 	{
@@ -1796,27 +2011,15 @@ private:
 			out.push_back(std::move(sn));
 		});
 	}
-	// Ticket 0789: R3's still-camera bridging (LOUD) and the memory bound's evictions (LOUD), at most every 10 s per pass
-	void noteStore(int pass, const KeepStats& k, uint64_t evicted, bool cut)
+	// Ticket 0789: R3's still-camera bridging (StoreNote says when it is LOUD, ticket 5976) and the memory bound's evictions
+	// (LOUD, at most every 10 s per pass)
+	void noteStore(int pass, const KeepStats& k, uint64_t evicted)
 	{
 		const int p = pass ? 1 : 0;
 		const int64_t now = Qpc();
-		const bool bridged = k.absent || k.cut;
-		if(bridged)
-			m_note[p].bridged++;
-		if(bridged && k.sameCamera)
-		{
-			m_note[p].still++;
-			if(m_note[p].stillQpc == 0 || QpcToMs(now - m_note[p].stillQpc) >= 10000.0)
-			{
-				m_note[p].stillQpc = now;
-				RNote("LOUD: models: the %s pass's store drew %u instance(s) the drawn tap should have held at a still camera "
-				      "(absent %u, cut tap %u%s): a fault in the tap is hidden from the eye, not from the log (R3; totals: %llu such "
-				      "frames, %llu bridged frames; ticket 0789, at most every 10 s)",
-				      p ? "reflection" : "scene", k.absent + k.cut, k.absent, k.cut, cut ? ", the tap is cut" : "",
-				      (unsigned long long)m_note[p].still, (unsigned long long)m_note[p].bridged);
-			}
-		}
+		const std::string l = m_note[p].still.frame(p ? "reflection" : "scene", k.absent, k.cut, k.sameCamera, QpcToMs(now));
+		if(!l.empty())
+			RNote("%s", l.c_str());
 		if(evicted > m_note[p].evicted && (m_note[p].evictQpc == 0 || QpcToMs(now - m_note[p].evictQpc) >= 10000.0))
 		{
 			m_note[p].evictQpc = now;
@@ -1846,7 +2049,12 @@ private:
 			memcpy(noVp, ft.viewProj, sizeof(noVp));   // a cut tap without a camera: (g) needs only the frame's box
 			tapVp = noVp;
 		}
-		ps.keep.select(tap, ps.held, tapVp, ft.viewProj, ft.wrapPeriod, sel, kst);
+		// ticket 5774: under the tap's word only an instance whose key the tap names as the server's (a key without a record in it
+		// is the EXE's at P: held there, or a draw of it was lost)
+		ps.keep.select(tap, ps.held, tapVp, ft.viewProj, ft.wrapPeriod, sel, kst, [&](const Keep::Entry& e) {
+			const StoredInst& r = e.payload;
+			return !m_tapRule || m_nextParts.count(!r.cpu ? PartOf(r.item) : r.cpuItem ? CpuKeyHash(r.cpuItem->key) : 0) != 0;
+		});
 		if(sel.empty())
 			return 0;
 		if(keptIds)
@@ -1905,6 +2113,8 @@ private:
 		return n;
 	}
 	c5m::SqliteTables m_db;
+	RecordedTables m_tables;          // ticket 5948: over m_db
+	std::function<bool()> m_watch;    // ticket 5948
 	c5r::gamefs::GameFiles m_files;
 	c5r::gamefs::GameFiles m_lowFiles;   // ticket 5341: the same install with the Texture Quality Low packs (m_inputs' t2-t4)
 	c5r::cities::ArtCatalogue m_art;
@@ -1918,6 +2128,7 @@ private:
 	std::vector<bool> m_prepared;
 	size_t m_next = 0;
 	uint32_t m_prepareFailed = 0;
+	ModelLeftOut m_leftOut;   // ticket 5862: the files named so far (the layer's life; a new device does not name them again)
 	bool m_deviceOk = false;
 	ModelScene m_scene;
 	bool m_haveScene = false;
@@ -1938,8 +2149,9 @@ private:
 	uint32_t m_acceptsSincePoolSweep = 0;
 	struct StoreNotes
 	{
-		uint64_t bridged = 0, still = 0, evicted = 0;
-		int64_t stillQpc = 0, evictQpc = 0;
+		StoreNote still;   // ticket 5976
+		uint64_t evicted = 0;
+		int64_t evictQpc = 0;
 	};
 	StoreNotes m_note[2];
 	// the residual-flash check (checkMissed): the last scene pass's drawn instances, its camera and tap
@@ -1973,6 +2185,11 @@ private:
 	uint64_t m_palBad = 0;      // ticket 5234: skinned instances with a bad used bone, so far
 	int64_t m_palBadQpc = 0;    // the last LOUD line of them
 	R5CpuHoles m_r5Left;
+	// ticket 5774 (setNextFrame, accept): the frame to be drawn is the one after the tap; the answer the accepted tap was taken
+	// under, whether it has the compositor's word and whether that is in force; its keys for the server; the records left
+	bool m_nextFrame = true, m_tapNext = true, m_tapWord = false, m_tapRule = false;
+	std::unordered_set<uint64_t> m_nextParts;
+	uint64_t m_nextLeft = 0;
 	// ticket 0808: RoadLayout's bridges (the placer of srv_extras.h, published by the roads producer)
 	std::unordered_set<uint64_t> m_bridgeVbs;   // vertex buffers drawn with the bridge's texture (any pass)
 	uint64_t m_bridgeGen = 0;
@@ -1989,7 +2206,7 @@ private:
 	};
 	BridgeTotals m_bridgeT;
 	// ticket 5512: WonderPlacement (placeWonders)
-	std::mutex m_wonderMx;
+	mutable std::mutex m_wonderMx;   // ticket 5885: mutable (wonderMoves() const)
 	std::shared_ptr<const srvwonders::World> m_wonderWorldIn;   // the Scene's, under m_wonderMx
 	std::shared_ptr<const srvwonders::World> m_wonderWorld;     // the one the placer reads (render thread)
 	srvwonders::Placer m_placer;
@@ -2007,8 +2224,25 @@ private:
 	ID3D11Device* m_wsDev = nullptr;
 	std::wstring m_wsExe;
 	bool m_wsTried = false, m_wsFailed = false;
-	uint64_t m_wsAdded = 0, m_wsPruned = 0, m_wsNotWanted = 0, m_wsWaterDefault = 0, m_wsWaterOther = 0;
+	bool m_wsTapRead = false;       // ticket 5547: placeWonders has read the tap that is being accepted
+	int64_t m_wsTapPresent = -1;    // ticket 5547: the Present of the tap whose absences were counted last
+	uint64_t m_wsAdded = 0, m_wsPruned = 0, m_wsGone = 0, m_wsNotWanted = 0, m_wsWaterDefault = 0, m_wsWaterOther = 0;
 	std::string m_wsLastWhy;
+	// ticket 5885: the moves the scene's decal stage follows (publishWonderMoves) and the files' ground names
+	std::shared_ptr<const srvwonders::WonderMoves> m_wmOut;   // under m_wonderMx
+	std::vector<srvwonders::WonderMove> m_wmLast;             // the list last published (render thread)
+	uint64_t m_wmVersion = 0, m_wmPublished = 0;
+	bool m_groundStarted = false, m_groundRead = false;
+	std::vector<std::vector<std::string>> m_fileGround;      // per library file (class 2 or 4 only): its ground names
+	std::vector<std::vector<float>> m_fileStencil;           // ticket 5887: per library file, its tree-cut triangles (model frame)
+	struct GroundRead
+	{
+		c5r::Status st;
+		std::vector<std::vector<std::string>> ground;
+		std::vector<std::vector<float>> stencil;              // ticket 5887
+		srvwonders::GroundReadReport rep;
+	};
+	std::future<GroundRead> m_groundFuture;   // declared after m_files: destroyed (joined) before it
 	bool m_wrapNoted[2] = {false, false};
 	uint64_t m_wrapTotal[2] = {0, 0}, m_unfitTotal[2] = {0, 0}, m_unfitFrames[2] = {0, 0};
 	int64_t m_unfitLoudQpc[2] = {0, 0};
@@ -2153,7 +2387,7 @@ private:
 			m_lib.release(file);   // the renderer had let its copy go after the upload: so do we
 		return true;
 	}
-	void postClearance(const ModelScene& s)
+	void postClearance(const ModelScene& s, const TapFrame& f)
 	{
 		uint64_t epoch = 0;
 		if(!srvextras::ClearanceArmed(epoch))
@@ -2175,6 +2409,8 @@ private:
 			const DrawItem& it = s.items[ii];
 			if((int)it.target != target || it.file >= m_clearKind.size() || !m_clearKind[it.file])
 				continue;
+			if(m_own.off && it.tapDraw < f.draws.size() && (m_own.off & DrawBit(f.draws[it.tapDraw])))
+				continue;   // ticket 5728: a class switched off live gives no footprints, as a start without it
 			const bool sk = it.material == Material::Skinned;
 			if(!sk && it.material != Material::Instanced && it.material != Material::Blocks && it.material != Material::Single)
 				continue;

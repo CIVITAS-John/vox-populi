@@ -37,6 +37,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -47,6 +48,7 @@
 
 namespace srvwonders {
 struct World;   // ticket 5512: srv_wonder_place.h
+struct WonderMoves;   // ticket 5885: srv_wonder_place.h
 }
 
 namespace srvmodels {
@@ -63,7 +65,7 @@ struct ModelsOptions
 	double noFrameMs = 500, holdMs = 30000, installMs = 30000;   // _no_frame_ms, _hold_ms (= kModelsHoldMsDefault: 0641), _install_ms
 	// ticket 4885: the layer's open (srv_models_mode.h): no progress of the open's worker (its CPU cycles) this long, and
 	// its ceiling from its begin; 0 = none. render_models_open_stall_ms, render_models_open_max_ms
-	double openStallMs = 60000, openMaxMs = 0;
+	double openStallMs = 300000, openMaxMs = 0;
 	std::wstring install;             // the game install (art, .gr2, textures), read-only
 	std::wstring exe;                 // CivilizationV_DX11.exe: the BuildingShader programs by digest (read-only)
 	std::vector<std::wstring> looseRoots;   // the active mods' folders above the install (ModFolders(); may be empty)
@@ -336,6 +338,7 @@ struct KeepStats
 	bool sameCamera = false;   // camera P is camera C: no re-entry
 	// ticket 0789: the kept by their rule: re-entries (a)-(e), absent inside tap C's box (f), a cut tap (g)
 	uint32_t reentry = 0, absent = 0, cut = 0;
+	uint32_t leftToExe = 0;   // ticket 5774: would be kept, but the EXE draws their key in this frame
 };
 // Ticket 0789: what the store needs of the drawn tap C besides its camera
 struct KeepTap
@@ -468,6 +471,20 @@ public:
 		m_newest = 0;
 		m_exactRefused = -1;
 	}
+	// Ticket 5728: a class switched off in the running game: its entries go (an entry of no class stays: R3 removes it)
+	void forgetClasses(uint32_t bits)
+	{
+		for(auto it = m_map.begin(); it != m_map.end();)
+		{
+			if(it->second.bit != ~0u && (it->second.bit & bits))
+			{
+				unlink(it->second);
+				it = m_map.erase(it);
+			}
+			else
+				++it;
+		}
+	}
 	// Ticket 5555: the grid index: its non-empty cells, the far list, the last walks' visits and the totals
 	size_t cellCount() const { return m_cells.size(); }
 	size_t farCount() const { return m_far.size(); }
@@ -539,6 +556,13 @@ public:
 	void select(const KeepTap& t, const std::unordered_set<uint64_t>& held, const float tapVp[16], const float frameVp[16],
 	            float wrapPeriod, std::vector<const Entry*>& out, KeepStats* st) const
 	{
+		select(t, held, tapVp, frameVp, wrapPeriod, out, st, [](const Entry&) { return true; });
+	}
+	// Ticket 5774: servers(entry): the compositor drops the entry's key at P; asked only for an entry the rules would keep
+	template<class Servers>
+	void select(const KeepTap& t, const std::unordered_set<uint64_t>& held, const float tapVp[16], const float frameVp[16],
+	            float wrapPeriod, std::vector<const Entry*>& out, KeepStats* st, const Servers& servers) const
+	{
 		out.clear();
 		if(st)
 			*st = KeepStats();
@@ -568,8 +592,17 @@ public:
 				return;   // (e): not in the EXE's box at P either
 			if(st)
 				st->candidates++;
+			const auto left = [&]() {   // ticket 5774
+				if(servers(e))
+					return false;
+				if(st)
+					st->leftToExe++;
+				return true;
+			};
 			if(m_o.store && !t.complete)
 			{
+				if(left())
+					return;
 				out.push_back(&e);   // (g): a cut tap holds nothing to go by
 				if(st)
 					st->cut++;
@@ -583,7 +616,7 @@ public:
 				if(same)
 					return;   // a still camera: nothing re-enters
 				const float dl = e.exact ? 0.0f : GroundBoxOutside(e.box, e.x, e.y, wrapPeriod);
-				if(!(dc > dl + m_o.approach))
+				if(!(dc > dl + m_o.approach) || left())
 					return;
 				out.push_back(&e);
 				if(st)
@@ -591,6 +624,8 @@ public:
 			}
 			else if(m_o.store && e.absent < m_o.refuteTaps)
 			{
+				if(left())
+					return;
 				out.push_back(&e);   // (f): lacked inside the box by fewer than refuteTaps complete taps
 				if(st)
 					st->absent++;
@@ -944,6 +979,9 @@ struct LayerDrawStats
 	// records of the drawn tap and their instances; the store's totals (removed, evicted, the entries' payload bytes, the
 	// constant pool's blocks) of this pass
 	uint32_t keptReentry = 0, keptAbsent = 0, keptCut = 0;
+	// ticket 5774: KeepStats::leftToExe; the records left to the EXE by the compositor's word so far (the layer's total)
+	uint32_t keptLeft = 0;
+	uint64_t recsLeft = 0;
 	bool sameCamera = false, tapCut = false;
 	uint32_t handOverRecs = 0, handOverInst = 0;
 	uint64_t storeRemoved = 0, storeEvicted = 0, storeBytes = 0;
@@ -984,6 +1022,10 @@ struct ModelOwnership
 {
 	bool live = false;    // a mode block (server.exe); false (the offline player, tests): the tap's latch, the keys seen dropped
 	uint32_t bits = 0;    // live: the server's mode bits (the latch word it writes)
+	// Ticket 5728 (srv_model_r5.h ModelHandOver), both 0 unless a class was switched in the running game: exe = the classes
+	// the EXE draws at P although the tap's flags may say otherwise: no record and no stored instance of them is drawn (bits
+	// lacks them too); off = the classes switched off: their records give RoadClearance no footprints
+	uint32_t exe = 0, off = 0;
 	std::vector<std::pair<uint32_t, std::shared_ptr<const OwnedKeys>>> sets;   // the last published generations, newest last
 };
 const size_t kOwnedSetHistory = 8;
@@ -1005,6 +1047,23 @@ public:
 	virtual ~ModelLayer() {}
 	// Worker thread, once: the library, its art catalogue and the wire index from the install and the database copy.
 	virtual c5r::Status open(const ModelsOptions& o, const std::wstring& dbPath) = 0;
+	// Ticket 5948 (the early open, srv_models_early.h); all four on the open's worker only. Before open(): a question open()
+	// asks between its steps and between two model files; true ends the open, which then fails.
+	virtual void setWatch(std::function<bool()> watch) { (void)watch; }
+	// Inside the watch: the number of database queries open() has made so far, and whether the copy `dbPath` answers one of
+	// them differently (what: the tables; a copy that cannot be read: no, tablesAt() says it)
+	virtual size_t tablesAsked() const { return 0; }
+	virtual bool tablesDiffer(const std::wstring& dbPath, std::string& what) const { (void)dbPath; (void)what; return false; }
+	// After an open() that succeeded: does `dbPath` answer the queries of that open as its own database did? kSame;
+	// kRefreshed: only the terrain features' ids differed and they are taken from dbPath now; kOther: the library must be
+	// opened again from dbPath
+	enum Tables { kSame, kRefreshed, kOther };
+	virtual Tables tablesAt(const std::wstring& dbPath, std::string& what)
+	{
+		(void)dbPath;
+		what = "this layer does not compare";
+		return kOther;
+	}
 	// Render thread: the programs and the renderer on the device; null = the device goes.
 	virtual c5r::Status setDevice(ID3D11Device* dev) = 0;
 	// Render thread, a budget: make more files drawable (GPU buffers, textures). True when the drawable set changed.
@@ -1027,9 +1086,23 @@ public:
 	// Ticket 0789: the identity sets and mode bits the hand-over records (R5) and the store's class check go by; called
 	// before accept() whenever they change
 	virtual void setOwnership(const ModelOwnership& o) { (void)o; }
+	// Ticket 5774 (srv_model_r5.h TapRule): whether the frame about to be drawn is the very next Present after the layer's tap,
+	// so that the compositor's word in it holds. True: the tap was taken under the other answer and must be accepted again. A
+	// layer that is never asked (the offline player: one tap, its own next frame) goes by the tap.
+	virtual bool setNextFrame(bool next)
+	{
+		(void)next;
+		return false;
+	}
+	// Ticket 5728: the classes (mode bits) were switched off in the running game and are handed over: their stored instances
+	// go. The library, the renderer and the other class stay.
+	virtual void forgetClasses(uint32_t bits) { (void)bits; }
 	// Ticket 5512: the world [Extras] WonderPlacement places by (srv_wonder_place.h), handed over by the Scene only while
 	// the extra is in effect; null (never set) = no wonder moves. Called before accept(); a layer without it ignores it.
 	virtual void setWonderWorld(std::shared_ptr<const srvwonders::World> w) { (void)w; }
+	// Ticket 5885: the moved wonders the scene's decal stage follows (srv_wonder_place.h WonderMoves), the snapshot published
+	// after the last accepted tap; null: none was ever published (the extra off: never). Any thread (under the layer's lock).
+	virtual std::shared_ptr<const srvwonders::WonderMoves> wonderMoves() const { return nullptr; }
 	// Ticket 5529: the moved wonders' shadow (landmarks/srv_wonder_shadow.h), render thread, after the units' shadow merge and
 	// before the terrain: the map the terrain (t3) and the water (t13) bind this frame instead of `in`, or null (`in` stays;
 	// why names a refusal). in = the map they would bind, quality / rawW / rawH / sm0 the bound shadow slot's (ShadowMatrix0
@@ -1143,6 +1216,8 @@ struct ModelsCounters
 	// evictions; R5 frames, records and instances; the entries and payload bytes (scene + reflection), the pool's blocks
 	bool storeOn = false;
 	int64_t storeReentry = 0, storeAbsent = 0, storeCut = 0, bridgedFrames = 0, stillBridged = 0, reflKept = 0;
+	int64_t nextFrames = 0, nextOldRule = 0, storeLeft = 0;   // ticket 5774: frames drawn as the tap's next one, and not; LayerDrawStats
+	uint64_t recsLeft = 0;
 	uint64_t storeRemoved = 0, storeEvicted = 0, storeBytes = 0;
 	uint32_t reflEntries = 0, storePool = 0;
 	int64_t handOverFrames = 0, handOverRecs = 0, handOverInst = 0;
@@ -1166,6 +1241,11 @@ struct ModelsCounters
 	uint32_t indexCells = 0;
 	uint64_t indexCommitWalks = 0, indexCommitVisited = 0, indexCommitEntries = 0;
 	uint64_t indexSelectWalks = 0, indexSelectVisited = 0, indexSelectEntries = 0, indexFull = 0;
+	// ticket 5728: classes switched in the running game, hand-overs to the EXE ended, and of the frames of a hand-over and
+	// after it (ModelHandOver): class-frames checked, drawn by both, drawn by neither, frames that could not be checked
+	// (ModelHandOver::Counters has the rest)
+	int64_t liveSwitches = 0, liveEnded = 0, handChecked = 0, handBoth = 0, handNeither = 0, handUnchecked = 0, handLatchCleared = 0;
+	int64_t handClassAbsent = 0, handEmpty = 0, handFault = 0, handJoined = 0;
 };
 
 class ModelsScene
@@ -1173,6 +1253,15 @@ class ModelsScene
 public:
 	virtual ~ModelsScene() {}
 	virtual void configure(const ModelsOptions& o) = 0;
+	// Ticket 5728: the options changed in the running game (between two frames, the module configured before). configure()
+	// starts the module again; this keeps everything that is made (the layer and its library, the renderer, the mode writer's
+	// state, the reader) and hands over the classes that changed: on = the EXE draws the class until the server is ready,
+	// off = the bit first, the server draws until the latch is clear of it, then the tap work of the class ends.
+	virtual void configureLive(const ModelsOptions& o, int64_t qpc)
+	{
+		(void)qpc;
+		configure(o);
+	}
 	virtual void setLayer(std::unique_ptr<ModelLayer> layer) = 0;   // tests: a layer of their own (before the first poll)
 	virtual void attachMode(VPShellMode* block) = 0;
 	virtual void setExePid(uint32_t pid) = 0;
@@ -1193,6 +1282,9 @@ public:
 	// Ticket 5512: the WonderPlacement world (ModelLayer::setWonderWorld), kept and handed to the layer now and whenever a
 	// layer is made later; null = none
 	virtual void setWonderWorld(std::shared_ptr<const srvwonders::World> w) { (void)w; }
+	// Ticket 5885: the layer's wonderMoves() (ModelLayer above); null without a layer, or without this folder in the build.
+	// The scene calls it with the module's poll job joined.
+	virtual std::shared_ptr<const srvwonders::WonderMoves> wonderMoves() const { return nullptr; }
 	// Ticket 5529: the layer's wonderShadow() and wonderShadowPredict() (ModelLayer above); a module without a layer, or
 	// without this folder in the build, hands no map and predicts none.
 	virtual ID3D11ShaderResourceView* wonderShadow(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* in, uint32_t quality,

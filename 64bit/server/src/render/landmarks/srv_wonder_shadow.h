@@ -37,6 +37,8 @@ namespace srvwonders {
 const float kWaterZ = 10.116731f;   // the mask PS's cb1[20].x (the water height; wonder-placement.md 7.10.1)
 const float kQ1Full = 0.999f;       // quality 1: a stock over-blend at or above this carries nothing of the other casters
 const float kJobRadius = 192.0f;    // world units round a job's origin that its mask may cover (three plots; culling only)
+const int kJobAbsentTaps = 3;       // ticket 5547: taps in a row that must lack a part on screen before its job goes
+const float kJobOnScreen = 0.98f;   // ticket 5547: "on screen": the origin's clip x, y within this share of the view
 
 // SHA-256 of the EXE's material-3 mask programs (pass 1 of BuildingShader_CODE; shell_model_scene.h kVPModelPrograms[8], [7])
 extern const char* const kMaskVsSha;
@@ -50,15 +52,37 @@ struct ShadowJob
 	float moved[16] = {};
 	float waterZ = kWaterZ;
 	int32_t cityX = -1, cityY = -1;   // the city's plot (prune)
+	uint32_t bit = ~0u;               // ticket 5547: its class's mode bit (endTap)
+	bool held = true;                 // ticket 5547: the tap being read holds the part (beginTap, add, see)
+	int absent = 0;                   // ticket 5547: the taps in a row that lacked it while it was on screen
+};
+
+// Ticket 5547: what endTap needs of the tap that was read
+struct JobTap
+{
+	bool evidence = false;       // the tap is whole: not cut, no family draw passed without a record (srvmodels::KeepTap)
+	uint32_t tappedBits = 0;     // the classes the compositor tapped in it
+	bool haveVp = false;
+	float vp[16] = {};           // its scene camera (rows 0-3, world row vector x vp = clip)
+	float period = 0;            // the map's wrap period in world units (0 none)
 };
 
 // The session's jobs (pure). add() keeps one job per (file, part, stock origin to 1/16 unit): the same wonder seen again in a
-// later tap (or a tap put back for pairing) adds nothing; changed() is true once after the list changed. clear() at a load;
-// prune() drops the jobs whose city is not in `cities` (x, y pairs): a razed city's wonders go with it.
+// later tap (or a tap put back for pairing) adds nothing. clear() at a load; prune() drops the jobs whose city is not in
+// `cities` (x, y pairs): a razed city's wonders go with it.
+// Ticket 5547: a part that the game has taken away while its city stands (a half-built wonder whose production was changed,
+// that a rival finished first, or that is finished now and so another part) goes by evidence, as the model store's entries
+// do (srv_models_scene.h, R3): beginTap(), then add() or see() for every part the tap holds, then endTap(), which drops a
+// job once kJobAbsentTaps whole taps in a row lacked its part with its stock origin on screen. A tap that shows nothing of
+// the spot (off screen, cut, the class not tapped) neither counts nor clears: what is only out of sight keeps its shadow.
+// The part that takes a place is added by the first tap that shows it, before the old one's job goes.
 class ShadowJobs
 {
 public:
 	bool add(const ShadowJob& j);
+	void beginTap();
+	void see(uint32_t file, uint32_t part, const float stock[16]);   // held by the tap, no new job (the EXE drew it)
+	size_t endTap(const JobTap& t);                                  // the number of jobs dropped
 	void clear();
 	size_t prune(const std::vector<std::pair<int32_t, int32_t>>& cities);
 	const std::vector<ShadowJob>& jobs() const { return m_jobs; }
@@ -66,8 +90,12 @@ public:
 	size_t size() const { return m_jobs.size(); }
 
 private:
+	ShadowJob* find(uint32_t file, uint32_t part, const float stock[16]);
 	std::vector<ShadowJob> m_jobs;
 };
+
+// Ticket 5547: whether the world point lies on the screen of the view-projection vp (kJobOnScreen), in any wrap copy of it.
+bool PointOnScreen(float x, float y, float z, const float vp[16], float period);
 
 // Whether a job's mask can reach the shadow map of ShadowMatrix0 sm0 (row-major, world row vector x sm0 = clip), at its stock
 // or its moved origin, with the wrap copies of `period` (0: no wrap): the origin's clip x, y within 1 + kJobRadius x the

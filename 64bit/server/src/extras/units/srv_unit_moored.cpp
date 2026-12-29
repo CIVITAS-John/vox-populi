@@ -77,8 +77,215 @@ bool MooredFootOnWater(const c5r::heightfield::HeightGrid& g, float x, float y, 
 	return true;
 }
 
+bool MooredHullsClear(const MooredSlot& a, const MooredSlot& b, float inner)
+{
+	// separating axes: the hulls' own directions (yaw = facing + 90 degrees) and the normals to them
+	const MooredSlot* s[2] = {&a, &b};
+	const float need = kMooredHullGap * inner;
+	for(int i = 0; i < 4; ++i)
+	{
+		const float ang = s[i / 2]->yaw + (i % 2 ? 0.5f * kPi : 0.0f);
+		const float ax = std::cos(ang), ay = std::sin(ang);
+		float reach = 0;
+		for(const MooredSlot* q : s)
+		{
+			const float hx = std::sin(q->yaw), hy = -std::cos(q->yaw);   // the hull's direction
+			reach += q->scale * inner *
+			         (kMooredHalfLength * std::fabs(hx * ax + hy * ay) + kMooredHalfBeam * std::fabs(hx * ay - hy * ax));
+		}
+		if(std::fabs((b.x - a.x) * ax + (b.y - a.y) * ay) - reach >= need)
+			return true;
+	}
+	return false;
+}
+
+namespace {
+
+// Ticket 5565: is the tile centred at (x, y) water; and is a water tile a one-tile lake (six land neighbours)
+bool TileIsWater(const c5r::heightfield::HeightGrid& g, float x, float y) { return cu::heightAtWorld(g, x, y) <= g.waterZ; }
+bool LoneLake(const c5r::heightfield::HeightGrid& g, float x, float y, float inner)
+{
+	for(int k = 0; k < kMooredPlaces; ++k)
+		if(TileIsWater(g, x + 2 * inner * std::cos(kMooredEdgeDeg[k] * kDeg), y + 2 * inner * std::sin(kMooredEdgeDeg[k] * kDeg)))
+			return false;
+	return true;
+}
+
+struct Place
+{
+	int index = 0;      // into kMooredSeamDeg or kMooredEdgeDeg
+	int rank = -1;      // 0 water on both sides (look b: towards water), 1 water on one side, 2 only a one-tile lake; -1 none
+	float into = 0;     // the side of the water tile across the seam (+1: 90 degrees left of its direction), 0: both or an edge
+};
+
+Place PlaceOf(const c5r::heightfield::HeightGrid& g, float cx, float cy, float inner, MooredLook look, int index)
+{
+	Place p;
+	p.index = index;
+	const bool edge = look == MooredLook::AlongShore;
+	const float deg = edge ? kMooredEdgeDeg[index] : kMooredSeamDeg[index];
+	bool water[2], lake = false;
+	for(int i = 0; i < 2; ++i)
+	{
+		const float a = (deg + (edge ? 0.0f : i ? -30.0f : 30.0f)) * kDeg;
+		const float x = cx + 2 * inner * std::cos(a), y = cy + 2 * inner * std::sin(a);
+		water[i] = TileIsWater(g, x, y);
+		lake = lake || (water[i] && LoneLake(g, x, y, inner));
+	}
+	if(!water[0] && !water[1])
+		return p;
+	p.rank = lake ? 2 : water[0] && water[1] ? 0 : 1;
+	p.into = water[0] == water[1] ? 0.0f : water[0] ? 1.0f : -1.0f;
+	return p;
+}
+
+bool ClearOf(const MooredSlot& s, const std::vector<MooredSlot>& others, float inner)
+{
+	for(const MooredSlot& o : others)
+		if(o.side >= 0 && !MooredHullsClear(s, o, inner))
+			return false;
+	return true;
+}
+
+// The best spot of one place. cost: how far the hull lies from the line (looks a, c, d: the shift across the seam) or from
+// the city (look b: the distance), which is what brings it nearer to the next tile's boat; the smallest is taken.
+bool FitPlace(const c5r::heightfield::HeightGrid& g, float cx, float cy, float inner, MooredLook look, const Place& p,
+              const std::vector<MooredSlot>& others, MooredSlot& out, int& cost)
+{
+	const bool edge = look == MooredLook::AlongShore;
+	const float a = (edge ? kMooredEdgeDeg[p.index] : kMooredSeamDeg[p.index]) * kDeg;
+	const bool south = !edge && p.index == 0;   // exactly (no cos(-90 deg) rounding in x)
+	const float ux = south ? 0.0f : std::cos(a), uy = south ? -1.0f : std::sin(a);
+	const float facing = MooredFacing(look, a), s = MooredScale(look);
+	const int near10 = p.into != 0 ? 2 : 0, far10 = p.into != 0 ? 5 : 3;              // the shifts, tenths of inner
+	const int nearest = 6, farthest = edge ? kMooredEdgeFar10 : kMooredSeamFar10;     // the distances, tenths of inner
+	static_assert(kMooredShift10 == 3 && kMooredInsetNear10 == 2 && kMooredInsetFar10 == 5, "the header's shares");
+	bool found = false;
+	for(int d = nearest; d <= farthest; ++d)
+		for(int i = near10; i <= far10; ++i)
+			for(float side : {1.0f, -1.0f})
+			{
+				const int c = edge ? d * 10 + i : i * 100 + d;
+				if((found && c >= cost) || (p.into != 0 && side != p.into) || (i == 0 && side < 0))
+					continue;
+				const float shift = side * 0.1f * (float)i;
+				MooredSlot m;
+				m.share = 0.1f * (float)d;
+				m.x = cx + inner * (m.share * ux - shift * uy);
+				m.y = cy + inner * (m.share * uy + shift * ux);
+				m.yaw = facing + 0.5f * kPi;   // the seam's yaw for a unit facing the world angle `facing`
+				m.scale = s;
+				m.side = p.index;
+				if(!MooredFootOnWater(g, m.x, m.y, facing, inner, s) || !ClearOf(m, others, inner))
+					continue;
+				out = m;
+				cost = c;
+				found = true;
+			}
+	return found;
+}
+
+}  // namespace
+
+bool PlanMooredShip(const c5r::heightfield::HeightGrid& g, float cx, float cy, float inner, MooredLook look,
+                    const std::vector<MooredSlot>& others, size_t own, MooredSlot& out)
+{
+	out = MooredSlot();
+	if(!(inner > 0) || !std::isfinite(cx) || !std::isfinite(cy))
+		return false;
+	Place places[kMooredPlaces];
+	for(int k = 0; k < kMooredPlaces; ++k)
+	{
+		places[k] = PlaceOf(g, cx, cy, inner, look, k);
+		for(size_t i = 0; i < own && i < others.size(); ++i)
+			if(others[i].side == k)
+				places[k].rank = -1;   // taken
+	}
+	// the places with sea water: the smallest cost, first the seams between two water tiles, then the order of the list; a
+	// one-tile lake only when there is no other
+	for(bool lake : {false, true})
+	{
+		int best = 0;
+		for(int rank = lake ? 2 : 0; rank <= (lake ? 2 : 1); ++rank)
+			for(const Place& p : places)
+			{
+				MooredSlot s;
+				int cost = 0;
+				if(p.rank != rank || !FitPlace(g, cx, cy, inner, look, p, others, s, cost))
+					continue;
+				cost /= look == MooredLook::AlongShore ? 10 : 100;   // the shift (the distance) alone
+				if(out.side >= 0 && cost >= best)
+					continue;
+				out = s;
+				best = cost;
+			}
+		if(out.side >= 0)
+			return true;
+	}
+	// the search: the water spot nearest to the city's centre, whatever tile it is on; first clear of every ship, else one
+	// gap from the roots of this port's (the rule before ticket 5565: the hulls may touch, but the ship is seen)
+	const float s = MooredScale(look), gap = MooredGapShare(look) * inner * s;
+	const int steps = (int)std::floor((kMooredFarShare - kMooredNearShare) / kMooredStepShare + 0.5f);
+	const int offsets = 2 * (int)(own + 1);
+	auto apart = [&](const MooredSlot& c) {
+		for(size_t i = 0; i < own && i < others.size(); ++i)
+			if(others[i].side >= 0 && std::hypot(others[i].x - c.x, others[i].y - c.y) < 0.999f * gap)
+				return false;
+		return true;
+	};
+	float best = 0;
+	for(int pass = 0; pass < 2 && out.side < 0; ++pass)
+		for(int t = 0; t <= steps; ++t)
+			for(int k = 0; k < kMooredSides; ++k)
+				for(int m = 0; m <= offsets; ++m)
+				{
+					const float a = kMooredSideDeg[k] * kDeg;
+					const float ux = k == 0 ? 0.0f : std::cos(a), uy = k == 0 ? -1.0f : std::sin(a);
+					const float o = (float)((m + 1) / 2) * (m % 2 ? 1.0f : -1.0f) * gap;
+					MooredSlot c;
+					c.share = kMooredNearShare + (float)t * kMooredStepShare;
+					const float away = std::hypot(c.share * inner, o);
+					if(out.side >= 0 && away >= best - 1e-3f * inner)
+						continue;
+					c.x = cx + c.share * inner * ux - o * uy;
+					c.y = cy + c.share * inner * uy + o * ux;
+					const float facing = MooredFacing(look, a);
+					c.yaw = facing + 0.5f * kPi;
+					c.scale = s;
+					c.side = kMooredPlaces + k;
+					if(!MooredFootOnWater(g, c.x, c.y, facing, inner, s) || !(pass ? apart(c) : ClearOf(c, others, inner)))
+						continue;
+					out = c;
+					best = away;
+				}
+	return out.side >= 0;
+}
+
 bool PlanMooredRow(const c5r::heightfield::HeightGrid& g, float cx, float cy, float inner, int n, MooredLook look,
                    std::vector<MooredSlot>& out)
+{
+	out.clear();
+	int placed = 0;
+	for(int j = 0; j < n; ++j)
+	{
+		MooredSlot s;
+		placed += PlanMooredShip(g, cx, cy, inner, look, out, out.size(), s) ? 1 : 0;
+		out.push_back(s);
+	}
+	std::vector<MooredSlot> row;
+	if(placed < n && MooredRowSearch(g, cx, cy, inner, n, look, row) &&
+	   std::count_if(row.begin(), row.end(), [](const MooredSlot& s) { return s.side >= 0; }) > placed)
+	{
+		out.swap(row);
+		return true;
+	}
+	if(!placed)
+		out.clear();
+	return placed > 0;
+}
+
+bool MooredRowSearch(const c5r::heightfield::HeightGrid& g, float cx, float cy, float inner, int n, MooredLook look,
+                     std::vector<MooredSlot>& out)
 {
 	out.clear();
 	if(n <= 0 || !(inner > 0) || !std::isfinite(cx) || !std::isfinite(cy))
@@ -115,7 +322,7 @@ bool PlanMooredRow(const c5r::heightfield::HeightGrid& g, float cx, float cy, fl
 				m.y = cy + d * uy + o * ty;
 				m.yaw = facing + 0.5f * kPi;   // the seam's yaw for a unit facing the world angle `facing`
 				m.scale = s;
-				m.side = k;
+				m.side = kMooredPlaces + k;
 				m.share = share;
 			}
 			return true;
@@ -156,7 +363,7 @@ bool PlanMooredRow(const c5r::heightfield::HeightGrid& g, float cx, float cy, fl
 					sl.y = y;
 					sl.yaw = facing + 0.5f * kPi;
 					sl.scale = s;
-					sl.side = k;
+					sl.side = kMooredPlaces + k;
 					sl.share = share;
 					found = any = true;
 				}
@@ -217,13 +424,21 @@ struct Mooring
 	uint64_t frame = 0;   // the frame (MooredCounts::frames) it was last used in; older than the frame before: dropped
 };
 
+// Ticket 5565: the place a ship was given in its port, kept from the frame its record enters the plot until it leaves
+struct Berth
+{
+	float cx = 0, cy = 0;   // the port plot's centre
+	MooredSlot slot;
+	uint64_t frame = 0;     // the last planned frame it was used in; older than this one: dropped
+};
+
 // One live ship on a port plot this frame (the frame's plan, sorted by key as the scene's table is)
 struct PortShip
 {
 	int64_t key = 0;
 	int32_t plot = -1, px = -1, py = -1;
 	float cx = 0, cy = 0;     // its plot's centre
-	bool placed = false;      // its row found a water side
+	bool placed = false;      // it has a place on water
 	MooredSlot slot;
 };
 
@@ -251,6 +466,7 @@ public:
 			why = "ShipsMoored = " + std::to_string(v) + " names no look";
 			return false;
 		}
+		m_berths.clear();   // the look may have changed (live options): every place is given anew
 		m_note = std::string(MooredLookName(m_look)) +
 		         (m_fixedLook ? " (fixed by the maker)" : " (ShipsMoored = " + std::to_string(v) + ")");
 		return true;
@@ -365,7 +581,9 @@ public:
 	MooredCounts m_c;
 
 private:
-	// The frame's ports: every live ship on a plot whose centre is land, sorted by key; each port plot's row planned once
+	// The frame's ports: every live ship on a plot whose centre is land, sorted by key. Ticket 5565: a ship keeps the place it
+	// was given while its record stays on the plot and the place is on water; then the ships without one get theirs in key
+	// order, clear of every ship near by (a port next door included)
 	void plan(const std::vector<SrvFeed::UnitRecord>& units, uint32_t w, uint32_t h)
 	{
 		if(!w || !h)
@@ -386,7 +604,10 @@ private:
 			m_ships.push_back(s);
 		}
 		if(m_ships.empty())
+		{
+			m_berths.clear();
 			return;
+		}
 		// the scene's table is sorted by (owner, id); keep the plan sorted by key for the lookup in unit()
 		std::sort(m_ships.begin(), m_ships.end(), [](const PortShip& a, const PortShip& b) { return a.key < b.key; });
 		m_order.resize(m_ships.size());
@@ -394,25 +615,83 @@ private:
 			m_order[i] = i;
 		std::stable_sort(m_order.begin(), m_order.end(),
 		                 [this](size_t a, size_t b) { return m_ships[a].plot < m_ships[b].plot; });
+		for(PortShip& s : m_ships)
+		{
+			auto it = m_berths.find(s.key);
+			if(it == m_berths.end() || it->second.cx != s.cx || it->second.cy != s.cy ||
+			   !MooredFootOnWater(*m_grid, it->second.slot.x, it->second.slot.y, it->second.slot.yaw - 0.5f * kPi, m_inner,
+			                      it->second.slot.scale))
+				continue;
+			s.placed = true;
+			s.slot = it->second.slot;
+			it->second.frame = m_c.frames;
+		}
 		for(size_t i = 0; i < m_order.size();)
 		{
 			size_t j = i;
 			while(j < m_order.size() && m_ships[m_order[j]].plot == m_ships[m_order[i]].plot)
 				++j;
-			const int n = (int)(j - i);
-			const PortShip& first = m_ships[m_order[i]];
 			m_c.ports++;
-			if(n > 1)
+			if(j - i > 1)
 				m_c.rows++;
-			if(PlanMooredRow(*m_grid, first.cx, first.cy, m_inner, n, m_look, m_row))
-				for(int k = 0; k < n; ++k)
-				{
-					PortShip& s = m_ships[m_order[i + (size_t)k]];   // the row's members in key order
-					s.placed = m_row[(size_t)k].side >= 0;          // the fallback may leave one unplaced
-					s.slot = m_row[(size_t)k];
-				}
+			planPort(i, j);
 			i = j;
 		}
+		for(auto it = m_berths.begin(); it != m_berths.end();)
+			it = it->second.frame != m_c.frames ? m_berths.erase(it) : std::next(it);
+	}
+
+	// The ships m_order[i..j) of one port plot: a place for each that has none
+	void planPort(size_t i, size_t j)
+	{
+		size_t have = 0;
+		for(size_t k = i; k < j; ++k)
+			have += m_ships[m_order[k]].placed ? 1 : 0;
+		if(have == j - i)
+			return;
+		const PortShip& port = m_ships[m_order[i]];
+		m_near.clear();
+		for(size_t k = i; k < j; ++k)
+			if(m_ships[m_order[k]].placed)
+				m_near.push_back(m_ships[m_order[k]].slot);
+		size_t own = m_near.size();
+		for(const PortShip& s : m_ships)   // the ships of the ports next door: two hulls out of reach are farther apart
+			if(s.placed && s.plot != port.plot && std::hypot(s.cx - port.cx, s.cy - port.cy) < 6 * m_inner)
+				m_near.push_back(s.slot);
+		for(size_t k = i; k < j; ++k)
+		{
+			PortShip& s = m_ships[m_order[k]];
+			MooredSlot slot;
+			if(s.placed || !PlanMooredShip(*m_grid, s.cx, s.cy, m_inner, m_look, m_near, own, slot))
+				continue;
+			give(s, slot);
+			m_near.insert(m_near.begin() + (std::ptrdiff_t)own, slot);
+			own++;
+		}
+		// a ship is left over: the rule before ticket 5565 for the whole port, if it holds more ships (then all may move)
+		if(own < j - i && MooredRowSearch(*m_grid, port.cx, port.cy, m_inner, (int)(j - i), m_look, m_row) &&
+		   (size_t)std::count_if(m_row.begin(), m_row.end(), [](const MooredSlot& s) { return s.side >= 0; }) > own)
+			for(size_t k = i; k < j; ++k)
+			{
+				PortShip& s = m_ships[m_order[k]];
+				s.placed = false;
+				if(m_row[k - i].side >= 0)
+					give(s, m_row[k - i]);
+				else
+					m_berths.erase(s.key);
+			}
+	}
+
+	void give(PortShip& s, const MooredSlot& slot)
+	{
+		s.placed = true;
+		s.slot = slot;
+		Berth& b = m_berths[s.key];
+		b.cx = s.cx;
+		b.cy = s.cy;
+		b.slot = slot;
+		b.frame = m_c.frames;
+		m_c.planned++;
 	}
 
 	// Ticket 5247: where the scene draws the unit this frame: its root, else its scene plot's centre
@@ -516,7 +795,9 @@ private:
 	float m_inner = 0;                // the hex's inner radius of this frame's field
 	std::vector<PortShip> m_ships;    // this frame's port ships (capacity kept across frames)
 	std::vector<size_t> m_order;      // m_ships by plot, then key
-	std::vector<MooredSlot> m_row;    // one port's row
+	std::vector<MooredSlot> m_row;    // one port's row (MooredRowSearch)
+	std::vector<MooredSlot> m_near;   // the ships a new one keeps clear of: its port's, then the ports' next door
+	std::map<int64_t, Berth> m_berths;     // ticket 5565: each port ship's place, by key
 	std::map<int64_t, Mooring> m_moored;   // ticket 5247: each ship's last mooring, by key (for its walk out)
 };
 

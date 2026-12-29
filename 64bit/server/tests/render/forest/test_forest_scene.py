@@ -27,7 +27,9 @@ CASES = ["snapshot", "feature_change", "overflow", "ids_by_name", "ids_never_pub
          # ticket 0961: the cut-tap and feature-ids waits count only time without load progress
          "cut_wait_reads", "cut_wait_tap_moves", "cut_wait_no_reads", "ids_wait_reads", "ids_wait_ids_move", "ids_wait_no_reads",
          "cut_wait_box", "ids_wait_box",   # ticket 5109
-         "wait_server_stall", "factory"]
+         "wait_server_stall",
+         "bigger_table_before_field",   # ticket 5837: a bigger map's table before its field
+         "factory"]
 
 
 def exe():

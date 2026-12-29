@@ -184,6 +184,9 @@ cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%ROOT
 rem issue 0150: lk_late_test.exe, the unit test of composite\lk_late.h (shell\tests\test_lk_late.py; test program only)
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /I "%ROOT%composite" "%ROOT%tests\lk_late_test.cpp" ^
    /Fo"%OBJ86%\\" /Fd"%OBJ86%\lk_late_test.pdb" /Fe"%BIN%\lk_late_test.exe" /link /DEBUG || exit /b 1
+rem ticket 5947: lk_quiet_test.exe, the unit test of composite\lk_quiet.h (shell\tests\test_lk_quiet.py; test program only)
+cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /I "%ROOT%composite" "%ROOT%tests\lk_quiet_test.cpp" ^
+   /Fo"%OBJ86%\\" /Fd"%OBJ86%\lk_quiet_test.pdb" /Fe"%BIN%\lk_quiet_test.exe" /link /DEBUG || exit /b 1
 rem ticket 0527: farm_guard_test.exe, the unit test of composite\farm_guard.cpp (shell\tests\test_farm_guard.py; test program only)
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%ROOT%common" /I "%ROOT%composite" "%ROOT%tests\farm_guard_test.cpp" ^
    "%ROOT%composite\farm_guard.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\farm_guard_test.pdb" /Fe"%BIN%\farm_guard_test.exe" /link /DEBUG || exit /b 1

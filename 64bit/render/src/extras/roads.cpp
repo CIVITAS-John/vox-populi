@@ -347,6 +347,19 @@ bool drawnLanes(Band b, const LayoutOptions& o)
 {
     return (b == kBandRoadTrade && o.connectionLanes[0]) || (b == kBandRailTrade && o.connectionLanes[1]);
 }
+// Ticket 5853 (fork #119): the lanes' shape per kind (kLaneHalf / kLaneCentre unless a look sets its own)
+float drawnLaneHalf(Band b, const LayoutOptions& o)
+{
+    if (b == kBandRoadTrade) return o.connectionLaneHalf[0];
+    if (b == kBandRailTrade) return o.connectionLaneHalf[1];
+    return kLaneHalf;
+}
+float drawnLaneCentre(Band b, const LayoutOptions& o)
+{
+    if (b == kBandRoadTrade) return o.connectionLaneCentre[0];
+    if (b == kBandRailTrade) return o.connectionLaneCentre[1];
+    return kLaneCentre;
+}
 
 const char* const kRouteTextures[3] = {"RoadsandRails_new_D.dds", "RoadsandRails_new_H.dds", "RoadsandRails_new_SREF.dds"};
 
@@ -411,6 +424,12 @@ void plotCentre(int x, int y, float& sx, float& sy)
     sy = 64.0f * static_cast<float>(y) + 128.0f;
 }
 
+void plotCentre(const MapIn& m, int x, int y, float& sx, float& sy)
+{
+    plotCentre(x, y, sx, sy);
+    sx += columnShift(m);   // ticket 5850: the field's margin columns on a map that does not wrap
+}
+
 bool neighbourRaw(int x, int y, int d, int height, int& nx, int& ny)
 {
     const int o = y & 1;
@@ -444,6 +463,16 @@ bool riverOn(const MapIn& m, int x, int y, int d)
     return (m.plots[static_cast<size_t>(ny) * m.width + nx].river & (1u << ((d + 3) % 6))) != 0;
 }
 
+bool lakeOn(const MapIn& m, int x, int y, int d)
+{
+    if (d < 0 || d >= kDirs || x < 0 || y < 0 || static_cast<uint32_t>(x) >= m.width || static_cast<uint32_t>(y) >= m.height ||
+        m.plots.size() != static_cast<size_t>(m.width) * m.height)
+        return false;
+    return (m.plots[static_cast<size_t>(y) * m.width + x].lake & (1u << d)) != 0;
+}
+
+bool waterwayOn(const MapIn& m, int x, int y, int d) { return riverOn(m, x, y, d) || lakeOn(m, x, y, d); }
+
 namespace {
 
 Status checkMap(const MapIn& m, const char* who)
@@ -455,10 +484,12 @@ Status checkMap(const MapIn& m, const char* who)
         return Status::fail(Err::BadLayout, std::string(who) + ": " + std::to_string(m.plots.size()) + " plots for a " +
                                                 std::to_string(m.width) + " x " + std::to_string(m.height) + " map");
     for (size_t i = 0; i < m.plots.size(); ++i)
-        if (m.plots[i].band >= kBandCount || m.plots[i].city > kHubFort || (m.plots[i].river & 0xC0u))   // 5241: six edges
+        if (m.plots[i].band >= kBandCount || m.plots[i].city > kHubFort || (m.plots[i].river & 0xC0u) ||
+            (m.plots[i].lake & 0xC0u))   // 5241, 5851: six edges
             return Status::fail(Err::BadLayout, std::string(who) + ": plot " + std::to_string(i) + " has band " +
                                                     std::to_string(m.plots[i].band) + ", city " + std::to_string(m.plots[i].city) +
-                                                    ", river " + std::to_string(m.plots[i].river));
+                                                    ", river " + std::to_string(m.plots[i].river) + ", lake " +
+                                                    std::to_string(m.plots[i].lake));
     return Status::Ok();
 }
 
@@ -480,7 +511,7 @@ void walkFace(const MapIn& m, const std::vector<uint8_t>& edges, int x0, int y0,
 {
     f = FaceWalk();
     float sx, sy;
-    plotCentre(x0, y0, sx, sy);
+    plotCentre(m, x0, y0, sx, sy);
     Pt pos{sx, sy * kIsoY};
     const Pt start = pos;
     int x = x0, y = y0, d = d0;
@@ -556,10 +587,11 @@ bool faceIsEmpty(const MapIn& m, const FaceWalk& f)
         if (y < 0 || y >= static_cast<int>(m.height)) continue;
         const float py = (64.0f * y + 128.0f) * kIsoY;
         if (py <= y0 || py >= y1) continue;
-        const int c0 = static_cast<int>(std::floor((x0 - 32.0f - 32.0f * (y & 1)) / 64.0f)) - 1;
-        const int c1 = static_cast<int>(std::ceil((x1 - 32.0f - 32.0f * (y & 1)) / 64.0f)) + 1;
+        const float cs = columnShift(m);   // ticket 5850
+        const int c0 = static_cast<int>(std::floor((x0 - cs - 32.0f - 32.0f * (y & 1)) / 64.0f)) - 1;
+        const int c1 = static_cast<int>(std::ceil((x1 - cs - 32.0f - 32.0f * (y & 1)) / 64.0f)) + 1;
         for (int xu = c0; xu <= c1; ++xu) {
-            const float px = 64.0f * xu + 32.0f + 32.0f * (y & 1);
+            const float px = 64.0f * xu + 32.0f + 32.0f * (y & 1) + cs;
             if (px <= x0 || px >= x1) continue;
             bool onWalk = false;
             for (const Pt& p : f.pts)
@@ -642,6 +674,9 @@ int drawnConnectionEdges(const MapIn& m, const std::vector<uint8_t>& edges, int 
 // connection is apart from another route neighbour (a plain one included: a plot nobody owns reaches us plain), or, with no
 // such neighbour at all, no two route neighbours are apart. Where a river runs along an edge of it to a plot without a
 // route, the connection goes on by that river.
+// Ticket 5851 (fork #103): or a lake: the DLL's river network takes every lake in as a node (CvMap::CreateRiverFrom gives
+// all sides of a lake plot, and the shore side of each land plot next to it, one river id), so a route plot on a lake's
+// shore steps on to every route plot on that shore, or on a river that flows into the lake, two or more plots away.
 bool goesOnByRiver(const MapIn& m, int x, int y)
 {
     const PlotIn& p = m.plots[static_cast<size_t>(y) * m.width + x];
@@ -652,7 +687,7 @@ bool goesOnByRiver(const MapIn& m, int x, int y)
         int nx, ny;
         if (!neighbour(m, x, y, d, nx, ny)) continue;
         if (!isRoute(m, nx, ny)) {
-            river = river || riverOn(m, x, y, d);
+            river = river || waterwayOn(m, x, y, d);   // 5851: a lake's shore as a river
             continue;
         }
         route = static_cast<uint8_t>(route | (1u << d));
@@ -722,6 +757,108 @@ int connectionEnd(const MapIn& m, const std::vector<uint8_t>& edges, int x, int 
     return best;
 }
 
+// ---- ticket 5840 (VP64 fork #117, 2026-12-19): a piece of road between two connection plots that no connection takes ----
+// The DLL's connection set names plots, not the steps between them (CvCityConnections::UpdateRouteInfo: the land plots of one
+// shortest path per pair of connected cities). Two neighbouring plots can both be in it for two different paths: a road from
+// the north into a city passes the plot north-east of it, the road leaving it to the east passes the plot east of it, and the
+// short piece between the two belongs to neither. Drawn as part of the connection it was, wherever it lay straight ahead of
+// one of them. So the paths are worked out again: a step no shortest way between any two cities takes is no connection.
+// A shortest way is looked for twice, and a step on either counts: over the connection plots and cities alone (a path on its
+// owner's land is all marked), and over every route not pillaged (a path's plots on unowned or foreign land reach us plain).
+// All revealed cities, whoever owns them, and every one of several equally short ways: the steps found are more than the
+// DLL's, never fewer, but for the ways we cannot see (a step along a river, a route not revealed, a shorter plain road the
+// player may not use). So a step is only left out (Network::aside) where both its plots are accounted for without it: each a
+// city, or a plot with two or more drawn edges that are steps of a shortest way to a connection plot or a city. Edges the
+// ring rule left out change nothing here: where the drawn road goes round instead, its plots are not accounted for.
+void findAside(const MapIn& m, Network& n)
+{
+    const uint32_t N = static_cast<uint32_t>(m.plots.size());
+    n.aside.assign(N, 0);
+    n.asideEdges = 0;
+    auto isCity = [&](uint32_t i) { return m.plots[i].city == kHubCity && m.plots[i].band != kBandNone; };
+    // The route plots, numbered, with their neighbours. A pillaged route carries no connection, but a city on one is a city
+    // (FixPillageAtOnce 0 holds the band a road had at the load, also where a city was founded on it since): so every
+    // connection plot and every city with a road has a number.
+    std::vector<uint32_t> plotOf;
+    std::vector<int32_t> nodeOf(N, -1);
+    std::vector<int32_t> cities;
+    bool third = false;   // a connection plot with three or more drawn edges to connection plots and cities, or such an edge
+                          // to a city: without one no step can be left out
+    std::vector<uint8_t> cand(N, 0);   // per connection plot: its drawn edges to connection plots and cities
+    for (uint32_t i = 0; i < N; ++i) {
+        const PlotIn& p = m.plots[i];
+        if (p.band == kBandNone || (isPillaged(static_cast<Band>(p.band)) && !isCity(i))) continue;
+        nodeOf[i] = static_cast<int32_t>(plotOf.size());
+        if (isCity(i)) cities.push_back(nodeOf[i]);
+        plotOf.push_back(i);
+        if (!isConnection(p) || p.city == kHubCity) continue;
+        for (int d = 0; d < kDirs; ++d) {
+            int nx, ny;
+            if (!(n.edges[i] & (1u << d)) || !neighbour(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), d, nx, ny)) continue;
+            const PlotIn& q = m.plots[static_cast<size_t>(ny) * m.width + nx];
+            if (isConnection(q) || (q.city == kHubCity && q.band != kBandNone)) cand[i] = static_cast<uint8_t>(cand[i] | (1u << d));
+        }
+        third = third || bitCount(cand[i]) >= 3;
+    }
+    if (!third || cities.size() < 2) return;
+    const size_t K = plotOf.size();
+    std::vector<int32_t> next(K * kDirs, -1);
+    for (size_t k = 0; k < K; ++k)
+        for (int d = 0; d < kDirs; ++d) {
+            int nx, ny;
+            if (neighbour(m, static_cast<int>(plotOf[k] % m.width), static_cast<int>(plotOf[k] / m.width), d, nx, ny))
+                next[k * kDirs + d] = nodeOf[static_cast<size_t>(ny) * m.width + nx];
+        }
+    std::vector<uint8_t> step(K, 0);   // bit d: the step in direction d lies on a shortest way between two cities
+    std::vector<int32_t> dist(K, -1), order;
+    std::vector<uint8_t> leads(K, 0);  // a shortest way from the city at hand leads on from here to another city
+    for (int marked = 0; marked < 2; ++marked) {
+        auto allowed = [&](int32_t k) { return !marked || isConnection(m.plots[plotOf[k]]) || isCity(plotOf[k]); };
+        for (int32_t a : cities) {
+            order.assign(1, a);
+            dist[a] = 0;
+            for (size_t q = 0; q < order.size(); ++q)
+                for (int d = 0; d < kDirs; ++d) {
+                    const int32_t k = next[static_cast<size_t>(order[q]) * kDirs + d];
+                    if (k < 0 || dist[k] >= 0 || !allowed(k)) continue;
+                    dist[k] = dist[order[q]] + 1;
+                    order.push_back(k);
+                }
+            for (size_t q = order.size(); q-- > 0;) {   // the farthest first: every plot after all that lie beyond it
+                const int32_t k = order[q];
+                if (k != a && isCity(plotOf[k])) leads[k] = 1;
+                for (int d = 0; d < kDirs; ++d) {
+                    const int32_t j = next[static_cast<size_t>(k) * kDirs + d];
+                    if (j < 0 || dist[j] != dist[k] + 1 || !leads[j]) continue;
+                    leads[k] = 1;
+                    step[k] = static_cast<uint8_t>(step[k] | (1u << d));
+                    step[j] = static_cast<uint8_t>(step[j] | (1u << ((d + 3) % 6)));
+                }
+            }
+            for (int32_t k : order) {
+                dist[k] = -1;
+                leads[k] = 0;
+            }
+        }
+    }
+    auto accounted = [&](uint32_t i) { return m.plots[i].city == kHubCity || bitCount(static_cast<uint8_t>(step[nodeOf[i]] & cand[i])) >= 2; };
+    for (size_t k = 0; k < K; ++k) {
+        const uint32_t i = plotOf[k];
+        const uint8_t off = static_cast<uint8_t>(cand[i] & ~step[k]);
+        if (!off || !accounted(i)) continue;
+        for (int d = 0; d < kDirs; ++d) {
+            if (!(off & (1u << d))) continue;
+            const int32_t to = next[k * kDirs + d];
+            if (to < 0) continue;   // never today: cand holds connection plots and cities with a road only, all numbered
+            const uint32_t j = plotOf[static_cast<size_t>(to)];
+            if (!accounted(j) || (n.aside[i] & (1u << d))) continue;
+            n.aside[i] = static_cast<uint8_t>(n.aside[i] | (1u << d));
+            n.aside[j] = static_cast<uint8_t>(n.aside[j] | (1u << ((d + 3) % 6)));
+            ++n.asideEdges;
+        }
+    }
+}
+
 }  // namespace
 
 Status buildNetwork(const MapIn& m, Network& out, Connect connect, uint8_t riverKinds)
@@ -760,7 +897,12 @@ Status buildNetwork(const MapIn& m, Network& out, Connect connect, uint8_t river
                 // then edges on fewer triangles, then a fixed hash
                 const PlotIn& a = m.plots[c.p];
                 const PlotIn& b = m.plots[c.q];
-                const uint64_t city = (a.city || b.city) ? 1 : 0;
+                // ticket 5852 (fork #103): two hub levels, a city's edge (2) above a fort's or citadel's (1). In a triangle
+                // (city, fort next to it, a road plot next to both) all three edges were hub edges with one bit since 5192,
+                // so the straight run decided and the city's spoke to the road plot, on no straight run, was the edge the
+                // ring rule dropped: the plot ended on its own centre beside the city. Now the fort's edge to that plot gives
+                // way. A map with one hub kind only (or none) keeps every edge's order, so its network is as before.
+                const uint64_t city = (a.city == kHubCity || b.city == kHubCity) ? 2 : (a.city || b.city) ? 1 : 0;
                 const bool ra = isRail(static_cast<Band>(a.band)), rb = isRail(static_cast<Band>(b.band));
                 const uint64_t kind = (ra && rb) ? 2 : (ra == rb ? 1 : 0);
                 // the length of the straight run of route plots the edge lies on (along its axis, at most kRunLook
@@ -792,7 +934,8 @@ Status buildNetwork(const MapIn& m, Network& out, Connect connect, uint8_t river
                 // so that in a triangle cluster every route plot next to a city keeps its spoke and the link between two
                 // of the city's neighbours is the edge that gives way (the triangle with the city in it is empty). Until
                 // 5173 the city bit sat below the straight run (bit 44, round 2's "straight first", X3.5a): a ring plot on
-                // a straight run kept the run and lost its spoke. Without a city mark every key is as before.
+                // a straight run kept the run and lost its spoke. Without a city mark every key is as before. Since 5852
+                // bits 50-51 (the straight run is at most 2 x kRunLook = 8, bits 46-49).
                 c.key = (city << 50) | (straight << 46) | (kind << 42) | (fewer << 38) | (h & 0xFFFFFFFFull);
                 cands.push_back(c);
             }
@@ -813,6 +956,7 @@ Status buildNetwork(const MapIn& m, Network& out, Connect connect, uint8_t river
             setEdge(c, true);
             if (c.t == 0) ++n.edges0;
         }
+        findAside(m, n);
         out = std::move(n);
         return Status::Ok();
     }
@@ -945,6 +1089,7 @@ Status buildNetwork(const MapIn& m, Network& out, Connect connect, uint8_t river
                 unite(cands[i].p, cands[i].q);
             }
     }
+    findAside(m, n);
     out = std::move(n);
     return Status::Ok();
 }
@@ -996,6 +1141,13 @@ struct Ctx {
 
 uint8_t edgesOf(const Ctx& c, int x, int y) { return c.n.edges[static_cast<size_t>(y) * c.m.width + x]; }
 
+// Ticket 5840: the drawn edges of plot (x, y) that join two connection plots (or one and a city) but are no part of a
+// connection (findAside); none on a network without the table.
+uint8_t asideOf(const Ctx& c, int x, int y)
+{
+    return c.n.aside.size() == c.n.edges.size() ? c.n.aside[static_cast<size_t>(y) * c.m.width + x] : static_cast<uint8_t>(0);
+}
+
 // The pass point of plot (x, y), iso, around the given unwrapped centre: the centre, moved by the plot's fixed jitter in
 // style (c), or by lineJitter in style Line (ticket 4940 part 1b). The jitter depends on the wrapped plot only, so both
 // sides of an edge agree.
@@ -1009,10 +1161,10 @@ Pt passPoint(const Ctx& c, int x, int y, Pt centre)
     return Pt{centre.x + r * std::cos(ang), centre.y + r * std::sin(ang)};
 }
 
-Pt isoCentre(int x, int y)
+Pt isoCentre(const MapIn& m, int x, int y)
 {
     float sx, sy;
-    plotCentre(x, y, sx, sy);
+    plotCentre(m, x, y, sx, sy);   // ticket 5850: the map's margin columns
     return Pt{sx, sy * kIsoY};
 }
 
@@ -1029,11 +1181,11 @@ bool connectionLookSplits(Band b, const LayoutOptions& o)
 // Ticket 5169: the drawn edges of plot (x, y) to a plot in a connection band (road or railroad) or to a city (the DLL's
 // connection set holds no city plot, CvCityConnections.cpp 586-600, so a connection's last edge always ends on one): the
 // candidates for the edges along the connection (connectionEdges). 0 unless the plot itself is a connection drawn in a
-// look of its own.
+// look of its own. Ticket 5840: less the edges no shortest way between two cities takes (Network::aside).
 uint8_t connectionCandidates(const Ctx& c, int x, int y)
 {
     if (!connectionLookSplits(static_cast<Band>(c.m.plots[static_cast<size_t>(y) * c.m.width + x].band), c.o)) return 0;
-    const uint8_t e = edgesOf(c, x, y);
+    const uint8_t e = static_cast<uint8_t>(edgesOf(c, x, y) & ~asideOf(c, x, y));
     uint8_t out = 0;
     for (int d = 0; d < kDirs; ++d) {
         int nx, ny;
@@ -1670,7 +1822,7 @@ int riverDeadEnd(const Ctx& c, int x, int y, Pt C, Pt P)
     float bestDot = 0.0f;
     for (int d = 0; d < kDirs; ++d) {
         int nx, ny;
-        if (!riverOn(c.m, x, y, d) || !neighbour(c.m, x, y, d, nx, ny) || isRoute(c.m, nx, ny)) continue;
+        if (!waterwayOn(c.m, x, y, d) || !neighbour(c.m, x, y, d, nx, ny) || isRoute(c.m, nx, ny)) continue;   // 5851
         a.clear();
         halfEdge(c, x, y, C, d, 24, a);
         const Pt u = unit(a.back() - P);
@@ -1714,7 +1866,7 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces, Pt shift =
     pieces.clear();
     const int nCurve = curveSteps(c);
     const bool moved = shift.x != 0.0f || shift.y != 0.0f;
-    const Pt C = isoCentre(x, y);
+    const Pt C = isoCentre(c.m, x, y);
     const Pt P = moved ? passPoint(c, x, y, C) + shift : passPoint(c, x, y, C);
     const uint8_t e = edgesOf(c, x, y);
     const int steps = 24;
@@ -1816,7 +1968,7 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces, Pt shift =
     float laneOff = 0.0f;
     if (d1 >= 0 && (c.o.style == Style::Straight || lineStyle)) {
         const Band tb = pieceBand(c, x, y, static_cast<Band>(c.m.plots[static_cast<size_t>(y) * c.m.width + x].band), pieces[0]);
-        if (drawnLanes(tb, c.o)) laneOff = kLaneCentre * drawnHalfWidth(tb, c.o);
+        if (drawnLanes(tb, c.o)) laneOff = drawnLaneCentre(tb, c.o) * drawnHalfWidth(tb, c.o);   // 5853: the look's centre
     }
     for (int d = 0; d < kDirs; ++d) {
         if (!(e & (1u << d)) || d == d1 || d == d2) continue;
@@ -1975,7 +2127,7 @@ Band edgeBand(const Ctx& c, int x, int y, int d)
 void laneSeams(const Ctx& c, int x, int y, Band band, Piece& pc)
 {
     if (!pc.dirs || pc.pts.size() < 2 || !drawnLanes(band, c.o)) return;
-    const Pt C = isoCentre(x, y);
+    const Pt C = isoCentre(c.m, x, y);
     std::vector<Pt> a;
     for (int d = 0; d < kDirs; ++d) {
         int nx, ny;
@@ -2091,7 +2243,7 @@ void clearanceCost(const std::vector<Piece>& pieces, const std::vector<Hull>& hu
 void hullsNear(const Ctx& c, const Clearance& cl, int x, int y, float reach, std::vector<Hull>& out)
 {
     out.clear();
-    const Pt C = isoCentre(x, y);
+    const Pt C = isoCentre(c.m, x, y);
     auto take = [&](int px, int py, Pt delta) {
         uint32_t h0, h1;
         if (!cl.hullsOf(static_cast<uint32_t>(py) * c.m.width + static_cast<uint32_t>(px), h0, h1)) return;
@@ -2117,7 +2269,7 @@ void hullsNear(const Ctx& c, const Clearance& cl, int x, int y, float reach, std
         int nx, ny;
         if (!neighbour(c.m, x, y, d, nx, ny)) continue;
         // the neighbour's hulls lie around its own centre; across a wrapped seam that is a period away from C + offset
-        const Pt delta = (C + Pt{kOffX[d], kOffY[d]}) - isoCentre(nx, ny);
+        const Pt delta = (C + Pt{kOffX[d], kOffY[d]}) - isoCentre(c.m, nx, ny);
         take(nx, ny, delta);
     }
 }
@@ -2194,9 +2346,11 @@ uint64_t memoKey(const Ctx& c, int x, int y, Band band, const std::vector<Hull>&
                            static_cast<uint8_t>(o.connectionLanes[0] ? 1 : 0), static_cast<uint8_t>(o.connectionLanes[1] ? 1 : 0),
                            static_cast<uint8_t>(o.connect)};
     // subStep: a moved plot's seam leads (ticket 5236) are at least one step long
-    const float of[14] = {o.ringRadius, o.filletRadius, o.tension, o.jitter, o.lineJitter, o.stubLength, o.cityStop, o.mergeLength,
+    // ticket 5853: the lanes' shape (piecesOf's laneOff reads the centre)
+    const float of[18] = {o.ringRadius, o.filletRadius, o.tension, o.jitter, o.lineJitter, o.stubLength, o.cityStop, o.mergeLength,
                           o.leafCurve, o.connectionWidth[0], o.connectionWidth[1], o.clearanceMargin, o.clearanceMaxShift,
-                          o.subStep};
+                          o.subStep, o.connectionLaneHalf[0], o.connectionLaneHalf[1], o.connectionLaneCentre[0],
+                          o.connectionLaneCentre[1]};
     h = fnvAdd(h, oe, sizeof(oe));
     h = fnvAdd(h, of, sizeof(of));
     // ticket 5244: the edges along the connection read the neighbours' own edges and neighbours (the rungs' rule)
@@ -2210,6 +2364,14 @@ uint64_t memoKey(const Ctx& c, int x, int y, Band band, const std::vector<Hull>&
         const float gap = rv ? o.riverGap : 0.0f;
         h = fnvAdd(h, &rv, 1);
         h = fnvAdd(h, &gap, sizeof(gap));
+        // ticket 5851: a lake shore leads a connection's road on to the bank (riverDeadEnd); only where there is one, so
+        // every other plot keeps its key
+        const uint8_t lk = c.m.plots[i].lake;
+        if (lk) {
+            const float lgap = o.riverGap;
+            h = fnvAdd(h, &lk, 1);
+            h = fnvAdd(h, &lgap, sizeof(lgap));
+        }
     }
     for (const Hull& hl : hulls) {
         h = fnvAdd(h, &hl.kind, 1);
@@ -2296,7 +2458,7 @@ Pt searchShift(const Ctx& c, int x, int y, std::vector<Piece>& pieces, const std
     clearanceCost(pieces, hulls, w, model0, city0, nullptr, (std::numeric_limits<float>::max)(), &depth0);
     if (model0 <= 0) return Pt{0.0f, 0.0f};
     hit = true;
-    const Pt C = isoCentre(x, y);
+    const Pt C = isoCentre(c.m, x, y);
     const float outLimit = (std::max)(0.0f, hexExcess(pieces, C)) + 0.05f;
     const uint32_t crossLimit = ownCrossings(pieces);
     // rings of 2, 4, ... iso samples out. A pass point is taken only when its pieces stay in the hexagon, cross each other
@@ -2340,8 +2502,10 @@ Pt searchShift(const Ctx& c, int x, int y, std::vector<Piece>& pieces, const std
 // The strip of one piece: three vertex rows (edge, centre, edge) in the band's v rows; u from u1 to u0 over each texture
 // repeat (the repeats share the piece's length evenly). Appends triangles (sample frame, absolute) to tri: x, y, u, v.
 // Ticket 0807: halfWidth is the drawn half width (drawnHalfWidth); lanes: two strips of kLaneHalf x it, centred kLaneCentre
-// x it either side of the centre line (both in the piece's one decal), instead of the one strip.
-void strip(const Piece& pc, const BandLook& lk, float subStep, float halfWidth, bool lanes, std::vector<float>& tri)
+// x it either side of the centre line (both in the piece's one decal), instead of the one strip. Ticket 5853: laneHalfShare
+// and laneCentreShare in their place (drawnLaneHalf, drawnLaneCentre; kLaneHalf and kLaneCentre unless the look sets its own).
+void strip(const Piece& pc, const BandLook& lk, float subStep, float halfWidth, bool lanes, float laneHalfShare,
+           float laneCentreShare, std::vector<float>& tri)
 {
     std::vector<Pt> q;
     std::vector<float> arc;
@@ -2388,7 +2552,7 @@ void strip(const Piece& pc, const BandLook& lk, float subStep, float halfWidth, 
         tri.push_back(v);
     };
     const int laneCount = lanes ? 2 : 1;
-    const float laneHalf = lanes ? kLaneHalf * halfWidth : halfWidth;
+    const float laneHalf = lanes ? laneHalfShare * halfWidth : halfWidth;
     // ticket 5241: towards an end cut short at a river crossing (Piece::bank) the two lanes close into one track: the lane
     // centres' share of kLaneCentre at each point, 1 everywhere else (so the strip is as before, bit for bit)
     std::vector<float> open(n, 1.0f);
@@ -2418,7 +2582,7 @@ void strip(const Piece& pc, const BandLook& lk, float subStep, float halfWidth, 
     }
     for (int lane = 0; lane < laneCount; ++lane)
     for (size_t i = 0; i + 1 < n; ++i) {
-        const float centre = lanes ? (lane == 0 ? kLaneCentre : -kLaneCentre) * halfWidth : 0.0f;
+        const float centre = lanes ? (lane == 0 ? laneCentreShare : -laneCentreShare) * halfWidth : 0.0f;
         // where the lanes are one track the second is not drawn over the first
         if (lane == 1 && open[i] == 0.0f && open[i + 1] == 0.0f) continue;
         const float mid = 0.5f * (s[i] + s[i + 1]);
@@ -2619,7 +2783,8 @@ Status emitPiece(const Piece& pc, Band band, const LayoutOptions& o, uint32_t ow
                  std::vector<float>& tri, RoadDecals& r)
 {
     tri.clear();
-    strip(pc, bandLook(band), o.subStep, drawnHalfWidth(band, o), drawnLanes(band, o), tri);
+    strip(pc, bandLook(band), o.subStep, drawnHalfWidth(band, o), drawnLanes(band, o), drawnLaneHalf(band, o),
+          drawnLaneCentre(band, o), tri);
     if (const RubbleLook* rb = rubbleLook(band)) {   // ticket 0979: the silhouette of this region, when one was read
         const RubbleSilhouette* sil = o.rubble ? &o.rubble->band[rb == &kRubble[0] ? 0 : 1] : nullptr;
         rubbleStamps(pc, *rb, sil, centre, o.subStep, tri);
@@ -2688,6 +2853,11 @@ Status layOut(const MapIn& m, const Network& n, const LayoutOptions& o, RoadDeca
         !(o.clearanceMargin >= 0 && o.clearanceMargin <= 8) || !(o.clearanceMaxShift >= 2 && o.clearanceMaxShift <= 24) ||
         !(o.riverGap >= 0 && o.riverGap <= 16))
         return Status::fail(Err::BadLayout, "layOut: an option outside its range");
+    for (int k = 0; k < 2; ++k) {   // ticket 5853: the lanes' shape, the outer edges within the drawn half width
+        const float lh = o.connectionLaneHalf[k], lc = o.connectionLaneCentre[k];
+        if (!(lh > 0 && lh <= lc && lc + lh <= 1.0001f))
+            return Status::fail(Err::BadLayout, "layOut: an option outside its range");
+    }
     if (o.clearance) {   // ticket 4936: a table of this map, consistent (buildClearance makes such tables)
         const Clearance& cl = *o.clearance;
         bool ok = cl.width == m.width && cl.height == m.height && cl.firstHull.size() == cl.plots.size() + 1 &&
@@ -2719,7 +2889,7 @@ Status layOut(const MapIn& m, const Network& n, const LayoutOptions& o, RoadDeca
     RoadDecals r;
     for (int t = 0; t < 3; ++t) r.textures.push_back(kRouteTextures[t]);
     const Ctx c{m, n, o};
-    const float worldX1 = 64.0f * m.width - 1, worldY1 = 64.0f * (m.height + 4) - 1;
+    const float worldX1 = 64.0f * (m.width + 2 * m.marginLeft) - 1, worldY1 = 64.0f * (m.height + 4) - 1;   // 5850
     std::vector<Piece> pieces;
     std::vector<float> tri;
     const bool clearing = o.clearance && !o.clearance->plots.empty();   // ticket 4936: null or empty: as without the rule
@@ -2741,7 +2911,7 @@ Status layOut(const MapIn& m, const Network& n, const LayoutOptions& o, RoadDeca
             // one decal per piece (as the recorded route curves: one per plot and direction of travel); ticket 5169: a
             // connection plot's branch off the connection in the plain band (pieceBand)
             // ticket 5698: two lanes close into a one-strip neighbour's half at the seam (laneSeams)
-            const Pt C = isoCentre(static_cast<int>(x), static_cast<int>(y));
+            const Pt C = isoCentre(c.m, static_cast<int>(x), static_cast<int>(y));
             for (Piece& pc : pieces) {
                 const Band pb = pieceBand(c, static_cast<int>(x), static_cast<int>(y), band, pc);
                 laneSeams(c, static_cast<int>(x), static_cast<int>(y), pb, pc);
@@ -3226,7 +3396,7 @@ LineCheck checkLines(const MapIn& m, const RoadDecals& r, float tol, const Netwo
         for (const End& e : ends) {
             const uint32_t i = r.owner[e.decal];
             float sx, sy;
-            plotCentre(static_cast<int>(i % m.width), static_cast<int>(i / m.width), sx, sy);
+            plotCentre(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), sx, sy);
             Pt ref{sx, sy * kIsoY};
             {   // ticket 4936: a pass point the clearance rule moved
                 const auto mv = std::lower_bound(r.movedPlots.begin(), r.movedPlots.end(), i);
@@ -3261,7 +3431,7 @@ LineCheck checkLines(const MapIn& m, const RoadDecals& r, float tol, const Netwo
                 const int px = static_cast<int>(i % m.width), py = static_cast<int>(i / m.width);
                 bool bank = false;
                 for (int d = 0; d < kDirs && !bank; ++d)
-                    if (riverOn(m, px, py, d) && len(e.p - (Pt{sx, sy * kIsoY} + Pt{kOffX[d], kOffY[d]} * 0.5f)) <= kRiverEndReach)
+                    if (waterwayOn(m, px, py, d) && len(e.p - (Pt{sx, sy * kIsoY} + Pt{kOffX[d], kOffY[d]} * 0.5f)) <= kRiverEndReach)
                         bank = true;
                 if (bank) {
                     ++lc.riverEnds;
@@ -3351,10 +3521,10 @@ LineCheck checkLines(const MapIn& m, const RoadDecals& r, float tol, const Netwo
         if (!leftOut) continue;
         {   // ticket 5763: a road led on to the river's bank beside a left-out neighbour stops there on purpose
             float sx, sy;
-            plotCentre(static_cast<int>(i % m.width), static_cast<int>(i / m.width), sx, sy);
+            plotCentre(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), sx, sy);
             bool bank = false;
             for (int d = 0; d < kDirs && !bank; ++d)
-                bank = !(e & (1u << d)) && riverOn(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), d) &&
+                bank = !(e & (1u << d)) && waterwayOn(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), d) &&
                        len(q.back() - (Pt{sx, sy * kIsoY} + Pt{kOffX[d], kOffY[d]} * 0.5f)) <= kRiverEndReach;
             if (bank) continue;
         }
@@ -3573,8 +3743,9 @@ BridgePlacement placeBridge(const MapIn& m, const Network& n, const LayoutOption
     const Pt I{wx + ox, wy + oy};
     if (!std::isfinite(I.x) || !std::isfinite(I.y)) return p;
     // the plot whose centre is nearest a point (column unwrapped: the bridge's own wrap copy); false off the map
-    auto plotCentreOf = [](int x, int y) {
-        return Pt{64.0f * static_cast<float>(x) + 32.0f + 32.0f * static_cast<float>(y & 1), (64.0f * static_cast<float>(y) + 128.0f) * kIsoY};
+    const float cs = columnShift(m);   // ticket 5850: the field's margin columns on a map that does not wrap
+    auto plotCentreOf = [cs](int x, int y) {
+        return Pt{64.0f * static_cast<float>(x) + 32.0f + 32.0f * static_cast<float>(y & 1) + cs, (64.0f * static_cast<float>(y) + 128.0f) * kIsoY};
     };
     auto nearestPlot = [&](const Pt& P, int& ox_, int& oy_) {
         const int ry = static_cast<int>(std::floor((P.y / kIsoY - 128.0f) / 64.0f + 0.5f));
@@ -3582,7 +3753,7 @@ BridgePlacement placeBridge(const MapIn& m, const Network& n, const LayoutOption
         bool found = false;
         for (int y = ry - 1; y <= ry + 1; ++y) {
             if (y < 0 || y >= static_cast<int>(m.height)) continue;
-            const float rowOff = 32.0f + 32.0f * static_cast<float>(y & 1);
+            const float rowOff = 32.0f + 32.0f * static_cast<float>(y & 1) + cs;
             const int cg = static_cast<int>(std::floor((P.x - rowOff) / 64.0f + 0.5f));
             for (int x = cg - 1; x <= cg + 1; ++x) {
                 if (!m.wrapX && (x < 0 || x >= static_cast<int>(m.width))) continue;

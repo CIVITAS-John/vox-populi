@@ -72,9 +72,16 @@ struct Input
 	bool d33;                         // issue 3523: a D33 session (the game was ended), else a stock one
 	bool nonFatal;                    // ticket 0487: a non-fatal stage (uidraw): the game went on with the patch
 	bool bootEnded;                   // ticket 0721: the boot had no game context to return, so the game was ended
-	Input() : d33(false), nonFatal(false), bootEnded(false) {}
+	bool noBox;                       // ticket 5928: the caller opens no box for this report (route S after the server's
+	                                  // end): Write carries its report.txt into the folders of this process's boxes (below)
+	Input() : d33(false), nonFatal(false), bootEnded(false), noBox(false) {}
 	std::string summary;              // one line for the popup (popup-summary.txt: the helper shows its first line in
 	                                  // place of its default summary; it names the stage and the code)
+	std::string stoppedPart;          // ticket 5869: the one part of the patch that stopped, in the player's words ("its own
+	                                  // way of showing the fights"), set only by a caller that has just seen the 64-bit
+	                                  // server run; "" = not a part (the whole 64-bit side, or not known). Written as
+	                                  // "stopped part: <words>" under [failure] (never with d33 or bootEnded), from which
+	                                  // the popup's first line is made: "One part of the 64-bit patch stopped: <words>. ..."
 	std::string advice;               // ticket 5212: the likely cause and the remedy in the player's words (PackFileAdvice),
 	                                  // report.txt's "What to do: " line under its opening paragraph ("" = none)
 };
@@ -106,13 +113,45 @@ std::string ShownName(const std::string& path);
 // popup shows popup-summary.txt's first line). Names no ticket, decision or internal name: the player reads it.
 std::string PackFileAdvice(const std::string& shown, PackFile st);
 
+// Ticket 5494 (5493's rule at run time; fork #81): development Vox Populi data that carry a release's 32-bit DLL. The
+// installer writes the release and its .modinfo SHA-256s into vpproxy.ini (vp_release=, vp_modinfo=;
+// tools/installer/build_installer.py, from vp_releases.tsv); every .modinfo file directly in the (1) folder cpDir
+// (UTF-8; the proxy's own folder) and in each sibling folder whose name starts with "(2) " must be one of them
+// (tools/installer/vp_releases.py data_check). VpDataLine reads and hashes them now and returns one line, folder and file
+// names only, never a full path:
+//   "Vox Populi data: the files of the Vox Populi 5.5.1 release (N .modinfo files checked)"
+//   "Vox Populi data: development data, not a release: K of N .modinfo files are not those of the Vox Populi 5.5.1
+//    release: <folder>\<file>; ..."
+//   "Vox Populi data: not checked (<why>)": no reference (modinfo ""), a "-" reference, no .modinfo file found, or a file
+//    that cannot be read while every readable one is the release's (never called development data for that).
+// Ticket 5938: the line is made in shell/common/vp_data_line.h, which the server's own reports use too.
+// vp64helper.cpp reads the development form from report.txt's [mods] section for the save-mods popup.
+std::string VpDataLine(const std::string& cpDir, const std::string& release, const std::string& modinfo);
+// Set once at boot (proxy_rt.cpp ReadConfig) from vpproxy.ini: from then on Write puts VpDataLine(...) first under [mods]
+// of every report, whichever part of the proxy wrote it. cpDir "" = unset (no line; the state before the first call).
+void SetVpData(const std::string& cpDir, const std::string& release, const std::string& modinfo);
+
 // <folder of config.ini>\VP64\reports. False when no config.ini path can be formed.
 bool Root(std::wstring* out);
 
 // Writes one report folder under root (created with its parents). *dir = the folder written, or the one that could not
 // be made. *lines = one log line per step that failed or was left out, the last one "report: ..." with the result.
 // False when report.txt could not be written (the caller still ends the game and starts the helper).
+// Ticket 6048 (6042's rule for the server's writer): no exception leaves Write. A file there is no memory for (std::bad_alloc)
+// is named under [attachments] as "(not attached: <file>: not enough memory)"; when report.txt itself cannot be made, a short
+// one with the stage and the code is written ("report: LOUD: not enough memory for the whole report: ..." in *lines, true).
+// ReportNonFatal likewise lets no exception out and starts the popup in every case.
+// Ticket 5928: a report without a box of its own (in.noBox) still reaches the player's collection. Each later report of
+// this process with a box gets a copy of its report.txt, "earlier-report-<its folder>.txt", listed under [attachments];
+// and when a report with a box was written before it in this process, the newest such folder gets the copy as
+// "later-report-<its folder>.txt" (the box of the server's end may come first: the two reports race). Both are text files
+// of the box's folder, so the helper's bug report zip packs them. Calls are serialised (one report at a time), with a limit
+// (ticket 5945): a call that finds another one unfinished after 5 s, or on its own thread, writes its report without the
+// carrying and says so in *lines and under [attachments].
 bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::vector<std::string>* lines);
+// TEST ONLY (ticket 5928): forgets the folders Write keeps for the carrying above, and frees the turn (ticket 5945): call it
+// only while no Write of the test runs on.
+void ForgetCarriedForTest();
 
 // Ticket 5414 (0487's leftover): the one tail every non-fatal report of the proxy shares (D118, D119: the stages
 // "uidraw", "combat-hold", "sound-exec", "effect-player", "route-s"; the game goes on with the patch). In order:
@@ -122,6 +161,8 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 //      proxyDir and optionsIni ("" = none) widened from UTF-8 (the proxy's paths);
 //   3. "<prefix>: <popupFailed when it did not start><the helper's line, scrubbed>; the game goes on (non-fatal)";
 //   4. sink.flush(), when set.
+// Ticket 5510: a report without a box of its own (in.noBox, ticket 5928: route S after the server's end) opens no popup: in
+// place of 2 and 3 the one line "<prefix>: <noBoxLine>", then the flush; false is returned.
 // in.nonFatal is set and in.d33 cleared here (the caller's copy is not changed). Returns whether the popup started.
 // The proxy's runtime is reached only through the sink (this file has no engine and no vpipc), so the unit test
 // proxy/tests/report_nonfatal/ hands its own log and helper start. Call it where a report may be written: never on the
@@ -135,6 +176,7 @@ struct NonFatalSink
 	// The popup's start; NULL = ProxySession::StartHelper (the product). Same arguments.
 	bool (*startHelper)(const std::wstring& proxyDir, const std::wstring& verb, const std::wstring& reportDir,
 	                    const std::wstring& optionsIni, std::string* line);
+	const char* noBoxLine;           // the last line of a report with in.noBox; NULL = the caller never sets noBox (no line)
 };
 bool ReportNonFatal(Input in, const std::string& proxyDir, const std::string& optionsIni, const NonFatalSink& sink);
 

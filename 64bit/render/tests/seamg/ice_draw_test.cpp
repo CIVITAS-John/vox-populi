@@ -362,6 +362,7 @@ C5R_TEST(draw_copies_and_cull) {
     if (!r.go(320, 180, a)) return;
     FrameInputs in = r.in;
     in.wrapX = true;
+    in.cullToCamera = false;   // the copies and the cull box alone (the camera test: render/tests/ice, ticket 5675)
     FrameStats st;
     r.t.clear(r.d.ctx);
     CHECK_OK(r.r.draw(r.d.ctx, r.t.rtv, r.t.dsv, in, &st));

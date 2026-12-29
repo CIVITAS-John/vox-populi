@@ -389,11 +389,12 @@ def test_call_target_pattern_refuses_a_swap(tmp_path):
                                       '--patterns', hdr])
     assert rc == 1 and 'REFUSED' in out, out
     m = re.search(r'REFUSED: (\d+) BAD', out)
-    # exactly the destructor's three C() rows, and (ticket 5297) the two terrain pool resizes' C(uid_free_aligned) rows
-    assert m and m.group(1) == '5', out
+    # exactly the destructor's three C() rows, (ticket 5297) the two terrain pool resizes' C(uid_free_aligned) rows,
+    # and (ticket 5824) the draw list end's C(uid_delete_array) / C(uid_free_aligned) row
+    assert m and m.group(1) == '6', out
     for p in ('tst dtor calls delete[] at +0x13', 'tst dtor calls delete[] at +0x2A',
               'tst dtor calls the aligned free at +0x42', 'height pool resize [tpr_resize16]',
-              'byte pool resize [tpr_resize8]'):
+              'byte pool resize [tpr_resize8]', "a draw list's end [dl_list_end]"):
         assert re.search(r'BAD .*' + re.escape(p), out), (p, out)
     assert out.count('BAD') >= 3, out
     assert not (t / NEW / 'table.json').exists()

@@ -33,12 +33,13 @@ namespace ProxySyncArchive
 struct Cache
 {
 	bool active;
+	bool skip;          // the message is passed over (kSkip, ticket 5440)
 	FDataStream* stream;
 	uint32_t nextPos;   // the stream position of the next element call (after the value and the next index)
 	uint32_t end;       // the stream position of the payload's end when the answer was asked
 	size_t cursor;
 	Reply reply;
-	Cache() : active(false), stream(NULL), nextPos(0), end(0), cursor(0) {}
+	Cache() : active(false), skip(false), stream(NULL), nextPos(0), end(0), cursor(0) {}
 };
 
 class KindState
@@ -133,6 +134,13 @@ __declspec(noreturn) void SentinelStop(const KindState& ks, const std::string& w
 	for (;;) Sleep(INFINITE);
 }
 
+// The server ends the game with R2's stop: the sender does not run this build (ticket 6046)
+__declspec(noreturn) void StopOff(const KindState& ks)
+{
+	g_b.stopOff(ks.kind, ks.current);
+	for (;;) Sleep(INFINITE);
+}
+
 // The sentinel was called: the index the EXE read is the 4 bytes before the stream's position (it read the index, then
 // called the element); read back for the reason.
 __declspec(noreturn) void SentinelCalled(const KindState& ks, FDataStream* s, const char* what)
@@ -167,8 +175,25 @@ void CheckCaller(const KindState& ks, const char* what)
 		                KindName(ks.kind), what, (unsigned long)t, (unsigned long)ks.thread));
 }
 
-// A fresh answer from the server for the rest of the stream from position pos, first entry idx
-void Fresh(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s, uint32_t pos)
+// Ticket 5440: an element call of a message that is passed over: the stream goes back onto the index the EXE has just
+// read, so its loop reads the same index again until its count is used up; nothing of the payload is read.
+void PassOver(FDataStream* s)
+{
+	const uint32_t pos = g_b.position(s);
+	if (pos >= 4) g_b.setPosition(s, pos - 4);
+}
+
+void BeginSkip(KindState& ks, FDataStream* s)
+{
+	ks.cmp = Cache();
+	ks.cmp.skip = true;
+	ks.cmp.stream = s;
+	InterlockedIncrement(&g_stats.skipped);
+}
+
+// A fresh answer from the server for the rest of the stream from position pos, first entry idx. false: the message is
+// passed over (kSkip; compare only)
+bool Fresh(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s, uint32_t pos)
 {
 	const char* what = op == kOpCompare ? "compare" : "apply";
 	const uint32_t n = g_b.sizeLeft(s);
@@ -186,6 +211,12 @@ void Fresh(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s, uint32_
 	if (!g_b.call(ks.kind, ks.current, op, idx, &buf[0], n, r))
 		Generic(ks, Fmt("the %s's sync check %s (variable %u, %u bytes) did not come back from the server",
 		                KindName(ks.kind), what, idx, n));
+	if (r.status == kSkip && op == kOpCompare)
+	{
+		BeginSkip(ks, s);
+		return false;
+	}
+	if (r.status == kOff && op == kOpCompare) StopOff(ks);
 	if (r.status == kDifferentList)
 		SentinelStop(ks, Fmt("a sync check's variable index %u is past this build's %u variables of the %s (the server's "
 		                     "%s answer: a different list): the other machine runs a different Vox Populi version or "
@@ -204,6 +235,7 @@ void Fresh(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s, uint32_
 	c.end = pos + n;
 	c.reply.entries.swap(r.entries);
 	c.reply.status = r.status;
+	return true;
 }
 
 void Broken(KindState& ks, Cache& c, Op op, uint32_t idx, uint32_t pos)
@@ -220,9 +252,14 @@ void Broken(KindState& ks, Cache& c, Op op, uint32_t idx, uint32_t pos)
 	c.active = false;
 }
 
-// One element call of a message: answered from the cache, else from a fresh answer
-const Entry& Answer(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s)
+// One element call of a message: answered from the cache, else from a fresh answer. NULL: passed over
+const Entry* Answer(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s)
 {
+	if (ks.cmp.skip && ks.cmp.stream == s)
+	{
+		PassOver(s);
+		return NULL;
+	}
 	const uint32_t pos = g_b.position(s);
 	bool hit = false;
 	if (c.active && c.stream == s)
@@ -232,7 +269,11 @@ const Entry& Answer(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s
 		else
 			Broken(ks, c, op, idx, pos);
 	}
-	if (!hit) Fresh(ks, c, op, idx, s, pos);
+	if (!hit && !Fresh(ks, c, op, idx, s, pos))
+	{
+		PassOver(s);
+		return NULL;
+	}
 	const Entry& e = c.reply.entries[c.cursor];
 	// never past the payload's end (CheckReply holds, and the position is the predicted one): a skip past the end
 	// throws in the EXE
@@ -243,7 +284,7 @@ const Entry& Answer(KindState& ks, Cache& c, Op op, uint32_t idx, FDataStream* s
 	c.nextPos = pos + e.consumed + 4;
 	++c.cursor;
 	InterlockedIncrement(&g_stats.answered);
-	return e;
+	return &e;
 }
 
 void Make(KindState& ks, Kind k, const std::vector<std::string>& names)
@@ -320,6 +361,8 @@ bool DecodeReply(Op op, vpipc::Reader& r, Reply& out)
 	out = Reply();
 	out.status = r.u32();
 	if (!r.ok()) return false;
+	if (out.status == kSkip || out.status == kOff) return (op == kOpCompare || op == kOpAsk) && r.remaining() == 0;
+	if (op == kOpAsk) return out.status == kOk && r.remaining() == 0;
 	if (out.status == kDifferentList)
 	{
 		out.badIndex = r.u32();
@@ -390,9 +433,30 @@ bool Element::compare(FDataStream& otherValue) const
 {
 	Lock l;
 	KindState& ks = *m_ks;
-	if (m_index < 0) SentinelCalled(ks, &otherValue, "compare");
+	if (m_index < 0)
+	{
+		// Ticket 5440: another list's index in a message the server passes over stops nothing; asked once per message
+		if (ks.cmp.skip && ks.cmp.stream == &otherValue)
+		{
+			PassOver(&otherValue);
+			return true;
+		}
+		Reply r;
+		if (ks.hasCurrent && GetCurrentThreadId() == ks.thread && g_b.call(ks.kind, ks.current, kOpAsk, 0, NULL, 0, r))
+		{
+			if (r.status == kSkip)
+			{
+				BeginSkip(ks, &otherValue);
+				PassOver(&otherValue);
+				return true;
+			}
+			if (r.status == kOff) StopOff(ks);
+		}
+		SentinelCalled(ks, &otherValue, "compare");
+	}
 	CheckCaller(ks, "compare");
-	return Answer(ks, ks.cmp, kOpCompare, (uint32_t)m_index, &otherValue).equal;
+	const Entry* e = Answer(ks, ks.cmp, kOpCompare, (uint32_t)m_index, &otherValue);
+	return e ? e->equal : true;
 }
 
 void Element::reset() { SlotLoud(5); }

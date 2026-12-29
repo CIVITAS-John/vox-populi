@@ -8,11 +8,14 @@
 #include "srv_save_readahead.h"    // ticket 5252: a save load's read-ahead
 #include "srv_remote_savemods.h"   // ticket 5252: FindSaveBody (the bound)
 #include "srv_mp_digest.h"         // ticket 5431: the turn digest at the turn change
+#include "srv_mp_peers.h"          // ticket 6046: the peer check of the sync check (off: one test per hook)
 #include "srv_lua_callee.h"        // ticket 5491: ArgsCopy, a served call's arguments without a heap block
+#include "srv_options.h"            // ticket 5668: SrvLiveOptions (kRt_Options, the DLL's safe point)
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters
 #include <FireWorks/FMemoryStream.h>
+#include <psapi.h>   // ticket 5641: K32EnumProcessModules (the DLL's pregame, IsMultiplayerGame)
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -29,6 +32,7 @@ namespace
 	vpipc::Endpoint* s_ep = NULL;
 	__declspec(thread) int t_iChan = -1;
 	__declspec(thread) int t_iUpdateDepth = 0;
+	volatile long s_lUpdateRunning = 0;   // ticket 5440: one plain store each way per Update
 
 	LARGE_INTEGER s_liFreq;
 	double Now()
@@ -93,6 +97,7 @@ namespace
 		case vpw::kRt_LockSync: return "kRt_LockSync";
 		case vpw::kRt_PlotBatch: return "kRt_PlotBatch";
 		case vpw::kRt_LuaSweep: return "kRt_LuaSweep";  // ticket 5242
+		case vpw::kRt_LuaCallLean: return "kRt_LuaCallLean";  // ticket 5605
 		case vpw::kRtE_DbOps: return "kRtE_DbOps";
 		case vpw::kRtE_DbFingerprint: return "kRtE_DbFingerprint";
 		case vpw::kRtE_LuaRunChunk: return "kRtE_LuaRunChunk";
@@ -106,12 +111,17 @@ namespace
 		return sz ? sz : "?";
 	}
 	Counter* s_pLuaCallTotals = NULL;	// ticket 5491: s_totals[kRt_LuaCall] (a map node: never erased, so it stays put)
+	Counter* s_pLuaLeanTotals = NULL;	// ticket 5605: s_totals[kRt_LuaCallLean], the same way
 	void Count(uint32_t method, uint32_t bytesIn, uint32_t bytesOut, double sec)
 	{
 		EnterCriticalSection(&s_csCount);
-		// Ticket 5491: kRt_LuaCall (about 10 M calls a new map) skips the map's lookup after its first call.
-		Counter& c = method != vpw::kRt_LuaCall ? s_totals[method] :
-		                                          *(s_pLuaCallTotals ? s_pLuaCallTotals : (s_pLuaCallTotals = &s_totals[method]));
+		// Ticket 5491: kRt_LuaCall (about 10 M calls a new map) skips the map's lookup after its first call; ticket 5605:
+		// kRt_LuaCallLean as well.
+		Counter& c = method == vpw::kRt_LuaCall ?
+		                 *(s_pLuaCallTotals ? s_pLuaCallTotals : (s_pLuaCallTotals = &s_totals[method])) :
+		             method == vpw::kRt_LuaCallLean ?
+		                 *(s_pLuaLeanTotals ? s_pLuaLeanTotals : (s_pLuaLeanTotals = &s_totals[method])) :
+		                 s_totals[method];
 		++c.calls;
 		c.bytesIn += bytesIn;
 		c.bytesOut += bytesOut;
@@ -243,6 +253,7 @@ namespace
 		uint32_t method;
 		double t0;
 		vpipc::Writer* w;
+		bool reuseSaveBuffer;   // ticket 5641 (R3): the DLL's post-turn AutoSave with AutosaveBufferReuse on
 		std::vector<int32_t> temps;
 	};
 	thread_local std::vector<Frame> t_frames;
@@ -432,13 +443,109 @@ namespace
 		PullStream* pull;   // ticket 5252: the pull session behind s (NULL for a session over a copy)
 	};
 	thread_local std::vector<StreamUse> t_streamIn;
+	// Ticket 5641 (R3, adapted from OberjarlMagnus's "VP64 Multithreaded AI" v0.1.0-beta, runtime/64bit/server/src/remote/
+	// srv_rt.cpp: StreamOutBuffer, the kept buffer and its take/keep): a memory stream whose bytes are read in place.
+	class StreamOutBuffer : public FMemoryStream
+	{
+	public:
+		const char* Bytes() const { return m_pStart; }
+		size_t Capacity() const { return m_pStart ? (size_t)(m_pEndOfBuffer - m_pStart) : 0; }
+	};
 	// Ticket 5248: the memory stream of an out parameter and the proxy's push token for its engine stream (0 = none).
+	// Ticket 5641: kept = the stream is the post-turn autosave's kept buffer (given back by StreamOutRet).
 	struct StreamOutUse
 	{
 		FMemoryStream* s;
 		uint32_t token;
+		bool kept;
 	};
 	thread_local std::vector<StreamOutUse> t_streamOut;
+
+	// Ticket 5641 (R3, [Performance] AutosaveBufferReuse, ticket 5645, off by default; the environment variable
+	// VP64_AUTOSAVE_BUFFER_REUSE of a test wins: 1 or on, anything else off; read once): the save Writes the EXE serves inside the DLL's
+	// post-turn AutoSave(false, true) (Game, Map, 64 teams, 64 players, supporting data) write into one memory buffer that
+	// is kept between them and between autosaves (at most kSaveBufferMax), and StreamOutRet sends its bytes in place
+	// instead of copying them into a string first. The bytes sent are the same; only the server's allocations change.
+	// Multiplayer (network or hot seat) always runs stock.
+	const size_t kSaveBufferMax = 64u * 1024u * 1024u;
+	SRWLOCK s_saveBufferLock = SRWLOCK_INIT;
+	StreamOutBuffer* s_pSaveBuffer = NULL;   // the kept buffer (owned), NULL while lent out or before the first save
+	std::atomic<long long> s_saveReuse{0}, s_saveFresh{0}, s_saveDropped{0}, s_saveBytes{0}, s_saveAutosaves{0},
+	    s_saveMultiplayer{0};
+	bool SaveBufferReuseKey()
+	{
+		static const bool s_on = []() {
+			char v[16];
+			const DWORD n = GetEnvironmentVariableA("VP64_AUTOSAVE_BUFFER_REUSE", v, sizeof(v));
+			const bool on = n > 0 ? n < sizeof(v) && (!strcmp(v, "1") || !_stricmp(v, "on"))
+			                      : SrvOptions().AutosaveBufferReuse() != 0;
+			if(on)
+				SrvLog("remote: autosave buffer reuse ([Performance] AutosaveBufferReuse or VP64_AUTOSAVE_BUFFER_REUSE, ticket 5641 R3): on; the post-turn "
+				       "autosave's save Writes share one kept buffer of at most %zu MB, multiplayer stock",
+				       kSaveBufferMax >> 20);
+			return on;
+		}();
+		return s_on;
+	}
+	// The DLL's pregame (CvPreGame) says network or hot seat; false when it cannot be asked (then: stock).
+	bool IsMultiplayerGame(bool& known)
+	{
+		typedef ICvGameContext1* (*GetContextFn)();
+		static GetContextFn s_fn = NULL;
+		known = false;
+		if(!s_fn)
+		{
+			HMODULE mods[512];
+			DWORD need = 0;
+			if(!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need))
+				return false;
+			const DWORD n = (need / sizeof(HMODULE)) < 512 ? need / sizeof(HMODULE) : 512;
+			for(DWORD i = 0; i < n && !s_fn; ++i)
+				if(FARPROC f = GetProcAddress(mods[i], "DllGetGameContext"))
+					s_fn = reinterpret_cast<GetContextFn>(f);
+			if(!s_fn)
+				return false;
+		}
+		ICvGameContext1* ctx = s_fn();
+		ICvPreGame1* pg = ctx ? ctx->GetPreGame() : NULL;
+		if(!pg)
+			return false;
+		// only a single-player game reuses (review 5641 (8): hot seat, network and play by e-mail all run stock)
+		const bool mp = pg->gameType() != GAME_SINGLE_PLAYER || pg->isNetworkMultiplayerGame() || pg->isHotSeatGame();
+		pg->Destroy();
+		known = true;
+		return mp;
+	}
+	StreamOutBuffer* TakeSaveBuffer()
+	{
+		AcquireSRWLockExclusive(&s_saveBufferLock);
+		StreamOutBuffer* b = s_pSaveBuffer;
+		s_pSaveBuffer = NULL;
+		ReleaseSRWLockExclusive(&s_saveBufferLock);
+		if(b)
+			++s_saveReuse;
+		else
+			++s_saveFresh;
+		return b ? b : new StreamOutBuffer();
+	}
+	void KeepSaveBuffer(StreamOutBuffer* b)
+	{
+		if(!b->Capacity() || b->Capacity() > kSaveBufferMax)
+		{
+			++s_saveDropped;
+			delete b;
+			return;
+		}
+		b->Truncate();   // the FireWorks stub (fw_datastream.cpp): end and cursor to the start, the allocation kept
+		AcquireSRWLockExclusive(&s_saveBufferLock);
+		if(!s_pSaveBuffer)
+		{
+			s_pSaveBuffer = b;
+			b = NULL;
+		}
+		ReleaseSRWLockExclusive(&s_saveBufferLock);
+		delete b;   // another one is already kept (never seen: one autosave at a time)
+	}
 	long s_lPushes = 0, s_lPushFails = 0;
 	long s_lStreamProblems = 0;
 
@@ -529,6 +636,7 @@ void BindThread(uint32_t uChannel)
 int ThreadChannel() { return t_iChan; }
 vpipc::Endpoint* Ep() { return s_ep; }
 bool InUpdate() { return t_iUpdateDepth > 0; }
+bool UpdateRunning() { return s_lUpdateRunning != 0; }
 
 // Ticket 0422: the methods this thread is serving (OnCall nests: engine -> DLL -> engine -> DLL), for the dll-fatal report.
 namespace
@@ -536,6 +644,7 @@ namespace
 	const int kServedMax = 16;
 	__declspec(thread) uint32_t t_served[kServedMax];
 	__declspec(thread) int t_nServed = 0;
+	__declspec(thread) int t_nSaveAt = 0;   // ticket 5792: the depth of the served save Write (SaveWriteBegins), 0 none
 	struct ServedStackScope
 	{
 		explicit ServedStackScope(uint32_t method)
@@ -544,7 +653,15 @@ namespace
 				t_served[t_nServed] = method;
 			++t_nServed;
 		}
-		~ServedStackScope() { --t_nServed; }
+		~ServedStackScope()
+		{
+			if(t_nSaveAt && t_nSaveAt == t_nServed)   // the Write returned or threw
+			{
+				t_nSaveAt = 0;
+				vpwn::SetSaving(WaitNoteSlot(), false);
+			}
+			--t_nServed;
+		}
 	};
 }  // namespace
 
@@ -633,8 +750,12 @@ void OnCall(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args, vpi
 	bool bKnown = false;
 	try
 	{
-		if((method >> 16) == vpw::kRtTypeProxyToServer)
+		if(method == vpw::kRt_LuaCallLean)  // ticket 5605: before HandleRt's switch (srv_remote_lua.cpp)
+			bKnown = HandleLuaCallLean(args, ret, ch);
+		else if((method >> 16) == vpw::kRtTypeProxyToServer)
 			bKnown = HandleRt(method, args, ret, ch) || HandleLuaRt(method, args, ret, ch);
+		else if(SrvMpPeers::OnEngineCall(method, args))
+			bKnown = true;  // ticket 6046: another server's announcement; the DLL does not get it (a void method)
 		else
 			bKnown = DispatchGenerated(method, args, ret, ch);
 	}
@@ -678,6 +799,15 @@ void OnPost(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args)
 	if(method == vpw::kRt_UiRecord)
 	{
 		UiRecord(args, ch.index());
+		return;
+	}
+	// Ticket 5668: a revision of the options in force (vp_wire.h kRt_Options): only stored; the DLL's thread takes it in
+	// EnterUpdate, the render thread at its next frame (srv_options.h SrvLiveOptions)
+	if(method == vpw::kRt_Options)
+	{
+		uint32_t n = 0;
+		const uint8_t* p = args.bytes(&n);
+		SrvLiveOptions::OnMessage(args.ok() ? p : NULL, args.ok() ? n : 0, "the proxy");
 		return;
 	}
 	// Epic 2300 sends no other posts (every call is synchronous, proxy-design 11).
@@ -837,6 +967,7 @@ vpipc::Writer& Begin(vpipc::Channel& ch, uint32_t method)
 	f.method = method;
 	f.t0 = Now();
 	f.w = NULL;
+	f.reuseSaveBuffer = false;
 	t_frames.push_back(f);
 	vpipc::Writer& w = ch.begin_call(method);
 	t_frames.back().w = &w;
@@ -869,8 +1000,34 @@ bool End(vpipc::Channel& ch, uint32_t method, vpipc::Reader& r)
 	std::vector<int32_t> temps;
 	if(!t_frames.empty())
 	{
-		uOut = t_frames.back().w ? t_frames.back().w->size() : 0;
-		temps.swap(t_frames.back().temps);
+		Frame& frame = t_frames.back();
+		uOut = frame.w ? frame.w->size() : 0;
+		// Ticket 5641 (R3): the DLL's AutoSave(initial, postTurn) is read before end_call reuses the channel's buffer; the
+		// EXE serves the save Writes inside end_call, on this thread, with this frame on top.
+		if(method == kM_ICvEngineUtility4_AutoSave && frame.w && SaveBufferReuseKey())
+		{
+			vpipc::Reader save(frame.w->data(), uOut);
+			save.handle();
+			const bool initial = save.b();
+			const bool postTurn = save.b();
+			if(save.ok() && !initial && postTurn)
+			{
+				bool known = false;
+				const bool mp = IsMultiplayerGame(known);
+				frame.reuseSaveBuffer = known && !mp;
+				++(frame.reuseSaveBuffer ? s_saveAutosaves : s_saveMultiplayer);
+				// Review 5641 (7): a lent buffer whose Write threw never came back; its entry would block every later
+				// lend on this thread. Unmarked (no autosave Write runs now; the buffer is left as the copy path
+				// leaves its streams then), the next lend makes a new kept buffer.
+				for(size_t i = 0; i < t_streamOut.size(); ++i)
+					if(t_streamOut[i].kept)
+					{
+						t_streamOut[i].kept = false;
+						++s_saveDropped;
+					}
+			}
+		}
+		temps.swap(frame.temps);
 	}
 	const bool bBudget = SrvBudget::On();  // ticket 4652: the DLL waits for the engine from here
 	if(bBudget)
@@ -884,10 +1041,23 @@ bool End(vpipc::Channel& ch, uint32_t method, vpipc::Reader& r)
 	// through CallTestAll's one-level release and the ui thread waited forever).
 	SrvRemote::LockSync(ch.index());
 	double t0 = 0.0;
+	bool bSaveReuse = false;   // ticket 5641 (R3)
 	if(!t_frames.empty())
 	{
 		t0 = t_frames.back().t0;
+		bSaveReuse = t_frames.back().reuseSaveBuffer;
 		t_frames.pop_back();
+	}
+	if(bSaveReuse)
+	{
+		AcquireSRWLockShared(&s_saveBufferLock);
+		const size_t cap = s_pSaveBuffer ? s_pSaveBuffer->Capacity() : 0;
+		ReleaseSRWLockShared(&s_saveBufferLock);
+		SrvLog("remote: autosave buffer reuse (ticket 5641 R3): post-turn autosave %lld done in %.1f ms; writes so far: %lld "
+		       "into the kept buffer, %lld into a new one, %lld dropped (above %zu MB), %lld bytes; kept capacity %zu B; "
+		       "multiplayer autosaves left stock %lld",
+		       (long long)s_saveAutosaves, (Now() - t0) * 1000.0, (long long)s_saveReuse, (long long)s_saveFresh,
+		       (long long)s_saveDropped, kSaveBufferMax >> 20, (long long)s_saveBytes, cap, (long long)s_saveMultiplayer);
 	}
 	if(!temps.empty())
 	{
@@ -1124,11 +1294,34 @@ void StreamInRet(vpipc::Writer& ret, FDataStream& s)
 	ret.u32(0);
 }
 
+// Ticket 5641 (R3): a served save Write (ICvGame1::Write, the map's, a team's, a player's, WriteSupportingClassData).
+static bool IsSaveWrite(uint32_t method)
+{
+	if((method >> 16) == vpw::kRtTypeProxyToServer || IsOutbound(method))
+		return false;
+	const char* sz = vpk_method_key(method);
+	return sz && (strstr(sz, "::Write(FDataStream") != NULL || strstr(sz, "::WriteSupportingClassData(FDataStream") != NULL);
+}
+
 FDataStream& StreamOut(vpipc::Reader& args)
 {
+	// Ticket 5792: the wait note says that this channel's thread serves a save's Write, until that call's end
+	if(SrvRemote::t_nSaveAt == 0 && SrvRemote::t_nServed > 0 && SrvRemote::t_nServed <= SrvRemote::kServedMax &&
+	   IsSaveWrite(SrvRemote::t_served[SrvRemote::t_nServed - 1]))
+	{
+		SrvRemote::t_nSaveAt = SrvRemote::t_nServed;
+		vpwn::SetSaving(SrvRemote::WaitNoteSlot(), true);
+	}
 	StreamOutUse u;
 	u.token = args.u32();  // ticket 5248: the proxy's push token for the engine stream (0 = none)
-	u.s = new FMemoryStream();
+	// Ticket 5641 (R3): the out stream of a save Write served inside the DLL's post-turn AutoSave (the AutoSave frame is
+	// on top: the dispatcher decodes the arguments before the DLL runs) takes the kept buffer
+	u.kept = !t_frames.empty() && t_frames.back().reuseSaveBuffer && SrvRemote::t_nServed > 0 && SrvRemote::t_nServed <= SrvRemote::kServedMax &&
+	         IsSaveWrite(SrvRemote::t_served[SrvRemote::t_nServed - 1]);
+	for(size_t i = 0; u.kept && i < t_streamOut.size(); ++i)
+		if(t_streamOut[i].kept)
+			u.kept = false;   // one lent buffer per thread at a time
+	u.s = u.kept ? TakeSaveBuffer() : new FMemoryStream();
 	t_streamOut.push_back(u);
 	return *u.s;
 }
@@ -1163,18 +1356,32 @@ void StreamOutRet(vpipc::Writer& ret, FDataStream& s)
 		{
 			FMemoryStream* m = t_streamOut[i].s;
 			const uint32_t token = t_streamOut[i].token;
+			const bool kept = t_streamOut[i].kept;
 			t_streamOut.erase(t_streamOut.begin() + i);
 			const unsigned int n = m->GetEOF();
-			std::string buf(n, '\0');
-			m->Rewind();
-			if(n)
-				m->CopyToMem(&buf[0]);
-			delete m;
+			// Ticket 5641 (R3): the kept buffer's bytes are sent in place (the pushes and the RETURN copy them into the
+			// channel before the buffer is given back); otherwise as before, through a copy
+			std::string copy;
+			const char* data = NULL;
+			if(kept)
+			{
+				data = static_cast<StreamOutBuffer*>(m)->Bytes();
+				s_saveBytes += n;
+			}
+			else
+			{
+				copy.assign(n, '\0');
+				m->Rewind();
+				if(n)
+					m->CopyToMem(&copy[0]);
+				delete m;
+				data = copy.data();
+			}
 			uint32_t pushed = 0;
 			if(token && n > vpw::StreamPush::kPushMin)
 			{
 				PushPiece f = {token};
-				pushed = vpw::StreamPush::ForEachPiece(reinterpret_cast<const uint8_t*>(buf.data()), n,
+				pushed = vpw::StreamPush::ForEachPiece(reinterpret_cast<const uint8_t*>(data), n,
 				                                       vpw::StreamPush::kPushPiece, f);
 				const long k = InterlockedIncrement(&s_lPushes);
 				if(pushed < n)
@@ -1187,8 +1394,10 @@ void StreamOutRet(vpipc::Writer& ret, FDataStream& s)
 					SrvLog("remote: stream push (ticket 5248): %u bytes pushed in %u pieces (push %ld)", n,
 					       (n + vpw::StreamPush::kPushPiece - 1) / vpw::StreamPush::kPushPiece, k);
 			}
-			ret.bytes(buf.data() + pushed, n - pushed);
+			ret.bytes(n ? data + pushed : NULL, n - pushed);
 			ret.u32(pushed);
+			if(kept)
+				KeepSaveBuffer(static_cast<StreamOutBuffer*>(m));
 			return;
 		}
 	InterlockedIncrement(&s_lStreamProblems);
@@ -1209,8 +1418,27 @@ bool DispatchFail(vpipc::Channel& ch, vpipc::Writer& ret, uint32_t status, const
 
 void EnterUpdate()
 {
-	if(++t_iUpdateDepth == 1 && SrvBudget::On())
+	if(++t_iUpdateDepth != 1)
+		return;
+	s_lUpdateRunning = 1;
+	if(SrvBudget::On())
 		SrvBudget::CountUpdate();  // ticket 4652: Update calls per turn (turn-times.tsv)
+	// Ticket 5668: the DLL's safe point: a revision of the options the proxy posted before this Update is taken now,
+	// before the DLL's Update runs (one load when none waits). Ticket 5670: the game type for the network hold first (asked
+	// at most once a second, and when a revision waits)
+	SrvLiveOptions::NoteNetworkGame(SrvRemote::Context());
+	if(SrvLiveOptions::DllDue())
+	{
+		int iTurn = -1;
+		ICvGameContext1* pContext = SrvRemote::Context();
+		if(pContext)
+			if(ICvGame1* pGame = pContext->GetGame())
+			{
+				iTurn = pGame->GetGameTurn();
+				pGame->Destroy();
+			}
+		SrvLiveOptions::AtDllSafePoint(iTurn, pContext);   // ticket 5670: the context for the apply step
+	}
 }
 
 void LeaveUpdate()
@@ -1218,6 +1446,7 @@ void LeaveUpdate()
 	if(--t_iUpdateDepth > 0)
 		return;
 	t_iUpdateDepth = 0;
+	s_lUpdateRunning = 0;
 	// The game turn after each Update (proxy-design 11.9): a local DLL call (the wrapper's lock is server-local).
 	ICvGameContext1* pContext = SrvRemote::Context();
 	if(!pContext)
@@ -1230,6 +1459,7 @@ void LeaveUpdate()
 		SrvBudget::AtTurn(iTurn);  // ticket 4652: a changed turn is a boundary of the budget and of turn-times.tsv
 	SrvRemoteFeed::AtLeaveUpdate(pContext, pGame, iTurn);  // issue 3303 (returns at once unless render=1 or feed=1)
 	SrvMpDigest::AtTurn(pContext, pGame, iTurn);  // ticket 5431: the turn digest (server.cfg mp_turn_digest; off: one check)
+	SrvMpPeers::AtUpdate(pContext, pGame, iTurn);  // ticket 6046: the peer check (sync check switch off: one check)
 	pGame->Destroy();
 	EnterCriticalSection(&s_csCount);
 	if(iTurn != s_iLastTurn)

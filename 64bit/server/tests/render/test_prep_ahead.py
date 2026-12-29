@@ -72,9 +72,14 @@ class RestCameras:
         self.th.join(5)
 
 
-def run_tiny(rig, monkeypatch, mode, verify="0", plf="0", cameras=False):
+def run_tiny(rig, monkeypatch, mode, verify="0", plf="0", cameras=False, near="0"):
     """plf: C5_RENDER_POST_LOAD_FIT (ticket 0882; "0" by default: 0712's own modes alone, the cases before 0882; None:
-    the variable unset, the default). cameras: RestCameras while the bake-ahead runs."""
+    the variable unset, the default). cameras: RestCameras while the bake-ahead runs. near: C5_RENDER_PREP_NEAR_AFTER_LOAD
+    (ticket 5884; "0" by default: the cases before 5884, whose negatives count no worker; None: unset, the default)."""
+    if near is None:
+        monkeypatch.delenv("C5_RENDER_PREP_NEAR_AFTER_LOAD", raising=False)
+    else:
+        monkeypatch.setenv("C5_RENDER_PREP_NEAR_AFTER_LOAD", near)
     if mode is None:
         monkeypatch.delenv("C5_RENDER_PREP_AHEAD", raising=False)
     else:
@@ -183,6 +188,39 @@ def test_post_load_mode_2_has_no_worker(rig, monkeypatch):
         assert tot == {}, tot
         for k in kinds.values():
             assert k["hit"] == 0 and k["waited"] == 0 and k["miss"] == 0, kinds
+
+
+def test_near_lane_after_the_period_on_by_the_variable(rig, monkeypatch):
+    """Ticket 5884: C5_RENDER_PREP_NEAR_AFTER_LOAD=1: the near lane after the post-load period is on (init line); the steps
+    lines name it (near_lane=1) inside the period and after it; the verify switch finds no product that differs from the
+    inline one."""
+    t = run_tiny(rig, monkeypatch, None, verify="1", plf=None, cameras=True, near="1")
+    assert "residency: prep ahead: near lane after the post-load period: on (ticket 5884, " \
+           "C5_RENDER_PREP_NEAR_AFTER_LOAD)" in t, t[:4000]
+    assert re.search(r"pipeline steps 1s: prep_ahead=0 post_load=1 near_lane=1 ", t), t[-3000:]
+    loud = [ln for ln in t.splitlines() if "LOUD" in ln and "prep" in ln]   # the verify check's mismatch line
+    assert not loud, loud[:5]
+
+
+@pytest.mark.parametrize("near", [None, "0"], ids=["by_default", "by_the_variable"])
+def test_near_lane_off_is_the_rule_before_5884(rig, monkeypatch, near):
+    """Ticket 5884: with no variable (the default 0 since the laptop series, 2026-12-21) or C5_RENDER_PREP_NEAR_AFTER_LOAD=0:
+    the init line says off, the steps lines near_lane=0, and after the period's end no product is requested (the prep
+    totals' requested does not grow)."""
+    t = run_tiny(rig, monkeypatch, None, plf=None, cameras=True, near=near)
+    assert "residency: prep ahead: near lane after the post-load period: off (ticket 5884, " in t, t[:4000]
+    assert not re.search(r"near_lane=1", t), t[-3000:]
+    end = t.find("post-load bake-ahead of load seq 1: ended")
+    assert end > 0, t[-3000:]
+    req = [int(m.group(1)) for m in re.finditer(r"prep tot requested=(\d+)", t[end:])]
+    assert len(set(req)) <= 1, req
+
+
+def test_near_lane_bad_value_is_named_and_the_default(rig, monkeypatch):
+    """Ticket 5884: a value the variable cannot take: one LOUD line naming it, and the default (off since 2026-12-21)."""
+    t = run_tiny(rig, monkeypatch, None, plf=None, cameras=True, near="7")
+    assert "LOUD: residency: C5_RENDER_PREP_NEAR_AFTER_LOAD is not 0 or 1: the default (0) is used" in t, t[:4000]
+    assert "near lane after the post-load period: off (" in t, t[:4000]
 
 
 def test_prep_ahead_off_by_default(rig, monkeypatch):

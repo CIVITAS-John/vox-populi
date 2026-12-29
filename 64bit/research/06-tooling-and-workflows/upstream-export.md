@@ -460,7 +460,9 @@ deps/third-party.lock, and it holds this machine's values), else a default:
 | `render_exe` | `C5_RENDER_EXE` | none: those render tests skip | render/build.py `--test` (`C5R_EXE`) |
 
 Not through the settings file, because the environment already names the folder: `tools/x64-dll/thirdparty.py`
-`DEFAULT_CACHE` and `cvlocalization/ab/run_ab.py` `TEMP` are `%LOCALAPPDATA%\Temp\claude[\cv64-deps]`; the model
+`DEFAULT_CACHE` is `C:/c5-64bit-work/cv64-deps` (else `%LOCALAPPDATA%/c5-64bit-patch/cv64-deps`; since ticket 5907,
+2026-12-21, was `%LOCALAPPDATA%\Temp\claude\cv64-deps`, now read only as a fallback) and `cvlocalization/ab/run_ab.py`
+`TEMP` is `%LOCALAPPDATA%\Temp\claude`; the model
 reader's real-sample test (`models/tests/test_art.cpp`) defaults `C5M_INSTALL_ASSETS` and `C5M_MODS` to the c5h-b
 instance under `%USERPROFILE%`. The DLL source and the fork clone stay the settings of 4701/4709
 (`tools/x64-dll/dll_source.py`, `deps/dll-source.ini`). Comments and READMEs name the setting or the folder's role.

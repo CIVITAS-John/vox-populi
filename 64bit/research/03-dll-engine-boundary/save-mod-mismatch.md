@@ -437,4 +437,48 @@ report's `[mods]` section and the save-mods popup ("Vox Populi's files are not t
 the MC to number.
 *Built 2026-12-11 (ticket 5493): the installer part, by the version table's new `modinfo` column and a warning
 page (research/06-tooling-and-workflows/installer-notes.md 4.3 step 5, with its limit); the report and the popup are
-ticket 5494.*
+ticket 5494.* *Built 2026-12-21 (ticket 5494): every proxy report's `[mods]` section starts with a "Vox Populi data:"
+line (the release's files, development data naming the files, or not checked), and the save-mods popup adds one
+sentence on development data (installer-notes.md 4.3 step 5, "At run time").*
+
+## 10. A save that the DLL itself refuses: named before the DLL ends the process (ticket 5997, 2026-12-23)
+
+Upstream #13690 (master, d3dd28603; in none of our pins on this date) writes a field after the version string of a save's
+body: `0x4D434300 | MAX_MAJOR_CIVS`, int32 (`SAVE_MAJOR_CIVS_TAG`, `CvGameCoreUtils.h`). `CvGame::Read` compares it. Absent
+(every save made before) or another count: `ReportMajorCivCountMismatch` (`CvGlobals.cpp`) writes one text with
+`CUSTOMLOG`, shows a box unless `AreErrorPopupsSuppressed()` (our server: no box), then `TerminateProcess(..., 1)` `[C]`.
+Without a change the player would read "server-death" for an old save.
+
+**The sign is the DLL's own line** `[C]`: every CustomMods.log line passes `SrvLogFile::Write` -> `SrvSaveMods::OnDllLog` on the
+reading thread before `CUSTOMLOG` returns (section 4; section 6 ends the server from the same place). While a load runs, a
+line that holds "The game will now close" (compared without case and white space, `kRefusalText`) is a refusal; "older version"
+in it means the field is absent, else another count. The server does not read the field itself, so no second copy of the
+DLL's rule exists. Ticket 5996's gate fails a pin that refuses without this text.
+
+- Route: exit 6, `server-fatal.txt` code and proxy stage `save-refused` (absent) or `save-refused-count` (other count), the
+  helper's first line (`SaveRefusedHead`), the server's summary as the second, the reason under "Details". It wins over
+  `save-mod-mismatch` on the same load. A read that throws before the refusal (a cut or damaged save) keeps sections 6 and 8's ends.
+- The variant check of ticket 0354 stays in front (a 43-civ save on the standard build). Direct (headless) mode: one LOUD line, then the DLL ends with 1. That line needs `srvrender::LogSync`
+  after it (`SrvLogFile::Write`): server.log's lines are queued for a writer thread (5054), and a process that ends itself with `TerminateProcess`
+  loses the queue: in 3 of 4 refused headless loads of 2026-12-23 06:39 EST the line was missing `[L]`.
+- The player's logging option plays no part: `CUSTOMLOG` has no run-time condition and the server always opens
+  custommods.log. When that file could not be opened (disk, too many streams, 5126) its lines were lost for the checks of
+  sections 4, 6 and 10; since 5997 they get them without the file (`SrvLogFile::Heard`).
+- Not covered: #13690's refusal to join a host with another count. The DLL leaves the network game, writes the text "The host plays ..." and does not end
+  the process; in our server that is silent (for 5143).
+- For the next rebuild: #13690's hunk in `CvDllNetInitInfo::Read` does not apply on our line (our own read of the
+  known-players table, 5836); its three lines belong after that loop.
+
+Tests: `python -I server/tests/remote/savehead/test_savehead.py --out <dir>` (synthetic save heads, eleven planted faults, each
+noticed); `test_vp64helper.py`, `test_proxy_session.py` (`death-server-fatal-refused`). Evidence: `server/evidence/5997/`.
+
+**Proven and not** (2026-12-23): headless, with a test DLL that holds #13690, all four refusals are named in server.log and the saves with the right count load `[L]`.
+In the game (09:25 EST, EXE build 4390913, c5h-551-old, same test DLL) `[L]`: a save without the field and one with 43 each end with one popup that holds
+the MC's words, codes `save-refused` and `save-refused-count`; the save with 22 loads. The details name the save "(no file name)" there (since ticket 6030, 2026-12-23, the server looks for the save by its first bytes and names it: `../06-tooling-and-workflows/bug-report-bundle.md` 5.2b). On a real pin with #13690: not run, none exists.
+
+**If upstream drops the check again** (read 2026-12-23, #13947's head 8119252e2, open, not merged) `[C, source]`: that head deletes
+#13690's read of the count field from `CvGame::Read` and puts a version prompt in its place, but `CvGame::Write` still writes
+the field. Merged like this: no refusal text, so no popup of this section; a 43-civ save on the standard build is read wrongly
+(ticket 0354's check in front of the DLL still refuses the ones it recognises); and **every save such a DLL writes is read 4 bytes out of step
+by the same DLL**, not only foreign ones `[I: from the source, not run]`. So a gate at a pin move (5996) should also FAIL when a pin that
+had the count check loses it, and when only one of the two sides, write or read, holds `SAVE_MAJOR_CIVS_TAG`.

@@ -63,11 +63,20 @@ struct PlotIn {
                                 // d. Either plot of an edge may carry the bit (riverOn reads both); the producer sets it on
                                 // both from the feed's riverEdges (only where the feed has read them, PlotRecord known bit
                                 // 2). 0 everywhere: the layout byte for byte as before.
+    uint8_t lake = 0;           // ticket 5851 (fork #103): bit d = the neighbour in direction d is a lake (a water body of
+                                // fewer than MIN_WATER_SIZE_FOR_OCEAN plots, the DLL's CvPlot::isLake). The DLL's river
+                                // network takes a lake in as a node, every shore side on it (CvMap::CreateRiverFrom), so a
+                                // connection goes on along a lake as along a river. Set by the producer on route plots
+                                // only; a lake plot has no route. 0 everywhere: the layout as before.
 };
 // Ticket 5241: whether a river runs along the edge of (x, y) in direction d (its own bit d or the neighbour's opposite
 // bit); false off the map.
 struct MapIn;
 bool riverOn(const MapIn& m, int x, int y, int d);
+// Ticket 5851: whether the edge of (x, y) in direction d is a shore of a lake (its own lake bit d); false off the map.
+bool lakeOn(const MapIn& m, int x, int y, int d);
+// Ticket 5851: a river or a lake on that edge: the DLL's connection search goes on along either (waterway).
+bool waterwayOn(const MapIn& m, int x, int y, int d);
 // Ticket 5192 (fork #44): the values of PlotIn::city. Both marks make the plot a hub: its edges rank first in a cluster
 // (every route plot next to it keeps its spoke), no through piece and no junction treatment (every edge a spoke to its
 // centre), no leaf curve. Only a city (1) also ends a city connection (ticket 5169: the DLL's connection set holds no city
@@ -76,20 +85,32 @@ bool riverOn(const MapIn& m, int x, int y, int d);
 // Ticket 5698 (fork #103): a fort or citadel on a city connection drawn in a look of its own (RoadConnectionLook /
 // RailConnectionLook not 0) keeps the hub rank but is drawn as any road plot (a through piece with its turn rounded, the
 // other edges spurs), so a connection's turn inside it is joined; a plain one, and every one at the defaults, as above.
+// Ticket 5852 (fork #103): a city's edges rank above a fort's. Where a road plot is next to a city and to a fort that is
+// itself next to the city, the plot keeps its spoke into the city and its edge to the fort is the one the ring rule drops
+// (the fort keeps its own spoke into the city); on a map with one hub kind only the order of every edge is as before.
 const uint8_t kHubNone = 0, kHubCity = 1, kHubFort = 2;
 
 struct MapIn {
     uint32_t width = 0, height = 0;   // plots; at most kMaxPlotsPerAxis each
     bool wrapX = false;               // x wraps (neighbours across the seam)
     std::vector<PlotIn> plots;        // width * height, index y * width + x
+    // Ticket 5850: the height field's margin columns left of the map (c5r::heightfield::marginLeft: 2 on a map that does
+    // not wrap, 0 on one that wraps; fog-of-war.md 15.2). Plot x lies in field column x + marginLeft, so every plot centre
+    // of the layout is moved 64 x marginLeft samples east (plotCentre(m, ...)). The producer sets it from the field's wrap;
+    // 0 keeps the frame of every earlier layout.
+    uint32_t marginLeft = 0;
 };
 const uint32_t kMaxPlotsPerAxis = 1024;
 
 // ---- the grid ----
 const float kIsoY = 0.866f;        // the field's sy / sx (terrain.cpp default; the hex frame's aspect)
 const int kDirs = 6;               // 0 E, 1 NE, 2 NW, 3 W, 4 SW, 5 SE (counter-clockwise in iso; "N" = y + 1)
-// Plot centre in the sample frame.
+// Plot centre in the sample frame of a map with no margin columns (marginLeft 0).
 void plotCentre(int x, int y, float& sx, float& sy);
+// Plot centre in the sample frame of map m (its margin columns included, ticket 5850).
+void plotCentre(const MapIn& m, int x, int y, float& sx, float& sy);
+// The sample x of map m's plot column 0 at an even row less 32: 64 x marginLeft (ticket 5850).
+inline float columnShift(const MapIn& m) { return 64.0f * static_cast<float>(m.marginLeft); }
 // The neighbour of (x, y) in direction d, without wrapping x (may be -1 or width); false when its row is off the map.
 bool neighbourRaw(int x, int y, int d, int height, int& nx, int& ny);
 // The same, x wrapped when wrapX; false when off the map (row, or column without wrap).
@@ -104,6 +125,12 @@ struct Network {
     uint32_t routePlots = 0, candidateEdges = 0, edges0 = 0;   // edges in no triangle (always kept)
     uint32_t clusters = 0, maxClusterEdges = 0, rejected = 0;  // triangle clusters, the largest one's edges, edges left out
     uint32_t reopened = 0;   // ticket 5759: edges the ring rule left out, drawn again for a city connection (not in rejected)
+    // ticket 5840 (fork #117): per plot, bit d set = the drawn edge in direction d joins two connection plots, or one and a
+    // city, but no shortest way between two cities takes it, and both its plots lie on such ways without it (symmetric): a
+    // connection drawn in a look of its own does not run over it, so it is drawn plain (connectionCandidates). The edge stays
+    // drawn. Empty: none. Of no effect at looks 0.
+    std::vector<uint8_t> aside;
+    uint32_t asideEdges = 0;
 };
 // Which of the candidate edges (every pair of adjacent route plots) the network keeps.
 enum class Connect : uint8_t {
@@ -153,6 +180,12 @@ bool junctionFromName(const std::string& name, Junction& out);
 struct RubbleSilhouettes;   // ticket 0979, below
 struct Clearance;           // ticket 4936, below
 struct ClearanceMemo;       // ticket 4936, below
+// Ticket 0807: the two-lane look. Each lane is the band's strip (its three v rows) of kLaneHalf x the drawn half width,
+// centred kLaneCentre x the drawn half width either side of the centre line: the lanes' outer edges lie where the one
+// strip's edges lie, with a gap of 2 x (kLaneCentre - kLaneHalf) x the half width between them. Ticket 5853: the defaults
+// of LayoutOptions::connectionLaneHalf / connectionLaneCentre (the looks 4..6).
+const float kLaneHalf = 0.4f;
+const float kLaneCentre = 0.6f;
 struct LayoutOptions {
     Style style = Style::Spline;
     Connect connect = Connect::Tidy;    // the network produce() builds (layOut takes the network it is given)
@@ -176,6 +209,13 @@ struct LayoutOptions {
     // ([1]) separately. 1 and false (the defaults): the band's measured width, the output byte for byte as before.
     float connectionWidth[2] = {1.0f, 1.0f};   // the strip's half width times this (1 .. 2)
     bool connectionLanes[2] = {false, false};  // two strips with a gap between them, together as wide as the one strip
+    // Ticket 5853 (fork #119): the two lanes' shape, roads ([0]) and railroads ([1]), as shares of the drawn half width: each
+    // lane's half width (connectionLaneHalf) and its centre's distance from the centre line (connectionLaneCentre), so the
+    // lane is 2 x half x it wide and the gap between the lanes 2 x (centre - half) x it. Read only under connectionLanes.
+    // kLaneHalf / kLaneCentre (the defaults): 0807's lanes, the output byte for byte as before. 0 < half <= centre and
+    // centre + half <= 1 (the outer edges within the drawn half width; 1: on it).
+    float connectionLaneHalf[2] = {kLaneHalf, kLaneHalf};
+    float connectionLaneCentre[2] = {kLaneCentre, kLaneCentre};
     // Ticket 0979: the rubble pictures' silhouettes (RubbleSilhouettes, below), read from the player's albedo at load; null:
     // the stamps drawn with the keep-outs alone (0892's look). Shared and never changed once made.
     std::shared_ptr<const RubbleSilhouettes> rubble;
@@ -207,15 +247,14 @@ struct LayoutOptions {
 const float kLaneMergeHold = 2.0f;
 const float kLaneMergeLength = 12.0f;
 
-// Ticket 0807: the two-lane look. Each lane is the band's strip (its three v rows) of kLaneHalf x the drawn half width,
-// centred kLaneCentre x the drawn half width either side of the centre line: the lanes' outer edges lie where the one
-// strip's edges lie, with a gap of 2 x (kLaneCentre - kLaneHalf) x the half width between them.
-const float kLaneHalf = 0.4f;
-const float kLaneCentre = 0.6f;
 // The half width (iso samples) a plot of band `b` is drawn with under `o`: bandLook(b).halfWidth, times
 // o.connectionWidth for the two connection bands. The outer edge also under connectionLanes.
 float drawnHalfWidth(Band b, const LayoutOptions& o);
 bool drawnLanes(Band b, const LayoutOptions& o);
+// Ticket 5853: the lane shape a plot of band `b` is drawn with under `o` (o.connectionLaneHalf / connectionLaneCentre of
+// the two connection bands; kLaneHalf / kLaneCentre for every other band), as shares of drawnHalfWidth.
+float drawnLaneHalf(Band b, const LayoutOptions& o);
+float drawnLaneCentre(Band b, const LayoutOptions& o);
 
 // One texture band: the three v rows (edge, centre, edge), the u span one texture repeat uses, the repeat's length along
 // the road and the half width of the strip (iso samples). Measured from the recorded route curves (roads.md 1).

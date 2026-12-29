@@ -118,9 +118,22 @@ class Mf:
     def mtotals(self):
         # ticket 0876 step 2: only whole lines (" progs " ends each): at the host's exit the log writer may be ended in the
         # middle of the last one ("the log's lock was held by an ended thread", shell/composite/log_queue.h, 2026-11-29)
-        t = [ln for ln in self.lines() if "modelfilter totals:" in ln and " progs " in ln]
-        assert t, "no 'modelfilter totals:' line; composite log tail: %s" % shellrun.tail(self.run.composite_log, 12)
-        return parse(t[-1])
+        # ticket 6013: the counters are on two lines, "modelfilter totals:" and right after it "modelfilter more totals:"
+        first, more = self.totals_pair()
+        d = parse(first)
+        d.update(parse(more))
+        return d
+
+    def totals_pair(self):
+        """The last whole pair of totals lines (the second one has its last program: see the note in mtotals)."""
+        first = pair = None
+        for ln in self.lines():
+            if "modelfilter totals: " in ln:
+                first = ln
+            elif "modelfilter more totals: " in ln and first and len(parse(ln)["progs"]) == 10:
+                pair, first = (first, ln), None
+        assert pair, "no whole pair of 'modelfilter totals:' lines; composite log tail: %s" % shellrun.tail(self.run.composite_log, 12)
+        return pair
 
 
 @pytest.fixture
@@ -505,6 +518,23 @@ def test_refused_data_map_past_the_bound_fails_loud(mf):
     assert fr[-1]["fs2"] == fs2(cannot(R_TAP_FAILED), cannot(R_TAP_FAILED)), hex(fr[-1]["fs2"])
 
 
+def test_tap_failure_latch_loud_names_the_tap(mf):
+    """Ticket 5663: after the tap fails (5659's data section refused past the bound), the latch's 'cannot drop' LOUD line of
+    each bit names the tap failure and its cause, never the stale path 2 text: the stand-in's composite refuses the EXE image
+    (no --fake-exe), so "model path 2 skipped" was set first, and before 5663 that text was printed for every later reason."""
+    mf.go("--frames", "300", "--word", "0:6", env={"VPSHELL_MODEL_TAP_TEST": "view_fail:always", "VPSHELL_MODEL_TAP_RETRY_MS": "30"})
+    lines = mf.lines()
+    # the precondition that made the text stale: path 2 not run on the stand-in
+    assert any("path 2 not run: the composite refused the EXE image" in ln for ln in lines), [ln for ln in lines if "path 2" in ln]
+    assert len([ln for ln in lines if "model_filter: LOUD: the tap failed (" in ln]) == 1, [ln for ln in lines if "LOUD" in ln]
+    latch = [ln for ln in lines if "model_filter: LOUD: the latch asks for drops" in ln]
+    for what in ("city", "landmark"):
+        one = [ln for ln in latch if "cannot drop the EXE's %s draws: " % what in ln]
+        assert len(one) == 1, latch
+        assert "draws: the tap failed (data section of " in one[0] and "MapViewOfFile 1455 = ERROR_COMMITMENT_LIMIT" in one[0], one
+        assert "path 2" not in one[0] and re.search(r"refused \d+ times in \d+ ms\); they are drawn by the EXE as well", one[0]), one
+
+
 def _cpu_frames(m):
     """Ticket 5661: the host's C lines (the CPU-built cells, test_cpu_meshes.py's form): frame -> cells."""
     out = {}
@@ -691,6 +721,67 @@ def test_merge_on_the_worker_same_frame_bytes(tmp_path, hidden_desktop, built, m
         assert all(f in same for f in im if f >= first), (tag, {f: (im[f][1:], base[f][1:]) for f in im if f not in same})
         diff = {f: (im[f][0], base[f][0]) for f in same if im[f][0] != base[f][0]}
         assert not diff, (tag, diff)
+
+
+def list_totals(mf):
+    """Ticket 5987: the "modelfilter lists totals" lines (logged in each stats tick in which an array grew or a list was freed)."""
+    got = (re.search(r"modelfilter lists totals: grows=(\d+) pooled=(\d+) pooled_kb=(\d+) freed=(\d+) freed_kb=(\d+)", ln) for ln in mf.lines())
+    return [dict(zip(("grows", "pooled", "pooled_kb", "freed", "freed_kb"), map(int, m.groups()))) for m in got if m]
+
+
+def said(t):
+    return " ".join("%s=%d" % kv for kv in t.items())   # a text: pytest shortens a dict
+
+
+BIG = ("--minst", "4000")   # the block cell's 4,000 instances: 256,000 bytes of rows in each of the frame's two lists
+
+
+def test_a_new_map_empties_the_list_pool(mf):
+    """Ticket 5987: the block cells (0 and 9) make every list large in frames 0 to 7. As in a reload the old map ends (frame 9) and the
+    new one starts (frame 11) while no model is drawn; from frame 13 on the small cells are. The pool's large arrays are given back
+    and the new lists stay small. Without the mend the lists keep them (freed 0). No record is lost on the way."""
+    mf.run.set_ini(camera_test="stall")   # the camera block is the host's (--map-at)
+    mf.go("--frames", "20", "--word", "0:6", *BIG, "--hide", "8:0x3FFFF", "--hide", "13:0x201",
+          "--map-at", "9", "--map-at", "11")
+    last = list_totals(mf)[-1]
+    assert last["freed"] >= 2 and last["freed_kb"] >= 500 and last["pooled_kb"] < 250, said(last)
+    fr = mf.mframes()
+    assert len(fr) == 20 and all(x["check"] == "ok" for x in fr if x["seq"]), fr
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["lost"] == 0 and t["place_miss"] == 0, t
+
+
+def test_a_steady_scene_frees_no_list(mf):
+    """Ticket 5987: 200 frames of one scene, large and small lists taking turns: no list is freed, so no array is grown a second time
+    (at most the first growths of the few lists in turn, not one a frame)."""
+    mf.go("--frames", "200", "--word", "0:6", *BIG)
+    last = list_totals(mf)[-1]
+    assert last["freed"] == 0 and 0 < last["grows"] < 200, said(last)
+
+
+def test_maps_in_every_frame_change_no_record(tmp_path, hidden_desktop, built, mtable):
+    """Ticket 5987: the pool is emptied at every Present from frame 4 on, while the worker still merges that Present's lists: every tap
+    frame's image is the one of the run without a new map (a list freed under its reader would change it, or be an ASan report). The
+    deferred context draws in every second frame only: in the others one list lies in the pool while the worker reads the other (with
+    both contexts drawing in every frame the pool is empty at each Present, and the case would test nothing)."""
+    images = []
+    pauses = [a for f in range(4, 40) for a in ("--hide", "%d:%s" % (f, "0" if f % 2 else "0x3FE00"))]
+    for tag, maps in (("none", ()), ("each", range(4, 40))):
+        r = shellrun.Run(tmp_path / tag, hidden_desktop, "mfmaps" + tag)
+        try:
+            m = Mf(r, mtable[0])
+            m.run.set_ini(camera_test="stall")   # the camera block is the host's (--map-at)
+            m.go("--frames", "40", "--word", "0:6", *BIG, *pauses, *(a for f in maps for a in ("--map-at", str(f))))
+            fr = m.mframes()
+            assert len(fr) == 40 and all(x["check"] == "ok" and x["imm"] == expect(6) for x in fr if x["f"] >= 4), fr
+            k = kframes(m)
+            images.append({x["f"]: (k[x["f"]], x["imm"], x["def_"], x["nd"]) for x in fr if x["f"] >= 4})
+            last = list_totals(m)[-1]
+            assert last["freed"] >= 15 if maps else last["freed"] == 0, said(last)
+            assert not [ln for ln in m.lines() if "LOUD: EXCEPTION" in ln]
+        finally:
+            r.stop()
+    assert images[0] == images[1]
 
 
 def test_merge_self_test(mf):
@@ -1238,6 +1329,128 @@ def test_hold_again_after_the_bits_were_cleared(mf):
     assert len(new) >= 10 and all(x["check"] == "ok" for x in new), [(x["f"], x["seq"], x["check"]) for x in new if x["check"] != "ok"]
 
 
+def lframes(mf):
+    """Per frame: (the tap header's latch, the classes it marks as cleared), the host's "L" line."""
+    out = {}
+    for ln in mf.run.log_lines("host"):
+        m = re.search(r"\] L (\d+) latched=0x([0-9A-F]+) cleared=0x([0-9A-F]+)", ln)
+        if m:
+            out[int(m.group(1))] = (int(m.group(2), 16), int(m.group(3), 16))
+    return out
+
+
+@pytest.mark.parametrize("where", ["after", "before"])
+def test_one_second_rule_marks_the_tap(mf, where):
+    """Ticket 5728: no Present for 1.8 s in frame 8, so the composite clears its latch there (ticket 0040's rule). The
+    header's latch is 0 in both cases; what the draws became differs (after them: all dropped; before them: all passed, and
+    recorded). The mark tells the clearing, in that frame's tap only; the draws of every other frame are as without it."""
+    mf.go("--frames", "14", "--word", "0:6", "--stall", f"8:{where}")
+    fr = {x["f"]: x for x in mf.mframes()}
+    lf = lframes(mf)
+    assert any(f"stalled 1.8 s in frame 8 ({where} the draws)" in ln for ln in mf.run.log_lines("host"))
+    assert lf[8] == (0, CITIES | LANDMARKS), lf
+    assert all(lf[f] == (CITIES | LANDMARKS, 0) for f in range(6, 14) if f != 8), lf
+    dropped = expect(6) if where == "after" else ALL_P
+    assert fr[8]["imm"] == dropped and fr[8]["def_"] == dropped, fr[8]
+    assert fr[8]["nd"] == fr[7]["nd"] and fr[8]["check"] == "ok", (fr[7], fr[8])
+    assert all(fr[f]["imm"] == expect(6) and fr[f]["def_"] == expect(6) for f in range(6, 14) if f != 8), fr
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Ticket 5889 (5886's design A, research/05-graphics-composition/shared-texture-and-compositor.md section 19): the control
+# tick keeps a latch older than 1 s while what it relies on lives (the target, the hooks, the switches, a live server), and
+# clears it when one of them ends. The stall is 3 s so that the tick sees the latch over 1 s old at least three times.
+# ---------------------------------------------------------------------------------------------------------------------
+def unit_totals(mf):
+    t = [ln for ln in mf.lines() if "unitfilter totals:" in ln and " progs " in ln]
+    assert t, "no 'unitfilter totals:' line; composite log tail: %s" % shellrun.tail(mf.run.composite_log, 12)
+    return parse(t[-1])
+
+
+def cleared_lines(mf):
+    return [ln for ln in mf.lines() if "the latch is cleared" in ln]
+
+
+def check_stall_frames(mf, frame8_models, frame8_units, mark8, units_after=UNITS_DROPPED):
+    """Frames 6..13 of a run with --word 0:7 and a stall in frame 8: frame 8's cells and tap mark as given, every other
+    frame dropped as the latch says (units from frame 1, models: the copies cover them by frame 3)."""
+    fr = {x["f"]: x for x in mf.mframes()}
+    uf = {x["f"]: x for x in mf.uframes()}
+    lf = lframes(mf)
+    assert lf[8] == mark8, lf
+    assert all(lf[f] == (CITIES | LANDMARKS, 0) for f in range(6, 14) if f != 8), lf
+    assert fr[8]["imm"] == frame8_models and fr[8]["def_"] == frame8_models, fr[8]
+    assert fr[8]["check"] == "ok", fr[8]
+    assert all(fr[f]["imm"] == expect(6) and fr[f]["def_"] == expect(6) for f in range(6, 14) if f != 8), fr
+    assert uf[8]["imm"] == frame8_units and uf[8]["def_"] == frame8_units, uf[8]
+    assert all(uf[f]["imm"] == UNITS_DROPPED and uf[f]["def_"] == UNITS_DROPPED for f in range(6, 8)), uf
+    assert all(uf[f]["imm"] == units_after and uf[f]["def_"] == units_after for f in range(9, 14)), uf
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_freeze_keeps_the_latch(mf, where):
+    """No Present for 3 s in frame 8 while the server beats (a frozen EXE, a live server): the latch is kept, so frame 8's
+    units and models are dropped as in every other frame (the server draws them from the tap of frame 7), no tap mark, the
+    "kept" line once. Before 5889 the latch was cleared after 1 s and frame 8 (before) was drawn by both sides."""
+    mf.go("--frames", "14", "--word", "0:7", "--stall", f"8:{where}", "--stall-ms", "3000", "--stall-beat")
+    assert any(f"stalled 3.0 s in frame 8 ({where} the draws) beat" in ln for ln in mf.run.log_lines("host"))
+    check_stall_frames(mf, expect(6), UNITS_DROPPED, (CITIES | LANDMARKS, 0))
+    kept = [ln for ln in mf.lines() if "the latch kept: the target, the hooks and the server unchanged" in ln]
+    assert len(kept) == 1, kept
+    assert not cleared_lines(mf), cleared_lines(mf)
+    t = unit_totals(mf)
+    assert t["kept_by_tick"] == 1 and t["cleared_by_tick"] == 0 and t["tick_clear"] == "none", t
+
+
+def test_freeze_clears_when_the_server_is_silent(mf):
+    """The same stall without the beat: the server is not live by the latch's own rule (its heartbeat over stale_ms old), so
+    the tick clears as before 5889 (D118: a dead or hung server gets the EXE's draws back) and names the reason."""
+    mf.go("--frames", "14", "--word", "0:7", "--stall", "8:before", "--stall-ms", "3000")
+    check_stall_frames(mf, ALL_P, "P" * 12, (0, CITIES | LANDMARKS))
+    c = cleared_lines(mf)
+    assert len(c) == 1 and "the latch is cleared: the server is not live (stale)" in c[0], c
+    t = unit_totals(mf)
+    assert t["cleared_by_tick"] == 1 and t["kept_by_tick"] == 0 and t["tick_clear"] == "server-stale", t
+
+
+def test_freeze_clears_when_drawing_on(mf):
+    """The server beats, but the host draws its unit cells every 100 ms without a Present (the Present hook lost): the draw
+    counters move in three ticks in a row, so the latch is cleared (condition 1) and frame 8's draws pass."""
+    mf.go("--frames", "14", "--word", "0:7", "--stall", "8:before", "--stall-ms", "3000", "--stall-beat", "--stall-draw")
+    check_stall_frames(mf, ALL_P, "P" * 12, (0, CITIES | LANDMARKS))
+    c = cleared_lines(mf)
+    assert len(c) == 1 and "the latch is cleared: the filter's draws went on for three ticks without a Present" in c[0], c
+    t = unit_totals(mf)
+    assert t["cleared_by_tick"] == 1 and t["tick_clear"] == "drawing", t
+
+
+def test_freeze_clears_on_another_chain(mf):
+    """The server beats; a second swap chain presents 300 ms into the stall: the latch's target is no longer the one
+    presenting, so the tick clears (condition 2)."""
+    mf.go("--frames", "14", "--word", "0:7", "--stall", "8:before", "--stall-ms", "3000", "--stall-beat", "--stall-other-chain")
+    assert any("stall: the second swap chain presented" in ln for ln in mf.run.log_lines("host"))
+    check_stall_frames(mf, ALL_P, "P" * 12, (0, CITIES | LANDMARKS))
+    c = cleared_lines(mf)
+    assert len(c) == 1 and "the latch is cleared: another swap chain presented" in c[0], c
+    assert any("another swap chain presents:" in ln for ln in mf.lines())
+    t = unit_totals(mf)
+    assert t["cleared_by_tick"] == 1 and t["tick_clear"] == "target", t
+
+
+def test_freeze_clears_when_switched_off(mf):
+    """The server beats; unit_filter=off is written into the ini 300 ms into the stall (a live switch): the tick reads the
+    new config, which differs from the latch's, and clears (condition 3); from frame 9 the units pass (off), the models are
+    dropped again."""
+    mf.go("--frames", "14", "--word", "0:7", "--stall", "8:before", "--stall-ms", "3000", "--stall-beat",
+          "--stall-ini", "unit_filter=off")
+    assert any("stall: wrote [composite] unit_filter=off" in ln and "(ok)" in ln for ln in mf.run.log_lines("host"))
+    check_stall_frames(mf, ALL_P, "P" * 12, (0, CITIES | LANDMARKS), units_after="P" * 12)
+    c = cleared_lines(mf)
+    assert len(c) == 1 and "the latch is cleared: the composite, the filter or its hooks were switched since the latch" in c[0], c
+    t = unit_totals(mf)
+    assert t["cleared_by_tick"] == 1 and t["tick_clear"] == "switched", t
+
+
 def test_hold_when_the_identity_set_arrives(mf):
     """The set published at frame 4 (no drops before): the first frame the keys are in the set they are held, so the drops
     start one frame later than in test_identity_set_late."""
@@ -1246,3 +1459,375 @@ def test_hold_when_the_identity_set_arrives(mf):
     assert all(x["imm"] == ALL_P for x in fr if x["f"] <= 5), fr
     assert all(x["imm"] == expect(6) and x["check"] == "ok" for x in fr if x["f"] >= 7), fr
     assert sum(h.values()) == 2 * len(LATCHED6), h
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Ticket 5776: the shared instance stream grows past the copy's mark (research/05-graphics-composition/city-renderer.md
+# 10.5). The copy taken at Unmap ends at the draws' mark + 25 % + 1 KB; a draw at the end of a longer stream passed without
+# a record, so the EXE and the server (which draws the tap of the frame before, then its store) both drew it. Since 5776 such
+# a draw reads the cached map's staging. --inst-lead F:N writes N bytes of other models' instances before the cells' from
+# frame F on; --server-draw blends the cells and adds the server's part, so a cell drawn by both sides is denser.
+# ---------------------------------------------------------------------------------------------------------------------
+GROWTH = {6: 4096, 8: 16384, 10: 65536, 12: 0, 14: 126976}   # from 192 bytes to 127,168, and once back to the start
+GROW_FRAMES = [6, 8, 10, 14]
+LEADS = [a for f, n in GROWTH.items() for a in ("--inst-lead", "%d:%d" % (f, n))]
+
+
+def staging_reads(mf):
+    got = [int(m.group(1)) for m in (re.search(r"modelfilter growth totals: staging_reads=(\d+)", ln) for ln in mf.lines()) if m]
+    return got[-1] if got else 0
+
+
+def xframes(mf):
+    """Per frame: (immediate, deferred: how often each cell was drawn by the EXE and the server together, the pixels' hash)."""
+    out = {}
+    for ln in mf.run.log_lines("host"):
+        m = re.search(r"\] X (\d+) imm=(\S+) def=(\S+) fnv=(\w+)", ln)
+        if m:
+            out[int(m.group(1))] = (m.group(2), m.group(3), m.group(4))
+    return out
+
+
+def all_once(x, frames, but=(), same_from=0):
+    """Every cell is drawn once by the two sides together in every frame, and the blended pixels are those of frame 0 (the EXE
+    alone; with same_from: of that frame). but: (frame, context, cell) not judged (then that frame's pixels are not either)."""
+    assert list(x) == list(range(frames)), x
+    bad = [(f, "imm" if c == 0 else "def", i, v[c][i]) for f, v in x.items() for c in (0, 1) for i in range(9)
+           if v[c][i] != "1" and (f, c, i) not in but]
+    assert not bad, (bad, x)
+    assert len({v[2] for f, v in x.items() if f not in {b[0] for b in but}} | {x[same_from][2]}) == 1, x
+
+
+def owner_totals(mf):
+    got = [m for m in (re.search(r"modelfilter owner totals: exe_next=(\d+) lost=(\d+) dropped_lost=(\d+) hold_full=(\d+)", ln)
+                       for ln in mf.lines()) if m]
+    return dict(zip(("exe_next", "lost", "dropped_lost", "hold_full"), map(int, got[-1].groups()))) if got else None
+
+
+@pytest.mark.parametrize("cache", ["1", "verify"])
+@pytest.mark.parametrize("order", ["maps-first", "list-first"])
+def test_stream_growth_every_draw_has_its_record(mf, cache, order):
+    """Four growths and one shrink: every latched cell is dropped in every frame, the frames of the growths too, on both
+    contexts, and every record holds the rows the cell read. list-first: the deferred list is recorded before the frame's
+    Maps, so its draws are judged before the longer stream is written and take their rows when the list is executed."""
+    mf.run.set_ini(model_map_cache=cache)
+    mf.go("--frames", "18", "--word", "0:6", "--map-check", *LEADS, *(["--defer-early"] if order == "list-first" else []))
+    fr = mf.mframes()
+    check_drops(fr, 6, 3)
+    assert [x["f"] for x in fr] == list(range(18)), fr
+    assert all(x["inst"] == "ok" and x["ids"] == "ok" and x["pal"] == "ok" for x in map_lines(mf)), map_lines(mf)
+    # the palette's first copy ends before the bones: read from the staging too, so the skinned cells no longer wait a frame
+    assert fr[2]["imm"] == expect(6), fr[2]
+    t = mf.mtotals()
+    assert t["place_miss"] == 0 and t["mismatch"] == 0 and t["stage_fail"] == 0 and t["map_noover"] == 0, t
+    assert staging_reads(mf) >= 2 * len(GROW_FRAMES), staging_reads(mf)
+    if cache == "verify":
+        assert t["verify_bad"] == 0 and t["rec_diff"] == 0 and t["late_pages"] == 0, t
+    assert not [ln for ln in mf.lines() if "model_filter: LOUD" in ln], [ln for ln in mf.lines() if "LOUD" in ln]
+
+
+@pytest.mark.parametrize("order", ["maps-first", "list-first"])
+def test_stream_growth_keeps_the_blended_pixels(mf, order):
+    """The product's default (hold on), blended cells, the server's part drawn: each cell is drawn once in every frame,
+    from the EXE's first through the hand-over and the growths, and the pixels are the same in all of them. list-first: in
+    frame 1 the deferred draws come before any copy of a buffer seen for the first time, so they have no record, while the
+    immediate ones of the same keys have theirs (before 5774 the next frame dropped all of them: a hole in frame 2)."""
+    mf.go("--frames", "18", "--word", "0:6", "--server-draw", *LEADS, *(["--defer-early"] if order == "list-first" else []), hold=True)
+    check_drops(mf.mframes(), 6, 4)
+    x = xframes(mf)
+    assert list(x) == list(range(18)), x
+    all_once(x, 18)
+
+
+@pytest.mark.parametrize("order", ["maps-first", "list-first"])
+def test_stream_growth_without_a_staging_loses_records_and_is_drawn_once(mf, order):
+    """A direct map (model_map_cache=0, or no memory for a staging) leaves nothing but the copy, so the draws at the stream's
+    end have no record in the frame of a growth. Ticket 5774: they are dropped there all the same (the server draws the tap
+    of the frame before, which holds them), and the next frame is the game's. Before: drawn by both sides in both frames."""
+    mf.run.set_ini(model_map_cache="0")
+    mf.go("--frames", "18", "--word", "0:6", "--server-draw", *LEADS, *(["--defer-early"] if order == "list-first" else []), hold=True)
+    fr, x = mf.mframes(), xframes(mf)
+    for f in GROW_FRAMES:
+        for i in (0, 2):   # the block and the instanced landmark cell: the two that read the stream
+            assert fr[f]["imm"][i] == "D" and fr[f]["def_"][i] == "D", fr[f]
+            assert fr[f + 1]["imm"][i] == "P" and fr[f + 1]["def_"][i] == "P", fr[f + 1]
+    all_once(x, 18)
+    assert all(y["check"] == "ok" for y in fr if y["seq"]), fr
+    o = owner_totals(mf)
+    # list-first: the deferred draw, recorded before the frame's Maps, raises the mark, so the immediate one has its record (the
+    # mixed case: 2 lost a growth, not 4). Lost in frame 0: every draw that reads a copy not taken yet
+    assert (o["dropped_lost"], o["lost"]) == ((16, 30) if order == "maps-first" else (8, 17)) and o["hold_full"] == 0, o
+    assert mf.mtotals()["no_shadow"] > 0 and mf.mtotals()["place_miss"] == 0 and staging_reads(mf) == 0
+
+
+BOX_VALID, BOX_INCOMPLETE, RULE_NEXT = 0x1, 0x20, 0x400   # VPModelTapFrame::boxFlags (shell_model_tap.h)
+
+
+def box_words(mf):
+    """Per frame: the whole boxFlags word of the frame's tap (the host's "L" line)."""
+    got = (re.search(r"\] L (\d+) .* box=0x([0-9A-F]+)$", ln) for ln in mf.run.log_lines("host"))
+    return {int(m.group(1)): int(m.group(2), 16) for m in got if m}
+
+
+@pytest.mark.parametrize("order", ["maps-first", "list-first"])
+def test_a_lost_draw_marks_a_tap_without_a_box(mf, order):
+    """Ticket 5979: the host is not the EXE, so no tap here has a landmark box (VALID never set). The taps of the growths, which lose
+    records (the case above), carry INCOMPLETE; the taps between them, which lose none, carry neither. Before 5979 none carried it."""
+    mf.run.set_ini(model_map_cache="0")
+    mf.go("--frames", "18", "--word", "0:6", "--server-draw", *LEADS, *(["--defer-early"] if order == "list-first" else []), hold=True)
+    w = box_words(mf)
+    assert list(w) == list(range(18)) and not any(v & BOX_VALID for v in w.values()), w
+    # from frame 4 on: the first frames lose draws while the copies are new
+    assert {f: v for f, v in w.items() if f >= 4} == {f: RULE_NEXT | (BOX_INCOMPLETE if f in GROW_FRAMES else 0) for f in range(4, 18)}, w
+    assert owner_totals(mf)["dropped_lost"] > 0, owner_totals(mf)
+
+
+@pytest.mark.parametrize("order", ["maps-first", "list-first"])
+def test_stream_growth_after_a_direct_map_never_reads_an_old_staging(mf, order):
+    """split: the second half of the stream is written by a WRITE_NO_OVERWRITE map, straight into the driver's memory, so
+    the staging of the first half does not hold it: the draws at the end pass in the frame of a growth, no record is wrong.
+    list-first: the deferred draws, which come before the Maps, raise the mark for the immediate ones."""
+    mf.run.set_ini(model_map_cache="verify")
+    mf.go("--frames", "18", "--word", "0:6", "--map-mode", "split", "--map-check", *LEADS,
+          *(["--defer-early"] if order == "list-first" else []))
+    fr = mf.mframes()
+    assert all(y["check"] == "ok" for y in fr if y["seq"]), fr
+    for f in GROW_FRAMES:
+        got = fr[f]["def_" if order == "list-first" else "imm"]
+        assert got[0] == "P" and got[2] == "P" and fr[f + 1]["imm"] == expect(6) and fr[f + 1]["def_"] == expect(6), (fr[f], fr[f + 1])
+    t = mf.mtotals()
+    assert t["place_miss"] == 0 and t["rec_diff"] == 0 and t["map_noover"] > 0, t
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Ticket 5774 (city-renderer.md 10.11): who draws a key in the next frame is the compositor's word in the tap (VPMTAP_RULE_NEXT,
+# VPMTAP_DRAW_EXE_NEXT). Blended cells, the server's part drawn by the server's own header (srv_model_r5.h), each cell counted:
+# once in every frame whichever side changes first. --set-keys changes the identity set (the compositor applies it at the
+# Present that ends the frame), --word the server's mode bits (its own at once, the compositor's latch one Present later), so
+# the server is first with a word, both change together with a set.
+# ---------------------------------------------------------------------------------------------------------------------
+SWITCHES = {
+    "set-joins": ["--word", "0:6", "--set-keys", "0:0x02", "--set-keys", "6:0x1F"],
+    "word-joins": ["--want", "6", "--word", "6:6"],
+    "word-joins-mid-frame": ["--want", "6", "--word", "6:6:mid"],
+    "one-class-joins": ["--want", "6", "--word", "0:2", "--word", "6:6"],
+    "set-then-word": ["--want", "6", "--set-keys", "0:0x02", "--set-keys", "5:0x1F", "--word", "7:6"],
+    "word-then-set": ["--want", "6", "--word", "5:6", "--set-keys", "0:0x02", "--set-keys", "7:0x1F"],
+    "word-and-set": ["--want", "6", "--word", "6:6", "--set-keys", "0:0x02", "--set-keys", "6:0x1F"],
+    "set-the-frame-after-the-word": ["--want", "6", "--word", "6:6", "--set-keys", "0:0x02", "--set-keys", "7:0x1F"],
+    "set-leaves": ["--word", "0:6", "--set-keys", "8:0x02"],
+    "word-leaves": ["--want", "6", "--word", "0:6", "--word", "8:0"],
+    "one-class-leaves": ["--want", "6", "--word", "0:6", "--word", "8:2"],
+    "set-flaps": ["--word", "0:6"] + [a for f in range(5, 14) for a in ("--set-keys", "%d:%s" % (f, "0x02" if f % 2 else "0x1F"))],
+    "word-flaps": ["--want", "6", "--word", "0:6"] + [a for f in range(5, 14) for a in ("--word", "%d:%d" % (f, 0 if f % 2 else 6))],
+    "no-want-word-off-and-on": ["--word", "0:6", "--word", "6:0", "--word", "10:6"],   # nothing is tapped in between: the rule's start
+}
+
+
+@pytest.mark.parametrize("order", ["maps-first", "list-first"])
+@pytest.mark.parametrize("case", SWITCHES)
+def test_a_key_joins_or_leaves_drawn_once(mf, case, order):
+    mf.go("--frames", "18", "--server-draw", *SWITCHES[case], *(["--defer-early"] if order == "list-first" else []), hold=True)
+    fr = mf.mframes()
+    all_once(xframes(mf), 18)
+    assert any("D" in y["imm"] for y in fr), fr   # the server did draw
+    new = [y for i, y in enumerate(fr) if y["seq"] and (i == 0 or y["seq"] != fr[i - 1]["seq"])]
+    assert len(new) >= 10 and all(y["check"] == "ok" for y in new), fr
+    assert owner_totals(mf)["exe_next"] > 0 and mf.mtotals()["mismatch"] == 0
+
+
+@pytest.mark.parametrize("cells", ["whole-key", "one-context"])
+def test_a_model_comes_back_into_view_drawn_once(mf, cells):
+    """The instanced landmark (cell 2) and the block (cell 0) are out of view in frames 6 to 10. whole-key: no draw of the key was
+    left, so the compositor holds it again when it is back; the server's store knows the instance and left it to the EXE
+    (before 5774: twice). one-context: the key stays the server's, the store draws the instance that is back."""
+    out = 0b101 << 9 | (0b101 if cells == "whole-key" else 0)
+    mf.go("--frames", "18", "--word", "0:6", "--server-draw", "--hide", "6:%d" % out, "--hide", "11:0", hold=True)
+    away = [(f, c, i) for f in range(6, 11) for c in (0, 1) for i in (0, 2)]
+    all_once(xframes(mf), 18, but=away)
+
+
+def test_a_new_instance_of_a_known_key_starts_one_frame_late(mf):
+    """Not changed by 5774, older than it (0788): the compositor drops by the key, and the server learns of a model it never drew
+    from the tap of its first frame. So it appears one frame late; nothing stood there before."""
+    mf.go("--frames", "14", "--word", "0:6", "--server-draw", "--hide", "0:%d" % (0b101 << 9), "--hide", "8:0", hold=True)
+    x = xframes(mf)
+    assert [x[8][1][i] for i in (0, 2)] == ["0", "0"], x
+    all_once(x, 14, but=[(f, 1, i) for f in range(0, 9) for i in (0, 2)] + [(8, 0, 0)], same_from=9)
+
+
+def test_hold_table_full_leaves_the_key_to_the_game(mf):
+    """No entry for a key (model_hold_test=full, TEST ONLY): the game draws it in every frame, the server never; LOUD once.
+    Before 5774 it was dropped without its hold: a draw that had no record the frame before was a hole."""
+    mf.run.set_ini(model_hold_test="full")
+    mf.go("--frames", "12", "--word", "0:6", "--server-draw", "--defer-early", hold=True)
+    all_once(xframes(mf), 12)
+    assert all("D" not in y["imm"][:7] + y["def_"][:7] for y in mf.mframes())
+    assert owner_totals(mf)["hold_full"] > 0 and mf.mtotals()["held"] == 0
+    assert len([ln for ln in mf.lines() if "the hold table had no free entry" in ln]) == 1
+
+
+def test_a_shader_mismatch_takes_the_key_from_the_server(mf):
+    """Two draws of one key, the deferred one with a stale shader track in every frame (model_hold_test=stale_def, TEST ONLY): it
+    is passed with its record. The key is the game's for as long as that lasts; before the rule counted it as lost the sibling
+    kept the key the server's, and the passed draw was drawn twice in every frame (MC-B's review, 2026-12-18)."""
+    mf.run.set_ini(model_hold_test="stale_def")
+    mf.go("--frames", "14", "--word", "0:6", "--server-draw", hold=True)
+    all_once(xframes(mf), 14)
+    assert all("D" not in y["imm"][:7] + y["def_"][:7] for y in mf.mframes())
+    assert mf.mtotals()["mismatch"] > 0 and owner_totals(mf)["exe_next"] > 0
+
+
+@pytest.mark.parametrize("case", ["set-joins", "word-joins", "set-leaves", "word-leaves", "growth"])
+@pytest.mark.parametrize("at", [5, 6, 7, 8, 9, 10])
+def test_a_skipped_tap_never_leaves_a_hole(mf, case, at):
+    """The server did not get the tap of frame at - 1 and draws frame `at` from the one before it: the compositor's word in that
+    tap is for another frame, so the old rules decide. Twice at worst, never none. growth: with a direct map, so frames 6, 8 and
+    10 lose records, and each lost draw is dropped (MC-B's condition: the server's frame built from an older tap)."""
+    if case == "growth":
+        mf.run.set_ini(model_map_cache="0")
+    args = ["--word", "0:6", *LEADS] if case == "growth" else SWITCHES[case]
+    mf.go("--frames", "18", "--server-draw", *args, "--server-lag", str(at), hold=True)
+    x = xframes(mf)
+    assert all(set(v[0] + v[1]) <= set("12") for v in x.values()), x
+    all_once(x, 18, but=[(f, c, i) for f in (at, at + 1) for c in (0, 1) for i in range(9)])
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_any_order_is_drawn_once(mf, seed):
+    """Words, sets, growths and lost records at random over 60 frames, both record orders, with and without stagings."""
+    import random
+    r = random.Random(5774 + seed)
+    mf.run.set_ini(model_map_cache="01"[seed & 1])
+    args, lead = ["--want", "6", "--word", "0:6"], 0
+    for f in range(2, 58):
+        if r.random() < 0.25:
+            args += ["--word", "%d:%d%s" % (f, r.choice([0, 2, 4, 6, 6]), r.choice(["", ":mid"]))]
+        if r.random() < 0.25:
+            args += ["--set-keys", "%d:0x%X" % (f, r.choice([0x1F, 0x1F, 0x02, 0x05, 0x18, 0x0D]))]
+        if r.random() < 0.15 and lead < 120000:
+            lead = lead * 2 + 4096
+            args += ["--inst-lead", "%d:%d" % (f, lead)]
+    mf.go("--frames", "60", "--server-draw", *args, *(["--defer-early"] if seed & 2 else []), hold=True)
+    all_once(xframes(mf), 60)
+    assert owner_totals(mf)["lost"] > 0 or seed & 1, mf.lines()[-5:]
+    assert any("D" in y["imm"] for y in mf.mframes())
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Ticket 6013: the model lines are never cut; the identity timer (model_identity_timer, log only)
+# ---------------------------------------------------------------------------------------------------------------------
+LOG_MAX = 2047   # shell_composite.cpp Log: the longest line it writes
+# the keys of the one line before 6013, in its order (main 1eed6e032): none may be lost
+KEYS_BEFORE_6013 = """el drop_bits tap_bits tap_all off path2 filter_state2 set_gen set_keys set_result set_reads published frame_seq truncated
+unacked frames_unable_c frames_unable_l seen_block seen_single seen_inst seen_skinned dropped_cities dropped_landmarks passed_set_cities
+passed_set_landmarks tapped not_in_set no_dsv unhashed no_shadow budget nomem mismatch entry bound idle keep uh_ib_miss uh_ib_other
+uh_vb_miss uh_vb_other uh_tex_miss uh_tex_noid cpu_seen cpu_nogeom held buf_init buf_noinit tex_init tex_noinit tex_noid hash_kb hash_ms
+copy_kb copy_ms draw_ms publish_ms place_miss budget_fail om_full sh_full int_full cl_full cl_stale res_full lost rb_new rb_hashed
+rb_failed rb_full rb_notkeyable rb_pending rb_kb write_cleared map_cache map_cached map_direct fwd_kb fwd_ms unwritten_kb tail_kb stage_kb
+stage_fail ww_fail verify_kb verify_bad late_pages rec_kb rec_diff rec_noold tail_read tail_ms tail_vkb tail_diff map_direct_wc direct_kb
+direct_ms direct_read direct_vq direct_vkb direct_diff pub_async pub_async_n pub_kb pub_main_ms pub_join_ms pub_join_waits place_ms
+place_n merge_async merge_ms merge_n merge_diff capture_staging map_cb map_cb_staged map_noover cb_fwd_kb tail_fwd_kb""".split()
+
+
+def widest(ln):
+    """The line with every counter at the widest its type prints: 10 digits a uint32 (the programs' counts too), 14 a count of KB
+    or a frame number, 10 before the point of a time, and the filter's reason (off_why, 255 characters) on it."""
+    head, _, progs = ln.partition(" progs ")
+    out = []
+    for k, v in re.findall(r"\b(\w+)=(\S+)", head):
+        if re.fullmatch(r"-?\d+\.\d+", v):
+            v = "9" * 10 + "." + v.split(".")[1]
+        elif re.fullmatch(r"-?\d+", v):
+            v = "9" * (14 if k.endswith("kb") or k == "frame_seq" else 10)
+        out.append("%s=%s" % (k, v))
+    tag = re.match(r".*?modelfilter (?:\w+ )*\w+: ", ln).group(0)
+    why = 255 + len(" off_why=") if " off=" in head else 0
+    return len(tag) + len(" ".join(out)) + why + (len(" progs ") + len(re.sub(r"(?<=[cmrfsdp])\d+(?=[/ ]|$)", "9" * 10, progs)) if progs else 0)
+
+
+def test_model_lines_6013_whole(mf):
+    """Every key of the one line before is on exactly one of the two lines, with all ten programs, for the 1 s and the totals
+    lines; and each line still fits the log with every number at its widest, so no game is long enough to cut it."""
+    mf.go("--frames", "8", "--word", "0:6")
+    first, more = mf.totals_pair()
+    keys = [re.findall(r"\b(\w+)=", ln.split(" progs ")[0]) for ln in (first, more)]
+    assert sorted(keys[0] + keys[1]) == sorted(KEYS_BEFORE_6013), (set(KEYS_BEFORE_6013) ^ set(keys[0] + keys[1]))
+    assert "modelfilter" in first and " progs " not in first and len(parse(more)["progs"]) == 10
+    for ln in (first, more):
+        assert len(ln) < LOG_MAX and widest(ln) <= LOG_MAX, (len(ln), widest(ln), ln)
+    sys.path.insert(0, str(HERE.parents[1] / "perf" / "evidence" / "5622"))
+    import cost5622   # the series' reader, on the log just written
+    got = cost5622.model_lines(str(mf.run.composite_log), "totals")
+    assert any(set(kv) >= set(KEYS_BEFORE_6013) - {"path2", "tail_read", "direct_read", "drop_bits", "tap_bits", "filter_state2"} and
+               kv["tapped"] == parse(first)["tapped"] and kv["map_cb"] == parse(more)["map_cb"] for _, kv in got), got[-1:]
+    one = [ln for ln in mf.lines() if "modelfilter 1s: " in ln or "modelfilter more 1s: " in ln]
+    assert one and len(one) % 2 == 0 and all("more 1s: " in b and "more" not in a for a, b in zip(one[::2], one[1::2])), one[:4]
+
+
+def ident_totals(mf):
+    got = [ln for ln in mf.lines() if "modelfilter ident totals: " in ln and "same_all_ms=" in ln]
+    return {k: float(v) for k, v in re.findall(r"\b(\w+)=(\S+)", got[-1])} if got else None
+
+
+PARTS_6013 = ("target_ms", "null_ms", "ask_ms", "ident_ms", "set_ms", "rest_ms", "release_ms")
+
+
+def check_ident(t):
+    assert t["timed"] > 0 and t["clock_ns"] > 0 and t["compared"] <= t["timed"] and t["same"] <= t["compared"], t
+    assert abs(sum(t[k] for k in PARTS_6013) - t["all_ms"]) < 0.001, t   # the parts are the whole draw
+    assert 0 < t["ident_ms"] < t["all_ms"] and t["same_ident_ms"] <= t["ident_ms"] and t["same_all_ms"] <= t["all_ms"], t
+
+
+@pytest.mark.parametrize("extra", [(), ("--map-def",)])
+def test_identity_timer_changes_nothing(tmp_path, hidden_desktop, built, mtable, extra):
+    """model_identity_timer unset, 0, 1 (every draw timed) and 3: the same drops and, byte for byte, the same tap frames (the
+    host's hash of each image); off, no "ident" line. Timed at 1, every model draw is a timed or a void one (cell 7, no depth
+    view: one of the eight a context and frame); no draw binds what the one before it did, so none counts as the same."""
+    images, seen = {}, {}
+    for key in (None, "0", "1", "3"):
+        r = shellrun.Run(tmp_path / ("t%s" % key), hidden_desktop, "mfident%s" % key)
+        try:
+            m = Mf(r, mtable[0])
+            if key is not None:
+                m.run.set_ini(model_identity_timer=key)
+            m.go("--frames", "10", "--word", "0:6", *extra)
+            fr, k = m.mframes(), kframes(m)
+            check_drops(fr, 6, 3)
+            assert len(k) == len(fr) and sum(1 for v in k.values() if v[1]) >= len(fr) - 1, (k, fr)
+            images[key] = {x["f"]: (k[x["f"]], x["imm"], x["def_"]) for x in fr if x["f"] >= 3}   # after the warm-up (see the merge test)
+            t, c, on = ident_totals(m), m.mtotals(), key in ("1", "3")
+            assert any("model_filter: model_identity_timer=%s - one model draw in %s" % (key, key) in ln for ln in m.lines()) == on
+            assert any("modelfilter ident" in ln for ln in m.lines()) == on
+            seen[key] = c["seen_block"] + c["seen_single"] + c["seen_inst"] + c["seen_skinned"] - c["idle"] - c["entry"]
+            if on:
+                check_ident(t)
+                n = t["timed"] + t["void"]
+                if key == "1":
+                    assert n == seen[key] and t["void"] == c["no_dsv"] and t["same"] == 0, (t, c)
+                else:
+                    assert seen[key] / 3 - 2 <= n <= seen[key] / 3, (t, seen)   # floor(n / 3) on each of the two contexts
+        finally:
+            r.stop()
+    for key in ("0", "1", "3"):
+        assert images[key] == images[None], (key, {f: (images[key][f], images[None][f]) for f in images[None] if images[key][f] != images[None][f]})
+
+
+def test_identity_timer_counts_repeated_binds(mf):
+    """--bb-worker: a worker records the block cell 40 times into a list of its own from frame 1 on. Each of these draws but a
+    list's first binds what the draw before it in the same list bound; the frame's own cells never do."""
+    mf.run.set_ini(model_identity_timer="1")
+    mf.go("--frames", "8", "--word", "0:6", "--bb-worker", "20")
+    bb, t = bb_worker_lines(mf), ident_totals(mf)
+    assert len(bb) == 7 and bb[-1][1] == 7 * 40, bb
+    check_ident(t)
+    assert t["same"] == 7 * 39 and t["same_ident_ms"] > 0, t
+
+
+@pytest.mark.parametrize("value", ["-1", "x", "3x", "65537"])
+def test_identity_timer_bad_value_is_off(mf, value):
+    mf.run.set_ini(model_identity_timer=value)
+    mf.go("--frames", "5", "--word", "0:6")
+    assert any("CONFIG ERROR model_identity_timer='%s' (0 to 65536): 0" % value in ln for ln in mf.lines())
+    assert not any("modelfilter ident" in ln or "one model draw in" in ln for ln in mf.lines())
+    assert mf.mtotals()["tapped"] > 0

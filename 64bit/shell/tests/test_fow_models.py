@@ -104,7 +104,7 @@ def test_handover_swap_verify_lag_and_restore(run, tmp_path):
     the producer's block at the world origin of the window the mask was moved to (and the fill at the strip's edge).
     The source lag (the server's window) exists on the stepping frames; after the move no frame is off (ticket 0394).
     FOWAnim follows; the verify diagnostic reports; when the producer ends (STOPPED) the white view is put back; no LOUD
-    failure."""
+    failure. Ticket 5947: the stop itself is not LOUD; no mask comes back, which is, once."""
     pid = start_host(run, dict(fow_models_test="ok", fow_models_verify="1", fow_models_verify_ms="0", fow_models_fill="zero"),
                      seconds=20,
                      deferred=True)
@@ -133,7 +133,7 @@ def test_handover_swap_verify_lag_and_restore(run, tmp_path):
     r = prod.result()
     assert r["failed"] is False and r["published"] > 100 and r["faults"] == 0, r
     assert r["consumerCopies"] >= 50 and r["ackGeneration"] > 0 and r["lagFrames"] == 0, r
-    run.wait_log(r"fow_models: LOUD: the server's mask is STOPPED \(episode 1\)", timeout_s=5)
+    run.wait_log(r"fow_models: the server's mask is STOPPED \(episode 1\)", timeout_s=5)
     run.wait_log(r"fow_models: RESTORED the white view 0x[0-9A-F]+ into the entry of handle 0x2 \(the server's mask stopped", timeout_s=2)
     run.wait_log(r"fow_models: RESTORED FOWAnim \(fow_anim\) to its start value \(0, 0, 0, 0\)", timeout_s=2)
     finish(run)
@@ -204,17 +204,31 @@ def test_resample_programs_refused_is_loud_and_left_as_built(run, tmp_path):
 
 
 def test_stop_and_resume_swaps_again(run, tmp_path):
-    pid = start_host(run, dict(fow_models_test="ok"), seconds=16)
+    pid = start_host(run, dict(fow_models_test="ok"), seconds=20)
     prod = Producer(pid, tmp_path, "--seconds", "9", "--stop-at", "3")
     run.wait_log(r"fow_models: SWAPPED", timeout_s=10)
-    run.wait_log(r"fow_models: LOUD: the server's mask is STOPPED \(episode 1\)", timeout_s=8)
+    run.wait_log(r"fow_models: (?:LOUD: )?the server's mask is STOPPED \(episode 1\)", timeout_s=8)   # LOUD: judged below
     run.wait_log(r"fow_models: RESTORED the white view", timeout_s=2)
     r = prod.result()
     assert r["failed"] is False, r
     finish(run)
-    swaps = [ln for ln in flines(run) if "SWAPPED" in ln]
-    assert len(swaps) >= 2, flines(run)
-    assert not [ln for ln in flines(run) if "FAILED" in ln], flines(run)
+    lines = flines(run)
+    swaps = [ln for ln in lines if "SWAPPED" in ln]
+    assert len(swaps) >= 2, lines
+    assert not [ln for ln in lines if "FAILED" in ln], lines
+    # ticket 5947: the first stop has its mask back after 2 s: no LOUD line, one line with the time; the second (the producer
+    # ends, as a server whose device is lost and not made again) never has: LOUD once, 3 s of map frames later
+    i2 = next(i for i, ln in enumerate(lines) if "the server's mask is STOPPED (episode 2)" in ln)
+    assert not [ln for ln in lines[:i2] if "LOUD" in ln], lines[:i2]
+    back = [ln for ln in lines if "the server's mask is back after" in ln]
+    assert len(back) == 1 and lines.index(back[0]) < i2, back
+    m = re.search(r"is back after (\d+) ms, (\d+) map frames \(episode 1\)", back[0])
+    assert m and 1500 <= int(m.group(1)) <= 3000 and int(m.group(2)) >= 10, back[0]
+    loud = [ln for ln in lines[i2:] if "LOUD" in ln]
+    assert len(loud) == 1, loud
+    m = re.search(r"LOUD: no mask from the server is back (\d+) ms after its stop \(episode 2; (\d+) map frames shown without it; bound "
+                  r"3000 ms\): the server's mask is still stopped, its fog has not run since then, 0 masks handed over since", loud[0])
+    assert m and 3000 <= int(m.group(1)) <= 4100 and int(m.group(2)) >= 10, loud[0]
 
 
 def _suspend(pid, on):
@@ -254,7 +268,7 @@ def test_late_heartbeat_keeps_the_last_mask(run, tmp_path):
                        timeout_s=4)
     ms = int(re.search(r"ended after (\d+) ms", end).group(1))
     assert 2000 <= ms <= 8000, end
-    run.wait_log(r"fow_models: LOUD: the server's mask is STOPPED \(episode 1\)", timeout_s=14)
+    run.wait_log(r"fow_models: the server's mask is STOPPED \(episode 1\)", timeout_s=14)
     tot = run.wait_log(r"fow_models: TEST totals: verify \d+ ok 0 bad; swapped \d", timeout_s=14)
     r = prod.result()
     assert r["failed"] is False, r
@@ -294,7 +308,10 @@ def test_new_map_load_puts_back_until_a_mask_built_after_it(run, tmp_path):
     i_first = next(i for i, ln in enumerate(lines) if "the first mask built after the map load" in ln)
     swaps = [i for i, ln in enumerate(lines) if "SWAPPED" in ln]
     assert len(swaps) == 2 and swaps[0] < i_load < i_first < swaps[1], lines
-    assert not [ln for ln in lines if "LOUD" in ln and "STOPPED" not in ln], lines
+    assert not [ln for ln in lines if "LOUD" in ln and "no mask from the server is back" not in ln], lines
+    # ticket 5947: the load's clock ran and ended quietly with that mask
+    back = [i for i, ln in enumerate(lines) if re.search(r"the server's mask is back after \d+ ms, \d+ map frames \(episode 0, a map load\)", ln)]
+    assert len(back) == 1 and i_load < back[0], lines
     assert not [ln for ln in lines if "FAILED" in ln or "VERIFY BAD" in ln], lines
     assert int(re.search(r"verify (\d+) ok", tot).group(1)) > 0, tot
 
@@ -363,6 +380,23 @@ def test_failure_is_loud_named_and_reaches_the_server(run, tmp_path, mode, reaso
         assert not any("SWAPPED" in ln for ln in lines), lines
 
 
+def test_a_fault_after_the_ordinary_limit_is_written(run, tmp_path):
+    """Ticket 5949: the module's 2000 ordinary lines are used up (TEST ONLY fow_models_test_lines), then a fault: LOUD is written, as are the
+    first report of the totals and, once, that the limit was reached. Before 5949 the log ended at the 2000th line."""
+    pid = start_host(run, dict(fow_models_test="stolen", fow_models_test_lines="2100"), seconds=18)
+    prod = Producer(pid, tmp_path, "--seconds", "12")
+    run.wait_log(r"fow_models: TEST ONLY fow_models_test_lines=2100", timeout_s=10)
+    run.wait_log(r"fow_models: LOUD: FAILED MISMATCH: the view-table entry of the white handle 0x2 changed under us to 0x[0-9A-F]+", timeout_s=14)
+    r = prod.result()
+    assert r["failed"] is True and r["failReason"] == "MISMATCH", r
+    finish(run)
+    lines = flines(run)
+    limit = [i for i, ln in enumerate(lines) if "2000 ordinary lines written in this process, the limit" in ln]
+    assert limit == [2000], limit
+    assert not [ln for ln in lines[2001:] if "TEST line" in ln or "SWAPPED" in ln], lines[2001:]
+    assert sum("LOUD" in ln for ln in lines) == 1, lines[2001:]
+
+
 @pytest.mark.parametrize("ini,text", [
     (dict(fow_models_test="nowhite"), r"fow_models: OFF: no white mask in this process \(VP64SHELL_WHITE not set"),
     (dict(fow_models_test="ok", model_fow="0"), r"fow_models: OFF \(model_fow=0\): the models keep the white mask"),
@@ -411,6 +445,71 @@ def test_slow_load_waits_to_the_bound(run, tmp_path):
     assert r["failed"] is True and r["failReason"] == "TIMEOUT", r
     finish(run)
     assert sum("the EXE's load goes on" in ln for ln in flines(run)) == 1, flines(run)
+
+
+class Standstill:
+    """Ticket 5784: the test host (this test's own process) stands still as a whole, as an EXE whose disk does not answer or a
+    machine that sleeps: suspended by its pid, its clock (QPC) runs on. Always resumed."""
+
+    def __init__(self, pid):
+        import ctypes
+        from ctypes import wintypes
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.nt = ctypes.WinDLL("ntdll")
+        self.k32.OpenProcess.restype = wintypes.HANDLE
+        self.k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        for f in (self.nt.NtSuspendProcess, self.nt.NtResumeProcess):
+            f.argtypes, f.restype = [wintypes.HANDLE], ctypes.c_long
+        self.h = self.k32.OpenProcess(0x0800, False, pid)   # PROCESS_SUSPEND_RESUME
+        assert self.h, ctypes.get_last_error()
+
+    def hold(self, seconds):
+        assert self.nt.NtSuspendProcess(self.h) == 0
+        try:
+            time.sleep(seconds)
+        finally:
+            rc = self.nt.NtResumeProcess(self.h)
+            self.k32.CloseHandle(self.h)
+        assert rc == 0
+
+
+@pytest.mark.parametrize("server", ["alive", "dead"])
+def test_a_standstill_is_not_the_servers_delay(run, tmp_path, server):
+    """Ticket 5784: the host stands still for 9 s in the wait for the first mask (wait 6 s), after well over 60 map frames.
+    Before it, the first map frame after the standstill was TIMEOUT (in the product: 30 s, the end of the game). Now the
+    standstill counts 1 s. alive: the server's first mask comes 1 s after the standstill and is swapped in, no failure.
+    dead: no mask ever: TIMEOUT by the bound, 6 s of counted time, so about 5 s of frames besides the standstill."""
+    pid = start_host(run, dict(fow_models_test="ok", fow_models_wait_ms="6000"), seconds=26)
+    still = Standstill(pid)
+    go = tmp_path / "masks_from_now"
+    prod = Producer(pid, tmp_path, "--seconds", "22", "--mask-when", str(go))
+    run.wait_log(r"fow_models: INSTALLED:", timeout_s=10)
+    time.sleep(2.0)
+    assert not [ln for ln in flines(run) if "FAILED" in ln or "SWAPPED" in ln], flines(run)
+    still.hold(9.0)
+    time.sleep(0.5)
+    assert not [ln for ln in flines(run) if "FAILED" in ln], flines(run)
+    note = run.wait_log(r"fow_models: no map frame for \d+ ms in the wait for the first mask", timeout_s=5)
+    m = re.search(r"no map frame for (\d+) ms .*: (\d+) ms of it count", note)
+    assert m and 8900 <= int(m.group(1)) < 12000 and int(m.group(2)) == 1000, note
+    if server == "alive":
+        time.sleep(1.0)
+        go.write_text("go")
+        run.wait_log(r"fow_models: SWAPPED: the white handle 0x2 now reads the server's mask", timeout_s=6)
+        r = prod.result()
+        assert r["failed"] is False and r["consumerCopies"] >= 1, r
+        finish(run)
+        assert not [ln for ln in flines(run) if "FAILED" in ln], flines(run)
+        return
+    line = run.wait_log(r"fow_models: LOUD: FAILED TIMEOUT: no mask from the server within 6000 ms of map frames", timeout_s=10)
+    m = re.search(r"\((\d+) map frames in (\d+) ms, slow-load bound 36000 ms;", line)
+    assert m and int(m.group(1)) >= 60 and 6000 <= int(m.group(2)) < 7100, line
+    inst = [ln for ln in flines(run) if "fow_models: INSTALLED:" in ln]
+    wall = _after_ms(_stamp_s(line), _stamp_s(inst[0]))
+    assert 13500 <= wall < 18000, (wall, line)   # 6 s counted and the 8 s of the standstill that are not
+    r = prod.result()
+    assert r["failed"] is True and r["failReason"] == "TIMEOUT", r
+    finish(run)
 
 
 EXEBOX_OFFSET = 384   # shell_shared.h VPSHELL_EXEBOX_OFFSET (ticket 5109)

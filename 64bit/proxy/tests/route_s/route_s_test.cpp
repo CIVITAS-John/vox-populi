@@ -14,7 +14,7 @@
 // back at the unload as found); for each part a refusal (hold: the hold's own unknown-build refusal; sound executor and
 // effect player: their bind refusal): NOT ARMED, no hold taken, the Combat bit untouched, one report; a reader that never
 // attaches (5 s); two parts refusing (still one report); the executor that stops answering mid-session (one watchdog at
-// 22 s, the fight's id in the line, released, disarmed as one, the next fight not held); the server's NOT TAKEN; a part
+// 22 s, the fight let go alone (5783); the next one's watchdog disarms as one, the fight's id in the line, the third not held); the server's NOT TAKEN; a part
 // fault after the arming (a held fight released at once); Combat already off in config.ini; a mask value not recognised
 // (no write, no arming); a second generation (answered, not armed again); an unsupported build (no report); the unload.
 // Ticket 5238 (fork #55): the stand-in server decides TAKEN as SectionSink::pollRouteS does, but only while its units
@@ -388,6 +388,19 @@ void Fresh(DWORD ini = kIniOn, DWORD field = kIniOn, bool supported = true)
 	g_gen = 0;
 }
 
+// Ticket 5869: the one report of this case names the fights as the part that stopped, and no part when the server does not run.
+#ifdef VP5238_OLD_API
+#define CHECK_PART(check) ((void)0)
+#else
+#define CHECK_PART(check)                                                                                             \
+	do                                                                                                                \
+	{                                                                                                                 \
+		CHECK(g_reports == 1 && g_reportCheck == check);                                                              \
+		CHECK(std::string(RS::StoppedPart(g_reportCheck.c_str(), true)) == "its own way of showing the fights");      \
+		CHECK(std::string(RS::StoppedPart(g_reportCheck.c_str(), false)).empty());                                    \
+	} while (0)
+#endif
+
 uint32_t Answer(uint32_t* parts = NULL, uint32_t* build = NULL) { return VPTrigRouteSAnswer(Sec(), parts, build); }
 
 // ---- the cases -------------------------------------------------------------------------------------------------------
@@ -401,6 +414,7 @@ void CaseIdleWithoutQuestion()
 	CHECK(CH::Test::Takes() == 0 && !SE::Attached() && !EP::Attached());
 	CHECK(*g_field == (LONG)kIniOn);
 	CHECK(Answer() == VPTRIG_ROUTES_NONE && g_reports == 0);
+	CHECK_NEW(RS::GivenUp() == RS::kNotGivenUp);   // ticket 5834
 }
 
 void CaseArmedAndUnload()
@@ -410,6 +424,7 @@ void CaseArmedAndUnload()
 	Frame();   // the question: the two readers armed
 	CHECK(RS::CurrentState() == RS::kArming);
 	CHECK(CH::CurrentState() == CH::kNotArmed);   // the hold comes last
+	CHECK_NEW(RS::GivenUp() == RS::kNotGivenUp);
 	Frame();   // both attached: the hold, the Combat bit's check, ARMED (the server takes at its frame's end)
 	CHECK(RS::CurrentState() == RS::kArmed);
 	CHECK(CH::CurrentState() == CH::kActive && SE::Attached() && EP::Attached());
@@ -426,6 +441,7 @@ void CaseArmedAndUnload()
 	CHECK(VPTRIG_SERVER(Sec())->routeSTaken == VPTRIG_TAKEN_YES);   // the stand-in server took it at that frame's end
 	Frame();   // 5238: the proxy sees TAKEN: engaged, the bit cleared
 	CHECK_NEW(RS::Engaged() && RS::Test::Engages() == 1);
+	CHECK_NEW(RS::GivenUp() == RS::kNotGivenUp);
 	CHECK_NEW(LinesWith("route S: ENGAGED for generation 1: the server took route S 66 ms after its question") == 1);
 	CHECK(((DWORD)*g_field & 0x800u) == 0 && ((DWORD)*g_field | 0x800u) == kIniOn);   // only the Combat bit
 	CHECK(g_reports == 0 && g_loud == 0);
@@ -454,6 +470,7 @@ void CheckNotArmed(const char* partText, uint32_t wantParts)
 {
 	Frames(3);
 	CHECK(RS::CurrentState() == RS::kNotArmed);
+	CHECK_NEW(RS::GivenUp() == RS::kGivenPartRefused);
 	CHECK(CH::CurrentState() != CH::kActive);
 	CHECK(!SE::Attached() && !EP::Attached());
 	CHECK(*g_field == (LONG)kIniOn);
@@ -481,6 +498,7 @@ void CaseRefuseHold()
 	ServerInit(true);
 	CheckNotArmed("combat hold REFUSED (combat-hold-build", 0x706u);
 	CHECK(strstr(RS::Test::PartWhy(RS::kHold), "combat-hold-build") != NULL);
+	CHECK_PART("route-s-combat-hold");
 	CHECK(CH::Test::Reports() == 1);   // the hold's own report went into route S's one report, not a popup of its own
 }
 
@@ -492,6 +510,7 @@ void CaseRefuseSound()
 	CheckNotArmed("sound executor REFUSED (sound-exec-bind", 0x604u);
 	CHECK(LogHas("combat hold not asked"));
 	CHECK(g_reportCheck == "route-s-sound-exec");
+	CHECK_PART("route-s-sound-exec");
 }
 
 void CaseRefuseEffect()
@@ -501,6 +520,7 @@ void CaseRefuseEffect()
 	ServerInit(true);
 	CheckNotArmed("effect player REFUSED (effect-player-bind", 0x602u);
 	CHECK(g_reportCheck == "route-s-effect-player");
+	CHECK_PART("route-s-effect-player");
 }
 
 void CaseTwoRefusals()
@@ -585,9 +605,11 @@ void CaseNoAnswerWithStalls()
 	// steps at 0, 7033 (250 counted), then every 33 ms: 5000 ms of step time at the 144th more (250 + 144 x 33 = 5002 ms),
 	// 7033 + 144 x 33 = 11785 ms after the question
 	CHECK(RS::CurrentState() == RS::kNotArmed && (DWORD)g_now - t0 == 11785 + 33);
+	CHECK_NEW(RS::GivenUp() == RS::kGivenNoAnswer);
 	CHECK(LogHas("sound executor NO ANSWER in the 5000 ms window (5002 ms of step time, 11785 ms after the question, "
 	             "longest gap between steps 7033 ms)"));
 	CHECK(g_reports == 1 && g_reportCheck == "route-s-sound-exec-no-answer" && *g_field == (LONG)kIniOn);
+	CHECK_PART("route-s-sound-exec-no-answer");
 
 	Fresh();
 	g_soundNoAttach = true;
@@ -606,7 +628,8 @@ void CaseNoAnswerWithStalls()
 	CHECK(g_reports == 1);
 }
 
-// The executor stops answering mid-session: one watchdog, the fight's id in the line, released, disarmed as one.
+// The executor stops answering mid-session: the first fight is let go alone at 22 s (ticket 5783: before it disarmed here),
+// the second disarms as one, its id in the line; no later fight is held: a player waits 22 s twice at most.
 void CaseExecutorStops()
 {
 	Fresh();
@@ -617,26 +640,39 @@ void CaseExecutorStops()
 	Fight(201, 5);
 	CHECK(CH::Test::Takes() == 1);
 	CHECK(ServerOwnerEnd(201));   // written, never executed
-	const DWORD t0 = (DWORD)g_now;
-	while (RS::CurrentState() == RS::kArmed && (DWORD)g_now - t0 < 30000) Frame();
-	const DWORD waited = (DWORD)g_now - t0;
-	CHECK(RS::CurrentState() == RS::kDisarmed);
+	DWORD t0 = (DWORD)g_now;
+	while (CH::Test::DropsWatchdog() == 0 && (DWORD)g_now - t0 < 30000) Frame();
+	DWORD waited = (DWORD)g_now - t0;
 	CHECK(waited >= 22000 && waited < 22200);
 	CHECK(CH::Test::DropsWatchdog() == 1 && RS::Test::Watchdogs() == 1);
-	CHECK(LinesWith("LOUD: route S: DISARMED as one on Steam build 4390913") == 1);
+	CHECK(RS::CurrentState() == RS::kArmed && g_reports == 0 && ((DWORD)*g_field & 0x800u) == 0);
+	CHECK(LinesWith("LOUD: route S: ONE FIGHT LET GO") == 1);
+	CHECK_NEW(RS::GivenUp() == RS::kNotGivenUp);
 	CHECK(LogHas("the hold's watchdog dropped fight event id 201 after 22"));
+	Fight(203, 5);
+	CHECK(CH::Test::Takes() == 2 && ServerOwnerEnd(203));
+	t0 = (DWORD)g_now;
+	while (RS::CurrentState() == RS::kArmed && (DWORD)g_now - t0 < 30000) Frame();
+	waited = (DWORD)g_now - t0;
+	CHECK(RS::CurrentState() == RS::kDisarmed);
+	CHECK(waited >= 22000 && waited < 22200);
+	CHECK(CH::Test::DropsWatchdog() == 2 && RS::Test::Watchdogs() == 2);
+	CHECK(LinesWith("LOUD: route S: DISARMED as one on Steam build 4390913") == 1);
+	CHECK(LogHas("the hold's watchdog dropped fight event id 203 after 22"));
 	CHECK(*g_field == (LONG)kIniOn);   // the Combat bit back as found: the next fights play stock
 	CHECK(CH::CurrentState() == CH::kNotArmed);
 	Frames(2);
 	CHECK(!SE::Attached() && !EP::Attached());
 	CHECK(Answer() == VPTRIG_ROUTES_DISARMED);
 	CHECK(g_reports == 1 && g_reportCheck == "route-s-watchdog");
-	// the next fight is not held: a player never waits 22 s twice
+	CHECK_PART("route-s-watchdog");
+	CHECK_NEW(RS::GivenUp() == RS::kGivenFightsLost);
+	// the next fight is not held: a player never waits 22 s a third time
 	Fight(202, 6);
-	CHECK(CH::Test::Takes() == 1 && CH::Test::Held() == 0);
+	CHECK(CH::Test::Takes() == 2 && CH::Test::Held() == 0);
 	CHECK(!ServerOwnerEnd(202));
 	Frames(800);
-	CHECK(RS::Test::Watchdogs() == 1 && g_reports == 1 && RS::CurrentState() == RS::kDisarmed);
+	CHECK(RS::Test::Watchdogs() == 2 && g_reports == 1 && RS::CurrentState() == RS::kDisarmed);
 }
 
 void CaseServerNotTaken()
@@ -649,7 +685,9 @@ void CaseServerNotTaken()
 	Frame();
 	CHECK(RS::CurrentState() == RS::kDisarmed);
 	CHECK(LogHas("the server did not take route S (no answer at its first fight record)"));
+	CHECK_NEW(RS::GivenUp() == RS::kGivenNotTaken);
 	CHECK(*g_field == (LONG)kIniOn && CH::CurrentState() == CH::kNotArmed && g_reports == 1);
+	CHECK_PART("route-s-not-taken");
 	// while arming: a not-armed decision instead
 	Fresh();
 	ServerInit(true);
@@ -658,6 +696,7 @@ void CaseServerNotTaken()
 	VPTRIG_SERVER(Sec())->routeSTaken = VPTRIG_TAKEN_NO_ANSWER;
 	Frame();
 	CHECK(RS::CurrentState() == RS::kNotArmed && CH::CurrentState() == CH::kNotArmed && *g_field == (LONG)kIniOn);
+	CHECK_NEW(RS::GivenUp() == RS::kGivenNotTaken);
 	// 4730 (c): the readers attached at this frame are named with their time; the hold, never asked, did not answer
 	CHECK(LogHas("combat hold NO ANSWER before the server's decision (0 ms of step time, 33 ms after the question, longest "
 	             "gap between steps 0 ms), sound executor armed (answered at 33 ms, 0 ms of step time)"));
@@ -679,6 +718,8 @@ void CasePartFault()
 	Frame();                 // the hold's next frame drops the released hold
 	CHECK(CH::Test::Released() == 1 && CH::Test::Held() == 0 && CH::Test::DropsWatchdog() == 0);
 	CHECK(LogHas("the effect player stopped answering (effect-player-fault"));
+	CHECK_PART("route-s-effect-player-fault");
+	CHECK_NEW(RS::GivenUp() == RS::kGivenPartStopped);
 	CHECK(g_reports == 1 && *g_field == (LONG)kIniOn);
 }
 
@@ -706,6 +747,8 @@ void CaseValueNotRecognised()
 	CHECK(LogHas("the EXE's Combat bit cannot be cleared (the app's DisableSystems mask differs from config.ini's in bits "
 	             "0x00000004: not recognised, not written)"));
 	CHECK(*g_field == (LONG)(kIniOn & ~0x4u) && CH::CurrentState() == CH::kNotArmed && g_reports == 1);
+	CHECK_NEW(RS::GivenUp() == RS::kGivenPartRefused);
+	CHECK_PART("route-s-combat-bit");
 	Fight(51, 8);
 	CHECK(CH::Test::Takes() == 0);
 	// the Combat bit found already cleared while config.ini has it on: not recognised either
@@ -719,6 +762,41 @@ void CaseValueNotRecognised()
 	ServerInit(true);
 	Frames(3);   // 5238: armed (2), taken by the server at that frame's end, engaged (3)
 	CHECK(RS::CurrentState() == RS::kNotArmed && *g_field == (LONG)kIniOn);
+}
+
+// 5869: the server's own end is never one part, also when its process still looked alive (the glue's check comes later than
+// the end); every other check of the module is a part's.
+void CaseServerDiedIsNoPart()
+{
+	CHECK_NEW(std::string(RS::StoppedPart("route-s-server-died", true)).empty());
+	CHECK_NEW(std::string(RS::StoppedPart("route-s-server-died", false)).empty());
+	static const char* const others[] = {"route-s-parts", "route-s-effect-player-no-answer", "route-s-combat-hold-fault",
+	                                     "route-s-sound-exec-fault"};
+	for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); ++i)
+		CHECK_NEW(std::string(RS::StoppedPart(others[i], true)) == "its own way of showing the fights" &&
+		          std::string(RS::StoppedPart(others[i], false)).empty());
+}
+
+// 5928: a report written when the server no longer runs opens no box of its own (the box of the server's end follows, or
+// the game closes on purpose); the server's own end never does, also when its process still looked alive. Every other
+// report keeps its box: the server runs, or no trigger section was ever open (a part armed alone by its TEST switch).
+void CaseNoBoxAfterTheServer()
+{
+	CHECK_NEW(!RS::OwnBox("route-s-server-died", RS::kServerEnded));
+	CHECK_NEW(!RS::OwnBox("route-s-server-died", RS::kServerRuns));
+	CHECK_NEW(!RS::OwnBox("route-s-server-died", RS::kServerNotSeen));
+	static const char* const checks[] = {"route-s-combat-hold", "route-s-sound-exec", "route-s-effect-player", "route-s-parts",
+	                                     "route-s-combat-bit", "route-s-sound-exec-no-answer",
+	                                     "route-s-effect-player-no-answer", "route-s-not-taken", "route-s-watchdog",
+	                                     "route-s-combat-hold-fault", "route-s-sound-exec-fault",
+	                                     "route-s-effect-player-fault"};
+	for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i)
+	{
+		CHECK_NEW(RS::OwnBox(checks[i], RS::kServerRuns));
+		CHECK_NEW(!RS::OwnBox(checks[i], RS::kServerEnded));
+		CHECK_NEW(RS::OwnBox(checks[i], RS::kServerNotSeen));
+	}
+	CHECK_NEW(RS::OwnBox(NULL, RS::kServerRuns) && !RS::OwnBox(NULL, RS::kServerEnded));
 }
 
 void CaseSecondGeneration()
@@ -795,12 +873,14 @@ void CaseBurstMiddleNeverStarted()
 	PlaySerial(ids, 0, 9, 4);   // the 5th (609) is lost by the server: never started, never ended
 	CHECK(CH::Test::DropsEnd() == 8 && CH::Test::DropsWatchdog() == 0 && CH::Test::Held() == 1);
 	CHECK(RS::CurrentState() == RS::kArmed);
-	while (RS::CurrentState() == RS::kArmed && (DWORD)g_now - t0 < 200000) Frame();
+	while (CH::Test::Held() == 1 && (DWORD)g_now - t0 < 200000) Frame();
 	const DWORD waited = (DWORD)g_now - t0;
-	CHECK(RS::CurrentState() == RS::kDisarmed && waited >= 110000 && waited < 110200);   // 5 x 22 s: its queue position 4
+	CHECK(waited >= 110000 && waited < 110200);   // 5 x 22 s: its queue position 4
 	CHECK(CH::Test::DropsOuter() == 1 && CH::Test::DropsWatchdog() == 1 && RS::Test::Watchdogs() == 1);
 	CHECK(LogHas("fight event id 609 after 110") && LogHas("(never started, the outer bound)"));
-	CHECK(LinesWith("LOUD: route S: DISARMED as one") == 1 && g_reports == 1 && *g_field == (LONG)kIniOn);
+	// 5783: one lost fight is let go alone (before it: DISARMED as one, the report)
+	CHECK(RS::CurrentState() == RS::kArmed && LinesWith("LOUD: route S: ONE FIGHT LET GO") == 1 && g_reports == 0);
+	CHECK(LinesWith("LOUD: route S: DISARMED as one") == 0 && ((DWORD)*g_field & 0x800u) == 0);
 }
 
 void CaseBurstAcrossTurnEnd()
@@ -836,13 +916,16 @@ void CaseStartedOwnerEndLost()
 	CHECK(ServerStart(801));   // started; its OwnerEnd never comes
 	Frame();
 	const DWORD t0 = (DWORD)g_now;
-	while (RS::CurrentState() == RS::kArmed && (DWORD)g_now - t0 < 60000) Frame();
+	while (CH::Test::DropsWatchdog() == 0 && (DWORD)g_now - t0 < 60000) Frame();
 	const DWORD waited = (DWORD)g_now - t0;
-	CHECK(RS::CurrentState() == RS::kDisarmed && waited >= 21900 && waited < 22200);   // 22 s from the start
+	CHECK(waited >= 21900 && waited < 22200);   // 22 s from the start
 	CHECK(LogHas("fight event id 801 after 22") && LogHas("(started by the server, its 22 s bound)"));
-	Frame();
-	CHECK(CH::Test::DropsWatchdog() == 1 && CH::Test::DropsOuter() == 0 && CH::Test::Released() == 2 && CH::Test::Held() == 0);
-	CHECK(g_reports == 1 && *g_field == (LONG)kIniOn);
+	// 5783: only 801 goes; the two behind it stay held and play (before it: both released, disarmed, the report)
+	CHECK(CH::Test::DropsWatchdog() == 1 && CH::Test::DropsOuter() == 0 && CH::Test::Released() == 0 && CH::Test::Held() == 2);
+	const uint32_t rest[2] = {803, 805};
+	PlaySerial(rest, 0, 2, -1);
+	CHECK(CH::Test::DropsEnd() == 2 && CH::Test::DropsWatchdog() == 1 && CH::Test::Held() == 0);
+	CHECK(RS::CurrentState() == RS::kArmed && g_reports == 0 && ((DWORD)*g_field & 0x800u) == 0);
 }
 // 4740 (W38's S4, 2026-11-21): a burst of three; the 2nd (S4's 122793) is started after the 1st's end; 5.5 s into it the
 // server stops one of its sounds in a frame where GetTickCount ticks inside the executor's step. Before 4740: the
@@ -975,6 +1058,55 @@ void CaseSectionStoppedDisengages()
 	Frames(800);
 	CHECK(RS::Test::Watchdogs() == 0 && g_reports == 0);
 }
+
+// 5731 (live-options.md 6.6): ServerCombat switched off and on in a running game, twice. Off: the server closes its
+// section (magic 0) at a moment without a fight of its own, but the proxy may hold one the server has not drained yet. On:
+// a new generation asks, and the server takes route S only at a moment without a fight, so it can stay undecided for long.
+void CaseSwitchedOffAndOnTwice()
+{
+	Fresh();
+	ServerInit(true);
+	Frames(3);
+	CHECK_NEW(RS::CurrentState() == RS::kArmed && RS::Engaged() && ((DWORD)*g_field & 0x800u) == 0);
+	for (int round = 0; round < 2; ++round)
+	{
+		const uint32_t id = 8200u + 10u * (uint32_t)round;
+		const long takes = CH::Test::Takes();
+		Fight(id + 1, 90);   // held at the switch off
+		CHECK(CH::Test::Takes() == takes + 1 && CH::Test::Held() == 1);
+		VPTrigStop(Sec());   // off
+		Frames(2);
+		CHECK_NEW(!RS::Engaged() && *g_field == (LONG)kIniOn);   // the bit is back, nothing engaged
+		CHECK(CH::Test::Held() == 0 && CH::Test::DropsWatchdog() == 0);   // the fight is let go, not timed out
+		Fight(id + 2, 91);   // a fight while off: the EXE's own
+		CHECK(CH::Test::Takes() == takes + 1 && CH::Test::Held() == 0);
+		DWORD t0 = (DWORD)g_now;
+		while ((DWORD)g_now - t0 < 25000) Frame();
+		CHECK(RS::CurrentState() == RS::kArmed && RS::Test::Watchdogs() == 0 && g_reports == 0 && *g_field == (LONG)kIniOn);
+		g_serverReady = false;   // on: a new generation asks; fights play, so the server does not decide yet
+		ServerInit(true);
+		Frames(2);
+		CHECK(Answer() == VPTRIG_ROUTES_ARMED && VPTRIG_SERVER(Sec())->routeSTaken == VPTRIG_TAKEN_UNDECIDED);
+		CHECK_NEW(!RS::Engaged() && *g_field == (LONG)kIniOn);
+		Fight(id + 3, 92);   // a fight that runs across the switch on: not held, and no harm to route S
+		t0 = (DWORD)g_now;
+		while ((DWORD)g_now - t0 < 25000) Frame();
+		CHECK(CH::Test::Takes() == takes + 1 && RS::CurrentState() == RS::kArmed && RS::Test::Watchdogs() == 0 && g_reports == 0);
+		g_serverReady = true;   // the first moment without a fight: taken
+		Frames(2);
+		CHECK_NEW(RS::Engaged() && ((DWORD)*g_field & 0x800u) == 0);
+		Fight(id + 4, 93);   // the new generation's fight: held until its OwnerEnd
+		CHECK(CH::Test::Takes() == takes + 2 && CH::Test::Held() == 1);
+		CHECK(ServerStart(id + 4));
+		Frames(10);
+		CHECK(CH::Test::Held() == 1);
+		CHECK(ServerOwnerEnd(id + 4));
+		Frames(2);
+		CHECK(CH::Test::Held() == 0 && CH::Test::DropsWatchdog() == 0);
+		CHECK_NEW(RS::CurrentState() == RS::kArmed && RS::Engaged() && g_reports == 0);
+	}
+	CHECK_NEW(RS::Test::Engages() == 3 && RS::Test::Disengages() == 2 && RS::Test::Disarms() == 0);
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1001,6 +1133,8 @@ int main(int argc, char** argv)
 	CasePartFault();
 	CaseCombatAlreadyOff();
 	CaseValueNotRecognised();
+	CaseServerDiedIsNoPart();
+	CaseNoBoxAfterTheServer();
 	CaseSecondGeneration();
 	CaseUnsupportedBuild();
 	CaseBurstNine();
@@ -1011,6 +1145,7 @@ int main(int argc, char** argv)
 	CaseEarlyFightAfterLoad();
 	CaseSecondLoadEarlyFight();
 	CaseSectionStoppedDisengages();
+	CaseSwitchedOffAndOnTwice();
 	if (expectFail) CHECK(!"the runner's negative test: this check must fail");
 	printf("route_s_test: %d/%d checks passed\n", g_pass, g_pass + g_fail);
 	return g_fail ? 1 : 0;

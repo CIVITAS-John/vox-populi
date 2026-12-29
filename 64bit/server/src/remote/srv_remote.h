@@ -18,6 +18,7 @@
 // but the ui record's block at the end, which needs no DLL header.
 #ifndef SRV_REMOTE_UI_RECORD_ONLY
 #include "srv_rt.h"
+#include "vp_wait_note.h"   // ticket 5792
 #include <string>
 #include <vector>
 
@@ -49,6 +50,7 @@ void OnPost(void* ctx, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args)
 void UiRecord(vpipc::Reader& args, uint32_t uChannel);
 std::string UiRecordSummary();
 bool InUpdate();                                // this thread is inside the dispatch of ICvGame1::Update
+bool UpdateRunning();                           // ticket 5440: any thread is (read by the sync check guard, no lock)
 uint32_t StreamOpen(const uint8_t* p, uint32_t n);
 // issue 2500: a pull session (kRt_StreamOpenPull); ticket 5252: hasPos when the proxy sent the engine stream's key, the
 // session's absolute start and the flags (vp_wire.h), else false and zeros (an older proxy: no read-ahead)
@@ -66,15 +68,20 @@ void ReportCounts(FILE* f);                      // unserved / unimplemented lis
 long UnservedCount();
 
 // ---- srv_remote_objects.cpp ----
+ICvEngineUtility1* EngineUtility();              // ticket 6046: the DLL's engine utility (the last one made); NULL before
 void LockInit();
 int CoreLockYield();                             // kRt_CoreLockYield: releases every level this thread holds
 void CoreLockResume(int iDepth);                 // kRt_CoreLockResume: takes the lock iDepth times again
 int CoreLockLend(int& iBase);                    // ticket 5787: every level is given back for the length of a raise
 void CoreLockTake(int iBase);                    // ... and taken again (srv_remote_lua.cpp, Raise)
+int CoreLockDepth();                             // ticket 5440: the levels this thread holds now (reads only)
 void ObjectsReport(FILE* f);
 // issue 2700 (local answers, proxy-design section 16)
 bool LockOpen(uint32_t uProxyPid);               // maps Local\VPProxyLock_<pid> (at kRt_Boot)
 void LockSync(uint32_t uChannel);                // the prologue of every served call on ui/core
+// Ticket 5792: this thread's slot of the wait note (NULL: no page or no channel) and what it last wrote there
+vpwn::Slot* WaitNoteSlot();
+vpwn::Thread& WaitNoteThread();
 bool Canon(uint32_t uGen, uint32_t uCode, int32_t iIndex, vpipc::Handle& h, std::string& strErr);  // kRt_Canon
 bool PlotBatch(uint32_t uPlotGen, int32_t iX, int32_t iY, int32_t iDX, int32_t iDY, int32_t iCount, int32_t iTeam,
                vpipc::Writer& ret, std::string& strErr);  // kRt_PlotBatch (ticket 0951)
@@ -95,7 +102,10 @@ bool LocalVerify();                              // ... with local_verify=1 (bit
 
 // ---- srv_remote_lua.cpp ----
 bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch);
+// Ticket 5605: kRt_LuaCallLean (proxy/include/vp_lualean.h), called by OnCall before HandleRt's switch.
+bool HandleLuaCallLean(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch);
 long LuaScratchErrors();
+const volatile long* LuaCallsCounter();          // ticket 5604: the kRt_LuaCall count, read by the render thread
 void LuaReport(FILE* f);                         // scratch Lua errors (first 50), codec counters
 // Ticket 0422: the innermost kRt_LuaCall this thread is serving, as the dll-fatal report names it
 // ("Plot.IsResourceConnectedByImprovement(a Plot object, -1) on the ui channel"); "" when none.

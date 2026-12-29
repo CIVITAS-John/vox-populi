@@ -11,6 +11,7 @@
 // Hand-written. SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef SRV_SYNC_SEND_OFFLINE
 #include "srv_remote.h"
+#include "srv_mp_peers.h"
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include <FireWorks/FMemoryStream.h>
@@ -99,6 +100,7 @@ const char* OpName(uint32_t op)
 	case kOpCompare: return "compare";
 	case kOpApply: return "apply";
 	case kOpStop: return "stop";
+	case kOpAsk: return "ask";
 	}
 	return "?";
 }
@@ -182,6 +184,7 @@ bool DecodeRecvRequest(vpipc::Reader& r, RecvRequest& out, std::string* why)
 	switch(out.op)
 	{
 	case kOpInfo:
+	case kOpAsk:
 		break;
 	case kOpCompare:
 	case kOpApply:
@@ -238,6 +241,8 @@ void EncodeRecvInfo(vpipc::Writer& w, bool on, const RecvVars* v)
 void EncodeRecvReply(vpipc::Writer& w, uint32_t op, const RecvResult& r)
 {
 	w.u32(r.status);
+	if(r.status == kRecvSkip)
+		return;
 	if(r.status == kRecvDifferentList)
 	{
 		w.u32(r.badIndex);
@@ -259,9 +264,30 @@ void EncodeRecvReply(vpipc::Writer& w, uint32_t op, const RecvResult& r)
 	}
 }
 
+void EncodeRecvSkip(vpipc::Writer& w) { w.u32(kRecvSkip); }
+
+bool SwitchOn(int line, bool option) { return line >= 0 ? line != 0 : option; }
+
+std::string Guard(GuardCount& g, Kind k, uint32_t op, bool lockHeld, bool updateRunning)
+{
+	const bool a = !lockHeld && (++g.unlocked <= 20 || g.unlocked % 100 == 0);
+	const bool b = updateRunning && (++g.midUpdate <= 20 || g.midUpdate % 100 == 0);
+	if(!a && !b)
+		return std::string();
+	std::string s = Fmt("LOUD: multiplayer: sync check %s for the %s:", OpName(op), KindName(k));
+	if(a)
+		s += Fmt(" the game-core lock is not held by this thread (%ld);", g.unlocked);
+	if(b)
+		s += Fmt(" it came while an ICvGame1::Update is under way (%ld);", g.midUpdate);
+	return s + " it runs as asked (each: the first 20, then one in 100; ticket 5440)";
+}
+
 #ifndef SRV_SYNC_SEND_OFFLINE
 namespace
 {
+// Ticket 6046, tests only: MaybeTest's own sends (there are no players); the verdict on the stand-in objects
+bool s_bTestSends = false;
+SrvMpPeers::Verdict s_testVerdict = SrvMpPeers::kServe;
 int s_iOn = -1;
 volatile LONG s_lOnReported = 0;
 volatile LONG s_lSent[4] = {0, 0, 0, 0};
@@ -341,7 +367,7 @@ void Cross(Kind k, vpipc::Handle h, int player, int a, int b, const char* buf, u
 bool On()
 {
 	if(s_iOn < 0)
-		s_iOn = SrvCfgInt("mp_sync_send", 0) != 0 ? 1 : 0;
+		s_iOn = SwitchOn(SrvCfgInt("mp_sync_send", -1), SrvMpPeers::OptionOn()) ? 1 : 0;
 	return s_iOn == 1;
 }
 
@@ -349,8 +375,10 @@ bool Send(Kind k, vpipc::Handle h, int player, int a, int b, FMemoryStream& s, c
 {
 	if(!On())
 		return false;
+	if(!s_bTestSends && !SrvMpPeers::MaySend())
+		return true;   // ticket 6046: left out; it is no unserved method
 	if(InterlockedExchange(&s_lOnReported, 1) == 0)
-		SrvRemote::Report("multiplayer: sync check sends served (server.cfg mp_sync_send=1, ticket 5438): the DLL's "
+		SrvRemote::Report("multiplayer: sync check sends served (server.cfg mp_sync_send=1 or [Multiplayer] SyncCheck = 1, ticket 5438): the DLL's "
 		                  "send{Unit,Plot,City,Player}SyncCheck cross to the EXE's own send");
 	const uint32_t n = s.GetEOF();
 	const char* buf = s.*(BufOf::Start());
@@ -372,6 +400,7 @@ volatile LONG s_lRecvOffReported = 0;
 volatile LONG s_lFirstCompare[4] = {0, 0, 0, 0};
 volatile LONG s_lDiffLines = 0;
 volatile LONG s_lApplyLines = 0;
+GuardCount s_guard;   // the checks come on the ui channel's thread alone (CheckCaller, sync-archives-multiplayer.md 10)
 
 __declspec(noreturn) void StopRecv(const std::string& why)
 {
@@ -632,7 +661,7 @@ bool Recv(Kind k, const void* self, FAutoArchive& (*get)(const void*), vpipc::Re
 		return true;
 	}
 	if(InterlockedExchange(&s_lRecvOnReported, 1) == 0)
-		SrvRemote::Report("multiplayer: sync check receive served (server.cfg mp_sync_send=1, ticket 5439): the EXE's "
+		SrvRemote::Report("multiplayer: sync check receive served (server.cfg mp_sync_send=1 or [Multiplayer] SyncCheck = 1, ticket 5439): the EXE's "
 		                  "GetSyncArchive gets the proxy's archive look-alike; the DLL's own compare and loadDelta run here");
 	TestArchive* ta = TestArchiveFor(self);
 	const FAutoArchive* pa = ta ? static_cast<const FAutoArchive*>(ta) : &get(self);
@@ -645,6 +674,29 @@ bool Recv(Kind k, const void* self, FAutoArchive& (*get)(const void*), vpipc::Re
 		EncodeRecvInfo(ret, true, &v);
 		return true;
 	}
+	// Ticket 6046: whose check it is. An apply follows a compare that was served.
+	if(q.op != kOpApply)
+	{
+		const SrvMpPeers::Verdict verdict = ta ? s_testVerdict : SrvMpPeers::Judge(k, self);
+		if(verdict == SrvMpPeers::kStop)
+		{
+			EncodeRecvInfo(ret, false, NULL);   // R2's stop, as with the switch off
+			return true;
+		}
+		if(verdict == SrvMpPeers::kDrop)
+		{
+			EncodeRecvSkip(ret);
+			return true;
+		}
+	}
+	if(q.op == kOpAsk)
+	{
+		ret.u32(kRecvOk);   // not passed over
+		return true;
+	}
+	const std::string guard = Guard(s_guard, k, q.op, SrvRemote::CoreLockDepth() > 0, SrvRemote::UpdateRunning());
+	if(!guard.empty())
+		SrvLog("remote: %s", guard.c_str());
 	// the payload is copied first: a nested call on the channel (the DLL's compare logging through the engine utility)
 	// overwrites the CALL's payload
 	std::vector<char> buf(q.p, q.p + q.n);
@@ -689,7 +741,7 @@ FAutoArchive& GetPlot(const void* p) { return static_cast<ICvPlot1*>(const_cast<
 FAutoArchive& GetUnit(const void* p) { return static_cast<ICvUnit2*>(const_cast<void*>(p))->GetSyncArchive(); }
 
 // The test trigger's objects: registered once; their handles and recorded payloads go to the EXE in one line
-void MakeTestObjects(ICvEngineUtility1* eu)
+void MakeTestObjects(ICvEngineUtility1* eu, const char* szTrigger)
 {
 	if(InterlockedExchange(&s_lTestMade, 1) != 0)
 		return;
@@ -721,9 +773,9 @@ void MakeTestObjects(ICvEngineUtility1* eu)
 			hex += Fmt("%02X", (unsigned)(uint8_t)p[i]);
 		line += Fmt(" %s=0x%X:%d:%s", KindName(k), h.type, h.id, hex.c_str());
 	}
-	SrvRemote::Report("TEST (VP_SERVER_TEST_SYNC_RECV=1): four stand-in objects registered with their stand-in archives "
+	SrvRemote::Report("TEST (VP_SERVER_TEST_SYNC_RECV=%s): four stand-in objects registered with their stand-in archives "
 	                  "(%u variables each); their handles and recorded payloads go to the EXE (ticket 5439)",
-	                  (unsigned)(sizeof(kTestTypes) - 1));
+	                  szTrigger, (unsigned)(sizeof(kTestTypes) - 1));
 	eu->netMessageDebugLog(line);
 }
 }  // namespace
@@ -760,12 +812,17 @@ void MaybeTest(ICvEngineUtility1* eu, vpipc::Handle h)
 	if(InterlockedExchange(&s_lDone, 1) != 0 || !eu)
 		return;
 	char v[32] = {0};
-	if(GetEnvironmentVariableA("VP_SERVER_TEST_SYNC_RECV", v, sizeof(v)) && strcmp(v, "1") == 0)
-		MakeTestObjects(eu);   // ticket 5439: proxy/tests/sync/test_sync_recv.py
+	if(GetEnvironmentVariableA("VP_SERVER_TEST_SYNC_RECV", v, sizeof(v)) &&
+	   (strcmp(v, "1") == 0 || strcmp(v, "drop") == 0 || strcmp(v, "stop") == 0))
+	{
+		s_testVerdict = v[0] == 'd' ? SrvMpPeers::kDrop : v[0] == 's' ? SrvMpPeers::kStop : SrvMpPeers::kServe;
+		MakeTestObjects(eu, v);
+	}   // ticket 5439: proxy/tests/sync/test_sync_recv.py
 	v[0] = 0;
 	if(!GetEnvironmentVariableA("VP_SERVER_TEST_SYNC_SEND", v, sizeof(v)))
 		return;
 	const std::string c = v;
+	s_bTestSends = true;   // the process is a test's
 	SrvRemote::Report("TEST (VP_SERVER_TEST_SYNC_SEND=%s): the sync check sends of the test trigger, in the DLL's "
 	                  "Destroy of the old engine utility (ticket 5438; server.cfg mp_sync_send %d)", v, On() ? 1 : 0);
 	if(c == "all")

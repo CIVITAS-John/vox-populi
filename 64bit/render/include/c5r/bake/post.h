@@ -178,6 +178,40 @@ struct StyleFiles {
 Status readStyleFiles(const gamefs::GameFiles& fs, uint32_t style, StyleFiles& out);
 Status createStyleInputs(ID3D11Device* dev, const StyleFiles& files, StyleInputs& out);
 
+// Ticket 6014, log only: the wall time (steady clock) of one run() on the calling thread, by part. It is the time to record
+// and hand over the D3D11 calls and to build the grids, NOT the graphics card's time for them; a driver that makes a call
+// wait shows in the part that made the call. Neighbouring parts share one clock reading, so sum() is totalMs up to
+// rounding. No D3D11 call, state or value depends on it.
+struct PostStepTimes {
+    double setupMs = 0;     // the checks, the views, the size class's targets when it changed, the constant data
+    double gridsMs = 0;     // the macro-shadow grid, the CacheBake grid and the indices, built on the processor
+    double uploadMs = 0;    // the Map / copy / Unmap of them (the indices when the extent changed) and of the constants
+    double decalsMs = 0;    // DecalPass::drawBlend and drawMacroShadow (a decal texture's first read too)
+    double mipsMs = 0;      // GenerateMips on the blend targets (when decals changed them or blendMipsReady is false)
+    double normalMs = 0;    // Normal Calculation and its mips
+    double shadowMs = 0;    // Macro Shadow and its mips, without the decals in it
+    double nearMs = 0;      // CacheBake into the near pair and its mips
+    double cacheMs = 0;     // CacheBake into the scratch targets of the size class and their mips
+    double compressMs = 0;  // DXT Compress: per mip one constant upload and one draw
+    double outputMs = 0;    // the BC1 textures made and copied into
+    double cleanupMs = 0;   // the views and grids freed (of a run that failed: also its last, unfinished part)
+    // Ticket 6039, log only: parts of parts, not in sum(). Of gridsMs: the three builders (the index grid's only when the
+    // extent changed). Of cleanupMs: the grid buffers given back (nothing since they are kept); the rest of it is the views
+    // and the constant data. faults / gridFaults: page faults of the whole process, all threads, during run() and during
+    // the three builders (the counter's own reads lie in setupMs, uploadMs and outside).
+    double shadowGridMs = 0, cacheGridMs = 0, indexGridMs = 0, freeMs = 0;
+    uint32_t faults = 0, gridFaults = 0;
+    bool indexBuilt = false, indexUploaded = false;   // whether this run made the index grid and wrote it to its buffer
+    double totalMs = 0;     // the whole run()
+    // This thread's cycles over the time stamp counter's in run(): about 1 = the thread ran all the time, well below 1 = it
+    // waited (or was not scheduled) for the rest. An estimate; 0 when Windows gives no cycles.
+    double runShare = 0;
+    double sum() const {
+        return setupMs + gridsMs + uploadMs + decalsMs + mipsMs + normalMs + shadowMs + nearMs + cacheMs + compressMs +
+               outputMs + cleanupMs;
+    }
+};
+
 // Intermediate targets, kept after run() for inspection (tests): valid until the next run() or release().
 enum class PostTarget { Normal, Shadow, Cache0, Cache1, Blocks0, Blocks1 };
 
@@ -191,11 +225,16 @@ public:
     Status init(ID3D11Device* device, const shaders::ShaderSection& exe, const PostShaderVas& vas = PostShaderVas());
     Status run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs& out);
     ID3D11Texture2D* target(PostTarget which) const;  // nullptr before the first run
+    const PostStepTimes& lastSteps() const { return steps_; }   // ticket 6014: the last run()'s, also of a failed one
     void release();
 
 private:
     struct Impl;
+    struct Laps;
+    struct FreeLap;
+    Status runBody(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs& out, Laps& laps);
     Impl* p_ = nullptr;
+    PostStepTimes steps_;
 };
 
 }} // namespace c5r::bake

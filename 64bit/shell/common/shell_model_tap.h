@@ -94,6 +94,10 @@ enum VPShellModelSetResult
 #define VPMTAP_DRAW_HELD 0x20u         /* passed: droppable, but its key was not droppable in the frame before (ticket 0788): the
                                           EXE draws it in this frame, it is dropped from the next one, and the server draws this
                                           record in the frame it pairs this tap with (lategame-model-flash.md) */
+#define VPMTAP_DRAW_EXE_NEXT 0x40u     /* ticket 5774, said only under VPMTAP_RULE_NEXT: in the NEXT frame the EXE draws this key
+                                          (held, not in the set, not latched, or a draw of it has no record): the server
+                                          leaves the record. A record without the flag is the server's, whatever else it says:
+                                          the compositor drops every draw of its key in the next frame (city-renderer.md 10.11) */
 // the key's flags (VPModelKey::flags)
 #define VPMKEY_INDEX32 0x01u           /* R32 indices: ib is the hash from byte 4 (else R16, from byte 2) */
 
@@ -196,8 +200,10 @@ typedef struct VPModelTapFrame   // 128 bytes
 	// walk tested, read from the landmark vis system at the Present that ends the frame. The EXE submitted a landmark
 	// (material 4) only when its origin's world x, y lay strictly inside box 0, or box 1 with VPMTAP_BOX_TWO_VIEWS. Each
 	// box is x0, y0, x1, y1 in whole world units, the INNER integer box of the walk's open test region: every point of
-	// [x0, x1] x [y0, y1] is inside it, and the region reaches at most 1 unit beyond. All zero (boxFlags 0) from a
-	// compositor before 0792, or when the vis system's sites did not match.
+	// [x0, x1] x [y0, y1] is inside it, and the region reaches at most 1 unit beyond. All zero from a
+	// compositor before 0792. Without a box (none read yet, or the vis system's sites did not match) VPMTAP_BOX_VALID is
+	// not set and box and boxCalls are zero, but boxFlags need not be: VPMTAP_BOX_INCOMPLETE is then set all the same (ticket
+	// 5979; before it such a tap carried no mark of a lost draw), as are the bits below that say nothing about the box.
 	uint32_t boxFlags;            // VPMTAP_BOX_*
 	int16_t box[2][4];
 	uint32_t boxCalls;            // bits 0-15: the views listener's calls through the patch since the last Present
@@ -211,6 +217,19 @@ typedef struct VPModelTapFrame   // 128 bytes
 #define VPMTAP_BOX_INCOMPLETE 0x20u   /* a family draw of this frame was passed without a record for a bound (the budget, a
                                          buffer not copied, a constant too big, a mismatch): the frame is no evidence that
                                          an instance inside the box is absent */
+// Ticket 5774: a bit of boxFlags that says nothing about the box (readers test single bits; a compositor before this one, the
+// hold switched off, or a frame published empty leaves it 0: then the server judges by the old rules). 0x80 to 0x200 are 5728's.
+#define VPMTAP_RULE_NEXT 0x400u       /* VPMTAP_DRAW_EXE_NEXT is in force in this frame's records. A key without any record here
+                                         is the EXE's in the next frame */
+
+// Ticket 5728: two more bits of boxFlags that say nothing about the box. Readers test single bits and the version stays 1, as
+// with 0792: a compositor before this one leaves them 0, "no mark". The compositor cleared the latch of the class while this
+// frame ran, because no Present had come for one second (ticket 0040's rule, UnitFilter_ControlTick). latchedBits is then 0 for the
+// class although the draws before the clearing obeyed the latch; what became of a draw its record's DROPPED flag says.
+#define VPMTAP_LATCH_CLEARED_SHIFT 7u      /* the mark of a class is its VPMODE_* bit << 7 */
+#define VPMTAP_LATCH_CLEARED_CITIES 0x100u
+#define VPMTAP_LATCH_CLEARED_LANDMARKS 0x200u
+#define VPMTAP_LATCH_CLEARED(boxFlags) (((boxFlags) >> VPMTAP_LATCH_CLEARED_SHIFT) & 6u)   /* the classes, as VPMODE_* bits */
 
 typedef struct VPModelTapDraw   // 128 bytes, in execution order (deferred draws at their ExecuteCommandList)
 {

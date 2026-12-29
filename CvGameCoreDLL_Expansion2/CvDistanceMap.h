@@ -22,6 +22,7 @@ public:
 	~CvDistanceMap(void);
 
 	void Reset(int nPlots, unsigned short iDefaultDistance);
+	void ResetPlot(int iPlotIndex, unsigned short iDefaultDistance);
 	bool UpdateDistanceIfLower(int iPlotIndex, int iOwner, int iID, int iDistance, const STiebreakGenerator& tiebreaker);
 
 	//not const because of deferred updates ...
@@ -78,6 +79,8 @@ protected:
 
 class CvDistanceMapByPlots : public CvDistanceMapWrapper
 {
+public:
+	void UpdatePlot(int iPlotIndex);
 protected:
 	virtual void Update();
 };

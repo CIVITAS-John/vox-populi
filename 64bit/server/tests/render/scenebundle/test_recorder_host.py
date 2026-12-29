@@ -191,6 +191,9 @@ def test_bundle_from_the_host(rig, tmp_path, checker):
     # ticket 0883 (rule A): stock's rank hold as the live side ran it (default 1; the "0" arm:
     # test_bundle_carries_the_0883_key_off)
     assert m["render_config"]["render_units_attacker_step_hold"] == "1", m["render_config"]
+    # ticket 5978: a fight across the seam as the live side ran it (default 1; the "0" arm:
+    # test_bundle_carries_the_5978_key_off)
+    assert m["render_config"]["render_units_fight_across_seam"] == "1", m["render_config"]
     # ticket 0886 (rule A): stock's hold of an answering attacker as the live side ran it (default 1; the "0" arm:
     # test_bundle_carries_the_0886_key_off)
     assert m["render_config"]["render_units_answerer_holds"] == "1", m["render_config"]
@@ -503,6 +506,24 @@ def test_bundle_carries_the_0883_key_off(rig, tmp_path, checker):
     assert code == 0 and line.endswith("scenebundle: OK"), line
     m = scene_json(bundle)
     assert m["render_config"]["render_units_attacker_step_hold"] == "0", m["render_config"]
+
+
+def test_bundle_carries_the_5978_key_off(rig, tmp_path, checker):
+    """Ticket 5978: with render_units_fight_across_seam=0 (a fight across the seam of a wrapping map runs the long way
+    round; 1, in the attacker's copy of the map, by default) the bundle's render_config carries "0", so sceneshot replays
+    the fights as they ran."""
+    bundle = tmp_path / "bundles" / "SYNTH-5978_20261223-000000_test"
+    rig.tap()
+    p = rig.start(seconds=4, feed_events=20, render_test_record=str(bundle), render_test_record_frames=2,
+                  render_units_fight_across_seam=0)
+    c, out = rig.consumer(frames=20)
+    consumer_opened(c, out)
+    run_cameras(rig, 40)
+    assert rig.finish(p) == 0, rig.stdout()[-2000:]
+    code, line = check(checker, bundle)
+    assert code == 0 and line.endswith("scenebundle: OK"), line
+    m = scene_json(bundle)
+    assert m["render_config"]["render_units_fight_across_seam"] == "0", m["render_config"]
 
 
 def test_bundle_carries_the_0886_key_off(rig, tmp_path, checker):

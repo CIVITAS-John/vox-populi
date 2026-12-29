@@ -18,6 +18,7 @@ struct RingSourceStats
 {
 	int64_t exact = 0, older = 0, none = 0;   // acquire() results
 	int64_t claimRetries = 0;                // a slot claim lost the Dekker race (server took the slot) and fell back
+	int64_t exactFlushes = 0;                // submissions to unblock a full ring during exact waits
 	int64_t released = 0;                    // slot uses whose event query completed (slotReleased written)
 	int64_t generations = 0;                 // ring generations opened
 	int64_t serverChanges = 0;               // a new server pid (restart) or the server gone
@@ -45,6 +46,10 @@ public:
 	Take acquire(ID3D11DeviceContext* ctx, int64_t frameId, SourceFrame& out) override;
 	void release(ID3D11DeviceContext* ctx, const SourceFrame& f) override;
 	void poll(int64_t nowQpc) override;
+	// Only at a serialized insertion with exclusive use of the immediate context.
+	void pollRender();
+	// Same contract as pollRender; submitted starts false for each exact wait.
+	void pollExact(int64_t nowQpc, int64_t waitStart, bool& submitted);
 	void close() override;
 	const char* name() const override { return "ring"; }
 
@@ -92,7 +97,7 @@ private:
 	void* m_sec = nullptr;
 	HANDLE m_frm = nullptr, m_cam = nullptr, m_timer = nullptr;
 	wchar_t m_base[200] = {};
-	DWORD m_owner = 0;                 // the thread that opened (the EXE's main thread): only it touches the context
+	DWORD m_owner = 0;                 // opener: implicit context access for generic poll/waitFor only
 	SRWLOCK m_lock = SRWLOCK_INIT;     // the server-process handle (poll() may run on the composite's control thread)
 	HANDLE m_srvProc = nullptr;
 	uint32_t m_srvProcPid = 0;

@@ -8,7 +8,7 @@
 Vox Populi's `.modinfo` versions do not identify a release (CP v151, VP v17, EUI v1 in every tag from Release-5.4.0 to
 Release-5.4.8), so the installer identifies the installed Vox Populi by the SHA-256 of the 32-bit game DLL in
 `(1) Community Patch`. This script reads every `Release-*` tag of a Community-Patch-DLL clone (read only: `git tag`,
-`git ls-tree`, `git show`) and writes one row per committed 32-bit DLL:
+`git ls-tree`, `git cat-file`) and writes one row per committed 32-bit DLL:
 
     sha256 <TAB> size <TAB> release <TAB> major_civs <TAB> link <TAB> modinfo
 
@@ -32,6 +32,11 @@ endings (CR LF; a git checkout with autocrlf, an editor, a sync tool). The set t
 of the blob as committed, of the same bytes with LF line endings and of the same bytes with CR LF line endings
 (`modinfo_hashes`; the BOM and every other byte kept). The check itself stays byte for byte, in the installer and here,
 so a file with any other change is still not the release's. A file with mixed line endings is not the release's.
+
+Damaged objects (ticket 5773): git gives a damaged blob's bytes out without a word, and eight wrong rows came from such a
+clone. Every blob read is therefore hashed against its own name (`blob_bytes`); the first that differs ends the run.
+The installer's other readers of Vox Populi's files (vp_lua_fixes.py, build_installer.py, vpui_check.py) take the bytes
+through it too (ticket 5775).
 
 --check compares a freshly generated table with the committed one and exits 1 when they differ (a new tag in the clone,
 or a changed generator). --installed names what the table says of an installed Vox Populi (exit 0 a release's files,
@@ -61,11 +66,31 @@ TABLE = HERE / 'vp_releases.tsv'
 DLL = 'CvGameCore_Expansion2.dll'
 
 
-def git(repo, *args, binary=False):
+def git(repo, *args):
     r = subprocess.run(['git', '-C', str(repo), *args], capture_output=True)
     if r.returncode != 0:
         return None
-    return r.stdout if binary else r.stdout.decode('utf-8', 'replace')
+    return r.stdout.decode('utf-8', 'replace')
+
+
+def blob_bytes(repo, tag, path):
+    """The bytes of tag:path (tag: any revision, also '<commit>^'), None when it has no such file. Ticket 5773: they are
+    checked against the blob's own name, the SHA-1 of 'blob <size>', a NUL and the bytes; git itself does not check them when
+    it reads a pack."""
+    r = subprocess.run(['git', '-C', str(repo), 'cat-file', '--batch'], input=f'{tag}:{path}\n'.encode('utf-8'),
+                       capture_output=True)
+    head, _, rest = r.stdout.partition(b'\n')   # '<name> blob <size>', then the bytes and one LF; or '... missing'
+    if head.endswith(b' missing'):
+        return None
+    m = re.fullmatch(rb'([0-9a-f]{40}) blob (\d+)', head)
+    if r.returncode != 0 or not m:
+        raise SystemExit(f'vp_releases: cannot read {tag} {path} in {repo}: {(head or r.stderr)[:300]!r}; the run stops here')
+    name, data = m[1].decode(), rest[:int(m[2])]
+    got = hashlib.sha1(b'blob %s\0' % m[2] + data).hexdigest()
+    if got != name:
+        raise SystemExit(f'vp_releases: DAMAGED OBJECT in {repo}: {tag} {path}: blob {name}, but its bytes hash to {got}; '
+                         'the run stops here (git fsck; desktop-app-stability.md 7.1)')
+    return data
 
 
 def version_key(tag):
@@ -90,7 +115,7 @@ def tag_modinfo(repo, tag) -> list:
             continue
         for name in (git(repo, 'ls-tree', '--name-only', tag, folder + '/') or '').splitlines():
             if name.lower().endswith('.modinfo') and name.count('/') == 1:
-                blob = git(repo, 'show', f'{tag}:{name}', binary=True)
+                blob = blob_bytes(repo, tag, name)
                 if blob is not None:
                     out.update(modinfo_hashes(blob))
     return sorted(out)
@@ -104,7 +129,7 @@ def table(repo) -> str:
     for tag in sorted(tags.split(), key=version_key):
         mi = None
         for major, path in DLL_PATHS:
-            blob = git(repo, 'show', f'{tag}:{path}', binary=True)
+            blob = blob_bytes(repo, tag, path)
             if not blob:
                 continue
             if mi is None:

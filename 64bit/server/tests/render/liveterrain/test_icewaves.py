@@ -13,7 +13,7 @@ import os
 import subprocess
 from pathlib import Path
 
-CASES = ["decisions", "failures", "landwater", "link", "fieldrefresh_off"]   # landwater: ticket 4914; fieldrefresh_off: MC #9538 item 4
+CASES = ["decisions", "failures", "landwater", "link", "fieldrefresh_off", "not_wrapping_5850"]   # landwater: ticket 4914; fieldrefresh_off: MC #9538 item 4; not_wrapping_5850: ticket 5850
 
 
 def exe():

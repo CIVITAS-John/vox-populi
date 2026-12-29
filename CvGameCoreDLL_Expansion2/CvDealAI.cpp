@@ -228,6 +228,14 @@ DealOfferResponseTypes CvDealAI::DoHumanOfferDealToThisAI(CvDeal* pDeal)
 			bool bFromMe = (kDeal.GetFromPlayer() == GetPlayer()->GetID());
 			int iValueImOffering = bFromMe ? kDeal.GetFromPlayerValue() : kDeal.GetToPlayerValue();
 			int iValueTheyreOffering = bFromMe ? kDeal.GetToPlayerValue() : kDeal.GetFromPlayerValue();
+			// A deal made while the trade screen holds the value of a surrender is no trade. Only this machine has that value, so the values
+			// are sent as 0 and every machine remembers nothing of the deal.
+			if (GetCachedValueOfPeaceWithHuman() != 0)
+			{
+				iDealValue = 0;
+				iValueImOffering = 0;
+				iValueTheyreOffering = 0;
+			}
 			gDLL->sendNetDealAccepted(eFromPlayer, GetPlayer()->GetID(), pDllDeal.get(), iDealValue, iValueImOffering, iValueTheyreOffering);
 		}
 		// Deal between AI players, we can process it immediately
@@ -308,6 +316,23 @@ void CvDealAI::DoAcceptedDeal(PlayerTypes eFromPlayer, const CvDeal& kDeal, int 
 
 	if (GET_PLAYER(eFromPlayer).isHuman(ISHUMAN_AI_DIPLOMACY))
 	{
+		// What we remember of the deal has to be the same on every machine, so it can only depend on the deal and the values sent with it
+		CvDiplomacyAI* pDiploAI = GetPlayer()->GetDiplomacyAI();
+		pDiploAI->SetOfferingGift(eFromPlayer, false);
+		if (kDeal.GetRequestingPlayer() == GetPlayer()->GetID())
+		{
+			if (iDealValueToMe > 0)
+				pDiploAI->ChangeRecentAssistValue(eFromPlayer, iDealValueToMe / 2);
+		}
+		// A surrender is no trade
+		else if (kDeal.GetDemandingPlayer() != GetPlayer()->GetID() && kDeal.GetPeaceTreatyType() <= PEACE_TREATY_WHITE_PEACE)
+		{
+			if (iDealValueToMe >= 100 || iValueTheyreOffering >= (iValueImOffering * 2))
+				pDiploAI->ChangeRecentTradeValue(eFromPlayer, iDealValueToMe / 5);
+			else if (iDealValueToMe > 0)
+				pDiploAI->ChangeRecentTradeValue(eFromPlayer, iDealValueToMe / 10);
+		}
+
 		int iCachedPeaceValue = GetCachedValueOfPeaceWithHuman();
 		bool bGenerousPeaceTreaty = false;
 		if (iCachedPeaceValue != 0)
@@ -354,41 +379,16 @@ void CvDealAI::DoAcceptedDeal(PlayerTypes eFromPlayer, const CvDeal& kDeal, int 
 			{
 				const char* szText = GetPlayer()->GetDiplomacyAI()->GetDiploStringForMessage(DIPLO_MESSAGE_THANKFUL);
 				gDLL->GameplayDiplomacyAILeaderMessage(GetPlayer()->GetID(), DIPLO_UI_STATE_BLANK_DISCUSSION, szText, LEADERHEAD_ANIM_POSITIVE);
-				if (iDealValueToMe > 0)
-					GetPlayer()->GetDiplomacyAI()->ChangeRecentAssistValue(eFromPlayer, iDealValueToMe / 2);
-
 				return;
 			}
-			// We're offering help to a player
-			if (GetPlayer()->GetDiplomacyAI()->IsOfferingGift(eFromPlayer) || GetPlayer()->GetDiplomacyAI()->IsOfferedGift(eFromPlayer))
-			{
-				//End the gift exchange after this.
-				GetPlayer()->GetDiplomacyAI()->SetOfferingGift(eFromPlayer, false);
-				GetPlayer()->GetDiplomacyAI()->SetOfferedGift(eFromPlayer, true);
-				const char* szText = GetPlayer()->GetDiplomacyAI()->GetDiploStringForMessage(DIPLO_MESSAGE_PLEASED);
-				gDLL->GameplayDiplomacyAILeaderMessage(GetPlayer()->GetID(), DIPLO_UI_STATE_BLANK_DISCUSSION, szText, LEADERHEAD_ANIM_POSITIVE);
-			}
-			else
-			{
-				// If this was a peace deal then use that animation instead
-				LeaderheadAnimationTypes eAnimation = kDeal.GetPeaceTreatyType() != NO_PEACE_TREATY_TYPE ? LEADERHEAD_ANIM_PEACEFUL : LEADERHEAD_ANIM_YES;
 
-				// A deal is generous if we're getting a lot overall, OR a lot more than we're giving up
-				if (bGenerousPeaceTreaty || iDealValueToMe >= 100 || iValueTheyreOffering >= (iValueImOffering * 2))
-				{
-					const char* szText = GetPlayer()->GetDiplomacyAI()->GetDiploStringForMessage(DIPLO_MESSAGE_TRADE_ACCEPT_GENEROUS);
-					gDLL->GameplayDiplomacyAILeaderMessage(GetPlayer()->GetID(), DIPLO_UI_STATE_BLANK_DISCUSSION, szText, eAnimation);
-					GetPlayer()->GetDiplomacyAI()->ChangeRecentTradeValue(eFromPlayer, iDealValueToMe / 5);
-				}
-				// Acceptable deal for us
-				else
-				{
-					const char* szText = GetPlayer()->GetDiplomacyAI()->GetDiploStringForMessage(DIPLO_MESSAGE_TRADE_ACCEPT_ACCEPTABLE);
-					gDLL->GameplayDiplomacyAILeaderMessage(GetPlayer()->GetID(), DIPLO_UI_STATE_BLANK_DISCUSSION, szText, eAnimation);
-					if (iDealValueToMe > 0)
-						GetPlayer()->GetDiplomacyAI()->ChangeRecentTradeValue(eFromPlayer, iDealValueToMe / 10);
-				}
-			}
+			// If this was a peace deal then use that animation instead
+			LeaderheadAnimationTypes eAnimation = kDeal.GetPeaceTreatyType() != NO_PEACE_TREATY_TYPE ? LEADERHEAD_ANIM_PEACEFUL : LEADERHEAD_ANIM_YES;
+
+			// A deal is generous if we're getting a lot overall, OR a lot more than we're giving up
+			const bool bGenerous = bGenerousPeaceTreaty || iDealValueToMe >= 100 || iValueTheyreOffering >= (iValueImOffering * 2);
+			const char* szText = GetPlayer()->GetDiplomacyAI()->GetDiploStringForMessage(bGenerous ? DIPLO_MESSAGE_TRADE_ACCEPT_GENEROUS : DIPLO_MESSAGE_TRADE_ACCEPT_ACCEPTABLE);
+			gDLL->GameplayDiplomacyAILeaderMessage(GetPlayer()->GetID(), DIPLO_UI_STATE_BLANK_DISCUSSION, szText, eAnimation);
 		}
 		if (GC.getGame().getActivePlayer() == eFromPlayer || GC.getGame().getActivePlayer() == GetPlayer()->GetID())
 		{

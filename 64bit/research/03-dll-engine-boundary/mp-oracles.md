@@ -5,7 +5,9 @@ The multiplayer epic's four oracles, cheapest first, are listed in the Architect
 `statscmp.py` over both stats.db, the turn digest in the server, and `savecmp.py` over both saves. This file covers the
 oracles as they are built. Section 1 is oracle 3, the turn digest (ticket 5431, T4a). Section 2 is the digest comparer
 `tools/mp/digestcmp.py` and the oracle files for oracles 3 and 4 (ticket 5432, T4b, offline part); the two-machine
-check and the forced divergence (5432's live part) are open (2.7).
+check and the forced divergence (5432's live part) are open (2.7). Section 3 is the two-machine verdict (ticket 5621): the oracles over the
+fetched jobs of a host and a joiner on two test machines (D419), and what each side's `run_pair.py --role` run prepares
+for it.
 
 Marks: `[C]` read in source or code; `[L]` seen live; `[I]` inferred. Source reads are of the DLL fork at the lock
 623567bc1 (`deps/dll.lock`, describe Release-5.5-143-g623567bc16, a source copy whose fingerprint matches the lock), on
@@ -329,6 +331,8 @@ run_pair's "not a clean end", so it was skipped).
   server's digest, not here.
 - Setting the key on test instances: 1.2 (vpproxy.ini `server_cfg_extra`). run_pair has no option for it today; the
   live part sets it per instance before the run.
+  Corrected 2026-12-15 (ticket 5621): on a split role (`--role host|join`) run_pair now sets it itself, step
+  `digestkey` (section 3.3); a one-machine run (`--role both`) still does not.
 
 ### 2.4 Oracle 4: `tools/mp/oracles/savediff.py` (NAME savediff, ORDER 40, EXIT 19, DEFAULT False)
 
@@ -338,22 +342,71 @@ run_pair's "not a clean end", so it was skipped).
   move, so two machines' Post saves need not hold one state [I]. `AutoSave_Resync*` is oracle 1's. The latest turn every
   machine holds with exactly one autosave is compared; a later turn with two on a machine is passed over and named. No
   autosave on a machine, no common turn or an unreadable header fails.
-- **Comparison:** `tools/d10/savecmp.py compare` (unchanged), then the masks below; `savediff-<host>-<joiner>.txt` holds
-  savecmp's text and the mask lines. Every body run is judged (`savecmp.all_runs`, not savecmp's first 200). A run is
-  masked only when it lies wholly inside a range its locator found at the same offset in both bodies.
-- **Masks** (save-determinism.md section 2's writers; locators read in the DLL source at 623567bc1):
+- **Comparison (since 2026-12-18, ticket 5750):** `tools/d10/savecmp.py compare` (unchanged), then each side's own masks: the masked
+  fields are located in each body alone, replaced there by a fixed text, and the two results compared, so a field that is longer on one
+  machine shifts nothing. The pregame is judged field by field. `savediff-<host>-<joiner>.txt` holds savecmp's text and the mask lines with
+  their bytes; pair.json's pair has `masked`, `residue` and the first differing runs at their own offsets in both files. A
+  masked field that cannot be located in one of the saves raises `Unlocated`: exit 19 in a one-machine run, "unreadable" (exit 42) in the
+  two-machine verdict, never a pass. Before: ranges that had to stand at one offset in both files, which named a shift of 12 bytes as 5,057
+  differences (2.9).
+- **Masks:** the ones below, and M1 to M5 and P1 to P3 of 2.9's table, with the locators named at its end (save-determinism.md section 2's writers; source at
+  623567bc1 for these two):
 
 | Mask | Writer | Locator | Mark |
 |---|---|---|---|
 | G1 game-id | `CvGame::m_strGameId` (CvGame.cpp 213: `CoCreateGuid` formatted `%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X`; saved CvGame.cpp 11108) | a u32 36 followed by 8-4-4-4-12 upper-case hex | [C] |
 | G2 map-guid | `CvMap::m_guid` (CvMap.cpp 1272; saved 2208) | the embedded save database (u32 size, then `SQLite format 3\0`, `CvGame::writeSaveGameDB`, the last thing `CvGame::Write` writes) ends where `CvMap::Write` starts (it is `Serialize` alone, 2272-2276); `m_guid` follows 7 ints and 2 bools: 30 bytes | [C]; the 1308 save map measured postDB 30 on 5.4.8 [L] |
-| header-local | the header's `civilization`, `leaderName`, `civName`, `playerColor` | savecmp's header fields by name | [I] that each machine writes its own player there; the live part confirms or removes it |
+| N1 own-notices (ticket 5764) | a notice made for the machine's own (active) player only; the kinds and their writers are in the table below | the player's whole list is judged and then replaced, see below | [C, L] |
+| S1 supply-stamp (ticket 5894) | the low 9 bits of `CvPlayer::GetUnitSupplyForSave` (5867; CvPlayer.cpp 45902-45909 at 90095357a, saved in place of m_iUnitGrowthMaintenanceMod, 46173): `((supply + 1) << 20) \| ((supply with war weariness + 1) << 9) \| (getTurnSlice() & 511)`, so M1's counter & 511 of the machine that saved. `RestoreUnitSupply` takes the cache only if the bits equal the loading game's own slice: a stamp, not game state | a differing run inside the low 2 bytes of an int whose two values hold the same supply parts (bits 9 to 30, each part 1 to 2047, bit 31 clear) and each side's own counter & 511 below them; a run reaching past bit 15, another supply part or a stamp that is not that side's own counter stays a difference | [C, L] |
+| U1 path-slice (ticket 5764) | `CvUnit::m_uiLastPathTurnSlice` = `CvGame::getTurnSlice()` at the unit's last path search (CvUnit.cpp 30615, saved 29391): a copy of M1's counter. Its one reader, `HaveCachedPathTo` (31860), takes the cached path only within the same time slice, so a loaded or older value only means a new search | a differing run of at most 4 bytes that lies in the int behind the same path record on both sides, byte for byte (count, nodes, origin, destination, flags; 5641's locator), 1 to that side's own counter | [C, L] |
+| (header-local, removed 2026-12-18) | the header's `civilization`, `leaderName`, `civName`, `playerColor` | - | refuted (2.9): both machines write player 0's; the header is compared whole |
 
-- **Not masked:** U1/U2 (unused notification slots: `Notification::Clear()` still leaves `m_ePlayerID` and
-  `m_iExtraGameData` at 623567bc1, CvNotifications.cpp 64-77; no locator without a save map; a game loaded from one save
-  carries the same bytes on every machine, a game started in each process does not [I]); U3/U4 (fixed at the pin: the
+- **Notices that only one machine has (N1, ticket 5764, 2026-12-18)** `[C, sources at cd49e5a2; L, 5750-P1's eleven pairs]`. One may stand on one side only if the list is that
+  machine's own player's (each side's own player is its pregame's s_activePlayer; without it `Unlocated`), the kind has a writer in `WRITERS`, and the notice
+  has that writer's form. The rest of the two lists must then be equal notice by notice and in order, m_iLookupIndex after the shift by the allowed ones in
+  front, the current index too. When the own machine's list is full (149 of 150 slots), as many oldest notices may be missing there as allowed ones stand in it.
+  The result names every allowed notice with side, player, turn and kind, also when the saves are equal.
+
+| Kind | Writer, for the active player only | Form | Seen in a pair |
+|---|---|---|---|
+| NOTIFICATION_TECH | `CvPlayer::foundCity` (CvPlayer.cpp 14350), `doResearch` (44479): `chooseTech()` | no plot, data 0, extra -1 (after a discovery the extra is the technology, and every machine has it) | yes, 5750-P1 |
+| NOTIFICATION_CITY_TILE | `NotificationPanel.lua` 780 (EUI), `GameEvents.CityBoughtPlot` | data = the plot's index of x, y (the DLL's own has the city's id) | yes, 5750-P1 |
+| NOTIFICATION_CITY_GROWTH | `NotificationPanel.lua` 760 (EUI), `GameEvents.SetPopulation` above 5 | data = the plot's index (the DLL's own has the city's id) | not yet |
+| NOTIFICATION_GOODY (-597231081, 5894) | `CvPlot::setRevealed` (CvPlot.cpp 12513 `eTeam == eActiveTeam`, Add at 12556): ruins seen for the first time | a plot on the map, data -1, extra -1 (the observer's own, CvPlayer.cpp 13603, has no plot and is not allowed) | yes, 5876 games 1 and 2 |
+| NOTIFICATION_DISCOVERED_STRATEGIC_RESOURCE (2094204588, 5894) | a resource on a plot whose owner is the active player: `CvTeam` tech reveal (CvTeam.cpp 6574, Add 6603), `CvPlot` improvement (8846), `CvCity` gift (14071); artifacts CvTeam.cpp 6901 | a plot on the map, data = the resource (0 or more), extra -1 | yes, 5876 game 2 |
+| NOTIFICATION_DISCOVERED_BONUS_RESOURCE (2117152609, 5894) | the same writers | the same form | yes, 5876 games 1 and 2 |
+| NOTIFICATION_INSTANT_YIELD (1336378135, 5894) | `CvPlayer::doInstantYield`: the texts are built only under `GetID() == getActivePlayer()` (CvPlayer.cpp 27873), the Add at 27979ff; its per-turn summary from those texts (10609, 10621); great person progress (29173) | extra -1 and either a city's plot with data = the city's id (0 or more), or no plot with data -1 (no city) or data = the list's own player (the summary) | yes, 5876 game 2 |
+
+  Left out: NOTIFICATION_PRODUCTION. `CityView.lua` 1316 (EUI) makes one for the active player when the last item of a queue is taken out, but `CvCity::chooseProduction` (CvCity.cpp
+  7837) makes the same form on every machine, so a missing shared one could not be told from it: it stays a difference. **Limits, each a FAIL, not a pass:** an own
+  notice that has already fallen out of a full list (its kind cannot be read any more, the index shift remains), and a path record that one machine alone renewed.
+
+  **Known gap of the two DISCOVERED kinds (5894, 2026-12-20) [C, 90095357a]:** unlike NOTIFICATION_PRODUCTION they are taken in on the ticket's order, although three writers made on
+  every machine have the same form: `CvPlayer::processPolicies` (CvPlayer.cpp 45564, a policy reveals a resource on the player's own plots), `CvCity` excess consumption
+  (CvCity.cpp 2565, STRATEGIC, the city's plot) and the wonder bonus (CvCity.cpp 9746, 9759, BONUS, the city's plot). A shared notice of these that one machine lacked would be
+  allowed on the own player's side, never on the other's. The digest (oracle 3) still sees every synchronised value, so a game difference behind it would not pass the pair.
+  The other DISCOVERED writers (CvPlayer.cpp 39818-39888, 40182: no plot) and the INSTANT_YIELD ones are not in an allowed form or are made only for the active player.
+  INSTANT_YIELD's type is `FStringHash("NOTIFICATION_INSTANT_YIELD")` = 1336378135 in the save; CvNotifications.h 21 defines another value (0x69B207DE) that no Add uses.
+  In a team game GOODY and the tech reveal go to every player of the active team: a teammate's list is not the own player's, so such a notice stays a difference.
+- **Seen in a 30-turn pair (ticket 5876, 2026-12-20, impl-5876b; batch 6's DLL 0AED11EA over 0.1b9h2) [C, L]; in WRITERS and masked since ticket 5894 (2026-12-20, impl-5894).** Before 5894 each item made savediff exit 19 although the game was the same on both machines.
+  Digest, statsdb and gamesigns were equal over 31 turns. `server/evidence/5876/results.md` has both games.
+  - Own-player notices in four more kinds (FStringHash = ~crc32 of the type name), now rows of the N1 table above:
+    - NOTIFICATION_GOODY (-597231081). Corrected by 5894: the own player's comes from the DLL's `CvPlot::setRevealed` (CvPlot.cpp 12513, 12556) [C], not from the interface (5876 wrote [I]: "the DLL's is for an observer only").
+    - NOTIFICATION_DISCOVERED_STRATEGIC_RESOURCE (2094204588) and NOTIFICATION_DISCOVERED_BONUS_RESOURCE (2117152609): only for a plot of the active player (CvTeam.cpp 6574, CvPlot.cpp 8846, CvCity.cpp 14071).
+    - NOTIFICATION_INSTANT_YIELD (1336378135): `GetID() == getActivePlayer()` (CvPlayer.cpp 27873).
+  - Batch 6's (5867) per-player save field `CvPlayer::GetUnitSupplyForSave` (CvPlayer.cpp 45902) packs `getTurnSlice() & 511` into its low 9 bits.
+    - The supply values above those bits are equal on both machines, but the bits are each machine's own M1. This gives one run of 1 to 2 bytes per player record: 11 runs at turn 25, 12 at turn 30.
+    - Every network save of a DLL with 5867 differs there: mask S1 above. The int stands about 245 fields into `CvPlayer::Serialize`, among zero ints, so the mask is found from the run and both values, as U1 is, not by walking the record.
+  - **Result with 5894 [L, offline on the kept autosaves, 2026-12-20]:** `twomachine.py --oracles savediff` on Game-aa8f2b: exit 0 PASS, turn 30, S1 24 bytes (12 fields), 15 notices allowed (9 on A, 6 on B; GOODY, STRATEGIC, 3 x INSTANT_YIELD, BONUS among them).
+    Game-1a84f5: savediff ok at turn 25, S1 11 bytes (11 fields), 13 notices allowed; the verdict stays 41 only because both sides' runs ended with exit 11 (the sanity.lua fault above).
+    Forced in a copy of the joiner's turn-30 save (`C:/c5-64bit-work/5894/force.py`): supply + 1, war-weariness supply + 1, stamp + 1, the field 0: each judged different, the field named as a run left outside the masks.
+    Tests: `tools/mp/tests/test_savediff_5894.py`, 26 cases, 16 of them fail on the savediff before 5894.
+    Every common turn (`server/evidence/5764/p1pairs_5764.py`, GAP #53869, 21:54 to 22:04 EST): Game-aa8f2b 31 of 31 turns equal, Game-1a84f5 26 of 26; S1 masks 11 to 12 fields a turn where the
+    stamps differ; the damage check (m_iOwnedPlots, a shared notice's turn) is judged different in both. The whole `tools/mp/tests` suite: 364 passed (122 s).
+  - Script fault met in the same pair: `tools/mp/pair/sanity.lua` reopened an open branch at the second policy, so the turn stalled with exit 11. `CanUnlockPolicyBranch` does not test `IsPolicyBranchUnlocked`. Mended in 9cca30970.
+- **Not masked:** U1/U2 (save-determinism.md's names, not U1 above) of a used notification slot (of a free one they are M3, masked since 2026-12-18); U3/U4 (fixed at the pin: the
   holy-city constructor sets -1, `upstream-dll-takes.md`); U5 (fixed, save-determinism.md 2a); N1-N5 (great-person
-  names: game content, a real divergence between machines); the pregame (it may hold machine-local slot data [I]); the
+  names: game content, a real divergence between machines); every pregame field but P1 to P3; the
   embedded database's content. Anything found legitimately different in the live part is masked by name with the
   lead's approval.
 
@@ -373,20 +426,355 @@ oracle-set lines updated for digest and the `DEFAULT` set. Result: section 2.8.
   (digest SHA-256 72a92cf6..., dump 68569822..., failed-kind digest 5891fcc5...). [C]
 - MAP_GUID_AT = 30: CvMap::Serialize at 623567bc1 [C] and save-determinism.md run 11 (postDB 30, 16/16) [L, 5.4.8].
   Not checked against a VP 5.5.1 save (none was opened, D83 and the hold); the live part checks it: a G2 mask that does
-  not appear while the map guid differs shows as a body run 16 bytes long right after the database.
+  not appear while the map guid differs shows as a body run 16 bytes long right after the database. Checked 2026-12-18: 30 holds [L, 2.9].
 
 ### 2.7 Open: the live part (waits for HOLD #39025 and its own START-REQUEST)
 
 1. A clean 2-instance network game of 10 turns with `mp_turn_digest=2` on both (vpproxy.ini `server_cfg_extra`, 1.2) and
    `--oracles all,savediff`: equal on all four oracles (risk 6), or the legitimately differing variables named from the
    dump and masked by name. This is also 1.6's contents check over the 1,286 variables.
+   Done on two machines 2026-12-18 (3.9): gamesigns, statsdb and digest equal, no variable differs; savediff exit 19, all of it named, no mask yet.
 2. A forced divergence: a Lua change on one machine only (gold to one player on one side), named by digestcmp at the
    right turn, kind, object and variable (`--sync-src` the pin's source).
 3. The digest's cost per turn end, key on against off (1.10 item 2), in that network game.
-4. Whether the header-local mask and MAP_GUID_AT hold on VP 5.5.1 saves (2.4, 2.6).
+4. Whether the header-local mask and MAP_GUID_AT hold on VP 5.5.1 saves (2.4, 2.6). Answered 2026-12-18 (2.9): the mask no, the offset yes.
 5. `server/run_server.py` still has no option for an arbitrary server.cfg line (1.11).
 
 ### 2.8 Results log
 
 - 2026-12-10 17:09 EST, impl-5432, branch task-5432-digestcmp @122d63b02: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I
   -m pytest tools/mp/tests -q -rs`: 149 passed (61 + 88), 0 skipped, exit 0, 28 s.
+
+### 2.9 The first real pair, field by field (ticket 5749, 2026-12-18, impl-5749, account B, offline)
+
+**Result: no sign of a desync at turn 0 or turn 1.** Every differing byte of the two machines' turn-start autosaves lies in a field that
+is local by design or that the DLL never sets. With those fields taken out on each side, the bodies are equal byte for byte.
+That covers the map, teams, players, units, cities, technologies, gold, the save database and all player state after the first
+end of turn. The game's own "no out-of-sync" agrees. One pair, one turn, Tiny map, 4 majors, no city founded yet: it says
+nothing about later turns.
+
+Inputs: the pair of [mp-transport.md](mp-transport.md) 6.3 (host oldpc = player 0, joiner laptop = player 1; product 0.1b8h2, VP 5.5.1; the body
+names its DLL `Release-5.5-144-gb13925c16`). Source read: a copy of exactly that commit, fingerprint v1 75b788fc..., 507 files, as in 0.1b8h2's lock. Field names and write order
+`[C, that source]`; values, counts and places `[L, the four files]`. Tool: `server/evidence/5749/pairmask_5749.py A B` (exit 0 equal after the
+masks, 1 different, 2 not locatable), 6 s a pair.
+
+| Where | Field | Turn 0 | Turn 1 | Why it differs | Kind |
+|---|---|---|---|---|---|
+| body, `CvGame` | G1 `m_strGameId` | 29 bytes | 29 | a GUID made in each process | local |
+| body, `CvMap` | G2 `m_guid` | 16 | 16 | the same | local |
+| body, `CvGame` | M1 `m_iTurnSlice`, version string's end + 28 | equal (0) | 1 byte (533 / 586) | the update counter runs with real time (`render-events.md`) | local |
+| body, `CvGameTrade` | M2 `m_aaiTechDifference`, `m_aaiPolicyDifference` (2 x 22 x 22 ints) | 1,603 | equal | never initialised: neither the constructor nor `Reset` sets them; `DoTurn` does at the first end of turn | not set |
+| body, 22 majors | M3 `m_iExtraGameData` and `m_ePlayerID` of free notification slots | 5,419 | 5,419 | `Notification::Clear` leaves both (U1/U2 of save-determinism.md); all 3,300 slots were free | not set |
+| body, players 0 and 1 | M4 `m_kUnitCycle`, the "next unit" order of the interface | 3 ids / none, none / 3 ids | the same | `CvUnitCycler` is filled only for the machine's own player (`getActivePlayer()`) | local |
+| body, players 0 and 1 | M5 `m_eEndTurnBlockingType`, `m_iEndTurnBlockingNotificationIndex` | 16 | equal (-1, -1) | what the end-turn button asks for; set by `CvGame::updateTestEndTurn` for the own player, cleared at its turn's end | local |
+| pregame | P1 `s_activePlayer` | 0 / 1 | 0 / 1 | the machine's own player | local |
+| pregame | P2 `s_playableCivs`, players 22 to 62 | 41 flags 1 / 0 | the same | set only through the EXE (`setPlayable`; the host's lobby filled all slots `[I]`); the DLL reads it only for a world-builder map (`isPlayable`) | local |
+| pregame | P3 `s_GameOptions`: 48 / 39 entries in another order | the length, 283 bytes | the same | see below | local |
+| header | - | equal | equal | - | - |
+
+- **The 5,057 runs were mostly a shift, not differences.** The host's list of 3 unit ids (M4, 12 bytes) stands in player 0, the joiner's in player
+  1. So everything between the two lists (148 KB: the rest of player 0 and all of player 1 up to its list) lies 12 bytes apart
+  and looks different at equal offsets: 2,804 of the 5,061 runs at turn 1 (8,112 of 13,395 bytes). The total length is equal only
+  because both players had 3 units. With another number of units the bodies differ in length and savediff compares nothing.
+- **Random-number state: equal** `[L]`. `m_mapRand` (body 5,477) and `m_jonRand` (5,493): seed, call count and reset count are the same on both machines at
+  both turns; the map generator had 296,181 calls at turn 0 and 296,244 at turn 1, the other none.
+- **Game options (P3).** All 39 options of the joiner hold the host's values. The 9 that only the host lists hold 0, and the VP 5.5.1
+  database's default for each is 0 `[L, the database of two VP 5.5 test builds, not of these two machines]`. A missing option is read as that default (`GetGameOption`, CvPreGame.cpp
+  920-953, which also appends it to the list), so both machines play by the same options. A one-sided option with another
+  value than its default would be a real desync cause; the tool reports it.
+- **M2 is harmless here but not clean.** The values are read for a trade connection (CvTradeClasses.cpp 2816, 2875, 2910, 2933 and the scores at 6863-7001) and
+  by two Lua calls of the interface. A trade route weighed before the first end of turn would be weighed with a different garbage value on
+  each machine `[I]`; no such unit exists at the start of a normal game. Setting both arrays in `CvGameTrade::Reset`, and the two notification fields in
+  `Notification::Clear`, removes M2 and M3 at the source. Both gaps are still in the pin 5e3ed4743 `[C]`.
+- **Corrections to 2.4 and 2.6.** (a) `MAP_GUID_AT` = 30 holds on VP 5.5.1 `[L]`. (b) The header-local mask is not needed: both headers name player 0's civilization,
+  leader and colour, on the joiner too `[L]`. Its premise "each machine writes its own player" is wrong for this
+  pair, and the mask could hide a real difference: remove it.
+- **Expected later, not seen yet:** `CvUnit::m_uiLastPathTurnSlice` (a copy of M1 in each unit with a stored path; `server/evidence/5641/slice_5641.py`
+  on task-5641 locates it) `[C]`; `m_bDismissed` of used notification slots, when a player clicks one away on their own machine `[I]`. Neither is masked:
+  the tool reports them, and they are named then. Since 2026-12-18 `server/evidence/5750/pairsaves_5750.py` names both, at the place, over every
+  common turn of a pair, and does not hide them (3.9).
+
+**Why savediff could not simply take these as ranges, and the change it needed** (done 2026-12-18 by ticket 5750 in `tools/mp/oracles/savediff.py`,
+tests in `test_digestcmp.py`; on this pair savediff now says equal at turn 0 and turn 1, residue empty):
+1. `noise()` returns ranges that must lie at one offset in both files, so M4 is out of its reach. Replace it by one locator a side
+   (`body_masks(body)`), replace each range by a fixed text (`normalise`), then compare the two results for equality. `compare()` judges `all_runs` of the
+   normalised bodies, also when the raw lengths differ, and reports offsets through `original()`.
+2. Judge the pregame with `compare_pregame` instead of "pregame differs".
+3. Empty `MASKED_HEADER`.
+4. A field that cannot be located, or a mask that only one side has, is a failure (exit 19), never a pass.
+
+All four exist as functions in `pairmask_5749.py` and can be moved as they are. The locators use structure only, no fixed offsets except
+those counted from the version string: the notification blocks of players 0 to 21 (150 slots each that parse), the treasury and the research queue
+for M5, and for M4 the request list and the five yield arrays whose shape (17 yields; 4, 48, 25, 57, 9 rows at this pin) must be found exactly
+once for each of the 22 players. M2 is masked only while `m_iElapsedGameTurns` is 0, M3 only in a slot of type -1.
+
+Evidence `server/evidence/5749/`: the tool, `test_pairmask_5749.py` (made-up saves; a changed byte on either side of every mask is caught), `beside_5749.py` (the same on the
+real pair), `results.txt`. No save and no game-derived table is in the repository.
+
+Results log, 2026-12-18 (`results.txt`): both pairs "equal after the masks"; `test_pairmask_5749.py` 10 passed (GAP 5749, #47554 to #47558); `beside_5749.py`, the
+first mask of each kind on the real pair: 7 masks at turn 0 and 6 at turn 1, 0 changed bytes missed. Some of these are caught as a refusal
+(exit 2: the structure beside the mask no longer parses), not as a named difference. The first run of the tests had 8 failures from a
+mistake in the made-up data (one unit id twice in a list, which the locator refuses); the tool was not changed for it.
+
+**M2 and M3 fixed in the DLL source, 2026-12-18 (ticket 5754, impl-5754); in the pins x64 f3ecf56a4 and i0 3892d6efc since the same day (ticket 5757).** `CvGameTrade::Reset` calls `ResetTechDifference` and
+`ResetPolicyDifference` (-1, the class's own "undefined", which `DoTurn` also writes first), `Notification::Clear` sets `m_ePlayerID` = `NO_PLAYER`
+and `m_iExtraGameData` = -1 `[C]`. x64 e0dc5eefd with its `#line` commit 6c1b7f88c on 5e3ed4743, i0 c416c58f0 on ef8e8971d. **For
+a pair whose game was started on these pins or later, the masks M2 and M3 of `tools/mp/oracles/savediff.py` can go** (named here, not done: the tool
+still has them, 5757); they stay for saves started on an older DLL (a load keeps what the file holds).
+`server/evidence/5754/fields_5754.py set SAVE` says whether a save holds set values: in this pair's turn-0 saves all 968 table ints and all 6,600 slot
+ints were not -1 `[L]`. Runs with the fix, 2026-12-18 `[L]`: two new games
+of one spec are equal in both fields before turn 0 and later (the old DLL: 1,728 table and 104 slot bytes differ on Tiny), play is identical to the
+pin's, D24 tiny + standard passes: the results log of [save-determinism.md](save-determinism.md) 2b. The real pair has not been run with the fix.
+
+## 3. The two-machine verdict (ticket 5621, offline, 2026-12-15, impl-5621, account B)
+
+With D419 the two players of a network game run on two test machines: the laptop hosts copy `tb1-551mpk`, oldpc joins
+copy `tb2-551mpk`, each as its own testbed job (`server/evidence/5545/submit5545.sh mp-host|mp-join`, `job5545.py --phase
+mp`, which runs `tools/mp/run_pair.py --role host|join`). A side's run can check only its own logs; the oracles that
+compare the two machines' files run afterwards over the two fetched job folders. Everything here is `[C]` (code and unit
+tests, branch `task-5621-two-machine-verdict`); nothing of it has met a live two-machine game yet (3.6).
+
+### 3.1 What each side's job leaves, and where `[C, flow.py and job5545.py read 2026-12-15]`
+
+`job5545.py --phase mp` gives run_pair `--out %TESTBED_OUT%/pair` and writes `%TESTBED_OUT%/job5545.json` (its args,
+`exit`, `run_pair_rc`, `refused`); `tb.py fetch JOB --out <dir>` brings `out/` back as `<dir>/out/...` (out files up to
+5 MB each by default; larger ones are only listed on the console as "left on the host", not in a file, and come with
+`--include GLOB`). Under `out/pair/`:
+
+| File | Written by | Oracle |
+|---|---|---|
+| `pair.json` | run_pair: `role`, `game_name`, `to_turn`, `exit`, `instances.<name>.turn`, `steps`, `verdict`, `oracles_prepared` (3.3) | the side's own result |
+| `inst-<name>/logs/net_message_debug.log` (+ Lua.log, net_connection/transport logs) | `collect`, from the user `Logs/` | gamesigns |
+| `inst-<name>/logs/VP64-run/<run>/` | `collect`: the newest server run folder (server.log, cache/stats.db, mp-digest.tsv, mp-digest-dump.tsv) | statsdb, digest |
+| `inst-<name>/logs/stats.db` | `collect`: the user cache's, only when written in the run | statsdb |
+| `moved/<name>/Saves_multi/auto/AutoSave_*.Civ5Save` (or `ModdedSaves_multi`) | the teardown's folder snapshot moves each new multiplayer autosave out | savediff |
+| `moved/<name>/save/` | `host_save` (`--script sanity`, the host only, when the save lies outside the snapshot folders) | none |
+
+Before step 2 (3.3), a `--role` run collected the folders above but **wrote neither stats.db nor the digest**: run_pair
+set SQLITE_LOGGING only when it ran statsdb itself, which a split role refused, and nothing set `mp_turn_digest`
+(`[C]`; the end-to-end test `test_role_runs_without_preparation_read_as_missing` reproduces that state with
+`--oracles gamesigns`: statsdb missing on both sides, digest skipped).
+
+### 3.2 `tools/mp/pair/twomachine.py`
+
+```
+python -I tools/mp/pair/twomachine.py --host-job <fetched host job> --join-job <fetched join job> --out <new dir>
+    [--oracles all|none|NAME,...]
+```
+
+- Each job folder may be the fetch folder, its `out/` or the run_pair folder itself (the first holding `pair.json`, else
+  one holding an `inst-*` folder: a run cut before its report). The copy's name comes from pair.json (`host`, `joiners`),
+  else job5545.json `args.names`, else the single `inst-*` folder.
+- It builds one `oracles.RunView` of two instances from the two folders (`logs`, `moved`, `turns` from each pair.json;
+  `install` empty: the copies are on the other machines, so gamesigns names a chat line generically) and runs
+  `oracles.run_all` unchanged. `--oracles` has run_pair's one-machine meaning (`all`: gamesigns, statsdb and digest;
+  savediff only when named); without `--oracles` it runs `all` plus every oracle either side's pair.json lists in
+  `oracles_prepared` (so savediff runs when the sides prepared it). Gamesigns over both sides adds what neither side alone can see: the random-number seeds
+  each machine received, compared across the machines (`rng_signs`). Equal copy names on both machines become
+  `<name>-host` and `<name>-join`.
+- `pair.json` in `--out`: `sides` (per side the folder, copy, run_role, game_name, job and run_pair exit, verdict, turn
+  reached, `passed` and why not, its own oracles, the files found, `missing`, `notes`), `oracles` (each verdict as the
+  oracle gives it plus `status`: equal, skipped, differ, missing, unreadable), `missing` (each absent file with the side,
+  copy, oracle and cause), `first_divergence` and `verdict` (`result` PASS exactly when the exit is 0, `conditions`,
+  `reasons`). The oracles' own reports (`statscmp-`, `digestcmp-`, `savediff-<host>-<join>.txt`) go beside it.
+- `status`: a verdict that starts "cannot compare" / "cannot look" is `missing` when the inventory found a file of that
+  oracle absent on a side, else `unreadable`; digest pairs with digestcmp exit 3 are `differ`, exits 4 (truncated or
+  malformed) and 5 (not lined up) `unreadable`; statsdb is `differ` only with differing tables (an implausible database
+  is `unreadable`); savediff is `unreadable` when savecmp could not read a save.
+- `first_divergence`: per differing oracle its start (digest: turn, kind, object and variable index from the dump when
+  both sides wrote one; statsdb: the first differing table's first differing turn; savediff: the compared autosave's
+  turn; gamesigns: the first sign, no turn), and of those the earliest turn (the digest first on a tie).
+- Missing-file causes named: no stats.db and no `statslog` step in that side's pair.json (its `--oracles` did not name
+  statsdb); a file written but not fetched (the 5 MB rule: fetch again with `--include`); server.log saying the digest
+  is on without the file; no autosave; no network log; no pair.json (a truncated run).
+- **A digest key the server did not obey is missing, not skipped** (lead-5393's review, 2026-12-15): when a side's
+  pair.json lists digest in `oracles_prepared` (or its copy has `digest_key`) and no collected server.log says
+  `mp-digest: on`, the side gets a `missing` entry for digest ("the digest key was set, but the server did not turn the
+  digest on: a build without the turn digest (5431, e.g. 0.1b8h2), or server_cfg_extra not honoured"), the digest's
+  status is `missing` even where the oracle itself says skipped, and the exit is 42. Why: the 0.1b8h2 product was cut
+  from 5f60e939a, which does not hold 5431's turn digest (e97d06e44); the beta 9 cut 2f40f079f does `[I, lead-5393's
+  reading of the cuts]`. Without this, two sides on 0.1b8h2 would PASS with the digest silently not compared. Only
+  when no side set the key is the digest `skipped`.
+- Exit codes, first match wins: **2** usage or refused (a folder missing, both the same, `--out` holding a pair.json, an
+  unknown oracle); **43** not one game (a side's pair.json or job role is not its folder's, or the game names differ);
+  **14 / 16 / 18 / 19** the first oracle in ORDER whose status is `differ` (run_pair's own codes); **41** a side's own run
+  did not pass (run_pair exit or job exit not 0, its verdict not PASS, its turn short of `to_turn`, or no pair.json);
+  **42** an oracle could not compare (missing or unreadable); **0** PASS; **1** an unexpected error. A divergence ranks
+  above a failed side because a desync can be what made the side fail.
+- Python 3.8 syntax (oldpc's runner), standard library; it imports only `tools/mp/oracles/` (and through it statscmp,
+  digestcmp, savecmp).
+
+### 3.3 Step 2: what a split role prepares (`tools/mp/pair/flow.py`, lead-5393's request on thread 5621)
+
+- `--oracles` on `--role host|join` is no longer refused for statsdb, digest or savediff (before: exit 2, "compare the
+  machines' files"). The side runs only gamesigns (`pair.json` `oracles`), and the others are listed in
+  `oracles_prepared` with "prepared, checked by the two-machine verdict (tools/mp/pair/twomachine.py)"; `oracles_plan`
+  gives every asked oracle with "checked here" or that text. On a split role, no `--oracles` and `all` mean every
+  oracle: gamesigns checked, statsdb, digest and savediff prepared (lead-5393 #44451, 2026-12-15). An oracle a split
+  role can neither check nor prepare (a later oracle file with no preparation in `PREPARABLE`) is refused with exit 2
+  before any change, never dropped. A one-machine run (`--role both`) is unchanged. Corrects impl-5545's finding of
+  2026-12-15 (thread 5545 #44451): main's run_pair turned `all` on a split role silently into gamesigns alone, and
+  refused a named cross-machine oracle.
+- statsdb: the existing `statslog` step (SQLITE_LOGGING = 1 by hash, in the installed Community Patch's options AND, since
+  2026-12-18, in the modpack's database dump `Assets/DLC/VP_MODPACK/Override/CIV5Units.xml`, 3.9; an
+  older user-cache stats.db set aside by hash), and `collect` as before.
+- digest: new step `digestkey` after the install and before the launch: the file `<out>/digest/server_cfg_extra-<name>.cfg`
+  holds `mp_turn_digest=1`, and the installed `vpproxy.ini` (`Assets/DLC/VP_MODPACK/Mods/(1) Community Patch/`) gets one
+  line `server_cfg_extra=<that file>` appended in the ini's own line ending, every other byte kept. The ini is backed up
+  by SHA-256 first (backup kind `cfg`) and put back by hash in the teardown before the installer's remove; pair.json
+  `instances.<name>.digest_key` records the key, the file and the ini's hash before and after. An ini that already names
+  `server_cfg_extra` is not changed (exit 4: those lines would be lost). The proxy reads the key at boot whatever its
+  mode, pack mode included (`proxy_rt.cpp` 2220-2238: a file it cannot read is a boot failure, each appended line is
+  logged LOUD) `[C]`. `C5_MP_DIGEST_KEY=2` in the run's environment sets key 2 instead (2026-12-18). Key 1 writes `mp-digest.tsv` only; the dump (key 2, `DIGEST_KEY` in flow.py) would name the
+  object and variable but is several MB per turn on a big map (1.10) and over the fetch's 5 MB default `[I]`.
+- savediff: nothing to set. Each machine's EXE writes its own turn-start multiplayer autosaves and the teardown's
+  folder snapshot already moves them to `moved/<name>/Saves_multi/` (`[C]` for the move; `[I]` that the joiner's EXE
+  autosaves at the same turn changes as the host's, as on one machine, 2.4). Nothing that changes the game is added.
+- Tests (`tools/mp/tests/test_twomachine.py`, with the fake harness extended: its installer lays a CRLF `vpproxy.ini`
+  and removes it, its server reads `server_cfg_extra` at launch and writes the digest): the key appended with the
+  ini's CRLF kept and seen by the fake proxy at launch, the restore row `cfg vpproxy.ini` before `installer remove`,
+  the instance byte-identical afterwards, `mp-digest.tsv` and `cache/stats.db` collected under `VP64-run/<run>/`; an
+  ini that already names an extra file refused and restored; the steps and `oracles_prepared` for four oracle lists;
+  no `digestkey` in a one-machine run; and the end-to-end: two `--role` runs on the fakes judged PASS on gamesigns,
+  statsdb and digest.
+
+### 3.4 Tests
+
+`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest tools/mp/tests -q`: `test_twomachine.py` 40 (an equal pair with
+5432's recorded digest and dump and savecmp-format saves with masked noise; forced divergences on each oracle, the
+digest one naming turn 31, kind cities, object 0.8193, variable 1; missing stats.db, autosaves, digest and network log;
+a digest key set but not obeyed by the server (both sides, one side) and none set;
+a run cut before its report with a truncated digest; a side short of its turn; a refused job; not one game; usage; the
+command line's exit code; the module parsed as Python 3.8; step 2's flow tests: the key by hash and back, a refused
+ini, seven oracle lists and their `oracles_plan`, an unservable oracle refused, no key in a one-machine run; and the
+end-to-end of 3.3). Result: 3.7.
+
+### 3.5 How the live legs use it
+
+After the two jobs (`submit5545.sh mp-host` and `mp-join`, the same GAME), fetch each and judge:
+
+```
+python -I tools/testbed/tb.py --host laptop fetch <host job> --max-mb 64 --out C:/c5-64bit-work/<ticket>/<host job>
+python -I tools/testbed/tb.py --host oldpc fetch <join job> --max-mb 64 --out C:/c5-64bit-work/<ticket>/<join job>
+python -I tools/mp/pair/twomachine.py --host-job C:/c5-64bit-work/<ticket>/<host job> \
+    --join-job C:/c5-64bit-work/<ticket>/<join job> --out C:/c5-64bit-work/<ticket>/verdict-<game>
+```
+
+`--max-mb 64` because stats.db and the autosaves can pass the 5 MB default (impl-5545's job5545.json `collected` lists
+each file's size, branch task-5545-live3); a file still listed as "left on the host" comes with `--include`. For a meaningful statsdb window play `--turns 2` or more: at `--turns 1` statscmp checks only that every
+per-turn table has rows (`expect_window` needs turn 2) `[C, statsdb.py]`.
+
+### 3.6 Open (live, for 5430, 5432 and 5433)
+
+1. The first two-machine game judged by this step; whether stats.db and the digest are equal across the machines
+   (MASKED stays empty until a live run names a table or kind, with the lead's approval). Answered 2026-12-18 (3.9): both
+   equal over ten turns, MASKED stays empty.
+2. Whether the header-local savediff mask and MAP_GUID_AT hold on VP 5.5.1 saves (2.7 item 4), and whether the joiner's
+   autosaves line up by turn with the host's. Answered 2026-12-18 (2.9): the mask no, the offset yes, the turns yes (0 and 1).
+3. The size of the fetched files on a tiny map (stats.db, digest, autosaves) against the fetch's 5 MB default. Answered 2026-12-18: the dump is
+   19.8 MB for 11 turns at key 2, so `--max-mb 64`.
+4. The digest's cost per turn on oldpc and the laptop (1.10 item 2). Key 2: 3.9; key on against off is still open.
+5. Ticket 5651: one pair session's `vpproxy.log` on both machines with 0 lines `Archive::~Archive was called` (3.8).
+
+### 3.7 Results log
+
+- 2026-12-15 21:1x EST, impl-5621, branch task-5621-two-machine-verdict @922a7820b (step 1): `tools/mp/tests` 191 passed
+  (168 + 23), 45 s.
+- 2026-12-15 21:2x EST, @448de166a (step 2): `tools/mp/tests` 198 passed, 58 s.
+- 2026-12-15 21:3x EST, @fb8286d18 (`all` on a split role, refusal, `oracles_plan`): `tools/mp/tests` 203 passed
+  (`test_twomachine.py` 36), 53 s.
+- 2026-12-15 21:5x EST, the unobeyed digest key as missing: `tools/mp/tests` 207 passed (`test_twomachine.py` 40), 57 s.
+
+### 3.8 The sync archive's `Archive::~Archive` LOUD line is a static destructor, not an EXE call (ticket 5651, 2026-12-17)
+
+- `[C, code and logs, 2026-12-17 09:3x EST, impl-5651]` The proxy's four sync archive look-alikes
+  (`proxy/src/proxy_sync_archive.cpp`, `KindState g_ks[4]`, each holding an `Archive` by value) are static objects. The C
+  runtime destroys them at the proxy's `DLL_PROCESS_DETACH` whether or not a sync check ever ran, and `~Archive` writes
+  5439's `multiplayer: LOUD: the sync archive look-alike's Archive::~Archive was called ...` once. It reaches
+  `vpproxy.log` only when the process ends with the proxy still loaded (`ExitProcess`). In that case the proxy's
+  `DllMain` does nothing (reserved not NULL) and the log is still open. hutest's host ended that way, so the line came
+  last, after the totals (0.1b9h1 take 5686, `std/hot-scratch/offline/hutest-scenarios/run-scn-loadread/vpproxy.log`,
+  08:41). That failed the four save/load scenarios (beta 9's G1b offline, #44887; again in 5686, #45848). The EXE unloads
+  the proxy with `FreeLibrary` at its exit (`../06-tooling-and-workflows/known-crash-causes.md` K24 `[C]`).
+  `DetachOnUnload` (`proxy_rt.cpp`) then closes the log before the static destructors run, so in the game the line
+  goes nowhere. A run stopped by the launchers' terminate runs no destructor at all.
+- Fix (test host only, product unchanged): `proxy/tools/hutest/hutest_host.cpp` `UnloadAsTheExe` frees the proxy
+  before `main` returns, as the EXE does. The four scenarios also require the unload line `detach: after the orderly
+  shutdown; endpoint released` (`build_hutest.py` `UNLOADED`). Offline guard: `proxy/tools/hutest/test_unload_as_exe.py`.
+- `[L]` 2026-12-17 09:45-09:47 EST, workstation, task-5651 at 3760eb447, on the 0.1b9h1 take's own build (5686
+  `std/hot/build/x64-cd49e5a2`): `hutest --scenario all` PASS (31 scenarios), the plain `hutest` PASS, `--break --no-build`
+  PASS. 0 `Archive::~Archive` lines in all 33 run folders' `vpproxy.log`. The unload line is in each of the four
+  save/load scenarios. The failing-first arm is the take's own run with main's host: the same build at 08:41 failed on
+  the four (`server/evidence/5651/gap1-summary.txt`; script `gap.sh` there). `test_unload_as_exe.py` 4/4.
+- Not done: the pair session of open item 5. It waits for the oldpc and laptop reboots and lead-5393's per-job grants.
+- What a pair session's 0 lines proves: no slot-0 call (the scalar deleting destructor) through the archive's vtable
+  during play, which is 5439's claim (`sync-archives-multiplayer.md` 3.2). The line is written once per process, so a
+  real EXE call shows it before the exit lines. It is meaningful only for a session in which a sync check arrived
+  (`GetSyncArchive` called, `mp_sync_send=1`). It says nothing about the exit itself: the line cannot reach the log on
+  either way out.
+
+### 3.9 Ten scripted turns with two sides that act differently (ticket 5750, 2026-12-18, impl-5750, account B)
+
+**What was missing before a ten-turn pair could mean anything, and what was added** `[C]`, tests in `tools/mp/tests` and, on a real Lua 5.1 state over
+a small made-up game, `server/evidence/5750/test_sanity_lua_5750.py`:
+
+- **A pair had no stats.db, whatever the switch said** `[L, the pair of 2026-12-18; C, the files]`. `statslog` set SQLITE_LOGGING to 1 in
+  `NewCustomModOptions.xml` of the installed Community Patch and reported "0 -> 1"; neither machine wrote a `stats.db`. A modpack game does not read that file:
+  its database is the Modpack Maker's dump of the whole database, `Assets/DLC/VP_MODPACK/Override/CIV5Units.xml` (23.8 MB), where
+  `<Name>SQLITE_LOGGING</Name>` is followed by `<Value>0</Value>`. The step now changes both by hash and puts both back; an instance without
+  either is refused before any change. The same holds for any custom mod option an experiment wants to change on a modpack copy.
+- **Both sides played the same turn.** `tools/mp/pair/sanity.lua` now takes the side (1 the host, 2 a joiner) and has a fixed table of choices:
+  research, production, the order in which neighbour plots are tried, the pantheon. Each turn also orders a second unit away from home.
+- **Blockers.** CONTROL_FORCEENDTURN ends a turn only when the AI is done and the blocker is none or UNITS (CvGame.cpp 3933). The `prep`
+  chunk answers production, research, policy, promotion, stacked units and a pantheon, and dismisses the notice of any other blocker. The game names the next
+  blocker only at its next update, so `prep` runs again every 2 s, at most 5 times, until nothing is left.
+- **A turn can end by itself:** `MultiplayerAutoEndTurnEnabled` = 1 in the copies' UserSettings.ini. Every chunk and the end of the turn name their
+  turn and do nothing in another one (`late=turn N`).
+- `pair.json` keeps every order and its answer of each side (`script_rows`), also of a run that ended early. "none ..." is an order that could not be given:
+  recorded, the game goes on; "error ..." ends the run (exit 15).
+- `--peers 0` lets a host play alone: a rehearsal of the clicks, the script and the collecting on one machine. It says nothing about two machines.
+- Every turn's saves: the copies keep an autosave of each turn (`TurnsBetweenAutosave` 1, `NumAutosavesKept` 999); oracle 4 judges the latest common
+  turn, `python -I -X utf8 server/evidence/5750/pairsaves_5750.py --host-job <dir> --join-job <dir> --slice <slice_5641.py>` all of them.
+
+- **What an order may assume** `[C; L, the rehearsals]`: an order given in a Lua chunk is carried out at the game's next update, after the chunk. So research cannot be
+  chosen in the chunk that founds the first city (`CvPlayerTechs::IsResearch` asks whether a city was founded, CvTechClasses.cpp 1347), and a plot another unit was
+  just sent to still looks free. `unit:CanMoveOrAttackInto` reads its options as ints: a boolean raises a Lua error. A `pcall` around a question to the
+  game must report the error, never take it for a no: every refused call now comes back as `luaerror=error ...` and stops the run.
+
+The plan and the meaning of every outcome, written before any host started: `server/evidence/5750/acceptance.txt`; results in order: `results.txt` there.
+
+**The rehearsal, one machine (laptop, VP 5.5.1, product 0.1b9h1, Tiny, LOCAL NETWORK, `--peers 0`), 2026-12-18** `[L]`: the first try ended at turn 0 on
+the two faults above; the second (job 20261218-104607-46bd) passed ten turns, 322 s from launch to the end of run_pair. A turn took 5 to 10 s from act to act,
+the turn change 1 to 2 s; the game ended the turn by itself in 7 of 10 turns, each time after the side's orders. Digest at key 2: 17 to 43 ms a turn (2,058 to
+2,073 objects, 19,607 to 24,857 variables, 0.49 to 0.72 MB hashed), dump 19.8 MB for turns 0 to 10. stats.db: 14 tables, 1,319 rows. Blockers met:
+production, research, units; policy, promotion, stacked units and pantheon did not come up in ten turns, so their answers are tried only on the made-up game.
+
+**The pair, 2026-12-18** `[L]`: oldpc (copy `tb2-551mpk`) hosting, the laptop (`tb1-551mpk`) joining, LOCAL NETWORK, VP 5.5.1, product 0.1b9h1 (DLL pin cd49e5a2), Tiny,
+digest key 2, jobs 20261218-120022-7094 and 20261218-120330-ce3f. Ten turns, both runs exit 0. Two-machine verdict exit 19, from savediff alone:
+
+| oracle | result |
+|---|---|
+| gamesigns | clean on both, 10 random checks of each of the two streams on each machine |
+| statsdb | equal, 14 tables, 1,301 rows |
+| digest | equal over turns 0 to 10; the dump of every synchronised value (19.8 MB) is the same file by SHA-256 on both |
+| savediff | turn 0 equal; turns 1 to 10 differ in what is local to each machine, all of it named below |
+
+No sign of a desync in ten early turns with these orders; not a proof (what it does not show: acceptance.txt section 6).
+
+**Which notices only one machine's save holds** `[C, the sources at cd49e5a2; L, the pair's eleven saves]`. A player's `CvNotifications` list is saved whole, but not every
+notice in it is made on every machine. Found so far, each only in the list of that machine's own (active) player:
+
+- NOTIFICATION_TECH, "choose research": `CvPlayer::foundCity` (CvPlayer.cpp 14350) and `doResearch` (44479) call `chooseTech()` only when
+  `GetID() == getActivePlayer()`. Every pair has it from turn 1's save on.
+- NOTIFICATION_CITY_TILE: VP's `NotificationPanel.lua` (EUI) adds it on `GameEvents.CityBoughtPlot` when a border grew by culture and the player is
+  `g_activePlayerID`, with `g_activePlayer:AddNotification`; its game data is the plot's index. The same file adds NOTIFICATION_PRODUCTION and
+  NOTIFICATION_CITY_GROWTH (a city above 5 citizens) for `g_activePlayer` too: expected one-sided in a longer game, not seen in ten turns.
+
+Each shifts `m_iLookupIndex` of the later notices in its list and, through its texts, every byte behind it, so savediff (2.4) calls the masked fields or the
+lengths different. With the lists cut out, all eleven turns are equal apart from `CvUnit::m_uiLastPathTurnSlice` (a copy of the update counter).
+`python -I -X utf8 server/evidence/5750/pairslots_5750.py --host-job <dir> --join-job <dir> --slice <slice_5641.py>` does this for every common turn and
+leaves anything else OPEN. It is an analysis, not the verdict. Since ticket 5764 (2026-12-18) savediff
+judges such notices by its N1 and the unit's counter by U1 (2.4): P1's eleven pairs, ten of them different before, are equal, each notice named.
+
+Digest cost at key 2 `[L]`: oldpc 9 to 17 ms a turn, the laptop 20 to 51 ms. Turns took 3 to 12 s, median 9 (host) and 11 (joiner).
+

@@ -154,6 +154,9 @@ def launch(args: List[str], desktop: Optional[str], *, env: Optional[Dict[str, s
     desktops.check_desktop(desktop, "%s (shell/tests)" % os.path.basename(str(args[0])))
     cmd = " ".join(_quote(a) for a in args)
     full_env = dict(os.environ)
+    # ticket 5961: these tests read the composite's interval lines at every stats_ms; a test of the player's period gives its
+    # own value ("" = the ini's)
+    full_env["VPSHELL_STATS_LOG_MS"] = "0"
     full_env.update(env or {})
     for k in unset:
         for have in [h for h in full_env if h.upper() == k.upper()]:

@@ -45,7 +45,9 @@
 #include "srv_lua_result.h"	// ticket 5469: the reply body of a call
 #include "srv_lua_libref.h"	// ticket 5482: kLLib, a library table by reference
 #include "srv_lua_callee.h"	// ticket 5491: the callee's kept closure
+#include "srv_lua_lean.h"	// ticket 5605: kRt_LuaCallLean, and the call and reply kRt_LuaCall shares with it
 #include "srv_options.h"	// ticket 4804: [Performance] GameEventsOneCrossing
+#include "srv_live_apply.h"	// ticket 5670: SrvRemoteLua::OneCrossingLive
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include "vp_luaraise.h"	// ticket 4804: kRtE_LuaRaise's codec
@@ -154,6 +156,7 @@ namespace
 	// ---- counters and the error list ----
 	volatile long s_lErrors = 0, s_lUnsupported = 0, s_lBadRefs = 0, s_lUnknownThreads = 0, s_lLuaCalls = 0;
 	volatile long s_lLuaSweeps = 0, s_lLuaSweepValues = 0, s_lLuaSweepStale = 0;	// ticket 5242: kRt_LuaSweep
+	volatile long s_lLuaLeanCalls = 0;	// ticket 5605: of s_lLuaCalls, those that came as kRt_LuaCallLean
 	volatile long s_lLibRef = 0, s_lLibRefBad = 0;	// ticket 5482: kLLib values decoded, of them without a library table
 	CRITICAL_SECTION s_csLog;
 	std::vector<std::string> s_errors;					// first 50 scratch Lua errors
@@ -396,6 +399,7 @@ namespace
 	struct LuaStat
 	{
 		volatile LONG64 calls, ticks, bytesIn, bytesOut, would;
+		volatile LONG64 lean;	// ticket 5605: of calls, those that came as kRt_LuaCallLean
 	};
 	// [id][row][phase unknown/open/in flight]; rows 0-2 the channels ui/core/aux, row 3 (ticket 5501) a thread that
 	// serves no channel (its scratch state's channel is 15; written with interlocked adds, reported under aux).
@@ -421,8 +425,10 @@ namespace
 	// cells of rows 0-2 are only ever written by that thread: plain adds lose nothing, and the 4-5 locked instructions
 	// per crossing are gone. A reader (WriteLuaCallTable) reads each aligned 64-bit field whole on x64, as before.
 	// Only row 3 (a thread without a channel, which Ctx logs as LOUD) can have several writers: interlocked as before.
+	// Ticket 5605: lean = the call came as kRt_LuaCallLean (counted under the same function and phase as a kRt_LuaCall
+	// of it, and in the lean column besides; a lean call never sets would).
 	void LuaStatAdd(uint32_t id, uint32_t chan, uint32_t phase, LONG64 ticks, uint32_t bytesIn, uint32_t bytesOut,
-	                bool would = false)
+	                bool would = false, bool lean = false)
 	{
 		if(id >= kLuaStatIds)
 			id = kLuaStatOver;
@@ -438,6 +444,8 @@ namespace
 			s.bytesOut = s.bytesOut + bytesOut;
 			if(would)
 				s.would = s.would + 1;
+			if(lean)
+				s.lean = s.lean + 1;
 			return;
 		}
 #endif
@@ -447,6 +455,8 @@ namespace
 		InterlockedExchangeAdd64(&s.bytesOut, bytesOut);
 		if(would)
 			InterlockedIncrement64(&s.would);
+		if(lean)
+			InterlockedIncrement64(&s.lean);
 	}
 
 	// Ticket 5501: the totals of (id, channel 0-2, phase) as proxy-lua-calls.tsv reports them: aux includes row 3 (a
@@ -460,6 +470,7 @@ namespace
 		r.bytesIn = a.bytesIn;
 		r.bytesOut = a.bytesOut;
 		r.would = a.would;
+		r.lean = a.lean;
 		if(chan == 2u)
 		{
 			const LuaStat& o = s_luaStat[id][3][phase];
@@ -468,6 +479,7 @@ namespace
 			r.bytesIn = r.bytesIn + o.bytesIn;
 			r.bytesOut = r.bytesOut + o.bytesOut;
 			r.would = r.would + o.would;
+			r.lean = r.lean + o.lean;
 		}
 		return r;
 	}
@@ -1998,21 +2010,34 @@ namespace
 	// Ticket 5491 (srv_lua_callee.h): the callee of a kRt_LuaCall or kRt_LuaSweep. A DLL function's closure kept in this
 	// state's cache is pushed as it is (no FuncOf lock, no new closure); anything else is decoded as any value, and a
 	// DLL function's new closure is kept for its next call. An unknown id still decodes to nil with its LOUD line.
+	// Ticket 5605: the kLCFunc part is PushCalleeFid, which kRt_LuaCallLean's function id takes as well.
+	void PushCalleeFid(lua_State* L, LuaCtx* ctx, uint32_t id)
+	{
+		if(SrvLuaCallee::Push(L, ctx->callees, id))
+			return;
+		const FuncDesc d = FuncOf(id);  // as DecodeValue's kLCFunc
+		if(d.f)
+			PushFunc(L, d);
+		else
+		{
+			InterlockedIncrement(&s_lBadRefs);
+			SrvLog("remote: LOUD: unknown C function id (nil)");
+			lua_pushnil(L);
+		}
+		SrvLuaCallee::Keep(L, ctx->callees, id);  // nothing kept for a nil
+	}
 	void DecodeCallee(lua_State* L, vpipc::Reader& args, LuaCtx* ctx)
 	{
 		vpipc::Reader peek = args;
 		if(peek.u32() == vpw::kLCFunc)
 		{
 			const uint32_t id = peek.u32();
-			if(peek.ok() && SrvLuaCallee::Push(L, ctx->callees, id))
+			if(peek.ok())
 			{
 				args = peek;
+				PushCalleeFid(L, ctx, id);
 				return;
 			}
-			DecodeValue(L, args, ctx, 0, 0);
-			if(peek.ok())
-				SrvLuaCallee::Keep(L, ctx->callees, id);
-			return;
 		}
 		DecodeValue(L, args, ctx, 0, 0);
 	}
@@ -2444,12 +2469,16 @@ namespace
 	// The DLL reads an args object only in DeferHook (CvLuaSupport.cpp, city capture), before any raise: the first
 	// getter materialises the EXE's object the old way (generated CreateArgs and pushes) and everything of that object
 	// goes the old way from then on, so the deferral sees exactly what the EXE answers.
-	// Statics (the two-thread hazard, design section 4): s_iOneCrossing (read once, then read-only), the raise table
-	// (own SRW lock, never held across a crossing), interlocked counters. A LocalArgs belongs to the DLL's
-	// CvLuaArgsHandle that made it, as the EXE's object does today.
+	// Statics (the two-thread hazard, design section 4): s_iOneCrossing (read once, then changed only by OneCrossingLive
+	// between raises, ticket 5670), the raise table (own SRW lock, never held across a crossing), interlocked counters.
+	// A LocalArgs belongs to the DLL's CvLuaArgsHandle that made it, as the EXE's object does today.
 	volatile long s_iOneCrossing = -1;	// -1 not read yet, 0 off, 1 on
 	volatile long s_lRaiseOne = 0, s_lRaiseOld = 0, s_lMaterialised = 0, s_lReraise = 0, s_lNoArgs = 0;
 	volatile long s_uProxyBridge = -1;	// the proxy's Lua bridge version from kRt_LuaRegister (-1: none seen, 0: none sent)
+	// Ticket 5670 (live options): the args objects alive of each way. s_iOneCrossing changes only while both are 0, so an
+	// object is always destroyed and raised the way it was made (OneCrossingLive below).
+	volatile long s_lLocalLive = 0;		// LocalArgs (the one-crossing way)
+	volatile long s_lRemoteLive = 0;	// the EXE's objects made by the old way's CreateArgs below
 
 	bool OneCrossing()
 	{
@@ -2468,12 +2497,17 @@ namespace
 	// The first raise of each event that had levels left to give back is logged: the DLL gives back one level itself.
 	SRWLOCK s_lockLent = SRWLOCK_INIT;
 	std::set<std::string> s_lentNames;
+	// Ticket 5792: it also writes the raise into the wait note, which the proxy's error report quotes when no answer comes.
 	struct CoreLockLent
 	{
 		int m_iBase;
+		vpwn::Slot* m_pSlot;
+		vpwn::Raise m_outer;
 		explicit CoreLockLent(const char* szName)
 		{
 			const int n = SrvRemote::CoreLockLend(m_iBase);
+			m_pSlot = SrvRemote::WaitNoteSlot();
+			vpwn::BeginRaise(m_pSlot, SrvRemote::WaitNoteThread(), szName, (uint32_t)(m_iBase + n), GetTickCount(), &m_outer);
 			if(n <= 0)
 				return;
 			AcquireSRWLockExclusive(&s_lockLent);
@@ -2483,7 +2517,12 @@ namespace
 				SrvLog("remote: GameEvents.%s raised on channel %d with %d more level(s) of the game-core lock held: given "
 				       "back for the raise (ticket 5787)", szName ? szName : "", SrvRemote::ThreadChannel(), n);
 		}
-		~CoreLockLent() { SrvRemote::CoreLockTake(m_iBase); }
+		~CoreLockLent()
+		{
+			vpwn::Answered(m_pSlot);
+			SrvRemote::CoreLockTake(m_iBase);
+			vpwn::EndRaise(m_pSlot, SrvRemote::WaitNoteThread(), m_outer);
+		}
 	private:
 		CoreLockLent(const CoreLockLent&);
 		CoreLockLent& operator=(const CoreLockLent&);
@@ -2544,8 +2583,13 @@ namespace
 		{
 			if(bReserve && uReserve <= vplr::kMaxArgs)
 				m_v.reserve(uReserve);
+			InterlockedIncrement(&s_lLocalLive);   // ticket 5670
 		}
-		~LocalArgs() { m_magic = 0; }
+		~LocalArgs()
+		{
+			m_magic = 0;
+			InterlockedDecrement(&s_lLocalLive);   // ticket 5670
+		}
 
 		unsigned int Push(bool b) override
 		{
@@ -2661,14 +2705,24 @@ namespace
 		ICvEngineScriptSystemArgs1* CreateArgs() override
 		{
 			if(!OneCrossing())
-				return RemoteGen_ICvEngineScriptSystem1::CreateArgs();
+			{
+				ICvEngineScriptSystemArgs1* p = RemoteGen_ICvEngineScriptSystem1::CreateArgs();
+				if(p)
+					InterlockedIncrement(&s_lRemoteLive);   // ticket 5670
+				return p;
+			}
 			SrvRemote::NoteEngineCall();	// an engine method answered here (D30 conditions 2, 4), as issue 2801 does
 			return new LocalArgs(this, false, 0);
 		}
 		ICvEngineScriptSystemArgs1* CreateArgs(unsigned int uiReserve) override
 		{
 			if(!OneCrossing())
-				return RemoteGen_ICvEngineScriptSystem1::CreateArgs(uiReserve);
+			{
+				ICvEngineScriptSystemArgs1* p = RemoteGen_ICvEngineScriptSystem1::CreateArgs(uiReserve);
+				if(p)
+					InterlockedIncrement(&s_lRemoteLive);   // ticket 5670
+				return p;
+			}
 			SrvRemote::NoteEngineCall();
 			return new LocalArgs(this, true, uiReserve);
 		}
@@ -2677,6 +2731,8 @@ namespace
 			LocalArgs* la = AsLocal(pArgs);
 			if(!la)
 			{
+				if(pArgs && InterlockedDecrement(&s_lRemoteLive) < 0)
+					InterlockedExchange(&s_lRemoteLive, 0);   // ticket 5670: an object not counted (never below 0)
 				RemoteGen_ICvEngineScriptSystem1::DestroyArgs(pArgs);
 				return;
 			}
@@ -2977,6 +3033,41 @@ namespace
 
 void* SrvPatchImport(HMODULE hModule, const char* szDll, const char* szFunc, void* pHook);	// srv_remote_db.cpp
 
+namespace SrvRemoteLua
+{
+// Ticket 5670 (live options, part S; srv_live_apply.h): [Performance] GameEventsOneCrossing changed in a running game. The
+// DLL's thread at the safe point before ICvGame1::Update. The raise path is switched only while no args object of either
+// way is alive (between raises, live-options.md 2.3), so every object is raised and destroyed the way it was made; from
+// the next CreateArgs on, every raise goes the new way, as in a game started with that value. Returns 0 switched, 1 not
+// possible in this session (on with a proxy that sent no Lua bridge version: it cannot serve kRtE_LuaRaise, the start
+// with 1 would stop with lua_bridge_version), 2 not now (an object alive: the caller tries again at the next safe point).
+int OneCrossingLive(int value, std::string* what)
+{
+	const long v = value ? 1 : 0;
+	const long nLocal = s_lLocalLive, nRemote = s_lRemoteLive;
+	char sz[400];
+	if(nLocal != 0 || nRemote != 0)
+	{
+		sprintf_s(sz, "%ld args object(s) of the one-crossing way and %ld of the old way are alive (a raise is being made)",
+		          nLocal, nRemote);
+		*what = sz;
+		return 2;
+	}
+	if(v == 1 && s_uProxyBridge == 0)
+	{
+		*what = "the proxy sent no Lua bridge version (a proxy older than kRtE_LuaRaise cannot serve a raise in one crossing); "
+		        "every raise keeps the old way until the next start";
+		return 1;
+	}
+	const long before = InterlockedExchange(&s_iOneCrossing, v);
+	sprintf_s(sz, "%s from the next raise (was %s; no args object alive)",
+	          v ? "a GameEvents raise crosses once (kRtE_LuaRaise)" : "every GameEvents raise crosses n + 3 times (the old way)",
+	          before == 1 ? "on" : (before == 0 ? "off" : "not read yet"));
+	*what = sz;
+	return 0;
+}
+}  // namespace SrvRemoteLua
+
 // After kRt_Boot loaded the DLL (issue 2504): the DLL's luaL_loadstring import slot (its x64 image only).
 void SrvLuaInstall(HMODULE hDll)
 {
@@ -3010,24 +3101,50 @@ namespace
 	struct LuaCallRec
 	{
 		uint32_t statId, chan;
-		const uint8_t* args;  // at the nargs word, after the callee
+		const uint8_t* args;  // at the nargs word, after the callee (ticket 5605, lean: at the word, after the fid)
 		uint32_t len;
+		bool lean;            // ticket 5605: kRt_LuaCallLean's record (vp_lualean.h slots, not the value codec)
 		LuaCallRec* prev;
 	};
 	__declspec(thread) LuaCallRec* t_pLuaCall = NULL;
 	struct LuaCallScope
 	{
 		LuaCallRec rec;
-		LuaCallScope(uint32_t statId, uint32_t chan, const uint8_t* p, uint32_t n)
+		LuaCallScope(uint32_t statId, uint32_t chan, const uint8_t* p, uint32_t n, bool lean = false)
 		{
 			rec.statId = statId;
 			rec.chan = chan;
 			rec.args = p;
 			rec.len = n;
+			rec.lean = lean;
 			rec.prev = t_pLuaCall;
 			t_pLuaCall = &rec;
 		}
 		~LuaCallScope() { t_pLuaCall = rec.prev; }
+	};
+
+	// Ticket 5605: the parts of a DLL Lua call that need the server, for SrvLuaLean::PushSlots and CallAndReply
+	// (srv_lua_lean.h), shared by kRt_LuaCall and kRt_LuaCallLean. fid: the callee's function id (0 for kLSRef).
+	struct LuaCallHost
+	{
+		LuaCtx* ctx;
+		uint32_t fid;
+		ResultEnc enc;
+		LuaCallHost(LuaCtx* c, uint32_t f) : ctx(c), fid(f), enc(c, f) {}
+		void PushInstance(lua_State* L, const std::string& name, void* p)  // as DecodeValue's kLInstance
+		{
+			if(!DecodeMaster(L, ctx, name, p))  // issue 0314: master's form first
+				::PushInstance(L, ctx, name, p);
+		}
+		bool Stale(lua_State*, int first, int last) { return StaleArgs(ctx, first, last, fid, NULL); }  // ticket 0576
+		int PCall(lua_State* L, int n)  // ticket 0879: the Modpack Maker's calls run with the game folder as the working folder
+		{
+			return IsGameFolderFid(fid) ? GameFolderPCall(L, n, fid) : LuaPCall(L, n, LUA_MULTRET);
+		}
+		void Flush() { FlushReleases(); }
+		void Error(const std::string& msg) { CountError("kRt_LuaCall", msg.c_str()); }
+		SrvLuaResult::Encoder& Enc() { return enc; }
+		void Refused(const SrvLuaResult::Refusal& r) { CountResultRefused("kRt_LuaCall", enc.name, r); }
 	};
 
 	// Ticket 5242: each value of a kRt_LuaSweep encoded as kRt_LuaCall's RETURN would be (status, results or the message),
@@ -3166,9 +3283,25 @@ std::string LuaCallText()
 	}
 	vpipc::Reader r;
 	r.reset(rec->args, rec->len);
-	const uint32_t n = r.u32() & 0x1FFFFFFFu;
+	const uint32_t n = r.u32() & (rec->lean ? vpll::kArgcMask : 0x1FFFFFFFu);
 	std::string args;
-	for(uint32_t i = 0; i < n && i < 8 && r.ok(); ++i)
+	for(uint32_t i = 0; rec->lean && i < n && 4u + 16u * (i + 1u) <= rec->len; ++i)
+	{
+		// Ticket 5605: a lean record's slots (checked by vpll::GetRequest before the scope began)
+		vpll::Slot s;
+		memcpy(&s, rec->args + 4 + 16 * i, 16);
+		char sz[64];
+		switch(s.tag)
+		{
+		case vpll::kSlNil: strcpy_s(sz, "nil"); break;
+		case vpll::kSlFalse: strcpy_s(sz, "false"); break;
+		case vpll::kSlTrue: strcpy_s(sz, "true"); break;
+		case vpll::kSlNumber: sprintf_s(sz, "%.15g", vpll::SlotDouble(s)); break;
+		default: sprintf_s(sz, "a %s object", vpll::TypeName(s.type) ? vpll::TypeName(s.type) : "?"); break;
+		}
+		args += (i ? ", " : "") + std::string(sz);
+	}
+	for(uint32_t i = 0; !rec->lean && i < n && i < 8 && r.ok(); ++i)
 	{
 		std::string v;
 		if(!DescribeValue(r, 0, &v))
@@ -3191,6 +3324,7 @@ std::string LuaCallText()
 }
 
 long LuaScratchErrors() { return s_lErrors; }
+const volatile long* LuaCallsCounter() { return &s_lLuaCalls; }  // ticket 5604
 
 void WriteLuaCallTable(FILE* report);  // issue 2805, below
 void WriteRaiseTable(FILE* report);    // ticket 4804, below
@@ -3200,6 +3334,8 @@ void LuaReport(FILE* f)
 	EnterCriticalSection(&s_csLog);
 	fprintf(f, "Lua: %ld kRt_LuaCall, %ld scratch Lua errors, %ld values that could not cross, %ld bad references, "
 	           "%ld unknown scratch threads\n", s_lLuaCalls, s_lErrors, s_lUnsupported, s_lBadRefs, s_lUnknownThreads);
+	fprintf(f, "Lua: %ld kRt_LuaCallLean (ticket 5605: of the kRt_LuaCall above, those that came as the lean record)\n",
+	        s_lLuaLeanCalls);
 	fprintf(f, "Lua: %ld library tables by reference (kLLib, ticket 5482), %ld of them with no such table (empty table, "
 	           "LOUD)\n", s_lLibRef, s_lLibRefBad);
 	fprintf(f, "Lua: %ld results over the result bound of %u bytes (ticket 5469; the script got a Lua error), from %u "
@@ -3291,7 +3427,8 @@ void WriteRaiseTable(FILE* report)
 // seconds (the server's handler time: decode, the DLL's C function, encode; the round trip adds the transit of
 // kRt_LuaCall, proxy-calls.tsv against vpproxy-calls.tsv), bytes_in, bytes_out, us_per_call, would_hit (calls the
 // proxy marked: with lua_mirror=0 the UI-Lua mirror would have answered them; with lua_mirror=1 and local_verify=1 they
-// are the verifying reads of mirror hits; the hits themselves never reach the server).
+// are the verifying reads of mirror hits; the hits themselves never reach the server), lean_calls (ticket 5605: of the
+// row's calls, those that came as kRt_LuaCallLean; tools read the columns by name).
 void WriteLuaCallTable(FILE* report)
 {
 	LARGE_INTEGER fq;
@@ -3301,6 +3438,7 @@ void WriteLuaCallTable(FILE* report)
 	{
 		LONG64 calls, ticks, bin, bout, would;
 		uint32_t id, chan, phase;
+		LONG64 lean;	// ticket 5605
 	};
 	std::vector<Row> rows;
 	LONG64 total = 0, byPhase[3] = {};
@@ -3311,7 +3449,7 @@ void WriteLuaCallTable(FILE* report)
 				const LuaStat s = LuaStatRead(id, c, p);  // ticket 5501: aux with row 3
 				if(!s.calls)
 					continue;
-				Row r = {s.calls, s.ticks, s.bytesIn, s.bytesOut, s.would, id, c, p};
+				Row r = {s.calls, s.ticks, s.bytesIn, s.bytesOut, s.would, id, c, p, s.lean};
 				rows.push_back(r);
 				total += s.calls;
 				byPhase[p] += s.calls;
@@ -3330,7 +3468,8 @@ void WriteLuaCallTable(FILE* report)
 	}
 	static const char* const kChan[3] = {"ui", "core", "aux"};
 	static const char* const kPhase[3] = {"unknown", "open", "in_flight"};
-	fprintf(f, "function\tid\taliases\tchannel\tphase\tcalls\tseconds\tbytes_in\tbytes_out\tus_per_call\twould_hit\n");
+	fprintf(f, "function\tid\taliases\tchannel\tphase\tcalls\tseconds\tbytes_in\tbytes_out\tus_per_call\twould_hit\t"
+	           "lean_calls\n");
 	AcquireSRWLockShared(&s_lockF);
 	for(size_t i = 0; i < rows.size(); ++i)
 	{
@@ -3355,9 +3494,9 @@ void WriteLuaCallTable(FILE* report)
 			name = nm;
 		}
 		const double sec = (double)r.ticks / freq;
-		fprintf(f, "%s\t%u\t%u\t%s\t%s\t%lld\t%.6f\t%lld\t%lld\t%.3f\t%lld\n", name.c_str(), r.id, aliases, kChan[r.chan],
-		        kPhase[r.phase], (long long)r.calls, sec, (long long)r.bin, (long long)r.bout,
-		        r.calls ? sec * 1e6 / (double)r.calls : 0.0, (long long)r.would);
+		fprintf(f, "%s\t%u\t%u\t%s\t%s\t%lld\t%.6f\t%lld\t%lld\t%.3f\t%lld\t%lld\n", name.c_str(), r.id, aliases,
+		        kChan[r.chan], kPhase[r.phase], (long long)r.calls, sec, (long long)r.bin, (long long)r.bout,
+		        r.calls ? sec * 1e6 / (double)r.calls : 0.0, (long long)r.would, (long long)r.lean);
 	}
 	ReleaseSRWLockShared(&s_lockF);
 	fclose(f);
@@ -3391,6 +3530,38 @@ void WriteLuaCallTable(FILE* report)
 	fprintf(report, "Lua function names (issue 0313): %zu names (%zu of closures of the DLL's wrapper, %zu of them aux methods "
 	                "(ticket 5348); wrapper %s) written to %s\n", nNames, nWrapped, nAux, s_wrapper ? "learnt" : "none",
 	        npath.c_str());
+}
+
+// Ticket 5605: kRt_LuaCallLean (proxy/include/vp_lualean.h; research/03-dll-engine-boundary/ipc-design-and-measurements.md
+// 8.7), called by srv_rt.cpp OnCall before HandleRt's switch, inside the same LockSync, budget frame, served and
+// generation scopes and Count as every call. The callee as DecodeCallee takes a kLCFunc, the slots pushed directly
+// (srv_lua_lean.h PushSlots), then the same stale check, protected call, release flush and reply as kRt_LuaCall
+// (CallAndReply, lean), counted under the function and phase a kRt_LuaCall of it would have, and as lean.
+bool HandleLuaCallLean(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
+{
+	LARGE_INTEGER q0;
+	QueryPerformanceCounter(&q0);
+	const uint32_t bytesIn = args.remaining();
+	uint32_t fid = 0, word = 0, argc = 0;
+	vpll::Slot slots[vpll::kMaxSlots];
+	if(!vpll::GetRequest(args.cursor(), bytesIn, fid, word, slots, argc))
+		return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_LuaCallLean: bad arguments");
+	InterlockedIncrement(&s_lLuaCalls);
+	InterlockedIncrement(&s_lLuaLeanCalls);
+	const uint32_t statId = fid != 0 && fid < kLuaStatIndex ? fid : kLuaStatOver;  // as kRt_LuaCall's kLCFunc
+	LuaCtx* ctx = RegisteredCtx();
+	lua_State* L = ctx->L;
+	const int top = lua_gettop(L);
+	lua_checkstack(L, 64);
+	PushCalleeFid(L, ctx, fid);  // ticket 5491's cache, FuncOf on a miss, the LOUD line for an unknown id
+	const LuaCallScope luaCallScope(statId, ctx->chan, args.cursor() + 4, bytesIn - 4, true);  // ticket 0422
+	LuaCallHost host(ctx, fid);
+	SrvLuaLean::PushSlots(L, slots, argc, host);
+	SrvLuaLean::CallAndReply(L, top, (int)argc, true, ret, host);
+	LARGE_INTEGER q1;
+	QueryPerformanceCounter(&q1);
+	LuaStatAdd(statId, ctx->chan, vpll::WordPhase(word), q1.QuadPart - q0.QuadPart, bytesIn, ret.size(), false, true);
+	return true;
 }
 
 bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
@@ -3674,38 +3845,12 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 			lua_settop(L, top);
 			return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_LuaCall: bad arguments");
 		}
-		// Ticket 0576: a Unit or City instance whose DLL object is gone never reaches the DLL: the script gets nil.
-		if(n && StaleArgs(ctx, top + 2, top + 1 + (int)n, calleeFid, NULL))
-		{
-			lua_settop(L, top);
-			FlushReleases();
-			ret.u32(0);
-			ret.u32(1);
-			ret.u32(vpw::kLNil);
-			LARGE_INTEGER qs;
-			QueryPerformanceCounter(&qs);
-			LuaStatAdd(statId, ctx->chan, phase, qs.QuadPart - q0.QuadPart, bytesIn, ret.size(), would);
-			return true;
-		}
-		// Ticket 0879: the Modpack Maker's calls run with the game folder as the working folder (GameFolderPCall).
-		const int rc = IsGameFolderFid(calleeFid) ? GameFolderPCall(L, (int)n, calleeFid) : LuaPCall(L, (int)n, LUA_MULTRET);
-		FlushReleases();
-		if(rc != 0)
-		{
-			const std::string msg = lua_tostring(L, -1) ? lua_tostring(L, -1) : "(non-string error)";
-			CountError("kRt_LuaCall", msg.c_str());
-			ret.u32(1);
-			vpipc::write_string(ret, msg);
-		}
-		else
-		{
-			// Ticket 5469: a result table over the result bound answers a named Lua error, never a nil.
-			ResultEnc enc(ctx, calleeFid);
-			SrvLuaResult::Refusal refusal;
-			if(!SrvLuaResult::Write(L, top + 1, lua_gettop(L) - top, ret, enc, SrvLuaResult::ResultBound(), NULL, &refusal))
-				CountResultRefused("kRt_LuaCall", enc.name, refusal);
-		}
-		lua_settop(L, top);
+		// Ticket 5605 (srv_lua_lean.h CallAndReply, shared with kRt_LuaCallLean): ticket 0576's stale check (a Unit or
+		// City instance whose DLL object is gone never reaches the DLL: the script gets nil), ticket 0879's game folder
+		// for the Modpack Maker's calls, the protected call, the release flush, and the reply (ticket 5469: a result
+		// table over the result bound answers a named Lua error, never a nil).
+		LuaCallHost host(ctx, calleeFid);
+		SrvLuaLean::CallAndReply(L, top, (int)n, false, ret, host);
 		LARGE_INTEGER q1;
 		QueryPerformanceCounter(&q1);
 		LuaStatAdd(statId, ctx->chan, phase, q1.QuadPart - q0.QuadPart, bytesIn, ret.size(), would);

@@ -495,7 +495,12 @@ counted); M4 the watcher applies the mask only at every third poll: `shell_unit`
 **Still timed (not changed here) [I].** `test_pacing_falls_back_when_publishing_stops_and_returns_when_it_resumes`
 (`waits_fallback > 200`, draw rates within 0.75 of the cameras written) and `test_frames_per_camera_and_depth_stamp`
 (0188: drawn 17 < 25 in 6 s) are of the same kind and can fail the same way; they did not fail in the 2 x 9 load-suite
-runs of the series. `water/test_water_host.py` under ASan [L, 2026-11-15]: 2 of 7 failed in the branch's ASan suite run,
+runs of the series. **The first of them measured (ticket 5858, 2026-12-20) [C]:** it failed once in a run of 293 tests on the
+shared workstation (54 of 80 frames drawn in the stopped phase, 42 in the resumed one, 60 wanted; the load was not recorded).
+Then 8 runs on that build (with 5801) and 8 on the one before 5801, in turn, the machine at 42 to 66 % CPU: all 16 passed, 80
+of 80 while publishing and after the resume, 74 to 79 of 80 while stopped, the same on both builds. So no build is worse;
+that the one failure was load stays [I], and 8 runs do not exclude a rare fault. Tool: `server/evidence/5858/pacing_5858.py`
+(prints frames and CPU of each run). `water/test_water_host.py` under ASan [L, 2026-11-15]: 2 of 7 failed in the branch's ASan suite run,
 3 of 7 run alone, and **4 of 7 on main's sources and ASan build** (control, 12:38-12:42): the fog waits 10 s for the
 feed's plot table after the first frame and draws no frame until then ("fog of war: no plot table from the feed 10000 ms
 after the first frame of the map ... no frame is drawn", D118 / D125), and the test hosts' fixed 20-25 s runs leave too

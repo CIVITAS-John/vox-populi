@@ -7,7 +7,7 @@ names, for both releases. Own code (GPL-3.0-or-later), impl-5158, 2026-12-03.
 
 Not `python -I`: lupa (the Lua 5.1 VM for Python, a test dependency since issue 0146) is in the user site; a missing
 lupa is a failure, not a skip. The release tests read Vox Populi's files from the Community-Patch-DLL clone
-(C5_VP_CLONE, default ~/Documents/GitHub/Community-Patch-DLL), read only; a missing clone or tag is a failure too.
+(C5_VP_CLONE, no default since ticket 5625), read only; a missing clone or tag is a failure too.
 
 What the Lua test proves: DB.CreateQuery's query is a stand-in whose iterator steps a pretend statement (open after a
 row, finished when the iterator answers nil, as the game's binding resets a statement that reached its end; the binding
@@ -33,7 +33,7 @@ sys.path.insert(0, str(INST))
 import vp_own_fixes  # noqa: E402
 import vp_lua_fixes  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 FIXES = [f for f in vp_own_fixes.OWN_FIXES if f['id'] == 'eui-traits-query']
 FIX = FIXES[0]
 (OLD, NEW), = FIX['edits']

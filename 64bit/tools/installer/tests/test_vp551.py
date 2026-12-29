@@ -4,7 +4,7 @@ committed version table and the REAL 32-bit DLLs of Release-5.4.8, Release-5.5 a
     python -I perf/quietlock/quietlock.py run --who <id> --what "installer tests" -- ^
         python -I -X utf8 tools/installer/tests/test_vp551.py [-v]
 
-    C5_VP_CLONE          the Community-Patch-DLL clone (default: build_installer.py's --vp-clone default); the tests
+    C5_VP_CLONE          the Community-Patch-DLL clone (no default since ticket 5625); the tests
                          skip without a clone that holds the tags Release-5.4.8, Release-5.5 and Release-5.5.1
     C5_KEEP_SCRATCH=1    keep the scratch folder (its path is printed) for a failure's logs.
 
@@ -39,7 +39,7 @@ sys.path.insert(0, str(INST))
 import vpui_check  # noqa: E402
 
 SCRATCH = Path('C:/c5-64bit-work/5384/tests')
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 V548, V55, V551 = 'Release-5.4.8', 'Release-5.5', 'Release-5.5.1'
 LINK = ti.LINK + V551
 CP = ti.CP
@@ -165,13 +165,17 @@ class VersionCheck551Tests(unittest.TestCase):
                           ('(2) Vox Populi', 'LUA/LoadScreen.xml', None),                            # ticket 5535
                           ('(2) Vox Populi', 'Core Files/Overrides/MilitaryOverview.lua', None),
                           ('(4a) Squads for VP', 'UI/Squads.lua', None),
-                          ('(3a) VP - EUI Compatibility Files', 'LUA/UnitPanel.lua', 'unitpanel-sort+unitpanel-actions'),
+                          ('(3a) VP - EUI Compatibility Files', 'LUA/UnitPanel.lua',
+                           'unitpanel-sort+unitpanel-actions+seat-unit-grid'),                       # ticket 5767
                           ('UI_bc1', 'GameSetup/PopulateUniques.lua', 'eui-traits-query'),
                           ('(1) Community Patch', 'Core Files/Overrides/TechPanel.lua', 'techpanel-hidden'),   # 5415
                           # ticket 5476 (D411): Highlight Building Bonuses on by default, its warning gone
-                          ('(3a) VP - EUI Compatibility Files', 'LUA/CityView.lua', 'highlight-bonuses-cityview'),
+                          ('(3a) VP - EUI Compatibility Files', 'LUA/CityView.lua',
+                           'highlight-bonuses-cityview+eui-courthouse'),                             # ticket 6022
                           ('UI_bc1', 'Options/OptionsMenu.lua', 'highlight-bonuses-options'),
-                          ('VPUI Text', 'VPUI_tips_en_us.xml', 'highlight-bonuses-text')])
+                          ('VPUI Text', 'VPUI_tips_en_us.xml', 'highlight-bonuses-text'),
+                          # ticket 5767: the resource icons after a change of the player
+                          ('(1) Community Patch', 'Core Files/Overrides/YieldIconManager.lua', 'seat-resource-icons')])
         left ={(f['mod'], f['path']): f['why'] for f in vf['left']}
         # ticket 5575: the two map-generation files are #13759's rows (were its DROPPED `left` rows)
         self.assertEqual(sorted(left), [('-', '.luacheckrc')])
@@ -189,7 +193,9 @@ class VersionCheck551Tests(unittest.TestCase):
         self.assertIn('the research panel refreshed when it is shown, not while it is hidden', inc)   # ticket 5415
         # ticket 5476: a text file among them: 'files', not 'Lua files', in the page and the notice
         self.assertIn('the tooltip of Highlight Building Bonuses without its crash warning', inc)
-        self.assertIn('up to 12 files of Vox Populi 5.5.1', inc)   # ticket 5535: 7 + 3; ticket 5575: + 2
+        self.assertIn('up to 13 files of Vox Populi 5.5.1', inc)   # ticket 5535: 7 + 3; ticket 5575: + 2; 5767: + 1
+        self.assertIn('the resource icons of the new player after observer mode', inc)   # ticket 5767
+        self.assertIn("the Courthouse sold and hidden like any other building in EUI''s City View", inc)   # ticket 6022
         self.assertIn('slow map generation', inc)   # ticket 5575: #13759's words in the box
         # ticket 5535: the two fixes named in the box's words, their author in the notice, 'files' (one is .xml)
         self.assertIn("the Military Overview''s and the Squads list''s missing units", inc)
@@ -209,6 +215,8 @@ class VersionCheck551Tests(unittest.TestCase):
         self.assertIn('(4a) Squads for VP\\UI\\Squads.lua: upstream commit d092acf0873e2b037165e86e6ef8b325c4f29045 '
                       '(pull request #13840 by JohnsterID)', notice)
         self.assertIn('other than the fixed files named below', notice)
+        # ticket 6022: whose change the Courthouse's is
+        self.assertIn("(the change of Vox Populi's pull request #13932 by JohnsterID)", notice)
         self.assertNotIn('which leaves what the game shows and does as it was', notice)
         self.assertIn("VPUI Text\\VPUI_tips_en_us.xml: Vox Populi 5.5.1's file (Release-5.5.1) changed by this patch",
                       notice)

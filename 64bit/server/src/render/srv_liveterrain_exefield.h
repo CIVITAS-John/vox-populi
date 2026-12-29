@@ -16,7 +16,7 @@
 //   1. reads the GridHeightmap object (0xC8 bytes) and checks it: ready, the field's size equal to the server's field
 //      (`before`), tile counts, both layers' pointers non-null and the pool sizes within their capacity;
 //   2. checks every rectangle (inside the field, arrays of w * h) and every touched tile's directory entry in both layers
-//      (pooled, index inside the pool; a constant tile is refused);
+//      (in the pool with its index inside it, or packed: state 1, every texel is the entry's value, no pool block);
 //   3. checks every touched run of pool tiles (the reads and, a subset of them, the writes): inside its layer's pool
 //      [ptrHigh + pool, + poolSize * tileBytes) and outside the EXE's image [exeBase, exeBase + exeImageSize) (an image
 //      size of 0 is refused); then with VirtualQueryEx: committed, MEM_PRIVATE, protect exactly PAGE_READWRITE (no
@@ -32,6 +32,15 @@
 //      this module (a test scans the source). Then reads every written run back and re-reads the object: a failed write
 //      or read-back restores the runs written so far from step 4's copies (rollback); a changed object (a load began)
 //      is never written into again.
+// Packed blocks (ticket 5780, [Memory] PackTerrain; research/03-dll-engine-boundary/upstream-13810-terrain-memory.md
+// section 9; the packed form and its handling after JohnsterID's pull request #13810 to Vox-Populi). A packed block whose
+// new content is one value again keeps its form: only its entry is written. Otherwise it takes one of the spare blocks the
+// proxy left in the pool (proxy/include/vp_terrainspare.h): the texels are written into the spare and read back, then the
+// entry is changed to name it, so that no reader in the EXE meets a block that is not there. So does a packed kind block
+// whose heights let the EXE's marsh stamp in for the first time. The pool's counters are never written. Too few spares
+// refuse the window before any write. An entry never goes from a pool block to a packed value, not in a roll back either
+// (a reader between its two loads would use the value as an index): such a block keeps its place in the pool, with its old
+// content. Also, and the EXE's marsh stamp may grow the kind pool's size during a call.
 // A refusal or failure writes nothing (or rolls back what it wrote) and returns a LOUD line (D118); the caller then
 // treats the change as "wait for reload" and does not draw it either, so the server's picture and the EXE's field never
 // disagree.
@@ -131,6 +140,8 @@ struct ExeFieldResult
 	uint32_t tiles = 0;              // 16 x 16 tiles the window touches
 	uint32_t writes = 0;             // writes made (rollback writes included)
 	uint32_t regionChecks = 0;       // VirtualQueryEx calls
+	uint32_t unpacked[2] = {0, 0};   // packed blocks (heights, kinds) that got a spare pool block (ticket 5780)
+	uint32_t sparesLeft[2] = {0, 0}; // pool blocks no entry names after that (only set when unpacked[l] > 0)
 	double ms = 0;
 	double msPrepare = 0, msWrite = 0;   // from the start to the first write; the writes (the rest is the read-back)
 	std::string line;               // one log line; starts with "LOUD: " unless status == Written

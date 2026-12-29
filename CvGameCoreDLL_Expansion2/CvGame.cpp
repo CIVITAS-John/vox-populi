@@ -6447,6 +6447,7 @@ void CvGame::setActivePlayer(PlayerTypes eNewValue, bool bForceHotSeat, bool bAu
 	PlayerTypes eOldActivePlayer = getActivePlayer();
 	if(eOldActivePlayer != eNewValue)
 	{
+		const TeamTypes eOldActiveTeam = getActiveTeam();
 		int iActiveNetId = ((NO_PLAYER != eOldActivePlayer) ? GET_PLAYER(eOldActivePlayer).getNetID() : -1);
 		CvPreGame::setActivePlayer(eNewValue);
 		gDLL->GameplayActivePlayerChanged(eNewValue);
@@ -6490,6 +6491,12 @@ void CvGame::setActivePlayer(PlayerTypes eNewValue, bool bForceHotSeat, bool bAu
 			// Messages will be sent out by the updating of the fog and they do not indicate
 			// the player the update is for, so listeners will want to get the player change message first
 			gDLL->PublishActivePlayer(eNewValue, eOldActivePlayer);
+
+			// the EXE holds one bridge flag and one bridge style, the active team's, and asks for them only when a game is loaded:
+			// tell it when another team becomes the active one, as CvTeam::changeBridgeBuildingCount does when the team learns it
+			const TeamTypes eActiveTeam = getActiveTeam();
+			if (eActiveTeam != NO_TEAM && eActiveTeam != eOldActiveTeam && GET_TEAM(eActiveTeam).isBridgeBuilding())
+				gDLL->GameplayBridgeChanged(true, (GET_TEAM(eActiveTeam).GetCurrentEra() >= GD_INT_GET(LAST_BRIDGE_ART_ERA)) ? 1 : 0);
 
 			// the EXE's trade route overlay holds only the active player's routes
 			if (m_pGameTrade != NULL)
@@ -13862,15 +13869,11 @@ CombatPredictionTypes CvGame::GetCombatPrediction(const CvUnit* pAttackingUnit, 
 	CvPlot* pFromPlot = pAttackingUnit->plot();
 	CvPlot* pToPlot = pDefendingUnit->plot();
 
-	CvUnit* pTest = GET_PLAYER(pAttackingUnit->getOwner()).getUnit(pAttackingUnit->GetID());
-
-	if (pTest->GeneratePath(pToPlot, CvUnit::MOVEFLAG_APPROX_TARGET_RING1))
-	{
-		//this  must be the same moveflags as above so we can reuse the path next turn
-		CvPlot* pEnd = pTest->GetPathLastPlot();
-		if (pEnd)
-			pFromPlot = pEnd;
-	}
+	//no caching! the UI asks this for any enemy under the mouse pointer, the unit may have a queued move which needs its own path
+	SPathFinderUserData data(pAttackingUnit, CvUnit::MOVEFLAG_APPROX_TARGET_RING1);
+	SPath path = GC.GetPathFinder().GetPath(pFromPlot, pToPlot, data);
+	if (!!path)
+		pFromPlot = path.get(path.length() - 1);
 
 	int iRangedSupportDamageInflicted = 0;
 	if (pAttackingUnit->isRangedSupportFire()) 
@@ -13977,6 +13980,13 @@ void CvGame::SetClosestCityMapDirty()
 			LOGFILEMGR.DeleteLog( pLog );
 		}
 	}
+}
+
+/// The owner of a plot has changed
+void CvGame::UpdateClosestCityByPlots(const CvPlot* pPlot)
+{
+	if (pPlot)
+		m_cityDistancePlots.UpdatePlot(pPlot->GetPlotIndex());
 }
 
 int CvGame::GetClosestCityDistancePathLength( const CvPlot* pPlot, PlayerTypes ePlayer )

@@ -35,6 +35,7 @@ const int kMaxPlayers = 64;
 const int kMaxViews = 4;
 const uint32_t kFileMagic = 0x4D4D3543u;   // 'C5MM': the inputs' file form (section 3.4)
 const uint32_t kFileVersion = 2;           // ticket 5207: 2 adds the River mesh after the ice; version 1 is still read
+const uint32_t kFileVersionShore = 3;      // ticket 5946: 2 and the shoreline after it, written only when one is given
 
 struct Vec2 { float x = 0, y = 0; };
 
@@ -97,6 +98,11 @@ struct Frame {
     Vec2 corners[kMaxViews][4];
 };
 
+// Ticket 5946 (minimap-server.md 8): the two points a land / coast edge has in stock's edge database, from the live terrain's
+// shoreline: the plot, its direction d (0 NE, 1 W, 2 SE), the points relative to the plot's centre in world units, the end
+// at F(d) first. An edge without one keeps the quarter points.
+struct ShoreEdge { int plot = -1; int d = 0; Vec2 p[2]; };
+
 struct Inputs {
     Panel panel;
     MapInfo map;
@@ -117,10 +123,18 @@ struct Inputs {
     // this number instead of the triangles' bytes (the huge save's ice is 10 MB, compared every tick otherwise); the
     // caller moves it whenever either list changes. 0: compared by content. Not in the file form.
     uint64_t meshKey = 0;
+    // Ticket 5946: the shoreline (empty: quarter points everywhere); meshKey covers it as it covers the meshes. A list that
+    // does not hold together (checkShoreline) is left out whole: the picture is drawn with the quarter points and
+    // Minimap::shoreNote says why. shoreError: why a file's list was not taken (decodeInputs), else empty.
+    std::vector<ShoreEdge> shoreline;
+    std::string shoreError;
 };
 
 // Checks an Inputs for drawing (BadLayout with the field named): sizes, counts, ranges, finite numbers.
 Status validate(const Inputs& in);
+// The shoreline alone (count, plots, directions, points near their plot, finite). validate() does not call it: a bad
+// shoreline costs the shoreline, not the picture.
+Status checkShoreline(const Inputs& in);
 
 // The view step (2.2): rectangle 0 from the box and, when the map wraps and it crosses the map's edge, rectangle 1.
 struct ViewRects {
@@ -203,6 +217,7 @@ public:
     int height() const { return h_; }
     uint64_t sequence() const { return seq_; }
     const Counters& counters() const { return counters_; }
+    const std::string& shoreNote() const { return shoreNote_; }   // ticket 5946: why the shoreline is not drawn ("": it is, or none was given)
     std::string statsLine() const;   // "minimap: seq S full F partial P frame-only R unchanged U"
 private:
     void drawBase(const Inputs& in, bool redrawUnder);
@@ -215,6 +230,8 @@ private:
     std::vector<Vec2> ice_;                   // the ice the cached lower layers were drawn with
     std::vector<Vec2> river_;                 // ticket 5207: the river mesh they were drawn with
     bool riverMesh_ = false;
+    std::vector<ShoreEdge> shore_;            // ticket 5946: likewise the shoreline
+    std::string shoreNote_;
     uint64_t meshKey_ = 0;                    // ticket 5207: Inputs::meshKey of those layers (0: by content)
     std::vector<uint8_t> under_, base_, out_; // layers 0-6; plus 7-8; plus the frame
     int w_ = 0, h_ = 0;

@@ -515,7 +515,8 @@ rectangle - 1) + (point seeds accepted).
   chain: **0x49CED0**, reached only from 0x70FE80 <- 0x59CB60. 0x59CB60 is the terrain bake's entry on 0xBA20D0
   (`world-systems-and-stubs.md` "Terrain bake -> 0xBA20D0.0x760920 / 0x59CB60"); 0x70FE80 takes a polyline, wraps its x
   into the graph's range and inserts it with 0x49CED0. So the **terrain bake also inserts lines into this graph** [C for
-  the call chain; I what they are: likely the river or coast lines that the farm lines must stop at].
+  the call chain; what they are: the land/coast coastlines, section 20.1, [C] 2026-12-16; was "I: likely the river or
+  coast lines"].
 - 0x493D6C (prune), 0x5C8740 (track clean-up) and 0x6061AF (face withdrawal) are all in the farm chain (3.5, 4.1).
 - **The route builder** (roads, railroads: RoadLayout 0x2B735E8, 0x5EC250 -> 0x583CE0) does not call any of these
   functions [C: the callers lists above]; the "RoadLayout::GameView::Startup()" timer label belongs to 0x4AB360 on
@@ -606,7 +607,8 @@ farms (a half-built farm is not yet IMPROVEMENT_FARM to the getter) [I].*
   and +0x68 = 2 (3.2)".*
 - The net face-size effect of the corrected rules (3.4) is for 4852's port to measure against section 11.
 - Which polygon of an overlapping pair is dropped (4.1); the validity test 0x6A2010 of the re-cut.
-- Whether the lines the terrain bake inserts through 0x49CED0 are rivers or coasts (10.2).
+- *Answered 2026-12-16 (ticket 5660, 20.1) [C]: the lines the terrain bake inserts through 0x49CED0 are the land/coast
+  coastlines (0x566AA0's copies), not rivers. Replaced "Whether the lines ... are rivers or coasts (10.2)".*
 - Whether the type-3 handler itself (or only 0x421280) posts the A33 re-lay after a new field's masks are stamped
   (5.2); 0x421280 posts it [C].
 
@@ -1738,3 +1740,221 @@ Traps met (each cost a re-run, now handled in the scripts):
   its own popup type): look at the first picture of each arm and retake (the `shots` phase alone) after a click on
   Close. The reveal can also meet an AI: its leader screen holds `CvGame::update`, the channel answers "never picked
   up" and a main-thread handler waits until Goodbye (EUI layout `cli.py click 0.944 0.953`).
+
+## 20. Farm fields of coastal farms drawn in the sea: the coast is not in the server's farm graph (ticket 5660, fork #98, impl-5660, account A, 2026-12-16 from 20:0x EST)
+
+The report (fork #98, VP 5.5.1 + EUI, beta 9 era): "farms adjacent to coast are slipping into the sea". The player's
+screenshot (opened 2026-12-17 00:31 with the owner's OK, D308/D323; kept outside git): the farm **fields** of coastal
+farms reach out over the shallow coast water; the farm buildings and the city stand on land. The ticket's first reading
+("buildings sunk") was wrong.
+
+### 20.1 The cause [C]
+
+- **Stock.** CreateTerrain (0x709B50), after the coast extraction and jitter (`live-terrain.md` 8.10.1 steps 1-6),
+  calls 0x566AA0 at 0x709F23 with ECX = the coast mesh object, whose +0x40/+0x44 hold the jittered polylines (0x2C-byte
+  entries: +0 point array of 16-byte points x, y, t, kinds; +4 count; +0x18 closed byte; +0x24 type, set by 0x4137A0:
+  0 = land/coast, 1 = coast/ocean). For **every type-0 line** it makes a smoothed copy and CreateTerrain hands each copy
+  to 0x59CB60, which inserts it into the farm layout graph (0x70FE80 -> 0x49CED0, 10.2) **before any farm is laid out**.
+  These are the kind-0 nodes of 14.9 and 15 (5,578 on 9074's save): **coastlines, not rivers** (answers 10.2's and
+  11's open point "rivers or coasts" [C]). A farm line that meets one splits it; the junction then holds three handles
+  and the farm line ends there (3.4). So in stock a farm's lines stop at the shore and its faces close on it.
+- **0x566AA0, as behaviour** (D83: own words, no code): per type-0 line of n points (n >= 4): two rounds of corner
+  cutting (each segment a-b gives the points 3/4 a + 1/4 b and 1/4 a + 3/4 b; n -> 2n - 2 -> 4n - 6 points); then 4n - 6
+  samples of the 3-point quadratic B-spline through those points (weights 0.5 f^2 - f + 0.5, -f^2 + f + 0.5, 0.5 f^2;
+  the derivative's f - 1, 1 - 2f, f) at parameters spaced evenly from 0 to 4n - 8 (step (4n - 8) / (4n - 7), clamped;
+  near the end the window steps back one point and f = 1); each sample is moved **5.0 samples along the left normal**
+  (-d.y, d.x) / |d| of the derivative there. CreateTerrain then maps a point to (x - [T+0xB4], 0.866 y - [T+0xB8])
+  and calls 0x59CB60 per line; a closed line's last chunk ends on its first junction. Constants 0xA0B0B4 = 5.0,
+  0xA01E28 = 0.866 [C, Ghidra on build 4390913, 2026-12-16].
+- **The server (epic 0528's port, 4852)** laid out each 4 x 4 block from the seed and the block alone and **never
+  inserted these coast lines**: nothing stopped a farm line at the shore, and a face is a field whenever its centroid
+  lies in a farm's hex (4.1). Where a land hex reaches past the shore (narrow land, a jittered coast), faces with their
+  centroid in the land hex lie partly or mostly over the water, and their fields show through the shallow water [L 20.4].
+  The buildings were not affected in what was seen (placed on the field nearest the plot centre, 16.3).
+- **Which side the coast line lies on [L offline, 2026-12-16]**: the 5-sample move along the left normal puts every point
+  of the farm-graph coast line on the LAND side of the EXE's own land/water region field (the coastlines test case
+  `farm_graph_lines_5660`: 242 of 242 points on land on the synthetic island), so land is on the line's left and the
+  fields of stock stop about 5 samples inside the shore (the bare beach strip of the stock pictures).
+- **Stock makes no field past its coast line [L, 20.4]** (the ServerFarmFields 0 pictures: not one field over the
+  water, also on a two-farm peninsula). How the EXE drops the water side was not read [I: a one-sided kind-0 line in the
+  face walk]; the port reproduces the effect (20.2).
+
+### 20.2 The fix (branch task-5660) [C for the code]
+
+- `render/src/liveterrain/coastlines.cpp`: steps 1-6 alone as `coastPolylines` (the extraction and the MSVC-rand
+  jitter from `srand(mapRandomSeed)`, unchanged code moved into helpers that `buildCoastCurves` shares),
+  `farmGraphCoastLines` (0x566AA0 as above) and `standardFrame` (the exact grid constants the farm layout uses).
+- `render/src/farmfields/layout.cpp`: `coastWallLines` (the plots' classes -> the farm-graph coast lines in layout
+  units, y / 1.1547344; a closed line gets its first point again, one map width over when it wrapped),
+  `wallRunsIn` (the runs that meet a block's window +-1, copies one map width left and right on a wrapping map, a key),
+  and the layouter inserts the runs as **family-0 lines before any seed** (the points as given: no collinear merge,
+  whose drift over the dense coast points left junctions up to 0.2 L off the line); a farm line that hits family 0 ends
+  there, as on its own family. **The water side is no field**: a face that walks a coast edge backward (its inside to the
+  right of the line), a face whose centroid lies on the right of the nearest coast run within 128 L, and a face with any
+  corner more than 0.5 L on that side (the rare face that leaves the line along a farm edge) are dropped
+  (`Layouter::coastSide`, the polyline's pseudonormal at a shared point). Tracks treat coast edges as any edge (stock's
+  5.2 strips apply to kind-0 edges inside a field margin as well).
+- `render/src/farmfields/farmfields.cpp`: `LayoutInput.coast` (`have`, seed, wrap, one class letter per plot: L land,
+  M mountain, c coast, o ocean); the walls are computed once per coast input, the runs per block; a block is laid out
+  again when its runs' key changes; the span text carries ` coast=<seed>,<wrap>,<letters>` so a recorded input replays.
+- `server/src/render/srv_farmfields.*`, `srv_render_scene.cpp`: the classes from the load's **first** table (the
+  pattern-cell flags of terrain, plot type and natural wonder, as the EXE's coast; later land changes in play do not
+  move the coast, as stock's graph keeps its load's lines); the seed from the hosted DLL's `mapRandomSeed`
+  (`liveterrain::GetMapSeedSource`, as live terrain). No reader, a failed read or seed 0: the fields are laid out
+  without the coast, with one render.log line. Log line on a load: `farmfields: load N: the coast lines from map seed
+  ...`.
+
+### 20.3 Tests [L offline, workstation, 2026-12-16/17]
+
+`render/tests/farmfields/coast_test.cpp` (`c5r_farmfields_coast`): a 24 x 16 island (land radius 4, a mountain at the
+centre, coast to 6), every land plot a farm, seed 0x3DFC9816. Without the coast: 71 of 1,192 field centroids past the
+coast line, corners up to 30.4 L past it (the bug). With it: 0 of 1,173, corners at most 0.01 L past (the face rings'
+merge), 0 of 60 farms without a field, 60 of 60 buildings on the island's side; the class letters, the span text with and
+without ` coast=`, and the block cache (laid out again only when a block's coast runs change). Measured on the way, kept
+for the next reader: with the coast inserted but no water-side rule the counts were 86 centroids past it (worse than
+none): the coast line alone does not keep fields off the water. `coastlines_test` `farm_graph_lines_5660`: standardFrame
+equals the test frame, coastPolylines matches buildCoastCurves's lines, 4n - 6 points per type-0 line, the side above.
+The farm producer test `coast_source` (the coast in the input and the span text, replay equal, the coast kept after a land
+change in play, none without a seed): PASS, 871 decals with the coast, 880 without (927 before the water-side rule).
+The render ctest of farmfields, coastlines, coaststrips, liveterrain and landwater: 10 of 10 on fefae0ad4 (2026-12-17
+04:02 EST).
+
+### 20.4 Live: beta 9 against the fix [L, c5h-551-b, VP 5.5.1 mods form, EXE 26577625, 2026-12-17 00:12-00:5x EST]
+
+Driver `server/evidence/5660/drv5660.sh` (5341's form: rest record, the auto-save snapshot, the 0.1b9 installer laid and
+removed by hash, `opt`, `swap` of `VP64Server.exe`), sites `site5660.lua` (pick: flat dry plots with at least two water
+neighbours near the start, revealed with the fog flush; build: farms on them; find: the sites again after a load). One
+fresh Tiny Continents game, saved as `C5660-SITES` and loaded for each arm (one camera per site, 4 wheel ticks in):
+site 1 two farms on a straight sea coast (10,27), (9,27); site 2 a two-farm **peninsula** (15,28), (15,29), four water
+neighbours; site 3 one farm by a lake (17,22). Map seed 550472595, wrapping.
+
+| Arm | Site 2 (peninsula) | Site 1 (straight coast) |
+|---|---|---|
+| 0.1b9 as installed, ServerFarmFields 1 | fields reach about half a hex out over the sea on both sides (**the report**) | fields end at the beach |
+| 0.1b9, ServerFarmFields 0 (the EXE's layout) | fields end inside the beach, none over the water | fields end at the beach |
+| 0.1b9 + the branch's `VP64Server.exe` (built at beta 9's take commit 33d1bd37b + the fix), ServerFarmFields 1 | **no field over the water**; two bare patches of land by the shore that stock covers | fields end at the beach |
+
+render.log of the fix arm: `farmfields: load 3: the coast lines from map seed 550472595 (0x20CF8B93), wrapping in x`.
+Not equal to stock: the port's lines are its own (4852), so the field pattern differs, and where the coast cuts a face
+the rest of it can fall into a plot without a farm and is dropped (the bare patches) [I]. The site 3 lake farm showed no
+field over the lake in any arm. Pictures: Visual Checks feed, issue 5660 (DIAGNOSTIC and the ACCEPTANCE before/after
+pair).
+
+Traps met: (1) the installer refused the copy's instance-aware DLL ("not one of a Vox Populi release"): put the
+release DLL back first with `provision.py set-dll <inst> --original`, and `set-dll --previous` at the end; (2) the first
+launch after the install took about 8 min on F: (SetActiveDLCandMods 91 s, then the mods' database), past the harness's
+120 s window check: the launch reports `LaunchStartupTimeout` but the game goes on; wait with `frontend.py ingame`;
+(3) the installed 0.1b9 server says `build: repo 33d1bd37b` (the take's checkout cut2 = the cut 2f40f079f plus the pin
+commit), so a swap build is made from 33d1bd37b, and the installed server is `VP64Server.exe` (`SRVNAME`).
+
+## 21. A new load's plot table before its field: the farm decals on a smaller map (ticket 5919, impl-5919, account A, 2026-12-21 from 22:0x EST)
+
+The farm form of the forest's 5837 (`trees.md` 12.7). `[C]` for the code (main ad07ff733), `[L]` for the order of
+events (a recorded log), the tests as marked in 21.4.
+
+### 21.1 The report and the order of events [L, recorded log]
+
+`../06-tooling-and-workflows/live-options.md` 6.12 (2026-12-19): two LOUD lines within 10 ms under the load's screen
+when a map smaller than the one before is loaded in a running game, `farmfields: the farm decals were not joined to the
+tap's set (generation 4): BadLayout: composeFarmSet: farm decal 0 ... outside the tap's world`; the next try 80 ms later
+joined them. Seen again at every smaller new map after a big save by 5872 (`../03-dll-engine-boundary/server-host.md`,
+"Also at a new game").
+
+The order, read from 5872's job 20261220-161242-616e (oldpc, 0.1b9h1's set; `C:/c5-64bit-work/5872/live2/server.log`,
+outside git): a 180 x 94 save (field load seq 3, grid 180 x 98, wrapping; 203 farm points), then a NEW GAME 66 x 42 over
+the main menu. Seconds from the server's start:
+
+| s | line |
+|---|---|
+| 264.356 | `feed: snapshot 66 x 42 at turn 0`, the load's snapshot under the load screen |
+| 265.100 | `forest: the plot table (66x42, generation 2) is not of the field's map (grid 180x98, wrap 1, load 3)` (5837's hold; the farm producer read the same table from the same batch) |
+| 265.133 | `decals: generation 7 applied` (load 6, 66 x 46 tiles), at once `LOUD: farmfields: the farm decals were not joined to the tap's set (generation 7): BadLayout: composeFarmSet: farm decal 11 has a rectangle not finite, empty or outside the tap's world` |
+| 265.141 | the same LOUD line again (the set joined a second time) |
+| 265.155 | `farmfields: points for the EXE's placer: load 3 DONE, 0 entries`: the worker's production from the 66 x 42 table (no farm at turn 0) in force, made on load 3's field |
+| 265.157 | its change, generation 0xE0000002, 4858 rectangles on the old field; the composes after it pass |
+| 268.073 | `terrain: field 66x46 plots`: load 6's field; the farm producer's new load |
+
+So the table came 3.7 s before its field here (5-16 s in 6.12 and `trees.md` 12.7), and the load's decal set 33 ms
+after the table and 2.9 s before the field.
+
+### 21.2 The cause [C]
+
+`FarmFieldsProducer::readTable` took a table of any size: `farmsFromRecords` put the new map's farms into the input and
+`refresh` handed it to the worker, which laid them out on the last load's world (`setWorld` comes only with the field).
+Until that production is in force the decals in force are the last map's, and `composeDecals` joins them to every tap
+set: `composeFarmSet` refuses a farm decal whose rectangle lies outside the tap set's world rectangle, which a new,
+smaller map's set has. One LOUD line per refusal (`loudDue`). In 6.12's run the old map's 321 farms met the new map's
+world; in 5872's the old 203. The other order (a bigger map after a smaller one) gives no refusal (the old farms lie
+inside the bigger world) but lays the new map's farms out on the old field: wasted work, and a change that raises the old
+field's tiles under the load screen. A reload of a map of the same size fits the old field and is not affected.
+
+### 21.3 The fix (branch task-5919-farm-decals-smaller-map) [C]
+
+`FarmFieldsProducer::holdForField`, after every table read that gives a whole table: the field's grid is read from
+`setWorld`'s rectangle (`(0, 0, 64 x gridW - 1, 64 x gridH - 1)`, what `Scene::applyField` passes) and `setFieldMargin`'s
+wrap (`marginLeft` 0 = the map wraps), and the table must fit it by `c5r::heightfield::gridFitsMap` (the DLL's plots plus
+the EXE's margin, 5093 / 5850; the rule the fog, the wonders, the visible outline and the forest wait on). A table that
+does not fit, read after a table that did in the same field's load, waits for its own field:
+- the last load's decals, marks and pending change are dropped at once (`Producer::newLoad`), so no tap set of the new map
+  meets them; its building list becomes empty and the points say PRODUCING for the old load (the EXE's guard treats that
+  as it treats a missing entry: `shell/composite/farm_guard.cpp` `LookupOnce` / the caller's wait);
+- nothing is laid out from the waiting table (`farmsFromRecords` and `refresh` wait; `settle` counts it as idle), and a
+  production still on the worker is thrown away when it comes back (`staleResults`);
+- one plain line per held table and field: `farmfields: the plot table (WxH, generation G) is not of the field's map (grid
+  GWxGH, wrap X, load N): a new load's table ahead of its field; its farms wait for that field, the last load's farm decals
+  are dropped (ticket 5919)`.
+The field (`setWorld` of a new load) reads the table again and lays it out; a table of the field's map read again in the
+same load (a load broken off) ends the hold with a plain line and is laid out. A compose that fails while the table fits
+its field stays LOUD. Counter: `FarmFieldsProducer::tablesHeld` (tests; not in the totals line).
+
+**Why "after a table that fitted"**, unlike the forest (which holds any table not of its field): `test_decal_wiring.py`'s
+5732 cases feed a 6 x 2 table under the synthetic 6 x 6 field of `renderfx.py` (C5HF flags 0: not wrapping), which
+`gridFitsMap` refuses (it wants a 2 x 2 table, or a wrapping field); the forest and the fog are off in those cases, the
+farm producer is not. A field whose load never had a fitting table holds nothing, as before 5919. A field that came
+before its table (not seen live) is the same case: its old-size table is laid out on it as before, until the new table
+comes and fits. A world that is not whole plots (a tool or a test's own rectangle) holds nothing either.
+
+### 21.4 Tests
+
+`server/tests/render/farmfields/test_farmfields_producer.cpp` case `smaller_table_before_field`, CPU only: a 24 x 16
+wrapping map's farms in force; the 10 x 8 map's table, then its decal set before the field (the live order); a patch of
+the held table; the field; then back to 24 x 16 the same way; a compose with a world too small while the table fits
+(LOUD); a 6 x 2 table under a 6 x 6 non-wrapping field (never held); the worker's production in flight at the hold
+(threaded). Results: see 21.5.
+
+### 21.5 Results
+
+[L offline, workstation, 2026-12-22 03:16-05:10 EST, GAP #55137 under DESK LIFT #55042; `server/evidence/5919/acceptance.txt`,
+steps `server/evidence/5919/acc5919.sh`]:
+- **Failing first:** main ad07ff733's `srv_farmfields.cpp/.h` (with two stand-in members so the branch's case compiles):
+  `CASE smaller_table_before_field FAIL the live form: render: LOUD: farmfields: the farm decals were not joined to the tap's
+  set (generation 7): BadLayout: composeFarmSet: farm decal 72 has a rectangle not finite, empty or outside the tap's world`.
+- **With the fix:** 21 of 21 cases pass plain (clang-cl) and under ASan (MSVC), no ASan report; the case: big 3634 -> small 756
+  decals, 2 tables held, 2 plain lines, 0 LOUD lines of the live form, a failure with a fitting table LOUD once. pytest 3/3
+  plain and ASan.
+- **render-host suite** (`run_all.py --only render-host --no-window`, EXE 4390913 copy): plain 441 passed, 0 failed, 0 skipped
+  (1855 s; it holds `test_decal_wiring.py`'s 5732 farm cases); ASan the same, 441 passed (2994 s), no ASan report.
+No game ran in ticket 5919; the case reproduces the live line's form from the order of 21.1. Live since: 21.6.
+
+### 21.6 Live: a small map after a big one in one session (ticket 6001) [L]
+
+2026-12-23 08:06-08:30 EST, SLOT #56858, workstation copy c5h-551-a, 5674's test installer 6888f0ff of repository 22af921ca (holds
+5919, 5888, 5891, 5895; VP 5.5.1, D375's options), `server/evidence/6001/`. One session: 5674's Huge save (128 x 80, turn 400, 357 farms)
+fresh, a Small save (66 x 42, 5 farms) from the running game, the Huge one again the same way, the Small one over the main menu.
+- **0 LOUD lines of farm fields or ice**, and 0 in two fresh sessions of the Small save. The order of 21.1 was met: 21.3's plain line
+  stood at all three changes of size, the change to the bigger map included.
+- **The drawing data of each load in the session equal the fresh load's**: Huge 357 plots, 128 groups, 6496 fields, 2685 tracks, 9181 decals;
+  ice 6 chunks, 427276 triangles. Small 5, 4, 76, 37, 113; ice 2 chunks, 122871 triangles.
+- **Pictures, first run: no fault seen, but the rule set before the run was not met.** All ice places and Small's second farm place passed; one spoilt
+  capture left Small's first place unjudged, and Huge's first farm place was over its limit (0.0107 against 0.0100). That difference lies on farmhouses,
+  trees and roads. Two fresh loads of one save differ by about 0.045 at farm places, so a picture limit for farm places must come from
+  two fresh loads of the same save, never from pictures inside one load; Huge had only one. `result.txt` has the figures.
+- **Pictures, second run** (09:58-10:26, SLOT #57129, back-buffer dumps only, two fresh loads of each save): **farm fields and ice the same as in both fresh
+  loads at all six places**, by eye at full size; 20 marked blocks, all trees, animals, ruins, quarry stones or a city building. By number 5 of 6 places within
+  the limit; Huge's first farm place over (0.0119 against 0.0100): bison, trees and farmhouses, no field. Points 1 and 2 held again. `result2.txt`.
+- For the next picture check: at farm places the EXE places trees, animals, farmhouses and railway curves anew at each load, so two loads differ by 0.004 to
+  0.06 of the pixels by place; one pair of fresh loads is too few to set a limit (three gave 0.004 to 0.010 at one place). A place with its fields painted
+  over changed the share only from 0.045 to 0.066, but 32 blocks of 24 x 24 pixels against at most 9: judge blocks, not the share (`judge6001b.py`).
+- The first session's only other LOUD lines were 3 of ticket 0789's `pass's store drew N instance(s)` (one scene line, 3 instances in 1 frame; two reflection
+  lines, 19 each), all in the first seconds of a Huge load, `cut tap 0`: the changeover that `model-store.md` 4b (5976, not in this build) logs as a
+  plain line. Read from the log; server.log repeats each render.log line, so a count over both files is double.

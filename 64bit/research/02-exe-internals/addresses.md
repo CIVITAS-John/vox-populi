@@ -165,6 +165,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x4AFAAC | GameViewState allocation, Civ5App.cpp line 0xF1F, 0x8D0 bytes (second site 0x4AFFA9, line 0xF3E) | AS,CAM | C |
 | 0x4B011A | [GVS+0x1B8] copied from [app+0x690] when [app+0x690] & 3 (render pass selector) | RA | C |
 | 0x4B2050 | TerrainSystem::StartupGame | T | C |
+| 0x4B3EA0 | the app's frame function: frame step from `GetTickCount`, no limit (`frame-time.md`) | 5786 | C |
 | 0x4B3F50 | frame function that pumps the four queues (EXE+0xB3F50, "~"); 0x4B40CD is on the River/Arrows dump stack | Q,RA | I |
 | 0x4B4029 | frame function's call to the queue-B pump 0x785AF0 (second of four pumps) | LT | C |
 | 0x4B4067 | frame function's call to the 4 MB queue pump 0x459D20 (last of four pumps) | LT | C |
@@ -282,6 +283,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x758440 | RoadLayout listener registration (8 listeners incl. route builder 0x5EC250) | L,C | C |
 | 0x769FB0 | update hold(bool): `InterlockedIncrement` / `InterlockedDecrement` of 0x2DE044C; callers 0x51B31B (true), 0x5975B4 (false) (0335) | GT | C |
 | 0x77C1C0 | innermost EXE frame of the farm-field layout chain in the load gap | LT | L |
+| 0x774FE0 | the fights' frame loop; 0x571170 adds the step to a fight's clock (`frame-time.md`, `../05-graphics-composition/combat-choreography.md` 4.2) | 5786 | C |
 | 0x785AF0 | queue-B pump (0x2A10200); called by the frame function at 0x4B4029 and at the end of GVS::StartupGame 0x4686C0 | LT | C |
 | 0x797840 | `std::vector<uchar>`-style insert(pos, n, &byte) used by queue C's posters (may reallocate) (5455) | Q | C |
 | 0x79C2D0 | City-update helper writing city-field stamps | L | C |
@@ -305,6 +307,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x8A86A4 | D3DX9 import thunks 0x8A86A4..0x8A8734 (PlaneIntersectLine .. Vec3Project) | CAM | C |
 | 0x8BB6B1 | D3D11CreateDevice call (out-params 0x301057C / 0x3010584) | CAM | C |
 | 0x8BD0C0 | Renderer::CreateBatch: 0x2080-byte batch (D3D11Renderer.cpp:0xf82) | RA | I |
+| 0x8DCDD0 | the world timer's update (object `[0x5F54F38]`): step limited to 0.2 s a frame; constructor 0x8DCE60 (`frame-time.md`) | 5786 | C |
 | 0x8CD490 | RenderBatch::Reset, 30-byte fastcall helper | RA | I |
 | 0x8CD492 | RIVER / ARROWS CRASH: write [ecx+0xC] with a NULL batch (crashes.log 0x4cc892) | RA,S | C |
 | 0x8CFD50 | shader-constant CPU block staging (returns block+4, sets a dirty byte) | CAM | C |
@@ -328,6 +331,8 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0xA1DAE0 | leader-head scene class vftable (.rdata) (0335) | GT | C |
 | 0xA20908 | GameViewState vtable; `[[0xCC8E74]+0xC0]` carries it in a game (the proxy checks it before every write of D165 option 2, 4665) | CAM,RA,PP | C |
 | 0xA20EBC | LoadGameState vtable | T,C | C |
+| 0x4B3EA0 | the application's frame: runs the current state's frame method (state +0x6F0, next state +0x6F4; slots +4 enter, +8 leave, +0xC frame) and the event queues' pumps (5806) | C | C |
+| 0x5FBFF0 | switches the view mode `[GVS+0x758]` (1 map, 2 strategic view); turns Quick Combat on in the strategic view and back on leaving; caller 0x6ADAB0 (5806) | CAM | C |
 | 0xA3FE70 | the EXE's `ICvUserInterface2` object's vftable (.rdata, 152 slots, slot numbers = policy-table `slot_x86`; slot 50 0x542260, slot 135 0x467BA0 ToggleStrategicView) (5455) | Q,U | C |
 | 0xA55BA0 | game-core thread object vftable (.rdata) (0335) | GT | C |
 | 0xA7AEA8 | modinfo string ReloadLandmarkSystem (0xA7AEC4 StrategicView, 0xA7AEE4 Unit, 0xA7AE90 Audio) | RA,C | C |
@@ -400,6 +405,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x2DE044C | update hold counter: every `ICvGame1::Update` is skipped while non-zero; raised by an AI leader message, dropped when the leader screen is left (0335) | GT | C |
 | 0x301057C | ID3D11Device* (0x3010584 = immediate context; 0x301056C/0x3010568 backbuffer W/H) | CAM | C |
 | 0x301058C | -NullDevice flag (NULL D3D driver) | DS | C |
+| 0x5F54F38 | pointer to the world timer: +0x08 total, +0x10 last step, +0x28 speed, +0x30 fixed step, +0x38 limit 0.2 s (doubles; `frame-time.md`) | 5786 | C |
 | 0x5F63958 | g_PosePool: shared Granny pose pool, 0x180 bytes per worker thread | U | C |
 | 0x6196D54 | worker-thread count read for the pose pool (by 0x81D870) | U | C |
 

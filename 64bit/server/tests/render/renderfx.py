@@ -90,10 +90,10 @@ def synth_field(map_w=MAP_W, map_h=MAP_H):
     return np.round(z / 0.2 * 255.0).astype("<u2")
 
 
-def c5hf(h, map_w=MAP_W, map_h=MAP_H, version=1, water_z=1.0, sx=1.0, sy=0.866, sz=0.2):
+def c5hf(h, map_w=MAP_W, map_h=MAP_H, version=1, water_z=1.0, sx=1.0, sy=0.866, sz=0.2, flags=0):
     X, Y = map_w * 64, map_h * 64
     ox, oy = map_w * 32 * sx, map_h * 32 * sy
-    hdr = struct.pack("<4sIIIIII", b"C5HF", version, map_w, map_h, X, Y, 0)
+    hdr = struct.pack("<4sIIIIII", b"C5HF", version, map_w, map_h, X, Y, flags)   # flags bit 0: the map wraps (5850)
     hdr += struct.pack("<6fI", sx, sy, sz, ox, oy, water_z, 0)
     hdr += struct.pack("<16f", *[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
     hdr += struct.pack("<II", 0, 0)

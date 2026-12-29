@@ -83,6 +83,13 @@ bounds) [C]:
 - Third-party sources are found offline first through `tools/x64-dll/thirdparty.py` (`deps/third-party.lock`, cache
   outside the tree); a missing tarball offline fails `build_stubs.py` with exit 1 and one line naming URL, SHA-256
   and target path (tested with an empty `CV64_DEPS_CACHE` and `CV64_OFFLINE=1`).
+  Cache default since ticket 5907 (2026-12-21) `[L]`: `C:/c5-64bit-work/cv64-deps` where `C:/c5-64bit-work` exists, else
+  `%LOCALAPPDATA%/c5-64bit-patch/cv64-deps`, never under `%TEMP%` (Storage Sense cleared the old default
+  `%LOCALAPPDATA%\Temp\claude\cv64-deps` on 2026-12-21, runbook section 0). `CV64_DEPS_CACHE` wins and then nothing else is
+  read; without it the old default is read only for a file the default lacks, and a lock-equal copy there is copied into the
+  default (no download). The script's first stderr line names the root and why. Checked 2026-12-21 16:35 EST on the
+  workstation: all four lock entries from `C:\c5-64bit-work\cv64-deps` offline, `server/build_server.py` `unpack_zlib` offline
+  with sockets refused; `tools/x64-dll/tests/test_thirdparty.py` 16/16; evidence `tools/x64-dll/tests/evidence-5907-acceptance.txt`.
 
 `vcvars64.bat` takes 6-62 s here, so the script caches its environment. The probe's "30 pointer-to-int warnings"
 excluded the PCH TU; counting it, 38 occurrences at 7 sites (same sites).
@@ -855,6 +862,9 @@ Not verified / open (2026-11-13):
   turn slice as key; none changed a game seen here, but each is open to a call between updates in the same way. The real
   game's UI Lua calls between updates too, so the 32-bit game under the EXE depends on what the player has open; that is
   upstream behaviour and the same through the proxy on x64.
+- *Added 2026-12-21 (ticket 5902):* the votes cache's stamp covers reads BETWEEN updates only; a screen's read DURING an update (the EXE's UI
+  thread beside the core thread, served on the server's ui channel) still stored a count the rest of that update used. Upstream #13933 stores
+  the count only from the game core's update; picked on both pins with this stamp kept and measured: [upstream-dll-takes.md](upstream-dll-takes.md) section 53.
 - Both fixes change today's results on both builds (outcomes in the table above differ from the pins in 7 of 9 games).
   Not run: the 30 games that were already identical on the pins, on the fixed builds.
 - The statistics logger's MilitarySummary row fills the lazy unit-supply cache (bug 0103's side note): it runs at the
@@ -1258,7 +1268,8 @@ fixed path of the workstation's `Community-Patch-DLL` clone) by ticket 4709 (sec
 **Name a path but not of the x64 build's source (left alone, for the export's cleaning, E1):**
 `tools/instances/provision.py` `VP548_RELEASE_SRC` (the Release-5.4.8 checkout `Community-Patch-DLL-5.4.8-pragmas`,
 env `C5_VP548_SRC`, ticket 0423); `tools/release/take_release.py` `ART_CLONES` (refuses a `--fork` under the owner's clones);
-`tools/x64-dll/thirdparty.py` `DEFAULT_CACHE` and `tools/x64-dll/cvlocalization/ab/run_ab.py` `TEMP` (Temp paths,
+`tools/x64-dll/thirdparty.py` `DEFAULT_CACHE` and `tools/x64-dll/cvlocalization/ab/run_ab.py` `TEMP` (cache and Temp paths;
+`DEFAULT_CACHE` is `C:/c5-64bit-work/cv64-deps` since ticket 5907, 2026-12-21, was under `%LOCALAPPDATA%\Temp`;
 not the DLL source); `tools/x64-dll/smoke-host/run_smoke.py` (finds `Community-Patch-DLL` in symbolizer output to
 shorten a path, no location). Tools that take `--src` as required and have no default (`proxy/build_proxy.py`,
 `proxy/gen/gen_runtime.py`, `proxy/gen/regen_model.py`, `proxy/tools/test_policy_table.py`, `proxy/tools/test_purity.py`,

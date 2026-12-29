@@ -28,7 +28,9 @@
 //   - ticket 0199 part 2: [Renderer] ServerArc = 1 adds render_arc=1, asks the Lua bridge for its arrows install and
 //     clears the Arrows view bit 0x400000 while the composite is loaded (ArcLines; nothing without the render lines).
 //   - ticket 0300 part 2: [Renderer] ServerPath = 1 adds render_path=1, asks the Lua bridge for its path install and
-//     clears the MovementPath view bit 0x800000 while the composite is loaded (PathLines; nothing without the render lines).
+//     while the composite is loaded empties the game's marker models (proxy_path_markers.h, ticket 5803: the column of light
+//     over the selected unit stays the game's) or, where that is refused, clears the MovementPath view bit 0x800000, which
+//     takes the column away too (PathLines; nothing without the render lines).
 // Test switches: the 9040 markers (crashlogs\shell.helper, crashlogs\viewmask.enabled with keep= / clear=), their logs
 // and the once-a-minute read-back. Toolchain: clang-cl -m32, VC9 headers. x86 only (pointers are DWORDs).
 #include "proxy_shell.h"
@@ -37,6 +39,7 @@
 #include "proxy_thread_stop.h"  // ticket 0812
 #include "vp64_options.h"
 #include "proxy_exe.h"  // ticket 4963: the build table (the view mask's and the white mask's addresses and patterns)
+#include "proxy_path_markers.h"   // ticket 5803: the game's path markers without its column of light
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -251,8 +254,9 @@ struct Config
 	bool cities;               // ticket 4875: Configure wrote render_cities=1 ([Renderer] ServerCities = 1)
 	bool landmarks;            // ticket 4875: Configure wrote render_landmarks=1 ([Renderer] ServerLandmarks = 1)
 	bool minimap;              // ticket 5203: Configure wrote render_minimap=1 ([Renderer] ServerMinimap = 1)
+	bool renderLines;          // ticket 5729: Configure wrote the server's render lines for this boot
 };
-Config g_cfg = {false, 0, false, false, false, INVALID_HANDLE_VALUE, {0}, {0}, {0}, 0, false, false, false, false, false, false};
+Config g_cfg = {false, 0, false, false, false, INVALID_HANDLE_VALUE, {0}, {0}, {0}, 0, false, false, false, false, false, false, false};
 char g_refused[400] = "";  // ticket 0624: why ConfigureRender refused the product composite ("" = not refused)
 
 // Issue 3308: the boot number of this EXE process. The proxy can be unloaded and loaded again in one EXE process (a
@@ -562,11 +566,13 @@ const DWORD GVS_OFF_VIEW = 0x1B4;
 const DWORD GVS_SIZE = 0x8D0;
 const DWORD KNOWN_BITS = 0x00FFFFFF;      // the 24 [DisableSystems] keys, Terrain (bit 0) .. MovementPath (bit 23)
 const DWORD TERRAIN_BIT = 0x00000001;     // D7 option c1: the system runs its per-load bake, is neither updated nor drawn
-const DWORD NEVER_RESTORE = 0x00400100;   // River, Arrows: set while their system is off = crash at VA 0x8CD492
+const DWORD NEVER_RESTORE = 0x00400100;   // River, Arrows: set while their system is off = crash at VA 0x8CD492 (Arrows:
+                                          // set back only where the EXE started its system, MayRestore, ticket 5729)
 const DWORD ARROWS_BIT = 0x00400000;      // ticket 0199 part 2: cleared while the server draws the arc ([Renderer] ServerArc;
                                           // config.ini keeps Arrows on, so the system is started and never crashes on it)
 const DWORD MOVEMENTPATH_BIT = 0x00800000;   // ticket 0300 part 2: cleared while the server draws the path's models
-                                             // ([Renderer] ServerPath; config.ini keeps MovementPath on, as Arrows)
+                                             // ([Renderer] ServerPath; config.ini keeps MovementPath on, as Arrows), but
+                                             // only where the markers cannot be emptied (ticket 5803)
 const DWORD MINIMAP_BIT = 0x00080000;        // ticket 5203 (route (a)): cleared while the server's minimap is live and
                                              // the EXE's rectangle is its box's; set for one frame at a box change
 const DWORD MARKER_EVERY_MS = 2000;
@@ -607,7 +613,8 @@ bool g_bTestSwitch = false;  // crashlogs\viewmask.enabled: re-read, crashlogs\v
 bool g_bTerrain = false;     // the product rule: clear the Terrain bit (the composite is loaded)
 bool g_bProduct = false;     // ServerRenderer = 1: the config rule (and Terrain) stay in force without the test switch
 bool g_bArrows = false;      // ticket 0199 part 2: clear the Arrows bit (the server draws the arc; set before InstallAt)
-bool g_bPath = false;        // ticket 0300 part 2: clear the MovementPath bit (the server draws the path; before InstallAt)
+bool g_bPath = false;        // ticket 0300 part 2: the server draws the path's markers, the game does not (before InstallAt)
+bool g_bPathHeld = false;    // ticket 5803: the game's marker models are emptied, so the MovementPath bit stays set
 bool g_bMinimap = false;     // ticket 5203: the Minimap bit may be cleared (ServerMinimap = 1, the composite loaded)
 volatile LONG g_bMinimapClear = 0;   // ticket 5203: route (a)'s answer of the last frame (main thread, under g_lock)
 volatile LONG g_dwViewGen = 0;       // ticket 5203: + 1 at every GameViewState taken (FindViewMask), for route (a)
@@ -887,10 +894,20 @@ volatile LONG* FindViewMask(DWORD* pdwConfig, DWORD* pdwGvs)
 DWORD ClearBits()
 {
 	// 3606: + Waves (0x200000), D33 decision 2 (i); ticket 0199 part 2: + Arrows (0x400000) while the server draws the arc
-	// ticket 0300 part 2: + MovementPath (0x800000) while the server draws the path's models
+	// ticket 0300 part 2: + MovementPath (0x800000) while the server draws the path's models and (5803) they are not emptied
 	// ticket 5203: + Minimap (0x80000) while route (a) says so (the server's minimap live, not a pulse frame)
-	return (g_bTerrain ? (TERRAIN_BIT | 0x00200000) : 0) | (g_bArrows ? ARROWS_BIT : 0) | (g_bPath ? MOVEMENTPATH_BIT : 0) |
+	return (g_bTerrain ? (TERRAIN_BIT | 0x00200000) : 0) | (g_bArrows ? ARROWS_BIT : 0) |
+	       (g_bPath && !g_bPathHeld ? MOVEMENTPATH_BIT : 0) |
 	       (g_bMinimap && g_bMinimapClear ? MINIMAP_BIT : 0) | g_dwClear;
+}
+
+// Ticket 5729: the bits that may be set back at all. River: never. Arrows (the server's arc handed back to the game in the
+// running game): only when the config mask has it, because the EXE's app Startup starts the Arrows system by that same mask
+// (disable-systems-and-masks.md 3 and 5); a render with the bit set and the system not started is the 3206 crash. "keep="
+// says nothing about the system, so it does not count.
+DWORD MayRestore(DWORD dwConfig)
+{
+	return ~(NEVER_RESTORE & ~(dwConfig & ARROWS_BIT));
 }
 
 // szWhy "boot" / "re-check" (the Update hook) / "watch"; bReadback: log the mask even when nothing is cleared (test switch, once a minute).
@@ -908,8 +925,8 @@ DWORD Apply(const char* szWhy, bool bReadback, double dPollGapMs)
 	const DWORD dwAllowed = (dwConfig | ~KNOWN_BITS | g_dwKeep) & ~dwClearBits;
 
 	// Bits this write cleared earlier that are allowed now (test switch: put in "keep=", or taken out of "clear="):
-	// set them back (never River or Arrows).
-	const DWORD dwRestore = dwAllowed & g_dwCleared & ~NEVER_RESTORE;
+	// set them back (never River; Arrows only where its system runs); ticket 5729: or a system the server drew until now.
+	const DWORD dwRestore = dwAllowed & g_dwCleared & MayRestore(dwConfig);
 	if (dwRestore != 0)
 	{
 		const DWORD dwBefore = static_cast<DWORD>(*pView);
@@ -1056,6 +1073,28 @@ ProxyThreadStop::Result StopWatcher(bool loaderLock, DWORD* waitedMs)
 	return r;
 }
 
+// Ticket 5803: the game's marker models emptied (or looked at again) while the server draws the markers. When that is
+// refused, g_bPathHeld is false and ClearBits takes the whole system's bit, as before 5803. The EXE's main thread.
+void PathHold(const char* szWhy)
+{
+	const int n = ProxyPathMarkers::Hold(g_dwBase);
+	g_bPathHeld = n >= 0;
+	if (n > 0)
+		Logf("%s: the game's path markers are emptied (%d of %d models), the server draws them; the column of light over the "
+		     "selected unit stays the game's", szWhy, n, ProxyPathMarkers::kModels);
+	else if (n == 0)
+		Logf("%s: no marker model of the game is loaded yet: emptied when they are", szWhy);
+	else
+		Logf("%s: the game's path markers cannot be emptied: %s: its path system is switched off as a whole (0x800000), and the "
+		     "column of light over the selected unit with it", szWhy, ProxyPathMarkers::St().why);
+}
+void PathPutBack(const char* szWhy)
+{
+	g_bPathHeld = false;
+	const int n = ProxyPathMarkers::PutBack();
+	if (n > 0) Logf("%s: the game's path markers are back (%d models)", szWhy, n);
+}
+
 // Installs against the image at dwBase. The caller has decided the rule bits.
 bool InstallAt(DWORD dwBase, bool bProduct, bool bTerrain, DWORD dwKeep, DWORD dwClear, bool bTestSwitch, bool bWatcher)
 {
@@ -1077,11 +1116,12 @@ bool InstallAt(DWORD dwBase, bool bProduct, bool bTerrain, DWORD dwKeep, DWORD d
 	g_dwLastMarkerTick = GetTickCount();
 	g_dwLastReadbackTick = g_dwLastMarkerTick;
 	g_bActive = true;
+	if (g_bPath) PathHold("boot");   // ticket 5803
 	Logf("active: exe=%s base=0x%08lx rule: view &= config | 0xFF000000%s%s%s%s; keep=0x%08lx "
 	     "clear=0x%08lx%s",
 	     VpExeBuildLabel(g_iBuild), g_dwBase, bTerrain ? ", Terrain (0x1) cleared (the composite is loaded)" : "",
 	     g_bArrows ? ", Arrows (0x400000) cleared (the server draws the arc, ticket 0199)" : "",
-	     g_bPath ? ", MovementPath (0x800000) cleared (the server draws the path's models, ticket 0300)" : "",
+	     g_bPath && !g_bPathHeld ? ", MovementPath (0x800000) cleared (the server draws the path's models, ticket 0300)" : "",
 	     g_bMinimap ? ", Minimap (0x80000) cleared while the server's minimap is live, set for one frame at each box change "
 	                  "(route (a), ticket 5203)" : "", g_dwKeep, g_dwClear,
 	     bTestSwitch ? " (test switch crashlogs\\viewmask.enabled; log crashlogs\\viewmask.log)" : "");
@@ -1104,13 +1144,14 @@ void OnUpdate()
 		DWORD dwClear = g_dwClear;
 		if (!ReadMarker(&dwKeep, &dwClear))
 		{
-			// The test switch was removed: what it cleared is set back, except River and Arrows and, with
+			// The test switch was removed: what it cleared is set back, except River, Arrows where its system is not
+			// started or the server draws the arc, and, with
 			// ServerRenderer = 1, what the product rule still clears (the config's off bits, Terrain while the composite
 			// is loaded); the product rule goes on.
 			DWORD dwConfig = 0;
 			DWORD dwGvs = 0;
 			volatile LONG* pView = FindViewMask(&dwConfig, &dwGvs);
-			DWORD dwRestore = g_dwCleared & ~NEVER_RESTORE;
+			DWORD dwRestore = g_dwCleared & MayRestore(dwConfig) & ~(g_bArrows ? ARROWS_BIT : 0);
 			if (g_bProduct) dwRestore &= (dwConfig | ~KNOWN_BITS) & ~(g_bTerrain ? TERRAIN_BIT : 0);
 			if (pView != NULL && dwRestore != 0)
 			{
@@ -1170,6 +1211,9 @@ void Reset()
 	g_bProduct = false;
 	g_bArrows = false;   // ticket 0199
 	g_bPath = false;     // ticket 0300
+	g_bPathHeld = false;   // ticket 5803
+	ProxyPathMarkers::PutBack();
+	ProxyPathMarkers::St().base = 0;   // the next install checks its image again
 	g_bMinimap = false;  // ticket 5203
 	g_bMinimapClear = 0;
 	g_dwViewGen = 0;
@@ -1187,14 +1231,12 @@ void Reset()
 // Ticket 5203: route (a)'s answer, on the EXE's main thread once per frame. A change is written into the view at once
 // (a pulse must reach this frame's minimap entry; the watcher would take up to 10 ms). The GameViewState is the main
 // thread's own object here, but the write goes through the watcher's SEH guard all the same.
-DWORD MinimapApplyGuarded()
+DWORD ApplyGuarded(const char* szWhy)
 {
 	DWORD dw = 0;
-	static int s_calls = 0;
-	g_bQuietApply = ++s_calls > 20;
 	__try
 	{
-		dw = Apply("minimap", false, -1);
+		dw = Apply(szWhy, false, -1);
 	}
 	__except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
 	{
@@ -1202,6 +1244,14 @@ DWORD MinimapApplyGuarded()
 		g_dwLastApp = 0;
 		g_watchFaults++;
 	}
+	return dw;
+}
+
+DWORD MinimapApplyGuarded()
+{
+	static int s_calls = 0;
+	g_bQuietApply = ++s_calls > 20;
+	const DWORD dw = ApplyGuarded("minimap");
 	g_bQuietApply = false;
 	return dw;
 }
@@ -1247,6 +1297,63 @@ int BitNow()
 	return r;
 }
 }  // namespace ProxyShellMinimap
+
+// ================================================================================================ ticket 5729
+// [Renderer] ServerMinimap, ServerArc, ServerPath switched in the running game: the view mask's side (which:
+// ProxyUiBridgeRt::kOverlay*). proxy_live_sinks.cpp asks CanHandOver, proxy_ui_bridge_rt.cpp calls SetOption.
+namespace ProxyShellOverlay
+{
+// True when this session can show the server's picture at all, by the conditions a start uses (ArcLines, PathLines,
+// MinimapLines and OnBoot); else why holds the reason, and a start with the option on leaves the drawing to the game too.
+bool CanHandOver(char* why, size_t cap)
+{
+	const char* t = NULL;
+	if (g_cfg.option != 1)
+		t = "[Renderer] ServerRenderer = 0";
+	else if (!g_cfg.renderLines)
+		t = "this start did not turn the server's renderer on (the shell: lines of the start say why)";
+	else if (!g_cfg.compositeLoaded)
+		t = "the composite is not loaded";
+	else if (!Mask::g_bActive)
+		t = "the game's view mask cannot be written (the view mask line of the start)";
+	if (!t) return true;
+	_snprintf_s(why, cap, _TRUNCATE, "%s", t);
+	return false;
+}
+// The option's value for the mask, written into the view at once. The EXE's main thread, between two frames.
+void SetOption(int which, bool on)
+{
+	Mask::EnsureLock();
+	EnterCriticalSection(&Mask::g_lock);
+	bool* const p = which == 0 ? &Mask::g_bMinimap : which == 1 ? &Mask::g_bArrows : which == 2 ? &Mask::g_bPath : NULL;
+	if (p && *p != on)
+	{
+		const DWORD dwBit = which == 0 ? Mask::MINIMAP_BIT : which == 1 ? Mask::ARROWS_BIT : Mask::MOVEMENTPATH_BIT;
+		*p = on;
+		if (which == 0) InterlockedExchange(&Mask::g_bMinimapClear, 0);   // route (a) says when
+		if (which == 2 && Mask::g_bActive)   // ticket 5803: the markers, not the whole system
+		{
+			if (on) Mask::PathHold("option");
+			else Mask::PathPutBack("option");
+		}
+		if (Mask::g_bActive) Mask::ApplyGuarded("option");
+		if (!on && (Mask::g_dwCleared & dwBit))
+			Mask::Logf("%s stays off: the game did not start it (its config.ini has it switched off), so nothing draws it",
+			           which == 0 ? "the game's minimap" : which == 1 ? "the game's ranged-attack arc" : "the game's path markers");
+	}
+	LeaveCriticalSection(&Mask::g_lock);
+}
+// Ticket 5803: once per frame on the EXE's main thread while the server draws the path's markers: the EXE may have loaded
+// its marker models again. Reads 18 models; anything to do is rare.
+void PathFrame()
+{
+	if (!Mask::g_bPathHeld || !ProxyPathMarkers::Look()) return;
+	EnterCriticalSection(&Mask::g_lock);
+	Mask::PathHold("frame");
+	if (!Mask::g_bPathHeld) Mask::ApplyGuarded("path markers");
+	LeaveCriticalSection(&Mask::g_lock);
+}
+}  // namespace ProxyShellOverlay
 
 namespace
 {
@@ -1907,7 +2014,8 @@ std::string UnitLines(bool writesServerCfg, bool renderLines)
 	}
 	else
 		ProxyRtInt::Log("shell: [Renderer] ServerCombat = 0: route S is off for this session (the player's choice, no "
-		                "report): the server never asks, the fights run on the game's own timing, sounds and particles");
+		                "report) or until the option is switched on in the game (ticket 5731): the server does not ask, the fights "
+		                "run on the game's own timing, sounds and particles");
 	return lines;
 }
 }  // namespace
@@ -1966,8 +2074,8 @@ std::string ArcLines(bool writesServerCfg, bool renderLines)
 // Ticket 0300 part 2 (research/05-graphics-composition/path-models.md 7): [Renderer] ServerPath, as ServerArc above.
 // With 1, and only when this boot writes the server's render lines, server.cfg gets render_path=1, the Lua bridge is
 // asked for its path install (the UIPathFinderUpdate nodes with the EXE's DLL tests, DisplayMovementIndicator's show /
-// hide), and OnBoot clears the EXE's MovementPath view bit (0x800000) once the composite is loaded (config.ini keeps
-// the key on, so the system is started), so the player sees one set of markers, the server's. Otherwise nothing is
+// hide), and OnBoot empties the EXE's marker models once the composite is loaded (ticket 5803; where that is refused it
+// clears the MovementPath view bit 0x800000), so the player sees one set of markers, the server's. Otherwise nothing is
 // written and one line says why. With 0 (the default) nothing changes. Programs without the bridge's glue get the
 // default below.
 namespace ProxyUiBridgeRt
@@ -2006,7 +2114,7 @@ std::string PathLines(bool writesServerCfg, bool renderLines)
 		return std::string();
 	}
 	ProxyRtInt::Log("shell: [Renderer] ServerPath = 1: server.cfg gets render_path=1; the Lua bridge's path install is "
-	                "asked for; the EXE's MovementPath view bit (0x800000) is cleared once the composite is loaded");
+	                "asked for; the game's own path markers are switched off once the composite is loaded");
 	ProxyUiBridgeRt::RequestPath();
 	g_cfg.path = true;
 	return std::string(kPathLines);
@@ -2219,6 +2327,7 @@ const char* RefusedComposite() { return g_refused; }
 std::string Configure(bool writesServerCfg)
 {
 	const std::string lines = ConfigureRender(writesServerCfg);
+	g_cfg.renderLines = !lines.empty();   // ticket 5729
 	return lines + UnitLines(writesServerCfg, !lines.empty())    // issue 4759: "" with ServerUnits = 0
 	             + ArcLines(writesServerCfg, !lines.empty())     // ticket 0199: "" with ServerArc = 0
 	             + PathLines(writesServerCfg, !lines.empty())    // ticket 0300: "" with ServerPath = 0
@@ -2245,6 +2354,60 @@ static void __cdecl CompositeHungSink(const char* reason)
 typedef int(__cdecl * FlushTotalsFn)(const char* why, const char* detail, unsigned timeoutMs);
 static FlushTotalsFn volatile g_flushTotals = NULL;   // set at the composite's load (OnBoot)
 static volatile LONG g_flushLoaded = 0;               // 1 = OnBoot loaded a composite
+static HMODULE volatile g_compositeModule = NULL;     // ticket 5670: the composite OnBoot loaded (its VPShell_SetLive)
+static bool g_maxFpsEnvKept = false, g_stageEnvKept = false;  // ticket 5670: a test's value was in the environment at the boot
+// Ticket 5670: a value the proxy itself set (an earlier proxy load of this process, or a live change) is marked by
+// VP64_PROXY_SET=<names>, so that a later load or a live change does not take it for a test's value
+static bool SetByProxy(const wchar_t* name)
+{
+	wchar_t v[128];
+	const DWORD n = GetEnvironmentVariableW(L"VP64_PROXY_SET", v, _countof(v));
+	if (!n || n >= _countof(v)) return false;
+	const size_t len = wcslen(name);
+	for (const wchar_t* p = v; (p = wcsstr(p, name)) != NULL; p += len)
+		if ((p == v || p[-1] == L';') && (p[len] == 0 || p[len] == L';')) return true;
+	return false;
+}
+static void MarkSetByProxy(const wchar_t* name)
+{
+	if (SetByProxy(name)) return;
+	wchar_t v[128] = L"";
+	GetEnvironmentVariableW(L"VP64_PROXY_SET", v, _countof(v));
+	if (wcslen(v) + wcslen(name) + 2 >= _countof(v)) return;
+	if (v[0]) wcscat_s(v, L";");
+	wcscat_s(v, name);
+	SetEnvironmentVariableW(L"VP64_PROXY_SET", v);
+}
+// Ticket 5732: VPSHELL_FARM_BUILDER in the EXE's environment (the farm guard's farm_builder key). serverDraws: 0 is set, so
+// the EXE's farm builder is not called, and marked as the proxy's own; else a value of the proxy's own (an earlier boot of
+// this process: the EXE keeps its environment when it unloads the DLL at a change of the mods) is taken back. Without that
+// a boot with ServerFarmFields = 0 after one with 1 left both sides without farm fields: the EXE's builder stayed
+// skipped and the server laid out none. A test's own value (not marked) is kept when it is 0 already. Returns 1 changed,
+// 0 nothing to change, -1 the environment could not be written (GetLastError()).
+static int FarmBuilderEnv(bool serverDraws)
+{
+	static const wchar_t kName[] = L"VPSHELL_FARM_BUILDER";
+	wchar_t have[16] = L"";
+	const DWORD n = GetEnvironmentVariableW(kName, have, _countof(have));
+	const bool zero = n > 0 && n < _countof(have) && _wtoi(have) == 0;
+	if (serverDraws)
+	{
+		if (zero) return 0;
+		if (!SetEnvironmentVariableW(kName, L"0")) return -1;
+		MarkSetByProxy(kName);
+		return 1;
+	}
+	if (n == 0 || !SetByProxy(kName)) return 0;
+	return SetEnvironmentVariableW(kName, NULL) ? 1 : -1;
+}
+// Ticket 5732: the same for the tread filter's key (proxy_shell.h). A boot with ServerUnits = 0 after one with 1 in the same
+// process left the EXE's landship tread effect dropped while the EXE drew its own landships.
+bool SetTreadFilter(bool on)
+{
+	if (!SetEnvironmentVariableW(L"VPSHELL_TREAD_FILTER", on ? L"1" : L"0")) return false;
+	MarkSetByProxy(L"VPSHELL_TREAD_FILTER");
+	return true;
+}
 static volatile LONG g_flushClaimed = 0;              // 1 = the one call of this process is made
 struct FlushCall
 {
@@ -2319,6 +2482,80 @@ static void InstallFarmGuard()
 	else ProxyRtInt::Log("shell: LOUD: the farm builder guard is not linked into this program (ticket 0535): not installed");
 }
 
+// Ticket 5670 (proxy_shell.h): a live change of an option the composite reads at its load.
+int CompositeLive(const char* key, int value, char* text, size_t cap)
+{
+	const bool fps = strcmp(key, "max_fps") == 0;
+	const wchar_t* env = fps ? L"VPSHELL_MAX_FPS" : L"VPSHELL_MODEL_CAPTURE_STAGING";
+	if (fps ? g_maxFpsEnvKept : g_stageEnvKept)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the EXE's environment held %ls before the boot (a test's value, kept by the boot): "
+		            "a start keeps it too", env);
+		return 0;
+	}
+	// The composite re-reads its environment at a config reload: it must give the same value. Set before the call (a
+	// reload between the two then reads the new value), put back when the composite refuses.
+	wchar_t v[16], old[16] = L"";
+	const bool hadOld = GetEnvironmentVariableW(env, old, _countof(old)) > 0;
+	_snwprintf_s(v, _countof(v), _TRUNCATE, L"%d", value);
+	SetEnvironmentVariableW(env, v);
+	MarkSetByProxy(env);
+	const HMODULE h = g_compositeModule;
+	if (!h)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "no composite is loaded in this process (%s), and a start without it has no %s "
+		            "either; %ls=%d set for a later load", g_cfg.option == 1 ? "it was refused or failed to load" : "ServerRenderer = 0",
+		            fps ? "frame cap" : "model capture", env, value);
+		return 1;
+	}
+	typedef int(__cdecl * SetLiveFn)(const char*, int);
+	const SetLiveFn set = (SetLiveFn)GetProcAddress(h, "VPShell_SetLive");
+	const int r = set ? set(key, value) : -2;
+	if (r != 1)
+		SetEnvironmentVariableW(env, hadOld ? old : NULL);   // refused: the composite keeps the value in force
+	if (!set)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the composite has no VPShell_SetLive (an older composite)");
+		return 0;
+	}
+	if (r != 1)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the composite refused %s=%d (%s)", key, value, r == 0 ? "an unknown key" : "out of range");
+		return 0;
+	}
+	_snprintf_s(text, cap, _TRUNCATE, "the composite takes %s=%d at its next Present (%s)", key, value,
+	            fps ? (value > 0 ? "a new frame-cap schedule: at most that many frames a second" : "no frame cap")
+	                : (value ? "constant-buffer maps get a cached staging, the tail forwarded from it" : "the model capture reads driver memory"));
+	return 1;
+}
+
+// Ticket 5732 (proxy_shell.h): the EXE's side of ServerFarmFields for the game about to be loaded.
+int FarmBeforeLoad(bool serverDraws, char* text, size_t cap)
+{
+	const char* own = g_cfg.option != 1 ? "[Renderer] ServerRenderer = 0"
+	                  : !g_cfg.renderLines ? "this start did not turn the server's renderer on (the shell: lines of the start say why)"
+	                  : !g_cfg.compositeLoaded ? "the composite is not loaded" : NULL;
+	if (own)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "nothing changes: %s: the game lays out its own farm fields, as after a start with this "
+		            "value", own);
+		return 1;
+	}
+	const int r = FarmBuilderEnv(serverDraws);
+	if (r < 0)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "VPSHELL_FARM_BUILDER could not be %s in the EXE's environment (error %lu)",
+		            serverDraws ? "set" : "taken back", GetLastError());
+		return 0;
+	}
+	g_cfg.farm = serverDraws;
+	if (g_farmGuardHooks) g_farmGuardHooks->setComposite(true);   // reads the guard's keys now, not at its next second
+	_snprintf_s(text, cap, _TRUNCATE, "%s%s", serverDraws ? "the game's own farm-field layout is not called; the server lays out the fields"
+	                                                      : "the game lays out its own farm fields again",
+	            r > 0 ? "" : " (VPSHELL_FARM_BUILDER was as it has to be already)");
+	return 1;
+}
+
 void OnBootOff()
 {
 	// ---- ticket 0635 (D225): the farm builder guard with the patch switched off. It works on the EXE's own farm builder
@@ -2343,6 +2580,31 @@ void OnBoot()
 	// composite's copy then finds the owner's page and installs nothing)
 	InstallFarmGuard();
 
+	// ---- ticket 5732: this boot's game lays out its own farm fields: an earlier boot's switch is taken back
+	if (!g_cfg.farm)
+	{
+		const int back = FarmBuilderEnv(false);
+		if (back > 0)
+			ProxyRtInt::Log("shell: VPSHELL_FARM_BUILDER=0 of an earlier boot in this process taken back: the game lays out its "
+			                "own farm fields in this one (ticket 5732)");
+		else if (back < 0)
+			ProxyRtInt::Log("shell: LOUD: VPSHELL_FARM_BUILDER=0 of an earlier boot in this process could not be taken back "
+			                "(error %lu): no farm fields are drawn until Civilization V is started again (ticket 5732)",
+			                GetLastError());
+	}
+
+	if (ProxyRtInt::ProxyOptions().ServerUnits() == 0 && GetEnvironmentVariableW(L"VPSHELL_TREAD_FILTER", NULL, 0) != 0 &&
+	    SetByProxy(L"VPSHELL_TREAD_FILTER"))
+	{
+		if (SetEnvironmentVariableW(L"VPSHELL_TREAD_FILTER", NULL))
+			ProxyRtInt::Log("shell: VPSHELL_TREAD_FILTER of an earlier boot in this process taken back: the game draws its units and "
+			                "their tread effect in this one (ticket 5732)");
+		else
+			ProxyRtInt::Log("shell: LOUD: VPSHELL_TREAD_FILTER of an earlier boot in this process could not be taken back (error "
+			                "%lu): the landships' tread effect is missing until Civilization V is started again (ticket 5732)",
+			                GetLastError());
+	}
+
 	// ---- the composite
 	bool loaded = false;
 	if (g_cfg.option == 1 && (g_cfg.helperMarker || g_cfg.productComposite))
@@ -2357,7 +2619,7 @@ void OnBoot()
 		// composite reads [composite] farm_builder from VPSHELL_FARM_BUILDER first)
 		if (g_cfg.farm)
 		{
-			if (SetEnvironmentVariableW(L"VPSHELL_FARM_BUILDER", L"0"))
+			if (FarmBuilderEnv(true) >= 0)
 				ProxyRtInt::Log("shell: VPSHELL_FARM_BUILDER=0 set in the EXE's environment: the composite does not call the "
 				                "EXE's farm builder ([Renderer] ServerFarmFields = 1)");
 			else
@@ -2369,7 +2631,7 @@ void OnBoot()
 		// bug fix, no option; it was VP64Options.ini [Renderer] HideTreadEffect, default 1, now an unknown key)
 		if (ProxyRtInt::ProxyOptions().ServerUnits() != 0)
 		{
-			if (SetEnvironmentVariableW(L"VPSHELL_TREAD_FILTER", L"1"))
+			if (SetTreadFilter(true))
 				ProxyRtInt::Log("shell: VPSHELL_TREAD_FILTER=1 set in the EXE's environment: ServerUnits = 1, so the EXE's landship "
 				                "tread effect is dropped (ticket 0784; always, D316)");
 			else
@@ -2382,10 +2644,13 @@ void OnBoot()
 		{
 			const int stage = ProxyRtInt::ProxyOptions().ModelCaptureStaging() != 0 ? 1 : 0;
 			wchar_t have[8];
-			if (GetEnvironmentVariableW(L"VPSHELL_MODEL_CAPTURE_STAGING", have, 8) > 0)
+			g_stageEnvKept = GetEnvironmentVariableW(L"VPSHELL_MODEL_CAPTURE_STAGING", have, 8) > 0 &&
+			                 !SetByProxy(L"VPSHELL_MODEL_CAPTURE_STAGING");  // ticket 5670: not a value of ours
+			if (g_stageEnvKept)
 				ProxyRtInt::Log("shell: VPSHELL_MODEL_CAPTURE_STAGING already set in the EXE's environment: kept ([Performance] "
 				                "ModelCaptureStaging = %d not passed)", stage);
-			else if (SetEnvironmentVariableW(L"VPSHELL_MODEL_CAPTURE_STAGING", stage ? L"1" : L"0"))
+			else if (SetEnvironmentVariableW(L"VPSHELL_MODEL_CAPTURE_STAGING", stage ? L"1" : L"0") &&
+			         (MarkSetByProxy(L"VPSHELL_MODEL_CAPTURE_STAGING"), true))
 				ProxyRtInt::Log("shell: VPSHELL_MODEL_CAPTURE_STAGING=%d set in the EXE's environment: [Performance] "
 				                "ModelCaptureStaging = %d, so the model capture %s", stage, stage,
 				                stage ? "reads no driver memory (stagings forwarded; ticket 0925)" : "reads driver memory as before");
@@ -2400,10 +2665,12 @@ void OnBoot()
 			const int fps = ProxyRtInt::ProxyOptions().MaxFrameRate();
 			wchar_t have[16], want[16];
 			_snwprintf_s(want, _countof(want), _TRUNCATE, L"%d", fps);
-			if (GetEnvironmentVariableW(L"VPSHELL_MAX_FPS", have, 16) > 0)
+			g_maxFpsEnvKept = GetEnvironmentVariableW(L"VPSHELL_MAX_FPS", have, 16) > 0 &&
+			                  !SetByProxy(L"VPSHELL_MAX_FPS");  // ticket 5670: not a value of ours
+			if (g_maxFpsEnvKept)
 				ProxyRtInt::Log("shell: VPSHELL_MAX_FPS already set in the EXE's environment: kept ([Performance] MaxFrameRate = %d "
 				                "not passed)", fps);
-			else if (SetEnvironmentVariableW(L"VPSHELL_MAX_FPS", want))
+			else if (SetEnvironmentVariableW(L"VPSHELL_MAX_FPS", want) && (MarkSetByProxy(L"VPSHELL_MAX_FPS"), true))
 				ProxyRtInt::Log("shell: VPSHELL_MAX_FPS=%d set in the EXE's environment: [Performance] MaxFrameRate = %d, so %s "
 				                "(ticket 0959)", fps, fps, fps > 0 ? "the composite holds the game at most at that many frames a second"
 				                                                  : "no frame cap");
@@ -2452,6 +2719,7 @@ void OnBoot()
 		else
 			ProxyRtInt::Log("shell: composite %s FAILED to load: error %lu; the game draws its own terrain", path, err);
 		loaded = h != NULL;
+		g_compositeModule = h;   // ticket 5670
 		if (h)   // ticket 0691: the hung-server sink
 		{
 			// ticket 0697: the composite's last pacing lines at a Fatal (FlushCompositeTotals); known before the sink is passed,
@@ -2520,6 +2788,7 @@ void OnShutdown(char* line, size_t cap)
 void OnUnload()
 {
 	Mask::StopWatcher(true, NULL);  // ticket 0812: under the loader lock (nothing left after OnShutdown)
+	Mask::PathPutBack("unload");    // ticket 5803: the next image finds the counts as the game's loader left them
 	ReleaseHeld();
 	ProxyQueueGuard::OnUnload();  // ticket 0492: the import slot's previous value back (the thunk is in this image)
 	ProxyKbHook::OnUnload();      // ticket 0720: both import slots back, the helper's hook removed, its thread ended
@@ -2579,6 +2848,7 @@ void Reset()
 	g_cfg.arc = false;   // ticket 0199
 	g_cfg.path = false;  // ticket 0300
 	g_cfg.minimap = false;   // ticket 5203
+	g_cfg.renderLines = false;   // ticket 5729
 	SetEnvironmentVariableA(VP64SHELL_BOOT_ENV, NULL);   // issue 3308: the next Configure is a first boot again
 }
 unsigned long Boot()

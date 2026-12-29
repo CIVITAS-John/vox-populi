@@ -221,8 +221,11 @@ Status MapFrame::fromConstantsBlock(const uint8_t* p, size_t n, MapFrame& out) {
     const int gw = i32(0xD91264), gh = i32(0xD91268);
     if (f.plotsW <= 0 || f.plotsH <= 0) return Status::fail(Err::BadLayout, "map frame: map size " + num(f.plotsW) + "x" + num(f.plotsH));
     if (f.plotsW > kMaxPlotsSide || f.plotsH > kMaxPlotsSide) return Status::fail(Err::Unsupported, "map frame: map larger than 256 plots");
-    if (gw != f.plotsW || gh != f.plotsH + 4)
-        return Status::fail(Err::BadLayout, "map frame: pattern grid " + num(gw) + "x" + num(gh) + " for a " + num(f.plotsW) + "x" + num(f.plotsH) + " map");
+    // ticket 5850: on a map that does not wrap the grid has 2 margin columns each side as well (fog-of-war.md 15.2)
+    if (!heightfield::gridFitsMap(uint32_t(gw), uint32_t(gh), f.wrapX, uint32_t(f.plotsW), uint32_t(f.plotsH)))
+        return Status::fail(Err::BadLayout, "map frame: pattern grid " + num(gw) + "x" + num(gh) + " for a " + num(f.plotsW) + "x" +
+                            num(f.plotsH) + " map (" + (f.wrapX ? "wrapping" : "not wrapping") + ")");
+    f.marginLeftCols = int(heightfield::marginLeft(f.wrapX));
     for (int i = 0; i < 16; ++i) f.h2w[i] = f32(0xD91030 + 4 * i);
     for (int c = 0; c < 4; ++c) for (int i = 0; i < 4; ++i) f.corner[c][i] = f32(0xD910F0 + 16 * c + 4 * i);
     for (int i = 0; i < 16; ++i) { f.G[i] = i32(0xD911D0 + 4 * i); f.Ginv[i] = i32(0xD91210 + 4 * i); }
@@ -900,9 +903,9 @@ Status Producer::change(const PlotTable& after, ChangeResult& out, const Options
             // (4913 (b), live-terrain.md 8.17) a natural wonder's own hex keeps the current field (the load's ground):
             // the re-match would place the wonder's piece by the producer's own seed, possibly in another transform. Not
             // when the wonder's own plot changed. The coast around it is redrawn; the feather below meets it.
-            const int py0 = gy0 - 2;
+            const int py0 = w.fr.cellPlotY(gy0), px0 = w.fr.cellPlotX(gx0);   // ticket 5850: the margin columns too
             if (opt.protectWonders && classMode && !isChanged[c0] && py0 >= 0 && py0 < after.h &&   // (0717) not landMode
-                after.plots[size_t(py0) * after.w + gx0].base.naturalWonder) {
+                px0 >= 0 && px0 < after.w && after.plots[size_t(py0) * after.w + px0].base.naturalWonder) {
                 prot[k] = 1; wonderKept[k] = 1; ++out.samplesWonderKept; if (!why.empty()) why[k] = 1; continue;
             }
             // (0717) in landMode the changed plot keeps the river band: the carve along its river runs on the new ground
@@ -934,9 +937,10 @@ Status Producer::change(const PlotTable& after, ChangeResult& out, const Options
         int gx, gy; w.sampleCell(w.wrapX(int(wx0) + c), int(wy0) + r, gx, gy);
         const size_t fk = size_t(wy0 + r) * w.sx + size_t(w.wrapX(int(wx0) + c));
         const uint8_t m = curM[fk];
-        const int py = gy - 2;
-        const bool water = cellClass(w.flags[size_t(gx) * w.gh + gy]) != 0 || py < 0 || py >= after.h || m == 37;
-        const bool marsh = !water && (after.plots[size_t(py) * after.w + gx].isMarsh() || !w.lib->makesMaterial(m));
+        const int py = w.fr.cellPlotY(gy), px = w.fr.cellPlotX(gx);   // ticket 5850: the margin columns too
+        const bool water = cellClass(w.flags[size_t(gx) * w.gh + gy]) != 0 || py < 0 || py >= after.h || px < 0 || px >= after.w ||
+                           m == 37;
+        const bool marsh = !water && (after.plots[size_t(py) * after.w + px].isMarsh() || !w.lib->makesMaterial(m));
         if (water && opt.protectWater && !regionMode) { prot[k] = 1; if (!why.empty()) why[k] = 4; continue; }
         if (marsh && opt.protectMarsh) { prot[k] = 1; if (!why.empty()) why[k] = 3; continue; }
         if (water && out.reason == WaitReason::None && !regionMode) { out.reason = WaitReason::Water; out.reasonText = "water, margin or material 37 at sample " + num(w.wrapX(int(wx0) + c)) + "," + num(wy0 + r); }
@@ -956,14 +960,15 @@ Status Producer::change(const PlotTable& after, ChangeResult& out, const Options
     for (const auto& cxy : wcells) {
         if (out.reason != WaitReason::None) break;
         const int gx = cxy.first, gy = cxy.second;
-        const int py = gy - 2;
-        // (h18, live-terrain.md 11.8 and 11.9) a cell of the grid's two margin rows above and below the map is frame water
-        // with no plot: no lake, no river edge. It reaches wcells in a land/water change (water is not kept there, line
-        // above); reading after.plots for it read before or past the table (the server's crash of 2026-11-21 19:18).
-        if (py < 0 || py >= after.h || gx < 0 || gx >= after.w) continue;
-        const PlotInfo& p = after.plots[size_t(py) * after.w + gx];
-        if (p.lake && !opt.protectWater && !regionMode) { out.reason = WaitReason::Lake; out.reasonText = "lake at plot " + num(gx) + "," + num(py); break; }
-        if (p.riverEdges && !opt.protectRivers) { out.reason = WaitReason::RiverEdge; out.reasonText = "river edge at plot " + num(gx) + "," + num(py); break; }
+        const int py = w.fr.cellPlotY(gy), px = w.fr.cellPlotX(gx);
+        // (h18, live-terrain.md 11.8 and 11.9) a cell of the grid's two margin rows above and below the map (and, on a map
+        // that does not wrap, of its two margin columns each side, ticket 5850) is frame water with no plot: no lake, no
+        // river edge. It reaches wcells in a land/water change (water is not kept there, line above); reading after.plots
+        // for it read before or past the table (the server's crash of 2026-11-21 19:18).
+        if (py < 0 || py >= after.h || px < 0 || px >= after.w) continue;
+        const PlotInfo& p = after.plots[size_t(py) * after.w + px];
+        if (p.lake && !opt.protectWater && !regionMode) { out.reason = WaitReason::Lake; out.reasonText = "lake at plot " + num(px) + "," + num(py); break; }
+        if (p.riverEdges && !opt.protectRivers) { out.reason = WaitReason::RiverEdge; out.reasonText = "river edge at plot " + num(px) + "," + num(py); break; }
     }
     // feather: w falls to 0 over kFeatherSamples towards the kept samples (two-pass chamfer from the kept set)
     const std::vector<float> wtFull = wt;   // (4913) before the feather

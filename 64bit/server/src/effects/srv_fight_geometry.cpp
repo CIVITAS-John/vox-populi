@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "c5r/units/placement.h"
+#include "units/srv_fight_seam.h"   // 5978
 
 namespace srveffects {
 
@@ -302,16 +303,18 @@ bool FightGeometry::bone(int32_t player, int32_t unit, int32_t figure, const std
 	return boneTransform(player, unit, figure, bone, out, q);
 }
 
-bool FightGeometry::cityCentre(const FightState& f, float out[3]) const
+bool FightGeometry::cityCentre(const FightState& f, float nearX, float out[3]) const
 {
 	if(!grid_ || f.plot < 0 || width_ == 0)
 		return false;
 	float x = 0, y = 0;
 	if(!c5r::units::plotCentre(*grid_, f.plot % (int32_t)width_, f.plot / (int32_t)width_, x, y).ok())
 		return false;
+	out[2] = ground(x, y);
+	if(fightAcrossSeam_)
+		x += srvunits::SeamShift(x, nearX, srvunits::SeamPeriod(*grid_), grid_->wrapX);
 	out[0] = x;
 	out[1] = y;
-	out[2] = ground(x, y);
 	return true;
 }
 
@@ -413,7 +416,7 @@ bool FightGeometry::plan(const TriggerIn& t, const std::string& effect, const fl
 	if(city)
 	{
 		float c[3];
-		if(!cityCentre(*f, c))
+		if(!cityCentre(*f, from[0], c))
 		{
 			++c_.planNoTarget;
 			why = "the city target has no centre (no grid or plot)";

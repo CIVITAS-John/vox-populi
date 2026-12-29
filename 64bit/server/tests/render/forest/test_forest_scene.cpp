@@ -75,19 +75,20 @@ const uint32_t kTabW = kMapW, kTabH = kMapH - 4;
 const int kForestId = 5, kJungleId = 1, kMarshId = 2;
 const uint16_t kGround = 20000;         // z = 20000 / 255 * 0.2 = 15.69 (above the water rule's 10.12)
 
-c5h::HeightGrid MakeGrid()
+// mapW x mapH grid plots (ticket 5837: a second size for a bigger map's load)
+c5h::HeightGrid MakeGridOf(uint32_t mapW, uint32_t mapH)
 {
 	c5h::HeightGrid g;
-	g.mapW = kMapW;
-	g.mapH = kMapH;
-	g.samplesX = kMapW * 64;
-	g.samplesY = kMapH * 64;
+	g.mapW = mapW;
+	g.mapH = mapH;
+	g.samplesX = mapW * 64;
+	g.samplesY = mapH * 64;
 	g.wrapX = true;
 	g.sx = 1.0f;
 	g.sy = 0.866f;
 	g.sz = 0.2f;
-	g.ox = kMapW * 32.0f;
-	g.oy = kMapH * 32.0f * 0.866f;
+	g.ox = mapW * 32.0f;
+	g.oy = mapH * 32.0f * 0.866f;
 	g.waterZ = 5.0f;
 	float* m = g.hexToWorld;   // the textbook placement (fow.h nominalPlacement): rows (64, 0), (32, 64), 0, (32, 128)
 	m[0] = 64.0f;
@@ -99,6 +100,7 @@ c5h::HeightGrid MakeGrid()
 	g.h.assign((size_t)g.samplesX * g.samplesY, kGround);
 	return g;
 }
+c5h::HeightGrid MakeGrid() { return MakeGridOf(kMapW, kMapH); }
 c5h::HeightGrid g_grid;
 
 // ---- the plot table -------------------------------------------------------------------------------------------------
@@ -1077,17 +1079,17 @@ bool CaseFieldReload(std::string& why)
 
 // The load's marks computed here independently: every record's plot built (buildPlot), its decal (shadowDecal), the
 // plain squares of all of them (shadowChange's areaTiles).
-std::vector<c5r::decal::TileOrigin> ExpectedMarks(const ForestScene& f)
+std::vector<c5r::decal::TileOrigin> ExpectedMarks(const ForestScene& f, const c5h::HeightGrid& g = g_grid)
 {
 	float wr[4];
-	c5f::worldRectOf(g_grid, wr);
+	c5f::worldRectOf(g, wr);
 	std::vector<c5f::ShadowDecal> all;
 	for(const c5f::PlotRecord& rec : f.placement().records())
 	{
 		c5f::PlotBlocks b;
 		c5f::ShadowDecal d;
 		c5f::EmptyCut cut;
-		if(c5f::buildPlot(g_grid, f.placement().params(), f.placement().layouts()[rec.layout], rec, cut, c5f::BuildOptions(), b).ok() &&
+		if(c5f::buildPlot(g, f.placement().params(), f.placement().layouts()[rec.layout], rec, cut, c5f::BuildOptions(), b).ok() &&
 		   c5f::shadowDecal(b, rec.plotX, rec.plotY, wr, d).ok() && d.quads)
 			all.push_back(d);
 	}
@@ -1301,16 +1303,17 @@ bool CaseShadowAsyncOffFails(std::string& why)
 
 // Ticket 5243 (ForestSceneOptions::shadowAhead, research/08-performance/auto-cycle-pan-cost.md 12): every record's
 // Tree_Shadow decal under the scene's cut, built as loadMarks and Placement::blocks build a plot.
-std::map<std::pair<int, int>, c5f::ShadowDecal> DecalsUnder(const ForestScene& f, const c5f::CutSource& cut)
+std::map<std::pair<int, int>, c5f::ShadowDecal> DecalsUnder(const ForestScene& f, const c5f::CutSource& cut,
+                                                            const c5h::HeightGrid& g = g_grid)
 {
 	float wr[4];
-	c5f::worldRectOf(g_grid, wr);
+	c5f::worldRectOf(g, wr);
 	std::map<std::pair<int, int>, c5f::ShadowDecal> out;
 	for(const c5f::PlotRecord& rec : f.placement().records())
 	{
 		c5f::PlotBlocks b;
 		c5f::ShadowDecal d;
-		if(c5f::buildPlot(g_grid, f.placement().params(), f.placement().layouts()[rec.layout], rec, cut, c5f::BuildOptions(), b).ok() &&
+		if(c5f::buildPlot(g, f.placement().params(), f.placement().layouts()[rec.layout], rec, cut, c5f::BuildOptions(), b).ok() &&
 		   c5f::shadowDecal(b, rec.plotX, rec.plotY, wr, d).ok() && d.quads)
 			out[std::make_pair(rec.plotX, rec.plotY)] = d;
 	}
@@ -2462,6 +2465,121 @@ bool CaseWaitServerStall(std::string& why)
 	return true;
 }
 
+// Ticket 5837 (trees.md 12.7; live-options.md 6.13): a load of a bigger map in a running game. The new map's plot table
+// comes some seconds before its field (7 s on Tiny -> Huge), so before 5837 its records were applied on the last load's
+// grid: the load's marks, a record's add and every refresh pass (a cut change: the new load's cut tap) made decals of plots
+// outside that grid's world, each one LOUD line (192 + 1 in 6.13's run). The table now waits for a field of its map: no
+// record, no decal and no LOUD line until it; then every record, decal and mark as at a load of that map alone. The way
+// back (the small map's table ahead of its field) waits the same way. On the sources before 5837 the case FAILS at "LOUD
+// lines while the bigger table waited for its field" (the failing-first form).
+size_t LoudSince(size_t from, std::string* first = nullptr)
+{
+	size_t n = 0;
+	for(size_t i = from; i < g_log.size(); i++)
+		if(g_log[i].find("LOUD") != std::string::npos)
+		{
+			if(!n && first)
+				*first = g_log[i];
+			n++;
+		}
+	return n;
+}
+bool CaseBiggerTableBeforeField(std::string& why)
+{
+	const uint32_t bigW = 2 * kTabW, bigH = kTabH + 4;   // the table; its grid bigW x (bigH + 4), wrapping
+	const c5h::HeightGrid big = MakeGridOf(bigW, bigH + 4);   // declared before the rig: it outlives the scene
+	ForestSceneOptions o = Opts();
+	o.shadowAhead = true;   // the product's default (render_forest_shadow_ahead=1)
+	Rig r(o);
+	CHECK(r.ok, "rig: " + r.why);
+	const size_t small0 = r.f->placement().recordCount();
+	CHECK(small0 == kBaseForest + kBaseJungle && r.f->shadowCount() > 0, "the small load: " + S(small0) + " records");
+	const size_t l0 = g_log.size();
+	// the bigger map's table: forest on rows 0-1 and 6-9 of every column, jungle on row 3 of the columns past the old width
+	std::vector<SrvFeed::PlotRecord> t(bigW * bigH, Plot(-1));
+	uint32_t want = 0;
+	for(uint32_t y = 0; y < bigH; y++)
+		for(uint32_t x = 0; x < bigW; x++)
+			if(y < 2 || y >= 6)
+				t[y * bigW + x] = Plot(kForestId, x % 3 ? 2 : 1), want++;
+			else if(y == 3 && x >= kTabW)
+				t[y * bigW + x] = Plot(kJungleId), want++;
+	r.t->rec = t;
+	r.t->w = bigW;
+	r.t->h = bigH;
+	r.t->gen++;
+	SrvFeed::Batch b = SnapshotBatch(r.t->gen);
+	b.width = bigW;
+	b.height = bigH;
+	b.events[0].a[0] = (int32_t)bigW;
+	b.events[0].a[1] = (int32_t)bigH;
+	r.f->onBatch(b);
+	// a record's add past the old width (the feed's patch), then a refresh pass (the new load's cut tap: a new cut source)
+	const uint32_t px = kTabW + 4, py = 4, pi = py * bigW + px;
+	r.t->rec[pi] = Plot(kForestId);
+	want++;
+	SrvFeed::Batch pb;
+	pb.snapshotGen = r.t->gen;
+	pb.width = bigW;
+	pb.height = bigH;
+	pb.changedPlots = {pi};
+	pb.events = {FeatureEvent((int)pi, kForestId)};
+	r.f->onBatch(pb);
+	r.f->setCutSource(nullptr);
+	PollUntilAheadDone(*r.f, 400);
+	std::string first;
+	const size_t loud = LoudSince(l0, &first);
+	CHECK(loud == 0, "LOUD lines while the bigger table waited for its field: " + S(loud) + " (first: " + first + ")");
+	CHECK(r.f->placement().recordCount() == 0 && r.f->shadowCount() == 0 && r.f->tablesHeld >= 1,
+	      "the table did not wait: records " + S(r.f->placement().recordCount()) + ", decals " + S(r.f->shadowCount()) + ", held " +
+	          S(r.f->tablesHeld));
+	CHECK(CountLog("its records wait for that field (ticket 5837)") == 1, "the wait's note: " + S(CountLog("ticket 5837")) + " lines");
+	// the field of the bigger map: every record, every decal and mark of that map, as a load of it alone
+	r.f->onField(big, 2);
+	c5f::EmptyCut none;
+	std::string diff;
+	CHECK(r.f->placement().recordCount() == want, "records at the field: " + S(r.f->placement().recordCount()) + " want " + S(want));
+	const std::map<std::pair<int, int>, c5f::ShadowDecal> all = DecalsUnder(*r.f, none, big);
+	CHECK(all.size() > small0 && SameDecals(*r.f, all, diff), "the bigger map's decals: " + diff);
+	CHECK(r.f->shadowAt((int)px, (int)py) && r.f->shadowAt((int)bigW - 1, (int)bigH - 1), "a plot past the old map has no decal");
+	CHECK(SameTiles(r.f->marks(), ExpectedMarks(*r.f, big)), "the bigger map's marks");
+	const size_t bigDecals = r.f->shadowCount(), bigMarks = r.f->marks().size();
+	{   // the same marks and decals as a scene that only ever had the bigger map (the layouts are the load's own: compared
+		// through the scene's placement above; here the counts)
+		FakeTable* t2 = new FakeTable();
+		t2->rec = r.t->rec;
+		t2->w = bigW;
+		t2->h = bigH;
+		ForestScene alone{std::unique_ptr<FowPlotTable>(t2)};
+		alone.init(g_dev, o);
+		alone.onField(big, 1);
+		alone.setFeatureIds(kForestId, kJungleId);
+		alone.onBatch(b);
+		CHECK(alone.placement().recordCount() == want && alone.shadowCount() == r.f->shadowCount(),
+		      "a load of the bigger map alone: records " + S(alone.placement().recordCount()) + ", decals " + S(alone.shadowCount()) +
+		          " against " + S(r.f->shadowCount()));
+	}
+	// the way back: the small map's table ahead of its field waits too, then the small map as at the rig's load
+	r.t->rec = BaseTable();
+	r.t->w = kTabW;
+	r.t->h = kTabH;
+	r.t->gen++;
+	r.f->onBatch(SnapshotBatch(r.t->gen));
+	PollUntilAheadDone(*r.f, 400);
+	CHECK(r.f->placement().recordCount() == 0 && CountLog("its records wait for that field (ticket 5837)") == 2,
+	      "the small table did not wait: records " + S(r.f->placement().recordCount()));
+	r.f->onField(g_grid, 3);
+	CHECK(r.f->placement().recordCount() == small0 && SameDecals(*r.f, DecalsUnder(*r.f, none), diff) &&
+	          SameTiles(r.f->marks(), ExpectedMarks(*r.f)),
+	      "the small map after the way back: " + diff);
+	CHECK(LoudSince(l0, &first) == 0, "LOUD lines in the case: " + first);
+	std::string w;
+	CHECK(!r.f->failed(w), "failed: " + w);
+	printf("    info: bigger map: %u records, %u decals, %u marks at its field; held applies %lld\n", want, (unsigned)bigDecals,
+	       (unsigned)bigMarks, (long long)r.f->tablesHeld);
+	return true;
+}
+
 bool CaseFactory(std::string& why)
 {
 	// this program links server/src/forest/: the factory is registered at static initialisation
@@ -2513,6 +2631,7 @@ const Case kCases[] = {
 	{"cut_wait_box", CaseCutWaitBox},   // ticket 5109
 	{"ids_wait_box", CaseIdsWaitBox},
 	{"wait_server_stall", CaseWaitServerStall},
+	{"bigger_table_before_field", CaseBiggerTableBeforeField},   // ticket 5837
 	{"factory", CaseFactory},
 };
 

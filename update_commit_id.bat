@@ -45,7 +45,7 @@ set DESCRIBE_OUTPUT=
 REM Use git describe --tags --long to ALWAYS include commit hash
 REM --long forces format: tag-distance-ghash even when on exact tag
 REM Example: Release-5.1.2-0-gb44ce57d (on tag) or Release-5.1.3-7-g2d10a8a (after tag)
-for /f "usebackq delims=" %%i in (`git describe --tags --long HEAD 2^>nul`) do set DESCRIBE_OUTPUT=%%i
+for /f "usebackq delims=" %%i in (`git describe --tags --long --match "Release-*" HEAD 2^>nul`) do set DESCRIBE_OUTPUT=%%i
 
 if "!DESCRIBE_OUTPUT!" == "" (
 	REM No tags found at all - use commit hash only

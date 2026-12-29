@@ -551,7 +551,7 @@ reports Absent and no mesh, so nothing is drawn live and nothing fails: see the 
   textures of the scene); t7 = the terrain's fog ramp (`Renderer::fogRamp`), t10 = the terrain's Generic TerrainFOW LUT
   (`fowLut(0)`, [0xD90E60]); `worldWidth` = `c5r::water::worldFromGrid(field).width` (= [0xD90FD8] - [0xD90FCC] bit for bit,
   3583 on Tiny) and `wrapX` the field's (three copies on a wrapping map); no cull box (every chunk of every copy: the same
-  pixels, more work; the EXE's footprint rectangle 0xDA1B60 is not in the camera block). [I] The fog's DistanceFog values are
+  pixels, more work; the EXE's footprint rectangle 0xDA1B60 is not in the camera block). *(2026-12-17, 5675: the module now skips the chunks off camera by itself, section 15.)* [I] The fog's DistanceFog values are
   the module's defaults (stock's, as the terrain's and the water's).
 - **Options:** server.cfg `render_ice=1` (default) / `0` (none: the picture before 4308, bit for bit);
   `render_test_ice_wait_ms` (default **0 = no bound**: an Absent ice reader is never an install failure by itself, because the
@@ -766,7 +766,7 @@ eye c - 5000 D, row 29.y the scene camera's z (7).
 that `Scene::draw` sets while it has an ice mesh: `c5r::ice::Renderer::draw` with the frame's ice inputs (FOW mask, cloud
 base, fog ramp, LUT, view 0's OverlayProj, three copies on a wrapping map) but `cam` = the reflection camera at 1024 x
 1024 and `fogCamZ` = the scene camera's z, into the target and its D24S8 depth (stock's states: the module's). No cull box
-(every chunk, as the scene draw). The ice is drawn twice per frame, as stock (section 2). Option `render_ice_reflection`
+(every chunk, as the scene draw). *(2026-12-17, 5675: the chunks off the reflection camera are skipped, section 15.)* The ice is drawn twice per frame, as stock (section 2). Option `render_ice_reflection`
 (default 1; 0 = the picture before 0382).
 
 **Differences that stay [I]:** stock's t8 at the reflection draw is the FOW mask of the previous frame (the mask is redrawn
@@ -834,7 +834,7 @@ So the reflection pass adds about 0.09 ms (Tiny) and 0.22 ms (huge) of GPU time 
 30 fps frame and 1.3 % of a 60 fps frame on huge. The three sets agree within 0.8 % (Tiny) and 0.2 % (huge). The cost is
 the vertex work: the whole mesh is drawn for each of the three copies, as stock does without a cull box in the
 server (section 10: `cullBox` not given); a cull box from the EXE's footprint rectangle (or the reflection's own window)
-would skip the copies outside it [I: not measured]. Results: `render/evidence/0382/cost/` (oldpc's `reflbench.json` and
+would skip the copies outside it [I: not measured]. *(2026-12-17, 5675: the module's camera test does this; triangles per call in section 15; the time is not measured.)* Results: `render/evidence/0382/cost/` (oldpc's `reflbench.json` and
 summary, the workstation's two runs). The job script: `render/evidence/0382/reflbench_job.py`.
 
 ## 14. Black bands under the floes at MSAA > 1: the ice's alpha 0 and 0809's resolve (ticket 5153, 2026-12-02)
@@ -938,3 +938,83 @@ marks those pixels as see-through. Since beta 6 the patch's 64-bit map renderer 
 and painted them black. That is why it only shows with anti-aliasing on (your log shows 4x). The fix makes the renderer
 average the samples the way the game itself does, and the next build will carry it. Until then, turning anti-aliasing
 off in the game's video options gives the normal ice."
+
+## 15. The chunks off camera skipped: `cullToCamera` (ticket 5675, fork #100, 2026-12-17)
+
+**The report.** On a wrapping map the server drew every ice chunk of all three map copies twice per frame, in the scene
+and in the water's reflection (sections 10 and 13: no cull box is given, so the module's box test never ran). The
+reporter measured about 5.5 M ice triangles a frame on an M1 Pro under Wine with DXMT.
+
+**What the module does now [C, own code].** `c5r::ice::FrameInputs::cullToCamera` (default **on**; the server's two
+callers set nothing, so both the scene draw and the reflection draw use it) skips a chunk of a copy when its bounds lie
+wholly outside one plane of that call's clip volume. Files: `render/include/c5r/ice/ice.h`, `render/src/ice/ice.cpp`.
+- **Bounds** (`chunkBounds`, made once in `setMesh`): for each chunk, the world box of every vertex its index range
+  reaches, placed as the VS places it (section 7: x, y = lerp of the mesh box by SNORM * 0.5 + 0.5, z = alpha * row 6.x +
+  row 7.x), widened by `kBoundsMargin` = 1 world unit on each side for the GPU's float arithmetic. The chunk record's box
+  is not used for this: on the huge set the vertices reach **0.11-0.18 units below the record box's min x** in every
+  chunk (the other three sides lie inside) [L, the tap's huge set of 4307, `bounds_hold_every_vertex`]. The huge chunks'
+  vertex heights span z 2.117-13.634 (water - 8 to water + 3.52), not the full row 6 range.
+- **Test** (`boundsOnCamera`): the eight corners times the copy's IceFrame rows 0-3 (the VS's own (T_k * V) * P), in
+  double; the chunk is skipped only when all eight lie outside the same plane of -w <= x <= w, -w <= y <= w,
+  0 <= z <= w by more than 1e-5 of the corner's |x| + |y| + |z| + |w|. The position is linear in the world point, so every
+  triangle inside the box is outside that plane too; with depth clip on (stock's raster state, section 2) such a chunk
+  makes no pixel and no depth. A non-finite product keeps the chunk. A copy with nothing kept does not upload its IceFrame.
+- Order: the cull box first (if given, as before), then the camera test. `FrameStats::chunksOffCamera` counts the second;
+  `draws + chunksCulled + chunksOffCamera = copies x chunks`. So the server's ice counters (render.log `ice ... draws=`, the
+  water line's `w_refl_draws`) now count the drawn chunks only: a live check that expects 24 (huge) or 3 (Tiny) per frame
+  reads lower numbers after 5675.
+- Off (`cullToCamera = false`): the module before 5675, every chunk the box keeps.
+
+**Offline proof [L, 2026-12-17, workstation RTX 4080, hardware D3D11, test `c5r_ice_ice_cull` in `render/tests/ice/`].**
+The huge save's mesh (4307's tap set, C5H-VP8P-HUGE_0350, 8 chunks, 427,774 triangles), three map copies (W = 8191), the
+EXE's IceShader and the install's ice textures, t7-t10 of 4301's set; three cameras of 4311's huge captures (view 0 and
+projection of `p1_pole_74_76`, `x1_seam_127_73`, `s00_start_101_25`; scene at 1277 x 705, half the captures' back buffer)
+and each one's reflection camera (`c5r::water::reflectionCamera`, 1024 x 1024). Each call drawn with the test off and on:
+
+| Camera | Call | Triangles off -> on | Chunk draws skipped | Colour and depth, on vs off |
+|---|---|---|---|---|
+| p1_pole_74_76 | scene | 1,283,322 -> 55,643 | 23 of 24 | byte-equal (572,232 px drawn) |
+| p1_pole_74_76 | reflection | 1,283,322 -> 55,643 | 23 of 24 | byte-equal (436,097 px) |
+| x1_seam_127_73 | scene | 1,283,322 -> 97,670 | 22 of 24 | byte-equal (252,982 px) |
+| x1_seam_127_73 | reflection | 1,283,322 -> 97,670 | 22 of 24 | byte-equal (335,616 px) |
+| s00_start_101_25 | scene | 1,283,322 -> 0 | 24 of 24 | byte-equal (no ice in view) |
+| s00_start_101_25 | reflection | 1,283,322 -> 0 | 24 of 24 | byte-equal |
+
+Six calls: 7,699,932 -> 306,626 triangles (-96 %). Beyond the equal pictures, each of the 138 skipped (copy, chunk) draws
+was drawn alone with the test off (the copy's shift folded into the view) and wrote no pixel and no depth texel. The
+FNV-1a hashes of every readback are in the test's output.
+
+The pictures the seam G ice tests already draw, with three copies, off against on (`cull_keeps_the_existing_pictures`):
+4301's four captured stock calls on Tiny (W = 3583; one chunk): load 1 draw 171 (scene, 1277 x 706) and load 2 draw 191:
+290,355 -> 193,570 triangles (one shifted copy skipped); load 1 draw 86 and load 2 draw 88 (reflection, 1024 x 1024):
+290,355 -> 96,785 (both shifted copies skipped); `ice_huge_test`'s top-down camera over the whole huge mesh (1200 x 668):
+1,283,322 -> 633,446 (12 of 24). Colour and depth byte-equal in all five (draw 171: colour FNV a10fb1c241e13772, depth
+76d06040b73531bc, both arms). The seam G ice tests (`c5r_seamg_ice_draw`, `_huge`, `_frame`)
+pass; the two that count the unculled copies set `cullToCamera = false`.
+
+**Not verified.** A live game (the server's own frame) with the change; the GPU or frame time saved (needs a quiet
+machine per `docs/briefs/PERFORMANCE.md`; section 13.2's `reflbench` now measures the culled draw and has no switch for
+the old one); a Standard-size wrapping map (only the Tiny and huge sets exist offline; the rule does not depend on the
+size); the reporter's Wine + DXMT setup. Not changed: the Tiny mesh is one chunk, so on Tiny only the two shifted copies go.
+
+## 16. Small black triangles in the ice: stock draws them too (ticket 6032, 2026-12-23, offline)
+
+Ticket 6001 saw a small black triangle in the ice at a Small map's ice place at every load. **Stock was compared at another ice place, not at
+that one:** 6001's pictures are deleted, and its ice mesh was not kept, so no offline scene of the spot can be made (the mesh comes from the
+EXE's builder, section 3). What follows shows that the thing exists in stock; that 6001's triangle is one of these is [I].
+
+- **What it is.** The side wall of a floe whose normal points away from both lights of the IceFrame (rows 14 and 15) is drawn nearly black by the
+  EXE's IceShader, between walls that are blue-grey. Where the neighbour floe covers part of such a wall, a dark triangle or sliver is left.
+- **Stock has it [L, 4309's kept pictures of 2026-11-15].** Tiny 9V, look-at (44,3), 2554 x 1411, two stock sessions: dark walls at pixel
+  (2079,747), (2285,831) and (1401,1021); the second is a clear dark triangle by eye.
+- **Ours has the same ones.** Same pixels, mean brightness 46.2 / 65.5 / 62.5 in stock's first session against 46.3 / 65.5 / 62.5 in ours (4311's);
+  no colour channel differs by more than 1 on these pixels, where the two stock sessions differ by up to 2. Small samples: 10, 20 and 4 pixels.
+- **How it was found.** `render/evidence/6032/dark_walls.py` rasterises stock's captured mesh at the captured camera and takes each pixel's normal.
+  Above the water the median brightness falls from 248 through 155 and 64 to 45 as the wall turns from the lights, in stock and ours alike.
+- **Why ours follows stock.** The tap copies the EXE's mesh byte for byte (section 12.2) and the module draws it with the EXE's own shader
+  (section 8), so a dark wall is neither an open seam nor a missing index of ours.
+- **The same form in a newer build of ours:** 5888's picture of 2026-12-20 (another Tiny game) has a black triangle in the ice at pixel (1213,406);
+  no stock picture of that place exists.
+
+**Not verified:** stock at the Small map's place. To settle it: one stock load of `C:/c5-64bit-work/keep/6001/S6001S.Civ5Save` with
+`server/evidence/5888/ice5888.lua` `pick` and `look`, one picture.

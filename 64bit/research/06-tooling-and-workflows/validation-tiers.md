@@ -1674,3 +1674,150 @@ F5 exact) held. 28 pans as in 5522; the hook's shift aligned on 28 of 28 windows
 went 5 plots to the farthest city): not in the ids, only in the report. For the gate: a limit on these ids needs a
 tolerance of at least the day-to-day spread seen here (about 5 % on the median), or the limits are checked against a
 stock arm of the same day.
+
+## 33. The proxysuites stage: the proxy's test scripts in both tiers (ticket 5797, 2026-12-18)
+
+Written by impl-5797 (account B, branch `task-5797`); design #49378, accepted #49379. Why, and the list of the suites that
+still run nowhere: [test-health-on-main.md](test-health-on-main.md) section 12.
+
+**Where** `[C]`. `tools/release/tiers/plans.py`: `('proxysuites', '-', '5797')` after `pack`, before `offline`, in HOTFIX,
+INTERMEDIATE and the two 43-civ plans; `HOLDS = {}` (one small compile or program at a time, hidden desktop; it runs beside
+the other stages). Module `tools/release/stages/proxysuites.py` (what runs, when it fails), tier wrapper of the same name
+under `tiers/stages/` (carrying). Not in take_release.py's own plans.
+
+**What it runs** `[C]`: `test_proxy_session.py --asan` (271 checks, 168 to 179 s), `test_proxy_pack.py --asan` (80, 47 s) and `test_vp_adapters.py --asan` (11, 27 s), each as `testrun.py -- quietlock.py run ... -- <script> --build <x64_out> --lua-dir
+<game_dir> --scratch <its own folder> --asan`, one after the other. The stage sets `VPPROXY_TEST_CONFIG_INI` and `VP64_OPTIONS` to files
+in a folder that does not exist under its own scratch, so a case that forgets them cannot reach the Documents folder
+(ticket 5198).
+
+**When it fails** `[C]`: an exit code other than 0 (a fake server or unit program that does not compile, or no compiler, is
+a failed check); exit 0 without the summary line; fewer checks passed than run; fewer checks than the suite's floor; the
+time limit; a build file that is missing ("not run: ..."). A missing script stops the take. Nothing is skipped.
+**The floor** is the count on main. A suite that gets smaller on purpose changes the floor in the same commit, and the
+commit message says so. A suite that grows should raise it.
+
+**Carried** `[C]` (`store.KEYS['proxysuites']`): while the x64 DLL, its source and compiler, the civilization count and the
+sources of the proxy, the server and the tests are equal to a passed run's. Not the hashes of the proxy DLL and the
+server: both hold the repository commit. The local EXE tables are not in the key (one set per machine). In practice a
+hotfix that changes `proxy/`, `server/`, `ipc/`, `render/`, `options/` or the DLL runs it fresh; one that changes only
+Lua, the installer or tools carries it.
+
+**Runs** `[L]` (2026-12-19 00:51-01:08 EST, workstation, below normal priority, beside another plain GAP and a test slot; task-5797 on main
+a9a46d023; server and proxy built there on the kept pins f3ecf56a4, 22 and 43 civilizations; the stage through the tier's own driver,
+`tools/release/evidence/5797/` `gap5797.sh`, `stage_5797.py`, not a whole take):
+
+| Step | Result |
+|---|---|
+| fresh, 22 civs, twice | ok, 246 s and 262 s; session 271/271 (168 s, 179 s), pack 80/80, adapters 11/11 |
+| again with the same inputs | carried, 1 s |
+| fresh, 43 civs | ok, 240 s; the same three counts |
+| the fake server without `proxy/include` on its include path (5283's break, the real compiler; `broken_session.py`) | FAILED after 52 s: "exit 1, 22/23 checks passed: FAIL loader: x64 fake server with another schema hash built ... 'vp_wire.h' file not found" |
+| a run that ends at exit 0 without its summary line | FAILED: "exit 0 without its summary line" |
+
+TRAP: a negative case needs an empty results store of its own. The first try shared the good run's store and was carried: a
+stand-in script given by `--tools` is not part of the key (a take always uses the repository's scripts, which are).
+
+**Limits** `[C]`. The floor counts the script's own checks. `session_unit` (239) and `pack_unit` (128) are one check each of
+their script, so a unit program that loses checks is not seen. No whole take has run with the stage yet.
+
+**Wall time of a hotfix.** Carried: 1 s `[L]`. Fresh without `--places`: 4 to 4.4 min more `[L]` the stage alone. Fresh with
+`--places`: about 0 `[I]`: the stage needs only `build`, holds no place, and ends long before savetest (11.5 min) and
+hi_journey (24.1 min), the times of ticket 9087's hotfix take (release-builds.md), which start after the same build. In the intermediate tier (always with places) the same.
+
+## 34. The stages proxytests and servertests, and a floor for the tool tests (ticket 5814, 2026-12-19)
+
+Written by impl-5814 (account B, branch `task-5814`); design #49915, accepted #49916. What still runs nowhere:
+[test-health-on-main.md](test-health-on-main.md) section 12.
+
+**What was added, to the standard intermediate plan only** `[C]` (the hotfix plans and the 43-civ plans are unchanged; test
+`test_tier_hostlists.py`):
+
+| Stage or suites | Runs | Fresh | Carried |
+|---|---|---|---|
+| `proxytests` (`tools/release/stages/proxytests.py`) | 36 scripts in the sweep, 37 now: `proxy/tests` and the helper's `test_cfgini.py`, 1,022 checks; need only the compiler | 28 and 25 min `[L]` | 3 s `[L]` |
+| `servertests` (`tools/release/stages/servertests.py`) | 50 scripts: the host tests of `server/tests` and the three sync scripts of `proxy/tests`, about 143,800 checks; some start the take's server, which ends before a game | 48 and 41 min `[L]` | 7 s `[L]` |
+| ten pytest suites in `tools/suites/areas.json` | the tool tests of test-health section 12.5 and 12.6, 1,029 tests | 34 min on one lane `[L]` | the barrier runs them in every take |
+
+**How they run and fail** `[C]`. Both lists run on `stages/proxysuites.py` (`run_list`), section 33's rules: an exit code
+other than 0, no summary line, fewer checks passed than run, fewer than the suite's floor, or the time limit fails the
+suite. New there: (1) what a suite needs beside the build is looked for first; a missing EXE table, kept save, game file or
+build file fails as "not run: <suite>: <path> is missing (<the way to get it>)"; (2) the stage goes on after a red suite and
+names every red one at its end, and a resume runs only those again; (3) about half of the server's runners print no count of
+their own: the checks their programs report, or their PASS lines, are counted (`summary` and `count` in the list). No suite
+gets a second try. Nothing is skipped: `test_build_settings` without the toolchain prints "skip" and ends at exit 0, and is
+under its floor then.
+
+**A new script cannot be forgotten** `[C]`. `test_tier_hostlists.py` fails when a `test_*.py`, `run_*.py` or `*_test.py` of
+`proxy/tests` or `server/tests` is in neither list nor in `OUTSIDE` (the same modules) with a reason. And it follows the
+includes and repository paths of every listed script: a file that is read and not in the stage's key fails the test. Its
+first run found `shell/composite/cut_tap.h` missing from section 33's key too (added). A merge that adds a test script or a source to
+`proxy/` or `server/` makes it red until the list is told, so run it at such a merge (3 s, no build):
+`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest -q -p no:cacheprovider "tools/release/tests/test_tier_hostlists.py::Lists"`.
+
+**Carried, and when not** `[C]` (`store.KEYS`, `TOOL_SOURCES`). `proxytests`: the compiler and its own sources (`proxy/src`, `proxy/helper`,
+`proxy/tests`, `ipc`, `options`, `exebuild`, `shell/common` and the few server files it compiles); not the DLL, not the server, not
+the renderer. `servertests`: section 33's key and the rest of `server/tests`. Not in a key: the local EXE tables, the two
+kept saves, the game's files (one set per machine).
+**In the first take of a beta both run fresh**: `proxy/` changed on 12 of the 15 days before this ticket, `server/`, `render/` or
+`models/` on all 15 `[C]` (git log). They are carried in a resume, in a retake of the same sources and in a take that changes only tools, Lua, the installer
+or (for `proxytests`) only the DLL, the server or the renderer.
+
+**Beside what they run** `[C]`. `HOLDS` = the one `cpu_build` place each, so never both at once and never beside `build`,
+`census` or `purity`; and `AFTER` census and purity, because `pack` and the journeys wait for purity and a 28 min
+stage that takes the place first would hold them up. One small compile or program at a time, below normal priority (`quietlock.py run` starts it so and its
+children inherit it), on the workstation's 32 logical processors. Stages of the tier that judge by a clock and may have one
+of the two beside them:
+
+| Stage | What it judges by a clock | Why the number stands it |
+|---|---|---|
+| `liveterrain` | each edit drawn within 10 s (`_LIMIT_S`) | one below-normal process; `census` (16 compile jobs at once) and the four headless games of `savetest` have run beside it since 5022 |
+| `hi_journey`, `oldexe` | the replay's wait deadlines, install 900 s | the same |
+| `modpack`, `sweep` | load 600 s, turn 900 s | minutes against a load of one core |
+| `fixchecks` | its scripts' time limits | the same |
+| `pacing`, `flash` | frame times | the games run on the laptop; the workstation only scores the recorded frames |
+| `suites` | each suite's time limit | a barrier: nothing runs beside it |
+
+`scenes`, `savetest` and `wholegames` have outer time limits only.
+
+**The sweep** `[L]` (2026-12-19 05:38-06:42 and 06:43-08:52 EST, workstation, below normal priority, beside one or two other plain GAPs, test slots and builds; task-5814 at 18c1abb61 on main of 05:35; server
+and proxy built there on the kept pin f3ecf56a4, 22 civilizations, no LTO; `tools/release/evidence/5814/` `gap5814.sh`,
+`stage_5814.py`, through the tier's own driver, not a whole take):
+
+| Step | Result |
+|---|---|
+| server and proxy build | ok, 445 s |
+| `proxytests`, floors not set yet | 35 of 36 green, 28 min; `test_miles_guard` named its missing file: the descriptor's game folder has no Miles plug-in, so it reads the folder of setting `render_game_dir` now |
+| `proxytests` again with the floors | ok, 36 of 36, the same counts, 25 min; the longest: `test_bgsave` 184 to 246 s |
+| again with the same inputs | carried, 3 s |
+| `test_wait_note` without `proxy/include` in its compiles; `test_wheel` without `exebuild/include` and its exit code swallowed (`drop_include.py`) | FAILED both: "exit 1, 9/10 checks passed: FAIL asan: wait_note_test.exe compiled ..."; "exit 0 with 7/8 checks passed" |
+| `servertests`, floors not set yet | 49 of 50 green, 48 min; `test_wire_protocol` red on main (below) |
+| `servertests` again with the floors | ok, 49 of 49, the same counts, 41 min |
+| again with the same inputs | carried, 7 s |
+| `run_budget_test` without `proxy/include`; the same with its exit code swallowed | FAILED: "exit 1, no summary line"; FAILED: "exit 0 without its summary line" |
+| the ten tool suites on one lane | ok, 1,029 tests, 34 min (`dll-series` 1,241 s, `fork-identity` 327 s; 634 s and 154 s on 2026-12-18) |
+
+`test_drawlists.py` (5791) came with main after the sweep and joined with a run of its own (40 checks, 87 s, `[L]` 2026-12-19 09:20), so the list holds 37 scripts now.
+
+Every suite that reads a clock held twice. Every count was the same in both passes, so a floor is the full count.
+
+**The slowest of `servertests`** (the longer of two passes): `run_extras_test` 250 s, `test_dll_interface_version` 239 s,
+`test_exe_crash_report` 213 s, `run_render_events_test` 151 s, `run_trigger_emitter_test` 145 s, together about 16 of the 48 min. Most of
+it is compiling (each program twice, plain and ASan) `[I]`. Only the intermediate tier can bear them, beside its game stages;
+a hotfix (1 h) has room for none of the list, and `test_exe_crash_report` is the one to run by hand when a hotfix touches the reports.
+
+**What the sweep found.** `test_wire_protocol.py` (the check that a proxy and a server of two versions stop with a message) was red on
+main from ticket 5135 (07dd48d31, 2026-12-07: `server.exe` became `VP64Server.exe`) to 5814: it copied `bin/server.exe`. Now it asks
+`build_server.server_exe()`: 15/15. The same rename is not in the player's text of that message: `srv_remote_main.cpp:456` and
+`proxy_rt_logic.cpp:1187` still say `VP64\server.exe` `[C]` (not changed here).
+
+**Added cost of an intermediate take.** Wall clock about 0 in a take with `--places` `[I]`: the two stages need only `build`
+and end (about 77 min one after the other, fresh) before the game stages, which take about 120 min on their one place (hi_journey, liveterrain, instance, oldexe, modpack, sweep). Without `--places`: their full
+time. The `suites` barrier: about 11 min more `[I]` (its longest lane by recorded times 2,478 s before, 3,164 s after, on 3 lanes, of its
+90 min budget). A hotfix: 0.
+
+**The floor of a pytest suite** `[C]` (`run_suites.py`, `floor` in areas.json, optional): fewer passed tests fail the suite also at
+exit 0. A suite without one is judged as before. The ten new suites are named by no area on purpose: an area's
+intermediate suite without a `hotfix_substitute` stops a hotfix as "over-tier"; the intermediate tier runs `--all`.
+
+**Limits** `[C]`. A floor counts what a script or its programs print; a unit program that is one check of its script can lose
+checks unseen (as in section 33). No whole take has run with the two stages yet.

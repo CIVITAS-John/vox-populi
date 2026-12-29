@@ -20,7 +20,7 @@ since beta 8) grew the server's units job by 5.9 ms on the huge save and costs 1
 intervals over 50 ms.** **Section 15 (ticket 5532, 2026-12-12): the gap is all the server's S over the EXE's E; with
 the extra off (huge save) the job never waits and S is the render thread's serial pass (predraw 3.6, the record-ahead
 recording 4.4, models 3.0 ms); the ranked cut is design 3's first part (record the ahead lists on the idle worker, up
-to 3.0 ms), for the Architect; on the Large save 5531 alone is predicted to bring the frame near stock's `[I]`.**
+to 3.0 ms), for the Architect; on the Large save 5531 alone is predicted to bring the frame near stock's `[I]`.** **Section 23 (ticket 5588, 2026-12-16/17): design 3 step 2, the record-ahead lists as frame jobs (`render_record_ahead_jobs=1`), against the render thread and record ahead off: on the laptop (huge save, n = 6 an arm) S falls by 2.3 ms but the frame does not (-0.26 ms n.s.; the frame becomes the EXE's, E +0.4 ms), so auto stays off; the workstation (an indication, h n = 1, j n = 2) shows no S gain and E +1 ms; oldpc (4 cores / 8 threads like the laptop; grade B, n = 5) gains 0.55 ms of frame but E rises 0.2 ms; the machines disagree and none passes the rule, so auto stays off on every class (lead-0686 #45823, 2026-12-17; 23.4).** (Corrected 2026-12-17, impl-5693: it said "oldpc (8 cores)".) **Section 23.6 (ticket 5693, 2026-12-17): an auto rule by core count is rejected on the records without a run: the laptop and oldpc have the same core count (4 / 8), the laptop fails the rule at grade A and oldpc fails "E not higher", and the range of 6-16 holds no test machine when counted in physical cores.**
 
 The owner's report (2026-11-29 01:2x): "camera panning performance seems particularly bad on the 'auto unit selection
 advance' option that automatically pans the camera to the next unit." Related: 0748/0738 (pan start), 0749/0822 (the
@@ -1327,7 +1327,8 @@ Every arm ended in game, product_path's restore ok and provision verify 0 after 
 
 **Quiet:** all six jobs `undisturbed=False`, alone, foreign cores 0.23-0.28 a job against the 0.1 limit (job 1's top:
 MsMpEng.exe 91 s, audiodg.exe 54 s, svchost.exe 30 s, Memory Compression 23 s). The A/B order spreads it over both arms,
-but under PERFORMANCE.md no frame-time speed-up is claimed from this series.
+but under PERFORMANCE.md no frame-time speed-up is claimed from this series. (2026-12-23, ticket 6017: these launches were stuck on
+one view from cycle 7 on, both arms alike; 14.7.)
 
 **The lag (sum5243.py, `server/evidence/5243/sum5243-live.tsv`; the first forest generation, the load's apply, counted
 apart):**
@@ -1523,7 +1524,8 @@ as that note's section 3 names them. Evidence: `perf/evidence/0686/c1/` (scripts
 ### 14.2 Method `[C: the scripts]`
 
 `perf/evidence/0686/c1/job5522.py` (5226's job5226.py with these arms and one far jump a launch), `series5522.sh`,
-`mset5522.sh`; laptop copy `tb1-551` (VP 5.5.1 mods, EXE build 4390913), 1920 x 1080, vsync off, quick modes on, TEST
+`mset5522.sh`; laptop copy `tb1-551` (VP 5.5.1 mods, EXE build 4390913), back buffer **1530 x 835** (corrected
+2026-12-23, ticket 6012, from every product launch's shell_composite.log; this read "1920 x 1080"), vsync off, quick modes on, TEST
 ONLY `render_pass_long_ms=8`, lockstep CSV. Per launch: 90 s still, 16 auto unit cycles (each an auto pan, then a drag
 of the same vector), then one far jump (Large: the player's farthest city, only 5 plots away; huge: the revealed land
 plot farthest from the capital, MC-B #41658). 6 jobs a save, the orders the six permutations of the three arms (each arm
@@ -1592,14 +1594,18 @@ none by the worker) hold live. But part A (`UnitsCore::build` + `filterByFog`) g
 gains. `[I, strong]` The cause is the `[Extras] FixUnitPlacement` extra, on since beta 8 (D392): every product log says
 `extras FixUnitPlacement on` (5226 and 5239: `off`), and its overrides count about 38,600 root overrides and 46,300
 foot-radius unit-frames a second on this save (about 800 drawn units a frame), where 5226 and 5239 count 0. Its cost had
-been measured offline only (extras-units.md 4982.5 E8). The doubled animated count (15 -> 30) is not explained `[I]`.
+been measured offline only (extras-units.md 4982.5 E8). The doubled animated count (15 -> 30) is the
+camera's course, not the build (ticket 6012, 2026-12-23, units-stage-cost.md 11.7): at the same camera place both builds
+animate the same units; 5226's and 5239's launches stood on one view of 15 units for more than half of their seconds. So
+this table's medians between the first two rows and the last two are not of the same views.
 The huge series' h0 arm (14.4) measures the extra's share.
 
 **Limits on the Large save** (epic 5, item 1): no freeze over 50 ms: **met** (h and m). The product's world-update 1 % low
 at least 90 % of stock's: **not met** (85.1 % h, 80.3 % m). The 0.1 % low beside stock's: 7.48 / 6.88 against 6.48 fps
 (the selection frame sets it in every arm). Every interval over the limit has a named cause (one main frame unmatched).
 
-**Against 5226's 0.1b7 numbers** (same save bytes and method; other VP data 5.5 -> 5.5.1, another EXE build 26577625 ->
+**Against 5226's 0.1b7 numbers** (same save bytes and method, but not the same camera course or back buffer, 1914 x 1018
+there and 1530 x 835 here: units-stage-cost.md 11.7, 2026-12-23; other VP data 5.5 -> 5.5.1, another EXE build 26577625 ->
 4390913, another day: an indication only): stock's pan median 14.72 -> 16.23 ms, the product's 20.16 -> 22.96 ms, the gap
 +5.43 [+4.47, +6.40] -> +6.73 [+6.02, +7.45]; over 25 ms a pan 6.56 -> 12.80. Part A explains the product's growth
 inside the server's pass; stock's own 1.5 ms is the data or the EXE build `[I]`.
@@ -1670,7 +1676,8 @@ load.
 ### 14.5 Not verified
 
 - ~~FixUnitPlacement's share on the Large save~~: measured by 5531's series (2026-12-12, units-stage-cost.md 11.6).
-- Why the animated count doubled (15 -> 30) between 0.1b7 and 0.1b8h1 on the Large save.
+- ~~Why the animated count doubled (15 -> 30) between 0.1b7 and 0.1b8h1 on the Large save~~: it did not; the two series'
+  cameras stood at different places (ticket 6012, 2026-12-23, units-stage-cost.md 11.7).
 - main on the huge save (the m arm was dropped there after main equalled 0.1b8h1 on the Large save).
 - Stock's F6 (no memory sampler for the stock EXE in this job).
 - F1 for stock rests on the Lua hook's 1 ms clock; its p50 values are whole milliseconds.
@@ -1691,6 +1698,41 @@ sh perf/evidence/0686/c1/jobstsv5522.sh F:/c5-64bit-work/0686/w1/L large/jobs.ts
 python -X utf8 perf/evidence/0686/c1/an5522.py F:/c5-64bit-work/0686/w1/H/20261212-* --arms h1,h0 --base h1 --tsv huge/H-h0h1.tsv
 python -I -X utf8 perf/evidence/0686/c1/units5522.py F:/c5-64bit-work/0686/w1/H/20261212-* --arms h1,h0
 ```
+
+### 14.7 The job no longer gets stuck, and says what course and size it measured (ticket 6017, impl-6017, 2026-12-23)
+
+No game was run for this: recorded launches and a stand-in game. `perf/evidence/0904/meas0904.py`, tests
+`perf/evidence/0904/test_meas0904.py` (13, all failing on the file before 6017), fixture `recorded6017.json` (84 launches).
+
+**The short drag selects a unit** `[L, recorded]`: over the recorded launches found on F: and D: (2026-11-29
+to 2026-12-17; the test's fixture holds 432 of the 450 short ones), 450 of 450
+drags of 3 client px were followed by another head unit than the one the cycle had selected; none of the other drags was, the
+shortest of them 70 client px (back buffer 1914 wide) and 75 (30 back-buffer px, 1530 wide). Nothing recorded lies between, so
+the game's own threshold is not known; the job's `MIN_DRAG_PX` = 10 back-buffer px is a choice inside that gap.
+
+**What the job does now** `[C]`: (1) a drag under 10 px is not made ("skipped: ..." as for one outside the box; no drag mark, so
+no reader takes it for a pan). (2) When a unit skipped before is selected again the launch ends there with `stuck` in the
+record and **exit 11** (an outer job goes on to its next arm, puts everything back and ends with 11, which pan_gate does not
+judge). (3) `back_buffer`: `UIManager:GetScreenSizeVal()` in both arms, beside the compositor's log in a product arm; not yet
+seen in a live launch of this job. (4) `course`: the rules' version (2; a record without the field is 1) and an id over every
+cycle's skipped unit, next unit, their plots, and dragged or not.
+
+**Old and new series.** Skipping a drag does change the course from there on, but only in launches that would have been stuck: no
+unflagged recorded launch has a drag under 10 px. So a clean old launch keeps its course id under the new rules `[C, L]`;
+a stuck one has no counterpart. `meas0904.py check <folder> ...` reads old and new records and refuses to call launches comparable
+when one is stuck (11) or when course, client size or back buffer differ (12). The analyses do not call it themselves.
+
+**Which recorded series are stuck** `[L]`: 5226 mid (24, stock included), 5239 live (12, units-stage-cost.md 10.4), **5243's live
+A/B (12, section 13.8: found here)**, all with one course (7 units in 16 cycles, camera parked from cycle 7); 5226 early (16,
+already known: 11.4). Each compared its arms on that same course, so the arms stay alike, but they rest on 6 or 7 different views,
+not 16. Clean: 0904, 0917, 0918 series3, 5243 early, 5522 Large and huge, 5622 Large and huge.
+
+**The window size is not forced.** A series runs on one copy, so its arms agree; setting a copy's window would change its
+settings under every other job and cut it off from its own older series. The size does not decide the course as long as no launch is
+stuck (5522 Large at 3825 x 2087 and 5622 Large at 1914 x 1051 have the same course id), but it changes the pixels drawn; so
+two sizes are refused by the check, not brought together.
+
+**Not verified:** a live launch with the new file; that every save gives the job enough units (one that does not now ends with 11).
 
 ## 15. The server pass's critical path while moving, by stage, and the ranked cuts (ticket 5532, epic 0686 C2, 2026-12-12)
 
@@ -2104,7 +2146,11 @@ its entries beside its map:
 
 Results: plain build 44 passed (`tests-56a09ac13.txt`); ASan build 43 of 44, the three new cases and every store and
 keep case pass with no ASan report; the one failure, `scene_full_path` (`block.word == 0` after 30 loops), is a timing
-flake that main's own ASan build shows too (six interleaved runs each: main 4 pass, the branch 4 pass). Failing first:
+flake that main's own ASan build shows too (six interleaved runs each: main 4 pass, the branch 4 pass). (2026-12-18, ticket
+5728: the plain build shows it too, 1 of 40 branch runs and 0 of 40 of the sources before 5728, the one failure after 217.7 ms
+against the 300 ms bound; under a forced 1 ms timer both sides fail 5 of 5. Cause proved for the plain build: the test's sleeps,
+not the product; the test now waits by time. For the ASan failures here probably the same cause, not measured. live-options.md
+6.2.) Failing first:
 (1) main 10c40c492's sources with the branch's test file fail to compile on the index API (`cellOfEntry`, `cellCount`,
 `farCount`, `indexConsistent`: `failing-first-main.txt`); (2) the branch with `KeepOptions::index` defaulting to false
 (the full walk) fails `store_index_visits` (8192 of 8192 entries visited where the rule says 560) and the visit checks
@@ -2717,3 +2763,744 @@ python -E -P -X utf8 <worktree>/perf/evidence/0686/c1/an5522.py <jobs> --arms ma
 ```
 (`-E -P` instead of `-I` for these two only: OpenCV comes from the user site, which `-I` turns off; `-P` puts neither the
 script's folder nor the current folder on the path, so give the script by its full path; MC-B's ruling, 2026-12-15.)
+
+## 22. The residency's per-frame walks over the listed tiles only: the laptop A/B (ticket 5612, epic 0686, 2026-12-17)
+
+Written 2026-12-17 by w16-0686 (account B, second W16). 20.7's cut 2, built: `updateDrawCopies` and the hand-over in
+`Residency::beforeDraw` visit only the listed tiles (dirty, rings 0-1, tiles that left them, near-machine changes)
+instead of every tile of the map on every frame. The change, its tests and rule A: research/05-graphics-composition/
+terrain-bake-residency.md 12. Evidence: `perf/evidence/0686/walkcut/` (`tables/`, `gap/`, `rulea5612.txt`).
+
+### 22.1 The series `[L]` (laptop tb1-551, TB_GRANT 5612-L1 #45266, 2026-12-16 22:02 to 2026-12-17 02:05 EST)
+
+21.1's route unchanged: job5555.py, `series5612.sh`, orders mi im mi im mi im, arm **main** = merge base 90e1b5027
+(mset `9df491c2...`), arm **index** = the branch 7d32f9df7 (mset `0d9e0764...`), both servers `build_server.py --config
+release --offline` at the lock 0ad1ec653 against one release-pgo deps copy, so the arms differ only in the server, the
+proxy and the helper. 0.1b8h1 for VP 5.5.1 (`79552f28...`), 5522's arguments. Count rule (#43373): rc 0, foreign
+cores under 0.40, `disturbed_by` empty, files back by hash (`backup_verify` equal or absent before and after in every
+job). Memprobe 6.7 GB free commit; start and end hash lists differ only in logs, caches and the harness's run files.
+- Huge (C5522-HUGE_0350, `87fbdfec...`): 6 jobs `20261216-220412-fc51` to `-234503-2f0a`, foreign cores 0.351-0.388,
+  all counted. 0.35 subset: none (the lowest is 0.351), so no subset is given.
+- Large (C5522-LARGE-T200, `699e9bde...`): 6 jobs `20261217-000503-eaef` to `-014053-79ec`, foreign 0.342-0.386, all
+  counted. 0.35 subset: jobs 2 and 4 (0.349, 0.342; one im each, n = 1 an arm): no interval.
+
+### 22.2 Results (per-launch means, n = 6 an arm; index - main, Welch 95 %, job-paired interval) `[L]`
+
+| measure | huge main | huge index | huge index - main | Large main | Large index | Large index - main |
+|---|---|---|---|---|---|---|
+| copies (split5537, moving class), ms | 0.421 | 0.043 | **-0.378 [-0.394, -0.361]** | 0.191 | 0.022 | **-0.169 [-0.176, -0.161]** |
+| caches (moving class), ms | 0.747 | 0.017 | **-0.731 [-0.765, -0.697]** | 0.271 | 0.016 | **-0.255 [-0.277, -0.234]** |
+| **moving predraw total**, ms | 2.517 | 1.381 | **-1.136 [-1.211, -1.061]**; paired [-1.233, -1.039] | 1.505 | 1.056 | **-0.448 [-0.511, -0.386]**; paired [-0.492, -0.405] |
+| **still predraw total**, ms | 1.916 | 0.764 | **-1.152 [-1.197, -1.108]** | 1.000 | 0.551 | **-0.449 [-0.467, -0.430]** |
+| predraw over the pan windows, ms | 2.478 | 1.170 | -1.309 [-1.457, -1.160] | 1.307 | 0.904 | -0.403 [-0.515, -0.292] |
+| up-res / cull / rings / prep (moving), ms | 0.924 / 0.370 / 0.004 / 0.022 | 0.893 / 0.372 / 0.005 / 0.026 | all n.s. (rings +0.001) | 0.783 / 0.229 / 0.005 / 0.001 | 0.758 / 0.228 / 0.005 / 0.003 | all n.s. (rings +0.001) |
+| **F1 EXE frame mean (all moves)**, ms | 16.078 | 15.661 | **-0.417 [-0.820, -0.013]**; paired [-0.925, +0.091]; mdd 0.555 | 19.861 | 20.137 | +0.276 [-0.200, +0.753] n.s.; paired [-0.150, +0.703]; mdd 0.657 |
+| auto pans / drags: F1 mean, ms | 16.55 / 15.71 | 15.81 / 15.55 | **-0.75 [-1.30, -0.20]** / -0.16 n.s. | 20.57 / 19.37 | 20.56 / 19.85 | -0.01 n.s. / +0.48 [-0.12, +1.08] n.s. |
+| F1 p50 / p99 (all moves), ms | 15.8 / 30.3 | 15.2 / 29.2 | -0.67 [-1.19, -0.14] / -1.17 [-2.22, -0.11] | 18.8 / 32.2 | 19.3 / 32.2 | +0.50 n.s. / 0.00 |
+| F2 world updates a second | 63.3 | 65.0 | +1.7 [+0.0, +3.4] | 51.5 | 50.8 | -0.7 [-2.0, +0.5] n.s. |
+| F3 freezes over 50 ms / world intervals over 50 ms a minute | 0 / 1.31 | 0 / 2.76 | 0 / +1.5 [-1.5, +4.4] n.s. | 0 / 4.20 | 0 / 2.37 | 0 / -1.8 [-4.1, +0.4] n.s. |
+| F4 world age p50 / p99, ms | 11.84 / 25.6 | 11.39 / 24.4 | **-0.45 [-0.70, -0.20]** / -1.2 n.s. | 15.63 / 27.5 | 15.75 / 27.6 | +0.12 / +0.06, n.s. |
+| F5 exact share | 1.000 | 1.000 | | 1.000 | 1.000 | |
+| F6 private MB max, EXE / server | 1466 / 2948 | 1462 / 2957 | -4 / +9, n.s. | 1509 / 2423 | 1511 / 2416 | +2 / -7, n.s. |
+
+Tables: `perf/evidence/0686/walkcut/tables/` (`sum5612-{huge,large}.tsv` from `split5537-*.tsv`; `an5522-{huge,large}.txt`
+and `.tsv`; `series-{huge,large}.log`). Grade A on both saves for the stage (6 interleaved jobs an arm, all counted).
+
+### 22.3 Why the numbers moved `[C+L; I where marked]`
+
+- **The stage.** Main's two walks visited every tile of the map on every frame, moving or still (huge 0.42 + 0.75 ms,
+  Large 0.19 + 0.27 ms here). The branch visits the listed tiles only (terrain-bake-residency.md 12.2): 0.04 + 0.02 ms
+  moving and 0.014 + 0.012 still on huge. What is left is rings 0-1 (the view's tiles) and the marks. The cut is the
+  same moving and still (-1.14 / -1.15 ms huge, -0.45 / -0.45 Large) because the walks did not depend on the camera.
+  The other parts (up-res, cull, rings, prep) did not move: 21.3's note that main's walks warmed the tile array for the
+  rest is not seen here `[I: up-res -0.03 n.s.]`.
+- **From the predraw to the huge frame.** As in 21.3, the predraw runs on the server's render thread before the pass,
+  and the EXE's frame is the larger of its own work and the server's: the huge frame fell by 0.42 ms (a third of the
+  stage's gain), the auto pans by 0.75 ms, the drags not measurably; world updates +1.7 a second, world age p50
+  -0.45 ms. F1 p99 -1.2 ms.
+- **The Large frame did not move** (+0.28 [-0.20, +0.75], n.s., mdd 0.66): the stage gain is 0.45 ms, under the
+  frame's minimum detectable difference, and that frame is bound by the EXE and the units stage (21.3, 18.3). Nothing is
+  claimed for the Large frame, neither a gain nor a loss.
+- **Measures that moved the wrong way, none significant:** huge world intervals over 50 ms a minute +1.5 (1.31 to 2.76,
+  [-1.5, +4.4]) with no freeze in either arm (21.2 saw the same direction at the same size); Large drags +0.48 ms n.s.
+- **The picture:** F5 exact share 1.000; rule A in terrain-bake-residency.md 12.4. Memory unchanged (F6 n.s.).
+
+### 22.4 Not verified
+
+- S, E and the lockstep wait not split for this series (as 21.4).
+- The server's split line does not log `walked` (no server change in the touches); the walk sizes are proven by the
+  unit tests only (terrain-bake-residency.md 12.3).
+- Laptop only; oldpc not run. No 0.35 subset with an interval (huge none, Large n = 1 an arm).
+
+### 22.5 Commands
+
+As 21.5 with `walkcut/` and `sum5612.py` in place of `ringcut/` and `sum5586.py`; the GAP, rule A and series lines are in
+the runbook, "The residency walks over the listed tiles (5612)".
+
+## 23. Design 3 step 2: the record-ahead lists as frame jobs against the render thread and against record ahead off (ticket 5588, epic 0686, 2026-12-16)
+
+Written 2026-12-16 from 22:15 EST by w15-0686 (account B, second W15) from the first W15's laptop series. The question
+is the default of `render_record_ahead_jobs` (auto, 0, 1), decided by the Architect's rule
+(research/07-architecture-decisions/architect-2026-12-12-record-on-worker.md section 6): auto turns on only where the
+jobs arm beats the better of "record ahead on the render thread" and "record ahead off" on the huge save's frame mean
+while the camera moves, with a 95 % interval excluding 0. The jobs themselves as built: pan-coherence.md 5.20.12.
+Evidence: `server/evidence/0686/d3s2/` (scripts) and `server/evidence/0686/d3s2/tables/`.
+**Verdict on the laptop (2026-12-16, released 0.1b9 `8d452f03...38fa`, save C5522-HUGE_0350, n = 6 an arm): auto stays
+off.** The jobs arm does not beat the better of the other two (the render thread, h) on the huge save's frame mean while
+moving: j - h -0.26 ms [-0.95, +0.44], n.s. The cause is that the frame became the EXE's: S fell by 2.3 ms, the share of
+presents where S is over E fell from 0.74 to 0.15, and E rose by 0.43 ms (paired [+0.02, +0.84]). The Large save's
+series (L2) was dropped, because no Large result could turn auto on once the huge save failed the rule (MC #45320,
+2026-12-16). The workstation and oldpc checks: 23.4.
+**Verdict on every class (2026-12-17, w15-0686's decision #45822, accepted by lead-0686 #45823): auto stays off; 5588
+changes no code.** oldpc (4 cores / 8 threads, the same count as the laptop) gains on the frame (j - h -0.55 ms
+[-0.71, -0.40], grade B, n = 5) but its E rises
+(+0.20 ms [+0.10, +0.30]), which the rule's "E not higher" forbids; the workstation's indication points against j; the
+laptop failed. A core-count rule (on for about 6-16 cores) was an idea only (23.4); **rejected 2026-12-17 on the
+records (ticket 5693, 23.6): the laptop and oldpc have the same core count, so no count can tell them apart.**
+(Corrected 2026-12-17, impl-5693: this paragraph said "oldpc (8 cores)"; 8 is oldpc's logical count, the laptop also
+has 8 logical and 4 physical cores.)
+
+### 23.1 The series `[L]` (laptop tb1-551, TB_GRANT 5588-L1, 2026-12-16 18:46-21:58 EST)
+
+job5588.py (job5536's form, 17.2; 5522's arguments: 90 s still, 16 auto pans, 16 drags, the far jump, TEST ONLY
+`render_pass_long_ms=8`), one job of three launches at a time, `series5588.sh`. Every arm is the **released 0.1b9
+installer for VP 5.5.1** (`8d452f03...38fa`, 22,104,973 B) as installed, plus config lines only, written into the job's
+own `server_cfg_extra.cfg` and put back by hash (vpproxy.ini and the DLL back equal in all 19 launches):
+- **h** (folder h1): as installed, record ahead auto (on with driver lists and a worker), jobs auto (off);
+- **r** (ra0): `render_record_ahead=0`;
+- **j** (j1): `render_record_ahead_jobs=1`.
+Each launch's render.log names its arm (`record ahead jobs: on|off (...)`, `lists TME`, the device flags); read5588.py
+checked every launch (exit 0 in all 7 jobs). Save C5522-HUGE_0350 (`87fbdfec...`, a copy under its own name). Smoke
+job `20261216-184653-8886` (arm j), then 6 A/B jobs `20261216-190105-1335` .. `-212820-3102`, orders hrj rjh jhr hjr
+jrh rhj, all rc 0, foreign cores 0.373 0.382 0.379 0.358 0.387 0.392, `disturbed_by` empty: **all 6 count** (the
+grant's 0.40 rule; tb.py's `undisturbed=False` uses its own 0.1-core limit). The 0.35 subset is empty (n = 0).
+
+### 23.2 The huge save while the camera moves (per-launch means, n = 6 an arm; arm - h, Welch 95 %, job-paired interval) `[L]`
+
+| measure | h (render thread) | r (record ahead off) | j (jobs) | j - h | r - h |
+|---|---|---|---|---|---|
+| **F1 EXE frame mean**, ms | 16.153 | 16.206 | 15.896 | **-0.257 [-0.950, +0.435] n.s.**; paired [-0.870, +0.355]; mdd 0.965 | +0.053 [-0.598, +0.703] n.s. |
+| auto pans / drags: F1 mean, ms | 16.72 / 15.70 | 16.47 / 16.00 | 15.98 / 15.84 | -0.745 [-1.655, +0.166] / +0.131 [-0.616, +0.878], n.s. | -0.25 / +0.29, n.s. |
+| F1 p50 / p99, ms | 15.7 / 30.7 | 15.8 / 29.5 | 15.2 / 29.3 | -0.50 / -1.33, n.s. | +0.17 / -1.17, n.s. |
+| F2 world update 1 % low / 0.1 % low, fps | 27.9 / 21.0 | 29.8 / 23.6 | 26.9 / 17.0 | -0.95 / -4.0, n.s. | +1.9 / +2.7, n.s. |
+| drags: F2 1 % low, fps | 34.8 | 35.5 | 28.5 | -6.3 [-15.7, +3.1] n.s. | +0.7 n.s. |
+| F2 world updates a second | 63.0 | 62.8 | 64.1 | +1.0 [-1.7, +3.8] n.s. | -0.2 n.s. |
+| F3 freezes over 50 ms / world intervals over 50 ms a minute | 0 / 0.88 | 0 / 0.48 | 0 / 2.74 | 0 / +1.85 [-2.65, +6.36] n.s. | 0 / -0.40 n.s. |
+| far jump: longest world interval, ms | 35.6 | 71.5 | 100.0 | +64.5 [-39.6, +168.5] n.s. | +36.0 n.s. |
+| F4 world age p50 / p99, ms | 12.04 / 26.0 | 11.80 / 24.6 | 10.99 / 24.0 | **-1.05 [-1.64, -0.46] / -2.05 [-3.45, -0.65]** | -0.24 / -1.44, n.s. |
+| F5 exact share | 1.000 | 1.000 | 1.000 | | |
+| F6 private MB max, EXE / server | 1474 / 2928 | 1474 / 2940 | 1464 / 2939 | -10 / +11, n.s. | 0 / +13, n.s. |
+| **S** (server ready - publish), ms (split5532) | 11.19 | 10.77 | 8.92 | **-2.27 [-2.67, -1.87]** | -0.42 [-0.83, -0.01] |
+| **E** (the EXE beside), ms | 9.87 | 9.33 | 10.30 | +0.43 [-0.10, +0.96]; **paired [+0.02, +0.84]** | -0.54 [-1.00, -0.08] |
+| lockstep wait, ms | 1.81 | 1.97 | 0.49 | **-1.32 [-1.38, -1.26]** | +0.16 [+0.04, +0.28] |
+| share of presents with S over E | 0.74 | 0.77 | 0.15 | **-0.59 [-0.62, -0.56]** | +0.03 n.s. |
+| head / tail of the present, ms | 3.93 / 0.45 | 4.17 / 0.60 | 4.59 / 0.38 | +0.67 [+0.47, +0.86] / -0.06 | +0.24 / +0.16 |
+| the recording on the render thread (terrain + draw + forest stages), ms | 5.34 | 4.21 | 2.69 | **-2.65 [-2.79, -2.50]** | -1.13 [-1.30, -0.96] |
+| models / water / handover stages, ms | 1.20 / 0.89 / 0.72 | 1.13 / 0.79 / 0.59 | 1.62 / 1.13 / 1.07 | +0.42 / +0.24 / +0.35 (all [+]) | -0.07 / -0.11 / -0.13 |
+| units' join wait (1 s lines), ms | 0.001 | 0.94 | 0.08 | +0.08 [+0.07, +0.08] | +0.94 |
+
+Per list (the 1 s `record ahead jobs` lines, j only): the share recorded by a worker T 0.34, M 1.00, E 0.72; the rest
+the render thread took at its join (help). Recording time a list, ms, j against h (the render thread records all):
+T 1.30 / 1.23, M 1.29 / 1.17, E 2.89 / 2.54, each +0.07 to +0.35 (all intervals exclude 0). Live bars in all 6 j
+launches (read5588): finish_failed, frame-id mismatches, owner violations, job failures and dropped all 0.
+Trend against the foreign load (trend5531, per-job paired deltas, 0.358-0.392): j - h frame slope -0.03 [-0.70,
++0.65] ms per 0.01 core (r = -0.05); no slope differs from 0.
+
+### 23.3 Why the numbers moved, and why the frame did not `[C+L; I where marked]`
+
+- **The server side moved as the Architect predicted.** The jobs take 2.65 ms of recording off the render thread; the
+  models, water and handover stages, now beside a busy worker, grow by about 1.0 ms together (the contention that
+  section 5 of the Architect's note put at 8-20 %; here 27-49 % on these three `[I: same-core contention, not split]`),
+  and each list costs 5-14 % more on a worker than on the render thread. Net S -2.27 ms, at the low end of the note's
+  2.3-3.3 ms.
+- **The frame did not follow, because it is now the EXE's.** With h the server's S was over the EXE's E in 74 % of the
+  moving presents; with j in 15 %. Once S is under E, a shorter S only shortens the lockstep wait: the
+  wait fell by 1.32 ms and the frame by 0.26 ms (n.s.). The note's 15.2 conversion (1.9-2.5 ms of frame) assumed S
+  stays the longer side.
+- **E rose by about 0.4 ms** (paired interval excludes 0): two busy server threads plus the EXE's own on a 4-core
+  laptop with 0.36-0.39 foreign cores. This is the "E not higher (the EXE keeps its cores)" condition of the rule, and
+  it fails on the paired reading `[I: the cause is read from the core budget, not from a per-thread trace]`.
+- **The world age fell** (p50 -1.05 ms, p99 -2.05 ms): the server's picture is ready sooner after the EXE's publish,
+  which is the one measure the gain reaches. It does not reach the frame mean or the 1 % low.
+- **The wrong-way measures, none significant:** the drags' world-update 1 % low (-6.3 fps), the world intervals over
+  50 ms (+1.85 a minute, no freeze in any arm), the far jump's longest interval (+64 ms).
+  No conclusion rests on them.
+
+### 23.4 The workstation and oldpc checks ("no loss")
+
+**Workstation (W1), an indication only, not an A/B `[L]`** (2026-12-17 06:16-06:56 EST, w15-0686, SLOT 5588 on
+DESK HOLD #45596; test copy c5h-551-a, 32 logical cores; released 0.1b9 `8d452f03...38fa`; save C5522-HUGE_0350 copy
+`87fbdfec...`; `ws5588.sh`: job5588 locally, `cli.py launch --mode offscreen --timing`, quiet lock held). Planned: the
+arm-j smoke and an h/j ABBA of 6 jobs. Ran: job 1 VOID (cli.py refused the launch of the claimed copy because ws5588.sh
+did not pass `C5_POOL_OWNER`; the job collected an older run's render.log, whose arm line did not match, so the void
+check stopped it; fixed), job 2 (j, the smoke: PASS, pan-coherence.md 5.20.13), job 3 (h then j). W1 was then ended on
+lead-0686's word (#45682): the start-up watch saw the game window on the screen for 3 polls at the end of every
+start-up (foreground 0), which the workstation's hidden rule does not allow (FILE REQUEST #45690). So h n = 1, j n = 2,
+and no interval exists. Tables: `server/evidence/0686/d3s2/tables/an5522-ws.{txt,tsv}`, `split5532-ws.tsv`,
+`read5588-ws.tsv`, `series-ws.log`.
+
+| while moving (pans only; 8-13 pans a launch) | h (job 3) | j (job 3) | j (job 2) |
+|---|---|---|---|
+| F1 EXE frame mean / p99, ms | 7.87 / 17 | 9.16 / 21 | 10.83 / 21 |
+| F1 1 % low, fps | 50.0 | 42.0 | 40.5 |
+| frames over 25 ms a minute | 0.0 | 20.1 | 16.8 |
+| F4 world age p50, ms | 5.59 | 5.72 | 6.56 |
+| F5 exact share | 1.000 | 1.000 | 1.000 |
+
+split5532 (h n = 1 against the mean of the two j): S 5.28 against 5.30 ms (no change), E 3.88 against 4.83 ms (+0.95),
+the present's head 1.85 against 3.39 ms, lockstep wait 1.78 against 1.39 ms, share of presents with S over E 0.70
+against 0.57; the recording stages fall as on the laptop (draw 1.68 -> 0.47, forest 0.40 -> 0), and the slot stage
+rises (2.26 -> 5.15). Reading `[I]`: on this machine the server's S is already short (about 5.3 ms against 11.2 on the
+laptop), so taking the recording off the render thread gains nothing there, while E and the head grow with the extra
+busy worker. Within job 3, the one pair, j is 1.29 ms slower than h. This is the wrong direction for "no loss", but it
+rests on one h launch and decides nothing alone.
+
+**oldpc (O1), grade B `[L]`** (2026-12-17 07:11-08:54 EST, TB_GRANT 5588-O1 #45697, GRANT END #45812/#45813;
+test copy tb1-551 on oldpc, 8 logical cores; released 0.1b9 `8d452f03...38fa`; save C5522-HUGE_0350 copy
+`87fbdfec...`; `series5588.sh HOST=oldpc`, memprobe before every job (first 22.85 GB free commit, floor 6 GB), RTSS
+not running). Smoke job `20261217-071149-dfa3` (arm j): PASS (pan-coherence.md 5.20.13). ABBA jobs, all rc 0, arm
+lines matched, the j bars all 0: `20261217-072339-8aa6` hj, `-074206-bbb0` jh, `-080039-40f3` jh, `-081847-90ce` hj,
+`-083715-687f` hj; job 7 not run (the grant's 09:10 hard end). h n = 5, j n = 5: grade B by PERFORMANCE.md 2.6 (under
+6 an arm). Files back: the DLL and vpproxy.ini by hash after every launch, the installer removed; no start hash list
+was taken (the END list `20261217-085455-a6f2` only; GRANT END route (b)).
+
+**The load, and why the jobs count.** Every job is `undisturbed=False` in tb's record (its own 0.1-core limit;
+foreign cores 0.251 0.264 0.285 0.260 0.276, oldpc's usual 0.09-0.11; `disturbed_by` empty), so the table without the
+disturbed jobs has n = 0. The load is a standing one, named in each job's `quiet/summary.json` foreign_top: MsMpEng.exe
+(Defender) 86-89 CPU s and one svchost.exe 72-73 CPU s a 17-minute job, then Memory Compression, explorer and Task
+Manager (open on oldpc). Per launch (`load5588.py` over each job's `quiet/windows.tsv`, the 30 s windows weighted by
+the game pid's life; `tables/load-oldpc.tsv`), MsMpEng + svchost took h 0.221 (sd 0.030) and j 0.199 (sd 0.008) cores,
+job-paired j - h -0.022 [-0.063, +0.019]: even across the arms, so it does not favour j, and the jobs count (lead-0686
+#45823). Sensitivity without job 40f3 (the most loaded, and the one where h's launch had the most Defender, 0.269
+cores), n = 4 an arm (`tables/an5522-oldpc-sub4.txt`, `split5532-oldpc-sub4.tsv`): F1 -0.514 [-0.672, -0.356], E
++0.227 [+0.106, +0.347], S -1.037 [-1.227, -0.846]: the same verdict.
+
+| while moving (per-launch means, n = 5 an arm) | h (render thread) | j (jobs) | j - h, Welch 95 %; job-paired |
+|---|---|---|---|
+| **F1 EXE frame mean**, ms (sd; min-max) | 5.313 (0.129; 5.15-5.48) | 4.761 (0.048; 4.68-4.81) | **-0.552 [-0.709, -0.395]**; paired [-0.740, -0.363]; mdd 0.213 |
+| auto pans / drags: F1 mean, ms | 4.80 / 5.45 | 4.43 / 4.84 | -0.368 [-0.665, -0.071] / -0.606 [-0.778, -0.435] |
+| world updates a second (QPC) | 178.3 (sd 5.3) | 198.9 (sd 1.4) | **+20.6 [+14.1, +27.0]** |
+| world interval p50 / p99 (QPC), ms | 5.42 / 10.51 | 4.85 / 9.14 | **-0.571 [-0.678, -0.465]** / -1.37 [-3.03, +0.28] n.s. |
+| F2 world update 1 % low, fps | 75.7 | 81.5 | +5.8 [-5.0, +16.6] n.s. (not lower) |
+| F1 1 % low, fps | 104.8 | 116.5 | +11.7 [-7.8, +31.3] n.s. |
+| F3 freezes over 50 ms / world intervals over 50 ms a minute | 0 / 0 | 0 / 0.55 | one 77 ms world interval in a j drag (job 40f3): one present, class EXE-before-insertion (the EXE's own 76 ms), not a freeze |
+| far jump: longest world interval, ms | 19.2 | 18.2 | -1.0 [-3.6, +1.6] n.s. |
+| F4 world age p50 / p99, ms | 4.58 / 8.99 | 3.96 / 7.80 | **-0.625 [-0.733, -0.516]** / -1.19 [-2.49, +0.12] n.s. |
+| F5 exact share | 1.000 | 1.000 | |
+| F6 private MB max, EXE / server | 1425 / 2898 | 1424 / 2909 | -1 / +11, n.s. |
+| **S** (server ready - publish), ms | 4.513 | 3.447 | **-1.066 [-1.265, -0.867]** |
+| **E** (the EXE beside), ms | 3.644 | 3.843 | **+0.199 [+0.104, +0.295]**; paired [+0.081, +0.318] |
+| lockstep wait, ms | 0.933 | 0.123 | -0.811 [-0.961, -0.660] |
+| share of presents with S over E | 0.889 | 0.239 | -0.651 [-0.790, -0.511] |
+| the recording (terrain + draw + forest stages), ms | 2.67 | 0.97 | -1.70 [-2.05, -1.34] |
+| models / water / units stages, ms | 0.83 / 0.51 / 0.26 | 1.16 / 0.90 / 0.44 | +0.33 n.s. / +0.39 [+0.03, +0.76] / +0.18 [+0.03, +0.33] |
+
+Per list (j): the share recorded by a worker T 0.02, M 1.00, E 0.98 (T is taken at the units' join, as on the laptop);
+recording time a list j against h, ms: T 0.52 / 0.50, M 0.42 / 0.36, E 1.58 / 1.40 (each interval excludes 0).
+Tables: `server/evidence/0686/d3s2/tables/an5522-oldpc.{txt,tsv}`, `an5522-oldpc-long.tsv`, `split5532-oldpc.tsv`,
+`read5588-oldpc.tsv`, `series-oldpc.log`, `jobs-oldpc.txt`, `load-oldpc.tsv`, and the n = 4 pair above.
+
+**F1's clock on oldpc `[L; cause I]`.** an5522 puts the Lua hook's frame clock (os.clock, 1 ms steps) on the QPC clock
+by one shift a launch, the median of the windows' best shifts. On oldpc the windows' shifts spread by 1.4-2.1 s at p90
+(15-23 of 23-24 windows aligned), against 0.3-0.8 ms on the laptop and the workstation: at about 200 fps a frame falls
+within the 1.6 ms tolerance of almost any camera row, so a window's best shift is not unique. F1 on oldpc is therefore
+approximate; the claim rests on the QPC measures (world updates a second, the world interval p50, split5532's S and
+E), which agree with it. A reader of F1 on a fast machine checks the shift spread first.
+
+**Why oldpc moved and the laptop did not `[C+L; I where marked]`.** With h, S was the longer side in 89 % of oldpc's
+moving presents (laptop 74 %, but at 11.2 ms against E 9.9 the laptop's j left S under E). The jobs took 1.70 ms of
+recording off oldpc's render thread, the models, water and units stages beside a busy worker grew by about 0.9 ms
+together, and S fell by 1.07 ms; the frame followed by 0.55 ms (S over E 0.89 -> 0.24, so after the cut the EXE is the
+longer side here too). E rose by 0.20 ms, as on the laptop (+0.43) and the workstation (about +1)
+`[I: the extra busy server thread takes CPU the EXE would use; not traced per thread]`.
+
+**The default by the Architect's section 6 (decision #45822, accepted #45823).** Laptop (i7-7700HQ, 4 cores /
+8 threads, grade A): no frame
+gain, E higher: fails. oldpc (i7-6700K, 4 cores / 8 threads, grade B): frame gain with the interval excluding 0, 1 % low not lower, no
+freeze, exact 1.000, but E higher (both intervals exclude 0): fails "E not higher"; the r arm was not run there.
+Workstation (i9-13900KS, 24 cores / 32 threads, indication): against. The machines disagree on the frame, and none passes every condition, so
+auto stays off everywhere and 5588 has no code, GAP or RULE A. **Idea, not decided (p1, for the MC to file):** an auto
+rule by core count (on for about 6-16 cores, as `render_frame_jobs_help` follows the count), whose inputs would be an
+n = 6 oldpc series with arm r and a workstation ABBA once the hidden-launch window (#45690) is fixed. **Filed as 5693
+and rejected on the records on 2026-12-17 (23.6): the laptop and oldpc have the same core count.** (Corrected
+2026-12-17, impl-5693: this paragraph said "Laptop (4 cores)", "oldpc (8 cores)" and "Workstation (32 cores)", which
+mixed physical and logical counts and made the laptop and oldpc look like two core classes.)
+
+### 23.5 Not verified (so far)
+
+- The Large save was not run (L2 dropped, MC #45320). The workstation check stopped at h n = 1, j n = 2 (23.4).
+- oldpc ran h and j only (no arm r) at n = 5 under a standing Defender load (0.25-0.29 foreign cores, even across arms).
+- E's rise is not traced per thread on any machine.
+
+### 23.6 The auto rule by core count (ticket 5693, 2026-12-17): rejected on the records, no run and no code
+
+Written 2026-12-17 from 21:50 EST by impl-5693 (account B, branch `task-5693`). The idea of 23.4: `render_record_ahead_jobs`
+auto turns on for about 6-16 cores, as `render_frame_jobs_help` follows the core count. Its planned inputs were an
+n = 6 oldpc series with arm r and a workstation ABBA. The ticket's rule: the auto rule ships only if the frame
+improves and E does not get worse on each class it turns on for.
+
+**The three machines' cores.**
+
+| machine | CPU | cores / logical processors | source |
+|---|---|---|---|
+| laptop | i7-7700HQ | **4 / 8** | `tools/testbed/hosts/laptop.json`; `research/06-tooling-and-workflows/quiet-testbed.md` 12.1 |
+| oldpc | i7-6700K | **4 / 8** | `tools/testbed/hosts/oldpc.json`; quiet-testbed.md 12.1 (its quiet summaries count 8 logical CPUs) |
+| workstation | i9-13900KS | 24 (8 P + 16 E) / 32 | `cpu-time-and-affinity.md` (the core records read with `EfficiencyClass`) |
+
+The server's own count agrees on the laptop `[L]`: all 19 render.logs of 5588's L1 jobs (`20261216-184653-8886` to
+`-212820-3102`, read 2026-12-17 by impl-5693, kept in `F:/c5-64bit-work/0686/w15/L1/<job>/out/<arm>/render.log`) has `frame jobs: help join`, which
+`render_frame_jobs_help` auto chooses only with 4 physical cores or fewer (`kFrameJobsHelpAutoAllAbove` = 4,
+`server/src/render/srv_frame_jobs.h`). oldpc's job folders of O1 were removed after 5588, so its count rests on the
+host record and the CPU model.
+
+**Why the records settle it `[C+L]`.**
+- **Any core-count rule puts the laptop and oldpc in one class.** They have the same physical count (4) and the same
+  logical count (8). "oldpc (8 cores)" against "laptop (4 cores)" in 23's first text compared a logical count with a
+  physical one (corrected there).
+- **That class fails at grade A.** On the laptop (23.2, n = 6 an arm) the jobs do not improve the frame (j - h -0.257 ms
+  [-0.950, +0.435]) and E rises (paired [+0.02, +0.84]). oldpc fails "E not higher" as well (+0.199 ms [+0.104, +0.295],
+  grade B, 23.4). A new n = 6 oldpc series with arm r cannot change this: even a grade A pass on oldpc leaves the
+  laptop's grade A failure in the same class, so the class stays off.
+- **Counted in logical cores**, 6-16 includes 8, so the rule turns on for the laptop and oldpc: it fails.
+  **Counted in physical cores**, 6-16 holds none of the three machines (4, 4, 24): the rule turns on only for classes
+  that no test machine has, and no data can show "frame better, E not worse" there.
+- **The workstation is above the range either way.** Its ABBA could only test a different rule ("on above 4 physical
+  cores", whose class is the workstation alone), and 5588's indication there points against it (S 5.28 against 5.30 ms,
+  E +0.95 ms, the one h/j pair 1.29 ms slower with j; 23.4).
+
+**Decision `[C+L]`** (impl-5693's reading, for the MC's acceptance): auto stays off on every class;
+`server/src/render/srv_render_scene.cpp` is unchanged; the oldpc series and the workstation ABBA were not run, because
+neither can change the outcome (0 machine hours, no GAP, no RULE A).
+
+**What does separate the laptop from oldpc `[I]`.** Not the cores: where the frame's longer side is. With record ahead
+on the render thread (h), S was over E in 74 % of the laptop's moving presents and 89 % of oldpc's, at S 11.2 / E 9.9 ms
+on the laptop and S 4.5 / E 3.6 ms on oldpc. The jobs shorten the frame only while S stays the longer side after the cut
+(23.3): the laptop's S fell to 8.9 ms, under E's 10.3, and its frame did not move. The balance is set by the GPU and the
+clock (oldpc: RTX 2080, 4.0-4.2 GHz; laptop: Quadro P3000, 2.8 GHz base and 3.2-3.6 GHz measured), not by the count. A rule
+that follows this would read the server's own measures at run time (the share of moving presents with S over E, and
+S - E), not a static count. It would still meet the second condition: E rose with the jobs on every machine measured
+(+0.2 to about +1 ms), so the first open question is why E rises (23.5: not traced per thread; on a 4 / 8 machine the
+extra busy worker may share a physical core with the EXE's thread), before any auto rule.
+
+**Not verified.** oldpc's and the workstation's cores as the server counts them were not re-read from a log (the
+O1 and W1 job folders were removed); the counts come from the host records and the CPU models. No machine ran anything
+for 5693.
+
+## 24. The up-res pass's move cost split in three (ticket 5680, epic 0686, 2026-12-17)
+
+Written 2026-12-17 by w17-0686, completed from 2026-12-20 by impl-5680 (account B, branch `task-5680-upres-split`).
+20.7's cut 3: log-only counters that split 20.4's `upres` lap (+0.60 ms a moving frame over still on the huge save) into
+the EXE's visible list, the near machine's frame and the up-res bakes. No behaviour change. Evidence:
+`perf/evidence/0686/upres/` (`gap5680.sh`, `mset5680.sh`, `rulea5680.sh`, `series5680.sh`, `split5680.py`, `sum5680.py`,
+`nearbakes5680.py`, `gap/`, `rulea5680.txt`, `tables/`). **Result (2026-12-20, laptop, 24.5): the whole move cost is the up-res
+bakes (+0.51 ms a moving frame); the visible list and the near machine cost the same moving and still. Next cut: 24.6.**
+
+### 24.1 The counters `[C]`
+
+- `c5r::bake::DrawLaps` (`render/include/c5r/bake/residency.h`) gains `upresLod`, `upresNear`, `upresBake`, filled by
+  `Residency::beforeDraw` only when the near pass ran (near pairs on, not held, not stopped; else all 0). Two more
+  `qpcMs()` reads inside `Impl::nearFrame` (`render/src/bakeresidency/residency.cpp`) cut 5537's `upres` lap (from its
+  start `l1` to its end `l2`) in three, so the three add up to `upres` by construction:
+  - **upres_lod** = `l1` to the end of the EXE's visible list: `terrain::exeFrameLod` over the tile array (the class-3
+    tiles whose bounding sphere is in the frustum, issue 0371) and the lists' set-up;
+  - **upres_near** = from there to the end of `NearCaches::frame`: the walk marks of the listed tiles (5612), each
+    listed land tile's box, projected size and near-plane distance, the machine's frame, the copy of its `next` list;
+  - **upres_bake** = from there to `l2`: per up-res pair taken, `nearTexture` (pool textures made on first use) and
+    `NearBaker::bakeNear` (the pipeline's state-5 bake of the tile into the pair), the dirty marks, the pass's return.
+- `ResidencySource::PredrawAgg` (`server/src/render/srv_residency_source.h`) carries the three; the `predraw split 1s:`
+  line and the `predraw frame:` line print `upres_lod= upres_near= upres_bake=` after `upres=` (means per frame with
+  3 decimals, the sums with 2). `resrest` still subtracts `upres` once. Nothing reads them back into a decision.
+- `split5680.py` reads them (split5537.py with the three keys added; a server without them reads 0); `sum5680.py`
+  prints the A/B table (main against the branch: the counters' own cost) and the split table (the branch only, per
+  class, moving - still paired by launch, each part's share of `upres`, and the check row upres - the three).
+
+### 24.2 Tests
+
+- `render/tests/bakeresidency/residency_test.cpp`: the new case `draw_laps_split_the_upres_pass` (near pairs on with
+  `FakeNearBaker`: on a settled frame with two up-res bakes, a moving frame with one and a moved camera, each part
+  >= 0, `upresBake` > 0 where a bake ran, and the three add up to `upres` within 1e-6 ms; the call's own eight laps
+  still add up to its total), and `draw_laps_split_the_call` checks that with near pairs off the three are 0.
+- Failing-first: e969dd5cf declares the fields without filling them. Main's 5643 cases came into the same test file after
+  it, so its residency.cpp no longer builds with them; the red step of 2026-12-20 takes the three fill lines out of the
+  merged residency.cpp instead.
+
+### 24.3 The GAP `[C]` (2026-12-20 06:17-06:30 EST, head b34e9165d on main 53cff34b7; `gap/`)
+
+- red: 57 cases run, only `draw_laps_split_the_upres_pass` fails, on its five checks of the parts; the file back by SHA-256.
+  green: exit 0, 0 skipped.
+- Both servers built against the lock's source e90b3913f (215 s and 228 s at 4 jobs), the branch's with `upres_lod` in its
+  strings, main's without; the compositor once, from the same tree, for both sets. No build folder of the pin e90b3913f was
+  left, so `--deps` was the kept release-pgo folder of b44ba16e5 (its three libraries have the hashes of the pin's), and
+  the sets take the x64 DLL from the pin's laid-out layout (`19f8a259...`; purity 170 of 170 rows kept).
+- The sets (`gap/sets5680.txt`: main `eb3d0162...`, branch `18bd7016...`) differ in the server, the proxy and the helper
+  only; the proxy and the helper differ by the commit built into them.
+
+### 24.4 Rule A
+
+`[L, workstation]` 2026-12-20 06:32-07:26 EST, `rulea5680.sh` on b34e9165d (the code of 24.3), tolerance 0:0, EXE build 4390913,
+beside other jobs (`--no-window`), pictures only: exit 0 at the first attempt. render-host 418 passed, scenebundle-programs 5,
+scenebundle-py 42, offline-equals-live 18 (every bundle byte-equal in colour, depth equal), 0 failed, 0 skipped
+(`perf/evidence/0686/upres/rulea5680.txt`).
+
+### 24.5 The split `[L, laptop, huge save T350, 2026-12-20 12:35-13:12 EST]`
+
+Two quiet jobs of two launches (`20261220-123147-1179` mi, `20261220-125356-bb9b` im; TB_GRANT #53393), main 53cff34b7 against
+the branch b34e9165d (the sets of 24.3) over the released 0.1b9h2 for VP 5.5.1; both exit 0, foreign cores 0.19 and 0.16,
+`disturbed_by` empty. n = 2 launches an arm: an indication. Nothing merged between 2026-12-17 and 53cff34b7 changes what the
+pass does `[C: git diff cff55dd39 53cff34b7]`. Tables: `sum5680-huge.tsv`, `split5680-huge.tsv`.
+
+| branch, ms per drawn frame (launch 1 / 2) | moving (1,351 / 1,352 frames) | still (24,564 / 25,480) | moving - still, mean [95 %] |
+|---|---|---|---|
+| **upres** | 0.729 / 0.779 | 0.260 / 0.265 | **+0.491 [+0.202, +0.781]** |
+| upres_lod (the EXE's visible list) | 0.194 / 0.197 | 0.209 / 0.211 | -0.015 [-0.022, -0.008] |
+| upres_near (the near machine) | 0.032 / 0.032 | 0.036 / 0.036 | -0.004 [-0.009, +0.000] |
+| **upres_bake (the up-res bakes)** | **0.503 / 0.551** | 0.015 / 0.017 | **+0.511 [+0.224, +0.797]** |
+
+- **The up-res bakes are the whole move cost.** The parts add up to `upres` (check row 0.0000). Over all four launches, main's
+  included, upres moves by +0.503 ms (sd 0.040, 95 % +-0.064); 20.4 had +0.60 on 2026-12-13.
+- **It is a few dear frames, not half a millisecond on each** (`nearbakes5680-huge.tsv`, from the `pipeline steps 1s` near kind;
+  it has no moving / still class): after the post-load bake-ahead a launch makes 91-92 near bakes over its 24 pans, of
+  **6.0-7.1 ms** each (launch means; the longest 10.6-11.6 ms), at most one a moving frame. They sum to 542 and 605 ms on the
+  branch, where `upres_bake` sums to 679 and 744 ms over the moving frames: most of it, if they fall on moving frames `[I]`
+  (the rest: moves during the load period, and what lies around a bake).
+- **What such a bake is made of:** prep + normals (CPU, the map's inputs only) 3.2-3.7 ms, about 52 %; post (decals, normal,
+  shadow, cache bake, compression) 1.6-2.1; the GPU timer 0.6-0.7; blend 0.2; nothing else over 0.02. After the post-load
+  period **none of them finds a product made ahead** (hit 0 of 365); inside it 79-87 % do, and the bake is 1.9-2.1 ms.
+- The counters cost nothing measurable: branch - main on the still frames' predraw -0.004 ms [-0.042, +0.035], on the moving
+  ones' -0.03 [-0.45, +0.40] (job-paired). The pans' mean EXE frame is 12.70 and 12.83 ms (+0.12 [-1.97, +2.22]).
+- The still `upres` (0.26 ms of every frame) is 80 % the visible list.
+
+### 24.6 The next cut, and not verified
+
+1. **Next: the near pairs' prep and normals ahead, also after the post-load period** `[I: counterfactual]`. 0712's worker and its
+   near lane exist (`ResidencySource::requestPrep`, terrain-bake-residency.md 9); outside the period nothing is requested
+   (`m_prepMode` 0). Ask for the near lane alone there. Upper bound, all hit: 3.2-3.5 ms x 91 bakes over 1,351 moving frames
+   = 0.21-0.23 ms a moving frame, and 3.2-3.5 ms off each frame that bakes; at 0712's 67-69 % hits about 0.15 ms. The bytes
+   stay equal (one code path, 9.1). **Caution:** 0712's whole mode 1 (both lanes) made the laptop's near bake 2.1 ms shorter,
+   yet its predraw per drawn frame rose by 0.42 ms and the default stayed off (9.4); the near lane alone was never measured.
+   So it needs its own laptop series with the frame's p95 and p99, not only the predraw mean.
+2. The post step (1.6-2.1 ms a bake) is the next part after that; it is not split here.
+3. Apart from the move cost: the visible list on still frames (0.21 ms of every still frame) is built again from the same
+   camera and map. Keeping the last list while its inputs are unchanged would save it `[I]`.
+
+Not verified:
+- n = 2 launches an arm, the laptop and the huge save only.
+- The number of bakes by class: the split line counts none, so "at most one a moving frame" is the near machine's rule
+  (20.4), not a count.
+- Whether the same tiles are baked again pan after pan (the pools ran short in the later part of a launch, `near 1s: short=`). If so,
+  keeping their pictures would save whole bakes; no log names the tiles.
+- None of the cuts is built.
+
+### 24.7 Commands
+
+The runbook's 5680 block: the GAP, rule A, the series and the reading.
+
+Added 2026-12-20: `python -I -X utf8 perf/evidence/0686/upres/nearbakes5680.py <jobs> --tsv perf/evidence/0686/upres/tables/nearbakes5680-huge.tsv`
+(what the near bakes are made of). A `tb.py wait` that prints nothing means that the local register already holds the job's
+end (tbclient.wait returns before it reports `[C]`). series5680.sh read such a blank answer after job 2 of this series as a
+failure (the job was exit 0; that this was the cause is `[I]`) and now reads exit.json. The new form has not run on a machine.
+
+## 25. The near lane after the load period (ticket 5884, epic 0686, 2026-12-20)
+
+Written 2026-12-20 by impl-5884 (account B, branch `task-5884`). 24.6's cut 1. **State (2026-12-20 19:29 EST, impl-5884b): code on
+main after 5604 (cc989bfb2), built and tested failing first in the GAP (25.3); rule A byte-equal at 0:0 (25.3); the laptop series
+run on 2026-12-21 (25.5): the lane works, but by `SERIES-RULE.md` 3.4 its default is 0 (25.6).** (Was: "the laptop series not
+run yet", impl-5884b 2026-12-20; before that "not built, not run, not measured", impl-5884 earlier the same day.) Design, the tests' failing-first plan and the series' rule:
+`server/evidence/5884/DESIGN.md`, `SERIES-RULE.md` (written before any run), scripts `gap5884.sh`, `rulea5884.sh`,
+`series5884.sh`, `nearbakes5884.py`.
+
+### 25.1 Where a near bake's CPU half ran after the load `[C: bd31a2f06]`
+
+`Residency::Impl::nearFrame` takes at most one up-res a moving frame (two settled) and bakes it in the frame's predraw
+(`PipelineBaker::bakeNear` -> `prepTake`). `prepTake` finds a product only if `ResidencySource::requestPrep` asked for it, and
+its gate (`!m_prepMode && !(m_plfActive && m_plf.mode == 1)`) closed with the post-load period: hence 24.5's 0 hits of 365
+after the period. The worker already ran by default (built whenever the period's mode is 1); only the request was missing.
+5604's Lua-call pause (`luaBusy`) acts only inside the period, so it does not touch the lane after it `[C: cc989bfb2]`.
+
+### 25.2 The change `[C]`
+
+- `srv_bake_idle.h`: `PrepLanes(prepMode, periodActive, periodMode, nearAfterLoad, afterDraw)` and `PrepWorkerWanted(...)`.
+  Lane 0 (near) after every live beforeDraw when the period is open in mode 1, with 0712's mode 1, or with the new switch;
+  lane 1 (ahead) as before, inside the period only. `kPrepNearAfterLoadDefault = 1` (the series' rule and the MC decide it).
+- `srv_residency_source.{h,cpp}`: `ResidencySourceConfig::prepNearAfterLoad` (-1 = `C5_RENDER_PREP_NEAR_AFTER_LOAD`, 0 or 1,
+  TEST ONLY; a bad value is LOUD and the default); `requestPrep` by `PrepLanes` (lane 1's queue emptied once when it stops
+  being asked; an empty lane-0 request after an empty one is not made); the worker built by `PrepWorkerWanted`; init line
+  `residency: prep ahead: near lane after the post-load period: on|off`; `pipeline steps 1s: ... post_load=P near_lane=N`.
+  No server.cfg or options key (MC #53619, D255).
+- Part B, log only: `ResidencyStats::nearUpresHinted / Listed / Fresh` (`residency.{h,cpp}`): each near up-res baked by
+  what the frame before named (its `next` hints, its EXE list beyond them, or neither); on the `near 1s:` line as
+  `upres_hinted= upres_listed= upres_fresh=`. They tell what stands between about 2/3 hinted (0712, 9.3-9.4) and all.
+- What the frame sees: the same pairs in the same frames, the same bytes (`prepCpu` is one code path); only the CPU half
+  (prep + normals, about 52 % of a laptop near bake, 24.5) moves to the worker when hinted. The GPU half stays in the frame.
+
+### 25.3 Tests, run failing first `[L]` (GAP 2026-12-20 19:08-19:29 EST, desk 0136 #53787/#53788, impl-5884b)
+
+`bake_idle_test.cpp` `TestPrepLanes` (19 checks); `residency_test.cpp` `near_upres_counted_by_hint`; `test_prep_ahead.py`:
+`run_tiny(near="0")` for the cases before 5884, three new cases (on by default, off, a bad value). The code of `bbb3ba6ff`,
+written without a build, compiled at the first try (server, proxy, render tests, residency test). `gap5884.sh` at
+`9d25594ea`, 4 jobs, below normal, END bad=0 in 20.5 min:
+
+| step | what | result |
+|---|---|---|
+| red1 | `PrepLanes`' near line and `PrepWorkerWanted` set back to main's rule | bake_idle_test FAILED 5 of 1591 (the four AFTER checks, lines 495 and 501-503, and WORKER, 511); file back by SHA-256 |
+| red2 | the three `s.nearUpres<Kind>++` replaced by `{}` | only `near_upres_counted_by_hint` fails (9 checks), the 57 other residency cases pass; file back by SHA-256 |
+| redpy | the branch's `test_prep_ahead.py -k near_lane` against main's render_host_test | 3 failed (no init line, no LOUD line), 40 s |
+| green | bake_idle_test; the residency ctest; the whole `test_prep_ahead.py` against the branch's render_host_test | 1591 checks OK; passed (the residency case's bounds held as written); 9 passed in 111 s |
+| builds | servers (release, offline, pin source e90b3913f), compositor, the two laid sets | VP64Server m `f8226716...`, i `e6e1aee5...` (they differ); mset m `7481f744...`, i `e47655a6...` (mset.txt) |
+
+Rule A (`rulea5884.sh`, tolerance 0:0, desk #53790): the first run, 19:31-19:37 EST, was stopped for the owner's game
+(MC #53793) by run_all's STOP file after its four builds (all OK) and before any suite: no verdict. The rerun `[L]`
+(20:54-22:07 EST, START #53819, END #53895, `--no-window` beside other jobs, code `bbb3ba6ff`): run_all exit 1.
+offline-equals-live 19 passed at 0:0 (17 min), scenebundle-programs 5 passed (11 min), scenebundle-py 42 passed; render-host
+430 passed, 1 failed (31 min): `test_bake_fit.py::test_post_load_gap_sample_follows_a_faster_camera[clean_only]` (5831's old
+gap-sample rule; it wants 25 or more bakes let in, got 17 with 14 forced). That case runs the stand-in baker, which has no
+pipeline and so no prep lane (the line says `prep worker 0 ms`). Rerun alone right after, one case about 10 s each, beside
+the same jobs: main's render_host_test (GAP `rt-m`) failed 1 of 3 (forced 0, 6, 2); the branch's failed 2 of 5 (rule A's
+build 2 of 3, the GAP's `rt-i` 0 of 2). It is a timing case that fails on main too under load, not this change. The
+byte-equal acceptance (0:0) holds.
+
+### 25.4 Not verified
+
+- No test sees a near up-res after the period take a product: the rig's `RestCameras` look off the map (every bake an idle
+  one), so the rig cases check the init, steps and LOUD lines only; the residency case checks the hint counts, not the lane.
+  That the lane after the period gives hits on a real map was the laptop smoke's check 3 (`SERIES-RULE.md` 1): it does (25.5).
+- (Corrected 2026-12-21, impl-5884c: was "the laptop series: no frame or mechanism number exists yet"; the series ran, 25.5.)
+- No frame percentile moved detectably (25.5); a true move of p95 below about 0.9 ms or p99 below about 1.3 ms is not ruled out.
+- Main's arm shows `prep_requested_after` 0-67 a launch (mean 31) although main asks nothing after the period `[I]`: most
+  likely requests made in the period's last second, counted on the first steps line after the `ended` line. It does not
+  touch the branch's shares, which come from the near kind's hit / waited / miss counts.
+
+### 25.5 The laptop series `[L]` (2026-12-21, impl-5884c for impl-5884, TB_GRANT #54136 of MC-B)
+
+Laptop tb1-551, quiet headed jobs one at a time, `series5884.sh` at `9aab8361a` (code `bbb3ba6ff`, default 1), sets m = main
+at the merge base 52a0522db (mset `7481f744`, VP64Server `f8226716`), i = the branch (mset `e47655a6`, VP64Server `e6e1aee5`),
+installer 0.1b9h2 for VP 5.5.1, save C5522-HUGE_0350 (turn 350, huge), `job5555.py --cycles 16 --csv --pass-long-ms 8 --jump`.
+Job ids, times and quiet records: `perf/evidence/5884/jobs5884.tsv`; tables `perf/evidence/5884/tables/` (an5884, split5884,
+sum5884, nearbakes5884, all `-huge.tsv`).
+
+- **Smoke** 20261221-080401-005c (08:04-08:25 EST, `mi`): rc 0; the init line `near lane after the post-load period: on`; no
+  LOUD line with `prep` in either arm; i's near hit + waited after the period 0.467 > 0. Passed all four of `SERIES-RULE.md` 1.
+  It was read with `nearbakes5884.py` fixed the same day (`c2acb7f2f`): the reader looked for the period's end only at
+  `load seq 1`, and these jobs load as `seq 3` (5680's too), so the unfixed reader read nothing. Only that match changed; the
+  self-test gained a seq 3 case. A reader bug, not a rule change (MC-B 2026-12-21).
+- **Series**: 6 jobs, `mi im mi im mi im`, 08:27-10:25 EST, all rc 0, alone=True, so n = 6 launches an arm.
+- **Quiet records**: every job reads `undisturbed=False`, so it is not grade A by the rule. foreign_cores was
+  0.214 0.173 0.184 0.205 0.178 0.181 against the limit 0.1. The top foreign process each job is audiodg.exe, about 65 cpu-s.
+  It is the game's own sound: in the smoke and job 1 it started about 10 s after the first game window and ended with the
+  game, and its share per 30 s window follows the game (0.01-0.03 cores in the front end, 0.08-0.09 in the pans, 0.02 after
+  the game). Counting audiodg as the game's: 0.150 0.107 0.116 0.139 0.113 0.115, still above 0.1 in every job (the rest:
+  svchost about 34 cpu-s, Memory Compression 27-33, MsMpEng 19-29). 5680's two laptop jobs read the same (0.19, 0.164).
+  The grade stays what the rule says; MC-B decides what it means.
+
+i - m over per-launch values, Welch 95 % and job-paired 95 % (an5522 `## move`, sum5680, split5680, nearbakes5884):
+
+| metric | m mean | i mean | i - m | Welch 95 % | paired 95 % | smallest detectable |
+|---|---|---|---|---|---|---|
+| **f1_p95** moving frames (ms) | 18.667 | 18.667 | 0.000 | [-0.664, +0.664] | [-0.939, +0.939] | 0.926 |
+| **f1_p99** moving frames (ms) | 25.667 | 25.333 | -0.333 | [-1.235, +0.568] | [-1.604, +0.938] | 1.251 |
+| f1p_p99 present interval in pans (ms) | 25.037 | 24.635 | -0.402 | [-1.649, +0.845] | [-2.048, +1.244] | 1.731 |
+| f4_p99 world age (ms) | 20.366 | 19.158 | -1.208 | [-2.453, +0.038] | [-2.746, +0.331] | 1.719 |
+| f3w_over25_pm | 44.114 | 42.681 | -1.433 | [-13.159, +10.293] | [-15.785, +12.919] | 16.352 |
+| no loss: f1_p50 (ms) | 14.167 | 14.167 | 0.000 | [-0.525, +0.525] | [-0.664, +0.664] | 0.732 |
+| no loss: f1p_p50 (ms) | 13.930 | 13.982 | +0.052 | [-0.392, +0.496] | [-0.484, +0.588] | 0.619 |
+| no loss: class_still_total (ms a still frame) | 0.7131 | 0.7271 | +0.0140 | [-0.00003, +0.0281] | [-0.0024, +0.0305] | |
+| mechanism: class_moving_upres_bake (ms a moving frame) | 0.5587 | 0.4356 | -0.1232 | [-0.1562, -0.0901] | [-0.1677, -0.0786] | |
+| class_moving_upres (ms a moving frame) | 0.807 | 0.689 | -0.118 | [-0.160, -0.076] | [-0.173, -0.063] | |
+| near bakes after the period (a launch) | 92.3 | 91.2 | -1.2 | [-5.0, +2.6] | [-5.7, +3.4] | |
+| near hit share | 0 | 0.463 | +0.463 | [+0.450, +0.476] | | |
+| near waited share | 0 | 0 | 0 | | | |
+| near bake mean (ms) | 6.430 | 4.766 | -1.664 | [-2.029, -1.300] | [-2.148, -1.181] | |
+| near prep / normals mean (ms) | 2.775 / 0.598 | 1.554 / 0.342 | -1.221 / -0.256 | [-1.373, -1.069] / [-0.299, -0.213] | | |
+| near bake max (ms) | 11.83 | 10.96 | -0.87 | [-1.93, +0.20] | [-2.26, +0.52] | |
+| prep requested / worker ms after the period | 31 / 128 | 225 / 845 | | | | |
+| join_max_ms | 0 | 0 | 0 | | | |
+| part B (i only): hinted / listed / fresh | | 0.423 / 0.040 / 0.537 | | | | |
+
+The `jump` cut of an5522 (not the rule's metric, reported only) has f4_p99 -0.90 [-1.61, -0.19].
+
+**Why the numbers moved.**
+- The lane takes exactly what the frame before named. In each launch the hit share equals hinted + listed to within one
+  bake: 0.467/0.467, 0.472/0.472, 0.467/0.478, 0.467/0.467, 0.439/0.429, 0.467/0.467. No hit was missed and no product
+  waited (waited 0, join_max 0). Every fresh bake misses, because the frame before did not name its pair.
+- A hit bake is about 3.6 ms shorter: 1.664 / 0.463. That is its CPU half (prep and normals), as 25.2 and 24.5 expected
+  (3.2-3.7 ms).
+- Over about 91 near bakes a launch that is about 151 ms. Spread over about 1230 moving predraw frames it gives the
+  measured upres_bake -0.123 ms a moving frame.
+- The estimate was 0.21-0.23 ms (24.6). It assumed 0712's hinted share of about 2/3 (terrain-bake-residency.md 9.3-9.4,
+  67-69 %, measured inside the load period). On this huge pan after the period only 46 % of the near bakes were hinted
+  (0.42 by the `next` hints, 0.04 by the EXE list beyond them). So the gain is about 0.46 / 0.67 of the estimate.
+- The frame percentiles: 0.12 ms a moving frame is far below what n = 6 can see at p95 / p99 (0.93 / 1.25 ms), and F1 comes
+  in coarse steps (5680, 24.5). The near bake max fell only 0.87 ms with an interval across zero: the longest near bakes
+  are the fresh ones, and they still run inline.
+- Cost: the worker used about 0.85 s a launch, about 0.002 of a core (the rule's bound 0.1). join_max is 0, and no-loss
+  f1p_p50 moved +0.05 ms with an interval across zero. Still predraw rose 0.014 ms (2 %). Its Welch interval misses being wholly above zero by 0.00003 ms, and its paired
+  interval crosses zero, so by the rule it is no loss. The worker's products for still frames are a plausible cause `[I]`.
+
+### 25.6 The decision by `SERIES-RULE.md` 3 (2026-12-21, MC-B: "(a)", the rule fixed before the data is not changed after it)
+
+1. **Frame claim: none.** f1_p95: not detected (smallest detectable 0.93 ms). f1_p99: not detected (smallest detectable 1.25 ms).
+   Neither Welch nor paired interval excludes zero.
+2. **Mechanism: does not hold.** upres_bake's interval lies wholly below zero (-0.123 ms a moving frame, the gain as measured),
+   but the near hit + waited share after the period is 0.439-0.472 in all six launches, below the rule's 0.5. The 0.5 bar was
+   written below 0712's 67-69 % hinted share, which was measured inside the load period.
+3. **Loss: none** by the rule (25.5's still predraw is the closest, by 0.00003 ms).
+4. **The default goes to 0**: `kPrepNearAfterLoadDefault = 0` (`srv_bake_idle.h`, TestPrepLanes' first CHECK; commit
+   `957ccb1d0`). The lane code stays and is reachable through `C5_RENDER_PREP_NEAR_AFTER_LOAD=1` (TEST ONLY). With the
+   default 0 the product behaves after the period as main did before 5884. Part B's counts stay in the log.
+   Tested in a second GAP `[L]` (2026-12-21 10:36-10:44 EST, #54183/#54448, `gap5884.sh` at `bfd17f67b`): with the default set
+   back to 1, 1 of 1591 bake_idle checks fails (red3). Against the first GAP's build (default 1) the off-by-default and
+   bad-value rig cases fail and the other two pass (redpy3). Green: bake_idle_test 1591 checks, `test_prep_ahead.py` 10 passed.
+   **Rule A was not run again** (MC #54182): 25.3's run was byte-equal at 0:0 with the lane on, and with the default 0
+   `PrepLanes` and `PrepWorkerWanted` reduce to main's rule `[C]`. origin/main 94fae1451 was merged after this GAP (clean, no
+   conflict); the merged tree was not rebuilt.
+5. **Part B (3.6)**: fresh 0.537 is above 0.2, which points to hints from an extrapolated camera. Listed 0.040 is below 0.2,
+   so a larger kNearNext would not help. Follow-up for the MC to file: hints from the camera's motion, so that the near pairs
+   the next frames take are named before them. If every one of the 91 near bakes on this pan were hinted, the gain
+   would be about 0.27 ms a moving frame (91 x 3.6 ms over about 1230 frames), against 0.123 now `[I]`. Then a new series by its own rule.
+
+## 27. The post step of the near bakes by part (ticket 6014, 2026-12-23): half of it is building the grids
+
+(Section 26 is 5925's, on its branch.) 24.6's cut 2. **Result `[L]`, laptop, Huge T350, two launches of the branch, shares only (no speed
+claim): the grids take 50 and 52 % of `post`, the cleanup 19 and 19 %; the thread works, it does not wait. The parts that draw
+(decals, normal, shadow, cache bake, compression) are together 16 and 15 %.** Table and next cuts in 27.4.
+
+### 27.1 What the 1.6 to 2.1 ms are `[C: source of 1eed6e032]`
+
+`post=` of `pipeline steps 1s` is `PipelineStepTimes::postMs`: the steady clock of the render thread around `BakePost::run`
+(`render/src/bake/pipeline.cpp`). So it is wall time on the **processor side**: the grids and constants built, the D3D11 calls
+recorded, and any wait inside a call. It is not graphics-card time. The card's time is a separate timestamp query over the
+whole bake (`BakedTile::gpuMs`, deferred, read some bakes later) and is not in that line; its `gpu=` (0.6 to 0.7 ms) is the
+processor time of ending that query. The new `run=` says whether the thread works or waits: it works (27.4).
+
+### 27.2 The counters `[C]`
+
+- `PostStepTimes` (`c5r/bake/post.h`), filled by `BakePost::run`, `BakePost::lastSteps()`: `setup grids upload decals mips normal
+  shadow near cache compress output cleanup`, neighbouring parts sharing one clock reading, and `runShare` (this thread's cycles
+  over the time stamp counter's). No D3D11 call, value or order changed; rule A shows it (27.4).
+- The log line is written by the pipeline through its own log sink, so `srv_residency_source.cpp` (5925's) is not touched:
+  `pipeline post split 1s: near n= two= decal_tiles= ago= post= post_max= sum= rest= run= | decals= ...`, only for bakes with a
+  near pair, by the first bake a second or more after the line's first one. A line can therefore come late (`ago=`), and the
+  near bakes after a launch's last line are not written.
+- The line's name does not contain `pipeline steps 1s:`, so the readers of that line do not meet it.
+
+### 27.3 Tests, limits, reading
+
+`bakepost_test.cpp` `game_post_steps_by_part_add_up`, `bake_test.cpp` `game_post_split_line_of_the_near_bakes`. The limits (0.02 ms a bake
+in no part in the tests, 1 % of `post` in the laptop pair) and the reading rule were written before any run:
+`perf/evidence/6014/SERIES-RULE.md`; GAP `gap6014.py` with `steps6014.json`, reader `split6014.py`.
+
+### 27.4 Results (2026-12-23, branch cf0c2a190) `[L]`
+
+Laptop, tb1-551, EXE 4390913, installer 0.1b9h3 with the branch's nine files over it (mset.txt 0d2d08c9), save C5522-HUGE_0350 (87fbdfec),
+1920x1080, 16 drag cycles; jobs 20261223-110222-401a and 20261223-111345-fe8f, one launch each. Bakes with a near pair after the post-load
+period, ms a bake (share of `post`):
+
+| part | launch 1 (88 bakes) | launch 2 (89 bakes) |
+|---|---|---|
+| `post`, whole (longest) | 1.740 (4.79) | 1.919 (5.76) |
+| grids | 0.875 (50 %) | 0.992 (52 %) |
+| cleanup | 0.326 (19 %) | 0.358 (19 %) |
+| compress + output | 0.022 + 0.134 (9 %) | 0.025 + 0.128 (8 %) |
+| upload | 0.129 (7 %) | 0.136 (7 %) |
+| setup | 0.116 (7 %) | 0.139 (7 %) |
+| decals + mips | 0.105 (6 %) | 0.106 (6 %) |
+| normal, shadow, near + cache | 0.009, 0.004, 0.009 (1 %) | 0.009, 0.005, 0.010 (1 %) |
+
+- `run=` 0.981 and 0.972: processor work, not waiting (limit 0.9 in both).
+- Every limit of SERIES-RULE.md held in both: rest 0.60 and 0.59 %, bakes 0.978 and 0.989 of the steps line's, mean +0.4 and +0.5 %.
+- Both jobs: alone, but `undisturbed=False` (0.194 foreign cores on average; System, MsMpEng.exe and audiodg.exe lead the lists).
+- **Next cuts by the rule (at least 0.3 ms in both launches): the grids and the cleanup.** The grids are plain processor code (`buildShadowGrid`,
+  `buildCacheGrid`, `buildGridIndices`, up to 67 x 67 vertices). The index grid depends on the size only `[C]` and is built again for each bake.
+- `[I]` The three grids live in new vectors that every bake allocates and frees; the cleanup is the end of `runBody`, where they and the
+  run's views go. During the load the same parts cost far less (launch 1, 38 to 40 bakes a line: grids 0.23 to 0.24, cleanup 0.008 ms), so the
+  work itself is not 0.9 ms; memory given back and faulted in again, or cold caches, would explain both. Not measured. A cut that tests it: keep the
+  three buffers and the index grid in `Impl`. Its gain needs its own series.
+- Tests: with a planted fault only the new cases failed (2 of 52, then 1 of 52), green 52 of 52, ASan 52 of 52 with 0 reports. Rule A at 0:0: render-host 442,
+  scenebundle-programs 6, scenebundle-py 42, offline-equals-live 17 passed (and 2 expected failures, as marked in the suite), 0 failed.
+- Not shown: another machine or save, a gain, the graphics card's time.
+
+## 28. The bake post's grids kept from bake to bake (ticket 6039, 2026-12-23)
+
+27.4's cut. **State (2026-12-23): built, tested failing first, rule A byte-equal at 0:0; the laptop series (28.5) holds by its rule: the post step of a near bake is 1.06 ms shorter
+[0.89, 1.22] on the laptop's Huge T350. The whole near bake and the pans' mean frame are not shown to change.**
+
+### 28.1 The count: the process heap's search, not page faults and not the arithmetic `[L: offline case, workstation]`
+
+`perf/evidence/6039/gridcount.cpp`: the real `BakePost::run` on the workstation's graphics card with the EXE's shaders and blank textures, medians of 30
+runs in ms, 2026-12-23 12:04 EST, the machine in use by other work (an indication). `cold` = heap work and 48 MB of other memory read between two bakes;
+`idle` = the same and 60 ms asleep. "Free blocks" = blocks of 33 to 120 KB freed in the process heap before, each between two live ones.
+
+| grids / giving them back | warm | cold | idle | page faults a bake (median) |
+|---|---|---|---|---|
+| made anew, 0 free blocks | 0.110 / 0.002 | 0.263 / 0.003 | 0.211 / 0.003 | 3 to 43 |
+| made anew, 6000 free blocks | 0.667 / 0.379 | 1.813 / 0.440 | 1.968 / 0.466 | 0 to 3 |
+| kept, 6000 free blocks | 0.049 / 0.000 | 0.103 / 0.000 | 0.108 / 0.000 | 0 to 3 |
+
+- The three buffers are 215,472 (macro-shadow grid), 107,736 (cache grid) and 52,272 bytes (indices). The time grows with the number of free large blocks (500, 2000,
+  6000: `gridcount.txt`), in the first allocation and in giving back; the views' release is 0.002 to 0.009 ms in every case.
+- `[L]` (workstation, `heapread6039.py` on the case's own process) the default NT heap keeps its free blocks in one list in the order of their size: 6000 made, 5674 over 32 KB
+  found, 5667 of them smaller than the macro-shadow grid. `[I]` It walks the large ones at each `malloc` and `free` of such a size; cold list entries make
+  each step a memory access. The walk itself was not traced.
+- 27.4's inference (memory given back and faulted in again) is not supported: the slowest cases have no page faults. 92 pages committed, written and
+  given back cost about 0.09 ms in all on this machine.
+- 6014's laptop logs fit `[L]`: from the load to the pan the drawing parts grow by about 1.5 to 2.5, the grids by about 4 and the cleanup by about 40.
+- The laptop's server did not have thousands of such blocks but about 1000 (28.5): this case shows a way to such times, not that it is the laptop's.
+- What the case cannot stand for: how many free blocks the laptop's server has in a pan, its processor and its clock.
+- `[I]` Any code on the render thread that allocates and frees blocks above 32 KB per bake or per frame may pay the same. Read, not measured and not complete: `prepCpu` (`pipeline.cpp`)
+  allocates blend vertices (215 KB), indices (52 KB, a function of the grid size only) and normals (54 KB) for every tile, on the prep thread or, without a product made
+  ahead, on the render thread; a height page that is built allocates blocks up to 1 MB.
+
+### 28.2 The change `[C: render/src/bakepost/post.cpp]`
+
+- The three buffers are members of `BakePost::Impl`. The two vertex grids are filled anew by every run (normals, origin, size class and extent all enter
+  them), so nothing in them can go stale.
+- The index grid depends on (gridW, gridH) only: built when they change. Its upload is skipped while `gridIb` holds that extent: the buffer is private, only `run`
+  maps it, and a dynamic buffer keeps its content until the next map. The record is cleared before a map and set after it, so a failed one leaves
+  nothing to rely on; a deferred context always writes and never counts; `init` makes buffer and record anew together (a new device).
+- Memory kept: 375,480 bytes (0.36 MB) per `BakePost`. The server has one (`PipelineBaker::Impl::post`; the prep thread does not use it).
+- `constexpr bool kKeepGrids`: false = the behaviour before, for the base arm and the tests; not an option.
+- Log: `pipeline post split 1s:` has `gshadow= gcache= gindex=` (parts of `grids=`), `gfree=` (of `cleanup=`), `faults=` and `gfaults=` (page faults of the whole process).
+
+### 28.3 Tests
+
+`game_kept_grids_give_the_bytes_of_a_new_bakepost` (`bakepost_test.cpp`): every bake of one `BakePost` against a new one's bytes (t0, t8, macro shadow, near pair), after another
+origin, other extents in turn (66 x 67 and 67 x 66 have as many vertices and indices), a refused run, a run that failed after its uploads, a run recorded on a deferred
+context and never executed, and a new device. Seven planted faults (`faults6039.py`). Tile P's own height page is flat around it, so the case makes its own hills:
+with tile P's page a stale origin was invisible.
+
+GAP `[L]` (2026-12-23 12:26-12:51 EST, at a7101b8873, `gap-result.txt`): each fault fails exactly this case. Six of them change bytes of at least one bake; `base` (the behaviour before)
+gives the same bytes everywhere and fails on the built/written flags only. Branch: 53 passed, 0 skipped, in `c5r_bake_test` and `c5r_bakepost_test`; ASan the same with 0 reports.
+Rule A at 0:0 `[L]` (2026-12-23 12:59-14:19 EST, at 00bd7dc54f, main 417dfc8bdc merged in): render-host 442, scenebundle-programs 6, scenebundle-py 42,
+offline-equals-live 17 passed (and 2 expected failures); 0 failed, 0 skipped (`rulea-result.txt`).
+
+### 28.4 Reading a cheaper step
+
+6014's limit "the parts add up within 1 % of `post`" was meant for 1.8 ms; the clock's remainder is about 0.01 ms a bake whatever the step costs. `an6039.py` judges it in ms (0.02).
+
+### 28.5 The laptop series
+
+`[L]` 2026-12-23 16:11 to 18:09 EST, laptop, tb1-551, 0.1b9h3 for VP 5.5.1 with the two sets laid in, `C5884-HUGE_0350` (Huge, T350), 1920x1080, 6 quiet headed jobs of
+two launches, arms interleaved (`mi im` three times). Rule: `perf/evidence/6039/SERIES-RULE.md`, pushed before the run; values: `series6039.tsv`. Mean over each
+launch's 86 to 91 near bakes, ms a near bake; difference = job-paired mean with its 95 % t interval, n = 6 pairs.
+
+| | made anew (`m`) | kept (`i`) | i - m [95 %] |
+|---|---|---|---|
+| post step | 1.839 (sd 0.167) | 0.784 (sd 0.058) | **-1.055 [-1.218, -0.892]** |
+| of it grids | 0.895 | 0.211 | -0.684 [-0.766, -0.602] |
+| - macro-shadow / cache / index grid | 0.465 / 0.237 / 0.194 | 0.102 / 0.109 / 0.000 | -0.363 / -0.128 / -0.193 |
+| of it cleanup (giving back: 0.324 / 0.000) | 0.342 | 0.014 | -0.328 [-0.397, -0.259] |
+| of it upload | 0.149 | 0.107 | -0.042 [-0.059, -0.025] |
+| the whole near bake (what the frame that makes it pays; no frame rate) | 6.599 | 6.101 | -0.498 [-1.021, +0.025]: not shown to change |
+| the pans' mean frame, ms (`an5522.py`, `f1_mean`, all moves) | 14.315 | 14.198 | -0.117 [-0.485, +0.252]: not shown to change |
+
+- The gain holds by the rule (0.3 ms). All other parts of the step are unchanged within their intervals. Every launch passed the checks of the rule.
+- Why: the parts that went are the ones the change removes: giving back three buffers (0.324), building and writing an index grid that is the same each time (0.194 + 0.042), and
+  the allocation inside filling the two vertex grids (0.363 + 0.128). Page faults are not it: under 3 of them a bake in the grids in every launch.
+- **Why the heap is this slow stays open.** By the rule 2000 or more free blocks over 32 KB in the server's heap support the search through the free list and under 500 refute it; found after
+  the pans and the jump, just before the stop: 923 to 1158 in `m`, 1005 to 1212 in `i` (206 to 232 MB). In the offline case even 2000 cost at most 0.07 ms to give back, not 0.32. Not tested: cold list entries in a
+  process of 2.9 GB, other threads at the same heap `[I]`.
+- The jobs are "alone" but not "undisturbed" by the testbed's limit (other programs 0.21 to 0.27 cores, limit 0.1), as in the laptop's other series of that day. The server's private memory: +11 MB [-33, +54], not shown to change.
+- One round before these was dropped by the rule and played again, before a value of it was read: a Steam sign-in at 16:03:15 fell into job 20261223-154444-c261. Steam's logs show no download, update or
+  cloud sync during the six jobs.
+- The rule named `sum5680.py` for the pans' mean frame; that script gives the residency step per frame. `an5522.py` was used. It prints over 100 frame values; none was picked out as a result.
+- One machine, one save.

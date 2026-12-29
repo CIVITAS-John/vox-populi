@@ -59,20 +59,33 @@ std::vector<uint8_t> goodLibrary() {
     return synLibrary({{0x1, 1, 15300, 11, 0}, {0x4, 1, 16000, 13, 0}, {0x2000, 1, 9766, 37, 1}, {0x4000, 1, 9766, 37, 2}});
 }
 
-std::vector<uint8_t> frameBlock(int W, int H, bool wrap) {
+// The EXE's grid constants block of a W x H map. Ticket 5850 (fog-of-war.md 15.2 [C]): on a map that does not wrap the
+// EXE's grid is (W + 4) x (H + 4), and its M_h2w and G move the map 2 columns in (2 rows on every map); `legacyGrid`
+// writes the W x (H + 4) grid of a map that does not wrap, which the EXE never makes (fromConstantsBlock refuses it).
+std::vector<uint8_t> frameBlock(int W, int H, bool wrap, bool legacyGrid = false) {
     const uint32_t base = 0xD90FBC;
+    const int m = (wrap || legacyGrid) ? 0 : 2;   // margin columns left of the map
     std::vector<uint8_t> b(880, 0);
     put32(b, 0xD90FBC - base, wrap ? 1 : 0);
     put32(b, 0xD911C4 - base, uint32_t(W)); put32(b, 0xD911C8 - base, uint32_t(H));
-    put32(b, 0xD91264 - base, uint32_t(W)); put32(b, 0xD91268 - base, uint32_t(H + 4));
-    const float h2w[16] = {64, 0, 0, 0, 32, 64, 0, 0, 0, 0, 0, 0, 32, 128, 0, 1};
+    put32(b, 0xD91264 - base, uint32_t(W + 2 * m)); put32(b, 0xD91268 - base, uint32_t(H + 4));
+    const float h2w[16] = {64, 0, 0, 0, 32, 64, 0, 0, 0, 0, 0, 0, 32.0f + 64.0f * m, 128, 0, 1};
     for (int i = 0; i < 16; ++i) putf(b, 0xD91030 - base + 4 * i, h2w[i]);
     const float cor[4][4] = {{0.5f, 0, -0.5f, 1}, {1.5f, 2, -3.5f, 1}, {0.5f, 0, -0.5f, 1}, {4.5f, 8, -12.5f, 1}};
     for (int c = 0; c < 4; ++c) for (int i = 0; i < 4; ++i) putf(b, 0xD910F0 - base + 16 * c + 4 * i, cor[c][i]);
-    const int32_t G[16] = {0, -1, -1, 0, -1, 0, -1, 0, -1, -1, 0, 0, -1, 2, -1, 1};
-    const int32_t Gi[16] = {0, -1, -1, 0, -1, 0, -1, 0, -1, -1, 0, 0, 1, -2, 1, 1};
+    const int32_t G[16] = {0, -1, -1, 0, -1, 0, -1, 0, -1, -1, 0, 0, -1 + m, 2, -1, 1};
+    const int32_t Gi[16] = {0, -1, -1, 0, -1, 0, -1, 0, -1, -1, 0, 0, 1 - m, -2, 1, 1};
     for (int i = 0; i < 16; ++i) { put32(b, 0xD911D0 - base + 4 * i, uint32_t(G[i])); put32(b, 0xD91210 - base + 4 * i, uint32_t(Gi[i])); }
     return b;
+}
+// The synthetic frame the producer's tests ran on before 5850: no margin columns, with the given wrap (the producer's
+// logic does not depend on where the frame came from; a frame the EXE makes is frameBlock's)
+MapFrame syntheticFrame(int W, int H, bool wrap) {
+    auto blk = frameBlock(W, H, true);
+    MapFrame f;
+    CHECK_OK(MapFrame::fromConstantsBlock(blk.data(), blk.size(), f));
+    f.wrapX = wrap;
+    return f;
 }
 
 PlotTable grassMap(int W, int H) {
@@ -87,10 +100,16 @@ struct Fixture {
     PlotTable plots;
     std::vector<uint16_t> h; std::vector<uint8_t> m;
     TapView tap;
-    Fixture(int W = 20, int H = 16) {
+    // exeFrame: the EXE's own block of a map that does not wrap (ticket 5850: 2 margin columns each side); else the
+    // synthetic frame without them that every earlier case runs on
+    Fixture(int W = 20, int H = 16, bool exeFrame = false) {
         CHECK_OK(PieceLibrary::fromBytes(goodLibrary(), lib));
-        auto blk = frameBlock(W, H, false);
-        CHECK_OK(MapFrame::fromConstantsBlock(blk.data(), blk.size(), fr));
+        if (exeFrame) {
+            auto blk = frameBlock(W, H, false);
+            CHECK_OK(MapFrame::fromConstantsBlock(blk.data(), blk.size(), fr));
+        } else {
+            fr = syntheticFrame(W, H, false);
+        }
         plots = grassMap(W, H);
         h.assign(size_t(fr.samplesX()) * fr.samplesY(), 15300);
         m.assign(h.size(), 11);
@@ -786,8 +805,7 @@ C5R_TEST(lw_across_the_seam_splits) {
 namespace {
 void edgeRowCase(bool wrap, int px, int py, bool protectRivers) {
     Fixture x;
-    auto blk = frameBlock(20, 16, wrap);
-    CHECK_OK(MapFrame::fromConstantsBlock(blk.data(), blk.size(), x.fr));
+    x.fr = syntheticFrame(20, 16, wrap);   // ticket 5850: the frame these cases were written for
     Producer p;
     CHECK_OK(Producer::create(x.lib, x.fr, x.plots, x.tap, 3, p));
     CHECK_OK(p.enableLandWater(lwStyles(), lwMaterials(), 0x067F5502u));
@@ -816,6 +834,83 @@ C5R_TEST(lw_edge_row_seam_corners) {
     // a wrapping map: the corners at the x seam, top and bottom (the window is split at the seam)
     edgeRowCase(true, 0, 0, true); edgeRowCase(true, 19, 0, true);
     edgeRowCase(true, 0, 15, true); edgeRowCase(true, 19, 15, true);
+}
+
+// ---------------------------------------------------------------- ticket 5850: a map that does not wrap
+// The EXE's grid of such a map has 2 margin columns each side (fog-of-war.md 15.2 [C]); before 5850 the frame refused it
+// (pattern grid W + 4 for a W map), so a game on Boreal (VP Duel 32 x 20, grid 36 x 24) drew no live terrain change at all
+// (the owner's IGE terrain changes, 2026-12-19). Failing first: every case below fails on the code before the fix.
+C5R_TEST(frame_not_wrapping_has_margin_columns_5850) {
+    for (int k = 0; k < 2; ++k) {   // a small map, then a bigger one, then (k = 1) the reverse
+        const int W = k ? 66 : 32, H = k ? 42 : 20, W2 = k ? 32 : 66, H2 = k ? 20 : 42;
+        auto b = frameBlock(W, H, false);
+        MapFrame f;
+        CHECK_OK(MapFrame::fromConstantsBlock(b.data(), b.size(), f));
+        CHECK_EQ(f.plotsW, W); CHECK_EQ(f.plotsH, H); CHECK(!f.wrapX);
+        CHECK_EQ(f.marginLeftCols, 2);
+        CHECK_EQ(f.gridW(), W + 4); CHECK_EQ(f.gridH(), H + 4);
+        CHECK_EQ(f.samplesX(), (W + 4) * 64); CHECK_EQ(f.samplesY(), (H + 4) * 64);
+        CHECK_EQ(f.cellPlotX(2), 0); CHECK_EQ(f.cellPlotY(2), 0);
+        auto b2 = frameBlock(W2, H2, true);   // the next load wraps: no margin columns
+        MapFrame g;
+        CHECK_OK(MapFrame::fromConstantsBlock(b2.data(), b2.size(), g));
+        CHECK_EQ(g.marginLeftCols, 0); CHECK_EQ(g.gridW(), W2); CHECK_EQ(g.samplesX(), W2 * 64);
+    }
+    // negatives: a grid without the margin columns on a map that does not wrap, and with them on one that wraps
+    auto legacy = frameBlock(32, 20, false, true);
+    MapFrame f;
+    CHECK_EQ(MapFrame::fromConstantsBlock(legacy.data(), legacy.size(), f).code, Err::BadLayout);
+    CHECK_EQ(f.plotsW, 0);
+    auto wrapWide = frameBlock(32, 20, true);
+    put32(wrapWide, 0xD91264 - 0xD90FBC, 36);
+    CHECK_EQ(MapFrame::fromConstantsBlock(wrapWide.data(), wrapWide.size(), f).code, Err::BadLayout);
+}
+C5R_TEST(change_on_a_map_that_does_not_wrap_5850) {
+    for (int px : {0, 10, 19}) {   // the map's first column (next to the margin), the middle, the last column
+        Fixture x(20, 16, true);   // the EXE's frame: 24 x 20 cells, 1536 x 1280 samples
+        CHECK_EQ(x.fr.samplesX(), 24 * 64);
+        Producer p;
+        CHECK_OK(Producer::create(x.lib, x.fr, x.plots, x.tap, 3, p));
+        const std::vector<uint16_t> before = p.currentHeights();
+        PlotTable after = x.plots;
+        after.plots[size_t(8) * 20 + size_t(px)].base.terrain = 2;   // grass to desert
+        ChangeResult r;
+        CHECK_OK(p.change(after, r));
+        CHECK(r.live);
+        CHECK_EQ(r.reason, WaitReason::None);
+        CHECK_EQ(r.changedPlots.size(), size_t(1));
+        CHECK(r.changedPlots.size() == 1 && r.changedPlots[0].first == px && r.changedPlots[0].second == 8);
+        CHECK_EQ(r.samplesOutside, uint64_t(0));
+        // the window lies around the plot's own place in the field: its centre at x = 64 (px + 2) + 32 (row 8 is even)
+        CHECK_EQ(r.window.size(), size_t(1));
+        if (r.window.size() == 1) {
+            const WindowRect& w = r.window[0];
+            const int cx = 64 * (px + 2) + 32, cy = (8 + 2) * 64;
+            CHECK(w.x0 <= cx && cx < w.x0 + w.w && w.y0 <= cy && cy < w.y0 + w.h);
+            CHECK(w.x0 >= 0 && w.x0 + w.w <= x.fr.samplesX());
+        }
+        CHECK(p.currentHeights() != before);
+    }
+}
+C5R_TEST(lw_on_a_map_that_does_not_wrap_5850) {
+    // a land/water change in the map's first and last columns reaches the margin columns (frame water, no plot)
+    for (int px : {0, 19}) {
+        Fixture x(20, 16, true);
+        Producer p;
+        CHECK_OK(Producer::create(x.lib, x.fr, x.plots, x.tap, 3, p));
+        CHECK_OK(p.enableLandWater(lwStyles(), lwMaterials(), 0x067F5502u));
+        const std::vector<uint16_t> h0 = p.currentHeights(); const std::vector<uint8_t> m0 = p.currentMaterials();
+        PlotTable after = x.plots;
+        after.plots[size_t(8) * 20 + size_t(px)].base.terrain = 5;   // land to coast water
+        ChangeResult r;
+        Producer::Options opt; opt.protectRivers = true;
+        CHECK_OK(p.change(after, r, opt));
+        CHECK(r.live);
+        CHECK(r.landWater);
+        CHECK_EQ(r.reason, WaitReason::None);
+        CHECK_EQ(r.samplesOutside, uint64_t(0));
+        CHECK_EQ(changedOutside(p, h0, m0, r, x.fr.samplesX()), uint64_t(0));
+    }
 }
 C5R_TEST(lw_edge_row_no_false_river_wait) {
     // the silent half of the h18 fault: a margin cell's read that lands in mapped memory gave a wait from whatever bytes

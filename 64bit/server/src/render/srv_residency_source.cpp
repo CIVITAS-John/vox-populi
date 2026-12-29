@@ -2,6 +2,7 @@
 // The calls follow shell/server/shell_server.cpp (TerrainInit's residency part, ApplyField's onField, TerrainFrame's
 // beforeDraw, TerrainPump) at this repository's commit 9a2a63e; that file is unchanged (team 3400 owns it).
 #include "srv_residency_source.h"
+#include "srv_crossings.h"   // ticket 5604: the count of Lua calls served
 #include "srv_scene_sources.h"   // epic 0301, issue 3903: FeedSource, SettleResult
 #include "c5r/bake/pipeline.h"
 #include "c5r/bake/heightpage.h"   // issue 4305: tileStyle
@@ -271,6 +272,28 @@ ResidencySource::ResidencySource(const ResidencySourceConfig& c) : m_cfg(c)
 		else if(k > 0)
 			m_fitBadEnv = true;
 	}
+	// ticket 5604: ResidencySourceConfig::luaYield, else C5_RENDER_BAKE_LUA_YIELD (0 or 1), else kLuaYieldDefault
+	m_luaYield = kLuaYieldDefault;
+	if(m_cfg.luaYield == 0 || m_cfg.luaYield == 1)
+		m_luaYield = m_cfg.luaYield == 1;
+	else
+	{
+		char e[16] = {};
+		const DWORD k = GetEnvironmentVariableA("C5_RENDER_BAKE_LUA_YIELD", e, sizeof(e));
+		if(k == 1 && (e[0] == '0' || e[0] == '1'))
+			m_luaYield = e[0] == '1';
+		else if(k > 0)
+			m_luaYieldBadEnv = true;
+	}
+	// ticket 5831: C5_RENDER_FIT_GAP_EVERY (TEST ONLY), 0 or 1, else kFitGapEveryDefault
+	{
+		char e[16] = {};
+		const DWORD k = GetEnvironmentVariableA("C5_RENDER_FIT_GAP_EVERY", e, sizeof(e));
+		if(k == 1 && (e[0] == '0' || e[0] == '1'))
+			m_fitGapEvery = e[0] == '1';
+		else if(k > 0)
+			m_fitGapEveryBadEnv = true;
+	}
 	// ticket 0749: ResidencySourceConfig::idleBakeAfterLoadMs, else C5_RENDER_IDLE_BAKE_AFTER_LOAD_MS, else
 	// kIdleAfterLoadDefaultMs; the TEST ONLY cap and hold from their variables. A value a variable cannot take is named in
 	// init's line and the default stays.
@@ -353,6 +376,20 @@ ResidencySource::ResidencySource(const ResidencySourceConfig& c) : m_cfg(c)
 		const DWORD k = GetEnvironmentVariableA("C5_RENDER_PREP_VERIFY", e, sizeof(e));
 		m_prepVerify = k == 1 && e[0] == '1';
 	}
+	// ticket 5884: ResidencySourceConfig::prepNearAfterLoad, else C5_RENDER_PREP_NEAR_AFTER_LOAD (0, 1; TEST ONLY), else
+	// kPrepNearAfterLoadDefault; a value the variable cannot take is named in init's line and the default stays
+	m_prepNear = kPrepNearAfterLoadDefault;
+	if(m_cfg.prepNearAfterLoad == 0 || m_cfg.prepNearAfterLoad == 1)
+		m_prepNear = m_cfg.prepNearAfterLoad;
+	else
+	{
+		char e[16] = {};
+		const DWORD k = GetEnvironmentVariableA("C5_RENDER_PREP_NEAR_AFTER_LOAD", e, sizeof(e));
+		if(k == 1 && (e[0] == '0' || e[0] == '1'))
+			m_prepNear = e[0] - '0';
+		else if(k > 0)
+			m_prepNearBadEnv = true;
+	}
 }
 
 // ---- ticket 0712: prep ahead and the step times per bake kind (srv_residency_source.h) ------------------------------------
@@ -402,16 +439,30 @@ void ResidencySource::noteSteps(int kind)
 
 // After beforeDraw: lane 0 = the near pairs' next up-res, lane 1 = the visible tiles beyond the burst and the idle order.
 // After idle: lane 1 only (the near list is the last frame's). The offline players' settle requests nothing.
+// Ticket 5884: which lanes by PrepLanes (srv_bake_idle.h): lane 1 with prep ahead's own mode 1 or inside the post-load period
+// in its mode 1 (0882); lane 0 there and, with the near lane after the load on, after every live beforeDraw.
 void ResidencySource::requestPrep(bool afterDraw)
 {
-	// ticket 0882: also inside the post-load period in its mode 1 (prep ahead's own mode 0 otherwise)
-	if((!m_prepMode && !(m_plfActive && m_plf.mode == 1)) || !m_pipe || m_inSettle || !m_pipe->prepOn())
+	if(!m_pipe || m_inSettle || !m_pipe->prepOn())
 		return;
+	const int lanes = PrepLanes(m_prepMode, m_plfActive, m_plf.mode, m_prepNear, afterDraw);
+	// ticket 5884: lane 1's queue is emptied once when it stops being asked (its last hints of the period are not made
+	// after it, beside the near lane's products in the cache)
+	if(!(lanes & kPrepLaneAhead) && m_prepAheadAsked)
+		m_pipe->prepRequest(1, nullptr, 0);
+	m_prepAheadAsked = (lanes & kPrepLaneAhead) != 0;
+	if(!lanes)
+		return;
+	if((lanes & kPrepLaneAhead) && !afterDraw && luaBusy())   // ticket 5604: nothing more for the worker while Lua calls are dense
+	{
+		m_pipe->prepRequest(1, nullptr, 0);
+		return;
+	}
 	const size_t kAhead = 6;   // about the bakes of the next slices and frames (one bake a slice under lockstep, 0703)
-	m_res.nextBakes(m_hintNear, m_hintAhead, kAhead);
+	m_res.nextBakes(m_hintNear, m_hintAhead, (lanes & kPrepLaneAhead) ? kAhead : 0);
 	std::vector<c5r::bake::PrepHint> h;
 	h.reserve(kAhead);
-	if(afterDraw)
+	if(lanes & kPrepLaneNear)
 	{
 		for(const c5r::bake::Residency::Hint& x : m_hintNear)
 		{
@@ -420,9 +471,17 @@ void ResidencySource::requestPrep(bool afterDraw)
 			p.contentGeneration = x.contentGeneration;
 			h.push_back(p);
 		}
-		m_pipe->prepRequest(0, h.data(), h.size());
+		// ticket 5884: an empty request after an empty one changes nothing (the lane is empty): not made, so a still camera
+		// with no up-res pending takes no lock of the worker's after the period
+		if(!h.empty() || !m_prepNearEmpty)
+			m_pipe->prepRequest(0, h.data(), h.size());
+		m_prepNearEmpty = h.empty();
 		h.clear();
 	}
+	if(!(lanes & kPrepLaneAhead))
+		return;
+	if(luaBusy())   // ticket 5604: after a drawn frame too, only the near tiles' work while Lua calls are dense
+		m_hintAhead.clear();
 	for(const c5r::bake::Residency::Hint& x : m_hintAhead)
 	{
 		c5r::bake::PrepHint p;
@@ -451,8 +510,9 @@ void ResidencySource::stepsLine(double nowMs)
 	{
 		static const char* const kName[kKinds] = {"predraw", "idle", "held", "near", "settle"};
 		// ticket 0882: post_load=1 in a second that ended inside the post-load period (its prep ran in mode 1)
+		// ticket 5884: near_lane= the near lane after the period (0 or 1)
 		std::string line = "pipeline steps 1s: prep_ahead=" + std::to_string(m_prepMode) + " post_load=" +
-		                   std::to_string((int)m_plfActive);
+		                   std::to_string((int)m_plfActive) + " near_lane=" + std::to_string(m_prepNear);
 		char b[640];
 		for(int k = 0; k < kKinds; ++k)
 		{
@@ -470,7 +530,7 @@ void ResidencySource::stepsLine(double nowMs)
 		}
 		// ticket 0882: and once the post-load period has asked the worker for a product
 		const c5r::bake::PrepCounters c = m_pipe->prepCounters();
-		if(m_prepMode || (m_plf.mode == 1 && c.requested > 0))
+		if(m_prepMode || ((m_plf.mode == 1 || m_prepNear == 1) && c.requested > 0))   // ticket 5884: or the near lane's
 		{
 			_snprintf_s(b, sizeof(b), _TRUNCATE,
 			            " | prep tot requested=%llu replaced=%llu made=%llu failed=%llu discarded=%llu hits=%llu waits=%llu "
@@ -560,7 +620,8 @@ c5r::Status ResidencySource::init(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 			// ticket 0712: prep ahead (mode 1), its TEST ONLY check
 			// ticket 0882: and for the post-load period's prep (mode 1); the worker starts at the first request and requestPrep
 			// asks outside the period only with prep ahead's own mode 1, so a bake there computes inline (a miss) as before
-			pc.prepAhead = m_prepMode == 1 || m_plf.mode == 1 ? c5r::bake::PrepAhead::Thread : c5r::bake::PrepAhead::Off;
+			// ticket 5884: and for the near lane after the period (PrepWorkerWanted)
+			pc.prepAhead = PrepWorkerWanted(m_prepMode, m_plf.mode, m_prepNear) ? c5r::bake::PrepAhead::Thread : c5r::bake::PrepAhead::Off;
 			pc.prepVerify = m_prepVerify;
 			pipe = new c5r::bake::PipelineBaker(pc);
 			m_baker.reset(pipe);
@@ -586,6 +647,14 @@ c5r::Status ResidencySource::init(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 		{   // issue 0371: the near pairs (render_bake_near)
 			m_nearBaker.reset(new NearBaker(*this));
 			ro.nearBaker = m_nearBaker.get();
+		}
+		m_hostYield = nullptr;
+		if(m_luaYield && ro.yield)   // ticket 5604
+		{
+			m_hostYield = ro.yield;
+			m_hostYieldCtx = ro.yieldCtx;
+			ro.yield = &YieldOrLua;
+			ro.yieldCtx = this;
 		}
 		st = m_res.init(m_decalBaker.get(), ro, &ResLog, nullptr);
 	}
@@ -671,6 +740,13 @@ c5r::Status ResidencySource::init(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 		      m_prepMode ? "a worker makes the next bakes' layer lists, blend vertices and normals; a bake takes them or computes inline"
 		                 : "off: every bake computes its CPU products inline",
 		      m_prepVerify ? "; C5_RENDER_PREP_VERIFY=1: every hit checked against the inline computation (TEST ONLY)" : "");
+	// ticket 5884: the near lane after the post-load period
+	if(m_prepNearBadEnv)
+		RNote("LOUD: residency: C5_RENDER_PREP_NEAR_AFTER_LOAD is not 0 or 1: the default (%d) is used", kPrepNearAfterLoadDefault);
+	if(m_pipe)
+		RNote("residency: prep ahead: near lane after the post-load period: %s (ticket 5884, C5_RENDER_PREP_NEAR_AFTER_LOAD)%s",
+		      m_prepNear ? "on" : "off",
+		      m_prepNear ? ": after every drawn frame the worker makes the near pairs' next up-res products" : "");
 	// ticket 0703: the fit needs the host's yield (the live path); without it the slices stay as before
 	if(m_fitBadEnv)
 		RNote("LOUD: residency: C5_RENDER_BAKE_FIT is not 0, 1 or 2: the default (0) is used");
@@ -717,6 +793,16 @@ c5r::Status ResidencySource::init(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 		               : "; no prep ahead (the stand-in baker has no pipeline): the fit only");
 	else
 		RNote("residency: post-load bake-ahead: mode 0 (off: the slices before 0882; ticket 0882, C5_RENDER_POST_LOAD_FIT)");
+	// ticket 5831
+	if(m_fitGapEveryBadEnv)
+		RNote("LOUD: residency: C5_RENDER_FIT_GAP_EVERY is not 0 or 1: the default (%d) is used", (int)m_fitGapEvery);
+	RNote("residency: the fit's gap sample: %s (ticket 5831)", m_fitGapEvery ? "every gap, from the frame's end to the next camera's readQpc" : "a gap without a bake, from the frame's end to the next beforeDraw");
+	// ticket 5604
+	if(m_luaYieldBadEnv)
+		RNote("LOUD: residency: C5_RENDER_BAKE_LUA_YIELD is not 0 or 1: the default (%d) is used", (int)kLuaYieldDefault);
+	if(m_plf.on())
+		RNote("residency: post-load bake-ahead: gives way to Lua calls: mode %d%s (ticket 5604, C5_RENDER_BAKE_LUA_YIELD)", (int)m_luaYield,
+		      !m_luaYield ? "" : m_hostYield ? ", paused while calls are dense" : ", no pause (no host yield)");
 	return st;
 }
 
@@ -750,20 +836,28 @@ void ResidencySource::onField(ID3D11Device* dev, const c5r::heightfield::HeightG
 		takeBaseline();
 	}
 	const std::vector<uint8_t> stylesBefore = m_tileStyle;
-	const bool sameSize = grid.mapH > 4 && m_artX == grid.mapW && m_artY == grid.mapH - 4 && m_tilesY == grid.mapH;
+	// ticket 5850: the same grid with another wrap (a 36x20 map that wraps and a 32x20 one that does not have one 36x24 grid)
+	// is another frame for the art types
+	const uint32_t ml = c5r::heightfield::marginLeft(grid.wrapX);
+	const bool sameSize = grid.mapH > 4 && grid.mapW > 2 * ml && m_artX == grid.mapW && m_artY == grid.mapH - 4 &&
+	                      m_tilesY == grid.mapH && m_artML == ml;
 	if(!sameSize)
 	{
 		m_art.clear();
 		m_tileStyle.clear();
-		m_artX = m_artY = m_tilesX = m_tilesY = 0;
+		m_artX = m_artY = m_tilesX = m_tilesY = m_artML = 0;
 		m_artFromTable = false;
-		if(grid.mapH > 4)
+		if(grid.mapH > 4 && grid.mapW > 2 * ml)
 		{
 			m_artX = grid.mapW;
 			m_artY = grid.mapH - 4;
+			m_artML = ml;
 			m_tilesX = grid.mapW;
 			m_tilesY = grid.mapH;
-			m_art.assign((size_t)m_artX * m_artY, 0);
+			// the margin columns hold no plot (0xFF: tileStyle ignores types >= 32); the map's plots 0 (Generic) until a table
+			m_art.assign((size_t)m_artX * m_artY, ml ? 0xFF : 0);
+			for(uint32_t y = 0; ml && y < m_artY; ++y)
+				std::fill(m_art.begin() + (size_t)y * m_artX + ml, m_art.begin() + (size_t)y * m_artX + (m_artX - ml), (uint8_t)0);
 		}
 	}
 	m_artWrap = grid.wrapX;
@@ -894,7 +988,8 @@ bool ResidencySource::onFieldRegion(ID3D11Device* dev, const c5r::heightfield::H
 		why = "another device than init's";
 		return false;
 	}
-	const bool sameSize = grid.mapH > 4 && m_artX == grid.mapW && m_artY == grid.mapH - 4 && m_tilesY == grid.mapH;
+	const bool sameSize = grid.mapH > 4 && m_artX == grid.mapW && m_artY == grid.mapH - 4 && m_tilesY == grid.mapH &&
+	                      m_artML == c5r::heightfield::marginLeft(grid.wrapX);   // ticket 5850
 	if(!sameSize)
 	{
 		why = "the art types are not of this field's size";
@@ -968,16 +1063,19 @@ void ResidencySource::takeBaseline()
 // ---- issue 4305: the tile styles ------------------------------------------------------------------------------------
 bool ResidencySource::artFromTable()
 {
-	if(m_art.empty() || m_recW != m_artX || m_recH != m_artY || m_rec.size() != m_art.size())
+	// ticket 5850: the table is the DLL's map; m_art has the grid's margin columns too on a map that does not wrap (before
+	// this, such a map's table never fitted and every tile stayed Generic)
+	if(m_art.empty() || !artTableFits() || m_art.size() != (size_t)m_artX * m_artY)
 		return false;
 	if(m_artFromTable && m_artGen == m_recGen)
 		return false;   // this table's art types are in already (in play: followArtChanges decides per plot)
 	bool changed = false;
-	for(size_t i = 0; i < m_art.size(); ++i)
+	for(size_t i = 0; i < m_rec.size(); ++i)
 	{
 		const uint8_t a = m_rec[i].artType <= 4 ? m_rec[i].artType : 0;
-		changed = changed || m_art[i] != a;
-		m_art[i] = a;
+		uint8_t& dst = m_art[artIndex(i)];
+		changed = changed || dst != a;
+		dst = a;
 	}
 	m_artFromTable = true;
 	m_artGen = m_recGen;
@@ -1101,7 +1199,7 @@ void ResidencySource::onPlotsChanged(const uint32_t* plotIndices, size_t count)
 			}
 			m_artStale = false;
 		}
-		else if(m_recW == m_artX && m_recH == m_artY && m_recGen != m_artGen)
+		else if(artTableFits() && m_recGen != m_artGen)
 			artIgnored++;   // counted once per table (the plots' own changes count in the per-plot branch)
 		return;
 	}
@@ -1118,14 +1216,15 @@ void ResidencySource::onPlotsChanged(const uint32_t* plotIndices, size_t count)
 		if(BakeRelevantChange(m_rec[i], cur[i]))
 			m_pass.push_back(i);
 		// issue 4305: an art type changed in play (VP's farm): taken only with followArtChanges (the EXE keeps the load's)
-		if(m_rec[i].artType != cur[i].artType && i < m_art.size() && (m_rec[i].known & 1))
+		if(m_rec[i].artType != cur[i].artType && artTableFits() && artIndex(i) < m_art.size() && (m_rec[i].known & 1))
 		{
 			const uint8_t a = cur[i].artType <= 4 ? cur[i].artType : 0;
 			if(m_cfg.followArtChanges)
 			{
 				artPlotChanges++;
-				artChanged = artChanged || m_art[i] != a;
-				m_art[i] = a;
+				uint8_t& dst = m_art[artIndex(i)];   // ticket 5850: the grid's columns
+				artChanged = artChanged || dst != a;
+				dst = a;
 			}
 			else
 				artIgnored++;
@@ -1157,11 +1256,23 @@ void ResidencySource::beforeDraw(ID3D11DeviceContext* ctx, c5r::terrain::Rendere
 	const double camMs = QpcToMs(Qpc());
 	if(!m_inSettle)
 	{
-		if(m_fitGapOpen && m_bc1Bakes == m_fitGapBakes0 && m_fitReadyMs >= 0)
+		// ticket 5831: with its readQpc (not after now, not a camera drawn before) every gap gives a sample; a camera read
+		// before the ready waited already: no room, 0
+		const double readMs = m_fitGapEvery && view.readQpc > 0 ? QpcToMs(view.readQpc) : -1;
+		if(m_fitGapOpen && m_fitReadyMs >= 0 && readMs >= 0 && readMs <= camMs)
+		{
+			if(view.readQpc != m_fitReadQpc)
+			{
+				m_gaps.push(readMs > m_fitReadyMs ? readMs - m_fitReadyMs : 0.0);
+				m_fit.gapSamples++;
+			}
+		}
+		else if(m_fitGapOpen && m_bc1Bakes == m_fitGapBakes0 && m_fitReadyMs >= 0)
 		{
 			m_gaps.push(camMs - m_fitReadyMs);
 			m_fit.gapSamples++;
 		}
+		m_fitReadQpc = view.readQpc;
 		m_fitGapOpen = false;
 		m_drawSeq++;
 	}
@@ -1224,6 +1335,9 @@ void ResidencySource::predrawAdd(PredrawAgg& a, const PredrawAgg& f)
 	a.cull += f.cull;
 	a.rings += f.rings;
 	a.upres += f.upres;
+	a.upresLod += f.upresLod;   // ticket 5680
+	a.upresNear += f.upresNear;
+	a.upresBake += f.upresBake;
 	a.scan += f.scan;
 	a.bake += f.bake;
 	a.copies += f.copies;
@@ -1236,22 +1350,26 @@ void ResidencySource::predrawAdd(PredrawAgg& a, const PredrawAgg& f)
 	a.visible += f.visible;
 }
 
-// " n= total= max= decals= head= fwd= res= cull= rings= upres= scan= bake= copies= caches= count= resrest= prep= steps=
-// line= rest= changed= handed= dcopies= bakes= visible=": per frame (div = n; ms with 3 decimals, counts as means) or the
-// sums (div = 1; ms with 2 decimals, counts as totals)
+// " n= total= max= decals= head= fwd= res= cull= rings= upres= upres_lod= upres_near= upres_bake= scan= bake= copies=
+// caches= count= resrest= prep= steps= line= rest= changed= handed= dcopies= bakes= visible=": per frame (div = n; ms with
+// 3 decimals, counts as means) or the sums (div = 1; ms with 2 decimals, counts as totals). Ticket 5680: upres_lod +
+// upres_near + upres_bake = upres (log only; resrest still takes upres once)
 int ResidencySource::predrawText(char* out, size_t n, const PredrawAgg& a, bool means)
 {
 	const double d = means ? (a.n ? (double)a.n : 1.0) : 1.0;
 	const double resRest = a.res - a.cull - a.rings - a.upres - a.scan - a.bake - a.copies - a.caches - a.count;
 	const double rest = a.total - a.decals - a.head - a.fwd - a.res - a.prep - a.steps - a.line;
 	const char* f = means ? " n=%lld total=%.3f max=%.2f decals=%.3f head=%.3f fwd=%.3f res=%.3f cull=%.3f rings=%.3f upres=%.3f "
+	                        "upres_lod=%.3f upres_near=%.3f upres_bake=%.3f "
 	                        "scan=%.3f bake=%.3f copies=%.3f caches=%.3f count=%.3f resrest=%.3f prep=%.3f steps=%.3f line=%.3f "
 	                        "rest=%.3f changed=%.3f handed=%.1f dcopies=%.2f bakes=%.3f visible=%.1f"
 	                      : " n=%lld total=%.2f max=%.2f decals=%.2f head=%.2f fwd=%.2f res=%.2f cull=%.2f rings=%.2f upres=%.2f "
+	                        "upres_lod=%.2f upres_near=%.2f upres_bake=%.2f "
 	                        "scan=%.2f bake=%.2f copies=%.2f caches=%.2f count=%.2f resrest=%.2f prep=%.2f steps=%.2f line=%.2f "
 	                        "rest=%.2f changed=%.0f handed=%.0f dcopies=%.0f bakes=%.0f visible=%.0f";
 	return _snprintf_s(out, n, _TRUNCATE, f, (long long)a.n, a.total / d, a.totalMax, a.decals / d, a.head / d, a.fwd / d, a.res / d,
-	                   a.cull / d, a.rings / d, a.upres / d, a.scan / d, a.bake / d, a.copies / d, a.caches / d, a.count / d,
+	                   a.cull / d, a.rings / d, a.upres / d, a.upresLod / d, a.upresNear / d, a.upresBake / d, a.scan / d, a.bake / d,
+	                   a.copies / d, a.caches / d, a.count / d,
 	                   resRest / d, a.prep / d, a.steps / d, a.line / d, rest / d, (double)a.changed / d, (double)a.handed / d,
 	                   (double)a.drawCopies / d, (double)a.bakes / d, (double)a.visible / d);
 }
@@ -1279,6 +1397,9 @@ void ResidencySource::predrawNote(const ViewInfo& view)
 		f.cull = d.cull;
 		f.rings = d.rings;
 		f.upres = d.upres;
+		f.upresLod = d.upresLod;   // ticket 5680
+		f.upresNear = d.upresNear;
+		f.upresBake = d.upresBake;
 		f.scan = d.scan;
 		f.bake = d.bake;
 		f.copies = d.copies;
@@ -1465,6 +1586,25 @@ void ResidencySource::idle(ID3D11DeviceContext* ctx, double budgetMs)
 	}
 }
 
+// ---- ticket 5604: the post-load period gives way to Lua calls (srv_bake_idle.h, ResidencySourceConfig::luaYield) ---------
+bool ResidencySource::luaBusy()
+{
+	return m_hostYield && m_plfActive && m_luaDense.look(LuaCallsServed(), QpcToMs(Qpc()));
+}
+
+bool ResidencySource::YieldOrLua(void* self)
+{
+	ResidencySource& s = *static_cast<ResidencySource*>(self);
+	if(s.m_luaForced)
+		s.m_luaForced = false;   // the bound's one bake
+	else if(s.luaBusy())
+	{
+		s.m_luaStops++;
+		return true;
+	}
+	return s.m_hostYield(s.m_hostYieldCtx);
+}
+
 // ---- ticket 0703: idle bakes fitted between cameras (srv_residency_source.h, ResidencySourceConfig::bakeFit) -------------
 double BakeFitBudget(double budgetMs, double nowMs, double readyMs, double gapMs, double bakeMs, double sinceAdmitMs, int* why)
 {
@@ -1536,6 +1676,8 @@ void ResidencySource::plfNote(PostLoadBakeAhead::Event e, double nowMs)
 		// a new map's camera gaps: the last load's samples are not this one's (the bake estimate carries over)
 		m_gaps = FitRing();
 		m_gaps.cap = 16;
+		m_luaPaused = m_luaStops = 0;   // ticket 5604
+		m_luaCallsAt = LuaCallsServed();
 		RNote("residency: post-load bake-ahead of load seq %u: fitted between cameras from %.0f ms after the first drawn frame "
 		      "(mode %d%s; ticket 0882)", m_plf.seq, nowMs - m_firstDrawMs, m_plf.mode,
 		      m_plf.mode == 1 && m_pipe ? ", prep ahead on in the period" : ", the fit only");
@@ -1557,6 +1699,10 @@ void ResidencySource::plfNote(PostLoadBakeAhead::Event e, double nowMs)
 	      (long long)(c.cut - a.cut), (long long)(c.deferred - a.deferred), (long long)(c.forced - a.forced),
 	      (long long)(c.legacy - a.legacy), worker, m_plf.lastMs > 0 ? 100.0 * worker / m_plf.lastMs : 0.0,
 	      (long long)(idle.hits - m_plfAt.hits), (long long)(idle.waits - m_plfAt.waits), (long long)bakes);
+	RNote("residency: post-load bake-ahead of load seq %u: gave way to Lua calls: mode %d, %lu calls served in the period, %lld idle calls "
+	      "paused, %lld slices ended (ticket 5604)",
+	      m_plf.lastSeq, (int)m_luaYield, (unsigned long)LuaCallsServed() - (unsigned long)m_luaCallsAt, (long long)m_luaPaused,
+	      (long long)m_luaStops);
 }
 
 double ResidencySource::FitRing::pct(double p) const
@@ -1590,6 +1736,29 @@ void ResidencySource::fitIdle(ID3D11DeviceContext* ctx, double budgetMs, int mod
 		return;
 	}
 	const int64_t b0 = m_bc1Bakes;
+	if(luaBusy())   // ticket 5604: no background bake while Lua calls are dense, but the fit's bound
+	{
+		if(m_fitAdmitMs >= 0 && now - m_fitAdmitMs < kBakeFitMaxDeferMs)
+		{
+			m_luaPaused++;
+			m_res.idle(ctx, 0);
+		}
+		else
+		{
+			m_luaForced = true;
+			m_res.idle(ctx, 0.001);
+			m_luaForced = false;
+			if(m_bc1Bakes != b0)
+			{
+				m_fit.forced++;
+				m_fit.fitBakes += m_bc1Bakes - b0;
+				m_fitAdmitMs = QpcToMs(Qpc());
+			}
+		}
+		m_fitLineDue = true;
+		fitLine(now);
+		return;
+	}
 	const bool moving = now - m_fitMovingMs < kBakeFitHoldMs;
 	// ticket 0882: inside the post-load period the bake estimate is the median of the idle bakes alone (with prep ahead
 	// they leave about 2.4-2.5 ms on the laptop's thread, the predraw, held and near bakes inline 4-5 ms) and the gap's the

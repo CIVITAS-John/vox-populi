@@ -114,6 +114,7 @@ void TestClasses()
 	CHECK_EQ(ClassOfMethod(NULL, NULL, true), kOutOther);
 	CHECK_EQ(ClassOfMethod(NULL, NULL, false), kInOther);
 	CHECK_EQ(ClassOfRuntime(vpw::kRt_LuaCall), kInLua);
+	CHECK_EQ(ClassOfRuntime(vpw::kRt_LuaCallLean), kInLua);  // ticket 5605
 	CHECK_EQ(ClassOfRuntime(vpw::kRt_LuaIndex), kInLua);
 	CHECK_EQ(ClassOfRuntime(vpw::kRt_LockSync), kInLock);
 	CHECK_EQ(ClassOfRuntime(vpw::kRt_CoreLockYield), kInLock);

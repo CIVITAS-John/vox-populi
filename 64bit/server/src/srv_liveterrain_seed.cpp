@@ -99,7 +99,7 @@ void ReportSeedFault(const std::string& line)
 	          "coasts that change during play as the game does. It could not read it for this game. Nothing else is\n"
 	          "wrong: the game goes on, and land that turns to water (or water to land) is drawn after the next load.\n"
 	          "Please send this folder in.\n";
-	f.failure = line + "\n";
+	f.failure = "stopped part: its drawing of land that turns to water, or back, during play\n" + line + "\n";   // ticket 5870: the box's first line
 	bool on = false;
 	const std::string folder = SrvExeCrash::ReportServerFailure(f, &on);
 	SrvLog("live terrain: %s", on ? ("error report: " + (folder.empty() ? std::string("(the folder could not be made)") : folder)).c_str()

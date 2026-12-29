@@ -25,6 +25,13 @@ namespace NetMessageExt
 		void RefreshWorkerPlans(PlayerTypes ePlayer);
 		void SetPlannedRouteState(PlayerTypes ePlayer, int iX, int iY, RoutePlanTypes eRoutePlan); // iX = -1 for all plots
 		void SetWorkerPlanSetting(PlayerTypes ePlayer, WorkerPlanSettingTypes eSetting, bool bValue);
+		void AssignToSquad(PlayerTypes ePlayer, int iUnitID, int iSquadNumber); // iSquadNumber = -1 to remove
+		void SetSquadEndMovementType(PlayerTypes ePlayer, int iUnitID, int iEndMovementType);
+		void DoSquadMovement(PlayerTypes ePlayer, int iSquadNumber, int iX, int iY, bool bEscort, int iEndMovementType);
+		void LinkUnits(PlayerTypes ePlayer, int iUnitID);
+		void UnlinkUnits(PlayerTypes ePlayer, int iUnitID);
+		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
 		//void RefreshTradeRouteCache(PlayerTypes ePlayer);
 	}
 
@@ -44,6 +51,13 @@ namespace NetMessageExt
 		void RefreshWorkerPlans(PlayerTypes ePlayer);
 		void SetPlannedRouteState(PlayerTypes ePlayer, int iX, int iY, RoutePlanTypes eRoutePlan);
 		void SetWorkerPlanSetting(PlayerTypes ePlayer, int iSetting, bool bValue);
+		void AssignToSquad(PlayerTypes ePlayer, int iUnitID, int iSquadNumber);
+		void SetSquadEndMovementType(PlayerTypes ePlayer, int iUnitID, int iEndMovementType);
+		void DoSquadMovement(PlayerTypes ePlayer, int iSquadNumber, int iX, int iY, bool bEscort, int iEndMovementType);
+		void LinkUnits(PlayerTypes ePlayer, int iUnitID);
+		void UnlinkUnits(PlayerTypes ePlayer, int iUnitID);
+		void DoGroupMovement(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
+		void MoveLinkedLeader(PlayerTypes ePlayer, int iUnitID, int iX, int iY);
 		//void RefreshTradeRouteCache(PlayerTypes ePlayer);
 	}
 }

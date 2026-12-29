@@ -623,6 +623,16 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 	std::map<int64_t, int32_t> oldPlots;   // issue 4755: the plot each unit with a kind 12 (ticket 0971: 13, 30) stood on before
 	                                       // this batch
 	m_nowMs = tMs;   // ticket 0973
+	if(!m_lateCand.empty())   // ticket 5802: the candidates' window counts from the first batch after the switch to exe
+	{
+		if(m_lateT0 < 0)
+			m_lateT0 = tMs;
+		else if(tMs - m_lateT0 > kLateWalkWindowMs)
+		{
+			m_pc.lateExpired += m_lateCand.size();
+			m_lateCand.clear();
+		}
+	}
 	m_batchPrev.clear();
 	for(const SrvFeed::Event& e : b.events)
 	{
@@ -759,6 +769,15 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 				continue;
 			}
 			m_lastSeq = e.seq;
+			if(!m_lateCand.empty())
+			{
+				// ticket 5802: a fight after the switch names the unit: what its figures do is the fight's, not a walk's
+				const SrvFeed::CombatRecord& cr = b.combats[(size_t)e.a[2]];
+				if(cr.attackerOwner >= 0 && cr.attackerUnit >= 0)
+					m_lateCand.erase(UnitKeyOf(cr.attackerOwner, cr.attackerUnit));
+				if(cr.defenderOwner >= 0 && cr.defenderUnit >= 0)
+					m_lateCand.erase(UnitKeyOf(cr.defenderOwner, cr.defenderUnit));
+			}
 			if(m_posExe && m_walkLegs && !m_pos.empty())
 			{
 				// ticket 5225: the EXE plays a fight between the walks before and after it (its queue keeps the DLL's order:
@@ -873,6 +892,7 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 			continue;
 		}
 		m_lastSeq = e.seq;
+		notePlace(e);   // ticket 5802: in every mode, before posEvent (a kind 12 in mode exe opens its own walk)
 		// ticket 0973: a removal of a held unit may wait behind its hold: its seed before the allocator frees it (the ghost's)
 		uint32_t seedBefore = 0;
 		bool seedOk = false;
@@ -947,6 +967,8 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 	}
 	if(m_extras && m_extras->anyOn())
 		m_extras->onBatch(b);   // issue 4981: after the scene took the batch
+	if(m_extras)
+		m_extras->track(b);     // ticket 5670: the history of the extras not in effect (a live switch-on equals a load)
 	return changed;
 }
 
@@ -1027,6 +1049,7 @@ void UnitsCore::setAnimFeed(AnimFeed* a)
 
 void UnitsCore::setPositionsExe(bool on)
 {
+	const bool was = m_posExe;
 	m_posExe = on;
 	if(!on)
 	{
@@ -1034,8 +1057,92 @@ void UnitsCore::setPositionsExe(bool on)
 		m_frozen.clear();   // ticket 0973
 		m_goneKeys.clear();
 	}
+	// ticket 5802 (setLateWalks): the units that may still walk at a switch to exe
+	m_lateCand.clear();
+	m_lateT0 = -1;
+	if(on && !was && m_lateWalks)
+	{
+		for(const auto& kv : m_lastWalked)
+			if(kv.second < 0 || m_anyTurn < 0 || kv.second >= m_anyTurn - kHoldTeleportTurns)
+				m_lateCand.insert(kv.first);
+		m_pc.lateCands += m_lateCand.size();
+		if(m_log && !m_lateCand.empty())
+		{
+			char line[240];
+			snprintf(line, sizeof(line), "units: positions: mode exe from now: %zu unit(s) may walk on from before it (their newest "
+			         "place event a kind 12 with no arrival); a first position within %.0f s opens the walk (ticket 5802)",
+			         m_lateCand.size(), kLateWalkWindowMs / 1000.0);
+			m_log(line);
+		}
+	}
 	if(m_anim)
 		m_anim->setPositionsExe(on);
+}
+
+// Ticket 5802 (setLateWalks): the newest place event of a unit, in every mode (after the seq check, in feed order)
+void UnitsCore::notePlace(const SrvFeed::Event& e)
+{
+	if(e.kind == SrvFeed::kLoadBegin)
+	{
+		m_lastWalked.clear();
+		m_lateCand.clear();
+		return;
+	}
+	if(e.turn >= 0)
+		m_anyTurn = (std::max)(m_anyTurn, e.turn);
+	const int64_t key = UnitKeyOf(e.a[0], e.a[1]);
+	switch(e.kind)
+	{
+	case SrvFeed::kUnitMoved:
+		m_lastWalked[key] = e.turn;
+		m_lateCand.erase(key);   // a walk of its own opens (mode exe): the feed says what the unit does now
+		break;
+	case SrvFeed::kUnitCreated:
+	case SrvFeed::kUnitDestroyed:
+	case SrvFeed::kUnitTeleported:
+	case SrvFeed::kUnitRebased:
+		m_lastWalked.erase(key);
+		m_lateCand.erase(key);
+		break;
+	default: break;
+	}
+}
+
+// Ticket 5802: a candidate's first position after the switch to exe: its walk opens as at a kind 12 (posEvent), with no
+// plot left (the position is the root at once) and no kind 12 seq (F7 does not apply), and the controller gets its move
+void UnitsCore::openLateWalk(int64_t key, PosState& s, const SrvFeed::UnitRecord& r, uint32_t seq)
+{
+	m_pc.lateWalks++;
+	m_pc.walks++;
+	closeLedger(s, "next", seq);
+	openLedger(key, s, SrvFeed::kUnitMoved, seq);
+	s.walking = true;
+	s.walkHasPos = false;
+	s.fromPlot = -1;
+	s.fightPlot = -1;
+	s.posFrame = s.moveFrame = m_frameId;
+	s.quietMs = 0;
+	s.fightBehind = false;
+	s.fresh = true;
+	s.legs = 1;
+	s.legGap = false;
+	s.legFought = false;
+	s.legMoved = false;
+	s.still = 0;
+	s.stood = false;
+	s.stoodFrame = -1;
+	s.moveSeq = 0;
+	s.moveTurn = m_pc.lastTurn;
+	if(m_log && m_pc.lateWalks <= 20)
+	{
+		char line[300];
+		snprintf(line, sizeof(line), "units: positions: unit (%d, %d) walks on from before the switch to exe (its kind 12 came while "
+		         "the game drew the units): its walk opens at its first position seq %u, the controller's move with it (ticket 5802; "
+		         "%llu so far)", r.owner, r.id, seq, (unsigned long long)m_pc.lateWalks);
+		m_log(line);
+	}
+	if(m_anim)
+		m_anim->lateMove(r.owner, r.id, r.plot);
 }
 
 size_t UnitsCore::walksOpen() const
@@ -1292,6 +1399,11 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 		m_pc.lastExeFrame = (uint32_t)e.a[0];
 		return;
 	}
+	if(e.turn == 1 && e.plot >= 0 && e.plot < 64)
+	{
+		m_lastWalked.erase(UnitKeyOf(e.plot, e.a[0]));   // ticket 5802: the EXE's walk of that kind 12 is over (any mode)
+		m_lateCand.erase(UnitKeyOf(e.plot, e.a[0]));
+	}
 	if(!m_posExe)
 	{
 		m_pc.ignoredOwn++;
@@ -1385,6 +1497,8 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 		eraseGone();   // ticket 0973: a removal given from the queue (s is not used after this)
 		return;
 	}
+	if(!s.walking && !s.held && !m_lateCand.empty() && m_lateCand.erase(key))
+		openLateWalk(key, s, r, e.seq);   // ticket 5802: a walk under way at the switch to exe
 	if(s.walking && e.seq < s.moveSeq)
 	{
 		// F7 (contract 6): a position caused by a move reaches the server after the move's DLL call

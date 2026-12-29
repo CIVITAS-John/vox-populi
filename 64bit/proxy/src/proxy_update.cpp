@@ -26,7 +26,10 @@
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_leaderscene.h"
 #include "proxy_pacing.h"
+#include "proxy_core_wake.h"  // ticket 5811
 #include "proxy_music_state.h"  // ticket 5525
+#include "proxy_options.h"  // ticket 5668: the live path (LiveOptionsPoll, PostLiveOptions)
+#include "proxy_setup_fp.h"  // ticket 5436
 #include "proxy_u8.h"  // ticket 0920
 #include <stdio.h>
 #include <string.h>
@@ -282,6 +285,25 @@ void TestSlotPoll()
 
 namespace ProxyRtInt
 {
+// Ticket 5436: with the sync checks on (off by default) a network game's log names the setup, so that two players' logs can
+// be compared; with them off no file of the pack is read. Looks every 5 s until the first network game, then never again (a
+// walk that a staging room asked for earlier counts).
+static void SetupFpOnUpdate()
+{
+	static DWORD s_last = 0;
+	static bool s_done = false;
+	if (s_done || (s_last && GetTickCount() - s_last < 5000)) return;
+	s_last = GetTickCount() | 1;
+	ICvGameContext1* ctx = DllGetGameContext();
+	ICvPreGame1* pg = ctx ? ctx->GetPreGame() : NULL;
+	if (!pg) return;
+	const bool network = pg->isNetworkMultiplayerGame();
+	pg->Destroy();
+	if (!network) return;
+	s_done = true;
+	if (!ProxySetupFp::Begun() && SetupFpWanted()) SetupFpBegin();
+}
+
 void BeforeUpdate()
 {
 	static bool s_logged = false;
@@ -291,18 +313,45 @@ void BeforeUpdate()
 		Log("Update hook: first ICvGame1::Update on thread %u; polling the Lua channel before each Update",
 		    (unsigned)GetCurrentThreadId());
 	}
+	ProxyCoreWake::OnUpdateBegin();  // ticket 5811 (K86): which thread, and that an Update runs
 	ProxyShell::OnUpdate();  // issue 9040: the view-mask re-check of the D33 configuration (proxy_shell.h)
+	LiveOptionsPoll();  // ticket 5668: the options file once a second; a new revision is posted before this Update
 	ProxyPacing::OnUpdate();  // ticket 4662 (D165 option 3): [Performance] AiUpdateTickMs; off = nothing (proxy_pacing.h)
 	ProxyLuaExec::Poll();
 	ProxyUiBridgeRt::OnUpdate();  // issue 0178: the Lua bridge's heartbeat (no Lua here; proxy_ui_bridge_rt.h)
 	ProxyLeaderScene::OnUpdate();  // ticket 0381: 3D leader scenes for majors above slot 21 (proxy_leaderscene.h)
 	ProxyMusicState::OnUpdate();  // ticket 5525 (fork #83): the EXE's music state, read only, in vpproxy.log
+	SetupFpOnUpdate();  // ticket 5436
 	TestSlotPoll();  // issue 2805: one flag test unless test_slot_poll= is set and honoured
+}
+
+// Ticket 5668: one kRt_Options post on this thread's channel (proxy_options.h). Called by LiveOptionsPoll on the thread that
+// calls ICvGame1::Update, so the post reaches the server before that call (ipc/PROTOCOL.md 4, rule 1).
+bool PostLiveOptions(const unsigned char* p, unsigned n, std::string* why)
+{
+	uint32_t chan = 0;
+	if (!ThreadChannel(chan))
+	{
+		*why = "the calling thread is bound to no channel";
+		return false;
+	}
+	vpipc::Channel& ch = ProxyRt::Chan();
+	vpipc::Writer& w = ch.begin_post(vpw::kRt_Options);
+	w.bytes(p, n);
+	const vpipc::Status st = ch.end_post();
+	if (st != vpipc::Status::Ok)
+	{
+		*why = std::string("post failed: ") + vpipc::status_name(st);
+		return false;
+	}
+	ch.flush();
+	return true;
 }
 
 void AfterUpdate()
 {
 	ProxyPacing::OnAfterUpdate();  // ticket 4665 (D165 option 2): [Performance] AiSkipVisualDrain; off = nothing
+	ProxyCoreWake::OnUpdateEnd();  // ticket 5811 (K86)
 }
 }  // namespace ProxyRtInt
 

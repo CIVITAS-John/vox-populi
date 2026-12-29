@@ -99,6 +99,13 @@ int CvFlavorRecipient::GetLatestFlavorValue(FlavorTypes eFlavor, bool bAllowNega
 	return m_piLatestFlavorValues[eFlavor];
 }
 
+/// After loading: take over the values of a recipient that gets the same messages. The weights made from them are in the savegame, so no update here
+void CvFlavorRecipient::CopyLatestFlavorValues(const CvFlavorRecipient& kOther)
+{
+	for (int iI = 0; iI < GC.getNumFlavorTypes(); iI++)
+		m_piLatestFlavorValues[iI] = kOther.m_piLatestFlavorValues[iI];
+}
+
 /// Constructor
 CvFlavorManager::CvFlavorManager(void)
 {

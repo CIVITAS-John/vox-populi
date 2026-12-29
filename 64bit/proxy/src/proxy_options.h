@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <string>
 #include <vector>
+#include "vp64_options.h"  // ticket 5668: Vp64Opt::Options in the live path's functions
 
 namespace ProxyOptions
 {
@@ -70,3 +71,56 @@ std::string GuardWhy(bool d33, const std::string& sessionWhy, bool writesServerC
 std::string CompositeGuardWhy(bool d33, const std::string& sessionWhy, bool writesServerCfg, bool helperMarker,
                               int serverRenderer, const std::string& refused);
 }  // namespace ProxyOptions
+
+// Ticket 5668 (D426 step 3; design: research/07-architecture-decisions/architect-2026-12-16-launcher-and-live-options.md
+// 4.1; what was built: research/06-tooling-and-workflows/live-options.md section 3): the one path of a live change.
+// After the boot only the proxy reads VP64Options.ini. OptionsBoot starts the watch (the values it read are revision 0);
+// LiveOptionsPoll, called on the thread that calls ICvGame1::Update before each Update (proxy_update.cpp BeforeUpdate),
+// looks at the file's time and size once a second, reads it when they changed, compares it with the values in force
+// (vp64_ini_writer.h LiveCompare: a value that cannot be used keeps the value in force) and, when a value changed, makes
+// the next revision and posts every value to the server (vp_wire.h kRt_Options, through PostLiveOptions). Ticket 5912: a
+// text that would change a value counts only when two looks at least a second apart found it word for word (an editor may
+// be writing it), and an empty file never counts. The menu (ticket 5669) changes a value only through LiveOptionsSet,
+// which writes one line and has that value taken at the next poll. ProxyOptions() stays the values of the boot.
+namespace ProxyRtInt
+{
+void LiveOptionsPoll();                               // GetTickCount() as the clock
+void LiveOptionsPollAt(unsigned long nowMs);          // the same with a given clock (the offline test)
+// Ticket 5954: a disk that does not answer must not hold the game. LiveOptionsLook makes one look at the file's time and size
+// and keeps the result for the poll; one thread only (the log's writer thread, every 0.5 s); no lock, no log line.
+// LiveOptionsLooksElsewhere(true): the poll makes no look of its own and takes those results; false (as at the start, and
+// without a writer thread): it looks itself once a second. Always direct: the poll after LiveOptionsSet, and
+// LiveOptionsBeforeLoad; both hold the options' lock, so the menu can still wait for the disk there.
+void LiveOptionsLook();
+void LiveOptionsLooksElsewhere(bool on);
+// Writes key = value into the file (one line; vp64_ini_writer.h WriteOption); the next poll puts this value in force,
+// whatever else the file holds then. false: not written (*why: unknown option, unusable value, no file, an empty file while
+// values from the file are in force, unwritable file); the value in force stays. Any thread. A value the file already gives
+// is true with nothing written.
+bool LiveOptionsSet(const char* key, const char* value, std::string* why);
+// The values in force and their revision (0 = the boot's). Any thread.
+void LiveOptionsValues(Vp64Opt::Options* out, unsigned* revision);
+// Ticket 5732: before a game is started or loaded (proxy_terrainpool.cpp, before ICvGame1::Init or ::Read is forwarded; the
+// EXE's main thread). Looks at the file now, because no ICvGame1::Update, and so no poll, runs in the menu or under the load
+// screen; sends a revision the server does not have yet; then has the options that count from the next load taken on both
+// sides (proxy_live_apply.h ProxyLiveBeforeLoad). The file unchanged and no such option waiting: one look at the file's time
+// and size, nothing else. A hand edit no poll has taken: a second look one second later (ticket 5912). What the proxy itself applies at once stays due for the next poll. *newest: the values of that look
+// (the boot's when no file is watched), for what else of the proxy acts before a load.
+void LiveOptionsBeforeLoad(const char* trigger, Vp64Opt::Options* newest);
+// Posts one message on the calling thread's channel (proxy_update.cpp; a stub in the offline test). false: not posted,
+// *why says why; the poll sends it again at the next call.
+bool PostLiveOptions(const unsigned char* p, unsigned n, std::string* why);
+
+// Ticket 5734: what the VP64 table (proxy_vp64_menu.cpp, the in-game menu's way into the proxy) needs of the boot and of
+// the pack, read only. A value the menu changes goes through LiveOptionsSet above, never through this.
+struct MenuSource
+{
+	std::string packDir;                    // the pack's folder of the last OptionsBoot (its x64Dir, UTF-8); "" before it
+	std::string file;                       // the options file that is watched (UTF-8); "" = none (LiveOptionsSet refuses)
+	int setState;                           // ProxyOptions::ReadSet of packDir, made by this call: 1, 0 or -1
+	std::vector<ProxyOptions::SetRow> set;  // the release's option set (setState 1), else empty
+	std::string setPath, setWhy;            // ReadSet's
+	Vp64Opt::Options boot;                  // the values the boot read (ProxyOptions())
+};
+void OptionsMenuSource(MenuSource* out);
+}  // namespace ProxyRtInt

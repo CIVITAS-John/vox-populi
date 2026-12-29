@@ -94,6 +94,24 @@ Status validate(const Inputs& in)
     return Status::Ok();
 }
 
+Status checkShoreline(const Inputs& in)
+{
+    if (!in.shoreError.empty()) return Status::fail(Err::BadLayout, in.shoreError);
+    if (in.shoreline.size() > 3 * in.plots.size())
+        return Status::fail(Err::BadLayout, "shoreline: " + std::to_string(in.shoreline.size()) + " edges for " +
+                            std::to_string(in.plots.size()) + " plots");
+    const float reach = 256.0f;   // four hexes: the smoothing and the jitter move a point by less than one
+    for (size_t i = 0; i < in.shoreline.size(); ++i) {
+        const ShoreEdge& e = in.shoreline[i];
+        if (e.plot < 0 || (size_t)e.plot >= in.plots.size() || e.d < 0 || e.d > 2)
+            return Status::fail(Err::BadLayout, "shoreline edge " + std::to_string(i) + ": plot or direction out of range");
+        for (const Vec2& p : e.p)
+            if (!(std::fabs(p.x) <= reach && std::fabs(p.y) <= reach))   // a NaN fails too
+                return Status::fail(Err::BadLayout, "shoreline edge " + std::to_string(i) + ": a point is not near its plot");
+    }
+    return Status::Ok();
+}
+
 ViewRects viewStep(const Inputs& in)
 {
     const MapInfo& m = in.map;
@@ -269,7 +287,7 @@ std::vector<uint8_t> encodeInputs(const Inputs& in)
     b.reserve(kFixedBytes + 4 * in.plots.size() + 8 * in.cities.size() + 12 * in.dots.size() + 32 * (size_t)kMaxViews +
               8 * in.iceTriangles.size() + 8 + 8 * in.riverTriangles.size());
     W w{b};
-    w.u32(kFileMagic); w.u32(kFileVersion); w.u32(16); w.u32(0);
+    w.u32(kFileMagic); w.u32(in.shoreline.empty() ? kFileVersion : kFileVersionShore); w.u32(16); w.u32(0);
     w.i32(in.panel.width); w.i32(in.panel.height); w.i32(in.panel.paddingX); w.i32(in.panel.drawnWidth);
     w.i32(in.map.width); w.i32(in.map.height); w.u32(in.map.wrapX ? 1 : 0);
     w.f32(in.map.gridWorldW); w.f32(in.map.gridWorldH); w.f32(in.map.ox); w.f32(in.map.oy);
@@ -289,6 +307,11 @@ std::vector<uint8_t> encodeInputs(const Inputs& in)
     // version 2 (ticket 5207): flags (bit 0 the River mesh given), the river triangle count, then 24 B per triangle
     w.u32(in.riverMesh ? 1u : 0u); w.u32((uint32_t)(in.riverTriangles.size() / 3));
     for (const Vec2& v : in.riverTriangles) { w.f32(v.x); w.f32(v.y); }
+    // version 3 (ticket 5946): the edge count, then 24 B per edge; without a shoreline the bytes stay version 2's
+    if (!in.shoreline.empty()) {
+        w.u32((uint32_t)in.shoreline.size());
+        for (const ShoreEdge& e : in.shoreline) { w.i32(e.plot); w.i32(e.d); for (const Vec2& p : e.p) { w.f32(p.x); w.f32(p.y); } }
+    }
     return b;
 }
 
@@ -298,8 +321,8 @@ Status decodeInputs(const uint8_t* data, size_t size, Inputs& out)
     if (!r.need(16)) return Status::fail(Err::Truncated, "C5MM: shorter than the 16-byte header");
     if (r.u32() != kFileMagic) return Status::fail(Err::BadMagic, "C5MM: magic");
     uint32_t ver = r.u32();
-    if (ver != 1 && ver != kFileVersion)
-        return Status::fail(Err::BadVersion, "C5MM: file form version " + std::to_string(ver) + ", this reader reads 1 and 2");
+    if (ver != 1 && ver != kFileVersion && ver != kFileVersionShore)
+        return Status::fail(Err::BadVersion, "C5MM: file form version " + std::to_string(ver) + ", this reader reads 1 to 3");
     if (r.u32() != 16 || r.u32() != 0) return Status::fail(Err::BadLayout, "C5MM: header bytes or reserved word");
     if (!r.need(kFixedBytes - 16)) return Status::fail(Err::Truncated, "C5MM: fixed block");
     Inputs in;
@@ -330,6 +353,17 @@ Status decodeInputs(const uint8_t* data, size_t size, Inputs& out)
         want += 8ull + 24ull * nRiver;
     }
     if (size < want) return Status::fail(Err::Truncated, "C5MM: " + std::to_string(size) + " bytes, the counts need " + std::to_string(want));
+    // version 3's tail: a tail that does not hold together costs the shoreline only (ticket 5946; Inputs::shoreError)
+    uint32_t nShore = 0;
+    if (ver >= 3) {
+        const uint64_t have = size - want;
+        if (have >= 4) { R t{data, size, (size_t)want}; nShore = t.u32(); }
+        if (have < 4 || nShore == 0 || have - 4 != 24ull * nShore) {
+            in.shoreError = "C5MM: the shoreline's " + std::to_string(have) + " bytes do not hold its " + std::to_string(nShore) + " edges";
+            nShore = 0;
+        }
+        want = size;
+    }
     if (size > want) return Status::fail(Err::BadLayout, "C5MM: " + std::to_string(size - want) + " bytes after the last record");
     in.plots.resize(nPlots);
     for (Plot& p : in.plots) { p.terrainClass = r.u8(); p.flags = r.u8(); p.owner = (int8_t)r.u8(); p.riverEdges = r.u8(); }
@@ -347,6 +381,13 @@ Status decodeInputs(const uint8_t* data, size_t size, Inputs& out)
         in.riverMesh = riverFlags == 1;
         in.riverTriangles.resize(3ull * nRiver);
         for (Vec2& v : in.riverTriangles) { v.x = r.f32(); v.y = r.f32(); }
+    }
+    if (nShore) {
+        r.o += 4;   // the count, read above
+        in.shoreline.resize(nShore);
+        for (ShoreEdge& e : in.shoreline) { e.plot = r.i32(); e.d = r.i32(); for (Vec2& p : e.p) { p.x = r.f32(); p.y = r.f32(); } }
+        const Status s = checkShoreline(in);
+        if (!s.ok()) { in.shoreline.clear(); in.shoreError = s.str(); }
     }
     C5R_TRY(validate(in));
     out = std::move(in);

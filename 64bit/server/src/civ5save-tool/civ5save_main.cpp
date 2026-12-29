@@ -8,8 +8,15 @@
 //   civ5save.exe repack SAVE OUT               unpack and pack again natively; says whether OUT equals SAVE
 //   civ5save.exe corpus [--json FILE] DIR...   every *.Civ5Save under DIR (recursive), unpacked and repacked in memory
 //                                              and compared with the original; header re-serialized and compared
-// Exit: 0 success (repack/corpus: all identical), 1 a difference, 2 error.
+// Ticket 5641 (the background autosave, srv_save_repack.h):
+//   civ5save.exe make-stored SAVE OUT          OUT = SAVE's stored (level 0) form, as the EXE writes it under the proxy
+//   civ5save.exe stored-repack STORED OUT      the worker's repack of a stored save into OUT (refuses anything else)
+//   civ5save.exe stored-corpus [--json FILE] DIR...   every *.Civ5Save under DIR: made stored, repacked by the worker's
+//                                              code and compared with the original
+//   civ5save.exe --stored-save-repack IN OUT   the worker verb on two inherited handles (as VP64Server.exe; tests)
+// Exit: 0 success (repack/corpus: all identical), 1 a difference, 2 error (stored-repack: the verb's codes, 3 refused).
 #include "../srv_civ5save.h"
+#include "../srv_save_repack.h"
 #include <stdio.h>
 #include <string.h>
 #ifndef WIN32_LEAN_AND_MEAN
@@ -194,6 +201,69 @@ namespace
 		return nErr ? 2 : nDiff ? 1 : 0;
 	}
 
+	// Ticket 5641: every save under the folders, made stored (level 0, the EXE's form under the proxy) and repacked by
+	// the worker's code; the result must equal the original byte for byte (a stored form that the worker refuses is an
+	// ERROR). A file that is itself already stored is listed as such and repacked directly.
+	int StoredCorpus(int argc, char** argv)
+	{
+		const char* szJson = NULL;
+		std::vector<std::string> files;
+		for(int i = 0; i < argc; ++i)
+		{
+			if(!strcmp(argv[i], "--json") && i + 1 < argc)
+				szJson = argv[++i];
+			else if(GetFileAttributesA(argv[i]) == INVALID_FILE_ATTRIBUTES || !(GetFileAttributesA(argv[i]) & FILE_ATTRIBUTE_DIRECTORY))
+				files.push_back(argv[i]);   // a save named directly (a missing one is listed, then an ERROR: cannot read)
+			else
+				Walk(argv[i], files);
+		}
+		int nSame = 0, nDiff = 0, nErr = 0;
+		std::string js = "{\n \"zlib\": \"" + std::string(Civ5ZlibVersion()) + "\",\n \"files\": [";
+		for(size_t i = 0; i < files.size(); ++i)
+		{
+			std::string file, stored, out, why;
+			int rc = 2;
+			char sz[256] = "";
+			if(!Civ5ReadFile(files[i].c_str(), file))
+				why = "cannot read";
+			else if(!SrvSaveRepack::MakeStored(file, stored, why))
+				why = "make-stored: " + why;
+			else if(!SrvSaveRepack::Repack(stored, out, why))
+				why = "stored-repack: " + why;
+			else
+			{
+				rc = out == file ? 0 : 1;
+				sprintf_s(sz, "stored %zu B, repacked %zu B%s", stored.size(), out.size(),
+				          rc ? "" : ", equal to the original");
+				if(rc)
+				{
+					char d[96];
+					sprintf_s(d, ", first difference at %zu", FirstDiff(file, out));
+					strcat_s(sz, d);
+				}
+				why = sz;
+			}
+			(rc == 0 ? nSame : rc == 1 ? nDiff : nErr)++;
+			const char* szRes = rc == 0 ? "identical" : rc == 1 ? "DIFFERENT" : "ERROR";
+			printf("%-9s %10zu  %s  %s\n", szRes, file.size(), files[i].c_str(), why.c_str());
+			char szn[64];
+			sprintf_s(szn, "%zu", file.size());
+			js += std::string(i ? "," : "") + "\n  {\"file\": " + Json(files[i]) + ", \"bytes\": " + szn + ", \"result\": \"" +
+			      szRes + "\", \"detail\": " + Json(why) + "}";
+		}
+		char sz[256];
+		sprintf_s(sz, "files %zu, identical %d, different %d, errors %d", files.size(), nSame, nDiff, nErr);
+		printf("%s (zlib %s)\n", sz, Civ5ZlibVersion());
+		js += "\n ],\n \"summary\": " + Json(sz) + "\n}\n";
+		if(szJson)
+		{
+			std::string why;
+			if(!Civ5WriteFile(szJson, js, why))
+				fprintf(stderr, "civ5save: %s\n", why.c_str());
+		}
+		return nErr ? 2 : nDiff ? 1 : 0;
+	}
+
 	bool Write(const std::string& path, const std::string& data)
 	{
 		std::string why;
@@ -206,6 +276,33 @@ namespace
 
 int main(int argc, char** argv)
 {
+	{
+		const int iVerb = SrvSaveRepack::Worker::Verb(argc, argv);  // ticket 5641: the worker verb (tests)
+		if(iVerb >= 0)
+			return iVerb;
+	}
+	if(argc >= 2 && !strcmp(argv[1], "stored-corpus"))
+		return StoredCorpus(argc - 2, argv + 2);
+	if(argc >= 4 && (!strcmp(argv[1], "make-stored") || !strcmp(argv[1], "stored-repack")))
+	{
+		std::string file, out, why;
+		if(!Civ5ReadFile(argv[2], file))
+		{
+			fprintf(stderr, "civ5save: cannot read %s\n", argv[2]);
+			return 2;
+		}
+		const bool make = !strcmp(argv[1], "make-stored");
+		const bool midFlush = make && argc >= 5 && !strcmp(argv[4], "--mid-flush");   // tests: a flush inside the stream
+		if(make ? !SrvSaveRepack::MakeStored(file, out, why, 4096, midFlush) : !SrvSaveRepack::Repack(file, out, why))
+		{
+			fprintf(stderr, "civ5save: %s: %s\n", argv[1], why.c_str());
+			return make ? 2 : SrvSaveRepack::kExitRefused;
+		}
+		if(!Write(argv[3], out))
+			return 2;
+		printf("%s: %zu B from %zu B\n", argv[3], out.size(), file.size());
+		return 0;
+	}
 	if(argc >= 3 && !strcmp(argv[1], "info"))
 		return Info(argv[2]);
 	if(argc >= 2 && !strcmp(argv[1], "corpus"))
@@ -260,6 +357,6 @@ int main(int argc, char** argv)
 		return rc;
 	}
 	fprintf(stderr, "usage: civ5save.exe info SAVE | unpack SAVE OUTBASE | pack HEADER PREGAME BODY OUT | repack SAVE OUT |"
-	                " corpus [--json FILE] DIR...\n");
+	                " corpus [--json FILE] DIR... | make-stored SAVE OUT [--mid-flush] | stored-repack STORED OUT | stored-corpus [--json FILE] DIR...\n");
 	return 2;
 }

@@ -259,6 +259,119 @@ bool chunkVisible(const Chunk& c, const float box[4]) {
     return c.box[2] >= box[0] && box[2] >= c.box[0] && c.box[3] >= box[1] && box[3] >= c.box[1];
 }
 
+namespace {
+
+// setMesh's checks of a mesh (fields, mesh box, buffers, every chunk's box and range); `who` names the caller.
+Status checkMesh(const Mesh& m, const char* who) {
+    C5R_TRY(checkFields(m.fields, who));
+    {
+        const float b[4] = {m.fields.get(field::kBox), m.fields.get(field::kBox + 4), m.fields.get(field::kBox + 8),
+                            m.fields.get(field::kBox + 12)};
+        if (!(b[0] <= b[2] && b[1] <= b[3])) return Status::fail(Err::BadLayout, std::string(who) + ": the mesh box +0xFF1C has min > max");
+    }
+    if (m.vb.empty() || m.vb.size() % kIceStride)
+        return Status::fail(Err::BadLayout, std::string(who) + ": VB of " + std::to_string(m.vb.size()) + " bytes is not whole 8-byte vertices");
+    if (m.ib.empty() || m.ib.size() % 2)
+        return Status::fail(Err::BadLayout, std::string(who) + ": IB of " + std::to_string(m.ib.size()) + " bytes is not whole R16 indices");
+    if (m.chunks.empty()) return Status::fail(Err::BadLayout, std::string(who) + ": zero chunks");
+    if (m.vb.size() > 0xFFFFFFFFu || m.ib.size() > 0xFFFFFFFFu) return Status::fail(Err::BadLayout, std::string(who) + ": a buffer above 4 GB");
+    const uint64_t vertices = m.vb.size() / kIceStride, indexCount = m.ib.size() / 2;
+    const uint16_t* idx = reinterpret_cast<const uint16_t*>(m.ib.data());
+    for (size_t c = 0; c < m.chunks.size(); ++c) {
+        const Chunk& k = m.chunks[c];
+        const std::string at = std::string(who) + ": chunk " + std::to_string(c) + ": ";
+        for (float v : k.box)
+            if (!std::isfinite(v)) return Status::fail(Err::BadLayout, at + "box not finite");
+        if (!(k.box[0] <= k.box[2] && k.box[1] <= k.box[3])) return Status::fail(Err::BadLayout, at + "box min > max");
+        if (k.triangles == 0) return Status::fail(Err::BadLayout, at + "0 triangles");
+        if (k.baseVertex < 0) return Status::fail(Err::BadLayout, at + "negative base vertex");
+        const uint64_t end = static_cast<uint64_t>(k.startIndex) + static_cast<uint64_t>(k.triangles) * 3;
+        if (end > indexCount)
+            return Status::fail(Err::BadLayout, at + "indices " + std::to_string(k.startIndex) + ".." + std::to_string(end) +
+                                                    " lie past the IB's " + std::to_string(indexCount));
+        uint32_t maxIdx = 0;
+        for (uint64_t i = k.startIndex; i < end; ++i) {
+            uint16_t v;
+            std::memcpy(&v, idx + i, 2);
+            maxIdx = std::max<uint32_t>(maxIdx, v);
+        }
+        if (static_cast<uint64_t>(maxIdx) + static_cast<uint64_t>(k.baseVertex) >= vertices)
+            return Status::fail(Err::BadLayout, at + "index " + std::to_string(maxIdx) + " + base vertex " +
+                                                    std::to_string(k.baseVertex) + " lies past the VB's " +
+                                                    std::to_string(vertices) + " vertices");
+    }
+    return Status::Ok();
+}
+
+// chunkBounds with the caller's name in its errors (setMesh's own messages stay "setMesh: ...").
+Status boundsOf(const Mesh& m, const char* who, std::vector<ChunkBounds>& out) {
+    out.clear();
+    C5R_TRY(checkMesh(m, who));
+    // the VS's inputs (polar-ice.md 7): rows 4.xy, 5.xy the mesh box; row 6.x and 7.x as computeIceFrame stores them
+    const double bx0 = m.fields.get(field::kBox), by0 = m.fields.get(field::kBox + 4), bx1 = m.fields.get(field::kBox + 8),
+                 by1 = m.fields.get(field::kBox + 12);
+    const float r6 = m.fields.get(field::kHeightAbove) + m.fields.get(field::kDepthBelow);
+    const float r7 = m.fields.get(field::kWaterHeight) - m.fields.get(field::kDepthBelow);
+    const uint16_t* idx = reinterpret_cast<const uint16_t*>(m.ib.data());
+    std::vector<ChunkBounds> res(m.chunks.size());
+    for (size_t c = 0; c < m.chunks.size(); ++c) {
+        const Chunk& k = m.chunks[c];
+        int sx0 = 32767, sx1 = -32767, sy0 = 32767, sy1 = -32767, a0 = 255, a1 = 0;
+        const uint64_t end = static_cast<uint64_t>(k.startIndex) + static_cast<uint64_t>(k.triangles) * 3;
+        for (uint64_t i = k.startIndex; i < end; ++i) {
+            uint16_t v;
+            std::memcpy(&v, idx + i, 2);
+            const uint8_t* p = m.vb.data() + (static_cast<size_t>(v) + static_cast<size_t>(k.baseVertex)) * kIceStride;
+            int16_t x, y;
+            std::memcpy(&x, p, 2);
+            std::memcpy(&y, p + 2, 2);
+            const int xi = std::max<int>(x, -32767), yi = std::max<int>(y, -32767);   // SNORM: -32768 and -32767 are -1
+            sx0 = std::min(sx0, xi);
+            sx1 = std::max(sx1, xi);
+            sy0 = std::min(sy0, yi);
+            sy1 = std::max(sy1, yi);
+            a0 = std::min<int>(a0, p[7]);
+            a1 = std::max<int>(a1, p[7]);
+        }
+        const auto lerp = [](double lo, double hi, int s) { return lo + (hi - lo) * (s / 32767.0 * 0.5 + 0.5); };
+        const double z0 = a0 / 255.0 * r6 + r7, z1 = a1 / 255.0 * r6 + r7;
+        const double lo[3] = {lerp(bx0, bx1, sx0), lerp(by0, by1, sy0), std::min(z0, z1)};
+        const double hi[3] = {lerp(bx0, bx1, sx1), lerp(by0, by1, sy1), std::max(z0, z1)};
+        for (int a = 0; a < 3; ++a) {
+            res[c].lo[a] = static_cast<float>(lo[a] - kBoundsMargin);
+            res[c].hi[a] = static_cast<float>(hi[a] + kBoundsMargin);
+        }
+    }
+    out.swap(res);
+    return Status::Ok();
+}
+
+} // namespace
+
+Status chunkBounds(const Mesh& m, std::vector<ChunkBounds>& out) { return boundsOf(m, "chunkBounds", out); }
+
+bool boundsOnCamera(const ChunkBounds& b, const float clip[16]) {
+    // per plane, how many corners lie outside it by more than the tolerance
+    int outside[6] = {0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 8; ++i) {
+        const double p[3] = {(i & 1) ? b.hi[0] : b.lo[0], (i & 2) ? b.hi[1] : b.lo[1], (i & 4) ? b.hi[2] : b.lo[2]};
+        double q[4];
+        for (int j = 0; j < 4; ++j) q[j] = p[0] * clip[j] + p[1] * clip[4 + j] + p[2] * clip[8 + j] + clip[12 + j];
+        if (!(std::isfinite(q[0]) && std::isfinite(q[1]) && std::isfinite(q[2]) && std::isfinite(q[3]))) return true;
+        const double x = q[0], y = q[1], z = q[2], w = q[3];
+        const double tol = 1e-5 * (std::fabs(x) + std::fabs(y) + std::fabs(z) + std::fabs(w));
+        outside[0] += x - w > tol;
+        outside[1] += -x - w > tol;
+        outside[2] += y - w > tol;
+        outside[3] += -y - w > tol;
+        outside[4] += -z > tol;
+        outside[5] += z - w > tol;
+    }
+    for (int n : outside)
+        if (n == 8) return false;
+    return true;
+}
+
 Status computeIceFrame(const IceFields& f, const FrameInputs& in, uint32_t copy, uint8_t out[kIceFrameBytes]) {
     if (!out) return Status::fail(Err::BadLayout, "computeIceFrame: out null");
     if (copy >= kMaxCopies) return Status::fail(Err::BadLayout, "computeIceFrame: copy " + std::to_string(copy) + " outside 0..2");
@@ -376,6 +489,7 @@ struct Renderer::Impl {
     ID3D11Buffer* vb = nullptr;
     ID3D11Buffer* ib = nullptr;
     std::vector<Chunk> chunks;
+    std::vector<ChunkBounds> bounds;   // one per chunk (chunkBounds), for FrameInputs::cullToCamera
     IceFields fields;
     std::vector<std::vector<uint8_t>> frames;
 
@@ -383,6 +497,7 @@ struct Renderer::Impl {
         rel(vb);
         rel(ib);
         chunks.clear();
+        bounds.clear();
         fields = IceFields();
     }
     ~Impl() {
@@ -575,43 +690,8 @@ Status Renderer::init(ID3D11Device* device, const shaders::ShaderSection& sec, c
 
 Status Renderer::setMesh(const Mesh& m) {
     if (!p_) return Status::fail(Err::NotFound, "setMesh: init not done");
-    C5R_TRY(checkFields(m.fields, "setMesh"));
-    {
-        const float b[4] = {m.fields.get(field::kBox), m.fields.get(field::kBox + 4), m.fields.get(field::kBox + 8),
-                            m.fields.get(field::kBox + 12)};
-        if (!(b[0] <= b[2] && b[1] <= b[3])) return Status::fail(Err::BadLayout, "setMesh: the mesh box +0xFF1C has min > max");
-    }
-    if (m.vb.empty() || m.vb.size() % kIceStride)
-        return Status::fail(Err::BadLayout, "setMesh: VB of " + std::to_string(m.vb.size()) + " bytes is not whole 8-byte vertices");
-    if (m.ib.empty() || m.ib.size() % 2)
-        return Status::fail(Err::BadLayout, "setMesh: IB of " + std::to_string(m.ib.size()) + " bytes is not whole R16 indices");
-    if (m.chunks.empty()) return Status::fail(Err::BadLayout, "setMesh: zero chunks");
-    if (m.vb.size() > 0xFFFFFFFFu || m.ib.size() > 0xFFFFFFFFu) return Status::fail(Err::BadLayout, "setMesh: a buffer above 4 GB");
-    const uint64_t vertices = m.vb.size() / kIceStride, indexCount = m.ib.size() / 2;
-    const uint16_t* idx = reinterpret_cast<const uint16_t*>(m.ib.data());
-    for (size_t c = 0; c < m.chunks.size(); ++c) {
-        const Chunk& k = m.chunks[c];
-        const std::string who = "setMesh: chunk " + std::to_string(c) + ": ";
-        for (float v : k.box)
-            if (!std::isfinite(v)) return Status::fail(Err::BadLayout, who + "box not finite");
-        if (!(k.box[0] <= k.box[2] && k.box[1] <= k.box[3])) return Status::fail(Err::BadLayout, who + "box min > max");
-        if (k.triangles == 0) return Status::fail(Err::BadLayout, who + "0 triangles");
-        if (k.baseVertex < 0) return Status::fail(Err::BadLayout, who + "negative base vertex");
-        const uint64_t end = static_cast<uint64_t>(k.startIndex) + static_cast<uint64_t>(k.triangles) * 3;
-        if (end > indexCount)
-            return Status::fail(Err::BadLayout, who + "indices " + std::to_string(k.startIndex) + ".." + std::to_string(end) +
-                                                    " lie past the IB's " + std::to_string(indexCount));
-        uint32_t maxIdx = 0;
-        for (uint64_t i = k.startIndex; i < end; ++i) {
-            uint16_t v;
-            std::memcpy(&v, idx + i, 2);
-            maxIdx = std::max<uint32_t>(maxIdx, v);
-        }
-        if (static_cast<uint64_t>(maxIdx) + static_cast<uint64_t>(k.baseVertex) >= vertices)
-            return Status::fail(Err::BadLayout, who + "index " + std::to_string(maxIdx) + " + base vertex " +
-                                                    std::to_string(k.baseVertex) + " lies past the VB's " +
-                                                    std::to_string(vertices) + " vertices");
-    }
+    std::vector<ChunkBounds> bounds;
+    C5R_TRY(boundsOf(m, "setMesh", bounds));   // setMesh's checks (checkMesh), then each chunk's bounds for the camera test
     ID3D11Buffer* vb = nullptr;
     ID3D11Buffer* ib = nullptr;
     D3D11_BUFFER_DESC d = {};
@@ -632,6 +712,7 @@ Status Renderer::setMesh(const Mesh& m) {
     p_->vb = vb;
     p_->ib = ib;
     p_->chunks = m.chunks;
+    p_->bounds.swap(bounds);
     p_->fields = m.fields;
     return Status::Ok();
 }
@@ -695,18 +776,35 @@ Status Renderer::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3
     ID3D11ShaderResourceView* srv[11] = {p.own[0], p.own[1], p.own[2], p.own[3], p.own[4], p.own[5], p.own[6],
                                          in.fogRamp, in.fowMask, in.cloudBase, in.fowLut};
     ctx->PSSetShaderResources(0, 11, srv);
+    std::vector<uint8_t> keep(p.chunks.size());
     for (uint32_t k = 0; k < copies; ++k) {
+        float box[4];
+        if (in.haveCullBox) copyCullBox(in, k, box);
+        // ticket 5675: the copy's clip matrix is its IceFrame rows 0-3, the VS's (T_k * V) * P
+        float clip[16];
+        std::memcpy(clip, p.frames[k].data(), sizeof clip);
+        uint32_t kept = 0;
+        for (size_t i = 0; i < p.chunks.size(); ++i) {
+            keep[i] = 0;
+            if (in.haveCullBox && !chunkVisible(p.chunks[i], box)) {
+                ++st.chunksCulled;
+                continue;
+            }
+            if (in.cullToCamera && !boundsOnCamera(p.bounds[i], clip)) {
+                ++st.chunksOffCamera;
+                continue;
+            }
+            keep[i] = 1;
+            ++kept;
+        }
+        if (!kept) continue;   // nothing of this copy reaches the target: no IceFrame upload either
         D3D11_MAPPED_SUBRESOURCE m;
         C5R_TRY(hrOk(ctx->Map(p.cbFrame, 0, D3D11_MAP_WRITE_DISCARD, 0, &m), "Map (IceFrame)"));
         std::memcpy(m.pData, p.frames[k].data(), kIceFrameBytes);
         ctx->Unmap(p.cbFrame, 0);
-        float box[4];
-        if (in.haveCullBox) copyCullBox(in, k, box);
-        for (const Chunk& c : p.chunks) {
-            if (in.haveCullBox && !chunkVisible(c, box)) {
-                ++st.chunksCulled;
-                continue;
-            }
+        for (size_t i = 0; i < p.chunks.size(); ++i) {
+            if (!keep[i]) continue;
+            const Chunk& c = p.chunks[i];
             ctx->DrawIndexed(c.triangles * 3, c.startIndex, c.baseVertex);
             ++st.draws;
             st.indices += static_cast<uint64_t>(c.triangles) * 3;

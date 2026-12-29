@@ -53,12 +53,14 @@ if name == 'build_all':   # issue 4252: tools/x64-dll/build_all.py --major-civs 
     out = Path(opt('--out'))
     fail_if('FAKE_BUILD_ALL_FAIL')
     n = int(opt('--major-civs', '22'))
+    mark = opt('--release-mark')   # ticket 5829
     for rel in ('dll/CvGameCore_Expansion2.dll', 'stubs/lua51_x64.dll'):
         p = out / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(f'{rel} m{n} of {opt("--src")}'.encode())
+        p.write_bytes(f'{rel} m{n} of {opt("--src")}{" mark " + mark if mark and rel.startswith("dll/") else ""}'.encode())
     (out / 'build_all.json').write_text(json.dumps(
         {'rc': 0, 'config': opt('--config'), 'major_civs': n,
+         **({'release_mark': mark} if mark and not os.environ.get('FAKE_LOSE_MARK') else {}),
          'major_civs_define': f'/DMOD_GLOBAL_MAX_MAJOR_CIVS={n}',
          'smoke_major_civs': {'major_civs': n, 'version': f'Release-9.9.9-1-gabc+m{n} Copy'},
          'steps': [{'step': s, 'rc': 0} for s in ('stubs', 'dll', 'smoke')],

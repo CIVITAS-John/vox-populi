@@ -46,6 +46,14 @@
 // line per frame.
 // --fork (ticket 4788, with --fake-exe and particle_tap=1): the Fork-like draws and the particle tap's reader (FRead below);
 // --fake-bad fblob breaks a Fork program's blob (the tap's path 2 must refuse alone).
+// --stall F:before|after (ticket 5728): no Present for --stall-ms (default 1800) in frame F, before its draws or after them;
+// the server's heartbeat is silent meanwhile. Ticket 5889 (the latch kept while what it relies on lives): --stall-beat beats
+// the heartbeat every 100 ms during the stall (a live server while the EXE freezes); --stall-draw draws the unit cells on the
+// immediate context every 100 ms during the stall without a Present (the Present hook lost); --stall-other-chain: a second
+// swap chain (own window and device, made before the composite is loaded) presents once 300 ms into the stall;
+// --stall-ini KEY=VALUE writes [composite] KEY=VALUE into the composite's ini 300 ms into the stall (a live switch).
+// --map-at F (ticket 5987, repeatable): before frame F's draws the camera block's gridSeq counts up, as at the end of a map and at the
+// next one's start. Needs camera_test=stall in the composite's ini: else the composite writes its own block over it at every Present.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -61,6 +69,7 @@
 #include "shell_shared.h"
 #include "shell_model_tap.h"
 #include "shell_model_scene.h"
+#include "../../server/src/render/landmarks/srv_model_r5.h"   // ticket 5774: the server's own choice of a tap's records (--server-draw)
 #include "vp_frame.h"
 #include "exe_camera.h"
 #include "shell_particle_tap.h"   // ticket 4788 (--fork)
@@ -116,6 +125,13 @@ static struct
 	int setAt = 0;                  // --set-at F: the identity set is published at frame F (before: none)
 	bool early = false;              // --early: the model resources are created before the composite is loaded
 	int writeAt = -1;               // --write-at F: UpdateSubresource of t0 (texture 0) at frame F (its identity is cleared)
+	int stallAt = -1;               // --stall F:before|after (ticket 5728): no Present for 1.8 s in frame F, before its draws or after
+	bool stallAfter = false;        // them, so the composite clears its latch there (ticket 0040's one-second rule)
+	int stallMs = 1800;             // ticket 5889: --stall-ms N, the stall's length
+	bool stallBeat = false;         // ticket 5889: --stall-beat (see the top)
+	bool stallDraw = false;         // ticket 5889: --stall-draw
+	bool stallOther = false;        // ticket 5889: --stall-other-chain
+	wchar_t stallIni[128] = L"";    // ticket 5889: --stall-ini KEY=VALUE
 	// ticket 4879: --cpu draws two CPU-built cells (R32, immutable: block programs with 32-B vertices, material 3 with
 	// 20-B ones) on the immediate context; --cpu-set held|never|always: when the host (as the server) puts their keys into
 	// the identity set (held: once it has read both cells' buffers from the geometry section and found their bytes equal)
@@ -143,6 +159,20 @@ static struct
 	// (ids 2, 1, 0; the palette's values negated), before its cells; the other buffer stays the immediate context's
 	int mapDefOne = 0;               // 0 none, 1 ids, 2 pal
 	bool mapCheck = false;
+	// ticket 5776: --inst-lead F:N (repeatable, ascending F): from frame F on, N bytes of other models' instances are written
+	// before the cells' instances, so the slot-1 stream grows (or shrinks) and the cells' draws read at its end
+	std::vector<WordAt> leads;
+	// ticket 5776: --server-draw: the model cells are blended (half of the cell's colour over what is there), and after the
+	// EXE's draws the host draws, as the server, each cell its tap of the frame before holds as DROPPED or HELD, and one it
+	// knows that the tap lacks (the server's store); see MServerDraw
+	bool serverDraw = false;
+	// ticket 5774, with --server-draw: --hide F:MASK (repeatable): from frame F on the cells in MASK (bits 0..8 immediate, 9..17
+	// deferred) are out of the camera's view: neither the EXE nor the server's store draws them. --set-keys F:MASK (repeatable):
+	// at frame F the server publishes a new generation of the identity set with the cells 0..4 in MASK only. --server-lag F
+	// (repeatable): the server draws frame F from the tap before the last one (a tap it did not get)
+	std::vector<WordAt> hides, setKeys;
+	std::vector<int> lags;
+	std::vector<int> mapAt;          // ticket 5987: --map-at F
 	int tailRead = 0;                // ticket 0758: --tailread ROUNDS (TailReadBench below; no composite, no section)
 	int trAdapter = -1;              // ticket 0758: --tr-adapter N (DXGI order; -1 = the default adapter)
 	int directRead = 0;              // ticket 0878: --directread ROUNDS (DirectReadBench below; no composite, no section)
@@ -478,6 +508,53 @@ static void DrawCells(ID3D11DeviceContext* c, int firstCell)
 	}
 }
 
+// ticket 5728: the stall of --stall; the server's heartbeat goes on after it (it did not stall). Ticket 5889: what goes on
+// during it (--stall-beat, --stall-draw, --stall-other-chain, --stall-ini)
+static IDXGISwapChain* g_sc2;   // ticket 5889: --stall-other-chain
+static void Stall(int frame, bool after)
+{
+	if (frame != O.stallAt || after != O.stallAfter) return;
+	if (!O.stallBeat && !O.stallDraw && !O.stallOther && !O.stallIni[0]) Sleep(O.stallMs);
+	else
+	{
+		const int64_t t0 = Qpc();
+		bool once = false;
+		int beats = 0, draws = 0;
+		for (;;)
+		{
+			const double ms = (double)(Qpc() - t0) * 1000.0 / (double)g_freq.QuadPart;
+			if (ms >= O.stallMs) break;
+			if (O.stallBeat) { Heartbeat(frame); beats++; }
+			if (O.stallDraw) { DrawCells(g_imm, 0); g_imm->Flush(); draws++; }
+			if (!once && ms >= 300.0)
+			{
+				once = true;
+				if (g_sc2) { g_sc2->Present(0, 0); Log("stall: the second swap chain presented at %.0f ms", ms); }
+				if (O.stallIni[0])
+				{
+					wchar_t kv[128]; wcsncpy_s(kv, O.stallIni, _TRUNCATE);
+					wchar_t* eq = wcschr(kv, L'=');
+					wchar_t ini[MAX_PATH]; wcsncpy_s(ini, O.dll, _TRUNCATE);
+					wchar_t* slash = wcsrchr(ini, L'\\');
+					if (eq && slash)
+					{
+						*eq = 0;
+						wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - ini), L"shell_composite.ini");
+						const BOOL ok = WritePrivateProfileStringW(L"composite", kv, eq + 1, ini);
+						Log("stall: wrote [composite] %ls=%ls into %ls at %.0f ms (%s)", kv, eq + 1, ini, ms, ok ? "ok" : "FAILED");
+					}
+					else Log("stall: --stall-ini needs KEY=VALUE and a --dll path");
+				}
+			}
+			Sleep(100);
+		}
+		Log("stall: %d beats, %d draw rounds", beats, draws);
+	}
+	Heartbeat(frame);
+	Log("stalled %.1f s in frame %d (%s the draws)%s%s%s%s", O.stallMs / 1000.0, frame, after ? "after" : "before", O.stallBeat ? " beat" : "",
+	    O.stallDraw ? " draw" : "", O.stallOther ? " other-chain" : "", O.stallIni[0] ? " ini" : "");
+}
+
 static void Classify(const uint8_t* row, int firstCell, char* out)
 {
 	for (int i = 0; i < 12; ++i)
@@ -534,6 +611,8 @@ static ID3D11RenderTargetView* g_mRtv;
 static ID3D11Texture2D* g_mDs;
 static ID3D11DepthStencilView* g_mDsv;
 static ID3D11Texture2D* g_mStage;
+static ID3D11Texture2D* g_sStage;              // ticket 5776: --server-draw: the model target after the server's part
+static ID3D11BlendState* g_mHalf;   // ticket 5776: --server-draw: source x factor + target x (1 - factor)
 static std::vector<float> g_instData, g_palData;   // this frame's contents (the reader's expectation)
 static std::vector<uint8_t> g_instPad;              // ticket 0719: this frame's --map-pad bytes (after the instances)
 static ID3D11Buffer* g_bStage;                      // ticket 0719: --map-check's read-back buffer
@@ -596,7 +675,10 @@ static bool MResources()
 	// t0 (two: 256 x 256 with 3 mips, the identity is mip 2), t1 64 x 64, t2-t4 8 x 8
 	if (!MTex(0, 256, 256, 3, 1) || !MTex(1, 256, 256, 3, 2) || !MTex(2, 64, 64, 1, 3) || !MTex(3, 8, 8, 1, 4) || !MTex(4, 8, 8, 1, 5) || !MTex(5, 8, 8, 1, 6)) return false;
 	if (O.cpu && !CResources()) return false;   // ticket 4879
-	const UINT instBytes = 64u * (O.minst + kMInstLand) + (UINT)O.mapPad;   // ticket 0719: --map-pad
+	UINT instBytes = 64u * (O.minst + kMInstLand) + (UINT)O.mapPad;   // ticket 0719: --map-pad
+	UINT leadMax = 0;
+	for (const WordAt& w : O.leads) leadMax = std::max(leadMax, (UINT)w.word);
+	instBytes += leadMax;   // ticket 5776: --inst-lead
 	std::vector<uint8_t> instInit(O.mapMode == MM_NOOVER ? instBytes : 0, 0);
 	if (O.mapCheck)   // ticket 0719: one staging buffer the size of the largest checked buffer
 	{
@@ -619,6 +701,14 @@ static bool MResources()
 	if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_mDs)) || FAILED(g_dev->CreateDepthStencilView(g_mDs, nullptr, &g_mDsv))) return false;
 	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 	if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_mStage))) return false;
+	if (O.serverDraw)   // ticket 5776
+	{
+		D3D11_BLEND_DESC bl = {};
+		D3D11_RENDER_TARGET_BLEND_DESC& t = bl.RenderTarget[0];
+		t.BlendEnable = TRUE; t.BlendOp = t.BlendOpAlpha = D3D11_BLEND_OP_ADD; t.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		t.SrcBlend = t.SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR; t.DestBlend = t.DestBlendAlpha = D3D11_BLEND_INV_BLEND_FACTOR;
+		if (FAILED(g_dev->CreateBlendState(&bl, &g_mHalf)) || FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_sStage))) return false;
+	}
 	return true;
 }
 
@@ -640,12 +730,35 @@ static void MMap(ID3D11DeviceContext* c, ID3D11Buffer* b, const void* p, size_t 
 	else Log("Map type %d failed", (int)type);
 }
 
-// ticket 0719: the instance buffer as --map-mode writes it (the instances, then the --map-pad bytes)
+// ticket 5776: the bytes of other models' instances before the cells' in frame f (--inst-lead)
+static UINT MHide(int f)   // ticket 5774
+{
+	UINT m = 0;
+	for (const WordAt& w : O.hides) if (f >= w.frame) m = (UINT)w.word;
+	return m;
+}
+static UINT MLead(int f)
+{
+	UINT n = 0;
+	for (const WordAt& w : O.leads) if (f >= w.frame) n = (UINT)w.word;
+	return n;
+}
+
+// the instance buffer's contents in frame f: --inst-lead's bytes, the cells' instances, the --map-pad bytes
+static std::vector<uint8_t> MInstAll(int f)
+{
+	const size_t lead = MLead(f);
+	std::vector<uint8_t> all(lead + g_instData.size() * 4 + g_instPad.size());
+	for (size_t k = 0; k < lead; ++k) all[k] = (uint8_t)(f * 11 + k * 3 + 5);
+	memcpy(all.data() + lead, g_instData.data(), g_instData.size() * 4);
+	if (!g_instPad.empty()) memcpy(all.data() + lead + g_instData.size() * 4, g_instPad.data(), g_instPad.size());
+	return all;
+}
+
+// ticket 0719: the instance buffer as --map-mode writes it
 static void MInstMaps(int f)
 {
-	std::vector<uint8_t> all(g_instData.size() * 4 + g_instPad.size());
-	memcpy(all.data(), g_instData.data(), g_instData.size() * 4);
-	if (!g_instPad.empty()) memcpy(all.data() + g_instData.size() * 4, g_instPad.data(), g_instPad.size());
+	const std::vector<uint8_t> all = MInstAll(f);
 	if (O.mapMode == MM_WHOLE) MMap(g_imm, g_mInst, all.data(), all.size());
 	else if (O.mapMode == MM_NOOVER) MMap(g_imm, g_mInst, all.data(), all.size(), D3D11_MAP_WRITE_NO_OVERWRITE);
 	else
@@ -654,7 +767,6 @@ static void MInstMaps(int f)
 		MMap(g_imm, g_mInst, all.data(), h);
 		MMap(g_imm, g_mInst, all.data() + h, all.size() - h, D3D11_MAP_WRITE_NO_OVERWRITE, h);
 	}
-	(void)f;
 }
 
 // ticket 0719: --map-check: what the driver holds of [0, n) of b, against the bytes the host wrote; "ok" or "bad@<byte>"
@@ -673,9 +785,7 @@ static void MCheckOne(ID3D11Buffer* b, const void* want, UINT n, char* out, size
 
 static void MCheckBuffers(int f)
 {
-	std::vector<uint8_t> inst(g_instData.size() * 4 + g_instPad.size());
-	memcpy(inst.data(), g_instData.data(), g_instData.size() * 4);
-	if (!g_instPad.empty()) memcpy(inst.data() + g_instData.size() * 4, g_instPad.data(), g_instPad.size());
+	const std::vector<uint8_t> inst = MInstAll(f);
 	char a[32], b[32], c[32], d[32];
 	MCheckOne(g_mInst, inst.data(), (UINT)inst.size(), a, sizeof(a));
 	// ticket 5234: after the deferred list ran, a buffer it mapped holds its contents
@@ -703,8 +813,16 @@ static void MFrameMaps(int f)
 	MMap(g_imm, g_mCb1, g_cb1Data, sizeof(g_cb1Data));
 }
 
+static void MBlend(ID3D11DeviceContext* c, bool on)
+{
+	if (!O.serverDraw) return;
+	const float half[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+	c->OMSetBlendState(on ? g_mHalf : nullptr, half, 0xFFFFFFFFu);
+}
+
 static void MDrawCells(ID3D11DeviceContext* c, int firstCell, int f, int ctxIdx)
 {
+	MBlend(c, true);
 	if (O.mapDef && ctxIdx == 1)   // ticket 0719: the deferred context's own WRITE_DISCARD maps (this frame's contents; not with --defer-early)
 	{
 		MMap(c, g_mIds, g_idsData, sizeof(g_idsData));
@@ -723,6 +841,7 @@ static void MDrawCells(ID3D11DeviceContext* c, int firstCell, int f, int ctxIdx)
 	for (int i = 0; i < kMCells; ++i)
 	{
 		const MCell& k = kMCellsT[i];
+		if ((MHide(f) >> (ctxIdx * kMCells + i)) & 1u) continue;   // ticket 5774
 		c->OMSetRenderTargets(1, &g_mRtv, k.dsv ? g_mDsv : nullptr);
 		D3D11_VIEWPORT vp = { (float)((firstCell + i) * kCellPx), 0, (float)kCellPx, (float)kCellPx, 0, 1 };
 		c->RSSetViewports(1, &vp);
@@ -747,13 +866,14 @@ static void MDrawCells(ID3D11DeviceContext* c, int firstCell, int f, int ctxIdx)
 			c->DrawIndexedInstanced(3, i == 3 ? 1 : 2, 1, 0, 0);
 			continue;
 		}
-		const UINT stride1 = 64, off1 = k.cls == MC_BLOCK ? 0u : 64u * O.minst;
+		const UINT stride1 = 64, off1 = MLead(f) + (k.cls == MC_BLOCK ? 0u : 64u * O.minst);   // ticket 5776: the lead
 		c->IASetVertexBuffers(1, 1, &g_mInst, &stride1, &off1);
 		c->DrawIndexedInstanced(3, k.cls == MC_BLOCK ? O.minst : kMInstLand, 1, 0, 0);
 	}
 	ID3D11Buffer* nb[2] = {};
 	const UINT z[2] = {};
 	c->IASetVertexBuffers(0, 2, nb, z, z);
+	MBlend(c, false);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -915,17 +1035,108 @@ static bool MBbWorker(int f)
 	return true;
 }
 
-static void MClassify(const uint8_t* row, int firstCell, char* out)
+static void MClassify(const uint8_t* row, int firstCell, int f, char* out)
 {
 	for (int i = 0; i < kMCells; ++i)
 	{
 		const uint8_t* p = row + ((firstCell + i) * kCellPx + kCellPx / 4) * 4;
 		float c[3]; Colour(MSH0 + kMCellsT[i].psM, c);
 		bool col = true;
-		for (int k = 0; k < 3; ++k) if (abs((int)p[k] - (int)(c[k] * 255.0f + 0.5f)) > 1) col = false;
+		const float one = O.serverDraw ? 0.5f : 1.0f;   // ticket 5776: one blended draw
+		for (int k = 0; k < 3; ++k) if (abs((int)p[k] - (int)(c[k] * one * 255.0f + 0.5f)) > 1) col = false;
 		out[i] = col ? 'P' : (p[0] == 0 && p[1] == 0 && p[2] == 0) ? 'D' : 'X';
+		if (((MHide(f) >> (firstCell + i)) & 1u) && out[i] == 'D') out[i] = 'H';   // ticket 5774: not submitted
 	}
 	out[kMCells] = 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Ticket 5776: --server-draw, the picture of both sides. Under exact lockstep the server draws frame P from the tap of P - 1
+// (lategame-model-flash.md): the records DROPPED or HELD there; a model it knows that the tap lacks comes from its store.
+// After the EXE's draws of frame f the host draws those cells into the same target with the same blending and the cell's
+// pixel shader (the VS is the host's "other" one, no model pair: the composite passes it). One line per frame: "X <f>
+// imm=<9 digits> def=<9 digits> fnv=<hash of the pixel row>": how often each cell was drawn by the two sides together
+// (0 a hole, 1 right, 2 twice = denser).
+// Ticket 5774: which records of the tap those are is asked of the server's own header (srv_model_r5.h), under the compositor's
+// word (VPMTAP_RULE_NEXT) or, without it, by the rules before (0788's flags, 0789's R5 by the set and the server's mode bits);
+// the store bridges a library cell for one tap that lacks it, or one that was out of view (a skinned cell is never in it).
+// ---------------------------------------------------------------------------------------------------------------------
+struct STap
+{
+	bool have[2][kMCells]; uint8_t flags[2][kMCells]; uint8_t inSet[kMCells];   // [context][cell]: its record; the set the next frame's drops use
+	uint32_t boxFlags, setGen;
+};
+static STap g_sTap, g_sTapOld;                                    // the newest tap, and the one before it
+static bool g_sKnown[2][kMCells]; static int g_sAbsent[2][kMCells];   // the store: drawn once; taps that lacked it while in view
+static uint8_t g_sSet = 0x1F;                                     // the cells 0..4 in the set last published
+
+// the cell's key is the server's by the tap's word: some record of it (either context) without EXE_NEXT
+static bool SNamed(const STap& t, int i)
+{
+	return (t.have[0][i] && srvmodels::ServerDrawsNext(t.flags[0][i])) || (t.have[1][i] && srvmodels::ServerDrawsNext(t.flags[1][i]));
+}
+
+static bool SDraws(const STap& t, bool next, int f, int d, int i)
+{
+	const bool rule = srvmodels::TapRule(t.boxFlags, next);
+	const uint32_t own = Mode() ? Mode()->word : 0u;   // the server's own mode bits now
+	const bool owned = t.setGen && (t.inSet[i]) && (own & kMCellsT[i].setBits);
+	if (t.have[d][i])
+	{
+		const uint8_t fl = t.flags[d][i];
+		if (rule) return srvmodels::ServerDrawsNext(fl);
+		return (fl & (VPMTAP_DRAW_DROPPED | VPMTAP_DRAW_HELD)) || (owned && !(fl & VPMTAP_DRAW_UNHASHED) && !srvmodels::R5LeavesToExe(fl, false));
+	}
+	if (!g_sKnown[d][i] || kMCellsT[i].cls == MC_SKIN || ((MHide(f) >> (d * kMCells + i)) & 1u)) return false;
+	return rule ? SNamed(t, i) : owned;
+}
+
+static void MServerDraw(int f)
+{
+	const bool lag = std::find(O.lags.begin(), O.lags.end(), f) != O.lags.end();
+	const STap& t = lag ? g_sTapOld : g_sTap;
+	MBlend(g_imm, true);
+	g_imm->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	g_imm->IASetInputLayout(nullptr);
+	g_imm->OMSetRenderTargets(1, &g_mRtv, nullptr);
+	g_imm->VSSetShader(g_vsObj[12], nullptr, 0);
+	for (int d = 0; d < 2; ++d)
+		for (int i = 0; i < kMCells; ++i)
+		{
+			if (!SDraws(t, !lag, f, d, i)) continue;
+			if (t.have[d][i]) g_sKnown[d][i] = true;
+			D3D11_VIEWPORT vp = { (float)((d * kMCells + i) * kCellPx), 0, (float)kCellPx, (float)kCellPx, 0, 1 };
+			g_imm->RSSetViewports(1, &vp);
+			g_imm->PSSetShader(g_psObj[MSH0 + kMCellsT[i].psM], nullptr, 0);
+			g_imm->Draw(3, 0);
+		}
+	MBlend(g_imm, false);
+	g_imm->CopyResource(g_sStage, g_mRt);
+}
+
+static void MServerCount(int f)
+{
+	D3D11_MAPPED_SUBRESOURCE m;
+	if (FAILED(g_imm->Map(g_sStage, 0, D3D11_MAP_READ, 0, &m))) { Log("Map (server's part) failed"); return; }
+	const uint8_t* row = (const uint8_t*)m.pData + (size_t)m.RowPitch * (kCellPx / 2);
+	char n[2][16] = {};
+	for (int d = 0; d < 2; ++d)
+		for (int i = 0; i < kMCells; ++i)
+		{
+			const uint8_t* p = row + ((d * kMCells + i) * kCellPx + kCellPx / 4) * 4;
+			float c[3]; Colour(MSH0 + kMCellsT[i].psM, c);
+			n[d][i] = '?';
+			for (int q = 0; q < 3; ++q)
+			{
+				const float part = q == 0 ? 0.0f : q == 1 ? 0.5f : 0.75f;
+				bool eq = true;
+				for (int k = 0; k < 3; ++k) if (abs((int)p[k] - (int)(c[k] * part * 255.0f + 0.5f)) > 1) eq = false;
+				if (eq) n[d][i] = (char)('0' + q);
+			}
+		}
+	const uint64_t fnv = VPModelHash64(row, (size_t)kMCells * 2 * kCellPx * 4);
+	g_imm->Unmap(g_sStage, 0);
+	Log("X %d imm=%s def=%s fnv=%016llx rule=%d", f, n[0], n[1], (unsigned long long)fnv, (g_sTap.boxFlags & VPMTAP_RULE_NEXT) ? 1 : 0);   // rule: this frame's tap (ticket 5774)
 }
 
 static uint32_t ServerPid() { return GetCurrentProcessId(); }
@@ -965,6 +1176,31 @@ static bool MMakeSet()
 	return true;
 }
 
+// ticket 5774: --set-keys: the set again with the cells of `mask` only, a new generation
+static void SPublish(int f, uint8_t mask)
+{
+	if (!g_mset || (g_sSet == mask && g_msetGen > 1)) return;
+	VPModelSetKey* keys = (VPModelSetKey*)((uint8_t*)g_mset + 64);
+	uint32_t nk = 0;
+	g_mset->seq++;
+	for (int i = 0; i < 5; ++i)
+	{
+		if (!((mask >> i) & 1)) continue;
+		VPModelSetKey& k = keys[nk++];
+		memset(&k, 0, sizeof(k));
+		MKey(i, k.key);
+		k.bits = kMCellsT[i].setBits;
+		k.cls = VPMODEL_CLASS_NONE;
+	}
+	g_msetGen++;
+	g_mset->generation = g_msetGen;
+	g_mset->keyCount = nk;
+	g_mset->fnv1a64 = VPModelHash64(keys, (size_t)nk * sizeof(VPModelSetKey));
+	g_mset->seq++;
+	g_sSet = mask;
+	Log("set keys 0x%X published in generation %u at frame %d (%u keys)", mask, g_msetGen, f, nk);
+}
+
 // the control block (the compositor's): open it once it exists, write wantBits and setGeneration
 static void MControl(int f)
 {
@@ -977,6 +1213,7 @@ static void MControl(int f)
 		if (!g_mctl) return;
 		Log("model control open at frame %d: magic %08X slots %u slot %u bytes", f, g_mctl->magic, g_mctl->slots, g_mctl->slotBytes);
 	}
+	for (const WordAt& w : O.setKeys) if (w.frame == f) SPublish(f, (uint8_t)w.word);   // ticket 5774
 	g_mctl->wantBits = O.want;
 	if (O.mset != MSET_NONE && f >= O.setAt && g_mctl->setGeneration != g_msetGen)
 	{
@@ -1199,10 +1436,13 @@ static uint32_t g_mHeldRecs;   // ticket 0788: HELD records of the last tap read
 // line), so two runs of the same scene under different composite keys can be compared frame by frame
 static uint64_t g_mFnv;
 static uint32_t g_mBytes, g_mRows, g_mConsts, g_mTargets;
+static uint32_t g_mLatched, g_mCleared;   // ticket 5728: the last tap's latchedBits and the classes marked cleared (the "L" line)
+static uint32_t g_mBoxFlags;   // ticket 5979: and its whole boxFlags word
 static void MReadTap(int f, const char* imm, const char* def, char* res, size_t resN, uint64_t& seqOut, uint32_t& ndOut, uint32_t& ndropOut)
 {
 	seqOut = 0; ndOut = ndropOut = 0; g_mHeldRecs = 0;
 	g_mFnv = 0; g_mBytes = g_mRows = g_mConsts = g_mTargets = 0;
+	g_mLatched = g_mCleared = g_mBoxFlags = 0;
 	_snprintf_s(res, resN, _TRUNCATE, "noctl");
 	if (!g_mctl) return;
 	const uint32_t s0 = g_mctl->seq;
@@ -1225,6 +1465,8 @@ static void MReadTap(int f, const char* imm, const char* def, char* res, size_t 
 	const VPModelTapFrame* fr = (const VPModelTapFrame*)img.data();
 	if (fr->magic != VPSHELL_MODELTAP_MAGIC || fr->version != VPSHELL_MODELTAP_VERSION || fr->frameSeq != seq || fr->imageBytes != bytes) { _snprintf_s(res, resN, _TRUNCATE, "header"); return; }
 	if (VPModelHash64(img.data() + fr->headerBytes, bytes - fr->headerBytes) != fnv || fr->fnv1a64 != fnv) { _snprintf_s(res, resN, _TRUNCATE, "hash"); return; }
+	g_mLatched = fr->latchedBits; g_mCleared = VPMTAP_LATCH_CLEARED(fr->boxFlags);
+	g_mBoxFlags = fr->boxFlags;
 	g_mFnv = fnv; g_mBytes = bytes; g_mRows = fr->rowCount; g_mConsts = fr->constCount; g_mTargets = fr->targetCount;   // ticket 0876 step 2
 	if ((uint64_t)fr->drawOffset + (uint64_t)fr->drawCount * sizeof(VPModelTapDraw) > bytes || (uint64_t)fr->rowOffset + (uint64_t)fr->rowCount * 16 > bytes ||
 	    (uint64_t)fr->constOffset + (uint64_t)fr->constCount * 16 > bytes || (uint64_t)fr->targetOffset + (uint64_t)fr->targetCount * 32 > bytes)
@@ -1238,6 +1480,31 @@ static void MReadTap(int f, const char* imm, const char* def, char* res, size_t 
 	for (int i = 0; i < kMCells; ++i) wantDrops += (imm[i] == 'D') + (def[i] == 'D');
 	if (O.cpu) wantDrops += (g_cCells[0] == 'D') + (g_cCells[1] == 'D');   // ticket 4879
 	uint32_t ndrop = 0;
+	if (O.serverDraw)   // ticket 5776: what the server draws in the next frame
+	{
+		g_sTapOld = g_sTap;
+		memset(&g_sTap, 0, sizeof(g_sTap));
+		g_sTap.boxFlags = fr->boxFlags; g_sTap.setGen = fr->setGeneration;
+		for (int i = 0; i < kMCells; ++i) g_sTap.inSet[i] = i < 5 && ((g_sSet >> i) & 1);
+		for (uint32_t r = 0; r < fr->drawCount; ++r)
+			for (int i = 0; i < kMCells; ++i)
+			{
+				VPModelKey want; MKey(i, want);
+				if (memcmp(&want, &d[r].key, sizeof(want))) continue;
+				const int ctx = (d[r].flags & VPMTAP_DRAW_DEFERRED) ? 1 : 0;
+				g_sTap.have[ctx][i] = true; g_sTap.flags[ctx][i] = d[r].flags;
+				break;
+			}
+		for (int c = 0; c < 2; ++c)
+			for (int i = 0; i < kMCells; ++i)
+			{
+				if (g_sTap.have[c][i]) g_sAbsent[c][i] = 0;
+				else if (!((MHide(f) >> (c * kMCells + i)) & 1u) && ++g_sAbsent[c][i] >= 2) g_sKnown[c][i] = false;   // R3
+				// a cell dropped without a record (a lost one) is right only when the tap before named its key as the server's
+				const char* cells = c ? def : imm;
+				if (cells[i] == 'D' && !g_sTap.have[c][i] && srvmodels::TapRule(g_sTapOld.boxFlags, true) && SNamed(g_sTapOld, i)) --wantDrops;
+			}
+	}
 	for (uint32_t r = 0; r < fr->drawCount; ++r)
 	{
 		const VPModelTapDraw& x = d[r];
@@ -1595,6 +1862,17 @@ static int Run()
 	}
 	// ticket 4874: --early creates the model meshes and textures before the composite is loaded: not in its creation table (the read-back finds them)
 	if (O.models && O.early && !MResources()) { Log("model resources failed"); return 4; }
+	if (O.stallOther)   // ticket 5889: the second swap chain, before the composite is loaded (no factory hook sees its creation)
+	{
+		HWND wnd2 = CreateWindowExW(0, wc.lpszClassName, L"unit_filter_host 2", WS_OVERLAPPEDWINDOW, 0, 120, 128, 64, nullptr, nullptr, wc.hInstance, nullptr);
+		ShowWindow(wnd2, SW_SHOWNOACTIVATE);
+		DXGI_SWAP_CHAIN_DESC sd2 = sd;
+		sd2.BufferDesc.Width = 64; sd2.BufferDesc.Height = 16; sd2.OutputWindow = wnd2;
+		ID3D11Device* dev2 = nullptr; ID3D11DeviceContext* imm2 = nullptr;
+		if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd2, &g_sc2, &dev2, nullptr, &imm2)))
+			{ Log("--stall-other-chain: the second device failed"); return 4; }
+		Log("second swap chain %p (window %p)", g_sc2, wnd2);
+	}
 	HMODULE dll = LoadLibraryW(O.dll);
 	if (!dll) { Log("LoadLibrary(%ls) failed %u", O.dll, GetLastError()); return 6; }
 	Log("loaded %ls", O.dll);
@@ -1638,6 +1916,8 @@ static int Run()
 	{
 		Heartbeat(f);
 		ApplyWords(f, false);
+		for (int at : O.mapAt) if (at == f && g_hdr) VPSHELL_CAMERA(g_hdr)->gridSeq++;   // ticket 5987
+		Stall(f, false);   // ticket 5728
 		const float black[4] = { 0, 0, 0, 0 };
 		g_imm->ClearRenderTargetView(g_rtv, black);
 		if (O.models)   // ticket 4874: the model scene's immediate part (its deferred part follows the units' deferred cells)
@@ -1681,7 +1961,9 @@ static int Run()
 		if (O.models && O.mapCheck) MCheckBuffers(f);   // ticket 0719
 		g_imm->CopyResource(g_stage, g_rt);
 		if (O.models) g_imm->CopyResource(g_mStage, g_mRt);
+		if (O.models && O.serverDraw) MServerDraw(f);   // ticket 5776
 		if (O.models && O.cpu) g_imm->CopyResource(g_cStage, g_cRt);
+		Stall(f, true);   // ticket 5728
 		g_sc->Present(0, 0);
 		if (pubWait) pubWait();   // ticket 0876
 		if (O.models && O.cpu) CClassify();
@@ -1702,15 +1984,17 @@ static int Run()
 			if (FAILED(g_imm->Map(g_mStage, 0, D3D11_MAP_READ, 0, &mm))) { Log("Map (models) failed"); return 4; }
 			const uint8_t* mrow = (const uint8_t*)mm.pData + (size_t)mm.RowPitch * (kCellPx / 2);
 			char mi[16], mdf[16];
-			MClassify(mrow, 0, mi);
-			MClassify(mrow, kMCells, mdf);
+			MClassify(mrow, 0, f, mi);
+			MClassify(mrow, kMCells, f, mdf);
 			g_imm->Unmap(g_mStage, 0);
 			char res[160]; uint64_t seq; uint32_t nd, ndrop;
 			MReadTap(f, mi, mdf, res, sizeof(res), seq, nd, ndrop);
 			Log("M %d imm=%s def=%s fs2=0x%X dc=%u dl=%u pc=%u pl=%u seq=%llu nd=%u ndrop=%u check=%s", f, mi, mdf, md ? VPMODE_FILTERSTATE2(md) : 0,
 				md ? VPMODE_DROPPED_CITIES(md) : 0, md ? VPMODE_DROPPED_LANDMARKS(md) : 0, md ? VPMODE_PASSEDSET_CITIES(md) : 0, md ? VPMODE_PASSEDSET_LANDMARKS(md) : 0,
 				(unsigned long long)seq, nd, ndrop, res);
+			if (O.serverDraw) MServerCount(f);   // ticket 5776
 			Log("H %d nheld=%u", f, g_mHeldRecs);   // ticket 0788
+			Log("L %d latched=0x%X cleared=0x%X box=0x%X", f, g_mLatched, g_mCleared, g_mBoxFlags);   // tickets 5728, 5979
 			Log("K %d fnv=%016llx bytes=%u rows=%u consts=%u targets=%u", f, (unsigned long long)g_mFnv, g_mBytes, g_mRows, g_mConsts, g_mTargets);   // ticket 0876 step 2
 			if (O.cpu)   // ticket 4879: the server's part for the CPU-built cells
 			{
@@ -2006,6 +2290,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--set-at")) { O.setAt = _wtoi(v); ++i; }
 		else if (!wcscmp(a, L"--early")) O.early = true;
 		else if (!wcscmp(a, L"--write-at")) { O.writeAt = _wtoi(v); ++i; }
+		else if (!wcscmp(a, L"--stall"))   // ticket 5728
+		{
+			O.stallAt = _wtoi(v); ++i;
+			const wchar_t* c = wcschr(v, L':');
+			if (!c || (wcscmp(c, L":before") && wcscmp(c, L":after"))) return 2;
+			O.stallAfter = !wcscmp(c, L":after");
+		}
+		else if (!wcscmp(a, L"--stall-ms")) { O.stallMs = _wtoi(v); ++i; if (O.stallMs < 100 || O.stallMs > 60000) return 2; }   // ticket 5889
+		else if (!wcscmp(a, L"--stall-beat")) O.stallBeat = true;
+		else if (!wcscmp(a, L"--stall-draw")) O.stallDraw = true;
+		else if (!wcscmp(a, L"--stall-other-chain")) O.stallOther = true;
+		else if (!wcscmp(a, L"--stall-ini")) { wcsncpy_s(O.stallIni, v, _TRUNCATE); ++i; if (!wcschr(O.stallIni, L'=')) return 2; }
 		else if (!wcscmp(a, L"--cpu")) O.cpu = true;
 		else if (!wcscmp(a, L"--cpu-set")) { O.cpuSet = pick(kCpuSetNames, CS_COUNT); ++i; if (O.cpuSet < 0) return 2; }
 		else if (!wcscmp(a, L"--cpu-stop")) { O.cpuStop = _wtoi(v); ++i; if (O.cpuStop < 0) return 2; }
@@ -2024,6 +2320,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--race")) { O.race = _wtoi(v); ++i; if (O.race < 1 || O.race > 100000) return 2; }   // ticket 5221
 		else if (!wcscmp(a, L"--bb-worker")) { O.bbWorker = _wtoi(v); ++i; if (O.bbWorker < 1 || O.bbWorker > 100000) return 2; }   // ticket 5246
 		else if (!wcscmp(a, L"--map-check")) O.mapCheck = true;
+		else if (!wcscmp(a, L"--server-draw")) O.serverDraw = true;   // ticket 5776
+		else if (!wcscmp(a, L"--server-lag")) { O.lags.push_back(_wtoi(v)); ++i; }   // ticket 5774
+		else if (!wcscmp(a, L"--map-at")) { O.mapAt.push_back(_wtoi(v)); ++i; }   // ticket 5987
+		else if (!wcscmp(a, L"--hide") || !wcscmp(a, L"--set-keys"))   // ticket 5774
+		{
+			WordAt w = {};
+			wchar_t* e = nullptr;
+			w.frame = (int)wcstol(v, &e, 10);
+			if (!e || *e != L':') return 2;
+			w.word = (uint32_t)wcstoul(e + 1, nullptr, 0);
+			(a[2] == L'h' ? O.hides : O.setKeys).push_back(w);
+			++i;
+		}
+		else if (!wcscmp(a, L"--inst-lead"))   // ticket 5776
+		{
+			WordAt w = {}; const wchar_t* c = wcschr(v, L':'); ++i;
+			w.frame = _wtoi(v); w.word = c ? (uint32_t)_wtoi(c + 1) : 1u;
+			if (w.word % 64 || w.word > (1u << 22)) return 2;
+			O.leads.push_back(w);
+		}
 		else if (!wcscmp(a, L"--tailread")) { O.tailRead = _wtoi(v); ++i; if (O.tailRead < 1 || O.tailRead > 100000) return 2; }
 		else if (!wcscmp(a, L"--directread")) { O.directRead = _wtoi(v); ++i; if (O.directRead < 1 || O.directRead > 100000) return 2; }
 		else if (!wcscmp(a, L"--tr-adapter")) { O.trAdapter = _wtoi(v); ++i; if (O.trAdapter < 0 || O.trAdapter > 15) return 2; }

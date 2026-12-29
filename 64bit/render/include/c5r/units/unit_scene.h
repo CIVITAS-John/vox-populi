@@ -46,6 +46,8 @@ struct UnitInput {
                                   // the .c5units file (set by the server's unit extras each frame)
     int8_t facing = 0;           // DirectionTypes 0..5; yaw = 150 - 60 * facing degrees. -1..7 in the .c5units file
                                   // (issue 4464): 6, 7 (the fork's NO_DIRECTION) and -1 give 1 rad (facingYaw)
+    bool has_yaw = false;         // 5591: true: the unit stands at `yaw` (radians), `facing` being the nearest of the six
+    float yaw = 0;                // (a side its fight left between two facings). Not in the .c5units file, as foot_radius
     uint32_t formation_seed = 0;  // the EXE's art record index (unit-formations.md 12.1)
     int16_t damage = 0, max_hp = 100;
     int16_t alive = -1;           // -1 = from damage (0x4B4B80 rule); else the number of living figures

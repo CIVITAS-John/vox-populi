@@ -612,6 +612,54 @@ is refused; a pin commit that changes a kept file is refused. On the real commit
 one finds 22a12e2bc in 0.2 s, and with the workflow left out nothing (100 commits, 8.9 s). Evidence:
 `tools/export/evidence/5408/` (`acceptance.txt`, `real_pin_search.py`). Not verified: a whole package run on the fork.
 
+### 9.10 A pin that does not grow from the last export's pin: the linearised export line (ticket 5569, beta 9, 2026-12-15)
+
+**Why `[C, L 2026-12-15 21:3x EST]`.** Beta 9's DLL is VP64 `x64-0.1b9d-pins` **cd49e5a20** (= `x64-0.1b9c-pins`
+0ad1ec653 + the two 5504 picks), grown from beta 8's pin 22a12e2bc. The last public export is 0.1b8h2's (VP64 `master`
+b3539b0f8, PR 91's merge), whose DLL part is **b13925c16** (`x64-0.1b8h2-pins`), also grown from 22a12e2bc. The six
+0.1b8h1/h2 fixes are on both lines as different commits with equal patches, so no commit on cd49e5a20's first-parent
+line has the last export's tree outside `64bit/` (not even without the kept paths): `package.py` refuses (exit 2, "the
+pin does not grow from the last export's pin"), `--dll-since 22a12e2bc` is refused for the same reason, and
+`--squash-dll` loses the authors (D346) and with kept paths refuses as well (9.9). The MC's choice (#44442 on 0136):
+a LOCAL fork branch that grows from b13925c16 and ends in cd49e5a20's exact tree; then `package.py --dll-branch` finds
+b13925c16 itself and lays the commits one by one with their authors. The DLL is not rebuilt: the public source is byte
+for byte the tree the shipped DLL was built from.
+
+**How `[L]`.** `tools/release/evidence/5569/export/line_5569e.py` in an own `--shared` fork clone
+(`C:/c5-64bit-work/5569/export/fork`, `clone_5569e.sh`: `fork_identity.py set`, push URL `DISABLED` on every remote):
+for each commit of cd49e5a20's first-parent line after 22a12e2bc (32, no merges; a merge would be expanded into the
+commits it brings, topo order), skip it when its `git patch-id --stable` equals one of b13925c16's six commits after
+22a12e2bc, else re-pick it onto the line by `git merge-tree --write-tree --merge-base <C^>` + `git commit-tree` (5381's
+method: no worktree), author name, e-mail and date from the commit object (`@<epoch> <tz>`), the message the object's
+bytes, committer the clone's handle identity. **Result:** branch **`x64-0.1b9d-export-line` = 7d8e8d6cd**
+(local only, never pushed until the release push, D150): 26 re-picked (each patch id equal to its source's, each
+message byte-identical, 0 cherry-pick lines, no conflict), 6 skipped (each equal to one b13925c16-side commit: 3dfb2a595
+= b13925c16, a865f2258 = a5e46625f, b024c9acc = 5ae197425, 03a6577f2 = ca0287b6a, 330c0ba49 = 7f9718bf3, b71297a3a =
+0364c5b38; every b13925c16-side commit matched once). **Acceptance: `git diff 7d8e8d6cd cd49e5a20` EMPTY over the whole
+tree** (both trees cd9edc7b8e75). Authors kept: the handle 11, John Chen 9 (two e-mail addresses, as upstream has them),
+JohnsterID 5, Daniel 1; committer the handle on all 26. Privacy scan of the 26 messages and identities (`accept_5569e.sh`,
+the owner-name pattern built at run time): clean; the only e-mail addresses are the authors' own and two
+`Co-authored-by` trailers already public on `x64-0.1b9d-pins`; `fork_identity.py check` clean. Every hash:
+`tools/release/evidence/5569/export/acceptance.txt`, `line.log`.
+
+**The dry check `[L]`.** `package.py` has no `--dry-run`; `dry_5569e.py` calls its own functions in `_main`'s order
+(tip_entries, find_since / find_since_kept against the last export's and the tip's trees, pin_commits, pin_owns_kept,
+lay_over), read only. With the FOUR paths 0.1b8h2 kept (9.9's three `.github` files AND the root `README.md`, VP64 PR
+75; `server/evidence/5567/release/package.sh`) it finds b13925c16 itself and plans the 26 commits with their authors
+(`dry4.log`); with 9.9's three alone it finds nothing (`dry.log`): name `--keep-tip-outside README.md` too. The fork's
+`master` moved past the last export: 82696ad08 (lure moderation: no label, D413) and its merge 69b91ca87 (PR 86), whose
+tree differs from b3539b0f8's in `.github/workflows/lure-moderation.yml` alone, a kept path. The arguments for the real
+package (impl-5569a's item 8): `--fork-clone C:/c5-64bit-work/5569/export/fork --dll-branch x64-0.1b9d-export-line
+--last-export b3539b0f8 --keep-tip-outside .github/ISSUE_TEMPLATE/bug_report_v5.yml --keep-tip-outside
+.github/ISSUE_TEMPLATE/config.yml --keep-tip-outside .github/workflows/lure-moderation.yml --keep-tip-outside README.md`
+plus 0.1b8h2's other options (`--public-tip master --lockstep x64` with local `master`/`x64` at the fork's, or the
+clone's own `origin/*`), never `--squash-dll`, never `--fetch` of the DLL branch (it exists only in that clone).
+
+**When to do it again.** Whenever a release pin grows from an older pin than the last export's (a hotfix line released
+in between): the same script with the three commit ids changed. Not verified: the real package run and its sync check
+(impl-5569a), and how `sync_check.py` treats the merge 69b91ca87 (second parent 82696ad08 not ours, first-parent change
+in a kept path only).
+
 ## 10. pr-dll rebuilt with hotfix 2's code (ticket 0885, D311/D313/D314, 2026-11-28)
 
 The owner (D311): pr-dll is updated with hotfix 2's code once it is on x64; the MC pushes it to the fork at the owner's

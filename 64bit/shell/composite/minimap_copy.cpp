@@ -4,6 +4,7 @@
 // minimap-server.md 1.5. Nothing of the EXE is in this file but the view table pattern's few bytes, the same row
 // overlay_tap.cpp, shadow_tap.cpp and fow_models.cpp check (D83).
 #include "minimap_copy.h"
+#include "log_lines.h"   // ticket 5949: how many lines each part may write
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -291,19 +292,19 @@ static uint32_t g_loadGen;             // its load generation
 static bool g_haveTarget;
 static MinimapProbeStats g_st;
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "minimap_probe", 400 };
 static double g_qpcMs;
 static int64_t g_lastCopyLogQpc;
 static uint64_t g_copiesAtLog;
 
-#define MLOG(...) do { if (g_log && g_logs < 400) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define MLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
 
 static void Loud(const char* fmt, ...)
 {
 	char b[600];
 	va_list a; va_start(a, fmt); _vsnprintf_s(b, sizeof(b), _TRUNCATE, fmt, a); va_end(a);
 	g_st.loudLines++;
-	MLOG("minimap_probe: LOUD: %s", b);
+	g_lines.Loud(g_log, (double)GetTickCount64(), "minimap_probe: LOUD: %s", b);
 }
 
 static void DropTarget()
@@ -563,6 +564,7 @@ void MinimapProbe_OnPresent(const MinimapProbeEnv& env)
 
 void MinimapProbe_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	if (!g_t.tex && !g_pattern && !g_refs.dev) return;
 	MLOG("minimap_probe: target and pattern released (%s); the next Present resolves the current block again", why ? why : "");
 	DropAll();
@@ -605,20 +607,19 @@ struct MmsState
 	bool lastCopyOk;
 	MinimapServerStats st;
 	void (*log)(const char*, ...);
-	uint32_t logs;
+	vplines::ModuleLog lines = { "minimap_server", 300 };
 	double msPerTick;
 };
 MmsState g_ms;
 
-#define MSLOG(...) do { if (g_ms.log && g_ms.logs < 300) { g_ms.logs++; g_ms.log(__VA_ARGS__); } } while (0)
+#define MSLOG(...) do { if (g_ms.lines.Ordinary(g_ms.log)) g_ms.log(__VA_ARGS__); } while (0)
 
 void MsLoud(const char* fmt, ...)
 {
-	if (g_ms.st.loudLines >= (uint32_t)kMmsLoudMax) return;
 	g_ms.st.loudLines++;
 	char b[600];
 	va_list a; va_start(a, fmt); _vsnprintf_s(b, sizeof(b), _TRUNCATE, fmt, a); va_end(a);
-	MSLOG("minimap_server: LOUD: %s%s", b, g_ms.st.loudLines == (uint32_t)kMmsLoudMax ? " (the last LOUD line of this part)" : "");
+	g_ms.lines.Loud(g_ms.log, (double)GetTickCount64(), "minimap_server: LOUD: %s", b);
 }
 
 void MsCloseSources()
@@ -900,10 +901,14 @@ void MsWork(const MinimapServerEnv& env)
 	ServerPart s;
 	memset(&s, 0, sizeof(s));
 	const bool haveServer = MsReadServer(L, &s) && s.pid != 0;
-	if (!haveServer || s.state != VPMMS_PUBLISHING)
+	// Ticket 5729: boxState OFF = the proxy gave the minimap back to the EXE (the option switched off in a running game, or
+	// the box refused). The server's newest picture may still be there for some frames: it is not copied over the EXE's own.
+	const bool proxyOff = L->boxState == VPMMBOX_OFF;
+	if (!haveServer || s.state != VPMMS_PUBLISHING || proxyOff)
 	{
+		if (proxyOff && g_ms.st.copyState == VPMMC_LIVE) MSLOG("minimap_server: the game draws its own minimap again: not live");
 		// nothing to copy: the EXE draws its own minimap (the proxy keeps the bit)
-		if (g_ms.st.copyState == VPMMC_LIVE) MSLOG("minimap_server: the server stopped publishing (state %u): not live", s.state);
+		else if (g_ms.st.copyState == VPMMC_LIVE) MSLOG("minimap_server: the server stopped publishing (state %u): not live", s.state);
 		if (g_ms.st.copyState != VPMMC_NONE) MsPublish(L, VPMMC_NONE, s);
 		g_ms.st.copyState = VPMMC_NONE;
 		return;
@@ -1033,6 +1038,7 @@ void MinimapServer_OnPresent(const MinimapServerEnv& env)
 
 void MinimapServer_Shutdown(const char* why)
 {
+	g_ms.lines.End(g_ms.log);
 	if (!g_ms.t.tex && !g_ms.src[0] && !g_ms.refs.dev) return;
 	MSLOG("minimap_server: target and the server's textures released (%s); the next Present opens and resolves again", why ? why : "");
 	MsDropTarget();

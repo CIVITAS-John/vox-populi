@@ -1,11 +1,12 @@
 {
- "kWireProtocol": 2,
- "sha256": "0abf9e1b716823263128f7a3339b10767fa9dbe3cf59191cb7f13658e2bf4c53",
+ "kWireProtocol": 4,
+ "sha256": "90a3d679f1376f7df102b239c67a9e4e41f695780b82cc3d1170cd4b4bc92234",
  "files": [
   "proxy/include/vp_wire.h",
   "proxy/include/vp_stream_push.h",
   "proxy/include/vp_luaraise.h",
   "proxy/include/vp_dbfp.h",
-  "proxy/gen/gen_runtime.py"
+  "proxy/gen/gen_runtime.py",
+  "proxy/include/vp_lualean.h"
  ]
 }

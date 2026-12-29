@@ -238,6 +238,11 @@ class RawFile {
 public:
     // Decompresses every section and indexes the fix-ups. strings may be null (files with inline strings).
     bool load(const uint8_t* data, size_t size, const StringDatabase* strings, Error* err);
+    // Drops what the readers learnt since load() (type records, also one left half built by a refusal, unresolved
+    // strings, the walk's marks) and starts the read budget again: the next reader finds what a second load() of the
+    // same bytes would give it (ticket 5948). Objects, arrays and types taken from the file before are invalid.
+    void as_loaded();
+    static uint64_t loads();   // load() calls of this process, for the tests that count them
     const Header& header() const { return h_; }
     const Bytes& section(uint32_t i) const { return sec_[i]; }
     uint32_t section_count() const { return (uint32_t)sec_.size(); }
@@ -421,7 +426,11 @@ struct FileInfo {
     uint32_t unresolved_strings = 0;
 };
 
-bool read_gr2(const uint8_t* data, size_t size, const StringDatabase* strings, FileInfo& out, Error* err);
+// keep (ticket 5948): takes the loaded file, as_loaded(), for a second reader of the same bytes, so that they are
+// decompressed once; also when the read itself is refused (the read budget among the reasons). It is left empty
+// (section_count() 0) when the bytes do not load. It refers to strings, never to data.
+bool read_gr2(const uint8_t* data, size_t size, const StringDatabase* strings, FileInfo& out, Error* err,
+              RawFile* keep = nullptr);
 
 // ---------------------------------------------------------------------------------------------- layer 5
 struct GeometryReport {

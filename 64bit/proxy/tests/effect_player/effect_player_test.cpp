@@ -415,7 +415,7 @@ void CaseWatchdogAndCap()
 	Frame(1);
 	int f = 1;
 	// 7002 keeps moving every 30 frames; 7001 sends nothing
-	while (g_now < 1000 + kSilentMs + 200)
+	while (g_now < 1000 + ProxyFightBounds::kLostFightMs + 200)
 	{
 		++f;
 		if (f % 30 == 0) Move(f, 7002, busy, (float)f, 8);
@@ -424,7 +424,7 @@ void CaseWatchdogAndCap()
 	EQ(Test::WatchdogStops(), 1, "watchdog: the silent fight's lasting effect is stopped after 22 s");
 	EQ(Test::LiveEffects(), 1, "watchdog: the fight that keeps sending is left alone");
 	Check(g_loud >= 1, "watchdog: LOUD");
-	while (g_now < 1000 + kLastingCapMs + 200)
+	while (g_now < 1000 + ProxyFightBounds::kLastingFightMs + 200)
 	{
 		++f;
 		if (f % 30 == 0) Move(f, 7002, busy, (float)f, 8);
@@ -453,7 +453,7 @@ void CaseVictoryTail()
 	EQ(Test::Posted(kPostOneShot), 1, "tail: the one-shot is posted");
 	EQ(Test::Fights(), 0, "tail: no fight entry");
 	int f = 1;
-	while (g_now < 1000 + kSilentMs + 5000)   // 27 s without a record: past the former watchdog end and 5 s more
+	while (g_now < 1000 + ProxyFightBounds::kLostFightMs + 5000)   // 27 s without a record: past the former watchdog end and 5 s more
 		Frame(++f);
 	EQ(g_loud, 0, "tail: no watchdog line");
 	EQ(Test::WatchdogStops(), 0, "tail: nothing stopped by the watchdog");
@@ -546,7 +546,7 @@ void CaseProps()
 	Check(!PropsOn(), "props: off while the server has not set propsGen");
 	VPTrigSetProps(g_sec, true);
 	int f = 1;
-	while (g_now < 1000 + 2 * kLastingCapMs + 500)   // 50 s
+	while (g_now < 1000 + 2 * ProxyFightBounds::kLastingFightMs + 500)   // 50 s
 	{
 		++f;
 		if (f % 150 == 0)   // every 5 s (33 ms frames)

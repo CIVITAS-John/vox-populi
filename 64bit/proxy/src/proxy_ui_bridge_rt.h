@@ -32,4 +32,16 @@ void RequestArrows();
 // RegisterScriptLibraries): the bridge listens to the InGame context's UIPathFinderUpdate and DisplayMovementIndicator
 // (UiBridge::ConfigurePath) with the EXE's DLL tests as its tests hook, without ui_bridge=1's other parts. Logged once.
 void RequestPath();
+// Ticket 5729: [Renderer] ServerMinimap, ServerArc, ServerPath switched in the running game (proxy_live_sinks.cpp; the
+// thread that calls ICvGame1::Update). Hands the value to the EXE's main thread, whose frame hook makes the change and logs
+// the "applied" line; the newest value counts. Returns ProxyLive::Result (2 = handed over), text = to whom.
+enum { kOverlayMinimap = 0, kOverlayArc = 1, kOverlayPath = 2 };
+int OverlayLive(int which, bool on, char* text, size_t cap);
+// Ticket 5834, for the options menu: ServerArc (kOverlayArc) or ServerPath (kOverlayPath) is on and the server cannot draw it
+// now, so the game does; it ends by itself (UiBridge::OverlayOwner::NotInEffect). Always false for the minimap. The main thread.
+bool OverlayNotInEffect(int which);
+// Ticket 5731: ServerUnits was switched on in the running game: from now on the bridge's frame hook looks for the server's word
+// that it refused the switch (shell_shared.h VPShellOverlay::refused); then a thread writes the report and ProxyLive::Refuse
+// keeps the reason and sets the option back. Any thread.
+void WatchUnitsRefused();
 }  // namespace ProxyUiBridgeRt

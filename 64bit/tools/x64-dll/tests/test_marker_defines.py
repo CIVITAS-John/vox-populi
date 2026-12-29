@@ -151,7 +151,7 @@ P5381 = ["VP64_SPEED_P3", "VP64_SPEED_P5", "VP64_SPEED_P6", "VP64_SPEED_P7", "VP
 
 def test_the_speed_packages_of_5381(tmp_path, monkeypatch):
     # ticket 5381 (beta 8's pin batch): epic 0562's P3, P5, P6, P7 and P11 go on with their marker headers after P4,
-    # in that order; PO1 rides the policy row (its code is in the policy package's files); P3's TA11 and TA17 stay off;
+    # in that order; PO1 rides the policy row (its code is in the policy package's files); P3's TA17 stays off;
     # the source of 5277's pin b2690b0e1 (eight markers) gains only PO1 (no PO1 code there) and none of the five;
     # the opt-out turns them off too
     old8 = ("VP64HiddenEmbark.h", "VP64SpeedDanger.h", "VP64DeferAIDiplomacy.h", "VP64SpeedSmallHeap.h",
@@ -238,3 +238,36 @@ def test_build_as_pin_runs_build_py_with_the_opt_out(monkeypatch, tmp_path):
     monkeypatch.setattr(bap, "make_resolver", lambda c, d: (lambda *a, **k: None))
     assert bap.main(["--commit", "a" * 40, "--describe", "pin", "--", "--src", str(tmp_path)]) == 0
     assert seen["env"] == "0"
+
+
+MTAI = [("VP64MtAi.h", "VP64_MT_AI_C1"), ("VP64MtAiC2.h", "VP64_MT_AI_C2"), ("VP64MtAiC3.h", "VP64_MT_AI_C3"),
+        ("VP64MtAiC4.h", "VP64_MT_AI_C4"), ("VP64MtAiC5.h", "VP64_MT_AI_C5"), ("VP64MtAiC6.h", "VP64_MT_AI_C6"),
+        ("VP64MtAiC7a.h", "VP64_MT_AI_C7A"), ("VP64MtAiC7b.h", "VP64_MT_AI_C7B"), ("VP64MtAiC8.h", "VP64_MT_AI_C8"),
+        ("VP64MtAiC10.h", "VP64_MT_AI_C10")]
+
+
+def test_the_multithreaded_ai_children_of_5628(tmp_path):
+    # ticket 5632 (MC #44622): one row per child of epic 5628 with DLL code, after the open list's row, each giving its
+    # own define only when its marker is in the source (5636's VP64MtAiC5.h / VP64_MT_AI_C5 kept as it chose them)
+    rows = list(b.MARKER_DEFINES)
+    at = [h for h, _ in rows].index("VP64SpeedOpenList.h")
+    assert rows[at + 1:at + 1 + len(MTAI)] == [(h, (d,)) for h, d in MTAI]
+    for i, (h, d) in enumerate(MTAI):
+        assert b.marker_defines(source(tmp_path / str(i), h)) == [d]
+    # a C2 tree carries C1's marker too: both defines, C1 first
+    assert b.marker_defines(source(tmp_path / "c2", "VP64MtAiC2.h", "VP64MtAi.h")) == ["VP64_MT_AI_C1", "VP64_MT_AI_C2"]
+    # the source of the current pin (no 5628 marker) keeps its line
+    pin = source(tmp_path / "pin", "VP64SpeedOpenList.h", "VP64SpeedP4.h")
+    assert not any("VP64_MT_AI" in a for a in b.cl_args(pin, "release", True, None, None))
+
+
+def test_speed_targets_row(tmp_path, monkeypatch):
+    # ticket 5835: the plain target distances go on with their marker header, after every row that was there before; a
+    # source without the header (every pin up to b44ba16e5) does not get the define; the opt-out turns it off too
+    assert b.marker_defines(source(tmp_path / "h", "VP64SpeedTargets.h")) == ["VP64_SPEED_TARGETS"]
+    got = b.cl_args(source(tmp_path / "a", "VP64SpeedP3.h", "VP64MtAiC10.h", "VP64SpeedTargets.h"), "release", True, None, None)
+    assert got.index("/DVP64_SPEED_TARGETS") == got.index("/DVP64_MT_AI_C10") + 1
+    old = b.cl_args(source(tmp_path / "o", "VP64SpeedP3.h", "VP64MtAiC10.h"), "release", True, None, None)
+    assert "/DVP64_SPEED_TARGETS" not in old
+    monkeypatch.setenv(b.MARKER_OPT_OUT_ENV, "0")
+    assert b.marker_defines(source(tmp_path / "f", "VP64SpeedTargets.h")) == []

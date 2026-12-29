@@ -55,6 +55,15 @@ bool Expire(Summer& s, DWORD nowMs);
 // From DllGetGameContext (mode=on, the EXE's main thread). on = [Extras] FixSmoothWheel in effect; offWhy = why not
 // (for the log line) when !on. Checks the EXE, writes the slot; one log line. A second call in one image does nothing.
 void Install(bool on, const char* offWhy);
+// Ticket 5670 (a live change; any thread, the proxy's apply step): off = the thunk passes every call on and the slot is
+// given back to its previous value (as a start with the fix off: the EXE's own calls); on = the slot points at the thunk
+// again with an empty remainder (dropped by the main loop's next call), or, when the boot left the fix off by the options
+// file, the install a start makes (the same checks, the boot's thread as the main loop's). A fix refused at the start, or
+// a slot another module hooked since, is refused (0). 1 = applied. One clause in text.
+int SetLive(bool on, char* text, size_t cap);
+// Ticket 5936, for the options menu: the fix was tried in this process and refused (its line says why); it is not tried
+// again before the next start. False when it runs, or is off by the options file or a live change. Reads two flags.
+bool RefusedAtStart();
 // From DetachOnUnload (loader lock; logs nothing): the slot's previous value back if it still holds the thunk. Fills
 // `line` with the counters line (the caller logs it) and returns true when the thunk was installed.
 bool OnUnload(char* line, size_t cap);

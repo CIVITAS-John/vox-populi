@@ -852,8 +852,27 @@ struct Keeper
 	unsigned everyMs;
 	TitleLogFn log;
 	double startMs;
+	// Ticket 5670: a live change of the prefix, handed to the keeper's thread under g_titleCs (the keeper's own fields above
+	// are read only by its thread once it runs)
+	bool hasPending;
+	std::wstring pending;
+	std::string pendingUtf8;
 };
 Keeper g_keeper;
+CRITICAL_SECTION g_titleCs;
+volatile LONG g_titleCsState = 0;  // 0 none, 1 being made, 2 ready
+
+void TitleCsReady()
+{
+	if (g_titleCsState == 2) return;
+	if (InterlockedCompareExchange(&g_titleCsState, 1, 0) == 0)
+	{
+		InitializeCriticalSection(&g_titleCs);
+		InterlockedExchange(&g_titleCsState, 2);
+		return;
+	}
+	while (g_titleCsState != 2) Sleep(0);
+}
 
 std::string Narrow(const std::wstring& w)
 {
@@ -881,18 +900,44 @@ HWND FindGameWith(const User32& u)
 void KeeperTick()
 {
 	InterlockedIncrement(&g_keeper.ticks);
+	// Ticket 5670: a new prefix from a live change: the old one comes off the title, the new one goes on (as a start with
+	// the new prefix shows the title); an empty prefix leaves the EXE's own title
+	std::wstring old;
+	std::string liveUtf8;
+	bool live = false;
+	TitleCsReady();
+	EnterCriticalSection(&g_titleCs);
+	if (g_keeper.hasPending)
+	{
+		live = true;
+		old = g_keeper.prefix;
+		g_keeper.prefix = g_keeper.pending;
+		g_keeper.prefixUtf8 = g_keeper.pendingUtf8;
+		liveUtf8 = g_keeper.pendingUtf8;
+		g_keeper.hasPending = false;
+	}
+	LeaveCriticalSection(&g_titleCs);
 	const HWND h = FindGameWith(g_u32);
 	if (!h)
 	{
 		InterlockedIncrement(&g_keeper.noWindow);
+		if (live && g_keeper.log)
+			g_keeper.log(Fmt("options: live: [Shell] WindowTitlePrefix = \"%s\" applied: no game window yet; its title gets "
+			                 "the prefix when it comes (ticket 5670)", liveUtf8.c_str()).c_str());
 		return;
 	}
 	wchar_t buf[1024];
 	const int n = g_u32.internalText(h, buf, 1024);
 	if (n < 0 || n >= 1023) return;  // a title this long is not the EXE's: left alone
-	const std::wstring cur(buf, (size_t)n);
+	const std::wstring seen(buf, (size_t)n);
+	const std::wstring cur = live ? UnprefixedTitle(seen, old) : seen;
 	bool changed = false;
-	const std::wstring want = PrefixedTitle(cur, g_keeper.prefix, &changed);
+	std::wstring want = PrefixedTitle(cur, g_keeper.prefix, &changed);
+	changed = want != seen;
+	if (live && g_keeper.log)
+		g_keeper.log(Fmt("options: live: [Shell] WindowTitlePrefix = \"%s\" applied: the game window's title \"%s\" -> "
+		                 "\"%s\"%s (ticket 5670)", liveUtf8.c_str(), Narrow(seen).c_str(), Narrow(want).c_str(),
+		                 changed ? "" : " (unchanged)").c_str());
 	if (!changed) return;
 	DWORD_PTR r = 0;
 	const LRESULT ok = g_u32.send(h, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(want.c_str()), SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
@@ -952,11 +997,48 @@ std::string StartTitleKeeper(const std::string& prefixUtf8, unsigned everyMs, Ti
 	g_keeper.everyMs = everyMs ? everyMs : 1000;
 	g_keeper.log = log;
 	g_keeper.startMs = NowMs();
+	g_keeper.hasPending = false;  // ticket 5670
 	if (!ProxyThreadStop::Start(g_keeper.w, KeeperThread, NULL))
 		return Fmt("title: the keeper thread could not be created (error %u): no prefix", (unsigned)GetLastError());
 	return Fmt("title: keeper thread %u puts \"%s\" in front of the game window's title (class %s), checked every %u ms "
 	           "(ticket 0680)",
 	           (unsigned)g_keeper.w.tid, prefixUtf8.c_str(), VP64PACK_GAME_CLASS, g_keeper.everyMs);
+}
+
+// Ticket 5670 (proxy_pack.h).
+int SetTitlePrefixLive(const std::string& prefixUtf8, TitleLogFn log, std::string* text)
+{
+	const std::wstring w = Widen(prefixUtf8);
+	if (!prefixUtf8.empty() && w.empty())
+	{
+		*text = "the prefix is not valid UTF-8";
+		return 0;
+	}
+	if (g_keeper.w.thread)
+	{
+		TitleCsReady();
+		EnterCriticalSection(&g_titleCs);
+		g_keeper.pending = w;
+		g_keeper.pendingUtf8 = prefixUtf8;
+		g_keeper.hasPending = true;
+		LeaveCriticalSection(&g_titleCs);
+		*text = Fmt("to the title keeper's thread %u: at its next tick (within %u ms) the old prefix comes off the game "
+		            "window's title and \"%s\" goes on", (unsigned)g_keeper.w.tid, g_keeper.everyMs, prefixUtf8.c_str());
+		return 2;
+	}
+	if (prefixUtf8.empty())
+	{
+		*text = "no keeper runs: the game window keeps the EXE's own title";
+		return 1;
+	}
+	const std::string line = StartTitleKeeper(prefixUtf8, 1000, log);
+	if (!g_keeper.w.thread)
+	{
+		*text = line;
+		return 0;
+	}
+	*text = "the keeper started as at a start: " + line;
+	return 1;
 }
 
 // Ticket 0812: a tick takes microseconds, or the send's 250 ms at most.

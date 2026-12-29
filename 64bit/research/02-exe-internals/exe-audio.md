@@ -1238,7 +1238,7 @@ effect.**
   becomes kept - 1, so the next advance wraps and reshuffles; -1 stays -1). The capacity, the allocation and the random
   state are untouched; a later free of the vector frees the same pointer. Idempotent: a filtered list loses nothing more,
   so the hook may run it every poll; it acts when the block or the war vector's begin/end differ from what it last left.
-- **Guards (one line each, then off for the session or for that list):** a peace or war entry whose script object's +0x30
+- **Guards (one line each, then off for the session or for that list; the id with no script since 5716: 15.8.6):** a peace or war entry whose script object's +0x30
   is not its own id (the layout check of 15.8.2's `[I]`), a handle out of its slot's range, a map walk longer than the
   map's size, fewer than 4 entries kept (a civilization whose war songs are nearly all shared keeps its list), every read
   behind `VirtualQuery` and SEH as in 15.5. A new data symbol for 0x606BAF0 carried to 26577625 by `gen_table` like
@@ -1282,3 +1282,493 @@ can go in one change or in each ticket; the drafts are in ticket 5534's hand-bac
 A live arm for either: c5h-551-a, the copy's own turn-18 save (the human's war list is the `SND_AMERICAREGIONS_*` set,
 which has shared `EITHER` songs, 15.6 A3), war by `Teams[0]:DeclareWar(1)` (15.3), the playing track from
 `GetSoundInstanceInfo` and the lists from a read-only dump extended from `musicstate.py`.
+
+**15.8.6 Idea 1 built: `[Extras] WarSongsOnly` (ticket 5548, 2026-12-12).** impl-5548 (account B), branch
+`task-5548-war-songs-only`, from 22:19 EST. Marks as in 15.
+- **Code** `[C]` (source): `proxy/src/proxy_music_state.{h,cpp}`, the section "WarSongsOnly begin" .. "end" (`FilterBlock`,
+  `ArmWarSongs`, `PollWarSongs`; `OnAtWarPoll` from `ProxyHook_ICvTeam1_GetAtWarCount` for the `false` call only). The key
+  `[Extras] WarSongsOnly`, id 62, `kCatVisual`, default 0 (the owner decides; D255, D169-D173); the installer's page and
+  its visual-additions prompt come from the options table's schema, so `patch64.iss` and `options_schema.py` needed no
+  edit. Writes: the war list's entries (the kept ones moved to the front in their order), +0x10 (15.8.3's rule), +0x14
+  and the end pointer; never the begin, the capacity, the random state (+0x18..+0x2F), the player, the flag, the peace
+  list or any byte of the EXE image (D228). Run once per block and war-vector state (the poll compares block, begin and
+  end with what it last left: three reads per poll). Guards as 15.8.3, each one vpproxy.log line: layout failures (a
+  script's +0x30 not its id, a handle outside the slots or its slot's range, more than 1 in 4 of a list's ids not in the
+  map (until 5716, 2026-12-18: a single one; "Ids with no script" below), a walk longer than the map's size (+8, `[I]` until the dump below), list flags not peace 0 / war 1, a vector not whole 8-byte entries or
+  above 400, a manager structure not readable) turn the extra off for the session; fewer than 4 kept keeps that list;
+  a block or vector not readable or not writable is left alone until it changes. The log line names the list's player
+  (number), not the civilization's tag the draft asked for: the proxy has no cheap way to the tag at that point, and
+  the live check reads the tag by Lua.
+- **Symbol** `[C, gen_table 2026-12-12 22:23 EST, golden copies]`: `pxa_audio_manager` (data, anchor 0x606BAF0)
+  carried to 26577625 by `xrefs`, 36 of 36 votes, high; both tables complete (patterns 318/318 OK, symbols 507/507,
+  catalogue `d61dad7b7f910cad`, local only, D202). The run also rewrote the shared `table.json` of both builds (the
+  "last generated" copy); main's catalogue `e704edf1d5bb14b6` has its own `table-<hash>.json` in both, so no checkout of
+  main reads the changed file.
+- **First live sight 2026-12-17 `[L]` (ticket 5670 part P, not 5615's arm): the extra turned itself off for the session at
+  both of its starts.** The run was c5h-551-b, save S5670LIVE, VP 5.5.1, EXE 26577625, the proxy of task-5670-a + task-5670-p
+  (dll_pin 1ce8dcba5), with EnableVisualAdditions = 1 and WarSongsOnly = 1.
+  - In both starts the guard of 15.8.6 fired: "war songs only: off for this session: the peace list's entry N: its script id is
+    not in the registry's script map; nothing written". N was 28 when the key was switched on live (proxy at 528 s) and 43 at a
+    fresh load with the key in the file (31 s). The list is shuffled per start, so N differs.
+  - Nothing was written, so no vector change was seen.
+  - The cause: a number the soundtrack leaves out ("Ids with no script", next bullet; this line said "not established" until
+    2026-12-18). Logs: lead-5670's run folder
+    `C:/c5-64bit-work/5670/run/inst-c5h-551-b/p/` (p-B, p-F); summary `proxy/evidence/5670/live-2026-12-17.txt`.
+- **Ids with no script (ticket 5716, impl-5716, 2026-12-18).**
+  - **What is missing `[C]`** (impl-5716's read of c5h-551-a's install and MODS XML, 2026-12-18 04:50 EST, as 5615 found on
+    2026-12-17): of the 88 lists (44 soundtrack tags, peace and war) five have a gap in their numbers: the PEACE lists of AZTEC,
+    INCA, IROQUOIS, MAYA and SHOSHONE have 46 scripts numbered up to 47, with no n = 8. Their WAR lists (1..47) are whole.
+    Polynesia's `SoundtrackTag` is `Aztec`, so six civilizations are concerned.
+  - **Why there is an entry for it:** the count is found by asking for n = 1, 11, 21, ... and back (15.1), so it is 47 with or
+    without n = 8, and the fill makes one entry per number without looking at the registry (15.8.1) `[C]`. That the id the
+    guard met IS `SONG_AZTEC_PEACE_8`: `[L]` 2026-12-20, named by the live dump (was `[I]`). What spoke for it: 5670's save S5670LIVE is an
+    Aztec game (the first civilization in the save's header), both its starts met one, in the peace list, at a place the
+    shuffle moves (28, 43).
+  - **The rule now `[C]` (source), `[L]` in the unit test and live (2026-12-20, below):** an id that a whole walk of the map does not find has no script
+    and plays nothing. A PEACE entry without a script is left out of the set of peace sounds, so a war song that only such an
+    entry would share stays. A WAR entry without a script is KEPT: the extra's promise is to drop the songs peace also plays, and
+    it shares none; the list then differs from stock's by the shared songs only, and if a lookup ever missed a real song, that
+    song is not lost. It is not counted as a song against the minimum of 4. `[I]` What the EXE does when it picks such an entry
+    was not looked at; it is stock's behaviour, in peace as before. The line then ends "; entries with no script, which play
+    nothing: peace 1 (left out of the comparison), war 0 (kept)".
+  - **What still turns the extra off for the session:** more than 1 in 4 of a list's ids not in the map (`kGapShare`; the
+    game's own gaps are 1 in 47; an empty map, a wrong map or wrong keys find none or nearly none), and every other layout guard
+    as before: a map node, the map's head, the manager, an object slot or a script object not readable; a walk longer than the
+    map's size; a handle outside the slots or its slot's range; a script's +0x30 not its id; list flags not 0 and 1; a vector
+    that is not whole entries or has more than 400; slots that are not whole. Each has a case in
+    `proxy/tests/music_state/music_state_test.cpp`.
+  - **Checked 2026-12-18 `[L]` offline** (GAP #47237, 05:21-05:26 EST, head 60d811526, DLL pin 1ce8dcba5): the unit test 140/140
+    with the proxy's toolchain and under MSVC x86 ASan; the same test against main's file before 5716 fails in 21 checks, all
+    of them 5716's (`server/evidence/5716/failfirst_5716.py`); the release server, proxy and composite build. The live
+    run: 2026-12-20, 5615's SLOT, below.
+- **Live 2026-12-20 `[L]`: the live arm passed (ticket 5615, also 5716's live check).** impl-5615, desk 0136 SLOT #53055,
+  c5h-551-a, VP 5.5.1, EXE 26577625, 0.1b9h2 installed with the server, proxy, helper and composite of c9249b841 (main plus 5549's
+  key, off in these arms) and the 64-bit DLL of the pin e90b3913f swapped in.
+  - **15.8.2's layout holds on a live game**, seen first with the key off: the script map's size field equals the nodes walked
+    (6,581), 13 whole object slots, every entry with a script resolves to an object that carries its own id at +0x30, and every id
+    is the hash (15.8.1) of `SONG_<tag>_<PEACE|WAR>_<n>` of its own list.
+  - **The entry with no script is `SONG_AZTEC_PEACE_8`**, the only one, in every dump of the Aztec game (places 36 and 31 of two shuffles).
+  - **Key off:** no write; the war list stays at 47 songs, 23 of them in the peace list too, before and after 3 wars.
+  - **Key on, Polynesia's turn-18 save (AZTEC, the gap):** no refusal, 47 -> 24 songs. **Key on, a new game as Indonesia (no gap):**
+    44 -> 26. In both no war entry's sound is in the peace list, before and after 20 wars, and the peace list is unchanged (47, 44).
+  - **20 of 20 war starts played a war-only song in both, but it was one song per game** (`NervousTremors`; `Harvest`), so the starts
+    prove one entry and the dumps prove the list. The key-off arm's 3 starts were one war-only song too (`A_Wild_Beauty_b`).
+  - **Every war of a session starts the same song `[L]`**, and every peace too: the list's second entry. A newly chosen list gets index 0
+    (15.8.1) and the next start advances it to 1; the dumps after the wars show index 1 in both lists, and in all three games the
+    dumped entry 1 is the song heard, in peace and in war. That is stock's behaviour, with the key off as well; another song comes only when a track has ended.
+  - 0 LOUD audio lines; every file back by SHA-256. Verdicts: `server/evidence/5548/acceptance.md`.
+- **Status 2026-12-15 (the live arm has run since, the entry above): the offline GAP passed `[L]`.** impl-5548b, desk 0136 GAP #43990/#43993,
+  09:07:52-09:10:45 EST (3 min), head 063119a3c = the branch + main 880dd058d (DLL pin 0ad1ec653): the section compiles
+  (clang-cl -m32 /W3, VC9 headers); music_state_test 98/98 (37 of 5525 + 61 of 5548) there and under MSVC x86 ASan;
+  fail-first: the stand-in fails with 50 FAIL lines, all in the war-songs checks; test_options x86/x64 and ASan 1718/0
+  each; schema 41 OK; this branch's release proxy at main's pin builds in 36 s and the 0.1b8h1-cut TEST proxy in 28 s.
+  `MIN_CHECKS` is now 98. (The read-only dump and the live arm: 2026-12-20, above.)
+  Evidence: `server/evidence/5548/acceptance.md`, `gap-2026-12-15.txt`. The paragraph below is the 2026-12-14 state.
+- **Status 2026-12-14 (replaced by the line above for the offline checks): handed back READY-OFFLINE, nothing compiled or run** (MC via MC-B #43408: no desk use at all;
+  the desk was held for the beta 9 runs from 2026-12-13 14:2x EST). NOT VERIFIED: the compile of the section, the unit
+  test on laid-out fakes (`proxy/tests/music_state/music_state_test.cpp`: the filter on an Indonesia-sized world 26/18/26,
+  the index cases, a negative test per guard, the poll on both builds' layouts), its fail-first stand-in
+  (`server/evidence/5548/failfirst_5548.py`), the ASan run, `test_options` with id 62, the schema test, both proxy
+  builds, the read-only dump (`server/evidence/5548/warsongs_dump.py`, which must confirm 15.8.2's layout on a live game
+  BEFORE the first write) and the live arm on c5h-551-a (key off: no write; key on: the war vector holds only war-only
+  entries, 20 track starts war-only, 0 LOUD lines). `test_music_state.py`'s `MIN_CHECKS` is a floor of 90, to be set to
+  the real count at the first run. The MC places the GAP and the live SLOT as a follow-up; the commands are in the
+  runbook (2.6, "WarSongsOnly") and `server/evidence/5548/README.md`. Test-cut note for that follow-up: in the 0.1b8h1
+  cut the key's id is 60 (main's is 62), so that cut's server logs one unknown-key warning.
+
+**15.8.7 Idea 2 built: `[Extras] LeaderWarThemeAtWar` (ticket 5549, 2026-12-17).** impl-5549 (account B), branch
+`task-5549`, from 20:00 EST. Marks as in 15; nothing new was read in the EXE (the design's chain, 15.8.4, is used as it
+stands: its `[C]` is 5534's and 5526's, its effect `[I]` until the live arm).
+- **Code** `[C]` (source): `proxy/src/proxy_music_state.{h,cpp}`, the section "LeaderWarThemeAtWar begin" .. "end"
+  (`ArmLeaderTheme`, `PollLeaderTheme`, `ReadLeaderTheme`); `OnLeaderThemePoll(answer)` (product only) from
+  `ProxyHook_ICvTeam1_GetAtWarCount` for the `false` call, after 5548's `OnAtWarPoll`. The key `[Extras]
+  LeaderWarThemeAtWar`, **id 65** (2026-12-20; planned as 64, which 5822's `LeaderScenesKept` took, as 5780's `PackTerrain` took 63), `kCatVisual`, default 0 (the owner decides; D255, D169-D173), live group **A** since 2026-12-21
+  (ticket 5924: a change is taken at the music's next poll, live-options.md 5.2; it was E, read once at the first poll), multiplayer "picture only". The
+  installer's page and its visual-additions prompt come from the options table's schema (as for 5548): `patch64.iss` and
+  `options_schema.py` need no edit.
+- **The writes:** the music object's +0x40 = 1 and, since 2026-12-20, its +0x1C = 0 (15.8.8; until then +0x40 was the one write), both in the
+  audio system's static object + 0x18, in the EXE's `.data` (D228: no code byte). Nothing else of the EXE or the heap is written; nothing is
+  called.
+- **The state:** per playlist block (music +0x14) the last answer "at war" (`GetAtWarCount(false) > 0`), up to 32 blocks
+  (the oldest forgotten first). A block is known by its address **and its war vector's begin** (block +0x40 + 0x04, a new
+  allocation at each fill, 15.8.1): a load that gives a new block the old block's address is still a first sight `[I]`
+  (the heap may hand back the same address; both equal at once is not excluded, and then the next rule covers it).
+  Rules per poll: first sight = record only; previous 0 and now above 0 = a war began: write when +0x40 is 0 (line "the
+  active leader's war theme plays next"), nothing when it is already 1 (line "is due already": the set-up's request or
+  an earlier war's not yet played), nothing when the byte is not writable or not readable (line); otherwise record only.
+  A block pointer that cannot be read (a game's end) records nothing. A second war while at war (1 -> 2) plays nothing;
+  a peace and a new war play it again; a war with a city-state counts (the count includes minors, as the stock switch).
+- **Lines** (vpproxy.log, `leader war theme:` prefix): one at the first poll (`on: <build>; ...` or `off: <why>`: the
+  options' own reason, e.g. `LeaderWarThemeAtWar: off: EnableVisualAdditions = 0 (default) ...`, an unknown build, or
+  `pxa_audio_system` not carried), then one per war begun, naming the answer (`0 -> N`) and the playlist's player.
+- **Offline `[C]` (GAP #52954, 2026-12-20 07:45 EST, commit c9249b841, DLL pin e90b3913f; `server/evidence/5549/gap5549.sh`):** `music_state_test` 183 of
+  183 with the proxy's toolchain and under MSVC x86 ASan (43 of them the theme's, on both EXE builds' layouts and with the refusals); against
+  the product before 5549 (`failfirst_5549.py`) 29 of the 43 fail, no other check; `test_options` 1949 passed on x86, x64 and under ASan; the
+  installer page's schema 41 tests; the in-game menu shows the key without any change of its own (`vp64_menu` 154 + 159 checks plain and
+  ASan, 62 options; its screen 3309 checks; `options_boot` 239). Server, proxy and composite built.
+  The fail-first scripts of 5548 and 5716 had stopped at the link (the test of today calls functions that their old product has not, since
+  5670 and since this ticket); each now builds its old product with the test of its own commit.
+- **Live arm:** the last arm of 5615's game run, `server/evidence/5549/arm5549.sh` (its head has the order), verdict by `judge5549.py`: three wars
+  begun by Lua on a save copy, the playing music entries (`GetSoundInstanceInfo`) read 3 s after each and then until the theme has ended in the
+  same war; 5615's arms with the key off are the control.
+- **First live run `[L]` (2026-12-20 09:08-09:17 EST, c5h-551-a, EXE 26577625, VP 5.5.1, the build above, START #53055): NOT passed, the theme played in
+  2 of 3 wars.** Each war gave one line and one write, and the EXE took the byte each time (+0x40 back at 0 within 0.4 s). Wars 1 and 2:
+  `Kamehameha_War` heard 24 s and 22 s after the war began. War 3: no music at all 19 s after it, `Song_of_the_Plains` after 64 s; the theme's file is 202 s
+  long. Key off, the same save: no write, the theme in none of 3 wars; in another game (Indonesia) `Gajah_War` in none of 20. No LOUD
+  line about the music. The cause, the mend and the second run (12 of 12 wars): 15.8.8.
+- **Not covered `[I]`** (the first point is answered by 15.8.8)**:** whether the immediate switch cuts the playing track exactly as stock's war switch does (the
+  design's risk); a war declared in an enemy's leader screen (the screen's own test makes the at-war byte 1, so +0x41 is
+  not set when it closes and the theme waits for the end of the track then playing, 15.8.4); hot seat (the blocks are
+  kept apart, but whether +0x14 follows the active player is not read); a leader without a `_WAR` theme script.
+
+
+**15.8.8 A sound kept for a resume that never comes: why the theme failed in war 3, and the mend (ticket 5549, 2026-12-20).** impl-5549 (account
+B). Read in build 4390913 with Ghidra `[C]`; the fields at the same offsets in 26577625 by three byte patterns (`pxa_theme_byte`,
+`pxa_track_start`, `pxa_audio_update`, OK on both builds) and by a read-only probe of a running game `[L]`.
+- **A track start (0x6D4DB0) `[C]`.** 0x565780 first says whether a leader's theme is due (+0x40 is its only reader, and it clears it). If one is due and the id
+  playing (+0x1C) is another one, then the old track is **kept for a resume** when it is the active leader's other theme, or when it is a song (+0x48 =
+  1) that is also in the list now in use (the songs shared by the peace and the war list): +0x24 = its id and the new track is asked for with mode
+  1. Otherwise the mode is 0. Mode 2 (+0x43 set, +0x24 not 0) is the resume after a leader screen. 0x4C5620 then stores the new id in +0x1C, its script index in
+  +0x20 and the sound in +0x18.
+- **The music player (the object at 0x606BB2C, `FMusicManager`; 0x90E1F0 and 0x90DF10) `[C]`:** +0x04 the current sound, +0x0C its script index, **+0x10 the sound kept**,
+  +0x14 the kept script's index. Every start takes a new 2D sound object, then **ends the object in +0x10 if there is one, and does not clear
+  +0x10**; with mode 1 the old current sound is faded, paused and becomes +0x10; with mode 0 or 2 it is faded out and ended. Only a resume of the same
+  script (mode 2) and a full stop (0x90E3D0) set +0x10 to 0.
+- **The 2D sound objects come from a pool of 100, last in, first out (0x90AA80) `[C]`.** An object kept once, ended by the next start, goes back to the pool while
+  +0x10 still names it. When a later track is given that object, the same start ends it at once: no music, the music object waits 20 s (+0x46, +0x30) and
+  starts the next song. This is the picture of war 3 of the first run and of war 12 of the second; the failing start itself, with its object, was not seen live (below).
+- **Why this key meets it `[C]`:** stock plays the active leader's theme only as the first track after a start or a load, when nothing is kept. The key
+  plays it in the middle of a game: at war 1 the leader's peace theme was still playing (both were listed then), so it was kept, and no resume
+  followed. A shared song playing when the war begins gives the same.
+- **Not the cause `[C]`:** another reader of +0x40 (there is none); a newer track overruling the theme (there would be no silence); a refusal of the same
+  script "so soon" (the theme's script sets no `MinTimeMustNotPlayAgain`; `iMaxNumSimultaneousSameSounds` is 10).
+- **The mend:** with the same write +0x1C = 0, when the block's +0x79 is 0 (then 0x6406E0 sets +0x41 and the start follows in this very call). 0 is neither
+  theme's id nor in a list, so the start takes mode 0: the old track is faded out, ended and given back, nothing is kept. Both writes are made inside
+  the music's own update, on its thread, before the start, so the EXE never sees half of them; +0x1C goes first, and alone it would only mean that the
+  next theme keeps nothing. With +0x79 = 1 (a war begun in a leader screen) the track goes on and keeps its id. Before the first write: a known build, the symbols, the three patterns, and the fields in memory
+  of the EXE's own image that may be written and not executed; the memory again before each write; any of them wrong: off with one line.
+- **Offline `[C]` (GAP #53084, 2026-12-20 09:29-09:36 EST, commit 058c56e40, pin e90b3913f):** `music_state_test` 189 of 189 with the proxy's toolchain and under
+  ASan (49 of them the theme's: both writes and nothing else, the id kept with +0x79 = 1, each pattern wrong or not carried, the page read-only or
+  executable, on both builds); 35 of them fail against the product before 5549; `test_options` and the schema pass; the proxy builds. After the
+  merge of main 0ee94505a (GAP #53305, 11:33-11:36 EST, tables with 551 symbols): the same counts, the three fail-first scripts as required; the merged proxy was not built.
+- **The player without the key `[L]` (probe5549.py on 5615's arm, 2026-12-20 09:30 EST, 80 s, three wars):** nothing kept, 91 to 94 of 100 objects free, every
+  start plays; object 99 came back 75 s after its first use.
+- **Prediction for the second run (`slot5549.sh`, written before it):** the first build: a kept object stays set from war 1 on, and every silent start
+  has the new object = the kept one; a silent start with another object would refute this reading. The mended build: nothing kept, 12 of 12 wars
+  play the theme, the free objects do not go down, the last theme runs its 202 s and another track follows in the same war. Every second war comes after a 30 s
+  longer peace: by this reading the pause makes no difference.
+- **Second live run `[L]` (2026-12-20, SLOT #53179, c5h-551-a, EXE 26577625, VP 5.5.1, one save copy for both arms, 12 wars each, one write per war, no LOUD line
+  about the music):**
+  - *Mended build (10:59-11:19 EST): as predicted.* The probe saw 24 track starts, all of them playing: the theme in **12 of 12 wars**, wars 2 to 12 after
+    23 to 60 s of peace; nothing ever kept; 91 to 93 objects free at each war, no fall. The theme of war 12 ended by itself after 202 s and
+    `LuxuriantTorpor` followed 20 s later in the same war. By the name in the EXE's own sound list, read in wars 1, 2 and 12: `Kamehameha_War` alone.
+  - *First build (10:36-10:53 EST): the fault came back.* War 1: the theme plays and object 98, the peace theme's, is kept, as predicted (both names
+    are listed). War 2: the theme. **War 12: no theme, `ColdWaiting` about half a minute after the war began**; the music object's own line a minute into the war says a song
+    too. Wars 3 to 11 left no record of their track. **That the failing start had the kept object as its own was not seen live: the probe ended
+    after war 1** (it took an object's pool number from the object, which loses it when it is given back; it now reads the pool's table). So the cause is `[C]` by the code, its first half (a kept
+    object that stays) `[L]`, and the mend `[L]` by its effect.
+  - *Which war fails first:* war 1 cannot (nothing is kept yet when its theme starts); the object kept at war 1 is first given back at the peace after it, so war 2
+    is the earliest. From then on it depends on which start happens to get that object, and the interface's sounds take objects from the same pool. Wars 3 and 12 both
+    fit; this point was worked out after the runs, it was not part of the prediction.
+- **A stock fault beside it `[I]`, `[L]` since 2026-12-20 (15.8.9: shown live in stock):** a war declared in a leader screen changes the list, so the resume need not be of the kept script, and +0x10 can stay set in stock
+  too: now and then a song that does not start and 20 s of silence, until the next full stop or kept track.
+**15.8.9 The stock fault after a war declared in a leader screen: the live check (ticket 5874, 2026-12-20).** impl-5874 (account B), branch
+`task-5874`. Marks as in 15. Nothing new was read in the EXE: the reading under test is 15.8.8's last point. Tools in `server/evidence/5874/`
+(README there): `probe5874.py` (5549's probe plus the leader-screen player +0x38, the list in use, the resume id +0x24, +0x43 and the kept
+object's place in the pool's free stack), `t5874.lua`, `run5874.sh` (the driver, stock only), `judge5874.py` (the verdict rules, written before
+the run, with a self-test).
+- **The set-up `[L]`:** c5h-551-a as provisioned (VP 5.5.1 mods form, cp,vp,eui, EXE 26577625, the copy's -ia DLL 5b131612, no patch), a copy of
+  the copy's turn-18 save `c5h-c5h-551-a-t0018-085307` (0ba08070..., Polynesia, at peace) as C5874-BASE, hidden through the harness.
+- **How a war is declared inside a leader screen without a human `[C]` (the copy's Lua) and `[L]`:** the Lua channel is dead while a leader
+  screen is up (it holds CvGame::update), so `T5874.screenwar(p)` opens AI p's screen with `DoBeginDiploWithHuman` and arms a one-shot
+  `Events.LocalMachineAppUpdate` listener that, 6 s after `UI.GetLeaderHeadRootUp()` turns true, makes the two calls of the Yes button of the
+  screen's war popup (VP's `DeclareWarPopup.lua`, `BUTTONPOPUP_DECLAREWARMOVE` with Option1: `Network.SendChangeWar(team, true)`, then
+  `FROM_UI_DIPLO_EVENT_HUMAN_DECLARES_WAR`); EUI's `LeaderHeadRoot.lua` opens that popup from its war button in BNW mode and closes on ESC.
+- **The turn-18 save has met nobody `[L]`** (run 1, 2026-12-20 16:31-16:34, START #53630): a war on a met team found none. 15.3's
+  `Teams[0]:DeclareWar(1)` worked there because `DeclareWar` does not ask for a meeting.
+- **`Team:Meet(team, true)` still opens the first-contact leader screen of each civilization met `[L]`** (run 2, 16:42-16:48, START #53651),
+  messages suppressed or not: the next Lua call timed out (the channel was held), ESC closed each screen. The driver now closes every leader
+  screen by ESC (the probe tells when one is up) after the meeting and before any stop.
+- **Run r3 `[L]` (2026-12-20 17:34-17:56 EST, SLOT START #53703 on DESK OVERRIDE #53702; every step exit 0):** the meeting (Netherlands,
+  player 1, and player 2) opened both first-contact screens, ESC closed them; `IsHasMet` true for both before the first war; then three
+  cycles of: a song of the peace list playing, the Netherlands' screen opened, the war made inside it by the listener (6.1 s after the
+  screen was up, `CanDeclareWar` true, the Yes button's calls, 3 of 3), the screen closed by ESC, 20 song changes by war and peace with
+  player 2 by Lua, 12-14 s apart. 64 track reads by `GetSoundInstanceInfo`.
+  - **The kept pointer stays after every screen with a war in it, and no resume clears it `[L]`:** objects 94, 98 and 90 kept at the three
+    closes, still kept through the next 22, 20 and 20 track starts (to the end of each cycle; each next screen replaced it). The music
+    object's resume id (+0x24) was set while each screen was up and 0 after each close, while the player's +0x10 stayed. In the screen the at-war byte went 0 -> 1 and the list to war (15.2), the AI's
+    `_War` theme replaced its `_Peace` theme, and the song kept at the screen's opening was never resumed.
+  - **Silent starts `[L]`:** 10 of the 75 track starts in the run were silent (no current sound, the music object waiting, `-` from
+    `GetSoundInstanceInfo`), all while an object was kept: 9 in cycle 1 (kept 94), 0 in cycle 2 (kept 98), 1 in cycle 3 (kept 90, the first
+    start after the close). Each lasted until the next start: 13 to 40 s; the two not cut short by a forced change lasted 19.1 and 20.1 s
+    (the 20 s wait, 15.2). Before the first war screen no start was silent (2 of 2 played).
+  - **Which object a start was given `[L]` (`fast5874.py`, reads about 1.6 ms apart from 17:42:28 to the end, 514,677 reads):** the take and
+    the end happen in one call, so no read sees the current sound equal to the kept one (the judge's rule written before the run asks for
+    that and so counts every silent start as "another object": its verdict as written is PART, `run3/judge5874.txt`). What a read sees is
+    the free stack's top just before the start (the pool hands out last in, first out, 15.8.8). Of the 50 starts in that window with an
+    object kept, **the start was silent exactly when the free stack's top was the kept object: 50 of 50** (49 played, top not the kept one; 1
+    silent, top = 90 = the kept one, 17:50:19, 20.1 s; `starts5874.py`, written after the run, `run3/starts5874.txt`). The kept object went
+    back on the free stack at 17:50:13, at the screen's close, 6 s before that start.
+  - **The free stack holds pool places (0..99), not object pointers `[L]`** (read 17:42 EST): `probe5874.py`'s `kfree` column compared
+    pointers and is `-` throughout r3 (fixed the same day); `fast5874.py` reads places.
+  - **Two first-contact screens in a row also left an object kept `[L]`:** after the meeting's two screens (no war) object 98 stayed kept with
+    no resume pending while the player's own theme played on another object; the 2 starts that followed played. Why the second screen
+    did not resume the first's kept track was not read `[I]`.
+- **Verdict:** the judge as written says PART (kept with no resume shown, 3 of 3; no row with the current sound equal to the kept one,
+  which the code cannot show). With the free stack's top, a rule written after the run, the fault is SHOWN in stock: a war declared in a
+  leader screen leaves the kept pointer set, the object goes back to the pool, and the starts given it are silent (10 starts, 13 to 40 s;
+  50 of 50 starts classified). How often it bites depends on which sounds take objects from the pool (0 of 20 starts in cycle 2, 9 of 22
+  in cycle 1). The 15.8.8 bullet "A stock fault beside it" is `[L]` from here on (it was `[I]`).
+- **The mend, proposed (not built; the MC decides first):** in the proxy, from the `GetAtWarCount` hook (the music's own poll on the main
+  thread, which runs before each track start of 0x7A1D70, 15.8.3): when the music player's kept pointer (+0x10) is not 0 and its object's
+  pool place is on the free stack, write +0x10 = 0, the value a full stop (0x90E3D0) leaves. One data write into the player's heap object,
+  no code byte (D228); its place checked as the probe checks it (the player's script index equals the music object's, the objects in the
+  pool's table, the stack's entries places below the pool's size, the page writable and not executable). A bugfix key `[Extras]
+  FixMusicKeptSound` (kCatBugfix; next free id, 67 at main 6a45e8acb), default on only with the owner's OK (D169-D173). To read before code:
+  what the full stop writes beside +0x10 (+0x14, the kept index), and on which thread the pool's take and give-back run.
+- **The two reads before the mend (2026-12-20 18:0x-18:3x EST, impl-5874; llvm-objdump of build 4390913, the listing in the work folder only,
+  D83) `[C]` unless marked:**
+  - *The full stop 0x90E3D0* takes the music player's own lock first: a critical section at player +0x18 (0x813D50 and 0x813D60 call the
+    import slots 0x9D63A4 `EnterCriticalSection` and 0x9D63A8 `LeaveCriticalSection`). Under it, when +0x10 is not 0 it asks that sound to
+    end (0x90E640 with 1: the sound's byte +0x28 = 1, its stream stopped), then writes **+0x10 = 0 and +0x14 = 0xFFFFFFFF** (the kept script
+    index), then ends the current sound (+0x04) the same way or by a fade (0x90EB90) and writes +0x04 = 0. So the mend writes both +0x10
+    and +0x14, as the full stop does. That the player locks at all means the EXE reaches it from more than one place under a lock `[I]`.
+  - *The pool (2D: the object at 0x606BB84 = the manager + 0x94; 3D: + 0x50):* the take 0x90AA80 pops the free stack's last entry (a pool
+    place) and writes it into the object's +0xA0; the give-back 0x90AC70 pushes the object's +0xA0 onto the free stack and writes +0xA0 =
+    -1. Neither takes a lock.
+  - *Who gives a 2D sound back:* only 0x91FDF0 (slot 4 of the vtable at 0xAA3130, after the source name `...FAObjectPool.h`): it resets
+    the object (its slot +0x3C) and calls the give-back on 0x606BB84. It is called through the slot by the reaper 0x91C2A0, which walks a
+    list of sounds (the manager's +0xA5C and +0xA6C) and releases each whose +0x28 is set, and by two failure paths of a play (0x90BCAA,
+    0x90C047). The reaper runs in the manager's update 0x909900, after the lists' own updates. So "ended" (+0x28) and "given back" are
+    one manager update apart: this is why r3 saw object 90 go back at the screen's close and be handed out 6 s later.
+  - *The thread of the give-back: main thread on the frame path, others NOT excluded.* 0x909900 is called by 0x8DBC20, which the audio
+    system's update 0x446490 calls (from the frame function at 0x4B40BB, main thread, 15.1). It has more callers whose thread was not
+    traced: 0x8DBC20 also from 0x5C6B5B, 0x67D168, 0x6A37FF; 0x909900 also from 0x54EBF9 (in 0x54E8D0, after 0x908FB0, behind a byte at
+    0xB94398), 0x40AEE8 (in 0x409820) and 0x909C37. The EXE starts threads at 0x82A114 (`CreateThread`, routine 0x82A360, a generic
+    thread class) and with `_beginthreadex` (routines 0x7C12A0, 0x7C3BE0, 0x7CB620). Whether any of them reaches 0x909900 is `[open]`.
+  - *Does the track start take the same lock? Yes `[C]` (2026-12-20 18:4x EST):* the player's play entry 0x90E1F0 enters the critical
+    section at player +0x18 at its start and leaves it on each of its returns; it writes +0x10 itself (0x90E298) and through 0x90DF10, whose
+    only caller is 0x90E1F0 (0x90E302): +0x10 = the old current sound (0x90DF9B, the keep of mode 1) and +0x10 = 0 with +0x14 = -1
+    (0x90E043). The full stop 0x90E3D0 takes the same lock. Callers of 0x90E1F0: 0x635322, 0x63534B, 0x8DB78E; of 0x90E3D0: 0x635302.
+    So every writer of the kept pointer found holds the player's lock; a whole-listing search for other writers was not made `[open]`.
+    The pool's give-back (0x90AC70) is not under it.
+  - *The mend as decided (MC-B, 2026-12-20, after these reads):* from the GetAtWarCount hook, `TryEnterCriticalSection` on player +0x18
+    (never a wait: a busy lock means nothing this poll, about 1 s later again), the critical section's fields checked first (DebugInfo a
+    readable pointer or -1, LockCount, RecursionCount plausible; any doubt: off with one line); under the lock +0x10 = 0 and +0x14 =
+    0xFFFFFFFF only when the kept object's +0xA0 is -1 and its pool place is on the free stack (the pool only read). `[Extras]
+    FixMusicKeptSound`, table default 1 since 2026-12-21 (the owner's D433, ticket 5905; it was 0 until then: the last bullet of 15.8.9).
+  - *The mend as built (impl-5874, 2026-12-20; offline only until the GAP and the live run):* `proxy/src/proxy_music_state.{h,cpp}`, the
+    section "FixMusicKeptSound begin .. end"; called from the GetAtWarCount hook after LeaderWarThemeAtWar's poll (`OnKeptSoundPoll`, armed
+    once at the first poll from `[Extras] FixMusicKeptSound`, id 67, kCatBugfix, live group E; A since 2026-12-21, ticket 5924: a change is
+    taken at the next poll, live-options.md 5.2). Each poll: the player from
+    `pxa_music_player`; nothing kept, or the kept object's +0xA0 not -1: nothing (as the game). +0xA0 = -1: its place (its index in the
+    pool's table, `pxa_sound_pool` +0x04) must be on the free stack (+0x14/+0x18), else one line per kept object and nothing written. Then
+    the lock's fields (DebugInfo -1 or a block whose +0x04 points back at the lock; LockCount -0x100000..0x10000; RecursionCount
+    0..0x10000; else off for the session, one line), held by this thread: nothing; `TryEnterCriticalSection` false: nothing (a count);
+    under the lock everything again, the fields committed `PAGE_READWRITE`, then +0x10 = 0, +0x14 = -1, one line, `LeaveCriticalSection`.
+    The arm checks the build, the two data symbols, the two statics in the EXE's image and four patterns (`VP_MUSIC_KEPT_PATTERNS`: the
+    full stop, the music's calls of stop and start with `[pxa_music_player]`, the pool's take, a take on `pxa_sound_pool`), all OK on
+    both builds `[C]` (gen_table 2026-12-20, 367 of 367 patterns on each). **Build 26577625 needs two hand answers** (`pxa_player_stop`,
+    `pxa_pool_take`: the matcher's only candidates, low confidence because the bodies have look-alikes; both checked byte for byte
+    against the stop and take patterns): they are in `C:/c5-64bit-work/5874/exe-builds/26577625/hand-review.tsv` and must be copied into
+    the shared tables' `hand-review.tsv` when this merges (runbook 1.14), else gen_table refuses 26577625 with 4 BAD patterns.
+    Unit test `proxy/tests/music_state` (the `kept` checks, 56); fail-first `server/evidence/5874/failfirst_5874.py`.
+  - *The offline proof (GAP 2026-12-20 18:30-18:51 EST, 66074bc23) `[C]`:* `music_state_test` 245/245 under clang-cl -m32 and under MSVC
+    ASan (the 56 `kept` checks include: another thread holding the player's lock means no write and no wait; this thread holding it
+    means no write; each of six layout faults turns the mend off); `failfirst_5874.py`: the stand-in fails 44 checks, all `kept`, the
+    real file passes; 5548's, 5549's and 5716's fail-first runs unchanged; test_options 1987/1987; the proxy builds and carries the
+    mend. The live run (`server/evidence/5874/slot5874.sh`, judged by `judgemend5874.py`, written before it): the next point.
+  - *The live check (SLOT 2026-12-20 18:54-19:33 EST, START #53775 under DESK OVERRIDE #53770; the programs of 66074bc23 on c5h-551-a,
+    installer 0.1b9h2 over VP 5.5.1's release DLL, EXE 26577625, `FixMusicKeptSound = 1`; `slot5874.sh`, evidence `mend1/` to `mend3/`)
+    `[L]`:* **verdict FAIL (cleared, forgot, loud), judge as written (run 3).** Runs 1 and 2 are VOID: the driver's check that
+    `fast5874.py` had started looked for rows in `fast.tsv`, which it writes buffered, so the three war cycles were skipped (prime only, 2
+    leader screens each; fixed for run 3: the process alive after 3 s). Run 3: 5 leader screens, 3 with a war declared in them, 73 track
+    starts, 0 boxes; the copy put back by hash after each run.
+    - The mend armed (its "on" line at 33.8 s) and forgot once (124.5 s: place 95, 0 from the free stack's top, the lock busy at 0 polls
+      before). Of 4 episodes of the kept object given back, 1 was cleared, 11.3 s after its first give-back; 3 never were (runs 1 and 2: 1 of
+      1 not cleared each).
+    - **Why a ~1 Hz poll misses `[L]`:** the kept object's place stays on the free stack only for short spells, 0.03 to 1.27 s (`fast.tsv`,
+      10 spells of places 98, 95 and 93), because the pool hands out last in, first out: the place just given back is the next one any 2D
+      sound takes. The object is then live again for that sound (+0xA0 = its place), the mend's condition (+0xA0 = -1) no longer holds, and
+      it may go back and be taken again several times while the player still keeps it. The one clear came 0.37 s into a spell (84.39 to
+      84.76 s). The GetAtWarCount poll runs about once a second (the music state lines: 25 calls in 33 s), so most spells pass between
+      two polls. Whether polls that did land in a spell were refused as this thread's own lock is not known: the counters are not logged
+      `[open]`.
+    - **0 silent of 73 starts says nothing about the mend `[L]`:** `starts5874.py` on run 3: of the 52 starts with an object kept, none had
+      the kept place at the free stack's top just before it (the trigger of every silent start in r3), so the fault's case did not come at
+      a start. In r3 it came at 10 of 75.
+    - **Two counting faults in `judgemend5874.py` (found after the run; the judge left as written, MC-B):** "forgot" also counts the "on"
+      line, which contains "the player forgets it" (2 counted, 1 real); "loud" counts ticket 5785's boot line "log writer: ... 16 KB of it
+      for LOUD lines", present in every run of this proxy and not a LOUD line. Neither changes the verdict: "cleared" fails on its own.
+    - **Why the 3 were not cleared, from the logs only (2026-12-20 19:5x EST, no run) `[L]` unless marked:** (1) "place not on the free
+      stack": never; the mend logs that once per kept object and no run has the line. (2) Lock busy: 0 busy polls before the one forget
+      (its line); after it not logged. (3) This thread holding the lock: silent by design, not logged, not excluded. (4) +0xA0 not -1 at
+      the poll: the episodes are not one give-back but many short spells: the kept place goes on the free stack and is taken again by
+      the next 2D sound (at track starts often after about 30 ms), again and again while the player keeps it. At the free stack's top
+      (`fast.tsv` reads the top two places) place 93 had 25 spells, 3.25 s in all, longest 1.10 s; 97: 24 spells, 4.18 s, longest
+      1.27 s; 95: 4, 2.55 s; 98: 4, 0.49 s. GetAtWarCount ran about once a second (13-15 calls between the 14 s music state lines), so
+      some polls should have met a spell by chance; that none forgot points to the poll sitting at a fixed point of the frame that the
+      spells (give-back in the manager's reaper, retake on the next play) never reach, or to (3) `[I]`. Telling these apart needs the
+      counters in the log.
+    - **The loud line** is ticket 5785's boot line "log writer: thread N takes the log's lines from here (queue 64 KB, 16 KB of it for
+      LOUD lines)": not a LOUD line; 0 real LOUD lines in vpproxy.log and server.log in all three runs.
+    - What would hold: *corrected 2026-12-20 (impl-5874b, next bullet); it said `[I]` "the write must come at the moment the fault bites
+      or at the give-back itself, not on a 1 Hz poll", and left open whether the hook runs right before each start.* The hook does run
+      right before every in-game track start while no leader screen is up `[C]`, and the orphaned state lasts from one start to the next,
+      so a condition on that state (not on the short spells of the pool) is met at the poll before the start it would spoil.
+- **The reads for the second mend (impl-5874b, 2026-12-20 19:4x-19:5x EST; llvm-objdump of build 4390913, the listing and the read
+  scripts in `C:/c5-64bit-work/5874/` and `.../5874/b/` only, D83) `[C]` unless marked:**
+  - *Every reader and writer of the player's +0x10 and +0x14.* The player is a heap object reached only through the static pointer
+    0x606BB2C; that pointer is read at 24 sites (0x5276F0, 0x5BE82A, 0x60152D, 0x601554, 0x635186..0x635327, 0x652C3C/60, 0x7BA7AD/C3,
+    0x8DB762, 0x8DB7A2, 0x8DB7DF, 0x9065BE, 0x90836A/79, 0x90B096, 0x90CAA8/B7, 0x90E705, 0x90E763) and written by its creation
+    (0x906172/7A) and the shutdown (0x90CAD1). The player has no vtable: none of its 14 methods' addresses appears as a dword in
+    `.rdata`, `.data` or any other non-code section. Every site tests it for 0, calls a method, or reads +0x0C (0x63532D) or the byte +0x01 (0x90837F).
+    The methods' bodies (0x90DF10..0x90E557) hold the only +0x10/+0x14 accesses:
+
+    | function | what it does with +0x10 / +0x14 | lock | called from |
+    |---|---|---|---|
+    | 0x90DF10 (the keep step; only caller 0x90E1F0) | if +0x10: end it (0x90E640 with 1); **+0x14 = -1**; then, mode 1 and the old current alive (+0x28 = 0): +0x10 = old current, +0x14 = its script's +0x04 (only when its +0xA4 is not 0); otherwise **+0x10 left as it was** | held by the caller | the play |
+    | 0x90E1F0 (the play) | mode 2 and the index == +0x14: resume +0x10 (its vtable +0x0C), +0x14 = -1, +0x10 = 0; the only reader of +0x14 | entered | 0x8DB78E (in game, from 0x4C5620 <- 0x6D4DB0 <- 0x7A1D70), 0x635322/0x63534B (the loading screen's handler 0x635170, mode 0), 0x437FF0 (the front end's music on 0xC957AC, mode 0) |
+    | 0x90E3D0 (the full stop) | end +0x10, +0x10 = 0, +0x14 = -1 | entered | 0x635302 (loading screen) |
+    | 0x90E490 (the enable) | end +0x10, +0x10 = 0, +0x14 = -1 | none | 0x90B09C (the manager's set-up) |
+    | 0x90E020 (a reset) and 0x90E1A0 (the destructor, ends with DeleteCriticalSection through 0x813D40) | the same | none | 0x90CAB2/0x90CAC3 (the manager's shutdown) |
+    | 0x90E160 (the constructor, InitializeCriticalSection through 0x813D30) | +0x10 = 0, +0x14 = -1 | none | the creation |
+
+    The player's other methods do not touch them: 0x90E320 (a sound going away: clears **+0x04 only**, under the lock; called by the
+    manager's 0x906580, which 0x91FBB0, slot +0x28 of the 2D sound's vtable 0xAA3130, calls), 0x90E350 (stop the current one when its
+    script matches), 0x90E500 (is a script playing), 0x90DFC0 (fades), 0x90E060/0x90E0E0 (+0x30..+0x38, the ducking). **So the EXE
+    never ends or forgets a kept sound when its object goes away: 0x90E320 looks at +0x04, never at +0x10.** This is the stock fault's
+    root.
+  - *Threads.* The in-game writers run in the music object's tick: the frame function -> 0x446490 -> 0x796C70 -> 0x615830 -> 0x7A1D70 ->
+    0x6D4DB0 (15.1, 15.2), the main thread. The loading screen's handler is an event callback (registered at 0x5A09CF and 0x6B764F;
+    its string 0xA3F0C0 is `LOADING_SCREEN_DAWN_OF_M...`) and the front end's music is called from the App (0x422D28): main thread `[I]`.
+    The unlocked writers run only at the manager's set-up and shutdown `[I]` (their callers), not while a game polls the music.
+  - *The hook precedes every in-game start.* 0x6D4DB0's only caller is 0x7A1D70, which always calls the war test 0x6406E0 first
+    (0x7A1D94, then the start at 0x7A1E11); 0x6406E0 calls `GetAtWarCount(false)` (0x640750, the proxy's hook) whenever the active team is
+    not -1 and the music object's +0x38 is -1 (no leader screen), else `IsAtWar` (0x64076B). 0x4C5620 (the only path to the player's play
+    in game) has one caller, 0x6D4F13. So with no leader screen up, the hook runs on the same thread right before each in-game track start;
+    the timer (+0x2C, 1.0 s) only sets how often the tick runs between starts. The hook is never reached while the player's lock is held
+    by this thread (0x7A1D70 calls no player method before 0x6406E0).
+  - *The orphaned state, by the code.* +0x10 set with +0x14 = -1 arises only in 0x90DF10, after its first step has ended the object
+    in +0x10 (0x90E640 with 1: the object's +0x28 = 1, a stream of type 2/3 stopped); the one other way, a keep whose object's +0xA4 is 0
+    (or whose script's +0x04 is -1), does not occur for the player's sounds: every one is played by 0x90BB70, which returns 0 when the id
+    has no script (0x90BBBA) and otherwise sets the object's +0x50 and **+0xA4 = the script** (0x91FB10 at 0x90BC21) `[C]`; that a script's
+    +0x04 is its index (never -1) is `[I]` (0x90E397 compares it with the play's script index). Once +0x14 is -1 no resume of +0x10 can
+    happen: the resume needs mode 2 and the start's script index equal to +0x14, and the only in-game caller with mode 2 (0x4C5620)
+    returns before the play when the id's index is -1 (0x4C5654). The state lasts until the next start (which ends the object again at
+    0x90DF20 whatever it is by then), a full stop or a new keep.
+  - *The music object's resume id +0x24* (not the player's: player +0x24 is inside its CRITICAL_SECTION, the OwningThread field).
+    Writers: the constructor 0x43D790 (0x43D7D5), the game set-up 0x526B30 (0x526B5C), 0x565780 (= 0 at 0x5659BC, when a leader theme is
+    due), 0x6D4DB0 (= +0x1C at 0x6D4EF3 when the old track is kept, mode 1; = 0 at 0x6D4E04 when +0x43 is set, mode 2). Reader: 0x6D4DB0
+    (0x6D4DF6). +0x43 ("resume after a screen") is set with +0x38 = -1 and +0x41/+0x42/+0x44 = 1 only by the screen's close handler 0x60F250
+    (an event callback, registered at 0x6C4BB7 and 0x79D877) and cleared after each start (0x6D4F1E). A search by field offset over
+    the whole listing is not exact for an object without a vtable (other objects have +0x24 and +0x43 too); these are the music object's
+    methods found. **The player never reads the music object's +0x24:** a mode-2 start whose script is not the player's +0x14 plays the
+    song anew. +0x24 can stay set long after the orphaning: a keep outside a screen (15.8.8's case, a leader theme over a shared song)
+    followed by a mode-0 start leaves +0x10 orphaned with +0x24 still set until the next screen closes.
+  - *A re-taken object.* The give-back's caller 0x91FDF0 (slot +0x10 of the 2D vtable 0xAA3130) first calls the object's slot +0x3C
+    (0x9199B0 -> 0x90E780, then slot +0x04 = 0x91F9E0 -> the base reset 0x90F6D0): **+0x28 = 0** (0x90F708), +0x04 = 4, +0x4C = 0 (the
+    stream), +0x1C = -1, +0x48 released, and +0xA4 = 0, +0xA8 = the default; then 0x90AC70 pushes the place and writes +0xA0 = -1. The take
+    0x90AA80 writes only **+0xA0 = the place** (it grows the pool to 2n + 1 through 0x90A950 when the free stack is empty: the pool of
+    100 is not fixed). The play then sets +0x50/+0xA4. Nothing else clears +0x28: only the reset writes it to 0 (the other writers in
+    0x90E640..0x90FF64 write 1). So a stale end (0x90DF20) of an object that is free sets +0x28 = 1 on it, and the next sound of any kind
+    given that place is ended before it plays `[C]` for the code, `[I]` for the effect (not seen live: r3 watched only the music); a
+    stale end of an object another sound holds ends that sound `[C]`/`[I]` likewise.
+- **The second mend's design (impl-5874b, 2026-12-20; proposed to MC-B, no code before MC-B's go):**
+  - *Condition:* under the player's lock (TryEnterCriticalSection, as built), **+0x10 != 0 and +0x14 == 0xFFFFFFFF**: the orphaned state in
+    the player's own terms. Then +0x10 = 0 (and +0x14 = -1 again), one line. The pool is not read for the decision. "Screen closed" holds
+    at every poll by construction (the hook is reached only with +0x38 = -1); "no resume pending" is +0x14 = -1, the player's own test.
+    The music object's +0x24 is not a condition: the player does not consult it, and requiring it would miss 15.8.8's case. One sanity
+    guard: +0x10 equal to the current sound +0x04 with +0x04 alive (+0x28 = 0) is left alone with one line (the code never makes it).
+  - *When it acts:* at the first poll after the orphaning start (the close's mode-2 start, or any start that does not re-keep), about
+    1 s later and in any case before the next in-game start. Starts made while a screen is up are not preceded by the hook; a screen
+    opened within that second keeps the stock behaviour `[I]`.
+  - *Risk 1, a leaked pool place:* excluded by the code: the object in the orphaned state was ended by the player in the start that made
+    +0x14 = -1, the reaper releases ended sounds without asking the player, and the player holds no count on it. Residual `[I]`: a keep
+    with a script whose +0x04 is -1 would leave a live paused object with +0x14 = -1; stock would end it at the next start, the mend would
+    forget it and it would stay paused (a leak of one place until the game ends). Not reachable by the read above; shown by the counters'
+    `live` count (a forget of an object whose +0x28 is 0 and whose +0xA0 is not -1).
+    **Corrected 2026-12-20 after the live check (next bullets; replaces "the forgotten object is still ended or free when the mend
+    sees it, so `live` stays 0"):** the orphaned object goes back to the pool at once and other 2D sounds take and give it back every
+    half second or so; all 4 forgets of the live check were of an object then held by another sound (`retaken 1, live 1`) `[L]`. So
+    `live` cannot tell risk 1's residual from a re-taken object, and it is no error sign. The mend only drops the player's pointer: it
+    never ends, pauses or frees the object, so the other sound plays on (stock's next start would end it).
+  - *Risk 2, forgetting a sound the EXE means to resume:* excluded by the code: with +0x14 = -1 the player cannot resume +0x10 (the
+    resume compares the start's script index with +0x14; no in-game start has index -1); a later mode-2 start plays the song anew with
+    or without the mend.
+  - *Counters line, one per kept sound let go* (the player's +0x10 seen = X at a poll and later not X, or forgotten by the mend):
+    `music kept sound: let go of 0x<X> by <the mend | the EXE: cleared | the EXE: another kept | no player> after <s> s: polls N, resumable N,
+    orphaned N, saw free N, retaken N, busy N, own lock N, changed N, unwritable N, live N`. resumable = polls with +0x14 != -1; orphaned =
+    polls with +0x14 = -1; saw free = X's +0xA0 = -1; retaken = X's +0xA0 a place while orphaned (another sound holds it: the case where
+    stock's next start ends that sound); live = forgotten while X's +0x28 = 0 and +0xA0 a place (risk 1's residual or a re-taken object:
+    the two cannot be told apart by the object alone). Per episode; each line also carries the session's count of forgets.
+  - *The arm:* as built (known build, `pxa_music_player`, the stop pattern, the lock's fields). MC-B's decision (2026-12-20): the pool
+    reads go, with `pxa_sound_pool`, `pxa_pool_take` and `pxa_take_call` (removed from `exebuild/symbols/proxy.tsv`; `saw free` and
+    `retaken` come from X's own +0xA0 and +0x28); no new pattern for 0x90DF10 or 0x90E27C (`pxa_player_stop` pins the layout). Build
+    26577625 now needs one hand answer, `pxa_player_stop` (in `C:/c5-64bit-work/5874/b/exe-builds/26577625/hand-review.tsv`, local
+    only, D202; it goes into the shared tables at the merge, runbook 1.14).
+  - *The recorded rows against the condition (2026-12-20, before code, MC-B's check):* no row of run3 or mend1-3 has the player's +0x14
+    (probe5874.py's `resume` column is the music object's +0x24 != 0; fast5874.py reads player +0x04 and +0x10 only), so the condition
+    cannot be shown on the field itself. What they show `[L]`: the music object's +0x24 is set in every row with a leader screen up (34
+    of 34 in run3) and in no row without one (0 of 248 over the four runs); every track start in fast.tsv either keeps the old current
+    sound (run3 2, mend3 4: the screens' openings) or leaves the kept pointer unchanged (47 and 48; mend3 also 21 with nothing kept);
+    none cleared it. By the code each "unchanged" start wrote +0x14 = -1 `[C]`. The probe's `keptlive` is not usable here: a paused kept
+    sound fails its "alive" test (0 in 17 of the 34 screen rows of run3). The live run measures +0x14 directly (next bullet).
+  - *The second mend as built (impl-5874b, 2026-12-20, branch task-5874; offline only):* `proxy/src/proxy_music_state.{h,cpp}`, the
+    section "FixMusicKeptSound begin .. end", `PollKeptSound(now)` as designed above, the let-go line as above, totals in
+    `ReadKeptSound()`. Offline `[C]` (no desk place: one compile each, seconds, while the owner played; tables of this catalogue by
+    gen_table in `C:/c5-64bit-work/5874/b/exe-builds`, 365 of 365 patterns, 562 of 562 symbols on each build): `music_state_test`
+    254/254 with the proxy's toolchain and under MSVC x86 ASan (67 `kept` checks: +0x14 != -1 never written, also with the object back
+    in the pool; orphaned with the object ended, free, another sound's, or the ended current sound: +0x10 = 0 and +0x14 = -1 only; the
+    live current sound left alone; the lock busy or this thread's: no write; read-only fields; the EXE's own let-go (cleared, another,
+    the same object kept anew, no player); the totals; the lock's layout; the refusals); `failfirst_5874.py`: the stand-in fails 55
+    checks, all `kept`, the real file passes; `syntax5874.py` OK. Not yet run: test_options, the earlier fail-first scripts, the
+    builds (the GAP). The GAP of 2026-12-20 20:35-20:53 EST (desk #53812) ran them all green at 620b6399a (`server/evidence/5874/README.md`).
+  - *The second mend's live check (impl-5874b, 2026-12-20 20:57-21:49 EST, SLOT #53822; `[L]` c5h-551-a, EXE 26577625, installer 0.1b9h2
+    over VP 5.5.1's release DLL with the programs of 620b6399a; one save, the same steps twice: prime, three wars declared inside the
+    Netherlands' leader screen, 20 forced song changes after each):* launch 1 `FixMusicKeptSound = 0`, launch 2 `= 1`. Evidence
+    `server/evidence/5874/slot-b0/`, `slot-b1/` (rows, the proxy's lines, the judge's output, `closes5874b.txt`).
+    - *Stock (launch 1):* 76 track starts, **6 silent** (15 to 37 s each); in fast5874's rows 66 orphaning starts and **7 starts handed
+      the kept place while it was kept and orphaned** (the fault's case; the two files' clocks are not matched start by start). The kept sound stays orphaned for
+      the rest of the session (93 from 83 s, 95 from 887 s). Right after an orphaning the old object goes back to the pool and is taken
+      and given back by other 2D sounds every half second or so (fast rows: the place goes on and off the free stack's top).
+    - *A leader screen with a war declared inside it, both launches alike:* the screen's open keeps the old sound (+0x14 = its script, the
+      music object's +0x24 set); about 6 s later the war, declared inside the screen, starts a war track, and that start orphans the
+      kept sound (+0x14 = -1) while the screen is still up with +0x24 set (25 and 26 probe rows). So inside such a screen the EXE itself
+      already gives up the resume: with +0x14 = -1 the close cannot resume (the resume needs the start's index = +0x14; 0x4C5620
+      returns before the play on -1, `[C]` by the code; live, launch 1's closes resumed nothing).
+    - *Mend (launch 2):* 73 starts, **0 silent**, **0 triggers**; 4 orphaning starts, 4 let-go lines "by the mend", each with "retaken
+      1, live 1": when the hook came, the orphaned object was already in use by another 2D sound (+0xA0 a place, +0x28 = 0), not ended
+      or free as the design assumed; dropping the pointer is still the point (stock, the next start ends whatever object holds it:
+      the new song, or that other sound). Three were forgotten at the screen's close, 9.7 to 10.1 s after the orphaning start; the
+      fourth (the load's first-contact screens) at the hook just before the next start, inside one 1.6 ms fast-row gap.
+    - *What the player hears at the close of each war screen, launch 1 against launch 2:* the same. The next track start came
+      at the same delay after the close (12.03 s, 0.00 s, 0.00 s in both) and played at once in all six; the only difference at the
+      close is the kept pointer (the orphan in launch 1, none in launch 2). The difference is later: launch 1's silent starts.
+      (`closes5874b.py`, written after the run; probe seconds from each launch's own start)
+
+      | War screen | Launch | Open, close (s) | Kept in the screen, +0x14 | Kept after the close | Next start after the close | Plays within 2 s | Music again |
+      |---|---|---|---|---|---|---|---|
+      | 1 | 1 (key 0) | 76.7, 91.8 | 93; 189 then -1 | 93 (orphan) | +12.03 s | yes | at once |
+      | 1 | 2 (key 1) | 77.5, 93.3 | 93; 160 then -1 | none | +12.03 s | yes | at once |
+      | 2 | 1 | 476.8, 492.6 | 90; 189 then -1 | 90 (orphan) | +0.00 s | yes | at once |
+      | 2 | 2 | 479.7, 495.8 | 91; 160 then -1 | none | +0.00 s | yes | at once |
+      | 3 | 1 | 880.7, 897.5 | 95; 189 then -1 | 95 (orphan) | +0.00 s | yes | at once |
+      | 3 | 2 | 888.1, 903.9 | 96; 160 then -1 | none | +0.00 s | yes | at once |
+
+      Whole launches: launch 1 76 starts, 6 silent; launch 2 73 starts, 0 silent.
+    - *The judge as written (`judge5874b.py`, before the run):* **VERDICT FAIL** (c2 stock, loud stock, c2 mend, in time mend, c3 mend,
+      loud mend). The causes: c2 counts the in-screen orphaning above, the EXE's own act and identical in both launches; loud counts
+      ticket 5785's boot line, whose real text is "... 16 KB of it for LOUD lines; ticket 5785)" while the judge skipped only "for LOUD
+      lines)" (a judge fault: no other LOUD line in either launch, server.log none); in time counts the fourth forget above; c3 demanded
+      "live 0", the wrong assumption above. Read after the run, not a verdict (MC-B's order to report both): c2 limited to keeps (kidx -1
+      right after a keep start) 0 and 0; 5785's line skipped by its real text, 0 LOUD lines; every orphaned sound forgotten no later
+      than the next start (by the proxy's let-go line at the start's moment); 4 let-go lines for 4 orphanings. On that reading every
+      check holds. Whether the item is met is the MC's judgement.
+  - *Default on, 2026-12-21* `[C]` (ticket 5905, the owner's D433 "yes, ship FixMusicKeptSound on by default"): the table's default
+    is 1 (`options/src/vp64_options.cpp`, `kApprovedDefaults` in `options/tests/test_options.cpp`), so a `VP64Options.ini` without
+    the key, or with it only on a `;` line as the default file writes it, has the mend on; a file that says `FixMusicKeptSound = 0`
+    keeps 0, and `EnableBugfixes = 0` still turns it off. No release had the key before (5874 merged 2026-12-20 22:09 EST, after
+    0.1b9h3), so the first release with the mend ships it on. The installer's page starts the box ticked unless the player's file or
+    the release's option set says 0 (`OptLoad` in `tools/installer/patch64.iss`). The proxy's own test (`music_state_test.cpp`) passes
+    the key's state to `ArmKeptSound` directly and did not depend on the table's default; nothing in it changed.

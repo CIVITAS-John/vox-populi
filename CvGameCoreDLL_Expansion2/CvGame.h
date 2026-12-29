@@ -795,6 +795,7 @@ public:
 	void RollOverAssetCounter() { m_iGlobalAssetCounterAllPreviousTurns += m_iGlobalAssetCounterCurrentTurn; m_iGlobalAssetCounterCurrentTurn = 0; }
 
 	void SetClosestCityMapDirty();
+	void UpdateClosestCityByPlots(const CvPlot* pPlot);
 	//assuming a typical unit
 	int GetClosestCityDistancePathLength(  const CvPlot* pPlot, bool bMajorOnly=false );
 	CvCity* GetClosestCityByPathLength(  const CvPlot* pPlot, bool bMajorOnly=false );
@@ -809,7 +810,7 @@ public:
 	// TA14's guard (c5-64bit-patch ticket 4809): is the closest-city map by plots waiting for its lazy rebuild?
 	bool VP64IsClosestCityPlotsMapDirty() const { return m_cityDistancePlots.IsDirty(); }
 #endif
-#line 808
+#line 809
 
 	PlayerTypes GetClosestCityOwnerByPlots(  const CvPlot* pPlot, bool bMajorsOnly=false );
 

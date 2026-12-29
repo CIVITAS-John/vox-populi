@@ -34,6 +34,8 @@ event manager. Neither the 4 MB queue overflow (PR #13397's subject) nor an allo
   the game, `Game.GetMaxTurns()` = 3000 at T400). The DLL ends a game on max turns only when the elapsed turns reach
   it (`CvGame::testVictory`, `getElapsedGameTurns() >= getMaxTurns()`), and under AI autoplay it then sets
   `GAMESTATE_EXTENDED` instead of `GAMESTATE_OVER`, so the game would go on even past 3000.
+- (Since ticket 5771, 2026-12-18, the server honours the list: the same spec played anew has every victory off. What follows
+  is true of the servers these games were played on.)
 - **Victories were on.** 9073's spec has `"victories": []`, and its server.cfg had `victories=` empty; this does
   **not** mean "no victory": the game reads every victory valid. Measured: at T400 all five (`VICTORY_TIME`,
   `_SPACE_RACE`, `_DOMINATION`, `_CULTURAL`, `_DIPLOMATIC`) were `true` (the probe below), and 9073's stock load of

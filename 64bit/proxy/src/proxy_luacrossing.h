@@ -11,7 +11,8 @@
 //    (almost always). Take now reads a count first and takes the lock only when the count says something is queued. A
 //    count read just before another thread's Push misses that id until this channel's next call, exactly as if the Push
 //    had come just after the flush (the order of a release against other threads' calls was never fixed).
-// 3. TokenStore: an instance argument's (type name, server pointer) read without the Lua lock (below).
+// 3. TokenStore: an instance argument's (type name, server pointer) read without the Lua lock (below); since ticket 5605
+//    also its lean type byte (LookupLean), for the lean crossing (proxy_lualean.h).
 #ifndef PROXY_LUACROSSING_H
 #define PROXY_LUACROSSING_H
 
@@ -20,8 +21,11 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <map>
 #include <new>
+#include "vp_lualean.h"  // ticket 5605: vpll::TypeIndex for the token's lean type
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ProxyLuaCrossing
@@ -120,6 +124,7 @@ public:
 		Entry& e = m_chunks[c][i & (kChunk - 1)];
 		e.name = name;
 		e.ptr = ptr;
+		e.leanType = (uint8_t)vpll::TypeIndex(name.data(), (uint32_t)name.size());  // ticket 5605
 		_ReadWriteBarrier();
 		InterlockedExchange(&m_count, (long)(i + 1));  // publish after the entry is complete
 		return i + 1;
@@ -138,6 +143,19 @@ public:
 		ptr = e.ptr;
 		return true;
 	}
+	// Ticket 5605: the token's lean type (vpll::TypeIndex of its name, 0 = not in vp_lualean.h's list) and pointer,
+	// without copying the name: what the lean crossing's encoder reads (proxy_lualean.h). Any thread, no lock, no
+	// allocation; false for 0 or a token not appended yet.
+	bool LookupLean(uint32_t tok, uint32_t& leanType, uint64_t& ptr) const
+	{
+		const uint32_t n = (uint32_t)m_count;
+		_ReadWriteBarrier();
+		if (tok == 0 || tok > n) return false;
+		const Entry& e = m_chunks[(tok - 1) >> kChunkBits][(tok - 1) & (kChunk - 1)];
+		leanType = e.leanType;
+		ptr = e.ptr;
+		return true;
+	}
 	uint32_t Count() const { return (uint32_t)m_count; }
 
 private:
@@ -145,12 +163,45 @@ private:
 	{
 		std::string name;
 		uint64_t ptr;
-		Entry() : ptr(0) {}
+		uint8_t leanType;  // ticket 5605: filled at Append, before the count publishes the entry
+		Entry() : ptr(0), leanType(0) {}
 	};
 	TokenStore(const TokenStore&);
 	TokenStore& operator=(const TokenStore&);
 	Entry* m_chunks[kMaxChunks];
 	volatile long m_count;
+};
+
+// 4. TokenIndex (ticket 5906): (type name, server pointer) -> token, what TokenFor finds before it appends to the
+//    TokenStore; under the caller's lock (the proxy's LuaLock). Before 5906 it kept every pair ever pushed to Lua: a load
+//    makes new server objects (16,920 plots of fork 114's map, units, cities, players), so it grew by about 14,000 nodes
+//    a load (a VC9 std::map node of this pair is a 72-byte request: the census's "data 80" group, research 13810 9.5.3).
+//    Drop() at a map generation's end gives the nodes back. The TokenStore is not touched: a token that a Lua value still
+//    holds keeps resolving to its (name, pointer), and the next push of an object gets a fresh token (in process a new
+//    game's objects are new too).
+class TokenIndex
+{
+public:
+	uint32_t Find(const std::string& name, uint64_t ptr) const
+	{
+		const Map::const_iterator it = m_map.find(std::make_pair(name, ptr));
+		return it == m_map.end() ? 0 : it->second;
+	}
+	void Put(const std::string& name, uint64_t ptr, uint32_t tok) { m_map[std::make_pair(name, ptr)] = tok; }
+	// Gives every node back; returns how many there were.
+	size_t Drop()
+	{
+		const size_t n = m_map.size();
+#ifndef TOKENINDEX_TODAY
+		Map().swap(m_map);
+#endif
+		return n;
+	}
+	size_t Size() const { return m_map.size(); }
+
+private:
+	typedef std::map<std::pair<std::string, uint64_t>, uint32_t> Map;
+	Map m_map;
 };
 }  // namespace ProxyLuaCrossing
 

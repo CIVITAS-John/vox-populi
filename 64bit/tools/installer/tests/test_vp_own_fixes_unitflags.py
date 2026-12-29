@@ -7,7 +7,7 @@ installer-notes.md section 30). Own code (GPL-3.0-or-later), ticket 5496, 2026-1
     python -I -X utf8 tools/installer/tests/test_vp_own_fixes_unitflags.py -v
 
 No Lua runtime is needed (the checks are on the text), so it runs under `python -I` with the installer suite. The
-release's file is read from the Community-Patch-DLL clone (C5_VP_CLONE, default ~/Documents/GitHub/Community-Patch-DLL),
+release's file is read from the Community-Patch-DLL clone (C5_VP_CLONE, no default since ticket 5625),
 read only; a missing clone or tag is a failure, not a skip.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ sys.path.insert(0, str(INST))
 import vp_own_fixes  # noqa: E402
 import vp_lua_fixes  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 FIX_ID = 'eui-unitflags-gone'
 PATH = '(3a) VP - EUI Compatibility Files/LUA/UnitFlagManager.lua'
 GONE = 'unit:IsNone() or unit:IsDead()'

@@ -479,6 +479,13 @@ void CutOverlay::setRoads(std::shared_ptr<const c5r::forest::CutSource> roads, s
 	++m_gen;
 }
 
+void CutOverlay::setWonders(std::shared_ptr<const c5r::forest::CutSource> add, std::shared_ptr<const c5r::forest::CutSource> clear)
+{
+	m_wAdd = std::move(add);
+	m_wClear = std::move(clear);
+	++m_gen;
+}
+
 CutOverlay& CutOverlaySlot()
 {
 	static CutOverlay s;
@@ -493,6 +500,11 @@ uint8_t CutTapReader::bitsAt(float worldX, float worldY) const
 }
 
 uint64_t CutTapReader::generation() const { return m_impl->gen + CutOverlaySlot().generation(); }
+
+uint8_t CutTapReader::exeBitsAt(float worldX, float worldY) const
+{
+	return m_impl->grid ? m_impl->grid->bitsAt(worldX, worldY) : 0;
+}
 
 CutTapReader::State CutTapReader::state() const
 {

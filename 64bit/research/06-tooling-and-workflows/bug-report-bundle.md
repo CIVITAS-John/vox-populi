@@ -1,10 +1,11 @@
 # One action, one zip for a bug report (ticket 5456, fork #74)
 
-*Written 2026-12-10 by impl-5456 (account B), branch `task-5456-bug-bundle-plan`. State: **PLAN accepted as written by
+*Written 2026-12-10 by impl-5456 (account B), branch `task-5456-bug-bundle-plan`. State (2026-12-23): **steps 1 to 3 are on main since 2026-12-10 (db0e86cb9e) and in 0.1b9; step 4's player text is
+written; the bug form and the reply on #74 are drafts for the MC; section 5 has the paths, the limits and the live check.** Before that: **PLAN accepted as written by
 the MC (#39127, 2026-12-10), with two conditions: every test and the live bundle pass explicit paths only, never the
 helper's defaults (the 5198 incident); the Start-menu entry is removed by the removal, and that is tested. Steps 1 and
 2 (the `bundle` verb, the double-click, the popup's button) are built and tested offline: section 4. Step 3 (the
-Start-menu entry) and step 4 (BETA-TESTERS.md, the VP64 bug form, the reply on #74) are not done yet.** The request:
+Start-menu entry) followed the same day.** The request:
 fork issue #74 (VoxPopuliTeam/VP64, 2026-12-10): "On vp64 we have to zip the vp64 bit folder, find the savegame, then
 find the civ log ... It would be much nicer ... if the 64bit server found the log+savegame + 64bit logs and archived it
 all". This file holds the inputs measured for the design (section 1), the PLAN (section 2), the questions to the MC
@@ -91,6 +92,10 @@ automatically at every failure (time on the failure path, a large duplicate per 
 
 ### 2.2 What is packed (zip entry names are relative and fixed; no path from the machine in any name)
 
+`report.txt`'s `[patch]` section names the VP64 release (ticket 5829, 2026-12-19 `[C]`): `VP64 release: 0.1b9h1 (for Vox Populi 5.5.1)`, from
+the first line of `VP64-NOTICE.txt` beside the helper. No such line: the notice is missing (older installs) or does not have the installer's
+form. The patch's own error report and the server's crash reports carry the same line (release-builds.md 33.5).
+
 Default contents, in priority order (the order the size cap uses, 2.4):
 
 | Entry | Source | Rule |
@@ -131,7 +136,7 @@ composite logs, older error reports, anything outside `My Games` and the game's 
 
 ### 2.4 Size
 
-- Zip with **deflate** (method 8) for text, stored for saves and dumps. Default cap **24 MB** for the whole zip (under
+- Zip with **deflate** (method 8) for text and dumps, stored for saves (corrected 2026-12-23, 6030: this said dumps were stored too). Default cap **24 MB** for the whole zip (under
   GitHub's 25 MB), `--max-mb N` to change it.
 - Per text file: whole up to 8 MB; larger keeps 1 MB head and 7 MB tail cut at line starts with one marker line (the
   diagnostic report's form). At the measured ratios a full 8 MB log deflates to about 0.4-1.2 MB.
@@ -246,7 +251,7 @@ VP64 bug form and the reply on #74 not done (outside this ticket's touches or th
   licence is in the installer's notice (`notices.py helper_zlib_text`). The server keeps zlib 1.2.3. Size: the release
   helper grew to 764,928 bytes [C, build of 2026-12-10].
 - **Zip writer**: streams each entry as it is packed (never the whole zip in memory), version 20, UTF-8 names (flag
-  0x0800), deflate (method 8, raw, level 6) only when smaller, else stored; saves and dumps are always stored. Written as
+  0x0800), deflate (method 8, raw, level 6) only when smaller, else stored; saves are always stored (dumps are deflated: corrected 2026-12-23, 6030). Written as
   `<stamp>-bugreport[-n].zip.partial` with `CREATE_NEW`, renamed at the end; on any failure the `.partial` is deleted.
   report.txt is written last but put first in the central directory, so a zip tool lists it first.
 - **What is packed and in which order**: as section 2.2, with these exact names: `patch/` (vpproxy.ini, VP64Options.ini,
@@ -257,7 +262,7 @@ VP64 bug form and the reply on #74 not done (outside this ticket's touches or th
   hotseat>/<auto|quick>/<file>`, `crashlogs/` (*.log *.txt), `game-logs/` (top-level *.log *.csv *.txt of `<My Games>\Logs`,
   smallest first, without `shell_composite*`), `dumps/` (only on yes or `--with-dumps`). Saves: the two newest
   `auto\*.Civ5Save` across every `Saves` and `ModdedSaves` kind folder, plus `quick\*.Civ5Save` when newer than the older
-  of the two; a save written in the last 10 s is left out and named; a save over 256 MB, a dump over 64 MB is left out.
+  of the two; a save written in the last 10 s is left out and named; a save over 256 MB, a dump over 256 MB is left out (64 MB until ticket 6042, 2026-12-23).
   Dumps: `crashlogs\*.dmp` newer than the newest run's start, plus the run folder's and the error report's `*.dmp`.
 - **The game folder** (for crashlogs): `GameDirFor` (vpproxy.ini `game_dir=`, else the game's EXE above the helper:
   the modpack form), else the newest run's server.log line `remote: exe-crash: watching the EXE (pid N, <path>)` (its
@@ -325,4 +330,165 @@ folder `/P64STARTMENU=<folder>` names, never in the real Start menu. Not in `ins
 - `tools/export/tests/test_player_texts.py` with `helper_bundle.cpp` added to `PLAYER_FILES`: 12 passed.
 - **Not verified**: the real windows (the boxes, the popup button, Explorer selecting the zip, the Start-menu entry
   started by a click): no window is shown on the workstation (COMMON 14); a bundle of a real game's folders (the live
-  run on c5h-551-a waits for the MC's GO); `CreateShellLink` against a redirected or roaming Programs folder.
+  run on c5h-551-a waited for the MC's GO: done 2026-12-10 20:06 with the game at rest, `proxy/evidence/5456/live-c5h-551-a.txt`; the windows:
+  section 5.3); `CreateShellLink` against a redirected or roaming Programs folder.
+
+## 5. What a second look found (2026-12-23, impl-5456, branch `task-5456-bundle-finish`)
+
+### 5.1 Which files a run touches when a path is left out [C, code]
+
+- **config.ini**, when `--config` is missing (and always for the double-click, which has no arguments): `VPPROXY_TEST_CONFIG_INI`, else
+  `C5_DOCUMENTS\My Games\...`, else the real Documents folder (`cfgini::ConfigIniPath`). For the last two the 5198 rule asks whether this helper is the
+  installed patch: a helper under a folder named `c5-instances`, `c5-64bit-work` or `c5-testbed` never is, and ends with 6.
+- **vpproxy.ini**: beside the helper. **VP64Options.ini**: `VP64_OPTIONS`, else beside config.ini.
+- **The zip has no option of its own**: it always goes to `VP64\reports` beside config.ini. Naming config.ini names the output too. Nothing is written
+  to the Desktop or to Downloads.
+- **The popup's button** takes config.ini from the report's own place (`<x>\VP64\reports\<name>` with `<x>\config.ini`), never from a default.
+- So the one start that cannot name its paths is the double-click: a test sets `VPPROXY_TEST_CONFIG_INI`, and `C5_DOCUMENTS` as a second line.
+
+### 5.2 Limits, said openly [C, code, unless marked]
+
+- **Until ticket 6029 (5.2a) not cleaned, and not said by the box or `[privacy]`:** e-mail addresses, IPv4 and IPv6 addresses, the short Steam id forms (`[U:1:N]`, `STEAM_0:x:y`).
+  Only the 17-digit SteamID64 is replaced. None was found in the first 3 MB of each log of the test copies `[L]` 2026-12-23; a log of an internet
+  game was not looked at. `docs/BETA-TESTERS.md` section 8 tells the player. Ticket 6029.
+- **A save that does not load is usually not in the zip**: only the two newest autosaves and a newer quicksave are. That matters most for the popups of
+  5997 (a refused save) and 5245 (a cut save). The player text says to attach it. **Changed by ticket 6030: 5.2b.**
+- **A full disk**: a failed write ends in the same way for every entry: the `.partial` is deleted, the box names the Windows error, exit 1. Read in the code,
+  not tested with a full disk; tested are the abort of the zip writer (`bundleunit`) and a reports folder that cannot be made.
+- **A missing log** is named under `[not attached]`, the zip is made all the same (suite, and the rehearsal below).
+- The warning that the game still runs looks at every process of the PC by name, so on a machine with another copy running it is a false alarm.
+
+### 5.2a E-mail, IP addresses, short Steam ids: the rule (ticket 6029), written 2026-12-23 before any count
+
+Replaced in every text file, in the entry names and in report.txt, after the names, paths and 17-digit ids:
+- **E-mail** `<email>`: a name, an `@` and a domain with a dot, its last label 2 to 24 letters and not a file ending (dll, exe, lib, obj, pdb, cpp, lua, log, txt, ini, xml, sql).
+- **Short Steam ids** `<steamid>`: `[U:1:N]` with or without brackets, `STEAM_x:y:N`.
+- **IPv6** `<ip>`: a valid form (eight groups, or one `::`) whose first group is one an address in use has: `2xxx`, `3xxx`, `fc..`/`fd..`, `fe8.` to `feb.`, or
+  `::ffff:` before an IPv4 one. So times, hashes and C++ names (`Face::Add`) stay.
+- **IPv4** `<ip>` (a port stays): four parts of 0 to 255 not inside a longer word or number; never 0.x, 127.x or 224 and above. A version of four small parts looks the
+  same, so in this order: (1) right after a version word (version, ver, v, build, release, driver, runtime, sdk, revision, patch, dll, exe, vp, windows, assembly) it stays; (2) with a port,
+  in a `net_*` log, or on a line with a network word (ip, address, peer, host, socket, port, udp, tcp, connect..., remote, lan, nat, endpoint) it is replaced; (3)
+  elsewhere it is replaced unless it looks like a version: the first part under 20 and fewer than two of the others 20 or more. What (3) lets through is the price:
+  about 1 random address in 700 (19/223 times 0.017), and most of 10.x, on a line that nothing marks as a network line.
+- UTF-16 files (with their mark, or every second byte 0) are written into the zip as UTF-8, so that all cleaning works on them.
+- **Limit, set before the count: 0 changed version numbers, hashes, coordinates, times and own log lines** over the logs of three real reports or test runs.
+
+**The count (2026-12-23, `[L]`): 0 strings changed**, of any kind, so 0 false hits, in the texts of three players' reports (forks 13, 14, 99: 57 files, 28 MB) and in
+478 log files of the test copies (276 MB). They hold 354,000 times, 1,070 long hex numbers, 10,900 C++ names, 583 `@` and 364 plots. What the count does
+**not** show: these logs hold no four-part number with every part under 256, only 7 with a larger part (driver and Windows versions, which can never match). So the order
+for small versions is proven by planted lines only (`bundle_unit.cpp`, 28 lines). They hold no address either: no log of an internet game was at hand.
+
+**Cleaned** in every text file: user name, this computer's name, profile folder (5456), the 17-digit Steam id (5456), short Steam ids, e-mail, IPv4, IPv6 (6029). **Not cleaned:** Steam
+names, other computers' names, a bare 32-bit account number, an address written another way (as one number, or in a provider's host name), the
+small IPv4 addresses that (3) lets through, saves, dumps. The box, the closing box and `[privacy]` say "where the helper recognises them".
+
+**Cost** `[L]`: the cleaning alone 5.6 ms per MB (276 MB in 1.56 s). A zip of 61 MB of extra logs, the old and the new helper by turns, two runs each beside other work: 12.6 s
+both (medians), so not to be seen; too few runs to say more.
+
+**The diagnostic report** (`vp64helper report`, whose zips players post too) is cleaned by the same function, report.txt included, and says the same in report.txt and in
+its closing lines (the ticket was widened 2026-12-23): 13 of its 16 cases failed first. The error report's folder on the player's disk: 5.2c.
+Code: `CleanText::CleanPersonal` (proxy/src/clean_text.h, moved there by 6042), `ReadCut`; tests: `report_personal_cases`, `bundle_personal_cases` (every text type in every folder of the zip), `bundle_unit.cpp`. The whole helper suite 2026-12-23: 1367/1367, ASan clean.
+
+### 5.2b The save that would not load (ticket 6030, 2026-12-23)
+
+**What goes in** `[C]`: a zip whose error report comes from a failed load also takes the save that was being loaded, right after the error report and before the
+logs, under its folder's name (`saves/ModdedSaves/single/...`), whole and byte for byte. The question names it. When it cannot be told or taken, the
+question and the closing box ask the player to attach it, and report.txt says why. The save is only read.
+
+**Which save** `[C]` (`FindFailedSave`, vp64helper.cpp). Only the packed error report is read:
+1. It is a failed load when `[failure]`'s code is `save-refused`, `save-refused-count`, `save-incomplete` or `save-mod-mismatch`, or when the last "save stream:" line of
+   `server.log.tail.txt` ends "(at the server's end)": the load was still open. Any other report takes no such save, so an old refused save cannot come along.
+2. The name is the one in the server's reason, else the one in that line. It is compared, in its cleaned form, with the names of the saves on the disk; it is never
+   opened as a path. Searched: Saves and ModdedSaves, four folders deep, no link followed below those two (not tested: no junctions are made in tests).
+3. Exactly one save must fit, by size and folder where the report gives them. Several: all named, none taken. A save written after the report is not the file
+   that failed: not taken. The size limits hold; a save over them is named.
+
+**The server's side** `[C]` (srv_remote_savemods.cpp). A refused save (5997) stood in the reports as "(no file name)": the DLL's pregame has no name in remote mode. The refusal
+now runs the search by the body's first bytes that a mod mismatch already used, and the reason names the save. Every search that finds its save also logs
+`save file: '<path below the game's documents folder>' (<n> bytes) is the save being loaded`. The helper uses that line only for the folder and size of a name it has
+from the reason or the stream line, so the line of an earlier load cannot mislead it.
+The end never depends on the search: it runs on a thread of its own, waited for 3 s at most, under a C++ catch and the structured guard of `srv_lua_stale.cpp`.
+A search given up is told so: it logs nothing any more, and the server's end (TerminateProcess) does not wait for it. A line begun in the same instant could still
+come; that is harmless. Planted: the search throws, faults, hangs (the end after 3.0 s), comes back late, cannot open the save, cannot list the folder, finds no save.
+
+**Old and new together:** an old server's report without a name works with the new helper (the player is asked to attach the save); a new report with an old
+helper gives the zip without the save, as before.
+**Not run:** a refused load in the game itself. No real pin with #13690 is in use with an old save here; the cases use reports in the form of 5456's and 5997's live ones.
+**Dumps:** 5.2c.
+
+Tests: `bundle_failed_save_cases` (test_vp64helper.py), the `refused*` cases of server/tests/remote/test_savemods.py. Evidence: `proxy/evidence/6030/`.
+
+### 5.2c The error report folder, and large dumps (ticket 6042, 2026-12-23)
+
+**The folder** `<My Games>\Sid Meier's Civilization 5\VP64\reports\<date-time>\` `[C]`: a player may attach its files by hand, so the proxy cleans them by the zip's own rule
+(5.2a). One implementation, `proxy/src/clean_text.h`, header only, used by the helper (`HelperBundle::CleanPersonal` calls it) and by the proxy's `ProxyReport::Scrub`, through which
+every text of the folder and every scrubbed line of vpproxy.log goes. A settings file in UTF-16 is copied as UTF-8, or neither scrub would see its words. The helper's own
+helper.log in that folder is cleaned too. Tests: session_unit.cpp plants all four kinds in each source of the folder and looks into each of its nine files
+(10 of 19 checks failed first); helper.log (6042).
+After a crash of the EXE the **server** writes that folder (`srv_exe_crash.cpp`, its own scrub): the same header, by path, and the same UTF-16 step since 6042. Its report survives a failed
+allocation: a file (or a hash) there is no memory for is named, and when report.txt itself cannot be made, a short one with the stage and the code is written; the popup starts either
+way. On main before 6042 a failed allocation there left no complete report and started no popup (2026-12-23, exe_crash_unit). Tests: test_exe_crash_report.py `personal`,
+`nomem-file`, `nomem-report` (the unit's own operator new fails); 26 of their 40 checks failed on main's server source.
+**The proxy's own writer** (`ProxyReport::Write`, proxy_report.cpp; ticket 6048, 2026-12-23) `[C]`: the same rule. No exception leaves Write: a log tail, the compositor's log,
+a copied file or a carried report there is no memory for is named under [attachments] as `(not attached: <file>: not enough memory)` and the rest is written;
+a hash without memory says `(not enough memory)`; when report.txt itself cannot be made, a short one (fixed words, the stage and the code, built on the stack, scrubbed
+when there is memory for it) is written, Write returns true and its line is `report: LOUD: not enough memory for the whole report: a short report.txt ...`; with no folder
+made, `report: FAILED: not enough memory for the report; no report`. `ReportNonFatal` lets nothing out either and starts the popup in every case; the fatal callers
+(proxy_rt.cpp, proxy_pacing.cpp, proxy_ui_bridge_rt.cpp) start theirs after Write returns, as before. Tests: session_unit.cpp `nomem-file`, `nomem-report`, `nomem-popup`,
+`nomem-after` (the program's own operator new fails from a size on, as exe_crash_unit's): 6 of their 14 checks failed on main's proxy source
+(proxy/evidence/6048/red-on-main.txt); session_unit 314/314, under ASan 314/314 (2026-12-23). `[L]` under a real exhausted address space (report_nonfatal_unit's
+`stuck (bad_alloc)`, not under ASan): the first Write now ends with the short report.txt and the second report is written at once.
+Replaced (2026-12-23, 6048): "The proxy's writer has no such catch: a failed allocation there still ends the report (5945's `stuck` cases show the next one is written)."
+
+**Dumps** `[L]`, the released helper's form (32-bit), dumps that compress like a real one: the limit on the file's size on the disk is 256 MB (`kBunDumpMax`; 64 MB before left out 6041's stack
+overflow dump, 67 MB, 0.4 MB deflated). The zip's 24 MB cap counts the deflated size. Memory at its peak: 136 MB for a dump of 67 MB, 502 MB for one of 250 MB
+(the file and zlib's worst-case output side by side). No memory for it: the dump is named "not enough memory to pack it" and the zip is made without it (tested in a job
+of 300 MB; before, a failed allocation would have ended the helper with no zip). One that does not compress is named as left out for the size cap.
+The player's own yes, default No, stays.
+
+### 5.2b The save that would not load (ticket 6030, 2026-12-23)
+
+**What goes in** `[C]`: a zip whose error report comes from a failed load also takes the save that was being loaded, right after the error report and before the
+logs, under its folder's name (`saves/ModdedSaves/single/...`), whole and byte for byte. The question names it. When it cannot be told or taken, the
+question and the closing box ask the player to attach it, and report.txt says why. The save is only read.
+
+**Which save** `[C]` (`FindFailedSave`, vp64helper.cpp). Only the packed error report is read:
+1. It is a failed load when `[failure]`'s code is `save-refused`, `save-refused-count`, `save-incomplete` or `save-mod-mismatch`, or when the last "save stream:" line of
+   `server.log.tail.txt` ends "(at the server's end)": the load was still open. Any other report takes no such save, so an old refused save cannot come along.
+2. The name is the one in the server's reason, else the one in that line. It is compared, in its cleaned form, with the names of the saves on the disk; it is never
+   opened as a path. Searched: Saves and ModdedSaves, four folders deep, no link followed below those two (not tested: no junctions are made in tests).
+3. Exactly one save must fit, by size and folder where the report gives them. Several: all named, none taken. A save written after the report is not the file
+   that failed: not taken. The size limits hold; a save over them is named.
+
+**The server's side** `[C]` (srv_remote_savemods.cpp). A refused save (5997) stood in the reports as "(no file name)": the DLL's pregame has no name in remote mode. The refusal
+now runs the search by the body's first bytes that a mod mismatch already used, and the reason names the save. Every search that finds its save also logs
+`save file: '<path below the game's documents folder>' (<n> bytes) is the save being loaded`. The helper uses that line only for the folder and size of a name it has
+from the reason or the stream line, so the line of an earlier load cannot mislead it.
+The end never depends on the search: it runs on a thread of its own, waited for 3 s at most, under a C++ catch and the structured guard of `srv_lua_stale.cpp`.
+A search given up is told so: it logs nothing any more, and the server's end (TerminateProcess) does not wait for it. A line begun in the same instant could still
+come; that is harmless. Planted: the search throws, faults, hangs (the end after 3.0 s), comes back late, cannot open the save, cannot list the folder, finds no save.
+
+**Old and new together:** an old server's report without a name works with the new helper (the player is asked to attach the save); a new report with an old
+helper gives the zip without the save, as before.
+**Not run:** a refused load in the game itself. No real pin with #13690 is in use with an old save here; the cases use reports in the form of 5456's and 5997's live ones.
+**Dumps** `[L]`: one of 67 MB is left out by the 64 MB limit on the file's size on the disk (`kBunDumpMax`), not by the zip's cap; deflated it has 0.4 MB.
+
+Tests: `bundle_failed_save_cases` (test_vp64helper.py), the `refused*` cases of server/tests/remote/test_savemods.py. Evidence: `proxy/evidence/6030/`.
+
+### 5.3 The real windows and a real failure
+
+`proxy/evidence/5456/`: `winhelper5456.py` starts the helper on a private desktop, created inside a job that allows one process, and presses its real
+buttons after checking the window's process and desktop; `live5456.py` is the session with the game and holds the rule; `rehearse5456.py` rehearses both.
+Traps: a finished bundle starts Explorer, which opens on the desktop of the person at the PC, hence the job; the launcher may press only Close on a game's popup;
+the helper attaches to its parent's console and then prints the usage in place of the double-click's question, so the starter must have none.
+- **Rehearsal** `[L]` 2026-12-23, workstation, 0.1b9h3's helper, a stand-in copy: the popup's button with a real `save-refused` report, the double-click, both to
+  a finished zip of 27 entries, each exactly the list this note promises; the double-click of a copy without a named config.ini is refused (exit 6);
+  no second process ran. The planted faults of the session, the job, the press, the windows and the zip are each noticed.
+- **The live run** `[L]` 2026-12-23 10:47-10:51 EST, c5h-551-old, 0.1b9h3's server, proxy and compositor with this branch's helper (16de8d74...): a save cut after
+  three pieces gave the patch's popup "This save file is incomplete" with the button; the launcher closed it. Then the copy's helper on the private desktop: the
+  popup's button with this failure's report 39 entries, 4,153,993 bytes; with 5997's recorded save-refused report 39 entries, 4,150,709 bytes; the
+  double-click 39 entries, 4,154,037 bytes. Each held exactly the promised list, saves equal byte for byte, no name, path or SteamID64 in a text, no
+  e-mail address, IPv4-like number or short Steam id either. A double-click without a named config.ini: refused, exit 6, no zip. The copy went back
+  equal by hash (15,528 files). `proxy/evidence/5456/live-c5h-551-old-2026-12-23.txt`.
+- Not run: the button pressed in the very popup that the game raised (the launcher may press only Close there; the same helper verb was run again with the same report),
+  Explorer's opening of the folder, a zip with a crash dump in it from a real game, a full disk.

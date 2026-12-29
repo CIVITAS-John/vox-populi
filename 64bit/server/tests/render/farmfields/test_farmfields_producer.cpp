@@ -1442,6 +1442,223 @@ bool CaseCoastSource(std::string& why)
 	return true;
 }
 
+// ---- ticket 5919: a new load's plot table before its field (the farm form of 5837; live-options.md 6.12) ----
+
+// A plot table whose size the case sets (FakeTable's is kW x kH).
+struct SizedTable : FowPlotTable
+{
+	std::vector<SrvFeed::PlotRecord> rec;
+	uint32_t gen = 1, w = 0, h = 0;
+	void copy(std::vector<SrvFeed::PlotRecord>& out, uint32_t& g, uint32_t& ow, uint32_t& oh) override
+	{
+		out = rec;
+		g = gen;
+		ow = w;
+		oh = h;
+	}
+	void set(uint32_t nw, uint32_t nh, uint32_t ngen)   // a map of nw x nh with a farm on every third plot
+	{
+		w = nw;
+		h = nh;
+		gen = ngen;
+		rec.assign((size_t)nw * nh, Plain());
+		for(uint32_t y = 0; y < nh; ++y)
+			for(uint32_t x = 0; x < nw; ++x)
+				if((x + 2 * y) % 3 == 0)
+				{
+					SrvFeed::PlotRecord& r = rec[(size_t)y * nw + x];
+					r.improvement = kFarm;
+					r.improvementState = 2;
+					r.artType = 4;
+				}
+	}
+};
+
+// The world rectangle of a wrapping map of w x h plots: its field's grid is w x (h + 4) (c5r::heightfield::gridFitsMap).
+struct MapWorld
+{
+	float r[4];
+};
+MapWorld WrapWorld(uint32_t w, uint32_t h) { return MapWorld{{0.0f, 0.0f, 64.0f * w - 1.0f, 64.0f * (h + 4) - 1.0f}}; }
+
+std::unique_ptr<FarmFieldsProducer> MakeSized(SizedTable** table, uint32_t w, uint32_t h, bool threaded)
+{
+	SizedTable* t = new SizedTable();
+	t->set(w, h, 1);
+	*table = t;
+	std::unique_ptr<FarmFieldsProducer> p(new FarmFieldsProducer(std::unique_ptr<FowPlotTable>(t)));
+	FarmFieldsOptions o;
+	o.useFeedIds = false;
+	o.pillageAtOnce = 1;
+	o.threaded = threaded;
+	p->setOptions(o);
+	p->setFarmImprovementId(kFarm);
+	p->setWheatResourceId(kWheat);
+	p->setFarmTypes(VpTypes());
+	p->setGameSeed(4242);
+	return p;
+}
+
+// The decal tap's set of a load: a ground decal and one EXE farm field (dropped by the compose), in the load's world.
+std::shared_ptr<const c5r::decal::DecalSet> TapOf(const MapWorld& w, uint32_t loadSeq, uint32_t generation)
+{
+	auto tap = TapWithFarms();
+	tap->generation = generation;
+	tap->loadSeq = loadSeq;
+	memcpy(tap->worldRect, w.r, sizeof(tap->worldRect));
+	tap->decals.pop_back();   // the track: the ground and one field stay
+	c5r::decal::buildIndex(*tap);
+	return tap;
+}
+
+SrvFeed::Batch SnapshotBatch(const SizedTable& t)
+{
+	SrvFeed::Batch b;
+	b.snapshotGen = t.gen;
+	b.width = t.w;
+	b.height = t.h;
+	return b;
+}
+
+// A producer that only ever had this map: the decals the field of the map must give.
+uint64_t OnlyThisMap(uint32_t w, uint32_t h, uint32_t loadSeq, size_t* n)
+{
+	SizedTable* t = nullptr;
+	auto q = MakeSized(&t, w, h, false);
+	const MapWorld wd = WrapWorld(w, h);
+	q->setFieldMargin(0);
+	q->setWorld(wd.r, loadSeq);
+	q->refresh();
+	if(n)
+		*n = q->producer().decals().decals.size();
+	return Hash(q->producer().decals());
+}
+
+std::string FirstLine(const char* needle)
+{
+	for(const auto& l : g_log)
+		if(l.find(needle) != std::string::npos)
+			return l;
+	return std::string();
+}
+
+bool AnyOutside(const cff::FarmDecals& d, const MapWorld& w)
+{
+	for(const c5r::decal::Decal& k : d.decals)
+		if(k.rect[2] > w.r[2] || k.rect[3] > w.r[3])
+			return true;
+	return false;
+}
+
+// The live order (5872's log, 2026-12-20; live-options.md 6.12): a big map's farms in force; the smaller map's plot table
+// comes with the load's snapshot, then the load's decal set (the new map's world) is joined before the farm producer has
+// laid anything out, and only seconds later the field. Before 5919 the old map's farms met the new map's world: "LOUD:
+// farmfields: the farm decals were not joined to the tap's set ... farm decal K ... outside the tap's world". Now the
+// table waits for its field (one plain line per held table), the old farms are dropped at once, and the field gives the
+// same decals as a producer that only had the new map. Then the other way (bigger after smaller), a decal that fails
+// while the table fits (still LOUD), a host whose field never fitted its table (as before: not held), and the worker's
+// production in flight at the hold (thrown away).
+bool CaseSmallerTableBeforeField(std::string& why)
+{
+	const uint32_t bw = 24, bh = 16, sw = 10, sh = 8;
+	const MapWorld big = WrapWorld(bw, bh), lesser = WrapWorld(sw, sh);
+	size_t nSmall = 0, nBig = 0;
+	const uint64_t hSmall = OnlyThisMap(sw, sh, 2, &nSmall), hBig = OnlyThisMap(bw, bh, 3, &nBig);
+	CHECK(nSmall > 0 && nBig > nSmall, "the reference producers made no farms");
+	g_log.clear();
+	SizedTable* t = nullptr;
+	auto p = MakeSized(&t, bw, bh, false);
+	p->setFieldMargin(0);
+	p->setWorld(big.r, 1);
+	p->refresh();
+	CHECK(!p->held() && p->producer().decals().decals.size() == nBig, "the big map's farms are not in force");
+	CHECK(AnyOutside(p->producer().decals(), lesser), "no farm decal of the big map lies outside the small world (the case shows nothing)");
+	CHECK(p->composeDecals(TapOf(big, 1, 5)) && p->composeErrors == 0, "the big map's own set was refused");
+	// (1) the small map's table, then its decal set, before the field
+	t->set(sw, sh, 2);
+	p->onBatch(SnapshotBatch(*t));
+	const std::shared_ptr<const c5r::decal::DecalSet> tap7 = TapOf(lesser, 2, 7);
+	std::shared_ptr<const c5r::decal::DecalSet> out = p->composeDecals(tap7);
+	const char* kLoud = "LOUD: farmfields: the farm decals were not joined";
+	CHECK(CountLog(kLoud) == 0, "the live form: " + FirstLine(kLoud));
+	CHECK(out && out != tap7 && out->decals.size() == 1 && cff::tapFarmCount(*out).fields == 0,
+	      "the new map's set is not its ground alone (the old map's farms or the EXE's field joined)");
+	CHECK(p->held() && CountLog("farmfields: the plot table (10x8, generation 2) is not of the field's map (grid 24x20, wrap 1, load 1)") == 1,
+	      "no plain line for the held table");
+	p->refresh();
+	CHECK(p->producer().decals().empty() && p->buildings()->buildings.empty(), "farms laid out from the held table on the old field");
+	// a patch of the held table: read again, still held, no second line
+	t->rec[1].improvement = kFarm;
+	SrvFeed::Batch patch = SnapshotBatch(*t);
+	patch.changedPlots.push_back(1);
+	p->onBatch(patch);
+	p->refresh();
+	CHECK(p->held() && p->tablesHeld == 2 && CountLog("is not of the field's map") == 1, "the patch: held " +
+	                                                                                         std::to_string(p->tablesHeld) + " times");
+	CHECK(p->composeDecals(TapOf(lesser, 2, 8)) && CountLog(kLoud) == 0, "the patch's compose was refused");
+	t->rec[1].improvement = -1;
+	p->onBatch(patch);
+	// (2) the small map's field: its farms, as a producer that only had it
+	p->setFieldMargin(0);
+	p->setWorld(lesser.r, 2);
+	p->refresh();
+	CHECK(!p->held() && Hash(p->producer().decals()) == hSmall, "the small field's farms are not the small map's alone");
+	out = p->composeDecals(TapOf(lesser, 2, 9));
+	CHECK(out && cff::tapFarmCount(*out).fields + cff::tapFarmCount(*out).tracks == nSmall && CountLog(kLoud) == 0,
+	      "the small map's farms were not joined to its set");
+	// (3) the other way: the big map's table before its field (the forest's 5837 order)
+	t->set(bw, bh, 3);
+	p->onBatch(SnapshotBatch(*t));
+	CHECK(p->composeDecals(TapOf(big, 3, 10)) && CountLog(kLoud) == 0, "bigger after smaller: refused");
+	p->refresh();
+	CHECK(p->held() && p->producer().decals().empty() && CountLog("is not of the field's map") == 2, "bigger after smaller: not held");
+	p->setFieldMargin(0);
+	p->setWorld(big.r, 3);
+	p->refresh();
+	CHECK(!p->held() && Hash(p->producer().decals()) == hBig, "the big field's farms are not the big map's alone");
+	CHECK(CountLog("LOUD:") == 0, "a LOUD line: " + FirstLine("LOUD:"));
+	// (4) a farm decal that fails while the table fits its field stays LOUD
+	out = p->composeDecals(TapOf(lesser, 3, 11));
+	CHECK(out && out->decals.size() == 2 && CountLog(kLoud) == 1 && p->composeErrors == 1, "a failure with a fitting table was not LOUD");
+	// (5) a host whose field never fitted its table (test_decal_wiring.py's synthetic 6 x 6 field, not wrapping, under a 6 x 2
+	// table): nothing held, the farms laid out as before 5919
+	SizedTable* t2 = nullptr;
+	auto q = MakeSized(&t2, 6, 2, false);
+	q->setFieldMargin(2);
+	const float synth[4] = {0.0f, 0.0f, 64.0f * 6 - 1.0f, 64.0f * 6 - 1.0f};
+	q->setWorld(synth, 1);
+	q->refresh();
+	CHECK(!q->held() && !q->producer().decals().empty() && q->tablesHeld == 0, "a field that never fitted its table held it");
+	t2->set(4, 2, 2);
+	q->onBatch(SnapshotBatch(*t2));
+	CHECK(!q->held(), "a field that never fitted held another table");
+	// (6) threaded: a production in flight when the table is held is thrown away
+	SizedTable* t3 = nullptr;
+	auto r = MakeSized(&t3, bw, bh, true);
+	r->setFieldMargin(0);
+	r->setWorld(big.r, 1);
+	r->refresh();
+	CHECK(r->settle(20000) && r->producer().decals().decals.size() == nBig, "threaded: the big map's farms");
+	t3->rec[0].improvementState = 3;   // a pillage in play: a production on the worker
+	SrvFeed::Batch ch = SnapshotBatch(*t3);
+	ch.changedPlots.push_back(0);
+	CHECK(r->onBatch(ch), "threaded: the pillage was not seen");
+	r->refresh();
+	const int64_t stale = r->staleResults;
+	t3->set(sw, sh, 2);
+	r->onBatch(SnapshotBatch(*t3));
+	CHECK(r->settle(20000) && r->held() && r->producer().decals().empty() && r->staleResults == stale + 1,
+	      "threaded: the production in flight was put in force (stale " + std::to_string(r->staleResults - stale) + ")");
+	CHECK(r->composeDecals(TapOf(lesser, 2, 7)) && CountLog(kLoud) == 1, "threaded: refused");
+	r->setFieldMargin(0);
+	r->setWorld(lesser.r, 2);
+	r->refresh();
+	CHECK(r->settle(20000) && !r->held() && Hash(r->producer().decals()) == hSmall, "threaded: the small field's farms");
+	why = "big " + std::to_string(nBig) + " -> small " + std::to_string(nSmall) + " decals: 2 tables held, 2 plain lines, 0 LOUD lines "
+	      "of the live form; a failure with a fitting table LOUD once";
+	return true;
+}
+
 const Case kCases[] = {{"settle_busy", CaseSettleBusy},       {"not_threaded", CaseNotThreaded},
                        {"ids_wait_loud", CaseIdsWaitLoud},    {"ids_by_name", CaseIdsByName},
                        {"revealed_rule", CaseRevealedRule},   {"seed_fallback", CaseSeedFallback},
@@ -1456,7 +1673,8 @@ const Case kCases[] = {{"settle_busy", CaseSettleBusy},       {"not_threaded", C
                        {"building_points", CaseBuildingPoints},
                        {"field_look_latch", CaseFieldLookLatch},
                        {"fields_under_routes", CaseFieldsUnderRoutes},
-                       {"coast_source", CaseCoastSource}};
+                       {"coast_source", CaseCoastSource},
+                       {"smaller_table_before_field", CaseSmallerTableBeforeField}};   // ticket 5919
 
 }  // namespace
 

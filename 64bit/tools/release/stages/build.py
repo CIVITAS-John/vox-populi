@@ -236,6 +236,17 @@ def prepare_i0_major(ctx, commit, describe, n):
     return None, dst
 
 
+def release_mark_of(ctx) -> str:
+    """--release-mark of this take (ticket 5829), '' without one."""
+    return ctx.config.get('release_mark') or ''
+
+
+def same_release_mark(ctx, rec) -> bool:
+    """A finished x64 build may be kept: it carries this take's mark, or it is another take's adopted DLL, which keeps the
+    mark of the take that built it (its bytes are that build's)."""
+    return bool(rec.get('adopted_from')) or (rec.get('release_mark') or '') == release_mark_of(ctx)
+
+
 def ia_candidates(ctx):
     return ctx.config.get('ia_patches') or IA_PATCHES   # config ia_patches: a test hook
 
@@ -256,6 +267,8 @@ def inputs(ctx):
     inp = {'jobs': ctx.config.get('jobs'), 'ia_patch': str(ia), 'ia_patch_sha256': sha, 'ia': ctx.config.get('ia', True)}
     if major_of(ctx) != x64build().MAJOR_CIVS_DEFAULT:   # issue 4252; absent for 22, so a 22 run's inputs hash is unchanged
         inp['major_civs'] = major_of(ctx)
+    if release_mark_of(ctx):   # ticket 5829; absent without a mark. Not an adoption input (tiers/stages/build.py ADOPT_INPUTS)
+        inp['release_mark'] = release_mark_of(ctx)
     if getattr(ctx.desc, 'shell_config', None) in COMPOSITE_SHELLS:   # issue 0464, i3 ticket 0574; absent for thin
         inp['shell_config'] = ctx.desc.shell_config
     if getattr(ctx.desc, 'purity_allowed_drops', None):   # ticket 0574; absent: the inputs hash is unchanged
@@ -587,7 +600,7 @@ def build_x64(ctx, commit, src: Path, unlocked: bool, out: Path, major: int = 22
     another count than 22, tools/x64-dll/build_all.py --major-civs first (gated), then build_server.py --deps of it.
     Ticket 0513: a release-pgo take (pgo_plan) also builds the DLL first, with build_all.py --config release-pgo
     --profile <the locked file>, then build_server.py --config release --deps of it; the record carries x64_config
-    and the profile."""
+    and the profile. Ticket 5829: a take with --release-mark builds the DLL first too, with build_all.py --release-mark."""
     res, plan = pgo_plan(ctx, commit)
     if res:
         return res, None
@@ -602,17 +615,19 @@ def build_x64(ctx, commit, src: Path, unlocked: bool, out: Path, major: int = 22
     if res:
         return res, None
     pgo_rec = {}
-    if major != x64build().MAJOR_CIVS_DEFAULT or plan:
+    mark = release_mark_of(ctx)
+    if major != x64build().MAJOR_CIVS_DEFAULT or plan or mark:
         deps = out / 'deps'
         dcmd = ctx.tool('build_all') + ['--src', src, '--out', deps, '--config', plan['config'] if plan else 'release',
                                         '--offline', '--jobs', ctx.config.get('jobs', 6)]
         if major != x64build().MAJOR_CIVS_DEFAULT:   # the 22 command line stays as it was
             dcmd += ['--major-civs', major]
             dcmd += ['--unvalidated-major-civs'] if ctx.config.get('unvalidated_major_civs') else []
+        dcmd += ['--release-mark', mark] if mark else []
         dcmd += ['--profile', plan['file']] if plan else []
         dcmd += ['--unlocked'] if unlocked else []
         what = ' '.join(([f'--major-civs {major}'] if major != x64build().MAJOR_CIVS_DEFAULT else []) +
-                        (['--config release-pgo'] if plan else []))
+                        (['--config release-pgo'] if plan else []) + ([f'--release-mark {mark}'] if mark else []))
         r = ctx.run(dcmd, name='x64-dll' + (f'-m{major}' if major != x64build().MAJOR_CIVS_DEFAULT else '') +
                     ('-pgo' if plan else ''), gated=True, env=env)
         if r.rc != 0:
@@ -646,6 +661,9 @@ def build_x64(ctx, commit, src: Path, unlocked: bool, out: Path, major: int = 22
     if ba.get('major_civs', x64build().MAJOR_CIVS_DEFAULT) != major:
         return StageResult.failed(f'{ba_path} records major_civs {ba.get("major_civs", 22)}, the build asked for '
                                   f'{major}'), None
+    if (ba.get('release_mark') or '') != mark:
+        return StageResult.failed(f'{ba_path} records release mark {ba.get("release_mark")}, the build asked for '
+                                  f'{mark or "none"}'), None
     rec = {'out': str(out), 'commit': commit, 'src': str(src), 'unlocked': unlocked, 'seconds': round(r.seconds),
            'config': built_config(out), 'repeat_check': repeat_check(out),
            'build_all': str(ba_path) if ba_path else None,
@@ -654,6 +672,8 @@ def build_x64(ctx, commit, src: Path, unlocked: bool, out: Path, major: int = 22
            'narrowing_gate': dll.get('narrowing_gate'), 'dll_sha256': sha256_file(need[0]).upper()}
     if major != x64build().MAJOR_CIVS_DEFAULT:
         rec.update(major_civs=major, smoke_major_civs=ba.get('smoke_major_civs'))
+    if mark:
+        rec['release_mark'] = mark
     if plan:   # ticket 0513: the laid-out DLL itself names the locked profile
         got = x64build().dll_profile(need[0])
         if got != plan['sha256']:
@@ -793,6 +813,8 @@ def layout_x64(ctx, rec, commit, tools8, dirty, major: int = 22, comp=None):
         f'unresolved {rec["unresolved"]}; narrowing {rec["narrowing_sites"]} gate {rec["narrowing_gate"]}.\n'
         + (f'Major civilizations: {major} (tools/x64-dll/build_all.py --major-civs {major}, the define on the DLL '
            f'compile only; smoke: {rec.get("smoke_major_civs")}).\n' if major != x64build().MAJOR_CIVS_DEFAULT else '')
+        + (f'Release mark: the x64 DLL\'s version string names {rec["release_mark"]} (+vp64-{rec["release_mark"]}), the '
+           f'release whose take built this DLL (ticket 5829).\n' if rec.get('release_mark') else '')
         + (f'x64 DLL configuration release-pgo (ticket 0513, D184): tools/x64-dll/build_all.py --config release-pgo '
            f'with the locked PGO profile {rec.get("profile_sha256")} (deps/dll.lock profile, trained on '
            f'{str(rec.get("profile_pin"))[:9]}); the DLL\'s .vppgo section names it.\n' if pgo else '')
@@ -853,7 +875,7 @@ def run(ctx):
     # 4252: a server built at another repository commit is built again (records before 4252 have no tools_commit)
     same_tools = rec and rec.get('tools_commit', head) == head and rec.get('tools_dirty', dirty) == dirty
     if not (rec and same_tools and rec.get('commit') == x64c and same_major(rec) and same_x64_config(rec) and
-            Path(rec['out'], 'bin', DLL).is_file()):
+            same_release_mark(ctx, rec) and Path(rec['out'], 'bin', DLL).is_file()):
         if lk.get('fingerprint_matches_pin'):
             src, unlocked = _archive(ctx, x64c, srcroot / f'x64-{x64c[:8]}'), False
         else:
@@ -866,6 +888,12 @@ def run(ctx):
             return res
         rec.update(tools_commit=head, tools_dirty=dirty)
         ctx.partial(x64_build=rec)
+    mark = release_mark_of(ctx)
+    if rec.get('adopted_from'):
+        ctx.say(f'x64 DLL: release mark {rec.get("release_mark") or "none"} (adopted; this take is {mark or "not named"})')
+    else:
+        ctx.say(f'x64 DLL: release mark {mark}' if mark else
+                'x64 DLL: no release mark; a DLL for players is built with --release-mark <VP64 release> (ticket 5829)')
     # 1b. the compositor of an i2 release (issue 0464), from the repository commit the server and the proxy come from
     comp = None
     if shell in COMPOSITE_SHELLS:
@@ -974,6 +1002,7 @@ def run(ctx):
         i0ia_dll_sha256=ria['dll_sha256'] if iadir else None,
         ia_patch=str(patch) if iadir else None, ia_patch_choice=ia_choice,
         i0_src=r86['src'], **({'major_civs': major} if msfx else {}),
+        **({'release_mark': rec['release_mark']} if rec.get('release_mark') else {}),   # ticket 5829: the DLL's own
         **({'pgo_profile_sha256': rec.get('profile_sha256'), 'pgo_profile_pin': rec.get('profile_pin')}
            if rec.get('x64_config') == 'release-pgo' else {}),   # ticket 0513
         **({'pgo_commit_override': rec['pgo_commit_override']}

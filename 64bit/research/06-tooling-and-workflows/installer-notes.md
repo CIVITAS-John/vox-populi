@@ -210,7 +210,83 @@ A running `CivilizationV.exe`, `CivilizationV_DX11.exe` or `CivilizationV_Tablet
      repository, `data_check`, `--installed`, the real 5.5 and 5.5.1 rows) and `test_vp_dev_data.py` (fixture installers:
      release data pass in both forms and for Community Patch only, development data and a changed `(1)` `.modinfo`
      warned in both forms and installed, a 5-column table and no `.modinfo` not checked); both failed first on main
-     (`tools/installer/tests/evidence/5493/`). The error report and the save-mods popup are ticket 5494.
+     (`tools/installer/tests/evidence/5493/`). The error report and the save-mods popup are ticket 5494 (built
+     2026-12-21, next bullet).
+   - **At run time: the error report and the save-mods popup (ticket 5494, 2026-12-21)** `[C: the code and the offline
+     tests; not run in a live game]`. The same rule as the installer's (`vp_releases.data_check`), applied by the proxy
+     when it writes a report, so a report made months after the install describes the files as they are then.
+     - **The reference** goes from the version table into each variant's `vpproxy.ini`: `build_installer.py`
+       (`stage_variant`, `vp_reference`) adds two lines after `pack=1`, `vp_release=<the row's release, e.g.
+       Release-5.5.1>` and `vp_modinfo=<the sorted union of the .modinfo SHA-256s of every table row whose DLL the
+       variant's manifest accepts (x86_dlls)>`, CRLF like the rest. No row with hashes (a 5-column table, a `-` row, a
+       test fixture's DLL in no row): neither line, and the reports say "not checked". The payload's file list hashes
+       the file as staged. An install made before 5494 has neither line either (reports "not checked"); the helper's
+       `on`/`off` switches keep unknown lines.
+     - **The proxy** (`proxy_rt_logic.cpp` parses `vp_release=` and `vp_modinfo=`; a `vp_modinfo` that is neither `-`
+       nor 64-hex SHA-256s separated by commas is one problem line and dropped; `proxy_rt.cpp` `ReadConfig` hands them,
+       with the proxy's own folder as the `(1)` folder, to `ProxyReport::SetVpData` once at boot; nothing is hashed at
+       boot). `ProxyReport::Write` (every report of the proxy, whichever part made it: boot, server death, save-mods,
+       the non-fatal stages) puts one line first under `[mods]`, made by `ProxyReport::VpDataLine` at that moment:
+       every `.modinfo` file directly in the proxy's folder and in each sibling folder whose name starts with `(2) `
+       (suffix in any case; `(3a)` and others never), hashed with `ProxyPack::Sha256File`, compared case-insensitively
+       with the set:
+       `Vox Populi data: the files of the Vox Populi 5.5.1 release (2 .modinfo files checked)`;
+       `Vox Populi data: development data, not a release: 1 of 2 .modinfo files are not those of the Vox Populi 5.5.1
+       release: (2) Vox Populi\(2) Vox Populi (v 17).modinfo` (folder and file names only, never a full path);
+       `Vox Populi data: not checked (<why>)` for no reference, a `-` reference, no `.modinfo` found, or a file that
+       cannot be read and no other file that differs (a locked or cloud-only file is not called development data:
+       5659's case (b) does not repeat here).
+     - **The popup** (`vp64helper.cpp` `ReportLines`, both the `popup` and the `failed` verbs): at stage `save-mods`
+       only, when `report.txt`'s `[mods]` section has a `Vox Populi data: development data, not a release` line, one
+       sentence after the summary (before the `Details:` line): "The Vox Populi files installed here are not those of
+       the Vox Populi 5.5.1 release: they are development data, not a release (...), or files changed by hand. A game
+       saved with the release's files may not load with these files, and [the other way round], with or without this
+       patch. To play the release, install Vox Populi 5.5.1 with its own installer, then this patch again." The
+       release is read from the line ("the Vox Populi X release"); a line without it gives the sentence without the
+       name. Release data, "not checked", an older report, another stage, or the line in another section: the popup
+       is as before, byte for byte.
+     - **The server's own reports (ticket 5938, 2026-12-22)** `[C: the code; L offline: report_vpdata
+       209/209 plain and ASan, main red in exactly the line's 63 checks, 5 of 5 planted faults; not seen in a game;
+       server/evidence/5938/acceptance-5938.txt]`: `exe-crash`, `dll-fatal` and the
+       option reports (`srv_exe_crash.cpp` `WriteReport`) carry the same line first under `[mods]`, before their "(not read: ...)"
+       text, which is unchanged. The line is now made in one header both sides compile, `shell/common/vp_data_line.h`
+       (`VpData::Line`; `ProxyReport::VpDataLine` calls it, its output unchanged). The server was never handed the reference and
+       is not now: it reads `vp_release=` and `vp_modinfo=` itself from the `vpproxy.ini` it already reads for `pack=`, when it
+       writes a report, with the proxy's folder as the `(1)` folder. No file, no key, or a value that is no list of hashes:
+       "not checked", never a guess. (Until then: these reports had no such line.)
+     - **Limits**: an edit that adds or removes no file is not seen (above). A `vpproxy.ini` edited by hand to hold the
+       key `vp_modinfo` twice, the last one not a list: the proxy keeps the earlier one, the server says "not checked".
+     - **Tests** `[L, 2026-12-21, workstation]` (outputs in `proxy/evidence/5494/`; commands in runbook.md beside 5493's):
+       failing first on main's code with the new tests: `rt_tests/unit.cpp` and `session_unit.cpp` did not build (no
+       `Settings::vpRelease`, no `ProxyReport::VpDataLine`), `test_vp64helper.py` 617/622 (the 5 new positive cases
+       failed, the negatives passed: the popup was already unchanged there), `test_vp_dev_data.py` 1 of 13 failed (the
+       staged `vpproxy.ini` had no reference). After the change: unit 224/224; session_unit 282/282, also under ASan
+       (`TestVpData`: release data, development data naming its one file, an extra `.MODINFO` in `(1)`, `(3a)` ignored,
+       an upper-case reference, not checked for no reference, `-`, no files and a locked file, the line first under
+       `[mods]` once set and absent before); `test_vp64helper.py --asan` 1229/1229 (the sentence in the `popup` and the
+       `failed` verbs, the release as the line names it, none for release data, "not checked", an older report, another
+       stage or the line in another section); `test_vp_dev_data.py` 13/13. Not run: a live game on development data
+       (the report and the popup were checked offline from their writer's and reader's code), a real release build.
+   - **False alarms, read from the code (ticket 5659, fork #99, 2026-12-16)** `[C for the code, I where marked]`. A player
+     (0.1b9, VP 5.5.1 mods form + EUI, My Games under a OneDrive folder on D:) reported a "not clean 5.5.1 files"
+     message after reinstalling; no installer string says "clean", so it is this warning (paraphrased). What can fire it
+     although the files are the release's: (a) **any extra `.modinfo`** directly in `(1)` or in any `(2) *` folder of
+     MODS (a backup, a renamed copy, a second `(2) ...` folder such as a copy of `(2) Vox Populi`), because every found
+     file must be in the set; (b) **an unreadable `.modinfo`**: `Sha` returns '' on any exception and an empty hash is
+     not in the set `[I: Pos('' , s) = 0 in Pascal Script as in Delphi]`, so a file that cannot be read when the check
+     runs is listed; with OneDrive that is a cloud-only placeholder that cannot be fetched (sync paused, offline) or a
+     file held by the sync `[I]`; (c) **OneDrive conflict copies** (`<name>-<PC name>.modinfo`) left in those folders
+     when VP's installer deleted and re-wrote them during a sync `[I]`, which is case (a). Not a cause: the folder
+     lookup (Inno's `{userdocs}` follows the OneDrive redirection like VP's own installer; a wrong folder gives "Vox
+     Populi was not found", not this warning), path length, and EUI: `(3a) VP - EUI Compatibility Files` and the game
+     folder's `UI_bc1` are never scanned (`test_vp_releases.py` asserts a `(3a)` `.modinfo` is not checked) and the
+     patch's Lua fixes change no `.modinfo`. The patch's own files (proxy DLL, `_x86.dll`, `VP64\`, `vpproxy.ini`) are
+     not `.modinfo` and not scanned. **What to ask the player for:** the warning's text (it names each failing file by
+     full path), or a run with `/LOG="<file>"` (an interactive run writes no log otherwise: no `SetupLogging`); for
+     OneDrive, the `*.modinfo` files of `MODS\(1) Community Patch` and every `MODS\(2) *` folder with their SHA-256
+     (`certutil -hashfile <file> SHA256`) and `attrib` state, against `9afc97a9...` and `d5ece88d...` above.
+     **The player's text (fork #99, 2026-12-17 02:58 EST)** `[L, the player's paste]`: the warning names exactly the two release files, `(1) Community Patch (v 152).modinfo` and `(2) Vox Populi (v 17).modinfo`, under `D:\OneDrive\Dokumente\My Games\...\MODS`, and it stayed after reinstalling VP 5.5.1 and the patch. So not case (a) or (c): either (b) unreadable at check time, or the files truly differ. Asked 2026-12-17 03:15 EST for `Get-FileHash` and `attrib` of both (issuecomment-7799704163). **Answer 04:02 EST `[C]`:** both files `A P` (pinned on the device, readable); SHA-256 `df1686e951edf6b0...` and `3d0feb0f70d15077...`, which are exactly the Release-5.5.1 blobs (`d5ece88d...`, `9afc97a9...`; UTF-8 with BOM, LF only) with every LF turned into CR LF (computed by the MC from the tag, 2026-12-17). So a **(d) cause**: the release's own files with Windows line endings (how they got CR LF on that machine is not known `[I]`: a git checkout with autocrlf, an editor, or a sync tool). The check was byte for byte and did not allow for it: a false alarm. *(Fixed 2026-12-17 by ticket 5682, below; this line said "Fix ticket 5682: hash the line-ending-normalised bytes (or add the CR LF variant of each blob to the table's set)".)*
+   - **Line endings allowed for (ticket 5682, fork #99, 2026-12-17)** `[C: the code and the tests; L: the regenerated table against the clone]`. The chosen way: the **table** carries the line-ending forms; the **check is unchanged** and stays byte for byte in both places (`patch64.iss` `VpDataCheck` and `Sha`, `vp_releases.data_check`). `vp_releases.modinfo_hashes(blob)` gives, for each `.modinfo` blob of a tag, the SHA-256 of the blob as committed, of the bytes with every CR LF made LF, and of those bytes with every LF made CR LF (the BOM and every other byte kept); `tag_modinfo` adds all three to the row's set. Every `.modinfo` blob of every tag is LF today, so each set doubled: 354 rows from 2 to 4 hashes, one (Release-3.10.5) from 4 to 8, the 12 `-` rows unchanged, columns 1-5 unchanged, longest row 682 characters (was 422). Release-5.5.1's rows now hold `d5ece88d...`, `9afc97a9...` and their CR LF forms `df1686e951edf6b0c1cfef442009d717f03d4428d63085a02c2ac196d32370e2` ((1)) and `3d0feb0f70d150779462cf11dd455db16b8e1e08e73eba242d3621d26c237ac7` ((2)), the player's two hashes. Why this way and not normalising at check time: no change to the installer's Pascal (Inno's `GetSHA256OfFile` hashes the file; normalising would need `LoadStringFromFile` and a byte loop over an AnsiString of about 190 KB in Pascal Script, with the code-page risk of passing it through `String` functions), and every reader of the table (the installer, `--installed`, the coming error report of 5494) gets the same rule with no code of its own. What it does not cover: a file with **mixed** line endings, or with CR only, is still "not the release's" (no such case reported). Not weakened: a file with any other change, CR LF or not, is still named (tests below). Tests (failing first on main, 2026-12-17, the outputs kept outside the repository): `test_vp_releases.py` (the generator's sets with the CR LF forms; the synthetic release's files with CR LF, both or one, pass `--installed`; a development file, another release's file, an added byte or a changed word with CR LF still fail and are named one each; a blob committed with CR LF gets its LF form; the real 5.5.1 rows hold the player's hashes; 5.5's rows have 4); `test_vp_dev_data.py` (its 6-column fixture table is now `vp_releases.table()`'s output on a synthetic git repository with a Release-5.5.1 tag; fixture installers: the release's files with CR LF pass in the mods and the modpack form, development data with CR LF still warn). On main: 7 of 16 and 3 of 12 failed; with the fix all pass. The table was regenerated with `vp_releases.py --fork <clone>` (over 3 min on the busy workstation, 2026-12-17; the tests of `test_vp_releases.py` took 7 min with the real-tag cases). The fix rides the next installer build (a hotfix if one is cut).
 
 ### 4.4 The Visual C++ runtime (D28: detected and linked)
 
@@ -2999,8 +3075,10 @@ writes the VPUI folder and never touches the EXE's style map.
   its `Highlights.xml` defines, a style name only that release's file has (empty: none), and where a player meets the
   crash (empty: no sentence). Rows on 2026-12-01: **5.4.8 = 43** (no marker), **5.5 = 60**, marker `WorkerPlanSelected`,
   place "for example when you open the Worker Planner". Counts only, no file of Vox Populi. Checked against the clone:
-  `python -I tools/installer/vpui_check.py --check` (reads `Release-<v>:VPUI/Core/Highlights.xml` of every row with
-  `git show`; default clone = `build_installer.py --vp-clone`'s default) prints `Release-5.4.8: 43 ... ok`,
+  `python -I tools/installer/vpui_check.py --fork <clone> --check` (reads `Release-<v>:VPUI/Core/Highlights.xml` of
+  every row with `git show`; the clone from `--fork`, else `C5_VP_CLONE`; corrected 2026-12-17, ticket 5691: there is no
+  default clone any more, without either it refuses with one `REFUSED:` line, exit 2; it was `build_installer.py
+  --vp-clone`'s default, a clone in the user's own GitHub folder, until 5625 and 5691) prints `Release-5.4.8: 43 ... ok`,
   `Release-5.5: 60 ... ok` [C, 2026-12-01]. The tag's blobs are LF (5.4.8 `a284e655...`, 4,214 B; 5.5 `c2dbd07e...`,
   5,807 B); VP's installer lays CRLF: the 5.4.8 blob with CRLF line ends has SHA-256 `8d6854d8bea3...`, the hash
   5092 read from an installed 5.4.8 instance [C], and the installed 5.5 file on c5h-55-mpk is `d4faaa5934ee...`. So a

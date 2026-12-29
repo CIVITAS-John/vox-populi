@@ -73,13 +73,15 @@ enum RecvOp
 	kOpInfo = 1,
 	kOpCompare = 2,
 	kOpApply = 3,
-	kOpStop = 4
+	kOpStop = 4,
+	kOpAsk = 5   // ticket 5440: the proxy's sentinel asks whether this check is passed over (no payload)
 };
 enum RecvStatus
 {
 	kRecvOk = 0,
 	kRecvOff = 1,
-	kRecvDifferentList = 2
+	kRecvDifferentList = 2,
+	kRecvSkip = 3   // compare and ask: the check is passed over (ticket 5440, below)
 };
 const uint32_t kRecvMaxVars = 65536u;   // proxy_sync_archive.h kMaxVars
 
@@ -136,8 +138,29 @@ bool DecodeRecvRequest(vpipc::Reader& r, RecvRequest& out, std::string* why);
 void EncodeRecvInfo(vpipc::Writer& w, bool on, const RecvVars* v);
 void EncodeRecvReply(vpipc::Writer& w, uint32_t op, const RecvResult& r);
 
+// Ticket 5440: a check that is passed over. The answer kRecvSkip alone to a compare or an ask: the proxy tells the EXE
+// "equal" for every entry without reading the payload, so nothing of it is decoded (it may be another build's), the
+// DLL's compare does not run (no [DESYNC_DETECTED] line, no warning in the chat) and the EXE runs no apply. That one check
+// is lost. For a check from a player whose build is not known to be ours (ticket 6046).
+void EncodeRecvSkip(vpipc::Writer& w);
+
+// Ticket 5440, risk 5 (sync-archives-multiplayer.md 10): the guard before a compare or an apply. A handler should hold the
+// DLL's game-core lock, and no ICvGame1::Update should be under way on the other thread. It only counts and words the
+// line: it takes no lock (waiting here could deadlock with the turn) and changes nothing. "" when all is in order, and
+// for a repeated case after the first 20 but for one in 100.
+struct GuardCount
+{
+	long unlocked;    // checks that came without the lock
+	long midUpdate;   // checks that came while an Update was under way
+	GuardCount() : unlocked(0), midUpdate(0) {}
+};
+std::string Guard(GuardCount& g, Kind k, uint32_t op, bool lockHeld, bool updateRunning);
+
+// The switch's rule: line is server.cfg's mp_sync_send, below 0 when there is none; option is [Multiplayer] SyncCheck.
+bool SwitchOn(int line, bool option);
+
 #ifndef SRV_SYNC_SEND_OFFLINE
-// server.cfg mp_sync_send (0 or absent: off), read once.
+// The switch: server.cfg's mp_sync_send line when there is one, else [Multiplayer] SyncCheck (default 0). Read once.
 bool On();
 // The body of one send for the engine utility with handle h. false: the switch is off (the caller then takes the
 // generated loud default). Otherwise the message crossed and the EXE's send ran, or the game ended (never returns then).
@@ -145,7 +168,8 @@ bool Send(Kind k, vpipc::Handle h, int player, int a, int b, FMemoryStream& s, c
 // Test only (proxy/tests/sync/test_sync_send.py): with VP_SERVER_TEST_SYNC_SEND=all|empty|big|missing|malformed in the
 // environment, once per process, sends the test's sync checks through `eu` (the engine utility the DLL is destroying,
 // handle h). Nothing without the variable.
-// Ticket 5439, test only (proxy/tests/sync/test_sync_recv.py): with VP_SERVER_TEST_SYNC_RECV=1, once per process,
+// Ticket 5439, test only (proxy/tests/sync/test_sync_recv.py): with VP_SERVER_TEST_SYNC_RECV=1 (drop, stop: the peer
+// check's verdict on the stand-in objects, which it cannot ask for an owner; tickets 5440, 6046), once per process,
 // registers one stand-in object per kind with a stand-in archive (six variables of three value types; the receive
 // hooks answer from it instead of the DLL's) and sends their handles and each archive's recorded payload to the EXE
 // through `eu`'s netMessageDebugLog, one line starting "VP64TEST sync-recv". Nothing without the variable.

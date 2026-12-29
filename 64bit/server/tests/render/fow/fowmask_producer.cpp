@@ -4,8 +4,10 @@
 // shell/tests/test_fow_models.py (the consumer is shell_composite.dll in test_host.exe, fow_models_test=<mode>).
 // Written 2026-11-15 for this repository (GPL-3.0-or-later). Test program only.
 //
-//   fowmask_producer.exe --exe-pid N [--section NAME] [--seconds S] [--size 1024|512] [--hz H] [--stop-at S] [--no-mask] [--json PATH]
+//   fowmask_producer.exe --exe-pid N [--section NAME] [--seconds S] [--size 1024|512] [--hz H] [--stop-at S] [--no-mask] [--mask-when PATH]
+//     [--json PATH]
 // --no-mask: the section is made and kept alive, but no mask is ever handed over (the consumer's timeout).
+// --mask-when PATH: as --no-mask until the file PATH exists, masks from then on (ticket 5784).
 // --stop-at S: after S seconds the publisher stops (STOPPED: the consumer puts the white view back) and starts again 2 s
 // later. Prints one JSON object (and writes it to --json): the counters and the consumer's half of the section. Exit 0,
 // 2 on a bad argument or no device.
@@ -36,7 +38,7 @@ int wmain(int argc, wchar_t** argv)
 {
 	uint32_t pid = 0, size = 1024, hz = 120;
 	double seconds = 10, stopAt = -1;
-	std::wstring section, json;
+	std::wstring section, json, maskWhen;
 	bool noMask = false;
 	for(int i = 1; i < argc; ++i)
 	{
@@ -50,6 +52,7 @@ int wmain(int argc, wchar_t** argv)
 		else if(a == L"--stop-at" && v) stopAt = _wtof(argv[++i]);
 		else if(a == L"--json" && v) json = argv[++i];
 		else if(a == L"--no-mask") noMask = true;
+		else if(a == L"--mask-when" && v) { maskWhen = argv[++i]; noMask = true; }
 		else
 		{
 			fprintf(stderr, "fowmask_producer: unknown argument %ls\n", a.c_str());
@@ -134,6 +137,8 @@ int wmain(int argc, wchar_t** argv)
 		in.fogGeneration = 1;
 		in.fowAnim[0] = in.fowAnim[1] = 0.00195367f;
 		in.fowAnim[2] = -2.0f * (float)s;
+		if(noMask && !maskWhen.empty() && GetFileAttributesW(maskWhen.c_str()) != INVALID_FILE_ATTRIBUTES)
+			noMask = false;
 		pub.frame(ctx, pid, noMask ? nullptr : mask, true, in);
 		ctx->Flush();
 		std::string why;

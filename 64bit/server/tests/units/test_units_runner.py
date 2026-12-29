@@ -22,7 +22,8 @@ def run(args, env_extra=None, drop=()):
     for k in drop:
         env.pop(k, None)
     env.update(env_extra or {})
-    return subprocess.run([EXE] + args, capture_output=True, text=True, env=env, timeout=900)
+    limit = 3600 if Path(EXE).parent.name.endswith('asan') else 1800   # 5819: 900 s were too short on a busy machine; ASan 5801
+    return subprocess.run([EXE] + args, capture_output=True, text=True, env=env, timeout=limit)
 
 
 def test_every_case_passes():

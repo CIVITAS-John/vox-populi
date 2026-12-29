@@ -14,7 +14,7 @@ the files the installer ships. Own code (GPL-3.0-or-later), ticket 5535, 2026-12
 The shipped files are made by build_installer.stage_vpfix, the function the installer build runs, from the committed
 table and the clone. No Lua runtime is needed (the behaviour under Lua 5.1 is test_vp_upstream_13840_lupa.py), so this
 runs under `python -I` with the installer suite. The release's files are read from the Community-Patch-DLL clone
-(C5_VP_CLONE, default ~/Documents/GitHub/Community-Patch-DLL), read only; the clone must hold upstream's merge commits
+(C5_VP_CLONE, no default since ticket 5625), read only; the clone must hold upstream's merge commits
 (research/06-tooling-and-workflows/installer-notes.md section 31); a missing clone or commit is a failure, not a skip.
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ sys.path.insert(0, str(INST))
 import vp_lua_fixes  # noqa: E402
 import build_installer  # noqa: E402
 
-CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path.home() / 'Documents' / 'GitHub' / 'Community-Patch-DLL'))
+CLONE = Path(os.environ.get('C5_VP_CLONE') or (Path(__file__).resolve().parent / 'C5_VP_CLONE-not-set'))   # 5625: no default
 REL = 'Release-5.5.1'
 M40 = 'd092acf0873e2b037165e86e6ef8b325c4f29045'   # #13840, squash merge on upstream master; its parent is M41
 M41 = 'cbf5f4f7556d4eafc95bc44666e14bca0d7e5bd8'   # #13841, squash merge on upstream master

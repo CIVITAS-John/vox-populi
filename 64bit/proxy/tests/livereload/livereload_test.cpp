@@ -157,6 +157,15 @@ int CountedWaves(lua_State* s)
 	return 0;
 }
 
+// Ticket 5734: the next frame function: called once per frame with the drain's state, whatever the reload did.
+int g_frameCalls = 0, g_nextCalls = 0;
+lua_State* g_nextState = NULL;
+void NextFrame(lua_State* s)
+{
+	++g_nextCalls;
+	g_nextState = s;
+}
+
 int GlobalInt(const char* name)
 {
 	lua_getglobal(L, name);
@@ -181,6 +190,7 @@ void SetGlobals(bool ice, bool waves)
 int Drain(lua_State* s)
 {
 	const int top = lua_gettop(s);
+	++g_frameCalls;
 	ProxyLiveReload::OnFrame(s);
 	lua_settop(s, top);
 	return 0;
@@ -226,17 +236,25 @@ int main(int argc, char** argv)
 	ProxyLiveReload::SetHooks(h);
 	L = luaL_newstate();
 	luaL_openlibs(L);
+	Frame();   // none is set: nothing to call
+	Check("next frame: none set, none called", g_nextCalls == 0);
+	ProxyLiveReload::ResetForTest();
+	ProxyLiveReload::SetHooks(h);
+	ProxyLiveReload::SetNextFrame(NextFrame);
+	g_frameCalls = 0;
 
 	// 1. no section: nothing happens (one look, then one every kOpenEveryFrames frames)
 	MakeImage(kVpExeBuild4390913, true, 4, 3);
 	SetGlobals(true, true);
 	Frames(5);
+	Check("next frame: called every frame without a section", g_nextCalls == 5 && g_frameCalls == 5 && g_nextState == L, Num(g_nextCalls));
 	Check("no section: no open, no request", ProxyLiveReload::GetStats().opens == 0 && ProxyLiveReload::GetStats().requests == 0);
 
 	// 2. the section appears: opened within kOpenEveryFrames frames
 	MakeSection();
 	Frames(ProxyLiveReload::kOpenEveryFrames + 1);
 	Check("section opened within the look interval", ProxyLiveReload::GetStats().opens == 1, Num(ProxyLiveReload::GetStats().opens));
+	Check("next frame: called every frame without a request", g_nextCalls == g_frameCalls, Num(g_nextCalls));
 	Check("no request: no answer", g_sec->ackSeq == 0 && GlobalInt("ice_calls") == 0);
 
 	// 3. an ice request: the grid starts with ice at (0,0) and (1,0), other bits set in (2,2); the request wants (1,0)
@@ -432,6 +450,9 @@ int main(int argc, char** argv)
 	Check("other section version: not opened, LOUD", ProxyLiveReload::GetStats().opens == 0 && LogHas("not used"));
 	g_sec->version = vplr::kVersion;
 	DropSection();
+	// every frame above: without a section, without a request, served, refused and with a raised error; after ResetForTest too
+	Check("next frame: called in every frame of this run", g_nextCalls == g_frameCalls && g_nextCalls > 80,
+	      Num(g_nextCalls) + " of " + Num(g_frameCalls));
 
 	char line[400];
 	ProxyLiveReload::StatusLine(line, sizeof(line));

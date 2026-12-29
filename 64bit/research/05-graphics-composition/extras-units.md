@@ -1852,6 +1852,90 @@ rebuilds all 18). Results: c5render (fresh tree, main's render changes) OK; `tes
 `build_sceneshot.py --smoke` OK; the E9 scene test with (b) 5 passed (382 s: value 1 = look (a) still differs from off by
 one ship's pixels); `server/build_server.py --no-proxy` at 35ed84e90 OK (457 s).
 
+### 4984.13 Fork #60 again: mooring along the tile seams (ticket 5565, impl-5565, account B, 2026-12-23; branch `task-5565-moor-along-seams`; offline checks, live pictures and the short rule A good 2026-12-23)
+
+The report (Hokath, 2026-12-13): a moored boat and a boat on the next tile run into each other; when a Great Admiral enters
+the city both boats go to the left tile and lie side by side. The proposal: one boat at the seam to the right, one at the seam to
+the left, a little into the water where the adjacent tile is land. The report's picture shows the wanted place: the boat at the
+city tile's south corner, bow to the city, on the line where the two water tiles meet. So **a seam is the line that runs out
+from a corner of the city's tile between two neighbour tiles**, not the tile's edge.
+
+**Causes [C, `srv_unit_moored.cpp` read at main 40ea74ee1].**
+- `kMooredSideDeg` holds seven directions. The neighbour centres lie at 0, +-60, +-120 and 180 degrees, so six of the seven
+  point straight at a neighbour's centre and only the first, -90, is a seam. A ship moored in one of the six has its hull on the
+  line to the next tile's boat.
+- Clearance of the footprint hulls (rectangles 1.0 x 0.4 inner; the next tile's boat at its centre, worst heading;
+  `server/evidence/5565/seamgeom.py`, geometry only): tile axis: they overlap at every distance 1.0 to 1.6; seam +0.26. Hulls
+  1.5 long on the seam: +0.02; 2.0 long: -0.22. On the seam but 0.2 inner into one tile (length 1.0): +0.06; 0.3: -0.03.
+  (Corrected 2026-12-23: the first figures, +0.10, -0.15, -0.40 and -0.10, took hulls with round ends, which is too strict.)
+- The Admiral: `PlanMooredRow` plans the whole row again for every count and takes one direction and distance that holds all of
+  it. With two ships the south corner may no longer hold the row, so the search goes on to another direction for BOTH, 0.5 inner
+  apart by design. That the reporter's coast does this is [I]; the rule is [C].
+
+**The rule as built [C].** `srv_unit_moored.{h,cpp}`; no new option key; accepted by the MC (#56730).
+1. A side is water when the neighbour plot's centre is at or below the water level (the test that already tells a port). A seam
+   counts when one of its two tiles is water; a water tile with six land neighbours (a one-tile lake) only when there is nothing else.
+2. One ship per seam, bow to the city (`PlanMooredShip`): among all free seams the spot with the smallest shift across the seam
+   whose footprint is water (0 to 0.3 inner; with land on one side 0.2 to 0.5 into the water tile), then a seam between two water
+   tiles, then S, SE, SW, NE, NW, N; on the seam the nearest distance, 0.6 to 1.8 inner.
+3. A ship keeps its place (`m_berths`) from the frame its record enters the plot until it leaves; a newcomer takes the best free one.
+   So the Admiral moves nobody.
+4. A new place keeps its hull clear (`MooredHullsClear`) of the ships already moored, those of a port next door included.
+5. No free seam: the nearest water spot of the old directions, clear of the other hulls, else one gap from their roots. If a ship is
+   still left over and the old whole-row rule (`MooredRowSearch`) holds more ships, that row is taken: the one case in which
+   moored ships move.
+6. Value 2 (alongside): the same on the tile's edges, hull along the edge, the smallest distance first (0.6 to 1.4 inner).
+7. `ShipsMoored = 0`: the extra does not run, as before. The walk fade (4984.12) and the heading hand-over (5502) are unchanged.
+
+**After a load** the places are given in unit id order. That is the same picture when the ships entered in id order and none left
+(test `moored_admiral`). Making it always the same was asked for and left out: a rule without memory (tile, seam and id only) must
+move the moored ships when one with a lower id enters or leaves, which is the reported fault; keeping both needs the places in the save.
+
+**On real coasts [C, `server/evidence/5565/seamscan.cpp` and `.txt`: recorded height fields, every land plot beside water taken
+as a port; "can touch" = the worst of the six facings of a boat on a next water tile, hulls 1.0 long].**
+
+| Huge, 712 ports | before | new |
+|---|---|---|
+| value 1, one ship: drawn / can touch | 453 / 378 | 655 / 119 |
+| value 1, two ships: drawn / can touch | 1123 / 974 | 1273 / 364 |
+| value 1, the first ship moves when a second enters | 450 of 453 ports | 6 ports |
+| value 2, one ship: drawn / can touch | 616 / 245 | 644 / 209 |
+| value 2, two ships: drawn / can touch | 1278 / 855 | 1340 / 686 |
+| value 2, the first ship moves when a second enters | 591 ports | 0 ports |
+
+No port holds fewer ships than before. Tiny (209 ports) reads the same way: 119 of 146 before, 28 of 198 new.
+
+**What it does not promise.** Clear of the next tile's boat only on a seam with water on both sides and for hulls up to about 1.5
+inner long. With land on one side, for a carrier, and with value 2, hulls can still touch: the seam's frame carries no ship size.
+Three ships in a port often have to share one tile.
+
+**Tests [C; failing first in a light build of the changed files and the units core: `failing-first-light.txt`, `branch-light.txt`].** New cases
+`moored_seams`, `moored_admiral`, `moored_fort_next_door`; new places in `moored_row`, `moored_scene_on`, `moored_values`. Against
+main's code five cases fail (`moored_row`, `_seams`, `_admiral`, `_scene_on`, `_values`); on the branch 14 of 14 pass.
+
+**Offline checks [C, 2026-12-23 08:48-09:29 EST, workstation, GAP 5565 START #56931, commit 4926122996 = the branch with 5591 merged;
+`server/evidence/5565/gap-20261223.txt`].** The seven test programs of the unit extras 85 of 85 cases; the recorded port and carrier
+scenes 5 of 5 (`test_ships_moored_scenes.py`: with the extra off the frames equal the recording byte for byte in both scenes, with it on
+the port scene differs by one ship); options x86 and x64 2025 checks each and under ASan; the installer's option page; the server at DLL pin 90095357a;
+sceneshot builds under ASan and passes its smoke; vp64helper's tests 623 of 623, its copy cases under ASan 148 of 148 (the second GAP, #57085; in the
+first one 25 checks failed because the job's TEMP lay under `C:/c5-64bit-work`, which the test counts as a tree of game copies: give it
+`--outside <system temp>`).
+
+**Short rule A and the merged tree [C, 2026-12-23 11:01-11:38 EST, workstation, STARTs #57265 and #57338; `server/evidence/5565/rulea-20261223.txt`].**
+offline-equals-live at 0:0 with the extra at its default 0: 17 passed, 0 failed, 2 xfailed (the two dated `KNOWN_GAPS` bundles, OVERTAKE and
+RIDERKILL). The server builds at DLL pin 197833007; the unit extras' programs 85 of 85 again. Not run: rule A's other three suites.
+
+**Live [L, 2026-12-23 10:27-10:37 EST, SLOT 5565 START #57192, c5h-551-a (VP 5.5.1, mods form, EXE build 26577625), hidden; a new Tiny game, seed
+141447461, turn 0, `ShipsMoored = 1`; `server/evidence/5565/live-20261223.txt`].** OLD = 0.1b9h3 as released, NEW = the same with only
+VP64Server.exe replaced (0.1b9h3's cut with this branch's `srv_unit_moored`, SHA-256 5c5dda09...). A city at (27, 9) with three water
+neighbours in a row, a trireme in it, a trireme on each water neighbour, then a Great Admiral put into the city, then the first trireme out.
+- OLD shows the report: the moored trireme's stern touches the boat on the middle water tile, and when the Admiral comes the trireme moves
+  (35 pixels in a 1914 x 1051 picture), the two lie side by side and both touch that boat.
+- NEW: the trireme lies on the lower seam, bow to the city, clear of all three boats; the Admiral takes the upper seam; the trireme stays (0 to 2
+  pixels, the swell), and the Admiral stays when the trireme leaves. The ram of the boat on the upper tile ends close to the Admiral's rigging; the hulls are apart.
+- Not covered live: cities with one water side, three ships, long hulls, value 2, a walk in or out with this rule (the units were set there by Lua).
+- Trees and house models differ between two games of one seed; two stock games do the same (5948's pictures), so it is not the patch.
+
 ## 4982 FixUnitPlacement (W7 of team-0455, 2026-11-20; option id 23, bugfix, default 0 until the owner accepts)
 
 Branch `w7-4982` (from `epic-0455-extras-b`). Phase 1 (the gate, brief `server/evidence/0455/briefs/w7-4982.md`): is any
@@ -4279,6 +4363,45 @@ woken 32 s later (lands). Out: `C:/c5-64bit-work/4989/live/on-s1`, `off-s1` (pic
 - Where the trail sits on the model, and its size at the member's Scale: it trails from behind the Fighter at about the
   model's height in the ring picture `[L]`, close enough for a visual addition; no stock reference exists (stock draws no
   such smoke).
+
+### 4989.6 Switched on in the running game (ticket 5980, 2026-12-22)
+
+- **The fault** `[L]`, 5674's run of 2026-12-22 17:44 (c5h-551-a, VP 5.5.1; render and server log 20261222-174455-50572): the
+  option on at 17:58:29, a load inside the game at 18:00, and no line `extras particles (4989): on`; a fresh start with the
+  option on (20261222-183018-21028) has the line. So "drawn from the next load" was untrue.
+- **The cause** `[C: code]`, `[L: the server log]`: the extras' scene was made only in `UnitsHost::openTriggers`, which runs
+  when a unit database is taken (`UnitsHost::poll`: `gen != m_dbGen`). At a load `UnitDatabaseAtLoad`
+  (`srv_remote_main.cpp`) copies the database only when it changed (`PRAGMA data_version`); at the two later loads it said
+  `units: game database unchanged since copy 1 (data_version): no new copy`, so the generation stayed and nothing was opened
+  again. What is opened "once per load" in `srv_units_scene.cpp` is opened once per database: a load inside the game keeps it.
+- **The mend**: `TriggerStream::openExtraParticles` makes the scene in the open stream (the library and the install's files
+  are the stream's; one effect is resolved, its .psb files read). `UnitsHost::liveOptions` calls it when an extra that wants
+  particles comes into effect. No stream (`ServerCombat = 0`): the LOUD line, now with "it needs ServerCombat = 1"; a stream
+  on its way or opened later brings the scene itself.
+- **Tests**: `test_scene_units` `live_smoke` (switch alone, on twice, off and on in flight, a load after it, the next fight's
+  records), `live_smoke_load`, `live_smoke_no_stream`, `live_smoke_fight` (the trigger log of two fights equal byte for byte with
+  and without a switch under them), `live_smoke_off`. Results: `server/evidence/5980/README.md`. Not seen live yet.
+- **Measured** 2026-12-22, workstation, offline, no game `[C: test runs]`: the four smoke cases fail on main's sources and pass with
+  the mend; two fights give the same trigger log (123152 bytes) with and without a switch under them; the switch took 2.4 ms
+  (one run). With the option left off the log lines of the two builds differ in measured times only (`offlines.py` there).
+  2026-12-23: 273 of 273 units cases, and the smoke cases under ASan without a report.
+
+### 4989.7 "Off for this load" ends with the load (ticket 5986, 2026-12-23)
+
+- **The fault** `[C: code]`: a failed draw or opening of the model effects (4791), the particles (4790) or the extras' particles (4989)
+  says "off for this load", but the marks (`m_fxFailed`, `m_particlesFailed`, `m_xParticlesFailed`) went back only with a new device, a
+  new stream or a switch of ServerUnits or ServerCombat. A load inside the game keeps the stream (4989.6), so they stayed to a restart.
+- **The mend**: `UnitsHost::retryAtLoad`, from `feed` at `kLoadBegin`: the marks go back, the particle scenes' GPU objects are made
+  anew at the next draw, and one line says what is tried again (`units: a load begins: tried again after a failure in the load before`).
+- **Safe at a load** `[C: code]`: every drain of the feed (`DrainFeed`) comes before the frame's job is forked, and the job is joined
+  before the next loop, so nothing else reads the marks then; `feed` asks the module's owner flag, which is fatal in tests.
+- **A cause that lasts** costs one try and one LOUD line per load: the EXE's file read and its programs looked up (the longest frame
+  41.1 ms, one run, 2026-12-23, workstation), or nothing where no effect plays. The failures are returned statuses; a crash is not caught there and never set a mark, so none is repeated by this.
+- **A lost device** needs no rule of its own: the host rebuilds, and `setDevice` clears the same marks as before.
+- **Left**: a model effect refused by name (`m_fxRefused`, "not drawn", no word of a load) stays out until ServerCombat is switched.
+- **Tests**: `test_scene_units` `load_retry_extras`, `load_retry_refused`, `load_retry_routes`, red on main; the units suite 276 of
+  276; ASan without a report. Four failed loads leave the device's references at 62 after the load and 100 once drawn: nothing of the
+  extras' scene is left behind `[C: test]`. Results: `server/evidence/5986/README.md`. Not seen live.
 
 ## 0455 state at close (eighth lead-0455, account B, 2026-12-12 08:1x EST; read from main e322de071, nothing run)
 

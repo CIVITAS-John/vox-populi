@@ -201,6 +201,25 @@ class DevDataInstallerTests(unittest.TestCase):
         inc5 = (self.outs['five'] / 'payload.iss').read_text(encoding='utf-8')
         self.assertIn("VerRows.Add('%s|%s|22|%s%s|-');" % (sha(VP551), REL, ti.LINK, REL), inc5)
 
+    def test_build_writes_the_reference_into_vpproxy_ini(self):
+        """Ticket 5494: the run-time check (the error report's [mods] line, the save-mods popup) reads the release and
+        its .modinfo hashes from vpproxy.ini: two lines after pack=1, CRLF; the four lines before them as they were. A
+        5-column table (no hashes): no such lines (the report says "not checked")."""
+        want = sorted({sha(REL_CP), sha(REL_VP), sha(crlf(REL_CP)), sha(crlf(REL_VP))})
+        ini = (self.outs['six'] / 'payload' / 'std' / 'vpproxy.ini').read_bytes()
+        rows = ini.split(b'\r\n')
+        self.assertEqual(rows[3:9], [b'mode=on', b'fallback_dll=CvGameCore_Expansion2_x86.dll', b'x64_dir=VP64', b'pack=1',
+                                     b'vp_release=' + REL.encode(), b'vp_modinfo=' + ','.join(want).encode()], ini)
+        self.assertNotIn(b'\n', ini.replace(b'\r\n', b''), 'a bare LF in vpproxy.ini')
+        ini5 = (self.outs['five'] / 'payload' / 'std' / 'vpproxy.ini').read_bytes()
+        self.assertNotIn(b'vp_release=', ini5)
+        self.assertNotIn(b'vp_modinfo=', ini5)
+        self.assertEqual(ini5.split(b'\r\n')[3:7],
+                         [b'mode=on', b'fallback_dll=CvGameCore_Expansion2_x86.dll', b'x64_dir=VP64', b'pack=1'])
+        # the payload's file list hashes the file as staged (the installer checks it)
+        inc = (self.outs['six'] / 'payload.iss').read_text(encoding='utf-8')
+        self.assertIn(sha(ini), inc.lower())
+
     # --- release data: as today, one line more
 
     def test_release_data_pass_mods_form(self):

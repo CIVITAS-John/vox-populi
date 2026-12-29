@@ -1128,24 +1128,6 @@ int CvLuaCity::lGetPurchaseUnitTooltip(lua_State* L)
 	// City Production Modifier
 	pkCity->canTrain(eUnit, false, false, false, true, &toolTip);
 
-	int iMaxSupplyPenalty = /*70*/ GD_INT_GET(MAX_UNIT_SUPPLY_PRODMOD);
-	int iSupplyPenaltyPerUnit = /*10 in CP, 5 in VP*/ GD_INT_GET(PRODUCTION_PENALTY_PER_UNIT_OVER_SUPPLY);
-	int iMaxUnitsOverSupply = (iMaxSupplyPenalty > 0 && iSupplyPenaltyPerUnit > 0) ? iMaxSupplyPenalty / iSupplyPenaltyPerUnit : INT_MAX;
-
-	if (MOD_BALANCE_VP && GET_PLAYER(pkCity->getOwner()).GetNumUnitsOutOfSupply() >= iMaxUnitsOverSupply)
-	{
-		Localization::String localizedText = Localization::Lookup("TXT_KEY_NO_ACTION_NO_SUPPLY_PURCHASE");
-
-		const char* const localized = localizedText.toUTF8();
-		if(localized)
-		{
-			if(!toolTip.IsEmpty())
-				toolTip += "[NEWLINE]";
-
-			toolTip += localized;
-		}
-	}
-
 	if (GC.getUnitInfo(eUnit)->GetCombat() > 0 || GC.getUnitInfo(eUnit)->GetRangedCombat() > 0)
 	{
 		if (pkCity->GetUnitPurchaseCooldown() > 0)
@@ -1271,6 +1253,9 @@ int CvLuaCity::lGetFaithPurchaseUnitTooltip(lua_State* L)
 	CvString toolTip;
 	CvCity* pkCity = GetInstance(L);
 	const UnitTypes eUnit = (UnitTypes) lua_tointeger(L, 2);
+
+	// Missing resources, buildings etc. (the production cost is ignored, units that can't be trained don't have one)
+	pkCity->canTrain(eUnit, false, false, true, true, &toolTip);
 
 	// Already a unit here
 	if(!pkCity->CanPlaceUnitHere(eUnit))

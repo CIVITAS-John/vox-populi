@@ -462,8 +462,8 @@ public:
     // One step of the area around the footprint [fpMin, fpMax] (view 0's ground footprint, world units).
     // Errors: NotFound (no reset), BadLayout (a value not finite).
     Status step(const float fpMin[2], const float fpMax[2]);
-    // The sprites of the cells of a view's footprint, appended to out (at most kMaxParticleSprites in out); updates the
-    // rotation of each emitted particle toward its velocity (MaxRotate per call), as stock's draw does.
+    // The sprites of the cells of a view's rectangle (particleDrawRect), appended to out (at most kMaxParticleSprites in
+    // out); updates the rotation of each emitted particle toward its velocity (MaxRotate per call), as stock's draw does.
     // atlasPerRow / du / dv: the atlas's frames per row and one frame's uv size. Errors: NotFound, BadLayout.
     Status emit(const float viewProj[16], const float fpMin[2], const float fpMax[2], uint32_t atlasPerRow, float du, float dv,
                 std::vector<ParticleSprite>& out);
@@ -508,6 +508,13 @@ private:
     std::vector<std::vector<Particle>> m_cells;
     ParticleStats m_stats;
 };
+
+// The rectangle [outMin, outMax] of a view whose particles are drawn, as stock's sprite draw takes it (fog-of-war.md 10.1,
+// ticket 5930): y from the view's footprint BEFORE the clamp to the world box (0xDA1B60 / 0xDA1B90, as planeBlocks), so
+// past the north and south map edges the sprites go on as far as the spawn box does; x from the clamped footprint, which
+// gives the same particles (the grid ends at the world box in x). The step keeps the clamped footprint, as stock's.
+// BadLayout: a matrix or the world not finite or not valid.
+Status particleDrawRect(const float viewProj[16], const CloudWorld& w, float outMin[2], float outMax[2]);
 
 struct ParticleInput {
     ID3D11RenderTargetView* colour = nullptr;   // the scene's colour after the cloud planes

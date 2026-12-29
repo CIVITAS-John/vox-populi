@@ -80,11 +80,13 @@ struct Gen
 
 // The methods that never change the map (the Lua crossings and their bookkeeping): vp_wire.h's values, repeated here
 // so that this header needs no proxy include (proxy/tests/mapanswer checks them against vp_wire.h).
+// Ticket 5605: + kRt_LuaCallLean (a kRt_LuaCall in a fixed record; it never reaches EngineCall either, its send path
+// in proxy_rt.cpp skips the engine-call scope, but a method that is a Lua call must be one here too).
 const uint32_t kRtLuaDescribeType = 0xFFF00011u, kRtLuaCall = 0xFFF00012u, kRtLuaRelease = 0xFFF00014u,
-               kRtLuaSweep = 0xFFF00015u;
+               kRtLuaSweep = 0xFFF00015u, kRtLuaCallLean = 0xFFF00016u;
 inline bool IsLuaMethod(uint32_t m)
 {
-	return m == kRtLuaCall || m == kRtLuaSweep || m == kRtLuaRelease || m == kRtLuaDescribeType;
+	return m == kRtLuaCall || m == kRtLuaSweep || m == kRtLuaRelease || m == kRtLuaDescribeType || m == kRtLuaCallLean;
 }
 
 // An engine call is sent (begin = true) or has returned (begin = false); `mine` is this thread's own count.

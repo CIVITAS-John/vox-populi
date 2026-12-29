@@ -94,13 +94,43 @@ std::string Apply(HMODULE hDll, bool remote)
 		          "64-bit server loaded does not have the feature (a DLL from another build of the patch?). Nothing else is\n"
 		          "wrong: the game goes on, and the AI players' leader screens open during their turns as in the normal\n"
 		          "game. Please send this folder in.\n";
-		f.failure = d.line + "\n";
+		f.failure = "stopped part: its holding of AI diplomacy until your turn\n" + d.line + "\n";   // ticket 5870: the box's first line
 		bool on = false;
 		const std::string folder = SrvExeCrash::ReportServerFailure(f, &on);
 		return d.line + (on ? "; report: " + (folder.empty() ? std::string("(the folder could not be made)") : folder)
 		                    : std::string("; the report is off"));
 	}
 	return d.line;
+}
+
+int ApplyLive(int value, const std::string& extraLine, std::string* what)
+{
+	if(!s_pfn)
+	{
+		*what = Fmt("%s; the DLL has no export VP64DeferAIDiplomacyControl of version 1 (see the start's defer-ai-diplomacy "
+		            "line): %s", extraLine.c_str(),
+		            value ? "the AI's leader screens stay as in the stock game" : "nothing to tell, the DLL never queued");
+		return value ? 1 : 0;
+	}
+	s_pfn(value ? 1 : 0, NULL);
+	Stats st;
+	memset(&st, 0, sizeof(st));
+	st.iSize = (int)sizeof(st);
+	s_pfn(-1, &st);
+	const bool ok = st.iSize == (int)sizeof(st);
+	if(value)
+		*what = Fmt("%s; told the DLL on (it reads %s; in effect in this game: %s): from the next AI turn every contact an AI "
+		            "starts toward a human is queued for that human's turn start; queued so far %lld, shown %lld, "
+		            "withdrawn %lld", extraLine.c_str(), ok ? (st.iEnabled ? "on" : "OFF") : "?",
+		            ok ? (st.iDeferredNow ? "yes" : "no: a network game, or not read yet") : "?", st.iQueued, st.iShown,
+		            st.iWithdrawn);
+	else
+		*what = Fmt("%s; told the DLL off (it reads %s): from the next AI turn an AI's contact opens its leader screen in "
+		            "its turn as in the stock game; contacts already queued (queued so far %lld, shown %lld, withdrawn "
+		            "%lld) open at the human's next turn start, the drain runs whatever the switch, as after a load of a "
+		            "save holding them", extraLine.c_str(), ok ? (st.iEnabled ? "ON" : "off") : "?", st.iQueued,
+		            st.iShown, st.iWithdrawn);
+	return 0;
 }
 
 std::string SummaryLine(const Stats& st)

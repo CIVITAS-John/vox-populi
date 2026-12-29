@@ -397,7 +397,7 @@ def test_record_ahead_frame_id_mismatch_is_drawn_inline(rig, monkeypatch):
     assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
     t = rig.text()
     assert "LOUD: TEST C5_RENDER_TEST_RECORD_AHEAD_FRAME_SKEW=1: " in t, t[-2000:]
-    for what in ("the terrain", "the arc to the trees", "the cloud planes and the path"):
+    for what in ("the terrain", "the extras to the trees", "the arc, the cloud planes and the path"):
         assert re.search(r"LOUD: record ahead: frame id mismatch: %s list was recorded for frame (\d+) but frame (\d+) is "
                          r"drawn" % what, t), (what, t[-3000:])
     m = re.search(r"record ahead totals: lists (\d+) not forked (\d+) finish failed (\d+) dropped (\d+)", t)
@@ -591,8 +591,8 @@ def test_record_ahead_jobs_log_lines_after_the_join_in_order(rig, monkeypatch):
     assert workers > 0, blocks[:12]   # some lines were made on a worker and still came after the join
 
 
-@pytest.mark.parametrize("lists,reported", [("t", "the terrain"), ("me", "the arc to the trees"), ("tme", "the terrain"),
-                                            ("e", "the cloud planes and the path")])
+@pytest.mark.parametrize("lists,reported", [("t", "the terrain"), ("me", "the extras to the trees"), ("tme", "the terrain"),
+                                            ("e", "the arc, the cloud planes and the path")])
 def test_record_ahead_jobs_throw_surfaces_at_the_join(rig, monkeypatch, lists, reported):
     """Ticket 5554 (W7; failing-first): a recording that throws in its job ends the draw with the exception at that list's
     join, as it would have inline: the renderer FAILED (EXCEPTION) with the list's text, once. With several, the lowest-placed
@@ -608,7 +608,7 @@ def test_record_ahead_jobs_throw_surfaces_at_the_join(rig, monkeypatch, lists, r
     s, line = fx.summary(rig.stdout())
     assert s["state"] == "FAILED" and s["exceptions"] == 1, line
     if lists == "tme":   # E was forked at the record point too: its failure is written by the end guard, not reported
-        assert re.search(r"LOUD: frame jobs: job record ahead E threw: record ahead TEST throw in the recording of the cloud", t), t[-3000:]
+        assert re.search(r"LOUD: frame jobs: job record ahead E threw: record ahead TEST throw in the recording of the arc, the cloud", t), t[-3000:]
 
 
 @pytest.mark.parametrize("jobs,dropped", [("1", 1), ("0", 0)])
@@ -701,10 +701,14 @@ def test_record_ahead_keeps_the_recorded_redraw_request():
     # mismatched), when it is dropped, or when FinishCommandList refused it
     for head in ("bool Scene::arcDraw(", "bool Scene::pathDraw("):
         assert not re.search(r"\bm_dirty\b", _scene_function(src, head)), head
-    assert re.search(r"if\(arcDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", draw), "the inline arc's request is not set"
-    assert re.search(r"if\(pathDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", _scene_function(src, "void Scene::drawEnd(")), "path"
-    assert re.search(r"l\.redraw\s*=\s*arcDraw\(", _scene_function(src, "void Scene::recordMiddle("))
-    assert re.search(r"l\.redraw\s*=\s*pathDraw\(", _scene_function(src, "void Scene::recordDrawEnd("))
+    # ticket 5804: the arc is drawn at the end's place (drawEnd inline, E recorded), before the path; E's one request is set
+    # by either
+    end = _scene_function(src, "void Scene::drawEnd(")
+    assert re.search(r"if\(arcDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", end), "the inline arc's request is not set"
+    assert re.search(r"if\(pathDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", end), "path"
+    rec_end = _scene_function(src, "void Scene::recordDrawEnd(")
+    assert re.search(r"l\.redraw\s*=\s*arcDraw\(", rec_end)
+    assert re.search(r"if\(pathDraw\(l\.ctx, [^;]*\)\)\s*l\.redraw\s*=\s*true\s*;", rec_end)
     for head in ("bool Scene::raTake(", "void Scene::raDrop(", "void Scene::raCommit("):   # ticket 5554: raCommit, not raFinish
         assert re.search(r"if\(l\.redraw\)\s*(//[^\n]*)?\s*m_dirty\s*=\s*true\s*;", src[src.index(head):src.index("\n}\n", src.index(head))]), head
     # and the recordings never clear it
@@ -723,6 +727,32 @@ def test_record_ahead_keeps_the_recorded_redraw_request():
     commit = _scene_function(src, "void Scene::raCommit(")
     for name in ("m_rac.listRecorded", "m_rac.finishFailed", "m_raLastErr", "raRecorded("):
         assert name in commit, name
+
+
+def test_arc_drawn_after_the_models_and_units():
+    """Ticket 5804 (live-options.md 6.8.3 and 6.15; failing-first): the arc writes depth (its pre-pass, as stock's), so
+    whatever is drawn after it and lies behind it is rejected by the depth test. Drawn before the trees, the cities and
+    landmarks and the units (0199's place), those vanished under it and only the ground showed through. Stock's capture has
+    the arc's two draws after the world's model draws (arrows-and-path-line.md 3), so the server draws it after the units'
+    scene pass and their particles, before the cloud planes: in the end's inline path and at the start of E's recording,
+    never in the middle stretch. A source-order check: the render host has no arc, models or units to draw."""
+    src = (REPO / "server" / "src" / "render" / "srv_render_scene.cpp").read_text(encoding="utf-8")
+    draw = _scene_function(src, "c5r::Status Scene::draw(")
+    assert "arcDraw(" not in draw, "Scene::draw still draws the arc in the middle stretch (before the trees and the units)"
+    assert "arcDraw(" not in _scene_function(src, "void Scene::recordMiddle("), "M still records the arc"
+    for head in ("m_forest->drawStage(", "drawScene(ctx, rtv, dsv, w, h, modelsFrameTextures())",
+                 "m_units->drawScene(ctx", "m_units->drawParticles(ctx"):
+        assert draw.index(head) < draw.index("drawEnd(ctx, rtv, dsv, w, h, f);"), head
+    end = _scene_function(src, "void Scene::drawEnd(")
+    inline = end[end.index("m_raEndInline = false;"):]
+    assert re.search(r"if\(arcDraw\(ctx, [^;]*\)\)\s*m_dirty\s*=\s*true\s*;", inline), "the end's inline path draws no arc"
+    assert inline.index("arcDraw(") < inline.index("m_fow.afterWorld(") < inline.index("pathDraw("), "arc, cloud planes, path"
+    rec = _scene_function(src, "void Scene::recordDrawEnd(")
+    assert re.search(r"l\.redraw\s*=\s*arcDraw\(l\.ctx", rec), "E records no arc"
+    assert rec.index("arcDraw(") < rec.index("m_fow.afterWorld(") < rec.index("pathDraw("), "E: arc, cloud planes, path"
+    assert "&m_ownArc" in rec[rec.rindex("{&"):], "E's job does not own the arc"
+    mid = _scene_function(src, "void Scene::recordMiddle(")
+    assert "&m_ownArc" not in mid[mid.rindex("{&"):], "M's job still owns the arc"
 
 
 @pytest.mark.parametrize("value", ["0", "join", "all"])
@@ -1250,6 +1280,28 @@ def test_device_lost_rebuilt_in_process(rig):
     assert s["published"] >= 8, line     # cameras 1..5 and 10..12
 
 
+def test_device_release_runs_at_normal_priority(rig):
+    """Ticket 5975: the device is released at normal priority, at a lost device and at the stop, and the render thread has
+    its own priority (above normal) back after each."""
+    stop, extra = rig.stop_event()
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=240, render_test_device_lost=3, render_rebuild_backoff_ms=50, extra=extra)
+    rig.wait_log(r"-> OK", timeout=90)
+    for f in range(1, 4):   # draw 3 is the forced loss, the next would be draw 6
+        if rig.frame.server()["deviceLostTotal"] >= 1:
+            break
+        if f > 1:
+            rig.sec.write_camera(fx.synth_camera(frame=f, pan=float(f)))
+        _until(rig, p, lambda: rig.frame.server()["lastDrawnFrameId"] >= f or rig.frame.server()["deviceLostTotal"] >= 1,
+               90, "camera %d drawn" % f)
+    _until(rig, p, lambda: "rebuild: device and renderer created again" in rig.text(), 90, "the rebuild")
+    stop.set()
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    got = re.findall(r"device release: priority (-?\d+), at the last Release (-?\d+), after (-?\d+)", rig.text())
+    assert got == [("1", "0", "1")] * 2, got
+
+
 def test_three_lost_devices_fail_the_renderer_not_the_process(rig):
     """The third lost device inside 5 minutes: VPFS_FAILED (VPFSF_REBUILDS); the process goes on and exits 0.
 
@@ -1611,6 +1663,8 @@ def test_bad_options_file_is_no_renderer_failure(rig, tmp_path):
                                        ("render_units_attacker_step", "on"),
                                        ("render_units_attacker_step_hold", "2"),   # ticket 0883 (rule A)
                                        ("render_units_attacker_step_hold", "on"),
+                                       ("render_units_fight_across_seam", "2"),   # ticket 5978
+                                       ("render_units_fight_across_seam", "on"),
                                        ("render_units_answerer_holds", "2"),   # ticket 0886 (rule A)
                                        ("render_units_answerer_holds", "on"),
                                        ("render_units_unplaced_from_table", "2"),   # ticket 5079 (rule A)
@@ -1620,7 +1674,9 @@ def test_bad_options_file_is_no_renderer_failure(rig, tmp_path):
                                        ("render_prepare", "2"),    # ticket 0713
                                        ("render_prepare", "on"),
                                        ("render_camera_drain", "2"),   # ticket 0970
-                                       ("render_camera_drain", "off")])
+                                       ("render_camera_drain", "off"),
+                                       ("render_factor2_grid", "2"),   # ticket 5701
+                                       ("render_factor2_grid", "on")])
 def test_config_refused(rig, key, value):
     """A malformed or out-of-range render_* value refuses the start with its key and value (server.exe: a LOUD report
     line, the game goes on without the renderer); nothing is written into the section."""
@@ -1896,3 +1952,476 @@ def test_render_units_include_the_server_options_header_by_name(tmp_path):
     old = [a for a in base if a != opt_inc]
     no = subprocess.run(old + [str(unit)], capture_output=True, text=True, env=env, cwd=str(tmp_path), creationflags=0x08000000)
     assert no.returncode != 0 and "file not found" in (no.stdout + no.stderr), no.stdout + no.stderr
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# ticket 5670: a live revision of the options taken by the render thread (live-options.md 5.4, 5.5)
+def _live_run(rig, live_set, seconds=6, at_ms=1500, **keys):
+    """One run with a live revision offered at_ms after READY (render_host_test's TEST ONLY test_live_at_ms / test_live_set)
+    while cameras keep coming, so that a new frame takes it."""
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=seconds, test_live_at_ms=str(at_ms), test_live_set=live_set, **keys)
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, int((seconds - 1) * 20), hz=20.0)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    return rig.text(), rig.stdout()
+
+
+def test_live_options_terrain_reinit_for_a_road_change(rig):
+    """Group B (5670): RoadLayout switched on live (EnableVisualAdditions on with it) takes the terrain's re-init: the scene's
+    device objects made again on the same device and the kept field re-applied, at a new frame, with the option's line."""
+    text, out = _live_run(rig, "EnableVisualAdditions=1,RoadLayout=1")
+    assert "result: live revision 1 offered (2 value(s))" in out, out[-2000:]
+    assert re.search(r"options: live: revision 1 in force for the renderer from frame \d+", text), text[-3000:]
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m, text[-3000:]
+    assert "the terrain's device objects made again and the kept field re-applied" in m.group(1), m.group(1)
+    assert "FAILED" not in m.group(1), m.group(1)
+    assert re.search(r"options: live: \[Extras\] RoadLayout = 1 applied: ", text), text[-3000:]
+    assert "re-applying the kept field" in text.split("revision 1 in force for the renderer")[1], text[-3000:]
+
+
+def test_live_options_a_server_cfg_key_wins(rig):
+    """Negative (5670): with server.cfg's render_roadlayout=0 (a test key that overrides the option at a start) a live
+    RoadLayout changes nothing the renderer draws from, as a fresh start with that value would not: no re-init."""
+    text, _ = _live_run(rig, "EnableVisualAdditions=1,RoadLayout=1", render_roadlayout="0")
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m and m.group(1) == "nothing it draws from changed", text[-3000:]
+    assert "device objects made again" not in text, text[-3000:]
+    assert re.search(r"\[Extras\] RoadLayout = 1 applied: nothing the renderer draws from changed", text), text[-3000:]
+
+
+def test_live_options_frame_jobs_pool_resized(rig):
+    """Group A (5670): RenderFrameJobs changed live (no server.cfg line: the option governs) makes the pool again with the
+    new size at the next frame (its start note again), with the terrain's re-init."""
+    text, _ = _live_run(rig, "RenderFrameJobs=0")
+    after = text.split("revision 1 in force for the renderer")[1]
+    assert "the frame-jobs pool made again" in after, after[-3000:]
+    assert re.search(r"frame jobs: 0 workers \(render_frame_jobs, ticket 0711\)", after), after[-3000:]
+
+
+def test_live_options_unknown_wonder_base_is_group_d(rig):
+    """5670: FixUnknownWonderBase changed live is LOUD "acts from the next load" (group D: its load-time pass changes the
+    kept field); nothing else is done for it."""
+    text, _ = _live_run(rig, "FixUnknownWonderBase=0")
+    assert re.search(r"LOUD: options: live: \[Extras\] FixUnknownWonderBase = 0: acts from the next load \(group D", text), text[-3000:]
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m and m.group(1) == "nothing it draws from changed", text[-3000:]
+
+
+def test_live_options_damage_smoke_on_needs_server_combat(rig):
+    """5980: AircraftDamageSmoke switched on live where the server plays no fights (this rig has no trigger section) is LOUD
+    with what it needs; the revision is still brought to the renderer. With the fights it acts at once (live_smoke*)."""
+    text, _ = _live_run(rig, "EnableVisualAdditions=1,AircraftDamageSmoke=1")
+    assert re.search(r"LOUD: options: live: \[Extras\] AircraftDamageSmoke = 1: no smoke is drawn while the game plays the fights: it needs ServerCombat = 1 and comes with it", text), \
+        text[-3000:]
+    assert re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: ", text), text[-3000:]
+
+
+def test_live_options_a_bad_test_value_is_left_out(rig):
+    """Negative (5670, the test hook): a test_live_set entry that is no option is named and left out; the other value still
+    makes revision 1; a revision with no value the renderer draws from changes nothing."""
+    text, out = _live_run(rig, "NoSuchOption=1,FixSmoothWheel=0")
+    assert "result: test_live_set 'NoSuchOption=1' is not Key=value of a whole-number option" in out, out[-2000:]
+    assert "result: live revision 1 offered (1 value(s))" in out, out[-2000:]
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m and m.group(1) == "nothing it draws from changed", text[-3000:]
+
+
+# ---- tickets 5707 and 5926: the scene recorder (TEST ONLY, render_test_record) across a live terrain re-init ----
+# A live RoadLayout (group B) re-inits the terrain on the same device (live-options.md 5.5): the recorder's overlay wrapper
+# is let go before it and hooked again after it (AfterSceneInit; 5670's review finding R1, a heap-use-after-free in
+# RecCounters with the recorder on). Under the ASan build (C5_RENDER_TEST_BUILD=<build_render_tests.py --asan out>/bin-asan)
+# the conftest fails these on any ASan report; with R1 taken out of a copy of the source (server/evidence/5707/mut5707.py)
+# both fail with that use-after-free (live-options.md 5.7.3). Moved here from server/evidence/5707 by 5926, so that the
+# render-host suite of run_all.py runs them. Select both with -k live_terrain_reinit.
+REC_FINISHED_5707 = re.compile(r"recorder: bundle '.*' finished: (\d+) frames \((\d+)\.\.(\d+)\), (\d+) dumped, .* (\d+) record error\(s\)")
+REC_BROUGHT_5707 = re.compile(r"options: live: revision 1 brought to the renderer before frame (\d+) in \d+ ms: (.*) \(ticket 5670\)")
+
+
+def _rec_reinit_run(rig, tmp_path, frames, seconds):
+    bundle = tmp_path / "bundles" / "SYNTH-5707_20261217-000000_test"
+    text, out = _live_run(rig, "EnableVisualAdditions=1,RoadLayout=1", seconds=seconds, at_ms=1500,
+                          render_test_record=str(bundle), render_test_record_frames=str(frames),
+                          render_test_record_dump="first,last")
+    return bundle, text, out
+
+
+def test_recorder_records_through_a_live_terrain_reinit(rig, tmp_path):
+    """5707: the bundle's frames span the frame the revision was brought before: frames recorded before the re-init, through
+    it (the overlay wrapper let go and made again) and after it; the bundle finishes complete with no record error."""
+    bundle, text, out = _rec_reinit_run(rig, tmp_path, frames=100, seconds=8)
+    assert "result: live revision 1 offered (2 value(s))" in out, out[-2000:]
+    b = REC_BROUGHT_5707.search(text)
+    assert b, text[-3000:]
+    assert "the terrain's device objects made again and the kept field re-applied" in b.group(2), b.group(2)
+    assert "FAILED" not in b.group(2), b.group(2)
+    reinit_frame = int(b.group(1))
+    f = REC_FINISHED_5707.search(text)
+    assert f, [ln for ln in text.splitlines() if "recorder" in ln][-10:]
+    n, first, last, errors = int(f.group(1)), int(f.group(2)), int(f.group(3)), int(f.group(5))
+    print("5707: re-init before frame %d; recorder %d frames %d..%d, %s dumped, %d record error(s)"
+          % (reinit_frame, n, first, last, f.group(4), errors))
+    assert first < reinit_frame <= last, (first, reinit_frame, last)
+    assert errors == 0, f.group(0)
+    assert "INCOMPLETE" not in text, [ln for ln in text.splitlines() if "INCOMPLETE" in ln]
+    m = json.loads((bundle / "scene.json").read_text(encoding="utf-8"))
+    print("5707: scene.json counters", {k: m.get("counters", {}).get(k) for k in ("overlay_refused", "overlay_stale", "record_errors")})
+
+
+def test_recorder_finished_before_a_live_terrain_reinit(rig, tmp_path):
+    """5707: the recorder done (a short bundle) before the revision comes: the re-init lets go of and hooks again the overlay
+    wrapper of a recorder that no longer records; the run ends normally and the bundle stays complete."""
+    bundle, text, out = _rec_reinit_run(rig, tmp_path, frames=3, seconds=6)
+    b = REC_BROUGHT_5707.search(text)
+    assert b and "the terrain's device objects made again" in b.group(2), text[-3000:]
+    f = REC_FINISHED_5707.search(text)
+    assert f and int(f.group(1)) == 3 and int(f.group(5)) == 0, [ln for ln in text.splitlines() if "recorder" in ln][-10:]
+    assert int(f.group(3)) < int(b.group(1)), (f.group(0), b.group(1))
+    assert (bundle / "scene.json").is_file()
+
+
+# ---- ticket 5701: [Renderer] TerrainFactor2Grid (render_factor2_grid), the warm-up and the live switch ----
+WARM_5701 = (r"terrain: factor-2 grid: warmed after (%s) in [\d.]+ ms \((\d+) of (\d+) levels drawn with the grid, (\d+) tiles; "
+             r"ticket 5701\)")
+
+
+def test_factor2_grid_start_key_warms_after_the_field(rig):
+    """5701: render_factor2_grid=1 at the start: the scene's line says on, and the field's application is followed by one
+    warm-up (every LOD level drawn with the grid, some tiles drawn) before the frames; no LOUD warm-up failure."""
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=5, render_factor2_grid="1")
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, 60, hz=20.0)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    assert "terrain: factor-2 grid on: the main passes at TessFactor 2 as the shared grid" in text, text[-3000:]
+    ws = re.findall(WARM_5701 % "the field", text)
+    assert ws, text[-3000:]
+    for _, levels, of, tiles in ws:
+        assert levels == of == "5" and int(tiles) > 0, ws
+    assert "factor-2 grid: the warm-up" not in text, text[-3000:]
+    # the frames' own line (the first frame on the field; with the grid at TessFactor 2, else tessellated)
+    assert re.search(r"terrain: factor-2 grid: frame \d+ drawn (with the grid|tessellated \(the grid takes TessFactor 2 only\)) "
+                     r"\(TessFactor [\d.]+, LOD level \d+, \d+ tiles; ticket 5701\)", text), text[-3000:]
+
+
+def test_factor2_grid_off_by_default_no_warm_up(rig):
+    """5701, negative: without the key (default 0) the line says off and no warm-up draw is made."""
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=4)
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    cameras(rig, 2, 40, hz=20.0)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    assert "terrain: factor-2 grid off: the tessellated draw" in text, text[-3000:]
+    assert "factor-2 grid: warmed" not in text, text[-3000:]
+    assert "factor-2 grid: frame" not in text, text[-3000:]
+
+
+def test_live_options_factor2_grid_on_warms_before_the_frame(rig):
+    """Group A (5701): TerrainFactor2Grid switched on live: the revision's line names the grid on, a warm-up after the
+    live switch is made at that point (no terrain re-init), and the option's own applied line follows."""
+    text, out = _live_run(rig, "TerrainFactor2Grid=1")
+    assert "result: live revision 1 offered (1 value(s))" in out, out[-2000:]
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m and m.group(1) == "the terrain's factor-2 grid on", text[-3000:]
+    after = text.split("revision 1 in force for the renderer")[1]
+    ws = re.findall(WARM_5701 % "a live switch on", after)
+    assert len(ws) == 1 and ws[0][1] == ws[0][2] == "5" and int(ws[0][3]) > 0, after[-3000:]
+    assert "device objects made again" not in after, after[-3000:]
+    assert re.search(r"options: live: \[Renderer\] TerrainFactor2Grid = 1 applied: the terrain's factor-2 grid on", text), text[-3000:]
+
+
+def test_live_options_factor2_grid_off_needs_no_warm_up(rig, tmp_path):
+    """Group A (5701): started with the grid on by the options file and switched off live: the revision names the
+    tessellated draw, no warm-up after the switch (the start's own warm-up after the field is there)."""
+    opt = tmp_path / "VP64Options.ini"
+    opt.write_text("[Renderer]\nTerrainFactor2Grid = 1\n", encoding="ascii")
+    text, _ = _live_run(rig, "TerrainFactor2Grid=0", options_file=opt)
+    assert "terrain: factor-2 grid on:" in text and re.search(WARM_5701 % "the field", text), text[-3000:]
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m and m.group(1) == "the terrain's factor-2 grid off (the tessellated draw)", text[-3000:]
+    assert "warmed after a live switch on" not in text, text[-3000:]
+
+
+def test_live_options_factor2_grid_server_cfg_key_wins(rig):
+    """Negative (5701): render_factor2_grid=0 in server.cfg overrides the option at a start and in a live revision alike:
+    the live TerrainFactor2Grid = 1 changes nothing the renderer draws from, no warm-up."""
+    text, _ = _live_run(rig, "TerrainFactor2Grid=1", render_factor2_grid="0")
+    m = re.search(r"options: live: revision 1 brought to the renderer before frame \d+ in \d+ ms: (.*) \(ticket 5670\)", text)
+    assert m and m.group(1) == "nothing it draws from changed", text[-3000:]
+    assert "factor-2 grid: warmed" not in text, text[-3000:]
+
+
+# ---- ticket 5729: the overlays (minimap, path, arc) switched in the running renderer, both ways ----
+def _overlay_run(rig, option, key, start, values, tmp_path, every_ms=2500, before_stop=None, **keys):
+    """One run that starts with option = start (as the proxy starts the server: the options file and its server.cfg line)
+    and gets one live revision per value, every_ms apart, while cameras keep coming: a revision is taken with a new frame.
+    The run ends when the last one was taken and frames were drawn after it; before_stop() is called while the server still
+    runs. Returns the render log after each revision (a list) and the whole. Every part must have two seconds with drawn
+    frames (the second one lies wholly after the switch), else the run says nothing about the hand-over."""
+    in_force = r"options: live: revision \d+ in force for the renderer"
+    drawn = r"terrain 1s: state=OK drawn=[1-9]"
+    opt = tmp_path / "VP64Options.ini"
+    opt.write_text("[Renderer]\n%s = %d\n" % (option, start), encoding="utf-8")
+    if start:
+        keys[key] = "1"
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start_until(options_file=opt, test_live_at_ms="1500", test_live_every_ms=str(every_ms),
+                        test_live_set=";".join("%s=%d" % (option, v) for v in values), **keys)
+    rig.wait_log(r"tap load seq 1 read", timeout=90, p=p)
+    frame, t_end = 1, time.time() + 90
+    while True:
+        parts = re.split(in_force, rig.text())
+        if len(parts) > len(values) and len(re.findall(drawn, parts[-1])) >= 2:
+            break
+        assert time.time() < t_end, "90 s without revision %d taken and a frame drawn after it: %d revision(s) taken; %s" % (
+            len(values), len(parts) - 1, rig.text()[-3000:])
+        frame += 1
+        rig.sec.write_camera(fx.synth_camera(frame=frame, pan=float(frame % 7)))
+        time.sleep(0.05)
+    if before_stop:
+        before_stop()
+    assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    parts = re.split(in_force, text)
+    assert len(parts) == len(values) + 1, text[-3000:]
+    for v, part in zip(values, parts[1:]):
+        assert len(re.findall(drawn, part)) >= 2, "no frame drawn after the switch to %d: %s" % (v, part[-3000:])
+    assert "LOUD: options: live" not in text, text[-3000:]
+    return parts[1:], text
+
+
+@pytest.mark.parametrize("start, values", [(0, (1, 0, 1)), (1, (0, 1, 0))])
+def test_live_minimap_on_off_on(rig, tmp_path, start, values):
+    """ServerMinimap from both start values: each revision switches the pass once, the way it says; its line for the option
+    names the pass."""
+    parts, _ = _overlay_run(rig, "ServerMinimap", "render_minimap", start, values, tmp_path)
+    for v, part in zip(values, parts):
+        on, off = "minimap: switched on in the running game", "minimap: switched off in the running game"
+        assert part.count(on) == (1 if v else 0) and part.count(off) == (0 if v else 1), part[-3000:]
+        assert re.search(r"options: live: \[Renderer\] ServerMinimap = %d applied: the minimap pass %s" % (v, "on" if v else "off"),
+                         part), part[-3000:]
+
+
+OVERLAY_OFFSET = 592   # shell_shared.h VPSHELL_OVERLAY_OFFSET: bits, serverPid, generation, changes, losses
+
+
+def _overlay_pass(rig, option, key, what, bit, start, values, tmp_path):
+    """ServerPath or ServerArc: made once, at the start or at the first switch to on, and kept; the state the proxy reads is
+    published (generation, the server's pid): ready with no loss by any switch while the server runs, and "not ready" once it
+    has ended, which is the one loss (shell_shared.h: losses = times a bit was cleared)."""
+    import gameinstall   # the pass reads its models, textures or settings from an install (read-only)
+    assert rig.sec.read(OVERLAY_OFFSET, 32) == b"\0" * 32   # never written: not ready
+    # with an install the fog, shadow and ice scenes start too and hold every frame for inputs this rig does not give: OFF.
+    # The pass opens the install's index when it is made (the path's 0.9 s, 5.6 s under ASan, 2026-12-18; the arc's 3.6 and
+    # 5.2 s on a busy disk, 2026-12-19, where 4 s were too short): the revisions keep 10 s, so that each has its own seconds of drawn frames
+    live = []
+
+    def before_stop():   # ticket 5801: the pass may still be on its way (a slow disk)
+        rig.wait_log(r"options: live: %s made on the server and ready|terrain scene: %s=1: " % (re.escape(what), key), timeout=60)
+        live.append(struct.unpack("<5I", rig.sec.read(OVERLAY_OFFSET, 20)))
+
+    parts, text = _overlay_run(rig, option, key, start, values, tmp_path, every_ms=10000,
+                               before_stop=before_stop,
+                               game_dir=gameinstall.require_install(), **OFF)
+    made = 1 if start else 0
+    for v, part in zip(values, parts):
+        if not v:
+            say = " handed back to the game once it is hidden"
+        else:
+            say = " ready on the server as it was made before" if made else \
+                " is made on the live worker: the game goes on drawing it until it is ready"   # ticket 5801
+            made = 1
+        assert re.search(r"options: live: \[Renderer\] %s = %d applied: %s%s" % (option, v, re.escape(what), say), part), part[-3000:]
+    assert text.count("terrain scene: %s=1: " % key) == 1, text[-3000:]   # the pass was made once
+    assert text.count("options: live: %s made on the server and ready (" % what) == (0 if start else 1), text[-3000:]
+    bits, pid, generation, changes, losses = live[0]
+    assert bits == bit and pid != 0 and generation >= (1 if start else 2) and changes >= 1 and losses == 0, live
+    end = struct.unpack("<5I", rig.sec.read(OVERLAY_OFFSET, 20))
+    assert end[0] == 0 and end[1] == pid and end[4] == 1, (live, end)
+
+
+@pytest.mark.parametrize("start, values", [(0, (1, 0, 1)), (1, (0, 1, 0))])
+def test_live_path_on_off_on(rig, tmp_path, start, values):
+    _overlay_pass(rig, "ServerPath", "render_path", "the path's markers", 2, start, values, tmp_path)
+
+
+@pytest.mark.parametrize("start, values", [(0, (1, 0, 1)), (1, (0, 1, 0))])
+def test_live_arc_on_off_on(rig, tmp_path, start, values):
+    _overlay_pass(rig, "ServerArc", "render_arc", "the arc", 1, start, values, tmp_path)
+
+
+# ---- ticket 5801: what a switch reads is read off the render thread ----
+def _overlay_bits(rig):
+    return struct.unpack("<I", rig.sec.read(OVERLAY_OFFSET, 4))[0]
+
+
+@pytest.mark.parametrize("live_set, stop_meanwhile", [("ServerMinimap=1", False), ("ServerMinimap=1;ServerMinimap=0;ServerMinimap=1", False),
+                                                      ("ServerArc=1,ServerPath=1", False),
+                                                      ("ServerPath=1;ServerPath=0;ServerPath=1;ServerPath=0;ServerPath=1", False),
+                                                      ("ServerArc=1,ServerPath=1", True)])
+def test_live_overlays_made_off_the_render_thread(rig, live_set, stop_meanwhile):
+    """The passes of the arc and the path are made, and the minimap's textures read, while frames are drawn (the render host test makes the read 4 s long): no
+    camera waits for it, the ready bits come after it, and once. Switched on, off, on, off, on within 0.8 s: made once. The
+    server ends while the read runs: in time, without a ready bit."""
+    import gameinstall
+    sleep_ms = 4000
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start_until(test_live_at_ms="1500", test_live_every_ms="200", test_live_set=live_set,
+                        test_live_read_sleep_ms=str(sleep_ms), game_dir=gameinstall.require_install(), **OFF)
+    rig.wait_log(r"tap load seq 1 read", timeout=90, p=p)
+    frame, longest, meanwhile, t_seen, t_ready = 1, 0.0, 0, None, None
+    minimap = "Minimap" in live_set
+    want = (1 if "Arc" in live_set else 0) | 2
+    done = (lambda: "minimap: the seven Minimap textures loaded" in rig.text()) if minimap else (lambda: _overlay_bits(rig) == want)
+    t_end = time.time() + (180 if fx.ASAN else 60)
+    while True:
+        frame += 1
+        before = rig.header_frame_counter()
+        rig.sec.write_camera(fx.synth_camera(frame=frame, pan=float(frame % 7)))
+        t = time.time()
+        while rig.header_frame_counter() == before and time.time() - t < 30:
+            time.sleep(0.002)
+        waited = time.time() - t
+        if re.search(r"live read '(overlays|minimap)' sleeps", rig.stdout()):
+            t_seen = t_seen or t
+        if t_seen:
+            longest = max(longest, waited)
+            if done():
+                t_ready = time.time()
+                break
+            meanwhile += 1
+            assert _overlay_bits(rig) == 0
+            if stop_meanwhile and meanwhile > 20:
+                break
+        assert time.time() < t_end, rig.text()[-3000:]
+        time.sleep(0.02)
+    t = time.time()
+    assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    print("overlays: %d frames drawn while the passes were made, the longest wait for one %.0f ms, stop %.1f s" % (
+        meanwhile, 1000 * longest, time.time() - t))
+    text = rig.text()
+    assert longest < sleep_ms / 2000.0, longest
+    assert meanwhile > 20
+    if stop_meanwhile:
+        assert t_ready is None and "made on the server and ready" not in text, text[-3000:]
+        return
+    assert t_ready - t_seen >= 0.9 * sleep_ms / 1000.0
+    if minimap:
+        assert text.count("minimap: the Minimap textures were read on the live worker in ") == 1, text[-3000:]
+        assert "minimap: LOUD" not in text and "LOUD: minimap" not in text, text[-3000:]
+        return
+    for key in ("render_path",) + (("render_arc",) if want & 1 else ()):
+        assert text.count("terrain scene: %s=1: " % key) == 1, text[-3000:]
+    assert "LOUD: options: live" not in text, text[-3000:]
+
+
+# ---- ticket 5728: group C's core (srv_live_handover.h) and the rows of ServerCities and ServerLandmarks (an option without a
+# row is held: every option has one since ticket 5731, so server/tests/units/test_units_mode.cpp live_lookup shows it) ----
+def test_live_handover_a_test_key_wins(rig):
+    """server.cfg's own render_cities=0 wins over a live ServerCities = 1, as it wins over the option at a start."""
+    text, _ = _live_run(rig, "ServerCities=1", render_cities="0")
+    assert re.search(r"options: live: \[\w+\] ServerCities = 1: server\.cfg has a test's own line for it", text), text[-3000:]
+    assert "could not be derived again" not in text and "held: the renderer keeps" not in text, text[-3000:]
+
+
+@pytest.mark.parametrize("option, key", [("ServerCities", "render_cities"), ("ServerLandmarks", "render_landmarks")])
+def test_live_handover_reaches_the_renderer(rig, option, key):
+    """The live value of an option with a row takes the place of the proxy's server.cfg line in the renderer's parse. This
+    program does not link the model module, so the parse refuses the 1 it was given, LOUD, and the game goes on."""
+    text, _ = _live_run(rig, f"{option}=1")
+    assert re.search(r"LOUD: options: live: the renderer's options could not be derived again \(.*%s.*model module" % key, text), text[-3000:]
+    assert "held: the renderer keeps" not in text, text[-3000:]
+
+
+# ---- ticket 5732: the options the renderer takes at the next load (srv_live_handover.h LiveNextLoad) ----
+def _next_load_run(rig, start, tmp_path, **keys):
+    """A session started with ServerFarmFields = start. In play: the other value, then the same game's terrain copied again
+    (a tap nobody announced). Then a load announced and its tap; the start's value again, announced, and its tap. Returns the
+    log's parts: in play, the copy, the first load, the second."""
+    opt = tmp_path / "VP64Options.ini"
+    opt.write_text("[Renderer]\nServerFarmFields = %d\n" % start, encoding="utf-8")
+    if start:
+        keys.setdefault("render_farmfields", "1")   # the line the proxy writes at its boot
+    sets = "ServerFarmFields=%d;LOAD;ServerFarmFields=%d;LOAD" % (1 - start, start)
+    frame = [1]
+
+    def play(seq, pattern, read):   # cameras of load seq until the pattern is there
+        t_end = time.time() + 60
+        while not re.search(pattern, read()):
+            assert time.time() < t_end, (pattern, rig.text()[-3000:], rig.stdout()[-1500:])
+            frame[0] += 1
+            rig.sec.write_camera(fx.synth_camera(frame=frame[0], pan=float(frame[0] % 7), grid_seq=seq))
+            time.sleep(0.05)
+
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start_until(options_file=opt, test_live_at_ms="1500", test_live_every_ms="4000", test_live_set=sets, **keys)
+    marks = []
+    play(1, r"tap load seq 1 read", rig.text)
+    play(1, r"revision 1 brought to the renderer", rig.text)
+    marks.append(len(rig.text()))
+    rig.sec.write_camera(fx.synth_camera(frame=frame[0], grid_seq=2))
+    rig.tap(load_seq=2)
+    play(2, r"tap load seq 2 read", rig.text)
+    assert "live load announced" not in rig.stdout(), "too slow: the copy came after the first announcement"
+    marks.append(len(rig.text()))
+    play(2, r"live load announced \(revision 1\)", rig.stdout)
+    rig.sec.write_camera(fx.synth_camera(frame=frame[0], grid_seq=3))
+    rig.tap(load_seq=3)
+    play(3, r"tap load seq 3 read", rig.text)
+    play(3, r"revision 2 brought to the renderer", rig.text)
+    marks.append(len(rig.text()))
+    play(3, r"live load announced \(revision 2\)", rig.stdout)
+    rig.sec.write_camera(fx.synth_camera(frame=frame[0], grid_seq=4))
+    rig.tap(load_seq=4)
+    play(4, r"tap load seq 4 read", rig.text)
+    n = len(re.findall(r"terrain 1s:", rig.text()))
+    play(4, r"(?s)(terrain 1s:.*?){%d}" % (n + 1), rig.text)   # the thread went on past the field
+    assert rig.stop(p) == 0, rig.stdout()[-2000:]
+    text = rig.text()
+    return text[:marks[0]], text[marks[0]:marks[1]], text[marks[1]:marks[2]], text[marks[2]:]
+
+
+@pytest.mark.parametrize("start", [0, 1])
+def test_next_load_farm_fields(rig, tmp_path, start):
+    """ServerFarmFields from both start values, two loads in one process: a change in play waits (one line), another copy of
+    the running game's terrain does not take it, the announced load does (one line) and so does the one after."""
+    other = 1 - start
+    made = "terrain scene: render_farmfields=1: the server lays out the farm fields"
+    dropped = "terrain scene: render_farmfields=0: the decal tap's farm fields as they are"
+    play, copy, first, second = _next_load_run(rig, start, tmp_path)
+    assert play.count(made) == start and play.count(dropped) == 1 - start, play[-3000:]
+    assert play.count("[Renderer] ServerFarmFields = %d waits for the next game started or loaded; this game keeps %d" % (other, start)) == 1
+    assert made not in copy and dropped not in copy and "acts from this load on" not in copy, copy[-3000:]
+    for part, now, was in ((first, other, start), (second, start, other)):
+        assert part.count("[Renderer] ServerFarmFields = %d acts from this load on; the game before had %d" % (now, was)) == 1, part[-3000:]
+        assert part.count(made) == now and part.count(dropped) == 1 - now, part[-3000:]
+    assert first.count("ServerFarmFields = %d waits for the next game started or loaded; this game keeps %d" % (start, other)) == 1
+    assert "LOUD: options: live" not in rig.text(), rig.text()[-3000:]
+
+
+def test_next_load_a_test_key_wins(rig, tmp_path):
+    """server.cfg's own render_farmfields=0 in a session started at 1 wins at a load too, as it wins at a start."""
+    play, copy, first, second = _next_load_run(rig, 1, tmp_path, render_farmfields="0")
+    text = play + copy + first + second
+    assert "render_farmfields=1: the server lays out" not in text and "acts from this load on" not in text, text[-3000:]
+    own = "ServerFarmFields = %d: server.cfg has a test's own line for it, which wins as at a start"
+    assert play.count(own % 0) == 1 and second.count((own % 1) + ": nothing changes at this load") == 1, text[-3000:]
+
+
+def test_game_database_copy_is_wanted_with_no_class_on(rig):
+    """The renderer alone asks for the copy made at a load: a class switched on later needs it (5728; D255: its time is the
+    load's log line `units: game database copied for the render side`)."""
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=3)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    assert "result: game database copy wanted 1" in rig.stdout(), rig.stdout()[-2000:]

@@ -236,7 +236,7 @@ only, `render/src/decal/decal_pass.cpp` step 3) [C]; what blocks is not establis
   (`late episode K ended after N ms`), counted in the 10-s line and at the process's end (`late episodes K (... ms in
   all, longest ended ... ms)`). LOUD once per episode only past `fow_models_late_loud_ms` (new key, 30000; 0 = never).
 - **STOPPED** (the producer released its slots: device lost, the server's fog released) still puts the white view back,
-  LOUD, as before; a late episode running then ends there. A still heartbeat after STOPPED is not counted as late.
+  LOUD, as before (*since ticket 5947, 2026-12-22, the stop itself is not LOUD: 6.8*); a late episode running then ends there. A still heartbeat after STOPPED is not counted as late.
 - **A new map load in the same process** (the camera block's `gridSeq`, as the taps use it; a reload steps it twice)
   puts the white view back at once (not LOUD: `a new map load (load A -> B; N in this process)`), and only a mask whose
   `builtQpc` is later than the moment the load was seen is copied and swapped in (`the first mask built after the map
@@ -351,3 +351,108 @@ read during load 5).
   where it moved, as before the fix; such an episode is now only a counted line.
 - A producer suspended inside its seqlock write: the late clock runs (the heartbeat is read outside the seqlock), the
   copy waits; not provoked live.
+
+### 6.8 STOPPED is quiet, a mask that does not come back is LOUD (ticket 5947, 2026-12-22) [C code; bounds from 1521 kept logs]
+
+The server says STOPPED in every redraw of its world (a changed option) and on a lost device: the same line for both, and nothing said when no mask
+came back. Now `fow_models.cpp` writes the stop without the word LOUD and runs a clock over the map frames (`lkquiet::MaskOut` in
+`shell/composite/lk_quiet.h`; a step counts at most 1 s, the EXE's boxes are left out):
+- back in time: one line `the server's mask is back after N ms, M map frames (episode K)`;
+- not back: LOUD once, `no mask from the server is back N ms after its stop (...)`, with whether the server is still stopped, whether its fog has run
+  since and how many masks it handed over. Bound **3 s and 10 map frames** (Tiny: 88 redraws, longest 129 ms; Huge, live: 16 redraws, 13 to 22 ms), **15 s** over
+  a map load (5.2 to 7.7 s on 4 huge loads);
+- **a map load after which no mask ever comes** (found by reading, not seen in a log): the load puts the white view back and sets `g_loadWait`; `WaitTick`
+  does not run because an older mask was copied before, so nothing was ever said. The same clock starts there, bound 15 s;
+- a mask that comes and goes: LOUD once per map load at the third stop of 1 s or longer, or at ten stops within 60 s (the fastest measured
+  driver of the options made a redraw every 21 s).
+
+**The log's limit of 2000 lines** that 5947 found here and went round for its two lines is gone for every fault line since ticket 5949 (6.9).
+
+### 6.9 How many lines each composite module writes into the log (ticket 5949, 2026-12-22) [C code; one player's log]
+
+**The fault.** Each module of `shell/composite/` counted every line it wrote against one limit and was silent after it. In ten modules a LOUD, FAILED
+or REFUSED line could be lost that way. A player's log of 3.14 h (report VP64-114, 34,626 lines and 30.8 MB an hour) shows it: overlay_tap and shadow_tap
+write nothing after 1.52 h, fow_models after 1.91 h; nothing in the log says so. The count: `python -I -X utf8 server/evidence/5949/mine5949.py LOG`.
+
+| module (line on main 56f2b86c6) | limit | lost after it |
+| --- | --- | --- |
+| fow_models.cpp:272 | 2000 | all but 5947's two lines: FAILED, "late", "no mask section", the resample pass, a refused put-back |
+| bake_tap.cpp:128, ice_tap.cpp:162, water_tap.cpp:149 | 400 each | everything, FAILED and REFUSED included |
+| minimap_copy.cpp:299 (probe, test only), :613 (the server's minimap) | 400, 300 | everything; the second one's LOUD lines also ended at 40 (:617, said) |
+| overlay_tap.cpp:152, shadow_tap.cpp:157 | 600 each | FAILED at the install and REFUSED; the other LOUD lines had 200 of their own (:217, :222), silent after them |
+| decal_tap.cpp:278 | 2000 | a control section that cannot be made; its LOUD lines had **no** bound |
+| cut_tap.cpp:127, forest_tap.cpp:110 | 4000, 2000 | ordinary lines only; LOUD lines had **no** bound |
+| water_tap.cpp:891 | 200 | the cost line |
+
+Not changed: the "up to 20" counters of `shell_composite.cpp`, `unit_filter.cpp:4828` and `shadow_tap.cpp` (one ordinary topic each, no fault behind them).
+Two lines that can carry a refusal still count as ordinary: ice_tap's "generation N acked ... result" and water_tap's "RELEASED ... result" (4 to 23 lines a
+session in the logs read, so the limit of 400 is far).
+
+**The rule now**, one type for all modules (`vplines::ModuleLog` in `shell/composite/log_lines.h`; `lkquiet::Lines` is its bound for faults):
+- ordinary lines: the limits above, then one line `<module>: N ordinary lines written in this process, the limit`;
+- fault lines (LOUD, FAILED, REFUSED): never counted there; 60 as they come, one line that says so, then one a minute that ends with
+  `[N fault lines of <module> left out before this one]`;
+  Beyond that bound come, each once a process, the lines that say the module is off for good (`OffForGood()`: FAILED at the install, DISABLED for
+  the life of the process). A module that drops repeats of its last text forgets a text the bound left out, so the fault is said when it comes again;
+- the running totals (fow_models' three lines, the "copies; CPU" lines of overlay_tap and shadow_tap, the cost lines of bake_tap and water_tap): not
+  counted, **at most once a minute** (fow_models: first after 10 s of map frames). Their label is the true window, `60 s:` where it was `10 s:`; the totals are cumulative.
+  They were every 10 s (fow_models: 1080 lines, 357 KB an hour) or every 1000 copies. The per-window maximum is now one of a minute;
+- where a module releases its things, and for fow_models at the process's end: `left out of this log by its limits: N ordinary lines, M fault lines`, if any. The
+  other nine modules have no line at the process's end: a fault left out in the last minute before the game ends is then neither written nor counted;
+- both checked on the modules' own functions (`python -I server/evidence/5949/lost5949.py REV OUT`): 7 of 7 lost on ae096a130, 7 of 7 written since b994adcde;
+- `shell/tests/test_lk_quiet.py` refuses a counter of a module's own and a LOUD, FAILED or REFUSED text in the macro of the ordinary lines.
+
+**Suites** (2026-12-22 [C], no game run): composite of 80a495e90, plain and MSVC ASan, 12 suites each: 478 of 478 cases pass in both, no ASan report; a
+deliberate fault in the same place was collected as one. Three suites at a time: 26 min each (`server/evidence/5949/lanes5949.py`).
+
+**Worst case of these eleven counts together** [C, sizes from the log above]: 13,100 ordinary lines once in a process (about 2.6 MB); then an hour at most 420
+lines of totals (about 105 KB; without bake_tap, which was off in the logs read, 360) and, with every module at fault all the time, 660 fault lines (about 260 KB).
+
+**What this does not bound** (for players since changed: 6.10). About 96 % of a player's log are eight lines written every second by `shell_composite.cpp` and `unit_filter.cpp` (28,600
+lines and 28 MB an hour): modelfilter totals 23.8 %, modelfilter 1s 23.1 %, unitfilter totals 11.4 %, stats 10.7 %, unitfilter 1s 10.4 %, lockstep 1s 9.1 %, modelgeom
+totals 4.3 %, pacing 1s 3.2 %. They have no limit, and ten kept logs stay on the player's disk. Many tools read them. The LOUD lines of
+these two files are held by flags of their own, most of them once a process, and held_skip by `lkquiet::Lines` [I: read, not each one counted].
+
+### 6.10 The lines of every second are written once a minute for a player (ticket 5961, 2026-12-22) [C code; sizes replayed on three players' logs]
+
+Replaces 6.9's last paragraph for players. The eight lines ("stats", "unitfilter 1s" and "totals", "modelfilter 1s" and "totals", "modelgeom totals",
+"lockstep 1s", "pacing 1s") are **interval lines**: each covers all the time since the last one. New key `stats_log_ms` (`shell_composite.ini`, or
+`VPSHELL_STATS_LOG_MS`, which outranks it): 60000; 0 = at every `stats_ms` (1 s), as before. Real length on the line: `el` (stats, unitfilter, modelfilter), `el_ms`
+(lockstep 1s, pacing 1s); a missing `el_ms` is an older composite's second.
+
+- **The tools set 0 in two places**: `launch()` of `tools/harness/launch.py` (every harness launch; `extra_env` may ask for another value) and `launch()` of
+  `shell/tests/shellrun.py`. `shell/tools/ab.ps1`, `soak.ps1` and `run_pair.ps1` start test_host themselves: set it by hand there.
+- **Early write** (`vplines::Interval` in `log_lines.h`), at the next 1 s tick, with one word in `log=`: `hung`, `dead`, `hold`, `giveup`, `source`, `timeout`, `frame`
+  (a frame of 100 ms or more). Bound: 60 at once, then one in 30 s. A refused one stays in the open interval; `early_refused=N` counts the ticks. Others:
+  `period`, `full` (a sample buffer three quarters full), `reset` (changed ini), `end`.
+- The 1 s tick itself stays, for the ring state and for the limits per second of the camera's and the freezes' lines. A tick that writes nothing formats nothing: `StatsTick`
+  returns before `StatsWrite`, the only place that formats [C, read]. A write sorts the samples of its interval: mean, maximum and p99 of 3600 samples 43 us (60 samples: 0.9 us), for at
+  most twelve buffers, once a minute (`replay5961.cpp`, workstation, untimed desk) [L].
+
+| Player's log | Before, MB/h | 250 ms | 150 ms | **100 ms** | 50 ms | Early lines at 100 ms |
+|---|---|---|---|---|---|---|
+| VP64-114, 3.14 h | 30.8 | 1.81 | 1.87 | **2.28** | 2.46 | 285, none refused |
+| VP64-114, 1.19 h | 30.8 | 2.09 | 2.13 | **2.53** | 3.07 | 107, none refused |
+| fork 19, 0.90 h | 27.1 | 1.97 | 2.16 | **2.38** | 2.23 | 167, none refused |
+
+The 100 ms and "before" columns are the product's own rule (`server/evidence/5961/replay5961.cpp`), the others a Python simulation of it. 50 ms has refusals (4490, 975 and 1208 ticks). Not in
+the sizes: the 20 to 40 characters added to a line. What is left is 0.75 to 1.47 MB/h of other lines and 1.05 to 1.63 of these.
+
+**Readers.** `pacing_report.py` divided by the number of `pacing 1s` lines; it now divides by their time. `tools/release/tiers/stages/flash.py` (`cam_views`) and the shell tests need a line a second and get it
+by the places above. On a PLAYER's log these scripts read per-second maxima and now see one value an interval: `shell/evidence/0722/owner_sessions.py`, `perf/evidence/5229/owner_session_focus.py`,
+`server/evidence/5799/{longframes,memcourse,turnpeaks}.py`, `5805/noworld.py`, the hitch scripts of 5728 and 5729 (left as they are; about 120 evidence scripts name a line, not each was opened).
+
+**The first minute and a normal quit** (2026-12-22, players' logs of composites before 5961). First minute: no line is forced at the start, but the start's own long frames are trouble. In 9 runs of
+players the first tick (9 to 30 s after the log begins) has a frame of 100 ms or more in 6, and the first such second comes 7, 29 and 29 s after it in the other three [L for the frames, I for the new rule]; a start
+without one would leave up to 60 s with the other modules' lines and the 10 s `pacing totals:` only. Quit: 7 of the players' logs end with `pacing totals: why=exit`, written in the same DLL_PROCESS_DETACH branch, and none
+has the line that the log's lock was lost, so the branch that now also writes `log=end` does run in the real EXE [L]. In a real game [L, 2026-12-22 13:52-13:54 EST, SLOT #56036: c5h-551-a, VP 5.5.1, EXE build 26577625, 0.1b9h3
+with this branch's compositor, `stats_log_ms` from the ini, main menu only, quit by `UI.ExitGame()`; `server/evidence/5961/slot5961.sh`]: the first lines came 2.1 s after the first tick (`log=frame`, 20.7 s after the
+log's first line), the next at 45.4 s (`frame`, one of 766 ms), and the quit wrote all eight with `log=end` for the last 0.4 s, right before `why=exit`; the presents of the intervals add up to the run's 1343. The run's
+own rule (`judge5961.py`) still says FAILED, on its point 3: the game quit after 48 s of drawing, not after the 75 s asked for, so no minute passed and no `log=period` line could come. A regular line after
+a full 60 s is therefore proven by the rule's unit cases (`lk_quiet_test.cpp`) and with a period of 1.5 s in test_host, not by a run.
+
+**Limits.** (1) A crash of the EXE that ends the process without the composite's end lines loses the open interval, up to 60 s (before: 1 s); the crash filter is the proxy's and calls no
+export of the composite. (2) At a fatal end from another thread only the pacing interval is written; hung ends write all of them first. (3) In a game only the main menu was run, no world picture. **NOT PROVEN:** a regular `log=period` line in the real game: not seen.
+**Suites** [C, 2026-12-22]: plain 549 of 549 (520 and the 29 of the new and config files). MSVC ASan: 548 of 549; red is `test_camera_read_exception`, which is as red on main's composite (shared-texture-and-compositor.md, 2026-12-22). One empty
+ASan report file (`test_unusable_tag_rule_matches_nothing`) came once and not again in 20 repeats on either composite: not explained.
+

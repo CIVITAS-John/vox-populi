@@ -1954,6 +1954,15 @@ void CaseRefusals(Dev& dv)
 		rc = Play(Args(bu, out, {"--dumped", "--adapter", dv.adapterArg, "--set", "render_units_attacker_step_hold=0"}));
 		CHECK(rc == sceneshot::kUnsupported && Has("sceneshot: render_config: units attacker_step_hold 0"),
 		      "[%s] units gap with the 0883 key = 0: exit %d", dv.name, rc);
+		// ticket 5978: without render_units_fight_across_seam (recorded before 5978) a fight across the seam runs the long way
+		// round; "1" in the attacker's copy of the map; "0" the rule before again
+		CHECK(Has("sceneshot: render_config: units fight_across_seam 0"), "[%s] units gap: the 5978 key absent", dv.name);
+		rc = Play(Args(bu, out, {"--dumped", "--adapter", dv.adapterArg, "--set", "render_units_fight_across_seam=1"}));
+		CHECK(rc == sceneshot::kUnsupported && Has("sceneshot: render_config: units fight_across_seam 1"),
+		      "[%s] units gap with the 5978 key = 1: exit %d", dv.name, rc);
+		rc = Play(Args(bu, out, {"--dumped", "--adapter", dv.adapterArg, "--set", "render_units_fight_across_seam=0"}));
+		CHECK(rc == sceneshot::kUnsupported && Has("sceneshot: render_config: units fight_across_seam 0"),
+		      "[%s] units gap with the 5978 key = 0: exit %d", dv.name, rc);
 		// ticket 0886 (rule A): without render_units_answerer_holds (recorded before 0886) an answering attacker runs up;
 		// "1" stock's hold; "0" the rule before again
 		CHECK(Has("sceneshot: render_config: units answerer_holds 0"), "[%s] units gap: the 0886 key absent", dv.name);

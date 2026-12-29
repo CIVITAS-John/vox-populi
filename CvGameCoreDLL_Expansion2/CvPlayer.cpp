@@ -10549,14 +10549,12 @@ void CvPlayer::doTurnPostDiplomacy()
 
 			if (GetPlayerPolicies()->IsTimeToChooseIdeology() && GetPlayerPolicies()->GetLateGamePolicyTree() == NO_POLICY_BRANCH_TYPE)
 			{
+				// if a vassal, this forces the master's ideology
 				ChooseIdeology();
 			}
-			else
-			{
-				// Force an ideology update for human vassals, if applicable
-				GetPlayerPolicies()->DoMasterIdeology();
-			}
 		}
+		// check if human or AI will swap ideology (for AI only, this includes logic for swapping due to ideological pressure)
+		GetPlayerPolicies()->DoMasterIdeology();
 	}
 
 	// Science
@@ -10814,9 +10812,18 @@ void CvPlayer::DoUnitReset()
 /// Damage units from attrition (start of turn so we can get notifications)
 void CvPlayer::DoUnitAttrition()
 {
+	// A missionary that wears out here leaves the list at once, so collect the units first or the next one is skipped
+	std::vector<int> vUnitIDs;
 	int iLoop = 0;
 	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
-		pLoopUnit->DoAttrition();
+		vUnitIDs.push_back(pLoopUnit->GetID());
+
+	for (size_t i = 0; i < vUnitIDs.size(); i++)
+	{
+		CvUnit* pLoopUnit = getUnit(vUnitIDs[i]);
+		if (pLoopUnit)
+			pLoopUnit->DoAttrition();
+	}
 }
 
 void CvPlayer::RepositionInvalidUnits()
@@ -17299,6 +17306,11 @@ int CvPlayer::GetNumUnitsSupplied(bool bCheckWarWeariness) const
 
 	if (m_iNumUnitsSuppliedCached == -1 || (bCheckWarWeariness && m_iNumUnitsSuppliedCachedWarWeariness == -1))
 	{
+		// Only the game core's own update fills the cache. Screens (city banners, tooltips, Lua) read at a different moment on each
+		// computer, and a value stored then would be the one the game uses for the rest of the turn.
+		if (!CvGame::IsGameCoreUpdate())
+			return GetNumUnitsSuppliedForLog(bCheckWarWeariness);
+
 		// update m_iNumUnitsSuppliedCached and m_iNumUnitsSuppliedCachedWarWeariness
 		UnitSupplyBreakdown kBreakdown;
 		GetUnitSupplyBreakdown(kBreakdown);
@@ -17312,8 +17324,8 @@ int CvPlayer::GetNumUnitsSupplied(bool bCheckWarWeariness) const
 	return bCheckWarWeariness ? m_iNumUnitsSuppliedCachedWarWeariness : m_iNumUnitsSuppliedCached;
 }
 
-/// For log output only: the same value as GetNumUnitsSupplied(), but an empty cache is not filled. Filling it from a
-/// log line would fix the value at that moment of the turn for the game's own later reads, so logging would change the game.
+/// For log output and reads outside the game core's update: the same value as GetNumUnitsSupplied(), but an empty cache is not
+/// filled. Filling it from there would fix the value at that moment of the turn for the game's own later reads.
 int CvPlayer::GetNumUnitsSuppliedForLog(bool bCheckWarWeariness) const
 {
 	if (isBarbarian())
@@ -21152,7 +21164,16 @@ int CvPlayer::GetGreatWorksTourismModifierGlobal() const
 /// Extra yield from building
 void CvPlayer::ChangeGreatWorksTourismModifierGlobal(int iChange)
 {
-	m_iGreatWorksTourismModifierGlobal += iChange;
+	if (iChange != 0)
+	{
+		m_iGreatWorksTourismModifierGlobal += iChange;
+
+		int iLoop = 0;
+		for (CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
+		{
+			pLoopCity->ResetGreatWorkYieldCache();
+		}
+	}
 }
 
 /// Are we in bad shape to start a war?
@@ -43133,6 +43154,14 @@ FDataStream& operator<<(FDataStream& saveTo, const CvReplayTurnData& readFrom)
 	// The count is 32 bits in the save format, whatever the width of size_t
 	unsigned int count = static_cast<unsigned int>(readFrom.m_entries.size());
 	saveTo << count;
+#if defined(VP64_MT_AI_C8)
+	// ticket 5758 (VP64SaveBlocks): turn and value lie side by side in each entry, so all entries are one run of ints
+	static_assert(sizeof(CvReplayTurnData::value_type) == 2 * sizeof(unsigned int) && sizeof(int) == sizeof(unsigned int),
+		"a replay entry is two 4-byte values");
+	if (count > 0 && VP64SaveBlocks::TryWrite(saveTo, &readFrom.m_entries[0].first, 2 * static_cast<size_t>(count)))
+		return saveTo;
+#endif
+#line 43157
 	for (CvReplayTurnData::const_iterator it = readFrom.m_entries.begin(); it != readFrom.m_entries.end(); ++it)
 	{
 		saveTo << it->first;
@@ -45874,6 +45903,29 @@ void CvPlayer::ConqueredByBoolField::write(FDataStream& kStream) const
 	}
 }
 
+/// What a loaded game needs to go on with the same unit supply: both cached values and the turn slice in one number, 0 if nothing is cached.
+/// The supply is counted once and then used until something empties the cache, but it can change meanwhile (war weariness, the era):
+/// a loaded game that counts it anew goes on with another number than the game that was saved
+int CvPlayer::GetUnitSupplyForSave() const
+{
+	const int iMax = 2046; //11 bits each, and a supply of 0 is not "nothing cached". with more than that a loaded game counts anew
+	if (m_iNumUnitsSuppliedCached < 0 || m_iNumUnitsSuppliedCached > iMax || m_iNumUnitsSuppliedCachedWarWeariness < 0 || m_iNumUnitsSuppliedCachedWarWeariness > iMax)
+		return 0;
+
+	return ((m_iNumUnitsSuppliedCached + 1) << 20) | ((m_iNumUnitsSuppliedCachedWarWeariness + 1) << 9) | (GC.getGame().getTurnSlice() & 511);
+}
+
+/// Older savegames have 0 here: nothing cached. An older version that loads a newer savegame writes the number back as it is, however long it
+/// has played on. So it counts only in the turn slice it was saved in (the game is read before the players)
+void CvPlayer::RestoreUnitSupply(int iSaved) const
+{
+	if (iSaved <= 0 || (iSaved & 511) != (GC.getGame().getTurnSlice() & 511))
+		return;
+
+	m_iNumUnitsSuppliedCached = (iSaved >> 20) - 1;
+	m_iNumUnitsSuppliedCachedWarWeariness = ((iSaved >> 9) & 2047) - 1;
+}
+
 template<typename Player, typename Visitor>
 void CvPlayer::Serialize(Player& player, Visitor& visitor)
 {
@@ -46122,7 +46174,14 @@ void CvPlayer::Serialize(Player& player, Visitor& visitor)
 	visitor(player.m_iSettlerProductionModifier);
 	visitor(player.m_iCapitalSettlerProductionModifier);
 	visitor(player.m_iUnitProductionMaintenanceMod);
-	visitor(player.m_iUnitGrowthMaintenanceMod);
+
+	//keep the format of the savegame: m_iUnitGrowthMaintenanceMod is always 0 (nobody calls UpdateUnitGrowthMaintenanceMod) and nobody reads it, so the
+	//unit supply has its place. the member stays 0, also after loading: it is a sync var. if it is ever used, the supply needs another place
+	int iUnitSupply = bLoading ? 0 : player.GetUnitSupplyForSave();
+	visitor(iUnitSupply);
+	if (bLoading)
+		player.RestoreUnitSupply(iUnitSupply);
+
 	visitor(player.m_iPolicyCostBuildingModifier);
 	visitor(player.m_iPolicyCostMinorCivModifier);
 	visitor(player.m_iInfluenceSpreadModifier);
@@ -46533,6 +46592,8 @@ void CvPlayer::Serialize(Player& player, Visitor& visitor)
 			player.m_pFlavorManager->AddFlavorRecipient(player.m_pPlayerTechs, false /*bPropogateFlavors*/);
 			player.m_pFlavorManager->AddFlavorRecipient(player.m_pPlayerPolicies, false /*bPropogateFlavors*/);
 			player.m_pFlavorManager->AddFlavorRecipient(player.m_pWonderProductionAI, false /*bPropogateFlavors*/);
+			// The wonder AI does not save its flavor values. They are always the same as those of the techs, which do
+			player.m_pWonderProductionAI->CopyLatestFlavorValues(*player.m_pPlayerTechs);
 		}
 	}
 
@@ -46723,6 +46784,8 @@ void CvPlayer::Read(FDataStream& kStream)
 			for (CvCity* pCity = kLoopPlayer.firstCity(&iLoop); pCity != NULL; pCity = kLoopPlayer.nextCity(&iLoop))
 				pCity->UpdateClosestFriendlyNeighbors();
 		}
+		for (int iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
+			GET_PLAYER((PlayerTypes)iPlayerLoop).GetCulture()->RestoreBoredomCache();
 	}
 }
 
@@ -49421,15 +49484,16 @@ CvPlot* CvPlayer::GetClosestGoodyPlot(bool bStopAfterFindingFirst)
 				continue;
 			}
 
-			int iReturnValue = INT_MAX;
-			bool bResult = pLoopUnit->GeneratePath(pPlot, CvUnit::MOVEFLAG_IGNORE_DANGER, iShortestPath, &iReturnValue);
+			//no caching! this is only a question, the unit may have a queued move which needs its own path
+			SPathFinderUserData data(pLoopUnit, CvUnit::MOVEFLAG_IGNORE_DANGER, iShortestPath);
+			SPath path = GC.GetPathFinder().GetPath(pLoopUnit->plot(), pPlot, data);
 
-			if(bResult)
+			if(!!path)
 			{
-				if(iReturnValue < iShortestPath)
+				if(path.vPlots.back().turns < iShortestPath)
 				{
 					pResultPlot = pPlot;
-					iShortestPath = iReturnValue;
+					iShortestPath = path.vPlots.back().turns;
 				}
 
 				if(bStopAfterFindingFirst)
@@ -51739,6 +51803,13 @@ void CvPlayer::updatePlotFoundValues()
 	if (m_iPlotFoundValuesUpdateTurn==GC.getGame().getGameTurn())
 		return;
 
+	// Only the game's own update fills the store. A question of the UI (a selected settler's recommended plots, the found
+	// button's recommendation) would otherwise store the values of the moment it was asked for the rest of the turn, and
+	// leave this player's flavor multipliers in the shared settler evaluator, which the AI's exploration scoring reads.
+	// Outside the update getPlotFoundValue() works the value out alone (getPlotFoundValueNoStore).
+	if (!CvGame::IsGameCoreUpdate())
+		return;
+
 	//OutputDebugString(CvString::format("updating plot found values for player %d in turn %d\n",GetID(),GC.getGame().getGameTurn()).c_str());
 	m_viPlotFoundValues = std::vector<int>(GC.getMap().numPlots(), -1);
 
@@ -51790,6 +51861,9 @@ void CvPlayer::updatePlotFoundValues()
 
 int CvPlayer::getPlotFoundValue(int iX, int iY)
 {
+	if (m_iPlotFoundValuesUpdateTurn != GC.getGame().getGameTurn() && !CvGame::IsGameCoreUpdate())
+		return getPlotFoundValueNoStore(iX, iY);
+
 	//lazy update
 	updatePlotFoundValues();
 
@@ -51799,6 +51873,41 @@ int CvPlayer::getPlotFoundValue(int iX, int iY)
 		return m_viPlotFoundValues[iIndex];
 	else
 		return 0;
+}
+
+// The value updatePlotFoundValues() would store for this plot now, worked out alone: nothing is stored, and the flavor
+// multipliers are set in a copy of the settler evaluator, not in the shared one.
+int CvPlayer::getPlotFoundValueNoStore(int iX, int iY)
+{
+	CvPlot* pTarget = GC.getMap().plot(iX, iY);
+	if (!pTarget)
+		return 0;
+
+	if (isBarbarian() || (isMinorCiv() && GetNumUnitsWithUnitAI(UNITAI_SETTLE, false)==0) || !pTarget->isRevealed(getTeam()))
+		return -1;
+
+	vector<int> ignoreYieldPlots(GC.getMap().numPlots(), 0);
+	for (int iI = 0; iI < GC.getMap().numPlots(); iI++)
+	{
+		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iI);
+		if (pPlot->isOwned())
+		{
+			if (pPlot->getOwner() != m_eID)
+				ignoreYieldPlots[iI] = 1;
+		}
+		else if (pPlot->IsAdjacentOwnedByTeamOtherThan(getTeam()) && GC.getGame().GetClosestCityDistanceInPlots(pPlot) < /*3*/ GD_INT_GET(MIN_CITY_RANGE))
+		{
+			ignoreYieldPlots[iI] = 1;
+		}
+		else if (!pPlot->isRevealed(getTeam()))
+		{
+			ignoreYieldPlots[iI] = 1;
+		}
+	}
+
+	CvSiteEvaluatorForSettler kCalc(*GC.getGame().GetSettlerSiteEvaluator());
+	kCalc.ComputeFlavorMultipliers(this);
+	return kCalc.PlotFoundValue(pTarget, this, ignoreYieldPlots);
 }
 
 // For log output only: the cached value, or -1 when the cache was not filled in this turn. Never runs the lazy update,

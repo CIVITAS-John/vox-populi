@@ -2,7 +2,8 @@
 queue B, nothing played, no game started, nothing of the EXE read.
 
     python -I proxy/tests/combat_hold_stall/test_combat_hold_stall.py --scratch <empty or new dir> [--no-asan]
-        [--src DIR --old-api] [-v]
+        [--src DIR [--old-api] [--before-5778] [--before-5783] [--before-5794] [--before-5798]
+         [--before-5806] [--before-5819]] [-v]
 
 1. hold     combat_hold_stall_test.cpp + proxy/src/proxy_combat_hold.cpp, built with VP_COMBAT_HOLD_OFFLINE (as
             proxy/tests/combat_hold/test_combat_hold.py's core).
@@ -12,7 +13,9 @@ Each on the proxy's toolchain (clang-cl -m32 in the VS 2008 environment, VC9 hea
 --expect-fail (exit 1, one FAIL line, the summary one short); then under MSVC /fsanitize=address (x86), with a canary that
 must be caught (COMMON rule 9), under shell/tools/memcap.py.
 --src builds against other proxy sources (an exported copy of an older commit's proxy/src); --old-api defines
-VP5257_OLD_API there (the checks naming 5257's new functions left out): the failing-first run.
+VP5257_OLD_API there (the checks naming 5257's new functions left out): the failing-first run; --before-5778 the same for
+ticket 5778 (VP5778_OLD_API: a standstill of the game's main thread); --before-5783 for ticket 5783 (VP5783_OLD_API: one lost
+fight is let go alone). An older one implies the newer ones.
 Exit code 0 when every check passes. Outputs only under --scratch. Python 3 standard library only.
 Hand-written 2026-12-05 for this repository (GPL-3.0-or-later), after test_combat_hold.py and test_route_s.py.
 """
@@ -36,16 +39,22 @@ RESULTS = []
 VERBOSE = False
 
 
-def units(src, old_api):
-    extra = ['VP5257_OLD_API'] if old_api else []
+def units(src, old_api, before_5778=False, before_5783=False, before_5794=False, before_5798=False, before_5806=False,
+          before_5819=False, common=COMMON):
+    extra = (['VP5257_OLD_API'] if old_api else []) + (['VP5778_OLD_API'] if old_api or before_5778 else []) + \
+        (['VP5783_OLD_API'] if old_api or before_5778 or before_5783 else []) + \
+        (['VP5794_OLD_API'] if old_api or before_5778 or before_5783 or before_5794 else []) + \
+        (['VP5798_OLD_API'] if old_api or before_5778 or before_5783 or before_5794 or before_5798 else []) + \
+        (['VP5806_OLD_API'] if old_api or before_5778 or before_5783 or before_5794 or before_5798 or before_5806 else []) + \
+        (['VP5819_OLD_API'] if old_api or before_5778 or before_5783 or before_5794 or before_5798 or before_5806 or before_5819 else [])
     return [
         ('hold', 'combat_hold_stall_test', [HERE / 'combat_hold_stall_test.cpp', src / 'proxy_combat_hold.cpp'],
-         ['VP_COMBAT_HOLD_OFFLINE'] + extra, [src, EXEBUILD_INCLUDE]),
+         ['VP_COMBAT_HOLD_OFFLINE'] + extra, [src, common, EXEBUILD_INCLUDE]),
         ('route_s', 'route_s_stall_test',
          [REPO / 'proxy' / 'tests' / 'route_s_stall' / 'route_s_stall_test.cpp', src / 'proxy_route_s.cpp',
           src / 'proxy_combat_hold.cpp', src / 'proxy_sound_exec.cpp', src / 'proxy_effect_player.cpp'],
          ['VP_ROUTE_S_OFFLINE', 'VP_COMBAT_HOLD_OFFLINE', 'VP_SOUND_EXEC_OFFLINE', 'VP_EFFECT_PLAYER_OFFLINE'] + extra,
-         [src, COMMON, EXEBUILD_INCLUDE]),
+         [src, common, EXEBUILD_INCLUDE]),
     ]
 
 
@@ -142,11 +151,19 @@ def main():
     ap.add_argument('--no-asan', action='store_true')
     ap.add_argument('--src', type=Path, help='the proxy sources to test (default: proxy/src)')
     ap.add_argument('--old-api', action='store_true', help='define VP5257_OLD_API (sources before 5257)')
+    ap.add_argument('--before-5778', action='store_true', help='define VP5778_OLD_API (sources before 5778)')
+    ap.add_argument('--before-5783', action='store_true', help='define VP5783_OLD_API (sources before 5783)')
+    ap.add_argument('--before-5794', action='store_true', help='define VP5794_OLD_API (sources before 5794)')
+    ap.add_argument('--before-5798', action='store_true', help='define VP5798_OLD_API (sources before 5798)')
+    ap.add_argument('--before-5806', action='store_true', help='define VP5806_OLD_API (sources before 5806)')
+    ap.add_argument('--before-5819', action='store_true', help='define VP5819_OLD_API (sources before 5819)')
+    ap.add_argument('--common', help='another shell/common (a mutated copy; 5806)')
     ap.add_argument('-v', action='store_true')
     a = ap.parse_args()
     VERBOSE = a.v
     src = a.src.resolve() if a.src else REPO / 'proxy' / 'src'
-    us = units(src, a.old_api)
+    us = units(src, a.old_api, a.before_5778, a.before_5783, a.before_5794, a.before_5798, a.before_5806, a.before_5819,
+               Path(a.common).resolve() if a.common else COMMON)
     s = a.scratch.resolve()
     s.mkdir(parents=True, exist_ok=True)
     # no absolute path of the repository in the output (it names the user folder; result files are committed)
@@ -154,7 +171,8 @@ def main():
         shown = '<repo>\\' + str(src.relative_to(REPO))
     except ValueError:
         shown = '<a copy>\\' + src.name
-    print('sources: %s%s' % (shown, ' (VP5257_OLD_API)' if a.old_api else ''))
+    print('sources: %s%s' % (shown, ' (VP5257_OLD_API)' if a.old_api else ' (VP5778_OLD_API)' if a.before_5778 else
+                              ' (VP5783_OLD_API)' if a.before_5783 else ''))
     test_proxy_toolchain(s, us)
     if not a.no_asan:
         test_asan(s, us)

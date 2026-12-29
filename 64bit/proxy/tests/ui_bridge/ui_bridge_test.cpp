@@ -1605,17 +1605,27 @@ int main(int argc, char** argv)
 	{
 		int w = -1, h = -1;
 		Check("5206 (a): grid 5568 x 4032 (87 x 59 plots, 5204's late save) -> 87 x 59",
-		      UiBridge::MapSizeFromGrid(1, 64 * 87, 64 * 63, &w, &h) && w == 87 && h == 59, S((double)w) + " x " + S((double)h));
+		      UiBridge::MapSizeFromGrid(1, 1, 64 * 87, 64 * 63, &w, &h) && w == 87 && h == 59, S((double)w) + " x " + S((double)h));
 		Check("5206 (a): grid 4224 x 2944 (W7's live block on 66 x 42) -> 66 x 42",
-		      UiBridge::MapSizeFromGrid(1, 4224, 2944, &w, &h) && w == 66 && h == 42, S((double)w) + " x " + S((double)h));
+		      UiBridge::MapSizeFromGrid(1, 1, 4224, 2944, &w, &h) && w == 66 && h == 42, S((double)w) + " x " + S((double)h));
 		Check("5206 (a): grid 8192 x 5376 (128 x 80, huge) -> 128 x 80",
-		      UiBridge::MapSizeFromGrid(1, 8192, 5376, &w, &h) && w == 128 && h == 80);
+		      UiBridge::MapSizeFromGrid(1, 1, 8192, 5376, &w, &h) && w == 128 && h == 80);
 		Check("5206 (a): the grid not valid (no map) -> not known, 0 x 0",
-		      !UiBridge::MapSizeFromGrid(0, 4224, 2944, &w, &h) && w == 0 && h == 0);
+		      !UiBridge::MapSizeFromGrid(0, 1, 4224, 2944, &w, &h) && w == 0 && h == 0);
 		Check("5206 (a): not of the grid's form (not 64-multiples, too few rows, too wide) -> not known",
-		      !UiBridge::MapSizeFromGrid(1, 4225, 2944, &w, &h) && !UiBridge::MapSizeFromGrid(1, 4224, 2945, &w, &h) &&
-		      !UiBridge::MapSizeFromGrid(1, 4224, 4 * 64, &w, &h) && !UiBridge::MapSizeFromGrid(1, 64 * 257, 2944, &w, &h) &&
-		      !UiBridge::MapSizeFromGrid(1, 0, 0, &w, &h) && w == 0 && h == 0);
+		      !UiBridge::MapSizeFromGrid(1, 1, 4225, 2944, &w, &h) && !UiBridge::MapSizeFromGrid(1, 1, 4224, 2945, &w, &h) &&
+		      !UiBridge::MapSizeFromGrid(1, 1, 4224, 4 * 64, &w, &h) && !UiBridge::MapSizeFromGrid(1, 1, 64 * 257, 2944, &w, &h) &&
+		      !UiBridge::MapSizeFromGrid(1, 1, 0, 0, &w, &h) && w == 0 && h == 0);
+		// ticket 5922: a map that does not wrap has 2 margin columns left and right too. Live on the owner's 32 x 20 map (5850's
+		// run): the block was 32 x 20 and the size from the grid came out as 36 x 20, so the server's minimap never went live
+		Check("5922: grid 2304 x 1536 not wrapping (the owner's 32 x 20 map) -> 32 x 20",
+		      UiBridge::MapSizeFromGrid(1, 0, 2304, 1536, &w, &h) && w == 32 && h == 20, S((double)w) + " x " + S((double)h));
+		Check("5922: grid 89 x 72 not wrapping (Europe.lua, 5093) -> 85 x 68",
+		      UiBridge::MapSizeFromGrid(1, 0, 64 * 89, 64 * 72, &w, &h) && w == 85 && h == 68, S((double)w) + " x " + S((double)h));
+		Check("5922: the same grid on a map that wraps -> 36 x 20",
+		      UiBridge::MapSizeFromGrid(1, 1, 2304, 1536, &w, &h) && w == 36 && h == 20, S((double)w) + " x " + S((double)h));
+		Check("5922: not wrapping and no column but the margin's -> not known",
+		      !UiBridge::MapSizeFromGrid(1, 0, 4 * 64, 1536, &w, &h) && w == 0 && h == 0);
 	}
 
 	// ================================================================ ticket 5206 (b): the server's picture lags the box
@@ -1759,6 +1769,387 @@ int main(int argc, char** argv)
 			Check("5206 (b): no picture of this load for more than kPulseWaitFrames frames: not live", liveInWait &&
 			      !r.o.clearBit && r.rt.Stats().picLags == 1);
 		}
+	}
+
+	// ================================================================ ticket 5729: the owner of the arc and of the path
+	// A frame-by-frame run of OverlayOwner. The EXE draws while its view bit is set (the owner is not the server), the server
+	// while it gets the records (the owner is the server): the picture of a showing belongs to the owner at its begin, so a
+	// change while it is shown would give a frame of both or of neither. Every Step checks that.
+	{
+		struct O
+		{
+			UiBridge::OverlayOwner ow;
+			UiBridge::OverlayOwnerIn in;
+			UiBridge::OverlayOwnerSay say;
+			int says[8];
+			bool clean;          // no change while the overlay is shown or not known to be hidden
+			explicit O(bool server)
+			{
+				ow.Start(server);
+				in.option = server;
+				in.ready = true;
+				in.shown = 0;
+				in.events = 1;
+				in.now = 0xFFFFF000u;   // the clock wraps during the run
+				say = UiBridge::kOwnQuiet;
+				memset(says, 0, sizeof(says));
+				clean = true;
+			}
+			void Step(int frames = 1)
+			{
+				for (int k = 0; k < frames; ++k)
+				{
+					const bool was = ow.Server();
+					in.now += 16;
+					say = ow.Step(in);
+					++says[say];
+					if (ow.Server() != was && in.shown != 0) clean = false;
+					if (ow.Changed() != (ow.Server() != was)) clean = false;
+				}
+			}
+			void Show(int s) { in.shown = s; ++in.events; }
+		};
+		for (int start = 0; start < 2; ++start)   // 0-1-0-1 and 1-0-1-0
+		{
+			O o(start != 0);
+			o.Step(20);
+			bool ok = o.ow.Server() == (start != 0) && o.ow.Changes() == 0;
+			for (int k = 1; k <= 3; ++k)
+			{
+				o.in.option = !o.in.option;
+				o.Step(20);
+				ok = ok && o.ow.Server() == o.in.option && o.ow.Changes() == (uint32_t)k;
+				o.Show(1);
+				o.Step(50);
+				ok = ok && o.ow.Server() == o.in.option;
+				o.Show(0);
+				o.Step(20);
+			}
+			Check(start ? "5729 owner: 1-0-1-0 with a showing between: one change each" :
+			              "5729 owner: 0-1-0-1 with a showing between: one change each",
+			      ok && o.clean && o.says[UiBridge::kOwnToServer] + o.says[UiBridge::kOwnToExe] == 3 &&
+			      o.says[UiBridge::kOwnHeld] == 0 && o.says[UiBridge::kOwnNotReady] + o.says[UiBridge::kOwnReadyLost] == 0);
+		}
+		for (int server = 0; server < 2; ++server)   // the option changed while the overlay is on the screen, both ways
+		{
+			O o(server != 0);
+			o.Show(1);
+			o.Step(10);
+			o.in.option = !o.in.option;
+			o.Step(5000);   // 80 s
+			const bool held = o.ow.Server() == (server != 0) && o.says[UiBridge::kOwnHeld] == 1 && o.says[UiBridge::kOwnHeldLong] == 1;
+			o.Show(0);
+			o.Step(UiBridge::kOwnQuietFrames);
+			const bool notYet = o.ow.Server() == (server != 0);
+			o.Step(1);
+			Check(server ? "5729 owner: off while shown: the server draws it until it is gone" :
+			               "5729 owner: on while shown: the game draws it until it is gone",
+			      held && notYet && o.ow.Server() == (server == 0) && o.clean);
+		}
+		{
+			// an overlay raised again and again (a path under a moving mouse: hide and show every few frames)
+			O o(false);
+			o.in.option = true;
+			for (int k = 0; k < 100; ++k)
+			{
+				o.Show(k & 1);
+				o.Step(2);
+			}
+			const bool held = !o.ow.Server();
+			o.Show(0);
+			o.Step(10);
+			Check("5729 owner: never changed in the short gaps of a busy overlay", held && o.ow.Server() && o.clean);
+		}
+		{
+			// on and off again before the change was made: the last value wins and nothing happened
+			O o(false);
+			o.Show(1);
+			o.in.option = true;
+			o.Step(3);
+			o.in.option = false;
+			o.Step(3);
+			o.Show(0);
+			o.Step(100);
+			const bool none = !o.ow.Server() && o.ow.Changes() == 0;
+			o.Show(0);   // an event: no change in the next frames
+			o.in.option = true; o.Step(2);
+			o.in.option = false; o.Step(2);
+			o.in.option = true; o.Step(20);
+			Check("5729 owner: on and off again before the change: no change; off and on again: the last value wins", none &&
+			      o.ow.Server() && o.ow.Changes() == 1 && o.clean);
+		}
+		{
+			// a load: not known until the first hide
+			O o(true);
+			o.in.shown = -1;
+			o.in.option = false;
+			o.Step(1000);
+			const bool held = o.ow.Server();
+			o.Show(0);
+			o.Step(10);
+			Check("5729 owner: after a load the change waits for the first hiding", held && !o.ow.Server() && o.clean);
+		}
+		{
+			// the server's pass lost while it owns: a short loss (a device made again) changes nothing; a long one gives the
+			// overlay back, said once, and the server gets it again when the pass is back
+			O o(true);
+			o.Step(10);
+			o.in.ready = false;
+			o.Step(50);    // 0.8 s
+			o.in.ready = true;
+			o.Step(10);
+			const bool still = o.ow.Server() && o.ow.Changes() == 0;
+			o.in.ready = false;
+			o.Show(1);
+			o.Step(200);   // 3.2 s, shown
+			const bool heldShown = o.ow.Server() && o.says[UiBridge::kOwnReadyLost] == 1;
+			o.Show(0);
+			o.Step(2000);
+			const bool toExe = !o.ow.Server() && o.says[UiBridge::kOwnReadyLost] == 1 && o.says[UiBridge::kOwnNotReady] == 0;
+			o.in.ready = true;
+			o.Step(10);
+			Check("5729 owner: a lost pass: back to the game at the next hiding, one LOUD line; to the server when it is back",
+			      still && heldShown && toExe && o.ow.Server() && o.ow.Changes() == 2 && o.clean);
+		}
+		{
+			// on, and the server never gets its pass ready: the game goes on, one LOUD line after 10 s; ready later: taken
+			O o(false);
+			o.in.ready = false;
+			o.in.option = true;
+			o.Step(600);
+			const bool early = o.says[UiBridge::kOwnNotReady] == 0;
+			o.Step(1000);
+			const bool loud = !o.ow.Server() && o.says[UiBridge::kOwnNotReady] == 1;
+			o.in.ready = true;
+			o.Step(10);
+			Check("5729 owner: never ready: the game goes on drawing, one LOUD line; taken when it gets ready", early && loud &&
+			      o.ow.Server() && o.clean);
+		}
+		{
+			// ticket 5732: a start with the option on whose pass never comes: the game gets the overlay back after 10 s, also while
+			// it is shown or not known to be hidden (nobody drew it, so no frame has it twice), with one LOUD line; a pass that
+			// comes later is taken at the next hiding
+			for (int shown = -1; shown <= 1; ++shown)
+			{
+				O o(true);
+				o.in.ready = false;
+				o.in.shown = shown;
+				o.Step(600);   // 9.6 s
+				const bool early = o.ow.Server() && o.says[UiBridge::kOwnQuiet] == 600;
+				o.clean = true;
+				o.Step(1);
+				for (int k = 0; k < 40 && o.ow.Server(); ++k) o.Step(1);
+				const bool back = !o.ow.Server() && o.ow.Changed() && o.say == UiBridge::kOwnStartNotReady && o.ow.Changes() == 1;
+				o.clean = true;
+				o.Step(5000);
+				const bool once = !o.ow.Server() && o.says[UiBridge::kOwnStartNotReady] == 1 && o.says[UiBridge::kOwnNotReady] == 0 &&
+				                  o.says[UiBridge::kOwnReadyLost] == 0 && o.says[UiBridge::kOwnHeld] == 0;
+				o.in.ready = true;
+				o.Show(1);
+				o.Step(20);
+				const bool heldShown = !o.ow.Server();
+				o.Show(0);
+				o.Step(20);
+				Check(shown < 0 ? "5732 owner: a start whose pass never comes, the overlay not known to be hidden: back to the game" :
+				      shown ? "5732 owner: a start whose pass never comes, the overlay shown: back to the game" :
+				              "5732 owner: a start whose pass never comes, the overlay hidden: back to the game",
+				      early && back && once && heldShown && o.ow.Server() && o.ow.Changes() == 2 && o.clean);
+			}
+		}
+		{
+			// ... and these are not it: a pass ready after 8 s, one stall of 30 s in few frames, and the option switched off
+			O o(true);
+			o.in.ready = false;
+			o.Step(500);
+			o.in.ready = true;
+			o.Step(500);
+			const bool late = o.ow.Server() && o.ow.Changes() == 0;
+			O p(true);
+			p.in.ready = false;
+			p.Step(10);
+			p.in.now += 30000;
+			p.Step(50);
+			const bool stall = p.ow.Server() && p.says[UiBridge::kOwnStartNotReady] == 0;
+			p.in.ready = true;
+			p.Step(300);
+			O q(true);
+			q.in.ready = false;
+			q.Step(100);
+			q.in.option = false;
+			q.Step(2000);
+			Check("5732 owner: a pass that comes late, a long stall, and the option off before the wait is over: no line of it",
+			      late && stall && p.ow.Server() && p.ow.Changes() == 0 && !q.ow.Server() && q.ow.Changes() == 1 &&
+			      o.says[UiBridge::kOwnStartNotReady] + q.says[UiBridge::kOwnStartNotReady] == 0 && o.clean && p.clean && q.clean);
+		}
+	}
+
+	// ================================================================ ticket 5834: on, but not in effect (the options menu)
+	{
+		struct O
+		{
+			UiBridge::OverlayOwner ow;
+			UiBridge::OverlayOwnerIn in;
+			explicit O(bool option, bool ready)
+			{
+				ow.Start(option);
+				in.option = option;
+				in.ready = ready;
+				in.shown = 0;
+				in.events = 1;
+				in.now = 0xFFFFF000u;
+			}
+			bool Step(int frames)   // true: said in one of them
+			{
+				bool any = false;
+				for (int k = 0; k < frames; ++k)
+				{
+					in.now += 16;
+					ow.Step(in);
+					any = any || ow.NotInEffect();
+				}
+				return any;
+			}
+		};
+		{
+			O o(false, false);
+			const bool off = o.Step(2000);
+			o.in.option = true;
+			const bool early = o.Step(600);   // 9.6 s
+			o.Step(100);
+			const bool said = o.ow.NotInEffect();
+			o.in.shown = 1;                   // the pass comes while the overlay is shown: an ordinary wait from here on
+			++o.in.events;
+			o.in.ready = true;
+			const bool waits = o.Step(300);
+			o.in.shown = 0;
+			++o.in.events;
+			const bool taken = o.Step(300);
+			Check("5834 owner: on, and the pass not ready: said after the LOUD line's 10 s, gone in the frame in which it is ready",
+			      !off && !early && said && !waits && !taken && o.ow.Server());
+		}
+		{
+			O o(true, false);
+			const bool early = o.Step(600);
+			o.Step(200);
+			const bool said = o.ow.NotInEffect() && !o.ow.Server();
+			o.in.option = false;
+			const bool off = o.Step(100);
+			o.in.option = true;
+			o.Step(700);
+			const bool again = o.ow.NotInEffect();
+			o.ow.Start(true);
+			const bool fresh = o.ow.NotInEffect();
+			Check("5834 owner: a start whose pass never comes: said, not with the option off, again with it on, gone at a new start",
+			      !early && said && !off && again && !fresh);
+		}
+		{
+			O o(true, true);
+			const bool ok = !o.Step(500);
+			o.in.ready = false;
+			const bool brief = o.Step(60);   // 1 s
+			o.in.ready = true;
+			const bool back = o.Step(10);
+			o.in.ready = false;
+			o.Step(200);
+			const bool said = o.ow.NotInEffect();
+			o.Step(3000);
+			const bool stays = o.ow.NotInEffect() && !o.ow.Server();
+			o.in.ready = true;
+			const bool gone = !o.Step(100);
+			Check("5834 owner: a lost pass: not for a short loss, said after a long one, gone when the pass is back",
+			      ok && !brief && !back && said && stays && gone && o.ow.Server());
+		}
+	}
+
+	// ================================================================ ticket 5729: what the listeners see, and the posting
+	{
+		const UiBridge::Overlay ARC = UiBridge::kOvlArc, PATH = UiBridge::kOvlPath;
+		UiBridge::ResetForTest();
+		UiBridge::SetHooks(hooks);
+		g_log.clear();
+		UiBridge::Configure(false, false);
+		UiBridge::ConfigureArrows(true);
+		UiBridge::SetPathTests(FakePathTests);
+		UiBridge::ConfigurePath(true);
+		UiBridge::SetMainThread(GetCurrentThreadId());
+		Engine a = NewEngine();
+		lua_State* G = NewContext(a, "InGame", kPathInGame);
+		g_now += 300;
+		LuaEntry(G);
+		const bool unknown = UiBridge::GetOverlaySeen(ARC).shown == -1 && UiBridge::GetOverlaySeen(PATH).shown == -1;
+		RunIn(G, "Events.SpawnArrowEvent(1, 2, 3, 4)");
+		Raise(a, "UIPathFinderUpdate", "{ { x = 50, y = 13, turn = 22 }, { x = 51, y = 14, turn = 21 } }");
+		const bool shown = UiBridge::GetOverlaySeen(ARC).shown == 1 && UiBridge::GetOverlaySeen(PATH).shown == 1;
+		RunIn(G, "Events.RemoveAllArrowsEvent() ; Events.DisplayMovementIndicator(false)");
+		Check("5729 seen: not known at first, shown by the spawn and by the movement indicator, hidden by their ends", unknown &&
+		      shown && UiBridge::GetOverlaySeen(ARC).shown == 0 && UiBridge::GetOverlaySeen(PATH).shown == 0 &&
+		      UiBridge::GetOverlaySeen(ARC).notPosted == 0 && UiBridge::GetOverlaySeen(PATH).notPosted == 0);
+		RunIn(G, "Events.SpawnArrowEvent(1, 2)");
+		Check("5729 seen: a spawn with bad arguments counts as shown (the EXE gets it all the same)",
+		      UiBridge::GetOverlaySeen(ARC).shown == 1);
+		RunIn(G, "Events.RemoveAllArrowsEvent()");
+
+		// ---- to the game: one hide record of each, then no record whatever is raised; the EXE's side still runs ----
+		g_records.clear();
+		UiBridge::SetOverlayPosting(ARC, false);
+		UiBridge::SetOverlayPosting(ARC, false);
+		UiBridge::SetOverlayPosting(PATH, false);
+		Check("5729 posting off: one hide record each", g_records.size() == 2 && g_records[0].kind == UiBridge::kKindRemoveAllArrows &&
+		      g_records[1].kind == UiBridge::kKindDisplayMovement && g_records[1].a[0] == 0 && !UiBridge::OverlayPosting(ARC));
+		g_records.clear();
+		const double vp0 = Num(G, "vpHits");
+		RunIn(G, "Events.SpawnArrowEvent(5, 6, 7, 8) ; Events.RemoveAllArrowsEvent()");
+		Raise(a, "UIPathFinderUpdate", "{ { x = 50, y = 13, turn = 22 }, { x = 51, y = 14, turn = 21 }, { x = 52, y = 14, turn = 120 } }");
+		Raise(a, "UIPathFinderUpdate", "{ { x = 60, y = 13, turn = 22 }, { x = 61, y = 14, turn = 21 } }");
+		Check("5729 posting off: no record, the showing still seen, the game's own listeners still run", g_records.empty() &&
+		      UiBridge::GetOverlaySeen(ARC).shown == 0 && UiBridge::GetOverlaySeen(ARC).notPosted == 2 &&
+		      UiBridge::GetOverlaySeen(PATH).shown == 1 && Num(G, "vpHits") == vp0 + 2);
+
+		// ---- to the server: a hide record, then the newest path (and only it), then live records ----
+		RunIn(G, "Events.DisplayMovementIndicator(false)");
+		UiBridge::SetOverlayPosting(PATH, true);
+		Check("5729 posting on: hidden, then the two nodes of the newest path", g_records.size() == 3 &&
+		      g_records[0].kind == UiBridge::kKindDisplayMovement && g_records[0].a[0] == 0 &&
+		      g_records[1].kind == UiBridge::kKindPathNode && (g_records[1].a[0] & 0xFFFF) == 60 &&
+		      ((PathBits(g_records[1]) & UiBridge::kPathCountMask) >> UiBridge::kPathCountShift) == 2 &&
+		      (g_records[2].a[0] & 0xFFFF) == 61 && g_records[1].a[3] == g_records[2].a[3]);
+		g_records.clear();
+		UiBridge::SetOverlayPosting(ARC, true);
+		RunIn(G, "Events.SpawnArrowEvent(5, 6, 7, 8) ; Events.DisplayMovementIndicator(true)");
+		Check("5729 posting on: the arc hidden, then its next spawn; the path's show", g_records.size() == 3 &&
+		      g_records[0].kind == UiBridge::kKindRemoveAllArrows && g_records[1].kind == UiBridge::kKindSpawnArrow &&
+		      g_records[1].a[0] == 5 && g_records[2].kind == UiBridge::kKindDisplayMovement && g_records[2].a[0] == 1);
+
+		// ---- settled on the game: the path is not even read; back on without one: an empty path, not an old one ----
+		RunIn(G, "Events.RemoveAllArrowsEvent() ; Events.DisplayMovementIndicator(false)");
+		UiBridge::SetOverlayPosting(PATH, false);
+		UiBridge::SetPathKeep(false);
+		g_testCalls = 0;
+		Raise(a, "UIPathFinderUpdate", "{ { x = 70, y = 13, turn = 22 }, { x = 71, y = 14, turn = 21 } }");
+		const bool unread = g_testCalls == 0 && UiBridge::GetOverlaySeen(PATH).skipped == 1;
+		UiBridge::SetPathKeep(true);
+		g_records.clear();
+		UiBridge::SetOverlayPosting(PATH, true);
+		Check("5729 not kept: the path is not read, no test is asked; on again: hidden, then an empty path", unread &&
+		      g_records.size() == 2 && g_records[0].kind == UiBridge::kKindDisplayMovement &&
+		      g_records[1].kind == UiBridge::kKindPathNode && (PathBits(g_records[1]) & UiBridge::kPathCountMask) == 0 &&
+		      g_records[1].a[0] == -1);
+
+		// ---- a load (a new InGame environment): not known again, a path kept before it is gone ----
+		UiBridge::SetOverlayPosting(PATH, false);
+		Raise(a, "UIPathFinderUpdate", "{ { x = 80, y = 13, turn = 22 } }");
+		Engine b = NewEngine();
+		lua_State* G2 = NewContext(b, "InGame", kPathInGame);
+		g_now += 300;
+		LuaEntry(G2);
+		g_records.clear();
+		const bool again = UiBridge::GetOverlaySeen(PATH).shown == -1 && UiBridge::GetOverlaySeen(ARC).shown == -1;
+		UiBridge::SetOverlayPosting(PATH, true);
+		Check("5729 a load: both not known, the kept path dropped", again && g_records.size() == 2 &&
+		      (PathBits(g_records[1]) & UiBridge::kPathCountMask) == 0);
+		lua_close(a.L);
+		lua_close(b.L);
+		g_reg = NULL;
 	}
 
 	printf("ui_bridge_test: %d/%d checks passed\n", g_checks - g_failed, g_checks);

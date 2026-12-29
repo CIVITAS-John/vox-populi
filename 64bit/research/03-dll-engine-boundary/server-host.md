@@ -34,7 +34,9 @@ issue 9007 (section 11) logs the first call of each stub and lists the stubs cal
 | 22 host exports | `GetLogFileMgr`, `GetFileSystemMgr`, `FStringA/W_GetStringInitData`, `GetTempHeap` (8 MB block, x64 layout), the FSBA set (`FSBAAllocate` NULL = use malloc), `_Init_locks::operator=` under its x64 decoration | `srv_exports.cpp` (from the smoke host) |
 | Lua | one main state in the shared `lua51_x64.dll` (checked: the DLL's import binds the same module); `CreateLuaThread`: registry-anchored thread, globals `{StateName}` over `_G`, `Threads[thread]`; the DLL's libraries registered nested in the first thread (VP_LUAAPI) and once in the main state after boot (the engine's InGame state), so later threads (Map Script) find them through `_G` [6.7, 10.4] | `srv_lua.cpp` |
 | EXE Lua extras | `ipairs` visits index 0 [10.5]; `debug` removed after boot [10.5]; `include(name)` runs the file found through the VFS in the caller's environment (every call, as the 32-bit host), returns `{path}` [10.3]; `IncludeFileList` = the Lua winners; `table.fill(v, n)` and `table.fill(t, v, n)` (indices 1..n), `table.count`, `math.clamp` (found missing by scanning the game's Lua, 2026-11-10; not in the contract) | `srv_lua.cpp` |
+| Standalone save data | `Modding.OpenSaveData()` supplies `GetValue` and `SetValue` over `SimpleValues`, and `Query(sql, ...)` with bound parameters and the same row iterator as `DB.Query`. Each call opens the existing cache copy of `Civ5SavedGameDatabase.db`, materializes results and closes before Lua resumes. No transactions across calls. The DLL replaces this file on reset/load and embeds it when saving (CvGame.cpp). The path is fixed (the run folder's cache copy, never the player's `.Civ5Save`), opened without the create flag: a missing file is an error. Remark: SQL given to `Query` can name another file (`ATTACH`), but a script in this host has Lua's `io` and `os` and `DB.Query` already, so nothing new is reachable, and the connection closes with the call [C impl-5617, 2026-12-19]. Run `--lua-probe server/tests/save_data.lua` on a new game and on its save in a fresh run directory. Both pass, a separate new game starts without the key, the loaded save's SHA-256 is unchanged, and 4,000 calls (half failing) leave no handle or journal (about 18 s: each `SetValue` is its own disk commit); D24 tiny and standard PASS and equal to the server before [L impl-5617, 2026-12-19, x64 f3ecf56a4, `server/evidence/5617/`]. | `srv_lua.cpp` |
 | Engine Lua tables | `GameInfo.T` (rows by ID or Type; `T()`, `T("sql where")`, `T{col=val}` iterate in rowid order; booleans for `boolean` columns; `#GameInfo.T` = row count, needed by VP's `AssignStartingPlots.lua`, so each table is a userdata), `GameDefines` (Defines), `DB.Query`, `DB.CreateQuery`, `Locale` (since 2026-11-10, epic 1700: `Lookup`/`ConvertTextKey` with arguments over the real CvLocalization, whole numbers pushed as int, others as double, as the 32-bit host; `HasTextKey`, `ToUpper`/`ToLower`, `Length`, `Compare`, `ToNumber`, `GetCurrentLanguage`, `IsNilOrWhitespace`/`IsNilOrEmpty` [I: the EXE's own behaviour of these is not decompiled]; was: keys returned unchanged), `MapModData`, `Modding` (no mods; `GetActivatedModEntryPoints` returns an empty iterator), `Events`/`LuaEvents` (no-op) | `srv_lua.cpp` |
+| Standalone trade inspection | `UI.GetNumCurrentDeals(player)` counts current agreements. `UI.LoadCurrentDeal(player, index)` copies one (zero-based) into the deal created at boot. `UI.GetScratchDeal()` pushes that object through the DLL's Lua binding. Editing it leaves the agreement alone. Call ResetIterator before reading items. This partial Lua table is separate from the ICvUserInterface1 stub below [C, 2026-12-15]. Run `--lua-probe server/tests/current_deals.lua` on a new game and a save with active trades. New game: 0; Release-5.5-HUGE_0350: 66 views, each read, edited and read again [L impl-5617, 2026-12-19]. | `srv_main.cpp`, `srv_lua.cpp` |
 | `LoadFile(L, path)` | relative path (`Assets\Maps\Continents.lua`) or name, through the VFS **by file name first** (the highest-priority package's copy wins; the literal relative path only when the index has no such name; an absolute path as it is); runs the chunk in the thread. *Corrected 2026-11-13 (bug 0100, section 14); was: a relative path that existed under the game folder was taken literally before the name lookup, so the server ran the base game's `Assets\Maps\Communitu_79a.lua` where c5h runs VP's* | `srv_lua.cpp`, `srv_vfs.cpp` |
 | VFS | read-only index of the game folder: base `Assets` (rank -1) < DLC packages by their `.Civ5Pkg` `<Priority>`; inside a package the file found last in a case-insensitive walk wins (VP over CP, `UI` over `Mods`); `DLC\Expansion` (G&K) and `DLC\Tablet` left out. Same winners as the 32-bit host for every include of the map script (`server/evidence/1505/*/include-resolution.log`) [10.3] | `srv_vfs.cpp` |
 | `CallFunction`, `CallCFunction` | protected calls; errors logged to `Logs\Lua.log` with a stack trace and counted (a Lua error during map generation fails the run) | `srv_ifaces.cpp` |
@@ -248,7 +250,54 @@ the THROWAWAY team-2000 build `srv-fixes` (fork x64 e9d0c4837 + bug-fix cherry-p
   `--turns 0 --save-at-start`]: default 13 entries, no "VP Modpack"; `--dlc-exclude <DLC_SP_Maps>` 14, "VP Modpack"
   last (`evidence/0197/test-live.log`). Not checked in a front end (no instance place on 0197).
   (Replaced 2026-11-14: "default DLC_SP_Maps".)
-- **New-game mod list (issue 0303, 2026-11-14)** [C for the server, L for run_server]: the server itself still writes a
+- **New-game mod list, written by the server since ticket 5709 (fork PR #106, 2026-12-21)** [C, impl-5709, source of
+  `srv_main.cpp` `LoadConfig` and `srv_save.cpp` `SrvAddSaveMod` / `SrvBuildSaveHeader`]: `server.cfg` takes one
+  `save_mod=GUID|version|name` line per mod, in load order (UTF-8; repeated lines are kept, unlike every other key,
+  which keeps its last value). The GUID is exactly 36 characters, hex digits with dashes at 8, 13, 18 and 23 (upper or
+  lower case accepted and written as given); the version decimal digits only, non-empty, at most 4294967295; the name
+  is everything after the second `|` (it may hold `|`) and must not be empty. A bad line ends the server inside
+  `LoadConfig`, before any DLL is loaded: `invalid save_mod: expected GUID|version|name` on stderr, then the usage text,
+  exit 1. A new game's header lists those entries (none: an empty list, as before); a loaded game keeps its loaded
+  header's list, also an empty one. Remote mode: the player's saves are the EXE's, and the remote `server.cfg` has no
+`save_mod` lines (`write_remote_config`), so a remote server's own header, if any, lists none, as before [I].
+  `run_server.py` writes the descriptor's mods as these lines for a new game unless `--save-mods none` (and never with
+  `--load`). **Compatibility** [C]: a server built before 5709 puts `save_mod` into its key map (last line wins) and
+  never reads it, so it still writes an empty list; for that case `run_server.py` keeps 0303's fill below when
+  `server/tools/civ5save.py` is present (it is not exported), and prints `header mods: same` for a 5709 server (the
+  header is read, nothing written) or `set after the run: this server ignores save_mod (built before 5709)`. An old
+  `run_server.py` with a 5709 server writes no lines, the server writes an empty list and the old launcher fills it
+  after the run as before. The PR removed the fill; ticket 5709 kept it for the pinned layouts that testbed and
+  turn-time jobs run through the repository's launcher (their saves feed `tools/testbed/hostruns.py`, which reads the
+  header's mods for the x86 arm). Minor [C]: with `CIVBG_GUARD=1` and a failed guard, `LoadConfig` runs twice
+  (srv_main.cpp, the guard-failed path), which would list each mod twice; that path ends the process before any save,
+  as it already did for `lua_probe` lines.
+  Live [L, 2026-12-21 13:40-13:45 EST, impl-5709, GAP #54302]: the branch's VP64Server.exe (`73222712...`, build_server
+  release --no-proxy against the lock's pin 90095357a, 5876's release-pgo build_all), `C5_RELEASE=Release-5.5.1`,
+  `server/specs/continents-tiny-fixed-seed.json`: `test_save_mods.py` 17 tests OK, none skipped
+  (`server/evidence/5709/tests.log`): the new game's `s0.Civ5Save` lists `['d1b6328c-...', 152, '(1) Community
+  Patch']`, `['8411a7a8-...', 17, '(2) Vox Populi']` and run_server prints `header mods: same` (written by the server);
+  its load plays 0 -> 2 and the `--save-out` keeps both; `--save-mods none` lists none, and that save loaded with the
+  default launcher (no `save_mod` lines, as `--load` writes none) plays 0 -> 1 and its save still lists none; eight bad
+  lines (GUID 35 characters, a `g` digit, a dash replaced, empty version, `1a`, 4294967296, empty name, no second `|`),
+  each after one good line with version 4294967295, end the server with exit 1 and the line, no `server.log`.
+  The two mixes [L, 14:41-14:42 EST, `server/evidence/5709/gap-runs-2026-12-21.txt`]: the lock's release layout
+  VP64Server.exe (`818bca6b...`, built at main 764206abc, before 5709) with the branch's launcher: `server.cfg` has the
+  two `save_mod` lines, the server ignores them and the launcher prints `header mods: set after the run: this server
+  ignores save_mod (built before 5709)`; the header then lists both. The branch's server with main's launcher (git
+  archive of eeab00745): no `save_mod` lines, the server writes an empty list, the old launcher fills it (`header
+  mods: set`). Every run `result: passed`. The DLC list of these 5.5.1 headers is the 13 entries of 0197.
+  **The desktop game loads such a save with the mods kept** [L, 2026-12-21 14:46-14:52 EST, SLOT #54323, c5h-551-a: VP
+  5.5.1 as mods, EXE build 26577625, stock route (the copy's vp551-ia DLL, patch off), mods ticked cp,vp,eui by
+  `frontend.py prepare`]: the branch server's Tiny `t2.Civ5Save` (turn 2, `4ea7e6d8...`) loaded in about 2 min to the
+  load screen's Continue, no box at any point, in game at turn 2; `Modding.GetActivatedMods()` in game: CP v152, VP v17
+  and `(3a) VP - EUI Compatibility Files` v1. So the EXE did not turn off the active (3a) mod that the header does not
+  list; that mod is presumably one with AffectsSavedGames 0, which a header never lists [I] (the 32-bit game's own VP
+  saves list only CP and VP, as the descriptor's reference save shows). The CP-only 'Texture Load Error ...
+  DC45_WorkerPlanner.dds' box expected in question #54272 therefore did not come. First EXE check of a server-written
+  new-game save with mods (0303's was header-only, see below). Evidence `server/evidence/5709/acceptance.txt`,
+  `slot-2026-12-21.txt`; picture in the Visual Checks feed (5709, 14:50).
+- **New-game mod list (issue 0303, 2026-11-14)** [C for the server, L for run_server]: *(corrected 2026-12-21, ticket
+  5709: the next sentence is true of servers built before 5709 only; see the item above)* the server itself still writes a
   new game's mod list **empty** (`srv_save.cpp`, "a new game: the DLC rule below, no mods"; unchanged, no server
   rebuild). The real game with Vox Populi as mods, loading such a save, turns the mods off and aborts (0175,
   `release-driver.md` W5.11). **`run_server.py` fills it since 0303**: after the server ends, a new game's
@@ -271,7 +320,8 @@ the THROWAWAY team-2000 build `srv-fixes` (fork x64 e9d0c4837 + bug-fix cherry-p
   save loaded by the server (`--load`, native reader: pregame 12,648 B and body 12,272,765 B used up exactly) plays
   0 -> 2, `result: passed`, Lua errors 0, and its `--save-out` keeps the two mods (`evidence/0303/test-live.log`).
   **Not checked in a game instance** (the ticket had no instance place): whether the EXE with VP as mods now loads such
-  a save is [I] from 0175's cause; 0175's own run of its refsave fix is the first EXE check. Side observation [L, not
+  a save is [I] from 0175's cause; 0175's own run of its refsave fix is the first EXE check. *(2026-12-21, ticket 5709:
+  checked [L] for a server-written list on VP 5.5.1, see the item above.)* Side observation [L, not
   investigated]: the `none` and the default run of the same seeds wrote pregames equal and bodies of equal length
   (12,272,765 B) that differ from byte 5,835; so two direct-mode new games of one spec are not byte-identical saves.
 - **32-bit host loads a server save** [L]: Tiny Continents 30017/40017, x64 server to turn 5, `--save-out t5`
@@ -1879,6 +1929,230 @@ and the proxy's ice reload answers "ice GRID MISMATCH ... the grid differs from 
 written" (one per restart; 12 and 15 LOUD lines in F1's and F3's render.log). impl-5491's B launches (no 5491) at 16:20
 show the same 4 ice lines per launch. Not investigated here (outside the ticket); the server then keeps drawing the ice it
 has (D118 line in render.log). A follow-up candidate for the restart path of the live reload.
+*Also at a new game, 2026-12-20 [L] (ticket 5872, job 20261220-161242-616e, oldpc, 0.1b9h1's set):* a NEW GAME on a smaller map after a save of 180 x 94 in the same session (over the main menu) gives
+one "ice GRID MISMATCH ... the ice grid is 66 x 42, the request's map 180 x 94" (56 x 36 for the second new game) and two farm-decal lines (`../06-tooling-and-workflows/live-options.md` 6.12) under the load's
+screen, each time. Whether the player sees wrong ice or waves in that new game was not looked at; no ticket has this case yet.
+*The farm-decal lines (ticket 5919, 2026-12-21):* the order read from this job's `server.log` and the fix (the farm producer holds the new map's table until its field) are in `../05-graphics-composition/farm-fields-layout.md` 21; the ice line is not that ticket's.
+*The new-game case read (ticket 5888, 2026-12-20, impl-5888, account B; code at main 8c9c6e8a7; the 5872 job's logs
+`C:/c5-64bit-work/5872/live2/server.log` and `vpproxy.log`, 0.1b9h1's set + 4b929ecba).* Verdict: **a harmless line; the
+player sees no wrong ice from it** [C for the code path, L for the order of events in that job, and L by the picture check
+below].
+- *The live check [L, 2026-12-20 17:05-17:16 EST, account B, SLOT #53679 under DESK OVERRIDE #53678; c5h-551-b (VP 5.5.1
+  mods form, EXE 26577625) with the 0.1b9h2 installer laid; `server/evidence/5888/drv5888.sh`, `ice5888.lua`; data
+  `server/evidence/5888/live-20261220.txt`].* No big save is needed: session 1, a new Small Continents game (66 x 42; its
+  ice: 2 chunks, 130,396 triangles), then a NEW Tiny Pangaea game over the main menu (56 x 36) gave the same line:
+  "request 1 (server load seq 3, map 66 x 42, 392 ice plots): ice GRID MISMATCH (0 set, 0 cleared, Ice_Reload 0.0 ms) ...
+  the ice grid is 56 x 36, the request's map 66 x 42" (posted 5.3 s before, during the new map's script, "23 to flip"). The
+  Tiny map's ice tap mesh in that session: 1 chunk, VB 494,328 B, IB 590,298 B, 98,383 triangles. Session 2, a fresh EXE
+  with the Tiny game's save loaded first: the SAME mesh (1 chunk, 494,328 / 590,298 B, 98,383 triangles) and no GRID line.
+  Pictures of the same polar plot (28,33, chosen by the script, revealed in both): the same floes; mean absolute
+  difference over the ice band 2.73 of 255, 0.12 % of its pixels over 24 (water and cloud animation). So the condition is
+  only "a game of another size before a new game in the same EXE session", any sizes.
+- Which grid keeps the big size [C]: neither. The line is the proxy's (`proxy/src/proxy_livereload.cpp` `WriteIce`): "the ice
+  grid" is the EXE's ice object's W x H (Ice + 0x94 / + 0x98), already the NEW map's (66 x 42); "the request's map" is the
+  server's request (`vplr::Section::mapW/mapH`, from `IceWaves::onLoad` of the OLD load, seq 3, 180 x 94). The request is old,
+  not a grid.
+- Why an old request exists [C + L]: the server kept load 3's field until the new map's field came (268.0 s). At 258.565 s the
+  new game's map script started in the hosted DLL (`CreateLuaThread(Map Script)`); at 258.880 s load 3's ice follower posted
+  "710 ice plots, 112 to flip" (map B: 778, 186). The DLL's `GameplayFeatureChanged` for the NEW map's plots goes through
+  `srv_remote_objects.cpp` -> `SrvRemoteFeed::OnFeatureChanged` -> `SrvFeed::UpdatePlot(new map's plot index)`, which writes
+  into whatever table is current: still load 3's 180 x 94 table until the new snapshot at `SetupGraphical` (264.356 s,
+  `srv_feed.cpp` `UpdatePlot`: only `index < t.size()` is checked). So load 3's table took the new map's features at the new
+  map's indices [C path; I that the map script's feature calls are what fired, from the timing; the decal set of load 3 also
+  re-baked tiles at 258.9 s]. The proxy serves a request only on an InGame frame (`ReloadFrame`, the bridge's
+  `LocalMachineAppUpdate`), so it waited through the load screen and was served on the new game's first frame (264.618 s).
+- What the proxy did [C, L]: `Serve` probes `Ice_Reload` without calling it, then `WriteIce` compares W x H FIRST and returns
+  `kGridMismatch` before any byte of the grid is read or written; `Ice_Reload` is called only on `kOk`. The log says it: "0 set,
+  0 cleared, Ice_Reload 0.0 ms". The EXE's ice for the new map is the one its own CreateTerrain built from the new map.
+- What the server did after [C, L]: `IceWaves::answered` keeps `m_exeIce` (0 + 0 != 112 flips) and sets `m_iceFailed` for
+  load 3 only (LOUD line at 265.142 s); load 6's `IceWavesLoad` (268.08 s) runs `onLoad`, which clears `m_iceFailed`,
+  `m_inFlight` and the request, and the link's `m_posted` was already 0 after `poll`. So ice following is NOT switched off in
+  the new game. The ice the server draws is a copy of the EXE's own mesh (the ice tap, `../05-graphics-composition/polar-ice.md`
+  9): "ice: generation 2 (load 6) applied: 2 chunks, 126246 triangles" at 267.05 s (map B: 1 chunk, 93,058), a new mesh for
+  the new map; the big save's mesh was byte-for-byte the same size at each of its loads (2,352,088 B, 212,540 triangles).
+- Edge cases [C]: had the answer come after the new load's `IceWavesLoad`, `answered` returns an empty line (not in flight),
+  and a new post in between is refused once with "a request is unanswered" (LOUD) until the answer is taken: still nothing
+  written. Restart Game (same W x H, 22.7 above) passes the size check and is stopped by the flip count ("differs in 247-267
+  plots"): a stale request writes only if the proxy's count of differing plots equals the server's expected count by chance
+  [I: same root, the new map's feature messages in the old table at the same indices; not proven live].
+- Fix (design only, none built; for the MC; BUILT 2026-12-20 by ticket 5891 as the root fix, next paragraph): the root is the feed, not the ice: plot messages of a new game reach the
+  previous game's table between the new game's start and its snapshot. Proposal: the feed marks its table stale when a new
+  game's map generation begins (the server sees `ICvGame1::Init` / the map script's `CreateLuaThread`), and `UpdatePlot`
+  then counts and drops (or keeps in `g_pending` as before a first table) every write until the next snapshot. That removes
+  the stale ice request, the 22.7 Restart Game ice and terrain-window lines (same path, [I]) and load 3's decal re-bakes under
+  the load screen. Estimate 3-4 h with a feed test (a write between the stale mark and the snapshot does not change the
+  table) and one live new-game pair. Smaller alternative (cosmetic, 1 h): the proxy answers a W x H mismatch with a new plain
+  result "another map's grid" and the server logs it without LOUD when a newer table is already in the feed; it keeps the
+  root.
+
+*The fix: the feed's stale mark (ticket 5891, 2026-12-20, impl-5891, account B; MC YES #53851 and #53858; branch
+task-5891).*
+- *Root [C, DLL at the pin's source b44ba16e5, server at main ffdde0559].* `CvGame::init` (CvGame.cpp 193) runs `InitMap`
+  (583-593: `CvMap::init`, then `CvMapGenerator::GenerateRandomMap`, the map script, or the World Builder map) INSIDE the
+  one EXE call `ICvGame1::Init`. Its `GameplayFeatureChanged` (only from `CvPlot::setFeatureType`, CvPlot.cpp 7710) and
+  `GameplayPlotStateChange` notifications reach `SrvFeed::UpdatePlot`, which wrote into the published table whenever
+  `index < size` (only an empty table kept layout in the pending set). Those writes marked `changedPlots`; the render host
+  passed them to `Scene::liveTerrainStep` (srv_liveterrain_scene.cpp 519-526) while it still held the previous load, so
+  `IceWavesPoll` posted a request of the previous game's W x H (another size: GRID MISMATCH; the same size, Restart Game:
+  the flip count) and `m_live->onTable` built a window under the load screen (the BadLayout refusals above: the same
+  step, [I] until the live run below). Also [C]: on a same-size snapshot `BeginSnapshot` carried the previous game's
+  layout fields (routes have no getter) into the new table. A save load (`ICvGame1::Read`) restores plots raw (CvPlot's
+  serializer reads `m_eFeatureType`, CvPlot.cpp 14019): no feature write and no ice request from a load; layout
+  (`ICvMap1::UpdateLayout`) and fog (`GameplayFOWChanged`, only while graphics are initialised) writes may still come
+  before the load's snapshot [I: when the EXE calls them is not read].
+- *What changed [C].* `SrvFeed::MarkTableStale()` / `TableStale()` (srv_feed.cpp, srv_feed_server.h): from a mark until a
+  snapshot that BEGAN after it ends, `UpdatePlot` outside a snapshot acts as before a first table (layout fields kept per
+  index and applied by `EndSnapshot`; getter fields dropped, counted `Counters2::staleDropped`; no record and no
+  `changedPlots` change), `SetPlot` outside a snapshot is dropped, and `BeginSnapshot` carries nothing over
+  (`staleCarrySkipped`); a mark during a snapshot keeps the table stale for the next one. `SrvRemoteFeed::OnNewGame(what)`
+  marks it and logs "feed: a new game or a load begins at ICvGame1::Init|Read: the W x H plot table is the previous game's
+  and is marked stale ..."; called by a new hand-written `ServerHook_ICvGame2_Init` (srv_remote_main.cpp; no wire or
+  catalogue change) and at the start of the existing `ServerHook_ICvGame2_Read` (srv_remote_savevariant.cpp).
+  `AtLeaveUpdateBody` takes a snapshot while `TableStale()`, so a game whose load snapshot never came (no active team, a
+  failed grid read, `feed_load_snapshot=0`) gets one at its first Update, ONE per mark; with no Update (menu, a failed
+  Init or Read) nothing writes plots and the readers keep the last published table; the next mark simply marks again.
+  The snapshot that ends a mark logs "feed: the new game's snapshot (W x H, under the load screen | at an Update) ends the
+  stale mark: cleared; since the start N marks, ... getter writes dropped, ... layout writes kept for it, ... applied".
+- *Offline [L, 2026-12-20 22:00-22:05 EST, GAP START #53886 / END #53891 under DESK OVERRIDE #53880,
+  `server/evidence/5891/gap5891.sh`, outputs `C:/c5-64bit-work/5891/b/`].* `run_feed_test.py --asan`: 348 checks (351 with
+  --no-winsqlite3), ASan clean; its new failing-first arm (`-DFEED_STALE_TODAY`: the mark a no-op, the code before 5891)
+  fails exactly 16 checks, all in `TestStaleMark` ([5891]: the new map's ice reaches the old table, its layout too, the old
+  game's layout is carried into a same-grid snapshot, a mark during a snapshot, two marks). `run_remote_feed_test.py
+  --asan`: 442 checks, ASan clean; arm fails 11, all in `TestNewGameMark` (the stand-in game: a feature write after the
+  mark leaves the table; the first Update snapshots on the same turn and grid; three more Updates do not; a mark whose
+  grid cannot be read is kept until an Update can read it; the load's snapshot under the load screen ends it).
+  `run_ui_record_test.py`, `run_rt_ring_test.py` OK. VP64Server.exe for the live swap: 0.1b9h2's cut `51ff1e4a6` + the
+  branch's `server/src` diff against `src-cd49e5a20` (fingerprint 965bd0ba = the pin) and 0.1b9h2's release-pgo deps,
+  `--no-proxy --jobs 4`, 158 s, sha256 f9c0eacc63bd9c0b...; its generated dispatch calls `ServerHook_ICvGame2_Init`.
+- *Live [L, 2026-12-20 22:12-22:24 EST, SLOT START #53909 / END #53913 under DESK OVERRIDE #53906; c5h-551-a on C: (VP 5.5.1
+  mods form, EXE 26577625), the 0.1b9h2 installer laid and the branch's VP64Server.exe f9c0eacc swapped in by SHA-256;
+  `server/evidence/5891/slot5891.sh` with `drv5891.sh`; logs `C:/c5-64bit-work/5891/run/inst-c5h-551-a/logs-s1`, `logs-s2`;
+  record `server/evidence/5891/live-20261220.txt`].* Session 1: a new Small Continents game (66 x 42), then a NEW Tiny
+  Pangaea game over the menu (56 x 36): **0 GRID MISMATCH, 0 LOUD** (5888's same sequence on 0.1b9h2: 1); the mark at
+  Init held "1045 getter writes dropped" until the Tiny snapshot. Session 2 (fresh EXE): the Tiny save's ice mesh equals
+  session 1's last (1 chunk, VB 493,880 B, IB 584,538 B, 97,423 triangles); the Small save loaded over the menu (another
+  size), then again (the same size): 0 GRID, 0 LOUD, and its mesh equals session 1's Small (2 chunks, 126,369 triangles).
+  Every save load: the Read mark ended by the load's snapshot with **0 getter and 0 layout writes** between them, so a
+  load makes no stale write today [L] (the Read mark is harmless, kept as a guard). Marks = ends in both sessions (3, 3).
+  No BadLayout line, also after Restart Game (22.7's 2026-12-11 runs had one per restart).
+- *Restart Game still gives ONE GRID MISMATCH [L, same run]: a second window, not the map script.* At Restart Game (the
+  same 56 x 36, another map) the mark held the map script's writes (158.378-163.918 s, 1524 dropped), but the new game's
+  LOAD snapshot is published at SetupGraphical(63) (163.918 s) while the EXE hands over the new field only at 167.130 s
+  (load seq 8). Between them `Scene::liveTerrainStep` still holds load seq 6 (the old map); a table of the same size fits
+  it (`tableFits`), so the new game's table is taken as a live change of the old load: "request posted: ice (273 ice
+  plots, 92 to flip ...)" at 163.939 s, answered against the new map's grid at 163.962 s ("the grid differs from the
+  request in 63 plots, the server expected 92: nothing written", LOUD in render.log and the proxy's log), plus plain
+  "change 4/5: wait for reload: TooLarge" lines of live terrain. Another size never fits, so only same-size new games
+  (Restart Game; Tiny then Tiny) and [I] a same-size load of ANOTHER map meet it. The fix for it (the scene holds a table
+  from a load snapshot newer than its field's baseline until the next field load) is ticket 5895 (p3, MC #53926, 2026-12-20; BUILT 2026-12-21 and proven live, next paragraph); 5891 merged with this item written as FAILED by its judge.
+
+*The second window closed: the load snapshot's hold (ticket 5895, 2026-12-20/21, impl-5895, account B; MC-B #53915 design;
+branch task-5895).*
+- *What changed [C].* The feed publishes, in the same lock acquisition as the table, the generation of the newest snapshot
+  taken under the load screen: `SrvFeed::MarkLoadSnapshot()` (the remote feed calls it in `AtLeaveUpdateBody` only when
+  `bAtLoad`, just before `EndSnapshot`) and `SrvFeed::LoadSnapshotGen()` (srv_feed.h; 0 before the first). An Update's,
+  an overflow's or a turn-jump's snapshot does not move it. `Scene::liveTerrainStep` now asks
+  `liveterrain::PlanLiveStep` (new header `server/src/render/srv_liveterrain_scene.h`, header only) which steps run:
+  each field load (step 2) takes the load snapshot generation in force as its baseline (`LoadSnapshotHold::onFieldLoad`);
+  while the feed's generation differs from it, the poll holds step 3 (`onTable`) and passes `tableFits = false` to
+  `IceWavesPoll`, which still takes an answer to an earlier request but posts none; the next field load ends the hold.
+  Lines: "live terrain: load seq N: the feed published a load snapshot (generation G, table generation T, W x H) newer
+  than this field's (B): ... wait for its field (ticket 5895)" once per hold, and "the field of the load snapshot the
+  scene waited for (generation G; the previous field's B): ... N polls held (ticket 5895)" at its end. The generation is
+  read after the residency's table, so a table of a newer load snapshot is never taken without it. The hold's state is
+  kept per scene in srv_liveterrain_scene.cpp (as `IceWavesHolds`), so srv_render_scene.h is unchanged.
+- *Why only a load's snapshot [I, from the code and the live order].* A hold ends only at a field load, so a snapshot
+  that came after its own load's field would hold live terrain for the rest of that game (corrected 2026-12-21 by 5898,
+  next paragraph: a hold now also ends at a 120 s bound; was "ends only at a field load"). Every load snapshot seen live
+  (5891's 6 loads, 5895's 14) came 1.9-3.2 s BEFORE its field. A load whose snapshot is not taken under the load screen
+  (no active team, no grid, `feed_load_snapshot=0`: the first Update takes it, 22.7's 5891 paragraph) moves nothing and is
+  not held: there the field load can still take the previous game's same-size table as its baseline and the Update's
+  snapshot is a step-3 change, as before 5895 (not met live; the test's "no load snapshot" case pins that behaviour).
+- *Offline [L, 2026-12-20 23:49-23:55 EST, GAP START #53987 / END #53990 under DESK OVERRIDE #53979,
+  `server/evidence/5895/gap5895.sh`, outputs `C:/c5-64bit-work/5895/b/`].* New
+  `server/tests/render/liveterrain/scenehold/run_scenehold_test.py --asan` (the plan on the real srv_feed.cpp, driven as
+  the remote feed and the render host drive it: 5891's Restart Game, a same-size save load, another size, two load
+  snapshots before one field, an overflow snapshot, a load without a load snapshot): 28 checks, ASan clean; its two
+  failing-first arms, each the code before 5895 in one place: `-DLIVE_HOLD_TODAY` (the scene never holds) fails 7 checks
+  and `-DFEED_LOADGEN_TODAY` (the feed records no load snapshot) 9, all of them [5895]. `run_remote_feed_test.py --asan`:
+  445 checks (3 new [5895]: an Update's snapshot is not a load's; the load's snapshot under the load screen publishes its
+  generation with its table; the first Update's re-read is no snapshot); `run_feed_test.py --asan` 348/351, `run_ui_record_test.py`,
+  `run_rt_ring_test.py` OK; 5891's arms unchanged (16 and 11 FAIL lines, all [5891]). VP64Server.exe for the live swap:
+  0.1b9h2's cut `51ff1e4a6` + 5891's server/src diff + the branch's (patch -F3: the cut's liveTerrainStep lacks 5850's
+  lines beside the change, the result read by hand), 0.1b9h2's release-pgo deps, `--no-proxy --jobs 4`, 142 s, sha256
+  b1551513f5defbcd...; main's arm: 5891's f9c0eacc (main's server/src since 5891).
+- *Live, failing-first on main's server [L, 2026-12-20 23:56 - 2026-12-21 00:10 EST, SLOT START #53991 / END #53992 under
+  DESK OVERRIDE #53980; c5h-551-a on C: (VP 5.5.1 mods form, EXE 26577625), the 0.1b9h2 installer laid, f9c0eacc swapped
+  in by SHA-256; `server/evidence/5895/slot5895.sh` pass m with `drv5895.sh` and the window reader `win5895.py`; logs
+  `C:/c5-64bit-work/5895/run/inst-c5h-551-a/logs-m-s1..s3`; record `server/evidence/5895/live-20261221.txt`].* Three Tiny
+  Pangaea maps (56 x 36; map seeds A 75084053, B 75156034, C 75223666). Session 1: new game A, then a NEW Tiny game B
+  over the menu (Tiny then Tiny): "request posted: ice (256 ice plots, 76 to flip)" 22 ms after B's load snapshot, GRID
+  MISMATCH "differs in 67 plots, the server expected 76", B's field 3.2 s later; Restart Game to C: the same (254, 93 to
+  flip; 63 plots differ). Session 2 (fresh EXE): C loaded first, then A and B over the menu: each same-size load of
+  ANOTHER map met the window too (the [I] above now [L]): 1 request and 1 GRID MISMATCH each. 4 stale requests, 4 GRID
+  MISMATCH, 4 LOUD lines in all, every one inside a window; session 3 (B loaded fresh): none. The proxy refused each by
+  its plot count, so the ice of each map still equalled its fresh load (A 93,532, B 91,994, C 94,445 triangles, 1 chunk).
+- *Live, the fix [L, 2026-12-21 00:27-00:42 EST, SLOT START #53998 / END #54002 under DESK OVERRIDE #53995; the same copy
+  and steps, the branch's b1551513 swapped in (pass f); logs `C:/c5-64bit-work/5895/run-f/inst-c5h-551-a/logs-f-s1..s3`;
+  the same record].* Every same-size window held: Tiny then Tiny ("the feed published a load snapshot (generation 2, table
+  generation 2, 56x36) newer than this field's (1)" 22 ms after the snapshot; its field 3.1 s later ended it, 426 polls
+  held), Restart Game (861 polls), and both same-size loads of another map over the menu: 4 holds begun, 4 ended, **0 ice
+  requests in any window, 0 GRID MISMATCH** in server.log, render.log and vpproxy.log, and the ice of each map equal to its
+  fresh load (A 99,429, B 92,365, C 96,671 triangles, 1 chunk). The first load of each session was not held (no field
+  before it). Two LOUD lines, both the models tap's R3 detector (ticket 0789: "drew 6 instance(s) the drawn tap should have
+  held") in one map, unrelated. The pass m run's first try ended after pass m by a fault of the script's reader (fixed;
+  END #53992), so pass f ran in its own SLOT.
+- *Not proven live:* a live terrain change or ice request AFTER a held load's field (no session changed terrain; the
+  offline test's "B in play" case covers step 3 after the hold), and the snapshot-after-field order (never seen).
+
+*The hold's bound (ticket 5898, 2026-12-21, impl-5898, account B; branch task-5898).*
+- *What changed [C].* `LoadSnapshotHold::hold` (server/src/render/srv_liveterrain_scene.h) takes the poll's monotonic
+  clock (`LiveStepIn::nowMs`, `std::chrono::steady_clock` in ms, set in `liveTerrainStep`) and ends a hold when it has
+  waited `kLoadSnapshotHoldBoundMs` = **120,000 ms** for a field since the first poll that saw its load snapshot (a newer
+  load snapshot under the same screen starts the count again; a clock that goes back never ends a hold). At the bound the
+  held snapshot becomes the field's baseline, `LiveStepPlan::holdBoundEnded` is set, and the same poll runs step 3 on its
+  table and the ice/waves request (`iceTableFits`). One LOUD line per such end: "LOUD: live terrain: load seq N: the load
+  snapshot the scene held for (generation G, table generation T, W x H; the field's B) had no field of its own after M ms
+  (P polls held; the bound 120000 ms): taken as this field's own (a load snapshot after its field?); live changes and the
+  ice/waves requests follow it again (ticket 5898)". The other end, the next field load, is unchanged and asked first.
+- *Why 120 s, and why it cannot end a real hold early [L figures, I conclusion].* `PlanLiveStep` takes a new field load
+  (step 2) before it asks the hold, so the bound is reached only on a poll at which no field has come for 120 s since
+  the load snapshot. Measured snapshot-to-field gaps: 1.9-3.2 s in all 20 Tiny loads (5891's 6, 5895's 14; workstation),
+  3.6 s for 5888's 66 x 42 new game on oldpc (264.356 -> 268.0 s, the paragraph on 5888's read above). No Huge gap is
+  measured, but its upper limit is: on Huge the load snapshot comes 32.2-36.7 s before the load screen's dismissal
+  (research/05-graphics-composition/terrain-surface-verification.md 14.4, ticket 0529 R2) and the field is handed over under the load
+  screen, so before it. 120 s is 37x the longest measured gap and 3.3x the Huge limit; scaling that limit by plots to a
+  180 x 94 map (1.65x Huge's) gives about 61 s [I]. A polls bound was not taken: the poll rate follows the frame rate
+  (426 polls in 3.1 s in 5895's pass f, fewer when the window is hidden or capped).
+- *A real load slower than 120 s (a Huge or larger map on a slow machine, a stalled disk) [I from the code and 5895's
+  pass m, which is that behaviour on main].* The hold ends by the bound with its one LOUD line, and for the rest of that
+  load screen the scene behaves as before 5895: step 3 takes the new game's table as a change of the old field (in
+  pass m: plain "wait for reload: TooLarge" lines of live terrain, nothing drawn) and `IceWavesPoll` posts one ice request
+  of the old map; the proxy serves it only on an InGame frame, compares it with the EXE's new grid and refuses it with
+  GRID MISMATCH (its own LOUD line in render.log and vpproxy.log), writing nothing, so the EXE's ice stays its own. No
+  freeze and no crash: nothing waits on the hold, and the poll goes on every frame. The field load then resets the hold
+  and the live state as in every load. Only a map of another size cannot meet even that (its table never fits the old
+  field). The cost of the bound in the case it guards: live changes and ice requests of that load start up to 120 s
+  late, none lost (step 3 then takes the whole table, its generation differs).
+- *What the bound does not fix [I].* In the snapshot-after-field order of a same-size load the field load takes the
+  previous game's table (the only one there) as its live baseline, so after the bound step 3 sees the new game's whole
+  table as a change of that baseline (the 5891/5895 window's "wait for reload" result, now after 120 s instead of never).
+  Another size cannot meet it: the field load waits for a table of its size, which is the new load snapshot, and takes
+  it as its baseline (no hold). Never seen live; if the LOUD line ever appears, that order is real and needs its own fix.
+- *Offline [L, 2026-12-21, workstation, impl-5898; no desk place: 11 s].* `run_scenehold_test.py --asan --out
+  C:/c5-64bit-work/5898/t-hold`: **52 checks** (5895's 28 unchanged, 24 new), ASan clean. New cases: "snapshot after its
+  field [5898]" (a same-size load whose field comes first: held, 1 ms short of the bound still held, at the bound the hold
+  ends with one LOUD line and step 3 takes the table in the same poll; ten minutes later no second line; the next load's
+  snapshot is held and ended by its field as before) and "bound, real hold" (held at 3.2 s and 1 ms short of the bound;
+  its field at the bound itself wins, 0 bound ends), "bound, a newer load snapshot starts it again [5898]", "bound, a
+  clock that goes back". New failing-first arm `-DLIVE_HOLD_UNBOUNDED` (the hold of 5895 without the bound, main's
+  behaviour; main's header has no clock input, so the arm stands for it): exit 1, **10 FAIL lines, all [5898]**. 5895's
+  arms unchanged: `-DLIVE_HOLD_TODAY` 7 and `-DFEED_LOADGEN_TODAY` 9 FAIL lines, all [5895] (5898's cases are left out of
+  those builds: they need the hold). The scene unit `srv_liveterrain_scene.cpp`: a syntax-only clang-cl compile with the
+  server's render flags (`/W3 /WX /std:c++14`, release and debug) passes; no VP64Server.exe was built (a desk place) and
+  no live run was made: 5895's live cases are met offline by 5895's checks, unchanged, and a live run cannot show the
+  bound (the order it guards was never seen in 20 loads).
+
 
 **Three failed timing tries, 2026-12-11 13:48-15:27 EST [L], lessons for the next Restart Game series.**
 - The game rewrites `WindowResX/Y` in the copy's `GraphicsSettingsDX11.ini` at launch when the window does not fit:
@@ -2020,3 +2294,231 @@ of a crossing, about 0.2 s of a Huge map's 7 M crossings [I]. The comparison wit
 sessions (5491's A, 2.978 us, against this B, 2.913: the same build, another hour and copy state) [indication].
 Not verified: the UI's open-phase calls timed live (PhaseWord's only effect); the flat call's behaviour for a C++
 exception thrown by a DLL function (its probe did not throw; moot after the drop).
+
+## 23. Direct mode: games held and closed by Lua, and a time limit per turn (ticket 5710, fork PR #107, 2026-12-21, account B)
+
+[C, source of `server/src/srv_main.cpp` and `server/run_server.py` on this branch.] The keys are read by the direct mode
+only; the proxy writes none of them, and without them a run is as before.
+
+- **Keys.** `managed_shutdown=1` calls the global Lua function `StandalonePoll(gameOver)` (defined by a `lua_probe`) on
+  the main thread between two Updates; the core thread waits meanwhile. `start_paused=1` implies it and leaves the game paused
+  (`SetPausePlayer(active player)`) after autoplay is armed. While the poll returns true or `ICvGame1::IsPaused()` is true,
+  no Update runs and the next poll comes after about 10 ms. `run_server.py`: `--managed-shutdown`, `--start-paused`.
+- **Close.** In managed mode `Events.UserRequestClose()` ends the run at the next Update boundary: `result: closed`, exit 0,
+  summary and `--save-out` written. Each `Events` entry has its own metatable (`srv_lua.cpp` `noOpEventTable`), so no
+  other event is touched. Idle Updates do not run in managed mode, also at the turn limit.
+- **Victory.** After the Update that ended the game (section on bug 0094) a managed run polls with `gameOver` true until
+  the close. No Update runs then.
+- **`turn_timeout_seconds`** replaces `max_updates_per_turn` (0: no limit at all; not given: the Update count as before). The held
+  time does not count; it is checked between Updates, so an Update that never returns is not caught.
+- **Changed here against the PR:** a paused game without a `StandalonePoll` (e.g. the probe file has an error, which is only
+  reported) could never be resumed and waited for ever: it now fails at once (exit 2). After a victory without one the run
+  ends as an ordinary one.
+- **Error paths.** An error in the poll: exit 2, no final save. A pause that a controller never lifts: only the launcher's
+  `--timeout` ends it (default 7200 s); a server started by hand waits for ever. `turn-times.tsv` includes the held time.
+- **`--load` inside `--run`** (a fault of ours, found here): `run_server.py` empties `--run` at every start, so it deleted
+  the save before the server read it. It now refuses that before anything is deleted (resolved paths, letter case ignored).
+- **Live** [L, 2026-12-21 18:44-18:49 EST, impl-5710, GAP #54717, workstation; VP64Server.exe `29615644...` built from the tree of af13e136d, the
+  lock's DLL `0aed11ea...` (pin 90095357a), Release-5.5.1 data, Tiny Continents 30017/40017]: `test_managed.py` 12 OK (held before
+  the first turn, resumed, closed on turn 1; a victory inside an Update on turn 2, then 50 polls without an Update or a changed
+  unit; a hold of 6.3 s under a 3 s limit goes on; a stopped turn ends at the limit; the error paths above), `test_save_mods.py`
+  17 OK. **Ordinary runs unchanged:** the pinned server (`818bca6b...`) with main's launcher against this pair, turns 0 to 30: the
+  same Updates per turn, 5,056 statistics rows identical, the same `final-summary.txt` and save body; a stopped turn ends after
+  2,015 Updates with both. **Holds change nothing:** a game held at 6 of every 7 polls equals the one that ran through, in the same
+  ways. A pause nobody lifts: `--timeout 45` ended the server. Not run: a large map, the 43-civ DLL.
+- **Two runs of one game never write the same save bytes** [L, the four pairs above]: the body holds two random GUIDs, 36
+  characters before the embedded database and 16 bytes behind it. `server/evidence/5710/cmp_runs.py` compares without them.
+  Evidence: `server/evidence/5710/acceptance.txt`, `runs-2026-12-21.txt`.
+
+## 24. Direct mode: rotating autosaves (ticket 5711, fork PR #108, 2026-12-21, account B)
+
+- **Keys** [C, `srv_main.cpp` `Autosaves`]: `autosave_dir` turns it on; `autosave_prefix` (AutoSave), `autosave_interval` (1; 0: victory
+  only), `autosave_keep` (5), `autosave_victory` (1). `run_server.py`: `--autosave-dir`, `-prefix`, `-interval`, `-keep`,
+  `--no-autosave-victory`. The proxy writes none of them.
+- **Slot** = `(turn / interval - 1) % keep + 1`, so a loaded game goes on in the same ring. The save is made between two Updates, right after
+  the turn changed. The end of the game goes to `<prefix>-Victory.Civ5Save` and leaves the slots alone.
+- **A failed write** is a warning in `server-report.txt` and the game goes on (read-only slot, open slot). A bad folder ends the run
+  before the first Update. `Civ5WriteFile` writes a temporary file and renames it: killed three times in the middle of a write, the
+  slot was the complete older save each time [L].
+- **Two games with one prefix** in one folder overwrite each other's slots; no slot was torn [L]. Each game needs its own prefix.
+- **Saving does not change the game** [L; Tiny T0-30, Huge T400-406]: Updates, statistics and save body the same, but for one byte: offset 200
+  of the body, `CvGame::m_bSavedOnce`. A game resumed from a slot has all the statistics rows of the uninterrupted one; the order
+  of rows and the limits of a `--save-out` save are in [save-determinism.md](save-determinism.md).
+- **The last turn's slot:** when the target turn begins the autoplay is already 0 and player 0 a human again, so a save of that turn should
+  part from an uninterrupted game as a `--save-out` save does. Earlier slots do not. `--save-continuable` mends both [L, 5914, 2026-12-22].
+- **Ours on top:** `run_server.py` refuses an `--autosave-dir` inside `--run`, which every start empties.
+- Not tried: a power cut, a full disk. Evidence: `server/evidence/5711/acceptance.txt`, `runs-2026-12-21.txt`.
+
+## 25. The ends of the server process and server.log's last lines (ticket 6016, 2026-12-23, account B)
+
+Since ticket 5054 a log line is queued and one writer thread writes it. Whoever ends the process has to wait for that thread, or the last lines
+are lost. `srvrender::LogSync(ms)` is that wait: bounded, none without a writer, on the crash path or on the writer's own thread.
+
+- **The loss** [L, 2026-12-23 09:59-10:12 EST, workstation]: `FailClosed` (`srv_guard.cpp`, exit 0xC5F00033) queued its line and ended the process at once. The line
+  was in server.log in 0 of 40 ends of the unit, and with the released `VP64Server.exe` (layout `x64-90095357-p764206a-pgo`) in 1 of 9 headless and 0 of 9 remote ends.
+  It always reached stderr and the guard's own log (`%TEMP%\civbg_guard_<pid>_*.log`).
+- **The mend**: `GuardLogSink` (`srv_main.cpp`) calls `LogSync(2000)` after its line. `FailClosed` is the only caller of that sink. The call is not in `srv_guard.cpp`
+  because three test programs link that file without the log writer.
+- **With the mend** [L, 2026-12-23 10:33 EST, `VP64Server.exe` `af5d94f6...` of 197f516fc, pin 90095357a]: the line is there in 20 of 20 headless and 20 of 20 remote ends, each
+  with 0xC5F00033. The remote runs start the server directly, without the proxy or a game: the end comes while it loads lua_dll, before the attach.
+- **Where FailClosed is reached from** [C]: one call, in `EnsureThreadHooked`, from two places. Each was run in the unit [L]:
+
+| Reached from | Waiting there |
+|---|---|
+| `NtUserCreateWindowEx`'s detour, any thread that makes a window | safe: the window does not exist yet; the line is there |
+| the same inside a DllMain (loader's lock held) | safe: the writer already runs and needs no loader lock; the line is there |
+| the same inside an exception filter, writer running | safe; the line is there |
+| the same after `LogFlushForCrash` | no wait: lines are written at once; the line is there |
+| the same with a lock the writer needs (stdout's) | ends after 2 s, line lost |
+| the same with a writer that hangs (disk) or is dead | ends after 2 s, line lost |
+| the same on the writer's own thread (it makes no window) | no wait, line lost |
+| the guard's watchdog thread | safe; the line is there. The window it found exists already and stays up to 2 s longer when the disk hangs [C] |
+| two threads at once | the second waits for `g_csHooked`, held until the end; the line is there |
+
+- **Limits** [C]: a full queue (4,096 lines) drops the line before the wait begins. During the 2 s another thread can end the process first, with its own code.
+  A thread that faulted while it held the queue's lock would hang in `SrvLog` itself, before the wait: as before this ticket.
+- Test: `python -I server/tests/failclosed/test_failclosed.py --out <dir> --bin <bin>`; `--count` only counts. Evidence: `server/evidence/6016/`.
+
+**The other ends of the process** (read in the source [C], not run, nothing changed):
+
+| End | server.log's queue |
+|---|---|
+| guard not installed (`srv_main.cpp`, two places) | no loss: before the writer starts (the first even before server.log exists: stderr and guard log only) |
+| direct mode's normal end; `ReportAndExit`; kRt_Shutdown's exit (`srv_remote_main.cpp`) | no loss: `LogShutdown(5000)` |
+| an exception while the report is written (`Unhandled`) | no loss: the crash path writes at once |
+| the DLL's failed check (0xC000001D), remote mode | no loss: `LogSync(2000)` in `srv_dll_fatal.cpp` |
+| the DLL refuses a save | no loss since 5997 |
+| **any other unhandled exception once the DLL is loaded** (an access violation on a service thread) | the DLL's `CustomFilter` has replaced `Unhandled` ([error-report-exe-crash.md](error-report-exe-crash.md) 9.1) and never calls the log. *Corrected 2026-12-23 (6028, run):* the lines were kept in 9 of 9 planted crashes; they are lost when the log writer is held up at that moment (section 26). Before: "can lose the queue", read in the source only |
+| **the C runtime's fail-fast** (invalid parameter, pure call, heap corruption, `abort`) | **lost the queue** until 6034 (section 28; heap corruption still does): no filter runs and the server set no handler of its own *Counted 2026-12-23 (6041's place, for 6034), 1,000 lines queued:* lines missing in 5 of 9 ends by an invalid parameter (8 to 62 lines), 3 of 9 by a pure call (2 to 296), 0 of 9 by `abort` |
+| a fatal owner check of the frame jobs (`srv_frame_jobs.cpp` `Loud`, `srv_render_scene.cpp`) | can lose lines, its own is on stderr; only with a TEST key |
+| ended from outside (the proxy, a job object, a launcher's `stop`) | loses what is queued; nothing in the server can help |
+
+## 26. A real crash after the DLL is loaded: server.log's last lines (ticket 6028, 2026-12-23, account B)
+
+**In an ordinary crash the last lines are not lost** [L, 2026-12-23 11:44-11:48 EST, workstation, headless, the released `VP64Server.exe` 14ccb12a... and DLL 7b751bf3...
+of the layout `x64-19783300-p6a15bb9-pgo`; its log code is main's, only 6016's `GuardLogSink` came later]. `CustomFilter` does replace the server's filter and never calls the log, as section 25 read, but the
+writer thread is woken by the first queued line and goes on running while that filter works.
+
+| Planted crash, on a thread of its own | Lines queued just before | In server.log | The DLL's report |
+|---|---|---|---|
+| access violation, 3 crashes | 1, 1, 3,000 | all, 3 of 3 | crashes.log and minidump |
+| the same without a minidump (`VP_CRASH_MINIDUMPS=0`), 2 crashes | 1, 3,000 | all, 2 of 2 | crashes.log |
+| C++ throw nobody catches, 2 crashes | 1, 3,000 | all, 2 of 2 | crashes.log and minidump |
+| stack overflow, 2 crashes | 1, 3,000 | all, 2 of 2 | **none at all**, exit 0xC0000005 |
+| access violation while the writer is held up, 1 crash | 500 | **50 of 500** | crashes.log and minidump |
+
+- **When lines are lost:** only when the writer is held up at the crash. In the last row its stdout was a pipe that nobody read any more. A disk that stalls holds the same thread (5054 measured
+  stalls of seconds), but a stalled disk was not run. Under the proxy the server writes no stdout (0417).
+- **Stack overflow:** no `crashlogs` folder appears. Mended by 6041 on 2026-12-23: section 27 (this line named the cause as inferred; it is confirmed there).
+- **Not run:** remote mode behind the proxy, a loaded machine, a crash inside the DLL's own code, a crash that holds the heap's lock.
+- **How to plant it:** `server/tests/crashlog/crash_dll.cpp`, built `/LD`, loaded by a `--lua-probe` of `run_server.py` (5 s a crash, `C5_RELEASE=Release-5.5.1` for this pin):
+  `local f = function(n) return package.loadlib(LIB, n) end`, N listeners `GameEvents.TeamSetHasTech.Add(function() error("mark") end)` (each error is one `SrvLog` line), a last listener that calls
+  `f("Go")()`, then `f("ArmAv")()` (or `ArmThrow`, `ArmStack`) and `Teams[0]:SetHasTech(GameInfoTypes["TECH_WRITING"], true, 0, false, false)`. Without the right release the DLL
+  stops earlier on a missing table (0xC000001D).
+
+## 27. A stack overflow leaves the usual crash report (ticket 6041, 2026-12-23, account B)
+
+**Cause** [L]: Windows runs the unhandled-exception filter on the thread that faulted. After an overflow that thread has too little stack left, the filter faults itself, and the process ends with
+0xC0000005 and no report. The phase guard of direct mode (`Guarded`, `srv_main.cpp`) fails the same way. **Mend:** `server/src/srv_stack_reserve.cpp`, a TLS callback of the server's EXE that calls
+`SetThreadStackGuarantee` (128 KB) on the main thread and on every new thread, whoever starts it. It replaces no handler: ticket 5143's StackOverflowHandler stays held back as before.
+
+Measured 2026-12-23 12:51-13:10 EST, workstation, headless, DLL pin 197833007, this branch's release server (no PGO). The control is the same objects linked without the new file. Raw lines:
+`server/evidence/6041/result.txt`.
+
+| Planted overflow | Control | With the mend |
+|---|---|---|
+| remote mode: a service thread, the main thread, a new thread, 9 each | no report, 0 of 27 | 27 of 27: crashes.log names the stack overflow, one dump with the code and the thread, server.log's last line |
+| direct mode, a new thread, 3 | no report, 0 of 3 | crashes.log and dump, 3 of 3 |
+| direct mode, main thread in a phase and core thread in `Update`, 3 each | no report, 0 of 6 | the guard's usual report, 6 of 6: exit 2, server.log's EXCEPTION line, server-report.txt; no crashes.log and no dump, as for every crash there |
+
+- **How much stack the report needs:** with 8, 12 and 16 KB kept there is nothing, with 24 and 32 KB an empty dump file and no crashes.log, with 40, 48 and 64 KB the whole report (1 end each). An access
+  violation used 36 KB from the fault to the filter's end (1 run). 128 KB is about three times the need; with a graphics driver loaded it was not measured. The DLL's message box does not count: it is always off
+  in the out-of-process build [C, source].
+- **What it takes from the threads:** every thread that runs the DLL has at least 16 MB (service and core threads 64 MB; main, and every thread made without a size, 16 MB, the EXE's own reserve), so under 1 %
+  [C, source and the EXE's header]. The render thread has 8 MB and runs no DLL code. This pin's DLL starts no worker threads for the simulation, only its 64 KB window watch.
+- **Memory:** about 120 KB of commit charge a thread (157 KB against 34 KB, mean of 200 threads).
+- **Not reached:** threads that reserve under 1 MB (vpipc's monitor thread, 64 KB) and threads started with the skip-attach flag. TRAP: `CreateThread` with 64 KB and no
+  `STACK_SIZE_PARAM_IS_A_RESERVATION` commits 64 KB but reserves the EXE's 16 MB, so `BusyWatch`, the prefetch and the window watch are reached.
+- **Other crashes:** an access violation and a throw on a service thread have their report in both builds, with the same crashes.log text up to the stack scan but for the numbers (1 each).
+- **Game results:** the tiny fixed-seed game over 30 turns is the same in both builds: 5,056 statistics rows, the final summary, and the save body without its random GUIDs.
+- **The dump's size:** the whole stack is in it: 67 MB for a service thread, 17 MB for the others (67 MB deflates to 0.4 MB). The bug zip read dumps up to 64 MiB only, so this one was left out: ticket 6042.
+- **Not run:** behind the real proxy with the renderer, and a real recursion in the DLL's own code.
+- **TRAPS of the plant:** a thread sent into the overflow with `SetThreadContext` must stand in a system call's stub, else its frames cannot be walked, no filter is called and every build shows no report; a
+  thread that waits without a limit does not run the new code before its wait ends. The remote test needs no game: `exe_crash_standin.cpp stay` holds an engine call inside `CvGlobals::init` open.
+
+Test: `server/tests/crashlog/test_stack_overflow.py --out DIR --build ROOT [--old ROOT]`, in the servertests list. The control: `server/evidence/6041/without.py`.
+
+## 28. The C runtime's own ends write server.log's queued lines first (ticket 6034, 2026-12-23, account B)
+
+`abort()` (a pure virtual call and `std::terminate` end in it) and an invalid parameter end the process inside the C runtime, past every exception filter, so the lines still queued for the log writer
+were lost and nothing said why the server ended. **Mend:** `CrtEndInstall` (`srv_main.cpp`, both modes, right after the log writer's start) sets a SIGABRT handler and an invalid-parameter handler. Each waits
+for the writer, adds `server: FAILED: the C runtime ends the process: <kind>, thread N`, waits again, 2 s for both at most, and lets the runtime end the process as before: exit 3 and 0xC0000409.
+
+| End | Lines kept before | With the mend, first place [L, 2026-12-23 13:36-14:04 EST, build of 01e1ceeb5, pin 197833007] |
+|---|---|---|
+| in a game, 1,000 lines queued, 9 ends each | all of them in 9 (abort), 4 (invalid), 6 (pure) of 9 ends | all of them in 9 of 9 ends each |
+| unit, 100 lines queued, writer held up 0.5 s | 0 of 100 lines, all four kinds | all, 9 of 9 ends each |
+| built server, the end inside a DllMain, 9 ends each | no line that names the end (one run each) | last line in 9 (abort), **8 (invalid)**, 9 (pure) of 9 ends |
+
+**The gap that place found, and its mend.** The one end without its line has only what was written before the log writer started: even "log writer started",
+the first queued line, is missing [L]. A new thread needs the loader's lock to begin; when a library that is being loaded ends the process before the writer's thread has run, the writer cannot run and the
+queue is lost after the 2 s [I for that end; shown in the unit with the lock held]. In the same state a planted `abort()` did not end the process at all within 6.5 to 8 s, with the handlers and without them
+[L, one counted end each, unit only]. **Mend:** `CrtEndInstall` waits (`LogSync(2000)`) until the writer has written its first line, before anything is loaded; no wait without a writer; a LOUD line when the
+2 s run out. The start's line in server.log names the wait in ms.
+**With it** [L, second place, 2026-12-23 14:21-14:39 EST, build of b68c64b87]: the last line in 9 of 9 ends each of the built server; every line in 9 of 9 ends each in a game; the wait in 27 starts of the
+built server: 1.0 ms at most, median 0.2 ms. Again on the head merged with main (15:00-15:16 EST, build of af97e37ff, START #57824): 9 of 9 each, 0.2 ms at most, the whole test 58/58. The window was hit once in 27 ends before, so clean ends alone prove little; the unit's case that holds the loader's lock during the writer's start does.
+
+**Open:** in the first place one end on the writer's own thread took 1.69 s (limit of the test 1.5 s), exit code right; 0.14 to 0.24 s in six ends after it, 0.11 to 0.40 s without the handlers. Cause not shown.
+The test now prints the time inside the handler (0.000 s in single runs).
+
+- **Covered** [C, import tables and source]: the server, the DLL, the database and localization libraries and Lua: all use the runtime's DLL, and none sets a handler of its own. Not covered: a module with a
+  runtime of its own (a graphics driver), and ends that ask no handler (heap corruption, a stack cookie).
+- **Two threads at once:** the runtime takes the SIGABRT handler off when it calls it. It is set again first thing, else the second thread's abort ends the process during the first one's wait. Neither waits
+  for the other. A failure inside the handler ends the process at once.
+- **Nothing is written** when the disk or the writer hangs, or when the failing thread holds the queue's lock (the end comes after 2 s), and when the writer itself is the failing thread (at once).
+- **`LogSync`'s limit holds for the queue's lock too** (`srv_render_common.cpp`): before, a caller could wait for that lock forever. This also serves the waits of 6016 and of the crash reports.
+- **What is left** [C, source; the player's view I]: if ANOTHER thread fails while it holds the queue's lock during the wait, the wait does not end, and the server process stays. Every thread that logs then
+  stands too, the render thread included. The player sees a frozen world: the compositor calls the server hung after `lockstep_hung_ms` (30 s by default), writes the report (stage `server-hung`) and the game
+  ends; at the latest the proxy's limit for an answer, 600 s ([proxy-design.md](proxy-design.md), `clientCallTimeoutMs`), ends it with exit 3. That lock is held only to push or take lines.
+
+Test: `server/tests/crtend/test_crtend.py --out DIR [--bin BIN]`, in the servertests list; seven planted faults; each test program ends itself after a limit (`watchdog.h`). Raw lines: `server/evidence/6034/result.txt`.
+
+## 29. Started by civ5-headless: the game folder is the runner's (ticket 6049, fork issue 122, 2026-12-23, account B)
+
+**Case.** Patch 0.1b9, VP 5.5.1, the host process `civ5headless.exe` (the public civ5-headless, the tool of our own headless tests; its release kit keeps the EXE in `kit/bin`).
+The server ends at 0.051 s: `Localization::Initialize failed (ICU data <kit>/bin/Locale/icudt44l.dat ...)`; the proxy goes on with VP's 32-bit DLL and a popup [C, the report].
+
+**Cause** [C, source]: the server takes the game folder from `game_dir=` in server.cfg. The proxy writes it from `game_dir=` in vpproxy.ini, else the folder of the process's EXE (`ParseSettings`,
+proxy_rt_logic.cpp). No registry, no search. civ5-headless gets its game folder as an argument (`--game-dir`), which the proxy does not see.
+**Reproduced** [L, server alone, 0.1b9h3, workstation, one run]: an empty game folder gives that line, exit 1; `game_dir=` or `icu_dat=` naming the install passes the localization (then the attach limit: no proxy).
+
+**What the server reads under `game_dir`** [C]: at start `Locale/icudt44l.dat` only. With `render=1`, later: `Assets/` and `Resource/` (gamefs: the .Civ5Pkg packages, the .fpk packs, loose files such as
+TerrainDef.csv, UnitFormations.xml, UnitVisConfig.ini, ArrowSettings.xml, forests.xml; `Io` when either folder is missing) and `Resource/Common/TerrainPiecesLibrary.fxsb`. Also file-exists answers without the
+EXE, relative map names, and the working folder of some Lua calls. Not from there: the game database (the proxy names it), the localization database and mods (the player's Documents), the patch's shaders (built in).
+
+**Why our tests do not meet it** [C]: `run_server.py` and `run_proxy_game.py` name the game folder themselves; `run_proxy_game.py` also writes its own server.cfg, `host=headless`, `pack=0` and no renderer.
+
+**The shipped files under civ5-headless** [L, 2026-12-23 16:06-16:07 EST, START #57928, workstation; 0.1b9h3's files beside VP 5.5.1's DLL, Tiny, 5 turns, one game per arm, `live_headless.py`]:
+
+| Arm | Exit | Proxy | Report |
+|---|---|---|---|
+| the host given `CvGameCore_Expansion2_x86.dll` | 0 | not loaded | none |
+| as shipped | 0 | server ends, falls back to the 32-bit DLL | `server-start/server-exit`: the reporter's case |
+| `mode=off` | 0 | 32-bit DLL | none |
+| `game_dir=<install>` | 0xC0000005 | 64-bit game, 5 turns, renderer started | `pacing/install-exe` |
+| the same with `host=headless` | 0xC0000005 | the same | the same |
+
+The first three played alike: of 168 log, checkpoint and map files only 9 host-side logs and a time stamp differ, every AI log is equal.
+**So the right folder is not enough:** the pacing check reports (and would show a popup) on any host that is not a known game EXE, and the runner crashes at shutdown, after a clean end of the server.
+**The crash:** `lua51_Win32.dll+0x321F`, read of freed memory, host phase `shutdown`, called from the proxy. That fits K35 (known-crash-causes.md): this host build (20261027-120431) closes Lua before `SetDLLIFace(NULL)` [I: the
+offset differs from K35's +0x21D5, not symbolized; a run on our host build of 2026-11-27 with the right order would confirm it]. The real game keeps Lua open. The public kit 0.4.1 is older than that fix.
+
+**D118:** the end is as designed for a process that is not the game (`SessionKind`: stock, assumed): report, popup, VP's 32-bit DLL whole, nothing drawn, so nothing degraded. The real game with the patch's
+config.ini never takes that path (D125).
+
+**Decided (MC #57918) and changed:** no support for the 64-bit part under civ5-headless. With `pack=1`, a process named `civ5headless.exe` (any case) and no `host=headless`, the proxy loads VP's 32-bit DLL at once, as with
+`mode=off`: one log line that says why, no server, no notice, no report, no popup (`ShippedUnderHeadlessRunner`, proxy_rt.cpp). `run_proxy_game.py`, a vpproxy.ini without `pack=1` and the game itself keep their path [C]; a runner
+under another name gets the box as before. On a released build without the change: give the runner `CvGameCore_Expansion2_x86.dll` (`dll =` in `civ5headless.toml`, or `--dll`).
+**Shown** [L, 2026-12-23 16:09-16:18 EST, START #57925's place, build of cfb1f024b, DLL pin 197833007]: the released proxy fails the new case of `test_proxy_pack.py` (server start, fallback, notice, report), the changed one
+passes it (80/80, with the two controls); `test_proxy_session.py` 266/266, `test_proxy_rt.py` 273/273; the reporter's case under the real civ5-headless, one 5-turn game: exit 0, no server start, no notice, no reports folder.
+Scripts and raw state: `server/evidence/6049/`.

@@ -118,6 +118,7 @@ Not run (an input this sweep did not have, with the reason):
   (`--src`/`--dll-src`) or stubs. `db/test_run_db_write_test.py` skipped because `deps/dll.lock`'s `release` layout
   `<home>/c5-i0/dlls/x64-1fd51353-p1e09fc7` is not laid out on the workstation (the lock says "to be laid out by
   the MC").
+  Since 276d08403 (2026-11-26) its `Defaults.test_bin_is_the_dll_lock_release` FAILS instead, on main a85950aea too (2026-12-19, ticket 5812, `[C]`; 4 of 5 pass): the lock's `release` line starts with `<pins_dir>/`, the test wants a drive letter. Not fixed.
 - `server/tests/extras/*_scenes.py`, `extras/units/*_scenes.py` (31 cases) and `units/test_units_runner.py` (7) need
   the scene library (rule A slot), a sceneshot build and `C5_UNITS_TEST_EXE`. `run_load_water_test.py`,
   `run_power_test.py`, `run_preinit_report_test.py`, `run_stdout_console_test.py` and `check_map_script_pair.py` need a
@@ -133,7 +134,7 @@ Not run (an input this sweep did not have, with the reason):
 | `shell/tests/test_verification_defects.py::test_nonfinite_camera_never_published_ok`, 9 cases | 7cb3e57f8 (4964's 4a818131d) | test_host now logs `fake EXE: Steam build 4390913 (...) image at 0x...`, but `fake_base()` waits for `fake EXE: image at` | 0590 (4964) | fixed in 0627 (MC #8864): `FAKE_BASE_RX` allows the label and is anchored. The line's message must start with `fake EXE:`, and the capture is the 8 hex digits after `image at 0x`. `test_fake_base_line_pattern` covers both forms and five lines that must not match. The same old text is in the evidence driver `shell/evidence/9031/hostile/hostile_cases.py`, left as it is (not a test) |
 | `shell/tests/test_join_ring.py`, 4 cases | 3608 (water_tap 1 by default, 2026-11-14) [I] and 0494 (2026-11-17) | no `EXE_TAPS_OFF` (0490's fix stayed in test_lockstep), and for 2 of the 4 also no `close_fn` (0494's closer is set only in test_lockstep's fixture) | 0490 / 0494 | **fixed** 2026-11-21: taps in 0627 (MC #8911), the closer in 0632 (`jrun` sets `r.close_fn = host_closer`); the file run alone: 4 passed [L] (section 6) |
 | `server/tests/remote/test_dll_fatal_report.py` av/own negatives | since 0422 (latent) | the "no dll-fatal line" check searched the whole server log for the bare word `dll-fatal`, and a logged line names the run's path: the sweep's `--out` was `.../srv-dll-fatal-report/...` | 0422 | fixed in 0627 (MC #8866): it looks for `dll-fatal:`, the tag every dll-fatal line carries. Checked both ways (23:10-23:20): the same `--out` gives 45/45; a copy whose log has an injected `dll-fatal: report: written to X` fails exactly the two negatives (43/45) |
-| `server/tests/render/scenebundle/sceneshot_test.cpp:1437` (`[warp]`/`[hw] unclaimed instance`, seen by lead-0615 on 4118a39fa) | not a code change: the input | sceneshot's NOTE names the instance of the INSTALL first (`InstanceOf(install)`), and lead-0615's `C5R_GAME_DIR` was the pool instance `c5h-a`, so the NOTE named c5h-a and not the test's c5h-T0614 (`C:/c5-64bit-work/0615/lead3/sst/out.txt` lines 1, 18, 115) | 0614 | red on main under any install inside a pool instance; draft NEW-0627-1 (one NOTE per source in sceneshot, or a non-instance install for the case) |
+| `server/tests/render/scenebundle/sceneshot_test.cpp:1437` (`[warp]`/`[hw] unclaimed instance`, seen by lead-0615 on 4118a39fa) | not a code change: the input | sceneshot's NOTE names the instance of the INSTALL first (`InstanceOf(install)`), and lead-0615's `C5R_GAME_DIR` was the pool instance `c5h-a`, so the NOTE named c5h-a and not the test's c5h-T0614 (`C:/c5-64bit-work/0615/lead3/sst/out.txt` lines 1, 18, 115) | 0614 | red on main under any install inside a pool instance (seen again 2026-12-20 by impl-5857 as `:1573`, warp and hw, 382 passed, 2 failed, the NOTE naming the install's instance c5h-c); draft NEW-0627-1 (one NOTE per source in sceneshot, or a non-instance install for the case) |
 | `shell/tests` 4: `test_lockstep::test_ring_handover_lockstep[cpu]`, `test_residency::test_radius_keeps_rings_and_evicts[0]`, `test_residency::test_rebake_on_raised_generation`, `test_verification_defects::test_new_chain_at_the_old_chains_address_is_adopted` | load-sensitive | failed under the same load. Alone, 23:00 (6 cases with their parameters): 6 passed | their tickets | named, not widened |
 | `shell/frame/tests` 1 case, `tools/psprobe/tests` 2 cases | load-sensitive | failed while the tools sweep and the shell suite ran at the same time (two pytest sessions of this ticket, plus the other agents' jobs on the workstation, 21:30-22:57). Alone, 23:00-23:10: frame 34 passed, psprobe 11 passed | their tickets | named, not widened (MC #8841) |
 | `shell/tests/test_pacing.py::test_stall_while_panning_is_one_freeze`, `shell/tests/test_config_defaults.py::test_unreadable_ini_is_named_once_and_readable_again` (seen by lead-0673's 0697 run, 2026-11-23 06:33, main aed29d9e8) | since 0688 (pacing) and 0490 (ini); load only | test faults under CPU load [L]: under load the stall test saw a second >= 800 ms freeze (the UpdateViews hook commit suspending the host's threads) and world ages of 100+ ms (a starved stand-in), and the ini test's host (fixed 8 s life, 10-s wait) ended before the composite's ini watch began, which runs only after its dummy-device hook commit (7.9-9.1 s under load). Quiet both pass | 0701, 0702 (worker-0673s) | fixed in the tests (stall found by its QPC window, age bound by the stall; host past the commit, closed by WM_CLOSE); [frame-pacing-instruments.md](../08-performance/frame-pacing-instruments.md) 5b |
@@ -592,3 +593,321 @@ each, 51-67 s). One caveat `[I]`: the stand-in loads the CPU only; rule A 5277's
 (GPU and driver threads busy too), and the lost-line race was seen once in that suite, so 10 clean loaded runs show the
 fix holds under load but cannot by themselves show the race would have hit. That the fix closes the race is shown by the
 probe's `dll` against `dll-unbuffered` rows and the `--end-hard` tests, which make the skipped flush certain.
+
+## 10. `tools/release/tests` red on main: 118 failures, four causes (ticket 5700, 2026-12-17)
+
+**The report.** On main 87028a690 (2026-12-17 14:0x EST, workstation under other load, one pytest session over the folder
+from a detached worktree, 35 min) the MC saw 118 failed, 1,137 passed (the list is in
+`tracker/issues/5700-release-tests-red-on-main.md`). Reproduced on main 782e615ff (same tests) the same afternoon, file
+by file and in sets, under `quietlock.py run --light`, Python 3.11.5 (anaconda). No release build, game or instance;
+no tool under `tools/release/` was changed: every cause was in the tests.
+
+**Cause 1: stale expectations after 5381 (12 tests) [C, git log -S].** Beta 8's take (5381, ca856e5fa, 2026-12-10)
+added the sections `Memory` and `Extras` to the option set of `releases/Release-5.5.json` and `Release-5.4.8.json`, and
+the field `option_offers` (`{"Extras": {"AirAnimationMaxSeconds": 3}}`; 5388, 8ed563def, D392: i3 only, the
+descriptor check refuses offers without `shell_config` i3).
+- `test_take_descriptor.py`: `SHIPPED` still held beta 5's two sections (1 test), and its thin descriptors (`thin()` and
+  `Missing.parse`) removed `shell_config` and `options` but kept `option_offers`, which `descriptor.parse` refuses
+  (`option_offers: only with shell_config i3`, 9 tests). Fixed: `SHIPPED` has the four sections, `option_offers` is
+  checked too, thin descriptors drop it. (`test_take_release_stages.make_desc` already dropped it in 5381.)
+- `test_take_release_i2_compositor.py` `TestThinUnchanged` (2 tests): runs the build stage of BASE 63da63dc7 (before
+  0464) and today's on the same fake tools and compares their outputs. 5135 (07dd48d31, 2026-12-07, D366) renamed the
+  server to `VP64Server.exe` in `build_server.py` and in `tests/fake_tool.py`; BASE's stage still asks for
+  `bin/server.exe` and failed (`exit 0 but missing ... server.exe`). Fixed: the test applies the rename (its four
+  `server.exe` names, counted) to BASE's text before running it; the comparison is otherwise unchanged.
+
+**Cause 2: an environment leak, order dependence (about 95 tests) [L].** `test_take_release.Fixture.setUp` sets
+`C5_SETTINGS_FILE` to an absent file (and `C5_PINS_DIR`, `C5_CLONES_DIR`) and put them back in `tearDown`.
+`test_take_descriptor.TierTakes.setUp` calls that setUp and then `thin()`, which raised (cause 1). unittest runs no
+`tearDown` when `setUp` raises, so from 2026-12-10 on every file after `test_take_descriptor.py` in the same session
+ran with no settings file: the lock stage of `take_release` found no `fork_url` (`FAILED lock: setting fork_url is not
+set`), and every stage test that reaches it failed: `test_take_release_stages` 38, `test_tier_build` 45,
+`test_take_release_i2_compositor` 9 more, `new_tag` 3, `purity` 5, `shell_config` 3. Each of those files passed alone
+(new_tag 5 of 5, purity 6 of 6, shell_config 21 of 21, tier_build 45 of 45 alone, 2026-12-17 14:37-14:52). Fixed in
+two places: the thin descriptor no longer raises, and `Fixture` and `StageFixture` (test_take_release_stages.py) now
+restore their environment through `addCleanup`, which runs also when a subclass's `setUp` fails. Check [L, 15:12]: main's
+old `test_take_descriptor.py` (10 failures, the raising `setUp` included) followed by `test_take_release_purity.py` in one
+session: purity 6 of 6 passed (on main it failed 5 after it).
+Note: the stage tests read `fork_url` from this checkout's `deps/local-settings.ini` (tracked); an export sets
+`C5_FORK_URL` itself (`export_fixture.py`).
+
+**Cause 3: two timing cases, the coarse wall clock [L].** On this Python `time.time()` is `GetSystemTimeAsFileTime`,
+resolution 15.625 ms (`time.get_clock_info('time')`); `time.perf_counter()` is `QueryPerformanceCounter`, 100 ns, one
+counter for all processes (two processes started a second apart read values 0.07 s apart).
+- `test_tier_linkwrap` `test_two_builds_overlap_in_compile_never_in_link` (from 5018, ffe58b6da, 2026-11-22): strict
+  `take > compile-end`, `take < link-start`, `release > link-end` on `time.time()` stamps. The place is taken within a
+  millisecond of the compile's end and released within one of the link's end, so the stamps were often equal
+  (`1797537243.9182947 not greater than 1797537243.9182947`). Not load: alone, unloaded, it failed 4 of 6
+  (2026-12-17 15:00); 8 of 8 probe runs had at least one gap of exactly 0.0000 s. Fixed: the three fake event writers
+  stamp `time.perf_counter()`; 10 of 10 passed. No threshold or sleep changed.
+- `test_tier_parallel` `test_without_places_the_serial_driver_runs_unchanged` and `test_with_places_a_chain_runs_in_the_serial_order_with_the_same_results`
+  (from 5017, 862a844c5, 2026-11-22): the stage order was the fake events sorted by `start` = `time.time()`; two stages
+  the serial driver runs back to back (`tierraise`, `build`) often had the same stamp and the tie fell to the file
+  names' order (`build-` before `tierraise-`). Alone: 8 of 10 failed (5 runs x 2 tests). Fixed: each event carries
+  `seq = time.perf_counter_ns()` and `events()` sorts by it; 10 of 10 passed.
+These are not load flakes: both failed more often alone than under the MC's load.
+
+**Cause 4: a same-size rewrite within one clock tick [L].** `test_take_release_new_tag`
+`test_stages_after_testdata_need_its_candidate` rewrites the candidate descriptor (`economic_strategies` 37 -> 99, same
+size) and expects `Driver.desc_for` to read it again; `desc_for` keys its cache on (path, size, `st_mtime_ns`), and a
+file written twice within one system-clock tick keeps its mtime. Alone it failed 4 of 10. Tool left as it is (a take
+rewrites the candidate minutes later, never within 15 ms); the test sets a later mtime with `os.utime`; 10 of 10
+passed. This one is not on the MC's list as its own cause (its 3 new_tag failures were cause 2); it showed in the
+nine-file run below.
+
+**Runs (2026-12-17, workstation, branch task-5700).** Nine affected files in one session in the folder's order
+(take_descriptor, i2_compositor, new_tag, purity, shell_config, stages, tier_build, tier_linkwrap, tier_parallel),
+14:59-15:13: 204 passed, 1 failed (cause 4, then fixed). Full folder (the acceptance run, plain desk GAP 5700, 0136 #46176/#46181): `python -I perf/quietlock/quietlock.py run --who impl-5700 --what 5700-release-tests --light -- python -I -X utf8 -m pytest -q -p no:cacheprovider tools/release/tests` on task-5700 0d2e4bbff (main 8edc70b5a merged), 15:15:37-15:54:30 (38 min 51 s), exit 0: **1,272 passed, 0 failed**, 1 warning (a `DeprecationWarning` for an escape sequence in `server/run_server.py`, not a test). Flake rates measured alone before the fixes: linkwrap 4 of 6, tier_parallel 8 of 10, new_tag 4 of 10; after: 10 of 10 passed each.
+
+**Rule for test fixtures.** A fixture that changes `os.environ` (or any process-wide state) restores it with
+`self.addCleanup(...)` in `setUp`, right after the change, never only in `tearDown`; and a test that orders events from
+several processes or compares stamps strictly uses `time.perf_counter()`/`perf_counter_ns()`, not `time.time()`.
+
+## 11. Three suites red in every barrier: export-tests, export-contributing, perf-quietlock (ticket 5713, 2026-12-17)
+
+**The report.** impl-5649's barrier m1 (2026-12-17, logs `C:/c5-64bit-work/5649/m1/logs`) had three suites red on
+main, each costing a whole rerun: `export-tests` (2 failed), `export-contributing` (1, holding 3 inner failures) and
+`perf-quietlock` (1). Reproduced on main 26adab559 the same evening, each case alone under `quietlock.py run --light`
+(logs `C:/c5-64bit-work/5713/logs/repro-*.log`). All four causes were deterministic (no flake, no load, no order
+dependence) and all were in tests or test lists; no tool behaviour changed.
+
+| Failure | Cause class | Since | Fix |
+|---|---|---|---|
+| `export-tests` `test_check_public_url.py` `Constants.test_the_lock_names_the_same_repository` | stale test | 5423, d85384d70, 2026-12-10: the fork moved to `VoxPopuliTeam/VP64`; `deps/dll.lock`'s `repository =` followed, the test still wanted the fork's former address (check.py's `PUBLIC_FORK_REPOSITORY`) | the test (now `test_the_lock_names_the_fork_and_passes`) compares the lock's line with its one source, the take's `fork_url` setting in `deps/local-settings.ini` (`stages/lock.py` writes it; skipped in an export, where the file is absent), asserts the line holds no private term and not the former handle. check.py's former addresses stay the exception (the locks' history comments name them, they redirect); only their comment says so |
+| `export-tests` `test_export_deps.py` `HeadExport.test_no_reference_to_an_unexported_file` | stale list: new exported scripts named unexported files and `export_refs_allow.tsv` was not extended | 5407 (ae405b40f, 2026-12-10, `test_publish_check.py` -> `tools/release/releases/Release-5.5.json`), 5571 (62651e3e7, 2026-12-13, `test_remove_compare.py`, 8 files), 5577 (3588cf37e, 2026-12-13, `lineage_tests.py` -> `perf/quietlock/quietlock.py`) | ten lines with their reasons: the publish-check path is a scratch repository's; remove_compare's 4 driver/treehash files are skipped in an export (`skipUnless(... is_file())`), its 4 others are stand-ins written at that path in a scratch tree; `lineage_tests.py suites` is a maintainers' tool run under the quiet lock (`--help`, `check`, `carry`, `--no-quietlock` do not need it) |
+| `export-contributing` (inner `tools/release/tests`): `test_lineage_tests.py` `TestModelScripts` x3 | stale test, not export-aware | 5577, 2026-12-13: the class reads `tools/release/evidence/5381/vp548/step2/*.sh`, not exported | the class is `skipUnless(STEP2.is_dir(), "an export: ... not exported")`, the form the release tests use. The static reference scan did not see it: the path is joined from parts (`'evidence' / '5381' / ...`), so only the export's own run shows such a case |
+| `perf-quietlock` `test_windowcheck.py` `RunnerWindowsLive.test_handle_keeps_cpu_of_an_ended_process` | stale test (real failure, not flaky: a `TypeError` every run) | 5550, b09885d80, 2026-12-12: `runner._hold_job_handles(q, members)` takes `(pid, creation time)` pairs (its one caller, `quiet_sample`, passes them); the test still passed bare pids | the test passes `(pid, None)` and the held creation time, and now also checks 5550's rule: a member with another creation time (a reused pid) is not held |
+
+**Why the merges did not catch them [C, areas.json].** `export-tests` and `export-contributing` are `intermediate`
+tier, `perf-quietlock` is `hotfix` but no merge check runs it for a change under `tools/testbed/` (the `testbed` area
+maps to the `testbed` suite only). A change to a function that another folder's tests call is not seen by the area
+map; a new test that reads an unexported file is seen only by the export suites, which run in barriers, not merges.
+
+**Runs (2026-12-17, workstation, branch task-5713, Python 3.11.5).** Each fixed case alone first (52 passed: `test_check_public_url.py`, `test_windowcheck.py`, `test_lineage_tests.py`; the HeadExport refs check 1 passed). Then the acceptance, `python -I perf/quietlock/quietlock.py run --who impl-5713 --what ... --light -- python -I tools/suites/run_suites.py --suites export-tests,export-contributing,perf-quietlock --lanes 3 --out C:/c5-64bit-work/5713/takeN`, twice in a row, beside impl-5649's three-lane barrier and 5712's stand-in A/B (busy):
+- take 1, task-5713 63d12e3ee (main 286a3fcd3 merged), 21:15-21:53 EST: PASSED, safety-static 56, perf-quietlock 154 passed (317 s), export-tests 306 passed (1,651 s), export-contributing 1 passed (2,240 s; its inner folders all passed or skipped with a reason).
+- take 2, task-5713 ab03052d2 (main 8aa7c2584 merged), 21:54-22:27 EST: PASSED, safety-static 56, perf-quietlock 154 passed (336 s), export-tests 306 passed (1,526 s), export-contributing 1 passed (1,959 s).
+Under that load export-tests took 1,651 s (m1: 853 s) and export-contributing 2,240 s (m1: 1,441 s), inside their timeouts (1,800 s and 4,800 s); export-tests is near its 1,800 s on a busy machine, which 5649's timeout work may want to know.
+
+**Not done here:** the hotfix tier's suite timeouts for `release-hotfix` and `harness` (past 900 s in m1) wait for
+5649 (it changes `tools/suites` and `tools/release/tiers`); 5713 leaves them to a follow-up after that merge.
+
+## 12. Test suites nothing ran, and the stages that run them now (tickets 5797 and 5814, 2026-12-18 and 2026-12-19)
+
+**Where it stands after 5814 (2026-12-19)** `[C]`. The intermediate tier (22 civilizations) runs `proxy/tests` (stage `proxytests`), the
+server's host tests (stage `servertests`) and the tool tests (ten suites of areas.json), each with a floor: validation-tiers.md
+section 34. Still run by nothing, with the reason: 12.6. The tables 12.1 to 12.5 are 5797's list; the notes in them say what
+changed.
+
+**Why.** `proxy/tools/test_proxy_session.py` could not build its fake server from ticket 5283 (2026-12-06; `vp_wire.h` was
+not on that compile's include path) until 5792 (2026-12-18). Nobody saw it, because no job ran it: `tools/suites/areas.json`
+names it under `proxy-tests` with `needs: build`, and `run_suites.py` lists such a suite as NOT-RUN and goes on (in a
+hotfix take too: `not run here` is in the stage's result, not a failure) `[C]`.
+
+**What runs it now.** Stage `proxysuites` (`tools/release/stages/proxysuites.py`, tier wrapper
+`tools/release/tiers/stages/proxysuites.py`) in every hotfix and intermediate take, of both civilization counts, on the
+build of the take: `test_proxy_session.py --asan` (271 checks, 168 to 179 s), `test_proxy_pack.py --asan` (80, 47 s) and `test_vp_adapters.py --asan` (11, 27 s). Its rules are in its docstring; validation-tiers.md section 33 has the design, the
+runs and the times. The suites `proxy-strictness`, `proxy-wire-pin` and `static-proxy-server` (areas.json, hotfix tier,
+9 s together) run five files that need no build and were in no suite.
+
+Correction to ticket 5795's note that nothing runs any script of `proxy/tools`: `test_proxy_rt.py` runs in stage `offline`
+(not in the 43-civ plans) and `test_purity.py` in stage `purity` `[C]`.
+
+**The list: what no tier, no merge check and no scheduled job ran on 2026-12-18** (read from areas.json, `tools/release/stages`
+and `tools/release/tiers` at a9a46d023 `[C]`). "Cost" is a measured time with its date, or "not measured". A ticket's own brief may
+have run any of them by hand.
+
+A script may join the stage when every one of its cases names its files under `--scratch` (or `--out`), when its count of
+checks does not depend on the machine, and when its exit code is not 0 after a failed check.
+
+### 12.1 proxy/tools
+
+| Script | Guards | Cost, and what keeps it out |
+|---|---|---|
+| `test_cfgini.py` | the helper's `config.ini` routine: on and off byte for byte, the player's own changes kept (3520, 0378) | 14/14 with `--asan` (8/8 without; `cfgini_unit` 453/453), 33 s (2026-12-19, ticket 5815). **In the intermediate tier since ticket 5814 (stage `proxytests`).** It runs beside an installed or running game: the unit sets its own stand-in for `SHGetFolderPathW` (`cfgini::SetFolderPathForTest`, `proxy/helper/proxy_cfgini.h`) before its first lookup, so "Documents" is a folder under `--scratch`, and the compilers' temporary files go there too. Corrected 2026-12-19; until 5815 one case ("neither variable set") asked Windows for the real Documents path and compared the string. See 12.1.1 |
+| `test_vp64helper.py` | `vp64helper.exe` on, off, status, failed, popup and the Wine case | 1037/1037, left out 0, with `--asan --all` beside running test games, 15.5 min on a busy workstation (not measured on a quiet one) (2026-12-19, ticket 5816). **In the intermediate tier since ticket 5830 (stage `proxytests`, `--asan --all`).** Every start has explicit paths `[C]`. Its last line says how many checks were left out and why; `--all` makes a left-out check exit 1; the one reason left is a `--scratch` volume without 8.3 short names (F: here; C: has them). No program named like the game or RTSS is started. Corrected 2026-12-19: until 5816 it started copies named `CivilizationV_DX11.exe` and `RTSS.exe`, which game stages beside it could take for the real ones, and left 3 checks out per build while any game ran, with a last line that did not say so. See 12.1.2 |
+| `test_dbfp.py` | the proxy's database fingerprint against the EXE's closed database library | not measured; needs the closed DLL (toolkit copy), the test database and the DLL source, all from default places: name them outright first |
+| `test_policy_table.py` | `classify.py` regenerates the committed policy table | about 15 s; stage `model` does the same comparison on the take's source, so only its negative cases are lost |
+| `hutest/test_*.py` (3), `live/test_frame_counter.py` | the human-input test tools | not measured |
+
+#### 12.1.1 The folder hook of `proxy_cfgini.cpp` (ticket 5815, 2026-12-19)
+
+- `ConfigIniPath` now gets the function it asks from `cfgini::FolderPath()`: shell32's `SHGetFolderPathW` through `LoadLibraryW` and
+  `GetProcAddress`, as before, unless a test set another one. The variables `VPPROXY_TEST_CONFIG_INI` and `C5_DOCUMENTS` still come first.
+- **The product's lookup is unchanged with no hook set** `[C]`: the unit compares `FolderPath()` without a hook with shell32's
+  `SHGetFolderPathW` (the address; it is not called), and its stand-in checks the arguments of the one call in the code: NULL,
+  `CSIDL_PERSONAL`, NULL, 0, a buffer. The release-flags object of `build_proxy.py` step 5b shows the same: hook null, then
+  `LoadLibraryW`, `GetProcAddress`, and one shared call with (0, 5, 0, 0, buffer). `test_cfgini.py` fails when a source under
+  `proxy/helper`, `proxy/src`, `server/src` or `shell` names `SetFolderPathForTest`.
+- **Red first** `[L]`: the new unit on main's `proxy_cfgini.cpp` (with a setter that does nothing, so that it links) is 448/453: the path is not the fake
+  folder's, the stand-in is not asked, on and off are not run there (the unit writes only when the path is the fake folder's), a failed lookup is not seen,
+  the hook is not returned. A failing case never prints the path.
+- **Isolation** `[L]`: names, sizes and times of the real folder (16,415 entries) were equal before and after the red and the green run, no entry
+  added, removed or changed. Not proven by that listing: reads, which leave no trace in it; the argument there is the code, which no longer gets the real path.
+
+#### 12.1.2 What `test_vp64helper.py` leaves out, and where all of it runs (ticket 5816, 2026-12-19)
+
+- **The condition was a running game, not an installed one** `[C]`: `GameRunning()` in `vp64helper.cpp` (and `shell/common/vp_overlays.h` for
+  RTSS) walks a process snapshot of the whole machine, so on a machine whose test games never stop, no folder is "without a game".
+- **The place without a game is a second build of the helper**, made by the test under `--scratch` with
+  `proxy/tools/rt_tests/helper_proclist.h` force-included: it still walks the real snapshot, but reads every `CivilizationV*` and `RTSS*` program as
+  `c5t-hidden.exe`, and the one process the test names in `C5T_STANDIN=<pid>=<name>` as that name. Only the overlay cases and the three
+  game-running cases use it; all others run the plain build. The helper's source is unchanged, and the test fails if a helper source or
+  `build_proxy.py` names the header. A real RTSS on the machine no longer fails the overlay cases (by the code; not run with one).
+- **Red first** `[L]`: main's script with the game-running cases left out (as it does beside a game) ended with `test_vp64helper: 143/143 checks passed`, exit 0
+  (`--only bundle`): three checks missing and not a word in the summary line. Now `--scratch` on F: ends with
+  `test_vp64helper: 525/525 checks passed; left out 1: 1 (the volume of --scratch makes no 8.3 short names)` and, with `--all`, exit 1 (no `--asan`); on C: `test_vp64helper: 1037/1037 checks passed; left out 0`, exit 0 (`--asan`).
+- **Isolation** `[L]`: names, sizes and times of the player's real folder (16,415 entries) were equal before and after each run. A listing does not show reads.
+- **Time limits** `[L]`: the first full run, beside four heavy jobs, failed six ASan bundle checks at the 60 s limit per program (exit code None, or no output); one such
+  run took 36 s of processor time. The ASan build is now compiled with `/O2`, as the product is (17 s), and the limit is 180 s. A stage should allow 40 min.
+- **In the stage (ticket 5830, 2026-12-19)** `[C]`: the list line has `short_names=True`. `proxysuites.py` asks the volume of the take's folder with a
+  probe folder (`GetShortPathNameW`): C: yes, F: no `[L]`. On a volume that makes none, the suite's folder is
+  `C:/c5-64bit-work/take-short-names/<hash of the take's folder>/test_vp64helper`, one for each take, removed after a pass; when neither
+  volume makes them the suite fails as "not run". The stage's own
+  `VP64_OPTIONS` (a path that does not exist) is empty for this suite: with it the cases look for the options file in the wrong place (33 red `[L]`).
+  Run by the stage's code with the take's folder on F: 1055/1055 in 465 s `[L]` (2026-12-19 15:32, with 5836's cases). With 5829's twelve
+  more: 1067/1067, left out 0, 1,059 s beside three other jobs `[L]` (2026-12-20 02:01): the floor.
+- Not covered: the plain build's walk is not run with a program of the game's real name (the second build differs only in the names it reads).
+
+### 12.2 proxy/tests (run by stages `proxytests` and `servertests` since 5814)
+
+Each builds its own small programs with the proxy's toolchain from `proxy/src` and needs no build output of a take, only the
+compiler, so a second list in the stage could run them all. Cost: seconds to about 3 min each with ASan (known: crash_filter about 3 min, exe_box
+about 3 min, log_queue 95 s, luamultret about 1 min, route_s and combat_hold about 1 min each, thread_stop seconds), an
+estimated 25 to 40 min for all of them one at a time `[I]`. Measured by 5814 `[L, 2026-12-19]`: 36 scripts, 28 and 25 min.
+
+| Script | Guards |
+|---|---|
+| `test_crash_filter.py` | the proxy's crash record (exe-crash.txt), 280 checks |
+| `exe_box` | the watch of the EXE's modal boxes (K46) |
+| `thread_stop`, `reload_after_game` | the proxy's threads and Lua state at unload |
+| `log_queue` | vpproxy.log's queue and writer thread |
+| `wait_note` | the server's wait note in the error report (fork #116) |
+| `report_commit`, `report_nonfatal`, `report_processor` | lines of the error report: commit charge, non-fatal reports, native processor |
+| `addrspace` | the address space left under Wine (K82) |
+| `bgsave` | the background autosave and its worker |
+| `options_boot` | the options file in a D33 session and the renderer guard's rule |
+| `route_s`, `combat_hold`, `combat_hold_stall`, `effect_player`, `sound_exec` | the route S fight: shared state, hold, stall bound, effects, sounds |
+| `sync/test_sync_recv.py`, `sync/test_sync_send.py`, `sync_archive` | the multiplayer sync checks, proxy side |
+| `inout` | the generated in/out codecs, x86 and x64 |
+| `libref`, `luacrossing`, `luaexec`, `luamultret`, `mapanswer`, `ui_bridge` | Lua calls across the boundary |
+| `label_guard`, `miles_guard`, `turnstatus`, `test_farm_guard_proxy.py` | guards for crashes of the stock EXE (K72, K67, K71, farm builder) |
+| `livereload`, `minimap_fog`, `music_state`, `wheel`, `brief_movement` | waves reload, minimap fix, music state line, smooth wheel, brief movement |
+| `test_build_settings.py` | the one VC9 STL setting of the proxy build (pytest; skips without the toolchain) |
+| `test_served_exception_text.py` | the text of an exception in a served call (needs a server build, the DLL source and the deps) |
+
+### 12.3 server/tests (the host tests run in stage `servertests` since 5814; the scenes, `render/` and the game-playing ones do not: 12.6)
+
+| Script | Guards |
+|---|---|
+| `run_vfs_test.py`, `fileexist`, `gamefolder`, `runfolder`, `wbpath`, `readahead` | the server's files: resolution rule, existence, Modpack Maker's folder, run folder, World Builder maps, save read-ahead |
+| `run_rt_ring_test.py`, `run_stdout_console_test.py`, `run_power_test.py`, `run_preinit_report_test.py`, `crashdump`, `guard` | the RETURN ring, the log, the power opt-out, the early failure report, the dump filter, the window guard (the last three need a server build) |
+| `budget`, `hidden_embark`, `defer_ai_diplomacy`, `live_apply`, `limits` | turn budget, the switches of the options, live options, the player limits |
+| `mp`, `mp/sync_recv`, `mp/sync_send` | the turn digest and the sync checks, server side |
+| `luaraise`, `remote/lua_result`, `remote/lua_sweep`, `remote/libref`, `remote/luacrossing`, `remote/stale_instance`, `remote/run_active_team_test.py` | Lua across the boundary, server side |
+| `remote/test_dll_fatal_report.py`, `test_exe_crash_report.py`, `test_savemods.py`, `test_dll_interface_version.py`, `test_wire_protocol.py` | reports after a DLL or EXE failure, the mod mismatch, the two version handshakes (test_wire_protocol.py needs the built server; the interface test took 12 min on 2026-11-20) |
+| `remote/test_db_import_coverage.py`, `db/*`, `feed/*` (4 runners and `test_consumers.py`) | the recorded database writes, the render feed and its messages |
+| `effects/run_*_test.py` (4), `test_particles_key.py`, `test_product_switches.py`, `units/run_units_*_test.py` (5) | the server's fight clock, effect routes, particle divert, unit records |
+| `effects/run_*_scenes.py` (19), `extras/*_scenes.py`, `extras/units/*` (5), `units/test_units_runner.py` | fights and extras on the install's art (needs the scene programs and the scene library) |
+| `tools/test_dlc_exclude.py`, `test_save_mods.py`, `test_save_mod_mismatch.py`, `load/run_load_water_test.py` | run_server.py's save header; the live halves skip without a server |
+| `render/run_all.py` and its folders | every render test program, plain and ASan; run by hand at render merges, not by a tier |
+| `src/remote/test/build_selftest.py` | the remote runtime's self-test |
+
+Costs: most of the host tests that build one small program state 5 to 15 s in their docstrings; about 35 of them would
+take about 10 min one at a time `[I]`. Corrected by 5814 `[L, 2026-12-19]`: 49 scripts, 48 and 41 min with the plain and the ASan
+programs (validation-tiers.md 34 names the slowest). `test_wire_protocol.py` was red on main since 2026-12-07 and is mended there.
+
+### 12.4 The other parts
+
+| Suite in areas.json | Guards | State |
+|---|---|---|
+| `shell-tests` (48 files), `shell-frame` | the compositor, its hooks and taps | needs shell build outputs; by hand, section 6 |
+| `render-ctest`, `render-tests-py`, `models-ctest`, `ipc-ctest`, `options-ctest` | the C++ unit tests of `render/`, `models/`, `ipc/`, `options/` | a CMake build and `ctest`; nothing builds them on main; not measured |
+| `x64dll-tests`, `x64dll-cvgamedb` | the DLL build tools, the database library replacement | by hand |
+| `harness-native`, `perf-budget-stock` | the harness's native programs; the stock budget reader | needs `tools/harness/native/build.bat` |
+| area `tools-other` (no suite at all) | `tools/release/series`, `tools/mp`, `tools/netshape`, `tools/capture`, `tools/fork`, `tools/github`, `tools/memory`, `tools/backup`, `tools/testrun`, `tools/compare`, `tools/visualcheck`, `tools/d10/selftest.py` | see 12.5 |
+| no area's suite names them | `ops/monitors`, `ops/effectiveness`, `ops/fork-moderation/tests`, `perf/pacing/tests`, `perf/flash/tests`, `perf/turnstudy/pacing`, `tools/hi/charters`, `tools/hi/reading`, `models/tools/*`, `render/tools/*`, `server/tools/*`, `tracker/test_build.py`, `tracker/test_live.py` | see 12.5 |
+
+### 12.5 Tool tests in no suite, run once on task-5797 [L, 2026-12-18 23:45 to 2026-12-19 01:10 EST, workstation, beside other agents' jobs]
+
+| Tests | Guards | Result and cost |
+|---|---|---|
+| `tools/release/series/tests` | the layered DLL patch stack's tools (D429) | 69 passed, 634 s |
+| `tools/fork/tests` | the fork identity check (D329) | 22 passed, 154 s |
+| `perf/pacing/tests` | the pacing gate's ids and rule (the `pacing` stage) | 41 passed, 58 s |
+| `tools/visualcheck/test_visualcheck.py` | the Visual Checks recorder | 21 passed, 31 s |
+| `tools/netshape/tests` without `test_netshape_relay.py` (real processes, not run) | the network shaper for pair games | 104 passed, 29 s |
+| `tools/memory/tests` | the working-memory size limits | 16 passed, 18 s |
+| `tools/compare/test_model_checks.py` | the acceptance compare's model checks | 15 passed, 6 s |
+| `tools/mp/probe/tests` | the network game collectors | 30 passed, 4 s |
+| `tools/backup/tests`, `ops/effectiveness`, `tools/hi/charters`, `tools/hi/reading`, `tools/github/tests`, `perf/turnstudy/pacing` | the backup's run record, the auditor's tools, the human-input campaign and reading tools, the post footer, the move-share readers | 8, 5, 59, 34, 19 and 43 passed, 1 to 3 s each |
+| `perf/flash/tests` | the flash scorer's edge rule (the `flash` stage) | stopped by hand after 23 min with 8 tests passed: it scores recorded frames; not a light test |
+
+Since 5814 these are suites of the intermediate tier (areas.json, each with a floor), all but the flash test; what 5797 had not
+run of the tool tests is in 12.6.
+
+### 12.6 What still runs nowhere, and why (ticket 5814, 2026-12-19) `[C]`
+
+`OUTSIDE` in `tools/release/stages/proxytests.py` and `servertests.py` names every script of the two folders that is in no list,
+with its reason; `tools/release/tests/test_tier_hostlists.py` fails for a new script in neither.
+
+| What | Why not |
+|---|---|
+| `proxy/tools`: `test_dbfp.py`, `test_policy_table.py`, `hutest/`, `live/` | 12.1 |
+| `proxy/tests/test_served_exception_text.py` | starts the server with a stand-in game three times and needs the DLL build folder, the third-party folder and a database |
+| `server/tests`: `effects/run_*_scenes.py` (19), `extras/*_scenes.py`, `units/test_units_runner.py`, `units/run_units_missing_art_test.py`, `effects/test_product_switches.py` | the scene programs, the scene library and an install; `test_product_switches.py` skips its second half without a scene program |
+| `server/tests/db/run_db_write_test.py` | its verdict is a 0.5 s limit on disk writes: red or green by what runs beside it |
+| `server/tests/db/run_second_activation_test.py`, `load/run_load_water_test.py`, the live halves of `tools/test_*.py` | play a headless game |
+| `server/tests/guard/test_server_child_guard.py` | the harness's native programs |
+| `server/tests/render/*` | `run_all.py`, alone on the machine, at render merges |
+| `server/src/remote/test/build_selftest.py` | it only builds |
+| the CMake and shell suites of 12.4, `perf/flash/tests`, `test_netshape_relay.py` | as 12.4 and 12.5 say |
+| `tools/capture/tests/test_capture_job.py`, `test_dupcap.py` | a skip off the workstation; a window on the owner's screen |
+| `models/tools/posefit`, `render/tools/unitanim`, `unitscene`, `server/tools/unitfeed` | need built tools named by environment variables; the first three skip without them |
+| `models/tools/unitmesh`, `unitreplay`, `pyref`, `render/tools/bakecompare`, `effects`, `terrainreplay`, `server/tools/test_game_over.py` | scripts on kept recordings, the game's art or a headless game |
+| `server/evidence/*/test_*.py` | evidence folders are no test folder: no stage and no `run_all.py` collects them. A test that guards product code moves into the suite's folder (5926, 2026-12-21: 5707's two recorder re-init cases, the guard of 5670's RecCounters use-after-free, now in `server/tests/render/test_render_host.py`, `-k live_terrain_reinit`; live-options.md 5.7.3) |
+
+Read and now run (they were "read them first" in 12.5) `[L, 2026-12-19 03:48-03:56 EST, workstation, beside other jobs]`: `tools/mp/tests` (336 passed, 90 s;
+fakes only, no game, no other machine), `tools/testrun/tests` (11, 26 s), `ops/monitors`, `ops/fork-moderation/tests` and
+`tools/capture/tests/test_stock_restore_reports.py` (47 together, 7 s), `server/tests/units/live/test_art_records.py` (14, 4 s), `models/tools/formations` (38, 1 s), `tracker/test_build.py` and
+`test_live.py` (97, 116 s).
+
+### 12.7 The database test that was red for three weeks, and what its red meant (ticket 5830, 2026-12-19)
+
+- **Correction to 5814's note** (12.6 said "`deps/dll.lock` has no `release =` line"): it has one `[C]`. Ticket 0765 (2026-11-25) changed its form from
+  a drive path to `release = <pins_dir>/dlls/x64-a2627c8a-p957531e (to be laid out by the MC from <a work folder>)`, because the lock is
+  exported. `tools/d10/run_d10.py` and `tools/drift/run_pair.py` learned `<pins_dir>` in that commit; `server/tests/db/run_db_write_test.py` did not.
+- **What the red test was right about** `[L]`: the script's reader passed over `<pins_dir>` and took the next path of the entry, the work
+  folder in the parentheses. So the default `--bin` of `run_db_write_test.py` and `limits/run_player_limits_test.py` was a work folder of
+  2026-11-25, without a word.
+- **Now**: the reader resolves the placeholder by `settings.resolve_placeholder` (no setting: no default). The test reads the lock's line by itself,
+  in the one form it has, and compares; it fails with the old reader and with a lock without the line `[L]`. It is in stage `servertests` (floor 5), where its
+  export case reads the take's own `CvGameDatabase_x64.dll` (`C5_DB_TEST_BIN`); by hand, without a DLL, that case is a named skip, which the stage does not accept.
+- **The line itself** `[C]`: it was stale and its folder never laid out until ticket 5838 (2026-12-19), which laid out `x64-e90b3913-pd29d6e6-pgo` and moves the line
+  with each pin. Readers of the line: the two scripts above, `tools/d10/run_d10.py` with `tests/test_pin_defaults.py`, `tools/drift/run_pair.py`, and this test,
+  which must change in the same commit when the line's form does.
+- **The guard of 12.6 was red on main from 68622dc8e (epic 5671) to this ticket** `[L]`: `server/tests/live_options/run_live_options_test.py` was in no
+  list, so nobody saw that it no longer linked after 5819 (fb173f294: `SrvLiveOptions::RenderSetNetworkGame` had no stand-in in the test; the
+  product was right). Mended, with checks of the value passed on, and in `servertests` now: 148 checks, 47 s `[L]`, 2026-12-19 15:25. The guard runs only when somebody runs it: the class `Lists` of
+  `tools/release/tests/test_tier_hostlists.py`, under a minute, at every merge that adds a file to `proxy/tests` or `server/tests`.
+- **Red on main, not mended here** `[L]` (2026-12-20): `tools/export/tests/test_player_texts.py` (1 failed): two log lines with a ticket number since 68622dc8e,
+  `server/src/render/srv_render_host.cpp:4685` and `server/src/units/srv_units_scene.cpp:2028`.
+- **The player's wire-mismatch message** names `VP64\VP64Server.exe` in the proxy and the server (it said `server.exe`, the name until 5135). `[L]` 2026-12-19: `test_wire_protocol.py` 15/15 on the new
+  server, 11/15 against a server built before the change; `test_proxy_rt.py --asan` 368/368, `test_proxy_session.py --asan` 271/271.
+
+## 13. The render tests did not build under ASan: C4701 in `roads_test.cpp` (ticket 5950, 2026-12-22)
+
+- **Symptom** `[L]`: `render/build.py --asan` on main stopped at `render/tests/extras/roads_test.cpp`(6043), C4701 for `fx` and `fy`, an error
+  under /WX. A build without `--target` compiles every test, whatever `-R` names, so no render test could be run under ASan that way.
+- **Since** d9c0b677a7 (5840, 2026-12-19) `[C]`: `int cx, cy, fx, fy;`, with `fx`, `fy` set only behind the `&&` of a `CHECK`, which records a failure and goes on.
+- **Why only the ASan build** `[L]`: it is the one render build made with MSVC's cl, and C4701 is part of cl's /W4; without `/fsanitize=address` cl stops on
+  the same line. clang-cl (the plain build) is silent at /W4 and says the same with `-Wconditional-uninitialized`. 5840's own ASan run
+  (`server/evidence/5840/asan_5840.py`) used cl with /W4 but not /WX and prints the compiler's output only on a failure.
+- **Mend**: the four start at 0. The unset values could be read only after that `CHECK` had failed; here both neighbours always exist (plot (7,7) on a 16 x 15
+  map), so the test was not weaker than it looked `[C]`.
+- **Result** `[L]` (GAP 5950, eaecf3bdc, 4 jobs, other agents' work beside it): the full ASan build completes with no warning, so nothing waited behind this one
+  (147 s with c5render and about 70 objects built before); the full plain build completes (231 s cold). `c5r_extras_roads` plain: 77 run, 0 failed checks,
+  0 skipped, before and after the mend. Under ASan after it: 77 run, 0 failed, 0 skipped, 0 reports. Before it only the changed case was run under ASan (1 run, 0 failed, 0 reports).
+- **Faster**: the ASan cases ran as one process per case, 4 at a time, from the build's own object: 573 s, against 2,014 s for the single program on 2026-12-19
+  (two cases take 539 and 412 s). `asan_5840.py` runs named cases the same way, one after the other.
+- **Before a hand-back that changes a render test**: compile that file with cl too. In a configured ASan tree, `ninja <object>` takes seconds, but the first
+  test object of a new tree builds all of c5render first (138 s at one job). A full ASan tree is 5.0 GB, the plain one 0.3 GB.

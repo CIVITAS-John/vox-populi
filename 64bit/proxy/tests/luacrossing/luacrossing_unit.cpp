@@ -14,9 +14,11 @@
 
 // ---- heap allocations counted (every operator new of the program) ----
 static volatile long g_news = 0;
+static volatile long g_newSize = 0;  // ticket 5906: the size of the last request
 void* operator new(size_t n)
 {
 	InterlockedIncrement(&g_news);
+	InterlockedExchange(&g_newSize, (long)n);
 	void* p = malloc(n ? n : 1);
 	if (!p) throw std::bad_alloc();
 	return p;
@@ -457,6 +459,70 @@ static void TestPhaseWord()
 }
 }  // namespace PhaseTest
 
+// ---- ticket 5906: the token index (TokenIndex), dropped at a map generation's end ----
+// Before 5906 TokenFor's index kept every (type name, pointer) ever pushed to Lua: on fork 114's save ~14,000 more heap
+// nodes a load (research/03-dll-engine-boundary/upstream-13810-terrain-memory.md 9.5.3). A load is modelled as a map
+// generation whose 20,000 objects are new; the index is dropped at each generation's end, as PlotGenAfter does.
+static void TestTokenIndex()
+{
+	Tokens* t = new Tokens();
+	ProxyLuaCrossing::TokenIndex ix;
+	long nodeNews = 0, nodeSize = 0;
+	{
+		ProxyLuaCrossing::TokenIndex probe;
+		const long n0 = g_news;
+		probe.Put("Plot", PtrOf(0), 1);
+		nodeNews = g_news - n0;
+		nodeSize = g_newSize;
+	}
+	char info[96];
+	sprintf(info, "info index: one entry made %ld heap request(s), the last of %ld bytes\n", nodeNews, nodeSize);
+	printf("%s", info);
+	const uint32_t kGens = 10, kObjects = 20000;
+	size_t peak = 0, dropped = 0;
+	bool same = true, fresh = true, resolve = true;
+	std::vector<uint32_t> firstOfGen;
+	for (uint32_t g = 0; g < kGens; ++g)
+	{
+		for (int pass = 0; pass < 2; ++pass)  // a script sees each object twice: the second push finds the first token
+			for (uint32_t i = 0; i < kObjects; ++i)
+			{
+				const std::string name = NameOf(i);
+				const uint64_t ptr = PtrOf(g * kObjects + i);
+				CountingLock l;
+				uint32_t tok = ix.Find(name, ptr);
+				if (!tok)
+				{
+					tok = t->Append(name, ptr);
+					ix.Put(name, ptr, tok);
+					fresh = fresh && pass == 0;
+				}
+				else
+					same = same && pass == 1;
+				if (i == 0 && pass == 0) firstOfGen.push_back(tok);
+			}
+		if (ix.Size() > peak) peak = ix.Size();
+		dropped += ix.Drop();  // the generation's end
+	}
+	std::string name;
+	uint64_t ptr = 0;
+	for (uint32_t g = 0; g < kGens; ++g)  // a token an old Lua value still holds resolves as before
+		resolve = resolve && t->Lookup(firstOfGen[g], name, ptr) && name == NameOf(0) && ptr == PtrOf(g * kObjects);
+	Check("index: within a generation a second push finds the first token; a new object gets a new token", same && fresh);
+	Check("index: the tokens of ended generations still resolve to their (type name, pointer)", resolve &&
+	      t->Count() == kGens * kObjects);
+	char detail[96];
+	sprintf(detail, "after %u generations: %lu entries, peak %lu", kGens, (unsigned long)ix.Size(), (unsigned long)peak);
+	Check("[5906] index: after 10 generations of 20,000 new objects the index holds no ended generation's entry",
+	      ix.Size() == 0, detail);
+	Check("[5906] index: each generation's end gives its 20,000 entries back", peak == kObjects &&
+	      dropped == (size_t)kGens * kObjects, detail);
+	const uint32_t again = ix.Find(NameOf(0), PtrOf(0));
+	Check("[5906] index (negative): after a drop, an object of an ended generation is not found (its next push gets a new token)",
+	      again == 0);
+	delete t;
+}
+
 int main(int argc, char** argv)
 {
 	g_verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -470,6 +536,7 @@ int main(int argc, char** argv)
 	TestQueueThreads();
 	TestTokens();
 	TestTokensThreads();
+	TestTokenIndex();
 	PhaseTest::TestPhaseWord();
 	printf("luacrossing_unit: %d/%d checks passed\n", g_checks - g_failed, g_checks);
 	return g_failed ? 1 : 0;

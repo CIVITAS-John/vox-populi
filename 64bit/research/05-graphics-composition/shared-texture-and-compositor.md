@@ -576,6 +576,17 @@ failed `CHECK ptr[0] == kCurrentStackFrameMagic` (report `shell/evidence/3000/30
 only hardware exceptions do. Fix: every `__except` in the DLL first calls `AsanAfterSeh()`, which in the ASan build
 unpoisons the 64 KB of dead stack below the handler (`__asan_unpoison_memory_region`) and is empty otherwise. Lesson
 for any ASan build of code that catches access violations with SEH: do the same, or expect false reports later.
+**2026-12-22 (5961) [C]: the same test is red under ASan again, every time:** ASan (MSVC 14.43) now reports the deliberate read itself (`global-buffer-overflow` at 0xD0 in `CamReadRaw`), the report is cut off and the host stops at the next deliberate
+fault. 20 of 20 on main's composite (ea0fdd219f) and 20 of 20 on 5961's; it was green in the runs above and on 2026-11-15 (4312). The plain build passes. (Until 5973 this line said that what changed is not known.)
+**Cause and mend (5973, 2026-12-22): a false report on the test's own read, no product fault.** MSVC's x86 ASan (14.43.34808) registers every `__declspec(thread)` variable as a global whose address is its offset in the DLL's TLS block, a small
+number, so the red zone behind it poisons the shadow of the first pages [C: the nine such records of the composite, 0x20 to 0x1A0, read by impl-5973 with `server/evidence/5973/tls_globals.py`; L: `tls_probe.cpp` finds poisoned ranges near 0
+with thread variables and none without]. `t_ctx` of `unit_filter.cpp` lies at 0xC0 and poisons 0xC8..0xE0; the stand-in's bad pointer was 0x10, so the camera read went to 0x10 + 0xC0 = 0xD0. `t_ctx` and `t_slot` came with 35d68822b0
+(epic 0040, 2026-11-17): the commit that turned it red [I: before it the last thread variable ended below 0xD0; no build of that date was run]. The report is cut off because printing it faults, and the product's `__except` catches that
+fault and logs it as the read's own [I: the report file is 9 to 36 ms older than the EXCEPTION line in three runs]. Mend: the stand-in's `--fake-cam-bad unmapped-app` (`shell/standin/test_host.cpp`) points at reserved, never committed memory;
+product, test and ASan settings are unchanged. Measured 18:21-18:33 EST [L stand-in]: main's stand-in 4 of 4 red at 0xD0; the mended one 20 of 20 green, no report file; a second bad read planted in the composite's `CamReadRaw`
+(4 bytes past a heap block) 4 of 4 red with a whole heap-buffer-overflow report; `test_errors.py` under ASan 62 of 62, 0 report files; the plain build's case 4 of 4. Repeat: `server/evidence/5973/gap5973.py` (steps in its header).
+**Rule for tests under x86 ASan:** a deliberate wild pointer is reserved memory (`VirtualAlloc`, `MEM_RESERVE`, `PAGE_NOACCESS`), never a small number: which small addresses are poisoned changes with every thread variable added to the DLL.
+The empty report file 5961 once saw in `test_unusable_tag_rule_matches_nothing` is another test and stays unexplained.
 Run 2 also failed `test_abandoned_keyed_mutex` by timing (the slow ASan server's start put a resize to generation 2 in
 the same 33 ms as the planned abandon, so the DLL never opened the abandoned texture; the test now starts the server at
 the host's size).
@@ -2286,7 +2297,7 @@ running on the same machine (load):
   ring_sync=cpu ring_sync_why=srv_create_fence ring_cpu_fallbacks=3`.
 - `shell/tests/test_pacing.py`: 7/7 (59 s). `proxy/tools/test_proxy_session.py --only unit`: session_unit 202/202.
   `proxy/tools/test_vp64helper.py`: 297/297 (with the 2 `ring_sync_cases`).
-- Builds: `shell/frame/build.cmd` (no warning at /W4), `shelluild.cmd`, `server/build_server.py` of runbook 1.2 on the
+- Builds: `shell/frame/build.cmd` (no warning at /W4), `shell/build.cmd`, `server/build_server.py` of runbook 1.2 on the
   8459e414d pins with the proxy (OK, 199 s; build_proxy 69 s); the 11 other builders of `ring_sink.cpp` (runbook R13 minus `test_render_host.py`): all OK, 21:05-21:31,
   `C:/c5-64bit-work/0875/scripts/builders.sh` (not kept).
 - `shell/tests/test_join_ring.py -k server_ring_to_composite_ring` (render_host_test.exe, the real server sink through
@@ -2334,6 +2345,9 @@ The same code is in the C5 cut 7b58a8214 that 0.1b5h1 was taken from (`kCpuWaitL
    `ring sink: GPU wait for frame N passed 2 s; the composite waits for it under lockstep: waiting up to its deadline, X s
    more (ticket 5167)`, then `ring sink: GPU of frame N done after T ms (...)`; the failure line gains `after T ms`.
    A wait that reaches the deadline itself still ends the game (busy ends, no frame): a GPU 30 s behind is not covered.
+   Since ticket 5927 (2026-12-21) the 2 s and the deadline count the render thread's running time (a standstill inside the
+   wait counts 1 s; `ipc/src/run_clock.h`): before, a sleep inside the wait gave the frame up and its redraws had 2 s each,
+   which ended the game on a GPU slower than 2 s a frame ([route-s-outer-bound.md](route-s-outer-bound.md) 10.6).
 3. TEST ONLY keys (server.cfg; `RingSink::testCpuWait`): `render_test_cpu_wait_fail_at=N` (the sink's N-th CPU-sync wait
    reports its timeout at once), `render_test_cpu_wait_slow_at=N` with `render_test_cpu_wait_slow_ms=MS` (default 2500:
    that wait's GPU counts as busy for MS ms). One `LOUD: TEST SWITCH render_test_cpu_wait_...` line at the sink's creation
@@ -2402,3 +2416,334 @@ hidden; 2026-12-03 16:48-16:56) [L]: the ring ran `sync cpu (CPU sync configured
   draw was small (`terrain 1s: gpu_ms=0.034`). On CPU sync the sink's wait also covers the EXE's own GPU work queued on the
   same (emulated) adapter, so a busy spell of the EXE's frames counts too [I]. Which of these made the reporter's frames
   reach 1.3-2 s is not established; with 5167 it no longer matters for the game's survival below 30 s.
+
+### 18.10 Exact waits when Present is suppressed (fork PR #110 by CIVITAS-John, ticket 5712, 2026-12-17)
+
+The contributor's text (commit `Prevent exact frame waits from stalling when Present is suppressed`, taken with
+`git am` under the author's name; the review, the workstation's results and what is open follow in 18.10.1 to 18.10.5; his second commit's text is the "Live follow-up" paragraph):
+
+A DXGI wrapper that returns success without presenting can leave the shell's event queries unsubmitted [I].
+RingSource::complete polls with DONOTFLUSH. When every slot except the latest is claimed, RingSink::begin
+cannot draw the requested frame. An exact wait then prevents the shell from reaching another Present [C].
+The symptom is server-hung: no-frame with the server spending the wait in slot selection [I].
+
+Stand-ins on Windows, Radeon RX 7900 XT system, master a545ce0fb, no save: ring_producer and ring_consumer
+with matching --sync cpu or fence, consumer --no-present --frames 24 --bound-us 150000 (640x360, four slots).
+Without submission both modes delivered four exact frames then missed 20 waits. With RingSource::pollExact
+both delivered 24 exact frames and released 24 uses. The test omits readback because mapping can submit work.
+After 2 ms the current insertion thread flushes, at most once per exact wait with pending queries and no free
+candidate. Bounded waits retain their quiet window. The lockstep line counts these
+submissions in ring_exact_flushes. The regression test allows 500000 us per frame for slow machines.
+The flush submits work; completion checks still govern reuse [C].
+
+Live follow-up (Steam 4390913): the shell opened the source and waited for frame 205 on different
+threads. The opener-only poll recorded zero releases and zero flushes [L]. With --no-present now opening
+on a separate thread, fence mode reproduced 4 exact and 20 missed waits. Polling on the serialized
+insertion thread delivered and released 24/24 in both modes [L]. Exact waits keep polling every 0.25 ms
+even after the bounded deadline; the server may still be waiting for a slot [C].
+
+#### 18.10.1 Review against the exact lockstep (D242, ticket 0691; code read 2026-12-17, the first commit alone) [C]
+
+(The second commit, taken 2026-12-20, changes two points below: the poll and the flush run on the thread of the insertion, not
+only on the opener's, and an exact wait polls for as long as it lasts: 18.10.3.)
+
+- **Which frame is waited for does not change.** The flush sits inside the `ready()` predicate's poll step of
+  `CompositeSource` (`shell_composite.cpp`, the `if (ring)` branch): `want`, the `src->newest() >= want` test, the
+  `LkHeld(want)` test (0691's held frames), `LkExactWait` with its dead and hung ends (0691, 0922, 0997) and the take
+  (`acquire(g_ctx, want, f)`) are untouched. `RingSource::pollExact` only adds one `ID3D11DeviceContext::Flush()` on the
+  EXE's immediate context after `poll()`; it reads and writes no frame id and releases no slot itself (the release stays
+  in `complete()`, `GetData(DONOTFLUSH)` == S_OK). So the composite still waits for the server's picture of the same
+  camera, and only a dead or hung server ends the wait.
+- **When it fires:** exact mode only (`lockstep_mode=exact`, the shipped default; bounded mode keeps `poll()`), on the
+  context's owner thread only (the immediate context is not thread-safe), at most once per wait (`submitted` is local to
+  the wait), only with uses pending (`m_pendN > 0`), only 2 ms after the wait began, and only when every slot except the
+  ring's `latestSlot` has an open claim (`m_out[s] > 0`), i.e. when the server has no slot to draw the wanted frame into
+  (the server never draws into `latestSlot`, `vp_frame.h` slot rule). `latestSlot` is read without the ring's seqlock;
+  an aligned 32-bit read, and a stale value only moves the flush to the next poll (0.25 ms later) or adds one harmless
+  flush [C].
+- **Cost on the normal path:** none measured, and none expected: with a Present every frame the release queries of the
+  previous frame are submitted by that Present, the ring has free slots and the condition is false (18.10.2: 0 flushes in
+  600 exact-wait frames with Present). A flush that does fire submits the EXE's commands queued so far in the frame a
+  little early; it waits for nothing.
+- **Why it matters beyond wrappers [I]:** the knowledge base already held the premise: an event query whose commands are
+  never submitted stays incomplete under `GetData(DONOTFLUSH)` ([renderer-in-server-design.md](renderer-in-server-design.md)
+  4.4 "Event queries need later work to complete", 3302). Any path where the EXE's frame does not reach a Present while
+  the composite waits exactly (a wrapper that swallows Present, a capture or overlay layer that does) ends in
+  `server-hung: no-frame` after `lockstep_hung_ms` without this flush.
+- The 1 s line grows by ` ring_exact_flushes=N` at its end (buffer 256 -> 384 bytes). No parser in the repository reads the
+  ring fields strictly: `perf/evidence/0686/m1440/an_m1440.py` takes any `ring_\w+=` [C].
+
+#### 18.10.2 Results on the workstation (2026-12-17 21:1x-21:3x EST, RTX 4080, driver 610.88, task-5712 2e057b4ae) [L stand-in]
+
+Builds: `shell/frame/build.cmd` of the branch (no warning) and a failing-first arm, the same tree with only
+`pollExact`'s `m_ctx->Flush()` removed (then `noflush.sh`, since 2026-12-20 `shell/evidence/5712/arms.py noflush`; its counter still counts the flushes it would
+have made). Runs: `shell/evidence/5712/standin_ab.sh`, the contributor's commands, 640x360, four slots, both syncs,
+interleaved, 3 repetitions; result lines in `shell/evidence/5712/standin_ab_500k.txt`.
+
+| arm, `--no-present --frames 24 --bound-us 500000` | fence (3 of 3) | cpu (3 of 3) |
+|---|---|---|
+| with the flush (PR) | 24 exact, 0 missed, 24 released, 0 flushes, max frame 16.5-17.4 ms | 24 exact, 0 missed, 24 released, 5 flushes, max frame 46.7-47.1 ms |
+| flush removed | 24 exact, 0 missed, 24 released (0 would-be flushes) | **10 exact, 14 missed** (each at the 500 ms bound), 24 released, 16 would-be flushes |
+
+- The stall reproduces on this machine **under CPU sync only**: under fence sync the NVIDIA driver completed the release
+  queries without a Present or a flush (the condition never held, 0 flushes in both arms). Why [I]: the consumer's
+  `ID3D11DeviceContext4::Wait` on the server's fence at each take likely submits the queued work on this driver; the
+  contributor's Radeon stalled in both modes. CPU sync is the Wine/Proton route and the fallback (section 17, 18), so the
+  fix matters most there.
+- `shell/frame/tests/test_ring.py`: 48 passed (135 s) on the branch's build, the contributor's two new cases among them;
+  on the flush-removed build `test_exact_without_present[cpu]` fails (`waits_missed` != 0) and `[fence]` passes, as the
+  table: the new test is a failing-first case for CPU sync on this GPU, not for fence sync.
+- `--exact-wait --passes 2 --iters 32 --frames 100 --slots N` with Present, N = 2, 3, 4, both syncs, both arms: 100
+  exact, 0 missed, 100 released, **0 flushes** everywhere (`standin_exactwait_slots{2,3,4}.txt`).
+- The branch's shell build (`shell/build.cmd`, no warning) with `shell/tests/test_lockstep.py -k "ring or exact_"`: 31
+  passed (424 s; the stand-in composite with the change, exact and ring cases).
+
+#### 18.10.3 The second commit, read again against D242 and D118 (2026-12-20, task-5712-2 on main 87abd7f81)
+
+PR #110's second commit (2026-12-17 21:33 EST): `RingSource::pollRender()`, the poll on the calling thread; `poll()` keeps the
+opener check for callers outside an insertion; `CompositeSource` uses `pollRender` / `pollExact`.
+
+- **Why it is needed.** Before it, `poll()` on a thread other than the opener's only checked the server: no slot was given back, with or
+  without a Present (`release()` polls only when 32 uses are pending), so the first commit alone could not help there [C].
+- **Which thread may touch the context** [C]. No lock covers the poll and the flush; D3D11's rule for an immediate context does: any
+  thread, one at a time. Every insertion runs inside a call the EXE itself makes on that context (`shell_composite.cpp`: the
+  `ExecuteCommandList` hook, which sends every other context away at `if (c != g_ctx)`; the clear and bind hooks, only with
+  `c == g_ctx`; Present), so the calling thread has the context until the hook returns, and it already draws there. The composite's
+  five worker threads make no call on the game's context. In every game of ours looked at, opener and insertion are one thread
+  (32 kept `shell_composite.log` files of three test copies, 2026-11-20 to 2026-12-10) [L]; also lockstep-probe.md section 2.
+  Not covered by a lock, before the PR and after it: the main thread closing the ring (`LkEnsureSource`, `ResizeBuffers`) while another
+  thread waits in an insertion, which would need an EXE that overlaps its frames; none was seen. Since 5712 the composite logs once
+  `lockstep: the insertion runs on thread N, the target presents on M`.
+- **An exact wait now polls past the bounded mode's deadline** [C]. Before, the poll stopped 0.5 ms before `lockstep_bound_us` (8 ms)
+  also in exact mode, so a slot whose use ended later came back only at the next insertion, which an exact wait could hold off.
+- **D242** [C]: the frame waited for, the `newest() >= want` test, the held frames and the take are unchanged. **D118** [C]: the dead,
+  hung and busy-cap ends are decided in `LkExactWait`, which the poll does not feed; a server that never delivers still ends as before.
+
+#### 18.10.4 Results of 2026-12-20 (RTX 4080) [L]
+
+Builds: frame and shell of the branch, plain and with AddressSanitizer, no warning. Arms by `shell/evidence/5712/arms.py` (the branch's
+objects, only `ring_source.cpp` changed): `noflush` = both commits without the `Flush()`; `opener` = the polls back on the opener's thread
+(the first commit alone); `main` = both. CORRECTED 2026-12-20: the arms change `ring_source.cpp` only; `shell_composite.cpp` is the branch's in
+all of them, so the `main` arm is not main itself: its exact waits still poll past the bounded deadline. All in one GAP, 08:13-09:27 EST, four other GAPs beside it.
+
+**Stand-ins, `--no-present --frames 24 --bound-us 500000`, 3 of 3 each** (the consumer now draws on another thread than it opens):
+
+| arm | fence | cpu |
+|---|---|---|
+| branch | 24 exact, 24 released, 0 flushes | 24 exact, 24 released, 5 flushes, max frame 48 ms |
+| noflush | 24 exact, 24 released | **9-10 exact, 14-15 missed** |
+| opener, main | **4 exact, 20 missed, 0 released** | **4 exact, 20 missed, 0 released** |
+
+**The composite in the test host**, `test_lockstep.py -k gets_its_slots_back`, 6 s, exact frames (flushes):
+
+| case | branch | noflush | opener | main |
+|---|---|---|---|---|
+| no Present, fence | 3751 (0) | 3683 | 3656 | 3711 |
+| no Present, cpu | 2417 (605) | **153** | 2323 (581) | **153** |
+| no Present, second thread, fence | 3282 (0) | 3177 | **3, hung** | **3, hung** |
+| no Present, second thread, cpu | 2178 (544) | **154** | **3, hung** | **3, hung** |
+| Present, second thread, fence | 3129 (0) | 2541 | **3, hung** | **5, hung** |
+| Present, second thread, cpu | 3144 (0) | 3091 | **5, hung** | **3, hung** |
+
+- **The thread is the larger half of the fix**: with a source opened on one thread and drawn on another, main hangs even WITH Presents.
+- **The flush matters under CPU sync without a Present**: 16 times the frames. The composite does not hang there without it, so the case
+  checks the pace (more than 400 exact frames); with that check `noflush` fails 2 of 6, `opener` 4, `main` 5, the branch 0.
+- With Presents the flush never ran (0 in every case of both tables and in 600 stand-in frames with 2, 3 and 4 slots).
+- Suites: `test_ring.py` 48 passed plain and under ASan; `test_lockstep.py -k "ring or exact_"` 37 passed plain; `-k ring` under ASan: 18
+  cases, each passed, over two runs; no ASan report. Two tests started their host before the ASan stand-in server served the section and
+  counted dead ends (`frame section magic 0`): `wait_served()` in `test_lockstep.py` ends that race.
+- **Missed waits with a Present** [L]: the repeats of the stand-ins with Presents missed 43 of 2,200 waits on the branch (12 of 22 runs) and
+  21 of 2,100 on the `main` arm (6 of 21), at a test bound of 500 ms, 0 flushes, at most 3 of 4 slots pending, the branch first in every round.
+  This is **not explained by the change**: with a Present, one thread and no flush both arms run the same code but for one comparison of
+  thread ids [C]. It is not a pass either. The registered repeat (`shell/evidence/5712/repeat5712.py`: alternating order, the product's
+  30 s bound, the rule committed before the run) ended **UNDECIDED** in round 3 of 16 by a fault of the script (see its history); its five
+  whole pairs: no wait gave up in either arm (D242), late frames (over 100 ms) 12 on the branch and 11 on the `main` arm of 1,500 each.
+- **Where the pauses come from** [I]: writes to F:. That morning F: took 0.3 to 1 s a request. All runs with misses, and the one ASan run with a
+  hung end after 3.0 s, kept their logs on F:; the sampler `shell/evidence/5712/threadstate.py` saw both stand-ins in kernel waits
+  (WrResource, Executive), never READY (starved), and stood still itself, its output on F: too. On 2026-12-17 the same runs on C: missed none of
+  1,200. (Corrected the same day: first taken for pauses of the whole machine.) Keep the logs of anything timed off a busy drive.
+
+**Live** [L] (2026-12-20 09:49-10:23 EST, `shell/evidence/5712/live5712.sh`, c5h-551-a, hidden, VP 5.5.1 with 0.1b9h2's standard files laid
+by hash, save C5762-B, T350, fence sync, the harness's 30 fps cap; one launch an arm, only the composite changed; predictions written before):
+
+| arm | exact | older / hung / dead | given back | flushes | before the turn step |
+|---|---|---|---|---|---|
+| arm `main` (see the correction) | 7,733 | 0 / 0 / 0 | 7,732 | 0 | 143 s: 31 presents/s, worst frame of a second 35.9 ms (median), wait 0.75 ms |
+| branch | 8,382 | 0 / 0 / 0 | 8,381 | 0 | 165 s: 31 presents/s, 35.5 ms, wait 0.79 ms |
+| branch, `present_skip_test=1` | 19,833 | 0 / 0 / 0 | 19,832 | 0 | 66 s, no cap without a Present; a turn ended, 350 to 351 |
+
+- Opener and insertion were one thread in all three. Not shown live: the flush at work (fence sync on this GPU needs none), the CPU sync
+  route, and a turn end in the first two arms (the script's end-turn call was wrong, then blocked by an empty production queue).
+- Pictures: two shots of one launch differ in 11.3-11.5 % of the pixels by more than 16 (animation), `main` against the branch in
+  16.9-19.8 %. By eye the rest is farm buildings, field styles, routes and tree layouts, which the EXE draws at random on every load
+  (terrain-decals.md 2.2 and 2.4, trees.md). So the pictures show no fault, and they cannot prove equality pixel by pixel.
+
+**Live, main itself against the branch** [L] (2026-12-20 14:33-14:46 EST, `TRUNK=1 live5712.sh`, the same copy, save and cap; main's composite =
+arm `trunk` of `arms.py`, `shell_composite.cpp` and `ring_source.*` of 87abd7f81; one launch an arm, a turn ended in both; the prediction was
+committed before as 26e0a2bee and held):
+
+| arm | exact | older / hung / dead | given back | flushes | waits | before the turn step |
+|---|---|---|---|---|---|---|
+| main itself | 4,749 | 0 / 0 / 0 | 4,748 | none exist | 1,729, mean 1.45 ms, longest 80.7 ms | 57 s: 31 presents/s, worst frame of a second 36.4 ms (median) |
+| branch | 5,098 | 0 / 0 / 0 | 5,097 | 0 | 1,747, mean 1.54 ms, longest 74.6 ms | 67 s: 31 presents/s, 36.6 ms |
+
+- The code differs here only in waits past 7.5 ms, which go on polling (`GetData` every 0.25 ms). Seconds with a p99 wait past 7.5 ms: 4 of 161 on
+  main, 10 of 173 on the branch. Frames over 60 ms while panning and zooming: 1 against 5; in the morning's pair (arm `main`, the same
+  polling in both) 3 against 1. No pattern, and one launch an arm is too few to exclude a small difference in hitches.
+- The branch's longest frame, 137 ms at the turn step, was no wait of the ring: the longest wait in that second was 2.4 ms.
+
+#### 18.10.5 Not verified
+
+- A difference in rare hitches smaller than the launches above can show (see the last table), and frame times without the 30 fps cap.
+- The contributor's own wrapper was not run here; the composite's test key `present_skip_test=1` stands in for it.
+- Why the fence route needs no flush on NVIDIA (the `Wait` submission, 18.10.2) is inferred, not traced.
+- Why the EXE opened and inserted on two threads in the contributor's run is not known; no game of ours did.
+
+## 19. The unit filter's latch across a freeze of the EXE: the 1-s clear makes one frame drawn twice (ticket 5886, 2026-12-20)
+
+Written 2026-12-20 by impl-5886 (account B), branch `task-5886`, from code reading and the kept compositor log of 5547's arm A; no
+build, no game. The design with its estimate table: `server/evidence/5886/DESIGN.md`. Corrects the cause named in
+wonder-placement.md 7.10.11 (the heartbeat rule).
+
+### 19.1 The cause `[L, C]`
+
+- **Seen** `[L]` (`F:/c5-instances/c5h-551-b/.../Logs/VP64/old/20261220-110526/shell_composite.log`, VP 5.5.1, EXE 26577625, 5547 arm A,
+  save S5547LIVE): a back-buffer dump held Present D 10.6 s (10:48:08.7 to 19.314); the control thread logged at 10:48:10.880
+  "unit_filter: no Present of the target for 1 s: the latch is cleared"; the one frame after it (Present D+1, 19.360) dropped no unit
+  (`dropped=0`) and 0 of 27 landmark instances, while the server drew that frame from tap D (exact lockstep): every unit, city and
+  landmark twice; in the next second the 0788 hold passed 53 model draws once more (the EXE's form alone for a frame). The same line at
+  the next dump (10:48:23.755). `ignored_stale=0` and `latched=0x17` throughout: the heartbeat rule did not fire.
+- **The rule** `[C]`: `UnitFilter_ControlTick` (`shell/composite/unit_filter.cpp`, about line 4722; the control thread's loop in
+  `shell_composite.cpp` about line 7032, `Sleep(500)`) clears the latch (`g_dropNow`, `g_setNow`, the mask bits, the model bits
+  `g_mDropBits`) when the last latch (`g_latchQpc`, taken in `OnPresent`) is older than 1000 ms. Since epic 0040 (35d68822b,
+  2026-11-17). Its purpose (`unit_filter.h`): "no Present of the target meanwhile: the Present hook switched off, the target gone".
+- **How short a freeze** `[C]`: a stop of the EXE's main thread of 1.0 to 1.5 s or more between a Present's latch and the next frame's
+  draws, whatever stops it (a long EXE frame, a step inside the Present hook after the latch, a stop of the machine). The server's
+  heartbeat plays no part. Long frames are common enough: 7577 ms with the same line in 5728's copy (2026-12-18 08:09:26.481), 5670's run
+  2026-12-17 18:15:30.895; `ft_max` 27386 ms in 5547's arm A.
+- **The heartbeat rule** (`OnPresent`, about line 4540) `[C]`: after a freeze of the EXE alone it cannot fire (ticket 0997: a gap of over
+  1 s between two Presents is a thaw, and the age counts from it). Under exact lockstep it can fire only when a server render-loop pass of
+  over 1 s without a busy beat began before the EXE's previous Present (a narrow window), and in frames not waited for (held, without
+  UpdateViews, not the map, a load's end) after a pass of over 1 s. Not seen in 5547; unchanged by the design.
+- The server's model writer (`srv_models_mode.h`, no tap frame within 500 ms of step time) kept its bits through both freezes
+  (latched word 0x17 at Present D+1): a frozen EXE publishes nothing new and the tap stays caught up.
+- **Concerned** `[C; I marked in the design]`: every bit of the latch: units and unit shadow masks (one frame twice) and cities and
+  landmarks (one frame twice, then one frame the EXE's form alone, the 0788 hold). Visible where the server's form differs from the EXE's:
+  WonderPlacement's moved wonders, RoadLayout's moved bridges, units in mid-move or placed otherwise, the other server-drawn extras.
+
+### 19.2 Keep, not wait; the design `[I, design]`
+
+- Keeping the latch over a freeze is right for a live server: under exact lockstep (D242) frame D+1's insertion waits for the server's
+  frame D+1, drawn from tap D, which holds every object the latch drops. A wait in Present would be a second wait beside the insertion's
+  one; rejected. D118: a server that died or hung during the freeze must still get the clear, so the keep checks the server first.
+- **Design A (recommended, 10-13 h):** the tick keeps the 1-s age as its first condition and clears only when a premise of the latch has
+  ended: (1) the draw counters moved in each of the last three ticks with no Present of the target (a lost or switched-off Present hook,
+  frames presented elsewhere; a frozen EXE draws nothing); (2) the target dropped, a chain waiting for adoption, or another chain presented
+  since the latch; (3) the composite or the filter switched off; (4) the server not live by the latch's own rule (one shared function),
+  its age counted from the later of the heartbeat and the control thread's own thaw. Else the latch is kept, with a line and the counters
+  `kept_by_tick` / `cleared_by_tick`. Failing-first host cases: `--stall 8:before` with a heartbeat thread during the stall keeps (main
+  clears); without the beat, with draws during the stall, with another chain, with a live switch-off it clears as today.
+- **Alternative B (5-7 h):** under `lockstep_mode=exact` the age limit is `lockstep_hung_ms` (30 s) instead of 1 s. Risk: a lost Present
+  hook or frames on another chain keep the drops up to 30 s.
+- Not chosen: a wonder-only exception (7.10.11), a longer `stale_ms` (not the cause).
+
+### 19.3 Design A built: the latch kept while what it relies on lives (ticket 5889, 2026-12-20) `[C; L stand-in]`
+
+Written 2026-12-20 by impl-5889 (account B), branch `task-5889` from origin/main 027924c53. Code and offline tests only; the live
+proof is ticket 5890. No server, DLL or option key (a fault fix of the base product, D255).
+
+- **The tick** (`shell/composite/unit_filter.cpp` `UnitFilter_ControlTick`, control thread, every 500 ms): the 1-s age of the last
+  latch stays the first condition. A latch older than 1 s is then cleared only when, checked in this order:
+  1. `drawing`: the filter's draw counters (every draw entry of every context, plus the untracked ones) moved in each of the last three
+     ticks with no latch between (the Present hook lost or off, frames presented elsewhere). A frozen EXE draws nothing; the one frame
+     after a freeze moves them in at most two ticks.
+  2. `target`: `UnitFilter_PremiseEnded(why)` was called since the latch. `shell_composite.cpp` calls it in `DropTarget`, in
+     `OnSwapChainCreated` (a chain created through the factory now waits for adoption), at every Present of another swap chain, in
+     `CloseFrameSection` (when the frame section was mapped) and before the main section is unmapped (section change). A creation is
+     taken as an event, not a state: a chain that was pending before the latch had the target present after it.
+  3. `switched`: the control thread's newest config (`mode == composite` and not `g_disabled`, `unit_filter`, `model_filter`) or the
+     hook switches `g_swOn[SW_UNITS]` / `g_swOn[SW_MODELS]` (as `ApplySwitches` wrote them) differ from the values the latch was taken
+     under (`UnitFilterTick`, filled by `UnitFilterTickNow` in `shell_composite.cpp`).
+  4. `server-<reason>`: the server is not live by the latch's own rule. The liveness code of `OnPresent` is now one function,
+     `Liveness` (section, magic, mode block writer pid, ring state, heartbeat against `stale_ms`, `compositeOn`), used by the latch
+     with the main thread's thaw as before and by the tick with the inputs of the last latch (main header, ring flag, frame-section
+     server block, `stale_ms`) and the control thread's own thaw (`lkhung::Thaw` over the ticks: a gap of over 1 s between two ticks is a
+     stop of the whole process, and the heartbeat's age counts from it). The tick's read runs under `__try`: a mapping closed under it
+     reads as no section (the composite calls `UnitFilter_PremiseEnded` before every unmap, and the tick checks the call count again
+     after the read).
+  Otherwise the latch is kept: one line per kept latch, at most 20 per process (`unit_filter: no Present of the target for N s, the
+  latch kept: the target, the hooks and the server unchanged (...; ticket 5889)`). A clear re-checks that no Present latched meanwhile
+  (the latch's QPC unchanged) and logs `unit_filter: no Present of the target for N s: the latch is cleared: <reason> (every draw passes
+  until the next Present; ticket 5889)`; it now also logs and counts a clear of the model bits alone (before 5889 that one was silent).
+  The tap mark of 5728 (`VPMTAP_LATCH_CLEARED_*`) is set only by a real clear, as before.
+- **Counters**: the `unitfilter 1s:` / `totals:` lines gain `kept_by_tick` (latches the tick kept at least once), `cleared_by_tick`
+  (latches it cleared) and `tick_clear` (the last clear's reason: `none`, `drawing`, `target`, `switched`, `server-<stale|pid|...>`),
+  before ` progs `.
+- **No second wait** (D242): nothing in Present waits; the keep only leaves the latch as it was. D118: a dead or hung server still
+  clears by condition 4, now when its heartbeat is over `stale_ms` old (before: when the latch was over 1 s old), at most one tick
+  later than before.
+- **Host and tests**: `shell/tests/unit_filter_host.cpp` gains `--stall-ms N` (default 1800, the old stall), `--stall-beat` (the
+  heartbeat every 100 ms during the stall), `--stall-draw` (the unit cells drawn on the immediate context every 100 ms during the stall,
+  no Present), `--stall-other-chain` (a second swap chain, own window and device made before the composite loads, presents once 300 ms
+  into the stall) and `--stall-ini KEY=VALUE` (written into the composite's ini 300 ms into the stall). New cases, all with a 3-s stall
+  in frame 8: `test_model_filter.py` `test_freeze_keeps_the_latch[before|after]` (word 7: units, cities, landmarks), `test_freeze_clears_when_the_server_is_silent`,
+  `test_freeze_clears_when_drawing_on`, `test_freeze_clears_on_another_chain`, `test_freeze_clears_when_switched_off`
+  (`unit_filter=off`); `test_unit_filter.py` `test_freeze_keeps_the_latch_units[v3|ring]` and `test_freeze_clears_for_a_silent_server_units[v3|ring]`.
+  `test_one_second_rule_marks_the_tap` (5728) is unchanged: without the beat the stand-in's heartbeat ages through the 1.8-s stall, so
+  the tick still clears and marks (condition 4, at the first or the second tick past 1 s).
+- **Results** (workstation, 2026-12-20 21:55-22:4x EST, account B, GAP on 0136 under DESK OVERRIDE #53867; branch `task-5889`
+  50f1cda8b's code; chain and log in `server/evidence/5889/`) `[L stand-in]`:
+  - failing first: main 027924c53's `unit_filter.cpp`, `unit_filter.h` and `shell_composite.cpp` with this branch's host and tests,
+    `-k "freeze_ or one_second_rule"`: the 10 new cases FAILED, the two 5728 cases passed (62 s);
+  - this branch, `test_model_filter.py` + `test_unit_filter.py`: 260 passed in 629 s plain, 260 passed in 710 s ASan (no ASan report);
+  - `test_lockstep.py -k "exact_ or stall"` (plain): 26 passed in 424 s;
+  - `test_proxy_rt.py --only-shell` (shell_unit and the loader cases) on `build_server.py` from this tree (5876's std pin source
+    `90095357a` and its deps, read only; 156 s): 151/151 checks passed (81 s).
+  The chain and its log are kept in `server/evidence/5889/` (`chain.sh`, `chain.log`).
+- **Not proven**: the live freeze (5890); condition 1 against a real lost Present hook and condition 2 against a real resolution change
+  are proven by the stand-in only; a server that dies during a freeze is proven by the stand-in's silent heartbeat only.
+
+### 19.4 The live proof: ten freezes of 2 s in the running game (ticket 5890, 2026-12-21)
+
+Written 2026-12-21 by impl-5890 (account A), branch `task-5890-latch-kept-live-proof` from main 22826fa1a; kit in `server/evidence/5890/`.
+
+- **Set-up**: oldpc, copy `tb2-551` (VP 5.5.1, EXE 26577625), TB_GRANT #54337. One headed testbed job per arm (`submit5890.sh arm A|B`,
+  `job5890.py`, which is job5522's arm m with job5827's popup clear and ticket 5770's list of the whole copy by SHA-256): 0.1b9h2 for
+  VP 5.5.1 laid silently, the arm's `shell_composite.dll` laid by hash over it (the m set), `[Extras] EnableVisualAdditions = 1` and
+  `WonderPlacement = 1`, `lockstep_csv = 1`; the save S5670LIVE (f758c757...) with `server/evidence/5547/wonders5547.lua` run once in
+  game (S5547LIVE). The arms differ only in the composite: B = main 22826fa1a (with 5889), A = the same tree with 5889's three composite
+  files from 9df7ccb84^ (`build5890.sh`; A's DLL has no `kept_by_tick` string). The server, proxy and helper are 0.1b9h2's (cut 51ff1e4a6,
+  not main): the section protocol between them is additive (version 3, single bits, `shell_shared.h`), and both arms share it.
+- **The freeze**: a Lua chunk queues a function on `Events.LocalMachineAppUpdate` (the EXE's main thread) that spins 2.0 s on `os.clock`;
+  0.9 s after the channel's answer the job writes the composite's trigger file `shell_composite.shot` (taken by the control thread within
+  500 ms, the dump made in the Present detour), so the dump is the first frame presented after the freeze. The lockstep CSV's
+  `present_qpc` shows the stop (a gap of at least 1.8 s) and the dump line `shot: wrote ... frame N` names the frame (both count
+  `g_frameIndex`). Ten freezes, 6 s apart, the camera on the first moved wonder of class 4; two rest dumps before. Arm B then ends the
+  EXE's own `VP64Server.exe` 1 s into a 4-s freeze (D118).
+- **The rule** (written before the results, `judge5890.py`): B passes with at least 9 of 10 freezes counted (gap and first-frame dump),
+  a `latch kept` line per counted freeze, no clear but the server's end, `kept_by_tick` >= the counted freezes and `cleared_by_tick` 0 before
+  the end, and the server's end cleared with a `server-*` reason, the EXE ended by itself and the patch's popup seen. A shows the fault with
+  9 of 10 counted and a `latch is cleared` line per counted freeze. Pictures: each dump against the rest dump, reported and looked at.
+- **Results** (2026-12-21 15:11-15:34 EST; jobs 20261221-151102-106f arm A, 20261221-152454-5faf arm B, both exit 0 with the whole
+  copy's SHA-256 lists equal before and after; numbers in `server/evidence/5890/results.txt`) `[L]`:
+  - **A Lua chunk stops the EXE's main thread** `[L]`: each chunk spun 2.000 s (its own `os.clock`); the lockstep CSV shows a gap of
+    2031-2036 ms between two Presents at each of the 20 freezes, and every dump is the frame right after its gap (20 of 20 counted).
+  - **Arm A (without 5889) shows the fault**: the old line `no Present of the target for 1 s: the latch is cleared` in every freeze
+    (logged in the same control tick that took the shot trigger), no kept line; every first frame after a freeze shows Stonehenge at BOTH
+    spots (the EXE's model at its stock spot beside the server's moved one) and the units twice: the stock-spot box differs from the rest
+    dump in 5611-6222 px (more than 10 levels) against 110 px between the two rest dumps.
+  - **Arm B (with 5889) passes**: `no Present of the target for 1.0-1.5 s, the latch kept: the target, the hooks and the server unchanged
+    (units dropped, model bits 0x6; ticket 5889)` once per freeze (latched word 0x17), `kept_by_tick=10 cleared_by_tick=0 tick_clear=none`,
+    no clear; every first frame after a freeze shows one Stonehenge and the units once (box 336-2567 px against 1469 between its rest
+    dumps, which are not dimmed: animation; looked at in the crops `sheet5890.png` of the Visual Checks feed).
+  - **D118** `[L]`: arm B ended the EXE's own `VP64Server.exe` 1 s into a 4-s freeze; the latch was kept at 1.2 s and cleared at 2.2 s,
+    `the latch is cleared: the server is not live (stale)`; the EXE ended by itself 4.0 s after the server, and the patch's popup ("Vox
+    Populi 64-bit patch: error report", `server-death: Disconnected`, a report folder) came; closed by `patchpopup.clear` after the game's end.
+    The composite's last `unitfilter` line came before that clear (the process ended first), so `cleared_by_tick` stays 0 in the log.
+  - LOUD lines: the two `lockstep: held_skip` at the load and render.log's `the scene pass's store drew N instance(s)` (27 and 38) in both
+    arms alike; nothing of the latch.
+- **Not shown live**: RoadLayout's bridges (none in view; they are landmark rows, the bit 0x4 that the latch kept whole here, by
+  landmark-renderer.md's pontoon line `[I]`); HiddenEmbarks, FixAirBases and the farm buildings (none in the scene at turn 0); the frame
+  after the first (the 0788 hold, "the EXE's form alone"): the dump takes only one frame, and that frame follows from a latch never cleared
+  (`[C]` from `OnPresent`, `[L]` counters). The server, proxy and helper were 0.1b9h2's, not main's. Arm A's pictures carry the save's
+  "Ruins Explored!" popup (arm B's job closed popups first, D114). The picture measure was chosen after arm A's first picture.

@@ -12,6 +12,7 @@
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1202,6 +1203,198 @@ C5R_TEST(game_tile_p_with_normals_from_vertex_heights) {
 }
 
 // ---------------------------------------------------------------- style inputs (game files)
+
+// Ticket 6014: the post step by part. Before a run nothing; a run fills exactly the parts it made; the parts add up to
+// totalMs (one clock) and, within the limit, to what a clock around run() reads; a failed run holds none of the last
+// one's. Limit, fixed 2026-12-23 before any run: the outer clock less the parts is 0 to 0.02 ms in the best of 8 runs.
+// The blocks do not depend on it: the tile P tests above compare them with the EXE's.
+C5R_TEST(game_post_steps_by_part_add_up) {
+    {
+        BakePost none;
+        PostInputs in;
+        PostOutputs o;
+        CHECK_ERR(none.run(nullptr, in, o), Err::NotFound);
+        CHECK(none.lastSteps().normalMs == 0 && none.lastSteps().compressMs == 0 && none.lastSteps().setupMs == 0);
+    }
+    shaders::ShaderSection sec;
+    if (!openExe(sec)) return;
+    Dev d;
+    CHECK(d.create(true));
+    Inputs in;
+    if (!in.load(d, false)) return;
+    BakePost b;
+    CHECK_OK(b.init(d.dev.Get(), sec));
+    ComPtr<ID3D11Texture2D> n0, n1;
+    CHECK_OK(createNearCache(d.dev.Get(), 512, &n0));
+    CHECK_OK(createNearCache(d.dev.Get(), 512, &n1));
+    auto run = [&](PostInputs pi, double& outer) {
+        PostOutputs o;
+        const auto t0 = std::chrono::steady_clock::now();
+        const Status st = b.run(d.ctx.Get(), pi, o);
+        outer = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (o.t0) o.t0->Release();
+        if (o.t8) o.t8->Release();
+        return st;
+    };
+    double outer = 0, best = 1e9;
+    PostInputs nearIn = in.post(true);
+    nearIn.needSecond = true;
+    nearIn.nearCache[0] = n0.Get();
+    nearIn.nearCache[1] = n1.Get();
+    for (int i = 0; i < 8; ++i) {
+        CHECK_OK(run(nearIn, outer));
+        const PostStepTimes& s = b.lastSteps();
+        CHECK(s.setupMs > 0 && s.gridsMs > 0 && s.uploadMs > 0 && s.normalMs > 0 && s.shadowMs > 0 && s.nearMs > 0);
+        CHECK(s.cacheMs > 0 && s.compressMs > 0 && s.outputMs > 0 && s.cleanupMs > 0);
+        CHECK(s.decalsMs == 0 && s.mipsMs == 0);   // no decal, the blend's mips given
+        CHECK(std::fabs(s.sum() - s.totalMs) < 1e-6);
+        CHECK(s.sum() <= outer);
+        CHECK(s.runShare > 0 && s.runShare < 1.1);
+        best = std::min(best, outer - s.sum());
+        std::printf("  near run %d: outer %.4f sum %.4f run %.3f: setup %.4f grids %.4f upload %.4f normal %.4f shadow %.4f near "
+                    "%.4f cache %.4f compress %.4f output %.4f cleanup %.4f\n", i, outer, s.sum(), s.runShare, s.setupMs,
+                    s.gridsMs, s.uploadMs, s.normalMs, s.shadowMs, s.nearMs, s.cacheMs, s.compressMs, s.outputMs, s.cleanupMs);
+    }
+    CHECK(best >= 0 && best <= 0.02);
+    // without a near pair, the blend's mips made here
+    CHECK_OK(run(in.post(false), outer));
+    CHECK(b.lastSteps().nearMs == 0 && b.lastSteps().mipsMs > 0 && b.lastSteps().cacheMs > 0);
+    // a failed run: the checks' time only
+    PostInputs bad = nearIn;
+    bad.nearCache[1] = n0.Get();
+    CHECK_ERR(run(bad, outer), Err::BadLayout);
+    const PostStepTimes& f = b.lastSteps();
+    CHECK(f.setupMs == 0 && f.normalMs == 0 && f.cacheMs == 0 && f.compressMs == 0 && f.nearMs == 0);
+    CHECK(f.cleanupMs > 0 && f.totalMs > 0);
+}
+
+// Ticket 6039: the grids kept from bake to bake give what a new BakePost gives, byte for byte (blocks t0 and t8, macro shadow,
+// near pair), whatever the bakes before were: the same tile again, another origin, other extents in turn (66 x 67 and 67 x 66 have
+// as many vertices and indices), a run refused by its checks, a run that failed after its uploads, a run recorded on a deferred
+// context and never executed, a new device. The index grid is made and written only when the extent changed.
+C5R_TEST(game_kept_grids_give_the_bytes_of_a_new_bakepost) {
+    shaders::ShaderSection sec;
+    if (!openExe(sec)) return;
+    Dev d, d2;
+    CHECK(d.create(true) && d2.create(true));
+    Inputs ins, ins2;
+    if (!ins.load(d, false) || !ins2.load(d2, false)) return;
+    // Tile P's own height page is flat around it (every origin near it bakes the same shadow): hills made here instead.
+    RefTex hills;
+    hills.format = DXGI_FORMAT_A8_UNORM;
+    hills.w = hills.h = 1024;
+    hills.depth = hills.mips = hills.array = 1;
+    hills.subs.push_back(Sub{1024, 0, std::vector<uint8_t>(1024 * 1024)});
+    for (uint32_t i = 0; i < 1024 * 1024; ++i) hills.subs[0].data[i] = static_cast<uint8_t>(((i % 1024) * (i / 1024 + 3)) % 97);
+    for (int k = 0; k < 2; ++k) {
+        Inputs& to = k ? ins2 : ins;
+        CHECK(makeTex(k ? d2 : d, hills, D3D11_BIND_SHADER_RESOURCE, 0, DXGI_FORMAT_A8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D,
+                      to.height, to.heightSrv));
+    }
+    struct Case { const char* name; int dx, dy; uint32_t w, h; };
+    const Case cases[] = {{"67x67", 0, 0, 67, 67}, {"origin", 7, 5, 67, 67}, {"66x67", 0, 0, 66, 67}, {"67x66", 0, 0, 67, 66}, {"66x66", 0, 0, 66, 66}};
+    auto input = [&](const Inputs& from, int k) {
+        PostInputs p = from.post(true);
+        p.needSecond = true;
+        p.originX += cases[k].dx;
+        p.originY += cases[k].dy;
+        p.gridW = cases[k].w;
+        p.gridH = cases[k].h;
+        p.gridNormalCount = p.gridW * p.gridH;
+        return p;
+    };
+    auto bake = [&](Dev& dev, BakePost& b, PostInputs p) {
+        std::vector<uint8_t> all;
+        ComPtr<ID3D11Texture2D> pair[2];
+        for (int i = 0; i < 2; ++i) {
+            CHECK_OK(createNearCache(dev.dev.Get(), 256, &pair[i]));
+            p.nearCache[i] = pair[i].Get();
+        }
+        PostOutputs o;
+        CHECK_OK(b.run(dev.ctx.Get(), p, o));
+        for (ID3D11Texture2D* t : {o.t0, o.t8, b.target(PostTarget::Shadow), pair[0].Get(), pair[1].Get()}) {
+            CHECK(t != nullptr);
+            if (!t) continue;
+            const std::vector<uint8_t> v = readback(dev, t, 0);
+            CHECK(!v.empty());
+            all.insert(all.end(), v.begin(), v.end());
+        }
+        if (o.t0) o.t0->Release();
+        if (o.t8) o.t8->Release();
+        return all;
+    };
+    std::vector<std::vector<uint8_t>> want;
+    for (int k = 0; k < 5; ++k) {
+        BakePost fresh;
+        CHECK_OK(fresh.init(d.dev.Get(), sec));
+        want.push_back(bake(d, fresh, input(ins, k)));
+        CHECK(fresh.lastSteps().indexBuilt && fresh.lastSteps().indexUploaded);
+        for (int j = 0; j < k; ++j)   // else a stale grid could not be seen
+            if (want[j] == want[k])
+                test::fail(__FILE__, __LINE__, std::string("the cases ") + cases[j].name + " and " + cases[k].name + " look alike");
+    }
+    BakePost kept;
+    CHECK_OK(kept.init(d.dev.Get(), sec));
+    auto step = [&](int k, bool built, bool uploaded, const char* after) {
+        const std::vector<uint8_t> got = bake(d, kept, input(ins, k));
+        const PostStepTimes& s = kept.lastSteps();
+        const bool same = got == want[k];
+        std::printf("  %-8s after %-28s %s, index grid %s, %s\n", cases[k].name, after, same ? "identical" : "DIFFERENT",
+                    s.indexBuilt ? "built" : "kept", s.indexUploaded ? "written" : "held");
+        CHECK(same);
+        CHECK(s.indexBuilt == built && s.indexUploaded == uploaded);
+    };
+    step(0, true, true, "init");
+    step(0, false, false, "the same");
+    step(1, false, false, "67x67");
+    step(0, false, false, "origin");
+    step(2, true, true, "67x67");
+    step(3, true, true, "66x67");
+    step(2, true, true, "67x66");
+    step(4, true, true, "66x67");
+    step(0, true, true, "66x66");
+    // refused before anything is built
+    PostOutputs o;
+    PostInputs bad = input(ins, 4);
+    bad.gridNormalCount = 67 * 67;
+    CHECK_ERR(kept.run(d.ctx.Get(), bad, o), Err::BadLayout);
+    CHECK(!kept.lastSteps().indexBuilt && !kept.lastSteps().indexUploaded);
+    step(0, false, false, "a refused 66x66");
+    // failed after the uploads: the decal pass was never made ready
+    decal::DecalPass notReady;
+    decal::DecalSet dset;
+    dset.decals.resize(1);
+    dset.decals[0].pass = 0;
+    decal::TileDecalList dlist;
+    dlist.set = &dset;
+    dlist.indices.push_back(0);
+    bad = input(ins, 4);
+    bad.decals = &dlist;
+    bad.decalPass = &notReady;
+    CHECK_ERR(kept.run(d.ctx.Get(), bad, o), Err::NotFound);
+    CHECK(o.t0 == nullptr && o.t8 == nullptr && kept.lastSteps().indexUploaded);
+    step(0, true, true, "a 66x66 that failed late");
+    CHECK_ERR(kept.run(d.ctx.Get(), bad, o), Err::NotFound);
+    step(4, false, false, "a 66x66 that failed late");
+    step(0, true, true, "66x66");
+    // recorded, not executed: the immediate context's buffer never saw it
+    ComPtr<ID3D11DeviceContext> later;
+    CHECK(SUCCEEDED(d.dev->CreateDeferredContext(0, &later)));
+    if (later) {
+        CHECK_OK(kept.run(later.Get(), input(ins, 4), o));
+        CHECK(kept.lastSteps().indexUploaded);
+        if (o.t0) o.t0->Release();
+        if (o.t8) o.t8->Release();
+        step(4, false, true, "a 66x66 never executed");
+    }
+    // another device: nothing of the old one counts
+    CHECK_OK(kept.init(d2.dev.Get(), sec));
+    BakePost fresh2;
+    CHECK_OK(fresh2.init(d2.dev.Get(), sec));
+    const std::vector<uint8_t> want2 = bake(d2, fresh2, input(ins2, 4));
+    CHECK(bake(d2, kept, input(ins2, 4)) == want2);
+    CHECK(kept.lastSteps().indexBuilt && kept.lastSteps().indexUploaded);
+}
 
 C5R_TEST(style_file_names) {
     CHECK_EQ(sunlightFile(0), std::string("Sunlight_Generic_Terrain.dds"));

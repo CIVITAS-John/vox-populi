@@ -39,6 +39,10 @@ public:
 	// Once, when it will run (state on, units ours). False: it does not run (one line with why).
 	virtual bool configure(const Vp64Opt::Options& o, std::string& why) { (void)o; (void)why; return true; }
 	virtual void onBatch(const SrvFeed::Batch& b) { (void)b; }
+	// Ticket 5670 (live options): called by the module when the extra goes from not in effect to in effect in a running
+	// game, after configure. The history it kept while off (UnitsExtras::track) is brought to the state a load with it on
+	// has: a transition that happened while it was off is not played now (a take-off, a landing, a flight of minutes ago)
+	virtual void settle() {}
 	virtual bool beginFrame(const srvunits::UnitExtrasFrame& f, std::string& why) { (void)f; (void)why; return true; }
 	// One unit of the table per built frame; io holds what the scene and the extras before this one gave.
 	virtual bool unit(const srvunits::UnitExtraUnit& u, srvunits::UnitOverride& io, std::string& why) = 0;

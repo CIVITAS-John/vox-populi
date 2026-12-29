@@ -26,6 +26,7 @@
 // same code on it; ice_test=patterns checks the real pattern list against a synthetic image (ice_test_pattern=k breaks
 // pattern k). A file `shell_composite.iceload` next to the DLL simulates an Ice_Reload in test mode (deleted when seen).
 #include "ice_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "exe_camera.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,7 +127,7 @@ static double g_copyCpuMs, g_qpcMs;
 static float g_copyMs, g_lastCpuMs;
 static uintptr_t g_refVt[3];
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "ice_tap", 400 };
 static int g_test, g_testPattern = -1;
 static uint32_t g_testReload;
 static wchar_t g_dir[MAX_PATH];
@@ -159,7 +160,8 @@ static const char* kTestNames[T_COUNT] = { "", "ok", "patterns", "nobuilt", "nul
 static const char* kFailNames[] = { "NONE", "PATTERN", "EXCEPTION", "LAYOUT", "DESC", "D3D", "SECTION", "TOO_BIG", "CHANGED", "KILLED" };
 static const char* kStateNames[] = { "NONE", "WRITING", "READY", "FAILED", "OFF", "NO_MESH" };
 
-#define ILOG(...) do { if (g_log && g_logs < 400) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define ILOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define ILOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 static int64_t Qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
 static double Ms(int64_t d) { return d * g_qpcMs; }
@@ -360,7 +362,7 @@ static bool CheckPatterns(int build, uint32_t base)
 	const int k = VPExeCheckSigs(build, base, kItSigs, IT_NSIGS, ItRead, &fault, why, sizeof(why));
 	if (k < 0) return true;
 	// the block's failText (160 bytes) gets the symbol and the reason; the log line also the description
-	ILOG("ice_tap: pattern %d: %s%s", k, why, fault ? " (fault)" : "");
+	ILOUD("ice_tap: pattern %d: %s%s", k, why, fault ? " (fault)" : "");
 	const char* at = strstr(why, "' at ");
 	_snprintf_s(g_why, _TRUNCATE, "pattern %d%s%s", k, at ? at + 1 : why, fault ? " (fault)" : "");
 	return false;
@@ -444,9 +446,9 @@ static bool OpenControl()
 	if (g_blk) return true;
 	wchar_t name[64]; _snwprintf_s(name, _TRUNCATE, VPSHELL_ICETAP_CONTROL_FMT, GetCurrentProcessId());
 	g_ctl = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, VPSHELL_ICETAP_CONTROL_BYTES, name);
-	if (!g_ctl) { ILOG("ice_tap: CreateFileMapping('%ls') failed, error %lu - the tap cannot publish", name, GetLastError()); return false; }
+	if (!g_ctl) { ILOUD("ice_tap: CreateFileMapping('%ls') failed, error %lu - the tap cannot publish", name, GetLastError()); return false; }
 	g_blk = (VPShellIceTapControl*)MapViewOfFile(g_ctl, FILE_MAP_WRITE, 0, 0, VPSHELL_ICETAP_CONTROL_BYTES);
-	if (!g_blk) { ILOG("ice_tap: MapViewOfFile('%ls') failed, error %lu", name, GetLastError()); CloseHandle(g_ctl); g_ctl = nullptr; return false; }
+	if (!g_blk) { ILOUD("ice_tap: MapViewOfFile('%ls') failed, error %lu", name, GetLastError()); CloseHandle(g_ctl); g_ctl = nullptr; return false; }
 	return true;
 }
 
@@ -517,7 +519,8 @@ static void Fail(uint32_t fail, const char* why, bool forGood, bool keepTried)
 	if (why != g_why) _snprintf_s(g_why, _TRUNCATE, "%s", why);
 	SetState(VPICE_FAILED);
 	if (keepTried) { g_doneKey = g_copyKey; g_haveDone = true; }
-	ILOG("ice_tap: FAILED %s (load %u, copy %u): %s%s", fail < 10 ? kFailNames[fail] : "?", g_copyKey.load, g_copies, g_why,
+	if (forGood && !g_dead) g_lines.OffForGood();
+	ILOUD("ice_tap: FAILED %s (load %u, copy %u): %s%s", fail < 10 ? kFailNames[fail] : "?", g_copyKey.load, g_copies, g_why,
 		forGood ? " - DISABLED for the life of the process" : "");
 	if (forGood) g_dead = true;
 }
@@ -886,7 +889,7 @@ static void MapStep(const IceTapEnv& env)
 	{
 		g_worker = CreateThread(nullptr, 0, BuildImage, nullptr, 0, nullptr);
 		if (g_worker) SetThreadPriority(g_worker, THREAD_PRIORITY_BELOW_NORMAL);
-		else ILOG("ice_tap: CreateThread failed, error %lu - the image is built on the render thread", GetLastError());
+		else ILOUD("ice_tap: CreateThread failed, error %lu - the image is built on the render thread", GetLastError());
 	}
 	g_phase = PH_WORK;
 	if (!g_worker)
@@ -944,7 +947,7 @@ void IceTap_OnPresent(const IceTapEnv& env)
 			if (!BuildTestWorld(env.dev)) { Fail(VPICEF_D3D, "test world could not be built", true, false); Publish(); return; }
 			if (g_test == T_PATTERNS && !TestPatterns())
 			{
-				ILOG("ice_tap: REFUSED: %s - the tap never reads this EXE", g_why);
+				ILOUD("ice_tap: REFUSED: %s - the tap never reads this EXE", g_why);
 				Fail(VPICEF_PATTERN, g_why, true, false); Publish(); return;
 			}
 			g_patternsOk = true;
@@ -959,7 +962,7 @@ void IceTap_OnPresent(const IceTapEnv& env)
 			g_patternsOk = env.exeValidated && env.exeBase && CheckPatterns(build, env.exeBase);
 			if (!g_patternsOk)
 			{
-				ILOG("ice_tap: REFUSED: %s - the tap never reads this EXE", g_why);
+				ILOUD("ice_tap: REFUSED: %s - the tap never reads this EXE", g_why);
 				Fail(VPICEF_PATTERN, g_why, true, false); Publish(); return;
 			}
 			const uintptr_t e = env.exeBase;
@@ -1055,6 +1058,7 @@ void IceTap_OnPresent(const IceTapEnv& env)
 
 void IceTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	// A copy on staging buffers dies with the device: drop it and copy again on the new device. A READY section stays.
 	// PH_WORK (ticket 0385): DropCopy waits for the worker, then unmaps.
 	if (g_phase == PH_MAP || g_phase == PH_WORK)

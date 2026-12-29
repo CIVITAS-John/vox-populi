@@ -3604,8 +3604,8 @@ c5r::Status CheckBundle(const std::wstring& bundleDir, CheckResult* res)
 			if(sf->second.size() != 1 || sf->second[0] < '0' || sf->second[0] > s.hi)
 				return Refuse(res, Refusal::BadValue, std::string("render_config's ") + s.key + " is '" + sf->second + "', not 0.." + s.hi);
 		}
-		// ticket 0807: the city connections' look, render_roadlayout_connection "RL" (road look 0..6, railroad look 0..6),
-		// only with render_roadlayout "1" or "2" (missing: both 0)
+		// ticket 0807: the city connections' look, render_roadlayout_connection "RL" (road look 0..7, railroad look 0..7; 7
+		// since ticket 5853), only with render_roadlayout "1" or "2" (missing: both 0)
 		{
 			auto cf = m.renderConfig.find("render_roadlayout_connection");
 			if(cf != m.renderConfig.end())
@@ -3615,9 +3615,9 @@ c5r::Status CheckBundle(const std::wstring& bundleDir, CheckResult* res)
 				if(!on)
 					return Refuse(res, Refusal::BadValue, "render_config's render_roadlayout_connection while render_roadlayout is not 1 or 2");
 				const std::string& v = cf->second;
-				if(v.size() != 2 || v[0] < '0' || v[0] > '6' || v[1] < '0' || v[1] > '6')
+				if(v.size() != 2 || v[0] < '0' || v[0] > '7' || v[1] < '0' || v[1] > '7')
 					return Refuse(res, Refusal::BadValue, "render_config's render_roadlayout_connection is '" + v +
-					                                          "', not two digits (road look 0..6, railroad look 0..6)");
+					                                          "', not two digits (road look 0..7, railroad look 0..7)");
 			}
 		}
 		// ticket 4936: RoadClearance, render_roadlayout_clearance "0" or "1", only with render_roadlayout "1" or "2" (missing: 0);

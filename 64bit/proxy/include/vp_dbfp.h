@@ -12,7 +12,9 @@
 //              64 bits, real as its 64 bits, text and blob as bytes up to the first NUL, NULL as a tag).
 //    Equal fingerprints = same schema in the same order and the same rows, rowids, types and values in every table
 //    (blobs with an embedded NUL compare only up to it; the game database has none [I]). sqlite_sequence is included
-//    as any table. The ANALYZE tables (sqlite_stat1, _stat2, _stat3) are compared as a set: their rows without rowid,
+//    as any table. Every table is read as main."name" (ticket 5812): the engine's connection can hold a temp table of the
+//    same name, and a mod that used a TEMP table with AUTOINCREMENT leaves an empty temp.sqlite_sequence there for the
+//    whole session, which the bare name would mean (seen as "engine 0 rows", three needless pulls at each check). The ANALYZE tables (sqlite_stat1, _stat2, _stat3) are compared as a set: their rows without rowid,
 //    sorted by every column. Why: ANALYZE writes one row per index in the order of SQLite's in-memory schema hash,
 //    whose bucket count follows the allocator's block sizes; the closed library (own allocator) and
 //    CvGameDatabase_x64 (CRT allocator) write the same 608 rows of the VP 5.4.8 database in different rowid order
@@ -258,17 +260,17 @@ inline Fingerprint Compute(Database::Connection& db)
 		t.name = names[i];
 		t.rows = 0;
 		uint64_t h = kFnvBasis;
-		std::string sql = "SELECT rowid, * FROM " + Quote(names[i]) + " ORDER BY rowid";
+		std::string sql = "SELECT rowid, * FROM main." + Quote(names[i]) + " ORDER BY rowid";
 		if (names[i].compare(0, 11, "sqlite_stat") == 0)
 		{
 			// a set: no rowid, every column sorted (see the top of this file)
 			int nc0 = 0;
 			{
 				Database::Results c;
-				const std::string probe = "SELECT * FROM " + Quote(names[i]) + " LIMIT 0";
+				const std::string probe = "SELECT * FROM main." + Quote(names[i]) + " LIMIT 0";
 				if (db.Execute(c, probe.c_str())) nc0 = c.ColumnCount();
 			}
-			sql = "SELECT * FROM " + Quote(names[i]);
+			sql = "SELECT * FROM main." + Quote(names[i]);
 			for (int c = 1; c <= nc0; ++c)
 			{
 				char k[16];

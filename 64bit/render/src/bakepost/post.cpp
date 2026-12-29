@@ -5,7 +5,10 @@
 
 #include <windows.h>
 #include <DirectXPackedVector.h>
+#include <intrin.h>      // ticket 6014: __rdtsc
 #include <wrl/client.h>
+#include <psapi.h>       // ticket 6039: K32GetProcessMemoryInfo (page faults)
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -28,6 +31,9 @@ constexpr uint32_t kGridIndices = kQuads * kQuads * 6;  // 26,136
 constexpr uint32_t kBlendMips = 10;              // 512 x 512 full chain
 constexpr uint32_t kOwnBytes = 1280;             // TerrainShaderScreen slot-0 buffer (0x4C0 block, 80 registers)
 constexpr uint32_t kFrameBytes = 0x250;          // TerrainFrame (shared id 11)
+// Ticket 6039: false = the three grids and the index upload made anew by every run and given back, as before the ticket: the
+// base arm of its time series and its failing-first tests (perf/evidence/6039/gap6039.py), never a shipped build.
+constexpr bool kKeepGrids = true;
 
 Status hrOk(HRESULT h, const char* what) {
     if (SUCCEEDED(h)) return Status::Ok();
@@ -262,6 +268,20 @@ struct BakePost::Impl {
     Target normal, shadow;                    // 512 RGBA8, 10 mips
     uint32_t sizeClass = 0;
     Target cache[2], blocks[2];               // per size class
+    // Ticket 6039: run()'s grids keep their memory from bake to bake: three blocks of 52 to 215 KB, for which the process
+    // heap otherwise searches its list of free large blocks at every malloc and free (auto-cycle-pan-cost.md section 28).
+    // The two vertex grids are filled anew by every run. The indices depend on (gridW, gridH) only: `indices` holds
+    // them for indexW x indexH, gridIb for heldW x heldH (0 = nothing usable).
+    std::vector<BlendVertex> shadowGrid;
+    std::vector<CacheVertex> cacheGrid;
+    std::vector<uint16_t> indices;
+    uint32_t indexW = 0, indexH = 0, heldW = 0, heldH = 0;
+    void dropGrids() {
+        std::vector<BlendVertex>().swap(shadowGrid);
+        std::vector<CacheVertex>().swap(cacheGrid);
+        std::vector<uint16_t>().swap(indices);
+        indexW = indexH = heldW = heldH = 0;
+    }
 };
 
 BakePost::BakePost() {}
@@ -407,7 +427,7 @@ Status BakePost::init(ID3D11Device* device, const shaders::ShaderSection& exe, c
     C5R_TRY(immutable(quadV, sizeof quadV, D3D11_BIND_VERTEX_BUFFER, p->quadVb, "CreateBuffer (quad)"));
     C5R_TRY(immutable(quadI, sizeof quadI, D3D11_BIND_INDEX_BUFFER, p->quadIb, "CreateBuffer (quad indices)"));
     // The grid's indices depend on the tile's extent (67 x 67, or 66 on the short side at the map's last column / row):
-    // a dynamic buffer of the largest size, written per run.
+    // a dynamic buffer of the largest size, written by run() when the extent changes (ticket 6039; before, every time).
     C5R_TRY(dynamic(kGridIndices * 2, D3D11_BIND_INDEX_BUFFER, p->gridIb, "CreateBuffer (grid indices)"));
     C5R_TRY(dynamic(kGridVerts * sizeof(BlendVertex), D3D11_BIND_VERTEX_BUFFER, p->shadowVb, "CreateBuffer (shadow grid)"));
     C5R_TRY(dynamic(kGridVerts * sizeof(CacheVertex), D3D11_BIND_VERTEX_BUFFER, p->cacheVb, "CreateBuffer (cache grid)"));
@@ -480,7 +500,57 @@ Status checkSrv(ID3D11ShaderResourceView* v, D3D11_SRV_DIMENSION dim, const char
 
 }  // namespace
 
+// Ticket 6014: the step clock of one run(): to() adds the time since the last call to a part.
+struct BakePost::Laps {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start = Clock::now(), at = start;
+    void to(double& part) {
+        const Clock::time_point n = Clock::now();
+        part += std::chrono::duration<double, std::milli>(n - at).count();
+        at = n;
+    }
+};
+
+// Ticket 6039: the page faults of the process so far (all threads; the low 32 bits, a difference is right across a wrap).
+static uint32_t pageFaults() {
+    PROCESS_MEMORY_COUNTERS m = {};
+    m.cb = sizeof m;
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m) ? m.PageFaultCount : 0;
+}
+
+// Ticket 6039: at the end of a run that came as far as the grids: the time they took to go, of cleanupMs (nothing goes with
+// kKeepGrids).
+struct BakePost::FreeLap {
+    Laps& laps;
+    PostStepTimes& s;
+    Impl& p;
+    ~FreeLap() {
+        if (!kKeepGrids) p.dropGrids();
+        double ms = 0;
+        laps.to(ms);
+        s.freeMs += ms;
+        s.cleanupMs += ms;
+    }
+};
+
 Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs& out) {
+    steps_ = PostStepTimes();
+    ULONG64 c0 = 0, c1 = 0;
+    const bool cycles = QueryThreadCycleTime(GetCurrentThread(), &c0) != 0;
+    const unsigned __int64 t0 = __rdtsc();
+    Laps laps;
+    const uint32_t f0 = pageFaults();
+    const Status st = runBody(ctx, in, out, laps);
+    laps.to(steps_.cleanupMs);
+    steps_.faults = pageFaults() - f0;
+    steps_.totalMs = std::chrono::duration<double, std::milli>(laps.at - laps.start).count();
+    const unsigned __int64 t1 = __rdtsc();
+    if (cycles && QueryThreadCycleTime(GetCurrentThread(), &c1) && t1 > t0)
+        steps_.runShare = static_cast<double>(c1 - c0) / static_cast<double>(t1 - t0);
+    return st;
+}
+
+Status BakePost::runBody(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs& out, Laps& laps) {
     out.t0 = out.t8 = nullptr;
     if (!p_) return Status::fail(Err::NotFound, "bakepost run before init");
     if (!ctx) return Status::fail(Err::BadLayout, "bakepost run: no context");
@@ -571,18 +641,44 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
     setReg(frame, 17, in.k.shadowDir[0], in.k.shadowDir[1], in.k.shadowDir[2]);
     setReg(frame, 21, in.k.halfVector[0], in.k.halfVector[1], in.k.halfVector[2]);
     setReg(frame, 22, in.k.heightTexelScale[0], in.k.heightTexelScale[1]);
-    std::vector<BlendVertex> sg;
+    const uint32_t f0 = pageFaults();
+    laps.to(steps_.setupMs);
+    FreeLap freed{laps, steps_, p};
+    std::vector<BlendVertex>& sg = p.shadowGrid;
     buildShadowGrid(in.originX, in.originY, in.gridW, in.gridH, sg);
-    std::vector<CacheVertex> cg;
+    laps.to(steps_.shadowGridMs);
+    std::vector<CacheVertex>& cg = p.cacheGrid;
     buildCacheGrid(in.gridNormals, in.sizeClass, in.gridW, in.gridH, cg);
-    std::vector<uint16_t> gi;
-    buildGridIndices(in.gridW, in.gridH, gi);
-    C5R_TRY(upload(ctx, p.gridIb.Get(), gi.data(), gi.size() * sizeof(uint16_t)));
+    laps.to(steps_.cacheGridMs);
+    if (p.indexW != in.gridW || p.indexH != in.gridH) {
+        p.indexW = p.indexH = 0;
+        buildGridIndices(in.gridW, in.gridH, p.indices);
+        p.indexW = in.gridW;
+        p.indexH = in.gridH;
+        steps_.indexBuilt = true;
+    }
+    laps.to(steps_.indexGridMs);
+    steps_.gridsMs = steps_.shadowGridMs + steps_.cacheGridMs + steps_.indexGridMs;
+    steps_.gridFaults = pageFaults() - f0;
+    // gridIb is this object's alone, written only here and made with it in init(): what the last Map wrote is there until the
+    // next one, on the immediate context. A deferred context's Map exists in its command list only, so there it is written
+    // every time and counts for nobody. Not held while a write is under way: a Map that fails leaves nothing to rely on.
+    const bool immediate = ctx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
+    if (!immediate || p.heldW != in.gridW || p.heldH != in.gridH) {
+        p.heldW = p.heldH = 0;
+        C5R_TRY(upload(ctx, p.gridIb.Get(), p.indices.data(), p.indices.size() * sizeof(uint16_t)));
+        steps_.indexUploaded = true;
+        if (immediate) {
+            p.heldW = in.gridW;
+            p.heldH = in.gridH;
+        }
+    }
     C5R_TRY(upload(ctx, p.normalCb.Get(), normalCb.data(), 32));
     C5R_TRY(upload(ctx, p.ownCb.Get(), own.data(), kOwnBytes));
     C5R_TRY(upload(ctx, p.frameCb.Get(), frame.data(), kFrameBytes));
     C5R_TRY(upload(ctx, p.shadowVb.Get(), sg.data(), sg.size() * sizeof(BlendVertex)));
     C5R_TRY(upload(ctx, p.cacheVb.Get(), cg.data(), cg.size() * sizeof(CacheVertex)));
+    laps.to(steps_.uploadMs);
 
     ID3D11ShaderResourceView* const none[16] = {};
     ID3D11RenderTargetView* const noRt[8] = {};
@@ -602,10 +698,15 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
     const UINT quadStride = 32, off = 0;
 
     // 1a. The decals into mip 0 of the blend targets (epic 0166): between the blend and NormalCalculate, as the EXE.
-    if (blendDecals) C5R_TRY(in.decalPass->drawBlend(ctx, in.originX, in.originY, *in.decals, in.blend));
+    if (blendDecals) {
+        C5R_TRY(in.decalPass->drawBlend(ctx, in.originX, in.originY, *in.decals, in.blend));
+        laps.to(steps_.decalsMs);
+    }
     // 1. Mips of the blend targets (again when decals changed mip 0).
-    if (!in.blendMipsReady || blendDecals)
+    if (!in.blendMipsReady || blendDecals) {
         for (int i = 0; i < 3; ++i) ctx->GenerateMips(blendSrv[i].Get());
+        laps.to(steps_.mipsMs);
+    }
 
     // 2. Normal Calculation.
     common(512);
@@ -628,6 +729,7 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
     ctx->DrawIndexed(6, 0, 0);
     ctx->OMSetRenderTargets(8, noRt, nullptr);
     ctx->GenerateMips(p.normal.srv.Get());
+    laps.to(steps_.normalMs);
 
     // 3. Macro Shadow.
     common(512);
@@ -651,11 +753,16 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
     ctx->PSSetShader(p.shadowPs.Get(), nullptr, 0);
     for (uint32_t d = 0; d < in.k.shadowDraws; ++d) ctx->DrawIndexed(gridIndices, 0, 0);
     ctx->OMSetRenderTargets(8, noRt, nullptr);
+    laps.to(steps_.shadowMs);
     // 3a. "Decal Macro Shadow": the pass-1 decals (tree shadows) into the macro-shadow target, ONE / ONE.
-    if (shadowDecals) C5R_TRY(in.decalPass->drawMacroShadow(ctx, in.originX, in.originY, *in.decals, p.shadow.tex.Get()));
+    if (shadowDecals) {
+        C5R_TRY(in.decalPass->drawMacroShadow(ctx, in.originX, in.originY, *in.decals, p.shadow.tex.Get()));
+        laps.to(steps_.decalsMs);
+    }
     // issue 0371, tests and replays only: the EXE's own macro-shadow result replaces the target's mip 0 (checked above)
     if (in.macroShadowGiven) ctx->CopySubresourceRegion(p.shadow.tex.Get(), 0, 0, 0, 0, in.macroShadowGiven, 0, nullptr);
     ctx->GenerateMips(p.shadow.srv.Get());
+    laps.to(steps_.shadowMs);
 
     // 4. Terrain Cache (CacheBake): in state 5 first straight into the near pair at its size (issue 0332,
     // terrain-bake-passes.md 3.5.1), then into the scratch targets of the size class for the BC1 path. Same program, grid,
@@ -690,10 +797,12 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
         cacheBake(nearRtv[0].Get(), nearRtv[1].Get(), nearSize);
         ctx->GenerateMips(nearSrv[0].Get());
         if (two) ctx->GenerateMips(nearSrv[1].Get());
+        laps.to(steps_.nearMs);
     }
     cacheBake(p.cache[0].rtv[0].Get(), p.cache[1].rtv[0].Get(), in.sizeClass);
     ctx->GenerateMips(p.cache[0].srv.Get());
     if (two) ctx->GenerateMips(p.cache[1].srv.Get());
+    laps.to(steps_.cacheMs);
 
     // 5. DXT Compress, then the copies into the BC1 caches.
     ComPtr<ID3D11Texture2D> outTex[2];
@@ -718,6 +827,7 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
             ctx->DrawIndexed(6, 0, 0);
         }
         ctx->OMSetRenderTargets(8, noRt, nullptr);
+        laps.to(steps_.compressMs);
         D3D11_TEXTURE2D_DESC d = {};
         d.Width = d.Height = in.sizeClass;
         d.MipLevels = mips;
@@ -728,6 +838,7 @@ Status BakePost::run(ID3D11DeviceContext* ctx, const PostInputs& in, PostOutputs
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         C5R_TRY(hrOk(dev->CreateTexture2D(&d, nullptr, &outTex[k]), "CreateTexture2D (BC1 cache)"));
         ctx->CopyResource(outTex[k].Get(), p.blocks[k].tex.Get());
+        laps.to(steps_.outputMs);
     }
     ctx->PSSetShaderResources(0, 16, none);
     out.t0 = outTex[0].Detach();

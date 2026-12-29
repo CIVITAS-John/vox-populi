@@ -29,6 +29,10 @@
 #if defined(VP64_RENDER_EVENTS)
 #include "VP64RenderEvents.h"
 #endif
+#if defined(VP64_MT_AI_C8)
+#include "VP64MtAiC8Visitor.h"
+#endif
+#line 32
 #include "CvDLLUtilDefines.h"
 #include "CvInfosSerializationHelper.h"
 #include "CvBarbarians.h"
@@ -6913,6 +6917,7 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 		// ACTUALLY CHANGE OWNERSHIP HERE
 		setOwningCity(eNewValue, iAcquiringCityID);
 		m_eOwner = eNewValue;
+		GC.getGame().UpdateClosestCityByPlots(this);
 #if defined(VP64_SPEED_DANGER)
 		VP64Danger::PlotEvent(this);
 		if (isCity())
@@ -14045,6 +14050,35 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 		visitor(plot.m_aiYield[i]);
 	}
 
+#if defined(VP64_MT_AI_C8)
+	// ticket 5640 (VP64SaveBlocks, VP64MtAiC8.h): with the key on, the 16 bytes each team's values take in the save
+	// (the eight 1-byte values as Write(char / unsigned char / bool) writes them, the two enums as ints) built in a
+	// row and given to the buffer as rows; otherwise the stock loop below. ticket 5758: chosen by the visitor's type
+	CvBufferedWriteStream* pRows = VP64SaveBlocks::RowsOf(visitor);
+	if (pRows)
+	{
+		static_assert(sizeof(int) == 4, "plot team rows hold the two enums as 4-byte ints");
+		unsigned char aRows[MAX_TEAMS * VP64SaveBlocks::PLOT_TEAM_ROW_BYTES];
+		for (int i = 0; i < MAX_TEAMS; i++)
+		{
+			unsigned char* pRow = aRows + i * VP64SaveBlocks::PLOT_TEAM_ROW_BYTES;
+			pRow[0] = plot.m_aiPlayerCityRadiusCount[i];
+			pRow[1] = plot.m_aiVisibilityCount[i];
+			pRow[2] = plot.m_aiVisibilityCountThisTurnMax[i];
+			pRow[3] = static_cast<unsigned char>(plot.m_aiRevealedOwner[i]);
+			pRow[4] = plot.m_abResourceForceReveal[i] ? 1 : 0;
+			const int iImprovement = static_cast<int>(static_cast<ImprovementTypes>(plot.m_aeRevealedImprovementType[i]));
+			const int iRoute = static_cast<int>(static_cast<RouteTypes>(plot.m_aeRevealedRouteType[i]));
+			memcpy(pRow + 5, &iImprovement, sizeof(iImprovement));
+			memcpy(pRow + 9, &iRoute, sizeof(iRoute));
+			pRow[13] = plot.m_abIsImpassable[i] ? 1 : 0;
+			pRow[14] = plot.m_abStrategicRoute[i] ? 1 : 0;
+			pRow[15] = static_cast<unsigned char>(plot.m_aeHumanPlannedRouteState[i]);
+		}
+		pRows->WritePlotTeamRows(aRows, MAX_TEAMS);
+	}
+	else
+	{
 	for (int i = 0; i < MAX_TEAMS; i++)
 	{
 		visitor(plot.m_aiPlayerCityRadiusCount[i]);
@@ -14058,6 +14092,24 @@ void CvPlot::Serialize(Plot& plot, Visitor& visitor)
 		visitor(plot.m_abStrategicRoute[i]);
 		visitor(plot.m_aeHumanPlannedRouteState[i]);
 	}
+	}
+#else
+#line 14049
+	for (int i = 0; i < MAX_TEAMS; i++)
+	{
+		visitor(plot.m_aiPlayerCityRadiusCount[i]);
+		visitor(plot.m_aiVisibilityCount[i]);
+		visitor(plot.m_aiVisibilityCountThisTurnMax[i]);
+		visitor(plot.m_aiRevealedOwner[i]);
+		visitor(plot.m_abResourceForceReveal[i]);
+		visitor.template as<ImprovementTypes>(plot.m_aeRevealedImprovementType[i]);
+		visitor.template as<RouteTypes>(plot.m_aeRevealedRouteType[i]);
+		visitor(plot.m_abIsImpassable[i]);
+		visitor(plot.m_abStrategicRoute[i]);
+		visitor(plot.m_aeHumanPlannedRouteState[i]);
+	}
+#endif
+#line 14062
 
 	visitor(plot.m_bfRevealed);
 	visitor(plot.m_cRiverCrossing);
@@ -14135,6 +14187,17 @@ void CvPlot::read(FDataStream& kStream, int iX, int iY)
 //
 void CvPlot::write(FDataStream& kStream) const
 {
+#if defined(VP64_MT_AI_C8)
+	// ticket 5758 (VP64MtAiC8Visitor.h): on an open save section the plot is written by the block visitor; otherwise
+	// by the stock visitor below, whose code is the one without the define
+	if (CvBufferedWriteStream* pBlocks = VP64SaveBlocks::ActiveFor(kStream))
+	{
+		CvBlockSaveVisitor blockVisitor(*pBlocks);
+		Serialize(*this, blockVisitor);
+		return;
+	}
+#endif
+#line 14139
 	// Perform shared serialize
 	CvStreamSaveVisitor serialVisitor(kStream);
 	Serialize(*this, serialVisitor);

@@ -42,6 +42,7 @@
 //                             Presents and ms, the action (copy / missed / not a map frame); diagnostic (issue 0194)
 // The kill switch is overlay_tap=0 (Config of shell_composite.cpp, re-read when the ini changes).
 #include "overlay_tap.h"
+#include "log_lines.h"   // ticket 5949: how many lines this module may write
 #include "exe_camera.h"
 #include <dxgi1_2.h>
 #include <math.h>
@@ -123,9 +124,9 @@ static uint32_t g_unresolved;          // consecutive map frames without a targe
 static uint32_t g_lastGridSeq, g_loadSeq;
 static uint64_t g_copies;
 static double g_copyMs, g_copyMsMax, g_winMs, g_winMax; static uint32_t g_winN;
-static uint32_t g_missed, g_faults, g_loudLogs;
+static uint32_t g_missed, g_faults;
 static void (*g_log)(const char*, ...);
-static uint32_t g_logs;
+static vplines::ModuleLog g_lines = { "overlay_tap", 600 };
 static double g_qpcMs;
 static wchar_t g_dir[MAX_PATH];
 static uint32_t g_failFrames = 30, g_verifyEvery;
@@ -149,7 +150,8 @@ static const char* kTestNames[] = { "", "ok", "nullhandle", "badvtbl", "wrongsiz
 static const double kTestWindowCapMs = 20000.0;
 static const char* kFailNames[] = { "NONE", "PATTERN", "HANDLE", "DESC", "SHARED", "EXCEPTION", "VIEWS", "KILLED", "VERSION" };
 
-#define OLOG(...) do { if (g_log && g_logs < 600) { g_logs++; g_log(__VA_ARGS__); } } while (0)
+#define OLOG(...) do { if (g_lines.Ordinary(g_log)) g_log(__VA_ARGS__); } while (0)
+#define OLOUD(...) g_lines.Loud(g_log, (double)GetTickCount64(), __VA_ARGS__)   // a fault: LOUD, FAILED, REFUSED
 
 // ---- guarded reads (as bake_tap.cpp: a byte loop under SEH, no memcpy of a wild address) -------------------------------
 #if defined(__SANITIZE_ADDRESS__)
@@ -205,7 +207,7 @@ static ID3D11Texture2D* TextureOfView(uintptr_t obj, bool* fault)
 static double NowMs() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart * g_qpcMs; }
 
 // LOUD lines (D132): a text that differs from the last one is logged at once, the same text again only at every 1000th
-// repetition; 200 lines at most per process. The counters are appended, outside the compared text.
+// repetition; the bound: log_lines.h. The counters are appended, outside the compared text.
 static void Loud(const char* fmt, ...)
 {
 	char b[512];
@@ -214,9 +216,9 @@ static void Loud(const char* fmt, ...)
 	if (!strncmp(b, g_lastLoud, sizeof(g_lastLoud) - 1)) { if (++repeats % 1000) return; }
 	else repeats = 0;
 	strncpy_s(g_lastLoud, b, _TRUNCATE);
-	if (g_loudLogs++ < 200 && g_log)
-		g_log("overlay_tap: LOUD: %s (missed %u, faults %u, copies %llu)%s", b, g_missed, g_faults, (unsigned long long)g_copies,
+	const bool written = OLOUD("overlay_tap: LOUD: %s (missed %u, faults %u, copies %llu)%s", b, g_missed, g_faults, (unsigned long long)g_copies,
 			repeats ? " (repeated 1000 times)" : "");
+	if (!written) g_lastLoud[0] = 0;   // left out by the bound: said again at its next occurrence
 }
 
 // ---- synthetic EXE (test mode) ------------------------------------------------------------------------------------------
@@ -453,8 +455,9 @@ static void ReleaseAll()
 
 static void Fail(uint32_t reason, const char* why)
 {
+	if (g_mode != M_FAILED) g_lines.OffForGood();
 	if (g_mode != M_FAILED)
-		OLOG("overlay_tap: LOUD: FAILED %s at the install: %s - no overlay for this process; the server ends the game "
+		OLOUD("overlay_tap: LOUD: FAILED %s at the install: %s - no overlay for this process; the server ends the game "
 		     "through its failure route", kFailNames[reason], why);   // D125's route (decision 5)
 	g_mode = M_FAILED; g_fail = reason;
 	ReleaseAll();
@@ -465,9 +468,9 @@ static bool OpenSection()
 {
 	const uint32_t bytes = 64 + VPSHELL_OVERLAY_SLOTS * sizeof(VPShellOverlaySlot);
 	g_secH = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, g_secName);
-	if (!g_secH) { OLOG("overlay_tap: CreateFileMapping('%S', %u) failed: %lu", g_secName, bytes, GetLastError()); return false; }
+	if (!g_secH) { OLOUD("overlay_tap: CreateFileMapping('%S', %u) failed: %lu", g_secName, bytes, GetLastError()); return false; }
 	void* v = MapViewOfFile(g_secH, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, 0);
-	if (!v) { OLOG("overlay_tap: MapViewOfFile('%S') failed: %lu", g_secName, GetLastError()); CloseHandle(g_secH); g_secH = nullptr; return false; }
+	if (!v) { OLOUD("overlay_tap: MapViewOfFile('%S') failed: %lu", g_secName, GetLastError()); CloseHandle(g_secH); g_secH = nullptr; return false; }
 	g_sec = (VPShellOverlaySection*)v;
 	memset(g_sec, 0, bytes);
 	g_sec->magic = VPSHELL_OVERLAY_MAGIC; g_sec->version = VPSHELL_OVERLAY_SECTION_VERSION; g_sec->slotCount = VPSHELL_OVERLAY_SLOTS;
@@ -484,15 +487,15 @@ static bool MakeSlots(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC& src)
 		n.Usage = D3D11_USAGE_DEFAULT; n.BindFlags = D3D11_BIND_SHADER_RESOURCE; n.CPUAccessFlags = 0;
 		n.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 		HRESULT hr = dev->CreateTexture2D(&n, nullptr, &s.tex);
-		if (FAILED(hr)) { OLOG("overlay_tap: slot %u: CreateTexture2D %ux%u fmt %u mips %u failed 0x%08X", i, n.Width, n.Height, n.Format, n.MipLevels, hr); s.tex = nullptr; return false; }
+		if (FAILED(hr)) { OLOUD("overlay_tap: slot %u: CreateTexture2D %ux%u fmt %u mips %u failed 0x%08X", i, n.Width, n.Height, n.Format, n.MipLevels, hr); s.tex = nullptr; return false; }
 		wchar_t name[80];
 		_snwprintf_s(name, _TRUNCATE, VPSHELL_OVERLAY_TEXTURE_FMT, GetCurrentProcessId(), i);
 		IDXGIResource1* r = nullptr;
 		hr = s.tex->QueryInterface(__uuidof(IDXGIResource1), (void**)&r);
 		if (SUCCEEDED(hr)) { hr = r->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, name, &s.nt); r->Release(); }
-		if (FAILED(hr)) { OLOG("overlay_tap: slot %u: CreateSharedHandle('%S') failed 0x%08X", i, name, hr); s.nt = nullptr; return false; }
+		if (FAILED(hr)) { OLOUD("overlay_tap: slot %u: CreateSharedHandle('%S') failed 0x%08X", i, name, hr); s.nt = nullptr; return false; }
 		D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
-		if (FAILED(dev->CreateQuery(&qd, &s.q))) { OLOG("overlay_tap: slot %u: CreateQuery failed", i); s.q = nullptr; return false; }
+		if (FAILED(dev->CreateQuery(&qd, &s.q))) { OLOUD("overlay_tap: slot %u: CreateQuery failed", i); s.q = nullptr; return false; }
 		s.epoch = ++g_epoch;
 		VPShellOverlaySlot* m = SecSlot(i);
 		InterlockedIncrement((volatile LONG*)&m->seq); MemoryBarrier();
@@ -522,7 +525,7 @@ static bool CheckPatterns(int build, uint32_t base)
 	char why[256] = "";
 	if (VPExeCheckSigs(build, base, kOtSigs, (int)(sizeof(kOtSigs) / sizeof(kOtSigs[0])), OtRead, &fault, why, sizeof(why)) < 0)
 		return true;
-	OLOG("overlay_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
+	OLOUD("overlay_tap: REFUSED: %s%s - the tap never reads this EXE", why, fault ? " (fault)" : "");
 	return false;
 }
 
@@ -883,9 +886,9 @@ static void Work(const OverlayTapEnv& env)
 	g_inflight = s;
 	g_copies++; g_copyMs += ms; if (ms > g_copyMsMax) g_copyMsMax = ms;
 	g_winMs += ms; g_winN++; if (ms > g_winMax) g_winMax = ms;
-	if (g_winN >= 1000)
+	if (g_winN >= 1000 && g_log && g_lines.Periodic(NowMs()))   // ticket 5949: once a minute
 	{
-		OLOG("overlay_tap: %llu copies; CPU in CopyResource + End over the last %u: mean %.4f ms, max %.3f ms (all: mean %.4f, max %.3f); missed %u, faults %u",
+		g_log("overlay_tap: %llu copies; CPU in CopyResource + End over the last %u: mean %.4f ms, max %.3f ms (all: mean %.4f, max %.3f); missed %u, faults %u",
 			(unsigned long long)g_copies, g_winN, g_winMs / g_winN, g_winMax, g_copyMs / (double)g_copies, g_copyMsMax, g_missed, g_faults);
 		g_winMs = 0; g_winMax = 0; g_winN = 0;
 	}
@@ -908,7 +911,7 @@ static void Start(const OverlayTapEnv& env)
 	}
 	else
 	{
-		if (!env.exeValidated) { OLOG("overlay_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it"); Fail(VPOVLF_PATTERN, "EXE not validated"); return; }
+		if (!env.exeValidated) { OLOUD("overlay_tap: REFUSED: the composite did not validate the EXE image - the tap never reads it"); Fail(VPOVLF_PATTERN, "EXE not validated"); return; }
 		const int build = VPCamBuild();   // the build the composite validated (ticket 4964)
 		if (!env.exeBase || !CheckPatterns(build, env.exeBase)) { Fail(VPOVLF_PATTERN, "EXE refused (byte patterns)"); return; }
 		const uintptr_t e = env.exeBase;
@@ -963,6 +966,7 @@ void OverlayTap_OnPresent(const OverlayTapEnv& env)
 
 void OverlayTap_Shutdown(const char* why)
 {
+	g_lines.End(g_log);
 	if (!g_slot[0].tex && !g_sec && !g_src) return;
 	OLOG("overlay_tap: released slots and section (%s)", why ? why : "");
 	if (g_stA) { g_stA->Release(); g_stA = nullptr; }
