@@ -69,8 +69,32 @@ jobs:
             ${{ runner.temp }}/vd/release/bin/*.dll
             ${{ runner.temp }}/vd/release/bin/*.exe
             ${{ runner.temp }}/vd/release/bin/*.pdb
-      - name: Install VC9 SP1 and Windows SDK 7.0 for the x86 proxy and helper
+      - name: Identify the x86 build inputs
         if: matrix.config == 'release'
+        id: x86-inputs
+        shell: bash
+        run: |
+          # Include paths and blob IDs. The proxy uses game headers and tests for
+          # CvLuaExe.cpp, but does not compile the gamecore implementation.
+          key=$(git ls-files --stage -z -- \
+            .gitattributes .github/workflows/build_vd.yml build_vd.cmd build_vd.py \
+            64bit/{proxy,ipc,options,exebuild,deps,tools/exebuild,tools/x64-dll} \
+            64bit/{server/build_server.py,server/src/remote,shell/common,shell/composite} \
+            CvGameCoreDLLUtil CvGameDatabase CvLocalization CvWorldBuilderMap FirePlace ThirdPartyLibs \
+            'CvGameCoreDLL_Expansion2/*.h' 'CvGameCoreDLL_Expansion2/*.inl' \
+            CvGameCoreDLL_Expansion2/Lua/CvLuaExe.cpp | sha256sum)
+          echo "key=vd64-x86-${key%% *}" >> "$GITHUB_OUTPUT"
+      - name: Reuse the VD64 proxy and helper for identical inputs
+        if: matrix.config == 'release'
+        id: x86
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.x86-inputs.outputs.key }}
+          path: |
+            ${{ runner.temp }}/vd/release/desktop/proxy/bin/CvGameCore_Expansion2.dll
+            ${{ runner.temp }}/vd/release/desktop/proxy/bin/vp64helper.exe
+      - name: Install VC9 SP1 and Windows SDK 7.0 for the x86 proxy and helper
+        if: matrix.config == 'release' && steps.x86.outputs.cache-hit != 'true'
         id: vc9
         uses: JohnsterID/vc9-toolset@48b240fe51f34b94ee1b48273967f67ad975030a # v1.0.0
       - name: Build the complete VD64 desktop patch for both Steam builds
@@ -79,9 +103,16 @@ jobs:
         env:
           VD_VC9_DIR: ${{ steps.vc9.outputs.vc-dir }}
           VD_SDK_DIR: ${{ steps.vc9.outputs.sdk-dir }}
+          VD_X86_CACHE_HIT: ${{ steps.x86.outputs.cache-hit }}
         run: |
-          foreach ($tool in "$env:VD_VC9_DIR\bin\cl.exe", "$env:VD_SDK_DIR\Bin\mt.exe") {
-            if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing x86 tool: $tool" }
+          if ($env:VD_X86_CACHE_HIT -eq 'true') {
+            # The notice reads this verified archive even when the helper didn't compile.
+            python -B 64bit\tools\x64-dll\thirdparty.py zlib-helper
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } else {
+            foreach ($tool in "$env:VD_VC9_DIR\bin\cl.exe", "$env:VD_SDK_DIR\Bin\mt.exe") {
+              if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing x86 tool: $tool" }
+            }
           }
           $env:VD_BUILD_DIR = Join-Path $env:RUNNER_TEMP vd
           .\build_vd.cmd --release --server --bundle

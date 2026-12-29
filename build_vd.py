@@ -82,7 +82,7 @@ def build(args, package, *, bundle_commit=None):
         env = dict(os.environ, VD_DESKTOP_TABLES=str(stock), C5_SHELL_BUILD=str(shell))
         if bundle_commit:
             server.extend(['--repo-commit', bundle_commit])
-        else:
+        if not bundle_commit or os.environ.get('VD_X86_CACHE_HIT') == 'true':
             server.append('--no-proxy')
         subprocess.run([*server, '--out', desktop], check=True, env=env)
         subprocess.run([VP / 'shell/build.cmd', 'composite'], check=True, env=env)

@@ -4,8 +4,12 @@
 
 From a clean checkout, run `build_vd.cmd --release --bundle` at the repository root on Windows with LLVM 20.1.8.
 The [VD64 workflow](../.github/workflows/build_vd.yml) adds `--server` to reuse the gamecore and libraries
-from the same job's standalone build. For the proxy and helper it sets `VD_VC9_DIR` and `VD_SDK_DIR` to the
-VC9 SP1 `VC` and Windows SDK 7.0 directories from vc9-toolset. Leave both unset for the VS 2008 installation below.
+from the same job's standalone build. CI reuses the VD64 proxy and helper when their sources, game headers,
+shared code, dependencies and build scripts match a cached build. The proxy logs its original build commit.
+CI always rebuilds the desktop server and compositor and generates fresh manifests for the current commit.
+
+On a cache miss CI sets `VD_VC9_DIR` and `VD_SDK_DIR` to the VC9 SP1 `VC` and Windows SDK 7.0 directories
+from vc9-toolset. Leave both unset for the VS 2008 installation below.
 
 `<VD_BUILD_DIR>/release/desktop/bin/VD64-desktop.zip` contains the standard 22-civ patch for VP 5.5.1.
 All eight runtime binaries come from the VD64 build. The pinned VP64 release supplies build inputs:

@@ -90,7 +90,8 @@ def test_deploy_pairs_desktop_server_and_gamecore(tmp_path, monkeypatch, flags, 
     assert manifest['x64_dll']['sha256'] == vd.sha(pack / 'gamecore.dll')
 
 
-def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch):
+@pytest.mark.parametrize('cache_hit', [False, True])
+def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch, cache_hit):
     """Exercise the release entry point with distinct stock and newly built files."""
     monkeypatch.syspath_prepend(str(vd.VP / 'tools/installer'))
     import build_installer as installer
@@ -131,6 +132,15 @@ def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch):
         else:
             pytest.fail(f'Unexpected build command: {cmd}')
 
+    desktop = tmp_path / 'release/desktop'
+    monkeypatch.setenv('VD_X86_CACHE_HIT', 'true' if cache_hit else 'false')
+    if cache_hit:
+        for name in [vd.DLL, 'vp64helper.exe']:
+            binary = desktop / 'proxy/bin' / name
+            image(binary, 0x14c)
+            with binary.open('ab') as stream:
+                stream.write(b'cached')
+
     monkeypatch.setattr(vd, 'OUT', tmp_path)
     monkeypatch.setattr(vd, 'extract_live', stock)
     monkeypatch.setattr(vd.subprocess, 'check_output', lambda cmd, **kwargs: 'a' * 40 if 'rev-parse' in cmd else b'')
@@ -140,7 +150,6 @@ def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['build_vd.py', '--release', '--server', '--bundle'])
     vd.main()
 
-    desktop = tmp_path / 'release/desktop'
     patch = tmp_path / 'unpacked'
     with zipfile.ZipFile(desktop / 'bin' / vd.BUNDLE) as archive:
         archive.extractall(patch)
@@ -154,6 +163,7 @@ def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch):
     assert not (patch / 'extra.dll').exists()
     for name in [vd.DLL, 'vp64helper.exe']:
         assert vd.sha(patch / name) == vd.sha(desktop / 'proxy/bin' / name)
+        assert (patch / name).read_bytes().endswith(b'cached') == cache_hit
     assert vd.sha(patch / vd.COMPOSITE) == vd.sha(desktop / 'bin' / vd.COMPOSITE)
     for name in [vd.SERVER, *libraries]:
         assert vd.sha(live / name) == data['files'][name] == vd.sha(desktop / 'bin' / name)
