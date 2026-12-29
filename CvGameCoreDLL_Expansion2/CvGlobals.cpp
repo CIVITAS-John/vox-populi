@@ -3532,7 +3532,13 @@ static void StopWindowWatch()
 	if (g_hWindowWatchThread)
 	{
 		SetEvent(g_hWindowWatchQuit);
-		WaitForSingleObject(g_hWindowWatchThread, 5000);
+		if (WaitForSingleObject(g_hWindowWatchThread, 5000) != WAIT_OBJECT_0)
+		{
+			// The thread still runs this DLL's code: keep the DLL loaded, and the handles the thread uses open
+			HMODULE hSelf = NULL;
+			GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)&WindowWatchThread, &hSelf);
+			return;
+		}
 		CloseHandle(g_hWindowWatchThread);
 		g_hWindowWatchThread = NULL;
 	}
