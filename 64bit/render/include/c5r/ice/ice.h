@@ -11,7 +11,7 @@
 // states of stock's ice draw and the module's own seven textures (t0-t6). setMesh() takes the ice mesh the EXE built at
 // load (the tap of issue 4307: the IMMUTABLE VB and R16 IB, the chunk records and the Ice object's fields). draw() fills
 // one IceFrame per map copy (1, or 3 when the map wraps) from the camera, the object's fields and the frame's globals
-// (computeIceFrame, the row map of polar-ice.md 7) and draws every chunk of every copy with one DrawIndexed, at the place
+// (computeIceFrame, the row map of polar-ice.md 7) and draws each surviving chunk with one DrawIndexed, at the place
 // the caller chooses (stock: after the ocean, before the second terrain pass, the waves and the models).
 //
 // Conventions: as c5r/terrain/terrain.h (D3DX row-major matrices, row vectors, the EXE's world units and axes).
@@ -107,6 +107,8 @@ struct FrameInputs {
     // view and proj: the scene's 0xDA1310 / 0xDA12D0, or for the reflection pass 0xDA1990 / 0xDA1A90; width, height:
     // the target's size (the viewport).
     Camera cam;
+    // Set the pass camera and its unclamped cull box together, also when switching to the reflection.
+    void setCamera(const Camera& camera);
     bool haveCamPos = false;       // false: row 3 of the view's inverse (as the EXE computes it; 2 ulp)
     float camPos[3] = {0, 0, 0};
     bool haveFogCamZ = false;      // [0xDA1448 + 0x40k]: the SCENE camera's z, also in the reflection call; false:
