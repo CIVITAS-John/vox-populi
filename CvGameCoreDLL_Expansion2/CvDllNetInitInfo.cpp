@@ -31,14 +31,17 @@ CvDllNetInitInfo::CvDllNetInitInfo() :
 	m_szGameName(CvPreGame::gameName()),
 	m_uiSyncRandSeed(CvPreGame::syncRandomSeed()),
 	m_uiMapRandSeed(CvPreGame::mapRandomSeed()),
+	m_iNumVictories(static_cast<int>(CvPreGame::victories().size())), // Vox Deorum: sent, so it must be set
 	m_abVictories(CvPreGame::victories()),
 	m_aGameOptions(CvPreGame::GetGameOptions()),
 	m_aMapOptions(CvPreGame::GetMapOptions()),
 	m_abMPOptions(CvPreGame::multiplayerOptions()),
 	m_iMaxTurns(CvPreGame::maxTurns()),
+	m_iPitbossTurnTime(CvPreGame::pitBossTurnTime()), // Vox Deorum: sent, so it must be set
 	m_iMaxCityElimination(CvPreGame::maxCityElimination()),
 	m_iNumMinorCivs(CvPreGame::numMinorCivs()),
 	m_eMode(CvPreGame::gameMode()),
+	m_bStatReporting(false), // Vox Deorum: sent, so it must be set
 	m_uiRefCount(1),
 	m_aiKnownPlayersTable(CvPreGame::GetKnownPlayersTable()),
 	m_iMaxMajorCivs(MAX_MAJOR_CIVS)

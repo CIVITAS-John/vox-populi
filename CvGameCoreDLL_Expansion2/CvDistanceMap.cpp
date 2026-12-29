@@ -21,11 +21,15 @@ struct SCityTiebreak : public STiebreakGenerator
 		CvPlayer& kPlayerB = GET_PLAYER((PlayerTypes)iOwnerB);
 
 		//first look at ownership
-		CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iPlotIndex);
-		if (pPlot->getOwner()==iOwnerA)
-			return 1;
-		if (pPlot->getOwner() == iOwnerB)
-			return -1;
+		// Vox Deorum: The plot owner's city wins. Two cities of the same owner are decided by the rules below.
+		if (iOwnerA != iOwnerB)
+		{
+			CvPlot* pPlot = GC.getMap().plotByIndexUnchecked(iPlotIndex);
+			if (pPlot->getOwner() == iOwnerA)
+				return -1;
+			if (pPlot->getOwner() == iOwnerB)
+				return 1;
+		}
 
 		//it can happen that there is no current city if the plot has never been updated because it's very remote
 		CvCity* pA = kPlayerA.getCity(iFeatureA);

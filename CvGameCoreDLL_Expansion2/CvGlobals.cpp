@@ -3632,9 +3632,23 @@ static LONG CALLBACK StackOverflowHandler(EXCEPTION_POINTERS* pep)
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// Vox Deorum: Waits for a thread of this DLL to end. If it does not in time, keeps the DLL loaded, because the
+// thread still runs its code, and returns false: the caller must then leave the thread's handles open.
+// Windows refuses to keep the DLL when it is already unloading, which only happens if Uninit was never called.
+static bool WaitForThreadOrKeepDll(HANDLE hThread)
+{
+	if (WaitForSingleObject(hThread, 5000) == WAIT_OBJECT_0)
+		return true;
+	HMODULE hSelf = NULL;
+	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)&WaitForThreadOrKeepDll, &hSelf))
+		OutputDebugStringA("A background thread did not end in time, and the DLL could not be kept loaded\n");
+	return false;
+}
+
 static void InstallStackOverflowHandler()
 {
-	if (g_pStackOverflowHandler)
+	// Vox Deorum: a thread left over from RemoveStackOverflowHandler still uses the events below
+	if (g_pStackOverflowHandler || g_hStackOverflowThread)
 		return;
 	g_lStackOverflowQuit = 0;
 	g_hStackOverflowRequest = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -3657,7 +3671,8 @@ static void RemoveStackOverflowHandler()
 	{
 		InterlockedExchange(&g_lStackOverflowQuit, 1);
 		SetEvent(g_hStackOverflowRequest);
-		WaitForSingleObject(g_hStackOverflowThread, 5000);
+		if (!WaitForThreadOrKeepDll(g_hStackOverflowThread))
+			return;
 		CloseHandle(g_hStackOverflowThread);
 		g_hStackOverflowThread = NULL;
 	}
@@ -3861,7 +3876,8 @@ static void StopWindowWatch()
 	if (g_hWindowWatchThread)
 	{
 		SetEvent(g_hWindowWatchQuit);
-		WaitForSingleObject(g_hWindowWatchThread, 5000);
+		if (!WaitForThreadOrKeepDll(g_hWindowWatchThread))
+			return;
 		CloseHandle(g_hWindowWatchThread);
 		g_hWindowWatchThread = NULL;
 	}

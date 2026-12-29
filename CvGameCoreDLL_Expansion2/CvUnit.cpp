@@ -15343,11 +15343,12 @@ void CvUnit::LinkUnits()
 			LinkedUnitIDs.push_back(pUnit->GetID());
 			pUnit->SetLinkedLeaderID(pLinkedLeader->GetID());
 
-			if (pLoopUnit->canFortify(pCurrentPlot)) {
-				pLoopUnit->PushMission(CvTypes::getMISSION_FORTIFY());
+			// Vox Deorum: Order this follower, not the last unit on the plot.
+			if (pUnit->canFortify(pCurrentPlot)) {
+				pUnit->PushMission(CvTypes::getMISSION_FORTIFY());
 			}
 			else {
-				pLoopUnit->PushMission(CvTypes::getMISSION_SLEEP());
+				pUnit->PushMission(CvTypes::getMISSION_SLEEP());
 			}
 		}
 	}
@@ -15380,7 +15381,8 @@ void CvUnit::MoveLinkedLeader(CvPlot* pDestPlot)
 	VALIDATE_OBJECT();
 
 	CvUnit* pLinkedLeader = GET_PLAYER(m_eOwner).getUnit(GetLinkedLeaderID());
-	pLinkedLeader->PushMission(CvTypes::getMISSION_MOVE_TO(), pDestPlot->getX(), pDestPlot->getY(), CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED);
+	// Vox Deorum: Keep the link, or the followers stay behind.
+	pLinkedLeader->PushMission(CvTypes::getMISSION_MOVE_TO(), pDestPlot->getX(), pDestPlot->getY(), CvUnit::MOVEFLAG_DESTINATION | CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED | CvUnit::MOVEFLAG_KEEP_LINK);
 
 }
 //	--------------------------------------------------------------------------------
