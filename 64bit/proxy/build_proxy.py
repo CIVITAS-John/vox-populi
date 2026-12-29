@@ -99,6 +99,9 @@ LLVM_BIN = Path(tc.CLANG).parent
 LLVM_LIB = LLVM_BIN / 'llvm-lib.exe'
 READOBJ = LLVM_BIN / 'llvm-readobj.exe'
 SDK_MT = Path(r'C:\Program Files\Microsoft SDKs\Windows\v6.0A\bin\mt.exe')
+# Vox Deorum: vc9-toolset installs the manifest tool under SDK 7.0.
+if os.environ.get('VD_SDK_DIR'):
+    SDK_MT = Path(os.environ['VD_SDK_DIR']) / 'Bin/mt.exe'
 VPIPC_DEFS = ['WIN32_LEAN_AND_MEAN', 'NOMINMAX', '_WIN32_WINNT=0x0601', '_CRT_SECURE_NO_WARNINGS']
 DLL_NAME = 'CvGameCore_Expansion2.dll'
 # Imports the proxy may have: the CRT (msvcr90 and msvcp90, the VC9 STL: both in the Microsoft.VC90.CRT assembly the
@@ -578,6 +581,14 @@ def full_purity_test(src, info, dll, out, skip):
 
 
 def capture_env(bat):
+    """Use the selected x86 tools without changing the server or compositor environment."""
+    # Vox Deorum: the CI toolset does not require a full VS 2008 installation.
+    if 'VD_VC9_DIR' in os.environ or 'VD_SDK_DIR' in os.environ:
+        if not os.environ.get('VD_VC9_DIR') or not os.environ.get('VD_SDK_DIR'):
+            raise BuildError('set both VD_VC9_DIR and VD_SDK_DIR for the x86 toolset')
+        vc, sdk = Path(os.environ['VD_VC9_DIR']), Path(os.environ['VD_SDK_DIR'])
+        return dict(os.environ, VCINSTALLDIR=str(vc), INCLUDE=f'{vc / "include"};{sdk / "Include"}',
+                    LIB=f'{vc / "lib"};{sdk / "Lib"}', PATH=f'{vc / "bin"};{sdk / "Bin"};{os.environ["PATH"]}')
     cp = subprocess.run('cmd /d /s /c ""%s" >NUL && set"' % bat, capture_output=True, text=True, errors='replace')
     env = {}
     for line in cp.stdout.splitlines():
@@ -912,7 +923,7 @@ def main():
         if 'Microsoft.VC90.CRT' not in mtext:
             raise BuildError('the manifest has no Microsoft.VC90.CRT dependency:\n' + mtext)
         if not SDK_MT.exists():
-            raise BuildError('SDK v6.0A mt.exe not found at %s' % SDK_MT)
+            raise BuildError('Windows SDK mt.exe not found at %s' % SDK_MT)
         rc, o = run([str(SDK_MT), '-nologo', '-manifest', str(manifest), '-outputresource:%s;#2' % dll], env)
         if rc:
             LOG.append(o)

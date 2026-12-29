@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import zipfile
 
 SRC = Path(__file__).resolve().parent
@@ -20,6 +21,7 @@ RELEASE = f'https://github.com/VoxPopuliTeam/VP64/releases/download/{VERSION}'
 DLL = 'CvGameCore_Expansion2.dll'
 SERVER = 'VP64Server.exe'
 COMPOSITE = 'shell_composite.dll'
+BUNDLE = 'VD64-desktop.zip'
 
 
 def sha(path):
@@ -56,7 +58,7 @@ def profile():
     return cached(f"{RELEASE}/{pin['name']}", pin['sha256'])
 
 
-def build(args, package):
+def build(args, package, *, bundle_commit=None):
     """Build the DLL once and share its libraries with each requested server."""
     config = 'release' if args.release else 'debug'
     out = OUT / config
@@ -73,14 +75,20 @@ def build(args, package):
     if not args.dll and not args.desktop:
         subprocess.run([*server, '--standalone-only', '--out', out], check=True)
     if package:
-        # Use the same verified VP64 release for CI and local desktop deployments.
+        # Read the pinned Steam tables as build data. Never ship the stock server.
         stock = package / 'VP64' / SERVER
         desktop = out / 'desktop'
-        shell = desktop / 'shell'
+        shell = desktop / 'composite'
         env = dict(os.environ, VD_DESKTOP_TABLES=str(stock), C5_SHELL_BUILD=str(shell))
-        subprocess.run([*server, '--no-proxy', '--out', desktop], check=True, env=env)
+        if bundle_commit:
+            server.extend(['--repo-commit', bundle_commit])
+        else:
+            server.append('--no-proxy')
+        subprocess.run([*server, '--out', desktop], check=True, env=env)
         subprocess.run([VP / 'shell/build.cmd', 'composite'], check=True, env=env)
         shutil.copyfile(shell / 'bin' / COMPOSITE, desktop / 'bin' / COMPOSITE)
+        if bundle_commit:
+            desktop_bundle(desktop, package, bundle_commit)
     return out
 
 
@@ -128,6 +136,51 @@ def extract_live(stage):
         tool = tools.extract('innoextract.exe', stage)
     subprocess.run([tool, '-s', '-d', stage, installer], check=True)
     return stage / 'tmp/payload/std'
+
+
+def desktop_bundle(desktop, package, commit):
+    """Stage a fresh standard patch from this build, retaining the pinned VP defaults."""
+    sys.path.insert(0, str(VP / 'tools/installer'))
+    import build_installer as installer
+
+    pack = installer.release_pack()
+    defaults = json.loads((package / 'VP64/manifest.json').read_text(encoding='utf-8'))
+    fallback, _ = pack.x86_from_file(SRC / CP / DLL)
+    if fallback not in {entry['sha256'] for entry in defaults['x86_dlls']}:
+        sys.exit('The stock Community Patch DLL does not match the pinned standard patch')
+    proxy = desktop / 'proxy/bin'
+    for path in (proxy / DLL, proxy / installer.HELPER):
+        if pack.pe_machine(pack.head(path)) != 0x14c:
+            sys.exit(f'Expected a 32-bit image: {path}')
+    source = dict(repo='https://github.com/CIVITAS-John/vox-populi', branch='vox-deorum-vp64', commit=commit)
+    notice = installer.notices.notice(
+        release_name=f'{VERSION} (Vox Deorum {commit[:12]})', vp_version=defaults['release'].removeprefix('Release-'),
+        tools_commit=commit, fork_commit=commit, source=source, shell_config='i3', inno_licence=None,
+        report_url='https://github.com/vox-deorum/vox-deorum/issues/new')
+    with tempfile.TemporaryDirectory(dir=desktop) as tmp:
+        stage = Path(tmp)
+        live = stage / 'VP64'
+        # Keep VD's empty purity list: stock audit results do not cover this gamecore.
+        data = pack.make_pack(desktop, live, defaults['x86_dlls'], defaults['release'],
+                              fork_commit=commit, tools_commit=commit, shell_config='i3',
+                              options=defaults['options'], offers=defaults.get('option_offers'))
+        data['built']['origin'] = f'local: Vox Deorum {commit[:12]}'
+        manifest = live / 'manifest.json'
+        manifest.write_text(json.dumps(data, indent=1) + '\n', encoding='utf-8', newline='\n')
+        work = SimpleNamespace(proxy=proxy / DLL, helper=proxy / installer.HELPER, pack=live,
+                               manifest_bytes=manifest.read_bytes(), config='i3', options=data['options'],
+                               composite=desktop / 'composite/bin' / COMPOSITE,
+                               composite_ini=VP / 'shell/composite' / installer.COMPOSITE_INI)
+        patch = stage / 'patch'
+        installer.stage_variant(work, patch, notice)
+        installer.fix_times(patch)
+        archive = stage / BUNDLE
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
+            for path in sorted(patch.rglob('*')):
+                if path.is_file():
+                    output.write(path, path.relative_to(patch))
+        archive.replace(desktop / 'bin' / BUNDLE)
+    print(f'{BUNDLE} SHA-256: {sha(desktop / "bin" / BUNDLE)}')
 
 
 def live_pack(package, out, fallback):
@@ -275,12 +328,21 @@ def main():
     targets.add_argument('--dll', action='store_true', help='skip the standalone server; deployment still builds the desktop server')
     targets.add_argument('--server', action='store_true', help='reuse the matching DLL build')
     parser.add_argument('--desktop', action='store_true', help='build the desktop server and compositor instead of standalone')
+    parser.add_argument('--bundle', action='store_true', help='build the complete desktop patch ZIP, including the x86 proxy and helper')
     parser.add_argument('--release', action='store_true', help='use Release and the pinned DLL profile')
     parser.add_argument('--deploy', action='store_true', help='refresh installed VP64 code')
     parser.add_argument('--assets', action='store_true', help='also refresh gameplay and UI files')
     parser.add_argument('--inference', nargs=3, type=Path, metavar=('SCORER', 'RUNTIME_DIR', 'MODEL_DIR'),
                         help='stage the scorer DLL, DirectML runtime DLLs and exported model')
     args = parser.parse_args()
+    bundle_commit = None
+    if args.bundle:
+        if not args.release or args.deploy or args.inference or args.dll:
+            parser.error('--bundle requires --release and cannot be combined with --deploy, --inference or --dll')
+        if subprocess.check_output(['git', '-C', SRC, 'status', '--porcelain']):
+            sys.exit('--bundle requires a clean source checkout')
+        bundle_commit = subprocess.check_output(['git', '-C', SRC, 'rev-parse', 'HEAD'], text=True).strip()
+        args.desktop = True
     if args.assets and not args.deploy:
         parser.error('--assets requires --deploy')
     if args.desktop and args.dll:
@@ -294,7 +356,7 @@ def main():
         require_desktop_game()
     with tempfile.TemporaryDirectory() as stage:
         package = extract_live(Path(stage)) if args.desktop or args.deploy else None
-        out = build(args, package)
+        out = build(args, package, bundle_commit=bundle_commit)
         if inference and not args.dll:
             stage_inference(out / ('desktop/bin' if args.desktop else 'bin'), inference)
         if args.deploy:

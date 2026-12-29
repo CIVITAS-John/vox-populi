@@ -196,7 +196,7 @@ def source_text(source, tools_commit, fork_commit, fork_commit_43):
 
 
 def notice(*, release_name, vp_version, tools_commit, fork_commit, fork_commit_43=None, shell_config, inno_licence,
-           deps_dir=None, test_build=False, vp_fixes=None, source=None):
+           deps_dir=None, test_build=False, vp_fixes=None, source=None, report_url=REPORT_URL):
     """VP64-NOTICE.txt (CRLF): what the patch is, its licence, where its source is, the third-party notices.
     vp_fixes (ticket 0638): None, or {'release', 'files'} of Vox Populi's own Lua fixes the installer may place.
     source (D261): see source_text."""
@@ -223,7 +223,7 @@ the game; Vox Populi's game DLL runs in a separate 64-bit program (VP64Server.ex
 no longer holds the DLL's game state. The installer keeps your own Vox Populi DLL beside the patch and can remove the
 patch again, putting back every file it replaced.
 
-Reporting problems: {REPORT_URL} (say what you did just before, and attach the report folder the patch names when
+Reporting problems: {report_url} (say what you did just before, and attach the report folder the patch names when
 it shows its error window).
 
 Licence: the patch (the proxy CvGameCore_Expansion2.dll, vp64helper.exe, VP64Server.exe, CvGameDatabase_x64.dll,
@@ -251,6 +251,10 @@ SQLite 3.7.17 (linked into CvGameDatabase_x64.dll) is in the public domain (http
 SQLite 3.54.1 (linked into VP64Server.exe; the amalgamation in the patch's source, deps/sqlite/) is in the public domain
 (https://www.sqlite.org/copyright.html).
 {mh}
+"""
+    # Vox Deorum: a standalone patch ZIP contains no Inno Setup program.
+    if inno_licence is not None:
+        t += f"""
 The installer program
 ---------------------
 

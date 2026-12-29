@@ -69,16 +69,29 @@ jobs:
             ${{ runner.temp }}/vd/release/bin/*.dll
             ${{ runner.temp }}/vd/release/bin/*.exe
             ${{ runner.temp }}/vd/release/bin/*.pdb
-      - name: Build the desktop server and compositor for both Steam builds
+      - name: Install VC9 SP1 and Windows SDK 7.0 for the x86 proxy and helper
+        if: matrix.config == 'release'
+        id: vc9
+        uses: JohnsterID/vc9-toolset@48b240fe51f34b94ee1b48273967f67ad975030a # v1.0.0
+      - name: Build the complete VD64 desktop patch for both Steam builds
         if: matrix.config == 'release'
         shell: pwsh
+        env:
+          VD_VC9_DIR: ${{ steps.vc9.outputs.vc-dir }}
+          VD_SDK_DIR: ${{ steps.vc9.outputs.sdk-dir }}
         run: |
+          foreach ($tool in "$env:VD_VC9_DIR\bin\cl.exe", "$env:VD_SDK_DIR\Bin\mt.exe") {
+            if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing x86 tool: $tool" }
+          }
           $env:VD_BUILD_DIR = Join-Path $env:RUNNER_TEMP vd
-          .\build_vd.cmd --release --server --desktop
+          .\build_vd.cmd --release --server --bundle
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bin = Join-Path $env:VD_BUILD_DIR release\desktop\bin
-          if (!(Test-Path "$bin\shell_composite.dll" -PathType Leaf)) { throw 'Missing desktop compositor' }
-          & "$bin\VP64Server.exe" --remote 2>&1 | Tee-Object -Variable result
+          $patch = Join-Path $env:VD_BUILD_DIR patch
+          Expand-Archive "$bin\VD64-desktop.zip" -DestinationPath $patch
+          python -B 64bit\proxy\tools\shell_manifest.py check $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$patch\VP64\VP64Server.exe" --remote 2>&1 | Tee-Object -Variable result
           if ($LASTEXITCODE -ne 1 -or !($result -match '--remote --section')) {
             throw 'Expected the desktop server to request a remote section and config'
           }
@@ -93,6 +106,7 @@ jobs:
             ${{ runner.temp }}/vd/release/desktop/bin/CvGameCore_Expansion2.pdb
             ${{ runner.temp }}/vd/release/desktop/bin/VP64Server.exe
             ${{ runner.temp }}/vd/release/desktop/bin/shell_composite.dll
+            ${{ runner.temp }}/vd/release/desktop/bin/VD64-desktop.zip
 
   publish:
     needs: build
@@ -111,7 +125,7 @@ jobs:
         shell: bash
         run: |
           tag="vd-x64-$GITHUB_SHA"
-          files=(CvGameCore_Expansion2.dll CvGameCore_Expansion2.pdb VP64Server.exe shell_composite.dll)
+          files=(VD64-desktop.zip CvGameCore_Expansion2.dll CvGameCore_Expansion2.pdb VP64Server.exe shell_composite.dll)
           for file in "${files[@]}"; do
             test -s "$file" || { echo "::error::Missing or empty $file"; exit 1; }
           done
