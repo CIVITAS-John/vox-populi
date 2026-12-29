@@ -11,6 +11,10 @@
 #include "VoxDeorumRL/schema/MilitaryFlavors.h"
 
 #include "../commit_id.inc"
+// The x64 build writes the Vox Populi version beside the build name. Other builds do not record it.
+#ifndef VOX_POPULI_VERSION
+#define VOX_POPULI_VERSION "unknown"
+#endif
 #include "CvConnectionService.h"
 #include "CvAIOperation.h"
 #include "CvArmyAI.h"
@@ -2429,18 +2433,6 @@ void VoxRlCapture::OnCampaignSeam(PlayerTypes ePlayer)
 	}
 }
 
-// Reads the VP version from a release or hosted build tag in the DLL's Git identifier.
-static std::string RulesVersion()
-{
-	unsigned int major = 0, minor = 0, patch = 0;
-	if (sscanf_s(CURRENT_GAMECORE_VERSION, "Release-%u.%u.%u", &major, &minor, &patch) < 2 &&
-		sscanf_s(CURRENT_GAMECORE_VERSION, "build-%u.%u.%u", &major, &minor, &patch) != 3)
-		return "unknown";
-	char version[48];
-	sprintf_s(version, sizeof(version), "%u.%u.%u", major, minor, patch);
-	return version;
-}
-
 // Appends one suppressed-segment line to suppressed.jsonl at the recording
 // root. The line carries the omissions the segment accumulated because no
 // committed index will ever hold them. The generation number is omitted
@@ -2559,7 +2551,7 @@ void VoxRlCapture::PublishPendingFrames(bool allowWithoutDecision)
 	AppendJsonString(line, CURRENT_GAMECORE_VERSION);
 	line += ",\"compiler\":\"msvc\",\"configuration\":\"dll\",\"localModifications\":\"untracked\"}";
 	line += ",\"rulesVersion\":";
-	AppendJsonString(line, RulesVersion().c_str());
+	AppendJsonString(line, VOX_POPULI_VERSION);
 	line += ",\"modConfig\":{\"IPC_CHANNEL\":true,\"VOX_TACTICAL_OPERATIONAL_LOOP\":";
 	line += MOD_VOX_TACTICAL_OPERATIONAL_LOOP ? "true" : "false";
 	line += ",\"VOX_TACTICAL_AIR_SEARCH\":";

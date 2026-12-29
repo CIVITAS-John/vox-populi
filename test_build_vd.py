@@ -177,3 +177,33 @@ def test_bundle_ships_one_desktop_build(tmp_path, monkeypatch, cache_hit):
     core = data['x64_dll']
     assert vd.sha(live / core['file']) == core['sha256'] == vd.sha(desktop / 'bin' / vd.DLL)
     assert vd.sha(live / data['purity']['file']) == data['purity']['sha256']
+
+
+def test_gamecore_carries_the_vox_populi_version(tmp_path):
+    """Recordings need the Vox Populi version, which VD's build names do not contain."""
+    sys.path.insert(0, str(vd.VP / 'tools/x64-dll'))
+    import build
+
+    def generated(source):
+        """Return the version file generated for a source tree."""
+        info = {'describe': 'vd-x64-1234567-0-g1234567', 'mode': 'git', 'dirty': False, 'src': source}
+        build.write_commit_overlay(tmp_path / 'out', info)
+        return (tmp_path / 'out/gen/commit_id.inc').read_text(encoding='utf-8')
+
+    script = tmp_path / 'VPSetupData.iss'
+    # The same output folder must follow each new release, including one named with two numbers.
+    for named, recorded in [('5.5.1', '5.5.1'), ('5.6', '5.6.0')]:
+        script.write_text(f'#define MyAppName "Vox Populi"\n#define MyAppVersion "{named}"\n')
+        text = generated(tmp_path)
+        assert 'vd-x64-1234567-0-g1234567 Clean' in text
+        assert f'#define VOX_POPULI_VERSION "{recorded}"\n' in text
+
+    # A changed installer script must stop the build, or recordings would lose the version again.
+    script.write_text('#define MyAppVersion GetVersion()\n')
+    with pytest.raises(build.SrcError):
+        generated(tmp_path)
+
+    # VD's own installer script must have a version the build can read.
+    recorded = build.vox_populi_version(vd.SRC)
+    assert recorded
+    assert f'#define VOX_POPULI_VERSION "{recorded}"\n' in generated(vd.SRC)
