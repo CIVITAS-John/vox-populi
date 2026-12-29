@@ -2095,9 +2095,13 @@ Hotfix and DXVK master as of 2026-11-25) [L, the contributor's runs; not reprodu
    no layout or version change), and the reader duplicates it from the creator (`shell/common/vp_shared_tex.h`) and opens
    it with `OpenSharedResource1`. By name stays the fallback. The v3 hand-over and the bake tap (both off in the shipped
    ini) still open by name.
-2. Wine cannot import a fence another process shared: `OpenSharedFence` ends the EXE inside
+2. Proton 11 cannot import a fence another process shared: `OpenSharedFence` ends the EXE inside
    `vkImportSemaphoreWin32HandleKHR` (0xC0000028 with old WoW64, an access violation in win32u with new WoW64), so it
-   cannot be tried and caught. The ring source asks for `VPSYNC_CPU` when ntdll exports `wine_get_version`.
+   cannot be tried and caught. The ring source asks for `VPSYNC_CPU` by default when ntdll exports `wine_get_version`.
+   Update 2026-12-28 [C]: a launcher can now set `VPSHELL_WINE_SHARED_FENCE=1` for a verified backend. On
+   SiliconCellar Wine 11.0 (sc-26.3.0-5), stock DXMT v0.80 returns E_INVALIDARG in the x86 premise test;
+   a build passing the Metal event name through a shared D3DKMT resource imports the x64 fence successfully.
+   This does not change the Proton diagnosis or the explicit CPU setting.
 3. DXVK copies the private D32 depth into the slot's R32_FLOAT texture with a draw, which needs the destination to be a
    colour attachment, and a shared image cannot be re-created with that usage: the copy did nothing (`copyImageFb:
    Unsupported images`, every frame; 648 to 2,290 lines a run on beta 4). The ring's depth textures are now also render
@@ -2212,7 +2216,7 @@ before 0875 leaves 0):
 | 0 | `none` | fence in force | - |
 | 1 | `config` | `ring_sync=cpu` / `render_sync=cpu` (a choice, not a fallback) | - |
 | 2 | `exe_no_ctx4` | the EXE's device answers no `ID3D11Device5` / `ID3D11DeviceContext4` | the QueryInterface HRESULT |
-| 3 | `exe_wine` | the EXE runs under Wine/Proton (section 17) | - |
+| 3 | `exe_wine` | the EXE runs under Wine/Proton without the shared fence opt-in (section 17) | - |
 | 4 | `exe_open_fence` | the EXE's `OpenSharedFence` refused the server's handle | its HRESULT |
 | 5 | `srv_no_ctx4` | the server's device answers no `ID3D11Device5` / `ID3D11DeviceContext4` | the QueryInterface HRESULT |
 | 6 | `srv_create_fence` | the server's `CreateFence(D3D11_FENCE_FLAG_SHARED)` refused | its HRESULT |
