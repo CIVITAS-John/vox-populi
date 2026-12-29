@@ -22,6 +22,8 @@ namespace
 		VoxScorer* handle;
 		decltype(&VoxScorerScore) score;
 		decltype(&VoxScorerScoreBatch) scoreBatch;
+		decltype(&VoxScorerGetInfo) getInfo;
+		bool loggedDevice;
 		bool loggedBatch;
 		decltype(&VoxScorerRelease) release;
 		VoxScorerInfo info;
@@ -73,6 +75,8 @@ namespace
 		scorer.score = reinterpret_cast<decltype(scorer.score)>(GetProcAddress(scorer.module, "VoxScorerScore"));
 		// Vox Deorum: either the native scorer or a proxy can offer this optional v1 export.
 		scorer.scoreBatch = reinterpret_cast<decltype(scorer.scoreBatch)>(GetProcAddress(scorer.module, "VoxScorerScoreBatch"));
+		// Vox Deorum: DirectML can defer selecting the GPU until the first graph loads.
+		scorer.getInfo = reinterpret_cast<decltype(scorer.getInfo)>(GetProcAddress(scorer.module, "VoxScorerGetInfo"));
 		scorer.release = reinterpret_cast<decltype(scorer.release)>(GetProcAddress(scorer.module, "VoxScorerRelease"));
 		if (!load || !scorer.score || !scorer.release)
 		{
@@ -162,14 +166,15 @@ namespace
 		return true;
 	}
 
-	// Vox Deorum: poll once per engagement and immediately start a replacement after a failed load.
+	// Vox Deorum: wait for one load attempt before deciding whether this engagement needs native search.
 	bool Ready(std::string& reason)
 	{
+		Start(GC.getGame());
 		if (loader)
 		{
-			if (WaitForSingleObject(loader, 0) != WAIT_OBJECT_0)
+			if (WaitForSingleObject(loader, INFINITE) != WAIT_OBJECT_0)
 			{
-				reason = "loading";
+				reason = "scorer loader wait failed";
 				return false;
 			}
 			CloseHandle(loader);
@@ -178,6 +183,8 @@ namespace
 			{
 				reason = scorer.error[0] ? scorer.error : "gamecore path unavailable";
 				Release();
+				Start(GC.getGame());
+				return false;
 			}
 			else
 			{
@@ -207,8 +214,7 @@ namespace
 			ResolvedDecoder decoder;
 			return GameDecoder(decoder, reason);
 		}
-		Start(GC.getGame());
-		if (reason.empty()) reason = loader ? "loading" : "cannot start loader";
+		reason = "cannot start loader";
 		return false;
 	}
 
@@ -282,6 +288,17 @@ namespace
 		{
 			*reason = scorer.error;
 			return false;
+		}
+		// Vox Deorum: the first prediction confirms which device accepted the graph.
+		if (!scorer.loggedDevice)
+		{
+			VoxScorerInfo info = scorer.info;
+			if (!scorer.getInfo || !scorer.getInfo(scorer.handle, &info))
+			{
+				scorer.loggedDevice = true;
+				if (FILogFile* log = LOGFILEMGR.GetLog("TacticalInference.log", FILogFile::kDontTimeStamp))
+					log->Msg("Tactical scorer device: %s (%d)", info.adapter, info.device);
+			}
 		}
 		// Vox Deorum: both calls concatenate rows in input order, without padding.
 		size_t offset = 0;
@@ -739,14 +756,14 @@ namespace
 		return true;
 	}
 
-	// Vox Deorum: begin warming DirectML without waiting for disk or GPU work.
+	// Vox Deorum: begin package validation before the first tactical engagement.
 	void Start(const CvGame& game)
 	{
 		if (!loader && !scorer.handle && Mode(game) > 0)
 			loader = CreateThread(NULL, 0, Load, NULL, 0, NULL);
 	}
 
-	// Vox Deorum: join only at game teardown, before the module can be unloaded.
+	// Vox Deorum: finish any pending load before the module can be unloaded.
 	void Shutdown()
 	{
 		if (loader)

@@ -35,10 +35,17 @@ typedef struct VoxScorerInfo
     char adapter[512];
 } VoxScorerInfo;
 
-/* Load eager graphs from a UTF-8 package directory. Load and Score return zero on success or
+/* Validate a UTF-8 package directory. Graphs open on demand. Load and Score return zero on success or
    a negative status with a terminated reason if errorBytes allows. Caller owns all buffers for the call. */
 VOX_SCORER_API int32_t VoxScorerLoad(uint32_t version, uint32_t adapterVersion, const char* package,
     const char* runtime, VoxScorer** handle, VoxScorerInfo* info, char* error, uint32_t errorBytes);
+
+/* Optional direct scorer export. After the first score, read the selected device.
+   Call serially with Score. Returns zero on success. */
+#ifdef VOX_SCORER_INFO_BUILD
+VOX_SCORER_API
+#endif
+int32_t VoxScorerGetInfo(VoxScorer* handle, VoxScorerInfo* info);
 
 /* Score serially. Capacity counts doubles: 18 for outcome, otherwise 1 per legal row
    (21 with rows: log probability then 20 predictions), in the original legal order.
@@ -48,8 +55,8 @@ VOX_SCORER_API int32_t VoxScorerScore(VoxScorer* handle, const VoxForwardExample
 
 /* Optional symbol. Fall back to serial Score if absent. Borrow count nodes for one
    synchronous call. Concatenate Score layouts in input order, with total capacity in doubles.
-   On failure discard the whole frontier. Batch graphs are lazy siblings of matching singles;
-   each group uses the widest available batch that fits the remaining node count. */
+   On failure discard the whole frontier. Each capacity group can add one new batch width
+   and uses the cheapest combination of measured widths, padding the last run as needed. */
 #ifdef VOX_SCORER_BATCH_BUILD
 VOX_SCORER_API
 #endif

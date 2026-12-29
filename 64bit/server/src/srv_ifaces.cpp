@@ -1063,11 +1063,11 @@ private:
 		fputs(szPrefix, m_pFile);
 		vfprintf(m_pFile, szFormat, v);
 		fputc('\n', m_pFile);
-		// Vox Deorum: return to buffered logging for the high-volume decision trace.
+		// Vox Deorum: flush metadata and the first successful score before buffering the decision trace.
 		if(m_bScorerStarting)
 		{
 			fflush(m_pFile);
-			if(strstr(sz, "Tactical scorer ready:"))
+			if(strstr(sz, "Tactical scorer device:"))
 				m_bScorerStarting = false;
 		}
 		// ticket 0681: the DLL's save data hash mismatch (CvGame::Read) is told to the player (srv_remote_savemods.h);
