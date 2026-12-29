@@ -241,9 +241,12 @@ fake image, called once per frame; `--fake-uv-every N`, `--uv-work-us N`, `--fak
 
 ### Slow camera frames
 
-For a drag test, use the instrumented x86 proxy and compositor together with their
-`shell_composite.sha256`. The normal VD desktop bundle uses the stock proxy. In
-`shell_composite.ini` set `[composite]` → `lockstep_probe=1` before starting the game.
+For a drag test, use the published VD desktop bundle or run `scripts/install.cmd` from
+the Vox Deorum repository. Both install the instrumented x86 proxy, compositor and
+matching `shell_composite.sha256`. `build_vd.cmd --deploy` and `scripts/install.cmd --debug`
+install VP64's stock proxy, which lacks the plot timing probe.
+
+In `shell_composite.ini` set `[composite]` → `lockstep_probe=1` before starting the game.
 Keep the same cap and lockstep settings. Check `vpproxy.log` for `plot timing for lockstep_probe available`
 and `shell_composite.log` for `lsprobe: hook ENABLED`. On Steam 26577625, check the
 `lsprobe: EXE timers on` line for each timer's status. Build 4390913 skips both EXE timers.

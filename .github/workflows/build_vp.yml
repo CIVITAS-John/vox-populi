@@ -220,7 +220,7 @@ jobs:
         run: |
           $allowed = 'ADVAPI32.dll', 'CvGameDatabaseWin32Final Release.dll', 'CvLocalizationWin32Final Release.dll',
                      'dbghelp.dll', 'KERNEL32.dll', 'lua51_Win32.dll', 'MSVCP90.dll', 'MSVCR90.dll',
-                     'ole32.dll', 'PSAPI.DLL', 'USER32.dll', 'WINMM.dll'
+                     'ole32.dll', 'PSAPI.DLL', 'USER32.dll', 'WINMM.dll', 'WS2_32.dll'
           $failed = $false
           foreach ($dll in 'clang-output\${{ matrix.config }}\CvGameCore_Expansion2.dll') {
             $imports = llvm-readobj --coff-imports $dll | Select-String '^\s*Name: (.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
