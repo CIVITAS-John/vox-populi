@@ -95,13 +95,13 @@ const signed char OPERATIONAL_POSTURE_FLAVOR_ROWS[][STacticalFlavors::NUM_SLOTS]
 {
 	//  RISK  OCCUPATION  ATTRITION  HOLD_CITY  HOLD_GROUND
 	{    0,     0,          0,         0,         0 },  // None
-	{  -30,   -20,        -10,       -20,       -10 },  // Withdraw
-	{  -15,     0,         15,         0,         0 },  // Attrition
+	{  -30,   -20,        -20,       -20,       -10 },  // Withdraw
+	{  -20,   -20,         10,         0,        10 },  // Attrition
 	{  -10,   -20,          0,         0,         0 },  // Exploit flanks
-	{   10,    15,         10,         0,       -10 },  // Steamroll
-	{   10,    20,        -10,         0,       -10 },  // Surgical city strike
-	{  -20,   -20,          0,        20,       -10 },  // Hedgehog
-	{  -10,   -10,         10,         0,        20 },  // Counterattack
+	{   10,    20,         10,         0,       -20 },  // Steamroll
+	{   10,    30,        -20,         0,       -10 },  // Surgical city strike
+	{  -20,   -30,          0,        20,       -10 },  // Hedgehog
+	{  -10,   -10,          0,         0,        20 },  // Counterattack
 };
 typedef char OperationalPostureRowsMatchPostures[(sizeof(OPERATIONAL_POSTURE_FLAVOR_ROWS) / sizeof(OPERATIONAL_POSTURE_FLAVOR_ROWS[0]) == NUM_OPERATIONAL_POSTURES) ? 1 : -1];
 
@@ -115,8 +115,8 @@ const signed char OPERATIONAL_KIND_FLAVOR_ROWS[][STacticalFlavors::NUM_SLOTS] =
 	{    0,     0,          0,         0,         0 },  // City fight
 	{    0,     0,          0,         0,         0 },  // Reinforce
 	{    0,     0,          0,         0,         0 },  // Own-city fight
-	{  -30,   -20,        -10,       -20,       -10 },  // Withdraw
-	{  -30,   -20,          0,         0,         0 },  // ArmyMarch
+	{  -30,   -20,        -20,       -20,       -10 },  // Withdraw
+	{  -30,   -20,        -20,       -20,       -10 },  // ArmyMarch
 };
 typedef char OperationalKindRowsMatchKinds[(sizeof(OPERATIONAL_KIND_FLAVOR_ROWS) / sizeof(OPERATIONAL_KIND_FLAVOR_ROWS[0]) == NUM_OPERATIONAL_KINDS) ? 1 : -1];
 
@@ -147,28 +147,26 @@ typedef char OperationalKindIntentsMatchKinds[(sizeof(OPERATIONAL_KIND_SEARCH_IN
 const SOperationalVpTerm OPERATIONAL_VP_TERMS[] =
 {
 	//  slot                            flavor                   layer                         slot term  weight  [subtract]
-	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.1 },
-	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.1 },
+	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.2 },
+	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.2 },
 	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
 	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,  -0.1 },
-	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0 },
-	{ STacticalFlavors::RISK,         "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -1.0 },
-	{ STacticalFlavors::OCCUPATION,   "FLAVOR_EXPANSION",     VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.1 },
-	{ STacticalFlavors::OCCUPATION,   "FLAVOR_HAPPINESS",     VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.1 },
-	{ STacticalFlavors::OCCUPATION,   "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
-	{ STacticalFlavors::OCCUPATION,   "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   0.9 },
-	{ STacticalFlavors::OCCUPATION,   "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.8 },
+	{ STacticalFlavors::RISK,         "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0, "FLAVOR_DEFENSE" },
+	{ STacticalFlavors::OCCUPATION,   "FLAVOR_EXPANSION",     VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.2 },
+	{ STacticalFlavors::OCCUPATION,   "FLAVOR_HAPPINESS",     VP_FLAVOR_LAYER_PERSONALITY,  -1,  -0.2 },
+	{ STacticalFlavors::OCCUPATION,   "FLAVOR_EXPANSION",     VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
+	{ STacticalFlavors::OCCUPATION,   "FLAVOR_HAPPINESS",     VP_FLAVOR_LAYER_INTENT,       -1,  -0.1 },
+	{ STacticalFlavors::OCCUPATION,   "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   0.1 },
 	{ STacticalFlavors::OCCUPATION,   "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.2 },
+	{ STacticalFlavors::OCCUPATION,   "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0, "FLAVOR_DEFENSE" },
 	{ STacticalFlavors::ATTRITION,    "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
-	{ STacticalFlavors::ATTRITION,    "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.4 },
-	{ STacticalFlavors::ATTRITION,    "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   0.4 },
 	{ STacticalFlavors::ATTRITION,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,   0.2 },
-	{ STacticalFlavors::ATTRITION,    "FLAVOR_RANGED",        VP_FLAVOR_LAYER_STRATEGY,     -1,   0.3 },
-	{ STacticalFlavors::HOLD_CITY,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.1 },
-	{ STacticalFlavors::HOLD_CITY,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0 },
+	{ STacticalFlavors::ATTRITION,    "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.3, "FLAVOR_DEFENSE" },
+	{ STacticalFlavors::HOLD_CITY,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_PERSONALITY,  -1,   0.2 },
+	{ STacticalFlavors::HOLD_CITY,    "FLAVOR_CITY_DEFENSE",  VP_FLAVOR_LAYER_STRATEGY,     -1,   0.5 },
+	{ STacticalFlavors::HOLD_CITY,    "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.3, "FLAVOR_DEFENSE" },
 	{ STacticalFlavors::HOLD_GROUND,  "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_INTENT,       -1,   0.1 },
-	{ STacticalFlavors::HOLD_GROUND,  "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.8 },
-	{ STacticalFlavors::HOLD_GROUND,  "FLAVOR_DEFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,   1.0 },
+	{ STacticalFlavors::HOLD_GROUND,  "FLAVOR_OFFENSE",       VP_FLAVOR_LAYER_STRATEGY,     -1,  -0.3, "FLAVOR_DEFENSE" },
 };
 const int NUM_OPERATIONAL_VP_TERMS = sizeof(OPERATIONAL_VP_TERMS) / sizeof(OPERATIONAL_VP_TERMS[0]);
 
